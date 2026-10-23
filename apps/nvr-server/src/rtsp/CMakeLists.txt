@@ -7,6 +7,7 @@ nvr_server_module(rtsp
     auth.cpp
     sdp.cpp
     depacketizer.cpp
+    frame_pool.cpp
     rtcp.cpp
     rtsp_client.cpp
   DEPS nvrcore asio::asio

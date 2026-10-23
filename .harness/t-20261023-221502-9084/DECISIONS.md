@@ -36,6 +36,24 @@
 - why: 카드 범위의 수집은 비디오 트랙 하나만 SETUP 한다. PLAY 는 SETUP 응답의 Session 이 있어야 하므로 앞당겨 보낼 수 없다. PRD R3.4-2 의 대상은 비디오 · 오디오 SETUP 쌍인데, 오디오 수집(AAC · G.711 패스스루)은 이 카드 범위 밖이다.
 - effect: `setup_pipelining` 은 캐시에 기록된다. 오디오 트랙을 더하는 카드가 이 값이 true 일 때 SETUP 을 연달아 보내면 된다(`rtsp_client.cpp` 의 `sendSetup`).
 
+## 8. rx_us(서버 수신 시각)를 어디에 실을지 — 사용자 추가 지시(PRD R18) 2번
+- options: (a) `nvr::Frame` 에 `int64_t rx_us` 필드를 더한다 / (b) Frame 은 그대로 두고 RtspClient 가 따로 넘긴다
+- chosen: (b) + 필드가 생기면 자동으로 채우기. `on_shared_frame(frame, rx_us)` 콜백 인자로 넘긴다. 동시에 `nvr::Frame` 에 `rx_us` 가 생기면 `setRxUs` 템플릿(`requires` 검사)이 채운다. 지금은 필드가 없으므로 아무것도 하지 않는다.
+- why: `nvr::Frame` 은 `libs/nvrcore/include/nvrcore/types.h`(c2 소유, 계약 2)에 있어 이 카드가 고칠 수 없다. 지시도 "공개 계약은 그대로"라고 한다.
+- effect: 바꿔야 할 곳 — `libs/nvrcore/include/nvrcore/types.h` 의 `struct Frame` 에 `int64_t rx_us = 0;  // 서버 수신 시각(단조 시계 μs, rtsp::monotonicUs)` 를 더한다(nvrcore 담당). 더하면 RTSP 쪽은 고치지 않아도 on_frame · on_shared_frame 프레임에 값이 들어간다. 시계는 `nvr::server::rtsp::monotonicUs()`(steady_clock μs)이며, LiveHub · Media 는 송신 시각(tx_us)을 같은 시계로 재야 한다.
+
+## 9. 고정 크기 버퍼 풀 + 참조 카운트 프레임 — 사용자 추가 지시(PRD R18) 3번
+- options: (a) 계약의 `on_frame(nvr::Frame&&)` 만 둔다(버퍼가 소비자에게 넘어가 풀로 돌아오지 않는다) / (b) 계약 밖에 `on_shared_frame(std::shared_ptr<const nvr::Frame>, int64_t rx_us)` 를 더한다. 정해 두면 on_frame 대신 이것을 부른다
+- chosen: (b)
+- why: `on_frame(Frame&&)` 로는 vector 소유권이 소비자에게 가므로 버퍼를 다시 쓸 수 없다. 공유 프레임은 마지막 참조가 사라질 때 deleter 가 data 버퍼를 `FramePool`(256 KiB × 최대 8개, 채널마다)로 돌려준다. ingest 는 이것을 `IFrameSink::onFrame(shared_ptr<const Frame>)` 에 그대로 넘기면 된다 — 복사 0회. 디패킷화도 바꿨다. 파라미터셋을 IRAP NAL 앞에 바로 끼워 넣어 키프레임 AU 를 다시 복사하지 않는다. 그래서 페이로드 복사는 소켓 버퍼 → AU 버퍼 한 번뿐이다(FU 조각 포함).
+- effect: 계약 6 의 이름 · 시그니처는 그대로이고 콜백 멤버가 하나 늘었을 뿐이다. on_frame 만 쓰면 예전과 같고, 그때는 풀을 만들지 않는다. ingest(c7)는 on_shared_frame 을 쓰기를 권한다.
+
+## 10. 지연 측정 지점과 rx_us 의 정밀도 — 사용자 추가 지시(PRD R18) 5번
+- options: (a) 패킷마다 시계를 읽는다 / (b) 소켓 읽기 완료(TCP)마다 · 데이터그램(UDP)마다 한 번 읽는다
+- chosen: (b)
+- why: TCP 는 읽기 한 번(최대 256 KiB)에 여러 RTP 패킷이 함께 오므로, 그 안의 패킷은 모두 그 순간에 받은 것이다. 패킷마다 시계를 읽으면 비용만 든다. 시험은 `on_shared_frame` 에 들어온 즉시 `monotonicUs() - rx_us` 를 잰다(H.264 · H.265 각 120 프레임). p50 · p95 · p99 · max 를 표준 출력의 "[지연]" 줄과 gtest 속성 `rx_to_callback_p99_us` 로 남기고, p99 > 5000 µs 면 실패한다.
+- effect: 커널 수신 → asio 핸들러까지의 시간은 이 값에 들어가지 않는다(서버 프로세스 안의 지연만). 마커를 주지 않는 카메라는 다음 타임스탬프의 첫 패킷이 와야 AU 가 끝나므로, rx_us(그 AU 의 마지막 패킷 시각) 기준 지연이 한 프레임 간격만큼 커진다.
+
 ## 7. on_closed 를 부르는 때
 - options: (a) 시도가 끝나면 늘(stop 포함) / (b) 실패하거나 끊겼을 때만(stop 으로 끝내면 부르지 않음)
 - chosen: (b)

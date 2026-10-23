@@ -23,7 +23,7 @@ PRD R3.2 · R3.3 · R3.4(1 · 2 · 6)와 계약 6 그대로 만든다. 시험은
   - 소켓: SO_RCVBUF 4 MiB(TCP · UDP RTP) · TCP_NODELAY · 읽기 버퍼(StreamParser) 재사용. UDP 는 짝수/홀수 포트 쌍을 TCP 의 로컬 주소에 연다.
   - cache(): STREAMING 때 `{auth:{scheme,realm,nonce,opaque,algorithm[,qop]}|null, sdp, controls:{base,aggregate,video}, session_timeout, transport, setup_pipelining}`. 성공 전에는 받은 opts.cache 그대로.
   - stats(): 최근 1초 남짓의 fps · kbps, 누적 손실, RFC 3550 지터(ms).
-- [x] 시험 `tests/rtsp` → 실행 파일 `nvr_rtsp_test`(44 case — 아래 목록 + 검토 뒤 더한 시퀀스 재시작 · 작은 RTP 역행 · NTP 시대 · 수신 통계 재시작 · stale nonce · 잘못된 캐시)
+- [x] 시험 `tests/rtsp` → 실행 파일 `nvr_rtsp_test`(47 case — 아래 목록 + R18 지연 2개 · 풀 1개 + 검토 뒤 더한 시퀀스 재시작 · 작은 RTP 역행 · NTP 시대 · 수신 통계 재시작 · stale nonce · 잘못된 캐시)
   - 단위: `rtsp_message_test`(대소문자 · Content-Length · 인터리브 혼합 1바이트씩 · 쓰레기 건너뛰기 · 너무 긴 헤더), `auth_test`(RFC 2617 예 6629fae4… · RFC 2069 · 헤더 형식 · nc 증가 · Basic · 고르기 · SHA-256 구성), `sdp_test`(mediamtx 가 준 실제 H.264 · H.265 SDP → spsResolution 1280x720, control 해석), `depacketizer_test`(STAP-A+FU-A · 마커 없는 경계 · FU-A 손실 → 다음 IDR · 중간 조각에서 시작 · 대역 내 파라미터셋 · H.265 AP+FU+손실), `rtcp_test`(SR · NTP 변환 · 수신 기준 → SR · 슬루 · 역행 · 2초 급변 · 감김 · RR 필드)
   - 시험 카메라: `rtsp_client_test` — H.264 · H.265 /main 의 단계 순서 · 첫 프레임 key + 파라미터셋 + 1280x720 · ts 단조 · fps≈30 · stats, 인증 성공(AUTH_CHALLENGE → AUTH) · 캐시 재연결(OPTIONS skipped, DESCRIBE 1회, 401 없음) · fast_start · fast_start 폴백, 틀린 비밀번호 → FAILED(auth), stopPublishers → on_closed, 연결 거부 → network, stop 뒤 콜백 없음, UDP(직접 띄운 mediamtx — TestCamera 는 TCP 전용)
   - 가짜 서버: `rtsp_client_fake_test` — GET_PARAMETER 501 → OPTIONS keepalive, RTP 무수신 → timeout, DESCRIBE 404 → not_found, 선제 Digest 의 nonce 만료 재시도(서버가 연결을 닫는 경우 · 유지하는 경우)
@@ -38,7 +38,18 @@ PRD R3.2 · R3.3 · R3.4(1 · 2 · 6)와 계약 6 그대로 만든다. 시험은
   - 연결을 닫으며 쓰기 큐를 비우면 진행 중 async_write 의 버퍼가 사라지던 것 → 버퍼를 shared_ptr 로 핸들러가 쥔다. 쓰기 중이면 TEARDOWN 을 끼워 넣지 않는다
   - GET_PARAMETER 폴백에 400 · 455 추가, OPTIONS 401(challenge 받음)은 ok=true + "AUTH_CHALLENGE", NTP 2036 시대 감김
 
+- [x] 사용자 추가 지시(PRD R18 저지연, 2026-10-23) — DECISIONS 8 · 9 · 10
+  1. AU 는 완성되는 즉시 콜백으로 넘긴다(마커 비트, 또는 다음 타임스탬프의 첫 패킷). 큐 · 타이머 · 묶음은 없다. 통계 갱신은 콜백 뒤로 옮겼다.
+  2. `AccessUnit.rx_us` 는 그 AU 의 마지막 RTP 패킷을 받은 시각이다(`monotonicUs()`, TCP 는 읽기 완료마다 · UDP 는 데이터그램마다). `on_shared_frame(frame, rx_us)` 로 넘기고, `nvr::Frame` 에 `rx_us` 필드가 생기면 자동으로 채운다. 필드를 더하는 것은 nvrcore 쪽 변경 요청이다(DECISIONS 8).
+  3. `FramePool`(`src/rtsp/frame_pool.*`): 버퍼를 돌려 쓰고, 공유 프레임의 deleter 가 버퍼를 풀로 돌려준다. 디패킷화는 풀 버퍼에 바로 조립하고, 파라미터셋을 IRAP NAL 앞에 끼워 넣어 키프레임 AU 를 다시 복사하지 않는다. 페이로드 복사는 한 번뿐이다. 파라미터셋 · 키 · VCL 판정은 NAL 을 쓸 때마다 갱신해, 끝에서 AU 를 다시 훑지 않는다.
+  4. TCP_NODELAY · SO_RCVBUF 4 MiB(그대로). 읽기 단위는 64 KiB → 256 KiB.
+  5. `RtspClientLatency.RxToCallbackP99Under5ms/{h264,h265}`: 시험 카메라에서 120 프레임을 받아 rx → 콜백 지연 분포를 "[지연]" 줄로 출력하고, p99 > 5 ms 면 실패한다. `Depacketizer.RxTimeAndPooledBuffers` 는 rx_us 전달, 마커 없는 AU 경계, 풀 버퍼 반환을 본다.
+
 ## 검증(이 세션에서 돌린 명령과 결과)
+- R18 반영 뒤: `nvr_rtsp_test.exe` → 47/47. `scripts/check.ps1` → 종료 코드 0, `100% tests passed, 0 tests failed out of 99`, `warning C` 0개. `ctest -j 16` 전체 3회 → 모두 99/99. 지연 측정(각 120 프레임):
+  - 단독 실행: H.264 p50 4 · p99 18 · max 23 µs, H.265 p50 11 · p99 100 · max 113 µs
+  - `ctest -j 16 -R Latency` 3회: H.264 p99 15 µs, H.265 p99 25~44 µs
+  - 끝난 뒤 mediamtx · ffmpeg 프로세스 0개
 - 시작 전 기준선: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1` → 종료 코드 0, 52/52
 - `cmake --build build/check --config Release --parallel --target nvr_rtsp_test` → 경고 0개(MSVC /W4)
 - `build/check/bin/Release/nvr_rtsp_test.exe` → 44/44 통과(시험 카메라 case 는 1~6초)

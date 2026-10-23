@@ -16,6 +16,7 @@
 #include "nvrcore/time.h"
 #include "rtsp/auth.h"
 #include "rtsp/depacketizer.h"
+#include "rtsp/frame_pool.h"
 #include "rtsp/rtcp.h"
 #include "rtsp/rtsp_message.h"
 #include "rtsp/sdp.h"
@@ -28,7 +29,8 @@ using Clock = std::chrono::steady_clock;
 using asio::ip::tcp;
 using asio::ip::udp;
 
-constexpr size_t kReadChunk = 64 * 1024;
+// 한 번에 크게 읽는다 — 읽기 한 번에 여러 RTP 패킷 · AU 를 처리해 시스템 호출 수를 줄인다(PRD R18).
+constexpr size_t kReadChunk = 256 * 1024;
 constexpr int kSocketRcvBuf = 4 * 1024 * 1024;  // PRD R3.4-6
 constexpr int kResponseTimeoutMs = 10000;
 constexpr int kRrIntervalMs = 5000;
@@ -97,6 +99,13 @@ std::string classify(int status) {
   }
 }
 
+// nvr::Frame 에 rx_us 가 생기면(nvrcore — DECISIONS.md 8) 채우고, 지금처럼 없으면 아무 일도 하지 않는다.
+// 비의존 식은 if constexpr 로도 거를 수 없어 템플릿으로 감싼다.
+template <class F>
+void setRxUs(F& f, int64_t rx_us) {
+  if constexpr (requires { f.rx_us = rx_us; }) f.rx_us = rx_us;
+}
+
 std::string statusText(const RtspMessage& m) { return std::to_string(m.status) + " " + m.reason; }
 
 // "a=1;b=2" 꼴 헤더(Session · Transport)에서 이름의 값
@@ -128,6 +137,10 @@ bool parseRange(const std::string& s, int& a, int& b) {
 
 }  // namespace
 
+int64_t monotonicUs() {
+  return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count();
+}
+
 const char* stageName(Stage s) {
   switch (s) {
     case Stage::Resolve: return "RESOLVE";
@@ -157,6 +170,7 @@ struct Callbacks {
   std::function<void(const nvr::StreamParams&)> on_stream_info;
   std::function<void(nvr::Frame&&)> on_frame;
   std::function<void(const std::string&, const std::string&)> on_closed;
+  std::function<void(std::shared_ptr<const nvr::Frame>, int64_t)> on_shared_frame;
 };
 
 // 시도 한 번. 모든 핸들러는 strand 에서 돈다.
@@ -362,6 +376,7 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
                             if (gen != self->gen_ || self->finished_) return;
                             if (ec) return self->onSocketError(ec);
                             self->parser_.commit(n);
+                            self->rx_us_ = monotonicUs();  // 이번 읽기로 받은 RTP 패킷들의 수신 시각
                             if (!self->drain()) return;
                             self->startRead(gen);
                           });
@@ -692,6 +707,7 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
                            if (ec) return self->fail(std::nullopt, "network", "UDP 수신 오류: " + ec.message());
                            // 다른 곳에서 온 패킷은 버린다.
                            if (self->udp_from_[is_rtp ? 0 : 1].address() == self->server_rtp_.address()) {
+                             self->rx_us_ = monotonicUs();
                              std::span<const uint8_t> pkt(buf.data(), n);
                              if (is_rtp) self->onRtp(pkt);
                              else self->onRtcp(pkt);
@@ -706,7 +722,10 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
     const uint32_t clock_rate = media_.clock_rate > 0 ? static_cast<uint32_t>(media_.clock_rate) : 90000;
     clock_.emplace(clock_rate);
     rstats_.emplace(clock_rate);
-    depack_.emplace(media_.codec(), media_.paramSets(), [this](AccessUnit&& au) { onAccessUnit(std::move(au)); });
+    // on_shared_frame 이면 버퍼가 돌아오므로 풀을 쓴다. on_frame 은 버퍼를 넘겨 버리므로 풀이 쓸모없다.
+    if (cb_.on_shared_frame) pool_ = std::make_shared<FramePool>();
+    depack_.emplace(
+        media_.codec(), media_.paramSets(), [this](AccessUnit&& au) { onAccessUnit(std::move(au)); }, pool_.get());
     std::random_device rd;
     own_ssrc_ = rd();
   }
@@ -723,7 +742,7 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
     }
     rstats_->onRtp(p->seq, p->timestamp, nvr::nowUs());
     win_bytes_ += data.size();
-    depack_->push(*p);
+    depack_->push(*p, rx_us_);
   }
 
   void onRtcp(std::span<const uint8_t> data) {
@@ -745,6 +764,7 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
     f.codec = media_.codec();
     f.track = nvr::Track::Video;
     f.data = std::move(au.data);
+    setRxUs(f, au.rx_us);
 
     const auto& ps = depack_->paramSets();
     if (!got_key_) {
@@ -756,8 +776,13 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
     } else if (f.key && ps.sps != last_sps_) {
       emitStreamInfo(ps);  // 해상도 등 파라미터셋이 바뀌었다
     }
-    updateStats(now);
-    if (cb_.on_frame) emit([&] { cb_.on_frame(std::move(f)); });
+    if (cb_.on_shared_frame) {
+      auto shared = pool_->share(std::move(f));
+      emit([&] { cb_.on_shared_frame(std::move(shared), au.rx_us); });
+    } else if (cb_.on_frame) {
+      emit([&] { cb_.on_frame(std::move(f)); });
+    }
+    updateStats(now);  // 콜백 뒤 — 프레임 전달을 늦추지 않는다
   }
 
   void emitStreamInfo(const nvr::nal::ParamSets& ps) {
@@ -909,7 +934,9 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
   int rtp_ch_ = 0, rtcp_ch_ = 1;
   bool playing_ = false;
 
+  std::shared_ptr<FramePool> pool_;  // depack_ 보다 먼저 선언 — depack_ 이 가리킨다
   std::optional<Depacketizer> depack_;
+  int64_t rx_us_ = 0;  // 마지막 읽기(TCP) · 데이터그램(UDP) 수신 시각, monotonicUs
   std::optional<RtpClock> clock_;
   std::optional<ReceptionStats> rstats_;
   uint32_t own_ssrc_ = 0, remote_ssrc_ = 0;
@@ -931,7 +958,7 @@ RtspClient::~RtspClient() { stop(); }
 
 void RtspClient::start() {
   stop();
-  auto s = std::make_shared<Session>(io_, opts_, Callbacks{on_stage, on_stream_info, on_frame, on_closed}, shared_);
+  auto s = std::make_shared<Session>(io_, opts_, Callbacks{on_stage, on_stream_info, on_frame, on_closed, on_shared_frame}, shared_);
   {
     std::lock_guard lk(shared_->mu);
     shared_->stats = {};

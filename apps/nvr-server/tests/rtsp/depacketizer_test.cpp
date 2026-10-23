@@ -2,7 +2,10 @@
 
 #include <vector>
 
+#include <memory>
+
 #include "rtsp/depacketizer.h"
+#include "rtsp/frame_pool.h"
 
 using namespace nvr::server::rtsp;
 using Bytes = std::vector<uint8_t>;
@@ -177,6 +180,50 @@ TEST(Depacketizer, StartsAtKeyframeAndNeedsParamSets) {
   EXPECT_TRUE(f.aus[0].key);
   EXPECT_EQ(f.aus[0].data, annexB({kSps, kPps, idr}));
   EXPECT_FALSE(f.aus[1].key);
+}
+
+// AU 는 마지막 패킷의 수신 시각을 들고, 버퍼는 풀에서 와서 참조가 사라지면 풀로 돌아간다(PRD R18).
+TEST(Depacketizer, RxTimeAndPooledBuffers) {
+  auto pool = std::make_shared<FramePool>(4096, 4);
+  std::vector<AccessUnit> aus;
+  nvr::nal::ParamSets ps;
+  ps.sps = kSps;
+  ps.pps = kPps;
+  Depacketizer d(nvr::Codec::H264, ps, [&](AccessUnit&& au) { aus.push_back(std::move(au)); }, pool.get());
+  auto pkt = [](uint16_t seq, uint32_t ts, bool marker, const Bytes& payload) {
+    RtpPacket p;
+    p.seq = seq;
+    p.timestamp = ts;
+    p.marker = marker;
+    p.payload = payload;
+    return p;
+  };
+  const Bytes idr = body(0x65, 3000, 1), p1 = body(0x41, 100, 2);
+  auto frags = fuA(idr);
+  d.push(pkt(1, 1000, false, frags[0]), 100);
+  d.push(pkt(2, 1000, false, frags[1]), 200);
+  d.push(pkt(3, 1000, true, frags[2]), 300);
+  // 마커 없는 카메라: 다음 타임스탬프의 첫 패킷이 오는 즉시 앞 AU 를 낸다.
+  d.push(pkt(4, 4000, false, p1), 400);
+  ASSERT_EQ(aus.size(), 1u);
+  d.push(pkt(5, 7000, false, p1), 500);
+  ASSERT_EQ(aus.size(), 2u);
+  EXPECT_EQ(aus[0].rx_us, 300);
+  EXPECT_EQ(aus[1].rx_us, 400);
+  EXPECT_EQ(aus[0].data, annexB({kSps, kPps, idr}));  // 파라미터셋은 IDR 앞에 한 번에 조립
+
+  // 풀 버퍼를 참조 카운트 프레임으로 감싸고, 마지막 참조가 사라지면 같은 버퍼가 풀로 돌아온다.
+  EXPECT_GE(aus[0].data.capacity(), 4096u);
+  const uint8_t* mem = aus[0].data.data();
+  nvr::Frame f;
+  f.data = std::move(aus[0].data);
+  auto shared = pool->share(std::move(f));
+  auto copy = shared;
+  shared.reset();
+  EXPECT_EQ(pool->freeCount(), 0u);
+  copy.reset();
+  ASSERT_EQ(pool->freeCount(), 1u);
+  EXPECT_EQ(pool->acquire().data(), mem);
 }
 
 TEST(Depacketizer, SequenceRestartIsFollowed) {
