@@ -102,14 +102,4 @@ extern const std::array<uint32_t, 64> kSha256K = {
 
 extern const std::array<uint16_t, 256> kGhashReduce = makeGhashReduce();
 
-extern const std::array<Region, 7> kIntegrityRegions = {{
-    {kAriaSb.data(), sizeof(kAriaSb)},
-    {kAriaT1.data(), sizeof(kAriaT1)},
-    {kAriaT2.data(), sizeof(kAriaT2)},
-    {kAriaC.data(), sizeof(kAriaC)},
-    {kLeaDelta.data(), sizeof(kLeaDelta)},
-    {kSha256K.data(), sizeof(kSha256K)},
-    {kGhashReduce.data(), sizeof(kGhashReduce)},
-}};
-
 }  // namespace kcrypto::tables

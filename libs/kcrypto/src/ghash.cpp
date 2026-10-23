@@ -64,10 +64,10 @@ void Ghash::init(const uint8_t h[16], bool allowAccel) {
 }
 
 void Ghash::clear() {
-  kc_secure_zero(mhi_, sizeof(mhi_));
-  kc_secure_zero(mlo_, sizeof(mlo_));
-  kc_secure_zero(h_, sizeof(h_));
-  accel_ = false;
+  secureZero(mhi_, sizeof(mhi_));
+  secureZero(mlo_, sizeof(mlo_));
+  secureZero(h_, sizeof(h_));
+  secureZero(&accel_, sizeof(accel_));
 }
 
 // y = y·H. Horner: Z = Z·x^8 ^ M[y_j] 를 마지막 바이트부터.
@@ -166,7 +166,7 @@ KC_TARGET_CLMUL void Ghash::updateClmul(uint8_t y[16], const uint8_t* data, size
     std::memcpy(last, data, n);
     const __m128i x = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(last)), bswap);
     acc = gfmul(_mm_xor_si128(acc, x), h);
-    kc_secure_zero(last, sizeof(last));
+    secureZero(last, sizeof(last));
   }
   _mm_storeu_si128(reinterpret_cast<__m128i*>(y), _mm_shuffle_epi8(acc, bswap));
 }

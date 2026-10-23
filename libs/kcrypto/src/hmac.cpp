@@ -3,7 +3,6 @@
 #include <cstring>
 
 #include <kcrypto/detail/bytes.hpp>
-#include <kcrypto/kcrypto.h>
 
 namespace kcrypto {
 
@@ -22,8 +21,8 @@ void Hmac::setKey(const uint8_t* key, size_t keyLen) {
   outer0_.reset();
   outer0_.update(pad, 64);
   cur_ = inner0_;
-  kc_secure_zero(k, sizeof(k));
-  kc_secure_zero(pad, sizeof(pad));
+  secureZero(k, sizeof(k));
+  secureZero(pad, sizeof(pad));
 }
 
 void Hmac::update(const uint8_t* m, size_t n) { cur_.update(m, n); }
@@ -34,7 +33,7 @@ void Hmac::final(uint8_t out[32]) {
   Sha256 o = outer0_;
   o.update(ih, 32);
   o.final(out);
-  kc_secure_zero(ih, sizeof(ih));
+  secureZero(ih, sizeof(ih));
   cur_ = inner0_;
 }
 
@@ -70,8 +69,8 @@ void pbkdf2Sha256(const uint8_t* pw, size_t pwLen, const uint8_t* salt, size_t s
     out += m;
     outLen -= m;
   }
-  kc_secure_zero(u, sizeof(u));
-  kc_secure_zero(t, sizeof(t));
+  secureZero(u, sizeof(u));
+  secureZero(t, sizeof(t));
 }
 
 }  // namespace kcrypto

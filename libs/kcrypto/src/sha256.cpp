@@ -3,7 +3,6 @@
 #include <cstring>
 
 #include <kcrypto/detail/bytes.hpp>
-#include <kcrypto/kcrypto.h>
 
 #include "tables.h"
 
@@ -52,7 +51,7 @@ void Sha256::compress(const uint8_t block[64]) {
   h_[5] += f;
   h_[6] += g;
   h_[7] += h;
-  kc_secure_zero(w, sizeof(w));
+  secureZero(w, sizeof(w));
 }
 
 void Sha256::update(const uint8_t* m, size_t n) {
@@ -95,10 +94,10 @@ void Sha256::final(uint8_t out[32]) {
 }
 
 void Sha256::clear() {
-  kc_secure_zero(h_, sizeof(h_));
-  kc_secure_zero(buf_, sizeof(buf_));
-  bufLen_ = 0;
-  total_ = 0;
+  secureZero(h_, sizeof(h_));
+  secureZero(buf_, sizeof(buf_));
+  secureZero(&bufLen_, sizeof(bufLen_));
+  secureZero(&total_, sizeof(total_));
 }
 
 void Sha256::hash(const uint8_t* m, size_t n, uint8_t out[32]) {

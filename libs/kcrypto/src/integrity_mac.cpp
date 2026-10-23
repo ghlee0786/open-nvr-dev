@@ -1,30 +1,40 @@
-// 무결성 시험의 측정 함수 — 라이브러리와 빌드 때 기대값을 만드는 kcrypto_integrity_gen 이 함께 쓴다.
-// kcrypto 는 정적 라이브러리라 "모듈 바이너리"가 실행 파일마다 다르므로, 모듈이 들고 다니는 상수 표
-// (S-box · 라운드 표 · 상수)를 측정 대상으로 삼는다 — 표가 메모리 · 바이너리에서 바뀌면 값이 달라진다.
-#include <kcrypto/detail/hmac.hpp>
-#include <kcrypto/kcrypto.h>
+// 무결성 시험의 측정 함수 — 모듈(kcrypto 공유 라이브러리)과 빌드 후 단계의 kcrypto_integrity_gen 이 함께 쓴다.
+#include "integrity_mac.h"
 
-#include "internal.h"
-#include "tables.h"
+#include <fstream>
+
+#include <kcrypto/detail/bytes.hpp>
+#include <kcrypto/detail/hmac.hpp>
 
 namespace kcrypto::internal {
 
-void integrityMac(uint8_t out[32]) {
-  static constexpr char kKey[] = "kcrypto-integrity-v1";
-  Hmac h(reinterpret_cast<const uint8_t*>(kKey), sizeof(kKey) - 1);
-  uint8_t buf[256];
-  for (const auto& r : tables::kIntegrityRegions) {
-    // volatile 로 읽어 컴파일러가 상수 표의 계산을 빌드 때 접어 버리지 못하게 한다.
-    const volatile uint8_t* p = static_cast<const volatile uint8_t*>(r.p);
-    for (size_t off = 0; off < r.n;) {
-      const size_t m = r.n - off < sizeof(buf) ? r.n - off : sizeof(buf);
-      for (size_t i = 0; i < m; ++i) buf[i] = p[off + i];
-      h.update(buf, m);
-      off += m;
-    }
+// 검증 기준의 무결성 시험은 "변조 탐지"가 목적이라 키는 비밀이 아니다(공개 고정값).
+static constexpr char kIntegrityKey[] = "kcrypto-integrity-v1";
+
+bool fileHmacSha256(const std::filesystem::path& file, uint8_t out[32]) {
+  std::ifstream f(file, std::ios::binary);
+  if (!f) return false;
+  Hmac h(reinterpret_cast<const uint8_t*>(kIntegrityKey), sizeof(kIntegrityKey) - 1);
+  char buf[64 * 1024];
+  while (f) {
+    f.read(buf, sizeof(buf));
+    const std::streamsize got = f.gcount();
+    if (got > 0) h.update(reinterpret_cast<const uint8_t*>(buf), static_cast<size_t>(got));
   }
+  if (f.bad()) return false;
   h.final(out);
-  kc_secure_zero(buf, sizeof(buf));
+  return true;
+}
+
+std::string toHex(const uint8_t* p, size_t n) {
+  static constexpr char kDigits[] = "0123456789abcdef";
+  std::string s;
+  s.reserve(2 * n);
+  for (size_t i = 0; i < n; ++i) {
+    s += kDigits[p[i] >> 4];
+    s += kDigits[p[i] & 15];
+  }
+  return s;
 }
 
 }  // namespace kcrypto::internal

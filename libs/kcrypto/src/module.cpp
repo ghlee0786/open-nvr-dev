@@ -9,6 +9,7 @@
 #include <string>
 
 #include <kcrypto/detail/aria.hpp>
+#include <kcrypto/detail/bytes.hpp>
 #include <kcrypto/detail/gcm.hpp>
 #include <kcrypto/detail/hmac.hpp>
 #include <kcrypto/detail/hmac_drbg.hpp>
@@ -115,18 +116,21 @@ kc_rc drbgOutput(uint8_t* out, size_t n) {
   return rc;
 }
 
-// g_mu 를 쥐고 부른다. 개발 빌드는 경고만, KC_STRICT_INTEGRITY 빌드는 실패로 본다.
-bool integrityPasses(std::string& why) {
-  if (kcrypto::internal::integrityMatches()) return true;
+// g_mu 를 쥐고 부른다. 개발 빌드는 경고만(warning 에 남긴다), KC_STRICT_INTEGRITY 빌드는 실패로 본다.
+bool integrityPasses(std::string& why, std::string& warning) {
+  std::string reason;
+  if (kcrypto::internal::integrityMatches(reason)) return true;
 #ifdef KC_STRICT_INTEGRITY
-  why = "자가시험 실패: 무결성 시험(모듈 HMAC-SHA256 불일치)";
+  (void)warning;
+  why = "자가시험 실패: " + reason;
   return false;
 #else
   (void)why;
-  static bool warned = false;
-  if (!warned) {
-    std::fputs("kcrypto 경고: 무결성 시험 불일치 — 개발 빌드라 계속한다(KC_STRICT_INTEGRITY 빌드는 ERROR)\n", stderr);
-    warned = true;
+  warning = "경고(개발 빌드라 계속함): " + reason;
+  static bool printed = false;
+  if (!printed) {
+    std::fprintf(stderr, "kcrypto %s\n", warning.c_str());
+    printed = true;
   }
   return true;
 #endif
@@ -170,8 +174,8 @@ kc_rc kc_init(void) {
   g_state.store(KC_STATE_SELF_TEST, std::memory_order_release);
   g_drbg.clear();
 
-  std::string why;
-  if (!kcrypto::internal::runKats(why) || !integrityPasses(why)) {
+  std::string why, warning;
+  if (!kcrypto::internal::runKats(why) || !integrityPasses(why, warning)) {
     enterError(why);
     return KC_ERR_SELFTEST;
   }
@@ -191,7 +195,7 @@ kc_rc kc_init(void) {
   kc_secure_zero(probe, sizeof(probe));
   if (rc != KC_OK) return rc;
 
-  g_lastError.clear();
+  g_lastError = warning;  // 개발 빌드의 무결성 불일치는 APPROVED 이면서 경고로 남는다
   g_state.store(KC_STATE_APPROVED, std::memory_order_release);
   return KC_OK;
 }
@@ -210,12 +214,17 @@ kc_rc kc_selftest(void) {
   std::lock_guard<std::mutex> lock(g_mu);
   if (!approved()) return KC_ERR_STATE;
   // 운영 중 재시험은 상태를 SELF_TEST 로 내리지 않는다 — 녹화 스레드의 암호화가 그동안 거부되지 않게.
-  std::string why;
-  if (!kcrypto::internal::runKats(why) || !integrityPasses(why)) {
+  std::string why, warning;
+  if (!kcrypto::internal::runKats(why) || !integrityPasses(why, warning)) {
     enterError(why);
     return KC_ERR_SELFTEST;
   }
   return KC_OK;
+}
+
+const char* kc_module_info(void) {
+  // KC_MODULE_VERSION · KC_BUILD_ID 는 CMake 가 구성 때 넣는다(버전 · git 해시 또는 날짜).
+  return "kcrypto " KC_MODULE_VERSION " " KC_BUILD_ID " approved-only";
 }
 
 kc_rc kc_random(uint8_t* out, size_t n) {
@@ -295,6 +304,8 @@ kc_rc kc_aead_open(kc_aead_ctx* ctx, const uint8_t nonce[12], const uint8_t* aad
 void kc_aead_free(kc_aead_ctx* ctx) {
   delete ctx;  // Gcm 소멸자가 키 스케줄 · GHASH 표를 지운다
 }
+
+void kc_secure_zero(void* p, size_t n) { kcrypto::secureZero(p, n); }
 
 kc_rc kc_aead_encrypt(kc_suite s, const uint8_t* key, const uint8_t nonce[12], const uint8_t* aad, size_t aadn,
                       const uint8_t* in, size_t n, uint8_t* out, uint8_t tag[16]) {
