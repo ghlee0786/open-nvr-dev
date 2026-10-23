@@ -65,6 +65,22 @@ struct DrbgVec {
   const char* returned;
 };
 
+// CAVP ECC CDH: 상대 공개키 QCAVS 와 내 개인키 dIUT → 내 공개키 QIUT · 공유 비밀 ZIUT.
+struct EcdhVec {
+  const char* d;
+  const char* peer;
+  const char* pub;
+  const char* z;
+};
+
+// CAVP KBKDF 카운터 모드: KO = KDF(KI, FixedInputData), 길이 L 비트.
+struct KbkdfVec {
+  unsigned bits;
+  const char* ki;
+  const char* fixed;
+  const char* ko;
+};
+
 #include "kat_vectors.inc"
 
 }  // namespace kctest

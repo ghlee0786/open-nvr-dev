@@ -51,6 +51,23 @@ TEST(KcApi, AeadParameterChecks) {
   kc_aead_free(nullptr);
 }
 
+// 형상 식별: "kcrypto <버전> <빌드 식별자> <검증대상 모드>" — 상태와 관계없이 읽힌다.
+TEST(KcApi, ModuleInfoIdentifiesBuild) {
+  const std::string info = kc_module_info();
+  std::vector<std::string> parts;
+  for (size_t pos = 0; pos <= info.size();) {
+    const size_t sp = info.find(' ', pos);
+    parts.push_back(info.substr(pos, sp == std::string::npos ? std::string::npos : sp - pos));
+    if (sp == std::string::npos) break;
+    pos = sp + 1;
+  }
+  ASSERT_EQ(parts.size(), 4u) << info;
+  EXPECT_EQ(parts[0], "kcrypto");
+  EXPECT_FALSE(parts[1].empty());
+  EXPECT_FALSE(parts[2].empty());
+  EXPECT_EQ(parts[3], "approved-only");
+}
+
 TEST(KcApi, SecureZeroClearsBuffer) {
   uint8_t buf[64];
   std::memset(buf, 0x5a, sizeof(buf));

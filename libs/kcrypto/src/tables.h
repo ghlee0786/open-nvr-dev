@@ -1,4 +1,4 @@
-// kcrypto 내부 상수 표. 모두 tables.cpp 한 곳에 두어 무결성 시험이 같은 바이트를 HMAC 한다.
+// kcrypto 내부 상수 표(tables.cpp).
 #pragma once
 
 #include <array>
@@ -27,12 +27,5 @@ extern const std::array<uint32_t, 64> kSha256K;
 
 // GHASH 8비트 표 방식에서 Z·x^8 할 때 밀려난 바이트의 감산 값(상위 16비트).
 extern const std::array<uint16_t, 256> kGhashReduce;
-
-// 무결성 시험 대상 영역(위 표 전부).
-struct Region {
-  const void* p;
-  size_t n;
-};
-extern const std::array<Region, 7> kIntegrityRegions;
 
 }  // namespace kcrypto::tables

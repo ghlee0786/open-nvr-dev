@@ -9,10 +9,12 @@
 #include <string>
 
 #include <kcrypto/detail/aria.hpp>
+#include <kcrypto/detail/bytes.hpp>
 #include <kcrypto/detail/gcm.hpp>
 #include <kcrypto/detail/hmac.hpp>
 #include <kcrypto/detail/hmac_drbg.hpp>
 #include <kcrypto/detail/lea.hpp>
+#include <kcrypto/detail/p256.hpp>
 #include <kcrypto/detail/sha256.hpp>
 #include <kcrypto/kcrypto.h>
 #include <kcrypto/kcrypto_test.h>
@@ -115,18 +117,21 @@ kc_rc drbgOutput(uint8_t* out, size_t n) {
   return rc;
 }
 
-// g_mu 를 쥐고 부른다. 개발 빌드는 경고만, KC_STRICT_INTEGRITY 빌드는 실패로 본다.
-bool integrityPasses(std::string& why) {
-  if (kcrypto::internal::integrityMatches()) return true;
+// g_mu 를 쥐고 부른다. 개발 빌드는 경고만(warning 에 남긴다), KC_STRICT_INTEGRITY 빌드는 실패로 본다.
+bool integrityPasses(std::string& why, std::string& warning) {
+  std::string reason;
+  if (kcrypto::internal::integrityMatches(reason)) return true;
 #ifdef KC_STRICT_INTEGRITY
-  why = "자가시험 실패: 무결성 시험(모듈 HMAC-SHA256 불일치)";
+  (void)warning;
+  why = "자가시험 실패: " + reason;
   return false;
 #else
   (void)why;
-  static bool warned = false;
-  if (!warned) {
-    std::fputs("kcrypto 경고: 무결성 시험 불일치 — 개발 빌드라 계속한다(KC_STRICT_INTEGRITY 빌드는 ERROR)\n", stderr);
-    warned = true;
+  warning = "경고(개발 빌드라 계속함): " + reason;
+  static bool printed = false;
+  if (!printed) {
+    std::fprintf(stderr, "kcrypto %s\n", warning.c_str());
+    printed = true;
   }
   return true;
 #endif
@@ -170,8 +175,8 @@ kc_rc kc_init(void) {
   g_state.store(KC_STATE_SELF_TEST, std::memory_order_release);
   g_drbg.clear();
 
-  std::string why;
-  if (!kcrypto::internal::runKats(why) || !integrityPasses(why)) {
+  std::string why, warning;
+  if (!kcrypto::internal::runKats(why) || !integrityPasses(why, warning)) {
     enterError(why);
     return KC_ERR_SELFTEST;
   }
@@ -191,7 +196,7 @@ kc_rc kc_init(void) {
   kc_secure_zero(probe, sizeof(probe));
   if (rc != KC_OK) return rc;
 
-  g_lastError.clear();
+  g_lastError = warning;  // 개발 빌드의 무결성 불일치는 APPROVED 이면서 경고로 남는다
   g_state.store(KC_STATE_APPROVED, std::memory_order_release);
   return KC_OK;
 }
@@ -210,12 +215,17 @@ kc_rc kc_selftest(void) {
   std::lock_guard<std::mutex> lock(g_mu);
   if (!approved()) return KC_ERR_STATE;
   // 운영 중 재시험은 상태를 SELF_TEST 로 내리지 않는다 — 녹화 스레드의 암호화가 그동안 거부되지 않게.
-  std::string why;
-  if (!kcrypto::internal::runKats(why) || !integrityPasses(why)) {
+  std::string why, warning;
+  if (!kcrypto::internal::runKats(why) || !integrityPasses(why, warning)) {
     enterError(why);
     return KC_ERR_SELFTEST;
   }
   return KC_OK;
+}
+
+const char* kc_module_info(void) {
+  // KC_MODULE_VERSION · KC_BUILD_ID 는 CMake 가 구성 때 넣는다(버전 · git 해시 또는 날짜).
+  return "kcrypto " KC_MODULE_VERSION " " KC_BUILD_ID " approved-only";
 }
 
 kc_rc kc_random(uint8_t* out, size_t n) {
@@ -294,6 +304,54 @@ kc_rc kc_aead_open(kc_aead_ctx* ctx, const uint8_t nonce[12], const uint8_t* aad
 
 void kc_aead_free(kc_aead_ctx* ctx) {
   delete ctx;  // Gcm 소멸자가 키 스케줄 · GHASH 표를 지운다
+}
+
+void kc_secure_zero(void* p, size_t n) { kcrypto::secureZero(p, n); }
+
+kc_rc kc_ecdh_p256_keygen(uint8_t priv[32], uint8_t pub[65]) {
+  if (!approved()) return KC_ERR_STATE;
+  if (priv == nullptr || pub == nullptr) return KC_ERR_PARAM;
+  uint8_t d[32];
+  {
+    std::lock_guard<std::mutex> lock(g_mu);
+    if (!approved()) return KC_ERR_STATE;
+    // FIPS 186-4 B.4.2(시험 후보 버리기): [1, n-1] 밖이면 다시 뽑는다(확률 약 2^-32).
+    do {
+      const kc_rc rc = drbgOutput(d, sizeof(d));
+      if (rc != KC_OK) return rc;
+    } while (!kcrypto::p256::validPrivateKey(d));
+  }
+  // 쌍 일치 시험(SP 800-56A 5.6.2.1.4): 공개키를 한 번 더 계산해 같은지, 곡선 위의 점인지 본다.
+  uint8_t check[65];
+  const bool ok = kcrypto::p256::publicKey(d, pub) && kcrypto::p256::publicKey(d, check) &&
+                  std::memcmp(pub, check, sizeof(check)) == 0 && kcrypto::p256::validPublicKey(pub);
+  if (!ok) {
+    kc_secure_zero(d, sizeof(d));
+    kc_secure_zero(pub, 65);
+    std::lock_guard<std::mutex> lock(g_mu);
+    enterError("조건부 시험 실패: ECDH P-256 키 쌍 일치 시험");
+    return KC_ERR_SELFTEST;
+  }
+  std::memcpy(priv, d, sizeof(d));
+  kc_secure_zero(d, sizeof(d));
+  return KC_OK;
+}
+
+kc_rc kc_ecdh_p256_shared(const uint8_t priv[32], const uint8_t peer_pub[65], uint8_t out[32]) {
+  if (!approved()) return KC_ERR_STATE;
+  if (priv == nullptr || peer_pub == nullptr || out == nullptr) return KC_ERR_PARAM;
+  return kcrypto::p256::sharedSecret(priv, peer_pub, out) ? KC_OK : KC_ERR_PARAM;
+}
+
+kc_rc kc_kbkdf_hmac_sha256(const uint8_t* key, size_t keylen, const uint8_t* label, size_t labellen,
+                           const uint8_t* context, size_t ctxlen, uint8_t* out, size_t outlen) {
+  if (!approved()) return KC_ERR_STATE;
+  // L(비트)이 고정 입력의 32비트 칸에 들어가야 한다.
+  if (key == nullptr || keylen == 0 || (labellen > 0 && label == nullptr) || (ctxlen > 0 && context == nullptr) ||
+      out == nullptr || outlen == 0 || outlen >= (size_t{1} << 29))
+    return KC_ERR_PARAM;
+  kcrypto::kbkdfHmacSha256(key, keylen, label, labellen, context, ctxlen, out, outlen);
+  return KC_OK;
 }
 
 kc_rc kc_aead_encrypt(kc_suite s, const uint8_t* key, const uint8_t nonce[12], const uint8_t* aad, size_t aadn,

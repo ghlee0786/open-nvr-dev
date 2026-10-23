@@ -3,6 +3,8 @@
 #ifndef KCRYPTO_KCRYPTO_TEST_H
 #define KCRYPTO_KCRYPTO_TEST_H
 
+#include <kcrypto/kcrypto.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -14,7 +16,7 @@ enum {
   KC_INJECT_ENTROPY = 3       /* 엔트로피 소스가 고정값을 내 건강 시험이 실패하게 */
 };
 
-void kc_test_inject_failure(int what);
+KC_API void kc_test_inject_failure(int what);
 
 #ifdef __cplusplus
 }

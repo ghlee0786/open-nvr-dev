@@ -2,8 +2,8 @@
 
 #include <cstring>
 
+#include <kcrypto/detail/bytes.hpp>
 #include <kcrypto/detail/hmac.hpp>
-#include <kcrypto/kcrypto.h>
 
 namespace kcrypto {
 
@@ -53,9 +53,9 @@ bool HmacDrbg::generate(uint8_t* out, size_t n, const uint8_t* addl, size_t addl
 }
 
 void HmacDrbg::clear() {
-  kc_secure_zero(k_, sizeof(k_));
-  kc_secure_zero(v_, sizeof(v_));
-  counter_ = 0;
+  secureZero(k_, sizeof(k_));
+  secureZero(v_, sizeof(v_));
+  secureZero(&counter_, sizeof(counter_));
 }
 
 }  // namespace kcrypto

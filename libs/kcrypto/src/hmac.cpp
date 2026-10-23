@@ -1,9 +1,9 @@
 #include <kcrypto/detail/hmac.hpp>
 
 #include <cstring>
+#include <vector>
 
 #include <kcrypto/detail/bytes.hpp>
-#include <kcrypto/kcrypto.h>
 
 namespace kcrypto {
 
@@ -22,8 +22,8 @@ void Hmac::setKey(const uint8_t* key, size_t keyLen) {
   outer0_.reset();
   outer0_.update(pad, 64);
   cur_ = inner0_;
-  kc_secure_zero(k, sizeof(k));
-  kc_secure_zero(pad, sizeof(pad));
+  secureZero(k, sizeof(k));
+  secureZero(pad, sizeof(pad));
 }
 
 void Hmac::update(const uint8_t* m, size_t n) { cur_.update(m, n); }
@@ -34,7 +34,7 @@ void Hmac::final(uint8_t out[32]) {
   Sha256 o = outer0_;
   o.update(ih, 32);
   o.final(out);
-  kc_secure_zero(ih, sizeof(ih));
+  secureZero(ih, sizeof(ih));
   cur_ = inner0_;
 }
 
@@ -70,8 +70,36 @@ void pbkdf2Sha256(const uint8_t* pw, size_t pwLen, const uint8_t* salt, size_t s
     out += m;
     outLen -= m;
   }
-  kc_secure_zero(u, sizeof(u));
-  kc_secure_zero(t, sizeof(t));
+  secureZero(u, sizeof(u));
+  secureZero(t, sizeof(t));
+}
+
+void kbkdfHmacSha256Fixed(const uint8_t* key, size_t keyLen, const uint8_t* fixed, size_t fixedLen, uint8_t* out,
+                          size_t outLen) {
+  Hmac prf(key, keyLen);
+  uint8_t k[32], idx[4];
+  for (uint32_t i = 1; outLen > 0; ++i) {
+    detail::storeBe32(idx, i);
+    prf.update(idx, 4);
+    prf.update(fixed, fixedLen);
+    prf.final(k);
+    const size_t m = outLen < 32 ? outLen : 32;
+    std::memcpy(out, k, m);
+    out += m;
+    outLen -= m;
+  }
+  secureZero(k, sizeof(k));
+}
+
+void kbkdfHmacSha256(const uint8_t* key, size_t keyLen, const uint8_t* label, size_t labelLen, const uint8_t* context,
+                     size_t contextLen, uint8_t* out, size_t outLen) {
+  std::vector<uint8_t> fixed(labelLen + 1 + contextLen + 4);
+  if (labelLen > 0) std::memcpy(fixed.data(), label, labelLen);
+  fixed[labelLen] = 0x00;
+  if (contextLen > 0) std::memcpy(fixed.data() + labelLen + 1, context, contextLen);
+  detail::storeBe32(fixed.data() + labelLen + 1 + contextLen, static_cast<uint32_t>(outLen * 8));
+  kbkdfHmacSha256Fixed(key, keyLen, fixed.data(), fixed.size(), out, outLen);
+  secureZero(fixed.data(), fixed.size());  // Context 에 세션 식별 값이 들어올 수 있다
 }
 
 }  // namespace kcrypto

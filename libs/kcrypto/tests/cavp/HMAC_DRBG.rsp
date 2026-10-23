@@ -1,0 +1,30 @@
+# kcrypto_cavp 형식 견본 — NIST CAVP drbgtestvectors.zip pr_false/HMAC_DRBG.rsp [SHA-256] 첫 묶음 COUNT 0~1 원문
+# (ALG 는 파일 이름에서, 반환 길이는 머리 줄 ReturnedBitsLen 에서 정한다)
+
+[SHA-256]
+[PredictionResistance = False]
+[EntropyInputLen = 256]
+[NonceLen = 128]
+[PersonalizationStringLen = 0]
+[AdditionalInputLen = 0]
+[ReturnedBitsLen = 1024]
+
+COUNT = 0
+EntropyInput = 06032cd5eed33f39265f49ecb142c511da9aff2af71203bffaf34a9ca5bd9c0d
+Nonce = 0e66f71edc43e42a45ad3c6fc6cdc4df
+PersonalizationString =
+EntropyInputReseed = 01920a4e669ed3a85ae8a33b35a74ad7fb2a6bb4cf395ce00334a9c9a5a5d552
+AdditionalInputReseed =
+AdditionalInput =
+AdditionalInput =
+ReturnedBits = 76fc79fe9b50beccc991a11b5635783a83536add03c157fb30645e611c2898bb2b1bc215000209208cd506cb28da2a51bdb03826aaf2bd2335d576d519160842e7158ad0949d1a9ec3e66ea1b1a064b005de914eac2e9d4f2d72a8616a80225422918250ff66a41bd2f864a6a38cc5b6499dc43f7f2bd09e1e0f8f5885935124
+
+COUNT = 1
+EntropyInput = aadcf337788bb8ac01976640726bc51635d417777fe6939eded9ccc8a378c76a
+Nonce = 9ccc9d80c89ac55a8cfe0f99942f5a4d
+PersonalizationString =
+EntropyInputReseed = 03a57792547e0c98ea1776e4ba80c007346296a56a270a35fd9ea2845c7e81e2
+AdditionalInputReseed =
+AdditionalInput =
+AdditionalInput =
+ReturnedBits = 17d09f40a43771f4a2f0db327df637dea972bfff30c98ebc8842dc7a9e3d681c61902f71bffaf5093607fbfba9674a70d048e562ee88f027f630a78522ec6f706bb44ae130e05c8d7eac668bf6980d99b4c0242946452399cb032cc6f9fd96284709bd2fa565b9eb9f2004be6c9ea9ff9128c3f93b60dc30c5fc8587a10de68c

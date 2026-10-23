@@ -1,7 +1,6 @@
 #include <kcrypto/detail/lea.hpp>
 
 #include <kcrypto/detail/bytes.hpp>
-#include <kcrypto/kcrypto.h>
 
 #include "tables.h"
 
@@ -51,7 +50,7 @@ bool Lea::setKey(const uint8_t* key, size_t keyLen) {
       }
     }
   }
-  kc_secure_zero(t, sizeof(t));
+  secureZero(t, sizeof(t));
   return true;
 }
 
@@ -139,8 +138,8 @@ void Lea::decryptBlock(const uint8_t in[16], uint8_t out[16]) const {
 }
 
 void Lea::clear() {
-  kc_secure_zero(rk_, sizeof(rk_));
-  rounds_ = 0;
+  secureZero(rk_, sizeof(rk_));
+  secureZero(&rounds_, sizeof(rounds_));
 }
 
 }  // namespace kcrypto

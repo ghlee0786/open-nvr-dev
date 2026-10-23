@@ -6,7 +6,6 @@
 #include <cstring>
 
 #include <kcrypto/detail/bytes.hpp>
-#include <kcrypto/kcrypto.h>
 
 namespace kcrypto {
 
@@ -77,7 +76,7 @@ void ctrXor(const Cipher& c, uint8_t ctr[16], const uint8_t* in, size_t n, uint8
       out += 64;
       n -= 64;
     }
-    kc_secure_zero(ctrs, sizeof(ctrs));
+    secureZero(ctrs, sizeof(ctrs));
   }
   while (n > 0) {
     c.encryptBlock(ctr, ks);
@@ -88,7 +87,7 @@ void ctrXor(const Cipher& c, uint8_t ctr[16], const uint8_t* in, size_t n, uint8
     out += m;
     n -= m;
   }
-  kc_secure_zero(ks, sizeof(ks));
+  secureZero(ks, sizeof(ks));
 }
 
 template <class Cipher>
@@ -109,7 +108,7 @@ class Gcm {
     uint8_t h[16] = {};
     c_.encryptBlock(h, h);
     g_.init(h, allowAccel);
-    kc_secure_zero(h, sizeof(h));
+    secureZero(h, sizeof(h));
     return true;
   }
 
@@ -130,8 +129,8 @@ class Gcm {
       n -= m;
     }
     finishLen(nonce, aadn, total, y, tag);
-    kc_secure_zero(ctr, sizeof(ctr));
-    kc_secure_zero(y, sizeof(y));
+    secureZero(ctr, sizeof(ctr));
+    secureZero(y, sizeof(y));
   }
 
   // 태그가 맞으면 true. 틀리면 out 을 0 으로 지우고 false — 복호문은 태그 확인 뒤에만 쓴다.
@@ -144,16 +143,16 @@ class Gcm {
     finishLen(nonce, aadn, n, y, expect);
     uint8_t diff = 0;
     for (int i = 0; i < 16; ++i) diff |= static_cast<uint8_t>(expect[i] ^ tag[i]);
-    kc_secure_zero(expect, sizeof(expect));
-    kc_secure_zero(y, sizeof(y));
+    secureZero(expect, sizeof(expect));
+    secureZero(y, sizeof(y));
     if (diff != 0) {
-      if (n > 0) kc_secure_zero(out, n);
+      if (n > 0) secureZero(out, n);
       return false;
     }
     uint8_t ctr[16];
     initCounter(nonce, ctr);
     ctrXor(c_, ctr, in, n, out);
-    kc_secure_zero(ctr, sizeof(ctr));
+    secureZero(ctr, sizeof(ctr));
     return true;
   }
 
@@ -188,7 +187,7 @@ class Gcm {
     j0[15] = 1;
     c_.encryptBlock(j0, j0);
     for (int i = 0; i < 16; ++i) tag[i] = static_cast<uint8_t>(y[i] ^ j0[i]);
-    kc_secure_zero(j0, sizeof(j0));
+    secureZero(j0, sizeof(j0));
   }
 
   Cipher c_;
