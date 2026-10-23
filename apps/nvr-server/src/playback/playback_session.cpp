@@ -46,12 +46,13 @@ class CameraReader {
     std::vector<uint8_t> msg;
   };
 
-  CameraReader(store::RecIndex& index, store::KeyRing& keys, std::string camera, int stream, uint32_t sub_id,
-               int64_t floor_us, int64_t ceil_us)
+  CameraReader(store::RecIndex& index, store::KeyRing& keys, std::string camera, int stream, uint32_t parent_id,
+               uint32_t sub_id, int64_t floor_us, int64_t ceil_us)
       : index_(index),
         keys_(keys),
         camera_(std::move(camera)),
         stream_(stream),
+        parent_id_(parent_id),
         sub_id_(sub_id),
         floor_(floor_us),
         ceil_(ceil_us) {}
@@ -97,6 +98,7 @@ class CameraReader {
   store::KeyRing& keys_;
   std::string camera_;
   int stream_;
+  uint32_t parent_id_;
   uint32_t sub_id_;
   int64_t floor_;
   int64_t ceil_;  // 이보다 늦은 프레임에 닿으면 끝(GAP null + EOS)
@@ -126,6 +128,7 @@ void CameraReader::warn(const char* msg, uint64_t offset) {
 void CameraReader::pushInfo() {
   json j{{"stream_id", sub_id_},
          {"camera", camera_},
+         {"parent_stream_id", parent_id_},
          {"codec", nvr::codecName(params_.codec)},
          {"width", params_.width},
          {"height", params_.height},
@@ -479,7 +482,8 @@ PlaybackSession::PlaybackSession(store::RecIndex& index, store::KeyRing& keys, O
     const int64_t floor = i < opts_.floor_us.size() ? opts_.floor_us[i] : kMinUs;
     const int64_t ceil = i < opts_.ceil_us.size() ? opts_.ceil_us[i] : kMaxUs;
     readers_.push_back(
-        std::make_unique<CameraReader>(index_, keys_, opts_.cameras[i], opts_.stream, subStreamId(i), floor, ceil));
+        std::make_unique<CameraReader>(index_, keys_, opts_.cameras[i], opts_.stream, opts_.stream_id,
+                                       subStreamId(i), floor, ceil));
   }
 }
 

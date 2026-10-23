@@ -6,7 +6,6 @@
 #include <array>
 #include <atomic>
 #include <chrono>
-#include <cstring>
 #include <deque>
 #include <limits>
 #include <map>
@@ -33,7 +32,6 @@ constexpr size_t kMaxQueueBytes = 2u << 20;  // 송신 큐 상한(PRD R13)
 constexpr auto kPingInterval = std::chrono::seconds(5);
 constexpr auto kIdleTimeout = std::chrono::seconds(15);
 constexpr int64_t kMaxLiveBacklogUs = 300'000;  // 라이브 송신 큐 상한(PRD R18 3): 300 ms 분량
-constexpr size_t kTxOffset = proto::kHeaderSize + proto::kFrameMetaSize + 8;  // FRAME 메시지 안 tx_us 위치
 
 int64_t steadyUs() {
   return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch())
@@ -42,24 +40,6 @@ int64_t steadyUs() {
 
 void putI64(uint8_t* p, int64_t v) {
   for (int i = 0; i < 8; ++i) p[i] = static_cast<uint8_t>(static_cast<uint64_t>(v) >> (8 * i));
-}
-
-int64_t getI64(const uint8_t* p) {
-  uint64_t v = 0;
-  for (int i = 7; i >= 0; --i) v = (v << 8) | p[i];
-  return static_cast<int64_t>(v);
-}
-
-// 라이브 FRAME: 16B 메타 · i64 rx_us · i64 tx_us(보낼 때 채움) · Annex-B
-std::vector<uint8_t> encodeLiveFrame(uint32_t sid, const proto::FrameMeta& meta, int64_t rx_us,
-                                     std::span<const uint8_t> annexb) {
-  std::vector<uint8_t> payload(proto::kFrameMetaSize + 16 + annexb.size(), 0);
-  putI64(payload.data(), meta.ts_us);
-  for (int i = 0; i < 4; ++i) payload[8 + i] = static_cast<uint8_t>(meta.frame_flags >> (8 * i));
-  payload[12] = static_cast<uint8_t>(meta.codec);
-  putI64(payload.data() + 16, rx_us);
-  if (!annexb.empty()) std::memcpy(payload.data() + 32, annexb.data(), annexb.size());
-  return proto::encode(proto::MsgType::Frame, sid, payload, kMsgFlagFrameTimes);
 }
 
 // 최근 표본(링)으로 지연 분포를 낸다.
@@ -117,18 +97,6 @@ json liveInfo(uint32_t sid, const std::string& camera, const nvr::StreamParams* 
 }
 
 }  // namespace
-
-std::optional<DecodedFrame> decodeFrameMessage(const proto::Message& m) {
-  auto f = proto::decodeFrame(m.payload);
-  if (!f) return std::nullopt;
-  DecodedFrame out{f->first, std::nullopt, f->second};
-  if (m.header.flags & kMsgFlagFrameTimes) {
-    if (out.data.size() < 16) return std::nullopt;
-    out.times = std::make_pair(getI64(out.data.data()), getI64(out.data.data() + 8));
-    out.data = out.data.subspan(16);
-  }
-  return out;
-}
 
 class Connection : public std::enable_shared_from_this<Connection> {
  public:
@@ -219,9 +187,10 @@ class Connection : public std::enable_shared_from_this<Connection> {
   void write() {
     writing_ = true;
     const Out& out = wq_.front();
-    if (out.live && out.buf->size() >= kTxOffset + 8) {
-      const int64_t tx = nvr::nowUs();
-      putI64(out.buf->data() + kTxOffset, tx);
+    if (out.live && out.buf->size() >= proto::kFrameTxOffset + 8) {
+      // rx_us 와 같은 단조 시계 — 벽시계가 바뀌어도 tx − rx 가 튀지 않는다.
+      const int64_t tx = nvr::monotonicUs();
+      putI64(out.buf->data() + proto::kFrameTxOffset, tx);
       if (out.rx_us) latency_.add(tx - out.rx_us);
     }
     auto buf = out.buf;
@@ -354,8 +323,9 @@ class Connection : public std::enable_shared_from_this<Connection> {
           uint32_t flags = 0;
           if (f.key) flags |= proto::kFrameKey;
           if (f.discontinuity) flags |= proto::kFrameDiscontinuity;
-          if (d.catch_up) flags |= kFrameCatchUp;
-          self->send(encodeLiveFrame(sid, {f.ts_us, flags, f.codec}, d.rx_us, f.data), true,
+          if (d.catch_up) flags |= proto::kFrameCatchUp;
+          // tx_us 는 write() 가 송신 직전에 채운다.
+          self->send(proto::encodeFrame(sid, {f.ts_us, flags, f.codec, std::pair{d.rx_us, int64_t{0}}}, f.data), true,
                      d.catch_up ? 0 : d.rx_us);
           return true;
         });

@@ -5,7 +5,6 @@ find_package(unofficial-sqlite3 CONFIG REQUIRED)
 
 nvr_server_test(nvr_server_integration_test
   SOURCES server_env.cpp e2e_test.cpp permissions_test.cpp cluster_test.cpp
-  # nvrsrv_media 는 FRAME 메시지 해석(decodeFrameMessage)에만 쓴다.
-  DEPS nvrsrv_media httplib::httplib asio::asio unofficial::sqlite3::sqlite3)
+  DEPS nvrcore httplib::httplib asio::asio unofficial::sqlite3::sqlite3)
 target_compile_definitions(nvr_server_integration_test PRIVATE NVR_SERVER_EXE="$<TARGET_FILE:nvr-server>")
 add_dependencies(nvr_server_integration_test nvr-server)

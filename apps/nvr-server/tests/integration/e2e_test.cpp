@@ -221,12 +221,12 @@ TEST_P(EndToEnd, RecordsLiveAndPlaysBackThroughServerProcess) {
   // 1x: 모든 프레임(키가 아닌 것도)이 시각 순으로 온다.
   mc.send(proto::MsgType::OpenPlayback, {{"stream_id", 2}, {"cameras", {id}}, {"start_us", rec_from + kSec}, {"speed", 1.0}});
   auto info = mc.next([](const proto::Message& m) {
-    return isType(m, proto::MsgType::StreamInfo, 2001) || m.header.type == proto::MsgType::Error;
+    return isType(m, proto::MsgType::StreamInfo, playbackSubId(2)) || m.header.type == proto::MsgType::Error;
   });
   ASSERT_TRUE(info);
   ASSERT_EQ(info->header.type, proto::MsgType::StreamInfo) << info->json().dump();
   EXPECT_EQ(info->json()["codec"], nvr::codecName(codec));
-  auto normal = collectFrames(mc, 2001, 20);
+  auto normal = collectFrames(mc, playbackSubId(2), 20);
   ASSERT_EQ(normal.size(), 20u);
   EXPECT_TRUE(normal.front().key());
   EXPECT_LE(normal.front().ts_us, rec_from + kSec);
@@ -241,10 +241,10 @@ TEST_P(EndToEnd, RecordsLiveAndPlaysBackThroughServerProcess) {
   const int64_t seek_to = rec_from + 5 * kSec + kSec / 2;
   mc.send(proto::MsgType::Control, {{"stream_id", 2}, {"op", "seek"}, {"value", seek_to}});
   auto sinfo = mc.next([&](const proto::Message& m) {
-    return isType(m, proto::MsgType::StreamInfo, 2001) && m.json().value("display_from_us", int64_t{0}) == seek_to;
+    return isType(m, proto::MsgType::StreamInfo, playbackSubId(2)) && m.json().value("display_from_us", int64_t{0}) == seek_to;
   });
   ASSERT_TRUE(sinfo);
-  auto after_seek = collectFrames(mc, 2001, 1);
+  auto after_seek = collectFrames(mc, playbackSubId(2), 1);
   ASSERT_EQ(after_seek.size(), 1u);
   EXPECT_TRUE(after_seek[0].key());
   EXPECT_LE(after_seek[0].ts_us, seek_to);
@@ -253,7 +253,7 @@ TEST_P(EndToEnd, RecordsLiveAndPlaysBackThroughServerProcess) {
 
   // 8x: I-frame 만
   mc.send(proto::MsgType::OpenPlayback, {{"stream_id", 3}, {"cameras", {id}}, {"start_us", rec_from}, {"speed", 8.0}});
-  auto fast = collectFrames(mc, 3001, 6);
+  auto fast = collectFrames(mc, playbackSubId(3), 6);
   ASSERT_GE(fast.size(), 3u);
   for (size_t i = 0; i < fast.size(); ++i) {
     EXPECT_TRUE(fast[i].key()) << i;
@@ -264,7 +264,7 @@ TEST_P(EndToEnd, RecordsLiveAndPlaysBackThroughServerProcess) {
   // −8: I-frame 만 시각 내림차순
   mc.send(proto::MsgType::OpenPlayback,
           {{"stream_id", 4}, {"cameras", {id}}, {"start_us", rec_to - kSec}, {"speed", -8.0}});
-  auto back = collectFrames(mc, 4001, 6);
+  auto back = collectFrames(mc, playbackSubId(4), 6);
   ASSERT_GE(back.size(), 3u);
   for (size_t i = 0; i < back.size(); ++i) {
     EXPECT_TRUE(back[i].key()) << i;

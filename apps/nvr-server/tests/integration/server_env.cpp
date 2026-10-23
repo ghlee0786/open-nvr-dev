@@ -4,8 +4,6 @@
 #include <sstream>
 #include <stdexcept>
 
-#include "media/media_server.h"
-
 namespace itest {
 
 Reply http(uint16_t port, const std::string& method, const std::string& path, const std::string& token,
@@ -181,9 +179,9 @@ void MediaClient::loop() {
 
 std::optional<FrameInfo> frameOf(const proto::Message& m) {
   if (m.header.type != proto::MsgType::Frame) return std::nullopt;
-  auto d = nvr::server::media::decodeFrameMessage(m);
+  auto d = proto::decodeFrame(m.header, m.payload);
   if (!d) return std::nullopt;
-  return FrameInfo{d->meta.ts_us, d->meta.frame_flags, d->meta.codec};
+  return FrameInfo{d->first.ts_us, d->first.frame_flags, d->first.codec};
 }
 
 }  // namespace itest

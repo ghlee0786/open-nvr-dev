@@ -28,6 +28,10 @@ struct Frame {
   Track track = Track::Video;
   std::vector<uint8_t> data;
   bool discontinuity = false;
+  // 이 AU 의 마지막 RTP 패킷 수신 시각 — 서버 단조 시계(nvr::monotonicUs). 0 = 모름(LiveHub 가 도착 시각으로 채운다).
+  int64_t rx_us = 0;
+  // 서버 시계가 NTP 와 맞지 않은 동안 받은 프레임(PRD R2 · 레코드 CLOCK_UNSYNCED). 채우는 쪽은 수집 · 녹화다.
+  bool clock_unsynced = false;
 };
 
 // extradata 는 Annex-B VPS/SPS/PPS 이다.
