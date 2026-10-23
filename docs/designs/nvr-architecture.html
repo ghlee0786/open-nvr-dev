@@ -1,0 +1,784 @@
+<title>NVR 시스템 아키텍처</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<style>
+/* 레이아웃: 기술 도면철 — 표제란 + 도면 번호가 붙은 그림들을 위에서 아래로. 격자 바탕은 제도 용지. */
+:root {
+  --paper: #F6F8FA; --panel: #FFFFFF; --panel2: #EEF2F6; --ink: #15202B; --ink2: #42505E; --ink3: #5F6C79;
+  --rule: #C9D2DB; --grid: #E4E9EE; --live: #2F6BC4; --rec: #C2661C; --ext: #A9B3BD;
+  --live-soft: #DCE7F7; --rec-soft: #F4E0CE; --ok: #1E7F55; --stamp: #8A2C2C;
+  --sans: 'IBM Plex Sans KR', 'Malgun Gothic', 'Apple SD Gothic Neo', system-ui, sans-serif;
+  --mono: 'IBM Plex Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --paper: #0E141B; --panel: #131B24; --panel2: #18222D; --ink: #DCE4EC; --ink2: #A9B5C1; --ink3: #8592A0;
+  --rule: #2C3846; --grid: #16202A; --live: #4F8FE6; --rec: #CC7E30; --ext: #4B5866;
+  --live-soft: #172B45; --rec-soft: #3A2614; --ok: #4CC38A; --stamp: #E07A7A; color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --paper: #0E141B; --panel: #131B24; --panel2: #18222D; --ink: #DCE4EC; --ink2: #A9B5C1; --ink3: #8592A0;
+  --rule: #2C3846; --grid: #16202A; --live: #4F8FE6; --rec: #CC7E30; --ext: #4B5866;
+  --live-soft: #172B45; --rec-soft: #3A2614; --ok: #4CC38A; --stamp: #E07A7A; color-scheme: dark; }
+
+body {
+  background-color: var(--paper); color: var(--ink); font-family: var(--sans); font-size: 15px; line-height: 1.65;
+  background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+.wrap { max-width: 1240px; margin: 0 auto; padding-block: 28px 64px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: flex; flex-direction: column; gap: 36px; }
+h1, h2, h3 { text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(28px, 4vw, 40px); font-weight: 700; letter-spacing: -0.5px; }
+h2 { font-size: 22px; font-weight: 700; }
+h3 { font-size: 16px; font-weight: 600; }
+p { margin: 0; max-width: 72ch; }
+.mono { font-family: var(--mono); }
+a { color: var(--live); }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--live); outline-offset: 2px; }
+
+/* 표제란 */
+.titleblock { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 24px; align-items: end;
+  border: 2px solid var(--ink); background: var(--panel); padding: 20px 22px; }
+.titleblock .lede { color: var(--ink2); margin-top: 10px; }
+.meta { display: grid; grid-template-columns: auto auto; border: 1px solid var(--ink2); font-size: 12.5px; min-width: 0; }
+.meta span { padding: 4px 10px; border-bottom: 1px solid var(--rule); border-right: 1px solid var(--rule); }
+.meta span:nth-child(odd) { color: var(--ink3); letter-spacing: 0.5px; }
+.meta span:nth-child(even) { font-family: var(--mono); }
+@media (max-width: 760px) { .titleblock { grid-template-columns: 1fr; } }
+
+nav.toc { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13.5px; }
+nav.toc a { text-decoration: none; color: var(--ink2); border-bottom: 1px dotted var(--ink3); }
+
+/* 도면 한 장 */
+.sheet { background: var(--panel); border: 1px solid var(--rule); display: flex; flex-direction: column; }
+.sheet-head { display: flex; gap: 14px; align-items: baseline; flex-wrap: wrap; padding: 14px 18px; border-bottom: 1px solid var(--rule); }
+.dwg { font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--stamp); border: 1.5px solid var(--stamp); padding: 1px 7px; letter-spacing: 0.5px; }
+.sheet-head p { color: var(--ink2); font-size: 14px; flex-basis: 100%; }
+.sheet-body { padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.scroll { overflow-x: auto; }
+.scroll svg { display: block; }
+figure { margin: 0; }
+figcaption { color: var(--ink2); font-size: 13.5px; margin-top: 8px; max-width: 90ch; }
+
+.chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.chip { font: 500 13px var(--sans); border: 1px solid var(--rule); background: var(--panel); color: var(--ink2); padding: 5px 12px; border-radius: 999px; cursor: pointer; }
+.chip[aria-pressed="true"] { border-color: var(--ink); color: var(--ink); background: var(--panel2); font-weight: 600; }
+.key { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink2); margin-right: 14px; }
+.key i { display: inline-block; width: 22px; height: 0; border-top: 3px solid; }
+.key i.rec { border-color: var(--rec); } .key i.live { border-color: var(--live); } .key i.ctrl { border-top: 2px dashed var(--ink2); }
+
+/* SVG 공통 */
+svg text { font-family: var(--sans); }
+.bx { fill: var(--panel); stroke: var(--rule); stroke-width: 1.2; }
+.bx.role { fill: var(--panel2); stroke: var(--rule); }
+.bx.node { fill: none; stroke: var(--ink2); stroke-width: 1.6; }
+.bx.active { stroke: var(--ok); stroke-width: 2; }
+.bx.boundary { fill: none; stroke: var(--stamp); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.tt { fill: var(--ink); font-size: 13px; font-weight: 500; }
+.th { fill: var(--ink); font-size: 14px; font-weight: 700; }
+.ts { fill: var(--ink2); font-size: 11.5px; }
+.tm { fill: var(--ink2); font-size: 11.5px; font-family: var(--mono); }
+.e { fill: none; stroke-width: 2; }
+.e.rec { stroke: var(--rec); } .e.live { stroke: var(--live); } .e.ctrl { stroke: var(--ink2); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.e.dash { stroke-dasharray: 7 5; }
+.f { fill: none; stroke-width: 4; stroke-linecap: round; stroke-dasharray: 0.1 16; animation: flow 1.1s linear infinite; }
+.f.rec { stroke: var(--rec); } .f.live { stroke: var(--live); } .f.ctrl { stroke: var(--ink2); animation-duration: 2.2s; }
+@keyframes flow { to { stroke-dashoffset: -16.1; } }
+.lbl { font-size: 11.5px; fill: var(--ink); paint-order: stroke; stroke: var(--panel); stroke-width: 4px; stroke-linejoin: round; }
+.lbl.rec { fill: var(--rec); } .lbl.live { fill: var(--live); }
+svg[data-show="rec"] .e:not(.rec), svg[data-show="rec"] .f:not(.rec), svg[data-show="rec"] .lbl:not(.rec),
+svg[data-show="live"] .e:not(.live), svg[data-show="live"] .f:not(.live), svg[data-show="live"] .lbl:not(.live),
+svg[data-show="ctrl"] .e:not(.ctrl), svg[data-show="ctrl"] .f:not(.ctrl), svg[data-show="ctrl"] .lbl:not(.ctrl) { opacity: 0.1; }
+.e, .f, .lbl { transition: opacity 0.25s; }
+
+/* 역할 비교 */
+.roles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; border: 1px solid var(--rule); }
+.roles > div { padding: 14px 16px; border-right: 1px solid var(--rule); display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.roles > div:last-child { border-right: 0; }
+.roles dl { margin: 0; display: grid; grid-template-columns: 5.5em minmax(0, 1fr); gap: 4px 10px; font-size: 13.5px; }
+.roles dt { color: var(--ink3); }
+.roles dd { margin: 0; }
+@media (max-width: 860px) { .roles { grid-template-columns: 1fr; } .roles > div { border-right: 0; border-bottom: 1px solid var(--rule); } }
+
+/* 배치 비교 */
+.deploy { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.deploy > div { border: 1px solid var(--rule); padding: 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.deploy svg { width: 100%; height: auto; }
+.deploy ul { margin: 0; padding-left: 18px; font-size: 13.5px; color: var(--ink2); }
+@media (max-width: 960px) { .deploy { grid-template-columns: 1fr; } }
+
+/* 시퀀스 */
+.seq { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; }
+@media (max-width: 1000px) { .seq { grid-template-columns: 1fr; } }
+.seq-side { border: 1px solid var(--rule); background: var(--panel2); padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.seq-now { min-height: 120px; display: flex; flex-direction: column; gap: 4px; }
+.seq-now .n { font-family: var(--mono); color: var(--stamp); font-weight: 600; font-size: 13px; }
+.seq-now .h { font-weight: 600; }
+.seq-now .d { color: var(--ink2); font-size: 13.5px; }
+.seq-list { margin: 0; padding-left: 22px; font-size: 13px; color: var(--ink2); display: flex; flex-direction: column; gap: 2px; max-height: 300px; overflow: auto; }
+.seq-list li { cursor: pointer; }
+.seq-list li[aria-current="step"] { color: var(--ink); font-weight: 600; }
+.ctl { display: flex; gap: 6px; flex-wrap: wrap; }
+.btn { font: 500 13px var(--sans); border: 1px solid var(--ink2); background: var(--panel); color: var(--ink); padding: 5px 12px; cursor: pointer; }
+.btn.primary { background: var(--ink); color: var(--panel); border-color: var(--ink); }
+.msg line, .msg path { transition: opacity 0.3s, stroke-width 0.3s; }
+.msg.future { opacity: 0.14; }
+.msg.cur .e { stroke-width: 3.5; }
+.msg.cur .lbl { font-weight: 700; }
+.msg .hit { fill: transparent; cursor: pointer; }
+.lifeline { stroke: var(--rule); stroke-dasharray: 4 4; }
+
+/* 지연 */
+.sweep { animation: sweep 3.2s linear infinite; }
+@keyframes sweep { from { transform: translateX(0); } to { transform: translateX(660px); } }
+
+/* 바이트 구조 */
+.bytes { display: flex; flex-direction: column; gap: 6px; min-width: 760px; }
+.bar { display: flex; height: 56px; border: 1.5px solid var(--ink); }
+.seg { display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; border-right: 1px solid var(--ink2); font-size: 12px; line-height: 1.3; padding: 0 4px; min-width: 0; overflow: hidden; }
+.seg:last-child { border-right: 0; }
+.seg b { font-family: var(--mono); font-weight: 600; font-size: 12px; }
+.seg small { color: var(--ink3); font-family: var(--mono); font-size: 11px; }
+.seg.hdr { background: var(--panel2); }
+.seg.enc { background: repeating-linear-gradient(135deg, var(--rec-soft) 0 6px, var(--panel) 6px 12px); }
+.seg.enc-live { background: repeating-linear-gradient(135deg, var(--live-soft) 0 6px, var(--panel) 6px 12px); }
+.brace { display: flex; font-size: 12px; color: var(--ink2); }
+.brace span { border-top: 2px solid var(--ink2); padding-top: 3px; text-align: center; }
+
+/* 표 */
+.tbl { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; min-width: 820px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th { font-size: 12px; letter-spacing: 0.5px; color: var(--ink3); font-weight: 600; background: var(--panel2); }
+td code { font-family: var(--mono); font-size: 12.5px; }
+.tag { display: inline-block; font-family: var(--mono); font-size: 11.5px; padding: 0 6px; border: 1px solid; }
+.tag.rec { color: var(--rec); } .tag.live { color: var(--live); } .tag.ctrl { color: var(--ink2); }
+
+.phases { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--rule); }
+.phases > div { padding: 12px 14px; border-right: 1px solid var(--rule); display: flex; flex-direction: column; gap: 6px; min-width: 0; font-size: 13.5px; }
+.phases > div:last-child { border-right: 0; }
+.phases .st { font-family: var(--mono); font-size: 12px; color: var(--ink3); }
+.phases .st.on { color: var(--ok); font-weight: 600; }
+@media (max-width: 960px) { .phases { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 560px) { .phases { grid-template-columns: 1fr; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .f { animation: none; opacity: 0; }
+  .sweep { animation: none; display: none; }
+  .e, .f, .lbl, .msg line, .msg path { transition: none; }
+}
+</style>
+
+<div class="wrap">
+
+  <header class="titleblock">
+    <div>
+      <h1>NVR 시스템 아키텍처</h1>
+      <p class="lede">서버 · NVR(녹화) · 클라이언트가 어떻게 나뉘고, 무엇을 주고받으며, 영상 한 프레임이 카메라에서 화면까지 어떤 길로 가는지 도면으로 정리했다. 모든 경계 · 메시지 이름은 저장소의 PRD(R1–R19)와 같다.</p>
+    </div>
+    <div class="meta" aria-label="도면 정보">
+      <span>도면철</span><span>ARCH-NVR</span>
+      <span>개정</span><span>R1 · 2026-10-23</span>
+      <span>기준 문서</span><span>PRD R1–R19</span>
+      <span>화면 명세</span><span>S0–S23 · SB1–SB13</span>
+      <span>상태</span><span>1단계 개발 중</span>
+    </div>
+  </header>
+
+  <nav class="toc" aria-label="도면 목록">
+    <a href="#a00">A-00 역할 구분</a><a href="#a01">A-01 관계도</a><a href="#a02">A-02 배치 형태</a><a href="#a03">A-03 메시지 시퀀스</a>
+    <a href="#a04">A-04 프레임 여정 · 지연 예산</a><a href="#a05">A-05 바이트 구조</a><a href="#a06">A-06 키 계층</a><a href="#a07">A-07 모듈 · 개발 단위</a>
+    <a href="#t01">T-01 인터페이스 표</a><a href="#r01">R-01 단계</a>
+  </nav>
+
+  <section class="sheet" id="a00">
+    <div class="sheet-head"><span class="dwg">A-00</span><h2>서버 · NVR · 클라이언트는 무엇이 다른가</h2>
+      <p>"서버" 와 "NVR" 은 다른 기계가 아니다. 같은 실행 파일 <code class="mono">nvr-server</code> 가 역할을 나눠 맡고, 작은 현장은 한 대가 모든 역할을, 큰 현장은 역할별로 다른 기계가 맡는다(A-02).</p></div>
+    <div class="sheet-body">
+      <div class="roles">
+        <div>
+          <h3>관리 역할 (서버)</h3>
+          <dl>
+            <dt>가진 것</dt><dd>설정 DB(nvr.db) · 사용자 · 권한 · 카메라 기능 조사 결과 · 사용자 화면 구성 · 감사 로그</dd>
+            <dt>하는 일</dt><dd>로그인 · 권한 판정 · REST API · 실시간 알림(SSE) · ONVIF 조사 · 이벤트 규칙 · 내보내기 작업 · 이중화 조정</dd>
+            <dt>안 하는 일</dt><dd>영상 프레임을 만지지 않는다</dd>
+            <dt>포트</dt><dd class="mono">7080</dd>
+          </dl>
+        </div>
+        <div>
+          <h3>녹화 역할 (NVR)</h3>
+          <dl>
+            <dt>가진 것</dt><dd>녹화 볼륨(.nvb) · 녹화 인덱스(recindex.db) · DEK · 카메라 RTSP 세션</dd>
+            <dt>하는 일</dt><dd>카메라 2채널 수신(메인 = 녹화 · 서브 = 라이브) · I-frame 정렬 세그먼트 · 암호화 저장 · 라이브 중계 · 재생</dd>
+            <dt>안 하는 일</dt><dd>디코딩하지 않는다(패스스루) · 화면 구성을 모른다</dd>
+            <dt>포트</dt><dd class="mono">7081 (Media)</dd>
+          </dl>
+        </div>
+        <div>
+          <h3>클라이언트 (관제 PC)</h3>
+          <dl>
+            <dt>가진 것</dt><dd>서버 노드 목록 · 토큰 · 디코더 · 레이아웃 사본(원본은 서버)</dd>
+            <dt>하는 일</dt><dd>그리드 · 탭 · 분리 창 · 재생 타임라인 · 다운로드 · 복호화 · 하드웨어 디코딩 · 표시</dd>
+            <dt>안 하는 일</dt><dd>카메라에 직접 붙지 않는다(권한 · 감사 · 카메라 부하)</dd>
+            <dt>연결</dt><dd>REST + SSE 하나, Media 하나</dd>
+          </dl>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sheet" id="a01">
+    <div class="sheet-head"><span class="dwg">A-01</span><h2>시스템 관계도</h2>
+      <p>점이 흐르는 방향이 데이터가 가는 방향이다. 버튼으로 녹화 경로 · 라이브 경로 · 제어 경로만 따로 볼 수 있다.</p></div>
+    <div class="sheet-body">
+      <div class="chips" role="group" aria-label="경로 보기">
+        <button class="chip" data-show="all" aria-pressed="true">전체</button>
+        <button class="chip" data-show="rec" aria-pressed="false">녹화 경로</button>
+        <button class="chip" data-show="live" aria-pressed="false">라이브 · 재생 경로</button>
+        <button class="chip" data-show="ctrl" aria-pressed="false">제어 · 이중화</button>
+        <span style="flex-grow: 1"></span>
+        <span class="key"><i class="rec"></i>녹화 · 저장</span><span class="key"><i class="live"></i>라이브 · 재생 영상</span><span class="key"><i class="ctrl"></i>제어 · 상태</span>
+      </div>
+      <figure>
+        <div class="scroll"><svg id="map" viewBox="0 0 1200 640" width="1200" role="img" aria-label="카메라의 메인 스트림은 녹화 역할로 가서 암호화 저장되고, 서브 스트림은 라이브 허브를 거쳐 클라이언트로 가며, 클라이언트는 관리 역할과 REST로, 미디어 역할과 Media 프로토콜로 통신하고, NODE-B 는 하트비트와 설정 복제로 대기한다." data-show="all"></svg></div>
+        <figcaption>메인 스트림은 녹화 역할 안에서 Recorder → kcrypto → BlockWriter → 볼륨으로만 가고, 라이브는 Ingest 에서 LiveHub 로 바로 갈라져 녹화 쓰기를 기다리지 않는다. 재생은 볼륨에서 읽은 암호문을 다시 암호화하지 않고 보낸다(A-06). NODE-B 는 같은 실행 파일이며 이중 녹화 카메라는 평소에도 녹화한다.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="sheet" id="a02">
+    <div class="sheet-head"><span class="dwg">A-02</span><h2>배치 형태 — 무엇이 더해지는가</h2>
+      <p>오른쪽으로 갈수록 연결이 하나씩 늘어난다. 확장형에서 바뀌는 핵심은 클라이언트가 영상을 관리 서버가 아니라 녹화 노드에서 직접 받는다는 점이다.</p></div>
+    <div class="sheet-body">
+      <div class="deploy">
+        <div><h3>단일 · 1단계</h3><svg id="dep1" viewBox="0 0 360 240" role="img" aria-label="노드 한 대가 관리와 녹화를 모두 맡고 카메라와 클라이언트가 그 한 대에만 붙는다."></svg>
+          <ul><li>노드 1대 = 관리 + 녹화 + 미디어</li><li>카메라 ~64대 권장</li></ul></div>
+        <div><h3>이중화 · 1단계</h3><svg id="dep2" viewBox="0 0 360 240" role="img" aria-label="NODE-A 와 NODE-B 가 하트비트로 연결되고 증인이 둘을 확인하며, 이중 녹화 카메라는 두 노드에 모두 연결된다."></svg>
+          <ul><li>더해지는 것: B 노드 · 하트비트 · oplog 복제 · 증인</li><li>장애 시 공백 3~5초, 이중 녹화 카메라 0초</li></ul></div>
+        <div><h3>확장 · 3단계</h3><svg id="dep3" viewBox="0 0 360 240" role="img" aria-label="관리 서버 두 대 아래에 녹화 노드 여러 대와 대기 노드가 있고, 클라이언트는 관리 서버에서 주소를 받아 녹화 노드에서 영상을 직접 받는다."></svg>
+          <ul><li>더해지는 것: 녹화 노드 N대 · N+1 대기 노드 · 카메라 배정</li><li>클라이언트 → 녹화 노드 직접 Media 연결</li></ul></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sheet" id="a03">
+    <div class="sheet-head"><span class="dwg">A-03</span><h2>메시지 시퀀스</h2>
+      <p>시나리오를 고르고 재생하면 메시지가 순서대로 켜진다. 화살표나 오른쪽 목록을 누르면 그 단계 설명이 나온다.</p></div>
+    <div class="sheet-body">
+      <div class="chips" role="group" aria-label="시나리오" id="scen"></div>
+      <div class="seq">
+        <figure>
+          <div class="scroll"><svg id="seqsvg" role="img" aria-label="선택한 시나리오의 참여자 사이 메시지 순서"></svg></div>
+        </figure>
+        <div class="seq-side">
+          <div class="ctl">
+            <button class="btn" id="sFirst">처음</button><button class="btn" id="sPrev">이전</button>
+            <button class="btn primary" id="sPlay">재생</button><button class="btn" id="sNext">다음</button>
+          </div>
+          <div class="seq-now" aria-live="polite"><span class="n" id="nowN">전체 보기</span><span class="h" id="nowH">재생을 누르면 1단계부터 차례로 보여 준다</span><span class="d" id="nowD"></span></div>
+          <ol class="seq-list" id="seqList"></ol>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sheet" id="a04">
+    <div class="sheet-head"><span class="dwg">A-04</span><h2>라이브 프레임 한 장의 여정 · 지연 예산</h2>
+      <p>LAN · 1080p 30fps · H.264 · 하드웨어 디코딩 기준 목표 값이다. 회색은 카메라와 네트워크 몫, 파란색이 이 시스템이 더하는 지연이다. 세로선이 프레임 하나가 지나가는 모습이다.</p></div>
+    <div class="sheet-body">
+      <div><span class="key"><i style="border-color: var(--ext)"></i>카메라 · 네트워크(시스템 밖)</span><span class="key"><i class="live"></i>서버 · 클라이언트(이 시스템)</span></div>
+      <figure>
+        <div class="scroll"><svg id="lat" viewBox="0 0 900 380" width="900" role="img" aria-label="카메라 인코딩 33ms 를 빼면 서버 내부 약 3.6ms, 지터 버퍼 20ms, 디코딩 10ms, 렌더 대기 8ms 로 시스템이 더하는 지연은 약 42ms 이다."></svg></div>
+        <figcaption>서버 내부(수신 → 송신) 목표 5ms 미만, 클라이언트(수신 → 표시) 40ms 미만, 시스템이 더하는 지연 60ms 미만. 가장 큰 몫은 지터 버퍼와 화면 갱신 대기여서, 라이브는 버퍼를 0~80ms 로 적응시키고 쌓인 프레임은 표시를 건너뛰어 따라잡는다(PRD R18). 모든 프레임에 서버 수신 · 송신 시각을 실어 실제 값을 진단 화면(S7)에 낸다.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="sheet" id="a05">
+    <div class="sheet-head"><span class="dwg">A-05</span><h2>바이트 구조 — 저장 레코드와 전송 프레임</h2>
+      <p>빗금이 암호화되는 부분이다. 헤더는 평문이지만 AEAD 의 추가 인증 데이터(AAD)로 묶여 한 바이트만 바뀌어도 태그 검증에서 걸린다.</p></div>
+    <div class="sheet-body scroll">
+      <div class="bytes">
+        <h3>.nvb 프레임 레코드 — 디스크 (PRD R2.2)</h3>
+        <div class="bar" role="img" aria-label="32바이트 레코드 헤더 뒤에 암호화된 프레임과 16바이트 태그가 온다">
+          <div class="seg hdr" style="flex: 4 1 0"><b>magic</b><small>4B</small></div>
+          <div class="seg hdr" style="flex: 4 1 0"><b>type·flags·codec·track</b><small>1B×4</small></div>
+          <div class="seg hdr" style="flex: 4 1 0"><b>payload_len</b><small>4B</small></div>
+          <div class="seg hdr" style="flex: 6 1 0"><b>ts_us</b><small>8B</small></div>
+          <div class="seg hdr" style="flex: 4 1 0"><b>seq</b><small>4B</small></div>
+          <div class="seg hdr" style="flex: 4 1 0"><b>seg_no</b><small>4B</small></div>
+          <div class="seg hdr" style="flex: 4 1 0"><b>crc32</b><small>4B</small></div>
+          <div class="seg enc" style="flex: 22 1 0"><b>프레임 암호문 (Annex-B AU)</b><small>가변 · ARIA-256-GCM · DEK</small></div>
+          <div class="seg enc" style="flex: 6 1 0"><b>tag</b><small>16B</small></div>
+        </div>
+        <div class="brace"><span style="flex: 30 1 0">AAD = 헤더 32B (인증만, 평문 — 복구 스캔이 키 없이 경계를 찾는다)</span><span style="flex: 28 1 0; border-top-style: dotted">nonce = file_id 8B ‖ seq 4B (키 하나 안에서 유일)</span></div>
+
+        <h3 style="margin-top: 18px">Media FRAME 메시지 — 네트워크 (PRD R13 · R17.3)</h3>
+        <div class="bar" role="img" aria-label="16바이트 메시지 헤더, 16바이트 프레임 헤더, 세션 보호된 프레임과 태그">
+          <div class="seg hdr" style="flex: 3 1 0"><b>magic</b><small>2B</small></div>
+          <div class="seg hdr" style="flex: 3 1 0"><b>type</b><small>1B</small></div>
+          <div class="seg hdr" style="flex: 3 1 0"><b>flags</b><small>1B</small></div>
+          <div class="seg hdr" style="flex: 4 1 0"><b>stream_id</b><small>4B</small></div>
+          <div class="seg hdr" style="flex: 4 1 0"><b>payload_len</b><small>4B</small></div>
+          <div class="seg hdr" style="flex: 4 1 0"><b>reserved</b><small>4B</small></div>
+          <div class="seg hdr" style="flex: 6 1 0"><b>ts_us</b><small>8B</small></div>
+          <div class="seg hdr" style="flex: 5 1 0"><b>frame_flags · codec</b><small>4B+4B</small></div>
+          <div class="seg hdr" style="flex: 6 1 0"><b>rx_us · tx_us</b><small>지연 측정</small></div>
+          <div class="seg enc-live" style="flex: 20 1 0"><b>프레임 (라이브: 그룹 키 · 재생: 저장 암호문 그대로)</b><small>LEA-128-GCM / ARIA</small></div>
+          <div class="seg enc-live" style="flex: 5 1 0"><b>tag</b><small>16B</small></div>
+        </div>
+        <div class="brace"><span style="flex: 39 1 0">평문 헤더 — 라우팅 · 페이싱 · 지연 측정에 쓰고 AAD 로 인증</span><span style="flex: 25 1 0; border-top-style: dotted">nonce = 방향 1B ‖ stream_id 3B ‖ 카운터 8B</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sheet" id="a06">
+    <div class="sheet-head"><span class="dwg">A-06</span><h2>키 계층 — 저장 보호와 전송 보호가 만나는 곳</h2>
+      <p>왼쪽은 디스크의 영상을, 오른쪽은 네트워크의 영상을 지킨다. 가운데 굵은 화살표가 재생 최적화다: 서버는 DEK 만 세션 키로 감싸 넘기고 저장된 암호문을 그대로 보낸다.</p></div>
+    <div class="sheet-body">
+      <figure>
+        <div class="scroll"><svg id="keys" viewBox="0 0 1100 470" width="1100" role="img" aria-label="패스프레이즈에서 KWK, KEK, DEK 를 거쳐 레코드를 암호화하고, ECDH 로 만든 세션 키가 스트림 그룹 키와 DEK 를 감싸 클라이언트에 전달한다."></svg></div>
+        <figcaption>모든 연산은 kcrypto(점선 경계 = 검증 대상 암호 모듈) 안에서 일어난다. 보존기간이 지나 그날의 DEK 를 지우면 백업 사본까지 복호화할 수 없다(crypto-shredding). 라이브는 같은 채널의 시청자가 그룹 키 하나를 나눠 써서, 시청자가 늘어도 프레임당 암호화는 1회다.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="sheet" id="a07">
+    <div class="sheet-head"><span class="dwg">A-07</span><h2>모듈 · 개발 단위</h2>
+      <p>화살표는 "링크해서 쓴다". 꼬리표는 지금 하네스 factory 가 나눈 개발 카드다. 카드끼리는 PRD 계약으로만 만난다.</p></div>
+    <div class="sheet-body">
+      <figure>
+        <div class="scroll"><svg id="mods" viewBox="0 0 1100 330" width="1100" role="img" aria-label="kcrypto 를 nvrcore 와 nvrstore 가 쓰고, nvr-server 와 nvr-export 와 nvr-client 가 그 위에 올라간다."></svg></div>
+        <figcaption>kcrypto 는 단일 공유 라이브러리로 빌드해 그 파일이 곧 암호 모듈 경계다(나중에 KCMVP 검증 신청 단위). 클라이언트는 2단계 factory 에서 만든다.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="sheet" id="t01">
+    <div class="sheet-head"><span class="dwg">T-01</span><h2>인터페이스 표</h2>
+      <p>관계도의 선 하나가 표의 한 줄이다.</p></div>
+    <div class="sheet-body tbl">
+      <table>
+        <thead><tr><th>연결</th><th>프로토콜 · 포트</th><th>주요 메시지</th><th>보호</th><th>경로</th></tr></thead>
+        <tbody>
+          <tr><td>카메라 → 녹화</td><td>RTSP · RTP/TCP interleaved <code>554</code></td><td><code>DESCRIBE</code>(선제 인증) · <code>SETUP</code>(파이프라인) · <code>PLAY</code> · RTP · RTCP SR</td><td>카메라 Digest 인증 · 카메라 구간 영상은 평문(카메라 한계)</td><td><span class="tag rec">rec</span> <span class="tag live">live</span></td></tr>
+          <tr><td>카메라 ↔ 관리</td><td>ONVIF SOAP/HTTP <code>80</code> · WS-Discovery UDP <code>3702</code></td><td><code>GetServices</code> · <code>GetProfiles</code> · <code>GetStreamUri</code> · <code>PullMessages</code></td><td>WS-Security UsernameToken(카메라 시각 보정)</td><td><span class="tag ctrl">ctrl</span></td></tr>
+          <tr><td>클라이언트 ↔ 관리</td><td>REST JSON <code>7080</code> + SSE</td><td><code>/auth/login</code> · <code>/cameras</code> · <code>/recordings/timeline</code> · <code>/events</code> · <code>/exports</code> · <code>/me/layout</code></td><td>토큰(서버는 SHA-256 만 저장) · TLS 는 2단계</td><td><span class="tag ctrl">ctrl</span></td></tr>
+          <tr><td>클라이언트 ↔ 미디어</td><td>Media 바이너리 TCP <code>7081</code></td><td><code>HELLO</code>(ECDH) · <code>OPEN_LIVE</code> · <code>OPEN_PLAYBACK</code> · <code>CONTROL</code> · <code>FRAME</code> · <code>GAP</code></td><td>세션 키 AEAD(LEA/ARIA-GCM) — kcrypto</td><td><span class="tag live">live</span></td></tr>
+          <tr><td>녹화 → 저장</td><td>파일 I/O · SQLite(WAL)</td><td>.nvb 레코드 · <code>segments</code> · <code>spans</code> · <code>events</code></td><td>DEK AEAD(ARIA-256-GCM) · 헤더 HMAC</td><td><span class="tag rec">rec</span></td></tr>
+          <tr><td>NODE-A ↔ NODE-B</td><td>REST <code>/api/v1/cluster/*</code></td><td><code>heartbeat</code> 1초 · <code>oplog?after=</code> · <code>snapshot</code> · <code>switchover</code></td><td>노드 토큰 · epoch 펜싱</td><td><span class="tag ctrl">ctrl</span></td></tr>
+          <tr><td>노드 → 증인</td><td>TCP 연결 확인</td><td>도달 여부만</td><td>—</td><td><span class="tag ctrl">ctrl</span></td></tr>
+          <tr><td>관리 → 보관</td><td>REST <code>/api/v1/archive/clips</code></td><td>이벤트 클립 업로드 · 재시도 큐</td><td>클립은 이미 DEK 로 암호화</td><td><span class="tag rec">rec</span></td></tr>
+          <tr><td>클라이언트 ← 관리(다운로드)</td><td>HTTP <code>Range</code></td><td><code>/exports/{id}/files/{n}</code> · <code>ETag</code>=SHA-256</td><td>MP4(복호화 · 사유 · 대장) 또는 암호화 원본 + 재생기</td><td><span class="tag rec">rec</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="sheet" id="r01">
+    <div class="sheet-head"><span class="dwg">R-01</span><h2>단계</h2>
+      <p>지금 1단계 서버를 하네스 factory 로 만드는 중이다.</p></div>
+    <div class="sheet-body">
+      <div class="phases">
+        <div><span class="st on">진행 중</span><h3>1단계 서버</h3><span>kcrypto · nvrcore · nvrstore · RTSP · 녹화 · LiveHub · 재생 · REST · ONVIF · 이중화 · nvr-export · 통합 시험 — 카드 11개</span></div>
+        <div><span class="st">다음</span><h3>1단계 후속</h3><span>R15 녹화 무결성 · R16 다운로드 작업 · R17 공유 라이브러리 경계 · ECDH 세션 보호 · R18 지연 측정</span></div>
+        <div><span class="st">와이어프레임 확정 후</span><h3>2단계 클라이언트</h3><span>S0–S23 화면 · SB1–SB13 흐름 · 하드웨어 디코딩 · 다운로드 관리자</span></div>
+        <div><span class="st">이후</span><h3>3단계 운영 · 확장</h3><span>TLS · 알람 · 규칙 · 마스킹 · 엣지 백필 · 녹화 노드 확장 · 검증 신청 산출물 마무리</span></div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+(function () {
+  var NS = 'http://www.w3.org/2000/svg';
+  function el(tag, attrs, parent, text) {
+    var n = document.createElementNS(NS, tag);
+    for (var k in attrs) n.setAttribute(k, attrs[k]);
+    if (text != null) n.textContent = text;
+    if (parent) parent.appendChild(n);
+    return n;
+  }
+  function markers(svg, p) {
+    var d = el('defs', {}, svg);
+    [['rec', 'var(--rec)'], ['live', 'var(--live)'], ['ctrl', 'var(--ink2)']].forEach(function (m) {
+      var mk = el('marker', { id: p + m[0], viewBox: '0 0 10 10', refX: '9', refY: '5', markerWidth: '7', markerHeight: '7', orient: 'auto-start-reverse' }, d);
+      el('path', { d: 'M0,0 L10,5 L0,10 z', style: 'fill:' + m[1] }, mk);
+    });
+  }
+  function box(svg, b) {
+    el('rect', { x: b.x, y: b.y, width: b.w, height: b.h, rx: b.cls && b.cls.indexOf('node') >= 0 ? 10 : 5, class: 'bx ' + (b.cls || '') }, svg);
+    if (b.title) {
+      el('text', { x: b.x + 14, y: b.y + 22, class: 'th' }, svg, b.title);
+      if (b.sub) el('text', { x: b.x + b.w - 14, y: b.y + 22, class: 'ts', 'text-anchor': 'end' }, svg, b.sub);
+    } else if (b.t) {
+      var cy = b.y + b.h / 2 + (b.s ? -2 : 4.5);
+      el('text', { x: b.x + b.w / 2, y: cy, class: 'tt', 'text-anchor': 'middle' }, svg, b.t);
+      if (b.s) el('text', { x: b.x + b.w / 2, y: cy + 15, class: 'ts', 'text-anchor': 'middle' }, svg, b.s);
+    }
+    (b.lines || []).forEach(function (l, i) { el('text', { x: b.x + 14, y: b.y + 46 + i * 19, class: 'ts' }, svg, l); });
+  }
+  function edge(svg, p, e) {
+    var kind = e[1].split(' ')[0];
+    el('path', { d: e[0], class: 'e ' + e[1], 'marker-end': 'url(#' + p + kind + ')' }, svg);
+    el('path', { d: e[0], class: 'f ' + kind }, svg);
+    if (e[2]) el('text', { x: e[3], y: e[4], class: 'lbl ' + kind, 'text-anchor': e[5] || 'middle' }, svg, e[2]);
+  }
+
+  /* A-01 관계도 */
+  var map = document.getElementById('map');
+  markers(map, 'm-');
+  [
+    { x: 20, y: 110, w: 180, h: 270, cls: 'node', title: 'IP 카메라 × N' },
+    { x: 36, y: 160, w: 148, h: 46, t: '메인 스트림', s: 'H.265 · 녹화 채널' },
+    { x: 36, y: 220, w: 148, h: 46, t: '서브 스트림', s: '640×360 · 라이브 채널' },
+    { x: 36, y: 280, w: 148, h: 46, t: 'ONVIF 서비스', s: 'SOAP · 이벤트 · PTZ' },
+    { x: 270, y: 40, w: 560, h: 400, cls: 'node active', title: 'nvr-server · NODE-A (Active)', sub: '실행 파일 하나 · 역할 3개' },
+    { x: 288, y: 84, w: 254, h: 216, cls: 'role', title: '녹화 역할 (NVR)' },
+    { x: 304, y: 112, w: 222, h: 34, t: 'Ingest · 자체 RTSP 클라이언트' },
+    { x: 304, y: 156, w: 222, h: 34, t: 'Recorder · I-frame 세그먼트' },
+    { x: 304, y: 200, w: 106, h: 34, t: 'kcrypto AEAD' },
+    { x: 420, y: 200, w: 106, h: 34, t: 'BlockWriter' },
+    { x: 304, y: 244, w: 222, h: 40, t: '볼륨 .nvb · recindex.db' },
+    { x: 558, y: 84, w: 254, h: 120, cls: 'role', title: '미디어 역할 · 7081' },
+    { x: 574, y: 112, w: 222, h: 34, t: 'LiveHub · GOP 캐시 · 팬아웃' },
+    { x: 574, y: 156, w: 222, h: 34, t: '재생 엔진 · 배속 · seek' },
+    { x: 558, y: 216, w: 254, h: 208, cls: 'role', title: '관리 역할 · REST 7080' },
+    { x: 574, y: 244, w: 222, h: 30, t: 'REST API · SSE' },
+    { x: 574, y: 280, w: 222, h: 30, t: '인증 · 권한 · 감사' },
+    { x: 574, y: 316, w: 222, h: 30, t: 'ONVIF · 이벤트 엔진' },
+    { x: 574, y: 352, w: 222, h: 30, t: 'nvr.db · 설정 · oplog' },
+    { x: 574, y: 388, w: 222, h: 28, t: '내보내기 · 다운로드 작업' },
+    { x: 288, y: 316, w: 254, h: 108, cls: 'role', title: '클러스터', lines: ['하트비트 · 임대 5초 · epoch', '증인 확인 · oplog 복제', '승격 · 펜싱'] },
+    { x: 270, y: 488, w: 420, h: 110, cls: 'node', title: 'nvr-server · NODE-B (Standby)', lines: ['같은 실행 파일 · 같은 역할 · 설정은 oplog 로 받음', '이중 녹화 카메라는 평소에도 녹화', 'A 장애 + 증인 확인 → epoch+1 로 승격'] },
+    { x: 712, y: 488, w: 118, h: 48, t: '증인', s: 'witness' },
+    { x: 712, y: 550, w: 118, h: 48, t: '보관 서버', s: 'archive' },
+    { x: 920, y: 84, w: 260, h: 340, cls: 'node', title: '관제 클라이언트 (Qt) × N' },
+    { x: 936, y: 126, w: 228, h: 34, t: 'REST · SSE 클라이언트' },
+    { x: 936, y: 170, w: 228, h: 34, t: 'Media 수신 · 복호화' },
+    { x: 936, y: 214, w: 228, h: 34, t: '디코딩 D3D11VA · 렌더' },
+    { x: 936, y: 258, w: 228, h: 34, t: '그리드 · 탭 · 분리 창' },
+    { x: 936, y: 302, w: 228, h: 34, t: '화면 구성 · 단축키 동기화' },
+    { x: 920, y: 488, w: 260, h: 56, t: 'nvr-export · NVRPlayer', s: '내보낸 파일 오프라인 재생 · 검증' }
+  ].forEach(function (b) { box(map, b); });
+  [
+    ['M184,183 C240,183 250,129 304,129', 'rec', 'RTP 메인', 236, 172],
+    ['M184,243 C250,243 250,139 304,139', 'live', 'RTP 서브', 236, 236],
+    ['M184,303 L240,303 L240,462 L548,462 L548,331 L574,331', 'ctrl', 'ONVIF SOAP · PullPoint 이벤트', 394, 456],
+    ['M415,146 L415,156', 'rec'], ['M357,190 L357,200', 'rec'], ['M410,217 L420,217', 'rec'], ['M473,234 L473,244', 'rec'],
+    ['M526,129 L574,129', 'live', 'AU 즉시', 550, 106],
+    ['M526,264 C548,264 552,173 574,173', 'rec dash'],
+    ['M796,129 C860,129 870,184 936,184', 'live', 'Media FRAME', 866, 128],
+    ['M796,173 C860,173 880,192 936,192', 'live'],
+    ['M936,143 C880,143 860,259 796,259', 'ctrl', 'REST · SSE', 880, 232],
+    ['M796,402 C866,402 866,574 830,574', 'ctrl', '클립 · 내보내기', 868, 470],
+    ['M415,424 L415,488', 'ctrl', '하트비트 1초 · oplog', 424, 480, 'start'],
+    ['M771,440 L771,488', 'ctrl'], ['M690,512 L712,512', 'ctrl'],
+    ['M184,195 C226,195 226,560 270,560', 'rec dash', '이중 녹화 · 장애 시', 130, 412],
+    ['M1050,424 L1050,488', 'ctrl', '내보낸 파일', 1058, 462, 'start']
+  ].forEach(function (e) { edge(map, 'm-', e); });
+  document.querySelectorAll('#a01 .chip').forEach(function (b) {
+    b.addEventListener('click', function () {
+      map.setAttribute('data-show', b.getAttribute('data-show'));
+      document.querySelectorAll('#a01 .chip').forEach(function (o) { o.setAttribute('aria-pressed', String(o === b)); });
+    });
+  });
+
+  /* A-02 배치 */
+  function dep(id, boxes, edges) {
+    var s = document.getElementById(id);
+    markers(s, id + '-');
+    boxes.forEach(function (b) { box(s, b); });
+    edges.forEach(function (e) { edge(s, id + '-', e); });
+  }
+  dep('dep1', [
+    { x: 10, y: 80, w: 80, h: 70, t: '카메라', s: '× N' },
+    { x: 130, y: 50, w: 110, h: 130, cls: 'node active', t: '' },
+    { x: 140, y: 62, w: 90, h: 34, t: '관리' }, { x: 140, y: 102, w: 90, h: 34, t: '녹화' }, { x: 140, y: 142, w: 90, h: 30, t: '미디어' },
+    { x: 275, y: 80, w: 75, h: 70, t: '클라이언트' }
+  ], [
+    ['M90,105 L140,119', 'rec'], ['M90,125 L140,125', 'live'],
+    ['M230,157 L275,130', 'live'], ['M275,100 L230,79', 'ctrl']
+  ]);
+  dep('dep2', [
+    { x: 10, y: 80, w: 70, h: 70, t: '카메라' },
+    { x: 120, y: 20, w: 110, h: 80, cls: 'node active', t: 'NODE-A', s: '관리+녹화' },
+    { x: 120, y: 140, w: 110, h: 80, cls: 'node', t: 'NODE-B', s: '대기 · 복제' },
+    { x: 250, y: 108, w: 60, h: 24, t: '증인' },
+    { x: 280, y: 30, w: 72, h: 60, t: '클라이언트' }
+  ], [
+    ['M80,105 L120,70', 'rec'], ['M80,128 L120,170', 'rec dash', '이중 녹화', 72, 168],
+    ['M175,100 L175,140', 'ctrl', '하트비트', 182, 125, 'start'],
+    ['M230,90 L262,108', 'ctrl'], ['M230,160 L262,132', 'ctrl'],
+    ['M280,60 L230,60', 'live'], ['M316,90 C316,170 260,190 230,190', 'ctrl', '장애 시 재접속', 300, 214]
+  ]);
+  dep('dep3', [
+    { x: 120, y: 8, w: 110, h: 44, cls: 'node active', t: '관리 A · B', s: 'REST · 배정' },
+    { x: 10, y: 150, w: 70, h: 60, t: '카메라' },
+    { x: 100, y: 110, w: 70, h: 50, cls: 'node', t: '녹화 1' }, { x: 180, y: 110, w: 70, h: 50, cls: 'node', t: '녹화 2' },
+    { x: 100, y: 176, w: 70, h: 50, cls: 'node', t: '녹화 N' }, { x: 180, y: 176, w: 70, h: 50, t: '대기', s: 'N+1' },
+    { x: 280, y: 60, w: 72, h: 70, t: '클라이언트' }
+  ], [
+    ['M80,170 L100,140', 'rec'], ['M80,190 L100,200', 'rec'],
+    ['M150,110 L165,52', 'ctrl'], ['M210,110 L190,52', 'ctrl'],
+    ['M280,80 L230,40', 'ctrl', 'REST', 262, 52],
+    ['M290,130 C290,150 270,140 250,140', 'live', 'Media 직접', 300, 156]
+  ]);
+
+  /* A-03 시퀀스 */
+  var LN = { C: '클라이언트', API: '관리 · REST', MED: '미디어', REC: '녹화(NVR)', STO: 'kcrypto · 저장', CAM: '카메라', B: 'NODE-B', W: '증인', A: 'NODE-A', ARC: '보관' };
+  var SC = [
+    { name: '로그인 · 화면 복원', lanes: ['C', 'API', 'MED'], steps: [
+      ['C', 'API', 'POST /auth/login', 'ctrl', '사용자 · 비밀번호. 5회 실패면 10분 잠금.'],
+      ['API', 'C', '200 token · nodes', 'ctrl', '토큰 · 권한 · 이중화 노드 목록. 서버는 토큰의 SHA-256 만 저장한다.'],
+      ['C', 'API', 'GET /me/layout', 'ctrl', '탭 · 분할 · 분리 창 · 단축키. 다른 PC 에서도 같은 화면이 된다.'],
+      ['C', 'API', 'GET /cameras', 'ctrl', '서버가 권한으로 거른 카메라만 온다(지역 하위 상속 · 거부 우선).'],
+      ['C', 'API', 'GET /events/stream', 'ctrl', 'SSE 를 열어 둔다: 이벤트 · 카메라 상태 · 녹화 상태 · 권한 변경.'],
+      ['C', 'MED', 'HELLO + ECDH 공개키', 'live', 'Media 연결 시작. 토큰과 클라이언트 임시 공개키(P-256).'],
+      ['MED', 'C', 'HELLO_OK + 공개키', 'live', '서버 공개키. 양쪽이 같은 세션 키를 유도한다(kcrypto · HMAC KDF).']
+    ] },
+    { name: '라이브 시작', lanes: ['C', 'MED', 'REC', 'CAM'], steps: [
+      ['C', 'MED', 'OPEN_LIVE stream:auto', 'live', '작은 타일은 서브, 크게 보면 메인(녹화 채널 팬아웃).'],
+      ['MED', 'REC', '시청자 등록', 'live', '권한(LIVE) 확인 뒤 LiveHub 에 등록.'],
+      ['REC', 'CAM', 'DESCRIBE(선제 인증) · SETUP · PLAY', 'live', '첫 시청자일 때만 서브 채널을 연다. 빠른 재연결 캐시로 왕복 2~3회.'],
+      ['MED', 'C', 'STREAM_INFO + 그룹 키', 'live', '코덱 · 해상도 · SPS/PPS, 그리고 세션 키로 감싼 스트림 그룹 키.'],
+      ['MED', 'C', 'FRAME ×n (catch_up)', 'live', 'GOP 캐시로 즉시 첫 화면. 오래된 프레임은 디코딩만 하고 표시는 건너뛴다.'],
+      ['CAM', 'REC', 'RTP (AU 완성)', 'live', 'marker 비트로 액세스 유닛이 완성되는 즉시 넘긴다.'],
+      ['MED', 'C', 'FRAME 실시간', 'live', '그룹 키로 한 번 암호화해 모든 시청자에게. 서버 내부 지연 < 5ms.']
+    ] },
+    { name: '녹화 경로', lanes: ['API', 'REC', 'STO', 'CAM'], steps: [
+      ['REC', 'CAM', 'DESCRIBE · SETUP · PLAY', 'rec', '메인 채널. 단계마다 플래그와 ms 를 남긴다(S7 진단).'],
+      ['CAM', 'REC', 'RTP · RTCP SR', 'rec', 'RTCP 로 카메라 시각을 UTC 로 맞춘다.'],
+      ['REC', 'STO', 'IDR → SEG_BEGIN', 'rec', '세그먼트는 언제나 I-frame 에서 시작(SPS/PPS 포함).'],
+      ['REC', 'STO', 'FRAME 레코드 AEAD', 'rec', 'DEK 로 프레임마다 ARIA-256-GCM. nonce = file_id ‖ seq.'],
+      ['STO', 'STO', '목표 초 경과 후 다음 IDR', 'rec', '세그먼트 길이(1~60초, 클라이언트에서 설정)를 넘긴 뒤 다음 I-frame 에서 닫는다.'],
+      ['REC', 'STO', 'SEG_END · 인덱스 · span', 'rec', 'keyframe 위치표를 인덱스에 넣어 고배속 · seek 를 바로 한다.'],
+      ['REC', 'API', 'recording_state', 'ctrl', '세그먼트가 실제로 닫혀야 "녹화 중". 30초 없으면 공백 경보.']
+    ] },
+    { name: '재생 · 배속', lanes: ['C', 'API', 'MED', 'STO'], steps: [
+      ['C', 'API', 'GET /recordings/calendar', 'ctrl', '녹화 있는 날 · 이벤트 수 · 권한 밖 · 파기된 날.'],
+      ['C', 'API', 'GET /recordings/timeline', 'ctrl', 'span 수십 개로 24시간 레인을 그린다(세그먼트 수만 개가 아니라).'],
+      ['C', 'MED', 'OPEN_PLAYBACK', 'live', '최대 16대 동기 재생. 서버 시계 하나로 페이싱.'],
+      ['MED', 'STO', '인덱스 · 레코드 읽기', 'rec', '요청 시각 앞의 가장 가까운 IDR 부터.'],
+      ['MED', 'C', 'STREAM_INFO + DEK', 'live', 'DEK 를 세션 키로 감싸 보낸다.'],
+      ['MED', 'C', 'FRAME = 저장 암호문', 'live', '서버 복호화 · 재암호화 0회. 클라이언트가 복호화.'],
+      ['C', 'MED', 'CONTROL speed 16', 'live', '6배속 이상은 I-frame 만, 초당 최대 15장.'],
+      ['C', 'MED', 'CONTROL seek', 'live', '이벤트 깃발 클릭 = 이벤트 5초 전으로.']
+    ] },
+    { name: '이벤트 → 알람', lanes: ['C', 'API', 'REC', 'CAM', 'ARC'], steps: [
+      ['API', 'CAM', 'PullMessages', 'ctrl', 'PullPoint 구독으로 이벤트를 당겨 온다.'],
+      ['CAM', 'API', 'ObjectsInside', 'ctrl', '침입 감지. 이벤트 엔진이 규칙과 맞춘다(S19).'],
+      ['API', 'REC', '클립 요청', 'rec', '사전 버퍼 5초 + 사후 30초를 같은 포맷으로 저장.'],
+      ['REC', 'ARC', '클립 업로드', 'rec', '원격 보관 서버로. 실패하면 디스크 큐에서 재시도.'],
+      ['API', 'C', 'SSE event', 'ctrl', '타일 주황 테두리 · 알람 대기열 · 소리.'],
+      ['C', 'API', 'POST /alarms/{id}/claim', 'ctrl', '담당자 지정. 다른 관제석에 "처리 중".']
+    ] },
+    { name: '장애 조치', lanes: ['C', 'A', 'B', 'W', 'CAM'], steps: [
+      ['B', 'A', 'heartbeat ×3 실패', 'ctrl', '임대 5초가 끝났다.'],
+      ['B', 'W', '증인 확인', 'ctrl', '증인이 보이면 A 쪽 문제. 안 보이면 승격하지 않는다(분할 뇌 방지).'],
+      ['B', 'B', 'epoch 7 승격', 'ctrl', '이후 더 작은 epoch 의 쓰기는 거부(펜싱).'],
+      ['B', 'CAM', '녹화 채널 연결', 'rec', '장애 조치 대상 카메라. 이중 녹화 카메라는 이미 녹화 중.'],
+      ['C', 'B', '노드 목록 → 로그인', 'ctrl', '클라이언트가 스스로 다음 노드로.'],
+      ['B', 'C', 'layout · 열린 영상 복원', 'live', '배너: "NODE-B 로 전환 · 공백 4초".']
+    ] },
+    { name: '녹화 다운로드', lanes: ['C', 'API', 'STO'], steps: [
+      ['C', 'API', 'POST /exports/estimate', 'ctrl', '카메라 · 날짜 · 시각 → 녹화 · 공백 · 권한 밖 · 크기.'],
+      ['C', 'API', 'POST /exports kind:download', 'ctrl', 'MP4(재인코딩 없음) · 60분 단위 · 사유.'],
+      ['API', 'STO', '파일 단위 준비', 'rec', '복호화 → MP4 리먹스. 준비된 파일부터 받을 수 있다.'],
+      ['C', 'API', 'GET /exports/{id}', 'ctrl', '준비 n/m · 받음 n/m.'],
+      ['C', 'API', 'GET files/{n} Range', 'rec', '끊기면 이어받기. 노드가 바뀌면 같은 조건으로 재요청.'],
+      ['C', 'C', 'SHA-256 검증', 'ctrl', '서버 해시와 비교 · 반출 대장에 기록.']
+    ] }
+  ];
+  var seqsvg = document.getElementById('seqsvg'), list = document.getElementById('seqList');
+  var cur = -1, sc = 0, timer = null;
+  var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function drawSeq() {
+    var S = SC[sc], laneW = 150, top = 64, stepH = 46;
+    var W = 40 + laneW * S.lanes.length, H = top + stepH * S.steps.length + 20;
+    seqsvg.innerHTML = '';
+    seqsvg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+    seqsvg.setAttribute('width', W);
+    markers(seqsvg, 's-');
+    var X = {};
+    S.lanes.forEach(function (l, i) {
+      var x = 20 + laneW * i + laneW / 2; X[l] = x;
+      el('rect', { x: x - 64, y: 14, width: 128, height: 32, rx: 4, class: 'bx role' }, seqsvg);
+      el('text', { x: x, y: 35, class: 'tt', 'text-anchor': 'middle' }, seqsvg, LN[l]);
+      el('line', { x1: x, y1: 46, x2: x, y2: H - 8, class: 'lifeline' }, seqsvg);
+    });
+    list.innerHTML = '';
+    S.steps.forEach(function (st, i) {
+      var y = top + stepH * i + 24, x1 = X[st[0]], x2 = X[st[1]];
+      var g = el('g', { class: 'msg', 'data-i': i }, seqsvg);
+      if (x1 === x2) {
+        el('path', { d: 'M' + x1 + ',' + (y - 8) + ' h34 v16 h-30', class: 'e ' + st[3], 'marker-end': 'url(#s-' + st[3] + ')' }, g);
+        el('text', { x: x1 + 40, y: y + 4, class: 'lbl ' + st[3] }, g, (i + 1) + '. ' + st[2]);
+      } else {
+        var dir = x2 > x1 ? 1 : -1;
+        el('line', { x1: x1, y1: y, x2: x2 - dir * 2, y2: y, class: 'e ' + st[3], 'marker-end': 'url(#s-' + st[3] + ')' }, g);
+        el('text', { x: (x1 + x2) / 2, y: y - 7, class: 'lbl ' + st[3], 'text-anchor': 'middle' }, g, (i + 1) + '. ' + st[2]);
+      }
+      el('rect', { x: Math.min(x1, x2) - 4, y: y - 22, width: Math.abs(x2 - x1) + 48, height: 30, class: 'hit' }, g)
+        .addEventListener('click', function () { stop(); show(i); });
+      var li = document.createElement('li');
+      li.textContent = LN[st[0]] + ' → ' + LN[st[1]] + ' · ' + st[2];
+      li.addEventListener('click', function () { stop(); show(i); });
+      list.appendChild(li);
+    });
+    show(-1);
+  }
+  function show(i) {
+    cur = i;
+    var S = SC[sc];
+    seqsvg.querySelectorAll('.msg').forEach(function (g) {
+      var k = +g.getAttribute('data-i');
+      g.setAttribute('class', 'msg' + (i < 0 ? '' : k < i ? '' : k === i ? ' cur' : ' future'));
+    });
+    list.querySelectorAll('li').forEach(function (li, k) { if (k === i) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current'); });
+    if (i < 0) {
+      document.getElementById('nowN').textContent = '전체 보기 · ' + S.steps.length + '단계';
+      document.getElementById('nowH').textContent = S.name;
+      document.getElementById('nowD').textContent = '재생을 누르면 1단계부터 차례로 보여 준다.';
+    } else {
+      var st = S.steps[i];
+      document.getElementById('nowN').textContent = (i + 1) + ' / ' + S.steps.length;
+      document.getElementById('nowH').textContent = LN[st[0]] + ' → ' + LN[st[1]] + ' · ' + st[2];
+      document.getElementById('nowD').textContent = st[4];
+    }
+  }
+  function stop() { if (timer) { clearInterval(timer); timer = null; } document.getElementById('sPlay').textContent = '재생'; }
+  function play() {
+    if (timer) { stop(); return; }
+    if (cur >= SC[sc].steps.length - 1) cur = -1;
+    show(cur + 1);
+    if (reduce) return;
+    document.getElementById('sPlay').textContent = '멈춤';
+    timer = setInterval(function () {
+      if (cur >= SC[sc].steps.length - 1) { stop(); return; }
+      show(cur + 1);
+    }, 1800);
+  }
+  var scen = document.getElementById('scen');
+  SC.forEach(function (s, i) {
+    var b = document.createElement('button');
+    b.className = 'chip'; b.textContent = s.name; b.setAttribute('aria-pressed', String(i === 0));
+    b.addEventListener('click', function () {
+      stop(); sc = i; drawSeq();
+      scen.querySelectorAll('.chip').forEach(function (o, k) { o.setAttribute('aria-pressed', String(k === i)); });
+    });
+    scen.appendChild(b);
+  });
+  document.getElementById('sPlay').addEventListener('click', play);
+  document.getElementById('sNext').addEventListener('click', function () { stop(); show(Math.min(cur + 1, SC[sc].steps.length - 1)); });
+  document.getElementById('sPrev').addEventListener('click', function () { stop(); show(Math.max(cur - 1, 0)); });
+  document.getElementById('sFirst').addEventListener('click', function () { stop(); show(0); });
+  drawSeq();
+
+  /* A-04 지연 예산 */
+  var lat = document.getElementById('lat');
+  var X0 = 200, XW = 660, MAXMS = 90, top = 46, rowH = 30;
+  function xs(ms) { return X0 + ms / MAXMS * XW; }
+  var stages = [
+    ['카메라 인코딩', 0, 33, 'ext', '33 ms · 1프레임'],
+    ['네트워크 카메라 → 서버', 33, 35, 'ext', '~2 ms'],
+    ['RTP 수신 · AU 완성', 35, 35.6, 'sys', '0.6 ms'],
+    ['팬아웃 · AEAD · 송신', 35.6, 38.6, 'sys', '3 ms'],
+    ['네트워크 서버 → 클라이언트', 38.6, 40.6, 'ext', '~2 ms'],
+    ['지터 버퍼(적응형)', 40.6, 60.6, 'sys', '20 ms (0–80)'],
+    ['복호화(kcrypto)', 60.6, 60.8, 'sys', '0.2 ms'],
+    ['하드웨어 디코딩', 60.8, 70.8, 'sys', '10 ms'],
+    ['렌더 · 화면 갱신 대기', 70.8, 79.1, 'sys', '평균 8 ms (60Hz)']
+  ];
+  for (var t = 0; t <= MAXMS; t += 10) {
+    el('line', { x1: xs(t), y1: top - 8, x2: xs(t), y2: top + rowH * stages.length, style: 'stroke: var(--grid); stroke-width: 1' }, lat);
+    el('text', { x: xs(t), y: top - 14, class: 'tm', 'text-anchor': 'middle' }, lat, t + (t === MAXMS ? ' ms' : ''));
+  }
+  stages.forEach(function (s, i) {
+    var y = top + i * rowH + 6;
+    el('text', { x: X0 - 12, y: y + 13, class: 'ts', 'text-anchor': 'end', style: 'fill: var(--ink)' }, lat, s[0]);
+    var r = el('rect', { x: xs(s[1]), y: y, width: Math.max(xs(s[2]) - xs(s[1]), 3), height: 18, rx: 4, style: 'fill: ' + (s[3] === 'ext' ? 'var(--ext)' : 'var(--live)') }, lat);
+    el('title', {}, r, s[0] + ': ' + s[4]);
+    el('text', { x: xs(s[2]) + 8, y: y + 13, class: 'tm', style: 'fill: var(--ink)' }, lat, s[4]);
+  });
+  var yb = top + rowH * stages.length + 18;
+  function bracket(a, b, label) {
+    el('path', { d: 'M' + xs(a) + ',' + yb + ' v8 H' + xs(b) + ' v-8', style: 'fill: none; stroke: var(--ink2); stroke-width: 1.5' }, lat);
+    el('text', { x: (xs(a) + xs(b)) / 2, y: yb + 26, class: 'ts', 'text-anchor': 'middle', style: 'fill: var(--ink)' }, lat, label);
+  }
+  bracket(35, 38.6, '서버 3.6ms · 목표 < 5');
+  bracket(40.6, 79.1, '클라이언트 38.5ms · 목표 < 40');
+  el('text', { x: X0, y: yb + 58, class: 'tt' }, lat, '시스템이 더하는 지연 ≈ 42 ms (목표 < 60 ms) · 카메라 직접 연결 대비');
+  var sw = el('g', { class: 'sweep' }, lat);
+  el('line', { x1: X0, y1: top - 6, x2: X0, y2: top + rowH * stages.length, style: 'stroke: var(--rec); stroke-width: 2' }, sw);
+  el('text', { x: X0 + 4, y: top - 2, class: 'tm', style: 'fill: var(--rec)' }, sw, '프레임');
+
+  /* A-06 키 계층 */
+  var keys = document.getElementById('keys');
+  markers(keys, 'k-');
+  el('rect', { x: 16, y: 40, width: 1068, height: 412, rx: 10, class: 'bx boundary' }, keys);
+  el('text', { x: 30, y: 30, class: 'tm', style: 'fill: var(--stamp)' }, keys, 'kcrypto.dll — 암호 모듈 경계(KCMVP 검증 대상)');
+  el('text', { x: 40, y: 72, class: 'th' }, keys, '저장 보호 (디스크)');
+  el('text', { x: 620, y: 72, class: 'th' }, keys, '전송 보호 (Media 세션)');
+  [
+    { x: 40, y: 90, w: 200, h: 44, t: '패스프레이즈', s: '설치 때 관리자 입력' },
+    { x: 40, y: 166, w: 200, h: 44, t: 'KWK', s: 'PBKDF2 600,000회' },
+    { x: 40, y: 242, w: 200, h: 44, t: 'KEK', s: '256bit · 노드 A/B 동일' },
+    { x: 40, y: 318, w: 200, h: 44, t: 'DEK', s: '카메라 × 날짜마다' },
+    { x: 40, y: 394, w: 200, h: 44, t: '.nvb 프레임 레코드', s: 'ARIA-256-GCM' },
+    { x: 620, y: 90, w: 190, h: 44, t: '클라이언트 임시 키', s: 'P-256' },
+    { x: 860, y: 90, w: 190, h: 44, t: '서버 임시 키', s: 'P-256' },
+    { x: 740, y: 166, w: 190, h: 44, t: '세션 키', s: 'ECDH → HMAC KDF' },
+    { x: 620, y: 260, w: 190, h: 44, t: '스트림 그룹 키', s: '채널마다 1개' },
+    { x: 860, y: 260, w: 190, h: 44, t: 'DEK 사본', s: '세션 키로 감쌈' },
+    { x: 620, y: 360, w: 190, h: 52, t: '라이브 FRAME', s: '프레임당 1회 암호화' },
+    { x: 860, y: 360, w: 190, h: 52, t: '재생 FRAME', s: '저장 암호문 그대로' }
+  ].forEach(function (b) { box(keys, b); });
+  [
+    ['M140,134 L140,166', 'ctrl', 'PBKDF2', 148, 155, 'start'],
+    ['M140,210 L140,242', 'ctrl', '감쌈(GCM)', 148, 231, 'start'],
+    ['M140,286 L140,318', 'ctrl', '감쌈(GCM)', 148, 307, 'start'],
+    ['M140,362 L140,394', 'rec', '프레임마다 AEAD', 148, 383, 'start'],
+    ['M715,134 L800,166', 'ctrl'], ['M955,134 L870,166', 'ctrl'],
+    ['M800,210 L715,260', 'ctrl', '감쌈', 744, 240],
+    ['M870,210 L955,260', 'ctrl', '감쌈', 926, 240],
+    ['M715,304 L715,360', 'live', '그룹 키 AEAD', 724, 336, 'start'],
+    ['M240,340 C500,340 600,282 860,282', 'rec', 'DEK 를 다시 감싸 넘김 — 재암호화 없음', 520, 300],
+    ['M240,416 C560,416 640,386 860,386', 'rec dash', '레코드 원문(암호문) 그대로 전송', 520, 432],
+    ['M955,304 L955,360', 'live', '클라이언트가 복호화', 964, 336, 'start']
+  ].forEach(function (e) { edge(keys, 'k-', e); });
+  el('text', { x: 270, y: 330, class: 'ts' }, keys, '파기 = DEK 삭제 → 그날 영상 복호화 불가(crypto-shredding)');
+
+  /* A-07 모듈 */
+  var mods = document.getElementById('mods');
+  markers(mods, 'd-');
+  [
+    { x: 30, y: 130, w: 170, h: 64, cls: 'boundary', t: '' },
+    { x: 40, y: 140, w: 150, h: 44, t: 'libs/kcrypto', s: 'ARIA · LEA · GCM · DRBG' },
+    { x: 260, y: 60, w: 170, h: 52, t: 'libs/nvrcore', s: '모델 · Media 프레이밍 · NAL' },
+    { x: 260, y: 210, w: 170, h: 52, t: 'libs/nvrstore', s: '.nvb · 복구 · 인덱스 · 키' },
+    { x: 500, y: 20, w: 250, h: 270, cls: 'node', title: 'apps/nvr-server' },
+    { x: 516, y: 52, w: 106, h: 34, t: 'RTSP' }, { x: 628, y: 52, w: 106, h: 34, t: 'ONVIF' },
+    { x: 516, y: 94, w: 106, h: 34, t: '수집 · 녹화' }, { x: 628, y: 94, w: 106, h: 34, t: '재생 · Live' },
+    { x: 516, y: 136, w: 106, h: 34, t: 'DB · 권한' }, { x: 628, y: 136, w: 106, h: 34, t: '이중화' },
+    { x: 516, y: 178, w: 218, h: 34, t: '조립 · 통합 시험' },
+    { x: 516, y: 230, w: 218, h: 44, t: '시험 카메라', s: 'mediamtx + ffmpeg' },
+    { x: 820, y: 40, w: 250, h: 70, t: 'apps/nvr-client (Qt)', s: '2단계 factory' },
+    { x: 820, y: 210, w: 250, h: 60, t: 'apps/nvr-export', s: '복호화 → MP4 · 검증' }
+  ].forEach(function (b) { box(mods, b); });
+  [
+    ['M190,155 C225,155 225,86 260,86', 'ctrl'], ['M190,170 C225,170 225,236 260,236', 'ctrl'],
+    ['M345,112 L345,210', 'ctrl'],
+    ['M430,86 L500,86', 'ctrl'], ['M430,236 L500,236', 'ctrl'],
+    ['M430,72 C620,0 760,20 820,60', 'ctrl', 'Media · REST DTO 공유', 640, 16],
+    ['M430,250 C600,310 740,290 820,250', 'ctrl']
+  ].forEach(function (e) { edge(mods, 'd-', e); });
+  [['c1', 108, 126], ['c2', 330, 54], ['c3', 330, 204], ['c5', 568, 48], ['c6', 680, 48], ['c7', 568, 90], ['c8', 680, 90], ['c4', 568, 132], ['c9', 680, 132], ['c10', 624, 174], ['c11', 944, 204]].forEach(function (c) {
+    var g = el('g', {}, mods);
+    el('rect', { x: c[1] + 34, y: c[2] - 10, width: 30, height: 15, rx: 2, style: 'fill: var(--panel); stroke: var(--stamp)' }, g);
+    el('text', { x: c[1] + 49, y: c[2] + 1, class: 'tm', 'text-anchor': 'middle', style: 'fill: var(--stamp); font-size: 10.5px' }, g, c[0]);
+  });
+  el('text', { x: 30, y: 216, class: 'tm', style: 'fill: var(--stamp)' }, mods, '모듈 경계(공유 라이브러리)');
+})();
+</script>
