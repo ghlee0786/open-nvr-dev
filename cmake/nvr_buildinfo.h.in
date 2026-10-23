@@ -1,0 +1,13 @@
+// 생성 파일 — cmake/NvrBuildInfo.cmake 가 구성할 때 만든다. 고치지 않는다(PRD R21.1 · R21.3).
+#ifndef NVR_BUILDINFO_H
+#define NVR_BUILDINFO_H
+
+#define NVR_PRODUCT_NAME "@NVR_PRODUCT_NAME@"
+#define NVR_PRODUCT_VERSION "@NVR_PRODUCT_VERSION@"
+#define NVR_BUILD_NUMBER @NVR_BUILD_NUMBER@  // 표시는 b%04d
+#define NVR_GIT_COMMIT "@NVR_GIT_COMMIT@"
+#define NVR_BUILD_TIME_UTC "@NVR_BUILD_TIME_UTC@"
+#define NVR_BUILD_PRESET "@NVR_PRESET@"
+#define NVR_PROTO_VERSION @NVR_PROTO_VERSION@
+
+#endif

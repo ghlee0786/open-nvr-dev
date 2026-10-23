@@ -1,0 +1,57 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Visual Studio 17 2022",
+      "architecture": { "value": "x64", "strategy": "set" },
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "NVR_DEPS": "$env{NVR_DEPS}"
+      }
+    },
+    {
+      "name": "dev",
+      "inherits": "base",
+      "displayName": "개발(scripts/check.ps1 과 같은 옵션)",
+      "cacheVariables": {
+        "NVR_PRESET": "dev",
+        "NVR_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "release",
+      "inherits": "base",
+      "displayName": "출시(PRD R21.5 — 강제 값을 바꾸면 구성이 멈춘다)",
+      "cacheVariables": {
+        "NVR_PRESET": "release",
+        "NVR_BUILD_TESTS": "OFF",
+        "NVR_INSECURE_DEV": "OFF",
+        "NVR_TEST_HOOKS": "OFF",
+        "NVR_ENABLE_SCALEOUT": "OFF",
+        "KC_STRICT_INTEGRITY": "ON"
+      }
+    },
+    {
+      "name": "fuzz",
+      "inherits": "base",
+      "displayName": "퍼징 대상(PRD R23)",
+      "cacheVariables": {
+        "NVR_PRESET": "fuzz",
+        "NVR_BUILD_TESTS": "ON",
+        "NVR_FUZZ": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "dev", "configurePreset": "dev", "configuration": "Debug" },
+    { "name": "release", "configurePreset": "release", "configuration": "Release" },
+    { "name": "fuzz", "configurePreset": "fuzz", "configuration": "RelWithDebInfo" }
+  ],
+  "testPresets": [
+    { "name": "dev", "configurePreset": "dev", "configuration": "Debug", "output": { "outputOnFailure": true } },
+    { "name": "fuzz", "configurePreset": "fuzz", "configuration": "RelWithDebInfo", "output": { "outputOnFailure": true } }
+  ]
+}
