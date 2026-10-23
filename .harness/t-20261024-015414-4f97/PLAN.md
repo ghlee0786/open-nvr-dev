@@ -52,6 +52,8 @@ tests/media 에 시험을 둔다. 프레이밍은 nvrcore::media(Decoder · enco
   실패 2개는 서버 시험 `Codecs/IngestRecord.RecordsIdrAlignedEncryptedSegmentsAndLogsStages/h264`("mediamtx 를 띄우지 못했다")와
   `Codecs/RtspClientCodec.StagesFirstKeyframeTimestampsAndFps/h264`(스트리밍 대기 시간 초과)로, 이 카드가 건드리지 않은 서버 · mediamtx 환경 문제다.
   `ctest -R "IngestRecord.RecordsIdr|RtspClientCodec.StagesFirst"` 로 따로 다시 돌리면 4/4 통과.
+- 다음 턴에 다시 확인: `cmake --build … --target nvr_client_media_test` 오류 · 경고 없음, `nvr_client_media_test.exe` → 21/21 통과(12.7초).
+  남아 있던 백그라운드 작업은 끝난 전체 검사를 지켜보던 Monitor 뿐이었고, 검사 자체는 위 결과로 이미 끝났다.
 
 ## 남은 일
 - 이 카드 범위 안에서는 없음. 재접속 정책 · 라이브 복원은 c11, 디코딩은 c6.
