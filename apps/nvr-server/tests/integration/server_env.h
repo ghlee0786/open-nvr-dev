@@ -110,6 +110,9 @@ struct FrameInfo {
 };
 std::optional<FrameInfo> frameOf(const proto::Message& m);
 
+// 재생 하위 stream_id(PRD R13.3): 0x80000000 + 부모 × 16 + 카메라 순번
+inline uint32_t playbackSubId(uint32_t parent, uint32_t index = 0) { return 0x80000000u + parent * 16 + index; }
+
 inline bool isType(const proto::Message& m, proto::MsgType t, uint32_t stream_id) {
   return m.header.type == t && m.header.stream_id == stream_id;
 }

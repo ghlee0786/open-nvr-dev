@@ -16,6 +16,8 @@ int64_t nowUs() {
   return duration_cast<microseconds>(system_clock::now().time_since_epoch()).count();
 }
 
+int64_t monotonicUs() { return duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count(); }
+
 std::string dayOf(int64_t us) {
   // floor 라서 1970 이전(음수)도 그날로 간다.
   year_month_day ymd{floor<days>(toTime(us))};

@@ -216,11 +216,12 @@ TEST(LiveHub, UnsubscribeFromInsideConsumer) {
   EXPECT_EQ(ctl.rel("cam", 1), 1);
 }
 
-// PRD R18 4 — GOP 캐시에서 꺼낸 오래된 프레임은 catch_up, 캐시의 마지막 프레임과 그 뒤는 아니다. rx_us 는 허브 도착 시각.
+// PRD R18 4 — GOP 캐시에서 꺼낸 오래된 프레임은 catch_up, 캐시의 마지막 프레임과 그 뒤는 아니다.
+// Frame::rx_us 가 없으면 rx_us 는 허브 도착 시각(단조 시계, PRD R13.3.1)이다.
 TEST(LiveHub, CachedFramesAreMarkedCatchUpWithArrivalTime) {
   FakeControl ctl;
   LiveHub hub(ctl);
-  const int64_t before = nvr::nowUs();
+  const int64_t before = nvr::monotonicUs();
   for (int i = 0; i < 40; ++i) hub.onFrame("cam", 1, frame(i));  // GOP 30..39 가 캐시
   std::mutex mu;
   std::vector<std::pair<int, bool>> got;
@@ -244,9 +245,37 @@ TEST(LiveHub, CachedFramesAreMarkedCatchUpWithArrivalTime) {
     EXPECT_EQ(got[k].first, 30 + static_cast<int>(k));
     EXPECT_EQ(got[k].second, got[k].first < 39) << got[k].first;
     EXPECT_GE(rx[k], before);
-    EXPECT_LE(rx[k], nvr::nowUs());
+    EXPECT_LE(rx[k], nvr::monotonicUs());
   }
   EXPECT_EQ(hub.activeStreams("cam"), std::vector<int>{});
+}
+
+// PRD R13.3.1 — 수집이 채운 Frame::rx_us(마지막 RTP 수신)는 허브가 덮어쓰지 않고 그대로 넘긴다.
+TEST(LiveHub, FrameRxUsIsPassedThrough) {
+  FakeControl ctl;
+  LiveHub hub(ctl);
+  std::mutex mu;
+  std::vector<int64_t> rx;
+  const auto id = hub.subscribeDelivery("cam", 1, [&](const LiveHub::Delivery& d) {
+    std::lock_guard lk(mu);
+    rx.push_back(d.rx_us);
+    return true;
+  });
+  const int64_t injected = nvr::monotonicUs() - 123'456;
+  for (int i = 0; i < 3; ++i) {
+    auto f = std::make_shared<nvr::Frame>(*frame(i));
+    if (i != 2) f->rx_us = injected + i;
+    hub.onFrame("cam", 1, f);
+  }
+  EXPECT_TRUE(nvr::test::waitUntil([&] {
+    std::lock_guard lk(mu);
+    return rx.size() >= 3;
+  }));
+  hub.unsubscribe(id);
+  ASSERT_EQ(rx.size(), 3u);
+  EXPECT_EQ(rx[0], injected);
+  EXPECT_EQ(rx[1], injected + 1);
+  EXPECT_GT(rx[2], injected + 123'456 - 1);  // 0 이면 허브 도착 시각
 }
 
 TEST(LiveHub, ActiveStreamsListsChannelsWithSubscribers) {

@@ -94,6 +94,14 @@ class Client {
     asio::write(sock_, asio::buffer(b));
   }
 
+  // 받기만 하는 긴 시험에서 1초마다 PING 을 보낸다 — 부하로 시험이 길어져도 서버의 무수신 끊김(R13.3)에 걸리지 않게.
+  void keepAlive() {
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last_ping_ < 1s) return;
+    last_ping_ = now;
+    send(proto::MsgType::Ping);
+  }
+
   // 아직 꺼내지 않은 메시지 가운데 pred 에 맞는 첫 것(그 앞의 것은 버린다)
   std::optional<proto::Message> next(std::function<bool(const proto::Message&)> pred, std::chrono::milliseconds t = 5s) {
     std::unique_lock lk(mu_);
@@ -154,6 +162,7 @@ class Client {
   std::condition_variable cv_;
   std::deque<proto::Message> q_;
   bool eof_ = false;
+  std::chrono::steady_clock::time_point last_ping_{};
 };
 
 std::optional<proto::Message> errorFor(Client& c, uint32_t sid) {
@@ -282,23 +291,23 @@ TEST_F(MediaServerTest, OpenLiveReceivesStreamInfoThenFramesFromLiveHub) {
   EXPECT_EQ(ij["width"], 640);
   auto first = c.next(proto::MsgType::Frame);
   ASSERT_TRUE(first);
-  auto fm = media::decodeFrameMessage(*first);
+  auto fm = proto::decodeFrame(first->header, first->payload);
   ASSERT_TRUE(fm);
-  EXPECT_TRUE(fm->meta.frame_flags & proto::kFrameKey);
-  EXPECT_EQ(fm->meta.codec, nvr::Codec::H264);
-  EXPECT_EQ(std::vector<uint8_t>(fm->data.begin(), fm->data.begin() + kParams.size()), kParams);
+  EXPECT_TRUE(fm->first.frame_flags & proto::kFrameKey);
+  EXPECT_EQ(fm->first.codec, nvr::Codec::H264);
+  EXPECT_EQ(std::vector<uint8_t>(fm->second.begin(), fm->second.begin() + kParams.size()), kParams);
   // 라이브 FRAME 은 rx_us · tx_us 확장을 싣고, GOP 캐시의 오래된 프레임은 catch_up 이다.
-  ASSERT_TRUE(fm->times);
-  EXPECT_GT(fm->times->first, 0);
-  EXPECT_GE(fm->times->second, fm->times->first);
-  EXPECT_TRUE(fm->meta.frame_flags & media::kFrameCatchUp);
+  ASSERT_TRUE(fm->first.times);
+  EXPECT_GT(fm->first.times->first, 0);
+  EXPECT_GE(fm->first.times->second, fm->first.times->first);
+  EXPECT_TRUE(fm->first.frame_flags & proto::kFrameCatchUp);
   EXPECT_EQ(ctl_.acq(kCamA, 1), 1);  // auto 는 sub(1)
 
   // 캐시의 마지막 프레임과 구독 뒤에 넣은 프레임은 catch_up 이 아니다.
   hub_->onFrame(kCamA, 1, liveFrame(30));
   std::vector<bool> catch_up{true};
   while (auto f = c.next(proto::MsgType::Frame, 2s)) {
-    catch_up.push_back(media::decodeFrameMessage(*f)->meta.frame_flags & media::kFrameCatchUp);
+    catch_up.push_back(proto::decodeFrame(f->header, f->payload)->first.frame_flags & proto::kFrameCatchUp);
     if (catch_up.size() == 31) break;
   }
   ASSERT_EQ(catch_up.size(), 31u);
@@ -379,13 +388,16 @@ TEST_F(MediaServerTest, PlaybackChecksPermissionAndPlaybackLimit) {
   });
   ASSERT_TRUE(info);
   ASSERT_EQ(info->header.type, proto::MsgType::StreamInfo);
-  EXPECT_EQ(info->json()["stream_id"], 7001);
+  EXPECT_EQ(info->json()["stream_id"], 0x80000070u);  // 0x80000000 + 7 × 16 + 0
+  EXPECT_EQ(info->json()["parent_stream_id"], 7);
   EXPECT_EQ(info->json()["camera"], kCamA);
   EXPECT_EQ(info->json()["display_from_us"], start);
   auto f = c.next(proto::MsgType::Frame);
   ASSERT_TRUE(f);
-  EXPECT_EQ(f->header.stream_id, 7001u);
-  auto fm = proto::decodeFrame(f->payload);
+  EXPECT_EQ(f->header.stream_id, 0x80000070u);
+  auto fm = proto::decodeFrame(f->header, f->payload);
+  ASSERT_TRUE(fm);
+  EXPECT_FALSE(fm->first.times);  // 재생 FRAME 은 시각 확장이 없다
   EXPECT_TRUE(fm->first.frame_flags & proto::kFrameKey);
   EXPECT_LE(fm->first.ts_us, start);
   EXPECT_GT(fm->first.ts_us, start - kSec);
@@ -686,12 +698,13 @@ TEST_F(MediaServerTest, LiveLatencyP99IsRecorded) {
     }
   });
   while (static_cast<int>(lat.size()) < n) {
+    c.keepAlive();
     auto f = c.next(proto::MsgType::Frame, 5s);
     if (!f) break;
-    auto d = media::decodeFrameMessage(*f);
-    ASSERT_TRUE(d && d->times);
-    EXPECT_FALSE(d->meta.frame_flags & media::kFrameCatchUp);
-    lat.push_back(d->times->second - d->times->first);
+    auto d = proto::decodeFrame(f->header, f->payload);
+    ASSERT_TRUE(d && d->first.times);
+    EXPECT_FALSE(d->first.frame_flags & proto::kFrameCatchUp);
+    lat.push_back(d->first.times->second - d->first.times->first);
   }
   enough = true;
   feeder.join();
@@ -708,4 +721,145 @@ TEST_F(MediaServerTest, LiveLatencyP99IsRecorded) {
   EXPECT_GE(p50, 0);
   // 목표는 p99 < 15 ms(R18). 병렬 ctest 부하에서도 깨지지 않도록 회귀 경계는 넉넉히 둔다.
   EXPECT_LT(p99, 100'000);
+}
+
+// PRD R13.3.1 · R18.4 — rx_us 는 수집이 채운 Frame::rx_us(단조 시계)가 그대로 나가고, tx_us 도 같은 시계다.
+// 시험에서 시스템 시계를 실제로 바꾸지는 않는다(관리자 권한이 필요하고 같은 PC 의 다른 작업을 흔든다). 대신 rx · tx 가
+// 시험 앞뒤의 nvr::monotonicUs() 사이에 있음을 본다 — 벽시계(nowUs)를 쓰면 이 범위를 벗어난다.
+TEST_F(MediaServerTest, InjectedRxUsDrivesLiveLatencyDistribution) {
+  Client c(server_->port());
+  ASSERT_TRUE(c.hello(admin_));
+  c.send(proto::MsgType::OpenLive, {{"stream_id", 1}, {"camera", kCamA}, {"stream", "sub"}});
+  ASSERT_TRUE(waitUntil([&] { return ctl_.acq(kCamA, 1) == 1; }));
+  // 프레임마다 마지막 RTP 수신이 10 · 50 · 90 ms 전이었다고 주입한다. ts_us(= kTs0 + i)로 프레임을 찾는다.
+  constexpr int64_t kAge[] = {10'000, 50'000, 90'000};
+  constexpr int64_t kTs0 = 1'000'000;
+  const int64_t mono_from = nvr::monotonicUs();
+  std::mutex mu;
+  std::map<int64_t, int64_t> injected;  // ts_us → rx_us
+  std::atomic<bool> enough{false};
+  std::thread feeder([&] {
+    const auto end = std::chrono::steady_clock::now() + 60s;
+    for (int i = 0; !enough && std::chrono::steady_clock::now() < end; ++i) {
+      auto f = std::make_shared<nvr::Frame>(*liveFrame(i));
+      f->ts_us = kTs0 + i;
+      f->rx_us = nvr::monotonicUs() - kAge[i % 3];
+      {
+        std::lock_guard lk(mu);
+        injected[f->ts_us] = f->rx_us;
+      }
+      hub_->onFrame(kCamA, 1, f);
+      std::this_thread::sleep_for(5ms);
+    }
+  });
+  std::vector<int64_t> lat;
+  auto take = [&](const proto::Message& m) {
+    auto d = proto::decodeFrame(m.header, m.payload);
+    ASSERT_TRUE(d && d->first.times);
+    const auto [rx, tx] = *d->first.times;
+    const int64_t i = d->first.ts_us - kTs0;
+    {
+      std::lock_guard lk(mu);
+      ASSERT_TRUE(injected.count(d->first.ts_us));
+      EXPECT_EQ(rx, injected[d->first.ts_us]);  // 허브가 도착 시각으로 덮어쓰지 않는다
+    }
+    EXPECT_GE(tx, rx);
+    EXPECT_GE(tx - rx, kAge[i % 3]);
+    EXPECT_GE(rx, mono_from - kAge[2]);
+    EXPECT_LE(tx, nvr::monotonicUs());
+    lat.push_back(tx - rx);
+  };
+  while (lat.size() < 150) {
+    c.keepAlive();
+    auto f = c.next(proto::MsgType::Frame, 5s);
+    if (!f) break;
+    take(*f);
+  }
+  enough = true;
+  feeder.join();
+  ASSERT_EQ(lat.size(), 150u);
+  // 서버가 기록한 표본 = 소켓에 넘긴 FRAME 이다. 나머지가 다 올 때까지(최대 30초) 받는다.
+  const auto drain_end = std::chrono::steady_clock::now() + 30s;
+  while (std::chrono::steady_clock::now() < drain_end) {
+    c.keepAlive();
+    if (auto f = c.next(proto::MsgType::Frame, 500ms)) {
+      take(*f);
+    } else if (server_->liveLatency().count == lat.size()) {
+      break;
+    }
+  }
+  // liveLatency() 의 분포는 주입한 rx_us 로 클라이언트가 계산한 값과 같다(같은 표본 · 같은 백분위 정의).
+  std::sort(lat.begin(), lat.end());
+  auto at = [&](double q) { return lat[std::min(lat.size() - 1, static_cast<size_t>(q * static_cast<double>(lat.size())))]; };
+  const auto s = server_->liveLatency();
+  EXPECT_EQ(s.count, lat.size());
+  EXPECT_EQ(s.p50_us, at(0.50));
+  EXPECT_EQ(s.p99_us, at(0.99));
+  EXPECT_EQ(s.max_us, lat.back());
+  EXPECT_GE(lat.front(), kAge[0]);
+  EXPECT_GE(s.max_us, kAge[2]);
+}
+
+// PRD R13.3 — 재생 하위 stream_id 는 0x80000000 + 부모 × 16 + 순번이라 클라이언트 번호(라이브 1001)와 겹치지 않는다.
+TEST_F(MediaServerTest, LiveSid1001AndPlaybackSid1DoNotMix) {
+  const int64_t t0 = nvr::dayStartUs("20261020") + 9 * kHour;
+  synth_->write(kCamA, t0, 20);
+  constexpr uint32_t kLive = 1001, kPbSub = 0x80000010u;
+  Client c(server_->port());
+  ASSERT_TRUE(c.hello(admin_));
+  c.send(proto::MsgType::OpenLive, {{"stream_id", kLive}, {"camera", kCamA}, {"stream", "sub"}});
+  ASSERT_TRUE(waitUntil([&] { return ctl_.acq(kCamA, 1) == 1; }));
+  c.send(proto::MsgType::OpenPlayback, {{"stream_id", 1}, {"cameras", {kCamA}}, {"start_us", t0}, {"speed", 1.0}});
+  std::atomic<bool> done{false};
+  std::thread feeder([&] {
+    for (int i = 0; !done; ++i) {
+      auto f = std::make_shared<nvr::Frame>(*liveFrame(i));
+      f->ts_us = 1000 + i;  // 녹화 시각(t0 이후)과 겹치지 않게
+      hub_->onFrame(kCamA, 1, f);
+      std::this_thread::sleep_for(10ms);
+    }
+  });
+  int live = 0, pb = 0;
+  bool live_info = false, pb_info = false;
+  const auto end = std::chrono::steady_clock::now() + 30s;
+  while ((live < 30 || pb < 30) && std::chrono::steady_clock::now() < end) {
+    c.keepAlive();
+    auto m = c.next([](const proto::Message&) { return true; }, 1s);
+    if (!m) continue;
+    const uint32_t sid = m->header.stream_id;
+    if (m->header.type == proto::MsgType::Frame) {
+      auto d = proto::decodeFrame(m->header, m->payload);
+      ASSERT_TRUE(d);
+      if (sid == kLive) {
+        ++live;
+        EXPECT_TRUE(d->first.times);
+        EXPECT_LT(d->first.ts_us, t0);
+      } else if (sid == kPbSub) {
+        ++pb;
+        EXPECT_FALSE(d->first.times);
+        EXPECT_GE(d->first.ts_us, t0);
+      } else {
+        ADD_FAILURE() << "모르는 stream_id 의 FRAME: " << sid;
+      }
+    } else if (m->header.type == proto::MsgType::StreamInfo) {
+      const auto j = m->json();
+      EXPECT_EQ(j["stream_id"], sid);
+      EXPECT_EQ(j["camera"], kCamA);
+      if (sid == kLive) {
+        live_info = true;
+        EXPECT_FALSE(j.contains("parent_stream_id"));
+      } else if (sid == kPbSub) {
+        pb_info = true;
+        EXPECT_EQ(j["parent_stream_id"], 1);
+      } else {
+        ADD_FAILURE() << "모르는 stream_id 의 STREAM_INFO: " << sid;
+      }
+    }
+  }
+  done = true;
+  feeder.join();
+  EXPECT_GE(live, 30);
+  EXPECT_GE(pb, 30);
+  EXPECT_TRUE(live_info);
+  EXPECT_TRUE(pb_info);
 }

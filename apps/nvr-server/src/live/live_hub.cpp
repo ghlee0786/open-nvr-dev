@@ -116,7 +116,8 @@ void LiveHub::onStreamInfo(const std::string& camera_id, int stream, const nvr::
 void LiveHub::onFrame(const std::string& camera_id, int stream, std::shared_ptr<const nvr::Frame> frame) {
   if (!frame) return;
   const auto now = arrivalUs(Clock::now());
-  const int64_t rx = nvr::nowUs();
+  // 수집이 채운 마지막 RTP 수신 시각이 없으면 허브 도착 시각. 송신 tx_us 와 같은 단조 시계다(PRD R13.3.1).
+  const int64_t rx = frame->rx_us ? frame->rx_us : nvr::monotonicUs();
   std::lock_guard lk(mu_);
   Channel& ch = channel({camera_id, stream});
   const uint64_t seq = ch.next_seq++;
