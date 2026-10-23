@@ -1,0 +1,1672 @@
+<title>NVR 시스템 아키텍처</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<style>
+/* 레이아웃: 기술 도면철 — 표제란 + 도면 번호가 붙은 그림들을 위에서 아래로. 격자 바탕은 제도 용지. */
+:root {
+  --paper: #F6F8FA; --panel: #FFFFFF; --panel2: #EEF2F6; --ink: #15202B; --ink2: #42505E; --ink3: #5F6C79;
+  --rule: #C9D2DB; --grid: #E4E9EE; --live: #2F6BC4; --rec: #C2661C; --ext: #A9B3BD;
+  --live-soft: #DCE7F7; --rec-soft: #F4E0CE; --ok: #1E7F55; --stamp: #8A2C2C;
+  --sans: 'IBM Plex Sans KR', 'Malgun Gothic', 'Apple SD Gothic Neo', system-ui, sans-serif;
+  --mono: 'IBM Plex Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --paper: #0E141B; --panel: #131B24; --panel2: #18222D; --ink: #DCE4EC; --ink2: #A9B5C1; --ink3: #8592A0;
+  --rule: #2C3846; --grid: #16202A; --live: #4F8FE6; --rec: #CC7E30; --ext: #4B5866;
+  --live-soft: #172B45; --rec-soft: #3A2614; --ok: #4CC38A; --stamp: #E07A7A; color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --paper: #0E141B; --panel: #131B24; --panel2: #18222D; --ink: #DCE4EC; --ink2: #A9B5C1; --ink3: #8592A0;
+  --rule: #2C3846; --grid: #16202A; --live: #4F8FE6; --rec: #CC7E30; --ext: #4B5866;
+  --live-soft: #172B45; --rec-soft: #3A2614; --ok: #4CC38A; --stamp: #E07A7A; color-scheme: dark; }
+
+body {
+  background-color: var(--paper); color: var(--ink); font-family: var(--sans); font-size: 15px; line-height: 1.65;
+  background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+.wrap { max-width: 1240px; margin: 0 auto; padding-block: 28px 64px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: flex; flex-direction: column; gap: 36px; }
+h1, h2, h3 { text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(28px, 4vw, 40px); font-weight: 700; letter-spacing: -0.5px; }
+h2 { font-size: 22px; font-weight: 700; }
+h3 { font-size: 16px; font-weight: 600; }
+p { margin: 0; max-width: 72ch; }
+.mono { font-family: var(--mono); }
+a { color: var(--live); }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--live); outline-offset: 2px; }
+
+/* 표제란 */
+.titleblock { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 24px; align-items: end;
+  border: 2px solid var(--ink); background: var(--panel); padding: 20px 22px; }
+.titleblock .lede { color: var(--ink2); margin-top: 10px; }
+.meta { display: grid; grid-template-columns: auto auto; border: 1px solid var(--ink2); font-size: 12.5px; min-width: 0; }
+.meta span { padding: 4px 10px; border-bottom: 1px solid var(--rule); border-right: 1px solid var(--rule); }
+.meta span:nth-child(odd) { color: var(--ink3); letter-spacing: 0.5px; }
+.meta span:nth-child(even) { font-family: var(--mono); }
+@media (max-width: 760px) { .titleblock { grid-template-columns: 1fr; } }
+
+nav.toc { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13.5px; }
+nav.toc a { text-decoration: none; color: var(--ink2); border-bottom: 1px dotted var(--ink3); }
+
+/* 도면 한 장 */
+.sheet { background: var(--panel); border: 1px solid var(--rule); display: flex; flex-direction: column; }
+.sheet-head { display: flex; gap: 14px; align-items: baseline; flex-wrap: wrap; padding: 14px 18px; border-bottom: 1px solid var(--rule); }
+.dwg { font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--stamp); border: 1.5px solid var(--stamp); padding: 1px 7px; letter-spacing: 0.5px; }
+.sheet-head p { color: var(--ink2); font-size: 14px; flex-basis: 100%; }
+.sheet-body { padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.scroll { overflow-x: auto; }
+.scroll svg { display: block; }
+figure { margin: 0; }
+figcaption { color: var(--ink2); font-size: 13.5px; margin-top: 8px; max-width: 90ch; }
+
+.chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.chip { font: 500 13px var(--sans); border: 1px solid var(--rule); background: var(--panel); color: var(--ink2); padding: 5px 12px; border-radius: 999px; cursor: pointer; }
+.chip[aria-pressed="true"] { border-color: var(--ink); color: var(--ink); background: var(--panel2); font-weight: 600; }
+.key { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink2); margin-right: 14px; }
+.key i { display: inline-block; width: 22px; height: 0; border-top: 3px solid; }
+.key i.rec { border-color: var(--rec); } .key i.live { border-color: var(--live); } .key i.ctrl { border-top: 2px dashed var(--ink2); }
+
+/* SVG 공통 */
+svg text { font-family: var(--sans); }
+.bx { fill: var(--panel); stroke: var(--rule); stroke-width: 1.2; }
+.bx.role { fill: var(--panel2); stroke: var(--rule); }
+.bx.node { fill: none; stroke: var(--ink2); stroke-width: 1.6; }
+.bx.active { stroke: var(--ok); stroke-width: 2; }
+.bx.boundary { fill: none; stroke: var(--stamp); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.bx.spare { fill: var(--panel); stroke: var(--rec); stroke-width: 1.5; stroke-dasharray: 5 3; }
+.tt { fill: var(--ink); font-size: 13px; font-weight: 500; }
+.th { fill: var(--ink); font-size: 14px; font-weight: 700; }
+.ts { fill: var(--ink2); font-size: 11.5px; }
+.tm { fill: var(--ink2); font-size: 11.5px; font-family: var(--mono); }
+.e { fill: none; stroke-width: 2; }
+.e.rec { stroke: var(--rec); } .e.live { stroke: var(--live); } .e.ctrl { stroke: var(--ink2); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.e.dash { stroke-dasharray: 7 5; }
+.f { fill: none; stroke-width: 4; stroke-linecap: round; stroke-dasharray: 0.1 16; animation: flow 1.1s linear infinite; }
+.f.rec { stroke: var(--rec); } .f.live { stroke: var(--live); } .f.ctrl { stroke: var(--ink2); animation-duration: 2.2s; }
+@keyframes flow { to { stroke-dashoffset: -16.1; } }
+.lbl { font-size: 11.5px; fill: var(--ink); paint-order: stroke; stroke: var(--panel); stroke-width: 4px; stroke-linejoin: round; }
+.lbl.rec { fill: var(--rec); } .lbl.live { fill: var(--live); }
+svg[data-show="rec"] .e:not(.rec), svg[data-show="rec"] .f:not(.rec), svg[data-show="rec"] .lbl:not(.rec),
+svg[data-show="live"] .e:not(.live), svg[data-show="live"] .f:not(.live), svg[data-show="live"] .lbl:not(.live),
+svg[data-show="ctrl"] .e:not(.ctrl), svg[data-show="ctrl"] .f:not(.ctrl), svg[data-show="ctrl"] .lbl:not(.ctrl) { opacity: 0.1; }
+.e, .f, .lbl { transition: opacity 0.25s; }
+
+/* 역할 비교 */
+.roles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; border: 1px solid var(--rule); }
+.roles > div { padding: 14px 16px; border-right: 1px solid var(--rule); display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.roles > div:last-child { border-right: 0; }
+.roles dl { margin: 0; display: grid; grid-template-columns: 5.5em minmax(0, 1fr); gap: 4px 10px; font-size: 13.5px; }
+.roles dt { color: var(--ink3); }
+.roles dd { margin: 0; }
+@media (max-width: 860px) { .roles { grid-template-columns: 1fr; } .roles > div { border-right: 0; border-bottom: 1px solid var(--rule); } }
+
+/* 배치 비교 */
+.deploy { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.deploy > div { border: 1px solid var(--rule); padding: 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.deploy svg { width: 100%; height: auto; }
+.deploy ul { margin: 0; padding-left: 18px; font-size: 13.5px; color: var(--ink2); }
+@media (max-width: 960px) { .deploy { grid-template-columns: 1fr; } }
+
+/* 시퀀스 */
+.seq { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; }
+@media (max-width: 1000px) { .seq { grid-template-columns: 1fr; } }
+.seq > * { min-width: 0; }
+.seq-side { border: 1px solid var(--rule); background: var(--panel2); padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.seq-now { min-height: 120px; display: flex; flex-direction: column; gap: 4px; }
+.seq-now .n { font-family: var(--mono); color: var(--stamp); font-weight: 600; font-size: 13px; }
+.seq-now .h { font-weight: 600; }
+.seq-now .d { color: var(--ink2); font-size: 13.5px; }
+.seq-list { margin: 0; padding-left: 22px; font-size: 13px; color: var(--ink2); display: flex; flex-direction: column; gap: 2px; max-height: 300px; overflow: auto; }
+.seq-list li { cursor: pointer; }
+.seq-list li[aria-current="step"] { color: var(--ink); font-weight: 600; }
+.ctl { display: flex; gap: 6px; flex-wrap: wrap; }
+.btn { font: 500 13px var(--sans); border: 1px solid var(--ink2); background: var(--panel); color: var(--ink); padding: 5px 12px; cursor: pointer; }
+.btn.primary { background: var(--ink); color: var(--panel); border-color: var(--ink); }
+.msg line, .msg path { transition: opacity 0.3s, stroke-width 0.3s; }
+.msg.future { opacity: 0.14; }
+.msg.cur .e { stroke-width: 3.5; }
+.msg.cur .lbl { font-weight: 700; }
+.msg .hit { fill: transparent; cursor: pointer; }
+.lifeline { stroke: var(--rule); stroke-dasharray: 4 4; }
+
+/* 지연 */
+.sweep { animation: sweep 3.2s linear infinite; }
+@keyframes sweep { from { transform: translateX(0); } to { transform: translateX(660px); } }
+
+/* 바이트 구조 */
+.bytes { display: flex; flex-direction: column; gap: 6px; min-width: 760px; }
+.bar { display: flex; height: 56px; border: 1.5px solid var(--ink); }
+.seg { display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; border-right: 1px solid var(--ink2); font-size: 12px; line-height: 1.3; padding: 0 4px; min-width: 0; overflow: hidden; }
+.seg:last-child { border-right: 0; }
+.seg b { font-family: var(--mono); font-weight: 600; font-size: 12px; }
+.seg small { color: var(--ink3); font-family: var(--mono); font-size: 11px; }
+.seg.hdr { background: var(--panel2); }
+.seg.enc { background: repeating-linear-gradient(135deg, var(--rec-soft) 0 6px, var(--panel) 6px 12px); }
+.seg.enc-live { background: repeating-linear-gradient(135deg, var(--live-soft) 0 6px, var(--panel) 6px 12px); }
+.brace { display: flex; font-size: 12px; color: var(--ink2); }
+.brace span { border-top: 2px solid var(--ink2); padding-top: 3px; text-align: center; }
+
+/* 표 */
+.tbl { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; min-width: 820px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th { font-size: 12px; letter-spacing: 0.5px; color: var(--ink3); font-weight: 600; background: var(--panel2); }
+td code { font-family: var(--mono); font-size: 12.5px; }
+.tag { display: inline-block; font-family: var(--mono); font-size: 11.5px; padding: 0 6px; border: 1px solid; }
+.tag.rec { color: var(--rec); } .tag.live { color: var(--live); } .tag.ctrl { color: var(--ink2); }
+
+.phases { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--rule); }
+.phases > div { padding: 12px 14px; border-right: 1px solid var(--rule); display: flex; flex-direction: column; gap: 6px; min-width: 0; font-size: 13.5px; }
+.phases > div:last-child { border-right: 0; }
+.phases .st { font-family: var(--mono); font-size: 12px; color: var(--ink3); }
+.phases .st.on { color: var(--ok); font-weight: 600; }
+@media (max-width: 960px) { .phases { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 560px) { .phases { grid-template-columns: 1fr; } }
+
+/* 확장 장 */
+.chapter { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; border-top: 3px double var(--ink); padding-top: 14px; }
+.chapter h2 { font-size: 26px; }
+.chapter p { color: var(--ink2); flex-basis: 100%; }
+.calc { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: 18px; }
+@media (max-width: 920px) { .calc { grid-template-columns: 1fr; } }
+.fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+.fields label { display: flex; flex-direction: column; gap: 3px; font-size: 13px; color: var(--ink2); }
+.fields input { font: 500 15px var(--mono); padding: 6px 8px; border: 1px solid var(--rule); background: var(--panel); color: var(--ink); border-radius: 0; width: 100%; box-sizing: border-box; font-variant-numeric: tabular-nums; }
+.tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--rule); border-left: 1px solid var(--rule); }
+.tiles > div { padding: 10px 12px; border-right: 1px solid var(--rule); border-bottom: 1px solid var(--rule); display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.tiles b { font: 600 22px var(--mono); font-variant-numeric: tabular-nums; }
+.tiles span { font-size: 12.5px; color: var(--ink3); }
+.tiles .hl b { color: var(--live); }
+@media (max-width: 560px) { .tiles { grid-template-columns: 1fr 1fr; } }
+.bind { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.bind .row { display: grid; grid-template-columns: 8.5em minmax(0, 1fr) 5em; gap: 8px; align-items: center; }
+.bind .track { height: 14px; background: var(--panel2); position: relative; }
+.bind .fill { position: absolute; inset: 0 auto 0 0; background: var(--ext); border-radius: 0 4px 4px 0; }
+.bind .fill.max { background: var(--live); }
+.bind .v { font-family: var(--mono); text-align: right; }
+.sim-wrap { overflow-x: auto; border: 1px solid var(--rule); background: var(--panel2); }
+.sim { position: relative; height: 330px; }
+.ncol { position: absolute; top: 10px; width: 132px; height: 308px; border: 1px solid var(--ink3); background: var(--panel); box-sizing: border-box; }
+.ncol.down { border-style: dashed; opacity: 0.5; }
+.ncol.spare { border: 1.5px dashed var(--rec); }
+.ncol .nh { padding: 6px 8px; font-size: 12.5px; font-weight: 600; display: flex; justify-content: space-between; }
+.ncol .nl { padding: 0 8px; font: 11.5px var(--mono); color: var(--ink2); }
+.ncol .lb { margin: 4px 8px 0; height: 5px; background: var(--panel2); }
+.ncol .lb i { display: block; height: 5px; background: var(--live); }
+.ncol .lb i.hot { background: var(--rec); }
+.cam { position: absolute; width: 22px; height: 22px; border-radius: 3px; background: var(--live); transition: left 0.9s cubic-bezier(0.4, 0.1, 0.2, 1), top 0.9s cubic-bezier(0.4, 0.1, 0.2, 1); }
+.cam.dual { box-shadow: inset 0 0 0 3px var(--rec); }
+.sim-log { font-size: 13.5px; color: var(--ink); min-height: 2.6em; }
+.ladder { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.ladder > div { border: 1px solid var(--rule); padding: 10px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; min-width: 0; }
+.ladder .scr { aspect-ratio: 16 / 9; max-width: 100%; display: grid; gap: 2px; background: var(--ink); padding: 2px; }
+.ladder .scr i { background: var(--panel2); }
+.ladder .scr i.on { background: var(--live-soft); outline: 2px solid var(--live); outline-offset: -2px; }
+.ladder b { font-family: var(--mono); }
+@media (max-width: 860px) { .ladder { grid-template-columns: 1fr 1fr; } }
+
+/* 같은 코드 · 다른 배치 */
+.slot rect { fill: none; stroke: var(--rule); stroke-width: 1; stroke-dasharray: 3 3; transition: opacity 0.25s, stroke-width 0.25s; }
+.slot text { font-size: 11px; fill: var(--ink3); text-anchor: middle; transition: opacity 0.25s; }
+.slot.on rect { stroke-dasharray: none; stroke-width: 1.4; }
+.slot.on text { fill: var(--ink); font-weight: 600; }
+.slot.on.k-mgmt rect { fill: var(--panel2); stroke: var(--ink); }
+.slot.on.k-rec rect { fill: var(--rec-soft); stroke: var(--rec); }
+.slot.on.k-media rect { fill: var(--live-soft); stroke: var(--live); }
+.slot.on.k-wit rect { fill: var(--panel); stroke: var(--stamp); }
+.slot.on.k-relay rect { fill: var(--live-soft); stroke: var(--live); stroke-dasharray: 4 2; }
+.slot.on.k-arch rect { fill: var(--panel2); stroke: var(--ext); }
+.slot.dim { opacity: 0.15; }
+.slot.hl rect { stroke-width: 2.6; animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 50% { stroke-width: 1.2; } }
+.card { fill: var(--panel); stroke: var(--ink2); stroke-width: 1.4; }
+.card.spare { stroke: var(--rec); stroke-dasharray: 5 3; }
+.card.act { stroke: var(--ok); stroke-width: 2; }
+
+/* 공백 식 · 독립 운영 */
+.gapseg { stroke: var(--panel); stroke-width: 1; }
+.stt { fill: var(--panel); stroke: var(--ink2); stroke-width: 1.4; transition: stroke 0.3s, stroke-width 0.3s; }
+.stt.cur { stroke: var(--stamp); stroke-width: 2.6; }
+.tok { transition: transform 0.6s cubic-bezier(0.4, 0.1, 0.2, 1); }
+.tok circle { fill: var(--stamp); }
+.rule-line { border-left: 3px solid var(--stamp); padding: 6px 12px; background: var(--panel2); font-weight: 600; font-size: 14px; }
+#indepTbl[data-col="2"] tr > :nth-child(2), #indepTbl[data-col="3"] tr > :nth-child(3), #indepTbl[data-col="4"] tr > :nth-child(4) { background: var(--live-soft); }
+.steps { margin: 0; padding-left: 22px; font-size: 13.5px; color: var(--ink2); display: flex; flex-direction: column; gap: 4px; max-width: 90ch; }
+.sim.independent .ncol:not(.down) { border-color: var(--stamp); border-width: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .cam { transition: none; }
+  .tok, .slot rect, .slot text { transition: none; }
+  .slot.hl rect { animation: none; }
+  .f { animation: none; opacity: 0; }
+  .sweep { animation: none; display: none; }
+  .e, .f, .lbl, .msg line, .msg path { transition: none; }
+}
+</style>
+
+<div class="wrap">
+
+  <header class="titleblock">
+    <div>
+      <h1>NVR 시스템 아키텍처</h1>
+      <p class="lede">서버 · NVR(녹화) · 클라이언트가 어떻게 나뉘고, 무엇을 주고받으며, 영상 한 프레임이 카메라에서 화면까지 어떤 길로 가는지 도면으로 정리했다. 모든 경계 · 메시지 이름은 저장소의 PRD(R1–R19)와 같다.</p>
+    </div>
+    <div class="meta" aria-label="도면 정보">
+      <span>도면철</span><span>ARCH-NVR</span>
+      <span>개정</span><span>R2 · 2026-10-24</span>
+      <span>기준 문서</span><span>PRD R1–R19</span>
+      <span>화면 명세</span><span>S0–S23 · SB1–SB13</span>
+      <span>상태</span><span>1단계 개발 중</span>
+    </div>
+  </header>
+
+  <nav class="toc" aria-label="도면 목록">
+    <a href="#a00">A-00 역할 구분</a><a href="#a01">A-01 관계도</a><a href="#a02">A-02 배치 형태</a><a href="#a03">A-03 메시지 시퀀스</a>
+    <a href="#a04">A-04 프레임 여정 · 지연 예산</a><a href="#a05">A-05 바이트 구조</a><a href="#a06">A-06 키 계층</a><a href="#a07">A-07 모듈 · 개발 단위</a>
+    <a href="#b00">B-00 같은 코드 · 다른 배치</a><a href="#b01">B-01 확장형 구성</a><a href="#b02">B-02 용량 계산</a><a href="#b03">B-03 배치 · 로드밸런싱</a><a href="#b04">B-04 장애 조치 · 위치 표</a>
+    <a href="#b05">B-05 시청 부하 분산</a><a href="#b06">B-06 스트림 사다리</a><a href="#b07">B-07 이벤트 · 검색</a><a href="#b08">B-08 다중 사이트</a><a href="#b09">B-09 지금 해 둘 것</a><a href="#b10">B-10 독립 운영</a>
+    <a href="#t01">T-01 인터페이스 표</a><a href="#r01">R-01 단계</a>
+  </nav>
+
+  <section class="sheet" id="a00">
+    <div class="sheet-head"><span class="dwg">A-00</span><h2>서버 · NVR · 클라이언트는 무엇이 다른가</h2>
+      <p>"서버" 와 "NVR" 은 다른 기계가 아니다. 같은 실행 파일 <code class="mono">nvr-server</code> 가 역할을 나눠 맡고, 작은 현장은 한 대가 모든 역할을, 큰 현장은 역할별로 다른 기계가 맡는다(A-02 · B-00).</p></div>
+    <div class="sheet-body">
+      <div class="roles">
+        <div>
+          <h3>관리 역할 (서버)</h3>
+          <dl>
+            <dt>가진 것</dt><dd>설정 DB(nvr.db) · 사용자 · 권한 · 카메라 기능 조사 결과 · 사용자 화면 구성 · 감사 로그</dd>
+            <dt>하는 일</dt><dd>로그인 · 세션 재개 · 권한 판정 · REST API · 실시간 알림(SSE) · ONVIF 조사 · 이벤트 규칙 · 내보내기 작업 · 이중화 조정(임대 · oplog)</dd>
+            <dt>안 하는 일</dt><dd>영상 프레임을 만지지 않는다</dd>
+            <dt>포트</dt><dd class="mono">7443 REST · SSE (TLS) · 7444 노드 간 (mTLS)</dd>
+          </dl>
+        </div>
+        <div>
+          <h3>녹화 역할 (NVR)</h3>
+          <dl>
+            <dt>가진 것</dt><dd>녹화 볼륨(.nvb) · 녹화 인덱스(recindex.db, 캐시) · keys.db(KEK 로 감싼 DEK) · 카메라 RTSP 세션</dd>
+            <dt>하는 일</dt><dd>카메라 2채널 수신(메인 = 녹화 · 서브 = 라이브) · I-frame 정렬 세그먼트 · 암호화 저장 · ONVIF 이벤트 수신(PullPoint) · 라이브 중계 · 재생(서버에서 복호화)</dd>
+            <dt>안 하는 일</dt><dd>디코딩하지 않는다(패스스루) · 화면 구성을 모른다 · DEK 를 서버 밖으로 내보내지 않는다</dd>
+            <dt>포트</dt><dd class="mono">7081 Media (TLS)</dd>
+          </dl>
+        </div>
+        <div>
+          <h3>클라이언트 (관제 PC)</h3>
+          <dl>
+            <dt>가진 것</dt><dd>서버 노드 목록 · 아는 가장 큰 epoch · 토큰 · resume_secret(메모리만) · 디코더 · 레이아웃 사본(원본은 서버)</dd>
+            <dt>하는 일</dt><dd>그리드 · 탭 · 분리 창 · 재생 타임라인 · 다운로드 · 하드웨어 디코딩 · 표시 · 장애 때 whois → /auth/resume 로 같은 세션 잇기</dd>
+            <dt>안 하는 일</dt><dd>카메라에 직접 붙지 않는다(권한 · 감사 · 카메라 부하) · 녹화 키(DEK)를 받지 않는다</dd>
+            <dt>연결</dt><dd>REST + SSE 하나(TLS 7443), Media 하나(TLS 7081)</dd>
+          </dl>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sheet" id="a01">
+    <div class="sheet-head"><span class="dwg">A-01</span><h2>시스템 관계도</h2>
+      <p>점이 흐르는 방향이 데이터가 가는 방향이다. 버튼으로 녹화 경로 · 라이브 경로 · 제어 경로만 따로 볼 수 있다.</p></div>
+    <div class="sheet-body">
+      <div class="chips" role="group" aria-label="경로 보기">
+        <button class="chip" data-show="all" aria-pressed="true">전체</button>
+        <button class="chip" data-show="rec" aria-pressed="false">녹화 경로</button>
+        <button class="chip" data-show="live" aria-pressed="false">라이브 · 재생 경로</button>
+        <button class="chip" data-show="ctrl" aria-pressed="false">제어 · 이중화</button>
+        <span style="flex-grow: 1"></span>
+        <span class="key"><i class="rec"></i>녹화 · 저장</span><span class="key"><i class="live"></i>라이브 · 재생 영상</span><span class="key"><i class="ctrl"></i>제어 · 상태</span>
+      </div>
+      <figure>
+        <div class="scroll"><svg id="map" viewBox="0 0 1200 640" width="1200" role="img" aria-label="카메라의 메인 스트림은 녹화 역할로 가서 암호화 저장되고, 서브 스트림은 라이브 허브를 거쳐 클라이언트로 가며, 클라이언트는 관리 역할과 REST로, 미디어 역할과 TLS 위의 Media 프로토콜로 통신하고, NODE-B 는 증인과 함께 임대에 투표하며 oplog 로 설정을 복제받아 대기한다." data-show="all"></svg></div>
+        <figcaption>메인 스트림은 녹화 역할 안에서 Recorder → kcrypto → BlockWriter → 볼륨으로만 가고, 라이브는 Ingest 에서 LiveHub 로 바로 갈라져 녹화 쓰기를 기다리지 않는다. 재생은 서버가 kcrypto 로 복호화해 TLS 로 보낸다 — DEK 는 서버 밖으로 나가지 않는다(A-06). NODE-B 는 같은 실행 파일이며 이중 녹화 카메라는 평소에도 녹화한다. Active 가 바뀔 때마다 epoch 가 1 오르고, 임대를 잃은 Active 는 녹화만 한다(열린 영상은 30초 유예 뒤 닫는다).</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="sheet" id="a02">
+    <div class="sheet-head"><span class="dwg">A-02</span><h2>배치 형태 — 무엇이 더해지는가</h2>
+      <p>오른쪽으로 갈수록 연결이 하나씩 늘어난다. 확장형에서 바뀌는 핵심은 클라이언트가 영상을 관리 서버가 아니라 녹화 노드에서 직접 받는다는 점이다. 세 형태가 같은 실행 파일의 역할 설정만 다르다는 것은 B-00 에서 본다.</p></div>
+    <div class="sheet-body">
+      <div class="deploy">
+        <div><h3>단일 · 1단계</h3><svg id="dep1" viewBox="0 0 360 240" role="img" aria-label="노드 한 대가 관리와 녹화를 모두 맡고 카메라와 클라이언트가 그 한 대에만 붙는다."></svg>
+          <ul><li>노드 1대 = 관리 + 녹화 + 미디어</li><li>~100채널(기준 노드 128 의 80%)</li></ul></div>
+        <div><h3>이중화 · 1단계</h3><svg id="dep2" viewBox="0 0 360 240" role="img" aria-label="NODE-A 와 NODE-B 가 임대와 oplog 로 연결되고 증인이 임대에 투표하며, 이중 녹화 카메라는 두 노드에 모두 연결된다."></svg>
+          <ul><li>더해지는 것: B 노드 · 하트비트 · oplog 반동기 복제 · 증인 임대 투표 · 세션 재개</li><li>장애 시 녹화 공백 약 8~10초(PRD R7.6 식) · 이중 녹화 · 수동 전환 0초</li></ul></div>
+        <div><h3>확장 · 3단계</h3><svg id="dep3" viewBox="0 0 360 240" role="img" aria-label="관리 서버 세 대(쿼럼) 아래에 녹화 노드 여러 대와 대기 노드가 있고, 클라이언트는 관리 서버에서 주소를 받아 녹화 노드에서 영상을 직접 받는다."></svg>
+          <ul><li>더해지는 것: 녹화 노드 N대 · 풀마다 대기 노드 · 카메라 배정 · 관리 3대 쿼럼 · 독립 운영 캐시</li><li>클라이언트 → 녹화 노드 직접 Media 연결</li></ul></div>
+      </div>
+      <figure>
+        <h3>장애 조치 녹화 공백 — 이 식 하나를 모든 도면이 쓴다 (PRD R7.6)</h3>
+        <div class="scroll"><svg id="gap" viewBox="0 0 1100 200" width="1100" role="img" aria-label="공백은 임대 만료 5.5초, 획득 0.3초, 승격 0.7초, 재연결 0.6초, 첫 IDR 1초를 더해 보통 약 8초이고, 계산 범위는 5.5초에서 10.5초, 표기는 약 8~10초다."></svg></div>
+        <figcaption>공백(카메라별) = T임대 + T획득 + T승격 + T연결 + T첫IDR. 하트비트 3회 실패(3초)는 T임대 안에 겹친다. 표기는 언제나 "약 8~10초(계산 5.5~10.5초, 보통 8초)" 이고, 이중 녹화 카메라 · 수동 전환 · 되돌림은 0초다. 화면 정지는 녹화 공백과 따로 약 7~11초다. 실제 값은 카메라마다 재어(옛 노드 마지막 프레임 ~ 새 노드 첫 IDR) 이벤트 · 감사 · 배너에 쓰고, 화면에 고정 숫자를 쓰지 않는다. 확장형 녹화 노드 장애(R19.5)도 같은 방식으로 항을 나눠 같은 표기를 쓴다.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="sheet" id="a03">
+    <div class="sheet-head"><span class="dwg">A-03</span><h2>메시지 시퀀스</h2>
+      <p>시나리오를 고르고 재생하면 메시지가 순서대로 켜진다. 화살표나 오른쪽 목록을 누르면 그 단계 설명이 나온다.</p></div>
+    <div class="sheet-body">
+      <div class="chips" role="group" aria-label="시나리오" id="scen"></div>
+      <div class="seq">
+        <figure>
+          <div class="scroll"><svg id="seqsvg" role="img" aria-label="선택한 시나리오의 참여자 사이 메시지 순서"></svg></div>
+        </figure>
+        <div class="seq-side">
+          <div class="ctl">
+            <button class="btn" id="sFirst">처음</button><button class="btn" id="sPrev">이전</button>
+            <button class="btn primary" id="sPlay">재생</button><button class="btn" id="sNext">다음</button>
+          </div>
+          <div class="seq-now" aria-live="polite"><span class="n" id="nowN">전체 보기</span><span class="h" id="nowH">재생을 누르면 1단계부터 차례로 보여 준다</span><span class="d" id="nowD"></span></div>
+          <ol class="seq-list" id="seqList"></ol>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sheet" id="a04">
+    <div class="sheet-head"><span class="dwg">A-04</span><h2>라이브 프레임 한 장의 여정 · 지연 예산</h2>
+      <p>LAN · 1080p 30fps · H.264 · 하드웨어 디코딩 · TLS 켬 기준 예시 값이다. 회색은 카메라와 네트워크 몫, 파란색이 이 시스템이 더하는 지연이다. 세로선이 프레임 하나가 지나가는 모습이다.</p></div>
+    <div class="sheet-body">
+      <div><span class="key"><i style="border-color: var(--ext)"></i>카메라 · 네트워크(시스템 밖)</span><span class="key"><i class="live"></i>서버 · 클라이언트(이 시스템)</span></div>
+      <figure>
+        <div class="scroll"><svg id="lat" viewBox="0 0 900 416" width="900" role="img" aria-label="카메라 인코딩 33ms 를 빼면 서버 내부 약 3.6ms, 지터 버퍼 15ms, TLS 해제와 디코딩 10ms, 렌더 대기 8ms 로 시스템이 더하는 지연은 약 37ms 이다."></svg></div>
+        <figcaption>목표(PRD R18.1): 서버 내부(마지막 RTP 수신 → TLS 계층에 넘김, 서버 단조 시계) p50 5ms · p99 15ms 미만, 클라이언트 처리(수신 → 디코딩 → Present, 지터 버퍼 제외) p95 25ms 미만, 지터 버퍼 LAN p95 20ms 이하(원격 상한 80ms), 추가 지연(카메라 직접 연결 대비 glass-to-glass) p50 40ms · p95 60ms 미만. 쌓인 프레임은 디코딩만 하고 표시를 건너뛰어 따라잡는다. 라이브 FRAME 에 서버 수신 · 송신 시각을 실어 서버 내부 지연을 진단 화면(S7)에 내고, 서로 다른 호스트의 시계 값은 빼지 않는다.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="sheet" id="a05">
+    <div class="sheet-head"><span class="dwg">A-05</span><h2>바이트 구조 — 저장 레코드와 전송 프레임</h2>
+      <p>빗금이 암호화되는 부분이다. 디스크 레코드의 헤더는 평문이지만 AEAD 의 추가 인증 데이터(AAD)로 묶여 한 바이트만 바뀌어도 태그 검증에서 걸린다. 네트워크 메시지는 통째로 TLS 레코드 안에 들어가고, 녹화 암호문 · DEK 는 네트워크로 나가지 않는다.</p></div>
+    <div class="sheet-body scroll">
+      <div class="bytes">
+        <h3>.nvb v2 프레임 레코드 — 디스크 (PRD R2.2)</h3>
+        <div class="bar" role="img" aria-label="32바이트 레코드 헤더 뒤에 암호화된 프레임과 16바이트 태그가 온다">
+          <div class="seg hdr" style="flex: 4 1 0"><b>magic</b><small>4B</small></div>
+          <div class="seg hdr" style="flex: 4 1 0"><b>type·flags·codec·track</b><small>1B×4</small></div>
+          <div class="seg hdr" style="flex: 4 1 0"><b>payload_len</b><small>4B</small></div>
+          <div class="seg hdr" style="flex: 6 1 0"><b>ts_us</b><small>8B</small></div>
+          <div class="seg hdr" style="flex: 4 1 0"><b>seq</b><small>4B</small></div>
+          <div class="seg hdr" style="flex: 4 1 0"><b>seg_no</b><small>4B</small></div>
+          <div class="seg hdr" style="flex: 4 1 0"><b>crc32</b><small>4B</small></div>
+          <div class="seg enc" style="flex: 22 1 0"><b>프레임 암호문 (Annex-B AU)</b><small>가변 · ARIA-256-GCM · 파일 키</small></div>
+          <div class="seg enc" style="flex: 6 1 0"><b>tag</b><small>16B</small></div>
+        </div>
+        <div class="brace"><span style="flex: 30 1 0">AAD = 헤더 32B (인증만, 평문 — 복구 스캔이 키 없이 경계를 찾는다)</span><span style="flex: 28 1 0; border-top-style: dotted">nonce = 영역 1B ‖ 0×7B ‖ seq 4B · 파일 키 = KBKDF(DEK, 헤더 salt)</span></div>
+
+        <h3 style="margin-top: 18px">Media FRAME 메시지 — 네트워크 (PRD R13.2 · R13.3.1 · R17.4)</h3>
+        <div class="bar" role="img" aria-label="16바이트 메시지 헤더, 16바이트 FRAME 메타, 라이브만 붙는 16바이트 시각 확장, Annex-B 액세스 유닛이 TLS 레코드 하나 안에 통째로 들어간다" style="background: repeating-linear-gradient(135deg, var(--live-soft) 0 6px, var(--panel) 6px 12px)">
+          <div class="seg" style="flex: 3 1 0"><b>magic</b><small>2B</small></div>
+          <div class="seg" style="flex: 3 1 0"><b>type</b><small>1B</small></div>
+          <div class="seg" style="flex: 3 1 0"><b>flags</b><small>1B</small></div>
+          <div class="seg" style="flex: 4 1 0"><b>stream_id</b><small>4B</small></div>
+          <div class="seg" style="flex: 4 1 0"><b>payload_len</b><small>4B</small></div>
+          <div class="seg" style="flex: 4 1 0"><b>reserved</b><small>4B</small></div>
+          <div class="seg" style="flex: 6 1 0"><b>ts_us</b><small>8B</small></div>
+          <div class="seg" style="flex: 6 1 0"><b>frame_flags · codec · 예약</b><small>4B+1B+3B</small></div>
+          <div class="seg" style="flex: 6 1 0"><b>rx_us · tx_us</b><small>8B+8B · 라이브만</small></div>
+          <div class="seg" style="flex: 24 1 0"><b>data — Annex-B AU (KEY 면 SPS/PPS 포함)</b><small>가변 · nonce · tag 없음</small></div>
+        </div>
+        <div class="brace"><span style="flex: 18 1 0">메시지 헤더 16B</span><span style="flex: 18 1 0; border-top-style: dotted">FRAME 메타 16B + 시각 확장 16B(flags bit0)</span><span style="flex: 24 1 0">전체가 TLS 1.2 이상 레코드 안 — 기밀성 · 무결성은 TLS(7081)</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sheet" id="a06">
+    <div class="sheet-head"><span class="dwg">A-06</span><h2>키 계층 — 저장 보호와 전송 보호가 만나는 곳</h2>
+      <p>왼쪽은 디스크의 영상을, 오른쪽은 네트워크의 영상을 지킨다. 두 쪽은 키를 나누지 않는다: 재생 · 내보내기 · 클립은 서버가 kcrypto 로 복호화한 뒤 각자의 보호(TLS · 반출 키 · 받는 노드의 자기 DEK)로 다시 보호한다. DEK 와 파일 키는 서버 프로세스 밖으로 나가지 않는다(PRD R1.5).</p></div>
+    <div class="sheet-body">
+      <figure>
+        <div class="scroll"><svg id="keys" viewBox="0 0 1100 500" width="1100" role="img" aria-label="OS 가 지키는 KWK 가 노드마다 다른 KEK 를 감싸고, KEK 가 카메라와 날짜마다 DEK 를 감싸며, DEK 에서 KBKDF 로 파일 키를 유도해 레코드를 암호화한다. 재생은 서버 안에서 복호화해 TLS 로만 클라이언트에 보낸다."></svg></div>
+        <figcaption>저장 쪽 연산은 모두 kcrypto(붉은 점선 = KCMVP 검증 대상 암호 모듈) 안에서 일어나고, 파일 키는 kcrypto 밖으로 꺼내지 않는다. KEK 는 노드마다 따로이며 노드 사이에 복사하지 않는다. 전송 보호는 kcrypto 를 쓰지 않는 TLS(파란 점선, libs/nvrtls 의 TlsProvider 뒤 OpenSSL 3)이고, 검증필 TLS 모듈이 필요하면 그 구현만 바꾼다. 파기 보장의 범위: DEK 를 파기하면 이 노드의 <code class="mono">keys.db</code> 와 WAL 에서 그 키를 꺼낼 수 없다. 그날 녹화의 사본(볼륨 사본 · 외부 백업 · 오프라인 볼륨)은 그 순간부터 복호화할 수 없다. 단, 키 백업 파일(<code class="mono">.nkb</code>)에는 키 백업 보관 기간 B 동안 남으므로, 사본까지 포함한 "복호화 불가"는 파기 시점 + B 뒤에 완전히 성립한다. 저장 매체의 물리적 잔존(SSD 웨어 레벨링 · 파일 시스템 잔여 블록)은 범위 밖이다.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="sheet" id="a07">
+    <div class="sheet-head"><span class="dwg">A-07</span><h2>모듈 · 개발 단위</h2>
+      <p>화살표는 "링크해서 쓴다". 꼬리표는 지금 하네스 factory 가 나눈 개발 카드다. 카드끼리는 PRD 계약으로만 만난다.</p></div>
+    <div class="sheet-body">
+      <figure>
+        <div class="scroll"><svg id="mods" viewBox="0 0 1100 360" width="1100" role="img" aria-label="kcrypto 를 nvrcore 와 nvrstore 가 쓰고, TLS 는 nvrtls 가 맡으며, nvr-server 와 nvr-export 와 nvr-client 가 그 위에 올라간다."></svg></div>
+        <figcaption>kcrypto 는 단일 공유 라이브러리로 빌드해 그 파일이 곧 암호 모듈 경계다(나중에 KCMVP 검증 신청 단위). TLS 는 kcrypto 를 쓰지 않고 libs/nvrtls 의 TlsProvider 경계 뒤에 둔다(서버 · 클라이언트 공용, 1단계 구현은 OpenSSL 3). 클라이언트는 2단계 factory 에서 만든다.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <div class="chapter"><span class="dwg">B</span><h2>확장 — 수백에서 수천 채널로</h2>
+    <p>녹화 노드 안쪽(A-01 의 녹화 · 미디어 역할)은 그대로 두고, 노드를 묶는 관리 계층을 바꾼다. 녹화 노드를 풀 단위로 늘리고, 관리 서버는 배정 · 위치 · 권한 · 이벤트만 맡으며, 관리 계층이 전부 멈춰도 녹화 노드는 캐시로 녹화 · 라이브 · 재생 · 다운로드를 계속한다(B-10). 영상은 관리 서버를 거치지 않는다. 기준 문서는 PRD R19 · R20.</p></div>
+
+  <section class="sheet" id="b00">
+    <div class="sheet-head"><span class="dwg">B-00</span><h2>같은 코드 · 다른 배치 — 확장해도 무엇이 그대로인가</h2>
+      <p>세 형태의 상자는 모두 같은 <code class="mono">nvr-server</code> 실행 파일이다. 상자마다 칸 여섯 개(관리 · 녹화 · 미디어 · 증인 · 중계 · 보관)가 똑같이 있고, 설정이 어느 칸을 켜는지만 다르다. 칩을 누르면 그 역할이 어디서 도는지 형태마다 보인다.</p></div>
+    <div class="sheet-body">
+      <div class="chips" role="group" aria-label="역할로 보기" id="sameChips">
+        <button class="chip" data-role="all" aria-pressed="true">전체</button>
+        <button class="chip" data-role="mgmt" aria-pressed="false">관리</button>
+        <button class="chip" data-role="rec" aria-pressed="false">녹화</button>
+        <button class="chip" data-role="media" aria-pressed="false">미디어</button>
+        <button class="chip" data-role="wit" aria-pressed="false">증인</button>
+        <button class="chip" data-role="relay" aria-pressed="false">중계</button>
+        <button class="chip" data-role="arch" aria-pressed="false">보관</button>
+      </div>
+      <figure>
+        <div class="scroll"><svg id="same" viewBox="0 0 1200 560" width="1200" role="img" aria-label="실행 파일 하나가 단일, 이중화, 확장형 세 배치로 내려간다. 단일은 한 노드가 관리 · 녹화 · 미디어를 켜고, 이중화는 두 노드가 같은 세 역할을 켜되 임대를 가진 Active 만 관리 쓰기를 하며 증인은 증인 칸만 켠다. 확장형은 관리 노드 셋이 관리만, 녹화 노드와 대기 노드가 녹화 · 미디어만, 중계와 보관 노드가 각자 한 칸만 켠다."></svg></div>
+        <figcaption>확장형의 녹화 노드는 단일 노드에서 관리 칸만 끈 것이다 — 수집 · 녹화 · 암호화 저장 · Media · 티켓 확인 코드는 한 줄도 바뀌지 않는다. 관리 노드 셋은 1단계 이중화와 같은 임대 · epoch 코드로 스케줄러 리더를 뽑는다. 바뀌는 것은 관리 계층의 저장소 구현(SQLite → PostgreSQL)과 노드 간 프로토콜(<code class="mono">/cluster/*</code> → <code class="mono">/nodes/*</code>)뿐이고, 두 형태가 함께 쓰는 계약은 아래 표(PRD R19.12)에 모았다.</figcaption>
+      </figure>
+      <div class="tbl">
+        <table>
+          <thead><tr><th>부분</th><th>단일</th><th>이중화</th><th>확장형</th><th>코드</th></tr></thead>
+          <tbody>
+            <tr><td>녹화 파이프라인(Ingest → Recorder → kcrypto → BlockWriter → .nvb)</td><td>노드 1대</td><td>A · B 각자(이중 녹화 카메라는 둘 다)</td><td>녹화 노드 N대 · 대기 노드</td><td>같은 코드</td></tr>
+            <tr><td>Media 프로토콜(TLS 7081) · 미디어 티켓(aud · kid) · 스트림 사다리</td><td>자기 주소 + 티켓</td><td>노드마다 aud 가 다른 티켓</td><td>디렉터리가 녹화 · 중계 노드를 고름</td><td>같은 코드</td></tr>
+            <tr><td>녹화 위치 표 · span 보고 · 노드를 넘는 재생</td><td>노드 1개</td><td>A · B 구간을 이어 붙임</td><td>녹화 노드 N개를 이어 붙임</td><td>같은 코드(1단계부터)</td></tr>
+            <tr><td>임대 · epoch · 상태 기계</td><td>쓰지 않음</td><td>A · B + 증인이 Active 를 뽑음</td><td>관리 3대가 스케줄러 리더를 뽑음</td><td>같은 코드</td></tr>
+            <tr><td>세션 재개 <code>/auth/resume</code></td><td>재연결</td><td>복제된 세션으로 재개</td><td>관리 서명 토큰으로 재개(노드도 확인)</td><td>같은 경로 · 확인 방식만 추가</td></tr>
+            <tr><td>설정 · 이벤트 저장소(<code>ConfigRepo</code> · <code>EventStore</code> · <code>NodeCache</code>)</td><td>SQLite</td><td>SQLite + oplog 반동기 복제</td><td>PostgreSQL 주 1 + 동기 대기 2 · node_cache.db</td><td>인터페이스 같음 · 구현 추가</td></tr>
+            <tr><td>노드 간 API</td><td>없음</td><td><code>/cluster/*</code> · 7444 mTLS</td><td><code>/nodes/*</code> · 7444 mTLS</td><td>다름(R19.12)</td></tr>
+            <tr><td>관리가 멈추면</td><td>같은 기계라 녹화도 멈춤</td><td>임대 상실 → fenced: 녹화 계속 · 열린 영상 30초 유예</td><td>독립 운영: 녹화 · 라이브 · 재생 계속(B-10)</td><td>—</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="sheet" id="b01">
+    <div class="sheet-head"><span class="dwg">B-01</span><h2>확장형 구성도</h2>
+      <p>위가 관리(제어) 계층, 가운데가 녹화 풀, 오른쪽이 시청 계층이다. 굵은 영상 선은 관리 클러스터를 지나지 않는다.</p></div>
+    <div class="sheet-body">
+      <div class="chips" role="group" aria-label="경로 보기">
+        <button class="chip" data-show="all" aria-pressed="true">전체</button>
+        <button class="chip" data-show="rec" aria-pressed="false">녹화</button>
+        <button class="chip" data-show="live" aria-pressed="false">시청</button>
+        <button class="chip" data-show="ctrl" aria-pressed="false">제어</button>
+      </div>
+      <figure>
+        <div class="scroll"><svg id="scale" viewBox="0 0 1200 690" width="1200" data-show="all" role="img" aria-label="관리 클러스터 아래에 카메라 풀별 녹화 노드와 대기 노드가 있고, 영상은 녹화 노드에서 중계 노드나 클라이언트로 바로 가며, 관리 클러스터와는 등록 · 하트비트 · 배정 · 요약 데이터만 주고받는다."></svg></div>
+        <figcaption>녹화 풀 하나는 같은 망 구역의 카메라를 맡는 녹화 노드 최대 16대와 대기 노드 M = ⌈N÷8⌉(8대 이하 1, 9~16대 2)이다. 풀 노드 수는 기준 노드(128ch · 운영 102 · 192 TB) · 이중 녹화 5% · 30일 · 4 Mbps 로 계산했다(B-02). API 노드와 중계 노드는 상태가 없어 수를 늘리기만 하면 된다. 상태를 가진 것은 PostgreSQL · 합의 저장소(리더 임대) · 각 녹화 노드의 디스크와 독립 운영 캐시다.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="sheet" id="b02">
+    <div class="sheet-head"><span class="dwg">B-02</span><h2>용량 계산기</h2>
+      <p>값을 바꾸면 바로 다시 계산한다. 녹화 노드 수는 채널 · 저장 · 수신 · 쓰기 네 자원 중 가장 먼저 차는 쪽으로 정해지고, 모든 자원은 80% 까지만 쓴다(PRD R19.0). 기본값은 기준 노드다.</p></div>
+    <div class="sheet-body">
+      <div class="calc">
+        <form class="fields" id="calcForm" onsubmit="return false">
+          <label for="cCams">카메라 수<input id="cCams" type="number" min="1" value="3000"></label>
+          <label for="cMbps">평균 녹화 비트레이트 (Mbps)<input id="cMbps" type="number" min="0.1" step="0.1" value="4"></label>
+          <label for="cDays">보존 일수<input id="cDays" type="number" min="1" value="30"></label>
+          <label for="cDual">이중 녹화 비율 (%)<input id="cDual" type="number" min="0" max="100" value="5"></label>
+          <label for="cCh">노드당 최대 채널 (시험 상한)<input id="cCh" type="number" min="1" value="128"></label>
+          <label for="cTB">노드당 저장 (TB, 사용 가능)<input id="cTB" type="number" min="1" value="192"></label>
+          <label for="cNicIn">카메라망 NIC (Mbps)<input id="cNicIn" type="number" min="1" value="1000"></label>
+          <label for="cDiskW">볼륨 지속 쓰기 (MB/s)<input id="cDiskW" type="number" min="1" value="100"></label>
+          <label for="cNicOut">클라이언트망 NIC (Mbps)<input id="cNicOut" type="number" min="1" value="1000"></label>
+          <label for="cView">동시 시청 타일 수<input id="cView" type="number" min="0" value="600"></label>
+          <label for="cVMbps">타일당 평균 (Mbps, 사다리 적용)<input id="cVMbps" type="number" min="0.1" step="0.05" value="0.75"></label>
+        </form>
+        <div style="display: flex; flex-direction: column; gap: 12px; min-width: 0;">
+          <div class="tiles" aria-live="polite">
+            <div class="hl"><b id="oNodes">—</b><span>녹화 노드</span></div>
+            <div><b id="oSpare">—</b><span>대기 노드 (풀마다 ⌈N÷8⌉)</span></div>
+            <div><b id="oPools">—</b><span>녹화 풀 (≤16대)</span></div>
+            <div><b id="oPB">—</b><span>총 저장</span></div>
+            <div><b id="oIn">—</b><span>총 수신</span></div>
+            <div><b id="oWr">—</b><span>노드당 쓰기</span></div>
+            <div><b id="oEg">—</b><span>시청 송출</span></div>
+            <div><b id="oRelay">—</b><span>중계 노드</span></div>
+            <div><b id="oMgmt">—</b><span>관리 계층</span></div>
+          </div>
+          <div class="bind">
+            <div class="row"><span>채널 한도로</span><div class="track"><div class="fill" id="bCh"></div></div><span class="v" id="vCh">—</span></div>
+            <div class="row"><span>저장 한도로</span><div class="track"><div class="fill" id="bTB"></div></div><span class="v" id="vTB">—</span></div>
+            <div class="row"><span>수신 한도로</span><div class="track"><div class="fill" id="bIn"></div></div><span class="v" id="vIn">—</span></div>
+            <div class="row"><span>쓰기 한도로</span><div class="track"><div class="fill" id="bWr"></div></div><span class="v" id="vWr">—</span></div>
+            <p style="font-size: 13px; color: var(--ink2)" id="oNote">—</p>
+          </div>
+        </div>
+      </div>
+      <figcaption>계산식(PRD R19.0 · R19 용량 계산 식, 80% 규칙): E = 카메라 × (1 + 이중 녹화 비율) · 총 저장(TB) = E × Mbps × 10.8 × 보존일 ÷ 1000 · 녹화 노드 N = max(⌈E ÷ (채널 × 0.8)⌉, ⌈총 저장 ÷ (노드 저장 × 0.8)⌉, ⌈E × Mbps ÷ (카메라망 NIC × 0.8)⌉, ⌈E × Mbps ÷ 8 ÷ (디스크 쓰기 × 0.8)⌉) · 풀 = ⌈N ÷ 16⌉ · 대기 노드 = 풀마다 ⌈풀 녹화 노드 수 ÷ 8⌉ · 송출 예산 = 클라이언트망 NIC 의 80% · 중계 노드 = (시청 송출 − N × 송출 예산) ÷ 중계 노드당 2 Gbps 의 올림 · 확장형 관리 계층은 언제나 3대(쿼럼).</figcaption>
+    </div>
+  </section>
+
+  <section class="sheet" id="b03">
+    <div class="sheet-head"><span class="dwg">B-03</span><h2>카메라 배치 · 로드밸런싱 시뮬레이션</h2>
+      <p>네모 하나가 카메라 하나다(주황 테두리 = 이중 녹화). 버튼을 누르면 디렉터리가 하는 일이 그대로 움직인다. 시연용 축소 — 노드당 32채널(실제 기준 노드는 128채널, PRD R19.0).</p></div>
+    <div class="sheet-body">
+      <div class="ctl">
+        <button class="btn" id="simFail">녹화 노드 R2 장애</button>
+        <button class="btn" id="simBack">R2 복구 · 되돌림</button>
+        <button class="btn" id="simAdd">녹화 노드 추가</button>
+        <button class="btn" id="simCams">카메라 30대 추가</button>
+        <button class="btn" id="simMgmt">관리 계층 정지</button>
+        <button class="btn" id="simReset">처음으로</button>
+      </div>
+      <p class="sim-log" id="simLog" aria-live="polite">풀 하나에 녹화 노드 4대(각 32채널)와 대기 노드 1대. 카메라 100대가 지배 자원 비율이 가장 낮은 노드에 차례로 배정됐다.</p>
+      <div class="sim-wrap"><div class="sim" id="sim"></div></div>
+      <figcaption>붉은 테두리 = 관리 계층과 끊겨 독립 운영(<code class="mono">independent</code>) 중인 노드(B-10). 배정 규칙(R19.4): 노드 용량의 80% 까지만 · 같은 풀 안 · 이중 녹화 두 사본은 다른 노드 · 이유 없이 옮기지 않음. 재배치는 노드 추가 · 85% 초과 10분 · 관리자 지시 때만, 노드당 분당 5대, 옮길 때는 새 노드가 먼저 녹화를 시작해 30초 겹친 뒤 옛 노드가 멈춘다(공백 0).</figcaption>
+    </div>
+  </section>
+
+  <section class="sheet" id="b04">
+    <div class="sheet-head"><span class="dwg">B-04</span><h2>장애 조치(N+1)와 녹화 위치 표</h2>
+      <p>카메라 하나의 하루가 노드 두 곳에 나뉘어 저장되는 모습이다. 재생 · 타임라인 · 다운로드는 위치 표를 보고 어느 노드에서 읽을지 정한다.</p></div>
+    <div class="sheet-body">
+      <figure>
+        <div class="scroll"><svg id="fo" viewBox="0 0 1100 250" width="1100" role="img" aria-label="정문 PTZ-01 의 녹화가 03시 12분까지 R-A2, 장애 후 09시 30분까지 대기 노드 S-A1, 복구 후 다시 R-A2 에 저장되며, 장애 직후 9초 공백(실측 예, 대표 범위 8~10초)이 있고 되돌릴 때는 30초 겹친다."></svg></div>
+      </figure>
+      <div class="tbl">
+        <table>
+          <thead><tr><th>camera_id</th><th>node_id</th><th>from</th><th>to</th><th>reason</th></tr></thead>
+          <tbody>
+            <tr><td><code>cam-정문PTZ01</code></td><td><code>R-A2</code></td><td><code>00:00:00</code></td><td><code>03:12:41</code></td><td>배정</td></tr>
+            <tr><td><code>cam-정문PTZ01</code></td><td><code>S-A1</code></td><td><code>03:12:50</code></td><td><code>09:30:30</code></td><td>장애 조치 · S-A1 이 올린 첫 span(실제 녹화)</td></tr>
+            <tr><td><code>cam-정문PTZ01</code></td><td><code>R-A2</code></td><td><code>09:30:00</code></td><td>—</td><td>되돌림 · make-before-break(30초 겹침)</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <figcaption>행은 배정 결정이 아니라 실제로 녹화된 구간이다(녹화 노드가 올린 span 으로 열고 닫는다). 09:30:00~09:30:30 겹침은 ① 닿는 노드 ② 무결성 통과 ③ 원 배정 노드 순으로 하나를 고른다. 대기 노드에 쌓인 6시간분은 옮기지 않고 그 자리에 둔다. 클라이언트가 03:00 부터 재생하면 디렉터리가 두 노드를 순서대로 알려 주고, 클라이언트는 경계 5초 전에 다음 노드에 미리 연결해 이어 붙인다. 장애 공백(대표 8~10초)은 Profile G 카메라면 SD 카드에서 백필한다.</figcaption>
+    </div>
+  </section>
+
+  <section class="sheet" id="b05">
+    <div class="sheet-head"><span class="dwg">B-05</span><h2>시청 부하 분산 — 디렉터리 · 티켓 · 중계</h2>
+      <p>① 어디서 받을지 묻고 ② 서명된 티켓을 받아 ③ 녹화 노드나 중계 노드에 직접 붙는다. 같은 카메라를 보는 사람들은 일관 해싱으로 같은 중계 노드에 모여 카메라당 업스트림은 하나다.</p></div>
+    <div class="sheet-body">
+      <figure>
+        <div class="scroll"><svg id="view" viewBox="0 0 1100 330" width="1100" role="img" aria-label="클라이언트 셋이 API 에서 티켓과 중계 노드 주소를 받고, 같은 중계 노드에 연결하며, 중계 노드는 녹화 노드에서 업스트림 하나만 받는다."></svg></div>
+        <figcaption>티켓 = 사용자 · 카메라 · 허용 동작 · 재생 가능 구간 · 만료(60초)를 HMAC-SHA256 으로 서명한 문자열. 서명 키는 노드마다 따로(aud · kid)이고 관리가 노드 전송 키로 감싸 나눠 주며 매일 바꾼다. 노드는 관리 서버에 묻지 않고 서명만 확인하고, 관리 계층이 전부 멈춰도 녹화 노드가 캐시로 직접 로그인 · 티켓 발급을 받아 라이브 · 재생이 계속된다(B-10). 녹화 노드 송출이 송출 예산(클라이언트망 NIC 의 80%)을 넘거나 한 카메라 시청자가 4명을 넘으면 디렉터리가 중계 노드를 준다. 권한을 회수하면 관리가 노드에 revoke 를 밀어 열린 세션을 닫는다.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="sheet" id="b06">
+    <div class="sheet-head"><span class="dwg">B-06</span><h2>스트림 사다리 — 타일 크기만큼만 보낸다</h2>
+      <p>카메라가 주는 프로파일 전부를 해상도 순 사다리로 쓰고, 타일의 실제 픽셀 높이 이상인 단계 중 가장 작은 것을 고른다(1080p 모니터 기준 예).</p></div>
+    <div class="sheet-body">
+      <div class="ladder">
+        <div><div class="scr" style="grid-template-columns: 1fr"><i class="on"></i></div><span>1×1 · 타일 1920×1080</span><b>메인 4K / 1080p</b><span>8 Mbps · 디코딩 4K 1개</span></div>
+        <div><div class="scr" style="grid-template-columns: repeat(2, 1fr)"><i class="on"></i><i></i><i></i><i></i></div><span>2×2 · 타일 960×540</span><b>3번째 720p (없으면 메인)</b><span>4 × 2 Mbps = 8 Mbps</span></div>
+        <div><div class="scr" style="grid-template-columns: repeat(4, 1fr)"><i class="on"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><span>4×4 · 타일 480×270</span><b>서브 360p</b><span>16 × 0.75 = 12 Mbps (전부 메인이면 128)</span></div>
+        <div><div class="scr" style="grid-template-columns: repeat(8, 1fr)"><i class="on"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><span>8×8 · 타일 240×135</span><b>서브 + I-frame 전용</b><span>64 × ~0.2 Mbps</span></div>
+      </div>
+      <figcaption>올라갈 때는 20% 여유를 두어 창 크기를 조금 바꿀 때 오가지 않게 하고, 새 단계의 첫 화면이 나올 때까지 이전 화면을 유지한다. 카메라 동시 세션 한도(보통 3) 안에서만 단계를 열고, 재생은 서브도 녹화한 카메라면 서브 녹화본을, 아니면 I-frame 전용을 보낸다. 서버는 디코딩 · 트랜스코딩을 하지 않는다(PRD R20).</figcaption>
+    </div>
+  </section>
+
+  <section class="sheet" id="b07">
+    <div class="sheet-head"><span class="dwg">B-07</span><h2>이벤트 · 검색 파이프라인</h2>
+      <p>이벤트는 녹화 노드에서 받아 묶어 올리고, 규칙 평가와 검색은 중앙에서 한다. 영상(스냅샷 · 클립)은 녹화 노드나 보관 계층에 두고 위치만 기록한다.</p></div>
+    <div class="sheet-body">
+      <figure>
+        <div class="scroll"><svg id="evt" viewBox="0 0 1100 260" width="1100" role="img" aria-label="카메라 이벤트를 녹화 노드가 받아 묶음으로 이벤트 서비스에 올리고, 이벤트 서비스가 규칙을 평가해 이벤트 저장소에 쓰며 SSE 로 권한 있는 클라이언트에 보낸다."></svg></div>
+        <figcaption>3,000채널에서 평상시 초당 약 50건(하루 약 430만 건), 폭주 초당 500건(하루 내내 이어지면 약 4,320만 건). 50건/초는 가정값이며 실측으로 바꾼다. 관리에 닿지 않으면 녹화 노드 디스크 큐(7일 · 2 GB)에 쌓았다가 순서대로 올린다. 이벤트 저장소는 일 단위 파티션이라 보존기간이 지난 날은 파티션째 지운다. 타임라인 · 달력도 같은 방식으로, 녹화 노드가 올린 span 요약을 중앙에서 답한다.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="sheet" id="b08">
+    <div class="sheet-head"><span class="dwg">B-08</span><h2>다중 사이트 연합</h2>
+      <p>사이트는 각자 완결되어 본부와 끊겨도 녹화 · 현장 관제가 계속된다. 본부는 사이트를 한 화면처럼 보지만, 영상은 사이트에서 직접 받는다.</p></div>
+    <div class="sheet-body">
+      <figure>
+        <div class="scroll"><svg id="fed" viewBox="0 0 1100 280" width="1100" role="img" aria-label="본부 연합 허브가 사이트 셋의 디렉터리와 상태를 복제해 받고, 본부 클라이언트는 허브에서 주소를 받아 각 사이트의 녹화 노드에서 영상을 직접 받는다."></svg></div>
+        <figcaption>WAN 구간은 스트림 사다리와 클라이언트 대역폭 예산으로 낮은 단계부터 보낸다. 사이트 사이에 녹화를 복제하지 않는다(필요한 구간만 내보내기 · 보관 계층으로).</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="sheet" id="b09">
+    <div class="sheet-head"><span class="dwg">B-09</span><h2>1단계에서 미리 해 둘 것</h2>
+      <p>지금은 비용이 거의 없고, 안 하면 확장 때 연결 · 인증 · 저장 코드를 다시 짜야 하는 것들이다(PRD R19.12 와 같은 행).</p></div>
+    <div class="sheet-body tbl">
+      <table>
+        <thead><tr><th>항목</th><th>1단계 동작</th><th>확장 때</th><th>관련 카드</th></tr></thead>
+        <tbody>
+          <tr><td><code>GET /cameras/{id}/media-endpoint</code></td><td>녹화 위치 표로 구간별 노드 + 노드별 티켓</td><td>디렉터리 결과(녹화 · 중계 노드)</td><td>c4 · c8</td></tr>
+          <tr><td>미디어 티켓</td><td><code>{v, kid, aud, …}</code> · 노드별 키 · Media 가 OPEN 마다 티켓으로 권한 판정</td><td>그대로</td><td>c4 · c8</td></tr>
+          <tr><td><code>recording_locations</code></td><td>실제 녹화 사실(span 보고)로 기록 · 재생이 읽음</td><td>그대로(중앙)</td><td>c7 · c9 · P3-4</td></tr>
+          <tr><td>임대 · epoch · 상태 기계</td><td>노드 2대 + 증인(R7.2)</td><td>관리 3대 리더 선출에 같은 코드</td><td>c9 · P3-1</td></tr>
+          <tr><td>세션 재개 <code>/auth/resume</code></td><td>복제된 세션으로 재개</td><td>관리 서명 토큰으로 재개(노드도 확인)</td><td>c4 · P3-3</td></tr>
+          <tr><td>버전 필드</td><td>하트비트 · 로그인 · <code>HELLO_OK</code> 의 <code>versions</code></td><td>그대로</td><td>P3-6</td></tr>
+          <tr><td>노드 디스크 큐</td><td>fenced 동안 span · 녹화 위치 큐</td><td>독립 운영 큐(이벤트 · 감사 · 대장 포함)</td><td>P3-4</td></tr>
+          <tr><td>북마크 · 잠금 의도 · 대장</td><td>nvr.db(복제 대상)</td><td>중앙 DB</td><td>c4 · P3-4</td></tr>
+          <tr><td>저장소 인터페이스</td><td><code>ConfigRepo</code> · <code>EventStore</code> · <code>RecordingIndex</code> · <code>NodeCache</code> 의 SQLite 구현</td><td>PostgreSQL · 중앙 · node_cache.db 구현 추가</td><td>c3 · c4</td></tr>
+          <tr><td>카메라 자격 증명</td><td>노드 KEK(CK 아래)로 감쌈</td><td>배정 때 대상 노드 전송 키로 다시 감싸 전송</td><td>c4</td></tr>
+          <tr><td>ONVIF PullPoint 주체</td><td>녹화 역할(그 카메라를 녹화하는 노드)</td><td>그대로</td><td>c6</td></tr>
+          <tr><td>스트림 사다리 · 프로파일별 라이브 채널</td><td>OPEN_LIVE <code>tile_px</code> 로 단계 선택</td><td>그대로</td><td>c7 · c8</td></tr>
+          <tr><td>감사</td><td>노드별 HMAC 체인 + 노드 밖 앵커</td><td>중앙 수집</td><td>c4</td></tr>
+          <tr><td>KEK</td><td>노드별</td><td>그대로</td><td>c3</td></tr>
+          <tr><td><code>/metrics</code></td><td>노드 지표 노출</td><td>중앙 수집</td><td>c10</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="sheet" id="b10">
+    <div class="sheet-head"><span class="dwg">B-10</span><h2>관리 계층 장애 내성 — 독립 운영</h2>
+      <p>관리 계층(API · 디렉터리 · 스케줄러 · 이벤트 서비스 · PostgreSQL, 3대 쿼럼)이 전부 멈춰도 녹화 · 라이브 · 재생 · 다운로드는 계속된다. 녹화 노드는 관리가 있을 때 미리 받아 둔 캐시(배정 · 자격 증명 · 사용자 사본 · 폐기 목록 · 검증 키 · 위치 표 조각)로 혼자 일하고, 막히는 것은 설정 변경과 관리 계층이 꼭 있어야 하는 일뿐이다(PRD R19.8). 버튼으로 녹화 노드의 상태 전이를 따라가 본다.</p></div>
+    <div class="sheet-body">
+      <div class="ctl">
+        <button class="btn" id="mgDeg">관리 1대 장애</button>
+        <button class="btn" id="mgRo">DB 전환(읽기 전용)</button>
+        <button class="btn" id="mgDown">관리 전부 정지</button>
+        <button class="btn" id="mgBack">관리 복귀</button>
+        <button class="btn" id="mgReset">처음으로</button>
+      </div>
+      <figure>
+        <div class="scroll"><svg id="indep" viewBox="0 0 1100 330" width="1100" role="img" aria-label="녹화 노드 상태 전이: connected 에서 관리 일부 무응답이면 mgmt_degraded, 읽기 전용 응답이면 mgmt_readonly, 30초 동안 모든 관리 주소가 무응답이면 independent, 관리가 유효 term 으로 응답하면 rejoining, 큐 업로드와 대조가 끝나면 connected 로 돌아온다."></svg></div>
+      </figure>
+      <p class="sim-log" id="mgLog" aria-live="polite"></p>
+      <p class="rule-line">원칙: 축소는 언제나, 확대는 관리 계층이 쓰기 가능할 때만. 권한 회수 · 계정 잠금 · 세션 종료 · 보존 잠금 추가는 어느 상태에서도 하고 나중에 합친다. 권한 부여 · 설정 변경 · 잠금 해제 · 파기는 관리가 쓰기 가능할 때만 한다.</p>
+      <div class="tbl">
+        <table id="indepTbl" data-col="2">
+          <thead><tr><th>기능</th><th>정상 · 관리 1대 장애</th><th>관리 읽기 전용(DB 전환 · 쿼럼 상실)</th><th>독립 운영(관리 전부 불가)</th></tr></thead>
+          <tbody>
+            <tr><td>녹화(배정된 카메라)</td><td>가능</td><td>가능</td><td>가능(캐시된 배정 · 설정)</td></tr>
+            <tr><td>녹화 노드 장애 인수</td><td>스케줄러가 재배정</td><td>리더가 인수 계획 실행을 지시(DB 기록은 큐)</td><td>대기 노드가 인수 계획으로 스스로 인수(풀 과반 확인)</td></tr>
+            <tr><td>재배치 · 노드 추가 · 카메라 추가</td><td>가능</td><td>불가</td><td>불가</td></tr>
+            <tr><td>라이브 · 이미 열린 것</td><td>가능</td><td>가능</td><td>가능</td></tr>
+            <tr><td>라이브 · 새 시청</td><td>API 가 디렉터리 · 티켓</td><td>가능(읽기)</td><td>녹화 노드에 직접 재개 또는 로그인 → 노드가 자기 티켓 발급</td></tr>
+            <tr><td>중계 경유</td><td>가능</td><td>가능</td><td>열린 업스트림만 유지. 새 시청은 녹화 노드 직접(사다리 · 대역폭 예산으로 송출 제한)</td></tr>
+            <tr><td>재생 · 같은 노드</td><td>가능</td><td>가능</td><td>가능</td></tr>
+            <tr><td>재생 · 노드를 넘는 구간</td><td>위치 표로 이어 붙임</td><td>가능</td><td>캐시된 위치 표로 노드마다 접속해 이어 붙임</td></tr>
+            <tr><td>타임라인 · 달력</td><td>중앙 span</td><td>중앙(읽기 복제본, 최근 업로드는 늦을 수 있음)</td><td>노드 로컬 span 을 클라이언트가 합침</td></tr>
+            <tr><td>이벤트 검색</td><td>중앙</td><td>중앙(읽기)</td><td>노드별 로컬 이벤트만</td></tr>
+            <tr><td>다운로드(내보내기)</td><td>가능</td><td>노드에서 실행, 반출 대장은 큐</td><td>노드에서 실행, 반출 대장은 노드 디스크 큐 → 복구 후 중앙</td></tr>
+            <tr><td>새 로그인</td><td>API</td><td>API(읽기 복제본으로 확인, 실패 횟수 · 감사는 큐)</td><td>녹화 노드가 사본으로 확인, 그 노드 전용 세션, 실패 잠금은 노드별</td></tr>
+            <tr><td>세션 재개</td><td>가능</td><td>가능</td><td>노드가 관리 서명 공개키 · 폐기 목록으로 확인</td></tr>
+            <tr><td>설정 변경(카메라 · 사용자 · 권한 부여 · 규칙 · 일정 · 저장)</td><td>가능</td><td>불가</td><td>불가</td></tr>
+            <tr><td>권한 축소(계정 잠금 · 세션 강제 종료 · 권한 회수)</td><td>가능</td><td>긴급 차단(API 가 노드에 직접 밀고 DB 기록은 큐)</td><td>긴급 차단(보안관리자가 노드에서 실행 → 풀 노드에 전파, 복구 후 중앙 반영)</td></tr>
+            <tr><td>이벤트 규칙 · 알람 · 외부 동작</td><td>이벤트 서비스</td><td>이벤트 서비스(메모리 상태로 계속, 기록은 큐)</td><td>노드가 녹화 동작과 <code>offline_capable</code> 동작만 실행. 클라이언트에는 원시 이벤트를 노드 SSE 로(규칙 · 담당자 지정 없음)</td></tr>
+            <tr><td>북마크 · 증거 잠금</td><td>가능</td><td>노드 로컬 적용 + 큐</td><td>노드 로컬 적용 + 큐(추가만, 해제 불가)</td></tr>
+            <tr><td>감사 기록</td><td>중앙 수집</td><td>노드 큐</td><td>노드 디스크(체인 유지) → 복구 후 업로드</td></tr>
+            <tr><td>span · 이벤트 업로드</td><td>실시간 묶음</td><td>노드 큐</td><td>노드 디스크 큐</td></tr>
+            <tr><td>ONVIF 이벤트 수신</td><td>녹화 노드</td><td>녹화 노드</td><td>녹화 노드</td></tr>
+            <tr><td>카메라 검색 · 등록 · 재조사</td><td>가능</td><td>불가</td><td>불가</td></tr>
+            <tr><td>상태 대시보드</td><td>중앙</td><td>중앙(지연 표시)</td><td>클라이언트가 노드마다 직접 물음</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h3>복구(rejoining) — 큐 재동기화 순서</h3>
+      <ol class="steps">
+        <li>노드가 관리에 다시 인증하고 새 term(본 적 있는 term 이상)을 확인한다.</li>
+        <li>큐를 오래된 것부터 올린다: 녹화 위치 · span → 이벤트 → 감사(체인 앵커 포함) → 반출 대장 · 북마크 · 잠금 · 긴급 차단 → 독립 세션 기록. 순서 번호로 중복 없이(멱등) 올린다.</li>
+        <li>스케줄러가 실제 녹화 사실과 배정(assignment_version)을 대조해 겹친 녹화 · 독립 인수를 make-before-break 로 정리한다.</li>
+        <li>긴급 차단은 중앙 설정에 그대로 반영한다(축소가 언제나 이긴다). 독립 세션은 재개로 정식 세션이 되거나 만료된다.</li>
+        <li>노드 디스크 큐 한도는 7일 또는 2 GB(먼저 닿는 쪽), 70% 에서 경보. 가득 차면 이벤트 상세부터 줄이고 감사 · 대장 · 녹화 위치는 버리지 않는다.</li>
+      </ol>
+      <figcaption>30초는 PostgreSQL 주 전환(30초 이내, 그동안 관리는 읽기 전용으로 응답)과 관리 노드 재시작을 독립 운영으로 오판하지 않게 하는 값이다. 클라이언트는 모든 API 주소가 10초 동안 응답하지 않으면 독립 모드로 들어가 배너 "관리 서버 연결 끊김 — 녹화 · 영상은 계속, 설정 변경 불가" 를 띄우고 설정 메뉴를 끈다. 독립 운영의 새 로그인은 그 노드 전용 세션이며, 동시 로그인 제한은 노드 단위로만 지켜 감사에 예외로 남긴다(이 허용 범위는 시험기관 판단에 따라 "재개만 허용" 으로 줄일 수 있다 — 남은 질문). 관리와 녹화 노드가 함께 죽어 대기 노드가 아직 connected 였다면 independent 진입(30초) 뒤에 인수하므로 공백이 약 40초까지 늘어난다. 1단계 이중화는 두 노드가 모두 관리라 "관리 전부 불가" 는 둘이 함께 죽은 경우이고, 1단계의 임대 상실 동작은 fenced(녹화 계속 · 열린 영상 30초 유예)다.</figcaption>
+    </div>
+  </section>
+
+  <section class="sheet" id="t01">
+    <div class="sheet-head"><span class="dwg">T-01</span><h2>인터페이스 표</h2>
+      <p>관계도의 선 하나가 표의 한 줄이다.</p></div>
+    <div class="sheet-body tbl">
+      <table>
+        <thead><tr><th>연결</th><th>프로토콜 · 포트</th><th>주요 메시지</th><th>보호</th><th>경로</th></tr></thead>
+        <tbody>
+          <tr><td>카메라 → 녹화</td><td>RTSP · RTP/TCP interleaved <code>554</code></td><td><code>DESCRIBE</code>(선제 인증) · <code>SETUP</code>(파이프라인) · <code>PLAY</code> · RTP · RTCP SR</td><td>카메라 Digest 인증 · 카메라 구간 영상은 평문(카메라 한계)</td><td><span class="tag rec">rec</span> <span class="tag live">live</span></td></tr>
+          <tr><td>카메라 ↔ 관리 · 녹화</td><td>ONVIF SOAP/HTTP <code>80</code> · WS-Discovery UDP <code>3702</code></td><td>관리: <code>GetServices</code> · <code>GetProfiles</code> · <code>GetStreamUri</code> · 녹화(그 카메라를 녹화하는 노드): PullPoint <code>PullMessages</code></td><td>WS-Security UsernameToken(카메라 시각 보정) · 카메라 전용망 가정</td><td><span class="tag ctrl">ctrl</span></td></tr>
+          <tr><td>클라이언트 ↔ 관리</td><td>REST JSON + SSE <code>7443</code> · TLS 1.2 이상</td><td><code>/auth/login</code> · <code>/auth/resume</code> · <code>/cluster/whois</code> · <code>/cameras</code> · <code>/recordings/timeline</code> · <code>/events</code> · <code>/exports</code> · <code>/me/layout</code></td><td>TLS(서버 인증서) · 토큰(서버는 SHA-256 만 저장)</td><td><span class="tag ctrl">ctrl</span></td></tr>
+          <tr><td>클라이언트 ↔ 미디어</td><td>Media 바이너리 <code>7081</code> · TLS 1.2 이상</td><td><code>HELLO{token}</code> · <code>OPEN_LIVE</code> · <code>OPEN_PLAYBACK</code> · <code>CONTROL</code> · <code>FRAME</code> · <code>GAP</code></td><td>TLS(ARIA-GCM 우선) · OPEN 마다 권한 판정 · DEK 는 나가지 않음</td><td><span class="tag live">live</span></td></tr>
+          <tr><td>녹화 → 저장</td><td>파일 I/O · SQLite(WAL)</td><td>.nvb v2 레코드 · <code>segments</code> · <code>spans</code> · keys.db</td><td>파일 키(KBKDF(DEK)) AEAD(ARIA-256-GCM) · 헤더 태그</td><td><span class="tag rec">rec</span></td></tr>
+          <tr><td>NODE-A ↔ NODE-B</td><td>REST <code>/api/v1/cluster/*</code> <code>7444</code></td><td><code>heartbeat</code> 1초 · <code>lease</code>(투표) · <code>oplog</code> 롱 폴링(ack) · <code>conflicts</code> · <code>spans</code> · <code>switchover</code> · <code>snapshot</code></td><td>mTLS · 임대 · epoch 펜싱</td><td><span class="tag ctrl">ctrl</span></td></tr>
+          <tr><td>노드 → 증인</td><td>REST <code>/api/v1/witness/lease</code> · <code>hold</code> <code>7444</code></td><td>임대 CAS(renew · acquire · transfer) · 보안 변경 보관</td><td>mTLS · 보관 항목은 노드 간 복제 키로 AEAD</td><td><span class="tag ctrl">ctrl</span></td></tr>
+          <tr><td>관리 → 보관</td><td>REST <code>/api/v1/archive/clips</code> <code>7444</code></td><td>이벤트 클립 업로드 · 재시도 큐</td><td>mTLS · 받는 보관 노드가 자기 DEK 로 다시 암호화</td><td><span class="tag rec">rec</span></td></tr>
+          <tr><td>녹화 노드 ↔ 관리(확장형)</td><td>REST <code>/api/v1/nodes/*</code> · 롱 폴링 <code>7444</code></td><td><code>register</code> · <code>heartbeat</code>(부하 지표 2초) · <code>assignments?since=</code> · span · 이벤트 묶음 업로드 · <code>revoke</code></td><td>mTLS(노드 인증서) · 노드별 티켓 키(aud · kid) · 노드 전송 키로 감싸 배포</td><td><span class="tag ctrl">ctrl</span></td></tr>
+          <tr><td>녹화 노드 ↔ 녹화 노드(같은 풀)</td><td>REST <code>7444</code></td><td>풀 하트비트 2초 · 과반 확인 · 독립 운영 인수</td><td>mTLS</td><td><span class="tag ctrl">ctrl</span></td></tr>
+          <tr><td>클라이언트 → 녹화/중계 노드</td><td>Media <code>7081</code> · TLS</td><td><code>HELLO</code> + 미디어 티켓 · <code>OPEN_LIVE{tile_px, ticket}</code></td><td>TLS · 티켓 HMAC(aud) 검증</td><td><span class="tag live">live</span></td></tr>
+          <tr><td>중계 노드 → 녹화 노드</td><td>Media <code>7081</code>(업스트림) · TLS</td><td>카메라당 구독 1개 · <code>FRAME</code></td><td>TLS(노드 인증서로 클라이언트 인증) + 티켓</td><td><span class="tag live">live</span></td></tr>
+          <tr><td>사이트 ↔ 연합 허브</td><td>HTTPS REST</td><td>디렉터리 · 상태 요약 복제 · SSO</td><td>사이트 자격 증명</td><td><span class="tag ctrl">ctrl</span></td></tr>
+          <tr><td>클라이언트 ← 관리(다운로드)</td><td>HTTPS <code>Range</code> <code>7443</code></td><td><code>/exports/{id}/files/{n}</code> · <code>ETag</code>=SHA-256</td><td>TLS · MP4(복호화 · 사유 · 대장) 또는 반출 키로 암호화한 패키지 + 재생기</td><td><span class="tag rec">rec</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="sheet" id="r01">
+    <div class="sheet-head"><span class="dwg">R-01</span><h2>단계</h2>
+      <p>지금 1단계 서버를 하네스 factory 로 만드는 중이다.</p></div>
+    <div class="sheet-body">
+      <div class="phases">
+        <div><span class="st on">진행 중</span><h3>1단계 서버</h3><span>kcrypto · nvrcore · nvrstore · RTSP · 녹화 · LiveHub · 재생 · REST · ONVIF · 이중화 · nvr-export · 통합 시험 — 카드 11개</span></div>
+        <div><span class="st">다음</span><h3>1단계 후속</h3><span>R15 녹화 무결성 · R16 다운로드 작업 · R17 공유 라이브러리 경계 · TLS(7443 · 7081 · 7444 mTLS) · .nvb v2 · 키 저장소 · R18 지연 측정 · R19.12 확장 대비(media-endpoint · 티켓 · 위치 표) · 이중화 보정(증인 임대 · 반동기 · 세션 재개 · 노드를 넘는 재생) · R20 스트림 사다리</span></div>
+        <div><span class="st">와이어프레임 확정 후</span><h3>2단계 클라이언트</h3><span>S0–S23 화면 · SB1–SB13 흐름 · 하드웨어 디코딩 · 다운로드 관리자</span></div>
+        <div><span class="st">이후</span><h3>3단계 운영 · 확장</h3><span>알람 · 규칙 · 마스킹 · 엣지 백필 · 확장형(관리 3대 쿼럼 · 녹화 풀 · 중계 · 중앙 이벤트 · 독립 운영 모드) · 다중 사이트 · 검증 신청 산출물 마무리</span></div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+(function () {
+  var NS = 'http://www.w3.org/2000/svg';
+  function el(tag, attrs, parent, text) {
+    var n = document.createElementNS(NS, tag);
+    for (var k in attrs) n.setAttribute(k, attrs[k]);
+    if (text != null) n.textContent = text;
+    if (parent) parent.appendChild(n);
+    return n;
+  }
+  function markers(svg, p) {
+    var d = el('defs', {}, svg);
+    [['rec', 'var(--rec)'], ['live', 'var(--live)'], ['ctrl', 'var(--ink2)']].forEach(function (m) {
+      var mk = el('marker', { id: p + m[0], viewBox: '0 0 10 10', refX: '9', refY: '5', markerWidth: '7', markerHeight: '7', orient: 'auto-start-reverse' }, d);
+      el('path', { d: 'M0,0 L10,5 L0,10 z', style: 'fill:' + m[1] }, mk);
+    });
+  }
+  function box(svg, b) {
+    el('rect', { x: b.x, y: b.y, width: b.w, height: b.h, rx: b.cls && b.cls.indexOf('node') >= 0 ? 10 : 5, class: 'bx ' + (b.cls || '') }, svg);
+    if (b.title) {
+      el('text', { x: b.x + 14, y: b.y + 22, class: 'th' }, svg, b.title);
+      if (b.sub) el('text', { x: b.x + b.w - 14, y: b.y + 22, class: 'ts', 'text-anchor': 'end' }, svg, b.sub);
+    } else if (b.t) {
+      var cy = b.y + b.h / 2 + (b.s ? -2 : 4.5);
+      el('text', { x: b.x + b.w / 2, y: cy, class: 'tt', 'text-anchor': 'middle' }, svg, b.t);
+      if (b.s) el('text', { x: b.x + b.w / 2, y: cy + 15, class: 'ts', 'text-anchor': 'middle' }, svg, b.s);
+    }
+    (b.lines || []).forEach(function (l, i) { el('text', { x: b.x + 14, y: b.y + 46 + i * 19, class: 'ts' }, svg, l); });
+  }
+  function edge(svg, p, e) {
+    var kind = e[1].split(' ')[0];
+    el('path', { d: e[0], class: 'e ' + e[1], 'marker-end': 'url(#' + p + kind + ')' }, svg);
+    el('path', { d: e[0], class: 'f ' + kind }, svg);
+    if (e[2]) el('text', { x: e[3], y: e[4], class: 'lbl ' + kind, 'text-anchor': e[5] || 'middle' }, svg, e[2]);
+  }
+
+  /* A-01 관계도 */
+  var map = document.getElementById('map');
+  markers(map, 'm-');
+  [
+    { x: 20, y: 110, w: 180, h: 270, cls: 'node', title: 'IP 카메라 × N' },
+    { x: 36, y: 160, w: 148, h: 46, t: '메인 스트림', s: 'H.265 · 녹화 채널' },
+    { x: 36, y: 220, w: 148, h: 46, t: '서브 스트림', s: '640×360 · 라이브 채널' },
+    { x: 36, y: 280, w: 148, h: 46, t: 'ONVIF 서비스', s: 'SOAP · 이벤트 · PTZ' },
+    { x: 270, y: 40, w: 560, h: 400, cls: 'node active', title: 'nvr-server · NODE-A (Active)', sub: '실행 파일 하나 · 역할 3개' },
+    { x: 288, y: 84, w: 254, h: 216, cls: 'role', title: '녹화 역할 (NVR)' },
+    { x: 304, y: 112, w: 222, h: 34, t: 'Ingest · 자체 RTSP 클라이언트' },
+    { x: 304, y: 156, w: 222, h: 34, t: 'Recorder · I-frame 세그먼트' },
+    { x: 304, y: 200, w: 106, h: 34, t: 'kcrypto AEAD' },
+    { x: 420, y: 200, w: 106, h: 34, t: 'BlockWriter' },
+    { x: 304, y: 244, w: 222, h: 40, t: '볼륨 .nvb · recindex.db' },
+    { x: 558, y: 84, w: 254, h: 120, cls: 'role', title: '미디어 역할 · 7081 TLS' },
+    { x: 574, y: 112, w: 222, h: 34, t: 'LiveHub · GOP 캐시 · 팬아웃' },
+    { x: 574, y: 156, w: 222, h: 34, t: '재생 엔진 · 배속 · seek' },
+    { x: 558, y: 216, w: 254, h: 208, cls: 'role', title: '관리 역할 · REST 7443 TLS' },
+    { x: 574, y: 244, w: 222, h: 30, t: 'REST API · SSE' },
+    { x: 574, y: 280, w: 222, h: 30, t: '인증 · 권한 · 감사' },
+    { x: 574, y: 316, w: 222, h: 30, t: 'ONVIF · 이벤트 엔진' },
+    { x: 574, y: 352, w: 222, h: 30, t: 'nvr.db · 설정 · oplog' },
+    { x: 574, y: 388, w: 222, h: 28, t: '내보내기 · 다운로드 작업' },
+    { x: 288, y: 316, w: 254, h: 108, cls: 'role', title: '클러스터 · 7444 mTLS', lines: ['임대(증인 · Standby 투표) · CAS', 'oplog 반동기 복제 · conflict 대장', '자기 펜싱 · epoch+1'] },
+    { x: 270, y: 488, w: 420, h: 110, cls: 'node', title: 'nvr-server · NODE-B (Standby)', lines: ['같은 실행 파일 · 같은 역할 · 설정은 oplog 로 받음', '이중 녹화 카메라는 평소에도 녹화', 'A 임대 만료 + 증인 표 → epoch+1 획득'] },
+    { x: 712, y: 488, w: 118, h: 48, t: '증인 — 임대 투표', s: '보안 변경 보관' },
+    { x: 712, y: 550, w: 118, h: 48, t: '보관 서버', s: 'archive' },
+    { x: 920, y: 84, w: 260, h: 340, cls: 'node', title: '관제 클라이언트 (Qt) × N' },
+    { x: 936, y: 126, w: 228, h: 34, t: 'REST · SSE 클라이언트' },
+    { x: 936, y: 170, w: 228, h: 34, t: 'Media 수신 · TLS' },
+    { x: 936, y: 214, w: 228, h: 34, t: '디코딩 D3D11VA · 렌더' },
+    { x: 936, y: 258, w: 228, h: 34, t: '그리드 · 탭 · 분리 창' },
+    { x: 936, y: 302, w: 228, h: 34, t: '화면 구성 · 단축키 동기화' },
+    { x: 920, y: 488, w: 260, h: 56, t: 'nvr-export · NVRPlayer', s: '내보낸 파일 오프라인 재생 · 검증' }
+  ].forEach(function (b) { box(map, b); });
+  [
+    ['M184,183 C240,183 250,129 304,129', 'rec', 'RTP 메인', 236, 172],
+    ['M184,243 C250,243 250,139 304,139', 'live', 'RTP 서브', 236, 236],
+    ['M184,303 L240,303 L240,462 L548,462 L548,331 L574,331', 'ctrl', 'ONVIF SOAP 조사 · 이벤트(PullPoint)', 394, 456],
+    ['M415,146 L415,156', 'rec'], ['M357,190 L357,200', 'rec'], ['M410,217 L420,217', 'rec'], ['M473,234 L473,244', 'rec'],
+    ['M526,129 L574,129', 'live', 'AU 즉시', 550, 122],
+    ['M526,264 C548,264 552,173 574,173', 'rec dash'],
+    ['M796,129 C860,129 870,184 936,184', 'live', 'Media FRAME', 866, 128],
+    ['M796,173 C860,173 880,192 936,192', 'live'],
+    ['M936,143 C880,143 860,259 796,259', 'ctrl', 'REST · SSE', 880, 232],
+    ['M796,402 C866,402 866,574 830,574', 'ctrl', '클립 · 내보내기', 868, 470],
+    ['M415,424 L415,488', 'ctrl', '임대 갱신 · 하트비트 1초 · oplog', 424, 480, 'start'],
+    ['M771,440 L771,488', 'ctrl', '임대 갱신(renew)', 763, 470, 'end'], ['M690,512 L712,512', 'ctrl'],
+    ['M184,195 C226,195 226,560 270,560', 'rec dash', '이중 녹화 · 장애 시', 130, 412],
+    ['M1050,424 L1050,488', 'ctrl', '내보낸 파일', 1058, 462, 'start']
+  ].forEach(function (e) { edge(map, 'm-', e); });
+  document.querySelectorAll('#a01 .chip').forEach(function (b) {
+    b.addEventListener('click', function () {
+      map.setAttribute('data-show', b.getAttribute('data-show'));
+      document.querySelectorAll('#a01 .chip').forEach(function (o) { o.setAttribute('aria-pressed', String(o === b)); });
+    });
+  });
+
+  /* A-02 배치 */
+  function dep(id, boxes, edges) {
+    var s = document.getElementById(id);
+    markers(s, id + '-');
+    boxes.forEach(function (b) { box(s, b); });
+    edges.forEach(function (e) { edge(s, id + '-', e); });
+  }
+  dep('dep1', [
+    { x: 10, y: 80, w: 80, h: 70, t: '카메라', s: '× N' },
+    { x: 130, y: 50, w: 110, h: 130, cls: 'node active', t: '' },
+    { x: 140, y: 62, w: 90, h: 34, t: '관리' }, { x: 140, y: 102, w: 90, h: 34, t: '녹화' }, { x: 140, y: 142, w: 90, h: 30, t: '미디어' },
+    { x: 275, y: 80, w: 75, h: 70, t: '클라이언트' }
+  ], [
+    ['M90,105 L140,119', 'rec'], ['M90,125 L140,125', 'live'],
+    ['M230,157 L275,130', 'live'], ['M275,100 L230,79', 'ctrl']
+  ]);
+  dep('dep2', [
+    { x: 10, y: 80, w: 70, h: 70, t: '카메라' },
+    { x: 120, y: 20, w: 110, h: 80, cls: 'node active', t: 'NODE-A', s: '관리+녹화' },
+    { x: 120, y: 140, w: 110, h: 80, cls: 'node', t: 'NODE-B', s: '대기 · 복제' },
+    { x: 250, y: 108, w: 60, h: 24, t: '증인' },
+    { x: 280, y: 30, w: 72, h: 60, t: '클라이언트' }
+  ], [
+    ['M80,105 L120,70', 'rec'], ['M80,128 L120,170', 'rec dash', '이중 녹화', 72, 168],
+    ['M175,100 L175,140', 'ctrl', '임대 · oplog', 182, 125, 'start'],
+    ['M230,90 L262,108', 'ctrl'], ['M230,160 L262,132', 'ctrl'],
+    ['M280,60 L230,60', 'live'], ['M316,90 C316,170 260,190 230,190', 'ctrl', 'whois → resume', 300, 214]
+  ]);
+  dep('dep3', [
+    { x: 120, y: 8, w: 110, h: 44, cls: 'node active', t: '관리 ×3', s: '쿼럼 · 배정' },
+    { x: 10, y: 150, w: 70, h: 60, t: '카메라' },
+    { x: 100, y: 110, w: 70, h: 50, cls: 'node', t: '녹화 1' }, { x: 180, y: 110, w: 70, h: 50, cls: 'node', t: '녹화 2' },
+    { x: 100, y: 176, w: 70, h: 50, cls: 'node', t: '녹화 N' }, { x: 180, y: 176, w: 70, h: 50, t: '대기', s: '⌈N÷8⌉' },
+    { x: 280, y: 60, w: 72, h: 70, t: '클라이언트' }
+  ], [
+    ['M80,170 L100,140', 'rec'], ['M80,190 L100,200', 'rec'],
+    ['M150,110 L165,52', 'ctrl'], ['M210,110 L190,52', 'ctrl'],
+    ['M280,80 L230,40', 'ctrl', 'REST', 262, 52],
+    ['M290,130 C290,150 270,140 250,140', 'live', 'Media 직접', 300, 156]
+  ]);
+
+  /* A-02 장애 조치 공백 식 */
+  var gap = document.getElementById('gap');
+  var GX0 = 150, GPX = 75;
+  function gx(s) { return GX0 + s * GPX; }
+  for (var gs = 0; gs <= 12; gs++) {
+    el('line', { x1: gx(gs), y1: 64, x2: gx(gs), y2: 150, style: 'stroke: var(--grid); stroke-width: 1' }, gap);
+    if (gs % 2 === 0) el('text', { x: gx(gs), y: 164, class: 'tm', 'text-anchor': 'middle' }, gap, gs + (gs === 12 ? ' 초' : ''));
+  }
+  el('text', { x: GX0 - 12, y: 92, class: 'ts', 'text-anchor': 'end', style: 'fill: var(--ink)' }, gap, '대표값');
+  var gsegs = [['T임대', 5.5, '5~6 · 임대 L 5 + 여유 Δ 1', 'var(--ext)'], ['T획득', 0.3, '0.05~0.55', 'var(--live)'], ['T승격', 0.7, '0.3~1', 'var(--live)'], ['T연결', 0.6, '0.1~1', 'var(--live)'], ['T첫IDR', 1.0, '0~2 (GOP 2초)', 'var(--ext)']];
+  var gacc = 0;
+  gsegs.forEach(function (g, i) {
+    var a = gx(gacc), b = gx(gacc + g[1]), mid = (a + b) / 2, hi = i === 1 || i === 3;
+    var r = el('rect', { x: a, y: 74, width: b - a, height: 30, class: 'gapseg', style: 'fill: ' + g[3] }, gap);
+    el('title', {}, r, g[0] + ' ' + g[1] + '초 (범위 ' + g[2] + ')');
+    if (hi) el('line', { x1: mid, y1: 46, x2: mid, y2: 74, style: 'stroke: var(--ink3); stroke-width: 1' }, gap);
+    el('text', { x: mid, y: hi ? 42 : 66, class: 'ts', 'text-anchor': 'middle', style: 'fill: var(--ink); font-weight: 600' }, gap, g[0] + ' ' + g[1]);
+    el('text', { x: mid, y: hi ? 136 : 120, class: 'ts', 'text-anchor': 'middle' }, gap, g[2]);
+    gacc += g[1];
+  });
+  el('line', { x1: gx(gacc), y1: 30, x2: gx(gacc), y2: 112, style: 'stroke: var(--stamp); stroke-width: 1.5; stroke-dasharray: 4 3' }, gap);
+  el('text', { x: gx(gacc) + 6, y: 30, class: 'ts', style: 'fill: var(--stamp); font-weight: 600' }, gap, '보통 ≈ 8초');
+  el('path', { d: 'M' + gx(5.5) + ',172 v-6 H' + gx(10.5) + ' v6', style: 'fill: none; stroke: var(--stamp); stroke-width: 1.5' }, gap);
+  el('text', { x: (gx(5.5) + gx(10.5)) / 2, y: 188, class: 'ts', 'text-anchor': 'middle', style: 'fill: var(--stamp)' }, gap, '계산 5.5~10.5초 → 표기 "약 8~10초" · 이중 녹화 · 수동 전환 0초');
+
+  /* A-03 시퀀스 */
+  var LN = { C: '클라이언트', API: '관리 · REST', MED: '미디어', REC: '녹화(NVR)', STO: 'kcrypto · 저장', CAM: '카메라', B: 'NODE-B', W: '증인', A: 'NODE-A', ARC: '보관',
+    DIR: '디렉터리', RLY: '중계 RL-2', RN: '녹화 R-A2', SP: '대기 S-A1', MGMT: '관리 클러스터' };
+  var SC = [
+    { name: '로그인 · 화면 복원', lanes: ['C', 'API', 'MED'], steps: [
+      ['C', 'API', 'TLS · POST /auth/login', 'ctrl', '7443 · TLS 1.2 이상(ARIA-GCM 우선) 위에서 사용자 · 비밀번호. 5회 실패면 10분 잠금.'],
+      ['API', 'C', '200 token · resume_secret · cluster', 'ctrl', '토큰 · 권한 · cluster{epoch, nodes} · versions. 서버는 토큰의 SHA-256 만 저장하고, resume_secret 은 클라이언트 메모리에만 둔다.'],
+      ['C', 'API', 'GET /me/layout', 'ctrl', '탭 · 분할 · 분리 창 · 단축키. 다른 PC 에서도 같은 화면이 된다.'],
+      ['C', 'API', 'GET /cameras', 'ctrl', '서버가 권한으로 거른 카메라만 온다(지역 하위 상속 · 거부 우선).'],
+      ['C', 'API', 'GET /events/stream', 'ctrl', 'SSE 를 열어 둔다: 이벤트 · 카메라 상태 · 녹화 상태 · 권한 변경 · cluster{state, epoch}. 2초 keepalive.'],
+      ['C', 'MED', 'TLS · HELLO{token}', 'live', '7081 TLS 위에서 토큰으로 연결 사용자를 정한다. 응용 계층의 키 합의는 없다.'],
+      ['MED', 'C', 'HELLO_OK', 'live', 'session · node_id · epoch · 상한. 카메라 권한은 OPEN 마다 판정한다.']
+    ] },
+    { name: '라이브 시작', lanes: ['C', 'MED', 'REC', 'CAM'], steps: [
+      ['C', 'MED', 'OPEN_LIVE stream:auto', 'live', '작은 타일은 서브, 크게 보면 메인(녹화 채널 팬아웃). tile_px 로 사다리 단계를 고른다.'],
+      ['MED', 'REC', '시청자 등록', 'live', '이 OPEN 의 권한(LIVE)을 판정한 뒤 LiveHub 에 등록.'],
+      ['REC', 'CAM', 'DESCRIBE(선제 인증) · SETUP · PLAY', 'live', '첫 시청자일 때만 서브 채널을 연다. 빠른 재연결 캐시로 왕복 2~3회.'],
+      ['MED', 'C', 'STREAM_INFO', 'live', '코덱 · 해상도 · extradata(SPS/PPS) · 사다리 프로파일. 키는 싣지 않는다.'],
+      ['MED', 'C', 'FRAME ×n (CATCH_UP)', 'live', 'GOP 캐시로 즉시 첫 화면. 오래된 프레임은 디코딩만 하고 표시는 건너뛴다.'],
+      ['CAM', 'REC', 'RTP (AU 완성)', 'live', 'marker 비트로 액세스 유닛이 완성되는 즉시 넘긴다.'],
+      ['MED', 'C', 'FRAME 실시간', 'live', '같은 프레임 버퍼를 시청자마다 TLS 로 보낸다. 서버 내부 지연 p50 < 5ms.']
+    ] },
+    { name: '녹화 경로', lanes: ['API', 'REC', 'STO', 'CAM'], steps: [
+      ['REC', 'CAM', 'DESCRIBE · SETUP · PLAY', 'rec', '메인 채널. 단계마다 플래그와 ms 를 남긴다(S7 진단).'],
+      ['CAM', 'REC', 'RTP · RTCP SR', 'rec', '녹화 시각 = 세션 첫 프레임의 서버 UTC + RTP 경과. SR 은 A/V 동기 · 카메라 시계 진단에만 쓴다.'],
+      ['REC', 'STO', 'IDR → SEG_BEGIN', 'rec', '세그먼트는 언제나 I-frame 에서 시작(SPS/PPS 포함).'],
+      ['REC', 'STO', 'FRAME 레코드 AEAD', 'rec', '파일 키(KBKDF(DEK, 헤더 salt))로 프레임마다 ARIA-256-GCM. nonce = 영역 ‖ 0 ‖ seq.'],
+      ['STO', 'STO', '목표 초 경과 후 다음 IDR', 'rec', '세그먼트 길이(1~60초, 클라이언트에서 설정)를 넘긴 뒤 다음 I-frame 에서 닫는다.'],
+      ['REC', 'STO', 'SEG_END · 인덱스 · span', 'rec', 'keyframe 위치표를 인덱스에 넣어 고배속 · seek 를 바로 한다. span 은 녹화 위치 표에 사실로 보고한다.'],
+      ['REC', 'API', 'recording_state', 'ctrl', '세그먼트가 실제로 닫혀야 "녹화 중". 30초 없으면 공백 경보.']
+    ] },
+    { name: '재생 · 배속', lanes: ['C', 'API', 'MED', 'STO'], steps: [
+      ['C', 'API', 'GET /recordings/calendar', 'ctrl', '녹화 있는 날 · 이벤트 수 · 권한 밖 · 파기된 날.'],
+      ['C', 'API', 'GET /recordings/timeline', 'ctrl', 'span 수십 개로 24시간 레인을 그린다. 다른 노드 구간은 합치고, 닿지 않으면 "다른 노드에 있음" 으로.'],
+      ['C', 'MED', 'OPEN_PLAYBACK', 'live', '최대 16대 동기 재생. 서버 시계 하나로 페이싱. 구간 권한을 열 때 · seek 때마다 다시 본다.'],
+      ['MED', 'STO', '인덱스 · 레코드 읽기', 'rec', '요청 시각 앞의 가장 가까운 IDR 부터.'],
+      ['STO', 'MED', 'kcrypto 복호화 · 검증', 'rec', '파일 키로 레코드 태그를 검증하고 복호화한다. DEK 와 파일 키는 서버 밖으로 나가지 않는다.'],
+      ['MED', 'C', 'STREAM_INFO', 'live', '코덱 · 해상도 · extradata. 키는 싣지 않는다.'],
+      ['MED', 'C', 'FRAME (TLS)', 'live', '서버가 복호화한 AU 를 TLS 로 보낸다. payload 에 nonce · tag 는 없다.'],
+      ['C', 'MED', 'CONTROL speed 16', 'live', '6배속 이상은 I-frame 만, 초당 최대 15장.'],
+      ['C', 'MED', 'CONTROL seek', 'live', '이벤트 깃발 클릭 = 이벤트 5초 전으로.']
+    ] },
+    { name: '이벤트 → 알람', lanes: ['C', 'API', 'REC', 'CAM', 'ARC'], steps: [
+      ['REC', 'CAM', 'PullMessages', 'ctrl', '그 카메라를 녹화하는 노드(1단계는 Active)가 PullPoint 구독으로 이벤트를 당겨 온다.'],
+      ['CAM', 'REC', 'ObjectsInside', 'ctrl', '침입 감지. 녹화 노드는 묶어서(1초 또는 500건) 올린다.'],
+      ['REC', 'API', '이벤트 묶음', 'ctrl', '이벤트 엔진이 규칙과 맞춘다(S19).'],
+      ['API', 'REC', '클립 요청', 'rec', '사전 버퍼 5초 + 사후 30초를 같은 포맷으로 저장.'],
+      ['REC', 'ARC', '클립 업로드', 'rec', '7444 mTLS 로 보관 노드에. 받는 노드가 자기 DEK 로 다시 암호화한다. 실패하면 디스크 큐에서 재시도.'],
+      ['API', 'C', 'SSE event', 'ctrl', '타일 주황 테두리 · 알람 대기열 · 소리.'],
+      ['C', 'API', 'POST /alarms/{id}/claim', 'ctrl', '담당자 지정. 다른 관제석에 "처리 중".']
+    ] },
+    { name: '장애 조치', lanes: ['C', 'A', 'B', 'W', 'CAM'], steps: [
+      ['A', 'W', '갱신 끊김(→ W · B)', 'ctrl', 'A 가 죽어 1초 갱신(renew)이 멈춘다. 평상시 epoch 7. A 가 살아 있는데 B · 증인 모두와 끊긴 경우라면 A 는 임대(5초)가 끝나는 즉시 fenced — 녹화는 계속하고, 열린 영상은 알린 뒤 30초 유예 뒤 닫는다.'],
+      ['B', 'A', 'heartbeat ×3 실패', 'ctrl', '3초. 획득 시도를 시작하지만 A 의 임대가 남아 있으면 거절된다.'],
+      ['B', 'W', 'acquire(expect 7)', 'ctrl', '증인은 A 의 마지막 갱신 + 6초(임대 5 + 여유 1)가 지난 뒤 CAS 로 epoch 8 을 주고 fsync 뒤 답한다. B 자신의 표 + 증인 표 = 3곳 중 2곳.'],
+      ['W', 'B', '보관 중인 보안 변경', 'ctrl', 'B 는 첫 쓰기 전에 적용한다(RPO 0). 성공 응답을 받은 권한 회수 · 계정 잠금은 잃지 않는다.'],
+      ['B', 'CAM', '녹화 채널 · 첫 IDR', 'rec', '복제된 rtsp_cache 로 빠른 재연결. 녹화 공백 약 8~10초(계산 5.5~10.5초, 보통 8초), 이중 녹화 카메라 0초.'],
+      ['C', 'B', 'whois → /auth/resume', 'ctrl', 'epoch 8 이 아는 값 이상이라 받아들인다. 같은 세션을 잇는다(session_limit 에 다시 세지 않는다). 실패하면 화면을 둔 채 재인증 카드.'],
+      ['B', 'C', 'layout · 열린 영상 복원', 'live', '배너 "NODE-B(Active, epoch 8)로 전환 · 녹화 공백 최대 n초(실측)". 화면 정지는 약 7~11초.']
+    ] },
+    { name: '링크 단절(A–B 만)', lanes: ['C', 'A', 'B', 'W'], steps: [
+      ['B', 'A', 'heartbeat ×3 실패', 'ctrl', 'A–B 사이만 끊겼다. 둘 다 증인은 보인다.'],
+      ['A', 'W', 'renew(epoch 7)', 'ctrl', 'A 는 증인 표로 1초마다 갱신을 계속한다(A 자신 + 증인 = 3곳 중 2곳).'],
+      ['B', 'W', 'acquire(expect 7)', 'ctrl', 'B 는 0.5초마다 획득을 시도한다.'],
+      ['W', 'B', '거절 · remaining_ms', 'ctrl', '증인의 약속이 아직 유효하다 — granted:false, holder A, epoch 7.'],
+      ['B', 'B', 'standby 유지', 'ctrl', 'Active 는 언제나 A 하나다. 분할 뇌가 생기지 않는다.'],
+      ['A', 'C', 'SSE · S14 "링크 단절 의심"', 'ctrl', '클라이언트 영상 · 세션에는 영향이 없다. 관리자에게 경보.']
+    ] },
+    { name: '수동 되돌림', lanes: ['C', 'A', 'B', 'W', 'CAM'], steps: [
+      ['C', 'B', 'POST /cluster/switchover', 'ctrl', '관리자(cluster.manage)가 A 로 되돌린다. 자동 되돌림은 끔이 기본이다. 지금 B 가 Active · epoch 8.'],
+      ['B', 'B', '쓰기 정지', 'ctrl', 'B 가 설정 쓰기를 멈춘다.'],
+      ['A', 'B', 'oplog 따라잡기 확인', 'ctrl', 'A 가 마지막 seq 까지 받았는지 확인한다(최대 10초, 넘으면 취소하고 쓰기 재개).'],
+      ['B', 'W', 'transfer → A (epoch 9)', 'ctrl', '투표자 둘(증인 · A)의 기록을 {holder: A, epoch: 9} 로 바꾼다.'],
+      ['A', 'CAM', '녹화 먼저 · 첫 IDR', 'rec', 'make-before-break: A 가 먼저 녹화 채널을 열어 첫 IDR 을 저장하고 30초 겹친다. 세션 한도에 걸리는 카메라는 라이브를 녹화 채널 팬아웃으로.'],
+      ['B', 'CAM', '30초 뒤 정지', 'rec', '겹침이 끝나면 B 가 녹화를 멈춘다. 녹화 공백 0.'],
+      ['C', 'A', 'whois → /auth/resume', 'ctrl', 'epoch 9 를 받아들이고 같은 세션을 잇는다. 레이아웃 · 열린 영상을 그대로 복원.']
+    ] },
+    { name: '확장형 · 라이브 보기', lanes: ['C', 'API', 'DIR', 'RLY', 'RN', 'CAM'], steps: [
+      ['C', 'API', 'GET media-endpoint', 'ctrl', 'API 노드는 상태가 없어 어느 노드든 답한다. tile_px 도 함께 보내 사다리 단계를 정한다.'],
+      ['API', 'DIR', '배정 · 시청자 수 조회', 'ctrl', 'cam-17 → R-A2 배정. 시청자 4명 초과라 중계로: hash(cam-17) → RL-2.'],
+      ['API', 'C', 'RL-2 주소 + 티켓', 'ctrl', '티켓 = 사용자 · 카메라 · LIVE · 만료 60초를 받을 노드의 키(aud · kid)로 HMAC-SHA256 서명.'],
+      ['C', 'RLY', 'HELLO + 티켓 · OPEN_LIVE', 'live', 'TLS 위에서. 중계 노드는 서명만 확인 — 관리 서버에 묻지 않는다.'],
+      ['RLY', 'RN', '업스트림 구독(있으면 재사용)', 'live', '같은 카메라 시청자는 모두 RL-2 로 모이므로 업스트림은 하나.'],
+      ['RN', 'RLY', 'FRAME (GOP 캐시부터)', 'live', '녹화 노드는 시청자 수와 무관하게 한 번만 보낸다.'],
+      ['RLY', 'C', 'FRAME 팬아웃', 'live', '시청자가 늘면 중계 노드만 늘린다(무상태).']
+    ] },
+    { name: '확장형 · 녹화 노드 장애', lanes: ['MGMT', 'RN', 'SP', 'CAM', 'C'], steps: [
+      ['RN', 'MGMT', '하트비트 3회 누락', 'ctrl', '2초 주기 · 6초 무응답. 관리 노드 2곳 이상에서 TCP 확인(연결 제한 1초, 병렬)도 실패해야 장애로 본다.'],
+      ['MGMT', 'MGMT', '재배정(인수 계획)', 'ctrl', '리더가 R-A2 의 28대를 S-A1 에 재배정한다(assignment_version 증가).'],
+      ['MGMT', 'SP', '배정 전달', 'ctrl', '대기 노드는 설정 · 자격 증명 · rtsp_cache · 인수 계획을 미리 받아 둔 warm 상태.'],
+      ['SP', 'CAM', '녹화 채널 RTSP', 'rec', 'warm 대기 노드 · 빠른 재연결. 공백 약 8~10초(PRD R19.5 식), 이중 녹화 0초.'],
+      ['SP', 'MGMT', '첫 span 보고', 'ctrl', 'S-A1 이 올린 첫 span 으로 위치 표 행(cam, S-A1, 03:12:50~)을 연다.'],
+      ['MGMT', 'C', 'SSE assignment_changed', 'ctrl', '열린 라이브 · 재생은 새 endpoint 로 다시 붙는다.'],
+      ['RN', 'MGMT', '복구 · 재등록', 'ctrl', 'R-A2 가 돌아온다.'],
+      ['MGMT', 'RN', '되돌림(make-before-break)', 'rec', 'R-A2 가 먼저 녹화 시작 → 30초 겹침 → S-A1 해제. 공백 0. S-A1 의 6시간분은 그 자리에 두고 위치 표로 찾는다.']
+    ] },
+    { name: '확장형 · 관리 계층 전체 장애', lanes: ['C', 'MGMT', 'RN', 'SP', 'CAM'], steps: [
+      ['RN', 'MGMT', '하트비트 무응답 30초', 'ctrl', '관리 3대 모두 응답이 없다(하트비트 15회). 그동안에도 녹화는 멈추지 않는다.'],
+      ['RN', 'RN', 'independent', 'ctrl', '녹화 노드가 독립 운영으로 바뀐다. 캐시된 배정 · 설정 · 자격 증명으로 계속 녹화한다.'],
+      ['C', 'MGMT', 'API 10초 무응답', 'ctrl', '클라이언트 독립 모드: 배너 "관리 서버 연결 끊김 — 녹화 · 영상은 계속, 설정 변경 불가". 설정 메뉴 비활성.'],
+      ['C', 'RN', '/auth/resume', 'ctrl', '관리가 서명한 세션 토큰을 노드가 캐시한 공개키 · 폐기 목록으로 확인 → 그 노드 세션. 재개가 안 되면 노드 사본으로 그 노드 전용 로그인.'],
+      ['RN', 'C', '자기 티켓 · FRAME', 'live', '노드가 자기 티켓(aud = 자기)을 발급한다. 라이브 · 재생 · 다운로드가 계속되고, 노드를 넘는 재생은 캐시된 위치 표로 이어 붙인다.'],
+      ['SP', 'CAM', '(필요 시) 독립 인수', 'rec', '녹화 노드가 죽으면 대기 노드가 풀 하트비트 3회 무응답 + 풀 과반 "안 보임" 확인 뒤 인수 계획대로 녹화한다.'],
+      ['MGMT', 'RN', '관리 복귀 · 유효 term', 'ctrl', 'rejoining: 노드가 다시 인증하고 본 적 있는 term 이상인지 확인한다.'],
+      ['RN', 'MGMT', '큐 업로드 · 대조', 'ctrl', '위치 · span → 이벤트 → 감사 → 대장 · 긴급 차단 → 독립 세션 순으로 멱등 업로드. 스케줄러가 겹친 녹화를 make-before-break 로 정리하면 connected.']
+    ] },
+    { name: '녹화 다운로드', lanes: ['C', 'API', 'STO'], steps: [
+      ['C', 'API', 'POST /exports/estimate', 'ctrl', '카메라 · 날짜 · 시각 → 녹화 · 공백 · 권한 밖 · 크기.'],
+      ['C', 'API', 'POST /exports kind:download', 'ctrl', 'MP4(재인코딩 없음) · 60분 단위 · 사유. 구간을 가진 노드마다 하위 작업으로 나눈다.'],
+      ['API', 'STO', '파일 단위 준비', 'rec', '서버에서 복호화 → MP4 리먹스. 준비된 파일부터 받을 수 있다.'],
+      ['C', 'API', 'GET /exports/{id}', 'ctrl', '준비 n/m · 받음 n/m.'],
+      ['C', 'API', 'GET files/{n} Range', 'rec', 'HTTPS 로 받고, 끊기면 이어받기. 노드가 바뀌면 받은 파일은 두고 남은 구간만 다시 계산해 사용자 확인 뒤 이어 받는다.'],
+      ['C', 'C', 'SHA-256 검증', 'ctrl', '서버 해시와 비교 · 반출 대장에 기록.']
+    ] }
+  ];
+  var seqsvg = document.getElementById('seqsvg'), list = document.getElementById('seqList');
+  var cur = -1, sc = 0, timer = null;
+  var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function drawSeq() {
+    var S = SC[sc], laneW = 150, top = 64, stepH = 46;
+    var W = 40 + laneW * S.lanes.length, H = top + stepH * S.steps.length + 20;
+    seqsvg.innerHTML = '';
+    seqsvg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+    seqsvg.setAttribute('width', W);
+    markers(seqsvg, 's-');
+    var X = {};
+    S.lanes.forEach(function (l, i) {
+      var x = 20 + laneW * i + laneW / 2; X[l] = x;
+      el('rect', { x: x - 64, y: 14, width: 128, height: 32, rx: 4, class: 'bx role' }, seqsvg);
+      el('text', { x: x, y: 35, class: 'tt', 'text-anchor': 'middle' }, seqsvg, LN[l]);
+      el('line', { x1: x, y1: 46, x2: x, y2: H - 8, class: 'lifeline' }, seqsvg);
+    });
+    list.innerHTML = '';
+    S.steps.forEach(function (st, i) {
+      var y = top + stepH * i + 24, x1 = X[st[0]], x2 = X[st[1]];
+      var g = el('g', { class: 'msg', 'data-i': i }, seqsvg);
+      if (x1 === x2) {
+        el('path', { d: 'M' + x1 + ',' + (y - 8) + ' h34 v16 h-30', class: 'e ' + st[3], 'marker-end': 'url(#s-' + st[3] + ')' }, g);
+        el('text', { x: x1 + 40, y: y + 4, class: 'lbl ' + st[3] }, g, (i + 1) + '. ' + st[2]);
+      } else {
+        var dir = x2 > x1 ? 1 : -1;
+        el('line', { x1: x1, y1: y, x2: x2 - dir * 2, y2: y, class: 'e ' + st[3], 'marker-end': 'url(#s-' + st[3] + ')' }, g);
+        el('text', { x: (x1 + x2) / 2, y: y - 7, class: 'lbl ' + st[3], 'text-anchor': 'middle' }, g, (i + 1) + '. ' + st[2]);
+      }
+      el('rect', { x: Math.min(x1, x2) - 4, y: y - 22, width: Math.abs(x2 - x1) + 48, height: 30, class: 'hit' }, g)
+        .addEventListener('click', function () { stop(); show(i); });
+      var li = document.createElement('li');
+      li.textContent = LN[st[0]] + ' → ' + LN[st[1]] + ' · ' + st[2];
+      li.addEventListener('click', function () { stop(); show(i); });
+      list.appendChild(li);
+    });
+    show(-1);
+  }
+  function show(i) {
+    cur = i;
+    var S = SC[sc];
+    seqsvg.querySelectorAll('.msg').forEach(function (g) {
+      var k = +g.getAttribute('data-i');
+      g.setAttribute('class', 'msg' + (i < 0 ? '' : k < i ? '' : k === i ? ' cur' : ' future'));
+    });
+    list.querySelectorAll('li').forEach(function (li, k) { if (k === i) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current'); });
+    if (i < 0) {
+      document.getElementById('nowN').textContent = '전체 보기 · ' + S.steps.length + '단계';
+      document.getElementById('nowH').textContent = S.name;
+      document.getElementById('nowD').textContent = '재생을 누르면 1단계부터 차례로 보여 준다.';
+    } else {
+      var st = S.steps[i];
+      document.getElementById('nowN').textContent = (i + 1) + ' / ' + S.steps.length;
+      document.getElementById('nowH').textContent = LN[st[0]] + ' → ' + LN[st[1]] + ' · ' + st[2];
+      document.getElementById('nowD').textContent = st[4];
+    }
+  }
+  function stop() { if (timer) { clearInterval(timer); timer = null; } document.getElementById('sPlay').textContent = '재생'; }
+  function play() {
+    if (timer) { stop(); return; }
+    if (cur >= SC[sc].steps.length - 1) cur = -1;
+    show(cur + 1);
+    if (reduce) return;
+    document.getElementById('sPlay').textContent = '멈춤';
+    timer = setInterval(function () {
+      if (cur >= SC[sc].steps.length - 1) { stop(); return; }
+      show(cur + 1);
+    }, 1800);
+  }
+  var scen = document.getElementById('scen');
+  SC.forEach(function (s, i) {
+    var b = document.createElement('button');
+    b.className = 'chip'; b.textContent = s.name; b.setAttribute('aria-pressed', String(i === 0));
+    b.addEventListener('click', function () {
+      stop(); sc = i; drawSeq();
+      scen.querySelectorAll('.chip').forEach(function (o, k) { o.setAttribute('aria-pressed', String(k === i)); });
+    });
+    scen.appendChild(b);
+  });
+  document.getElementById('sPlay').addEventListener('click', play);
+  document.getElementById('sNext').addEventListener('click', function () { stop(); show(Math.min(cur + 1, SC[sc].steps.length - 1)); });
+  document.getElementById('sPrev').addEventListener('click', function () { stop(); show(Math.max(cur - 1, 0)); });
+  document.getElementById('sFirst').addEventListener('click', function () { stop(); show(0); });
+  drawSeq();
+
+  /* A-04 지연 예산 */
+  var lat = document.getElementById('lat');
+  var X0 = 200, XW = 660, MAXMS = 90, top = 46, rowH = 30;
+  function xs(ms) { return X0 + ms / MAXMS * XW; }
+  var stages = [
+    ['카메라 인코딩', 0, 33, 'ext', '33 ms · 1프레임'],
+    ['네트워크 카메라 → 서버', 33, 35, 'ext', '~2 ms'],
+    ['RTP 수신 · AU 완성', 35, 35.6, 'sys', '0.6 ms'],
+    ['팬아웃 · TLS 암호화 · 송신', 35.6, 38.6, 'sys', '3 ms'],
+    ['네트워크 서버 → 클라이언트', 38.6, 40.6, 'ext', '~2 ms'],
+    ['TLS 해제', 40.6, 40.8, 'sys', '0.2 ms'],
+    ['지터 버퍼(적응형)', 40.8, 55.8, 'sys', '15 ms (LAN 0–20)'],
+    ['하드웨어 디코딩', 55.8, 65.8, 'sys', '10 ms'],
+    ['렌더 · 화면 갱신 대기', 65.8, 74.1, 'sys', '평균 8 ms (60Hz)']
+  ];
+  for (var t = 0; t <= MAXMS; t += 10) {
+    el('line', { x1: xs(t), y1: top - 8, x2: xs(t), y2: top + rowH * stages.length, style: 'stroke: var(--grid); stroke-width: 1' }, lat);
+    el('text', { x: xs(t), y: top - 14, class: 'tm', 'text-anchor': 'middle' }, lat, t + (t === MAXMS ? ' ms' : ''));
+  }
+  stages.forEach(function (s, i) {
+    var y = top + i * rowH + 6;
+    el('text', { x: X0 - 12, y: y + 13, class: 'ts', 'text-anchor': 'end', style: 'fill: var(--ink)' }, lat, s[0]);
+    var r = el('rect', { x: xs(s[1]), y: y, width: Math.max(xs(s[2]) - xs(s[1]), 3), height: 18, rx: 4, style: 'fill: ' + (s[3] === 'ext' ? 'var(--ext)' : 'var(--live)') }, lat);
+    el('title', {}, r, s[0] + ': ' + s[4]);
+    el('text', { x: xs(s[2]) + 8, y: y + 13, class: 'tm', style: 'fill: var(--ink)' }, lat, s[4]);
+  });
+  var yb = top + rowH * stages.length + 18;
+  function bracket(a, b, label, dy) {
+    el('path', { d: 'M' + xs(a) + ',' + yb + ' v8 H' + xs(b) + ' v-8', style: 'fill: none; stroke: var(--ink2); stroke-width: 1.5' }, lat);
+    el('text', { x: (xs(a) + xs(b)) / 2, y: yb + 26 + (dy || 0), class: 'ts', 'text-anchor': 'middle', style: 'fill: var(--ink)' }, lat, label);
+  }
+  bracket(35, 38.6, '서버 내부 3.6ms · 목표 p50 < 5');
+  bracket(40.6, 74.1, '클라이언트 33.5ms = 처리 18.5(목표 p95 < 25) + 지터 버퍼 15', 18);
+  el('text', { x: X0, y: yb + 70, class: 'tt' }, lat, '시스템이 더하는 지연 ≈ 37 ms (추가 지연 목표 p50 < 40 · p95 < 60 ms) · 카메라 직접 연결 대비');
+  var sw = el('g', { class: 'sweep' }, lat);
+  el('line', { x1: X0, y1: top - 6, x2: X0, y2: top + rowH * stages.length, style: 'stroke: var(--rec); stroke-width: 2' }, sw);
+  el('text', { x: X0 + 4, y: top - 2, class: 'tm', style: 'fill: var(--rec)' }, sw, '프레임');
+
+  /* A-06 키 계층 */
+  var keys = document.getElementById('keys');
+  markers(keys, 'k-');
+  el('rect', { x: 16, y: 40, width: 548, height: 420, rx: 10, class: 'bx boundary' }, keys);
+  el('text', { x: 30, y: 30, class: 'tm', style: 'fill: var(--stamp)' }, keys, 'kcrypto — 암호 모듈 경계(KCMVP 검증 대상)');
+  el('rect', { x: 580, y: 40, width: 504, height: 420, rx: 10, style: 'fill: none; stroke: var(--live); stroke-width: 1.5; stroke-dasharray: 6 4' }, keys);
+  el('text', { x: 594, y: 30, class: 'tm', style: 'fill: var(--live)' }, keys, 'libs/nvrtls — TlsProvider · OpenSSL 3');
+  el('text', { x: 40, y: 72, class: 'th' }, keys, '저장 보호 (디스크)');
+  el('text', { x: 600, y: 72, class: 'th' }, keys, '전송 보호 (TLS 1.2 이상 · ARIA-GCM 우선)');
+  [
+    { x: 40, y: 90, w: 220, h: 44, t: 'KWK', s: 'DPAPI(머신) · systemd-creds' },
+    { x: 40, y: 166, w: 220, h: 44, t: 'KEK', s: '256bit · 노드마다 따로' },
+    { x: 40, y: 242, w: 220, h: 44, t: 'DEK', s: '카메라 × UTC 날짜 · keys.db' },
+    { x: 40, y: 318, w: 220, h: 44, t: '파일 키', s: 'KBKDF · 모듈 밖으로 안 나감' },
+    { x: 40, y: 394, w: 220, h: 44, t: '.nvb 프레임 레코드', s: 'ARIA-256-GCM' },
+    { x: 300, y: 90, w: 230, h: 44, t: 'KEK 에스크로 · 키 백업', s: '노드 밖으로 나가는 유일한 키 자료' },
+    { x: 300, y: 166, w: 230, h: 44, t: '노드 키', s: '티켓 · 감사 · CK · 설정 MAC' },
+    { x: 300, y: 394, w: 230, h: 44, t: '복호화 · 검증 (서버 안)', s: '재생 · 내보내기 · 클립' },
+    { x: 600, y: 90, w: 220, h: 44, t: 'REST · SSE', s: '7443 · 서버 인증서' },
+    { x: 844, y: 90, w: 220, h: 44, t: '노드 간', s: '7444 · mTLS(노드 인증서)' },
+    { x: 600, y: 166, w: 220, h: 44, t: '서버 인증서 개인 키', s: 'KEK 로 감싸 tls/ 에 보관' },
+    { x: 844, y: 166, w: 220, h: 44, t: 'Media', s: '7081 · 서버 인증서' },
+    { x: 600, y: 300, w: 220, h: 52, t: '재생 FRAME', s: '서버가 복호화한 AU → TLS' },
+    { x: 844, y: 300, w: 220, h: 52, t: '라이브 FRAME', s: '수신한 AU 그대로 → TLS' },
+    { x: 700, y: 398, w: 280, h: 48, t: '클라이언트', s: 'TLS 해제 → 디코딩 (녹화 키 없음)' }
+  ].forEach(function (b) { box(keys, b); });
+  [
+    ['M150,134 L150,166', 'ctrl', '감쌈(GCM)', 158, 155, 'start'],
+    ['M150,210 L150,242', 'ctrl', '감쌈(GCM · AAD 에 카메라 · 날짜)', 158, 231, 'start'],
+    ['M150,286 L150,318', 'ctrl', 'KBKDF(헤더 salt)', 158, 307, 'start'],
+    ['M150,362 L150,394', 'rec', '레코드마다 AEAD', 158, 383, 'start'],
+    ['M260,180 C280,180 280,112 300,112', 'ctrl'],
+    ['M260,192 L300,192', 'ctrl'],
+    ['M260,416 L300,416', 'rec'],
+    ['M954,210 L954,300', 'live'],
+    ['M900,210 C900,262 710,250 710,300', 'live'],
+    ['M530,416 C580,416 610,372 650,352', 'rec', 'AU 는 TLS 안에서만 나간다', 612, 448],
+    ['M710,352 L790,398', 'live'], ['M954,352 L890,398', 'live']
+  ].forEach(function (e) { edge(keys, 'k-', e); });
+  el('text', { x: 300, y: 268, class: 'ts' }, keys, '파기 = DEK 삭제 → 그날 영상 복호화 불가');
+  el('text', { x: 300, y: 286, class: 'ts' }, keys, '(키 백업 보관 기간 B 뒤 완전히 성립)');
+  el('text', { x: 40, y: 488, class: 'tt', style: 'fill: var(--stamp)' }, keys, 'DEK · 파일 키는 서버 프로세스 밖으로 나가지 않는다 — 클라이언트가 받는 것은 TLS 로 보호된 AU 뿐이다');
+
+  /* A-07 모듈 */
+  var mods = document.getElementById('mods');
+  markers(mods, 'd-');
+  [
+    { x: 30, y: 130, w: 170, h: 64, cls: 'boundary', t: '' },
+    { x: 40, y: 140, w: 150, h: 44, t: 'libs/kcrypto', s: 'ARIA · LEA · GCM · KBKDF' },
+    { x: 30, y: 290, w: 170, h: 52, t: 'libs/nvrtls', s: 'TlsProvider · OpenSSL 3' },
+    { x: 260, y: 60, w: 170, h: 52, t: 'libs/nvrcore', s: '모델 · Media 프레이밍 · NAL' },
+    { x: 260, y: 210, w: 170, h: 52, t: 'libs/nvrstore', s: '.nvb · 복구 · 인덱스 · 키' },
+    { x: 500, y: 20, w: 250, h: 270, cls: 'node', title: 'apps/nvr-server' },
+    { x: 516, y: 52, w: 106, h: 34, t: 'RTSP' }, { x: 628, y: 52, w: 106, h: 34, t: 'ONVIF' },
+    { x: 516, y: 94, w: 106, h: 34, t: '수집 · 녹화' }, { x: 628, y: 94, w: 106, h: 34, t: '재생 · Live' },
+    { x: 516, y: 136, w: 106, h: 34, t: 'DB · 권한' }, { x: 628, y: 136, w: 106, h: 34, t: '이중화' },
+    { x: 516, y: 178, w: 218, h: 34, t: '조립 · 통합 시험' },
+    { x: 516, y: 230, w: 218, h: 44, t: '시험 카메라', s: 'mediamtx + ffmpeg' },
+    { x: 820, y: 40, w: 250, h: 70, t: 'apps/nvr-client (Qt)', s: '2단계 factory' },
+    { x: 820, y: 210, w: 250, h: 60, t: 'apps/nvr-export', s: '복호화 → MP4 · 검증' }
+  ].forEach(function (b) { box(mods, b); });
+  [
+    ['M190,155 C225,155 225,86 260,86', 'ctrl'], ['M190,170 C225,170 225,236 260,236', 'ctrl'],
+    ['M345,112 L345,210', 'ctrl'],
+    ['M430,86 L500,86', 'ctrl'], ['M430,236 L500,236', 'ctrl'],
+    ['M430,72 C620,0 760,20 820,60', 'ctrl', 'Media · REST DTO 공유', 640, 16],
+    ['M430,250 C600,310 740,290 820,250', 'ctrl'],
+    ['M200,316 C360,330 470,300 500,280', 'ctrl', 'TLS(7443 · 7081 · 7444)', 300, 344]
+  ].forEach(function (e) { edge(mods, 'd-', e); });
+  [['c1', 108, 126], ['c2', 330, 54], ['c3', 330, 204], ['c5', 568, 48], ['c6', 680, 48], ['c7', 568, 90], ['c8', 680, 90], ['c4', 568, 132], ['c9', 680, 132], ['c10', 624, 174], ['c11', 944, 204]].forEach(function (c) {
+    var g = el('g', {}, mods);
+    el('rect', { x: c[1] + 34, y: c[2] - 10, width: 30, height: 15, rx: 2, style: 'fill: var(--panel); stroke: var(--stamp)' }, g);
+    el('text', { x: c[1] + 49, y: c[2] + 1, class: 'tm', 'text-anchor': 'middle', style: 'fill: var(--stamp); font-size: 10.5px' }, g, c[0]);
+  });
+  el('text', { x: 30, y: 216, class: 'tm', style: 'fill: var(--stamp)' }, mods, '모듈 경계(공유 라이브러리)');
+
+  /* B-00 같은 코드 · 다른 배치 */
+  var same = document.getElementById('same');
+  markers(same, 's0-');
+  var ROLES = [['mgmt', '관리'], ['rec', '녹화'], ['media', '미디어'], ['wit', '증인'], ['relay', '중계'], ['arch', '보관']];
+  function card(x, y, name, state, on, cls) {
+    el('rect', { x: x, y: y, width: 120, height: 90, rx: 6, class: 'card ' + (cls || '') }, same);
+    el('text', { x: x + 8, y: y + 17, class: 'tt', style: 'font-size: 12.5px; font-weight: 600' }, same, name);
+    if (state) el('text', { x: x + 112, y: y + 17, class: 'ts', 'text-anchor': 'end' }, same, state);
+    ROLES.forEach(function (r, i) {
+      var sx = x + 6 + (i % 3) * 37, sy = y + 28 + Math.floor(i / 3) * 30;
+      var g = el('g', { class: 'slot k-' + r[0] + (on.indexOf(r[0]) >= 0 ? ' on' : ''), 'data-k': r[0] }, same);
+      el('rect', { x: sx, y: sy, width: 34, height: 24, rx: 3 }, g);
+      el('text', { x: sx + 17, y: sy + 16 }, g, r[1]);
+    });
+  }
+  function lines(x, y, arr) { arr.forEach(function (t, i) { el('text', { x: x, y: y + i * 18, class: 'ts', style: 'fill: var(--ink)' }, same, t); }); }
+  [
+    { x: 20, y: 100, w: 280, h: 440, cls: 'role', title: '단일 · 1단계', sub: '~100채널' },
+    { x: 320, y: 100, w: 320, h: 440, cls: 'role', title: '이중화 · 1단계', sub: '~100채널' },
+    { x: 660, y: 100, w: 528, h: 440, cls: 'role', title: '확장형 · 3단계', sub: '수백~수천 채널' },
+    { x: 460, y: 14, w: 280, h: 52, t: 'nvr-server 실행 파일 하나', s: '같은 빌드 · 같은 해시 — 역할 설정만 다름' }
+  ].forEach(function (b) { box(same, b); });
+  [
+    ['M520,66 C520,86 160,80 160,100', 'ctrl'],
+    ['M600,66 L480,100', 'ctrl'],
+    ['M680,66 C680,86 924,80 924,100', 'ctrl']
+  ].forEach(function (e) { edge(same, 's0-', e); });
+  var ALL3 = ['mgmt', 'rec', 'media'], RM = ['rec', 'media'];
+  card(100, 150, 'NODE', '단독', ALL3, 'act');
+  lines(36, 290, ['한 대가 관리 · 녹화 · 미디어를', '모두 켠다.', '설정 DB = nvr.db(SQLite)', '노드 간 프로토콜 없음', '포트 7443 · 7081(TLS)', '', '→ 이 노드의 녹화 · 미디어 칸이', '   확장형 녹화 노드 그대로다']);
+  card(336, 150, 'NODE-A', 'Active', ALL3, 'act');
+  card(504, 150, 'NODE-B', 'Standby', ALL3);
+  card(420, 300, '증인', '투표만', ['wit']);
+  [
+    ['M456,195 L504,195', 'ctrl'],
+    ['M396,240 L446,300', 'ctrl'], ['M564,240 L514,300', 'ctrl']
+  ].forEach(function (e) { edge(same, 's0-', e); });
+  el('text', { x: 480, y: 262, class: 'lbl', 'text-anchor': 'middle' }, same, '7444 mTLS · 임대 · oplog');
+  lines(336, 420, ['두 노드 모두 같은 세 칸을 켠다.', 'Active 하나만 쓰기 · 로그인(임대 · epoch)', 'Standby 는 칸은 같고 상태만 다르다', '임대를 잃으면 fenced — 녹화만 계속', '증인도 같은 실행 파일, 증인 칸만']);
+  card(676, 150, 'MGMT-1', '리더', ['mgmt'], 'act');
+  card(804, 150, 'MGMT-2', '', ['mgmt']);
+  card(932, 150, 'MGMT-3', '', ['mgmt']);
+  lines(1062, 170, ['3중 2 쿼럼', '리더 임대 =', '이중화와 같은 코드', 'PostgreSQL', '주 1 + 대기 2']);
+  card(676, 290, 'R-1', '녹화', RM);
+  card(804, 290, 'R-2', '녹화', RM);
+  card(932, 290, 'R-N', '녹화', RM);
+  card(1060, 290, 'S-1', '대기', RM, 'spare');
+  card(676, 430, 'RL-1', '중계', ['relay']);
+  card(804, 430, 'AR-1', '보관', ['arch']);
+  [
+    ['M864,240 L864,290', 'ctrl', '배정 · 하트비트 · 티켓 키', 872, 270, 'start'],
+    ['M736,380 L736,430', 'live', 'Media 업스트림', 744, 410, 'start']
+  ].forEach(function (e) { edge(same, 's0-', e); });
+  lines(936, 446, ['녹화 노드 = 단일 노드에서', '관리 칸만 끈 것', '관리가 전부 멈추면', '캐시로 독립 운영(B-10)']);
+  document.querySelectorAll('#sameChips .chip').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var k = b.getAttribute('data-role');
+      same.querySelectorAll('.slot').forEach(function (g) {
+        var mine = g.getAttribute('data-k') === k, on = g.classList.contains('on');
+        g.classList.toggle('dim', k !== 'all' && !mine);
+        g.classList.toggle('hl', k !== 'all' && mine && on);
+      });
+      document.querySelectorAll('#sameChips .chip').forEach(function (o) { o.setAttribute('aria-pressed', String(o === b)); });
+    });
+  });
+
+  /* B-10 독립 운영 상태 전이 */
+  var ind = document.getElementById('indep'), mgLog = document.getElementById('mgLog'), indTbl = document.getElementById('indepTbl');
+  markers(ind, 'i-');
+  var ST = {
+    connected: { x: 20, y: 130, w: 150, s: '정상', col: 2 },
+    mgmt_degraded: { x: 250, y: 130, w: 180, s: '일부 장애 · 쿼럼 유지', col: 2 },
+    mgmt_readonly: { x: 250, y: 250, w: 180, s: 'DB 전환 · 쓰기 503', col: 3 },
+    independent: { x: 560, y: 130, w: 190, s: '캐시로 녹화 · 시청 계속', col: 4 },
+    rejoining: { x: 880, y: 130, w: 190, s: '큐 업로드 · 대조', col: 4 }
+  };
+  [
+    ['M170,150 L250,150', 'ctrl', '일부 무응답', 210, 142],
+    ['M250,172 L170,172', 'ctrl', '모두 응답', 210, 190],
+    ['M340,186 L340,250', 'ctrl', 'read_only 응답', 348, 222, 'start'],
+    ['M250,284 C150,284 95,250 95,186', 'ctrl', '해제', 150, 302],
+    ['M430,158 L560,158', 'ctrl', '30초 전부 무응답', 495, 150],
+    ['M430,284 C520,284 610,250 640,186', 'ctrl', '30초 전부 무응답', 520, 304],
+    ['M750,158 L880,158', 'ctrl', '유효 term 응답', 815, 150],
+    ['M975,130 L975,70 L95,70 L95,130', 'ctrl', '큐 업로드 · 사실 대조 · 배정 판 확인 끝', 535, 62]
+  ].forEach(function (e) { edge(ind, 'i-', e); });
+  Object.keys(ST).forEach(function (k) {
+    var s = ST[k];
+    s.r = el('rect', { x: s.x, y: s.y, width: s.w, height: 56, rx: 6, class: 'stt' }, ind);
+    el('text', { x: s.x + s.w / 2 + 8, y: s.y + 24, class: 'tt', 'text-anchor': 'middle', style: 'font-family: var(--mono)' }, ind, k);
+    el('text', { x: s.x + s.w / 2 + 8, y: s.y + 42, class: 'ts', 'text-anchor': 'middle' }, ind, s.s);
+  });
+  [['클라이언트: 모든 API 10초 무응답 →', 0], ['독립 모드 배너 · 설정 메뉴 끔 ·', 18], ['녹화 노드에 직접 /auth/resume', 36]].forEach(function (l) {
+    el('text', { x: 780, y: 236 + l[1], class: 'ts', style: 'fill: var(--ink)' }, ind, l[0]);
+  });
+  var tok = el('g', { class: 'tok' }, ind);
+  el('circle', { cx: 0, cy: 0, r: 7 }, tok);
+  var MSG = {
+    connected: '정상 — 녹화 노드는 2초마다 관리에 하트비트 · 배정 롱 폴링을 하고, 독립 운영 캐시(배정 · 자격 증명 · 사용자 사본 · 폐기 목록 · 검증 키 · 위치 표 조각)를 늘 갱신해 둔다.',
+    mgmt_degraded: '관리 노드 1대 무응답 — 쿼럼(3중 2)이 남아 리더 · DB 가 계속 일한다. 녹화 노드는 남은 주소로 붙고 기능은 그대로다.',
+    mgmt_readonly: '관리가 read_only 로 답한다(PostgreSQL 주 전환 30초 이내 · 쿼럼 상실) — 읽기는 대기 DB 에서, 쓰기는 503 mgmt_readonly. 녹화 · 시청은 그대로, 설정 변경 · 재배치 · 카메라 등록은 막힌다.',
+    independent: '모든 관리 주소가 30초(하트비트 15회) 무응답 → independent. 녹화는 캐시된 배정으로 계속되고, 클라이언트는 10초 뒤 독립 모드로 녹화 노드에 직접 resume(재개가 안 되면 그 노드 전용 로그인)하며 노드가 자기 티켓을 준다. 설정 변경 · 재배치 · 카메라 등록은 막힌다.',
+    rejoining: '관리 노드가 유효 term(본 적 있는 term 이상)으로 응답 → rejoining. 큐를 오래된 것부터 멱등 업로드하고(위치 · span → 이벤트 → 감사 → 대장 · 북마크 · 잠금 · 긴급 차단 → 독립 세션), 스케줄러가 실제 녹화 사실과 배정을 대조한다.'
+  };
+  var mgState = 'connected', mgTimer = null;
+  function mgSet(k, msg) {
+    mgState = k;
+    Object.keys(ST).forEach(function (o) { ST[o].r.setAttribute('class', 'stt' + (o === k ? ' cur' : '')); });
+    tok.setAttribute('transform', 'translate(' + (ST[k].x + 16) + ',' + (ST[k].y + 28) + ')');
+    indTbl.setAttribute('data-col', String(ST[k].col));
+    mgLog.textContent = msg || MSG[k];
+  }
+  function mgGo(k) { if (mgTimer) { clearTimeout(mgTimer); mgTimer = null; } mgSet(k); }
+  document.getElementById('mgDeg').addEventListener('click', function () { mgGo('mgmt_degraded'); });
+  document.getElementById('mgRo').addEventListener('click', function () { mgGo('mgmt_readonly'); });
+  document.getElementById('mgDown').addEventListener('click', function () { mgGo('independent'); });
+  document.getElementById('mgReset').addEventListener('click', function () { mgGo('connected'); });
+  document.getElementById('mgBack').addEventListener('click', function () {
+    if (mgState === 'connected') { mgGo('connected'); return; }
+    if (mgState !== 'independent' && mgState !== 'rejoining') { mgGo('connected'); return; }
+    mgGo('rejoining');
+    var done = '대조 · 배정 판 확인 끝 → connected. 겹친 녹화 · 독립 인수는 make-before-break 로 정리하고, 긴급 차단은 중앙 설정에 그대로 반영한다(축소가 언제나 이긴다).';
+    if (reduce) { mgSet('connected', MSG.rejoining + ' ' + done); return; }
+    mgTimer = setTimeout(function () { mgTimer = null; mgSet('connected', done); }, 2200);
+  });
+  mgSet('connected');
+
+  /* B-01 확장형 구성도 */
+  var scale = document.getElementById('scale');
+  markers(scale, 'b-');
+  var sb = [
+    { x: 290, y: 16, w: 620, h: 150, cls: 'node active', title: '관리 클러스터 — 3대 · 쿼럼', sub: '배정 · 위치 · 권한 · 이벤트 — 영상은 지나지 않음' },
+    { x: 306, y: 50, w: 140, h: 40, t: 'API 노드 ×3', s: '무상태' },
+    { x: 456, y: 50, w: 140, h: 40, t: '디렉터리', s: '스케줄러 리더 1 · 임대' },
+    { x: 606, y: 50, w: 140, h: 40, t: '티켓 · 권한', s: '노드별 키(aud)' },
+    { x: 756, y: 50, w: 140, h: 40, t: '이벤트 서비스 ×3', s: '카메라 해시 분할' },
+    { x: 306, y: 104, w: 290, h: 46, t: 'PostgreSQL 주 1 + 동기 대기 2(ANY 1)', s: '설정 · 권한 · 위치 표 · span 요약' },
+    { x: 606, y: 104, w: 290, h: 46, t: '이벤트 저장소', s: '일 단위 파티션' },
+    { x: 20, y: 210, w: 170, h: 110, t: '카메라 풀 A', s: '본관 · 1,000대' },
+    { x: 20, y: 340, w: 170, h: 110, t: '카메라 풀 B', s: '주차장 · 1,200대' },
+    { x: 20, y: 470, w: 170, h: 110, t: '카메라 풀 C', s: '외곽 · 800대' },
+    { x: 820, y: 250, w: 120, h: 290, cls: 'node', title: '중계' },
+    { x: 832, y: 290, w: 96, h: 40, t: 'RL-1' }, { x: 832, y: 350, w: 96, h: 40, t: 'RL-2' }, { x: 832, y: 410, w: 96, h: 40, t: 'RL-3' },
+    { x: 990, y: 210, w: 190, h: 60, t: '관제실 클라이언트', s: '× 200' },
+    { x: 990, y: 290, w: 190, h: 60, t: '비디오 월', s: '멀티캐스트(선택)' },
+    { x: 990, y: 370, w: 190, h: 60, t: '원격 · WAN', s: '사다리 · 대역폭 예산' },
+    { x: 990, y: 450, w: 190, h: 60, t: '본부 연합 허브', s: 'B-08' },
+    { x: 250, y: 610, w: 520, h: 60, t: '보관 계층 — NAS · 오브젝트 스토리지', s: '이벤트 클립 · 내보내기 · 장기 보존' }
+  ];
+  [['A', 11], ['B', 13], ['C', 9]].forEach(function (pn, k) {
+    var p = pn[0], n = pn[1], y = 210 + k * 130;
+    sb.push({ x: 250, y: y, w: 520, h: 110, cls: 'role', title: '녹화 풀 ' + p + ' · 녹화 ' + n + ' + 대기 2', sub: '노드 128ch(운영 102)' });
+    for (var i = 0; i < 5; i++) sb.push({ x: 266 + i * 60, y: y + 40, w: 50, h: 56, t: 'R-' + p + (i + 1), s: '128ch' });
+    sb.push({ x: 566, y: y + 40, w: 50, h: 56, t: '…', s: 'R-' + p + n });
+    sb.push({ x: 634, y: y + 40, w: 56, h: 56, cls: 'spare', t: 'S-' + p + '1', s: '대기' });
+    sb.push({ x: 700, y: y + 40, w: 56, h: 56, cls: 'spare', t: 'S-' + p + '2', s: '대기' });
+  });
+  sb.forEach(function (b) { box(scale, b); });
+  [
+    ['M190,265 L250,265', 'rec', 'RTSP', 220, 256], ['M190,395 L250,395', 'rec'], ['M190,525 L250,525', 'rec'],
+    ['M770,265 C795,265 795,310 832,310', 'live', '업스트림 1개/카메라', 790, 246],
+    ['M770,395 C800,395 800,370 832,370', 'live'], ['M770,525 C800,525 800,430 832,430', 'live'],
+    ['M928,310 C960,310 960,240 990,240', 'live', 'FRAME', 958, 290],
+    ['M928,370 C960,370 960,320 990,320', 'live'], ['M928,430 C960,430 960,400 990,400', 'live'],
+    ['M770,228 C880,200 920,222 990,228', 'live dash', '직접(시청자 적을 때)', 880, 206],
+    ['M1085,210 L1085,186 L376,186 L376,92', 'ctrl', 'REST · SSE · 티켓', 700, 181],
+    ['M526,210 L526,152', 'ctrl', '등록 · 하트비트 · 배정 · span · 이벤트', 534, 202, 'start'],
+    ['M510,580 L510,610', 'rec', '클립 · 내보내기', 518, 600, 'start']
+  ].forEach(function (e) { edge(scale, 'b-', e); });
+  document.querySelectorAll('#b01 .chip').forEach(function (b) {
+    b.addEventListener('click', function () {
+      scale.setAttribute('data-show', b.getAttribute('data-show'));
+      document.querySelectorAll('#b01 .chip').forEach(function (o) { o.setAttribute('aria-pressed', String(o === b)); });
+    });
+  });
+
+  /* B-02 용량 계산기 */
+  function num(id) { var v = parseFloat(document.getElementById(id).value); return isFinite(v) && v >= 0 ? v : 0; }
+  function setText(id, t) { document.getElementById(id).textContent = t; }
+  function calc() {
+    var R = 0.8;  // PRD R19.0 — 모든 자원은 80% 까지만
+    var cams = num('cCams'), mbps = num('cMbps'), days = num('cDays'), dual = num('cDual') / 100;
+    var ch = Math.max(1, num('cCh')), tb = Math.max(1, num('cTB')), view = num('cView'), vm = num('cVMbps');
+    var nicIn = Math.max(1, num('cNicIn')), diskW = Math.max(1, num('cDiskW')), nicOut = Math.max(1, num('cNicOut'));
+    var eff = cams * (1 + dual);
+    var totalTB = eff * mbps * 10.8 / 1000 * days;
+    var nodesCh = Math.ceil(eff / (ch * R));
+    var nodesTB = Math.ceil(totalTB / (tb * R));
+    var nodesIn = Math.ceil(eff * mbps / (nicIn * R));
+    var nodesWr = Math.ceil(eff * mbps / 8 / (diskW * R));
+    var nodes = Math.max(nodesCh, nodesTB, nodesIn, nodesWr, 1);
+    var pools = Math.ceil(nodes / 16), spares = 0;
+    for (var i = 0; i < pools; i++) {
+      var n = Math.floor(nodes / pools) + (i < nodes % pools ? 1 : 0);
+      spares += Math.ceil(n / 8);
+    }
+    var ingest = eff * mbps / 1000;
+    var write = eff * mbps / 8 / nodes;
+    var egressMbps = view * vm;
+    var relays = Math.max(0, Math.ceil((egressMbps - nodes * nicOut * R) / 2000));
+    setText('oNodes', nodes.toLocaleString('ko-KR') + '대');
+    setText('oSpare', spares + '대');
+    setText('oPools', pools + '개');
+    setText('oPB', totalTB >= 1000 ? (totalTB / 1000).toFixed(2) + ' PB' : totalTB.toFixed(0) + ' TB');
+    setText('oIn', ingest.toFixed(1) + ' Gbps');
+    setText('oWr', write.toFixed(1) + ' MB/s');
+    setText('oEg', (egressMbps / 1000).toFixed(2) + ' Gbps');
+    setText('oRelay', relays + '대');
+    setText('oMgmt', '3대 · 쿼럼');
+    var res = [['Ch', '채널', nodesCh, '노드당 운영 ' + (ch * R).toFixed(1) + '채널'], ['TB', '저장', nodesTB, '노드당 배정 ' + (tb * R).toFixed(1) + ' TB'],
+      ['In', '카메라망 수신', nodesIn, '노드당 ' + (nicIn * R).toFixed(0) + ' Mbps'], ['Wr', '디스크 쓰기', nodesWr, '노드당 ' + (diskW * R).toFixed(0) + ' MB/s']];
+    var m = Math.max(nodes, 1), top = res[0];
+    res.forEach(function (r) { if (r[2] > top[2]) top = r; });
+    res.forEach(function (r) {
+      var b = document.getElementById('b' + r[0]);
+      b.style.width = (r[2] / m * 100) + '%';
+      b.className = 'fill' + (r === top ? ' max' : '');
+      setText('v' + r[0], r[2] + '대');
+    });
+    setText('oNote', top[1] + ' 한도가 먼저 찬다(' + top[3] + ') — 채널 ' + nodesCh + ' · 저장 ' + nodesTB + ' · 수신 ' + nodesIn + ' · 쓰기 ' + nodesWr + '대 중 가장 큰 ' + top[2] + '대가 녹화 노드 수다.');
+  }
+  document.getElementById('calcForm').addEventListener('input', calc);
+  calc();
+
+  /* B-03 배치 · 로드밸런싱 시뮬레이션 */
+  var simEl = document.getElementById('sim'), logEl = document.getElementById('simLog');
+  var colLayer = document.createElement('div'), camLayer = document.createElement('div');
+  simEl.appendChild(colLayer); simEl.appendChild(camLayer);
+  var S = null, camEls = {};
+  function countOf(id) { return S.cams.filter(function (c) { return c.node === id; }).length; }
+  function pick() {
+    var best = null;
+    S.nodes.forEach(function (n) {
+      if (n.down || n.spare) return;
+      var k = countOf(n.id);
+      if (k >= n.cap) return;
+      if (!best || k < countOf(best.id)) best = n;
+    });
+    return best;
+  }
+  function addCams(k) {
+    var placed = 0, over = false;
+    for (var i = 0; i < k; i++) {
+      var n = pick();
+      if (!n) break;
+      var id = S.next++;
+      S.cams.push({ id: id, node: n.id, home: n.id, dual: id % 12 === 0 });
+      placed++;
+      if (countOf(n.id) > n.cap * 0.8) over = true;
+    }
+    return { placed: placed, over: over };
+  }
+  function layout() {
+    var cols = S.nodes.slice().sort(function (a, b) { return (a.spare ? 1 : 0) - (b.spare ? 1 : 0); });
+    simEl.style.width = (16 + cols.length * 150) + 'px';
+    colLayer.innerHTML = '';
+    cols.forEach(function (n, ci) {
+      var k = countOf(n.id), d = document.createElement('div');
+      d.className = 'ncol' + (n.down ? ' down' : '') + (n.spare ? ' spare' : '');
+      d.style.left = (16 + ci * 150) + 'px';
+      var pct = Math.round(k / n.cap * 100);
+      d.innerHTML = '<div class="nh"><span>' + n.id + '</span><span>' + (n.down ? '장애' : n.spare ? (n.covering ? n.covering + ' 대신' : '대기') : '') + '</span></div>' +
+        '<div class="nl">' + k + '/' + n.cap + ' · ' + pct + '%</div><div class="lb"><i class="' + (pct > 80 ? 'hot' : '') + '" style="width:' + Math.min(pct, 100) + '%"></i></div>';
+      colLayer.appendChild(d);
+      var slot = 0;
+      S.cams.forEach(function (c) {
+        if (c.node !== n.id) return;
+        var el2 = camEls[c.id];
+        var left = 16 + ci * 150 + 10 + (slot % 4) * 28, top = 10 + 70 + Math.floor(slot / 4) * 28;
+        if (!el2) {
+          el2 = document.createElement('div');
+          el2.className = 'cam' + (c.dual ? ' dual' : '');
+          el2.title = '카메라 ' + c.id + (c.dual ? ' · 이중 녹화' : '');
+          el2.style.left = left + 'px'; el2.style.top = top + 'px';
+          camLayer.appendChild(el2); camEls[c.id] = el2;
+        } else { el2.style.left = left + 'px'; el2.style.top = top + 'px'; }
+        slot++;
+      });
+    });
+    Object.keys(camEls).forEach(function (id) {
+      if (!S.cams.some(function (c) { return String(c.id) === id; })) { camEls[id].remove(); delete camEls[id]; }
+    });
+  }
+  var mgmtBtn = document.getElementById('simMgmt');
+  function setMgmt(down) {
+    S.mgmtDown = down;
+    simEl.classList.toggle('independent', down);
+    mgmtBtn.textContent = down ? '관리 계층 복귀' : '관리 계층 정지';
+  }
+  function needMgmt() {
+    if (!S.mgmtDown) return false;
+    logEl.textContent = '관리 계층이 없어 할 수 없다 — 독립 운영 중에는 재배치 · 노드 추가 · 카메라 추가 · 되돌림이 막힌다(B-10). "관리 계층 복귀" 를 먼저 누른다.';
+    return true;
+  }
+  function reset() {
+    camLayer.innerHTML = ''; camEls = {};
+    S = { next: 1, nodes: [], cams: [], mgmtDown: false };
+    for (var i = 1; i <= 4; i++) S.nodes.push({ id: 'R' + i, cap: 32 });
+    S.nodes.push({ id: 'S1', cap: 32, spare: true });
+    addCams(100);
+    setMgmt(false);
+    logEl.textContent = '풀 하나에 녹화 노드 4대(각 32채널, 시연용 축소)와 대기 노드 1대. 카메라 100대가 부하가 가장 낮은 노드에 차례로 배정됐다(노드당 25대 · 78%).';
+    layout();
+  }
+  document.getElementById('simReset').addEventListener('click', reset);
+  mgmtBtn.addEventListener('click', function () {
+    if (!S.mgmtDown) {
+      setMgmt(true);
+      logEl.textContent = '관리 계층 3대가 모두 무응답 → 30초(하트비트 15회) 뒤 모든 녹화 노드가 independent. 녹화는 캐시된 배정으로 그대로 계속되고, 클라이언트는 녹화 노드에 직접 resume 해 라이브 · 재생을 이어 간다. 이 상태에서 "녹화 노드 R2 장애" 를 눌러 본다.';
+    } else {
+      setMgmt(false);
+      logEl.textContent = '관리 복귀(유효 term) → rejoining: 노드 큐(위치 · span → 이벤트 → 감사 → 대장)를 멱등 업로드하고, 스케줄러가 실제 녹화 사실과 배정을 대조해 정리한 뒤 connected.';
+    }
+    layout();
+  });
+  document.getElementById('simFail').addEventListener('click', function () {
+    var r2 = S.nodes.filter(function (n) { return n.id === 'R2'; })[0], sp = S.nodes.filter(function (n) { return n.spare; })[0];
+    if (!r2 || r2.down) { logEl.textContent = 'R2 는 이미 장애 상태다. "R2 복구 · 되돌림" 을 눌러 본다.'; return; }
+    r2.down = true; sp.covering = 'R2';
+    var moved = 0, dual = 0;
+    S.cams.forEach(function (c) { if (c.node === 'R2') { c.node = sp.id; moved++; if (c.dual) dual++; } });
+    logEl.textContent = S.mgmtDown
+      ? '관리 없음 — S1 이 스스로 인수: R2 풀 하트비트 3회 무응답 + 풀 과반 "안 보임" 확인 → 인수 계획의 자기 몫 ' + moved + '대 녹화 시작(위치는 independent_takeover 로 노드 큐에). S1 이 이미 independent 였으면 공백 약 8~10초, 관리와 R2 가 함께 죽어 S1 이 connected 였다면 independent 진입 30초 뒤 인수라 약 40초까지. 이중 녹화 ' + dual + '대는 공백 0.'
+      : 'R2 하트비트 3회 무응답(6초) + 관리 노드 2곳 확인 → 인수 계획대로 ' + moved + '대를 대기 노드 S1 에 재배정. 예상 공백 약 8~10초(실제 값은 카메라별로 잰다), 이중 녹화 ' + dual + '대는 공백 0. 위치 표 행은 S1 이 올린 첫 span 으로 연다.';
+    layout();
+  });
+  document.getElementById('simBack').addEventListener('click', function () {
+    if (needMgmt()) return;
+    var r2 = S.nodes.filter(function (n) { return n.id === 'R2'; })[0], sp = S.nodes.filter(function (n) { return n.spare; })[0];
+    if (!r2 || !r2.down) { logEl.textContent = 'R2 가 장애 상태가 아니다. 먼저 "녹화 노드 R2 장애" 를 눌러 본다.'; return; }
+    r2.down = false; sp.covering = null;
+    var moved = 0;
+    S.cams.forEach(function (c) { if (c.node === sp.id && c.home === 'R2') { c.node = 'R2'; moved++; } });
+    logEl.textContent = 'R2 복구 → ' + moved + '대를 make-before-break 로 되돌림: R2 가 먼저 녹화를 시작하고 30초 겹친 뒤 S1 이 멈춘다(공백 0). S1 에 쌓인 녹화는 그 자리에 두고 위치 표로 찾는다.';
+    layout();
+  });
+  document.getElementById('simAdd').addEventListener('click', function () {
+    if (needMgmt()) return;
+    var ids = S.nodes.filter(function (n) { return !n.spare; }).length + 1;
+    var nn = { id: 'R' + ids, cap: 32 };
+    S.nodes.push(nn);
+    var moves = 0, guard = 200;
+    while (guard-- > 0) {
+      var act = S.nodes.filter(function (n) { return !n.down && !n.spare; });
+      act.sort(function (a, b) { return countOf(b.id) - countOf(a.id); });
+      var hi = act[0], lo = act[act.length - 1];
+      if (countOf(hi.id) - countOf(lo.id) <= 1) break;
+      var c = S.cams.filter(function (x) { return x.node === hi.id; }).pop();
+      c.node = lo.id; c.home = lo.id; moves++;
+    }
+    logEl.textContent = nn.id + ' 등록 → 가장 바쁜 노드부터 ' + moves + '대를 옮겨 고르게 맞춤. 실제로는 노드당 분당 5대씩, 옮길 때마다 30초 겹쳐 공백 없이 진행한다.';
+    layout();
+  });
+  document.getElementById('simCams').addEventListener('click', function () {
+    if (needMgmt()) return;
+    var r = addCams(30);
+    logEl.textContent = r.placed < 30
+      ? '용량 부족 — ' + r.placed + '대만 배정됐다. 녹화 노드를 추가해야 한다.'
+      : '카메라 30대를 부하가 가장 낮은 노드부터 배정했다.' + (r.over ? ' 일부 노드가 80% 를 넘었다 → 녹화 노드 추가를 권고한다.' : '');
+    layout();
+  });
+  reset();
+
+  /* B-04 장애 조치 타임라인 */
+  var fo = document.getElementById('fo');
+  var fd = el('defs', {}, fo);
+  var pat = el('pattern', { id: 'fo-hatch', width: '6', height: '6', patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)' }, fd);
+  el('rect', { width: '3', height: '6', style: 'fill: var(--ink2)' }, pat);
+  function fx(h) { return 140 + h / 24 * 920; }
+  for (var hh = 0; hh <= 24; hh += 3) {
+    el('line', { x1: fx(hh), y1: 50, x2: fx(hh), y2: 200, style: 'stroke: var(--grid); stroke-width: 1' }, fo);
+    el('text', { x: fx(hh), y: 214, class: 'tm', 'text-anchor': 'middle' }, fo, String(hh).padStart(2, '0') + ':00');
+  }
+  var t1 = 3 + 12 / 60 + 41 / 3600, t2 = 3 + 12 / 60 + 50 / 3600, t3 = 9.5, t4 = 9.5 + 30 / 3600;
+  [['R-A2(원래)', 70, [[0, t1, 'solid'], [t3, 24, 'solid']]], ['S-A1(대기)', 116, [[t2, t4, 'hatch']]], ['클라이언트가 보는 타임라인', 162, [[0, t1, 'solid'], [t2, t4, 'hatch'], [t4, 24, 'solid']]]].forEach(function (row) {
+    el('text', { x: 130, y: row[1] + 17, class: 'ts', 'text-anchor': 'end', style: 'fill: var(--ink)' }, fo, row[0]);
+    row[2].forEach(function (s) {
+      el('rect', { x: fx(s[0]), y: row[1], width: fx(s[1]) - fx(s[0]), height: 24, rx: 3, style: s[2] === 'solid' ? 'fill: var(--ink2)' : 'fill: url(#fo-hatch); stroke: var(--ink2)' }, fo);
+    });
+  });
+  el('line', { x1: fx(t1), y1: 30, x2: fx(t1), y2: 190, style: 'stroke: var(--stamp); stroke-width: 1.5; stroke-dasharray: 4 3' }, fo);
+  el('text', { x: fx(t1) + 6, y: 28, class: 'ts', style: 'fill: var(--stamp)' }, fo, '03:12:41 장애 → 03:12:50 S-A1 첫 IDR · 공백 9초(실측 예, 대표 범위 8~10초)');
+  el('line', { x1: fx(t3), y1: 40, x2: fx(t3), y2: 190, style: 'stroke: var(--ok); stroke-width: 1.5; stroke-dasharray: 4 3' }, fo);
+  el('text', { x: fx(t3) + 6, y: 44, class: 'ts', style: 'fill: var(--ok)' }, fo, '09:30 되돌림 · 30초 겹침 → 공백 0');
+  el('text', { x: 140, y: 242, class: 'tm' }, fo, '디렉터리 응답(재생 03:00~): [R-A2 ~03:12:41] [S-A1 03:12:50~09:30:30] [R-A2 09:30:00~] → 클라이언트가 경계 5초 전 다음 노드에 미리 연결');
+
+  /* B-05 시청 부하 분산 */
+  var view = document.getElementById('view');
+  markers(view, 'v-');
+  [
+    { x: 20, y: 40, w: 150, h: 46, t: '관제 PC 1' }, { x: 20, y: 140, w: 150, h: 46, t: '관제 PC 2' }, { x: 20, y: 240, w: 150, h: 46, t: '비디오 월 PC' },
+    { x: 300, y: 20, w: 200, h: 70, t: 'API 노드', s: '티켓 서명 · 주소 응답' },
+    { x: 560, y: 20, w: 180, h: 70, t: '디렉터리', s: '배정 · 시청자 수' },
+    { x: 560, y: 150, w: 180, h: 70, t: '중계 RL-2', s: 'hash(cam-17) → RL-2' },
+    { x: 860, y: 150, w: 210, h: 70, t: '녹화 노드 R-A2', s: 'cam-17 배정 · GOP 캐시' },
+    { x: 860, y: 262, w: 210, h: 50, t: '카메라 cam-17' }
+  ].forEach(function (b) { box(view, b); });
+  [
+    ['M170,58 C230,58 240,50 300,50', 'ctrl', '① media-endpoint', 236, 40],
+    ['M500,55 L560,55', 'ctrl', '조회', 530, 46],
+    ['M300,74 C240,74 230,74 170,74', 'ctrl', '② RL-2 주소 + 티켓', 236, 96],
+    ['M560,175 C420,175 360,80 170,80', 'live'],
+    ['M560,185 L170,165', 'live', '③ 티켓으로 접속 → FRAME', 380, 160],
+    ['M560,200 C420,200 360,262 170,262', 'live'],
+    ['M860,185 L740,185', 'live', '업스트림 1개', 800, 176],
+    ['M965,262 L965,220', 'live', '사다리 단계별 RTSP', 975, 246, 'start']
+  ].forEach(function (e) { edge(view, 'v-', e); });
+
+  /* B-07 이벤트 파이프라인 */
+  var evt = document.getElementById('evt');
+  markers(evt, 'e-');
+  [
+    { x: 20, y: 90, w: 130, h: 60, t: '카메라 3,000', s: 'ONVIF 이벤트' },
+    { x: 200, y: 90, w: 170, h: 60, t: '녹화 노드', s: 'PullPoint · 정규화 · 묶음' },
+    { x: 430, y: 60, w: 190, h: 120, t: '이벤트 서비스 ×3', s: 'hash(camera) 분할 · 규칙' },
+    { x: 690, y: 20, w: 190, h: 60, t: '이벤트 저장소', s: 'PostgreSQL · 일 파티션' },
+    { x: 690, y: 110, w: 190, h: 60, t: 'SSE 게이트웨이', s: '권한으로 거름' },
+    { x: 940, y: 110, w: 140, h: 60, t: '클라이언트' },
+    { x: 200, y: 190, w: 170, h: 50, t: '스냅샷 · 클립', s: '녹화 노드 · 보관 계층' }
+  ].forEach(function (b) { box(evt, b); });
+  [
+    ['M150,120 L200,120', 'ctrl'],
+    ['M370,120 L430,120', 'ctrl', '묶음 1초/500건', 400, 108],
+    ['M620,100 C655,100 655,50 690,50', 'ctrl', '쓰기', 655, 64],
+    ['M620,140 L690,140', 'ctrl'],
+    ['M880,140 L940,140', 'ctrl', 'SSE', 910, 132],
+    ['M1010,110 C1010,50 950,50 880,50', 'ctrl', '검색 · 타임라인', 975, 40],
+    ['M285,150 L285,190', 'rec', '영상은 여기', 293, 176, 'start']
+  ].forEach(function (e) { edge(evt, 'e-', e); });
+  el('text', { x: 430, y: 214, class: 'ts', style: 'fill: var(--ink)' }, evt, '평상시 50건/초 · 폭주 500건/초 · 하루 약 430만 건');
+  el('text', { x: 430, y: 234, class: 'ts' }, evt, '이벤트 행에는 영상 대신 위치(노드 · 파일 · 오프셋)만 둔다');
+
+  /* B-08 다중 사이트 */
+  var fed = document.getElementById('fed');
+  markers(fed, 'f-');
+  [
+    { x: 420, y: 20, w: 260, h: 70, t: '본부 연합 허브', s: 'SSO · 디렉터리 복제 · 상태 요약' },
+    { x: 820, y: 30, w: 220, h: 50, t: '본부 관제 클라이언트' },
+    { x: 40, y: 170, w: 300, h: 90, cls: 'node', title: '사이트 A (서울)', lines: ['관리 + 녹화 풀 3 · 1,200채널'] },
+    { x: 400, y: 170, w: 300, h: 90, cls: 'node', title: '사이트 B (대전)', lines: ['관리 + 녹화 풀 2 · 800채널'] },
+    { x: 760, y: 170, w: 300, h: 90, cls: 'node', title: '사이트 C (부산)', lines: ['이중화 2대 · 120채널'] }
+  ].forEach(function (b) { box(fed, b); });
+  [
+    ['M480,90 L200,170', 'ctrl', '디렉터리 · 상태(WAN)', 300, 124],
+    ['M550,90 L550,170', 'ctrl'], ['M620,90 L880,170', 'ctrl'],
+    ['M820,55 L680,55', 'ctrl', '로그인 · 주소', 750, 46],
+    ['M960,170 L960,80', 'live dash', '영상 직접(사다리)', 968, 130, 'start']
+  ].forEach(function (e) { edge(fed, 'f-', e); });
+})();
+</script>
