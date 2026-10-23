@@ -10,6 +10,7 @@
 
 #include "live/live_hub.h"
 #include "nvrcore/time.h"
+#include "support/test_support.h"
 
 using namespace nvr::server;
 using namespace std::chrono_literals;
@@ -71,13 +72,8 @@ struct Collector {
     std::lock_guard lk(mu);
     return got;
   }
-  bool waitCount(size_t n, std::chrono::milliseconds timeout = 5s) {
-    const auto end = std::chrono::steady_clock::now() + timeout;
-    while (std::chrono::steady_clock::now() < end) {
-      if (snapshot().size() >= n) return true;
-      std::this_thread::sleep_for(5ms);
-    }
-    return false;
+  bool waitCount(size_t n, std::chrono::milliseconds timeout = 30s) {
+    return nvr::test::waitUntil([&] { return snapshot().size() >= n; }, timeout);
   }
 };
 
@@ -145,7 +141,13 @@ TEST(LiveHub, SlowConsumerSkipsToNextIdrWithoutAffectingOthers) {
     std::this_thread::sleep_for(std::chrono::microseconds(kFrameUs));
   }
   ASSERT_TRUE(fast.waitCount(total));
-  std::this_thread::sleep_for(200ms);
+  // 아래 단언이 볼 "40 다음" · "50 다음" 프레임이 실제로 올 때까지 기다린다(부하로 구독 스레드가 늦을 수 있다).
+  auto after = [](Collector& c, int i) {
+    auto v = c.snapshot();
+    auto it = std::find(v.begin(), v.end(), i);
+    return it != v.end() && it + 1 != v.end();
+  };
+  EXPECT_TRUE(nvr::test::waitUntil([&] { return after(slow, 40) && after(refusing, 50); }));
   hub.unsubscribe(f);
   hub.unsubscribe(s);
   hub.unsubscribe(r);
@@ -207,6 +209,8 @@ TEST(LiveHub, UnsubscribeFromInsideConsumer) {
     return true;
   });
   for (int i = 0; i < 5; ++i) hub.onFrame("cam", 1, frame(i));
+  // 첫 전달과 그 안의 unsubscribe(release)가 끝날 때까지 기다린 뒤, 그 뒤로 더 불리지 않는지 잠깐 더 본다.
+  EXPECT_TRUE(nvr::test::waitUntil([&] { return calls.load() >= 1 && ctl.rel("cam", 1) >= 1; }));
   std::this_thread::sleep_for(200ms);
   EXPECT_EQ(calls.load(), 1);
   EXPECT_EQ(ctl.rel("cam", 1), 1);
@@ -228,6 +232,11 @@ TEST(LiveHub, CachedFramesAreMarkedCatchUpWithArrivalTime) {
     return true;
   });
   for (int i = 40; i < 43; ++i) hub.onFrame("cam", 1, frame(i));
+  // 13개(캐시 30..39 + 40..42)가 올 때까지 기다리고, 넘쳐 오지 않는지 잠깐 더 본다.
+  EXPECT_TRUE(nvr::test::waitUntil([&] {
+    std::lock_guard lk(mu);
+    return got.size() >= 13;
+  }));
   std::this_thread::sleep_for(200ms);
   hub.unsubscribe(id);
   ASSERT_EQ(got.size(), 13u);

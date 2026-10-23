@@ -1,16 +1,30 @@
 #pragma once
 // 시험 지원(계약 3): nvr-deps 찾기 · 포트 할당 · 임시 폴더 · 자식 프로세스 · 시험 카메라(mediamtx + ffmpeg).
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "nvrcore/types.h"
 
 namespace nvr::test {
+
+// pred 가 참이 될 때까지 짧은 간격으로 확인한다. timeout 이 지나면 마지막으로 한 번 더 보고 그 값을 돌려준다.
+// "고정 시간 쉬고 단언" 은 다른 빌드와 겹친 PC 에서 흔들리므로 이것으로 기다린다 — timeout 은 실패를 알리는 상한일 뿐이다.
+template <class Pred>
+bool waitUntil(Pred pred, std::chrono::milliseconds timeout = std::chrono::seconds(30)) {
+  const auto end = std::chrono::steady_clock::now() + timeout;
+  while (std::chrono::steady_clock::now() < end) {
+    if (pred()) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return pred();
+}
 
 // NVR_DEPS 환경 변수 → NVR_SOURCE_DIR · 실행 파일 폴더에서 위로 6단계까지 nvr-deps. 없으면 std::runtime_error.
 std::filesystem::path findNvrDeps();
@@ -66,9 +80,10 @@ struct RtspReply {
   int status = 0;  // 연결 · 응답 실패면 0
   std::string headers, body;
 };
-// DESCRIBE 한 번. user 가 있으면 Basic 인증을 미리 싣는다.
+// DESCRIBE 한 번. user 가 있으면 Basic 인증을 미리 싣는다. 기본 timeout 은 한 번 묻고 바로 단언하는 시험이
+// 부하로 늦은 응답에 깨지지 않도록 넉넉히 둔다(준비를 되풀이해 묻는 곳은 짧은 값을 따로 준다).
 RtspReply rtspDescribe(const std::string& url, const std::string& user = {}, const std::string& password = {},
-                       int timeout_ms = 2000);
+                       int timeout_ms = 10000);
 
 // ffmpeg -encoders 와 1프레임 시험 인코딩으로 고른다. H.264: libx264 → libopenh264 → h264_mf,
 // H.265: libx265 → hevc_mf → libkvazaar. 없으면 std::runtime_error. 결과는 프로세스 안에서 캐시한다.
@@ -82,7 +97,8 @@ struct TestCameraOptions {
   std::string user, password;
 };
 
-// mediamtx(RTSP 서버) + ffmpeg 게시자 두 개(/main · /sub). 생성자는 두 경로가 준비될 때까지 기다린다.
+// mediamtx(RTSP 서버) + ffmpeg 게시자 두 개(/main · /sub). 생성자는 두 경로가 준비될 때까지(단계마다 최대 60초)
+// 기다리고, 띄우지 못하면 새 포트로 처음부터 다시 띄운다(모두 3번).
 class TestCamera {
  public:
   explicit TestCamera(TestCameraOptions opts);
@@ -95,11 +111,13 @@ class TestCamera {
   std::string subUrl() const;
   uint16_t rtspPort() const { return port_; }
   void stopPublishers();
-  // 게시자를 다시 띄우고 두 경로가 준비될 때까지(최대 20초) 기다린다.
+  // 게시자를 다시 띄우고 두 경로가 준비될 때까지(최대 60초) 기다린다. 준비되지 않으면 같은 포트로 3번까지 다시 띄운다.
   void startPublishers();
 
  private:
   bool startServer();
+  // 게시자를 한 번 띄우고 기다린다. 실패하면 false 와 함께 why 에 로그 꼬리를 덧붙인다.
+  bool launchPublishers(std::string& why);
   bool waitReady(int timeout_ms);
 
   TestCameraOptions opts_;

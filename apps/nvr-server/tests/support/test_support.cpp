@@ -276,18 +276,33 @@ std::string pickEncoder(nvr::Codec codec) {
 
 // ---------------------------------------------------------------- TestCamera
 
+namespace {
+// 다른 빌드와 겹쳐 CPU 가 바쁜 PC 에서는 mediamtx · ffmpeg(소프트웨어 인코더) 기동이 수십 초 늦어질 수 있다.
+constexpr auto kReadyTimeout = 60s;
+constexpr int kStartAttempts = 3;
+}  // namespace
+
 TestCamera::TestCamera(TestCameraOptions opts) : opts_(std::move(opts)) {
   ffmpeg_ = ffmpegExe();
   encoder_ = pickEncoder(opts_.codec);
-  // allocatePort 와 mediamtx 의 바인드 사이에 다른 프로세스가 포트를 가져갈 수 있어 몇 번 다시 시도한다.
-  for (int attempt = 0; attempt < 3 && !server_; ++attempt) {
+  // allocatePort 와 mediamtx 의 바인드 사이에 다른 프로세스가 포트를 가져갈 수 있고, 부하로 게시자가 끊길 수도 있어
+  // 실패하면 새 포트로 서버부터 다시 띄운다.
+  std::string why;
+  for (int attempt = 1; attempt <= kStartAttempts; ++attempt) {
+    publishers_.clear();
+    server_.reset();
     port_ = allocatePort();
-    if (!startServer()) server_.reset();
+    why += "\n[시도 " + std::to_string(attempt) + " · 포트 " + std::to_string(port_) + "] ";
+    if (!startServer()) {
+      why += "mediamtx 를 띄우지 못했다: " + tail(readFile(dir_.path() / ("mediamtx-" + std::to_string(port_) + ".log")));
+      continue;
+    }
+    if (launchPublishers(why)) return;
   }
-  if (!server_)
-    throw std::runtime_error("mediamtx 를 띄우지 못했다: " +
-                             tail(readFile(dir_.path() / ("mediamtx-" + std::to_string(port_) + ".log"))));
-  startPublishers();
+  publishers_.clear();
+  server_.reset();
+  throw std::runtime_error("시험 카메라를 " + std::to_string(kStartAttempts) + "번 띄워 보았지만 준비되지 않았다(인코더 " +
+                           encoder_ + "):" + why);
 }
 
 TestCamera::~TestCamera() {
@@ -349,16 +364,24 @@ bool TestCamera::startServer() {
   server_ = std::make_unique<Process>(mediamtxExe(), std::vector<std::string>{utf8Path(yml)},
                                       dir_.path() / ("mediamtx-" + std::to_string(port_) + ".log"));
   // 어떤 RTSP 응답이든 오면(게시 전이라 404) 리스너가 열린 것이다.
-  auto deadline = std::chrono::steady_clock::now() + 10s;
-  while (std::chrono::steady_clock::now() < deadline) {
-    if (!server_->running()) return false;
-    if (rtspDescribe(mainUrl(), {}, {}, 500).status != 0) return true;
-    std::this_thread::sleep_for(50ms);
-  }
-  return false;
+  bool listening = false;
+  waitUntil([&] { return !server_->running() || (listening = rtspDescribe(mainUrl(), {}, {}, 1000).status != 0); },
+            kReadyTimeout);
+  return listening;
 }
 
 void TestCamera::startPublishers() {
+  std::string why;
+  for (int attempt = 1; attempt <= kStartAttempts; ++attempt) {
+    why += "\n[시도 " + std::to_string(attempt) + "] ";
+    if (launchPublishers(why)) return;
+  }
+  publishers_.clear();
+  throw std::runtime_error("시험 카메라 /main · /sub 가 " + std::to_string(kStartAttempts) + "번 모두 " +
+                           std::to_string(kReadyTimeout.count()) + "초 안에 준비되지 않았다(인코더 " + encoder_ + "):" + why);
+}
+
+bool TestCamera::launchPublishers(std::string& why) {
   publishers_.clear();
   ++publish_round_;
   struct Pub {
@@ -376,14 +399,13 @@ void TestCamera::startPublishers() {
     publishers_.push_back(std::make_unique<Process>(
         ffmpeg_, args, dir_.path() / ("ffmpeg-" + std::string(p.path) + "-" + std::to_string(publish_round_) + ".log")));
   }
-  if (!waitReady(20000)) {
-    std::string logs;
-    for (const char* path : {"main", "sub"})
-      logs += "\n[ffmpeg " + std::string(path) + "] " +
-              tail(readFile(dir_.path() / ("ffmpeg-" + std::string(path) + "-" + std::to_string(publish_round_) + ".log")), 800);
-    logs += "\n[mediamtx] " + tail(readFile(dir_.path() / ("mediamtx-" + std::to_string(port_) + ".log")), 800);
-    throw std::runtime_error("시험 카메라 /main · /sub 가 20초 안에 준비되지 않았다(인코더 " + encoder_ + "):" + logs);
-  }
+  if (waitReady(static_cast<int>(std::chrono::milliseconds(kReadyTimeout).count()))) return true;
+  why += "/main · /sub 가 준비되지 않았다";
+  for (const char* path : {"main", "sub"})
+    why += "\n[ffmpeg " + std::string(path) + "] " +
+           tail(readFile(dir_.path() / ("ffmpeg-" + std::string(path) + "-" + std::to_string(publish_round_) + ".log")), 800);
+  why += "\n[mediamtx] " + tail(readFile(dir_.path() / ("mediamtx-" + std::to_string(port_) + ".log")), 800);
+  return false;
 }
 
 void TestCamera::stopPublishers() { publishers_.clear(); }

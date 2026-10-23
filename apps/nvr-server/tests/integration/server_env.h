@@ -53,7 +53,7 @@ class ServerProcess {
   explicit ServerProcess(fs::path dir, const json& extra = json::object());
   ~ServerProcess();
 
-  // 띄우고 REST 가 답할 때까지(20초) 기다린다. 못 뜨면 server.out 을 담아 std::runtime_error.
+  // 띄우고 REST 가 답할 때까지(60초) 기다린다. 못 뜨면 server.out 을 담아 std::runtime_error.
   void start();
   void kill();
   bool running();

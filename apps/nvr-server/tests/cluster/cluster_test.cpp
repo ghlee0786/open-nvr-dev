@@ -287,7 +287,9 @@ TEST_F(ClusterTest, PromotesWhenActiveStopsAndWitnessVisible) {
 TEST_F(ClusterTest, DoesNotPromoteWithoutWitness) {
   ASSERT_NO_FATAL_FAILURE(makeNodes(false));
   a_.down();
-  std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+  std::this_thread::sleep_for(std::chrono::milliseconds(3000));  // 오르지 않음을 보는 창
+  // 부하로 하트비트가 늦게 돌 수 있어, 실패 3회가 실제로 쌓일 때까지는 기다린다(쌓인 뒤에도 오르면 안 된다).
+  EXPECT_TRUE(waitFor([&] { return b_.cluster->status()["fail_count"].get<int>() >= 3; }, 30000));
   EXPECT_FALSE(b_.cluster->isActive());
   EXPECT_EQ(b_.cluster->epoch(), 1);
   EXPECT_EQ(b_.promoted, 0);

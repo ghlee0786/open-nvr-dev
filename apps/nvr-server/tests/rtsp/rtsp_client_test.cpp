@@ -381,40 +381,46 @@ TEST(RtspClientClose, PublisherStopClosesSession) {
 // TestCamera 는 TCP 전용이라, UDP 시험은 RTP/RTCP UDP 리스너를 연 mediamtx 를 직접 띄운다.
 TEST(RtspClientUdp, StreamsOverUdp) {
   namespace t = nvr::test;
+  // TestCamera 와 같이: 부하로 기동이 늦을 수 있어 단계마다 60초까지 기다리고, 실패하면 새 포트로 처음부터(모두 3번).
   t::TempDir dir;
-  std::unique_ptr<t::Process> server;
-  uint16_t port = 0;
-  for (int attempt = 0; attempt < 5 && !server; ++attempt) {
-    port = t::allocatePort();
+  const std::string enc = t::pickEncoder(nvr::Codec::H264);
+  std::unique_ptr<t::Process> server, publisher;
+  std::string url, why;
+  for (int attempt = 0; attempt < 3 && !publisher; ++attempt) {
+    publisher.reset();
+    server.reset();
+    const uint16_t port = t::allocatePort();
     const uint16_t rtp = static_cast<uint16_t>(t::allocatePort() & ~1u);  // RTP 짝수 · RTCP 그다음
+    url = "rtsp://127.0.0.1:" + std::to_string(port) + "/main";
+    const auto log = dir.path() / ("mediamtx-" + std::to_string(port) + ".log");
     auto yml = dir.path() / ("mediamtx-" + std::to_string(port) + ".yml");
     std::ofstream(yml) << "logLevel: info\nlogDestinations: [stdout]\napi: false\nmetrics: false\npprof: false\n"
                           "playback: false\nrtmp: false\nhls: false\nwebrtc: false\nsrt: false\nmoq: false\n"
                           "rtsp: true\nrtspTransports: [udp, tcp]\nrtspEncryption: \"no\"\n"
                        << "rtspAddress: 127.0.0.1:" << port << "\nrtpAddress: 127.0.0.1:" << rtp
                        << "\nrtcpAddress: 127.0.0.1:" << rtp + 1 << "\npaths:\n  main:\n";
-    server = std::make_unique<t::Process>(t::mediamtxExe(), std::vector<std::string>{t::utf8Path(yml)},
-                                          dir.path() / ("mediamtx-" + std::to_string(port) + ".log"));
-    auto deadline = std::chrono::steady_clock::now() + 10s;
-    while (server && t::rtspDescribe("rtsp://127.0.0.1:" + std::to_string(port) + "/main", {}, {}, 500).status == 0) {
-      if (!server->running() || std::chrono::steady_clock::now() > deadline) server.reset();
-      else std::this_thread::sleep_for(50ms);
+    server = std::make_unique<t::Process>(t::mediamtxExe(), std::vector<std::string>{t::utf8Path(yml)}, log);
+    int st = 0;
+    t::waitUntil([&] { return !server->running() || (st = t::rtspDescribe(url, {}, {}, 1000).status) != 0; }, 60s);
+    if (st == 0) {
+      why += "\n[포트 " + std::to_string(port) + "] UDP 를 연 mediamtx 를 띄우지 못했다";
+      continue;
+    }
+    std::vector<std::string> args = {"-hide_banner", "-nostdin", "-loglevel", "warning", "-re", "-f", "lavfi", "-i",
+                                     "testsrc=size=1280x720:rate=30", "-c:v", enc};
+    for (auto& a : t::encoderArgs(enc, 30)) args.push_back(a);
+    for (const char* a : {"-f", "rtsp", "-rtsp_transport", "tcp"}) args.emplace_back(a);
+    args.push_back(url);
+    publisher = std::make_unique<t::Process>(t::ffmpegExe(), args, dir.path() / ("ffmpeg-" + std::to_string(port) + ".log"));
+    t::waitUntil([&] {
+      return !server->running() || !publisher->running() || (st = t::rtspDescribe(url, {}, {}, 1000).status) == 200;
+    }, 60s);
+    if (st != 200) {
+      why += "\n[포트 " + std::to_string(port) + "] 게시가 준비되지 않았다";
+      publisher.reset();
     }
   }
-  ASSERT_TRUE(server) << "UDP 를 연 mediamtx 를 띄우지 못했다";
-  const std::string url = "rtsp://127.0.0.1:" + std::to_string(port) + "/main";
-  const std::string enc = t::pickEncoder(nvr::Codec::H264);
-  std::vector<std::string> args = {"-hide_banner", "-nostdin", "-loglevel", "warning", "-re", "-f", "lavfi", "-i",
-                                   "testsrc=size=1280x720:rate=30", "-c:v", enc};
-  for (auto& a : t::encoderArgs(enc, 30)) args.push_back(a);
-  for (const char* a : {"-f", "rtsp", "-rtsp_transport", "tcp"}) args.emplace_back(a);
-  args.push_back(url);
-  t::Process publisher(t::ffmpegExe(), args, dir.path() / "ffmpeg.log");
-  auto deadline = std::chrono::steady_clock::now() + 20s;
-  while (t::rtspDescribe(url, {}, {}, 1000).status != 200) {
-    ASSERT_LT(std::chrono::steady_clock::now(), deadline) << "게시가 준비되지 않았다";
-    std::this_thread::sleep_for(100ms);
-  }
+  ASSERT_TRUE(publisher) << "UDP 시험 카메라를 3번 띄워 보았지만 준비되지 않았다:" << why;
 
   Events ev;
   IoThread io;
