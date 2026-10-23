@@ -1,0 +1,10 @@
+/build/
+/out/
+/vcpkg_installed/
+/.vs/
+/CMakeUserPresets.json
+*.user
+aqtinstall.log
+# 런타임 데이터(시험 서버가 만드는 DB · 녹화)
+/data/
+/var/
