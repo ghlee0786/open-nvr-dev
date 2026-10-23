@@ -1,7 +1,6 @@
 #include <kcrypto/detail/aria.hpp>
 
 #include <kcrypto/detail/bytes.hpp>
-#include <kcrypto/kcrypto.h>
 
 #include "tables.h"
 
@@ -153,9 +152,9 @@ bool Aria::setKey(const uint8_t* key, size_t keyLen) {
     diffuseOnly(dk_[i]);
   }
 
-  kc_secure_zero(w, sizeof(w));
-  kc_secure_zero(kr, sizeof(kr));
-  kc_secure_zero(tmp, sizeof(tmp));
+  secureZero(w, sizeof(w));
+  secureZero(kr, sizeof(kr));
+  secureZero(tmp, sizeof(tmp));
   return true;
 }
 
@@ -169,9 +168,9 @@ void Aria::encrypt4(const uint8_t in[64], uint8_t out[64]) const {
 }
 
 void Aria::clear() {
-  kc_secure_zero(ek_, sizeof(ek_));
-  kc_secure_zero(dk_, sizeof(dk_));
-  rounds_ = 0;
+  secureZero(ek_, sizeof(ek_));
+  secureZero(dk_, sizeof(dk_));
+  secureZero(&rounds_, sizeof(rounds_));
 }
 
 }  // namespace kcrypto
