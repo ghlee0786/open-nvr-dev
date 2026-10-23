@@ -1,0 +1,170 @@
+{
+  "bind": "0.0.0.0",
+  "advertise_host": "auto",
+  "control_port": 18000,
+  "rtsp_port": 18554,
+  "rtp_port": 18556,
+  "mediamtx_api_port": 18997,
+  "discovery_port": 3702,
+  "media_dir": "",
+  "lockout": {"failures": 5, "seconds": 60},
+  "reboot_s": 20,
+  "cameras": [
+    {
+      "id": "cam01", "port": 18081, "name": "HQ Lobby", "location": "seoul/hq/lobby",
+      "manufacturer": "Hanbit Optics", "model": "HB-N2310", "firmware": "V2.3.10 build 260812",
+      "serial": "HB23100A0001", "hardware_id": "HB-N2310-R2", "mac": "00:1F:54:10:00:01",
+      "users": [{"username": "admin", "password": "Cam01!pass", "level": "Administrator"},
+                {"username": "viewer", "password": "View01!pass", "level": "User"}],
+      "profiles": ["S", "T"], "services": ["media2", "events", "imaging", "deviceio"], "audio": true,
+      "ntp": ["pool.ntp.org"],
+      "events": {"topics": ["MotionAlarm", "CellMotion", "Tamper"], "period_s": 20, "probability": 0.5},
+      "scene": "testsrc2", "loop_s": 30,
+      "streams": [
+        {"name": "main", "codec": "h264", "width": 1920, "height": 1080, "fps": 25, "gop_s": 2, "kbps": 4096,
+         "variants": [{"gop_s": 1}, {"width": 1280, "height": 720, "kbps": 2048}]},
+        {"name": "sub", "codec": "h264", "width": 640, "height": 360, "fps": 15, "gop_s": 1, "kbps": 512},
+        {"name": "third", "codec": "h264", "width": 1280, "height": 720, "fps": 25, "gop_s": 2, "kbps": 2048}
+      ]
+    },
+    {
+      "id": "cam02", "port": 18082, "name": "Parking B1", "location": "seoul/hq/parking-b1",
+      "manufacturer": "Daeyang Vision", "model": "DV-H5520R", "firmware": "5.5.20.11",
+      "serial": "DV55R2026090017", "hardware_id": "DVH55-HW3", "mac": "A4:14:37:52:20:02",
+      "users": [{"username": "admin", "password": "Dy#2026cam02", "level": "Administrator"}],
+      "profiles": ["S", "T", "G"], "services": ["media2", "events", "imaging", "recording", "search", "replay"],
+      "ntp": ["192.168.0.1"],
+      "events": {"topics": ["MotionAlarm", "FieldDetector", "LineCrossed"], "period_s": 15, "probability": 0.6},
+      "scene": "smptehdbars", "loop_s": 30,
+      "streams": [
+        {"name": "main", "codec": "h265", "width": 1920, "height": 1080, "fps": 25, "gop_s": 1, "kbps": 3072,
+         "variants": [{"gop_s": 2}]},
+        {"name": "sub", "codec": "h265", "width": 640, "height": 360, "fps": 15, "gop_s": 1, "kbps": 384}
+      ]
+    },
+    {
+      "id": "cam03", "port": 18083, "name": "Main Gate PTZ", "location": "seoul/hq/gate",
+      "manufacturer": "Orion Security", "model": "OPZ-4030X", "firmware": "OPZ_4.0.30_R260701",
+      "serial": "ORN4030X00315", "hardware_id": "OPZ4030X", "mac": "BC:51:FE:40:30:03",
+      "users": [{"username": "admin", "password": "Orion3030!", "level": "Administrator"},
+                {"username": "operator", "password": "Oper3030!", "level": "Operator"}],
+      "profiles": ["S", "T"], "services": ["media2", "events", "imaging", "ptz"], "audio": true,
+      "ntp": ["pool.ntp.org"],
+      "events": {"topics": ["MotionAlarm", "CellMotion"], "period_s": 25, "probability": 0.5},
+      "scene": "gradients", "loop_s": 30,
+      "streams": [
+        {"name": "main", "codec": "h264", "width": 1920, "height": 1080, "fps": 30, "gop_s": 2, "kbps": 6144,
+         "variants": [{"gop_s": 1}]},
+        {"name": "sub", "codec": "h264", "width": 640, "height": 360, "fps": 15, "gop_s": 1, "kbps": 512}
+      ]
+    },
+    {
+      "id": "cam04", "port": 18084, "name": "Warehouse Door", "location": "busan/warehouse/door-2",
+      "manufacturer": "Polaris Networks", "model": "PN-B720IO", "firmware": "1.8.4",
+      "serial": "PNB720-18-04411", "hardware_id": "PNB720IO-A", "mac": "00:40:8C:72:00:04",
+      "users": [{"username": "admin", "password": "Polaris_404", "level": "Administrator"}],
+      "profiles": ["S", "T"], "services": ["media2", "events", "imaging", "deviceio"],
+      "io": {"inputs": 2, "relays": 1}, "ntp": ["192.168.0.1"],
+      "events": {"topics": ["MotionAlarm", "DigitalInput", "Tamper"], "period_s": 30, "probability": 0.5},
+      "scene": "rgbtestsrc", "loop_s": 45,
+      "streams": [
+        {"name": "main", "codec": "h264", "width": 1280, "height": 720, "fps": 25, "gop_s": 3, "kbps": 2048,
+         "variants": [{"gop_s": 1}]},
+        {"name": "sub", "codec": "h264", "width": 640, "height": 360, "fps": 10, "gop_s": 3, "kbps": 256}
+      ]
+    },
+    {
+      "id": "cam05", "port": 18085, "name": "Loading Dock", "location": "busan/warehouse/dock",
+      "manufacturer": "Vega Systems", "model": "VG-8200H", "firmware": "VG8.2.0-20260915",
+      "serial": "VG82H0055501", "hardware_id": "VG8200H-01", "mac": "D8:3A:DD:82:00:05",
+      "users": [{"username": "admin", "password": "Vega8200$", "level": "Administrator"}],
+      "profiles": ["S", "T", "G"], "services": ["media2", "events", "imaging", "recording", "search", "replay"],
+      "ntp": ["time.windows.com"],
+      "events": {"topics": ["MotionAlarm", "CellMotion", "FieldDetector"], "period_s": 20, "probability": 0.4},
+      "scene": "life", "loop_s": 30,
+      "streams": [
+        {"name": "main", "codec": "h265", "width": 1920, "height": 1080, "fps": 20, "gop_s": 2, "kbps": 2048,
+         "variants": [{"gop_s": 1}]},
+        {"name": "sub", "codec": "h264", "width": 640, "height": 360, "fps": 10, "gop_s": 2, "kbps": 256},
+        {"name": "third", "codec": "h265", "width": 1280, "height": 720, "fps": 20, "gop_s": 2, "kbps": 1024}
+      ]
+    },
+    {
+      "id": "cam06", "port": 18086, "name": "Server Room", "location": "seoul/hq/server-room",
+      "manufacturer": "Keystone CCTV", "model": "KS-D2200", "firmware": "2.2.0.7 (clock drift)",
+      "serial": "KSD22-00610", "hardware_id": "KSD2200", "mac": "00:0F:7C:22:00:06",
+      "users": [{"username": "admin", "password": "Keystone06!", "level": "Administrator"}],
+      "profiles": ["S", "T"], "services": ["media2", "events", "imaging"],
+      "clock_offset_s": 420, "timezone": "UTC0", "ntp": [],
+      "events": {"topics": ["MotionAlarm"], "period_s": 30, "probability": 0.5},
+      "scene": "pal75bars", "loop_s": 45,
+      "streams": [
+        {"name": "main", "codec": "h264", "width": 1280, "height": 720, "fps": 30, "gop_s": 1, "kbps": 3072,
+         "variants": [{"gop_s": 2}]},
+        {"name": "sub", "codec": "h264", "width": 640, "height": 360, "fps": 15, "gop_s": 1, "kbps": 512}
+      ]
+    },
+    {
+      "id": "cam07", "port": 18087, "name": "Rooftop PTZ", "location": "daejeon/plant/rooftop",
+      "manufacturer": "Mirae Tech", "model": "MT-PZ2025", "firmware": "MT-PZ 3.1.2",
+      "serial": "MTPZ2025A0007", "hardware_id": "MTPZ2025", "mac": "48:EA:63:20:25:07",
+      "users": [{"username": "admin", "password": "Mirae2025^", "level": "Administrator"}],
+      "profiles": ["S", "T"], "services": ["media2", "events", "imaging", "ptz"],
+      "ntp": ["pool.ntp.org"],
+      "events": {"topics": ["MotionAlarm", "LineCrossed", "Tamper"], "period_s": 20, "probability": 0.5},
+      "scene": "cellauto", "loop_s": 30,
+      "streams": [
+        {"name": "main", "codec": "h265", "width": 1920, "height": 1080, "fps": 25, "gop_s": 1, "kbps": 4096,
+         "variants": [{"gop_s": 2}]},
+        {"name": "sub", "codec": "h265", "width": 640, "height": 360, "fps": 15, "gop_s": 1, "kbps": 512},
+        {"name": "third", "codec": "h265", "width": 1280, "height": 720, "fps": 25, "gop_s": 1, "kbps": 2048}
+      ]
+    },
+    {
+      "id": "cam08", "port": 18088, "name": "Back Office", "location": "daejeon/plant/office",
+      "manufacturer": "Lumina", "model": "LM-B1080", "firmware": "1.0.0 (factory default)",
+      "serial": "LMB1080-000808", "hardware_id": "LMB1080", "mac": "70:B3:D5:10:80:08",
+      "users": [{"username": "admin", "password": "admin", "level": "Administrator"}],
+      "profiles": ["S", "T"], "services": ["media2", "events", "imaging"],
+      "ntp": [],
+      "events": {"topics": ["MotionAlarm", "CellMotion"], "period_s": 40, "probability": 0.5},
+      "scene": "color=c=0x203040", "loop_s": 40,
+      "streams": [
+        {"name": "main", "codec": "h264", "width": 1920, "height": 1080, "fps": 15, "gop_s": 3, "kbps": 2048,
+         "variants": [{"gop_s": 1}]},
+        {"name": "sub", "codec": "h264", "width": 640, "height": 360, "fps": 10, "gop_s": 3, "kbps": 256}
+      ]
+    },
+    {
+      "id": "cam09", "port": 18089, "name": "Substation (unstable)", "location": "daejeon/plant/substation",
+      "manufacturer": "Seoul Vision", "model": "SV-E720G", "firmware": "SV 7.2.0g",
+      "serial": "SVE720G26-0909", "hardware_id": "SVE720G", "mac": "00:24:E8:72:00:09",
+      "users": [{"username": "admin", "password": "SeoulV#09", "level": "Administrator"}],
+      "profiles": ["S", "T", "G"],
+      "services": ["media2", "events", "imaging", "deviceio", "recording", "search", "replay"],
+      "io": {"inputs": 1, "relays": 1}, "ntp": ["192.168.0.1"],
+      "events": {"topics": ["MotionAlarm", "DigitalInput"], "period_s": 25, "probability": 0.5},
+      "unstable": {"every_s": 90, "down_s": 8},
+      "scene": "smptebars", "loop_s": 45,
+      "streams": [
+        {"name": "main", "codec": "h265", "width": 1280, "height": 720, "fps": 25, "gop_s": 2, "kbps": 1536,
+         "variants": [{"gop_s": 1}]},
+        {"name": "sub", "codec": "h264", "width": 640, "height": 360, "fps": 15, "gop_s": 2, "kbps": 384}
+      ]
+    },
+    {
+      "id": "cam10", "port": 18090, "name": "Legacy Corridor", "location": "seoul/annex/corridor",
+      "manufacturer": "NorthStar", "model": "NS-100S", "firmware": "1.0.5",
+      "serial": "NS100S-1010", "hardware_id": "NS100S", "mac": "00:80:F0:10:00:10",
+      "users": [{"username": "admin", "password": "North100", "level": "Administrator"}],
+      "profiles": ["S"], "services": [],
+      "ntp": [],
+      "scene": "pal100bars", "loop_s": 60,
+      "streams": [
+        {"name": "main", "codec": "h264", "width": 1280, "height": 720, "fps": 25, "gop_s": 3, "kbps": 2048,
+         "variants": [{"gop_s": 1}]},
+        {"name": "sub", "codec": "h264", "width": 640, "height": 360, "fps": 12, "gop_s": 3, "kbps": 384}
+      ]
+    }
+  ]
+}
