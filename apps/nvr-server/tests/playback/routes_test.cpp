@@ -1,0 +1,246 @@
+#include <gtest/gtest.h>
+#include <kcrypto/kcrypto.h>
+
+#include "api/api_server.h"
+#include "db/repos.h"
+#include "nvrcore/time.h"
+#include "playback/routes.h"
+#include "playback/synth.h"
+#include "support/test_support.h"
+
+using namespace nvr::server;
+using nlohmann::json;
+using nvr::test::kSec;
+namespace dto = nvr::dto;
+namespace perm = nvr::perm;
+
+namespace {
+
+constexpr int64_t kHour = 3600 * kSec;
+constexpr const char* kPw = "Watch1!pass";
+const std::string kCamA = "aaaaaaaa-0000-4000-8000-000000000001";  // 지역 B(A 의 하위) — 상속으로 허용
+const std::string kCamB = "aaaaaaaa-0000-4000-8000-000000000002";  // 지역 A — 카메라 규칙으로 PLAYBACK 거부
+const std::string kCamC = "aaaaaaaa-0000-4000-8000-000000000003";  // 지역 C — 규칙 없음
+
+struct Reply {
+  int status = 0;
+  json body;
+  std::string code() const { return body.is_object() && body.contains("error") ? body["error"].value("code", "") : ""; }
+};
+
+// 관제 프로파일: 지역 A 하위 전체 LIVE|PLAYBACK|EVENT, 카메라 B 는 PLAYBACK 거부, 재생 2시간 제한
+class PlaybackRoutesTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    ASSERT_EQ(kc_init(), KC_OK);
+    db_ = db::Database::open(dir_.path() / "nvr.db");
+    auth_ = std::make_unique<auth::AuthService>(*db_, auth::AuthOptions{1000});
+    perms_ = std::make_unique<auth::PermissionEvaluator>(*db_);
+    synth_ = std::make_unique<nvr::test::SynthStore>(dir_.path());
+
+    auth_->bootstrapAdmin("Adm1n!pass");  // users 가 비었을 때만 만든다
+    db::RegionRepo regions(*db_);
+    regions.put({"A", "", "본관동", 0});
+    regions.put({"B", "A", "정문", 0});
+    regions.put({"C", "", "별관", 0});
+    db::CameraRepo cams(*db_);
+    for (auto [id, region] : {std::pair{kCamA, "B"}, std::pair{kCamB, "A"}, std::pair{kCamC, "C"}}) {
+      dto::Camera c;
+      c.id = id;
+      c.name = id;
+      c.host = "10.0.0.1";
+      c.region_id = region;
+      cams.put(c, std::nullopt);
+    }
+    dto::RoleProfile role;
+    role.id = "role-watch";
+    role.name = "관제";
+    role.camera_rules = {{"region", "A", perm::LIVE | perm::PLAYBACK | perm::EVENT, 0}, {"camera", kCamB, 0, perm::PLAYBACK}};
+    role.playback_limit_hours = 2;
+    db::RoleRepo(*db_).put(role);
+    dto::User u;
+    u.id = "u-watch";
+    u.username = "watcher";
+    u.roles = {"role-watch"};
+    db::UserRepo(*db_).put(u, auth_->hashPassword(kPw));
+    watcher_ = login("watcher", kPw);
+    admin_ = login("admin", "Adm1n!pass");
+
+    // 카메라 A: 하한(지금 − 2시간)을 가운데 두고 3분, 그리고 하루 전 1분
+    now_ = nvr::nowUs();
+    rec_a_ = synth_->write(kCamA, now_ - 2 * kHour - 60 * kSec, 180);
+    old_a_ = synth_->write(kCamA, now_ - 26 * kHour, 60);
+    synth_->write(kCamB, now_ - kHour, 60);
+    synth_->write(kCamC, now_ - kHour, 60);
+    event("ev-a-old", kCamA, now_ - 2 * kHour - 30 * kSec);
+    event("ev-a-new", kCamA, now_ - 2 * kHour + 30 * kSec);
+    event("ev-b", kCamB, now_ - kHour + 10 * kSec);
+    event("ev-c", kCamC, now_ - kHour + 10 * kSec);
+
+    api_ = std::make_unique<api::ApiServer>(*auth_);
+    playback::registerRoutes(*api_, synth_->index(), *perms_);
+    ASSERT_TRUE(api_->start("127.0.0.1", nvr::test::allocatePort()));
+  }
+  void TearDown() override {
+    if (api_) api_->stop();
+  }
+
+  std::string login(const std::string& user, const std::string& pw) {
+    std::string err;
+    auto r = auth_->login(user, pw, "127.0.0.1", &err);
+    EXPECT_TRUE(r) << err;
+    return r ? r->first : "";
+  }
+
+  void event(const std::string& id, const std::string& cam, int64_t ts) {
+    dto::Event e;
+    e.id = id;
+    e.camera_id = cam;
+    e.type = "motion";
+    e.severity = 2;
+    e.start_us = e.end_us = ts;
+    e.source = "test";
+    synth_->index().insertEvent(e);
+  }
+
+  Reply call(const std::string& method, const std::string& path, const std::string& token) {
+    httplib::Client cli("127.0.0.1", api_->port());
+    cli.set_connection_timeout(5);
+    cli.set_read_timeout(15);
+    httplib::Headers h{{"Authorization", "Bearer " + token}};
+    auto r = method == "GET" ? cli.Get(path, h) : cli.Post(path, h, "", "application/json");
+    Reply out;
+    if (!r) return out;
+    out.status = r->status;
+    out.body = json::parse(r->body, nullptr, false);
+    return out;
+  }
+
+  std::string timelinePath(const std::string& cams, int64_t from, int64_t to, int res_ms = 0) {
+    return "/api/v1/recordings/timeline?cameras=" + cams + "&from=" + std::to_string(from) +
+           "&to=" + std::to_string(to) + "&res_ms=" + std::to_string(res_ms);
+  }
+
+  static std::string month(int64_t us) {
+    const auto d = nvr::dayOf(us);
+    return d.substr(0, 4) + "-" + d.substr(4, 2);
+  }
+  static std::string dayKey(int64_t us) {
+    const auto d = nvr::dayOf(us);
+    return d.substr(0, 4) + "-" + d.substr(4, 2) + "-" + d.substr(6, 2);
+  }
+
+  nvr::test::TempDir dir_;
+  std::unique_ptr<db::Database> db_;
+  std::unique_ptr<auth::AuthService> auth_;
+  std::unique_ptr<auth::PermissionEvaluator> perms_;
+  std::unique_ptr<nvr::test::SynthStore> synth_;
+  std::unique_ptr<api::ApiServer> api_;
+  std::string watcher_, admin_;
+  int64_t now_ = 0;
+  nvr::test::SynthRecording rec_a_, old_a_;
+};
+
+}  // namespace
+
+TEST_F(PlaybackRoutesTest, TimelineFiltersByPermissionAndTrimsToPlaybackLimit) {
+  auto r = call("GET", timelinePath(kCamA + "," + kCamB + "," + kCamC, now_ - 30 * kHour, now_ + kHour), watcher_);
+  ASSERT_EQ(r.status, 200) << r.body.dump();
+  ASSERT_EQ(r.body["cameras"].size(), 1u);  // B 는 PLAYBACK 거부, C 는 규칙 없음
+  const auto& a = r.body["cameras"][0];
+  EXPECT_EQ(a["id"], kCamA);
+  ASSERT_EQ(a["spans"].size(), 1u);  // 하루 전 녹화는 제한 이전이라 빠진다
+  const int64_t s = a["spans"][0][0], e = a["spans"][0][1];
+  EXPECT_GE(s, now_ - 2 * kHour);
+  EXPECT_LT(s, now_ - 2 * kHour + 30 * kSec);
+  EXPECT_EQ(e, rec_a_.end_us);
+  EXPECT_EQ(a["spans"][0][2], 1);
+  ASSERT_EQ(a["events"].size(), 1u);
+  EXPECT_EQ(a["events"][0][2], "ev-a-new");
+  EXPECT_EQ(a["events"][0][1], "motion");
+
+  // 관리자는 제한이 없고 세 카메라 모두 본다.
+  auto all = call("GET", timelinePath(kCamA + "," + kCamB + "," + kCamC, now_ - 30 * kHour, now_ + kHour), admin_);
+  ASSERT_EQ(all.status, 200);
+  ASSERT_EQ(all.body["cameras"].size(), 3u);
+  EXPECT_EQ(all.body["cameras"][0]["spans"].size(), 2u);
+  EXPECT_EQ(all.body["cameras"][0]["spans"][1][0], rec_a_.start_us);
+  EXPECT_EQ(all.body["cameras"][0]["events"].size(), 2u);
+
+  // 권한 있는 카메라가 하나도 없으면 403
+  auto none = call("GET", timelinePath(kCamB + "," + kCamC, now_ - 30 * kHour, now_), watcher_);
+  EXPECT_EQ(none.status, 403);
+  EXPECT_EQ(none.code(), "forbidden");
+  EXPECT_EQ(call("GET", "/api/v1/recordings/timeline?cameras=" + kCamA, watcher_).status, 400);
+}
+
+TEST_F(PlaybackRoutesTest, TimelineMergesSpansByResolution) {
+  const std::string cam = "aaaaaaaa-0000-4000-8000-000000000009";
+  dto::Camera c;
+  c.id = cam;
+  c.name = "gap";
+  c.host = "h";
+  db::CameraRepo(*db_).put(c, std::nullopt);
+  const int64_t t0 = now_ - 5 * kHour;
+  synth_->write(cam, t0, 60, 20, 8);  // 20~28초 공백
+  auto fine = call("GET", timelinePath(cam, t0 - kSec, t0 + 120 * kSec, 0), admin_);
+  ASSERT_EQ(fine.status, 200);
+  EXPECT_EQ(fine.body["cameras"][0]["spans"].size(), 2u);
+  auto coarse = call("GET", timelinePath(cam, t0 - kSec, t0 + 120 * kSec, 10'000), admin_);
+  ASSERT_EQ(coarse.body["cameras"][0]["spans"].size(), 1u);
+  EXPECT_EQ(coarse.body["cameras"][0]["spans"][0][0], t0);
+}
+
+TEST_F(PlaybackRoutesTest, CalendarHidesDaysBeforePlaybackLimit) {
+  const std::string old_day = dayKey(old_a_.start_us);
+  auto w = call("GET", "/api/v1/recordings/calendar?camera=" + kCamA + "&month=" + month(old_a_.start_us), watcher_);
+  ASSERT_EQ(w.status, 200) << w.body.dump();
+  EXPECT_FALSE(w.body["days"][old_day]["rec"].get<bool>());
+  auto a = call("GET", "/api/v1/recordings/calendar?camera=" + kCamA + "&month=" + month(old_a_.start_us), admin_);
+  ASSERT_EQ(a.status, 200);
+  EXPECT_TRUE(a.body["days"][old_day]["rec"].get<bool>());
+
+  // 제한에 걸친 날은 하한 뒤 녹화가 있으므로 그대로 보인다.
+  auto cur = call("GET", "/api/v1/recordings/calendar?camera=" + kCamA + "&month=" + month(now_ - 2 * kHour), watcher_);
+  ASSERT_EQ(cur.status, 200);
+  EXPECT_TRUE(cur.body["days"][dayKey(now_ - 2 * kHour)]["rec"].get<bool>());
+  EXPECT_GE(cur.body["days"][dayKey(now_ - 2 * kHour + 30 * kSec)]["events"].get<int>(), 1);
+
+  EXPECT_EQ(call("GET", "/api/v1/recordings/calendar?camera=" + kCamB + "&month=2026-10", watcher_).status, 403);
+  EXPECT_EQ(call("GET", "/api/v1/recordings/calendar?camera=" + kCamA + "&month=2026-13", watcher_).status, 400);
+}
+
+TEST_F(PlaybackRoutesTest, EventsSearchOnlyEventCamerasWithCursor) {
+  auto r = call("GET", "/api/v1/events", watcher_);
+  ASSERT_EQ(r.status, 200) << r.body.dump();
+  std::vector<std::string> ids;
+  for (const auto& e : r.body["events"]) ids.push_back(e["id"]);
+  // B 는 PLAYBACK 만 거부라 EVENT 는 남는다. C 는 권한 없음. 최신 것부터.
+  EXPECT_EQ(ids, (std::vector<std::string>{"ev-b", "ev-a-new", "ev-a-old"}));
+
+  auto p1 = call("GET", "/api/v1/events?limit=2", watcher_);
+  ASSERT_EQ(p1.body["events"].size(), 2u);
+  const std::string cursor = p1.body["next_cursor"];
+  ASSERT_FALSE(cursor.empty());
+  auto p2 = call("GET", "/api/v1/events?limit=2&cursor=" + cursor, watcher_);
+  ASSERT_EQ(p2.body["events"].size(), 1u);
+  EXPECT_EQ(p2.body["events"][0]["id"], "ev-a-old");
+  EXPECT_EQ(p2.body["next_cursor"], "");
+
+  auto only_c = call("GET", "/api/v1/events?cameras=" + kCamC, watcher_);
+  EXPECT_EQ(only_c.status, 403);
+  auto admin = call("GET", "/api/v1/events?cameras=" + kCamC, admin_);
+  ASSERT_EQ(admin.status, 200);
+  EXPECT_EQ(admin.body["events"].size(), 1u);
+}
+
+TEST_F(PlaybackRoutesTest, AckRequiresEventPermission) {
+  EXPECT_EQ(call("POST", "/api/v1/events/ev-c/ack", watcher_).status, 403);
+  EXPECT_EQ(call("POST", "/api/v1/events/nope/ack", watcher_).status, 404);
+  ASSERT_EQ(call("POST", "/api/v1/events/ev-a-new/ack", watcher_).status, 200);
+  auto acked = call("GET", "/api/v1/events?acked=true", watcher_);
+  ASSERT_EQ(acked.status, 200);
+  ASSERT_EQ(acked.body["events"].size(), 1u);
+  EXPECT_EQ(acked.body["events"][0]["id"], "ev-a-new");
+  EXPECT_EQ(acked.body["events"][0]["acked_by"], "watcher");
+}
