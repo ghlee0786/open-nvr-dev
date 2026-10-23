@@ -1,0 +1,176 @@
+#pragma once
+// REST · DB · 클라이언트가 함께 쓰는 JSON 모델(계약 2). JSON 키는 필드 이름(snake_case)과 같다.
+// from_json 은 빠진 키와 null 을 기본값으로 두고 모르는 키는 무시한다. 문자열 "" 은 DB NULL 과 같다고 본다.
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+namespace nvr::dto {
+
+struct MediaProfile {
+  std::string token, name;
+  std::string codec;  // codecName() 문자열
+  int width = 0, height = 0;
+  double fps = 0;
+  int bitrate_kbps = 0;
+  int gov = 0;
+  std::string rtsp_uri, snapshot_uri;
+};
+
+// PRD R6
+struct RecordingSettings {
+  std::string mode = "continuous";  // continuous | schedule | event | off
+  nlohmann::json schedule;          // 기본 null
+  int segment_seconds = 4;
+  int pre_event_s = 5, post_event_s = 10;
+  int retention_days = 30;
+  bool record_audio = false;
+  std::string cipher_suite = "ARIA256-GCM";
+  bool dual_record = false;
+  std::string event_storage;
+};
+
+// PRD R5.3
+struct Camera {
+  std::string id, name, description;
+  bool enabled = true;
+  std::string region_id;
+  std::string host;
+  int http_port = 80;
+  std::string onvif_url;
+  std::string username;
+  std::string password;  // 입력 전용 — 비어 있으면 JSON 에 쓰지 않는다. 응답 전에 서버가 비운다.
+  std::string vendor, model, firmware, serial, hardware_id, mac, endpoint_ref;
+  std::vector<std::string> onvif_profiles;
+  nlohmann::json services, capabilities;
+  std::vector<MediaProfile> media_profiles;
+  std::string record_profile, live_profile;
+  RecordingSettings recording;
+  std::string rtsp_transport = "tcp";
+  nlohmann::json rtsp_cache;
+  int64_t time_offset_ms = 0;
+  std::string probe_state;
+  int64_t probed_us = 0;
+  std::optional<double> geo_lat, geo_lng;
+  std::optional<std::string> map_id;
+  std::optional<double> map_x, map_y;
+  int64_t created_us = 0, updated_us = 0;
+  uint32_t effective_perms = 0;     // 출력 전용
+  std::vector<std::string> groups;  // 출력 전용
+};
+
+struct Region {
+  std::string id, parent_id, name;
+  int sort = 0;
+};
+
+struct Group {
+  std::string id, name;
+  int sort = 0;
+  std::vector<std::string> members;  // camera id
+};
+
+// PRD R8.3
+struct CameraRule {
+  std::string scope;  // all | region | group | camera
+  std::string target;
+  uint32_t allow = 0, deny = 0;
+};
+
+struct RoleProfile {
+  std::string id, name;
+  bool builtin = false;
+  std::vector<std::string> global;
+  std::vector<CameraRule> camera_rules;
+  int playback_limit_hours = 0;
+  int ptz_priority = 50;
+  int session_limit = 0;
+  std::vector<std::string> allowed_ips;
+};
+
+struct User {
+  std::string id, username, display_name;
+  std::vector<std::string> roles;
+  bool enabled = true;
+  bool must_change_password = false;
+  std::string password;  // 입력 전용 — 비어 있으면 JSON 에 쓰지 않는다.
+};
+
+struct ClusterNode {
+  std::string id, url, media, role;
+};
+
+struct ClusterInfo {
+  std::vector<ClusterNode> nodes;
+};
+
+struct LoginRequest {
+  std::string user, password;
+};
+
+struct LoginResponse {
+  std::string token;
+  User user;
+  std::vector<std::string> permissions;  // 전역 권한
+  ClusterInfo cluster;
+  bool must_change_password = false;
+};
+
+struct Event {
+  std::string id, camera_id, type;
+  int severity = 0;
+  int64_t start_us = 0, end_us = 0;
+  std::string source;
+  nlohmann::json data;
+  std::string snapshot_path, clip_path, acked_by;
+  int64_t acked_us = 0;
+};
+
+void to_json(nlohmann::json& j, const MediaProfile& v);
+void from_json(const nlohmann::json& j, MediaProfile& v);
+void to_json(nlohmann::json& j, const RecordingSettings& v);
+void from_json(const nlohmann::json& j, RecordingSettings& v);
+void to_json(nlohmann::json& j, const Camera& v);
+void from_json(const nlohmann::json& j, Camera& v);
+void to_json(nlohmann::json& j, const Region& v);
+void from_json(const nlohmann::json& j, Region& v);
+void to_json(nlohmann::json& j, const Group& v);
+void from_json(const nlohmann::json& j, Group& v);
+void to_json(nlohmann::json& j, const CameraRule& v);
+void from_json(const nlohmann::json& j, CameraRule& v);
+void to_json(nlohmann::json& j, const RoleProfile& v);
+void from_json(const nlohmann::json& j, RoleProfile& v);
+void to_json(nlohmann::json& j, const User& v);
+void from_json(const nlohmann::json& j, User& v);
+void to_json(nlohmann::json& j, const ClusterNode& v);
+void from_json(const nlohmann::json& j, ClusterNode& v);
+void to_json(nlohmann::json& j, const ClusterInfo& v);
+void from_json(const nlohmann::json& j, ClusterInfo& v);
+void to_json(nlohmann::json& j, const LoginRequest& v);
+void from_json(const nlohmann::json& j, LoginRequest& v);
+void to_json(nlohmann::json& j, const LoginResponse& v);
+void from_json(const nlohmann::json& j, LoginResponse& v);
+void to_json(nlohmann::json& j, const Event& v);
+void from_json(const nlohmann::json& j, Event& v);
+
+// {"error":{"code":…,"message":…}}
+nlohmann::json errorJson(const std::string& code, const std::string& message);
+
+}  // namespace nvr::dto
+
+// 카메라 권한 비트(PRD R8.2)와 전역 권한 문자열(R8.1)
+namespace nvr::perm {
+
+inline constexpr uint32_t LIVE = 1, PLAYBACK = 2, EXPORT = 4, PTZ = 8, AUDIO = 16, TALK = 32, EVENT = 64,
+                          CONFIG = 128, UNMASK = 256, BOOKMARK = 512, ALL = 1023;
+
+inline const std::vector<std::string> kGlobalAll = {
+    "system.config", "user.manage", "role.manage", "camera.manage", "camera.discover",
+    "region.manage", "group.manage", "storage.manage", "event.rule.manage", "audit.view",
+    "cluster.manage", "layout.publish", "export.approve",
+};
+
+}  // namespace nvr::perm
