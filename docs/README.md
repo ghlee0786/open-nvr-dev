@@ -15,6 +15,6 @@ _(없음)_
 
 | 문서 | 상태 | 갱신 | 첨부 | 작업 |
 | --- | --- | --- | --- | --- |
-| [NVR 클라이언트 와이어프레임 및 스토리보드](designs/2026-10-23-nvr-클라이언트-와이어프레임-및-스토리보드.md) | draft | 2026-10-23 |  |  |
+| [NVR 클라이언트 와이어프레임 및 스토리보드](designs/2026-10-23-nvr-클라이언트-와이어프레임-및-스토리보드.md) | draft | 2026-10-23 | [nvr-architecture.html](designs/nvr-architecture.html) |  |
 
 <!-- harness:docs:end -->
