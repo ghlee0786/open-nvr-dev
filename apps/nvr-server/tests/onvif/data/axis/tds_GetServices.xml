@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope" xmlns:ns0="http://www.onvif.org/ver10/schema" xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" xmlns:wstop="http://docs.oasis-open.org/wsn/t-1" xmlns:tns1="http://www.onvif.org/ver10/topics" xmlns:tnsaxis="http://www.axis.com/2009/event/topics">
+<SOAP-ENV:Header></SOAP-ENV:Header>
+<SOAP-ENV:Body>
+<GetServicesResponse xmlns="http://www.onvif.org/ver10/device/wsdl">
+<Service><Namespace>http://www.onvif.org/ver10/device/wsdl</Namespace><XAddr>http://192.168.0.90/onvif/services</XAddr><Version><ns0:Major>21</ns0:Major><ns0:Minor>12</ns0:Minor></Version></Service>
+<Service><Namespace>http://www.onvif.org/ver10/media/wsdl</Namespace><XAddr>http://192.168.0.90/onvif/services</XAddr><Version><ns0:Major>21</ns0:Major><ns0:Minor>12</ns0:Minor></Version></Service>
+<Service><Namespace>http://www.onvif.org/ver20/media/wsdl</Namespace><XAddr>http://192.168.0.90/onvif/services</XAddr><Capabilities><Capabilities xmlns="http://www.onvif.org/ver20/media/wsdl" SnapshotUri="true" Rotation="true" VideoSourceMode="false" OSD="true" Mask="true"><ProfileCapabilities MaximumNumberOfProfiles="100" ConfigurationsSupported="VideoSource VideoEncoder AudioSource AudioEncoder AudioOutput AudioDecoder Metadata Analytics PTZ"/><StreamingCapabilities RTSPStreaming="true" RTPMulticast="true" RTP_RTSP_TCP="true" NonAggregateControl="false" AutoStartMulticast="true"/></Capabilities></Capabilities><Version><ns0:Major>21</ns0:Major><ns0:Minor>12</ns0:Minor></Version></Service>
+<Service><Namespace>http://www.onvif.org/ver10/events/wsdl</Namespace><XAddr>http://192.168.0.90/onvif/services</XAddr><Version><ns0:Major>21</ns0:Major><ns0:Minor>12</ns0:Minor></Version></Service>
+<Service><Namespace>http://www.onvif.org/ver20/imaging/wsdl</Namespace><XAddr>http://192.168.0.90/onvif/services</XAddr><Version><ns0:Major>21</ns0:Major><ns0:Minor>12</ns0:Minor></Version></Service>
+<Service><Namespace>http://www.onvif.org/ver20/analytics/wsdl</Namespace><XAddr>http://192.168.0.90/onvif/services</XAddr><Version><ns0:Major>21</ns0:Major><ns0:Minor>12</ns0:Minor></Version></Service>
+<Service><Namespace>http://www.onvif.org/ver10/recording/wsdl</Namespace><XAddr>http://192.168.0.90/onvif/services</XAddr><Version><ns0:Major>21</ns0:Major><ns0:Minor>12</ns0:Minor></Version></Service>
+<Service><Namespace>http://www.onvif.org/ver10/search/wsdl</Namespace><XAddr>http://192.168.0.90/onvif/services</XAddr><Version><ns0:Major>21</ns0:Major><ns0:Minor>12</ns0:Minor></Version></Service>
+<Service><Namespace>http://www.onvif.org/ver10/replay/wsdl</Namespace><XAddr>http://192.168.0.90/onvif/services</XAddr><Version><ns0:Major>21</ns0:Major><ns0:Minor>12</ns0:Minor></Version></Service>
+</GetServicesResponse>
+</SOAP-ENV:Body>
+</SOAP-ENV:Envelope>

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope" xmlns:ns0="http://www.onvif.org/ver10/schema" xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" xmlns:wstop="http://docs.oasis-open.org/wsn/t-1" xmlns:tns1="http://www.onvif.org/ver10/topics" xmlns:tnsaxis="http://www.axis.com/2009/event/topics">
+<SOAP-ENV:Header></SOAP-ENV:Header>
+<SOAP-ENV:Body>
+<GetEventPropertiesResponse xmlns="http://www.onvif.org/ver10/events/wsdl"><TopicNamespaceLocation>http://www.onvif.org/onvif/ver10/topics/topicns.xml</TopicNamespaceLocation><wsnt:FixedTopicSet>true</wsnt:FixedTopicSet>
+<wstop:TopicSet>
+<tns1:VideoSource><MotionAlarm wstop:topic="true"><ns0:MessageDescription IsProperty="true"><ns0:Source><ns0:SimpleItemDescription Name="VideoSourceConfigurationToken" Type="xsd:int"></ns0:SimpleItemDescription></ns0:Source><ns0:Data><ns0:SimpleItemDescription Name="State" Type="xsd:boolean"></ns0:SimpleItemDescription></ns0:Data></ns0:MessageDescription></MotionAlarm><tnsaxis:Tampering wstop:topic="true"><ns0:MessageDescription IsProperty="true"><ns0:Source><ns0:SimpleItemDescription Name="VideoSourceConfigurationToken" Type="xsd:int"></ns0:SimpleItemDescription></ns0:Source><ns0:Data><ns0:SimpleItemDescription Name="State" Type="xsd:boolean"></ns0:SimpleItemDescription></ns0:Data></ns0:MessageDescription></tnsaxis:Tampering></tns1:VideoSource>
+<tnsaxis:CameraApplicationPlatform><VMD><Camera1Profile1 wstop:topic="true"><ns0:MessageDescription IsProperty="true"><ns0:Source><ns0:SimpleItemDescription Name="VideoSourceConfigurationToken" Type="xsd:int"></ns0:SimpleItemDescription></ns0:Source><ns0:Data><ns0:SimpleItemDescription Name="State" Type="xsd:boolean"></ns0:SimpleItemDescription></ns0:Data></ns0:MessageDescription></Camera1Profile1></VMD></tnsaxis:CameraApplicationPlatform>
+<tns1:Device><tnsaxis:IO><Port wstop:topic="true"><ns0:MessageDescription IsProperty="true"><ns0:Source><ns0:SimpleItemDescription Name="VideoSourceConfigurationToken" Type="xsd:int"></ns0:SimpleItemDescription></ns0:Source><ns0:Data><ns0:SimpleItemDescription Name="State" Type="xsd:boolean"></ns0:SimpleItemDescription></ns0:Data></ns0:MessageDescription></Port></tnsaxis:IO></tns1:Device>
+</wstop:TopicSet>
+<wsnt:TopicExpressionDialect>http://www.onvif.org/ver10/tev/topicExpression/ConcreteSet</wsnt:TopicExpressionDialect>
+</GetEventPropertiesResponse>
+</SOAP-ENV:Body>
+</SOAP-ENV:Envelope>
