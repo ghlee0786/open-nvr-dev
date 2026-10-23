@@ -1,0 +1,115 @@
+#pragma once
+// 시험 지원(계약 3): nvr-deps 찾기 · 포트 할당 · 임시 폴더 · 자식 프로세스 · 시험 카메라(mediamtx + ffmpeg).
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "nvrcore/types.h"
+
+namespace nvr::test {
+
+// NVR_DEPS 환경 변수 → NVR_SOURCE_DIR · 실행 파일 폴더에서 위로 6단계까지 nvr-deps. 없으면 std::runtime_error.
+std::filesystem::path findNvrDeps();
+// findNvrDeps 의 규칙을 주어진 값으로 돈다(시험용). env 가 비면 환경 변수를 보지 않는다.
+std::filesystem::path findNvrDepsFrom(const std::string& env, const std::vector<std::filesystem::path>& roots);
+// <deps>/mediamtx/mediamtx(.exe) · <deps>/ffmpeg/bin/ffmpeg(.exe). 파일이 없으면 std::runtime_error.
+std::filesystem::path mediamtxExe();
+std::filesystem::path ffmpegExe();
+std::filesystem::path currentExecutable();
+// 경로를 UTF-8 문자열로. Windows 의 path::string() 은 ANSI 코드 페이지라 한글 경로가 깨지거나 예외가 나므로
+// Process 인자 · 메시지에는 이것을 쓴다.
+std::string utf8Path(const std::filesystem::path& p);
+
+// 127.0.0.1:0 에 바인드해 OS 가 준 TCP 포트. 한 프로세스 안에서 같은 포트를 두 번 주지 않는다.
+uint16_t allocatePort();
+
+class TempDir {
+ public:
+  TempDir();
+  ~TempDir();
+  TempDir(const TempDir&) = delete;
+  TempDir& operator=(const TempDir&) = delete;
+  const std::filesystem::path& path() const { return path_; }
+
+ private:
+  std::filesystem::path path_;
+};
+
+// 자식 프로세스. 표준 출력과 오류는 log_file 로(비면 버린다), env 는 현재 환경에 덮어쓴다.
+// Windows 는 Job 객체(KILL_ON_JOB_CLOSE)에 넣어 kill 이 손자까지 끝내고, 시험 프로세스가 죽어도 정리된다.
+class Process {
+ public:
+  Process(std::filesystem::path exe, std::vector<std::string> args, std::filesystem::path log_file = {},
+          std::map<std::string, std::string> env = {});
+  ~Process();  // kill
+  Process(const Process&) = delete;
+  Process& operator=(const Process&) = delete;
+  Process(Process&&) noexcept;
+  Process& operator=(Process&&) noexcept;
+
+  bool running();
+  void kill();
+  // ms < 0 이면 끝날 때까지. 끝났으면 종료 코드, 시간이 지나면 nullopt.
+  std::optional<int> wait(int ms);
+  int pid() const;
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+struct RtspReply {
+  int status = 0;  // 연결 · 응답 실패면 0
+  std::string headers, body;
+};
+// DESCRIBE 한 번. user 가 있으면 Basic 인증을 미리 싣는다.
+RtspReply rtspDescribe(const std::string& url, const std::string& user = {}, const std::string& password = {},
+                       int timeout_ms = 2000);
+
+// ffmpeg -encoders 와 1프레임 시험 인코딩으로 고른다. H.264: libx264 → libopenh264 → h264_mf,
+// H.265: libx265 → hevc_mf → libkvazaar. 없으면 std::runtime_error. 결과는 프로세스 안에서 캐시한다.
+std::string pickEncoder(nvr::Codec codec);
+// 고른 인코더로 GOP 마다 IDR(+파라미터셋) · B 프레임 없음을 만드는 ffmpeg 인자
+std::vector<std::string> encoderArgs(const std::string& encoder, int gop);
+
+struct TestCameraOptions {
+  nvr::Codec codec = nvr::Codec::H264;
+  int main_w = 1280, main_h = 720, sub_w = 640, sub_h = 360, fps = 30, gop = 30;
+  std::string user, password;
+};
+
+// mediamtx(RTSP 서버) + ffmpeg 게시자 두 개(/main · /sub). 생성자는 두 경로가 준비될 때까지 기다린다.
+class TestCamera {
+ public:
+  explicit TestCamera(TestCameraOptions opts);
+  ~TestCamera();
+  TestCamera(const TestCamera&) = delete;
+  TestCamera& operator=(const TestCamera&) = delete;
+
+  // rtsp://127.0.0.1:<port>/main · /sub (자격 증명은 넣지 않는다)
+  std::string mainUrl() const;
+  std::string subUrl() const;
+  uint16_t rtspPort() const { return port_; }
+  void stopPublishers();
+  // 게시자를 다시 띄우고 두 경로가 준비될 때까지(최대 20초) 기다린다.
+  void startPublishers();
+
+ private:
+  bool startServer();
+  bool waitReady(int timeout_ms);
+
+  TestCameraOptions opts_;
+  TempDir dir_;
+  std::filesystem::path ffmpeg_;
+  std::string encoder_;
+  uint16_t port_ = 0;
+  std::unique_ptr<Process> server_;
+  std::vector<std::unique_ptr<Process>> publishers_;
+  int publish_round_ = 0;
+};
+
+}  // namespace nvr::test

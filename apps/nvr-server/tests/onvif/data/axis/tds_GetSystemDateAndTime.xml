@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope" xmlns:ns0="http://www.onvif.org/ver10/schema" xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" xmlns:wstop="http://docs.oasis-open.org/wsn/t-1" xmlns:tns1="http://www.onvif.org/ver10/topics" xmlns:tnsaxis="http://www.axis.com/2009/event/topics">
+<SOAP-ENV:Header></SOAP-ENV:Header>
+<SOAP-ENV:Body>
+<GetSystemDateAndTimeResponse xmlns="http://www.onvif.org/ver10/device/wsdl"><SystemDateAndTime><ns0:DateTimeType>NTP</ns0:DateTimeType><ns0:DaylightSavings>true</ns0:DaylightSavings><ns0:TimeZone><ns0:TZ>CET-1CEST,M3.5.0,M10.5.0/3</ns0:TZ></ns0:TimeZone><ns0:UTCDateTime><ns0:Time><ns0:Hour>12</ns0:Hour><ns0:Minute>0</ns0:Minute><ns0:Second>5</ns0:Second></ns0:Time><ns0:Date><ns0:Year>2026</ns0:Year><ns0:Month>10</ns0:Month><ns0:Day>23</ns0:Day></ns0:Date></ns0:UTCDateTime></SystemDateAndTime></GetSystemDateAndTimeResponse>
+</SOAP-ENV:Body>
+</SOAP-ENV:Envelope>
