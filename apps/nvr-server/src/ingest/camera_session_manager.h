@@ -47,6 +47,9 @@ class CameraSessionManager : public ILiveChannelControl {
   void setRecordingAllowed(bool allowed);
   // cameras 를 읽어 녹화 채널을 열고 닫는다. URL · 계정 · 전송 방식이 바뀐 채널은 다시 연다.
   void reconcile();
+  // 카메라의 캐시 SDP 를 지운다(메모리 · cameras.rtsp_cache) — 다음 연결은 fast_start 하지 않고 DESCRIBE 부터(R3.4-1).
+  // 프로파일 · 인코더 설정을 바꾼 뒤(Set*Configuration) · 재조사 · 펌웨어 변경 뒤에 부른다.
+  void invalidateSdp(const std::string& camera_id);
   void start();
   void stop();
   // {"camera_id","channels":{"record":{…},"live":{…}}}. 카메라가 DB 에도 메모리에도 없으면 null.

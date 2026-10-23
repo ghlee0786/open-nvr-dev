@@ -153,8 +153,11 @@ TEST_P(RtspClientCodec, StagesFirstKeyframeTimestampsAndFps) {
   EXPECT_EQ(ev.infos[0].height, 720);
   EXPECT_TRUE(nvr::nal::hasParamSets(codec, ev.infos[0].extradata));
 
-  // ts 는 UTC 근처이고 단조 증가, 간격으로 잰 fps 는 약 30
+  // ts 는 서버 UTC 기준(R2.4)이고 단조 증가, 간격으로 잰 fps 는 약 30. 새 세션의 첫 프레임만 DISCONTINUITY.
   EXPECT_LT(std::llabs(first.ts_us - nvr::nowUs()), 60'000'000);
+  EXPECT_TRUE(first.discontinuity);
+  EXPECT_FALSE(first.clock_unsynced);
+  for (const auto& f : ev.frames) EXPECT_GT(f.rx_us, 0);  // 마지막 RTP 패킷 수신 시각(monotonicUs)
   for (size_t i = 1; i < ev.frames.size(); ++i) {
     EXPECT_GT(ev.frames[i].ts_us, ev.frames[i - 1].ts_us) << "frame " << i;
     EXPECT_FALSE(ev.frames[i].discontinuity) << "frame " << i;
@@ -262,7 +265,7 @@ TEST(RtspClientAuth, CredentialsAndFastReconnectCache) {
     cache = client.cache();
   }
   ASSERT_TRUE(cache.is_object()) << cache.dump();
-  for (const char* k : {"auth", "sdp", "controls", "session_timeout", "transport", "setup_pipelining"})
+  for (const char* k : {"auth", "sdp", "controls", "session_timeout", "transport", "setup_pipelining", "inband_ps", "codec"})
     EXPECT_TRUE(cache.contains(k)) << k << " " << cache.dump();
   EXPECT_EQ(cache["auth"]["scheme"], "basic");
   EXPECT_EQ(cache["transport"], "tcp");

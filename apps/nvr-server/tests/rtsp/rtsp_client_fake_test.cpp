@@ -1,5 +1,6 @@
 // 각본대로 답하는 가짜 RTSP 서버로 시험 카메라에서 만들기 어려운 경로를 본다:
-// keepalive(GET_PARAMETER 미지원 → OPTIONS), RTP 무수신 timeout, 선제 Digest 의 nonce 만료 재시도.
+// keepalive(GET_PARAMETER 미지원 → OPTIONS), RTP 무수신 timeout, 선제 Digest 의 nonce 만료 재시도,
+// SETUP 파이프라이닝(R3.4-2), fast_start 런타임 검사(R3.4-1).
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -14,6 +15,7 @@
 
 #include <asio.hpp>
 
+#include "nvrcore/encoding.h"
 #include "rtsp/rtsp_client.h"
 #include "rtsp/rtsp_message.h"
 
@@ -26,6 +28,8 @@ namespace {
 struct Reply {
   std::string text;
   bool close = false;  // 보낸 뒤 연결을 닫는다
+  int delay_ms = 0;    // 늦게 답한다. 그동안 온 요청은 로그에 " early" 를 달고, 그 응답은 이 응답 뒤로 미룬다(CSeq 순서).
+  std::string after;   // 응답 뒤에 이어 보낼 바이트(인터리브 RTP 등)
 };
 
 std::string response(const RtspMessage& req, const std::string& status, const std::string& headers = {},
@@ -38,6 +42,39 @@ std::string response(const RtspMessage& req, const std::string& status, const st
 const std::string kSdp =
     "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=x\r\nt=0 0\r\nm=video 0 RTP/AVP 96\r\na=control:trackID=0\r\n"
     "a=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1; sprop-parameter-sets=Z0LAH4xoBQBbsBAeEQjU,aM48gA==\r\n";
+// 비디오 + 오디오(G.711 µ-law)
+const std::string kSdpAv = kSdp + "m=audio 0 RTP/AVP 0\r\na=control:trackID=1\r\na=rtpmap:0 PCMU/8000\r\n";
+
+std::vector<uint8_t> unb64(const char* s) { return *nvr::base64Decode(s); }
+
+// '$' 채널 길이 + RTP(PT · 마커 · seq · ts) + 페이로드
+std::string interleaved(uint8_t ch, uint8_t pt, bool marker, uint16_t seq, uint32_t ts, const std::vector<uint8_t>& pl) {
+  std::string rtp = {static_cast<char>(0x80),      static_cast<char>((marker ? 0x80 : 0) | pt),
+                     static_cast<char>(seq >> 8),  static_cast<char>(seq & 0xFF),
+                     static_cast<char>(ts >> 24),  static_cast<char>(ts >> 16),
+                     static_cast<char>(ts >> 8),   static_cast<char>(ts),
+                     0, 0, 0, 1};
+  rtp.append(pl.begin(), pl.end());
+  std::string head = {'$', static_cast<char>(ch), static_cast<char>(rtp.size() >> 8), static_cast<char>(rtp.size() & 0xFF)};
+  return head + rtp;
+}
+
+// H.264 1초 GOP 하나 + 다음 키프레임(30fps, 대역 내 SPS · PPS). 끝에 오디오(채널 2) 패킷 하나.
+std::string h264Gop() {
+  std::string out;
+  uint16_t seq = 0;
+  for (uint32_t i = 0; i <= 30; ++i) {
+    const uint32_t ts = i * 3000;
+    if (i % 30 == 0) {
+      out += interleaved(0, 96, false, seq++, ts, unb64("Z0LAH4xoBQBbsBAeEQjU"));
+      out += interleaved(0, 96, false, seq++, ts, unb64("aM48gA=="));
+      out += interleaved(0, 96, true, seq++, ts, {0x65, 0x88, 0x84, 0x00, 0x10});
+    } else {
+      out += interleaved(0, 96, true, seq++, ts, {0x41, 0x9A, 0x02, 0x04});
+    }
+  }
+  return out + interleaved(2, 0, true, 0, 160, std::vector<uint8_t>(160, 0xFF));
+}
 
 // 자기 io 스레드에서 도는 가짜 서버. 받은 요청을 "<연결 번호> <메서드> [nonce=…] [session=…]" 로 남긴다.
 class FakeServer {
@@ -66,6 +103,8 @@ class FakeServer {
     tcp::socket sock;
     int index;
     StreamParser parser;
+    bool delaying = false;
+    std::vector<Reply> queued;
   };
 
   void accept() {
@@ -88,24 +127,49 @@ class FakeServer {
         if (item != StreamParser::Item::Message) continue;
         const RtspMessage& m = c->parser.message();
         std::string line = std::to_string(c->index) + " " + m.method;
+        if (m.uri.find("trackID=1") != std::string::npos) line += " audio";
         std::string auth = m.header("Authorization");
         if (size_t p = auth.find("nonce=\""); p != std::string::npos)
           line += " nonce=" + auth.substr(p + 7, auth.find('"', p + 7) - p - 7);
         if (!m.header("Session").empty()) line += " session=" + m.header("Session");
+        if (c->delaying) line += " early";
         {
           std::lock_guard lk(mu_);
           log_.push_back(line);
         }
         Reply r = respond_(m, c->index);
-        std::error_code wec;
-        asio::write(c->sock, asio::buffer(r.text), wec);
         if (r.close) {
+          std::error_code wec;
+          asio::write(c->sock, asio::buffer(r.text), wec);
           c->sock.close(wec);
           return;
         }
+        send(c, std::move(r));
       }
       read(c);
     });
+  }
+
+  void send(const std::shared_ptr<Conn>& c, Reply r) {
+    if (c->delaying) {
+      c->queued.push_back(std::move(r));
+      return;
+    }
+    if (r.delay_ms > 0) {
+      c->delaying = true;
+      auto t = std::make_shared<asio::steady_timer>(io_, std::chrono::milliseconds(r.delay_ms));
+      r.delay_ms = 0;
+      t->async_wait([this, c, t, r = std::move(r)](std::error_code) mutable {
+        c->delaying = false;
+        send(c, std::move(r));
+        auto q = std::move(c->queued);
+        c->queued.clear();
+        for (auto& x : q) send(c, std::move(x));
+      });
+      return;
+    }
+    std::error_code wec;
+    asio::write(c->sock, asio::buffer(r.text + r.after), wec);
   }
 
   Responder respond_;
@@ -135,6 +199,7 @@ struct Client {
   std::condition_variable cv;
   std::vector<StageEvent> stages;
   std::optional<std::pair<std::string, std::string>> closed;
+  int video_frames = 0, audio_frames = 0;
   std::unique_ptr<RtspClient> client;
   std::thread th;
 
@@ -148,6 +213,11 @@ struct Client {
     client->on_closed = [this](const std::string& cls, const std::string& d) {
       std::lock_guard lk(mu);
       closed.emplace(cls, d);
+      cv.notify_all();
+    };
+    client->on_frame = [this](nvr::Frame&& f) {
+      std::lock_guard lk(mu);
+      ++(f.track == nvr::Track::Audio ? audio_frames : video_frames);
       cv.notify_all();
     };
     client->start();
@@ -173,7 +243,58 @@ struct Client {
     for (const auto& e : stages) n += e.stage == s;
     return n;
   }
+  bool waitFrames(int video, int audio, std::chrono::milliseconds t) {
+    std::unique_lock lk(mu);
+    return cv.wait_for(lk, t, [&] { return closed || (video_frames >= video && audio_frames >= audio); }) && !closed;
+  }
+  bool waitClosed(std::chrono::milliseconds t) {
+    std::unique_lock lk(mu);
+    return cv.wait_for(lk, t, [&] { return closed.has_value(); });
+  }
+  std::vector<StageEvent> snapshot() {
+    std::lock_guard lk(mu);
+    return stages;
+  }
 };
+
+// 오디오가 있는 카메라. SETUP 응답은 setup_delay_ms 만큼 늦게, PLAY 에는 play(conn) 상태로 답하고 200 이면 GOP 를 잇는다.
+Reply avScript(const RtspMessage& m, int conn, int setup_delay_ms, const std::function<std::string(int)>& play) {
+  if (m.method == "OPTIONS") return {response(m, "200 OK", "Public: OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN\r\n")};
+  if (m.method == "DESCRIBE") return {response(m, "200 OK", {}, kSdpAv)};
+  if (m.method == "SETUP") {
+    const bool audio = m.uri.find("trackID=1") != std::string::npos;
+    Reply r{response(m, "200 OK",
+                     std::string("Session: abc;timeout=60\r\nTransport: RTP/AVP/TCP;unicast;interleaved=") +
+                         (audio ? "2-3" : "0-1") + "\r\n")};
+    r.delay_ms = setup_delay_ms;
+    return r;
+  }
+  if (m.method == "PLAY") {
+    const std::string status = play(conn);
+    Reply r{response(m, status, "Session: abc\r\n")};
+    if (status.starts_with("200")) r.after = h264Gop();
+    return r;
+  }
+  return {response(m, "200 OK", "Session: abc\r\n")};
+}
+
+const StageEvent* findDetail(const std::vector<StageEvent>& st, Stage s, const std::string& part) {
+  for (const auto& e : st)
+    if (e.stage == s && e.detail.find(part) != std::string::npos) return &e;
+  return nullptr;
+}
+
+nlohmann::json h264Cache(const std::string& url, int gop_ms) {
+  return {{"auth", nullptr},
+          {"sdp", kSdp},
+          {"controls", {{"base", url}, {"aggregate", url}, {"video", url + "/trackID=0"}}},
+          {"session_timeout", 60},
+          {"transport", "tcp"},
+          {"setup_pipelining", true},
+          {"inband_ps", true},
+          {"codec", "h264"},
+          {"gop_ms", gop_ms}};
+}
 
 }  // namespace
 
@@ -316,3 +437,141 @@ TEST_P(RtspClientStaleNonce, RetriesOnce) {
 
 INSTANTIATE_TEST_SUITE_P(Close, RtspClientStaleNonce, ::testing::Bool(),
                          [](const auto& info) { return info.param ? std::string("closes") : std::string("keeps"); });
+
+// 오디오 SETUP 은 비디오 SETUP 응답(Session)을 받은 뒤에, 그 Session 을 달고 나간다. PLAY 는 오디오 SETUP 응답을 기다리지
+// 않고 연달아 나간다(R3.4-2). SETUP 응답을 늦춰 그사이 온 요청을 " early" 로 본다.
+TEST(RtspClientFake, AudioSetupWaitsForVideoSessionThenPipelinesPlay) {
+  FakeServer server([](const RtspMessage& m, int conn) {
+    return avScript(m, conn, 300, [](int) { return std::string("200 OK"); });
+  });
+  RtspOptions o;
+  o.url = server.url();
+  o.want_audio = true;
+  o.rtp_timeout_ms = 20000;
+  Client c(o);
+  ASSERT_TRUE(c.waitFrames(1, 1, 10s));
+  EXPECT_EQ(server.log(), (std::vector<std::string>{"0 OPTIONS", "0 DESCRIBE", "0 SETUP", "0 SETUP audio session=abc",
+                                                    "0 PLAY session=abc early"}));
+  auto st = c.snapshot();
+  const StageEvent* audio = findDetail(st, Stage::Setup, "audio");
+  ASSERT_TRUE(audio);
+  EXPECT_TRUE(audio->ok);
+  EXPECT_NE(audio->detail.find("pipelined"), std::string::npos) << audio->detail;
+}
+
+TEST(RtspClientFake, AudioSetupFailureStillPlaysVideo) {
+  FakeServer server([](const RtspMessage& m, int conn) {
+    if (m.method == "SETUP" && m.uri.find("trackID=1") != std::string::npos) return Reply{response(m, "404 Not Found")};
+    return avScript(m, conn, 0, [](int) { return std::string("200 OK"); });
+  });
+  RtspOptions o;
+  o.url = server.url();
+  o.want_audio = true;
+  o.rtp_timeout_ms = 20000;
+  Client c(o);
+  ASSERT_TRUE(c.waitFrames(31, 0, 10s));
+  ASSERT_TRUE(c.waitStage(Stage::Streaming, 1s));
+  auto st = c.snapshot();
+  const StageEvent* audio = findDetail(st, Stage::Setup, "audio 404");
+  ASSERT_TRUE(audio);
+  EXPECT_FALSE(audio->ok);
+  EXPECT_TRUE(audio->failure_class.empty());  // 경고일 뿐 실패가 아니다
+  std::lock_guard lk(c.mu);
+  EXPECT_EQ(c.audio_frames, 0);
+}
+
+// 연달아 보낸 PLAY 가 거절되면 새 연결에서 차례로(응답마다 기다림) 다시 하고, 캐시에 setup_pipelining=false 를 남긴다.
+// 그 캐시로 붙는 다음 연결은 처음부터 차례로 보낸다.
+TEST(RtspClientFake, PipelinedPlayFailureFallsBackToSequential) {
+  FakeServer server([](const RtspMessage& m, int conn) {
+    return avScript(m, conn, conn == 0 ? 0 : 200,
+                    [](int cn) { return std::string(cn == 0 ? "455 Method Not Valid in This State" : "200 OK"); });
+  });
+  RtspOptions o;
+  o.url = server.url();
+  o.want_audio = true;
+  o.rtp_timeout_ms = 20000;
+  nlohmann::json cache;
+  {
+    Client c(o);
+    ASSERT_TRUE(c.waitFrames(31, 1, 10s));
+    EXPECT_EQ(server.log(), (std::vector<std::string>{"0 OPTIONS", "0 DESCRIBE", "0 SETUP", "0 SETUP audio session=abc",
+                                                      "0 PLAY session=abc", "1 SETUP", "1 SETUP audio session=abc",
+                                                      "1 PLAY session=abc"}));
+    EXPECT_TRUE(findDetail(c.snapshot(), Stage::Play, "455"));
+    cache = c.client->cache();
+  }
+  EXPECT_EQ(cache["setup_pipelining"], false);
+  EXPECT_EQ(cache["inband_ps"], true);
+  EXPECT_EQ(cache["gop_ms"], 1000);
+  EXPECT_EQ(cache["codec"], "h264");
+  EXPECT_EQ(cache["controls"]["audio"], server.url() + "/trackID=1");
+
+  const size_t before = server.log().size();
+  o.cache = cache;
+  Client c2(o);
+  ASSERT_TRUE(c2.waitFrames(1, 1, 10s));
+  auto log = server.log();
+  log.erase(log.begin(), log.begin() + static_cast<std::ptrdiff_t>(before));
+  std::erase_if(log, [](const std::string& l) { return l.find("TEARDOWN") != std::string::npos; });
+  EXPECT_EQ(log, (std::vector<std::string>{"2 DESCRIBE", "2 SETUP", "2 SETUP audio session=abc", "2 PLAY session=abc"}));
+}
+
+TEST(RtspClientFake, ChannelWithoutAudioSetsUpOnce) {
+  for (const bool want_audio : {true, false}) {
+    // 오디오를 원하면 비디오만 있는 카메라, 원하지 않으면 오디오도 있는 카메라
+    FakeServer server([want_audio](const RtspMessage& m, int conn) {
+      if (want_audio) return basicScript(m, "60");
+      return avScript(m, conn, 0, [](int) { return std::string("200 OK"); });
+    });
+    RtspOptions o;
+    o.url = server.url();
+    o.want_audio = want_audio;
+    o.rtp_timeout_ms = 20000;
+    Client c(o);
+    ASSERT_TRUE(c.waitStage(Stage::Play, 10s));
+    int setups = 0;
+    for (const auto& l : server.log()) setups += l.find(" SETUP") != std::string::npos;
+    EXPECT_EQ(setups, 1) << "want_audio=" << want_audio;
+  }
+}
+
+// 캐시는 H.264 인데 카메라가 H.265 로 바뀌었다 → 첫 RTP 의 NAL 헤더로 곧바로 stale_cache(R3.4-1).
+TEST(RtspClientFake, FastStartWithStaleCodecFailsAsStaleCache) {
+  FakeServer server([](const RtspMessage& m, int) -> Reply {
+    Reply r = basicScript(m, "60");
+    if (m.method == "PLAY") r.after = interleaved(0, 96, false, 0, 0, {0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF});  // H.265 VPS
+    return r;
+  });
+  RtspOptions o;
+  o.url = server.url();
+  o.fast_start = true;
+  o.cache = h264Cache(server.url(), 1000);
+  o.rtp_timeout_ms = 20000;
+  Client c(o);
+  ASSERT_TRUE(c.waitClosed(10s));
+  EXPECT_EQ(c.closed->first, "stale_cache") << c.closed->second;
+  EXPECT_TRUE(findDetail(c.snapshot(), Stage::FirstRtp, "NAL"));
+  EXPECT_EQ(server.log(), (std::vector<std::string>{"0 SETUP", "0 PLAY session=abc"}));  // DESCRIBE 없이
+}
+
+// 첫 키프레임이 max(2초, 2 × 캐시 GOP) 안에 오지 않으면 stale_cache.
+TEST(RtspClientFake, FastStartWithoutKeyframeHitsDeadline) {
+  FakeServer server([](const RtspMessage& m, int) -> Reply {
+    Reply r = basicScript(m, "60");
+    if (m.method == "PLAY") r.after = interleaved(0, 96, true, 0, 0, {0x41, 0x9A, 0x02, 0x04});  // P 슬라이스만
+    return r;
+  });
+  RtspOptions o;
+  o.url = server.url();
+  o.fast_start = true;
+  o.cache = h264Cache(server.url(), 1500);
+  o.rtp_timeout_ms = 20000;
+  Client c(o);
+  ASSERT_TRUE(c.waitStage(Stage::Play, 10s));
+  const auto play_at = std::chrono::steady_clock::now();
+  ASSERT_TRUE(c.waitClosed(20s));
+  EXPECT_GE(std::chrono::steady_clock::now() - play_at, 2900ms);
+  EXPECT_EQ(c.closed->first, "stale_cache");
+  EXPECT_NE(c.closed->second.find("3000 ms"), std::string::npos) << c.closed->second;
+}

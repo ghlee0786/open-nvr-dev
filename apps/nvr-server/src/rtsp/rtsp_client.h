@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -26,14 +27,20 @@ struct StageEvent {
   bool ok = false;
   bool skipped = false;
   std::string detail;
-  std::string failure_class;  // network | auth | not_found | unsupported | timeout | server_error
+  // network | auth | not_found | unsupported | timeout | server_error | stale_cache(fast_start 캐시가 스트림과 다르다)
+  std::string failure_class;
 };
 
 struct RtspOptions {
   std::string url, username, password;
   bool tcp = true;          // false 면 RTP over UDP
-  bool fast_start = false;  // 캐시 SDP 로 DESCRIBE 를 건너뛴다
+  bool fast_start = false;  // 캐시 SDP 로 DESCRIBE 를 건너뛴다(라이브 채널만 — 정하는 것은 ingest, PRD R3.4-1)
   nlohmann::json cache;     // 앞 연결의 cache() — cameras.rtsp_cache
+  // SDP 에 오디오 트랙(AAC · G.711)이 있으면 비디오 SETUP 의 Session 으로 SETUP(audio) + PLAY 를 연달아 보낸다(R3.4-2).
+  // 카메라 audio_policy 로 켠다(R8.10). TCP interleaved 에서만 쓴다.
+  bool want_audio = false;
+  // 같은 채널의 앞 세션이 낸 마지막 비디오 ts — 새 세션의 ts 도 그보다 뒤에 둔다(R2.4 단조).
+  int64_t last_ts_us = 0;
   int rtp_timeout_ms = 5000;
   int connect_timeout_ms = 5000;
   // SHA-256 소문자 hex(kcrypto). 비면 Digest 는 MD5 만 쓴다.
@@ -57,6 +64,10 @@ class RtspClient {
   // frame 의 data 는 버퍼 풀에서 왔고 마지막 참조가 사라질 때 풀로 돌아간다(IFrameSink::onFrame 에 그대로 넘기면 복사가 없다).
   // rx_us 는 이 AU 의 마지막 RTP 패킷을 받은 시각(monotonicUs)이다.
   std::function<void(std::shared_ptr<const nvr::Frame> frame, int64_t rx_us)> on_shared_frame;
+  // cache() 가 바뀔 때마다(STREAMING · GOP 측정 · 대역 내 SPS 변경) 새 값으로 부른다 — cameras.rtsp_cache 에 저장한다.
+  std::function<void(const nlohmann::json& cache)> on_cache;
+  // camera.clock_skew_ms(SR 로 잰 카메라 시계 − 녹화 시각)의 절댓값이 2초를 넘게 될 때마다 한 번(R2.4 진단).
+  std::function<void(int64_t skew_ms)> on_clock_skew;
   // 시도가 실패했거나 스트림이 끊겼을 때 한 번(FAILED 단계 뒤). stop 으로 끝낼 때는 부르지 않는다.
   std::function<void(const std::string& failure_class, const std::string& detail)> on_closed;
 
@@ -64,14 +75,15 @@ class RtspClient {
   // 어느 스레드에서 불러도 된다. 부른 뒤로는 콜백이 오지 않는다.
   void stop();
   // 성공(STREAMING) 뒤 cameras.rtsp_cache 에 넣을 JSON. 아직 성공하지 않았으면 받은 opts.cache 그대로.
-  // {auth:{scheme,realm,nonce,opaque,algorithm}|null, sdp, controls:{base,aggregate,video}, session_timeout, transport,
-  //  setup_pipelining}
+  // {auth:{scheme,realm,nonce,opaque,algorithm}|null, sdp, controls:{base,aggregate,video,audio?}, session_timeout, transport,
+  //  setup_pipelining, inband_ps, codec, gop_ms?}
   nlohmann::json cache() const;
 
   struct Stats {
     double bitrate_kbps = 0, fps = 0;  // 최근 1초 남짓 구간
     uint64_t lost = 0;                 // 누적 RTP 손실 패킷
     double jitter_ms = 0;              // RFC 3550 도착 간격 지터
+    std::optional<int64_t> clock_skew_ms;  // camera.clock_skew_ms — SR 이 없으면 비었다
   };
   Stats stats() const;
 

@@ -335,6 +335,116 @@ TEST(Ingest, AuthFailuresBackOffWithEventThenFixedPasswordReconnects) {
   EXPECT_EQ(events(env, cam, "camera.online"), 1u);
 }
 
+// N2(R3.4-1): fast_start 는 라이브 채널 · inband_ps 카메라에만 쓴다. 캐시(H.264)가 카메라(H.265)와 다르면 stale_cache →
+// 캐시 SDP 를 지우고 백오프 없이 일반 경로(DESCRIBE)로 다시 붙는다. 녹화 채널은 캐시가 있어도 언제나 DESCRIBE 한다.
+TEST(Ingest, FastStartOnlyForLiveAndStaleCacheFallsBackWithoutBackoff) {
+  nvr::test::TestCameraOptions co;
+  co.codec = nvr::Codec::H265;
+  nvr::test::TestCamera tc(co);
+  Env env;
+  const auto cam = env.addCamera(tc.mainUrl(), tc.subUrl());
+  auto dbCache = [&] { return db::CameraRepo(*env.nvrdb).get(cam)->rtsp_cache; };
+  auto hasSdp = [&](const char* ch) {
+    auto c = dbCache();
+    return c.contains(ch) && c[ch].contains("sdp");
+  };
+  // 백오프를 10배로 — 일반 실패였다면 다음 시도까지 10초 넘게 걸린다.
+  IngestOptions o{nullptr, 1, {}};
+  o.backoff_scale = 10;
+
+  // 1) 한 번 붙어 두 채널의 실제 캐시(control URL 등)를 얻는다.
+  {
+    CameraSessionManager mgr(*env.nvrdb, env.index.get(), o);
+    mgr.setRecordingAllowed(true);
+    mgr.start();
+    mgr.acquireLive(cam, 1);
+    ASSERT_TRUE(waitUntil([&] { return hasSdp("record") && hasSdp("live"); }, 45s)) << dbCache().dump(1);
+    mgr.stop();
+  }
+  // 2) 라이브 캐시를 H.264 SDP 로 바꾸고(카메라는 H.265) 두 채널 모두 inband_ps=true 로 둔다.
+  json all = dbCache();
+  all["live"]["sdp"] =
+      "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=x\r\nt=0 0\r\nm=video 0 RTP/AVP 96\r\na=control:trackID=0\r\n"
+      "a=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1; sprop-parameter-sets=Z0LAH4xoBQBbsBAeEQjU,aM48gA==\r\n";
+  all["live"]["inband_ps"] = true;
+  all["record"]["inband_ps"] = true;
+  db::CameraRepo(*env.nvrdb).updateFields(cam, {{"rtsp_cache", all}});
+
+  CountSink sink;
+  {
+    CameraSessionManager mgr(*env.nvrdb, env.index.get(), o);
+    mgr.addSink(&sink);
+    mgr.setRecordingAllowed(true);
+    mgr.start();
+    mgr.acquireLive(cam, 1);
+    auto live_ok = [&] {
+      auto a = channel(mgr, cam, "live")["attempts"];
+      return a.size() >= 2 && a.back()["ok"].get<bool>() && sink.frames(1) >= 10;
+    };
+    ASSERT_TRUE(waitUntil(live_ok, 45s)) << channel(mgr, cam, "live").dump(1);
+    ASSERT_TRUE(waitUntil([&] { return sink.frames(0) >= 10; }, 45s)) << channel(mgr, cam, "record").dump(1);
+    const json live = channel(mgr, cam, "live"), rec = channel(mgr, cam, "record");
+    mgr.stop();
+
+    // 녹화 채널: inband_ps 캐시가 있어도 DESCRIBE(OPTIONS 만 건너뜀)
+    const json* rd = findStage(rec["attempts"][0], "DESCRIBE");
+    ASSERT_TRUE(rd) << rec.dump(1);
+    EXPECT_FALSE((*rd)["skipped"].get<bool>());
+    // 라이브 채널: 첫 시도는 fast_start(DESCRIBE 건너뜀) → stale_cache 로 실패
+    const auto& a0 = live["attempts"][0];
+    EXPECT_TRUE((*findStage(a0, "DESCRIBE"))["skipped"].get<bool>()) << a0.dump(1);
+    const json* failed = findStage(a0, "FAILED");
+    ASSERT_TRUE(failed) << a0.dump(1);
+    EXPECT_NE((*failed)["detail"].get<std::string>().find("fast_start"), std::string::npos) << a0.dump(1);
+    // 다음 시도는 백오프 없이(2초 안) 일반 경로
+    const auto& a1 = live["attempts"][1];
+    const int64_t failed_us = a0["started_us"].get<int64_t>() + (*failed)["t_ms"].get<int64_t>() * 1000;
+    EXPECT_LT(a1["started_us"].get<int64_t>() - failed_us, 2'000'000) << live.dump(1);
+    EXPECT_FALSE((*findStage(a1, "DESCRIBE"))["skipped"].get<bool>()) << a1.dump(1);
+    EXPECT_TRUE(a1["ok"].get<bool>());
+    std::lock_guard lk(sink.mu);
+    EXPECT_EQ(sink.info[1].codec, nvr::Codec::H265);
+    EXPECT_EQ(sink.info[0].codec, nvr::Codec::H265);
+  }
+  // 새 캐시는 다시 H.265 SDP 를 담는다.
+  ASSERT_TRUE(waitUntil([&] { return dbCache()["live"].value("codec", "") == "h265" && hasSdp("live"); }, 10s))
+      << dbCache().dump(1);
+
+  // 3) inband_ps=false 인 카메라는 라이브 채널이라도 fast_start 하지 않는다.
+  all = dbCache();
+  all["live"]["inband_ps"] = false;
+  db::CameraRepo(*env.nvrdb).updateFields(cam, {{"rtsp_cache", all}});
+  {
+    CameraSessionManager mgr(*env.nvrdb, env.index.get(), o);
+    mgr.setRecordingAllowed(true);
+    mgr.start();
+    mgr.acquireLive(cam, 1);
+    ASSERT_TRUE(waitUntil([&] { return channel(mgr, cam, "live")["state"] == "streaming"; }, 45s))
+        << channel(mgr, cam, "live").dump(1);
+    const json live = channel(mgr, cam, "live");
+    mgr.stop();
+    const auto& a0 = live["attempts"][0];
+    EXPECT_FALSE((*findStage(a0, "DESCRIBE"))["skipped"].get<bool>()) << a0.dump(1);
+    EXPECT_TRUE(a0["ok"].get<bool>());
+  }
+}
+
+// invalidateSdp 는 메모리 · DB 캐시의 SDP 를 모두 지운다(다른 항목은 남긴다).
+TEST(Ingest, InvalidateSdpDropsCachedSdp) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://127.0.0.1:1/main", "rtsp://127.0.0.1:1/sub");
+  db::CameraRepo(*env.nvrdb)
+      .updateFields(cam, {{"rtsp_cache",
+                           {{"record", {{"sdp", "v=0"}, {"inband_ps", true}}}, {"live", {{"sdp", "v=0"}, {"codec", "h264"}}}}}});
+  CameraSessionManager mgr(*env.nvrdb, env.index.get(), IngestOptions{});
+  mgr.invalidateSdp(cam);
+  const json c = db::CameraRepo(*env.nvrdb).get(cam)->rtsp_cache;
+  EXPECT_FALSE(c["record"].contains("sdp"));
+  EXPECT_FALSE(c["live"].contains("sdp"));
+  EXPECT_EQ(c["record"]["inband_ps"], true);
+  EXPECT_EQ(c["live"]["codec"], "h264");
+}
+
 TEST(Ingest, DiagnosticsRouteRequiresCameraManage) {
   Env env;
   const auto cam = env.addCamera("rtsp://127.0.0.1:1/main", "rtsp://127.0.0.1:1/sub");

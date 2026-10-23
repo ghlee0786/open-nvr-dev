@@ -1,5 +1,9 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cstdlib>
+#include <random>
+#include <string>
 #include <vector>
 
 #include "rtsp/rtcp.h"
@@ -17,6 +21,36 @@ uint32_t be32(const Bytes& b, size_t off) {
   return static_cast<uint32_t>(b[off]) << 24 | b[off + 1] << 16 | b[off + 2] << 8 | b[off + 3];
 }
 
+uint64_t ntpOf(int64_t unix_us) {
+  return static_cast<uint64_t>(unix_us / 1'000'000 + 2208988800LL) << 32 |
+         ((static_cast<uint64_t>(unix_us % 1'000'000) << 32) / 1'000'000);
+}
+
+// 30fps 카메라: 진짜 시각 t 에 RTP = t × 90 kHz × (1 + ppm/10⁶), 서버는 t + 지연(0~20 ms, 고정 씨앗)에 받는다.
+// 벽시계는 wall_step 으로 고칠 수 있고(서버 NTP 보정) 단조 시계는 그대로 간다.
+struct Cam {
+  explicit Cam(double ppm = 0) : ppm(ppm) {}
+  RtpClock clock{90000};
+  double ppm;
+  int64_t wall_step = 0, t = 0, delay = 0;
+  uint32_t rtp_offset = 1234567;
+  std::mt19937 rng{7};
+  int64_t last_t = 0, last_wall = 0, last_ts = 0;
+
+  uint32_t rtp() const { return rtp_offset + static_cast<uint32_t>(static_cast<int64_t>(t * 0.09 * (1 + ppm * 1e-6))); }
+  int64_t wall() const { return kUnixUs + wall_step + t + delay; }
+  int64_t mono() const { return 5'000'000'000LL + t + delay; }
+  RtpClock::Mapped frame() {
+    delay = std::uniform_int_distribution<int64_t>(0, 20'000)(rng);
+    auto m = clock.map(rtp(), wall(), mono());
+    last_t = t;
+    last_wall = wall();
+    last_ts = m.ts_us;
+    t += 33'333;
+    return m;
+  }
+};
+
 }  // namespace
 
 TEST(Rtcp, SenderReportInCompoundPacket) {
@@ -32,87 +66,166 @@ TEST(Rtcp, SenderReportInCompoundPacket) {
   EXPECT_FALSE(findSenderReport(Bytes{0x81, 201, 0, 1, 0, 0, 0, 1}));
 }
 
-TEST(Rtcp, ClockUsesArrivalUntilSenderReport) {
+TEST(RtpClock, AnchorsOnServerTimeAndFollowsRtpNotArrivalJitter) {
   RtpClock c(90000);
-  const int64_t t0 = 1'800'000'000'000'000;
-  auto a = c.map(1000, t0);
+  const int64_t t0 = 1'800'000'000'000'000, m0 = 1'000'000;
+  auto a = c.map(1000, t0, m0);
   EXPECT_EQ(a.ts_us, t0);
-  EXPECT_FALSE(a.discontinuity);
+  EXPECT_TRUE(a.discontinuity);  // 새 세션
   // 수신 시각이 흔들려도 RTP 차이(33.333ms)로 잰다.
-  auto b = c.map(4000, t0 + 50'000);
+  auto b = c.map(4000, t0 + 50'000, m0 + 50'000);
   EXPECT_EQ(b.ts_us, t0 + 33'333);
-  EXPECT_FALSE(c.synced());
-
-  // SR: RTP 4000 = kUnixUs → 이제 카메라 시각(UTC)
-  c.onSenderReport(kNtp, 4000);
-  EXPECT_TRUE(c.synced());
-  auto s = c.map(7000, t0 + 80'000);
-  EXPECT_EQ(s.ts_us, kUnixUs + 33'333);
-  EXPECT_TRUE(s.discontinuity);  // 기준이 바뀌며 크게 뛰었다(여기서는 수신 기준보다 1년 넘게 이전)
-  auto s2 = c.map(10000, t0 + 110'000);
-  EXPECT_EQ(s2.ts_us, kUnixUs + 66'666);
-  EXPECT_FALSE(s2.discontinuity);
+  EXPECT_FALSE(b.discontinuity);
+  EXPECT_FALSE(b.clock_unsynced);
 }
 
-TEST(Rtcp, SmallSenderReportCorrectionIsNotDiscontinuity) {
+TEST(RtpClock, SenderReportWithZeroNtpIsIgnored) {
+  const Bytes pkt = {0x80, 200, 0, 6, 0xAA, 0xBB, 0xCC, 0xDD, 0, 0, 0, 0, 0, 0, 0, 0,
+                     0x00, 0x01, 0x5F, 0x90, 0, 0, 0, 10, 0, 0, 0, 20};
+  EXPECT_FALSE(findSenderReport(pkt));
   RtpClock c(90000);
-  c.onSenderReport(kNtp, 0);
-  EXPECT_EQ(c.map(0, 0).ts_us, kUnixUs);
-  // 다음 SR 이 기준을 250ms 옮기면 한 번에 뛰지 않고 프레임마다 미디어 시간(33.333ms)의 10% 씩 따라간다.
-  c.onSenderReport(kNtp + 0x40000000ull, 0);
-  auto m = c.map(3000, 0);
-  EXPECT_EQ(m.ts_us, kUnixUs + 33'333 + 3'333);
-  EXPECT_FALSE(m.discontinuity);
-  int64_t prev = m.ts_us;
-  for (uint32_t ts = 6000; ts <= 300000; ts += 3000) {
-    auto x = c.map(ts, 0);
-    EXPECT_FALSE(x.discontinuity);
-    EXPECT_GT(x.ts_us, prev);
-    prev = x.ts_us;
+  c.map(0, kUnixUs, 0);
+  EXPECT_FALSE(c.onSenderReport(0, 0, kUnixUs));
+  EXPECT_FALSE(c.cameraUs(0));
+  EXPECT_FALSE(c.skewMs());
+}
+
+// 녹화 시각은 SR 과 상관없다(R2.4) — 1년 틀린 SR(버림) · 0.5초 뛰는 SR(받음)이 와도 SR 을 받지 않은 시계와 ts 가 같고
+// 불연속도 없다. SR 은 카메라 시계 진단(clock_skew_ms)에만 쓴다.
+TEST(RtpClock, SenderReportsDoNotChangeTimestamps) {
+  Cam plain, with_sr;
+  for (int i = 0; i < 300; ++i) {
+    auto& c = with_sr;
+    if (i == 50) EXPECT_FALSE(c.clock.onSenderReport(ntpOf(c.wall() - 365LL * 86400 * 1'000'000), c.rtp(), c.wall()));
+    if (i == 60) EXPECT_FALSE(c.clock.onSenderReport(ntpOf(c.wall() + 25LL * 3600 * 1'000'000), c.rtp(), c.wall()));
+    if (i == 100) EXPECT_TRUE(c.clock.onSenderReport(ntpOf(c.wall()), c.rtp(), c.wall()));
+    if (i == 200) EXPECT_TRUE(c.clock.onSenderReport(ntpOf(c.wall() + 500'000), c.rtp(), c.wall()));
+    auto a = plain.frame(), b = with_sr.frame();
+    EXPECT_EQ(a.ts_us, b.ts_us) << i;
+    EXPECT_EQ(b.discontinuity, i == 0) << i;
   }
-  // 100 프레임 뒤에는 SR 기준과 같다.
-  EXPECT_EQ(prev, kUnixUs + 250'000 + 3'333'333);
+  auto skew = with_sr.clock.skewMs();  // 표본 둘(약 0 · 약 +500 ms)의 중앙값
+  ASSERT_TRUE(skew);
+  EXPECT_NEAR(static_cast<double>(*skew), 500.0, 50.0);
 }
 
-TEST(Rtcp, BackwardAndJumpAreDiscontinuities) {
-  RtpClock c(90000);
-  c.onSenderReport(kNtp, 0);
-  EXPECT_FALSE(c.map(0, 0).discontinuity);
-  EXPECT_FALSE(c.map(3000, 0).discontinuity);
-  // SR 이 기준을 100ms 되돌려도 슬루로 따라가므로 뒤로 가지 않는다.
-  c.onSenderReport(kNtp - (uint64_t{1} << 32) / 10, 3000);
-  auto s = c.map(6000, 0);
-  EXPECT_FALSE(s.discontinuity);
-  EXPECT_GT(s.ts_us, kUnixUs + 33'333);
-  // 3초 되돌리면 바로 옮긴다 → 역행 불연속
-  c.onSenderReport(kNtp - (uint64_t{3} << 32), 9000);
-  auto back = c.map(9000, 0);
-  EXPECT_TRUE(back.discontinuity);
-  EXPECT_EQ(back.ts_us, kUnixUs - 3'000'000);
-  EXPECT_FALSE(c.map(12000, 0).discontinuity);
-
-  // 같은 기준에서 RTP 가 10초 뛴다(카메라 재시작 등) → 불연속, 수신 시각으로 다시 잡는다.
-  const int64_t arrival = 1'900'000'000'000'000;
-  auto jump = c.map(12000 + 900000, arrival);
-  EXPECT_TRUE(jump.discontinuity);
-  EXPECT_EQ(jump.ts_us, arrival);
-  EXPECT_FALSE(c.synced());
-  auto next = c.map(12000 + 903000, arrival + 5'000);
-  EXPECT_FALSE(next.discontinuity);
-  EXPECT_EQ(next.ts_us, arrival + 33'333);
+TEST(RtpClock, RtpJumpOfThreeSecondsReanchorsOnArrival) {
+  Cam cam;
+  for (int i = 0; i < 100; ++i) cam.frame();
+  cam.rtp_offset += 3 * 90000;  // 카메라가 RTP 를 3초 뛰었다
+  auto j = cam.frame();
+  EXPECT_TRUE(j.discontinuity);
+  EXPECT_EQ(j.ts_us, cam.last_wall);  // 받은 시각으로 다시 앵커 — 3초 앞으로 뛰지 않는다
+  auto n = cam.frame();
+  EXPECT_FALSE(n.discontinuity);
+  EXPECT_NEAR(static_cast<double>(n.ts_us - j.ts_us), 33'333.0, 20.0);
 }
 
-TEST(Rtcp, SmallRtpBackwardKeepsSenderReportMapping) {
-  RtpClock c(90000);
-  c.onSenderReport(kNtp, 0);
-  c.map(0, 0);
-  c.map(6000, 0);
-  // B 프레임처럼 RTP 가 조금 뒤로 간다 → 표시만 하고 SR 기준은 그대로
-  auto b = c.map(3000, 0);
+TEST(RtpClock, RtpBackwardIsDiscontinuityAndStaysMonotonic) {
+  Cam cam;
+  for (int i = 0; i < 30; ++i) cam.frame();
+  const int64_t last = cam.last_ts;
+  cam.rtp_offset -= 10 * 90000;  // 카메라 재시작으로 RTP 가 뒤로
+  auto b = cam.frame();
   EXPECT_TRUE(b.discontinuity);
-  EXPECT_EQ(b.ts_us, kUnixUs + 33'333);
-  EXPECT_TRUE(c.synced());
-  EXPECT_EQ(c.map(9000, 0).ts_us, kUnixUs + 100'000);
+  EXPECT_GT(b.ts_us, last);
+}
+
+// 카메라 수정 발진기가 ±100 ppm 틀려도 1시간 동안 ts 가 서버 시각(앵커 + 진짜 경과)에서 50 ms 안에 있다.
+class RtpClockDrift : public ::testing::TestWithParam<double> {};
+
+TEST_P(RtpClockDrift, FollowsCameraCrystalWithin50msForOneHour) {
+  Cam cam(GetParam());
+  int64_t anchor = 0, prev = 0, worst = 0;
+  size_t bad = 0, disc = 0;
+  for (int i = 0; i < 30 * 3600; ++i) {
+    auto m = cam.frame();
+    if (i == 0) anchor = m.ts_us - cam.last_t;
+    else {
+      bad += m.ts_us <= prev;
+      disc += m.discontinuity;
+    }
+    prev = m.ts_us;
+    worst = std::max<int64_t>(worst, std::llabs(m.ts_us - (anchor + cam.last_t)));
+  }
+  EXPECT_EQ(bad, 0u);
+  EXPECT_EQ(disc, 0u);
+  EXPECT_LT(worst, 50'000) << "보정하지 않으면 360 ms";
+}
+
+INSTANTIATE_TEST_SUITE_P(Ppm, RtpClockDrift, ::testing::Values(100.0, -100.0),
+                         [](const auto& info) { return info.param > 0 ? std::string("fast") : std::string("slow"); });
+
+TEST(RtpClock, ServerClockStepBackStaysMonotonic) {
+  Cam cam;
+  int64_t prev = 0;
+  size_t bad = 0, disc = 0;
+  for (int i = 0; i < 600; ++i) {
+    if (i == 300) cam.wall_step = -2'000'000;  // 서버 시계를 2초 되돌렸다(단조 시계는 그대로)
+    auto m = cam.frame();
+    if (i > 0) {
+      bad += m.ts_us <= prev;
+      disc += m.discontinuity;
+    }
+    prev = m.ts_us;
+  }
+  EXPECT_EQ(bad, 0u);
+  EXPECT_EQ(disc, 0u);  // 세션 안에서는 불연속이 아니다
+  // 그 뒤 RTP 가 뛰어 다시 앵커를 잡으면 새 앵커(서버 시각)가 앞 시각보다 이르다 → 이어 붙이고 CLOCK_UNSYNCED
+  cam.rtp_offset += 5 * 90000;
+  auto j = cam.frame();
+  EXPECT_TRUE(j.discontinuity);
+  EXPECT_GT(j.ts_us, prev);
+  EXPECT_TRUE(j.clock_unsynced);
+  prev = j.ts_us;
+  // slew(미디어 1초당 1 ms)로 서버 시각을 따라잡으면 CLOCK_UNSYNCED 가 풀린다(약 2초 → 약 2,000초).
+  bool unsynced = true;
+  for (int i = 0; i < 30 * 2400 && unsynced; ++i) {
+    auto m = cam.frame();
+    bad += m.ts_us <= prev;
+    disc += m.discontinuity;
+    prev = m.ts_us;
+    unsynced = m.clock_unsynced;
+  }
+  EXPECT_EQ(bad, 0u);
+  EXPECT_EQ(disc, 0u);
+  EXPECT_FALSE(unsynced);
+  EXPECT_NEAR(static_cast<double>(prev), static_cast<double>(cam.last_wall), 50'000.0);
+}
+
+TEST(RtpClock, NewSessionStartsAfterPreviousSessionLastTimestamp) {
+  RtpClock c(90000, kUnixUs + 1'000'000);  // 앞 세션이 1초 뒤 시각까지 냈다(그사이 서버 시계가 뒤로 갔다)
+  auto a = c.map(0, kUnixUs, 0);
+  EXPECT_TRUE(a.discontinuity);
+  EXPECT_GT(a.ts_us, kUnixUs + 1'000'000);
+  EXPECT_TRUE(a.clock_unsynced);
+  RtpClock d(90000, kUnixUs - 1'000'000);
+  auto b = d.map(0, kUnixUs, 0);
+  EXPECT_EQ(b.ts_us, kUnixUs);
+  EXPECT_FALSE(b.clock_unsynced);
+}
+
+// 오디오 ts = 비디오 앵커 + 두 트랙의 SR 로 얻은 오프셋(R2.4)
+TEST(RtpClock, AudioFollowsVideoAnchorThroughSenderReports) {
+  const int64_t now0 = kUnixUs + 300'000;  // 카메라 시계가 서버보다 0.3초 늦다
+  RtpClock video(90000), audio(8000);
+  video.map(0, now0, 0);
+  EXPECT_FALSE(video.tsAtCameraUs(kUnixUs));  // SR 전
+  ASSERT_TRUE(video.onSenderReport(kNtp, 0, now0));     // 카메라 시각 kUnixUs = 비디오 RTP 0
+  ASSERT_TRUE(audio.onSenderReport(kNtp, 1000, now0));  // 같은 순간 = 오디오 RTP 1000
+  auto cam = audio.cameraUs(1000 + 8000);               // 오디오 1초 뒤
+  ASSERT_TRUE(cam);
+  EXPECT_EQ(*cam, kUnixUs + 1'000'000);
+  EXPECT_EQ(video.tsAtCameraUs(*cam), now0 + 1'000'000);
+  EXPECT_EQ(video.skewMs(), -300);
+}
+
+TEST(RtpClock, RtpTimestampWrapIsContinuous) {
+  RtpClock c(90000);
+  auto a = c.map(0xFFFFF000u, 1'000'000, 1'000'000);
+  auto b = c.map(0x00000BB8u, 1'080'000, 1'080'000);  // 7096 틱 뒤, 32비트 감김
+  EXPECT_FALSE(b.discontinuity);
+  EXPECT_EQ(b.ts_us - a.ts_us, (0x100000000ll - 0xFFFFF000ll + 0xBB8) * 1'000'000 / 90000);
 }
 
 TEST(Rtcp, NtpEraRollover) {
@@ -132,14 +245,6 @@ TEST(Rtcp, ReceptionStatsFollowSequenceRestart) {
   EXPECT_EQ(st.lost(), 0u);
   auto rr = st.buildReceiverReport(1, 2, 6'000'000);
   EXPECT_EQ(be32(rr, 16), 40002u);
-}
-
-TEST(Rtcp, RtpTimestampWrapIsContinuous) {
-  RtpClock c(90000);
-  auto a = c.map(0xFFFFF000u, 1'000'000);
-  auto b = c.map(0x00000BB8u, 1'000'000);  // 7096 틱 뒤, 32비트 감김
-  EXPECT_FALSE(b.discontinuity);
-  EXPECT_EQ(b.ts_us - a.ts_us, (0x100000000ll - 0xFFFFF000ll + 0xBB8) * 1'000'000 / 90000);
 }
 
 TEST(Rtcp, ReceiverReport) {
