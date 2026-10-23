@@ -1,0 +1,546 @@
+#include "db/database.h"
+
+#include <sqlite3.h>
+
+#include <algorithm>
+#include <stdexcept>
+
+#include "nvrcore/dto.h"
+#include "nvrcore/encoding.h"
+#include "nvrcore/time.h"
+
+namespace nvr::server::db {
+
+using nlohmann::json;
+
+namespace {
+
+// 마이그레이션 — PRAGMA user_version 이 곧 적용한 개수다. 한번 나간 항목은 고치지 않고 뒤에 더한다.
+const char* const kMigrations[] = {
+    R"SQL(
+CREATE TABLE cameras (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL, description TEXT, enabled INTEGER DEFAULT 1,
+  region_id TEXT REFERENCES regions(id),
+  host TEXT NOT NULL, http_port INTEGER DEFAULT 80, onvif_url TEXT,
+  username TEXT, password_enc BLOB,
+  vendor TEXT, model TEXT, firmware TEXT, serial TEXT, hardware_id TEXT, mac TEXT, endpoint_ref TEXT,
+  onvif_profiles TEXT,
+  services TEXT,
+  capabilities TEXT,
+  media_profiles TEXT,
+  record_profile TEXT, live_profile TEXT,
+  recording TEXT,
+  rtsp_transport TEXT DEFAULT 'tcp',
+  rtsp_cache TEXT,
+  time_offset_ms INTEGER DEFAULT 0,
+  probe_state TEXT, probed_us INTEGER,
+  geo_lat REAL, geo_lng REAL, map_id TEXT, map_x REAL, map_y REAL,
+  created_us INTEGER, updated_us INTEGER
+);
+CREATE TABLE regions(id TEXT PRIMARY KEY, parent_id TEXT, name TEXT NOT NULL, sort INTEGER DEFAULT 0);
+CREATE TABLE "groups"(id TEXT PRIMARY KEY, name TEXT NOT NULL, sort INTEGER DEFAULT 0);
+CREATE TABLE group_members(group_id TEXT, camera_id TEXT, sort INTEGER DEFAULT 0, PRIMARY KEY(group_id, camera_id));
+CREATE TABLE users(id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, display_name TEXT, password_hash TEXT,
+  must_change_password INTEGER DEFAULT 0, enabled INTEGER DEFAULT 1, password_changed_us INTEGER,
+  created_us INTEGER, updated_us INTEGER);
+CREATE TABLE roles(id TEXT PRIMARY KEY, name TEXT, builtin INTEGER DEFAULT 0, profile TEXT);
+CREATE TABLE user_roles(user_id TEXT, role_id TEXT, PRIMARY KEY(user_id, role_id));
+CREATE TABLE layouts(user_id TEXT PRIMARY KEY, version INTEGER, json TEXT, updated_us INTEGER);
+CREATE TABLE event_targets(id TEXT PRIMARY KEY, kind TEXT, config TEXT);
+CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE sessions(token_hash TEXT PRIMARY KEY, user_id TEXT, created_us INTEGER, last_seen_us INTEGER, ip TEXT);
+CREATE TABLE user_lockout(user_id TEXT PRIMARY KEY, failed_count INTEGER, locked_until_us INTEGER);
+CREATE TABLE audit(id INTEGER PRIMARY KEY AUTOINCREMENT, ts_us INTEGER, user_id TEXT, username TEXT, action TEXT,
+  target TEXT, detail TEXT, ip TEXT, chain BLOB);
+CREATE TABLE oplog(seq INTEGER PRIMARY KEY, epoch INTEGER, ts_us INTEGER, "table" TEXT, op TEXT, pk TEXT, json TEXT);
+CREATE TABLE cluster_state(key TEXT PRIMARY KEY, value TEXT);
+CREATE INDEX regions_parent ON regions(parent_id);
+CREATE INDEX group_members_camera ON group_members(camera_id);
+CREATE INDEX sessions_user ON sessions(user_id);
+CREATE INDEX audit_ts ON audit(ts_us);
+)SQL",
+};
+
+const std::vector<std::string> kReplicated = {"cameras", "regions",  "groups",        "group_members", "users",
+                                              "roles",   "user_roles", "layouts", "event_targets", "settings"};
+
+// loadSnapshot 뒤에는 oplog 를 비우므로 lastSeq 의 바닥을 따로 둔다.
+constexpr const char* kBaseSeqKey = "oplog_base_seq";
+constexpr const char* kEpochKey = "epoch";
+
+std::string quoteId(const std::string& id) { return "\"" + id + "\""; }
+
+[[noreturn]] void fail(sqlite3* db, const std::string& what) {
+  throw std::runtime_error("nvr.db " + what + ": " + (db ? sqlite3_errmsg(db) : "열리지 않음"));
+}
+
+class Stmt {
+ public:
+  Stmt(sqlite3* db, const std::string& sql) : db_(db) {
+    if (sqlite3_prepare_v2(db, sql.c_str(), static_cast<int>(sql.size()), &st_, nullptr) != SQLITE_OK)
+      fail(db, "prepare(" + sql + ")");
+  }
+  ~Stmt() { sqlite3_finalize(st_); }
+  Stmt(const Stmt&) = delete;
+  Stmt& operator=(const Stmt&) = delete;
+
+  void bind(int i, const json& v) {
+    int rc = SQLITE_OK;
+    switch (v.type()) {
+      case json::value_t::null:
+      case json::value_t::discarded:
+        rc = sqlite3_bind_null(st_, i);
+        break;
+      case json::value_t::boolean:
+        rc = sqlite3_bind_int64(st_, i, v.get<bool>() ? 1 : 0);
+        break;
+      case json::value_t::number_integer:
+      case json::value_t::number_unsigned:
+        rc = sqlite3_bind_int64(st_, i, v.get<int64_t>());
+        break;
+      case json::value_t::number_float:
+        rc = sqlite3_bind_double(st_, i, v.get<double>());
+        break;
+      case json::value_t::string: {
+        const auto& s = v.get_ref<const std::string&>();
+        rc = sqlite3_bind_text(st_, i, s.data(), static_cast<int>(s.size()), SQLITE_TRANSIENT);
+        break;
+      }
+      case json::value_t::binary: {
+        const auto& b = v.get_binary();
+        rc = sqlite3_bind_blob(st_, i, b.data(), static_cast<int>(b.size()), SQLITE_TRANSIENT);
+        break;
+      }
+      case json::value_t::object:
+        if (v.size() == 1 && v.contains("$b64") && v["$b64"].is_string()) {
+          auto bytes = nvr::base64Decode(v["$b64"].get<std::string>());
+          if (!bytes) throw std::invalid_argument("nvr.db: $b64 값이 base64 가 아니다");
+          rc = sqlite3_bind_blob(st_, i, bytes->data(), static_cast<int>(bytes->size()), SQLITE_TRANSIENT);
+          break;
+        }
+        [[fallthrough]];
+      case json::value_t::array: {
+        // JSON 열에 객체를 그대로 넘긴 경우 — 문자열로 저장한다.
+        auto s = v.dump();
+        rc = sqlite3_bind_text(st_, i, s.data(), static_cast<int>(s.size()), SQLITE_TRANSIENT);
+        break;
+      }
+    }
+    if (rc != SQLITE_OK) fail(db_, "bind");
+  }
+
+  void bindAll(const std::vector<json>& params) {
+    for (size_t i = 0; i < params.size(); ++i) bind(static_cast<int>(i + 1), params[i]);
+  }
+
+  // SQLITE_ROW 면 true, DONE 이면 false
+  bool step() {
+    int rc = sqlite3_step(st_);
+    if (rc == SQLITE_ROW) return true;
+    if (rc == SQLITE_DONE) return false;
+    fail(db_, "step");
+  }
+
+  json row() const {
+    json r = json::object();
+    int n = sqlite3_column_count(st_);
+    for (int i = 0; i < n; ++i) {
+      const char* name = sqlite3_column_name(st_, i);
+      switch (sqlite3_column_type(st_, i)) {
+        case SQLITE_INTEGER:
+          r[name] = static_cast<int64_t>(sqlite3_column_int64(st_, i));
+          break;
+        case SQLITE_FLOAT:
+          r[name] = sqlite3_column_double(st_, i);
+          break;
+        case SQLITE_TEXT:
+          r[name] = std::string(reinterpret_cast<const char*>(sqlite3_column_text(st_, i)),
+                                static_cast<size_t>(sqlite3_column_bytes(st_, i)));
+          break;
+        case SQLITE_BLOB: {
+          auto p = static_cast<const uint8_t*>(sqlite3_column_blob(st_, i));
+          auto n_bytes = static_cast<size_t>(sqlite3_column_bytes(st_, i));
+          r[name] = {{"$b64", nvr::base64Encode(std::span<const uint8_t>(p, n_bytes))}};
+          break;
+        }
+        default:
+          r[name] = nullptr;
+      }
+    }
+    return r;
+  }
+
+ private:
+  sqlite3* db_;
+  sqlite3_stmt* st_ = nullptr;
+};
+
+void execScript(sqlite3* db, const char* sql) {
+  char* err = nullptr;
+  if (sqlite3_exec(db, sql, nullptr, nullptr, &err) != SQLITE_OK) {
+    std::string msg = err ? err : "?";
+    sqlite3_free(err);
+    throw std::runtime_error(std::string("nvr.db 실행 실패: ") + msg);
+  }
+}
+
+std::string pkWhere(const std::vector<std::string>& pk) {
+  std::string w;
+  for (size_t i = 0; i < pk.size(); ++i) w += (i ? " AND " : "") + quoteId(pk[i]) + "=?";
+  return w;
+}
+
+std::vector<json> pkValues(const std::string& table, const std::vector<std::string>& pk_cols, const json& pk) {
+  std::vector<json> vals;
+  for (const auto& k : pk_cols) {
+    if (!pk.is_object() || !pk.contains(k) || pk[k].is_null())
+      throw std::invalid_argument("nvr.db: " + table + " PK 가 없다: " + k);
+    vals.push_back(pk[k]);
+  }
+  return vals;
+}
+
+json parseMaybe(const json& v) {
+  if (v.is_string()) return json::parse(v.get<std::string>(), nullptr, false);
+  return v;
+}
+
+}  // namespace
+
+void to_json(json& j, const OplogEntry& e) {
+  j = {{"seq", e.seq}, {"epoch", e.epoch}, {"ts_us", e.ts_us}, {"table", e.table},
+       {"op", e.op},   {"pk", e.pk},       {"json", e.row}};
+}
+
+void from_json(const json& j, OplogEntry& e) {
+  e = OplogEntry{};
+  e.seq = j.value("seq", int64_t{0});
+  e.epoch = j.value("epoch", int64_t{0});
+  e.ts_us = j.value("ts_us", int64_t{0});
+  e.table = j.value("table", std::string{});
+  e.op = j.value("op", std::string{});
+  if (auto it = j.find("pk"); it != j.end()) e.pk = parseMaybe(*it);
+  if (auto it = j.find("json"); it != j.end()) e.row = parseMaybe(*it);
+}
+
+std::unique_ptr<Database> Database::open(const std::filesystem::path& path) {
+  std::unique_ptr<Database> d(new Database());
+  // UTF-8 경로 — Windows 의 path::string() 은 ANSI 라 한글 폴더에서 깨진다.
+  auto u8 = path.u8string();
+  std::string p(u8.begin(), u8.end());
+  if (sqlite3_open_v2(p.c_str(), &d->db_, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
+                      nullptr) != SQLITE_OK)
+    fail(d->db_, "열기(" + p + ")");
+  sqlite3_busy_timeout(d->db_, 5000);
+  execScript(d->db_, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=OFF;");
+  d->migrate();
+  d->loadTableInfo();
+  d->seed();
+  return d;
+}
+
+Database::~Database() {
+  if (db_) sqlite3_close_v2(db_);
+}
+
+sqlite3* Database::handle() { return db_; }
+std::recursive_mutex& Database::mutex() { return mu_; }
+
+const std::vector<std::string>& Database::replicatedTables() { return kReplicated; }
+
+void Database::migrate() {
+  std::lock_guard lk(mu_);
+  int version = static_cast<int>(query("PRAGMA user_version")[0]["user_version"].get<int64_t>());
+  constexpr int kCount = static_cast<int>(std::size(kMigrations));
+  for (int v = version; v < kCount; ++v) {
+    transaction([&](Database&) {
+      execScript(db_, kMigrations[v]);
+      execScript(db_, ("PRAGMA user_version=" + std::to_string(v + 1)).c_str());
+    });
+  }
+}
+
+void Database::seed() {
+  using nvr::dto::CameraRule;
+  using nvr::dto::RoleProfile;
+  namespace perm = nvr::perm;
+  auto profile = [](std::string id, std::string name, std::vector<std::string> global, uint32_t allow_all) {
+    RoleProfile p;
+    p.id = std::move(id);
+    p.name = std::move(name);
+    p.builtin = true;
+    p.global = std::move(global);
+    if (allow_all) p.camera_rules.push_back(CameraRule{"all", "", allow_all, 0});
+    return p;
+  };
+  // PRD R8.3 기본 프로파일 — 관리자와 감사자는 나눈다(직무 분리).
+  const RoleProfile roles[] = {
+      profile("role-sysadmin", "시스템관리자", perm::kGlobalAll, perm::ALL),
+      profile("role-secadmin", "보안관리자", {"user.manage", "role.manage", "audit.view"}, 0),
+      profile("role-operator", "운영자", {},
+              perm::LIVE | perm::PLAYBACK | perm::EXPORT | perm::PTZ | perm::EVENT | perm::BOOKMARK),
+      profile("role-monitor", "관제요원", {}, perm::LIVE | perm::PTZ | perm::EVENT),
+      profile("role-auditor", "감사자", {"audit.view"}, 0),
+  };
+  transaction([&](Database&) {
+    for (const auto& r : roles)
+      exec("INSERT OR IGNORE INTO roles(id, name, builtin, profile) VALUES(?, ?, 1, ?)",
+           {r.id, r.name, json(r).dump()});
+  });
+}
+
+void Database::loadTableInfo() {
+  std::lock_guard lk(mu_);
+  for (const auto& t : kReplicated) {
+    TableInfo ti;
+    std::vector<std::pair<int64_t, std::string>> pk;
+    for (const auto& c : query("PRAGMA table_info(" + quoteId(t) + ")")) {
+      ti.cols.push_back(c["name"].get<std::string>());
+      if (auto n = c["pk"].get<int64_t>(); n > 0) pk.emplace_back(n, c["name"].get<std::string>());
+    }
+    std::sort(pk.begin(), pk.end());
+    for (auto& [n, name] : pk) ti.pk.push_back(name);
+    tables_[t] = std::move(ti);
+  }
+}
+
+const Database::TableInfo& Database::info(const std::string& table) const {
+  auto it = tables_.find(table);
+  if (it == tables_.end()) throw std::invalid_argument("nvr.db: 복제 테이블이 아니다: " + table);
+  return it->second;
+}
+
+std::vector<json> Database::query(const std::string& sql, const std::vector<json>& params) {
+  std::lock_guard lk(mu_);
+  Stmt st(db_, sql);
+  st.bindAll(params);
+  std::vector<json> rows;
+  while (st.step()) rows.push_back(st.row());
+  return rows;
+}
+
+int Database::exec(const std::string& sql, const std::vector<json>& params) {
+  std::lock_guard lk(mu_);
+  Stmt st(db_, sql);
+  st.bindAll(params);
+  while (st.step()) {
+  }
+  return sqlite3_changes(db_);
+}
+
+int64_t Database::lastInsertRowid() {
+  std::lock_guard lk(mu_);
+  return sqlite3_last_insert_rowid(db_);
+}
+
+void Database::transaction(const std::function<void(Database&)>& fn) {
+  std::vector<Change> fire;
+  {
+    std::lock_guard lk(mu_);
+    if (depth_ > 0) {
+      fn(*this);
+      return;
+    }
+    execScript(db_, "BEGIN IMMEDIATE");
+    depth_ = 1;
+    try {
+      fn(*this);
+      execScript(db_, "COMMIT");
+    } catch (...) {
+      depth_ = 0;
+      pending_.clear();
+      sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
+      throw;
+    }
+    depth_ = 0;
+    fire.swap(pending_);
+  }
+  notify(fire);
+}
+
+void Database::writeRow(const std::string& table, const json& row) {
+  const auto& ti = info(table);
+  if (!row.is_object()) throw std::invalid_argument("nvr.db: 행은 객체여야 한다");
+  std::vector<std::string> cols;
+  std::vector<json> vals;
+  for (const auto& [k, v] : row.items()) {
+    if (std::find(ti.cols.begin(), ti.cols.end(), k) == ti.cols.end())
+      throw std::invalid_argument("nvr.db: " + table + " 에 없는 열: " + k);
+    cols.push_back(k);
+    vals.push_back(v);
+  }
+
+  // ON CONFLICT DO UPDATE 는 INSERT 쪽 NOT NULL 검사에 먼저 걸리므로, 일부 열만 고치는 경우를 위해 UPDATE 를 먼저 한다.
+  const auto key = pkValues(table, ti.pk, row);
+  std::vector<json> set_vals;
+  std::string set;
+  for (size_t i = 0; i < cols.size(); ++i) {
+    if (std::find(ti.pk.begin(), ti.pk.end(), cols[i]) != ti.pk.end()) continue;
+    set += (set.empty() ? "" : ",") + quoteId(cols[i]) + "=?";
+    set_vals.push_back(vals[i]);
+  }
+  if (!set.empty()) {
+    set_vals.insert(set_vals.end(), key.begin(), key.end());
+    if (exec("UPDATE " + quoteId(table) + " SET " + set + " WHERE " + pkWhere(ti.pk), set_vals) > 0) return;
+  } else if (!query("SELECT 1 AS x FROM " + quoteId(table) + " WHERE " + pkWhere(ti.pk), key).empty()) {
+    return;
+  }
+  std::string sql = "INSERT INTO " + quoteId(table) + "(", qs;
+  for (size_t i = 0; i < cols.size(); ++i) {
+    sql += (i ? "," : "") + quoteId(cols[i]);
+    qs += i ? ",?" : "?";
+  }
+  exec(sql + ") VALUES(" + qs + ")", vals);
+}
+
+void Database::deleteRow(const std::string& table, const json& pk) {
+  const auto& ti = info(table);
+  exec("DELETE FROM " + quoteId(table) + " WHERE " + pkWhere(ti.pk), pkValues(table, ti.pk, pk));
+}
+
+json Database::readRow(const std::string& table, const json& pk) {
+  const auto& ti = info(table);
+  auto rows = query("SELECT * FROM " + quoteId(table) + " WHERE " + pkWhere(ti.pk), pkValues(table, ti.pk, pk));
+  return rows.empty() ? json(nullptr) : rows[0];
+}
+
+void Database::appendOplog(int64_t seq, int64_t epoch, int64_t ts_us, const std::string& table, const std::string& op,
+                           const json& pk, const json& row) {
+  exec("INSERT OR REPLACE INTO oplog(seq, epoch, ts_us, \"table\", op, pk, json) VALUES(?,?,?,?,?,?,?)",
+       {seq, epoch, ts_us, table, op, pk.dump(), row.dump()});
+}
+
+void Database::upsert(const std::string& table, const json& row) {
+  transaction([&](Database&) {
+    writeRow(table, row);
+    json pk = json::object();
+    for (const auto& k : info(table).pk) pk[k] = row[k];
+    // 일부 열만 고친 경우에도 복제 쪽이 같은 행을 갖도록 oplog 에는 쓴 뒤의 행 전체를 남긴다.
+    appendOplog(lastSeq() + 1, epoch(), nvr::nowUs(), table, "upsert", pk, readRow(table, pk));
+    pending_.push_back({table, "upsert", pk});
+  });
+}
+
+void Database::remove(const std::string& table, const json& pk) {
+  transaction([&](Database&) {
+    json key = json::object();
+    for (const auto& k : info(table).pk) key[k] = pkValues(table, {k}, pk)[0];
+    deleteRow(table, key);
+    appendOplog(lastSeq() + 1, epoch(), nvr::nowUs(), table, "delete", key, nullptr);
+    pending_.push_back({table, "delete", key});
+  });
+}
+
+int64_t Database::lastSeq() {
+  std::lock_guard lk(mu_);
+  auto r = query("SELECT MAX(seq) AS s FROM oplog");
+  int64_t s = r[0]["s"].is_null() ? 0 : r[0]["s"].get<int64_t>();
+  auto base = localGet(kBaseSeqKey);
+  return std::max(s, base.empty() ? int64_t{0} : std::stoll(base));
+}
+
+int64_t Database::epoch() {
+  auto v = localGet(kEpochKey);
+  return v.empty() ? 0 : std::stoll(v);
+}
+
+void Database::setEpoch(int64_t epoch) { localSet(kEpochKey, std::to_string(epoch)); }
+
+std::vector<OplogEntry> Database::oplogAfter(int64_t seq, int limit) {
+  std::vector<OplogEntry> out;
+  for (const auto& r : query("SELECT seq, epoch, ts_us, \"table\", op, pk, json FROM oplog WHERE seq > ? "
+                             "ORDER BY seq LIMIT ?",
+                             {seq, limit})) {
+    OplogEntry e;
+    e.seq = r["seq"].get<int64_t>();
+    e.epoch = r["epoch"].is_null() ? 0 : r["epoch"].get<int64_t>();
+    e.ts_us = r["ts_us"].is_null() ? 0 : r["ts_us"].get<int64_t>();
+    e.table = r["table"].get<std::string>();
+    e.op = r["op"].get<std::string>();
+    e.pk = parseMaybe(r["pk"]);
+    e.row = parseMaybe(r["json"]);
+    out.push_back(std::move(e));
+  }
+  return out;
+}
+
+void Database::applyReplicated(const OplogEntry& e) {
+  transaction([&](Database&) {
+    if (e.op == "upsert") {
+      if (!e.row.is_object()) throw std::invalid_argument("nvr.db: oplog upsert 에 행이 없다");
+      writeRow(e.table, e.row);
+    } else if (e.op == "delete") {
+      deleteRow(e.table, e.pk);
+    } else {
+      throw std::invalid_argument("nvr.db: 모르는 oplog op: " + e.op);
+    }
+    appendOplog(e.seq, e.epoch, e.ts_us, e.table, e.op, e.pk, e.row);
+    pending_.push_back({e.table, e.op, e.pk});
+  });
+}
+
+json Database::snapshot() {
+  std::lock_guard lk(mu_);
+  json tables = json::object();
+  for (const auto& t : kReplicated) tables[t] = query("SELECT * FROM " + quoteId(t));
+  return {{"seq", lastSeq()}, {"epoch", epoch()}, {"tables", std::move(tables)}};
+}
+
+void Database::loadSnapshot(const json& snap) {
+  transaction([&](Database&) {
+    const json& tables = snap.at("tables");
+    for (const auto& t : kReplicated) {
+      exec("DELETE FROM " + quoteId(t));
+      if (auto it = tables.find(t); it != tables.end())
+        for (const auto& row : *it) writeRow(t, row);
+      pending_.push_back({t, "snapshot", nullptr});
+    }
+    // 스냅숏 이후의 oplog 를 그대로 이어 받도록 seq · epoch 를 원본에 맞춘다.
+    exec("DELETE FROM oplog");
+    localSet(kBaseSeqKey, std::to_string(snap.value("seq", int64_t{0})));
+    setEpoch(snap.value("epoch", int64_t{0}));
+  });
+}
+
+int Database::subscribe(std::function<void(const Change&)> fn) {
+  std::lock_guard lk(subs_mu_);
+  int id = next_sub_++;
+  subs_[id] = std::move(fn);
+  return id;
+}
+
+void Database::unsubscribe(int id) {
+  std::lock_guard lk(subs_mu_);
+  subs_.erase(id);
+}
+
+void Database::notify(const std::vector<Change>& changes) {
+  if (changes.empty()) return;
+  std::vector<std::function<void(const Change&)>> subs;
+  {
+    std::lock_guard lk(subs_mu_);
+    for (const auto& [id, fn] : subs_) subs.push_back(fn);
+  }
+  for (const auto& c : changes)
+    for (const auto& fn : subs) {
+      try {
+        fn(c);
+      } catch (...) {
+        // 구독자의 실패가 쓰기(이미 커밋됨)를 되돌리지 않는다.
+      }
+    }
+}
+
+std::string Database::localGet(const std::string& key) {
+  auto r = query("SELECT value FROM cluster_state WHERE key=?", {key});
+  if (r.empty() || r[0]["value"].is_null()) return {};
+  return r[0]["value"].get<std::string>();
+}
+
+void Database::localSet(const std::string& key, const std::string& value) {
+  exec("INSERT INTO cluster_state(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+       {key, value});
+}
+
+}  // namespace nvr::server::db
