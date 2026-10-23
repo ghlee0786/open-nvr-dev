@@ -5,6 +5,7 @@
 #include <atomic>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 
 #include <kcrypto/kcrypto.h>
@@ -40,6 +41,7 @@ struct Module {
   kc_rc (*init)() = nullptr;
   kc_state (*state)() = nullptr;
   const char* (*lastError)() = nullptr;
+  size_t (*report)(kc_selftest_item*, size_t) = nullptr;
 
   explicit Module(const fs::path& p) {
 #ifdef _WIN32
@@ -53,6 +55,13 @@ struct Module {
     init = reinterpret_cast<kc_rc (*)()>(sym("kc_init"));
     state = reinterpret_cast<kc_state (*)()>(sym("kc_get_state"));
     lastError = reinterpret_cast<const char* (*)()>(sym("kc_last_error"));
+    report = reinterpret_cast<size_t (*)(kc_selftest_item*, size_t)>(sym("kc_selftest_report"));
+  }
+  // 자가시험 결과 표의 마지막 항목(무결성 시험) 결과.
+  int integrityResult() const {
+    kc_selftest_item items[32];
+    const size_t n = report(items, 32);
+    return n > 0 && n <= 32 ? items[n - 1].result : -2;
   }
   ~Module() {
 #ifdef _WIN32
@@ -111,6 +120,34 @@ TEST_F(Integrity, CopyWithSameHmacPasses) {
   EXPECT_EQ(m.init(), KC_OK);
   EXPECT_EQ(m.state(), KC_STATE_APPROVED);
   EXPECT_STREQ(m.lastError(), "");
+  EXPECT_EQ(m.integrityResult(), 1);
+}
+
+// 모듈 파일 사본의 1바이트를 바꾸면(기준값은 원본 것) 무결성 시험이 잡는다: STRICT 는 ERROR, 개발 빌드는 경고.
+// 바꾸는 곳은 형상 식별 문자열("approved-only")의 한 글자라 모듈은 그대로 올라온다.
+TEST_F(Integrity, TamperedModuleByteIsDetected) {
+  fs::copy_file(hmacOf(src_), hmacOf(copy_));
+  {
+    std::fstream f(copy_, std::ios::in | std::ios::out | std::ios::binary);
+    std::string bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    const size_t at = bytes.find("approved-only");
+    ASSERT_NE(at, std::string::npos);
+    f.clear();  // 끝까지 읽어 선 eofbit 를 지워야 쓸 수 있다
+    f.seekp(static_cast<std::streamoff>(at));
+    f.put('A');
+    ASSERT_TRUE(f.good());
+  }
+  Module m(copy_);
+  ASSERT_NE(m.init, nullptr);
+#ifdef KC_STRICT_INTEGRITY
+  EXPECT_EQ(m.init(), KC_ERR_SELFTEST);
+  EXPECT_EQ(m.state(), KC_STATE_ERROR);
+#else
+  EXPECT_EQ(m.init(), KC_OK);  // 개발 빌드는 경고만
+  EXPECT_EQ(m.state(), KC_STATE_APPROVED);
+#endif
+  EXPECT_NE(std::string(m.lastError()).find("무결성"), std::string::npos) << m.lastError();
+  EXPECT_EQ(m.integrityResult(), 0);
 }
 
 TEST_F(Integrity, TamperedOrMissingHmacIsDetected) {
@@ -134,5 +171,6 @@ TEST_F(Integrity, TamperedOrMissingHmacIsDetected) {
     EXPECT_EQ(m.state(), KC_STATE_APPROVED);
 #endif
     EXPECT_NE(std::string(m.lastError()).find("무결성"), std::string::npos) << m.lastError();
+    EXPECT_EQ(m.integrityResult(), 0);
   }
 }

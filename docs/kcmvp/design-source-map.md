@@ -4,10 +4,14 @@
 
 | 설계 요소 | 소스 · 함수 | 시험 |
 |---|---|---|
-| 모듈 경계 · 공개 심볼 | `CMakeLists.txt`(`kcrypto` SHARED · `kcrypto_algo` OBJECT · visibility hidden) · `include/kcrypto/kcrypto.h` 의 `KC_API` | `dumpbin /exports kcrypto.dll` → 내보내기 20개(C 함수 19 + 시험 훅) |
-| 형상 식별 | `src/module.cpp`: `kc_module_info` · `CMakeLists.txt`: `_kc_version` · `KC_BUILD_ID` | `KcApi.ModuleInfoIdentifiesBuild` |
+| 모듈 경계 · 공개 심볼 | `CMakeLists.txt`(`kcrypto_add_module` → `kcrypto` SHARED · `kcrypto_algo` OBJECT · visibility hidden) · `include/kcrypto/kcrypto.h` 의 `KC_API` | ctest `kcrypto_module_exports`(`tests/check_module.cmake`: `dumpbin /exports` = 헤더 함수 21개, 시험 훅 문자열 없음) |
+| 같은 모듈을 쓰는 실행 파일 | `kcrypto.dll` 하나를 nvr-server · nvr-export 가 동적으로 불러온다 | ctest `kcrypto_module_loaded_by_nvr-server` · `…_nvr-export`(`dumpbin /dependents`) |
+| 시험 훅 분리 | `CMakeLists.txt`: `kcrypto_testhooks`(같은 소스 + `NVR_TEST_HOOKS`, 다른 DLL 이름) · `include/kcrypto/kcrypto_test.h` · `src/internal.h`: `injected()`(운영 빌드는 상수 0) | `kcrypto_module_exports` · `tests/test_state.cpp` |
+| STRICT 무결성 | `CMakeLists.txt`: `KC_STRICT_GENEX`(`Release` 또는 `KC_STRICT_INTEGRITY=ON`) · `src/module.cpp`: `integrityPasses` | `Integrity.*` |
+| 형상 식별 | `src/module.cpp`: `kc_module_info`(끝에 `strict` · `dev`) · `CMakeLists.txt`: `_kc_version` · `KC_BUILD_ID` | `KcApi.ModuleInfoIdentifiesBuild` |
+| 자가시험 항목별 결과 | `src/selftest.cpp`: `kKats` · `kKatNames` · `runKats` · `src/module.cpp`: `g_selftest` · `selftestPasses` · `kc_selftest_report` | `KcApi.SelftestReportListsEveryItem` · `KcState.KatFailureNamesFailedItems` |
 | 상태기계 | `src/module.cpp`: `g_state` · `kc_init` · `kc_selftest` · `enterError` · `approved` | `tests/test_state.cpp` |
-| 시동 · 수동 KAT | `src/selftest.cpp`: `runKats` · `blockKat` · `gcmKat` · `drbgKat` | `tests/test_state.cpp`(주입) |
+| 시동 · 수동 KAT | `src/selftest.cpp`: `runKats` · `blockKat` · `gcmKat` · `drbgKat` · `kat*`(항목마다 하나) | `tests/test_state.cpp`(주입) |
 | 무결성 시험 | `src/integrity.cpp`: `integrityMatches` · `modulePath` · `src/integrity_mac.cpp`: `fileHmacSha256` · `src/integrity_gen.cpp`(빌드 후 단계) | `tests/test_integrity.cpp` |
 | 엔트로피 · 건강 시험 | `src/entropy.cpp`: `osRandom` · `healthFeed` · `entropyStartup` · `entropyGet` | `Inject/InitFailure.*/Entropy` |
 | 운영 DRBG · 연속 시험 · 재시드 | `src/module.cpp`: `seedDrbg` · `drbgOutput` · `continuousOk` · `kc_random` | `KcApi.RandomProducesDistinctOutput` · `tests/test_state.cpp` |
@@ -22,8 +26,10 @@
 | ECDH 키 검증 | `src/p256.cpp`: `validPrivateKey` · `validPublicKey` · `onCurve` | `EcdhP256.RejectsInvalidKeys` |
 | ECDH 서비스 · 쌍 일치 시험 | `src/module.cpp`: `kc_ecdh_p256_keygen` · `kc_ecdh_p256_shared` | `EcdhP256.CApiAgreesAndMatchesCavp` |
 | KBKDF | `src/hmac.cpp`: `kbkdfHmacSha256Fixed` · `kbkdfHmacSha256` · `src/module.cpp`: `kc_kbkdf_hmac_sha256` | `Kbkdf.CavpCounterHmacSha256` · `Kbkdf.CApiFixedInputLayout` |
+| 파일 키 컨텍스트 | `src/module.cpp`: `kc_aead_new_derived` · `newAead` · `include/kcrypto/aead_context.hpp`: `AeadContext::derived` | `Kbkdf.AeadNewDerived*` · `Kbkdf.AeadContextDerivedMatchesCApi` |
+| 호출자 쪽 키 보관 | `include/kcrypto/aead_context.hpp`(키 사본 없음) · `include/kcrypto/secret_bytes.hpp`(`SecretBytes`) | `AeadContext.HoldsNoKeyBytes` · `tests/test_secret_bytes.cpp` |
 | AEAD 서비스 · 컨텍스트 | `src/module.cpp`: `kc_aead_new` · `kc_aead_seal` · `kc_aead_open` · `kc_aead_free` · `kc_aead_encrypt` · `kc_aead_decrypt` | `tests/test_gcm.cpp` · `tests/test_api.cpp` |
 | 제로화 | `src/secure_zero.cpp`: `kcrypto::secureZero` · 각 클래스 `clear()` · `kc_secure_zero` | `tests/test_zeroize.cpp` |
-| 실패 주입 훅(시험 빌드) | `include/kcrypto/kcrypto_test.h` · `src/module.cpp`: `kc_test_inject_failure` | `tests/test_state.cpp` |
+| 실패 주입 훅(`kcrypto_testhooks` 만) | `include/kcrypto/kcrypto_test.h` · `src/module.cpp`: `kc_test_inject_failure`(`#ifdef NVR_TEST_HOOKS`) | `tests/test_state.cpp` |
 | 시험 벡터 응답 도구 | `tools/kcrypto_cavp.cpp` | ctest `kcrypto_cavp_sample` · `kcrypto_cavp_HMAC_DRBG`(`tests/cavp/`) |
-| 성능 측정 | `bench/kcrypto_bench.cpp` | ctest `kcrypto_bench_quick` |
+| 성능 측정 | `bench/kcrypto_bench.cpp`(첫 줄 CPU · 클럭 · 구현 경로, MB/s · µs/KB, 16 KB p50 · 200 KB p99, `--check` = R1.4 합격선) | ctest `kcrypto_bench_quick` |

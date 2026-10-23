@@ -33,8 +33,14 @@ KC_API kc_rc    kc_init(void);                 /* 자가시험 포함. 성공하
 KC_API kc_state kc_get_state(void);
 KC_API const char* kc_last_error(void);        /* 마지막 실패 사유(사람용) */
 KC_API kc_rc kc_selftest(void);                /* 운영 중 수동 재시험(관리 API 에서 호출) */
-/* 형상 식별(PRD R17.1): "kcrypto <버전> <빌드 식별자> <검증대상 모드>". 상태와 관계없이 부를 수 있다. */
+/* 형상 식별(PRD R17.1): "kcrypto <버전> <빌드 식별자> approved-only <strict 또는 dev>". 상태와 관계없이 부를 수 있다.
+ * strict = 무결성 시험 불일치가 ERROR(KC_STRICT_INTEGRITY, Release), dev = 경고만. */
 KC_API const char* kc_module_info(void);
+/* 자가시험 항목별 결과(PRD R1.2 표의 순서, 무결성 시험이 마지막). 마지막 kc_init · kc_selftest 의 결과이고
+ * 상태와 관계없이 부를 수 있다. name 은 모듈 안 상수 문자열(모듈이 올라와 있는 동안 유효)이다. */
+typedef struct { const char* name; int result; } kc_selftest_item; /* result: 1 통과 · 0 실패 · -1 아직 안 함 */
+/* 항목 수를 돌려주고 items 의 앞 cap 개를 채운다(items == NULL 이면 개수만). */
+KC_API size_t kc_selftest_report(kc_selftest_item* items, size_t cap);
 
 KC_API kc_rc kc_random(uint8_t* out, size_t n);                                    /* HMAC_DRBG */
 KC_API kc_rc kc_sha256(const uint8_t* m, size_t n, uint8_t out[32]);
@@ -64,6 +70,9 @@ KC_API kc_rc kc_ecdh_p256_shared(const uint8_t priv[32], const uint8_t peer_pub[
  * 고정 입력 = label || 0x00 || context || [outlen × 8]_32(빅 엔디언). 1 ≤ outlen < 2^29. */
 KC_API kc_rc kc_kbkdf_hmac_sha256(const uint8_t* key, size_t keylen, const uint8_t* label, size_t labellen,
                                   const uint8_t* context, size_t ctxlen, uint8_t* out, size_t outlen);
+/* KBKDF 로 suite 길이의 키를 유도해 바로 AEAD 컨텍스트를 만든다. 유도한 키는 모듈 밖으로 나가지 않는다(R2.2 파일 키). */
+KC_API kc_rc kc_aead_new_derived(kc_suite s, const uint8_t* kdk, size_t kdkn, const uint8_t* label, size_t ln,
+                                 const uint8_t* context, size_t cn, kc_aead_ctx** ctx);
 
 #ifdef __cplusplus
 }
