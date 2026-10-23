@@ -36,33 +36,51 @@ add_executable(kcrypto_integrity_gen src/integrity_gen.cpp)
 target_link_libraries(kcrypto_integrity_gen PRIVATE kcrypto_algo)
 set_target_properties(kcrypto_integrity_gen PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/tools)
 
-add_library(kcrypto SHARED
-  src/entropy.cpp
-  src/selftest.cpp
-  src/integrity.cpp
-  src/module.cpp)
-target_link_libraries(kcrypto PRIVATE kcrypto_algo)
-target_include_directories(kcrypto PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_compile_definitions(kcrypto PRIVATE
-  KCRYPTO_BUILD
-  KC_MODULE_VERSION="${_kc_version}"
-  KC_BUILD_ID="${_kc_build_id}")
-set_target_properties(kcrypto PROPERTIES
-  CXX_VISIBILITY_PRESET hidden
-  VISIBILITY_INLINES_HIDDEN ON)
-if(WIN32)
-  target_link_libraries(kcrypto PRIVATE bcrypt)
-else()
-  target_link_libraries(kcrypto PRIVATE ${CMAKE_DL_LIBS})
+# 무결성 시험 불일치를 ERROR 로 보는 빌드(PRD R17.1): Release 구성은 늘, 다른 구성은 KC_STRICT_INTEGRITY=ON 일 때.
+# 시험 대상도 같은 식을 써서 기대값(strict · dev)을 맞춘다.
+set(KC_STRICT_GENEX $<$<OR:$<CONFIG:Release>,$<BOOL:${KC_STRICT_INTEGRITY}>>:KC_STRICT_INTEGRITY>)
+
+# 모듈 경계(공유 라이브러리) 하나를 만든다. 운영 kcrypto 와 시험 훅 모듈 kcrypto_testhooks 가 같은 소스를 쓴다.
+function(kcrypto_add_module name)
+  add_library(${name} SHARED
+    src/entropy.cpp
+    src/selftest.cpp
+    src/integrity.cpp
+    src/module.cpp)
+  target_link_libraries(${name} PRIVATE kcrypto_algo)
+  target_include_directories(${name} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_compile_definitions(${name} PRIVATE
+    KCRYPTO_BUILD
+    KC_MODULE_VERSION="${_kc_version}"
+    KC_BUILD_ID="${_kc_build_id}"
+    ${KC_STRICT_GENEX})
+  set_target_properties(${name} PROPERTIES
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON)
+  if(WIN32)
+    target_link_libraries(${name} PRIVATE bcrypt)
+  else()
+    target_link_libraries(${name} PRIVATE ${CMAKE_DL_LIBS})
+  endif()
+  add_dependencies(${name} kcrypto_integrity_gen)
+  add_custom_command(TARGET ${name} POST_BUILD
+    COMMAND kcrypto_integrity_gen $<TARGET_FILE:${name}> $<TARGET_FILE:${name}>.hmac
+    COMMENT "${name} 무결성 기준값(.hmac) 기록"
+    VERBATIM)
+endfunction()
+
+# 운영 모듈 — 시험 훅(kc_test_inject_failure)이 없다.
+kcrypto_add_module(kcrypto)
+
+# 시험 훅 모듈(PRD R17.1): 이름이 다른 DLL 이라 운영 kcrypto 와 섞이지 않는다. 상태기계 시험만 링크한다.
+# NVR_TEST_HOOKS 는 cmake/ 의 빌드 옵션(release 프리셋은 OFF). 정의되지 않은 구성에서는 시험 빌드를 따른다.
+if(NOT DEFINED NVR_TEST_HOOKS)
+  set(NVR_TEST_HOOKS ${NVR_BUILD_TESTS})
 endif()
-if(KC_STRICT_INTEGRITY)
-  target_compile_definitions(kcrypto PRIVATE KC_STRICT_INTEGRITY)
+if(NVR_TEST_HOOKS)
+  kcrypto_add_module(kcrypto_testhooks)
+  target_compile_definitions(kcrypto_testhooks PUBLIC NVR_TEST_HOOKS)
 endif()
-add_dependencies(kcrypto kcrypto_integrity_gen)
-add_custom_command(TARGET kcrypto POST_BUILD
-  COMMAND kcrypto_integrity_gen $<TARGET_FILE:kcrypto> $<TARGET_FILE:kcrypto>.hmac
-  COMMENT "kcrypto 무결성 기준값(.hmac) 기록"
-  VERBATIM)
 
 add_executable(kcrypto_bench bench/kcrypto_bench.cpp)
 target_link_libraries(kcrypto_bench PRIVATE kcrypto kcrypto_algo)

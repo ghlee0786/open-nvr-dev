@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <cstring>
+#include <new>
 #include <random>
 #include <set>
 
@@ -139,7 +141,7 @@ TEST(Gcm, ContextApiTamperAadAndCiphertext) {
   kc_aead_free(ctx);
 }
 
-TEST(AeadContext, SealOpenMoveAndHmac) {
+TEST(AeadContext, SealOpenAndMove) {
   ASSERT_EQ(kc_init(), KC_OK);
   const auto& v = kctest::kLeaGcmKcmvp[4];  // LEA-256
   const auto k = hex(v.key), iv = hex(v.iv), a = hex(v.aad), p = hex(v.pt);
@@ -156,16 +158,65 @@ TEST(AeadContext, SealOpenMoveAndHmac) {
   EXPECT_EQ(back, p);
   EXPECT_EQ(ctx.seal(iv.data(), a.data(), a.size(), p.data(), p.size(), out.data(), tag), KC_ERR_PARAM);
 
-  const auto msg = kctest::bytes("NVRB0001 header");
-  uint8_t m1[32], m2[32];
-  ASSERT_EQ(moved.hmacSha256(msg.data(), msg.size(), m1), KC_OK);
-  ASSERT_EQ(kc_hmac_sha256(k.data(), k.size(), msg.data(), msg.size(), m2), KC_OK);
-  EXPECT_EQ(toHex(m1, 32), toHex(m2, 32));
-
   kcrypto::AeadContext assigned(KC_SUITE_ARIA128_GCM, k.data());
   assigned = std::move(moved);
   EXPECT_EQ(assigned.suite(), KC_SUITE_LEA256_GCM);
   EXPECT_EQ(assigned.open(iv.data(), a.data(), a.size(), out.data(), out.size(), back.data(), tag), KC_OK);
+}
+
+// PRD R1.3: AeadContext 는 원 키 사본을 들지 않는다 — 객체는 컨텍스트 포인터와 suite 뿐이고, 객체 메모리
+// 어디에도 키 바이트가 없다.
+TEST(AeadContext, HoldsNoKeyBytes) {
+  ASSERT_EQ(kc_init(), KC_OK);
+  static_assert(sizeof(kcrypto::AeadContext) <= sizeof(kc_aead_ctx*) + sizeof(kc_suite) + alignof(kc_aead_ctx*));
+  uint8_t key[32];
+  for (size_t i = 0; i < sizeof(key); ++i) key[i] = static_cast<uint8_t>(0xa5 ^ (i * 37));
+  for (const kc_suite s : {KC_SUITE_ARIA256_GCM, KC_SUITE_LEA128_GCM}) {
+    const size_t n = s == KC_SUITE_ARIA256_GCM ? 32 : 16;
+    alignas(kcrypto::AeadContext) unsigned char storage[sizeof(kcrypto::AeadContext)] = {};
+    auto* ctx = new (storage) kcrypto::AeadContext(s, key);
+    // 키에서 연속한 4바이트 조각이 하나라도 객체 메모리에 있으면 사본이다.
+    for (size_t off = 0; off + 4 <= n; ++off) {
+      for (size_t at = 0; at + 4 <= sizeof(storage); ++at) {
+        EXPECT_NE(std::memcmp(storage + at, key + off, 4), 0) << "키 조각 " << off << " 이 객체 " << at << " 에 있다";
+      }
+    }
+    ctx->~AeadContext();
+  }
+}
+
+// 옛 .nvb header_mac 어댑터(deprecated): 같은 키 컨텍스트끼리 같은 값, 다른 키 · 다른 메시지는 다른 값.
+TEST(AeadContext, DeprecatedHeaderMacAdapter) {
+  ASSERT_EQ(kc_init(), KC_OK);
+  const auto k1 = hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+  auto k2 = k1;
+  k2[0] ^= 1;
+  kcrypto::AeadContext a(KC_SUITE_ARIA256_GCM, k1.data()), b(KC_SUITE_ARIA256_GCM, k1.data()),
+      c(KC_SUITE_ARIA256_GCM, k2.data());
+  const auto msg = kctest::bytes("NVRB0001 header"), msg2 = kctest::bytes("NVRB0001 headeR");
+  uint8_t ma[32], mb[32], mc[32], md[32];
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#else
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+  ASSERT_EQ(a.hmacSha256(msg.data(), msg.size(), ma), KC_OK);
+  ASSERT_EQ(b.hmacSha256(msg.data(), msg.size(), mb), KC_OK);
+  ASSERT_EQ(c.hmacSha256(msg.data(), msg.size(), mc), KC_OK);
+  ASSERT_EQ(a.hmacSha256(msg2.data(), msg2.size(), md), KC_OK);
+  kcrypto::AeadContext moved(std::move(a));
+  EXPECT_EQ(a.hmacSha256(msg.data(), msg.size(), ma), KC_ERR_PARAM);
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#else
+#pragma GCC diagnostic pop
+#endif
+  EXPECT_EQ(toHex(ma, 32), toHex(mb, 32));
+  EXPECT_NE(toHex(ma, 32), toHex(mc, 32));
+  EXPECT_NE(toHex(ma, 32), toHex(md, 32));
+  EXPECT_NE(toHex(ma, 16), toHex(ma + 16, 16));
 }
 
 TEST(AeadContext, ThrowsOnBadSuite) {
