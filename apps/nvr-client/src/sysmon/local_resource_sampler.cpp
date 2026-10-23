@@ -320,7 +320,8 @@ void LocalResourceSampler::start(int interval_ms) {
       },
       this);
   thread_->setObjectName(QStringLiteral("nvr-sysmon"));
-  thread_->start(QThread::LowPriority);
+  // 보통 우선순위 — LowPriority 면 PC 가 바쁠 때 몇 분씩 돌지 못해 배지가 멈춘다. 표본 작업은 가볍다.
+  thread_->start();
 }
 
 void LocalResourceSampler::stop() {

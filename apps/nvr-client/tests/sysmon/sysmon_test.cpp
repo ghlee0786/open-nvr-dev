@@ -41,13 +41,6 @@ void expectWellFormed(const ResourceSnapshot& s) {
 
 QPointer<QThread> samplerThread(LocalResourceSampler& s) { return s.findChild<QThread*>(); }
 
-// 표본 스레드는 제품에서 LowPriority 로 돈다. 보통 우선순위 프로세스가 코어를 모두 쓰는 검사 PC 에서는 그 스레드가
-// 몇 분씩 돌지 못해 상한을 늘려도 표본이 오지 않는다(실측: 부하 10개에서 "updated 0회", 234초).
-// 표본을 기다리는 시험에서만 보통 우선순위로 올린다 — 측정 내용과 판정은 같다.
-void startNormalPriority(LocalResourceSampler& s, int interval_ms) {
-  s.start(interval_ms);
-  if (QPointer<QThread> t = samplerThread(s)) t->setPriority(QThread::NormalPriority);
-}
 constexpr int kSampleWaitMs = 30000;
 
 }  // namespace
@@ -78,7 +71,7 @@ TEST(LocalResourceSampler, RealSamples) {
   LocalResourceSampler sampler;
   QSignalSpy spy(&sampler, &LocalResourceSampler::updated);
   EXPECT_TRUE(sampler.snapshot().metrics.isEmpty());
-  startNormalPriority(sampler, 500);
+  sampler.start(500);
   ASSERT_TRUE(test::waitFor([&] { return spy.count() >= 3; }, kSampleWaitMs)) << "updated " << spy.count() << "회";
 
   const auto s = spy.last().at(0).value<ResourceSnapshot>();
@@ -125,7 +118,7 @@ TEST(LocalResourceSampler, StartStopRepeated) {
   LocalResourceSampler sampler;
   QSignalSpy spy(&sampler, &LocalResourceSampler::updated);
   for (int i = 0; i < 5; ++i) {
-    startNormalPriority(sampler, 100);
+    sampler.start(100);
     EXPECT_TRUE(sampler.isRunning());
     QPointer<QThread> t = samplerThread(sampler);
     ASSERT_TRUE(t);
@@ -146,7 +139,7 @@ TEST(LocalResourceSampler, StartStopRepeated) {
   // 돌고 있을 때 start 를 다시 부르면 스레드를 바꿔 새 주기로 돈다
   sampler.start(1000);
   QPointer<QThread> first = samplerThread(sampler);
-  startNormalPriority(sampler, 100);
+  sampler.start(100);
   EXPECT_TRUE(first.isNull());
   EXPECT_EQ(sampler.findChildren<QThread*>().size(), 1);
   EXPECT_TRUE(test::waitFor([&] { return spy.count() > stopped_at; }, kSampleWaitMs));

@@ -1,0 +1,74 @@
+#pragma once
+// 그리드 타일의 라이브 영상 공급(ILiveSource 구현, 조립 c11).
+//   카메라마다: fetchMediaEndpoint(live) → MediaConnection(티켓 HELLO) → OPEN_LIVE(auto, tile_px)
+//   → STREAM_INFO 를 LivePipeline::setStreamInfo, FRAME 을 pushFrame.
+// 티켓 하나가 카메라 하나에 묶이므로 라이브마다 연결 하나다. 연결은 모두 미디어 스레드 하나에서 돈다 —
+// 프레임은 그 스레드에서 바로 파이프라인에 넣고(GUI 스레드를 거치지 않는다), 상태 신호만 GUI 스레드로 넘긴다.
+//
+// 상태(LiveStatus): Connecting → Live. 실패는
+//   unauthorized → AuthFailed · forbidden → Forbidden(둘 다 재시도 멈춤) · 그 밖 → Error/Reconnecting + 백오프 1→2→5초.
+// Media 끊김 → SessionManager::reportConnectionLost(장애 조치) 뒤 sessionRestored 에 열려 있던 라이브를 모두 다시 연다.
+// 새 연결은 늘 새 엔드포인트(새 티켓)를 받아 연다 — 티켓 만료를 따로 따지지 않는다.
+// resize → 같은 연결에서 CLOSE + OPEN_LIVE(새 tile_px). 새 단계 첫 화면까지 이전 화면을 유지한다(switching).
+#include <cstdint>
+#include <map>
+#include <memory>
+
+#include <QObject>
+#include <QPointer>
+#include <QSize>
+#include <QString>
+
+#include "gridview/live_source.h"
+
+class QThread;
+class QTimer;
+
+namespace nvr::client::net {
+class SessionManager;
+}
+namespace nvr::client::media {
+class MediaConnection;
+}
+
+namespace nvr::client::app {
+
+class AppLiveSource : public QObject, public gridview::ILiveSource {
+  Q_OBJECT
+ public:
+  // session 은 이 객체보다 오래 살아야 한다.
+  explicit AppLiveSource(net::SessionManager* session, QObject* parent = nullptr);
+  ~AppLiveSource() override;
+
+  gridview::LiveHandle* open(const QString& camera, QSize tile_px, QObject* owner) override;
+  void resize(gridview::LiveHandle* handle, QSize tile_px) override;
+  void close(gridview::LiveHandle* handle) override;
+
+  // 열려 있는 라이브 수(시험용)
+  int liveCount() const { return static_cast<int>(lives_.size()); }
+
+ private:
+  struct Sink;
+  struct Live;
+
+  Live* find(gridview::LiveHandle* handle) const;
+  Live* find(quint64 id, quint64 gen) const;
+  // 엔드포인트부터 다시 연다(세션이 Online 이 아니면 sessionRestored · loggedIn 을 기다린다).
+  void attempt(Live& l);
+  void connectMedia(Live& l, const QString& host, quint16 port, const QString& ticket, const QString& token);
+  // 연결을 버린다(늦게 온 신호는 gen 으로 버린다).
+  void dropConnection(Live& l);
+  void retryLater(Live& l, gridview::LiveStatus::Conn conn, const QString& reason);
+  // 장애 조치 중 — sessionRestored 가 다시 연다
+  void waitSession(Live& l, const QString& reason);
+  void fail(Live& l, gridview::LiveStatus::Conn conn, const QString& reason);
+  void resumeAll();
+  void remove(quint64 id);
+
+  net::SessionManager* session_;
+  QThread* thread_;  // 미디어 연결들이 도는 스레드
+  std::map<quint64, std::unique_ptr<Live>> lives_;
+  quint64 next_id_ = 1;
+};
+
+}  // namespace nvr::client::app
