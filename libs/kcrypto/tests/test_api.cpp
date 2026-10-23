@@ -1,9 +1,11 @@
 #include <gtest/gtest.h>
 
+#include <cstdio>
 #include <cstring>
 #include <iterator>
 
 #include <kcrypto/kcrypto.h>
+#include <nvr_buildinfo.h>
 
 #include "test_util.hpp"
 
@@ -53,6 +55,7 @@ TEST(KcApi, AeadParameterChecks) {
 }
 
 // 형상 식별: "kcrypto <버전> <빌드 식별자> approved-only <strict 또는 dev>" — 상태와 관계없이 읽힌다.
+// 빌드 식별자는 "<제품 이름>-<제품 버전>-b<빌드 번호 4자리>-<커밋 앞 12자>"(nvr_buildinfo.h, PRD R21.1).
 // strict 는 Release 구성 · KC_STRICT_INTEGRITY=ON 빌드(시험도 같은 식으로 KC_STRICT_INTEGRITY 를 받는다).
 TEST(KcApi, ModuleInfoIdentifiesBuild) {
   const std::string info = kc_module_info();
@@ -66,8 +69,13 @@ TEST(KcApi, ModuleInfoIdentifiesBuild) {
   ASSERT_EQ(parts.size(), 5u) << info;
   EXPECT_EQ(parts[0], "kcrypto");
   EXPECT_FALSE(parts[1].empty());
-  EXPECT_FALSE(parts[2].empty());
+  char id[96];
+  std::snprintf(id, sizeof(id), "%s-%s-b%04d-%.12s", NVR_PRODUCT_NAME, NVR_PRODUCT_VERSION, NVR_BUILD_NUMBER,
+                NVR_GIT_COMMIT);
+  EXPECT_EQ(parts[2], id);
+  EXPECT_EQ(parts[2].rfind(std::string(NVR_PRODUCT_NAME) + "-" + NVR_PRODUCT_VERSION + "-b", 0), 0u) << parts[2];
   EXPECT_EQ(parts[3], "approved-only");
+  EXPECT_EQ(kc_module_info(), kc_module_info());  // 같은 문자열을 계속 돌려준다
 #ifdef KC_STRICT_INTEGRITY
   EXPECT_EQ(parts[4], "strict");
 #else
@@ -81,7 +89,7 @@ TEST(KcApi, SelftestReportListsEveryItem) {
   const char* const want[] = {"ARIA-128",          "ARIA-256",          "LEA-128",           "LEA-256",
                               "ARIA-256-GCM",      "LEA-128-GCM",       "SHA-256",           "HMAC-SHA256",
                               "HMAC_DRBG",         "HMAC_DRBG-reseed",  "PBKDF2-HMAC-SHA256", "KBKDF-HMAC-SHA256",
-                              "ECDH-P256",         "integrity"};
+                              "ECDH-P256",         "ECDSA-P256",        "integrity"};
   const size_t n = kc_selftest_report(nullptr, 0);
   ASSERT_EQ(n, std::size(want));
   std::vector<kc_selftest_item> items(n + 2, kc_selftest_item{nullptr, 7});

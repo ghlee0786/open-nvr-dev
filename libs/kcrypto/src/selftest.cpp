@@ -69,8 +69,7 @@ bool drbgKat(const char* ent, const char* nonce, const char* pers, const char* e
          d.generate(out.data(), out.size(), a2.data(), a2.size()) && same(out.data(), w);
 }
 
-// PRD R1.2 표의 KAT 1~13(14번 ECDSA 검증은 그 함수가 들어올 때 이 표에 더한다). 각 항목은 앞 항목의
-// 결과와 관계없이 돌아 항목별 결과가 모두 남는다.
+// PRD R1.2 표의 KAT 1~14. 각 항목은 앞 항목의 결과와 관계없이 돌아 항목별 결과가 모두 남는다.
 bool katAria128() {  // RFC 5794 부록 A.1
   return blockKat<Aria>("000102030405060708090a0b0c0d0e0f", "00112233445566778899aabbccddeeff",
                         "d718fbd6ab644c739da95f3be6451778");
@@ -173,18 +172,44 @@ bool katEcdh() {
   peer[64] ^= 1;
   return ok && !p256::sharedSecret(d.data(), peer.data(), z);
 }
+// NIST CAVP 186-3ecdsatestvectors SigVer.rsp [P-256,SHA-256] 넷째 벡터(Result = P) — 정상 서명 수락,
+// 해시 · r 을 1비트 바꾼 것과 곡선 밖 공개키 거부
+bool katEcdsa() {
+  const auto msg = unhex(
+      "e1130af6a38ccb412a9c8d13e15dbfc9e69a16385af3c3f1e5da954fd5e7c45fd75e2b8c36699228e92840c0562fbf3772f07e17f1ad"
+      "d56588dd45f7450e1217ad239922dd9c32695dc71ff2424ca0dec1321aa47064a044b7fe3c2b97d03ce470a592304c5ef21eed9f93da"
+      "56bb232d1eeb0035f9bf0dfafdcc4606272b20a3");
+  auto pub = unhex(
+      "04e424dc61d4bb3cb7ef4344a7f8957a0c5134e16f7a67c074f82e6e12f49abf3c970eed7aa2bc48651545949de1dddaf0127e5965ac"
+      "85d1243d6f60e7dfaee927");
+  auto sig = unhex(
+      "bf96b99aa49c705c910be33142017c642ff540c76349b9dab72f981fd9347f4f17c55095819089c2e03b9cd415abdf12444e323075d9"
+      "8f31920b9e0f57ec871c");
+  uint8_t h[32];
+  Sha256::hash(msg.data(), msg.size(), h);
+  // 주입(KC_INJECT_SELFTEST_KAT) 중이면 수락을 틀린 것으로 본다(다른 KAT 의 same() 과 같은 뜻).
+  bool ok = p256::ecdsaVerify(pub.data(), h, sig.data()) && injected() != KC_INJECT_SELFTEST_KAT;
+  h[31] ^= 1;
+  ok = ok && !p256::ecdsaVerify(pub.data(), h, sig.data());
+  h[31] ^= 1;
+  sig[0] ^= 1;
+  ok = ok && !p256::ecdsaVerify(pub.data(), h, sig.data());
+  sig[0] ^= 1;
+  pub[64] ^= 1;
+  return ok && !p256::ecdsaVerify(pub.data(), h, sig.data());
+}
 
 using KatFn = bool (*)();
 constexpr KatFn kKats[kKatCount] = {katAria128,    katAria256,      katLea128,     katLea256,  katAria256Gcm,
                                     katLea128Gcm,  katSha256,       katHmacSha256, katDrbgNoReseed,
-                                    katDrbgReseed, katPbkdf2,       katKbkdf,      katEcdh};
+                                    katDrbgReseed, katPbkdf2,       katKbkdf,      katEcdh,    katEcdsa};
 
 }  // namespace
 
 const char* const kKatNames[kKatCount] = {"ARIA-128",           "ARIA-256",          "LEA-128",     "LEA-256",
                                           "ARIA-256-GCM",       "LEA-128-GCM",       "SHA-256",     "HMAC-SHA256",
                                           "HMAC_DRBG",          "HMAC_DRBG-reseed",  "PBKDF2-HMAC-SHA256",
-                                          "KBKDF-HMAC-SHA256",  "ECDH-P256"};
+                                          "KBKDF-HMAC-SHA256",  "ECDH-P256",         "ECDSA-P256"};
 
 bool runKats(int results[kKatCount], std::string& why) {
   std::string failed;

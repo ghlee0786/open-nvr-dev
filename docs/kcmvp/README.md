@@ -19,7 +19,8 @@ PRD R17(KCMVP 검증 준비 · 암호 모듈 기반 저장/스트리밍 모듈�
 - 모듈: `kcrypto.dll`(Windows) / `libkcrypto.so`(Linux) 하나. 같은 폴더의 `<모듈 파일>.hmac` 이 무결성 기준값이다. 시험 훅이 든
   `kcrypto_testhooks.dll` 은 상태기계 시험 전용의 다른 파일이고 출시물에 넣지 않는다(release 프리셋은 만들지 않는다).
 - 형상 식별: `kc_module_info()` → `"kcrypto <버전> <빌드 식별자> approved-only <strict 또는 dev>"`. 버전은 `libs/kcrypto/CMakeLists.txt` 의
-  `_kc_version`, 빌드 식별자는 CMake 구성 때의 git 커밋 해시 12자리(git 이 없으면 UTC 날짜). `strict` = 무결성 불일치가 ERROR
+  `_kc_version`(모듈 자체 버전), 빌드 식별자는 `<제품 이름>-<제품 버전>-b<빌드 번호 4자리>-<커밋 앞 12자>`(예:
+  `NVR-0.1.0-b0042-337a8743d5b9`) — 값은 `nvr_buildinfo.h`(`cmake/NvrBuildInfo.cmake`, PRD R21.1)에서 온다. `strict` = 무결성 불일치가 ERROR
   (`Release` 구성은 늘), `dev` = 경고만.
 - 소스: `libs/kcrypto/`(알고리즘 · 모듈 · 시험 · 도구), 공개 헤더 `libs/kcrypto/include/kcrypto/kcrypto.h`.
 

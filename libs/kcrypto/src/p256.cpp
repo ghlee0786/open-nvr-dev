@@ -303,4 +303,17 @@ bool sharedSecret(const uint8_t d[32], const uint8_t peer[65], uint8_t z[32]) {
   return ok;
 }
 
+// 검증의 입력은 모두 공개 값이라 상수 시간일 필요는 없지만, 따로 빠른 경로(샤미르 기법 등)를 두지 않고
+// 위의 스칼라 곱을 그대로 두 번 쓴다 — 검증된 코드 경로 하나만 유지하려고.
+bool linearCombinationX(const uint8_t u1[32], const uint8_t u2[32], const uint8_t pub[65], uint8_t x[32]) {
+  std::memset(x, 0, 32);
+  const Curve& c = curve();
+  const Point q{toMont(load(pub + 1)), toMont(load(pub + 33)), c.one};
+  const Point sum = addPoints(scalarMul(u1, {c.gx, c.gy, c.one}), scalarMul(u2, q));
+  Fe ax{}, ay{};
+  if (!toAffine(sum, ax, ay)) return false;
+  store(x, ax);
+  return true;
+}
+
 }  // namespace kcrypto::p256

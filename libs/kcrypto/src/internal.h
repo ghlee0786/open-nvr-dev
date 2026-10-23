@@ -19,7 +19,7 @@ constexpr int injected() { return KC_INJECT_NONE; }
 #endif
 
 // 시동 자가시험의 KAT 항목 수(PRD R1.2 표에서 무결성 시험을 뺀 것). 무결성 시험은 module.cpp 가 맨 뒤에 붙인다.
-constexpr size_t kKatCount = 13;
+constexpr size_t kKatCount = 14;
 // 항목 이름(kc_selftest_report 가 그대로 내보낸다).
 extern const char* const kKatNames[kKatCount];
 
