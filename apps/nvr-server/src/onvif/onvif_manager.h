@@ -1,7 +1,10 @@
 #pragma once
 // 카메라 기능 조사를 돌리고 결과를 cameras 에 저장한다(PRD R5.2). 재시작 때는 조사하지 않은 카메라만 조사한다.
+#include <chrono>
+#include <cstdint>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -29,8 +32,18 @@ class OnvifManager {
   // {"camera_id","state":"idle|running|done","steps"?,"probe_state","probed_us"?,"error"?}
   // 이 프로세스에서 조사한 적이 없으면 DB 의 probe_state 로 답한다(state 는 probe_state 가 있으면 done, 없으면 idle).
   nlohmann::json probeProgress(const std::string& id);
-  // onvif_url 이 있고 probe_state 가 빈 카메라만 probeAsync 한다.
+  // onvif_url 이 있고 probe_state 가 빈 카메라만 probeAsync 한다. 처음 부를 때 1시간 주기 시각 측정(refreshTimeOffsets)도 띄운다.
   void startupCheck();
+
+  // 카메라 시각 오차를 인증 없는 GetSystemDateAndTime 으로 재어(왕복 시간의 절반을 반영) cameras.time_offset_ms 에 둔다.
+  // WS-Security Created 용이고 녹화 시각에는 쓰지 않는다(R5.2 · R2.4). 등록(조사) 때 · 1시간마다 · SOAP 인증이 거절됐을 때 부른다.
+  // 응답이 없으면 nullopt(값은 그대로). 카메라가 없으면 std::out_of_range.
+  std::optional<int64_t> measureTimeOffset(const std::string& id);
+  // onvif_url 이 있는 카메라 중 1시간 넘게 재지 않은 것을 잰다.
+  void refreshTimeOffsets();
+  // cameras.rtsp_cache 의 채널마다 sdp 를 지운다 — 다음 RTSP 연결은 DESCRIBE 부터(R3.4-1 캐시 무효화). 재조사 뒤에 스스로
+  // 부르고, 인코더 · 프로파일 설정(Set*Configuration)을 바꾼 뒤에도 부른다. 수집 쪽은 다음 reconcile 때 메모리 캐시에서도 지운다.
+  void invalidateSdp(const std::string& id);
 
   // 계약 밖 — WS-Discovery 결과(DiscoveredDevice JSON)에 같은 EPR 또는 host 로 등록된 카메라 id 를 "camera_id" 로 붙인다.
   nlohmann::json discover(int timeout_ms);
@@ -41,6 +54,8 @@ class OnvifManager {
   std::mutex mu_;
   std::map<std::string, nlohmann::json> progress_;
   std::map<std::string, std::jthread> workers_;
+  std::map<std::string, std::chrono::steady_clock::time_point> offset_checked_;  // 마지막 시각 측정
+  std::jthread refresher_;  // 마지막에 선언 — 먼저 멈춘다
 };
 
 // POST /api/v1/discovery/scan · GET /api/v1/discovery/:scan_id · POST /api/v1/discovery/probe(camera.discover),

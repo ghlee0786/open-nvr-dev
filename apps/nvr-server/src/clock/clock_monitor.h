@@ -1,0 +1,64 @@
+#pragma once
+// 서버 시계 감시(PRD R2.4). 시계를 맞추는 것은 OS NTP 클라이언트(w32time · chrony)이고, ClockMonitor 는 설정
+// time.ntp_servers 에 10분마다 SNTP(RFC 4330) 질의를 해 오차만 잰다. |오차| > 1초거나 30분 넘게 응답이 없으면
+// synced=false · system.clock_unsynced(심각) — 그동안 쓴 레코드에 CLOCK_UNSYNCED(Frame::clock_unsynced = !synced()).
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+namespace nvr::server::clock {
+
+// SNTP 질의 한 번. server 는 "host" 또는 "host:port"(기본 123). 서버 시각 − 이 컴퓨터 시각(μs), 응답이 없거나
+// 틀리면(모드 · 계층 · 경보 · 보낸 시각 되돌림) nullopt.
+std::optional<int64_t> sntpOffsetUs(const std::string& server, int timeout_ms);
+
+struct ClockMonitorOptions {
+  std::vector<std::string> ntp_servers;  // time.ntp_servers. 비면 재지 않고 synced 로 둔다.
+  int64_t interval_ms = 10 * 60 * 1000;
+  int64_t max_offset_ms = 1000;
+  int64_t no_reply_ms = 30 * 60 * 1000;
+  int timeout_ms = 2000;  // 서버 하나의 응답 대기
+};
+
+class ClockMonitor {
+ public:
+  explicit ClockMonitor(ClockMonitorOptions opts);
+  ~ClockMonitor();  // stop
+  ClockMonitor(const ClockMonitor&) = delete;
+  ClockMonitor& operator=(const ClockMonitor&) = delete;
+
+  // synced 가 true → false 로 바뀔 때 한 번. data = {offset_ms, source} — system.clock_unsynced 이벤트로 남긴다.
+  // 감시 스레드(또는 checkNow 를 부른 스레드)에서 부른다. start 전에 정한다.
+  std::function<void(const nlohmann::json& data)> on_unsynced;
+
+  // 곧바로 한 번 재고 interval_ms 마다 다시 잰다.
+  void start();
+  void stop();
+  // 서버를 차례로 물어 처음 답한 것으로 오차를 정한다.
+  void checkNow();
+
+  bool synced() const;
+  // /system/health 의 clock: {synced, offset_ms, source, checked_us}
+  nlohmann::json status() const;
+
+ private:
+  const ClockMonitorOptions opts_;
+  mutable std::mutex mu_;
+  bool synced_ = true;
+  int64_t offset_ms_ = 0;
+  std::string source_;
+  int64_t checked_us_ = 0;
+  int64_t last_reply_mono_us_;  // 마지막 응답(처음에는 만든 시각) — 단조 시계
+  std::condition_variable cv_;
+  bool stop_ = false;
+  std::thread th_;
+};
+
+}  // namespace nvr::server::clock

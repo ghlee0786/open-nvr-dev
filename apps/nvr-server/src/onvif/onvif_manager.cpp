@@ -4,15 +4,39 @@
 #include <list>
 #include <stdexcept>
 
+#include <condition_variable>
+
 #include "db/repos.h"
 #include "nvrcore/log.h"
+#include "nvrcore/time.h"
 #include "nvrcore/uuid.h"
 #include "onvif/discovery.h"
+#include "onvif/parsers.h"
 #include "onvif/probe.h"
+#include "onvif/soap.h"
 
 namespace nvr::server::onvif {
 
 using nlohmann::json;
+
+namespace {
+
+constexpr auto kTimeOffsetInterval = std::chrono::hours(1);
+
+std::string deviceUrl(const nvr::dto::Camera& c) {
+  return c.onvif_url.empty() ? deviceServiceUrl(c.host, c.http_port) : c.onvif_url;
+}
+
+// rtsp_cache({"record":{…},"live":{…}}) 의 채널마다 sdp 를 지운다. 지운 것이 있으면 true.
+bool dropSdp(json& cache) {
+  bool changed = false;
+  if (cache.is_object())
+    for (auto& c : cache)
+      if (c.is_object()) changed = c.erase("sdp") > 0 || changed;
+  return changed;
+}
+
+}  // namespace
 
 OnvifManager::OnvifManager(db::Database& db, ISecretBox* secrets) : db_(db), secrets_(secrets) {}
 
@@ -38,8 +62,7 @@ json OnvifManager::probeCamera(const std::string& id) {
     else
       nvr::log::json({{"event", "onvif.password_unavailable"}, {"camera_id", id}});
   }
-  ProbeTarget target{cam->onvif_url.empty() ? deviceServiceUrl(cam->host, cam->http_port) : cam->onvif_url,
-                     cam->username, password};
+  ProbeTarget target{deviceUrl(*cam), cam->username, password};
 
   auto result = probeDevice(target, [&](const json& prog) {
     std::lock_guard lk(mu_);
@@ -51,6 +74,12 @@ json OnvifManager::probeCamera(const std::string& id) {
 
   json cols = result;
   cols.erase("steps");
+  // 재조사로 프로파일 · 펌웨어가 바뀌었을 수 있다 — 캐시 SDP 를 지워 다음 연결이 DESCRIBE 부터 하게 한다(R3.4-1 ②).
+  // 조사하는 동안 수집이 캐시를 새로 썼을 수 있어 지금 값을 다시 읽는다.
+  if (auto now = repo.get(id)) {
+    json cache = now->rtsp_cache;
+    if (dropSdp(cache)) cols["rtsp_cache"] = cache;
+  }
   repo.updateFields(id, cols);
   nvr::log::json({{"event", "onvif.probe"},
                   {"camera_id", id},
@@ -62,8 +91,56 @@ json OnvifManager::probeCamera(const std::string& id) {
     p["state"] = "done";
     p["probe_state"] = result["probe_state"];
     p["probed_us"] = result["probed_us"];
+    offset_checked_[id] = std::chrono::steady_clock::now();  // 조사 1단계가 시각을 쟀다
   }
   return result;
+}
+
+std::optional<int64_t> OnvifManager::measureTimeOffset(const std::string& id) {
+  db::CameraRepo repo(db_);
+  auto cam = repo.get(id);
+  if (!cam) throw std::out_of_range("카메라가 없다: " + id);
+  SoapClient soap("", "");
+  const int64_t t0 = nvr::nowUs();
+  auto r = soap.call(deviceUrl(*cam), "<tds:GetSystemDateAndTime/>", false);
+  const int64_t t1 = nvr::nowUs();
+  {
+    std::lock_guard lk(mu_);
+    offset_checked_[id] = std::chrono::steady_clock::now();
+  }
+  auto camera_us = r.ok ? parseSystemDateAndTime(r.body) : std::nullopt;
+  if (!camera_us) {
+    nvr::log::json({{"level", "warn"}, {"event", "onvif.time_offset_failed"}, {"camera_id", id}, {"error", r.error}});
+    return std::nullopt;
+  }
+  // 카메라는 왕복의 가운데쯤 시각을 읽었다고 본다(왕복 시간의 절반을 반영).
+  const int64_t offset_ms = (*camera_us - (t0 + (t1 - t0) / 2)) / 1000;
+  if (offset_ms != cam->time_offset_ms) repo.updateFields(id, {{"time_offset_ms", offset_ms}});
+  return offset_ms;
+}
+
+void OnvifManager::refreshTimeOffsets() {
+  const auto now = std::chrono::steady_clock::now();
+  for (const auto& c : db::CameraRepo(db_).list()) {
+    if (c.onvif_url.empty()) continue;
+    {
+      std::lock_guard lk(mu_);
+      auto it = offset_checked_.find(c.id);
+      if (it != offset_checked_.end() && now - it->second < kTimeOffsetInterval) continue;
+    }
+    try {
+      measureTimeOffset(c.id);
+    } catch (const std::exception&) {  // 그사이 지워진 카메라
+    }
+  }
+}
+
+void OnvifManager::invalidateSdp(const std::string& id) {
+  db::CameraRepo repo(db_);
+  auto cam = repo.get(id);
+  if (!cam) return;
+  json cache = cam->rtsp_cache;
+  if (dropSdp(cache)) repo.updateFields(id, {{"rtsp_cache", cache}});
 }
 
 void OnvifManager::probeAsync(const std::string& id) {
@@ -103,6 +180,16 @@ json OnvifManager::probeProgress(const std::string& id) {
 }
 
 void OnvifManager::startupCheck() {
+  {
+    std::lock_guard lk(mu_);
+    if (!refresher_.joinable())
+      refresher_ = std::jthread([this](std::stop_token st) {
+        std::mutex m;
+        std::condition_variable_any cv;
+        std::unique_lock lk2(m);
+        while (!cv.wait_for(lk2, st, kTimeOffsetInterval, [&] { return st.stop_requested(); })) refreshTimeOffsets();
+      });
+  }
   for (const auto& c : db::CameraRepo(db_).list())
     if (!c.onvif_url.empty() && c.probe_state.empty()) probeAsync(c.id);
 }
