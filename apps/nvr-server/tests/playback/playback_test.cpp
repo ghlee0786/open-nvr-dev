@@ -281,6 +281,31 @@ TEST_F(PlaybackTest, StartInsideGapSendsGapFirst) {
   EXPECT_EQ(framesOf(all).front().meta().ts_us, rec_.gap_to_us);
 }
 
+TEST_F(PlaybackTest, CeilingEndsPlayback) {
+  // 미디어 티켓의 to(상한)보다 늦은 프레임은 보내지 않고 GAP(null) + EOS 로 끝낸다.
+  playback::PlaybackSession::Options o;
+  o.stream_id = kSid;
+  o.cameras = {kCam};
+  o.start_us = start_ + 14 * kSec;
+  o.speed = 4.0;
+  o.ceil_us = {start_ + 15 * kSec};
+  playback::PlaybackSession s(synth_->index(), synth_->keys(), o, col_.emit());
+  s.start();
+  ASSERT_TRUE(col_.waitFor([](const Received& r) {
+    return isType(r, media::MsgType::Eos) && r.msg.header.stream_id == kSid;
+  }));
+  s.stop();
+  auto all = col_.snapshot();
+  auto frames = framesOf(all);
+  ASSERT_FALSE(frames.empty());
+  for (const auto& f : frames) EXPECT_LE(f.meta().ts_us, start_ + 15 * kSec);
+  EXPECT_EQ(frames.back().meta().ts_us, start_ + 15 * kSec);
+  auto gap = std::find_if(all.begin(), all.end(), [](const Received& r) { return isType(r, media::MsgType::Gap); });
+  ASSERT_NE(gap, all.end());
+  EXPECT_EQ(gap->msg.json()["from_us"], start_ + 15 * kSec);
+  EXPECT_TRUE(gap->msg.json()["next_us"].is_null());
+}
+
 TEST_F(PlaybackTest, FloorIsNeverCrossed) {
   // 하한 30.5초 · 시작 30.7초 — 앞 IDR(30초)이 하한보다 이르므로 하한 뒤 첫 IDR(31초)부터
   auto s = open(start_ + 30'700'000, 1.0, {start_ + 30'500'000});

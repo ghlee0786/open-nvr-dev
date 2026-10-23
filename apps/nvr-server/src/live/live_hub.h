@@ -12,6 +12,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "common/common/interfaces.h"
 
@@ -23,6 +24,16 @@ class LiveHub : public IFrameSink {
   // false 를 돌려주면 느린 소비자로 보고 다음 IDR 까지 건너뛴다.
   using Consumer = std::function<bool(const nvr::StreamParams*, std::shared_ptr<const nvr::Frame>)>;
 
+  // 계약 밖 확장(PRD R18): 허브 도착 시각(rx_us, UTC)과 catch_up(구독 때 GOP 캐시에서 꺼낸 오래된 프레임 —
+  // 클라이언트는 디코딩만 하고 표시하지 않는다)을 함께 준다. 캐시의 가장 새 프레임은 catch_up 이 아니다.
+  struct Delivery {
+    const nvr::StreamParams* params;
+    std::shared_ptr<const nvr::Frame> frame;
+    int64_t rx_us;
+    bool catch_up;
+  };
+  using DeliveryConsumer = std::function<bool(const Delivery&)>;
+
   explicit LiveHub(ILiveChannelControl& control);
   ~LiveHub() override;
   LiveHub(const LiveHub&) = delete;
@@ -30,9 +41,13 @@ class LiveHub : public IFrameSink {
 
   // 캐시된 GOP 를 곧바로 보내기 시작한다. 채널의 첫 구독이면 acquireLive 를 부른다.
   uint64_t subscribe(const std::string& camera_id, int stream, Consumer consumer);
+  uint64_t subscribeDelivery(const std::string& camera_id, int stream, DeliveryConsumer consumer);
   // 돌아온 뒤에는 Consumer 가 더 불리지 않는다(Consumer 안에서 부르면 그 호출이 마지막이다).
   // 채널의 마지막 구독이면 releaseLive 를 부른다.
   void unsubscribe(uint64_t id);
+
+  // 구독자가 있는 stream 들(스트림 사다리의 세션 한도 판정용)
+  std::vector<int> activeStreams(const std::string& camera_id);
 
   void onStreamInfo(const std::string& camera_id, int stream, const nvr::StreamParams& params) override;
   void onFrame(const std::string& camera_id, int stream, std::shared_ptr<const nvr::Frame> frame) override;
@@ -43,6 +58,7 @@ class LiveHub : public IFrameSink {
     uint64_t seq;
     std::shared_ptr<const nvr::Frame> frame;
     int64_t arrived_us;  // steady_clock
+    int64_t rx_us;       // UTC
   };
   struct Channel {
     std::deque<Entry> ring;  // seq 오름차순. 마지막 GOP 는 언제나 남긴다
@@ -55,8 +71,9 @@ class LiveHub : public IFrameSink {
   struct Sub {
     uint64_t id;
     std::pair<std::string, int> key;
-    Consumer consumer;
+    DeliveryConsumer consumer;
     uint64_t cursor = 0;    // 다음에 보낼 seq
+    uint64_t catch_up_until = 0;  // 이보다 작은 seq 는 catch_up
     bool skipping = false;  // 다음 key 까지 건너뛰는 중
     uint64_t params_version = 0;
     int64_t subscribed_us = 0;  // steady_clock

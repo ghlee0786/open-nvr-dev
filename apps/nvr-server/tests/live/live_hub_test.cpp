@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <map>
@@ -8,6 +9,7 @@
 #include <vector>
 
 #include "live/live_hub.h"
+#include "nvrcore/time.h"
 
 using namespace nvr::server;
 using namespace std::chrono_literals;
@@ -208,4 +210,46 @@ TEST(LiveHub, UnsubscribeFromInsideConsumer) {
   std::this_thread::sleep_for(200ms);
   EXPECT_EQ(calls.load(), 1);
   EXPECT_EQ(ctl.rel("cam", 1), 1);
+}
+
+// PRD R18 4 — GOP 캐시에서 꺼낸 오래된 프레임은 catch_up, 캐시의 마지막 프레임과 그 뒤는 아니다. rx_us 는 허브 도착 시각.
+TEST(LiveHub, CachedFramesAreMarkedCatchUpWithArrivalTime) {
+  FakeControl ctl;
+  LiveHub hub(ctl);
+  const int64_t before = nvr::nowUs();
+  for (int i = 0; i < 40; ++i) hub.onFrame("cam", 1, frame(i));  // GOP 30..39 가 캐시
+  std::mutex mu;
+  std::vector<std::pair<int, bool>> got;
+  std::vector<int64_t> rx;
+  const auto id = hub.subscribeDelivery("cam", 1, [&](const LiveHub::Delivery& d) {
+    std::lock_guard lk(mu);
+    got.emplace_back(static_cast<int>(d.frame->ts_us / kFrameUs), d.catch_up);
+    rx.push_back(d.rx_us);
+    return true;
+  });
+  for (int i = 40; i < 43; ++i) hub.onFrame("cam", 1, frame(i));
+  std::this_thread::sleep_for(200ms);
+  hub.unsubscribe(id);
+  ASSERT_EQ(got.size(), 13u);
+  for (size_t k = 0; k < got.size(); ++k) {
+    EXPECT_EQ(got[k].first, 30 + static_cast<int>(k));
+    EXPECT_EQ(got[k].second, got[k].first < 39) << got[k].first;
+    EXPECT_GE(rx[k], before);
+    EXPECT_LE(rx[k], nvr::nowUs());
+  }
+  EXPECT_EQ(hub.activeStreams("cam"), std::vector<int>{});
+}
+
+TEST(LiveHub, ActiveStreamsListsChannelsWithSubscribers) {
+  FakeControl ctl;
+  LiveHub hub(ctl);
+  const auto a = hub.subscribe("cam", 1, [](auto, auto) { return true; });
+  const auto b = hub.subscribe("cam", 5, [](auto, auto) { return true; });
+  hub.subscribe("other", 2, [](auto, auto) { return true; });
+  auto s = hub.activeStreams("cam");
+  std::sort(s.begin(), s.end());
+  EXPECT_EQ(s, (std::vector<int>{1, 5}));
+  hub.unsubscribe(a);
+  EXPECT_EQ(hub.activeStreams("cam"), std::vector<int>{5});
+  hub.unsubscribe(b);
 }

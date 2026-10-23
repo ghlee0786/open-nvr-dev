@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <chrono>
 
+#include "nvrcore/time.h"
+
 namespace nvr::server::live {
 
 namespace {
@@ -36,6 +38,19 @@ LiveHub::~LiveHub() {
 LiveHub::Channel& LiveHub::channel(const std::pair<std::string, int>& key) { return channels_[key]; }
 
 uint64_t LiveHub::subscribe(const std::string& camera_id, int stream, Consumer consumer) {
+  return subscribeDelivery(camera_id, stream,
+                           [c = std::move(consumer)](const Delivery& d) { return c(d.params, d.frame); });
+}
+
+std::vector<int> LiveHub::activeStreams(const std::string& camera_id) {
+  std::lock_guard lk(mu_);
+  std::vector<int> out;
+  for (const auto& [key, ch] : channels_)
+    if (key.first == camera_id && ch.subscribers > 0) out.push_back(key.second);
+  return out;
+}
+
+uint64_t LiveHub::subscribeDelivery(const std::string& camera_id, int stream, DeliveryConsumer consumer) {
   auto key = std::make_pair(camera_id, stream);
   uint64_t id = 0;
   bool first = false;
@@ -49,6 +64,8 @@ uint64_t LiveHub::subscribe(const std::string& camera_id, int stream, Consumer c
     // GOP 캐시가 있으면 그 key 부터, 없으면 다음 key 를 기다린다.
     s->cursor = ch.gop_seq ? ch.gop_seq : ch.next_seq;
     s->skipping = ch.gop_seq == 0;
+    // 캐시의 마지막 프레임만 바로 보여 주고 그 앞은 따라잡기용(PRD R18 4)
+    s->catch_up_until = ch.ring.empty() ? 0 : ch.ring.back().seq;
     s->subscribed_us = arrivalUs(Clock::now());
     first = ++ch.subscribers == 1;
     Sub* raw = s.get();
@@ -99,10 +116,11 @@ void LiveHub::onStreamInfo(const std::string& camera_id, int stream, const nvr::
 void LiveHub::onFrame(const std::string& camera_id, int stream, std::shared_ptr<const nvr::Frame> frame) {
   if (!frame) return;
   const auto now = arrivalUs(Clock::now());
+  const int64_t rx = nvr::nowUs();
   std::lock_guard lk(mu_);
   Channel& ch = channel({camera_id, stream});
   const uint64_t seq = ch.next_seq++;
-  ch.ring.push_back(Entry{seq, std::move(frame), now});
+  ch.ring.push_back(Entry{seq, std::move(frame), now, rx});
   if (ch.ring.back().frame->key) ch.gop_seq = seq;
   const int64_t history = std::chrono::duration_cast<std::chrono::microseconds>(kHistory).count();
   while (!ch.ring.empty() && ch.ring.front().seq < ch.gop_seq && now - ch.ring.front().arrived_us > history)
@@ -148,10 +166,10 @@ void LiveHub::run(Sub* s) {
       params = ch.params;
       s->params_version = ch.params_version;
     }
-    auto frame = e.frame;
+    const Delivery d{params.get(), e.frame, e.rx_us, e.seq < s->catch_up_until};
     ++s->cursor;
     lk.unlock();
-    const bool ok = s->consumer(params.get(), std::move(frame));
+    const bool ok = s->consumer(d);
     lk.lock();
     if (!ok) s->skipping = true;
   }

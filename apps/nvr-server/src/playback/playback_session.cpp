@@ -47,8 +47,14 @@ class CameraReader {
   };
 
   CameraReader(store::RecIndex& index, store::KeyRing& keys, std::string camera, int stream, uint32_t sub_id,
-               int64_t floor_us)
-      : index_(index), keys_(keys), camera_(std::move(camera)), stream_(stream), sub_id_(sub_id), floor_(floor_us) {}
+               int64_t floor_us, int64_t ceil_us)
+      : index_(index),
+        keys_(keys),
+        camera_(std::move(camera)),
+        stream_(stream),
+        sub_id_(sub_id),
+        floor_(floor_us),
+        ceil_(ceil_us) {}
 
   void reset(int64_t ts, Mode mode, double speed);
   void setSpeed(double speed) { speed_ = speed; }
@@ -93,6 +99,7 @@ class CameraReader {
   int stream_;
   uint32_t sub_id_;
   int64_t floor_;
+  int64_t ceil_;  // 이보다 늦은 프레임에 닿으면 끝(GAP null + EOS)
 
   Mode mode_ = Mode::Forward;
   double speed_ = 1.0;
@@ -334,6 +341,11 @@ void CameraReader::fillForward() {
         advance();
         continue;
       }
+      if (r.ts_us > ceil_) {
+        pushGap(ceil_, std::nullopt);
+        pushEos();
+        return;
+      }
       if (r.track == nvr::Track::Video && r.ts_us >= floor_) pushFrame(r, 0, r.ts_us);
       continue;
     }
@@ -354,6 +366,11 @@ void CameraReader::fillKeyForward() {
       continue;
     }
     const auto [ts, off] = seg_->keyframes[static_cast<size_t>(key_idx_++)];
+    if (ts > ceil_) {
+      pushGap(ceil_, std::nullopt);
+      pushEos();
+      return;
+    }
     if (ts < floor_ || (last_key_ts_ && ts < *last_key_ts_ + keySpacingUs())) continue;
     if (!readKey(off, r)) continue;
     pushFrame(r, 0, ts);
@@ -460,7 +477,9 @@ PlaybackSession::PlaybackSession(store::RecIndex& index, store::KeyRing& keys, O
   mode_ = modeFor(speed_);
   for (size_t i = 0; i < opts_.cameras.size(); ++i) {
     const int64_t floor = i < opts_.floor_us.size() ? opts_.floor_us[i] : kMinUs;
-    readers_.push_back(std::make_unique<CameraReader>(index_, keys_, opts_.cameras[i], opts_.stream, subStreamId(i), floor));
+    const int64_t ceil = i < opts_.ceil_us.size() ? opts_.ceil_us[i] : kMaxUs;
+    readers_.push_back(
+        std::make_unique<CameraReader>(index_, keys_, opts_.cameras[i], opts_.stream, subStreamId(i), floor, ceil));
   }
 }
 

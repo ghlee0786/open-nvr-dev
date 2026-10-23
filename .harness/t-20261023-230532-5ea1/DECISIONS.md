@@ -77,3 +77,71 @@
 - chosen: 행을 만든 뒤 시험 코드에서 UPDATE
 - why: `RecIndex::createFile` 이 path 를 받아야 id 를 주는데 경로는 id 로 정해진다(recFilePath). RecIndex 에 path 를 고치는 메서드가 없다.
 - effect: 시험(`tests/playback/synth.cpp`)만의 일이다. Recorder(c7)도 같은 문제를 만나므로 nvrstore 에 `updateFilePath` 를 더하는 것을 권한다(다른 카드 소유).
+
+# 추가 지시(R18 · R19.5 · R19.9 · R20) 반영 때의 분기점
+
+## 14. FRAME 헤더 확장(rx_us · tx_us)을 어디에 어떻게 싣나
+- options: (a) nvrcore `encodeFrame/decodeFrame`(c2 소유)의 16B 메타를 32B 로 늘림 (b) 메시지 헤더 flags bit0 을 "시각 확장 있음" 으로 쓰고, payload 의 16B 메타 바로 뒤에 i64 rx_us · i64 tx_us 를 둠
+- chosen: (b) — 아키텍처 설명서의 바이트 그림(ts_us · frame_flags·codec · rx_us·tx_us · 프레임)과 같은 순서이고, 기존 계약(헤더 16B · 메시지 타입 · 16B 메타)은 그대로다. 라이브 FRAME 에만 싣고 재생 FRAME 은 그대로다.
+- why: 다른 카드 소유 파일을 고치지 않고, flags 가 0 인 메시지를 읽는 기존 디코더와도 맞는다. 클라이언트는 `media::decodeFrameMessage` 로 나눈다.
+- effect: `media_server.h` 의 `kMsgFlagFrameTimes` · `decodeFrameMessage`. tx_us 는 io 스레드가 `async_write` 직전에 메시지 안(40번째 바이트)을 덮어쓴다. **바꿀 곳(다른 카드 소유)**: PRD R13 표와 nvrcore `media_protocol.h` 에 이 확장을 정식으로 적으면 이 도우미를 nvrcore 로 옮길 수 있다.
+
+## 15. rx_us 의 기준점
+- options: RTP 마지막 패킷 수신(ingest) / LiveHub 도착(onFrame)
+- chosen: LiveHub 도착 시각(UTC)
+- why: 계약의 `nvr::Frame` 에 수신 시각 필드가 없고(c2 소유), ingest 는 AU 완성 즉시 onFrame 을 부르므로 차이는 그 함수 호출뿐이다.
+- effect: 기록하는 "서버 내부 지연" 은 허브 도착 → 소켓 송신이다. Frame 에 rx_us 가 생기면 `LiveHub::onFrame` 한 줄을 바꾼다.
+
+## 16. "큐 · 타이머 없이 즉시 팬아웃" 의 구현
+- options: (a) onFrame(수집 스레드) 안에서 모든 Consumer 를 직접 부름 (b) 구독자별 전달 스레드를 조건 변수로 바로 깨움(배치 · 타이머 없음)
+- chosen: (b) 를 유지
+- why: (a) 는 느린 소비자 하나가 수집 · 다른 시청자를 막는다(PRD R3.4 4 · 기존 시험). (b) 는 대기 시간이 스레드 깨우기 한 번(시험에서 p50 81 µs, p99 약 2 ms)이라 R18 목표(p99 < 15 ms) 안이다. scatter/gather 송신(R18 2)은 하지 않았다 — 지금은 메시지를 한 번 복사해 만든다.
+- effect: 지연이 문제가 되면 `LiveHub::onFrame` 에서 "따라잡은 구독자" 에게만 바로 부르는 경로를 더한다.
+
+## 17. 300 ms 분량을 무엇으로 재나
+- options: 큐에 든 프레임 ts 차이 / 보내지 못한 가장 오래된 라이브 프레임을 큐에 넣은 뒤 지난 시간
+- chosen: 큐에 넣은 뒤 지난 시간(steady) > 300 ms 면 Consumer 가 false → 다음 IDR 까지 건너뜀. 2MB 상한(R13)도 그대로 둔다.
+- why: ts 나 rx 로 재면 구독 직후 GOP 캐시(오래된 프레임)가 한꺼번에 들어갈 때 곧바로 "밀림" 이 되어 캐시가 버려진다.
+- effect: `media_server.cpp` 의 `kMaxLiveBacklogUs` · `liveBacklogged`.
+
+## 18. catch_up 을 어느 프레임에 다나
+- options: 캐시의 모든 프레임 / 캐시의 마지막 프레임을 뺀 나머지
+- chosen: 마지막 프레임을 뺀 나머지(구독 때 링의 마지막 seq 보다 앞선 것)
+- why: 마지막 캐시 프레임까지 숨기면 첫 화면이 다음 프레임이 올 때까지 늦어진다(R18 라이브 시작 < 300 ms).
+- effect: `LiveHub::subscribeDelivery` 의 `catch_up_until`.
+
+## 19. 미디어 티켓의 ops · 시각 형식
+- options: ops 를 문자열 배열(["live"]) / 카메라 권한 비트. exp 를 초 / 마이크로초
+- chosen: ops = R8.2 권한 비트(LIVE=1 · PLAYBACK=2), from · to · exp = UTC 마이크로초. base64url 은 채움 없음(RFC 4648 §5). 서명 비교는 상수 시간.
+- why: 시스템 전체가 `*_us` 정수를 쓰고(공통 계약), 권한 판정이 비트로 이어진다.
+- effect: `media/ticket.cpp`. 확장 때 다른 노드와 형식을 맞춰야 하므로 PRD R19.5 에 적어 두기를 권한다(다른 카드 소유).
+
+## 20. 티켓으로 연 세션의 범위
+- options: 티켓 하나로 여러 카메라 / 티켓의 cam 하나만
+- chosen: HELLO 에 받은 티켓 하나가 연결 전체의 권한이다 — OPEN_LIVE · OPEN_PLAYBACK 은 그 cam 이고 ops 에 해당 비트가 있을 때만, 재생 시작 · seek 는 [from, to] 안일 때만(밖이면 playback_limit). 재생은 to 에 닿으면 GAP(null) + EOS 로 끝낸다(`PlaybackSession::Options::ceil_us`). 티켓 사용자(u)가 지금도 있는지는 보지 않는다(R19.5: 서명만 확인). revoke{user} 는 범위 밖이다.
+- why: 티켓 형식이 카메라 하나(cam)이고, 노드는 관리 서버에 묻지 않는다.
+- effect: 여러 카메라를 동기 재생하려면 토큰 경로를 쓰거나 카메라마다 연결을 연다. 여러 티켓을 받으려면 HELLO 뒤 티켓 추가 메시지가 필요하다(프로토콜 변경).
+
+## 21. media-endpoint 의 기본 구간과 MediaDeps 확장
+- options: from/to 가 없을 때 거절 / 기본값. 티켓 키 · 사다리를 MediaServer 에 넘기는 방법: 생성자 바꿈 / 설정자 / MediaDeps 에 기본값 있는 포인터 필드 추가
+- chosen: playback 의 from 기본 0(제한 하한으로 올림), to 기본 INT64_MAX. 구간 전체가 하한 이전이면 403 playback_limit. live 는 endpoints 의 from_us · to_us 가 null, 티켓 from · to 는 0. `MediaDeps` 끝에 `ITicketKeys* tickets = nullptr` · `live::ILadderSource* ladder = nullptr` 를 더했다(계약의 5개 필드 집합 초기화는 그대로 된다). REST 는 `media::registerEndpointRoutes(api, perms, keys, {media_url, node_id})`.
+- why: 계약 시그니처를 깨지 않고 나중에 바꾸기 쉽다. ticket_key 는 `ITicketKeys` 뒤에 두고 1단계 구현 `DbTicketKeys`(nvr.db 노드 로컬 값에 ISecretBox 로 감싸 둠, 없으면 kc_random 32B) · `StaticTicketKeys` 를 둔다.
+- effect: c10 이 `DbTicketKeys` · `DbLadderSource` 를 만들어 MediaDeps 에 넣고 `registerEndpointRoutes` 를 불러야 한다. 매일 교체 · 관리 배포는 확장 때.
+
+## 22. 스트림 사다리의 프로파일 ↔ LiveHub 채널
+- options: ILiveChannelControl 에 프로파일 문자열 메서드를 더함(c2 소유 인터페이스 변경) / 프로파일을 stream 번호로 대응
+- chosen: record_profile → 0, live_profile → 1, 그 밖 → 2 + media_profiles 안 위치. `live::streamForProfile` · `profileForStream` 을 내보내 ingest(c7)가 `acquireLive(camera, stream)` 의 stream 을 프로파일로 되돌린다. 사다리는 H.264/H.265 프로파일만 높이 순. max_sessions 는 `cameras.capabilities.max_sessions`(없으면 3, 녹화 채널 포함).
+- why: 공용 인터페이스(IFrameSink · ILiveChannelControl)를 바꾸지 않고 (카메라, 프로파일)마다 채널 하나를 공유한다.
+- effect: `live/ladder.{h,cpp}`. media_profiles 순서가 바뀌면 stream 번호도 바뀐다 — 열린 채널이 있을 때 프로파일 목록을 고치는 경우 c7 이 채널을 다시 열어야 한다.
+
+## 23. 세션 한도에 걸렸을 때 "가장 가까운 단계"
+- options: 높이 차이가 가장 작은 것 / 타일보다 큰 것 우선
+- chosen: 열린 단계(녹화 채널 포함) 가운데 높이 차이가 가장 작은 것, 같으면 큰 쪽. 고른 단계가 이미 열려 있으면 한도와 상관없이 준다. 히스테리시스(20%) · 0.5초 디바운스는 클라이언트가 다시 요청하는 쪽의 일로 보고 서버에는 두지 않았다. STREAM_INFO 의 width · height 는 고른 단계 값이다.
+- why: 지시 문구 그대로이고, 서버는 타일별 이전 상태를 갖지 않는다.
+- effect: `live::pickStep` 한 함수.
+
+## 24. 서버 내부 지연 p99 시험의 경계
+- options: p99 < 15 ms 로 실패 판정 / 기록하고 넉넉한 회귀 경계(100 ms)
+- chosen: 기록(RecordProperty · 출력 · `MediaServer::liveLatency()`) + 100 ms 경계. 이 세션 측정값: p50 81 µs, p99 2.0 ms.
+- why: 합성 프레임 시험은 병렬 ctest 부하에서 스케줄링 잡음이 크다. R18 의 실패 기준 시험은 mediamtx 시험 카메라로 재는 통합 시험이라 이 카드 범위 밖이다.
+- effect: `LiveLatencyP99IsRecorded` 의 `EXPECT_LT` 한 줄.

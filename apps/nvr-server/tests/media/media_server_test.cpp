@@ -3,16 +3,21 @@
 
 #include <asio.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <deque>
 #include <functional>
 #include <map>
 #include <mutex>
 #include <thread>
 
+#include "api/api_server.h"
 #include "db/repos.h"
+#include "live/ladder.h"
 #include "live/live_hub.h"
+#include "media/endpoint_routes.h"
 #include "media/media_server.h"
 #include "nvrcore/media_protocol.h"
 #include "nvrcore/time.h"
@@ -196,8 +201,9 @@ class MediaServerTest : public ::testing::Test {
     watcher_ = login("watcher", kPw);
     admin_ = login("admin", kAdminPw);
 
+    ladder_ = std::make_unique<live::DbLadderSource>(*db_);
     server_ = std::make_unique<media::MediaServer>(
-        media::MediaDeps{*auth_, *perms_, *hub_, synth_->index(), synth_->keys()});
+        media::MediaDeps{*auth_, *perms_, *hub_, synth_->index(), synth_->keys(), &tickets_, ladder_.get()});
     ASSERT_TRUE(server_->start("127.0.0.1", nvr::test::allocatePort()));
   }
   void TearDown() override {
@@ -232,6 +238,8 @@ class MediaServerTest : public ::testing::Test {
   std::unique_ptr<nvr::test::SynthStore> synth_;
   FakeControl ctl_;
   std::unique_ptr<live::LiveHub> hub_;
+  media::StaticTicketKeys tickets_{std::vector<uint8_t>(32, 0x11)};
+  std::unique_ptr<live::DbLadderSource> ladder_;
   std::unique_ptr<media::MediaServer> server_;
   std::string watcher_, admin_;
 };
@@ -273,20 +281,29 @@ TEST_F(MediaServerTest, OpenLiveReceivesStreamInfoThenFramesFromLiveHub) {
   EXPECT_EQ(ij["width"], 640);
   auto first = c.next(proto::MsgType::Frame);
   ASSERT_TRUE(first);
-  auto fm = proto::decodeFrame(first->payload);
+  auto fm = media::decodeFrameMessage(*first);
   ASSERT_TRUE(fm);
-  EXPECT_TRUE(fm->first.frame_flags & proto::kFrameKey);
-  EXPECT_EQ(fm->first.codec, nvr::Codec::H264);
-  EXPECT_EQ(std::vector<uint8_t>(fm->second.begin(), fm->second.begin() + kParams.size()), kParams);
+  EXPECT_TRUE(fm->meta.frame_flags & proto::kFrameKey);
+  EXPECT_EQ(fm->meta.codec, nvr::Codec::H264);
+  EXPECT_EQ(std::vector<uint8_t>(fm->data.begin(), fm->data.begin() + kParams.size()), kParams);
+  // 라이브 FRAME 은 rx_us · tx_us 확장을 싣고, GOP 캐시의 오래된 프레임은 catch_up 이다.
+  ASSERT_TRUE(fm->times);
+  EXPECT_GT(fm->times->first, 0);
+  EXPECT_GE(fm->times->second, fm->times->first);
+  EXPECT_TRUE(fm->meta.frame_flags & media::kFrameCatchUp);
   EXPECT_EQ(ctl_.acq(kCamA, 1), 1);  // auto 는 sub(1)
 
-  // 구독 뒤에 넣은 프레임도 이어서 온다.
+  // 캐시의 마지막 프레임과 구독 뒤에 넣은 프레임은 catch_up 이 아니다.
   hub_->onFrame(kCamA, 1, liveFrame(30));
-  int frames = 1;
-  while (c.next(proto::MsgType::Frame, 2s)) {
-    if (++frames == 31) break;
+  std::vector<bool> catch_up{true};
+  while (auto f = c.next(proto::MsgType::Frame, 2s)) {
+    catch_up.push_back(media::decodeFrameMessage(*f)->meta.frame_flags & media::kFrameCatchUp);
+    if (catch_up.size() == 31) break;
   }
-  EXPECT_EQ(frames, 31);
+  ASSERT_EQ(catch_up.size(), 31u);
+  for (size_t i = 0; i < 29; ++i) EXPECT_TRUE(catch_up[i]) << i;
+  EXPECT_FALSE(catch_up[29]);
+  EXPECT_FALSE(catch_up[30]);
 
   // main 은 stream 0(녹화 채널)을 구독한다. StreamParams 가 없으면 key 프레임의 SPS/PPS 로 채운다.
   feedGop(kCamA, 0);
@@ -395,4 +412,294 @@ TEST_F(MediaServerTest, AdminPlaybackRunsToEndOfRecording) {
   EXPECT_TRUE(gap->json()["next_us"].is_null());
   auto eos = c.next([](const proto::Message& m) { return m.header.type == proto::MsgType::Eos && m.header.stream_id == 3; });
   ASSERT_TRUE(eos);
+}
+
+// ---------------------------------------------------------------- 미디어 티켓(PRD R19.5)
+
+namespace {
+
+std::string tamperLastChar(std::string s) {
+  s.back() = s.back() == 'A' ? 'B' : 'A';
+  return s;
+}
+
+// 앞부분(JSON)만 바꾸고 원래 서명을 붙인다.
+std::string swapBody(const std::string& ticket, const std::string& other) {
+  return other.substr(0, other.find('.')) + ticket.substr(ticket.find('.'));
+}
+
+}  // namespace
+
+TEST(MediaTicket, IssueVerifyRoundTripAndErrors) {
+  ASSERT_EQ(kc_init(), KC_OK);
+  const std::vector<uint8_t> key(32, 0x11), other_key(32, 0x22);
+  const int64_t now = nvr::nowUs();
+  media::MediaTicket t{"u1", kCamA, perm::LIVE | perm::PLAYBACK, now - kHour, now, now + 60 * kSec};
+  const auto s = media::issueTicket(t, key);
+  EXPECT_EQ(s.find_first_of("+/="), std::string::npos);  // base64url, 채움 없음
+  std::string err;
+  auto v = media::verifyTicket(s, key, now, &err);
+  ASSERT_TRUE(v) << err;
+  EXPECT_EQ(v->user, "u1");
+  EXPECT_EQ(v->camera, kCamA);
+  EXPECT_EQ(v->ops, perm::LIVE | perm::PLAYBACK);
+  EXPECT_EQ(v->from_us, now - kHour);
+  EXPECT_EQ(v->to_us, now);
+
+  EXPECT_FALSE(media::verifyTicket(tamperLastChar(s), key, now, &err));
+  EXPECT_TRUE(err == "bad_signature" || err == "malformed") << err;
+  t.camera = kCamC;
+  EXPECT_FALSE(media::verifyTicket(swapBody(s, media::issueTicket(t, key)), key, now, &err));
+  EXPECT_EQ(err, "bad_signature");
+  EXPECT_FALSE(media::verifyTicket(s, other_key, now, &err));
+  EXPECT_EQ(err, "bad_signature");
+  EXPECT_FALSE(media::verifyTicket(s, key, now + 61 * kSec, &err));
+  EXPECT_EQ(err, "expired");
+  EXPECT_FALSE(media::verifyTicket("garbage", key, now, &err));
+  EXPECT_EQ(err, "malformed");
+}
+
+TEST_F(MediaServerTest, TicketHelloRejectsForgedExpiredAndOtherCamera) {
+  const int64_t now = nvr::nowUs();
+  const auto key = tickets_.current();
+  media::MediaTicket live{"u-watch", kCamA, perm::LIVE, 0, 0, now + 60 * kSec};
+  const auto good = media::issueTicket(live, key);
+
+  auto expectRejected = [&](const std::string& ticket) {
+    Client c(server_->port());
+    c.send(proto::MsgType::Hello, {{"ticket", ticket}, {"client", "nvr-test/0.1"}});
+    auto e = c.next(proto::MsgType::Error);
+    ASSERT_TRUE(e);
+    EXPECT_EQ(e->json()["code"], "unauthorized");
+    EXPECT_TRUE(c.waitClosed());
+  };
+  expectRejected(tamperLastChar(good));  // 서명 위조
+  media::MediaTicket other = live;
+  other.camera = kCamC;
+  expectRejected(swapBody(good, media::issueTicket(other, key)));            // 본문 바꿔치기
+  expectRejected(media::issueTicket(live, std::vector<uint8_t>(32, 0x33)));  // 다른 키
+  media::MediaTicket expired = live;
+  expired.exp_us = now - 1;
+  expectRejected(media::issueTicket(expired, key));  // 만료
+
+  feedGop(kCamA, 1);
+  Client c(server_->port());
+  c.send(proto::MsgType::Hello, {{"ticket", good}, {"client", "nvr-test/0.1"}});
+  ASSERT_TRUE(c.next(proto::MsgType::HelloOk));
+  c.send(proto::MsgType::OpenLive, {{"stream_id", 2}, {"camera", kCamC}, {"stream", "auto"}});
+  auto ec = errorFor(c, 2);
+  ASSERT_TRUE(ec);
+  EXPECT_EQ(ec->json()["code"], "forbidden");  // 티켓의 카메라가 아니다
+  c.send(proto::MsgType::OpenPlayback, {{"stream_id", 3}, {"cameras", {kCamA}}, {"start_us", now - kHour}});
+  auto ep = errorFor(c, 3);
+  ASSERT_TRUE(ep);
+  EXPECT_EQ(ep->json()["code"], "forbidden");  // 티켓 ops 에 PLAYBACK 이 없다
+  c.send(proto::MsgType::OpenLive, {{"stream_id", 1}, {"camera", kCamA}, {"stream", "auto"}});
+  auto info = c.next([](const proto::Message& m) {
+    return m.header.stream_id == 1 || m.header.type == proto::MsgType::Error;
+  });
+  ASSERT_TRUE(info);
+  EXPECT_EQ(info->header.type, proto::MsgType::StreamInfo);
+}
+
+TEST_F(MediaServerTest, TicketPlaybackRangeIsEnforced) {
+  const int64_t t0 = nvr::dayStartUs("20261020") + 9 * kHour;
+  synth_->write(kCamA, t0, 40);
+  media::MediaTicket pb{"u-watch", kCamA, perm::PLAYBACK, t0 + 10 * kSec, t0 + 20 * kSec, nvr::nowUs() + 60 * kSec};
+  Client c(server_->port());
+  c.send(proto::MsgType::Hello, {{"ticket", media::issueTicket(pb, tickets_.current())}});
+  ASSERT_TRUE(c.next(proto::MsgType::HelloOk));
+  c.send(proto::MsgType::OpenPlayback, {{"stream_id", 4}, {"cameras", {kCamA}}, {"start_us", t0 + 5 * kSec}});
+  auto lim = errorFor(c, 4);
+  ASSERT_TRUE(lim);
+  EXPECT_EQ(lim->json()["code"], "playback_limit");
+
+  c.send(proto::MsgType::OpenPlayback,
+         {{"stream_id", 5}, {"cameras", {kCamA}}, {"start_us", t0 + 18 * kSec}, {"speed", 4.0}});
+  auto gap = c.next(proto::MsgType::Gap);
+  ASSERT_TRUE(gap);
+  EXPECT_EQ(gap->json()["from_us"], t0 + 20 * kSec);  // 티켓의 to 에서 끝난다
+  EXPECT_TRUE(gap->json()["next_us"].is_null());
+  c.send(proto::MsgType::Control, {{"stream_id", 5}, {"op", "seek"}, {"value", t0 + 30 * kSec}});
+  auto sl = errorFor(c, 5);
+  ASSERT_TRUE(sl);
+  EXPECT_EQ(sl->json()["code"], "playback_limit");
+}
+
+TEST_F(MediaServerTest, MediaEndpointIssuesTicketReflectingPermissions) {
+  api::ApiServer api(*auth_);
+  const std::string media_url = "tcp://127.0.0.1:" + std::to_string(server_->port());
+  media::registerEndpointRoutes(api, *perms_, tickets_, {media_url, "node-1"});
+  ASSERT_TRUE(api.start("127.0.0.1", nvr::test::allocatePort()));
+  httplib::Client http("127.0.0.1", api.port());
+  const httplib::Headers h{{"Authorization", "Bearer " + watcher_}};
+  auto get = [&](const std::string& path) {
+    auto r = http.Get(path, h);
+    return std::make_pair(r ? r->status : 0, r ? json::parse(r->body, nullptr, false) : json());
+  };
+
+  auto [st, live] = get("/api/v1/cameras/" + kCamA + "/media-endpoint?mode=live");
+  ASSERT_EQ(st, 200) << live.dump();
+  ASSERT_EQ(live["endpoints"].size(), 1u);
+  EXPECT_EQ(live["endpoints"][0]["node_id"], "node-1");
+  EXPECT_EQ(live["endpoints"][0]["url"], media_url);
+  auto lt = media::verifyTicket(live["ticket"].get<std::string>(), tickets_.current(), nvr::nowUs());
+  ASSERT_TRUE(lt);
+  EXPECT_EQ(lt->user, "u-watch");
+  EXPECT_EQ(lt->camera, kCamA);
+  EXPECT_EQ(lt->ops, perm::LIVE);
+  EXPECT_LE(lt->exp_us, nvr::nowUs() + 60 * kSec);
+
+  EXPECT_EQ(get("/api/v1/cameras/" + kCamC + "/media-endpoint?mode=live").first, 403);
+  EXPECT_EQ(get("/api/v1/cameras/" + kCamB + "/media-endpoint?mode=playback").first, 403);
+  EXPECT_EQ(get("/api/v1/cameras/" + kCamA + "/media-endpoint?mode=x").first, 400);
+
+  // 재생: 제한(2시간) 이전은 잘라 내고, 구간 전체가 제한 이전이면 playback_limit
+  const int64_t now = nvr::nowUs();
+  auto [st2, pb] = get("/api/v1/cameras/" + kCamA + "/media-endpoint?mode=playback&from=" +
+                       std::to_string(now - 5 * kHour) + "&to=" + std::to_string(now));
+  ASSERT_EQ(st2, 200) << pb.dump();
+  auto pt = media::verifyTicket(pb["ticket"].get<std::string>(), tickets_.current(), nvr::nowUs());
+  ASSERT_TRUE(pt);
+  EXPECT_EQ(pt->ops, perm::PLAYBACK);
+  EXPECT_GE(pt->from_us, now - 2 * kHour);
+  EXPECT_EQ(pt->to_us, now);
+  EXPECT_EQ(pb["endpoints"][0]["from_us"], pt->from_us);
+  auto [st3, old] = get("/api/v1/cameras/" + kCamA + "/media-endpoint?mode=playback&from=" +
+                        std::to_string(now - 5 * kHour) + "&to=" + std::to_string(now - 3 * kHour));
+  EXPECT_EQ(st3, 403);
+  EXPECT_EQ(old["error"]["code"], "playback_limit");
+
+  // 발급받은 티켓으로 Media 에 붙는다.
+  feedGop(kCamA, 1);
+  Client c(server_->port());
+  c.send(proto::MsgType::Hello, {{"ticket", live["ticket"]}});
+  ASSERT_TRUE(c.next(proto::MsgType::HelloOk));
+  c.send(proto::MsgType::OpenLive, {{"stream_id", 1}, {"camera", kCamA}, {"stream", "auto"}});
+  EXPECT_TRUE(c.next(proto::MsgType::StreamInfo));
+  api.stop();
+}
+
+// ---------------------------------------------------------------- 스트림 사다리(PRD R20)
+
+namespace {
+
+// p0 1080p(녹화) · p1 720p · p2 360p(라이브) · p3 180p · j0 MJPEG(사다리에서 뺀다)
+dto::Camera ladderCamera(const std::string& id, std::optional<int> max_sessions = std::nullopt) {
+  dto::Camera c;
+  c.id = id;
+  c.name = id;
+  c.host = "10.0.0.9";
+  c.region_id = "B";
+  c.media_profiles = {{"p0", "main", "h264", 1920, 1080, 30, 4000},
+                      {"p1", "mid", "h265", 1280, 720, 30, 2000},
+                      {"p2", "sub", "h264", 640, 360, 15, 500},
+                      {"p3", "tiny", "h264", 320, 180, 10, 150},
+                      {"j0", "jpeg", "mjpeg", 2560, 1440, 1, 100}};
+  c.record_profile = "p0";
+  c.live_profile = "p2";
+  if (max_sessions) c.capabilities = {{"max_sessions", *max_sessions}};
+  return c;
+}
+
+}  // namespace
+
+TEST(StreamLadder, PicksSmallestStepAtLeastTileHeight) {
+  const auto cam = ladderCamera("c");
+  const auto l = live::ladderOf(cam);
+  ASSERT_EQ(l.steps.size(), 4u);
+  EXPECT_EQ(l.max_sessions, 3);
+  EXPECT_EQ(live::streamForProfile(cam, "p0"), 0);
+  EXPECT_EQ(live::streamForProfile(cam, "p2"), 1);
+  EXPECT_EQ(live::streamForProfile(cam, "p1"), 3);
+  EXPECT_EQ(live::streamForProfile(cam, "p3"), 5);
+  EXPECT_EQ(live::profileForStream(cam, 5), "p3");
+  auto pick = [&](int h) { return live::pickStep(l, h, {})->profile; };
+  EXPECT_EQ(pick(100), "p3");
+  EXPECT_EQ(pick(180), "p3");
+  EXPECT_EQ(pick(270), "p2");
+  EXPECT_EQ(pick(700), "p1");
+  EXPECT_EQ(pick(1000), "p0");
+  EXPECT_EQ(pick(2160), "p0");  // 없으면 가장 큰 것
+  // 한도 3(녹화 포함): 녹화 · p3 · p1 이 열려 있으면 p2 대신 높이가 가장 가까운 열린 단계
+  EXPECT_EQ(live::pickStep(l, 300, {5, 3})->profile, "p3");
+  EXPECT_EQ(live::pickStep(l, 300, {5})->profile, "p2");     // 아직 한도 아래
+  EXPECT_EQ(live::pickStep(l, 700, {5, 3})->profile, "p1");  // 이미 열린 단계는 그대로
+}
+
+TEST_F(MediaServerTest, OpenLiveWithTilePxChoosesLadderStepWithinSessionLimit) {
+  db::CameraRepo(*db_).put(ladderCamera(kCamA), std::nullopt);
+  for (int stream : {0, 1, 3, 5}) feedGop(kCamA, stream);
+  Client c(server_->port());
+  ASSERT_TRUE(c.hello(admin_));
+  auto open = [&](uint32_t sid, int h) {
+    c.send(proto::MsgType::OpenLive,
+           {{"stream_id", sid}, {"camera", kCamA}, {"stream", "auto"}, {"tile_px", {{"w", h * 16 / 9}, {"h", h}}}});
+    auto m = c.next([sid](const proto::Message& m) {
+      return (m.header.type == proto::MsgType::StreamInfo && m.header.stream_id == sid) ||
+             m.header.type == proto::MsgType::Error;
+    });
+    return m ? m->json() : json();
+  };
+  auto a = open(1, 100);
+  EXPECT_EQ(a["profile"], "p3");
+  EXPECT_EQ(a["width"], 320);
+  EXPECT_EQ(a["height"], 180);
+  EXPECT_EQ(ctl_.acq(kCamA, 5), 1);
+  auto b = open(2, 700);
+  EXPECT_EQ(b["profile"], "p1");
+  EXPECT_EQ(b["height"], 720);
+  // 녹화 + p3 + p1 = 한도 3 — 360p 요청은 열린 단계 중 가장 가까운 p3 를 받는다.
+  auto d = open(3, 300);
+  EXPECT_EQ(d["profile"], "p3");
+  EXPECT_EQ(ctl_.acq(kCamA, 1), 0);
+  // 큰 타일은 녹화 채널(p0)을 공유한다 — 세션을 더 만들지 않는다.
+  auto e = open(4, 1080);
+  EXPECT_EQ(e["profile"], "p0");
+  EXPECT_EQ(e["height"], 1080);
+
+  // 한도가 4 인 카메라는 p2 를 새로 연다.
+  db::CameraRepo(*db_).put(ladderCamera(kCamA, 4), std::nullopt);
+  auto f = open(5, 300);
+  EXPECT_EQ(f["profile"], "p2");
+  EXPECT_EQ(ctl_.acq(kCamA, 1), 1);
+}
+
+// ---------------------------------------------------------------- 서버 내부 지연(PRD R18)
+
+TEST_F(MediaServerTest, LiveLatencyP99IsRecorded) {
+  Client c(server_->port());
+  ASSERT_TRUE(c.hello(admin_));
+  c.send(proto::MsgType::OpenLive, {{"stream_id", 1}, {"camera", kCamA}, {"stream", "sub"}});
+  ASSERT_TRUE(waitUntil([&] { return ctl_.acq(kCamA, 1) == 1; }));
+  const int n = 300;
+  std::vector<int64_t> lat;
+  std::thread feeder([&] {
+    for (int i = 0; i < n; ++i) {
+      hub_->onFrame(kCamA, 1, liveFrame(i));
+      std::this_thread::sleep_for(5ms);
+    }
+  });
+  while (static_cast<int>(lat.size()) < n) {
+    auto f = c.next(proto::MsgType::Frame, 5s);
+    if (!f) break;
+    auto d = media::decodeFrameMessage(*f);
+    ASSERT_TRUE(d && d->times);
+    EXPECT_FALSE(d->meta.frame_flags & media::kFrameCatchUp);
+    lat.push_back(d->times->second - d->times->first);
+  }
+  feeder.join();
+  ASSERT_EQ(static_cast<int>(lat.size()), n);
+  std::sort(lat.begin(), lat.end());
+  const int64_t p50 = lat[lat.size() / 2], p99 = lat[lat.size() * 99 / 100];
+  const auto s = server_->liveLatency();
+  EXPECT_GE(s.count, static_cast<size_t>(n));
+  RecordProperty("server_latency_p50_us", std::to_string(p50));
+  RecordProperty("server_latency_p99_us", std::to_string(p99));
+  std::printf("서버 내부 지연(허브 도착 → 소켓 송신): p50 %lld us, p99 %lld us, max %lld us (서버 집계 p99 %lld us)\n",
+              static_cast<long long>(p50), static_cast<long long>(p99), static_cast<long long>(lat.back()),
+              static_cast<long long>(s.p99_us));
+  EXPECT_GE(p50, 0);
+  // 목표는 p99 < 15 ms(R18). 병렬 ctest 부하에서도 깨지지 않도록 회귀 경계는 넉넉히 둔다.
+  EXPECT_LT(p99, 100'000);
 }
