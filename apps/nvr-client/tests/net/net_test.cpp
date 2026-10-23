@@ -1,0 +1,627 @@
+// src/net 시험 — REST 오류 형식 · 로그인 · 장애 조치 · 조용한 재로그인 · nodes.json · SSE · media-endpoint · 레이아웃 원격
+#include <memory>
+#include <optional>
+
+#include <QElapsedTimer>
+#include <QFile>
+#include <QSignalSpy>
+#include <QTest>
+#include <gtest/gtest.h>
+
+#include "common/json_util.h"
+#include "common/paths.h"
+#include "net/rest_client.h"
+#include "net/rest_layout_remote.h"
+#include "net/session_manager.h"
+#include "net/sse_client.h"
+#include "support/fake_http_server.h"
+#include "support/qt_test_util.h"
+
+using namespace nvr::client;
+using namespace nvr::client::net;
+using nvr::client::test::FakeHttpServer;
+using nvr::client::test::waitFor;
+using nlohmann::json;
+using State = SessionManager::State;
+using Response = FakeHttpServer::Response;
+
+namespace {
+
+const QString kPassword = QStringLiteral("비밀번호-Secret#1");
+
+// 시험 하나 = 노드 A · B 두 개. 각 노드의 로그인 응답은 자기를 active 로, 다른 쪽을 standby 로 알린다.
+struct Cluster {
+  FakeHttpServer a, b;
+  int logins_a = 0, logins_b = 0;
+
+  Cluster() {
+    test::tempDataDir();  // 시험마다 새 nodes.json
+    EXPECT_TRUE(a.listen());
+    EXPECT_TRUE(b.listen());
+    setup(a, "A", logins_a);
+    setup(b, "B", logins_b);
+  }
+  json nodes(const QString& active) const {
+    auto node = [&](const FakeHttpServer& s, const char* id, const char* media) {
+      return json{{"id", id}, {"url", s.url().toString().toStdString()}, {"media", media},
+                  {"role", active == id ? "active" : "standby"}};
+    };
+    return json::array({node(a, "A", "tcp://127.0.0.1:7555"), node(b, "B", "")});
+  }
+  void setup(FakeHttpServer& s, const char* id, int& logins) {
+    const QString name = QString::fromLatin1(id);
+    s.route("POST", "/api/v1/auth/login", [this, name, &logins](const FakeHttpServer::Request& r) {
+      const json in = r.json();
+      if (in.value("password", "") != kPassword.toStdString())
+        return Response::error(401, "unauthorized", QStringLiteral("사용자 이름 또는 비밀번호가 틀렸다"));
+      ++logins;
+      return Response::json(200, {{"token", QStringLiteral("tok-%1-%2").arg(name).arg(logins).toStdString()},
+                                  {"user", {{"id", "u1"}, {"username", in.value("user", "")}}},
+                                  {"permissions", {"layout.publish"}},
+                                  {"cluster", {{"nodes", nodes(name)}}}});
+    });
+    s.route("GET", "/api/v1/events/stream", [](const auto&) { return Response::sseStream(); });
+    s.route("GET", "/api/v1/ping", [](const auto&) { return Response::json(200, {{"pong", true}}); });
+  }
+};
+
+QList<State> states(const QSignalSpy& spy) {
+  QList<State> out;
+  for (const auto& args : spy) out.push_back(args.at(0).value<State>());
+  return out;
+}
+
+std::optional<ApiResult> call(RestClient* rest, const QByteArray& method, const QString& path,
+                              std::optional<json> body = std::nullopt, RestClient::Headers headers = {}) {
+  std::optional<ApiResult> out;
+  rest->request(method, path, std::move(body), [&](ApiResult r) { out = std::move(r); }, std::move(headers));
+  EXPECT_TRUE(waitFor([&] { return out.has_value(); }, 15000));
+  return out;
+}
+
+void loginTo(SessionManager& sm, const QStringList& urls) {
+  sm.login(urls, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return sm.state() == State::Online; }, 20000));  // 죽은 후보는 Windows 에서 몇 초 걸린다
+}
+
+}  // namespace
+
+// ---- RestClient ----
+
+TEST(RestClient, BearerJsonBodyAndHeaders) {
+  FakeHttpServer s;
+  ASSERT_TRUE(s.listen());
+  s.route("POST", "/api/v1/echo", [](const FakeHttpServer::Request& r) {
+    return Response::json(201, {{"got", r.json()}, {"q", r.query.queryItemValue("x").toStdString()}});
+  });
+  RestClient rest;
+  rest.setBaseUrl(QUrl(s.url().toString() + "/"));
+  rest.setToken("abc");
+  auto r = call(&rest, "POST", "/api/v1/echo?x=1", std::make_optional<json>(json{{"이름", "카메라"}}), {{"X-Test", "yes"}});
+  ASSERT_TRUE(r);
+  EXPECT_TRUE(r->ok);
+  EXPECT_EQ(r->status, 201);
+  EXPECT_EQ(r->body["got"]["이름"], "카메라");
+  EXPECT_EQ(r->body["q"], "1");
+  const auto req = s.requests("POST", "/api/v1/echo").value(0);
+  EXPECT_EQ(req.header("Authorization"), "Bearer abc");
+  EXPECT_TRUE(req.header("content-type").startsWith("application/json"));
+  EXPECT_EQ(req.header("X-Test"), "yes");
+}
+
+TEST(RestClient, ErrorFormatAndBadJson) {
+  FakeHttpServer s;
+  ASSERT_TRUE(s.listen());
+  s.route("GET", "/forbidden", [](const auto&) {
+    return Response::error(403, "forbidden", QStringLiteral("이 카메라의 live 권한이 없다"));
+  });
+  s.route("GET", "/html", [](const auto&) {
+    Response r;
+    r.body = "<html>안녕</html>";
+    return r;
+  });
+  RestClient rest;
+  rest.setBaseUrl(s.url());
+  QSignalSpy lost(&rest, &RestClient::connectionLost);
+  auto r = call(&rest, "GET", "/forbidden");
+  ASSERT_TRUE(r);
+  EXPECT_FALSE(r->ok);
+  EXPECT_EQ(r->error.http_status, 403);
+  EXPECT_EQ(r->error.code, "forbidden");
+  EXPECT_EQ(r->error.message, QStringLiteral("이 카메라의 live 권한이 없다"));
+  r = call(&rest, "GET", "/html");
+  ASSERT_TRUE(r);
+  EXPECT_FALSE(r->ok);
+  EXPECT_EQ(r->error.code, "bad_json");
+  EXPECT_EQ(r->error.http_status, 200);
+  // 형식이 없는 404 — 경로가 없을 때 서버가 준 오류 그대로
+  r = call(&rest, "GET", "/nothing");
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->error.code, "not_found");
+  EXPECT_EQ(lost.count(), 0);
+}
+
+TEST(RestClient, TimeoutAndConnectionLost) {
+  FakeHttpServer s;
+  ASSERT_TRUE(s.listen());
+  s.route("GET", "/slow", [](const auto&) {
+    auto r = Response::json(200, json::object());
+    r.delay_ms = 3000;
+    return r;
+  });
+  RestClient rest;
+  rest.setBaseUrl(s.url());
+  rest.setTimeoutMs(200);
+  QSignalSpy lost(&rest, &RestClient::connectionLost);
+  QElapsedTimer t;
+  t.start();
+  auto r = call(&rest, "GET", "/slow");
+  ASSERT_TRUE(r);
+  EXPECT_LT(t.elapsed(), 2000);
+  EXPECT_EQ(r->error.http_status, 0);
+  EXPECT_EQ(r->error.code, "timeout");
+  EXPECT_EQ(lost.count(), 1);
+
+  s.close();
+  rest.setTimeoutMs(10000);  // Windows 는 닫힌 포트로의 연결 거절에도 2초쯤 걸린다
+  r = call(&rest, "GET", "/slow");
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->error.http_status, 0);
+  EXPECT_EQ(r->error.code, "network");
+  EXPECT_EQ(lost.count(), 2);
+}
+
+TEST(RestClient, UnauthorizedSignal) {
+  FakeHttpServer s;
+  ASSERT_TRUE(s.listen());
+  s.route("GET", "/me", [](const auto&) { return Response::error(401, "unauthorized", QStringLiteral("로그인이 필요하다")); });
+  RestClient rest;
+  rest.setBaseUrl(s.url());
+  QSignalSpy unauth(&rest, &RestClient::unauthorized);
+  auto r = call(&rest, "GET", "/me");
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->error.code, "unauthorized");
+  EXPECT_EQ(unauth.count(), 1);
+}
+
+// ---- SessionManager: 로그인 ----
+
+TEST(Session, LoginSkipsDeadServerAndRemembersNodes) {
+  Cluster c;
+  FakeHttpServer dead;
+  ASSERT_TRUE(dead.listen());
+  dead.close();
+  SessionManager sm;
+  QSignalSpy logged(&sm, &SessionManager::loggedIn);
+  loginTo(sm, {dead.url().toString(), c.a.url().toString()});
+  EXPECT_EQ(logged.count(), 1);
+  EXPECT_EQ(sm.activeUrl(), c.a.url());
+  EXPECT_EQ(sm.activeNodeId(), "A");
+  EXPECT_EQ(sm.nodes().size(), 2);
+  EXPECT_EQ(sm.loginInfo().user.username, "admin");
+  EXPECT_TRUE(sm.hasGlobalPermission("layout.publish"));
+  EXPECT_FALSE(sm.hasGlobalPermission("user.manage"));
+  EXPECT_EQ(sm.rest()->token(), "tok-A-1");
+
+  // 로그인 뒤 요청은 Bearer 토큰을 싣는다
+  auto r = call(sm.rest(), "GET", "/api/v1/ping");
+  ASSERT_TRUE(r && r->ok);
+  EXPECT_EQ(c.a.requests("GET", "/api/v1/ping").value(0).header("Authorization"), "Bearer tok-A-1");
+  EXPECT_EQ(c.a.requests("POST", "/api/v1/auth/login").value(0).json().value("user", ""), "admin");
+
+  // nodes.json — 노드 목록만, 비밀번호 · 토큰 없음
+  QFile f(appDataDir() + "/nodes.json");
+  ASSERT_TRUE(f.open(QIODevice::ReadOnly));
+  const QByteArray bytes = f.readAll();
+  auto j = parseJson(bytes);
+  ASSERT_TRUE(j);
+  ASSERT_EQ((*j)["nodes"].size(), 2u);
+  EXPECT_EQ((*j)["nodes"][1]["url"], c.b.url().toString().toStdString());
+  EXPECT_EQ((*j)["nodes"][0]["media"], "tcp://127.0.0.1:7555");
+  EXPECT_EQ((*j)["nodes"][0]["role"], "active");
+  EXPECT_FALSE(bytes.contains(kPassword.toUtf8()));
+  EXPECT_FALSE(bytes.contains("tok-A"));
+  EXPECT_FALSE(bytes.contains("password"));
+
+  sm.logout();
+  EXPECT_EQ(sm.state(), State::LoggedOut);
+  EXPECT_TRUE(sm.rest()->token().isEmpty());
+  EXPECT_TRUE(waitFor([&] { return c.a.requests("POST", "/api/v1/auth/logout").size() == 1; }));
+
+  // 다음 실행: 사용자가 준 주소는 죽었어도 기억한 노드(A)로 로그인한다
+  SessionManager next;
+  loginTo(next, {dead.url().toString()});
+  EXPECT_EQ(next.activeUrl(), c.a.url());
+}
+
+TEST(Session, LoginFailureKeepsServerMessage) {
+  Cluster c;
+  SessionManager sm;
+  QSignalSpy failed(&sm, &SessionManager::loginFailed);
+  sm.login({c.a.url().toString(), c.b.url().toString()}, "admin", "틀림");
+  ASSERT_TRUE(waitFor([&] { return failed.count() == 1; }));
+  const auto e = failed.at(0).at(0).value<ApiError>();
+  EXPECT_EQ(e.http_status, 401);
+  EXPECT_EQ(e.code, "unauthorized");
+  EXPECT_EQ(e.message, QStringLiteral("사용자 이름 또는 비밀번호가 틀렸다"));
+  EXPECT_EQ(sm.state(), State::LoggedOut);
+  EXPECT_EQ(c.b.requests().size(), 0);  // 자격 증명 거절은 다른 노드에 묻지 않는다
+}
+
+TEST(Session, LoginAllDeadFailsWithNetwork) {
+  test::tempDataDir();
+  FakeHttpServer dead;
+  ASSERT_TRUE(dead.listen());
+  dead.close();
+  SessionManager sm;
+  QSignalSpy failed(&sm, &SessionManager::loginFailed);
+  sm.login({dead.url().toString()}, "admin", kPassword);
+  ASSERT_TRUE(waitFor([&] { return failed.count() == 1; }, 20000));
+  EXPECT_EQ(failed.at(0).at(0).value<ApiError>().code, "network");
+  EXPECT_EQ(sm.state(), State::LoggedOut);
+}
+
+// ---- 장애 조치 ----
+
+TEST(Session, FailoverToNodeBWithoutLoggingOut) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  ASSERT_TRUE(waitFor([&] { return c.a.sseClientCount() == 1; }));
+  QSignalSpy st(&sm, &SessionManager::stateChanged);
+  QSignalSpy over(&sm, &SessionManager::failedOver);
+  QSignalSpy restored(&sm, &SessionManager::sessionRestored);
+
+  c.a.close();  // 노드 A 장애 — SSE 끊김 · REST 연결 실패
+  // A(active)부터 다시 시도하는데 Windows 는 닫힌 포트의 연결 거절에도 몇 초 걸린다
+  ASSERT_TRUE(waitFor([&] { return restored.count() == 1; }, 20000));
+  EXPECT_EQ(sm.state(), State::Online);
+  EXPECT_EQ(states(st), (QList<State>{State::Reconnecting, State::Online}));
+  ASSERT_EQ(over.count(), 1);
+  EXPECT_EQ(over.at(0).at(0).toString(), "B");
+  EXPECT_EQ(over.at(0).at(1).toUrl(), c.b.url());
+  EXPECT_EQ(over.at(0).at(2).toString(), QStringLiteral("노드 B(Active) 로 전환됨"));
+  EXPECT_EQ(sm.activeNodeId(), "B");
+  EXPECT_EQ(sm.rest()->token(), "tok-B-1");
+  EXPECT_TRUE(waitFor([&] { return c.b.sseClientCount() == 1; }));  // SSE 도 B 로 옮김
+
+  auto r = call(sm.rest(), "GET", "/api/v1/ping");
+  ASSERT_TRUE(r && r->ok);
+  EXPECT_EQ(c.b.requests("GET", "/api/v1/ping").value(0).header("Authorization"), "Bearer tok-B-1");
+}
+
+TEST(Session, FailoverRetriesWithBackoffUntilANodeReturns) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  QSignalSpy st(&sm, &SessionManager::stateChanged);
+  QSignalSpy restored(&sm, &SessionManager::sessionRestored);
+  ASSERT_TRUE(waitFor([&] { return c.a.sseClientCount() == 1; }));  // 끊김은 열린 SSE 로 알아챈다
+  c.a.close();
+  c.b.close();
+  ASSERT_TRUE(waitFor([&] { return sm.state() == State::Reconnecting; }, 20000));
+  QTest::qWait(1500);  // 한 바퀴 실패 → 1초 쉬고 다시 한 바퀴 실패 → 2초 대기 중
+  EXPECT_EQ(sm.state(), State::Reconnecting);
+  ASSERT_TRUE(c.b.restart());
+  ASSERT_TRUE(waitFor([&] { return restored.count() == 1; }, 30000));
+  EXPECT_EQ(sm.activeUrl(), c.b.url());
+  EXPECT_FALSE(states(st).contains(State::LoggedOut));
+}
+
+TEST(Session, NotActive503StartsFailover) {
+  Cluster c;
+  c.a.route("PUT", "/api/v1/cameras/x", [](const auto&) {
+    return Response::error(503, "not_active", QStringLiteral("이 노드는 활성(active)이 아니라 쓰기를 받지 않는다"));
+  });
+  // A 가 standby 로 내려갔다 — A 의 로그인 응답이 B 를 active 로 알린다
+  c.a.route("POST", "/api/v1/auth/login", [&](const auto&) {
+    return Response::json(200, {{"token", "tok-A-x"}, {"cluster", {{"nodes", c.nodes("B")}}}});
+  });
+  SessionManager sm;
+  QSignalSpy over(&sm, &SessionManager::failedOver);
+  QSignalSpy restored(&sm, &SessionManager::sessionRestored);
+  loginTo(sm, {c.a.url().toString()});
+  auto r = call(sm.rest(), "PUT", "/api/v1/cameras/x", std::make_optional<json>(json::object()));
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->error.code, "not_active");
+  // A 의 로그인 응답이 B 를 active 로 알렸으므로 B 를 먼저 시도한다
+  ASSERT_TRUE(waitFor([&] { return restored.count() == 1; }));
+  EXPECT_EQ(sm.state(), State::Online);
+  EXPECT_EQ(sm.activeUrl(), c.b.url());
+  ASSERT_EQ(over.count(), 1);
+  EXPECT_EQ(over.at(0).at(2).toString(), QStringLiteral("노드 B(Active) 로 전환됨"));
+}
+
+TEST(Session, ReportConnectionLostOnSameNodeRestoresWithoutNotice) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  QSignalSpy over(&sm, &SessionManager::failedOver);
+  QSignalSpy restored(&sm, &SessionManager::sessionRestored);
+  sm.reportConnectionLost(QStringLiteral("Media 응답 없음"));
+  EXPECT_EQ(sm.state(), State::Reconnecting);
+  ASSERT_TRUE(waitFor([&] { return restored.count() == 1; }));
+  EXPECT_EQ(sm.activeUrl(), c.a.url());
+  EXPECT_EQ(sm.rest()->token(), "tok-A-2");  // 토큰은 새로 받는다
+  EXPECT_EQ(over.count(), 0);
+}
+
+TEST(Session, SilentReloginOn401AndRetryOnce) {
+  Cluster c;
+  c.a.route("GET", "/api/v1/cameras", [](const FakeHttpServer::Request& r) {
+    if (r.header("Authorization") == "Bearer tok-A-1")
+      return Response::error(401, "unauthorized", QStringLiteral("세션이 끝났다"));
+    return Response::json(200, json::array({{{"id", "cam1"}}}));
+  });
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  QSignalSpy st(&sm, &SessionManager::stateChanged);
+  auto r = call(sm.rest(), "GET", "/api/v1/cameras");
+  ASSERT_TRUE(r);
+  EXPECT_TRUE(r->ok);
+  EXPECT_EQ(r->body[0]["id"], "cam1");
+  EXPECT_EQ(c.logins_a, 2);
+  EXPECT_EQ(sm.rest()->token(), "tok-A-2");
+  const auto reqs = c.a.requests("GET", "/api/v1/cameras");
+  ASSERT_EQ(reqs.size(), 2);
+  EXPECT_EQ(reqs[1].header("Authorization"), "Bearer tok-A-2");
+  EXPECT_EQ(st.count(), 0);  // 상태는 Online 그대로
+
+  // 다시 해도 401 이면 한 번만 재시도하고 그 결과로 끝난다
+  c.a.route("GET", "/api/v1/cameras", [](const auto&) {
+    return Response::error(401, "unauthorized", QStringLiteral("세션이 끝났다"));
+  });
+  c.a.clearRequests();
+  r = call(sm.rest(), "GET", "/api/v1/cameras");
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->error.code, "unauthorized");
+  EXPECT_EQ(c.a.requests("GET", "/api/v1/cameras").size(), 2);
+  EXPECT_EQ(sm.state(), State::Online);
+}
+
+// ---- SSE ----
+
+TEST(Sse, MultiLineDataCommentsAndIds) {
+  FakeHttpServer s;
+  ASSERT_TRUE(s.listen());
+  s.route("GET", "/api/v1/events/stream", [](const auto&) { return Response::sseStream(); });
+  SseClient sse;
+  sse.setBaseUrl(s.url());
+  sse.setToken("tk");
+  QSignalSpy ev(&sse, &SseClient::event);
+  QSignalSpy conn(&sse, &SseClient::connected);
+  sse.start();
+  ASSERT_TRUE(waitFor([&] { return conn.count() == 1 && s.sseClientCount() == 1; }));
+  const auto req = s.requests("GET", "/api/v1/events/stream").value(0);
+  EXPECT_EQ(req.header("Accept"), "text/event-stream");
+  EXPECT_EQ(req.header("Authorization"), "Bearer tk");
+  EXPECT_TRUE(req.header("Last-Event-ID").isEmpty());
+
+  s.pushSseRaw(": 살아 있음\r\nevent: camera.status\r\nid: 7\r\ndata: {\"camera\":\"c1\",\r\ndata: \"state\":\"online\"}\r\n\r\n");
+  s.pushSseRaw("data: 첫 줄\ndata: 둘째 줄\n\n");
+  s.pushSse("event.new", {{"type", "motion"}}, "8");
+  ASSERT_TRUE(waitFor([&] { return ev.count() == 3; }));
+  auto e0 = ev.at(0).at(0).value<SseEvent>();
+  EXPECT_EQ(e0.event, "camera.status");
+  EXPECT_EQ(e0.id, "7");
+  EXPECT_EQ(e0.data, (json{{"camera", "c1"}, {"state", "online"}}));
+  auto e1 = ev.at(1).at(0).value<SseEvent>();
+  EXPECT_EQ(e1.event, "message");
+  EXPECT_EQ(e1.data, json("첫 줄\n둘째 줄"));
+  EXPECT_EQ(e1.id, "7");  // id 가 없으면 마지막 id 를 이어 받는다
+  auto e2 = ev.at(2).at(0).value<SseEvent>();
+  EXPECT_EQ(e2.event, "event.new");
+  EXPECT_EQ(e2.data["type"], "motion");
+  EXPECT_EQ(sse.lastEventId(), "8");
+}
+
+TEST(Sse, ReconnectsWithLastEventId) {
+  FakeHttpServer s;
+  ASSERT_TRUE(s.listen());
+  s.route("GET", "/api/v1/events/stream", [](const auto&) { return Response::sseStream(); });
+  SseClient sse;
+  sse.setBaseUrl(s.url());
+  QSignalSpy ev(&sse, &SseClient::event);
+  QSignalSpy disc(&sse, &SseClient::disconnected);
+  sse.start();
+  ASSERT_TRUE(waitFor([&] { return s.sseClientCount() == 1; }));
+  s.pushSse("event.new", {{"n", 1}}, "42");
+  ASSERT_TRUE(waitFor([&] { return ev.count() == 1; }));
+
+  QElapsedTimer t;
+  t.start();
+  s.dropSseClients();
+  ASSERT_TRUE(waitFor([&] { return disc.count() == 1; }));
+  ASSERT_TRUE(waitFor([&] { return s.requests("GET", "/api/v1/events/stream").size() == 2; }, 4000));
+  EXPECT_GE(t.elapsed(), 900);  // 첫 재시도는 1초 뒤
+  EXPECT_EQ(s.requests("GET", "/api/v1/events/stream").value(1).header("Last-Event-ID"), "42");
+  ASSERT_TRUE(waitFor([&] { return s.sseClientCount() == 1; }));
+  s.pushSse("event.new", {{"n", 2}}, "43");
+  ASSERT_TRUE(waitFor([&] { return ev.count() == 2; }));
+  sse.stop();
+}
+
+TEST(Sse, MissingEndpointStopsQuietly) {
+  FakeHttpServer s;
+  ASSERT_TRUE(s.listen());
+  SseClient sse;
+  sse.setBaseUrl(s.url());
+  QSignalSpy disc(&sse, &SseClient::disconnected);
+  sse.start();
+  ASSERT_TRUE(waitFor([&] { return s.requests().size() == 1; }));
+  QTest::qWait(1500);
+  EXPECT_EQ(s.requests().size(), 1);  // 404 = SSE 없는 서버 — 다시 시도하지 않는다
+  EXPECT_EQ(disc.count(), 0);
+}
+
+TEST(Session, ForwardsSseEvents) {
+  Cluster c;
+  SessionManager sm;
+  QSignalSpy ev(&sm, &SessionManager::sseEvent);
+  loginTo(sm, {c.a.url().toString()});
+  ASSERT_TRUE(waitFor([&] { return c.a.sseClientCount() == 1; }));
+  EXPECT_EQ(c.a.requests("GET", "/api/v1/events/stream").value(0).header("Authorization"), "Bearer tok-A-1");
+  c.a.pushSse("camera.status", {{"camera", "c1"}}, "1");
+  ASSERT_TRUE(waitFor([&] { return ev.count() == 1; }));
+  EXPECT_EQ(ev.at(0).at(0).value<SseEvent>().data["camera"], "c1");
+}
+
+// ---- media-endpoint ----
+
+TEST(MediaEndpointTest, TicketFromServer) {
+  Cluster c;
+  c.a.route("GET", "/api/v1/cameras/", [](const FakeHttpServer::Request& r) {
+    return Response::json(200, {{"endpoints", json::array({{{"url", "tcp://127.0.0.1:7999"},
+                                                             {"node_id", "A"},
+                                                             {"from_us", r.query.queryItemValue("from").toLongLong()},
+                                                             {"to_us", r.query.queryItemValue("to").toLongLong()}}})},
+                                {"ticket", "tkt-1"}});
+  }, true);
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  std::optional<MediaEndpoint> ep;
+  bool done = false;
+  sm.fetchMediaEndpoint("cam 1", "playback", 100, 200, [&](std::optional<MediaEndpoint> e, ApiError) {
+    ep = e;
+    done = true;
+  });
+  ASSERT_TRUE(waitFor([&] { return done; }));
+  ASSERT_TRUE(ep);
+  EXPECT_EQ(ep->host, "127.0.0.1");
+  EXPECT_EQ(ep->port, 7999);
+  EXPECT_EQ(ep->node_id, "A");
+  EXPECT_EQ(ep->ticket, "tkt-1");
+  EXPECT_EQ(ep->from_us, 100);
+  EXPECT_EQ(ep->to_us, 200);
+  const auto reqs = c.a.requests("GET", "/api/v1/cameras/cam 1/media-endpoint");
+  ASSERT_EQ(reqs.size(), 1);
+  const auto& req = reqs[0];
+  EXPECT_EQ(req.query.queryItemValue("mode"), "playback");
+  EXPECT_EQ(req.header("Authorization"), "Bearer tok-A-1");
+}
+
+TEST(MediaEndpointTest, FallbackWhenServerLacksEndpoint) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  std::optional<MediaEndpoint> ep;
+  bool done = false;
+  auto fetch = [&] {
+    done = false;
+    sm.fetchMediaEndpoint("cam1", "live", 0, 0, [&](std::optional<MediaEndpoint> e, ApiError) {
+      ep = e;
+      done = true;
+    });
+    ASSERT_TRUE(waitFor([&] { return done; }));
+  };
+  fetch();  // 404 → 노드 A 의 media 주소 + token
+  ASSERT_TRUE(ep);
+  EXPECT_EQ(ep->host, "127.0.0.1");
+  EXPECT_EQ(ep->port, 7555);
+  EXPECT_TRUE(ep->ticket.isEmpty());
+  EXPECT_EQ(ep->token, "tok-A-1");
+  EXPECT_EQ(ep->node_id, "A");
+
+  // media 가 빈 노드(B) → REST 호스트:7081
+  c.a.close();
+  ASSERT_TRUE(waitFor([&] { return sm.state() == State::Online && sm.activeNodeId() == "B"; }, 20000));
+  fetch();
+  ASSERT_TRUE(ep);
+  EXPECT_EQ(ep->host, "127.0.0.1");
+  EXPECT_EQ(ep->port, 7081);
+  EXPECT_EQ(ep->token, "tok-B-1");
+
+  // 권한 없음은 대체하지 않고 오류로 끝난다
+  c.b.route("GET", "/api/v1/cameras/", [](const auto&) {
+    return Response::error(403, "forbidden", QStringLiteral("이 카메라의 live 권한이 없다"));
+  }, true);
+  ApiError err;
+  done = false;
+  sm.fetchMediaEndpoint("cam1", "live", 0, 0, [&](std::optional<MediaEndpoint> e, ApiError e2) {
+    ep = e;
+    err = e2;
+    done = true;
+  });
+  ASSERT_TRUE(waitFor([&] { return done; }));
+  EXPECT_FALSE(ep);
+  EXPECT_EQ(err.code, "forbidden");
+}
+
+// ---- RestLayoutRemote ----
+
+TEST(RestLayoutRemoteTest, OkConflictOfflineAndIfMatch) {
+  Cluster c;
+  json server_layout = {{"version", 5}, {"tabs", json::array()}};
+  c.a.route("GET", "/api/v1/me/layout", [&](const auto&) { return Response::json(200, server_layout); });
+  c.a.route("PUT", "/api/v1/me/layout", [&](const FakeHttpServer::Request& r) {
+    if (r.header("If-Match") != QByteArray::number(server_layout["version"].get<int64_t>())) {
+      auto resp = Response::error(409, "conflict", QStringLiteral("다른 곳에서 먼저 바꿨다"));
+      resp.body = QByteArray::fromStdString(
+          json{{"error", {{"code", "conflict"}, {"message", "다른 곳에서 먼저 바꿨다"}}}, {"layout", server_layout}}.dump());
+      return resp;
+    }
+    server_layout = r.json();
+    server_layout["version"] = server_layout.value("version", 0) + 1;
+    return Response::json(200, server_layout);
+  });
+  SessionManager sm;
+  RestLayoutRemote remote(&sm);
+  QSignalSpy online(&remote, &ILayoutRemote::onlineChanged);
+  EXPECT_FALSE(remote.online());
+
+  std::optional<LayoutRemoteResult> res;
+  auto wait = [&] { EXPECT_TRUE(waitFor([&] { return res.has_value(); }, 15000)); };
+  remote.fetch([&](LayoutRemoteResult r) { res = r; });
+  ASSERT_TRUE(res);  // 로그아웃 상태 — 바로 Offline
+  EXPECT_EQ(res->status, LayoutRemoteResult::Status::Offline);
+
+  loginTo(sm, {c.a.url().toString()});
+  EXPECT_TRUE(remote.online());
+  ASSERT_EQ(online.count(), 1);
+  EXPECT_TRUE(online.at(0).at(0).toBool());
+
+  res.reset();
+  remote.fetch([&](LayoutRemoteResult r) { res = r; });
+  wait();
+  EXPECT_EQ(res->status, LayoutRemoteResult::Status::Ok);
+  EXPECT_EQ(res->layout["version"], 5);
+
+  res.reset();
+  remote.put({{"version", 5}, {"active_tab", "t1"}}, 5, [&](LayoutRemoteResult r) { res = r; });
+  wait();
+  EXPECT_EQ(res->status, LayoutRemoteResult::Status::Ok);
+  EXPECT_EQ(res->layout["version"], 6);
+  EXPECT_EQ(res->layout["active_tab"], "t1");
+  EXPECT_EQ(c.a.requests("PUT", "/api/v1/me/layout").last().header("If-Match"), "5");
+
+  res.reset();
+  remote.put({{"version", 5}, {"active_tab", "t2"}}, 5, [&](LayoutRemoteResult r) { res = r; });
+  wait();
+  EXPECT_EQ(res->status, LayoutRemoteResult::Status::Conflict);
+  EXPECT_EQ(res->layout["version"], 6);
+  EXPECT_EQ(res->layout["active_tab"], "t1");
+  EXPECT_EQ(res->code, "conflict");
+
+  c.a.route("PUT", "/api/v1/me/layout", [](const auto&) {
+    return Response::error(400, "bad_request", QStringLiteral("화면 구성은 JSON 객체여야 한다"));
+  });
+  res.reset();
+  remote.put(json::object(), 6, [&](LayoutRemoteResult r) { res = r; });
+  wait();
+  EXPECT_EQ(res->status, LayoutRemoteResult::Status::Error);
+  EXPECT_EQ(res->message, QStringLiteral("화면 구성은 JSON 객체여야 한다"));
+
+  // 노드가 모두 죽음 → 요청은 Offline, 상태는 Reconnecting 이라 online() 도 false
+  c.a.close();
+  c.b.close();
+  res.reset();
+  remote.put(json::object(), 6, [&](LayoutRemoteResult r) { res = r; });
+  wait();
+  EXPECT_EQ(res->status, LayoutRemoteResult::Status::Offline);
+  ASSERT_TRUE(waitFor([&] { return !remote.online(); }, 20000));
+  EXPECT_EQ(online.count(), 2);
+  res.reset();
+  remote.put(json::object(), 6, [&](LayoutRemoteResult r) { res = r; });
+  ASSERT_TRUE(res);
+  EXPECT_EQ(res->status, LayoutRemoteResult::Status::Offline);
+}
