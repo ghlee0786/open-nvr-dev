@@ -4,6 +4,7 @@
 #include <asio.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -674,8 +675,12 @@ TEST_F(MediaServerTest, LiveLatencyP99IsRecorded) {
   ASSERT_TRUE(waitUntil([&] { return ctl_.acq(kCamA, 1) == 1; }));
   const int n = 300;
   std::vector<int64_t> lat;
+  // 다른 빌드와 겹쳐 송신이 300 ms 넘게 밀리면 서버가 다음 IDR 까지 버린다(PRD R18 3 — 정상 동작). 그래서 n 장만
+  // 넣고 끝내지 않고, 측정 표본 n 개가 모일 때까지(최대 60초) 계속 넣는다. 지연 기준은 그대로다.
+  std::atomic<bool> enough{false};
   std::thread feeder([&] {
-    for (int i = 0; i < n; ++i) {
+    const auto end = std::chrono::steady_clock::now() + 60s;
+    for (int i = 0; !enough && std::chrono::steady_clock::now() < end; ++i) {
       hub_->onFrame(kCamA, 1, liveFrame(i));
       std::this_thread::sleep_for(5ms);
     }
@@ -688,6 +693,7 @@ TEST_F(MediaServerTest, LiveLatencyP99IsRecorded) {
     EXPECT_FALSE(d->meta.frame_flags & media::kFrameCatchUp);
     lat.push_back(d->times->second - d->times->first);
   }
+  enough = true;
   feeder.join();
   ASSERT_EQ(static_cast<int>(lat.size()), n);
   std::sort(lat.begin(), lat.end());

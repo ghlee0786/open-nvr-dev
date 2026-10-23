@@ -59,7 +59,7 @@ class Collector {
     got_.clear();
   }
   // pred 를 만족하는 메시지가 올 때까지 기다린다.
-  bool waitFor(std::function<bool(const Received&)> pred, std::chrono::milliseconds timeout = 10s) {
+  bool waitFor(std::function<bool(const Received&)> pred, std::chrono::milliseconds timeout = 30s) {
     std::unique_lock lk(mu_);
     return cv_.wait_for(lk, timeout, [&] { return std::any_of(got_.begin(), got_.end(), pred); });
   }
@@ -77,6 +77,11 @@ std::vector<Received> framesOf(const std::vector<Received>& all, uint32_t sub = 
   for (const auto& r : all)
     if (r.isFrame() && r.msg.header.stream_id == sub) out.push_back(r);
   return out;
+}
+
+// 고정 시간 쉬는 대신 프레임이 n 장을 넘을 때까지 기다린다 — 다른 빌드와 겹친 PC 에서는 재생 스레드가 늦게 돈다.
+bool waitFrames(Collector& col, size_t n, uint32_t sub = kSub) {
+  return nvr::test::waitUntil([&] { return framesOf(col.snapshot(), sub).size() > n; });
 }
 
 // 3분 녹화, 60~80초는 공백
@@ -122,7 +127,7 @@ TEST_F(PlaybackTest, SynthRecordingIsIndexed) {
 TEST_F(PlaybackTest, StreamInfoThenFramesPacedAtOneX) {
   auto s = open(start_ + 10 * kSec, 1.0);
   ASSERT_TRUE(col_.waitFor([](const Received& r) { return r.isFrame(); }));
-  std::this_thread::sleep_for(2s);
+  waitFrames(col_, 60);  // 약 2초 분량 — 아래 wall_s > 1.5 와 속도 비교가 뜻을 갖는 길이
   s->stop();
   auto all = col_.snapshot();
   ASSERT_TRUE(isType(all.front(), media::MsgType::StreamInfo));
@@ -150,7 +155,7 @@ TEST_F(PlaybackTest, EightXSendsOnlyKeyframesAtMostFifteenPerSecond) {
   for (double speed : {8.0, 32.0}) {
     col_.clear();
     auto s = open(start_ + 5 * kSec, speed);
-    std::this_thread::sleep_for(2s);
+    waitFrames(col_, 15);  // 16장 이상 — 아래 "1초에 15장 이하" 검사가 뜻을 갖는 수
     s->stop();
     auto frames = framesOf(col_.snapshot());
     ASSERT_GT(frames.size(), 8u) << speed;
@@ -194,7 +199,13 @@ TEST_F(PlaybackTest, SeekStartsFromPrecedingIdrWithDisplayFrom) {
 
 TEST_F(PlaybackTest, ReverseOneXSendsGopsBackwardWithFlags) {
   auto s = open(start_ + 20 * kSec + 500'000, -1.0);
-  std::this_thread::sleep_for(2500ms);
+  // GOP 는 한 번에 통째로 나가므로 END 가 셋 붙을 때까지 기다리면 GOP 가 셋 이상 온전히 모인다.
+  nvr::test::waitUntil([&] {
+    auto f = framesOf(col_.snapshot());
+    return f.size() > 40 && std::count_if(f.begin(), f.end(), [](const Received& r) {
+                              return (r.meta().frame_flags & media::kFrameReverseGopEnd) != 0;
+                            }) >= 3;
+  });
   s->stop();
   auto frames = framesOf(col_.snapshot());
   ASSERT_GT(frames.size(), 40u);
@@ -222,7 +233,7 @@ TEST_F(PlaybackTest, ReverseOneXSendsGopsBackwardWithFlags) {
 
 TEST_F(PlaybackTest, ReverseEightXSendsKeyframesDescending) {
   auto s = open(start_ + 50 * kSec, -8.0);
-  std::this_thread::sleep_for(1500ms);
+  waitFrames(col_, 5);
   s->stop();
   auto frames = framesOf(col_.snapshot());
   ASSERT_GT(frames.size(), 5u);
@@ -236,7 +247,7 @@ TEST_F(PlaybackTest, ReverseEightXSendsKeyframesDescending) {
 TEST_F(PlaybackTest, GapCarriesNextRecordingAndEndSendsEos) {
   auto s = open(start_ + 56 * kSec, 4.0);
   ASSERT_TRUE(col_.waitFor([](const Received& r) { return isType(r, media::MsgType::Gap); }));
-  ASSERT_TRUE(col_.waitFor([&](const Received& r) { return r.isFrame() && r.meta().ts_us >= rec_.gap_to_us; }, 5s));
+  ASSERT_TRUE(col_.waitFor([&](const Received& r) { return r.isFrame() && r.meta().ts_us >= rec_.gap_to_us; }));
   auto all = col_.snapshot();
   auto gap = std::find_if(all.begin(), all.end(), [](const Received& r) { return isType(r, media::MsgType::Gap); });
   const auto gj = gap->msg.json();
@@ -371,7 +382,8 @@ TEST_F(PlaybackTest, StepForwardAndBackwardWhilePaused) {
 
   col_.clear();
   s->step(-1);
-  ASSERT_TRUE(col_.waitFor([](const Received& r) { return r.isFrame(); }));
+  // GOP 처음부터 pos 까지 다시 보내므로 pos 가 올 때까지 기다리고, 그 뒤로 더 오지 않는지 잠깐 더 본다.
+  ASSERT_TRUE(col_.waitFor([&](const Received& r) { return r.isFrame() && r.meta().ts_us >= pos; }));
   std::this_thread::sleep_for(100ms);
   s->stop();
   auto all = col_.snapshot();
@@ -385,7 +397,8 @@ TEST_F(PlaybackTest, StepForwardAndBackwardWhilePaused) {
 TEST_F(PlaybackTest, TwoCamerasShareOneClock) {
   synth_->write(kCam2, start_ + 2 * kSec, 60);
   auto s = open(start_ + 4 * kSec, 1.0, {}, {kCam, kCam2});
-  std::this_thread::sleep_for(1500ms);
+  waitFrames(col_, 20, kSub);
+  waitFrames(col_, 20, kSid * 1000 + 2);
   s->stop();
   auto all = col_.snapshot();
   auto a = framesOf(all, kSub), b = framesOf(all, kSid * 1000 + 2);
@@ -416,7 +429,7 @@ TEST_F(PlaybackTest, FullSendQueuePausesWithoutLoss) {
   std::this_thread::sleep_for(700ms);
   EXPECT_LE(framesOf(col_.snapshot()).size(), blocked_at + 1) << "막힌 동안은 보내지 않는다";
   writable = true;
-  std::this_thread::sleep_for(500ms);
+  waitFrames(col_, blocked_at + 10);
   s.stop();
   auto frames = framesOf(col_.snapshot());
   EXPECT_GT(frames.size(), blocked_at + 10);
