@@ -18,7 +18,7 @@ NCSC(국가사이버안보센터) 가 배포하는 KCMVP 시험 벡터 원본은
   나올 때까지 아래 블록의 공통 값이다(`[ENCRYPT]` · `[P-256]` · `[PRF=HMAC_SHA256]` · `[ReturnedBitsLen = 1024]` …).
 - 응답은 요청 블록의 줄을 그대로(앞뒤 공백만 정리) 옮기고 결과 줄을 덧붙인다 — CAVP `.rsp` 와 같은 모양.
 - 이름은 대소문자를 가리지 않는다. 알고리즘(ALG)은 블록의 `ALG =` 줄 > 머리 줄 `[ALG = …]` > `--alg` > 파일 이름 순으로 정한다.
-  파일 이름 규칙: `ARIA`/`LEA` + `ECB`/`CTR`/`GCM`(예: `ARIA128(ECB)KAT.req`), `DRBG`, `PBKDF`, `KBKDF`/`KDFCTR`, `ECDH`/`CDH`, `SigVer`,
+  파일 이름 규칙: `ARIA`/`LEA` + `ECB`/`CTR`/`GCM`(예: `ARIA128(ECB)KAT.req`), `DRBG`, `PBKDF`, `KBKDF`/`KDFCTR`, `ECDH`/`CDH`,
   `HMAC`, `SHA256`/`SHA2`.
 
 ## 알고리즘별 입력 · 결과
@@ -34,7 +34,6 @@ NCSC(국가사이버안보센터) 가 배포하는 KCMVP 시험 벡터 원본은
 | `PBKDF2` | `PASSWORD`(`PW`), `SALT`, `ITER`(`Iterations`), `DKLEN`(바이트) | `DK = …` |
 | `ECDH-P256` | `QCAVSx`, `QCAVSy`, `dIUT`, 머리 줄 `[P-256]` | `QIUTx = …` · `QIUTy = …` · `ZIUT = …`, 상대 공개키 검증 실패면 `ZIUT` 대신 `FAIL` |
 | `KBKDF` | `KI`, `FixedInputData`, `L`(비트), 머리 줄 `[PRF=HMAC_SHA256]` `[CTRLOCATION=BEFORE_FIXED]` `[RLEN=32_BITS]` | `KO = …` |
-| `ECDSA-SIGVER` | `Msg`(해시 전 메시지 — 도구가 SHA-256 으로 해시), `Qx`, `Qy`, `R`, `S`, 머리 줄 `[P-256,SHA-256]` | `Result = P` 또는 `Result = F`(공개키 검증 실패도 `F`) |
 
 DRBG 절차는 CAVP 와 같다: 인스턴스화 → (재시드) → 생성 → 생성, 두 번째 출력을 낸다.
 
@@ -42,9 +41,8 @@ DRBG 절차는 CAVP 와 같다: 인스턴스화 → (재시드) → 생성 → �
 
 - 견본 `libs/kcrypto/tests/cavp/sample.req` → `sample.rsp`(블록마다 `ALG` 줄, 모든 알고리즘): ctest `kcrypto_cavp_sample`.
 - NIST 원문 형식 견본 `tests/cavp/HMAC_DRBG.req` → `HMAC_DRBG.rsp`(머리 줄 · CAVP 이름 · 파일 이름으로 ALG): ctest `kcrypto_cavp_HMAC_DRBG`.
-- NIST 원문 형식 견본 `tests/cavp/SigVer.req` → `SigVer.rsp`([P-256,SHA-256] 다섯 벡터 + 곡선 밖 공개키 하나): ctest `kcrypto_cavp_SigVer`.
 - NIST 원본 전체를 요청 파일로 바꿔(결과 줄을 지움) 돌린 응답이 원문과 같았다: `KAS_ECC_CDH_PrimitiveTest.txt` [P-256] 25 블록,
-  `KDFCTR_gen.rsp` [PRF=HMAC_SHA256][CTRLOCATION=BEFORE_FIXED][RLEN=32_BITS] 40 블록, `HMAC_DRBG.rsp`(pr_false) [SHA-256] 240 블록, 186-3ecdsatestvectors `SigVer.rsp` [P-256,SHA-256] 15 블록(괄호 사유를 뺀 `Result` 비교).
+  `KDFCTR_gen.rsp` [PRF=HMAC_SHA256][CTRLOCATION=BEFORE_FIXED][RLEN=32_BITS] 40 블록, `HMAC_DRBG.rsp`(pr_false) [SHA-256] 240 블록.
   지원하지 않는 묶음(예: `[PRF=CMAC_AES128]`)은 블록마다 `ERROR = 지원하지 않는 매개변수 …` 로 표시된다.
 
 ## 맞추지 못한 부분 · 확인 필요
@@ -57,7 +55,6 @@ DRBG 절차는 CAVP 와 같다: 인스턴스화 → (재시드) → 생성 → �
 | GCM 복호 실패 표기 | `FAIL` 한 줄(NIST 와 같음) | KCMVP 표기 |
 | HMAC_DRBG | SHA-256 · 예측 내성 없음만 | 예측 내성(`PredictionResistance = True`) · 다른 해시 요청은 `ERROR`(모듈이 지원하지 않음) |
 | ECDH | 원시 연산(CDH) · `dIUT` 를 주는 요청만 | IUT 가 키를 스스로 만드는 요청(응답에 dIUT 를 써야 하는 경우) · 공개키 검증 시험(KAS ECC PKV) 형식 |
-| ECDSA SigVer | P-256 · SHA-256 만, 결과 줄은 `Result = P`/`F` 만(CAVP 응답의 괄호 사유 `(3 - S changed)` 는 쓰지 않는다) | 다른 곡선 · 해시 묶음은 `ERROR`. KCMVP 전자서명 검증 벡터 형식(해시값을 주는지 메시지를 주는지) |
 | KBKDF | 카운터 모드 · 카운터 32비트 · 고정 입력 앞 · HMAC-SHA256 만 | 피드백 · 이중 파이프라인 모드, 다른 카운터 위치 · 길이 요청은 `ERROR` |
 | PBKDF2 | 이 도구의 이름(`PASSWORD` · `SALT` · `ITER` · `DKLEN`) — NIST CAVP 에는 PBKDF 형식이 따로 없다 | KCMVP PBKDF 벡터 형식 |
 | 응답 줄바꿈 · 인코딩 | LF · UTF-8(주석에 한글이 있으면 그대로) | 제출 형식이 CRLF 를 요구하면 바꾼다 |

@@ -2,7 +2,16 @@
 # 모듈 경계는 공유 라이브러리 kcrypto(kcrypto.dll / libkcrypto.so) 하나이고, kcrypto.h 의 C 함수만 내보낸다.
 option(KC_STRICT_INTEGRITY "무결성 시험이 틀리면 kc_init 을 실패시킨다(검증 제출 빌드). 끄면 경고만" OFF)
 
-set(_kc_version 0.1.0)  # 모듈 자체의 형상 버전(kc_module_info). 빌드 식별자(제품 버전 · 빌드 번호 · 커밋)는 nvr_buildinfo.h
+set(_kc_version 0.1.0)  # 모듈 자체의 형상 버전(kc_module_info)
+find_package(Git QUIET)
+if(GIT_FOUND)
+  execute_process(COMMAND ${GIT_EXECUTABLE} rev-parse --short=12 HEAD
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    OUTPUT_VARIABLE _kc_build_id OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+endif()
+if(NOT _kc_build_id)
+  string(TIMESTAMP _kc_build_id "%Y%m%d" UTC)
+endif()
 
 # 알고리즘 구현(내보내지 않는 C++ 코드). 모듈 · 빌드 도구 · 시험 · 벤치가 같은 목적 파일을 쓴다.
 add_library(kcrypto_algo OBJECT
@@ -13,7 +22,6 @@ add_library(kcrypto_algo OBJECT
   src/hmac.cpp
   src/hmac_drbg.cpp
   src/p256.cpp
-  src/ecdsa_verify.cpp
   src/tables.cpp
   src/secure_zero.cpp
   src/integrity_mac.cpp)
@@ -39,12 +47,12 @@ function(kcrypto_add_module name)
     src/selftest.cpp
     src/integrity.cpp
     src/module.cpp)
-  # nvr_buildinfo 는 libs/nvrcore 에서 정의된다(이 디렉터리보다 늦다) — 대상 이름으로만 링크한다.
-  target_link_libraries(${name} PRIVATE kcrypto_algo nvr_buildinfo)
+  target_link_libraries(${name} PRIVATE kcrypto_algo)
   target_include_directories(${name} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_compile_definitions(${name} PRIVATE
     KCRYPTO_BUILD
     KC_MODULE_VERSION="${_kc_version}"
+    KC_BUILD_ID="${_kc_build_id}"
     ${KC_STRICT_GENEX})
   set_target_properties(${name} PROPERTIES
     CXX_VISIBILITY_PRESET hidden

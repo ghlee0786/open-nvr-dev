@@ -18,7 +18,6 @@
 #include <kcrypto/detail/p256.hpp>
 #include <kcrypto/detail/sha256.hpp>
 #include <kcrypto/kcrypto.h>
-#include <nvr_buildinfo.h>
 
 #include "internal.h"
 
@@ -268,20 +267,12 @@ kc_rc kc_selftest(void) {
 }
 
 const char* kc_module_info(void) {
-  // 빌드 식별자 = 제품 이름 · 버전 · 빌드 번호 · 커밋 앞 12자(PRD R17.1 · R21.1, 예: NVR-0.1.0-b0042-337a874abcde).
-  // 값은 nvr_buildinfo.h(cmake/NvrBuildInfo.cmake)에서 오고, 빌드 번호를 bNNNN 으로 쓰려고 처음 부를 때 한 번 만든다.
-  static const std::string info = [] {
-    char id[96];
-    std::snprintf(id, sizeof(id), "%s-%s-b%04d-%.12s", NVR_PRODUCT_NAME, NVR_PRODUCT_VERSION, NVR_BUILD_NUMBER,
-                  NVR_GIT_COMMIT);
+  // KC_MODULE_VERSION · KC_BUILD_ID 는 CMake 가 구성 때 넣는다(버전 · git 해시 또는 날짜).
 #ifdef KC_STRICT_INTEGRITY
-    const char* mode = "strict";
+  return "kcrypto " KC_MODULE_VERSION " " KC_BUILD_ID " approved-only strict";
 #else
-    const char* mode = "dev";
+  return "kcrypto " KC_MODULE_VERSION " " KC_BUILD_ID " approved-only dev";
 #endif
-    return std::string("kcrypto " KC_MODULE_VERSION " ") + id + " approved-only " + mode;
-  }();
-  return info.c_str();
 }
 
 size_t kc_selftest_report(kc_selftest_item* items, size_t cap) {
@@ -422,14 +413,6 @@ kc_rc kc_kbkdf_hmac_sha256(const uint8_t* key, size_t keylen, const uint8_t* lab
     return KC_ERR_PARAM;
   kcrypto::kbkdfHmacSha256(key, keylen, label, labellen, context, ctxlen, out, outlen);
   return KC_OK;
-}
-
-kc_rc kc_ecdsa_p256_verify(const uint8_t pub[65], const uint8_t hash[32], const uint8_t sig[64]) {
-  if (!approved()) return KC_ERR_STATE;
-  // 형식 오류(널 · 공개키 형식 · 범위 · 곡선 밖)는 그 호출만 KC_ERR_PARAM 이고 모듈 상태는 그대로다(PRD R1.2).
-  // r · s 가 [1, n-1] 밖인 서명은 FIPS 186-4 6.4.2 대로 "틀린 서명"(KC_ERR_AUTH)으로 본다.
-  if (pub == nullptr || hash == nullptr || sig == nullptr || !kcrypto::p256::validPublicKey(pub)) return KC_ERR_PARAM;
-  return kcrypto::p256::ecdsaVerify(pub, hash, sig) ? KC_OK : KC_ERR_AUTH;
 }
 
 kc_rc kc_aead_encrypt(kc_suite s, const uint8_t* key, const uint8_t nonce[12], const uint8_t* aad, size_t aadn,

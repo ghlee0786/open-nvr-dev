@@ -73,9 +73,6 @@ KC_API kc_rc kc_kbkdf_hmac_sha256(const uint8_t* key, size_t keylen, const uint8
 /* KBKDF 로 suite 길이의 키를 유도해 바로 AEAD 컨텍스트를 만든다. 유도한 키는 모듈 밖으로 나가지 않는다(R2.2 파일 키). */
 KC_API kc_rc kc_aead_new_derived(kc_suite s, const uint8_t* kdk, size_t kdkn, const uint8_t* label, size_t ln,
                                  const uint8_t* context, size_t cn, kc_aead_ctx** ctx);
-/* ECDSA P-256 서명 검증(SHA-256 해시를 받는다). pub = 0x04 || x || y(65바이트), sig = r || s(각 32바이트 빅 엔디언).
- * 맞으면 KC_OK, 서명이 틀리면 KC_ERR_AUTH, 형식 오류는 KC_ERR_PARAM(모듈 상태 유지). */
-KC_API kc_rc kc_ecdsa_p256_verify(const uint8_t pub[65], const uint8_t hash[32], const uint8_t sig[64]);
 
 #ifdef __cplusplus
 }

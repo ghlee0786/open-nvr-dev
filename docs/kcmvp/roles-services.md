@@ -19,7 +19,6 @@ PRD R8)가 부르는 서비스는 관리자, 녹화 · 재생 · 세션 코드�
 | 사용자 | ECDH 키 쌍 생성 | `kc_ecdh_p256_keygen` | HMAC_DRBG · ECDH P-256 | 운영 DRBG 상태 R/W · ECDH 개인키 G |
 | 사용자 | ECDH 공유 비밀 계산 | `kc_ecdh_p256_shared` | ECDH P-256 | ECDH 개인키 R · 공유 비밀 G |
 | 사용자 | 키 기반 키 유도 | `kc_kbkdf_hmac_sha256` | KBKDF(HMAC-SHA256) | 키 유도 키(공유 비밀 등) R · 유도 키(세션 키) G |
-| 사용자 | 서명 검증(무결성 매니페스트 · 업데이트 패키지, PRD R21.8) | `kc_ecdsa_p256_verify` | ECDSA P-256 검증 | — (공개키 · 서명만, CSP 없음) |
 | 누구나 | 상태 · 형상 · 자가시험 결과 조회 | `kc_get_state` · `kc_last_error` · `kc_module_info` · `kc_selftest_report` | — | — |
 
 ## 우회 서비스 · 비검증 서비스

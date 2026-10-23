@@ -2,8 +2,7 @@
 
 > PRD R17 의 검증 신청 산출물 초안이다. 이전 작업이 `libs/kcrypto/docs/kcmvp/security-policy.md` 에 둔 초안을 이 자리로 옮기고
 > ECDH P-256 · KBKDF 를 더했다. 카드 K1 · K2 에서 시험 훅 분리(`kcrypto_testhooks`) · Release STRICT · 형상 문자열의 strict/dev ·
-> 파일 키 컨텍스트(`kc_aead_new_derived`) · 자가시험 항목별 결과(`kc_selftest_report`)를, 카드 K3 에서 ECDSA P-256 서명 검증
-> (`kc_ecdsa_p256_verify`, 자가시험 14번 — 모두 15항목) · 형상 문자열의 제품 버전을 반영했다. 인터페이스 · 역할 · CSP · 자가시험 ·
+> 파일 키 컨텍스트(`kc_aead_new_derived`) · 자가시험 항목별 결과(`kc_selftest_report`)를 반영했다. 인터페이스 · 역할 · CSP · 자가시험 ·
 > 대응표는 같은 폴더의 다른 문서로 나눴다.
 
 ## 1. 모듈 개요
@@ -15,7 +14,7 @@
 | 형태 | 소프트웨어 암호 모듈(범용 운영체제 위의 공유 라이브러리) |
 | 보안 수준 | 1 — 물리적 보안 · 역할 인증 요구 없음. 역할 구분은 호출하는 서버(PRD R8 권한)가 한다 |
 | 모듈 경계 | 공유 라이브러리 바이너리 하나: Windows `kcrypto.dll`, Linux `libkcrypto.so`. 모듈을 쓰는 실행 파일 · 운영체제 · 하드웨어는 경계 밖이다. 같은 폴더의 `<모듈 파일>.hmac`(무결성 기준값)은 경계 밖 데이터다 |
-| 공개 인터페이스 | `include/kcrypto/kcrypto.h` 의 C 함수 22개만 내보낸다(Windows `__declspec(dllexport)`, Linux `visibility=hidden` + 공개 함수만 `default`). ctest `kcrypto_module_exports` 가 `dumpbin /exports`(Linux `nm -D`) 목록 = 헤더의 `KC_API` 함수 목록이고 시험 훅 이름이 바이너리에 없음을 확인한다 |
+| 공개 인터페이스 | `include/kcrypto/kcrypto.h` 의 C 함수 21개만 내보낸다(Windows `__declspec(dllexport)`, Linux `visibility=hidden` + 공개 함수만 `default`). ctest `kcrypto_module_exports` 가 `dumpbin /exports`(Linux `nm -D`) 목록 = 헤더의 `KC_API` 함수 목록이고 시험 훅 이름이 바이너리에 없음을 확인한다 |
 | 시험 훅 모듈 | 실패 주입 훅 `kc_test_inject_failure`(`kcrypto_test.h`)는 같은 소스를 `NVR_TEST_HOOKS` 로 빌드한 **다른 이름의 DLL** `kcrypto_testhooks` 에만 있다. 상태기계 시험(`kcrypto_state_test`)만 이것을 링크하고, 서버 · 도구는 운영 `kcrypto` 만 쓴다. release 프리셋은 `NVR_TEST_HOOKS=OFF` 라 이 DLL 을 만들지 않는다 |
 | 헤더 전용 래퍼 | `kcrypto::AeadContext`(`aead_context.hpp`)와 `kcrypto::SecretBytes`(`secret_bytes.hpp`)는 C API 만 부르는 호출자 쪽 코드로, 경계 밖이다. `AeadContext` 는 원 키 사본을 들지 않는다(포인터 · suite 뿐). `SecretBytes` 는 모듈 밖에서 평문 키(DEK · KEK 등)를 드는 잠금 메모리(`VirtualLock`/`mlock`) · 이동 전용 · 소멸 때 `kc_secure_zero` 버퍼다 |
 
@@ -23,7 +22,7 @@
 
 | 구성 요소 | 소스 |
 |---|---|
-| 알고리즘(내보내지 않는 C++ 코드, OBJECT 라이브러리 `kcrypto_algo`) | `src/aria.cpp` · `src/lea.cpp` · `src/ghash.cpp` · `include/kcrypto/detail/gcm.hpp` · `src/sha256.cpp` · `src/hmac.cpp` · `src/hmac_drbg.cpp` · `src/p256.cpp` · `src/ecdsa_verify.cpp` · `src/tables.cpp` · `src/secure_zero.cpp` · `src/integrity_mac.cpp` |
+| 알고리즘(내보내지 않는 C++ 코드, OBJECT 라이브러리 `kcrypto_algo`) | `src/aria.cpp` · `src/lea.cpp` · `src/ghash.cpp` · `include/kcrypto/detail/gcm.hpp` · `src/sha256.cpp` · `src/hmac.cpp` · `src/hmac_drbg.cpp` · `src/p256.cpp` · `src/tables.cpp` · `src/secure_zero.cpp` · `src/integrity_mac.cpp` |
 | 모듈 관리(상태기계 · C API · 자가시험 · 엔트로피 · 무결성) | `src/module.cpp` · `src/selftest.cpp` · `src/entropy.cpp` · `src/integrity.cpp` |
 
 경계 밖 도구: `kcrypto_integrity_gen`(빌드 후 단계에서 `.hmac` 기록), `kcrypto_cavp`(시험 벡터 응답), `kcrypto_bench`(성능 측정).
@@ -42,7 +41,6 @@
 | 난수 발생 | HMAC_DRBG(SHA-256) | NIST SP 800-90A Rev.1 | 보안 강도 256, 예측 내성 없음 | `kc_random` |
 | 키 유도(비밀번호) | PBKDF2-HMAC-SHA256 | RFC 8018 · NIST SP 800-132 | 반복 ≥ 1(운영 600,000회) | `kc_pbkdf2_sha256` |
 | 키 설정 | ECDH P-256(ECC CDH 원시 연산) | NIST SP 800-56A Rev.3 · 곡선 FIPS 186-4 D.1.2.3 | 개인키 32 B, 공개키 비압축 65 B | `kc_ecdh_p256_keygen` · `kc_ecdh_p256_shared` |
-| 전자서명 검증 | ECDSA P-256 + SHA-256(검증만 — 서명 생성 없음) | FIPS 186-4 6.4 · 곡선 D.1.2.3 | 공개키 비압축 65 B, 서명 r ‖ s 64 B, 해시 32 B | `kc_ecdsa_p256_verify` |
 | 키 유도(키 기반) | KBKDF 카운터 모드, PRF HMAC-SHA256 | NIST SP 800-108 Rev.1 | 카운터 32비트(고정 입력 앞), L 32비트 | `kc_kbkdf_hmac_sha256` · `kc_aead_new_derived`(유도한 키로 바로 AEAD 컨텍스트 — 키는 모듈 밖으로 나가지 않음) |
 
 AEAD suite: `KC_SUITE_ARIA256_GCM` · `KC_SUITE_LEA256_GCM`(키 32 B), `KC_SUITE_ARIA128_GCM` · `KC_SUITE_LEA128_GCM`(키 16 B).
@@ -53,8 +51,6 @@ ARIA · LEA 의 192비트 키와 CTR 모드 단독은 공개 서비스로 내보
   올라 있는지, 그리고 ECDH 를 "키 설정(키 합의)" 으로 분류하는지.
 - SP 800-56A 의 KAS 전체(키 확인 · KDF 결합)를 요구하는지, ECC CDH 원시 연산 + 별도 KBKDF 조합으로 충분한지.
 - 고정 입력 형식(`Label || 0x00 || Context || [L]_32`)을 검증 시험이 정하는 형식과 맞춰야 하는지.
-- ECDSA(P-256) 서명 **검증만** 있는 모듈을 KCMVP 가 "전자서명" 검증대상으로 받는지(서명 생성은 출시 빌드 머신의 도구가 하고 모듈
-  밖이다, PRD R1.1), 검증 시험 벡터가 해시 전 메시지(CAVP SigVer)인지 해시값인지.
 
 ## 3. 동작 모드
 
@@ -96,8 +92,6 @@ POWER_OFF ─kc_init()─▶ SELF_TEST ─전부 통과─▶ APPROVED ─조건
 
 - 키 생성: 대칭 키 · 논스는 `kc_random`(HMAC_DRBG), ECDH 개인키는 모듈이 HMAC_DRBG 로 [1, n-1] 에서 뽑는다(FIPS 186-4 B.4.2 방식).
 - 키 설정: ECDH P-256 공유 비밀 Z → `kc_kbkdf_hmac_sha256` 로 키 유도. 1단계 응용의 사용처는 없다(Media 는 TLS, PRD R17.4).
-- 서명 검증: `kc_ecdsa_p256_verify` 는 공개 값(공개키 · 해시 · 서명)만 받는다 — 비밀 키가 없고 CSP 를 만들지 않는다. 쓰는 곳은 제품
-  무결성 매니페스트 · 업데이트 패키지 서명 검증(PRD R21.8)이고, 서명 키(개인키)는 모듈에 없다.
 - 파일 키(PRD R2.2): `kc_aead_new_derived(suite, DEK, "nvr-rec-file/2", context)` 가 모듈 안에서 KBKDF 로 유도해 키 스케줄만 남기고
   유도 키 버퍼를 곧바로 지운다 — 파일 키는 모듈 밖으로 나가지 않는다.
 - 키 입출력: 모든 키는 C API 인자로 평문 입출력한다(같은 프로세스 안, 보안 수준 1). 모듈은 키를 영구 저장하지 않는다 — 감싼 KEK · DEK 의

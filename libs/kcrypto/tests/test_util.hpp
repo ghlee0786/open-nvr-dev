@@ -73,14 +73,6 @@ struct EcdhVec {
   const char* z;
 };
 
-// CAVP ECDSA SigVer: 메시지 Msg(SHA-256 을 거쳐 검증) · 공개키 · 서명 r || s → 받아들일지(Result P/F).
-struct EcdsaVec {
-  const char* msg;
-  const char* pub;
-  const char* sig;
-  bool ok;
-};
-
 // CAVP KBKDF 카운터 모드: KO = KDF(KI, FixedInputData), 길이 L 비트.
 struct KbkdfVec {
   unsigned bits;
