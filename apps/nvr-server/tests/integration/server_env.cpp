@@ -70,9 +70,10 @@ void ServerProcess::start() {
   proc_ = std::make_unique<nvr::test::Process>(fs::path(NVR_SERVER_EXE),
                                                std::vector<std::string>{"--config", nvr::test::utf8Path(dir_ / "nvr-server.json")},
                                                dir_ / "server.out");
-  // 토큰 없이 health 를 물어 401 이 오면 REST 가 떠 있는 것이다.
+  // 토큰 없이 health 를 물어 401 이 오면 REST 가 떠 있는 것이다. 다른 빌드와 겹친 PC 에서는 기동이 늦어지므로
+  // 넉넉히 기다린다 — 상한은 실패를 알리는 데만 쓰인다.
   const bool up = waitUntil(
-      [&] { return !proc_->running() || http(api_port_, "GET", "/api/v1/system/health").status == 401; }, 20s);
+      [&] { return !proc_->running() || http(api_port_, "GET", "/api/v1/system/health").status == 401; }, 60s);
   if (!up || !proc_->running()) throw std::runtime_error("nvr-server 가 뜨지 않았다:\n" + output());
 }
 

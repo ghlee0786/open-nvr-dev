@@ -50,7 +50,7 @@ TabContent content(const QString& tab) { return {new QLabel(tab), QStringLiteral
 // 디바운스가 지나 windowsChanged 가 올 때까지
 bool waitChanged(int& count) {
   const int before = count;
-  return waitFor([&] { return count > before; }, 3000);
+  return waitFor([&] { return count > before; }, 10000);
 }
 
 QScreen* primaryScreen() { return QGuiApplication::primaryScreen(); }

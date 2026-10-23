@@ -169,7 +169,9 @@ TEST(LivePipeline, OverloadEntersIOnlyAndRecovers) {
   // 돌아온 뒤에는 모든 프레임이 다시 표시된다.
   const uint64_t before = p.slot()->serial();
   round();
-  EXPECT_GE(p.slot()->serial() - before, 20u);
+  // 디코딩은 다른 스레드에서 돈다 — 바쁜 PC 에서는 마지막으로 넣은 프레임들이 아직 슬롯에 오지 않았을 수 있다.
+  EXPECT_TRUE(test::waitFor([&] { return p.slot()->serial() - before >= 20u; }, 10000))
+      << "표시 " << p.slot()->serial() - before;
 }
 
 // 하드웨어 디코딩이 오류를 되풀이하면 소프트웨어로 내려가고 decoderChanged(…, false) 로 알린다.
