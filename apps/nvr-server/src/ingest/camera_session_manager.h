@@ -1,0 +1,98 @@
+#pragma once
+// 카메라 세션 관리자(PRD R3.1 · R3.3 · R3.4-1 · R3.4-5, 계약 7). 카메라마다 녹화 채널(main, stream 0)과
+// 라이브 채널(sub, stream 1)을 따로 두고, 재연결 · 백오프 · 단계 로그 · diagnostics 를 맡는다.
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <shared_mutex>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include <asio/executor_work_guard.hpp>
+#include <asio/io_context.hpp>
+#include <nlohmann/json.hpp>
+
+#include "common/common/interfaces.h"
+#include "db/database.h"
+#include "nvrstore/recindex.h"
+
+namespace nvr::server::ingest {
+
+struct IngestOptions {
+  ISecretBox* secrets = nullptr;  // 카메라 비밀번호(password_enc, AAD "nvr-cred|<id>")를 푼다. 없으면 비밀번호 없이 붙는다.
+  int live_linger_s = 30;         // 라이브 채널: 마지막 release 뒤 닫기까지
+  // SHA-256 소문자 hex(RTSP Digest SHA-256). 비면 kc_sha256 으로 채운다.
+  std::function<std::string(std::string_view)> sha256_hex;
+  // 계약 밖(시험용) — 재연결 백오프 · 인증 실패 대기에 곱한다. 1 이면 PRD 값(1·2·4·8·16·30초, 5분).
+  double backoff_scale = 1.0;
+};
+
+class CameraSessionManager : public ILiveChannelControl {
+ public:
+  // index 가 nullptr 이면 이벤트(camera.online · offline · auth_failed)를 남기지 않는다.
+  CameraSessionManager(db::Database& db, nvr::store::RecIndex* index, IngestOptions opts);
+  ~CameraSessionManager() override;  // stop
+  CameraSessionManager(const CameraSessionManager&) = delete;
+  CameraSessionManager& operator=(const CameraSessionManager&) = delete;
+
+  // sink 호출은 수집 io 스레드에서 온다 — 오래 막지 않는다(녹화 경로).
+  void addSink(IFrameSink* sink);
+  // false 면 녹화 채널을 열지 않는다(Standby 등). start 뒤에 바꾸면 곧바로 reconcile 한다.
+  void setRecordingAllowed(bool allowed);
+  // cameras 를 읽어 녹화 채널을 열고 닫는다. URL · 계정 · 전송 방식이 바뀐 채널은 다시 연다.
+  void reconcile();
+  void start();
+  void stop();
+  // {"camera_id","channels":{"record":{…},"live":{…}}}. 카메라가 DB 에도 메모리에도 없으면 null.
+  nlohmann::json diagnostics(const std::string& camera_id);
+
+  void acquireLive(const std::string& camera_id, int stream) override;
+  void releaseLive(const std::string& camera_id, int stream) override;
+
+ private:
+  struct Channel;
+  struct Target;
+  struct Closing;
+
+  std::shared_ptr<Channel> channelLocked(const std::string& camera_id, int stream);
+  void configureLocked(Channel& ch, const Target& t);
+  bool wantedLocked(const Channel& ch) const;
+  void applyLocked(const std::shared_ptr<Channel>& ch, std::vector<Closing>& to_close);
+  void closeLocked(const std::shared_ptr<Channel>& ch, std::vector<Closing>& to_close);
+  void openLocked(const std::shared_ptr<Channel>& ch);
+  // 떼어 낸 클라이언트를 멈추고 sink 에 onChannelDown 을 알린다(잠금 밖에서 부른다).
+  void finishClosing(std::vector<Closing> list);
+  void saveCache(const std::string& camera_id, const char* channel, const nlohmann::json& cache);
+  void onClosed(const std::shared_ptr<Channel>& ch, uint64_t gen, const std::string& failure_class,
+                const std::string& detail);
+  void scheduleRetry(const std::shared_ptr<Channel>& ch, int64_t delay_ms);
+  void lingerExpired(const std::shared_ptr<Channel>& ch, uint64_t linger_gen);
+  void event(const std::string& camera_id, const std::string& type, int severity, nlohmann::json data);
+  std::vector<std::pair<std::string, Target>> loadTargets(const std::string* only_id);
+
+  db::Database& db_;
+  nvr::store::RecIndex* index_;
+  IngestOptions opts_;
+
+  asio::io_context io_;
+  std::unique_ptr<asio::executor_work_guard<asio::io_context::executor_type>> work_;
+  std::vector<std::thread> threads_;
+
+  std::shared_mutex sinks_mu_;
+  std::vector<IFrameSink*> sinks_;
+  std::mutex cache_mu_;  // cameras.rtsp_cache 읽고-고쳐-쓰기
+
+  std::mutex mu_;
+  bool started_ = false;
+  bool recording_allowed_ = false;
+  // (camera_id, stream) → 채널
+  std::map<std::pair<std::string, int>, std::shared_ptr<Channel>> channels_;
+};
+
+}  // namespace nvr::server::ingest

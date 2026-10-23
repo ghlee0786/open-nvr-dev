@@ -1,0 +1,368 @@
+#include <gtest/gtest.h>
+#include <kcrypto/kcrypto.h>
+
+#include <atomic>
+#include <map>
+
+#include "api/api_server.h"
+#include "api/core_routes.h"
+#include "db/repos.h"
+#include "nvrcore/uuid.h"
+#include "support/test_support.h"
+
+using namespace nvr::server;
+using nlohmann::json;
+namespace dto = nvr::dto;
+namespace perm = nvr::perm;
+
+namespace {
+
+constexpr const char* kAdminPw = "Adm1n!pass";
+constexpr const char* kUserPw = "User1!pass";
+
+// 시험용 ISecretBox — aad 를 앞에 붙인 평문(감쌌는지 · aad 가 맞는지만 본다)
+struct FakeSecretBox : ISecretBox {
+  std::vector<uint8_t> seal(std::string_view aad, std::span<const uint8_t> plain) override {
+    std::vector<uint8_t> out(aad.begin(), aad.end());
+    out.push_back('#');
+    out.insert(out.end(), plain.begin(), plain.end());
+    return out;
+  }
+  std::optional<std::vector<uint8_t>> open(std::string_view aad, std::span<const uint8_t> sealed) override {
+    if (sealed.size() <= aad.size() || !std::equal(aad.begin(), aad.end(), sealed.begin())) return std::nullopt;
+    return std::vector<uint8_t>(sealed.begin() + aad.size() + 1, sealed.end());
+  }
+};
+
+struct Reply {
+  int status = 0;
+  json body;
+  std::string code() const { return body.is_object() && body.contains("error") ? body["error"].value("code", "") : ""; }
+};
+
+class ApiTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    ASSERT_EQ(kc_init(), KC_OK);
+    db_ = db::Database::open(dir_.path() / "nvr.db");
+    auth_ = std::make_unique<auth::AuthService>(*db_, auth::AuthOptions{1000});
+    perms_ = std::make_unique<auth::PermissionEvaluator>(*db_);
+    audit_ = std::make_unique<auth::AuditLog>(*db_, std::vector<uint8_t>(32, 0x42));
+    auth_->bootstrapAdmin(kAdminPw);
+    api_ = std::make_unique<api::ApiServer>(*auth_);
+    api::registerCoreRoutes(*api_, api::CoreDeps{*db_, *auth_, *perms_, *audit_, &secrets_, {}});
+    ASSERT_TRUE(api_->start("127.0.0.1", nvr::test::allocatePort()));
+    admin_ = login("admin", kAdminPw);
+    ASSERT_FALSE(admin_.empty());
+  }
+  void TearDown() override {
+    if (api_) api_->stop();
+  }
+
+  Reply call(const std::string& method, const std::string& path, const std::string& token = {},
+             const json& body = nullptr, httplib::Headers headers = {}) {
+    httplib::Client cli("127.0.0.1", api_->port());
+    cli.set_connection_timeout(5);
+    cli.set_read_timeout(15);
+    if (!token.empty()) headers.emplace("Authorization", "Bearer " + token);
+    std::string payload = body.is_null() ? "" : body.dump();
+    httplib::Result r;
+    if (method == "GET")
+      r = cli.Get(path, headers);
+    else if (method == "POST")
+      r = cli.Post(path, headers, payload, "application/json");
+    else if (method == "PUT")
+      r = cli.Put(path, headers, payload, "application/json");
+    else
+      r = cli.Delete(path, headers);
+    Reply out;
+    if (!r) return out;
+    out.status = r->status;
+    out.body = json::parse(r->body, nullptr, false);
+    return out;
+  }
+
+  std::string login(const std::string& user, const std::string& pw) {
+    auto r = call("POST", "/api/v1/auth/login", {}, {{"user", user}, {"password", pw}});
+    return r.status == 200 ? r.body.value("token", "") : "";
+  }
+
+  // 관리자 API 로 사용자를 만들고 로그인한다.
+  std::string userWithRoles(const std::string& name, std::vector<std::string> roles) {
+    auto r = call("POST", "/api/v1/users", admin_, {{"username", name}, {"password", kUserPw}, {"roles", roles}});
+    EXPECT_EQ(r.status, 201) << r.body.dump();
+    return login(name, kUserPw);
+  }
+
+  std::string createCamera(const std::string& name, const std::string& region = {}) {
+    auto r = call("POST", "/api/v1/cameras", admin_, {{"name", name}, {"host", "10.0.0.1"}, {"region_id", region}});
+    EXPECT_EQ(r.status, 201) << r.body.dump();
+    return r.body.value("id", "");
+  }
+
+  nvr::test::TempDir dir_;
+  std::unique_ptr<db::Database> db_;
+  std::unique_ptr<auth::AuthService> auth_;
+  std::unique_ptr<auth::PermissionEvaluator> perms_;
+  std::unique_ptr<auth::AuditLog> audit_;
+  FakeSecretBox secrets_;
+  std::unique_ptr<api::ApiServer> api_;
+  std::string admin_;
+};
+
+TEST_F(ApiTest, LoginSuccessReturnsLoginResponse) {
+  auto r = call("POST", "/api/v1/auth/login", {}, {{"user", "admin"}, {"password", kAdminPw}});
+  ASSERT_EQ(r.status, 200);
+  auto lr = r.body.get<dto::LoginResponse>();
+  EXPECT_EQ(lr.token.size(), 64u);
+  EXPECT_EQ(lr.user.username, "admin");
+  EXPECT_EQ(lr.user.roles, std::vector<std::string>{"role-sysadmin"});
+  EXPECT_FALSE(r.body["user"].contains("password"));
+  EXPECT_EQ(lr.permissions, perm::kGlobalAll);
+  ASSERT_EQ(lr.cluster.nodes.size(), 1u);
+  EXPECT_EQ(lr.cluster.nodes[0].role, "active");
+  EXPECT_FALSE(lr.must_change_password);
+
+  auto me = call("GET", "/api/v1/me", lr.token);
+  ASSERT_EQ(me.status, 200);
+  EXPECT_EQ(me.body["user"]["username"], "admin");
+
+  EXPECT_EQ(call("POST", "/api/v1/auth/logout", lr.token).status, 200);
+  EXPECT_EQ(call("GET", "/api/v1/me", lr.token).status, 401);
+}
+
+TEST_F(ApiTest, LoginFailureAndLockAfterFiveFailures) {
+  auto bad = call("POST", "/api/v1/auth/login", {}, {{"user", "admin"}, {"password", "wrong"}});
+  EXPECT_EQ(bad.status, 401);
+  EXPECT_EQ(bad.code(), "unauthorized");
+  EXPECT_EQ(call("POST", "/api/v1/auth/login", {}, {{"user", "nobody"}, {"password", "x"}}).status, 401);
+  for (int i = 0; i < 4; ++i) call("POST", "/api/v1/auth/login", {}, {{"user", "admin"}, {"password", "wrong"}});
+  auto locked = call("POST", "/api/v1/auth/login", {}, {{"user", "admin"}, {"password", kAdminPw}});
+  EXPECT_EQ(locked.status, 403);
+  EXPECT_EQ(locked.code(), "forbidden");
+  // 이미 받은 세션은 그대로 쓴다.
+  EXPECT_EQ(call("GET", "/api/v1/me", admin_).status, 200);
+
+  auto rows = audit_->list(0, 0, "admin", "auth.login_failed", 100);
+  EXPECT_EQ(rows.size(), 6u);  // 틀림 5 + 잠김 1
+  EXPECT_EQ(rows[0]["detail"], "locked");
+
+  // 깨진 JSON 은 400
+  httplib::Client cli("127.0.0.1", api_->port());
+  auto r = cli.Post("/api/v1/auth/login", "{not json", "application/json");
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 400);
+  EXPECT_EQ(json::parse(r->body)["error"]["code"], "bad_request");
+}
+
+TEST_F(ApiTest, MissingTokenIs401AndMissingPermissionIs403) {
+  auto r = call("GET", "/api/v1/cameras");
+  EXPECT_EQ(r.status, 401);
+  EXPECT_EQ(r.code(), "unauthorized");
+  EXPECT_EQ(call("GET", "/api/v1/cameras", std::string(64, 'a')).status, 401);
+  EXPECT_EQ(call("GET", "/api/v1/nope", admin_).code(), "not_found");
+
+  auto monitor = userWithRoles("monitor1", {"role-monitor"});
+  ASSERT_FALSE(monitor.empty());
+  for (auto [method, path] : std::vector<std::pair<std::string, std::string>>{{"POST", "/api/v1/cameras"},
+                                                                               {"GET", "/api/v1/users"},
+                                                                               {"POST", "/api/v1/regions"},
+                                                                               {"POST", "/api/v1/groups"},
+                                                                               {"GET", "/api/v1/roles"},
+                                                                               {"GET", "/api/v1/audit"}}) {
+    auto x = call(method, path, monitor, json::object());
+    EXPECT_EQ(x.status, 403) << method << " " << path;
+    EXPECT_EQ(x.code(), "forbidden");
+  }
+  // 감사자는 감사 로그만
+  auto auditor = userWithRoles("auditor1", {"role-auditor"});
+  EXPECT_EQ(call("GET", "/api/v1/audit", auditor).status, 200);
+  EXPECT_EQ(call("GET", "/api/v1/users", auditor).status, 403);
+}
+
+TEST_F(ApiTest, MonitorSeesOnlyPermittedCamerasWithEffectivePerms) {
+  // 지역 A > B, D. 카메라 cam_b(B) · cam_d(D) · cam_x(D)
+  ASSERT_EQ(call("POST", "/api/v1/regions", admin_, {{"id", "A"}, {"name", "본관동"}}).status, 201);
+  ASSERT_EQ(call("POST", "/api/v1/regions", admin_, {{"id", "B"}, {"parent_id", "A"}, {"name", "정문"}}).status, 201);
+  ASSERT_EQ(call("POST", "/api/v1/regions", admin_, {{"id", "D"}, {"name", "별관"}}).status, 201);
+  auto cam_b = createCamera("cam_b", "B");
+  auto cam_d = createCamera("cam_d", "D");
+  auto cam_x = createCamera("cam_x", "D");
+  ASSERT_EQ(call("POST", "/api/v1/groups", admin_, {{"id", "g1"}, {"name", "그룹1"}, {"members", {cam_b, cam_x}}})
+                .status,
+            201);
+
+  // 관제요원(LIVE|PTZ|EVENT 전체) + 정문 관제 프로파일(본관동 재생 허용, cam_x 전부 금지)
+  json gate = {{"name", "정문 관제"},
+               {"camera_rules",
+                {{{"scope", "region"}, {"target", "A"}, {"allow", perm::PLAYBACK}, {"deny", 0}},
+                 {{"scope", "camera"}, {"target", cam_x}, {"allow", 0}, {"deny", perm::ALL}}}}};
+  auto role = call("POST", "/api/v1/roles", admin_, gate);
+  ASSERT_EQ(role.status, 201) << role.body.dump();
+  auto token = userWithRoles("watcher", {"role-monitor", role.body["id"].get<std::string>()});
+  ASSERT_FALSE(token.empty());
+
+  auto list = call("GET", "/api/v1/cameras", token);
+  ASSERT_EQ(list.status, 200);
+  std::map<std::string, json> by_id;
+  for (const auto& c : list.body) by_id[c["id"].get<std::string>()] = c;
+  ASSERT_EQ(by_id.size(), 2u);
+  EXPECT_FALSE(by_id.count(cam_x));
+  EXPECT_EQ(by_id[cam_b]["effective_perms"], perm::LIVE | perm::PTZ | perm::EVENT | perm::PLAYBACK);
+  EXPECT_EQ(by_id[cam_d]["effective_perms"], perm::LIVE | perm::PTZ | perm::EVENT);
+  EXPECT_EQ(by_id[cam_b]["groups"], json({"g1"}));
+  EXPECT_EQ(by_id[cam_d]["groups"], json::array());
+
+  EXPECT_EQ(call("GET", "/api/v1/cameras/" + cam_x, token).status, 404);
+  auto one = call("GET", "/api/v1/cameras/" + cam_b, token);
+  ASSERT_EQ(one.status, 200);
+  EXPECT_EQ(one.body["effective_perms"], perm::LIVE | perm::PTZ | perm::EVENT | perm::PLAYBACK);
+  // 그룹 구성원도 권한으로 거른다.
+  EXPECT_EQ(call("GET", "/api/v1/groups/g1", token).body["members"], json({cam_b}));
+  // 관리자는 전부
+  EXPECT_EQ(call("GET", "/api/v1/cameras", admin_).body.size(), 3u);
+}
+
+TEST_F(ApiTest, CameraCrudSealsPasswordAndValidatesRecording) {
+  auto r = call("POST", "/api/v1/cameras", admin_,
+                {{"name", "정문"}, {"host", "10.0.0.5"}, {"username", "root"}, {"password", "cam-secret"}});
+  ASSERT_EQ(r.status, 201) << r.body.dump();
+  auto id = r.body["id"].get<std::string>();
+  EXPECT_TRUE(nvr::Uuid::parse(id));
+  EXPECT_FALSE(r.body.contains("password"));
+  EXPECT_EQ(r.body["effective_perms"], perm::ALL);
+  auto enc = db::CameraRepo(*db_).passwordEnc(id);
+  ASSERT_TRUE(enc);
+  EXPECT_EQ(secrets_.open("nvr-cred|" + id, *enc), (std::vector<uint8_t>{'c', 'a', 'm', '-', 's', 'e', 'c', 'r', 'e', 't'}));
+
+  // 조사 결과는 PUT 이 보내지 않은 필드라도 지우지 않는다.
+  db::CameraRepo(*db_).updateFields(id, {{"vendor", "Hanwha"}});
+  auto u = call("PUT", "/api/v1/cameras/" + id, admin_, {{"name", "정문2"}});
+  ASSERT_EQ(u.status, 200);
+  EXPECT_EQ(u.body["name"], "정문2");
+  EXPECT_EQ(u.body["vendor"], "Hanwha");
+  EXPECT_EQ(db::CameraRepo(*db_).passwordEnc(id), enc);
+  EXPECT_EQ(call("POST", "/api/v1/cameras", admin_, {{"name", "x"}}).status, 400);
+
+  for (json bad : {json{{"segment_seconds", 0}}, json{{"segment_seconds", 61}}, json{{"cipher_suite", "AES256-GCM"}},
+                   json{{"segment_seconds", "four"}}}) {
+    auto x = call("PUT", "/api/v1/cameras/" + id + "/recording", admin_, bad);
+    EXPECT_EQ(x.status, 400) << bad.dump();
+    EXPECT_EQ(x.code(), "bad_request");
+  }
+  auto ok = call("PUT", "/api/v1/cameras/" + id + "/recording", admin_,
+                 {{"segment_seconds", 60}, {"cipher_suite", "LEA256-GCM"}});
+  ASSERT_EQ(ok.status, 200);
+  auto rec = call("GET", "/api/v1/cameras/" + id + "/recording", admin_);
+  EXPECT_EQ(rec.body["segment_seconds"], 60);
+  EXPECT_EQ(rec.body["cipher_suite"], "LEA256-GCM");
+  EXPECT_EQ(rec.body["mode"], "continuous");
+
+  EXPECT_EQ(call("DELETE", "/api/v1/cameras/" + id, admin_).status, 200);
+  EXPECT_EQ(call("GET", "/api/v1/cameras/" + id, admin_).status, 404);
+}
+
+TEST_F(ApiTest, LayoutIfMatchConflictReturnsServerCopy) {
+  auto g = call("GET", "/api/v1/me/layout", admin_);
+  ASSERT_EQ(g.status, 200);
+  EXPECT_EQ(g.body["version"], 0);
+
+  json pc1 = {{"live", {{"active_tab", "t1"}}}};
+  auto a = call("PUT", "/api/v1/me/layout", admin_, pc1, {{"If-Match", "0"}});
+  ASSERT_EQ(a.status, 200);
+  EXPECT_EQ(a.body["version"], 1);
+
+  json pc2 = {{"live", {{"active_tab", "t9"}}}};
+  auto conflict = call("PUT", "/api/v1/me/layout", admin_, pc2, {{"If-Match", "0"}});
+  EXPECT_EQ(conflict.status, 409);
+  EXPECT_EQ(conflict.code(), "conflict");
+  EXPECT_EQ(conflict.body["layout"]["version"], 1);
+  EXPECT_EQ(conflict.body["layout"]["live"]["active_tab"], "t1");
+
+  auto b = call("PUT", "/api/v1/me/layout", admin_, pc2, {{"If-Match", "\"1\""}});
+  ASSERT_EQ(b.status, 200);
+  EXPECT_EQ(b.body["version"], 2);
+  EXPECT_EQ(call("GET", "/api/v1/me/layout", admin_).body["live"]["active_tab"], "t9");
+}
+
+TEST_F(ApiTest, WritesAreAuditedWithVerifiableChain) {
+  auto cam = createCamera("cam");
+  call("PUT", "/api/v1/cameras/" + cam, admin_, {{"description", "d"}});
+  call("POST", "/api/v1/regions", admin_, {{"name", "본관동"}});
+  ASSERT_EQ(call("POST", "/api/v1/users", admin_, {{"username", "u1"}, {"password", "short"}}).status, 400);
+  ASSERT_EQ(call("POST", "/api/v1/users", admin_, {{"username", "u1"}, {"password", kUserPw}}).status, 201);
+  ASSERT_EQ(call("POST", "/api/v1/users", admin_, {{"username", "u1"}, {"password", kUserPw}}).status, 409);
+
+  auto rows = call("GET", "/api/v1/audit", admin_);
+  ASSERT_EQ(rows.status, 200);
+  std::vector<std::string> actions;
+  for (const auto& r : rows.body) actions.push_back(r["action"].get<std::string>());
+  for (const char* a : {"auth.login", "camera.create", "camera.update", "region.create", "user.create"})
+    EXPECT_NE(std::find(actions.begin(), actions.end(), a), actions.end()) << a;
+  EXPECT_TRUE(audit_->verifyChain());
+
+  db_->exec("UPDATE audit SET target='other' WHERE action='camera.create'");
+  EXPECT_FALSE(audit_->verifyChain());
+}
+
+TEST_F(ApiTest, WriteGuardRejectsWritesWith503) {
+  std::atomic<bool> active{false};
+  api_->setWriteGuard([&] { return active.load(); });
+  auto r = call("POST", "/api/v1/regions", admin_, {{"name", "본관동"}});
+  EXPECT_EQ(r.status, 503);
+  EXPECT_EQ(r.code(), "not_active");
+  EXPECT_EQ(call("PUT", "/api/v1/me/layout", admin_, json::object()).status, 503);
+  EXPECT_EQ(call("GET", "/api/v1/regions", admin_).status, 200);
+  EXPECT_FALSE(login("admin", kAdminPw).empty());  // /auth/* 는 받는다
+  EXPECT_TRUE(db::RegionRepo(*db_).list().empty());
+
+  active = true;
+  EXPECT_EQ(call("POST", "/api/v1/regions", admin_, {{"name", "본관동"}}).status, 201);
+}
+
+TEST_F(ApiTest, RegionsGroupsUsersRolesCrud) {
+  auto a = call("POST", "/api/v1/regions", admin_, {{"name", "본관동"}});
+  ASSERT_EQ(a.status, 201);
+  auto a_id = a.body["id"].get<std::string>();
+  auto b = call("POST", "/api/v1/regions", admin_, {{"name", "정문"}, {"parent_id", a_id}});
+  ASSERT_EQ(b.status, 201);
+  auto b_id = b.body["id"].get<std::string>();
+  EXPECT_EQ(call("PUT", "/api/v1/regions/" + a_id, admin_, {{"parent_id", b_id}}).status, 400);  // 순환
+  EXPECT_EQ(call("DELETE", "/api/v1/regions/" + a_id, admin_).status, 409);                      // 하위 있음
+  EXPECT_EQ(call("DELETE", "/api/v1/regions/" + b_id, admin_).status, 200);
+  EXPECT_EQ(call("GET", "/api/v1/regions", admin_).body.size(), 1u);
+
+  auto g = call("POST", "/api/v1/groups", admin_, {{"name", "그룹"}});
+  ASSERT_EQ(g.status, 201);
+  auto g_id = g.body["id"].get<std::string>();
+  auto cam = createCamera("cam");
+  auto m = call("PUT", "/api/v1/groups/" + g_id + "/members", admin_, json::array({cam}));
+  ASSERT_EQ(m.status, 200);
+  EXPECT_EQ(m.body["members"], json({cam}));
+  EXPECT_EQ(call("GET", "/api/v1/cameras/" + cam, admin_).body["groups"], json({g_id}));
+  EXPECT_EQ(call("DELETE", "/api/v1/groups/" + g_id, admin_).status, 200);
+
+  EXPECT_EQ(call("DELETE", "/api/v1/roles/role-monitor", admin_).status, 409);  // 기본 프로파일
+  EXPECT_EQ(call("POST", "/api/v1/roles", admin_, {{"name", "x"}, {"global", {"no.such"}}}).status, 400);
+  auto u = call("POST", "/api/v1/users", admin_, {{"username", "kim"}, {"password", kUserPw}, {"roles", {"nope"}}});
+  EXPECT_EQ(u.status, 400);
+  u = call("POST", "/api/v1/users", admin_, {{"username", "kim"}, {"password", kUserPw}, {"roles", {"role-operator"}}});
+  ASSERT_EQ(u.status, 201);
+  auto kim = u.body["id"].get<std::string>();
+  auto kim_token = login("kim", kUserPw);
+  ASSERT_FALSE(kim_token.empty());
+  EXPECT_EQ(call("PUT", "/api/v1/users/" + kim, admin_, {{"enabled", false}}).status, 200);
+  EXPECT_EQ(call("GET", "/api/v1/me", kim_token).status, 401);  // 비활성화하면 세션이 끝난다
+  EXPECT_EQ(call("DELETE", "/api/v1/users/" + kim, admin_).status, 200);
+  EXPECT_EQ(call("GET", "/api/v1/users/" + kim, admin_).status, 404);
+
+  // 비밀번호 바꾸기
+  auto lee_token = userWithRoles("lee", {});
+  auto pw = call("POST", "/api/v1/auth/password", lee_token, {{"old_password", kUserPw}, {"new_password", "weak"}});
+  EXPECT_EQ(pw.status, 400);
+  pw = call("POST", "/api/v1/auth/password", lee_token, {{"old_password", kUserPw}, {"new_password", "N3w!passwd"}});
+  EXPECT_EQ(pw.status, 200);
+  EXPECT_FALSE(login("lee", "N3w!passwd").empty());
+}
+
+}  // namespace

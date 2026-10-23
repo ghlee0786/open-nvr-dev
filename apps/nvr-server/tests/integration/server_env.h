@@ -1,0 +1,117 @@
+#pragma once
+// 통합 시험 공용: nvr-server 자식 프로세스 · REST 호출 · Media 클라이언트.
+#include <httplib.h>
+
+#include <asio.hpp>
+
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "nvrcore/media_protocol.h"
+#include "support/test_support.h"
+
+namespace itest {
+
+namespace fs = std::filesystem;
+namespace proto = nvr::media;
+using nlohmann::json;
+using namespace std::chrono_literals;
+
+inline constexpr int64_t kSec = 1'000'000;
+inline constexpr const char* kAdminPw = "Adm1n!pass";
+
+struct Reply {
+  int status = 0;  // 연결 실패면 0
+  json body;
+  std::string code() const {
+    return body.is_object() && body.contains("error") ? body["error"].value("code", "") : "";
+  }
+};
+
+// method: GET|POST|PUT|DELETE. body 가 null 이면 본문 없이 보낸다.
+Reply http(uint16_t port, const std::string& method, const std::string& path, const std::string& token = {},
+           const json& body = nullptr, const httplib::Headers& extra = {});
+
+bool waitUntil(const std::function<bool()>& pred, std::chrono::milliseconds timeout);
+
+// nvr-server 자식 프로세스. dir 아래에 nvr-server.json · data · logs · server.out 을 둔다.
+// 반복 수(KEK · 비밀번호)는 1000 으로 줄이고, 주소는 127.0.0.1 · 포트는 allocatePort 로 받는다.
+class ServerProcess {
+ public:
+  // extra 는 기본 설정 위에 덮어쓴다(cluster · node 등). 띄우지는 않는다.
+  explicit ServerProcess(fs::path dir, const json& extra = json::object());
+  ~ServerProcess();
+
+  // 띄우고 REST 가 답할 때까지(60초) 기다린다. 못 뜨면 server.out 을 담아 std::runtime_error.
+  void start();
+  void kill();
+  bool running();
+
+  uint16_t apiPort() const { return api_port_; }
+  uint16_t mediaPort() const { return media_port_; }
+  std::string url() const { return "http://127.0.0.1:" + std::to_string(api_port_); }
+  fs::path dataDir() const { return dir_ / "data"; }
+  // 실패하면 "" — response 에 로그인 응답 본문을 둔다.
+  std::string login(const std::string& user, const std::string& password, json* response = nullptr);
+  // <log.dir>/nvr-server.jsonl 의 JSON 줄
+  std::vector<json> logLines() const;
+  std::string output() const;
+
+ private:
+  fs::path dir_;
+  uint16_t api_port_, media_port_;
+  std::unique_ptr<nvr::test::Process> proc_;
+};
+
+// Media 프로토콜 클라이언트 — 받은 메시지를 Decoder 로 잘라 쌓는다.
+class MediaClient {
+ public:
+  explicit MediaClient(uint16_t port);
+  ~MediaClient();
+
+  void send(proto::MsgType t, const json& j = nullptr);
+  // 아직 꺼내지 않은 메시지 가운데 pred 에 맞는 첫 것(그 앞의 것은 버린다)
+  std::optional<proto::Message> next(const std::function<bool(const proto::Message&)>& pred,
+                                     std::chrono::milliseconds timeout = 10s);
+  // HELLO → HELLO_OK
+  bool hello(const std::string& token);
+  // stream_id 에 대한 ERROR 의 code(없으면 "")
+  std::string errorCode(uint32_t stream_id, std::chrono::milliseconds timeout = 10s);
+
+ private:
+  void loop();
+
+  asio::io_context io_;
+  asio::ip::tcp::socket sock_;
+  std::thread reader_;
+  std::mutex mu_;
+  std::condition_variable cv_;
+  std::deque<proto::Message> q_;
+  bool eof_ = false;
+};
+
+// FRAME 메시지 해석 — 라이브 FRAME 의 시각 확장(rx_us · tx_us)도 벗겨 낸다.
+struct FrameInfo {
+  int64_t ts_us = 0;
+  uint32_t flags = 0;
+  nvr::Codec codec = nvr::Codec::Unknown;
+  bool key() const { return flags & proto::kFrameKey; }
+};
+std::optional<FrameInfo> frameOf(const proto::Message& m);
+
+inline bool isType(const proto::Message& m, proto::MsgType t, uint32_t stream_id) {
+  return m.header.type == t && m.header.stream_id == stream_id;
+}
+
+}  // namespace itest
