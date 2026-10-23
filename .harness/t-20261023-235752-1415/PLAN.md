@@ -58,6 +58,7 @@
 - `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1` — 종료 코드 0, 경고 C 0건,
   `100% tests passed, 0 tests failed out of 297`(비활성 2개는 기존 것), ctest 231.8초. 새 시험 5개 포함
   (Permissions 2.5초 · Failover 9.2초 / 14.3초 · EndToEnd h264 18.6초 / h265 18.7초)
+  (중지로 표시된 백그라운드 작업은 check.log 를 지켜보던 `tail -f` 모니터였고, check.ps1 자체는 끝까지 돌았다 — 로그 끝을 다시 읽어 확인)
 - 그 뒤 server.cpp 에서 쓰지 않는 include 하나를 지우고 `nvr-server` 를 다시 빌드 — 경고 없이 성공
 
 ## 남은 일 · 참고
