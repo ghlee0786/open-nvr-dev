@@ -8,7 +8,6 @@
 //   60초 거절, payload 인증 전 4 KiB · 뒤 64 KiB, C→S 초당 100건(순간 200), 열린 스트림 256(prefetch 64).
 //   라이브 FRAME 은 nvrcore encodeFrame 의 시각 확장(rx_us · tx_us, 둘 다 nvr::monotonicUs)을 싣는다
 //   (PRD R13.3.1 · R18 측정). tx_us 는 소켓에 넘기기 직전에 채운다. 재생 FRAME 은 확장이 없다.
-//   OPEN_LIVE{prefetch:true} 는 채널 · GOP 캐시만 잡고 STREAM_INFO 만 보낸다. 라이브 CONTROL 은 play · pause 다.
 #include <cstdint>
 #include <functional>
 #include <memory>

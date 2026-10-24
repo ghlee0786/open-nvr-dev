@@ -82,57 +82,7 @@ class BitReader {
   bool overrun_ = false;
 };
 
-struct SpsInfo {
-  std::optional<std::pair<int, int>> size;
-  std::optional<int> reorder;
-};
-
-// hrd_parameters() 를 건너뛴다(H.264 E.1.2). cpb_cnt 가 규격 밖이면 false.
-bool skipH264Hrd(BitReader& r) {
-  uint32_t cpb_cnt = r.ue() + 1;
-  if (cpb_cnt > 32) return false;
-  r.skip(8);  // bit_rate_scale · cpb_size_scale
-  for (uint32_t i = 0; i < cpb_cnt; ++i) {
-    r.ue();   // bit_rate_value_minus1
-    r.ue();   // cpb_size_value_minus1
-    r.bit();  // cbr_flag
-  }
-  r.skip(20);  // 지연 길이 필드 넷(각 5비트)
-  return true;
-}
-
-// vui_parameters() 의 bitstream_restriction 에 있는 max_num_reorder_frames. 없으면 nullopt.
-std::optional<int> h264VuiReorder(BitReader& r) {
-  if (r.bit()) {  // aspect_ratio_info_present_flag
-    if (r.bits(8) == 255) r.skip(32);  // Extended_SAR: sar_width · sar_height
-  }
-  if (r.bit()) r.bit();  // overscan_info_present_flag → overscan_appropriate_flag
-  if (r.bit()) {         // video_signal_type_present_flag
-    r.skip(4);           // video_format · video_full_range_flag
-    if (r.bit()) r.skip(24);  // colour_description_present_flag
-  }
-  if (r.bit()) {  // chroma_loc_info_present_flag
-    r.ue();
-    r.ue();
-  }
-  if (r.bit()) r.skip(65);  // timing_info: num_units_in_tick · time_scale · fixed_frame_rate_flag
-  const bool nal_hrd = r.bit();
-  if (nal_hrd && !skipH264Hrd(r)) return std::nullopt;
-  const bool vcl_hrd = r.bit();
-  if (vcl_hrd && !skipH264Hrd(r)) return std::nullopt;
-  if (nal_hrd || vcl_hrd) r.bit();  // low_delay_hrd_flag
-  r.bit();                          // pic_struct_present_flag
-  if (!r.bit()) return std::nullopt;  // bitstream_restriction_flag
-  r.bit();  // motion_vectors_over_pic_boundaries_flag
-  for (int i = 0; i < 4; ++i) r.ue();  // max_bytes_per_pic_denom … log2_max_mv_length_vertical
-  const uint32_t reorder = r.ue();
-  r.ue();  // max_dec_frame_buffering
-  if (!r.ok() || reorder > 16) return std::nullopt;
-  return static_cast<int>(reorder);
-}
-
-SpsInfo h264Sps(std::span<const uint8_t> nal) {
-  SpsInfo out;
+std::optional<std::pair<int, int>> h264Resolution(std::span<const uint8_t> nal) {
   BitReader r(nal.subspan(1));
   uint32_t profile_idc = r.bits(8);
   r.skip(16);  // constraint_set 플래그 · level_idc
@@ -173,7 +123,7 @@ SpsInfo h264Sps(std::span<const uint8_t> nal) {
     r.se();
     r.se();
     uint32_t n = r.ue();
-    if (n > 255) return out;
+    if (n > 255) return std::nullopt;
     for (uint32_t i = 0; i < n; ++i) r.se();
   }
   r.ue();   // max_num_ref_frames
@@ -190,7 +140,7 @@ SpsInfo h264Sps(std::span<const uint8_t> nal) {
     crop_t = r.ue();
     crop_b = r.ue();
   }
-  if (!r.ok()) return out;
+  if (!r.ok()) return std::nullopt;
   uint32_t chroma_array_type = separate_colour_plane ? 0 : chroma_format_idc;
   uint32_t sub_w = (chroma_format_idc == 1 || chroma_format_idc == 2) ? 2 : 1;
   uint32_t sub_h = chroma_format_idc == 1 ? 2 : 1;
@@ -198,14 +148,12 @@ SpsInfo h264Sps(std::span<const uint8_t> nal) {
   uint32_t crop_y = (chroma_array_type == 0 ? 1 : sub_h) * (2 - frame_mbs_only);
   int64_t w = int64_t(w_mbs) * 16 - int64_t(crop_x) * (crop_l + crop_r);
   int64_t h = int64_t(2 - frame_mbs_only) * h_units * 16 - int64_t(crop_y) * (crop_t + crop_b);
-  if (w > 0 && h > 0 && w <= 65535 && h <= 65535) out.size = std::pair<int, int>{static_cast<int>(w), static_cast<int>(h)};
-  if (r.bit()) out.reorder = h264VuiReorder(r);  // vui_parameters_present_flag
-  return out;
+  if (w <= 0 || h <= 0 || w > 65535 || h > 65535) return std::nullopt;
+  return std::pair<int, int>{static_cast<int>(w), static_cast<int>(h)};
 }
 
-SpsInfo h265Sps(std::span<const uint8_t> nal) {
-  SpsInfo out;
-  if (nal.size() < 2) return out;
+std::optional<std::pair<int, int>> h265Resolution(std::span<const uint8_t> nal) {
+  if (nal.size() < 2) return std::nullopt;
   BitReader r(nal.subspan(2));
   r.skip(4);  // sps_video_parameter_set_id
   uint32_t max_sub_layers_minus1 = r.bits(3);
@@ -235,27 +183,14 @@ SpsInfo h265Sps(std::span<const uint8_t> nal) {
     t = r.ue();
     b = r.ue();
   }
-  if (!r.ok()) return out;
+  if (!r.ok()) return std::nullopt;
   uint32_t chroma_array_type = separate_colour_plane ? 0 : chroma_format_idc;
   uint32_t sub_w = (chroma_array_type == 1 || chroma_array_type == 2) ? 2 : 1;
   uint32_t sub_h = chroma_array_type == 1 ? 2 : 1;
   int64_t width = int64_t(w) - int64_t(sub_w) * (l + rt);
   int64_t height = int64_t(h) - int64_t(sub_h) * (t + b);
-  if (width > 0 && height > 0 && width <= 65535 && height <= 65535)
-    out.size = std::pair<int, int>{static_cast<int>(width), static_cast<int>(height)};
-  // H.265 는 재정렬 수가 VUI 가 아니라 SPS 본문(sps_max_num_reorder_pics)에 있다. 가장 높은 하위 계층 값을 쓴다.
-  r.ue();  // bit_depth_luma_minus8
-  r.ue();  // bit_depth_chroma_minus8
-  r.ue();  // log2_max_pic_order_cnt_lsb_minus4
-  const bool all_layers = r.bit();  // sps_sub_layer_ordering_info_present_flag
-  uint32_t reorder = 0;
-  for (uint32_t i = all_layers ? 0 : max_sub_layers_minus1; i <= max_sub_layers_minus1; ++i) {
-    r.ue();  // sps_max_dec_pic_buffering_minus1
-    reorder = r.ue();
-    r.ue();  // sps_max_latency_increase_plus1
-  }
-  if (r.ok() && reorder <= 16) out.reorder = static_cast<int>(reorder);
-  return out;
+  if (width <= 0 || height <= 0 || width > 65535 || height > 65535) return std::nullopt;
+  return std::pair<int, int>{static_cast<int>(width), static_cast<int>(height)};
 }
 
 void appendNal(std::vector<uint8_t>& out, const std::vector<uint8_t>& nal) {
@@ -355,12 +290,7 @@ std::vector<uint8_t> prependParamSets(Codec codec, const ParamSets& ps, std::spa
 
 std::optional<std::pair<int, int>> spsResolution(Codec codec, std::span<const uint8_t> sps_nal) {
   if (psKind(codec, sps_nal) != PsKind::Sps) return std::nullopt;
-  return (codec == Codec::H264 ? h264Sps(sps_nal) : h265Sps(sps_nal)).size;
-}
-
-std::optional<int> spsMaxReorder(Codec codec, std::span<const uint8_t> sps_nal) {
-  if (psKind(codec, sps_nal) != PsKind::Sps) return std::nullopt;
-  return (codec == Codec::H264 ? h264Sps(sps_nal) : h265Sps(sps_nal)).reorder;
+  return codec == Codec::H264 ? h264Resolution(sps_nal) : h265Resolution(sps_nal);
 }
 
 }  // namespace nvr::nal

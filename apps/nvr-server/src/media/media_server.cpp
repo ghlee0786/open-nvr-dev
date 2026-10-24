@@ -96,23 +96,19 @@ class LatencyRecorder {
 };
 
 // 수집이 StreamParams 를 주지 않았으면 key 프레임의 파라미터셋으로 STREAM_INFO 를 채운다.
-// reorder(SPS 의 최대 재정렬 수)는 SPS 에 적혀 있을 때만 싣는다 — 클라이언트 디코더가 그만큼만 재정렬을 허용한다.
 json liveInfo(uint32_t sid, const std::string& camera, const nvr::StreamParams* params, const nvr::Frame& f) {
   nvr::StreamParams p;
-  nvr::nal::ParamSets ps;
   if (params) {
     p = *params;
-    nvr::nal::collectParamSets(p.codec, p.extradata, ps);
   } else {
     p.codec = f.codec;
+    nvr::nal::ParamSets ps;
     nvr::nal::collectParamSets(f.codec, f.data, ps);
     if (ps.complete(f.codec)) p.extradata = nvr::nal::toAnnexB(ps, f.codec);
     if (auto wh = nvr::nal::spsResolution(f.codec, ps.sps)) std::tie(p.width, p.height) = *wh;
   }
-  json j{{"stream_id", sid},       {"camera", camera},      {"codec", nvr::codecName(p.codec)},
-         {"width", p.width},       {"height", p.height},    {"extradata", nvr::base64Encode(p.extradata)}};
-  if (auto r = nvr::nal::spsMaxReorder(p.codec, ps.sps)) j["reorder"] = *r;
-  return j;
+  return {{"stream_id", sid},       {"camera", camera},      {"codec", nvr::codecName(p.codec)},
+          {"width", p.width},       {"height", p.height},    {"extradata", nvr::base64Encode(p.extradata)}};
 }
 
 // 미인증(HELLO_OK 전) 연결 수와 HELLO 실패 차단. io 스레드에서만 쓴다.
@@ -206,16 +202,14 @@ class Connection : public std::enable_shared_from_this<Connection> {
   }
 
   // 아무 스레드에서나 부른다(LiveHub 구독 스레드 · 재생 세션 스레드).
-  // live 는 rx_us · tx_us 확장을 단 라이브 FRAME 이고, rx_us 가 0 이면(catch_up) 지연 표본에서 빼고 라이브 송신
-  // 대기 시계(backlog_since_)도 시작시키지 않는다 — 조인 때 GOP 캐시를 한꺼번에 넣어도 그 뒤의 실시간 프레임이
-  // 300 ms 판정에 걸려 버려지지 않게. 송신 큐 2 MiB 에는 센다(GOP 캐시 길이는 LiveHub 의 상한이 묶는다).
+  // live 는 rx_us · tx_us 확장을 단 라이브 FRAME 이고, rx_us 가 0 이면(catch_up) 지연 표본에서 뺀다.
   void send(std::vector<uint8_t> msg, bool live = false, int64_t rx_us = 0) {
     queued_ += msg.size();
     Out out{std::make_shared<std::vector<uint8_t>>(std::move(msg)), live, rx_us, steadyUs()};
     asio::post(ex_, [self = shared_from_this(), out] { self->enqueue(out); });
   }
   bool writable() const { return queued_ < kMaxQueueBytes; }
-  // 보내지 못한 실시간 라이브 프레임이 300 ms 넘게 쌓였는가 — 그러면 다음 IDR 까지 건너뛰어 지연이 쌓이지 않게 한다.
+  // 보내지 못한 라이브 프레임이 300 ms 넘게 쌓였는가 — 그러면 다음 IDR 까지 건너뛰어 지연이 쌓이지 않게 한다.
   bool liveBacklogged() const {
     const int64_t since = backlog_since_;
     return since != 0 && steadyUs() - since > kMaxLiveBacklogUs;
@@ -232,7 +226,7 @@ class Connection : public std::enable_shared_from_this<Connection> {
     socket().shutdown(tcp::socket::shutdown_both, ec);
     socket().close(ec);
     // 구독 · 세션을 멈춘다 — 그쪽 스레드는 send 로 post 만 하므로 여기서 기다려도 막히지 않는다.
-    for (auto& [sid, lv] : live_) deps_.live.unsubscribe(lv.sub);
+    for (auto& [sid, sub] : live_) deps_.live.unsubscribe(sub);
     live_.clear();
     for (auto& [sid, pb] : playback_) pb.session->stop();
     playback_.clear();
@@ -251,16 +245,9 @@ class Connection : public std::enable_shared_from_this<Connection> {
     bool live = false;
     int64_t rx_us = 0;
     int64_t enq_us = 0;  // steady
-    bool realtime() const { return live && rx_us != 0; }  // catch_up 이 아닌 라이브 FRAME
   };
   struct Range {
     int64_t from, to;
-  };
-  struct Live {
-    uint64_t sub;  // LiveHub 구독
-    std::string camera;
-    int channel;
-    std::optional<live::LadderStep> step;
   };
 
   tcp::socket& socket() { return tls_ ? tls_->next_layer() : *plain_; }
@@ -288,7 +275,7 @@ class Connection : public std::enable_shared_from_this<Connection> {
       queued_ -= out.buf->size();
       return;
     }
-    if (out.realtime() && backlog_since_ == 0) backlog_since_ = out.enq_us;
+    if (out.live && backlog_since_ == 0) backlog_since_ = out.enq_us;
     wq_.push_back(out);
     if (!writing_) write();
   }
@@ -334,8 +321,7 @@ class Connection : public std::enable_shared_from_this<Connection> {
         self->queued_ -= buf->size();
         self->wq_.pop_front();
         self->writing_ = false;
-        auto next_live =
-            std::find_if(self->wq_.begin(), self->wq_.end(), [](const Out& o) { return o.realtime(); });
+        auto next_live = std::find_if(self->wq_.begin(), self->wq_.end(), [](const Out& o) { return o.live; });
         self->backlog_since_ = next_live == self->wq_.end() ? 0 : next_live->enq_us;
         if (ec) return self->close();
         if (!self->wq_.empty()) return self->write();
@@ -552,23 +538,14 @@ class Connection : public std::enable_shared_from_this<Connection> {
         step = live::pickStep(*ladder, j["tile_px"].value("h", 0), deps_.live.activeStreams(camera));
       if (step && step->stream >= 0) ch = step->stream;
     }
-    Live lv{0, camera, ch, step};
-    lv.sub = subscribeLive(sid, lv, prefetch);
-    live_.emplace(sid, std::move(lv));
-    if (prefetch) prefetch_.insert(sid);
-  }
-
-  // paused 면 채널 · GOP 캐시만 잡아 두고 프레임은 버린다. STREAM_INFO 는 보낸다 — play 전에 디코더를 준비하게.
-  uint64_t subscribeLive(uint32_t sid, const Live& lv, bool paused) {
     auto info_sent = std::make_shared<bool>(false);  // 구독 스레드 하나에서만 쓴다
     std::weak_ptr<Connection> weak = shared_from_this();
-    return deps_.live.subscribeDelivery(
-        lv.camera, lv.channel,
-        [weak, sid, camera = lv.camera, info_sent, step = lv.step, paused](const live::LiveHub::Delivery& d) {
+    live_[sid] = deps_.live.subscribeDelivery(
+        camera, ch, [weak, sid, camera, info_sent, step](const live::LiveHub::Delivery& d) {
           auto self = weak.lock();
           if (!self) return true;
           // 송신 큐가 2MB 또는 300 ms 분량을 넘으면 이 프레임을 버리고 LiveHub 가 다음 IDR 까지 건너뛰게 한다.
-          if (!paused && (!self->writable() || self->liveBacklogged())) return false;
+          if (!self->writable() || self->liveBacklogged()) return false;
           const nvr::Frame& f = *d.frame;
           if (d.params || !*info_sent) {
             json info = liveInfo(sid, camera, d.params, f);
@@ -580,7 +557,6 @@ class Connection : public std::enable_shared_from_this<Connection> {
             self->send(proto::encodeJson(proto::MsgType::StreamInfo, sid, info));
             *info_sent = true;
           }
-          if (paused) return true;
           uint32_t flags = 0;
           if (f.key) flags |= proto::kFrameKey;
           if (f.discontinuity) flags |= proto::kFrameDiscontinuity;
@@ -590,23 +566,7 @@ class Connection : public std::enable_shared_from_this<Connection> {
                      d.catch_up ? 0 : d.rx_us);
           return true;
         });
-  }
-
-  // 라이브 play · pause: 새 구독을 먼저 만들고 옛 구독을 놓는다 — 구독 수가 0 으로 떨어지지 않아 채널이 닫히지 않고,
-  // play 의 새 구독은 GOP 캐시부터 곧바로 받는다.
-  void controlLive(uint32_t sid, Live& lv, const std::string& op) {
-    if (op != "play" && op != "pause") return error(sid, "bad_request", "라이브 스트림은 play · pause 만 받는다: " + op);
-    const bool pause = op == "pause";
-    if (pause == (prefetch_.count(sid) > 0)) return;  // 이미 그 상태
-    if (pause && prefetch_.size() >= kMaxPrefetch)
-      return error(sid, "stream_limit", "연결당 prefetch 스트림 수를 넘었다", false, {{"limit", kMaxPrefetch}});
-    const uint64_t old = lv.sub;
-    lv.sub = subscribeLive(sid, lv, pause);
-    deps_.live.unsubscribe(old);
-    if (pause)
-      prefetch_.insert(sid);
-    else
-      prefetch_.erase(sid);
+    if (prefetch) prefetch_.insert(sid);
   }
 
   void openPlayback(uint32_t sid, const json& j) {
@@ -647,11 +607,11 @@ class Connection : public std::enable_shared_from_this<Connection> {
   }
 
   void control(uint32_t sid, const json& j) {
-    const std::string op = j.value("op", "");
-    if (auto lv = live_.find(sid); lv != live_.end()) return controlLive(sid, lv->second, op);
     auto it = playback_.find(sid);
-    if (it == playback_.end()) return error(sid, "not_found", "열린 스트림이 아니다");
+    if (it == playback_.end())
+      return error(sid, live_.count(sid) ? "bad_request" : "not_found", "재생 스트림이 아니다");
     auto& pb = it->second;
+    const std::string op = j.value("op", "");
     if (op == "play") return pb.session->play();
     if (op == "pause") return pb.session->pause();
     if (op == "seek") {
@@ -679,7 +639,7 @@ class Connection : public std::enable_shared_from_this<Connection> {
 
   void closeStream(uint32_t sid) {
     if (auto it = live_.find(sid); it != live_.end()) {
-      deps_.live.unsubscribe(it->second.sub);
+      deps_.live.unsubscribe(it->second);
       live_.erase(it);
       prefetch_.erase(sid);
     }
@@ -713,8 +673,8 @@ class Connection : public std::enable_shared_from_this<Connection> {
   Clock::time_point bucket_at_;
   std::optional<auth::Principal> principal_;
   std::optional<MediaTicket> hello_ticket_;
-  std::map<uint32_t, Live> live_;
-  std::set<uint32_t> prefetch_;  // live_ 가운데 프레임을 보내지 않는 것(prefetch 로 열었거나 pause)
+  std::map<uint32_t, uint64_t> live_;  // stream_id → LiveHub 구독
+  std::set<uint32_t> prefetch_;        // live_ 가운데 prefetch 로 연 것
   std::map<uint32_t, Playback> playback_;
 };
 
