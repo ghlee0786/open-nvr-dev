@@ -293,3 +293,64 @@ TEST(GridEngine, DropTileMovesOrSwaps) {
   EXPECT_FALSE(dropTile(g, 0, 1, 0, 1, true));  // 같은 칸
   EXPECT_FALSE(dropTile(g, 0, 1, 3, 3, false));  // 밖
 }
+
+TEST(GridEngine, MergeAreaGrowsOverTouchedMergedCells) {
+  Grid g = filled(4, 4);
+  ASSERT_TRUE(merge(g, QRect(1, 1, 2, 2)).has_value());  // 가운데 2×2
+  // 가운데 병합 칸에 걸치면 그 칸이 다 들어가게 넓힌다
+  EXPECT_EQ(mergeArea(g, QRect(0, 0, 2, 2)), QRect(0, 0, 3, 3));
+  EXPECT_EQ(mergeArea(g, QRect(3, 3, 1, 1)), QRect(3, 3, 1, 1));
+  // 넓히다 걸친 다른 병합 칸도 흡수한다
+  Grid h = filled(4, 4);
+  merge(h, QRect(0, 0, 2, 1));  // 행 0 · 열 0~1
+  merge(h, QRect(1, 1, 2, 1));  // 행 1 · 열 1~2
+  EXPECT_EQ(mergeArea(h, QRect(0, 0, 1, 2)), QRect(0, 0, 3, 2));
+  // 그리드 밖은 잘라 내고, 완전히 밖이면 빈 사각형
+  EXPECT_EQ(mergeArea(g, QRect(3, 3, 5, 5)), QRect(3, 3, 1, 1));
+  EXPECT_TRUE(mergeArea(g, QRect(9, 9, 1, 1)).isEmpty());
+}
+
+TEST(GridEngine, FillEmptyPlacesInRowMajorOrder) {
+  Grid g = filled(2, 2);
+  g.cells[1].camera.reset();
+  g.cells[3].camera.reset();
+  EXPECT_EQ(fillEmpty(g, {"x", "y", "z"}), (std::vector<std::string>{"z"}));
+  EXPECT_EQ(camerasOf(g), (std::vector<std::string>{"a", "x", "c", "y"}));
+  EXPECT_EQ(fillEmpty(g, {"w"}), (std::vector<std::string>{"w"}));  // 빈 칸이 없다
+  EXPECT_TRUE(fillEmpty(g, {}).empty());
+}
+
+TEST(GridEngine, MergeKeepingKeepsTopLeftAndMovesOthers) {
+  // a b c
+  // d e f   ← 왼쪽 위 2×2(a b d e)를 합치면 a 가 남고 b d e 는 빈 칸으로 간다
+  // g h .
+  Grid g = filled(3, 3);
+  g.cells[8].camera.reset();
+  g.cells[5].camera.reset();  // f 자리도 비운다
+  auto moved = mergeKeeping(g, QRect(0, 0, 2, 2));
+  ASSERT_TRUE(moved.has_value());
+  EXPECT_EQ(*moved, (std::vector<std::string>{"e"}));  // 빈 칸 둘(f · 오른쪽 아래)에 b d, e 는 자리가 없다
+  EXPECT_EQ(at(g, 0, 0).rs, 2);
+  EXPECT_EQ(at(g, 0, 0).camera, "a");
+  EXPECT_EQ(at(g, 1, 2).camera, "b");
+  EXPECT_EQ(at(g, 2, 2).camera, "d");
+  EXPECT_EQ(at(g, 0, 2).camera, "c");
+
+  // 왼쪽 위가 비어 있으면 합친 칸도 빈 칸이라 옮기는 카메라가 행 우선으로 먼저 들어간다
+  Grid h = filled(2, 2);
+  h.cells[0].camera.reset();
+  moved = mergeKeeping(h, QRect(0, 0, 2, 1));
+  ASSERT_TRUE(moved.has_value());
+  EXPECT_TRUE(moved->empty());
+  EXPECT_EQ(at(h, 0, 0).camera, "b");
+
+  // 안쪽 병합 칸을 흡수하고, 한 칸뿐이면 병합하지 않는다
+  Grid k = filled(4, 4);
+  merge(k, QRect(1, 1, 2, 2));
+  ASSERT_TRUE(mergeKeeping(k, QRect(0, 0, 2, 2)).has_value());
+  EXPECT_EQ(at(k, 0, 0).rs, 3);
+  EXPECT_EQ(at(k, 0, 0).cs, 3);
+  const Grid before = k;
+  EXPECT_FALSE(mergeKeeping(k, QRect(1, 1, 1, 1)).has_value());
+  EXPECT_EQ(k, before);
+}

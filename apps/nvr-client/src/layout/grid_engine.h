@@ -28,6 +28,13 @@ bool canMerge(const Grid& g, const QRect& area);
 // area 를 한 칸으로 합친다. 카메라는 행 우선으로 첫 카메라(왼쪽 위)를 남긴다.
 // 병합할 수 없으면 nullopt(g 는 그대로), 아니면 남기지 못한 카메라 수.
 std::optional<int> merge(Grid& g, const QRect& area);
+// 선택(행열 영역)을 감싸는 가장 작은 병합 영역 — 걸친 칸이 모두 들어갈 때까지 넓힌다(안쪽 병합 흡수). 그리드 밖은 잘라 낸다.
+QRect mergeArea(const Grid& g, const QRect& selection);
+// 빈 칸에 행 우선으로 카메라를 차례로 넣고(stream "auto"), 자리가 없어 남은 카메라 id 를 순서대로 돌려준다.
+std::vector<std::string> fillEmpty(Grid& g, const std::vector<std::string>& cameras);
+// 편집 화면의 병합 규칙: mergeArea(selection) 로 합치되 왼쪽 위 칸의 카메라를 남기고, 나머지 카메라는 빈 칸(행 우선)으로
+// 옮긴다. 병합할 수 없으면 nullopt(g 는 그대로), 아니면 자리가 없어 옮기지 못한 카메라 id.
+std::optional<std::vector<std::string>> mergeKeeping(Grid& g, const QRect& selection);
 // (r,c) 를 덮는 병합 칸을 1×1 칸들로 푼다. 카메라는 왼쪽 위 칸에 남긴다. 병합 칸이 아니면 false.
 bool unmerge(Grid& g, int r, int c);
 
