@@ -1,5 +1,8 @@
 #include "playback/synth.h"
 
+#include <sqlite3.h>
+
+#include <stdexcept>
 #include <vector>
 
 #include "nvrcore/time.h"
@@ -35,7 +38,7 @@ std::string utf8(const std::filesystem::path& p) {
 
 }  // namespace
 
-SynthStore::SynthStore(const std::filesystem::path& dir) : volume_(dir / "vol0") {
+SynthStore::SynthStore(const std::filesystem::path& dir) : dir_(dir), volume_(dir / "vol0") {
   std::filesystem::create_directories(volume_);
   index_ = store::RecIndex::open(dir / "recindex.db");
   volume_id_ = index_->ensureVolume(volume_, "record");
@@ -46,7 +49,7 @@ SynthStore::SynthStore(const std::filesystem::path& dir) : volume_(dir / "vol0")
 SynthRecording SynthStore::write(const std::string& camera_id, int64_t start_us, int seconds,
                                  std::optional<int> gap_at_s, int gap_len_s) {
   const std::string day = nvr::dayOf(start_us);
-  auto key = keys_->getOrCreate(camera_id, day, 1);
+  auto key = keys_->getOrCreate(store::DekScope::Rec, camera_id, day, 1);
 
   const int64_t file_id = static_cast<int64_t>(store::FileIdAllocator(*index_).next());
   const auto path = store::recFilePath(volume_, camera_id, day, static_cast<uint64_t>(file_id));
@@ -67,8 +70,13 @@ SynthRecording SynthStore::write(const std::string& camera_id, int64_t start_us,
   hdr.key_id = static_cast<uint64_t>(key.key_id);
   hdr.created_us = start_us;
   hdr.node = *nvr::Uuid::parse("11111111-2222-4333-8444-555555555555");
-  hdr.cipher_suite = key.suite;
-  store::BlockWriter writer(path, hdr, key.aead.get());
+  auto dk = std::make_shared<store::DataKey>();
+  dk->key_id = static_cast<uint64_t>(key.key_id);
+  dk->suite = static_cast<kc_suite>(key.suite);
+  dk->day = static_cast<uint32_t>(std::stoul(day));
+  dk->dek = std::move(key.dek);
+  auto owned = store::BlockWriter::create(path, hdr, dk, store::FsyncPolicy::None);
+  auto& writer = *owned;
 
   SynthRecording out;
   out.camera = camera_id;
@@ -106,8 +114,27 @@ SynthRecording SynthStore::write(const std::string& camera_id, int64_t start_us,
     out.end_us = ts;
   }
   close();
+  writer.close(store::CloseReason::Stop);
   index_->updateFile(file_id, out.end_us, static_cast<int64_t>(writer.size()), "closed");
-  writer.close();
+  return out;
+}
+
+std::vector<std::vector<uint8_t>> SynthStore::wrappedKeys() {
+  std::vector<std::vector<uint8_t>> out;
+  sqlite3* db = nullptr;
+  if (sqlite3_open_v2(utf8(dir_ / "keys.db").c_str(), &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+    sqlite3_close(db);
+    throw std::runtime_error("synth: keys.db 를 열 수 없다");
+  }
+  sqlite3_stmt* st = nullptr;
+  if (sqlite3_prepare_v2(db, "SELECT wrapped FROM dek UNION ALL SELECT wrapped FROM kek", -1, &st, nullptr) == SQLITE_OK) {
+    while (sqlite3_step(st) == SQLITE_ROW) {
+      const auto* p = static_cast<const uint8_t*>(sqlite3_column_blob(st, 0));
+      out.emplace_back(p, p + sqlite3_column_bytes(st, 0));
+    }
+  }
+  sqlite3_finalize(st);
+  sqlite3_close(db);
   return out;
 }
 
