@@ -2,7 +2,6 @@
 //   nvr-client [--server <url[,url…]>] [--user <이름>] [--overlay]
 //   비밀번호는 환경 변수 NVR_PASSWORD. 서버 · 사용자 · 비밀번호 중 하나라도 없으면 임시 로그인 대화 상자를 띄운다
 //   (2차에서 로그인 화면 S0 으로 바뀐다). 로그인이 실패해도 대화 상자로 돌아간다.
-//   e2e 프리셋 빌드에만: --e2e-port <n> — 127.0.0.1:<n> 에서 시험 드라이버(src/e2e)를 켠다.
 #include <QApplication>
 #include <QCommandLineParser>
 
@@ -13,11 +12,6 @@
 #include "ui/icons.h"
 #include "ui/main_window.h"
 #include "ui/theme.h"
-#ifdef NVR_E2E_DRIVER
-#include <cstdio>
-
-#include "e2e/e2e_driver.h"
-#endif
 
 using namespace nvr::client;
 
@@ -37,29 +31,11 @@ int main(int argc, char* argv[]) {
   args.addOption({QStringLiteral("user"), QStringLiteral("사용자 이름(비밀번호는 환경 변수 NVR_PASSWORD)"),
                   QStringLiteral("이름")});
   args.addOption({QStringLiteral("overlay"), QStringLiteral("지연 오버레이(요약)를 켠 채 시작")});
-#ifdef NVR_E2E_DRIVER
-  args.addOption(
-      {QStringLiteral("e2e-port"), QStringLiteral("시험 드라이버를 127.0.0.1:<n> 에서 켠다"), QStringLiteral("n")});
-#endif
   args.process(app);
 
   app::AppController::Options options;
   options.latency_overlay = args.isSet(QStringLiteral("overlay"));
   app::AppController controller(options);
-#ifdef NVR_E2E_DRIVER
-  // 로그인 대화 상자보다 먼저 켜야 시나리오가 로그인부터 조작할 수 있다
-  e2e::E2eDriver driver;
-  driver.setScreenHost(controller.screenHost());
-  if (args.isSet(QStringLiteral("e2e-port"))) {
-    bool ok = false;
-    const uint port = args.value(QStringLiteral("e2e-port")).toUInt(&ok);
-    if (!ok || port == 0 || port > 65535 || !driver.listen(quint16(port))) {
-      std::fprintf(stderr, "e2e 드라이버를 켜지 못했다(--e2e-port %s)\n",
-                   qPrintable(args.value(QStringLiteral("e2e-port"))));
-      return 2;
-    }
-  }
-#endif
 
   QStringList servers = app::splitServers(args.value(QStringLiteral("server")));
   QString user = args.value(QStringLiteral("user"));

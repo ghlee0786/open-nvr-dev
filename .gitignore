@@ -8,8 +8,6 @@ aqtinstall.log
 # 런타임 데이터(시험 서버가 만드는 DB · 녹화)
 /data/
 /var/
-# 헤디드 E2E 산출물(scripts/e2e.ps1 · e2e-compare.ps1 — 스크린샷 · 비교 이미지 · 결과). /data/ 에 들지만 따로 적어 둔다
-/data/e2e/
 # Python 캐시(시험 도구 · 아이콘 생성 스크립트)
 __pycache__/
 *.py[cod]
