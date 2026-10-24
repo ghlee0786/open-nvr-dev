@@ -30,7 +30,7 @@ SHOTS = os.path.join(INSTALLER, "assets", "screenshots")
 WIZARD = os.path.join(INSTALLER, "assets", "wizard")
 ICONS = os.path.join(ROOT, "assets", "icons")
 
-# 디자인 토큰(다크) — docs 의 디자인 시스템 표와 같은 값
+# 제품 디자인 토큰(다크 테마) — 클라이언트 화면과 같은 값
 BG, CH, PN, TB, LN, LN2 = "#0B0E12", "#080A0D", "#12161C", "#161B22", "#232A34", "#2C3440"
 TX, TX3, TX4, AC, REC, VBG = "#E7EBF0", "#A3ADBA", "#87919F", "#4D9BFF", "#FF5B52", "#0E1218"
 

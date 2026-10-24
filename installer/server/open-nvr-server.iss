@@ -71,8 +71,8 @@ korean.P2Title=폴더 · 녹화 볼륨
 english.P2Title=Folders and recording volumes
 korean.P2Sub=데이터 폴더와 녹화를 저장할 볼륨을 정하세요.
 english.P2Sub=Choose the data folder and the volumes that store recordings.
-korean.VolumesHint=녹화 볼륨 — 한 줄에 하나, "경로;할당"(할당은 GB 또는 %%). 예: D:\NVR;500 · E:\NVR;90%%
-english.VolumesHint=Recording volumes — one per line as "path;allocation" (GB or %%). E.g. D:\NVR;500 or E:\NVR;90%%
+korean.VolumesHint=녹화 볼륨 — 한 줄에 하나, "경로;할당"(할당은 GB 또는 %). 예: D:\NVR;500 · E:\NVR;90%
+english.VolumesHint=Recording volumes — one per line as "path;allocation" (GB or %). E.g. D:\NVR;500 or E:\NVR;90%
 korean.P3Title=네트워크 · 포트
 english.P3Title=Network and ports
 korean.P3Sub=서버가 받을 포트와 허용할 주소 대역을 정하세요.
@@ -238,13 +238,13 @@ function OpenSCManager(lpMachineName, lpDatabaseName: String; dwDesiredAccess: D
   external 'OpenSCManagerW@advapi32.dll stdcall';
 function OpenService(hSCManager: THandle; lpServiceName: String; dwDesiredAccess: DWORD): THandle;
   external 'OpenServiceW@advapi32.dll stdcall';
-function CloseServiceHandle(hSCObject: THandle): BOOL;
+function CloseServiceHandle(hSCObject: THandle): Boolean;
   external 'CloseServiceHandle@advapi32.dll stdcall';
-function ControlService(hService: THandle; dwControl: DWORD; var lpServiceStatus: TServiceStatus): BOOL;
+function ControlService(hService: THandle; dwControl: DWORD; var lpServiceStatus: TServiceStatus): Boolean;
   external 'ControlService@advapi32.dll stdcall';
-function QueryServiceStatus(hService: THandle; var lpServiceStatus: TServiceStatus): BOOL;
+function QueryServiceStatus(hService: THandle; var lpServiceStatus: TServiceStatus): Boolean;
   external 'QueryServiceStatus@advapi32.dll stdcall';
-function StartService(hService: THandle; dwNumServiceArgs: DWORD; lpServiceArgVectors: Longword): BOOL;
+function StartService(hService: THandle; dwNumServiceArgs: DWORD; lpServiceArgVectors: Longword): Boolean;
   external 'StartServiceW@advapi32.dll stdcall';
 procedure GetSystemTime(var lpSystemTime: TSystemTime);
   external 'GetSystemTime@kernel32.dll stdcall';
@@ -455,8 +455,8 @@ begin
       if (Pct = 0) and GetSpaceOnDisk64(ExistingAncestor(Path), Free, Total) then begin
         NeedGb := StrToInt(Alloc);
         if Free div (1024 * 1024 * 1024) < NeedGb then
-          AddRes(R, 'error', 'Volumes', FmtMessage(CustomMessage('V_DiskFree'),
-            [Fld('Volumes'), IntToStr(Free div (1024 * 1024 * 1024)), Alloc]));
+          AddRes(R, 'error', 'Volumes', FmtMessage(CustomMessage('V_DiskFree'), [Fld('Volumes'),
+            IntToStr(Free div (1024 * 1024 * 1024)), Alloc]));
       end;
       if CompareText(ExtractFileDrive(Path), ExtractFileDrive(ExpandConstant('{sys}'))) = 0 then
         AddRes(R, 'warn', 'Volumes', FmtMessage(CustomMessage('V_SysDrive'), [Fld('Volumes')]));
@@ -690,7 +690,7 @@ end;
 // [시험] — 실행 파일의 --probe-peer(첫 노드 인증서 · 토큰 확인), 모르면 도달만.
 procedure OnProbePeer(Sender: TObject);
 var
-  OutF, Out, Body, Res, Reason, Addr, Detail: String;
+  OutF, Txt, Body, Res, Reason, Addr, Detail: String;
   Code, Status: Integer;
   L: TStringList;
 begin
@@ -707,7 +707,7 @@ begin
   DeleteFile(OutF);
   WriteSecrets;
   try
-    RunTool(ToolExe, '--probe-peer "' + Addr + '" --join-token-file "' + GetV('JoinTokenFile') + '" --out "' + OutF + '"', Code, Out);
+    RunTool(ToolExe, '--probe-peer "' + Addr + '" --join-token-file "' + GetV('JoinTokenFile') + '" --out "' + OutF + '"', Code, Txt);
   finally
     WipeSecrets;
   end;
@@ -730,7 +730,7 @@ procedure OnProbeNtp(Sender: TObject);
 var
   R, L, Lines: TStringList;
   i, j, Code: Integer;
-  Out, Line, Off: String;
+  Txt, Line, Off: String;
   Ok: Boolean;
 begin
   ServerValuesFromPage(Pages[8].ID);
@@ -747,8 +747,8 @@ begin
     if not Ok then begin
       SplitTo(GetV('NtpServers'), ',', L);
       for i := 0 to L.Count - 1 do begin
-        RunTool(ExpandConstant('{sys}\w32tm.exe'), '/stripchart /computer:' + L[i] + ' /samples:1 /dataonly', Code, Out);
-        Lines.Text := Out;
+        RunTool(ExpandConstant('{sys}\w32tm.exe'), '/stripchart /computer:' + L[i] + ' /samples:1 /dataonly', Code, Txt);
+        Lines.Text := Txt;
         Off := '';
         for j := 0 to Lines.Count - 1 do begin
           Line := Trim(Lines[j]);
@@ -773,23 +773,33 @@ begin
   end;
 end;
 
+// ipconfig 의 "IPv4" 줄(언어와 상관없이 이 낱말은 그대로다)에서 주소를 모은다.
 function LocalIPv4s: String;
 var
-  Code, i: Integer;
-  Out: String;
+  Code, i, P: Integer;
+  Txt, A: String;
   L: TStringList;
 begin
   Result := '';
-  RunTool(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-    '-NoProfile -NonInteractive -Command "Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike ''127.*'' -and $_.IPAddress -notlike ''169.254.*'' } | ForEach-Object IPAddress"',
-    Code, Out);
+  RunTool(ExpandConstant('{sys}\ipconfig.exe'), '', Code, Txt);
   L := TStringList.Create;
   try
-    L.Text := Out;
+    L.Text := Txt;
     for i := 0 to L.Count - 1 do
-      if IsIPv4(Trim(L[i])) then begin
-        if Result <> '' then Result := Result + ', ';
-        Result := Result + Trim(L[i]);
+      if Pos('IPv4', L[i]) > 0 then begin
+        A := L[i];
+        P := Pos(':', A);
+        while P > 0 do begin
+          A := Copy(A, P + 1, Length(A));
+          P := Pos(':', A);
+        end;
+        A := Trim(A);
+        P := Pos('(', A);
+        if P > 0 then A := Trim(Copy(A, 1, P - 1));
+        if IsIPv4(A) and (Copy(A, 1, 4) <> '127.') and (Copy(A, 1, 8) <> '169.254.') then begin
+          if Result <> '' then Result := Result + ', ';
+          Result := Result + A;
+        end;
       end;
   finally
     L.Free;
@@ -853,7 +863,9 @@ begin
   VolumesMemo.Top := LayTop;
   VolumesMemo.Width := P.SurfaceWidth;
   VolumesMemo.Height := ScaleY(70);
-  VolumesMemo.ScrollBars := ssVertical;
+  // 긴 경로가 화면에서 줄바꿈되면 한 볼륨이 두 줄로 읽힌다
+  VolumesMemo.WordWrap := False;
+  VolumesMemo.ScrollBars := ssBoth;
   LayTop := LayTop + VolumesMemo.Height + ScaleY(8);
   RetentionEdit := RowEdit('RetentionDays', P.SurfaceWidth - LabelWidth - ScaleX(80));
   BindEdit('RetentionDays', P, RetentionEdit);
@@ -1047,7 +1059,7 @@ begin
       end;
     FixCombo.ItemIndex := 0;
     Extra := Fld('InstallType') + ': ' + GetV('InstallType') + #13#10 +
-             Fld('Profile') + ': ' + GetV('Profile') + #13#10;
+             Fld('Profile') + ': ' + YesNo(GetV('Profile') = 'certified') + #13#10;
     if PageVisible(Pages[2].ID) then
       Extra := Extra + Fld('Volumes') + ': ' + VolumesText;
     if PageVisible(Pages[5].ID) then begin
@@ -1147,14 +1159,14 @@ begin
   end;
   S := OpenService(M, '{#ServiceName}', SERVICE_STOP or SERVICE_QUERY_STATUS);
   if S <> 0 then begin
-    if QueryServiceStatus(S, St) and (St.dwCurrentState <> SERVICE_STOPPED) then begin
+    if QueryServiceStatus(S, St) and (St.dwCurrentState <> DWORD(SERVICE_STOPPED)) then begin
       ControlService(S, SERVICE_CONTROL_STOP, St);
       n := 0;
-      while QueryServiceStatus(S, St) and (St.dwCurrentState <> SERVICE_STOPPED) and (n < 120) do begin
+      while QueryServiceStatus(S, St) and (St.dwCurrentState <> DWORD(SERVICE_STOPPED)) and (n < 120) do begin
         Sleep(500);
         n := n + 1;
       end;
-      Result := St.dwCurrentState = SERVICE_STOPPED;
+      Result := St.dwCurrentState = DWORD(SERVICE_STOPPED);
       if not Result then Why := 'timeout';
     end;
     CloseServiceHandle(S);
@@ -1214,10 +1226,10 @@ end;
 function CopyTree(const Src, Dst, Filter: String): Boolean;
 var
   Code: Integer;
-  Out: String;
+  Txt: String;
 begin
   RunTool(ExpandConstant('{sys}\robocopy.exe'),
-    '"' + Src + '" "' + Dst + '" ' + Filter + ' /COPY:DATS /DCOPY:DAT /R:0 /W:0 /NP /NJH /NJS', Code, Out);
+    '"' + Src + '" "' + Dst + '" ' + Filter + ' /COPY:DATS /DCOPY:DAT /R:0 /W:0 /NP /NJH /NJS', Code, Txt);
   Result := (Code >= 0) and (Code < 8);
 end;
 
@@ -1269,8 +1281,13 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   R: TStringList;
   Code: Integer;
-  Out, Why: String;
+  Txt, Why: String;
 begin
+#ifdef SelfTest
+  // 자체 시험 빌드는 여기서 멈춘다 — 아무것도 설치하지 않는다
+  Result := 'selftest finished';
+  Exit;
+#endif
   Result := AppDirProblem;
   if Result <> '' then Exit;
   if not KeepSettings then begin
@@ -1288,11 +1305,11 @@ begin
   end;
   if not IsUpgrade then Exit;
   // 이중화 Active 노드 · 판 차이 초과는 실행 파일이 판정한다
-  RunTool(ToolExe, '--upgrade-precheck', Code, Out);
+  RunTool(ToolExe, '--upgrade-precheck', Code, Txt);
   if Code = ExitUsage then
     Note('upgrade-precheck unsupported by this build (exit 2) — continuing without the redundancy check')
   else if Code <> 0 then begin
-    Result := FmtMessage(CustomMessage('PrecheckFailed'), [Out]);
+    Result := FmtMessage(CustomMessage('PrecheckFailed'), [Txt]);
     Exit;
   end;
   if SuppressibleMsgBox(CustomMessage('StopNotice'), mbInformation, MB_OKCANCEL, IDOK) <> IDOK then begin
@@ -1310,9 +1327,9 @@ end;
 // 되돌림은 백업해 둔 옛 판 실행 파일이 한다(새 판 코드에 기대지 않는다).
 procedure RollbackUpgrade;
 var
-  Out: String;
+  Txt: String;
 begin
-  if RunStep(BackupDir + '\program\{#ExeName}', '--restore-upgrade "' + BackupDir + '"', 'nvr-server --restore-upgrade', Out) then
+  if RunStep(BackupDir + '\program\{#ExeName}', '--restore-upgrade "' + BackupDir + '"', 'nvr-server --restore-upgrade', Txt) then
     PostFail(CustomMessage('RollbackDone'))
   else
     PostFail(FmtMessage(CustomMessage('RollbackFailed'), [BackupDir]));
@@ -1322,26 +1339,26 @@ end;
 // 업그레이드면 되돌린다.
 procedure PostInstall;
 var
-  Exe, Out, AnswersF, Why: String;
+  Exe, Txt, AnswersF, Why: String;
   Ok: Boolean;
   EscrowCode: Integer;
 begin
   Exe := ExpandConstant('{app}\{#ExeName}');
-  Ok := RunStep(Exe, '--verify-install', 'nvr-server --verify-install', Out);
+  Ok := RunStep(Exe, '--verify-install', 'nvr-server --verify-install', Txt);
   if Ok and not KeepSettings then begin
     AnswersF := ExpandConstant('{tmp}\setup-answers.json');
     SetV('Scope', '*');
     WriteSecrets;
     try
       SaveUtf8(AnswersF, ValuesJson);
-      Ok := RunStep(Exe, '--setup --answers "' + AnswersF + '"', 'nvr-server --setup', Out);
+      Ok := RunStep(Exe, '--setup --answers "' + AnswersF + '"', 'nvr-server --setup', Txt);
     finally
       DeleteFile(AnswersF);
       WipeSecrets;
     end;
   end;
-  if Ok and IsUpgrade then Ok := RunStep(Exe, '--migrate', 'nvr-server --migrate', Out);
-  if Ok then Ok := RunStep(Exe, '--install-service', 'nvr-server --install-service', Out);
+  if Ok and IsUpgrade then Ok := RunStep(Exe, '--migrate', 'nvr-server --migrate', Txt);
+  if Ok then Ok := RunStep(Exe, '--install-service', 'nvr-server --install-service', Txt);
   if Ok then begin
     Ok := StartServerService(Why);
     if not Ok then PostFail(FmtMessage(CustomMessage('StartFailed'), [Why]));
@@ -1356,8 +1373,8 @@ begin
     // 복구 패스프레이즈는 콘솔에서만 받는다 — 보이는 콘솔 창으로 띄우고 끝날 때까지 기다린다
     Exec(Exe, 'keys escrow-export --out "' + GetV('EscrowDir') + '"', '', SW_SHOWNORMAL, ewWaitUntilTerminated, EscrowCode);
   if Ok and (GetV('InstallType') = 'ha-first') and not IsUpgrade then
-    if RunStep(Exe, 'cluster join-token', 'nvr-server cluster join-token', Out) then
-      JoinTokenText := #13#10 + CustomMessage('JoinTokenOut') + #13#10 + Out;
+    if RunStep(Exe, 'cluster join-token', 'nvr-server cluster join-token', Txt) then
+      JoinTokenText := #13#10 + CustomMessage('JoinTokenOut') + #13#10 + Txt;
   if PostFailures.Count > 0 then DoctorText := PostFailures.Text + #13#10 + DoctorText;
 end;
 
@@ -1374,8 +1391,10 @@ end;
 { ---------- 시작 ---------- }
 
 function InitializeSetup: Boolean;
+#ifndef SelfTest
 var
   V: TWindowsVersion;
+#endif
 begin
   Result := True;
 #ifndef SelfTest
@@ -1479,14 +1498,14 @@ end;
 // 서비스 해제 · 데이터 삭제는 실행 파일이 한다. 프로그램 파일은 그 뒤 Inno 가 지운다.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  Exe, Out: String;
+  Exe, Txt: String;
 begin
   if CurUninstallStep <> usUninstall then Exit;
   EnsureStores;
   Exe := ExpandConstant('{app}\{#ExeName}');
-  if not RunStep(Exe, '--uninstall-service', 'nvr-server --uninstall-service', Out) and not UninstallSilent then
+  if not RunStep(Exe, '--uninstall-service', 'nvr-server --uninstall-service', Txt) and not UninstallSilent then
     MsgBox(PostFailures.Text, mbError, MB_OK);
   if PurgeData then
-    if not RunStep(Exe, '--purge-data', 'nvr-server --purge-data', Out) and not UninstallSilent then
+    if not RunStep(Exe, '--purge-data', 'nvr-server --purge-data', Txt) and not UninstallSilent then
       MsgBox(PostFailures.Text, mbError, MB_OK);
 end;

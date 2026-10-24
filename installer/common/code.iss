@@ -390,9 +390,13 @@ begin
     ToolExtracted := True;
     try
       ExtractTemporaryFiles('{app}\{#ExeName}');
-      ExtractTemporaryFiles('{app}\*.dll');
     except
       Note('tool extract failed: ' + GetExceptionMessage);
+    end;
+    // 의존 DLL 이 없는 실행 파일(자리 표시 등)도 있다 — 없으면 그대로 둔다
+    try
+      ExtractTemporaryFiles('{app}\*.dll');
+    except
     end;
   end;
   // ExtractTemporaryFiles 는 {tmp} 아래에 "{app}" 이라는 이름의 폴더를 그대로 만든다
@@ -434,7 +438,7 @@ end;
 // 결과 파일이 생기지 않으면(옵션을 모르는 판 · 실행 실패) 미지원으로 보고 False — 부른 쪽이 기본 검사로 대신한다.
 function ExeValidate(const Scope: String; R: TStringList): Boolean;
 var
-  InF, OutF, Out, Body, Chunk, K, Res, Reason: String;
+  InF, OutF, Txt, Body, Chunk, K, Res, Reason: String;
   Code, P, N: Integer;
 begin
   Result := False;
@@ -447,7 +451,7 @@ begin
   DeleteFile(OutF);
   SetV('Scope', Scope);
   SaveUtf8(InF, ValuesJson);
-  RunTool(ToolExe, '--validate-setup "' + InF + '" --out "' + OutF + '"', Code, Out);
+  RunTool(ToolExe, '--validate-setup "' + InF + '" --out "' + OutF + '"', Code, Txt);
   DeleteFile(InF);
   if not LoadUtf8(OutF, Body) then begin
     ToolState := 2;
@@ -477,13 +481,13 @@ end;
 //   ① <exe> --print-setup --out <파일>(비밀 없는 현재 값, 평평한 JSON) ② 지난 설치가 남긴 값(Inno 이전 데이터)
 procedure LoadPrevious(const KeyList: String);
 var
-  F, Out, Body, V: String;
+  F, Txt, Body, V: String;
   Code, i: Integer;
   L: TStringList;
 begin
   EnsureStores;
   F := ExpandConstant('{tmp}\setup-print.json');
-  RunTool(ToolExe, '--print-setup --out "' + F + '"', Code, Out);
+  RunTool(ToolExe, '--print-setup --out "' + F + '"', Code, Txt);
   if LoadUtf8(F, Body) then begin
     DeleteFile(F);
     JsonFlatRead(Body, PNames, PVals);
@@ -1201,6 +1205,11 @@ begin
         BkCheck: Binds[i].Check.Enabled := Enabled;
         BkCombo: Binds[i].Combo.Enabled := Enabled;
       end;
+end;
+
+function YesNo(B: Boolean): String;
+begin
+  if B then Result := CustomMessage('Yes') else Result := CustomMessage('No');
 end;
 
 function DisplayValue(const B: TBind): String;

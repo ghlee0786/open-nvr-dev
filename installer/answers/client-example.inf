@@ -1,0 +1,24 @@
+; Open NVR Client 조용한 설치 응답 파일 예.
+;   OpenNVR-Client-<판>-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /LOADINF=client-example.inf /LOG=<로그>
+; 명령줄 /<키>=<값> 이 이 파일보다 이긴다. 검사가 하나라도 실패하면 아무것도 바꾸지 않고 0 이 아닌 종료 코드로 끝난다.
+
+[Setup]
+; https:// 주소만 — 이중화면 두 노드를 쉼표로
+Servers=https://nvr01.example.local:7443, https://nvr02.example.local:7443
+; 신뢰 방법: pin(Fingerprints) · os · cafile(CaFile)
+TrustMode=pin
+Fingerprints=0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF
+CaFile=
+; 업데이트 원본: github · server · offline · off / 확인 주기 1~168시간
+UpdateSource=server
+UpdateIntervalH=24
+Language=ko
+Theme=dark
+HwDecode=auto
+MonitorStart=restore
+StartMenu=1
+Desktop=0
+; standard · certified(인증 평가 구성 — 업데이트 원본은 off 여야 한다)
+Profile=standard
+; 업그레이드 · 재설치에서 1(기본)이면 기존 설정을 그대로 두고, 0 이면 위 값으로 다시 쓴다
+KeepSettings=1

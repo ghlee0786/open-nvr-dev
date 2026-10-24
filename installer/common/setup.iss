@@ -22,7 +22,7 @@
 
 [Setup]
 ; AppId 는 한 번 정하면 바꾸지 않는다 — 바꾸면 업그레이드가 아니라 다른 제품으로 깔린다.
-AppId={{{#AppIdGuid}
+AppId={{{#AppIdGuid}}
 AppName={#ProductName}
 AppVersion={#AppVersion}
 AppVerName={#ProductName} {#AppVersion}
@@ -57,6 +57,9 @@ SolidCompression=yes
 WizardStyle=modern dynamic
 WizardImageFile={#Wizard("large")}
 WizardSmallImageFile={#Wizard("small")}
+; 다크 모드에서도 같은 그림을 쓴다(지정하지 않으면 Inno 기본 그림으로 바뀐다) — 그림 자체가 제품의 다크 토큰으로 그려져 있다
+WizardImageFileDynamicDark={#Wizard("large")}
+WizardSmallImageFileDynamicDark={#Wizard("small")}
 LicenseFile={#RepoDir}\LICENSE
 InfoBeforeFile={#RepoDir}\NOTICE
 SetupLogging=yes
