@@ -24,22 +24,6 @@ int toInt(std::string_view s, int def = -1) {
   return ec == std::errc() ? v : def;
 }
 
-// sprop-* 목록(쉼표로 나눈 base64)을 디코딩한 바이트를 total 에 더한다. 하나라도 kMaxSdpParamSet 을 넘으면 false.
-// 디코딩되지 않는 조각은 paramSets() 도 버리므로 세지 않는다.
-bool addParamSetBytes(std::string_view list, size_t& total) {
-  size_t pos = 0;
-  for (;;) {
-    size_t comma = list.find(',', pos);
-    auto nal = nvr::base64Decode(list.substr(pos, comma == std::string_view::npos ? std::string_view::npos : comma - pos));
-    if (nal) {
-      if (nal->size() > kMaxSdpParamSet) return false;
-      total += nal->size();
-    }
-    if (comma == std::string_view::npos) return true;
-    pos = comma + 1;
-  }
-}
-
 std::vector<uint8_t> firstBase64(const std::string& list) {
   std::string first = list.substr(0, list.find(','));
   auto v = nvr::base64Decode(first);
@@ -97,18 +81,14 @@ std::optional<SdpSession> parseSdp(std::string_view sdp) {
   size_t pos = 0;
   while (pos < sdp.size()) {
     size_t eol = sdp.find('\n', pos);
-    std::string_view line = sdp.substr(pos, eol == std::string_view::npos ? std::string_view::npos : eol - pos);
+    std::string_view line = trim(sdp.substr(pos, eol == std::string_view::npos ? std::string_view::npos : eol - pos));
     pos = eol == std::string_view::npos ? sdp.size() : eol + 1;
-    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-    if (line.size() > kMaxSdpLine) return std::nullopt;
-    line = trim(line);
     if (line.size() < 2 || line[1] != '=') continue;
     const char type = line[0];
     std::string_view val = line.substr(2);
     if (type == 'v') {
       have_v = true;
     } else if (type == 'm') {
-      if (s.media.size() == kMaxSdpMedia) return std::nullopt;
       // m=<media> <port> <proto> <fmt> … — 첫 fmt 를 쓴다
       std::string_view parts[4], rest = val;
       for (auto& part : parts) {
@@ -169,12 +149,6 @@ std::optional<SdpSession> parseSdp(std::string_view sdp) {
       m.clock_rate = 90000;
     }
   if (!have_v || s.media.empty()) return std::nullopt;
-  for (const auto& m : s.media) {
-    size_t total = 0;
-    for (const char* k : {"sprop-parameter-sets", "sprop-vps", "sprop-sps", "sprop-pps"})
-      if (auto it = m.fmtp.find(k); it != m.fmtp.end() && !addParamSetBytes(it->second, total)) return std::nullopt;
-    if (total > kMaxSdpParamSetsTotal) return std::nullopt;
-  }
   return s;
 }
 

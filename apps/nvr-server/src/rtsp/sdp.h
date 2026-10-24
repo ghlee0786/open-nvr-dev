@@ -1,6 +1,5 @@
 #pragma once
 // DESCRIBE 의 SDP 에서 수집에 필요한 것만 읽는다: m= · a=rtpmap · a=fmtp · a=control · a=framerate.
-#include <cstddef>
 #include <map>
 #include <optional>
 #include <string>
@@ -33,14 +32,7 @@ struct SdpSession {
   const SdpMedia* video() const;
 };
 
-// SDP 상한(PRD R23): 줄 하나 4 KiB(줄바꿈 빼고) · m= 16개 · sprop-*(parameter-sets · vps · sps · pps)를 디코딩한
-// 파라미터셋 하나 1 KiB · 트랙 하나의 합 4 KiB.
-inline constexpr size_t kMaxSdpLine = 4 * 1024;
-inline constexpr size_t kMaxSdpMedia = 16;
-inline constexpr size_t kMaxSdpParamSet = 1024;
-inline constexpr size_t kMaxSdpParamSetsTotal = 4 * 1024;
-
-// v= · m= 가 없거나 위 상한을 넘으면 nullopt(시도 실패 unsupported)
+// v= · m= 가 없으면 nullopt
 std::optional<SdpSession> parseSdp(std::string_view sdp);
 
 // a=control 을 base(Content-Base → Content-Location → 요청 URL)에 맞춰 절대 URL 로. 비었거나 "*" 이면 base.

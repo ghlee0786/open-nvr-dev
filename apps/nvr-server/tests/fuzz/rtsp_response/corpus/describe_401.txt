@@ -1,6 +1,0 @@
-RTSP/1.0 401 Unauthorized
-CSeq: 2
-WWW-Authenticate: Basic realm="IPCAM"
-WWW-Authenticate: Digest realm="IPCAM", nonce="8f1c0a5d2b", algorithm="SHA-256", qop="auth"
-WWW-Authenticate: Digest realm="IPCAM", nonce="8f1c0a5d2b", stale=TRUE
-

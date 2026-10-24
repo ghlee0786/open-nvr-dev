@@ -83,7 +83,6 @@ void Depacketizer::push(const RtpPacket& p, int64_t rx_us) {
   if (!au_broken_) {
     if (codec_ == nvr::Codec::H264) appendH264(p.payload);
     else appendH265(p.payload);
-    if (au_.size() > kMaxAuBytes || au_nals_ > kMaxAuNals) markBroken();
   }
   if (p.marker) flush();
 }
@@ -98,7 +97,6 @@ void Depacketizer::beginNal(int type) {
     addMissingParamSets();
   }
   au_vcl_ = au_vcl_ || vcl;
-  ++au_nals_;
   nal_start_ = au_.size();
   au_.insert(au_.end(), kStartCode, kStartCode + 4);
 }
@@ -239,7 +237,6 @@ void Depacketizer::resetAu() {
   au_broken_ = false;
   au_key_ = au_vcl_ = false;
   au_ps_ = 0;
-  au_nals_ = 0;
   in_fu_ = false;
   au_.clear();
 }

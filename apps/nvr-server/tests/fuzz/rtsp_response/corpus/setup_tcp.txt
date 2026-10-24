@@ -1,5 +1,0 @@
-RTSP/1.0 200 OK
-CSeq: 4
-Session: 6a3f0c1d;timeout=60
-Transport: RTP/AVP/TCP;unicast;interleaved=0-1;ssrc=11223344
-

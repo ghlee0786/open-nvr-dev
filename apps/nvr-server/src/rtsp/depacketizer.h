@@ -1,6 +1,5 @@
 #pragma once
 // RTP 헤더 읽기와 H.264(RFC 6184: Single NAL · STAP-A · FU-A) · H.265(RFC 7798: Single · AP · FU) 재조립.
-#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -25,11 +24,6 @@ struct RtpPacket {
 
 // 버전 2 가 아니거나 길이가 맞지 않으면 nullopt
 std::optional<RtpPacket> parseRtp(std::span<const uint8_t> packet);
-
-// AU 상한(PRD R23): Annex-B 바이트 16 MiB − 32(Media FRAME payload 16 MiB 에 메타 32 B 가 함께 실린다, R13.4) ·
-// NAL 1,024개(끼워 넣는 파라미터셋은 세지 않는다). 넘으면 그 AU 를 버리고 다음 키프레임까지 기다린다.
-inline constexpr size_t kMaxAuBytes = (16u << 20) - 32;
-inline constexpr size_t kMaxAuNals = 1024;
 
 struct AccessUnit {
   std::vector<uint8_t> data;  // Annex-B(4바이트 시작 코드). key 면 파라미터셋을 포함한다.
@@ -87,7 +81,6 @@ class Depacketizer {
   bool au_broken_ = false;
   bool au_key_ = false, au_vcl_ = false;
   uint8_t au_ps_ = 0;  // 이 AU 에 들어 있는 파라미터셋(kVps · kSps · kPps)
-  size_t au_nals_ = 0;
   bool in_fu_ = false;
   size_t nal_start_ = 0;  // 지금 쓰고 있는 NAL 의 시작 코드 위치
   std::vector<uint8_t> au_;
