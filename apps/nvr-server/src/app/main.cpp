@@ -1,5 +1,7 @@
-// nvr-server --config <nvr-server.json> (계약 10). Ctrl+C · SIGTERM 에 정상 종료한다.
+// nvr-server [--config <nvr-server.json>] (계약 10). Ctrl+C · SIGTERM 에 정상 종료한다.
 // --gen-cert · --import-cert 는 REST 서버 인증서를 넣고 끝난다.
+// 설정 파일 · 데이터 폴더 · 포트의 기본값은 판(nvr::edition())에서 온다. 개발 판만 --data-dir · --instance · --port-base 로
+// 덮어쓸 수 있고, 첫 실행 때 데이터 폴더에 자체 서명 인증서를 만든다.
 #include <kcrypto/kcrypto.h>
 
 #include <atomic>
@@ -24,6 +26,7 @@
 
 #include "app/config.h"
 #include "app/server.h"
+#include "nvrcore/edition.h"
 #include "nvrcore/log.h"
 #include "record/paths.h"
 
@@ -71,19 +74,45 @@ std::string envPassphrase() {
 #endif
 }
 
+std::optional<int> parseInt(const std::string& v) {
+  size_t used = 0;
+  int n = 0;
+  try {
+    n = std::stoi(v, &used);
+  } catch (const std::exception&) {
+    return std::nullopt;
+  }
+  if (used != v.size()) return std::nullopt;
+  return n;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   using namespace nvr::server;
+  const nvr::Edition& ed = nvr::edition();
   std::string config_file;
+  app::ConfigOverrides overrides;
   std::optional<app::CertCommand> cert;
   bool bad = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     const bool has_value = i + 1 < argc;
+    if (auto why = ed.rejectOption(a)) {
+      std::cerr << "nvr-server: " << *why << "\n";
+      return 2;
+    }
     auto certCmd = [&]() -> app::CertCommand& { return cert ? *cert : cert.emplace(); };
     if (a == "--config" && has_value)
       config_file = argv[++i];
+    else if (a == "--data-dir" && has_value)
+      overrides.data_dir = std::filesystem::path(argv[++i]);
+    else if (a == "--instance" && has_value)
+      overrides.instance = argv[++i];
+    else if (a == "--port-base" && has_value) {
+      overrides.port_base = parseInt(argv[++i]);
+      if (!overrides.port_base) bad = true;
+    }
     else if (a == "--gen-cert")
       certCmd();
     else if (a == "--import-cert" && has_value)
@@ -99,16 +128,19 @@ int main(int argc, char** argv) {
     else
       bad = true;
   }
-  if (config_file.empty() || bad) {
-    std::cerr << "usage: nvr-server --config <nvr-server.json>\n"
-                 "       nvr-server --config <nvr-server.json> --gen-cert [--cn <이름>] [--san <이름>]... [--days <일>]\n"
-                 "       nvr-server --config <nvr-server.json> --import-cert <chain.pem> [--key <key.pem>]\n";
+  if (bad) {
+    std::cerr << "usage: nvr-server [--config <nvr-server.json>]"
+              << (ed.isDev() ? " [--data-dir <dir>] [--instance <이름>] [--port-base <n>]" : "") << "\n"
+              << "       nvr-server [--config <nvr-server.json>] --gen-cert [--cn <이름>] [--san <이름>]... [--days <일>]\n"
+                 "       nvr-server [--config <nvr-server.json>] --import-cert <chain.pem> [--key <key.pem>]\n";
     return 2;
   }
 
   app::Config cfg;
   try {
-    cfg = app::loadConfig(std::filesystem::path(config_file));
+    // 저장소 밖에서 돌리는 개발 판은 설정 파일 없이 판의 기본값만으로 뜬다(defaultConfigFile 이 "").
+    const std::filesystem::path file = config_file.empty() ? ed.defaultConfigFile() : std::filesystem::path(config_file);
+    cfg = app::loadConfig(file, overrides);
     nvr::log::init(cfg.log_dir, cfg.log_level);
   } catch (const std::exception& e) {
     nvr::log::json({{"level", "error"}, {"event", "server.config_failed"}, {"error", e.what()}});
@@ -132,6 +164,14 @@ int main(int argc, char** argv) {
     const int rc = app::runCertCommand(cfg, passphrase, *cert);
     nvr::log::get()->flush();
     return rc;
+  }
+  // 개발 판은 설치 마법사가 없으니 첫 실행 때 자체 서명 인증서를 만든다(active.pem 은 CertStore 의 활성 인증서 파일).
+  if (ed.isDev() && cfg.tls.enabled && !std::filesystem::exists(cfg.data_dir / "tls" / "active.pem")) {
+    nvr::log::json({{"event", "server.dev_self_signed"}, {"dir", record::utf8Path(cfg.data_dir / "tls")}});
+    if (app::runCertCommand(cfg, passphrase, app::CertCommand{}) != 0) {
+      nvr::log::get()->flush();
+      return 1;
+    }
   }
 
 #ifdef _WIN32
