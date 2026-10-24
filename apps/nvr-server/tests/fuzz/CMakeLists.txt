@@ -1,11 +1,11 @@
-# 퍼징 대상(PRD R22.7 · R23) — 대상마다 <대상>/fuzz.cpp 가 LLVMFuzzerTestOneInput 을 정의하고 <대상>/corpus/ 에 씨앗을 둔다.
+# 퍼징 대상(신뢰할 수 없는 입력의 파서) — 대상마다 <대상>/fuzz.cpp 가 LLVMFuzzerTestOneInput 을 정의하고 <대상>/corpus/ 에 씨앗을 둔다.
 # - 기본 빌드: 같은 진입 함수를 replay_main.cpp 로 묶어 씨앗 코퍼스(+ 저장소 안 시험 자료)를 한 번씩 재생하는 ctest
 #   fuzz.<대상>.corpus(라벨 fuzz_corpus).
 # - NVR_FUZZ=ON(fuzz 프리셋): libFuzzer + ASan 실행 파일 fuzz_<대상> 과 60초 실행 ctest fuzz.<대상>.run60(라벨 fuzz).
 #   INSTRUMENT 로 준 파서 소스를 퍼징 실행 파일 안에서 다시 컴파일해 그 코드에만 계측을 건다 — 라이브러리 대상 자체에
 #   플래그를 걸면 그 라이브러리를 쓰는 다른 실행 파일(nvr-server · 시험)까지 ASan · sancov 런타임이 필요해진다.
 #   같은 심볼을 정의한 라이브러리 오브젝트는 링커가 끌어오지 않으므로 LIBS 를 그대로 링크해도 겹치지 않는다.
-# 사용법 · 결과 기록은 docs/cert/fuzz/README.md.
+# 실행: fuzz 프리셋으로 구성 · 빌드한 뒤 `ctest -L fuzz`.
 set(NVR_FUZZ_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 set(NVR_ONVIF_DATA ${CMAKE_SOURCE_DIR}/apps/nvr-server/tests/onvif/data)
 set(NVR_SRV_SRC ${CMAKE_SOURCE_DIR}/apps/nvr-server/src)
