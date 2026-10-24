@@ -1,0 +1,482 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>S10 카메라 설정</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.th-dark{--bg:#0B0E12;--ch:#080A0D;--pn:#12161C;--tb:#161B22;--rs:#1C2530;--ln:#232A34;--ln2:#2C3440;--ln3:#5E6A7B;--tx:#E7EBF0;--tx2:#C5CDD8;--tx3:#A3ADBA;--tx4:#87919F;--ac:#4D9BFF;--acb:#1E3A5F;--act:#FFFFFF;--inv:#08111E;--sel:#1B2533;--rec:#FF5B52;--rect:#FF8A82;--ev:#FFA53D;--evt:#FFC27A;--ok:#36D399;--okt:#8CF0C4;--okb:#123326;--wb:#2B2010;--wl:#7A5320;--bb:#2A1515;--bl:#6A2E2E;--pu:#B48CFF;--sh:rgba(0,0,0,0.55);--lane:#4A7DB8;--laneev:#E8912D;--hatch1:#161B22;--hatch2:#1C222B}
+.th-light{--bg:#EDF0F4;--ch:#FFFFFF;--pn:#FFFFFF;--tb:#F6F8FA;--rs:#EEF2F6;--ln:#DDE3E9;--ln2:#CBD3DB;--ln3:#808B97;--tx:#15202B;--tx2:#34424F;--tx3:#55626F;--tx4:#5F6B78;--ac:#1A66D1;--acb:#DCE9FB;--act:#0B3D91;--inv:#FFFFFF;--sel:#E6EFFC;--rec:#D93A32;--rect:#C0362F;--ev:#BD7010;--evt:#9A5800;--ok:#1A8F59;--okt:#12704A;--okb:#E3F6EC;--wb:#FFF4E0;--wl:#E9B66B;--bb:#FDECEC;--bl:#EBA3A0;--pu:#7C4DDB;--sh:rgba(16,24,40,0.18);--lane:#2F6BC4;--laneev:#C2661C;--hatch1:#EEF2F6;--hatch2:#DDE3E9}
+.b{font-family:inherit;font-size:12.5px;border:1px solid var(--ln2);background:var(--pn);color:var(--tx);border-radius:6px;padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;box-sizing:border-box}
+.b.p{background:var(--ac);border-color:var(--ac);color:var(--inv);font-weight:600}
+.b.on{background:var(--acb);border-color:var(--ac);color:var(--act);font-weight:600}
+.b.g{border-color:transparent;background:transparent;color:var(--tx2)}
+.b.i{padding:0;width:30px;height:30px;justify-content:center}
+.b.s{padding:4px 8px;font-size:12px}
+.in{font-family:inherit;font-size:13px;background:var(--bg);color:var(--tx);border:1px solid var(--ln3);border-radius:6px;padding:7px 9px;box-sizing:border-box}
+.ph{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ln);font-weight:600}
+.mut{color:var(--tx3)}
+.chip{font-size:11.5px;border:1px solid var(--ln2);border-radius:999px;padding:2px 9px;color:var(--tx2)}
+.chip.on{background:var(--acb);border-color:var(--ac);color:var(--act)}
+.seg{display:flex;background:var(--bg);border:1px solid var(--ln2);border-radius:7px;padding:2px;gap:2px}
+.seg>*{font-family:inherit;font-size:12.5px;border:0;border-radius:5px;padding:5px 12px;background:transparent;color:var(--tx3);cursor:pointer;flex-grow:1}
+.seg>.on{background:var(--acb);color:var(--act);font-weight:600}
+.mono{font-family:'IBM Plex Mono',monospace}
+a{color:var(--ac)}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+.card{background:var(--pn);border:1px solid var(--ln);border-radius:8px;padding:14px;display:flex;flex-direction:column;gap:10px;box-sizing:border-box;min-width:0}
+.ch{display:flex;align-items:center;gap:8px;font-weight:600;flex-wrap:wrap}
+.chg{font-size:11.5px;font-weight:500;color:var(--evt)}
+.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 12px;align-items:center}
+.lb{color:var(--tx2);font-size:12.5px}
+.b.d{background:var(--rec);border-color:var(--rec);color:var(--inv);font-weight:600}
+.scrim{position:absolute;inset:0;z-index:50;background:var(--sh);display:flex;align-items:flex-start;justify-content:center;padding:130px 16px 16px;box-sizing:border-box}
+.dlg{width:100%;max-width:460px;background:var(--pn);border:1px solid var(--ln3);border-radius:10px;box-shadow:0 20px 48px var(--sh);padding:18px;box-sizing:border-box;display:flex;flex-direction:column;gap:12px}
+.fld{display:flex;flex-direction:column;gap:5px}
+</style>
+</helmet>
+<div class="{{themeClass}}" style="width: 100%; min-height: 900px; position: relative; display: flex; flex-direction: column; background: var(--bg); color: var(--tx); font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; font-size: 13px;">
+  <dc-import name="AppBar" theme="{{theme}}" on-theme="{{setTheme}}" active="settings" hint-size="100%,72px"></dc-import>
+
+  <div style="display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--tb); border-bottom: 1px solid var(--ln); flex-wrap: wrap;">
+    <span class="mut" style="font-size: 12.5px;">설정 › 카메라 › 본관동 › 정문 ›</span>
+    <b>정문 PTZ-01</b>
+    <dc-import name="Help" heading="S10 카메라 설정" body="바꾼 값은 저장을 눌러야 서버에 반영됩니다. 바뀐 카드에는 변경됨 표시가 붙습니다." detail="저장 Ctrl+S · 되돌리기 Ctrl+Z. 저장하지 않고 다른 화면으로 가면 저장 · 버리기 · 취소를 묻습니다. 저장에 실패하면 변경은 화면에 남고 다시 시도할 수 있습니다. 불러오는 중에는 카드가 회색 자리표시로 보이고, 서버 전환 중에는 저장이 잠깁니다(전환 뒤 다시 누름). camera.manage 권한이 없으면 모든 칸이 읽기 전용입니다. 트리에서 카메라 여러 대를 골라 열면 공통 항목만 일괄 편집합니다." hint-size="18px,18px"></dc-import>
+    <div style="flex-grow: 1;"></div>
+    <span class="chip" style="{{statusStyle}}">{{statusLabel}}</span>
+    <button onClick="{{revert}}" class="b g" title="되돌리기 (Ctrl+Z)">되돌리기</button>
+    <button onClick="{{save}}" class="b p" title="저장 (Ctrl+S)">저장</button>
+  </div>
+
+  <sc-if value="{{failed}}" hint-placeholder-val="{{false}}">
+    <div role="alert" style="display: flex; align-items: center; gap: 10px; padding: 8px 14px; background: var(--bb); border-bottom: 1px solid var(--bl); flex-wrap: wrap;">
+      <b style="color: var(--rect);">✕ 저장 실패</b>
+      <span>NODE-A 응답 없음 · 변경 {{dirty}}개 유지</span>
+      <dc-import name="Help" heading="저장 실패" body="서버가 응답하지 않아 변경을 반영하지 못했습니다. 화면의 값은 그대로 남아 있습니다." detail="PUT /cameras/ID · /cameras/ID/recording 이 시간 초과되었습니다. 일부만 반영되는 일은 없습니다(한 번에 적용). 서버 전환 중이면 전환이 끝난 뒤 다시 시도하세요. 실패는 진단(S18)에도 남습니다." hint-size="18px,18px"></dc-import>
+      <div style="flex-grow: 1;"></div>
+      <button onClick="{{retry}}" class="b p s">다시 시도</button>
+      <button onClick="{{revert}}" class="b g s">버리기</button>
+    </div>
+  </sc-if>
+
+  <div style="display: flex; flex-wrap: wrap; flex-grow: 1; min-height: 0;">
+    <nav aria-label="설정 메뉴" style="flex: 1 1 200px; max-width: 220px; min-width: 180px; background: var(--pn); border-right: 1px solid var(--ln); padding: 8px 0; display: flex; flex-direction: column;">
+      <div style="display: flex; align-items: center; gap: 6px; padding: 4px 14px 8px; font-size: 11.5px; color: var(--tx4);">
+        <span style="flex-grow: 1;">카메라</span>
+        <dc-import name="Help" heading="S10-01 설정 탐색" body="카메라 한 대의 설정 묶음입니다. 장치 교체는 일반에 있습니다." detail="보안 · 계정에 RTSP Basic 허용(기본 끔)이 있습니다. 여러 카메라를 트리에서 골라 열면 공통 항목만 일괄 편집하고, 값이 서로 다른 칸은 여러 값으로 표시됩니다." hint-size="18px,18px"></dc-import>
+      </div>
+      <sc-for list="{{navCam}}" as="n" hint-placeholder-count="7">
+        <a href="{{n.href}}" onClick="{{n.pick}}" aria-current="{{n.cur}}" style="{{n.style}}">{{n.label}}</a>
+      </sc-for>
+      <div style="padding: 14px 14px 6px; font-size: 11.5px; color: var(--tx4);">시스템</div>
+      <sc-for list="{{navSys}}" as="n" hint-placeholder-count="4">
+        <a href="{{n.href}}" onClick="{{n.pick}}" aria-current="{{n.cur}}" style="{{n.style}}">{{n.label}}</a>
+      </sc-for>
+    </nav>
+
+    <main style="flex: 999 1 640px; min-width: 0; padding: 14px 16px; display: flex; flex-direction: column; gap: 14px; box-sizing: border-box;">
+      <div class="card" style="flex-direction: row; align-items: center; flex-wrap: wrap; gap: 10px 16px; padding: 10px 14px;">
+        <b style="font-size: 15px;">정문 PTZ-01</b>
+        <span class="mut mono" style="font-size: 12px;">cam-0007 · XNP-6400 · 192.168.10.21</span>
+        <span style="{{recStyle}}">{{recLabel}}</span>
+        <div style="flex-grow: 1;"></div>
+        <button onClick="{{openReplace}}" class="b">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h13l-3-3M20 17H7l3 3"></path></svg>
+          장치 교체
+        </button>
+      </div>
+
+      <sc-if value="{{pgSec}}" hint-placeholder-val="{{false}}">
+        <section class="card" style="max-width: 560px;" aria-labelledby="hSec">
+          <div class="ch"><span id="hSec">보안 · 계정</span>
+            <sc-if value="{{basicChanged}}" hint-placeholder-val="{{false}}"><span class="chg">● 변경됨</span></sc-if>
+            <dc-import name="Help" heading="S10-01 RTSP Basic 인증" body="카메라 인증은 Digest 를 씁니다. Basic 은 비밀번호가 사실상 평문으로 오가므로 기본으로 꺼져 있습니다." detail="Basic 만 지원하는 카메라(기능 조사 ⚠ basic_only)는 이 카메라에서만 허용해야 등록 · 녹화됩니다. 켜면 경고가 붙고, 허용 · 해제는 저장할 때 감사 로그에 남습니다. 계정 비밀번호는 서버 KEK 로 암호화해 저장하며 이 PC 에는 남지 않습니다." hint-size="18px,18px"></dc-import>
+          </div>
+          <div class="kv">
+            <label for="secUser" class="lb">계정</label><input id="secUser" class="in" value="admin">
+            <label for="secPw" class="lb">비밀번호</label><input id="secPw" class="in" type="password" value="xxxxxxxxxx">
+            <span class="lb">인증 방식</span><span class="mono" style="font-size: 12.5px;">{{authLabel}}</span>
+            <span class="lb">Basic 허용</span>
+            <span style="display: flex; align-items: center; gap: 8px;">
+              <button onClick="{{toggleBasic}}" role="switch" aria-checked="{{basicAria}}" aria-label="RTSP Basic 인증 허용" style="{{basicSw}}"><span style="{{basicKnob}}"></span></button>
+              <span style="{{basicLabelStyle}}">{{basicLabel}}</span>
+            </span>
+          </div>
+          <sc-if value="{{basicOn}}" hint-placeholder-val="{{false}}">
+            <div role="alert" style="display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 6px; background: var(--wb); border: 1px solid var(--wl); font-size: 12.5px; flex-wrap: wrap;">
+              <b style="color: var(--evt);">▲ Basic 허용</b>
+              <span>이 카메라만 · 저장하면 감사 기록</span>
+            </div>
+          </sc-if>
+        </section>
+      </sc-if>
+
+      <sc-if value="{{pgStream}}" hint-placeholder-val="{{true}}">
+      <div style="display: flex; flex-wrap: wrap; gap: 14px;">
+        <section class="card" style="flex: 1 1 340px;" aria-labelledby="hCh">
+          <div class="ch"><span id="hCh">채널</span>
+            <dc-import name="Help" heading="S10-02 · S10-03 채널" body="녹화 채널은 메인 스트림을 항상 받아 저장하고, 라이브 채널은 보는 사람이 있을 때만 서브 스트림을 엽니다." detail="사다리: 작은 타일은 라이브 채널, 1분할 · 전체 화면처럼 큰 타일은 녹화 채널 화질로 바꿉니다(서버가 나눠 보내므로 카메라 세션은 늘지 않음). 빠른 시작 = 캐시한 SDP · 선제 인증으로 첫 화면을 앞당김. 전송은 TCP 가 기본이고 UDP · 멀티캐스트는 같은 망에서만 권장." hint-size="18px,18px"></dc-import>
+          </div>
+          <div class="fld">
+            <label for="recp" class="lb">녹화 채널 · 항상</label>
+            <select id="recp" class="in"><option>profile1 · H.265 2560×1440 · 20fps · 4,096 kbps · GOP 20</option></select>
+          </div>
+          <div class="fld">
+            <label for="livp" class="lb">라이브 채널 · 시청 시</label>
+            <select id="livp" class="in"><option>profile3 · H.264 640×360 · 15fps · 768 kbps · GOP 15</option></select>
+          </div>
+          <div style="display: flex; flex-direction: column; border: 1px solid var(--ln); border-radius: 6px; font-size: 12.5px;">
+            <div style="display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--ln);"><span class="mut" style="width: 108px;">작은 타일</span><span>라이브 · 640×360</span></div>
+            <div style="display: flex; align-items: center; gap: 8px; padding: 7px 10px;"><span class="mut" style="width: 108px;">1분할 · 전체 화면</span><span style="flex-grow: 1;">녹화 · 2560×1440</span>
+              <button onClick="{{toggleLadder}}" role="switch" aria-checked="{{ladderAria}}" aria-label="큰 타일 녹화 채널 전환" style="{{ladderSw}}"><span style="{{ladderKnob}}"></span></button>
+            </div>
+          </div>
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <span class="lb">빠른 시작</span>
+            <button onClick="{{toggleFast}}" role="switch" aria-checked="{{fastAria}}" aria-label="빠른 시작" style="{{fastSw}}"><span style="{{fastKnob}}"></span></button>
+            <div style="flex-grow: 1;"></div>
+            <span class="lb">전송</span>
+            <div class="seg" role="group" aria-label="전송 방식"><sc-for list="{{transports}}" as="t" hint-placeholder-count="3"><button onClick="{{t.pick}}" class="{{t.cls}}">{{t.label}}</button></sc-for></div>
+          </div>
+        </section>
+
+        <section class="card" style="flex: 1 1 340px;" aria-labelledby="hSeg">
+          <div class="ch"><span id="hSeg">세그먼트 길이</span>
+            <sc-if value="{{segChanged}}" hint-placeholder-val="{{true}}"><span class="chg">● 변경됨</span></sc-if>
+            <dc-import name="Help" heading="S10-05 세그먼트 길이" body="녹화를 이 길이의 파일 단위로 닫습니다. 다음 세그먼트부터 적용됩니다." detail="세그먼트는 목표 길이를 넘긴 다음 I-frame 에서 닫히므로 GOP 만큼 길어질 수 있습니다. 짧을수록 탐색이 빠르고 전원 차단 때 잃는 양이 줄지만 파일 · 인덱스가 늘어납니다. 기본 4초 · 범위 1~60초. 암호 오류 감지 시간은 30초와 세그먼트 3개 중 긴 쪽입니다. 그룹 일괄 적용은 대상 목록을 확인한 뒤 반영됩니다." hint-size="18px,18px"></dc-import>
+          </div>
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <button onClick="{{segDown}}" class="b i" aria-label="1초 줄이기" title="1초 줄이기">−</button>
+            <span class="mono" style="font-size: 26px; font-weight: 500; min-width: 64px; text-align: center;">{{seg}}초</span>
+            <button onClick="{{segUp}}" class="b i" aria-label="1초 늘리기" title="1초 늘리기">+</button>
+            <div style="flex-grow: 1;"></div>
+            <div style="display: grid; grid-template-columns: auto auto; gap: 2px 10px; font-size: 12px;">
+              <span class="mut">실제</span><span class="mono">{{segActual}}</span>
+              <span class="mut">하루</span><span class="mono">{{segPerDay}}</span>
+              <span class="mut">인덱스</span><span class="mono">{{segIndex}}</span>
+            </div>
+          </div>
+          <div class="seg" role="group" aria-label="세그먼트 길이 빠른 선택"><sc-for list="{{segPresets}}" as="p" hint-placeholder-count="7"><button onClick="{{p.pick}}" class="{{p.cls}}" title="{{p.title}}">{{p.label}}</button></sc-for></div>
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; border-top: 1px solid var(--ln); padding-top: 10px;">
+            <span class="lb">같은 그룹</span><span class="mut" style="font-size: 12px;">Group1 · 3대</span>
+            <div style="flex-grow: 1;"></div>
+            <sc-if value="{{groupOff}}" hint-placeholder-val="{{true}}"><button onClick="{{openGroup}}" class="b s">그룹에 적용…</button></sc-if>
+            <sc-if value="{{groupOn}}" hint-placeholder-val="{{false}}"><span class="chg">● 3대에 적용 예정</span><button onClick="{{cancelGroup}}" class="b g s">취소</button></sc-if>
+          </div>
+        </section>
+      </div>
+
+      <section class="card" aria-labelledby="hMode">
+        <div class="ch"><span id="hMode">녹화 모드</span>
+          <sc-if value="{{modeOrSchedChanged}}" hint-placeholder-val="{{true}}"><span class="chg">● 변경됨</span></sc-if>
+          <dc-import name="Help" heading="S10-04 녹화 모드 · 주간 스케줄" body="스케줄 모드에서는 요일 × 시간 칸마다 연속 · 이벤트 · 안 함을 칠합니다." detail="붓을 고른 뒤 칸을 누르거나 끌어 칠합니다. 표준시 Asia/Seoul 기준. 스케줄로 녹화하지 않는 구간은 재생 레인에 스케줄 외로 표시되어 장애 공백과 구분됩니다. 끄기는 녹화 공백을 만드는 위험 동작이라 사유 · 카메라 이름 확인을 거치고 감사 로그에 남습니다." hint-size="18px,18px"></dc-import>
+          <div class="seg" role="group" aria-label="녹화 모드" style="font-weight: 400;"><sc-for list="{{modes}}" as="m" hint-placeholder-count="4"><button onClick="{{m.pick}}" class="{{m.cls}}">{{m.label}}</button></sc-for></div>
+          <div style="flex-grow: 1;"></div>
+          <span class="lb" style="font-weight: 400;">붓</span>
+          <div class="seg" role="group" aria-label="칠할 종류" style="font-weight: 400;"><sc-for list="{{brushes}}" as="br" hint-placeholder-count="3"><button onClick="{{br.pick}}" class="{{br.cls}}"><span style="{{br.sw}}"></span> {{br.label}}</button></sc-for></div>
+        </div>
+        <div style="{{gridWrap}}">
+          <div style="display: grid; grid-template-columns: 30px repeat(24, minmax(0, 1fr)); gap: 2px; font-size: 10.5px;">
+            <span></span>
+            <sc-for list="{{hours}}" as="h" hint-placeholder-count="24"><span class="mono" style="text-align: left; color: var(--tx3);">{{h}}</span></sc-for>
+            <sc-for list="{{rows}}" as="r" hint-placeholder-count="7">
+              <span style="color: var(--tx2); font-size: 12px; display: flex; align-items: center;">{{r.day}}</span>
+              <sc-for list="{{r.cells}}" as="c" hint-placeholder-count="24"><button onClick="{{c.paint}}" aria-label="{{c.aria}}" title="{{c.aria}}" style="{{c.style}}"></button></sc-for>
+            </sc-for>
+          </div>
+        </div>
+        <div style="display: flex; gap: 14px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--tx3);">
+          <sc-for list="{{brushes}}" as="br" hint-placeholder-count="3"><span style="display: inline-flex; align-items: center; gap: 5px;"><span style="{{br.sw}}"></span>{{br.legend}}</span></sc-for>
+          <div style="flex-grow: 1;"></div>
+          <sc-if value="{{notSchedule}}" hint-placeholder-val="{{false}}"><span>스케줄 모드에서만 적용</span></sc-if>
+          <span class="mono">Asia/Seoul</span>
+        </div>
+      </section>
+
+      <div style="display: flex; flex-wrap: wrap; gap: 14px;">
+        <section class="card" style="flex: 1 1 300px;" aria-labelledby="hBuf">
+          <div class="ch"><span id="hBuf">버퍼 · 보존</span>
+            <dc-import name="Help" heading="S10-06 버퍼 · 보존" body="사전 버퍼는 이벤트 앞, 사후 시간은 이벤트 뒤에 붙여 저장합니다." detail="보존 일수가 지나면 자정 파기(키 삭제)로 지워집니다. 운영 방침의 보존 기간보다 길게 둘 수 없습니다. 용량이 모자라면 오래된 것부터 먼저 지우고 파기 기록(S13-06)에 남깁니다." hint-size="18px,18px"></dc-import>
+          </div>
+          <div class="kv">
+            <label for="pre" class="lb">사전 버퍼</label><select id="pre" class="in"><option>5초</option><option>10초</option></select>
+            <label for="post" class="lb">사후 시간</label><select id="post" class="in"><option>10초</option><option>30초</option></select>
+            <label for="ret" class="lb">보존 일수</label><select id="ret" class="in"><option>30일 · 운영 방침</option></select>
+          </div>
+          <div style="display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--ln); padding-top: 10px;">
+            <span class="lb">녹음</span>
+            <span class="chip" style="display: inline-flex; align-items: center; gap: 5px; color: var(--evt); border-color: var(--wl); background: var(--wb);">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>
+              잠김
+            </span>
+            <dc-import name="Help" heading="S10-06 녹음 잠금" body="공개된 장소의 영상정보처리기기는 녹음할 수 없어 기본으로 잠겨 있습니다." detail="개인정보보호법 제25조 제5항. 비공개 장소이거나 법적 근거가 있을 때만 시스템관리자가 사유 · 근거 · 재인증과 함께 해제를 요청하고, 승인 · 해제는 감사 로그에 남습니다." hint-size="18px,18px"></dc-import>
+            <div style="flex-grow: 1;"></div>
+            <button onClick="{{openAudio}}" class="b g s">해제 요청…</button>
+          </div>
+        </section>
+
+        <section class="card" style="flex: 1 1 300px;" aria-labelledby="hDual">
+          <div class="ch"><span id="hDual">암호 · 이중 녹화</span>
+            <sc-if value="{{dualChanged}}" hint-placeholder-val="{{false}}"><span class="chg">● 변경됨</span></sc-if>
+            <dc-import name="Help" heading="S10-07 암호 · 이중 녹화" body="세그먼트는 고른 암호 스위트로 저장됩니다. 이중 녹화를 켜면 NODE-B 도 같은 카메라를 따로 녹화합니다." detail="ARIA-256-GCM 이 기본, LEA-256-GCM 은 처리량이 더 높습니다. 바꾸면 다음 세그먼트부터 적용되고 이전 녹화는 원래 스위트로 그대로 열립니다. 이중 녹화는 카메라 세션이 하나 늘고 저장 용량이 두 배가 됩니다. 끄면 장애 조치 때 전환 시간만큼 공백이 생길 수 있습니다." hint-size="18px,18px"></dc-import>
+          </div>
+          <div class="kv">
+            <label for="cs" class="lb">암호 스위트</label>
+            <select id="cs" class="in"><option>ARIA-256-GCM · 기본</option><option>LEA-256-GCM · 고속</option></select>
+            <span class="lb">이중 녹화</span>
+            <span style="display: flex; align-items: center; gap: 8px;">
+              <button onClick="{{toggleDual}}" role="switch" aria-checked="{{dualAria}}" aria-label="이중 녹화" style="{{dualSw}}"><span style="{{dualKnob}}"></span></button>
+              <span style="font-size: 12.5px;">{{dualLabel}}</span>
+            </span>
+          </div>
+        </section>
+
+        <section class="card" style="flex: 1 1 300px;" aria-labelledby="hEvt">
+          <div class="ch"><span id="hEvt">이벤트 저장 · 사용량</span>
+            <dc-import name="Help" heading="S10-08 · S10-09 이벤트 저장 · 예상 사용량" body="이벤트 클립을 따로 저장할 곳입니다. 표시만을 고르면 녹화본에 표시만 남깁니다." detail="원격 대상이 끊기면 클립은 로컬 디스크 버퍼(최대 20 GB)에 쌓였다가 다시 올라갑니다. 대상 상태는 저장소(S13-03)에서 봅니다. 예상 사용량 = 실측 비트레이트 × 보존 일수 × 이중 녹화(2)." hint-size="18px,18px"></dc-import>
+          </div>
+          <div class="fld">
+            <label for="evt" class="lb">이벤트 영상</label>
+            <select id="evt" class="in"><option>원격 · archive-01 (10.0.0.30)</option><option>로컬 · E:\events</option><option>녹화본에 표시만</option></select>
+          </div>
+          <a href="Storage.dc.html" style="font-size: 12px; color: var(--evt); text-decoration: none;">▲ 업로드 대기 37 · 재시도 중</a>
+          <div style="display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; font-size: 12.5px; border-top: 1px solid var(--ln); padding-top: 10px;">
+            <span class="mut">노드당</span><span class="mono">43.2 GB/일 · 30일 1.30 TB</span>
+            <span class="mut">합계</span><span class="mono">{{usageTotal}}</span>
+          </div>
+        </section>
+      </div>
+      </sc-if>
+    </main>
+  </div>
+
+  <sc-if value="{{dlgOff}}" hint-placeholder-val="{{false}}">
+    <div class="scrim">
+      <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dOff">
+        <div style="display: flex; align-items: center; gap: 8px;"><b id="dOff" style="font-size: 15px; flex-grow: 1;">녹화 끄기</b><button onClick="{{closeDlg}}" class="b g i" aria-label="닫기">✕</button></div>
+        <div style="display: flex; gap: 6px; flex-wrap: wrap;"><span class="chip">정문 PTZ-01</span><span class="chip" style="color: var(--rect); border-color: var(--bl); background: var(--bb);">○ 끄는 동안 녹화 공백</span></div>
+        <div class="fld"><label for="offWhy" class="lb">사유</label><input id="offWhy" class="in" placeholder="예: 정문 공사 · 10-24 ~ 10-26"></div>
+        <div class="fld"><label for="offName" class="lb">카메라 이름을 입력해 확인</label><input id="offName" class="in" placeholder="정문 PTZ-01"></div>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <dc-import name="Help" heading="위험 동작 확인" body="녹화를 끄면 그 사이 영상은 다시 만들 수 없습니다." detail="꺼진 구간은 재생 레인에 녹화 꺼짐으로 남고, 사유 · 사용자 · 시각이 감사 로그에 기록됩니다. 이름이 일치해야 버튼이 활성화됩니다. 실제 반영은 저장을 누를 때입니다." up="{{yes}}" hint-size="18px,18px"></dc-import>
+          <div style="flex-grow: 1;"></div>
+          <button onClick="{{closeDlg}}" class="b">취소</button>
+          <button onClick="{{confirmOff}}" class="b d">녹화 끄기</button>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{dlgGroup}}" hint-placeholder-val="{{false}}">
+    <div class="scrim">
+      <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dGrp">
+        <div style="display: flex; align-items: center; gap: 8px;"><b id="dGrp" style="font-size: 15px; flex-grow: 1;">세그먼트 {{seg}}초 · Group1 에 적용</b><button onClick="{{closeDlg}}" class="b g i" aria-label="닫기">✕</button></div>
+        <div style="display: flex; flex-direction: column; border: 1px solid var(--ln); border-radius: 6px; font-size: 12.5px;">
+          <sc-for list="{{groupCams}}" as="g" hint-placeholder-count="3">
+            <div style="display: flex; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--ln);"><span style="flex-grow: 1;">{{g.name}}</span><span class="mono mut">{{g.from}}</span><span>→</span><span class="mono">{{seg}}초</span></div>
+          </sc-for>
+        </div>
+        <span class="mut" style="font-size: 12px;">다음 세그먼트부터 · 감사 기록</span>
+        <div style="display: flex; justify-content: flex-end; gap: 8px;">
+          <button onClick="{{closeDlg}}" class="b">취소</button>
+          <button onClick="{{confirmGroup}}" class="b p">3대에 적용</button>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{dlgAudio}}" hint-placeholder-val="{{false}}">
+    <div class="scrim">
+      <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dAud">
+        <div style="display: flex; align-items: center; gap: 8px;"><b id="dAud" style="font-size: 15px; flex-grow: 1;">녹음 잠금 해제 요청</b><button onClick="{{closeDlg}}" class="b g i" aria-label="닫기">✕</button></div>
+        <span class="chip" style="align-self: flex-start; color: var(--evt); border-color: var(--wl); background: var(--wb);">▲ 공개 장소는 녹음 불가</span>
+        <div class="fld"><label for="audBasis" class="lb">근거</label><select id="audBasis" class="in"><option>비공개 장소</option><option>법령에 근거 있음</option></select></div>
+        <div class="fld"><label for="audWhy" class="lb">사유</label><input id="audWhy" class="in" placeholder="근거 문서 번호 · 설명"></div>
+        <div class="fld"><label for="audPw" class="lb">비밀번호 재확인</label><input id="audPw" class="in" type="password"></div>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <span class="mut" style="font-size: 12px; flex-grow: 1;">시스템관리자 승인 후 적용</span>
+          <button onClick="{{closeDlg}}" class="b">취소</button>
+          <button onClick="{{closeDlg}}" class="b p">요청 보내기</button>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{dlgReplace}}" hint-placeholder-val="{{false}}">
+    <div class="scrim">
+      <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dRep" style="max-width: 500px;">
+        <div style="display: flex; align-items: center; gap: 8px;"><b id="dRep" style="font-size: 15px;">장치 교체</b><span class="chip">2단계</span><div style="flex-grow: 1;"></div><button onClick="{{closeDlg}}" class="b g i" aria-label="닫기">✕</button></div>
+        <div style="display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; font-size: 12.5px;">
+          <span class="mut">유지</span><span class="mono">cam-0007 · 정문 PTZ-01</span>
+          <span class="mut">현재 장치</span><span class="mono">XNP-6400 · S/N ZK3R6A21 · 192.168.10.21</span>
+        </div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <div class="fld" style="flex: 1 1 180px;"><label for="repIp" class="lb">새 장치 주소</label><input id="repIp" class="in mono" value="192.168.10.21"></div>
+          <div class="fld" style="flex: 1 1 120px;"><label for="repUser" class="lb">계정</label><input id="repUser" class="in" value="admin"></div>
+          <div class="fld" style="flex: 1 1 120px;"><label for="repPw" class="lb">비밀번호</label><input id="repPw" class="in" type="password"></div>
+        </div>
+        <ol style="margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px;">
+          <li>기능 조사 · 프로파일 다시 연결</li>
+          <li>마스크 · PTZ 범위 재확인 · <a href="Privacy.dc.html">PTZ · 마스킹</a></li>
+          <li>타임라인에 교체 표시</li>
+        </ol>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <dc-import name="Help" heading="S10-10 장치 교체" body="같은 자리의 카메라를 바꿀 때 새로 등록하지 않고 카메라 ID 를 유지합니다." detail="권한 · 레이아웃 · 그룹 · 녹화 이력이 끊기지 않고, 재생 타임라인에 교체 마커가 남습니다. 해상도나 화각이 바뀌면 마스크는 다시 확인할 때까지 내보내기에 쓰이지 않습니다. 장치 이력은 자산 이력(camera_devices)에 남습니다. 서버 계약(/cameras/ID/replace)은 2단계입니다." up="{{yes}}" hint-size="18px,18px"></dc-import>
+          <div style="flex-grow: 1;"></div>
+          <button onClick="{{closeDlg}}" class="b">취소</button>
+          <button onClick="{{closeDlg}}" class="b p">조사 시작</button>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    const base = [];
+    for (let d = 0; d < 7; d++) {
+      for (let h = 0; h < 24; h++) {
+        const we = d >= 5;
+        let k = we ? 'e' : (h >= 7 && h < 20 ? 'c' : 'e');
+        if (!we && h >= 3 && h < 5) k = 'n';
+        base.push(k);
+      }
+    }
+    const cur = base.slice();
+    for (let h = 9; h < 18; h++) cur[5 * 24 + h] = 'c';
+    this.state = {
+      theme: 'dark',
+      seg: 6, mode: 'schedule', dual: true, group: false, sched: cur,
+      ladder: true, fast: true, transport: 'tcp', brush: 'c',
+      base: { seg: 4, mode: 'schedule', dual: true, group: false, basic: false, sched: base.join('') },
+      basic: false, page: 'stream',
+      save: 'idle', failNext: true, dlg: null
+    };
+  }
+  renderVals() {
+    const s = this.state;
+    const b = s.base;
+    const segChanged = s.seg !== b.seg || s.group !== b.group;
+    const modeChanged = s.mode !== b.mode;
+    const schedChanged = s.sched.join('') !== b.sched;
+    const dualChanged = s.dual !== b.dual;
+    const basicChanged = s.basic !== b.basic;
+    const dirty = (s.seg !== b.seg ? 1 : 0) + (s.group !== b.group ? 1 : 0) + (modeChanged ? 1 : 0) + (schedChanged ? 1 : 0) + (dualChanged ? 1 : 0) + (basicChanged ? 1 : 0);
+    const failed = s.save === 'failed';
+    const commit = () => this.setState({ base: { seg: s.seg, mode: s.mode, dual: s.dual, group: s.group, basic: s.basic, sched: s.sched.join('') }, save: 'saved' });
+    let statusLabel, statusStyle;
+    if (failed) { statusLabel = '✕ 저장 실패'; statusStyle = 'color: var(--rect); border-color: var(--bl); background: var(--bb);'; }
+    else if (dirty > 0) { statusLabel = '● 저장 안 됨 · ' + dirty; statusStyle = 'color: var(--evt); border-color: var(--wl); background: var(--wb);'; }
+    else { statusLabel = '✓ 저장됨'; statusStyle = 'color: var(--okt); border-color: var(--ok); background: var(--okb);'; }
+
+    const navItem = (label, href, on, page) => ({
+      label, href, cur: on ? 'page' : 'false',
+      pick: () => { if (page) this.setState({ page }); },
+      style: 'display: block; text-decoration: none; font-size: 13px; padding: 7px 14px 7px 11px; border-left: 3px solid ' + (on ? 'var(--ac)' : 'transparent') + '; background: ' + (on ? 'var(--sel)' : 'transparent') + '; color: ' + (on ? 'var(--tx)' : 'var(--tx2)') + '; font-weight: ' + (on ? '600' : '400') + ';'
+    });
+    const navCam = [['일반 · 장치', 'CameraSettings.dc.html'], ['스트림 · 녹화', '#stream', s.page === 'stream', 'stream'], ['이벤트', 'EventRules.dc.html'], ['PTZ · 마스킹', 'Privacy.dc.html'], ['영상', 'CameraSettings.dc.html'], ['보안 · 계정', '#security', s.page === 'sec', 'sec'], ['진단', 'Diagnostics.dc.html']].map(([l, h, on, pg]) => navItem(l, h, on, pg));
+    const navSys = [['저장소 · 키', 'Storage.dc.html'], ['이중화', 'Cluster.dc.html'], ['역할 · 권한', 'Roles.dc.html'], ['단축키', 'Shortcuts.dc.html']].map(([l, h]) => navItem(l, h, false));
+
+    const sw = (on) => ({
+      track: 'position: relative; width: 34px; height: 20px; flex-shrink: 0; border-radius: 999px; cursor: pointer; padding: 0; border: 1px solid ' + (on ? 'var(--ac)' : 'var(--ln3)') + '; background: ' + (on ? 'var(--ac)' : 'var(--rs)') + ';',
+      knob: 'position: absolute; top: 2px; left: ' + (on ? '16px' : '2px') + '; width: 14px; height: 14px; border-radius: 50%; background: ' + (on ? 'var(--inv)' : 'var(--tx3)') + ';'
+    });
+    const ladder = sw(s.ladder), fast = sw(s.fast), dual = sw(s.dual), basic = sw(s.basic);
+
+    const transports = [['tcp', 'TCP'], ['udp', 'UDP'], ['mc', '멀티캐스트']].map(([k, l]) => ({ label: l, cls: s.transport === k ? 'on' : '', pick: () => this.setState({ transport: k }) }));
+
+    const gop = 1.0;
+    const perDay = Math.round(86400 / (s.seg + gop / 2) / 100) * 100;
+    const segPresets = [1, 2, 4, 6, 10, 30, 60].map((v) => ({ label: String(v), title: v === 4 ? '4초 (기본)' : v + '초', cls: s.seg === v ? 'on' : '', pick: () => this.setState({ seg: v, save: 'idle' }) }));
+
+    const modes = [['continuous', '연속'], ['schedule', '스케줄'], ['event', '이벤트만'], ['off', '끄기']].map(([k, l]) => ({
+      label: l, cls: s.mode === k ? 'on' : '',
+      pick: () => (k === 'off' ? this.setState({ dlg: 'off' }) : this.setState({ mode: k, save: 'idle' }))
+    }));
+    const cellBg = {
+      c: 'background: var(--lane); border: 1px solid var(--lane);',
+      e: 'background: repeating-linear-gradient(135deg, var(--laneev) 0 3px, var(--wb) 3px 6px); border: 1px solid var(--laneev);',
+      n: 'background: var(--bg); border: 1px dashed var(--ln3);'
+    };
+    const brushes = [['c', '연속', '연속'], ['e', '이벤트', '이벤트(빗금)'], ['n', '안 함', '안 함(점선)']].map(([k, l, lg]) => ({
+      label: l, legend: lg, cls: s.brush === k ? 'on' : '',
+      sw: 'display: inline-block; width: 12px; height: 10px; border-radius: 2px; box-sizing: border-box; vertical-align: -1px; ' + cellBg[k],
+      pick: () => this.setState({ brush: k })
+    }));
+    const kindName = { c: '연속', e: '이벤트', n: '안 함' };
+    const days = ['월', '화', '수', '목', '금', '토', '일'];
+    const isSched = s.mode === 'schedule';
+    const rows = days.map((day, d) => ({
+      day,
+      cells: Array.from({ length: 24 }, (_, h) => {
+        const i = d * 24 + h, k = s.sched[i];
+        return {
+          aria: day + ' ' + String(h).padStart(2, '0') + '시 ' + kindName[k],
+          style: 'height: 20px; padding: 0; border-radius: 2px; box-sizing: border-box; cursor: ' + (isSched ? 'pointer' : 'default') + '; ' + cellBg[k],
+          paint: () => {
+            if (!isSched) return;
+            const next = s.sched.slice(); next[i] = s.brush;
+            this.setState({ sched: next, save: 'idle' });
+          }
+        };
+      })
+    }));
+    const hours = Array.from({ length: 24 }, (_, h) => (h % 3 === 0 ? String(h).padStart(2, '0') : ''));
+
+    const off = s.mode === 'off';
+    return {
+      themeClass: 'th-' + s.theme, theme: s.theme, setTheme: (t) => this.setState({ theme: t }), yes: true,
+      statusLabel, statusStyle, failed, dirty,
+      save: () => { if (dirty === 0) return; if (s.failNext) this.setState({ save: 'failed', failNext: false }); else commit(); },
+      retry: commit,
+      revert: () => this.setState({ seg: b.seg, mode: b.mode, dual: b.dual, group: b.group, basic: b.basic, sched: b.sched.split(''), save: 'idle' }),
+      pgStream: s.page === 'stream', pgSec: s.page === 'sec',
+      basicChanged, basicOn: s.basic, basicSw: basic.track, basicKnob: basic.knob, basicAria: s.basic ? 'true' : 'false',
+      basicLabel: s.basic ? '⚠ 허용 · 평문 자격 증명' : '꺼짐 · 기본',
+      basicLabelStyle: 'font-size: 12.5px;' + (s.basic ? ' color: var(--evt); font-weight: 600;' : ' color: var(--tx3);'),
+      authLabel: s.basic ? 'Digest · Basic' : 'Digest',
+      toggleBasic: () => this.setState({ basic: !s.basic, save: 'idle' }),
+      navCam, navSys,
+      recLabel: off ? '○ 녹화 꺼짐' : '● REC · 세그먼트 3초 전 닫힘',
+      recStyle: 'font-size: 12px; font-weight: 600; color: ' + (off ? 'var(--tx3)' : 'var(--rect)') + ';',
+      openReplace: () => this.setState({ dlg: 'replace' }),
+      ladderSw: ladder.track, ladderKnob: ladder.knob, ladderAria: s.ladder ? 'true' : 'false', toggleLadder: () => this.setState({ ladder: !s.ladder }),
+      fastSw: fast.track, fastKnob: fast.knob, fastAria: s.fast ? 'true' : 'false', toggleFast: () => this.setState({ fast: !s.fast }),
+      transports,
+      seg: s.seg, segChanged,
+      segActual: s.seg.toFixed(1) + '~' + (s.seg + gop).toFixed(1) + '초',
+      segPerDay: '약 ' + perDay.toLocaleString('en-US') + '개',
+      segIndex: (perDay * 70 / 1e6).toFixed(1) + ' MB/일',
+      segDown: () => this.setState({ seg: Math.max(1, s.seg - 1), save: 'idle' }),
+      segUp: () => this.setState({ seg: Math.min(60, s.seg + 1), save: 'idle' }),
+      segPresets,
+      groupOn: s.group, groupOff: !s.group,
+      openGroup: () => this.setState({ dlg: 'group' }),
+      cancelGroup: () => this.setState({ group: false, save: 'idle' }),
+      groupCams: [['정문 PTZ-01', '4초'], ['BulletCam1', '4초'], ['로비 DomeCam1', '4초']].map(([name, from]) => ({ name, from })),
+      modes, brushes, rows, hours, notSchedule: !isSched, modeOrSchedChanged: modeChanged || schedChanged,
+      gridWrap: isSched ? '' : 'opacity: 0.45;',
+      dualChanged, dualSw: dual.track, dualKnob: dual.knob, dualAria: s.dual ? 'true' : 'false',
+      dualLabel: s.dual ? 'NODE-B 도 녹화 · 세션 +1' : '꺼짐 · 전환 시 공백 가능',
+      toggleDual: () => this.setState({ dual: !s.dual, save: 'idle' }),
+      usageTotal: s.dual ? '2.59 TB · 이중 녹화 ×2' : '1.30 TB',
+      openAudio: () => this.setState({ dlg: 'audio' }),
+      dlgOff: s.dlg === 'off', dlgGroup: s.dlg === 'group', dlgAudio: s.dlg === 'audio', dlgReplace: s.dlg === 'replace',
+      closeDlg: () => this.setState({ dlg: null }),
+      confirmOff: () => this.setState({ mode: 'off', dlg: null, save: 'idle' }),
+      confirmGroup: () => this.setState({ group: true, dlg: null, save: 'idle' })
+    };
+  }
+}
+</script>
+</body>
+</html>

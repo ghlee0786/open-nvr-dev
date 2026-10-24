@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>S6 이벤트 검색</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.th-dark{--bg:#0B0E12;--ch:#080A0D;--pn:#12161C;--tb:#161B22;--rs:#1C2530;--ln:#232A34;--ln2:#2C3440;--ln3:#5E6A7B;--tx:#E7EBF0;--tx2:#C5CDD8;--tx3:#A3ADBA;--tx4:#87919F;--ac:#4D9BFF;--acb:#1E3A5F;--act:#FFFFFF;--inv:#08111E;--sel:#1B2533;--rec:#FF5B52;--rect:#FF8A82;--ev:#FFA53D;--evt:#FFC27A;--ok:#36D399;--okt:#8CF0C4;--okb:#123326;--wb:#2B2010;--wl:#7A5320;--bb:#2A1515;--bl:#6A2E2E;--pu:#B48CFF;--sh:rgba(0,0,0,0.55);--lane:#4A7DB8;--laneev:#E8912D;--hatch1:#161B22;--hatch2:#1C222B}
+.th-light{--bg:#EDF0F4;--ch:#FFFFFF;--pn:#FFFFFF;--tb:#F6F8FA;--rs:#EEF2F6;--ln:#DDE3E9;--ln2:#CBD3DB;--ln3:#808B97;--tx:#15202B;--tx2:#34424F;--tx3:#55626F;--tx4:#5F6B78;--ac:#1A66D1;--acb:#DCE9FB;--act:#0B3D91;--inv:#FFFFFF;--sel:#E6EFFC;--rec:#D93A32;--rect:#C0362F;--ev:#BD7010;--evt:#9A5800;--ok:#1A8F59;--okt:#12704A;--okb:#E3F6EC;--wb:#FFF4E0;--wl:#E9B66B;--bb:#FDECEC;--bl:#EBA3A0;--pu:#7C4DDB;--sh:rgba(16,24,40,0.18);--lane:#2F6BC4;--laneev:#C2661C;--hatch1:#EEF2F6;--hatch2:#DDE3E9}
+.b{font-family:inherit;font-size:12.5px;border:1px solid var(--ln2);background:var(--pn);color:var(--tx);border-radius:6px;padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;box-sizing:border-box}
+.b.p{background:var(--ac);border-color:var(--ac);color:var(--inv);font-weight:600}
+.b.on{background:var(--acb);border-color:var(--ac);color:var(--act);font-weight:600}
+.b.g{border-color:transparent;background:transparent;color:var(--tx2)}
+.b.i{padding:0;width:30px;height:30px;justify-content:center}
+.b.s{padding:4px 8px;font-size:12px}
+.in{font-family:inherit;font-size:13px;background:var(--bg);color:var(--tx);border:1px solid var(--ln3);border-radius:6px;padding:7px 9px;box-sizing:border-box}
+.ph{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ln);font-weight:600}
+.mut{color:var(--tx3)}
+.chip{font-size:11.5px;border:1px solid var(--ln2);border-radius:999px;padding:2px 9px;color:var(--tx2)}
+.chip.on{background:var(--acb);border-color:var(--ac);color:var(--act)}
+.seg{display:flex;background:var(--bg);border:1px solid var(--ln2);border-radius:7px;padding:2px;gap:2px}
+.seg>*{font-family:inherit;font-size:12.5px;border:0;border-radius:5px;padding:5px 12px;background:transparent;color:var(--tx3);cursor:pointer;flex-grow:1}
+.seg>.on{background:var(--acb);color:var(--act);font-weight:600}
+.mono{font-family:'IBM Plex Mono',monospace}
+a{color:var(--ac)}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+.spin{animation:spin 0.9s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+</style>
+</helmet>
+<div class="{{themeClass}}" style="width: 100%; min-height: 900px; display: flex; flex-direction: column; background: var(--bg); color: var(--tx); font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; font-size: 13px;">
+  <dc-import name="AppBar" theme="{{theme}}" on-theme="{{setTheme}}" active="search" hint-size="100%,72px"></dc-import>
+
+  <div style="display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--tb); border-bottom: 1px solid var(--ln); flex-wrap: wrap;">
+    <span class="mut" style="font-size: 12px;">저장한 필터</span>
+    <sc-for list="{{saved}}" as="sv" hint-placeholder-count="3">
+      <button onClick="{{sv.pick}}" class="{{sv.cls}}">{{sv.label}}</button>
+    </sc-for>
+    <dc-import name="Help" heading="S6-01 저장한 필터" body="자주 쓰는 조건을 이름으로 저장해 한 번에 불러옵니다. 누르면 바로 검색합니다." detail="본인 필터와 팀에 공유된 필터가 함께 보입니다. 필터는 계정 레이아웃(saved_filters)에 저장되어 다른 PC 에서도 같습니다. 왼쪽 아래 [필터 저장]으로 지금 조건을 저장합니다." hint-size="18px,18px"></dc-import>
+  </div>
+
+  <div style="display: flex; flex-wrap: wrap; flex-grow: 1; min-height: 0;">
+    <div style="flex: 1 1 260px; max-width: 290px; min-width: 240px; background: var(--pn); border-right: 1px solid var(--ln); display: flex; flex-direction: column;">
+      <div class="ph"><span>필터</span><div style="flex-grow: 1;"></div>
+        <dc-import name="Help" heading="검색 필터" body="조건을 고른 뒤 [검색]을 누릅니다. 결과는 서버가 권한으로 거른 이벤트만 돌아옵니다." detail="Enter = 검색. 조건을 바꾸면 결과는 그대로 두고 [검색] 버튼이 강조됩니다. 서버 요청: GET /api/v1/events?from · to · tod_from · tod_to · dow · cameras · types · acked · cursor" side="left" hint-size="18px,18px"></dc-import>
+      </div>
+      <div style="flex-grow: 1; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 16px;">
+        <div style="display: flex; flex-direction: column; gap: 6px;">
+          <span style="font-weight: 600;">기간</span>
+          <div style="display: flex; gap: 4px; flex-wrap: wrap;">
+            <sc-for list="{{periods}}" as="pd" hint-placeholder-count="5"><button onClick="{{pd.pick}}" class="{{pd.cls}}">{{pd.label}}</button></sc-for>
+          </div>
+          <div style="display: flex; gap: 6px; align-items: center;">
+            <label for="es-from" style="position: absolute; left: -9999px;">시작</label>
+            <input id="es-from" class="in mono" value="{{fromVal}}" style="width: 50%; font-size: 12px;">
+            <span class="mut">~</span>
+            <label for="es-to" style="position: absolute; left: -9999px;">끝</label>
+            <input id="es-to" class="in mono" value="2026-10-23 23:59" style="width: 50%; font-size: 12px;">
+          </div>
+        </div>
+
+        <div style="display: flex; flex-direction: column; gap: 6px;">
+          <div style="display: flex; align-items: center; gap: 6px;">
+            <button onClick="{{toggleTod}}" class="{{todCls}}" aria-pressed="{{todPressed}}">매일 이 시각대만</button>
+            <dc-import name="Help" heading="S6-03 시각대 · 요일" body="기간 안에서 매일 같은 시각대만 찾습니다. 끝이 시작보다 이르면 자정을 넘긴 것으로 봅니다." detail="예: 22:00 ~ 06:00 은 밤 10시부터 다음 날 아침 6시까지. 요일은 시작 시각 기준입니다(금 22:00 ~ 토 06:00 은 금요일). 서버 인자 tod_from · tod_to · dow." hint-size="18px,18px"></dc-import>
+          </div>
+          <sc-if value="{{todOn}}" hint-placeholder-val="{{true}}">
+            <div style="display: flex; flex-direction: column; gap: 6px;">
+              <div style="display: flex; gap: 6px; align-items: center;">
+                <label for="tod-a" style="position: absolute; left: -9999px;">시각대 시작</label>
+                <input id="tod-a" class="in mono" value="22:00" style="width: 72px;">
+                <span class="mut">~</span>
+                <label for="tod-b" style="position: absolute; left: -9999px;">시각대 끝</label>
+                <input id="tod-b" class="in mono" value="06:00" style="width: 72px;">
+                <span class="chip">+1일</span>
+              </div>
+              <div style="display: flex; gap: 3px;">
+                <sc-for list="{{dows}}" as="dw" hint-placeholder-count="7"><button onClick="{{dw.pick}}" aria-pressed="{{dw.pressed}}" class="{{dw.cls}}" style="padding: 3px 7px;">{{dw.label}}</button></sc-for>
+              </div>
+            </div>
+          </sc-if>
+        </div>
+
+        <div style="display: flex; flex-direction: column; gap: 5px;">
+          <div style="display: flex; align-items: center; gap: 6px;"><span style="font-weight: 600;">카메라</span><span class="mut" style="font-size: 12px;">18대</span><div style="flex-grow: 1;"></div>
+            <dc-import name="Help" heading="S6-04 카메라" body="지역 트리에서 고릅니다. 하위 일부만 고르면 상위에 '일부' 가 붙습니다." detail="볼 권한이 없는 카메라는 트리에 나오지 않고 검색 결과에서도 빠집니다(서버가 거름). 권한 밖으로 빠진 대수는 결과 머리에 따로 표시합니다." side="left" hint-size="18px,18px"></dc-import>
+          </div>
+          <label style="display: flex; gap: 6px; align-items: center;"><input id="c-main" type="checkbox"> 본관동 <span class="chip" style="font-size: 10.5px; padding: 0 6px;">일부</span></label>
+          <label style="display: flex; gap: 6px; align-items: center; padding-left: 20px;"><input id="c-gate" type="checkbox" checked> 정문 <span class="mut">4</span></label>
+          <label style="display: flex; gap: 6px; align-items: center;"><input id="c-park" type="checkbox" checked> 주차장 <span class="mut">14</span></label>
+          <label style="display: flex; gap: 6px; align-items: center;"><input id="c-out" type="checkbox"> 별관동 · 외곽</label>
+        </div>
+
+        <div style="display: flex; flex-direction: column; gap: 5px;">
+          <div style="display: flex; align-items: center; gap: 6px;"><span style="font-weight: 600;">유형</span><div style="flex-grow: 1;"></div>
+            <dc-import name="Help" heading="S6-05 유형" body="오른쪽 숫자는 지금 기간 · 카메라 조건에서의 건수입니다." detail="건수는 서버 facets=type 로 받습니다. 연결 끊김 · 녹화 실패는 카메라 이벤트가 아니라 시스템 이벤트입니다. 기호 ◆ 심각 · ▲ 높음 · ● 보통 은 규칙(S19)에서 정한 우선순위입니다." side="left" hint-size="18px,18px"></dc-import>
+          </div>
+          <sc-for list="{{types}}" as="ty" hint-placeholder-count="6">
+            <label style="display: flex; gap: 6px; align-items: center;"><sc-if value="{{ty.on}}" hint-placeholder-val="{{true}}"><input id="{{ty.id}}" type="checkbox" checked></sc-if><sc-if value="{{ty.off}}" hint-placeholder-val="{{false}}"><input id="{{ty.id}}" type="checkbox"></sc-if> <span style="{{ty.symStyle}}">{{ty.sym}}</span> {{ty.label}} <span class="mut mono" style="margin-left: auto; font-size: 12px;">{{ty.n}}</span></label>
+          </sc-for>
+        </div>
+
+        <div style="display: flex; flex-direction: column; gap: 6px;">
+          <label for="ack" style="font-weight: 600;">확인 상태</label>
+          <select id="ack" class="in"><option>전체</option><option>미확인만</option><option>확인됨만</option></select>
+        </div>
+      </div>
+      <div style="display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--ln);">
+        <button onClick="{{runSearch}}" class="b p" title="검색 (Enter)" style="flex-grow: 1; justify-content: center;">검색</button>
+        <button class="b">필터 저장</button>
+      </div>
+    </div>
+
+    <div style="flex: 999 1 520px; min-width: 0; padding: 12px; display: flex; flex-direction: column; gap: 12px;">
+      <div style="background: var(--pn); border: 1px solid var(--ln); border-radius: 8px; padding: 10px 12px 12px;">
+        <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 10px;">
+          <span style="font-weight: 600;">시각대별 분포</span>
+          <span class="mut" style="font-size: 12px;">{{periodLabel}}</span>
+          <div style="flex-grow: 1;"></div>
+          <span style="display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--tx3);"><span style="width: 10px; height: 8px; border-radius: 2px; background: var(--ac);"></span>포함</span>
+          <span style="display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--tx3);"><span style="width: 10px; height: 8px; border-radius: 2px; background: var(--ln3);"></span>제외</span>
+          <dc-import name="Help" heading="S6-07 시각대별 분포" body="24시간 막대로 이벤트가 몰리는 시각을 봅니다. 막대를 누르면 그 한 시간만 결과에 남깁니다." detail="다시 누르거나 결과 머리의 칩 ✕ 로 해제합니다. 시각대 조건 밖의 막대는 흐리게 보입니다. 서버 facets=hour 로 받으며, 시각은 이 PC 의 시간대(KST)로 표시합니다." side="left" hint-size="18px,18px"></dc-import>
+        </div>
+        <div style="position: relative;">
+          <div style="height: 110px; display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); gap: 2px; align-items: end; border-bottom: 1px solid var(--ln3);">
+            <sc-for list="{{bars}}" as="br" hint-placeholder-count="24">
+              <button onClick="{{br.pick}}" aria-label="{{br.aria}}" title="{{br.aria}}" style="{{br.style}}"></button>
+            </sc-for>
+          </div>
+          <sc-if value="{{hourPicked}}" hint-placeholder-val="{{false}}">
+            <div style="{{tipStyle}}">{{tipLabel}}</div>
+          </sc-if>
+        </div>
+        <div style="display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); gap: 2px; margin-top: 4px; font-size: 10px; color: var(--tx3);" class="mono">
+          <sc-for list="{{hours}}" as="h" hint-placeholder-count="24"><span>{{h}}</span></sc-for>
+        </div>
+      </div>
+
+      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+        <b style="font-size: 14px;">{{countLabel}}</b>
+        <span class="mut" style="font-size: 12px;">{{metaLabel}}</span>
+        <sc-if value="{{hourPicked}}" hint-placeholder-val="{{false}}">
+          <button onClick="{{clearHour}}" class="b s on" aria-label="시각 거름 해제">{{hourChip}} ✕</button>
+        </sc-if>
+        <span class="chip" title="권한 밖 카메라 2대는 검색에서 빠졌습니다">권한 밖 2대 제외</span>
+        <div style="flex-grow: 1;"></div>
+        <div class="seg" role="group" aria-label="결과 보기">
+          <button onClick="{{viewThumb}}" class="{{thumbCls}}">썸네일</button>
+          <button onClick="{{viewList}}" class="{{listCls}}">목록</button>
+        </div>
+        <button class="b">CSV</button>
+        <dc-import name="Help" heading="S6-08 결과" body="최신순으로 보이고, 아래로 스크롤하면 다음 묶음을 이어서 불러옵니다." detail="검색 중: 진행 표시와 [취소]. 0건: 원인과 넓히기 버튼. 오류: 서버 응답이 없으면 '검색하지 못했습니다 · 다시 시도', 결과는 직전 것을 흐리게 유지. 서버 전환 중이면 자동으로 다시 요청합니다. CSV 는 지금 조건의 전체 결과(최대 10만 건)를 내려받고 감사 로그에 남깁니다." side="left" hint-size="18px,18px"></dc-import>
+      </div>
+
+      <sc-if value="{{isSearching}}" hint-placeholder-val="{{false}}">
+        <div style="display: flex; flex-direction: column; gap: 10px;">
+          <div style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; background: var(--pn); border: 1px solid var(--ln); border-radius: 8px;">
+            <svg class="spin" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true" style="color: var(--ac);"><path d="M12 3a9 9 0 1 1-9 9"></path></svg>
+            <span>검색 중…</span><span class="mut" style="font-size: 12px;">18대 · {{periodLabel}}</span>
+            <div style="flex-grow: 1;"></div>
+            <button onClick="{{cancelSearch}}" class="b g">취소</button>
+          </div>
+          <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px;">
+            <sc-for list="{{skeletons}}" as="sk" hint-placeholder-count="8">
+              <div style="display: flex; flex-direction: column; gap: 6px; padding: 6px; border-radius: 6px; border: 1px solid var(--ln); background: var(--pn);">
+                <div style="height: 100px; border-radius: 4px; background: var(--rs);"></div>
+                <div style="height: 10px; width: 60%; border-radius: 3px; background: var(--rs);"></div>
+                <div style="height: 10px; width: 80%; border-radius: 3px; background: var(--rs);"></div>
+              </div>
+            </sc-for>
+          </div>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{isEmpty}}" hint-placeholder-val="{{false}}">
+        <div style="flex-grow: 1; min-height: 260px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; background: var(--pn); border: 1px dashed var(--ln3); border-radius: 8px; padding: 24px; text-align: center;">
+          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" style="color: var(--tx4);"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4M8 11h6"></path></svg>
+          <b style="font-size: 14px;">조건에 맞는 이벤트가 없습니다</b>
+          <span class="mut" style="font-size: 12.5px;">{{emptyCause}}</span>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap; justify-content: center;">
+            <button onClick="{{widenMonth}}" class="b p">이번 달로 넓히기</button>
+            <button onClick="{{resetFilter}}" class="b">필터 초기화</button>
+          </div>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{showThumbs}}" hint-placeholder-val="{{true}}">
+        <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px;">
+          <sc-for list="{{results}}" as="r" hint-placeholder-count="12">
+            <button onClick="{{r.pick}}" aria-label="{{r.aria}}" style="{{r.card}}">
+              <span style="display: block; height: 100px; position: relative; overflow: hidden; border-radius: 4px; background: #10151B;">
+                <svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" style="position: absolute; inset: 0; width: 100%; height: 100%;" aria-hidden="true">
+                  <rect width="320" height="180" fill="#0E1318"></rect><rect y="56" width="320" height="124" fill="#12181F"></rect>
+                  <path d="M20 180L96 56M80 180L136 56M140 180L176 56M200 180L216 56M260 180L256 56M320 180L296 56" stroke="#253040" stroke-width="1.2"></path>
+                  <rect x="88" y="104" width="44" height="26" rx="6" fill="#18202A" stroke="#2E3A48"></rect>
+                  <rect x="{{r.bx}}" y="74" width="56" height="74" fill="none" stroke="#FFA53D" stroke-width="3"></rect><circle cx="{{r.px}}" cy="92" r="7" fill="#3A4656"></circle>
+                </svg>
+                <span style="position: absolute; left: 6px; bottom: 5px; font-family: 'IBM Plex Mono', monospace; font-size: 10.5px; color: #E7EBF0; background: rgba(8,11,15,0.82); padding: 1px 4px; border-radius: 3px;">{{r.time}}</span>
+              </span>
+              <span style="display: flex; gap: 6px; align-items: center; margin-top: 6px;">
+                <span style="{{r.typeStyle}}">{{r.sym}} {{r.type}}</span>
+                <span style="{{r.ackStyle}}">{{r.ackLabel}}</span>
+              </span>
+              <span style="display: block; font-size: 12px; color: var(--tx2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{r.cam}}</span>
+            </button>
+          </sc-for>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{showList}}" hint-placeholder-val="{{false}}">
+        <div style="background: var(--pn); border: 1px solid var(--ln); border-radius: 8px; overflow: hidden;">
+          <div style="display: grid; grid-template-columns: 130px 110px minmax(0, 1fr) 80px; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--ln); color: var(--tx3); font-size: 12px;"><span>시각</span><span>유형</span><span>카메라</span><span>확인</span></div>
+          <sc-for list="{{results}}" as="r" hint-placeholder-count="12">
+            <button onClick="{{r.pick}}" aria-label="{{r.aria}}" style="{{r.row}}">
+              <span class="mono" style="font-size: 12px;">{{r.time}}</span>
+              <span style="{{r.typeStyle}}">{{r.sym}} {{r.type}}</span>
+              <span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{r.cam}}</span>
+              <span style="{{r.ackStyle}}">{{r.ackLabel}}</span>
+            </button>
+          </sc-for>
+        </div>
+      </sc-if>
+    </div>
+
+    <div style="flex: 1 1 320px; max-width: 360px; min-width: 280px; background: var(--pn); border-left: 1px solid var(--ln); display: flex; flex-direction: column;">
+      <div class="ph"><span>선택한 이벤트</span><div style="flex-grow: 1;"></div>
+        <dc-import name="Help" heading="S6-10 이벤트 상세" body="스냅샷과 원천 정보를 봅니다. [이 시점 재생]은 이벤트 5초 전부터 재생 화면(S4)을 엽니다." detail="스냅샷은 카메라가 보낸 JPEG 를 서버에서 복호화해 보여 줍니다. 원천은 ONVIF 토픽과 규칙 이름입니다. 클립은 규칙에서 정한 사전 · 사후 길이로 저장됩니다. 서버 요청: GET /api/v1/events/:id" side="left" hint-size="18px,18px"></dc-import>
+      </div>
+      <div style="padding: 12px; display: flex; flex-direction: column; gap: 12px; flex-grow: 1; overflow: auto;">
+        <div style="height: 190px; position: relative; overflow: hidden; border-radius: 6px; background: #10151B; border: 1px solid var(--ln);">
+          <svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" style="position: absolute; inset: 0; width: 100%; height: 100%;" aria-hidden="true">
+            <rect width="320" height="180" fill="#0E1318"></rect><rect y="56" width="320" height="124" fill="#12181F"></rect>
+            <path d="M20 180L96 56M80 180L136 56M140 180L176 56M200 180L216 56M260 180L256 56M320 180L296 56" stroke="#253040" stroke-width="1.2"></path>
+            <rect x="88" y="104" width="44" height="26" rx="6" fill="#18202A" stroke="#2E3A48"></rect>
+            <path d="M150 160L210 60" stroke="#7DB5FF" stroke-width="2" stroke-dasharray="6 4"></path>
+            <rect x="{{d.bx}}" y="74" width="56" height="74" fill="none" stroke="#FFA53D" stroke-width="3"></rect><circle cx="{{d.px}}" cy="92" r="7" fill="#3A4656"></circle><rect x="{{d.bodyX}}" y="99" width="14" height="30" rx="3" fill="#3A4656"></rect>
+          </svg>
+          <span style="position: absolute; left: 8px; top: 8px; font-size: 11.5px; color: #E7EBF0; background: rgba(8,11,15,0.82); padding: 2px 6px; border-radius: 3px;">스냅샷</span>
+        </div>
+        <div style="display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; font-size: 12.5px;">
+          <span class="mut">유형</span><span style="{{d.typeStyle}}">{{d.sym}} {{d.type}} · {{d.sevLabel}}</span>
+          <span class="mut">시각</span><span class="mono" style="font-size: 12px;">{{d.range}}</span>
+          <span class="mut">카메라</span><span>{{d.cam}}</span>
+          <span class="mut">원천</span><span class="mono" style="font-size: 11.5px; word-break: break-all;">{{d.topic}}</span>
+          <span class="mut">클립</span><span>−5초 · +10초</span>
+          <span class="mut">확인</span><span style="{{d.ackStyle}}">{{d.ackLabel}}</span>
+          <span class="mut">알람</span>
+          <span>
+            <sc-if value="{{d.hasAlarm}}" hint-placeholder-val="{{true}}"><a href="Alarm.dc.html">{{d.alarm}}</a> <span class="mut">· 처리 중(나)</span></sc-if>
+            <sc-if value="{{d.noAlarm}}" hint-placeholder-val="{{false}}"><span class="mut">없음 · 정보 이벤트</span></sc-if>
+          </span>
+        </div>
+
+        <sc-if value="{{memoOpen}}" hint-placeholder-val="{{false}}">
+          <div style="display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--ac); border-radius: 8px; background: var(--sel);">
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <label for="es-memo" style="font-weight: 600;">조치 메모</label><span style="font-size: 11.5px; color: var(--rect);">필수</span><div style="flex-grow: 1;"></div>
+              <dc-import name="Help" heading="알람 연결 이벤트 확인" body="알람으로 올라간 이벤트는 메모 없이 확인할 수 없습니다. 여기서 확인하면 알람 콘솔(S16)의 조치 완료와 같은 기록이 남습니다." detail="라이브 이벤트 패널(S1) · 알람 콘솔 · 이 화면 어디서 확인해도 같은 메모 창이 열립니다. 메모 · 담당자 · 시각은 감사 로그와 근무 일지로 갑니다. 정보 이벤트(알람 아님)는 메모 없이 한 번에 확인됩니다." side="left" up="{{yes}}" hint-size="18px,18px"></dc-import>
+            </div>
+            <textarea id="es-memo" class="in" rows="2" placeholder="예: 순찰조 확인, 외부인 귀가 조치" style="resize: vertical;"></textarea>
+            <div style="display: flex; gap: 6px;">
+              <button onClick="{{confirmAck}}" class="b p">확인 기록</button>
+              <button onClick="{{closeMemo}}" class="b g">취소</button>
+            </div>
+          </div>
+        </sc-if>
+
+        <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
+          <a href="Playback.dc.html" class="b p">이 시점 재생</a>
+          <sc-if value="{{d.canAck}}" hint-placeholder-val="{{true}}">
+            <button onClick="{{startAck}}" class="b">확인</button>
+          </sc-if>
+          <a href="Export.dc.html" class="b">내보내기</a>
+          <button class="b g i" aria-label="북마크" title="북마크 (B)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 3h12v18l-6-4-6 4z"></path></svg></button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { theme: 'dark', saved: 'night', period: '7d', tod: true, dow: [true, true, true, true, true, false, false], view: 'thumb', hour: -1, phase: 'done', sel: 'e1', acked: {}, memo: false };
+  }
+  search(patch) {
+    this.setState(Object.assign({ phase: 'searching', hour: -1, memo: false }, patch || {}));
+    if (this._t) clearTimeout(this._t);
+    this._t = setTimeout(() => this.setState({ phase: 'done' }), 1400);
+  }
+  renderVals() {
+    const s = this.state;
+    const SEV = {
+      hi: { sym: '◆', label: '심각', col: 'var(--rect)' },
+      mid: { sym: '▲', label: '높음', col: 'var(--evt)' },
+      lo: { sym: '●', label: '보통', col: 'var(--ac)' }
+    };
+    const saved = [['night', '야간 주차장 침입'], ['unack', '미확인 전체'], ['fail', '연결 끊김 · 녹화 실패']].map(([id, label]) => ({
+      label, cls: 'b s' + (s.saved === id ? ' on' : ''), pick: () => this.search({ saved: id })
+    }));
+    const periodDefs = [['today', '오늘', '2026-10-23 00:00'], ['yday', '어제', '2026-10-22 00:00'], ['7d', '최근 7일', '2026-10-17 00:00'], ['month', '이번 달', '2026-10-01 00:00'], ['custom', '직접', '2026-10-17 00:00']];
+    const periods = periodDefs.map(([id, label]) => ({ label, cls: 'b s' + (s.period === id ? ' on' : ''), pick: () => this.setState({ period: id }) }));
+    const pd = periodDefs.find((p) => p[0] === s.period);
+    const dowNames = ['월', '화', '수', '목', '금', '토', '일'];
+    const dows = dowNames.map((label, i) => ({
+      label, pressed: s.dow[i] ? 'true' : 'false', cls: 'b s' + (s.dow[i] ? ' on' : ''),
+      pick: () => { const n = s.dow.slice(); n[i] = !n[i]; this.setState({ dow: n }); }
+    }));
+    const types = [['t-int', '침입 감지', 'hi', '212', true], ['t-line', '라인 통과', 'lo', '688', true], ['t-mot', '모션 감지', 'mid', '384', true], ['t-tam', '탬퍼링', 'mid', '3', false], ['t-io', 'IO 입력', 'lo', '41', false], ['t-sys', '연결 끊김 · 녹화 실패', 'hi', '9', false]].map(([id, label, lv, n, on]) => ({
+      id, label, n, on, off: !on, sym: SEV[lv].sym, symStyle: 'font-size: 10px; color: ' + SEV[lv].col + ';'
+    }));
+
+    const counts = [96, 121, 148, 112, 74, 58, 31, 22, 18, 20, 24, 19, 21, 23, 25, 22, 26, 34, 41, 47, 55, 63, 88, 104];
+    const max = Math.max(...counts);
+    const inTod = (h) => !s.tod || h >= 22 || h < 6;
+    const p2 = (x) => String(x).padStart(2, '0');
+    const bars = counts.map((v, h) => ({
+      aria: p2(h) + '시 ' + v + '건',
+      pick: () => this.setState({ hour: s.hour === h ? -1 : h, memo: false }),
+      style: 'height: ' + Math.round((v / max) * 100) + '%; min-height: 3px; width: 100%; padding: 0; cursor: pointer; border: 0; border-radius: 3px 3px 0 0; background: ' + (inTod(h) ? 'var(--ac)' : 'var(--ln3)') + ';' + (s.hour === h ? ' outline: 2px solid var(--tx); outline-offset: 1px;' : '')
+    }));
+    const hours = counts.map((v, h) => (h % 3 === 0 ? p2(h) : ''));
+    const hourPicked = s.hour >= 0;
+
+    const searching = s.phase === 'searching';
+    const empty = !searching && s.saved === 'fail' && s.period !== 'month';
+    const T = { 침입: 'tns1:RuleEngine/FieldDetector/ObjectsInside', 라인: 'tns1:RuleEngine/LineDetector/Crossed', 모션: 'tns1:VideoSource/MotionAlarm' };
+    const raw = [
+      ['e1', '10-23 02:41:18', '침입 감지', '주차 BulletCam7 · 지상 A', 'hi', false, 'AL-0231', 186],
+      ['e2', '10-23 02:12:05', '라인 통과', '주차 BulletCam6 · 지상 A', 'lo', false, '', 120],
+      ['e3', '10-23 01:58:47', '모션 감지', '지하 DomeCam8 · 지하 B1', 'mid', true, '', 60],
+      ['e4', '10-23 00:31:10', '라인 통과', '정문 PTZ-01 · 정문', 'lo', true, '', 210],
+      ['e5', '10-22 23:44:02', '침입 감지', '주차 BulletCam7 · 지상 A', 'hi', true, 'AL-0228', 150],
+      ['e6', '10-22 23:10:29', '모션 감지', 'BulletCam1 · 101호', 'mid', false, '', 96],
+      ['e7', '10-22 05:12:40', '라인 통과', '주차 BulletCam6 · 지상 A', 'lo', true, '', 230],
+      ['e8', '10-22 03:03:13', '모션 감지', '지하 DomeCam8 · 지하 B1', 'mid', true, '', 40],
+      ['e9', '10-21 04:47:51', '침입 감지', '정문 PTZ-01 · 정문', 'hi', true, 'AL-0219', 176],
+      ['e10', '10-21 02:20:16', '라인 통과', '주차 BulletCam6 · 지상 A', 'lo', true, '', 140],
+      ['e11', '10-20 23:59:58', '모션 감지', 'DomeCam3 · 102호', 'mid', true, '', 200],
+      ['e12', '10-20 22:15:37', '라인 통과', '정문 PTZ-01 · 정문', 'lo', true, '', 110]
+    ];
+    const isAcked = (r) => r[5] || !!s.acked[r[0]];
+    let list = raw;
+    if (s.saved === 'unack') list = raw.filter((r) => !isAcked(r));
+    if (hourPicked) { const f = list.filter((r) => Number(r[1].slice(6, 8)) === s.hour); list = f.length ? f : list.slice(0, 4); }
+    const ackStyle = (ok) => 'margin-left: auto; font-size: 11px; color: ' + (ok ? 'var(--okt)' : 'var(--tx2)') + ';';
+    const results = list.map((r) => {
+      const [id, time, type, cam, lv] = r;
+      const sel = s.sel === id, ok = isAcked(r);
+      return {
+        time, type, cam, sym: SEV[lv].sym, bx: r[7], px: r[7] + 28,
+        aria: time + ' ' + type + ' ' + cam,
+        typeStyle: 'font-size: 12px; font-weight: 600; color: ' + SEV[lv].col + ';',
+        ackLabel: ok ? '✓ 확인됨' : '○ 미확인', ackStyle: ackStyle(ok),
+        pick: () => this.setState({ sel: id, memo: false }),
+        card: 'display: flex; flex-direction: column; align-items: stretch; text-align: left; font-family: inherit; color: var(--tx); cursor: pointer; padding: 6px; border-radius: 6px; background: ' + (sel ? 'var(--sel)' : 'var(--pn)') + '; border: ' + (sel ? '2px solid var(--ac)' : '1px solid var(--ln)') + ';',
+        row: 'display: grid; grid-template-columns: 130px 110px minmax(0, 1fr) 80px; gap: 10px; align-items: center; width: 100%; text-align: left; font-family: inherit; font-size: 12.5px; color: var(--tx); cursor: pointer; padding: 8px 12px; border: 0; border-bottom: 1px solid var(--ln); background: ' + (sel ? 'var(--sel)' : 'transparent') + ';' + (sel ? ' box-shadow: inset 3px 0 0 var(--ac);' : '')
+      };
+    });
+    const dr = raw.find((r) => r[0] === s.sel) || raw[0];
+    const dOk = isAcked(dr);
+    const endSec = (t) => { const ss = Number(t.slice(12, 14)) + 15; return t.slice(6, 12) + p2(ss % 60); };
+    const d = {
+      type: dr[2], sym: SEV[dr[4]].sym, sevLabel: SEV[dr[4]].label,
+      typeStyle: 'font-weight: 600; color: ' + SEV[dr[4]].col + ';',
+      range: '2026-' + dr[1] + ' ~ ' + endSec(dr[1]),
+      cam: dr[0] === 'e1' ? '주차 BulletCam7 · 주차장 › 지상 A구역' : dr[3],
+      topic: T[dr[2].slice(0, 2)] || '',
+      ackLabel: dOk ? '✓ 확인됨' : '○ 미확인', ackStyle: 'color: ' + (dOk ? 'var(--okt)' : 'var(--tx)') + ';',
+      hasAlarm: !!dr[6], noAlarm: !dr[6], alarm: dr[6], canAck: !dOk && !s.memo,
+      bx: dr[7], px: dr[7] + 28, bodyX: dr[7] + 21
+    };
+    const total = hourPicked ? counts[s.hour] : s.saved === 'unack' ? 386 : 1284;
+    return {
+      themeClass: 'th-' + s.theme, theme: s.theme, setTheme: (t) => this.setState({ theme: t }), yes: true,
+      saved, periods, dows, types, bars, hours, results, d,
+      fromVal: pd[2], periodLabel: pd[1] + ' 합계',
+      todOn: s.tod, todCls: 'b s' + (s.tod ? ' on' : ''), todPressed: s.tod ? 'true' : 'false',
+      toggleTod: () => this.setState({ tod: !s.tod }),
+      hourPicked, hourChip: hourPicked ? p2(s.hour) + '시만' : '',
+      tipLabel: hourPicked ? p2(s.hour) + ':00–' + p2(s.hour + 1) + ':00 · ' + counts[s.hour] + '건' : '',
+      tipStyle: 'position: absolute; top: -6px; left: ' + ((s.hour + 0.5) / 24 * 100) + '%; transform: translateX(-50%); background: var(--pn); border: 1px solid var(--ln3); border-radius: 6px; padding: 4px 8px; font-size: 11.5px; white-space: nowrap; box-shadow: 0 6px 16px var(--sh); pointer-events: none;',
+      clearHour: () => this.setState({ hour: -1 }),
+      isSearching: searching, isEmpty: empty,
+      showThumbs: !searching && !empty && s.view === 'thumb', showList: !searching && !empty && s.view === 'list',
+      countLabel: searching ? '— 건' : empty ? '0건' : total.toLocaleString('ko-KR') + '건',
+      metaLabel: searching ? '' : '0.12초 · 최신순',
+      emptyCause: pd[1] + ' · 매일 22:00~06:00 · 카메라 18대 기준',
+      skeletons: [1, 2, 3, 4, 5, 6, 7, 8],
+      thumbCls: s.view === 'thumb' ? 'on' : '', listCls: s.view === 'list' ? 'on' : '',
+      viewThumb: () => this.setState({ view: 'thumb' }), viewList: () => this.setState({ view: 'list' }),
+      runSearch: () => this.search(),
+      cancelSearch: () => { if (this._t) clearTimeout(this._t); this.setState({ phase: 'done' }); },
+      widenMonth: () => this.search({ period: 'month' }),
+      resetFilter: () => this.search({ saved: 'night', period: '7d', tod: true }),
+      memoOpen: s.memo,
+      startAck: () => { if (dr[6]) this.setState({ memo: true }); else { const a = Object.assign({}, s.acked); a[dr[0]] = true; this.setState({ acked: a }); } },
+      confirmAck: () => { const a = Object.assign({}, s.acked); a[dr[0]] = true; this.setState({ acked: a, memo: false }); },
+      closeMemo: () => this.setState({ memo: false })
+    };
+  }
+}
+</script>
+</body>
+</html>

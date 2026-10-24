@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>S17 E-map</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.th-dark{--bg:#0B0E12;--ch:#080A0D;--pn:#12161C;--tb:#161B22;--rs:#1C2530;--ln:#232A34;--ln2:#2C3440;--ln3:#5E6A7B;--tx:#E7EBF0;--tx2:#C5CDD8;--tx3:#A3ADBA;--tx4:#87919F;--ac:#4D9BFF;--acb:#1E3A5F;--act:#FFFFFF;--inv:#08111E;--sel:#1B2533;--rec:#FF5B52;--rect:#FF8A82;--ev:#FFA53D;--evt:#FFC27A;--ok:#36D399;--okt:#8CF0C4;--okb:#123326;--wb:#2B2010;--wl:#7A5320;--bb:#2A1515;--bl:#6A2E2E;--pu:#B48CFF;--sh:rgba(0,0,0,0.55);--lane:#4A7DB8;--laneev:#E8912D;--hatch1:#161B22;--hatch2:#1C222B}
+.th-light{--bg:#EDF0F4;--ch:#FFFFFF;--pn:#FFFFFF;--tb:#F6F8FA;--rs:#EEF2F6;--ln:#DDE3E9;--ln2:#CBD3DB;--ln3:#808B97;--tx:#15202B;--tx2:#34424F;--tx3:#55626F;--tx4:#5F6B78;--ac:#1A66D1;--acb:#DCE9FB;--act:#0B3D91;--inv:#FFFFFF;--sel:#E6EFFC;--rec:#D93A32;--rect:#C0362F;--ev:#BD7010;--evt:#9A5800;--ok:#1A8F59;--okt:#12704A;--okb:#E3F6EC;--wb:#FFF4E0;--wl:#E9B66B;--bb:#FDECEC;--bl:#EBA3A0;--pu:#7C4DDB;--sh:rgba(16,24,40,0.18);--lane:#2F6BC4;--laneev:#C2661C;--hatch1:#EEF2F6;--hatch2:#DDE3E9}
+.b{font-family:inherit;font-size:12.5px;border:1px solid var(--ln2);background:var(--pn);color:var(--tx);border-radius:6px;padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;box-sizing:border-box}
+.b.p{background:var(--ac);border-color:var(--ac);color:var(--inv);font-weight:600}
+.b.on{background:var(--acb);border-color:var(--ac);color:var(--act);font-weight:600}
+.b.g{border-color:transparent;background:transparent;color:var(--tx2)}
+.b.i{padding:0;width:30px;height:30px;justify-content:center}
+.b.s{padding:4px 8px;font-size:12px}
+.in{font-family:inherit;font-size:13px;background:var(--bg);color:var(--tx);border:1px solid var(--ln3);border-radius:6px;padding:7px 9px;box-sizing:border-box}
+.ph{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ln);font-weight:600}
+.mut{color:var(--tx3)}
+.chip{font-size:11.5px;border:1px solid var(--ln2);border-radius:999px;padding:2px 9px;color:var(--tx2)}
+.chip.on{background:var(--acb);border-color:var(--ac);color:var(--act)}
+.seg{display:flex;background:var(--bg);border:1px solid var(--ln2);border-radius:7px;padding:2px;gap:2px}
+.seg>*{font-family:inherit;font-size:12.5px;border:0;border-radius:5px;padding:5px 12px;background:transparent;color:var(--tx3);cursor:pointer;flex-grow:1}
+.seg>.on{background:var(--acb);color:var(--act);font-weight:600}
+.mono{font-family:'IBM Plex Mono',monospace}
+a{color:var(--ac)}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+@keyframes emblink{50%{outline-color:transparent}}
+.blink{outline:3px solid var(--ev);outline-offset:2px;animation:emblink 1s steps(1) infinite}
+@media (prefers-reduced-motion: reduce){.blink{animation:none}}
+.room{position:absolute;border:2px solid var(--ln2);box-sizing:border-box;display:flex;padding:8px;color:var(--tx4);font-size:12px}
+.sr{position:absolute;left:-9999px}
+.sw{display:inline-block;width:14px;height:9px;border-radius:2px;vertical-align:-1px;box-sizing:border-box}
+</style>
+</helmet>
+<div class="{{themeClass}}" style="width: 100%; min-height: 900px; display: flex; flex-direction: column; background: var(--bg); color: var(--tx); font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; font-size: 13px;">
+  <dc-import name="AppBar" theme="{{theme}}" on-theme="{{setTheme}}" active="live" crumb="관제센터 A · E-map" hint-size="100%,72px"></dc-import>
+
+  <div style="display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--tb); border-bottom: 1px solid var(--ln); flex-wrap: wrap;">
+    <b style="font-size: 15px;">E-map</b>
+    <dc-import name="Help" heading="S17 E-map" body="지역마다 올린 평면도 위에 카메라 위치 · 방향 · 상태를 보여 줍니다. 카메라를 누르면 미리보기, 그리드로 끌면 라이브 칸에 놓입니다." detail="창 › E-map 으로 라이브 화면의 패널로 띄우거나, 별도 창으로 분리해 다른 모니터에 상시 둘 수 있습니다. 보이는 카메라는 내 라이브 권한 안의 것뿐입니다." hint-size="18px,18px"></dc-import>
+    <span class="mut" style="font-size: 12.5px;">{{crumb}}</span>
+    <sc-if value="{{canUp}}" hint-placeholder-val="{{false}}"><button onClick="{{goUp}}" class="b g s">상위 지역</button></sc-if>
+    <div class="seg" role="tablist" aria-label="층">
+      <sc-for list="{{floors}}" as="f" hint-placeholder-count="4"><button onClick="{{f.pick}}" role="tab" aria-selected="{{f.sel}}" class="{{f.cls}}">{{f.label}}</button></sc-for>
+    </div>
+    <div style="flex-grow: 1;"></div>
+    <button onClick="{{toggleCones}}" aria-pressed="{{conesPressed}}" class="{{conesCls}}">시야각</button>
+    <button onClick="{{toggleBlink}}" aria-pressed="{{blinkPressed}}" class="{{blinkCls}}">이벤트 깜박임</button>
+    <span style="width: 1px; height: 22px; background: var(--ln2); margin: 0 2px;"></span>
+    <button onClick="{{toggleEdit}}" aria-pressed="{{editPressed}}" class="{{editCls}}">{{editLabel}}</button>
+    <a href="MultiMonitor.dc.html" class="b g i" aria-label="별도 창으로 분리" title="별도 창으로 분리">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="4" width="14" height="10" rx="1"></rect><path d="M9 18h6M12 14v4M18 9h4v8h-6"></path></svg>
+    </a>
+  </div>
+
+  <div style="display: flex; flex-wrap: wrap; flex-grow: 1; min-height: 0;">
+    <div style="flex: 999 1 720px; min-width: 0; padding: 14px; box-sizing: border-box;">
+      <div style="position: relative; height: 740px; background: var(--ch); border: 1px solid var(--ln); border-radius: 8px; overflow: hidden;">
+
+        <sc-if value="{{isPlan}}" hint-placeholder-val="{{true}}">
+          <div style="{{layerStyle}}">
+            <div style="position: absolute; left: 5%; top: 8%; width: 90%; height: 84%; border: 3px solid var(--ln3); box-sizing: border-box; background: var(--tb);"></div>
+            <div class="room" style="left: 5%; top: 8%; width: 30%; height: 40%; align-items: flex-end;">101호</div>
+            <div class="room" style="left: 35%; top: 8%; width: 20%; height: 40%; align-items: flex-end;">102호</div>
+            <div class="room" style="left: 55%; top: 8%; width: 40%; height: 40%; align-items: flex-end;">1층 로비</div>
+            <div class="room" style="left: 5%; top: 48%; width: 90%; height: 16%; align-items: center;">복도</div>
+            <div class="room" style="left: 30%; top: 92%; width: 16%; height: 8%; border-style: dashed; border-top: 0; align-items: center; justify-content: center; color: var(--tx3);">정문 출입구 ▾</div>
+            <button onClick="{{goGate}}" aria-label="하위 지역 정문 구역 열기" style="position: absolute; left: 8%; top: 68%; width: 22%; height: 20%; border: 2px dashed var(--ac); border-radius: 6px; background: transparent; color: var(--ac); font-family: inherit; font-size: 13px; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;">
+              <b>정문 구역 ›</b><span style="font-size: 11.5px; color: var(--tx3);">카메라 4 · 이벤트 0</span>
+            </button>
+            <sc-for list="{{cams}}" as="c" hint-placeholder-count="5">
+              <div style="{{c.pos}}">
+                <sc-if value="{{c.showCone}}" hint-placeholder-val="{{true}}">
+                  <svg width="140" height="90" viewBox="0 0 140 90" style="{{c.rot}}" aria-hidden="true"><path d="M10 45L130 5L130 85Z" style="{{c.cone}}"></path></svg>
+                </sc-if>
+                <button onClick="{{c.pick}}" aria-label="{{c.aria}}" title="{{c.aria}}" class="{{c.cls}}" style="{{c.dot}}">{{c.n}}</button>
+                <sc-if value="{{c.badge}}" hint-placeholder-val="{{false}}"><span aria-hidden="true" style="{{c.badgeStyle}}">{{c.badge}}</span></sc-if>
+                <span style="{{c.labelStyle}}">{{c.label}}</span>
+              </div>
+            </sc-for>
+          </div>
+
+          <sc-if value="{{hasSel}}" hint-placeholder-val="{{true}}">
+            <div role="dialog" aria-label="{{sel.label}} 미리보기" style="{{sel.pop}}">
+              <div style="height: 120px; position: relative; background: #11171E;">
+                <svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" style="position: absolute; inset: 0; width: 100%; height: 100%;" aria-hidden="true">
+                  <rect width="320" height="180" fill="#11171E"></rect><rect y="70" width="320" height="110" fill="#151C24"></rect>
+                  <path d="M160 70L-40 180M160 70L60 180M160 70L160 180M160 70L260 180M160 70L360 180" stroke="#212B36"></path>
+                  <rect x="34" y="92" width="96" height="30" fill="#1A222C" stroke="#2E3A48"></rect><circle cx="96" cy="84" r="5" fill="#3A4656"></circle>
+                </svg>
+                <sc-if value="{{sel.ev}}" hint-placeholder-val="{{true}}"><div style="position: absolute; left: 24%; top: 34%; width: 22%; height: 40%; border: 2px solid #FFA53D;"></div></sc-if>
+                <sc-if value="{{sel.off}}" hint-placeholder-val="{{false}}"><div style="position: absolute; inset: 0; background: #0A0D11; color: #FF8A82; display: flex; align-items: center; justify-content: center; font-size: 12.5px; font-weight: 600;">✕ 신호 없음 · 14:21 부터</div></sc-if>
+                <div style="position: absolute; left: 0; top: 0; right: 0; display: flex; align-items: center; gap: 6px; padding: 4px 6px; background: rgba(8,11,15,0.82); color: #E7EBF0; font-size: 11.5px;">
+                  <span style="flex-grow: 1; font-weight: 600;">{{sel.label}}</span><span class="mono">14:32:09</span>
+                </div>
+              </div>
+              <div style="padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; font-size: 12px;">
+                <span style="{{sel.stStyle}}">{{sel.st}}</span>
+                <div style="display: flex; gap: 6px; align-items: center;">
+                  <a href="Main.dc.html" class="b s">라이브</a>
+                  <a href="Playback.dc.html" class="b s">재생</a>
+                  <div style="flex-grow: 1;"></div>
+                  <button onClick="{{closeSel}}" class="b g i" aria-label="미리보기 닫기" style="width: 26px; height: 26px;">✕</button>
+                </div>
+              </div>
+            </div>
+          </sc-if>
+
+          <div style="position: absolute; left: 12px; bottom: 10px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 5px 10px; border-radius: 6px; background: var(--pn); border: 1px solid var(--ln); font-size: 11.5px; color: var(--tx2);">
+            <span><span style="color: var(--ok);">●</span> 정상</span>
+            <span><span style="color: var(--evt); font-weight: 700;">!</span> 이벤트</span>
+            <span><span style="color: var(--rect); font-weight: 700;">✕</span> 끊김</span>
+            <span><span style="display: inline-block; width: 14px; height: 8px; background: var(--acb); border: 1px solid var(--ac); vertical-align: middle;"></span> 시야각</span>
+            <dc-import name="Help" heading="S17-01~04 지도 읽기" body="원 = 카메라, 부채꼴 = 방향과 시야각입니다. 이벤트가 나면 원이 깜박이고 부채꼴이 주황이 됩니다." detail="카메라를 누르면 미리보기(S17-04), 그리드로 끌면 라이브 칸에 놓입니다. 점선 영역은 하위 지역(S17-03)이라 누르면 그 지역 지도로 들어갑니다. 휠 또는 + − 로 확대합니다. 깜박임은 끌 수 있고, 시스템 동작 줄이기 설정이면 깜박이지 않습니다." up="{{yes}}" hint-size="18px,18px"></dc-import>
+          </div>
+          <div style="position: absolute; right: 12px; bottom: 10px; display: flex; flex-direction: column; gap: 4px;">
+            <button onClick="{{zoomIn}}" class="b i" aria-label="확대" title="확대">+</button>
+            <button onClick="{{zoomOut}}" class="b i" aria-label="축소" title="축소">−</button>
+            <button onClick="{{zoomFit}}" class="b i" aria-label="화면에 맞춤" title="화면에 맞춤">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"></path></svg>
+            </button>
+          </div>
+        </sc-if>
+
+        <sc-if value="{{isCampus}}" hint-placeholder-val="{{false}}">
+          <div style="position: absolute; inset: 0; background: var(--tb);">
+            <div style="position: absolute; left: 6%; top: 40%; width: 88%; height: 6%; background: var(--rs); color: var(--tx4); font-size: 12px; display: flex; align-items: center; padding-left: 12px; box-sizing: border-box;">진입 도로</div>
+            <sc-for list="{{buildings}}" as="bd" hint-placeholder-count="3">
+              <button onClick="{{bd.pick}}" aria-label="{{bd.aria}}" style="{{bd.style}}">
+                <b style="font-size: 14px;">{{bd.name}}</b>
+                <span style="font-size: 12px; color: var(--tx3);">{{bd.meta}}</span>
+                <span style="{{bd.evStyle}}">{{bd.ev}}</span>
+              </button>
+            </sc-for>
+          </div>
+        </sc-if>
+
+        <sc-if value="{{isEmpty}}" hint-placeholder-val="{{false}}">
+          <div style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 16px; background: repeating-linear-gradient(135deg, var(--hatch1) 0 10px, var(--hatch2) 10px 20px);">
+            <div style="max-width: 360px; background: var(--pn); border: 1px solid var(--ln2); border-radius: 10px; padding: 22px; display: flex; flex-direction: column; gap: 10px; align-items: center; text-align: center; box-shadow: 0 14px 32px var(--sh);">
+              <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" style="color: var(--tx4);" aria-hidden="true"><path d="M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3z"></path><path d="M9 3v15M15 6v15"></path></svg>
+              <span style="display: flex; gap: 6px; align-items: center;"><b style="font-size: 14px;">평면도 없음 · {{emptyName}}</b>
+                <dc-import name="Help" heading="평면도가 없을 때" body="이 지역에는 아직 평면도가 없습니다. 카메라는 오른쪽 목록에서 그대로 쓸 수 있습니다." detail="평면도는 지역 노드마다 PNG 또는 SVG 로 올립니다(최대 20MB). 올리기는 camera.manage 권한이 있을 때만 보입니다. 권한이 없으면 관리자에게 요청하라는 안내만 나옵니다." hint-size="18px,18px"></dc-import>
+              </span>
+              <span class="mut" style="font-size: 12.5px;">카메라 {{camCount}}대 · 목록에서 보기</span>
+              <div style="display: flex; gap: 8px;">
+                <button onClick="{{startEdit}}" class="b p">평면도 올리기</button>
+              </div>
+            </div>
+          </div>
+        </sc-if>
+
+        <sc-if value="{{isError}}" hint-placeholder-val="{{false}}">
+          <div style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 16px;">
+            <div role="alert" style="max-width: 360px; background: var(--bb); border: 1px solid var(--bl); border-radius: 10px; padding: 20px; display: flex; flex-direction: column; gap: 8px; align-items: center; text-align: center;">
+              <b style="color: var(--rect);">✕ 평면도를 불러오지 못했습니다</b>
+              <span class="mut" style="font-size: 12.5px;">지하 B1 · 서버 응답 없음 · 시도 {{tries}}회</span>
+              <button onClick="{{retry}}" class="b">다시 시도</button>
+            </div>
+          </div>
+        </sc-if>
+
+        <sc-if value="{{isLoad}}" hint-placeholder-val="{{false}}">
+          <div role="status" style="position: absolute; inset: 0; display: flex; flex-direction: column; gap: 10px; align-items: center; justify-content: center; color: var(--tx3);">
+            <div style="width: 60%; height: 50%; border-radius: 8px; background: var(--rs);"></div>
+            <span>○ 평면도 불러오는 중…</span>
+          </div>
+        </sc-if>
+      </div>
+    </div>
+
+    <div style="flex: 1 1 280px; max-width: 320px; min-width: 250px; background: var(--pn); border-left: 1px solid var(--ln); display: flex; flex-direction: column;">
+      <div class="ph"><span>{{listTitle}}</span><span class="mut" style="font-weight: 400; font-size: 12px;">{{camCount}}</span><div style="flex-grow: 1;"></div>
+        <dc-import name="Help" heading="S17-02 이 지역 카메라" body="누르면 지도에서 그 카메라를 고르고 미리보기를 엽니다. 그리드로 끌어 놓을 수도 있습니다." detail="평면도가 없는 지역도 이 목록은 그대로 동작합니다. 상태는 기호로도 표시합니다: ● 정상 · ! 이벤트 · ✕ 끊김." side="left" hint-size="18px,18px"></dc-import>
+      </div>
+      <div style="display: flex; flex-direction: column; padding: 4px 0;">
+        <sc-for list="{{list}}" as="l" hint-placeholder-count="5">
+          <button onClick="{{l.pick}}" style="{{l.row}}">
+            <span style="{{l.glyphStyle}}">{{l.glyph}}</span>
+            <span style="flex-grow: 1; min-width: 0;">{{l.label}}</span>
+            <span style="{{l.subStyle}}">{{l.sub}}</span>
+          </button>
+        </sc-for>
+      </div>
+
+      <sc-if value="{{edit}}" hint-placeholder-val="{{false}}">
+        <div style="border-top: 1px solid var(--ln); padding: 12px; display: flex; flex-direction: column; gap: 8px;">
+          <span style="display: flex; gap: 6px; align-items: center; font-weight: 600;">편집
+            <dc-import name="Help" heading="S17-05 E-map 편집" body="평면도를 올리고, 카메라를 끌어 놓고, 방향 · 시야각 · 거리를 맞춥니다." detail="camera.manage 권한이 필요합니다. 트리에서 카메라를 지도로 끌면 배치, 원을 끌면 이동, 부채꼴 끝을 끌면 방향 · 거리, 양옆을 끌면 시야각이 바뀝니다. 하위 지역은 영역을 그리고 지역을 고르면 됩니다. 저장하면 다른 PC 의 E-map 에도 바로 반영됩니다. 저장 실패 시 편집 내용은 남고 다시 저장할 수 있습니다." side="left" up="{{yes}}" hint-size="18px,18px"></dc-import>
+          </span>
+          <button class="b" style="justify-content: flex-start;">평면도 바꾸기</button>
+          <button class="b" style="justify-content: flex-start;">하위 지역 그리기</button>
+          <span class="mut" style="font-size: 12px;">카메라를 트리에서 지도로 끌어 놓기</span>
+          <div style="display: flex; gap: 8px; justify-content: flex-end;">
+            <button onClick="{{toggleEdit}}" class="b">취소</button>
+            <button onClick="{{toggleEdit}}" class="b p">저장</button>
+          </div>
+        </div>
+      </sc-if>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { theme: 'dark', view: 'f1', sel: '1', cones: true, blink: true, edit: false, zoom: 1, tries: 1, b1: 'error' };
+  }
+  renderVals() {
+    const s = this.state;
+    const views = {
+      campus: { crumb: '관제센터 A 캠퍼스', kind: 'campus', up: null, title: '건물' },
+      f1: { crumb: '캠퍼스 › 본관동 1층', kind: 'plan', up: 'campus', title: '이 층 카메라' },
+      f2: { crumb: '캠퍼스 › 본관동 2층', kind: 'empty', name: '본관동 2층', up: 'campus', title: '이 층 카메라' },
+      b1: { crumb: '캠퍼스 › 본관동 지하 B1', kind: s.b1 === 'load' ? 'load' : 'error', up: 'campus', title: '이 층 카메라' },
+      gate: { crumb: '캠퍼스 › 본관동 1층 › 정문 구역', kind: 'empty', name: '정문 구역', up: 'f1', title: '이 지역 카메라' },
+      annex: { crumb: '캠퍼스 › 별관동', kind: 'empty', name: '별관동', up: 'campus', title: '이 지역 카메라' }
+    };
+    const V = views[s.view];
+    const go = (v) => () => this.setState({ view: v, sel: v === 'f1' ? s.sel : '' });
+
+    const C = (n, label, x, y, deg, st) => ({ n, label, x, y, deg, st });
+    const f1 = [
+      C('1', '로비 DomeCam1', 60, 42, -60, 'ev'),
+      C('2', '로비 DomeCam2', 90, 14, 140, ''),
+      C('3', 'BulletCam1', 8, 12, 45, ''),
+      C('4', 'DomeCam3', 52, 12, 120, 'off'),
+      C('5', '복도 DomeCam4', 92, 56, 180, '')
+    ];
+    const stText = { ev: '! 모션 14:32:07', off: '✕ 끊김', '': '' };
+    const cams = f1.map((c) => {
+      const isSel = s.sel === c.n;
+      const ring = c.st === 'ev' ? 'var(--ev)' : c.st === 'off' ? 'var(--rec)' : 'var(--ok)';
+      return {
+        n: c.n, label: c.label + (c.st ? ' · ' + stText[c.st] : ''),
+        aria: c.label + (c.st === 'ev' ? ' 이벤트' : c.st === 'off' ? ' 끊김' : ' 정상') + ' 미리보기',
+        showCone: s.cones && c.st !== 'off',
+        pos: 'position: absolute; left: ' + c.x + '%; top: ' + c.y + '%; width: 0; height: 0;',
+        rot: 'position: absolute; left: -10px; top: -45px; transform-origin: 10px 45px; transform: rotate(' + c.deg + 'deg); pointer-events: none;',
+        cone: c.st === 'ev' ? 'fill: var(--ev); fill-opacity: 0.26;' : 'fill: var(--ac); fill-opacity: 0.16;',
+        cls: c.st === 'ev' && s.blink ? 'blink' : '',
+        dot: 'position: absolute; left: -14px; top: -14px; width: 28px; height: 28px; border-radius: 50%; cursor: pointer; font-family: inherit; font-size: 11.5px; font-weight: 600; padding: 0; background: var(--pn); color: var(--tx); border: 2px ' + (s.edit ? 'dashed' : 'solid') + ' ' + ring + ';' + (isSel ? ' box-shadow: 0 0 0 4px var(--acb), 0 0 0 5px var(--ac);' : ''),
+        badge: c.st === 'ev' ? '!' : c.st === 'off' ? '✕' : '',
+        badgeStyle: 'position: absolute; left: 8px; top: -20px; width: 14px; height: 14px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 9.5px; font-weight: 700; color: var(--inv); background: ' + (c.st === 'ev' ? 'var(--ev)' : 'var(--rec)') + ';',
+        labelStyle: 'position: absolute; left: 18px; top: 8px; white-space: nowrap; font-size: 11.5px; padding: 1px 6px; border-radius: 3px; background: var(--pn); border: 1px solid var(--ln); color: ' + (c.st === 'ev' ? 'var(--evt)' : c.st === 'off' ? 'var(--rect)' : 'var(--tx2)') + ';',
+        pick: () => this.setState({ sel: c.n })
+      };
+    });
+    const selCam = V.kind === 'plan' ? f1.find((c) => c.n === s.sel) : null;
+    const sel = selCam ? {
+      label: selCam.label, ev: selCam.st === 'ev', off: selCam.st === 'off',
+      st: selCam.st === 'ev' ? '! 모션 감지 14:32:07 · 미확인' : selCam.st === 'off' ? '✕ 연결 끊김 · 14:21 부터' : '● 정상 · ● REC',
+      stStyle: 'font-weight: 600; color: ' + (selCam.st === 'ev' ? 'var(--evt)' : selCam.st === 'off' ? 'var(--rect)' : 'var(--okt)') + ';',
+      pop: 'position: absolute; z-index: 5; width: 236px; left: ' + Math.min(selCam.x + 3, 72) + '%; top: ' + Math.min(Math.max(selCam.y - 30, 3), 52) + '%; background: var(--pn); border: 1px solid ' + (selCam.st === 'ev' ? 'var(--ev)' : 'var(--ln3)') + '; border-radius: 8px; box-shadow: 0 14px 32px var(--sh); overflow: hidden;'
+    } : { label: '', ev: false, off: false, st: '', stStyle: '', pop: '' };
+
+    const L = (label, st, sub, pick) => ({ label, st, sub, pick });
+    const lists = {
+      f1: f1.map((c) => L(c.label, c.st, c.st === 'ev' ? '모션' : c.st === 'off' ? '끊김' : c.label.indexOf('BulletCam1') === 0 ? '101호' : c.n === '4' ? '102호' : '', () => this.setState({ sel: c.n }))),
+      f2: [L('2층 DomeCam5', '', ''), L('2층 복도 DomeCam6', '', ''), L('회의실 DomeCam7', '', '')],
+      b1: [L('지하 DomeCam8', '', '')],
+      gate: [L('정문 PTZ-01', '', ''), L('정문 BulletCam2', '', ''), L('정문 BulletCam3', '', ''), L('정문 DomeCam9', '', '')],
+      annex: [L('별관 BulletCam5', '', '')],
+      campus: [L('본관동', 'ev', '18대 · 이벤트 1', go('f1')), L('별관동', '', '6대', go('annex')), L('주차장', '', '4대', null)]
+    };
+    const glyph = { ev: '!', off: '✕', '': '●' };
+    const gcol = { ev: 'var(--evt)', off: 'var(--rect)', '': 'var(--ok)' };
+    const list = lists[s.view].map((l, i) => {
+      const on = s.view === 'f1' && f1[i] && f1[i].n === s.sel;
+      return {
+        label: l.label, sub: l.sub, glyph: glyph[l.st],
+        glyphStyle: 'width: 14px; text-align: center; font-weight: 700; color: ' + gcol[l.st] + ';',
+        subStyle: 'font-size: 11.5px; color: ' + (l.st === 'ev' ? 'var(--evt)' : l.st === 'off' ? 'var(--rect)' : 'var(--tx4)') + ';',
+        row: 'font-family: inherit; font-size: 12.5px; color: var(--tx); text-align: left; display: flex; gap: 8px; align-items: center; padding: 7px 12px; border: 0; cursor: pointer; background: ' + (on ? 'var(--sel)' : 'transparent') + '; box-shadow: ' + (on ? 'inset 3px 0 0 var(--ac)' : 'none') + ';',
+        pick: l.pick || (() => {})
+      };
+    });
+
+    const B = (name, meta, ev, x, y, w, h, target) => ({
+      name, meta, ev, aria: name + ' 지도 열기',
+      evStyle: 'font-size: 12px; font-weight: 600; color: var(--evt);',
+      style: 'position: absolute; left: ' + x + '%; top: ' + y + '%; width: ' + w + '%; height: ' + h + '%; display: flex; flex-direction: column; gap: 4px; align-items: center; justify-content: center; font-family: inherit; cursor: pointer; border-radius: 6px; background: var(--pn); color: var(--tx); border: 2px solid ' + (ev ? 'var(--ev)' : 'var(--ln3)') + ';',
+      pick: target ? go(target) : () => {}
+    });
+    const buildings = [
+      B('본관동', '카메라 18 · 1층 · 2층 · B1', '! 이벤트 1', 10, 8, 40, 28, 'f1'),
+      B('별관동', '카메라 6 · 평면도 없음', '', 60, 10, 28, 24, 'annex'),
+      B('주차장', '카메라 4', '', 18, 54, 64, 34, null)
+    ];
+
+    const floors = [['campus', '캠퍼스'], ['f1', '1층'], ['f2', '2층'], ['b1', '지하 B1']].map(([k, label]) => ({
+      label, cls: s.view === k ? 'on' : '', sel: s.view === k ? 'true' : 'false', pick: go(k)
+    }));
+    const tog = (on) => 'b s' + (on ? ' on' : '');
+    return {
+      themeClass: 'th-' + s.theme, theme: s.theme, setTheme: (t) => this.setState({ theme: t }), yes: true,
+      crumb: V.crumb, canUp: !!V.up, goUp: go(V.up || 'campus'), goGate: go('gate'),
+      floors, cams, sel, hasSel: !!selCam, list, buildings,
+      listTitle: V.title, camCount: lists[s.view].length,
+      isPlan: V.kind === 'plan', isCampus: V.kind === 'campus', isEmpty: V.kind === 'empty', isError: V.kind === 'error', isLoad: V.kind === 'load',
+      emptyName: V.name || '', tries: s.tries,
+      layerStyle: 'position: absolute; inset: 0; transform: scale(' + s.zoom + '); transform-origin: 50% 50%;',
+      conesCls: tog(s.cones), conesPressed: s.cones ? 'true' : 'false', toggleCones: () => this.setState({ cones: !s.cones }),
+      blinkCls: tog(s.blink), blinkPressed: s.blink ? 'true' : 'false', toggleBlink: () => this.setState({ blink: !s.blink }),
+      edit: s.edit, editCls: s.edit ? 'b on' : 'b g', editLabel: s.edit ? '편집 중' : '편집', editPressed: s.edit ? 'true' : 'false',
+      toggleEdit: () => this.setState({ edit: !s.edit }),
+      startEdit: () => this.setState({ edit: true }),
+      closeSel: () => this.setState({ sel: '' }),
+      zoomIn: () => this.setState({ zoom: Math.min(s.zoom + 0.25, 2) }),
+      zoomOut: () => this.setState({ zoom: Math.max(s.zoom - 0.25, 0.75) }),
+      zoomFit: () => this.setState({ zoom: 1 }),
+      retry: () => {
+        this.setState({ b1: 'load' });
+        setTimeout(() => this.setState({ b1: 'error', tries: this.state.tries + 1 }), 1400);
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

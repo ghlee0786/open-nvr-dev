@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>S15 단축키 · 명령 팔레트</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.th-dark{--bg:#0B0E12;--ch:#080A0D;--pn:#12161C;--tb:#161B22;--rs:#1C2530;--ln:#232A34;--ln2:#2C3440;--ln3:#5E6A7B;--tx:#E7EBF0;--tx2:#C5CDD8;--tx3:#A3ADBA;--tx4:#87919F;--ac:#4D9BFF;--acb:#1E3A5F;--act:#FFFFFF;--inv:#08111E;--sel:#1B2533;--rec:#FF5B52;--rect:#FF8A82;--ev:#FFA53D;--evt:#FFC27A;--ok:#36D399;--okt:#8CF0C4;--okb:#123326;--wb:#2B2010;--wl:#7A5320;--bb:#2A1515;--bl:#6A2E2E;--pu:#B48CFF;--sh:rgba(0,0,0,0.55);--lane:#4A7DB8;--laneev:#E8912D;--hatch1:#161B22;--hatch2:#1C222B}
+.th-light{--bg:#EDF0F4;--ch:#FFFFFF;--pn:#FFFFFF;--tb:#F6F8FA;--rs:#EEF2F6;--ln:#DDE3E9;--ln2:#CBD3DB;--ln3:#808B97;--tx:#15202B;--tx2:#34424F;--tx3:#55626F;--tx4:#5F6B78;--ac:#1A66D1;--acb:#DCE9FB;--act:#0B3D91;--inv:#FFFFFF;--sel:#E6EFFC;--rec:#D93A32;--rect:#C0362F;--ev:#BD7010;--evt:#9A5800;--ok:#1A8F59;--okt:#12704A;--okb:#E3F6EC;--wb:#FFF4E0;--wl:#E9B66B;--bb:#FDECEC;--bl:#EBA3A0;--pu:#7C4DDB;--sh:rgba(16,24,40,0.18);--lane:#2F6BC4;--laneev:#C2661C;--hatch1:#EEF2F6;--hatch2:#DDE3E9}
+.b{font-family:inherit;font-size:12.5px;border:1px solid var(--ln2);background:var(--pn);color:var(--tx);border-radius:6px;padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;box-sizing:border-box}
+.b.p{background:var(--ac);border-color:var(--ac);color:var(--inv);font-weight:600}
+.b.on{background:var(--acb);border-color:var(--ac);color:var(--act);font-weight:600}
+.b.g{border-color:transparent;background:transparent;color:var(--tx2)}
+.b.i{padding:0;width:30px;height:30px;justify-content:center}
+.b.s{padding:4px 8px;font-size:12px}
+.in{font-family:inherit;font-size:13px;background:var(--bg);color:var(--tx);border:1px solid var(--ln3);border-radius:6px;padding:7px 9px;box-sizing:border-box}
+.ph{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ln);font-weight:600}
+.mut{color:var(--tx3)}
+.chip{font-size:11.5px;border:1px solid var(--ln2);border-radius:999px;padding:2px 9px;color:var(--tx2)}
+.chip.on{background:var(--acb);border-color:var(--ac);color:var(--act)}
+.seg{display:flex;background:var(--bg);border:1px solid var(--ln2);border-radius:7px;padding:2px;gap:2px}
+.seg>*{font-family:inherit;font-size:12.5px;border:0;border-radius:5px;padding:5px 12px;background:transparent;color:var(--tx3);cursor:pointer;flex-grow:1}
+.seg>.on{background:var(--acb);color:var(--act);font-weight:600}
+.mono{font-family:'IBM Plex Mono',monospace}
+a{color:var(--ac)}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+.b[aria-disabled="true"]{opacity:0.45;cursor:not-allowed}
+.td{padding:5px 10px;border-bottom:1px solid var(--ln);text-align:left;vertical-align:middle}
+.kbd{font-family:'IBM Plex Mono',monospace;font-size:11px;border:1px solid var(--ln3);border-radius:4px;padding:1px 6px;color:var(--tx2);background:var(--bg);white-space:nowrap}
+.sr{position:absolute;left:-9999px}
+</style>
+</helmet>
+<div class="{{themeClass}}" style="width: 100%; min-height: 900px; display: flex; flex-direction: column; background: var(--bg); color: var(--tx); font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; font-size: 13px;">
+  <dc-import name="AppBar" theme="{{theme}}" on-theme="{{setTheme}}" active="none" crumb="도구 › 단축키" hint-size="100%,72px"></dc-import>
+
+  <div style="display: flex; flex-wrap: wrap; flex-grow: 1; min-height: 0;">
+
+    <div style="flex: 1 1 460px; max-width: 560px; min-width: 0; display: flex; flex-direction: column; border-right: 1px solid var(--ln); background: var(--pn);">
+      <div class="ph"><span>명령 팔레트</span><div style="flex-grow: 1;"></div>
+        <dc-import name="Help" heading="S15-01 명령 팔레트" body="어느 화면에서든 Ctrl+K 로 열어, 동작 · 카메라 · 그룹 · 지역 · 탭 · 북마크 · 시각을 한 검색으로 찾습니다." detail="결과 옆에 그 동작의 단축키를 보여 주어 단축키를 몰라도 모든 기능에 닿고, 쓰다 보면 키를 익힙니다. 시각 표현 인식: 어제 14:30 · -15m · 10/21 02:41. 권한이 없는 카메라는 서버가 걸러 결과에 나오지 않습니다. 위 · 아래 화살표로 고르고 Enter 로 실행, Esc 로 닫습니다." hint-size="18px,18px"></dc-import>
+      </div>
+      <div style="position: relative; padding: 28px 18px; background: #05070A; display: flex; flex-direction: column; align-items: center; min-height: 380px; box-sizing: border-box;">
+        <div aria-hidden="true" style="position: absolute; inset: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 2px; padding: 2px; opacity: 0.35;">
+          <span style="background: #10161D;"></span><span style="background: #141A22;"></span><span style="background: #10151B;"></span>
+          <span style="background: #11171E;"></span><span style="background: #121820;"></span><span style="background: #11161D;"></span>
+        </div>
+        <div role="dialog" aria-label="명령 팔레트" style="position: relative; width: 100%; max-width: 500px; background: var(--pn); border: 1px solid var(--ln3); border-radius: 10px; box-shadow: 0 20px 48px var(--sh); overflow: hidden;">
+          <div style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--ln);">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="color: var(--tx3);"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg>
+            <label for="cmdq" class="sr">명령 검색</label>
+            <input id="cmdq" value="{{q}}" style="flex-grow: 1; min-width: 0; background: none; border: 0; color: var(--tx); font-family: inherit; font-size: 15px;">
+            <button class="b g i" aria-label="닫기" title="닫기 (Esc)" style="width: 26px; height: 26px;">✕</button>
+          </div>
+          <sc-if value="{{hasResults}}" hint-placeholder-val="{{true}}">
+            <div style="padding: 6px;">
+              <sc-for list="{{groups}}" as="g" hint-placeholder-count="2">
+                <div style="color: var(--tx4); font-size: 11px; padding: 6px 10px 4px;">{{g.title}}</div>
+                <sc-for list="{{g.items}}" as="it" hint-placeholder-count="3">
+                  <div style="{{it.style}}">
+                    <span style="flex-grow: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{it.label}}</span>
+                    <span class="mut" style="font-size: 11.5px; white-space: nowrap;">{{it.meta}}</span>
+                    <sc-if value="{{it.hasKey}}" hint-placeholder-val="{{true}}"><span class="kbd">{{it.key}}</span></sc-if>
+                  </div>
+                </sc-for>
+              </sc-for>
+            </div>
+          </sc-if>
+          <sc-if value="{{noResults}}" hint-placeholder-val="{{false}}">
+            <div style="padding: 26px 16px; text-align: center; display: flex; flex-direction: column; gap: 4px;">
+              <span>결과 없음</span>
+              <span class="mut" style="font-size: 12px;">이름 · IP · 시각으로 찾아 보세요</span>
+            </div>
+          </sc-if>
+        </div>
+      </div>
+      <div style="display: flex; align-items: center; gap: 6px; padding: 10px 12px; flex-wrap: wrap; border-bottom: 1px solid var(--ln);">
+        <span class="mut" style="font-size: 12px; margin-right: 2px;">예시</span>
+        <sc-for list="{{queries}}" as="qq" hint-placeholder-count="4">
+          <button onClick="{{qq.pick}}" class="{{qq.cls}}">{{qq.label}}</button>
+        </sc-for>
+      </div>
+
+      <div class="ph"><span>입력 장치</span><div style="flex-grow: 1;"></div>
+        <dc-import name="Help" heading="S15-04 입력 장치" body="조이스틱 · CCTV 키보드 · 마우스도 같은 동작 목록을 씁니다." detail="USB 조이스틱: 스틱 = PTZ 팬 · 틸트, 비틀기 = 줌, 버튼 = 프리셋 · 다음 카메라. CCTV 키보드: 카메라 번호 + MON = 그 카메라를 선택 타일에. 마우스: 휠 = 디지털 줌, 타일 더블클릭 = 최대화. 장치 버튼도 아래 키맵과 같은 충돌 검사를 받습니다." up="{{yes}}" hint-size="18px,18px"></dc-import>
+      </div>
+      <div style="padding: 4px 12px 12px;">
+        <sc-for list="{{devices}}" as="d" hint-placeholder-count="3">
+          <div style="display: flex; gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--ln); font-size: 12.5px;">
+            <span style="flex-grow: 1;">{{d.name}}</span>
+            <span class="mut" style="font-size: 12px;">{{d.use}}</span>
+            <span style="{{d.stStyle}}">{{d.st}}</span>
+          </div>
+        </sc-for>
+      </div>
+    </div>
+
+    <div style="flex: 999 1 620px; min-width: 0; display: flex; flex-direction: column;">
+      <div style="display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--tb); border-bottom: 1px solid var(--ln); flex-wrap: wrap;">
+        <b style="font-size: 14px;">단축키</b>
+        <span class="mut mono" style="font-size: 12px;">{{countLabel}}</span>
+        <dc-import name="Help" heading="S15-02 키맵" body="키 칸을 누른 뒤 원하는 키를 누르면 바뀝니다. 사용자 화면 구성(shortcuts)으로 서버에 저장되어 어느 PC 에서나 같습니다." detail="모든 동작은 ActionRegistry 에 id 로 등록되고 이 표에 빠짐없이 나옵니다(메뉴 · 화면 진입 키 포함). 저장에 실패하면 이 PC 에만 임시로 적용하고 다시 시도 버튼을 띄웁니다. 범위 칸의 › 는 범위가 어디 안에 들어 있는지를 뜻합니다." hint-size="18px,18px"></dc-import>
+        <div style="flex-grow: 1;"></div>
+        <span style="{{saveStyle}}">{{saveLabel}}</span>
+        <button class="b g i" aria-label="인쇄용 요약" title="인쇄용 요약">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9V3h12v6"></path><rect x="3" y="9" width="18" height="8" rx="1"></rect><path d="M6 14h12v7H6z"></path></svg>
+        </button>
+        <button onClick="{{askReset}}" class="b" aria-disabled="{{resetDisabled}}">기본값으로</button>
+        <button onClick="{{save}}" class="b p" aria-disabled="{{saveDisabled}}" title="{{saveTitle}}">저장</button>
+      </div>
+
+      <sc-if value="{{resetAsk}}" hint-placeholder-val="{{false}}">
+        <div role="alertdialog" aria-label="기본값 복원 확인" style="display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--wb); border-bottom: 1px solid var(--wl); flex-wrap: wrap;">
+          <span style="color: var(--evt); font-weight: 600;">⚠ 바꾼 키 {{changed}}개를 기본값으로 되돌릴까요?</span>
+          <div style="flex-grow: 1;"></div>
+          <button onClick="{{cancelReset}}" class="b">취소</button>
+          <button onClick="{{doReset}}" class="b p">되돌리기</button>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{hasConflicts}}" hint-placeholder-val="{{true}}">
+        <div role="alert" style="display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; background: var(--bb); border-bottom: 1px solid var(--bl);">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <b style="color: var(--rect);">⚠ 충돌 {{conflictCount}}건 · 저장할 수 없음</b>
+            <dc-import name="Help" heading="S15-03 충돌 규칙" body="같은 범위이거나, 한 범위가 다른 범위 안에 들어 있으면 같은 키를 쓸 수 없습니다. 서로 나란한 범위(라이브와 재생 등)는 같은 키를 써도 됩니다." detail="범위 위계: 전역 ⊃ 라이브 ⊃ 그리드 ⊃ PTZ(선택한 PTZ 타일). 재생 · 그리드 편집 · 알람 · 설정은 전역 바로 아래. 기본 키맵도 같은 검사를 단위 시험으로 돌립니다. 예외: Esc 는 한 단계씩 닫는 순서로 처리 — 팝업 · 팔레트 → 그리드 편집 취소 → 타일 최대화 복원 → 전체 화면 해제." hint-size="18px,18px"></dc-import>
+          </div>
+          <sc-for list="{{conflicts}}" as="cf" hint-placeholder-count="1">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px;">
+              <span class="kbd" style="border-color: var(--bl); color: var(--rect);">{{cf.keys}}</span>
+              <span>{{cf.a}}</span><span class="mut">↔</span><span>{{cf.b}}</span>
+              <button onClick="{{cf.fix}}" class="b s">바꾸기</button>
+            </div>
+          </sc-for>
+        </div>
+      </sc-if>
+      <sc-if value="{{noConflicts}}" hint-placeholder-val="{{false}}">
+        <div role="status" style="padding: 7px 12px; border-bottom: 1px solid var(--ln); font-size: 12.5px; color: var(--okt);">✓ 충돌 없음</div>
+      </sc-if>
+
+      <sc-if value="{{editing}}" hint-placeholder-val="{{false}}">
+        <div style="display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--sel); border-bottom: 1px solid var(--ac); flex-wrap: wrap;">
+          <b>{{editAction}}</b>
+          <span class="mut" style="font-size: 12px;">키를 누르세요 · 또는 고르기</span>
+          <sc-for list="{{editOpts}}" as="op" hint-placeholder-count="2">
+            <button onClick="{{op.pick}}" class="{{op.cls}}">{{op.label}}</button>
+          </sc-for>
+          <div style="flex-grow: 1;"></div>
+          <button onClick="{{stopEdit}}" class="b g">닫기</button>
+        </div>
+      </sc-if>
+
+      <div style="display: flex; align-items: center; gap: 6px; padding: 8px 12px; flex-wrap: wrap; border-bottom: 1px solid var(--ln);">
+        <sc-for list="{{scopeBtns}}" as="sb" hint-placeholder-count="9">
+          <button onClick="{{sb.pick}}" class="{{sb.cls}}">{{sb.label}}</button>
+        </sc-for>
+      </div>
+
+      <div style="flex-grow: 1; overflow: auto;">
+        <table style="width: 100%; border-collapse: collapse; font-size: 12.5px; min-width: 560px;">
+          <thead>
+            <tr style="color: var(--tx3); background: var(--tb);">
+              <th class="td" style="font-weight: 500;">범위</th>
+              <th class="td" style="font-weight: 500;">동작</th>
+              <th class="td" style="font-weight: 500;">키</th>
+              <th class="td" style="font-weight: 500;">id</th>
+            </tr>
+          </thead>
+          <tbody>
+            <sc-for list="{{rows}}" as="k" hint-placeholder-count="20">
+              <tr style="{{k.rowStyle}}">
+                <td class="td mut" style="font-size: 12px; white-space: nowrap;">{{k.path}}</td>
+                <td class="td">{{k.action}}</td>
+                <td class="td"><button onClick="{{k.edit}}" aria-label="{{k.aria}}" style="{{k.keyStyle}}">{{k.keyLabel}}</button></td>
+                <td class="td mono" style="font-size: 11px; color: var(--tx4);">{{k.id}}</td>
+              </tr>
+            </sc-for>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { theme: 'dark', pick: { 'live.snapshot': 1 }, scope: 'all', edit: '', saved: false, resetAsk: false, q: 0 };
+  }
+  renderVals() {
+    const s = this.state;
+    const rng = (pre, a, b) => { const r = []; for (let i = a; i <= b; i++) r.push(pre + i); return r; };
+    const one = (k) => [k, [k]];
+    const parent = { '전역': null, '라이브': '전역', '그리드': '라이브', 'PTZ': '그리드', '재생': '전역', '그리드 편집': '전역', '알람': '전역', '설정': '전역' };
+    const scopeOrder = ['전역', '라이브', '그리드', 'PTZ', '재생', '그리드 편집', '알람', '설정'];
+    const chain = (sc) => { const r = []; for (let x = sc; x; x = parent[x]) r.push(x); return r; };
+    const E = (id, scope, action, opts, extra) => Object.assign({ id, scope, action, opts }, extra || {});
+    const defs = [
+      E('app.palette', '전역', '명령 팔레트', [one('Ctrl+K')]),
+      E('ws.live', '전역', '라이브 작업 공간', [one('Ctrl+Shift+L')]),
+      E('ws.playback', '전역', '재생 작업 공간', [one('Ctrl+Shift+P')]),
+      E('ws.search', '전역', '이벤트 검색 작업 공간', [one('Ctrl+Shift+E')]),
+      E('ws.settings', '전역', '설정 작업 공간', [one('Ctrl+Shift+S')]),
+      E('win.layout', '전역', '창 배치', [one('Ctrl+Shift+W')]),
+      E('cam.discover', '전역', '카메라 검색', [one('Ctrl+Shift+D')]),
+      E('rec.download', '전역', '녹화 다운로드', [one('Ctrl+Shift+X')]),
+      E('app.treesearch', '전역', '카메라 트리 검색', [one('Ctrl+Shift+F')]),
+      E('app.fullscreen', '전역', '전체 화면', [one('F11')]),
+      E('app.help', '전역', '도움말', [one('F1')]),
+      E('app.lock', '전역', '잠금 (관제석 = 조작 잠금)', [one('Ctrl+Alt+L')]),
+      E('app.back', '전역', '닫기 · 한 단계 뒤로', [one('Esc')], { stepwise: true }),
+      E('live.rotate', '라이브', '탭 순환 켜기 · 끄기', [one('Ctrl+R'), one('Ctrl+Shift+R')]),
+      E('live.manualrec', '라이브', '녹화 수동 시작', [one('Ctrl+Shift+R')]),
+      E('live.replay', '라이브', '인스턴트 리플레이 30초', [one('I')]),
+      E('live.snapshot', '라이브', '스냅샷', [one('S'), one('Ctrl+Shift+S')]),
+      E('live.audio', '라이브', '오디오 켜기 · 끄기', [one('A')]),
+      E('live.zoom', '라이브', '디지털 줌', [one('Z')]),
+      E('grid.layout', '그리드', '분할 프리셋 1~8번째', [['Ctrl+1…8', rng('Ctrl+', 1, 8)]]),
+      E('tab.goto', '그리드', '탭 1~9로 이동', [['Alt+1…9', rng('Alt+', 1, 9)]]),
+      E('tab.next', '그리드', '다음 탭', [one('Ctrl+Tab')]),
+      E('tab.new', '그리드', '새 탭', [one('Ctrl+T')]),
+      E('tab.close', '그리드', '탭 닫기', [one('Ctrl+W'), one('Ctrl+F4')]),
+      E('tab.rename', '그리드', '탭 이름 바꾸기', [one('F2')]),
+      E('tile.move', '그리드', '타일 선택 이동', [['방향키', ['Up', 'Down', 'Left', 'Right']]]),
+      E('tile.max', '그리드', '타일 최대화 · 복원', [one('Enter')]),
+      E('tile.clear', '그리드', '타일 비우기', [one('Del')]),
+      E('layout.undo', '그리드', '레이아웃 되돌리기', [one('Ctrl+Z')]),
+      E('win.move', '그리드', '다음 · 이전 모니터로 보내기', [['Ctrl+Shift+→ / ←', ['Ctrl+Shift+Right', 'Ctrl+Shift+Left']]]),
+      E('win.detach', '그리드', '새 창으로 분리', [one('Ctrl+Shift+N')]),
+      E('ptz.move', 'PTZ', '팬 · 틸트', [['숫자패드 8 2 4 6', ['Num8', 'Num2', 'Num4', 'Num6']]]),
+      E('ptz.zoom', 'PTZ', '줌', [['숫자패드 + −', ['Num+', 'Num-']]]),
+      E('ptz.preset', 'PTZ', '프리셋 이동', [['P 다음 숫자', ['P']]]),
+      E('pb.play', '재생', '재생 · 정지', [one('Space')]),
+      E('pb.jkl', '재생', '역재생 · 정지 · 재생', [['J K L', ['J', 'K', 'L']]]),
+      E('pb.step', '재생', '이전 · 다음 프레임', [[', .', [',', '.']]]),
+      E('pb.speed', '재생', '배속 내림 · 올림', [['[ ]', ['[', ']']]]),
+      E('pb.event', '재생', '이전 · 다음 이벤트', [['PgUp PgDn', ['PgUp', 'PgDn']]]),
+      E('pb.ends', '재생', '처음 · 끝', [['Home End', ['Home', 'End']]]),
+      E('pb.goto', '재생', '시각으로 이동', [one('Ctrl+G')]),
+      E('pb.date', '재생', '날짜 고르기', [one('Ctrl+D')]),
+      E('pb.scale', '재생', '타임라인 축척', [['+ −', ['+', '-']]]),
+      E('pb.panel', '재생', '이벤트 스냅샷 패널', [one('N')]),
+      E('pb.bookmark', '재생', '북마크', [one('B')]),
+      E('pb.snapshot', '재생', '스냅샷', [one('S')]),
+      E('pb.zoom', '재생', '디지털 줌', [one('Z')]),
+      E('pb.export', '재생', '내보내기', [one('X')]),
+      E('ge.merge', '그리드 편집', '선택 병합', [one('Ctrl+M')]),
+      E('ge.unmerge', '그리드 편집', '병합 해제', [one('Ctrl+Shift+M')]),
+      E('ge.undo', '그리드 편집', '되돌리기', [one('Ctrl+Z')]),
+      E('ge.apply', '그리드 편집', '적용', [one('Ctrl+Enter')]),
+      E('alarm.done', '알람', '조치 완료 (메모 필수)', [one('F9')]),
+      E('alarm.false', '알람', '오경보', [one('F10')]),
+      E('alarm.next', '알람', '다음 알람', [one('F12')]),
+      E('set.save', '설정', '설정 저장', [one('Ctrl+S')])
+    ];
+    const idx = (d) => s.pick[d.id] || 0;
+    const cur = (d) => d.opts[idx(d)];
+    const keyOf = (id) => cur(defs.find((d) => d.id === id))[0];
+    const related = (a, b) => a === b || chain(a).includes(b) || chain(b).includes(a);
+    const clash = (d, chords, other) => {
+      if (d.stepwise || other.stepwise || d.id === other.id || !related(d.scope, other.scope)) return [];
+      const oc = cur(other)[1];
+      return chords.filter((c) => oc.includes(c));
+    };
+    const conflictIds = new Set();
+    const conflicts = [];
+    defs.forEach((a, i) => defs.slice(i + 1).forEach((b) => {
+      const shared = clash(a, cur(a)[1], b);
+      if (!shared.length) return;
+      conflictIds.add(a.id); conflictIds.add(b.id);
+      const deeper = chain(b.scope).length >= chain(a.scope).length ? b : a;
+      conflicts.push({
+        keys: shared.length > 2 ? shared[0] + '…' + shared[shared.length - 1].replace(/^.*\+/, '') : shared.join(' · '),
+        a: a.scope + ' · ' + a.action, b: b.scope + ' · ' + b.action,
+        fix: () => this.setState({ edit: deeper.id })
+      });
+    }));
+    const changed = defs.filter((d) => idx(d) !== 0).length;
+    const pathOf = (sc) => chain(sc).reverse().filter((x) => x !== '전역' || sc === '전역').join(' › ');
+    const shown = defs.filter((d) => s.scope === 'all' || d.scope === s.scope);
+    const rows = shown.map((d) => {
+      const bad = conflictIds.has(d.id), ed = s.edit === d.id;
+      const k = cur(d)[0];
+      return {
+        id: d.id, action: d.action, path: pathOf(d.scope),
+        keyLabel: (bad ? '⚠ ' : '') + k + (d.stepwise ? ' · 단계별' : ''),
+        aria: d.action + ' 키 ' + k + (bad ? ' 충돌' : '') + ' — 바꾸기',
+        rowStyle: bad ? 'background: var(--bb);' : ed ? 'background: var(--sel);' : '',
+        keyStyle: 'font-family: \'IBM Plex Mono\', monospace; font-size: 12px; cursor: pointer; white-space: nowrap; border-radius: 4px; padding: 2px 8px; border: 1px solid ' + (bad ? 'var(--bl)' : ed ? 'var(--ac)' : 'var(--ln3)') + '; background: ' + (bad ? 'var(--pn)' : ed ? 'var(--acb)' : 'var(--bg)') + '; color: ' + (bad ? 'var(--rect)' : ed ? 'var(--act)' : 'var(--tx)') + ';',
+        edit: () => this.setState({ edit: d.id })
+      };
+    });
+    const ed = defs.find((d) => d.id === s.edit);
+    const editOpts = ed ? ed.opts.map((o, i) => {
+      const hit = defs.some((other) => clash(ed, o[1], other).length > 0);
+      return {
+        label: o[0] + (i === 0 ? ' · 기본' : '') + (hit ? ' · ⚠ 충돌' : ''),
+        cls: 'b s' + (idx(ed) === i ? ' on' : ''),
+        pick: () => this.setState({ pick: Object.assign({}, s.pick, { [ed.id]: i }), saved: false })
+      };
+    }) : [];
+    const scopeBtns = [['all', '전체']].concat(scopeOrder.map((x) => [x, x])).map(([v, label]) => ({
+      label, cls: 'b s' + (s.scope === v ? ' on' : ''), pick: () => this.setState({ scope: v })
+    }));
+    const I = (label, meta, key, sel) => ({
+      label, meta, key: key || '', hasKey: !!key,
+      style: 'display: flex; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 6px; font-size: 13px; background: ' + (sel ? 'var(--acb)' : 'transparent') + '; color: ' + (sel ? 'var(--act)' : 'var(--tx)') + ';'
+    });
+    const qdefs = [
+      ['주차 재생', [
+        { title: '카메라', items: [I('주차 BulletCam6 · 재생 (오늘)', '주차장 › 지상 A구역', 'Enter', true), I('주차 BulletCam7 · 재생', '주차장 › 지상 A구역'), I('그룹 주차 관제 · 재생 2×2', '3대')] },
+        { title: '동작', items: [I('재생 작업 공간으로', '', keyOf('ws.playback')), I('탭 주차장으로 이동', '탭', 'Alt+2')] }
+      ]],
+      ['어제 14:30', [
+        { title: '시각', items: [I('2026-10-22 14:30:00 재생', '그리드 카메라 4대', 'Enter', true), I('그 시각 ±5분 이벤트 검색', '이벤트 검색')] },
+        { title: '동작', items: [I('시각으로 이동', '재생', keyOf('pb.goto'))] }
+      ]],
+      ['순환', [
+        { title: '동작', items: [I('탭 순환 켜기 · 끄기', '라이브', keyOf('live.rotate'), true), I('순환 규칙 편집', '그리드 편집')] },
+        { title: '탭', items: [I('야간 순찰', '순환 · 30초'), I('주차장', '순환 · 15초')] }
+      ]],
+      ['정문 PTZ-09', []]
+    ];
+    const [q, groups] = qdefs[s.q];
+    const queries = qdefs.map(([label], i) => ({ label, cls: 'b s' + (s.q === i ? ' on' : ''), pick: () => this.setState({ q: i }) }));
+    const D = (name, use, st, ok) => ({ name, use, st, stStyle: 'font-size: 12px; white-space: nowrap; color: ' + (ok ? 'var(--okt)' : 'var(--tx3)') + ';' });
+    const devices = [D('USB 조이스틱', 'PTZ', '● 연결됨', true), D('CCTV 키보드', '카메라 번호 + MON', '○ 연결 안 됨', false), D('마우스 휠', '디지털 줌', '● 사용', true)];
+    const nC = conflicts.length;
+    return {
+      themeClass: 'th-' + s.theme, theme: s.theme, setTheme: (t) => this.setState({ theme: t }), yes: true,
+      q, groups, queries, devices, hasResults: groups.length > 0, noResults: groups.length === 0,
+      rows, scopeBtns, conflicts, conflictCount: nC, hasConflicts: nC > 0, noConflicts: nC === 0,
+      countLabel: '동작 ' + defs.length + ' · 바꾼 키 ' + changed,
+      changed, resetAsk: s.resetAsk, resetDisabled: changed ? 'false' : 'true',
+      askReset: () => { if (changed) this.setState({ resetAsk: true }); },
+      cancelReset: () => this.setState({ resetAsk: false }),
+      doReset: () => this.setState({ pick: {}, resetAsk: false, edit: '', saved: false }),
+      editing: !!ed, editAction: ed ? ed.action : '', editOpts,
+      stopEdit: () => this.setState({ edit: '' }),
+      saveDisabled: nC ? 'true' : 'false',
+      saveTitle: nC ? '충돌을 먼저 풀어야 저장할 수 있음' : '저장 (서버 · 사용자 화면 구성)',
+      save: () => { if (!nC) this.setState({ saved: true, edit: '' }); },
+      saveLabel: s.saved ? '✓ 저장됨 14:33' : nC ? '저장 안 됨' : '저장 전',
+      saveStyle: 'font-size: 12px; color: ' + (s.saved ? 'var(--okt)' : 'var(--tx3)') + ';'
+    };
+  }
+}
+</script>
+</body>
+</html>

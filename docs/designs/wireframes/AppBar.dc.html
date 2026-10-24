@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>앱 상단 바</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+@font-face{font-family:'Pretendard Variable';font-weight:45 920;font-style:normal;font-display:swap;src:url('https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/woff2/PretendardVariable.woff2') format('woff2-variations')}
+body{margin:0}
+.nvr-appbar button:focus-visible,.nvr-appbar a:focus-visible{outline:2px solid var(--ac, #4D9BFF);outline-offset:2px}
+</style>
+</helmet>
+<div class="nvr-appbar" style="position: relative; z-index: 40; font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; color: var(--tx, #E7EBF0); font-size: 13px;">
+  <div style="height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 10px 0 12px; background: var(--ch, #080A0D); border-bottom: 1px solid var(--ln, #232A34); flex-wrap: wrap;">
+    <span style="width: 18px; height: 18px; border-radius: 4px; background: var(--ac, #4D9BFF);"></span>
+    <b style="font-size: 13.5px;">NVR Client</b>
+    <span style="color: var(--tx3, #A3ADBA); font-size: 12px;">{{crumb}}</span>
+    <div style="flex-grow: 1;"></div>
+    <button onClick="{{toggleScope}}" aria-label="리소스 범위 바꾸기" style="font: inherit; font-size: 11.5px; border: 0; background: transparent; color: var(--tx3, #A3ADBA); cursor: pointer; padding: 4px 6px;">{{scopeLabel}} ⇄</button>
+    <sc-for list="{{badges}}" as="b" hint-placeholder-count="5">
+      <button onClick="{{b.open}}" aria-label="{{b.aria}}" style="{{b.style}}">
+        <span style="{{b.dot}}"></span>
+        <span style="color: var(--tx3, #A3ADBA);">{{b.k}}</span>
+        <span style="font-family: 'IBM Plex Mono', monospace; font-weight: 500;">{{b.v}}</span>
+      </button>
+    </sc-for>
+    <span style="width: 1px; height: 20px; background: var(--ln2, #2C3440); margin: 0 4px;"></span>
+    <div style="display: flex; border: 1px solid var(--ln2, #2C3440); border-radius: 6px; padding: 2px; gap: 2px;">
+      <button onClick="{{setDark}}" aria-label="다크 테마" aria-pressed="{{darkPressed}}" style="{{darkStyle}}">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"></path></svg>
+      </button>
+      <button onClick="{{setLight}}" aria-label="라이트 테마" aria-pressed="{{lightPressed}}" style="{{lightStyle}}">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg>
+      </button>
+    </div>
+    <button aria-label="사용자 메뉴" style="font: inherit; font-size: 12.5px; border: 0; background: transparent; color: var(--tx2, #C5CDD8); cursor: pointer; padding: 4px 8px;">admin ▾</button>
+    <span aria-hidden="true" style="display: flex; gap: 14px; color: var(--tx3, #A3ADBA); padding-left: 4px;"><span>—</span><span>□</span><span>✕</span></span>
+  </div>
+  <div style="min-height: 32px; display: flex; align-items: center; gap: 2px; padding: 0 8px; background: var(--tb, #161B22); border-bottom: 1px solid var(--ln, #232A34); flex-wrap: wrap;">
+    <sc-for list="{{menus}}" as="m" hint-placeholder-count="9">
+      <button style="font: inherit; font-size: 13px; border: 0; background: transparent; color: var(--tx, #E7EBF0); padding: 5px 10px; border-radius: 4px; cursor: pointer;">{{m}}</button>
+    </sc-for>
+    <div style="flex-grow: 1;"></div>
+    <sc-if value="{{showWs}}" hint-placeholder-val="{{true}}">
+      <div style="display: flex; background: var(--bg, #0B0E12); border: 1px solid var(--ln2, #2C3440); border-radius: 6px; padding: 2px; gap: 2px; margin: 3px 0;">
+        <sc-for list="{{ws}}" as="w" hint-placeholder-count="4">
+          <a href="{{w.href}}" style="{{w.style}}">{{w.label}}</a>
+        </sc-for>
+      </div>
+    </sc-if>
+  </div>
+  <sc-if value="{{resOpen}}" hint-placeholder-val="{{false}}">
+    <div role="dialog" aria-label="리소스 상태" style="position: absolute; right: 10px; top: 44px; width: 380px; max-width: calc(100% - 20px); background: var(--pn, #12161C); border: 1px solid var(--ln3, #5E6A7B); border-radius: 10px; box-shadow: 0 16px 36px var(--sh, rgba(0,0,0,0.55)); padding: 14px; box-sizing: border-box; display: flex; flex-direction: column; gap: 10px;">
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <b style="font-size: 14px;">리소스</b>
+        <div style="display: flex; border: 1px solid var(--ln2, #2C3440); border-radius: 6px; padding: 2px; gap: 2px;">
+          <button onClick="{{scopePc}}" style="{{pcStyle}}">이 PC</button>
+          <button onClick="{{scopeSrv}}" style="{{srvStyle}}">서버 NODE-A</button>
+        </div>
+        <div style="flex-grow: 1;"></div>
+        <button onClick="{{closeRes}}" aria-label="닫기" style="font: inherit; border: 0; background: transparent; color: var(--tx3, #A3ADBA); cursor: pointer; font-size: 15px;">✕</button>
+      </div>
+      <sc-for list="{{rows}}" as="r" hint-placeholder-count="5">
+        <div style="display: grid; grid-template-columns: 44px minmax(0, 1fr) 62px; gap: 4px 10px; align-items: center;">
+          <span style="font-weight: 600; font-size: 12.5px;">{{r.k}}</span>
+          <div style="height: 8px; background: var(--rs, #1C2530); border-radius: 4px; overflow: hidden;"><div style="{{r.bar}}"></div></div>
+          <span style="font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; text-align: right;">{{r.v}}</span>
+          <span></span>
+          <span style="grid-column: 2 / span 2; font-size: 11.5px; color: var(--tx3, #A3ADBA);">{{r.d}}</span>
+        </div>
+      </sc-for>
+      <div style="font-size: 11.5px; color: var(--tx3, #A3ADBA); border-top: 1px solid var(--ln, #232A34); padding-top: 8px;">70% 이상 주의(▲) · 90% 이상 위험(◆). 5초마다 갱신.</div>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"onTheme":{"editor":null},"active":{"editor":"enum","options":["live","playback","search","settings","none"],"default":"live"},"crumb":{"editor":null},"$preview":{"width":1440,"height":72}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { res: false, scope: 'pc', theme: null };
+  }
+  renderVals() {
+    const s = this.state;
+    const theme = this.props.theme ?? s.theme ?? 'dark';
+    const setT = (t) => { if (this.props.onTheme) this.props.onTheme(t); this.setState({ theme: t }); };
+    const data = {
+      pc: [
+        ['CPU', 18, '18%', '8코어 · 디코딩 스레드 4'],
+        ['GPU', 31, '31%', '하드웨어 디코더 12세션 · VRAM 2.1 / 8 GB'],
+        ['RAM', 39, '39%', '12.4 / 32 GB'],
+        ['디스크', 62, '62%', 'C: 41% · 내보내기 D: 62%'],
+        ['NET', 31, '312M', '수신 312 Mbps · 송신 2 Mbps · 1 GbE']
+      ],
+      srv: [
+        ['CPU', 23, '23%', '16코어 · 녹화 48 · 라이브 19'],
+        ['GPU', 0, '—', '사용 안 함(서버는 디코딩하지 않음)'],
+        ['RAM', 28, '28%', '18 / 64 GB'],
+        ['디스크', 88, '88%', '녹화 D: 72% · F: 88% · 이벤트 E: 31%'],
+        ['NET', 41, '408M', '수신 312 · 송신 96 Mbps · 10 GbE']
+      ]
+    };
+    const lvl = (p) => (p >= 90 ? 'crit' : p >= 70 ? 'warn' : 'ok');
+    const col = { ok: 'var(--ok, #36D399)', warn: 'var(--ev, #FFA53D)', crit: 'var(--rec, #FF5B52)' };
+    const list = data[s.scope];
+    const open = () => this.setState({ res: true });
+    const badges = list.map(([k, p, v]) => {
+      const l = lvl(p);
+      return {
+        k, v: v + (l === 'warn' ? ' ▲' : l === 'crit' ? ' ◆' : ''), open,
+        aria: k + ' ' + v + (l === 'ok' ? '' : l === 'warn' ? ' 주의' : ' 위험') + ' — 자세히 보기',
+        style: 'font: inherit; font-size: 12px; display: flex; align-items: center; gap: 5px; cursor: pointer; border-radius: 6px; padding: 3px 8px; border: 1px solid ' + (l === 'ok' ? 'var(--ln2, #2C3440)' : l === 'warn' ? 'var(--wl, #7A5320)' : 'var(--bl, #6A2E2E)') + '; background: ' + (l === 'ok' ? 'transparent' : l === 'warn' ? 'var(--wb, #2B2010)' : 'var(--bb, #2A1515)') + '; color: var(--tx, #E7EBF0);',
+        dot: 'width: 6px; height: 6px; border-radius: 50%; background: ' + col[l] + ';'
+      };
+    });
+    const rows = list.map(([k, p, v, d]) => ({
+      k, v, d,
+      bar: 'height: 8px; width: ' + p + '%; background: ' + (lvl(p) === 'ok' ? 'var(--ac, #4D9BFF)' : col[lvl(p)]) + ';'
+    }));
+    const segBtn = (on) => 'font: inherit; font-size: 12px; border: 0; border-radius: 4px; padding: 4px 9px; cursor: pointer; display: flex; align-items: center; background: ' + (on ? 'var(--acb, #1E3A5F)' : 'transparent') + '; color: ' + (on ? 'var(--act, #FFFFFF)' : 'var(--tx3, #A3ADBA)') + ';';
+    const active = this.props.active ?? 'live';
+    const ws = [['live', '라이브', 'Main.dc.html'], ['playback', '재생', 'Playback.dc.html'], ['search', '이벤트 검색', 'EventSearch.dc.html'], ['settings', '설정', 'CameraSettings.dc.html']].map(([id, label, href]) => ({
+      label, href,
+      style: 'font-size: 12.5px; text-decoration: none; border-radius: 4px; padding: 4px 12px; background: ' + (active === id ? 'var(--acb, #1E3A5F)' : 'transparent') + '; color: ' + (active === id ? 'var(--act, #FFFFFF)' : 'var(--tx2, #C5CDD8)') + '; font-weight: ' + (active === id ? '600' : '400') + ';'
+    }));
+    return {
+      crumb: this.props.crumb ?? '관제센터 A',
+      badges, rows, ws, showWs: active !== 'none',
+      menus: ['파일', '보기', '카메라', '재생', '이벤트', '도구', '관리', '창', '도움말'],
+      scopeLabel: s.scope === 'pc' ? '이 PC' : '서버',
+      toggleScope: () => this.setState({ scope: s.scope === 'pc' ? 'srv' : 'pc' }),
+      scopePc: () => this.setState({ scope: 'pc' }), scopeSrv: () => this.setState({ scope: 'srv' }),
+      pcStyle: segBtn(s.scope === 'pc'), srvStyle: segBtn(s.scope === 'srv'),
+      resOpen: s.res, closeRes: () => this.setState({ res: false }),
+      setDark: () => setT('dark'), setLight: () => setT('light'),
+      darkStyle: segBtn(theme === 'dark'), lightStyle: segBtn(theme === 'light'),
+      darkPressed: theme === 'dark' ? 'true' : 'false', lightPressed: theme === 'light' ? 'true' : 'false'
+    };
+  }
+}
+</script>
+</body>
+</html>

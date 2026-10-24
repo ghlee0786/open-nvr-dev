@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>스토리보드 SB5–SB8</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0B0E12}
+a{color:#7DB5FF}a:hover{color:#A9CDFF}
+</style>
+</helmet>
+<div style="width: 100%; min-height: 2200px; background: #0B0E12; color: #E7EBF0; font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; font-size: 13px; padding: 24px; box-sizing: border-box; display: flex; flex-direction: column; gap: 28px;">
+  <sc-for list="{{flows}}" as="f" hint-placeholder-count="4">
+    <div style="display: flex; flex-direction: column; gap: 10px;">
+      <div style="display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; border-bottom: 1px solid #262D37; padding-bottom: 8px;">
+        <span style="background: #B48CFF; color: #120A1E; font: 600 12px 'IBM Plex Mono', monospace; border-radius: 4px; padding: 2px 8px;">{{f.id}}</span>
+        <b style="font-size: 17px;">{{f.title}}</b>
+        <span style="color: #A3ADBA;">{{f.actor}}</span>
+        <span style="color: #C5CDD8; flex-basis: 100%;">{{f.goal}}</span>
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(212px, 1fr)); gap: 10px;">
+        <sc-for list="{{f.frames}}" as="fr" hint-placeholder-count="6">
+          <div style="{{fr.card}}">
+            <div style="display: flex; gap: 6px; align-items: center;">
+              <span style="font-family: 'IBM Plex Mono', monospace; font-weight: 600; color: #A9CDFF;">{{fr.n}}</span>
+              <b style="font-size: 12.5px;">{{fr.title}}</b>
+            </div>
+            <div style="position: relative; height: 112px; background: #0E1218; border: 1px solid #2C3440; border-radius: 4px; display: grid; grid-template-columns: 22% minmax(0, 1fr) 22%; grid-template-rows: 9px minmax(0, 1fr) 16px; gap: 2px; padding: 2px; box-sizing: border-box; overflow: hidden;">
+              <div style="{{fr.top}}"></div>
+              <div style="{{fr.left}}">{{fr.lLeft}}</div>
+              <div style="{{fr.center}}">{{fr.lCenter}}</div>
+              <div style="{{fr.right}}">{{fr.lRight}}</div>
+              <div style="{{fr.bottom}}">{{fr.lBottom}}</div>
+              <sc-if value="{{fr.modal}}" hint-placeholder-val="{{false}}">
+                <div style="position: absolute; inset: 0; background: rgba(4,6,9,0.6); display: flex; align-items: center; justify-content: center;">
+                  <div style="width: 66%; height: 64%; background: #1E3A5F; border: 1px solid #4D9BFF; border-radius: 4px; display: flex; align-items: center; justify-content: center; text-align: center; font-size: 10.5px; padding: 4px; box-sizing: border-box;">{{fr.modalLabel}}</div>
+                </div>
+              </sc-if>
+              <sc-if value="{{fr.toast}}" hint-placeholder-val="{{false}}">
+                <div style="position: absolute; right: 4px; top: 13px; max-width: 70%; background: #3A2A12; border: 1px solid #FFA53D; border-radius: 3px; font-size: 10px; padding: 2px 5px; color: #FFE1BD;">{{fr.toastLabel}}</div>
+              </sc-if>
+            </div>
+            <div style="font-size: 12px; color: #E7EBF0; line-height: 1.55;">{{fr.desc}}</div>
+            <div style="font-size: 11px; color: #A3ADBA; font-family: 'IBM Plex Mono', monospace; line-height: 1.5; word-break: break-word;">{{fr.api}}</div>
+            <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: auto;">
+              <sc-for list="{{fr.refs}}" as="rf" hint-placeholder-count="1"><span style="background: #4D9BFF; color: #08111E; font: 600 10px 'IBM Plex Mono', monospace; border-radius: 3px; padding: 1px 4px;">{{rf}}</span></sc-for>
+              <sc-if value="{{fr.isErr}}" hint-placeholder-val="{{false}}"><span style="background: #6A2E2E; color: #FFD6D3; font: 600 10px 'IBM Plex Mono', monospace; border-radius: 3px; padding: 1px 4px;">예외</span></sc-if>
+            </div>
+          </div>
+        </sc-for>
+      </div>
+    </div>
+  </sc-for>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":2200}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const base = 'border-radius: 2px; font-size: 9.5px; display: flex; align-items: center; justify-content: center; text-align: center; overflow: hidden; padding: 1px; line-height: 1.2;';
+    const off = 'background: #161B22; color: transparent;';
+    const on = 'background: #1E3A5F; border: 1px solid #4D9BFF; color: #FFFFFF;';
+    const warn = 'background: #3A2A12; border: 1px solid #FFA53D; color: #FFE1BD;';
+    const F = (n, title, focus, label, desc, api, refs, opts) => {
+      const o = opts || {};
+      const reg = (k) => base + (focus === k ? (o.warn ? warn : on) : off);
+      return {
+        n, title, desc, api, refs,
+        top: 'grid-column: 1 / span 3; ' + reg('top'),
+        left: reg('left'), center: reg('center'), right: reg('right'),
+        bottom: 'grid-column: 1 / span 3; ' + reg('bottom'),
+        lLeft: focus === 'left' ? label : '', lCenter: focus === 'center' ? label : '', lRight: focus === 'right' ? label : '', lBottom: focus === 'bottom' ? label : '',
+        modal: focus === 'modal', modalLabel: focus === 'modal' ? label : '',
+        toast: !!o.toast, toastLabel: o.toast || '',
+        isErr: !!o.err,
+        card: 'display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 6px; background: #12161C; border: 1px solid ' + (o.err ? '#6A2E2E' : '#232A34') + ';'
+      };
+    };
+    const flows = [
+      {
+        id: 'SB5', title: 'Active 서버 장애 → 자동 전환 → 복구', actor: '시스템 · 관제요원 · 관리자',
+        goal: '목표: NODE-A 가 꺼지면 NODE-B 가 녹화를 이어받는다(장애 조치 공백 약 8~10초 · 이중 녹화 0초). 클라이언트는 로그인 화면을 거치지 않고 자동 재로그인하며, B 가 녹화한 구간 · 대장 · 잠금은 A 복구 뒤에도 그대로 보인다.',
+        frames: [
+          F('1', 'NODE-A 정지', 'top', 'NODE-B 로 전환 중…', '전원 장애라 RST 가 오지 않는다. 클라이언트는 REST 3초 · SSE 5초 · Media PING 6초 무응답으로 끊김을 알아채고 상단 전환 배너를 띄운다. 타일은 마지막 프레임 정지 + 흐림(T12).', 'REST 3초 · SSE 5초 · PING 6초 무응답 → cluster.nodes 차례로 시도', ['S1-17', 'T12'], { warn: true, err: true }),
+          F('2', 'NODE-B 승격', 'center', '임대 만료 + 증인 ✓ → epoch 7 → 8', '공백 약 8~10초(계산 5.5~10.5초) = 임대 만료 5.5 + 획득 0.3 + 승격 0.7 + 재연결 0.6 + 첫 IDR 1초(하트비트 3회 실패는 임대 안에 겹침). 이중 녹화 6대는 공백 0.', 'heartbeat ×3 실패 → lease 만료 → witness(expect 7) → epoch 8 → RTSP → FIRST_KEYFRAME', ['S14-01', 'S14-02', 'S14-05']),
+          F('3', '자동 재로그인', 'top', 'NODE-B 로 전환됨', '세션 재개 자격(메모리 보관)으로 B 에 자동 재로그인. 로그인 화면으로 떨어지지 않고 탭 · 라이브 · 재생이 그대로 이어진다. 배너가 "전환됨 · 공백 최대 n초(실측)" 로 바뀐 뒤 사라짐.', 'POST /auth/resume {resume_token} (B, epoch 8) · Media HELLO · SSE 재구독', ['S0-01', 'S1-17'], { toast: 'NODE-B(Active, epoch 8)로 전환됨 · 공백 최대 9초' }),
+          F('4', '재인증 요구', 'modal', '현재 화면 위 재인증 카드', '재개 자격이 만료 · 거부되면 화면 배치를 유지한 채 비밀번호만 다시 묻는다. 라이브는 계속 보이고 조작만 잠김.', 'POST /auth/resume → 401 {code:"resume_expired"} → POST /auth/login', ['S0-01', 'S0-02'], { err: true }),
+          F('5', '공백 표시', 'bottom', '⚠ 장애 공백 9초(실측) · 백필 예정', '레인에 장애 공백(경고 기호 · 원인 링크)으로 표시, 스케줄 외 · 권한 밖과 무늬가 다르다. A 에 열려 있던 마지막 세그먼트(최대 4초)는 A 복구 스캔 뒤 보인다. Profile G 카메라는 엣지 백필 예정(2단계).', 'timeline gap_reason:"failure" · ONVIF Replay(2단계)', ['S4-11', 'S18-01']),
+          F('6', 'NODE-A 복구 · 되돌림', 'modal', '되돌림 확인 · 겹침 30초', 'A 는 더 큰 epoch(8)를 보고 Standby 로 참여해 oplog 를 따라잡는다. 관리자가 확인 대화 상자(예상 공백 0 · 겹침 30초)에서 수동 되돌림.', 'GET /cluster/oplog?after= · POST /cluster/switchover', ['S14-05', 'S14-06']),
+          F('7', 'B 재임 구간 보기', 'bottom', '녹화 위치 표 · A 와 B 구간 이어짐', '녹화 위치 표가 구간마다 어느 노드에 있는지 알려 준다. 재생 · 다운로드는 B 구간을 B 에서 받고, B 에서 만든 북마크 · 잠금 · 반출 대장은 nvr.db 복제로 A 에서도 보인다. B 가 꺼져 있으면 레인에 "다른 노드에 있음".', 'recording_locations · GET /cameras/{id}/media-endpoint → endpoints[{node_id,from_us,to_us}] · oplog(bookmarks · exports)', ['S4-11', 'S21', 'S23-03'])
+        ]
+      },
+      {
+        id: 'SB6', title: '권한이 제한된 사용자의 하루', actor: '정문 관제요원 박관제(사용자 정의 프로파일 "정문 관제" · 재생 72시간)',
+        goal: '목표: 권한 프로파일이 화면 · API · 영상 모든 곳에서 같은 결과를 내고, 권한 회수는 서버가 강제하며, 거부도 기록된다.',
+        frames: [
+          F('1', '로그인', 'left', '정문 지역만 보임', '트리 · 검색 · E-map · 이벤트 목록에 권한 있는 카메라만 나온다.', 'GET /api/v1/cameras (서버가 거름)', ['S12-04']),
+          F('2', '재생 거부', 'center', '101호 재생 거부', '기본 관제요원에는 재생이 없어 이 사용자는 정의 프로파일을 쓴다. BulletCam1 은 라이브만 허용, 재생을 열면 거부 안내. 감사 로그에 실패로 남음.', 'Media ERROR forbidden · audit', ['S12-06', 'S20-01'], { err: true }),
+          F('3', '72시간 제한', 'top', '달력 회색', '72시간 이전 날짜 비활성 · 타임라인 회색. 재생 중 경계를 넘으면 서버가 GAP 을 보내 멈춘다.', 'calendar · playback_limit_hours · Media GAP', ['S4-02']),
+          F('4', 'PTZ 잠김', 'right', '김관제(60) 제어 중', 'PTZ 우선순위 50 → 더 높은 사용자가 제어 중이면 잠김 표시 · 남은 시간.', 'PTZ lock · priority', ['S1-15']),
+          F('5', '권한 회수 · 서버 강제', 'center', '타일 닫힘 · 알림', '관리자가 확인 단계를 거쳐 프로파일을 저장하면 서버가 이 사용자의 열린 Media 세션을 직접 끊는다. 클라이언트는 SSE 를 받아 트리를 고치고 알린다(클라이언트가 응답하지 않아도 영상은 멈춤).', 'Media ERROR {code:"revoked"} (서버가 닫음) · SSE {type:"perm_changed"}', ['S12', 'S12-06'], { toast: '권한이 바뀌어 영상 1개를 닫았습니다' }),
+          F('6', '계정 비활성', 'modal', '퇴사 처리 · 모든 관제석 로그아웃', '계정을 비활성하면 서버가 REST 토큰 · 재개 자격을 폐기하고 열린 Media 세션을 모두 닫는다. 그 사용자의 모든 관제석이 즉시 로그인 화면으로. 감사 기록.', 'PATCH /users/{id} {disabled:true} → 토큰 폐기 · Media ERROR {code:"revoked"} · audit', ['S12-01', 'S0'], { err: true })
+        ]
+      },
+      {
+        id: 'SB7', title: '멀티 모니터 · 재시작 복원', actor: '관제요원 김관제',
+        goal: '목표: 분리한 창이 기억한 모니터로 돌아오고, 모니터 구성이 바뀌어도 잃어버리는 창이 없다.',
+        frames: [
+          F('1', '분리', 'right', '모니터 2 · 전체 화면', '탭 오른쪽 클릭 → 모니터 2 로 보내기(Ctrl+Shift+→).', 'layout.windows[]', ['S3-03']),
+          F('2', '분리 창 편집', 'right', '카메라 끌어 놓기', '메인 창의 트리에서 분리 창으로 끌어 놓기 가능 · 자동 저장.', 'PUT /me/layout', ['S1-13']),
+          F('3', '재시작', 'center', '같은 모니터 · 전체 화면', '프로그램 종료 후 다시 켜면 시리얼로 모니터를 찾아 그대로 복원.', 'GET /me/layout', ['S3-04']),
+          F('4', '모니터 하나 없음', 'center', '주 모니터 · 창 모드', '모니터 3 이 빠졌으면 그 창은 주 모니터에 창 모드로 열고 알린다.', '', ['S3-02'], { err: true, toast: '분리 창 1개를 주 모니터로 옮김' }),
+          F('5', '포커스 기준 단축키', 'right', 'Ctrl+4 → 분리 창만', '단축키는 포커스가 있는 창에 적용. 명령 팔레트도 그 창 기준.', 'ActionRegistry scope', ['S15'])
+        ]
+      },
+      {
+        id: 'SB8', title: '탭 순환 · 이벤트 시 정지 · 끊김 없는 전환', actor: '야간 관제요원',
+        goal: '목표: 무인에 가까운 순환 감시 중에도 이벤트를 놓치지 않고, 탭이 바뀔 때 검은 화면이 보이지 않는다.',
+        frames: [
+          F('1', '순환 시작', 'top', 'Ctrl+R · 15초', '순환에 포함된 탭을 차례로. 진행 표시줄과 다음 탭 이름 표시.', 'layout.live.rotation', ['S1-05', 'S2-06']),
+          F('2', '미리 연결', 'center', '다음 탭 2초 전 연결', '다음 탭 카메라의 라이브(서브)를 2초 전에 열고 디코딩을 시작 → 전환 순간 바로 영상(서버 GOP 캐시).', 'Media OPEN_LIVE(prefetch)', ['S7-03']),
+          F('3', '이벤트 → 정지', 'center', '이벤트 탭으로 · 강조', '이벤트가 오면 순환 정지, 이벤트 카메라가 있는 탭으로 이동 · 타일 강조. 알람이면 지정한 알람 모니터에 띄우고(없으면 주 창 팝업) 순환 창은 덮어쓰지 않는다.', 'SSE event', ['S1-11', 'S16-05'], { toast: '순환 정지 · 모션 · 로비 DomeCam1' }),
+          F('4', '재개 조건', 'top', '미처리 심각 알람 0 + 30초', '미처리(open) 심각 알람이 남아 있으면 재개하지 않는다. 모두 처리됐고 입력이 30초 없으면 순환 재개.', 'alarms.open(severity=critical) == 0', ['S2-06', 'S16-01']),
+          F('5', '부하 관리', 'bottom', '서브 스트림 · I-frame', '순환 탭은 서브 스트림 고정. 디코더 과부하면 I-frame 전용으로 낮추고 상태 표시줄에 표시.', '', ['S18-06'], { warn: true }),
+          F('6', '유휴 → 조작 잠금', 'modal', '조작 잠금 · 영상 · 알람 계속', '관제석은 유휴 30분이면 조작 잠금: 라이브 · 알람 표시와 소리는 그대로, 조작할 때만 비밀번호. 사무실 PC 는 화면 잠금. 잠금 · 해제는 감사에.', 'policy.lock_mode = operate|screen (관제석별) · audit', ['S12-05', 'S0'])
+        ]
+      }
+    ];
+    return { flows };
+  }
+}
+</script>
+</body>
+</html>

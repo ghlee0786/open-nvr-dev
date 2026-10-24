@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>S5 내보내기</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.th-dark{--bg:#0B0E12;--ch:#080A0D;--pn:#12161C;--tb:#161B22;--rs:#1C2530;--ln:#232A34;--ln2:#2C3440;--ln3:#5E6A7B;--tx:#E7EBF0;--tx2:#C5CDD8;--tx3:#A3ADBA;--tx4:#87919F;--ac:#4D9BFF;--acb:#1E3A5F;--act:#FFFFFF;--inv:#08111E;--sel:#1B2533;--rec:#FF5B52;--rect:#FF8A82;--ev:#FFA53D;--evt:#FFC27A;--ok:#36D399;--okt:#8CF0C4;--okb:#123326;--wb:#2B2010;--wl:#7A5320;--bb:#2A1515;--bl:#6A2E2E;--pu:#B48CFF;--sh:rgba(0,0,0,0.55);--lane:#4A7DB8;--laneev:#E8912D;--hatch1:#161B22;--hatch2:#1C222B}
+.th-light{--bg:#EDF0F4;--ch:#FFFFFF;--pn:#FFFFFF;--tb:#F6F8FA;--rs:#EEF2F6;--ln:#DDE3E9;--ln2:#CBD3DB;--ln3:#808B97;--tx:#15202B;--tx2:#34424F;--tx3:#55626F;--tx4:#5F6B78;--ac:#1A66D1;--acb:#DCE9FB;--act:#0B3D91;--inv:#FFFFFF;--sel:#E6EFFC;--rec:#D93A32;--rect:#C0362F;--ev:#BD7010;--evt:#9A5800;--ok:#1A8F59;--okt:#12704A;--okb:#E3F6EC;--wb:#FFF4E0;--wl:#E9B66B;--bb:#FDECEC;--bl:#EBA3A0;--pu:#7C4DDB;--sh:rgba(16,24,40,0.18);--lane:#2F6BC4;--laneev:#C2661C;--hatch1:#EEF2F6;--hatch2:#DDE3E9}
+.b{font-family:inherit;font-size:12.5px;border:1px solid var(--ln2);background:var(--pn);color:var(--tx);border-radius:6px;padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;box-sizing:border-box}
+.b.p{background:var(--ac);border-color:var(--ac);color:var(--inv);font-weight:600}
+.b.on{background:var(--acb);border-color:var(--ac);color:var(--act);font-weight:600}
+.b.g{border-color:transparent;background:transparent;color:var(--tx2)}
+.b.i{padding:0;width:30px;height:30px;justify-content:center}
+.b.s{padding:4px 8px;font-size:12px}
+.b.d{background:var(--bb);border-color:var(--bl);color:var(--rect)}
+.in{font-family:inherit;font-size:13px;background:var(--bg);color:var(--tx);border:1px solid var(--ln3);border-radius:6px;padding:7px 9px;box-sizing:border-box}
+.ph{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ln);font-weight:600}
+.mut{color:var(--tx3)}
+.chip{font-size:11.5px;border:1px solid var(--ln2);border-radius:999px;padding:2px 9px;color:var(--tx2)}
+.chip.on{background:var(--acb);border-color:var(--ac);color:var(--act)}
+.seg{display:flex;background:var(--bg);border:1px solid var(--ln2);border-radius:7px;padding:2px;gap:2px}
+.seg>*{font-family:inherit;font-size:12.5px;border:0;border-radius:5px;padding:5px 12px;background:transparent;color:var(--tx3);cursor:pointer;flex-grow:1}
+.seg>.on{background:var(--acb);color:var(--act);font-weight:600}
+.mono{font-family:'IBM Plex Mono',monospace}
+.lb{display:flex;align-items:center;gap:6px;color:var(--tx2);font-size:12px}
+a{color:var(--ac)}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+</style>
+</helmet>
+<div class="{{themeClass}}" style="width: 100%; min-height: 900px; display: flex; flex-direction: column; background: var(--bg); color: var(--tx); font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; font-size: 13px;">
+  <dc-import name="AppBar" theme="{{theme}}" on-theme="{{setTheme}}" active="playback" crumb="관제센터 A › 재생 › 내보내기" hint-size="100%,72px"></dc-import>
+
+  <div style="position: relative; flex-grow: 1; display: flex; justify-content: center; align-items: flex-start; padding: 24px 16px; box-sizing: border-box;">
+    <div aria-hidden="true" style="position: absolute; inset: 0; display: grid; gap: 2px; padding: 2px; background: #05070A; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr));">
+      <sc-for list="{{backTiles}}" as="bt" hint-placeholder-count="4">
+        <div style="position: relative; overflow: hidden; background: #0E1218;">
+          <svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" style="position: absolute; inset: 0; width: 100%; height: 100%;">
+            <rect width="320" height="180" fill="#10161D"></rect><rect y="78" width="320" height="102" fill="#141A22"></rect>
+            <path d="M160 78L0 180M160 78L90 180M160 78L230 180M160 78L320 180" stroke="#232D39"></path>
+            <rect x="{{bt.ox}}" y="40" width="44" height="70" fill="#18202A" stroke="#2E3A48"></rect>
+          </svg>
+          <span style="position: absolute; left: 8px; top: 6px; color: #E7EBF0; font-size: 12px;">{{bt.label}}</span>
+        </div>
+      </sc-for>
+      <div style="position: absolute; inset: 0; background: rgba(3,5,8,0.66);"></div>
+    </div>
+
+    <div role="dialog" aria-label="영상 내보내기" style="position: relative; width: 100%; max-width: 1000px; background: var(--pn); border: 1px solid var(--ln3); border-radius: 10px; box-shadow: 0 20px 48px var(--sh); display: flex; flex-direction: column;">
+      <div style="display: flex; align-items: center; gap: 10px; padding: 10px 12px 10px 18px; border-bottom: 1px solid var(--ln); flex-wrap: wrap;">
+        <b style="font-size: 15px;">영상 내보내기</b>
+        <dc-import name="Help" heading="S5 영상 내보내기" body="재생 중인 구간을 파일로 만듭니다. 서버가 작업을 만들고, 창을 닫아도 작업은 계속됩니다." detail="열기: 재생 화면 [내보내기] 또는 X. 필요 권한: 카메라별 EXPORT. 같은 서버 작업을 날짜 · 시각으로 고르는 화면은 녹화 다운로드(S23)입니다. 완료 알림은 알림 센터로 옵니다." hint-size="18px,18px"></dc-import>
+        <div class="seg" style="margin-left: 8px;">
+          <button onClick="{{tabNew}}" class="{{tabNewCls}}">새 내보내기</button>
+          <button onClick="{{tabReq}}" class="{{tabReqCls}}">반출 요청 <span class="mono">{{waitCount}}</span></button>
+        </div>
+        <div style="flex-grow: 1;"></div>
+        <a href="Playback.dc.html" class="b g i" aria-label="닫기" title="닫기 (Esc)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg></a>
+      </div>
+
+      <sc-if value="{{isNew}}" hint-placeholder-val="{{true}}">
+        <div style="display: flex; flex-wrap: wrap;">
+          <div style="flex: 999 1 520px; min-width: 0; padding: 16px 18px; display: flex; flex-direction: column; gap: 16px;">
+
+            <div style="display: flex; flex-direction: column; gap: 8px;">
+              <span class="lb"><b style="color: var(--tx);">구간</b>
+                <dc-import name="Help" heading="S5-01 구간" body="시작 · 끝 시각을 입력하거나 재생 타임라인에서 끌어 고릅니다." detail="Shift+드래그 = 타임라인에서 구간 지정. 레인은 고른 카메라의 실제 녹화입니다. 공백(장애) · 스케줄 외 · 권한 밖은 파일에 들어가지 않고, 공백 자리에서 파일이 나뉩니다. 계산 중에는 레인 대신 계산 중…, 서버에 닿지 않으면 예상 불가 · 다시 계산이 보입니다." hint-size="18px,18px"></dc-import>
+              </span>
+              <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                <label for="ex-from" class="mut" style="font-size: 12px;">시작</label>
+                <input id="ex-from" class="in mono" value="2026-10-23 14:03:00" style="width: 180px;">
+                <label for="ex-to" class="mut" style="font-size: 12px;">끝</label>
+                <input id="ex-to" class="in mono" value="2026-10-23 14:08:00" style="width: 180px;">
+                <span class="chip">5분</span>
+              </div>
+              <div style="display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; background: var(--bg); border: 1px solid var(--ln); border-radius: 6px;">
+                <sc-for list="{{lanes}}" as="l" hint-placeholder-count="2">
+                  <div style="display: flex; align-items: center; gap: 8px;">
+                    <span style="width: 120px; flex-shrink: 0; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{l.name}}</span>
+                    <div style="position: relative; flex-grow: 1; height: 10px; border-radius: 2px; background: var(--rs);">
+                      <sc-for list="{{l.spans}}" as="sp" hint-placeholder-count="2"><div style="{{sp}}"></div></sc-for>
+                    </div>
+                    <span class="mut" style="width: 120px; flex-shrink: 0; font-size: 11.5px; text-align: right;">{{l.sum}}</span>
+                  </div>
+                </sc-for>
+                <sc-if value="{{noCam}}" hint-placeholder-val="{{false}}">
+                  <span class="mut" style="font-size: 12px; padding: 4px 0;">카메라를 하나 이상 고르세요</span>
+                </sc-if>
+                <div style="display: flex; gap: 12px; flex-wrap: wrap; font-size: 11px; color: var(--tx3); padding-top: 2px;">
+                  <span><span style="display: inline-block; width: 12px; height: 8px; background: var(--lane); border-radius: 2px;"></span> 녹화</span>
+                  <span><span style="display: inline-block; width: 12px; height: 8px; background: repeating-linear-gradient(135deg, var(--bb) 0 2px, var(--rec) 2px 3px); border-radius: 2px;"></span> 공백 ✕</span>
+                  <span><span style="display: inline-block; width: 12px; height: 8px; background: var(--rs); border: 1px dashed var(--ln3); box-sizing: border-box; border-radius: 2px;"></span> 스케줄 외</span>
+                  <span><span style="display: inline-block; width: 12px; height: 8px; background: var(--ln3); border-radius: 2px;"></span> 권한 밖</span>
+                </div>
+              </div>
+            </div>
+
+            <div style="display: flex; flex-direction: column; gap: 6px;">
+              <span class="lb"><b style="color: var(--tx);">카메라</b><span class="mut">재생 중 4대</span></span>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <sc-for list="{{camOpts}}" as="c" hint-placeholder-count="4">
+                  <button role="checkbox" aria-checked="{{c.aria}}" onClick="{{c.toggle}}" class="{{c.cls}}"><span style="{{c.box}}">{{c.mark}}</span>{{c.name}}</button>
+                </sc-for>
+              </div>
+            </div>
+
+            <div style="display: flex; flex-direction: column; gap: 6px;">
+              <span class="lb"><b style="color: var(--tx);">형식</b>
+                <dc-import name="Help" heading="S5-03 형식" body="원본은 저장된 암호화 세그먼트를 그대로 묶고, MP4 는 복호화해 어느 재생기에서나 열리게 합니다." detail="원본: .nvb 세그먼트 + 내보내기 비밀번호로 다시 감싼 키 + 전용 재생기(NVRPlayer.exe) + SHA-256 무결성 목록. 받는 쪽에는 비밀번호를 따로 전달합니다. 전용 재생기도 TTA 시험 대상 장비의 일부입니다. MP4: 기본은 재인코딩 없는 리먹스(화질 손실 없음). 복호화 반출이므로 사유 필수, 관리자 설정에 따라 결재(export.approve)를 거칩니다." hint-size="18px,18px"></dc-import>
+              </span>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <sc-for list="{{formats}}" as="f" hint-placeholder-count="2">
+                  <button role="radio" aria-checked="{{f.aria}}" onClick="{{f.pick}}" style="{{f.style}}"><b>{{f.label}}</b><span class="mut" style="font-size: 12px;">{{f.sub}}</span></button>
+                </sc-for>
+              </div>
+            </div>
+
+            <div style="display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-start;">
+              <sc-if value="{{isNvb}}" hint-placeholder-val="{{false}}">
+                <div style="display: flex; flex-direction: column; gap: 6px; flex: 1 1 220px;">
+                  <label for="ex-pw" class="lb">내보내기 비밀번호</label>
+                  <input id="ex-pw" class="in" type="password" value="xxxxxxxxxx">
+                  <span class="mut" style="font-size: 11.5px;">받는 쪽에 따로 전달</span>
+                </div>
+              </sc-if>
+              <div style="display: flex; flex-direction: column; gap: 6px; flex: 1 1 320px;">
+                <span class="lb">가림 · 워터마크
+                  <dc-import name="Help" heading="S5-04 가림 · 워터마크" body="가림 · 워터마크는 영상 픽셀을 바꾸므로 그 작업만 디코딩 · 재인코딩합니다." detail="켜지 않으면 MP4 는 리먹스로 빠르게 만들어집니다. 켜면 export 워커가 디코딩 · 재인코딩하며, 시간이 더 걸리고 화질이 약간 떨어집니다. 가림을 적용하지 못하면 작업을 실패로 끝내고 원본을 대신 내보내지 않습니다. 원본 형식에는 넣을 수 없습니다. 얼굴 · 번호판 자동 가림은 2단계 기능입니다. 정보주체 열람 요구에는 제3자 가림이 필요합니다." hint-size="18px,18px"></dc-import>
+                </span>
+                <sc-if value="{{isMp4}}" hint-placeholder-val="{{true}}">
+                  <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                    <div class="seg" role="radiogroup" aria-label="가림">
+                      <sc-for list="{{maskOpts}}" as="m" hint-placeholder-count="3"><button onClick="{{m.pick}}" class="{{m.cls}}" title="{{m.title}}" aria-disabled="{{m.dis}}" style="{{m.style}}">{{m.label}}</button></sc-for>
+                    </div>
+                    <button role="checkbox" aria-checked="{{wmAria}}" onClick="{{toggleWm}}" class="{{wmCls}}"><span style="{{wmBox}}">{{wmMark}}</span>워터마크</button>
+                  </div>
+                  <div style="{{pathStyle}}">
+                    <span style="font-weight: 600;">{{pathLabel}}</span><span>{{pathSub}}</span>
+                  </div>
+                </sc-if>
+                <sc-if value="{{isNvb}}" hint-placeholder-val="{{false}}">
+                  <span class="mut" style="font-size: 12px; padding: 6px 0;">원본 형식 — 가림 · 워터마크 없음</span>
+                </sc-if>
+              </div>
+            </div>
+
+            <div style="display: flex; gap: 14px; flex-wrap: wrap;">
+              <div style="display: flex; flex-direction: column; gap: 6px; flex: 1 1 200px;">
+                <label for="ex-kind" class="lb">반출 종류</label>
+                <select id="ex-kind" class="in"><option>수사기관 제공</option><option>일반 반출</option><option>정보주체 열람 요구</option></select>
+              </div>
+              <div style="display: flex; flex-direction: column; gap: 6px; flex: 999 1 320px;">
+                <span class="lb"><label for="ex-reason">반출 사유</label><span style="color: var(--rect);">필수</span>
+                  <dc-import name="Help" heading="S5-05 반출 사유" body="사유는 반출 대장에 남고, 결재자와 감사자가 봅니다." detail="열람 요구는 접수 번호를 적으면 증거 보존(S21)의 요구 건과 이어집니다. 대장의 요청 · 결재 · 종결은 이 창과 S23 · S21 에서 하고, 감사 화면(S20)은 조회만 합니다." side="left" hint-size="18px,18px"></dc-import>
+                </span>
+                <input id="ex-reason" class="in" value="경찰서 수사 협조 요청(공문 2026-1023-17호) — 정문 차량 출입 확인">
+              </div>
+            </div>
+          </div>
+
+          <div style="flex: 1 1 290px; min-width: 0; background: var(--tb); border-left: 1px solid var(--ln); padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; border-bottom-right-radius: 10px;">
+            <span style="display: flex; align-items: center; gap: 6px; font-weight: 600;">요약
+              <dc-import name="Help" heading="S5-06 요약" body="고른 조건으로 서버가 계산한 예상치입니다." detail="무결성: 세그먼트별 GCM 태그 + SHA-256 목록. 결재가 필요한 반출은 승인 전에는 파일을 받을 수 없습니다. 본인 요청은 본인이 결재할 수 없습니다." side="left" hint-size="18px,18px"></dc-import>
+            </span>
+            <div style="display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; font-size: 12.5px;">
+              <span class="mut">카메라</span><span>{{sumCams}}</span>
+              <span class="mut">세그먼트</span><span>{{sumSegs}}</span>
+              <span class="mut">예상 크기</span><span>{{sumSize}}</span>
+              <span class="mut">처리</span><span style="{{sumPathStyle}}">{{sumPath}}</span>
+              <span class="mut">무결성</span><span>SHA-256 목록</span>
+              <span class="mut">저장 위치</span><span class="mono" style="word-break: break-all; font-size: 11.5px;">D:\Export\20261023_정문_1403-1408</span>
+              <span class="mut">결재</span><span style="{{approveStyle}}">{{approveLabel}}</span>
+            </div>
+
+            <div style="display: flex; align-items: center; gap: 4px; font-size: 11.5px; flex-wrap: wrap;">
+              <sc-for list="{{steps}}" as="st" hint-placeholder-count="4"><span style="{{st.style}}">{{st.label}}</span></sc-for>
+            </div>
+
+            <div style="border-top: 1px solid var(--ln); padding-top: 10px; display: flex; flex-direction: column; gap: 8px;">
+              <span style="display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12.5px;">최근 작업
+                <dc-import name="Help" heading="S5-07 진행" body="서버 작업의 진행률입니다. 창을 닫아도 계속되고 알림 센터에서 다시 받습니다." detail="서버가 다른 노드로 전환되면 위쪽 배너에 NODE-B 로 전환 중이 뜨고, 작업은 새 노드에서 구간을 다시 계산한 뒤 확인을 받아 재요청합니다. 실패한 작업은 원인과 함께 남고 [다시 시도]로 같은 조건을 다시 보냅니다. 서버 보관 24시간." side="left" up="{{yes}}" hint-size="18px,18px"></dc-import>
+              </span>
+              <sc-for list="{{jobs}}" as="j" hint-placeholder-count="2">
+                <div style="display: flex; flex-direction: column; gap: 4px; font-size: 12px;">
+                  <div style="display: flex; gap: 6px; align-items: baseline;"><span style="flex-grow: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{j.title}}</span><span style="{{j.stStyle}}">{{j.st}}</span></div>
+                  <div style="height: 5px; background: var(--rs); border-radius: 3px; overflow: hidden;"><div style="{{j.bar}}"></div></div>
+                  <span class="mut" style="font-size: 11.5px;">{{j.detail}}</span>
+                </div>
+              </sc-for>
+            </div>
+
+            <div style="margin-top: auto; display: flex; gap: 8px; justify-content: flex-end; align-items: center; flex-wrap: wrap;">
+              <sc-if value="{{isPending}}" hint-placeholder-val="{{false}}">
+                <span style="font-size: 12px; color: var(--evt); flex-grow: 1;">◔ 결재 대기 · 이보안</span>
+                <button onClick="{{cancelReq}}" class="b">요청 취소</button>
+              </sc-if>
+              <sc-if value="{{isDraft}}" hint-placeholder-val="{{true}}">
+                <a href="Playback.dc.html" class="b">취소</a>
+                <button onClick="{{submit}}" class="b p">{{submitLabel}}</button>
+              </sc-if>
+              <sc-if value="{{isRunning}}" hint-placeholder-val="{{false}}">
+                <span style="font-size: 12px; color: var(--ac); flex-grow: 1;">▶ 서버에서 만드는 중</span>
+                <a href="Playback.dc.html" class="b">닫기</a>
+              </sc-if>
+            </div>
+          </div>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{isReq}}" hint-placeholder-val="{{false}}">
+        <div style="padding: 14px 18px; display: flex; flex-direction: column; gap: 10px;">
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <b>반출 · 열람 요청</b>
+            <dc-import name="Help" heading="S5-08 반출 · 열람 요청" body="결재 권한(export.approve)이 있으면 대기 중인 요청을 승인하거나 반려합니다. 제공을 마치면 종결합니다." detail="본인이 올린 요청은 결재할 수 없습니다(직무 분리). 반려에는 사유가 필요합니다. 종결하면 더는 파일을 받을 수 없고 대장이 닫힙니다. 모든 처리는 반출 대장에 남고, 감사자는 감사 화면(S20)에서 조회만 합니다. 열람 요구는 접수일로부터 10일 안에 처리해야 합니다." hint-size="18px,18px"></dc-import>
+            <div style="flex-grow: 1;"></div>
+            <span class="chip on">전체</span><span class="chip">결재 대기</span><span class="chip">열람 요구</span><span class="chip">종결</span>
+          </div>
+          <sc-for list="{{reqs}}" as="r" hint-placeholder-count="3">
+            <div style="{{r.card}}">
+              <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                <span style="{{r.kindStyle}}">{{r.kind}}</span>
+                <b style="font-size: 13px;">{{r.title}}</b>
+                <span class="mut mono" style="font-size: 11.5px;">{{r.id}}</span>
+                <div style="flex-grow: 1;"></div>
+                <span style="{{r.stStyle}}">{{r.st}}</span>
+              </div>
+              <div style="display: flex; gap: 6px 16px; flex-wrap: wrap; font-size: 12px; color: var(--tx2);">
+                <span>{{r.who}}</span><span>{{r.cams}}</span><span class="mono">{{r.range}}</span><span>{{r.fmt}}</span><span style="{{r.dueStyle}}">{{r.due}}</span>
+              </div>
+              <span class="mut" style="font-size: 12px;">{{r.reason}}</span>
+              <sc-if value="{{r.canDecide}}" hint-placeholder-val="{{true}}">
+                <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                  <button onClick="{{r.approve}}" class="b p s">승인</button>
+                  <button onClick="{{r.askReject}}" class="b s">반려</button>
+                </div>
+              </sc-if>
+              <sc-if value="{{r.rejecting}}" hint-placeholder-val="{{false}}">
+                <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--ln); padding-top: 8px;">
+                  <label for="{{r.inputId}}" class="lb">반려 사유</label>
+                  <input id="{{r.inputId}}" class="in" placeholder="필수" style="flex: 1 1 220px;">
+                  <button onClick="{{r.reject}}" class="b d s">반려 확정</button>
+                  <button onClick="{{clearAsk}}" class="b g s">그만두기</button>
+                </div>
+              </sc-if>
+              <sc-if value="{{r.canClose}}" hint-placeholder-val="{{false}}">
+                <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                  <button onClick="{{r.askClose}}" class="b s">제공 · 종결</button>
+                  <a href="Evidence.dc.html" class="b g s">증거 보존 보기</a>
+                </div>
+              </sc-if>
+              <sc-if value="{{r.closing}}" hint-placeholder-val="{{false}}">
+                <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--ln); padding-top: 8px; font-size: 12px;">
+                  <span style="color: var(--evt);">▲ 종결하면 더 받을 수 없고 대장이 닫힙니다.</span>
+                  <button onClick="{{r.close}}" class="b p s">종결</button>
+                  <button onClick="{{clearAsk}}" class="b g s">그만두기</button>
+                </div>
+              </sc-if>
+              <sc-if value="{{r.own}}" hint-placeholder-val="{{false}}">
+                <span class="mut" style="font-size: 11.5px;">본인 요청 — 다른 결재자가 처리합니다</span>
+              </sc-if>
+            </div>
+          </sc-for>
+        </div>
+      </sc-if>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = {
+      theme: 'dark', tab: 'new', fmt: 'mp4', mask: 'none', wm: false, step: 'draft',
+      cams: { gate: true, bullet: true, lobby: false, park: false },
+      reqs: { r1: 'wait', r2: 'wait', r3: 'approved', r4: 'mine' }, ask: null
+    };
+  }
+  renderVals() {
+    const s = this.state;
+    const camDef = [
+      ['gate', '정문 PTZ-01', 75, 206, [[0, 100, 'rec']], '5분 · 공백 없음'],
+      ['bullet', 'BulletCam1', 75, 206, [[0, 100, 'rec']], '5분 · 공백 없음'],
+      ['lobby', '로비 DomeCam1', 70, 192, [[0, 60, 'rec'], [60, 67, 'gap'], [67, 100, 'rec']], '4분 40초 · 공백 1'],
+      ['park', '주차 BulletCam6', 38, 104, [[0, 50, 'rec'], [50, 100, 'sched']], '2분 30초 · 스케줄 외']
+    ];
+    const bg = { rec: 'var(--lane)', gap: 'repeating-linear-gradient(135deg, var(--bb) 0 2px, var(--rec) 2px 3px)', sched: 'var(--rs)', deny: 'var(--ln3)' };
+    const span = ([a, b, k]) => 'position: absolute; top: 0; bottom: 0; border-radius: 2px; box-sizing: border-box; left: ' + a + '%; width: ' + (b - a) + '%; background: ' + bg[k] + ';' + (k === 'sched' ? ' border: 1px dashed var(--ln3);' : '');
+    const picked = camDef.filter(([id]) => s.cams[id]);
+    const lanes = picked.map(([id, name, seg, mb, sp, sum]) => ({ name, sum, spans: sp.map(span) }));
+    const box = (on) => 'display: inline-flex; width: 14px; height: 14px; border-radius: 3px; align-items: center; justify-content: center; font-size: 11px; line-height: 1; border: 1px solid ' + (on ? 'var(--ac)' : 'var(--ln3)') + '; background: ' + (on ? 'var(--ac)' : 'transparent') + '; color: var(--inv);';
+    const camOpts = camDef.map(([id, name]) => {
+      const on = !!s.cams[id];
+      return {
+        name, aria: on ? 'true' : 'false', cls: 'b' + (on ? ' on' : ''), box: box(on), mark: on ? '✓' : '',
+        toggle: () => this.setState({ cams: Object.assign({}, s.cams, { [id]: !on }) })
+      };
+    });
+    const isMp4 = s.fmt === 'mp4';
+    const reenc = isMp4 && (s.mask !== 'none' || s.wm);
+    const formats = [['nvb', '암호화 원본 + 전용 재생기', '원본 그대로 · 증거 제출용'], ['mp4', '표준 MP4', '복호화 · 어느 재생기나']].map(([id, label, sub]) => ({
+      label, sub, aria: s.fmt === id ? 'true' : 'false',
+      style: 'flex: 1 1 220px; display: flex; flex-direction: column; gap: 3px; text-align: left; font-family: inherit; font-size: 13px; cursor: pointer; border-radius: 8px; padding: 10px 12px; color: var(--tx); border: 1px solid ' + (s.fmt === id ? 'var(--ac)' : 'var(--ln2)') + '; background: ' + (s.fmt === id ? 'var(--sel)' : 'transparent') + ';',
+      pick: () => this.setState({ fmt: id })
+    }));
+    const maskOpts = [['none', '가림 없음', ''], ['manual', '지정 영역 가림', ''], ['auto', '얼굴 · 번호판 자동', '2단계 기능']].map(([id, label, title]) => ({
+      label, title: title || label, dis: id === 'auto' ? 'true' : 'false',
+      cls: s.mask === id ? 'on' : '',
+      style: id === 'auto' ? 'opacity: 0.45; cursor: not-allowed;' : '',
+      pick: () => { if (id !== 'auto') this.setState({ mask: id }); }
+    }));
+    const nCam = picked.length;
+    const segs = picked.reduce((a, c) => a + c[2], 0);
+    const mb = picked.reduce((a, c) => a + c[3], 0);
+    const needApprove = isMp4;
+    const stepIdx = { draft: 0, pending: 1, running: 2 }[s.step];
+    const stepNames = needApprove ? ['요청', '결재', '만들기', '받기 · 종결'] : ['만들기', '받기 · 종결'];
+    const steps = [];
+    stepNames.forEach((n, i) => {
+      const done = needApprove && i < stepIdx;
+      const cur = needApprove ? i === stepIdx : (s.step === 'running' && i === 0);
+      if (i > 0) steps.push({ label: '›', style: 'color: var(--tx4);' });
+      steps.push({ label: (done ? '✓ ' : cur ? '● ' : '') + n, style: 'border-radius: 999px; padding: 2px 8px; border: 1px solid ' + (cur ? 'var(--ac)' : 'var(--ln2)') + '; color: ' + (done ? 'var(--okt)' : cur ? 'var(--act)' : 'var(--tx3)') + '; background: ' + (cur ? 'var(--acb)' : 'transparent') + ';' });
+    });
+    const jobs = [
+      { title: '로비 10-09 점심 · 가림 MP4', st: '▶ 62%', stStyle: 'font-size: 11.5px; color: var(--ac);', bar: 'width: 62%; height: 5px; background: var(--ac);', detail: '재인코딩 93/150 · 남은 시간 약 2분' },
+      { title: '주차 10-15 접촉 사고 · 가림 MP4', st: '✕ 실패', stStyle: 'font-size: 11.5px; color: var(--rect);', bar: 'width: 40%; height: 5px; background: var(--rec);', detail: '가림 적용 실패 — 원본은 내보내지 않음' }
+    ];
+    if (s.step === 'running') jobs.unshift({ title: '정문 10-23 14:03 · ' + (isMp4 ? 'MP4' : '원본'), st: '▶ 8%', stStyle: 'font-size: 11.5px; color: var(--ac);', bar: 'width: 8%; height: 5px; background: var(--ac);', detail: '세그먼트 12/' + segs + ' · 남은 시간 약 ' + (reenc ? nCam * 3 + '분' : '20초') });
+
+    const R = (key, kind, title, id, who, cams, range, fmt, due, dueSoon, reason) => {
+      const st = s.reqs[key];
+      const stMap = { wait: ['◔ 결재 대기', 'var(--evt)'], approved: ['✓ 승인 · 이보안', 'var(--okt)'], rejected: ['✕ 반려', 'var(--rect)'], closed: ['■ 종결', 'var(--tx3)'], mine: ['◔ 결재 대기', 'var(--evt)'] };
+      const subj = kind === '열람 요구';
+      return {
+        kind, title, id, who, cams, range, fmt, due, reason,
+        st: stMap[st][0], stStyle: 'font-size: 12px; font-weight: 600; color: ' + stMap[st][1] + ';',
+        kindStyle: 'font-size: 11px; border-radius: 4px; padding: 1px 6px; border: 1px solid ' + (subj ? 'var(--pu)' : 'var(--ln2)') + '; color: ' + (subj ? 'var(--pu)' : 'var(--tx2)') + ';',
+        dueStyle: dueSoon ? 'color: var(--evt); font-weight: 600;' : 'color: var(--tx3);',
+        card: 'display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 8px; border: 1px solid ' + (st === 'wait' ? 'var(--ln3)' : 'var(--ln)') + '; background: ' + (st === 'wait' ? 'var(--bg)' : 'var(--pn)') + ';',
+        canDecide: st === 'wait' && s.ask !== 'rj-' + key,
+        rejecting: s.ask === 'rj-' + key,
+        canClose: st === 'approved' && s.ask !== 'cl-' + key,
+        closing: s.ask === 'cl-' + key,
+        own: st === 'mine',
+        inputId: 'rj-' + key,
+        approve: () => this.setState({ reqs: Object.assign({}, s.reqs, { [key]: 'approved' }), ask: null }),
+        askReject: () => this.setState({ ask: 'rj-' + key }),
+        reject: () => this.setState({ reqs: Object.assign({}, s.reqs, { [key]: 'rejected' }), ask: null }),
+        askClose: () => this.setState({ ask: 'cl-' + key }),
+        close: () => this.setState({ reqs: Object.assign({}, s.reqs, { [key]: 'closed' }), ask: null })
+      };
+    };
+    const reqs = [
+      R('r1', '수사기관 제공', '정문 차량 출입 확인', 'EX-20261023-0031', '요청 박관제', '정문 PTZ-01 외 1', '10-23 14:03 – 14:08', 'MP4 · 리먹스', '접수 오늘 13:50', false, '경찰서 수사 협조 요청(공문 2026-1023-17호)'),
+      R('r2', '열람 요구', '분실물(로비) — 정보주체 본인', 'SR-12', '요청 박관제', '로비 DomeCam1·2', '10-09 12:00 – 13:00', 'MP4 · 가림 · 재인코딩', '기한 10-24 · D-1', true, '정보주체 열람 요구 #12 — 본인 외 얼굴 가림'),
+      R('r3', '일반 반출', '주차 접촉 사고', 'EX-20261016-0012', '요청 김관제', '주차 BulletCam6', '10-15 18:21 – 18:40', '원본 + 재생기', '받기 완료 10-17', false, '보험 접수 — 보험사 제출'),
+      R('r4', '일반 반출', '야간 주차장 침입', 'EX-20261023-0034', '요청 admin(본인)', '주차 BulletCam7 외 2', '10-23 02:40 – 02:50', 'MP4 · 리먹스', '접수 오늘 14:10', false, '내부 2026-118 — 경찰 신고 대비')
+    ];
+    const waitCount = Object.values(s.reqs).filter((v) => v === 'wait').length;
+    return {
+      themeClass: 'th-' + s.theme, theme: s.theme, setTheme: (t) => this.setState({ theme: t }), yes: true,
+      backTiles: [['정문 PTZ-01', 58], ['BulletCam1', 220], ['로비 DomeCam1', 40], ['주차 BulletCam6', 200]].map(([label, ox]) => ({ label, ox })),
+      isNew: s.tab === 'new', isReq: s.tab === 'req',
+      tabNewCls: s.tab === 'new' ? 'on' : '', tabReqCls: s.tab === 'req' ? 'on' : '',
+      tabNew: () => this.setState({ tab: 'new', ask: null }), tabReq: () => this.setState({ tab: 'req', ask: null }),
+      waitCount: String(waitCount),
+      lanes, noCam: nCam === 0, camOpts, formats, maskOpts,
+      isMp4, isNvb: !isMp4,
+      wmAria: s.wm ? 'true' : 'false', wmCls: 'b' + (s.wm ? ' on' : ''), wmBox: box(s.wm), wmMark: s.wm ? '✓' : '',
+      toggleWm: () => this.setState({ wm: !s.wm }),
+      pathLabel: reenc ? '▲ 재인코딩 필요' : '✓ 리먹스 · 재인코딩 없음',
+      pathSub: reenc ? '시간 약 ' + Math.max(nCam, 1) * 3 + '분 · 화질 약간 저하' : '원본 화질 · 약 20초',
+      pathStyle: 'display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; border-radius: 6px; padding: 6px 10px; border: 1px solid ' + (reenc ? 'var(--wl)' : 'var(--ln)') + '; background: ' + (reenc ? 'var(--wb)' : 'var(--bg)') + '; color: ' + (reenc ? 'var(--evt)' : 'var(--okt)') + ';',
+      sumCams: nCam + '대', sumSegs: segs + '개 (4초)', sumSize: (mb >= 1000 ? (mb / 1000).toFixed(1) + ' GB' : mb + ' MB'),
+      sumPath: !isMp4 ? '원본 묶음' : reenc ? '재인코딩 · 약 ' + Math.max(nCam, 1) * 3 + '분' : '리먹스 · 약 20초',
+      sumPathStyle: reenc ? 'color: var(--evt);' : '',
+      approveLabel: needApprove ? '필요 — 이보안' : '불필요',
+      approveStyle: needApprove ? 'color: var(--evt);' : 'color: var(--okt);',
+      steps, jobs,
+      isDraft: s.step === 'draft', isPending: s.step === 'pending', isRunning: s.step === 'running',
+      submitLabel: needApprove ? '결재 요청' : '내보내기 시작',
+      submit: () => this.setState({ step: needApprove ? 'pending' : 'running' }),
+      cancelReq: () => this.setState({ step: 'draft' }),
+      reqs, clearAsk: () => this.setState({ ask: null })
+    };
+  }
+}
+</script>
+</body>
+</html>

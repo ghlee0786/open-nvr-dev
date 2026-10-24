@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>S14 이중화</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.th-dark{--bg:#0B0E12;--ch:#080A0D;--pn:#12161C;--tb:#161B22;--rs:#1C2530;--ln:#232A34;--ln2:#2C3440;--ln3:#5E6A7B;--tx:#E7EBF0;--tx2:#C5CDD8;--tx3:#A3ADBA;--tx4:#87919F;--ac:#4D9BFF;--acb:#1E3A5F;--act:#FFFFFF;--inv:#08111E;--sel:#1B2533;--rec:#FF5B52;--rect:#FF8A82;--ev:#FFA53D;--evt:#FFC27A;--ok:#36D399;--okt:#8CF0C4;--okb:#123326;--wb:#2B2010;--wl:#7A5320;--bb:#2A1515;--bl:#6A2E2E;--pu:#B48CFF;--sh:rgba(0,0,0,0.55);--lane:#4A7DB8;--laneev:#E8912D;--hatch1:#161B22;--hatch2:#1C222B}
+.th-light{--bg:#EDF0F4;--ch:#FFFFFF;--pn:#FFFFFF;--tb:#F6F8FA;--rs:#EEF2F6;--ln:#DDE3E9;--ln2:#CBD3DB;--ln3:#808B97;--tx:#15202B;--tx2:#34424F;--tx3:#55626F;--tx4:#5F6B78;--ac:#1A66D1;--acb:#DCE9FB;--act:#0B3D91;--inv:#FFFFFF;--sel:#E6EFFC;--rec:#D93A32;--rect:#C0362F;--ev:#BD7010;--evt:#9A5800;--ok:#1A8F59;--okt:#12704A;--okb:#E3F6EC;--wb:#FFF4E0;--wl:#E9B66B;--bb:#FDECEC;--bl:#EBA3A0;--pu:#7C4DDB;--sh:rgba(16,24,40,0.18);--lane:#2F6BC4;--laneev:#C2661C;--hatch1:#EEF2F6;--hatch2:#DDE3E9}
+.b{font-family:inherit;font-size:12.5px;border:1px solid var(--ln2);background:var(--pn);color:var(--tx);border-radius:6px;padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;box-sizing:border-box}
+.b.p{background:var(--ac);border-color:var(--ac);color:var(--inv);font-weight:600}
+.b.on{background:var(--acb);border-color:var(--ac);color:var(--act);font-weight:600}
+.b.g{border-color:transparent;background:transparent;color:var(--tx2)}
+.b.i{padding:0;width:30px;height:30px;justify-content:center}
+.b.s{padding:4px 8px;font-size:12px}
+.b[aria-disabled=true]{opacity:0.45;cursor:not-allowed}
+.in{font-family:inherit;font-size:13px;background:var(--bg);color:var(--tx);border:1px solid var(--ln3);border-radius:6px;padding:7px 9px;box-sizing:border-box}
+.ph{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ln);font-weight:600}
+.mut{color:var(--tx3)}
+.chip{font-size:11.5px;border:1px solid var(--ln2);border-radius:999px;padding:2px 9px;color:var(--tx2)}
+.chip.on{background:var(--acb);border-color:var(--ac);color:var(--act)}
+.seg{display:flex;background:var(--bg);border:1px solid var(--ln2);border-radius:7px;padding:2px;gap:2px}
+.seg>*{font-family:inherit;font-size:12.5px;border:0;border-radius:5px;padding:5px 12px;background:transparent;color:var(--tx3);cursor:pointer;flex-grow:1}
+.seg>.on{background:var(--acb);color:var(--act);font-weight:600}
+.mono{font-family:'IBM Plex Mono',monospace}
+a{color:var(--ac)}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+.card{background:var(--pn);border:1px solid var(--ln);border-radius:8px}
+.tbl{width:100%;border-collapse:collapse;font-size:12.5px}
+.tbl th{text-align:left;font-weight:500;color:var(--tx3);padding:6px 10px;border-bottom:1px solid var(--ln)}
+.tbl td{padding:6px 10px;border-bottom:1px solid var(--ln)}
+.ok{color:var(--okt);font-weight:600}.wn{color:var(--evt);font-weight:600}.bd{color:var(--rect);font-weight:600}
+</style>
+</helmet>
+<div class="{{themeClass}}" style="width: 100%; min-height: 900px; position: relative; display: flex; flex-direction: column; background: var(--bg); color: var(--tx); font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; font-size: 13px;">
+  <dc-import name="AppBar" theme="{{theme}}" on-theme="{{setTheme}}" active="settings" crumb="관제센터 A · 설정 › 이중화" hint-size="100%,72px"></dc-import>
+
+  <div style="display: flex; align-items: center; gap: 10px; padding: 8px 16px; background: var(--tb); border-bottom: 1px solid var(--ln); flex-wrap: wrap;">
+    <b style="font-size: 15px;">이중화</b>
+    <dc-import name="Help" heading="S14 이중화" body="두 노드(Active · Standby)와 증인의 상태, 설정 복제, 전환 이력을 봅니다. 1초마다 갱신합니다." detail="cluster.manage 권한이 있어야 수동 전환 · 유지보수를 할 수 있고, 없으면 보기 전용입니다. 서버: GET /api/v1/cluster/status · POST /api/v1/cluster/switchover. 불러오는 중에는 노드 카드가 회색 막대로 보입니다." hint-size="18px,18px"></dc-import>
+    <span class="mono mut" style="font-size: 12px;">{{epochLabel}}</span>
+    <div style="flex-grow: 1;"></div>
+    <span class="mut" style="font-size: 12px;">예시 상태</span>
+    <div class="seg" role="group" aria-label="예시 상태">
+      <sc-for list="{{views}}" as="v" hint-placeholder-count="3"><button onClick="{{v.pick}}" class="{{v.cls}}">{{v.label}}</button></sc-for>
+    </div>
+    <sc-if value="{{canAct}}" hint-placeholder-val="{{true}}">
+      <button class="b" title="Standby 를 점검용으로 빼고 자동 장애 조치를 멈춥니다">유지보수 모드</button>
+      <button onClick="{{openDlg}}" class="b">수동 전환…</button>
+    </sc-if>
+    <sc-if value="{{isIndep}}" hint-placeholder-val="{{false}}">
+      <button class="b" aria-disabled="true" title="관리 계층 복구 후 가능">유지보수 모드</button>
+      <button class="b" aria-disabled="true" title="관리 계층 복구 후 가능">수동 전환…</button>
+    </sc-if>
+    <sc-if value="{{isRo}}" hint-placeholder-val="{{false}}">
+      <span class="chip">보기 전용 · cluster.manage 필요</span>
+    </sc-if>
+  </div>
+
+  <sc-if value="{{isRun}}" hint-placeholder-val="{{false}}">
+    <div role="status" style="display: flex; align-items: center; gap: 10px; padding: 8px 16px; background: var(--acb); border-bottom: 1px solid var(--ac); color: var(--act); flex-wrap: wrap;">
+      <b>↻ NODE-B 로 전환 중…</b>
+      <span>녹화 이전 31 / 42 · 클라이언트 재로그인 4 / 6</span>
+      <dc-import name="Help" heading="S14-07 전환 중" body="녹화를 새 노드로 옮기고 클라이언트가 자동 재로그인하는 진행 상황입니다." detail="끝나면 epoch 가 1 오르고 이력(S14-05)에 실측 공백이 남습니다. 관리 계층이 응답하지 않으면 이 자리에 독립 운영 모드 배너가 뜹니다." hint-size="18px,18px"></dc-import>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{isIndep}}" hint-placeholder-val="{{false}}">
+    <div role="alert" style="display: flex; align-items: center; gap: 10px; padding: 10px 16px; background: var(--wb); border-bottom: 1px solid var(--wl); flex-wrap: wrap;">
+      <span class="wn" style="font-size: 14px;">▲ 독립 운영 모드</span>
+      <span>관리 계층 응답 없음 2분 10초</span>
+      <span class="chip" style="border-color: var(--ok);"><span class="ok">✓</span> 녹화 계속</span>
+      <span class="chip" style="border-color: var(--ok);"><span class="ok">✓</span> 라이브 계속</span>
+      <span class="chip" style="border-color: var(--ok);"><span class="ok">✓</span> 재생 계속</span>
+      <span class="chip" style="border-color: var(--bl);"><span class="bd">✕</span> 설정 변경 막힘</span>
+      <dc-import name="Help" heading="S14-07 독립 운영 모드" body="관리 계층(설정 DB · 인증 · REST)이 응답하지 않아도 녹화 노드는 마지막 설정으로 녹화 · 라이브 · 재생을 계속합니다." detail="열린 영상은 끊지 않습니다. 녹화 노드는 미디어 티켓 서명만 확인하므로 이미 로그인한 사용자는 영상을 계속 엽니다. 막히는 것: 설정 · 권한 · 사용자 변경, 카메라 추가, 수동 전환 · 유지보수. 막힌 동안의 변경은 저장하지 않습니다(대기열 없음). 녹화 · 하트비트가 정상이면 자동 전환은 일어나지 않습니다. 복구는 서버 콘솔에서 관리 역할을 다시 시작합니다." side="left" hint-size="18px,18px"></dc-import>
+    </div>
+  </sc-if>
+
+  <div style="display: flex; flex-wrap: wrap; gap: 14px; padding: 14px 16px 16px; align-items: flex-start;">
+    <div style="flex: 999 1 700px; min-width: 0; display: flex; flex-direction: column; gap: 14px;">
+      <div class="card" style="padding: 14px; display: flex; flex-direction: column; gap: 12px;">
+        <div style="display: flex; gap: 8px; align-items: center;">
+          <b>노드</b>
+          <dc-import name="Help" heading="S14-01 노드 · 임대" body="Active 가 임대(5초)를 1초마다 갱신합니다. Standby 는 하트비트 3회 실패 + 증인 확인 + 임대 만료 뒤에만 승격합니다." detail="epoch 는 승격할 때마다 1씩 오릅니다. 낮은 epoch 노드의 쓰기는 거부되어 두 노드가 동시에 Active 가 되지 않습니다. 각 노드는 관리(설정 · 인증 · REST)와 녹화 역할을 함께 맡습니다." hint-size="18px,18px"></dc-import>
+        </div>
+        <div style="display: flex; align-items: stretch; gap: 8px; flex-wrap: wrap;">
+          <div style="{{aBox}}">
+            <div style="display: flex; gap: 8px; align-items: baseline;"><b style="font-size: 15px;">NODE-A</b><span class="ok">● ACTIVE</span></div>
+            <span class="mono mut" style="font-size: 12px;">nvr-a.site.local · 10.0.0.11</span>
+            <div style="display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 10px; font-size: 12.5px; margin-top: 4px;">
+              <span class="mut">관리</span><span style="{{aMgmtStyle}}">{{aMgmt}}</span>
+              <span class="mut">녹화</span><span><span class="ok">✓</span> 48대 · 라이브 중계 19</span>
+              <span class="mut">부하</span><span>CPU 23% · 수신 312 Mbps · 쓰기 39 MB/s</span>
+              <span class="mut">임대</span><span class="mono">4.2초 남음 · 갱신 중</span>
+            </div>
+          </div>
+          <div style="flex: 0 1 180px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 4px; padding: 6px; font-size: 12px; text-align: center;">
+            <span>◀ 하트비트 1초 ▶</span>
+            <span class="mut">왕복 0.4 ms · 실패 0</span>
+            <span style="margin-top: 6px;">설정 복제 ▶
+              <dc-import name="Help" heading="S14-03 설정 복제" body="Standby 가 Active 의 oplog 를 당겨 설정 DB 를 맞춥니다." detail="seq 가 같으면 지연 0. 지연이 10초를 넘으면 주의. 녹화 인덱스 · 감사 로그는 노드마다 따로 있어 복제 대상이 아닙니다." side="left" hint-size="18px,18px"></dc-import>
+            </span>
+            <span style="{{oplogStyle}}">{{oplog}}</span>
+          </div>
+          <div style="{{bBox}}">
+            <div style="display: flex; gap: 8px; align-items: baseline;"><b style="font-size: 15px;">NODE-B</b><span style="color: var(--act); font-weight: 600;">○ STANDBY</span></div>
+            <span class="mono mut" style="font-size: 12px;">nvr-b.site.local · 10.0.0.12</span>
+            <div style="display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 10px; font-size: 12.5px; margin-top: 4px;">
+              <span class="mut">관리</span><span>대기 · 읽기 전용</span>
+              <span class="mut">녹화</span><span><span class="ok">✓</span> 이중 녹화 6 · 대기 42</span>
+              <span class="mut">부하</span><span>CPU 6% · 수신 41 Mbps</span>
+              <span class="mut">승격</span><span><span class="ok">✓</span> 가능</span>
+            </div>
+          </div>
+        </div>
+        <div style="display: flex; gap: 10px; align-items: center; border: 1px dashed var(--ln3); border-radius: 8px; padding: 9px 12px; flex-wrap: wrap;">
+          <b>증인</b>
+          <dc-import name="Help" heading="S14-02 증인(witness)" body="두 노드가 서로를 못 볼 때 누가 살아 있는지 가리는 제3의 주소입니다." detail="Standby 가 증인에 닿지 못하면 승격하지 않습니다. 이것으로 두 노드가 동시에 Active 가 되는 분할 뇌를 막습니다. 보통 코어 스위치 관리 IP 를 씁니다." hint-size="18px,18px"></dc-import>
+          <span class="mono">10.0.0.1:443</span>
+          <span class="mut" style="font-size: 12px;">코어 스위치</span>
+          <div style="flex-grow: 1;"></div>
+          <span><span class="ok">✓</span> A 도달 · <span class="ok">✓</span> B 도달</span>
+        </div>
+        <div style="display: flex; gap: 10px; align-items: center; border: 1px solid var(--ln); border-radius: 8px; padding: 9px 12px; flex-wrap: wrap;">
+          <b>archive-01</b><span class="mono mut">10.0.0.30</span><span class="mut" style="font-size: 12px;">이벤트 클립 보관</span>
+          <div style="flex-grow: 1;"></div>
+          <span class="wn">▲ 업로드 대기 37</span>
+        </div>
+      </div>
+
+      <div class="card" style="overflow: auto;">
+        <div class="ph"><span>전환 이력</span>
+          <dc-import name="Help" heading="S14-05 전환 이력" body="자동 장애 조치와 수동 전환을 모두 남깁니다. 공백은 녹화 세그먼트가 실제로 끊긴 시간입니다." detail="자동 장애 조치 공백은 약 8~10초(계산 5.5~10.5초 = 임대 만료 + 획득 + 승격 + 재연결 + 첫 IDR)이고, 이 표에는 서버가 잰 실측을 씁니다. 이중 녹화 카메라는 0초. 겹쳐 넘기기(수동)는 새 노드가 먼저 녹화를 시작하므로 0초." hint-size="18px,18px"></dc-import>
+        </div>
+        <table class="tbl" style="min-width: 680px;">
+          <thead><tr><th>시각</th><th>종류</th><th>epoch</th><th>감지 → 재개</th><th>녹화 공백</th><th>원인</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">10-11 09:30:02</td><td>수동 · 겹쳐 넘기기 B→A</td><td class="mono">7</td><td>겹침 30초</td><td class="ok">✓ 0초</td><td>복구 후 되돌림</td></tr>
+            <tr><td class="mono">10-11 03:12:40</td><td>자동 장애 조치 A→B</td><td class="mono">6</td><td>6.1초 + 2.3초</td><td class="wn">▲ 42대 · 평균 8.9초</td><td>NODE-A 전원 장애</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div style="flex: 1 1 340px; max-width: 420px; display: flex; flex-direction: column; gap: 14px;">
+      <div class="card">
+        <div class="ph"><span>녹화 배치</span>
+          <dc-import name="Help" heading="S14-04 녹화 배치" body="카메라마다 장애 조치(기본) 또는 이중 녹화(항상 두 노드)를 고릅니다." detail="이중 녹화는 카메라에 세션을 하나 더 엽니다. 카메라 최대 동시 스트림 수를 넘으면 설정이 거부됩니다. 엣지 백필(Profile G)은 공백을 카메라 SD 카드에서 채웁니다(2단계)." side="left" hint-size="18px,18px"></dc-import>
+        </div>
+        <div style="padding: 10px 12px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; font-size: 12.5px;">
+          <span>장애 조치</span><span class="mono">42대</span>
+          <span>이중 녹화</span><span class="mono">6대</span>
+          <span class="mut" style="grid-column: 1 / span 2; font-size: 12px; margin-top: -2px;">정문 · 금고 · 서버실</span>
+          <span>엣지 백필 가능</span><span class="mono">29대</span>
+          <span>세션 한도 초과</span><span><span class="ok">✓</span> 0</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="ph"><span>이 PC 연결</span>
+          <dc-import name="Help" heading="S14-08 이 PC 연결" body="연결이 끊기면 노드 목록 순서대로 다시 붙고, 세션 재개 자격으로 자동 재로그인합니다. 로그인 화면으로 떨어지지 않습니다." detail="상단 배너: NODE-B 로 전환 중… → 전환됨. 열린 라이브 · 재생은 같은 자리에서 복원됩니다. Standby 에 쓰기 요청을 보내면 409 와 Active 주소를 받아 자동으로 다시 보냅니다." side="left" hint-size="18px,18px"></dc-import>
+        </div>
+        <div style="padding: 10px 12px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; font-size: 12.5px;">
+          <span class="mut">연결</span><span>NODE-A · TLS</span>
+          <span class="mut">재개 자격</span><span><span class="ok">✓</span> 유효 · 11시간 남음</span>
+          <span class="mut">노드 목록</span><span class="mono">A → B</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <sc-if value="{{dlgOpen}}" hint-placeholder-val="{{false}}">
+    <div style="position: absolute; inset: 0; z-index: 50; background: var(--sh); display: flex; align-items: flex-start; justify-content: center; padding: 120px 16px 16px; box-sizing: border-box;">
+      <div role="dialog" aria-label="수동 전환 확인" style="width: 100%; max-width: 520px; background: var(--pn); border: 1px solid var(--ln3); border-radius: 10px; box-shadow: 0 20px 48px var(--sh); display: flex; flex-direction: column;">
+        <div class="ph" style="font-size: 14px;">
+          <span>수동 전환 NODE-A → NODE-B</span>
+          <dc-import name="Help" heading="S14-06 수동 전환" body="Active 를 Standby 로 넘깁니다. 넘기는 동안 클라이언트는 자동으로 다시 붙습니다." detail="겹쳐 넘기기: NODE-B 가 먼저 녹화를 시작하고 30초 겹친 뒤 NODE-A 가 멈춥니다(공백 0, 약 40초 소요). 카메라 세션 한도 때문에 겹칠 수 없는 카메라는 즉시 넘깁니다. 즉시 넘기기: 임대를 바로 반납하므로 공백 = 카메라 연결 + 첫 I-frame. 참고로 자동 장애 조치 공백은 약 8~10초(실측은 이력에)입니다. 사유는 감사 기록에 남습니다." side="left" hint-size="18px,18px"></dc-import>
+          <div style="flex-grow: 1;"></div>
+          <button onClick="{{closeDlg}}" class="b g i" aria-label="닫기" title="닫기">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+          </button>
+        </div>
+        <div style="padding: 14px; display: flex; flex-direction: column; gap: 12px;">
+          <div class="seg" role="group" aria-label="전환 방식">
+            <button onClick="{{modeOverlap}}" class="{{overlapCls}}">겹쳐 넘기기</button>
+            <button onClick="{{modeNow}}" class="{{nowCls}}">즉시 넘기기</button>
+          </div>
+          <div style="border: 1px solid var(--ln); border-radius: 8px; overflow: hidden;">
+            <table class="tbl">
+              <thead><tr><th>예상</th><th>대상</th><th style="text-align: right;">녹화 공백</th></tr></thead>
+              <tbody>
+                <sc-for list="{{gapRows}}" as="g" hint-placeholder-count="3">
+                  <tr><td>{{g.k}}</td><td class="mono">{{g.n}}</td><td style="{{g.vStyle}}">{{g.v}}</td></tr>
+                </sc-for>
+              </tbody>
+            </table>
+          </div>
+          <span class="mut" style="font-size: 12px;">{{dlgNote}}</span>
+          <div style="display: flex; flex-direction: column; gap: 6px;">
+            <label for="sw-reason" style="font-size: 12px; color: var(--tx2);">사유 (필수)</label>
+            <input id="sw-reason" class="in" value="NODE-A 디스크 3 교체 작업">
+          </div>
+          <label for="sw-ack" style="display: flex; gap: 8px; align-items: center; font-size: 12.5px; cursor: pointer;">
+            <input id="sw-ack" type="checkbox" onClick="{{toggleAck}}">
+            {{ackLabel}}
+          </label>
+          <div style="display: flex; gap: 8px; justify-content: flex-end;">
+            <button onClick="{{closeDlg}}" class="b g">취소</button>
+            <sc-if value="{{ackOn}}" hint-placeholder-val="{{false}}"><button onClick="{{startRun}}" class="b p">전환 시작</button></sc-if>
+            <sc-if value="{{ackOff}}" hint-placeholder-val="{{true}}"><button class="b p" aria-disabled="true" title="공백 확인에 체크해야 합니다">전환 시작</button></sc-if>
+          </div>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { theme: 'dark', view: 'ok', dlg: false, run: false, mode: 'overlap', ack: false };
+  }
+  renderVals() {
+    const s = this.state;
+    const indep = s.view === 'indep', ro = s.view === 'ro';
+    const nodeBox = (border, bg) => 'flex: 1 1 250px; min-width: 0; border: 2px solid ' + border + '; border-radius: 8px; padding: 12px; background: ' + bg + '; display: flex; flex-direction: column; gap: 4px;';
+    const views = [['ok', '정상'], ['indep', '독립 운영'], ['ro', '보기 전용']].map(([k, label]) => ({
+      label, cls: s.view === k ? 'on' : '', pick: () => this.setState({ view: k, dlg: false, run: false })
+    }));
+    const overlap = s.mode === 'overlap';
+    const ok = 'text-align: right; color: var(--okt); font-weight: 600;', warn = 'text-align: right; color: var(--evt); font-weight: 600;';
+    const gapRows = overlap ? [
+      { k: '이중 녹화', n: '6대', v: '✓ 0초', vStyle: ok },
+      { k: '장애 조치 · 겹침 가능', n: '39대', v: '✓ 0초', vStyle: ok },
+      { k: '세션 한도로 즉시 이전', n: '3대', v: '▲ 1.5~2.5초', vStyle: warn }
+    ] : [
+      { k: '이중 녹화', n: '6대', v: '✓ 0초', vStyle: ok },
+      { k: '장애 조치', n: '42대', v: '▲ 1.5~2.5초', vStyle: warn },
+      { k: 'GOP 2초 카메라', n: '9대', v: '▲ 최대 3초', vStyle: warn }
+    ];
+    return {
+      themeClass: 'th-' + s.theme, theme: s.theme, setTheme: (t) => this.setState({ theme: t }), yes: true,
+      views, gapRows,
+      epochLabel: s.run ? 'epoch 7 → 8' : 'epoch 7 · 임대 5초 · 갱신 1초',
+      canAct: s.view === 'ok', isIndep: indep, isRo: ro, isRun: s.run && s.view === 'ok',
+      aBox: indep ? nodeBox('var(--ev)', 'var(--wb)') : nodeBox('var(--ok)', 'var(--okb)'),
+      bBox: nodeBox('var(--ac)', 'var(--sel)'),
+      aMgmt: indep ? '✕ 응답 없음 · 2분 10초' : '✓ 정상',
+      aMgmtStyle: indep ? 'color: var(--rect); font-weight: 600;' : 'color: var(--okt); font-weight: 600;',
+      oplog: indep ? '▲ seq 18,422 · 복제 멈춤' : 'seq 18,422 / 18,422 · 0.2초',
+      oplogStyle: 'font-family: IBM Plex Mono, monospace; font-size: 11.5px; color: ' + (indep ? 'var(--evt)' : 'var(--tx3)') + ';',
+      dlgOpen: s.dlg,
+      openDlg: () => this.setState({ dlg: true, ack: false }),
+      closeDlg: () => this.setState({ dlg: false, ack: false }),
+      startRun: () => this.setState({ dlg: false, run: true, ack: false }),
+      modeOverlap: () => this.setState({ mode: 'overlap' }), modeNow: () => this.setState({ mode: 'now' }),
+      overlapCls: overlap ? 'on' : '', nowCls: overlap ? '' : 'on',
+      dlgNote: overlap ? '소요 약 40초 · 클라이언트 6대 자동 재로그인 · 라이브 끊김 약 1초' : '소요 약 3초 · 클라이언트 6대 자동 재로그인 · 라이브 끊김 약 1초',
+      ackLabel: overlap ? '3대에 최대 2.5초 공백이 생기는 것을 확인했습니다' : '42대에 최대 3초 공백이 생기는 것을 확인했습니다',
+      ackOn: s.ack, ackOff: !s.ack,
+      toggleAck: () => this.setState({ ack: !s.ack })
+    };
+  }
+}
+</script>
+</body>
+</html>

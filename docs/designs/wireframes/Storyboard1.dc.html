@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>스토리보드 SB1–SB4</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0B0E12}
+a{color:#7DB5FF}a:hover{color:#A9CDFF}
+</style>
+</helmet>
+<div style="width: 100%; min-height: 2100px; background: #0B0E12; color: #E7EBF0; font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; font-size: 13px; padding: 24px; box-sizing: border-box; display: flex; flex-direction: column; gap: 28px;">
+  <sc-for list="{{flows}}" as="f" hint-placeholder-count="4">
+    <div style="display: flex; flex-direction: column; gap: 10px;">
+      <div style="display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; border-bottom: 1px solid #262D37; padding-bottom: 8px;">
+        <span style="background: #B48CFF; color: #120A1E; font: 600 12px 'IBM Plex Mono', monospace; border-radius: 4px; padding: 2px 8px;">{{f.id}}</span>
+        <b style="font-size: 17px;">{{f.title}}</b>
+        <span style="color: #A3ADBA;">{{f.actor}}</span>
+        <span style="color: #C5CDD8; flex-basis: 100%;">{{f.goal}}</span>
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(212px, 1fr)); gap: 10px;">
+        <sc-for list="{{f.frames}}" as="fr" hint-placeholder-count="6">
+          <div style="{{fr.card}}">
+            <div style="display: flex; gap: 6px; align-items: center;">
+              <span style="font-family: 'IBM Plex Mono', monospace; font-weight: 600; color: #A9CDFF;">{{fr.n}}</span>
+              <b style="font-size: 12.5px;">{{fr.title}}</b>
+            </div>
+            <div style="position: relative; height: 112px; background: #0E1218; border: 1px solid #2C3440; border-radius: 4px; display: grid; grid-template-columns: 22% minmax(0, 1fr) 22%; grid-template-rows: 9px minmax(0, 1fr) 16px; gap: 2px; padding: 2px; box-sizing: border-box; overflow: hidden;">
+              <div style="{{fr.top}}"></div>
+              <div style="{{fr.left}}">{{fr.lLeft}}</div>
+              <div style="{{fr.center}}">{{fr.lCenter}}</div>
+              <div style="{{fr.right}}">{{fr.lRight}}</div>
+              <div style="{{fr.bottom}}">{{fr.lBottom}}</div>
+              <sc-if value="{{fr.modal}}" hint-placeholder-val="{{false}}">
+                <div style="position: absolute; inset: 0; background: rgba(4,6,9,0.6); display: flex; align-items: center; justify-content: center;">
+                  <div style="width: 66%; height: 64%; background: #1E3A5F; border: 1px solid #4D9BFF; border-radius: 4px; display: flex; align-items: center; justify-content: center; text-align: center; font-size: 10.5px; padding: 4px; box-sizing: border-box;">{{fr.modalLabel}}</div>
+                </div>
+              </sc-if>
+              <sc-if value="{{fr.toast}}" hint-placeholder-val="{{false}}">
+                <div style="position: absolute; right: 4px; top: 13px; max-width: 70%; background: #3A2A12; border: 1px solid #FFA53D; border-radius: 3px; font-size: 10px; padding: 2px 5px; color: #FFE1BD;">{{fr.toastLabel}}</div>
+              </sc-if>
+            </div>
+            <div style="font-size: 12px; color: #E7EBF0; line-height: 1.55;">{{fr.desc}}</div>
+            <div style="font-size: 11px; color: #A3ADBA; font-family: 'IBM Plex Mono', monospace; line-height: 1.5; word-break: break-word;">{{fr.api}}</div>
+            <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: auto;">
+              <sc-for list="{{fr.refs}}" as="rf" hint-placeholder-count="1"><span style="background: #4D9BFF; color: #08111E; font: 600 10px 'IBM Plex Mono', monospace; border-radius: 3px; padding: 1px 4px;">{{rf}}</span></sc-for>
+              <sc-if value="{{fr.isErr}}" hint-placeholder-val="{{false}}"><span style="background: #6A2E2E; color: #FFD6D3; font: 600 10px 'IBM Plex Mono', monospace; border-radius: 3px; padding: 1px 4px;">예외</span></sc-if>
+            </div>
+          </div>
+        </sc-for>
+      </div>
+    </div>
+  </sc-for>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":2100}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const base = 'border-radius: 2px; font-size: 9.5px; display: flex; align-items: center; justify-content: center; text-align: center; overflow: hidden; padding: 1px; line-height: 1.2;';
+    const off = 'background: #161B22; color: transparent;';
+    const on = 'background: #1E3A5F; border: 1px solid #4D9BFF; color: #FFFFFF;';
+    const warn = 'background: #3A2A12; border: 1px solid #FFA53D; color: #FFE1BD;';
+    const F = (n, title, focus, label, desc, api, refs, opts) => {
+      const o = opts || {};
+      const reg = (k) => base + (focus === k ? (o.warn ? warn : on) : off);
+      return {
+        n, title, desc, api, refs,
+        top: 'grid-column: 1 / span 3; ' + reg('top'),
+        left: reg('left'), center: reg('center'), right: reg('right'),
+        bottom: 'grid-column: 1 / span 3; ' + reg('bottom'),
+        lLeft: focus === 'left' ? label : '', lCenter: focus === 'center' ? label : '', lRight: focus === 'right' ? label : '', lBottom: focus === 'bottom' ? label : '',
+        modal: focus === 'modal', modalLabel: focus === 'modal' ? label : '',
+        toast: !!o.toast, toastLabel: o.toast || '',
+        isErr: !!o.err,
+        card: 'display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 6px; background: #12161C; border: 1px solid ' + (o.err ? '#6A2E2E' : '#232A34') + ';'
+      };
+    };
+    const flows = [
+      {
+        id: 'SB1', title: '최초 설치 → 카메라 등록 → 녹화 시작', actor: '설치 기사 · 시스템관리자',
+        goal: '목표: 빈 서버에서 카메라 4대를 찾아 등록하고, 녹화(메인) · 라이브(서브) 채널이 분리돼 녹화가 시작되는 것을 확인한다.',
+        frames: [
+          F('1', '서버 초기화', 'modal', '관리자 비밀번호 · KEK 패스프레이즈 · 녹화 볼륨', '서버 콘솔에서 nvr-server --init. 기본 비밀번호 없음. 패스프레이즈로 KEK 생성 → 키 백업 파일 저장 안내.', 'nvr-server --init → kcrypto 자가시험 → nvr.db · recindex.db 생성', ['S13']),
+          F('2', '첫 로그인', 'modal', '로그인 → 빈 화면 "카메라 추가" 안내', '클라이언트에서 서버 주소 입력 후 admin 로그인. 카메라가 없으면 중앙에 [카메라 추가] 버튼.', 'POST /api/v1/auth/login', ['S0', 'S1']),
+          F('3', '자동 검색', 'modal', 'WS-Discovery 3초 · 23대', 'Ctrl+Shift+D → 서버 NIC 선택 → 검색. 등록된 카메라는 숨김. 신규 4대 선택 + 공통 계정 입력.', 'POST /api/v1/discovery/scan → GET /discovery/{id}', ['S8']),
+          F('4', '기능 조사', 'modal', '10단계 플래그 · 1대 401', '카메라마다 시각→장치→서비스→미디어… 진행. 1대 인증 실패는 자동 재시도 중지 → 계정 다시 입력.', 'POST /api/v1/discovery/probe (진행 폴링) → cameras.capabilities 저장', ['S9'], { err: true }),
+          F('5', '지역 · 그룹 배치', 'left', '주차장 › 지상 A', 'Scopes 의 location 을 보고 지역 제안. 끌어서 확정. 그룹 "주차 관제" 에도 추가.', 'POST /api/v1/cameras · PUT /api/v1/groups/{id}/members', ['S11']),
+          F('6', '녹화 시작 확인', 'bottom', '녹화 48 → 52', '세그먼트 4초 · 스케줄 기본 연속. 첫 세그먼트가 실제로 닫혀야 타일이 ● REC 로 바뀌고 상태 표시줄 녹화 수가 오른다(연결만 됐으면 ○ 녹화 안 됨). 진단에서 FIRST_KEYFRAME 까지 단계 확인.', 'PUT /cameras/{id}/recording → 녹화 채널 RTSP → 첫 IDR → 세그먼트 닫힘 → SSE recording_state', ['S10', 'S7', 'S1-16'])
+        ]
+      },
+      {
+        id: 'SB2', title: '화면 구성 → 저장 → 다른 PC 에서 복원', actor: '관제요원 김관제',
+        goal: '목표: 탭 · 분할 · 병합 · 분리 창을 만들면 자동으로 서버에 저장되고, 다른 관제석에서 로그인해도 같은 화면이 열린다.',
+        frames: [
+          F('1', '폴더 끌어 놓기', 'center', '정문(4대) → 빈 칸부터', '트리의 "정문" 폴더를 4×4 탭에 놓으면 빈 칸을 차례로 채운다. 놓는 즉시 저장.', 'PUT /api/v1/me/layout (0.5초 디바운스 · If-Match: 6)', ['S1-08', 'S1-13']),
+          F('2', '셀 병합', 'modal', '2×2 선택 → Ctrl+M', '정문 PTZ 를 2×2 로 크게. 큰 타일은 자동으로 메인 스트림.', 'layout.live.tabs[].grid.cells[] rs/cs', ['S2']),
+          F('3', '탭 추가 · 순환', 'top', '새 탭 "주차장" · 15초', 'Ctrl+T → 이름 F2 → 순환 포함 · 머무는 시간.', 'layout.live.tabs[].dwell_s · in_rotation', ['S2-05']),
+          F('4', '모니터 2 로 분리', 'right', '"주차장" 전체 화면', '탭 오른쪽 클릭 → 모니터 2 로 보내기. 화면 시리얼을 함께 저장.', 'layout.windows[].screen{serial,name,index,geometry}', ['S3']),
+          F('5', '다른 PC 로그인', 'center', '같은 탭 · 분할 · 분리 창', '관제석 3 에서 로그인 → 레이아웃을 받아 그대로 복원. 같은 시리얼 모니터가 없으면 순번으로 맞춤.', 'GET /api/v1/me/layout', ['S0-04', 'S3-04']),
+          F('6', '두 PC 동시 수정', 'center', '409 → 탭 단위 병합', '두 관제석에서 같은 사용자가 바꾸면 늦게 저장한 쪽이 409 를 받고, 탭 단위로 합친 뒤 "다른 PC 의 변경을 합침" 알림.', 'PUT /me/layout → 409 + 서버 판', ['S1'], { err: true, toast: '다른 PC 의 변경을 합쳤습니다' })
+        ]
+      },
+      {
+        id: 'SB3', title: '이벤트 발생 → 알람 처리 → 증거 보존 → 반출', actor: '관제요원 · 보안관리자',
+        goal: '목표: 야간 침입 이벤트가 규칙을 거쳐 알람이 되고, 처리 · 보존 · 반출까지 모든 단계가 기록으로 남는다.',
+        frames: [
+          F('1', '카메라 이벤트', 'center', '침입 감지(ONVIF)', '카메라가 ObjectsInside 이벤트를 보냄. 서버 이벤트 엔진이 "야간 주차장 침입" 규칙과 맞춤 → 사전 버퍼 5초 + 사후 30초 클립.', 'PullMessages → events 행 · 클립 → archive-01', ['S19']),
+          F('2', '알람 표시', 'right', '대기열 + 소리', '라이브 타일에 ◆ 심각 표시 · 알람 콘솔 대기열 · 소리. 순환 정지. 알람 화면은 지정한 알람 모니터로, 없으면 주 창 팝업. 이벤트 패널 [확인] 을 눌러도 조치 메모 창이 열린다.', 'GET /api/v1/events/stream (SSE)', ['S1-11', 'S16-01', 'S16-05'], { toast: '◆ 심각 · 침입 감지 · 주차 BulletCam7' }),
+          F('3', '알람 잡기', 'center', '이벤트 재생 + 라이브', '내 담당으로 잡으면 다른 사람 화면에 "김관제 처리 중". 이벤트 5초 전부터 반복 재생 + 라이브 + 인접 카메라.', 'POST /alarms/{id}/claim · Media OPEN_PLAYBACK', ['S16-02']),
+          F('4', '절차 · 처리', 'right', 'SOP 체크 · 메모', '대응 절차 체크, 조치 메모 필수, 조치 완료(F9) 또는 오경보(F10).', 'POST /alarms/{id}/resolve', ['S16-03', 'S16-04']),
+          F('5', '증거 보존', 'center', '북마크 + 잠금 6개월', '구간 10분을 북마크하고 보존 잠금. 보존기간이 지나도 지워지지 않음.', 'POST /api/v1/bookmarks {locked:true}', ['S21']),
+          F('6', '반출 요청 · 결재', 'modal', '암호화 원본 + 재생기 · 사유', '경찰 공문 요청 → 내보내기 화면에서 요청 · 결재 · 종결까지 처리. 사유 · 해시가 반출 대장에 남고, 감사자는 S20 에서 조회만 한다.', 'POST /api/v1/exports → POST /exports/{id}/approve → 감사 로그', ['S5', 'S21']),
+          F('7', '받는 쪽 확인', 'center', 'NVRPlayer · 해시 일치', '경찰은 전용 재생기로 연다. 내보내기 비밀번호는 파일과 따로(전화 · 대면) 전달. 재생기가 무결성 목록 · SHA-256 을 확인해 일치 여부를 보여 준다.', 'NVRPlayer: 비밀번호 → DEK 풀기 → 무결성 목록 검증', ['S5-03', 'S5-04'])
+        ]
+      },
+      {
+        id: 'SB4', title: '날짜 지정 재생 · 고배속 탐색 · 프레임 확인', actor: '운영자',
+        goal: '목표: 사흘 전 특정 시각의 장면을 빠르게 찾아 프레임 단위로 확인하고 스냅샷을 남긴다.',
+        frames: [
+          F('1', '날짜 고르기', 'top', '달력 · 녹화 있는 날', '재생(Ctrl+Shift+P) → Ctrl+D. 녹화 있는 날 밑줄 · 이벤트 수 · 파기된 날은 비활성.', 'GET /api/v1/recordings/calendar?camera=…&month=2026-10', ['S4-02']),
+          F('2', '카메라 놓기', 'center', '2×2 · 0~24시', '트리에서 4대를 끌어 놓으면 그날 0~24시 타임라인과 레인이 생김.', 'GET /recordings/timeline?cameras=…&res_ms=60000', ['S4-06', 'S4-11']),
+          F('3', '이벤트로 이동', 'bottom', '깃발 호버 → 썸네일', '깃발 위에 올리면 스냅샷, 누르면 이벤트 5초 전으로 이동. PgDn = 다음 이벤트.', 'Media CONTROL {op:seek}', ['S4-12']),
+          F('4', '확대 · 16배속', 'bottom', '1h → 10m · 16x', '+ 로 축척 확대, ] 로 16배속 → 서버가 I-frame 만 보냄(초당 최대 15장).', 'CONTROL {op:speed, value:16} → FRAME(KEY)', ['S4-09', 'S4-10']),
+          F('5', '프레임 단위', 'center', ', . · 디지털 줌', '정지 후 , . 로 한 프레임씩. Z 로 디지털 줌, S 로 스냅샷(PNG · 워터마크).', 'CONTROL {op:step}', ['S4-05', 'S4-08']),
+          F('6', '권한 밖 구간', 'bottom', '재생 한도 이전 = 회색', '이 운영자 프로파일의 재생 가능 범위(예 30일)보다 오래된 구간은 회색. 재생 중 경계를 넘으면 서버가 영상을 멈추고 안내.', 'Media GAP · ERROR {code:"forbidden_range"} (playback_limit_hours)', ['S12-05', 'S4-11'], { err: true, warn: true })
+        ]
+      }
+    ];
+    return { flows };
+  }
+}
+</script>
+</body>
+</html>

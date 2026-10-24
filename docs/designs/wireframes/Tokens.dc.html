@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>테마 토큰</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+@font-face{font-family:'Pretendard Variable';font-weight:45 920;font-style:normal;font-display:swap;src:url('https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/woff2/PretendardVariable.woff2') format('woff2-variations')}
+body{margin:0}
+.th-dark{--bg:#0B0E12;--ch:#080A0D;--pn:#12161C;--tb:#161B22;--rs:#1C2530;--ln:#232A34;--ln2:#2C3440;--ln3:#5E6A7B;--tx:#E7EBF0;--tx2:#C5CDD8;--tx3:#A3ADBA;--tx4:#87919F;--ac:#4D9BFF;--acb:#1E3A5F;--act:#FFFFFF;--inv:#08111E;--sel:#1B2533;--rec:#FF5B52;--rect:#FF8A82;--ev:#FFA53D;--evt:#FFC27A;--ok:#36D399;--okt:#8CF0C4;--okb:#123326;--wb:#2B2010;--wl:#7A5320;--bb:#2A1515;--bl:#6A2E2E;--pu:#B48CFF;--sh:rgba(0,0,0,0.55);--lane:#4A7DB8;--laneev:#E8912D;--hatch1:#161B22;--hatch2:#1C222B}
+.th-light{--bg:#EDF0F4;--ch:#FFFFFF;--pn:#FFFFFF;--tb:#F6F8FA;--rs:#EEF2F6;--ln:#DDE3E9;--ln2:#CBD3DB;--ln3:#808B97;--tx:#15202B;--tx2:#34424F;--tx3:#55626F;--tx4:#5F6B78;--ac:#1A66D1;--acb:#DCE9FB;--act:#0B3D91;--inv:#FFFFFF;--sel:#E6EFFC;--rec:#D93A32;--rect:#C0362F;--ev:#BD7010;--evt:#9A5800;--ok:#1A8F59;--okt:#12704A;--okb:#E3F6EC;--wb:#FFF4E0;--wl:#E9B66B;--bb:#FDECEC;--bl:#EBA3A0;--pu:#7C4DDB;--sh:rgba(16,24,40,0.18);--lane:#2F6BC4;--laneev:#C2661C;--hatch1:#EEF2F6;--hatch2:#DDE3E9}
+.vid{--vbg:#0E1218;--vov:rgba(8,11,15,0.82);--vtx:#E7EBF0;--vtx2:#C5CDD8;--vtx3:#A3ADBA;--vrec:#FF8A82;--vev:#FFC27A;--vok:#8CF0C4;--vac:#4D9BFF;--vact:#A9CDFF;--vbl:#B04842;--vwl:#8A6A2E;--vrecl:#FF5B52;--vevl:#FFA53D}
+.mono{font-family:'IBM Plex Mono',monospace}
+.tnum{font-variant-numeric:tabular-nums}
+.h{font-size:12px;font-weight:600;color:var(--tx3);margin:0}
+.b{font-family:inherit;font-size:12.5px;line-height:1;height:28px;box-sizing:border-box;border:1px solid var(--ln2);background:var(--pn);color:var(--tx);border-radius:6px;padding:0 12px;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.b.p{background:var(--ac);border-color:var(--ac);color:var(--inv);font-weight:600}
+.b.dg{background:var(--rec);border-color:var(--rec);color:var(--inv);font-weight:600}
+.b.on{background:var(--acb);border-color:var(--ac);color:var(--act);font-weight:600}
+.b.g{border-color:transparent;background:transparent;color:var(--tx2)}
+.b.sm{height:24px;padding:0 8px;font-size:12px}
+.b.ic{width:28px;padding:0;justify-content:center}
+.b.dis{opacity:0.45}
+.fr{outline:2px solid var(--ac);outline-offset:2px}
+.in{font-family:inherit;font-size:13px;height:28px;box-sizing:border-box;background:var(--bg);color:var(--tx);border:1px solid var(--ln3);border-radius:6px;padding:0 9px;display:flex;align-items:center;min-width:0}
+.in.fo{border:2px solid var(--ac);padding:0 8px}
+.in.er{border-color:var(--rec)}
+.bd{font-size:12px;font-weight:500;height:20px;box-sizing:border-box;border-radius:6px;padding:0 7px;display:inline-flex;align-items:center;gap:4px;border:1px solid transparent;white-space:nowrap}
+.sw{display:flex;gap:8px;align-items:center;background:var(--pn);border:1px solid var(--ln);border-radius:6px;padding:6px;min-width:0}
+</style>
+</helmet>
+<div style="width: 100%; min-height: 1200px; display: flex; flex-direction: column; font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; font-size: 13px; background: #6B7785;">
+  <div style="display: flex; flex-wrap: wrap;">
+    <sc-for list="{{themes}}" as="t" hint-placeholder-count="2">
+      <div class="{{t.cls}}" style="flex: 1 1 560px; min-width: 0; background: var(--bg); color: var(--tx); padding: 24px; box-sizing: border-box; display: flex; flex-direction: column; gap: 16px;">
+        <div style="display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;"><b style="font-size: 17px;">{{t.name}}</b><span style="color: var(--tx3);">{{t.note}}</span><span style="flex-grow: 1;"></span><span style="font-size: 12px; color: var(--tx3);">숫자 = 대비(기준 바탕 대비) · ▲ = 2026-10-24 값 변경</span></div>
+        <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); gap: 6px;">
+          <sc-for list="{{t.tokens}}" as="k" hint-placeholder-count="31">
+            <div class="sw">
+              <span style="{{k.sw}}"></span>
+              <span style="display: flex; flex-direction: column; min-width: 0; gap: 1px;">
+                <span style="display: flex; gap: 6px; align-items: baseline;"><span class="mono" style="font-size: 12px;">{{k.id}}</span><span class="mono" style="font-size: 11px; color: var(--tx3);">{{k.hex}}</span><span style="font-size: 11px; color: var(--evt);">{{k.mark}}</span></span>
+                <span style="font-size: 11px; color: var(--tx3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{k.use}}</span>
+                <span class="mono" style="font-size: 11px; color: var(--tx2);">{{k.cr}}</span>
+              </span>
+            </div>
+          </sc-for>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 8px;">
+          <p class="h">버튼 3종 · 크기 28 / 24 · 포커스 링 2px(간격 2px) · 비활성 45%</p>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+            <span class="b p">주 버튼</span><span class="b">보조</span><span class="b g">고스트</span><span class="b on">선택됨</span><span class="b dg">위험 · 확인</span>
+            <span class="b fr">포커스</span><span class="b dis">비활성</span><span class="b sm">작게 24</span>
+            <span class="b g ic" aria-label="설정"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"></path></svg></span>
+            <span style="width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--ln3); color: var(--tx3); display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600; margin-left: 4px;">?</span>
+          </div>
+        </div>
+        <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;">
+          <label style="display: flex; flex-direction: column; gap: 4px;"><span style="font-size: 12px; color: var(--tx2);">카메라 이름</span><span class="in">정문 PTZ-01</span><span style="font-size: 11.5px; color: var(--tx3);">기본 · 테두리 ln3(3:1)</span></label>
+          <label style="display: flex; flex-direction: column; gap: 4px;"><span style="font-size: 12px; color: var(--tx2);">IP 주소</span><span class="in fo">10.0.4.21</span><span style="font-size: 11.5px; color: var(--tx3);">포커스 · ac 2px</span></label>
+          <label style="display: flex; flex-direction: column; gap: 4px;"><span style="font-size: 12px; color: var(--tx2);">포트 *</span><span class="in er" style="color: var(--tx4);">0–65535</span><span style="font-size: 11.5px; color: var(--rect); display: flex; gap: 4px; align-items: center;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>필수 · 숫자만</span></label>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 8px;">
+          <p class="h">의미 배지 — 색 + 모양 + 글자(색만으로 구분하지 않음)</p>
+          <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
+            <span class="bd" style="background: var(--bb); border-color: var(--bl); color: var(--tx);"><svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6" fill="var(--rec)"></circle></svg>REC</span>
+            <span class="bd" style="background: var(--rs); border-color: var(--ln2); color: var(--tx3);"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="6"></circle></svg>녹화 안 됨</span>
+            <span class="bd" style="background: var(--wb); border-color: var(--wl); color: var(--evt);"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 21V3h12l-2.5 4.5L18 12H8v9z"></path></svg>모션 14:32</span>
+            <span class="bd" style="background: var(--wb); border-color: var(--wl); color: var(--evt);"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 3l10 18H2z"></path></svg>주의 72%</span>
+            <span class="bd" style="background: var(--bb); border-color: var(--bl); color: var(--rect);"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>끊김</span>
+            <span class="bd" style="background: var(--bb); border-color: var(--rec); color: var(--rect);"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2l10 10-10 10L2 12z"></path></svg>심각</span>
+            <span class="bd" style="background: var(--okb); border-color: var(--okb); color: var(--okt);"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>정상</span>
+            <span class="bd" style="background: var(--acb); border-color: var(--ac); color: var(--act);">선택됨</span>
+            <span class="bd" style="background: var(--rs); border-color: var(--ln2); color: var(--pu);"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 3h12v18l-6-4-6 4z"></path></svg>북마크</span>
+          </div>
+        </div>
+        <div style="display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 16px;">
+          <div style="display: flex; flex-direction: column; gap: 6px;">
+            <p class="h">글자 크기 · 굵기(본문 Pretendard · 코드 IBM Plex Mono)</p>
+            <span style="font-size: 20px; font-weight: 600; line-height: 1.3;">20 · 빈 상태 제목</span>
+            <span style="font-size: 17px; font-weight: 600; line-height: 1.3;">17 · 화면 제목</span>
+            <span style="font-size: 15px; font-weight: 600; line-height: 1.3;">15 · 대화 상자 · 패널 제목</span>
+            <span style="font-size: 13px; line-height: 1.4;">13 · 본문 기본 · 표 · 메뉴</span>
+            <span style="font-size: 12px; color: var(--tx2); line-height: 1.4;">12 · 보조 · 배지 · 표 머리(600)</span>
+            <span style="font-size: 11px; color: var(--tx3); line-height: 1.4;">11 · 캡션 · 영상 위 배지(최소)</span>
+            <span style="display: flex; gap: 12px; align-items: baseline;"><span class="tnum" style="font-size: 13px;">14:32:07.118 · 1,204 Mbps</span><span class="mono" style="font-size: 12px; color: var(--tx2);">S1-08 · Ctrl+K</span></span>
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 8px;">
+            <p class="h">간격 4 단위 · 모서리 · 아이콘 12/16/20/24</p>
+            <div style="display: flex; gap: 6px; align-items: flex-end;">
+              <sc-for list="{{space}}" as="s" hint-placeholder-count="8">
+                <span style="display: flex; flex-direction: column; align-items: center; gap: 3px;"><span style="{{s.box}}"></span><span class="mono" style="font-size: 10.5px; color: var(--tx3);">{{s.v}}</span></span>
+              </sc-for>
+            </div>
+            <div style="display: flex; gap: 8px; align-items: center;">
+              <sc-for list="{{radii}}" as="r" hint-placeholder-count="5">
+                <span style="{{r.box}}">{{r.v}}</span>
+              </sc-for>
+            </div>
+            <div style="display: flex; gap: 14px; align-items: center; color: var(--tx2);">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V8a4 4 0 0 1 8 0v3"></path></svg>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V8a4 4 0 0 1 8 0v3"></path></svg>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V8a4 4 0 0 1 8 0v3"></path></svg>
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V8a4 4 0 0 1 8 0v3"></path></svg>
+              <span style="font-size: 11px; color: var(--tx3);">선 = 크기의 1/16(16px 에서 1px)</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </sc-for>
+  </div>
+  <div class="vid" style="background: #0B0E12; color: #E7EBF0; padding: 20px 24px 24px; box-sizing: border-box; display: flex; gap: 24px; flex-wrap: wrap; align-items: flex-start;">
+    <div style="display: flex; flex-direction: column; gap: 6px; flex: 0 0 300px;">
+      <b style="font-size: 15px;">영상 고정색</b>
+      <span style="font-size: 12px; color: #A3ADBA; line-height: 1.6;">영상은 두 테마 모두 어둡다. 영상 위 글자 · 배지 · 테두리는 테마와 관계없이 이 값을 쓴다. 글자는 반드시 --vov 바탕 위에 둔다(흰 화면 위에서도 대비 5.2 이상).</span>
+    </div>
+    <div style="position: relative; width: 320px; height: 180px; border-radius: 3px; overflow: hidden; background: var(--vbg); outline: 2px solid var(--vac); outline-offset: -2px; box-shadow: 0 0 0 1px #000;">
+      <div style="position: absolute; inset: 0; background: linear-gradient(90deg, #FFFFFF 0 50%, #10161D 50% 100%);"></div>
+      <div style="position: absolute; left: 0; top: 0; right: 0; display: flex; gap: 8px; align-items: center; padding: 5px 8px; background: var(--vov); color: var(--vtx);">
+        <span style="font-weight: 600; font-size: 12px; flex-grow: 1;">정문 PTZ-01</span>
+        <span style="font-size: 11px; font-weight: 600; color: var(--vrec);">● REC</span>
+      </div>
+      <div style="position: absolute; left: 8px; bottom: 6px; font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: var(--vtx); background: var(--vov); padding: 1px 4px; border-radius: 3px;">2026-10-23 14:32:07</div>
+      <div style="position: absolute; right: 8px; bottom: 6px; font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: var(--vtx2); background: var(--vov); padding: 1px 4px; border-radius: 3px;">SUB 640×360</div>
+    </div>
+    <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; flex: 1 1 500px; min-width: 0;">
+      <sc-for list="{{vid}}" as="k" hint-placeholder-count="14">
+        <div style="display: flex; gap: 8px; align-items: center; border: 1px solid #232A34; border-radius: 6px; padding: 6px; background: #12161C;">
+          <span style="{{k.sw}}"></span>
+          <span style="display: flex; flex-direction: column; min-width: 0; gap: 1px;"><span class="mono" style="font-size: 12px;">{{k.id}}</span><span class="mono" style="font-size: 11px; color: #A3ADBA;">{{k.hex}}</span><span style="font-size: 11px; color: #A3ADBA; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{k.use}}</span></span>
+        </div>
+      </sc-for>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1200}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const V = {
+      dark: { bg: '#0B0E12', ch: '#080A0D', pn: '#12161C', tb: '#161B22', rs: '#1C2530', sel: '#1B2533', acb: '#1E3A5F', ln: '#232A34', ln2: '#2C3440', ln3: '#5E6A7B', tx: '#E7EBF0', tx2: '#C5CDD8', tx3: '#A3ADBA', tx4: '#87919F', act: '#FFFFFF', inv: '#08111E', ac: '#4D9BFF', rec: '#FF5B52', rect: '#FF8A82', ev: '#FFA53D', evt: '#FFC27A', ok: '#36D399', okt: '#8CF0C4', pu: '#B48CFF', okb: '#123326', wb: '#2B2010', wl: '#7A5320', bb: '#2A1515', bl: '#6A2E2E', lane: '#4A7DB8', laneev: '#E8912D' },
+      light: { bg: '#EDF0F4', ch: '#FFFFFF', pn: '#FFFFFF', tb: '#F6F8FA', rs: '#EEF2F6', sel: '#E6EFFC', acb: '#DCE9FB', ln: '#DDE3E9', ln2: '#CBD3DB', ln3: '#808B97', tx: '#15202B', tx2: '#34424F', tx3: '#55626F', tx4: '#5F6B78', act: '#0B3D91', inv: '#FFFFFF', ac: '#1A66D1', rec: '#D93A32', rect: '#C0362F', ev: '#BD7010', evt: '#9A5800', ok: '#1A8F59', okt: '#12704A', pu: '#7C4DDB', okb: '#E3F6EC', wb: '#FFF4E0', wl: '#E9B66B', bb: '#FDECEC', bl: '#EBA3A0', lane: '#2F6BC4', laneev: '#C2661C' }
+    };
+    const changed = { dark: ['ln3', 'tx4', 'lane'], light: ['ln3', 'tx4', 'ac', 'ev', 'ok'] };
+    const lin = (c) => { c = c / 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+    const lum = (h) => { const n = parseInt(h.slice(1), 16); return 0.2126 * lin((n >> 16) & 255) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255); };
+    const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+    // [토큰, 용도, 대비 기준 바탕(빈 값 = 면), 기준값(0 = 장식)]
+    const list = [
+      ['--bg', '앱 바탕', '', 0], ['--ch', '제목 표시줄', '', 0], ['--pn', '패널 · 목록', '', 0], ['--tb', '도구줄 · 표 머리', '', 0],
+      ['--rs', '눌림 · 막대 바탕 · 읽기 전용', '', 0], ['--sel', '선택 행', '', 0], ['--acb', '선택 바탕(켜짐)', '', 0],
+      ['--ln', '구분선(장식)', 'pn', 0], ['--ln2', '보조 버튼 테두리(장식)', 'pn', 0], ['--ln3', '입력 · 체크 테두리', 'pn', 3],
+      ['--tx', '본문', 'pn', 4.5], ['--tx2', '보조 글자', 'pn', 4.5], ['--tx3', '설명 글자', 'pn', 4.5], ['--tx4', '자리표시 · 흐린 글자', 'rs', 4.5],
+      ['--act', '선택 글자', 'acb', 4.5], ['--inv', '주 버튼 글자', 'ac', 4.5], ['--ac', '강조 · 링크 · 포커스', 'bg', 4.5],
+      ['--rec', '녹화 · 오류(면)', 'bg', 3], ['--rect', '오류 글자', 'pn', 4.5], ['--ev', '이벤트 · 주의(면)', 'bg', 3], ['--evt', '주의 글자', 'pn', 4.5],
+      ['--ok', '정상(면)', 'bg', 3], ['--okt', '정상 글자', 'pn', 4.5], ['--pu', '북마크 · 마스크', 'pn', 4.5],
+      ['--okb', '정상 배지 바탕', '', 0], ['--wb', '주의 배지 바탕', '', 0], ['--wl', '주의 배지 테두리(장식)', 'pn', 0], ['--bb', '오류 배지 바탕', '', 0], ['--bl', '오류 배지 테두리(장식)', 'pn', 0],
+      ['--lane', '재생 레인 연속', 'rs', 3], ['--laneev', '재생 레인 이벤트', 'rs', 3]
+    ];
+    const mk = (th) => list.map(([id, use, base, need]) => {
+      const k = id.slice(2), hex = V[th][k];
+      const r = base ? ratio(hex, V[th][base]) : 0;
+      return {
+        id, use, hex,
+        mark: changed[th].indexOf(k) >= 0 ? '▲' : '',
+        cr: base ? (r.toFixed(2) + ' / ' + base + (need ? (r >= need ? ' ≥' + need : ' 미달') : ' 장식')) : '면',
+        sw: 'width: 28px; height: 28px; border-radius: 4px; flex-shrink: 0; border: 1px solid var(--ln3); background: var(' + id + ');'
+      };
+    });
+    const vid = [
+      ['--vbg', '#0E1218', '영상 없는 칸'], ['--vov', 'rgba(8,11,15,.82)', '영상 위 글자 바탕'], ['--vtx', '#E7EBF0', '이름 · OSD'], ['--vtx2', '#C5CDD8', '스트림 · 보조'],
+      ['--vtx3', '#A3ADBA', '연결 중 · 녹화 안 됨'], ['--vrec', '#FF8A82', 'REC · 끊김 · 공백 글자'], ['--vev', '#FFC27A', '이벤트 · 전환 글자'], ['--vok', '#8CF0C4', '정상 글자'],
+      ['--vac', '#4D9BFF', '선택 · 드롭 테두리'], ['--vact', '#A9CDFF', '잠김 · 드롭 글자'], ['--vbl', '#B04842', '오류 테두리(3.3:1)'], ['--vwl', '#8A6A2E', '주의 테두리(3.6:1)'], ['--vrecl', '#FF5B52', '심각 테두리 · REC 점'], ['--vevl', '#FFA53D', '이벤트 테두리']
+    ].map(([id, hex, use]) => ({ id, hex, use, sw: 'width: 28px; height: 28px; border-radius: 4px; flex-shrink: 0; border: 1px solid #5E6A7B; background: var(' + id + ');' }));
+    return {
+      themes: [
+        { cls: 'th-dark', name: '다크', note: '기본 · 관제실', tokens: mk('dark') },
+        { cls: 'th-light', name: '라이트', note: '사무실 · 밝은 환경', tokens: mk('light') }
+      ],
+      space: [2, 4, 6, 8, 12, 16, 24, 32].map((v) => ({ v, box: 'display: block; width: ' + v + 'px; height: ' + v + 'px; background: var(--ac);' })),
+      radii: [3, 4, 6, 8, 10].map((v) => ({ v, box: 'width: 36px; height: 24px; border: 1px solid var(--ln3); border-radius: ' + v + 'px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; color: var(--tx3);' })),
+      vid
+    };
+  }
+}
+</script>
+</body>
+</html>

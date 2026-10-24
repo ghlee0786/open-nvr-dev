@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>스토리보드 SB14–SB19</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0B0E12}
+a{color:#7DB5FF}a:hover{color:#A9CDFF}
+</style>
+</helmet>
+<div style="width: 100%; min-height: 2850px; background: #0B0E12; color: #E7EBF0; font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; font-size: 13px; padding: 24px; box-sizing: border-box; display: flex; flex-direction: column; gap: 28px;">
+  <sc-for list="{{flows}}" as="f" hint-placeholder-count="6">
+    <div style="display: flex; flex-direction: column; gap: 10px;">
+      <div style="display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; border-bottom: 1px solid #262D37; padding-bottom: 8px;">
+        <span style="background: #B48CFF; color: #120A1E; font: 600 12px 'IBM Plex Mono', monospace; border-radius: 4px; padding: 2px 8px;">{{f.id}}</span>
+        <b style="font-size: 17px;">{{f.title}}</b>
+        <span style="color: #A3ADBA;">{{f.actor}}</span>
+        <span style="color: #C5CDD8; flex-basis: 100%;">{{f.goal}}</span>
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(212px, 1fr)); gap: 10px;">
+        <sc-for list="{{f.frames}}" as="fr" hint-placeholder-count="6">
+          <div style="{{fr.card}}">
+            <div style="display: flex; gap: 6px; align-items: center;">
+              <span style="font-family: 'IBM Plex Mono', monospace; font-weight: 600; color: #A9CDFF;">{{fr.n}}</span>
+              <b style="font-size: 12.5px;">{{fr.title}}</b>
+            </div>
+            <div style="position: relative; height: 112px; background: #0E1218; border: 1px solid #2C3440; border-radius: 4px; display: grid; grid-template-columns: 22% minmax(0, 1fr) 22%; grid-template-rows: 9px minmax(0, 1fr) 16px; gap: 2px; padding: 2px; box-sizing: border-box; overflow: hidden;">
+              <div style="{{fr.top}}"></div>
+              <div style="{{fr.left}}">{{fr.lLeft}}</div>
+              <div style="{{fr.center}}">{{fr.lCenter}}</div>
+              <div style="{{fr.right}}">{{fr.lRight}}</div>
+              <div style="{{fr.bottom}}">{{fr.lBottom}}</div>
+              <sc-if value="{{fr.modal}}" hint-placeholder-val="{{false}}">
+                <div style="position: absolute; inset: 0; background: rgba(4,6,9,0.6); display: flex; align-items: center; justify-content: center;">
+                  <div style="width: 66%; height: 64%; background: #1E3A5F; border: 1px solid #4D9BFF; border-radius: 4px; display: flex; align-items: center; justify-content: center; text-align: center; font-size: 10.5px; padding: 4px; box-sizing: border-box;">{{fr.modalLabel}}</div>
+                </div>
+              </sc-if>
+              <sc-if value="{{fr.toast}}" hint-placeholder-val="{{false}}">
+                <div style="position: absolute; right: 4px; top: 13px; max-width: 70%; background: #3A2A12; border: 1px solid #FFA53D; border-radius: 3px; font-size: 10px; padding: 2px 5px; color: #FFE1BD;">{{fr.toastLabel}}</div>
+              </sc-if>
+            </div>
+            <div style="font-size: 12px; color: #E7EBF0; line-height: 1.55;">{{fr.desc}}</div>
+            <div style="font-size: 11px; color: #A3ADBA; font-family: 'IBM Plex Mono', monospace; line-height: 1.5; word-break: break-word;">{{fr.api}}</div>
+            <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: auto;">
+              <sc-for list="{{fr.refs}}" as="rf" hint-placeholder-count="1"><span style="background: #4D9BFF; color: #08111E; font: 600 10px 'IBM Plex Mono', monospace; border-radius: 3px; padding: 1px 4px;">{{rf}}</span></sc-for>
+              <sc-if value="{{fr.isErr}}" hint-placeholder-val="{{false}}"><span style="background: #6A2E2E; color: #FFD6D3; font: 600 10px 'IBM Plex Mono', monospace; border-radius: 3px; padding: 1px 4px;">예외</span></sc-if>
+            </div>
+          </div>
+        </sc-for>
+      </div>
+    </div>
+  </sc-for>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":2850}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const base = 'border-radius: 2px; font-size: 9.5px; display: flex; align-items: center; justify-content: center; text-align: center; overflow: hidden; padding: 1px; line-height: 1.2;';
+    const off = 'background: #161B22; color: transparent;';
+    const on = 'background: #1E3A5F; border: 1px solid #4D9BFF; color: #FFFFFF;';
+    const warn = 'background: #3A2A12; border: 1px solid #FFA53D; color: #FFE1BD;';
+    const F = (n, title, focus, label, desc, api, refs, opts) => {
+      const o = opts || {};
+      const reg = (k) => base + (focus === k ? (o.warn ? warn : on) : off);
+      return {
+        n, title, desc, api, refs,
+        top: 'grid-column: 1 / span 3; ' + reg('top'),
+        left: reg('left'), center: reg('center'), right: reg('right'),
+        bottom: 'grid-column: 1 / span 3; ' + reg('bottom'),
+        lLeft: focus === 'left' ? label : '', lCenter: focus === 'center' ? label : '', lRight: focus === 'right' ? label : '', lBottom: focus === 'bottom' ? label : '',
+        modal: focus === 'modal', modalLabel: focus === 'modal' ? label : '',
+        toast: !!o.toast, toastLabel: o.toast || '',
+        isErr: !!o.err,
+        card: 'display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 6px; background: #12161C; border: 1px solid ' + (o.err ? '#6A2E2E' : '#232A34') + ';'
+      };
+    };
+    const flows = [
+      {
+        id: 'SB14', title: '교대 근무 인계', actor: '야간 관제요원 김관제 → 주간 관제요원 이관제',
+        goal: '목표: 미처리 알람 · 처리 중인 알람 · 메모를 빠짐없이 넘기고, 같은 관제석에서 계정을 바꾸는 동안에도 영상 · 알람이 끊기지 않는다.',
+        frames: [
+          F('1', '인계 목록 만들기', 'modal', '미처리 3 · 처리 중 1', '알람 콘솔 › 근무 교대 인계. 미처리 알람 · 내가 잡은 알람 · 오늘 메모를 자동으로 모아 보여 준다.', 'GET /alarms?state=open,claimed&owner=me', ['S16-05', 'S16-01']),
+          F('2', '인계 메모', 'right', '알람별 메모 · 받는 사람', '잡은 알람마다 지금 상태를 한 줄 적고, 받는 사람(다음 근무조 또는 특정 사용자)을 정한다.', 'POST /handovers {alarms:[…], note, to}', ['S16-05']),
+          F('3', '계정 전환', 'modal', '조작 잠금 → 다른 사용자', '조작 잠금을 걸면 영상 · 알람은 계속 보인다. 잠금 카드의 [다른 사용자로 로그인] 으로 이관제가 들어오면 김관제 세션은 끝나고 이관제 레이아웃이 열린다.', 'POST /auth/login {switch_from} · GET /me/layout', ['S0', 'S0-04']),
+          F('4', '동시 로그인 제한', 'modal', '다른 관제석에 로그인 중', '이관제가 다른 관제석에 이미 로그인해 있으면 동시 로그인 1 정책으로 거부. 확인하면 그쪽 세션을 끊고 들어온다(그쪽 화면에 안내). 감사 기록.', '409 {code:"session_limit"} → POST /auth/login {takeover:true}', ['S0-03', 'S12-05'], { err: true }),
+          F('5', '인계 수락', 'right', '수락 · 담당자 이관제', '이관제가 인계를 수락하면 잡은 알람 담당자가 바뀌고 다른 화면에도 "이관제 처리 중". 수락 전에는 대기열 맨 위에 "인계 대기".', 'POST /handovers/{id}/accept → alarms.owner', ['S16-01', 'S16-02']),
+          F('6', '미수락 10분', 'right', '담당자 없음 · 상위 보고', '10분 안에 아무도 수락하지 않으면 잡혀 있던 알람은 담당자 없음으로 대기열에 돌아가고 상위 보고. 인계 내용은 감사 · 근무 일지에 남는다.', 'handover.timeout → alarms.owner=null · escalate · audit', ['S16-01', 'S20'], { err: true, toast: '인계 미수락 · 알람 1건 상위 보고' })
+        ]
+      },
+      {
+        id: 'SB15', title: '비밀번호 분실 · 관리자 잠김 복구', actor: '운영자 · 보안관리자 · 시스템관리자(서버 콘솔)',
+        goal: '목표: 비밀번호를 잊거나 잠긴 사용자를 본인 확인 뒤 복구하고, 유일한 관리자까지 잠겨도 서버 콘솔로 되살리며 모든 복구가 감사에 남는다.',
+        frames: [
+          F('1', '로그인 잠김', 'modal', '5/5회 · 10분 잠금', '5회 틀리면 10분 잠금과 남은 시간을 보여 준다. 메일 재설정은 없다(폐쇄망) → "보안관리자에게 재설정 요청" 안내.', '423 {code:"locked", locked_until}', ['S0-03'], { err: true }),
+          F('2', '보안관리자 재설정', 'center', '잠김 해제 · 임시 비밀번호', '보안관리자가 본인 확인 뒤 잠김 해제 · 임시 비밀번호 발급. 확인 단계와 사유 필수. 임시 비밀번호는 24시간 · 한 번만.', 'POST /users/{id}/unlock · POST /users/{id}/password-reset {reason}', ['S12-01']),
+          F('3', '첫 로그인 변경', 'modal', '새 비밀번호 9자 · 3종', '임시 비밀번호로 들어오면 같은 카드에서 새 비밀번호를 정해야 다음으로 간다.', 'must_change_password → POST /auth/password', ['S0-05']),
+          F('4', '유일한 관리자 잠김', 'modal', '관리자 계정 모두 잠김', '시스템관리자가 한 명뿐인데 잠기거나 비밀번호를 잊으면 화면으로는 복구할 수 없다는 안내와 서버 콘솔 절차 링크.', '423 · roles(system_admin) 활성 0', ['S0-03'], { err: true }),
+          F('5', '서버 콘솔 복구', 'center', 'nvr-server --reset-admin', '서버 PC 에 로컬 관리자로 접속해 실행 → 일회용 비밀번호 출력, 다음 로그인 때 변경 강제. 원격 실행 불가. 다른 노드에도 복제된다.', 'nvr-server --reset-admin (로컬 전용) → audit · oplog', ['S0-05', 'S14']),
+          F('6', '사후 확인', 'bottom', '복구 알림 · 감사 조회', '보안관리자 · 감사자에게 "관리자 콘솔 복구" 알림. 최근 실패 로그인 IP 를 확인하고, 감사자는 S20 에서 조회만.', 'SSE security.admin_reset · GET /audit?type=auth', ['S20', 'S18'], { toast: '관리자 계정이 서버 콘솔에서 복구됨' })
+        ]
+      },
+      {
+        id: 'SB16', title: '시각 동기 실패 → 감지 · 경보 · 시각 맞춤', actor: '시스템 · 시스템관리자',
+        goal: '목표: 녹화 시각은 서버 시계로 찍어 카메라 시계가 어긋나도 엉뚱한 시각 · 날짜에 저장되지 않게 하고, 카메라 · 서버 시계 이상을 감지해 경보하며, 원인을 일괄 NTP 로 고친다.',
+        frames: [
+          F('1', '카메라 시계 감시', 'right', '주차 BulletCam6 +47초', '서버가 RTCP SR 로 카메라 시계와 서버 시계 차이를 계속 본다. 2초 넘는 차이가 1분 이어지면 경고 · ONVIF 시각 맞춤 권고.', 'RTCP SR − 서버 시각 → |skew| > 2초 · 1분 지속 → camera.clock_skew', ['S18-04'], { warn: true, toast: '▲ 카메라 시계 · 주차 BulletCam6 +47초' }),
+          F('2', '녹화 시각은 그대로', 'center', '서버 시계 기준 저장', '녹화 시각 = 첫 프레임의 서버 UTC + RTP 경과. 카메라 시계가 틀려도 녹화 위치 · 파일 · DEK 날짜는 그대로, 카메라 시각은 진단용.', 'ts_us = 서버 UTC + RTP 경과 · SR 은 진단 전용', ['S18-04']),
+          F('3', '서버 시계 미동기', 'bottom', '? 시각 신뢰 낮음 구간', '서버 NTP 오차 1초 초과 또는 30분 넘게 응답 없음 → ◆ 시각 미동기(심각). 그 구간은 레인 · 검색 · 반출 메모에 "시각 신뢰 낮음".', 'NTP |offset| > 1초 · 무응답 30분 → flags:"clock_untrusted"', ['S4-11', 'S6', 'S18-01'], { err: true }),
+          F('4', '원인 확인', 'center', 'NTP 서버 도달 불가', '진단에서 카메라 NTP 설정 · 도달 여부 확인. 이 카메라는 옛 NTP 주소를 쓰고 있었다.', 'GET /cameras/{id}/diagnostics (GetNTP · GetSystemDateAndTime)', ['S7', 'S9-04']),
+          F('5', '일괄 NTP 적용', 'modal', '12대 · NTP 10.0.0.1 · 확인', '시각 오차 카드의 [일괄 NTP] → 대상 · 주소 · 영향(적용 순간 시각 점프) 확인 → 결과 표(성공 11 · 실패 1).', 'POST /cameras/ntp {ids, server} → ONVIF SetNTP', ['S18-04', 'S9-04']),
+          F('6', '서버 시계 역행', 'center', '서버 시계 −3초 점프', '서버 NTP 가 늦게 보정해 시계가 뒤로 가면 녹화 인덱스는 단조 시계로 이어 붙여 구간이 겹치지 않게 하고 경보 · 감사.', 'monotonic clock · DISCONTINUITY 플래그', ['S18-04', 'S1-16'], { err: true })
+        ]
+      },
+      {
+        id: 'SB17', title: '카메라 일괄 펌웨어 갱신', actor: '시스템관리자 · 시설 담당',
+        goal: '목표: 여러 카메라의 펌웨어를 나눠서 올리고, 바뀐 프로파일을 다시 맞춰 녹화가 끊긴 채로 남는 카메라가 없게 한다.',
+        frames: [
+          F('1', '대상 고르기', 'left', '펌웨어 2.40 미만 18대', '카메라 보안 점검 목록에서 모델 · 펌웨어 버전으로 거르고 대상을 고른다.', 'GET /cameras?fields=model,firmware', ['S18', 'S10-01']),
+          F('2', '일정 · 묶음', 'modal', '3대씩 · 02:00 · 실패 시 멈춤', '한 번에 몇 대 · 시작 시각 · 실패하면 멈춤을 정한다. 예상 녹화 정지(대당 약 3분) · 사유 필수 · 확인 단계.', 'POST /firmware-jobs {cameras, batch:3, at, stop_on_fail}', ['S10-01']),
+          F('3', '올리기 · 재부팅', 'right', '진행 7/18 · 재부팅 3', '카메라별 단계(올리기 · 적용 · 재부팅 · 재연결) 진행. 재부팅 동안의 공백은 "계획 정지" 로 표시돼 장애 공백과 구분된다.', 'ONVIF UpgradeSystemFirmware · GET /firmware-jobs/{id}', ['S18-01']),
+          F('4', '재조사 · 재매핑', 'center', '프로파일 토큰 바뀜 → 재연결', '버전이 바뀐 것을 감지하면 기능 조사를 다시 하고, 녹화 · 라이브 채널을 해상도 · 코덱이 같은 새 프로파일에 자동으로 다시 연결.', 'POST /discovery/probe → record_profile 재매핑', ['S9-03', 'S10-02']),
+          F('5', '매핑 실패', 'modal', '맞는 프로파일 없음', '같은 프로파일이 없으면 그 카메라는 ○ 녹화 안 됨으로 표시하고 작업을 멈춘다. 관리자가 채널을 직접 고를 때까지 경보 유지.', 'recording_state:"not_recording" · job paused', ['S9-03', 'S10-02'], { err: true, toast: '녹화 안 됨 · 후문 BulletCam9' }),
+          F('6', '녹화 확인 · 기록', 'bottom', '18대 세그먼트 닫힘 ✓', '대상마다 세그먼트가 실제로 닫히는지로 완료를 판정. 이전/새 펌웨어 · 프로파일 변경을 자산 이력 · 감사에.', 'recording_state · camera_devices · audit', ['S18-01', 'S20'])
+        ]
+      },
+      {
+        id: 'SB18', title: '디스크 교체(핫 스페어 → 재구축)', actor: '시스템 · 시설 담당 · 시스템관리자',
+        goal: '목표: 디스크가 고장 나면 핫 스페어로 녹화를 바로 넘기고, 새 디스크를 넣은 뒤 다시 구성해 핫 스페어를 대기 상태로 되돌린다. 기존 녹화는 계속 재생된다.',
+        frames: [
+          F('1', '고장 징후', 'right', 'F:\\rec2 재할당 섹터 증가', '디스크 건강(S.M.A.R.T.) 카드가 주의로 바뀐 뒤 쓰기 오류가 난다.', 'GET /system/health (smart) · storage.volume_error', ['S18'], { warn: true, toast: '디스크 주의 · F:\\rec2' }),
+          F('2', '핫 스페어 전환', 'center', '녹화 14대 → H:\\spare', '쓰기 오류면 그 볼륨의 카메라를 핫 스페어로 즉시 옮긴다(SB11 컷 2). 옛 볼륨은 읽기 전용으로 남아 기존 녹화를 재생할 수 있다.', 'StorageManager failover · volumes.role', ['S13-01'], { err: true }),
+          F('3', '볼륨 빼기', 'modal', '남은 녹화 옮기기 · 확인', '[볼륨 빼기] → 읽기 전용 볼륨의 녹화를 다른 볼륨으로 옮길지 정한다. 잠긴 구간은 옮기기 전에는 뺄 수 없다. 사유 · 확인 단계.', 'POST /storage/volumes/{id}/drain', ['S13-01', 'S21']),
+          F('4', '새 디스크 구성', 'center', '새 디스크 → 녹화 볼륨', '새 디스크를 넣고 경로 · 역할(녹화)을 정한 뒤 쓰기 시험 · 용량 확인을 거쳐 추가.', 'POST /storage/volumes {path, role:"record"} · write test', ['S13-01']),
+          F('5', '핫 스페어 복귀', 'center', '14대 되돌림 · 스페어 대기', '카메라를 새 볼륨으로 되돌린다(다음 세그먼트부터, 공백 0). 스페어는 다시 대기 역할. 스페어에 쓴 녹화는 그 자리에서 재생 · 보존기간 후 파기.', 'PUT /storage/assign · volumes.role="spare"', ['S13-01', 'S13-02']),
+          F('6', '스페어 없음', 'right', '여유 볼륨에 분산', '스페어가 없거나 가득 차면 여유 볼륨에 나눠 담고 보존 예측을 다시 계산해 부족을 경보. 쓸 곳이 없으면 녹화 공백 알람(심각).', 'retention_forecast · recording.gap', ['S13-02', 'S18-01'], { err: true }),
+          F('7', '기록', 'bottom', '교체 이력 · 공백 0 확인', '교체 일시 · 디스크 시리얼 · 옮긴 카메라 · 녹화 무결성(공백 0)을 자산 이력과 감사에 남긴다.', 'audit · GET /recordings/integrity', ['S18-01', 'S20'])
+        ]
+      },
+      {
+        id: 'SB19', title: '인증서 만료 · 갱신', actor: '시스템관리자 · 시스템',
+        goal: '목표: 서버 TLS 인증서가 만료되기 전에 알리고, 두 노드에 끊김 없이 바꾸며, 클라이언트가 새 인증서를 안전하게 믿게 한다.',
+        frames: [
+          F('1', '만료 예고', 'right', '인증서 만료 D-30', '30 · 7 · 1일 전에 시스템 상태 카드가 주의로 바뀌고 관리자에게 알림.', 'GET /system/health (tls.not_after)', ['S18'], { warn: true, toast: '인증서 만료 D-30 · NODE-A' }),
+          F('2', '새 인증서 준비', 'modal', 'CSR 생성 · 인증서 올리기', '서버에서 CSR 을 만들어 내부 CA 서명을 받거나 인증서 · 키를 올린다. 서버가 체인 · 이름(두 노드 주소) · 기간을 검사.', 'POST /system/tls/csr · PUT /system/tls {cert, chain} (검증만)', ['S18']),
+          F('3', '두 노드 적용', 'center', 'NODE-A · NODE-B 교체', '두 노드 모두 검증되면 적용, 하나라도 실패하면 되돌림. 새 연결부터 새 인증서, 열린 연결은 유지. 감사 기록.', 'POST /system/tls/apply (prepare → commit)', ['S14', 'S18']),
+          F('4', '클라이언트 신뢰 갱신', 'modal', '새 지문 확인 · 신뢰', '같은 CA 서명이면 조용히 넘어간다. CA 가 바뀌었으면 첫 연결 때 지문 비교 카드 → 관리자가 확인한 뒤 신뢰 목록에 추가.', 'TLS · login 응답 cluster.tls_fingerprints', ['S0-01']),
+          F('5', '지문 불일치', 'modal', '알 수 없는 인증서 · 연결 중단', '알려진 지문과 다르고 갱신 기록도 없으면 연결을 막고 경고(가로채기 가능성). 무시하고 넘어갈 수 없고 관리자 문의 안내.', 'TLS handshake → fingerprint mismatch', ['S0-01'], { err: true }),
+          F('6', '만료됨', 'top', '서버 인증서 만료 · 접속 불가', '갱신을 놓쳐 만료되면 클라이언트는 원인 "서버 인증서 만료" 를 보여 주고 접속하지 않는다. 녹화는 계속. 관리자는 서버 콘솔에서 교체.', 'nvr-server --tls-import (로컬 전용)', ['S0-03', 'S18'], { err: true })
+        ]
+      }
+    ];
+    return { flows };
+  }
+}
+</script>
+</body>
+</html>

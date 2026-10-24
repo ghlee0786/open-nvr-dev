@@ -1,0 +1,357 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>S7 스트림 진단</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.th-dark{--bg:#0B0E12;--ch:#080A0D;--pn:#12161C;--tb:#161B22;--rs:#1C2530;--ln:#232A34;--ln2:#2C3440;--ln3:#5E6A7B;--tx:#E7EBF0;--tx2:#C5CDD8;--tx3:#A3ADBA;--tx4:#87919F;--ac:#4D9BFF;--acb:#1E3A5F;--act:#FFFFFF;--inv:#08111E;--sel:#1B2533;--rec:#FF5B52;--rect:#FF8A82;--ev:#FFA53D;--evt:#FFC27A;--ok:#36D399;--okt:#8CF0C4;--okb:#123326;--wb:#2B2010;--wl:#7A5320;--bb:#2A1515;--bl:#6A2E2E;--pu:#B48CFF;--sh:rgba(0,0,0,0.55);--lane:#4A7DB8;--laneev:#E8912D;--hatch1:#161B22;--hatch2:#1C222B}
+.th-light{--bg:#EDF0F4;--ch:#FFFFFF;--pn:#FFFFFF;--tb:#F6F8FA;--rs:#EEF2F6;--ln:#DDE3E9;--ln2:#CBD3DB;--ln3:#808B97;--tx:#15202B;--tx2:#34424F;--tx3:#55626F;--tx4:#5F6B78;--ac:#1A66D1;--acb:#DCE9FB;--act:#0B3D91;--inv:#FFFFFF;--sel:#E6EFFC;--rec:#D93A32;--rect:#C0362F;--ev:#BD7010;--evt:#9A5800;--ok:#1A8F59;--okt:#12704A;--okb:#E3F6EC;--wb:#FFF4E0;--wl:#E9B66B;--bb:#FDECEC;--bl:#EBA3A0;--pu:#7C4DDB;--sh:rgba(16,24,40,0.18);--lane:#2F6BC4;--laneev:#C2661C;--hatch1:#EEF2F6;--hatch2:#DDE3E9}
+.b{font-family:inherit;font-size:12.5px;border:1px solid var(--ln2);background:var(--pn);color:var(--tx);border-radius:6px;padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;box-sizing:border-box}
+.b.p{background:var(--ac);border-color:var(--ac);color:var(--inv);font-weight:600}
+.b.on{background:var(--acb);border-color:var(--ac);color:var(--act);font-weight:600}
+.b.g{border-color:transparent;background:transparent;color:var(--tx2)}
+.b.i{padding:0;width:30px;height:30px;justify-content:center}
+.b.s{padding:4px 8px;font-size:12px}
+.in{font-family:inherit;font-size:13px;background:var(--bg);color:var(--tx);border:1px solid var(--ln3);border-radius:6px;padding:7px 9px;box-sizing:border-box}
+.ph{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ln);font-weight:600}
+.mut{color:var(--tx3)}
+.chip{font-size:11.5px;border:1px solid var(--ln2);border-radius:999px;padding:2px 9px;color:var(--tx2)}
+.chip.on{background:var(--acb);border-color:var(--ac);color:var(--act)}
+.seg{display:flex;background:var(--bg);border:1px solid var(--ln2);border-radius:7px;padding:2px;gap:2px}
+.seg>*{font-family:inherit;font-size:12.5px;border:0;border-radius:5px;padding:5px 12px;background:transparent;color:var(--tx3);cursor:pointer;flex-grow:1}
+.seg>.on{background:var(--acb);color:var(--act);font-weight:600}
+.mono{font-family:'IBM Plex Mono',monospace}
+a{color:var(--ac)}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+.card{background:var(--pn);border:1px solid var(--ln);border-radius:8px}
+.tbl{width:100%;border-collapse:collapse;font-size:12.5px}
+.tbl th{text-align:left;font-weight:500;color:var(--tx3);padding:8px 12px;border-bottom:1px solid var(--ln)}
+.tbl td{padding:7px 12px;border-bottom:1px solid var(--ln)}
+</style>
+</helmet>
+<div class="{{themeClass}}" style="width: 100%; min-height: 900px; display: flex; flex-direction: column; background: var(--bg); color: var(--tx); font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; font-size: 13px;">
+  <dc-import name="AppBar" theme="{{theme}}" on-theme="{{setTheme}}" active="settings" crumb="관제센터 A · 설정 › 스트림 진단" hint-size="100%,72px"></dc-import>
+
+  <div style="display: flex; align-items: center; gap: 10px; padding: 8px 16px; background: var(--tb); border-bottom: 1px solid var(--ln); flex-wrap: wrap;">
+    <b style="font-size: 15px;">스트림 진단</b>
+    <dc-import name="Help" heading="S7 스트림 진단" body="카메라 하나의 연결 과정 · 현재 상태 · 지연을 봅니다. 서버가 잰 값이며 50회까지 보관합니다." detail="불러오는 중: 지표 자리가 회색 막대로 보입니다. 카메라 응답 없음: 맨 위 시도의 원인이 먼저 나옵니다. camera.diagnose 권한이 없으면 이 화면 대신 권한 안내가 나옵니다. 서버: GET /api/v1/cameras/{id}/diagnostics." hint-size="18px,18px"></dc-import>
+    <label for="dg-cam" class="mut" style="font-size: 12px; margin-left: 6px;">카메라</label>
+    <select id="dg-cam" class="in" style="max-width: 340px;"><option>정문 PTZ-01 · 10.0.10.5 · Hanwha XNP-9300RW</option><option>BulletCam1 · 10.0.10.21</option><option>로비 DomeCam1 · 10.0.11.4</option></select>
+    <div class="seg" role="group" aria-label="채널">
+      <button onClick="{{chRec}}" class="{{recCls}}">녹화 · 메인</button>
+      <button onClick="{{chLive}}" class="{{liveCls}}">라이브 · 서브</button>
+    </div>
+    <div style="flex-grow: 1;"></div>
+    <div class="seg" role="tablist" aria-label="보기">
+      <button role="tab" onClick="{{tabConn}}" class="{{connCls}}">연결</button>
+      <button role="tab" onClick="{{tabLat}}" class="{{latCls}}">지연</button>
+    </div>
+    <span class="mono mut" style="font-size: 11.5px;">갱신 14:32:05</span>
+    <button class="b" title="최근 50회 시도 · 단계 시각을 JSON 으로 저장">로그 내보내기</button>
+  </div>
+
+  <sc-if value="{{emptyCh}}" hint-placeholder-val="{{false}}">
+    <div style="flex-grow: 1; display: flex; align-items: center; justify-content: center; padding: 40px 16px;">
+      <div class="card" style="max-width: 420px; padding: 24px; display: flex; flex-direction: column; gap: 10px; align-items: flex-start;">
+        <span style="display: flex; align-items: center; gap: 8px;">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M8 12h8"></path></svg>
+          <b>라이브 채널 닫힘</b>
+          <dc-import name="Help" heading="라이브 채널이 닫혀 있을 때" body="서브 스트림은 시청자가 있을 때만 엽니다. 지금은 시청자 0명이라 잴 값이 없습니다." detail="시험 연결은 30초 동안 채널을 열어 연결 단계 · 지연을 한 번 잽니다. 끝나면 자동으로 닫습니다. 카메라 동시 세션 한도를 넘으면 열리지 않습니다." hint-size="18px,18px"></dc-import>
+        </span>
+        <span class="mut">시청자 0명 · 마지막 연결 13:58:41</span>
+        <button class="b">시험 연결 열기</button>
+      </div>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{showConn}}" hint-placeholder-val="{{true}}">
+    <div style="display: flex; flex-direction: column; gap: 12px; padding: 14px 16px 16px;">
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <b>현재 상태</b>
+        <dc-import name="Help" heading="S7-02 현재 상태" body="녹화 채널의 지금 값입니다. 5초마다 갱신합니다." detail="시각 동기 = 카메라 시계(RTCP SR)와 서버 시계의 차이 — 진단용이며 녹화 시각은 서버 시계 기준입니다. 2초 넘는 차이가 1분 이어지면 시스템 상태(S18)에 camera.clock_skew 경고가 뜹니다. 녹화 큐 = 디스크에 아직 쓰지 못한 양 · 쓰기 지연." hint-size="18px,18px"></dc-import>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; gap: 10px;">
+        <sc-for list="{{stats}}" as="st" hint-placeholder-count="6">
+          <div class="card" style="flex: 1 1 150px; padding: 10px 12px;">
+            <div class="mut" style="font-size: 12px;">{{st.k}}</div>
+            <div style="{{st.vStyle}}">{{st.v}}</div>
+            <div class="mut" style="font-size: 11.5px;">{{st.d}}</div>
+          </div>
+        </sc-for>
+      </div>
+
+      <div style="display: flex; align-items: center; gap: 8px; margin-top: 4px;">
+        <b>연결 단계</b>
+        <dc-import name="Help" heading="S7-03 단계 워터폴" body="최초 연결과 빠른 재연결을 같은 ms 축으로 비교합니다. 점선은 캐시 덕분에 생략된 단계입니다." detail="최초 연결: 왕복 6회 + 첫 I-frame 대기. 인증 방식 · realm · nonce · SDP · control URL 을 rtsp_cache 에 저장합니다. 빠른 재연결: 캐시로 왕복 3회. 남은 지연은 대부분 카메라 GOP 길이만큼의 I-frame 대기입니다. 라이브 시청자는 서버 GOP 캐시로 즉시 시작합니다(평균 42 ms)." hint-size="18px,18px"></dc-import>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; gap: 12px;">
+        <sc-for list="{{charts}}" as="ch" hint-placeholder-count="2">
+          <div class="card" style="flex: 1 1 480px; min-width: 0; padding: 12px 14px;">
+            <div style="display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;">
+              <b>{{ch.title}}</b>
+              <span class="mut" style="font-size: 12px;">{{ch.sub}}</span>
+              <span class="mono" style="margin-left: auto; font-size: 15px; font-weight: 500;">{{ch.total}}</span>
+            </div>
+            <div class="mono mut" style="display: flex; margin-top: 10px; padding-left: 140px; font-size: 10px;">
+              <span style="flex-grow: 1;">0</span><span style="flex-grow: 1;">200</span><span style="flex-grow: 1;">400</span><span style="flex-grow: 1;">600</span><span>800 ms</span>
+            </div>
+            <sc-for list="{{ch.rows}}" as="r" hint-placeholder-count="10">
+              <div style="display: flex; align-items: center; height: 24px; border-bottom: 1px solid var(--ln);">
+                <span class="mono" style="width: 140px; flex-shrink: 0; font-size: 11px; color: var(--tx2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{r.stage}}</span>
+                <div style="position: relative; flex-grow: 1; height: 24px; background: repeating-linear-gradient(90deg, transparent 0, transparent calc(25% - 1px), var(--ln) calc(25% - 1px), var(--ln) 25%);">
+                  <div style="{{r.bar}}"></div>
+                  <span style="{{r.labelStyle}}">{{r.label}}</span>
+                </div>
+              </div>
+            </sc-for>
+          </div>
+        </sc-for>
+      </div>
+
+      <div class="card" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; flex-wrap: wrap; border-color: var(--wl); background: var(--wb);">
+        <span style="color: var(--evt); font-weight: 600;">▲ 권고</span>
+        <span>GOP 2.0초 → <b>1.0초</b></span>
+        <span class="mono mut" style="font-size: 12px;">GovLength 40 → 20</span>
+        <dc-import name="Help" heading="S7-04 권고" body="재연결 지연의 대부분이 첫 I-frame 대기입니다. GOP 를 1초로 줄이면 재연결이 약 300 ms 빨라집니다." detail="ONVIF SetVideoEncoderConfiguration 으로 카메라에 씁니다(2단계 REST). 비트레이트가 5~10% 늘 수 있습니다. 적용하면 카메라가 스트림을 다시 시작해 약 1초 녹화 공백이 생깁니다." hint-size="18px,18px"></dc-import>
+        <div style="flex-grow: 1;"></div>
+        <sc-if value="{{applyClosed}}" hint-placeholder-val="{{true}}">
+          <button onClick="{{openApply}}" class="b">카메라에 적용</button>
+        </sc-if>
+        <sc-if value="{{applyOpen}}" hint-placeholder-val="{{false}}">
+          <span style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <span style="color: var(--evt);">스트림 재시작 · 녹화 공백 약 1초</span>
+            <button onClick="{{closeApply}}" class="b g">취소</button>
+            <button onClick="{{closeApply}}" class="b p">적용</button>
+          </span>
+        </sc-if>
+      </div>
+
+      <div class="card" style="overflow: auto;">
+        <div class="ph" style="flex-wrap: wrap;">
+          <span>시도 기록</span><span class="mut" style="font-weight: 400; font-size: 12px;">최근 50회</span>
+          <dc-import name="Help" heading="S7-05 시도 기록" body="연결 시도마다 결과 · 멈춘 단계 · 원인 · 첫 I-frame 까지 걸린 시간을 남깁니다." detail="RTP 를 5초 동안 못 받으면 세션을 닫고 녹화 공백이 시작됩니다. 공백 구간은 시스템 상태(S18) 녹화 무결성에 같이 보입니다. 재시도 간격: 0.5 · 1 · 2 · 4초, 최대 10초." hint-size="18px,18px"></dc-import>
+          <div style="flex-grow: 1;"></div>
+          <div class="seg" role="group" aria-label="결과 거르기">
+            <button onClick="{{fAll}}" class="{{fAllCls}}">전체</button>
+            <button onClick="{{fBad}}" class="{{fBadCls}}">실패 · 끊김</button>
+          </div>
+        </div>
+        <table class="tbl" style="min-width: 820px;">
+          <thead><tr><th>#</th><th>시각</th><th>경로</th><th>결과</th><th>멈춘 단계</th><th>원인</th><th>첫 I-frame</th></tr></thead>
+          <tbody>
+            <sc-for list="{{attempts}}" as="a" hint-placeholder-count="6">
+              <tr>
+                <td class="mono">{{a.n}}</td>
+                <td class="mono">{{a.t}}</td>
+                <td>{{a.path}}</td>
+                <td><span style="{{a.resStyle}}">{{a.res}}</span></td>
+                <td class="mono">{{a.stage}}</td>
+                <td style="color: var(--tx2);">{{a.why}}</td>
+                <td class="mono">{{a.kf}}</td>
+              </tr>
+            </sc-for>
+          </tbody>
+        </table>
+        <div style="display: flex; gap: 10px; align-items: center; padding: 8px 12px; font-size: 12px;">
+          <span class="mut">#9 끊김 → 녹화 공백 8.2초</span>
+          <a href="Health.dc.html">녹화 무결성 보기</a>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{showLat}}" hint-placeholder-val="{{false}}">
+    <div style="display: flex; flex-direction: column; gap: 12px; padding: 14px 16px 16px;">
+      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+        <b>프레임 지연</b>
+        <dc-import name="Help" heading="S7-06 프레임 지연 (PRD R18)" body="프레임마다 서버 수신 rx_us · 서버 송신 tx_us 시각 도장을 받고, 이 PC 가 수신 · 디코딩 완료 · 표시 시각을 더해 구간별 분포를 냅니다." detail="대상: 이 PC 에서 지금 보고 있는 이 카메라의 라이브 프레임. 서버 GOP 캐시에서 온 따라잡기(catch_up) 프레임은 표시하지 않으므로 표시 구간에서 빠집니다. 라이브 타일 위에 같은 값을 띄우려면 Ctrl+Shift+I. 서버와 PC 시계 차이는 연결 때 잰 오프셋으로 보정합니다." hint-size="18px,18px"></dc-import>
+        <span class="chip">측정 프레임 1,200</span>
+        <div style="flex-grow: 1;"></div>
+        <div class="seg" role="group" aria-label="측정 구간">
+          <sc-for list="{{wins}}" as="w" hint-placeholder-count="3"><button onClick="{{w.pick}}" class="{{w.cls}}">{{w.label}}</button></sc-for>
+        </div>
+        <button class="b g">측정 초기화</button>
+      </div>
+
+      <div style="display: flex; flex-wrap: wrap; gap: 10px;">
+        <sc-for list="{{latCards}}" as="lc" hint-placeholder-count="4">
+          <div style="{{lc.box}}">
+            <div class="mut" style="font-size: 12px;">{{lc.k}}</div>
+            <div style="display: flex; align-items: baseline; gap: 6px; margin-top: 2px;"><span style="{{lc.iconStyle}}">{{lc.icon}}</span><span class="mono" style="font-size: 20px; font-weight: 500;">{{lc.v}}</span><span class="mut" style="font-size: 11.5px;">p95</span></div>
+            <div class="mut" style="font-size: 11.5px;">{{lc.d}}</div>
+          </div>
+        </sc-for>
+      </div>
+
+      <div style="display: flex; flex-wrap: wrap; gap: 12px;">
+        <div class="card" style="flex: 999 1 560px; min-width: 0; overflow: auto;">
+          <div class="ph">
+            <span>구간별 분포</span><span class="mut" style="font-weight: 400; font-size: 12px;">ms</span>
+            <dc-import name="Help" heading="구간 나누기" body="서버 내부 = rx_us → tx_us. 네트워크 = tx_us → PC 수신. 나머지는 이 PC 안의 구간입니다." detail="목표(LAN · 1080p30 · H.264 · HW 디코딩): 서버 내부 5 ms 미만(p99 15 ms 미만), PC 수신 → 표시 40 ms 미만, 시스템 추가 지연 60 ms 미만. 합계 줄은 프레임마다 더한 값의 분위수라 위 줄들의 합과 다릅니다. 지연이 200 ms 를 넘으면 디코딩만 하고 표시를 건너뛰어 따라잡습니다." side="left" hint-size="18px,18px"></dc-import>
+          </div>
+          <table class="tbl" style="min-width: 560px;">
+            <thead><tr><th>구간</th><th style="text-align: right;">p50</th><th style="text-align: right;">p95</th><th style="text-align: right;">p99</th><th>목표</th><th>판정</th></tr></thead>
+            <tbody>
+              <sc-for list="{{latRows}}" as="lr" hint-placeholder-count="7">
+                <tr style="{{lr.rowStyle}}">
+                  <td><span style="{{lr.nameStyle}}">{{lr.name}}</span> <span class="mono mut" style="font-size: 11px;">{{lr.key}}</span></td>
+                  <td class="mono" style="text-align: right;">{{lr.p50}}</td>
+                  <td class="mono" style="text-align: right;">{{lr.p95}}</td>
+                  <td class="mono" style="text-align: right;">{{lr.p99}}</td>
+                  <td class="mono mut">{{lr.goal}}</td>
+                  <td><span style="{{lr.verdictStyle}}">{{lr.verdict}}</span></td>
+                </tr>
+              </sc-for>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card" style="flex: 1 1 380px; min-width: 0; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <b>시스템 추가 지연 분포</b>
+            <dc-import name="Help" heading="분포 읽는 법" body="막대 = 4 ms 칸마다의 프레임 수. 세로선 = p50 · p95 · p99, 점선 = 목표 60 ms." detail="목표를 넘는 칸은 주황으로 칠하고 ▲ 를 붙입니다. 꼬리가 길면 지터 버퍼 · 표시 대기를 먼저 봅니다." side="left" hint-size="18px,18px"></dc-import>
+          </div>
+          <div style="position: relative; height: 140px; margin-top: 14px; border-bottom: 1px solid var(--ln2);">
+            <div style="display: flex; align-items: flex-end; gap: 1px; height: 100%;">
+              <sc-for list="{{hist}}" as="h" hint-placeholder-count="30"><div style="{{h.style}}"></div></sc-for>
+            </div>
+            <sc-for list="{{marks}}" as="m" hint-placeholder-count="4">
+              <div style="{{m.line}}"><span style="{{m.labelStyle}}">{{m.label}}</span></div>
+            </sc-for>
+          </div>
+          <div class="mono mut" style="display: flex; font-size: 10px;">
+            <span style="flex-grow: 1;">0</span><span style="flex-grow: 1;">30</span><span style="flex-grow: 1;">60</span><span style="flex-grow: 1;">90</span><span>120 ms</span>
+          </div>
+          <div class="mut" style="display: flex; gap: 12px; flex-wrap: wrap; font-size: 11.5px;">
+            <span><span style="display: inline-block; width: 10px; height: 8px; background: var(--lane); border-radius: 2px;"></span> 목표 안</span>
+            <span><span style="display: inline-block; width: 10px; height: 8px; background: var(--laneev); border-radius: 2px;"></span> ▲ 목표 넘음 4.1%</span>
+            <span>표시 건너뜀 3회</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { theme: 'dark', tab: 'conn', ch: 'rec', apply: false, filter: 'all', win: '10m' };
+  }
+  renderVals() {
+    const s = this.state;
+    const max = 800;
+    const mk = (rows) => rows.map(([stage, start, dur, skipped]) => {
+      const l = (start / max) * 100, w = Math.max((dur / max) * 100, 0.6);
+      return {
+        stage,
+        bar: skipped
+          ? 'position: absolute; top: 6px; height: 12px; left: ' + l + '%; width: 6%; border: 1px dashed var(--ln3); border-radius: 4px; box-sizing: border-box;'
+          : 'position: absolute; top: 6px; height: 12px; left: ' + l + '%; width: ' + w + '%; background: var(--lane); border-radius: 4px;',
+        label: skipped ? '생략' : dur + ' ms',
+        labelStyle: 'position: absolute; top: 4px; font-size: 10.5px; color: var(--tx2); white-space: nowrap; left: calc(' + (skipped ? l + 6 : l + w) + '% + 6px);'
+      };
+    });
+    const charts = [
+      { title: '#1 최초 연결', sub: '서버 시작 · 캐시 없음', total: '771 ms',
+        rows: mk([['RESOLVE', 0, 1], ['TCP_CONNECT', 1, 3], ['OPTIONS', 4, 12], ['DESCRIBE → 401', 16, 18], ['AUTH (Digest)', 34, 22], ['SETUP video', 56, 15], ['SETUP audio', 71, 14], ['PLAY', 85, 16], ['FIRST_RTP', 101, 30], ['FIRST_KEYFRAME', 131, 640]]) },
+      { title: '#12 빠른 재연결', sub: '순단 후 · 캐시 사용', total: '491 ms',
+        rows: mk([['RESOLVE', 0, 0, true], ['TCP_CONNECT', 0, 3], ['OPTIONS', 3, 0, true], ['DESCRIBE → 401', 3, 0, true], ['AUTH (선제 인증)', 3, 19], ['SETUP v+a 파이프', 22, 16], ['SETUP audio', 22, 0, true], ['PLAY', 38, 15], ['FIRST_RTP', 53, 28], ['FIRST_KEYFRAME', 81, 410]]) }
+    ];
+    const big = 'font-size: 20px; font-weight: 600; margin-top: 2px;';
+    const stats = [
+      { k: '상태', v: '✓ STREAMING', vStyle: big + ' color: var(--okt);', d: '14:31:58 부터' },
+      { k: '비트레이트', v: '4.1 Mbps', vStyle: big, d: '상한 4.096 · VBR' },
+      { k: 'fps · GOP', v: '20.0 · 2.0초', vStyle: big, d: 'H.265 · GOP 40' },
+      { k: '패킷 손실', v: '0.00%', vStyle: big, d: 'RTP/TCP' },
+      { k: '시각 동기', v: '▲ +2.4초', vStyle: big + ' color: var(--evt);', d: '카메라 시계 · 진단용' },
+      { k: '녹화 큐', v: '0.2 MB', vStyle: big, d: '쓰기 지연 11 ms' }
+    ];
+    const ok = 'color: var(--okt); font-weight: 600;', bad = 'color: var(--rect); font-weight: 600;', warn = 'color: var(--evt); font-weight: 600;';
+    const all = [
+      { n: '12', t: '14:31:57.812', path: '빠른 재연결', res: '✓ 성공', resStyle: ok, stage: 'STREAMING', why: '—', kf: '491 ms', bad: false },
+      { n: '11', t: '14:31:56.770', path: '빠른 재연결', res: '✕ 실패', resStyle: bad, stage: 'TCP_CONNECT', why: '연결 거부 · 카메라 재부팅 중', kf: '—', bad: true },
+      { n: '10', t: '14:31:54.701', path: '빠른 재연결', res: '✕ 실패', resStyle: bad, stage: 'TCP_CONNECT', why: '시간 초과 2초', kf: '—', bad: true },
+      { n: '9', t: '14:31:49.640', path: '—', res: '▲ 끊김', resStyle: warn, stage: 'STREAMING', why: 'RTP 5초 무수신 → 세션 종료', kf: '—', bad: true },
+      { n: '2', t: '09:00:03.118', path: '빠른 재연결', res: '✓ 성공', resStyle: ok, stage: 'STREAMING', why: 'nonce 만료 → 401 한 번 더', kf: '533 ms', bad: false },
+      { n: '1', t: '09:00:01.004', path: '최초 연결', res: '✓ 성공', resStyle: ok, stage: 'STREAMING', why: '—', kf: '771 ms', bad: false }
+    ];
+    const attempts = s.filter === 'bad' ? all.filter((a) => a.bad) : all;
+
+    const latData = {
+      '1m': [['1.6', '3.2', '7.9'], ['0.5', '1.1', '3.6'], ['10', '24', '41'], ['6.0', '8.4', '12.8'], ['7.6', '14.9', '16.3'], ['25.1', '44.0', '63.2'], ['27.3', '47.9', '71.0']],
+      '10m': [['1.8', '3.9', '9.6'], ['0.6', '1.4', '4.8'], ['12', '31', '58'], ['6.2', '8.9', '14.1'], ['7.9', '15.2', '16.4'], ['27.0', '49.8', '81.3'], ['29.4', '54.0', '92.0']],
+      '1h': [['1.9', '4.4', '12.2'], ['0.6', '1.6', '6.1'], ['13', '35', '66'], ['6.3', '9.2', '15.0'], ['8.0', '15.4', '16.5'], ['28.4', '53.1', '88.0'], ['31.0', '58.3', '101.7']]
+    }[s.win];
+    const defs = [
+      ['서버 내부', 'rx_us→tx_us', 'p99 < 15', (r) => parseFloat(r[2]) < 15, false],
+      ['네트워크', 'tx_us→수신', '—', null, false],
+      ['지터 버퍼', '수신→디코딩 시작', '0~80 적응', (r) => parseFloat(r[2]) <= 80, false],
+      ['디코딩', 'D3D11VA', '—', null, false],
+      ['표시 대기', '디코딩→화면', '—', null, false],
+      ['PC 합계', '수신→표시', 'p95 < 40', (r) => parseFloat(r[1]) < 40, true],
+      ['시스템 추가 지연', 'rx_us→표시', 'p95 < 60', (r) => parseFloat(r[1]) < 60, true]
+    ];
+    const latRows = defs.map(([name, key, goal, fn, sum], i) => {
+      const r = latData[i];
+      const v = fn ? fn(r) : null;
+      return {
+        name, key, goal, p50: r[0], p95: r[1], p99: r[2],
+        verdict: v === null ? '—' : v ? '✓ 목표 안' : '▲ p95 넘음',
+        verdictStyle: v === null ? 'color: var(--tx4);' : v ? ok : warn,
+        nameStyle: sum ? 'font-weight: 600;' : '',
+        rowStyle: sum ? 'background: var(--rs);' : ''
+      };
+    });
+    const card = (k, v, d, good) => ({
+      k, v, d, icon: good ? '✓' : '▲',
+      iconStyle: 'font-weight: 700; color: ' + (good ? 'var(--okt)' : 'var(--evt)') + ';',
+      box: 'flex: 1 1 180px; padding: 10px 12px; border-radius: 8px; background: var(--pn); border: 1px solid ' + (good ? 'var(--ln)' : 'var(--wl)') + ';'
+    });
+    const latCards = [
+      card('서버 내부', latData[0][1] + ' ms', '목표 p99 < 15 ms', true),
+      card('PC 수신 → 표시', latData[5][1] + ' ms', '목표 < 40 ms', parseFloat(latData[5][1]) < 40),
+      card('시스템 추가 지연', latData[6][1] + ' ms', '목표 < 60 ms', parseFloat(latData[6][1]) < 60),
+      card('라이브 시작', '262 ms', '목표 < 300 ms · GOP 캐시', true)
+    ];
+    const counts = [0, 0, 1, 4, 18, 52, 96, 140, 152, 138, 112, 88, 66, 50, 34, 26, 19, 14, 11, 9, 7, 6, 5, 4, 3, 3, 2, 2, 1, 1];
+    const cmax = 152;
+    const hist = counts.map((c, i) => ({
+      style: 'flex: 1 1 0; min-width: 0; border-radius: 2px 2px 0 0; height: ' + Math.max((c / cmax) * 100, c ? 1.5 : 0) + '%; background: ' + (i * 4 >= 60 ? 'var(--laneev)' : 'var(--lane)') + ';'
+    }));
+    const mark = (v, label, dashed, top) => ({
+      label,
+      line: 'position: absolute; top: 0; bottom: 0; width: 0; left: ' + (v / 120) * 100 + '%; border-left: 1px ' + (dashed ? 'dashed var(--ev)' : 'solid var(--tx2)') + ';',
+      labelStyle: 'position: absolute; top: ' + top + 'px; left: 4px; white-space: nowrap; font-family: IBM Plex Mono, monospace; font-size: 10px; color: ' + (dashed ? 'var(--evt)' : 'var(--tx2)') + ';'
+    });
+    const p = latData[6];
+    const marks = [mark(parseFloat(p[0]), 'p50 ' + p[0], false, -14), mark(parseFloat(p[1]), 'p95 ' + p[1], false, 2), mark(60, '목표 60', true, -14), mark(Math.min(parseFloat(p[2]), 116), 'p99 ' + p[2], false, 18)];
+    const wins = [['1m', '1분'], ['10m', '10분'], ['1h', '1시간']].map(([k, label]) => ({ label, cls: s.win === k ? 'on' : '', pick: () => this.setState({ win: k }) }));
+    const live = s.ch === 'live';
+    return {
+      themeClass: 'th-' + s.theme, theme: s.theme, setTheme: (t) => this.setState({ theme: t }), yes: true,
+      charts, stats, attempts, latRows, latCards, hist, marks, wins,
+      emptyCh: live, showConn: !live && s.tab === 'conn', showLat: !live && s.tab === 'lat',
+      recCls: live ? '' : 'on', liveCls: live ? 'on' : '',
+      chRec: () => this.setState({ ch: 'rec' }), chLive: () => this.setState({ ch: 'live' }),
+      connCls: s.tab === 'conn' ? 'on' : '', latCls: s.tab === 'lat' ? 'on' : '',
+      tabConn: () => this.setState({ tab: 'conn' }), tabLat: () => this.setState({ tab: 'lat' }),
+      applyOpen: s.apply, applyClosed: !s.apply,
+      openApply: () => this.setState({ apply: true }), closeApply: () => this.setState({ apply: false }),
+      fAllCls: s.filter === 'all' ? 'on' : '', fBadCls: s.filter === 'bad' ? 'on' : '',
+      fAll: () => this.setState({ filter: 'all' }), fBad: () => this.setState({ filter: 'bad' })
+    };
+  }
+}
+</script>
+</body>
+</html>
