@@ -64,41 +64,74 @@ QString WindowManager::detachTab(const QString& tab, int step) {
   const auto scr = screens_->screens();
   const int n = static_cast<int>(scr.size());
   if (n == 0) return {};
-  const int prim = primaryOf(*screens_, n);
-  auto next = [&](int from) { return ((from + step) % n + n) % n; };
+  const Entry* e = entryForTab(tab);
+  // 이미 분리된 탭은 그 창이 있는 화면, 새로 분리하면 메인 창 화면이 기준
+  const QWidget* base = e ? e->window.data() : main_.data();
+  int cur = base ? screenOf(base, scr) : -1;
+  if (cur < 0) cur = primaryOf(*screens_, n);
+  return sendTab(tab, ((cur + step) % n + n) % n, e && e->window->isFullScreen());
+}
 
-  const std::string id = ss(tab);
-  auto it = std::find_if(entries_.begin(), entries_.end(), [&](const Entry& e) { return e.window && e.spec.tab == id; });
-  if (it != entries_.end()) {
-    QWidget* w = it->window;
+QString WindowManager::sendTab(const QString& tab, int screen, bool fullscreen) {
+  if (!screens_) return {};
+  const auto scr = screens_->screens();
+  const int n = static_cast<int>(scr.size());
+  if (screen < 0 || screen >= n) return {};
+  std::optional<QRect> rect;
+  QRect from;
+  Entry* e = entryForTab(tab);
+  if (e) {
+    QWidget* w = e->window;
     int cur = screenOf(w, scr);
-    if (cur < 0) cur = prim;
-    const int to = next(cur);
+    if (cur < 0) cur = primaryOf(*screens_, n);
     // 전체 화면이면 지금 geometry 는 화면 전체 — 기억해 둔 창 모드 자리를 옮긴다
     const bool fs = w->isFullScreen();
-    const std::optional<QRect> rect = fs ? it->spec.rect : std::optional<QRect>(w->geometry());
-    const QRect from = fs ? it->spec.screen.geometry : scr[cur].geometry;
-    it->displaced = false;
-    it->spec.screen = scr[to];
-    place(w, scr[to], rect, from, fs);
-    debounce_.start();
-    return qs(it->spec.id);
+    rect = fs ? e->spec.rect : std::optional<QRect>(w->geometry());
+    from = fs ? e->spec.screen.geometry : scr[cur].geometry;
+  } else {
+    QWidget* w = createWindow(tab);
+    if (!w) return {};
+    Entry fresh;
+    fresh.spec.id = newWindowId();
+    fresh.spec.tab = ss(tab);
+    fresh.window = w;
+    entries_.push_back(std::move(fresh));
+    e = &entries_.back();
   }
-
-  int cur = main_ ? screenOf(main_, scr) : -1;
-  if (cur < 0) cur = prim;
-  const int to = next(cur);
-  QWidget* w = createWindow(tab);
-  if (!w) return {};
-  Entry e;
-  e.spec.id = newWindowId();
-  e.spec.tab = id;
-  e.spec.screen = scr[to];
-  e.window = w;
-  entries_.push_back(e);
-  place(w, scr[to], std::nullopt, QRect(), false);
+  e->displaced = false;
+  e->forgotten = false;
+  e->spec.screen = scr[screen];
+  place(e->window, scr[screen], rect, from, fullscreen);
   debounce_.start();
-  return qs(e.spec.id);
+  return qs(e->spec.id);
+}
+
+void WindowManager::forgetScreens() {
+  for (Entry& e : entries_) {
+    e.spec.screen = ScreenRef{};
+    e.spec.rect.reset();
+    e.spec.fullscreen = false;
+    e.forgotten = e.window != nullptr;
+  }
+  debounce_.start();
+}
+
+std::vector<WindowState> WindowManager::windows() const {
+  const auto scr = screens_ ? screens_->screens() : std::vector<ScreenRef>{};
+  std::vector<WindowState> out;
+  for (const Entry& e : entries_) {
+    WindowState s;
+    s.spec = e.spec;
+    s.displaced = e.displaced;
+    s.restored = e.restored;
+    if (e.window) {
+      s.open = true;
+      s.screen = screenOf(e.window, scr);
+      s.fullscreen = e.window->isFullScreen();
+    }
+    out.push_back(std::move(s));
+  }
+  return out;
 }
 
 void WindowManager::reattach(const QString& tab) {
@@ -144,6 +177,7 @@ void WindowManager::restore(const nlohmann::json& windows) {
     e.window = w;
     const ScreenResolution r = resolveScreen(e.spec.screen, scr, primaryOf(*screens_, n));
     e.displaced = r.match == ScreenMatch::Primary;
+    e.restored = r.match;
     const WindowSpec spec = e.spec;
     entries_.push_back(std::move(e));
     place(w, scr[r.index], spec.rect, spec.screen.geometry, spec.fullscreen && r.match != ScreenMatch::Primary);
@@ -155,6 +189,12 @@ nlohmann::json WindowManager::toJson() const {
   nlohmann::json out = nlohmann::json::array();
   for (const Entry& e : entries_) out.push_back(monitors::toJson(e.spec));
   return out;
+}
+
+WindowManager::Entry* WindowManager::entryForTab(const QString& tab) {
+  const std::string id = ss(tab);
+  auto it = std::find_if(entries_.begin(), entries_.end(), [&](const Entry& e) { return e.window && e.spec.tab == id; });
+  return it == entries_.end() ? nullptr : &*it;
 }
 
 QWidget* WindowManager::windowForTab(const QString& tab) const {
@@ -169,6 +209,8 @@ bool WindowManager::eventFilter(QObject* watched, QEvent* event) {
     case QEvent::Move:
     case QEvent::Resize:
     case QEvent::WindowStateChange:
+      for (Entry& e : entries_)
+        if (e.window == watched) e.forgotten = false;
       debounce_.start();
       break;
     case QEvent::Close:
@@ -236,7 +278,7 @@ void WindowManager::refresh() {
   const auto scr = screens_->screens();
   const int prim = primaryOf(*screens_, static_cast<int>(scr.size()));
   for (Entry& e : entries_) {
-    if (!e.window) continue;
+    if (!e.window || e.forgotten) continue;
     const int idx = screenOf(e.window, scr);
     if (idx < 0) continue;
     if (e.displaced) {

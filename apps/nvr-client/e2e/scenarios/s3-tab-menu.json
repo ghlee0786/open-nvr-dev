@@ -1,0 +1,24 @@
+{
+  "name": "s3-tab-menu",
+  "description": "창 배치(S3) 탭 메뉴 · 기억 지우기: 의도로 열기 → [보낸 뒤 전체 화면] 끄고 켜기 → 분리 창이 없으면 [기억 지우기] 꺼짐 → [닫기]. 실제로 분리하지 않는다(분리 창은 서버 레이아웃에 남아 다음 시나리오에 섞인다)",
+  "steps": [
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "cmd": "wait", "objectName": "livePage", "timeout_ms": 10000 },
+    { "cmd": "invoke", "intent": "monitors.arrange", "args": {} },
+    { "cmd": "wait", "objectName": "S3", "timeout_ms": 5000 },
+    { "cmd": "state", "objectName": "S3-03-detach", "expect": { "enabled": true } },
+    { "cmd": "state", "objectName": "S3-03-send-1", "expect": { "enabled": true } },
+    { "cmd": "state", "objectName": "S3-03-fullscreen", "expect": { "checked": true } },
+    { "cmd": "click", "objectName": "S3-03-fullscreen" },
+    { "cmd": "wait", "objectName": "S3-03-fullscreen", "property": "checked", "value": false, "timeout_ms": 3000 },
+    { "cmd": "click", "objectName": "S3-03-fullscreen" },
+    { "cmd": "wait", "objectName": "S3-03-fullscreen", "property": "checked", "value": true, "timeout_ms": 3000 },
+    { "cmd": "state", "objectName": "S3-06-forget", "expect": { "enabled": false } },
+    { "cmd": "click", "objectName": "S3-close" },
+    { "cmd": "wait", "objectName": "S3", "property": "visible", "value": false, "timeout_ms": 5000 }
+  ]
+}
