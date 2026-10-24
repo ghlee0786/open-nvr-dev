@@ -1,0 +1,29 @@
+{
+  "name": "s3-arrange",
+  "description": "창 배치(S3): Ctrl+Shift+W 로 열기 → 모니터 배치도 · 창 목록(메인) → 모니터 1 고르기 → [식별] 큰 번호 → 비교 이미지 → [식별] 끄기 → Esc 로 닫기",
+  "steps": [
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "cmd": "wait", "objectName": "livePage", "timeout_ms": 10000 },
+    { "note": "단축키로 연다", "cmd": "key", "objectName": "livePage", "seq": "Ctrl+Shift+W" },
+    { "cmd": "wait", "objectName": "S3", "timeout_ms": 5000 },
+    { "cmd": "wait", "objectName": "S3-01-1", "timeout_ms": 3000 },
+    { "cmd": "state", "objectName": "S3-01-1", "expect": { "connected": true } },
+    { "cmd": "state", "objectName": "S3-01-win-main", "expect": { "visible": true } },
+    { "cmd": "wait", "objectName": "S3-02", "property": "windows", "value": 0, "timeout_ms": 3000 },
+    { "cmd": "click", "objectName": "S3-01-1" },
+    { "cmd": "wait", "objectName": "S3-01-detail-state", "timeout_ms": 3000 },
+    { "cmd": "click", "objectName": "S3-01-identify" },
+    { "cmd": "wait", "objectName": "S3-identify-1", "timeout_ms": 3000 },
+    { "pause": 500, "cmd": "grab", "window": true, "path": "arrange.png" },
+    { "cmd": "click", "objectName": "S3-01-identify" },
+    { "cmd": "wait", "objectName": "S3-identify-1", "property": "visible", "value": false, "timeout_ms": 3000 },
+    { "note": "Esc 로 닫기", "cmd": "key", "objectName": "S3", "seq": "Escape" },
+    { "cmd": "wait", "objectName": "S3", "property": "visible", "value": false, "timeout_ms": 5000 },
+    { "cmd": "wait", "objectName": "livePage", "timeout_ms": 3000 }
+  ],
+  "compare": [{ "board": "S3", "image": "arrange.png" }]
+}

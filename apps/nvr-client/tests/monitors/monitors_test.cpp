@@ -347,3 +347,94 @@ TEST_F(FakeScreensTest, RestoreFindsScreenBySerialAfterReorder) {
   mgr->restore(json::array({toJson(s)}));
   EXPECT_EQ(mgr->windowForTab(QStringLiteral("t1"))->geometry(), QRect(100, 50, 800, 600));  // 화면 안 같은 자리
 }
+
+TEST_F(FakeScreensTest, SendTabPutsWindowOnGivenScreenAndMode) {
+  const QString t = QStringLiteral("t1");
+  EXPECT_TRUE(mgr->sendTab(t, 5, false).isEmpty());  // 없는 화면
+  EXPECT_EQ(mgr->windowForTab(t), nullptr);
+
+  const QString id = mgr->sendTab(t, 2, false);  // 새로 분리
+  ASSERT_FALSE(id.isEmpty());
+  ASSERT_TRUE(waitChanged(changed));
+  auto w = mgr->windows();
+  ASSERT_EQ(w.size(), 1u);
+  EXPECT_EQ(qs(w[0].spec.id), id);
+  EXPECT_TRUE(w[0].open);
+  EXPECT_EQ(w[0].screen, 2);
+  EXPECT_FALSE(w[0].fullscreen);
+  EXPECT_FALSE(w[0].restored.has_value());  // 이번 실행에 분리
+  EXPECT_EQ(specScreen(t), 2);
+
+  EXPECT_EQ(mgr->sendTab(t, 0, false), id);  // 이미 분리된 창은 옮긴다
+  ASSERT_TRUE(waitChanged(changed));
+  EXPECT_EQ(mgr->windows()[0].screen, 0);
+  EXPECT_EQ(specScreen(t), 0);
+
+  // 전체 화면으로 보내기(오프스크린 플랫폼은 전체 화면 창을 자기 화면에 두므로 위치는 보지 않는다)
+  EXPECT_EQ(mgr->sendTab(t, 1, true), id);
+  EXPECT_TRUE(mgr->windowForTab(t)->isFullScreen());
+  EXPECT_TRUE(mgr->windows()[0].fullscreen);
+}
+
+TEST_F(FakeScreensTest, DetachStepZeroOpensOnMainWindowScreen) {
+  mgr->detachTab(QStringLiteral("t1"), 0);
+  EXPECT_EQ(windowScreen(QStringLiteral("t1")), 1);  // 메인 창 화면
+}
+
+TEST_F(FakeScreensTest, ForgetScreensKeepsWindowsButNextRestoreUsesPrimary) {
+  const QString t = QStringLiteral("t1");
+  mgr->sendTab(t, 2, false);
+  ASSERT_TRUE(waitChanged(changed));
+  EXPECT_TRUE(mgr->toJson()[0].contains("rect"));
+  mgr->forgetScreens();
+  ASSERT_TRUE(waitChanged(changed));
+  const json forgotten = mgr->toJson();
+  ASSERT_EQ(forgotten.size(), 1u);
+  EXPECT_EQ(forgotten[0]["screen"], json::object());
+  EXPECT_FALSE(forgotten[0].contains("rect"));
+  EXPECT_FALSE(forgotten[0]["fullscreen"].get<bool>());
+  EXPECT_EQ(windowScreen(t), 2);  // 지금 창은 그대로
+
+  // 다른 창이 움직여 디바운스가 다시 돌아도 지운 기억을 지금 자리로 다시 적지 않는다
+  mgr->sendTab(QStringLiteral("t2"), 1, false);
+  ASSERT_TRUE(waitChanged(changed));
+  EXPECT_EQ(mgr->toJson()[0]["screen"], json::object());
+
+  // 다음 실행: 주 모니터 · 창 모드, 결과는 "못 찾음"
+  WindowManager next(&screens, &main, content);
+  next.restore(forgotten);
+  auto w = next.windows();
+  ASSERT_EQ(w.size(), 1u);
+  EXPECT_EQ(w[0].screen, 0);
+  EXPECT_FALSE(w[0].fullscreen);
+  EXPECT_TRUE(w[0].displaced);
+  ASSERT_TRUE(w[0].restored.has_value());
+  EXPECT_EQ(*w[0].restored, ScreenMatch::Primary);
+
+  // 사용자가 다시 보내면 그 화면을 기억한다
+  mgr->sendTab(t, 1, false);
+  ASSERT_TRUE(waitChanged(changed));
+  EXPECT_EQ(specScreen(t), 1);
+}
+
+TEST_F(FakeScreensTest, WindowsReportRestoreMatch) {
+  WindowSpec a;
+  a.id = "w1";
+  a.tab = "t1";
+  a.screen = ref("S2", "RIGHT", 2, {3840, 0, 2560, 1440});
+  WindowSpec b = a;
+  b.id = "w2";
+  b.tab = "t2";
+  b.screen = ref("GONE", "MISSING", 3, {6400, 0, 1920, 1080});
+  mgr->restore(json::array({toJson(a), toJson(b)}));
+  auto w = mgr->windows();
+  ASSERT_EQ(w.size(), 2u);
+  EXPECT_EQ(*w[0].restored, ScreenMatch::Serial);
+  EXPECT_FALSE(w[0].displaced);
+  EXPECT_EQ(w[0].screen, 2);
+  EXPECT_EQ(*w[1].restored, ScreenMatch::Primary);
+  EXPECT_TRUE(w[1].displaced);
+  EXPECT_EQ(w[1].screen, 0);
+  EXPECT_EQ(w[1].spec.screen.serial, "GONE");  // 기억은 그대로
+  EXPECT_EQ(mgr->screenSource(), &screens);
+}
