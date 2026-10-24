@@ -2,13 +2,5 @@
 find_package(asio CONFIG REQUIRED)
 
 nvr_server_module(rtsp
-  SOURCES
-    rtsp_message.cpp
-    auth.cpp
-    sdp.cpp
-    depacketizer.cpp
-    frame_pool.cpp
-    rtcp.cpp
-    rtsp_client.cpp
   DEPS nvrcore asio::asio
 )

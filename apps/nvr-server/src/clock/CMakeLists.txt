@@ -2,6 +2,5 @@
 find_package(asio CONFIG REQUIRED)
 
 nvr_server_module(clock
-  SOURCES clock_monitor.cpp
   DEPS nvrcore asio::asio
 )

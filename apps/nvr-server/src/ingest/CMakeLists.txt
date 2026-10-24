@@ -2,6 +2,5 @@
 find_package(asio CONFIG REQUIRED)
 
 nvr_server_module(ingest
-  SOURCES camera_session_manager.cpp routes.cpp
   DEPS nvrsrv_rtsp nvrsrv_db nvrsrv_api nvrsrv_common nvrstore kcrypto asio::asio
 )

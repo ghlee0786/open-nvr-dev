@@ -2,5 +2,4 @@
 find_package(unofficial-sqlite3 CONFIG REQUIRED)
 
 nvr_server_module(playback
-  SOURCES playback_session.cpp routes.cpp
   DEPS nvrsrv_api nvrsrv_auth nvrstore unofficial::sqlite3::sqlite3)

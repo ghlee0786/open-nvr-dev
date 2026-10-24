@@ -3,5 +3,4 @@ find_package(asio CONFIG REQUIRED)
 find_package(httplib CONFIG REQUIRED)
 
 nvr_server_module(cluster
-  SOURCES cluster_service.cpp
   DEPS nvrsrv_db nvrsrv_api httplib::httplib asio::asio)
