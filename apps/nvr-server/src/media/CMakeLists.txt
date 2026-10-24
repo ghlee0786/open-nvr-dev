@@ -2,5 +2,4 @@
 find_package(asio CONFIG REQUIRED)
 
 nvr_server_module(media
-  SOURCES media_server.cpp ticket.cpp endpoint_routes.cpp
   DEPS nvrsrv_api nvrsrv_auth nvrsrv_live nvrsrv_playback kcrypto asio::asio)

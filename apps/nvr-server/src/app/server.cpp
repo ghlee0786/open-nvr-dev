@@ -75,16 +75,6 @@ std::vector<uint8_t> loadAuditKey(nvr::store::KeyStore& ks, const fs::path& file
   return key;
 }
 
-const char* kcStateName(kc_state s) {
-  switch (s) {
-    case KC_STATE_POWER_OFF: return "POWER_OFF";
-    case KC_STATE_SELF_TEST: return "SELF_TEST";
-    case KC_STATE_APPROVED: return "APPROVED";
-    case KC_STATE_ERROR: return "ERROR";
-  }
-  return "UNKNOWN";
-}
-
 std::string hostFor(const std::string& bind) { return bind == "0.0.0.0" ? "127.0.0.1" : bind; }
 
 // 구독 콜백(쓰기 스레드 · 복제 스레드)과 역할 콜백(클러스터 스레드)은 표시만 하고, 실제 처리는 주 루프가 한다 —
@@ -139,7 +129,19 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
   cc.witness = cfg.cluster.witness;
   cc.secret = cfg.cluster.secret;
   cluster::ClusterService cluster(*db, api, cc);
-  api::registerCoreRoutes(api, {*db, auth, perms, audit, &secrets, [&cluster] { return cluster.nodes(); }});
+  // 라우트는 요청 때 포인터를 읽는다 — 뒤에서 만드는 서비스는 만든 자리에서 채운다.
+  api::RouteContext routes;
+  routes.db = db.get();
+  routes.auth = &auth;
+  routes.perms = &perms;
+  routes.audit = &audit;
+  routes.secrets = &secrets;
+  routes.cluster = &cluster;
+  routes.config = &cfg;
+  routes.keys = keystore.get();
+  routes.keyring = &keyring;
+  routes.recindex = index.get();
+  api::registerCoreRoutes(api, routes);
 
   onvif::OnvifManager onvif(*db, &secrets);
   onvif::registerRoutes(api, onvif);
@@ -149,34 +151,24 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
   ingest_opts.live_linger_s = cfg.live_linger_s;
   ingest::CameraSessionManager sessions(*db, index.get(), ingest_opts);
   ingest::registerRoutes(api, sessions);
+  routes.sessions = &sessions;
+  routes.onvif = &onvif;
 
   record::Recorder recorder(*db, *index, keyring, record::RecorderOptions{cfg.volumes, *nvr::Uuid::parse(node_uuid)});
   record::StorageManager storage(*index, keyring, *db);
   live::LiveHub hub(sessions);
+  routes.recorder = &recorder;
+  routes.storage = &storage;
+  routes.live = &hub;
   sessions.addSink(&recorder);
   sessions.addSink(&hub);
 
   media::DbTicketKeys tickets(*db, secrets);
   live::DbLadderSource ladder(*db);
   media::MediaServer media(media::MediaDeps{auth, perms, hub, *index, keyring, &tickets, &ladder});
+  routes.media = &media;
   media::registerEndpointRoutes(api, perms, tickets, {media_url, node_id});
   playback::registerRoutes(api, *index, perms);
-
-  api.route("GET", "/api/v1/system/health", "",
-            [&](const httplib::Request&, httplib::Response& res, const auth::Principal&) {
-              const auto cams = db::CameraRepo(*db).list();
-              int recording = 0;
-              for (const auto& c : cams) {
-                const json d = sessions.diagnostics(c.id);
-                if (d.is_object() && d["channels"]["record"].value("state", "") == "streaming") ++recording;
-              }
-              api::sendJson(res, 200,
-                            {{"kcrypto_state", kcStateName(kc_get_state())},
-                             {"cameras", cams.size()},
-                             {"recording", recording},
-                             {"role", cluster.isActive() ? "active" : "standby"},
-                             {"epoch", cluster.epoch()}});
-            });
 
   // Standby 는 녹화 채널을 열지 않는다. dual_record 카메라가 있으면 두 노드가 함께 녹화한다(PRD R7.3).
   // setRecordingAllowed 는 카메라별이 아니라서 dual_record 카메라가 하나라도 있으면 Standby 도 녹화를 연다.

@@ -4,5 +4,4 @@ find_package(httplib CONFIG REQUIRED)
 find_package(pugixml CONFIG REQUIRED)
 
 nvr_server_module(onvif
-  SOURCES soap.cpp parsers.cpp discovery.cpp probe.cpp onvif_manager.cpp
   DEPS nvrsrv_db nvrsrv_api kcrypto pugixml::pugixml httplib::httplib asio::asio)

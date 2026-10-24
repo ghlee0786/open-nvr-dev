@@ -1,24 +1,39 @@
 #pragma once
-// 핵심 관리 라우트(계약 5, PRD R12): auth · me · me/layout · cameras · cameras/:id/recording · regions · groups · users ·
-// roles · audit. 쓰기 라우트는 해당 전역 권한을 검사하고 감사 로그를 남긴다.
+// 핵심 관리 라우트(계약 5, PRD R12). 쓰기 라우트는 해당 전역 권한을 검사하고 감사 로그를 남긴다.
+// 등록 함수는 파일 하나에 하나씩(api/routes_*.cpp · api/sse.cpp) 두고, registerCoreRoutes 가 정해진 순서로 부른다.
 #include <functional>
 #include <vector>
 
 #include "api/api_server.h"
-#include "auth/auth.h"
-#include "common/common/interfaces.h"
-#include "db/database.h"
+#include "api/route_context.h"
 #include "nvrcore/dto.h"
 
 namespace nvr::server::api {
 
+void registerAuthRoutes(ApiServer& api, RouteContext& ctx);      // auth · me · me/layout
+void registerUserRoutes(ApiServer& api, RouteContext& ctx);      // users · roles · groups · regions · 멤버
+void registerCameraRoutes(ApiServer& api, RouteContext& ctx);    // cameras · cameras/:id/recording
+void registerSystemRoutes(ApiServer& api, RouteContext& ctx);    // system/health
+void registerSecurityRoutes(ApiServer& api, RouteContext& ctx);  // 보안 정책 · 관리 단말 · 카메라 서브넷
+void registerAuditRoutes(ApiServer& api, RouteContext& ctx);     // audit
+void registerAdminRoutes(ApiServer& api, RouteContext& ctx);
+void registerSseRoutes(ApiServer& api, RouteContext& ctx);
+void registerDiagRoutes(ApiServer& api, RouteContext& ctx);
+void registerSnapshotRoutes(ApiServer& api, RouteContext& ctx);
+void registerExportRoutes(ApiServer& api, RouteContext& ctx);
+void registerIntegrityRoutes(ApiServer& api, RouteContext& ctx);
+
+// 위 등록 함수를 모두 부른다. ctx 는 api 가 멈출 때까지 살아 있어야 한다.
+void registerCoreRoutes(ApiServer& api, RouteContext& ctx);
+
+// 옛 호출 형태 — 시험이 쓴다. RouteContext 를 만들어 프로세스가 끝날 때까지 둔다. cluster_nodes 는 쓰지 않는다
+// (노드 목록은 RouteContext::cluster 에서 얻는다).
 struct CoreDeps {
   db::Database& db;
   auth::AuthService& auth;
   auth::PermissionEvaluator& perms;
   auth::AuditLog& audit;
-  nvr::server::ISecretBox* secrets;  // 카메라 비밀번호를 "nvr-cred|<id>" 로 감싼다
-  // 비면(또는 빈 목록이면) 로그인 응답에 자기 하나만 넣는다.
+  nvr::server::ISecretBox* secrets;
   std::function<std::vector<nvr::dto::ClusterNode>()> cluster_nodes;
 };
 
