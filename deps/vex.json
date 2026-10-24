@@ -1,0 +1,10 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "@id": "https://nvr.invalid/vex/nvr",
+  "author": "NVR 보안 담당",
+  "role": "Document Creator",
+  "timestamp": "2026-10-24T00:00:00Z",
+  "version": 1,
+  "tooling": "scripts/vuln-scan.ps1 이 읽는다(PRD R22.4). 판정마다 vulnerability.name(CVE · OSV id) · products(PURL) · status · justification 또는 impact_statement(이유) · timestamp(날짜)를 적고, 판정자가 다르면 문서 author 를 고친다. status 는 not_affected · fixed 만 출시를 막지 않는다.",
+  "statements": []
+}

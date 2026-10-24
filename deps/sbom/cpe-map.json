@@ -1,0 +1,22 @@
+{
+  "_comment": "scripts/sbom.ps1 의 보충 표(PRD R22.4). ports: vcpkg 포트 이름 → CPE(+ 공급자 · 라이선스 보충). vcpkg.spdx.json 에는 공급자가 없고 CPE 가 없다. {version} 은 포트 버전('#포트 판' 을 뗀 값). exclude: 출시 제품에 들어가지 않는 포트(vcpkg 빌드 도우미 · 시험 프레임워크, 와일드카드 -like). product: 우리 구성요소(R21.2)의 공급자 · 라이선스.",
+  "product": {
+    "supplier": "Organization: NVR",
+    "license": "LicenseRef-NVR-Proprietary",
+    "licenseName": "NVR proprietary license",
+    "licenseText": "Proprietary — all rights reserved by the NVR product owner."
+  },
+  "exclude": [ "vcpkg-*", "gtest" ],
+  "ports": {
+    "asio": { "supplier": "Person: Christopher M. Kohlhoff", "cpe": "cpe:2.3:a:think-async:asio:{version}:*:*:*:*:*:*:*" },
+    "brotli": { "supplier": "Organization: Google LLC", "cpe": "cpe:2.3:a:google:brotli:{version}:*:*:*:*:*:*:*" },
+    "cpp-httplib": { "supplier": "Person: Yuji Hirose", "cpe": "cpe:2.3:a:yhirose:cpp-httplib:{version}:*:*:*:*:*:*:*" },
+    "fmt": { "supplier": "Person: Victor Zverovich", "cpe": "cpe:2.3:a:fmt:fmt:{version}:*:*:*:*:*:*:*" },
+    "nlohmann-json": { "supplier": "Person: Niels Lohmann", "cpe": "cpe:2.3:a:nlohmann:json:{version}:*:*:*:*:*:*:*" },
+    "openssl": { "supplier": "Organization: OpenSSL Software Foundation", "license": "Apache-2.0", "cpe": "cpe:2.3:a:openssl:openssl:{version}:*:*:*:*:*:*:*" },
+    "pugixml": { "supplier": "Person: Arseny Kapoulkine", "cpe": "cpe:2.3:a:pugixml_project:pugixml:{version}:*:*:*:*:*:*:*" },
+    "spdlog": { "supplier": "Person: Gabi Melman", "cpe": "cpe:2.3:a:gabime:spdlog:{version}:*:*:*:*:*:*:*" },
+    "sqlite3": { "supplier": "Organization: SQLite Consortium", "cpe": "cpe:2.3:a:sqlite:sqlite:{version}:*:*:*:*:*:*:*" },
+    "zlib": { "supplier": "Person: Jean-loup Gailly, Mark Adler", "cpe": "cpe:2.3:a:zlib:zlib:{version}:*:*:*:*:*:*:*" }
+  }
+}
