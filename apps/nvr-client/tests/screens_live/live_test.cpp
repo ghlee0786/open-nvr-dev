@@ -1,0 +1,658 @@
+// 라이브 작업 공간(S1) 시험 — 분할 프리셋 · 탭 순환 · 탭 바(닫기 · 되돌리기 · 메뉴) · 도구줄 · 이벤트 패널(가짜 서버)
+// · PTZ(서버 준비 중) · 아래 타임라인 · 전환 배너 · 상태 표시줄 · 화면 모듈 조립(도크 · 하단 패널 · 의도 · 동작).
+#include <QAction>
+#include <QComboBox>
+#include <QLabel>
+#include <QRegularExpression>
+#include <QDockWidget>
+#include <QMenu>
+#include <QPushButton>
+#include <QSignalSpy>
+#include <QStackedWidget>
+#include <QStatusBar>
+#include <QTabBar>
+#include <QTest>
+#include <QToolBar>
+#include <QToolButton>
+#include <gtest/gtest.h>
+
+#include "actions/action_registry.h"
+#include "common/json_util.h"
+#include "gridview/grid_view.h"
+#include "layout/grid_engine.h"
+#include "layout/layout_model.h"
+#include "net/rest_client.h"
+#include "net/session_manager.h"
+#include "screens/live/event_panel.h"
+#include "screens/live/failover_banner.h"
+#include "screens/live/live_page.h"
+#include "screens/live/live_presets.h"
+#include "screens/live/live_rotation.h"
+#include "screens/live/live_screen.h"
+#include "screens/live/live_status.h"
+#include "screens/live/live_timeline.h"
+#include "screens/live/live_toolbar.h"
+#include "screens/live/ptz_panel.h"
+#include "screens/screen_host.h"
+#include "support/fake_http_server.h"
+#include "support/qt_test_util.h"
+#include "timeline/timeline_widget.h"
+#include "ui/kit/screen_state.h"
+#include "ui/kit/toast.h"
+#include "ui/main_window.h"
+#include "ui/theme.h"
+
+using namespace nvr::client;
+using namespace nvr::client::screens::live;
+using nlohmann::json;
+using test::FakeHttpServer;
+using Response = FakeHttpServer::Response;
+using SState = ui::kit::ScreenState::State;
+
+namespace {
+
+QStringList cellCameras(const layout::LayoutModel& m, const QString& tab) {
+  QStringList out;
+  for (const layout::Cell& c : m.tab(tab)->grid.cells) out << (c.camera ? qs(*c.camera) : QString());
+  return out;
+}
+
+// 탭 하나에 카메라를 행 우선으로 채운다
+QString addTab(layout::LayoutModel& m, const QString& name, int n, const QStringList& cams) {
+  const QString id = m.addTab(name);
+  m.setGridSize(id, n, n);
+  for (int i = 0; i < cams.size(); ++i) m.setCellCamera(id, i / n, i % n, cams[i]);
+  return id;
+}
+
+QStringList camList(int n) {
+  QStringList out;
+  for (int i = 1; i <= n; ++i) out << QStringLiteral("cam%1").arg(i);
+  return out;
+}
+
+class LiveTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    test::tempDataDir();
+    ui::ThemeManager::instance().setTheme(ui::Theme::Dark);
+  }
+};
+
+}  // namespace
+
+// ---------------------------------------------------------------- 분할 프리셋
+
+TEST_F(LiveTest, PresetShapesAreRecognised) {
+  EXPECT_EQ(presetOf(presetGrid(QStringLiteral("1"))), QStringLiteral("1"));
+  EXPECT_EQ(presetOf(presetGrid(QStringLiteral("3x3"))), QStringLiteral("3x3"));
+  const layout::Grid merged = presetGrid(QStringLiteral("4x4m"));
+  EXPECT_EQ(merged.cells.size(), 13u);  // 2×2 하나 + 12
+  EXPECT_EQ(merged.cells[0].rs, 2);
+  EXPECT_EQ(presetOf(merged), QStringLiteral("4x4m"));
+  EXPECT_EQ(presetGrid(QStringLiteral("1+7")).cells.size(), 8u);
+  layout::Grid plain = presetGrid(QStringLiteral("2x2"));
+  plain.cols = 3;
+  EXPECT_EQ(presetOf(layout::normalize(plain)), QString());  // 2×3 은 프리셋이 아니다
+}
+
+TEST_F(LiveTest, ApplyPresetRefillsInOrderAndReportsOverflow) {
+  layout::LayoutModel m;
+  const QString tab = addTab(m, QStringLiteral("정문"), 4, camList(10));
+  // 4×4 병합(13칸) → 10대 모두 들어가고 순서 그대로
+  EXPECT_TRUE(applyGridPreset(&m, tab, QStringLiteral("4x4m")).isEmpty());
+  EXPECT_EQ(presetOf(m.tab(tab)->grid), QStringLiteral("4x4m"));
+  EXPECT_EQ(cellCameras(m, tab).mid(0, 10), camList(10));
+  // 2×2 → 4대만, 나머지 6대는 돌려준다
+  EXPECT_EQ(applyGridPreset(&m, tab, QStringLiteral("2x2")), camList(10).mid(4));
+  EXPECT_EQ(cellCameras(m, tab), camList(4));
+  // 병합이 남지 않는다
+  EXPECT_EQ(presetOf(m.tab(tab)->grid), QStringLiteral("2x2"));
+  // 1+7 은 큰 칸이 첫 카메라
+  applyGridPreset(&m, tab, QStringLiteral("1+7"));
+  EXPECT_EQ(m.tab(tab)->grid.cells[0].rs, 3);
+  EXPECT_EQ(cellCameras(m, tab).mid(0, 4), camList(4));
+  // 모르는 id · 없는 탭은 아무것도 하지 않는다
+  EXPECT_TRUE(applyGridPreset(&m, tab, QStringLiteral("9x9")).isEmpty());
+  EXPECT_EQ(presetOf(m.tab(tab)->grid), QStringLiteral("1+7"));
+}
+
+// ---------------------------------------------------------------- 탭 순환
+
+TEST_F(LiveTest, RotationAdvancesAfterDwellAndHoldsOnCriticalAlarm) {
+  layout::LayoutModel m;
+  const QString a = m.addTab(QStringLiteral("A")), b = m.addTab(QStringLiteral("B")), c = m.addTab(QStringLiteral("C"));
+  m.setTabDwell(a, 2);
+  m.setTabDwell(b, 3);
+  m.setTabInRotation(b, false);  // B 는 건너뛴다
+  m.setActiveTab(a);
+  TabRotation rot(&m);
+  EXPECT_FALSE(rot.enabled());
+  EXPECT_EQ(rot.statusText(), QString());
+  rot.tick();
+  EXPECT_EQ(qs(m.layout().active_tab), a);
+
+  m.setRotation(true, true);
+  EXPECT_EQ(rot.statusText(), QStringLiteral("다음 탭까지 2초"));
+  rot.tick();
+  EXPECT_EQ(rot.statusText(), QStringLiteral("다음 탭까지 1초"));
+  rot.tick();
+  EXPECT_EQ(qs(m.layout().active_tab), c);
+  EXPECT_EQ(rot.remainingSeconds(), 15);  // C 의 기본 머무는 시간
+
+  rot.setAlarmPending(true);
+  EXPECT_TRUE(rot.held());
+  EXPECT_EQ(rot.statusText(), QStringLiteral("순환 멈춤 · 심각 알람 처리 대기"));
+  for (int i = 0; i < 20; ++i) rot.tick();
+  EXPECT_EQ(qs(m.layout().active_tab), c);
+  rot.setAlarmPending(false);
+  for (int i = 0; i < 15; ++i) rot.tick();
+  EXPECT_EQ(qs(m.layout().active_tab), a);
+}
+
+// ---------------------------------------------------------------- 탭 바
+
+TEST_F(LiveTest, RestoredTabKeepsIdContentAndPlace) {
+  layout::LayoutModel m;
+  const QString a = m.addTab(QStringLiteral("A")), b = addTab(m, QStringLiteral("B"), 2, camList(3));
+  m.addTab(QStringLiteral("C"));
+  const layout::Tab saved = *m.tab(b);
+  m.removeTab(b);
+  const layout::Layout back = withTabRestored(m.layout(), saved, 1, true);
+  ASSERT_EQ(back.tabs.size(), 3u);
+  EXPECT_EQ(qs(back.tabs[1].id), b);
+  EXPECT_EQ(back.tabs[1].grid, saved.grid);
+  EXPECT_EQ(qs(back.active_tab), b);
+  // 이미 있으면 그대로
+  EXPECT_EQ(withTabRestored(back, saved, 0, false).tabs.size(), 3u);
+  EXPECT_EQ(qs(withTabRestored(m.layout(), saved, 99, false).tabs.back().id), b);
+  EXPECT_EQ(qs(withTabRestored(m.layout(), saved, 99, false).active_tab), a);
+  EXPECT_EQ(tabMeta(saved), QStringLiteral("2×2 · 순환 15초"));
+}
+
+TEST_F(LiveTest, LivePageTabBarClosesMovesAndReportsClosedTabs) {
+  layout::LayoutModel m;
+  const QString a = m.addTab(QStringLiteral("A")), b = addTab(m, QStringLiteral("B"), 2, camList(2));
+  m.setActiveTab(b);
+  LivePage page(&m, [&m](const QString& tab) { return new gridview::GridView(&m, tab, nullptr); },
+                [](const QString&) { return false; });
+  QObject::connect(&m, &layout::LayoutModel::tabsChanged, &page, [&page] {
+    page.refreshTabs();
+    page.showActiveTab();
+  });
+  page.refreshTabs();
+  page.showActiveTab();
+  ASSERT_EQ(page.tabBar()->count(), 2);
+  EXPECT_EQ(page.tabBar()->parentWidget(), &page);
+  EXPECT_TRUE(page.tabBar()->tabsClosable());
+  EXPECT_TRUE(page.tabBar()->isMovable());
+  EXPECT_TRUE(page.tabBar()->tabToolTip(1).contains(QStringLiteral("2×2")));
+  ASSERT_NE(page.activeGrid(), nullptr);
+
+  QSignalSpy closed(&page, &LivePage::tabClosed);
+  emit page.tabBar()->tabCloseRequested(1);
+  ASSERT_EQ(closed.size(), 1);
+  EXPECT_EQ(qs(closed[0][0].value<layout::Tab>().id), b);
+  EXPECT_EQ(closed[0][1].toInt(), 1);
+  EXPECT_TRUE(closed[0][2].toBool());
+  EXPECT_EQ(m.layout().tabs.size(), 1u);
+  // 마지막 탭은 닫지 않는다
+  emit page.tabBar()->tabCloseRequested(0);
+  EXPECT_EQ(m.layout().tabs.size(), 1u);
+
+  // 새 탭 단추 = 새 탭을 만들고 활성으로
+  page.findChild<QToolButton*>(QStringLiteral("S1-09-new"))->click();
+  ASSERT_EQ(m.layout().tabs.size(), 2u);
+  EXPECT_EQ(m.layout().active_tab, m.layout().tabs[1].id);
+
+  // 통째로 바뀐 판(서버 · 되돌리기)은 닫힘으로 세지 않는다
+  closed.clear();
+  layout::Layout l = m.layout();
+  l.tabs.pop_back();
+  m.replace(l);
+  EXPECT_EQ(closed.size(), 0);
+  EXPECT_EQ(qs(m.layout().tabs[0].id), a);
+
+  page.setStatusText(QStringLiteral("다음 탭까지 3초"));
+  EXPECT_EQ(page.findChild<QLabel*>(QStringLiteral("S1-09-status"))->text(), QStringLiteral("다음 탭까지 3초"));
+}
+
+TEST_F(LiveTest, TabMenuOffersDetachRenameEditRotationClose) {
+  layout::LayoutModel m;
+  const QString a = m.addTab(QStringLiteral("A")), b = m.addTab(QStringLiteral("B"));
+  LivePage page(&m, [&m](const QString& tab) { return new gridview::GridView(&m, tab, nullptr); },
+                [](const QString&) { return false; });
+  QSignalSpy detach(&page, &LivePage::detachRequested), edit(&page, &LivePage::gridEditRequested),
+      rename(&page, &LivePage::renameRequested);
+  QMenu* menu = page.tabMenu(b);
+  ASSERT_NE(menu, nullptr);
+  EXPECT_EQ(menu->objectName(), QStringLiteral("S1-09-menu"));
+  const auto act = [menu](const char* id) { return menu->findChild<QAction*>(QLatin1StringView(id)); };
+  act("S1-09-menu-detach")->trigger();
+  ASSERT_EQ(detach.size(), 1);
+  EXPECT_EQ(detach[0][0].toString(), b);
+  EXPECT_EQ(detach[0][1].toInt(), 1);
+  act("S1-09-menu-edit")->trigger();
+  EXPECT_EQ(edit.size(), 1);
+  act("S1-09-menu-rename")->trigger();
+  EXPECT_EQ(rename.size(), 1);
+  EXPECT_EQ(act("S1-09-menu-rotation")->text(), QStringLiteral("순환에서 빼기"));
+  act("S1-09-menu-rotation")->trigger();
+  EXPECT_FALSE(m.tab(b)->in_rotation);
+  EXPECT_EQ(page.tabMenu(b)->findChild<QAction*>(QStringLiteral("S1-09-menu-rotation"))->text(), QStringLiteral("순환에 넣기"));
+  page.tabMenu(b)->findChild<QAction*>(QStringLiteral("S1-09-menu-close"))->trigger();
+  EXPECT_EQ(m.tab(b), nullptr);
+  EXPECT_FALSE(page.tabMenu(a)->findChild<QAction*>(QStringLiteral("S1-09-menu-close"))->isEnabled());
+  EXPECT_EQ(page.tabMenu(QStringLiteral("없음")), nullptr);
+}
+
+// ---------------------------------------------------------------- 도구줄
+
+TEST_F(LiveTest, ToolbarPresetButtonsApplyAndShowCurrentShape) {
+  layout::LayoutModel m;
+  const QString tab = addTab(m, QStringLiteral("정문"), 3, camList(9));
+  m.setActiveTab(tab);
+  LiveToolbar bar(&m);
+  EXPECT_TRUE(bar.presetButton(QStringLiteral("3x3"))->isChecked());
+  EXPECT_FALSE(bar.presetButton(QStringLiteral("1"))->isChecked());
+  QSignalSpy applied(&bar, &LiveToolbar::presetApplied);
+  bar.presetButton(QStringLiteral("2x2"))->click();
+  ASSERT_EQ(applied.size(), 1);
+  EXPECT_EQ(applied[0][1].toStringList(), camList(9).mid(4));
+  EXPECT_TRUE(bar.presetButton(QStringLiteral("2x2"))->isChecked());
+  EXPECT_FALSE(bar.presetButton(QStringLiteral("3x3"))->isChecked());
+  // 지금 모양을 다시 눌러도 꺼지지 않는다
+  bar.presetButton(QStringLiteral("2x2"))->click();
+  EXPECT_TRUE(bar.presetButton(QStringLiteral("2x2"))->isChecked());
+
+  QSignalSpy edit(&bar, &LiveToolbar::editRequested), rot(&bar, &LiveToolbar::rotationToggleRequested),
+      detach(&bar, &LiveToolbar::detachRequested), palette(&bar, &LiveToolbar::paletteRequested);
+  bar.findChild<QPushButton*>(QStringLiteral("S1-04"))->click();
+  bar.findChild<QPushButton*>(QStringLiteral("S1-05"))->click();
+  bar.findChild<QToolButton*>(QStringLiteral("S1-06"))->click();
+  bar.findChild<QPushButton*>(QStringLiteral("S1-07"))->click();
+  EXPECT_EQ(edit.size(), 1);
+  EXPECT_EQ(rot.size(), 1);
+  EXPECT_EQ(detach.size(), 1);
+  EXPECT_EQ(palette.size(), 1);
+  auto* rotation = bar.findChild<QPushButton*>(QStringLiteral("S1-05"));
+  EXPECT_FALSE(rotation->isChecked());  // 순환은 레이아웃 값을 따른다
+  m.setRotation(true, true);
+  EXPECT_TRUE(rotation->isChecked());
+  EXPECT_EQ(rotation->text(), QStringLiteral("순환 중"));
+  ui::ThemeManager::instance().setTheme(ui::Theme::Light);
+  EXPECT_FALSE(bar.grab().isNull());
+}
+
+// ---------------------------------------------------------------- 이벤트 패널
+
+TEST_F(LiveTest, EventJsonFromRestAndSse) {
+  const auto ev = liveEventFromJson({{"id", "e1"}, {"camera_id", "cam1"}, {"type", "motion"}, {"severity", 3},
+                                     {"start_us", 1000}, {"acked_us", 0}, {"data", {{"alarm_id", "al9"}}}});
+  ASSERT_TRUE(ev);
+  EXPECT_EQ(ev->camera, QStringLiteral("cam1"));
+  EXPECT_EQ(ev->alarm, QStringLiteral("al9"));
+  EXPECT_EQ(ev->severity, 3);
+  EXPECT_FALSE(ev->acked);
+  EXPECT_TRUE(liveEventFromJson({{"id", "e2"}, {"camera_id", "c"}, {"acked_us", 5}})->acked);
+  EXPECT_FALSE(liveEventFromJson({{"camera_id", "c"}}));
+  EXPECT_FALSE(liveEventFromJson(json::array()));
+  EXPECT_EQ(eventTypeName(QStringLiteral("motion")), QStringLiteral("모션 감지"));
+  EXPECT_EQ(eventTypeName(QStringLiteral("custom_x")), QStringLiteral("custom_x"));
+}
+
+TEST_F(LiveTest, EventPanelLoadsAcksAndHandsAlarmsOver) {
+  FakeHttpServer server;
+  ASSERT_TRUE(server.listen());
+  server.route("GET", "/api/v1/events", [](const auto&) {
+    return Response::json(200, {{"events",
+                                 {{{"id", "e2"}, {"camera_id", "cam2"}, {"type", "motion"}, {"severity", 2}, {"start_us", 2'000'000}},
+                                  {{"id", "e1"}, {"camera_id", "cam1"}, {"type", "intrusion"}, {"severity", 3},
+                                   {"start_us", 1'000'000}, {"data", {{"alarm_id", "al1"}}}}}},
+                                {"next_cursor", ""}});
+  });
+  server.route("POST", "/api/v1/events/e2/ack", [](const auto&) { return Response::json(200, {{"ok", true}}); });
+  net::RestClient rest;
+  rest.setBaseUrl(server.url());
+  EventPanel panel(&rest);
+  panel.setCameraNames([](const QString& c) { return QStringLiteral("이름-") + c; });
+  QSignalSpy critical(&panel, &EventPanel::criticalPendingChanged);
+  panel.reload();
+  ASSERT_TRUE(test::waitFor([&] { return panel.events().size() == 2; }));
+  EXPECT_EQ(panel.state()->state(), SState::Ready);
+  EXPECT_EQ(panel.unackedCount(), 2);
+  EXPECT_EQ(panel.findChild<QLabel*>(QStringLiteral("S1-14-unacked"))->text(), QStringLiteral("미확인 2"));
+  EXPECT_TRUE(panel.criticalPending());
+  ASSERT_EQ(critical.size(), 1);
+  // 새 것이 위
+  EXPECT_EQ(panel.findChild<QWidget*>(QStringLiteral("S1-14-row-0"))->property("eventId").toString(), QStringLiteral("e2"));
+
+  // 정보 이벤트 [확인] → POST ack → 확인됨
+  panel.findChild<QPushButton*>(QStringLiteral("S1-14-ack-0"))->click();
+  ASSERT_TRUE(test::waitFor([&] { return panel.unackedCount() == 1; }));
+  EXPECT_EQ(server.requests("POST", "/api/v1/events/e2/ack").size(), 1);
+  EXPECT_EQ(panel.findChild<QPushButton*>(QStringLiteral("S1-14-ack-0")), nullptr);
+
+  // 알람 연결 이벤트는 서버에 바로 확인하지 않고 조치 메모로 넘긴다
+  QSignalSpy alarm(&panel, &EventPanel::alarmResolveRequested);
+  panel.findChild<QPushButton*>(QStringLiteral("S1-14-ack-1"))->click();
+  ASSERT_EQ(alarm.size(), 1);
+  EXPECT_EQ(alarm[0][0].value<LiveEvent>().alarm, QStringLiteral("al1"));
+  EXPECT_EQ(server.requests("POST", "/api/v1/events/e1/ack").size(), 0);
+
+  // 행을 누르면 그 시점 재생
+  QSignalSpy play(&panel, &EventPanel::playRequested);
+  QWidget* row = panel.findChild<QWidget*>(QStringLiteral("S1-14-row-1"));
+  panel.resize(320, 400);
+  panel.show();
+  QTest::mouseClick(row, Qt::LeftButton, {}, QPoint(20, 10));
+  ASSERT_EQ(play.size(), 1);
+  EXPECT_EQ(play[0][0].toString(), QStringLiteral("cam1"));
+  EXPECT_EQ(play[0][1].toLongLong(), 1'000'000);
+
+  // SSE 로 온 것은 맨 위에
+  panel.addEvent({QStringLiteral("e3"), QStringLiteral("cam3"), QStringLiteral("motion"), {}, 1, 3'000'000, false});
+  EXPECT_EQ(panel.events().first().id, QStringLiteral("e3"));
+  EXPECT_EQ(panel.unackedCount(), 2);
+
+  // 수신이 끊기면 머리에 "수신 중단 n초"
+  auto* stall = panel.findChild<QLabel*>(QStringLiteral("S1-14-stall"));
+  EXPECT_TRUE(stall->isHidden());
+  panel.setReceiving(false);
+  EXPECT_FALSE(stall->isHidden());
+  EXPECT_TRUE(stall->text().startsWith(QStringLiteral("수신 중단 ")));
+  panel.setReceiving(true);
+  EXPECT_TRUE(stall->isHidden());
+}
+
+TEST_F(LiveTest, EventPanelShowsServerPendingAndEmpty) {
+  FakeHttpServer server;
+  ASSERT_TRUE(server.listen());
+  net::RestClient rest;
+  rest.setBaseUrl(server.url());
+  EventPanel panel(&rest);
+  panel.reload();  // 라우트가 없다 = 404 = 서버 준비 중
+  ASSERT_TRUE(test::waitFor([&] { return panel.state()->state() == SState::ServerPending; }));
+  server.route("GET", "/api/v1/events", [](const auto&) { return Response::json(200, {{"events", json::array()}}); });
+  panel.reload();
+  ASSERT_TRUE(test::waitFor([&] { return panel.state()->state() == SState::Empty; }));
+  server.route("POST", "/api/v1/events/x/ack", [](const auto&) { return Response::error(403, "forbidden", "권한 없음"); });
+  panel.addEvent({QStringLiteral("x"), QStringLiteral("cam1"), QStringLiteral("motion"), {}, 1, 10, false});
+  EXPECT_EQ(panel.state()->state(), SState::Ready);
+  QSignalSpy notice(&panel, &EventPanel::notice);
+  panel.acknowledge(QStringLiteral("x"));
+  ASSERT_TRUE(test::waitFor([&] { return notice.size() == 1; }));
+  EXPECT_EQ(notice[0][0].toString(), QStringLiteral("권한: EVENT 필요"));
+  EXPECT_EQ(panel.unackedCount(), 1);
+}
+
+// ---------------------------------------------------------------- PTZ
+
+TEST_F(LiveTest, PtzPanelIsEmptyWithoutCameraAndPendingWithoutServer) {
+  FakeHttpServer server;
+  ASSERT_TRUE(server.listen());
+  net::RestClient rest;
+  rest.setBaseUrl(server.url());
+  PtzPanel ptz(&rest);
+  EXPECT_EQ(ptz.state()->state(), SState::Empty);
+  ptz.setCamera(QStringLiteral("cam1"), QStringLiteral("정문 PTZ-01"));
+  ASSERT_TRUE(test::waitFor([&] { return ptz.state()->state() == SState::ServerPending; }));
+  EXPECT_EQ(ptz.findChild<QLabel*>(QStringLiteral("S1-15-camera"))->text(), QStringLiteral("정문 PTZ-01"));
+
+  server.route("GET", "/api/v1/cameras/cam2/ptz", [](const auto&) {
+    return Response::json(200, {{"presets", {{{"token", "1"}, {"name", "정문 전경"}}, {{"token", "2"}, {"name", "차단기"}}}}});
+  });
+  server.route("POST", "/api/v1/cameras/cam2/ptz", [](const auto&) { return Response::json(200, {{"ok", true}}); });
+  ptz.setCamera(QStringLiteral("cam2"), QStringLiteral("PTZ 2"));
+  ASSERT_TRUE(test::waitFor([&] { return ptz.state()->state() == SState::Ready; }));
+  EXPECT_EQ(ptz.findChild<QComboBox*>(QStringLiteral("S1-15-preset"))->count(), 2);
+  ptz.findChild<QToolButton*>(QStringLiteral("S1-15-left"))->click();
+  ASSERT_TRUE(test::waitFor([&] { return server.requests("POST", "/api/v1/cameras/cam2/ptz").size() == 1; }));
+  const json body = server.requests("POST", "/api/v1/cameras/cam2/ptz")[0].json();
+  EXPECT_EQ(body["action"], "move");
+  EXPECT_EQ(body["pan"], -1.0);
+  ptz.setCamera({}, {});
+  EXPECT_EQ(ptz.state()->state(), SState::Empty);
+}
+
+// ---------------------------------------------------------------- 아래 타임라인
+
+TEST_F(LiveTest, TimelineShowsActiveTabCamerasAndOpensPlaybackFromFlags) {
+  FakeHttpServer server;
+  ASSERT_TRUE(server.listen());
+  QStringList asked;
+  server.route("GET", "/api/v1/recordings/timeline", [&](const FakeHttpServer::Request& r) {
+    asked << r.query.queryItemValue(QStringLiteral("cameras"));
+    const qint64 from = r.query.queryItemValue(QStringLiteral("from")).toLongLong();
+    return Response::json(200, {{"cameras",
+                                 {{{"id", "cam1"}, {"spans", {{from, from + 60'000'000, 1}}},
+                                   {"events", {{from + 1'000'000, "motion", "ev1", 3}}}},
+                                  {{"id", "cam2"}, {"spans", json::array()}, {"events", json::array()}}}}});
+  });
+  net::RestClient rest;
+  rest.setBaseUrl(server.url());
+  layout::LayoutModel m;
+  const QString empty = m.addTab(QStringLiteral("빈 탭"));
+  const QString tab = addTab(m, QStringLiteral("정문"), 2, camList(2));
+  m.setActiveTab(empty);
+  LiveTimeline tl(&rest, &m);
+  tl.refresh();
+  EXPECT_EQ(tl.state()->state(), SState::Empty);
+  tl.setCameraNames([](const QString& c) { return QStringLiteral("이름-") + c; });
+  m.setActiveTab(tab);
+  ASSERT_TRUE(test::waitFor([&] { return tl.state()->state() == SState::Ready; }));
+  EXPECT_EQ(asked.last(), QStringLiteral("cam1,cam2"));
+  ASSERT_EQ(tl.timeline()->lanes().size(), 2);
+  EXPECT_EQ(tl.timeline()->lanes()[0].label, QStringLiteral("이름-cam1"));
+  ASSERT_EQ(tl.timeline()->flags().size(), 1);
+  EXPECT_GT(tl.timeline()->playhead(), 0);
+
+  QSignalSpy open(&tl, &LiveTimeline::openRequested);
+  emit tl.timeline()->flagActivated(tl.timeline()->flags()[0]);
+  ASSERT_EQ(open.size(), 1);
+  EXPECT_EQ(open[0][0].toStringList(), QStringList{QStringLiteral("cam1")});
+  EXPECT_EQ(open[0][1].toLongLong(), tl.timeline()->flags()[0].at_us);
+  EXPECT_EQ(tl.state()->property("openedAt").toLongLong(), tl.timeline()->flags()[0].at_us);
+  emit tl.timeline()->seekRequested(12345);
+  ASSERT_EQ(open.size(), 2);
+  EXPECT_EQ(open[1][0].toStringList(), camList(2));
+}
+
+// ---------------------------------------------------------------- 배너 · 상태 표시줄
+
+TEST_F(LiveTest, FailoverBannerSwitchingThenDone) {
+  FailoverBanner banner;
+  EXPECT_TRUE(banner.isHidden());
+  banner.finish(QStringLiteral("NODE-B"));  // 전환 중이 아니면 아무것도 하지 않는다
+  EXPECT_TRUE(banner.isHidden());
+  banner.startSwitching();
+  EXPECT_FALSE(banner.isHidden());
+  EXPECT_EQ(banner.property("bannerState").toString(), QStringLiteral("switching"));
+  EXPECT_EQ(banner.findChild<QLabel*>(QStringLiteral("S1-17-elapsed"))->text(), QStringLiteral("0초"));
+  banner.dismiss();  // 전환 중에는 닫히지 않는다
+  EXPECT_FALSE(banner.isHidden());
+  banner.finish(QStringLiteral("NODE-B"));
+  EXPECT_EQ(banner.property("bannerState").toString(), QStringLiteral("done"));
+  EXPECT_EQ(banner.findChild<QLabel*>(QStringLiteral("S1-17-text"))->text(), QStringLiteral("✓ NODE-B 로 전환됨"));
+  QSignalSpy gap(&banner, &FailoverBanner::gapRequested);
+  banner.findChild<QPushButton*>(QStringLiteral("S1-17-gap"))->click();
+  ASSERT_EQ(gap.size(), 1);
+  EXPECT_LE(gap[0][0].toLongLong(), gap[0][1].toLongLong());
+  banner.findChild<QToolButton*>(QStringLiteral("S1-17-close"))->click();
+  EXPECT_TRUE(banner.isHidden());
+}
+
+TEST_F(LiveTest, StatusBarShowsHealthAndTiles) {
+  LiveStatusBar bar;
+  const auto text = [&](const char* id) { return bar.findChild<QLabel*>(QLatin1StringView(id))->text(); };
+  EXPECT_TRUE(text("S1-16-recording").contains(QStringLiteral("—")));
+  bar.setNode(QStringLiteral("NODE-A"));
+  bar.setHealth({{"cameras", 48}, {"recording", 45}, {"role", "active"}, {"kcrypto_state", "APPROVED"}});
+  bar.setTiles(10, 9, 6, 3);
+  EXPECT_TRUE(text("S1-16-node").contains(QStringLiteral("NODE-A Active")));
+  EXPECT_TRUE(text("S1-16-recording").contains(QStringLiteral("45/48")));
+  EXPECT_TRUE(text("S1-16-connected").contains(QStringLiteral("9/10")));
+  EXPECT_TRUE(text("S1-16-decoder").endsWith(QStringLiteral("HW+SW")));
+  EXPECT_TRUE(text("S1-16-crypto").contains(QStringLiteral("암호 모듈 정상")));
+  bar.setHealth({{"role", "standby"}, {"kcrypto_state", "ERROR"}});
+  EXPECT_TRUE(text("S1-16-node").contains(QStringLiteral("Standby")));
+  EXPECT_TRUE(text("S1-16-crypto").contains(QStringLiteral("ERROR")));
+  QSignalSpy health(&bar, &LiveStatusBar::healthRequested);
+  bar.findChild<QPushButton*>(QStringLiteral("S1-16-health"))->click();
+  EXPECT_EQ(health.size(), 1);
+  EXPECT_TRUE(text("S1-16-clock").contains(QRegularExpression(QStringLiteral("\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d"))));
+}
+
+// ---------------------------------------------------------------- 화면 모듈 조립
+
+class LiveScreenTest : public LiveTest {
+ protected:
+  void SetUp() override {
+    LiveTest::SetUp();
+    ASSERT_TRUE(server.listen());
+    server.route("GET", "/api/v1/cameras", [](const auto&) {
+      return Response::json(200, {{{"id", "cam1"}, {"name", "정문 PTZ-01"}}, {{"id", "cam2"}, {"name", "로비"}},
+                                  {{"id", "cam9"}, {"name", "후문"}}});
+    });
+    rest.setBaseUrl(server.url());
+    actions::registerDefaults(registry);
+    a = model.addTab(QStringLiteral("정문 감시"));
+    model.setGridSize(a, 2, 2);
+    model.setCellCamera(a, 0, 0, QStringLiteral("cam1"));
+    b = addTab(model, QStringLiteral("주차장"), 2, {QStringLiteral("cam2")});
+    model.setActiveTab(a);
+    page = new LivePage(&model, [this](const QString& tab) { return new gridview::GridView(&model, tab, nullptr); },
+                        [](const QString&) { return false; });
+    host.setWorkspacePage(Workspace::Live, page);
+    QObject::connect(&model, &layout::LayoutModel::tabsChanged, page, [this] {
+      page->refreshTabs();
+      page->showActiveTab();
+    });
+    QObject::connect(&model, &layout::LayoutModel::activeTabChanged, page, [this] {
+      page->refreshTabs();
+      page->showActiveTab();
+    });
+    QObject::connect(&model, &layout::LayoutModel::replaced, page, [this] {
+      page->refreshTabs();
+      page->showActiveTab();
+    });
+    page->refreshTabs();
+    page->showActiveTab();
+    host.registerIntent(QStringLiteral("playback.open"), [this](const QVariantMap& args) { opened << args; });
+    host.registerIntent(QStringLiteral("grid.edit"), [this](const QVariantMap& args) { edited << args; });
+    screen = new LiveScreen({&session, &rest, &model, nullptr, &registry, &window, nullptr, nullptr, &host}, page, page);
+    for (const actions::ActionDef& d : registry.all()) window.addAction(registry.action(d.id));
+    registry.setActiveScopes({actions::Scope::Grid, actions::Scope::Live});  // 라이브 작업 공간
+  }
+
+  FakeHttpServer server;
+  net::RestClient rest;
+  net::SessionManager session;
+  layout::LayoutModel model;
+  ui::MainWindow window;
+  actions::ActionRegistry registry;
+  screens::ScreenHost host{&window, &registry};
+  LivePage* page = nullptr;
+  LiveScreen* screen = nullptr;
+  QString a, b;
+  QList<QVariantMap> opened, edited;
+};
+
+TEST_F(LiveScreenTest, AttachesToolbarDockBottomPanelAndStatus) {
+  auto* controls = window.findChild<QToolBar*>(QStringLiteral("S1-toolbar-bar"));
+  ASSERT_NE(controls, nullptr);
+  EXPECT_EQ(controls->widgetForAction(controls->actions().value(0)), screen->toolbar());
+  EXPECT_NE(window.findChild<QToolBar*>(QStringLiteral("S1-17-bar")), nullptr);
+  EXPECT_EQ(window.bottomPanel(Workspace::Live), screen->timeline());
+  ASSERT_NE(screen->eventsDock(), nullptr);
+  EXPECT_EQ(screen->eventsDock()->objectName(), QStringLiteral("events"));
+  EXPECT_NE(screen->eventsDock()->findChild<QWidget*>(QStringLiteral("S1-14")), nullptr);
+  EXPECT_NE(screen->eventsDock()->findChild<QWidget*>(QStringLiteral("S1-15")), nullptr);
+  EXPECT_NE(window.statusBar()->findChild<QWidget*>(QStringLiteral("S1-16")), nullptr);
+  EXPECT_TRUE(host.hasIntent(QStringLiteral("live.focusCamera")));
+  EXPECT_NE(registry.action(QStringLiteral("live.events.toggle")), nullptr);
+  // 카메라 이름을 받아 온다
+  ASSERT_TRUE(test::waitFor([&] { return screen->cameraName(QStringLiteral("cam1")) == QStringLiteral("정문 PTZ-01"); }));
+
+  // 라이브가 아닌 작업 공간에서는 도구줄 · 이벤트 도크를 숨긴다
+  window.show();
+  EXPECT_TRUE(controls->isVisible());
+  window.setWorkspace(Workspace::Playback);
+  EXPECT_FALSE(controls->isVisible());
+  EXPECT_FALSE(screen->eventsDock()->isVisible());
+  window.setWorkspace(Workspace::Live);
+  EXPECT_TRUE(screen->eventsDock()->isVisible());
+
+  // [편집] → grid.edit {tab}
+  screen->toolbar()->findChild<QPushButton*>(QStringLiteral("S1-04"))->click();
+  ASSERT_EQ(edited.size(), 1);
+  EXPECT_EQ(edited[0].value(QStringLiteral("tab")).toString(), a);
+}
+
+TEST_F(LiveScreenTest, EventsPanelOpensAndClosesByButtonAndAction) {
+  window.show();
+  EXPECT_TRUE(screen->eventsDock()->isVisible());
+  screen->events()->findChild<QToolButton*>(QStringLiteral("S1-14-close"))->click();
+  EXPECT_FALSE(screen->eventsDock()->isVisible());
+  EXPECT_FALSE(screen->eventsOpen());
+  QAction* toggle = registry.action(QStringLiteral("live.events.toggle"));
+  ASSERT_NE(toggle, nullptr);
+  EXPECT_EQ(toggle->shortcut(), QKeySequence(QStringLiteral("Ctrl+E")));
+  toggle->trigger();
+  EXPECT_TRUE(screen->eventsDock()->isVisible());
+  EXPECT_TRUE(toggle->isChecked());
+}
+
+TEST_F(LiveScreenTest, ClosingTabPostsUndoToastThatRestoresIt) {
+  const layout::Tab before = *model.tab(b);
+  model.setActiveTab(b);
+  emit page->tabBar()->tabCloseRequested(1);
+  ASSERT_EQ(model.tab(b), nullptr);
+  ui::kit::Toast* toast = screen->lastUndo();
+  ASSERT_NE(toast, nullptr);
+  EXPECT_EQ(toast->findChild<QLabel*>(QStringLiteral("toastText"))->text(), QStringLiteral("'주차장' 닫힘"));
+  // Ctrl+Z 와 같은 동작
+  registry.action(QStringLiteral("live.undo"))->trigger();
+  ASSERT_NE(model.tab(b), nullptr);
+  EXPECT_EQ(*model.tab(b), before);
+  EXPECT_EQ(qs(model.layout().tabs[1].id), b);
+  EXPECT_EQ(qs(model.layout().active_tab), b);
+  EXPECT_EQ(screen->lastUndo(), nullptr);
+  EXPECT_EQ(page->tabBar()->count(), 2);
+}
+
+TEST_F(LiveScreenTest, FocusCameraSelectsItsTabOrPlacesIt) {
+  screen->focusCamera(QStringLiteral("cam2"));
+  EXPECT_EQ(qs(model.layout().active_tab), b);
+  ASSERT_NE(page->activeGrid(), nullptr);
+  EXPECT_EQ(page->selectedCamera(), QStringLiteral("cam2"));
+  host.invoke(QStringLiteral("live.focusCamera"), {{QStringLiteral("camera"), QStringLiteral("cam1")}});
+  EXPECT_EQ(qs(model.layout().active_tab), a);
+  EXPECT_EQ(page->selectedCamera(), QStringLiteral("cam1"));
+  // 어느 탭에도 없으면 활성 탭의 첫 빈 칸
+  screen->focusCamera(QStringLiteral("cam9"));
+  EXPECT_EQ(cellCameras(model, a), (QStringList{QStringLiteral("cam1"), QStringLiteral("cam9"), QString(), QString()}));
+  EXPECT_EQ(page->selectedCamera(), QStringLiteral("cam9"));
+}
+
+TEST_F(LiveScreenTest, EventRowsAndTimelineOpenPlayback) {
+  screen->events()->addEvent({QStringLiteral("e1"), QStringLiteral("cam1"), QStringLiteral("motion"), {}, 1, 777, false});
+  emit screen->events()->playRequested(QStringLiteral("cam1"), 777);
+  ASSERT_EQ(opened.size(), 1);
+  EXPECT_EQ(opened[0].value(QStringLiteral("cameras")).toStringList(), QStringList{QStringLiteral("cam1")});
+  EXPECT_EQ(opened[0].value(QStringLiteral("at_us")).toLongLong(), 777);
+  emit screen->timeline()->openRequested({QStringLiteral("cam1")}, 888);
+  ASSERT_EQ(opened.size(), 2);
+  EXPECT_EQ(opened[1].value(QStringLiteral("at_us")).toLongLong(), 888);
+  // 알람 연결 이벤트 → alarm.resolve(등록한 화면이 없으면 '준비 중')
+  QVariantMap resolved;
+  host.registerIntent(QStringLiteral("alarm.resolve"), [&](const QVariantMap& args) { resolved = args; });
+  screen->events()->addEvent({QStringLiteral("e2"), QStringLiteral("cam1"), QStringLiteral("intrusion"), QStringLiteral("al7"), 3, 999, false});
+  screen->events()->acknowledge(QStringLiteral("e2"));
+  EXPECT_EQ(resolved.value(QStringLiteral("alarm")).toString(), QStringLiteral("al7"));
+  EXPECT_EQ(resolved.value(QStringLiteral("event")).toString(), QStringLiteral("e2"));
+  // 처리 안 된 심각 알람이 있으면 순환을 멈춘다
+  model.setRotation(true, true);
+  EXPECT_TRUE(screen->rotation()->held());
+  EXPECT_EQ(page->statusText(), QStringLiteral("순환 멈춤 · 심각 알람 처리 대기"));
+}
