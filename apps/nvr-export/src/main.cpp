@@ -1,10 +1,8 @@
 // nvr-export — .nvb 블록 파일을 검증 · 복호화해 MP4 로 리먹스(재인코딩 없음)하고 무결성 보고 JSON 을 쓴다.
 //
-//   nvr-export [--data-dir <dir> | --instance <이름>] [--audit-db <db>] [--from <us>] [--to <us>] -o <out.mp4>
-//              [--report <json>] <in.nvb>...
-//   nvr-export verify [--data-dir <dir> | --instance <이름>] [--audit-db <db>] [--report <json>] <in.nvb>...
+//   nvr-export --data-dir <dir> [--audit-db <db>] [--from <us>] [--to <us>] -o <out.mp4> [--report <json>] <in.nvb>...
+//   nvr-export verify --data-dir <dir> [--audit-db <db>] [--report <json>] <in.nvb>...
 //
-// --data-dir 를 주지 않으면 판(nvr::edition())의 서버 데이터 폴더를 쓴다(--instance 는 개발 판만). 다른 판의 데이터 폴더는 거부한다.
 // 키는 <dir>/keys/keys.db 를 그 노드의 KWK 공급자(keys.db 의 활성 KEK 에 적힌 공급자 — Windows DPAPI 머신 범위 ·
 // Linux systemd-creds)로 KeyStore::open 해서만 얻는다. 패스프레이즈를 명령줄 · 환경 변수로 받지 않는다.
 // NVR_INSECURE_DEV 빌드만 test-passphrase 공급자의 패스프레이즈를 --test-passphrase-stdin 으로 표준 입력에서 받는다.
@@ -35,7 +33,6 @@
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
 
-#include "nvrcore/edition.h"
 #include "nvrcore/encoding.h"
 #include "nvrcore/nal.h"
 #include "nvrstore/block.h"
@@ -75,7 +72,6 @@ struct Options {
   bool verify_only = false;
   bool test_passphrase_stdin = false;
   fs::path data_dir, audit_db, output, report;
-  std::string instance;
   int64_t from_us = std::numeric_limits<int64_t>::min();
   int64_t to_us = std::numeric_limits<int64_t>::max();
   std::vector<fs::path> inputs;
@@ -83,9 +79,9 @@ struct Options {
 
 // 비밀번호 · 키 파일 옵션은 없다(--test-passphrase-stdin 은 개발 빌드 전용이라 싣지 않는다).
 const char* const kUsage =
-    "사용법: nvr-export [--data-dir <dir> | --instance <이름>] [--audit-db <db>] [--from <us>] [--to <us>] -o <out.mp4>\n"
-    "                  [--report <json>] <in.nvb>...\n"
-    "        nvr-export verify [--data-dir <dir> | --instance <이름>] [--audit-db <db>] [--report <json>] <in.nvb>...\n";
+    "사용법: nvr-export --data-dir <dir> [--audit-db <db>] [--from <us>] [--to <us>] -o <out.mp4> [--report <json>]\n"
+    "                  <in.nvb>...\n"
+    "        nvr-export verify --data-dir <dir> [--audit-db <db>] [--report <json>] <in.nvb>...\n";
 
 int64_t parseUs(const std::string& name, const std::string& v) {
   size_t used = 0;
@@ -113,7 +109,6 @@ Options parseArgs(const std::vector<std::string>& args) {
       return args[++i];
     };
     if (a == "--data-dir") o.data_dir = fromUtf8(value());
-    else if (a == "--instance") o.instance = value();
     else if (a == "--audit-db") o.audit_db = fromUtf8(value());
     else if (a == "--report") o.report = fromUtf8(value());
     else if (!o.verify_only && a == "--from") o.from_us = parseUs(a, value());
@@ -125,15 +120,7 @@ Options parseArgs(const std::vector<std::string>& args) {
     else if (a.size() > 1 && a[0] == '-') throw std::invalid_argument("모르는 옵션: " + a);
     else o.inputs.push_back(fromUtf8(a));
   }
-  // 키는 그 노드의 keys.db 에서만 연다 — 데이터 폴더를 주지 않으면 이 판의 서버 데이터 폴더다.
-  const nvr::Edition& ed = nvr::edition();
-  if (!o.instance.empty()) {
-    if (auto why = ed.rejectInstance(o.instance)) throw std::invalid_argument(*why);
-    if (!o.data_dir.empty()) throw std::invalid_argument("--data-dir 와 --instance 는 함께 쓰지 않는다");
-    o.data_dir = ed.defaultDataDir(o.instance);
-  }
-  if (o.data_dir.empty()) o.data_dir = ed.defaultDataDir();
-  if (auto why = ed.rejectDataDir(o.data_dir)) throw std::invalid_argument(*why);
+  if (o.data_dir.empty()) throw std::invalid_argument("--data-dir 가 없다 — 키는 그 노드의 keys.db 에서만 연다");
   if (o.inputs.empty()) throw std::invalid_argument("입력 .nvb 파일이 없다");
   if (!o.verify_only) {
     if (o.output.empty()) throw std::invalid_argument("출력 파일(-o)이 없다");

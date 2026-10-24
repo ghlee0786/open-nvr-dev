@@ -108,8 +108,6 @@ ServerProcess::ServerProcess(fs::path dir, const json& extra)
               {"bind", "127.0.0.1"},
               {"api_port", api_port_},
               {"media_port", media_port_},
-              // 노드 간 포트도 명시한다 — 비우면 판의 기본값(개발 판은 고정 포트)이라 함께 도는 시험 서버끼리 겹친다.
-              {"peer_port", nvr::test::allocatePort()},
               {"log", {{"dir", "data/logs"}, {"level", "info"}}},
               {"kek_passphrase", "시험 패스프레이즈"},
               {"kek_iterations", 1000},

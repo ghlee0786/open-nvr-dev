@@ -54,7 +54,7 @@ Reply http(uint16_t port, const std::string& method, const std::string& path, co
 bool waitUntil(const std::function<bool()>& pred, std::chrono::milliseconds timeout);
 
 // nvr-server 자식 프로세스. dir 아래에 nvr-server.json · data · logs · server.out 을 둔다.
-// 반복 수(KEK · 비밀번호)는 1000 으로 줄이고, 주소는 127.0.0.1 · 포트(REST · Media · 노드 간)는 모두 allocatePort 로 받는다.
+// 반복 수(KEK · 비밀번호)는 1000 으로 줄이고, 주소는 127.0.0.1 · 포트는 allocatePort 로 받는다.
 // REST 는 HTTPS 다 — 첫 start 가 testCert 의 서버 인증서를 nvr-server --import-cert 로 넣는다.
 class ServerProcess {
  public:
