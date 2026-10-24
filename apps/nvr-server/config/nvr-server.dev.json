@@ -1,0 +1,6 @@
+{
+  "_comment": "개발 판 기본 설정 — 빌드 폴더의 nvr-server 를 --config 없이 돌리면 이 파일을 읽는다. data_dir 와 포트는 일부러 두지 않는다: 데이터는 <저장소>/data/dev/<인스턴스>/, 포트는 17443 · 17081 · 17444(--port-base 로 바꿈)가 판 정보에서 온다. KEK 패스프레이즈는 NVR_KEK_PASSPHRASE 환경 변수나 대화형 입력으로 준다.",
+  "bind": "127.0.0.1",
+  "log": { "level": "debug" },
+  "live_linger_s": 5
+}

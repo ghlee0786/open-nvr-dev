@@ -9,7 +9,8 @@
       "architecture": { "value": "x64", "strategy": "set" },
       "binaryDir": "${sourceDir}/build/${presetName}",
       "cacheVariables": {
-        "NVR_DEPS": "$env{NVR_DEPS}"
+        "NVR_DEPS": "$env{NVR_DEPS}",
+        "NVR_EDITION": "dev"
       }
     },
     {
@@ -27,6 +28,7 @@
       "displayName": "출시(PRD R21.5 — 강제 값을 바꾸면 구성이 멈춘다)",
       "cacheVariables": {
         "NVR_PRESET": "release",
+        "NVR_EDITION": "installed",
         "NVR_BUILD_TESTS": "OFF",
         "NVR_INSECURE_DEV": "OFF",
         "NVR_TEST_HOOKS": "OFF",
