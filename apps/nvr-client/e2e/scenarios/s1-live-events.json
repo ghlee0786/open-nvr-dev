@@ -1,0 +1,23 @@
+{
+  "name": "s1-live-events",
+  "description": "실시간 이벤트 패널(S1-14): 오른쪽 도크에 보임 → ✕ 로 닫힘 → Ctrl+E 로 다시 열림 · PTZ(S1-15) 상태 · 캔버스 S1 과 비교",
+  "steps": [
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "note": "라이브", "cmd": "wait", "objectName": "livePage", "timeout_ms": 10000 },
+    { "cmd": "wait", "objectName": "S1-14", "property": "visible", "value": true, "timeout_ms": 10000 },
+    { "cmd": "state", "objectName": "S1-14-state" },
+    { "cmd": "state", "objectName": "S1-14-unacked" },
+    { "note": "칸을 고르면 PTZ 가 그 카메라로(서버에 PTZ 가 없으면 서버 준비 중)", "cmd": "click", "objectName": "S1-10-0-0" },
+    { "cmd": "wait", "objectName": "S1-15-state", "property": "screenState", "value": "server_pending", "timeout_ms": 10000 },
+    { "pause": 2000, "cmd": "grab", "window": true, "path": "window.png" },
+    { "note": "✕ 닫기", "cmd": "click", "objectName": "S1-14-close" },
+    { "cmd": "wait", "objectName": "S1-14", "property": "visible", "value": false, "timeout_ms": 5000 },
+    { "note": "Ctrl+E 다시 열기", "cmd": "key", "objectName": "livePage", "seq": "Ctrl+E" },
+    { "cmd": "wait", "objectName": "S1-14", "property": "visible", "value": true, "timeout_ms": 5000 }
+  ],
+  "compare": [{ "board": "S1", "image": "window.png" }]
+}
