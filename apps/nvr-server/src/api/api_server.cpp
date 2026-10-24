@@ -80,6 +80,23 @@ int limitPerIp(SSL* ssl, int* alert, void* arg) {
   return SSL_CLIENT_HELLO_SUCCESS;
 }
 
+// 잠긴 세션도 받는 요청(PRD R8.6 — 로그아웃 · 잠금 해제 · 활동 신호 · 비밀번호 변경). 조작 잠금(operation)은 조회를
+// 받고 쓰기만 막는다.
+bool blockedWhileLocked(const Request& req, const auth::Principal& p) {
+  static const std::string_view kAllowed[] = {"/api/v1/auth/logout", "/api/v1/auth/unlock", "/api/v1/auth/activity",
+                                              "/api/v1/auth/password", "/api/v1/auth/lock"};
+  if (std::find(std::begin(kAllowed), std::end(kAllowed), req.path) != std::end(kAllowed)) return false;
+  return p.lock_mode != "operation" || req.method != "GET";
+}
+
+// 비밀번호 변경 대기 세션이 받는 요청 — 변경 · 로그아웃 · 본인 정보, 그리고 잠금 · 활동 신호(바꾸는 중에 잠겨도 풀 수 있게)
+bool allowedBeforePasswordChange(const Request& req) {
+  if (req.method == "GET") return req.path == "/api/v1/me";
+  static const std::string_view kAllowed[] = {"/api/v1/auth/password", "/api/v1/auth/logout", "/api/v1/auth/unlock",
+                                              "/api/v1/auth/activity", "/api/v1/auth/lock"};
+  return std::find(std::begin(kAllowed), std::end(kAllowed), req.path) != std::end(kAllowed);
+}
+
 }  // namespace
 
 void sendJson(Response& res, int status, const json& body) {
@@ -235,9 +252,15 @@ void ApiServer::add(const std::string& method, const std::string& pattern, httpl
 void ApiServer::route(const std::string& method, const std::string& pattern, const std::string& global_perm,
                       Handler h) {
   add(method, pattern, [this, global_perm, h = std::move(h)](const Request& req, Response& res) {
-    auto p = auth_.validate(bearerToken(req));
+    // 사용자 행위(쓰기)만 유휴 시간을 다시 센다 — 백그라운드 폴링(GET) · SSE 는 세지 않는다. 사람 입력은 /auth/activity 로 온다.
+    auto p = auth_.validate(bearerToken(req), req.method == "GET" ? auth::Touch::None : auth::Touch::Activity);
     if (!p) return sendError(res, 401, "unauthorized", "로그인이 필요하다(토큰이 없거나 만료됐다)");
-    if (!global_perm.empty() && std::find(p->global.begin(), p->global.end(), global_perm) == p->global.end()) {
+    if (p->locked && blockedWhileLocked(req, *p)) {
+      sendError(res, 423, "session_locked", "세션이 잠겼다. 잠금을 풀어야 한다");
+    } else if (p->must_change_password && !allowedBeforePasswordChange(req)) {
+      sendError(res, 403, "password_change_required", "비밀번호를 먼저 바꿔야 한다");
+    } else if (!global_perm.empty() &&
+               std::find(p->global.begin(), p->global.end(), global_perm) == p->global.end()) {
       sendError(res, 403, "forbidden", "권한이 없다: " + global_perm, {{"need", global_perm}});
     } else {
       h(req, res, *p);
@@ -249,7 +272,9 @@ void ApiServer::route(const std::string& method, const std::string& pattern, con
         std::string code = codeForStatus(res.status);
         if (j.is_object() && j.contains("error") && j["error"].is_object())
           code = j["error"].value("code", code);
-        audit->denied(p->user_id, p->username, req.remote_addr, req.method + " " + req.path, code);
+        // 직무 분리 · 부여 상한 위반은 라우트가 perm.denied 로 남긴다.
+        if (code != "grant_exceeds_actor" && code != "self_change")
+          audit->denied(p->user_id, p->username, req.remote_addr, req.method + " " + req.path, code);
       }
     }
   });
