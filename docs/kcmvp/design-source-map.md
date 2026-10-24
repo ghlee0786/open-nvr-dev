@@ -1,0 +1,29 @@
+# 설계 – 소스 대응표 — kcrypto
+
+경로는 `libs/kcrypto/` 기준이다.
+
+| 설계 요소 | 소스 · 함수 | 시험 |
+|---|---|---|
+| 모듈 경계 · 공개 심볼 | `CMakeLists.txt`(`kcrypto` SHARED · `kcrypto_algo` OBJECT · visibility hidden) · `include/kcrypto/kcrypto.h` 의 `KC_API` | `dumpbin /exports kcrypto.dll` → 내보내기 20개(C 함수 19 + 시험 훅) |
+| 형상 식별 | `src/module.cpp`: `kc_module_info` · `CMakeLists.txt`: `_kc_version` · `KC_BUILD_ID` | `KcApi.ModuleInfoIdentifiesBuild` |
+| 상태기계 | `src/module.cpp`: `g_state` · `kc_init` · `kc_selftest` · `enterError` · `approved` | `tests/test_state.cpp` |
+| 시동 · 수동 KAT | `src/selftest.cpp`: `runKats` · `blockKat` · `gcmKat` · `drbgKat` | `tests/test_state.cpp`(주입) |
+| 무결성 시험 | `src/integrity.cpp`: `integrityMatches` · `modulePath` · `src/integrity_mac.cpp`: `fileHmacSha256` · `src/integrity_gen.cpp`(빌드 후 단계) | `tests/test_integrity.cpp` |
+| 엔트로피 · 건강 시험 | `src/entropy.cpp`: `osRandom` · `healthFeed` · `entropyStartup` · `entropyGet` | `Inject/InitFailure.*/Entropy` |
+| 운영 DRBG · 연속 시험 · 재시드 | `src/module.cpp`: `seedDrbg` · `drbgOutput` · `continuousOk` · `kc_random` | `KcApi.RandomProducesDistinctOutput` · `tests/test_state.cpp` |
+| ARIA | `src/aria.cpp`: `Aria::setKey` · `encryptBlock` · `decryptBlock` · `encrypt4`(2블록씩 엮음) · 표 `src/tables.cpp` | `tests/test_aria.cpp` |
+| LEA | `src/lea.cpp`: `Lea::setKey` · `encryptBlock` · `decryptBlock` · `encrypt4`(SSE2) | `tests/test_lea.cpp` |
+| CTR · GCM | `include/kcrypto/detail/gcm.hpp`: `ctrXor` · `Gcm::seal` · `Gcm::open` · `src/ghash.cpp`(8비트 표 · PCLMULQDQ) | `tests/test_gcm.cpp` |
+| SHA-256 | `src/sha256.cpp`: `Sha256` | `tests/test_hash.cpp` |
+| HMAC-SHA256 · PBKDF2 | `src/hmac.cpp`: `Hmac` · `pbkdf2Sha256` | `tests/test_hash.cpp` |
+| HMAC_DRBG | `src/hmac_drbg.cpp`: `HmacDrbg` | `tests/test_drbg.cpp` |
+| ECDH P-256 체 연산 | `src/p256.cpp`: `mul`(몽고메리 CIOS) · `add` · `sub` · `inv`(페르마) · `computeR2` | `tests/test_ecdh.cpp` |
+| ECDH P-256 점 연산 · 스칼라 곱 | `src/p256.cpp`: `addPoints`(RCB 2016 완전 공식) · `scalarMul`(4비트 고정 창 · 마스크 선택) · `toAffine` | `EcdhP256.CavpCdhPrimitive` |
+| ECDH 키 검증 | `src/p256.cpp`: `validPrivateKey` · `validPublicKey` · `onCurve` | `EcdhP256.RejectsInvalidKeys` |
+| ECDH 서비스 · 쌍 일치 시험 | `src/module.cpp`: `kc_ecdh_p256_keygen` · `kc_ecdh_p256_shared` | `EcdhP256.CApiAgreesAndMatchesCavp` |
+| KBKDF | `src/hmac.cpp`: `kbkdfHmacSha256Fixed` · `kbkdfHmacSha256` · `src/module.cpp`: `kc_kbkdf_hmac_sha256` | `Kbkdf.CavpCounterHmacSha256` · `Kbkdf.CApiFixedInputLayout` |
+| AEAD 서비스 · 컨텍스트 | `src/module.cpp`: `kc_aead_new` · `kc_aead_seal` · `kc_aead_open` · `kc_aead_free` · `kc_aead_encrypt` · `kc_aead_decrypt` | `tests/test_gcm.cpp` · `tests/test_api.cpp` |
+| 제로화 | `src/secure_zero.cpp`: `kcrypto::secureZero` · 각 클래스 `clear()` · `kc_secure_zero` | `tests/test_zeroize.cpp` |
+| 실패 주입 훅(시험 빌드) | `include/kcrypto/kcrypto_test.h` · `src/module.cpp`: `kc_test_inject_failure` | `tests/test_state.cpp` |
+| 시험 벡터 응답 도구 | `tools/kcrypto_cavp.cpp` | ctest `kcrypto_cavp_sample` · `kcrypto_cavp_HMAC_DRBG`(`tests/cavp/`) |
+| 성능 측정 | `bench/kcrypto_bench.cpp` | ctest `kcrypto_bench_quick` |

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<title>Open NVR Client</title>
+<defs>
+<linearGradient id="g-tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1B2D4A"/><stop offset="1" stop-color="#0A1220"/></linearGradient>
+</defs>
+<rect x="8" y="8" width="240" height="240" rx="56" fill="url(#g-tile)"/>
+<rect x="9.5" y="9.5" width="237" height="237" rx="54.5" fill="none" stroke="#FFFFFF" stroke-opacity=".10" stroke-width="3"/>
+<path d="M52 100V52H100M156 52H204V100M204 156V204H156M100 204H52V156" fill="none" stroke="#4D9BFF" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="128" cy="128" r="30" fill="#FF5B52"/>
+</svg>

@@ -24,6 +24,10 @@ void expectAllRejected() {
   EXPECT_EQ(ctx, nullptr);
   EXPECT_EQ(kc_aead_seal(nullptr, nonce, nullptr, 0, buf, 16, out, tag), KC_ERR_STATE);
   EXPECT_EQ(kc_aead_open(nullptr, nonce, nullptr, 0, buf, 16, out, tag), KC_ERR_STATE);
+  uint8_t pub[65] = {};
+  EXPECT_EQ(kc_ecdh_p256_keygen(key, pub), KC_ERR_STATE);
+  EXPECT_EQ(kc_ecdh_p256_shared(key, pub, out), KC_ERR_STATE);
+  EXPECT_EQ(kc_kbkdf_hmac_sha256(key, 32, buf, 3, buf, 3, out, 32), KC_ERR_STATE);
   EXPECT_EQ(kc_selftest(), KC_ERR_STATE);
 }
 

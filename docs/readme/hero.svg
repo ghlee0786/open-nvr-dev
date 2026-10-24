@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 320" width="880" height="320" class="root" role="img" aria-labelledby="t d">
+<title id="t">Open NVR 영상 흐름</title>
+<desc id="d">IP 카메라의 메인 스트림은 녹화 노드에서 ARIA-256-GCM 으로 암호화되어 .nvb 볼륨에 저장되고, 서브 스트림은 LiveHub 를 거쳐 TLS 로 클라이언트 그리드에 표시된다.</desc>
+<style>
+.root{--bg:#ffffff;--panel:#f6f8fa;--ink:#1f2328;--ink2:#59636e;--line:#d0d7de;--rec:#cf222e;--live:#0969da;--ctrl:#8250df;--ok:#1a7f37;--tile:#24292f;--tileink:#f0f6fc}
+@media (prefers-color-scheme: dark){.root{--bg:#0d1117;--panel:#161b22;--ink:#e6edf3;--ink2:#9198a1;--line:#3d444d;--rec:#ff7b72;--live:#58a6ff;--ctrl:#d2a8ff;--ok:#3fb950;--tile:#2d333b;--tileink:#e6edf3}}
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif;font-size:13px;fill:var(--ink)}
+.h{font-size:17px;font-weight:700}.b{font-weight:600}.s{font-size:12px;fill:var(--ink2)}
+.lr{fill:var(--rec)}.ll{fill:var(--live)}.tk{fill:var(--tileink);font-size:12px}
+.card{fill:var(--bg);stroke:var(--line)}
+.box{fill:var(--panel);stroke:var(--line);stroke-width:1.2}
+.node{fill:none;stroke:var(--live);stroke-width:1.5}
+.disk{fill:var(--panel);stroke:var(--rec);stroke-width:1.5}
+.tile{fill:var(--tile)}
+.lens{fill:var(--ink2)}
+.e-cam{fill:none;stroke:var(--ink2);stroke-width:1.5}
+.e-rec{fill:none;stroke:var(--rec);stroke-width:2}
+.e-live{fill:none;stroke:var(--live);stroke-width:2}
+.d-rec{fill:var(--rec)}.d-live{fill:var(--live)}.d-ok{fill:var(--ok)}
+.blink{animation:blink 1.4s ease-in-out infinite}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:.15}}
+.obj{animation:drive 3.2s ease-in-out infinite alternate}
+.o2{animation-duration:4.1s}.o3{animation-duration:2.7s}.o4{animation-duration:3.6s}
+@keyframes drive{from{transform:translateX(0)}to{transform:translateX(56px)}}
+@media (prefers-reduced-motion: reduce){.mv{display:none}.blink,.obj{animation:none}}
+</style>
+<defs>
+<marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-rec"/></marker>
+<marker id="al" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-live"/></marker>
+</defs>
+<rect class="card" x="1" y="1" width="878" height="318" rx="12"/>
+<text x="24" y="34" class="h">카메라에서 관제 화면까지</text>
+<text x="24" y="56" class="s">메인 스트림은 녹화로, 서브 스트림은 라이브로 갈라진다 — 녹화는 라이브를 기다리지 않는다</text>
+
+<!-- cameras -->
+<text x="58" y="90" class="b" text-anchor="middle">IP 카메라</text>
+<g transform="translate(30,100)"><rect class="box" width="56" height="30" rx="6"/><circle class="lens" cx="40" cy="15" r="8"/><text x="-4" y="19" class="s" text-anchor="end">1</text></g>
+<g transform="translate(30,160)"><rect class="box" width="56" height="30" rx="6"/><circle class="lens" cx="40" cy="15" r="8"/><text x="-4" y="19" class="s" text-anchor="end">2</text></g>
+<g transform="translate(30,220)"><rect class="box" width="56" height="30" rx="6"/><circle class="lens" cx="40" cy="15" r="8"/><text x="-4" y="19" class="s" text-anchor="end">3</text></g>
+<text x="58" y="276" class="s" text-anchor="middle">ONVIF 자동 등록</text>
+<text x="156" y="102" class="s" text-anchor="middle">RTSP</text>
+
+<path class="e-cam" d="M86,115 C160,115 160,166 226,166"/>
+<path class="e-cam" d="M86,175 L226,175"/>
+<path class="e-cam" d="M86,235 C160,235 160,184 226,184"/>
+
+<!-- node -->
+<rect class="node" x="210" y="76" width="380" height="210" rx="10"/>
+<text x="226" y="100" class="b">nvr-server · 녹화 노드</text>
+<circle class="d-rec blink" cx="560" cy="96" r="5"/>
+<text x="550" y="100" class="lr b" text-anchor="end">REC</text>
+
+<rect class="box" x="226" y="150" width="96" height="48" rx="6"/>
+<text x="274" y="170" class="b" text-anchor="middle">수집</text>
+<text x="274" y="188" class="s" text-anchor="middle">RTSP 세션</text>
+
+<rect class="box" x="380" y="110" width="190" height="46" rx="6"/>
+<text x="475" y="129" class="b" text-anchor="middle">녹화 · 암호화</text>
+<text x="475" y="147" class="s" text-anchor="middle">ARIA-256-GCM · kcrypto</text>
+
+<path class="disk" d="M425,172 v26 a50,7 0 0 0 100,0 v-26"/>
+<ellipse class="disk" cx="475" cy="172" rx="50" ry="7"/>
+<text x="475" y="195" class="s" text-anchor="middle">.nvb 볼륨</text>
+<path class="e-rec" d="M475,156 L475,163" marker-end="url(#ar)"/>
+
+<rect class="box" x="380" y="222" width="190" height="46" rx="6"/>
+<text x="475" y="241" class="b" text-anchor="middle">LiveHub · GOP 캐시</text>
+<text x="475" y="259" class="s" text-anchor="middle">디코딩 없이 그대로 중계</text>
+
+<path class="e-rec" d="M322,164 C351,164 351,133 378,133" marker-end="url(#ar)"/>
+<text x="351" y="128" class="lr s" text-anchor="middle" style="fill:var(--rec)">메인</text>
+<path class="e-live" d="M322,186 C351,186 351,245 378,245" marker-end="url(#al)"/>
+<text x="351" y="270" class="s" text-anchor="middle" style="fill:var(--live)">서브</text>
+
+<!-- client -->
+<path class="e-live" d="M570,245 C606,245 606,190 638,190" marker-end="url(#al)"/>
+<text x="613" y="172" class="s" text-anchor="middle" style="fill:var(--live)">TLS</text>
+<rect class="box" x="640" y="92" width="212" height="136" rx="8"/>
+<rect class="tile" x="650" y="102" width="94" height="56" rx="3"/>
+<rect class="tile" x="748" y="102" width="94" height="56" rx="3"/>
+<rect class="tile" x="650" y="162" width="94" height="56" rx="3"/>
+<rect class="tile" x="748" y="162" width="94" height="56" rx="3"/>
+<text x="656" y="118" class="tk">CAM 1</text>
+<text x="754" y="118" class="tk">CAM 2</text>
+<text x="656" y="178" class="tk">CAM 3</text>
+<text x="754" y="178" class="tk">CAM 4</text>
+<circle class="d-live obj" cx="664" cy="142" r="5"/>
+<circle class="d-ok obj o2" cx="762" cy="144" r="5"/>
+<circle class="d-ok obj o3" cx="664" cy="204" r="5"/>
+<circle class="d-live obj o4" cx="762" cy="202" r="5"/>
+<rect class="box" x="730" y="228" width="32" height="12"/>
+<rect class="box" x="706" y="240" width="80" height="6" rx="3"/>
+<text x="746" y="266" class="b" text-anchor="middle">nvr-client</text>
+<text x="746" y="284" class="s" text-anchor="middle">Qt 6.8 · 하드웨어 디코딩</text>
+
+<!-- legend -->
+<path class="e-rec" d="M24,304 H44"/><text x="50" y="308" class="s">녹화 경로 · 메인 스트림</text>
+<path class="e-live" d="M196,304 H216"/><text x="222" y="308" class="s">라이브 경로 · 서브 스트림</text>
+<text x="404" y="308" class="s">서버는 영상을 디코딩하지 않고 그대로 암호화 · 중계한다</text>
+
+<!-- moving frames -->
+<g class="mv">
+<circle r="4" class="d-rec"><animateMotion dur="2.4s" repeatCount="indefinite" path="M86,115 C160,115 160,166 226,166"/></circle>
+<circle r="4" class="d-live"><animateMotion dur="2.4s" begin="-1.2s" repeatCount="indefinite" path="M86,115 C160,115 160,166 226,166"/></circle>
+<circle r="4" class="d-rec"><animateMotion dur="2.4s" begin="-0.6s" repeatCount="indefinite" path="M86,175 L226,175"/></circle>
+<circle r="4" class="d-live"><animateMotion dur="2.4s" begin="-1.8s" repeatCount="indefinite" path="M86,175 L226,175"/></circle>
+<circle r="4" class="d-rec"><animateMotion dur="2.4s" begin="-0.3s" repeatCount="indefinite" path="M86,235 C160,235 160,184 226,184"/></circle>
+<circle r="4" class="d-live"><animateMotion dur="2.4s" begin="-1.5s" repeatCount="indefinite" path="M86,235 C160,235 160,184 226,184"/></circle>
+<circle r="4" class="d-rec"><animateMotion dur="1.2s" repeatCount="indefinite" path="M322,164 C351,164 351,133 378,133"/></circle>
+<circle r="4" class="d-rec"><animateMotion dur="1.2s" begin="-0.6s" repeatCount="indefinite" path="M322,164 C351,164 351,133 378,133"/></circle>
+<circle r="3.5" class="d-rec"><animateMotion dur="0.8s" repeatCount="indefinite" path="M475,156 L475,166"/></circle>
+<circle r="4" class="d-live"><animateMotion dur="1.2s" begin="-0.3s" repeatCount="indefinite" path="M322,186 C351,186 351,245 378,245"/></circle>
+<circle r="4" class="d-live"><animateMotion dur="1.2s" begin="-0.9s" repeatCount="indefinite" path="M322,186 C351,186 351,245 378,245"/></circle>
+<circle r="4" class="d-live"><animateMotion dur="1.4s" repeatCount="indefinite" path="M570,245 C606,245 606,190 638,190"/></circle>
+<circle r="4" class="d-live"><animateMotion dur="1.4s" begin="-0.7s" repeatCount="indefinite" path="M570,245 C606,245 606,190 638,190"/></circle>
+</g>
+</svg>

@@ -45,6 +45,15 @@ foreach(dir IN LISTS _nvr_apps)
   endif()
 endforeach()
 
+# 개발 · 시험 도구(tools/*) — 제품에 들어가지 않는다.
+file(GLOB _nvr_tools LIST_DIRECTORIES true ${CMAKE_CURRENT_SOURCE_DIR}/tools/*)
+list(SORT _nvr_tools)
+foreach(dir IN LISTS _nvr_tools)
+  if(EXISTS ${dir}/CMakeLists.txt)
+    add_subdirectory(${dir})
+  endif()
+endforeach()
+
 if(NVR_BUILD_TESTS AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt)
   add_subdirectory(tests)
 endif()

@@ -7,6 +7,7 @@
 #include <kcrypto/detail/hmac.hpp>
 #include <kcrypto/detail/hmac_drbg.hpp>
 #include <kcrypto/detail/lea.hpp>
+#include <kcrypto/detail/p256.hpp>
 #include <kcrypto/detail/sha256.hpp>
 #include <kcrypto/kcrypto_test.h>
 
@@ -148,6 +149,38 @@ bool runKats(std::string& why) {
                "9320b3cc42569dcfd4b92b62a993785b0301b3fc452445656fce22664827b88f")) {
     why = "자가시험 실패: HMAC_DRBG KAT(인스턴스화 · 생성 · 재시드)";
     return false;
+  }
+  // KBKDF: NIST CAVP KBKDF800-108 KDFCTR_gen.rsp [PRF=HMAC_SHA256][CTRLOCATION=BEFORE_FIXED][RLEN=32_BITS] COUNT=0
+  {
+    const auto ki = unhex("dd1d91b7d90b2bd3138533ce92b272fbf8a369316aefe242e659cc0ae238afe0");
+    const auto fixed = unhex(
+        "01322b96b30acd197979444e468e1c5c6859bf1b1cf951b7e725303e237e46b864a145fab25e517b08f8683d0315bb2911d80a0e8a"
+        "ba17f3b413faac");
+    uint8_t ko[16];
+    kbkdfHmacSha256Fixed(ki.data(), ki.size(), fixed.data(), fixed.size(), ko, sizeof(ko));
+    if (!same(ko, unhex("10621342bfb0fd40046c0e29f2cfdbf0"))) {
+      why = "자가시험 실패: KBKDF(HMAC-SHA256) KAT";
+      return false;
+    }
+  }
+  // ECDH P-256: NIST CAVP KAS_ECC_CDH_PrimitiveTest.txt [P-256] COUNT = 0 — 공개키 유도(QIUT = dIUT·G)와
+  // 공유 비밀(ZIUT), 곡선 밖의 상대 공개키 거부
+  {
+    const auto d = unhex("7d7dc5f71eb29ddaf80d6214632eeae03d9058af1fb6d22ed80badb62bc1a534");
+    auto peer = unhex(
+        "04700c48f77f56584c5cc632ca65640db91b6bacce3a4df6b42ce7cc838833d287db71e509e3fd9b060ddb20ba5c51dcc5948d46fb"
+        "f640dfe0441782cab85fa4ac");
+    uint8_t pub[65], z[32];
+    const bool ok = p256::publicKey(d.data(), pub) &&
+                    same(pub, unhex("04ead218590119e8876b29146ff89ca61770c4edbbf97d38ce385ed281d8a6b23028af61281fd3"
+                                    "5e2fa7002523acc85a429cb06ee6648325389f59edfce1405141")) &&
+                    p256::sharedSecret(d.data(), peer.data(), z) &&
+                    same(z, unhex("46fc62106420ff012e54a434fbdd2d25ccc5852060561e68040dd7778997bd7b"));
+    peer[64] ^= 1;
+    if (!ok || p256::sharedSecret(d.data(), peer.data(), z)) {
+      why = "자가시험 실패: ECDH P-256 KAT";
+      return false;
+    }
   }
   return true;
 }

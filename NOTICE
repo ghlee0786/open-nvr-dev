@@ -1,0 +1,53 @@
+Open NVR
+Copyright 2026 Open NVR contributors
+
+이 저장소의 소스 코드는 Apache License, Version 2.0 으로 배포한다(LICENSE 참고).
+저장 영상 암호(libs/kcrypto)는 이 프로젝트가 직접 구현한 코드이며, 제3자 암호 라이브러리를 포함하지 않는다.
+
+
+제3자 구성요소
+==============
+
+이 저장소에는 아래 구성요소의 소스나 바이너리가 들어 있지 않다. 빌드할 때 저장소 밖 의존 폴더(nvr-deps)
+또는 vcpkg 매니페스트(vcpkg.json)로 받아 쓰며, 출시 패키지에 넣을 때 각 라이선스 전문과 저작권 고지를 함께 넣는다.
+버전은 2026-10-24 개발 빌드의 설치본(vcpkg_installed · nvr-deps) 기준이다.
+
+Qt 6.8 LTS (개발 기준 6.8.3)
+  라이선스 : LGPL-3.0-only (Qt 오픈 소스 라이선스)
+  쓰는 곳  : 관제 클라이언트(nvr-client) — Qt Widgets
+  결합     : 동적 링크(Qt 공유 라이브러리를 수정 없이 그대로 배포)
+  출처     : https://www.qt.io/download-open-source
+
+FFmpeg 8.1 (libavcodec · libavformat · libavutil · libswscale · libswresample)
+  라이선스 : LGPL-2.1-or-later — 출시 빌드는 --enable-gpl · --enable-nonfree 없이 구성한 공유 빌드를 쓴다
+             (참고: 현재 개발용 nvr-deps 의 빌드는 --enable-version3 으로 구성되어 LGPL-3.0-or-later 다)
+  쓰는 곳  : 클라이언트(디코딩) · nvr-export(MP4 리먹스). nvr-server 프로세스는 링크하지도 로드하지도 않는다
+  결합     : 동적 링크(공유 라이브러리)
+  출처     : https://ffmpeg.org/download.html
+
+OpenSSL 3.x (3.5 LTS 예정)
+  라이선스 : Apache-2.0
+  쓰는 곳  : 전송 보호(TLS) — libs/nvrtls 의 TlsProvider 경계 뒤 (개발 중)
+  출처     : https://www.openssl.org/
+
+asio 1.32.0                    BSL-1.0        RTSP · Media 네트워크
+cpp-httplib 0.63.0             MIT            REST 서버 · ONVIF SOAP 클라이언트
+  brotli 1.2.0                 MIT            cpp-httplib 의존(압축)
+nlohmann-json 3.12.0           MIT            JSON
+pugixml 1.16                   MIT            ONVIF XML 파싱
+spdlog 1.17.0                  MIT            로그
+  {fmt} 12.2.0                 MIT            spdlog 의존(서식)
+SQLite 3.54.1                  Public Domain  설정 · 키 · 인덱스 · 이벤트 · 감사 DB
+GoogleTest 1.18.0              BSD-3-Clause   단위 · 통합 시험에서만 — 출시 패키지에 들어가지 않는다
+mediamtx                       MIT            시험 도구(통합 시험 · ONVIF 더미 카메라)에서만 — 출시 패키지에 들어가지 않는다
+
+
+LGPL 구성요소의 교체 가능성
+==========================
+
+Qt 와 FFmpeg 은 공유 라이브러리(Windows 의 DLL, Linux 의 .so)로만 링크하고, 정적으로 링크하거나 소스를
+고치지 않는다. 그래서 사용자는 설치 폴더의 Qt · FFmpeg 라이브러리 파일(예: Qt6Core.dll, avcodec-*.dll)을
+같은 ABI 의 다른 빌드나 직접 고친 빌드로 바꿔 끼워 프로그램을 돌릴 수 있고, 그 교체를 디버깅하기 위한
+역공학을 금지하지 않는다. 출시 패키지에는 쓴 버전의 라이선스 전문과 함께, 그 버전의 대응 소스(수정 없음)를
+받을 수 있는 업스트림 공식 배포 주소를 적어 둔다. 업스트림 주소로 받을 수 없게 되면 요청하는 사람에게
+같은 소스를 제공한다.

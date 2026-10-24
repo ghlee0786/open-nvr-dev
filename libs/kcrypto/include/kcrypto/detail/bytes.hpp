@@ -1,7 +1,16 @@
 // 바이트 순서 도우미(kcrypto 내부용).
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+
+namespace kcrypto {
+
+// 최적화로 지워지지 않는 버퍼 지우기(volatile). C API kc_secure_zero 도 이것을 부른다 —
+// 알고리즘 코드가 모듈 경계(공개 C 함수)에 기대지 않게 내부 함수로 둔다.
+void secureZero(void* p, size_t n);
+
+}  // namespace kcrypto
 
 namespace kcrypto::detail {
 

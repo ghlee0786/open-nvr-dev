@@ -1,0 +1,44 @@
+{
+  "bind": "127.0.0.1",
+  "advertise_host": "127.0.0.1",
+  "control_port": 28000,
+  "rtsp_port": 28554,
+  "rtp_port": 28556,
+  "mediamtx_api_port": 28997,
+  "discovery_port": 23702,
+  "media_dir": "",
+  "lockout": {"failures": 5, "seconds": 3},
+  "reboot_s": 3,
+  "cameras": [
+    {
+      "id": "t01", "port": 28081, "name": "Test PTZ", "location": "test/lab/bench-1",
+      "manufacturer": "Hanbit Optics", "model": "HB-T100", "firmware": "T1.0.0",
+      "serial": "TEST0001", "hardware_id": "HBT100", "mac": "02:00:00:00:00:01",
+      "users": [{"username": "admin", "password": "T01pass!", "level": "Administrator"}],
+      "profiles": ["S", "T", "G"],
+      "services": ["media2", "events", "imaging", "ptz", "deviceio", "recording", "search", "replay"],
+      "io": {"inputs": 2, "relays": 1}, "audio": true, "ntp": ["192.168.0.1"],
+      "events": {"topics": ["MotionAlarm", "CellMotion", "FieldDetector", "LineCrossed", "Tamper", "DigitalInput"],
+                 "period_s": 0},
+      "scene": "testsrc2", "loop_s": 10,
+      "streams": [
+        {"name": "main", "codec": "h264", "width": 640, "height": 360, "fps": 15, "gop_s": 1, "kbps": 384,
+         "variants": [{"gop_s": 2}]},
+        {"name": "sub", "codec": "h264", "width": 320, "height": 180, "fps": 10, "gop_s": 1, "kbps": 128},
+        {"name": "third", "codec": "h264", "width": 480, "height": 270, "fps": 15, "gop_s": 1, "kbps": 256}
+      ]
+    },
+    {
+      "id": "t02", "port": 28082, "name": "Test Legacy", "location": "test/lab/bench-2",
+      "manufacturer": "NorthStar", "model": "NS-T200", "firmware": "0.9",
+      "serial": "TEST0002", "hardware_id": "NST200", "mac": "02:00:00:00:00:02",
+      "users": [{"username": "admin", "password": "T02pass!", "level": "Administrator"}],
+      "profiles": ["S"], "services": [], "clock_offset_s": 420,
+      "scene": "smptehdbars", "loop_s": 10,
+      "streams": [
+        {"name": "main", "codec": "h265", "width": 640, "height": 360, "fps": 15, "gop_s": 2, "kbps": 384},
+        {"name": "sub", "codec": "h264", "width": 320, "height": 180, "fps": 10, "gop_s": 2, "kbps": 128}
+      ]
+    }
+  ]
+}

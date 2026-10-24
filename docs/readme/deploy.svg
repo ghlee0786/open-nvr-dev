@@ -1,0 +1,204 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 422" width="880" height="422" class="root" role="img" aria-labelledby="t d">
+<title id="t">같은 코드 · 다른 배치</title>
+<desc id="d">단일 · 이중화 · 확장형 세 배치가 모두 같은 nvr-server 실행 파일이며 관리 · 녹화 · 미디어 · 증인 · 중계 · 보관 여섯 역할 가운데 설정으로 켠 것만 다르다.</desc>
+<style>
+.root{--bg:#ffffff;--panel:#f6f8fa;--ink:#1f2328;--ink2:#59636e;--line:#d0d7de;--rec:#cf222e;--live:#0969da;--ctrl:#8250df;--ok:#1a7f37;--warn:#bc4c00;--ext:#afb8c1;--arc:#6e7781;--tile:#24292f;--tileink:#f0f6fc}
+@media (prefers-color-scheme: dark){.root{--bg:#0d1117;--panel:#161b22;--ink:#e6edf3;--ink2:#9198a1;--line:#3d444d;--rec:#ff7b72;--live:#58a6ff;--ctrl:#d2a8ff;--ok:#3fb950;--warn:#f0883e;--ext:#6e7681;--arc:#a5afba;--tile:#2d333b;--tileink:#e6edf3}}
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif;font-size:13px;fill:var(--ink)}
+.h{font-size:17px;font-weight:700}.h2{font-size:15px;font-weight:700}.b{font-weight:600}.s{font-size:12px;fill:var(--ink2)}
+.cr{fill:var(--rec)}.cl{fill:var(--live)}.cc{fill:var(--ctrl)}.co{fill:var(--ok)}.cw{fill:var(--warn)}.tk{fill:var(--tileink);font-size:12px}
+.card{fill:var(--bg);stroke:var(--line)}
+.col{fill:var(--panel);stroke:var(--line)}
+.box{fill:var(--panel);stroke:var(--line);stroke-width:1.2}
+.nb{fill:var(--bg);stroke:var(--ink2);stroke-width:1.2}
+.dash{stroke-dasharray:5 4}
+.tile{fill:var(--tile)}
+.e-rec{fill:none;stroke:var(--rec);stroke-width:2}
+.e-live{fill:none;stroke:var(--live);stroke-width:2}
+.e-ctrl{fill:none;stroke:var(--ctrl);stroke-width:1.6;stroke-dasharray:5 4}
+.e-arc{fill:none;stroke:var(--arc);stroke-width:1.6}
+.e-ink{fill:none;stroke:var(--ink2);stroke-width:1.4}
+.grid{stroke:var(--line);stroke-width:1}
+.f-rec{fill:var(--rec)}.f-live{fill:var(--live)}.f-ctrl{fill:var(--ctrl)}.f-ok{fill:var(--ok)}.f-warn{fill:var(--warn)}.f-ext{fill:var(--ext)}.f-arc{fill:var(--arc)}.f-ink{fill:var(--ink)}
+.off{fill:none;stroke:var(--line);stroke-width:1.2}
+.base{opacity:.3}
+.pulse{animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+@media (prefers-reduced-motion: reduce){.mv{display:none}.base{opacity:1}.pulse,.hl,.ifr{animation:none}}
+</style>
+<defs>
+<marker id="m-rec" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-rec"/></marker>
+<marker id="m-live" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-live"/></marker>
+<marker id="m-ctrl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-ctrl"/></marker>
+<marker id="m-arc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-arc"/></marker>
+<marker id="m-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-ink"/></marker>
+</defs>
+<rect class="card" x="1" y="1" width="878" height="420" rx="12"/>
+<text x="24" y="34" class="h">같은 코드 · 다른 배치</text>
+<text x="24" y="56" class="s">세 형태 모두 같은 nvr-server 실행 파일이다 — 설정이 어느 칸(역할)을 켜는지만 다르다</text>
+<rect class="col" x="24" y="70" width="256" height="310" rx="10"/>
+<text x="40" y="96" class="h2">단일</text>
+<rect class="nb" x="214" y="82" width="52" height="20" rx="10"/>
+<text x="240" y="96" class="s" text-anchor="middle">구현</text>
+<text x="40" y="116" class="s">노드 1대 · ~100채널</text>
+<rect class="col" x="300" y="70" width="280" height="310" rx="10"/>
+<text x="316" y="96" class="h2">이중화</text>
+<rect class="nb" x="514" y="82" width="52" height="20" rx="10"/>
+<text x="540" y="96" class="s" text-anchor="middle">구현</text>
+<text x="316" y="116" class="s">노드 2대 + 증인 · ~100채널</text>
+<rect class="col" x="600" y="70" width="256" height="310" rx="10"/>
+<text x="616" y="96" class="h2">확장형</text>
+<rect class="nb" x="790" y="82" width="52" height="20" rx="10"/>
+<text x="816" y="96" class="s" text-anchor="middle">예정</text>
+<text x="616" y="116" class="s">녹화 풀 · 수백 ~ 수천 채널</text>
+<rect class="box" x="112" y="130" width="80" height="24" rx="12"/>
+<text x="152.0" y="146" class="s" text-anchor="middle">카메라</text>
+<rect class="nb" x="96" y="178" width="112" height="44" rx="6"/>
+<text x="104" y="196" class="b">nvr-server</text>
+<rect class="f-ctrl" x="104" y="204" width="9" height="9" rx="2"/>
+<rect class="f-rec" x="116" y="204" width="9" height="9" rx="2"/>
+<rect class="f-live" x="128" y="204" width="9" height="9" rx="2"/>
+<rect class="off" x="140" y="204" width="9" height="9" rx="2"/>
+<rect class="off" x="152" y="204" width="9" height="9" rx="2"/>
+<rect class="off" x="164" y="204" width="9" height="9" rx="2"/>
+<rect class="box" x="112" y="268" width="80" height="24" rx="12"/>
+<text x="152.0" y="284" class="s" text-anchor="middle">클라이언트</text>
+<path class="e-rec" d="M152,154 L152,174" marker-end="url(#m-rec)"/>
+<path class="e-live" d="M152,222 L152,264" marker-end="url(#m-live)"/>
+<text x="152" y="344" class="s" text-anchor="middle">한 대가 관리 · 녹화 · 미디어</text>
+<text x="152" y="362" class="s" text-anchor="middle">기준 노드 128채널의 80%</text>
+<rect class="box" x="400" y="130" width="80" height="24" rx="12"/>
+<text x="440.0" y="146" class="s" text-anchor="middle">카메라</text>
+<rect class="nb" x="316" y="178" width="112" height="44" rx="6"/>
+<text x="324" y="196" class="b">A · Active</text>
+<rect class="f-ctrl" x="324" y="204" width="9" height="9" rx="2"/>
+<rect class="f-rec" x="336" y="204" width="9" height="9" rx="2"/>
+<rect class="f-live" x="348" y="204" width="9" height="9" rx="2"/>
+<rect class="off" x="360" y="204" width="9" height="9" rx="2"/>
+<rect class="off" x="372" y="204" width="9" height="9" rx="2"/>
+<rect class="off" x="384" y="204" width="9" height="9" rx="2"/>
+<rect class="nb dash" x="452" y="178" width="112" height="44" rx="6"/>
+<text x="460" y="196" class="b">B · Standby</text>
+<rect class="f-ctrl" x="460" y="204" width="9" height="9" rx="2"/>
+<rect class="f-rec" x="472" y="204" width="9" height="9" rx="2"/>
+<rect class="f-live" x="484" y="204" width="9" height="9" rx="2"/>
+<rect class="off" x="496" y="204" width="9" height="9" rx="2"/>
+<rect class="off" x="508" y="204" width="9" height="9" rx="2"/>
+<rect class="off" x="520" y="204" width="9" height="9" rx="2"/>
+<rect class="nb" x="384" y="262" width="112" height="44" rx="6"/>
+<text x="392" y="280" class="b">증인</text>
+<rect class="off" x="392" y="288" width="9" height="9" rx="2"/>
+<rect class="off" x="404" y="288" width="9" height="9" rx="2"/>
+<rect class="off" x="416" y="288" width="9" height="9" rx="2"/>
+<rect class="f-warn" x="428" y="288" width="9" height="9" rx="2"/>
+<rect class="off" x="440" y="288" width="9" height="9" rx="2"/>
+<rect class="off" x="452" y="288" width="9" height="9" rx="2"/>
+<path class="e-rec" d="M424,154 L374,176" marker-end="url(#m-rec)"/>
+<path class="e-rec dash" d="M456,154 L506,176" marker-end="url(#m-rec)"/>
+<text x="526" y="150" class="s" text-anchor="middle">이중 녹화</text>
+<path class="e-ctrl" d="M428,200 L452,200"/>
+<path class="e-ctrl" d="M372,222 L418,260" marker-end="url(#m-ctrl)"/>
+<path class="e-ctrl" d="M508,222 L462,260" marker-end="url(#m-ctrl)"/>
+<text x="440" y="344" class="s" text-anchor="middle">하트비트 · oplog 복제 · 증인 임대 투표</text>
+<text x="440" y="362" class="s" text-anchor="middle">장애 시 녹화 공백 약 8~10초 · 이중 녹화 0초</text>
+<rect class="nb" x="612" y="126" width="76" height="44" rx="6"/>
+<text x="618" y="144" class="b">관리 1</text>
+<rect class="f-ctrl" x="618" y="152" width="9" height="9" rx="2"/>
+<rect class="off" x="629" y="152" width="9" height="9" rx="2"/>
+<rect class="off" x="640" y="152" width="9" height="9" rx="2"/>
+<rect class="off" x="651" y="152" width="9" height="9" rx="2"/>
+<rect class="off" x="662" y="152" width="9" height="9" rx="2"/>
+<rect class="off" x="673" y="152" width="9" height="9" rx="2"/>
+<rect class="nb" x="690" y="126" width="76" height="44" rx="6"/>
+<text x="696" y="144" class="b">관리 2</text>
+<rect class="f-ctrl" x="696" y="152" width="9" height="9" rx="2"/>
+<rect class="off" x="707" y="152" width="9" height="9" rx="2"/>
+<rect class="off" x="718" y="152" width="9" height="9" rx="2"/>
+<rect class="off" x="729" y="152" width="9" height="9" rx="2"/>
+<rect class="off" x="740" y="152" width="9" height="9" rx="2"/>
+<rect class="off" x="751" y="152" width="9" height="9" rx="2"/>
+<rect class="nb" x="768" y="126" width="76" height="44" rx="6"/>
+<text x="774" y="144" class="b">관리 3</text>
+<rect class="f-ctrl" x="774" y="152" width="9" height="9" rx="2"/>
+<rect class="off" x="785" y="152" width="9" height="9" rx="2"/>
+<rect class="off" x="796" y="152" width="9" height="9" rx="2"/>
+<rect class="off" x="807" y="152" width="9" height="9" rx="2"/>
+<rect class="off" x="818" y="152" width="9" height="9" rx="2"/>
+<rect class="off" x="829" y="152" width="9" height="9" rx="2"/>
+<rect class="nb dash" x="608" y="184" width="240" height="74" rx="8" style="fill:none"/>
+<text x="618" y="200" class="s">녹화 풀 · 노드 ≤ 16 + 대기 ⌈N÷8⌉</text>
+<rect class="nb" x="614" y="208" width="76" height="44" rx="6"/>
+<text x="620" y="226" class="b">녹화 1</text>
+<rect class="off" x="620" y="234" width="9" height="9" rx="2"/>
+<rect class="f-rec" x="631" y="234" width="9" height="9" rx="2"/>
+<rect class="f-live" x="642" y="234" width="9" height="9" rx="2"/>
+<rect class="off" x="653" y="234" width="9" height="9" rx="2"/>
+<rect class="off" x="664" y="234" width="9" height="9" rx="2"/>
+<rect class="off" x="675" y="234" width="9" height="9" rx="2"/>
+<rect class="nb" x="692" y="208" width="76" height="44" rx="6"/>
+<text x="698" y="226" class="b">녹화 2</text>
+<rect class="off" x="698" y="234" width="9" height="9" rx="2"/>
+<rect class="f-rec" x="709" y="234" width="9" height="9" rx="2"/>
+<rect class="f-live" x="720" y="234" width="9" height="9" rx="2"/>
+<rect class="off" x="731" y="234" width="9" height="9" rx="2"/>
+<rect class="off" x="742" y="234" width="9" height="9" rx="2"/>
+<rect class="off" x="753" y="234" width="9" height="9" rx="2"/>
+<rect class="nb dash" x="770" y="208" width="76" height="44" rx="6"/>
+<text x="776" y="226" class="b">대기</text>
+<rect class="off" x="776" y="234" width="9" height="9" rx="2"/>
+<rect class="f-rec" x="787" y="234" width="9" height="9" rx="2"/>
+<rect class="f-live" x="798" y="234" width="9" height="9" rx="2"/>
+<rect class="off" x="809" y="234" width="9" height="9" rx="2"/>
+<rect class="off" x="820" y="234" width="9" height="9" rx="2"/>
+<rect class="off" x="831" y="234" width="9" height="9" rx="2"/>
+<rect class="nb" x="632" y="282" width="76" height="44" rx="6"/>
+<text x="638" y="300" class="b">중계</text>
+<rect class="off" x="638" y="308" width="9" height="9" rx="2"/>
+<rect class="off" x="649" y="308" width="9" height="9" rx="2"/>
+<rect class="off" x="660" y="308" width="9" height="9" rx="2"/>
+<rect class="off" x="671" y="308" width="9" height="9" rx="2"/>
+<rect class="f-ok" x="682" y="308" width="9" height="9" rx="2"/>
+<rect class="off" x="693" y="308" width="9" height="9" rx="2"/>
+<rect class="nb" x="748" y="282" width="76" height="44" rx="6"/>
+<text x="754" y="300" class="b">보관</text>
+<rect class="off" x="754" y="308" width="9" height="9" rx="2"/>
+<rect class="off" x="765" y="308" width="9" height="9" rx="2"/>
+<rect class="off" x="776" y="308" width="9" height="9" rx="2"/>
+<rect class="off" x="787" y="308" width="9" height="9" rx="2"/>
+<rect class="off" x="798" y="308" width="9" height="9" rx="2"/>
+<rect class="f-arc" x="809" y="308" width="9" height="9" rx="2"/>
+<path class="e-ctrl" d="M820,170 L820,182" marker-end="url(#m-ctrl)"/>
+<path class="e-live" d="M652,252 L668,280" marker-end="url(#m-live)"/>
+<path class="e-arc" d="M732,252 L784,280" marker-end="url(#m-arc)"/>
+<text x="728" y="350" class="s" text-anchor="middle">영상은 관리 서버를 거치지 않는다</text>
+<text x="728" y="368" class="s" text-anchor="middle">관리가 모두 멈춰도 녹화 · 라이브 계속</text>
+<text x="24" y="406" class="b">칸 순서</text>
+<rect class="f-ctrl" x="84" y="396" width="11" height="11" rx="2"/>
+<text x="100" y="406" class="s">관리</text>
+<rect class="f-rec" x="154" y="396" width="11" height="11" rx="2"/>
+<text x="170" y="406" class="s">녹화</text>
+<rect class="f-live" x="224" y="396" width="11" height="11" rx="2"/>
+<text x="240" y="406" class="s">미디어</text>
+<rect class="f-warn" x="294" y="396" width="11" height="11" rx="2"/>
+<text x="310" y="406" class="s">증인</text>
+<rect class="f-ok" x="364" y="396" width="11" height="11" rx="2"/>
+<text x="380" y="406" class="s">중계</text>
+<rect class="f-arc" x="434" y="396" width="11" height="11" rx="2"/>
+<text x="450" y="406" class="s">보관</text>
+<text x="510" y="406" class="s">채운 칸 = 설정으로 켠 역할 · 빈 칸 = 꺼짐</text>
+<g class="mv">
+<circle r="4" class="f-rec"><animateMotion dur="1.0s" repeatCount="indefinite" path="M152,154 L152,176"/></circle>
+<circle r="4" class="f-live"><animateMotion dur="1.2s" repeatCount="indefinite" path="M152,222 L152,266"/></circle>
+<circle r="4" class="f-live"><animateMotion dur="1.2s" begin="-0.6s" repeatCount="indefinite" path="M152,222 L152,266"/></circle>
+<circle r="4" class="f-rec"><animateMotion dur="1.0s" repeatCount="indefinite" path="M424,154 L374,176"/></circle>
+<circle r="4" class="f-rec"><animateMotion dur="1.0s" repeatCount="indefinite" path="M456,154 L506,176"/></circle>
+<circle r="4" class="f-ctrl"><animateMotion dur="1s" repeatCount="indefinite" keyPoints="0;1;0" keyTimes="0;0.5;1" calcMode="linear" path="M428,200 L452,200"/></circle>
+<circle r="4" class="f-ctrl"><animateMotion dur="1.6s" repeatCount="indefinite" path="M372,222 L418,260"/></circle>
+<circle r="4" class="f-ctrl"><animateMotion dur="1.6s" begin="-0.8s" repeatCount="indefinite" path="M508,222 L462,260"/></circle>
+<circle r="4" class="f-ctrl"><animateMotion dur="0.8s" repeatCount="indefinite" path="M820,170 L820,184"/></circle>
+<circle r="4" class="f-live"><animateMotion dur="1.0s" repeatCount="indefinite" path="M652,252 L668,282"/></circle>
+<circle r="4" class="f-live"><animateMotion dur="1.0s" begin="-0.5s" repeatCount="indefinite" path="M652,252 L668,282"/></circle>
+<circle r="4" class="f-arc"><animateMotion dur="1.4s" repeatCount="indefinite" path="M732,252 L784,282"/></circle>
+</g>
+<g class="pulse"><rect x="452" y="178" width="112" height="44" rx="6" style="fill:none;stroke:var(--ctrl);stroke-width:2"/></g>
+</svg>

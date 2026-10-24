@@ -8,3 +8,8 @@ aqtinstall.log
 # 런타임 데이터(시험 서버가 만드는 DB · 녹화)
 /data/
 /var/
+# Python 캐시(시험 도구 · 아이콘 생성 스크립트)
+__pycache__/
+*.py[cod]
+# 설치 관리자 · 패키지 산출물
+/dist/
