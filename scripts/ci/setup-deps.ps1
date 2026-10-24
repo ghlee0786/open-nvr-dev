@@ -75,19 +75,22 @@ function Install-Archive([string]$name, [string]$url, [string]$sha256, [int]$str
 }
 
 # ---------------------------------------------------------------- vcpkg
-# builtin-baseline 커밋 하나만 얕게 받는다 — 기준선과 포트가 모두 그 커밋에 있어 vcpkg 가 이력 없이 동작한다.
+# builtin-baseline 커밋까지의 이력을 내용 없이(blob:none) 받는다 — 버전 제약이 있는 포트(예: openssl)는
+# vcpkg 가 과거 포트 트리를 git 에서 꺼내므로 얕은 복제로는 실패한다. 파일 내용은 필요할 때만 내려받는다.
 $vcpkgDir = Join-Path $Deps "vcpkg"
-if (Test-Stamp $vcpkgDir $vcpkgCommit) {
+$vcpkgStamp = "$vcpkgCommit+history"
+if (Test-Stamp $vcpkgDir $vcpkgStamp) {
   Log "vcpkg 최신 — 건너뛴다"
 } else {
   Reset-Dir $vcpkgDir
-  Log "vcpkg $vcpkgCommit 받기"
+  Log "vcpkg $vcpkgCommit 받기(이력 포함)"
   Invoke-Native git @("-C", $vcpkgDir, "init", "-q")
-  Invoke-Native git @("-C", $vcpkgDir, "fetch", "-q", "--depth", "1", "https://github.com/microsoft/vcpkg.git", $vcpkgCommit)
+  Invoke-Native git @("-C", $vcpkgDir, "remote", "add", "origin", "https://github.com/microsoft/vcpkg.git")
+  Invoke-Native git @("-C", $vcpkgDir, "fetch", "-q", "--filter=blob:none", "origin", $vcpkgCommit)
   Invoke-Native git @("-C", $vcpkgDir, "checkout", "-q", "--force", "FETCH_HEAD")
   # 부트스트랩은 scripts/vcpkg-tool-metadata.txt 의 SHA512 로 vcpkg.exe 를 확인한다.
   Invoke-Native (Join-Path $vcpkgDir "bootstrap-vcpkg.bat") @("-disableMetrics")
-  Write-Stamp $vcpkgDir $vcpkgCommit
+  Write-Stamp $vcpkgDir $vcpkgStamp
 }
 
 # ---------------------------------------------------------------- Qt

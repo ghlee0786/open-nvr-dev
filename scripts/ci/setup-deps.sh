@@ -62,19 +62,22 @@ install_archive() {
 }
 
 # ---------------------------------------------------------------- vcpkg
-# builtin-baseline 커밋 하나만 얕게 받는다 — 기준선과 포트가 모두 그 커밋에 있어 vcpkg 가 이력 없이 동작한다.
+# builtin-baseline 커밋까지의 이력을 내용 없이(blob:none) 받는다 — 버전 제약이 있는 포트(예: openssl)는
+# vcpkg 가 과거 포트 트리를 git 에서 꺼내므로 얕은 복제로는 실패한다. 파일 내용은 필요할 때만 내려받는다.
 vcpkg_dir="$deps/vcpkg"
-if stamp_ok "$vcpkg_dir" "$vcpkg_commit"; then
+vcpkg_stamp="$vcpkg_commit+history"
+if stamp_ok "$vcpkg_dir" "$vcpkg_stamp"; then
   log "vcpkg 최신 — 건너뛴다"
 else
   reset_dir "$vcpkg_dir"
-  log "vcpkg $vcpkg_commit 받기"
+  log "vcpkg $vcpkg_commit 받기(이력 포함)"
   git -C "$vcpkg_dir" init -q
-  git -C "$vcpkg_dir" fetch -q --depth 1 https://github.com/microsoft/vcpkg.git "$vcpkg_commit"
+  git -C "$vcpkg_dir" remote add origin https://github.com/microsoft/vcpkg.git
+  git -C "$vcpkg_dir" fetch -q --filter=blob:none origin "$vcpkg_commit"
   git -C "$vcpkg_dir" checkout -q --force FETCH_HEAD
   # 부트스트랩은 scripts/vcpkg-tool-metadata.txt 의 SHA512 로 vcpkg 실행 파일을 확인한다.
   "$vcpkg_dir/bootstrap-vcpkg.sh" -disableMetrics
-  echo "$vcpkg_commit" > "$vcpkg_dir/.nvr-ci-stamp"
+  echo "$vcpkg_stamp" > "$vcpkg_dir/.nvr-ci-stamp"
 fi
 
 # ---------------------------------------------------------------- Qt
