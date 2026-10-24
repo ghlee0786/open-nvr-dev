@@ -2,11 +2,17 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <set>
 #include <stdexcept>
 
+#include "nvrcore/dto.h"
 #include "nvrcore/encoding.h"
 #include "nvrcore/log.h"
 #include "nvrcore/media_protocol.h"
+#include "nvrcore/time.h"
+#include "nvrcore/uuid.h"
+#include "nvrstore/event_index.h"
 
 namespace nvr::server::playback {
 
@@ -88,6 +94,10 @@ class CameraReader {
   bool advance();
   bool retreat();
   bool readKey(uint64_t offset, store::Record& r);
+  std::shared_ptr<const store::DataKey> resolve(uint64_t key_id);
+  // 인증 실패 · Downgrade 레코드면 경고 · 이벤트를 남기고 true(부른 쪽이 건너뛴다).
+  bool skipBad(store::ReadStatus st, uint64_t offset);
+  void integrity(const char* reason, uint64_t offset);
   void pushInfo();
   void pushGap(int64_t from, std::optional<int64_t> next);
   void pushEos();
@@ -108,7 +118,8 @@ class CameraReader {
   std::optional<store::SegmentRow> seg_;
   std::unique_ptr<store::BlockReader> reader_;
   int64_t reader_file_ = 0;
-  std::shared_ptr<kcrypto::AeadContext> aead_;  // reader_ 가 가리키므로 함께 둔다
+  std::set<int64_t> bad_files_;  // 헤더를 믿을 수 없어 이 세션에서 다시 열지 않는 파일
+  std::set<int64_t> reported_;   // recording.integrity 를 이미 남긴 파일(seek 마다 같은 이벤트가 쌓이지 않게)
   nvr::StreamParams params_;
   bool info_dirty_ = true;
   std::optional<int64_t> display_from_;
@@ -123,6 +134,51 @@ class CameraReader {
 
 void CameraReader::warn(const char* msg, uint64_t offset) {
   nvr::log::json({{"level", "warn"}, {"msg", msg}, {"camera", camera_}, {"file_id", reader_file_}, {"offset", offset}});
+}
+
+// KeyRing 의 DEK 를 BlockReader 가 받는 형으로 옮긴다. 리더에는 파생한 파일 키만 남고, 이 사본은 열기가 끝나면
+// 소멸 때 제로화된다 — 재생 경로는 DEK 를 붙들지 않는다.
+std::shared_ptr<const store::DataKey> CameraReader::resolve(uint64_t key_id) {
+  auto k = keys_.byId(static_cast<int64_t>(key_id));
+  if (!k) return nullptr;
+  auto d = std::make_shared<store::DataKey>();
+  d->key_id = key_id;
+  d->suite = static_cast<kc_suite>(k->suite);
+  d->day = static_cast<uint32_t>(std::strtoul(k->day.c_str(), nullptr, 10));
+  d->dek = std::move(k->dek);
+  return d;
+}
+
+bool CameraReader::skipBad(store::ReadStatus st, uint64_t offset) {
+  if (st == store::ReadStatus::AuthFailed) {
+    warn("재생: 레코드 인증 실패 — 건너뛴다", offset);
+    integrity("record_auth_failed", offset);
+    return true;
+  }
+  if (st == store::ReadStatus::Downgrade) {
+    warn("재생: 암호화 표시가 없는 레코드(Downgrade) — 건너뛴다", offset);
+    integrity("downgrade", offset);
+    return true;
+  }
+  return false;
+}
+
+// 파일마다 한 번만 남긴다. 저장 실패는 재생을 멈추지 않는다.
+void CameraReader::integrity(const char* reason, uint64_t offset) {
+  if (!reported_.insert(reader_file_).second) return;
+  nvr::dto::Event ev;
+  ev.id = nvr::Uuid::generate().str();
+  ev.camera_id = camera_;
+  ev.type = "recording.integrity";
+  ev.severity = 3;
+  ev.start_us = ev.end_us = nvr::nowUs();
+  ev.source = "playback";
+  ev.data = {{"file_id", reader_file_}, {"reason", reason}, {"offset", offset}};
+  try {
+    index_.events().insert(ev);
+  } catch (const std::exception& e) {
+    nvr::log::json({{"level", "warn"}, {"msg", "재생: 무결성 이벤트 저장 실패"}, {"camera", camera_}, {"error", e.what()}});
+  }
 }
 
 void CameraReader::pushInfo() {
@@ -161,32 +217,32 @@ bool CameraReader::openSegment(const store::SegmentRow& seg) {
   if (!reader_ || reader_file_ != seg.file_id) {
     reader_.reset();
     reader_file_ = seg.file_id;
+    if (bad_files_.count(seg.file_id)) return false;
     auto file = index_.fileById(seg.file_id);
     if (!file) {
       warn("재생: 세그먼트의 파일 행이 없어 건너뛴다", seg.offset);
       return false;
     }
     try {
-      const auto path = utf8ToPath(file->path);
-      auto hdr = store::BlockReader::peekHeader(path);
-      if (!hdr) {
-        warn("재생: 파일 헤더를 읽지 못해 건너뛴다", 0);
-        return false;
-      }
-      std::shared_ptr<kcrypto::AeadContext> aead;
-      if (hdr->cipher_suite != 0) {
-        auto key = keys_.byId(static_cast<int64_t>(hdr->key_id));
-        if (!key) {
-          warn("재생: 데이터 키를 찾지 못해 건너뛴다", 0);
-          return false;
-        }
-        aead = key->aead;
-      }
-      auto r = std::make_unique<store::BlockReader>(path, aead.get());
-      // 레코드마다 따로 인증하므로 헤더 MAC 이 틀려도 읽기는 이어 가고 알리기만 한다.
-      if (!r->headerMacOk()) warn("재생: 파일 헤더 MAC 이 맞지 않는다", 0);
-      reader_ = std::move(r);
-      aead_ = std::move(aead);
+      reader_ = store::BlockReader::open(utf8ToPath(file->path), [this](uint64_t id) { return resolve(id); });
+    } catch (const store::HeaderAuthFailed&) {
+      // 헤더(카메라 · file_id · 날짜 · 키)를 믿을 수 없으면 레코드가 인증돼도 다른 파일의 것일 수 있다 — 열지 않는다.
+      bad_files_.insert(seg.file_id);
+      warn("재생: 파일 헤더 태그가 맞지 않아 건너뛴다", 0);
+      integrity("header_auth_failed", 0);
+      return false;
+    } catch (const store::BadVersion&) {
+      bad_files_.insert(seg.file_id);
+      warn("재생: v2 가 아닌 파일이라 건너뛴다", 0);
+      return false;
+    } catch (const store::BadHeader&) {
+      bad_files_.insert(seg.file_id);
+      warn("재생: 파일 헤더 형식이 틀려 건너뛴다", 0);
+      integrity("bad_header", 0);
+      return false;
+    } catch (const store::KeyMissing&) {
+      warn("재생: 데이터 키를 찾지 못해 건너뛴다", 0);
+      return false;
     } catch (const std::exception& e) {
       nvr::log::json({{"level", "warn"}, {"msg", "재생: 파일을 열지 못해 건너뛴다"}, {"camera", camera_},
                       {"file_id", seg.file_id}, {"error", e.what()}});
@@ -194,8 +250,9 @@ bool CameraReader::openSegment(const store::SegmentRow& seg) {
     }
   }
   store::Record r;
-  if (reader_->readRecordAt(static_cast<uint64_t>(seg.offset), r) != store::ReadStatus::Ok ||
-      r.type != store::RecordType::SegBegin) {
+  const auto st = reader_->readRecordAt(static_cast<uint64_t>(seg.offset), r);
+  if (st != store::ReadStatus::Ok || r.type != store::RecordType::SegBegin) {
+    skipBad(st, static_cast<uint64_t>(seg.offset));
     warn("재생: SEG_BEGIN 을 읽지 못해 세그먼트를 건너뛴다", static_cast<uint64_t>(seg.offset));
     return false;
   }
@@ -258,8 +315,7 @@ bool CameraReader::retreat() {
 bool CameraReader::readKey(uint64_t offset, store::Record& r) {
   const auto st = reader_->readRecordAt(offset, r);
   if (st == store::ReadStatus::Ok && r.type == store::RecordType::Frame) return true;
-  warn(st == store::ReadStatus::AuthFailed ? "재생: 레코드 인증 실패 — 건너뛴다" : "재생: I-frame 레코드를 읽지 못했다",
-       offset);
+  if (!skipBad(st, offset)) warn("재생: I-frame 레코드를 읽지 못했다", offset);
   return false;
 }
 
@@ -352,11 +408,9 @@ void CameraReader::fillForward() {
       if (r.track == nvr::Track::Video && r.ts_us >= floor_) pushFrame(r, 0, r.ts_us);
       continue;
     }
-    if (st == store::ReadStatus::AuthFailed) {
-      warn("재생: 레코드 인증 실패 — 건너뛴다", r.offset);
-      continue;
-    }
-    if (st != store::ReadStatus::Eof) warn("재생: 레코드가 깨져 세그먼트의 나머지를 건너뛴다", r.offset);
+    if (skipBad(st, r.offset)) continue;
+    if (st != store::ReadStatus::Eof && st != store::ReadStatus::End)
+      warn("재생: 레코드가 깨져 세그먼트의 나머지를 건너뛴다", r.offset);
     advance();
   }
 }
@@ -406,10 +460,7 @@ void CameraReader::fillReverseGop() {
     reader_->seek(koff);
     for (;;) {
       const auto st = reader_->nextRecord(r);
-      if (st == store::ReadStatus::AuthFailed && r.offset < end_off) {
-        warn("재생: 레코드 인증 실패 — 건너뛴다", r.offset);
-        continue;
-      }
+      if (r.offset < end_off && skipBad(st, r.offset)) continue;
       if (st != store::ReadStatus::Ok || r.offset >= end_off || r.type != store::RecordType::Frame) break;
       if (r.track == nvr::Track::Video && r.ts_us <= limit_ts_) gop.push_back(std::move(r));
     }
@@ -461,7 +512,7 @@ std::optional<int64_t> CameraReader::prevFrameTs(int64_t before) {
   store::Record r;
   for (;;) {
     const auto st = reader_->nextRecord(r);
-    if (st == store::ReadStatus::AuthFailed) continue;
+    if (skipBad(st, r.offset)) continue;
     if (st != store::ReadStatus::Ok || r.type == store::RecordType::SegEnd || r.ts_us >= before) break;
     if (r.type == store::RecordType::Frame && r.track == nvr::Track::Video && r.ts_us >= floor_) last = r.ts_us;
   }
