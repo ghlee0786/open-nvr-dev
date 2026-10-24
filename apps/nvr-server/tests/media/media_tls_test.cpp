@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <chrono>
 #include <memory>
-#include <set>
 #include <span>
 #include <string>
 #include <vector>
@@ -170,16 +169,13 @@ TEST_F(MediaTlsTest, OneTicketConnectionOpensTwoCamerasWithPerOpenTickets) {
          {{"stream_id", 1}, {"camera", kCamA}, {"stream", "sub"}, {"ticket", ticket("u-watch", kCamA, perm::LIVE)}});
   c.send(proto::MsgType::OpenLive,
          {{"stream_id", 2}, {"camera", kCamC}, {"stream", "sub"}, {"ticket", ticket("u-watch", kCamC, perm::LIVE)}});
-  // 두 스트림은 서로 다른 구독 스레드가 보내므로 STREAM_INFO 순서는 정해져 있지 않다.
-  std::set<uint32_t> infos;
-  while (infos.size() < 2) {
-    auto info = c.next([](const proto::Message& m) {
-      return (m.header.type == proto::MsgType::StreamInfo && (m.header.stream_id == 1 || m.header.stream_id == 2)) ||
+  for (uint32_t sid : {1u, 2u}) {
+    auto info = c.next([sid](const proto::Message& m) {
+      return (m.header.type == proto::MsgType::StreamInfo && m.header.stream_id == sid) ||
              m.header.type == proto::MsgType::Error;
     });
-    ASSERT_TRUE(info) << infos.size();
+    ASSERT_TRUE(info) << sid;
     ASSERT_EQ(info->header.type, proto::MsgType::StreamInfo) << info->json().dump();
-    infos.insert(info->header.stream_id);
   }
 
   // 재생은 tickets{cam} 으로
@@ -270,10 +266,9 @@ TEST_F(MediaTlsTest, StreamIdRangeAndStreamLimits) {
 TEST_F(MediaTlsTest, ClientMessageFloodIsRateLimited) {
   Client c(server_->port(), tls());
   ASSERT_TRUE(c.hello(admin_));
-  // 순간 200건을 넘긴다. 끊긴 뒤의 쓰기는 실패해도 된다. 바쁜 PC 에서는 보내는 속도가 초당 보충량(100)에 가까워질
-  // 수 있으므로 끊길 때까지 넉넉히 보낸다.
+  // 순간 200건을 넘긴다. 끊긴 뒤의 쓰기는 실패해도 된다.
   int sent = 0;
-  for (; sent < 10000 && !c.waitClosed(0ms); ++sent) c.send(proto::MsgType::Ping);
+  for (; sent < 1000 && !c.waitClosed(0ms); ++sent) c.send(proto::MsgType::Ping);
   int pongs = 0;
   auto e = c.next([&](const proto::Message& m) {
     pongs += m.header.type == proto::MsgType::Pong;

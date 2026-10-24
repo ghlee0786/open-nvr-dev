@@ -1,5 +1,5 @@
 #pragma once
-// H.264 / H.265 Annex-B NAL 도구. 서버는 디코딩하지 않으므로 키프레임 판정 · 파라미터셋 · 해상도 · 재정렬 수만 다룬다.
+// H.264 / H.265 Annex-B NAL 도구. 서버는 디코딩하지 않으므로 키프레임 판정 · 파라미터셋 · 해상도만 다룬다.
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -33,8 +33,5 @@ std::vector<uint8_t> toAnnexB(const ParamSets& ps, Codec codec);
 std::vector<uint8_t> prependParamSets(Codec codec, const ParamSets& ps, std::span<const uint8_t> au);
 // SPS NAL 본문(NAL 헤더 포함, 시작 코드 없음)에서 크롭을 적용한 (width, height)
 std::optional<std::pair<int, int>> spsResolution(Codec codec, std::span<const uint8_t> sps_nal);
-// SPS 의 최대 재정렬 프레임 수(0 이 아니면 B-프레임이 있다). H.264 는 VUI bitstream_restriction 의
-// max_num_reorder_frames, H.265 는 가장 높은 하위 계층의 sps_max_num_reorder_pics. 적혀 있지 않으면 nullopt.
-std::optional<int> spsMaxReorder(Codec codec, std::span<const uint8_t> sps_nal);
 
 }  // namespace nvr::nal

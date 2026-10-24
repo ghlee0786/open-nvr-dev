@@ -21,8 +21,7 @@ int64_t arrivalUs(Clock::time_point t) {
 
 }  // namespace
 
-LiveHub::LiveHub(ILiveChannelControl& control, int gop_cache_max_ms)
-    : control_(control), gop_cache_max_us_(int64_t{gop_cache_max_ms} * 1000) {}
+LiveHub::LiveHub(ILiveChannelControl& control) : control_(control) {}
 
 LiveHub::~LiveHub() {
   std::map<uint64_t, std::unique_ptr<Sub>> subs;
@@ -67,13 +66,6 @@ uint64_t LiveHub::subscribeDelivery(const std::string& camera_id, int stream, De
     s->skipping = ch.gop_seq == 0;
     // 캐시의 마지막 프레임만 바로 보여 주고 그 앞은 따라잡기용(PRD R18 4)
     s->catch_up_until = ch.ring.empty() ? 0 : ch.ring.back().seq;
-    if (ch.gop_seq) {
-      const Entry& gop = ch.ring[static_cast<size_t>(ch.gop_seq - ch.ring.front().seq)];
-      if (ch.ring.back().frame->ts_us - gop.frame->ts_us > gop_cache_max_us_) {
-        s->catch_up_until = 0;
-        s->key_only = true;
-      }
-    }
     s->subscribed_us = arrivalUs(Clock::now());
     first = ++ch.subscribers == 1;
     Sub* raw = s.get();
@@ -177,10 +169,6 @@ void LiveHub::run(Sub* s) {
     }
     const Delivery d{params.get(), e.frame, e.rx_us, e.seq < s->catch_up_until};
     ++s->cursor;
-    if (s->key_only) {
-      s->key_only = false;
-      s->skipping = true;
-    }
     lk.unlock();
     const bool ok = s->consumer(d);
     lk.lock();
