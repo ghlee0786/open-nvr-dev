@@ -1,0 +1,29 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "@id": "https://nvr.invalid/vex/fixture-openssl",
+  "author": "시험 판정자",
+  "timestamp": "2026-10-24T00:00:00Z",
+  "version": 1,
+  "statements": [
+    {
+      "vulnerability": { "name": "CVE-2022-3602" },
+      "products": [ { "@id": "pkg:generic/openssl/openssl@3.0.0" } ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "시험 판정: 제품은 X.509 이름 제약의 이메일 주소 검사 경로를 쓰지 않는다.",
+      "timestamp": "2026-10-24T00:00:00Z"
+    },
+    {
+      "vulnerability": { "name": "CVE-2022-0778" },
+      "products": [ { "@id": "pkg:vcpkg/openssl" } ],
+      "status": "fixed",
+      "timestamp": "2026-10-24T00:00:00Z"
+    },
+    {
+      "vulnerability": { "name": "CVE-2022-0778" },
+      "products": [ { "@id": "pkg:generic/other/unrelated@1.0" } ],
+      "status": "under_investigation",
+      "timestamp": "2026-10-24T00:00:00Z"
+    }
+  ]
+}

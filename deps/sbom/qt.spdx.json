@@ -1,0 +1,42 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "dataLicense": "CC0-1.0",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "name": "nvr-fragment-qt",
+  "documentNamespace": "https://nvr.invalid/spdx/fragment/qt-6.8.3",
+  "creationInfo": {
+    "created": "2026-10-24T00:00:00Z",
+    "creators": [ "Organization: NVR" ]
+  },
+  "comment": "Qt 수동 조각(PRD R22.4). Qt 설치본의 sbom/*.spdx.json 은 내부 항목의 버전 · 라이선스가 비어 있어(qtbase 의 versionInfo 가 커밋 해시) CVE 대조용 항목으로 쓰지 않고, scripts/sbom.ps1 이 externalDocumentRefs 로 그대로 묶는다. Qt 를 바꾸면 이 조각을 같은 커밋에서 고친다.",
+  "packages": [
+    {
+      "SPDXID": "SPDXRef-qt",
+      "name": "qt",
+      "versionInfo": "6.8.3",
+      "supplier": "Organization: The Qt Company",
+      "downloadLocation": "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/",
+      "packageFileName": "Qt/6.8.3/msvc2022_64/bin/Qt6Core.dll",
+      "filesAnalyzed": false,
+      "licenseConcluded": "LGPL-3.0-only",
+      "licenseDeclared": "LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+      "copyrightText": "Copyright (C) The Qt Company Ltd. and other contributors.",
+      "homepage": "https://qt.io",
+      "checksums": [
+        { "algorithm": "SHA256", "checksumValue": "0cc62e841959fb8f6d366ea116c6f6bbc273e30f0ef90d8aa2e4adeb81fd63f8" }
+      ],
+      "comment": "aqtinstall 로 받은 msvc2022_64 공유 빌드. 체크섬은 <nvr-deps>/Qt/6.8.3/msvc2022_64/bin/Qt6Core.dll. 모듈: qtbase · qtsvg · qttools · qttranslations.",
+      "externalRefs": [
+        { "referenceCategory": "SECURITY", "referenceType": "cpe23Type", "referenceLocator": "cpe:2.3:a:qt:qt:6.8.3:*:*:*:*:*:*:*" },
+        { "referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl", "referenceLocator": "pkg:generic/qt/qt@6.8.3" }
+      ]
+    }
+  ],
+  "hasExtractedLicensingInfos": [
+    {
+      "licenseId": "LicenseRef-Qt-Commercial",
+      "name": "Qt Commercial License",
+      "extractedText": "Qt commercial license — https://www.qt.io/terms-conditions"
+    }
+  ]
+}
