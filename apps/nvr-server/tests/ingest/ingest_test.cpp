@@ -243,6 +243,36 @@ TEST(Ingest, LiveChannelOpensOnAcquireAndClosesAfterLinger) {
   mgr.stop();
 }
 
+// 스트림 사다리의 다른 단계(stream 2 이상 = media_profiles[stream-2])를 acquire 하면 그 프로파일로 채널을 열고 그 stream
+// 번호로 프레임을 낸다. 라이브 프로파일이 녹화와 같은 카메라(main 하나 + sub)에서 sub 는 stream 3 이다 — 1 로 뭉개면
+// Media 서버가 구독한 (카메라, 3) 에 프레임이 오지 않아 클라이언트 타일이 "연결 중" 에 머문다.
+TEST(Ingest, LadderStepStreamOpensItsOwnProfile) {
+  nvr::test::TestCamera tc(nvr::test::TestCameraOptions{});
+  Env env;
+  const auto cam = env.addCamera(tc.mainUrl(), tc.subUrl(), [](auto& c) {
+    c.recording.mode = "off";
+    c.live_profile = "main";
+  });
+  CameraSessionManager mgr(*env.nvrdb, env.index.get(), IngestOptions{nullptr, 1, {}});
+  CountSink sink;
+  mgr.addSink(&sink);
+  mgr.setRecordingAllowed(true);
+  mgr.start();
+
+  mgr.acquireLive(cam, 3);
+  ASSERT_TRUE(waitUntil([&] { return sink.frames(3) >= 10; }, 30s)) << mgr.diagnostics(cam).dump(1);
+  EXPECT_EQ(sink.frames(1), 0u);
+  {
+    std::lock_guard lk(sink.mu);
+    EXPECT_EQ(sink.info[3].width, 640);
+  }
+  EXPECT_EQ(channel(mgr, cam, "live3")["state"], "streaming");
+  EXPECT_EQ(channel(mgr, cam, "live")["state"], "idle");
+  mgr.releaseLive(cam, 3);
+  ASSERT_TRUE(waitUntil([&] { return channel(mgr, cam, "live3")["state"] == "idle"; }, 10s));
+  mgr.stop();
+}
+
 TEST(Ingest, ReconnectsAfterPublisherRestartWithCachedSessionAndKeepsRecording) {
   nvr::test::TestCamera tc(nvr::test::TestCameraOptions{});
   Env env;

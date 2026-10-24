@@ -1,6 +1,7 @@
 #pragma once
 // 카메라 세션 관리자(PRD R3.1 · R3.3 · R3.4-1 · R3.4-5, 계약 7). 카메라마다 녹화 채널(main, stream 0)과
 // 라이브 채널(sub, stream 1)을 따로 두고, 재연결 · 백오프 · 단계 로그 · diagnostics 를 맡는다.
+// 스트림 사다리의 다른 단계(stream 2 이상 = media_profiles[stream-2])도 시청자가 있으면 라이브 채널처럼 연다.
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -71,7 +72,7 @@ class CameraSessionManager : public ILiveChannelControl {
   void openLocked(const std::shared_ptr<Channel>& ch);
   // 떼어 낸 클라이언트를 멈추고 sink 에 onChannelDown 을 알린다(잠금 밖에서 부른다).
   void finishClosing(std::vector<Closing> list);
-  void saveCache(const std::string& camera_id, const char* channel, const nlohmann::json& cache);
+  void saveCache(const std::string& camera_id, const std::string& channel, const nlohmann::json& cache);
   void onClosed(const std::shared_ptr<Channel>& ch, uint64_t gen, const std::string& failure_class,
                 const std::string& detail);
   void scheduleRetry(const std::shared_ptr<Channel>& ch, int64_t delay_ms);

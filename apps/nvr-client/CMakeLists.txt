@@ -75,4 +75,17 @@ if(NVR_BUILD_TESTS)
     gtest_discover_tests(${target} DISCOVERY_MODE PRE_TEST
       PROPERTIES TIMEOUT 300 ENVIRONMENT QT_QPA_PLATFORM=offscreen)
   endforeach()
+
+  # 실서버 종단 시험(tests/e2e) — 실제 nvr-server 프로세스를 띄우는 서버 통합 시험의 도구(ServerProcess)를 함께 쓴다.
+  # nvr-server 대상은 뒤에 정의되지만 생성식 · add_dependencies 는 생성 단계에서 풀린다.
+  if(TARGET nvr_client_e2e_test)
+    find_package(asio CONFIG REQUIRED)
+    find_package(httplib CONFIG REQUIRED)
+    set(_itest_dir ${CMAKE_SOURCE_DIR}/apps/nvr-server/tests/integration)
+    target_sources(nvr_client_e2e_test PRIVATE ${_itest_dir}/server_env.cpp)
+    target_include_directories(nvr_client_e2e_test PRIVATE ${_itest_dir})
+    target_link_libraries(nvr_client_e2e_test PRIVATE httplib::httplib asio::asio)
+    target_compile_definitions(nvr_client_e2e_test PRIVATE NVR_SERVER_EXE="$<TARGET_FILE:nvr-server>")
+    add_dependencies(nvr_client_e2e_test nvr-server)
+  endif()
 endif()
