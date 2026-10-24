@@ -236,3 +236,16 @@ TEST(LatencyStats, OverlayTextHasValues) {
   EXPECT_TRUE(empty.contains(QStringLiteral("서버 내부(tx−rx)  —"))) << empty.toStdString();
   EXPECT_TRUE(empty.contains(QStringLiteral("SW")));
 }
+
+TEST(LatencyStats, SummaryIsOneLine) {
+  LatencyStats s;
+  s.samples = 30;
+  s.client_p50_ms = 14.0, s.client_p99_ms = 27.46;
+  s.fps = 29.97;
+  s.hardware = true;
+  EXPECT_EQ(formatLatencySummary(s), QStringLiteral("수신→표시 p50 14.0 · p99 27.5 ms · 30 fps · HW"));
+  s.i_only = true;
+  EXPECT_TRUE(formatLatencySummary(s).endsWith(QStringLiteral(" · I-ONLY")));
+  EXPECT_EQ(formatLatencySummary(LatencyStats{}), QStringLiteral("수신→표시 — · — fps · SW"));
+  EXPECT_FALSE(formatLatencySummary(s).contains(QLatin1Char('\n')));
+}

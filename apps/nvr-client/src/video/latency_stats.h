@@ -47,7 +47,9 @@ class LatencyWindow {
   std::deque<FrameTiming> window_;
 };
 
-// 지연 오버레이 여러 줄 문자열. 표본이 없으면 값 대신 "—".
+// 지연 오버레이 여러 줄 문자열(자세히). 표본이 없으면 값 대신 "—".
 QString formatLatencyOverlay(const LatencyStats& s);
+// 한 줄 요약 — "수신→표시 p50 14.0 · p99 27.5 ms · 30 fps · HW". 표본이 없으면 값 대신 "—".
+QString formatLatencySummary(const LatencyStats& s);
 
 }  // namespace nvr::client::video

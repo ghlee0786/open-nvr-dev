@@ -216,8 +216,9 @@ TEST(VideoWidget, SoftwarePathOffscreen) {
   EXPECT_FALSE(w.usesOpenGl());
   w.resize(480, 240);  // 4:3 영상 → 좌우에 배경 띠
   w.setPipeline(&p);
-  w.setOverlayVisible(true);
-  EXPECT_TRUE(w.overlayVisible());
+  w.setOverlayMode(OverlayMode::Detail);
+  EXPECT_EQ(w.overlayMode(), OverlayMode::Detail);
+  EXPECT_EQ(w.effectiveOverlayMode(), OverlayMode::Summary);  // 높이 240 — 자세히는 360 이상에서만
   w.show();
   EXPECT_TRUE(w.lastFrameImage().isNull());
   feedPaced(p, frames);
@@ -232,12 +233,23 @@ TEST(VideoWidget, SoftwarePathOffscreen) {
 
   const QImage shot = w.grab().toImage();
   const QColor bar = shot.pixelColor(5, shot.height() - 5);  // 왼쪽 위는 오버레이
-  EXPECT_EQ(bar, ui::themeColor(ui::Theme::Dark, u"vid")) << "종횡비 유지 · 배경 vid";
+  EXPECT_EQ(bar, ui::videoColor(u"vbg")) << "종횡비 유지 · 배경 vbg";
   const auto s = p.latency();
   EXPECT_GE(s.displayed, 1u);
   EXPECT_GE(s.samples, 1);
   EXPECT_GT(s.client_p50_ms, 0);
   EXPECT_TRUE(formatLatencyOverlay(s).contains(p.decoderName()));
+
+  w.resize(640, 400);
+  EXPECT_EQ(w.effectiveOverlayMode(), OverlayMode::Detail);
+  w.setOverlayMode(OverlayMode::Off);
+  EXPECT_EQ(w.effectiveOverlayMode(), OverlayMode::Off);
+}
+
+TEST(VideoWidget, OverlayModeCycle) {
+  EXPECT_EQ(nextOverlayMode(OverlayMode::Off), OverlayMode::Summary);
+  EXPECT_EQ(nextOverlayMode(OverlayMode::Summary), OverlayMode::Detail);
+  EXPECT_EQ(nextOverlayMode(OverlayMode::Detail), OverlayMode::Off);
 }
 
 TEST(VideoWidget, HoldLastFrameAcrossReset) {

@@ -58,14 +58,24 @@ TEST_F(ShellTest, BadgeSymbolsAndColorsFollowLevel) {
   bar.setResources(snapshot(ResourceScope::ThisPc, {metric(ResourceKind::Cpu, 69), metric(ResourceKind::Gpu, 70),
                                                     metric(ResourceKind::Ram, 90), metric(ResourceKind::Disk, -1)}));
   EXPECT_EQ(badge(bar, "Cpu")->text(), QStringLiteral("CPU 69%"));
-  EXPECT_EQ(badge(bar, "Gpu")->text(), QStringLiteral("GPU 70% ▲"));
-  EXPECT_EQ(badge(bar, "Ram")->text(), QStringLiteral("RAM 90% ●"));
+  EXPECT_EQ(badge(bar, "Gpu")->text(), QStringLiteral("GPU 70%"));
+  EXPECT_EQ(badge(bar, "Ram")->text(), QStringLiteral("RAM 90%"));
   EXPECT_EQ(badge(bar, "Disk")->text(), QStringLiteral("디스크 —"));
   EXPECT_EQ(badge(bar, "Net")->text(), QStringLiteral("NET —"));  // 스냅샷에 없음 = 측정 불가
   EXPECT_TRUE(badge(bar, "Cpu")->styleSheet().contains(colorOf("tx2")));
   EXPECT_TRUE(badge(bar, "Gpu")->styleSheet().contains(colorOf("ev")));
   EXPECT_TRUE(badge(bar, "Ram")->styleSheet().contains(colorOf("rec")));
   EXPECT_TRUE(badge(bar, "Disk")->styleSheet().contains(colorOf("tx4")));
+  // 색만으로 구분하지 않는다 — 주의 · 위험은 모양이 다른 아이콘(글리프가 아닌 SVG)과 접근 이름의 글자
+  EXPECT_TRUE(badge(bar, "Cpu")->icon().isNull());
+  EXPECT_FALSE(badge(bar, "Gpu")->icon().isNull());
+  EXPECT_FALSE(badge(bar, "Ram")->icon().isNull());
+  EXPECT_EQ(badgeIconName(70), QStringLiteral("triangle-fill"));
+  EXPECT_EQ(badgeIconName(90), QStringLiteral("diamond-fill"));
+  EXPECT_EQ(badgeIconName(69.9), QString());
+  EXPECT_EQ(badgeIconName(-1), QString());
+  EXPECT_EQ(badge(bar, "Gpu")->accessibleName(), QStringLiteral("GPU 70% 주의"));
+  EXPECT_EQ(badge(bar, "Ram")->accessibleName(), QStringLiteral("RAM 90% 위험"));
 
   // 테마를 바꾸면 그 테마의 색으로 다시 칠한다
   ThemeManager::instance().setTheme(Theme::Light);
@@ -85,10 +95,10 @@ TEST_F(ShellTest, ScopeSwitchShowsRememberedSnapshot) {
   ASSERT_EQ(spy.count(), 1);
   EXPECT_EQ(spy.at(0).at(0).value<ResourceScope>(), ResourceScope::Server);
   EXPECT_EQ(bar.resourceScope(), ResourceScope::Server);
-  EXPECT_EQ(badge(bar, "Cpu")->text(), QStringLiteral("CPU 95% ●"));
+  EXPECT_EQ(badge(bar, "Cpu")->text(), QStringLiteral("CPU 95%"));
 
   bar.setResources(snapshot(ResourceScope::ThisPc, {metric(ResourceKind::Cpu, 30)}));
-  EXPECT_EQ(badge(bar, "Cpu")->text(), QStringLiteral("CPU 95% ●"));
+  EXPECT_EQ(badge(bar, "Cpu")->text(), QStringLiteral("CPU 95%"));
 
   bar.findChild<QToolButton*>(QStringLiteral("scopeThisPc"))->click();
   EXPECT_EQ(spy.count(), 2);
@@ -113,7 +123,7 @@ TEST_F(ShellTest, BadgeClickShowsDetailItems) {
   EXPECT_EQ(table->item(0, 0)->text(), QStringLiteral("코어 0"));
   EXPECT_EQ(table->item(1, 0)->text(), QStringLiteral("코어 1"));
   EXPECT_EQ(table->item(1, 1)->text(), QStringLiteral("84%"));
-  EXPECT_TRUE(popup->findChild<QLabel*>(QStringLiteral("popupTitle"))->text().startsWith(QStringLiteral("CPU 72% ▲")));
+  EXPECT_TRUE(popup->findChild<QLabel*>(QStringLiteral("popupTitle"))->text().startsWith(QStringLiteral("CPU 72%")));
 
   // 열린 채로 새 값이 오면 다시 채운다
   bar.setResources(snapshot(ResourceScope::ThisPc,

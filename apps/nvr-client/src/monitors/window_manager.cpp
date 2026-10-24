@@ -7,6 +7,7 @@
 #include <QVBoxLayout>
 
 #include "common/json_util.h"
+#include "common/product.h"
 
 namespace nvr::client::monitors {
 namespace {
@@ -189,7 +190,7 @@ QWidget* WindowManager::createWindow(const QString& tab) {
   auto* w = new QWidget(nullptr, Qt::Window);
   // 분리 창이 남아 있어도 메인 창을 닫으면 앱이 끝나야 한다
   w->setAttribute(Qt::WA_QuitOnClose, false);
-  w->setWindowTitle(QStringLiteral("%1 — NVR").arg(c.name.isEmpty() ? tab : c.name));
+  w->setWindowTitle(QStringLiteral("%1 — %2").arg(c.name.isEmpty() ? tab : c.name, QLatin1StringView(kProductName)));
   auto* lay = new QVBoxLayout(w);
   lay->setContentsMargins(0, 0, 0, 0);
   lay->addWidget(c.widget);

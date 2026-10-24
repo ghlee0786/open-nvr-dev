@@ -1,0 +1,2 @@
+// 실행 파일 아이콘(탐색기 · 작업 표시줄). 경로는 구성 때 assets/icons/client 의 절대 경로로 채운다.
+IDI_ICON1 ICON "@NVR_CLIENT_ICO@"

@@ -27,6 +27,8 @@ bool needsRestep(QSize current_req, QSize new_px) {
 GridView::GridView(layout::LayoutModel* model, const QString& tab, ILiveSource* source, QWidget* parent)
     : QWidget(parent), model_(model), tab_(tab), source_(source) {
   setFocusPolicy(Qt::StrongFocus);
+  // 키보드 대상은 선택 타일 테두리로 보인다 — 그리드 전체에 포커스 링을 두르지 않는다.
+  setProperty("nvrOwnFocus", true);
   setAcceptDrops(true);
   restep_timer_.setSingleShot(true);
   restep_timer_.setInterval(kRestepDebounceMs);
@@ -61,9 +63,9 @@ void GridView::flashEvent(const QString& camera, const QString& type, int64_t ts
     if (t->camera() == camera) t->flashEvent(type, ts_us);
 }
 
-void GridView::setOverlayVisible(bool visible) {
-  overlay_ = visible;
-  for (TileWidget* t : tiles_) t->setOverlayVisible(visible);
+void GridView::setOverlayMode(video::OverlayMode mode) {
+  overlay_ = mode;
+  for (TileWidget* t : tiles_) t->setOverlayMode(mode);
 }
 
 const layout::Grid* GridView::grid() const {
@@ -184,13 +186,14 @@ void GridView::sync() {
       if (t->cell().camera != cell.camera) closeTile(t);
     } else {
       t = new TileWidget(this);
-      t->setOverlayVisible(overlay_);
+      t->setOverlayMode(overlay_);
     }
     t->setCell(cell);
     const QString& cam = t->camera();
     t->setLabel(cam.isEmpty() ? CameraLabel{} : labelFor(cam));
     const auto rec = recording_.find(cam);
-    t->setRecording(!cam.isEmpty() && rec != recording_.end() && rec->second);
+    // 서버가 아직 알려 주지 않은 카메라는 nullopt(녹화 상태 모름)
+    t->setRecording(rec != recording_.end() ? std::optional<bool>(rec->second) : std::nullopt);
     if (!t->label().can_view) closeTile(t);  // T6: 영상을 요청하지 않는다
     next.push_back(t);
   }

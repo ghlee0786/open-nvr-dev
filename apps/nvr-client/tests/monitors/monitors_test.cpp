@@ -167,7 +167,7 @@ TEST_F(WindowManagerTest, DetachCreatesWindowAndReportsSpec) {
   ASSERT_NE(w, nullptr);
   EXPECT_TRUE(w->isWindow());
   EXPECT_TRUE(w->isVisible());
-  EXPECT_EQ(w->windowTitle(), QStringLiteral("이름 t1 — NVR"));
+  EXPECT_EQ(w->windowTitle(), QStringLiteral("이름 t1 — Open NVR"));
   ASSERT_NE(w->findChild<QLabel*>(), nullptr);
 
   ASSERT_TRUE(waitChanged(changed));

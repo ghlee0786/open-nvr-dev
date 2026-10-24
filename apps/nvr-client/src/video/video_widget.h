@@ -16,6 +16,11 @@ namespace nvr::client::video {
 
 class GlVideoView;
 
+// 지연 오버레이: 끔 · 한 줄 요약(수신→표시 p50/p99 · fps · HW/SW) · 자세히(단계별 표)
+enum class OverlayMode { Off, Summary, Detail };
+// 단축키 순환 순서: 끔 → 요약 → 자세히 → 끔
+OverlayMode nextOverlayMode(OverlayMode mode);
+
 class VideoWidget : public QWidget {
   Q_OBJECT
  public:
@@ -25,8 +30,14 @@ class VideoWidget : public QWidget {
   // 파이프라인은 소유하지 않는다. nullptr 이면 떼어 낸다.
   void setPipeline(LivePipeline* pipeline);
   LivePipeline* pipeline() const { return pipeline_; }
-  void setOverlayVisible(bool visible);
-  bool overlayVisible() const { return overlay_; }
+  // 자세히는 위젯 높이가 이 값 이상일 때만 그린다 — 작은 타일을 덮지 않게 그보다 작으면 요약으로 그린다.
+  static constexpr int kDetailMinHeight = 360;
+  void setOverlayMode(OverlayMode mode);
+  OverlayMode overlayMode() const { return overlay_; }
+  // 지금 크기에서 실제로 그리는 모드
+  OverlayMode effectiveOverlayMode() const;
+  // 위에 덧그리는 것(타일 이름 줄)에 가리지 않게 오버레이를 이만큼 내려 그린다.
+  void setOverlayTopInset(int px);
   // T7: 슬롯이 비어도(새 단계 · reset) 새 첫 화면이 올 때까지 이전 화면을 유지한다.
   void setHoldLastFrame(bool hold);
   // T4: 마지막 화면을 흐리게
@@ -55,7 +66,9 @@ class VideoWidget : public QWidget {
   GlVideoView* gl_ = nullptr;
   std::shared_ptr<const VideoFrame> shown_;
   QImage image_;  // 소프트웨어 경로: shown_ 을 바꾼 것
-  bool overlay_ = false, hold_ = false, dimmed_ = false;
+  OverlayMode overlay_ = OverlayMode::Off;
+  int overlay_top_ = 0;
+  bool hold_ = false, dimmed_ = false;
 };
 
 }  // namespace nvr::client::video

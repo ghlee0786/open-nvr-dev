@@ -61,7 +61,7 @@ class AppController : public QObject {
   Q_OBJECT
  public:
   struct Options {
-    bool latency_overlay = false;  // --overlay: 지연 오버레이를 켠 채 시작
+    bool latency_overlay = false;  // --overlay: 지연 오버레이(요약)를 켠 채 시작
     int health_interval_ms = 2000;
   };
 
@@ -83,6 +83,8 @@ class AppController : public QObject {
   QTabBar* tabBar() const { return tab_bar_; }
   // 라이브 작업 공간의 활성 탭 그리드. 탭이 없거나 분리된 창에 있으면 nullptr.
   gridview::GridView* activeGrid() const { return grid_; }
+  // 지연 오버레이 단계(live.latency_overlay 를 누를 때마다 다음 단계)
+  video::OverlayMode overlayMode() const { return overlay_; }
 
   // 작업 공간마다 켜는 동작 범위(Global 은 늘 켜짐)
   static QSet<actions::Scope> scopesFor(Workspace w);
@@ -109,7 +111,7 @@ class AppController : public QObject {
   void applyShortcutsFromLayout();
   void placeCamera(const QString& camera);
   void stepTab(int delta);
-  void setOverlay(bool on);
+  void setOverlay(video::OverlayMode mode);
   QString activeTab() const;
 
   Options options_;
@@ -139,7 +141,7 @@ class AppController : public QObject {
   std::map<QString, CameraInfo> cameras_;  // GET /api/v1/cameras(목록 순서는 camera_order_)
   QStringList camera_order_;
   std::map<QString, bool> recording_;      // SSE recording_state — 새로 만드는 그리드에도 넣는다
-  bool overlay_ = false;
+  video::OverlayMode overlay_ = video::OverlayMode::Off;
   bool sync_started_ = false;
   bool applying_keys_ = false;  // layout.shortcuts → 레지스트리 반영 중(되돌려 쓰지 않는다)
 };

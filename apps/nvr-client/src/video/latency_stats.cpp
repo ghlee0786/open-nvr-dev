@@ -65,4 +65,15 @@ QString formatLatencyOverlay(const LatencyStats& s) {
   return lines.join(QLatin1Char('\n'));
 }
 
+QString formatLatencySummary(const LatencyStats& s) {
+  const bool have = s.samples > 0;
+  QStringList parts;
+  parts << (have ? QStringLiteral("수신→표시 p50 %1 · p99 %2 ms").arg(s.client_p50_ms, 0, 'f', 1).arg(s.client_p99_ms, 0, 'f', 1)
+                 : QStringLiteral("수신→표시 —"))
+        << (have ? QStringLiteral("%1 fps").arg(std::lround(s.fps)) : QStringLiteral("— fps"))
+        << (s.hardware ? QStringLiteral("HW") : QStringLiteral("SW"));
+  if (s.i_only) parts << QStringLiteral("I-ONLY");
+  return parts.join(QStringLiteral(" · "));
+}
+
 }  // namespace nvr::client::video

@@ -42,8 +42,8 @@ class GridView : public QWidget {
   void setCameraInfo(std::function<CameraLabel(QString camera)> info);
   void setRecording(const QString& camera, bool recording);
   void flashEvent(const QString& camera, const QString& type, int64_t ts_us);
-  void setOverlayVisible(bool visible);
-  bool overlayVisible() const { return overlay_; }
+  void setOverlayMode(video::OverlayMode mode);
+  video::OverlayMode overlayMode() const { return overlay_; }
 
   // cells 순서와 같은 순서
   const std::vector<TileWidget*>& tiles() const { return tiles_; }
@@ -107,7 +107,7 @@ class GridView : public QWidget {
   std::map<QString, bool> recording_;
   std::vector<TileWidget*> tiles_;
   std::optional<QPoint> anchor_, current_, maximized_;
-  bool overlay_ = false;
+  video::OverlayMode overlay_ = video::OverlayMode::Off;
   QTimer restep_timer_;
   QPoint press_pos_;
   QPointer<TileWidget> pressed_;

@@ -17,6 +17,7 @@
 #include "app/app_live_source.h"
 #include "common/json_util.h"
 #include "common/paths.h"
+#include "common/product.h"
 #include "gridview/grid_view.h"
 #include "layout/layout_model.h"
 #include "layout/layout_sync.h"
@@ -65,7 +66,8 @@ AppController::AppController(Options options, QObject* parent)
       sync_(new layout::LayoutSync(model_, remote_, appDataDir() + QStringLiteral("/layout-cache.json"), this)),
       actions_(new actions::ActionRegistry(this)), live_(new AppLiveSource(session_, this)),
       sampler_(new sysmon::LocalResourceSampler(this)), health_timer_(new QTimer(this)),
-      window_(new ui::MainWindow), overlay_(options.latency_overlay) {
+      window_(new ui::MainWindow),
+      overlay_(options.latency_overlay ? video::OverlayMode::Summary : video::OverlayMode::Off) {
   actions::registerDefaults(*actions_);
   // 레지스트리는 위젯을 모른다 — 창에 붙여야 단축키가 눌린다.
   for (const actions::ActionDef& d : actions_->all()) window_->addAction(actions_->action(d.id));
@@ -140,7 +142,9 @@ AppController::AppController(Options options, QObject* parent)
 
   connect(session_, &net::SessionManager::stateChanged, this, &AppController::refreshStatus);
   connect(session_, &net::SessionManager::loggedIn, this, [this] {
-    window_->appBar()->setTitle(QStringLiteral("NVR — %1").arg(qs(session_->loginInfo().user.username)));
+    const QString title = QStringLiteral("%1 — %2").arg(QLatin1StringView(kProductName), qs(session_->loginInfo().user.username));
+    window_->appBar()->setTitle(title);
+    window_->setWindowTitle(title);
     if (!sync_started_) {
       sync_started_ = true;
       sync_->start();  // 캐시 → 서버 판(→ onLayoutReplaced 가 단축키 · 분리 창을 되살린다)
@@ -260,11 +264,9 @@ void AppController::connectActions() {
       showActiveTab();
     });
 
-  if (QAction* a = actions_->action(QStringLiteral("live.latency_overlay"))) {
-    a->setCheckable(true);
-    a->setChecked(overlay_);
-    connect(a, &QAction::toggled, this, &AppController::setOverlay);
-  }
+  // 누를 때마다 끔 → 요약 → 자세히 → 끔
+  on(QStringLiteral("live.latency_overlay"), [this] { setOverlay(video::nextOverlayMode(overlay_)); });
+  setOverlay(overlay_);  // 메뉴 글자에 지금 단계를 보인다
 }
 
 void AppController::buildMenu() {
@@ -351,7 +353,7 @@ void AppController::showActiveTab() {
 
 gridview::GridView* AppController::makeGrid(const QString& tab) {
   auto* g = new gridview::GridView(model_, tab, live_);
-  g->setOverlayVisible(overlay_);
+  g->setOverlayMode(overlay_);
   applyCameraInfo(g);
   for (const auto& [camera, on] : recording_) g->setRecording(camera, on);
   std::erase_if(grids_, [](const QPointer<gridview::GridView>& p) { return p.isNull(); });
@@ -457,9 +459,13 @@ void AppController::stepTab(int delta) {
   model_->setActiveTab(qs(tabs[static_cast<size_t>(((i + delta) % n + n) % n)].id));
 }
 
-void AppController::setOverlay(bool on) {
-  overlay_ = on;
-  for (gridview::GridView* g : grids()) g->setOverlayVisible(on);
+void AppController::setOverlay(video::OverlayMode mode) {
+  overlay_ = mode;
+  for (gridview::GridView* g : grids()) g->setOverlayMode(mode);
+  if (QAction* a = actions_->action(QStringLiteral("live.latency_overlay"))) {
+    const char* step = mode == video::OverlayMode::Off ? "끔" : mode == video::OverlayMode::Summary ? "요약" : "자세히";
+    a->setText(QStringLiteral("지연 측정 오버레이: %1").arg(QString::fromUtf8(step)));
+  }
 }
 
 }  // namespace nvr::client::app

@@ -262,7 +262,7 @@ void registerDefaults(ActionRegistry& r) {
   add("live.snapshot", "스냅샷", ks("S"), Scope::Live);
   add("live.audio", "오디오 켜기/끄기", ks("A"), Scope::Live);
   add("live.zoom", "디지털 줌", ks("Z"), Scope::Live);
-  add("live.latency_overlay", "지연 측정 오버레이", {}, Scope::Live);
+  add("live.latency_overlay", "지연 측정 오버레이(끔 · 요약 · 자세히)", ks("Ctrl+Shift+O"), Scope::Live);
 
   // 재생
   add("playback.toggle", "재생/정지", ks("Space"), Scope::Playback);
