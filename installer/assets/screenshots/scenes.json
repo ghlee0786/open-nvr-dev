@@ -1,0 +1,23 @@
+{
+  "v": 1,
+  "size": [1440, 900],
+  "wizard_scene": {"server": "E2E-SHOT-05", "client": "E2E-SHOT-01"},
+  "scenes": [
+    {"id": "E2E-SHOT-01", "installers": ["client", "server"], "order": {"client": 1, "server": 1},
+     "ko": "여러 카메라를 한 화면에서 실시간으로", "en": "Watch many cameras live on one screen"},
+    {"id": "E2E-SHOT-02", "installers": ["client"], "order": {"client": 2},
+     "ko": "날짜 · 시각으로 바로 찾아 고배속으로", "en": "Jump to any date and time, play back at high speed"},
+    {"id": "E2E-SHOT-03", "installers": ["client"], "order": {"client": 3},
+     "ko": "필요한 구간만 골라 MP4 로", "en": "Export just the clip you need as MP4"},
+    {"id": "E2E-SHOT-04", "installers": ["client"], "order": {"client": 4},
+     "ko": "모든 동작을 단축키 · 검색으로", "en": "Every action by shortcut or search"},
+    {"id": "E2E-SHOT-05", "installers": ["server"], "order": {"server": 2},
+     "ko": "장애가 나도 녹화가 이어지는 이중화", "en": "Redundancy that keeps recording through failures"},
+    {"id": "E2E-SHOT-06", "installers": ["server", "client"], "order": {"server": 3, "client": 5},
+     "ko": "녹화가 실제로 저장되는지 한눈에", "en": "See at a glance that recordings are really stored"},
+    {"id": "E2E-SHOT-07", "installers": ["server"], "order": {"server": 4},
+     "ko": "ONVIF 카메라 자동 검색 · 등록", "en": "Automatic ONVIF camera discovery and registration"},
+    {"id": "E2E-SHOT-08", "installers": ["server"], "order": {"server": 5},
+     "ko": "저장 영상은 ARIA 암호화", "en": "Stored video is encrypted with ARIA"}
+  ]
+}

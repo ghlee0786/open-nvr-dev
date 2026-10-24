@@ -1,0 +1,39 @@
+; Open NVR Server 조용한 설치 응답 파일 예 — 비밀번호를 넣지 않는다.
+;   OpenNVR-Server-<판>-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /LOADINF=server-example.inf /AdminPasswordFile=<파일> /LOG=<로그>
+; 명령줄 /<키>=<값> 이 이 파일보다 이긴다. 관리자 비밀번호 · PFX 비밀번호 · 조인 토큰은 *File 키로 파일 경로만 준다
+; (설치 관리자가 읽은 뒤 지운다). AdminPasswordFile 이 없으면 서버가 일회용 비밀번호를 만들고 첫 로그인 때 바꾸게 한다.
+; 검사가 하나라도 실패하면 아무것도 바꾸지 않고 0 이 아닌 종료 코드로 끝나며, 항목과 사유는 설치 로그에 남는다.
+
+[Setup]
+; 설치 유형: single · ha-first · ha-join · witness / 구성: standard · certified
+InstallType=single
+Profile=standard
+DataDir=C:\ProgramData\OpenNVR\Server
+; 녹화 볼륨: 경로;할당(GB 수 또는 %) — Volume1, Volume2, ...
+Volume1=D:\NVR;90%
+RetentionDays=30
+ApiPort=7443
+MediaPort=7081
+PeerPort=7444
+Firewall=1
+ClientCidrs=192.168.10.0/24
+CameraCidrs=192.168.20.0/24
+; 인증서: self · pfx(TlsPfx · PfxPasswordFile) · pem(TlsCert · TlsKey) · csr
+TlsMode=self
+TlsSan=nvr01.example.local, 192.168.10.10
+AdminUser=admin
+AdminMustChange=1
+KeyProvider=dpapi-machine
+; 조용한 설치는 에스크로를 하지 않는다 — 설치 뒤 관리자 콘솔에서 nvr-server keys escrow-export 를 실행한다
+EscrowDir=
+; 이중화(ha-first · ha-join · witness): NodeName · Priority · Peers · Witness · AutoFailback · JoinTokenFile
+NodeName=
+Priority=100
+Peers=
+Witness=
+AutoFailback=0
+NtpServers=time.windows.com
+MgmtIps=192.168.10.5
+LogLevel=info
+; 업그레이드 · 재설치에서 1(기본)이면 기존 설정을 그대로 두고, 0 이면 위 값으로 다시 적용한다
+KeepSettings=1
