@@ -100,10 +100,16 @@ std::string digestChallenge(const httplib::Response& r) {
 SoapResult toResult(const httplib::Result& r) {
   SoapResult out;
   if (!r) {
-    out.error = "연결 실패: " + httplib::to_string(r.error());
+    out.error = r.error() == httplib::Error::ExceedMaxPayloadSize ? "응답 본문이 상한(1 MiB)을 넘는다"
+                                                                   : "연결 실패: " + httplib::to_string(r.error());
     return out;
   }
   out.http_status = r->status;
+  // 파서들(xml.h 의 findAll 등)은 재귀로 내려가므로 깊이 · 개수를 넘는 본문은 아예 넘기지 않는다.
+  if (!withinXmlLimits(r->body)) {
+    out.error = "HTTP " + std::to_string(r->status) + " 응답 XML 이 상한(깊이 64 · 요소 100,000)을 넘는다";
+    return out;
+  }
   out.body = r->body;
   out.fault = parseFault(r->body);
   out.ok = r->status == 200 && !out.fault;
@@ -172,6 +178,24 @@ std::string createdNow(int64_t time_offset_ms) {
   // isoUtc 는 마이크로초 6자리 — 밀리초까지만 받는 카메라가 있어 3자리로 자른다.
   std::string iso = nvr::isoUtc(nvr::nowUs() + time_offset_ms * 1000);
   return iso.substr(0, 23) + "Z";
+}
+
+bool withinXmlLimits(std::string_view text) {
+  // pugixml 의 파싱 · traverse 는 반복문이라 깊은 문서에서도 스택을 쓰지 않는다. depth() 는 루트 요소가 0 이다.
+  struct Walker : pugi::xml_tree_walker {
+    size_t elements = 0;
+    bool over = false;
+    bool for_each(pugi::xml_node& n) override {
+      if (n.type() != pugi::node_element) return true;
+      over = ++elements > kMaxXmlElements || static_cast<size_t>(depth()) + 1 > kMaxXmlDepth;
+      return !over;
+    }
+  };
+  pugi::xml_document doc;
+  doc.load_buffer(text.data(), text.size());
+  Walker w;
+  doc.traverse(w);
+  return !w.over;
 }
 
 std::optional<SoapFault> parseFault(std::string_view text) {
@@ -250,6 +274,8 @@ SoapResult SoapClient::call(const std::string& url, const std::string& body_xml,
   cli.set_connection_timeout(sec);
   cli.set_read_timeout(sec);
   cli.set_write_timeout(sec);
+  // 받는 중에 끊는다(Content-Length 가 크면 읽기 전에) — 다 받은 뒤에 재면 카메라가 보내는 만큼 메모리를 쓴다.
+  cli.set_payload_max_length(kMaxSoapBytes);
   auto post = [&](const std::string& envelope, const httplib::Headers& headers) {
     return cli.Post(u->path, headers, envelope, "application/soap+xml; charset=utf-8");
   };

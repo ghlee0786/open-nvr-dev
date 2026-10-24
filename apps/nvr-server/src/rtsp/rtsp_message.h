@@ -28,6 +28,12 @@ struct RtspMessage {
 
 bool iequals(std::string_view a, std::string_view b);
 
+// 받는 RTSP 메시지 상한(PRD R23): 시작 줄 + 헤더(끝 빈 줄 포함) 16 KiB · 헤더 100개(이어지는 줄은 앞 헤더에 붙는다) ·
+// 본문(SDP) 64 KiB. 넘으면 StreamParser 가 Error — 그 시도를 실패로 끝낸다.
+inline constexpr size_t kMaxRtspHead = 16 * 1024;
+inline constexpr size_t kMaxRtspHeaders = 100;
+inline constexpr size_t kMaxRtspBody = 64 * 1024;
+
 class StreamParser {
  public:
   enum class Item { NeedMore, Message, Interleaved, Error };
@@ -45,7 +51,7 @@ class StreamParser {
   }
 
   // 다음 항목. Message 면 message(), Interleaved 면 channel() · payload() 를 본다.
-  // payload() 는 다음 next · prepare · feed 전까지만 유효하다. Error 는 헤더가 너무 길 때이고 그 뒤로 계속 Error 다.
+  // payload() 는 다음 next · prepare · feed 전까지만 유효하다. Error 는 위 상한을 넘을 때이고 그 뒤로 계속 Error 다.
   Item next();
   const RtspMessage& message() const { return msg_; }
   uint8_t channel() const { return channel_; }

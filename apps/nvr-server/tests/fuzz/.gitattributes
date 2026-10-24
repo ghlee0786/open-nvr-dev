@@ -1,0 +1,2 @@
+# 씨앗 코퍼스는 바이트 그대로 둔다 — core.autocrlf 가 RTSP · SDP 의 CRLF 나 NUL 없는 .bin 의 0D 0A 를 바꾸지 않게.
+*/corpus/** -text
