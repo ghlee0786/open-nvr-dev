@@ -1,0 +1,31 @@
+{
+  "name": "s0-console-lock",
+  "description": "S1-18 조작 잠금 덮개: lock.console → 띠(영상 유지) · 덮개 밖 조작 막힘 → 해제(서버에 없으면 서버 준비 중 · 다시 로그인)",
+  "steps": [
+    { "note": "로그인", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "cmd": "wait", "objectName": "livePage", "timeout_ms": 10000 },
+    { "note": "영상이 그려질 때까지", "pause": 6000 },
+    { "note": "조작 잠금", "cmd": "invoke", "intent": "lock.console" },
+    { "cmd": "wait", "objectName": "S1-18", "timeout_ms": 5000 },
+    { "cmd": "state", "objectName": "livePage", "expect": { "visible": true } },
+    { "cmd": "grab", "window": true, "path": "console-lock.png" },
+    { "cmd": "click", "objectName": "S1-18-open" },
+    { "cmd": "wait", "objectName": "S1-18-password", "timeout_ms": 5000 },
+    { "cmd": "type", "objectName": "S1-18-password", "text": "${password}" },
+    { "cmd": "click", "objectName": "S1-18-unlock" },
+    { "note": "지금 서버에는 해제가 없다 → 서버 준비 중", "cmd": "wait", "objectName": "S1-18", "property": "screenState", "value": "server_pending", "timeout_ms": 10000 },
+    { "cmd": "grab", "window": true, "path": "console-after-unlock.png" },
+    { "note": "다시 로그인으로 빠져나온다", "cmd": "click", "objectName": "S1-18-relogin" },
+    { "cmd": "wait", "objectName": "loginUser", "timeout_ms": 10000 },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "cmd": "wait", "objectName": "S1-18", "property": "visible", "value": false, "timeout_ms": 10000 },
+    { "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 }
+  ],
+  "compare": [{ "board": "S1", "image": "console-lock.png" }]
+}
