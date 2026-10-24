@@ -1,0 +1,91 @@
+#pragma once
+// 동작 · 단축키(계약 11, PRD R10). 동작마다 QAction 하나(objectName = id)를 만들어 보관한다.
+// 단축키가 실제로 눌리려면 조립(c11)이 창에 addAction 해야 한다 — 레지스트리는 위젯을 모른다.
+// 충돌 = 같은 키가 같은 범위에 있거나 한쪽이 Global. 비전역 범위끼리는 같은 키를 써도 된다(Ctrl+1 그리드 · PTZ 프리셋).
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <QHash>
+#include <QKeySequence>
+#include <QList>
+#include <QObject>
+#include <QPair>
+#include <QSet>
+#include <QString>
+#include <QStringList>
+
+class QAction;
+
+namespace nvr::client::actions {
+
+// 순서가 우선순위다: 비전역 범위 여럿이 함께 켜져 같은 키를 쓰면 뒤쪽(더 좁은 상황) 범위가 키를 갖는다.
+enum class Scope { Global, Grid, Live, Playback, Ptz, Alarm };
+
+// 전역 · 그리드 · 라이브 · 재생 · PTZ · 알람
+QString scopeName(Scope scope);
+
+struct ActionDef {
+  QString id, name;
+  QKeySequence default_key;
+  Scope scope = Scope::Global;
+};
+
+class ActionRegistry : public QObject {
+  Q_OBJECT
+ public:
+  explicit ActionRegistry(QObject* parent = nullptr);
+
+  // QAction(objectName=id · text=name · shortcut=유효 키)을 만든다. Global 은 ApplicationShortcut, 나머지는
+  // WindowShortcut. 이미 있는 id 면 새로 만들지 않고 있던 것을 돌려준다.
+  QAction* add(const ActionDef& def);
+  QAction* action(const QString& id) const;
+  // 등록 순서. default_key 는 등록한 기본 키 그대로다 — 지금 키는 key(id).
+  QList<ActionDef> all() const;
+  // 사용자 키가 있으면 그것, 없으면 기본 키. 모르는 id 면 빈 키.
+  QKeySequence key(const QString& id) const;
+
+  // 빈 키 = 키 없음. 모르는 id · 충돌이면 false(충돌이면 *conflict_with = 상대 id). 기본 키와 같으면 덮어쓰기를 지운다.
+  bool setUserKey(const QString& id, const QKeySequence& key, QString* conflict_with = nullptr);
+  void resetUserKey(const QString& id);
+  // → layout.shortcuts. id → QKeySequence::PortableText("Ctrl+Shift+L"), 키 없음은 "".
+  std::map<std::string, std::string> userOverrides() const;
+  // 지금 덮어쓰기를 모두 버리고 overrides 로 바꾼다. 모르는 id · 잘못된 키 · 충돌은 건너뛰고 그 id 목록을 돌려준다.
+  QStringList applyUserOverrides(const std::map<std::string, std::string>& overrides);
+  // 지금 키로 충돌하는 쌍(등록 순서). add 는 충돌을 막지 않으므로 기본 키끼리의 충돌도 여기 나온다.
+  QList<QPair<QString, QString>> conflicts() const;
+
+  // Global 은 늘 켜져 있다(넣지 않아도 된다). 범위 밖 동작은 setEnabled(false), 켜진 비전역 범위끼리 같은 키면
+  // Scope 순서가 앞인 쪽의 단축키를 떼어 모호한 단축키가 생기지 않게 한다(key() 는 그대로).
+  void setActiveScopes(QSet<Scope> scopes);
+  QSet<Scope> activeScopes() const { return active_; }
+
+  // 단축키 도움말(F1) 데이터 — 범위 순서대로, 동작이 있는 범위만. 제목은 scopeName.
+  QList<QPair<QString, QList<ActionDef>>> groupedByScope() const;
+
+ signals:
+  void keysChanged();
+
+ private:
+  struct Entry {
+    ActionDef def;
+    QAction* action = nullptr;
+    std::optional<QKeySequence> user;
+  };
+  QKeySequence effective(int index) const;
+  // keys[i] 를 각 동작의 키로 볼 때 index 의 key 와 충돌하는 첫 동작, 없으면 -1
+  int findConflict(int index, const QKeySequence& key, const std::vector<QKeySequence>& keys) const;
+  std::vector<QKeySequence> effectiveKeys() const;
+  // 활성 상태 · 단축키를 QAction 에 다시 반영한다
+  void applyState();
+
+  std::vector<Entry> entries_;
+  QHash<QString, int> index_;
+  QSet<Scope> active_;
+};
+
+// 계약 11 의 동작 id 전부를 한국어 이름 · R10 기본 키와 함께 등록한다.
+void registerDefaults(ActionRegistry& registry);
+
+}  // namespace nvr::client::actions

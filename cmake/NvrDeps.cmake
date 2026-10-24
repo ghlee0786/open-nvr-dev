@@ -1,6 +1,7 @@
 # nvr-deps 폴더를 찾는다: -DNVR_DEPS=… → 환경 변수 NVR_DEPS → 소스 폴더에서 위로 올라가며 nvr-deps.
 # (하네스 작업은 <저장소>/.harness-worktrees/<id> 에서 돌므로 위로 찾아야 같은 폴더를 쓴다.)
-# 구성: <deps>/vcpkg · <deps>/Qt/<ver>/msvc2022_64 · <deps>/ffmpeg(include · lib · bin) · <deps>/mediamtx
+# 구성: <deps>/vcpkg · <deps>/Qt/<ver>/msvc2022_64(Linux 는 gcc_64) · <deps>/ffmpeg(include · lib · bin) · <deps>/mediamtx
+# CI 와 새 PC 는 scripts/ci/setup-deps.ps1 · setup-deps.sh 로 이 배치를 만든다(docs/ci/README.md).
 if(NOT NVR_DEPS AND DEFINED ENV{NVR_DEPS})
   set(NVR_DEPS "$ENV{NVR_DEPS}")
 endif()
@@ -21,7 +22,13 @@ if(NVR_DEPS AND NOT CMAKE_TOOLCHAIN_FILE AND EXISTS "${NVR_DEPS}/vcpkg/scripts/b
 endif()
 
 if(NVR_DEPS)
-  file(GLOB _qt_dirs "${NVR_DEPS}/Qt/6.*/msvc2022_64")
+  # project() 앞이라 WIN32 가 아직 없다 — 호스트로 고른다(교차 컴파일은 하지 않는다).
+  if(CMAKE_HOST_WIN32)
+    set(_qt_arch msvc2022_64)
+  else()
+    set(_qt_arch gcc_64)
+  endif()
+  file(GLOB _qt_dirs "${NVR_DEPS}/Qt/6.*/${_qt_arch}")
   if(_qt_dirs)
     list(SORT _qt_dirs)
     list(GET _qt_dirs -1 NVR_QT_DIR)
@@ -39,10 +46,19 @@ function(nvr_import_ffmpeg)
   endif()
   foreach(lib avcodec avformat avutil swscale swresample)
     add_library(FFmpeg::${lib} SHARED IMPORTED GLOBAL)
-    file(GLOB _dll "${NVR_FFMPEG_DIR}/bin/${lib}-*.dll")
+    if(WIN32)
+      file(GLOB _dll "${NVR_FFMPEG_DIR}/bin/${lib}-*.dll")
+      set_target_properties(FFmpeg::${lib} PROPERTIES
+        IMPORTED_IMPLIB "${NVR_FFMPEG_DIR}/lib/${lib}.lib"
+        IMPORTED_LOCATION "${_dll}")
+    else()
+      # lib<이름>.so 는 판 붙은 파일로의 심볼릭 링크다. 링크된 파일에는 SONAME(lib<이름>.so.<판>)이 기록된다.
+      # 빌드 트리 RUNPATH 의 이 lib 폴더로 링크 때는 avcodec → swresample 같은 간접 의존도 찾지만, 실행 때는
+      # RUNPATH 가 간접 의존에 쓰이지 않고 BtbN .so 에는 RUNPATH 가 없어 LD_LIBRARY_PATH 가 필요하다(scripts/check.sh).
+      set_target_properties(FFmpeg::${lib} PROPERTIES
+        IMPORTED_LOCATION "${NVR_FFMPEG_DIR}/lib/lib${lib}.so")
+    endif()
     set_target_properties(FFmpeg::${lib} PROPERTIES
-      IMPORTED_IMPLIB "${NVR_FFMPEG_DIR}/lib/${lib}.lib"
-      IMPORTED_LOCATION "${_dll}"
       INTERFACE_INCLUDE_DIRECTORIES "${NVR_FFMPEG_DIR}/include")
   endforeach()
 endfunction()

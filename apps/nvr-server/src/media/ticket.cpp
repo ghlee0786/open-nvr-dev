@@ -31,7 +31,10 @@ std::optional<std::vector<uint8_t>> unb64url(std::string_view in) {
     c = c == '-' ? '+' : c == '_' ? '/' : c;
   }
   while (s.size() % 4) s.push_back('=');
-  return nvr::base64Decode(s);
+  auto out = nvr::base64Decode(s);
+  // 정규형만 받는다 — 마지막 글자의 버려지는 비트만 바꾼 변형이 같은 바이트로 풀려 통과하지 않게
+  if (out && b64url(*out) != in) return std::nullopt;
+  return out;
 }
 
 std::array<uint8_t, 32> mac(std::span<const uint8_t> key, std::string_view msg) {

@@ -1,4 +1,4 @@
-# 저장소 검사: 구성 → 빌드(Release) → ctest. 하네스의 test_command 이자 사람이 돌리는 검사.
+﻿# 저장소 검사: 구성 → 빌드(Release) → ctest. 하네스의 test_command 이자 사람이 돌리는 검사.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 [-BuildDir build/check] [-Config Release]
 param(
   [string]$BuildDir = "build/check",

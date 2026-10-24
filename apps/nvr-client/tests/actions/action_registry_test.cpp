@@ -1,0 +1,181 @@
+// src/actions ActionRegistry 시험 — 기본 등록 · R10 키 · 충돌 규칙 · 덮어쓰기 왕복 · 범위 전환
+#include <QAction>
+#include <QSignalSpy>
+#include <gtest/gtest.h>
+
+#include "actions/action_registry.h"
+
+using namespace nvr::client::actions;
+
+namespace {
+
+QKeySequence k(const char* portable) { return QKeySequence::fromString(QLatin1StringView(portable)); }
+
+QString portable(const QKeySequence& key) { return key.toString(QKeySequence::PortableText); }
+
+struct Defaults : ::testing::Test {
+  void SetUp() override { registerDefaults(reg); }
+  ActionRegistry reg;
+};
+
+}  // namespace
+
+TEST_F(Defaults, AllContractIdsWithR10Keys) {
+  // 전역 11 · 그리드 34 · 라이브 5 · 재생 19 · PTZ 15 · 알람 2
+  EXPECT_EQ(reg.all().size(), 86);
+  EXPECT_TRUE(reg.conflicts().isEmpty());
+
+  EXPECT_EQ(portable(reg.key("app.palette")), "Ctrl+K");
+  EXPECT_EQ(portable(reg.key("workspace.live")), "Ctrl+Shift+L");
+  EXPECT_EQ(portable(reg.key("grid.layout.4x4")), "Ctrl+4");
+  EXPECT_EQ(portable(reg.key("tab.goto.3")), "Alt+3");
+  EXPECT_EQ(portable(reg.key("app.fullscreen")), "F11");
+  EXPECT_EQ(portable(reg.key("playback.toggle")), "Space");
+  EXPECT_EQ(reg.key("ptz.up"), QKeySequence(Qt::KeypadModifier | Qt::Key_8));
+  EXPECT_EQ(portable(reg.key("ptz.up")), "Num+8");
+  EXPECT_EQ(portable(reg.key("ptz.preset.9")), "Ctrl+9");
+  EXPECT_EQ(portable(reg.key("window.detach.next")), "Ctrl+Shift+Right");
+  EXPECT_TRUE(reg.key("alarm.ack_all").isEmpty());
+  EXPECT_TRUE(reg.key("없는.동작").isEmpty());
+
+  QAction* palette = reg.action("app.palette");
+  ASSERT_NE(palette, nullptr);
+  EXPECT_EQ(palette->objectName(), "app.palette");
+  EXPECT_EQ(palette->text(), "명령 팔레트");
+  EXPECT_EQ(palette->shortcut(), k("Ctrl+K"));
+  EXPECT_EQ(palette->shortcutContext(), Qt::ApplicationShortcut);
+  EXPECT_EQ(reg.action("grid.merge")->shortcutContext(), Qt::WindowShortcut);
+  for (const ActionDef& d : reg.all()) EXPECT_FALSE(d.name.isEmpty()) << d.id.toStdString();
+}
+
+TEST_F(Defaults, GroupedByScopeForHelp) {
+  const auto groups = reg.groupedByScope();
+  ASSERT_EQ(groups.size(), 6);
+  EXPECT_EQ(groups[0].first, "전역");
+  EXPECT_EQ(groups[4].first, "PTZ");
+  EXPECT_EQ(groups[0].second.size(), 11);
+  EXPECT_EQ(groups[1].second.size(), 34);
+  EXPECT_EQ(groups[5].second.size(), 2);
+  qsizetype total = 0;
+  for (const auto& g : groups) total += g.second.size();
+  EXPECT_EQ(total, reg.all().size());
+}
+
+TEST_F(Defaults, SameScopeConflictRejected) {
+  QSignalSpy spy(&reg, &ActionRegistry::keysChanged);
+  QString other;
+  EXPECT_FALSE(reg.setUserKey("tab.new", k("Ctrl+W"), &other));
+  EXPECT_EQ(other, "tab.close");
+  EXPECT_EQ(reg.key("tab.new"), k("Ctrl+T"));
+  EXPECT_EQ(spy.size(), 0);
+  EXPECT_FALSE(reg.setUserKey("없는.동작", k("Ctrl+Q")));
+}
+
+TEST_F(Defaults, GlobalClashesWithEveryScope) {
+  QString other;
+  EXPECT_FALSE(reg.setUserKey("live.snapshot", k("Ctrl+K"), &other));
+  EXPECT_EQ(other, "app.palette");
+  EXPECT_FALSE(reg.setUserKey("app.lock", k("S"), &other));
+  EXPECT_EQ(other, "live.snapshot");
+  EXPECT_FALSE(reg.setUserKey("theme.toggle", k("Ctrl+M"), &other));
+  EXPECT_EQ(other, "grid.merge");
+}
+
+TEST_F(Defaults, DifferentNonGlobalScopesMayShareKey) {
+  QSignalSpy spy(&reg, &ActionRegistry::keysChanged);
+  EXPECT_TRUE(reg.setUserKey("live.snapshot", k("Ctrl+1")));  // 그리드 · PTZ 의 Ctrl+1 과 범위가 다르다
+  EXPECT_EQ(reg.key("live.snapshot"), k("Ctrl+1"));
+  EXPECT_EQ(spy.size(), 1);
+  EXPECT_TRUE(reg.conflicts().isEmpty());
+  // 빈 키 = 키 없음
+  EXPECT_TRUE(reg.setUserKey("tab.close", QKeySequence()));
+  EXPECT_TRUE(reg.key("tab.close").isEmpty());
+  EXPECT_TRUE(reg.setUserKey("tab.new", k("Ctrl+W")));  // 비운 키는 다시 쓸 수 있다
+}
+
+TEST_F(Defaults, OverridesRoundTrip) {
+  ASSERT_TRUE(reg.setUserKey("tab.close", QKeySequence()));
+  ASSERT_TRUE(reg.setUserKey("tree.search", k("Ctrl+Shift+Alt+F")));
+  ASSERT_TRUE(reg.setUserKey("ptz.up", k("Ctrl+Up")));
+  ASSERT_TRUE(reg.setUserKey("live.zoom", k("Z")));  // 기본 키와 같으면 덮어쓰기가 아니다
+  const auto saved = reg.userOverrides();
+  const std::map<std::string, std::string> expected{
+      {"ptz.up", "Ctrl+Up"}, {"tab.close", ""}, {"tree.search", "Ctrl+Alt+Shift+F"}};
+  EXPECT_EQ(saved, expected);
+
+  ActionRegistry other;
+  registerDefaults(other);
+  QSignalSpy spy(&other, &ActionRegistry::keysChanged);
+  EXPECT_TRUE(other.applyUserOverrides(saved).isEmpty());
+  EXPECT_EQ(spy.size(), 1);
+  EXPECT_EQ(other.userOverrides(), saved);
+  EXPECT_TRUE(other.key("tab.close").isEmpty());
+  EXPECT_EQ(other.key("ptz.up"), k("Ctrl+Up"));
+  EXPECT_EQ(other.action("tree.search")->shortcut(), k("Ctrl+Shift+Alt+F"));
+
+  // 바꿔 넣으면 앞의 덮어쓰기는 사라진다. 두 동작의 키 맞바꾸기도 받아들인다.
+  EXPECT_TRUE(other.applyUserOverrides({{"tab.new", "Ctrl+W"}, {"tab.close", "Ctrl+T"}}).isEmpty());
+  EXPECT_EQ(other.key("ptz.up"), QKeySequence(Qt::KeypadModifier | Qt::Key_8));
+  EXPECT_EQ(other.key("tab.new"), k("Ctrl+W"));
+  EXPECT_EQ(other.key("tab.close"), k("Ctrl+T"));
+}
+
+TEST_F(Defaults, InvalidOverridesIgnored) {
+  const QStringList ignored = reg.applyUserOverrides({
+      {"no.such.action", "Ctrl+Q"},
+      {"tab.rename", "Ctrl+Nope"},     // 모르는 키 이름
+      {"tab.new", "Ctrl+W"},           // tab.close 와 같은 범위 충돌
+      {"live.audio", "Ctrl+Shift+L"},  // 전역 workspace.live 와 충돌
+      {"grid.merge", "Ctrl+Alt+M"},    // 이것만 받아들인다
+  });
+  EXPECT_EQ(QSet<QString>(ignored.begin(), ignored.end()),
+            (QSet<QString>{"no.such.action", "tab.rename", "tab.new", "live.audio"}));
+  EXPECT_EQ(reg.key("grid.merge"), k("Ctrl+Alt+M"));
+  EXPECT_EQ(reg.key("tab.rename"), k("F2"));
+  EXPECT_EQ(reg.key("tab.new"), k("Ctrl+T"));
+  EXPECT_EQ(reg.key("live.audio"), k("A"));
+  EXPECT_EQ(reg.userOverrides(), (std::map<std::string, std::string>{{"grid.merge", "Ctrl+Alt+M"}}));
+  EXPECT_TRUE(reg.conflicts().isEmpty());
+}
+
+TEST_F(Defaults, ResetUserKey) {
+  ASSERT_TRUE(reg.setUserKey("tab.rename", k("Ctrl+F2")));
+  QSignalSpy spy(&reg, &ActionRegistry::keysChanged);
+  reg.resetUserKey("tab.rename");
+  EXPECT_EQ(reg.key("tab.rename"), k("F2"));
+  EXPECT_EQ(reg.action("tab.rename")->shortcut(), k("F2"));
+  EXPECT_TRUE(reg.userOverrides().empty());
+  EXPECT_EQ(spy.size(), 1);
+  reg.resetUserKey("tab.rename");  // 덮어쓰기가 없으면 아무 일도 없다
+  EXPECT_EQ(spy.size(), 1);
+}
+
+TEST_F(Defaults, ActiveScopesEnableAndDisambiguate) {
+  // 처음엔 전역만 켜져 있다
+  EXPECT_TRUE(reg.action("app.palette")->isEnabled());
+  EXPECT_FALSE(reg.action("grid.layout.1x1")->isEnabled());
+  EXPECT_FALSE(reg.action("ptz.preset.1")->isEnabled());
+
+  reg.setActiveScopes({Scope::Grid});
+  EXPECT_TRUE(reg.action("grid.layout.1x1")->isEnabled());
+  EXPECT_EQ(reg.action("grid.layout.1x1")->shortcut(), k("Ctrl+1"));
+  EXPECT_FALSE(reg.action("ptz.preset.1")->isEnabled());
+  EXPECT_TRUE(reg.action("app.fullscreen")->isEnabled());
+
+  // 그리드 + PTZ 가 함께 켜지면 Ctrl+1 은 PTZ 프리셋만 갖는다(그리드 동작은 켜져 있지만 단축키를 뗀다)
+  reg.setActiveScopes({Scope::Grid, Scope::Ptz});
+  EXPECT_TRUE(reg.action("grid.layout.1x1")->isEnabled());
+  EXPECT_TRUE(reg.action("grid.layout.1x1")->shortcut().isEmpty());
+  EXPECT_EQ(reg.key("grid.layout.1x1"), k("Ctrl+1"));
+  EXPECT_EQ(reg.action("ptz.preset.1")->shortcut(), k("Ctrl+1"));
+  EXPECT_EQ(reg.action("grid.merge")->shortcut(), k("Ctrl+M"));
+
+  // 키를 바꾸면 다시 계산한다
+  ASSERT_TRUE(reg.setUserKey("ptz.preset.1", k("Ctrl+Alt+1")));
+  EXPECT_EQ(reg.action("grid.layout.1x1")->shortcut(), k("Ctrl+1"));
+
+  reg.setActiveScopes({Scope::Playback});
+  EXPECT_FALSE(reg.action("grid.layout.1x1")->isEnabled());
+  EXPECT_TRUE(reg.action("playback.toggle")->isEnabled());
+  EXPECT_EQ(reg.activeScopes(), QSet<Scope>{Scope::Playback});
+}

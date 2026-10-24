@@ -1,0 +1,71 @@
+# 야간 검사: 매일 한 번(한국 시간 03:00) 기본 브랜치에서 ci.yml 과 같은 검사(ctest 전체)를 돌리고,
+# 장시간 · 퍼징 대상이 생기면 그 뒤에 붙인다. 손으로도 돌릴 수 있다(Actions → nightly → Run workflow).
+# schedule 은 기본 브랜치의 이 파일로만 돈다. 비공개 저장소는 Actions 사용 분을 쓴다 — docs/ci/README.md.
+name: nightly
+
+on:
+  schedule:
+    - cron: "0 18 * * *" # UTC 18:00 = KST 03:00
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: nightly (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # Linux 이식 완료 후 제거 — ci.yml 과 함께 지운다.
+    continue-on-error: ${{ matrix.os == 'ubuntu-24.04' }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 의존 준비
+        id: deps
+        uses: ./.github/actions/setup-deps
+
+      - name: check(Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1
+
+      - name: check(Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash scripts/check.sh
+
+      # 장시간 · 퍼징 대상 자리 — 아직 main 에 없다. 생기면(예: 부하 시험 라벨 `load`, 퍼징 대상) 별도 빌드 폴더로
+      # 구성해 붙인다. 예:
+      #   - name: 장시간 시험
+      #     shell: bash
+      #     run: |
+      #       cmake -S . -B build/nightly -G Ninja -DCMAKE_BUILD_TYPE=Release -DNVR_LOAD_TESTS=ON
+      #       cmake --build build/nightly --parallel
+      #       ctest --test-dir build/nightly -L load --output-on-failure --timeout 3600
+
+      - name: vcpkg 바이너리 캐시 저장
+        if: always() && steps.deps.outputs.vcpkg-cache-hit != 'true' && steps.deps.outputs.vcpkg-cache-key != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vcpkg-bin
+          key: ${{ steps.deps.outputs.vcpkg-cache-key }}
+
+      - name: ctest 로그
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-ctest-logs-${{ matrix.os }}
+          path: build/**/Testing/Temporary/*.log
+          if-no-files-found: ignore
+          retention-days: 14
