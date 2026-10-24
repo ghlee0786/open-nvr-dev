@@ -9,8 +9,12 @@ endif()
 set(_sc_script ${CMAKE_CURRENT_SOURCE_DIR}/supply_chain_test.ps1)
 set(_sc_cases
   sbom_fields sbom_components sbom_missing_field
-  vuln_gate_fail vuln_vex_pass vuln_no_scanner vex_repo_valid
-  configuration_forbidden configuration_table)
+  vuln_gate_fail vuln_vex_pass vuln_no_scanner vex_repo_valid)
+# 출시 형상 표 · 실제 빌드 트리 SBOM 은 Windows 출시물(.exe · .dll · .pdb · Authenticode)을 검사한다 — 출시 구성은
+# Windows 이고 Linux 패키지용 검사는 Linux 패키징 때 더한다.
+if(WIN32)
+  list(APPEND _sc_cases configuration_forbidden configuration_table)
+endif()
 set(_sc_tests)
 foreach(case IN LISTS _sc_cases)
   add_test(NAME supply_chain.${case}
@@ -20,7 +24,7 @@ foreach(case IN LISTS _sc_cases)
 endforeach()
 
 # 이 빌드 트리의 실제 vcpkg 산출물 + deps/sbom — cpe-map.json 이 실제 포트를 덮고 필드 누락이 없는지 본다.
-if(TARGET nvr-server)
+if(WIN32 AND TARGET nvr-server)
   set(_sc_qt_args)
   file(GLOB _sc_qt_sbom LIST_DIRECTORIES true "${NVR_DEPS}/Qt/6.*/msvc2022_64/sbom")
   if(_sc_qt_sbom)
