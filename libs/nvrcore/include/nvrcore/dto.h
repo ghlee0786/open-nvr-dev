@@ -110,14 +110,6 @@ struct ClusterInfo {
 
 struct LoginRequest {
   std::string user, password;
-  bool force = false;  // 같은 계정의 세션이 있으면(409 session_exists) 끊고 새로 만든다
-};
-
-// 로그인한 세션의 종류와 유휴 잠금 규칙(PRD R8.6)
-struct LoginSession {
-  std::string kind;  // mgmt(관리 권한을 하나라도 가진 세션) · work
-  int idle_s = 0;
-  std::string lock_mode;  // screen · operation
 };
 
 struct LoginResponse {
@@ -126,8 +118,6 @@ struct LoginResponse {
   std::vector<std::string> permissions;  // 전역 권한
   ClusterInfo cluster;
   bool must_change_password = false;
-  LoginSession session;
-  bool password_expired = false;
 };
 
 struct Event {
@@ -162,8 +152,6 @@ void to_json(nlohmann::json& j, const ClusterInfo& v);
 void from_json(const nlohmann::json& j, ClusterInfo& v);
 void to_json(nlohmann::json& j, const LoginRequest& v);
 void from_json(const nlohmann::json& j, LoginRequest& v);
-void to_json(nlohmann::json& j, const LoginSession& v);
-void from_json(const nlohmann::json& j, LoginSession& v);
 void to_json(nlohmann::json& j, const LoginResponse& v);
 void from_json(const nlohmann::json& j, LoginResponse& v);
 void to_json(nlohmann::json& j, const Event& v);
@@ -199,7 +187,7 @@ inline constexpr uint32_t LIVE = 1, PLAYBACK = 2, EXPORT = 4, PTZ = 8, AUDIO = 1
 inline const std::vector<std::string> kGlobalAll = {
     "system.config", "user.manage", "role.manage", "camera.manage", "camera.discover",
     "region.manage", "group.manage", "storage.manage", "event.rule.manage", "audit.view",
-    "cluster.manage", "layout.publish", "export.approve", "request.manage",
+    "cluster.manage", "layout.publish", "export.approve",
 };
 
 }  // namespace nvr::perm

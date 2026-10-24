@@ -15,129 +15,62 @@ namespace dto = nvr::dto;
 
 namespace {
 
-struct Failure {
-  int status;
-  const char* message;
-};
-
-// 인증 실패 코드의 HTTP 상태 · 안내 문구(오류 코드 표)
-Failure failureOf(const std::string& code) {
-  if (code == "invalid_credentials") return {401, "사용자 이름 또는 비밀번호가 틀렸다"};
-  if (code == "account_locked") return {423, "인증 실패가 많아 계정이 잠겼다. 잠시 뒤 다시 시도한다"};
-  if (code == "account_disabled") return {403, "사용할 수 없는 계정이다"};
-  if (code == "mgmt_ip_not_registered") return {403, "등록된 관리 단말에서만 로그인할 수 있다"};
-  if (code == "ip_not_allowed") return {403, "이 주소에서는 로그인할 수 없다"};
-  if (code == "session_exists") return {409, "이 계정은 이미 로그인돼 있다. 끊고 새로 들어오려면 force 로 다시 보낸다"};
-  if (code == "rate_limited") return {429, "시도가 너무 잦다. 잠시 뒤 다시 시도한다"};
-  if (code == "weak_password") return {400, "비밀번호가 조합 규칙을 어긴다"};
-  return {401, "로그인이 필요하다"};
-}
-
-void sendFailure(Response& res, const std::string& code, const json& details) {
-  const auto f = failureOf(code);
-  if (code == "rate_limited" && details.is_object() && details.contains("retry_after_s"))
-    res.set_header("Retry-After", std::to_string(details["retry_after_s"].get<int64_t>()));
-  sendError(res, f.status, code, f.message, details);
-}
-
-void record(const RouteContext& d, const Request& req, const std::string& action, const std::string& user_id,
-            const std::string& username, const std::string& target, const std::string& result = "ok",
-            const std::string& reason = {}) {
-  if (!d.audit) return;
-  auth::AuditEvent e;
-  e.action = action;
-  e.user_id = user_id;
-  e.username = username;
-  e.ip = req.remote_addr;
-  e.target = target;
-  e.result = result;
-  e.reason = reason;
-  d.audit->write(e);
-}
-
-// 감사 카탈로그의 auth.login 사유 코드
-std::string loginReason(const std::string& code) {
-  if (code == "account_locked") return "locked";
-  if (code == "account_disabled") return "disabled";
-  if (code == "mgmt_ip_not_registered") return "mgmt_ip";
-  return code;
+const char* loginFailMessage(const std::string& code) {
+  if (code == "locked") return "로그인 실패가 많아 계정이 잠겼다. 잠시 뒤 다시 시도한다";
+  if (code == "disabled") return "사용할 수 없는 계정이다";
+  if (code == "ip_not_allowed") return "이 주소에서는 로그인할 수 없다";
+  if (code == "session_limit") return "동시 로그인 수를 넘었다";
+  return "로그인할 수 없다";
 }
 
 }  // namespace
 
 void registerAuthRoutes(ApiServer& api, RouteContext& d) {
-  // 계정 잠금 · 유휴 잠금 · 시간 만료처럼 요청 밖에서 생기는 감사도 같은 감사 로그로 쓴다.
-  if (d.auth && d.audit) d.auth->setAudit(d.audit);
-
   api.publicRoute("POST", "/api/v1/auth/login", [&d](const Request& req, Response& res) {
     auto in = body(req).get<dto::LoginRequest>();
-    auto r = d.auth->login(auth::LoginAttempt{in.user, in.password, req.remote_addr, in.force});
+    std::string err;
+    auto r = d.auth->login(in.user, in.password, req.remote_addr, &err);
     if (!r) {
-      record(d, req, "auth.login", "", in.user, in.user, r.error == "invalid_credentials" ? "failed" : "denied",
-             loginReason(r.error));
-      return sendFailure(res, r.error, r.details);
+      d.audit->write("", in.user, "auth.login_failed", in.user, err, req.remote_addr);
+      if (err == "invalid_credentials")
+        return sendError(res, 401, "unauthorized", "사용자 이름 또는 비밀번호가 틀렸다");
+      return sendError(res, 403, "forbidden", loginFailMessage(err));
     }
-    const auto& p = r.principal;
-    for (const auto& sid : r.replaced) record(d, req, "session.replace", p.user_id, p.username, sid, "ok", "force");
-    const auto pol = d.auth->policy();
+    auto& [token, p] = *r;
     dto::LoginResponse out;
-    out.token = r.token;
+    out.token = token;
     out.user = db::UserRepo(*d.db).get(p.user_id).value_or(dto::User{});
     out.permissions = p.global;
     if (d.cluster) out.cluster.nodes = d.cluster->nodes();
     if (out.cluster.nodes.empty())
       out.cluster.nodes.push_back({"local", "http://" + req.get_header_value("Host"), "", "active"});
-    out.must_change_password = p.must_change_password;
-    out.session = {p.session_kind, p.session_kind == "mgmt" ? pol.mgmt_idle_s : pol.work_idle_s, p.lock_mode};
-    out.password_expired = r.password_expired;
-    record(d, req, "auth.login", p.user_id, p.username, in.user);
+    out.must_change_password = out.user.must_change_password;
+    d.audit->write(p.user_id, p.username, "auth.login", p.user_id, "", req.remote_addr);
     sendJson(res, 200, out);
   });
 
   api.route("POST", "/api/v1/auth/logout", "", [&d](const Request& req, Response& res, const auth::Principal& p) {
     d.auth->logout(ApiServer::bearerToken(req));
-    record(d, req, "auth.logout", p.user_id, p.username, p.session_id);
-    ok(res);
-  });
-
-  // 사람 입력 신호 — 유휴 시간은 라우트 가드의 validate(Activity)가 이미 다시 셌다.
-  api.route("POST", "/api/v1/auth/activity", "", [](const Request&, Response& res, const auth::Principal&) { ok(res); });
-
-  api.route("POST", "/api/v1/auth/lock", "", [&d](const Request& req, Response& res, const auth::Principal& p) {
-    d.auth->lock(ApiServer::bearerToken(req));
-    record(d, req, "session.lock", p.user_id, p.username, p.session_id, "ok", "manual");
-    ok(res);
-  });
-
-  api.route("POST", "/api/v1/auth/unlock", "", [&d](const Request& req, Response& res, const auth::Principal& p) {
-    auto r = d.auth->unlock(ApiServer::bearerToken(req), body(req).value("password", ""));
-    if (!r) {
-      record(d, req, "session.unlock", p.user_id, p.username, p.session_id, "failed", r.error);
-      return sendFailure(res, r.error, r.details);
-    }
-    record(d, req, "session.unlock", p.user_id, p.username, p.session_id);
+    auditWrite(d, p, req, "auth.logout", p.user_id);
     ok(res);
   });
 
   api.route("POST", "/api/v1/auth/password", "", [&d](const Request& req, Response& res, const auth::Principal& p) {
     auto j = body(req);
-    auto r = d.auth->changePassword(p.user_id, j.value("old_password", ""), j.value("new_password", ""), p.session_id);
-    if (!r) {
-      record(d, req, "auth.password", p.user_id, p.username, p.user_id, "failed", r.error);
-      return sendFailure(res, r.error, r.details);
+    std::string err;
+    if (!d.auth->changePassword(p.user_id, j.value("old_password", ""), j.value("new_password", ""), &err)) {
+      auditWrite(d, p, req, "auth.password_failed", p.user_id, err);
+      if (err == "weak_password")
+        return sendError(res, 400, "bad_request", "비밀번호는 9자 이상이고 영문 · 숫자 · 특수 문자를 모두 담아야 한다");
+      return sendError(res, 403, "forbidden", "현재 비밀번호가 틀렸다");
     }
-    record(d, req, "auth.password", p.user_id, p.username, p.user_id);
+    auditWrite(d, p, req, "auth.password", p.user_id);
     ok(res);
   });
 
   api.route("GET", "/api/v1/me", "", [&d](const Request&, Response& res, const auth::Principal& p) {
     auto u = db::UserRepo(*d.db).get(p.user_id).value_or(dto::User{});
-    sendJson(res, 200,
-             {{"user", u},
-              {"permissions", p.global},
-              {"roles", p.profiles},
-              {"session", {{"id", p.session_id}, {"kind", p.session_kind}, {"locked", p.locked}, {"lock_mode", p.lock_mode}}},
-              {"must_change_password", p.must_change_password}});
+    sendJson(res, 200, {{"user", u}, {"permissions", p.global}, {"roles", p.profiles}});
   });
 
   api.route("GET", "/api/v1/me/layout", "", [&d](const Request&, Response& res, const auth::Principal& p) {

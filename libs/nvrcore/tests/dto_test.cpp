@@ -124,15 +124,11 @@ TEST(Dto, LoginResponseRoundTrip) {
   r.cluster.nodes = {{"node-a", "http://127.0.0.1:7080", "tcp://127.0.0.1:7081", "active"},
                      {"node-b", "http://127.0.0.1:7090", "tcp://127.0.0.1:7091", "standby"}};
   r.must_change_password = true;
-  r.session = {"mgmt", 600, "screen"};
-  r.password_expired = true;
   json j = r;
   EXPECT_EQ(j["cluster"]["nodes"][1]["role"], "standby");
   EXPECT_EQ(j["user"]["username"], "admin");
   EXPECT_FALSE(j["user"].contains("password"));
-  EXPECT_EQ(j["permissions"].size(), 14u);
-  EXPECT_EQ(j["session"], json({{"kind", "mgmt"}, {"idle_s", 600}, {"lock_mode", "screen"}}));
-  EXPECT_TRUE(j["password_expired"]);
+  EXPECT_EQ(j["permissions"].size(), 13u);
   auto back = j.get<dto::LoginResponse>();
   EXPECT_EQ(json(back), j);
   EXPECT_TRUE(back.must_change_password);
@@ -148,8 +144,6 @@ TEST(Dto, OtherTypesAndErrorJson) {
   EXPECT_EQ(json(rg)["parent_id"], "r1");
   auto lr = json::parse(R"({"user":"admin","password":"pw"})").get<dto::LoginRequest>();
   EXPECT_EQ(lr.password, "pw");
-  EXPECT_FALSE(lr.force);
-  EXPECT_TRUE(json::parse(R"({"user":"a","password":"b","force":true})").get<dto::LoginRequest>().force);
   auto u = json::parse(R"({"username":"bob","password":"pw1"})").get<dto::User>();
   EXPECT_EQ(u.password, "pw1");
   EXPECT_TRUE(u.enabled);

@@ -10,7 +10,6 @@
 #include "api/api_server.h"
 #include "api/core_routes.h"
 #include "db/repos.h"
-#include "nvrcore/time.h"
 #include "nvrcore/uuid.h"
 #include "nvrtls/cert_store.h"
 #include "nvrtls/tls_provider.h"
@@ -51,11 +50,7 @@ class ApiTest : public ::testing::Test {
   void SetUp() override {
     ASSERT_EQ(kc_init(), KC_OK);
     db_ = db::Database::open(dir_.path() / "nvr.db");
-    auth::AuthOptions opts;
-    opts.password_iterations = 1000;
-    opts.background = false;
-    opts.now_us = [this] { return clock_.load(); };
-    auth_ = std::make_unique<auth::AuthService>(*db_, opts);
+    auth_ = std::make_unique<auth::AuthService>(*db_, auth::AuthOptions{1000});
     perms_ = std::make_unique<auth::PermissionEvaluator>(*db_);
     audit_ = std::make_unique<auth::AuditLog>(*db_, std::vector<uint8_t>(32, 0x42));
     auth_->bootstrapAdmin(kAdminPw);
@@ -110,7 +105,6 @@ class ApiTest : public ::testing::Test {
     return r.body.value("id", "");
   }
 
-  std::atomic<int64_t> clock_{nvr::nowUs()};  // 세션 시각(유휴 잠금)만 이 시계로 본다
   nvr::test::TempDir dir_;
   std::unique_ptr<db::Database> db_;
   std::unique_ptr<auth::AuthService> auth_;
@@ -129,13 +123,7 @@ TEST_F(ApiTest, LoginSuccessReturnsLoginResponse) {
   EXPECT_EQ(lr.user.username, "admin");
   EXPECT_EQ(lr.user.roles, std::vector<std::string>{"role-sysadmin"});
   EXPECT_FALSE(r.body["user"].contains("password"));
-  std::vector<std::string> sysadmin;  // 직무 분리 — 감사 조회만 뺀 전부
-  for (const auto& g : perm::kGlobalAll)
-    if (g != "audit.view") sysadmin.push_back(g);
-  EXPECT_EQ(lr.permissions, sysadmin);
-  EXPECT_EQ(lr.session.kind, "mgmt");
-  EXPECT_EQ(lr.session.idle_s, 600);
-  EXPECT_EQ(lr.session.lock_mode, "screen");
+  EXPECT_EQ(lr.permissions, perm::kGlobalAll);
   ASSERT_EQ(lr.cluster.nodes.size(), 1u);
   EXPECT_EQ(lr.cluster.nodes[0].role, "active");
   EXPECT_FALSE(lr.must_change_password);
@@ -151,22 +139,18 @@ TEST_F(ApiTest, LoginSuccessReturnsLoginResponse) {
 TEST_F(ApiTest, LoginFailureAndLockAfterFiveFailures) {
   auto bad = call("POST", "/api/v1/auth/login", {}, {{"user", "admin"}, {"password", "wrong"}});
   EXPECT_EQ(bad.status, 401);
-  EXPECT_EQ(bad.code(), "invalid_credentials");
-  EXPECT_EQ(bad.body["error"]["details"]["remaining"], 4);
+  EXPECT_EQ(bad.code(), "unauthorized");
   EXPECT_EQ(call("POST", "/api/v1/auth/login", {}, {{"user", "nobody"}, {"password", "x"}}).status, 401);
   for (int i = 0; i < 4; ++i) call("POST", "/api/v1/auth/login", {}, {{"user", "admin"}, {"password", "wrong"}});
   auto locked = call("POST", "/api/v1/auth/login", {}, {{"user", "admin"}, {"password", kAdminPw}});
-  EXPECT_EQ(locked.status, 423);
-  EXPECT_EQ(locked.code(), "account_locked");
-  EXPECT_GT(locked.body["error"]["details"]["locked_until_us"].get<int64_t>(), 0);
-  // 잠긴 계정의 세션은 끊긴다.
-  EXPECT_EQ(call("GET", "/api/v1/me", admin_).status, 401);
+  EXPECT_EQ(locked.status, 403);
+  EXPECT_EQ(locked.code(), "forbidden");
+  // 이미 받은 세션은 그대로 쓴다.
+  EXPECT_EQ(call("GET", "/api/v1/me", admin_).status, 200);
 
-  std::vector<json> failed;
-  for (const auto& r : audit_->list(0, 0, "admin", "auth.login", 100))
-    if (r["detail"].is_string() && !r["detail"].get<std::string>().empty()) failed.push_back(r);
-  ASSERT_EQ(failed.size(), 6u);  // 틀림 5(failed) + 잠김 1(denied)
-  EXPECT_NE(failed[0]["detail"].get<std::string>().find("\"reason\":\"locked\""), std::string::npos);
+  auto rows = audit_->list(0, 0, "admin", "auth.login_failed", 100);
+  EXPECT_EQ(rows.size(), 6u);  // 틀림 5 + 잠김 1
+  EXPECT_EQ(rows[0]["detail"], "locked");
 
   // 깨진 JSON 은 400
   httplib::Client cli("127.0.0.1", api_->port());
@@ -314,7 +298,7 @@ TEST_F(ApiTest, WritesAreAuditedWithVerifiableChain) {
   ASSERT_EQ(call("POST", "/api/v1/users", admin_, {{"username", "u1"}, {"password", kUserPw}}).status, 201);
   ASSERT_EQ(call("POST", "/api/v1/users", admin_, {{"username", "u1"}, {"password", kUserPw}}).status, 409);
 
-  auto rows = call("GET", "/api/v1/audit", userWithRoles("auditor1", {"role-auditor"}));
+  auto rows = call("GET", "/api/v1/audit", admin_);
   ASSERT_EQ(rows.status, 200);
   std::vector<std::string> actions;
   for (const auto& r : rows.body) actions.push_back(r["action"].get<std::string>());
@@ -384,128 +368,6 @@ TEST_F(ApiTest, RegionsGroupsUsersRolesCrud) {
   pw = call("POST", "/api/v1/auth/password", lee_token, {{"old_password", kUserPw}, {"new_password", "N3w!passwd"}});
   EXPECT_EQ(pw.status, 200);
   EXPECT_FALSE(login("lee", "N3w!passwd").empty());
-}
-
-constexpr int64_t kMinUs = int64_t{60} * 1000000;
-
-TEST_F(ApiTest, IdleSessionIsLockedWith423UntilUnlocked) {
-  auto monitor = userWithRoles("monitor1", {"role-monitor"});
-  ASSERT_FALSE(monitor.empty());
-  clock_ += 5 * kMinUs;
-  EXPECT_EQ(call("GET", "/api/v1/cameras", monitor).status, 200);  // 조회 · SSE 같은 배경 요청은 유휴를 늘리지 않는다
-  clock_ += 6 * kMinUs;
-  auto locked = call("GET", "/api/v1/cameras", monitor);
-  EXPECT_EQ(locked.status, 423);
-  EXPECT_EQ(locked.code(), "session_locked");
-  EXPECT_EQ(call("POST", "/api/v1/auth/activity", monitor).status, 200);  // 허용 목록이지만 잠금은 그대로
-  EXPECT_EQ(call("GET", "/api/v1/cameras", monitor).status, 423);
-  auto bad = call("POST", "/api/v1/auth/unlock", monitor, {{"password", "wrong"}});
-  EXPECT_EQ(bad.status, 401);
-  EXPECT_EQ(bad.code(), "invalid_credentials");
-  EXPECT_EQ(call("POST", "/api/v1/auth/unlock", monitor, {{"password", kUserPw}}).status, 200);
-  EXPECT_EQ(call("GET", "/api/v1/cameras", monitor).status, 200);
-  // 수동 잠금
-  EXPECT_EQ(call("POST", "/api/v1/auth/lock", monitor).status, 200);
-  EXPECT_EQ(call("GET", "/api/v1/me", monitor).status, 423);
-}
-
-TEST_F(ApiTest, PasswordResetForcesChangeBeforeOtherRequests) {
-  auto kim = call("POST", "/api/v1/users", admin_, {{"username", "kim"}, {"password", kUserPw}, {"roles", {"role-operator"}},
-                                                    {"must_change_password", true}});
-  ASSERT_EQ(kim.status, 201) << kim.body.dump();
-  EXPECT_FALSE(kim.body["must_change_password"]);  // 본문 값을 믿지 않는다
-  const auto id = kim.body["id"].get<std::string>();
-  const std::string temp = "Tq7!mZr4#k";
-  EXPECT_EQ(call("POST", "/api/v1/users/" + id + "/password-reset", admin_, {{"password", temp}}).status, 400);  // 사유
-  EXPECT_EQ(call("POST", "/api/v1/users/" + id + "/password-reset", admin_, {{"password", "kim12345!X"}, {"reason", "분실"}})
-                .code(),
-            "weak_password");
-  ASSERT_EQ(call("POST", "/api/v1/users/" + id + "/password-reset", admin_, {{"password", temp}, {"reason", "분실"}}).status,
-            200);
-  auto r = call("POST", "/api/v1/auth/login", {}, {{"user", "kim"}, {"password", temp}});
-  ASSERT_EQ(r.status, 200);
-  EXPECT_TRUE(r.body["must_change_password"]);
-  const auto token = r.body["token"].get<std::string>();
-  auto blocked = call("GET", "/api/v1/cameras", token);
-  EXPECT_EQ(blocked.status, 403);
-  EXPECT_EQ(blocked.code(), "password_change_required");
-  EXPECT_EQ(call("GET", "/api/v1/me", token).status, 200);
-  ASSERT_EQ(call("POST", "/api/v1/auth/password", token, {{"old_password", temp}, {"new_password", "Bv8@nWq3$x"}}).status,
-            200);
-  EXPECT_EQ(call("GET", "/api/v1/cameras", token).status, 200);
-}
-
-TEST_F(ApiTest, SeparationOfDutiesAndGrantCeiling) {
-  auto sec = call("POST", "/api/v1/users", admin_, {{"username", "sec1"}, {"password", kUserPw}, {"roles", {"role-secadmin"}}});
-  ASSERT_EQ(sec.status, 201) << sec.body.dump();
-  const auto sec_id = sec.body["id"].get<std::string>();
-  const auto sec_token = login("sec1", kUserPw);
-  ASSERT_FALSE(sec_token.empty());
-  // 보안관리자가 자기에게 시스템관리자 → 403, 시스템관리자 계정 새로 만들기 → 403
-  auto self = call("PUT", "/api/v1/users/" + sec_id, sec_token, {{"roles", {"role-secadmin", "role-sysadmin"}}});
-  EXPECT_EQ(self.status, 403);
-  EXPECT_EQ(self.code(), "self_change");
-  auto exceed = call("POST", "/api/v1/users", sec_token, {{"username", "root2"}, {"password", kUserPw}, {"roles", {"role-sysadmin"}}});
-  EXPECT_EQ(exceed.status, 403);
-  EXPECT_EQ(exceed.code(), "grant_exceeds_actor");
-  // 기본 프로파일 PUT → 409, 감사 조회 + 사용자 관리 프로파일 → 409
-  EXPECT_EQ(call("PUT", "/api/v1/roles/role-monitor", admin_, {{"name", "x"}}).code(), "builtin");
-  auto sod = call("POST", "/api/v1/roles", admin_, {{"name", "감사+관리"}, {"global", {"audit.view", "user.manage"}}});
-  EXPECT_EQ(sod.status, 409);
-  EXPECT_EQ(sod.code(), "sod_conflict");
-  // 시스템관리자는 감사를 못 보고 감사자는 본다(감사자 할당은 부여 상한의 예외).
-  EXPECT_EQ(call("GET", "/api/v1/audit", admin_).status, 403);
-  auto aud = call("POST", "/api/v1/users", admin_, {{"username", "aud1"}, {"password", kUserPw}, {"roles", {"role-auditor"}}});
-  ASSERT_EQ(aud.status, 201) << aud.body.dump();
-  const auto aud_token = login("aud1", kUserPw);
-  EXPECT_EQ(call("GET", "/api/v1/audit", aud_token).status, 200);
-  // 마지막 감사자는 비활성 · 삭제 · 해제할 수 없다.
-  const auto aud_id = aud.body["id"].get<std::string>();
-  auto last = call("PUT", "/api/v1/users/" + aud_id, admin_, {{"enabled", false}});
-  EXPECT_EQ(last.status, 409);
-  EXPECT_EQ(last.code(), "last_holder");
-  EXPECT_EQ(call("DELETE", "/api/v1/users/" + aud_id, admin_).code(), "last_holder");
-  // 위반 시도는 perm.denied 로 남는다.
-  auto denied = call("GET", "/api/v1/audit?action=perm.denied", aud_token);
-  ASSERT_EQ(denied.status, 200);
-  EXPECT_GE(denied.body.size(), 5u) << denied.body.dump();
-}
-
-TEST_F(ApiTest, ManagementTerminalsAndSecurityPolicy) {
-  auto cidr = call("PUT", "/api/v1/system/mgmt-terminals", admin_, json::array({{{"ip", "10.0.0.0/24"}}}));
-  EXPECT_EQ(cidr.status, 400);
-  EXPECT_EQ(cidr.code(), "single_host_only");
-  auto self = call("PUT", "/api/v1/system/mgmt-terminals", admin_, json::array({{{"ip", "10.0.0.5"}}}));
-  EXPECT_EQ(self.status, 409);
-  EXPECT_EQ(self.code(), "self_lockout");
-  auto put = call("PUT", "/api/v1/system/mgmt-terminals", admin_,
-                  json::array({{{"ip", "127.0.0.1"}}, {{"ip", "10.0.0.5"}, {"label", "관제실"}, {"kind", "admin"}}}));
-  ASSERT_EQ(put.status, 200) << put.body.dump();
-  EXPECT_EQ(call("GET", "/api/v1/system/mgmt-terminals", admin_).body.size(), 2u);
-
-  // 목록이 비면 관리 권한 계정은 로그인하지 못하고(거부는 감사에 남는다), 관제요원은 들어온다.
-  auto monitor = userWithRoles("monitor1", {"role-monitor"});
-  auth_->setMgmtTerminals({});
-  auto r = call("POST", "/api/v1/auth/login", {}, {{"user", "admin"}, {"password", kAdminPw}});
-  EXPECT_EQ(r.status, 403);
-  EXPECT_EQ(r.code(), "mgmt_ip_not_registered");
-  EXPECT_FALSE(login("monitor1", kUserPw).empty());
-  bool recorded = false;
-  for (const auto& row : audit_->list(0, 0, "admin", "auth.login", 100))
-    recorded = recorded || (row["detail"].is_string() && row["detail"].get<std::string>().find("mgmt_ip") != std::string::npos);
-  EXPECT_TRUE(recorded);
-
-  // 보안 정책 — 범위 밖은 400, 바꾼 키는 policy.change 로 남는다. 동시 세션 정책을 켜면 두 번째 로그인은 409.
-  EXPECT_EQ(call("GET", "/api/v1/system/security-policy", admin_).body["mgmt_idle_s"], 600);
-  EXPECT_EQ(call("PUT", "/api/v1/system/security-policy", admin_, {{"work_idle_s", 5}}).status, 400);
-  ASSERT_EQ(call("PUT", "/api/v1/system/security-policy", admin_, {{"single_session", true}}).status, 200);
-  EXPECT_EQ(audit_->list(0, 0, "admin", "policy.change", 10).size(), 1u);
-  auto second = call("POST", "/api/v1/auth/login", {}, {{"user", "monitor1"}, {"password", kUserPw}});
-  EXPECT_EQ(second.status, 409);
-  EXPECT_EQ(second.code(), "session_exists");
-  auto forced = call("POST", "/api/v1/auth/login", {}, {{"user", "monitor1"}, {"password", kUserPw}, {"force", true}});
-  EXPECT_EQ(forced.status, 200);
-  EXPECT_EQ(call("GET", "/api/v1/me", monitor).status, 401);  // 끊긴 세션
 }
 
 // IP 하나의 동시 TLS 연결 상한(시험은 2). 넘는 핸드셰이크는 거절되고, 하나를 닫으면 다시 받는다.

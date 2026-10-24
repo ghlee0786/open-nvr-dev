@@ -187,14 +187,6 @@ template <class F>
 void fields(LoginRequest& v, F&& f) {
   f("user", v.user);
   f("password", v.password);
-  f("force", v.force);
-}
-
-template <class F>
-void fields(LoginSession& v, F&& f) {
-  f("kind", v.kind);
-  f("idle_s", v.idle_s);
-  f("lock_mode", v.lock_mode);
 }
 
 template <class F>
@@ -204,8 +196,6 @@ void fields(LoginResponse& v, F&& f) {
   f("permissions", v.permissions);
   f("cluster", v.cluster);
   f("must_change_password", v.must_change_password);
-  f("session", v.session);
-  f("password_expired", v.password_expired);
 }
 
 template <class F>
@@ -251,7 +241,6 @@ NVR_DTO_JSON(RoleProfile)
 NVR_DTO_JSON(ClusterNode)
 NVR_DTO_JSON(ClusterInfo)
 NVR_DTO_JSON(LoginRequest)
-NVR_DTO_JSON(LoginSession)
 NVR_DTO_JSON(LoginResponse)
 NVR_DTO_JSON(Event)
 

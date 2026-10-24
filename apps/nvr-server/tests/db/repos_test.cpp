@@ -142,13 +142,7 @@ TEST_F(ReposTest, UsersRolesAndLayouts) {
   EXPECT_TRUE(monitor->builtin);
   ASSERT_EQ(monitor->camera_rules.size(), 1u);
   EXPECT_EQ(monitor->camera_rules[0].allow, nvr::perm::LIVE | nvr::perm::PTZ | nvr::perm::EVENT);
-  // 직무 분리 — 시스템관리자는 감사 조회만 뺀 전부, 보안관리자는 사용자 · 프로파일 관리만
-  std::vector<std::string> sysadmin;
-  for (const auto& g : nvr::perm::kGlobalAll)
-    if (g != "audit.view") sysadmin.push_back(g);
-  EXPECT_EQ(roles.get("role-sysadmin")->global, sysadmin);
-  EXPECT_EQ(roles.get("role-secadmin")->global, (std::vector<std::string>{"user.manage", "role.manage"}));
-  EXPECT_EQ(db_->localGet("pending_audit.builtin_roles"), "");  // 새 DB 는 바꾼 것이 없다
+  EXPECT_EQ(roles.get("role-sysadmin")->global, nvr::perm::kGlobalAll);
   dto::RoleProfile custom;
   custom.id = "r-x";
   custom.name = "정문 관제요원";
@@ -170,19 +164,6 @@ TEST_F(ReposTest, UsersRolesAndLayouts) {
   EXPECT_FALSE(layouts.put("u1", json::object(), 0));  // 옛 판
   EXPECT_EQ(layouts.put("u1", json::object(), 1)->version, 2);
   EXPECT_EQ(layouts.put("u1", json::object(), std::nullopt)->version, 3);
-}
-
-TEST_F(ReposTest, SettingsHoldJsonAndSeedLoopbackTerminals) {
-  SettingsRepo settings(*db_);
-  EXPECT_FALSE(settings.get("nope"));
-  settings.put("perm_epoch", 7);
-  EXPECT_EQ(settings.get("perm_epoch"), json(7));
-  settings.put("security_policy", {{"work_idle_s", 300}});
-  EXPECT_EQ((*settings.get("security_policy"))["work_idle_s"], 300);
-  EXPECT_EQ(db_->lastSeq(), 2);  // 복제 대상이라 oplog 에 남는다
-  auto terminals = settings.get("mgmt_terminals");
-  ASSERT_TRUE(terminals && terminals->is_array());
-  EXPECT_EQ((*terminals)[0]["ip"], "127.0.0.1");
 }
 
 }  // namespace
