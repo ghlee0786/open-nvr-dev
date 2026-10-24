@@ -155,6 +155,64 @@ TEST_F(MediaConnectionTest, ControlAndCloseJson) {
   EXPECT_EQ(server_.receivedOf(proto::MsgType::Close)[0].json, (json{{"stream_id", 1}}));
 }
 
+// 재생 제어 도우미는 서버 계약의 op 이름 · value 를 그대로 싣는다.
+TEST_F(MediaConnectionTest, PlaybackControlHelpers) {
+  connectReady();
+  const uint32_t sid = conn_.openPlayback({QStringLiteral("cam1"), QStringLiteral("cam2")}, 1000, 0.25);
+  conn_.play(sid);
+  conn_.pause(sid);
+  conn_.seek(sid, 1'761'000'000'000'000);
+  conn_.setSpeed(sid, -8);
+  conn_.setSpeed(sid, 0.25);
+  conn_.step(sid, 1);
+  conn_.step(sid, -5);  // 방향만 본다
+  ASSERT_TRUE(waitReceived(proto::MsgType::Control, 7));
+  const auto open = server_.receivedOf(proto::MsgType::OpenPlayback);
+  ASSERT_EQ(open.size(), 1u);
+  EXPECT_EQ(open[0].json, (json{{"stream_id", 1}, {"cameras", {"cam1", "cam2"}}, {"start_us", 1000}, {"speed", 0.25}}));
+  const auto ctl = server_.receivedOf(proto::MsgType::Control);
+  EXPECT_EQ(ctl[0].json, (json{{"stream_id", 1}, {"op", "play"}}));
+  EXPECT_EQ(ctl[1].json, (json{{"stream_id", 1}, {"op", "pause"}}));
+  EXPECT_EQ(ctl[2].json, (json{{"stream_id", 1}, {"op", "seek"}, {"value", 1'761'000'000'000'000}}));
+  EXPECT_EQ(ctl[3].json, (json{{"stream_id", 1}, {"op", "speed"}, {"value", -8.0}}));
+  EXPECT_EQ(ctl[4].json, (json{{"stream_id", 1}, {"op", "speed"}, {"value", 0.25}}));
+  EXPECT_EQ(ctl[5].json, (json{{"stream_id", 1}, {"op", "step"}, {"value", 1}}));
+  EXPECT_EQ(ctl[6].json, (json{{"stream_id", 1}, {"op", "step"}, {"value", -1}}));
+}
+
+// 재생 STREAM_INFO 의 하위 스트림 부모 · display_from_us 는 playbackInfo 로 따로 온다(라이브 STREAM_INFO 에는 없다).
+TEST_F(MediaConnectionTest, PlaybackInfoParsed) {
+  QSignalSpy pb(&conn_, &MediaConnection::playbackInfo);
+  connectReady();
+  const uint32_t sub = 0x80000000u + 1 * 16 + 1;
+  server_.sendJson(proto::MsgType::StreamInfo, sub,
+                   {{"stream_id", sub}, {"camera", "cam2"}, {"parent_stream_id", 1}, {"codec", "h264"}, {"width", 2},
+                    {"height", 2}, {"extradata", ""}, {"display_from_us", 4242}});
+  server_.sendJson(proto::MsgType::StreamInfo, 2,
+                   {{"stream_id", 2}, {"camera", "cam9"}, {"codec", "h264"}, {"width", 2}, {"height", 2}, {"extradata", ""}});
+  server_.sendJson(proto::MsgType::StreamInfo, 3,
+                   {{"stream_id", 3}, {"camera", "cam3"}, {"parent_stream_id", 7}, {"codec", "h265"}, {"extradata", ""}});
+  ASSERT_TRUE(test::waitFor([&] { return infos_.size() == 3; }));
+  ASSERT_EQ(pb.count(), 2);
+  EXPECT_EQ(infos_[0].stream_id, sub);
+  EXPECT_EQ(infos_[0].camera, QStringLiteral("cam2"));
+  EXPECT_EQ(pb.at(0).at(0).toUInt(), sub);
+  EXPECT_EQ(pb.at(0).at(1).toUInt(), 1u);
+  EXPECT_EQ(pb.at(0).at(2).toLongLong(), 4242);
+  EXPECT_EQ(pb.at(1).at(0).toUInt(), 3u);
+  EXPECT_EQ(pb.at(1).at(1).toUInt(), 7u);
+  EXPECT_EQ(pb.at(1).at(2).toLongLong(), -1);
+}
+
+// 서버가 모르는 op 에 답하는 ERROR 를 가려낸다(화면은 '서버 준비 중').
+TEST(MediaConnectionStatic, UnsupportedOp) {
+  EXPECT_TRUE(MediaConnection::isUnsupportedOp(QStringLiteral("bad_request"), QStringLiteral("모르는 op 이다: zoom")));
+  EXPECT_TRUE(MediaConnection::isUnsupportedOp(QStringLiteral("not_implemented"), {}));
+  EXPECT_TRUE(MediaConnection::isUnsupportedOp(QStringLiteral("unsupported"), QStringLiteral("x")));
+  EXPECT_FALSE(MediaConnection::isUnsupportedOp(QStringLiteral("bad_request"), QStringLiteral("배속이 틀렸다")));
+  EXPECT_FALSE(MediaConnection::isUnsupportedOp(QStringLiteral("playback_limit"), QStringLiteral("모르는 op")));
+}
+
 TEST_F(MediaConnectionTest, StreamInfoParsed) {
   auto s = h264Stream({});
   s.codec = nvr::Codec::H265;

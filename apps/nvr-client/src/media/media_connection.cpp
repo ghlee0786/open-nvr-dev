@@ -124,6 +124,11 @@ void MediaConnection::close(uint32_t stream_id) {
   });
 }
 
+bool MediaConnection::isUnsupportedOp(const QString& code, const QString& message) {
+  if (code == QLatin1String("not_implemented") || code == QLatin1String("unsupported")) return true;
+  return code == QLatin1String("bad_request") && message.startsWith(QStringLiteral("모르는 op"));
+}
+
 void MediaConnection::startConnect(const QString& host, quint16 port, const MediaAuth& auth) {
   if (socket_) teardown({});
   auth_ = auth;
@@ -204,7 +209,11 @@ void MediaConnection::handle(proto::Message m) {
       info.profile = jstr(j, "profile");
       if (auto extra = nvr::base64Decode(ss(jstr(j, "extradata"))))
         info.extradata = QByteArray(reinterpret_cast<const char*>(extra->data()), static_cast<qsizetype>(extra->size()));
-      return emit streamInfo(info);
+      const uint64_t gen = gen_;
+      emit streamInfo(info);
+      if (gen != gen_ || (!j.contains("parent_stream_id") && !j.contains("display_from_us"))) return;
+      return emit playbackInfo(info.stream_id, static_cast<uint32_t>(jint(j, "parent_stream_id", 0)),
+                               jint(j, "display_from_us", -1));
     }
     case proto::MsgType::Gap: {
       const json j = m.json();
