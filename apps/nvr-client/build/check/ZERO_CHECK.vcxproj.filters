@@ -1,0 +1,13 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="17.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <CustomBuild Include="D:\workspace_cpp\nvr\.harness-worktrees\t-20261024-180750-31e8\apps\nvr-client\build\check\CMakeFiles\15a804b0bbd93d62433e92355db7cd7c\generate.stamp.rule">
+      <Filter>CMake Rules</Filter>
+    </CustomBuild>
+  </ItemGroup>
+  <ItemGroup>
+    <Filter Include="CMake Rules">
+      <UniqueIdentifier>{06A21B82-0DFE-3BF2-B989-EB1FAC1EA8C9}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+</Project>
