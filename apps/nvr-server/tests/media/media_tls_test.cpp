@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <memory>
+#include <set>
 #include <span>
 #include <string>
 #include <vector>
@@ -169,13 +170,16 @@ TEST_F(MediaTlsTest, OneTicketConnectionOpensTwoCamerasWithPerOpenTickets) {
          {{"stream_id", 1}, {"camera", kCamA}, {"stream", "sub"}, {"ticket", ticket("u-watch", kCamA, perm::LIVE)}});
   c.send(proto::MsgType::OpenLive,
          {{"stream_id", 2}, {"camera", kCamC}, {"stream", "sub"}, {"ticket", ticket("u-watch", kCamC, perm::LIVE)}});
-  for (uint32_t sid : {1u, 2u}) {
-    auto info = c.next([sid](const proto::Message& m) {
-      return (m.header.type == proto::MsgType::StreamInfo && m.header.stream_id == sid) ||
+  // 두 스트림은 서로 다른 구독 스레드가 보내므로 STREAM_INFO 순서는 정해져 있지 않다.
+  std::set<uint32_t> infos;
+  while (infos.size() < 2) {
+    auto info = c.next([](const proto::Message& m) {
+      return (m.header.type == proto::MsgType::StreamInfo && (m.header.stream_id == 1 || m.header.stream_id == 2)) ||
              m.header.type == proto::MsgType::Error;
     });
-    ASSERT_TRUE(info) << sid;
+    ASSERT_TRUE(info) << infos.size();
     ASSERT_EQ(info->header.type, proto::MsgType::StreamInfo) << info->json().dump();
+    infos.insert(info->header.stream_id);
   }
 
   // 재생은 tickets{cam} 으로
