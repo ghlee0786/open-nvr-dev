@@ -8,6 +8,9 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <cerrno>
+#include <cstring>
+
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/wait.h>
@@ -228,25 +231,63 @@ Process::Process(std::filesystem::path exe, std::vector<std::string> args, std::
   envp.push_back(nullptr);
   std::string log_s = log_file.empty() ? std::string("/dev/null") : log_file.string();
 
+  // fork 는 성공해도 로그 열기 · execve 는 자식에서 실패한다. Windows(CreateProcess 실패 → throw)와 같게
+  // 생성자에서 드러나도록 close-on-exec 파이프로 자식의 errno 를 돌려받는다 — execve 가 성공하면 파이프가
+  // 닫혀 부모의 read 는 0 을 받는다.
+  int report[2];
+#ifdef __linux__
+  // 다른 스레드가 그사이 fork 해도 쓰기 끝이 새지 않게(새면 그 자식이 끝날 때까지 read 가 막힌다)
+  if (pipe2(report, O_CLOEXEC) != 0) throw std::runtime_error("pipe2 실패: " + exe_s);
+#else
+  if (pipe(report) != 0) throw std::runtime_error("pipe 실패: " + exe_s);
+  fcntl(report[0], F_SETFD, FD_CLOEXEC);
+  fcntl(report[1], F_SETFD, FD_CLOEXEC);
+#endif
+  enum Stage : int { kOpenLog = 1, kExec = 2 };
+
   pid_t pid = fork();
-  if (pid < 0) throw std::runtime_error("fork 실패: " + exe_s);
+  if (pid < 0) {
+    close(report[0]);
+    close(report[1]);
+    throw std::runtime_error("fork 실패: " + exe_s);
+  }
   if (pid == 0) {
+    close(report[0]);
+    // fork 뒤에는 async-signal-safe 함수만 — 실패 단계와 errno 를 write 로 보내고 끝낸다.
+    auto fail = [&](int stage) {
+      const int msg[2] = {stage, errno};
+      [[maybe_unused]] ssize_t n = write(report[1], msg, sizeof msg);
+      _exit(127);
+    };
     setpgid(0, 0);  // kill 이 손자까지 닿도록 새 프로세스 그룹
 #ifdef __linux__
     prctl(PR_SET_PDEATHSIG, SIGKILL);  // 시험 프로세스가 죽으면 함께 끝난다
 #endif
     int in = open("/dev/null", O_RDONLY);
     int out = open(log_s.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (out < 0) fail(kOpenLog);
     if (in >= 0) dup2(in, 0);
-    if (out >= 0) {
-      dup2(out, 1);
-      dup2(out, 2);
-    }
+    dup2(out, 1);
+    dup2(out, 2);
     execve(exe_s.c_str(), argv.data(), envp.data());
-    _exit(127);
+    fail(kExec);
   }
+  close(report[1]);
   setpgid(pid, pid);
   impl_->pid = pid;
+
+  int msg[2] = {0, 0};
+  ssize_t n;
+  do {
+    n = read(report[0], msg, sizeof msg);
+  } while (n < 0 && errno == EINTR);
+  close(report[0]);
+  if (n > 0) {
+    impl_->reap(0);  // 자식은 이미 _exit 중 — 좀비로 남기지 않는다
+    const std::string what = msg[0] == kOpenLog ? "로그 파일 열기" : "execve";
+    throw std::runtime_error(what + " 실패(errno=" + std::to_string(msg[1]) + " " + std::strerror(msg[1]) +
+                             "): " + (msg[0] == kOpenLog ? log_s : exe_s));
+  }
 }
 
 bool Process::running() { return impl_ && !impl_->reap(WNOHANG); }

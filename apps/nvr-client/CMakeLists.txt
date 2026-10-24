@@ -25,6 +25,12 @@ set(NVR_CLIENT_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 # nvrcli = src/** 전부(main.cpp 제외). 헤더도 넣어야 AUTOMOC 가 Q_OBJECT 헤더를 찾는다.
 file(GLOB_RECURSE _nvrcli_sources CONFIGURE_DEPENDS ${NVR_CLIENT_DIR}/src/*.cpp ${NVR_CLIENT_DIR}/src/*.h)
 list(REMOVE_ITEM _nvrcli_sources ${NVR_CLIENT_DIR}/src/app/main.cpp)
+# 플랫폼별 구현은 파일 이름 끝(*_win.cpp · *_linux.cpp)으로 가른다 — 다른 플랫폼 것은 뺀다.
+if(WIN32)
+  list(FILTER _nvrcli_sources EXCLUDE REGEX "_linux\\.cpp$")
+else()
+  list(FILTER _nvrcli_sources EXCLUDE REGEX "_win\\.cpp$")
+endif()
 add_library(nvrcli STATIC ${_nvrcli_sources})
 target_include_directories(nvrcli PUBLIC ${NVR_CLIENT_DIR}/src)
 target_link_libraries(nvrcli PUBLIC

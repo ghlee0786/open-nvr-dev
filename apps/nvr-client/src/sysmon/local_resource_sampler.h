@@ -1,5 +1,6 @@
 #pragma once
-// 이 PC 리소스(계약 6) — PDH · GlobalMemoryStatusEx · DXGI 를 백그라운드 스레드에서 읽는다.
+// 이 PC 리소스(계약 6) — 백그라운드 스레드에서 읽는다. Windows 는 PDH · GlobalMemoryStatusEx · DXGI,
+// Linux 는 /proc · statvfs(local_sampler_win.cpp · local_sampler_linux.cpp).
 #include <QObject>
 
 #include "common/resource_types.h"
