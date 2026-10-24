@@ -150,3 +150,16 @@ TEST(Dto, OtherTypesAndErrorJson) {
   EXPECT_EQ(dto::errorJson("forbidden", "권한 없음"),
             json::parse(R"({"error":{"code":"forbidden","message":"권한 없음"}})"));
 }
+
+// 오류 형식 — details 는 있을 때만 넣고, code 는 오류 코드 표의 값만 참이다.
+TEST(Dto, ErrorJsonDetailsAndCodeTable) {
+  EXPECT_EQ(dto::errorJson("payload_too_large", "큼", {{"limit", 1048576}}),
+            json::parse(R"({"error":{"code":"payload_too_large","message":"큼","details":{"limit":1048576}}})"));
+  EXPECT_FALSE(dto::errorJson("internal", "x", json::object())["error"].contains("details"));
+  for (const char* c : {"bad_request", "payload_too_large", "rate_limited", "session_locked", "account_locked",
+                        "replication_pending", "not_active", "internal", "stream_limit", "timeout"})
+    EXPECT_TRUE(dto::isErrorCode(c)) << c;
+  for (const char* c : {"", "forbidden_range", "mask_not_supported", "unsupported_format", "Bad_Request"})
+    EXPECT_FALSE(dto::isErrorCode(c)) << c;
+  EXPECT_EQ(std::size(dto::kErrorCodes), 44u);  // 오류 코드 표의 이름 수
+}

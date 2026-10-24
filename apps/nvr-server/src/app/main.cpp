@@ -1,10 +1,12 @@
 // nvr-server --config <nvr-server.json> (계약 10). Ctrl+C · SIGTERM 에 정상 종료한다.
+// --gen-cert · --import-cert 는 REST 서버 인증서를 넣고 끝난다.
 #include <kcrypto/kcrypto.h>
 
 #include <atomic>
 #include <csignal>
 #include <cstdlib>
 #include <iostream>
+#include <optional>
 #include <string>
 
 #ifdef _WIN32
@@ -72,15 +74,38 @@ std::string envPassphrase() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  using namespace nvr::server;
   std::string config_file;
-  for (int i = 1; i < argc; ++i)
-    if (std::string(argv[i]) == "--config" && i + 1 < argc) config_file = argv[++i];
-  if (config_file.empty()) {
-    std::cerr << "usage: nvr-server --config <nvr-server.json>\n";
+  std::optional<app::CertCommand> cert;
+  bool bad = false;
+  for (int i = 1; i < argc; ++i) {
+    const std::string a = argv[i];
+    const bool has_value = i + 1 < argc;
+    auto certCmd = [&]() -> app::CertCommand& { return cert ? *cert : cert.emplace(); };
+    if (a == "--config" && has_value)
+      config_file = argv[++i];
+    else if (a == "--gen-cert")
+      certCmd();
+    else if (a == "--import-cert" && has_value)
+      certCmd().import_chain = std::filesystem::path(argv[++i]);
+    else if (a == "--key" && has_value)
+      certCmd().import_key = std::filesystem::path(argv[++i]);
+    else if (a == "--cn" && has_value)
+      certCmd().common_name = argv[++i];
+    else if (a == "--san" && has_value)
+      certCmd().san.push_back(argv[++i]);
+    else if (a == "--days" && has_value)
+      certCmd().days = std::atoi(argv[++i]);
+    else
+      bad = true;
+  }
+  if (config_file.empty() || bad) {
+    std::cerr << "usage: nvr-server --config <nvr-server.json>\n"
+                 "       nvr-server --config <nvr-server.json> --gen-cert [--cn <이름>] [--san <이름>]... [--days <일>]\n"
+                 "       nvr-server --config <nvr-server.json> --import-cert <chain.pem> [--key <key.pem>]\n";
     return 2;
   }
 
-  using namespace nvr::server;
   app::Config cfg;
   try {
     cfg = app::loadConfig(std::filesystem::path(config_file));
@@ -102,6 +127,11 @@ int main(int argc, char** argv) {
   if (passphrase.empty()) {
     nvr::log::json({{"level", "error"}, {"event", "server.no_passphrase"}});
     return 1;
+  }
+  if (cert) {
+    const int rc = app::runCertCommand(cfg, passphrase, *cert);
+    nvr::log::get()->flush();
+    return rc;
   }
 
 #ifdef _WIN32

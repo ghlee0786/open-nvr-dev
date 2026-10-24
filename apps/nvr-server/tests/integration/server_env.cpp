@@ -1,14 +1,73 @@
 #include "server_env.h"
 
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/x509v3.h>
+
+#include <ctime>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
 
 namespace itest {
 
+namespace {
+
+std::string readAll(const fs::path& p) {
+  std::ifstream in(p, std::ios::binary);
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  return ss.str();
+}
+
+}  // namespace
+
+// 통합 시험은 nvr-server 와 같은 OpenSSL(httplib 이 링크한다)로 인증서를 직접 만든다.
+const TestCert& testCert() {
+  static nvr::test::TempDir dir;
+  static const TestCert tc = [] {
+    TestCert out{dir.path() / "server.pem", dir.path() / "server.key"};
+    EVP_PKEY* key = EVP_EC_gen("P-256");
+    X509* x = X509_new();
+    bool ok = key && x && X509_set_version(x, 2) == 1;
+    ok = ok && ASN1_INTEGER_set(X509_get_serialNumber(x), static_cast<long>(time(nullptr))) == 1;
+    // 시계 차이에 흔들리지 않게 하루 전부터 30일.
+    ok = ok && X509_gmtime_adj(X509_getm_notBefore(x), -86400) && X509_gmtime_adj(X509_getm_notAfter(x), 30L * 86400);
+    ok = ok && X509_set_pubkey(x, key) == 1;
+    X509_NAME* name = ok ? X509_get_subject_name(x) : nullptr;
+    ok = ok && X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+                                          reinterpret_cast<const unsigned char*>("localhost"), -1, -1, 0) == 1;
+    ok = ok && X509_set_issuer_name(x, name) == 1;
+    if (ok) {
+      X509V3_CTX ctx;
+      X509V3_set_ctx_nodb(&ctx);
+      X509V3_set_ctx(&ctx, x, x, nullptr, nullptr, 0);
+      X509_EXTENSION* san = X509V3_EXT_conf_nid(nullptr, &ctx, NID_subject_alt_name, "DNS:localhost,IP:127.0.0.1");
+      ok = san && X509_add_ext(x, san, -1) == 1;
+      X509_EXTENSION_free(san);
+    }
+    ok = ok && X509_sign(x, key, EVP_sha256()) > 0;
+    if (ok) {
+      BIO* c = BIO_new_file(nvr::test::utf8Path(out.cert).c_str(), "wb");
+      BIO* k = BIO_new_file(nvr::test::utf8Path(out.key).c_str(), "wb");
+      ok = c && k && PEM_write_bio_X509(c, x) == 1 &&
+           PEM_write_bio_PrivateKey(k, key, nullptr, nullptr, 0, nullptr, nullptr) == 1;
+      BIO_free(c);
+      BIO_free(k);
+    }
+    X509_free(x);
+    EVP_PKEY_free(key);
+    if (!ok) throw std::runtime_error("시험 인증서를 만들지 못했다");
+    return out;
+  }();
+  return tc;
+}
+
 Reply http(uint16_t port, const std::string& method, const std::string& path, const std::string& token,
            const json& body, const httplib::Headers& extra) {
-  httplib::Client cli("127.0.0.1", port);
+  static const std::string ca = readAll(testCert().cert);
+  httplib::SSLClient cli("127.0.0.1", port);
+  cli.load_ca_cert_store(ca.data(), ca.size());
   cli.set_connection_timeout(5);
   cli.set_read_timeout(15);
   httplib::Headers h = extra;
@@ -65,6 +124,16 @@ ServerProcess::ServerProcess(fs::path dir, const json& extra)
 ServerProcess::~ServerProcess() { kill(); }
 
 void ServerProcess::start() {
+  // REST 는 TLS 로만 열린다 — 첫 기동 전에 시험 서버 인증서를 운영과 같은 길(--import-cert, KEK 로 감쌈)로 넣는다.
+  if (!fs::exists(dataDir() / "tls" / "active.pem")) {
+    const auto& tc = testCert();
+    nvr::test::Process imp(fs::path(NVR_SERVER_EXE),
+                           {"--config", nvr::test::utf8Path(dir_ / "nvr-server.json"), "--import-cert",
+                            nvr::test::utf8Path(tc.cert), "--key", nvr::test::utf8Path(tc.key)},
+                           dir_ / "import-cert.out");
+    const auto rc = imp.wait(120000);
+    if (rc != 0) throw std::runtime_error("nvr-server --import-cert 실패:\n" + readAll(dir_ / "import-cert.out"));
+  }
   proc_ = std::make_unique<nvr::test::Process>(fs::path(NVR_SERVER_EXE),
                                                std::vector<std::string>{"--config", nvr::test::utf8Path(dir_ / "nvr-server.json")},
                                                dir_ / "server.out");
@@ -98,12 +167,7 @@ std::vector<json> ServerProcess::logLines() const {
   return out;
 }
 
-std::string ServerProcess::output() const {
-  std::ifstream in(dir_ / "server.out", std::ios::binary);
-  std::ostringstream ss;
-  ss << in.rdbuf();
-  return ss.str();
-}
+std::string ServerProcess::output() const { return readAll(dir_ / "server.out"); }
 
 // ---------------------------------------------------------------- MediaClient
 

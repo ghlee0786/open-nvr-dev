@@ -39,7 +39,15 @@ struct Reply {
   }
 };
 
-// method: GET|POST|PUT|DELETE. body 가 null 이면 본문 없이 보낸다.
+// 시험용 자체 서명 서버 인증서(P-256 · SAN DNS:localhost · IP:127.0.0.1). 시험 프로세스 하나에 한 벌이다 —
+// 모든 ServerProcess 가 이 인증서로 REST 를 열고, http() 와 이중화 피어가 이 인증서를 CA 로 믿는다.
+struct TestCert {
+  fs::path cert;  // 인증서 PEM(CA 로도 쓴다)
+  fs::path key;   // 평문 개인 키 PEM
+};
+const TestCert& testCert();
+
+// HTTPS(testCert 로 서버 인증서 검증). method: GET|POST|PUT|DELETE. body 가 null 이면 본문 없이 보낸다.
 Reply http(uint16_t port, const std::string& method, const std::string& path, const std::string& token = {},
            const json& body = nullptr, const httplib::Headers& extra = {});
 
@@ -47,6 +55,7 @@ bool waitUntil(const std::function<bool()>& pred, std::chrono::milliseconds time
 
 // nvr-server 자식 프로세스. dir 아래에 nvr-server.json · data · logs · server.out 을 둔다.
 // 반복 수(KEK · 비밀번호)는 1000 으로 줄이고, 주소는 127.0.0.1 · 포트는 allocatePort 로 받는다.
+// REST 는 HTTPS 다 — 첫 start 가 testCert 의 서버 인증서를 nvr-server --import-cert 로 넣는다.
 class ServerProcess {
  public:
   // extra 는 기본 설정 위에 덮어쓴다(cluster · node 등). 띄우지는 않는다.
@@ -60,7 +69,7 @@ class ServerProcess {
 
   uint16_t apiPort() const { return api_port_; }
   uint16_t mediaPort() const { return media_port_; }
-  std::string url() const { return "http://127.0.0.1:" + std::to_string(api_port_); }
+  std::string url() const { return "https://127.0.0.1:" + std::to_string(api_port_); }
   fs::path dataDir() const { return dir_ / "data"; }
   // 실패하면 "" — response 에 로그인 응답 본문을 둔다.
   std::string login(const std::string& user, const std::string& password, json* response = nullptr);

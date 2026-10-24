@@ -23,11 +23,14 @@
 #include "media/endpoint_routes.h"
 #include "media/media_server.h"
 #include "media/ticket.h"
+#include "nvrcore/encoding.h"
 #include "nvrcore/log.h"
 #include "nvrcore/time.h"
 #include "nvrcore/uuid.h"
 #include "nvrstore/keys.h"
 #include "nvrstore/recindex.h"
+#include "nvrtls/cert_store.h"
+#include "nvrtls/tls_provider.h"
 #include "onvif/onvif_manager.h"
 #include "playback/routes.h"
 #include "record/recorder.h"
@@ -56,6 +59,52 @@ class KeyStoreSecretBox : public ISecretBox {
  private:
   nvr::store::KeyStore& ks_;
 };
+
+// TLS 개인 키(CertStore)를 서버의 현재 KEK 로 감싼다.
+// AAD 는 "nvr-tls-key/2/<node_id>/<용도>" — 노드 id 가 바뀌면 키를 풀 수 없다.
+class KekTlsKeyWrap : public nvr::tls::IKeyWrap {
+ public:
+  KekTlsKeyWrap(nvr::store::KeyStore& ks, const std::string& node_id)
+      : ks_(ks), aad_("nvr-tls-key/2/" + node_id + "/server") {}
+  std::vector<uint8_t> wrap(std::span<const uint8_t> plain) override { return ks_.wrap(aad_, plain); }
+  kcrypto::SecretBytes unwrap(std::span<const uint8_t> wrapped) override {
+    auto plain = ks_.unwrap(aad_, wrapped);
+    if (!plain) throw std::runtime_error("TLS 개인 키를 풀 수 없다(KEK 나 노드 id 가 다르다)");
+    kcrypto::SecretBytes out(plain->data(), plain->size());
+    kc_secure_zero(plain->data(), plain->size());
+    return out;
+  }
+
+ private:
+  nvr::store::KeyStore& ks_;
+  std::string aad_;
+};
+
+// 패스프레이즈로 여는 KEK(runServer · runCertCommand 공용).
+std::unique_ptr<nvr::store::KeyStore> openKeyStore(const Config& cfg, const std::string& passphrase) {
+  fs::create_directories(cfg.data_dir / "keys");
+  return nvr::store::KeyStore::openOrCreate(cfg.data_dir / "keys" / "kek.bin", passphrase, cfg.kek_iterations);
+}
+
+struct NodeIdentity {
+  std::string uuid, id;
+};
+
+// 노드 UUID 는 .nvb 헤더의 node 로 쓰고, node.id 를 정하지 않았으면 노드 이름으로도 쓴다.
+NodeIdentity nodeIdentity(const Config& cfg, db::Database& db) {
+  std::string node_uuid = db.localGet("node.uuid");
+  if (!nvr::Uuid::parse(node_uuid)) {
+    node_uuid = nvr::Uuid::generate().str();
+    db.localSet("node.uuid", node_uuid);
+  }
+  return {node_uuid, cfg.node_id.empty() ? node_uuid : cfg.node_id};
+}
+
+std::string readFile(const fs::path& p) {
+  std::ifstream in(p, std::ios::binary);
+  if (!in) throw std::runtime_error("파일을 열 수 없다: " + p.string());
+  return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
 
 // 감사 로그는 노드 로컬이라 키도 복제되는 settings 가 아닌 <data_dir>/keys/audit.key 에 KEK 로 감싸 둔다.
 std::vector<uint8_t> loadAuditKey(nvr::store::KeyStore& ks, const fs::path& file) {
@@ -90,27 +139,76 @@ struct Pending {
 
 }  // namespace
 
+int runCertCommand(const Config& cfg, const std::string& passphrase, const CertCommand& cmd) {
+  try {
+    auto keystore = openKeyStore(cfg, passphrase);
+    auto db = db::Database::open(cfg.data_dir / "nvr.db");
+    const auto node = nodeIdentity(cfg, *db);
+    KekTlsKeyWrap wrap(*keystore, node.id);
+    nvr::tls::CertStore store(cfg.data_dir / "tls", wrap);
+    nvr::tls::CertBundle bundle;
+    if (cmd.import_chain.empty()) {
+      nvr::tls::CertRequest req{cmd.common_name.empty() ? node.id : cmd.common_name, cmd.san};
+      if (req.san.empty()) {
+        req.san = {"localhost", "127.0.0.1"};
+        if (cfg.bind != "0.0.0.0" && cfg.bind != "127.0.0.1") req.san.push_back(cfg.bind);
+      }
+      bundle = store.selfSign(req, cmd.days);
+    } else {
+      const std::string key = cmd.import_key.empty() ? std::string() : readFile(cmd.import_key);
+      bundle = store.importPem(readFile(cmd.import_chain),
+                               std::span(reinterpret_cast<const uint8_t*>(key.data()), key.size()));
+    }
+    store.stage(bundle);
+    const auto info = store.activate();
+    nvr::log::json({{"event", "tls.certificate_activated"},
+                    {"subject", info.subject},
+                    {"issuer", info.issuer},
+                    {"san", info.san},
+                    {"not_after_us", info.not_after_us},
+                    {"sha256", nvr::hexEncode(info.sha256)}});
+    return 0;
+  } catch (const std::exception& e) {
+    nvr::log::json({{"level", "error"}, {"event", "tls.certificate_failed"}, {"error", e.what()}});
+    return 1;
+  }
+}
+
 int runServer(const Config& cfg, const std::string& passphrase, const std::atomic<bool>& stop) {
-  fs::create_directories(cfg.data_dir / "keys");
-  auto keystore = nvr::store::KeyStore::openOrCreate(cfg.data_dir / "keys" / "kek.bin", passphrase, cfg.kek_iterations);
+  auto keystore = openKeyStore(cfg, passphrase);
   KeyStoreSecretBox secrets(*keystore);
 
   auto db = db::Database::open(cfg.data_dir / "nvr.db");
   auto index = nvr::store::RecIndex::open(cfg.data_dir / "recindex.db");
   nvr::store::KeyRing keyring(*index, *keystore);
 
-  // 노드 UUID 는 .nvb 헤더의 node 로 쓰고, node.id 를 정하지 않았으면 노드 이름으로도 쓴다.
-  std::string node_uuid = db->localGet("node.uuid");
-  if (!nvr::Uuid::parse(node_uuid)) {
-    node_uuid = nvr::Uuid::generate().str();
-    db->localSet("node.uuid", node_uuid);
+  const auto node = nodeIdentity(cfg, *db);
+  const std::string& node_uuid = node.uuid;
+  const std::string& node_id = node.id;
+
+  // REST 는 TLS 로만 연다. tls.enabled=false 는 loadConfig 가 NVR_INSECURE_DEV 빌드에서만 받는다.
+  std::shared_ptr<nvr::tls::TlsProvider> tls;
+  if (cfg.tls.enabled) {
+    KekTlsKeyWrap wrap(*keystore, node_id);
+    nvr::tls::CertStore certs(cfg.data_dir / "tls", wrap);
+    if (!certs.active()) {
+      nvr::log::json({{"level", "error"},
+                      {"event", "server.tls_no_certificate"},
+                      {"hint", "nvr-server --config <파일> --gen-cert 또는 --import-cert <chain.pem> --key <key.pem>"}});
+      return 1;
+    }
+    auto tc = certs.loadActive();
+    tc.allow_tls13 = cfg.tls.allow_tls13;
+    tls = nvr::tls::TlsProvider::create(tc);
   }
-  const std::string node_id = cfg.node_id.empty() ? node_uuid : cfg.node_id;
+
   const std::string host = hostFor(cfg.bind);
-  const std::string self_url =
-      cfg.cluster.self_url.empty() ? "http://" + host + ":" + std::to_string(cfg.api_port) : cfg.cluster.self_url;
+  const std::string self_url = cfg.cluster.self_url.empty()
+                                   ? (tls ? "https://" : "http://") + host + ":" + std::to_string(cfg.api_port)
+                                   : cfg.cluster.self_url;
+  // 클라이언트에 알리는 Media 주소는 TLS 방식(tls://)이다 — Media 리스너 자체의 TLS 는 따로 붙는다.
   const std::string media_url =
-      cfg.cluster.media_url.empty() ? "tcp://" + host + ":" + std::to_string(cfg.media_port) : cfg.cluster.media_url;
+      cfg.cluster.media_url.empty() ? "tls://" + host + ":" + std::to_string(cfg.media_port) : cfg.cluster.media_url;
 
   auth::AuthOptions auth_opts;
   auth_opts.password_iterations = cfg.password_iterations;
@@ -118,7 +216,7 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
   auth::PermissionEvaluator perms(*db);
   auth::AuditLog audit(*db, loadAuditKey(*keystore, cfg.data_dir / "keys" / "audit.key"));
 
-  api::ApiServer api(auth);
+  api::ApiServer api(auth, tls);
   cluster::ClusterConfig cc;
   cc.role = cfg.cluster.role;
   cc.node_id = node_id;
@@ -128,6 +226,9 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
   cc.peers = cfg.cluster.peers;
   cc.witness = cfg.cluster.witness;
   cc.secret = cfg.cluster.secret;
+  // 피어 REST 인증서를 tls.ca 로 검증한다. 노드 간 통신이 전용 포트(peer_port)의 상호 인증 TLS 로 옮겨 가면
+  // 없어질 임시 경로다.
+  if (!cfg.tls.ca.empty()) cc.ca_pem = readFile(cfg.tls.ca);
   cluster::ClusterService cluster(*db, api, cc);
   // 라우트는 요청 때 포인터를 읽는다 — 뒤에서 만드는 서비스는 만든 자리에서 채운다.
   api::RouteContext routes;

@@ -1,6 +1,9 @@
 #include <gtest/gtest.h>
 #include <kcrypto/kcrypto.h>
 
+#include <asio.hpp>
+#include <asio/ssl.hpp>
+
 #include <atomic>
 #include <map>
 
@@ -8,6 +11,8 @@
 #include "api/core_routes.h"
 #include "db/repos.h"
 #include "nvrcore/uuid.h"
+#include "nvrtls/cert_store.h"
+#include "nvrtls/tls_provider.h"
 #include "support/test_support.h"
 
 using namespace nvr::server;
@@ -363,6 +368,45 @@ TEST_F(ApiTest, RegionsGroupsUsersRolesCrud) {
   pw = call("POST", "/api/v1/auth/password", lee_token, {{"old_password", kUserPw}, {"new_password", "N3w!passwd"}});
   EXPECT_EQ(pw.status, 200);
   EXPECT_FALSE(login("lee", "N3w!passwd").empty());
+}
+
+// IP 하나의 동시 TLS 연결 상한(시험은 2). 넘는 핸드셰이크는 거절되고, 하나를 닫으면 다시 받는다.
+TEST(ApiServerTls, LimitsConcurrentConnectionsPerIp) {
+  ASSERT_EQ(kc_init(), KC_OK);
+  nvr::test::TempDir dir;
+  auto db = db::Database::open(dir.path() / "nvr.db");
+  auth::AuthService auth(*db, auth::AuthOptions{1000});
+  // 자체 서명 인증서 하나를 서버 인증서이자 클라이언트가 믿는 CA 로 쓴다(이 시험은 키를 디스크에 두지 않는다).
+  struct NoWrap : nvr::tls::IKeyWrap {
+    std::vector<uint8_t> wrap(std::span<const uint8_t> p) override { return {p.begin(), p.end()}; }
+    kcrypto::SecretBytes unwrap(std::span<const uint8_t> w) override { return {w.data(), w.size()}; }
+  } no_wrap;
+  auto bundle = nvr::tls::CertStore(dir.path() / "tls", no_wrap).selfSign({"localhost", {"127.0.0.1"}}, 1);
+  nvr::tls::TlsConfig sc;
+  sc.cert_pem = bundle.chain_pem;
+  sc.key_pem = std::move(bundle.key_pem);
+  api::ApiLimits limits;
+  limits.connections_per_ip = 2;
+  api::ApiServer api(auth, nvr::tls::TlsProvider::create(sc), limits);
+  ASSERT_TRUE(api.start("127.0.0.1", nvr::test::allocatePort()));
+
+  nvr::tls::TlsConfig tc;
+  tc.ca_pem = bundle.chain_pem;
+  auto client = nvr::tls::TlsProvider::create(tc);
+  asio::io_context io;
+  using Stream = asio::ssl::stream<asio::ip::tcp::socket>;
+  auto connect = [&]() -> std::unique_ptr<Stream> {
+    auto s = std::make_unique<Stream>(io, client->asioClientContext());
+    asio::error_code ec;
+    s->next_layer().connect({asio::ip::make_address("127.0.0.1"), api.port()}, ec);
+    if (!ec) s->handshake(asio::ssl::stream_base::client, ec);
+    return ec ? nullptr : std::move(s);
+  };
+  auto a = connect(), b = connect();
+  ASSERT_TRUE(a && b);
+  EXPECT_FALSE(connect());
+  a.reset();  // 서버는 다음 요청을 기다리다 연결이 끊긴 것을 보고 SSL 을 해제한다
+  EXPECT_TRUE(nvr::test::waitUntil([&] { return connect() != nullptr; }, std::chrono::seconds(30)));
 }
 
 }  // namespace

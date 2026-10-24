@@ -11,7 +11,7 @@
 namespace nvr::server::media {
 
 struct EndpointOptions {
-  std::string media_url;  // "tcp://<자기 주소>:7081"
+  std::string media_url;  // "tls://<자기 주소>:7081"
   std::string node_id;
 };
 
