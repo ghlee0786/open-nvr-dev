@@ -4,6 +4,7 @@
 #include <array>
 #include <chrono>
 #include <deque>
+#include <optional>
 #include <random>
 #include <set>
 
@@ -48,7 +49,9 @@ int64_t jitter(int64_t ms) {
 }
 
 json statsJson(const rtsp::RtspClient::Stats& s) {
-  return {{"bitrate_kbps", s.bitrate_kbps}, {"fps", s.fps}, {"lost", s.lost}, {"jitter_ms", s.jitter_ms}};
+  json j = {{"bitrate_kbps", s.bitrate_kbps}, {"fps", s.fps}, {"lost", s.lost}, {"jitter_ms", s.jitter_ms}};
+  if (s.clock_skew_ms) j["clock_skew_ms"] = *s.clock_skew_ms;
+  return j;
 }
 
 }  // namespace
@@ -81,7 +84,7 @@ struct CameraSessionManager::Channel {
   std::unique_ptr<rtsp::RtspClient> client;
   // 시도를 열고 닫을 때마다 올린다. 늦게 온 콜백 · 타이머는 자기 gen 이 다르면 버린다. 프레임 경로는 잠금 없이 읽는다.
   std::atomic<uint64_t> gen{0};
-  std::atomic<bool> cache_pending{false};  // 성공한 연결의 cache() 를 아직 가져가지 않았다
+  std::atomic<int64_t> last_ts{0};  // 마지막 비디오 프레임 ts — 다음 세션의 ts 도 그 뒤에 둔다(R2.4 단조)
   int attempt = 0, backoff_idx = 0, auth_failures = 0;
   bool online = false;
   std::deque<json> attempts;
@@ -183,6 +186,9 @@ void CameraSessionManager::configureLocked(Channel& ch, const Target& t) {
     // 처음이면 DB 의 캐시로 빠른 재연결을 하고, 주소 · 계정이 바뀌었으면 앞 캐시는 쓸 수 없다.
     ch.cache = changed ? json() : t.cache.value(ch.name(), json());
     ch.backoff_idx = ch.auth_failures = 0;
+  } else if (ch.cache.is_object() && ch.cache.contains("sdp") && !t.cache.value(ch.name(), json()).contains("sdp")) {
+    // DB 쪽에서 SDP 를 지웠다(재조사 · 인코더 설정 변경 — OnvifManager::invalidateSdp) → 다음 연결은 DESCRIBE 부터.
+    ch.cache.erase("sdp");
   }
   ch.configured = true;
   ch.enabled = t.enabled;
@@ -240,6 +246,11 @@ void CameraSessionManager::openLocked(const std::shared_ptr<Channel>& ch) {
   o.password = ch->password;
   o.tcp = ch->tcp;
   o.cache = ch->cache;
+  // fast_start(캐시 SDP 로 DESCRIBE 생략)는 라이브 채널 · 대역 내 파라미터셋을 보내는 카메라에만 쓴다(R3.4-1).
+  // 녹화 채널은 녹화 정확성이 왕복 1회보다 우선이라 캐시가 있어도 언제나 DESCRIBE 한다.
+  o.fast_start = ch->stream != 0 && ch->cache.is_object() && ch->cache.contains("inband_ps") &&
+                 ch->cache["inband_ps"] == true;
+  o.last_ts_us = ch->last_ts;
   o.sha256_hex = opts_.sha256_hex;
   auto c = std::make_unique<rtsp::RtspClient>(io_, std::move(o));
   // 채널이 클라이언트를 가지므로 콜백은 약한 참조로 잡는다.
@@ -268,8 +279,6 @@ void CameraSessionManager::openLocked(const std::shared_ptr<Channel>& ch) {
         a["ok"] = true;
         ch->state = State::Streaming;
         ch->backoff_idx = ch->auth_failures = 0;
-        // RtspClient 는 STREAMING 을 알린 직후에 cache() 를 갱신하므로 첫 프레임에서 가져간다.
-        ch->cache_pending = true;
         came_online = !ch->online && ch->stream == 0;
         ch->online = true;
       }
@@ -286,20 +295,28 @@ void CameraSessionManager::openLocked(const std::shared_ptr<Channel>& ch) {
   c->on_shared_frame = [this, w, gen](std::shared_ptr<const nvr::Frame> f, int64_t) {
     auto ch = w.lock();
     if (!ch || ch->gen != gen) return;
-    if (ch->cache_pending.exchange(false)) {
-      json cache;
-      {
-        std::lock_guard lk(mu_);
-        if (ch->gen == gen && ch->client) ch->cache = cache = ch->client->cache();
-      }
-      // DB 쓰기는 구독자(reconcile 등)를 부를 수 있어 RtspClient 콜백 잠금 밖(io 작업)에서 한다.
-      if (!cache.is_null())
-        asio::post(io_, [this, cam = ch->camera_id, name = ch->name(), cache = std::move(cache)] {
-          saveCache(cam, name, cache);
-        });
-    }
+    if (f->track == nvr::Track::Video) ch->last_ts = f->ts_us;
     std::shared_lock lk(sinks_mu_);
     for (auto* s : sinks_) s->onFrame(ch->camera_id, ch->stream, f);
+  };
+  // 캐시가 바뀔 때마다(STREAMING · GOP 측정 · 대역 내 SPS 변경) 다음 연결에 쓰고 DB 에 남긴다.
+  c->on_cache = [this, w, gen](const json& cache) {
+    auto ch = w.lock();
+    if (!ch) return;
+    {
+      std::lock_guard lk(mu_);
+      if (ch->gen != gen) return;
+      ch->cache = cache;
+    }
+    // DB 쓰기는 구독자(reconcile 등)를 부를 수 있어 RtspClient 콜백 잠금 밖(io 작업)에서 한다.
+    asio::post(io_, [this, cam = ch->camera_id, name = ch->name(), cache] { saveCache(cam, name, cache); });
+  };
+  c->on_clock_skew = [this, w](int64_t skew_ms) {
+    auto ch = w.lock();
+    if (!ch) return;
+    asio::post(io_, [this, cam = ch->camera_id, name = ch->name(), skew_ms] {
+      event(cam, "camera.clock_skew", 2, {{"ch", name}, {"skew_ms", skew_ms}});
+    });
   };
   // 콜백 안에서 클라이언트를 없애지 않도록 io 로 넘긴다.
   c->on_closed = [this, w, gen](const std::string& cls, const std::string& detail) {
@@ -316,6 +333,7 @@ void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t
   std::unique_ptr<rtsp::RtspClient> old;
   bool went_offline = false, auth_locked = false;
   int64_t delay_ms = 0;
+  std::optional<json> stale;  // stale_cache 로 SDP 를 지운 캐시
   {
     std::lock_guard lk(mu_);
     if (ch->gen != gen) return;
@@ -325,7 +343,12 @@ void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t
     ch->online = false;
     // 인증 실패가 이어지면 카메라 계정이 잠기지 않게 오래 쉰다(R3.4-5).
     ch->auth_failures = failure_class == "auth" ? ch->auth_failures + 1 : 0;
-    if (ch->auth_failures >= kAuthFailLimit) {
+    if (failure_class == "stale_cache") {
+      // fast_start 캐시가 스트림과 달랐다 — 캐시 SDP 를 지우고 백오프 없이 일반 경로(DESCRIBE)로 다시 연다(R3.3).
+      if (ch->cache.is_object()) ch->cache.erase("sdp");
+      stale = ch->cache;
+      delay_ms = 0;
+    } else if (ch->auth_failures >= kAuthFailLimit) {
       auth_locked = true;
       ch->auth_failures = 0;
       delay_ms = kAuthLockMs;
@@ -342,6 +365,7 @@ void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t
     }
   }
   old.reset();
+  if (stale) saveCache(ch->camera_id, ch->name(), *stale);
   {
     std::shared_lock lk(sinks_mu_);
     for (auto* s : sinks_) s->onChannelDown(ch->camera_id, ch->stream);
@@ -394,6 +418,28 @@ void CameraSessionManager::saveCache(const std::string& camera_id, const char* c
     }
   } catch (const std::exception& ex) {
     nvr::log::json({{"level", "warn"}, {"cam", camera_id}, {"msg", "rtsp_cache 저장 실패"}, {"detail", ex.what()}});
+  }
+}
+
+void CameraSessionManager::invalidateSdp(const std::string& camera_id) {
+  {
+    std::lock_guard lk(mu_);
+    for (int stream : {0, 1})
+      if (auto it = channels_.find({camera_id, stream}); it != channels_.end() && it->second->cache.is_object())
+        it->second->cache.erase("sdp");
+  }
+  std::lock_guard lk(cache_mu_);
+  try {
+    db::CameraRepo repo(db_);
+    if (auto cam = repo.get(camera_id); cam && cam->rtsp_cache.is_object()) {
+      json all = cam->rtsp_cache;
+      bool changed = false;
+      for (auto& c : all)
+        if (c.is_object()) changed = c.erase("sdp") > 0 || changed;
+      if (changed) repo.updateFields(camera_id, {{"rtsp_cache", all}});
+    }
+  } catch (const std::exception& ex) {
+    nvr::log::json({{"level", "warn"}, {"cam", camera_id}, {"msg", "rtsp_cache SDP 무효화 실패"}, {"detail", ex.what()}});
   }
 }
 

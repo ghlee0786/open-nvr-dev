@@ -4,6 +4,7 @@
 
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include <kcrypto/kcrypto.h>
 #include <kcrypto/kcrypto_test.h>
@@ -28,6 +29,11 @@ void expectAllRejected() {
   EXPECT_EQ(kc_ecdh_p256_keygen(key, pub), KC_ERR_STATE);
   EXPECT_EQ(kc_ecdh_p256_shared(key, pub, out), KC_ERR_STATE);
   EXPECT_EQ(kc_kbkdf_hmac_sha256(key, 32, buf, 3, buf, 3, out, 32), KC_ERR_STATE);
+  uint8_t sig[64] = {};
+  EXPECT_EQ(kc_ecdsa_p256_verify(pub, buf, sig), KC_ERR_STATE);
+  ctx = nullptr;
+  EXPECT_EQ(kc_aead_new_derived(KC_SUITE_ARIA256_GCM, key, 32, buf, 3, buf, 3, &ctx), KC_ERR_STATE);
+  EXPECT_EQ(ctx, nullptr);
   EXPECT_EQ(kc_selftest(), KC_ERR_STATE);
 }
 
@@ -111,6 +117,27 @@ TEST(KcState, DrbgRepeatDuringOperationEntersError) {
   expectAllRejected();
   kc_aead_free(ctx);
   recover();
+}
+
+// KAT 가 틀리면 틀린 항목 이름이 사유에 나오고, 항목별 결과 표에도 남는다. 무결성 시험은 KAT 와 따로 돌아 통과로 남는다.
+TEST(KcState, KatFailureNamesFailedItems) {
+  leaveApproved();
+  kc_test_inject_failure(KC_INJECT_SELFTEST_KAT);
+  EXPECT_EQ(kc_init(), KC_ERR_SELFTEST);
+  const std::string why = kc_last_error();
+  for (const char* name : {"ARIA-128", "LEA-256", "ARIA-256-GCM", "HMAC_DRBG-reseed", "PBKDF2-HMAC-SHA256",
+                           "KBKDF-HMAC-SHA256", "ECDH-P256", "ECDSA-P256"})
+    EXPECT_NE(why.find(name), std::string::npos) << name << " — " << why;
+  std::vector<kc_selftest_item> items(kc_selftest_report(nullptr, 0));
+  ASSERT_EQ(items.size(), 15u);
+  kc_selftest_report(items.data(), items.size());
+  for (size_t i = 0; i + 1 < items.size(); ++i) EXPECT_EQ(items[i].result, 0) << items[i].name;
+  EXPECT_STREQ(items.back().name, "integrity");
+  EXPECT_EQ(items.back().result, 1);
+
+  recover();
+  kc_selftest_report(items.data(), items.size());
+  for (const auto& it : items) EXPECT_EQ(it.result, 1) << it.name;
 }
 
 TEST(KcState, ManualSelftestFailureEntersError) {

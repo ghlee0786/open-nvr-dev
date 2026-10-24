@@ -35,6 +35,9 @@ constexpr int kSocketRcvBuf = 4 * 1024 * 1024;  // PRD R3.4-6
 constexpr int kResponseTimeoutMs = 10000;
 constexpr int kRrIntervalMs = 5000;
 constexpr int kRtpCheckMs = 250;
+constexpr int64_t kSkewWarnMs = 2000;        // |camera.clock_skew_ms| 가 이보다 크면 camera.clock_skew(R2.4)
+constexpr int64_t kKeyDeadlineMinMs = 2000;  // fast_start 첫 키프레임 마감의 하한(R3.4-1)
+constexpr uint32_t kAacFrameSamples = 1024;
 
 struct ParsedUrl {
   std::string host, port, user, password, url;  // url 은 자격 증명을 뺀 것
@@ -99,11 +102,81 @@ std::string classify(int status) {
   }
 }
 
-// nvr::Frame 에 rx_us 가 생기면(nvrcore — DECISIONS.md 8) 채우고, 지금처럼 없으면 아무 일도 하지 않는다.
-// 비의존 식은 if constexpr 로도 거를 수 없어 템플릿으로 감싼다.
-template <class F>
-void setRxUs(F& f, int64_t rx_us) {
-  if constexpr (requires { f.rx_us = rx_us; }) f.rx_us = rx_us;
+// 오디오 트랙의 코덱. AAC 는 RFC 3640 mpeg4-generic(AU 헤더를 벗긴다), G.711 은 페이로드 그대로(PRD R3.2).
+nvr::Codec audioCodec(const SdpMedia& m) {
+  if (m.encoding == "MPEG4-GENERIC") return nvr::Codec::AAC;
+  if (m.encoding == "PCMU" || (m.encoding.empty() && m.payload_type == 0)) return nvr::Codec::G711U;
+  if (m.encoding == "PCMA" || (m.encoding.empty() && m.payload_type == 8)) return nvr::Codec::G711A;
+  return nvr::Codec::Unknown;
+}
+
+const SdpMedia* audioTrack(const SdpSession& s) {
+  for (const auto& m : s.media)
+    if (m.media == "audio" && audioCodec(m) != nvr::Codec::Unknown) return &m;
+  return nullptr;
+}
+
+// RFC 3640 AU 헤더 구역을 풀어 AU(AAC 프레임)들을 낸다.
+std::vector<std::span<const uint8_t>> splitAac(std::span<const uint8_t> pl, int size_len, int index_len, int delta_len) {
+  std::vector<std::span<const uint8_t>> out;
+  if (pl.size() < 2) return out;
+  const size_t header_bits = static_cast<size_t>(pl[0]) << 8 | pl[1];
+  size_t data = 2 + (header_bits + 7) / 8, bit = 0;
+  if (data > pl.size()) return out;
+  auto read = [&](int n) {
+    uint32_t v = 0;
+    for (int i = 0; i < n; ++i, ++bit) v = v << 1 | ((pl[2 + bit / 8] >> (7 - bit % 8)) & 1);
+    return v;
+  };
+  for (bool first = true; bit + size_len + (first ? index_len : delta_len) <= header_bits; first = false) {
+    const size_t size = read(size_len);
+    read(first ? index_len : delta_len);
+    if (data + size > pl.size()) break;
+    out.push_back(pl.subspan(data, size));
+    data += size;
+  }
+  return out;
+}
+
+// 첫 RTP 페이로드의 NAL 헤더가 코덱에 맞는가(PRD R3.4-1 런타임 검사). H.264 는 카메라가 실제로 보내는 형식(슬라이스 ·
+// IDR · SEI · SPS · PPS · AUD · 끝 표시 · 채움 · STAP-A · FU-A)만, H.265 는 정의된 형식(AP · FU 포함) · nuh_layer_id 0 ·
+// TemporalId ≥ 1 만 받는다 — 다른 코덱의 머리 바이트는 대부분 여기서 걸린다. 못 거른 것은 첫 키프레임 마감이 잡는다.
+bool nalHeaderFits(nvr::Codec codec, std::span<const uint8_t> pl) {
+  if (pl.empty() || (pl[0] & 0x80)) return false;
+  if (codec == nvr::Codec::H264) {
+    const int t = pl[0] & 0x1F;
+    return t == 1 || (t >= 5 && t <= 12) || t == 24 || t == 28;
+  }
+  if (codec == nvr::Codec::H265) {
+    if (pl.size() < 2) return false;
+    const int t = (pl[0] >> 1) & 0x3F, layer = (pl[0] & 1) << 5 | pl[1] >> 3, tid = pl[1] & 7;
+    const bool known = t <= 9 || (t >= 16 && t <= 21) || (t >= 32 && t <= 40) || t == 48 || t == 49;
+    return known && layer == 0 && tid >= 1;
+  }
+  return true;
+}
+
+// RTP 페이로드에 대역 내 파라미터셋(H.264 SPS · PPS, H.265 VPS · SPS · PPS)이 있는가 — 캐시의 inband_ps(R3.4-1)
+bool hasInbandParamSet(nvr::Codec codec, std::span<const uint8_t> pl) {
+  const bool h265 = codec == nvr::Codec::H265;
+  const size_t hdr = h265 ? 2 : 1;
+  if (pl.size() <= hdr) return false;
+  auto ps = [h265](uint8_t type_byte, bool fu) {
+    const int t = h265 ? (fu ? type_byte & 0x3F : (type_byte >> 1) & 0x3F) : type_byte & 0x1F;
+    return h265 ? t >= 32 && t <= 34 : t == 7 || t == 8;
+  };
+  const int t = h265 ? (pl[0] >> 1) & 0x3F : pl[0] & 0x1F;
+  if (t == (h265 ? 48 : 24)) {  // AP · STAP-A: [크기 16비트][NAL]…
+    for (size_t off = hdr; off + 2 < pl.size();) {
+      const size_t n = static_cast<size_t>(pl[off]) << 8 | pl[off + 1];
+      if (n == 0 || off + 2 + n > pl.size()) break;
+      if (ps(pl[off + 2], false)) return true;
+      off += 2 + n;
+    }
+    return false;
+  }
+  if (t == (h265 ? 49 : 28)) return (pl[hdr] & 0x80) && ps(pl[hdr], true);  // FU 시작 조각의 원래 형식
+  return ps(pl[0], false);
 }
 
 std::string statusText(const RtspMessage& m) { return std::to_string(m.status) + " " + m.reason; }
@@ -171,6 +244,8 @@ struct Callbacks {
   std::function<void(nvr::Frame&&)> on_frame;
   std::function<void(const std::string&, const std::string&)> on_closed;
   std::function<void(std::shared_ptr<const nvr::Frame>, int64_t)> on_shared_frame;
+  std::function<void(const nlohmann::json&)> on_cache;
+  std::function<void(int64_t)> on_clock_skew;
 };
 
 // 시도 한 번. 모든 핸들러는 strand 에서 돈다.
@@ -188,6 +263,7 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
         keepalive_timer_(strand_),
         rtp_timer_(strand_),
         rr_timer_(strand_),
+        key_timer_(strand_),
         rtp_sock_(strand_),
         rtcp_sock_(strand_),
         auth_(opts_.username, opts_.password, opts_.sha256_hex) {}
@@ -265,6 +341,7 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
     keepalive_timer_.cancel();
     rtp_timer_.cancel();
     rr_timer_.cancel();
+    key_timer_.cancel();
     pending_.clear();
     wq_.clear();
   }
@@ -305,6 +382,8 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
     const auto& c = opts_.cache;
     if (!c.is_object() || c.empty()) return;
     use_cache_ = true;
+    // 앞 연결에서 연달아 보낸 PLAY 가 거절된 서버면 차례로 보낸다(R3.4-2).
+    setup_pipelining_ = c.value("setup_pipelining", true);
     if (auth_.hasCredentials() && c.contains("auth") && c["auth"].is_object()) {
       const auto& a = c["auth"];
       Challenge ch;
@@ -396,6 +475,8 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
         case StreamParser::Item::Interleaved:
           if (parser_.channel() == rtp_ch_) onRtp(parser_.payload());
           else if (parser_.channel() == rtcp_ch_) onRtcp(parser_.payload());
+          else if (audio_ok_ && parser_.channel() == audio_rtp_ch_) onAudioRtp(parser_.payload());
+          else if (audio_ok_ && parser_.channel() == audio_rtcp_ch_) onAudioRtcp(parser_.payload());
           break;
         case StreamParser::Item::Message:
           // 핸들러가 reconnect 로 파서를 비울 수 있어 복사해서 넘긴다. 서버가 보내는 요청(ANNOUNCE 등)은 무시한다.
@@ -571,6 +652,11 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
     media_ = *v;
     track_url_ = resolveControl(base_, media_.control);
     aggregate_url_ = resolveControl(base_, sdp->control);
+    audio_url_.clear();
+    if (const SdpMedia* a = wantAudio() ? audioTrack(*sdp) : nullptr) {
+      audio_ = *a;
+      audio_url_ = resolveControl(base_, a->control);
+    }
     sendSetup();
   }
 
@@ -584,8 +670,16 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
     base_ = ctl.value("base", url_);
     track_url_ = ctl.value("video", "");
     aggregate_url_ = ctl.value("aggregate", base_);
+    audio_url_.clear();
+    if (const SdpMedia* a = wantAudio() ? audioTrack(*sdp) : nullptr) {
+      audio_ = *a;
+      audio_url_ = ctl.value("audio", "");
+    }
     return !track_url_.empty();
   }
+
+  // 오디오는 TCP interleaved 에서만 받는다(UDP 는 포트 쌍을 하나 더 열어야 한다 — DECISIONS).
+  bool wantAudio() const { return opts_.want_audio && opts_.tcp; }
 
   void sendSetup() {
     std::string transport;
@@ -605,7 +699,7 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
     if (m.status / 100 != 2) {
       if (fast_start_ && m.status / 100 == 4) {
         // 캐시가 낡았다(control URL 변경 · nonce 만료 등) → 일반 경로(DESCRIBE)로 되돌아간다.
-        stage(Stage::Setup, false, "fast_start " + statusText(m) + " → 일반 경로");
+        stage(Stage::Setup, false, "fast_start " + statusText(m) + " → stale_cache, 일반 경로");
         fast_start_ = false;
         if (m.status == 401) {  // 캐시 challenge 가 거절되었다 — 새 연결의 DESCRIBE 에서 다시 받는다
           preemptive_ = false;
@@ -625,9 +719,6 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
       } catch (...) {
       }
     }
-    // 첫 SETUP 응답이 Session 을 주는 서버만 파이프라이닝할 수 있다(PRD R3.4-2). 지금은 비디오 트랙 하나만 SETUP 하므로
-    // 기록만 해 둔다.
-    setup_pipelining_ = !session_id_.empty();
     if (session_id_.empty()) return fail(Stage::Setup, "server_error", "SETUP 응답에 Session 이 없다");
 
     std::string tr = m.header("Transport");
@@ -648,12 +739,48 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
     }
     stage(Stage::Setup, true, tr);
     prepareMedia();
-    sendPlay();
+    if (audio_url_.empty()) return sendPlay(false);
+    // 비디오 SETUP 응답의 Session 을 받은 뒤에만 오디오 SETUP 을 보낸다 — Session 없는 두 번째 SETUP 은 RTSP/1.0 에서
+    // 새 세션이 된다. 파이프라이닝이면 PLAY 도 응답을 기다리지 않고 잇는다(응답은 CSeq 순서로 온다, R3.4-2).
+    sendAudioSetup(setup_pipelining_);
+    if (setup_pipelining_) sendPlay(true);
   }
 
-  void sendPlay() {
-    request("PLAY", aggregate_url_, {{"Range", "npt=0.000-"}}, [this](const RtspMessage& m, bool) {
-      if (m.status / 100 != 2) return fail(Stage::Play, classify(m.status), statusText(m));
+  void sendAudioSetup(bool pipelined) {
+    request("SETUP", audio_url_, {{"Transport", "RTP/AVP/TCP;unicast;interleaved=2-3"}},
+            [this, pipelined](const RtspMessage& m, bool) {
+              const std::string mode = pipelined ? " pipelined" : "";
+              if (m.status / 100 == 2) {
+                const std::string tr = m.header("Transport");
+                int a = 2, b = 3;
+                if (parseRange(headerParam(tr, "interleaved"), a, b)) {
+                  audio_rtp_ch_ = a;
+                  audio_rtcp_ch_ = b;
+                }
+                prepareAudio();
+                stage(Stage::Setup, true, "audio " + tr + mode);
+              } else {
+                // 오디오가 없어도 녹화 · 라이브는 된다 — 경고만 남기고 비디오로 계속한다.
+                stage(Stage::Setup, false, "audio " + statusText(m) + " — 비디오만으로 계속" + mode);
+              }
+              if (!pipelined) sendPlay(false);
+            });
+  }
+
+  void sendPlay(bool pipelined) {
+    request("PLAY", aggregate_url_, {{"Range", "npt=0.000-"}}, [this, pipelined](const RtspMessage& m, bool) {
+      if (m.status / 100 != 2) {
+        if (!pipelined) return fail(Stage::Play, classify(m.status), statusText(m));
+        // 연달아 보낸 요청을 감당하지 못하는 서버 — 새 연결에서 차례로(SETUP → SETUP(audio) → PLAY, 응답마다 기다림)
+        // 다시 하고, 캐시에 setup_pipelining=false 를 남겨 다음부터 차례로 보낸다(R3.4-2).
+        stage(Stage::Play, false, statusText(m) + " — 파이프라이닝을 끄고 차례로 다시");
+        setup_pipelining_ = false;
+        return reconnect([this] {
+          session_id_.clear();
+          audio_ok_ = false;
+          sendSetup();
+        });
+      }
       playing_ = true;
       response_timer_.cancel();
       stage(Stage::Play, true, statusText(m));
@@ -662,6 +789,22 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
       scheduleRtpCheck();
       scheduleKeepalive();
       scheduleRr();
+      if (fast_start_) armKeyframeDeadline();
+    });
+  }
+
+  // fast_start 연결의 첫 키프레임이 max(2초, 2 × 캐시 GOP) 안에 오지 않으면 캐시가 낡았다(R3.4-1).
+  void armKeyframeDeadline() {
+    int64_t gop_ms = 0;
+    try {
+      gop_ms = opts_.cache.value("gop_ms", int64_t{0});
+    } catch (const nlohmann::json::exception&) {
+    }
+    const int64_t ms = std::max(kKeyDeadlineMinMs, 2 * gop_ms);
+    key_timer_.expires_after(std::chrono::milliseconds(ms));
+    key_timer_.async_wait([self = shared_from_this(), ms](std::error_code ec) {
+      if (ec || self->finished_ || self->got_key_) return;
+      self->fail(Stage::FirstKeyframe, "stale_cache", "fast_start: 첫 키프레임이 " + std::to_string(ms) + " ms 안에 오지 않았다");
     });
   }
 
@@ -720,7 +863,7 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
 
   void prepareMedia() {
     const uint32_t clock_rate = media_.clock_rate > 0 ? static_cast<uint32_t>(media_.clock_rate) : 90000;
-    clock_.emplace(clock_rate);
+    clock_.emplace(clock_rate, opts_.last_ts_us);
     rstats_.emplace(clock_rate);
     // on_shared_frame 이면 버퍼가 돌아오므로 풀을 쓴다. on_frame 은 버퍼를 넘겨 버리므로 풀이 쓸모없다.
     if (cb_.on_shared_frame) pool_ = std::make_shared<FramePool>();
@@ -728,6 +871,24 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
         media_.codec(), media_.paramSets(), [this](AccessUnit&& au) { onAccessUnit(std::move(au)); }, pool_.get());
     std::random_device rd;
     own_ssrc_ = rd();
+  }
+
+  void prepareAudio() {
+    audio_ok_ = true;
+    audio_codec_ = audioCodec(audio_);
+    audio_clock_.emplace(audio_.clock_rate > 0 ? static_cast<uint32_t>(audio_.clock_rate) : 8000);
+    auto len = [&](const char* k, int def) {
+      auto it = audio_.fmtp.find(k);
+      try {
+        return it == audio_.fmtp.end() ? def : std::clamp(std::stoi(it->second), 0, 32);
+      } catch (...) {
+        return def;
+      }
+    };
+    // 없으면 AAC-hbr 의 13 · 3 · 3(RFC 3640 3.3.6)
+    aac_size_len_ = std::max(len("sizelength", 13), 1);
+    aac_index_len_ = len("indexlength", 3);
+    aac_delta_len_ = len("indexdeltalength", 3);
   }
 
   void onRtp(std::span<const uint8_t> data) {
@@ -738,43 +899,105 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
     remote_ssrc_ = p->ssrc;
     if (!got_rtp_) {
       got_rtp_ = true;
+      if (fast_start_ && !nalHeaderFits(media_.codec(), p->payload))
+        return fail(Stage::FirstRtp, "stale_cache",
+                    std::string("fast_start: 첫 RTP 의 NAL 헤더가 캐시 코덱(") + nvr::codecName(media_.codec()) + ")과 맞지 않는다");
       stage(Stage::FirstRtp, true);
     }
+    if (!got_key_ && !inband_ps_) inband_ps_ = hasInbandParamSet(media_.codec(), p->payload);
     rstats_->onRtp(p->seq, p->timestamp, nvr::nowUs());
     win_bytes_ += data.size();
     depack_->push(*p, rx_us_);
   }
 
+  // SR 은 녹화 시각에 쓰지 않는다(R2.4) — 오디오를 비디오 앵커에 맞추고 카메라 시계 오차를 재는 데만 쓴다.
+  // NTP 0 · 서버 시각과 24시간 넘게 다른 SR 은 RtpClock 이 버린다.
   void onRtcp(std::span<const uint8_t> data) {
     if (!clock_) return;
-    if (auto sr = findSenderReport(data)) {
-      clock_->onSenderReport(sr->ntp, sr->rtp_ts);
-      rstats_->onSenderReport(sr->ntp, nvr::nowUs());
+    auto sr = findSenderReport(data);
+    const int64_t now = nvr::nowUs();
+    if (!sr || !clock_->onSenderReport(sr->ntp, sr->rtp_ts, now)) return;
+    rstats_->onSenderReport(sr->ntp, now);
+    const auto skew = clock_->skewMs();
+    {
+      std::lock_guard lk(shared_->mu);
+      shared_->stats.clock_skew_ms = skew;
+    }
+    if (!skew) return;
+    const bool over = std::llabs(*skew) > kSkewWarnMs;
+    if (over && !skew_warned_ && cb_.on_clock_skew) emit([&] { cb_.on_clock_skew(*skew); });
+    skew_warned_ = over;
+  }
+
+  void onAudioRtcp(std::span<const uint8_t> data) {
+    if (auto sr = findSenderReport(data)) audio_clock_->onSenderReport(sr->ntp, sr->rtp_ts, nvr::nowUs());
+  }
+
+  void onAudioRtp(std::span<const uint8_t> data) {
+    auto p = parseRtp(data);
+    if (!p || (audio_.payload_type >= 0 && p->payload_type != audio_.payload_type)) return;
+    if (audio_codec_ != nvr::Codec::AAC) return emitAudio(p->payload, p->timestamp);
+    uint32_t ts = p->timestamp;
+    for (auto au : splitAac(p->payload, aac_size_len_, aac_index_len_, aac_delta_len_)) {
+      emitAudio(au, ts);
+      ts += kAacFrameSamples;
+    }
+  }
+
+  void emitAudio(std::span<const uint8_t> au, uint32_t rtp_ts) {
+    if (au.empty() || !got_key_ || finished_) return;  // 소비자는 비디오 키프레임부터 받는다
+    const auto own = audio_clock_->map(rtp_ts, nvr::nowUs(), rx_us_);
+    nvr::Frame f;
+    f.ts_us = own.ts_us;
+    // 두 트랙의 SR 이 있으면 비디오 앵커 + SR 로 얻은 두 트랙의 오프셋. 없으면 오디오 자기 앵커(R2.4).
+    if (auto cam = audio_clock_->cameraUs(rtp_ts))
+      if (auto v = clock_->tsAtCameraUs(*cam)) f.ts_us = *v;
+    if (f.ts_us <= last_audio_ts_) f.ts_us = last_audio_ts_ + 1;
+    last_audio_ts_ = f.ts_us;
+    f.discontinuity = own.discontinuity;
+    f.clock_unsynced = own.clock_unsynced;
+    f.key = true;
+    f.codec = audio_codec_;
+    f.track = nvr::Track::Audio;
+    f.data.assign(au.begin(), au.end());
+    f.rx_us = rx_us_;
+    if (cb_.on_shared_frame) {
+      auto shared = std::make_shared<const nvr::Frame>(std::move(f));
+      emit([&] { cb_.on_shared_frame(std::move(shared), rx_us_); });
+    } else if (cb_.on_frame) {
+      emit([&] { cb_.on_frame(std::move(f)); });
     }
   }
 
   void onAccessUnit(AccessUnit&& au) {
     if (finished_) return;
     const int64_t now = nvr::nowUs();
-    auto mapped = clock_->map(au.rtp_ts, now);
+    auto mapped = clock_->map(au.rtp_ts, now, au.rx_us ? au.rx_us : monotonicUs());
     nvr::Frame f;
     f.ts_us = mapped.ts_us;
     f.discontinuity = mapped.discontinuity;
+    f.clock_unsynced = mapped.clock_unsynced;
     f.key = au.key;
     f.codec = media_.codec();
     f.track = nvr::Track::Video;
     f.data = std::move(au.data);
-    setRxUs(f, au.rx_us);
+    f.rx_us = au.rx_us;
 
     const auto& ps = depack_->paramSets();
     if (!got_key_) {
       got_key_ = true;
+      first_key_us_ = f.ts_us;
       stage(Stage::FirstKeyframe, true, std::to_string(f.data.size()) + " B");
       emitStreamInfo(ps);
       stage(Stage::Streaming, true);
       saveCache();
-    } else if (f.key && ps.sps != last_sps_) {
-      emitStreamInfo(ps);  // 해상도 등 파라미터셋이 바뀌었다
+    } else if (f.key) {
+      const bool new_gop = gop_ms_ == 0;
+      if (new_gop) gop_ms_ = std::max<int64_t>((f.ts_us - first_key_us_) / 1000, 1);
+      // 코덱 · 해상도의 기준은 대역 내 파라미터셋이다 — SPS 가 바뀌면 STREAM_INFO 를 다시 보내고 캐시도 고친다(R3.4-1).
+      const bool new_sps = ps.sps != last_sps_;
+      if (new_sps) emitStreamInfo(ps);
+      if (new_gop || new_sps) saveCache();
     }
     if (cb_.on_shared_frame) {
       auto shared = pool_->share(std::move(f));
@@ -825,11 +1048,21 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
     }
     c["sdp"] = sdp_text_;
     c["controls"] = {{"base", base_}, {"aggregate", aggregate_url_}, {"video", track_url_}};
+    if (audio_ok_) c["controls"]["audio"] = audio_url_;
     c["session_timeout"] = session_timeout_s_;
     c["transport"] = opts_.tcp ? "tcp" : "udp";
     c["setup_pipelining"] = setup_pipelining_;
-    std::lock_guard lk(shared_->mu);
-    shared_->cache = std::move(c);
+    c["inband_ps"] = inband_ps_;
+    c["codec"] = nvr::codecName(media_.codec());
+    if (gop_ms_ > 0)
+      c["gop_ms"] = gop_ms_;
+    else if (opts_.cache.is_object() && opts_.cache.contains("gop_ms"))
+      c["gop_ms"] = opts_.cache["gop_ms"];
+    {
+      std::lock_guard lk(shared_->mu);
+      shared_->cache = c;
+    }
+    if (cb_.on_cache) emit([&] { cb_.on_cache(c); });
   }
 
   // ------------------------------------------------------------ 타이머
@@ -910,7 +1143,7 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
   std::string url_, host_, port_;
   tcp::resolver resolver_;
   tcp::socket sock_;
-  asio::steady_timer connect_timer_, response_timer_, keepalive_timer_, rtp_timer_, rr_timer_;
+  asio::steady_timer connect_timer_, response_timer_, keepalive_timer_, rtp_timer_, rr_timer_, key_timer_;
   udp::socket rtp_sock_, rtcp_sock_;
   udp::endpoint server_rtp_, server_rtcp_, udp_from_[2];
   std::vector<uint8_t> udp_rtp_buf_, udp_rtcp_buf_;
@@ -927,11 +1160,11 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
   bool use_cache_ = false, fast_start_ = false, preemptive_ = false, stale_retried_ = false;
   int describe_count_ = 0;
   bool get_parameter_ok_ = true;
-  std::string base_, aggregate_url_, track_url_, sdp_text_, session_id_;
-  SdpMedia media_;
+  std::string base_, aggregate_url_, track_url_, audio_url_, sdp_text_, session_id_;
+  SdpMedia media_, audio_;
   int session_timeout_s_ = 60;
-  bool setup_pipelining_ = false;
-  int rtp_ch_ = 0, rtcp_ch_ = 1;
+  bool setup_pipelining_ = true;  // 캐시가 false 라고 하거나 연달아 보낸 PLAY 가 거절되면 false
+  int rtp_ch_ = 0, rtcp_ch_ = 1, audio_rtp_ch_ = 2, audio_rtcp_ch_ = 3;
   bool playing_ = false;
 
   std::shared_ptr<FramePool> pool_;  // depack_ 보다 먼저 선언 — depack_ 이 가리킨다
@@ -941,6 +1174,14 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
   std::optional<ReceptionStats> rstats_;
   uint32_t own_ssrc_ = 0, remote_ssrc_ = 0;
   bool got_rtp_ = false, got_key_ = false;
+  bool inband_ps_ = false;  // 첫 키프레임까지 RTP 로 파라미터셋을 받았다
+  int64_t first_key_us_ = 0, gop_ms_ = 0;
+  bool skew_warned_ = false;
+  bool audio_ok_ = false;  // 오디오 SETUP 이 성공했다
+  nvr::Codec audio_codec_ = nvr::Codec::Unknown;
+  int aac_size_len_ = 13, aac_index_len_ = 3, aac_delta_len_ = 3;
+  std::optional<RtpClock> audio_clock_;
+  int64_t last_audio_ts_ = 0;
   std::vector<uint8_t> last_sps_;
   Clock::time_point last_rtp_;
   int64_t win_start_us_ = 0;
@@ -958,7 +1199,7 @@ RtspClient::~RtspClient() { stop(); }
 
 void RtspClient::start() {
   stop();
-  auto s = std::make_shared<Session>(io_, opts_, Callbacks{on_stage, on_stream_info, on_frame, on_closed, on_shared_frame}, shared_);
+  auto s = std::make_shared<Session>(io_, opts_, Callbacks{on_stage, on_stream_info, on_frame, on_closed, on_shared_frame, on_cache, on_clock_skew}, shared_);
   {
     std::lock_guard lk(shared_->mu);
     shared_->stats = {};

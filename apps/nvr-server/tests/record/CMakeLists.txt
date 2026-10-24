@@ -3,5 +3,5 @@ find_package(unofficial-sqlite3 CONFIG REQUIRED)
 
 nvr_server_test(nvrsrv_record_test
   SOURCES recorder_test.cpp storage_manager_test.cpp
-  DEPS nvrsrv_record unofficial::sqlite3::sqlite3
+  DEPS nvrsrv_record nvrsrv_playback unofficial::sqlite3::sqlite3
 )

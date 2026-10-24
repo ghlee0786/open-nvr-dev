@@ -7,7 +7,7 @@
 //  - 머리 줄 [이름 = 값] · [이름] 은 다음 머리 줄 묶음이 나올 때까지 아래 블록들의 공통 값이다
 //    (예: [ENCRYPT] · [PRF=HMAC_SHA256] · [P-256] · [ReturnedBitsLen = 1024]).
 //  - 알고리즘(ALG)은 블록의 ALG 줄 > 머리 줄 [ALG = …] > --alg > 요청 파일 이름(ARIA128(ECB)KAT.req ·
-//    HMAC_DRBG.req · KAS_ECC_CDH_PrimitiveTest.req · KDFCTR_gen.req …) 순으로 정한다.
+//    HMAC_DRBG.req · KAS_ECC_CDH_PrimitiveTest.req · KDFCTR_gen.req · SigVer.req …) 순으로 정한다.
 //  - 이름은 대소문자를 가리지 않고, CAVP 이름을 같은 뜻의 이름으로 받는다(EntropyInput → ENTROPY 등, 표 kAliases).
 //
 //   ARIA-ECB · LEA-ECB    KEY, PT(16의 배수)      → CT     (PT 대신 CT 를 주면 복호 → PT)
@@ -22,6 +22,8 @@
 //   PBKDF2                PASSWORD, SALT, ITER, DKLEN(바이트)  → DK   (PRF HMAC-SHA256)
 //   ECDH-P256             QCAVSx, QCAVSy, dIUT    → QIUTx, QIUTy, ZIUT   (SP 800-56A ECC CDH)
 //   KBKDF                 KI, FixedInputData, L(비트) → KO  (카운터 모드, HMAC-SHA256, 카운터 32비트 앞)
+//   ECDSA-SIGVER          Msg, Qx, Qy, R, S       → Result = P | F   (P-256, Msg 를 SHA-256 으로 해시해 검증,
+//                         머리 줄 [P-256,SHA-256]. CAVP 응답의 괄호 사유는 쓰지 않는다)
 // 알고리즘은 모듈과 같은 목적 파일(kcrypto_algo)을 쓴다 — 검증 기관 벡터의 원시 블록 · 모드 연산 · 외부 엔트로피
 // DRBG 는 C API 에 없다.
 #include <cstdio>
@@ -278,6 +280,24 @@ void ecdh(const Block& b, std::vector<std::string>& out) {
   out.push_back("ZIUT = " + hex(z, 32));
 }
 
+void ecdsaSigVer(const Block& b, std::vector<std::string>& out) {
+  // CAVP SigVer 는 곡선과 해시를 한 머리 줄([P-256,SHA-256])에 적는다.
+  b.requireHeaderFamily("P-", "P-256,SHA-256");
+  for (const char* other : {"K-", "B-"}) b.requireHeaderFamily(other, "");
+  const Bytes msg = b.bytesOr("MSG"), qx = b.bytes("QX"), qy = b.bytes("QY"), r = b.bytes("R"), s = b.bytes("S");
+  if (qx.size() != 32 || qy.size() != 32 || r.size() != 32 || s.size() != 32)
+    throw BadBlock{"P-256 좌표 · 서명 값은 32 바이트다"};
+  uint8_t pub[65], sig[64], h[32];
+  pub[0] = 0x04;
+  std::memcpy(pub + 1, qx.data(), 32);
+  std::memcpy(pub + 33, qy.data(), 32);
+  std::memcpy(sig, r.data(), 32);
+  std::memcpy(sig + 32, s.data(), 32);
+  kcrypto::Sha256::hash(msg.data(), msg.size(), h);
+  // 공개키 검증 실패(곡선 밖 등)도 CAVP 에서는 F 다.
+  out.push_back(std::string("Result = ") + (kcrypto::p256::ecdsaVerify(pub, h, sig) ? "P" : "F"));
+}
+
 void kbkdf(const Block& b, std::vector<std::string>& out) {
   b.requireHeader("PRF", "HMAC_SHA256");
   b.requireHeader("CTRLOCATION", "BEFORE_FIXED");
@@ -304,6 +324,7 @@ std::string algFromFileName(std::string path) {
   if (has("PBKDF")) return "PBKDF2";
   if (has("KBKDF") || has("KDFCTR")) return "KBKDF";
   if (has("ECDH") || has("CDH")) return "ECDH-P256";
+  if (has("SIGVER")) return "ECDSA-SIGVER";
   if (has("HMAC")) return "HMAC-SHA256";
   if (has("SHA256") || has("SHA-256") || has("SHA2")) return "SHA-256";
   return {};
@@ -325,6 +346,7 @@ void process(const Block& b, const std::string& defaultAlg, std::vector<std::str
   if (alg == "PBKDF2") return pbkdf2(b, out);
   if (alg == "ECDH-P256" || alg == "ECDH") return ecdh(b, out);
   if (alg == "KBKDF") return kbkdf(b, out);
+  if (alg == "ECDSA-SIGVER") return ecdsaSigVer(b, out);
   throw BadBlock{"지원하지 않는 ALG: " + alg};
 }
 

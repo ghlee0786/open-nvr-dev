@@ -1,12 +1,17 @@
 // Recorder 시험 — 합성 H.264 프레임으로 세그먼트 경계 · 파일 경계 · 암호화 · 인덱스 · span · 복구를 본다.
 #include <gtest/gtest.h>
 
+#include <mutex>
+
+#include "nvrcore/media_protocol.h"
 #include "nvrcore/time.h"
 #include "nvrstore/recovery.h"
+#include "playback/playback_session.h"
 #include "record/recorder.h"
 #include "record_env.h"
 
 using namespace rectest;
+namespace playback = nvr::server::playback;
 using nvr::server::record::Recorder;
 using nvr::server::record::RecorderOptions;
 
@@ -34,7 +39,7 @@ TEST(Recorder, SegmentsCloseAtIdrAfterTargetAndNewValueAppliesToNextSegment) {
   rec.onStreamInfo(cam, 0, h264Params());
   rec.onFrame(cam, 1, h264Frame(1, true));  // sub 채널은 녹화하지 않는다
 
-  const int64_t t0 = nvr::nowUs() - 60 * kSec;
+  const int64_t t0 = pastStartUs(60 * kSec, 13 * kSec);
   // 첫 IDR 전 프레임은 버린다.
   for (int i = 1; i <= 5; ++i) rec.onFrame(cam, 0, h264Frame(t0 - i * kSec / 30, false));
   feed(rec, cam, t0, 6);
@@ -113,13 +118,75 @@ TEST(Recorder, FileClosesAtUtcDayAndHourBoundariesAndUsesCipherSuite) {
   EXPECT_EQ(env.index->spans(cam, 0, 0, INT64_MAX).size(), 1u);
 }
 
+// 자정을 넘는 녹화는 자정의 IDR 에서 파일이 둘로 나뉘지만(날짜마다 DEK), span 은 하나이고 재생은 끊김 없이 넘어간다.
+TEST(Recorder, RecordingAcrossMidnightSplitsFilesAndPlaysContinuously) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  const int64_t midnight = nvr::dayStartUs("20261021");
+  const int64_t t0 = midnight - 10 * kSec;  // 300번째 프레임(IDR)이 정확히 자정
+  {
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+    rec.start();
+    rec.onStreamInfo(cam, 0, h264Params());
+    feed(rec, cam, t0, 20);
+    rec.stop();
+  }
+  auto files = env.index->files();
+  ASSERT_EQ(files.size(), 2u);
+  EXPECT_EQ(files[0].start_us, t0);
+  EXPECT_EQ(files[0].end_us, midnight);
+  EXPECT_EQ(files[1].start_us, midnight);
+  EXPECT_EQ(nvr::dayOf(files[0].start_us), "20261020");
+  EXPECT_EQ(nvr::dayOf(files[1].start_us), "20261021");
+  EXPECT_NE(files[0].key_id, files[1].key_id);
+  for (const auto& f : files) {
+    EXPECT_EQ(f.state, "closed");
+    verifyFile(env, f);
+  }
+  auto spans = env.index->spans(cam, 0, 0, INT64_MAX);
+  ASSERT_EQ(spans.size(), 1u);
+  EXPECT_EQ(spans[0].start_us, t0);
+
+  // 자정 2초 전부터 1x 로 재생해 자정 1초 뒤 프레임까지 받는다 — 프레임이 하나도 빠지지 않고 GAP 도 없다.
+  std::mutex mu;
+  std::vector<int64_t> ts;
+  bool gap = false;
+  playback::PlaybackSession::Options o;
+  o.stream_id = 1;
+  o.cameras = {cam};
+  o.start_us = midnight - 2 * kSec;
+  playback::PlaybackSession s(*env.index, *env.keys, o, [&](std::vector<uint8_t> bytes) {
+    nvr::media::Decoder d;
+    d.feed(bytes.data(), bytes.size());
+    auto m = d.next();
+    if (!m) return;
+    std::lock_guard lk(mu);
+    if (m->header.type == nvr::media::MsgType::Gap) gap = true;
+    if (m->header.type == nvr::media::MsgType::Frame)
+      ts.push_back(nvr::media::decodeFrame(m->header, m->payload)->first.ts_us);
+  });
+  s.start();
+  const bool crossed = waitUntil(
+      [&] {
+        std::lock_guard lk(mu);
+        return !ts.empty() && ts.back() >= midnight + kSec;
+      },
+      std::chrono::seconds(30));
+  s.stop();
+  ASSERT_TRUE(crossed);
+  std::lock_guard lk(mu);
+  EXPECT_FALSE(gap);
+  const int64_t first = ((ts.front() - t0) * 30 + kSec / 2) / kSec;  // 첫 프레임의 순번(feed 의 시각은 내림이라 반올림)
+  for (size_t i = 0; i < ts.size(); ++i) EXPECT_EQ(ts[i], t0 + (first + static_cast<int64_t>(i)) * kSec / 30) << i;
+}
+
 TEST(Recorder, ChannelDownClosesFileAndModeOffStopsRecording) {
   Env env;
   const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
   Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
   rec.start();
   rec.onStreamInfo(cam, 0, h264Params());
-  const int64_t t0 = nvr::nowUs() - 120 * kSec;
+  const int64_t t0 = pastStartUs(120 * kSec, 22 * kSec);
   feed(rec, cam, t0, 2.5);
   rec.onChannelDown(cam, 0);
   feed(rec, cam, t0 + 10 * kSec, 2);
@@ -144,7 +211,7 @@ TEST(Recorder, StartRecoversTruncatedOpenFile) {
   Env env;
   const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
   const auto cam2 = env.addCamera("rtsp://y/main", "rtsp://y/sub");
-  const int64_t t0 = nvr::nowUs() - 300 * kSec;
+  const int64_t t0 = pastStartUs(300 * kSec, 11 * kSec);
   {
     Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
     rec.start();

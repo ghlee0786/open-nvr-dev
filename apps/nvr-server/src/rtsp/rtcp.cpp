@@ -31,7 +31,7 @@ std::optional<SenderReport> findSenderReport(std::span<const uint8_t> b) {
       sr.ssrc = be32(&b[off + 4]);
       sr.ntp = static_cast<uint64_t>(be32(&b[off + 8])) << 32 | be32(&b[off + 12]);
       sr.rtp_ts = be32(&b[off + 16]);
-      return sr;
+      if (sr.ntp != 0) return sr;
     }
     off += len;
   }
@@ -136,58 +136,115 @@ std::vector<uint8_t> ReceptionStats::buildReceiverReport(uint32_t own_ssrc, uint
 
 // ---------------------------------------------------------------- RtpClock
 
+RtpClock::RtpClock(uint32_t clock_rate, int64_t last_ts_us) : clock_rate_(clock_rate ? clock_rate : 90000) {
+  if (last_ts_us > 0) {
+    has_last_ = true;
+    last_ts_ = last_ts_us;
+  }
+}
+
 int64_t RtpClock::extend(uint32_t ts) {
   if (!has_ext_) {
     has_ext_ = true;
     last_ext_ = ts;
     return last_ext_;
   }
-  last_ext_ += static_cast<int32_t>(ts - static_cast<uint32_t>(last_ext_));
+  last_ext_ = nearExt(ts);
   return last_ext_;
 }
 
-void RtpClock::onSenderReport(uint64_t ntp, uint32_t rtp_ts) {
-  sr_us_ = ntpToUnixUs(ntp);
-  sr_ext_ = extend(rtp_ts);
-  has_sr_ = true;
-  mapping_changed_ = true;
-  // 마지막 프레임 자리에서 새 기준과의 차이. 작으면 슬루로 메우고, 크면 바로 옮긴다(다음 map 이 불연속으로 본다).
-  const int64_t delta = has_last_ ? last_us_ - raw(last_frame_ext_) : 0;
-  correction_us_ = std::abs(delta) < kJumpUs ? delta : 0;
+void RtpClock::anchor(int64_t ext, int64_t now_us, int64_t mono_us) {
+  anchored_ = true;
+  anchor_wall_ = now_us;
+  anchor_ext_ = ext;
+  anchor_mono_ = mono_us;
+  slew_ = 0;
+  window_.clear();
+  floor_.reset();
+  unsynced_ = false;
+  // 서버 시계가 뒤로 갔거나 앞 세션의 마지막 시각보다 이르다 — 이어 붙이고 slew 를 줄여 가며 서버 시각을 따라잡는다.
+  if (has_last_ && now_us <= last_ts_) {
+    slew_ = last_ts_ + last_dt_ - now_us;
+    unsynced_ = true;
+  }
 }
 
-RtpClock::Mapped RtpClock::map(uint32_t rtp_ts, int64_t arrival_us) {
+RtpClock::Mapped RtpClock::map(uint32_t rtp_ts, int64_t now_us, int64_t mono_us) {
   const int64_t ext = extend(rtp_ts);
-  if (!has_base_) {
-    has_base_ = true;
-    base_us_ = arrival_us;
-    base_ext_ = ext;
-  }
-  if (correction_us_ != 0 && has_last_) {
-    const int64_t slew = std::max<int64_t>(toUs(ext - last_frame_ext_) / 10, 0);
-    correction_us_ = correction_us_ > 0 ? std::max<int64_t>(correction_us_ - slew, 0)
-                                        : std::min<int64_t>(correction_us_ + slew, 0);
-  }
-  Mapped m;
-  m.ts_us = raw(ext) + correction_us_;
-  const int64_t step = m.ts_us - last_us_;
-  if (has_last_ && (step < 0 || step > kJumpUs)) {
-    m.discontinuity = true;
-    if (!mapping_changed_ && std::abs(step) > kJumpUs) {
-      // 기준은 그대로인데 RTP 타임스탬프 자체가 2초 넘게 뛰었다(카메라 재시작 등). 앞의 SR 대응은 더는 맞지 않으므로
-      // 다음 SR 까지 수신 시각으로 다시 잡는다. 작은 역행(B 프레임 등)은 표시만 하고 기준은 둔다.
-      has_sr_ = false;
-      base_us_ = arrival_us;
-      base_ext_ = ext;
-      correction_us_ = 0;
-      m.ts_us = arrival_us;
+  const int64_t drtp = anchored_ ? toUs(ext - last_frame_ext_) : 0;
+  // d 를 10초 창에 넣고 drift 를 slew 로 따라간다. 10초 창 내내 2초 넘게 늦으면(RTP 가 멈췄다 이어짐 · 서버 시계가
+  // 앞으로 뜀) true — 다시 앵커를 잡는다.
+  auto track = [&] {
+    const int64_t d = now_us - (anchor_wall_ + toUs(ext - anchor_ext_));
+    while (!window_.empty() && window_.back().second >= d) window_.pop_back();
+    window_.emplace_back(mono_us, d);
+    while (window_.front().first < mono_us - kWindowUs) window_.pop_front();
+    const int64_t low = window_.front().second;
+    if (!floor_) {
+      if (mono_us - anchor_mono_ >= kWindowUs) floor_ = low;
+      return false;
     }
+    const int64_t err = low - *floor_ - slew_;
+    if (err > kJumpUs) return true;
+    if (std::abs(err) > kDeadbandUs) {
+      const int64_t step = std::max<int64_t>(drtp, 0) / 1000;  // 미디어 시간 1초당 1 ms
+      slew_ += std::clamp(err, -step, step);
+    } else {
+      unsynced_ = false;
+    }
+    return false;
+  };
+  Mapped m;
+  // 새 세션 · RTP 역행 · RTP 경과가 수신 경과(단조 시계)보다 2초 넘게 앞섬(카메라 재시작 · RTP 점프)
+  m.discontinuity = !anchored_ || drtp < 0 || drtp - (mono_us - last_mono_) > kJumpUs || track();
+  if (m.discontinuity) {
+    anchor(ext, now_us, mono_us);
+    track();  // 새 창의 첫 표본(d = 0)
+  } else if (drtp > 0) {
+    last_dt_ = drtp;
   }
-  mapping_changed_ = false;
+  m.ts_us = tsOf(ext);
+  if (has_last_ && m.ts_us <= last_ts_) m.ts_us = last_ts_ + 1;  // 같은 RTP 타임스탬프의 AU 가 이어질 때
+  m.clock_unsynced = unsynced_;
   has_last_ = true;
-  last_us_ = m.ts_us;
+  last_ts_ = m.ts_us;
   last_frame_ext_ = ext;
+  last_mono_ = mono_us;
   return m;
+}
+
+bool RtpClock::onSenderReport(uint64_t ntp, uint32_t rtp_ts, int64_t now_us) {
+  if (ntp == 0) return false;
+  const int64_t sr_us = ntpToUnixUs(ntp);
+  if (std::abs(sr_us - now_us) > kSrMaxErrorUs) return false;
+  has_sr_ = true;
+  sr_us_ = sr_us;
+  sr_ext_ = has_ext_ ? nearExt(rtp_ts) : rtp_ts;
+  if (anchored_) {
+    skew_.emplace_back(now_us, sr_us - tsOf(sr_ext_));
+    while (skew_.front().first < now_us - kSkewWindowUs) skew_.pop_front();
+  }
+  return true;
+}
+
+std::optional<int64_t> RtpClock::cameraUs(uint32_t rtp_ts) const {
+  if (!has_sr_) return std::nullopt;
+  return sr_us_ + toUs((has_ext_ ? nearExt(rtp_ts) : rtp_ts) - sr_ext_);
+}
+
+std::optional<int64_t> RtpClock::tsAtCameraUs(int64_t camera_us) const {
+  if (!has_sr_ || !anchored_) return std::nullopt;
+  return tsOf(sr_ext_ + (camera_us - sr_us_) * clock_rate_ / 1'000'000);
+}
+
+std::optional<int64_t> RtpClock::skewMs() const {
+  if (skew_.empty()) return std::nullopt;
+  std::vector<int64_t> v;
+  v.reserve(skew_.size());
+  for (const auto& s : skew_) v.push_back(s.second);
+  auto mid = v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2);
+  std::nth_element(v.begin(), mid, v.end());
+  return *mid / 1000;
 }
 
 }  // namespace nvr::server::rtsp

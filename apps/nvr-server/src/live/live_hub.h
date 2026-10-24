@@ -24,7 +24,7 @@ class LiveHub : public IFrameSink {
   // false 를 돌려주면 느린 소비자로 보고 다음 IDR 까지 건너뛴다.
   using Consumer = std::function<bool(const nvr::StreamParams*, std::shared_ptr<const nvr::Frame>)>;
 
-  // 계약 밖 확장(PRD R18): 허브 도착 시각(rx_us, UTC)과 catch_up(구독 때 GOP 캐시에서 꺼낸 오래된 프레임 —
+  // 계약 밖 확장(PRD R18): 수신 시각(rx_us — Frame::rx_us, 없으면 허브 도착. nvr::monotonicUs)과 catch_up(구독 때 GOP 캐시에서 꺼낸 오래된 프레임 —
   // 클라이언트는 디코딩만 하고 표시하지 않는다)을 함께 준다. 캐시의 가장 새 프레임은 catch_up 이 아니다.
   struct Delivery {
     const nvr::StreamParams* params;
@@ -58,7 +58,7 @@ class LiveHub : public IFrameSink {
     uint64_t seq;
     std::shared_ptr<const nvr::Frame> frame;
     int64_t arrived_us;  // steady_clock
-    int64_t rx_us;       // UTC
+    int64_t rx_us;       // nvr::monotonicUs
   };
   struct Channel {
     std::deque<Entry> ring;  // seq 오름차순. 마지막 GOP 는 언제나 남긴다

@@ -77,7 +77,7 @@ TEST(StorageManager, RetentionDeletesFilesSegmentsSpansAndShredsDayKey) {
 TEST(StorageManager, VolumeUsageDeletesOldestUnlockedFiles) {
   Env env;
   const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
-  const int64_t t = nvr::nowUs() - 3600 * kSec;
+  const int64_t t = pastStartUs(3600 * kSec, 123 * kSec);  // 세 파일이 같은 날이어야 아래 DEK 검사가 뜻을 갖는다
   {
     Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
     rec.start();

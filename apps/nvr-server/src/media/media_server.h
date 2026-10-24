@@ -3,12 +3,11 @@
 //   HELLO 토큰 검증 → OPEN_LIVE(LiveHub 구독) · OPEN_PLAYBACK(재생 세션) · CONTROL · CLOSE · PING/PONG.
 //   권한은 요청마다 카메라별로 본다(LIVE · PLAYBACK · 재생 시간 제한). HELLO 가 미디어 티켓이면 티켓의
 //   cam · ops · from/to 로 판정한다(PRD R19.5).
-//   라이브 FRAME 은 메시지 헤더 flags bit0(kMsgFlagFrameTimes)를 세우고 payload 의 16B 메타 뒤에
-//   i64 rx_us(허브 도착) · i64 tx_us(소켓 송신 직전)를 싣는다(PRD R18 측정). 재생 FRAME 은 그대로다.
+//   라이브 FRAME 은 nvrcore encodeFrame 의 시각 확장(rx_us · tx_us, 둘 다 nvr::monotonicUs)을 싣는다
+//   (PRD R13.3.1 · R18 측정). tx_us 는 소켓에 넘기기 직전에 채운다. 재생 FRAME 은 확장이 없다.
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <span>
 #include <string>
 
 #include "auth/auth.h"
@@ -20,17 +19,6 @@
 #include "nvrstore/recindex.h"
 
 namespace nvr::server::media {
-
-inline constexpr uint8_t kMsgFlagFrameTimes = 1;  // FRAME 헤더 flags bit0: rx_us · tx_us 확장
-inline constexpr uint32_t kFrameCatchUp = 16;     // frame_flags bit4: GOP 캐시의 오래된 프레임(디코딩만, 표시 안 함)
-
-struct DecodedFrame {
-  nvr::media::FrameMeta meta;
-  std::optional<std::pair<int64_t, int64_t>> times;  // (rx_us, tx_us)
-  std::span<const uint8_t> data;                      // Annex-B
-};
-// FRAME 메시지를 나눈다(확장이 있으면 시각을 꺼내고 data 는 Annex-B 만). 짧으면 nullopt.
-std::optional<DecodedFrame> decodeFrameMessage(const nvr::media::Message& m);
 
 struct MediaDeps {
   auth::AuthService& auth;

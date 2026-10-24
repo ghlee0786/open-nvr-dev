@@ -1,4 +1,4 @@
-# 야간 검사: 매일 한 번(한국 시간 03:00) 기본 브랜치에서 ci.yml 과 같은 검사(ctest 전체)를 돌리고,
+# 야간 검사: 매일 한 번(한국 시간 03:00) 기본 브랜치에서 ci.yml 과 같은 검사를 돌린 뒤 성능 기준 시험(라벨 perf)을 따로 돌리고,
 # 장시간 · 퍼징 대상이 생기면 그 뒤에 붙인다. 손으로도 돌릴 수 있다(Actions → nightly → Run workflow).
 # schedule 은 기본 브랜치의 이 파일로만 돈다. 비공개 저장소는 Actions 사용 분을 쓴다 — docs/ci/README.md.
 name: nightly
@@ -44,6 +44,19 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: bash scripts/check.sh
+
+      # 성능 기준 시험(ctest 라벨 perf — 지연 상한을 고정값으로 단언). check 는 이 라벨을 빼므로 여기서 이 라벨만 따로,
+      # 다른 시험 · 빌드와 겹치지 않게 돌린다. 같은 빌드 폴더라 구성 · 빌드는 할 일이 없어 바로 ctest 로 넘어간다.
+      # check 가 실패해도 돌려 두 결과를 함께 본다.
+      - name: perf(Windows)
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -Perf only
+
+      - name: perf(Linux)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        shell: bash
+        run: bash scripts/check.sh build/check Release only
 
       # 장시간 · 퍼징 대상 자리 — 아직 main 에 없다. 생기면(예: 부하 시험 라벨 `load`, 퍼징 대상) 별도 빌드 폴더로
       # 구성해 붙인다. 예:

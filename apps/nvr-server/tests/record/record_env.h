@@ -16,6 +16,7 @@
 #include "db/database.h"
 #include "db/repos.h"
 #include "nvrcore/encoding.h"
+#include "nvrcore/time.h"
 #include "nvrcore/uuid.h"
 #include "nvrstore/block.h"
 #include "nvrstore/keys.h"
@@ -114,6 +115,15 @@ inline std::shared_ptr<nvr::Frame> h264Frame(int64_t ts_us, bool key) {
   f->data.insert(f->data.end(), {0, 0, 0, 1, static_cast<uint8_t>(key ? 0x65 : 0x41)});
   for (int i = 0; i < 200; ++i) f->data.push_back(static_cast<uint8_t>((ts_us >> (i % 8)) + i));
   return f;
+}
+
+// 지금보다 back_us 이전에서 시작해 span_us 동안 녹화할 시작 시각. 그 구간이 UTC 자정을 넘으면(예: 00:04 에 5분 전부터)
+// 녹화기가 날짜 경계에서 파일을 새로 열어 파일 · 세그먼트 개수가 달라지므로, 자정 1분 전에 끝나도록 앞당긴다.
+// 날짜 경계 자체는 FileClosesAtUtcDayAndHourBoundariesAndUsesCipherSuite · RecordingAcrossMidnightSplitsFilesAndPlaysContinuously 가 본다.
+inline int64_t pastStartUs(int64_t back_us, int64_t span_us) {
+  const int64_t t = nvr::nowUs() - back_us;
+  const int64_t midnight = nvr::dayStartUs(nvr::dayOf(t + span_us));
+  return t < midnight ? midnight - span_us - 60'000'000 : t;
 }
 
 template <class P>

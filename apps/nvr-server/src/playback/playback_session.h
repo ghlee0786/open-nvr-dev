@@ -38,7 +38,7 @@ class PlaybackSession {
   using Emit = std::function<void(std::vector<uint8_t> message)>;
 
   struct Options {
-    uint32_t stream_id = 0;  // 부모 id — 카메라 i 의 하위 id 는 stream_id*1000+(i+1)
+    uint32_t stream_id = 0;  // 부모 id(클라이언트 번호 1 ~ 0x00FFFFFF) — 카메라 i 의 하위 id 는 subStreamId(i)
     std::vector<std::string> cameras;
     std::vector<int64_t> floor_us;  // 카메라별 재생 하한(이보다 이른 프레임은 보내지 않는다). 비면 제한 없음
     int64_t start_us = 0;
@@ -65,7 +65,8 @@ class PlaybackSession {
   void setSpeed(double speed);  // validSpeed 가 아니면 무시
   void step(int dir);           // 일시정지 상태에서 +1 다음 프레임, −1 이전 프레임(GOP 재디코딩)
 
-  uint32_t subStreamId(size_t index) const { return opts_.stream_id * 1000 + static_cast<uint32_t>(index + 1); }
+  // 0x80000000 + 부모 × 16 + 순번(PRD R13.3) — 클라이언트 번호(1 ~ 0x00FFFFFF)와 겹치지 않는다.
+  uint32_t subStreamId(size_t index) const { return 0x80000000u + opts_.stream_id * 16 + static_cast<uint32_t>(index); }
 
  private:
   struct Command {

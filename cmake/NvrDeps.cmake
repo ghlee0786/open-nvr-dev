@@ -1,3 +1,9 @@
+# 빌드 옵션 · release 프리셋 검사(project() 앞) · 모듈이 쓰는 glob 도우미 · FFmpeg 고정 확인.
+include(${CMAKE_CURRENT_LIST_DIR}/NvrOptions.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/NvrGlob.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/NvrFFmpegLock.cmake)
+get_filename_component(NVR_FFMPEG_LOCK "${CMAKE_CURRENT_LIST_DIR}/../deps/ffmpeg.lock" ABSOLUTE)
+
 # nvr-deps 폴더를 찾는다: -DNVR_DEPS=… → 환경 변수 NVR_DEPS → 소스 폴더에서 위로 올라가며 nvr-deps.
 # (하네스 작업은 <저장소>/.harness-worktrees/<id> 에서 돌므로 위로 찾아야 같은 폴더를 쓴다.)
 # 구성: <deps>/vcpkg · <deps>/Qt/<ver>/msvc2022_64(Linux 는 gcc_64) · <deps>/ffmpeg(include · lib · bin) · <deps>/mediamtx
@@ -40,10 +46,12 @@ if(NVR_DEPS)
 endif()
 
 # FFmpeg(LGPL 공유 빌드)을 FFmpeg::avcodec · avformat · avutil · swscale 대상으로 노출한다.
+# 대상을 만들기 전에 deps/ffmpeg.lock 과 해시를 맞춰 본다 — 다르면 구성이 멈춘다(PRD R22.5).
 function(nvr_import_ffmpeg)
   if(NOT NVR_FFMPEG_DIR OR TARGET FFmpeg::avcodec)
     return()
   endif()
+  nvr_verify_ffmpeg_lock("${NVR_FFMPEG_LOCK}" "${NVR_FFMPEG_DIR}")
   foreach(lib avcodec avformat avutil swscale swresample)
     add_library(FFmpeg::${lib} SHARED IMPORTED GLOBAL)
     if(WIN32)

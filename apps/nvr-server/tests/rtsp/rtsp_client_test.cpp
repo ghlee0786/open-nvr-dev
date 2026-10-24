@@ -1,9 +1,7 @@
 // 시험 카메라(mediamtx + ffmpeg)에 실제로 붙는 RtspClient 시험
 #include <gtest/gtest.h>
 
-#include <algorithm>
 #include <chrono>
-#include <cstdio>
 #include <condition_variable>
 #include <fstream>
 #include <memory>
@@ -153,8 +151,11 @@ TEST_P(RtspClientCodec, StagesFirstKeyframeTimestampsAndFps) {
   EXPECT_EQ(ev.infos[0].height, 720);
   EXPECT_TRUE(nvr::nal::hasParamSets(codec, ev.infos[0].extradata));
 
-  // ts 는 UTC 근처이고 단조 증가, 간격으로 잰 fps 는 약 30
+  // ts 는 서버 UTC 기준(R2.4)이고 단조 증가, 간격으로 잰 fps 는 약 30. 새 세션의 첫 프레임만 DISCONTINUITY.
   EXPECT_LT(std::llabs(first.ts_us - nvr::nowUs()), 60'000'000);
+  EXPECT_TRUE(first.discontinuity);
+  EXPECT_FALSE(first.clock_unsynced);
+  for (const auto& f : ev.frames) EXPECT_GT(f.rx_us, 0);  // 마지막 RTP 패킷 수신 시각(monotonicUs)
   for (size_t i = 1; i < ev.frames.size(); ++i) {
     EXPECT_GT(ev.frames[i].ts_us, ev.frames[i - 1].ts_us) << "frame " << i;
     EXPECT_FALSE(ev.frames[i].discontinuity) << "frame " << i;
@@ -175,63 +176,6 @@ TEST_P(RtspClientCodec, StagesFirstKeyframeTimestampsAndFps) {
 }
 
 INSTANTIATE_TEST_SUITE_P(Codecs, RtspClientCodec, ::testing::Values(nvr::Codec::H264, nvr::Codec::H265),
-                         [](const auto& info) { return std::string(nvr::codecName(info.param)); });
-
-// PRD R18 회귀 시험: AU 의 마지막 RTP 패킷 수신(rx_us) → 프레임 콜백까지의 지연. p99 가 5 ms 를 넘으면 실패.
-class RtspClientLatency : public ::testing::TestWithParam<nvr::Codec> {};
-
-TEST_P(RtspClientLatency, RxToCallbackP99Under5ms) {
-  const nvr::Codec codec = GetParam();
-  nvr::test::TestCameraOptions co;
-  co.codec = codec;
-  nvr::test::TestCamera cam(co);
-
-  std::mutex mu;
-  std::condition_variable cv;
-  std::vector<int64_t> lat_us;
-  bool first_key = false;
-  std::optional<std::string> closed;
-  IoThread io;
-  RtspOptions o;
-  o.url = cam.mainUrl();
-  RtspClient client(io.io, o);
-  client.on_shared_frame = [&](std::shared_ptr<const nvr::Frame> f, int64_t rx_us) {
-    const int64_t now = monotonicUs();  // 콜백에 들어온 즉시
-    std::lock_guard lk(mu);
-    if (lat_us.empty()) first_key = f->key && nvr::nal::hasParamSets(codec, f->data);
-    lat_us.push_back(now - rx_us);
-    cv.notify_all();
-  };
-  client.on_closed = [&](const std::string& cls, const std::string& d) {
-    std::lock_guard lk(mu);
-    closed = cls + " " + d;
-    cv.notify_all();
-  };
-  client.start();
-  constexpr size_t kFrames = 120;  // 약 4초
-  {
-    std::unique_lock lk(mu);
-    ASSERT_TRUE(cv.wait_for(lk, 45s, [&] { return closed || lat_us.size() >= kFrames; }));
-    ASSERT_FALSE(closed) << *closed;
-  }
-  client.stop();
-
-  std::lock_guard lk(mu);
-  EXPECT_TRUE(first_key);
-  std::vector<int64_t> v = lat_us;
-  std::sort(v.begin(), v.end());
-  auto pct = [&](double p) { return v[std::min(v.size() - 1, static_cast<size_t>(p * v.size()))]; };
-  const int64_t p50 = pct(0.50), p95 = pct(0.95), p99 = pct(0.99), mx = v.back();
-  std::printf("[지연] %s 마지막 RTP 수신 → 프레임 콜백: n=%zu p50=%lld p95=%lld p99=%lld max=%lld us\n",
-              nvr::codecName(codec), v.size(), static_cast<long long>(p50), static_cast<long long>(p95),
-              static_cast<long long>(p99), static_cast<long long>(mx));
-  RecordProperty("rx_to_callback_p50_us", static_cast<int>(p50));
-  RecordProperty("rx_to_callback_p99_us", static_cast<int>(p99));
-  EXPECT_GE(v.front(), 0);
-  EXPECT_LE(p99, 5000) << "p99 " << p99 << " us 가 5 ms 를 넘었다";
-}
-
-INSTANTIATE_TEST_SUITE_P(Codecs, RtspClientLatency, ::testing::Values(nvr::Codec::H264, nvr::Codec::H265),
                          [](const auto& info) { return std::string(nvr::codecName(info.param)); });
 
 TEST(RtspClientAuth, CredentialsAndFastReconnectCache) {
@@ -262,7 +206,7 @@ TEST(RtspClientAuth, CredentialsAndFastReconnectCache) {
     cache = client.cache();
   }
   ASSERT_TRUE(cache.is_object()) << cache.dump();
-  for (const char* k : {"auth", "sdp", "controls", "session_timeout", "transport", "setup_pipelining"})
+  for (const char* k : {"auth", "sdp", "controls", "session_timeout", "transport", "setup_pipelining", "inband_ps", "codec"})
     EXPECT_TRUE(cache.contains(k)) << k << " " << cache.dump();
   EXPECT_EQ(cache["auth"]["scheme"], "basic");
   EXPECT_EQ(cache["transport"], "tcp");

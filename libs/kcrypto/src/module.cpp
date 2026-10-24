@@ -1,5 +1,6 @@
 // 모듈 상태기계(PRD R1.2)와 C API(R1.3).
 //   POWER_OFF ─kc_init()─▶ SELF_TEST ─통과─▶ APPROVED ─조건부 시험 실패─▶ ERROR ─kc_init() 재시도만
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -17,7 +18,7 @@
 #include <kcrypto/detail/p256.hpp>
 #include <kcrypto/detail/sha256.hpp>
 #include <kcrypto/kcrypto.h>
-#include <kcrypto/kcrypto_test.h>
+#include <nvr_buildinfo.h>
 
 #include "internal.h"
 
@@ -38,13 +39,25 @@ constexpr uint64_t kReseedEvery = uint64_t{1} << 16;
 constexpr char kPersonalization[] = "kcrypto nvr HMAC_DRBG";
 
 std::atomic<int> g_state{KC_STATE_POWER_OFF};
+#ifdef NVR_TEST_HOOKS
 std::atomic<int> g_inject{KC_INJECT_NONE};
+#endif
 
-// 상태 전이 · 운영 DRBG · 마지막 오류를 지킨다. 알고리즘 연산 자체는 잠그지 않는다.
+// 자가시험 항목: KAT(kKatCount) 다음 맨 뒤가 무결성 시험(PRD R1.2 의 15번).
+constexpr size_t kSelftestCount = kcrypto::internal::kKatCount + 1;
+constexpr char kIntegrityTestName[] = "integrity";
+
+// 상태 전이 · 운영 DRBG · 마지막 오류 · 자가시험 결과 표를 지킨다. 알고리즘 연산 자체는 잠그지 않는다.
 std::mutex g_mu;
 std::string g_lastError;
 HmacDrbg g_drbg;
 uint8_t g_prevBlock[32];  // DRBG 연속 출력 시험의 직전 블록
+// 1 통과 · 0 실패 · -1 아직 안 함
+std::array<int, kSelftestCount> g_selftest = [] {
+  std::array<int, kSelftestCount> a{};
+  a.fill(-1);
+  return a;
+}();
 
 bool approved() { return g_state.load(std::memory_order_acquire) == KC_STATE_APPROVED; }
 
@@ -79,7 +92,7 @@ kc_rc seedDrbg(bool instantiate) {
 // g_mu 를 쥐고 부른다. 32바이트 블록마다 직전 블록과 비교한다(같으면 ERROR).
 bool continuousOk(const uint8_t block[32]) {
   const uint8_t* cur = block;
-  if (g_inject.load() == KC_INJECT_DRBG_REPEAT) cur = g_prevBlock;  // 같은 블록을 다시 낸 DRBG 흉내
+  if (kcrypto::internal::injected() == KC_INJECT_DRBG_REPEAT) cur = g_prevBlock;  // 같은 블록을 다시 낸 DRBG 흉내
   const bool repeated = std::memcmp(cur, g_prevBlock, 32) == 0;
   std::memmove(g_prevBlock, cur, 32);
   return !repeated;
@@ -118,12 +131,15 @@ kc_rc drbgOutput(uint8_t* out, size_t n) {
 }
 
 // g_mu 를 쥐고 부른다. 개발 빌드는 경고만(warning 에 남긴다), KC_STRICT_INTEGRITY 빌드는 실패로 본다.
+// 결과 표에는 어느 빌드든 실제 비교 결과를 남긴다.
 bool integrityPasses(std::string& why, std::string& warning) {
   std::string reason;
-  if (kcrypto::internal::integrityMatches(reason)) return true;
+  const bool match = kcrypto::internal::integrityMatches(reason);
+  g_selftest[kSelftestCount - 1] = match ? 1 : 0;
+  if (match) return true;
 #ifdef KC_STRICT_INTEGRITY
   (void)warning;
-  why = "자가시험 실패: " + reason;
+  why = (why.empty() ? "자가시험 실패: " : why + " · ") + reason;
   return false;
 #else
   (void)why;
@@ -159,15 +175,43 @@ bool aeadArgsOk(const uint8_t* nonce, const uint8_t* aad, size_t aadn, const uin
   return static_cast<uint64_t>(n) <= Gcm<Aria>::kMaxBytes;
 }
 
+// keyLen 은 suite 에 맞는 길이(호출자가 확인). 키는 키 스케줄로만 남고 key 버퍼는 호출자가 지운다.
+kc_rc newAead(kc_suite s, const uint8_t* key, size_t keyLen, kc_aead_ctx** ctx) {
+  std::unique_ptr<kc_aead_ctx> c(new (std::nothrow) kc_aead_ctx);
+  if (!c) return KC_ERR_PARAM;
+  bool ok;
+  if (suiteIsAria(s)) {
+    c->aria.reset(new (std::nothrow) Gcm<Aria>);
+    ok = c->aria && c->aria->setKey(key, keyLen);
+  } else {
+    c->lea.reset(new (std::nothrow) Gcm<Lea>);
+    ok = c->lea && c->lea->setKey(key, keyLen);
+  }
+  if (!ok) return KC_ERR_PARAM;
+  *ctx = c.release();
+  return KC_OK;
+}
+
+// g_mu 를 쥐고 부른다. KAT 를 모두 돌린 뒤 무결성 시험까지 해 결과 표를 채운다(앞 항목이 틀려도 끝까지).
+bool selftestPasses(std::string& why, std::string& warning) {
+  const bool kats = kcrypto::internal::runKats(g_selftest.data(), why);
+  const bool integrity = integrityPasses(why, warning);
+  return kats && integrity;
+}
+
 }  // namespace
 
+#ifdef NVR_TEST_HOOKS
 namespace kcrypto::internal {
 int injected() { return g_inject.load(); }
 }  // namespace kcrypto::internal
+#endif
 
 extern "C" {
 
+#ifdef NVR_TEST_HOOKS
 void kc_test_inject_failure(int what) { g_inject.store(what); }
+#endif
 
 kc_rc kc_init(void) {
   std::lock_guard<std::mutex> lock(g_mu);
@@ -176,7 +220,7 @@ kc_rc kc_init(void) {
   g_drbg.clear();
 
   std::string why, warning;
-  if (!kcrypto::internal::runKats(why) || !integrityPasses(why, warning)) {
+  if (!selftestPasses(why, warning)) {
     enterError(why);
     return KC_ERR_SELFTEST;
   }
@@ -216,7 +260,7 @@ kc_rc kc_selftest(void) {
   if (!approved()) return KC_ERR_STATE;
   // 운영 중 재시험은 상태를 SELF_TEST 로 내리지 않는다 — 녹화 스레드의 암호화가 그동안 거부되지 않게.
   std::string why, warning;
-  if (!kcrypto::internal::runKats(why) || !integrityPasses(why, warning)) {
+  if (!selftestPasses(why, warning)) {
     enterError(why);
     return KC_ERR_SELFTEST;
   }
@@ -224,8 +268,30 @@ kc_rc kc_selftest(void) {
 }
 
 const char* kc_module_info(void) {
-  // KC_MODULE_VERSION · KC_BUILD_ID 는 CMake 가 구성 때 넣는다(버전 · git 해시 또는 날짜).
-  return "kcrypto " KC_MODULE_VERSION " " KC_BUILD_ID " approved-only";
+  // 빌드 식별자 = 제품 이름 · 버전 · 빌드 번호 · 커밋 앞 12자(PRD R17.1 · R21.1, 예: NVR-0.1.0-b0042-337a874abcde).
+  // 값은 nvr_buildinfo.h(cmake/NvrBuildInfo.cmake)에서 오고, 빌드 번호를 bNNNN 으로 쓰려고 처음 부를 때 한 번 만든다.
+  static const std::string info = [] {
+    char id[96];
+    std::snprintf(id, sizeof(id), "%s-%s-b%04d-%.12s", NVR_PRODUCT_NAME, NVR_PRODUCT_VERSION, NVR_BUILD_NUMBER,
+                  NVR_GIT_COMMIT);
+#ifdef KC_STRICT_INTEGRITY
+    const char* mode = "strict";
+#else
+    const char* mode = "dev";
+#endif
+    return std::string("kcrypto " KC_MODULE_VERSION " ") + id + " approved-only " + mode;
+  }();
+  return info.c_str();
+}
+
+size_t kc_selftest_report(kc_selftest_item* items, size_t cap) {
+  if (items == nullptr) return kSelftestCount;
+  std::lock_guard<std::mutex> lock(g_mu);
+  for (size_t i = 0; i < cap && i < kSelftestCount; ++i) {
+    items[i].name = i < kcrypto::internal::kKatCount ? kcrypto::internal::kKatNames[i] : kIntegrityTestName;
+    items[i].result = g_selftest[i];
+  }
+  return kSelftestCount;
 }
 
 kc_rc kc_random(uint8_t* out, size_t n) {
@@ -266,19 +332,23 @@ kc_rc kc_aead_new(kc_suite s, const uint8_t* key, kc_aead_ctx** ctx) {
   *ctx = nullptr;
   const size_t keyLen = suiteKeyLen(s);
   if (key == nullptr || keyLen == 0) return KC_ERR_PARAM;
-  std::unique_ptr<kc_aead_ctx> c(new (std::nothrow) kc_aead_ctx);
-  if (!c) return KC_ERR_PARAM;
-  bool ok;
-  if (suiteIsAria(s)) {
-    c->aria.reset(new (std::nothrow) Gcm<Aria>);
-    ok = c->aria && c->aria->setKey(key, keyLen);
-  } else {
-    c->lea.reset(new (std::nothrow) Gcm<Lea>);
-    ok = c->lea && c->lea->setKey(key, keyLen);
-  }
-  if (!ok) return KC_ERR_PARAM;
-  *ctx = c.release();
-  return KC_OK;
+  return newAead(s, key, keyLen, ctx);
+}
+
+kc_rc kc_aead_new_derived(kc_suite s, const uint8_t* kdk, size_t kdkn, const uint8_t* label, size_t ln,
+                          const uint8_t* context, size_t cn, kc_aead_ctx** ctx) {
+  if (!approved()) return KC_ERR_STATE;
+  if (ctx == nullptr) return KC_ERR_PARAM;
+  *ctx = nullptr;
+  const size_t keyLen = suiteKeyLen(s);
+  if (keyLen == 0 || kdk == nullptr || kdkn == 0 || (ln > 0 && label == nullptr) || (cn > 0 && context == nullptr))
+    return KC_ERR_PARAM;
+  // 유도한 파일 키는 이 버퍼에만 잠깐 있고, 키 스케줄을 만든 즉시 지운다(모듈 밖으로 나가지 않는다).
+  uint8_t key[32];
+  kcrypto::kbkdfHmacSha256(kdk, kdkn, label, ln, context, cn, key, keyLen);
+  const kc_rc rc = newAead(s, key, keyLen, ctx);
+  kc_secure_zero(key, sizeof(key));
+  return rc;
 }
 
 kc_rc kc_aead_seal(kc_aead_ctx* ctx, const uint8_t nonce[12], const uint8_t* aad, size_t aadn, const uint8_t* in,
@@ -352,6 +422,14 @@ kc_rc kc_kbkdf_hmac_sha256(const uint8_t* key, size_t keylen, const uint8_t* lab
     return KC_ERR_PARAM;
   kcrypto::kbkdfHmacSha256(key, keylen, label, labellen, context, ctxlen, out, outlen);
   return KC_OK;
+}
+
+kc_rc kc_ecdsa_p256_verify(const uint8_t pub[65], const uint8_t hash[32], const uint8_t sig[64]) {
+  if (!approved()) return KC_ERR_STATE;
+  // 형식 오류(널 · 공개키 형식 · 범위 · 곡선 밖)는 그 호출만 KC_ERR_PARAM 이고 모듈 상태는 그대로다(PRD R1.2).
+  // r · s 가 [1, n-1] 밖인 서명은 FIPS 186-4 6.4.2 대로 "틀린 서명"(KC_ERR_AUTH)으로 본다.
+  if (pub == nullptr || hash == nullptr || sig == nullptr || !kcrypto::p256::validPublicKey(pub)) return KC_ERR_PARAM;
+  return kcrypto::p256::ecdsaVerify(pub, hash, sig) ? KC_OK : KC_ERR_AUTH;
 }
 
 kc_rc kc_aead_encrypt(kc_suite s, const uint8_t* key, const uint8_t nonce[12], const uint8_t* aad, size_t aadn,

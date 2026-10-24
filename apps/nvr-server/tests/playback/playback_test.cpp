@@ -25,7 +25,9 @@ using nvr::test::kSec;
 namespace {
 
 constexpr uint32_t kSid = 7;
-constexpr uint32_t kSub = kSid * 1000 + 1;
+// 하위 stream_id = 0x80000000 + 부모 × 16 + 카메라 순번(PRD R13.3)
+constexpr uint32_t kSub = 0x80000070u;
+constexpr uint32_t kSub2 = kSub + 1;
 const std::string kCam = "0b6f1c9e-4c1a-4a7e-9a55-1f7d9e3c2b10";
 const std::string kCam2 = "5d1e2f3a-0000-4000-8000-00000000abcd";
 
@@ -34,7 +36,7 @@ struct Received {
   media::Message msg;
   std::chrono::steady_clock::time_point at;
   bool isFrame() const { return msg.header.type == media::MsgType::Frame; }
-  media::FrameMeta meta() const { return media::decodeFrame(msg.payload)->first; }
+  media::FrameMeta meta() const { return media::decodeFrame(msg.header, msg.payload)->first; }
 };
 
 class Collector {
@@ -133,6 +135,7 @@ TEST_F(PlaybackTest, StreamInfoThenFramesPacedAtOneX) {
   ASSERT_TRUE(isType(all.front(), media::MsgType::StreamInfo));
   const auto info = all.front().msg.json();
   EXPECT_EQ(info["stream_id"], kSub);
+  EXPECT_EQ(info["parent_stream_id"], kSid);
   EXPECT_EQ(info["camera"], kCam);
   EXPECT_EQ(info["codec"], "h264");
   EXPECT_EQ(info["width"], 640);
@@ -398,10 +401,10 @@ TEST_F(PlaybackTest, TwoCamerasShareOneClock) {
   synth_->write(kCam2, start_ + 2 * kSec, 60);
   auto s = open(start_ + 4 * kSec, 1.0, {}, {kCam, kCam2});
   waitFrames(col_, 20, kSub);
-  waitFrames(col_, 20, kSid * 1000 + 2);
+  waitFrames(col_, 20, kSub2);
   s->stop();
   auto all = col_.snapshot();
-  auto a = framesOf(all, kSub), b = framesOf(all, kSid * 1000 + 2);
+  auto a = framesOf(all, kSub), b = framesOf(all, kSub2);
   ASSERT_GT(a.size(), 20u);
   ASSERT_GT(b.size(), 20u);
   // 같은 시각의 프레임은 거의 같은 때에 나간다.

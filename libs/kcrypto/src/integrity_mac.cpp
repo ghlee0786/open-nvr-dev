@@ -8,8 +8,8 @@
 
 namespace kcrypto::internal {
 
-// 검증 기준의 무결성 시험은 "변조 탐지"가 목적이라 키는 비밀이 아니다(공개 고정값).
-static constexpr char kIntegrityKey[] = "kcrypto-integrity-v1";
+// 검증 기준의 무결성 시험은 "변조 탐지"가 목적이라 키는 비밀이 아니다(공개 고정값, PRD R17.1).
+static constexpr char kIntegrityKey[] = "kcrypto-integrity-v2";
 
 bool fileHmacSha256(const std::filesystem::path& file, uint8_t out[32]) {
   std::ifstream f(file, std::ios::binary);

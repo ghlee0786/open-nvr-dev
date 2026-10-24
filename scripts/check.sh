@@ -1,10 +1,20 @@
 #!/usr/bin/env bash
 # 저장소 검사(Linux): 구성 → 빌드(Release) → ctest. scripts/check.ps1 과 같은 일을 Ninja 로 한다 — 둘을 함께 고친다.
-#   scripts/check.sh [<빌드 폴더>=build/check] [<구성>=Release]
+#   scripts/check.sh [<빌드 폴더>=build/check] [<구성>=Release] [<perf>=exclude]
+# <perf>: 성능 기준 시험(ctest 라벨 perf — 지연 · 처리량 상한을 고정값으로 단언) 처리. 다른 작업과 겹치면 흔들리므로
+#   기본(exclude)은 뺀다. include 는 함께 돌리고(RUN_SERIAL 이라 혼자 돈다), only 는 perf 만 돌린다(야간 검사).
+#   환경 변수 NVR_CHECK_PERF 로도 준다.
 set -euo pipefail
 
 build_dir=${1:-build/check}
 config=${2:-Release}
+perf=${3:-${NVR_CHECK_PERF:-exclude}}
+case "$perf" in
+  exclude) labels=(-LE perf) ;;
+  include) labels=() ;;
+  only) labels=(-L perf) ;;
+  *) echo "perf 는 exclude · include · only 가운데 하나다: $perf" >&2; exit 2 ;;
+esac
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
 
@@ -30,4 +40,4 @@ export QT_QPA_PLATFORM=offscreen
 cmake -S . -B "$build_dir" -G Ninja "-DCMAKE_BUILD_TYPE=$config" "-DNVR_DEPS=$deps"
 # -k 0: 첫 오류에서 멈추지 않고 실패한 대상을 모두 보인다(실패는 그대로 실패)
 cmake --build "$build_dir" --config "$config" --parallel -- -k 0
-ctest --test-dir "$build_dir" -C "$config" --output-on-failure --timeout 300
+ctest --test-dir "$build_dir" -C "$config" --output-on-failure --timeout 300 "${labels[@]}"
