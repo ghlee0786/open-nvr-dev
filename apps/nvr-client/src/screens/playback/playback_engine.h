@@ -1,0 +1,151 @@
+#pragma once
+// 재생 영상 — 카메라 목록 · 동기 여부 · 위치 · 배속을 받아 Media 연결 하나로 OPEN_PLAYBACK · CONTROL 을 보내고,
+// 카메라마다 디코딩 파이프라인(재생 모드)에 프레임을 넣는다. 타일 상태와 지금 위치를 신호로 알린다.
+//   동기 켬: OPEN_PLAYBACK 하나에 카메라 전부 — 서버의 한 시계로 같은 시각을 보낸다. 제어는 그 스트림 하나로.
+//   동기 끔: 카메라마다 OPEN_PLAYBACK — 제어는 고른 타일(target)의 스트림에만 간다.
+// 연결은 token HELLO 로 연다 — 티켓 HELLO 는 연결을 카메라 하나에 묶어 동기 재생(여러 카메라 한 스트림)을 막는다.
+// 서버가 카메라마다 하위 stream_id 로 STREAM_INFO 를 보내므로 그 camera 로 타일을 찾는다.
+// 역재생은 I-frame 만 보인다(서버는 GOP 를 거꾸로 보내지만 GOP 안을 거꾸로 그리는 표시는 아직 없다).
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <vector>
+
+#include <QObject>
+#include <QPointer>
+#include <QString>
+#include <QStringList>
+
+#include "net/rest_client.h"
+#include "net/session_manager.h"
+
+namespace nvr::client {
+struct EncodedFrame;
+struct StreamInfo;
+}  // namespace nvr::client
+namespace nvr::client::media {
+class MediaConnection;
+}
+namespace nvr::client::video {
+class LivePipeline;
+}
+
+namespace nvr::client::screens::playback {
+
+struct TileStatus {
+  enum class State { Empty, Loading, Playing, Paused, Gap, Ended, Error, NoPermission, ServerPending };
+  State state = State::Empty;
+  QString camera;
+  qint64 position_us = 0;  // 마지막으로 그린 프레임 시각(0 = 아직 없음)
+  qint64 next_us = -1;     // Gap: 다음 녹화 시각(-1 = 없음)
+  QString codec;           // "H.264 · 1920×1080"
+  double speed = 1;        // 이 타일 스트림의 배속(동기 끔이면 타일마다 다를 수 있다)
+  QString message;
+};
+// E2E 드라이버 · 시험용 상태 이름(empty loading playing paused gap ended error no_permission server_pending)
+QString tileStateId(TileStatus::State s);
+
+class PlaybackEngine : public QObject {
+  Q_OBJECT
+ public:
+  using EndpointDone = std::function<void(std::optional<net::MediaEndpoint>, net::ApiError)>;
+  // 재생 미디어 주소를 구한다(앱은 SessionManager::fetchMediaEndpoint, 시험은 가짜 서버 주소).
+  using EndpointFn = std::function<void(const QString& camera, EndpointDone done)>;
+
+  explicit PlaybackEngine(EndpointFn endpoint, QObject* parent = nullptr);
+  ~PlaybackEngine() override;
+
+  // 타일 순서대로의 카메라(같은 카메라는 한 번만). 열려 있으면 지금 위치에서 다시 연다.
+  void setCameras(const QStringList& cameras);
+  QStringList cameras() const { return cameras_; }
+  void setSync(bool sync);
+  bool sync() const { return sync_; }
+  // 동기 끔일 때 제어를 받는 타일(그 밖에 위치 표시도 이 타일 기준)
+  void setTarget(int index);
+  int target() const { return target_; }
+
+  // at_us 에서 지금 배속으로 연다(이미 열려 있으면 닫고 다시).
+  void open(qint64 at_us);
+  void close();
+  // 연결 중(주소 · HELLO 대기)도 열린 것으로 본다 — 그동안의 제어는 연 뒤에 맞춘다
+  bool isOpen() const { return !streams_.empty() || pending_open_.has_value(); }
+  void play();
+  void pause();
+  void togglePlay();
+  void seek(qint64 at_us);
+  void setSpeed(double speed);
+  // 일시정지 상태에서 한 프레임(재생 중이면 먼저 멈춘다)
+  void step(int dir);
+
+  bool playing() const { return playing_; }
+  double speed() const { return speed_; }
+  qint64 position() const { return position_; }
+  int tileCount() const { return static_cast<int>(tiles_.size()); }
+  const TileStatus& status(int index) const { return tiles_.at(static_cast<size_t>(index)).status; }
+  video::LivePipeline* pipeline(int index) const;
+
+ signals:
+  void tileChanged(int index);
+  void tilesReset();  // 타일 수 · 파이프라인이 바뀜(타일 위젯이 다시 붙는다)
+  void positionChanged(qint64 at_us);
+  void playingChanged(bool playing);
+  void speedChanged(double speed);
+  // 서버가 모르는 명령(op) — 화면은 '서버 준비 중' 으로 알린다
+  void commandUnsupported(QString op);
+
+ private:
+  struct Tile {
+    QString camera;
+    std::unique_ptr<video::LivePipeline> pipeline;
+    TileStatus status;
+    qint64 display_from_us = -1;
+    bool playing = false;  // 이 타일 스트림이 재생 중인가(동기 끔이면 타일마다 다르다)
+  };
+  struct Stream {
+    uint32_t id = 0;
+    std::vector<int> tiles;
+  };
+
+  void rebuildTiles();
+  void connectMedia();
+  void openStreams(qint64 at_us);
+  // 제어를 받을 스트림들(동기면 전부 하나, 아니면 target 의 것)
+  std::vector<const Stream*> controlled() const;
+  // 그 스트림들의 타일
+  std::vector<int> controlledTiles() const;
+  const Stream* streamOf(uint32_t id) const;
+  int tileOfCamera(const QString& camera) const;
+  // 하위 stream_id(또는 카메라 하나짜리 스트림의 stream_id) → 타일, 모르면 -1(닫은 스트림의 늦은 메시지)
+  int tileOfStream(uint32_t id) const;
+  void setState(int index, TileStatus::State s, const QString& message = {});
+  void setStateAll(const std::vector<int>& tiles, TileStatus::State s, const QString& message = {});
+  void onStreamInfo(const StreamInfo& info);
+  void onPlaybackInfo(uint32_t id, uint32_t parent, qint64 display_from_us);
+  void onFrame(EncodedFrame f);
+  void onGap(uint32_t id, qint64 from_us, qint64 next_us);
+  void onEos(uint32_t id);
+  void onError(const QString& code, const QString& message, uint32_t id);
+  void onDisconnected(const QString& reason);
+  void onDecoded(int index);
+  void control(const QString& op);
+  void dropConnection();
+
+  EndpointFn endpoint_;
+  media::MediaConnection* conn_ = nullptr;
+  bool connecting_ = false;
+  quint64 gen_ = 0;  // 연결을 버릴 때마다 올린다 — 늦게 온 주소 응답을 버린다
+  QStringList cameras_;
+  std::vector<Tile> tiles_;
+  std::vector<Stream> streams_;
+  std::map<uint32_t, int> sub_tile_;  // 하위 stream_id → 타일(열 때 서버 규칙으로 미리 계산)
+  std::optional<qint64> pending_open_;  // 연결이 되면 열 위치
+  QString last_op_;
+  bool sync_ = true;
+  bool playing_ = false;
+  double speed_ = 1;
+  int target_ = 0;
+  qint64 position_ = 0;
+};
+
+}  // namespace nvr::client::screens::playback
