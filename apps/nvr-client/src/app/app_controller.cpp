@@ -8,10 +8,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
-#include <QSignalBlocker>
 #include <QTabBar>
 #include <QTimer>
-#include <QVBoxLayout>
 
 #include "actions/command_palette.h"
 #include "app/app_live_source.h"
@@ -25,6 +23,9 @@
 #include "monitors/window_manager.h"
 #include "net/rest_layout_remote.h"
 #include "net/session_manager.h"
+#include "screens/installers.h"
+#include "screens/live/live_page.h"
+#include "screens/screen_host.h"
 #include "sysmon/local_resource_sampler.h"
 #include "sysmon/server_health.h"
 #include "ui/app_bar.h"
@@ -72,20 +73,12 @@ AppController::AppController(Options options, QObject* parent)
   // 레지스트리는 위젯을 모른다 — 창에 붙여야 단축키가 눌린다.
   for (const actions::ActionDef& d : actions_->all()) window_->addAction(actions_->action(d.id));
 
-  // 라이브 작업 공간 = 탭 바 + 활성 탭 그리드
-  live_page_ = new QWidget;
-  live_page_->setObjectName(QStringLiteral("livePage"));
-  live_layout_ = new QVBoxLayout(live_page_);
-  live_layout_->setContentsMargins(0, 0, 0, 0);
-  live_layout_->setSpacing(0);
-  tab_bar_ = new QTabBar(live_page_);
-  tab_bar_->setObjectName(QStringLiteral("liveTabs"));
-  tab_bar_->setExpanding(false);
-  live_layout_->addWidget(tab_bar_);
-  window_->setWorkspaceWidget(Workspace::Live, live_page_);
-  connect(tab_bar_, &QTabBar::currentChanged, this, [this](int i) {
-    if (i >= 0) model_->setActiveTab(tab_bar_->tabData(i).toString());
-  });
+  screens_ = new screens::ScreenHost(window_, actions_, this);
+  // 라이브 작업 공간 = 탭 바 + 활성 탭 그리드. 그리드는 분리 창과 같은 makeGrid 로 만든다.
+  live_page_ = new screens::live::LivePage(
+      model_, [this](const QString& tab) { return makeGrid(tab); },
+      [this](const QString& tab) { return windows_ && windows_->windowForTab(tab); });
+  screens_->setWorkspacePage(Workspace::Live, live_page_);
 
   windows_ = new monitors::WindowManager(
       new monitors::QtScreenSource(this), window_,
@@ -97,9 +90,9 @@ AppController::AppController(Options options, QObject* parent)
       this);
   connect(windows_, &monitors::WindowManager::windowsChanged, this, [this] {
     model_->setWindows(windows_->toJson());
-    showActiveTab();
+    live_page_->showActiveTab();
   });
-  connect(windows_, &monitors::WindowManager::tabReattached, this, &AppController::showActiveTab);
+  connect(windows_, &monitors::WindowManager::tabReattached, live_page_, &screens::live::LivePage::showActiveTab);
 
   palette_ = new actions::CommandPalette(actions_, window_);
   palette_->setCameraSource([this] {
@@ -121,14 +114,8 @@ AppController::AppController(Options options, QObject* parent)
   });
   connect(window_->appBar(), &ui::AppBar::paletteRequested, palette_, &actions::CommandPalette::popup);
 
-  connect(model_, &layout::LayoutModel::tabsChanged, this, [this] {
-    refreshTabs();
-    showActiveTab();
-  });
-  connect(model_, &layout::LayoutModel::activeTabChanged, this, [this] {
-    refreshTabs();
-    showActiveTab();
-  });
+  connect(model_, &layout::LayoutModel::tabsChanged, this, &AppController::refreshLive);
+  connect(model_, &layout::LayoutModel::activeTabChanged, this, &AppController::refreshLive);
   connect(model_, &layout::LayoutModel::replaced, this, &AppController::onLayoutReplaced);
   connect(model_, &layout::LayoutModel::shortcutsChanged, this, &AppController::applyShortcutsFromLayout);
   connect(actions_, &actions::ActionRegistry::keysChanged, this, [this] {
@@ -151,6 +138,7 @@ AppController::AppController(Options options, QObject* parent)
     }
     fetchCameras();
     pollHealth();
+    installScreens();
   });
   connect(session_, &net::SessionManager::sessionRestored, this, [this] {
     refreshStatus();
@@ -170,9 +158,9 @@ AppController::AppController(Options options, QObject* parent)
 
   connectActions();
   buildMenu();
+  connect(screens_, &screens::ScreenHost::menuChanged, this, &AppController::buildMenu);
   buildStatusBar();
-  refreshTabs();
-  showActiveTab();
+  refreshLive();
 }
 
 AppController::~AppController() {
@@ -244,7 +232,7 @@ void AppController::connectActions() {
 
   auto onGrid = [&](const QString& id, auto fn) {
     on(id, [this, fn] {
-      if (grid_) fn(grid_.data());
+      if (gridview::GridView* g = activeGrid()) fn(g);
     });
   };
   onGrid(QStringLiteral("tile.select.up"), [](gridview::GridView* g) { g->moveSelection(-1, 0); });
@@ -261,7 +249,7 @@ void AppController::connectActions() {
     on(step > 0 ? QStringLiteral("window.detach.next") : QStringLiteral("window.detach.prev"), [this, step] {
       if (activeTab().isEmpty()) return;
       windows_->detachTab(activeTab(), step);
-      showActiveTab();
+      live_page_->showActiveTab();
     });
 
   // 누를 때마다 끔 → 요약 → 자세히 → 끔
@@ -269,8 +257,25 @@ void AppController::connectActions() {
   setOverlay(overlay_);  // 메뉴 글자에 지금 단계를 보인다
 }
 
+QTabBar* AppController::tabBar() const { return live_page_->tabBar(); }
+
+gridview::GridView* AppController::activeGrid() const { return live_page_->activeGrid(); }
+
+void AppController::installScreens() {
+  if (screens_installed_) return;
+  screens_installed_ = true;
+  screen_ctx_ = {session_, session_->rest(), model_, sync_, actions_, window_, windows_, live_, screens_};
+  screens::installAll(screen_ctx_);
+  // 화면 모듈이 등록한 동작도 창에 붙여야 단축키가 눌린다(이미 붙은 것은 Qt 가 거른다)
+  for (const actions::ActionDef& d : actions_->all()) window_->addAction(actions_->action(d.id));
+  buildMenu();
+}
+
 void AppController::buildMenu() {
   QMenu* m = window_->appBar()->mainMenu();
+  // 다시 만들 때: 하위 메뉴는 지우고(레지스트리의 동작은 레지스트리가 소유하므로 떼기만 한다)
+  for (QMenu* sub : m->findChildren<QMenu*>(Qt::FindDirectChildrenOnly)) delete sub;
+  m->clear();
   auto add = [&](const char* id) {
     if (QAction* a = actions_->action(QString::fromLatin1(id))) m->addAction(a);
   };
@@ -281,6 +286,19 @@ void AppController::buildMenu() {
   for (const char* id : {"app.palette", "app.fullscreen", "theme.toggle", "live.latency_overlay", "window.detach.next",
                          "window.detach.prev"})
     add(id);
+  // 화면 모듈이 ScreenHost::addMenuAction 으로 쌓은 항목 — 메뉴 순서대로, 항목이 있는 메뉴만
+  bool any = false;
+  for (const QString& name : screens::ScreenHost::menuNames()) {
+    QList<QAction*> items;
+    for (const QString& id : screens_->menuActions(name))
+      if (QAction* a = actions_->action(id)) items << a;
+    if (items.isEmpty()) continue;
+    if (!any) m->addSeparator();
+    any = true;
+    QMenu* sub = m->addMenu(name);
+    sub->setObjectName(QStringLiteral("menu_") + name);
+    sub->addActions(items);
+  }
   m->addSeparator();
   QAction* quit = m->addAction(QStringLiteral("종료"));
   quit->setObjectName(QStringLiteral("app.quit"));
@@ -318,37 +336,9 @@ void AppController::refreshStatus() {
 
 QString AppController::activeTab() const { return qs(model_->layout().active_tab); }
 
-void AppController::refreshTabs() {
-  const QSignalBlocker block(tab_bar_);
-  while (tab_bar_->count() > 0) tab_bar_->removeTab(0);
-  for (const layout::Tab& t : model_->layout().tabs) {
-    const int i = tab_bar_->addTab(qs(t.name));
-    tab_bar_->setTabData(i, qs(t.id));
-    if (t.id == model_->layout().active_tab) tab_bar_->setCurrentIndex(i);
-  }
-}
-
-void AppController::showActiveTab() {
-  const QString tab = activeTab();
-  const bool detached = !tab.isEmpty() && windows_ && windows_->windowForTab(tab);
-  if (live_content_ && grid_ && grid_->tabId() == tab && !detached) return;
-  if (live_content_ && !grid_ && live_content_->property("nvrTab").toString() == tab &&
-      live_content_->property("nvrDetached").toBool() == detached)
-    return;
-  delete live_content_;  // 그리드면 그 라이브를 닫는다
-  grid_ = nullptr;
-  if (!tab.isEmpty() && !detached) {
-    grid_ = makeGrid(tab);
-    live_content_ = grid_;
-  } else {
-    auto* label = new QLabel(detached ? QStringLiteral("이 탭은 분리된 창에 표시 중이다") : QStringLiteral("탭이 없다"));
-    label->setAlignment(Qt::AlignCenter);
-    label->setProperty("nvrTab", tab);
-    label->setProperty("nvrDetached", detached);
-    live_content_ = label;
-  }
-  live_layout_->addWidget(live_content_, 1);
-  if (grid_) grid_->setFocus();
+void AppController::refreshLive() {
+  live_page_->refreshTabs();
+  live_page_->showActiveTab();
 }
 
 gridview::GridView* AppController::makeGrid(const QString& tab) {
@@ -422,8 +412,7 @@ void AppController::onLayoutReplaced() {
   // 로그인 뒤 서버 판(또는 캐시 · 409 병합)이 들어오면 분리 창을 그 판대로 되살린다.
   const json& windows = model_->layout().windows;
   if (windows != windows_->toJson()) windows_->restore(windows);
-  refreshTabs();
-  showActiveTab();
+  refreshLive();
 }
 
 void AppController::applyShortcutsFromLayout() {
@@ -441,8 +430,8 @@ void AppController::placeCamera(const QString& camera) {
   if (!t) return;
   // 선택한 칸, 없으면 첫 빈 칸, 그것도 없으면 왼쪽 위(x = 열, y = 행)
   QPoint at(0, 0);
-  if (grid_ && grid_->currentCell()) {
-    at = *grid_->currentCell();
+  if (gridview::GridView* g = activeGrid(); g && g->currentCell()) {
+    at = *g->currentCell();
   } else {
     auto empty = std::find_if(t->grid.cells.begin(), t->grid.cells.end(), [](const layout::Cell& c) { return !c.camera; });
     if (empty != t->grid.cells.end()) at = QPoint(empty->c, empty->r);
