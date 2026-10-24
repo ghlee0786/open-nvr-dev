@@ -1,0 +1,32 @@
+{
+  "name": "s1-tree-drag",
+  "description": "카메라 트리 → 그리드 끌어 놓기(카메라 하나 · 지역 폴더 = 여러 카메라) · 더블클릭 의도",
+  "steps": [
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "cmd": "wait", "objectName": "livePage", "timeout_ms": 10000 },
+    { "cmd": "wait", "objectName": "S1-08-body", "property": "screenState", "value": "ready", "timeout_ms": 10000 },
+    { "pause": 3000 },
+    { "cmd": "grab", "window": true, "path": "before.png" },
+
+    { "note": "카메라 하나를 그리드 가운데 칸으로", "cmd": "click", "objectName": "S1-08-mode-all" },
+    { "cmd": "type", "objectName": "S1-08-search", "text": "Parking B1" },
+    { "cmd": "wait", "objectName": "S1-08-row-0", "property": "label", "value": "Parking B1" },
+    { "cmd": "drag", "from": "S1-08-row-0", "to": "livePage" },
+    { "pause": 4000, "cmd": "grab", "window": true, "path": "after-camera.png" },
+
+    { "note": "지역 폴더(여러 카메라) → 빈 칸부터 채움", "cmd": "key", "objectName": "S1-08-search", "seq": "Ctrl+A" },
+    { "cmd": "key", "objectName": "S1-08-search", "seq": "Backspace" },
+    { "cmd": "click", "objectName": "S1-08-mode-region" },
+    { "cmd": "wait", "objectName": "S1-08-row-0", "property": "kind", "value": "folder" },
+    { "cmd": "drag", "from": "S1-08-row-0", "to": "livePage" },
+    { "pause": 4000, "cmd": "grab", "window": true, "path": "after-folder.png" },
+
+    { "note": "더블클릭 = live.focusCamera(받는 화면이 없으면 '준비 중' 알림)", "cmd": "dblclick", "objectName": "S1-08-row-1" },
+    { "pause": 1000, "cmd": "grab", "objectName": "S1-08", "path": "tree.png" }
+  ],
+  "compare": [{ "board": "S1", "image": "after-folder.png" }]
+}
