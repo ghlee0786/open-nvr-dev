@@ -55,7 +55,7 @@ usage:
 defaults: runtime claude · model opus · budget $20 · wall 120 min · max continuations 8 (with --runtime codex and no --model: Codex's own default model)`;
 
 const VALUE = new Set(['--check', '--runtime', '--model', '--effort', '--budget-usd', '--token-budget', '--wall-min', '--max-continuations', '--root', '--into', '--base', '--target', '--check-timeout-min', '--goal-file',
-  '--jobs', '--test-agents', '--waves', '--max-cards', '--card-budget-usd', '--request-file', '--owns', '--doc', '--with', '--direction', '--from-file', '--status', '--by', '--allow', '--attach', '--sent', '--repo', '--kind', '--title', '--body', '--body-file', '--roots', '--since', '--jsonl', '--md', '--tag', '--timeout-min', '--file', '--note', '--note-file', '--transcripts', '--mode']);
+  '--jobs', '--test-agents', '--waves', '--max-cards', '--card-budget-usd', '--request-file', '--owns', '--doc', '--with', '--direction', '--from-file', '--status', '--by', '--allow', '--attach', '--sent', '--repo', '--kind', '--title', '--body', '--body-file', '--roots', '--since', '--jsonl', '--md', '--tag', '--timeout-min', '--file', '--note', '--note-file', '--transcripts', '--mode', '--verify-model', '--verify-effort']);
 const FLAGS = new Set(['--no-verify', '--auto', '--open', '--json', '--help', '-h', '--uninstall', '--dry-run', '--force', '--init', '--skip-checks', '--fresh-baseline', '--apply', '--salvage', '--track-docs', '--detach', '--foreground', '--fresh-session', '--build', '--eager-baseline', '--verify', '--post']);
 
 function parse(argv) {
@@ -503,7 +503,7 @@ if (require.main === module) {
 
 // factory — 공장 총괄(PRD R4). 시작은 go 처럼 분리된 프로세스에서(셸의 시간 상한에 함께 죽지 않게) · 부른 쪽은 끝날 때까지 기다린다(--detach 면 바로).
 async function factoryCommand(rest, o, root, out, err, io, argv) {
-  const F = require('./lib/factory'), S = require('./lib/state');
+  const F = require('./lib/factory'), S = require('./lib/state'), Kc = require('./lib/checks');
   let main; try { main = S.mainRoot(root); } catch (e) { err(e.message); return 1; }
   const sub = rest[0];
   const needFid = id => { if (!F.FID_RE.test(String(id || ''))) throw Object.assign(new Error(`expected a factory run id f-yyyymmdd-HHMMss-xxxx, got ${JSON.stringify(id)}`), { code: 'USAGE' }); return id; };
@@ -524,8 +524,11 @@ async function factoryCommand(rest, o, root, out, err, io, argv) {
   if (!request) { err(`factory needs a request\n${USAGE}`); return 2; }
   const opts = { root: main, request, jobs: o.jobs != null ? Number(o.jobs) : undefined, budgetUsd: o['budget-usd'] != null ? Number(o['budget-usd']) : undefined,
     cardBudgetUsd: o['card-budget-usd'] != null ? Number(o['card-budget-usd']) : undefined, maxCards: o['max-cards'] != null ? Number(o['max-cards']) : undefined,
-    base: o.base, model: o.model, runtime: o.runtime, mode: o.mode, checks: o.checks.length ? o.checks : undefined, run: io && io.run, log: m => err(m),
-    verify: !!o.verify && !o['no-verify'], testAgents: o['test-agents'] != null ? Number(o['test-agents']) : undefined, waves: o.waves != null ? Number(o.waves) : undefined };
+    base: o.base, model: o.model || Kc.yamlString(main, 'model') || undefined, effort: o.effort || Kc.yamlString(main, 'effort') || undefined,
+    // 검증(시험 에이전트 · 전략가)은 따로: --verify-model/--verify-effort > 프로젝트 블록 verify_model: · verify_effort: > 개발과 같은 값
+    verifyModel: o['verify-model'] || Kc.yamlString(main, 'verify_model') || undefined, verifyEffort: o['verify-effort'] || Kc.yamlString(main, 'verify_effort') || undefined,
+    runtime: o.runtime, mode: o.mode, checks: o.checks.length ? o.checks : undefined, run: io && io.run, log: m => err(m),
+    verify: (!!o.verify || /^(true|yes|on)$/i.test(Kc.yamlString(main, 'factory_verify') || '')) && !o['no-verify'], testAgents: o['test-agents'] != null ? Number(o['test-agents']) : undefined, waves: o.waves != null ? Number(o.waves) : undefined };
   for (const k of ['jobs', 'budgetUsd', 'cardBudgetUsd', 'maxCards']) if (opts[k] != null && !(opts[k] > 0)) { err(`--${k} must be a number > 0`); return 2; }
   if (child || (io && io.run) || o.foreground) {
     const fid = child ? process.env.HARNESS_FACTORY_ID : undefined;

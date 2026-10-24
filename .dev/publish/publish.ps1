@@ -70,7 +70,8 @@ $patterns = @(
   'docs/prds/', 'docs/designs/', 'docs/kcmvp/', 'docs/coordinations/', 'AGENTS\.md', 'CLAUDE\.md', '\.harness/',
   '-----BEGIN [A-Z ]*PRIVATE KEY-----', 'ghp_[A-Za-z0-9]{20,}', 'github_pat_[A-Za-z0-9_]{20,}', 'AKIA[0-9A-Z]{16}'
 )
-$hits = Get-ChildItem $Target -Recurse -File -Force | Where-Object { $_.FullName -notmatch '\\\.git\\' -and $_.Length -lt 5MB } |
+# 시험 자료(samples · expected)는 경로 문자열을 데이터로 담는다 — 문서 내용이 아니므로 참조 검사에서 뺀다
+$hits = Get-ChildItem $Target -Recurse -File -Force | Where-Object { $_.FullName -notmatch '\\\.git\\' -and $_.FullName -notmatch '\\tests\\.*\\(samples|expected)\\' -and $_.Length -lt 5MB } |
   Select-String -Pattern $patterns -Encoding UTF8 -ErrorAction SilentlyContinue
 $big = Get-ChildItem $Target -Recurse -File -Force | Where-Object { $_.FullName -notmatch '\\\.git\\' -and $_.Length -gt 50MB }
 if ($hits) { "점검: 개발 문서 참조 또는 비밀 의심 $(@($hits).Count)곳"; $hits | Select-Object -First 40 | ForEach-Object { "  $($_.Path.Substring($Target.Length + 1)):$($_.LineNumber): $($_.Line.Trim().Substring(0, [Math]::Min(140, $_.Line.Trim().Length)))" } }

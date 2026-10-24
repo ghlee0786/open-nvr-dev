@@ -65,7 +65,7 @@ function readTaskJson(root, taskId, name) {
 async function qaTask(c, h, goal, label, budgetUsd) {
   const { root, run, o } = c;
   let res;
-  try { res = await require('./loop').go({ root, goal, base: c.branch, owns: QA_OWNS, run: o.run, runtime: o.runtime, model: o.model, budgetUsd, log: () => {}, factory: { run: run.id, card: label } }); }
+  try { res = await require('./loop').go({ root, goal, base: c.branch, owns: QA_OWNS, run: o.run, runtime: o.runtime, model: o.verifyModel || o.model, effort: o.verifyEffort || o.effort, budgetUsd, log: () => {}, factory: { run: run.id, card: label } }); }
   catch (e) { res = { status: 'error', reason: e.message }; }
   if (res.id) { run.verify.task_ids.push(res.id); h.save(); }
   return res;
@@ -85,7 +85,7 @@ async function run(c, h) {
     let charters = [];
     try {
       const diff = G.diffNames(root, fr.base_commit, c.branch).filter(f => !f.startsWith('.harness/'));
-      const r = await o.run({ runtime: o.runtime || 'claude', cwd: wt, prompt: strategistPrompt(fr, diff, v0.testAgents, focus), newSessionId: crypto.randomUUID(), model: o.model || ((o.runtime || 'claude') === 'claude' ? 'opus' : null),
+      const r = await o.run({ runtime: o.runtime || 'claude', cwd: wt, prompt: strategistPrompt(fr, diff, v0.testAgents, focus), newSessionId: crypto.randomUUID(), model: o.verifyModel || o.model || ((o.runtime || 'claude') === 'claude' ? 'opus' : null), effort: o.verifyEffort || o.effort,
         budgetUsd: 3, timeoutMs: 20 * 60 * 1000, allowCommands: [], allowRules: [], workerPermissions: 'strict', systemAppend: '' });
       V.cost_usd += Number(r && r.cost_usd) || 0;
       const p = parseJson(r && r.final_text);

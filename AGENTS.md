@@ -48,6 +48,12 @@ reply_language: "Korean"
 bug_report: off
 insights: off
 outside_git_ok: ["build/*", "data/*"]
+# 작업자 모델 — 개발은 Opus 5.5 medium, 검증(factory 시험 에이전트 · 전략가)은 Opus 5.5 high (2026-10-24 사용자 지시)
+model: "claude-opus-5-5"
+effort: "medium"
+verify_model: "claude-opus-5-5"
+verify_effort: "high"
+factory_verify: true
 ```
 
 ## 프로젝트 규칙 (NVR)
