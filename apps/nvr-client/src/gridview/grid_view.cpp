@@ -6,13 +6,21 @@
 #include <QApplication>
 #include <QDrag>
 #include <QDragEnterEvent>
+#include <QHBoxLayout>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPushButton>
+#include <QVBoxLayout>
 
+#include "common/clock.h"
 #include "common/json_util.h"
 #include "layout/grid_engine.h"
 #include "layout/mime.h"
+#include "ui/kit/buttons.h"
+#include "ui/kit/style.h"
+#include "ui/metrics.h"
 #include "ui/theme.h"
 
 namespace nvr::client::gridview {
@@ -40,6 +48,43 @@ GridView::GridView(layout::LayoutModel* model, const QString& tab, ILiveSource* 
   // 탭이 지워지면 타일을 모두 닫는다(그 밖의 탭 변경에는 sync 가 아무것도 바꾸지 않는다).
   connect(model_, &layout::LayoutModel::tabsChanged, this, &GridView::sync);
   connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, this, qOverload<>(&GridView::update));
+
+  // 빈 탭 안내(캔버스 Main 의 빈 탭 카드). 그리드 위에 떠 있지만 끌어 놓기는 아래 그리드가 받는다(카드는 드롭을 받지 않는다).
+  using namespace ui::metrics;
+  empty_tab_ = new QWidget(this);
+  empty_tab_->setObjectName(QStringLiteral("S1-13"));
+  empty_tab_->setAttribute(Qt::WA_StyledBackground);
+  empty_tab_->setAttribute(Qt::WA_NoMousePropagation);  // 카드를 눌러도 아래 칸을 고르지 않게
+  ui::kit::setThemedStyle(empty_tab_,
+                          QStringLiteral("#S1-13 { background: {{pn}}; border: 1px solid {{ln3}}; border-radius: %1px; }"
+                                         " #S1-13 QLabel { color: {{tx}}; } #S1-13 QLabel#S1-13-hint { color: {{tx3}}; }")
+                              .arg(kRadiusXl));
+  auto* box = new QVBoxLayout(empty_tab_);
+  box->setContentsMargins(kSpaceXl + kSpaceMd, kSpaceXl + kSpaceXs, kSpaceXl + kSpaceMd, kSpaceXl + kSpaceXs);
+  box->setSpacing(kSpaceMd + kSpace2xs);
+  auto* title = new QLabel(QStringLiteral("빈 탭"), empty_tab_);
+  title->setFont(ui::uiFont(kTextBody + 1, QFont::DemiBold));
+  title->setAlignment(Qt::AlignCenter);
+  auto* hint = new QLabel(QStringLiteral("카메라를 칸으로 끌어다 놓으세요"), empty_tab_);
+  hint->setObjectName(QStringLiteral("S1-13-hint"));
+  hint->setAlignment(Qt::AlignCenter);
+  auto* buttons = new QHBoxLayout;
+  buttons->setSpacing(kSpaceSm);
+  auto* edit = ui::kit::secondaryButton(QStringLiteral("분할 편집"), empty_tab_);
+  edit->setObjectName(QStringLiteral("S1-13-edit"));
+  connect(edit, &QPushButton::clicked, this, [this] { emit gridEditRequested(tab_); });
+  auto* close = ui::kit::ghostButton(QStringLiteral("탭 닫기"), empty_tab_);
+  close->setObjectName(QStringLiteral("S1-13-close"));
+  connect(close, &QPushButton::clicked, this, [this] {
+    if (model_->layout().tabs.size() > 1) model_->removeTab(tab_);  // 마지막 탭은 남긴다(탭 닫기 동작과 같다)
+  });
+  empty_close_ = close;
+  buttons->addWidget(edit);
+  buttons->addWidget(close);
+  box->addWidget(title);
+  box->addWidget(hint);
+  box->addLayout(buttons);
+  empty_tab_->hide();
   sync();
 }
 
@@ -53,14 +98,48 @@ void GridView::setCameraInfo(std::function<CameraLabel(QString camera)> info) {
 }
 
 void GridView::setRecording(const QString& camera, bool recording) {
-  recording_[camera] = recording;
-  for (TileWidget* t : tiles_)
-    if (t->camera() == camera) t->setRecording(recording);
+  setRecordingState(camera, recording ? RecordingState::Recording : RecordingState::NotRecording);
 }
 
-void GridView::flashEvent(const QString& camera, const QString& type, int64_t ts_us) {
+void GridView::setRecordingState(const QString& camera, RecordingState state, int64_t gap_since_us) {
+  auto& rec = recording_[camera];
+  // 공백이 이어지면 처음 시각을 지킨다(새로 만든 타일에도 같은 경과 초가 나오게)
+  if (state != RecordingState::Gap || rec.first != RecordingState::Gap || gap_since_us > 0)
+    rec = {state, state == RecordingState::Gap && gap_since_us <= 0 ? wallUs() : gap_since_us};
   for (TileWidget* t : tiles_)
-    if (t->camera() == camera) t->flashEvent(type, ts_us);
+    if (t->camera() == camera) t->setRecordingState(rec.first, rec.second);
+}
+
+void GridView::flashEvent(const QString& camera, const QString& type, int64_t ts_us, bool critical) {
+  for (TileWidget* t : tiles_)
+    if (t->camera() == camera) t->flashEvent(type, ts_us, critical);
+}
+
+void GridView::clearEvent(const QString& camera) {
+  for (TileWidget* t : tiles_)
+    if (t->camera() == camera) t->clearEvent();
+}
+
+void GridView::setFailover(bool on) {
+  if (failover_ == on) return;
+  failover_ = on;
+  // 새 노드가 녹화를 확인할 때까지 전에 받은 녹화 상태를 믿지 않는다 — 끝나면 "녹화 상태 모름"에서 다시 시작한다.
+  if (on) recording_.clear();
+  for (TileWidget* t : tiles_) {
+    if (on) t->setRecordingState(RecordingState::Unknown);
+    t->setFailover(on);
+  }
+}
+
+void GridView::setTileLocked(bool locked) {
+  if (locked_ == locked) return;
+  locked_ = locked;
+  if (locked) {
+    pressed_ = nullptr;
+    clearDropTargets();
+  }
+  for (TileWidget* t : tiles_) t->setLocked(locked);
+  empty_tab_->setEnabled(!locked);
 }
 
 void GridView::setOverlayMode(video::OverlayMode mode) {
@@ -100,6 +179,7 @@ QRect GridView::selectionArea() const {
 }
 
 void GridView::selectCell(int r, int c, bool extend) {
+  if (locked_) return;
   const layout::Grid* g = grid();
   const int i = g ? layout::cellAt(*g, r, c) : -1;
   if (i < 0) return;
@@ -117,7 +197,7 @@ void GridView::selectCell(int r, int c, bool extend) {
 
 void GridView::moveSelection(int dr, int dc) {
   const layout::Grid* g = grid();
-  if (!g) return;
+  if (!g || locked_) return;
   if (!current_) {
     selectCell(0, 0);
     return;
@@ -133,31 +213,31 @@ void GridView::moveSelection(int dr, int dc) {
 }
 
 void GridView::maximizeSelected() {
-  if (!current_ || maximized_ == current_) return;
+  if (locked_ || !current_ || maximized_ == current_) return;
   maximized_ = current_;
   layoutTiles();
 }
 
 void GridView::restoreMaximized() {
-  if (!maximized_) return;
+  if (locked_ || !maximized_) return;
   maximized_.reset();
   layoutTiles();
 }
 
 void GridView::mergeSelection() {
   const QRect area = selectionArea();
-  if (area.isEmpty() || model_->mergeCells(tab_, area) < 0) return;
+  if (locked_ || area.isEmpty() || model_->mergeCells(tab_, area) < 0) return;
   selectCell(area.y(), area.x());
 }
 
 void GridView::unmergeSelected() {
-  if (current_) model_->unmergeCell(tab_, current_->y(), current_->x());
+  if (current_ && !locked_) model_->unmergeCell(tab_, current_->y(), current_->x());
 }
 
 void GridView::clearSelected() {
   const layout::Grid* g = grid();
   const QRect area = selectionArea();
-  if (!g || area.isEmpty()) return;
+  if (!g || locked_ || area.isEmpty()) return;
   // 지울 때마다 모델이 신호를 내므로 위치를 먼저 모은다.
   std::vector<QPoint> targets;
   for (const layout::Cell& c : g->cells)
@@ -187,13 +267,19 @@ void GridView::sync() {
     } else {
       t = new TileWidget(this);
       t->setOverlayMode(overlay_);
+      t->setFailover(failover_);
+      t->setLocked(locked_);
     }
+    // E2E 드라이버가 칸 하나를 집을 수 있게 요소 ID 뒤에 행 · 열을 붙인다.
+    t->setObjectName(QStringLiteral("S1-10-%1-%2").arg(cell.r).arg(cell.c));
     t->setCell(cell);
     const QString& cam = t->camera();
     t->setLabel(cam.isEmpty() ? CameraLabel{} : labelFor(cam));
-    const auto rec = recording_.find(cam);
-    // 서버가 아직 알려 주지 않은 카메라는 nullopt(녹화 상태 모름)
-    t->setRecording(rec != recording_.end() ? std::optional<bool>(rec->second) : std::nullopt);
+    // 서버가 아직 알려 주지 않은 카메라는 Unknown(녹화 상태 모름)
+    if (const auto rec = recording_.find(cam); rec != recording_.end())
+      t->setRecordingState(rec->second.first, rec->second.second);
+    else
+      t->setRecordingState(RecordingState::Unknown);
     if (!t->label().can_view) closeTile(t);  // T6: 영상을 요청하지 않는다
     next.push_back(t);
   }
@@ -216,6 +302,20 @@ void GridView::sync() {
   else if (!anchor_) anchor_ = current_;
   layoutTiles();
   applySelection();
+  updateEmptyTab();
+}
+
+void GridView::updateEmptyTab() {
+  const layout::Grid* g = grid();
+  const bool empty =
+      g && std::none_of(g->cells.begin(), g->cells.end(), [](const layout::Cell& c) { return c.camera.has_value(); });
+  empty_close_->setEnabled(model_->layout().tabs.size() > 1);
+  empty_tab_->setVisible(empty);
+  if (!empty) return;
+  QRect r(QPoint(), empty_tab_->sizeHint());
+  r.moveCenter(rect().center());
+  empty_tab_->setGeometry(r);
+  empty_tab_->raise();
 }
 
 void GridView::layoutTiles() {
@@ -230,6 +330,7 @@ void GridView::layoutTiles() {
   }
   for (TileWidget* t : tiles_) openTile(t);
   restep_timer_.start();
+  if (!empty_tab_->isHidden()) updateEmptyTab();  // 크기가 바뀌면 다시 가운데로
 }
 
 void GridView::restep() {
@@ -323,6 +424,7 @@ void GridView::showEvent(QShowEvent* event) {
 }
 
 void GridView::keyPressEvent(QKeyEvent* event) {
+  if (locked_) return QWidget::keyPressEvent(event);
   switch (event->key()) {
     case Qt::Key_Left: moveSelection(0, -1); break;
     case Qt::Key_Right: moveSelection(0, 1); break;
@@ -342,7 +444,7 @@ void GridView::keyPressEvent(QKeyEvent* event) {
 void GridView::mousePressEvent(QMouseEvent* event) {
   setFocus(Qt::MouseFocusReason);
   pressed_ = nullptr;
-  if (event->button() != Qt::LeftButton) return QWidget::mousePressEvent(event);
+  if (event->button() != Qt::LeftButton || locked_) return QWidget::mousePressEvent(event);
   TileWidget* t = tileAtPos(event->position().toPoint());
   if (!t) return;
   selectCell(t->cell().r, t->cell().c, event->modifiers().testFlag(Qt::ShiftModifier));
@@ -362,7 +464,7 @@ void GridView::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void GridView::dragEnterEvent(QDragEnterEvent* event) {
-  if (acceptsDrag(event->mimeData())) event->acceptProposedAction();
+  if (!locked_ && acceptsDrag(event->mimeData())) event->acceptProposedAction();
   else event->ignore();
 }
 
@@ -372,7 +474,7 @@ void GridView::dragMoveEvent(QDragMoveEvent* event) {
   const bool self = target && tile && tile->r == target->cell().r && tile->c == target->cell().c;
   for (TileWidget* t : tiles_)
     if (t != target || self) t->setDropTarget(false);
-  if (!target || self || !acceptsDrag(event->mimeData())) {
+  if (!target || self || locked_ || !acceptsDrag(event->mimeData())) {
     event->ignore();
     return;
   }
@@ -388,7 +490,7 @@ void GridView::dragLeaveEvent(QDragLeaveEvent* event) {
 void GridView::dropEvent(QDropEvent* event) {
   clearDropTargets();
   const TileWidget* target = tileAtPos(event->position().toPoint());
-  if (!target) return event->ignore();
+  if (!target || locked_) return event->ignore();
   const layout::Cell to = target->cell();  // 모델을 바꾸면 타일이 바뀔 수 있어 먼저 복사한다
   if (const auto cameras = layout::parseCameraMime(event->mimeData())) {
     dropCameras(to, *cameras);

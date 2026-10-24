@@ -5,6 +5,7 @@
 
 #include <QDateTime>
 #include <QPainter>
+#include <QPainterPath>
 #include <QTimeZone>
 
 #include "common/clock.h"
@@ -18,6 +19,12 @@ namespace nvr::client::gridview {
 namespace {
 
 using Conn = LiveStatus::Conn;
+using S = TileState;
+
+// 깜박임 반 주기(켜짐 · 꺼짐 각각) — 1초 주기
+constexpr int64_t kBlinkHalfUs = 500'000;
+// 연결 중 경과 ms · 깜박임은 이 간격으로, 그 밖에는 1초마다 다시 그린다
+constexpr int kFastTickMs = 250, kSlowTickMs = 1000;
 
 // 화면 시각은 서버 표준시 기준(디자인 공통 규칙, 기본 Asia/Seoul). 설정 연동은 서버 설정 화면이 생길 때 붙인다.
 QString formatTs(int64_t ts_us, const QString& fmt) {
@@ -37,7 +44,9 @@ bool dimmedConn(Conn c) { return c == Conn::Reconnecting || c == Conn::Error || 
 
 QColor vc(QStringView token) { return ui::videoColor(token); }
 
-QFont titleFont() { return ui::uiFont(ui::metrics::kTextXs, QFont::DemiBold); }
+QFont titleFont() { return ui::uiFont(ui::metrics::kTextSm, QFont::DemiBold); }
+QFont badgeFont() { return ui::uiFont(ui::metrics::kTextXs, QFont::DemiBold); }
+QFont messageFont() { return ui::uiFont(ui::metrics::kTextSm); }
 
 QFont osdFont() {
   QFont f = ui::uiFont(ui::metrics::kTextXs);
@@ -45,28 +54,79 @@ QFont osdFont() {
   return f;
 }
 
+// 상단 · 하단 칩 안 여백(캔버스: 띠 5px 8px, 칩 1px 4px)
+constexpr int kBarPadY = 5, kChipPadX = 4, kChipPadY = 1, kChipMarginY = 6;
+
+// 자물쇠(T13). Phosphor 묶음에 자물쇠가 없어 캔버스의 선 그림을 그대로 옮긴다(24 격자 → box).
+void drawLock(QPainter& p, const QRectF& box, const QColor& color) {
+  const qreal k = box.width() / 24.0;
+  p.save();
+  p.setRenderHint(QPainter::Antialiasing);
+  p.setPen(QPen(color, std::max<qreal>(1.0, 2 * k)));
+  p.setBrush(Qt::NoBrush);
+  p.drawRoundedRect(QRectF(box.x() + 5 * k, box.y() + 11 * k, 14 * k, 10 * k), 2 * k, 2 * k);
+  QPainterPath shackle;
+  shackle.moveTo(box.x() + 8 * k, box.y() + 11 * k);
+  shackle.lineTo(box.x() + 8 * k, box.y() + 8 * k);
+  shackle.arcTo(QRectF(box.x() + 8 * k, box.y() + 4 * k, 8 * k, 8 * k), 180, -180);
+  shackle.lineTo(box.x() + 16 * k, box.y() + 11 * k);
+  p.drawPath(shackle);
+  p.restore();
+}
+
 }  // namespace
 
 std::set<TileState> tileStates(const LiveStatus& s, const TileFlags& f) {
   std::set<TileState> out;
-  if (f.selected) out.insert(TileState::T2Selected);
-  if (f.drop_target) out.insert(TileState::T9DropTarget);
+  if (f.selected) out.insert(S::T2Selected);
+  if (f.drop_target) out.insert(S::T9DropTarget);
+  if (f.locked) out.insert(S::T13Locked);
   if (!f.has_camera) return out;
-  if (f.event) out.insert(TileState::T3Event);
+  if (f.event) out.insert(f.critical ? S::T3sCritical : S::T3Event);
   if (!f.can_view || s.conn == Conn::Forbidden) {
-    out.insert(TileState::T6Forbidden);
+    out.insert(S::T6Forbidden);
     return out;
   }
-  if (f.recording) out.insert(TileState::T1Recording);
-  if (s.conn == Conn::AuthFailed) {
-    out.insert(TileState::T5AuthFailed);
-  } else if (s.conn == Conn::Reconnecting || s.conn == Conn::Error) {
-    out.insert(TileState::T4Reconnecting);
-  } else if (s.conn == Conn::Live) {
-    if (s.main_stream || s.switching) out.insert(TileState::T7MainSwitch);
-    if (s.i_only || f.decoder_overload) out.insert(TileState::T8DecoderOverload);
+  // 서버 전환 중에는 연결 · 녹화 상태를 믿을 수 없다(새 노드가 확인할 때까지)
+  if (f.failover) {
+    out.insert(S::T12Failover);
+    return out;
+  }
+  if (f.recording) out.insert(S::T1Recording);
+  else if (f.recording_gap) out.insert(S::T11RecordingGap);
+  else if (f.not_recording) out.insert(S::T10NotRecording);
+  switch (s.conn) {
+    case Conn::AuthFailed: out.insert(S::T5AuthFailed); break;
+    case Conn::Reconnecting:
+    case Conn::Error: out.insert(S::T4Reconnecting); break;
+    case Conn::Connecting: out.insert(f.connect_timed_out ? S::T4Reconnecting : S::T0Connecting); break;
+    case Conn::Live:
+      if (f.awaiting_frame) {
+        out.insert(f.connect_timed_out ? S::T4Reconnecting : S::T0Connecting);
+        break;
+      }
+      if (s.main_stream || s.switching) out.insert(S::T7MainSwitch);
+      if (s.i_only || f.decoder_overload) out.insert(S::T8DecoderOverload);
+      break;
+    default: break;
   }
   return out;
+}
+
+std::optional<TileState> primaryTileState(const std::set<TileState>& states) {
+  // 끄는 중 · 볼 수 없음 · 영상이 없는 상태가 먼저, 그다음 이벤트 · 녹화 이상, 조작 표시, 마지막이 평상 녹화 표시.
+  static constexpr TileState kOrder[] = {S::T9DropTarget,  S::T6Forbidden,       S::T12Failover,   S::T5AuthFailed,
+                                         S::T4Reconnecting, S::T0Connecting,     S::T3sCritical,   S::T3Event,
+                                         S::T11RecordingGap, S::T13Locked,       S::T8DecoderOverload, S::T7MainSwitch,
+                                         S::T2Selected,     S::T1Recording,      S::T10NotRecording};
+  for (TileState t : kOrder)
+    if (states.count(t)) return t;
+  return std::nullopt;
+}
+
+bool eventBorderVisible(int64_t elapsed_us) {
+  if (elapsed_us >= int64_t{TileWidget::kEventBlinkMs} * 1000) return true;
+  return (std::max<int64_t>(0, elapsed_us) / kBlinkHalfUs) % 2 == 0;
 }
 
 // 영상 위 덧그림. 형제인 VideoWidget(또는 그 안의 QOpenGLWidget) 위에 쌓인다.
@@ -83,9 +143,8 @@ class TileOverlay : public QWidget {
     QPainter p(this);
     const auto st = tile_->states();
     const bool has = tile_->cell_.camera.has_value();
+    const bool compact = width() < TileWidget::kCompactWidth;
     const qreal dpr = devicePixelRatioF();
-    const QFont title_font = titleFont();
-    const QFontMetrics fm(title_font);
     const int bar = tile_->barHeight();
     // 영상 위 글자는 모두 vov 바탕 위에 둔다(밝은 영상에서도 대비 유지). 빈 칸은 테마 색을 따른다.
     const QColor band = vc(u"vov");
@@ -93,61 +152,118 @@ class TileOverlay : public QWidget {
     auto drawIcon = [&](const QString& name, const QColor& color, int x, int center_y) {
       p.drawPixmap(x, center_y - kIconXs / 2, ui::iconPixmap(name, kIconXs, color, dpr));
     };
+    const QFont osd = osdFont();
+    const QFontMetrics ofm(osd);
+    const int chip_h = ofm.height() + 2 * kChipPadY;
+    const int bottom_inset = chip_h + kChipMarginY;
 
     if (has) {
-      // 상단: 오른쪽부터 배지, 남은 자리에 이름(고밀도 칸에서는 지역 경로를 빼고 줄인다)
+      // 상단 띠: 오른쪽부터 배지 · 잠김, 남은 자리에 이름(좁으면 지역 경로를 빼고 배지는 기호만)
       p.fillRect(QRect(0, 0, width(), bar), band);
-      p.setFont(title_font);
-      int right = width() - kSpaceSm;
+      const QFont bf = badgeFont();
+      const QFontMetrics bfm(bf);
+      p.setFont(bf);
+      int right = width() - kSpaceMd;
       const auto badges = tile_->badges();
       for (auto it = badges.rbegin(); it != badges.rend(); ++it) {
-        const int tw = fm.horizontalAdvance(it->text);
-        p.setPen(it->text_color);
-        p.drawText(QRect(right - tw, 0, tw, bar), Qt::AlignRight | Qt::AlignVCenter, it->text);
-        right -= tw;
+        const bool text = !compact || it->icon.isEmpty();
+        if (text) {
+          const int tw = bfm.horizontalAdvance(it->text);
+          p.setPen(it->text_color);
+          p.drawText(QRect(right - tw, 0, tw, bar), Qt::AlignRight | Qt::AlignVCenter, it->text);
+          right -= tw;
+        }
         if (!it->icon.isEmpty()) {
-          right -= kSpaceXs + kIconXs;
+          right -= (text ? kSpaceXs : 0) + kIconXs;
           drawIcon(it->icon, it->icon_color, right, bar / 2);
         }
         right -= kSpaceMd;
       }
-      const QString title = width() < 260 ? tile_->label_.name : tile_->titleText();
-      const int title_w = std::max(0, right - kSpaceSm);
-      p.setPen(vc(u"vtx"));
-      p.drawText(QRect(kSpaceSm, 0, title_w, bar), Qt::AlignLeft | Qt::AlignVCenter,
-                 fm.elidedText(title, Qt::ElideRight, title_w));
-
-      const QString stream = tile_->streamText();
-      if (!stream.isEmpty()) {
-        const QRect bottom(0, height() - bar, width(), bar);
-        p.fillRect(bottom, band);
-        const QFont osd = osdFont();
-        p.setFont(osd);
-        p.setPen(vc(u"vtx2"));
-        p.drawText(bottom.adjusted(kSpaceSm, 0, -kSpaceSm, 0), Qt::AlignLeft | Qt::AlignVCenter,
-                   QFontMetrics(osd).elidedText(stream, Qt::ElideRight, width() - 2 * kSpaceSm));
+      if (st.count(S::T13Locked)) {
+        const QString lock = QStringLiteral("잠김");
+        if (!compact) {
+          const int tw = bfm.horizontalAdvance(lock);
+          p.setPen(vc(u"vact"));
+          p.drawText(QRect(right - tw, 0, tw, bar), Qt::AlignRight | Qt::AlignVCenter, lock);
+          right -= tw + kSpaceXs;
+        }
+        right -= kIconXs;
+        drawLock(p, QRectF(right, (bar - kIconXs) / 2.0, kIconXs, kIconXs), vc(u"vact"));
+        right -= kSpaceMd;
       }
+      const QFont tf = titleFont();
+      p.setFont(tf);
+      const QString title = compact ? tile_->label_.name : tile_->titleText();
+      const int title_w = std::max(0, right - kSpaceMd);
+      p.setPen(vc(u"vtx"));
+      p.drawText(QRect(kSpaceMd, 0, title_w, bar), Qt::AlignLeft | Qt::AlignVCenter,
+                 QFontMetrics(tf).elidedText(title, Qt::ElideRight, title_w));
+
+      // 하단 칩: 왼쪽 OSD 시각, 오른쪽 스트림. 둘이 겹칠 만큼 좁으면 스트림을 줄이고, 그래도 안 되면 뺀다.
+      p.setFont(osd);
+      p.setRenderHint(QPainter::Antialiasing);
+      auto chip = [&](const QString& t, const QColor& color, int x, int w) {
+        const QRect r(x, height() - kChipMarginY - chip_h, w, chip_h);
+        p.setPen(Qt::NoPen);
+        p.setBrush(band);
+        p.drawRoundedRect(r, kRadiusXs, kRadiusXs);
+        p.setPen(color);
+        p.drawText(r.adjusted(kChipPadX, 0, -kChipPadX, 0), Qt::AlignCenter, ofm.elidedText(t, Qt::ElideRight, w - 2 * kChipPadX));
+      };
+      int left = kSpaceMd;
+      if (const QString t = tile_->osdText(); !t.isEmpty()) {
+        const int w = std::min(ofm.horizontalAdvance(t) + 2 * kChipPadX, width() - 2 * kSpaceMd);
+        chip(t, vc(u"vtx"), left, w);
+        left += w + kSpaceMd;
+      }
+      if (const QString t = tile_->streamText(); !t.isEmpty()) {
+        const int need = ofm.horizontalAdvance(t) + 2 * kChipPadX, avail = width() - kSpaceMd - left;
+        // 줄여야 하면 'SUB' 정도는 남을 때만 그린다(말줄임표만 남은 칩은 뜻이 없다)
+        const int w = std::min(need, avail);
+        if (need <= avail || w >= 3 * kChipPadX + ofm.horizontalAdvance(QStringLiteral("SUB")))
+          chip(t, vc(u"vtx2"), width() - kSpaceMd - w, w);
+      }
+      p.setRenderHint(QPainter::Antialiasing, false);
     }
 
     const QString msg = tile_->messageText();
     if (!msg.isEmpty()) {
-      p.setFont(title_font);
       const QString icon = tile_->messageIcon();
-      const int icon_w = icon.isEmpty() ? 0 : kIconXs + kSpaceXs;
-      const QRect area = rect().adjusted(kSpaceMd + icon_w, bar, -kSpaceMd, -bar);
-      // 아이콘까지 한 덩어리로 가운데에 오도록 글 상자를 아이콘 폭의 반만큼 오른쪽으로 민다.
-      const QRect text_box = fm.boundingRect(area, Qt::AlignCenter | Qt::TextWordWrap, msg).translated(icon_w / 2, 0);
-      QColor pen = has ? vc(u"vtx3") : theme.color(u"tx3");
-      if (st.count(TileState::T9DropTarget)) pen = has ? vc(u"vact") : theme.color(u"ac");
-      else if (st.count(TileState::T4Reconnecting) || st.count(TileState::T5AuthFailed)) pen = vc(u"vrec");
-      if (has) p.fillRect(text_box.adjusted(-kSpaceMd - icon_w, -kSpaceXs, kSpaceMd, kSpaceXs), band);
-      if (!icon.isEmpty()) drawIcon(icon, pen, text_box.left() - icon_w, text_box.top() + fm.height() / 2);
-      p.setPen(pen);
-      p.drawText(text_box, Qt::AlignCenter | Qt::TextWordWrap, msg);
+      if (!has && !st.count(S::T9DropTarget)) {
+        // 빈 칸 = 가운데 '+'
+        p.setFont(ui::uiFont(kTextXl));
+        p.setPen(theme.color(u"tx4"));
+        p.drawText(rect(), Qt::AlignCenter, msg);
+      } else {
+        QColor pen = vc(u"vtx2");
+        if (st.count(S::T9DropTarget)) pen = has ? vc(u"vact") : theme.color(u"ac");
+        else if (st.count(S::T4Reconnecting) || st.count(S::T5AuthFailed)) pen = vc(u"vrec");
+        else if (st.count(S::T12Failover)) pen = vc(u"vev");
+        const QFont mf = messageFont();
+        const QFontMetrics mfm(mf);
+        p.setFont(mf);
+        const int icon_w = icon.isEmpty() ? 0 : kIconXs + kSpaceXs;
+        const QRect area = has ? QRect(0, bar, width(), std::max(0, height() - bar - bottom_inset)) : rect();
+        // 아이콘까지 한 덩어리로 가운데에 오도록 글 상자를 아이콘 폭의 반만큼 오른쪽으로 민다.
+        const QRect text_box = mfm.boundingRect(area.adjusted(kSpaceLg + icon_w, 0, -kSpaceLg, 0),
+                                                Qt::AlignCenter | Qt::TextWordWrap, msg)
+                                   .translated(icon_w / 2, 0);
+        if (has) {
+          // 캔버스는 위아래 띠 사이를 vov 로 덮는다. 디코더 과부하는 영상이 살아 있으므로 글 둘레만 덮는다.
+          if (st.count(S::T8DecoderOverload) && !st.count(S::T9DropTarget))
+            p.fillRect(text_box.adjusted(-kSpaceMd - icon_w, -kSpaceXs, kSpaceMd, kSpaceXs), band);
+          else
+            p.fillRect(area, band);
+        }
+        if (!icon.isEmpty()) drawIcon(icon, pen, text_box.left() - icon_w, text_box.top() + mfm.height() / 2);
+        p.setPen(pen);
+        p.drawText(text_box, Qt::AlignCenter | Qt::TextWordWrap, msg);
+      }
     }
 
-    // 테두리: 끊김 · 인증 실패(vbl 1px) 또는 과부하 · 전환(vwl 1px) → 이벤트(vevl 2px) → 선택(vac 2px + 바깥 검정 1px).
-    // 선택의 검정 1px 은 밝은 영상에서도 파란 테두리가 보이게 한다. 드롭 대상은 파란 점선.
+    // 테두리: 끊김 · 인증 실패 · 녹화 공백(vbl 1px) 또는 과부하 · 서버 전환 · 단계 전환(vwl 1px)
+    // → 이벤트(vevl 2px, 심각은 vrecl 이중선) → 선택(vac 2px + 바깥 검정 1px) → 드롭 대상(vac 2px 점선).
+    // 선택의 검정 1px 은 밝은 영상에서도 파란 테두리가 보이게 한다.
     auto border = [&](const QColor& color, int w, Qt::PenStyle style, int inset) {
       QPen pen(color, w, style);
       pen.setJoinStyle(Qt::MiterJoin);
@@ -156,17 +272,25 @@ class TileOverlay : public QWidget {
       const qreal half = w / 2.0;
       p.drawRect(QRectF(rect()).adjusted(inset + half, inset + half, -inset - half, -inset - half));
     };
-    const bool selected = st.count(TileState::T2Selected) > 0;
-    if (has && (st.count(TileState::T4Reconnecting) || st.count(TileState::T5AuthFailed)))
+    const bool selected = st.count(S::T2Selected) > 0;
+    if (has && (st.count(S::T4Reconnecting) || st.count(S::T5AuthFailed) || st.count(S::T11RecordingGap)))
       border(vc(u"vbl"), 1, Qt::SolidLine, 0);
-    else if (has && (st.count(TileState::T8DecoderOverload) || tile_->status().switching))
+    else if (has && (st.count(S::T8DecoderOverload) || st.count(S::T12Failover) || tile_->status().switching))
       border(vc(u"vwl"), 1, Qt::SolidLine, 0);
-    if (st.count(TileState::T3Event)) border(vc(u"vevl"), 2, Qt::SolidLine, selected ? 3 : 0);
+    if (tile_->eventBorderShown()) {
+      const int inset = selected ? 3 : 0;
+      if (st.count(S::T3sCritical)) {
+        border(vc(u"vrecl"), 1, Qt::SolidLine, inset);
+        border(vc(u"vrecl"), 1, Qt::SolidLine, inset + 2);
+      } else {
+        border(vc(u"vevl"), 2, Qt::SolidLine, inset);
+      }
+    }
     if (selected) {
       border(QColor(Qt::black), 1, Qt::SolidLine, 0);
       border(has ? vc(u"vac") : theme.color(u"ac"), 2, Qt::SolidLine, 1);
     }
-    if (st.count(TileState::T9DropTarget)) border(has ? vc(u"vac") : theme.color(u"ac"), 2, Qt::DashLine, 0);
+    if (st.count(S::T9DropTarget)) border(has ? vc(u"vac") : theme.color(u"ac"), 2, Qt::DashLine, 0);
   }
 
  private:
@@ -178,19 +302,20 @@ TileWidget::TileWidget(QWidget* parent)
   // 클릭 · 끌기 · 드롭은 GridView 가 위치로 판단한다(자식까지 통째로 건너뛴다).
   setAttribute(Qt::WA_TransparentForMouseEvents);
   video_->hide();
-  tick_.setInterval(1000);
-  connect(&tick_, &QTimer::timeout, this, [this] {
-    if (!eventActive()) event_type_.clear();
-    refresh();
-  });
+  tick_.setInterval(kSlowTickMs);
+  connect(&tick_, &QTimer::timeout, this, &TileWidget::refresh);
   connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, this, [this] {
     update();
     overlay_->update();
   });
+  refresh();
 }
 
 void TileWidget::setCell(const layout::Cell& cell) {
-  if (cell.camera != cell_.camera) event_type_.clear();
+  if (cell.camera != cell_.camera) {
+    event_type_.clear();
+    event_start_us_ = 0;
+  }
   cell_ = cell;
   camera_ = cell.camera ? qs(*cell.camera) : QString();
   refresh();
@@ -209,6 +334,7 @@ void TileWidget::setHandle(LiveHandle* handle) {
   }
   handle_ = handle;
   i_only_ = false;
+  connect_since_us_ = 0;
   if (handle_) {
     connect(handle_, &LiveHandle::statusChanged, this, &TileWidget::refresh);
     // 디코더 스레드에서 나오는 신호 — 받는 쪽 문맥(this)이 있으니 큐 연결이 된다.
@@ -216,6 +342,7 @@ void TileWidget::setHandle(LiveHandle* handle) {
       i_only_ = i_only;
       refresh();
     });
+    connect(handle_->pipeline(), &video::LivePipeline::firstFrame, this, &TileWidget::refresh);
     i_only_ = handle_->pipeline()->iOnly();
   } else {
     requested_px_ = {};
@@ -225,8 +352,17 @@ void TileWidget::setHandle(LiveHandle* handle) {
 }
 
 void TileWidget::setRecording(std::optional<bool> recording) {
-  if (recording_ == recording) return;
-  recording_ = recording;
+  setRecordingState(!recording ? RecordingState::Unknown
+                               : (*recording ? RecordingState::Recording : RecordingState::NotRecording));
+}
+
+void TileWidget::setRecordingState(RecordingState state, int64_t gap_since_us) {
+  if (state == RecordingState::Gap) {
+    // 이미 공백 중이면 처음 시각을 지킨다(경과 초가 다시 0 으로 가지 않게)
+    if (rec_ != RecordingState::Gap || gap_since_us > 0) gap_since_us_ = gap_since_us > 0 ? gap_since_us : wallUs();
+  }
+  if (rec_ == state && state != RecordingState::Gap) return;
+  rec_ = state;
   refresh();
 }
 
@@ -243,26 +379,65 @@ void TileWidget::setDropTarget(bool on, bool swap_hint) {
   refresh();
 }
 
-void TileWidget::flashEvent(const QString& type, int64_t ts_us) {
+void TileWidget::flashEvent(const QString& type, int64_t ts_us, bool critical) {
+  // 심각 알람 위에 정보 이벤트가 오면 심각 표시를 지키고 시각만 새로 하지 않는다(조치 메모 없이 못 지운다).
+  if (event_start_us_ && event_critical_ && !critical) return;
   event_type_ = type;
   event_ts_us_ = ts_us;
-  event_until_us_ = monoUs() + int64_t{kEventShowMs} * 1000;
+  event_critical_ = critical;
+  event_start_us_ = monoUs();
+  refresh();
+}
+
+void TileWidget::clearEvent() {
+  if (!event_start_us_) return;
+  event_type_.clear();
+  event_start_us_ = 0;
+  event_critical_ = false;
+  refresh();
+}
+
+void TileWidget::setFailover(bool on) {
+  if (failover_ == on) return;
+  failover_ = on;
+  refresh();
+}
+
+void TileWidget::setLocked(bool on) {
+  if (locked_ == on) return;
+  locked_ = on;
   refresh();
 }
 
 void TileWidget::setOverlayMode(video::OverlayMode mode) { video_->setOverlayMode(mode); }
 
-bool TileWidget::eventActive() const { return !event_type_.isEmpty() && monoUs() < event_until_us_; }
+bool TileWidget::awaitingFrame() const {
+  if (!handle_) return false;
+  const LiveStatus s = status();
+  // 단계 전환(T7) 중에는 비어 있어도 이전 화면을 보이므로 연결 중이 아니다.
+  return s.conn == Conn::Live && !s.switching && !handle_->pipeline()->slot()->latest();
+}
+
+bool TileWidget::eventBorderShown() const {
+  return event_start_us_ != 0 && eventBorderVisible(monoUs() - event_start_us_);
+}
 
 std::set<TileState> TileWidget::states() const {
   TileFlags f;
   f.has_camera = cell_.camera.has_value();
   f.can_view = label_.can_view;
-  f.recording = recording_.value_or(false);
+  f.recording = rec_ == RecordingState::Recording;
+  f.not_recording = rec_ == RecordingState::NotRecording;
+  f.recording_gap = rec_ == RecordingState::Gap;
   f.selected = selected_;
-  f.event = eventActive();
+  f.event = event_start_us_ != 0;
+  f.critical = event_critical_;
   f.drop_target = drop_target_;
   f.decoder_overload = i_only_;
+  f.awaiting_frame = awaitingFrame();
+  f.connect_timed_out = connect_since_us_ != 0 && monoUs() - connect_since_us_ > int64_t{kConnectTimeoutMs} * 1000;
+  f.failover = failover_;
+  f.locked = locked_;
   return tileStates(status(), f);
 }
 
@@ -270,26 +445,37 @@ std::vector<TileBadge> TileWidget::badges() const {
   const auto st = states();
   const LiveStatus s = status();
   std::vector<TileBadge> out;
-  // 색만으로 구분하지 않는다 — 상태마다 모양이 다른 아이콘을 붙인다(녹화 = 채운 원, 주의 = 삼각형, 이벤트 = 깃발 …).
-  if (st.count(TileState::T3Event))
+  // 색만으로 구분하지 않는다 — 상태마다 모양이 다른 아이콘을 붙인다(녹화 = 채운 원, 공백 = 삼각형, 이벤트 = 깃발 …).
+  if (st.count(S::T3sCritical))
+    out.push_back({QStringLiteral("diamond-fill"),
+                   QStringLiteral("심각 %1 %2").arg(event_type_, formatTs(event_ts_us_, QStringLiteral("HH:mm:ss"))),
+                   vc(u"vrecl"), vc(u"vrec")});
+  else if (st.count(S::T3Event))
     out.push_back({QStringLiteral("flag-fill"),
                    QStringLiteral("%1 %2").arg(event_type_, formatTs(event_ts_us_, QStringLiteral("HH:mm:ss"))),
                    vc(u"vevl"), vc(u"vev")});
-  if (st.count(TileState::T8DecoderOverload))
-    out.push_back({QStringLiteral("triangle-fill"), QStringLiteral("I-ONLY"), vc(u"vevl"), vc(u"vev")});
-  if (st.count(TileState::T7MainSwitch)) {
-    if (s.switching)
-      out.push_back({QStringLiteral("arrows-clockwise"), QStringLiteral("전환 중"), vc(u"vev"), vc(u"vev")});
-    if (s.main_stream) out.push_back({{}, QStringLiteral("MAIN · 자동"), {}, vc(u"vact")});
-  }
-  if (st.count(TileState::T1Recording)) {
+  if (st.count(S::T6Forbidden)) return out;
+  // 연결이 없으면 연결 상태가 녹화 배지 자리를 쓴다(캔버스 T0 · T4 · T5 · T12)
+  if (st.count(S::T12Failover)) {
+    out.push_back({{}, QStringLiteral("… 확인 중"), {}, vc(u"vtx3")});
+  } else if (st.count(S::T5AuthFailed)) {
+    out.push_back({QStringLiteral("x-circle-fill"), QStringLiteral("인증"), vc(u"vrecl"), vc(u"vrec")});
+  } else if (st.count(S::T4Reconnecting)) {
+    out.push_back({QStringLiteral("x-circle-fill"),
+                   s.conn == Conn::Error ? QStringLiteral("오류") : QStringLiteral("끊김"), vc(u"vrecl"), vc(u"vrec")});
+  } else if (st.count(S::T0Connecting)) {
+    out.push_back({{}, QStringLiteral("… 연결 중"), {}, vc(u"vtx3")});
+  } else if (st.count(S::T1Recording)) {
     out.push_back({QStringLiteral("record-fill"), QStringLiteral("REC"), vc(u"vrecl"), vc(u"vrec")});
-  } else if (cell_.camera && label_.can_view && s.conn == Conn::Live) {
+  } else if (st.count(S::T11RecordingGap)) {
+    const int64_t gap_s = std::max<int64_t>(0, (wallUs() - gap_since_us_) / 1'000'000);
+    out.push_back({QStringLiteral("triangle-fill"), QStringLiteral("녹화 공백 %1초").arg(gap_s), vc(u"vrecl"),
+                   vc(u"vrec")});
+  } else if (st.count(S::T10NotRecording)) {
+    out.push_back({QStringLiteral("circle"), QStringLiteral("녹화 안 됨"), vc(u"vtx3"), vc(u"vtx3")});
+  } else if (cell_.camera && s.conn == Conn::Live) {
     // 서버가 녹화 상태를 아직 보내지 않았으면 잘못된 경보가 되지 않게 중립으로 둔다.
-    if (recording_.has_value())
-      out.push_back({QStringLiteral("circle"), QStringLiteral("녹화 안 됨"), vc(u"vtx3"), vc(u"vtx3")});
-    else
-      out.push_back({QStringLiteral("question"), QStringLiteral("녹화 상태 모름"), vc(u"vtx3"), vc(u"vtx3")});
+    out.push_back({QStringLiteral("question"), QStringLiteral("녹화 상태 모름"), vc(u"vtx3"), vc(u"vtx3")});
   }
   return out;
 }
@@ -306,77 +492,102 @@ QString TileWidget::badgeText() const {
   return parts.join(QStringLiteral(" · "));
 }
 
+QString TileWidget::osdText() const {
+  if (!handle_) return {};
+  const auto frame = handle_->pipeline()->slot()->latest();
+  return frame ? formatTs(frame->ts_us, QStringLiteral("yyyy-MM-dd HH:mm:ss")) : QString();
+}
+
 QString TileWidget::streamText() const {
+  if (!cell_.camera) return {};
+  const auto st = states();
+  // 영상이 없는 상태는 스트림 자리를 비워 두지 않고 '—'(캔버스 T4 · T5 · T6)
+  if (st.count(S::T6Forbidden) || st.count(S::T4Reconnecting) || st.count(S::T5AuthFailed))
+    return QStringLiteral("—");
   if (!handle_) return {};
   const LiveStatus s = status();
+  const QString name = s.main_stream ? QStringLiteral("MAIN") : QStringLiteral("SUB");
+  if (st.count(S::T0Connecting) || st.count(S::T12Failover)) return name;
   const auto stats = handle_->pipeline()->latency();
-  QStringList parts;
-  if (const auto frame = handle_->pipeline()->slot()->latest())
-    parts << formatTs(frame->ts_us, QStringLiteral("yyyy-MM-dd HH:mm:ss"));
-  parts << (s.main_stream ? QStringLiteral("MAIN") : QStringLiteral("SUB"));
-  const QSize size = s.video_size.isValid() ? s.video_size : QSize(stats.width, stats.height);
-  if (!size.isEmpty()) parts << QStringLiteral("%1×%2").arg(size.width()).arg(size.height());
   const double fps = s.fps > 0 ? s.fps : stats.fps;
-  if (fps > 0) parts << QStringLiteral("%1fps").arg(std::lround(fps));
+  const QString fps_text = fps > 0 ? QStringLiteral("%1fps").arg(std::lround(fps)) : QString();
+  // T8: 스스로 낮춘 품질을 숨기지 않는다 — 스트림 이름 대신 I-ONLY
+  if (st.count(S::T8DecoderOverload))
+    return fps_text.isEmpty() ? QStringLiteral("I-ONLY") : QStringLiteral("I-ONLY ") + fps_text;
+  const QSize size = s.video_size.isValid() ? s.video_size : QSize(stats.width, stats.height);
+  QStringList parts{size.isEmpty() ? name : QStringLiteral("%1 %2×%3").arg(name).arg(size.width()).arg(size.height())};
+  if (!fps_text.isEmpty()) parts << fps_text;
+  if (s.main_stream) parts << QStringLiteral("자동");
+  if (s.switching) parts << QStringLiteral("전환 중");
   return parts.join(QStringLiteral(" · "));
 }
 
 QString TileWidget::messageText() const {
-  if (!cell_.camera) return drop_target_ ? QStringLiteral("놓으면 배치") : QStringLiteral("카메라를 끌어다 놓으세요");
+  if (!cell_.camera) return drop_target_ ? QStringLiteral("놓으면 배치") : QStringLiteral("+");
   if (drop_target_) return swap_hint_ ? QStringLiteral("놓으면 바꾸기 · Shift 교환") : QStringLiteral("놓으면 바꾸기");
   const auto st = states();
-  if (st.count(TileState::T6Forbidden)) return QStringLiteral("볼 권한 없음");
+  if (st.count(S::T6Forbidden)) return QStringLiteral("볼 권한 없음");
+  if (st.count(S::T12Failover)) return QStringLiteral("서버 전환 중\n정지 화면");
   const LiveStatus s = status();
-  QStringList parts;
-  switch (s.conn) {
-    case Conn::AuthFailed:
-      parts << QStringLiteral("인증 실패 · 재시도 멈춤");
-      if (!s.reason.isEmpty()) parts << s.reason;
-      if (s.next_retry_us > 0) parts << QStringLiteral("%1초 후 다시 시도").arg(secondsUntil(s.next_retry_us));
-      break;
-    case Conn::Reconnecting:
-      parts << QStringLiteral("끊김");
-      if (!s.reason.isEmpty()) parts << s.reason;
-      if (s.attempt > 0) parts << QStringLiteral("%1회차").arg(s.attempt);
-      if (s.next_retry_us > 0) parts << QStringLiteral("%1초 후 재시도").arg(secondsUntil(s.next_retry_us));
-      break;
-    case Conn::Error:
-      parts << QStringLiteral("오류");
-      if (!s.reason.isEmpty()) parts << s.reason;
-      break;
-    case Conn::Connecting:
-      parts << QStringLiteral("연결 중");
-      break;
-    default:
-      break;
+  auto join = [](const QStringList& first, const QString& second) {
+    const QString line = first.join(QStringLiteral(" · "));
+    return second.isEmpty() ? line : line + QLatin1Char('\n') + second;
+  };
+  if (st.count(S::T5AuthFailed))
+    return join({QStringLiteral("카메라 인증 실패"), QStringLiteral("재시도 멈춤")},
+                s.next_retry_us > 0 ? QStringLiteral("%1초 후 다시 시도").arg(secondsUntil(s.next_retry_us)) : QString());
+  if (st.count(S::T4Reconnecting)) {
+    if (s.conn == Conn::Connecting || s.conn == Conn::Live)  // 연결 중이 너무 길다
+      return join({QStringLiteral("연결 끊김"), QStringLiteral("시간 초과")},
+                  QStringLiteral("%1초째 연결 중").arg((monoUs() - connect_since_us_) / 1'000'000));
+    QStringList first{s.conn == Conn::Error ? QStringLiteral("오류") : QStringLiteral("연결 끊김")};
+    if (!s.reason.isEmpty()) first << s.reason;
+    if (s.attempt > 0) first << QStringLiteral("%1회차").arg(s.attempt);
+    return join(first, s.next_retry_us > 0 ? QStringLiteral("%1초 후 재시도").arg(secondsUntil(s.next_retry_us))
+                                           : QString());
   }
-  return parts.join(QStringLiteral(" · "));
+  if (st.count(S::T0Connecting)) {
+    // 단계: Connecting = 세션 · 스트림 요청 중, Live 인데 화면 없음 = 첫 I-frame 대기
+    const QString stage = s.conn == Conn::Live ? QStringLiteral("첫 I-frame 대기") : QStringLiteral("스트림 요청");
+    const int64_t ms = connect_since_us_ ? (monoUs() - connect_since_us_) / 1000 : 0;
+    return join({stage}, QStringLiteral("%1 ms").arg(ms));
+  }
+  if (st.count(S::T8DecoderOverload)) return QStringLiteral("I-frame 전용 표시 중");
+  return {};
 }
 
 QString TileWidget::messageIcon() const {
-  if (!cell_.camera || drop_target_ || states().count(TileState::T6Forbidden)) return {};
-  switch (status().conn) {
-    case Conn::AuthFailed:
-    case Conn::Reconnecting:
-    case Conn::Error:
-      return QStringLiteral("x-circle-fill");
-    default:
-      return {};
-  }
+  if (cell_.camera && !drop_target_ && states().count(S::T12Failover)) return QStringLiteral("arrows-clockwise");
+  return {};
 }
 
-int TileWidget::barHeight() const { return QFontMetrics(titleFont()).height() + ui::metrics::kSpaceSm; }
+int TileWidget::barHeight() const { return QFontMetrics(titleFont()).height() + 2 * kBarPadY; }
 
 void TileWidget::refresh() {
   const LiveStatus s = status();
   const bool dim = dimmedConn(s.conn);
   video_->setVisible(cell_.camera.has_value());
   video_->setDimmed(dim);
-  // 단계 전환(T7) · 재연결(T4) 동안 파이프라인이 비어도 마지막 화면을 둔다.
-  video_->setHoldLastFrame(s.switching || dim);
-  const bool ticking = handle_ || eventActive();
+  // 단계 전환(T7) · 재연결(T4) · 서버 전환(T12) 동안 파이프라인이 비어도 마지막 화면을 둔다.
+  video_->setHoldLastFrame(s.switching || dim || failover_);
+
+  const bool connecting = handle_ && (s.conn == Conn::Connecting || awaitingFrame());
+  if (!connecting) connect_since_us_ = 0;
+  else if (!connect_since_us_) connect_since_us_ = monoUs();
+  const bool blinking = event_start_us_ != 0 && monoUs() - event_start_us_ < int64_t{kEventBlinkMs} * 1000;
+  const bool ticking = handle_ || blinking || rec_ == RecordingState::Gap;
+  const int interval = connecting || blinking ? kFastTickMs : kSlowTickMs;
+  if (tick_.interval() != interval) tick_.setInterval(interval);
   if (ticking && !tick_.isActive()) tick_.start();
   else if (!ticking) tick_.stop();
+
+  // E2E 드라이버는 objectName 과 이 속성으로 타일 상태를 본다.
+  const auto st = states();
+  const auto primary = primaryTileState(st);
+  QStringList all;
+  for (TileState t : st) all << tileStateId(t);
+  setProperty("tileState", primary ? tileStateId(*primary) : QString());
+  setProperty("tileStates", all.join(QLatin1Char(' ')));
   update();
   overlay_->update();
 }
