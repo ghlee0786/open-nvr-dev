@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>S20 감사</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.th-dark{--bg:#0B0E12;--ch:#080A0D;--pn:#12161C;--tb:#161B22;--rs:#1C2530;--ln:#232A34;--ln2:#2C3440;--ln3:#5E6A7B;--tx:#E7EBF0;--tx2:#C5CDD8;--tx3:#A3ADBA;--tx4:#87919F;--ac:#4D9BFF;--acb:#1E3A5F;--act:#FFFFFF;--inv:#08111E;--sel:#1B2533;--rec:#FF5B52;--rect:#FF8A82;--ev:#FFA53D;--evt:#FFC27A;--ok:#36D399;--okt:#8CF0C4;--okb:#123326;--wb:#2B2010;--wl:#7A5320;--bb:#2A1515;--bl:#6A2E2E;--pu:#B48CFF;--sh:rgba(0,0,0,0.55);--lane:#4A7DB8;--laneev:#E8912D;--hatch1:#161B22;--hatch2:#1C222B}
+.th-light{--bg:#EDF0F4;--ch:#FFFFFF;--pn:#FFFFFF;--tb:#F6F8FA;--rs:#EEF2F6;--ln:#DDE3E9;--ln2:#CBD3DB;--ln3:#808B97;--tx:#15202B;--tx2:#34424F;--tx3:#55626F;--tx4:#5F6B78;--ac:#1A66D1;--acb:#DCE9FB;--act:#0B3D91;--inv:#FFFFFF;--sel:#E6EFFC;--rec:#D93A32;--rect:#C0362F;--ev:#BD7010;--evt:#9A5800;--ok:#1A8F59;--okt:#12704A;--okb:#E3F6EC;--wb:#FFF4E0;--wl:#E9B66B;--bb:#FDECEC;--bl:#EBA3A0;--pu:#7C4DDB;--sh:rgba(16,24,40,0.18);--lane:#2F6BC4;--laneev:#C2661C;--hatch1:#EEF2F6;--hatch2:#DDE3E9}
+.b{font-family:inherit;font-size:12.5px;border:1px solid var(--ln2);background:var(--pn);color:var(--tx);border-radius:6px;padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;box-sizing:border-box}
+.b.p{background:var(--ac);border-color:var(--ac);color:var(--inv);font-weight:600}
+.b.on{background:var(--acb);border-color:var(--ac);color:var(--act);font-weight:600}
+.b.g{border-color:transparent;background:transparent;color:var(--tx2)}
+.b.i{padding:0;width:30px;height:30px;justify-content:center}
+.b.s{padding:4px 8px;font-size:12px}
+.in{font-family:inherit;font-size:13px;background:var(--bg);color:var(--tx);border:1px solid var(--ln3);border-radius:6px;padding:7px 9px;box-sizing:border-box}
+.ph{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ln);font-weight:600}
+.mut{color:var(--tx3)}
+.chip{font-size:11.5px;border:1px solid var(--ln2);border-radius:999px;padding:2px 9px;color:var(--tx2)}
+.chip.on{background:var(--acb);border-color:var(--ac);color:var(--act)}
+.seg{display:flex;background:var(--bg);border:1px solid var(--ln2);border-radius:7px;padding:2px;gap:2px}
+.seg>*{font-family:inherit;font-size:12.5px;border:0;border-radius:5px;padding:5px 12px;background:transparent;color:var(--tx3);cursor:pointer;flex-grow:1}
+.seg>.on{background:var(--acb);color:var(--act);font-weight:600}
+.mono{font-family:'IBM Plex Mono',monospace}
+a{color:var(--ac)}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+.ck{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--tx2)}
+.sr{position:absolute;left:-9999px}
+.sw{display:inline-block;width:14px;height:9px;border-radius:2px;vertical-align:-1px;box-sizing:border-box}
+</style>
+</helmet>
+<div class="{{themeClass}}" style="width: 100%; min-height: 900px; display: flex; flex-direction: column; background: var(--bg); color: var(--tx); font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; font-size: 13px;">
+  <dc-import name="AppBar" theme="{{theme}}" on-theme="{{setTheme}}" active="settings" crumb="관리 › 감사" hint-size="100%,72px"></dc-import>
+
+  <div style="display: flex; align-items: center; gap: 10px; padding: 8px 14px; background: var(--tb); border-bottom: 1px solid var(--ln); flex-wrap: wrap;">
+    <b style="font-size: 15px;">감사</b>
+    <span class="chip">조회 전용</span>
+    <span class="mut" style="font-size: 12px;">jung.audit · 감사자</span>
+    <dc-import name="Help" heading="S20 감사 · 조회 전용" body="감사자만 여는 조회 화면입니다. 여기서는 기록을 보고 검증 · 내려받기만 하며 고치거나 처리하지 않습니다." detail="필요 권한 audit.view. 시스템관리자도 볼 수 없고(직무 분리), 감사자에게는 영상 권한이 없습니다. 반출 · 열람 요구의 접수 · 결재 · 종결은 운영 화면에서 합니다: 내보내기(S5) · 녹화 다운로드(S23) · 증거 보존(S21). audit.view 가 없으면 메뉴에 나오지 않고, 주소로 열면 권한 없음 카드만 보입니다." hint-size="18px,18px"></dc-import>
+    <div style="flex-grow: 1;"></div>
+    <div class="seg" role="tablist" aria-label="기록 종류">
+      <sc-for list="{{tabs}}" as="t" hint-placeholder-count="4"><button onClick="{{t.pick}}" role="tab" aria-selected="{{t.sel}}" class="{{t.cls}}">{{t.label}}</button></sc-for>
+    </div>
+  </div>
+
+  <div style="display: flex; gap: 10px; align-items: center; padding: 10px 14px; flex-wrap: wrap; border-bottom: 1px solid var(--ln);">
+    <span class="ck"><label for="au-from">기간</label><input id="au-from" class="in mono" value="2026-10-17 ~ 2026-10-23" style="width: 210px;"></span>
+    <span class="ck"><label for="au-user">사용자</label><select id="au-user" class="in"><option>전체</option><option>kim.operator</option><option>park.op</option><option>admin</option></select></span>
+    <span class="ck"><label for="au-act">분류</label><select id="au-act" class="in"><option>전체</option><option>인증</option><option>권한</option><option>설정</option><option>영상</option><option>반출</option><option>파기</option><option>시스템</option></select></span>
+    <button onClick="{{toggleFail}}" aria-pressed="{{failPressed}}" class="{{failCls}}">실패 · 반려만</button>
+    <div style="flex-grow: 1;"></div>
+    <sc-if value="{{verifyDone}}" hint-placeholder-val="{{true}}">
+      <span style="color: var(--okt); font-weight: 600;">✓ 체인 검증 통과</span>
+      <span class="mut mono" style="font-size: 12px;">48,213행 · {{verifiedAt}}</span>
+    </sc-if>
+    <sc-if value="{{verifying}}" hint-placeholder-val="{{false}}">
+      <span role="status" style="color: var(--tx2); font-weight: 600;">○ 검증 중…</span>
+      <span class="mut mono" style="font-size: 12px;">31,200 / 48,213</span>
+    </sc-if>
+    <dc-import name="Help" heading="S20-02 HMAC 체인 검증" body="모든 감사 행은 앞 행의 해시를 이어 받는 HMAC-SHA256 사슬입니다. 한 행이라도 바뀌거나 빠지면 검증이 실패합니다." detail="실패하면 ✕ 체인 끊김과 처음 어긋난 행 번호를 빨갛게 보여 주고, 그 결과도 감사 로그에 남습니다. 서버는 매시 정각에 자동 검증합니다. 내려받은 CSV 에는 서명 파일(.sig)이 함께 들어 있어 외부에서 다시 검증할 수 있습니다." side="left" hint-size="18px,18px"></dc-import>
+    <button onClick="{{verify}}" class="b">지금 검증</button>
+    <button class="b">CSV 내려받기</button>
+  </div>
+
+  <div style="display: flex; flex-wrap: wrap; flex-grow: 1; min-height: 0;">
+    <div style="flex: 999 1 720px; min-width: 0; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;">
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <b>{{tabTitle}}</b><span class="mut" style="font-size: 12px;">{{countLabel}}</span>
+        <dc-import name="Help" heading="{{tabHelpHead}}" body="{{tabHelpBody}}" detail="{{tabHelpDetail}}" hint-size="18px,18px"></dc-import>
+      </div>
+      <div style="background: var(--pn); border: 1px solid var(--ln); border-radius: 8px; overflow: auto;">
+        <table style="width: 100%; border-collapse: collapse; font-size: 12.5px; min-width: 980px;">
+          <thead>
+            <tr style="color: var(--tx3); text-align: left; background: var(--tb);">
+              <sc-for list="{{cols}}" as="h" hint-placeholder-count="7"><th style="padding: 8px 10px; font-weight: 500; white-space: nowrap;">{{h}}</th></sc-for>
+            </tr>
+          </thead>
+          <tbody>
+            <sc-for list="{{rows}}" as="r" hint-placeholder-count="11">
+              <tr style="{{r.tr}}">
+                <td style="padding: 3px 4px; border-bottom: 1px solid var(--ln);"><button onClick="{{r.pick}}" class="b g s mono" aria-label="{{r.aria}}" style="color: var(--tx);">{{r.first}}</button></td>
+                <sc-for list="{{r.cells}}" as="c" hint-placeholder-count="6"><td style="{{c.style}}">{{c.v}}</td></sc-for>
+              </tr>
+            </sc-for>
+          </tbody>
+        </table>
+        <sc-if value="{{empty}}" hint-placeholder-val="{{false}}">
+          <div style="padding: 40px 16px; text-align: center; display: flex; flex-direction: column; gap: 8px; align-items: center;">
+            <b>조건에 맞는 기록이 없습니다</b>
+            <span class="mut" style="font-size: 12px;">기간 · 사용자 · 분류를 넓혀 보세요</span>
+            <button onClick="{{toggleFail}}" class="b">필터 풀기</button>
+          </div>
+        </sc-if>
+      </div>
+    </div>
+
+    <div style="flex: 1 1 300px; max-width: 340px; min-width: 260px; background: var(--pn); border-left: 1px solid var(--ln); display: flex; flex-direction: column;">
+      <div class="ph"><span>기록 상세</span><div style="flex-grow: 1;"></div>
+        <dc-import name="Help" heading="기록 상세" body="고른 행의 전체 내용과 사슬 해시입니다." detail="이 행 HMAC = HMAC(키, 이전 해시 + 행 내용). 이전 해시가 앞 행의 값과 같으면 ✓ 일치. 대장 행에도 처리 이력(누가 언제 결재 · 제공 · 종결)이 그대로 남지만, 이 화면에서는 바꿀 수 없습니다." side="left" hint-size="18px,18px"></dc-import>
+      </div>
+      <sc-if value="{{hasSel}}" hint-placeholder-val="{{true}}">
+        <div style="padding: 12px; display: flex; flex-direction: column; gap: 7px; font-size: 12.5px;">
+          <sc-for list="{{detail}}" as="d" hint-placeholder-count="7">
+            <div style="display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 8px;"><span class="mut">{{d.k}}</span><span style="overflow-wrap: anywhere;">{{d.v}}</span></div>
+          </sc-for>
+        </div>
+        <div style="margin: 0 12px; border-top: 1px solid var(--ln); padding: 10px 0; display: flex; flex-direction: column; gap: 6px; font-size: 12px;">
+          <span style="font-weight: 600;">사슬</span>
+          <div style="display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 6px 8px;">
+            <span class="mut">행 번호</span><span class="mono">{{chain.no}}</span>
+            <span class="mut">이전 해시</span><span class="mono">{{chain.prev}}</span>
+            <span class="mut">이 행 HMAC</span><span class="mono">{{chain.self}}</span>
+            <span class="mut">검증</span><span style="color: var(--okt); font-weight: 600;">✓ 일치</span>
+          </div>
+        </div>
+      </sc-if>
+      <sc-if value="{{noSel}}" hint-placeholder-val="{{false}}">
+        <div style="padding: 32px 16px; text-align: center; color: var(--tx3); font-size: 12.5px;">행을 고르면 상세가 보입니다</div>
+      </sc-if>
+      <div style="margin-top: auto; border-top: 1px solid var(--ln); padding: 12px; display: flex; flex-direction: column; gap: 6px; font-size: 12px;">
+        <span style="font-weight: 600;">처리는 운영 화면에서</span>
+        <span class="mut">반출 결재 · 열람 요구 종결 · 증거 보존은 담당자가 처리합니다</span>
+        <span class="mut mono" style="font-size: 11.5px;">S5 내보내기 · S23 녹화 다운로드 · S21 증거 보존</span>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { theme: 'dark', tab: 'log', fail: false, sel: 0, verify: 'done', verifiedAt: '14:30 검증' };
+  }
+  renderVals() {
+    const s = this.state;
+    const td = 'padding: 7px 10px; border-bottom: 1px solid var(--ln);';
+    const good = td + ' color: var(--okt); font-weight: 600; white-space: nowrap;';
+    const bad = td + ' color: var(--rect); font-weight: 600; white-space: nowrap;';
+    const warn = td + ' color: var(--evt); font-weight: 600; white-space: nowrap;';
+    const plain = td;
+    const dim = td + ' color: var(--tx3);';
+    const mono = td + ' font-family: IBM Plex Mono, monospace; font-size: 12px; color: var(--tx2);';
+
+    const defs = {
+      log: {
+        title: '감사 로그', head: 'S20-01 감사 로그',
+        body: '누가 · 어디서 · 무엇을 · 결과가 어땠는지 모든 보안 관련 행위를 시간 순으로 남깁니다.',
+        detail: '분류: 인증 · 권한 · 설정 · 영상 · 반출 · 파기 · 시스템. 실패한 시도와 권한 거부도 기록합니다. 보관 기간은 3년이며 행은 지울 수 없습니다.',
+        cols: ['시각', '사용자 · 위치', '분류', '행위', '대상', '결과', '사유 · 세부'],
+        data: [
+          ['10-23 14:31:02', 'park.op · 10.0.1.23', '영상', '재생', 'BulletCam1 · 10-23 09:00–09:20', '✕ 실패', '권한 없음 · 101호 재생 거부 규칙'],
+          ['10-23 14:28:40', 'kim.operator · 10.0.1.22', '반출', '내보내기 · 암호화 원본', '정문 PTZ-01 외 1 · 14:03–14:08', '✓ 성공', '수사 협조 공문 2026-1023-17호 · SHA-256 9f2c…a1'],
+          ['10-23 14:20:13', 'admin · 10.0.1.10', '설정', '세그먼트 길이 4→6초', '정문 PTZ-01', '✓ 성공', ''],
+          ['10-23 14:02:55', 'choi.op · 10.0.1.24', '인증', '로그인', '—', '✕ 실패', '5회째 → 계정 10분 잠금'],
+          ['10-23 13:47:10', 'admin · 10.0.1.10', '권한', '프로파일 변경', '정문 관제요원', '✓ 성공', '101호 재생 거부 추가 · 세션 1개 끊김'],
+          ['10-23 11:15:31', 'kim.operator · 10.0.1.22', '영상', 'PTZ 제어', '정문 PTZ-01', '✓ 성공', '프리셋 2 · 우선순위 60'],
+          ['10-23 09:00:01', 'system', '시스템', '암호 모듈 자가시험', 'kcrypto 1.0.0', '✓ 성공', 'KAT 14 · 무결성 일치'],
+          ['10-23 00:05:00', 'system', '파기', '보존기간 경과 삭제', '2026-09-22 · 48대', '✓ 성공', '파일 1,152 · DEK 48 삭제'],
+          ['10-22 23:58:12', 'lee.sec · 10.0.1.11', '권한', '사용자 잠금 해제', 'choi.op', '✓ 성공', '본인 확인 후'],
+          ['10-22 18:02:40', 'admin · 10.0.1.10', '설정', '오디오 녹음 잠금 해제 시도', '로비 DomeCam1', '✕ 실패', '사유 미입력'],
+          ['10-11 03:12:44', 'system', '시스템', '장애 조치 A→B', 'epoch 6', '✓ 성공', '하트비트 3회 실패 + 증인 확인']
+        ],
+        styles: [plain, dim, plain, plain, null, dim],
+        resCol: 5
+      },
+      view: {
+        title: '열람 대장', head: 'S20-03 열람 대장',
+        body: '재생 세션마다 누가 · 어느 카메라의 · 어느 구간을 · 얼마나 봤는지 자동으로 남습니다.',
+        detail: '라이브 시청은 남기지 않고, 녹화 재생 · 이벤트 재생 · 내려받기 미리보기를 남깁니다. 권한 때문에 거부된 시도도 한 줄로 남습니다.',
+        cols: ['시작', '사용자 · 위치', '카메라', '본 구간', '시청 시간', '경로', '결과'],
+        data: [
+          ['10-23 14:31:02', 'park.op · 10.0.1.23', 'BulletCam1', '10-23 09:00–09:20', '0초', '재생(S4)', '✕ 거부'],
+          ['10-23 14:05:20', 'kim.operator · 10.0.1.22', '정문 PTZ-01', '10-23 14:03–14:08', '6분 40초', '이벤트 재생(S4)', '✓ 완료'],
+          ['10-23 10:52:10', 'kim.operator · 10.0.1.22', 'BulletCam1', '10-23 10:50–10:55', '2분 05초', '이벤트 검색(S6)', '✓ 완료'],
+          ['10-22 22:10:44', 'park.op · 10.0.1.23', '로비 DomeCam1', '10-22 21:40–22:00', '11분 12초', '재생(S4)', '✓ 완료'],
+          ['10-22 16:31:09', 'kim.operator · 10.0.1.22', '주차 BulletCam6', '10-22 08:00–08:30', '4분 51초', '녹화 다운로드 미리보기(S23)', '✓ 완료']
+        ],
+        styles: [dim, plain, mono, mono, dim, null],
+        resCol: 6
+      },
+      exp: {
+        title: '반출 대장', head: 'S20-03 반출 대장',
+        body: '내보내기 · 녹화 다운로드 · 정보주체 열람 요구마다 사유 · 승인자 · 파일 해시와 처리 상태가 남습니다.',
+        detail: '이 표는 조회만 합니다. 요청 · 결재 · 제공 · 종결은 담당자가 운영 화면(S5 · S23 · S21)에서 처리하고, 그 기록이 여기로 들어옵니다. 열람 요구는 처리 기한(접수 후 10일)을 D-일로 보여 주며 기한 3일 전부터 주황입니다.',
+        cols: ['요청 시각', '번호', '유형', '요청 · 승인', '대상', '상태', '해시 · 비고'],
+        data: [
+          ['10-23 14:26:02', 'EX-1023-03', '수사 협조', 'kim.operator · 승인 admin', '정문 PTZ-01 외 1 · 14:03–14:08', '✓ 제공됨', 'SHA-256 9f2c…a1 · 암호화 원본'],
+          ['10-22 09:40:15', 'EX-1022-02', '정보주체 열람 요구', 'lee.sec 접수 · 결재 대기', '로비 DomeCam1 · 10-21 18:00–18:10', '! 결재 대기 · D-8', '마스킹 · 워터마크 · 재인코딩'],
+          ['10-20 17:02:33', 'EX-1020-01', '녹화 다운로드', 'kim.operator · 승인 admin', '본관동 4대 · 10-19 하루', '✓ 종결', 'MP4 리먹스 · 파일 96'],
+          ['10-15 11:20:07', 'EX-1015-01', '수사 협조', 'kim.operator', '주차 BulletCam6 · 10-14 23:00–23:30', '✕ 반려', '공문 미첨부']
+        ],
+        styles: [mono, plain, dim, plain, null, mono],
+        resCol: 5
+      },
+      del: {
+        title: '파기 대장', head: 'S20-03 파기 대장',
+        body: '보존기간이 지나 삭제한 날마다 대상 날짜 · 카메라 수 · 파일 수 · 키(DEK) 삭제가 남습니다.',
+        detail: '증거 보존 잠금(S21)이 걸린 영상은 삭제에서 빠지고, 그 날짜 DEK 도 유지됩니다. 빠진 건수는 비고에 남습니다.',
+        cols: ['실행 시각', '대상 날짜', '카메라', '파일', 'DEK 삭제', '결과', '비고'],
+        data: [
+          ['10-23 00:05:00', '2026-09-22', '48대', '1,152', '48', '✓ 완료', '보존 잠금 1건 제외 · 정문 PTZ-01 EV-0917'],
+          ['10-22 00:05:00', '2026-09-21', '48대', '1,149', '48', '✓ 완료', ''],
+          ['10-21 00:05:00', '2026-09-20', '47대', '1,128', '47', '✓ 완료', 'BulletCam9 연결 끊김 구간 없음'],
+          ['10-20 00:05:00', '2026-09-19', '47대', '1,130', '47', '✓ 완료', '']
+        ],
+        styles: [mono, plain, mono, mono, null, dim],
+        resCol: 5
+      }
+    };
+    const D = defs[s.tab];
+    const resStyle = (v) => v.indexOf('✓') === 0 ? good : v.indexOf('✕') === 0 ? bad : v.indexOf('!') === 0 ? warn : plain;
+    const isFail = (r) => r.some((v) => v.indexOf('✕') === 0);
+    const indexed = D.data.map((r, i) => ({ r, i })).filter((x) => !s.fail || isFail(x.r));
+    const rows = indexed.map(({ r, i }) => ({
+      first: r[0], aria: r[0] + ' 행 상세 보기',
+      tr: s.sel === i ? 'background: var(--sel);' : '',
+      pick: () => this.setState({ sel: i }),
+      cells: r.slice(1).map((v, k) => ({ v, style: k + 1 === D.resCol ? resStyle(v) : (D.styles[k] || plain) }))
+    }));
+    const selRow = D.data[s.sel];
+    const showSel = !!selRow && (!s.fail || isFail(selRow));
+    const hex = (n, salt) => {
+      const h = ((n + 7) * 2654435761 + salt * 40503) >>> 0;
+      return h.toString(16).padStart(8, '0').slice(0, 4) + '…' + ((h >>> 7) & 0xffff).toString(16).padStart(4, '0').slice(0, 2);
+    };
+    const rowNo = 48213 - s.sel - (s.tab === 'log' ? 0 : s.tab === 'view' ? 40 : s.tab === 'exp' ? 90 : 160);
+    const tabs = [['log', '감사 로그'], ['view', '열람 대장'], ['exp', '반출 대장'], ['del', '파기 대장']].map(([k, label]) => ({
+      label, cls: s.tab === k ? 'on' : '', sel: s.tab === k ? 'true' : 'false',
+      pick: () => this.setState({ tab: k, sel: 0 })
+    }));
+    return {
+      themeClass: 'th-' + s.theme, theme: s.theme, setTheme: (t) => this.setState({ theme: t }), yes: true,
+      tabs, cols: D.cols, rows,
+      tabTitle: D.title, tabHelpHead: D.head, tabHelpBody: D.body, tabHelpDetail: D.detail,
+      countLabel: rows.length + '건' + (s.fail ? ' · 실패 · 반려만' : ''),
+      empty: rows.length === 0,
+      hasSel: showSel, noSel: !showSel,
+      detail: showSel ? D.cols.map((k, i) => ({ k, v: selRow[i] || '—' })) : [],
+      chain: { no: '#' + rowNo.toLocaleString('en-US'), prev: hex(rowNo - 1, 3), self: hex(rowNo, 3) },
+      failCls: 'b' + (s.fail ? ' on' : ''), failPressed: s.fail ? 'true' : 'false',
+      toggleFail: () => this.setState({ fail: !s.fail }),
+      verifyDone: s.verify === 'done', verifying: s.verify === 'run', verifiedAt: s.verifiedAt,
+      verify: () => {
+        if (s.verify === 'run') return;
+        this.setState({ verify: 'run' });
+        setTimeout(() => this.setState({ verify: 'done', verifiedAt: '방금 검증' }), 1600);
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

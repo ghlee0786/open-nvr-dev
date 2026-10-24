@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>S3 분리 창 · 멀티 모니터</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.th-dark{--bg:#0B0E12;--ch:#080A0D;--pn:#12161C;--tb:#161B22;--rs:#1C2530;--ln:#232A34;--ln2:#2C3440;--ln3:#5E6A7B;--tx:#E7EBF0;--tx2:#C5CDD8;--tx3:#A3ADBA;--tx4:#87919F;--ac:#4D9BFF;--acb:#1E3A5F;--act:#FFFFFF;--inv:#08111E;--sel:#1B2533;--rec:#FF5B52;--rect:#FF8A82;--ev:#FFA53D;--evt:#FFC27A;--ok:#36D399;--okt:#8CF0C4;--okb:#123326;--wb:#2B2010;--wl:#7A5320;--bb:#2A1515;--bl:#6A2E2E;--pu:#B48CFF;--sh:rgba(0,0,0,0.55);--lane:#4A7DB8;--laneev:#E8912D;--hatch1:#161B22;--hatch2:#1C222B}
+.th-light{--bg:#EDF0F4;--ch:#FFFFFF;--pn:#FFFFFF;--tb:#F6F8FA;--rs:#EEF2F6;--ln:#DDE3E9;--ln2:#CBD3DB;--ln3:#808B97;--tx:#15202B;--tx2:#34424F;--tx3:#55626F;--tx4:#5F6B78;--ac:#1A66D1;--acb:#DCE9FB;--act:#0B3D91;--inv:#FFFFFF;--sel:#E6EFFC;--rec:#D93A32;--rect:#C0362F;--ev:#BD7010;--evt:#9A5800;--ok:#1A8F59;--okt:#12704A;--okb:#E3F6EC;--wb:#FFF4E0;--wl:#E9B66B;--bb:#FDECEC;--bl:#EBA3A0;--pu:#7C4DDB;--sh:rgba(16,24,40,0.18);--lane:#2F6BC4;--laneev:#C2661C;--hatch1:#EEF2F6;--hatch2:#DDE3E9}
+.b{font-family:inherit;font-size:12.5px;border:1px solid var(--ln2);background:var(--pn);color:var(--tx);border-radius:6px;padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;box-sizing:border-box}
+.b.p{background:var(--ac);border-color:var(--ac);color:var(--inv);font-weight:600}
+.b.on{background:var(--acb);border-color:var(--ac);color:var(--act);font-weight:600}
+.b.g{border-color:transparent;background:transparent;color:var(--tx2)}
+.b.i{padding:0;width:30px;height:30px;justify-content:center}
+.b.s{padding:4px 8px;font-size:12px}
+.in{font-family:inherit;font-size:13px;background:var(--bg);color:var(--tx);border:1px solid var(--ln3);border-radius:6px;padding:7px 9px;box-sizing:border-box}
+.ph{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ln);font-weight:600}
+.mut{color:var(--tx3)}
+.chip{font-size:11.5px;border:1px solid var(--ln2);border-radius:999px;padding:2px 9px;color:var(--tx2)}
+.chip.on{background:var(--acb);border-color:var(--ac);color:var(--act)}
+.seg{display:flex;background:var(--bg);border:1px solid var(--ln2);border-radius:7px;padding:2px;gap:2px}
+.seg>*{font-family:inherit;font-size:12.5px;border:0;border-radius:5px;padding:5px 12px;background:transparent;color:var(--tx3);cursor:pointer;flex-grow:1}
+.seg>.on{background:var(--acb);color:var(--act);font-weight:600}
+.mono{font-family:'IBM Plex Mono',monospace}
+a{color:var(--ac)}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+.b[aria-disabled="true"]{opacity:0.45;cursor:not-allowed}
+.td{padding:8px 12px;border-bottom:1px solid var(--ln);text-align:left;vertical-align:middle}
+.mi{font-family:inherit;font-size:12.5px;display:flex;align-items:center;gap:8px;width:100%;border:0;border-radius:5px;padding:7px 10px;background:transparent;color:var(--tx);cursor:pointer;text-align:left;box-sizing:border-box}
+</style>
+</helmet>
+<div class="{{themeClass}}" style="width: 100%; min-height: 900px; display: flex; flex-direction: column; background: var(--bg); color: var(--tx); font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; font-size: 13px;">
+  <dc-import name="AppBar" theme="{{theme}}" on-theme="{{setTheme}}" active="live" crumb="관제센터 A › 창 배치" hint-size="100%,72px"></dc-import>
+
+  <div style="display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--tb); border-bottom: 1px solid var(--ln); flex-wrap: wrap;">
+    <b style="font-size: 14px;">창 배치</b>
+    <span class="chip">모니터 2/3 연결</span>
+    <span class="chip">창 3</span>
+    <dc-import name="Help" heading="S3 분리 창 · 멀티 모니터" body="이 PC 의 모니터와, 각 모니터에 어떤 창이 열리는지 봅니다. 탭을 모니터로 끌거나 탭 오른쪽 클릭 메뉴로 보냅니다." detail="열기: 창 메뉴 › 창 배치 (Ctrl+Shift+W). 배치는 사용자 화면 구성으로 서버에 저장되어 다른 PC 에서 로그인해도 따라옵니다. 분리 창에서도 카메라 놓기 · 탭 순환 · 단축키가 그대로 동작하며, 단축키는 포커스가 있는 창 기준입니다. 저장에 실패하면 이 PC 에 임시로 기억하고 다시 시도하며, 이 줄에 ⚠ 저장 안 됨 으로 표시합니다." hint-size="18px,18px"></dc-import>
+    <div style="flex-grow: 1;"></div>
+    <span class="mut" style="font-size: 12px;">{{saveLabel}}</span>
+    <dc-import name="Help" heading="S3-06 기억 지우기 · 저장 상태" body="창마다 기억한 모니터는 서버에 저장됩니다. 기억 지우기는 확인을 거쳐, 다음 실행부터 모든 창을 주 모니터에 엽니다." detail="저장에 실패하면 이 PC 에 임시로 기억해 두고 이 자리에 ⚠ 저장 안 됨 을 띄운 뒤 다시 시도합니다." side="left" hint-size="18px,18px"></dc-import>
+    <button onClick="{{toggleIdentify}}" class="{{identifyCls}}" aria-pressed="{{identifyPressed}}">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="1"></rect><path d="M8 21h8M12 17v4M11 8l1-1v6"></path></svg>
+      식별
+    </button>
+    <button onClick="{{askForget}}" class="b g">기억 지우기</button>
+    <a href="Main.dc.html" class="b" title="닫기 (Esc)">닫기</a>
+  </div>
+
+  <sc-if value="{{forgetConfirm}}" hint-placeholder-val="{{false}}">
+    <div role="alertdialog" aria-label="모니터 기억 지우기 확인" style="display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--bb); border-bottom: 1px solid var(--bl); flex-wrap: wrap;">
+      <span style="color: var(--rect); font-weight: 600;">⚠ 창 3개의 기억한 모니터를 지울까요?</span>
+      <span class="mut" style="font-size: 12px;">다음 실행부터 모든 창이 주 모니터에 열립니다</span>
+      <div style="flex-grow: 1;"></div>
+      <button onClick="{{cancelForget}}" class="b">취소</button>
+      <button onClick="{{doForget}}" class="b p">지우기</button>
+    </div>
+  </sc-if>
+
+  <div role="status" style="display: flex; align-items: center; gap: 10px; padding: 7px 12px; background: var(--wb); border-bottom: 1px solid var(--wl); flex-wrap: wrap; font-size: 12.5px;">
+    <span style="color: var(--evt); font-weight: 600;">⚠ 분리 창 1개를 주 모니터로 옮김</span>
+    <span class="mut">야간 순찰 · 모니터 3 없음</span>
+    <div style="flex-grow: 1;"></div>
+    <button onClick="{{pickMon3}}" class="b s">자세히</button>
+  </div>
+
+  <div style="display: flex; flex-wrap: wrap; flex-grow: 1; min-height: 0;">
+    <div style="flex: 999 1 640px; min-width: 0; padding: 14px; display: flex; flex-direction: column; gap: 14px;">
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <b>모니터</b>
+        <dc-import name="Help" heading="S3-01 모니터 배치도" body="모니터를 누르면 오른쪽에 자세한 정보가 나오고, 식별을 켜면 실제 화면마다 큰 번호가 뜹니다." detail="Windows 디스플레이 설정의 위치 그대로 그립니다(QScreen 이름 · 시리얼 · 해상도 · 좌표). 점선 = 기억은 하지만 지금 연결되지 않은 모니터. 창 상자를 다른 모니터로 끌어 옮길 수 있습니다." hint-size="18px,18px"></dc-import>
+      </div>
+      <div style="position: relative; height: 400px; background: var(--rs); border: 1px solid var(--ln); border-radius: 8px; overflow: hidden;">
+        <sc-for list="{{monitors}}" as="m" hint-placeholder-count="3">
+          <button onClick="{{m.pick}}" aria-label="{{m.aria}}" aria-pressed="{{m.pressed}}" style="{{m.box}}">
+            <span style="display: flex; gap: 8px; align-items: center; width: 100%;">
+              <b style="font-size: 14px;">{{m.no}}</b>
+              <span style="flex-grow: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{m.name}}</span>
+              <span style="{{m.tagStyle}}">{{m.tag}}</span>
+            </span>
+            <span class="mono mut" style="font-size: 11px;">{{m.res}}</span>
+            <span style="{{m.screenStyle}}">
+              <sc-for list="{{m.wins}}" as="w" hint-placeholder-count="1">
+                <span style="{{w.style}}">{{w.label}}</span>
+              </sc-for>
+              <sc-if value="{{m.showNo}}" hint-placeholder-val="{{false}}">
+                <span style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 64px; font-weight: 600; color: var(--ac);">{{m.no}}</span>
+              </sc-if>
+            </span>
+            <span style="{{m.stateStyle}}">{{m.state}}</span>
+          </button>
+        </sc-for>
+      </div>
+
+      <div style="background: var(--pn); border: 1px solid var(--ln); border-radius: 8px; overflow: auto;">
+        <div class="ph"><span>창</span><span class="mut" style="font-weight: 400; font-size: 12px;">이번 실행</span><div style="flex-grow: 1;"></div>
+          <dc-import name="Help" heading="S3-02 창 목록 · S3-04 복원 순서" body="창마다 기억한 모니터와, 이번 실행에서 실제로 어디에 열렸는지 보여 줍니다." detail="복원 순서: 화면 시리얼 → 모델 이름 → 좌표가 겹치는 화면 → 주 모니터(창 모드 + 알림). 해상도가 바뀌었으면 비율로 다시 맞추고 화면 밖으로 나가지 않게 보정합니다. 다른 PC 에서 로그인해 같은 시리얼이 없으면 순번으로 맞추고, 모자라면 주 모니터에 창 모드로 쌓은 뒤 알립니다." side="left" hint-size="18px,18px"></dc-import>
+        </div>
+        <table style="width: 100%; border-collapse: collapse; font-size: 12.5px; min-width: 680px;">
+          <thead>
+            <tr style="color: var(--tx3); background: var(--tb);">
+              <th class="td" style="font-weight: 500;">창</th>
+              <th class="td" style="font-weight: 500;">내용</th>
+              <th class="td" style="font-weight: 500;">기억한 모니터</th>
+              <th class="td" style="font-weight: 500;">모드</th>
+              <th class="td" style="font-weight: 500;">결과</th>
+            </tr>
+          </thead>
+          <tbody>
+            <sc-for list="{{rows}}" as="r" hint-placeholder-count="3">
+              <tr style="{{r.rowStyle}}">
+                <td class="td">{{r.win}}</td>
+                <td class="td">{{r.content}}</td>
+                <td class="td mono" style="font-size: 12px;">{{r.mon}}</td>
+                <td class="td">{{r.mode}}</td>
+                <td class="td"><span style="{{r.resStyle}}">{{r.res}}</span></td>
+              </tr>
+            </sc-for>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div style="flex: 1 1 320px; max-width: 360px; min-width: 280px; background: var(--pn); border-left: 1px solid var(--ln); display: flex; flex-direction: column;">
+      <div class="ph"><span>모니터 {{selNo}}</span><span class="mut" style="font-weight: 400; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{selName}}</span></div>
+      <div style="padding: 12px; display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 7px 10px; font-size: 12.5px;">
+        <span class="mut">상태</span><span style="{{selStateStyle}}">{{selState}}</span>
+        <span class="mut">시리얼</span><span class="mono">{{selSerial}}</span>
+        <span class="mut">해상도</span><span class="mono">{{selRes}}</span>
+        <span class="mut">창</span><span>{{selWins}}</span>
+      </div>
+      <div style="padding: 0 12px 12px; display: flex; flex-direction: column; gap: 8px;">
+        <span style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--tx3);">역할
+          <dc-import name="Help" heading="S3-05 모니터 역할 · 알람 모니터" body="심각 알람이 오면 알람 화면을 이 모니터에 띄웁니다. 한 대만 지정합니다." detail="알람 화면은 그 모니터의 창(순환 창 포함)을 덮어쓰지 않고 임시 층으로 위에 뜨며, 알람을 처리하면 원래 창으로 돌아갑니다. 지정한 모니터가 연결되지 않았거나 지정이 없으면 주 창 위 팝업으로 띄웁니다. 관제석마다 따로 정합니다." side="left" hint-size="18px,18px"></dc-import>
+        </span>
+        <div class="seg">
+          <button onClick="{{setNormal}}" class="{{normalCls}}">일반</button>
+          <button onClick="{{setAlarm}}" class="{{alarmCls}}">알람 모니터</button>
+        </div>
+        <sc-if value="{{alarmFallback}}" hint-placeholder-val="{{false}}">
+          <span style="font-size: 12px; color: var(--evt);">⚠ 연결 안 됨 · 지금은 주 창 팝업으로 뜸</span>
+        </sc-if>
+      </div>
+
+      <div class="ph" style="border-top: 1px solid var(--ln);"><span>탭 메뉴</span><span class="mut" style="font-weight: 400; font-size: 12px;">탭 오른쪽 클릭</span><div style="flex-grow: 1;"></div>
+        <dc-import name="Help" heading="S3-03 탭 오른쪽 클릭" body="탭 바에서 탭을 오른쪽 클릭하면 나오는 메뉴입니다." detail="새 창으로 분리 Ctrl+Shift+N · 다음/이전 모니터로 보내기 Ctrl+Shift+→ / ← · 이름 바꾸기 F2. 보낸 뒤 전체 화면을 켜 두면 보낸 창이 바로 전체 화면이 됩니다. 연결되지 않은 모니터는 흐리게 보이고 고를 수 없습니다." side="left" up="{{yes}}" hint-size="18px,18px"></dc-import>
+      </div>
+      <div style="padding: 12px;">
+        <div role="menu" aria-label="탭 메뉴 · 정문 감시" style="background: var(--tb); border: 1px solid var(--ln3); border-radius: 8px; padding: 4px; box-shadow: 0 10px 24px var(--sh);">
+          <button role="menuitem" class="mi" title="새 창으로 분리 (Ctrl+Shift+N)">새 창으로 분리</button>
+          <button role="menuitem" class="mi" title="다음 모니터로 (Ctrl+Shift+→)" style="background: var(--acb); color: var(--act);">모니터 2 로 보내기<span style="margin-left: auto; font-size: 11.5px; opacity: 0.8;">LG 27UL850</span></button>
+          <button role="menuitem" class="mi" aria-disabled="true" style="color: var(--tx4); cursor: not-allowed;">모니터 3 로 보내기<span style="margin-left: auto; font-size: 11.5px;">연결 안 됨</span></button>
+          <button role="menuitemcheckbox" onClick="{{toggleFull}}" aria-checked="{{fullChecked}}" class="mi">보낸 뒤 전체 화면<span style="{{fullMark}}">✓</span></button>
+          <div style="height: 1px; background: var(--ln2); margin: 4px 0;"></div>
+          <button role="menuitem" class="mi" title="이름 바꾸기 (F2)">이름 바꾸기</button>
+          <a role="menuitem" href="GridEditor.dc.html" class="mi" style="text-decoration: none;">그리드 편집</a>
+          <button role="menuitem" class="mi">순환에서 빼기</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { theme: 'dark', sel: '1', alarm: '2', identify: false, full: true, forget: false };
+  }
+  renderVals() {
+    const s = this.state;
+    const mons = [
+      { id: '1', name: 'DELL U2723QE', serial: '5CD2341KX', res: '2560×1440 @ (0,0)', on: true, primary: true, pos: 'left: 5%; top: 18%; width: 44%; height: 62%;', wins: [['메인 · 정문 감시', 'main'], ['w3 · 야간 순찰 · 창 모드', 'moved']], winsText: '메인 · w3 야간 순찰(옮겨 옴)', grid: 'grid-template-columns: minmax(0, 1fr);' },
+      { id: '2', name: 'LG 27UL850', serial: '106NTKF4A', res: '1920×1080 @ (2560,180)', on: true, pos: 'left: 52%; top: 32%; width: 33%; height: 44%;', wins: [['w2 · 주차장', 'full']], winsText: 'w2 · 주차장 (전체 화면)', grid: 'grid-template-columns: minmax(0, 1fr);' },
+      { id: '3', name: 'Samsung S24', serial: 'H4ZR600112', res: '1920×1080 · 마지막 위치 (2560,−900)', on: false, pos: 'left: 52%; top: 3%; width: 26%; height: 25%;', wins: [], winsText: '없음 (w3 은 주 모니터로)', grid: '' }
+    ];
+    const monitors = mons.map((m) => {
+      const sel = s.sel === m.id;
+      const isAlarm = s.alarm === m.id;
+      const border = m.on ? (sel ? '2px solid var(--ac)' : '1px solid var(--ln3)') : (sel ? '2px dashed var(--ac)' : '2px dashed var(--ev)');
+      return {
+        no: m.id, name: m.name, res: m.res, pressed: sel ? 'true' : 'false',
+        aria: '모니터 ' + m.id + ' ' + m.name + (m.on ? '' : ' 연결 안 됨') + (isAlarm ? ' 알람 모니터' : ''),
+        tag: isAlarm ? '⚑ 알람' : m.primary ? '주' : '',
+        tagStyle: 'font-size: 11px; font-weight: 600; flex-shrink: 0; color: ' + (isAlarm ? 'var(--evt)' : 'var(--tx3)') + ';',
+        box: 'position: absolute; ' + m.pos + ' font-family: inherit; cursor: pointer; text-align: left; color: var(--tx); background: var(--pn); border: ' + border + '; border-radius: 6px; padding: 8px 10px; box-sizing: border-box; display: flex; flex-direction: column; gap: 4px; box-shadow: ' + (sel ? '0 8px 20px var(--sh)' : 'none') + ';',
+        screenStyle: 'position: relative; flex-grow: 1; display: grid; gap: 4px; ' + m.grid + ' min-height: 0; border-radius: 3px; ' + (m.on ? 'background: var(--bg);' : 'background: repeating-linear-gradient(135deg, var(--hatch1) 0 6px, var(--hatch2) 6px 12px);') + ' padding: 4px;',
+        wins: m.wins.map(([label, k]) => ({ label, style: 'display: flex; align-items: flex-start; padding: 5px 7px; font-size: 11.5px; border-radius: 3px; background: var(--acb); color: var(--act); border: 1px ' + (k === 'moved' ? 'dashed var(--ev)' : 'solid ' + (k === 'main' ? 'var(--ac)' : 'var(--ln3)')) + ';' })),
+        showNo: s.identify && m.on,
+        state: m.on ? (m.wins.length ? '● 연결 · 창 ' + m.wins.length : '● 연결') : '○ 연결 안 됨',
+        stateStyle: 'font-size: 11.5px; color: ' + (m.on ? 'var(--okt)' : 'var(--evt)') + ';',
+        pick: () => this.setState({ sel: m.id })
+      };
+    });
+    const cur = mons.find((m) => m.id === s.sel);
+    const R = (win, content, mon, mode, ok, res) => ({
+      win, content, mon, mode, res: (ok ? '✓ ' : '⚠ ') + res,
+      rowStyle: ok ? '' : 'background: var(--wb);',
+      resStyle: 'color: ' + (ok ? 'var(--okt)' : 'var(--evt)') + '; font-weight: ' + (ok ? '400' : '600') + ';'
+    });
+    const rows = [
+      R('메인', '작업 공간 전체', '#1 DELL U2723QE · 5CD2341KX', '최대화', true, '시리얼 일치'),
+      R('w2', '탭 주차장 · 3×3', '#2 LG 27UL850 · 106NTKF4A', '전체 화면', true, '시리얼 일치'),
+      R('w3', '탭 야간 순찰 · 순환', '#3 Samsung S24 · H4ZR600112', '전체 화면', false, '못 찾음 → 주 모니터 · 창 모드')
+    ];
+    return {
+      themeClass: 'th-' + s.theme, theme: s.theme, setTheme: (t) => this.setState({ theme: t }), yes: true,
+      monitors, rows,
+      selNo: cur.id, selName: cur.name, selSerial: cur.serial, selRes: cur.res, selWins: cur.winsText,
+      selState: cur.on ? '● 연결됨' + (cur.primary ? ' · 주 모니터' : '') : '○ 연결 안 됨',
+      selStateStyle: 'color: ' + (cur.on ? 'var(--okt)' : 'var(--evt)') + ';',
+      normalCls: s.alarm === cur.id ? '' : 'on', alarmCls: s.alarm === cur.id ? 'on' : '',
+      setNormal: () => { if (s.alarm === cur.id) this.setState({ alarm: '' }); },
+      setAlarm: () => this.setState({ alarm: cur.id }),
+      alarmFallback: s.alarm === cur.id && !cur.on,
+      identifyCls: s.identify ? 'b on' : 'b', identifyPressed: s.identify ? 'true' : 'false',
+      toggleIdentify: () => this.setState({ identify: !s.identify }),
+      pickMon3: () => this.setState({ sel: '3' }),
+      fullChecked: s.full ? 'true' : 'false',
+      fullMark: 'margin-left: auto; color: var(--okt); visibility: ' + (s.full ? 'visible' : 'hidden') + ';',
+      toggleFull: () => this.setState({ full: !s.full }),
+      forgetConfirm: s.forget,
+      askForget: () => this.setState({ forget: true }),
+      cancelForget: () => this.setState({ forget: false }),
+      doForget: () => this.setState({ forget: false, forgotten: true }),
+      saveLabel: s.forgotten ? '✓ 기억 지움 · 다음 실행부터' : '✓ 서버에 저장됨 14:31'
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>S13 저장소 · 키</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.th-dark{--bg:#0B0E12;--ch:#080A0D;--pn:#12161C;--tb:#161B22;--rs:#1C2530;--ln:#232A34;--ln2:#2C3440;--ln3:#5E6A7B;--tx:#E7EBF0;--tx2:#C5CDD8;--tx3:#A3ADBA;--tx4:#87919F;--ac:#4D9BFF;--acb:#1E3A5F;--act:#FFFFFF;--inv:#08111E;--sel:#1B2533;--rec:#FF5B52;--rect:#FF8A82;--ev:#FFA53D;--evt:#FFC27A;--ok:#36D399;--okt:#8CF0C4;--okb:#123326;--wb:#2B2010;--wl:#7A5320;--bb:#2A1515;--bl:#6A2E2E;--pu:#B48CFF;--sh:rgba(0,0,0,0.55);--lane:#4A7DB8;--laneev:#E8912D;--hatch1:#161B22;--hatch2:#1C222B}
+.th-light{--bg:#EDF0F4;--ch:#FFFFFF;--pn:#FFFFFF;--tb:#F6F8FA;--rs:#EEF2F6;--ln:#DDE3E9;--ln2:#CBD3DB;--ln3:#808B97;--tx:#15202B;--tx2:#34424F;--tx3:#55626F;--tx4:#5F6B78;--ac:#1A66D1;--acb:#DCE9FB;--act:#0B3D91;--inv:#FFFFFF;--sel:#E6EFFC;--rec:#D93A32;--rect:#C0362F;--ev:#BD7010;--evt:#9A5800;--ok:#1A8F59;--okt:#12704A;--okb:#E3F6EC;--wb:#FFF4E0;--wl:#E9B66B;--bb:#FDECEC;--bl:#EBA3A0;--pu:#7C4DDB;--sh:rgba(16,24,40,0.18);--lane:#2F6BC4;--laneev:#C2661C;--hatch1:#EEF2F6;--hatch2:#DDE3E9}
+.b{font-family:inherit;font-size:12.5px;border:1px solid var(--ln2);background:var(--pn);color:var(--tx);border-radius:6px;padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;box-sizing:border-box}
+.b.p{background:var(--ac);border-color:var(--ac);color:var(--inv);font-weight:600}
+.b.on{background:var(--acb);border-color:var(--ac);color:var(--act);font-weight:600}
+.b.g{border-color:transparent;background:transparent;color:var(--tx2)}
+.b.i{padding:0;width:30px;height:30px;justify-content:center}
+.b.s{padding:4px 8px;font-size:12px}
+.in{font-family:inherit;font-size:13px;background:var(--bg);color:var(--tx);border:1px solid var(--ln3);border-radius:6px;padding:7px 9px;box-sizing:border-box}
+.ph{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ln);font-weight:600}
+.mut{color:var(--tx3)}
+.chip{font-size:11.5px;border:1px solid var(--ln2);border-radius:999px;padding:2px 9px;color:var(--tx2)}
+.chip.on{background:var(--acb);border-color:var(--ac);color:var(--act)}
+.seg{display:flex;background:var(--bg);border:1px solid var(--ln2);border-radius:7px;padding:2px;gap:2px}
+.seg>*{font-family:inherit;font-size:12.5px;border:0;border-radius:5px;padding:5px 12px;background:transparent;color:var(--tx3);cursor:pointer;flex-grow:1}
+.seg>.on{background:var(--acb);color:var(--act);font-weight:600}
+.mono{font-family:'IBM Plex Mono',monospace}
+a{color:var(--ac)}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+.card{background:var(--pn);border:1px solid var(--ln);border-radius:8px;padding:12px 14px;display:flex;flex-direction:column;gap:10px;box-sizing:border-box;min-width:0}
+.ch{display:flex;align-items:center;gap:8px;font-weight:600;flex-wrap:wrap}
+.lb{color:var(--tx2);font-size:12.5px}
+.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px;align-items:center;font-size:12.5px}
+.b.d{background:var(--rec);border-color:var(--rec);color:var(--inv);font-weight:600}
+.scrim{position:absolute;inset:0;z-index:50;background:var(--sh);display:flex;align-items:flex-start;justify-content:center;padding:120px 16px 16px;box-sizing:border-box}
+.dlg{width:100%;max-width:480px;background:var(--pn);border:1px solid var(--ln3);border-radius:10px;box-shadow:0 20px 48px var(--sh);padding:18px;box-sizing:border-box;display:flex;flex-direction:column;gap:12px}
+.fld{display:flex;flex-direction:column;gap:5px}
+</style>
+</helmet>
+<div class="{{themeClass}}" style="width: 100%; min-height: 900px; position: relative; display: flex; flex-direction: column; background: var(--bg); color: var(--tx); font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; font-size: 13px;">
+  <dc-import name="AppBar" theme="{{theme}}" on-theme="{{setTheme}}" active="settings" hint-size="100%,72px"></dc-import>
+
+  <div style="display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--tb); border-bottom: 1px solid var(--ln); flex-wrap: wrap;">
+    <span class="mut" style="font-size: 12.5px;">설정 ›</span>
+    <b>저장소 · 키</b>
+    <dc-import name="Help" heading="S13 저장소 · 키" body="노드별 볼륨 · 보존 예측 · 이벤트 저장 대상과 암호 모듈 · 키 상태를 봅니다." detail="storage.manage 권한이 필요하며, 없으면 이 화면이 열리지 않고 권한 없음 안내가 나옵니다. 불러오는 동안 카드는 회색 자리표시로 보입니다. 노드에 연결할 수 없으면 마지막으로 받은 값을 흐리게 보여 주고 시각을 표시합니다. 서버 전환 중에는 변경 동작이 잠깁니다." hint-size="18px,18px"></dc-import>
+    <div style="flex-grow: 1;"></div>
+    <span class="lb">노드</span>
+    <div class="seg" role="group" aria-label="노드 고르기"><sc-for list="{{nodes}}" as="n" hint-placeholder-count="3"><button onClick="{{n.pick}}" class="{{n.cls}}">{{n.label}}</button></sc-for></div>
+  </div>
+
+  <sc-if value="{{nodeDown}}" hint-placeholder-val="{{false}}">
+    <div role="status" style="display: flex; align-items: center; gap: 10px; padding: 8px 14px; background: var(--bb); border-bottom: 1px solid var(--bl); flex-wrap: wrap;">
+      <b style="color: var(--rect);">○ NODE-B 연결 안 됨</b>
+      <span style="font-size: 12.5px;">유지보수 13:10~ · 마지막 값 표시</span>
+      <div style="flex-grow: 1;"></div>
+      <a href="Cluster.dc.html" class="b g s">이중화 보기</a>
+    </div>
+  </sc-if>
+
+  <div style="display: flex; flex-wrap: wrap; flex-grow: 1; min-height: 0;">
+    <nav aria-label="설정 메뉴" style="flex: 1 1 200px; max-width: 220px; min-width: 180px; background: var(--pn); border-right: 1px solid var(--ln); padding: 8px 0; display: flex; flex-direction: column;">
+      <div style="padding: 4px 14px 8px; font-size: 11.5px; color: var(--tx4);">카메라</div>
+      <a href="CameraSettings.dc.html" style="display: block; text-decoration: none; font-size: 13px; padding: 7px 14px 7px 11px; border-left: 3px solid transparent; color: var(--tx2);">카메라 설정</a>
+      <div style="padding: 14px 14px 6px; font-size: 11.5px; color: var(--tx4);">시스템</div>
+      <sc-for list="{{navSys}}" as="n" hint-placeholder-count="4">
+        <a href="{{n.href}}" aria-current="{{n.cur}}" style="{{n.style}}">{{n.label}}</a>
+      </sc-for>
+    </nav>
+
+    <main style="{{mainStyle}}">
+      <div style="flex: 999 1 600px; min-width: 0; display: flex; flex-direction: column; gap: 14px;">
+        <section class="card" aria-labelledby="hVol">
+          <div class="ch"><span id="hVol">볼륨</span><span class="mut" style="font-weight: 400; font-size: 12px;">{{nodeName}}</span>
+            <dc-import name="Help" heading="S13-01 볼륨" body="녹화 · 이벤트 · 핫 스페어 볼륨의 사용률과 상태입니다. 흰 선은 쓰기 상한(95%)입니다." detail="상한에 닿거나 여유가 20 GB 아래로 내려가면 오래된 녹화부터 먼저 지우고 파기 기록에 남깁니다. 볼륨이 고장 나면 핫 스페어로 자동 전환합니다. 디스크 교체 순서: 쓰기 멈춤 → 핫 스페어 전환 → 교체 → 다시 구성 → 핫 스페어 복귀. 핫 스페어 역할(spare)은 volumes.role 스키마에 추가가 필요합니다." hint-size="18px,18px"></dc-import>
+            <div style="flex-grow: 1;"></div>
+            <button class="b s">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
+              볼륨 추가
+            </button>
+          </div>
+          <sc-for list="{{vols}}" as="v" hint-placeholder-count="4">
+            <div style="display: flex; gap: 12px; align-items: center; padding-top: 8px; border-top: 1px solid var(--ln); flex-wrap: wrap;">
+              <div style="width: 150px;"><div class="mono" style="font-weight: 500;">{{v.path}}</div><div class="mut" style="font-size: 11.5px;">{{v.role}}</div></div>
+              <div style="flex: 1 1 220px; display: flex; flex-direction: column; gap: 4px; min-width: 0;">
+                <div style="height: 10px; background: var(--rs); border-radius: 5px; overflow: hidden; position: relative;">
+                  <div style="{{v.bar}}"></div>
+                  <div style="position: absolute; top: 0; bottom: 0; left: 95%; border-left: 2px solid var(--tx);"></div>
+                </div>
+                <span class="mono mut" style="font-size: 11.5px;">{{v.used}}</span>
+              </div>
+              <span style="{{v.stStyle}}">{{v.st}}</span>
+              <button onClick="{{v.remove}}" class="b g i" aria-label="{{v.aria}}" title="{{v.aria}}">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"></path></svg>
+              </button>
+            </div>
+          </sc-for>
+        </section>
+
+        <div style="display: flex; flex-wrap: wrap; gap: 14px;">
+          <section class="card" style="flex: 1 1 320px;" aria-labelledby="hRet">
+            <div class="ch"><span id="hRet">보존 예측</span>
+              <dc-import name="Help" heading="S13-02 보존 예측" body="카메라별 실측 비트레이트로 설정한 보존 일수를 채울 수 있는지 계산합니다." detail="부족한 카메라는 ▲ 로 표시하고 경보를 보냅니다. 해결: 보존 일수 · 비트레이트 조정, 볼륨 추가. 이중 녹화 카메라는 두 노드에서 각각 계산합니다." hint-size="18px,18px"></dc-import>
+            </div>
+            <div role="table" aria-label="카메라별 보존 예측" style="display: grid; grid-template-columns: minmax(0, 1.4fr) auto auto minmax(0, 1fr); gap: 0 12px; font-size: 12.5px;">
+              <span role="columnheader" class="mut" style="padding: 4px 0;">카메라</span><span role="columnheader" class="mut" style="padding: 4px 0;">평균</span><span role="columnheader" class="mut" style="padding: 4px 0;">설정</span><span role="columnheader" class="mut" style="padding: 4px 0;">예상</span>
+              <sc-for list="{{ret}}" as="r" hint-placeholder-count="3">
+                <span role="cell" style="padding: 6px 0; border-top: 1px solid var(--ln);">{{r.cam}}</span><span role="cell" class="mono" style="padding: 6px 0; border-top: 1px solid var(--ln);">{{r.avg}}</span><span role="cell" style="padding: 6px 0; border-top: 1px solid var(--ln);">{{r.set}}</span><span role="cell" style="{{r.st}}">{{r.est}}</span>
+              </sc-for>
+            </div>
+            <span class="mut" style="font-size: 12px;">48대 · 하루 1.42 TB · 30일 42.6 / 보유 48 TB</span>
+          </section>
+
+          <section class="card" style="flex: 1 1 320px;" aria-labelledby="hEvt">
+            <div class="ch"><span id="hEvt">이벤트 저장 대상</span>
+              <dc-import name="Help" heading="S13-03 이벤트 저장 대상" body="이벤트 클립을 보낼 로컬 · 원격 대상입니다. 카메라마다 대상을 고릅니다(S10-08)." detail="원격 대상이 끊기면 클립을 로컬 디스크 버퍼(최대 20 GB)에 쌓고 다시 시도합니다. 버퍼가 넘치면 경보를 냅니다. 대상이 하나도 없으면 녹화본에 표시만 남습니다." hint-size="18px,18px"></dc-import>
+            </div>
+            <div style="border: 1px solid var(--ln); border-radius: 6px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px;">
+              <span><b>evt-local-1</b> <span class="mono mut" style="font-size: 12px;">E:\events</span></span>
+              <span style="font-size: 12px; color: var(--okt);">✓ 정상 · 18대 · 오늘 412개 · 9.8 GB</span>
+            </div>
+            <div style="border: 1px solid var(--wl); border-radius: 6px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px;">
+              <span style="display: flex; align-items: center; gap: 6px;"><b>archive-01</b> <span class="mono mut" style="font-size: 12px; flex-grow: 1;">10.0.0.30</span><button class="b g s">다시 시도</button></span>
+              <span style="font-size: 12px; color: var(--evt);">▲ 재시도 중 · 대기 37개 180 MB</span>
+              <span class="mut" style="font-size: 12px;">마지막 성공 14:30:12 · 버퍼 0.2 / 20 GB</span>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <div style="flex: 1 1 360px; max-width: 440px; min-width: 0; display: flex; flex-direction: column; gap: 14px;">
+        <section class="card" aria-labelledby="hCm">
+          <div class="ch"><span id="hCm">암호 모듈</span>
+            <dc-import name="Help" heading="S13-04 암호 모듈" body="녹화 암호화를 맡는 모듈의 상태입니다. APPROVED 일 때만 녹화가 저장됩니다." detail="시동 때 자가시험(KAT · 무결성)을 통과해야 APPROVED 가 됩니다. ERROR 면 녹화를 멈추고 알립니다(평문 저장 금지). ERROR 상태에서는 자가시험 대신 재초기화 버튼이 나오고, 실행은 감사 로그에 남습니다. kcrypto.h C API 경계로 검증필 상용 모듈과 바꿀 수 있습니다." side="left" hint-size="18px,18px"></dc-import>
+            <div style="flex-grow: 1;"></div>
+            <span style="font-size: 12px; color: var(--okt);">● APPROVED</span>
+          </div>
+          <div class="kv">
+            <span class="mut">모듈</span><span>kcrypto 1.0.0</span>
+            <span class="mut">자가시험</span><span>{{selftest}}</span>
+            <span class="mut">스위트</span><span>ARIA-256-GCM</span>
+            <span class="mut">처리량</span><span class="mono">612 MB/s · 부하 9%</span>
+          </div>
+          <button onClick="{{runSelftest}}" class="b" style="align-self: flex-start;">자가시험 실행</button>
+        </section>
+
+        <section class="card" aria-labelledby="hKey">
+          <div class="ch"><span id="hKey">키</span>
+            <dc-import name="Help" heading="S13-05 키" body="녹화마다 DEK 로 암호화하고, DEK 는 KEK 로 감싸 둡니다. 두 노드는 같은 KEK 를 씁니다." detail="KEK 를 잃으면 모든 녹화를 복호화할 수 없습니다. 키 백업을 금고 · 별도 매체에 두고 분기마다 백업으로 시험 복호화해 확인합니다. 패스프레이즈 변경은 KEK 를 다시 감싸기만 하며 녹화는 건드리지 않습니다. 백업 · 변경 · 시험은 모두 감사 로그에 남습니다." side="left" hint-size="18px,18px"></dc-import>
+          </div>
+          <div class="kv">
+            <span class="mut">KEK</span><span><span class="mono">kek-2026-10</span> · <span style="{{kekMatchStyle}}">{{kekMatch}}</span></span>
+            <span class="mut">DEK</span><span>1,440개 · 오늘 48 생성</span>
+            <span class="mut">보관</span><span>서비스 설정 파일 · 관리자 ACL</span>
+            <span class="mut">백업</span><span style="{{backupStyle}}">{{backupLabel}}</span>
+          </div>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <button onClick="{{openPass}}" class="b">패스프레이즈 변경</button>
+            <button onClick="{{openBackup}}" class="b">키 백업</button>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="hShr">
+          <div class="ch"><span id="hShr">파기 기록</span>
+            <dc-import name="Help" heading="S13-06 파기 기록" body="보존 기간이 지난 녹화는 매일 0시 5분에 해당 날짜의 DEK 를 지워 파기합니다." detail="키를 지우면 파일이 남아 있어도 복호화할 수 없습니다(crypto-shredding). 용량 부족으로 먼저 지운 경우도 따로 남습니다. 증거 보존 잠금(S21)이 걸린 구간은 파기하지 않습니다." side="left" up="{{yes}}" hint-size="18px,18px"></dc-import>
+          </div>
+          <div class="mono" style="font-size: 12px; line-height: 1.8; color: var(--tx2);">
+            10-23 00:05 · 09-22 · 48대 · 1,152 파일 · DEK 48<br>
+            10-22 00:05 · 09-21 · 48대 · 1,149 파일 · DEK 48<br>
+            <span style="color: var(--evt);">▲ 10-21 13:40 · 용량 선삭제 · 주차 BulletCam6 · 2시간</span>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <sc-if value="{{dlgPass}}" hint-placeholder-val="{{false}}">
+    <div class="scrim">
+      <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dPass">
+        <div style="display: flex; align-items: center; gap: 8px;"><b id="dPass" style="font-size: 15px; flex-grow: 1;">패스프레이즈 변경</b><button onClick="{{closeDlg}}" class="b g i" aria-label="닫기">✕</button></div>
+        <ol aria-label="단계" style="display: flex; gap: 6px; margin: 0; padding: 0; list-style: none; flex-wrap: wrap;">
+          <sc-for list="{{passSteps}}" as="st" hint-placeholder-count="3"><li style="{{st.style}}">{{st.label}}</li></sc-for>
+        </ol>
+
+        <sc-if value="{{pass1}}" hint-placeholder-val="{{true}}">
+          <div style="display: flex; flex-direction: column; gap: 10px;">
+            <div class="fld"><label for="ppOld" class="lb">현재 패스프레이즈</label><input id="ppOld" class="in" type="password"></div>
+            <div class="fld"><label for="ppNew" class="lb">새 패스프레이즈</label><input id="ppNew" class="in" type="password"></div>
+            <div class="fld"><label for="ppNew2" class="lb">새 패스프레이즈 확인</label><input id="ppNew2" class="in" type="password"></div>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <dc-import name="Help" heading="KEK 재감싸기" body="새 패스프레이즈로 KEK 를 다시 감쌉니다. 녹화와 DEK 는 바뀌지 않습니다." detail="두 노드가 모두 준비돼야 한 번에 적용하고(2단계 커밋), 하나라도 실패하면 아무것도 바꾸지 않습니다. 적용 뒤 각 노드의 서비스 설정 파일(또는 NVR_KEK_PASSPHRASE)도 새 값으로 바뀌어야 다음 재시작에 KEK 를 풉니다. 풀지 못하면 서버는 녹화를 시작하지 않고 대화형 입력을 안내합니다." up="{{yes}}" hint-size="18px,18px"></dc-import>
+              <div style="flex-grow: 1;"></div>
+              <button onClick="{{closeDlg}}" class="b">취소</button>
+              <button onClick="{{passNext}}" class="b p">다음</button>
+            </div>
+          </div>
+        </sc-if>
+
+        <sc-if value="{{pass2}}" hint-placeholder-val="{{false}}">
+          <div style="display: flex; flex-direction: column; gap: 10px;">
+            <div style="display: flex; flex-direction: column; border: 1px solid var(--ln); border-radius: 6px; font-size: 12.5px;">
+              <div style="display: flex; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--ln);"><b style="width: 64px;">NODE-A</b><span style="color: var(--okt);">✓ 준비됨</span></div>
+              <div style="display: flex; gap: 8px; padding: 8px 10px;"><b style="width: 64px;">NODE-B</b><span style="{{prepBStyle}}">{{prepB}}</span></div>
+            </div>
+            <sc-if value="{{prepFail}}" hint-placeholder-val="{{true}}">
+              <div role="alert" style="border: 1px solid var(--bl); background: var(--bb); border-radius: 6px; padding: 8px 10px; font-size: 12.5px;"><b style="color: var(--rect);">✕ 적용 안 함</b> · 두 노드가 모두 준비돼야 합니다. 아무것도 바꾸지 않았습니다.</div>
+              <div style="display: flex; gap: 8px; justify-content: flex-end;">
+                <button onClick="{{closeDlg}}" class="b">취소</button>
+                <button onClick="{{recheckB}}" class="b p">다시 확인</button>
+              </div>
+            </sc-if>
+            <sc-if value="{{prepOk}}" hint-placeholder-val="{{false}}">
+              <span class="mut" style="font-size: 12px;">두 노드에 함께 적용 · 감사 기록</span>
+              <div style="display: flex; gap: 8px; justify-content: flex-end;">
+                <button onClick="{{closeDlg}}" class="b">취소</button>
+                <button onClick="{{passApply}}" class="b p">적용</button>
+              </div>
+            </sc-if>
+          </div>
+        </sc-if>
+
+        <sc-if value="{{pass3}}" hint-placeholder-val="{{false}}">
+          <div style="display: flex; flex-direction: column; gap: 10px;">
+            <div style="border: 1px solid var(--ok); background: var(--okb); border-radius: 6px; padding: 8px 10px; font-size: 12.5px;"><b style="color: var(--okt);">✓ 적용됨</b> · 두 노드 KEK 해시 일치</div>
+            <div class="kv">
+              <span class="mut">설정 파일</span><span><span style="color: var(--okt);">✓</span> NODE-A · <span style="color: var(--okt);">✓</span> NODE-B 갱신</span>
+              <span class="mut">키 백업</span><span style="color: var(--evt);">▲ 새로 만들기 필요</span>
+            </div>
+            <div style="display: flex; gap: 8px; justify-content: flex-end;">
+              <button onClick="{{closeDlg}}" class="b">닫기</button>
+              <button onClick="{{openBackup}}" class="b p">키 백업</button>
+            </div>
+          </div>
+        </sc-if>
+      </div>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{dlgBackup}}" hint-placeholder-val="{{false}}">
+    <div class="scrim">
+      <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dBk">
+        <div style="display: flex; align-items: center; gap: 8px;"><b id="dBk" style="font-size: 15px; flex-grow: 1;">키 백업</b><button onClick="{{closeDlg}}" class="b g i" aria-label="닫기">✕</button></div>
+        <sc-if value="{{bk1}}" hint-placeholder-val="{{true}}">
+          <div style="display: flex; flex-direction: column; gap: 10px;">
+            <div class="fld"><label for="bkTo" class="lb">저장 위치</label><select id="bkTo" class="in"><option>이동식 매체 · F:\keybackup</option><option>네트워크 경로</option></select></div>
+            <div class="fld"><label for="bkPw" class="lb">봉인 비밀번호</label><input id="bkPw" class="in" type="password"></div>
+            <div class="fld"><label for="bkPw2" class="lb">봉인 비밀번호 확인</label><input id="bkPw2" class="in" type="password"></div>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <dc-import name="Help" heading="키 백업" body="KEK 를 봉인 비밀번호로 감싼 파일로 내보냅니다. 금고나 별도 매체에 보관하세요." detail="백업 파일만으로는 녹화를 열 수 없고 봉인 비밀번호가 함께 있어야 합니다. 만든 뒤 시험 복호화까지 마쳐야 확인 완료로 기록됩니다. 백업 API 는 서버 계약에 추가가 필요합니다." up="{{yes}}" hint-size="18px,18px"></dc-import>
+              <div style="flex-grow: 1;"></div>
+              <button onClick="{{closeDlg}}" class="b">취소</button>
+              <button onClick="{{bkMake}}" class="b p">백업 만들기</button>
+            </div>
+          </div>
+        </sc-if>
+        <sc-if value="{{bk2}}" hint-placeholder-val="{{false}}">
+          <div style="display: flex; flex-direction: column; gap: 10px;">
+            <div class="kv">
+              <span class="mut">파일</span><span class="mono" style="font-size: 12px;">kek-backup-2026-10-23.sealed</span>
+              <span class="mut">SHA-256</span><span class="mono" style="font-size: 12px;">3f9a…c21e</span>
+              <span class="mut">확인</span><span style="{{testStyle}}">{{testLabel}}</span>
+            </div>
+            <div style="display: flex; gap: 8px; justify-content: flex-end;">
+              <button onClick="{{closeDlg}}" class="b">닫기</button>
+              <sc-if value="{{testPending}}" hint-placeholder-val="{{true}}"><button onClick="{{runTest}}" class="b p">시험 복호화</button></sc-if>
+            </div>
+          </div>
+        </sc-if>
+      </div>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{dlgVol}}" hint-placeholder-val="{{false}}">
+    <div class="scrim">
+      <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dVol">
+        <div style="display: flex; align-items: center; gap: 8px;"><b id="dVol" style="font-size: 15px; flex-grow: 1;">볼륨 제거 · <span class="mono">{{volPath}}</span></b><button onClick="{{closeDlg}}" class="b g i" aria-label="닫기">✕</button></div>
+        <span class="chip" style="align-self: flex-start; color: var(--evt); border-color: var(--wl); background: var(--wb);">▲ {{volImpact}}</span>
+        <fieldset style="border: 1px solid var(--ln); border-radius: 6px; padding: 8px 10px; margin: 0; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px;">
+          <legend class="lb" style="padding: 0 4px;">방식</legend>
+          <label style="display: flex; gap: 8px; align-items: center;"><input type="radio" name="vm" checked> 쓰기만 멈춤 · 기존 녹화는 읽기 전용</label>
+          <label style="display: flex; gap: 8px; align-items: center;"><input type="radio" name="vm"> 목록에서 빼기 · 이 볼륨 녹화 재생 불가</label>
+        </fieldset>
+        <div class="fld"><label for="volWhy" class="lb">사유</label><input id="volWhy" class="in" placeholder="예: 디스크 교체 · 작업 번호"></div>
+        <div class="fld"><label for="volName" class="lb">경로를 입력해 확인</label><input id="volName" class="in mono" placeholder="{{volPath}}"></div>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <dc-import name="Help" heading="볼륨 제거" body="새 녹화는 남은 녹화 볼륨으로 옮겨 갑니다. 마지막 녹화 볼륨은 제거할 수 없습니다." detail="목록에서 빼면 그 볼륨의 녹화는 다시 붙일 때까지 재생 · 내보내기가 안 되고, 재생 레인에 다른 곳에 있음으로 표시됩니다. 경로가 일치해야 버튼이 활성화되며 사유 · 사용자는 감사 로그에 남습니다." up="{{yes}}" hint-size="18px,18px"></dc-import>
+          <div style="flex-grow: 1;"></div>
+          <button onClick="{{closeDlg}}" class="b">취소</button>
+          <button onClick="{{closeDlg}}" class="b d">제거</button>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { theme: 'dark', node: 'A', nodeBUp: false, dlg: null, passStep: 1, bkStep: 1, tested: false, backedUp: false, selftest: null, vol: null };
+  }
+  renderVals() {
+    const s = this.state;
+    const navItem = (label, href, on) => ({
+      label, href, cur: on ? 'page' : 'false',
+      style: 'display: block; text-decoration: none; font-size: 13px; padding: 7px 14px 7px 11px; border-left: 3px solid ' + (on ? 'var(--ac)' : 'transparent') + '; background: ' + (on ? 'var(--sel)' : 'transparent') + '; color: ' + (on ? 'var(--tx)' : 'var(--tx2)') + '; font-weight: ' + (on ? '600' : '400') + ';'
+    });
+    const navSys = [['저장소 · 키', 'Storage.dc.html', true], ['이중화', 'Cluster.dc.html'], ['역할 · 권한', 'Roles.dc.html'], ['단축키', 'Shortcuts.dc.html']].map(([l, h, on]) => navItem(l, h, on));
+
+    const nodes = [['A', 'NODE-A ● Active'], ['B', s.nodeBUp ? 'NODE-B ● Standby' : 'NODE-B ○ 꺼짐'], ['arc', 'archive-01']].map(([k, l]) => ({ label: l, cls: s.node === k ? 'on' : '', pick: () => this.setState({ node: k }) }));
+    const nodeDown = s.node === 'B' && !s.nodeBUp;
+
+    const stCol = { ok: 'var(--okt)', warn: 'var(--evt)', idle: 'var(--tx3)' };
+    const V = (path, role, pct, used, st, kind, impact) => ({
+      path, role, used, st,
+      aria: path + ' 볼륨 제거',
+      bar: 'height: 10px; width: ' + pct + '%; background: ' + (pct > 85 ? 'var(--ev)' : 'var(--ac)') + ';',
+      stStyle: 'width: 190px; font-size: 12px; color: ' + stCol[kind] + ';',
+      remove: () => this.setState({ dlg: 'vol', vol: { path, impact } })
+    });
+    const volSets = {
+      A: [
+        V('D:\\rec', '녹화 · RAID6 8×6TB', 72, '25.9 / 36 TB · 72%', '● 정상 · 쓰기 31 MB/s', 'ok', '녹화 25.9 TB · 카메라 34대 · 09-23~10-23'),
+        V('F:\\rec2', '녹화 · 12TB', 88, '10.6 / 12 TB · 88%', '▲ 오래된 것부터 삭제 중', 'warn', '녹화 10.6 TB · 카메라 14대 · 10-01~10-23'),
+        V('E:\\events', '이벤트 · 2TB', 31, '0.62 / 2 TB · 31%', '● 정상', 'ok', '이벤트 클립 0.62 TB · 오늘 412개'),
+        V('G:\\spare', '핫 스페어 · 12TB', 0, '대기', '○ 대기 · 고장 시 자동 전환', 'idle', '녹화 없음 · 자동 전환 대상이 사라짐')
+      ],
+      B: [
+        V('D:\\rec', '녹화 · RAID6 8×6TB', 71, '25.6 / 36 TB · 71% · 13:10 값', '○ 알 수 없음', 'idle', '녹화 25.6 TB · 카메라 48대 · 이중 녹화'),
+        V('E:\\events', '이벤트 · 2TB', 30, '0.60 / 2 TB · 30% · 13:10 값', '○ 알 수 없음', 'idle', '이벤트 클립 0.60 TB')
+      ],
+      arc: [
+        V('H:\\archive', '이벤트 보관 · 24TB', 41, '9.8 / 24 TB · 41%', '● 정상 · 수신 대기 37', 'ok', '보관 클립 9.8 TB · 48대')
+      ]
+    };
+    const ret = [['정문 PTZ-01', '4.1 Mbps', '30일', '✓ 34일', 'ok'], ['주차 BulletCam6', '6.8 Mbps', '30일', '▲ 26일 · 부족', 'warn'], ['로비 DomeCam1', '2.2 Mbps', '30일', '✓ 41일', 'ok']].map(([cam, avg, set, est, k]) => ({ cam, avg, set, est, st: 'padding: 6px 0; border-top: 1px solid var(--ln); color: ' + stCol[k] + ';' }));
+
+    const steps = ['1 입력', '2 노드 준비', '3 적용'];
+    const passSteps = steps.map((label, i) => {
+      const n = i + 1, on = s.passStep === n, done = s.passStep > n;
+      return { label: (done ? '✓ ' : '') + label, style: 'font-size: 11.5px; border-radius: 999px; padding: 2px 9px; border: 1px solid ' + (on ? 'var(--ac)' : 'var(--ln2)') + '; background: ' + (on ? 'var(--acb)' : 'transparent') + '; color: ' + (on ? 'var(--act)' : done ? 'var(--okt)' : 'var(--tx3)') + ';' };
+    });
+    const vol = s.vol || { path: '', impact: '' };
+    return {
+      themeClass: 'th-' + s.theme, theme: s.theme, setTheme: (t) => this.setState({ theme: t }), yes: true,
+      navSys, nodes, nodeDown,
+      nodeName: s.node === 'A' ? 'NODE-A' : s.node === 'B' ? 'NODE-B' : 'archive-01',
+      mainStyle: 'flex: 999 1 640px; min-width: 0; padding: 14px 16px; display: flex; flex-wrap: wrap; gap: 14px; align-content: flex-start; box-sizing: border-box;' + (nodeDown ? ' opacity: 0.6;' : ''),
+      vols: volSets[s.node], ret,
+      selftest: s.selftest ? '통과 · 10-23 ' + s.selftest + ' 수동 · KAT 14' : '통과 · 10-23 09:00:01 시동 · KAT 14',
+      runSelftest: () => this.setState({ selftest: '14:32:10' }),
+      kekMatch: s.nodeBUp ? '✓ 두 노드 일치' : '▲ NODE-B 확인 불가',
+      kekMatchStyle: 'color: ' + (s.nodeBUp ? 'var(--okt)' : 'var(--evt)') + ';',
+      backupLabel: s.tested ? '✓ 10-23 · 시험 복호화 통과' : s.backedUp ? '▲ 10-23 만듦 · 시험 복호화 전' : '▲ 07-15 · 100일 지남',
+      backupStyle: 'color: ' + (s.tested ? 'var(--okt)' : 'var(--evt)') + ';',
+      openPass: () => this.setState({ dlg: 'pass', passStep: 1 }),
+      openBackup: () => this.setState({ dlg: 'backup', bkStep: 1, tested: false }),
+      closeDlg: () => this.setState({ dlg: null }),
+      dlgPass: s.dlg === 'pass', dlgBackup: s.dlg === 'backup', dlgVol: s.dlg === 'vol',
+      passSteps, pass1: s.passStep === 1, pass2: s.passStep === 2, pass3: s.passStep === 3,
+      passNext: () => this.setState({ passStep: 2 }),
+      prepB: s.nodeBUp ? '✓ 준비됨' : '✕ 응답 없음 · 꺼짐',
+      prepBStyle: 'color: ' + (s.nodeBUp ? 'var(--okt)' : 'var(--rect)') + ';',
+      prepFail: !s.nodeBUp, prepOk: s.nodeBUp,
+      recheckB: () => this.setState({ nodeBUp: true }),
+      passApply: () => this.setState({ passStep: 3, backedUp: false, tested: false }),
+      bk1: s.bkStep === 1, bk2: s.bkStep === 2,
+      bkMake: () => this.setState({ bkStep: 2, backedUp: true }),
+      testPending: !s.tested,
+      testLabel: s.tested ? '✓ 정문 PTZ-01 · 10-23 14:00:04 세그먼트 복호화 성공' : '▲ 시험 복호화 전 · 아직 확인 안 됨',
+      testStyle: 'font-size: 12.5px; color: ' + (s.tested ? 'var(--okt)' : 'var(--evt)') + ';',
+      runTest: () => this.setState({ tested: true }),
+      volPath: vol.path, volImpact: vol.impact
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>S2 그리드 편집</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.th-dark{--bg:#0B0E12;--ch:#080A0D;--pn:#12161C;--tb:#161B22;--rs:#1C2530;--ln:#232A34;--ln2:#2C3440;--ln3:#5E6A7B;--tx:#E7EBF0;--tx2:#C5CDD8;--tx3:#A3ADBA;--tx4:#87919F;--ac:#4D9BFF;--acb:#1E3A5F;--act:#FFFFFF;--inv:#08111E;--sel:#1B2533;--rec:#FF5B52;--rect:#FF8A82;--ev:#FFA53D;--evt:#FFC27A;--ok:#36D399;--okt:#8CF0C4;--okb:#123326;--wb:#2B2010;--wl:#7A5320;--bb:#2A1515;--bl:#6A2E2E;--pu:#B48CFF;--sh:rgba(0,0,0,0.55);--lane:#4A7DB8;--laneev:#E8912D;--hatch1:#161B22;--hatch2:#1C222B}
+.th-light{--bg:#EDF0F4;--ch:#FFFFFF;--pn:#FFFFFF;--tb:#F6F8FA;--rs:#EEF2F6;--ln:#DDE3E9;--ln2:#CBD3DB;--ln3:#808B97;--tx:#15202B;--tx2:#34424F;--tx3:#55626F;--tx4:#5F6B78;--ac:#1A66D1;--acb:#DCE9FB;--act:#0B3D91;--inv:#FFFFFF;--sel:#E6EFFC;--rec:#D93A32;--rect:#C0362F;--ev:#BD7010;--evt:#9A5800;--ok:#1A8F59;--okt:#12704A;--okb:#E3F6EC;--wb:#FFF4E0;--wl:#E9B66B;--bb:#FDECEC;--bl:#EBA3A0;--pu:#7C4DDB;--sh:rgba(16,24,40,0.18);--lane:#2F6BC4;--laneev:#C2661C;--hatch1:#EEF2F6;--hatch2:#DDE3E9}
+.b{font-family:inherit;font-size:12.5px;border:1px solid var(--ln2);background:var(--pn);color:var(--tx);border-radius:6px;padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;box-sizing:border-box}
+.b.p{background:var(--ac);border-color:var(--ac);color:var(--inv);font-weight:600}
+.b.on{background:var(--acb);border-color:var(--ac);color:var(--act);font-weight:600}
+.b.g{border-color:transparent;background:transparent;color:var(--tx2)}
+.b.i{padding:0;width:30px;height:30px;justify-content:center}
+.b.s{padding:4px 8px;font-size:12px}
+.in{font-family:inherit;font-size:13px;background:var(--bg);color:var(--tx);border:1px solid var(--ln3);border-radius:6px;padding:7px 9px;box-sizing:border-box}
+.ph{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ln);font-weight:600}
+.mut{color:var(--tx3)}
+.chip{font-size:11.5px;border:1px solid var(--ln2);border-radius:999px;padding:2px 9px;color:var(--tx2)}
+.chip.on{background:var(--acb);border-color:var(--ac);color:var(--act)}
+.seg{display:flex;background:var(--bg);border:1px solid var(--ln2);border-radius:7px;padding:2px;gap:2px}
+.seg>*{font-family:inherit;font-size:12.5px;border:0;border-radius:5px;padding:5px 12px;background:transparent;color:var(--tx3);cursor:pointer;flex-grow:1}
+.seg>.on{background:var(--acb);color:var(--act);font-weight:600}
+.mono{font-family:'IBM Plex Mono',monospace}
+a{color:var(--ac)}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+.b[aria-disabled="true"]{opacity:0.45;cursor:not-allowed}
+.ck{display:flex;gap:8px;align-items:center;font-size:12.5px}
+.ck input{margin:0;accent-color:var(--ac)}
+</style>
+</helmet>
+<div class="{{themeClass}}" style="width: 100%; min-height: 900px; display: flex; flex-direction: column; background: var(--bg); color: var(--tx); font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; font-size: 13px;">
+  <dc-import name="AppBar" theme="{{theme}}" on-theme="{{setTheme}}" active="live" crumb="관제센터 A › 그리드 편집" hint-size="100%,72px"></dc-import>
+
+  <div style="display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--tb); border-bottom: 1px solid var(--ln); flex-wrap: wrap;">
+    <b style="font-size: 14px;">그리드 편집</b>
+    <span class="chip">탭 · 정문 감시</span>
+    <span class="mut mono" style="font-size: 12px;">{{summary}}</span>
+    <sc-if value="{{hasHidden}}" hint-placeholder-val="{{true}}">
+      <span class="chip" style="color: var(--evt); border-color: var(--wl); background: var(--wb);">⚠ 숨김 {{hiddenCount}}대</span>
+    </sc-if>
+    <dc-import name="Help" heading="S2 그리드 편집 · S2-08 머리 · 저장" body="프리셋을 고르거나 행 · 열을 바꾼 뒤, 칸을 골라 합칩니다. 적용하면 이 탭의 배치가 서버에 저장되어 다른 PC 에서도 같게 열립니다." detail="카메라는 칸 순서대로 다시 채웁니다. 칸보다 카메라가 많으면 남는 카메라는 탭에 숨김으로 남고 숨김 n대로 표시됩니다. 적용 = PUT /api/v1/me/layout (If-Match 버전). 다른 PC 에서 먼저 바꿨으면 탭 단위로 합치고 알림을 띄웁니다. 저장 실패 시 편집 내용은 이 창에 남고 다시 시도 버튼이 나옵니다. Esc 는 열린 팝업을 먼저 닫고, 그다음 편집 취소입니다." hint-size="18px,18px"></dc-import>
+    <div style="flex-grow: 1;"></div>
+    <span class="mut" style="font-size: 12px;">{{dirtyLabel}}</span>
+    <button onClick="{{undo}}" class="b g i" aria-label="되돌리기" title="되돌리기 (Ctrl+Z)" aria-disabled="{{undoDisabled}}">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 14L4 9l5-5"></path><path d="M4 9h11a5 5 0 0 1 0 10h-3"></path></svg>
+    </button>
+    <sc-if value="{{clean}}" hint-placeholder-val="{{false}}">
+      <a href="Main.dc.html" class="b" title="취소 (Esc)">취소</a>
+    </sc-if>
+    <sc-if value="{{dirty}}" hint-placeholder-val="{{true}}">
+      <button onClick="{{askCancel}}" class="b" title="취소 (Esc)">취소</button>
+    </sc-if>
+    <a href="Main.dc.html" class="b p" title="적용 (Ctrl+Enter)">적용</a>
+  </div>
+
+  <sc-if value="{{confirmCancel}}" hint-placeholder-val="{{false}}">
+    <div role="alertdialog" aria-label="편집 취소 확인" style="display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--wb); border-bottom: 1px solid var(--wl); flex-wrap: wrap;">
+      <span style="color: var(--evt); font-weight: 600;">⚠ 바꾼 내용 {{changeCount}}건을 버릴까요?</span>
+      <div style="flex-grow: 1;"></div>
+      <button onClick="{{keepEditing}}" class="b">계속 편집</button>
+      <a href="Main.dc.html" class="b p">버리고 닫기</a>
+    </div>
+  </sc-if>
+
+  <div style="display: flex; flex-wrap: wrap; flex-grow: 1; min-height: 0;">
+    <div style="flex: 1 1 200px; max-width: 220px; min-width: 180px; background: var(--pn); border-right: 1px solid var(--ln); display: flex; flex-direction: column;">
+      <div class="ph"><span>프리셋</span><div style="flex-grow: 1;"></div>
+        <dc-import name="Help" heading="S2-01 프리셋" body="누르면 행 · 열과 병합이 그 모양으로 바뀝니다." detail="9종: 1 · 2×2 · 3×3 · 4×4 · 5×5 · 1+5 · 1+7 · 1+12 · 2+8. 라이브 툴바의 분할 버튼(Ctrl+1~8)은 이 중 자주 쓰는 것을 고른 목록입니다. 프리셋을 바꿔도 되돌리기로 돌아올 수 있습니다." hint-size="18px,18px"></dc-import>
+      </div>
+      <div style="padding: 10px; display: flex; flex-direction: column; gap: 6px;">
+        <sc-for list="{{presets}}" as="p" hint-placeholder-count="9">
+          <button onClick="{{p.pick}}" class="{{p.cls}}" aria-pressed="{{p.pressed}}" style="justify-content: flex-start; gap: 10px; padding: 6px 8px;">
+            <span style="{{p.thumb}}"><sc-for list="{{p.cells}}" as="pc" hint-placeholder-count="4"><span style="{{pc}}"></span></sc-for></span>
+            <span>{{p.label}}</span>
+          </button>
+        </sc-for>
+      </div>
+    </div>
+
+    <div style="flex: 999 1 560px; min-width: 0; padding: 12px; display: flex; flex-direction: column; gap: 10px;">
+      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+        <span class="mut">행</span>
+        <button onClick="{{rowsDown}}" class="b i" aria-label="행 줄이기" title="행 줄이기">−</button>
+        <span class="mono" style="width: 18px; text-align: center;">{{rows}}</span>
+        <button onClick="{{rowsUp}}" class="b i" aria-label="행 늘리기" title="행 늘리기">+</button>
+        <span class="mut" style="margin-left: 6px;">열</span>
+        <button onClick="{{colsDown}}" class="b i" aria-label="열 줄이기" title="열 줄이기">−</button>
+        <span class="mono" style="width: 18px; text-align: center;">{{cols}}</span>
+        <button onClick="{{colsUp}}" class="b i" aria-label="열 늘리기" title="열 늘리기">+</button>
+        <dc-import name="Help" heading="S2-02 행 · 열" body="각각 1~8 칸입니다." detail="줄여서 범위 밖으로 나간 병합은 풀립니다. 실수했으면 되돌리기(Ctrl+Z)로 돌아옵니다." hint-size="18px,18px"></dc-import>
+        <span style="width: 1px; height: 22px; background: var(--ln2); margin: 0 4px;"></span>
+        <button onClick="{{merge}}" class="{{mergeCls}}" aria-disabled="{{mergeDisabled}}" title="선택 병합 (Ctrl+M)">병합</button>
+        <button onClick="{{unmerge}}" class="b" aria-disabled="{{unmergeDisabled}}" title="병합 해제 (Ctrl+Shift+M)">병합 해제</button>
+        <button onClick="{{clearSel}}" class="b g">선택 해제</button>
+        <dc-import name="Help" heading="S2-03 칸 선택 · 병합" body="칸을 누르거나 끌어서 2칸 이상 고른 뒤 병합합니다." detail="고른 칸을 감싸는 가장 작은 직사각형으로 합치고, 그 안의 병합 칸은 흡수합니다. 합친 칸은 왼쪽 위 칸의 카메라를 유지하고, 나머지 카메라는 빈 칸으로 옮깁니다. 빈 칸이 없으면 탭에 숨김으로 남기고 알림을 띄웁니다. 병합 해제(S2-04)는 선택이 걸친 병합 칸을 풉니다. 단축키: 병합 Ctrl+M · 해제 Ctrl+Shift+M · 되돌리기 Ctrl+Z." hint-size="18px,18px"></dc-import>
+        <div style="flex-grow: 1;"></div>
+        <span class="mut" style="font-size: 12px;">선택 {{selCount}}칸</span>
+      </div>
+
+      <div style="{{gridStyle}}">
+        <sc-for list="{{cells}}" as="c" hint-placeholder-count="13">
+          <button onClick="{{c.toggle}}" aria-label="{{c.aria}}" aria-pressed="{{c.pressed}}" style="{{c.style}}">
+            <span class="mono" style="font-size: 11px; color: var(--tx4);">{{c.pos}}</span>
+            <span style="{{c.camStyle}}">{{c.cam}}</span>
+          </button>
+        </sc-for>
+      </div>
+
+      <sc-if value="{{toastOn}}" hint-placeholder-val="{{true}}">
+        <div role="status" style="display: flex; align-items: center; gap: 10px; align-self: center; padding: 6px 8px 6px 12px; background: var(--pn); border: 1px solid var(--ln3); border-radius: 8px; box-shadow: 0 8px 20px var(--sh);">
+          <span style="font-size: 12.5px;">{{toast}}</span>
+          <button onClick="{{undo}}" class="b s" title="되돌리기 (Ctrl+Z)">되돌리기</button>
+          <button onClick="{{closeToast}}" class="b g i" aria-label="알림 닫기" style="width: 24px; height: 24px;">✕</button>
+        </div>
+      </sc-if>
+    </div>
+
+    <div style="flex: 1 1 300px; max-width: 340px; min-width: 260px; background: var(--pn); border-left: 1px solid var(--ln); display: flex; flex-direction: column;">
+      <div class="ph"><span>탭</span><div style="flex-grow: 1;"></div>
+        <dc-import name="Help" heading="S2-05 탭 설정" body="탭 이름과, 이 탭이 순환에 들어가는지 · 얼마나 머무는지를 정합니다." detail="이름 바꾸기는 탭 바에서 F2 로도 됩니다. 순환에서 뺀 탭은 순서 목록에 점선으로 남습니다." side="left" hint-size="18px,18px"></dc-import>
+      </div>
+      <div style="padding: 12px; display: flex; flex-direction: column; gap: 10px;">
+        <label for="tabname" style="font-size: 12px; color: var(--tx3);">이름</label>
+        <input id="tabname" class="in" value="정문 감시" style="margin-top: -4px;">
+        <div class="ck"><input id="rot-inc" type="checkbox" checked><label for="rot-inc">순환에 포함</label></div>
+        <label for="dwell" style="font-size: 12px; color: var(--tx3);">머무는 시간</label>
+        <select id="dwell" class="in" style="margin-top: -4px;"><option>15초</option><option>30초</option><option>1분</option></select>
+      </div>
+
+      <div class="ph" style="border-top: 1px solid var(--ln);"><span>순환</span><span class="mut" style="font-weight: 400; font-size: 12px;">이 사용자 전체</span><div style="flex-grow: 1;"></div>
+        <dc-import name="Help" heading="S2-06 순환 규칙" body="순환은 탭을 정해진 시간마다 넘깁니다. 이벤트나 사람 입력이 있으면 멈춥니다." detail="이벤트가 오면 순환을 멈추고 그 탭 · 타일을 강조합니다. 처리하지 않은 심각 알람이 남아 있으면 30초가 지나도 다시 돌지 않습니다(알람 탭이 가려지지 않게). 알람 화면 전환은 창 배치(S3)에서 지정한 알람 모니터에 임시로 띄우며, 그 모니터의 순환 창보다 알람이 우선합니다. 처리 후 원래 창으로 돌아갑니다." side="left" hint-size="18px,18px"></dc-import>
+      </div>
+      <div style="padding: 12px; display: flex; flex-direction: column; gap: 9px;">
+        <div class="ck"><input id="rot-ev" type="checkbox" checked><label for="rot-ev">이벤트가 오면 멈춤</label></div>
+        <div class="ck"><input id="rot-in" type="checkbox" checked><label for="rot-in">입력 30초 동안 멈춤</label></div>
+        <div class="ck"><input id="rot-win" type="checkbox"><label for="rot-win">분리 창도 각자 순환</label></div>
+        <div class="ck" style="color: var(--tx3);"><input id="rot-alarm" type="checkbox" checked disabled><label for="rot-alarm">미처리 심각 알람 중엔 재개 안 함</label></div>
+      </div>
+
+      <div class="ph" style="border-top: 1px solid var(--ln);"><span>순서</span><div style="flex-grow: 1;"></div>
+        <dc-import name="Help" heading="S2-07 순환 순서" body="끌어서 순서를 바꿉니다." detail="점선 = 순환에서 뺀 탭. 오른쪽 숫자는 그 탭에 머무는 시간입니다." side="left" up="{{yes}}" hint-size="18px,18px"></dc-import>
+      </div>
+      <div style="padding: 12px; display: flex; flex-direction: column; gap: 6px;">
+        <sc-for list="{{order}}" as="o" hint-placeholder-count="4">
+          <div style="{{o.style}}">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="color: var(--tx4);"><path d="M9 5h.01M9 12h.01M9 19h.01M15 5h.01M15 12h.01M15 19h.01"></path></svg>
+            <span style="flex-grow: 1;">{{o.name}}</span>
+            <span class="mono mut" style="font-size: 12px;">{{o.dwell}}</span>
+          </div>
+        </sc-for>
+      </div>
+      <div style="margin-top: auto; padding: 10px 12px; border-top: 1px solid var(--ln); font-size: 11.5px; color: var(--tx3); display: flex; gap: 6px; align-items: center;">
+        <span style="color: var(--okt);">✓</span><span>서버 버전 7 · 14:31 저장</span>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { theme: 'dark', rows: 4, cols: 4, merges: [[0, 0, 2, 2]], sel: ['2,2', '2,3', '3,2', '3,3'], hist: [], toast: '', confirm: false };
+    this.toastSeq = 0;
+  }
+  owner(r, c) {
+    return this.state.merges.find(([mr, mc, rs, cs]) => r >= mr && r < mr + rs && c >= mc && c < mc + cs);
+  }
+  commit(next, toast) {
+    const s = this.state;
+    const snap = { rows: s.rows, cols: s.cols, merges: s.merges.map((m) => m.slice()) };
+    const id = ++this.toastSeq;
+    this.setState(Object.assign({ hist: s.hist.concat([snap]), toast, sel: [], confirm: false }, next));
+    setTimeout(() => { if (this.toastSeq === id) this.setState({ toast: '' }); }, 10000);
+  }
+  doMerge() {
+    const s = this.state;
+    if (s.sel.length < 2) return;
+    const pts = s.sel.map((k) => k.split(',').map(Number));
+    let r0 = Math.min(...pts.map((p) => p[0])), c0 = Math.min(...pts.map((p) => p[1]));
+    let r1 = Math.max(...pts.map((p) => p[0])), c1 = Math.max(...pts.map((p) => p[1]));
+    let merges = s.merges.slice();
+    let changed = true;
+    while (changed) {
+      changed = false;
+      merges = merges.filter(([mr, mc, rs, cs]) => {
+        const hit = !(mr + rs - 1 < r0 || mr > r1 || mc + cs - 1 < c0 || mc > c1);
+        if (hit) { r0 = Math.min(r0, mr); c0 = Math.min(c0, mc); r1 = Math.max(r1, mr + rs - 1); c1 = Math.max(c1, mc + cs - 1); changed = true; }
+        return !hit;
+      });
+    }
+    merges.push([r0, c0, r1 - r0 + 1, c1 - c0 + 1]);
+    this.commit({ merges }, (r1 - r0 + 1) + '×' + (c1 - c0 + 1) + ' 로 병합함');
+  }
+  renderVals() {
+    const s = this.state;
+    const camNames = ['정문 PTZ-01', 'BulletCam1', 'DomeCam3', '로비 DomeCam1', '로비 DomeCam2', '복도 DomeCam4', '별관 BulletCam5', '주차 BulletCam6', '주차 BulletCam7', '지하 DomeCam8', '후문 BulletCam9'];
+    const cells = [];
+    let n = 0;
+    for (let r = 0; r < s.rows; r++) {
+      for (let c = 0; c < s.cols; c++) {
+        const m = this.owner(r, c);
+        if (m && (m[0] !== r || m[1] !== c)) continue;
+        const rs = m ? m[2] : 1, cs = m ? m[3] : 1;
+        const keys = [];
+        for (let i = 0; i < rs; i++) for (let j = 0; j < cs; j++) keys.push((r + i) + ',' + (c + j));
+        const selected = keys.some((k) => s.sel.includes(k));
+        const empty = n >= camNames.length;
+        const cam = empty ? '빈 칸' : camNames[n];
+        const merged = rs > 1 || cs > 1;
+        n++;
+        cells.push({
+          pos: merged ? (rs + '×' + cs) : ('R' + (r + 1) + ' C' + (c + 1)),
+          cam, pressed: selected ? 'true' : 'false',
+          aria: (r + 1) + '행 ' + (c + 1) + '열' + (merged ? ' ' + rs + '×' + cs + ' 병합 칸' : ' 칸') + ' · ' + cam + (selected ? ' · 선택됨' : ''),
+          camStyle: 'font-size: 12.5px; color: ' + (empty ? 'var(--tx4)' : 'var(--tx)') + ';',
+          style: 'grid-row: ' + (r + 1) + ' / span ' + rs + '; grid-column: ' + (c + 1) + ' / span ' + cs + '; font-family: inherit; cursor: pointer; display: flex; flex-direction: column; align-items: flex-start; justify-content: space-between; padding: 8px; text-align: left; border-radius: 5px; min-width: 0; min-height: 0; box-sizing: border-box; background: ' + (selected ? 'var(--sel)' : 'var(--pn)') + '; border: ' + (selected ? '2px solid var(--ac)' : merged ? '1px solid var(--ln3)' : '1px solid var(--ln)') + ';',
+          toggle: () => {
+            const set = new Set(this.state.sel);
+            const on = keys.some((k) => set.has(k));
+            keys.forEach((k) => (on ? set.delete(k) : set.add(k)));
+            this.setState({ sel: Array.from(set) });
+          }
+        });
+      }
+    }
+    const presetDefs = [
+      ['1', 1, 1, []], ['2×2', 2, 2, []], ['3×3', 3, 3, []], ['4×4', 4, 4, []], ['5×5', 5, 5, []],
+      ['1+5', 3, 3, [[0, 0, 2, 2]]], ['1+7', 4, 4, [[0, 0, 3, 3]]], ['1+12', 4, 4, [[1, 1, 2, 2]]], ['2+8', 4, 4, [[0, 0, 2, 2], [0, 2, 2, 2]]]
+    ];
+    const presets = presetDefs.map(([label, rows, cols, merges]) => {
+      const pc = [];
+      for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+        const m = merges.find(([mr, mc, rs, cs]) => r >= mr && r < mr + rs && c >= mc && c < mc + cs);
+        if (m && (m[0] !== r || m[1] !== c)) continue;
+        const rs = m ? m[2] : 1, cs = m ? m[3] : 1;
+        pc.push('grid-row: ' + (r + 1) + ' / span ' + rs + '; grid-column: ' + (c + 1) + ' / span ' + cs + '; background: currentColor; opacity: 0.5; border-radius: 1px;');
+      }
+      const active = s.rows === rows && s.cols === cols && JSON.stringify(s.merges) === JSON.stringify(merges);
+      return {
+        label, cells: pc, cls: active ? 'b on' : 'b', pressed: active ? 'true' : 'false',
+        thumb: 'display: grid; flex-shrink: 0; width: 36px; height: 22px; gap: 1px; grid-template-columns: repeat(' + cols + ', minmax(0, 1fr)); grid-template-rows: repeat(' + rows + ', minmax(0, 1fr));',
+        pick: () => { if (!active) this.commit({ rows, cols, merges: merges.map((m) => m.slice()) }, '프리셋 ' + label + ' 적용함'); }
+      };
+    });
+    const clamp = (v) => Math.max(1, Math.min(8, v));
+    const resize = (rows, cols) => {
+      const R = clamp(rows), C = clamp(cols);
+      if (R === s.rows && C === s.cols) return;
+      const kept = s.merges.filter(([r, c, rs, cs]) => r + rs <= R && c + cs <= C);
+      const lost = s.merges.length - kept.length;
+      this.commit({ rows: R, cols: C, merges: kept }, '행 ' + R + ' · 열 ' + C + (lost ? ' · 병합 ' + lost + '개 풀림' : ''));
+    };
+    const selSet = new Set(s.sel);
+    const touched = s.merges.filter(([r, c, rs, cs]) => { for (let i = 0; i < rs; i++) for (let j = 0; j < cs; j++) if (selSet.has((r + i) + ',' + (c + j))) return true; return false; });
+    const hidden = Math.max(0, camNames.length - cells.length);
+    const changes = s.hist.length;
+    const order = [['정문 감시', '15초', 'cur'], ['주차장', '15초'], ['야간 순찰', '30초'], ['본관 1층', '제외', 'off']].map(([name, dwell, k]) => ({
+      name, dwell,
+      style: 'display: flex; gap: 8px; align-items: center; padding: 7px 10px; border-radius: 6px; font-size: 12.5px; background: ' + (k === 'off' ? 'transparent' : 'var(--bg)') + '; color: ' + (k === 'off' ? 'var(--tx4)' : 'var(--tx)') + '; border: 1px ' + (k === 'off' ? 'dashed var(--ln3)' : 'solid ' + (k === 'cur' ? 'var(--ac)' : 'var(--ln)')) + ';'
+    }));
+    return {
+      themeClass: 'th-' + s.theme, theme: s.theme, setTheme: (t) => this.setState({ theme: t }), yes: true,
+      rows: s.rows, cols: s.cols, cells, presets, order,
+      summary: '칸 ' + cells.length + ' · 병합 ' + s.merges.length,
+      hasHidden: hidden > 0, hiddenCount: hidden,
+      selCount: s.sel.length,
+      dirty: changes > 0, clean: changes === 0, changeCount: changes,
+      dirtyLabel: changes > 0 ? '바꾼 내용 ' + changes + '건 · 적용 전' : '바뀐 내용 없음',
+      undoDisabled: changes > 0 ? 'false' : 'true',
+      gridStyle: 'flex-grow: 1; min-height: 520px; display: grid; gap: 4px; padding: 4px; background: var(--rs); border: 1px solid var(--ln); border-radius: 8px; grid-template-columns: repeat(' + s.cols + ', minmax(0, 1fr)); grid-template-rows: repeat(' + s.rows + ', minmax(0, 1fr));',
+      mergeCls: s.sel.length > 1 ? 'b p' : 'b',
+      mergeDisabled: s.sel.length > 1 ? 'false' : 'true',
+      unmergeDisabled: touched.length ? 'false' : 'true',
+      merge: () => this.doMerge(),
+      unmerge: () => {
+        if (!touched.length) return;
+        this.commit({ merges: s.merges.filter((m) => !touched.includes(m)) }, '병합 ' + touched.length + '개 해제함');
+      },
+      clearSel: () => this.setState({ sel: [] }),
+      rowsUp: () => resize(s.rows + 1, s.cols), rowsDown: () => resize(s.rows - 1, s.cols),
+      colsUp: () => resize(s.rows, s.cols + 1), colsDown: () => resize(s.rows, s.cols - 1),
+      undo: () => {
+        if (!s.hist.length) return;
+        const prev = s.hist[s.hist.length - 1];
+        this.toastSeq++;
+        this.setState({ rows: prev.rows, cols: prev.cols, merges: prev.merges, hist: s.hist.slice(0, -1), sel: [], toast: '' });
+      },
+      toastOn: !!s.toast, toast: s.toast,
+      closeToast: () => this.setState({ toast: '' }),
+      confirmCancel: s.confirm,
+      askCancel: () => this.setState({ confirm: true }),
+      keepEditing: () => this.setState({ confirm: false })
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>S18 시스템 상태</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.th-dark{--bg:#0B0E12;--ch:#080A0D;--pn:#12161C;--tb:#161B22;--rs:#1C2530;--ln:#232A34;--ln2:#2C3440;--ln3:#5E6A7B;--tx:#E7EBF0;--tx2:#C5CDD8;--tx3:#A3ADBA;--tx4:#87919F;--ac:#4D9BFF;--acb:#1E3A5F;--act:#FFFFFF;--inv:#08111E;--sel:#1B2533;--rec:#FF5B52;--rect:#FF8A82;--ev:#FFA53D;--evt:#FFC27A;--ok:#36D399;--okt:#8CF0C4;--okb:#123326;--wb:#2B2010;--wl:#7A5320;--bb:#2A1515;--bl:#6A2E2E;--pu:#B48CFF;--sh:rgba(0,0,0,0.55);--lane:#4A7DB8;--laneev:#E8912D;--hatch1:#161B22;--hatch2:#1C222B}
+.th-light{--bg:#EDF0F4;--ch:#FFFFFF;--pn:#FFFFFF;--tb:#F6F8FA;--rs:#EEF2F6;--ln:#DDE3E9;--ln2:#CBD3DB;--ln3:#808B97;--tx:#15202B;--tx2:#34424F;--tx3:#55626F;--tx4:#5F6B78;--ac:#1A66D1;--acb:#DCE9FB;--act:#0B3D91;--inv:#FFFFFF;--sel:#E6EFFC;--rec:#D93A32;--rect:#C0362F;--ev:#BD7010;--evt:#9A5800;--ok:#1A8F59;--okt:#12704A;--okb:#E3F6EC;--wb:#FFF4E0;--wl:#E9B66B;--bb:#FDECEC;--bl:#EBA3A0;--pu:#7C4DDB;--sh:rgba(16,24,40,0.18);--lane:#2F6BC4;--laneev:#C2661C;--hatch1:#EEF2F6;--hatch2:#DDE3E9}
+.b{font-family:inherit;font-size:12.5px;border:1px solid var(--ln2);background:var(--pn);color:var(--tx);border-radius:6px;padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;box-sizing:border-box}
+.b.p{background:var(--ac);border-color:var(--ac);color:var(--inv);font-weight:600}
+.b.on{background:var(--acb);border-color:var(--ac);color:var(--act);font-weight:600}
+.b.g{border-color:transparent;background:transparent;color:var(--tx2)}
+.b.i{padding:0;width:30px;height:30px;justify-content:center}
+.b.s{padding:4px 8px;font-size:12px}
+.in{font-family:inherit;font-size:13px;background:var(--bg);color:var(--tx);border:1px solid var(--ln3);border-radius:6px;padding:7px 9px;box-sizing:border-box}
+.ph{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ln);font-weight:600}
+.mut{color:var(--tx3)}
+.chip{font-size:11.5px;border:1px solid var(--ln2);border-radius:999px;padding:2px 9px;color:var(--tx2)}
+.chip.on{background:var(--acb);border-color:var(--ac);color:var(--act)}
+.seg{display:flex;background:var(--bg);border:1px solid var(--ln2);border-radius:7px;padding:2px;gap:2px}
+.seg>*{font-family:inherit;font-size:12.5px;border:0;border-radius:5px;padding:5px 12px;background:transparent;color:var(--tx3);cursor:pointer;flex-grow:1}
+.seg>.on{background:var(--acb);color:var(--act);font-weight:600}
+.mono{font-family:'IBM Plex Mono',monospace}
+a{color:var(--ac)}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+.card{background:var(--pn);border:1px solid var(--ln);border-radius:8px}
+.tbl{width:100%;border-collapse:collapse;font-size:12px}
+.tbl th{text-align:left;font-weight:500;color:var(--tx3);padding:5px 6px;border-bottom:1px solid var(--ln)}
+.tbl td{padding:5px 6px;border-bottom:1px solid var(--ln)}
+.ok{color:var(--okt);font-weight:600}.wn{color:var(--evt);font-weight:600}.bd{color:var(--rect);font-weight:600}
+</style>
+</helmet>
+<div class="{{themeClass}}" style="width: 100%; min-height: 900px; display: flex; flex-direction: column; background: var(--bg); color: var(--tx); font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; font-size: 13px;">
+  <dc-import name="AppBar" theme="{{theme}}" on-theme="{{setTheme}}" active="settings" crumb="관제센터 A · 창 › 시스템 상태" hint-size="100%,72px"></dc-import>
+
+  <div style="display: flex; align-items: center; gap: 10px; padding: 8px 16px; background: var(--tb); border-bottom: 1px solid var(--ln); flex-wrap: wrap;">
+    <b style="font-size: 15px;">시스템 상태</b>
+    <dc-import name="Help" heading="S18 시스템 상태" body="녹화가 실제로 되고 있는지와 서버 · 카메라 · 이 PC 의 건강을 한 화면에 모읍니다. 5초마다 갱신합니다." detail="불러오는 중: 카드 자리가 회색 막대로 보입니다. 서버 응답이 끊기면 마지막 값을 흐리게 두고 위에 경과 시간을 띄웁니다. system.view 권한이 없으면 이 화면은 메뉴에 나오지 않습니다. 진단 패키지에는 로그 · 설정 · 지표가 들어가며 비밀번호 · 키 · 토큰은 빠집니다." hint-size="18px,18px"></dc-import>
+    <span style="{{issueStyle}}">{{issueLabel}}</span>
+    <span class="mono mut" style="font-size: 11.5px;">{{updated}}</span>
+    <div style="flex-grow: 1;"></div>
+    <span class="mut" style="font-size: 12px;">예시 상태</span>
+    <div class="seg" role="group" aria-label="예시 상태">
+      <sc-for list="{{views}}" as="v" hint-placeholder-count="3"><button onClick="{{v.pick}}" class="{{v.cls}}">{{v.label}}</button></sc-for>
+    </div>
+    <button class="b" title="비밀번호 · 키 · 토큰 제외">진단 패키지 내보내기</button>
+  </div>
+
+  <sc-if value="{{isStale}}" hint-placeholder-val="{{false}}">
+    <div role="status" style="display: flex; align-items: center; gap: 10px; padding: 8px 16px; background: var(--wb); border-bottom: 1px solid var(--wl); flex-wrap: wrap;">
+      <span class="wn">▲ 서버 응답 없음 18초</span>
+      <span class="mut">아래는 14:31:47 값 · 다시 연결 중</span>
+      <dc-import name="Help" heading="서버 응답이 끊겼을 때" body="녹화는 서버가 하므로 이 화면이 멈춰도 녹화가 멈춘 것은 아닙니다. 다른 노드가 있으면 자동으로 다시 붙습니다." detail="재시도 1 · 2 · 4 · 8초. 장애 조치로 노드가 바뀌면 위쪽 배너가 NODE-B 로 전환 중 → 전환됨 으로 바뀌고 값이 다시 채워집니다." hint-size="18px,18px"></dc-import>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{isCrypto}}" hint-placeholder-val="{{false}}">
+    <div role="alert" style="margin: 12px 16px 0; padding: 12px 14px; border-radius: 8px; background: var(--bb); border: 2px solid var(--rec); display: flex; flex-direction: column; gap: 10px;">
+      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+        <span class="bd" style="font-size: 14px;">✕ 암호 모듈 ERROR</span>
+        <b>NODE-A 녹화 중지 2분 14초 · 48대</b>
+        <span class="mut" style="font-size: 12px;">14:30:02 부터 · SNMP · 메일 보고됨</span>
+        <dc-import name="Help" heading="S18-07 암호 모듈 ERROR 복구" body="ERROR 상태에서는 모든 암호 연산이 거부되어 이 노드의 녹화가 멈춥니다. 위에서부터 차례로 시도합니다." detail="1 재초기화는 kc_init 을 다시 부르고 자가시험(KAT)을 돌립니다. 통과하면 녹화가 다시 시작됩니다. 2 실패하면 Standby 로 넘깁니다. 3 아무 조치가 없어도 ERROR 가 60초 넘게 이어지면 NODE-A 가 임대를 스스로 내려놓아 NODE-B 가 승격합니다. 모든 시도는 감사 기록에 남습니다." side="left" hint-size="18px,18px"></dc-import>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; gap: 10px;">
+        <div class="card" style="flex: 1 1 260px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;">
+          <span><b>1</b> 자가시험 재실행</span>
+          <sc-if value="{{reinitIdle}}" hint-placeholder-val="{{true}}">
+            <span class="mut" style="font-size: 12px;">재초기화 → KAT → 통과 시 녹화 재개</span>
+            <span><button onClick="{{runReinit}}" class="b p">재초기화 실행</button></span>
+          </sc-if>
+          <sc-if value="{{reinitFail}}" hint-placeholder-val="{{false}}">
+            <span class="bd" style="font-size: 12.5px;">✕ 실패 · KAT ARIA-256-GCM 불일치</span>
+            <span class="mono mut" style="font-size: 11.5px;">14:32:20 · 감사 기록됨</span>
+            <span><button onClick="{{runReinit}}" class="b">다시 실행</button></span>
+          </sc-if>
+        </div>
+        <div class="card" style="flex: 1 1 260px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;">
+          <span><b>2</b> NODE-B 로 전환</span>
+          <span class="mut" style="font-size: 12px;"><span class="ok">✓</span> Standby 정상 · 예상 공백 2~3초</span>
+          <span><a href="Cluster.dc.html" class="b">전환 확인으로</a></span>
+        </div>
+        <div class="card" style="flex: 1 1 220px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;">
+          <span><b>3</b> 자동 강등</span>
+          <span class="mut" style="font-size: 12px;">ERROR 60초 지속 시 NODE-B 승격</span>
+          <span class="wn mono">46초 남음</span>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+
+  <div style="{{bodyStyle}}">
+    <sc-if value="{{ntpAlert}}" hint-placeholder-val="{{true}}">
+      <div role="status" style="display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 8px; background: var(--wb); border: 1px solid var(--wl); flex-wrap: wrap;">
+        <span class="wn">▲ 카메라 시계 어긋남 2대</span>
+        <span>별관 BulletCam5 −3분 12초 · 별관 DomeCam4 +41초</span>
+        <span class="mut" style="font-size: 12px;">녹화 시각은 서버 시계 기준 · 시각 맞춤 권고</span>
+        <div style="flex-grow: 1;"></div>
+        <a href="#s18-time" class="b">시각 오차 보기</a>
+      </div>
+    </sc-if>
+
+    <div style="display: flex; flex-wrap: wrap; gap: 10px;">
+      <sc-for list="{{cards}}" as="c" hint-placeholder-count="6">
+        <div style="{{c.box}}">
+          <div style="display: flex; align-items: center; gap: 6px;"><span class="mut" style="font-size: 12px; flex-grow: 1;">{{c.k}}</span>
+            <sc-if value="{{c.hasLink}}" hint-placeholder-val="{{true}}"><a href="{{c.href}}" style="font-size: 11.5px;">{{c.link}}</a></sc-if>
+          </div>
+          <div style="display: flex; gap: 6px; align-items: baseline; margin-top: 4px;"><span style="{{c.iconStyle}}">{{c.icon}}</span><span style="font-size: 18px; font-weight: 600;">{{c.v}}</span></div>
+          <div class="mut" style="font-size: 11.5px; margin-top: 2px;">{{c.d}}</div>
+        </div>
+      </sc-for>
+    </div>
+
+    <div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start;">
+      <div id="s18-01" class="card" style="flex: 999 1 680px; min-width: 0; overflow: auto;">
+        <div class="ph" style="flex-wrap: wrap;">
+          <span>녹화 무결성</span><span class="mut" style="font-weight: 400; font-size: 12px;">최근 24시간 · 칸 = 1시간</span>
+          <dc-import name="Help" heading="S18-01 녹화 무결성" body="세그먼트가 실제로 닫혀 인덱스에 기록된 구간만 정상입니다. 카메라가 연결돼 있어도 세그먼트가 닫히지 않으면 공백입니다." detail="✕ 공백(굵은 테두리 = 지금 진행 중) · – 스케줄상 녹화 안 함 · ? 시각 신뢰 낮음(서버 시계 미동기 구간 — NTP 오차 1초 초과 또는 30분 넘게 NTP 응답 없음). 칸을 누르면 그 시각을 재생(S4)합니다. 문제가 있는 카메라를 먼저 보이고 정상 카메라는 접습니다." hint-size="18px,18px"></dc-import>
+          <div style="flex-grow: 1;"></div>
+          <span class="mut" style="display: flex; gap: 10px; font-size: 11.5px; font-weight: 400; flex-wrap: wrap;">
+            <span><span style="display: inline-block; width: 12px; height: 10px; background: var(--lane); border-radius: 2px;"></span> 정상</span>
+            <span><span class="bd">✕</span> 공백</span>
+            <span><span>–</span> 스케줄 외</span>
+            <span><span class="wn">?</span> 시각 신뢰 낮음</span>
+          </span>
+        </div>
+        <div style="padding: 10px 12px; min-width: 640px;">
+          <div style="display: grid; grid-template-columns: 130px repeat(24, minmax(0, 1fr)) 70px; gap: 2px; font-size: 11.5px; align-items: center;">
+            <span></span>
+            <sc-for list="{{hours}}" as="h" hint-placeholder-count="24"><span class="mono mut" style="text-align: center; font-size: 10px;">{{h}}</span></sc-for>
+            <span class="mut" style="text-align: right;">공백 합계</span>
+            <sc-for list="{{grid}}" as="g" hint-placeholder-count="260">
+              <span title="{{g.title}}" style="{{g.style}}">{{g.t}}</span>
+            </sc-for>
+          </div>
+          <div style="display: flex; gap: 10px; align-items: center; margin-top: 8px; font-size: 12px;">
+            <span class="mut">정상 38대 접힘</span>
+            <button class="b g s">모두 보기</button>
+            <div style="flex-grow: 1;"></div>
+            <a href="Diagnostics.dc.html">지하 DomeCam8 스트림 진단</a>
+          </div>
+        </div>
+      </div>
+
+      <div style="flex: 1 1 340px; max-width: 460px; display: flex; flex-direction: column; gap: 12px;">
+        <div id="s18-time" class="card">
+          <div class="ph"><span>시각 오차</span>
+            <dc-import name="Help" heading="S18-04 시각 동기" body="녹화 시각은 서버 시계로 찍습니다. 카메라 시계(RTCP SR)는 진단에만 씁니다." detail="서버 시계: NTP 오차가 1초를 넘거나 30분 넘게 NTP 응답이 없으면 ◆ 시각 미동기(심각) 경보를 내고, 그동안의 구간을 시각 신뢰 낮음으로 표시합니다. 카메라 시계: 서버와 2초 넘게 차이 나는 상태가 1분 이어지면 ▲ camera.clock_skew 경고와 함께 ONVIF 시각 맞춤을 권고합니다(녹화 시각은 바뀌지 않음). 서버 시계가 뒤로 점프하면 단조 시계로 인덱스를 이어 씁니다. 일괄 NTP 는 ONVIF SetNTP 로 씁니다." side="left" hint-size="18px,18px"></dc-import>
+          </div>
+          <table class="tbl" style="margin: 4px 0;">
+            <thead><tr><th style="padding-left: 12px;">대상</th><th>오차</th><th>처리</th></tr></thead>
+            <tbody>
+              <tr><td style="padding-left: 12px;">서버 시계 · NTP 10.0.0.10</td><td class="mono">+0.003초</td><td class="ok">✓ 동기</td></tr>
+              <tr><td style="padding-left: 12px;">별관 BulletCam5</td><td class="mono">−3분 12초</td><td class="wn">▲ 시각 맞춤 권고</td></tr>
+              <tr><td style="padding-left: 12px;">별관 DomeCam4</td><td class="mono">+41초</td><td class="wn">▲ 시각 맞춤 권고</td></tr>
+              <tr><td style="padding-left: 12px;">정문 PTZ-01</td><td class="mono">+2.4초</td><td class="mut">○ 지켜보는 중 40초</td></tr>
+            </tbody>
+          </table>
+          <div style="display: flex; gap: 8px; align-items: center; padding: 8px 12px 12px; flex-wrap: wrap;">
+            <sc-if value="{{ntpClosed}}" hint-placeholder-val="{{true}}">
+              <button onClick="{{openNtp}}" class="b">일괄 NTP 적용…</button>
+            </sc-if>
+            <sc-if value="{{ntpOpen}}" hint-placeholder-val="{{false}}">
+              <div style="display: flex; flex-direction: column; gap: 8px; width: 100%; padding: 10px; border-radius: 6px; border: 1px solid var(--ln3); background: var(--rs);">
+                <b>2대에 NTP 10.0.0.10 설정</b>
+                <span class="mut" style="font-size: 12px;">시계가 바뀌는 순간 타임라인에 불연속 표시가 남습니다.</span>
+                <span style="display: flex; gap: 8px; justify-content: flex-end;">
+                  <button onClick="{{closeNtp}}" class="b g">취소</button>
+                  <button onClick="{{closeNtp}}" class="b p">적용</button>
+                </span>
+              </div>
+            </sc-if>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="ph"><span>암호 모듈</span>
+            <dc-import name="Help" heading="S18-05 암호 모듈" body="녹화 암호화(ARIA · LEA-256-GCM)를 하는 검증 모듈의 상태입니다. APPROVED 가 아니면 녹화가 멈춥니다." detail="자가시험은 시작 때와 매일 09:00. KEK 는 두 노드가 같아야 합니다. 자세한 설정과 수동 자가시험은 저장소 · 키(S13-04)에 있습니다." side="left" hint-size="18px,18px"></dc-import>
+            <div style="flex-grow: 1;"></div>
+            <a href="Storage.dc.html" style="font-size: 12px; font-weight: 400;">저장소 · 키</a>
+          </div>
+          <div style="padding: 10px 12px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; font-size: 12.5px;">
+            <span class="mut">NODE-A</span><span style="{{cryptoAStyle}}">{{cryptoA}}</span>
+            <span class="mut">NODE-B</span><span class="ok">✓ APPROVED</span>
+            <span class="mut">자가시험</span><span>{{cryptoTest}}</span>
+            <span class="mut">KEK</span><span><span class="ok">✓</span> 두 노드 일치</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="ph"><span>디스크</span>
+            <dc-import name="Help" heading="S18-03 디스크 S.M.A.R.T." body="재할당 섹터가 늘면 고장 전조입니다. 주의가 뜨면 교체를 준비합니다." detail="임계: 재할당 10 이상 주의, 100 이상 또는 보류 섹터 발생 위험. RAID 재구성 중에는 쓰기 성능이 떨어져 녹화 큐가 늘 수 있습니다. 볼륨 · 핫 스페어는 저장소(S13)에서 봅니다." side="left" hint-size="18px,18px"></dc-import>
+          </div>
+          <table class="tbl" style="margin: 4px 0 8px;">
+            <thead><tr><th style="padding-left: 12px;">장치</th><th>온도</th><th>재할당</th><th>상태</th></tr></thead>
+            <tbody>
+              <tr><td style="padding-left: 12px;">RAID6 디스크 3</td><td class="mono">41℃</td><td class="mono wn">24 ↑</td><td class="wn">▲ 교체 준비</td></tr>
+              <tr><td style="padding-left: 12px;">RAID6 나머지 7</td><td class="mono">38–40℃</td><td class="mono">0</td><td class="ok">✓ 정상</td></tr>
+              <tr><td style="padding-left: 12px;">F: 12TB</td><td class="mono">39℃</td><td class="mono">0</td><td class="ok">✓ 정상</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <div class="ph"><span>이 클라이언트</span>
+            <dc-import name="Help" heading="S18-06 이 PC 의 디코더" body="이 PC 가 영상을 얼마나 무리 없이 풀고 있는지 봅니다." detail="과부하면 차례로 자동 조치: 작은 타일을 서브 스트림으로 → I-frame 만 → 경고. 하드웨어 디코더가 모자라면 소프트웨어 디코더로 넘기며 CPU 가 오릅니다." side="left" hint-size="18px,18px"></dc-import>
+          </div>
+          <div style="padding: 10px 12px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; font-size: 12.5px;">
+            <span class="mut">디코더</span><span>HW D3D11VA 12 · SW 0</span>
+            <span class="mut">GPU</span><span class="mono">31%</span>
+            <span class="mut">렌더</span><span class="mono">60 fps</span>
+            <span class="mut">자동 조치</span><span><span class="ok">✓</span> 없음</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { theme: 'dark', view: 'now', reinit: 'idle', ntp: false };
+  }
+  renderVals() {
+    const s = this.state;
+    const crypto = s.view === 'crypto', stale = s.view === 'stale';
+    const S = { ok: ['✓', 'var(--okt)'], warn: ['▲', 'var(--evt)'], bad: ['✕', 'var(--rect)'] };
+    const card = (k, v, d, st, href, link) => ({
+      k, v, d, icon: S[st][0], href: href || '', link: link || '', hasLink: !!href,
+      iconStyle: 'font-weight: 700; color: ' + S[st][1] + ';',
+      box: 'flex: 1 1 190px; background: var(--pn); border-radius: 8px; padding: 10px 12px; border: ' + (st === 'bad' ? '2px solid var(--bl)' : st === 'warn' ? '1px solid var(--wl)' : '1px solid var(--ln)') + ';'
+    });
+    const cards = crypto ? [
+      card('녹화 · 닫힌 세그먼트 기준', '0 / 48', '암호 모듈 ERROR · 2분 14초', 'bad', '#s18-01', '무결성'),
+      card('카메라 연결', '47 / 48', '연결은 유지 · 저장 안 됨', 'warn', 'Diagnostics.dc.html', '진단'),
+      card('저장', '72% · 88%', 'F: 상한 근접', 'warn', 'Storage.dc.html', '저장소'),
+      card('암호 모듈', 'ERROR', 'NODE-A · 14:30:02 부터', 'bad', 'Storage.dc.html', '저장소 · 키'),
+      card('이중화', 'A Active · B Standby', 'B 승격 가능 · 증인 정상', 'ok', 'Cluster.dc.html', '이중화'),
+      card('라이선스 · 인증서', '48 / 64 채널', '인증서 212일 남음', 'ok')
+    ] : [
+      card('녹화 · 닫힌 세그먼트 기준', '45 / 48', '공백 2 · 스케줄 외 1', 'bad', '#s18-01', '무결성'),
+      card('카메라 연결', '47 / 48', '재연결 평균 0.49초 · 오늘 끊김 9', 'warn', 'Diagnostics.dc.html', '진단'),
+      card('저장', '72% · 88%', 'F: 상한 근접 · 오래된 것부터 삭제', 'warn', 'Storage.dc.html', '저장소'),
+      card('암호 모듈', 'APPROVED', '자가시험 09:00 통과', 'ok', 'Storage.dc.html', '저장소 · 키'),
+      card('이중화', 'A Active · B Standby', '복제 지연 0.2초 · 증인 정상', 'ok', 'Cluster.dc.html', '이중화'),
+      card('라이선스 · 인증서', '48 / 64 채널', '인증서 212일 남음', 'ok')
+    ];
+    const clock = Array.from({ length: 24 }, (_, i) => (15 + i) % 24);
+    const hours = clock.map((h) => (h % 3 === 0 ? String(h).padStart(2, '0') : ''));
+    const rows = [
+      ['지하 DomeCam8', { gap: [], live: [14], off: [], low: [] }, '3분+', '연결됨 · 세그먼트 안 닫힘'],
+      ['후문 BulletCam9', { gap: [2], live: [14], off: [], low: [] }, '16분+', '연결 끊김'],
+      ['로비 DomeCam1', { gap: [10], live: [], off: [], low: [] }, '13분'],
+      ['주차 BulletCam7', { gap: [3], live: [], off: [], low: [] }, '41초'],
+      ['후문 DomeCam10', { gap: [], live: [], off: [12, 13, 14, 15, 16, 17], low: [] }, '0초'],
+      ['BulletCam1', { gap: [], live: [], off: [0, 1, 2, 3, 4, 5, 6, 20, 21, 22, 23], low: [] }, '0초'],
+      ['별관 BulletCam5', { gap: [], live: [], off: [], low: [] }, '0초'],
+      ['별관 DomeCam4', { gap: [], live: [], off: [], low: [] }, '0초'],
+      ['정문 PTZ-01', { gap: [], live: [], off: [], low: [] }, '0초'],
+      ['주차 BulletCam6', { gap: [], live: [], off: [], low: [] }, '0초']
+    ];
+    const cell = 'height: 20px; border-radius: 2px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; cursor: pointer;';
+    const srvLow = [4];
+    const grid = [];
+    rows.forEach(([name, m, total]) => {
+      grid.push({ t: name, title: name, style: 'white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 6px;' });
+      let tot = total;
+      clock.forEach((h) => {
+        const hh = String(h).padStart(2, '0') + '시';
+        const off = m.off.includes(h);
+        const live = m.live.includes(h) || (crypto && h === 14 && !off);
+        if (off) grid.push({ t: '–', title: name + ' ' + hh + ' · 스케줄 외', style: cell + ' border: 1px dashed var(--ln3); color: var(--tx4);' });
+        else if (live) grid.push({ t: '✕', title: name + ' ' + hh + ' · 공백 진행 중', style: cell + ' background: var(--bb); border: 2px solid var(--rec); color: var(--rect);' });
+        else if (m.gap.includes(h)) grid.push({ t: '✕', title: name + ' ' + hh + ' · 공백', style: cell + ' background: var(--bb); border: 1px solid var(--bl); color: var(--rect);' });
+        else if (m.low.includes(h) || srvLow.includes(h)) grid.push({ t: '?', title: name + ' ' + hh + ' · 시각 신뢰 낮음(서버 시계 미동기)', style: cell + ' background: var(--wb); border: 1px solid var(--wl); color: var(--evt);' });
+        else grid.push({ t: '', title: name + ' ' + hh + ' · 정상', style: cell + ' background: var(--lane);' });
+      });
+      if (crypto && tot === '0초' && !m.off.includes(14)) tot = '2분+';
+      grid.push({ t: tot, title: '공백 합계', style: 'text-align: right; font-family: IBM Plex Mono, monospace; color: ' + (tot === '0초' ? 'var(--tx3)' : 'var(--evt)') + ';' });
+    });
+    const views = [['now', '현재'], ['crypto', '암호 ERROR'], ['stale', '서버 끊김']].map(([k, label]) => ({ label, cls: s.view === k ? 'on' : '', pick: () => this.setState({ view: k, reinit: 'idle' }) }));
+    const issues = crypto ? 5 : 4;
+    return {
+      themeClass: 'th-' + s.theme, theme: s.theme, setTheme: (t) => this.setState({ theme: t }), yes: true,
+      cards, hours, grid, views,
+      issueLabel: (crypto ? '✕ ' : '▲ ') + '문제 ' + issues + '건',
+      issueStyle: 'font-size: 12px; font-weight: 600; border-radius: 999px; padding: 2px 9px; border: 1px solid ' + (crypto ? 'var(--bl)' : 'var(--wl)') + '; background: ' + (crypto ? 'var(--bb)' : 'var(--wb)') + '; color: ' + (crypto ? 'var(--rect)' : 'var(--evt)') + ';',
+      updated: stale ? '마지막 14:31:47' : '갱신 14:32:05',
+      isStale: stale, isCrypto: crypto, ntpAlert: !crypto,
+      bodyStyle: 'display: flex; flex-direction: column; gap: 12px; padding: 12px 16px 16px;' + (stale ? ' opacity: 0.55;' : ''),
+      reinitIdle: s.reinit === 'idle', reinitFail: s.reinit === 'fail',
+      runReinit: () => this.setState({ reinit: 'fail' }),
+      cryptoA: crypto ? '✕ ERROR · 14:30:02' : '✓ APPROVED',
+      cryptoAStyle: crypto ? 'color: var(--rect); font-weight: 600;' : 'color: var(--okt); font-weight: 600;',
+      cryptoTest: crypto ? (s.reinit === 'fail' ? '✕ 14:32:20 재시험 실패' : '09:00 통과 · 이후 ERROR') : '09:00 통과 · 다음 내일 09:00',
+      ntpOpen: s.ntp, ntpClosed: !s.ntp,
+      openNtp: () => this.setState({ ntp: true }), closeNtp: () => this.setState({ ntp: false })
+    };
+  }
+}
+</script>
+</body>
+</html>

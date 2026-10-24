@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>S21 북마크 · 증거 보존</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.th-dark{--bg:#0B0E12;--ch:#080A0D;--pn:#12161C;--tb:#161B22;--rs:#1C2530;--ln:#232A34;--ln2:#2C3440;--ln3:#5E6A7B;--tx:#E7EBF0;--tx2:#C5CDD8;--tx3:#A3ADBA;--tx4:#87919F;--ac:#4D9BFF;--acb:#1E3A5F;--act:#FFFFFF;--inv:#08111E;--sel:#1B2533;--rec:#FF5B52;--rect:#FF8A82;--ev:#FFA53D;--evt:#FFC27A;--ok:#36D399;--okt:#8CF0C4;--okb:#123326;--wb:#2B2010;--wl:#7A5320;--bb:#2A1515;--bl:#6A2E2E;--pu:#B48CFF;--sh:rgba(0,0,0,0.55);--lane:#4A7DB8;--laneev:#E8912D;--hatch1:#161B22;--hatch2:#1C222B}
+.th-light{--bg:#EDF0F4;--ch:#FFFFFF;--pn:#FFFFFF;--tb:#F6F8FA;--rs:#EEF2F6;--ln:#DDE3E9;--ln2:#CBD3DB;--ln3:#808B97;--tx:#15202B;--tx2:#34424F;--tx3:#55626F;--tx4:#5F6B78;--ac:#1A66D1;--acb:#DCE9FB;--act:#0B3D91;--inv:#FFFFFF;--sel:#E6EFFC;--rec:#D93A32;--rect:#C0362F;--ev:#BD7010;--evt:#9A5800;--ok:#1A8F59;--okt:#12704A;--okb:#E3F6EC;--wb:#FFF4E0;--wl:#E9B66B;--bb:#FDECEC;--bl:#EBA3A0;--pu:#7C4DDB;--sh:rgba(16,24,40,0.18);--lane:#2F6BC4;--laneev:#C2661C;--hatch1:#EEF2F6;--hatch2:#DDE3E9}
+.b{font-family:inherit;font-size:12.5px;border:1px solid var(--ln2);background:var(--pn);color:var(--tx);border-radius:6px;padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;box-sizing:border-box}
+.b.p{background:var(--ac);border-color:var(--ac);color:var(--inv);font-weight:600}
+.b.on{background:var(--acb);border-color:var(--ac);color:var(--act);font-weight:600}
+.b.g{border-color:transparent;background:transparent;color:var(--tx2)}
+.b.i{padding:0;width:30px;height:30px;justify-content:center}
+.b.s{padding:4px 8px;font-size:12px}
+.b.d{background:var(--bb);border-color:var(--bl);color:var(--rect)}
+.in{font-family:inherit;font-size:13px;background:var(--bg);color:var(--tx);border:1px solid var(--ln3);border-radius:6px;padding:7px 9px;box-sizing:border-box}
+.ph{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ln);font-weight:600}
+.mut{color:var(--tx3)}
+.chip{font-size:11.5px;border:1px solid var(--ln2);border-radius:999px;padding:2px 9px;color:var(--tx2)}
+.chip.on{background:var(--acb);border-color:var(--ac);color:var(--act)}
+.seg{display:flex;background:var(--bg);border:1px solid var(--ln2);border-radius:7px;padding:2px;gap:2px}
+.seg>*{font-family:inherit;font-size:12.5px;border:0;border-radius:5px;padding:5px 12px;background:transparent;color:var(--tx3);cursor:pointer;flex-grow:1;text-decoration:none;text-align:center}
+.seg>.on{background:var(--acb);color:var(--act);font-weight:600}
+.mono{font-family:'IBM Plex Mono',monospace}
+.lb{display:flex;align-items:center;gap:6px;color:var(--tx2);font-size:12px}
+th{padding:8px 10px;font-weight:500;text-align:left}
+td{padding:8px 10px;border-bottom:1px solid var(--ln);vertical-align:top}
+a{color:var(--ac)}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+</style>
+</helmet>
+<div class="{{themeClass}}" style="width: 100%; min-height: 900px; display: flex; flex-direction: column; background: var(--bg); color: var(--tx); font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; font-size: 13px;">
+  <dc-import name="AppBar" theme="{{theme}}" on-theme="{{setTheme}}" active="search" crumb="관제센터 A › 검색 › 북마크 · 증거 보존" hint-size="100%,72px"></dc-import>
+
+  <div style="display: flex; align-items: center; gap: 10px; padding: 8px 16px; background: var(--tb); border-bottom: 1px solid var(--ln); flex-wrap: wrap;">
+    <div class="seg">
+      <a href="EventSearch.dc.html">이벤트 검색</a>
+      <a href="Evidence.dc.html" class="on" aria-current="page">북마크 · 증거 보존</a>
+    </div>
+    <dc-import name="Help" heading="S21 북마크 · 증거 보존" body="잠근 구간은 보존기간이 지나도 지워지지 않습니다. 정보주체 열람 요구도 여기서 접수하고 이어서 처리합니다." detail="필요 권한: 북마크 · 잠금 = BOOKMARK, 잠금 해제 = storage.manage + 사유 + 비밀번호 재확인. 잠금은 그 구간의 녹화 파일과 그 날짜의 암호 키(DEK)를 함께 지킵니다. 기한 7일 전에 알림이 와서 연장하거나 해제합니다. 감사자는 감사 화면(S20)에서 조회만 합니다." hint-size="18px,18px"></dc-import>
+    <div style="flex-grow: 1;"></div>
+    <span style="font-size: 12.5px;"><span class="mut">잠긴 구간</span> <b class="mono">412 GB</b> <span class="mut">· 볼륨 1.1%</span></span>
+    <button onClick="{{openIntake}}" class="b">열람 요구 접수</button>
+  </div>
+
+  <div style="display: flex; flex-wrap: wrap; flex-grow: 1;">
+    <div style="flex: 999 1 640px; min-width: 0; padding: 12px 16px; display: flex; flex-direction: column; gap: 10px;">
+      <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+        <sc-for list="{{filters}}" as="f" hint-placeholder-count="5"><button onClick="{{f.pick}}" class="{{f.cls}}">{{f.label}}</button></sc-for>
+        <div style="flex-grow: 1;"></div>
+        <label for="ev-q" class="lb">검색</label>
+        <input id="ev-q" class="in" placeholder="제목 · 사건 번호" style="width: 200px;">
+      </div>
+      <div style="overflow: auto;">
+        <table style="width: 100%; border-collapse: collapse; font-size: 12.5px; min-width: 760px;">
+          <thead><tr style="color: var(--tx3); background: var(--tb);"><th>제목</th><th>카메라 · 구간</th><th>상태</th><th>기한</th><th>사건 · 담당</th><th>크기</th></tr></thead>
+          <tbody>
+            <sc-for list="{{rows}}" as="r" hint-placeholder-count="6">
+              <tr onClick="{{r.pick}}" style="{{r.tr}}">
+                <td><b>{{r.title}}</b><sc-if value="{{r.other}}" hint-placeholder-val="{{false}}"> <span class="chip" title="다른 노드에서 만든 항목">NODE-B</span></sc-if></td>
+                <td>{{r.camShort}}<div class="mono mut" style="font-size: 11.5px;">{{r.rangeShort}}</div></td>
+                <td style="{{r.lockStyle}}">{{r.lock}}</td>
+                <td style="{{r.dueStyle}}">{{r.dueLabel}}</td>
+                <td style="color: var(--tx2);">{{r.caseShort}}</td>
+                <td class="mono">{{r.size}}</td>
+              </tr>
+            </sc-for>
+          </tbody>
+        </table>
+        <sc-if value="{{empty}}" hint-placeholder-val="{{false}}">
+          <div class="mut" style="text-align: center; padding: 32px 0; font-size: 12.5px;">해당하는 항목이 없습니다</div>
+        </sc-if>
+      </div>
+      <div class="mut" style="font-size: 11.5px;">■ 잠금 · □ 북마크만 · ▲ 기한 임박 · ◆ 열람 요구 · 저장됨 14:31</div>
+    </div>
+
+    <div style="flex: 1 1 340px; max-width: 400px; background: var(--pn); border-left: 1px solid var(--ln); display: flex; flex-direction: column;">
+      <sc-if value="{{intake}}" hint-placeholder-val="{{false}}">
+        <div style="padding: 14px; display: flex; flex-direction: column; gap: 10px; border-bottom: 1px solid var(--ln); background: var(--tb);">
+          <div style="display: flex; align-items: center; gap: 6px;"><b>열람 요구 접수</b>
+            <dc-import name="Help" heading="S21-05 열람 요구 접수" body="정보주체가 본인이 찍힌 영상을 요구하면 접수합니다. 기한은 접수일로부터 10일입니다." detail="접수하면 구간을 찾아 잠그고, 제3자를 가린 MP4 로 내보낸 뒤 결재 · 제공 · 종결 순서로 진행합니다. 열람을 거절 · 연기하면 사유를 통지합니다. 모든 단계는 열람 대장에 남습니다." side="left" hint-size="18px,18px"></dc-import>
+          </div>
+          <label for="sr-who" class="lb">요구자</label><input id="sr-who" class="in" placeholder="성명 · 연락처">
+          <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <div style="display: flex; flex-direction: column; gap: 4px; flex: 1 1 120px;"><label for="sr-date" class="lb">접수일</label><input id="sr-date" class="in mono" value="2026-10-23"></div>
+            <div style="display: flex; flex-direction: column; gap: 4px; flex: 1 1 120px;"><span class="lb">기한</span><span class="mono" style="padding: 7px 0;">2026-11-02</span></div>
+          </div>
+          <label for="sr-what" class="lb">요구 내용 · 대략의 시각 · 장소</label><input id="sr-what" class="in">
+          <div style="display: flex; gap: 6px; justify-content: flex-end;"><button onClick="{{closeIntake}}" class="b g">취소</button><button onClick="{{closeIntake}}" class="b p">접수</button></div>
+        </div>
+      </sc-if>
+
+      <div style="padding: 14px; display: flex; flex-direction: column; gap: 10px;">
+        <div style="display: flex; gap: 8px; align-items: center;"><b style="font-size: 14px; flex-grow: 1;">{{d.title}}</b><span style="{{d.lockStyle}}">{{d.lock}}</span></div>
+        <div style="display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 10px; font-size: 12.5px;">
+          <span class="mut">구간</span><span class="mono">{{d.range}}</span>
+          <span class="mut">카메라</span><span>{{d.cams}}</span>
+          <span class="mut">잠금 기한</span><span style="{{d.dueStyle}}">{{d.due}}</span>
+          <span class="mut">사건 번호</span><span>{{d.caseNo}}</span>
+          <span class="mut">담당</span><span>{{d.owner}}</span>
+          <span class="mut">연결</span><span>{{d.link}}</span>
+        </div>
+
+        <sc-if value="{{d.hasSubj}}" hint-placeholder-val="{{true}}">
+          <div style="display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 8px; border: 1px solid var(--pu); background: var(--bg);">
+            <div style="display: flex; align-items: center; gap: 6px;"><b style="color: var(--pu);">◆ 열람 요구 #12</b><span style="color: var(--evt); font-weight: 600; font-size: 12px;">▲ 기한 10-24 · D-1</span><div style="flex-grow: 1;"></div>
+              <dc-import name="Help" heading="S21-05 열람 요구 처리" body="단계를 따라 처리합니다. 지금 단계의 버튼만 누를 수 있습니다." detail="가림 내보내기는 S5 에서 MP4 + 지정 영역 가림(재인코딩)으로 만듭니다. 결재는 S5 반출 요청 탭에서 export.approve 권한자가 합니다. 제공 · 종결은 결재 뒤에만 됩니다. 요구 건이 열려 있는 동안 이 구간의 잠금은 해제할 수 없습니다." side="left" hint-size="18px,18px"></dc-import>
+            </div>
+            <div style="display: flex; gap: 4px; flex-wrap: wrap; font-size: 11.5px;">
+              <sc-for list="{{subjSteps}}" as="st" hint-placeholder-count="6"><span style="{{st.style}}">{{st.label}}</span></sc-for>
+            </div>
+            <span class="mut" style="font-size: 12px;">접수 10-14 · 박관제 · 본인 외 얼굴 가림 필요</span>
+            <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+              <a href="Export.dc.html" class="b p s">가림 내보내기 상태</a>
+              <button class="b s" aria-disabled="true" title="결재 뒤에 할 수 있습니다" style="opacity: 0.45; cursor: not-allowed;">제공 · 종결</button>
+            </div>
+          </div>
+        </sc-if>
+
+        <label for="ev-note" class="lb">메모</label>
+        <textarea id="ev-note" class="in" rows="3" style="resize: vertical;">{{d.memo}}</textarea>
+
+        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+          <a href="Playback.dc.html" class="b p">재생</a>
+          <a href="Export.dc.html" class="b">내보내기</a>
+          <sc-if value="{{d.locked}}" hint-placeholder-val="{{true}}"><button class="b">기한 연장</button></sc-if>
+          <sc-if value="{{d.unlocked}}" hint-placeholder-val="{{false}}"><button onClick="{{lockNow}}" class="b">증거 잠금</button></sc-if>
+        </div>
+
+        <sc-if value="{{d.locked}}" hint-placeholder-val="{{true}}">
+          <div style="border-top: 1px solid var(--ln); padding-top: 10px; display: flex; flex-direction: column; gap: 8px;">
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <sc-if value="{{showUnlockBtn}}" hint-placeholder-val="{{true}}"><button onClick="{{askUnlock}}" class="b d">잠금 해제</button></sc-if>
+              <dc-import name="Help" heading="S21-04 잠금 해제" body="해제하면 보존기간에 따라 지워질 수 있습니다. 되돌릴 수 없으므로 사유와 비밀번호를 다시 받습니다." detail="권한: storage.manage. 보존기간이 이미 지난 구간은 다음 정리 때 바로 삭제되고, 그 날짜의 키(DEK)도 파기됩니다. 열린 열람 요구 · 결재 대기 반출이 걸린 구간은 해제할 수 없습니다. 해제는 감사 로그와 파기 대장에 남습니다." side="left" up="{{yes}}" hint-size="18px,18px"></dc-import>
+            </div>
+            <sc-if value="{{unlockBlocked}}" hint-placeholder-val="{{false}}">
+              <span style="font-size: 12px; color: var(--evt);">⊘ {{blockText}} 이 걸려 있어 해제할 수 없습니다</span>
+            </sc-if>
+            <sc-if value="{{unlockAsk}}" hint-placeholder-val="{{false}}">
+              <div role="alertdialog" aria-label="잠금 해제 확인" style="display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 8px; border: 1px solid var(--bl); background: var(--bb);">
+                <b style="color: var(--rect);">▲ 잠금을 해제할까요?</b>
+                <span style="font-size: 12px; color: var(--tx2);">{{d.unlockEffect}}</span>
+                <label for="ul-reason" class="lb">해제 사유 <span style="color: var(--rect);">필수</span></label>
+                <input id="ul-reason" class="in" placeholder="예: 사건 종결 — 보험 처리 완료">
+                <label for="ul-pw" class="lb">비밀번호 재확인</label>
+                <input id="ul-pw" class="in" type="password">
+                <div style="display: flex; gap: 6px; justify-content: flex-end;">
+                  <button onClick="{{cancelUnlock}}" class="b g">그만두기</button>
+                  <button onClick="{{doUnlock}}" class="b d">해제</button>
+                </div>
+              </div>
+            </sc-if>
+          </div>
+        </sc-if>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { theme: 'dark', sel: 'lobby', filter: 'all', unlock: false, intake: false, lockMap: {} };
+  }
+  renderVals() {
+    const s = this.state;
+    const R = (id, title, camShort, cams, rangeShort, range, locked, due, dueLabel, soon, caseShort, caseNo, owner, link, size, memo, subj, other, effect) => ({ id, title, camShort, cams, rangeShort, range, locked, due, dueLabel, soon, caseShort, caseNo, owner, link, size, memo, subj, other, effect });
+    const all = [
+      R('night', '야간 주차장 침입', '주차 BulletCam7 외 2', '주차 BulletCam7 · 지하 DomeCam8 · 주차 BulletCam6', '10-23 02:40 – 02:50', '2026-10-23 02:40:00 – 02:50:00', true, '2027-04-23 (6개월)', '2027-04-23', false, '내부 2026-118 · 김관제', '내부 2026-118', '김관제 · 승인 이보안', '알람 #A-20261023-0007 · 반출 1건(결재 대기)', '3.1 GB', '외부인 펜스 넘어 진입 → 순찰조 귀가 조치. 재발 시 경찰 신고 예정.', false, false, '보존기간(30일) 안이므로 11-22 정리 때 지워집니다.'),
+      R('gate', '정문 차량 출입 확인', '정문 PTZ-01 외 1', '정문 PTZ-01 · BulletCam1', '10-23 14:03 – 14:08', '2026-10-23 14:03:00 – 14:08:00', true, '2026-11-22', '2026-11-22', false, '경찰 공문 1023-17호 · 김관제', '경찰 공문 2026-1023-17호', '김관제', '반출 EX-20261023-0031(결재 대기)', '0.4 GB', '정문 차량 출입 확인 — 수사 협조.', false, false, '보존기간(30일) 안이므로 11-22 정리 때 지워집니다.'),
+      R('bell', '비상벨 오작동', 'BulletCam1', 'BulletCam1', '10-22 10:52 – 10:54', '2026-10-22 10:52:00 – 10:54:00', false, '—', '—', false, '시설팀 확인 요청', '—', '박관제', '—', '—', '시설팀에 점검 요청함.', false, false, ''),
+      R('crash', '주차 접촉 사고', '주차 BulletCam6', '주차 BulletCam6', '10-15 18:21 – 18:40', '2026-10-15 18:21:00 – 18:40:00', true, '2026-10-29 · D-6', '▲ 10-29 · D-6', true, '보험 접수 · 박관제', '보험 접수 2026-1016', '박관제', '반출 EX-20261016-0012(받기 완료)', '1.2 GB', '보험사 제출 완료. 처리 결과 대기.', false, false, '보존기간(30일)이 11-14 에 끝나므로, 해제하면 11-14 정리 때 지워지고 그날의 키도 파기됩니다.'),
+      R('lobby', '분실물(로비)', '로비 DomeCam1·2', '로비 DomeCam1 · 로비 DomeCam2', '10-09 12:00 – 13:00', '2026-10-09 12:00:00 – 13:00:00', true, '2026-11-09', '2026-11-09', false, '◆ 열람 요구 #12 · 박관제', '열람 요구 #12', '박관제 · 결재 이보안', '열람 요구 #12 · 반출 SR-12(결재 대기)', '2.9 GB', '본인 가방 분실 시각 확인 요청. 본인 외 3명 얼굴 가림 필요.', true, false, ''),
+      R('fence', '외곽 펜스 훼손', '후문 BulletCam9', '후문 BulletCam9', '09-30 01:10 – 01:40', '2026-09-30 01:10:00 – 01:40:00', true, '2027-03-31', '2027-03-31', false, '내부 2026-104', '내부 2026-104', '김관제', '—', '1.8 GB', '장애 조치 중 NODE-B 에서 잠금. 1단계에서는 B 에서만 재생됩니다.', false, true, '보존기간(30일)이 이미 지났으므로 해제 즉시 다음 정리 때 지워지고 그날의 키도 파기됩니다.')
+    ];
+    const isLocked = (r) => (s.lockMap[r.id] !== undefined ? s.lockMap[r.id] : r.locked);
+    const fdef = [['all', '전체'], ['lock', '■ 잠금'], ['bm', '□ 북마크만'], ['soon', '▲ 기한 임박'], ['subj', '◆ 열람 요구'], ['expired', '기한 지남']];
+    const test = { all: () => true, lock: (r) => isLocked(r), bm: (r) => !isLocked(r), soon: (r) => r.soon, subj: (r) => r.subj, expired: () => false };
+    const filters = fdef.map(([k, label]) => ({ label, cls: 'b s' + (s.filter === k ? ' on' : ''), pick: () => this.setState({ filter: k }) }));
+    const list = all.filter(test[s.filter]);
+    const rows = list.map((r) => {
+      const lk = isLocked(r), sel = r.id === s.sel;
+      return Object.assign({}, r, {
+        lock: lk ? '■ 잠금' : '□ 북마크',
+        lockStyle: lk ? '' : 'color: var(--tx3);',
+        dueStyle: r.soon ? 'color: var(--evt); font-weight: 600;' : '',
+        tr: 'cursor: pointer;' + (sel ? ' background: var(--sel); box-shadow: inset 3px 0 0 var(--ac);' : ''),
+        pick: () => this.setState({ sel: r.id, unlock: false })
+      });
+    });
+    const cur = all.find((r) => r.id === s.sel) || all[0];
+    const curLocked = isLocked(cur);
+    const block = { lobby: '열린 열람 요구 #12', night: '결재 대기 반출 EX-20261023-0034', gate: '결재 대기 반출 EX-20261023-0031' }[cur.id];
+    const d = Object.assign({}, cur, {
+      lock: curLocked ? '■ 잠금' : '□ 북마크만',
+      lockStyle: 'font-size: 12px; font-weight: 600; color: ' + (curLocked ? 'var(--tx)' : 'var(--tx3)') + ';',
+      dueStyle: cur.soon ? 'color: var(--evt); font-weight: 600;' : '',
+      locked: curLocked, unlocked: !curLocked, hasSubj: cur.subj,
+      unlockEffect: cur.effect
+    });
+    const stepDef = [['접수', 'done'], ['구간 찾기', 'done'], ['잠금', 'done'], ['가림 내보내기', 'done'], ['결재', 'cur'], ['제공 · 종결', 'todo']];
+    const subjSteps = [];
+    stepDef.forEach(([n, st], i) => {
+      if (i > 0) subjSteps.push({ label: '›', style: 'color: var(--tx4);' });
+      subjSteps.push({ label: (st === 'done' ? '✓ ' : st === 'cur' ? '● ' : '') + n, style: 'border-radius: 999px; padding: 2px 8px; border: 1px solid ' + (st === 'cur' ? 'var(--ac)' : 'var(--ln2)') + '; color: ' + (st === 'done' ? 'var(--okt)' : st === 'cur' ? 'var(--act)' : 'var(--tx3)') + '; background: ' + (st === 'cur' ? 'var(--acb)' : 'transparent') + ';' });
+    });
+    return {
+      themeClass: 'th-' + s.theme, theme: s.theme, setTheme: (t) => this.setState({ theme: t }), yes: true,
+      filters, rows, empty: rows.length === 0, d, subjSteps,
+      intake: s.intake, openIntake: () => this.setState({ intake: true }), closeIntake: () => this.setState({ intake: false }),
+      showUnlockBtn: !s.unlock && !block, blockText: block || '',
+      unlockBlocked: !!block, unlockAsk: s.unlock && !block,
+      askUnlock: () => this.setState({ unlock: true }),
+      cancelUnlock: () => this.setState({ unlock: false }),
+      doUnlock: () => this.setState({ unlock: false, lockMap: Object.assign({}, s.lockMap, { [cur.id]: false }) }),
+      lockNow: () => this.setState({ lockMap: Object.assign({}, s.lockMap, { [cur.id]: true }) })
+    };
+  }
+}
+</script>
+</body>
+</html>

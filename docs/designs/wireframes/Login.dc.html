@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>S0 로그인</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.th-dark{--bg:#0B0E12;--ch:#080A0D;--pn:#12161C;--tb:#161B22;--rs:#1C2530;--ln:#232A34;--ln2:#2C3440;--ln3:#5E6A7B;--tx:#E7EBF0;--tx2:#C5CDD8;--tx3:#A3ADBA;--tx4:#87919F;--ac:#4D9BFF;--acb:#1E3A5F;--act:#FFFFFF;--inv:#08111E;--sel:#1B2533;--rec:#FF5B52;--rect:#FF8A82;--ev:#FFA53D;--evt:#FFC27A;--ok:#36D399;--okt:#8CF0C4;--okb:#123326;--wb:#2B2010;--wl:#7A5320;--bb:#2A1515;--bl:#6A2E2E;--pu:#B48CFF;--sh:rgba(0,0,0,0.55)}
+.th-light{--bg:#EDF0F4;--ch:#FFFFFF;--pn:#FFFFFF;--tb:#F6F8FA;--rs:#EEF2F6;--ln:#DDE3E9;--ln2:#CBD3DB;--ln3:#808B97;--tx:#15202B;--tx2:#34424F;--tx3:#55626F;--tx4:#5F6B78;--ac:#1A66D1;--acb:#DCE9FB;--act:#0B3D91;--inv:#FFFFFF;--sel:#E6EFFC;--rec:#D93A32;--rect:#C0362F;--ev:#BD7010;--evt:#9A5800;--ok:#1A8F59;--okt:#12704A;--okb:#E3F6EC;--wb:#FFF4E0;--wl:#E9B66B;--bb:#FDECEC;--bl:#EBA3A0;--pu:#7C4DDB;--sh:rgba(16,24,40,0.18)}
+.b{font-family:inherit;font-size:12.5px;border:1px solid var(--ln2);background:var(--pn);color:var(--tx);border-radius:6px;padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;box-sizing:border-box}
+.b.p{background:var(--ac);border-color:var(--ac);color:var(--inv);font-weight:600}
+.b.on{background:var(--acb);border-color:var(--ac);color:var(--act);font-weight:600}
+.b.g{border-color:transparent;background:transparent;color:var(--tx2)}
+.b.s{padding:4px 8px;font-size:12px}
+.in{font-family:inherit;font-size:13px;background:var(--bg);color:var(--tx);border:1px solid var(--ln3);border-radius:6px;padding:9px 10px;box-sizing:border-box;width:100%}
+.lb{display:flex;align-items:center;gap:6px;color:var(--tx2);font-size:12px}
+.mut{color:var(--tx3)}
+.mono{font-family:'IBM Plex Mono',monospace}
+a{color:var(--ac)}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+</style>
+</helmet>
+<div class="{{themeClass}}" style="width: 100%; min-height: 900px; position: relative; display: flex; align-items: center; justify-content: center; padding: 48px 16px 88px; box-sizing: border-box; background: var(--bg); color: var(--tx); font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; font-size: 13px;">
+  <div style="position: absolute; top: 14px; right: 16px; display: flex; border: 1px solid var(--ln2); border-radius: 7px; padding: 2px; gap: 2px;">
+    <button onClick="{{setDark}}" aria-label="다크 테마" title="다크 테마" style="{{darkStyle}}">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"></path></svg>
+    </button>
+    <button onClick="{{setLight}}" aria-label="라이트 테마" title="라이트 테마" style="{{lightStyle}}">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg>
+    </button>
+  </div>
+
+  <div style="width: 100%; max-width: 400px; background: var(--pn); border: 1px solid var(--ln); border-radius: 12px; padding: 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 16px; box-shadow: 0 20px 48px var(--sh);">
+    <div style="display: flex; align-items: center; gap: 10px;">
+      <span style="width: 28px; height: 28px; border-radius: 7px; background: var(--ac);"></span>
+      <b style="font-size: 18px;">NVR Client</b>
+    </div>
+
+    <sc-if value="{{isSignin}}" hint-placeholder-val="{{true}}">
+      <div style="display: flex; flex-direction: column; gap: 6px;">
+        <span class="lb"><label for="srv">서버</label>
+          <dc-import name="Help" heading="서버와 이중화" body="한 번 로그인하면 이중화 노드 목록을 기억합니다. 다음부터 Active 노드에 먼저 붙고, 실패하면 다른 노드로 자동으로 넘어갑니다." detail="노드 정보는 로그인 응답의 cluster.nodes 에서 받습니다. 로그인하면 세션 재개 자격을 메모리에만 받아 두고(디스크에 저장 안 함), 장애 조치 때 이것으로 새 Active 노드에 자동 재로그인합니다. 그래서 서버가 바뀌어도 이 화면으로 돌아오지 않고 상단에 'NODE-B 로 전환 중… → 전환됨' 배너만 뜹니다. 재개가 거부되면 지금 화면 위에 재인증 카드만 뜹니다(레이아웃 유지). 모든 노드에 접속할 수 없으면 재시도 타이머를 보여 주며, 보안상 오프라인 모드는 없습니다." hint-size="18px,18px"></dc-import>
+        </span>
+        <select id="srv" class="in"><option>관제센터 A — nvr-a.site.local</option><option>별관 — 10.0.20.5</option></select>
+        <span style="font-size: 12px; color: var(--tx3);"><span style="color: var(--okt);">●</span> Active · <span style="color: var(--ac);">●</span> Standby 연결 가능</span>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 6px;">
+        <label for="uid" class="lb">사용자 ID</label>
+        <input id="uid" class="in" value="kim.operator">
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 6px;">
+        <span class="lb"><label for="pw">비밀번호</label>
+          <dc-import name="Help" heading="계정 보안" body="5회 틀리면 10분 동안 잠깁니다. 비밀번호는 이 PC 에 저장하지 않습니다." detail="첫 로그인과 90일이 지난 비밀번호는 이 카드에서 바로 바꾸게 합니다(9자 이상 · 영문 · 숫자 · 특수문자 중 3종). 유휴 잠금은 관제석별로 정합니다. 관제석 = 조작 잠금(영상 · 알람은 계속 보임), 사무실 PC = 화면 잠금(이 화면). 어느 쪽이든 녹화는 계속됩니다." hint-size="18px,18px"></dc-import>
+          <div style="flex-grow: 1;"></div>
+          <sc-if value="{{isFail}}" hint-placeholder-val="{{true}}"><span class="mut" style="font-size: 11.5px;">⇪ Caps Lock</span></sc-if>
+        </span>
+        <input id="pw" class="in" type="password" value="xxxxxxxxxxxx" style="{{pwStyle}}">
+        <sc-if value="{{isFail}}" hint-placeholder-val="{{true}}">
+          <span style="color: var(--rect); font-size: 12px;">✕ 비밀번호가 맞지 않습니다 (3/5)</span>
+        </sc-if>
+        <sc-if value="{{isLocked}}" hint-placeholder-val="{{false}}">
+          <div role="alert" style="display: flex; align-items: center; gap: 8px; background: var(--bb); border: 1px solid var(--bl); border-radius: 6px; padding: 8px 10px; flex-wrap: wrap;">
+            <b style="color: var(--rect);">✕ 계정 잠김</b>
+            <span style="font-size: 12px;"><span class="mono">14:42</span> 에 풀림 · 남은 <span class="mono">9:12</span></span>
+            <div style="flex-grow: 1;"></div>
+            <dc-import name="Help" heading="S0-03 계정 잠김" body="비밀번호를 5회 틀려 10분 동안 잠겼습니다. 시간이 지나면 자동으로 풀립니다." detail="급하면 보안관리자가 사용자 관리(S12)에서 해제합니다. 유일한 시스템관리자가 잠기면 서버 콘솔에서 복구합니다. 잠김 · 해제는 감사 로그에 남습니다." side="left" hint-size="18px,18px"></dc-import>
+          </div>
+        </sc-if>
+      </div>
+      <button aria-disabled="{{loginDisabled}}" class="b p" style="{{loginStyle}}">로그인</button>
+    </sc-if>
+
+    <sc-if value="{{isChange}}" hint-placeholder-val="{{false}}">
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <b style="font-size: 15px;">비밀번호 변경</b>
+        <dc-import name="Help" heading="S0-05 비밀번호 변경" body="첫 로그인이거나 90일이 지난 비밀번호는 여기서 바꿔야 들어갈 수 있습니다." detail="9자 이상, 영문 · 숫자 · 특수문자 중 3종. 바꾼 뒤 레이아웃을 받아 라이브 화면(S1)으로 갑니다. 변경은 감사 로그에 남습니다." hint-size="18px,18px"></dc-import>
+      </div>
+      <span class="mut" style="font-size: 12px;">kim.operator · 마지막 변경 94일 전</span>
+      <div style="display: flex; flex-direction: column; gap: 6px;">
+        <label for="npw" class="lb">새 비밀번호</label>
+        <input id="npw" class="in" type="password" value="xxxxxxxxxx">
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 6px;">
+        <label for="npw2" class="lb">새 비밀번호 확인</label>
+        <input id="npw2" class="in" type="password" value="xxxxxxxxxx">
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 3px; font-size: 12px;">
+        <span style="color: var(--okt);">✓ 9자 이상</span>
+        <span style="color: var(--okt);">✓ 영문 · 숫자 · 특수문자 중 3종</span>
+        <span style="color: var(--rect);">✕ 두 칸이 같지 않음</span>
+      </div>
+      <div style="display: flex; gap: 8px;">
+        <button onClick="{{toSignin}}" class="b g" style="flex-grow: 1;">취소</button>
+        <button class="b p" style="flex-grow: 2; padding: 11px; font-size: 14px;">변경하고 계속</button>
+      </div>
+    </sc-if>
+
+    <sc-if value="{{isScreenLock}}" hint-placeholder-val="{{false}}">
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V8a4 4 0 0 1 8 0v3"></path></svg>
+        <b style="font-size: 15px;">화면 잠김</b>
+        <dc-import name="Help" heading="S0-06 화면 잠금" body="사무실 PC 는 유휴 시간이 지나거나 Ctrl+Alt+L 을 누르면 이 화면으로 잠깁니다. 녹화는 계속됩니다." detail="관제석은 화면 대신 조작만 잠그며(영상 · 알람 유지), 어느 방식을 쓸지는 관제석별 설정입니다. 다른 계정으로 로그인하면 지금 세션이 끝나고 열려 있던 재생 · 내보내기도 닫힙니다. 잠금 · 해제는 감사 로그에 남습니다." hint-size="18px,18px"></dc-import>
+      </div>
+      <span class="mut" style="font-size: 12px;">kim.operator · <span class="mono">14:02</span> 부터</span>
+      <div style="display: flex; flex-direction: column; gap: 6px;">
+        <label for="lpw" class="lb">비밀번호</label>
+        <input id="lpw" class="in" type="password">
+      </div>
+      <button class="b p" style="padding: 11px; font-size: 14px;">잠금 해제</button>
+      <sc-if value="{{switchAsk}}" hint-placeholder-val="{{false}}">
+        <div role="alert" style="display: flex; flex-direction: column; gap: 8px; background: var(--wb); border: 1px solid var(--wl); border-radius: 6px; padding: 10px;">
+          <b style="color: var(--evt); font-size: 12.5px;">▲ 지금 세션을 끝낼까요?</b>
+          <div style="display: flex; gap: 6px; justify-content: flex-end;">
+            <button onClick="{{switchCancel}}" class="b g">취소</button>
+            <button onClick="{{toSignin}}" class="b">로그아웃</button>
+          </div>
+        </div>
+      </sc-if>
+      <sc-if value="{{switchIdle}}" hint-placeholder-val="{{true}}">
+        <button onClick="{{switchStart}}" class="b g">다른 계정으로 로그인</button>
+      </sc-if>
+    </sc-if>
+  </div>
+
+  <div style="position: absolute; left: 16px; right: 16px; bottom: 16px; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 6px 10px; border-top: 1px dashed var(--ln3); flex-wrap: wrap; font-size: 12px;">
+    <span class="mut">상태 보기</span>
+    <dc-import name="Help" heading="상태 보기 (검토용)" body="와이어프레임 검토용 전환입니다. 제품 화면에는 없습니다." up="{{yes}}" hint-size="18px,18px"></dc-import>
+    <sc-for list="{{demos}}" as="dm" hint-placeholder-count="5"><button onClick="{{dm.pick}}" class="{{dm.cls}}">{{dm.label}}</button></sc-for>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { theme: 'dark', mode: 'fail', ask: false };
+  }
+  renderVals() {
+    const s = this.state;
+    const t = s.theme;
+    const seg = (on) => 'font-family: inherit; border: 0; border-radius: 5px; padding: 5px 9px; cursor: pointer; display: flex; align-items: center; background: ' + (on ? 'var(--acb)' : 'transparent') + '; color: ' + (on ? 'var(--act)' : 'var(--tx3)') + ';';
+    const signin = s.mode === 'idle' || s.mode === 'fail' || s.mode === 'locked';
+    const locked = s.mode === 'locked';
+    const demos = [['idle', '로그인'], ['fail', '로그인 실패'], ['locked', '계정 잠김'], ['change', '비밀번호 변경'], ['screen', '화면 잠금']].map(([id, label]) => ({
+      label, cls: 'b s' + (s.mode === id ? ' on' : ''), pick: () => this.setState({ mode: id, ask: false })
+    }));
+    return {
+      themeClass: 'th-' + t, yes: true, demos,
+      setDark: () => this.setState({ theme: 'dark' }), setLight: () => this.setState({ theme: 'light' }),
+      darkStyle: seg(t === 'dark'), lightStyle: seg(t === 'light'),
+      isSignin: signin, isFail: s.mode === 'fail', isLocked: locked,
+      isChange: s.mode === 'change', isScreenLock: s.mode === 'screen',
+      pwStyle: s.mode === 'fail' ? 'border-color: var(--rec);' : locked ? 'opacity: 0.5;' : '',
+      loginDisabled: locked ? 'true' : 'false',
+      loginStyle: 'padding: 11px; font-size: 14px;' + (locked ? ' opacity: 0.45; cursor: not-allowed;' : ''),
+      switchAsk: s.ask, switchIdle: !s.ask,
+      switchStart: () => this.setState({ ask: true }), switchCancel: () => this.setState({ ask: false }),
+      toSignin: () => this.setState({ mode: 'idle', ask: false })
+    };
+  }
+}
+</script>
+</body>
+</html>

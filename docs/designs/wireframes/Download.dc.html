@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>S23 녹화 다운로드</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.th-dark{--bg:#0B0E12;--ch:#080A0D;--pn:#12161C;--tb:#161B22;--rs:#1C2530;--ln:#232A34;--ln2:#2C3440;--ln3:#5E6A7B;--tx:#E7EBF0;--tx2:#C5CDD8;--tx3:#A3ADBA;--tx4:#87919F;--ac:#4D9BFF;--acb:#1E3A5F;--act:#FFFFFF;--inv:#08111E;--sel:#1B2533;--rec:#FF5B52;--rect:#FF8A82;--ev:#FFA53D;--evt:#FFC27A;--ok:#36D399;--okt:#8CF0C4;--okb:#123326;--wb:#2B2010;--wl:#7A5320;--bb:#2A1515;--bl:#6A2E2E;--pu:#B48CFF;--sh:rgba(0,0,0,0.55);--lane:#4A7DB8;--laneev:#E8912D;--hatch1:#161B22;--hatch2:#1C222B}
+.th-light{--bg:#EDF0F4;--ch:#FFFFFF;--pn:#FFFFFF;--tb:#F6F8FA;--rs:#EEF2F6;--ln:#DDE3E9;--ln2:#CBD3DB;--ln3:#808B97;--tx:#15202B;--tx2:#34424F;--tx3:#55626F;--tx4:#5F6B78;--ac:#1A66D1;--acb:#DCE9FB;--act:#0B3D91;--inv:#FFFFFF;--sel:#E6EFFC;--rec:#D93A32;--rect:#C0362F;--ev:#BD7010;--evt:#9A5800;--ok:#1A8F59;--okt:#12704A;--okb:#E3F6EC;--wb:#FFF4E0;--wl:#E9B66B;--bb:#FDECEC;--bl:#EBA3A0;--pu:#7C4DDB;--sh:rgba(16,24,40,0.18);--lane:#2F6BC4;--laneev:#C2661C;--hatch1:#EEF2F6;--hatch2:#DDE3E9}
+.b{font-family:inherit;font-size:12.5px;border:1px solid var(--ln2);background:var(--pn);color:var(--tx);border-radius:6px;padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;box-sizing:border-box}
+.b.p{background:var(--ac);border-color:var(--ac);color:var(--inv);font-weight:600}
+.b.on{background:var(--acb);border-color:var(--ac);color:var(--act);font-weight:600}
+.b.g{border-color:transparent;background:transparent;color:var(--tx2)}
+.b.i{padding:0;width:30px;height:30px;justify-content:center}
+.b.s{padding:4px 8px;font-size:12px}
+.b.d{background:var(--bb);border-color:var(--bl);color:var(--rect)}
+.in{font-family:inherit;font-size:13px;background:var(--bg);color:var(--tx);border:1px solid var(--ln3);border-radius:6px;padding:7px 9px;box-sizing:border-box}
+.ph{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ln);font-weight:600}
+.mut{color:var(--tx3)}
+.chip{font-size:11.5px;border:1px solid var(--ln2);border-radius:999px;padding:2px 9px;color:var(--tx2)}
+.chip.on{background:var(--acb);border-color:var(--ac);color:var(--act)}
+.seg{display:flex;background:var(--bg);border:1px solid var(--ln2);border-radius:7px;padding:2px;gap:2px}
+.seg>*{font-family:inherit;font-size:12.5px;border:0;border-radius:5px;padding:5px 12px;background:transparent;color:var(--tx3);cursor:pointer;flex-grow:1}
+.seg>.on{background:var(--acb);color:var(--act);font-weight:600}
+.mono{font-family:'IBM Plex Mono',monospace}
+.lb{display:flex;align-items:center;gap:6px;color:var(--tx2);font-size:12px}
+.card{background:var(--pn);border:1px solid var(--ln);border-radius:8px;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.ck{display:flex;gap:6px;align-items:center}
+a{color:var(--ac)}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+</style>
+</helmet>
+<div class="{{themeClass}}" style="width: 100%; min-height: 900px; display: flex; flex-direction: column; background: var(--bg); color: var(--tx); font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; font-size: 13px;">
+  <dc-import name="AppBar" theme="{{theme}}" on-theme="{{setTheme}}" active="playback" crumb="관제센터 A › 녹화 다운로드" hint-size="100%,72px"></dc-import>
+
+  <sc-if value="{{banner}}" hint-placeholder-val="{{true}}">
+    <div role="status" style="display: flex; align-items: center; gap: 8px; padding: 6px 16px; background: var(--acb); color: var(--act); border-bottom: 1px solid var(--ac); font-size: 12.5px; flex-wrap: wrap;">
+      <b>⇄ NODE-B 로 전환됨</b><span>14:31:52 · 자동 재로그인 완료</span>
+      <div style="flex-grow: 1;"></div>
+      <button onClick="{{hideBanner}}" class="b g s" aria-label="알림 닫기">닫기</button>
+    </div>
+  </sc-if>
+
+  <div style="display: flex; align-items: center; gap: 10px; padding: 8px 16px; background: var(--tb); border-bottom: 1px solid var(--ln); flex-wrap: wrap;">
+    <b style="font-size: 15px;">녹화 다운로드</b>
+    <dc-import name="Help" heading="S23 녹화 다운로드" body="날짜 · 시각을 정해 여러 카메라의 녹화를 한 번에 받습니다. 재생 화면의 내보내기(S5)와 같은 서버 작업입니다." detail="열기: 파일 › 녹화 다운로드 또는 Ctrl+Shift+X. 필요 권한: 카메라별 EXPORT, 재생 시간 제한도 그대로 적용됩니다. 결재가 필요한 반출은 S5 의 반출 요청 탭에서 처리됩니다." hint-size="18px,18px"></dc-import>
+    <div style="flex-grow: 1;"></div>
+    <a href="Export.dc.html" class="b g">반출 요청</a>
+  </div>
+
+  <div style="display: flex; flex-wrap: wrap; flex-grow: 1;">
+    <div style="flex: 1 1 240px; max-width: 280px; background: var(--pn); border-right: 1px solid var(--ln); display: flex; flex-direction: column;">
+      <div class="ph"><span>카메라</span><span class="mut" style="font-weight: 400; font-size: 12px;">3대</span><div style="flex-grow: 1;"></div>
+        <dc-import name="Help" heading="S23-01 카메라" body="폴더나 카메라를 체크합니다. 내보내기 권한이 없는 카메라는 고를 수 없습니다." detail="폴더 옆 일부 = 그 안의 일부만 선택됨. 권한은 서버의 effective_perms 기준입니다. 목록을 못 불러오면 이 칸에 다시 시도가 나옵니다." side="left" hint-size="18px,18px"></dc-import>
+      </div>
+      <div style="padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px;">
+        <label for="dl-q" class="lb">검색</label>
+        <input id="dl-q" class="in" placeholder="이름 · IP">
+        <span class="ck"><input id="t-main" type="checkbox"><label for="t-main">본관동</label><span class="mut" style="font-size: 11px;">일부</span></span>
+        <span class="ck" style="padding-left: 18px;"><input id="t-gate" type="checkbox" checked><label for="t-gate">정문 PTZ-01</label></span>
+        <span class="ck" style="padding-left: 18px; color: var(--tx4);"><input id="t-b1" type="checkbox" disabled><label for="t-b1">BulletCam1</label><span style="font-size: 11px;">⊘ 권한 없음</span></span>
+        <span class="ck"><input id="t-park" type="checkbox"><label for="t-park">주차장</label><span class="mut" style="font-size: 11px;">일부</span></span>
+        <span class="ck" style="padding-left: 18px;"><input id="t-p6" type="checkbox" checked><label for="t-p6">주차 BulletCam6</label></span>
+        <span class="ck" style="padding-left: 18px;"><input id="t-p7" type="checkbox" checked><label for="t-p7">주차 BulletCam7</label></span>
+        <span class="ck" style="padding-left: 18px;"><input id="t-d8" type="checkbox"><label for="t-d8">지하 DomeCam8</label></span>
+        <span class="ck"><input id="t-etc" type="checkbox"><label for="t-etc">별관동 · 외곽</label></span>
+      </div>
+    </div>
+
+    <div style="flex: 999 1 560px; min-width: 0; padding: 14px 18px; display: flex; flex-direction: column; gap: 14px;">
+      <div style="display: flex; flex-direction: column; gap: 8px;">
+        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+          <b>날짜 · 시각</b>
+          <sc-for list="{{quick}}" as="q" hint-placeholder-count="5"><button onClick="{{q.pick}}" class="{{q.cls}}">{{q.label}}</button></sc-for>
+          <dc-import name="Help" heading="S23-02 날짜 · 시각" body="빠른 선택을 누르거나 시작 · 끝을 직접 입력합니다. 자정을 넘기거나 여러 날에 걸쳐도 됩니다." detail="달력은 재생 화면과 같은 것으로, 날짜 아래 숫자는 그날의 이벤트 수입니다. 한 작업은 최대 7일입니다." hint-size="18px,18px"></dc-import>
+        </div>
+        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+          <label for="dl-fd" class="mut" style="font-size: 12px;">시작</label>
+          <input id="dl-fd" class="in mono" value="{{fromDate}}" style="width: 112px;">
+          <label for="dl-ft" class="mut" style="font-size: 12px;">시각</label>
+          <input id="dl-ft" class="in mono" value="{{fromTime}}" style="width: 72px;">
+          <span class="mut">~</span>
+          <label for="dl-td" class="mut" style="font-size: 12px;">끝</label>
+          <input id="dl-td" class="in mono" value="{{toDate}}" style="width: 112px;">
+          <label for="dl-tt" class="mut" style="font-size: 12px;">시각</label>
+          <input id="dl-tt" class="in mono" value="{{toTime}}" style="width: 72px;">
+          <button class="b g i" aria-label="달력" title="달력"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"></rect><path d="M3 10h18M8 3v4M16 3v4"></path></svg></button>
+          <span class="chip">{{durLabel}}</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+          <b>녹화 구간</b>
+          <dc-import name="Help" heading="S23-03 녹화 구간 미리보기" body="고른 범위 안에서 실제로 받을 녹화를 카메라별로 보여 줍니다." detail="녹화 = 세그먼트가 닫힌 구간. 공백 ✕ = 장애로 녹화가 없음. 스케줄 외 = 녹화 일정이 아님. 권한 밖 = 재생 시간 제한으로 받을 수 없음. 서버 계산 중에는 레인 대신 계산 중…, 실패하면 예상 불가 · 다시 계산이 보입니다." hint-size="18px,18px"></dc-import>
+          <div style="flex-grow: 1;"></div>
+          <span style="display: flex; gap: 10px; flex-wrap: wrap; font-size: 11px; color: var(--tx3);">
+            <span><span style="display: inline-block; width: 12px; height: 8px; background: var(--lane); border-radius: 2px;"></span> 녹화</span>
+            <span><span style="display: inline-block; width: 12px; height: 8px; background: repeating-linear-gradient(135deg, var(--bb) 0 2px, var(--rec) 2px 3px); border-radius: 2px;"></span> 공백 ✕</span>
+            <span><span style="display: inline-block; width: 12px; height: 8px; background: var(--rs); border: 1px dashed var(--ln3); box-sizing: border-box; border-radius: 2px;"></span> 스케줄 외</span>
+            <span><span style="display: inline-block; width: 12px; height: 8px; background: var(--ln3); border-radius: 2px;"></span> 권한 밖</span>
+          </span>
+        </div>
+        <div style="display: flex; padding-left: 150px;" class="mono">
+          <sc-for list="{{ticks}}" as="t" hint-placeholder-count="5"><span style="flex-grow: 1; font-size: 10.5px; color: var(--tx3);">{{t}}</span></sc-for>
+        </div>
+        <sc-for list="{{lanes}}" as="l" hint-placeholder-count="3">
+          <div style="display: flex; align-items: center;">
+            <div style="width: 150px; flex-shrink: 0; display: flex; flex-direction: column;"><span style="font-size: 12px;">{{l.name}}</span><span class="mut" style="font-size: 11px;">{{l.sum}}</span></div>
+            <div style="position: relative; flex-grow: 1; height: 14px; border-radius: 2px; background: var(--rs);">
+              <sc-for list="{{l.spans}}" as="sp" hint-placeholder-count="2"><div style="{{sp}}"></div></sc-for>
+            </div>
+          </div>
+        </sc-for>
+        <div style="font-size: 12px; color: var(--evt); border: 1px solid var(--wl); background: var(--wb); border-radius: 6px; padding: 6px 10px;">▲ {{warn}}</div>
+      </div>
+
+      <div style="display: flex; gap: 12px; flex-wrap: wrap;">
+        <div class="card" style="flex: 1 1 300px;">
+          <span style="display: flex; align-items: center; gap: 6px;"><b>형식</b>
+            <dc-import name="Help" heading="S23-04 형식 · 화질" body="MP4 는 어느 재생기에서나 열리고, 원본은 암호화된 세그먼트를 그대로 묶어 증거로 제출합니다." detail="MP4 기본 = 재인코딩 없는 리먹스(화질 손실 없음), 복호화 반출이므로 사유 필수 · 관리자 설정에 따라 결재. 원본 = .nvb + 내보내기 비밀번호로 감싼 키 + 전용 재생기 + SHA-256 목록, 비밀번호는 받는 쪽에 따로 전달. 서브 화질은 이중 스트림으로 녹화한 카메라만 고를 수 있습니다." hint-size="18px,18px"></dc-import>
+          </span>
+          <sc-for list="{{formats}}" as="f" hint-placeholder-count="2">
+            <button role="radio" aria-checked="{{f.aria}}" onClick="{{f.pick}}" style="{{f.style}}"><b>{{f.label}}</b><span class="mut" style="font-size: 12px;">{{f.sub}}</span></button>
+          </sc-for>
+          <sc-if value="{{isNvb}}" hint-placeholder-val="{{false}}">
+            <span class="lb"><label for="dl-pw">내보내기 비밀번호</label></span>
+            <input id="dl-pw" class="in" type="password" value="xxxxxxxxxx">
+          </sc-if>
+          <span class="lb"><label for="dl-q2">화질</label></span>
+          <select id="dl-q2" class="in"><option>메인 — 원본 화질</option><option>서브 — 이중 스트림 카메라만</option></select>
+        </div>
+
+        <div class="card" style="flex: 1 1 300px; font-size: 12.5px;">
+          <span style="display: flex; align-items: center; gap: 6px;"><b>파일 나누기</b>
+            <dc-import name="Help" heading="S23-05 파일 나누기" body="카메라별로 정한 길이 · 크기마다 파일을 나눕니다." detail="공백에서 끊기를 끄면 파일 안에서 시각이 건너뜁니다. 파일 이름 = 카메라_날짜_시작-끝." side="left" hint-size="18px,18px"></dc-import>
+          </span>
+          <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+            <label for="dl-split" class="lb">단위</label><select id="dl-split" class="in"><option>60분</option><option>30분</option><option>나누지 않음</option></select>
+            <label for="dl-max" class="lb">최대</label><select id="dl-max" class="in"><option>4 GB</option><option>2 GB</option></select>
+          </div>
+          <span class="ck"><input id="dl-gap" type="checkbox" checked><label for="dl-gap">공백에서 끊기</label></span>
+          <span class="mut mono" style="font-size: 11.5px; word-break: break-all;">정문PTZ-01_20261021_220000-230000.mp4</span>
+
+          <span style="display: flex; align-items: center; gap: 6px; border-top: 1px solid var(--ln); padding-top: 8px;"><b>옵션</b>
+            <dc-import name="Help" heading="S23-06 옵션" body="워터마크 · 가림은 영상 픽셀을 바꾸므로 그 작업만 디코딩 · 재인코딩합니다." detail="시각 자막은 별도 자막 트랙이라 재인코딩이 없습니다. 워터마크(사용자 · 내보낸 시각)는 영상에 새겨 지울 수 없게 합니다. 가림은 S22 에서 정한 마스크 영역을 입힙니다. 가림을 적용하지 못하면 작업을 실패로 끝내고 원본을 대신 내보내지 않습니다. 원본 형식에는 넣을 수 없습니다." side="left" hint-size="18px,18px"></dc-import>
+          </span>
+          <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+            <sc-for list="{{opts}}" as="o" hint-placeholder-count="3">
+              <button role="checkbox" aria-checked="{{o.aria}}" aria-disabled="{{o.dis}}" onClick="{{o.toggle}}" class="{{o.cls}}" style="{{o.style}}"><span style="{{o.box}}">{{o.mark}}</span>{{o.label}}</button>
+            </sc-for>
+          </div>
+          <div style="{{pathStyle}}"><b>{{pathLabel}}</b><span>{{pathSub}}</span></div>
+        </div>
+      </div>
+
+      <div style="display: flex; gap: 14px; align-items: flex-end; flex-wrap: wrap;">
+        <div style="flex: 1 1 380px; display: flex; flex-direction: column; gap: 6px;">
+          <span class="lb"><label for="dl-reason">반출 사유</label><span style="color: var(--rect);">필수</span>
+            <dc-import name="Help" heading="S23-07 사유 · 저장 · 결재" body="사유는 반출 대장에 남습니다. MP4 처럼 복호화해 나가는 반출은 결재가 필요할 수 있습니다." detail="결재가 필요하면 [결재 요청]으로 대기열에 결재 대기로 올라가고, 승인되면 자동으로 준비가 시작됩니다. 결재 · 종결은 S5 반출 요청 탭에서, 감사 화면(S20)은 조회만 합니다. 동시 작업은 사용자당 2개." up="{{yes}}" hint-size="18px,18px"></dc-import>
+          </span>
+          <input id="dl-reason" class="in" value="야간 주차장 차량 파손 확인 — 보험사 제출">
+          <div style="display: flex; gap: 8px; align-items: center;">
+            <label for="dl-dir" class="lb">저장 위치</label>
+            <input id="dl-dir" class="in mono" value="D:\Download\NVR\20261021_주차장" style="flex-grow: 1; min-width: 0;">
+            <button class="b">찾아보기</button>
+          </div>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 6px; align-items: flex-end;">
+          <span style="font-size: 12.5px;">{{estimate}}</span>
+          <span style="{{approveStyle}}">{{approveLabel}}</span>
+          <button onClick="{{submit}}" class="b p" style="padding: 9px 18px; font-size: 13.5px;">{{submitLabel}}</button>
+        </div>
+      </div>
+    </div>
+
+    <div style="flex: 1 1 320px; max-width: 370px; background: var(--tb); border-left: 1px solid var(--ln); display: flex; flex-direction: column;">
+      <div class="ph"><span>대기열</span><span class="mut" style="font-weight: 400; font-size: 12px;">{{jobCount}}</span><div style="flex-grow: 1;"></div>
+        <dc-import name="Help" heading="S23-08 다운로드 대기열" body="옅은 막대 = 서버 준비, 진한 막대 = 받은 양. 준비된 파일부터 바로 받습니다." detail="◔ 준비 · ▼ 받는 중 · ↻ 이어받기(끊긴 곳부터 HTTP Range) · ⇄ 노드 전환(새 노드에서 구간을 다시 계산해 보여 주고, 확인하면 재요청) · ✓ 검증 완료(SHA-256 일치) · ✕ 실패. 서버 보관 24시간." side="left" hint-size="18px,18px"></dc-import>
+      </div>
+      <div style="padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; overflow: auto;">
+        <sc-for list="{{jobs}}" as="j" hint-placeholder-count="6">
+          <div style="{{j.card}}">
+            <div style="display: flex; gap: 6px; align-items: baseline;"><b style="font-size: 12.5px; flex-grow: 1;">{{j.title}}</b><span style="{{j.stStyle}}">{{j.st}}</span></div>
+            <span class="mut mono" style="font-size: 11px;">{{j.range}}</span>
+            <div style="height: 6px; background: var(--rs); border-radius: 3px; position: relative; overflow: hidden;">
+              <div style="{{j.prep}}"></div><div style="{{j.got}}"></div>
+            </div>
+            <span style="font-size: 11.5px; color: var(--tx2);">{{j.detail}}</span>
+            <sc-if value="{{j.hasRecalc}}" hint-placeholder-val="{{false}}">
+              <div style="display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; padding: 6px 8px; border-radius: 5px; background: var(--bg); border: 1px solid var(--ln);">
+                <span><span style="color: var(--okt);">✓</span> <span class="mono">12:00–12:41</span> NODE-B 에 있음</span>
+                <span><span style="color: var(--rect);">✕</span> <span class="mono">12:41–13:00</span> NODE-A 에만 있음</span>
+              </div>
+            </sc-if>
+            <sc-if value="{{j.asking}}" hint-placeholder-val="{{false}}">
+              <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 11.5px; color: var(--evt);">
+                <span>▲ {{j.askText}}</span>
+                <button onClick="{{j.confirm}}" class="b d s">{{j.confirmLabel}}</button>
+                <button onClick="{{clearAsk}}" class="b g s">그만두기</button>
+              </div>
+            </sc-if>
+            <sc-if value="{{j.showBtns}}" hint-placeholder-val="{{true}}">
+              <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                <sc-for list="{{j.btns}}" as="bt" hint-placeholder-count="2"><button onClick="{{bt.fn}}" class="{{bt.cls}}">{{bt.label}}</button></sc-for>
+                <sc-if value="{{j.hasLog}}" hint-placeholder-val="{{false}}"><a href="Export.dc.html" class="b g s">반출 기록</a></sc-if>
+              </div>
+            </sc-if>
+          </div>
+        </sc-for>
+        <sc-if value="{{noJobs}}" hint-placeholder-val="{{false}}">
+          <span class="mut" style="font-size: 12px; text-align: center; padding: 24px 0;">대기열이 비어 있습니다</span>
+        </sc-if>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = {
+      theme: 'dark', range: 'night', fmt: 'mp4', wm: true, mask: false, subs: true,
+      banner: true, paused: false, node: 'confirm', resume: 'wait', submitted: false, removed: {}, ask: null
+    };
+  }
+  renderVals() {
+    const s = this.state;
+    const ranges = {
+      hour: { label: '최근 1시간', fd: '2026-10-23', ft: '13:32', td: '2026-10-23', tt: '14:32', dur: '1시간', ticks: ['13:32', '13:47', '14:02', '14:17', '14:32'], hours: 1 },
+      today: { label: '오늘', fd: '2026-10-23', ft: '00:00', td: '2026-10-23', tt: '14:32', dur: '14시간 32분', ticks: ['00:00', '04:00', '08:00', '12:00', '14:32'], hours: 14.5 },
+      yday: { label: '어제', fd: '2026-10-22', ft: '00:00', td: '2026-10-23', tt: '00:00', dur: '24시간', ticks: ['00:00', '06:00', '12:00', '18:00', '24:00'], hours: 24 },
+      night: { label: '10/21 야간', fd: '2026-10-21', ft: '22:00', td: '2026-10-22', tt: '06:00', dur: '8시간 · 자정 넘김', ticks: ['22:00', '00:00', '02:00', '04:00', '06:00'], hours: 8 },
+      custom: { label: '직접', fd: '2026-10-21', ft: '22:00', td: '2026-10-22', tt: '06:00', dur: '8시간', ticks: ['22:00', '00:00', '02:00', '04:00', '06:00'], hours: 8 }
+    };
+    const r = ranges[s.range];
+    const quick = Object.keys(ranges).map((k) => ({ label: ranges[k].label, cls: 'b s' + (s.range === k ? ' on' : ''), pick: () => this.setState({ range: k }) }));
+    const bg = { rec: 'var(--lane)', gap: 'repeating-linear-gradient(135deg, var(--bb) 0 2px, var(--rec) 2px 3px)', sched: 'var(--rs)', deny: 'var(--ln3)' };
+    const sp = (a, b, k) => 'position: absolute; top: 0; bottom: 0; border-radius: 2px; box-sizing: border-box; left: ' + a + '%; width: ' + (b - a) + '%; background: ' + bg[k] + ';' + (k === 'sched' ? ' border: 1px dashed var(--ln3);' : '');
+    const night = s.range === 'night' || s.range === 'custom';
+    const lanes = [
+      { name: '정문 PTZ-01', sum: night ? '8시간 · 공백 없음' : '전 구간', spans: [sp(0, 100, 'rec')] },
+      { name: '주차 BulletCam6', sum: night ? '7시간 52분 · 공백 1(8분)' : '공백 1', spans: [sp(0, 37, 'rec'), sp(37, 38.7, 'gap'), sp(38.7, 100, 'rec')] },
+      { name: '주차 BulletCam7', sum: night ? '6시간 · 권한 밖 2시간' : '권한 밖 일부', spans: [sp(0, 25, 'deny'), sp(25, 87, 'rec'), sp(87, 100, 'sched')] }
+    ];
+    const isMp4 = s.fmt === 'mp4';
+    const reenc = isMp4 && (s.wm || s.mask);
+    const formats = [['mp4', '표준 MP4', '복호화 · 어느 재생기나 · 사유 필수'], ['nvb', '암호화 원본 + 전용 재생기', '원본 그대로 · 증거 제출용']].map(([id, label, sub]) => ({
+      label, sub, aria: s.fmt === id ? 'true' : 'false',
+      style: 'display: flex; flex-direction: column; gap: 3px; text-align: left; font-family: inherit; font-size: 13px; cursor: pointer; border-radius: 8px; padding: 9px 11px; color: var(--tx); border: 1px solid ' + (s.fmt === id ? 'var(--ac)' : 'var(--ln2)') + '; background: ' + (s.fmt === id ? 'var(--sel)' : 'transparent') + ';',
+      pick: () => this.setState({ fmt: id })
+    }));
+    const box = (on) => 'display: inline-flex; width: 14px; height: 14px; border-radius: 3px; align-items: center; justify-content: center; font-size: 11px; line-height: 1; border: 1px solid ' + (on ? 'var(--ac)' : 'var(--ln3)') + '; background: ' + (on ? 'var(--ac)' : 'transparent') + '; color: var(--inv);';
+    const opts = [['subs', '시각 자막', false], ['wm', '워터마크', true], ['mask', '가림', true]].map(([k, label, pix]) => {
+      const dis = pix && !isMp4;
+      const on = !!s[k] && !dis;
+      return {
+        label, aria: on ? 'true' : 'false', dis: dis ? 'true' : 'false', cls: 'b s' + (on ? ' on' : ''), box: box(on), mark: on ? '✓' : '',
+        style: dis ? 'opacity: 0.45; cursor: not-allowed;' : '',
+        toggle: () => { if (!dis) this.setState({ [k]: !s[k] }); }
+      };
+    });
+    const fmtMin = (m) => (m >= 60 ? Math.floor(m / 60) + '시간' + (m % 60 ? ' ' + (m % 60) + '분' : '') : Math.max(1, m) + '분');
+    const remuxMin = Math.max(1, Math.round(r.hours * 0.6));
+    const reencMin = Math.round(r.hours * 60 * 3 / 8);
+    const gb = (r.hours * 3 * 1.6).toFixed(1);
+    const files = Math.ceil(r.hours) * 3 + (night ? 1 : 0);
+    const needApprove = isMp4;
+
+    const bar = (w, col) => 'position: absolute; left: 0; top: 0; bottom: 0; width: ' + w + '%; background: ' + col + ';';
+    const btn = (label, fn, cls) => ({ label, fn, cls: cls || 'b s' });
+    const ask = (id, text, label, fn) => ({ asking: s.ask === id, askText: text, confirmLabel: label, confirm: fn });
+    const remove = (id) => () => this.setState({ removed: Object.assign({}, s.removed, { [id]: true }), ask: null });
+    const askCancel = (id) => () => this.setState({ ask: 'cx-' + id });
+    const stStyle = (col) => 'font-size: 11.5px; font-weight: 600; white-space: nowrap; color: ' + col + ';';
+    const J = (o) => Object.assign({
+      hasRecalc: false, hasLog: false, asking: false, askText: '', confirmLabel: '', confirm: () => {},
+      card: 'border: 1px solid ' + (o.hot ? 'var(--ln3)' : 'var(--ln)') + '; border-radius: 6px; padding: 10px; display: flex; flex-direction: column; gap: 6px; background: var(--pn);'
+    }, o, s.ask === 'cx-' + o.id ? ask('cx-' + o.id, o.cancelText || '작업을 취소할까요? 받은 파일은 남습니다.', o.cancelLabel || '작업 취소', remove(o.id)) : {}, { showBtns: s.ask !== 'cx-' + o.id });
+
+    let jobs = [];
+    if (s.submitted) {
+      jobs.push(J(needApprove
+        ? { id: 'new', title: '10/21 야간 · 주차장 3대', range: r.fd + ' ' + r.ft + ' ~ ' + r.td + ' ' + r.tt, st: '◔ 결재 대기', stStyle: stStyle('var(--evt)'), prep: bar(0, 'var(--acb)'), got: bar(0, 'var(--ac)'), detail: '결재자 이보안 · 승인되면 준비 시작', btns: [btn('요청 취소', askCancel('new'))], cancelText: '결재 요청을 거둘까요?', cancelLabel: '요청 취소', hot: true }
+        : { id: 'new', title: '10/21 야간 · 주차장 3대', range: r.fd + ' ' + r.ft + ' ~ ' + r.td + ' ' + r.tt, st: '◔ 준비', stStyle: stStyle('var(--ac)'), prep: bar(4, 'var(--acb)'), got: bar(0, 'var(--ac)'), detail: '준비 1/' + files + ' · 준비되는 파일부터 받음', btns: [btn('취소', askCancel('new'))], hot: true }));
+    }
+    jobs.push(J({ id: 'prep', title: '외곽 펜스 훼손', range: '2026-09-30 01:00 ~ 02:00', st: '◔ 준비', stStyle: stStyle('var(--ac)'), prep: bar(38, 'var(--acb)'), got: bar(0, 'var(--ac)'), detail: '준비 3/8 · 준비되는 파일부터 받음', btns: [btn('취소', askCancel('prep'))] }));
+    jobs.push(J({ id: 'dl', title: '10/21 야간 · 정문', range: '2026-10-21 22:00 ~ 10-22 06:00', st: s.paused ? '❚❚ 일시정지' : '▼ 받는 중', stStyle: stStyle(s.paused ? 'var(--tx3)' : 'var(--ac)'), prep: bar(78, 'var(--acb)'), got: bar(52, s.paused ? 'var(--tx4)' : 'var(--ac)'), detail: s.paused ? '받음 13/25 · 일시정지됨' : '준비 19/25 · 받음 13/25 · 38 MB/s · 약 1분', btns: [btn(s.paused ? '계속' : '일시정지', () => this.setState({ paused: !s.paused })), btn('취소', askCancel('dl'))], hot: true }));
+    jobs.push(J(s.resume === 'wait'
+      ? { id: 'res', title: '정문 차량 출입 10-22', range: '2026-10-22 08:00 ~ 09:00', st: '↻ 이어받기', stStyle: stStyle('var(--evt)'), prep: bar(100, 'var(--acb)'), got: bar(41, 'var(--ac)'), detail: '연결 끊김 · 5초 뒤 1.21 GB 부터 이어받기', btns: [btn('지금 이어받기', () => this.setState({ resume: 'run' })), btn('취소', askCancel('res'))] }
+      : { id: 'res', title: '정문 차량 출입 10-22', range: '2026-10-22 08:00 ~ 09:00', st: '▼ 받는 중', stStyle: stStyle('var(--ac)'), prep: bar(100, 'var(--acb)'), got: bar(43, 'var(--ac)'), detail: '1.21 GB 부터 이어받는 중 · 31 MB/s', btns: [btn('취소', askCancel('res'))] }));
+    jobs.push(J(s.node === 'confirm'
+      ? { id: 'node', title: '로비 10/09 점심', range: '2026-10-09 12:00 ~ 13:00', st: '⇄ 노드 전환', stStyle: stStyle('var(--evt)'), prep: bar(100, 'var(--acb)'), got: bar(64, 'var(--tx4)'), detail: 'NODE-B 에서 다시 계산함 · 확인 후 재요청', hasRecalc: true, btns: [btn('B 에 있는 구간만 요청', () => this.setState({ node: 'requeued' }), 'b p s'), btn('취소', askCancel('node'))], hot: true }
+      : { id: 'node', title: '로비 10/09 점심', range: '2026-10-09 12:00 ~ 12:41', st: '◔ 준비', stStyle: stStyle('var(--ac)'), prep: bar(12, 'var(--acb)'), got: bar(0, 'var(--ac)'), detail: 'NODE-B 에 재요청함 · 12:41 이후는 A 복구 뒤 따로', btns: [btn('취소', askCancel('node'))] }));
+    jobs.push(J({ id: 'done', title: '정문 차량 출입', range: '2026-10-23 14:03 ~ 14:08', st: '✓ 검증 완료', stStyle: stStyle('var(--okt)'), prep: bar(100, 'var(--acb)'), got: bar(100, 'var(--ok)'), detail: '파일 2개 · 412 MB · SHA-256 일치', btns: [btn('폴더 열기', () => {})], hasLog: true }));
+    jobs.push(J({ id: 'fail', title: '주차 접촉 사고 · 가림', range: '2026-10-15 18:21 ~ 18:40', st: '✕ 실패', stStyle: stStyle('var(--rect)'), prep: bar(40, 'var(--acb)'), got: bar(40, 'var(--rec)'), detail: '가림 적용 실패 — 원본은 내보내지 않음', btns: [btn('다시 시도', () => {}), btn('지우기', askCancel('fail'))], cancelText: '이 작업 기록을 지울까요?', cancelLabel: '지우기' }));
+    jobs = jobs.filter((j) => !s.removed[j.id]);
+
+    return {
+      themeClass: 'th-' + s.theme, theme: s.theme, setTheme: (t) => this.setState({ theme: t }), yes: true,
+      banner: s.banner, hideBanner: () => this.setState({ banner: false }),
+      quick, lanes, formats, opts, jobs,
+      ticks: r.ticks, fromDate: r.fd, fromTime: r.ft, toDate: r.td, toTime: r.tt, durLabel: r.dur,
+      warn: '주차 BulletCam7 — 72시간 제한 밖 2시간은 빠집니다. 공백 8분 자리에서 파일을 나눕니다.',
+      isNvb: !isMp4,
+      pathLabel: !isMp4 ? '원본 묶음' : reenc ? '▲ 재인코딩 필요' : '✓ 리먹스 · 재인코딩 없음',
+      pathSub: !isMp4 ? '가림 · 워터마크 없음' : reenc ? '약 ' + fmtMin(reencMin) + ' · 화질 약간 저하' : '원본 화질',
+      pathStyle: 'display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; border-radius: 6px; padding: 6px 10px; border: 1px solid ' + (reenc ? 'var(--wl)' : 'var(--ln)') + '; background: ' + (reenc ? 'var(--wb)' : 'var(--bg)') + '; color: ' + (reenc ? 'var(--evt)' : isMp4 ? 'var(--okt)' : 'var(--tx2)') + ';',
+      estimate: '예상 ' + gb + ' GB · 파일 ' + files + '개 · 약 ' + fmtMin(reenc ? reencMin : remuxMin),
+      approveLabel: needApprove ? '◔ 결재 필요 — 이보안' : '✓ 결재 불필요',
+      approveStyle: 'font-size: 12px; color: ' + (needApprove ? 'var(--evt)' : 'var(--okt)') + ';',
+      submitLabel: needApprove ? '결재 요청' : '다운로드 시작',
+      submit: () => this.setState({ submitted: true, removed: Object.assign({}, s.removed, { new: false }) }),
+      jobCount: String(jobs.length), noJobs: jobs.length === 0,
+      clearAsk: () => this.setState({ ask: null })
+    };
+  }
+}
+</script>
+</body>
+</html>

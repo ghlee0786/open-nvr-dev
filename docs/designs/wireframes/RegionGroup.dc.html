@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>S11 지역 · 그룹</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.th-dark{--bg:#0B0E12;--ch:#080A0D;--pn:#12161C;--tb:#161B22;--rs:#1C2530;--ln:#232A34;--ln2:#2C3440;--ln3:#5E6A7B;--tx:#E7EBF0;--tx2:#C5CDD8;--tx3:#A3ADBA;--tx4:#87919F;--ac:#4D9BFF;--acb:#1E3A5F;--act:#FFFFFF;--inv:#08111E;--sel:#1B2533;--rec:#FF5B52;--rect:#FF8A82;--ev:#FFA53D;--evt:#FFC27A;--ok:#36D399;--okt:#8CF0C4;--okb:#123326;--wb:#2B2010;--wl:#7A5320;--bb:#2A1515;--bl:#6A2E2E;--pu:#B48CFF;--sh:rgba(0,0,0,0.55);--lane:#4A7DB8;--laneev:#E8912D;--hatch1:#161B22;--hatch2:#1C222B}
+.th-light{--bg:#EDF0F4;--ch:#FFFFFF;--pn:#FFFFFF;--tb:#F6F8FA;--rs:#EEF2F6;--ln:#DDE3E9;--ln2:#CBD3DB;--ln3:#808B97;--tx:#15202B;--tx2:#34424F;--tx3:#55626F;--tx4:#5F6B78;--ac:#1A66D1;--acb:#DCE9FB;--act:#0B3D91;--inv:#FFFFFF;--sel:#E6EFFC;--rec:#D93A32;--rect:#C0362F;--ev:#BD7010;--evt:#9A5800;--ok:#1A8F59;--okt:#12704A;--okb:#E3F6EC;--wb:#FFF4E0;--wl:#E9B66B;--bb:#FDECEC;--bl:#EBA3A0;--pu:#7C4DDB;--sh:rgba(16,24,40,0.18);--lane:#2F6BC4;--laneev:#C2661C;--hatch1:#EEF2F6;--hatch2:#DDE3E9}
+.b{font-family:inherit;font-size:12.5px;border:1px solid var(--ln2);background:var(--pn);color:var(--tx);border-radius:6px;padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;box-sizing:border-box}
+.b.p{background:var(--ac);border-color:var(--ac);color:var(--inv);font-weight:600}
+.b.on{background:var(--acb);border-color:var(--ac);color:var(--act);font-weight:600}
+.b.g{border-color:transparent;background:transparent;color:var(--tx2)}
+.b.i{padding:0;width:30px;height:30px;justify-content:center}
+.b.s{padding:4px 8px;font-size:12px}
+.in{font-family:inherit;font-size:13px;background:var(--bg);color:var(--tx);border:1px solid var(--ln3);border-radius:6px;padding:7px 9px;box-sizing:border-box}
+.ph{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ln);font-weight:600}
+.mut{color:var(--tx3)}
+.chip{font-size:11.5px;border:1px solid var(--ln2);border-radius:999px;padding:2px 9px;color:var(--tx2)}
+.chip.on{background:var(--acb);border-color:var(--ac);color:var(--act)}
+.seg{display:flex;background:var(--bg);border:1px solid var(--ln2);border-radius:7px;padding:2px;gap:2px}
+.seg>*{font-family:inherit;font-size:12.5px;border:0;border-radius:5px;padding:5px 12px;background:transparent;color:var(--tx3);cursor:pointer;flex-grow:1}
+.seg>.on{background:var(--acb);color:var(--act);font-weight:600}
+.mono{font-family:'IBM Plex Mono',monospace}
+.sr{position:absolute;left:-9999px}
+.lb{font-size:12px;color:var(--tx2)}
+.kv{display:grid;grid-template-columns:72px minmax(0,1fr);gap:10px 12px;align-items:center}
+.grp{display:flex;align-items:center;gap:6px;padding:5px 12px}
+.mem{padding:5px 12px 5px 32px}
+a{color:var(--ac)}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+</style>
+</helmet>
+<div class="{{themeClass}}" style="width: 100%; min-height: 900px; display: flex; flex-direction: column; background: var(--bg); color: var(--tx); font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; font-size: 13px;">
+  <dc-import name="AppBar" theme="{{theme}}" on-theme="{{setTheme}}" active="settings" crumb="관제센터 A › 설정 › 지역 · 그룹" hint-size="100%,72px"></dc-import>
+
+  <div style="display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--tb); border-bottom: 1px solid var(--ln); flex-wrap: wrap;">
+    <b style="font-size: 14px;">지역 · 그룹</b>
+    <dc-import name="Help" heading="S11 지역 · 그룹" body="카메라를 지역 트리와 그룹에 끌어다 놓아 정리합니다. 카메라는 지역 1개와 그룹 여러 개에 들어갑니다." detail="권한 region.manage · group.manage 가 필요하며, 없으면 이 화면은 읽기 전용으로 열립니다. 카메라 추가 마법사 3단계에서도 같은 화면을 씁니다. 순서는 끌어서 바꾸고, 모든 사용자의 트리에 같은 순서로 보입니다." hint-size="18px,18px"></dc-import>
+    <span class="chip">카메라 추가 3/5</span>
+    <span role="status" style="{{saveStyle}}">{{saveText}}</span>
+    <div style="flex-grow: 1;"></div>
+    <span class="mut" style="font-size: 12px;">상태 미리보기</span>
+    <div class="seg" role="group" aria-label="화면 상태 미리보기">
+      <sc-for list="{{views}}" as="v" hint-placeholder-count="4"><button onClick="{{v.pick}}" class="{{v.cls}}">{{v.label}}</button></sc-for>
+    </div>
+    <a href="Probe.dc.html" class="b">이전</a>
+    <a href="CameraSettings.dc.html" class="b p">다음: 녹화 설정</a>
+  </div>
+
+  <sc-if value="{{saveFail}}" hint-placeholder-val="{{false}}">
+    <div role="alert" style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 12px; background: var(--bb); border-bottom: 1px solid var(--bl);">
+      <span style="color: var(--rect); font-weight: 600;">✕ 저장 실패</span>
+      <span>BulletCam1 → 별관동</span>
+      <span class="mut" style="font-size: 12px;">NODE-A 응답 없음 · 14:33:10</span>
+      <dc-import name="Help" heading="저장 실패" body="변경이 서버에 반영되지 않았습니다. 다른 사용자 화면에는 아직 이전 배치가 보입니다." detail="변경은 서버가 oplog 로 Standby 노드에 복제하고, 열린 클라이언트에 SSE 로 바로 알립니다. 실패한 변경은 이 화면에 남아 있으니 다시 시도하거나 버립니다. 서버가 전환 중이면 전환이 끝난 뒤 자동으로 한 번 다시 보냅니다. 다른 관리자가 같은 지역을 먼저 바꿨으면 충돌로 알리고 최신 상태를 다시 불러옵니다." hint-size="18px,18px"></dc-import>
+      <div style="flex-grow: 1;"></div>
+      <button onClick="{{retrySave}}" class="b s">다시 시도</button>
+      <button onClick="{{retrySave}}" class="b g s">변경 버리기</button>
+    </div>
+  </sc-if>
+
+  <div style="position: relative; display: flex; flex-wrap: wrap; flex-grow: 1; min-height: 0;">
+
+    <div style="flex: 1 1 320px; min-width: 0; background: var(--pn); border-right: 1px solid var(--ln); display: flex; flex-direction: column;">
+      <div class="ph">
+        <span>지역</span>
+        <dc-import name="Help" heading="S11-01 지역 트리" body="사이트 · 건물 · 층 · 구역 · 호실로 계층을 만듭니다. 오른쪽 숫자는 하위를 포함한 카메라 수입니다." detail="노드를 끌어 다른 노드 안으로 옮기거나 순서를 바꿉니다. 카메라를 다른 지역으로 옮기면 그 카메라를 볼 수 있는 사람이 바뀔 수 있어, 놓기 전에 변화를 보여 주고 확인을 받습니다. 지역 권한은 하위 지역 전체에 상속됩니다." hint-size="18px,18px"></dc-import>
+        <div style="flex-grow: 1;"></div>
+        <button class="b s">+ 하위 지역</button>
+      </div>
+      <div role="tree" aria-label="지역" style="padding: 6px 0; font-size: 12.5px;">
+        <sc-for list="{{region}}" as="n" hint-placeholder-count="15">
+          <button role="treeitem" onClick="{{n.pick}}" aria-selected="{{n.ariaSel}}" style="{{n.row}}">
+            <span style="width: 12px; color: var(--tx4);">{{n.chev}}</span>
+            <span style="{{n.typeStyle}}">{{n.type}}</span>
+            <span style="flex-grow: 1; text-align: left;">{{n.label}}</span>
+            <span style="{{n.tagStyle}}">{{n.tag}}</span>
+            <span style="color: var(--tx4); font-size: 11px;">{{n.count}}</span>
+          </button>
+        </sc-for>
+      </div>
+    </div>
+
+    <div style="flex: 1 1 280px; min-width: 0; background: var(--pn); border-right: 1px solid var(--ln); display: flex; flex-direction: column;">
+      <div class="ph">
+        <span>그룹</span>
+        <dc-import name="Help" heading="S11-02 그룹" body="지역과 상관없이 업무 단위로 카메라를 묶습니다. 한 카메라가 여러 그룹에 들어갈 수 있습니다." detail="그룹 안에 그룹은 1단계까지만 둡니다. 그룹은 권한 범위로도 쓸 수 있습니다(S12). 카메라를 그룹에서 빼도 지역 배치와 녹화는 그대로입니다." hint-size="18px,18px"></dc-import>
+        <div style="flex-grow: 1;"></div>
+        <button class="b s">+ 그룹</button>
+      </div>
+      <div style="padding: 6px 0; font-size: 12.5px;">
+        <div class="grp"><span style="color: var(--tx4);">▾</span><b>Group1</b><span class="mut">· 정문 감시</span><span style="margin-left: auto; color: var(--tx4);">3</span></div>
+        <div class="mem">정문 PTZ-01</div>
+        <div class="mem">BulletCam1 <span style="color: var(--tx4);">· 정문 › 101호</span></div>
+        <div class="mem">별관 BulletCam5</div>
+        <div class="mem" style="outline: 1px dashed var(--ac); outline-offset: -2px; color: var(--ac);">＋ 주차 XNO-8082R 놓는 중</div>
+        <div class="grp"><span style="color: var(--tx4);">▾</span><b>Group2</b><span class="mut">· 주차 관제</span><span style="margin-left: auto; color: var(--tx4);">3</span></div>
+        <div class="mem">주차 BulletCam6</div>
+        <div class="mem">주차 BulletCam7</div>
+        <div class="mem">지하 DomeCam8</div>
+        <div class="grp"><span style="color: var(--tx4);">▸</span><b>야간 순찰</b><span style="margin-left: auto; color: var(--tx4);">8</span></div>
+        <div class="grp"><span style="color: var(--tx4);">▸</span><b>VIP 동선</b><span style="margin-left: auto; color: var(--tx4);">5</span></div>
+      </div>
+    </div>
+
+    <div style="flex: 1 1 240px; max-width: 290px; min-width: 0; background: var(--tb); border-right: 1px solid var(--ln); display: flex; flex-direction: column;">
+      <div class="ph">
+        <span>미배치</span><span style="color: var(--evt); font-size: 12px;">{{unCount}}</span>
+        <dc-import name="Help" heading="S11-03 미배치 카메라" body="지역이 없는 카메라입니다. 지역 트리로 끌어다 놓으세요. 카메라가 알린 위치가 있으면 제안합니다." detail="미배치 카메라는 지역 권한으로 볼 수 없어 관리자에게만 보입니다. 녹화는 배치와 상관없이 등록 즉시 시작합니다. 조사에 실패한 카메라도 배치는 할 수 있습니다." side="left" hint-size="18px,18px"></dc-import>
+      </div>
+      <div style="padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px;">
+        <div style="border: 1px solid var(--ac); background: var(--sel); border-radius: 6px; padding: 7px 10px;">주차 XNO-8082R<div class="mono mut" style="font-size: 11px;">10.0.30.13 · 끄는 중</div></div>
+        <div style="border: 1px solid var(--ln2); border-radius: 6px; padding: 7px 10px;">주차 XNO-8082R (2)<div class="mono mut" style="font-size: 11px;">10.0.30.14</div></div>
+        <sc-if value="{{axisOpen}}" hint-placeholder-val="{{true}}">
+          <div style="border: 1px solid var(--ln2); border-radius: 6px; padding: 7px 10px; display: flex; flex-direction: column; gap: 6px;">
+            <span>Axis P3268-LVE<span class="mono mut" style="display: block; font-size: 11px;">10.0.40.13</span></span>
+            <span style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;"><span class="chip">제안 · 외곽 › 후문</span><button onClick="{{acceptAxis}}" class="b s">제안대로</button></span>
+          </div>
+        </sc-if>
+        <div style="border: 1px solid var(--ln2); border-radius: 6px; padding: 7px 10px;">Hikvision DS-2CD2387<div style="color: var(--rect); font-size: 11px;">✕ 조사 실패 · 배치만</div></div>
+      </div>
+    </div>
+
+    <div style="flex: 999 1 380px; min-width: 0; padding: 16px; display: flex; flex-direction: column; gap: 14px;">
+      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+        <span style="{{detailTypeStyle}}">{{detailType}}</span>
+        <b style="font-size: 16px;">{{detailName}}</b>
+        <span class="mut">{{detailPath}}</span>
+        <dc-import name="Help" heading="S11-04 지역 상세" body="이름 · 유형 · 평면도를 바꾸고, 이 지역에 걸린 권한 규칙을 확인합니다." detail="이름을 바꿔도 권한 규칙은 지역 ID 로 묶여 있어 그대로 유지됩니다. 평면도는 E-map(S17)에서 카메라 아이콘과 함께 편집합니다." side="left" hint-size="18px,18px"></dc-import>
+        <div style="flex-grow: 1;"></div>
+        <button onClick="{{openDelete}}" class="b g">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"></path></svg>
+          지역 삭제
+        </button>
+      </div>
+      <div class="kv">
+        <label for="rn" class="lb">이름</label><input id="rn" class="in" value="{{detailName}}" style="max-width: 320px;">
+        <label for="rt" class="lb">유형</label>
+        <select id="rt" class="in" style="max-width: 160px;"><sc-for list="{{typeOpts}}" as="o" hint-placeholder-count="5"><option selected="{{o.on}}">{{o.label}}</option></sc-for></select>
+        <span class="lb">카메라</span><span>직접 {{camDirect}} · 하위 포함 {{camAll}}</span>
+        <span class="lb">평면도</span><span><a href="EMap.dc.html">본관동_1F.png</a></span>
+        <span class="lb">권한 규칙</span><span>3개 · <a href="Roles.dc.html">보기</a></span>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 6px;">
+        <span class="lb" style="font-weight: 600;">이 지역의 카메라</span>
+        <sc-for list="{{detailCams}}" as="c" hint-placeholder-count="2">
+          <div style="display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--ln); border-radius: 6px; background: var(--pn);">
+            <span style="width: 7px; height: 7px; border-radius: 50%; background: var(--ok);"></span>
+            <span style="flex-grow: 1;">{{c.name}} <span class="mut" style="font-size: 12px;">{{c.where}}</span></span>
+            <button onClick="{{c.move}}" class="b g s">다른 지역으로</button>
+          </div>
+        </sc-for>
+      </div>
+    </div>
+
+    <sc-if value="{{moveOpen}}" hint-placeholder-val="{{false}}">
+      <div style="position: absolute; inset: 0; z-index: 20; background: var(--sh); display: flex; align-items: flex-start; justify-content: center; padding: 56px 16px; box-sizing: border-box;">
+        <div role="dialog" aria-modal="true" aria-label="카메라 이동 확인" style="width: 100%; max-width: 480px; background: var(--pn); border: 1px solid var(--ln3); border-radius: 10px; box-shadow: 0 20px 48px var(--sh); display: flex; flex-direction: column;">
+          <div class="ph" style="padding: 12px 14px;">
+            <span style="font-size: 14px;">카메라 이동</span>
+            <dc-import name="Help" heading="이동하면 권한이 바뀝니다" body="지역 권한은 하위 전체에 상속되므로, 카메라의 지역이 바뀌면 그 카메라를 볼 수 있는 사람이 달라집니다." detail="계산 규칙: 사용자별로 옮기기 전과 후의 지역 규칙(하위 상속 · deny 우선)과 그룹 · 카메라 규칙을 다시 평가합니다. 그룹 규칙으로 보는 사람은 그대로입니다. 옮기면 볼 수 없게 된 사용자의 라이브 · 재생 세션은 바로 끊기고(SSE 권한 변경), 녹화와 저장된 영상은 영향이 없습니다." hint-size="18px,18px"></dc-import>
+            <div style="flex-grow: 1;"></div>
+            <button onClick="{{closeDialog}}" class="b g i" aria-label="닫기">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+            </button>
+          </div>
+          <div style="padding: 14px; display: flex; flex-direction: column; gap: 12px;">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <b>BulletCam1</b>
+              <span class="mut">정문 › 101호</span><span aria-hidden="true">→</span><b>별관동</b>
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--bl); background: var(--bb); border-radius: 6px; padding: 8px 10px;">
+              <span style="color: var(--rect); font-weight: 600;">− 볼 수 없게 됨 2</span>
+              <span>이관제 <span class="mut" style="font-size: 12px;">관제요원 · 본관동 규칙</span></span>
+              <span>박야간 <span class="mut" style="font-size: 12px;">관제요원 · 본관동 규칙</span></span>
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--ok); background: var(--okb); border-radius: 6px; padding: 8px 10px;">
+              <span style="color: var(--okt); font-weight: 600;">+ 새로 볼 수 있음 1</span>
+              <span>최별관 <span class="mut" style="font-size: 12px;">관제요원 · 별관동 규칙</span></span>
+            </div>
+            <span class="mut" style="font-size: 12px;">= 그대로 5명 (관리자 · 감사자 · Group1 규칙)</span>
+          </div>
+          <div style="display: flex; justify-content: flex-end; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--ln);">
+            <button onClick="{{closeDialog}}" class="b">취소</button>
+            <button onClick="{{confirmMove}}" class="b p">옮기기</button>
+          </div>
+        </div>
+      </div>
+    </sc-if>
+
+    <sc-if value="{{delOpen}}" hint-placeholder-val="{{false}}">
+      <div style="position: absolute; inset: 0; z-index: 20; background: var(--sh); display: flex; align-items: flex-start; justify-content: center; padding: 56px 16px; box-sizing: border-box;">
+        <div role="dialog" aria-modal="true" aria-label="지역 삭제 확인" style="width: 100%; max-width: 480px; background: var(--pn); border: 1px solid var(--ln3); border-radius: 10px; box-shadow: 0 20px 48px var(--sh); display: flex; flex-direction: column;">
+          <div class="ph" style="padding: 12px 14px;">
+            <span style="font-size: 14px;">지역 삭제 · {{detailName}}</span>
+            <dc-import name="Help" heading="S11-05 지역 삭제" body="지역은 비어 있을 때만 지웁니다. 안에 있는 하위 지역과 카메라는 먼저 상위 지역으로 옮깁니다." detail="이 지역을 범위로 쓰는 권한 규칙은 함께 지워지므로 볼 수 있는 사람이 바뀔 수 있습니다. 녹화와 저장된 영상은 영향이 없습니다. 삭제는 감사 기록에 남고 되돌릴 수 없습니다. 다시 쓰려면 지역을 새로 만들고 규칙을 다시 겁니다." hint-size="18px,18px"></dc-import>
+            <div style="flex-grow: 1;"></div>
+            <button onClick="{{closeDialog}}" class="b g i" aria-label="닫기">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+            </button>
+          </div>
+          <div style="padding: 14px; display: flex; flex-direction: column; gap: 10px;">
+            <div class="kv" style="grid-template-columns: 110px minmax(0, 1fr);">
+              <span class="lb">안에 있는 것</span><span>하위 지역 2 · 카메라 {{camAll}}</span>
+              <span class="lb">옮길 곳</span><span>{{parentName}} <span class="mut" style="font-size: 12px;">(상위 지역)</span></span>
+              <span class="lb">권한 규칙</span><span style="color: var(--evt);">⚠ 3개 함께 삭제</span>
+              <span class="lb">볼 수 있는 사람</span><span><span style="color: var(--rect);">− 2</span> · <span class="mut">+ 0</span></span>
+              <span class="lb">평면도</span><span class="mut">연결 해제 · 파일은 보관</span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px; padding-top: 4px;">
+              <input id="delok" type="checkbox" checked="{{delOk}}" onClick="{{toggleDelOk}}"><label for="delok">되돌릴 수 없음을 확인했습니다</label>
+            </div>
+          </div>
+          <div style="display: flex; justify-content: flex-end; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--ln);">
+            <button onClick="{{closeDialog}}" class="b">취소</button>
+            <sc-if value="{{delOk}}" hint-placeholder-val="{{false}}">
+              <button onClick="{{confirmDelete}}" class="b p">옮기고 삭제</button>
+            </sc-if>
+            <sc-if value="{{delNotOk}}" hint-placeholder-val="{{true}}">
+              <button class="b p" aria-disabled="true" title="확인란을 먼저 체크하세요" style="opacity: 0.45; cursor: not-allowed;">옮기고 삭제</button>
+            </sc-if>
+          </div>
+        </div>
+      </div>
+    </sc-if>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { theme: 'dark', sel: 'gate', view: 'base', delOk: false, axis: true };
+  }
+  renderVals() {
+    const s = this.state;
+    const typeCol = { 사이트: 'var(--pu)', 건물: 'var(--ac)', 층: 'var(--okt)', 구역: 'var(--evt)', 호실: 'var(--tx2)', 카메라: 'var(--tx3)' };
+    const moving = s.view === 'move';
+    const defs = [
+      ['campus', 0, '사이트', '관제센터 A 캠퍼스', '48', '▾'],
+      ['main', 1, '건물', '본관동', '12', '▾'],
+      ['gate', 2, '구역', '정문', '4', '▾'],
+      ['ptz01', 3, '카메라', '정문 PTZ-01'],
+      ['r101', 3, '호실', '101호', '1', '▾'],
+      ['bc1', 4, '카메라', 'BulletCam1'],
+      ['r102', 3, '호실', '102호', '1', '▸'],
+      ['lobby', 2, '층', '1층 로비', '2', '▸'],
+      ['f2', 2, '층', '2층 복도', '3', '▸'],
+      ['annex', 1, '건물', '별관동', '6', '▸'],
+      ['park', 1, '구역', '주차장', '14', '▾'],
+      ['parkA', 2, '층', '지상 A구역', '8', '▸'],
+      ['parkB', 2, '층', '지하 B1', '6', '▸'],
+      ['outer', 1, '구역', '외곽', s.axis ? '4' : '5', '▾'],
+      ['back', 2, '구역', '후문', s.axis ? '2' : '3', '▸']
+    ];
+    const byId = {};
+    defs.forEach((d) => { byId[d[0]] = d; });
+    const region = defs.map(([id, depth, type, label, count, chev]) => {
+      const isCam = type === '카메라';
+      const sel = s.sel === id;
+      const drag = moving && id === 'bc1', drop = moving && id === 'annex';
+      return {
+        type, label, count: count || '', chev: chev || '',
+        ariaSel: sel ? 'true' : 'false',
+        tag: drag ? '끄는 중' : drop ? '여기 놓기' : '',
+        tagStyle: drag || drop ? 'font-size: 11px; color: var(--ac);' : 'display: none;',
+        pick: () => { if (!isCam) this.setState({ sel: id }); },
+        typeStyle: 'font-size: 10.5px; border: 1px solid var(--ln3); border-radius: 3px; padding: 0 4px; color: ' + typeCol[type] + ';',
+        row: 'width: 100%; font: inherit; color: var(--tx); border: 0; cursor: pointer; display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px 0 ' + (12 + depth * 18) + 'px; box-sizing: border-box; background: ' + (sel ? 'var(--sel)' : drop ? 'var(--acb)' : 'transparent') + ';' + (drop ? ' outline: 1px dashed var(--ac); outline-offset: -2px;' : '') + (drag ? ' opacity: 0.55;' : '') + (sel ? ' box-shadow: inset 2px 0 0 var(--ac);' : '')
+      };
+    });
+    const node = byId[s.sel] || byId.gate;
+    const idx = defs.indexOf(node);
+    const path = [];
+    let need = node[1] - 1;
+    for (let i = idx - 1; i >= 0 && need >= 0; i--) {
+      if (defs[i][1] === need) { path.unshift(defs[i][3]); need--; }
+    }
+    const parent = path.length ? path[path.length - 1] : '(최상위)';
+    const camsOf = {
+      gate: [['정문 PTZ-01', '직접'], ['BulletCam1', '101호']],
+      r101: [['BulletCam1', '직접']]
+    };
+    const detailCams = (camsOf[node[0]] || []).map(([name, where]) => ({ name, where, move: () => this.setState({ view: 'move' }) }));
+    const types = ['사이트', '건물', '층', '구역', '호실'];
+    const views = [['base', '기본'], ['move', '이동 확인'], ['delete', '삭제 확인'], ['savefail', '저장 실패']].map(([id, label]) => ({ label, cls: s.view === id ? 'on' : '', pick: () => this.setState({ view: id, delOk: false }) }));
+    const fail = s.view === 'savefail';
+    return {
+      themeClass: 'th-' + s.theme, theme: s.theme, setTheme: (t) => this.setState({ theme: t }), yes: true,
+      region, views,
+      detailName: node[3], detailType: node[2], detailPath: path.join(' › '), parentName: parent,
+      detailTypeStyle: 'font-size: 11px; border: 1px solid var(--ln3); border-radius: 3px; padding: 1px 5px; color: ' + typeCol[node[2]] + ';',
+      typeOpts: types.map((t) => ({ label: t, on: t === node[2] })),
+      camDirect: String((camsOf[node[0]] || []).filter((c) => c[1] === '직접').length),
+      camAll: (node[4] || '0') + '대',
+      detailCams,
+      unCount: s.axis ? '4' : '3', axisOpen: s.axis, acceptAxis: () => this.setState({ axis: false }),
+      saveFail: fail,
+      saveText: fail ? '✕ 저장 안 됨 1건' : '✓ 저장됨 14:31',
+      saveStyle: 'font-size: 12px; font-weight: 600; color: ' + (fail ? 'var(--rect)' : 'var(--okt)') + ';',
+      retrySave: () => this.setState({ view: 'base' }),
+      moveOpen: s.view === 'move', delOpen: s.view === 'delete',
+      openDelete: () => this.setState({ view: 'delete', delOk: false }),
+      closeDialog: () => this.setState({ view: 'base' }),
+      confirmMove: () => this.setState({ view: 'base' }),
+      confirmDelete: () => this.setState({ view: 'base', sel: 'main' }),
+      delOk: s.delOk, delNotOk: !s.delOk, toggleDelOk: () => this.setState({ delOk: !s.delOk })
+    };
+  }
+}
+</script>
+</body>
+</html>

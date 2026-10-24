@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>S8 카메라 검색</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.th-dark{--bg:#0B0E12;--ch:#080A0D;--pn:#12161C;--tb:#161B22;--rs:#1C2530;--ln:#232A34;--ln2:#2C3440;--ln3:#5E6A7B;--tx:#E7EBF0;--tx2:#C5CDD8;--tx3:#A3ADBA;--tx4:#87919F;--ac:#4D9BFF;--acb:#1E3A5F;--act:#FFFFFF;--inv:#08111E;--sel:#1B2533;--rec:#FF5B52;--rect:#FF8A82;--ev:#FFA53D;--evt:#FFC27A;--ok:#36D399;--okt:#8CF0C4;--okb:#123326;--wb:#2B2010;--wl:#7A5320;--bb:#2A1515;--bl:#6A2E2E;--pu:#B48CFF;--sh:rgba(0,0,0,0.55);--lane:#4A7DB8;--laneev:#E8912D;--hatch1:#161B22;--hatch2:#1C222B}
+.th-light{--bg:#EDF0F4;--ch:#FFFFFF;--pn:#FFFFFF;--tb:#F6F8FA;--rs:#EEF2F6;--ln:#DDE3E9;--ln2:#CBD3DB;--ln3:#808B97;--tx:#15202B;--tx2:#34424F;--tx3:#55626F;--tx4:#5F6B78;--ac:#1A66D1;--acb:#DCE9FB;--act:#0B3D91;--inv:#FFFFFF;--sel:#E6EFFC;--rec:#D93A32;--rect:#C0362F;--ev:#BD7010;--evt:#9A5800;--ok:#1A8F59;--okt:#12704A;--okb:#E3F6EC;--wb:#FFF4E0;--wl:#E9B66B;--bb:#FDECEC;--bl:#EBA3A0;--pu:#7C4DDB;--sh:rgba(16,24,40,0.18);--lane:#2F6BC4;--laneev:#C2661C;--hatch1:#EEF2F6;--hatch2:#DDE3E9}
+.b{font-family:inherit;font-size:12.5px;border:1px solid var(--ln2);background:var(--pn);color:var(--tx);border-radius:6px;padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;box-sizing:border-box}
+.b.p{background:var(--ac);border-color:var(--ac);color:var(--inv);font-weight:600}
+.b.on{background:var(--acb);border-color:var(--ac);color:var(--act);font-weight:600}
+.b.g{border-color:transparent;background:transparent;color:var(--tx2)}
+.b.i{padding:0;width:30px;height:30px;justify-content:center}
+.b.s{padding:4px 8px;font-size:12px}
+.in{font-family:inherit;font-size:13px;background:var(--bg);color:var(--tx);border:1px solid var(--ln3);border-radius:6px;padding:7px 9px;box-sizing:border-box}
+.ph{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ln);font-weight:600}
+.mut{color:var(--tx3)}
+.chip{font-size:11.5px;border:1px solid var(--ln2);border-radius:999px;padding:2px 9px;color:var(--tx2)}
+.chip.on{background:var(--acb);border-color:var(--ac);color:var(--act)}
+.seg{display:flex;background:var(--bg);border:1px solid var(--ln2);border-radius:7px;padding:2px;gap:2px}
+.seg>*{font-family:inherit;font-size:12.5px;border:0;border-radius:5px;padding:5px 12px;background:transparent;color:var(--tx3);cursor:pointer;flex-grow:1}
+.seg>.on{background:var(--acb);color:var(--act);font-weight:600}
+.mono{font-family:'IBM Plex Mono',monospace}
+.sr{position:absolute;left:-9999px}
+.lb{font-size:12px;color:var(--tx2)}
+@keyframes spin{to{transform:rotate(360deg)}}
+.spin{animation:spin 1s linear infinite}
+a{color:var(--ac)}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+</style>
+</helmet>
+<div class="{{themeClass}}" style="width: 100%; min-height: 900px; display: flex; flex-direction: column; background: var(--bg); color: var(--tx); font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; font-size: 13px;">
+  <dc-import name="AppBar" theme="{{theme}}" on-theme="{{setTheme}}" active="settings" crumb="관제센터 A › 카메라 추가" hint-size="100%,72px"></dc-import>
+
+  <div style="flex-grow: 1; display: flex; justify-content: center; padding: 20px 16px; box-sizing: border-box;">
+    <div style="width: 100%; max-width: 1280px; min-width: 0; background: var(--pn); border: 1px solid var(--ln2); border-radius: 10px; box-shadow: 0 14px 32px var(--sh); display: flex; flex-direction: column;">
+
+      <div class="ph" style="padding: 12px 16px; flex-wrap: wrap;">
+        <span style="font-size: 15px;">카메라 추가</span>
+        <dc-import name="Help" heading="S8 카메라 추가" body="서버가 카메라를 찾고, 고른 카메라를 조사 · 배치 · 녹화 설정까지 차례로 진행합니다." detail="권한 camera.discover 가 필요합니다. 열기: 카메라 메뉴 또는 Ctrl+Shift+D. 마법사를 중간에 닫아도 이미 등록한 카메라는 미배치 카메라(S11)로 남고, 녹화는 등록 즉시 시작합니다." hint-size="18px,18px"></dc-import>
+        <div style="flex-grow: 1;"></div>
+        <span class="mut" style="font-weight: 400; font-size: 12px;">상태 미리보기</span>
+        <div class="seg" role="group" aria-label="화면 상태 미리보기">
+          <sc-for list="{{views}}" as="v" hint-placeholder-count="4"><button onClick="{{v.pick}}" class="{{v.cls}}">{{v.label}}</button></sc-for>
+        </div>
+        <a href="Main.dc.html" class="b g i" aria-label="닫기" title="닫기">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+        </a>
+      </div>
+
+      <ol aria-label="마법사 단계" style="list-style: none; margin: 0; display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--ln); flex-wrap: wrap;">
+        <sc-for list="{{steps}}" as="st" hint-placeholder-count="5">
+          <li aria-current="{{st.cur}}" style="display: flex; align-items: center; gap: 8px;">
+            <span style="{{st.dot}}">{{st.num}}</span><span style="{{st.text}}">{{st.label}}</span><span style="{{st.sep}}"></span>
+          </li>
+        </sc-for>
+      </ol>
+
+      <div style="display: flex; align-items: center; gap: 10px; padding: 12px 16px; flex-wrap: wrap; border-bottom: 1px solid var(--ln);">
+        <div class="seg" role="group" aria-label="검색 방식">
+          <sc-for list="{{modes}}" as="m" hint-placeholder-count="3"><button onClick="{{m.pick}}" class="{{m.cls}}">{{m.label}}</button></sc-for>
+        </div>
+        <dc-import name="Help" heading="S8-02 검색 방식" body="자동 검색은 같은 망의 ONVIF 카메라를 3초 동안 찾습니다. 다른 대역은 IP 범위나 직접 입력을 씁니다." detail="자동 검색 = WS-Discovery(멀티캐스트 239.255.255.250:3702, 1초 간격 2회 전송). IP 범위 = 각 주소의 HTTP 80 · 8080 에서 /onvif/device_service 를 시도. 직접 입력 = IP · 포트 하나. 세 방식의 결과는 같은 표에 모입니다." hint-size="18px,18px"></dc-import>
+        <sc-if value="{{isRange}}" hint-placeholder-val="{{false}}">
+          <span style="display: flex; align-items: center; gap: 6px;">
+            <label for="r0" class="sr">시작 IP</label><input id="r0" class="in mono" value="10.0.50.1" style="width: 120px;">
+            <span class="mut">~</span>
+            <label for="r1" class="sr">끝 IP</label><input id="r1" class="in mono" value="10.0.50.254" style="width: 120px;">
+          </span>
+        </sc-if>
+        <sc-if value="{{isManual}}" hint-placeholder-val="{{false}}">
+          <span style="display: flex; align-items: center; gap: 6px;">
+            <label for="mip" class="sr">IP</label><input id="mip" class="in mono" value="10.0.60.9" style="width: 120px;">
+            <label for="mport" class="sr">포트</label><input id="mport" class="in mono" value="80" style="width: 64px;">
+          </span>
+        </sc-if>
+        <span style="width: 1px; height: 22px; background: var(--ln2);"></span>
+        <label for="nic" class="lb">검색 위치</label>
+        <select id="nic" class="in"><option>서버 NODE-A · eth1 10.0.0.0/16</option><option>서버 NODE-A · eth2 192.168.10.0/24</option></select>
+        <dc-import name="Help" heading="S8-03 검색 위치" body="검색은 이 PC 가 아니라 서버가 합니다. 카메라 망에 닿는 서버 NIC 을 고르세요." detail="관제 PC 와 카메라 망이 분리된 현장이 많아, 카메라와 통신하는 것은 언제나 서버입니다. 자동 검색 신호는 라우터를 넘지 못하므로 다른 대역은 IP 범위로 검색합니다." hint-size="18px,18px"></dc-import>
+        <sc-if value="{{scanning}}" hint-placeholder-val="{{false}}">
+          <button onClick="{{stopScan}}" class="b">중지</button>
+        </sc-if>
+        <sc-if value="{{idle}}" hint-placeholder-val="{{true}}">
+          <button onClick="{{startScan}}" class="b">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7"></path><path d="M21 3v6h-6"></path></svg>
+            다시 검색
+          </button>
+        </sc-if>
+        <div style="flex-grow: 1;"></div>
+        <sc-if value="{{scanning}}" hint-placeholder-val="{{false}}">
+          <span role="status" style="display: flex; align-items: center; gap: 8px; font-size: 12px;">
+            <svg class="spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--ac)" stroke-width="2.5" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9"></path></svg>
+            <span>검색 중</span><span class="mono mut">1.8 / 3.0초 · 응답 9</span>
+            <span style="width: 90px; height: 6px; background: var(--rs); border-radius: 3px; overflow: hidden;"><span style="display: block; width: 60%; height: 6px; background: var(--ac);"></span></span>
+          </span>
+        </sc-if>
+        <sc-if value="{{idle}}" hint-placeholder-val="{{true}}">
+          <span role="status" style="font-size: 12px;"><span style="{{statusMarkStyle}}">{{statusMark}}</span> <span class="mut">{{statusText}}</span></span>
+        </sc-if>
+      </div>
+
+      <sc-if value="{{isNet}}" hint-placeholder-val="{{false}}">
+        <div role="alert" style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 12px 16px 0; padding: 10px 12px; border-radius: 6px; background: var(--wb); border: 1px solid var(--wl);">
+          <span style="color: var(--evt); font-weight: 600;">⚠ 망 다름</span>
+          <span class="mono" style="font-size: 12px;">eth1 10.0.0.0/16 · 대상 192.168.10.0/24</span>
+          <dc-import name="Help" heading="망 다름" body="고른 서버 NIC 과 찾으려는 카메라 대역이 다릅니다. 자동 검색 신호가 라우터를 넘지 못해 응답이 오지 않습니다." detail="해결 순서: 1) 카메라 대역에 닿는 NIC(eth2 192.168.10.0/24)으로 바꿔 다시 검색. 2) 라우팅만 되면 IP 범위로 검색. 3) 서버에 그 대역으로 가는 길이 없으면 망 관리자에게 라우팅 · 방화벽(TCP 80 · 554) 허용을 요청합니다." hint-size="18px,18px"></dc-import>
+          <div style="flex-grow: 1;"></div>
+          <button onClick="{{useEth2}}" class="b s">eth2 로 다시 검색</button>
+          <button onClick="{{toRange}}" class="b s">IP 범위로 검색</button>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{showTable}}" hint-placeholder-val="{{true}}">
+        <div style="display: flex; flex-direction: column; min-width: 0;">
+          <div style="display: flex; align-items: center; gap: 8px; padding: 12px 16px 8px; flex-wrap: wrap;">
+            <b>결과</b><span class="mut">{{resultCount}}</span>
+            <dc-import name="Help" heading="S8-04 결과 표" body="ONVIF 칸은 카메라가 지원하는 프로파일입니다. S 영상 · T 고급 영상 · G 엣지 녹화 · M 메타데이터." detail="Scopes 는 카메라가 스스로 알린 이름 · 위치입니다. 위치가 있으면 다음 단계의 지역 배치에서 제안으로 씁니다. 이미 등록된 카메라는 같은 EPR 주소나 IP 로 가려내고, 기본으로 숨깁니다." hint-size="18px,18px"></dc-import>
+            <dc-import name="Help" heading="S8-05 비고" body="⚠ 는 등록은 되지만 확인할 것, ✕ 는 등록할 수 없는 것입니다." detail="기본 비밀번호 의심: 제조사 기본 계정으로 응답 → 등록 뒤 변경 권고. 시각 오차: 등록 때 인증 시각만 보정하고 NTP 설정을 권고(S9) — 녹화 시각은 서버 시계 기준. Profile S 만: 이벤트 · 엣지 녹화 불가. 멀티 센서: 채널 수만큼 카메라로 등록. 응답 없음: HTTP 는 열렸으나 ONVIF 가 꺼졌을 수 있음." hint-size="18px,18px"></dc-import>
+            <div style="flex-grow: 1;"></div>
+            <input id="hide" type="checkbox" checked="{{hide}}" onClick="{{toggleHide}}"><label for="hide" class="lb">등록됨 숨기기</label>
+          </div>
+          <div style="overflow-x: auto; padding: 0 16px;">
+            <div role="table" aria-label="검색 결과" style="min-width: 1100px; font-size: 12.5px;">
+              <div role="row" style="{{headRow}}">
+                <span role="columnheader"><input id="all" type="checkbox" checked="{{allSel}}" onClick="{{toggleAll}}"><label for="all" class="sr">전체 선택</label></span>
+                <span role="columnheader">IP · 포트</span><span role="columnheader">제조사</span><span role="columnheader">모델</span><span role="columnheader">MAC</span><span role="columnheader">ONVIF</span><span role="columnheader">Scopes</span><span role="columnheader">비고</span>
+              </div>
+              <sc-for list="{{rows}}" as="r" hint-placeholder-count="9">
+                <div role="row" style="{{r.row}}">
+                  <span role="cell">
+                    <sc-if value="{{r.can}}" hint-placeholder-val="{{true}}"><input id="{{r.cid}}" type="checkbox" checked="{{r.sel}}" onClick="{{r.toggle}}"><label for="{{r.cid}}" class="sr">{{r.ip}} 선택</label></sc-if>
+                    <sc-if value="{{r.cant}}" hint-placeholder-val="{{false}}"><span style="color: var(--tx4);">—</span></sc-if>
+                  </span>
+                  <span role="cell" class="mono">{{r.ip}}</span>
+                  <span role="cell">{{r.vendor}}</span>
+                  <span role="cell">{{r.model}}</span>
+                  <span role="cell" class="mono" style="color: var(--tx3);">{{r.mac}}</span>
+                  <span role="cell" style="display: flex; gap: 3px;"><sc-for list="{{r.prof}}" as="p" hint-placeholder-count="3"><span class="mono" style="font-size: 10.5px; border: 1px solid var(--ln3); border-radius: 3px; padding: 0 5px; color: var(--tx2);">{{p}}</span></sc-for></span>
+                  <span role="cell" style="color: var(--tx2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{r.scope}}</span>
+                  <span role="cell" style="{{r.noteStyle}}">{{r.note}}</span>
+                </div>
+              </sc-for>
+              <sc-if value="{{scanning}}" hint-placeholder-val="{{false}}">
+                <div style="padding: 10px; color: var(--tx3); font-size: 12px; border-bottom: 1px solid var(--ln);">응답 기다리는 중…</div>
+              </sc-if>
+            </div>
+          </div>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{showEmpty}}" hint-placeholder-val="{{false}}">
+        <div style="margin: 16px; padding: 44px 16px; border: 1px dashed var(--ln3); border-radius: 8px; display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center;">
+          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="var(--tx4)" stroke-width="1.6" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4M8 11h6"></path></svg>
+          <span style="display: flex; align-items: center; gap: 6px;"><b style="font-size: 14px;">{{emptyTitle}}</b>
+            <dc-import name="Help" heading="응답이 없을 때" body="이 대역에서 ONVIF 카메라가 응답하지 않았습니다." detail="흔한 원인: 스위치가 멀티캐스트를 막음 · 카메라가 다른 VLAN · 카메라의 ONVIF 기능이 꺼짐 · 카메라 Discovery 모드가 Non-discoverable. IP 범위나 직접 입력은 멀티캐스트 없이 찾습니다." hint-size="18px,18px"></dc-import>
+          </span>
+          <span class="mono mut" style="font-size: 12px;">{{emptySub}}</span>
+          <div style="display: flex; gap: 8px; margin-top: 4px;">
+            <button onClick="{{toRange}}" class="b p">IP 범위로 검색</button>
+            <button onClick="{{toManual}}" class="b">직접 입력</button>
+          </div>
+        </div>
+      </sc-if>
+
+      <div style="display: flex; gap: 14px; align-items: flex-end; padding: 14px 16px; margin-top: auto; border-top: 1px solid var(--ln); flex-wrap: wrap;">
+        <div style="display: flex; flex-direction: column; gap: 6px;">
+          <span style="display: flex; align-items: center; gap: 6px; font-weight: 600;">카메라 계정 <span class="mut" style="font-weight: 400;">· 선택 {{selCount}}대</span>
+            <dc-import name="Help" heading="S8-06 공통 계정" body="고른 카메라 모두에 같은 계정으로 접속합니다. 계정이 다른 카메라는 다음 단계에서 따로 입력합니다." detail="비밀번호는 서버의 KEK 로 암호화해 저장합니다(ARIA-256-GCM). 이 PC 에는 남지 않습니다. RTSP Basic 인증은 기본으로 꺼져 있고 Digest 를 씁니다. 켜면 고른 카메라 모두에 Basic 을 허용하므로 경고가 붙고 감사 로그에 남습니다. Basic 만 되는 카메라는 다음 단계(S9)에서 ⚠ basic_only 로 보이며 카메라별로 허용할 수 있습니다. 인증이 실패하면 카메라 계정 잠김을 막으려고 자동 재시도를 멈춥니다(S9-02)." up="{{yes}}" hint-size="18px,18px"></dc-import>
+          </span>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+            <label for="cu" class="lb">사용자</label><input id="cu" class="in" value="admin" style="width: 150px;">
+            <label for="cp" class="lb">비밀번호</label><input id="cp" class="in" type="password" value="xxxxxxxxxx" style="width: 170px;">
+            <span style="width: 1px; height: 22px; background: var(--ln2);"></span>
+            <span class="lb">Basic 허용</span>
+            <button onClick="{{toggleBasic}}" role="switch" aria-checked="{{basicAria}}" aria-label="RTSP Basic 인증 허용" style="{{basicSw}}"><span style="{{basicKnob}}"></span></button>
+            <span style="{{basicLabelStyle}}">{{basicLabel}}</span>
+          </div>
+        </div>
+        <div style="flex-grow: 1;"></div>
+        <a href="Main.dc.html" class="b g">취소</a>
+        <sc-if value="{{canNext}}" hint-placeholder-val="{{true}}">
+          <a href="Probe.dc.html" class="b p">다음: 기능 조사 · {{selCount}}대</a>
+        </sc-if>
+        <sc-if value="{{noNext}}" hint-placeholder-val="{{false}}">
+          <button class="b p" aria-disabled="true" title="카메라를 하나 이상 고르세요" style="opacity: 0.45; cursor: not-allowed;">다음: 기능 조사</button>
+        </sc-if>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { theme: 'dark', mode: 'ws', view: 'result', hide: true, basic: false, sel: { a: true, b: true, c: true, d: true } };
+  }
+  renderVals() {
+    const s = this.state;
+    const R = (id, ip, vendor, model, mac, prof, scope, note, kind, reg) => ({ id, ip, vendor, model, mac, prof, scope, note, kind: kind || 'new', reg: !!reg });
+    const all = [
+      R('a', '10.0.30.13:80', 'Hanwha Vision', 'XNO-8082R', '00:09:18:6A:22:41', ['S', 'T', 'G', 'M'], 'location/주차장 · name/XNO-8082R', '신규'),
+      R('b', '10.0.30.14:80', 'Hanwha Vision', 'XNO-8082R', '00:09:18:6A:22:52', ['S', 'T', 'G', 'M'], 'location/주차장', '신규'),
+      R('c', '10.0.40.12:8080', 'Hikvision', 'DS-2CD2387G2-LU', 'BC:9B:5E:11:0A:7C', ['S', 'T', 'G'], 'name/HIKVISION · location/city', '⚠ 기본 비밀번호 의심', 'warn'),
+      R('d', '10.0.40.13:80', 'Axis', 'P3268-LVE', 'B8:A4:4F:9C:31:02', ['S', 'T', 'G', 'M'], 'location/후문 · name/AXIS P3268', '신규'),
+      R('e', '10.0.50.21:80', 'Dahua', 'IPC-HFW5442E', '3C:E3:6B:20:44:19', ['S', 'T'], 'name/IPC', '⚠ 시각 −7분', 'warn'),
+      R('f', '10.0.50.22:80', 'Dahua', 'IPC-HDBW3441R', '3C:E3:6B:20:44:5A', ['S', 'T'], 'name/IPC', '신규'),
+      R('g', '10.0.50.40:80', 'Generic', 'IPCAM-H265', '00:12:41:88:07:30', ['S'], '(없음)', 'Profile S 만', 'info'),
+      R('h', '10.0.60.2:80', 'Hanwha Vision', 'PNM-C34404RQPZ', '00:09:18:71:0C:11', ['S', 'T', 'M'], 'location/외곽 · multi-sensor 4ch', '멀티 센서 → 4대', 'info'),
+      R('i', '10.0.60.9:80', '—', '—', '—', [], '—', '✕ 응답 없음', 'bad'),
+      R('r1', '10.0.20.11:80', 'Hanwha Vision', 'XND-6080R', '00:09:18:5F:10:03', ['S', 'T', 'G'], 'location/1층 로비', '등록됨 · 로비 DomeCam1', 'reg', true),
+      R('r2', '10.0.10.21:80', 'Axis', 'Q6135-LE', 'B8:A4:4F:70:2A:91', ['S', 'T'], 'location/정문', '등록됨 · 정문 PTZ-01', 'reg', true)
+    ];
+    const view = s.view;
+    const scanning = view === 'scan';
+    const showTable = view === 'result' || scanning;
+    let list = all.filter((r) => !(s.hide && r.reg));
+    if (scanning) list = all.slice(0, 4);
+    const cols = 'display: grid; grid-template-columns: 36px 140px 120px 150px 150px 100px minmax(180px, 1fr) 190px; gap: 0 10px; align-items: center; padding: 0 10px; box-sizing: border-box;';
+    const noteCol = { new: 'var(--okt)', warn: 'var(--evt)', bad: 'var(--rect)', info: 'var(--tx2)', reg: 'var(--tx4)' };
+    const selectable = (r) => !r.reg && r.kind !== 'bad';
+    const rows = list.map((r) => {
+      const can = selectable(r), on = can && !!s.sel[r.id];
+      return {
+        ip: r.ip, vendor: r.vendor, model: r.model, mac: r.mac, prof: r.prof, scope: r.scope, note: r.note,
+        cid: 'c-' + r.id, can, cant: !can, sel: on,
+        toggle: () => this.setState({ sel: Object.assign({}, s.sel, { [r.id]: !s.sel[r.id] }) }),
+        row: cols + ' height: 36px; border-bottom: 1px solid var(--ln);' + (on ? ' background: var(--sel);' : '') + (r.reg ? ' color: var(--tx4);' : ''),
+        noteStyle: 'font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: ' + noteCol[r.kind] + ';'
+      };
+    });
+    const selIds = all.filter((r) => selectable(r) && s.sel[r.id]).map((r) => r.id);
+    const selCount = showTable && !scanning ? selIds.length : 0;
+    const selectableIds = all.filter(selectable).map((r) => r.id);
+    const allSel = selectableIds.every((id) => s.sel[id]);
+    const cur = 1;
+    const steps = ['검색', '인증 · 기능 조사', '지역 · 그룹', '녹화 설정', '완료'].map((label, i) => {
+      const n = i + 1, done = n < cur, on = n === cur;
+      return {
+        label, num: done ? '✓' : String(n), cur: on ? 'step' : 'false',
+        dot: 'width: 22px; height: 22px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; box-sizing: border-box; ' + (on ? 'background: var(--ac); color: var(--inv);' : done ? 'background: var(--okb); color: var(--okt); border: 1px solid var(--ok);' : 'border: 1px solid var(--ln3); color: var(--tx3);'),
+        text: 'font-weight: ' + (on ? '600' : '400') + '; color: ' + (on ? 'var(--tx)' : done ? 'var(--tx2)' : 'var(--tx3)') + ';',
+        sep: n < 5 ? 'width: 28px; height: 1px; background: var(--ln3); margin-left: 2px;' : 'display: none;'
+      };
+    });
+    const views = [['result', '결과'], ['scan', '검색 중'], ['empty', '0대'], ['net', '망 다름']].map(([id, label]) => ({ label, cls: s.view === id ? 'on' : '', pick: () => this.setState({ view: id }) }));
+    const modes = [['ws', '자동 검색'], ['range', 'IP 범위'], ['manual', '직접 입력']].map(([id, label]) => ({ label, cls: s.mode === id ? 'on' : '', pick: () => this.setState({ mode: id }) }));
+    const st = {
+      result: ['✓ 완료', '3.0초 · 응답 23 (신규 17 · 등록됨 6)', 'color: var(--okt); font-weight: 600;'],
+      scan: ['', '', ''],
+      empty: ['○ 응답 0', '3.0초', 'color: var(--tx2); font-weight: 600;'],
+      net: ['⚠ 응답 0', '망 다름', 'color: var(--evt); font-weight: 600;']
+    }[view];
+    const bon = s.basic;
+    return {
+      themeClass: 'th-' + s.theme, theme: s.theme, setTheme: (t) => this.setState({ theme: t }), yes: true,
+      steps, views, modes, rows, selCount, allSel, hide: s.hide,
+      basicAria: bon ? 'true' : 'false', toggleBasic: () => this.setState({ basic: !bon }),
+      basicSw: 'position: relative; width: 34px; height: 20px; flex-shrink: 0; border-radius: 999px; cursor: pointer; padding: 0; border: 1px solid ' + (bon ? 'var(--ac)' : 'var(--ln3)') + '; background: ' + (bon ? 'var(--ac)' : 'var(--rs)') + ';',
+      basicKnob: 'position: absolute; top: 2px; left: ' + (bon ? '16px' : '2px') + '; width: 14px; height: 14px; border-radius: 50%; background: ' + (bon ? 'var(--inv)' : 'var(--tx3)') + ';',
+      basicLabel: bon ? '⚠ 허용 · 평문 자격 증명 · 감사 기록' : '꺼짐 · Digest',
+      basicLabelStyle: 'font-size: 12px;' + (bon ? ' color: var(--evt); font-weight: 600;' : ' color: var(--tx3);'),
+      isRange: s.mode === 'range', isManual: s.mode === 'manual',
+      scanning, idle: !scanning, showTable, showEmpty: view === 'empty' || view === 'net', isNet: view === 'net',
+      statusMark: st[0], statusText: st[1], statusMarkStyle: st[2],
+      resultCount: scanning ? '수집 중 · 4' : (s.hide ? '9 표시 · 등록됨 숨김' : '11 표시'),
+      emptyTitle: view === 'net' ? '이 대역에서 응답 없음' : '응답한 카메라가 없습니다',
+      emptySub: view === 'net' ? '대상 192.168.10.0/24 · eth1 에서 닿지 않음' : '서버 NODE-A · eth1 10.0.0.0/16 · 3.0초',
+      canNext: selCount > 0, noNext: selCount === 0,
+      headRow: cols + ' height: 34px; background: var(--tb); color: var(--tx3); font-size: 12px; border-bottom: 1px solid var(--ln2);',
+      toggleHide: () => this.setState({ hide: !s.hide }),
+      toggleAll: () => {
+        const next = {};
+        selectableIds.forEach((id) => { next[id] = !allSel; });
+        this.setState({ sel: next });
+      },
+      startScan: () => this.setState({ view: 'scan' }),
+      stopScan: () => this.setState({ view: 'result' }),
+      useEth2: () => this.setState({ view: 'scan' }),
+      toRange: () => this.setState({ mode: 'range', view: 'result' }),
+      toManual: () => this.setState({ mode: 'manual', view: 'result' })
+    };
+  }
+}
+</script>
+</body>
+</html>

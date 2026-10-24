@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>S22 프라이버시 마스킹 · PTZ 제한</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.th-dark{--bg:#0B0E12;--ch:#080A0D;--pn:#12161C;--tb:#161B22;--rs:#1C2530;--ln:#232A34;--ln2:#2C3440;--ln3:#5E6A7B;--tx:#E7EBF0;--tx2:#C5CDD8;--tx3:#A3ADBA;--tx4:#87919F;--ac:#4D9BFF;--acb:#1E3A5F;--act:#FFFFFF;--inv:#08111E;--sel:#1B2533;--rec:#FF5B52;--rect:#FF8A82;--ev:#FFA53D;--evt:#FFC27A;--ok:#36D399;--okt:#8CF0C4;--okb:#123326;--wb:#2B2010;--wl:#7A5320;--bb:#2A1515;--bl:#6A2E2E;--pu:#B48CFF;--sh:rgba(0,0,0,0.55);--lane:#4A7DB8;--laneev:#E8912D;--hatch1:#161B22;--hatch2:#1C222B}
+.th-light{--bg:#EDF0F4;--ch:#FFFFFF;--pn:#FFFFFF;--tb:#F6F8FA;--rs:#EEF2F6;--ln:#DDE3E9;--ln2:#CBD3DB;--ln3:#808B97;--tx:#15202B;--tx2:#34424F;--tx3:#55626F;--tx4:#5F6B78;--ac:#1A66D1;--acb:#DCE9FB;--act:#0B3D91;--inv:#FFFFFF;--sel:#E6EFFC;--rec:#D93A32;--rect:#C0362F;--ev:#BD7010;--evt:#9A5800;--ok:#1A8F59;--okt:#12704A;--okb:#E3F6EC;--wb:#FFF4E0;--wl:#E9B66B;--bb:#FDECEC;--bl:#EBA3A0;--pu:#7C4DDB;--sh:rgba(16,24,40,0.18);--lane:#2F6BC4;--laneev:#C2661C;--hatch1:#EEF2F6;--hatch2:#DDE3E9}
+.b{font-family:inherit;font-size:12.5px;border:1px solid var(--ln2);background:var(--pn);color:var(--tx);border-radius:6px;padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;box-sizing:border-box}
+.b.p{background:var(--ac);border-color:var(--ac);color:var(--inv);font-weight:600}
+.b.on{background:var(--acb);border-color:var(--ac);color:var(--act);font-weight:600}
+.b.g{border-color:transparent;background:transparent;color:var(--tx2)}
+.b.i{padding:0;width:30px;height:30px;justify-content:center}
+.b.s{padding:4px 8px;font-size:12px}
+.in{font-family:inherit;font-size:13px;background:var(--bg);color:var(--tx);border:1px solid var(--ln3);border-radius:6px;padding:7px 9px;box-sizing:border-box}
+.ph{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ln);font-weight:600}
+.mut{color:var(--tx3)}
+.chip{font-size:11.5px;border:1px solid var(--ln2);border-radius:999px;padding:2px 9px;color:var(--tx2)}
+.chip.on{background:var(--acb);border-color:var(--ac);color:var(--act)}
+.seg{display:flex;background:var(--bg);border:1px solid var(--ln2);border-radius:7px;padding:2px;gap:2px}
+.seg>*{font-family:inherit;font-size:12.5px;border:0;border-radius:5px;padding:5px 12px;background:transparent;color:var(--tx3);cursor:pointer;flex-grow:1}
+.seg>.on{background:var(--acb);color:var(--act);font-weight:600}
+.mono{font-family:'IBM Plex Mono',monospace}
+a{color:var(--ac)}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+.card{background:var(--pn);border:1px solid var(--ln);border-radius:8px;padding:14px;display:flex;flex-direction:column;gap:10px;box-sizing:border-box;min-width:0}
+.ch{display:flex;align-items:center;gap:8px;font-weight:600;flex-wrap:wrap}
+.lb{color:var(--tx2);font-size:12.5px}
+.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 12px;align-items:center;font-size:12.5px}
+.b.d{background:var(--rec);border-color:var(--rec);color:var(--inv);font-weight:600}
+.scrim{position:absolute;inset:0;z-index:50;background:var(--sh);display:flex;align-items:flex-start;justify-content:center;padding:130px 16px 16px;box-sizing:border-box}
+.dlg{width:100%;max-width:460px;background:var(--pn);border:1px solid var(--ln3);border-radius:10px;box-shadow:0 20px 48px var(--sh);padding:18px;box-sizing:border-box;display:flex;flex-direction:column;gap:12px}
+.fld{display:flex;flex-direction:column;gap:5px}
+</style>
+</helmet>
+<div class="{{themeClass}}" style="width: 100%; min-height: 900px; position: relative; display: flex; flex-direction: column; background: var(--bg); color: var(--tx); font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; font-size: 13px;">
+  <dc-import name="AppBar" theme="{{theme}}" on-theme="{{setTheme}}" active="settings" hint-size="100%,72px"></dc-import>
+
+  <div style="display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--tb); border-bottom: 1px solid var(--ln); flex-wrap: wrap;">
+    <span class="mut" style="font-size: 12.5px;">설정 › 카메라 › 정문 PTZ-01 ›</span>
+    <b>PTZ · 마스킹</b>
+    <dc-import name="Help" heading="S22 프라이버시 마스킹 · PTZ 제한" body="설치 목적 밖의 영역을 가리고, PTZ 가 비출 수 있는 범위를 제한합니다." detail="camera.manage 권한이 필요하며, 없으면 읽기 전용으로 보입니다. 바꾼 값은 저장해야 반영되고, 저장 실패 시 변경은 화면에 남습니다. 안내판 문구 · 운영 방침(설치 목적 · 장소 · 촬영 범위 · 보관 기간 · 담당자)도 카메라 · 지역에 기록해 보고서로 출력합니다." hint-size="18px,18px"></dc-import>
+    <div style="flex-grow: 1;"></div>
+    <span class="chip" style="{{statusStyle}}">{{statusLabel}}</span>
+    <button onClick="{{revert}}" class="b g" title="되돌리기 (Ctrl+Z)">되돌리기</button>
+    <button onClick="{{save}}" class="b p" title="저장 (Ctrl+S)">저장</button>
+  </div>
+
+  <sc-if value="{{resChanged}}" hint-placeholder-val="{{true}}">
+    <div role="alert" style="display: flex; align-items: center; gap: 10px; padding: 8px 14px; background: var(--wb); border-bottom: 1px solid var(--wl); flex-wrap: wrap;">
+      <b style="color: var(--evt);">▲ 해상도 바뀜</b>
+      <span class="mono" style="font-size: 12.5px;">2560×1440 → 1920×1080</span>
+      <span style="font-size: 12.5px;">마스크 위치 확인 전 · 내보내기 막힘</span>
+      <dc-import name="Help" heading="S22-06 해상도 변경 재확인" body="녹화 해상도나 화각이 바뀌면 마스크가 원래 자리를 벗어날 수 있습니다. 위치를 확인할 때까지 이 카메라의 마스크 내보내기를 막습니다." detail="펌웨어 업데이트 · 프로파일 변경 · 장치 교체(SB10) 때 서버가 해상도 차이를 감지해 이 상태로 바꿉니다. 라이브 · 재생 가림은 계속되며, 비율이 같으면 비례로 옮긴 위치를 미리 보여 줍니다. 확인은 감사 로그에 남습니다." hint-size="18px,18px"></dc-import>
+      <div style="flex-grow: 1;"></div>
+      <button onClick="{{confirmRes}}" class="b p s">위치 확인 완료</button>
+    </div>
+  </sc-if>
+
+  <div style="display: flex; flex-wrap: wrap; flex-grow: 1; min-height: 0;">
+    <nav aria-label="설정 메뉴" style="flex: 1 1 200px; max-width: 220px; min-width: 180px; background: var(--pn); border-right: 1px solid var(--ln); padding: 8px 0; display: flex; flex-direction: column;">
+      <div style="padding: 4px 14px 8px; font-size: 11.5px; color: var(--tx4);">카메라</div>
+      <sc-for list="{{navCam}}" as="n" hint-placeholder-count="7">
+        <a href="{{n.href}}" aria-current="{{n.cur}}" style="{{n.style}}">{{n.label}}</a>
+      </sc-for>
+      <div style="padding: 14px 14px 6px; font-size: 11.5px; color: var(--tx4);">시스템</div>
+      <sc-for list="{{navSys}}" as="n" hint-placeholder-count="4">
+        <a href="{{n.href}}" aria-current="{{n.cur}}" style="{{n.style}}">{{n.label}}</a>
+      </sc-for>
+    </nav>
+
+    <main style="flex: 999 1 600px; min-width: 0; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; box-sizing: border-box;">
+      <div class="ch">
+        <span>마스크 영역</span>
+        <dc-import name="Help" heading="S22-01 마스크 영역" body="영상 위에 사각형이나 다각형을 그려 가릴 곳을 정합니다." detail="다각형은 점을 차례로 찍고 첫 점을 다시 누르면 닫힙니다. Del 은 고른 마스크를 지우고, 저장 전까지 되돌리기로 살릴 수 있습니다. PTZ 카메라는 마스크를 팬 · 틸트 · 줌 좌표에 고정하고, 카메라가 자체 마스킹을 지원하면 카메라에도 설정합니다." hint-size="18px,18px"></dc-import>
+        <div style="flex-grow: 1;"></div>
+        <div class="seg" role="group" aria-label="그리기 도구" style="font-weight: 400;"><sc-for list="{{tools}}" as="t" hint-placeholder-count="3"><button onClick="{{t.pick}}" class="{{t.cls}}" aria-label="{{t.aria}}" title="{{t.aria}}">{{t.label}}</button></sc-for></div>
+        <button onClick="{{delMask}}" class="b g i" aria-label="고른 마스크 지우기" title="고른 마스크 지우기 (Del)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"></path></svg>
+        </button>
+      </div>
+
+      <div style="position: relative; flex-grow: 1; min-height: 420px; background: #0E1218; border: 1px solid #1E252E; border-radius: 6px; overflow: hidden;">
+        <svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" style="position: absolute; inset: 0; width: 100%; height: 100%;" aria-hidden="true">
+          <rect width="320" height="180" fill="#10161D"></rect><rect y="80" width="320" height="100" fill="#131A22"></rect>
+          <path d="M160 80L0 180M160 80L90 180M160 80L230 180M160 80L320 180" stroke="#222C38" stroke-width="1"></path>
+          <rect x="58" y="34" width="20" height="78" fill="#18202A" stroke="#2E3A48"></rect><rect x="244" y="34" width="20" height="78" fill="#18202A" stroke="#2E3A48"></rect>
+          <path d="M78 94L214 99" stroke="#4A5566" stroke-width="4"></path>
+          <rect x="266" y="54" width="46" height="58" fill="#161D26" stroke="#2E3A48"></rect>
+          <rect x="8" y="10" width="44" height="40" fill="#1A222C" stroke="#2E3A48"></rect><rect x="14" y="16" width="14" height="12" fill="#26313E"></rect><rect x="32" y="16" width="14" height="12" fill="#26313E"></rect>
+        </svg>
+        <sc-for list="{{masks}}" as="m" hint-placeholder-count="2">
+          <button onClick="{{m.pick}}" aria-label="{{m.aria}}" style="{{m.box}}">{{m.label}}</button>
+        </sc-for>
+        <div style="position: absolute; left: 40%; top: 74%; width: 20%; height: 18%; border: 2px dashed #B48CFF; box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-size: 12px; color: #D4BFFF;">그리는 중</div>
+        <div style="position: absolute; left: 8px; bottom: 6px; font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: #E7EBF0; text-shadow: 0 1px 2px #000;">{{resLabel}} · 프리셋 1 정문 전경</div>
+      </div>
+
+      <section class="card" aria-labelledby="hScope">
+        <div class="ch"><span id="hScope">적용 범위</span>
+          <dc-import name="Help" heading="S22-02 적용 범위" body="마스크를 어디에 입힐지 고릅니다. 라이브 · 재생은 화면에서 가리고, 원본 녹화는 그대로 둡니다." detail="MP4 내보내기는 기본이 재인코딩 없는 리먹스입니다. 마스크를 내보내기에 입히면 그 작업만 디코딩 · 재인코딩하므로 시간이 더 걸리고 화질이 약간 떨어집니다. 마스크를 입히지 못하면 작업을 실패로 끝내고 가리지 않은 원본을 내보내지 않습니다. 원본 녹화에 입히기는 카메라 쪽 마스킹이라 되돌릴 수 없어 확인 단계를 거칩니다." up="{{yes}}" hint-size="18px,18px"></dc-import>
+        </div>
+        <div style="display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center;">
+          <sc-for list="{{scopes}}" as="sc" hint-placeholder-count="3">
+            <span style="display: inline-flex; align-items: center; gap: 8px;">
+              <button onClick="{{sc.toggle}}" role="switch" aria-checked="{{sc.aria}}" aria-label="{{sc.label}}" style="{{sc.track}}"><span style="{{sc.knob}}"></span></button>
+              <span>{{sc.label}}</span>
+            </span>
+          </sc-for>
+          <sc-if value="{{exportOn}}" hint-placeholder-val="{{true}}">
+            <span class="chip" style="color: var(--evt); border-color: var(--wl); background: var(--wb);">▲ 재인코딩 · 시간 · 화질 영향</span>
+          </sc-if>
+          <div style="flex-grow: 1;"></div>
+          <sc-if value="{{burnOff}}" hint-placeholder-val="{{true}}"><button onClick="{{openBurn}}" class="b s">원본 녹화에 입히기…</button></sc-if>
+          <sc-if value="{{burnOn}}" hint-placeholder-val="{{false}}"><span class="chip" style="color: var(--rect); border-color: var(--bl); background: var(--bb);">● 원본에 입힘 · 저장 시 적용</span><button onClick="{{cancelBurn}}" class="b g s">취소</button></sc-if>
+        </div>
+      </section>
+    </main>
+
+    <aside style="flex: 1 1 320px; max-width: 380px; min-width: 280px; background: var(--pn); border-left: 1px solid var(--ln); display: flex; flex-direction: column;">
+      <div class="ph"><span>마스크</span><span class="mut" style="font-weight: 400; font-size: 12px;">{{maskCount}}</span></div>
+      <div style="display: flex; flex-direction: column; padding: 6px 8px; gap: 4px; border-bottom: 1px solid var(--ln);">
+        <sc-for list="{{maskRows}}" as="r" hint-placeholder-count="2">
+          <button onClick="{{r.pick}}" style="{{r.style}}"><span style="width: 10px; height: 10px; border: 2px solid var(--pu); border-radius: 2px;"></span><span style="flex-grow: 1; text-align: left;">{{r.name}}</span><span class="mut" style="font-size: 11.5px;">{{r.kind}}</span></button>
+        </sc-for>
+        <sc-if value="{{noMasks}}" hint-placeholder-val="{{false}}"><span class="mut" style="padding: 8px; font-size: 12.5px;">마스크 없음 · 도구로 그리기</span></sc-if>
+      </div>
+
+      <section style="padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; border-bottom: 1px solid var(--ln);" aria-labelledby="hUn">
+        <div class="ch"><span id="hUn">마스크 해제</span>
+          <dc-import name="Help" heading="S22-03 마스크 해제" body="UNMASK 권한이 있는 사용자만 재생 화면에서 마스크를 잠시 걷을 수 있습니다." detail="누를 때마다 사유를 입력하고 감사 로그(S20)에 남습니다. 라이브에서는 기본으로 해제할 수 없고, 아래 스위치로 허용할 때만 가능합니다. 권한 부여는 역할 · 권한(S12)에서 합니다." side="left" hint-size="18px,18px"></dc-import>
+        </div>
+        <div class="kv">
+          <span class="mut">권한</span><a href="Roles.dc.html" style="text-decoration: none;">UNMASK · 2명</a>
+          <span class="mut">라이브 해제</span>
+          <span style="display: flex; align-items: center; gap: 8px;"><button onClick="{{toggleLiveUnmask}}" role="switch" aria-checked="{{liveAria}}" aria-label="라이브에서 해제 허용" style="{{liveTrack}}"><span style="{{liveKnob}}"></span></button>{{liveLabel}}</span>
+          <span class="mut">최근</span><a href="Audit.dc.html" class="mono" style="text-decoration: none; font-size: 12px;">10-22 15:10 · lee.security</a>
+        </div>
+      </section>
+
+      <section style="padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; border-bottom: 1px solid var(--ln);" aria-labelledby="hPtz">
+        <div class="ch"><span id="hPtz">PTZ 제한</span>
+          <dc-import name="Help" heading="S22-04 PTZ 제한" body="설치 목적 밖을 비추지 않도록 팬 · 틸트 범위와 쓸 수 있는 프리셋을 묶습니다." detail="개인정보보호법 제25조: 설치 목적과 다른 목적으로 임의 조작하거나 다른 곳을 비추면 안 됩니다. 범위 밖 명령은 서버가 거부하고, 모든 PTZ 명령(누가 · 어디로)을 감사 로그에 남깁니다. 조작이 없으면 정해진 시간 뒤 홈 프리셋으로 돌아갑니다." side="left" hint-size="18px,18px"></dc-import>
+        </div>
+        <div class="kv">
+          <label for="panMin" class="lb">팬</label>
+          <span style="display: flex; align-items: center; gap: 6px;"><input id="panMin" class="in mono" value="-60" style="width: 64px;" aria-label="팬 최소"><span class="mut">~</span><input id="panMax" class="in mono" value="+75" style="width: 64px;" aria-label="팬 최대"><span class="mut">°</span></span>
+          <label for="tiltMin" class="lb">틸트</label>
+          <span style="display: flex; align-items: center; gap: 6px;"><input id="tiltMin" class="in mono" value="-5" style="width: 64px;" aria-label="틸트 최소"><span class="mut">~</span><input id="tiltMax" class="in mono" value="-60" style="width: 64px;" aria-label="틸트 최대"><span class="mut">°</span></span>
+          <label for="home" class="lb">홈 복귀</label>
+          <select id="home" class="in"><option>2분 뒤 · 프리셋 1</option><option>5분 뒤 · 프리셋 1</option><option>안 함</option></select>
+          <span class="lb">허용 프리셋</span>
+          <span style="display: flex; gap: 6px; flex-wrap: wrap;"><span class="chip on">1 정문 전경</span><span class="chip on">2 차단기</span><span class="chip on">3 경비실 출입구</span></span>
+          <span class="lb">조작 기록</span><span style="color: var(--okt);">✓ 켜짐</span>
+        </div>
+      </section>
+
+      <section style="padding: 12px 14px; display: flex; align-items: center; gap: 8px;" aria-label="녹음">
+        <b>녹음</b>
+        <span class="chip" style="display: inline-flex; align-items: center; gap: 5px; color: var(--evt); border-color: var(--wl); background: var(--wb);">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>
+          잠김
+        </span>
+        <dc-import name="Help" heading="S22-05 녹음 잠금" body="공개된 장소의 영상정보처리기기는 녹음 기능을 쓸 수 없습니다." detail="개인정보보호법 제25조 제5항. 비공개 장소이거나 법적 근거가 있을 때만 시스템관리자가 사유와 함께 카메라 설정(S10-06)에서 해제를 요청합니다." side="left" up="{{yes}}" hint-size="18px,18px"></dc-import>
+        <div style="flex-grow: 1;"></div>
+        <a href="CameraSettings.dc.html" class="b g s">카메라 설정</a>
+      </section>
+    </aside>
+  </div>
+
+  <sc-if value="{{dlgBurn}}" hint-placeholder-val="{{false}}">
+    <div class="scrim">
+      <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dBurn">
+        <div style="display: flex; align-items: center; gap: 8px;"><b id="dBurn" style="font-size: 15px; flex-grow: 1;">원본 녹화에 마스크 입히기</b><button onClick="{{closeDlg}}" class="b g i" aria-label="닫기">✕</button></div>
+        <div style="display: flex; gap: 6px; flex-wrap: wrap;"><span class="chip">정문 PTZ-01 · 마스크 {{maskCount}}개</span><span class="chip" style="color: var(--rect); border-color: var(--bl); background: var(--bb);">✕ 되돌릴 수 없음</span></div>
+        <span style="font-size: 12.5px; line-height: 1.6;">이후 녹화에서 이 영역은 영구히 가려집니다.</span>
+        <div class="fld"><label for="burnWhy" class="lb">사유</label><input id="burnWhy" class="in" placeholder="예: 인접 주택 민원 · 문서 번호"></div>
+        <div class="fld"><label for="burnName" class="lb">카메라 이름을 입력해 확인</label><input id="burnName" class="in" placeholder="정문 PTZ-01"></div>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <dc-import name="Help" heading="원본 마스킹" body="카메라 자체 마스킹으로 인코딩 전에 가립니다. 나중에 마스크를 지워도 그 사이 녹화는 복구할 수 없습니다." detail="이미 저장된 녹화에는 소급되지 않습니다. 사유 · 사용자 · 마스크 좌표가 감사 로그에 남습니다. 카메라가 마스킹을 지원하지 않으면 이 선택지는 보이지 않습니다." up="{{yes}}" hint-size="18px,18px"></dc-import>
+          <div style="flex-grow: 1;"></div>
+          <button onClick="{{closeDlg}}" class="b">취소</button>
+          <button onClick="{{confirmBurn}}" class="b d">원본에 입히기</button>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = {
+      theme: 'dark', tool: 'rect', sel: 'm1',
+      masks: ['m1', 'm2'], live: true, play: true, exp: true, burn: false, liveUnmask: false,
+      resChanged: true, dlg: null, save: 'idle',
+      base: { masks: 'm1,m2', live: true, play: true, exp: true, burn: false, liveUnmask: false }
+    };
+  }
+  renderVals() {
+    const s = this.state;
+    const b = s.base;
+    const dirty = (s.masks.join(',') !== b.masks ? 1 : 0) + (s.live !== b.live ? 1 : 0) + (s.play !== b.play ? 1 : 0) + (s.exp !== b.exp ? 1 : 0) + (s.burn !== b.burn ? 1 : 0) + (s.liveUnmask !== b.liveUnmask ? 1 : 0);
+    let statusLabel, statusStyle;
+    if (dirty > 0) { statusLabel = '● 저장 안 됨 · ' + dirty; statusStyle = 'color: var(--evt); border-color: var(--wl); background: var(--wb);'; }
+    else { statusLabel = '✓ 저장됨'; statusStyle = 'color: var(--okt); border-color: var(--ok); background: var(--okb);'; }
+
+    const navItem = (label, href, on) => ({
+      label, href, cur: on ? 'page' : 'false',
+      style: 'display: block; text-decoration: none; font-size: 13px; padding: 7px 14px 7px 11px; border-left: 3px solid ' + (on ? 'var(--ac)' : 'transparent') + '; background: ' + (on ? 'var(--sel)' : 'transparent') + '; color: ' + (on ? 'var(--tx)' : 'var(--tx2)') + '; font-weight: ' + (on ? '600' : '400') + ';'
+    });
+    const navCam = [['일반 · 장치', 'CameraSettings.dc.html'], ['스트림 · 녹화', 'CameraSettings.dc.html'], ['이벤트', 'EventRules.dc.html'], ['PTZ · 마스킹', 'Privacy.dc.html', true], ['영상', 'CameraSettings.dc.html'], ['보안 · 계정', 'CameraSettings.dc.html'], ['진단', 'Diagnostics.dc.html']].map(([l, h, on]) => navItem(l, h, on));
+    const navSys = [['저장소 · 키', 'Storage.dc.html'], ['이중화', 'Cluster.dc.html'], ['역할 · 권한', 'Roles.dc.html'], ['단축키', 'Shortcuts.dc.html']].map(([l, h]) => navItem(l, h, false));
+
+    const sw = (on) => ({
+      track: 'position: relative; width: 34px; height: 20px; flex-shrink: 0; border-radius: 999px; cursor: pointer; padding: 0; border: 1px solid ' + (on ? 'var(--ac)' : 'var(--ln3)') + '; background: ' + (on ? 'var(--ac)' : 'var(--rs)') + ';',
+      knob: 'position: absolute; top: 2px; left: ' + (on ? '16px' : '2px') + '; width: 14px; height: 14px; border-radius: 50%; background: ' + (on ? 'var(--inv)' : 'var(--tx3)') + ';'
+    });
+
+    const tools = [['select', '선택', '선택 (V)'], ['rect', '사각형', '사각형 그리기 (R)'], ['poly', '다각형', '다각형 그리기 (P)']].map(([k, l, a]) => ({ label: l, aria: a, cls: s.tool === k ? 'on' : '', pick: () => this.setState({ tool: k }) }));
+
+    const maskDef = {
+      m1: { name: '마스크 1 · 인접 주택 창문', short: '마스크 1', kind: '사각형', pos: 'left: 1.5%; top: 4%; width: 15.5%; height: 25%;' },
+      m2: { name: '마스크 2 · 경비실 내부', short: '마스크 2', kind: '다각형', pos: 'left: 82%; top: 28%; width: 16%; height: 36%;' }
+    };
+    const masks = s.masks.map((id) => {
+      const m = maskDef[id], on = s.sel === id;
+      return {
+        label: m.short, aria: m.name + (on ? ' · 선택됨' : ''),
+        pick: () => this.setState({ sel: id }),
+        box: 'position: absolute; ' + m.pos + ' background: #2A3443; border: ' + (on ? '3px solid #D4BFFF' : '2px solid #B48CFF') + '; box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: inherit; font-size: 12px; color: #E7EBF0; cursor: pointer; padding: 0;'
+      };
+    });
+    const maskRows = s.masks.map((id) => {
+      const m = maskDef[id], on = s.sel === id;
+      return {
+        name: m.name, kind: m.kind, pick: () => this.setState({ sel: id }),
+        style: 'font-family: inherit; font-size: 12.5px; display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 6px; cursor: pointer; color: var(--tx); border: 1px solid ' + (on ? 'var(--ac)' : 'transparent') + '; background: ' + (on ? 'var(--sel)' : 'transparent') + ';'
+      };
+    });
+
+    const scopes = [['live', '라이브'], ['play', '재생'], ['exp', '내보내기 MP4']].map(([k, l]) => {
+      const w = sw(s[k]);
+      return { label: l, aria: s[k] ? 'true' : 'false', track: w.track, knob: w.knob, toggle: () => this.setState({ [k]: !s[k] }) };
+    });
+    const lu = sw(s.liveUnmask);
+
+    return {
+      themeClass: 'th-' + s.theme, theme: s.theme, setTheme: (t) => this.setState({ theme: t }), yes: true,
+      statusLabel, statusStyle,
+      save: () => this.setState({ base: { masks: s.masks.join(','), live: s.live, play: s.play, exp: s.exp, burn: s.burn, liveUnmask: s.liveUnmask } }),
+      revert: () => this.setState({ masks: b.masks ? b.masks.split(',') : [], live: b.live, play: b.play, exp: b.exp, burn: b.burn, liveUnmask: b.liveUnmask }),
+      navCam, navSys, tools, masks, maskRows,
+      maskCount: s.masks.length, noMasks: s.masks.length === 0,
+      delMask: () => { const left = s.masks.filter((x) => x !== s.sel); this.setState({ masks: left, sel: left[0] || null }); },
+      resChanged: s.resChanged, confirmRes: () => this.setState({ resChanged: false }),
+      resLabel: s.resChanged ? '1920×1080' : '1920×1080 · 확인됨',
+      scopes, exportOn: s.exp,
+      burnOn: s.burn, burnOff: !s.burn,
+      openBurn: () => this.setState({ dlg: 'burn' }), cancelBurn: () => this.setState({ burn: false }),
+      dlgBurn: s.dlg === 'burn', closeDlg: () => this.setState({ dlg: null }),
+      confirmBurn: () => this.setState({ burn: true, dlg: null }),
+      liveTrack: lu.track, liveKnob: lu.knob, liveAria: s.liveUnmask ? 'true' : 'false',
+      liveLabel: s.liveUnmask ? '허용' : '허용 안 함',
+      toggleLiveUnmask: () => this.setState({ liveUnmask: !s.liveUnmask })
+    };
+  }
+}
+</script>
+</body>
+</html>

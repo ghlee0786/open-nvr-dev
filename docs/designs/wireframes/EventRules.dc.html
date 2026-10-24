@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>S19 이벤트 규칙</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.th-dark{--bg:#0B0E12;--ch:#080A0D;--pn:#12161C;--tb:#161B22;--rs:#1C2530;--ln:#232A34;--ln2:#2C3440;--ln3:#5E6A7B;--tx:#E7EBF0;--tx2:#C5CDD8;--tx3:#A3ADBA;--tx4:#87919F;--ac:#4D9BFF;--acb:#1E3A5F;--act:#FFFFFF;--inv:#08111E;--sel:#1B2533;--rec:#FF5B52;--rect:#FF8A82;--ev:#FFA53D;--evt:#FFC27A;--ok:#36D399;--okt:#8CF0C4;--okb:#123326;--wb:#2B2010;--wl:#7A5320;--bb:#2A1515;--bl:#6A2E2E;--pu:#B48CFF;--sh:rgba(0,0,0,0.55);--lane:#4A7DB8;--laneev:#E8912D;--hatch1:#161B22;--hatch2:#1C222B}
+.th-light{--bg:#EDF0F4;--ch:#FFFFFF;--pn:#FFFFFF;--tb:#F6F8FA;--rs:#EEF2F6;--ln:#DDE3E9;--ln2:#CBD3DB;--ln3:#808B97;--tx:#15202B;--tx2:#34424F;--tx3:#55626F;--tx4:#5F6B78;--ac:#1A66D1;--acb:#DCE9FB;--act:#0B3D91;--inv:#FFFFFF;--sel:#E6EFFC;--rec:#D93A32;--rect:#C0362F;--ev:#BD7010;--evt:#9A5800;--ok:#1A8F59;--okt:#12704A;--okb:#E3F6EC;--wb:#FFF4E0;--wl:#E9B66B;--bb:#FDECEC;--bl:#EBA3A0;--pu:#7C4DDB;--sh:rgba(16,24,40,0.18);--lane:#2F6BC4;--laneev:#C2661C;--hatch1:#EEF2F6;--hatch2:#DDE3E9}
+.b{font-family:inherit;font-size:12.5px;border:1px solid var(--ln2);background:var(--pn);color:var(--tx);border-radius:6px;padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;box-sizing:border-box}
+.b.p{background:var(--ac);border-color:var(--ac);color:var(--inv);font-weight:600}
+.b.on{background:var(--acb);border-color:var(--ac);color:var(--act);font-weight:600}
+.b.g{border-color:transparent;background:transparent;color:var(--tx2)}
+.b.i{padding:0;width:30px;height:30px;justify-content:center}
+.b.s{padding:4px 8px;font-size:12px}
+.in{font-family:inherit;font-size:13px;background:var(--bg);color:var(--tx);border:1px solid var(--ln3);border-radius:6px;padding:7px 9px;box-sizing:border-box}
+.ph{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ln);font-weight:600}
+.mut{color:var(--tx3)}
+.chip{font-size:11.5px;border:1px solid var(--ln2);border-radius:999px;padding:2px 9px;color:var(--tx2)}
+.chip.on{background:var(--acb);border-color:var(--ac);color:var(--act)}
+.seg{display:flex;background:var(--bg);border:1px solid var(--ln2);border-radius:7px;padding:2px;gap:2px}
+.seg>*{font-family:inherit;font-size:12.5px;border:0;border-radius:5px;padding:5px 12px;background:transparent;color:var(--tx3);cursor:pointer;flex-grow:1}
+.seg>.on{background:var(--acb);color:var(--act);font-weight:600}
+.mono{font-family:'IBM Plex Mono',monospace}
+a{color:var(--ac)}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+.spin{animation:spin 0.9s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+</style>
+</helmet>
+<div class="{{themeClass}}" style="width: 100%; min-height: 900px; position: relative; display: flex; flex-direction: column; background: var(--bg); color: var(--tx); font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; font-size: 13px;">
+  <dc-import name="AppBar" theme="{{theme}}" on-theme="{{setTheme}}" active="settings" hint-size="100%,72px"></dc-import>
+
+  <div style="display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--tb); border-bottom: 1px solid var(--ln); flex-wrap: wrap;">
+    <b style="font-size: 14px;">이벤트 규칙</b>
+    <dc-import name="Help" heading="S19 이벤트 규칙" body="언제(트리거) → 어떤 조건이면 → 무엇을 할지(동작)를 정합니다. 규칙은 서버에서 실행되어 클라이언트가 꺼져 있어도 동작합니다." detail="권한 event.rule.manage 가 있어야 편집할 수 있고, 없으면 같은 화면이 읽기 전용(입력 잠김 · 저장 숨김)으로 열립니다. 저장에 실패하면 '저장 실패 · 다시 시도' 가 이 줄에 뜨고 편집 내용은 그대로 남습니다. 저장 Ctrl+S. 모든 변경은 감사 로그에 남습니다." hint-size="18px,18px"></dc-import>
+    <span style="{{saveStyle}}">{{saveLabel}}</span>
+    <div style="flex-grow: 1;"></div>
+    <button onClick="{{runTest}}" class="b">시험 실행</button>
+    <button onClick="{{save}}" class="b p" title="저장 (Ctrl+S)">저장</button>
+  </div>
+
+  <sc-if value="{{hasToast}}" hint-placeholder-val="{{false}}">
+    <div role="status" style="display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--okb); border-bottom: 1px solid var(--ln); color: var(--okt); font-size: 12.5px;">
+      <span>✓ {{toast}}</span><div style="flex-grow: 1;"></div>
+      <button onClick="{{closeToast}}" class="b g s" aria-label="알림 닫기">✕</button>
+    </div>
+  </sc-if>
+
+  <div style="display: flex; flex-wrap: wrap; flex-grow: 1; min-height: 0;">
+    <div style="flex: 1 1 260px; max-width: 300px; min-width: 240px; background: var(--pn); border-right: 1px solid var(--ln); display: flex; flex-direction: column;">
+      <div class="ph"><span>규칙</span><span class="mut" style="font-weight: 400; font-size: 12px;">{{ruleCount}}</span><div style="flex-grow: 1;"></div>
+        <button class="b s">+ 규칙</button>
+      </div>
+      <div style="flex-grow: 1; overflow: auto;">
+        <sc-for list="{{rules}}" as="r" hint-placeholder-count="6">
+          <button onClick="{{r.pick}}" style="{{r.row}}">
+            <span style="display: flex; gap: 6px; align-items: center;"><span style="{{r.prioStyle}}">{{r.prioSym}}</span><b style="flex-grow: 1; font-size: 12.5px;">{{r.name}}</b><span style="{{r.onStyle}}">{{r.onLabel}}</span></span>
+            <span style="font-size: 11.5px; color: var(--tx3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{r.desc}}</span>
+          </button>
+        </sc-for>
+        <sc-if value="{{noRules}}" hint-placeholder-val="{{false}}">
+          <div style="padding: 28px 16px; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center;">
+            <b>규칙 없음</b>
+            <span class="mut" style="font-size: 12px;">카메라 이벤트는 기록만 되고 알람은 울리지 않습니다.</span>
+            <button class="b p">+ 규칙</button>
+          </div>
+        </sc-if>
+      </div>
+    </div>
+
+    <sc-if value="{{hasRule}}" hint-placeholder-val="{{true}}">
+      <div style="flex: 999 1 640px; min-width: 0; padding: 14px 16px; display: flex; flex-direction: column; gap: 14px;">
+        <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+          <label for="rname" style="position: absolute; left: -9999px;">규칙 이름</label>
+          <input id="rname" class="in" value="{{cur.name}}" style="font-size: 15px; font-weight: 600; width: 280px; max-width: 100%;">
+          <button onClick="{{toggleOn}}" aria-pressed="{{cur.pressed}}" class="{{cur.onCls}}">{{cur.onBtn}}</button>
+          <span class="mut" style="font-size: 12px;">우선순위</span>
+          <div class="seg" role="group" aria-label="우선순위">
+            <sc-for list="{{prios}}" as="pr" hint-placeholder-count="3"><button onClick="{{pr.pick}}" class="{{pr.cls}}">{{pr.label}}</button></sc-for>
+          </div>
+          <dc-import name="Help" heading="우선순위" body="알람으로 올릴 때의 심각도입니다. 알람 콘솔의 정렬과 화면 전환 · 소리를 정합니다." detail="◆ 심각 = 알람 모니터 전환(없으면 주 창 팝업) · 소리 반복, ▲ 높음 = 타일 테두리 · 상단 배너, ● 보통 = 이벤트 패널에만. 꺼진 규칙은 저장되어 있지만 실행되지 않습니다." hint-size="18px,18px"></dc-import>
+        </div>
+
+        <div style="display: flex; gap: 8px; align-items: stretch; flex-wrap: wrap;">
+          <div style="flex: 1 1 240px; background: var(--pn); border: 1px solid var(--ln); border-radius: 8px; display: flex; flex-direction: column;">
+            <div class="ph"><span>트리거</span><span class="chip">하나라도</span><div style="flex-grow: 1;"></div>
+              <dc-import name="Help" heading="S19-02 트리거" body="이 중 하나라도 일어나면 규칙이 검사를 시작합니다." detail="카메라 트리거는 ONVIF 이벤트 토픽으로 받고, 서버 트리거(카메라 끊김 · 녹화 실패 · 디스크 · 로그인 실패 · 웹훅 수신 · 사용자 버튼)는 서버가 직접 만듭니다. 카메라가 지원하지 않는 토픽은 목록에 회색으로 보입니다." side="left" hint-size="18px,18px"></dc-import>
+            </div>
+            <div style="padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;">
+              <sc-for list="{{triggers}}" as="tg" hint-placeholder-count="2">
+                <div style="display: flex; gap: 6px; align-items: flex-start; border: 1px solid var(--ln3); border-radius: 6px; padding: 7px 8px;">
+                  <span style="flex-grow: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px;"><span>{{tg.label}}</span><span class="mono" style="font-size: 11px; color: var(--tx3); word-break: break-all;">{{tg.topic}}</span></span>
+                  <button onClick="{{tg.remove}}" class="b g i" aria-label="{{tg.aria}}" title="빼기" style="width: 24px; height: 24px;">✕</button>
+                </div>
+              </sc-for>
+              <button class="b g s" style="align-self: flex-start; color: var(--ac);">+ 트리거</button>
+            </div>
+          </div>
+          <div style="flex: 0 0 18px; display: flex; align-items: center; justify-content: center; color: var(--tx4);" aria-hidden="true">→</div>
+          <div style="flex: 1 1 240px; background: var(--pn); border: 1px solid var(--ln); border-radius: 8px; display: flex; flex-direction: column;">
+            <div class="ph"><span>조건</span><span class="chip">모두</span><div style="flex-grow: 1;"></div>
+              <dc-import name="Help" heading="S19-03 조건" body="트리거가 일어났을 때 이 조건을 모두 만족해야 동작합니다." detail="카메라 범위는 지역 트리 단위(하위 포함)로 고릅니다. 객체 분류는 카메라 분석(Profile M)이 보낸 값입니다. 억제 = 같은 카메라에서 정한 시간 안에 반복되면 알람 하나로 묶음(×N). 무장 상태는 관제석에서 켜는 모드(예: 야간 경계)입니다." side="left" hint-size="18px,18px"></dc-import>
+            </div>
+            <div style="padding: 10px 12px; display: flex; flex-direction: column; gap: 7px; font-size: 12.5px;">
+              <sc-for list="{{conds}}" as="cd" hint-placeholder-count="6">
+                <div style="display: flex; gap: 12px;"><span class="mut" style="width: 44px; flex-shrink: 0;">{{cd.k}}</span><span style="min-width: 0;">{{cd.v}}</span></div>
+              </sc-for>
+            </div>
+          </div>
+          <div style="flex: 0 0 18px; display: flex; align-items: center; justify-content: center; color: var(--tx4);" aria-hidden="true">→</div>
+          <div style="flex: 1 1 290px; background: var(--pn); border: 1px solid var(--ln); border-radius: 8px; display: flex; flex-direction: column;">
+            <div class="ph"><span>동작</span><span class="chip">순서대로</span><div style="flex-grow: 1;"></div>
+              <dc-import name="Help" heading="S19-04 동작" body="조건을 만족하면 위에서부터 차례로 실행합니다." detail="알람 콘솔(S16) · 이벤트 녹화 · PTZ 프리셋 · 릴레이 출력 · 화면 레이아웃 · 웹훅 · 메일/SMS. 화면 전환은 관제석의 알람 모니터로, 없으면 주 창 팝업으로 갑니다. 하나가 실패해도 나머지는 계속 실행하고, 실패는 상태 화면(S18)과 감사 로그에 남습니다." side="left" hint-size="18px,18px"></dc-import>
+            </div>
+            <div style="padding: 10px 12px; display: flex; flex-direction: column; gap: 5px;">
+              <sc-for list="{{actions}}" as="ac" hint-placeholder-count="7">
+                <div style="display: flex; gap: 8px; align-items: center; border: 1px solid var(--ln); border-radius: 6px; padding: 5px 6px 5px 8px;">
+                  <span class="mono" style="color: var(--tx4); font-size: 11px;">{{ac.n}}</span>
+                  <span style="flex-grow: 1; min-width: 0;">{{ac.t}}</span>
+                  <span class="mut" style="font-size: 11.5px; text-align: right;">{{ac.d}}</span>
+                  <button onClick="{{ac.remove}}" class="b g i" aria-label="{{ac.aria}}" title="빼기" style="width: 24px; height: 24px;">✕</button>
+                </div>
+              </sc-for>
+              <button class="b g s" style="align-self: flex-start; color: var(--ac);">+ 동작</button>
+            </div>
+          </div>
+        </div>
+
+        <sc-if value="{{testOpen}}" hint-placeholder-val="{{false}}">
+          <div style="background: var(--pn); border: 1px solid var(--ac); border-radius: 8px; display: flex; flex-direction: column;">
+            <div class="ph"><span>시험 실행</span>
+              <div class="seg" role="group" aria-label="시험 방식" style="font-weight: 400;">
+                <button onClick="{{modeMock}}" class="{{mockCls}}">모의</button>
+                <button onClick="{{modeReal}}" class="{{realCls}}">실제 출력 포함</button>
+              </div>
+              <div style="flex-grow: 1;"></div>
+              <dc-import name="Help" heading="S19-05 시험 실행" body="가상 이벤트를 넣어 조건을 하나씩 검사하고, 동작은 보내지 않고 결과만 보여 줍니다." detail="모의 = 알람 · 릴레이 · 웹훅 · 메일을 실제로 보내지 않음. 실제 출력 포함 = 경광등 · 웹훅 · 메일이 실제로 나가므로 한 번 더 확인합니다. 무장 상태처럼 지금 꺼져 있는 조건은 시험에서만 통과로 보고 ▲ 로 표시합니다. 시험 결과는 감사 로그에 '시험' 으로 남습니다." side="left" hint-size="18px,18px"></dc-import>
+              <button onClick="{{closeTest}}" class="b g i" aria-label="시험 결과 닫기">✕</button>
+            </div>
+            <sc-if value="{{realAsk}}" hint-placeholder-val="{{false}}">
+              <div style="margin: 10px 12px 0; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--wl); border-radius: 6px; background: var(--wb);">
+                <span style="color: var(--evt); font-weight: 600;">▲ 경광등 · 웹훅 · 메일이 실제로 나갑니다</span>
+                <div style="flex-grow: 1;"></div>
+                <button onClick="{{realGo}}" class="b p">실제로 실행</button>
+                <button onClick="{{modeMock}}" class="b g">취소</button>
+              </div>
+            </sc-if>
+            <sc-if value="{{testRunning}}" hint-placeholder-val="{{false}}">
+              <div style="padding: 14px 12px; display: flex; gap: 8px; align-items: center;">
+                <svg class="spin" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true" style="color: var(--ac);"><path d="M12 3a9 9 0 1 1-9 9"></path></svg>
+                <span>실행 중…</span>
+              </div>
+            </sc-if>
+            <sc-if value="{{testDone}}" hint-placeholder-val="{{true}}">
+              <div style="padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px;">
+                <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;"><span class="mut" style="font-size: 12px;">가상 이벤트</span><span class="mono" style="font-size: 12px;">{{testEvent}}</span><span style="{{verdictStyle}}">{{verdict}}</span></div>
+                <div style="display: flex; gap: 12px; flex-wrap: wrap;">
+                  <div style="flex: 1 1 240px; display: flex; flex-direction: column; gap: 3px; font-size: 12.5px;">
+                    <sc-for list="{{testSteps}}" as="ts" hint-placeholder-count="7">
+                      <span style="display: flex; gap: 8px;"><span style="{{ts.symStyle}}">{{ts.sym}}</span><span style="flex-grow: 1;">{{ts.label}}</span><span class="mut" style="font-size: 11.5px;">{{ts.note}}</span></span>
+                    </sc-for>
+                  </div>
+                  <div style="flex: 1 1 240px; display: flex; flex-direction: column; gap: 3px; font-size: 12.5px;">
+                    <sc-for list="{{testActs}}" as="ta" hint-placeholder-count="7">
+                      <span style="display: flex; gap: 8px;"><span class="mono mut" style="font-size: 11px;">{{ta.n}}</span><span style="flex-grow: 1;">{{ta.t}}</span><span style="{{ta.tagStyle}}">{{ta.tag}}</span></span>
+                    </sc-for>
+                  </div>
+                </div>
+              </div>
+            </sc-if>
+          </div>
+        </sc-if>
+
+        <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap; background: var(--pn); border: 1px solid var(--ln); border-radius: 8px; padding: 10px 12px; font-size: 12.5px;">
+          <b>최근 7일</b>
+          <span>발동 <b class="mono">{{cur.fired}}</b></span>
+          <span>알람 <b class="mono">{{cur.alarms}}</b></span>
+          <span style="{{cur.falseStyle}}">{{cur.falseLabel}}</span>
+          <sc-if value="{{cur.warn}}" hint-placeholder-val="{{true}}"><a href="EventSearch.dc.html" style="font-size: 12px;">전후 비교</a></sc-if>
+          <dc-import name="Help" heading="S19-06 실행 통계 · 삭제" body="발동 = 트리거가 조건까지 통과한 횟수, 알람 = 억제로 묶은 뒤 콘솔에 올라간 건수입니다." detail="오경보율 = 알람 콘솔에서 오경보로 닫은 비율. 30% 를 넘으면 ▲ 로 표시합니다. [전후 비교]는 조건을 바꾸기 전후 같은 기간의 이벤트를 이벤트 검색(S6)으로 엽니다." side="left" up="{{yes}}" hint-size="18px,18px"></dc-import>
+          <div style="flex-grow: 1;"></div>
+          <button onClick="{{askDelete}}" class="b g" style="color: var(--rect);">규칙 삭제</button>
+        </div>
+      </div>
+    </sc-if>
+  </div>
+
+  <sc-if value="{{delOpen}}" hint-placeholder-val="{{false}}">
+    <div style="position: absolute; inset: 0; z-index: 80; display: flex; align-items: center; justify-content: center; background: var(--sh); padding: 16px;">
+      <div role="dialog" aria-modal="true" aria-label="규칙 삭제 확인" style="width: 100%; max-width: 420px; background: var(--pn); border: 1px solid var(--ln3); border-radius: 10px; box-shadow: 0 20px 48px var(--sh); padding: 18px; display: flex; flex-direction: column; gap: 12px;">
+        <b style="font-size: 15px;">규칙 삭제</b>
+        <span>'{{cur.name}}' 규칙을 삭제합니다.</span>
+        <div style="display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid var(--bl); border-radius: 6px; background: var(--bb); font-size: 12.5px;">
+          <span>최근 7일 발동 {{cur.fired}}회 · 대응 절차 1개 연결</span>
+          <span class="mut">지난 이벤트 · 알람 기록은 남습니다.</span>
+        </div>
+        <span class="mut" style="font-size: 12px;">잠시 멈추려면 삭제 대신 끄기를 쓰세요.</span>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <button onClick="{{doDelete}}" class="b p" style="background: var(--rec); border-color: var(--rec);">삭제</button>
+          <button onClick="{{offInstead}}" class="b">끄기만</button>
+          <div style="flex-grow: 1;"></div>
+          <button onClick="{{cancelDelete}}" class="b g">취소</button>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    const T = (label, topic) => ({ label, topic });
+    const A = (t, d) => ({ t, d });
+    this.state = {
+      theme: 'dark', sel: 'r1', del: false, test: 'idle', mode: 'mock', realAsk: false, save: 'saved', toast: '',
+      rules: [
+        { id: 'r1', name: '야간 주차장 침입', prio: 'hi', on: true, desc: '침입 · 라인 → 알람 · 프리셋 · 릴레이', fired: 212, alarms: 74, falses: 31,
+          ev: '주차 BulletCam7 · 침입 · 사람 · 4초 · 23:10',
+          triggers: [T('침입 감지', 'tns1:RuleEngine/FieldDetector/ObjectsInside'), T('라인 통과 — 방향 A→B', 'tns1:RuleEngine/LineDetector/Crossed')],
+          conds: [['카메라', '주차장 (하위 포함 14대)'], ['시간', '매일 22:00 ~ 06:00 · 공휴일 종일'], ['객체', '사람'], ['지속', '3초 이상'], ['억제', '같은 카메라 60초 묶음'], ['무장', '야간 경계 모드일 때']],
+          actions: [A('알람 콘솔 ◆ 심각', 'S16'), A('이벤트 녹화 + 클립', '−5초 · +30초'), A('정문 PTZ-01 프리셋 2', '30초 후 홈'), A('릴레이 1 — 경광등', '10초'), A('알람 모니터 화면 전환', '없으면 주 창 팝업'), A('웹훅 → 통합관제', '재시도 3회'), A('메일 · SMS 당직자', '5분 미처리 시')] },
+        { id: 'r2', name: '비상벨', prio: 'mid', on: true, desc: 'IO 입력 1 → 팝업 · PTZ 프리셋 · 녹화', fired: 6, alarms: 6, falses: 1,
+          ev: 'BulletCam1 · IO 입력 1 · 02:35',
+          triggers: [T('IO 입력 1', 'tns1:Device/Trigger/DigitalInput')],
+          conds: [['카메라', 'BulletCam1 · 101호'], ['시간', '항상'], ['억제', '10초 묶음']],
+          actions: [A('알람 콘솔 ▲ 높음', 'S16'), A('정문 PTZ-01 프리셋 3', '경비실'), A('이벤트 녹화 + 클립', '−10초 · +60초')] },
+        { id: 'r3', name: '카메라 가림 · 각도 변경', prio: 'mid', on: true, desc: '탬퍼 → 알람 · 메일 시설팀', fired: 3, alarms: 3, falses: 0,
+          ev: '지하 DomeCam8 · 탬퍼 · 6초',
+          triggers: [T('탬퍼 · 장면 변경', 'tns1:VideoSource/GlobalSceneChange/ImagingService')],
+          conds: [['카메라', '전체 48대'], ['지속', '5초 이상']],
+          actions: [A('알람 콘솔 ▲ 높음', 'S16'), A('메일 시설팀', 'facility@')] },
+        { id: 'r4', name: '녹화 공백 30초', prio: 'hi', on: true, desc: '녹화 실패 · 끊김 → 알람 · SMS 당직', fired: 9, alarms: 4, falses: 0,
+          ev: '후문 BulletCam9 · 끊김 · 35초',
+          triggers: [T('녹화 실패', '서버 이벤트'), T('카메라 끊김', '서버 이벤트')],
+          conds: [['카메라', '전체 48대'], ['지속', '30초 이상']],
+          actions: [A('알람 콘솔 ◆ 심각', 'S16'), A('SMS 당직자', '즉시')] },
+        { id: 'r5', name: '관리자 로그인 실패 3회', prio: 'hi', on: true, desc: '로그인 실패 → 감사 경보 · 메일 보안관리자', fired: 1, alarms: 1, falses: 0,
+          ev: 'admin · 10.0.20.41 · 3회',
+          triggers: [T('로그인 실패', '서버 이벤트')],
+          conds: [['계정', '관리자 역할'], ['횟수', '10분 안 3회']],
+          actions: [A('감사 경보', 'S20'), A('메일 보안관리자', 'security@')] },
+        { id: 'r6', name: '주말 로비 모션', prio: 'lo', on: false, desc: '모션 → 이벤트 녹화만', fired: 0, alarms: 0, falses: 0,
+          ev: '로비 DomeCam1 · 모션 · 토 14:00',
+          triggers: [T('모션 감지', 'tns1:VideoSource/MotionAlarm')],
+          conds: [['카메라', '로비 DomeCam1 · 2'], ['시간', '토 · 일 종일']],
+          actions: [A('이벤트 녹화만', '−5초 · +10초')] }
+      ]
+    };
+  }
+  patchRule(id, fn) {
+    const rules = this.state.rules.map((r) => (r.id === id ? fn(Object.assign({}, r)) : r));
+    this.setState({ rules, save: 'dirty' });
+  }
+  renderVals() {
+    const s = this.state;
+    const P = { hi: { sym: '◆', label: '◆ 심각', col: 'var(--rect)' }, mid: { sym: '▲', label: '▲ 높음', col: 'var(--evt)' }, lo: { sym: '●', label: '● 보통', col: 'var(--ac)' } };
+    const rules = s.rules.map((r) => {
+      const sel = r.id === s.sel;
+      return {
+        name: r.name, desc: r.desc, prioSym: P[r.prio].sym, onLabel: r.on ? '● 사용' : '○ 꺼짐',
+        prioStyle: 'font-size: 11px; color: ' + P[r.prio].col + ';',
+        onStyle: 'font-size: 11px; white-space: nowrap; color: ' + (r.on ? 'var(--okt)' : 'var(--tx4)') + ';',
+        row: 'display: flex; flex-direction: column; gap: 3px; width: 100%; text-align: left; font-family: inherit; color: ' + (r.on ? 'var(--tx)' : 'var(--tx3)') + '; cursor: pointer; padding: 9px 12px; border: 0; border-bottom: 1px solid var(--ln); background: ' + (sel ? 'var(--sel)' : 'transparent') + ';' + (sel ? ' box-shadow: inset 3px 0 0 var(--ac);' : ''),
+        pick: () => this.setState({ sel: r.id, test: 'idle', realAsk: false })
+      };
+    });
+    const r = s.rules.find((x) => x.id === s.sel) || s.rules[0] || null;
+    const id = r ? r.id : '';
+    const rate = r && r.alarms ? Math.round((r.falses / r.alarms) * 100) : 0;
+    const warn = rate > 30;
+    const cur = r ? {
+      name: r.name, prioText: P[r.prio].label, pressed: r.on ? 'true' : 'false',
+      onBtn: r.on ? '● 사용' : '○ 꺼짐', onCls: 'b' + (r.on ? ' on' : ''),
+      fired: r.fired, alarms: r.alarms, warn,
+      falseLabel: (warn ? '▲ ' : '') + '오경보 ' + r.falses + ' (' + rate + '%)',
+      falseStyle: warn ? 'color: var(--evt); font-weight: 600;' : ''
+    } : {};
+    const triggers = r ? r.triggers.map((t, i) => ({
+      label: t.label, topic: t.topic, aria: t.label + ' 트리거 빼기',
+      remove: () => this.patchRule(id, (x) => { x.triggers = x.triggers.filter((_, j) => j !== i); return x; })
+    })) : [];
+    const conds = r ? r.conds.map(([k, v]) => ({ k, v })) : [];
+    const actions = r ? r.actions.map((a, i) => ({
+      n: String(i + 1), t: a.t, d: a.d, aria: a.t + ' 동작 빼기',
+      remove: () => this.patchRule(id, (x) => { x.actions = x.actions.filter((_, j) => j !== i); return x; })
+    })) : [];
+    const real = s.mode === 'real' && !s.realAsk;
+    const steps = r ? [{ sym: '✓', label: '트리거 일치', note: r.triggers[0] ? r.triggers[0].label : '—', ok: true }].concat(r.conds.map(([k, v]) => {
+      const armed = k === '무장';
+      return { sym: armed ? '▲' : '✓', label: k, note: armed ? '지금 꺼짐 · 시험에서만 통과' : v, ok: !armed };
+    })) : [];
+    const testSteps = steps.map((t) => ({ sym: t.sym, label: t.label, note: t.note, symStyle: 'width: 14px; font-weight: 600; color: ' + (t.ok ? 'var(--okt)' : 'var(--evt)') + ';' }));
+    const testActs = r ? r.actions.map((a, i) => ({
+      n: String(i + 1), t: a.t, tag: real ? '실행함' : '모의',
+      tagStyle: 'font-size: 11px; border-radius: 999px; padding: 0 7px; border: 1px solid ' + (real ? 'var(--wl)' : 'var(--ln2)') + '; color: ' + (real ? 'var(--evt)' : 'var(--tx3)') + ';'
+    })) : [];
+    const runT = () => {
+      this.setState({ test: 'running' });
+      if (this._t) clearTimeout(this._t);
+      this._t = setTimeout(() => this.setState({ test: 'done' }), 1000);
+    };
+    const saveMap = { saved: ['저장됨 14:20', 'var(--tx3)'], dirty: ['● 저장 안 됨', 'var(--evt)'], just: ['✓ 저장됨 14:32', 'var(--okt)'] };
+    return {
+      themeClass: 'th-' + s.theme, theme: s.theme, setTheme: (t) => this.setState({ theme: t }), yes: true,
+      rules, cur, triggers, conds, actions, testSteps, testActs,
+      prios: ['hi', 'mid', 'lo'].map((k) => ({ label: P[k].label, cls: r && r.prio === k ? 'on' : '', pick: () => this.patchRule(id, (x) => { x.prio = k; return x; }) })),
+      ruleCount: s.rules.length, noRules: s.rules.length === 0, hasRule: !!r,
+      saveLabel: saveMap[s.save][0], saveStyle: 'font-size: 12px; color: ' + saveMap[s.save][1] + ';',
+      save: () => this.setState({ save: 'just' }),
+      toggleOn: () => this.patchRule(id, (x) => { x.on = !x.on; return x; }),
+      testOpen: s.test !== 'idle', testRunning: s.test === 'running', testDone: s.test === 'done',
+      runTest: runT, closeTest: () => this.setState({ test: 'idle', realAsk: false }),
+      mockCls: s.mode === 'mock' ? 'on' : '', realCls: s.mode === 'real' ? 'on' : '',
+      modeMock: () => this.setState({ mode: 'mock', realAsk: false }),
+      modeReal: () => this.setState({ mode: 'real', realAsk: true }),
+      realAsk: s.realAsk, realGo: () => { this.setState({ realAsk: false }); runT(); },
+      testEvent: r ? r.ev : '',
+      verdict: r && r.conds.some(([k]) => k === '무장') ? '▲ 통과(무장 조건 제외)' : '✓ 통과',
+      verdictStyle: 'font-size: 12px; font-weight: 600; color: ' + (r && r.conds.some(([k]) => k === '무장') ? 'var(--evt)' : 'var(--okt)') + ';',
+      delOpen: s.del, askDelete: () => this.setState({ del: true }), cancelDelete: () => this.setState({ del: false }),
+      offInstead: () => { this.patchRule(id, (x) => { x.on = false; return x; }); this.setState({ del: false, toast: r.name + ' 꺼짐 · 저장하면 적용' }); },
+      doDelete: () => {
+        const rest = s.rules.filter((x) => x.id !== id);
+        this.setState({ rules: rest, sel: rest.length ? rest[0].id : '', del: false, test: 'idle', toast: r.name + ' 삭제됨 · 감사 로그 기록' });
+      },
+      hasToast: !!s.toast, toast: s.toast, closeToast: () => this.setState({ toast: '' })
+    };
+  }
+}
+</script>
+</body>
+</html>

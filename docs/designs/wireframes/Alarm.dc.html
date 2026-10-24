@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>S16 알람 콘솔</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.th-dark{--bg:#0B0E12;--ch:#080A0D;--pn:#12161C;--tb:#161B22;--rs:#1C2530;--ln:#232A34;--ln2:#2C3440;--ln3:#5E6A7B;--tx:#E7EBF0;--tx2:#C5CDD8;--tx3:#A3ADBA;--tx4:#87919F;--ac:#4D9BFF;--acb:#1E3A5F;--act:#FFFFFF;--inv:#08111E;--sel:#1B2533;--rec:#FF5B52;--rect:#FF8A82;--ev:#FFA53D;--evt:#FFC27A;--ok:#36D399;--okt:#8CF0C4;--okb:#123326;--wb:#2B2010;--wl:#7A5320;--bb:#2A1515;--bl:#6A2E2E;--pu:#B48CFF;--sh:rgba(0,0,0,0.55);--lane:#4A7DB8;--laneev:#E8912D;--hatch1:#161B22;--hatch2:#1C222B}
+.th-light{--bg:#EDF0F4;--ch:#FFFFFF;--pn:#FFFFFF;--tb:#F6F8FA;--rs:#EEF2F6;--ln:#DDE3E9;--ln2:#CBD3DB;--ln3:#808B97;--tx:#15202B;--tx2:#34424F;--tx3:#55626F;--tx4:#5F6B78;--ac:#1A66D1;--acb:#DCE9FB;--act:#0B3D91;--inv:#FFFFFF;--sel:#E6EFFC;--rec:#D93A32;--rect:#C0362F;--ev:#BD7010;--evt:#9A5800;--ok:#1A8F59;--okt:#12704A;--okb:#E3F6EC;--wb:#FFF4E0;--wl:#E9B66B;--bb:#FDECEC;--bl:#EBA3A0;--pu:#7C4DDB;--sh:rgba(16,24,40,0.18);--lane:#2F6BC4;--laneev:#C2661C;--hatch1:#EEF2F6;--hatch2:#DDE3E9}
+.b{font-family:inherit;font-size:12.5px;border:1px solid var(--ln2);background:var(--pn);color:var(--tx);border-radius:6px;padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;box-sizing:border-box}
+.b.p{background:var(--ac);border-color:var(--ac);color:var(--inv);font-weight:600}
+.b.on{background:var(--acb);border-color:var(--ac);color:var(--act);font-weight:600}
+.b.g{border-color:transparent;background:transparent;color:var(--tx2)}
+.b.i{padding:0;width:30px;height:30px;justify-content:center}
+.b.s{padding:4px 8px;font-size:12px}
+.in{font-family:inherit;font-size:13px;background:var(--bg);color:var(--tx);border:1px solid var(--ln3);border-radius:6px;padding:7px 9px;box-sizing:border-box}
+.ph{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ln);font-weight:600}
+.mut{color:var(--tx3)}
+.chip{font-size:11.5px;border:1px solid var(--ln2);border-radius:999px;padding:2px 9px;color:var(--tx2)}
+.chip.on{background:var(--acb);border-color:var(--ac);color:var(--act)}
+.seg{display:flex;background:var(--bg);border:1px solid var(--ln2);border-radius:7px;padding:2px;gap:2px}
+.seg>*{font-family:inherit;font-size:12.5px;border:0;border-radius:5px;padding:5px 12px;background:transparent;color:var(--tx3);cursor:pointer;flex-grow:1}
+.seg>.on{background:var(--acb);color:var(--act);font-weight:600}
+.mono{font-family:'IBM Plex Mono',monospace}
+a{color:var(--ac)}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+</style>
+</helmet>
+<div class="{{themeClass}}" style="width: 100%; min-height: 900px; display: flex; flex-direction: column; background: var(--bg); color: var(--tx); font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; font-size: 13px;">
+  <dc-import name="AppBar" theme="{{theme}}" on-theme="{{setTheme}}" active="search" hint-size="100%,72px"></dc-import>
+
+  <div style="display: flex; align-items: center; gap: 10px; padding: 6px 12px; background: var(--bb); border-bottom: 1px solid var(--bl); flex-wrap: wrap;">
+    <b style="font-size: 14px;"><span style="color: var(--rect);">◆</span> 알람 콘솔</b>
+    <span class="chip" style="color: var(--rect); border-color: var(--bl);">대기 {{pendingN}}</span>
+    <span class="chip">내 담당 {{mineN}}</span>
+    <span class="chip">오늘 처리 {{todayN}}</span>
+    <span class="chip" style="color: var(--okt); border-color: var(--ln2);">● 실시간 수신</span>
+    <dc-import name="Help" heading="S16-00 머리 · 알람 콘솔" body="규칙이 알람으로 올린 건만 여기 모입니다. 담당을 잡고, 조치 메모를 남겨 닫습니다." detail="실시간 수신이 끊기면 이 줄이 '○ 수신 중단 n초' 로 바뀌고 대기열은 마지막 상태로 멈춥니다. 서버 전환 중에는 '전환 중' 을 띄우고 담당 · 메모는 자동 재로그인 후 다시 보냅니다. 단축키: 조치 완료 F9 · 오경보 F10 · 다음 알람 F12." hint-size="18px,18px"></dc-import>
+    <div style="flex-grow: 1;"></div>
+    <span class="chip">순환 멈춤</span>
+    <dc-import name="Help" heading="순환 재개 조건" body="알람이 오면 라이브 탭 순환이 멈춥니다. 미처리 심각 알람이 하나라도 있으면 다시 돌지 않습니다." detail="심각 알람이 모두 닫힌 뒤 30초 동안 입력이 없으면 순환을 재개합니다(S2-06). 높음 · 보통 알람은 순환을 막지 않습니다." side="left" hint-size="18px,18px"></dc-import>
+    <button onClick="{{toggleSound}}" class="b g i" aria-label="{{soundAria}}" title="{{soundAria}}">
+      <sc-if value="{{soundOn}}" hint-placeholder-val="{{true}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z"></path><path d="M16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12"></path></svg></sc-if>
+      <sc-if value="{{soundOff}}" hint-placeholder-val="{{false}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z"></path><path d="M17 9l5 6M22 9l-5 6"></path></svg></sc-if>
+    </button>
+    <a href="Main.dc.html" class="b">라이브로</a>
+  </div>
+
+  <sc-if value="{{hasToast}}" hint-placeholder-val="{{false}}">
+    <div role="status" style="display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--okb); border-bottom: 1px solid var(--ln); color: var(--okt); font-size: 12.5px;">
+      <span>✓ {{toast}}</span><div style="flex-grow: 1;"></div>
+      <button onClick="{{closeToast}}" class="b g s" aria-label="알림 닫기">✕</button>
+    </div>
+  </sc-if>
+
+  <div style="display: flex; flex-wrap: wrap; flex-grow: 1; min-height: 0;">
+    <div style="flex: 1 1 280px; max-width: 320px; min-width: 250px; background: var(--pn); border-right: 1px solid var(--ln); display: flex; flex-direction: column;">
+      <div class="ph"><span>대기열</span><span class="mut" style="font-weight: 400; font-size: 12px;">{{pendingN}}</span><div style="flex-grow: 1;"></div>
+        <dc-import name="Help" heading="S16-01 알람 대기열" body="심각도 → 오래된 순으로 정렬됩니다. 같은 카메라 · 같은 유형이 60초 안에 반복되면 한 줄로 묶습니다(×N)." detail="2분 안에 아무도 담당하지 않으면 상위 근무자에게 자동 상위 보고되고 ⇧ 표시가 붙습니다. ◆ 심각 · ▲ 높음 · ● 보통. 다른 사람이 담당 중인 알람은 담당자 이름이 보이고, 가져오려면 [가져오기]로 넘겨받습니다(감사 기록)." side="left" hint-size="18px,18px"></dc-import>
+      </div>
+      <div style="flex-grow: 1; overflow: auto;">
+        <sc-for list="{{queue}}" as="q" hint-placeholder-count="5">
+          <button onClick="{{q.pick}}" aria-label="{{q.aria}}" style="{{q.row}}">
+            <span style="{{q.bar}}"></span>
+            <span style="flex-grow: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px;">
+              <span style="display: flex; gap: 6px; align-items: baseline;"><span style="{{q.sevStyle}}">{{q.sym}} {{q.sev}}</span><b style="font-size: 12.5px;">{{q.type}}</b><span style="{{q.escStyle}}">{{q.esc}}</span></span>
+              <span style="font-size: 12px; color: var(--tx2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{q.cam}}</span>
+              <span class="mono" style="font-size: 11.5px; color: var(--tx3);">{{q.time}} · {{q.wait}}</span>
+            </span>
+            <span style="{{q.ownerStyle}}">{{q.owner}}</span>
+          </button>
+        </sc-for>
+        <sc-if value="{{queueEmpty}}" hint-placeholder-val="{{false}}">
+          <div style="padding: 28px 16px; display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center;">
+            <span style="color: var(--okt); font-size: 20px;">✓</span>
+            <b>처리 대기 알람 없음</b>
+            <span class="mut" style="font-size: 12px;">오늘 처리 {{todayN}}</span>
+          </div>
+        </sc-if>
+      </div>
+    </div>
+
+    <div style="flex: 999 1 600px; min-width: 0; padding: 12px 14px; display: flex; flex-direction: column; gap: 12px;">
+      <sc-if value="{{queueEmpty}}" hint-placeholder-val="{{false}}">
+        <div style="flex-grow: 1; min-height: 360px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; border: 1px dashed var(--ln3); border-radius: 8px; background: var(--pn); text-align: center; padding: 24px;">
+          <b style="font-size: 15px;">모든 알람을 처리했습니다</b>
+          <span class="mut">새 알람이 오면 이 자리에 바로 열립니다.</span>
+          <div style="display: flex; gap: 8px;"><a href="Main.dc.html" class="b p">라이브로</a><a href="EventSearch.dc.html" class="b">처리 내역 검색</a></div>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{hasSel}}" hint-placeholder-val="{{true}}">
+        <div style="display: flex; flex-direction: column; gap: 12px;">
+          <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+            <span style="{{a.sevChip}}">{{a.sym}} {{a.sev}}</span>
+            <b style="font-size: 15px;">{{a.type}} · {{a.camName}}</b>
+            <span class="mut mono" style="font-size: 12px;">{{a.id}}</span>
+            <span class="mut" style="font-size: 12px;">{{a.meta}}</span>
+            <div style="flex-grow: 1;"></div>
+            <sc-if value="{{a.canClaim}}" hint-placeholder-val="{{false}}"><button onClick="{{claim}}" class="b p">담당하기</button></sc-if>
+            <sc-if value="{{a.otherOwner}}" hint-placeholder-val="{{false}}"><span class="mut" style="font-size: 12px;">{{a.owner}} 처리 중</span><button onClick="{{claim}}" class="b">가져오기</button></sc-if>
+            <sc-if value="{{a.mine}}" hint-placeholder-val="{{true}}"><span class="chip on">내 담당</span></sc-if>
+          </div>
+
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 8px;">
+            <div style="position: relative; aspect-ratio: 16 / 9; background: #0E1218; border: 3px double #FF5B52; border-radius: 4px; overflow: hidden;">
+              <svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" style="position: absolute; inset: 0; width: 100%; height: 100%;" aria-hidden="true">
+                <rect width="320" height="180" fill="#0E1318"></rect><rect y="56" width="320" height="124" fill="#12181F"></rect>
+                <path d="M20 180L96 56M80 180L136 56M140 180L176 56M200 180L216 56M260 180L256 56M320 180L296 56" stroke="#253040" stroke-width="1.2"></path>
+                <path d="M0 70L320 62" stroke="#5C6573" stroke-width="2" stroke-dasharray="3 3"></path>
+                <rect x="186" y="74" width="56" height="74" fill="none" stroke="#FF5B52" stroke-width="3"></rect><circle cx="214" cy="92" r="7" fill="#3A4656"></circle><rect x="207" y="99" width="14" height="30" rx="3" fill="#3A4656"></rect>
+              </svg>
+              <span style="position: absolute; left: 8px; top: 8px; display: flex; gap: 6px; align-items: center; background: rgba(8,11,15,0.82); color: #E7EBF0; padding: 2px 8px; border-radius: 3px; font-size: 12px;"><span style="color: #FF8A82; font-weight: 600;">{{a.sym}} {{a.sev}}</span>이벤트 재생 · −5초 반복</span>
+              <span style="position: absolute; left: 8px; bottom: 6px; font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: #E7EBF0; text-shadow: 0 1px 2px #000;">{{a.replayTime}} ▶</span>
+            </div>
+            <div style="position: relative; aspect-ratio: 16 / 9; background: #0E1218; border: 1px solid #1E252E; border-radius: 4px; overflow: hidden;">
+              <svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" style="position: absolute; inset: 0; width: 100%; height: 100%;" aria-hidden="true">
+                <rect width="320" height="180" fill="#0E1318"></rect><rect y="56" width="320" height="124" fill="#12181F"></rect>
+                <path d="M20 180L96 56M80 180L136 56M140 180L176 56M200 180L216 56M260 180L256 56M320 180L296 56" stroke="#253040" stroke-width="1.2"></path>
+                <circle cx="{{liveX}}" cy="96" r="7" fill="#3A4656"></circle><rect x="{{liveBodyX}}" y="103" width="14" height="30" rx="3" fill="#3A4656"></rect>
+              </svg>
+              <span style="position: absolute; left: 0; top: 0; right: 0; display: flex; gap: 8px; align-items: center; padding: 5px 8px; background: rgba(8,11,15,0.82); color: #E7EBF0; font-size: 12px;"><b style="flex-grow: 1;">라이브 · {{liveCam}}</b><span style="color: #FF8A82; font-weight: 600;">● REC</span></span>
+              <span style="position: absolute; left: 8px; bottom: 6px; font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: #E7EBF0; text-shadow: 0 1px 2px #000;">02:42:30</span>
+            </div>
+          </div>
+          <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+            <span class="mut" style="font-size: 12px;">인접 카메라</span>
+            <sc-for list="{{nearby}}" as="nb" hint-placeholder-count="3"><button onClick="{{nb.pick}}" class="{{nb.cls}}">{{nb.label}}</button></sc-for>
+            <dc-import name="Help" heading="S16-02 알람 영상" body="왼쪽은 이벤트 5초 전부터 반복 재생, 오른쪽은 지금 라이브입니다. 인접 카메라를 누르면 라이브 칸만 바뀝니다." detail="인접 카메라는 E-map(S17) 배치와 규칙의 카메라 범위로 정합니다. ● REC 는 녹화 세그먼트가 최근에 실제로 닫혔을 때만 표시합니다." hint-size="18px,18px"></dc-import>
+          </div>
+
+          <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+            <div style="flex: 1 1 300px; background: var(--pn); border: 1px solid var(--ln); border-radius: 8px; display: flex; flex-direction: column;">
+              <div class="ph"><span>대응 절차</span><span class="mut" style="font-weight: 400; font-size: 12px;">{{sopDone}}</span><div style="flex-grow: 1;"></div>
+                <dc-import name="Help" heading="S16-03 대응 절차" body="규칙마다 정한 점검 목록입니다. 항목을 누르면 체크되고, 체크 내역은 조치 기록에 함께 남습니다." detail="절차는 이벤트 규칙(S19)에서 편집합니다. 전부 체크하지 않아도 닫을 수 있지만, 빠진 항목은 근무 일지에 표시됩니다." side="left" hint-size="18px,18px"></dc-import>
+              </div>
+              <div style="padding: 6px 8px 10px; display: flex; flex-direction: column;">
+                <sc-for list="{{sop}}" as="sp" hint-placeholder-count="5">
+                  <button onClick="{{sp.pick}}" role="checkbox" aria-checked="{{sp.checked}}" style="{{sp.style}}"><span style="{{sp.boxStyle}}">{{sp.box}}</span><span>{{sp.label}}</span></button>
+                </sc-for>
+              </div>
+            </div>
+
+            <div style="flex: 1 1 300px; background: var(--pn); border: 1px solid var(--ln); border-radius: 8px; display: flex; flex-direction: column;">
+              <div class="ph"><span>처리</span><div style="flex-grow: 1;"></div>
+                <dc-import name="Help" heading="S16-04 처리" body="조치 메모를 남겨야 닫을 수 있습니다. 라이브 이벤트 패널 · 이벤트 검색의 [확인]도 알람이면 같은 메모 창을 엽니다." detail="조치 완료 F9 · 오경보 F10 · 다음 알람 F12. 오경보는 규칙의 오경보율에 반영되므로 한 번 더 묻습니다. 상위 보고는 상위 근무자에게 넘기고 내 담당은 유지합니다. 담당자 · 메모 · 시각은 감사 로그와 근무 일지로 갑니다." side="left" hint-size="18px,18px"></dc-import>
+              </div>
+              <sc-if value="{{a.locked}}" hint-placeholder-val="{{false}}">
+                <div style="padding: 16px 12px; color: var(--tx3); font-size: 12.5px;">담당한 뒤 처리할 수 있습니다.</div>
+              </sc-if>
+              <sc-if value="{{a.mine}}" hint-placeholder-val="{{true}}">
+                <div style="padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px;">
+                  <span style="display: flex; gap: 6px; align-items: center; font-size: 12px;"><label for="al-memo" style="color: var(--tx2);">조치 메모</label><span style="color: var(--rect); font-size: 11.5px;">필수</span></span>
+                  <textarea id="al-memo" class="in" rows="2" placeholder="예: 순찰조 출동, 현장 확인" style="{{memoStyle}}">{{memoText}}</textarea>
+                  <sc-if value="{{memoErr}}" hint-placeholder-val="{{false}}"><span role="alert" style="color: var(--rect); font-size: 12px;">✕ 조치 메모를 입력해야 닫을 수 있습니다</span></sc-if>
+                  <div style="display: flex; gap: 4px; flex-wrap: wrap;">
+                    <sc-for list="{{quick}}" as="qk" hint-placeholder-count="3"><button onClick="{{qk.pick}}" class="b s">{{qk.label}}</button></sc-for>
+                  </div>
+                  <sc-if value="{{falseConfirm}}" hint-placeholder-val="{{false}}">
+                    <div style="display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--wl); border-radius: 6px; background: var(--wb);">
+                      <span style="color: var(--evt); font-weight: 600;">▲ 오경보로 닫을까요?</span>
+                      <span style="font-size: 12px; color: var(--tx2);">규칙 오경보율에 반영됩니다.</span>
+                      <div style="display: flex; gap: 6px;"><button onClick="{{doFalse}}" class="b p">오경보로 닫기</button><button onClick="{{cancelFalse}}" class="b g">취소</button></div>
+                    </div>
+                  </sc-if>
+                  <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                    <button onClick="{{resolve}}" class="b p" title="조치 완료 (F9)">조치 완료</button>
+                    <button onClick="{{askFalse}}" class="b" title="오경보 (F10)">오경보</button>
+                    <button onClick="{{escalate}}" class="b">상위 보고</button>
+                    <div style="flex-grow: 1;"></div>
+                    <button onClick="{{next}}" class="b g" title="다음 알람 (F12)">다음 알람</button>
+                  </div>
+                </div>
+              </sc-if>
+            </div>
+          </div>
+        </div>
+      </sc-if>
+    </div>
+
+    <div style="flex: 1 1 280px; max-width: 320px; min-width: 260px; background: var(--pn); border-left: 1px solid var(--ln); display: flex; flex-direction: column;">
+      <div class="ph"><span>알람 화면</span><div style="flex-grow: 1;"></div>
+        <dc-import name="Help" heading="S16-05 알람 화면 전환" body="심각 알람이 오면 지정한 알람 모니터에 알람 화면을 띄웁니다. 알람 모니터가 없으면 주 창 위에 팝업으로 띄웁니다." detail="원래 화면은 덮어쓰지 않고 그 위에 임시 레이어로 띄우며, 알람을 닫으면 원래 화면(분리 창 · 순환 포함)으로 돌아갑니다. 알람 모니터는 관제석마다 모니터 배치(S3)에서 정합니다. 지정한 모니터가 빠지면 자동으로 주 창 팝업으로 바뀝니다." side="left" hint-size="18px,18px"></dc-import>
+      </div>
+      <div style="padding: 12px; display: flex; flex-direction: column; gap: 10px; border-bottom: 1px solid var(--ln);">
+        <span style="font-size: 12px; color: var(--tx2);">알람 모니터</span>
+        <div class="seg" role="group" aria-label="알람 모니터">
+          <button onClick="{{monSet}}" class="{{monCls}}">모니터 3</button>
+          <button onClick="{{monNone}}" class="{{noneCls}}">없음</button>
+        </div>
+        <div style="display: flex; gap: 10px; align-items: center;">
+          <svg width="96" height="48" viewBox="0 0 96 48" aria-hidden="true">
+            <rect x="1" y="6" width="44" height="30" rx="2" fill="var(--rs)" stroke="var(--ln3)"></rect>
+            <rect x="51" y="6" width="44" height="30" rx="2" fill="{{monFill}}" stroke="{{monStroke}}"></rect>
+            <rect x="9" y="12" width="28" height="18" rx="1.5" fill="var(--bb)" stroke="var(--rec)" opacity="{{popupOp}}"></rect>
+            <path d="M18 36v6M12 42h12M68 36v6M62 42h12" stroke="var(--ln3)"></path>
+          </svg>
+          <span style="font-size: 12px; line-height: 1.5;">{{monLabel}}</span>
+        </div>
+        <a href="MultiMonitor.dc.html" style="font-size: 12px;">모니터 배치</a>
+      </div>
+      <div style="padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--ln); font-size: 12px;">
+        <div style="display: flex; gap: 8px;"><span style="color: var(--rect); width: 56px;">◆ 심각</span><span>알람 화면 · 소리 반복</span></div>
+        <div style="display: flex; gap: 8px;"><span style="color: var(--evt); width: 56px;">▲ 높음</span><span>타일 테두리 · 배너</span></div>
+        <div style="display: flex; gap: 8px;"><span style="color: var(--ac); width: 56px;">● 보통</span><span>이벤트 패널</span></div>
+      </div>
+
+      <div class="ph" style="border-bottom: 0;"><span>교대 인계</span><div style="flex-grow: 1;"></div>
+        <dc-import name="Help" heading="S16-06 교대 인계" body="미처리 알람과 내 담당 알람을 다음 근무자에게 넘기고 인계 메모를 남깁니다." detail="담당 알람이 남은 채 로그아웃하려 하면 이 인계 창이 먼저 뜹니다. 인계하면 이 관제석은 조작 잠금이 되고(영상 · 알람은 계속 보임), 다음 근무자가 자기 계정으로 잠금을 풉니다. 인계 메모 · 넘긴 알람 목록은 감사 로그와 근무 일지에 남습니다." side="left" up="{{yes}}" hint-size="18px,18px"></dc-import>
+      </div>
+      <div style="padding: 0 12px 12px; display: flex; flex-direction: column; gap: 8px;">
+        <div style="display: flex; gap: 6px; flex-wrap: wrap;"><span class="chip">미처리 {{pendingN}}</span><span class="chip">내 담당 {{mineN}}</span></div>
+        <sc-if value="{{hoIdle}}" hint-placeholder-val="{{true}}">
+          <div style="display: flex; flex-direction: column; gap: 8px;">
+            <label for="ho-to" style="font-size: 12px; color: var(--tx2);">다음 근무자</label>
+            <select id="ho-to" class="in"><option>박야간 · 관제 2조</option><option>이주간 · 관제 1조</option></select>
+            <label for="ho-memo" style="font-size: 12px; color: var(--tx2);">인계 메모</label>
+            <textarea id="ho-memo" class="in" rows="2" style="resize: vertical;">후문 BulletCam9 끊김 — 시설팀 06시 점검 예정</textarea>
+            <button onClick="{{hoAsk}}" class="b p" style="justify-content: center;">인계</button>
+          </div>
+        </sc-if>
+        <sc-if value="{{hoConfirm}}" hint-placeholder-val="{{false}}">
+          <div style="display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--wl); border-radius: 6px; background: var(--wb);">
+            <span style="color: var(--evt); font-weight: 600;">▲ 박야간에게 인계할까요?</span>
+            <span style="font-size: 12px; color: var(--tx2);">내 담당 {{mineN}}건이 넘어가고 이 관제석은 조작 잠금됩니다.</span>
+            <div style="display: flex; gap: 6px;"><button onClick="{{hoDo}}" class="b p">인계 확정</button><button onClick="{{hoCancel}}" class="b g">취소</button></div>
+          </div>
+        </sc-if>
+        <sc-if value="{{hoDone}}" hint-placeholder-val="{{false}}">
+          <div style="display: flex; flex-direction: column; gap: 8px;">
+            <span style="color: var(--okt);">✓ 06:00 박야간에게 인계됨</span>
+            <button class="b" style="justify-content: center;">근무 일지 출력</button>
+          </div>
+        </sc-if>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = {
+      theme: 'dark', sel: 'a1', owners: { a1: '나', a4: '김관제' }, done: [], esc: { a3: true },
+      memos: { a1: '순찰조 2 출동, 02:44 현장 도착 — 외부인 귀가 조치' }, memoErr: false, falseAsk: false,
+      sops: { a1: [true, true, false, false, false] }, live: 0, mon: 'mon3', sound: true, ho: 'idle', toast: '', handled: 37
+    };
+  }
+  renderVals() {
+    const s = this.state;
+    const SEV = { 심각: { sym: '◆', col: 'var(--rect)', bar: 'var(--rec)' }, 높음: { sym: '▲', col: 'var(--evt)', bar: 'var(--ev)' }, 보통: { sym: '●', col: 'var(--ac)', bar: 'var(--ac)' } };
+    const all = [
+      { id: 'a1', no: 'AL-0231', sev: '심각', type: '침입 감지', cam: '주차 BulletCam7', place: '주차장 › 지상 A구역', time: '02:41:18', wait: '대기 1분 12초', meta: '02:41:18 · 영역 펜스 안쪽 · 사람 1', n: 1 },
+      { id: 'a2', no: 'AL-0232', sev: '심각', type: '녹화 공백', cam: '후문 BulletCam9', place: '외곽 › 후문', time: '02:40:55', wait: '대기 1분 35초', meta: '02:40:55 · 연결 끊김 30초 이상', n: 1 },
+      { id: 'a3', no: 'AL-0229', sev: '높음', type: '탬퍼링(가림)', cam: '지하 DomeCam8', place: '주차장 › 지하 B1', time: '02:39:02', wait: '대기 3분 28초', meta: '02:39:02 · 화면 80% 가림', n: 1 },
+      { id: 'a4', no: 'AL-0226', sev: '높음', type: '비상벨 IO 입력', cam: 'BulletCam1', place: '본관동 › 101호', time: '02:35:40', wait: '대기 6분 50초', meta: '02:35:40 · IO 입력 1 · 3회 묶음', n: 3 },
+      { id: 'a5', no: 'AL-0224', sev: '보통', type: '라인 통과', cam: '주차 BulletCam6', place: '주차장 › 지상 A구역', time: '02:33:12', wait: '대기 9분 18초', meta: '02:33:12 · 방향 A→B', n: 1 }
+    ];
+    const pending = all.filter((x) => !s.done.includes(x.id));
+    const cur = pending.find((x) => x.id === s.sel) || pending[0] || null;
+    const ownerOf = (x) => s.owners[x.id] || '';
+    const queue = pending.map((x) => {
+      const sel = cur && x.id === cur.id, own = ownerOf(x);
+      return {
+        sym: SEV[x.sev].sym, sev: x.sev, type: x.type + (x.n > 1 ? ' ×' + x.n : ''), cam: x.cam + ' · ' + x.place.split(' › ').pop(),
+        time: x.time, wait: x.wait, owner: own || '미배정', esc: s.esc[x.id] ? '⇧ 상위 보고' : '',
+        aria: x.sev + ' ' + x.type + ' ' + x.cam,
+        sevStyle: 'font-size: 11px; font-weight: 600; color: ' + SEV[x.sev].col + ';',
+        escStyle: 'font-size: 10.5px; color: var(--evt);',
+        ownerStyle: 'font-size: 11px; white-space: nowrap; color: ' + (own === '나' ? 'var(--act)' : own ? 'var(--tx2)' : 'var(--tx4)') + ';' + (own === '나' ? ' background: var(--acb); border-radius: 999px; padding: 1px 7px;' : ''),
+        bar: 'width: 3px; align-self: stretch; border-radius: 2px; flex-shrink: 0; background: ' + SEV[x.sev].bar + ';',
+        row: 'display: flex; gap: 10px; align-items: center; width: 100%; text-align: left; font-family: inherit; color: var(--tx); cursor: pointer; padding: 9px 12px; border: 0; border-bottom: 1px solid var(--ln); background: ' + (sel ? 'var(--sel)' : 'transparent') + ';' + (sel ? ' box-shadow: inset 3px 0 0 var(--ac);' : ''),
+        pick: () => this.setState({ sel: x.id, memoErr: false, falseAsk: false, live: 0 })
+      };
+    });
+    const own = cur ? ownerOf(cur) : '';
+    const a = cur ? {
+      id: cur.no, sev: cur.sev, sym: SEV[cur.sev].sym, type: cur.type, camName: cur.cam, meta: cur.place + ' · ' + cur.meta,
+      sevChip: 'font-size: 12px; font-weight: 600; border-radius: 999px; padding: 2px 10px; color: ' + SEV[cur.sev].col + '; border: 1px solid ' + (cur.sev === '심각' ? 'var(--bl)' : cur.sev === '높음' ? 'var(--wl)' : 'var(--ln2)') + '; background: ' + (cur.sev === '심각' ? 'var(--bb)' : cur.sev === '높음' ? 'var(--wb)' : 'transparent') + ';',
+      replayTime: (() => { const [h, m, sec] = cur.time.split(':').map(Number); const t = h * 3600 + m * 60 + sec - 5; const p = (v) => String(v).padStart(2, '0'); return p(Math.floor(t / 3600)) + ':' + p(Math.floor(t % 3600 / 60)) + ':' + p(t % 60) + '.000'; })(),
+      mine: own === '나', canClaim: !own, otherOwner: !!own && own !== '나', owner: own, locked: own !== '나'
+    } : {};
+    const id = cur ? cur.id : '';
+    const memo = s.memos[id] || '';
+    const sopDefs = {
+      a1: ['영상으로 사람 확인(오경보 아님)', '경비원 무전 호출 — 순찰조 2', '현장 도착 확인', '필요 시 112 신고 · 번호 기록', '북마크 + 증거 보존 잠금(S21)'],
+      a2: ['카메라 전원 · 네트워크 확인', '시설팀 호출', '대체 카메라로 구역 확인'],
+      a3: ['현재 화면 가림 확인', '순찰조 현장 확인', '각도 복구 후 기준 화면 저장'],
+      a4: ['통화 · 인터폰 확인', '순찰조 출동', '현장 조치 기록'],
+      a5: ['영상으로 대상 확인', '필요 시 순찰 요청']
+    };
+    const checks = s.sops[id] || [];
+    const sopList = cur ? sopDefs[id] : [];
+    const sop = sopList.map((label, i) => ({
+      label, checked: checks[i] ? 'true' : 'false', box: checks[i] ? '☑' : '☐',
+      boxStyle: 'font-size: 15px; line-height: 1; color: ' + (checks[i] ? 'var(--okt)' : 'var(--tx3)') + ';',
+      style: 'display: flex; gap: 8px; align-items: center; text-align: left; font-family: inherit; font-size: 12.5px; color: ' + (checks[i] ? 'var(--tx2)' : 'var(--tx)') + '; background: transparent; border: 0; border-radius: 5px; padding: 6px 4px; cursor: pointer;',
+      pick: () => { const n = Object.assign({}, s.sops); const arr = (n[id] || []).slice(); arr[i] = !arr[i]; n[id] = arr; this.setState({ sops: n }); }
+    }));
+    const quickDefs = { a1: ['현장 확인 · 이상 없음', '순찰조 출동', '112 신고'], a2: ['시설팀 점검 요청', '전원 재투입'], a3: ['순찰조 각도 복구', '이물 제거'], a4: ['인터폰 확인 · 오조작', '순찰조 출동'], a5: ['통행 확인 · 이상 없음'] };
+    const quick = (quickDefs[id] || []).map((label) => ({
+      label: '+ ' + label,
+      pick: () => { const m = Object.assign({}, s.memos); m[id] = (m[id] ? m[id] + ', ' : '') + label; this.setState({ memos: m, memoErr: false }); }
+    }));
+    const close = (msg) => {
+      const done = s.done.concat([id]);
+      const rest = all.filter((x) => !done.includes(x.id));
+      this.setState({ done, sel: rest.length ? rest[0].id : '', memoErr: false, falseAsk: false, toast: msg, handled: s.handled + 1 });
+    };
+    const mineN = pending.filter((x) => ownerOf(x) === '나').length;
+    const nearDefs = [['주차 BulletCam7', 250], ['지하 DomeCam8', 120], ['주차 BulletCam6', 70]];
+    const nearby = nearDefs.map(([label], i) => ({ label, cls: 'b s' + (s.live === i ? ' on' : ''), pick: () => this.setState({ live: i }) }));
+    const lx = nearDefs[s.live][1];
+    return {
+      themeClass: 'th-' + s.theme, theme: s.theme, setTheme: (t) => this.setState({ theme: t }), yes: true,
+      queue, a, sop, quick, nearby,
+      liveCam: nearDefs[s.live][0], liveX: lx, liveBodyX: lx - 7,
+      pendingN: pending.length, mineN, todayN: s.handled,
+      queueEmpty: pending.length === 0, hasSel: !!cur,
+      sopDone: checks.filter(Boolean).length + '/' + sopList.length,
+      memoText: memo, memoErr: s.memoErr, falseConfirm: s.falseAsk,
+      memoStyle: 'resize: vertical; border-color: ' + (s.memoErr ? 'var(--rec)' : 'var(--ln3)') + ';',
+      claim: () => { const o = Object.assign({}, s.owners); o[id] = '나'; this.setState({ owners: o }); },
+      resolve: () => { if (!memo) this.setState({ memoErr: true }); else close(cur.no + ' 조치 완료 · 기록됨'); },
+      askFalse: () => { if (!memo) this.setState({ memoErr: true }); else this.setState({ falseAsk: true }); },
+      doFalse: () => close(cur.no + ' 오경보로 닫음 · 기록됨'),
+      cancelFalse: () => this.setState({ falseAsk: false }),
+      escalate: () => { const e = Object.assign({}, s.esc); e[id] = true; this.setState({ esc: e, toast: cur.no + ' 상위 보고함 · 담당 유지' }); },
+      next: () => { const i = pending.findIndex((x) => x.id === id); const nx = pending[(i + 1) % pending.length]; this.setState({ sel: nx.id, memoErr: false, falseAsk: false, live: 0 }); },
+      hasToast: !!s.toast, toast: s.toast, closeToast: () => this.setState({ toast: '' }),
+      soundOn: s.sound, soundOff: !s.sound, soundAria: s.sound ? '알람 소리 켜짐' : '알람 소리 꺼짐',
+      toggleSound: () => this.setState({ sound: !s.sound }),
+      monCls: s.mon === 'mon3' ? 'on' : '', noneCls: s.mon === 'none' ? 'on' : '',
+      monSet: () => this.setState({ mon: 'mon3' }), monNone: () => this.setState({ mon: 'none' }),
+      popupOp: s.mon === 'none' ? '1' : '0',
+      monFill: s.mon === 'mon3' ? 'var(--bb)' : 'var(--rs)', monStroke: s.mon === 'mon3' ? 'var(--rec)' : 'var(--ln3)',
+      monLabel: s.mon === 'mon3' ? '모니터 3 · 관제석 2 에 임시 레이어' : '주 창 위 팝업',
+      hoIdle: s.ho === 'idle', hoConfirm: s.ho === 'confirm', hoDone: s.ho === 'done',
+      hoAsk: () => this.setState({ ho: 'confirm' }), hoCancel: () => this.setState({ ho: 'idle' }),
+      hoDo: () => this.setState({ ho: 'done', toast: '박야간에게 인계함 · 조작 잠금' })
+    };
+  }
+}
+</script>
+</body>
+</html>

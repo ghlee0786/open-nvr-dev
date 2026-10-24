@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>S9 기능 조사</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.th-dark{--bg:#0B0E12;--ch:#080A0D;--pn:#12161C;--tb:#161B22;--rs:#1C2530;--ln:#232A34;--ln2:#2C3440;--ln3:#5E6A7B;--tx:#E7EBF0;--tx2:#C5CDD8;--tx3:#A3ADBA;--tx4:#87919F;--ac:#4D9BFF;--acb:#1E3A5F;--act:#FFFFFF;--inv:#08111E;--sel:#1B2533;--rec:#FF5B52;--rect:#FF8A82;--ev:#FFA53D;--evt:#FFC27A;--ok:#36D399;--okt:#8CF0C4;--okb:#123326;--wb:#2B2010;--wl:#7A5320;--bb:#2A1515;--bl:#6A2E2E;--pu:#B48CFF;--sh:rgba(0,0,0,0.55);--lane:#4A7DB8;--laneev:#E8912D;--hatch1:#161B22;--hatch2:#1C222B}
+.th-light{--bg:#EDF0F4;--ch:#FFFFFF;--pn:#FFFFFF;--tb:#F6F8FA;--rs:#EEF2F6;--ln:#DDE3E9;--ln2:#CBD3DB;--ln3:#808B97;--tx:#15202B;--tx2:#34424F;--tx3:#55626F;--tx4:#5F6B78;--ac:#1A66D1;--acb:#DCE9FB;--act:#0B3D91;--inv:#FFFFFF;--sel:#E6EFFC;--rec:#D93A32;--rect:#C0362F;--ev:#BD7010;--evt:#9A5800;--ok:#1A8F59;--okt:#12704A;--okb:#E3F6EC;--wb:#FFF4E0;--wl:#E9B66B;--bb:#FDECEC;--bl:#EBA3A0;--pu:#7C4DDB;--sh:rgba(16,24,40,0.18);--lane:#2F6BC4;--laneev:#C2661C;--hatch1:#EEF2F6;--hatch2:#DDE3E9}
+.b{font-family:inherit;font-size:12.5px;border:1px solid var(--ln2);background:var(--pn);color:var(--tx);border-radius:6px;padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;box-sizing:border-box}
+.b.p{background:var(--ac);border-color:var(--ac);color:var(--inv);font-weight:600}
+.b.on{background:var(--acb);border-color:var(--ac);color:var(--act);font-weight:600}
+.b.g{border-color:transparent;background:transparent;color:var(--tx2)}
+.b.i{padding:0;width:30px;height:30px;justify-content:center}
+.b.s{padding:4px 8px;font-size:12px}
+.in{font-family:inherit;font-size:13px;background:var(--bg);color:var(--tx);border:1px solid var(--ln3);border-radius:6px;padding:7px 9px;box-sizing:border-box}
+.ph{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ln);font-weight:600}
+.mut{color:var(--tx3)}
+.chip{font-size:11.5px;border:1px solid var(--ln2);border-radius:999px;padding:2px 9px;color:var(--tx2)}
+.chip.on{background:var(--acb);border-color:var(--ac);color:var(--act)}
+.seg{display:flex;background:var(--bg);border:1px solid var(--ln2);border-radius:7px;padding:2px;gap:2px}
+.seg>*{font-family:inherit;font-size:12.5px;border:0;border-radius:5px;padding:5px 12px;background:transparent;color:var(--tx3);cursor:pointer;flex-grow:1}
+.seg>.on{background:var(--acb);color:var(--act);font-weight:600}
+.mono{font-family:'IBM Plex Mono',monospace}
+.sr{position:absolute;left:-9999px}
+.lb{font-size:12px;color:var(--tx2)}
+.sec{display:flex;align-items:center;gap:8px;font-weight:600}
+.card{border:1px solid var(--ln2);border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12.5px}
+a{color:var(--ac)}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+</style>
+</helmet>
+<div class="{{themeClass}}" style="width: 100%; min-height: 900px; display: flex; flex-direction: column; background: var(--bg); color: var(--tx); font-family: 'Pretendard Variable', Pretendard, 'IBM Plex Sans KR', system-ui, sans-serif; font-size: 13px;">
+  <dc-import name="AppBar" theme="{{theme}}" on-theme="{{setTheme}}" active="settings" crumb="관제센터 A › 카메라 추가" hint-size="100%,72px"></dc-import>
+
+  <div style="flex-grow: 1; display: flex; justify-content: center; padding: 20px 16px; box-sizing: border-box;">
+    <div style="width: 100%; max-width: 1320px; min-width: 0; background: var(--pn); border: 1px solid var(--ln2); border-radius: 10px; box-shadow: 0 14px 32px var(--sh); display: flex; flex-direction: column;">
+
+      <div class="ph" style="padding: 12px 16px; flex-wrap: wrap;">
+        <span style="font-size: 15px;">카메라 추가</span>
+        <dc-import name="Help" heading="S9 기능 조사" body="고른 카메라를 서버가 한 번 조사해 저장합니다. 조사가 끝난 카메라부터 다음 단계로 넘어갈 수 있습니다." detail="조사는 등록 때 한 번 하고 DB 에 저장합니다. 서버를 다시 시작해도 다시 묻지 않고, 수동 재조사나 펌웨어 변경을 감지했을 때만 다시 합니다. 인증이 안 된 카메라는 지역 배치만 하고 넘어갈 수 있으며, 녹화는 인증이 된 뒤 시작합니다." hint-size="18px,18px"></dc-import>
+        <span class="mut" style="font-weight: 400; font-size: 12px;">{{probeSummary}}</span>
+        <div style="flex-grow: 1;"></div>
+        <span class="mut" style="font-weight: 400; font-size: 12px;">상태 미리보기</span>
+        <div class="seg" role="group" aria-label="화면 상태 미리보기">
+          <sc-for list="{{views}}" as="v" hint-placeholder-count="3"><button onClick="{{v.pick}}" class="{{v.cls}}">{{v.label}}</button></sc-for>
+        </div>
+        <a href="Main.dc.html" class="b g i" aria-label="닫기" title="닫기">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+        </a>
+      </div>
+
+      <ol aria-label="마법사 단계" style="list-style: none; margin: 0; display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--ln); flex-wrap: wrap;">
+        <sc-for list="{{steps}}" as="st" hint-placeholder-count="5">
+          <li aria-current="{{st.cur}}" style="display: flex; align-items: center; gap: 8px;">
+            <span style="{{st.dot}}">{{st.num}}</span><span style="{{st.text}}">{{st.label}}</span><span style="{{st.sep}}"></span>
+          </li>
+        </sc-for>
+      </ol>
+
+      <div style="display: flex; flex-wrap: wrap; flex-grow: 1; min-height: 0;">
+        <div style="flex: 999 1 600px; min-width: 0; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;">
+
+          <div class="sec">
+            <span>조사 단계</span>
+            <dc-import name="Help" heading="S9-01 조사 단계" body="서버가 카메라마다 ONVIF 10단계를 차례로 묻고 결과를 저장합니다. 칸 아래 숫자는 걸린 ms 입니다." detail="✓ 성공 · ⚠ 일부 지원 · ✕ 실패 · … 진행 중 · · 대기 · — 해당 없음. 1 시각 · 2 장치 · 3 서비스 · 4 미디어 · 5 인코더 옵션 · 6 PTZ · 7 영상 · 8 이벤트 · 9 IO · 10 녹화(Profile G). 진행 상황은 서버가 실시간으로 보냅니다. RTSP Basic 인증만 되는 카메라는 상태가 ⚠ basic_only 이며, 카메라별로 Basic 을 허용해야 등록됩니다(경고 · 감사, S10 보안). 카메라 이름을 누르면 아래에 그 카메라의 프로파일이 나옵니다." hint-size="18px,18px"></dc-import>
+            <div style="flex-grow: 1;"></div>
+            <button class="b g s" title="고른 카메라를 처음부터 다시 조사">재조사</button>
+          </div>
+          <div style="overflow-x: auto;">
+            <div role="table" aria-label="조사 단계" style="min-width: 900px; font-size: 12px;">
+              <div role="row" style="{{headRow}}">
+                <span role="columnheader">카메라</span>
+                <sc-for list="{{stepCols}}" as="sc" hint-placeholder-count="10">
+                  <span role="columnheader" style="display: flex; flex-direction: column; align-items: center; line-height: 1.3;"><span class="mono" style="font-size: 10.5px; color: var(--tx4);">{{sc.n}}</span><span>{{sc.label}}</span></span>
+                </sc-for>
+                <span role="columnheader">상태</span>
+              </div>
+              <sc-for list="{{rows}}" as="r" hint-placeholder-count="4">
+                <div role="row" style="{{r.row}}">
+                  <span role="cell">
+                    <button onClick="{{r.pick}}" aria-pressed="{{r.pressed}}" style="font: inherit; border: 0; background: transparent; color: var(--tx); text-align: left; cursor: pointer; padding: 0; display: flex; flex-direction: column;">
+                      <b style="font-size: 12.5px;">{{r.name}}</b><span class="mono" style="font-size: 11px; color: var(--tx3);">{{r.ip}}</span>
+                    </button>
+                  </span>
+                  <sc-for list="{{r.cells}}" as="c" hint-placeholder-count="10">
+                    <span role="cell" title="{{c.tip}}" style="{{c.style}}"><span>{{c.mark}}</span><span class="mono" style="font-size: 10px; font-weight: 400; color: var(--tx3);">{{c.ms}}</span></span>
+                  </sc-for>
+                  <span role="cell" style="{{r.statusStyle}}">{{r.status}}</span>
+                </div>
+              </sc-for>
+            </div>
+          </div>
+
+          <sc-if value="{{authFail}}" hint-placeholder-val="{{true}}">
+            <div role="alert" style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border-radius: 6px; background: var(--bb); border: 1px solid var(--bl);">
+              <span style="color: var(--rect); font-weight: 600;">✕ 인증 실패</span>
+              <span>Hikvision DS-2CD2387 <span class="mono mut">10.0.40.12</span></span>
+              <span class="chip">401 · 2회 · 재시도 멈춤</span>
+              <dc-import name="Help" heading="S9-02 인증 실패" body="계정이 맞지 않아 조사를 멈췄습니다. 계정을 다시 넣고 다시 조사하세요." detail="잘못된 비밀번호로 계속 붙으면 카메라가 계정을 잠급니다(보통 5회 실패 시 30분). 그래서 서버는 2회 실패하면 자동 재시도를 멈추고 사람의 입력을 기다립니다. 계정을 모르면 [배치만] 으로 넘어가 나중에 카메라 설정(S10)에서 입력합니다." hint-size="18px,18px"></dc-import>
+              <div style="flex-grow: 1;"></div>
+              <label for="pu" class="lb">사용자</label><input id="pu" class="in" value="admin" style="width: 110px;">
+              <label for="pp" class="lb">비밀번호</label><input id="pp" class="in" type="password" placeholder="비밀번호" style="width: 130px;">
+              <button onClick="{{retry}}" class="b">다시 조사</button>
+              <button class="b g">배치만</button>
+            </div>
+          </sc-if>
+          <sc-if value="{{authLocked}}" hint-placeholder-val="{{false}}">
+            <div role="alert" style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border-radius: 6px; background: var(--bb); border: 1px solid var(--bl);">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--rect)" stroke-width="2" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V8a4 4 0 0 1 8 0v3"></path></svg>
+              <span style="color: var(--rect); font-weight: 600;">카메라 잠김</span>
+              <span>Hikvision DS-2CD2387 <span class="mono mut">10.0.40.12</span></span>
+              <span class="chip">풀림 예상 14:58</span>
+              <dc-import name="Help" heading="카메라 잠김" body="카메라가 로그인 시도를 잠갔습니다. 풀릴 때까지 서버는 이 카메라에 접속하지 않습니다." detail="다른 시스템이 같은 카메라에 틀린 비밀번호로 계속 붙고 있을 수 있습니다. 잠금 시간은 카메라가 정하며, 서버는 풀리는 시각에 한 번만 다시 시도합니다. 급하면 카메라 웹 화면에서 잠금을 풀고 [지금 다시 조사] 를 누릅니다. 녹화는 인증이 된 뒤 시작합니다." hint-size="18px,18px"></dc-import>
+              <div style="flex-grow: 1;"></div>
+              <button onClick="{{retry}}" class="b">지금 다시 조사</button>
+              <button class="b g">배치만</button>
+            </div>
+          </sc-if>
+
+          <div class="sec" style="flex-wrap: wrap; margin-top: 4px;">
+            <span>프로파일 사다리</span>
+            <span class="chip">{{camName}}</span>
+            <dc-import name="Help" heading="S9-03 프로파일 사다리" body="녹화 채널은 항상 받고, 라이브는 타일 크기에 맞춰 사다리에서 고릅니다. 자동 표시는 서버가 고른 값입니다." detail="자동 규칙: 녹화 = 해상도 최대(같으면 H.265 우선) · 라이브 = 너비 1280 이하 중 최대 · 3단계 = 남은 것 중 최대(큰 타일 · 전체 화면용). 카메라 세션 한도(조사 값, 없으면 3) 안에서만 엽니다. MJPEG 은 사다리에 넣지 않습니다. 펌웨어가 바뀌어 토큰이 달라지면 재조사 뒤 다시 고르라고 알립니다." hint-size="18px,18px"></dc-import>
+            <div style="flex-grow: 1;"></div>
+            <sc-if value="{{hasProfiles}}" hint-placeholder-val="{{true}}">
+              <span style="{{sessStyle}}">카메라 세션 {{sessUsed}}/3</span>
+            </sc-if>
+          </div>
+
+          <sc-if value="{{hasProfiles}}" hint-placeholder-val="{{true}}">
+            <div style="display: flex; flex-direction: column; gap: 10px;">
+              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <sc-for list="{{ladder}}" as="ld" hint-placeholder-count="3">
+                  <div style="{{ld.box}}">
+                    <span style="font-size: 11.5px; color: var(--tx3);">{{ld.role}}</span>
+                    <b class="mono" style="font-size: 13px; font-weight: 500;">{{ld.res}}</b>
+                    <span style="font-size: 11.5px; color: var(--tx3);">{{ld.sub}}</span>
+                  </div>
+                </sc-for>
+              </div>
+              <div style="overflow-x: auto;">
+                <div role="table" aria-label="미디어 프로파일" style="min-width: 820px; font-size: 12.5px;">
+                  <div role="row" style="{{profHead}}">
+                    <span role="columnheader">토큰</span><span role="columnheader">코덱</span><span role="columnheader">해상도</span><span role="columnheader">fps</span><span role="columnheader">비트레이트</span><span role="columnheader">GOP</span><span role="columnheader">녹화</span><span role="columnheader">라이브</span><span role="columnheader">3단계</span>
+                  </div>
+                  <sc-for list="{{profiles}}" as="p" hint-placeholder-count="4">
+                    <div role="row" style="{{p.row}}">
+                      <span role="cell" class="mono">{{p.token}}</span>
+                      <span role="cell">{{p.codec}}</span>
+                      <span role="cell" class="mono">{{p.res}}</span>
+                      <span role="cell" class="mono">{{p.fps}}</span>
+                      <span role="cell" class="mono">{{p.kbps}}</span>
+                      <span role="cell" class="mono" style="{{p.gopStyle}}">{{p.gop}}</span>
+                      <sc-if value="{{p.usable}}" hint-placeholder-val="{{true}}">
+                        <span role="cell" style="display: flex; align-items: center; gap: 5px;"><input type="radio" name="role-rec" id="{{p.recId}}" checked="{{p.recOn}}" onClick="{{p.pickRec}}"><label for="{{p.recId}}" class="sr">{{p.token}} 녹화</label><span style="{{p.recAuto}}">자동</span></span>
+                        <span role="cell" style="display: flex; align-items: center; gap: 5px;"><input type="radio" name="role-live" id="{{p.liveId}}" checked="{{p.liveOn}}" onClick="{{p.pickLive}}"><label for="{{p.liveId}}" class="sr">{{p.token}} 라이브</label><span style="{{p.liveAuto}}">자동</span></span>
+                        <span role="cell" style="display: flex; align-items: center; gap: 5px;"><input type="radio" name="role-third" id="{{p.thirdId}}" checked="{{p.thirdOn}}" onClick="{{p.pickThird}}"><label for="{{p.thirdId}}" class="sr">{{p.token}} 3단계</label><span style="{{p.thirdAuto}}">자동</span></span>
+                      </sc-if>
+                      <sc-if value="{{p.unusable}}" hint-placeholder-val="{{false}}">
+                        <span role="cell" style="grid-column: span 3; color: var(--tx4);">사다리 제외 · MJPEG</span>
+                      </sc-if>
+                    </div>
+                  </sc-for>
+                  <div style="display: flex; justify-content: flex-end; align-items: center; gap: 6px; padding: 8px 10px;">
+                    <input type="radio" name="role-third" id="third-none" checked="{{thirdNone}}" onClick="{{pickThirdNone}}"><label for="third-none" class="lb">3단계 안 씀</label>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </sc-if>
+          <sc-if value="{{noProfiles}}" hint-placeholder-val="{{false}}">
+            <div style="padding: 28px 16px; border: 1px dashed var(--ln3); border-radius: 8px; text-align: center; color: var(--tx3);">{{noProfileText}}</div>
+          </sc-if>
+        </div>
+
+        <div style="flex: 1 1 320px; max-width: 400px; min-width: 0; background: var(--tb); border-left: 1px solid var(--ln); padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;">
+          <div class="sec">
+            <span>권고</span>
+            <span class="mut" style="font-weight: 400; font-size: 12px;">{{camName}}</span>
+            <dc-import name="Help" heading="S9-04 권고" body="조사 결과로 녹화 품질에 영향을 주는 설정을 찾아 알려 줍니다. 적용하면 서버가 카메라 설정을 바꿉니다." detail="카메라 설정 변경은 ONVIF SetVideoEncoderConfiguration · SetNTP 로 하고, 결과는 재조사 해당 단계에서 다시 확인합니다. 그대로 두어도 등록과 녹화는 됩니다." side="left" hint-size="18px,18px"></dc-import>
+          </div>
+          <sc-if value="{{hasRecs}}" hint-placeholder-val="{{true}}">
+            <div style="display: flex; flex-direction: column; gap: 10px;">
+              <div class="card" style="{{gopCard}}">
+                <div style="display: flex; align-items: center; gap: 6px;">
+                  <span style="{{gopMarkStyle}}">{{gopMark}}</span>
+                  <b>GOP</b><span class="mono">{{gopText}}</span>
+                  <div style="flex-grow: 1;"></div>
+                  <dc-import name="Help" heading="GOP 권고" body="I-frame 간격을 1초로 줄이면 탐색과 재연결 뒤 첫 화면이 빨라집니다. 저장량은 약 6% 늘어납니다." detail="녹화 세그먼트(기본 4초)는 I-frame 에서 끊으므로 GOP 가 짧을수록 세그먼트 길이가 정확해지고, 재연결 뒤 첫 I-frame 을 기다리는 시간도 줄어듭니다." side="left" hint-size="18px,18px"></dc-import>
+                </div>
+                <sc-if value="{{gopTodo}}" hint-placeholder-val="{{true}}">
+                  <div style="display: flex; gap: 6px;"><button onClick="{{applyGop}}" class="b p s">카메라에 적용</button><button onClick="{{keepGop}}" class="b g s">그대로 두기</button></div>
+                </sc-if>
+                <sc-if value="{{gopDone}}" hint-placeholder-val="{{false}}">
+                  <div style="display: flex; gap: 6px;"><button onClick="{{resetGop}}" class="b g s">되돌리기</button></div>
+                </sc-if>
+              </div>
+              <div class="card" style="{{ntpCard}}">
+                <div style="display: flex; align-items: center; gap: 6px;">
+                  <span style="{{ntpMarkStyle}}">{{ntpMark}}</span>
+                  <b>시각</b><span class="mono">{{ntpText}}</span>
+                  <div style="flex-grow: 1;"></div>
+                  <dc-import name="Help" heading="시각 동기" body="카메라 시계가 틀리면 카메라 OSD · 엣지 녹화 · 인증 시각이 어긋납니다. 서버 NTP 로 맞추기를 권합니다." detail="조사 1단계에서 오차를 재어 인증(WS-Security)은 보정해 통과했습니다. 녹화 시각은 서버 시계로 찍어 영향이 없고, 카메라 시계(RTCP SR)는 진단에만 씁니다. 등록 뒤에도 서버가 차이를 감시해 2초 넘는 차이가 1분 이어지면 camera.clock_skew 경고를 냅니다(S18-04)." side="left" hint-size="18px,18px"></dc-import>
+                </div>
+                <sc-if value="{{ntpTodo}}" hint-placeholder-val="{{true}}">
+                  <div><button onClick="{{setNtp}}" class="b s">NTP 를 서버 10.0.0.10 으로</button></div>
+                </sc-if>
+              </div>
+            </div>
+          </sc-if>
+          <sc-if value="{{noRecs}}" hint-placeholder-val="{{false}}">
+            <div class="card" style="color: var(--tx3);">{{noRecText}}</div>
+          </sc-if>
+
+          <div class="sec" style="margin-top: 4px;">
+            <span>기능 요약</span>
+            <dc-import name="Help" heading="S9-05 기능 요약" body="조사로 알아낸 카메라 기능입니다. 이 값으로 PTZ · 이벤트 · 엣지 녹화 메뉴가 켜지고 꺼집니다." detail="오디오 녹음은 법적 이유로 기본 잠금이며 카메라 설정(S10)에서 사유와 함께 풉니다. 엣지 녹화(Profile G)가 있으면 연결이 끊긴 구간을 카메라 SD 카드에서 채웁니다(백필). 이벤트 토픽: 모션 · 탬퍼 · 침입 · 라인 · 배회 · IO." side="left" hint-size="18px,18px"></dc-import>
+          </div>
+          <sc-if value="{{hasFeat}}" hint-placeholder-val="{{true}}">
+            <div style="display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; font-size: 12.5px;">
+              <sc-for list="{{feat}}" as="f" hint-placeholder-count="9">
+                <span style="color: var(--tx3);">{{f.k}}</span><span style="{{f.style}}">{{f.v}}</span>
+              </sc-for>
+            </div>
+          </sc-if>
+          <sc-if value="{{noFeat}}" hint-placeholder-val="{{false}}">
+            <span class="mut" style="font-size: 12.5px;">조사 전</span>
+          </sc-if>
+
+          <div class="sec" style="font-weight: 400;">
+            <a href="Diagnostics.dc.html">조사 원본 JSON</a>
+            <dc-import name="Help" heading="S9-06 조사 원본" body="저장된 조사 결과를 원본 그대로 봅니다. 재조사 전후를 나란히 비교할 수 있습니다." side="left" up="{{yes}}" hint-size="18px,18px"></dc-import>
+          </div>
+        </div>
+      </div>
+
+      <div style="display: flex; gap: 10px; align-items: center; padding: 12px 16px; border-top: 1px solid var(--ln); flex-wrap: wrap;">
+        <a href="Discovery.dc.html" class="b">이전</a>
+        <div style="flex-grow: 1;"></div>
+        <sc-if value="{{authPending}}" hint-placeholder-val="{{true}}">
+          <span class="mut" style="font-size: 12px;">인증 안 된 1대는 배치만 진행</span>
+        </sc-if>
+        <a href="RegionGroup.dc.html" class="b p">다음: 지역 · 그룹</a>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { theme: 'dark', auth: 'fail', cam: 'a', pick: {}, gop: 'todo', ntp: 'todo' };
+  }
+  renderVals() {
+    const s = this.state;
+    const stepNames = ['시각', '장치', '서비스', '미디어', '인코더', 'PTZ', '영상', '이벤트', 'IO', '녹화G'];
+    const stepCols = stepNames.map((label, i) => ({ n: String(i + 1), label }));
+    const col = { o: 'var(--okt)', w: 'var(--evt)', x: 'var(--rect)', p: 'var(--ac)', n: 'var(--tx4)', q: 'var(--tx4)' };
+    const mark = { o: '✓', w: '⚠', x: '✕', p: '…', n: '—', q: '·' };
+    const word = { o: '성공', w: '일부', x: '실패', p: '진행 중', n: '해당 없음', q: '대기' };
+    const grid = 'display: grid; grid-template-columns: 170px repeat(10, minmax(46px, 1fr)) 110px; gap: 0 4px; align-items: center; padding: 0 10px; box-sizing: border-box;';
+    const hik = {
+      fail: ['oxqqqqqqqq', ['9', '401'], '✕ 인증 실패', 'var(--rect)'],
+      locked: ['oxqqqqqqqq', ['9', '423'], '✕ 잠김', 'var(--rect)'],
+      ok: ['ooopqqqqqq', ['9', '48', '66'], '… 4/10', 'var(--ac)']
+    }[s.auth];
+    const camDef = [
+      ['a', '주차 XNO-8082R', '10.0.30.13', 'oooooonooo', ['12', '48', '61', '233', '95', '', '40', '88', '31', '57'], null, null],
+      ['b', '주차 XNO-8082R', '10.0.30.14', 'oooooonooo', ['11', '45', '60', '241', '90', '', '38', '85', '30', '55'], null, null],
+      ['c', 'Hikvision DS-2CD2387', '10.0.40.12', hik[0], hik[1], hik[2], hik[3]],
+      ['d', 'Axis P3268-LVE', '10.0.40.13', 'oooowonopq', ['14', '52', '70', '310', '180', '', '44', '120', '', ''], '… 9/10', 'var(--ac)']
+    ];
+    const rows = camDef.map(([id, name, ip, codes, ms, status, stCol]) => {
+      const total = ms.reduce((a, v) => a + (Number(v) || 0), 0);
+      const sel = s.cam === id;
+      return {
+        name, ip, pressed: sel ? 'true' : 'false',
+        pick: () => this.setState({ cam: id }),
+        status: status || '✓ 완료 · ' + (total / 1000).toFixed(1) + '초',
+        statusStyle: 'font-size: 12px; font-weight: 600; color: ' + (stCol || 'var(--okt)') + ';',
+        row: grid + ' min-height: 44px; border-bottom: 1px solid var(--ln);' + (sel ? ' background: var(--sel); box-shadow: inset 2px 0 0 var(--ac);' : ''),
+        cells: codes.split('').map((c, i) => ({
+          mark: mark[c], ms: ms[i] || '',
+          tip: (i + 1) + ' ' + stepNames[i] + ' · ' + word[c] + (ms[i] ? ' · ' + ms[i] + (c === 'x' ? '' : 'ms') : ''),
+          style: 'display: flex; flex-direction: column; align-items: center; font-weight: 600; color: ' + col[c] + ';'
+        }))
+      };
+    });
+    const done = s.auth === 'ok' ? '2대 완료 · 2대 진행 중' : '4대 중 2대 완료 · 1대 진행 중 · 1대 ' + (s.auth === 'locked' ? '잠김' : '인증 실패');
+
+    const P = (token, codec, res, w, h, fps, kbps, gop, gopWarn) => ({ token, codec, res, w, h, fps, kbps, gop, gopWarn: !!gopWarn, usable: codec !== 'MJPEG' });
+    const hanwha = [
+      P('profile1', 'H.265', '3840×2160', 3840, 2160, 20, '6,144 kbps VBR', s.gop === 'applied' ? '20 (1.0초)' : '60 (3.0초)', s.gop !== 'applied'),
+      P('profile2', 'H.264', '1920×1080', 1920, 1080, 20, '3,072 kbps', '20 (1.0초)'),
+      P('profile3', 'H.264', '640×360', 640, 360, 15, '768 kbps', '15 (1.0초)'),
+      P('profile4', 'MJPEG', '640×360', 640, 360, 5, '—', '—')
+    ];
+    const profMap = {
+      a: hanwha, b: hanwha,
+      d: [
+        P('profile_1_h265', 'H.265', '3840×2160', 3840, 2160, 25, '8,000 kbps', '32 (1.3초)'),
+        P('profile_1_h264', 'H.264', '1280×720', 1280, 720, 25, '2,000 kbps', '32 (1.3초)'),
+        P('profile_2_h264', 'H.264', '640×360', 640, 360, 15, '500 kbps', '15 (1.0초)')
+      ]
+    };
+    const list = profMap[s.cam] || null;
+    const camName = { a: '주차 XNO-8082R · 10.0.30.13', b: '주차 XNO-8082R · 10.0.30.14', c: 'Hikvision · 10.0.40.12', d: 'Axis P3268-LVE · 10.0.40.13' }[s.cam];
+    let profiles = [], ladder = [], sessUsed = 0, thirdNone = false, auto = {}, profHead = '';
+    if (list) {
+      const usable = list.filter((p) => p.usable);
+      const area = (p) => p.w * p.h + (p.codec === 'H.265' ? 0.5 : 0);
+      const rec = usable.slice().sort((x, y) => area(y) - area(x))[0];
+      const liveCand = usable.filter((p) => p.w <= 1280).sort((x, y) => area(y) - area(x));
+      const live = liveCand[0] || rec;
+      const third = usable.filter((p) => p !== rec && p !== live).sort((x, y) => area(y) - area(x))[0];
+      auto = { rec: rec.token, live: live.token, third: third ? third.token : 'none' };
+      const pk = Object.assign({}, auto, s.pick[s.cam] || {});
+      thirdNone = pk.third === 'none';
+      const setPick = (k, v) => this.setState({ pick: Object.assign({}, s.pick, { [s.cam]: Object.assign({}, pk, { [k]: v }) }) });
+      const chip = (on) => on ? 'font-size: 10.5px; color: var(--tx3); border: 1px solid var(--ln2); border-radius: 3px; padding: 0 4px;' : 'display: none;';
+      const pg = 'display: grid; grid-template-columns: 130px 70px 100px 50px 130px 100px repeat(3, minmax(80px, 1fr)); gap: 0 8px; align-items: center; padding: 0 10px; box-sizing: border-box;';
+      profiles = list.map((p, i) => {
+        const inUse = p.token === pk.rec || p.token === pk.live || p.token === pk.third;
+        return {
+          token: p.token, codec: p.codec, res: p.res, fps: String(p.fps), kbps: p.kbps,
+          gop: (p.gopWarn ? '⚠ ' : '') + p.gop,
+          gopStyle: p.gopWarn ? 'color: var(--evt);' : '',
+          usable: p.usable, unusable: !p.usable,
+          recId: 'rec-' + i, liveId: 'live-' + i, thirdId: 'third-' + i,
+          recOn: pk.rec === p.token, liveOn: pk.live === p.token, thirdOn: pk.third === p.token,
+          recAuto: chip(auto.rec === p.token), liveAuto: chip(auto.live === p.token), thirdAuto: chip(auto.third === p.token),
+          pickRec: () => setPick('rec', p.token), pickLive: () => setPick('live', p.token), pickThird: () => setPick('third', p.token),
+          row: pg + ' height: 38px; border-bottom: 1px solid var(--ln);' + (inUse ? ' background: var(--sel);' : '') + (p.usable ? '' : ' color: var(--tx4);')
+        };
+      });
+      const byTok = (t) => list.find((p) => p.token === t);
+      const card = (on) => 'flex: 1 1 150px; display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 6px; border: 1px solid ' + (on ? 'var(--ln3)' : 'var(--ln)') + '; background: ' + (on ? 'var(--bg)' : 'transparent') + ';';
+      const recP = byTok(pk.rec), liveP = byTok(pk.live), thirdP = pk.third === 'none' ? null : byTok(pk.third);
+      ladder = [
+        { role: '녹화 · 항상', res: recP.res, sub: recP.codec + ' · ' + recP.fps + 'fps', box: card(true) },
+        { role: '라이브 · 시청 중', res: liveP.res, sub: liveP.codec + ' · ' + liveP.fps + 'fps' + (liveP === recP ? ' · 녹화와 같음' : ''), box: card(true) },
+        { role: '3단계 · 시청 중', res: thirdP ? thirdP.res : '안 씀', sub: thirdP ? thirdP.codec + ' · ' + thirdP.fps + 'fps' : '세션 1개 절약', box: card(!!thirdP) }
+      ];
+      const set = new Set([pk.rec, pk.live]);
+      if (pk.third !== 'none') set.add(pk.third);
+      sessUsed = set.size;
+      profHead = pg + ' height: 32px; background: var(--tb); color: var(--tx3); font-size: 12px; border-bottom: 1px solid var(--ln2);';
+    }
+    const noProfileText = s.cam === 'c' ? (s.auth === 'ok' ? '조사 중 · 4 미디어 단계가 끝나면 표시' : '인증이 된 뒤 조사합니다') : '';
+    const hasRecs = s.cam === 'a' || s.cam === 'b';
+    const featMap = {
+      a: [['장치', 'Hanwha XNO-8082R · FW 2.21.00'], ['S/N', 'ZQ7A2001'], ['Profile', 'S · T · G · M'], ['PTZ', '없음 · 디지털만'], ['오디오', '입력 1 · 출력 1 · 녹음 잠금'], ['IO', '입력 1 · 릴레이 1'], ['이벤트', '토픽 14'], ['엣지 녹화', '✓ 백필 가능 · SD 256GB', 'ok'], ['메타데이터', '사람 · 차량 분류']],
+      d: [['장치', 'Axis P3268-LVE · FW 11.8.64'], ['S/N', 'B8A44F9C3102'], ['Profile', 'S · T · G · M'], ['PTZ', '없음 · 디지털만'], ['오디오', '입력 1 · 녹음 잠금'], ['IO', '입력 1 · 출력 1'], ['이벤트', '조사 중'], ['엣지 녹화', '… 조사 중', 'p'], ['메타데이터', '사람 · 차량']]
+    };
+    featMap.b = featMap.a;
+    const fl = featMap[s.cam];
+    const feat = (fl || []).map(([k, v, t]) => ({ k, v, style: t === 'ok' ? 'color: var(--okt);' : t === 'p' ? 'color: var(--tx3);' : '' }));
+    const cur = 2;
+    const steps = ['검색', '인증 · 기능 조사', '지역 · 그룹', '녹화 설정', '완료'].map((label, i) => {
+      const n = i + 1, dn = n < cur, on = n === cur;
+      return {
+        label, num: dn ? '✓' : String(n), cur: on ? 'step' : 'false',
+        dot: 'width: 22px; height: 22px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; box-sizing: border-box; ' + (on ? 'background: var(--ac); color: var(--inv);' : dn ? 'background: var(--okb); color: var(--okt); border: 1px solid var(--ok);' : 'border: 1px solid var(--ln3); color: var(--tx3);'),
+        text: 'font-weight: ' + (on ? '600' : '400') + '; color: ' + (on ? 'var(--tx)' : dn ? 'var(--tx2)' : 'var(--tx3)') + ';',
+        sep: n < 5 ? 'width: 28px; height: 1px; background: var(--ln3); margin-left: 2px;' : 'display: none;'
+      };
+    });
+    const views = [['ok', '진행 중'], ['fail', '인증 실패'], ['locked', '잠금']].map(([id, label]) => ({ label, cls: s.auth === id ? 'on' : '', pick: () => this.setState({ auth: id }) }));
+    const warnCard = 'background: var(--wb); border-color: var(--wl);';
+    const okCard = 'background: var(--okb); border-color: var(--ok);';
+    const gopT = { todo: ['⚠', '60 (3초) → 20 (1초)', 'color: var(--evt); font-weight: 600;', warnCard], applied: ['✓', '20 (1초) 적용됨', 'color: var(--okt); font-weight: 600;', okCard], kept: ['○', '60 (3초) 그대로', 'color: var(--tx3); font-weight: 600;', ''] }[s.gop];
+    const ntpT = { todo: ['⚠', '+2.4초 · NTP 없음', 'color: var(--evt); font-weight: 600;', warnCard], set: ['✓', 'NTP 10.0.0.10 · 오차 0.1초', 'color: var(--okt); font-weight: 600;', okCard] }[s.ntp];
+    return {
+      themeClass: 'th-' + s.theme, theme: s.theme, setTheme: (t) => this.setState({ theme: t }), yes: true,
+      steps, views, stepCols, rows, probeSummary: done,
+      headRow: grid + ' min-height: 36px; background: var(--tb); color: var(--tx3); font-size: 11.5px; border-bottom: 1px solid var(--ln2);',
+      authFail: s.auth === 'fail', authLocked: s.auth === 'locked', authPending: s.auth !== 'ok',
+      retry: () => this.setState({ auth: 'ok' }),
+      camName, hasProfiles: !!list, noProfiles: !list, noProfileText, profiles, ladder, profHead,
+      sessUsed: String(sessUsed), sessStyle: 'font-size: 12px; font-weight: 500; color: ' + (sessUsed >= 3 ? 'var(--evt)' : 'var(--tx2)') + ';',
+      thirdNone, pickThirdNone: () => this.setState({ pick: Object.assign({}, s.pick, { [s.cam]: Object.assign({}, auto, s.pick[s.cam] || {}, { third: 'none' }) }) }),
+      hasRecs, noRecs: !hasRecs, noRecText: s.cam === 'c' ? '인증 뒤 표시' : '권고 없음 ✓',
+      gopMark: gopT[0], gopText: gopT[1], gopMarkStyle: gopT[2], gopCard: gopT[3],
+      gopTodo: s.gop === 'todo', gopDone: s.gop !== 'todo',
+      applyGop: () => this.setState({ gop: 'applied' }), keepGop: () => this.setState({ gop: 'kept' }), resetGop: () => this.setState({ gop: 'todo' }),
+      ntpMark: ntpT[0], ntpText: ntpT[1], ntpMarkStyle: ntpT[2], ntpCard: ntpT[3], ntpTodo: s.ntp === 'todo',
+      setNtp: () => this.setState({ ntp: 'set' }),
+      hasFeat: !!fl, noFeat: !fl, feat
+    };
+  }
+}
+</script>
+</body>
+</html>
