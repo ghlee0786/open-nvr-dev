@@ -1,9 +1,10 @@
 #pragma once
 // 조립(c11, 계약 14) — 모든 영역을 잇는다. 영역끼리는 서로의 클래스를 만들지 않고 여기서만 연결된다.
 //   세션(SessionManager) · 레이아웃(LayoutModel + LayoutSync ↔ RestLayoutRemote, appDataDir()/layout-cache.json)
-//   · 동작(ActionRegistry · layout.shortcuts 덮어쓰기 · CommandPalette) · 메인 창(라이브 = 탭 바 + 활성 탭 GridView,
-//   다른 작업 공간은 '준비 중') · AppBar 리소스(이 PC = LocalResourceSampler, 서버 = system/health 폴링)
-//   · 분리 창(WindowManager) · 상태 표시줄 · SSE(recording_state · event → 타일).
+//   · 동작(ActionRegistry · layout.shortcuts 덮어쓰기 · CommandPalette) · 메인 창(라이브 = screens::live::LivePage,
+//   다른 작업 공간은 화면 모듈이 넣기 전까지 '준비 중') · AppBar 리소스(이 PC = LocalResourceSampler, 서버 = system/health 폴링)
+//   · 분리 창(WindowManager) · 상태 표시줄 · SSE(recording_state · event → 타일)
+//   · 화면 모듈(로그인 뒤 ScreenContext 를 만들어 screens::installAll — 화면은 ScreenHost 로만 붙는다).
 //
 // SSE 가정(서버에 아직 없음, PRD R12.4 표의 이름 · 필드):
 //   recording_state {camera, state: "recording"|…} → GridView::setRecording(camera, state == "recording")
@@ -24,12 +25,11 @@
 #include "common/workspace.h"
 #include "gridview/grid_view.h"
 #include "net/rest_client.h"
+#include "screens/screen_context.h"
 
 class QLabel;
 class QTabBar;
 class QTimer;
-class QVBoxLayout;
-class QWidget;
 
 namespace nvr::client::net {
 class SessionManager;
@@ -52,6 +52,12 @@ class WindowManager;
 namespace nvr::client::sysmon {
 class LocalResourceSampler;
 }
+namespace nvr::client::screens {
+class ScreenHost;
+namespace live {
+class LivePage;
+}
+}  // namespace nvr::client::screens
 
 namespace nvr::client::app {
 
@@ -80,9 +86,12 @@ class AppController : public QObject {
   ui::MainWindow* window() const { return window_; }
   monitors::WindowManager* windows() const { return windows_; }
   AppLiveSource* liveSource() const { return live_; }
-  QTabBar* tabBar() const { return tab_bar_; }
+  QTabBar* tabBar() const;
   // 라이브 작업 공간의 활성 탭 그리드. 탭이 없거나 분리된 창에 있으면 nullptr.
-  gridview::GridView* activeGrid() const { return grid_; }
+  gridview::GridView* activeGrid() const;
+  screens::ScreenHost* screenHost() const { return screens_; }
+  // 화면 모듈을 설치했는가(처음 로그인 뒤 한 번)
+  bool screensInstalled() const { return screens_installed_; }
   // 지연 오버레이 단계(live.latency_overlay 를 누를 때마다 다음 단계)
   video::OverlayMode overlayMode() const { return overlay_; }
 
@@ -95,11 +104,11 @@ class AppController : public QObject {
  private:
   void connectActions();
   void buildMenu();
+  void installScreens();
   void buildStatusBar();
   void refreshStatus();
-  void refreshTabs();
-  // 활성 탭이 바뀌었거나 분리 · 되붙임이 있으면 라이브 화면의 그리드를 다시 만든다.
-  void showActiveTab();
+  // 탭 바 · 활성 탭 그리드를 레이아웃에 맞춘다
+  void refreshLive();
   gridview::GridView* makeGrid(const QString& tab);
   // 이름은 GET /api/v1/cameras 의 name(모르면 id)
   void applyCameraInfo(gridview::GridView* g);
@@ -126,11 +135,10 @@ class AppController : public QObject {
   ui::MainWindow* window_;
   actions::CommandPalette* palette_ = nullptr;
   monitors::WindowManager* windows_ = nullptr;
-  QWidget* live_page_ = nullptr;
-  QTabBar* tab_bar_ = nullptr;
-  QVBoxLayout* live_layout_ = nullptr;
-  QWidget* live_content_ = nullptr;  // 그리드 또는 안내
-  QPointer<gridview::GridView> grid_;
+  screens::live::LivePage* live_page_ = nullptr;
+  screens::ScreenHost* screens_ = nullptr;
+  screens::ScreenContext screen_ctx_;
+  bool screens_installed_ = false;
   std::vector<QPointer<gridview::GridView>> grids_;  // 메인 · 분리 창의 그리드
   QLabel* conn_label_ = nullptr;
   QLabel* node_label_ = nullptr;

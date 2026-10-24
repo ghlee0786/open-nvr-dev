@@ -1,13 +1,20 @@
 #pragma once
-// 메인 창 셸(계약 5) — AppBar(메뉴 위젯) · 왼쪽/오른쪽 도크 · 작업 공간별 중앙 화면 · 상태 표시줄.
-// 화면 내용(S0–S23)은 다른 카드가 setWorkspaceWidget 과 도크 setWidget 으로 넣는다.
+// 메인 창 셸(계약 5) — AppBar(메뉴 위젯) · 왼쪽/오른쪽 도크 · 작업 공간별 중앙 화면 + 하단 패널 · 상태 표시줄.
+// 설정 작업 공간 = 왼쪽 목록(묶음별) + 오른쪽 페이지(처음 열 때 만든다). "창" 메뉴의 별도 창(도구 창)도 여기서 띄운다.
+// 화면 내용은 화면 카드가 screens::ScreenHost 를 거쳐 넣는다 — 넣지 않은 작업 공간은 '준비 중' 자리 표시가 보인다.
+#include <functional>
 #include <map>
+#include <vector>
 
 #include <QMainWindow>
+#include <QString>
+#include <QStringList>
 
 #include "common/workspace.h"
 
 class QDockWidget;
+class QListWidget;
+class QSplitter;
 class QStackedWidget;
 
 namespace nvr::client::ui {
@@ -17,12 +24,14 @@ class AppBar;
 class MainWindow : public QMainWindow {
   Q_OBJECT
  public:
+  using Factory = std::function<QWidget*()>;
+
   explicit MainWindow(QWidget* parent = nullptr);
 
   AppBar* appBar() const { return app_bar_; }
-  // objectName "dockLeft", 제목 "카메라"
+  // objectName "dockLeft", 제목 "카메라" — 화면이 addDock 으로 왼쪽 도크를 넣으면 숨는다
   QDockWidget* leftDock() const { return left_; }
-  // objectName "dockRight"
+  // objectName "dockRight" — 화면이 addDock 으로 오른쪽 도크를 넣으면 숨는다
   QDockWidget* rightDock() const { return right_; }
   // 작업 공간의 중앙 위젯을 넣는다(창이 소유). 넣기 전에는 '준비 중' 자리 표시가 보인다.
   void setWorkspaceWidget(Workspace w, QWidget* widget);
@@ -31,16 +40,60 @@ class MainWindow : public QMainWindow {
   void showNotice(const QString& text, int ms = 5000);
   void addStatusWidget(QWidget* widget);
 
+  // 도크(objectName = id)를 area 에 더한다. 같은 area 의 도크끼리는 탭으로 겹친다. 이미 있는 id 면 그 도크의 내용을 바꾼다.
+  QDockWidget* addDock(Qt::DockWidgetArea area, const QString& id, const QString& title, QWidget* widget);
+  // 작업 공간의 중앙 아래 패널(타임라인 등). 그 작업 공간일 때만 보인다. 다시 부르면 바꾼다.
+  void setBottomPanel(Workspace w, QWidget* widget);
+  QWidget* bottomPanel(Workspace w) const;
+
+  // 설정 페이지 등록 — factory 는 처음 열 때 한 번 부른다. 목록은 group 의 첫 등록 순서 → 그 안의 등록 순서.
+  void addSettingsPage(const QString& page_id, const QString& title, const QString& group, Factory factory);
+  // 설정 작업 공간으로 가서 그 페이지를 연다. 모르는 id 면 false(작업 공간만 바뀐다).
+  bool openSettingsPage(const QString& page_id);
+  // 만들어졌으면 그 위젯, 아니면 nullptr
+  QWidget* settingsPage(const QString& page_id) const;
+  QString currentSettingsPage() const { return current_settings_; }
+  QStringList settingsPageIds() const;
+
+  // 별도 창(objectName = id) — factory 는 처음 열 때 한 번 부른다. 닫으면 숨기만 하고 다시 열면 그대로 보인다.
+  void addToolWindow(const QString& id, const QString& title, Factory factory);
+  // 띄워 앞으로 가져온다. 모르는 id 면 nullptr.
+  QWidget* openToolWindow(const QString& id);
+  QWidget* toolWindow(const QString& id) const;
+
  signals:
   void workspaceChanged(nvr::client::Workspace w);
+  void settingsPageOpened(const QString& page_id);
 
  private:
+  struct SettingsPage {
+    QString id, title, group;
+    Factory factory;
+    QWidget* widget = nullptr;
+  };
+  struct ToolWindow {
+    QString title;
+    Factory factory;
+    QWidget* window = nullptr;
+  };
+  void ensureSettingsWorkspace();
+  void rebuildSettingsNav();
+  void showBottomPanel();
+
   AppBar* app_bar_ = nullptr;
   QDockWidget* left_ = nullptr;
   QDockWidget* right_ = nullptr;
+  QSplitter* split_ = nullptr;
   QStackedWidget* stack_ = nullptr;
+  QStackedWidget* bottom_ = nullptr;
   std::map<Workspace, QWidget*> pages_;
+  std::map<Workspace, QWidget*> bottoms_;
   Workspace workspace_ = Workspace::Live;
+  std::vector<SettingsPage> settings_;
+  QListWidget* settings_nav_ = nullptr;
+  QStackedWidget* settings_stack_ = nullptr;
+  QString current_settings_;
+  std::map<QString, ToolWindow> tools_;
 };
 
 }  // namespace nvr::client::ui

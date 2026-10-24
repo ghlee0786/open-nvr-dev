@@ -7,6 +7,7 @@
 #include <QDialog>
 #include <QElapsedTimer>
 #include <QLabel>
+#include <QMenu>
 #include <QSignalSpy>
 #include <QStatusBar>
 #include <QTabBar>
@@ -22,10 +23,12 @@
 #include "layout/layout_model.h"
 #include "layout/layout_sync.h"
 #include "net/session_manager.h"
+#include "screens/screen_host.h"
 #include "support/fake_http_server.h"
 #include "support/fake_media_server.h"
 #include "support/qt_test_util.h"
 #include "support/sample_video.h"
+#include "ui/app_bar.h"
 #include "ui/main_window.h"
 #include "video/latency_stats.h"
 
@@ -331,4 +334,44 @@ TEST_F(AppTest, LiveSourceFailureStates) {
   EXPECT_EQ(source.liveCount(), 2);
   delete denied;  // close 없이 지워도 정리된다
   EXPECT_EQ(source.liveCount(), 1);
+}
+
+// 로그인 뒤 화면 모듈을 한 번 설치하고, ScreenHost 에 쌓인 메뉴 항목으로 메뉴를 다시 만든다(기존 항목 유지)
+TEST_F(AppTest, ScreensInstalledAfterLoginBuildMenu) {
+  AppController app(AppController::Options{});
+  ASSERT_NE(app.screenHost(), nullptr);
+  EXPECT_FALSE(app.screensInstalled());
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.screensInstalled(); }, kWaitMs));
+  EXPECT_TRUE(app.screenHost()->hasIntent(QStringLiteral("settings.open")));
+  EXPECT_EQ(app.window()->findChild<QWidget*>(QStringLiteral("livePage")),
+            app.tabBar()->parentWidget());  // 라이브 화면은 screens/live 의 LivePage
+
+  QMenu* menu = app.window()->appBar()->mainMenu();
+  auto names = [&] {
+    QStringList out;
+    for (QAction* a : menu->actions())
+      if (!a->isSeparator()) out << (a->menu() ? a->menu()->objectName() : a->objectName());
+    return out;
+  };
+  const QStringList before = names();
+  EXPECT_TRUE(before.contains(QStringLiteral("workspace.live")));
+  EXPECT_TRUE(before.contains(QStringLiteral("app.palette")));
+  EXPECT_EQ(before.back(), QStringLiteral("app.quit"));
+
+  app.screenHost()->addMenuAction(QStringLiteral("도구"), QStringLiteral("theme.toggle"));
+  app.screenHost()->addMenuAction(QStringLiteral("파일"), QStringLiteral("app.fullscreen"));
+  const QStringList after = names();
+  for (const QString& n : before) EXPECT_TRUE(after.contains(n)) << n.toStdString();
+  // 메뉴 순서(파일 → 도구)대로, 종료는 맨 끝
+  const qsizetype file = after.indexOf(QStringLiteral("menu_파일")), tools = after.indexOf(QStringLiteral("menu_도구"));
+  ASSERT_GE(file, 0);
+  ASSERT_GE(tools, 0);
+  EXPECT_LT(file, tools);
+  EXPECT_EQ(after.back(), QStringLiteral("app.quit"));
+  auto* sub = menu->findChild<QMenu*>(QStringLiteral("menu_도구"));
+  ASSERT_NE(sub, nullptr);
+  ASSERT_EQ(sub->actions().size(), 1);
+  EXPECT_EQ(sub->actions()[0], app.actions()->action(QStringLiteral("theme.toggle")));
+  EXPECT_EQ(menu->findChildren<QMenu*>(Qt::FindDirectChildrenOnly).size(), 2);  // 다시 만들어도 쌓이지 않는다
 }
