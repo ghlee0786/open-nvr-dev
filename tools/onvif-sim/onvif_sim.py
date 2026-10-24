@@ -139,6 +139,8 @@ class Sim:
         self.discovery = None
         self.supervisor = None
         self.stopping = threading.Event()
+        # 감독 루프의 송출 시작 · 정지와 reboot 의 정지가 엇갈리지 않게 한다(정지 직후 감독 루프가 다시 띄우는 일 없이).
+        self.publisher_lock = threading.Lock()
         self.pub_user, self.pub_pass = "simpub", secrets.token_hex(8)
         self.state_children = None
 
@@ -259,8 +261,9 @@ class Sim:
                     self._start_mediamtx()
                 except simmedia.SimError as e:
                     log(str(e))
-            for p in self.publishers:
-                self._supervise_publisher(p, now)
+            with self.publisher_lock:
+                for p in self.publishers:
+                    self._supervise_publisher(p, now)
             self._write_state()
 
     def _supervise_publisher(self, p, now):
@@ -298,7 +301,19 @@ class Sim:
 
     def reboot(self, cam_id, seconds):
         cam = self.cameras[cam_id]
-        cam.reboot_until = time.time() + seconds
+        cam.reboot_until = time.time() + seconds  # 이제부터 감독 루프는 이 카메라 송출을 다시 띄우지 않는다
+        # 감독 루프가 다음 주기에 송출을 멈추기를 기다리면 HTTP 가 닫힌 뒤에도 잠깐 DESCRIBE 가 성공한다
+        # (Linux 는 ffprobe 가 빨리 떠서 그 틈에 걸린다). 여기서 직접 멈추고 mediamtx 경로가 닫힐 때까지 본다.
+        with self.publisher_lock:
+            for p in self.publishers:
+                if p.cam is cam and p.proc:
+                    p.intended_stop = True
+                    stop_proc(p.proc)
+        paths = {s.path for s in cam.streams}
+        deadline = time.time() + 5
+        while time.time() < deadline and any(v["ready"] for k, v in self.ready_paths().items() if k in paths):
+            time.sleep(0.05)
+        cam.reboot_until = time.time() + seconds  # 중단 시간은 HTTP 를 닫는 때부터 센다
         srv = self.servers.pop(cam_id, None)
         if srv:
             srv.stop()
