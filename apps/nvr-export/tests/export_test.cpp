@@ -16,6 +16,7 @@
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
 
+#include "nvrcore/edition.h"
 #include "nvrcore/encoding.h"
 #include "nvrcore/nal.h"
 #include "nvrcore/time.h"
@@ -600,6 +601,29 @@ TEST_F(ExportTest, UsageHasNoPasswordOptions) {
   no_keys[1] = utf8Path(tmp_.path() / "elsewhere");  // keys.db 가 없는 data-dir
   EXPECT_EQ(runExport(no_keys, log(), env), 1);
   EXPECT_NE(readText(log()).find("keys.db"), std::string::npos);
+}
+
+// --data-dir 를 주지 않으면 판의 서버 데이터 폴더(--instance)에서 키를 찾고, 다른 판의 데이터 폴더는 거부한다.
+TEST_F(ExportTest, DataDirComesFromEditionAndOtherEditionIsRejected) {
+  // 키를 먼저 열고 입력은 그 뒤에 읽으므로 입력 파일은 없어도 된다.
+  const std::string nvb = utf8Path(tmp_.path() / "none.nvb");
+  const std::map<std::string, std::string> env;
+  const nvr::Edition& ed = nvr::edition();
+  const nvr::Edition other(ed.isDev() ? nvr::EditionKind::Installed : nvr::EditionKind::Dev, tmp_.path());
+
+  if (ed.isDev()) {
+    // 없는 인스턴스라 keys.db 가 없다 — 오류에 판이 고른 경로가 보인다.
+    EXPECT_EQ(runExport({"verify", "--instance", "export-test-none", nvb}, log(), env), 1);
+    EXPECT_NE(readText(log()).find(utf8Path(ed.defaultDataDir("export-test-none") / "keys" / "keys.db")), std::string::npos)
+        << readText(log());
+    EXPECT_EQ(runExport({"verify", "--instance", "../up", nvb}, log(), env), 1);
+    EXPECT_NE(readText(log()).find("인스턴스"), std::string::npos) << readText(log());
+  } else {
+    EXPECT_EQ(runExport({"verify", "--instance", "a", nvb}, log(), env), 1);
+    EXPECT_NE(readText(log()).find("--instance"), std::string::npos) << readText(log());
+  }
+  EXPECT_EQ(runExport({"verify", "--data-dir", utf8Path(other.defaultDataDir("a")), nvb}, log(), env), 1);
+  EXPECT_NE(readText(log()).find(ed.isDev() ? "설치판 폴더" : "개발 판 데이터"), std::string::npos) << readText(log());
 }
 
 }  // namespace

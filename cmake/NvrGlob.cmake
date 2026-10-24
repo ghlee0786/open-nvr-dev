@@ -3,13 +3,14 @@
 include_guard(GLOBAL)
 
 # nvr_glob_sources(<out> <dir>) — <dir>/*.cpp. 플랫폼 · 옵션 예외:
-#   kwk_dpapi.cpp 는 WIN32 만, kwk_systemd.cpp 는 비 WIN32 만, kwk_test.cpp(시험용 KWK 공급자)는 NVR_INSECURE_DEV 만.
+#   *_win.cpp · kwk_dpapi.cpp 는 WIN32 만, *_linux.cpp · kwk_systemd.cpp 는 비 WIN32 만,
+#   kwk_test.cpp(시험용 KWK 공급자)는 NVR_INSECURE_DEV 만.
 function(nvr_glob_sources out dir)
   file(GLOB _srcs CONFIGURE_DEPENDS ${dir}/*.cpp)
   if(WIN32)
-    list(FILTER _srcs EXCLUDE REGEX "/kwk_systemd\\.cpp$")
+    list(FILTER _srcs EXCLUDE REGEX "(/kwk_systemd|_linux)\\.cpp$")
   else()
-    list(FILTER _srcs EXCLUDE REGEX "/kwk_dpapi\\.cpp$")
+    list(FILTER _srcs EXCLUDE REGEX "(/kwk_dpapi|_win)\\.cpp$")
   endif()
   if(NOT NVR_INSECURE_DEV)
     list(FILTER _srcs EXCLUDE REGEX "/kwk_test\\.cpp$")
