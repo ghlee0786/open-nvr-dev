@@ -10,6 +10,7 @@
 
 #include "nvrcore/uuid.h"
 #include "onvif/parsers.h"
+#include "onvif/soap.h"
 #include "onvif/xml.h"
 
 namespace nvr::server::onvif {
@@ -76,14 +77,23 @@ std::string buildProbe(std::string_view types, std::string_view message_id) {
 std::vector<DiscoveredDevice> parseProbeMatches(std::string_view text, const std::string& from_ip) {
   std::vector<DiscoveredDevice> out;
   pugi::xml_document doc;
-  if (!xml::load(doc, text)) return out;
+  // 같은 망의 아무 장치나 보낼 수 있다 — findAll 이 재귀로 내려가기 전에 SOAP 와 같은 XML 상한을 본다.
+  if (!withinXmlLimits(text) || !xml::load(doc, text)) return out;
   for (auto m : xml::findAll(doc, "ProbeMatch")) {
     DiscoveredDevice d;
     d.ip = from_ip;
     d.endpoint_ref = xml::text(xml::path(m, {"EndpointReference", "Address"}));
     d.xaddrs = splitWs(xml::text(xml::child(m, "XAddrs")));
+    if (d.xaddrs.size() > kMaxDiscoveryXAddrs) d.xaddrs.resize(kMaxDiscoveryXAddrs);
     d.types = splitWs(xml::text(xml::child(m, "Types")));
-    d.scopes = splitWs(xml::text(xml::child(m, "Scopes")));
+    std::string scopes = xml::text(xml::child(m, "Scopes"));
+    if (scopes.size() > kMaxDiscoveryScopesBytes) {
+      // 상한 안에서 끝나는 Scope 까지만 남긴다 — 상한 바로 뒤가 공백이면 마지막 것도 온전하다.
+      scopes.resize(kMaxDiscoveryScopesBytes + 1);
+      auto ws = scopes.find_last_of(" \t\r\n");
+      scopes.resize(ws == std::string::npos ? 0 : ws);
+    }
+    d.scopes = splitWs(scopes);
     for (const auto& s : d.scopes) {
       constexpr std::string_view base = "onvif://www.onvif.org/";
       if (!s.starts_with(base)) continue;
@@ -98,8 +108,14 @@ std::vector<DiscoveredDevice> parseProbeMatches(std::string_view text, const std
     }
     d.profiles = profilesFromScopes(d.scopes);
     out.push_back(std::move(d));
+    if (out.size() == kMaxDiscoveredDevices) break;
   }
   return out;
+}
+
+void addDiscovered(std::map<std::string, DiscoveredDevice>& found, DiscoveredDevice d) {
+  std::string key = d.endpoint_ref.empty() ? d.ip : d.endpoint_ref;
+  if (found.size() < kMaxDiscoveredDevices || found.count(key)) found.try_emplace(key, std::move(d));
 }
 
 std::vector<DiscoveredDevice> discover(int timeout_ms) {
@@ -128,10 +144,8 @@ std::vector<DiscoveredDevice> discover(int timeout_ms) {
     sock.async_receive_from(asio::buffer(buf), from, [&](std::error_code e, size_t n) {
       if (e == asio::error::operation_aborted) return;
       if (!e) {
-        for (auto& d : parseProbeMatches(std::string_view(buf.data(), n), from.address().to_string())) {
-          std::string key = d.endpoint_ref.empty() ? d.ip : d.endpoint_ref;
-          found.try_emplace(key, std::move(d));
-        }
+        for (auto& d : parseProbeMatches(std::string_view(buf.data(), n), from.address().to_string()))
+          addDiscovered(found, std::move(d));
       }
       receive();
     });
