@@ -55,6 +55,9 @@ class ApiServer {
                    std::function<void(const httplib::Request&, httplib::Response&)> h);
   // false 를 돌려주는 동안 /api/v1/auth/* · /api/v1/cluster/* 를 뺀 GET 외 요청을 503 not_active 로 거절한다.
   void setWriteGuard(std::function<bool()> is_active);
+  // 감사 로그를 붙이면 403 · 423 응답을 access.denied 로 남기고, 감사 저장소가 가득 찬 동안(auditFull)
+  // /api/v1/auth/* · /api/v1/audit* · /api/v1/cluster/* 를 뺀 GET 외 요청을 503 audit_full 로 거절한다.
+  void setAudit(auth::AuditLog* audit);
   // 별도 스레드에서 연다. port 0 이면 OS 가 고른다. TLS 문맥을 만들지 못했거나 열지 못하면 false.
   bool start(const std::string& host, uint16_t port);
   void stop();
@@ -85,6 +88,7 @@ class ApiServer {
   std::unique_ptr<httplib::Server> svr_;
   std::mutex guard_mu_;
   std::function<bool()> guard_;
+  std::atomic<auth::AuditLog*> audit_{nullptr};
   std::thread thread_;
   std::atomic<uint16_t> port_{0};
 };

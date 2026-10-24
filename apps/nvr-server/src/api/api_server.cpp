@@ -162,6 +162,12 @@ ApiServer::ApiServer(auth::AuthService& auth, std::shared_ptr<nvr::tls::TlsProvi
     // 인증과 이중화 라우트는 대기 노드에서도 받아야 한다(로그인 · 하트비트 · 수동 전환).
     if (startsWith(req.path, "/api/v1/auth/") || startsWith(req.path, "/api/v1/cluster/"))
       return HandlerResponse::Unhandled;
+    // 감사 저장소가 차면 감사 대상 행위(설정 변경 · 반출 · 권한 변경 …)는 기록 없이 하지 않는다. 감사 라우트는 예약
+    // 영역에 쓰고, 감사자가 내보내기 · 정리로 공간을 되찾을 수 있어야 한다.
+    if (auto* audit = audit_.load(); audit && audit->auditFull() && !startsWith(req.path, "/api/v1/audit")) {
+      sendError(res, 503, "audit_full", "감사 저장소가 가득 차 이 요청을 받을 수 없다");
+      return HandlerResponse::Handled;
+    }
     std::function<bool()> guard;
     {
       std::lock_guard lk(guard_mu_);
@@ -231,9 +237,21 @@ void ApiServer::route(const std::string& method, const std::string& pattern, con
   add(method, pattern, [this, global_perm, h = std::move(h)](const Request& req, Response& res) {
     auto p = auth_.validate(bearerToken(req));
     if (!p) return sendError(res, 401, "unauthorized", "로그인이 필요하다(토큰이 없거나 만료됐다)");
-    if (!global_perm.empty() && std::find(p->global.begin(), p->global.end(), global_perm) == p->global.end())
-      return sendError(res, 403, "forbidden", "권한이 없다: " + global_perm, {{"need", global_perm}});
-    h(req, res, *p);
+    if (!global_perm.empty() && std::find(p->global.begin(), p->global.end(), global_perm) == p->global.end()) {
+      sendError(res, 403, "forbidden", "권한이 없다: " + global_perm, {{"need", global_perm}});
+    } else {
+      h(req, res, *p);
+    }
+    // 전역 권한 거부와 라우트가 낸 거부(카메라 권한 · 잠김)를 한곳에서 남긴다. 대상은 경로(카메라 경로면 카메라 id 포함).
+    if (res.status == 403 || res.status == 423) {
+      if (auto* audit = audit_.load()) {
+        const auto j = json::parse(res.body, nullptr, false);
+        std::string code = codeForStatus(res.status);
+        if (j.is_object() && j.contains("error") && j["error"].is_object())
+          code = j["error"].value("code", code);
+        audit->denied(p->user_id, p->username, req.remote_addr, req.method + " " + req.path, code);
+      }
+    }
   });
 }
 
@@ -246,6 +264,8 @@ void ApiServer::setWriteGuard(std::function<bool()> is_active) {
   std::lock_guard lk(guard_mu_);
   guard_ = std::move(is_active);
 }
+
+void ApiServer::setAudit(auth::AuditLog* audit) { audit_ = audit; }
 
 bool ApiServer::start(const std::string& host, uint16_t port) {
   if (thread_.joinable() || !svr_->is_valid()) return false;
