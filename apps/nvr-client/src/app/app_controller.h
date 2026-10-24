@@ -1,0 +1,146 @@
+#pragma once
+// 조립(c11, 계약 14) — 모든 영역을 잇는다. 영역끼리는 서로의 클래스를 만들지 않고 여기서만 연결된다.
+//   세션(SessionManager) · 레이아웃(LayoutModel + LayoutSync ↔ RestLayoutRemote, appDataDir()/layout-cache.json)
+//   · 동작(ActionRegistry · layout.shortcuts 덮어쓰기 · CommandPalette) · 메인 창(라이브 = 탭 바 + 활성 탭 GridView,
+//   다른 작업 공간은 '준비 중') · AppBar 리소스(이 PC = LocalResourceSampler, 서버 = system/health 폴링)
+//   · 분리 창(WindowManager) · 상태 표시줄 · SSE(recording_state · event → 타일).
+//
+// SSE 가정(서버에 아직 없음, PRD R12.4 표의 이름 · 필드):
+//   recording_state {camera, state: "recording"|…} → GridView::setRecording(camera, state == "recording")
+//   event {camera_id, type, start_us}              → GridView::flashEvent(camera_id, type, start_us)
+//   camera_state 는 타일에 보이지 않는다(카메라 끊김은 타일의 Media 연결 상태가 보인다).
+#include <map>
+#include <memory>
+#include <vector>
+
+#include <QList>
+#include <QObject>
+#include <QPointer>
+#include <QSet>
+#include <QString>
+#include <QStringList>
+
+#include "actions/action_registry.h"
+#include "common/workspace.h"
+#include "gridview/grid_view.h"
+#include "net/rest_client.h"
+
+class QLabel;
+class QTabBar;
+class QTimer;
+class QVBoxLayout;
+class QWidget;
+
+namespace nvr::client::net {
+class SessionManager;
+class RestLayoutRemote;
+struct SseEvent;
+}  // namespace nvr::client::net
+namespace nvr::client::layout {
+class LayoutModel;
+class LayoutSync;
+}  // namespace nvr::client::layout
+namespace nvr::client::actions {
+class CommandPalette;
+}
+namespace nvr::client::ui {
+class MainWindow;
+}
+namespace nvr::client::monitors {
+class WindowManager;
+}
+namespace nvr::client::sysmon {
+class LocalResourceSampler;
+}
+
+namespace nvr::client::app {
+
+class AppLiveSource;
+
+class AppController : public QObject {
+  Q_OBJECT
+ public:
+  struct Options {
+    bool latency_overlay = false;  // --overlay: 지연 오버레이를 켠 채 시작
+    int health_interval_ms = 2000;
+  };
+
+  explicit AppController(Options options = {}, QObject* parent = nullptr);
+  ~AppController() override;
+
+  // 메인 창을 띄우고 로그인한다. 실패하면 loginFailed — 다시 부르면 된다.
+  void start(const QStringList& servers, const QString& user, const QString& password);
+
+  net::SessionManager* session() const { return session_; }
+  layout::LayoutModel* model() const { return model_; }
+  layout::LayoutSync* layoutSync() const { return sync_; }
+  actions::ActionRegistry* actions() const { return actions_; }
+  actions::CommandPalette* palette() const { return palette_; }
+  ui::MainWindow* window() const { return window_; }
+  monitors::WindowManager* windows() const { return windows_; }
+  AppLiveSource* liveSource() const { return live_; }
+  QTabBar* tabBar() const { return tab_bar_; }
+  // 라이브 작업 공간의 활성 탭 그리드. 탭이 없거나 분리된 창에 있으면 nullptr.
+  gridview::GridView* activeGrid() const { return grid_; }
+
+  // 작업 공간마다 켜는 동작 범위(Global 은 늘 켜짐)
+  static QSet<actions::Scope> scopesFor(Workspace w);
+
+ signals:
+  void loginFailed(const nvr::client::net::ApiError& error);
+
+ private:
+  void connectActions();
+  void buildMenu();
+  void buildStatusBar();
+  void refreshStatus();
+  void refreshTabs();
+  // 활성 탭이 바뀌었거나 분리 · 되붙임이 있으면 라이브 화면의 그리드를 다시 만든다.
+  void showActiveTab();
+  gridview::GridView* makeGrid(const QString& tab);
+  // 이름은 GET /api/v1/cameras 의 name(모르면 id)
+  void applyCameraInfo(gridview::GridView* g);
+  QList<gridview::GridView*> grids() const;
+  void fetchCameras();
+  void pollHealth();
+  void onSse(const net::SseEvent& ev);
+  void onLayoutReplaced();
+  void applyShortcutsFromLayout();
+  void placeCamera(const QString& camera);
+  void stepTab(int delta);
+  void setOverlay(bool on);
+  QString activeTab() const;
+
+  Options options_;
+  net::SessionManager* session_;
+  net::RestLayoutRemote* remote_;
+  layout::LayoutModel* model_;
+  layout::LayoutSync* sync_;
+  actions::ActionRegistry* actions_;
+  AppLiveSource* live_;
+  sysmon::LocalResourceSampler* sampler_;
+  QTimer* health_timer_;
+  ui::MainWindow* window_;
+  actions::CommandPalette* palette_ = nullptr;
+  monitors::WindowManager* windows_ = nullptr;
+  QWidget* live_page_ = nullptr;
+  QTabBar* tab_bar_ = nullptr;
+  QVBoxLayout* live_layout_ = nullptr;
+  QWidget* live_content_ = nullptr;  // 그리드 또는 안내
+  QPointer<gridview::GridView> grid_;
+  std::vector<QPointer<gridview::GridView>> grids_;  // 메인 · 분리 창의 그리드
+  QLabel* conn_label_ = nullptr;
+  QLabel* node_label_ = nullptr;
+  QLabel* pending_label_ = nullptr;
+  struct CameraInfo {
+    QString name;
+  };
+  std::map<QString, CameraInfo> cameras_;  // GET /api/v1/cameras(목록 순서는 camera_order_)
+  QStringList camera_order_;
+  std::map<QString, bool> recording_;      // SSE recording_state — 새로 만드는 그리드에도 넣는다
+  bool overlay_ = false;
+  bool sync_started_ = false;
+  bool applying_keys_ = false;  // layout.shortcuts → 레지스트리 반영 중(되돌려 쓰지 않는다)
+};
+
+}  // namespace nvr::client::app
