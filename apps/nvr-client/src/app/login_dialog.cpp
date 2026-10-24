@@ -1,14 +1,15 @@
 #include "app/login_dialog.h"
 
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
 #include <QVBoxLayout>
 
 #include "common/product.h"
-#include "screens/login/login_screen.h"
 
 namespace nvr::client::app {
-
-using screens::login::LoginFailure;
-using screens::login::LoginScreen;
 
 QStringList splitServers(const QString& text) {
   QStringList out;
@@ -17,47 +18,54 @@ QStringList splitServers(const QString& text) {
   return out;
 }
 
-LoginDialog::LoginDialog(QWidget* parent) : QDialog(parent), screen_(new LoginScreen(this)) {
+LoginDialog::LoginDialog(QWidget* parent)
+    : QDialog(parent), servers_(new QLineEdit(this)), user_(new QLineEdit(this)), password_(new QLineEdit(this)),
+      error_(new QLabel(this)) {
   setWindowTitle(QStringLiteral("%1 로그인").arg(QLatin1StringView(kProductName)));
-  auto* lay = new QVBoxLayout(this);
-  lay->setContentsMargins(0, 0, 0, 0);
-  lay->addWidget(screen_);
-  connect(screen_, &LoginScreen::signInRequested, this, [this] {
-    screens::login::rememberServers(servers());
-    // 첫 로그인 비밀번호 변경 단계가 현재 비밀번호를 서버에 함께 보내야 한다(메모리에만)
-    screens::login::stashLoginPassword(password());
+  servers_->setObjectName(QStringLiteral("loginServers"));
+  servers_->setPlaceholderText(QStringLiteral("https://nvr-a:7443, https://nvr-b:7443"));
+  user_->setObjectName(QStringLiteral("loginUser"));
+  password_->setObjectName(QStringLiteral("loginPassword"));
+  password_->setEchoMode(QLineEdit::Password);
+  error_->setObjectName(QStringLiteral("loginError"));
+  error_->setWordWrap(true);
+  error_->setProperty("state", QStringLiteral("error"));  // 오류 글자색(rect)은 앱 QSS 가 준다
+  error_->hide();
+
+  auto* form = new QFormLayout;
+  form->addRow(QStringLiteral("서버 주소"), servers_);
+  form->addRow(QStringLiteral("사용자"), user_);
+  form->addRow(QStringLiteral("비밀번호"), password_);
+  auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+  buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("로그인"));
+  buttons->button(QDialogButtonBox::Ok)->setProperty("kind", QStringLiteral("primary"));
+  buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("취소"));
+  connect(buttons, &QDialogButtonBox::accepted, this, [this] {
+    if (servers().isEmpty() || user().isEmpty()) return setError(QStringLiteral("서버 주소와 사용자를 넣어 주세요."));
     accept();
   });
-  // 로그인 화면은 주 창과 같은 크기로 띄운다
-  resize(1280, 800);
-  screen_->focusFirst();
+  connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+
+  auto* lay = new QVBoxLayout(this);
+  lay->addLayout(form);
+  lay->addWidget(error_);
+  lay->addWidget(buttons);
+  resize(420, sizeHint().height());
 }
 
-void LoginDialog::setServers(const QStringList& servers) {
-  screen_->setServers(servers);
-  screen_->focusFirst();
-}
+void LoginDialog::setServers(const QStringList& servers) { servers_->setText(servers.join(QStringLiteral(", "))); }
 
-void LoginDialog::setUser(const QString& user) {
-  screen_->setUser(user);
-  screen_->focusFirst();
-}
+void LoginDialog::setUser(const QString& user) { user_->setText(user); }
 
 void LoginDialog::setError(const QString& message) {
-  LoginFailure f;
-  if (!message.isEmpty()) {
-    f.kind = LoginFailure::Kind::Other;
-    f.message = message;
-  }
-  screen_->setFailure(f);
+  error_->setText(message);
+  error_->setVisible(!message.isEmpty());
 }
 
-void LoginDialog::setFailure(const LoginFailure& failure) { screen_->setFailure(failure); }
+QStringList LoginDialog::servers() const { return splitServers(servers_->text()); }
 
-QStringList LoginDialog::servers() const { return screen_->servers(); }
+QString LoginDialog::user() const { return user_->text().trimmed(); }
 
-QString LoginDialog::user() const { return screen_->user(); }
-
-QString LoginDialog::password() const { return screen_->password(); }
+QString LoginDialog::password() const { return password_->text(); }
 
 }  // namespace nvr::client::app
