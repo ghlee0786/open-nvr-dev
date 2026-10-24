@@ -40,3 +40,9 @@
 - `deps/ffmpeg.lock` · `cmake/NvrFFmpegLock.cmake`(병렬 작업 f-20261024-041346-92f1): lock 에 Windows 파일만 있어 main 에 들어오면 Linux 구성이 "FFmpeg 고정 파일에 적힌 파일이 없다" 로 멈춘다 → OS 별 lock 이나 `WIN32` 일 때만 확인. 자세히 docs/ci/linux-port-checklist.md 6절.
 - `apps/nvr-server/tests/media/media_server_test.cpp:422-424`(`tamperLastChar`): 마지막 base64url 글자 'A'↔'B' 는 채움 비트만 바꿔 약 3% 확률로 시험이 실패한다(이번 검증 1회차에서 실제로 실패). CI 를 가끔 빨갛게 만든다 → 가운데 글자를 바꾸게 고친다.
 - linux-port-checklist.md 의 컴파일 실패(`apps/nvr-server/src/db/database.cpp:440`)와 시험 실패(`Process.BadExecutableThrows`)는 소스 담당 작업이 고친다.
+
+## 7. (추가 지시) 공개 파일에서 비공개 파일을 어떻게 가리키나
+- options: (a) 비공개 경로(`docs/ci/linux-port-checklist.md` · `deps/ffmpeg.lock`)를 그대로 적는다 · (b) 공개 파일에서는 지우거나 일반 표현으로 바꾼다
+- chosen: (b)
+- why: 공개 저장소에는 허용 목록(`.dev/publish/publish-paths.txt`)의 경로만 올라간다. `docs/ci/linux-port-checklist.md`(개발 문서)와 `deps/` 는 목록에 없어 공개 쪽에서는 끊긴 참조가 된다. ci.yml 주석 · docs/ci/README.md 의 점검표 링크를 지우고, lock 은 "FFmpeg 해시 고정 lock 파일(있으면)" 으로 적었다. 비공개 점검표 안의 내부 참조(작업 id 등)는 그대로 둔다.
+- effect: 점검표는 개발 저장소에서만 보인다. `deps/` 가 공개 목록에 들어가면 공개 문서에 경로를 다시 적어도 된다.

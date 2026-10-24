@@ -19,6 +19,15 @@ Open NVR 저장소에 GitHub Actions CI 를 만든다. 이 PC 에는 Linux 가 �
 - [x] 검증: 새 빈 NVR_DEPS 로 setup-deps.ps1 → check.ps1 종료 코드 0.
 - [x] 저장소 검사(기본 nvr-deps 로) `scripts/check.ps1` 종료 코드 0.
 
+## 추가 지시(작업 중 받음) 반영
+- main 에 `.gitattributes`(`*.sh text eol=lf`, 커밋 bc211df)가 생겼다 — 이 브랜치에서는 만들지 않는다. `scripts/check.sh` ·
+  `scripts/ci/setup-deps.sh` 는 LF 로 썼다(`grep -c $'\r'` → 0). 다른 새 파일(yml · env · md · ps1)도 LF.
+- 공개 허용 목록: `.github/` · `scripts/ci/` · `scripts/check.sh` · `docs/ci/README.md`(+ `cmake/`) 공개, `docs/ci/linux-port-checklist.md` 비공개.
+  공개 파일에서 비공개 점검표 링크(ci.yml 주석 · README)와 `deps/ffmpeg.lock` 경로를 지웠다(DECISIONS 7).
+  `grep -nE "PRD|\bR[0-9]+|linux-port|ffmpeg\.lock|harness|factory|t-2026|f-2026"` 공개 파일 → 내 변경분에 없음
+  (`cmake/NvrDeps.cmake:2` 의 "하네스 작업" 주석은 원래 있던 줄이라 두었다).
+- 고친 뒤 다시: actionlint 0 · shellcheck 0 · bash -n 통과 · setup-deps.ps1 PowerShell 구문 분석 통과.
+
 ## 발견
 - Windows PowerShell 5.1 은 BOM 없는 UTF-8 .ps1 을 CP949 로 읽어 한국어 문자열이 있으면 구문 오류가 난다 → setup-deps.ps1 은 UTF-8 BOM 으로 저장.
   (check.ps1 은 BOM 이 없지만 우연히 구문이 깨지지 않는다 — 문자열 메시지는 깨져 보인다.)

@@ -17,7 +17,7 @@
 - 권한은 `contents: read` 만, 비밀은 쓰지 않는다. 서드파티 액션은 전체 커밋 SHA 로 고정하고 옆 주석에 판을 적었다
   (`actions/checkout` v7.0.1 · `actions/cache` v6.1.0 · `actions/upload-artifact` v7.0.2 · `actions/setup-python` v7.1.0).
 - 같은 브랜치(PR)에 새로 push 하면 그 전 실행은 취소된다(`concurrency`).
-- **Linux 작업은 `continue-on-error`** 다 — Linux 이식(→ [linux-port-checklist.md](linux-port-checklist.md))이 끝나기 전에는
+- **Linux 작업은 `continue-on-error`** 다 — Linux 이식이 끝나기 전에는
   Linux 실패가 CI 를 빨갛게 만들지 않는다. 이식이 끝나면 두 워크플로의 `continue-on-error` 줄을 지운다.
 - 실패한 작업은 `build/**/Testing/Temporary/*.log`(ctest 의 `LastTest.log` 등)를 `ctest-logs-<os>` 아티팩트로 14일 남긴다.
 - 클라이언트(`apps/nvr-client`)는 아직 main 에 없지만 Qt 를 항상 준비하므로 들어오면 그대로 빌드된다.
@@ -36,8 +36,8 @@
 
 - 구성 요소마다 `<폴더>/.nvr-ci-stamp` 에 고정값을 적는다. 다음 실행에서 고정값과 같으면 건너뛰고, 다르면 **그 폴더만 지우고**
   다시 만든다. 그러니 기존 개발용 `nvr-deps` 에 돌리면(도장이 없어) 같은 판이라도 한 번 다시 받아 덮어쓴다 — 새 폴더에 돌린다.
-- Windows 의 FFmpeg DLL · import lib 는 지금 `nvr-deps\ffmpeg` 의 것과 sha256 이 같다(같은 빌드). FFmpeg 고정 확인
-  (`deps/ffmpeg.lock`)이 들어와도 CI 에서 그대로 통과한다.
+- Windows 의 FFmpeg DLL · import lib 는 지금 `nvr-deps\ffmpeg` 의 것과 sha256 이 같다(같은 빌드). FFmpeg 해시 고정
+  확인(구성 때 DLL · lib 해시를 맞춰 보는 lock 파일)이 들어와도 CI 에서 그대로 통과한다.
 - Linux 의 FFmpeg 는 `lib/lib*.so`(판 붙은 파일로의 심볼릭 링크)로 가져온다(`cmake/NvrDeps.cmake` 의 `nvr_import_ffmpeg`).
   Qt 는 `Qt/6.*/gcc_64` 를 `CMAKE_PREFIX_PATH` 에 넣는다.
 
@@ -82,7 +82,7 @@ CI 와 같은 vcpkg 바이너리 캐시를 쓰려면 `VCPKG_BINARY_SOURCES=clear
 ## 의존 고정값 바꾸기
 
 1. 새 파일을 받아 sha256 을 계산하고(배포처 checksums 와 대조) `scripts/ci/deps.env` 의 주소 · 해시를 바꾼다.
-2. 개발 PC 의 `nvr-deps` 도 같은 판으로 바꾸고, FFmpeg 이면 `deps/ffmpeg.lock`(있으면)을 같은 커밋에서 고친다.
+2. 개발 PC 의 `nvr-deps` 도 같은 판으로 바꾸고, FFmpeg 이면 해시 고정 lock 파일(있으면)을 같은 커밋에서 고친다.
 3. vcpkg 는 `vcpkg.json` 의 `builtin-baseline` 만 바꾸면 된다.
 
 **FFmpeg 주의**: BtbN 은 날마다 만든 빌드를 약 2주 뒤 지우고 월말 빌드(`autobuild-YYYY-MM-(말일)-…`)만 남긴다. 지금 고정한
