@@ -20,7 +20,9 @@ New-Item -ItemType Directory -Force -Path $Work | Out-Null
 # 자식 출력은 콘솔 코드 페이지(이 PC 는 949)로 넘어와 '—' 같은 문자가 '?' 로 바뀔 수 있다 — 출력을 맞춰 볼 때 그런 문자 자리는 '.' 로 둔다.
 function Invoke-Script([string]$name, [string[]]$arguments) {
   $ErrorActionPreference = "Continue"
-  $out = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $scripts $name) @arguments 2>&1 | ForEach-Object { "$_" }
+  # 지금 도는 PowerShell 을 그대로 쓴다 — Windows 는 powershell.exe, Linux 는 pwsh 뿐이다.
+  $ps = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+  $out = & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $scripts $name) @arguments 2>&1 | ForEach-Object { "$_" }
   $rc = $LASTEXITCODE
   $out | ForEach-Object { Write-Host "    | $_" }
   [pscustomobject]@{ code = $rc; text = ($out -join "`n") }

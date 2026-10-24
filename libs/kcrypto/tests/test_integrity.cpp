@@ -131,10 +131,16 @@ TEST_F(Integrity, TamperedModuleByteIsDetected) {
     std::fstream f(copy_, std::ios::in | std::ios::out | std::ios::binary);
     std::string bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     const size_t at = bytes.find("approved-only");
-    ASSERT_NE(at, std::string::npos);
     f.clear();  // 끝까지 읽어 선 eofbit 를 지워야 쓸 수 있다
-    f.seekp(static_cast<std::streamoff>(at));
-    f.put('A');
+    if (at != std::string::npos) {
+      f.seekp(static_cast<std::streamoff>(at));
+      f.put('A');
+    } else {
+      // GCC 는 짧은 문자열 상수를 즉값 명령으로 조립해 파일에 한 덩어리로 남기지 않을 수 있다 —
+      // 그때는 파일 끝에 1바이트를 덧붙인다(로더는 무시하고 무결성 값은 달라진다).
+      f.seekp(0, std::ios::end);
+      f.put('A');
+    }
     ASSERT_TRUE(f.good());
   }
   Module m(copy_);
