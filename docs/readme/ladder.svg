@@ -1,0 +1,165 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 384" width="880" height="384" class="root" role="img" aria-labelledby="t d">
+<title id="t">스트림 사다리</title>
+<desc id="d">1×1 은 메인 4K/1080p 8Mbps, 2×2 는 720p 단계 4개 8Mbps, 4×4 는 서브 360p 16개 12Mbps, 8×8 은 서브와 I-frame 전용 64개를 받는다.</desc>
+<style>
+.root{--bg:#ffffff;--panel:#f6f8fa;--ink:#1f2328;--ink2:#59636e;--line:#d0d7de;--rec:#cf222e;--live:#0969da;--ctrl:#8250df;--ok:#1a7f37;--warn:#bc4c00;--ext:#afb8c1;--arc:#6e7781;--tile:#24292f;--tileink:#f0f6fc}
+@media (prefers-color-scheme: dark){.root{--bg:#0d1117;--panel:#161b22;--ink:#e6edf3;--ink2:#9198a1;--line:#3d444d;--rec:#ff7b72;--live:#58a6ff;--ctrl:#d2a8ff;--ok:#3fb950;--warn:#f0883e;--ext:#6e7681;--arc:#a5afba;--tile:#2d333b;--tileink:#e6edf3}}
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif;font-size:13px;fill:var(--ink)}
+.h{font-size:17px;font-weight:700}.h2{font-size:15px;font-weight:700}.b{font-weight:600}.s{font-size:12px;fill:var(--ink2)}
+.cr{fill:var(--rec)}.cl{fill:var(--live)}.cc{fill:var(--ctrl)}.co{fill:var(--ok)}.cw{fill:var(--warn)}.tk{fill:var(--tileink);font-size:12px}
+.card{fill:var(--bg);stroke:var(--line)}
+.col{fill:var(--panel);stroke:var(--line)}
+.box{fill:var(--panel);stroke:var(--line);stroke-width:1.2}
+.nb{fill:var(--bg);stroke:var(--ink2);stroke-width:1.2}
+.dash{stroke-dasharray:5 4}
+.tile{fill:var(--tile)}
+.e-rec{fill:none;stroke:var(--rec);stroke-width:2}
+.e-live{fill:none;stroke:var(--live);stroke-width:2}
+.e-ctrl{fill:none;stroke:var(--ctrl);stroke-width:1.6;stroke-dasharray:5 4}
+.e-arc{fill:none;stroke:var(--arc);stroke-width:1.6}
+.e-ink{fill:none;stroke:var(--ink2);stroke-width:1.4}
+.grid{stroke:var(--line);stroke-width:1}
+.f-rec{fill:var(--rec)}.f-live{fill:var(--live)}.f-ctrl{fill:var(--ctrl)}.f-ok{fill:var(--ok)}.f-warn{fill:var(--warn)}.f-ext{fill:var(--ext)}.f-arc{fill:var(--arc)}.f-ink{fill:var(--ink)}
+.off{fill:none;stroke:var(--line);stroke-width:1.2}
+.base{opacity:.3}
+.pulse{animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+@media (prefers-reduced-motion: reduce){.mv{display:none}.base{opacity:1}.pulse,.hl,.ifr{animation:none}}
+
+.hl{animation:hl 8s linear infinite;opacity:0}
+@keyframes hl{0%,22%{opacity:1}25%,100%{opacity:0}}
+.ifr{animation:ifr 1s steps(1,end) infinite}
+@keyframes ifr{0%{opacity:1}50%{opacity:.35}}
+</style>
+<defs>
+<marker id="m-rec" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-rec"/></marker>
+<marker id="m-live" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-live"/></marker>
+<marker id="m-ctrl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-ctrl"/></marker>
+<marker id="m-arc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-arc"/></marker>
+<marker id="m-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-ink"/></marker>
+</defs>
+<rect class="card" x="1" y="1" width="878" height="382" rx="12"/>
+<text x="24" y="34" class="h">스트림 사다리 — 타일 크기만큼만 보낸다</text>
+<text x="24" y="56" class="s">카메라 프로파일을 해상도 순 사다리로 쓰고, 타일의 실제 픽셀 높이 이상인 단계 중 가장 작은 것을 고른다 (1080p 모니터 기준)</text>
+<rect class="col" x="24" y="72" width="196" height="250" rx="10"/>
+<rect class="hl" x="24" y="72" width="196" height="250" rx="10" style="fill:none;stroke:var(--live);stroke-width:2.5;animation-delay:0s"/>
+<text x="36" y="96" class="h2">1×1</text>
+<rect class="tile" x="36.0" y="108.0" width="172.0" height="96.0" rx="2"/>
+<text x="36" y="226" class="s">타일 1920×1080</text>
+<text x="36" y="246" class="b">메인 4K / 1080p</text>
+<text x="36" y="266" class="s">8 Mbps · 4K 디코딩 1</text>
+<rect x="36" y="276" width="172" height="10" rx="5" style="fill:var(--bg);stroke:var(--line)"/>
+<rect class="f-live" x="36" y="276" width="86.0" height="10" rx="5"/>
+<rect class="col" x="238" y="72" width="196" height="250" rx="10"/>
+<rect class="hl" x="238" y="72" width="196" height="250" rx="10" style="fill:none;stroke:var(--live);stroke-width:2.5;animation-delay:-6s"/>
+<text x="250" y="96" class="h2">2×2</text>
+<rect class="tile" x="250.0" y="108.0" width="85.0" height="47.0" rx="2"/>
+<rect class="tile" x="337.0" y="108.0" width="85.0" height="47.0" rx="2"/>
+<rect class="tile" x="250.0" y="157.0" width="85.0" height="47.0" rx="2"/>
+<rect class="tile" x="337.0" y="157.0" width="85.0" height="47.0" rx="2"/>
+<text x="250" y="226" class="s">타일 960×540</text>
+<text x="250" y="246" class="b">3번째 720p (없으면 메인)</text>
+<text x="250" y="266" class="s">4 × 2 = 8 Mbps</text>
+<rect x="250" y="276" width="172" height="10" rx="5" style="fill:var(--bg);stroke:var(--line)"/>
+<rect class="f-live" x="250" y="276" width="86.0" height="10" rx="5"/>
+<rect class="col" x="452" y="72" width="196" height="250" rx="10"/>
+<rect class="hl" x="452" y="72" width="196" height="250" rx="10" style="fill:none;stroke:var(--live);stroke-width:2.5;animation-delay:-4s"/>
+<text x="464" y="96" class="h2">4×4</text>
+<rect class="tile" x="464.0" y="108.0" width="41.5" height="22.5" rx="2"/>
+<rect class="tile" x="507.5" y="108.0" width="41.5" height="22.5" rx="2"/>
+<rect class="tile" x="551.0" y="108.0" width="41.5" height="22.5" rx="2"/>
+<rect class="tile" x="594.5" y="108.0" width="41.5" height="22.5" rx="2"/>
+<rect class="tile" x="464.0" y="132.5" width="41.5" height="22.5" rx="2"/>
+<rect class="tile" x="507.5" y="132.5" width="41.5" height="22.5" rx="2"/>
+<rect class="tile" x="551.0" y="132.5" width="41.5" height="22.5" rx="2"/>
+<rect class="tile" x="594.5" y="132.5" width="41.5" height="22.5" rx="2"/>
+<rect class="tile" x="464.0" y="157.0" width="41.5" height="22.5" rx="2"/>
+<rect class="tile" x="507.5" y="157.0" width="41.5" height="22.5" rx="2"/>
+<rect class="tile" x="551.0" y="157.0" width="41.5" height="22.5" rx="2"/>
+<rect class="tile" x="594.5" y="157.0" width="41.5" height="22.5" rx="2"/>
+<rect class="tile" x="464.0" y="181.5" width="41.5" height="22.5" rx="2"/>
+<rect class="tile" x="507.5" y="181.5" width="41.5" height="22.5" rx="2"/>
+<rect class="tile" x="551.0" y="181.5" width="41.5" height="22.5" rx="2"/>
+<rect class="tile" x="594.5" y="181.5" width="41.5" height="22.5" rx="2"/>
+<text x="464" y="226" class="s">타일 480×270</text>
+<text x="464" y="246" class="b">서브 360p</text>
+<text x="464" y="266" class="s">16 × 0.75 = 12 Mbps</text>
+<rect x="464" y="276" width="172" height="10" rx="5" style="fill:var(--bg);stroke:var(--line)"/>
+<rect class="f-live" x="464" y="276" width="129.0" height="10" rx="5"/>
+<text x="464" y="308" class="s">전부 메인이면 128 Mbps</text>
+<rect class="col" x="666" y="72" width="196" height="250" rx="10"/>
+<rect class="hl" x="666" y="72" width="196" height="250" rx="10" style="fill:none;stroke:var(--live);stroke-width:2.5;animation-delay:-2s"/>
+<text x="678" y="96" class="h2">8×8</text>
+<rect class="tile ifr" x="678.0" y="108.0" width="20.2" height="10.7" rx="1" style="animation-delay:-0.0s"/>
+<rect class="tile ifr" x="699.7" y="108.0" width="20.2" height="10.7" rx="1" style="animation-delay:-0.5s"/>
+<rect class="tile ifr" x="721.4" y="108.0" width="20.2" height="10.7" rx="1" style="animation-delay:-0.0s"/>
+<rect class="tile ifr" x="743.1" y="108.0" width="20.2" height="10.7" rx="1" style="animation-delay:-0.5s"/>
+<rect class="tile ifr" x="764.8" y="108.0" width="20.2" height="10.7" rx="1" style="animation-delay:-0.0s"/>
+<rect class="tile ifr" x="786.4" y="108.0" width="20.2" height="10.7" rx="1" style="animation-delay:-0.5s"/>
+<rect class="tile ifr" x="808.1" y="108.0" width="20.2" height="10.7" rx="1" style="animation-delay:-0.0s"/>
+<rect class="tile ifr" x="829.8" y="108.0" width="20.2" height="10.7" rx="1" style="animation-delay:-0.5s"/>
+<rect class="tile ifr" x="678.0" y="120.2" width="20.2" height="10.7" rx="1" style="animation-delay:-0.3s"/>
+<rect class="tile ifr" x="699.7" y="120.2" width="20.2" height="10.7" rx="1" style="animation-delay:-0.8s"/>
+<rect class="tile ifr" x="721.4" y="120.2" width="20.2" height="10.7" rx="1" style="animation-delay:-0.3s"/>
+<rect class="tile ifr" x="743.1" y="120.2" width="20.2" height="10.7" rx="1" style="animation-delay:-0.8s"/>
+<rect class="tile ifr" x="764.8" y="120.2" width="20.2" height="10.7" rx="1" style="animation-delay:-0.3s"/>
+<rect class="tile ifr" x="786.4" y="120.2" width="20.2" height="10.7" rx="1" style="animation-delay:-0.8s"/>
+<rect class="tile ifr" x="808.1" y="120.2" width="20.2" height="10.7" rx="1" style="animation-delay:-0.3s"/>
+<rect class="tile ifr" x="829.8" y="120.2" width="20.2" height="10.7" rx="1" style="animation-delay:-0.8s"/>
+<rect class="tile ifr" x="678.0" y="132.4" width="20.2" height="10.7" rx="1" style="animation-delay:-0.6s"/>
+<rect class="tile ifr" x="699.7" y="132.4" width="20.2" height="10.7" rx="1" style="animation-delay:-0.1s"/>
+<rect class="tile ifr" x="721.4" y="132.4" width="20.2" height="10.7" rx="1" style="animation-delay:-0.6s"/>
+<rect class="tile ifr" x="743.1" y="132.4" width="20.2" height="10.7" rx="1" style="animation-delay:-0.1s"/>
+<rect class="tile ifr" x="764.8" y="132.4" width="20.2" height="10.7" rx="1" style="animation-delay:-0.6s"/>
+<rect class="tile ifr" x="786.4" y="132.4" width="20.2" height="10.7" rx="1" style="animation-delay:-0.1s"/>
+<rect class="tile ifr" x="808.1" y="132.4" width="20.2" height="10.7" rx="1" style="animation-delay:-0.6s"/>
+<rect class="tile ifr" x="829.8" y="132.4" width="20.2" height="10.7" rx="1" style="animation-delay:-0.1s"/>
+<rect class="tile ifr" x="678.0" y="144.6" width="20.2" height="10.7" rx="1" style="animation-delay:-0.9s"/>
+<rect class="tile ifr" x="699.7" y="144.6" width="20.2" height="10.7" rx="1" style="animation-delay:-0.4s"/>
+<rect class="tile ifr" x="721.4" y="144.6" width="20.2" height="10.7" rx="1" style="animation-delay:-0.9s"/>
+<rect class="tile ifr" x="743.1" y="144.6" width="20.2" height="10.7" rx="1" style="animation-delay:-0.4s"/>
+<rect class="tile ifr" x="764.8" y="144.6" width="20.2" height="10.7" rx="1" style="animation-delay:-0.9s"/>
+<rect class="tile ifr" x="786.4" y="144.6" width="20.2" height="10.7" rx="1" style="animation-delay:-0.4s"/>
+<rect class="tile ifr" x="808.1" y="144.6" width="20.2" height="10.7" rx="1" style="animation-delay:-0.9s"/>
+<rect class="tile ifr" x="829.8" y="144.6" width="20.2" height="10.7" rx="1" style="animation-delay:-0.4s"/>
+<rect class="tile ifr" x="678.0" y="156.8" width="20.2" height="10.7" rx="1" style="animation-delay:-0.2s"/>
+<rect class="tile ifr" x="699.7" y="156.8" width="20.2" height="10.7" rx="1" style="animation-delay:-0.7s"/>
+<rect class="tile ifr" x="721.4" y="156.8" width="20.2" height="10.7" rx="1" style="animation-delay:-0.2s"/>
+<rect class="tile ifr" x="743.1" y="156.8" width="20.2" height="10.7" rx="1" style="animation-delay:-0.7s"/>
+<rect class="tile ifr" x="764.8" y="156.8" width="20.2" height="10.7" rx="1" style="animation-delay:-0.2s"/>
+<rect class="tile ifr" x="786.4" y="156.8" width="20.2" height="10.7" rx="1" style="animation-delay:-0.7s"/>
+<rect class="tile ifr" x="808.1" y="156.8" width="20.2" height="10.7" rx="1" style="animation-delay:-0.2s"/>
+<rect class="tile ifr" x="829.8" y="156.8" width="20.2" height="10.7" rx="1" style="animation-delay:-0.7s"/>
+<rect class="tile ifr" x="678.0" y="168.9" width="20.2" height="10.7" rx="1" style="animation-delay:-0.5s"/>
+<rect class="tile ifr" x="699.7" y="168.9" width="20.2" height="10.7" rx="1" style="animation-delay:-0.0s"/>
+<rect class="tile ifr" x="721.4" y="168.9" width="20.2" height="10.7" rx="1" style="animation-delay:-0.5s"/>
+<rect class="tile ifr" x="743.1" y="168.9" width="20.2" height="10.7" rx="1" style="animation-delay:-0.0s"/>
+<rect class="tile ifr" x="764.8" y="168.9" width="20.2" height="10.7" rx="1" style="animation-delay:-0.5s"/>
+<rect class="tile ifr" x="786.4" y="168.9" width="20.2" height="10.7" rx="1" style="animation-delay:-0.0s"/>
+<rect class="tile ifr" x="808.1" y="168.9" width="20.2" height="10.7" rx="1" style="animation-delay:-0.5s"/>
+<rect class="tile ifr" x="829.8" y="168.9" width="20.2" height="10.7" rx="1" style="animation-delay:-0.0s"/>
+<rect class="tile ifr" x="678.0" y="181.1" width="20.2" height="10.7" rx="1" style="animation-delay:-0.8s"/>
+<rect class="tile ifr" x="699.7" y="181.1" width="20.2" height="10.7" rx="1" style="animation-delay:-0.3s"/>
+<rect class="tile ifr" x="721.4" y="181.1" width="20.2" height="10.7" rx="1" style="animation-delay:-0.8s"/>
+<rect class="tile ifr" x="743.1" y="181.1" width="20.2" height="10.7" rx="1" style="animation-delay:-0.3s"/>
+<rect class="tile ifr" x="764.8" y="181.1" width="20.2" height="10.7" rx="1" style="animation-delay:-0.8s"/>
+<rect class="tile ifr" x="786.4" y="181.1" width="20.2" height="10.7" rx="1" style="animation-delay:-0.3s"/>
+<rect class="tile ifr" x="808.1" y="181.1" width="20.2" height="10.7" rx="1" style="animation-delay:-0.8s"/>
+<rect class="tile ifr" x="829.8" y="181.1" width="20.2" height="10.7" rx="1" style="animation-delay:-0.3s"/>
+<rect class="tile ifr" x="678.0" y="193.3" width="20.2" height="10.7" rx="1" style="animation-delay:-0.1s"/>
+<rect class="tile ifr" x="699.7" y="193.3" width="20.2" height="10.7" rx="1" style="animation-delay:-0.6s"/>
+<rect class="tile ifr" x="721.4" y="193.3" width="20.2" height="10.7" rx="1" style="animation-delay:-0.1s"/>
+<rect class="tile ifr" x="743.1" y="193.3" width="20.2" height="10.7" rx="1" style="animation-delay:-0.6s"/>
+<rect class="tile ifr" x="764.8" y="193.3" width="20.2" height="10.7" rx="1" style="animation-delay:-0.1s"/>
+<rect class="tile ifr" x="786.4" y="193.3" width="20.2" height="10.7" rx="1" style="animation-delay:-0.6s"/>
+<rect class="tile ifr" x="808.1" y="193.3" width="20.2" height="10.7" rx="1" style="animation-delay:-0.1s"/>
+<rect class="tile ifr" x="829.8" y="193.3" width="20.2" height="10.7" rx="1" style="animation-delay:-0.6s"/>
+<text x="678" y="226" class="s">타일 240×135</text>
+<text x="678" y="246" class="b">서브 + I-frame 전용</text>
+<text x="678" y="266" class="s">64 × ~0.2 Mbps</text>
+<rect x="678" y="276" width="172" height="10" rx="5" style="fill:var(--bg);stroke:var(--line)"/>
+<rect class="f-live" x="678" y="276" width="137.6" height="10" rx="5"/>
+<text x="678" y="308" class="s">선택 타일만 모든 프레임</text>
+<text x="24" y="346" class="s">올라갈 때는 20% 여유를 두고, 새 단계의 첫 화면이 나올 때까지 이전 화면을 유지한다.</text>
+<text x="24" y="366" class="s">카메라 동시 세션 한도(보통 3) 안에서만 단계를 열고, 서버는 디코딩 · 트랜스코딩하지 않는다.</text>
+</svg>

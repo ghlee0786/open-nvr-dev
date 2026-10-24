@@ -1,0 +1,32 @@
+# 공개 저장소(ghlee0786/open-nvr)에 들어가는 경로 — 허용 목록.
+# 여기 없는 것은 올라가지 않는다(개발 중 요구사항 · 설계 · 리뷰 · 하네스 기록 · 이 폴더 자체).
+# 한 줄에 하나: 파일 경로 또는 폴더 경로(끝에 /). '!' 로 시작하면 허용된 폴더 안에서 다시 뺀다.
+
+README.md
+LICENSE
+NOTICE
+.gitignore
+.gitattributes
+CMakeLists.txt
+CMakePresets.json
+vcpkg.json
+cmake/
+libs/
+apps/
+tools/
+tests/
+assets/
+installer/
+scripts/check.ps1
+scripts/check.sh
+scripts/ci/
+.github/
+docs/readme/
+docs/ci/README.md
+docs/manual/
+
+# 허용된 폴더 안에 있어도 빼는 것
+!.harness/
+!PLAN.md
+!DECISIONS.md
+!BLOCKED.md
