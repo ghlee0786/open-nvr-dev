@@ -1,0 +1,29 @@
+{
+  "name": "s18-health",
+  "description": "S18 시스템 상태 — system.health 로 별도 창 → 실서버 GET /system/health 상태 카드(녹화 n/N · 암호 모듈 · 이중화) · 녹화 무결성(GET /recordings/timeline) · 시각 오차 · 디스크 서버 준비 중 · 이 클라이언트 · 캔버스 S18 과 비교",
+  "steps": [
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "note": "창 › 시스템 상태", "pause": 1500, "cmd": "invoke", "intent": "system.health", "args": {} },
+    { "cmd": "wait", "objectName": "S18", "timeout_ms": 10000 },
+    { "cmd": "wait", "objectName": "S18-02-state", "property": "screenState", "value": "ready", "timeout_ms": 15000 },
+    { "cmd": "wait", "objectName": "S18-01-state", "property": "screenState", "value": "ready", "timeout_ms": 15000 },
+    { "cmd": "state", "objectName": "S18-issues" },
+    { "cmd": "state", "objectName": "S18-02-recording-value" },
+    { "cmd": "state", "objectName": "S18-02-crypto-value" },
+    { "cmd": "state", "objectName": "S18-02-cluster-value" },
+    { "cmd": "state", "objectName": "S18-02-storage-value" },
+    { "cmd": "state", "objectName": "S18-04-state", "expect": { "screenState": "server_pending" } },
+    { "cmd": "state", "objectName": "S18-03-state", "expect": { "screenState": "server_pending" } },
+    { "cmd": "state", "objectName": "S18-05-node" },
+    { "cmd": "state", "objectName": "S18-06-decoder" },
+    { "cmd": "state", "objectName": "S18-offline", "expect": { "visible": false } },
+    { "pause": 1500, "cmd": "grab", "objectName": "health", "path": "health.png" },
+    { "note": "같은 의도를 다시 부르면 같은 창을 앞으로", "cmd": "invoke", "intent": "system.health", "args": {} },
+    { "cmd": "wait", "objectName": "S18", "timeout_ms": 3000 }
+  ],
+  "compare": [{ "board": "S18", "image": "health.png" }]
+}

@@ -1,0 +1,292 @@
+#include "screens/health/health_logic.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include "common/json_util.h"
+#include "sysmon/server_health.h"
+
+namespace nvr::client::screens::health {
+
+using nlohmann::json;
+
+namespace {
+
+QString str(const json& j, const char* key) {
+  return j.is_object() && j.contains(key) && j[key].is_string() ? qs(j[key].get<std::string>()) : QString();
+}
+
+template <class T>
+std::optional<T> num(const json& j, const char* key) {
+  if (!j.is_object() || !j.contains(key) || !j[key].is_number()) return std::nullopt;
+  return j[key].get<T>();
+}
+
+bool flag(const json& j, const char* key) { return j.is_object() && j.contains(key) && j[key].is_boolean() && j[key].get<bool>(); }
+
+ChannelDiag channelFromJson(const json& j) {
+  ChannelDiag c;
+  if (!j.is_object()) return c;
+  c.state = str(j, "state");
+  const json& s = j.contains("stats") ? j["stats"] : json();
+  c.bitrate_kbps = num<double>(s, "bitrate_kbps").value_or(0);
+  c.fps = num<double>(s, "fps").value_or(0);
+  c.jitter_ms = num<double>(s, "jitter_ms").value_or(0);
+  c.lost = num<qint64>(s, "lost").value_or(0);
+  c.clock_skew_ms = num<qint64>(s, "clock_skew_ms");
+  if (j.contains("attempts") && j["attempts"].is_array()) {
+    for (const json& a : j["attempts"]) {
+      Attempt at;
+      at.number = num<int>(a, "attempt").value_or(0);
+      at.started_us = num<qint64>(a, "started_us").value_or(0);
+      at.ok = flag(a, "ok");
+      if (a.contains("stages") && a["stages"].is_array())
+        for (const json& st : a["stages"])
+          at.stages.push_back({str(st, "stage"), str(st, "detail"), num<qint64>(st, "t_ms").value_or(0), flag(st, "ok"),
+                               flag(st, "skipped")});
+      c.attempts.push_back(std::move(at));
+    }
+  }
+  return c;
+}
+
+const QString kStreaming = QStringLiteral("STREAMING");
+const QString kFailed = QStringLiteral("FAILED");
+const QString kNoValue = QStringLiteral("—");
+
+}  // namespace
+
+CameraDiag diagnosticsFromJson(const json& body) {
+  CameraDiag d;
+  if (!body.is_object() || !body.contains("channels")) return d;
+  const json& ch = body["channels"];
+  if (ch.is_object()) {
+    if (ch.contains("record")) d.record = channelFromJson(ch["record"]);
+    if (ch.contains("live")) d.live = channelFromJson(ch["live"]);
+  }
+  return d;
+}
+
+bool isFastPath(const Attempt& a) {
+  return std::any_of(a.stages.begin(), a.stages.end(),
+                     [](const Stage& s) { return s.name == QLatin1String("OPTIONS") && s.skipped; });
+}
+
+AttemptRow summarizeAttempt(const Attempt& a, bool latest) {
+  AttemptRow r;
+  r.number = a.number;
+  r.started_us = a.started_us;
+  r.path = a.number == 1 ? QStringLiteral("최초 연결") : isFastPath(a) ? QStringLiteral("빠른 재연결") : QStringLiteral("재연결");
+  const auto failed = std::find_if(a.stages.begin(), a.stages.end(), [](const Stage& s) { return s.name == kFailed; });
+  for (const Stage& s : a.stages)
+    if (s.name == QLatin1String("FIRST_KEYFRAME") && s.ok) r.first_keyframe_ms = s.t_ms;
+  if (failed != a.stages.end()) {
+    r.result = a.ok ? AttemptResult::Dropped : AttemptResult::Failed;
+    r.cause = failed->detail;
+    // 실패한 단계는 FAILED 바로 앞에 ok=false 로 남는다. 끊김은 STREAMING 뒤라 앞 단계가 STREAMING 이다.
+    r.stopped_stage = failed != a.stages.begin() ? std::prev(failed)->name : kFailed;
+  } else if (a.ok) {
+    r.result = AttemptResult::Success;
+    r.stopped_stage = kStreaming;
+  } else {
+    r.result = latest ? AttemptResult::InProgress : AttemptResult::Closed;
+    r.stopped_stage = a.stages.empty() ? kNoValue : a.stages.back().name;
+  }
+  return r;
+}
+
+QString resultText(AttemptResult r) {
+  switch (r) {
+    case AttemptResult::Success: return QStringLiteral("✓ 성공");
+    case AttemptResult::Failed: return QStringLiteral("✕ 실패");
+    case AttemptResult::Dropped: return QStringLiteral("▲ 끊김");
+    case AttemptResult::InProgress: return QStringLiteral("○ 진행 중");
+    case AttemptResult::Closed: return QStringLiteral("○ 닫힘");
+  }
+  return {};
+}
+
+bool isBad(AttemptResult r) { return r == AttemptResult::Failed || r == AttemptResult::Dropped; }
+
+std::vector<WaterfallBar> waterfall(const Attempt& a) {
+  std::vector<WaterfallBar> out;
+  qint64 prev = 0;
+  for (const Stage& s : a.stages) {
+    if (s.name == kStreaming || s.name == kFailed) continue;
+    WaterfallBar b;
+    b.stage = s.name;
+    b.start_ms = prev;
+    b.skipped = s.skipped;
+    b.failed = !s.ok;
+    b.dur_ms = s.skipped ? 0 : std::max<qint64>(0, s.t_ms - prev);
+    if (!s.skipped) prev = std::max(prev, s.t_ms);
+    out.push_back(b);
+  }
+  return out;
+}
+
+qint64 waterfallTotalMs(const std::vector<WaterfallBar>& bars) {
+  qint64 t = 0;
+  for (const auto& b : bars) t = std::max(t, b.start_ms + b.dur_ms);
+  return t;
+}
+
+const Attempt* latestAttempt(const ChannelDiag& ch, bool fast) {
+  for (auto it = ch.attempts.rbegin(); it != ch.attempts.rend(); ++it)
+    if (!it->stages.empty() && isFastPath(*it) == fast) return &*it;
+  return nullptr;
+}
+
+QString bitrateText(double kbps) {
+  if (kbps >= 1000) return QStringLiteral("%1 Mbps").arg(kbps / 1000.0, 0, 'f', 1);
+  return QStringLiteral("%1 kbps").arg(std::lround(kbps));
+}
+
+QString skewText(qint64 skew_ms) {
+  const qint64 a = std::llabs(skew_ms);
+  // 0.1초 단위로 0 이면 부호 없이 — "−0.0초" 처럼 보이지 않게
+  if (a < 50) return QStringLiteral("0.0초");
+  const QString sign = skew_ms < 0 ? QStringLiteral("−") : QStringLiteral("+");
+  if (a < 60'000) return sign + QStringLiteral("%1초").arg(a / 1000.0, 0, 'f', 1);
+  const qint64 s = a / 1000;
+  return sign + QStringLiteral("%1분 %2초").arg(s / 60).arg(s % 60);
+}
+
+// ---------------------------------------------------------------- 지연
+
+namespace {
+
+bool has(double v) { return v > 0; }
+
+// p95 목표를 p50 · p99 로 가른다
+Verdict p95Verdict(double p50, double p99, double goal) {
+  if (!has(p50) && !has(p99)) return Verdict::None;
+  if (has(p99) && p99 < goal) return Verdict::Ok;
+  if (p50 >= goal) return Verdict::Over;
+  return Verdict::Unknown;
+}
+
+Verdict p99Verdict(double p99, double goal) {
+  if (!has(p99)) return Verdict::None;
+  return p99 < goal ? Verdict::Ok : Verdict::Over;
+}
+
+}  // namespace
+
+std::vector<LatencyRow> latencyRows(const video::LatencyStats& s) {
+  const bool server = s.server_samples > 0;
+  const bool client = s.samples > 0;
+  auto v = [](bool ok, double x) { return ok ? x : -1.0; };
+  std::vector<LatencyRow> rows;
+  rows.push_back({QStringLiteral("서버 내부"), QStringLiteral("rx_us→tx_us"), QStringLiteral("p99 < 15"),
+                  v(server, s.server_p50_ms), v(server, s.server_p99_ms),
+                  server ? p99Verdict(s.server_p99_ms, 15) : Verdict::None});
+  // 서버 송신 시각과 이 PC 수신 시각은 서로 다른 시계라 오프셋 보정 없이는 빼지 않는다
+  rows.push_back({QStringLiteral("네트워크"), QStringLiteral("tx_us→수신"), kNoValue, -1, -1, Verdict::None});
+  rows.push_back({QStringLiteral("지터 버퍼"), QStringLiteral("수신→디코딩 시작"), QStringLiteral("0~80 적응"),
+                  v(client, s.queue_p50_ms), v(client, s.queue_p99_ms),
+                  client ? (s.queue_p99_ms <= 80 ? Verdict::Ok : Verdict::Over) : Verdict::None});
+  rows.push_back({QStringLiteral("디코딩"), s.decoder.isEmpty() ? QStringLiteral("디코더") : s.decoder, kNoValue,
+                  v(client, s.decode_p50_ms), v(client, s.decode_p99_ms), Verdict::None});
+  rows.push_back({QStringLiteral("표시 대기"), QStringLiteral("디코딩→화면"), kNoValue, v(client, s.present_p50_ms),
+                  v(client, s.present_p99_ms), Verdict::None});
+  LatencyRow pc{QStringLiteral("PC 합계"), QStringLiteral("수신→표시"), QStringLiteral("p95 < 40"),
+                v(client, s.client_p50_ms), v(client, s.client_p99_ms),
+                client ? p95Verdict(s.client_p50_ms, s.client_p99_ms, 40) : Verdict::None};
+  pc.total = true;
+  rows.push_back(pc);
+  LatencyRow sys{QStringLiteral("시스템 추가 지연"), QStringLiteral("rx_us→표시"), QStringLiteral("p95 < 60"), -1, -1,
+                 Verdict::None};
+  sys.total = true;
+  rows.push_back(sys);
+  return rows;
+}
+
+QString verdictText(Verdict v) {
+  switch (v) {
+    case Verdict::Ok: return QStringLiteral("✓ 목표 안");
+    case Verdict::Over: return QStringLiteral("▲ 목표 넘음");
+    case Verdict::Unknown: return QStringLiteral("○ 판정 보류");
+    case Verdict::None: break;
+  }
+  return kNoValue;
+}
+
+QString msText(double ms) { return ms < 0 ? kNoValue : QString::number(ms, 'f', ms < 10 ? 1 : 0); }
+
+// ---------------------------------------------------------------- 시스템 상태
+
+HealthInfo healthFromJson(const json& body) {
+  HealthInfo h;
+  h.kcrypto_state = str(body, "kcrypto_state");
+  h.cameras = num<int>(body, "cameras").value_or(-1);
+  h.recording = num<int>(body, "recording").value_or(-1);
+  h.role = str(body, "role");
+  h.epoch = num<qint64>(body, "epoch").value_or(-1);
+  h.server = sysmon::fromHealthJson(body);
+  return h;
+}
+
+bool cryptoOk(const QString& state) { return state == QLatin1String("APPROVED"); }
+bool cryptoError(const QString& state) { return state == QLatin1String("ERROR"); }
+
+std::vector<IntegrityRow> integrityFromTimeline(const json& body, const IntegrityOptions& opt) {
+  std::vector<IntegrityRow> problems, fine;
+  if (!body.is_object() || !body.contains("cameras") || !body["cameras"].is_array()) return {};
+  const qint64 to_us = opt.from_us + opt.cell_us * opt.cells;
+  for (const json& cam : body["cameras"]) {
+    IntegrityRow row;
+    row.camera = str(cam, "id");
+    std::vector<std::pair<qint64, qint64>> spans;
+    if (cam.contains("spans") && cam["spans"].is_array())
+      for (const json& s : cam["spans"])
+        if (s.is_array() && s.size() >= 2 && s[0].is_number() && s[1].is_number())
+          spans.emplace_back(s[0].get<qint64>(), s[1].get<qint64>());
+    std::sort(spans.begin(), spans.end());
+    if (spans.empty()) {
+      row.cells.assign(opt.cells, Cell::NoRecording);
+      for (int i = 0; i < opt.cells; ++i)
+        if (opt.from_us + opt.cell_us * i >= opt.now_us) row.cells[i] = Cell::Future;
+      fine.push_back(std::move(row));
+      continue;
+    }
+    const qint64 judged_to = std::min(to_us, opt.now_us - opt.grace_us);
+    for (int i = 0; i < opt.cells; ++i) {
+      const qint64 lo = opt.from_us + opt.cell_us * i;
+      const qint64 hi = std::min(lo + opt.cell_us, judged_to);
+      if (lo >= judged_to) {
+        row.cells.push_back(Cell::Future);
+        continue;
+      }
+      qint64 covered = 0, cursor = lo;
+      for (const auto& [b, e] : spans) {
+        const qint64 cb = std::max(b, cursor), ce = std::min(e, hi);
+        if (ce > cb) {
+          covered += ce - cb;
+          cursor = ce;
+        }
+      }
+      const qint64 gap = (hi - lo) - covered;
+      const bool is_gap = gap > opt.tolerance_us;
+      row.cells.push_back(is_gap ? Cell::Gap : Cell::Ok);
+      if (is_gap) row.gap_us += gap;
+    }
+    // 마지막 구간이 판정 끝보다 일찍 끝났으면 공백이 지금도 이어진다
+    row.ongoing = spans.back().second + opt.tolerance_us < judged_to;
+    (row.problem() ? problems : fine).push_back(std::move(row));
+  }
+  std::stable_sort(problems.begin(), problems.end(),
+                   [](const IntegrityRow& a, const IntegrityRow& b) { return a.gap_us > b.gap_us; });
+  problems.insert(problems.end(), std::make_move_iterator(fine.begin()), std::make_move_iterator(fine.end()));
+  return problems;
+}
+
+QString gapText(qint64 gap_us, bool ongoing) {
+  const double s = gap_us / 1e6;
+  QString t;
+  if (s < 60) t = s < 10 && s > 0 ? QStringLiteral("%1초").arg(s, 0, 'f', 1) : QStringLiteral("%1초").arg(std::lround(s));
+  else t = QStringLiteral("%1분").arg(std::lround(s / 60));
+  return ongoing ? t + QStringLiteral("+") : t;
+}
+
+}  // namespace nvr::client::screens::health
