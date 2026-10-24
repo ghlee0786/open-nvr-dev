@@ -1,0 +1,85 @@
+# ci.yml · nightly.yml 이 함께 쓰는 의존 준비: 캐시 되살리기 → scripts/ci/setup-deps.* → 캐시 저장.
+# NVR_DEPS · VCPKG_BINARY_SOURCES 를 작업 환경에 넣는다. vcpkg 바이너리 캐시는 패키지가 구성(check) 중에 만들어지므로
+# 저장은 부르는 쪽이 check 뒤에 한다(outputs 의 vcpkg-cache-key · vcpkg-cache-hit).
+name: setup-deps
+description: nvr-deps(vcpkg · Qt · FFmpeg · mediamtx) 준비와 캐시
+outputs:
+  vcpkg-cache-key:
+    description: vcpkg 바이너리 캐시 키
+    value: ${{ steps.vcpkg-restore.outputs.cache-primary-key }}
+  vcpkg-cache-hit:
+    description: vcpkg 바이너리 캐시가 키와 정확히 맞았는지
+    value: ${{ steps.vcpkg-restore.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - name: 환경 변수
+      shell: bash
+      run: |
+        echo "NVR_DEPS=${{ runner.temp }}/nvr-deps" >> "$GITHUB_ENV"
+        echo "VCPKG_BINARY_SOURCES=clear;files,${{ runner.temp }}/vcpkg-bin,readwrite" >> "$GITHUB_ENV"
+        mkdir -p "${{ runner.temp }}/vcpkg-bin"
+
+    # ninja-build: check.sh 의 생성기. libgl-dev · libegl-dev · libxkbcommon-dev: find_package(Qt6 Gui · Widgets)가 찾는다.
+    # libfontconfig1 · libdbus-1-3: offscreen 플랫폼 플러그인을 띄울 때 필요하다.
+    - name: 시스템 패키지(Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -y -q --no-install-recommends \
+          ninja-build pkg-config libgl-dev libegl-dev libxkbcommon-dev libfontconfig1 libdbus-1-3
+
+    - name: Python(aqtinstall 용)
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.12"
+
+    # 키는 고정값(deps.env · vcpkg.json)에서 만든다. 키가 바뀌어도 restore-keys 로 이전 폴더를 되살리면
+    # setup-deps 가 .nvr-ci-stamp 를 보고 바뀐 구성 요소만 다시 받는다 — 배포처가 지운 파일(BtbN 일별 빌드)도
+    # 캐시에 남아 있는 동안은 계속 쓸 수 있다. 받은 압축 파일(dl)은 풀린 폴더가 있으니 캐시에 넣지 않는다.
+    - name: nvr-deps 캐시 되살리기
+      id: deps-restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ runner.temp }}/nvr-deps
+          !${{ runner.temp }}/nvr-deps/dl
+        key: nvr-deps-${{ runner.os }}-${{ hashFiles('scripts/ci/deps.env', 'vcpkg.json') }}
+        restore-keys: nvr-deps-${{ runner.os }}-
+
+    - name: setup-deps(Windows)
+      if: runner.os == 'Windows'
+      shell: powershell
+      run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ci/setup-deps.ps1
+
+    - name: setup-deps(Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: bash scripts/ci/setup-deps.sh
+
+    # check 가 실패해도 다음 실행이 다시 받지 않도록 setup-deps 직후에 저장한다(vcpkg 의 buildtrees 등이 생기기 전).
+    - name: nvr-deps 캐시 저장
+      if: steps.deps-restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ runner.temp }}/nvr-deps
+          !${{ runner.temp }}/nvr-deps/dl
+        key: ${{ steps.deps-restore.outputs.cache-primary-key }}
+
+    # vcpkg 의 files 바이너리 캐시(x-gha 공급자는 vcpkg 에서 제거되었다).
+    # 패키지 ABI 해시에는 컴파일러 판이 들어가므로 키에 러너 이미지 판(ImageVersion)을 넣는다 — 이미지가 바뀌면
+    # 이전 키를 되살려 바뀐 패키지만 다시 빌드하고 새 키로 저장한다.
+    - name: vcpkg 바이너리 캐시 키
+      id: vcpkg-key
+      shell: bash
+      run: echo "key=vcpkg-bin-${RUNNER_OS}-${ImageVersion:-unknown}-${{ hashFiles('vcpkg.json') }}" >> "$GITHUB_OUTPUT"
+
+    - name: vcpkg 바이너리 캐시 되살리기
+      id: vcpkg-restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/vcpkg-bin
+        key: ${{ steps.vcpkg-key.outputs.key }}
+        restore-keys: vcpkg-bin-${{ runner.os }}-
