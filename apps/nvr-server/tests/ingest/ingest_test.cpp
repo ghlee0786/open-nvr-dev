@@ -108,10 +108,10 @@ const json* findStage(const json& attempt, const std::string& name) {
 }
 
 size_t events(Env& env, const std::string& cam, const std::string& type) {
-  store::RecIndex::EventQuery q;
+  store::EventIndex::Query q;
   q.cameras = {cam};
   q.types = {type};
-  return env.index->searchEvents(q).first.size();
+  return env.index->events().search(q).first.size();
 }
 
 }  // namespace

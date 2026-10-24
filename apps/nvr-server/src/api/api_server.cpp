@@ -2,56 +2,189 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
+#include <optional>
 #include <stdexcept>
 
+#include <openssl/ssl.h>
+
 #include "nvrcore/dto.h"
+#include "nvrcore/log.h"
+#include "nvrtls/tls_provider.h"
 
 namespace nvr::server::api {
 
 using httplib::Request;
 using httplib::Response;
 using HandlerResponse = httplib::Server::HandlerResponse;
+using nlohmann::json;
 
 namespace {
 
 bool startsWith(const std::string& s, std::string_view prefix) { return s.rfind(prefix, 0) == 0; }
 
+// 핸들러가 본문을 채우지 않은 오류(httplib 이 스스로 낸 것 · 라우트 없음)의 code — 오류 코드 표에서 상태마다 하나.
 const char* codeForStatus(int status) {
   switch (status) {
-    case 400:
-      return "bad_request";
-    case 401:
-      return "unauthorized";
-    case 403:
-      return "forbidden";
-    case 404:
-      return "not_found";
-    case 409:
-      return "conflict";
-    case 503:
-      return "not_active";
-    default:
-      return status >= 500 ? "internal" : "bad_request";
+    case 400: return "bad_request";
+    case 401: return "unauthorized";
+    case 403: return "forbidden";
+    case 404: return "not_found";
+    case 409: return "conflict";
+    case 410: return "oplog_truncated";
+    case 413: return "payload_too_large";
+    case 423: return "session_locked";
+    case 429: return "rate_limited";
+    case 503: return "not_active";
+    case 504: return "replication_pending";
+    default: return status >= 500 ? "internal" : "bad_request";
   }
+}
+
+std::optional<uint64_t> parseU64(const std::string& s) {
+  uint64_t v = 0;
+  if (s.empty() || std::from_chars(s.data(), s.data() + s.size(), v).ptr != s.data() + s.size()) return std::nullopt;
+  return v;
+}
+
+// ---- IP 별 동시 연결. httplib 에는 accept 훅이 없어 TLS ClientHello 에서 세고, SSL 이 해제될 때 줄인다.
+struct ConnSlot {
+  ApiServer::ConnLimiter* limiter;
+  std::string ip;
+};
+
+void freeSlot(void*, void* ptr, CRYPTO_EX_DATA*, int, long, void*) {
+  auto* slot = static_cast<ConnSlot*>(ptr);
+  if (!slot) return;
+  slot->limiter->release(slot->ip);
+  delete slot;
+}
+
+int slotIndex() {
+  static const int idx = SSL_get_ex_new_index(0, nullptr, nullptr, nullptr, &freeSlot);
+  return idx;
+}
+
+int limitPerIp(SSL* ssl, int* alert, void* arg) {
+  // HelloRetryRequest(TLS 1.3)로 두 번 불려도 한 번만 센다.
+  if (SSL_get_ex_data(ssl, slotIndex())) return SSL_CLIENT_HELLO_SUCCESS;
+  auto* limiter = static_cast<ApiServer::ConnLimiter*>(arg);
+  std::string ip;
+  int port = 0;
+  httplib::detail::get_remote_ip_and_port(static_cast<socket_t>(SSL_get_fd(ssl)), ip, port);
+  if (!limiter->acquire(ip)) {
+    *alert = SSL_AD_HANDSHAKE_FAILURE;
+    return SSL_CLIENT_HELLO_ERROR;
+  }
+  SSL_set_ex_data(ssl, slotIndex(), new ConnSlot{limiter, ip});
+  return SSL_CLIENT_HELLO_SUCCESS;
+}
+
+// 잠긴 세션도 받는 요청(PRD R8.6 — 로그아웃 · 잠금 해제 · 활동 신호 · 비밀번호 변경). 조작 잠금(operation)은 조회를
+// 받고 쓰기만 막는다.
+bool blockedWhileLocked(const Request& req, const auth::Principal& p) {
+  static const std::string_view kAllowed[] = {"/api/v1/auth/logout", "/api/v1/auth/unlock", "/api/v1/auth/activity",
+                                              "/api/v1/auth/password", "/api/v1/auth/lock"};
+  if (std::find(std::begin(kAllowed), std::end(kAllowed), req.path) != std::end(kAllowed)) return false;
+  return p.lock_mode != "operation" || req.method != "GET";
+}
+
+// 비밀번호 변경 대기 세션이 받는 요청 — 변경 · 로그아웃 · 본인 정보, 그리고 잠금 · 활동 신호(바꾸는 중에 잠겨도 풀 수 있게)
+bool allowedBeforePasswordChange(const Request& req) {
+  if (req.method == "GET") return req.path == "/api/v1/me";
+  static const std::string_view kAllowed[] = {"/api/v1/auth/password", "/api/v1/auth/logout", "/api/v1/auth/unlock",
+                                              "/api/v1/auth/activity", "/api/v1/auth/lock"};
+  return std::find(std::begin(kAllowed), std::end(kAllowed), req.path) != std::end(kAllowed);
 }
 
 }  // namespace
 
-void sendJson(Response& res, int status, const nlohmann::json& body) {
+void sendJson(Response& res, int status, const json& body) {
   res.status = status;
   res.set_content(body.dump(), "application/json; charset=utf-8");
 }
 
-void sendError(Response& res, int status, const std::string& code, const std::string& message) {
-  sendJson(res, status, nvr::dto::errorJson(code, message));
+void sendError(Response& res, int status, const std::string& code, const std::string& message, const json& details) {
+  if (!nvr::dto::isErrorCode(code)) {
+    nvr::log::json({{"level", "error"}, {"event", "api.unknown_error_code"}, {"code", code}, {"status", status}});
+    return sendJson(res, status, nvr::dto::errorJson(codeForStatus(status), message));
+  }
+  sendJson(res, status, nvr::dto::errorJson(code, message, details));
 }
 
-ApiServer::ApiServer(auth::AuthService& auth) : auth_(auth) {
-  svr_.set_pre_routing_handler([this](const Request& req, Response& res) {
+bool ApiServer::ConnLimiter::acquire(const std::string& ip) {
+  std::lock_guard lk(mu);
+  int& n = count[ip];
+  if (n >= max) {
+    if (n == 0) count.erase(ip);
+    return false;
+  }
+  ++n;
+  return true;
+}
+
+void ApiServer::ConnLimiter::release(const std::string& ip) {
+  std::lock_guard lk(mu);
+  auto it = count.find(ip);
+  if (it != count.end() && --it->second <= 0) count.erase(it);
+}
+
+ApiServer::ApiServer(auth::AuthService& auth, std::shared_ptr<nvr::tls::TlsProvider> tls, ApiLimits limits)
+    : ApiServer(auth, std::move(tls), limits, false) {}
+
+ApiServer::ApiServer(auth::AuthService& auth) : ApiServer(auth, nullptr, ApiLimits{}, true) {}
+
+ApiServer::ApiServer(auth::AuthService& auth, std::shared_ptr<nvr::tls::TlsProvider> tls, ApiLimits limits,
+                     bool allow_plain)
+    : auth_(auth), tls_(std::move(tls)), limits_(limits) {
+  conns_.max = limits_.connections_per_ip;
+  if (tls_) {
+    svr_ = std::make_unique<httplib::SSLServer>([this](httplib::tls::ctx_t ctx) {
+      if (!tls_->configureServer(ctx)) return false;
+      SSL_CTX_set_client_hello_cb(static_cast<SSL_CTX*>(ctx), &limitPerIp, &conns_);
+      return true;
+    });
+    // 기본 풀(최대 CPPHTTPLIB_THREAD_POOL_MAX_COUNT)로는 IP 하나가 64 연결에 닿기 전에 풀이 먼저 찬다.
+    svr_->new_task_queue = [] { return new httplib::ThreadPool(CPPHTTPLIB_THREAD_POOL_COUNT, 256); };
+  } else {
+#ifndef NVR_INSECURE_DEV
+    if (!allow_plain) throw std::invalid_argument("ApiServer: 평문 REST 는 NVR_INSECURE_DEV 빌드에서만 연다");
+#endif
+    (void)allow_plain;
+    svr_ = std::make_unique<httplib::Server>();
+  }
+  svr_->set_payload_max_length(limits_.payload_max);
+  svr_->set_read_timeout(limits_.read_timeout_s, 0);
+
+  svr_->set_pre_routing_handler([this](const Request& req, Response& res) {
+    // 상한을 넘은 요청은 남은 바이트를 읽지 않으므로 연결을 닫는다(다음 요청으로 잘못 읽지 않게).
+    size_t header_bytes = 0;
+    for (const auto& [k, v] : req.headers) header_bytes += k.size() + v.size() + 4;  // ": " · CRLF
+    if (header_bytes > limits_.header_max) {
+      res.status = 431;
+      res.set_header("Connection", "close");
+      return HandlerResponse::Handled;
+    }
+    // httplib 은 본문을 상한까지 읽은 뒤에야 413 을 내므로 Content-Length 로 먼저 거절한다(청크 본문은 httplib 이 본다).
+    if (req.has_header("Content-Length")) {
+      const auto len = parseU64(req.get_header_value("Content-Length"));
+      if (len && *len > limits_.payload_max) {
+        sendError(res, 413, "payload_too_large", "본문이 상한을 넘었다", {{"limit", limits_.payload_max}});
+        res.set_header("Connection", "close");
+        return HandlerResponse::Handled;
+      }
+    }
+
     if (req.method == "GET" || req.method == "HEAD" || req.method == "OPTIONS") return HandlerResponse::Unhandled;
     // 인증과 이중화 라우트는 대기 노드에서도 받아야 한다(로그인 · 하트비트 · 수동 전환).
     if (startsWith(req.path, "/api/v1/auth/") || startsWith(req.path, "/api/v1/cluster/"))
       return HandlerResponse::Unhandled;
+    // 감사 저장소가 차면 감사 대상 행위(설정 변경 · 반출 · 권한 변경 …)는 기록 없이 하지 않는다. 감사 라우트는 예약
+    // 영역에 쓰고, 감사자가 내보내기 · 정리로 공간을 되찾을 수 있어야 한다.
+    if (auto* audit = audit_.load(); audit && audit->auditFull() && !startsWith(req.path, "/api/v1/audit")) {
+      sendError(res, 503, "audit_full", "감사 저장소가 가득 차 이 요청을 받을 수 없다");
+      return HandlerResponse::Handled;
+    }
     std::function<bool()> guard;
     {
       std::lock_guard lk(guard_mu_);
@@ -61,7 +194,7 @@ ApiServer::ApiServer(auth::AuthService& auth) : auth_(auth) {
     sendError(res, 503, "not_active", "이 노드는 활성(active)이 아니라 쓰기를 받지 않는다");
     return HandlerResponse::Handled;
   });
-  svr_.set_exception_handler([](const Request&, Response& res, std::exception_ptr ep) {
+  svr_->set_exception_handler([](const Request&, Response& res, std::exception_ptr ep) {
     try {
       std::rethrow_exception(ep);
     } catch (const nlohmann::json::exception& e) {
@@ -77,9 +210,15 @@ ApiServer::ApiServer(auth::AuthService& auth) : auth_(auth) {
     }
   });
   // 라우트가 없거나 httplib 가 스스로 만든 오류에도 같은 오류 형식을 쓴다. 핸들러가 채운 본문은 그대로 둔다.
-  svr_.set_error_handler([](const Request&, Response& res) {
+  svr_->set_error_handler([this](const Request&, Response& res) {
     if (!res.body.empty()) return HandlerResponse::Unhandled;
-    sendError(res, res.status, codeForStatus(res.status), httplib::status_message(res.status));
+    // 431(헤더 상한) · 408(읽기 시간 제한)은 본문 없이 보낸다(오류 코드 표에 code 가 없는 상태다).
+    if (res.status == 431 || res.status == 408) return HandlerResponse::Handled;
+    json details;
+    if (res.status == 413) details = {{"limit", limits_.payload_max}};
+    if (res.status == 429)
+      if (auto s = parseU64(res.get_header_value("Retry-After"))) details = {{"retry_after_s", *s}};
+    sendError(res, res.status, codeForStatus(res.status), httplib::status_message(res.status), details);
     return HandlerResponse::Handled;
   });
 }
@@ -99,13 +238,13 @@ std::string ApiServer::bearerToken(const Request& req) {
 
 void ApiServer::add(const std::string& method, const std::string& pattern, httplib::Server::Handler h) {
   if (method == "GET")
-    svr_.Get(pattern, std::move(h));
+    svr_->Get(pattern, std::move(h));
   else if (method == "POST")
-    svr_.Post(pattern, std::move(h));
+    svr_->Post(pattern, std::move(h));
   else if (method == "PUT")
-    svr_.Put(pattern, std::move(h));
+    svr_->Put(pattern, std::move(h));
   else if (method == "DELETE")
-    svr_.Delete(pattern, std::move(h));
+    svr_->Delete(pattern, std::move(h));
   else
     throw std::invalid_argument("ApiServer: 지원하지 않는 메서드 " + method);
 }
@@ -113,11 +252,31 @@ void ApiServer::add(const std::string& method, const std::string& pattern, httpl
 void ApiServer::route(const std::string& method, const std::string& pattern, const std::string& global_perm,
                       Handler h) {
   add(method, pattern, [this, global_perm, h = std::move(h)](const Request& req, Response& res) {
-    auto p = auth_.validate(bearerToken(req));
+    // 사용자 행위(쓰기)만 유휴 시간을 다시 센다 — 백그라운드 폴링(GET) · SSE 는 세지 않는다. 사람 입력은 /auth/activity 로 온다.
+    auto p = auth_.validate(bearerToken(req), req.method == "GET" ? auth::Touch::None : auth::Touch::Activity);
     if (!p) return sendError(res, 401, "unauthorized", "로그인이 필요하다(토큰이 없거나 만료됐다)");
-    if (!global_perm.empty() && std::find(p->global.begin(), p->global.end(), global_perm) == p->global.end())
-      return sendError(res, 403, "forbidden", "권한이 없다: " + global_perm);
-    h(req, res, *p);
+    if (p->locked && blockedWhileLocked(req, *p)) {
+      sendError(res, 423, "session_locked", "세션이 잠겼다. 잠금을 풀어야 한다");
+    } else if (p->must_change_password && !allowedBeforePasswordChange(req)) {
+      sendError(res, 403, "password_change_required", "비밀번호를 먼저 바꿔야 한다");
+    } else if (!global_perm.empty() &&
+               std::find(p->global.begin(), p->global.end(), global_perm) == p->global.end()) {
+      sendError(res, 403, "forbidden", "권한이 없다: " + global_perm, {{"need", global_perm}});
+    } else {
+      h(req, res, *p);
+    }
+    // 전역 권한 거부와 라우트가 낸 거부(카메라 권한 · 잠김)를 한곳에서 남긴다. 대상은 경로(카메라 경로면 카메라 id 포함).
+    if (res.status == 403 || res.status == 423) {
+      if (auto* audit = audit_.load()) {
+        const auto j = json::parse(res.body, nullptr, false);
+        std::string code = codeForStatus(res.status);
+        if (j.is_object() && j.contains("error") && j["error"].is_object())
+          code = j["error"].value("code", code);
+        // 직무 분리 · 부여 상한 위반은 라우트가 perm.denied 로 남긴다.
+        if (code != "grant_exceeds_actor" && code != "self_change")
+          audit->denied(p->user_id, p->username, req.remote_addr, req.method + " " + req.path, code);
+      }
+    }
   });
 }
 
@@ -131,19 +290,21 @@ void ApiServer::setWriteGuard(std::function<bool()> is_active) {
   guard_ = std::move(is_active);
 }
 
+void ApiServer::setAudit(auth::AuditLog* audit) { audit_ = audit; }
+
 bool ApiServer::start(const std::string& host, uint16_t port) {
-  if (thread_.joinable()) return false;
-  int bound = port == 0 ? svr_.bind_to_any_port(host) : (svr_.bind_to_port(host, port) ? port : -1);
+  if (thread_.joinable() || !svr_->is_valid()) return false;
+  int bound = port == 0 ? svr_->bind_to_any_port(host) : (svr_->bind_to_port(host, port) ? port : -1);
   if (bound <= 0) return false;
   port_ = static_cast<uint16_t>(bound);
-  thread_ = std::thread([this] { svr_.listen_after_bind(); });
-  svr_.wait_until_ready();
+  thread_ = std::thread([this] { svr_->listen_after_bind(); });
+  svr_->wait_until_ready();
   return true;
 }
 
 void ApiServer::stop() {
   if (!thread_.joinable()) return;
-  svr_.stop();
+  svr_->stop();
   thread_.join();
 }
 

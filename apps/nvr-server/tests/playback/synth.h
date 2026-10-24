@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "nvrstore/keys.h"
 #include "nvrstore/recindex.h"
@@ -36,8 +37,11 @@ class SynthStore {
   // seconds 초 분량. gap_at_s 가 있으면 [gap_at_s, gap_at_s + gap_len_s) 초는 녹화하지 않는다(4의 배수로 준다).
   SynthRecording write(const std::string& camera_id, int64_t start_us, int seconds,
                        std::optional<int> gap_at_s = std::nullopt, int gap_len_s = 0);
+  // keys.db 의 감싼 DEK · KEK 바이트(키 자료가 새지 않는지 찾아보는 시험용)
+  std::vector<std::vector<uint8_t>> wrappedKeys();
 
  private:
+  std::filesystem::path dir_;
   std::filesystem::path volume_;
   int64_t volume_id_ = 0;
   std::unique_ptr<nvr::store::RecIndex> index_;

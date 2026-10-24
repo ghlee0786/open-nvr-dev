@@ -1,0 +1,123 @@
+#pragma once
+// REST 라우트 파일(api/routes_*.cpp)이 함께 받는 의존과 공용 도우미.
+// server.cpp 가 지금 있는 서비스로 채우고, 아직 만들지 않았거나 이 구성에 없는 서비스는 nullptr 이다 — 라우트는
+// 필요한 포인터가 nullptr 이면 그 기능을 빼고 동작한다. 등록 함수는 RouteContext 를 참조로 붙잡으므로 RouteContext 는
+// ApiServer 가 멈출 때까지 살아 있어야 한다. 등록 함수 안에서 만든 서비스를 포인터에 넣으면 뒤에 등록하는 라우트가 본다.
+// 여기서 전방 선언한 형은 정의할 때 같은 이름공간 · class 로 둔다.
+#include <algorithm>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "api/api_server.h"
+#include "auth/audit_log.h"
+#include "auth/auth_service.h"
+#include "auth/permissions.h"
+#include "common/common/interfaces.h"
+#include "db/database.h"
+#include "nvrcore/uuid.h"
+
+namespace nvr::store {
+class KeyStore;
+class KeyRing;
+class RecIndex;
+class EventIndex;
+}  // namespace nvr::store
+namespace nvr::tls {
+class CertStore;
+}
+namespace nvr::integrity {
+class IntegrityService;
+}
+namespace nvr::server {
+namespace app {
+struct Config;
+}
+namespace clock {
+class ClockMonitor;
+}
+namespace cluster {
+class ClusterService;
+}
+namespace exports {
+class ExportRunner;
+}
+namespace ingest {
+class CameraSessionManager;
+}
+namespace live {
+class LiveHub;
+}
+namespace media {
+class MediaServer;
+}
+namespace onvif {
+class OnvifManager;
+}
+namespace record {
+class Recorder;
+class StorageManager;
+}  // namespace record
+}  // namespace nvr::server
+
+namespace nvr::server::api {
+
+class SseHub;
+
+// 형 이름을 모두 한정해 적는다 — 멤버 이름(clock · cluster …)이 이름공간 이름과 같아 GCC 가 "changes meaning" 으로
+// 거절하지 않게.
+struct RouteContext {
+  nvr::server::db::Database* db = nullptr;
+  nvr::server::auth::AuthService* auth = nullptr;
+  nvr::server::auth::PermissionEvaluator* perms = nullptr;
+  nvr::server::auth::AuditLog* audit = nullptr;
+  nvr::server::ISecretBox* secrets = nullptr;  // 카메라 비밀번호를 "nvr-cred|<id>" 로 감싼다
+  nvr::server::cluster::ClusterService* cluster = nullptr;  // nullptr 이면 단일 노드(로그인 응답의 노드 목록은 자기 하나)
+  nvr::server::media::MediaServer* media = nullptr;
+  nvr::server::ingest::CameraSessionManager* sessions = nullptr;
+  nvr::server::live::LiveHub* live = nullptr;
+  nvr::server::onvif::OnvifManager* onvif = nullptr;
+  const nvr::server::app::Config* config = nullptr;
+
+  nvr::store::KeyStore* keys = nullptr;
+  nvr::store::KeyRing* keyring = nullptr;
+  nvr::store::RecIndex* recindex = nullptr;
+  nvr::store::EventIndex* events = nullptr;
+  nvr::server::record::Recorder* recorder = nullptr;
+  nvr::server::record::StorageManager* storage = nullptr;
+  nvr::tls::CertStore* certs = nullptr;
+  nvr::server::api::SseHub* sse = nullptr;
+  nvr::server::clock::ClockMonitor* clock = nullptr;
+  nvr::integrity::IntegrityService* integrity = nullptr;
+  nvr::server::exports::ExportRunner* exports = nullptr;
+};
+
+// ---- 라우트 파일이 함께 쓰는 도우미 ----
+
+inline nlohmann::json body(const httplib::Request& req) {
+  return req.body.empty() ? nlohmann::json::object() : nlohmann::json::parse(req.body);
+}
+
+// 본문의 키로 저장된 값을 덮는다(PUT 이 일부 필드만 보내도 조사 결과 등 나머지를 지우지 않게).
+template <class T>
+T merged(const T& existing, const nlohmann::json& patch) {
+  nlohmann::json j = existing;
+  if (patch.is_object()) j.update(patch);
+  return j.get<T>();
+}
+
+inline bool contains(const std::vector<std::string>& v, const std::string& s) {
+  return std::find(v.begin(), v.end(), s) != v.end();
+}
+
+inline std::string newId() { return nvr::Uuid::generate().str(); }
+
+inline void ok(httplib::Response& res) { sendJson(res, 200, {{"ok", true}}); }
+
+inline void auditWrite(const RouteContext& d, const auth::Principal& p, const httplib::Request& req,
+                       const std::string& action, const std::string& target, const std::string& detail = {}) {
+  d.audit->write(p.user_id, p.username, action, target, detail, req.remote_addr);
+}
+
+}  // namespace nvr::server::api

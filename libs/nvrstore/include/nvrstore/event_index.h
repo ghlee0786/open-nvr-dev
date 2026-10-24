@@ -1,0 +1,62 @@
+#pragma once
+// 이벤트 색인 events.db. 노드 로컬 SQLite(WAL). recindex.db 는 지우고 다시 만드는 캐시라 .nvb 에서 되살릴 수 없는
+// 이벤트는 따로 둔다. 스레드 안전하다.
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#include "nvrcore/dto.h"
+
+struct sqlite3;
+
+namespace nvr::store {
+
+class EventIndex {
+ public:
+  // WAL 모드로 열고 스키마를 만든다. 실패하면 std::runtime_error.
+  static std::unique_ptr<EventIndex> open(const std::filesystem::path& path);
+  ~EventIndex();
+  EventIndex(const EventIndex&) = delete;
+  EventIndex& operator=(const EventIndex&) = delete;
+
+  // 같은 id 면 덮어쓴다.
+  void insert(const nvr::dto::Event& ev);
+  std::optional<nvr::dto::Event> byId(const std::string& id);
+
+  struct Query {
+    int64_t from_us = 0, to_us = INT64_MAX;  // start_us ∈ [from_us, to_us)
+    std::vector<std::string> cameras, types;  // 비면 거르지 않는다
+    std::optional<int> min_severity;
+    std::optional<bool> acked;
+    // 하루 중 시각(초) [tod_from_s, tod_to_s). from > to 면 자정을 넘는 구간이다. 시각은 UTC + tz_offset_min.
+    std::optional<int> tod_from_s, tod_to_s;
+    int tz_offset_min = 0;
+    std::string cursor;  // 앞 결과의 next_cursor
+    int limit = 100;
+  };
+  // 최신 것부터(start_us 내림차순). 더 있으면 next_cursor 가 비지 않는다. 커서가 틀리면 std::invalid_argument.
+  std::pair<std::vector<nvr::dto::Event>, std::string> search(const Query& q);
+  bool ack(const std::string& id, const std::string& user, int64_t ts_us);
+  // 이벤트가 하나라도 있는 카메라
+  std::vector<std::string> cameras();
+  // (ts_us, type, id, severity), start_us ∈ [from_us, to_us) 오름차순
+  std::vector<std::tuple<int64_t, std::string, std::string, int>> marks(const std::string& camera_id, int64_t from_us,
+                                                                       int64_t to_us);
+  // 그 달(UTC + tz_offset_min 기준)의 모든 날 "YYYY-MM-DD" → 이벤트 수. 연월이 틀리면 std::invalid_argument.
+  std::map<std::string, int> calendar(const std::string& camera_id, int year, int month, int tz_offset_min);
+
+ private:
+  explicit EventIndex(sqlite3* db) : db_(db) {}
+
+  sqlite3* db_;
+  std::mutex mu_;
+};
+
+}  // namespace nvr::store

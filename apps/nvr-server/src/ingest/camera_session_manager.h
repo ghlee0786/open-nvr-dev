@@ -36,8 +36,11 @@ struct IngestOptions {
 
 class CameraSessionManager : public ILiveChannelControl {
  public:
-  // index 가 nullptr 이면 이벤트(camera.online · offline · auth_failed)를 남기지 않는다.
-  CameraSessionManager(db::Database& db, nvr::store::RecIndex* index, IngestOptions opts);
+  // events 가 nullptr 이면 이벤트(camera.online · offline · auth_failed)를 남기지 않는다.
+  CameraSessionManager(db::Database& db, nvr::store::EventIndex* events, IngestOptions opts);
+  // 서버 조립이 EventIndex 를 따로 열 때까지: index 옆 events.db(RecIndex::events)를 쓴다.
+  CameraSessionManager(db::Database& db, nvr::store::RecIndex* index, IngestOptions opts)
+      : CameraSessionManager(db, index ? &index->events() : nullptr, std::move(opts)) {}
   ~CameraSessionManager() override;  // stop
   CameraSessionManager(const CameraSessionManager&) = delete;
   CameraSessionManager& operator=(const CameraSessionManager&) = delete;
@@ -81,7 +84,7 @@ class CameraSessionManager : public ILiveChannelControl {
   std::vector<std::pair<std::string, Target>> loadTargets(const std::string* only_id);
 
   db::Database& db_;
-  nvr::store::RecIndex* index_;
+  nvr::store::EventIndex* events_;
   IngestOptions opts_;
 
   asio::io_context io_;

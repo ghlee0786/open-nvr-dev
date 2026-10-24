@@ -1,10 +1,18 @@
+#include "auth/audit_log.h"
+
 #include <kcrypto/kcrypto.h>
+#include <sqlite3.h>
 
+#include <algorithm>
+#include <chrono>
+#include <cstring>
 #include <stdexcept>
+#include <string_view>
 
-#include "auth/auth.h"
 #include "nvrcore/encoding.h"
+#include "nvrcore/log.h"
 #include "nvrcore/time.h"
+#include "nvrcore/uuid.h"
 
 namespace nvr::server::auth {
 
@@ -12,22 +20,197 @@ using nlohmann::json;
 
 namespace {
 
-std::vector<uint8_t> blob(const json& v) {
-  if (!v.is_object() || !v.contains("$b64")) return {};
-  return nvr::base64Decode(v["$b64"].get<std::string>()).value_or(std::vector<uint8_t>{});
+constexpr int64_t kDayUs = 86'400'000'000;
+constexpr int64_t kDeniedWindowUs = 60'000'000;
+constexpr int64_t kPurgeEveryUs = 3'600'000'000;
+
+constexpr const char* kSchema = R"SQL(
+CREATE TABLE IF NOT EXISTS audit (
+  seq INTEGER PRIMARY KEY,
+  node_id TEXT NOT NULL, epoch INTEGER NOT NULL, ts_us INTEGER NOT NULL,
+  user_id TEXT, username TEXT, ip TEXT, action TEXT NOT NULL, target TEXT, result TEXT NOT NULL, reason TEXT,
+  detail TEXT, category TEXT NOT NULL, chain BLOB NOT NULL);
+CREATE INDEX IF NOT EXISTS audit_ts ON audit(ts_us);
+CREATE TABLE IF NOT EXISTS audit_checkpoints (seq INTEGER PRIMARY KEY, ts_us INTEGER, rows INTEGER, chain_head BLOB, sent_to TEXT);
+CREATE TABLE IF NOT EXISTS audit_inspections (id TEXT PRIMARY KEY, inspector TEXT, from_us INTEGER, to_us INTEGER, scope TEXT,
+  result TEXT, action TEXT, ts_us INTEGER);
+)SQL";
+
+constexpr const char* kCols =
+    "seq,node_id,epoch,ts_us,user_id,username,ip,action,target,result,reason,detail,category,chain";
+
+// 카탈로그 표의 분류. 앞에서부터 처음 맞는 것 — 끝이 '.' 이면 접두어, 아니면 같은 코드.
+struct CategoryRule {
+  std::string_view code, category;
+};
+constexpr CategoryRule kCategories[] = {
+    {"auth.", "auth"},
+    {"session.", "auth"},
+    {"perm.", "perm"},
+    {"user.", "perm"},
+    {"role.", "perm"},
+    {"mgmt_ip.", "perm"},
+    {"policy.change", "perm"},
+    {"camera.move", "perm"},
+    {"region.move", "perm"},
+    {"group.members", "perm"},
+    {"live.view", "view"},
+    {"playback.view", "view"},
+    {"snapshot.view", "view"},
+    {"audio.listen", "view"},
+    {"access.denied", "view"},
+    {"snapshot.save", "export"},
+    {"export.", "export"},
+    {"request.", "request"},
+    {"retention.", "retention"},
+    {"bookmark.", "retention"},
+    {"rec.", "retention"},
+    {"crypto.shred", "retention"},
+    {"storage.volume_failed", "retention"},
+    {"storage.retention_shortfall", "retention"},
+    {"crypto.", "security"},
+    {"tls.", "security"},
+    {"system.clock_unsynced", "security"},
+    {"integrity.", "security"},
+    {"config.reseal", "security"},
+    {"system.doctor", "security"},
+    {"system.diagnostics", "security"},
+    {"system.upgrade_window", "security"},
+    {"audit.capacity", "security"},
+    {"audit.full", "security"},
+    {"client.update", "security"},
+    {"client_update.", "security"},
+    {"ptz.", "security"},
+    {"unmask", "security"},
+    {"audit.", "audit"},
+};
+
+// 가득 찬 뒤에도 예약 영역에 쓰는 행 — 로그인 · 라이브 시청 기록 · 보안 기능 이벤트, 그리고 감사자가 내보내기 · 정리로
+// 공간을 되찾는 동안의 감사 분류 행.
+bool reserved(const std::string& action, const std::string& category) {
+  return category == "auth" || category == "security" || category == "audit" || action == "live.view";
 }
 
-std::string str(const json& v) { return v.is_string() ? v.get<std::string>() : std::string{}; }
+int levelRank(const std::string& level) {
+  if (level == "full") return 3;
+  if (level == "critical") return 2;
+  if (level == "warn") return 1;
+  return 0;
+}
 
-// HMAC 입력의 row 부분 — 열 순서를 고정한 JSON 배열(UTF-8)
-std::string canonicalRow(const json& r) {
-  return json::array({r["id"], r["ts_us"], str(r["user_id"]), str(r["username"]), str(r["action"]),
-                      str(r["target"]), str(r["detail"]), str(r["ip"])})
+[[noreturn]] void fail(sqlite3* db, const char* what) {
+  throw std::runtime_error(std::string("audit.db: ") + what + " 실패 — " + sqlite3_errmsg(db));
+}
+
+void execSql(sqlite3* db, const char* sql) {
+  char* err = nullptr;
+  if (sqlite3_exec(db, sql, nullptr, nullptr, &err) != SQLITE_OK) {
+    std::string msg = std::string("audit.db: SQL 실행 실패 — ") + (err ? err : "?");
+    sqlite3_free(err);
+    throw std::runtime_error(msg);
+  }
+}
+
+std::string utf8(const std::filesystem::path& p) {
+  const auto s = p.u8string();
+  return std::string(s.begin(), s.end());
+}
+
+// recindex.cpp · event_index.cpp 의 Stmt 와 같은 모양(이 파일이 쓰는 것만). 공유하는 내부 헤더가 없어 따로 둔다.
+class Stmt {
+ public:
+  Stmt(sqlite3* db, const std::string& sql) : db_(db) {
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &s_, nullptr) != SQLITE_OK) fail(db, "prepare");
+  }
+  ~Stmt() { sqlite3_finalize(s_); }
+  Stmt(const Stmt&) = delete;
+  Stmt& operator=(const Stmt&) = delete;
+
+  Stmt& bind(int i, int64_t v) {
+    sqlite3_bind_int64(s_, i, v);
+    return *this;
+  }
+  // "" 은 NULL 로 넣는다.
+  Stmt& bind(int i, const std::string& v) {
+    if (v.empty()) {
+      sqlite3_bind_null(s_, i);
+    } else {
+      bindText(i, v);
+    }
+    return *this;
+  }
+  // 빈 문자열도 '' 로 넣는다(NOT NULL 열 · "?=''" 조건).
+  Stmt& bindText(int i, const std::string& v) {
+    sqlite3_bind_text(s_, i, v.data(), static_cast<int>(v.size()), SQLITE_TRANSIENT);
+    return *this;
+  }
+  Stmt& bind(int i, const std::vector<uint8_t>& v) {
+    sqlite3_bind_blob(s_, i, v.data(), static_cast<int>(v.size()), SQLITE_TRANSIENT);
+    return *this;
+  }
+  bool step() {
+    const int rc = sqlite3_step(s_);
+    if (rc == SQLITE_ROW) return true;
+    if (rc == SQLITE_DONE) return false;
+    fail(db_, "step");
+  }
+  void run() { step(); }
+
+  bool isNull(int c) { return sqlite3_column_type(s_, c) == SQLITE_NULL; }
+  int64_t i64(int c) { return sqlite3_column_int64(s_, c); }
+  std::string text(int c) {
+    const auto* p = sqlite3_column_text(s_, c);
+    return p ? std::string(reinterpret_cast<const char*>(p), static_cast<size_t>(sqlite3_column_bytes(s_, c))) : "";
+  }
+  std::vector<uint8_t> blob(int c) {
+    const auto* p = static_cast<const uint8_t*>(sqlite3_column_blob(s_, c));
+    return p ? std::vector<uint8_t>(p, p + sqlite3_column_bytes(s_, c)) : std::vector<uint8_t>{};
+  }
+
+ private:
+  sqlite3* db_;
+  sqlite3_stmt* s_ = nullptr;
+};
+
+int64_t scalar(sqlite3* db, const char* sql) {
+  Stmt s(db, sql);
+  return s.step() ? s.i64(0) : 0;
+}
+
+struct Row {
+  int64_t seq = 0, epoch = 0, ts_us = 0;
+  std::string node_id, user_id, username, ip, action, target, result, reason, detail, category;
+  std::vector<uint8_t> chain;
+};
+
+// kCols 순서로 읽는다.
+Row readRow(Stmt& s) {
+  Row r;
+  r.seq = s.i64(0);
+  r.node_id = s.text(1);
+  r.epoch = s.i64(2);
+  r.ts_us = s.i64(3);
+  r.user_id = s.text(4);
+  r.username = s.text(5);
+  r.ip = s.text(6);
+  r.action = s.text(7);
+  r.target = s.text(8);
+  r.result = s.text(9);
+  r.reason = s.text(10);
+  r.detail = s.text(11);
+  r.category = s.text(12);
+  r.chain = s.blob(13);
+  return r;
+}
+
+// HMAC 입력의 row 부분 — 열 순서를 고정한 JSON 배열(UTF-8). NULL 은 "" 로 적는다.
+std::string canonical(const Row& r) {
+  return json::array({r.seq, r.node_id, r.epoch, r.ts_us, r.user_id, r.username, r.ip, r.action, r.target, r.result,
+                      r.reason, r.detail, r.category})
       .dump();
 }
 
-std::vector<uint8_t> chainOf(const std::vector<uint8_t>& key, const std::vector<uint8_t>& prev, const json& row) {
-  std::string body = canonicalRow(row);
+std::vector<uint8_t> hmac(const std::vector<uint8_t>& key, const std::vector<uint8_t>& prev, std::string_view body) {
   std::vector<uint8_t> msg(prev);
   msg.insert(msg.end(), body.begin(), body.end());
   std::vector<uint8_t> out(32);
@@ -36,45 +219,727 @@ std::vector<uint8_t> chainOf(const std::vector<uint8_t>& key, const std::vector<
   return out;
 }
 
-}  // namespace
+json nullable(const std::string& s) { return s.empty() ? json(nullptr) : json(s); }
 
-AuditLog::AuditLog(db::Database& db, std::vector<uint8_t> audit_key) : db_(db), key_(std::move(audit_key)) {}
+std::optional<AuditCheckpoint> readCheckpoint(sqlite3* db, const std::string& node_id, const char* where,
+                                              int64_t seq) {
+  Stmt s(db, std::string("SELECT seq, ts_us, rows, chain_head FROM audit_checkpoints ") + where);
+  if (seq) s.bind(1, seq);
+  if (!s.step()) return std::nullopt;
+  AuditCheckpoint cp;
+  cp.node_id = node_id;
+  cp.seq = s.i64(0);
+  cp.ts_us = s.i64(1);
+  cp.rows = s.i64(2);
+  cp.chain_head = s.blob(3);
+  return cp;
+}
 
-AuditLog::~AuditLog() { kc_secure_zero(key_.data(), key_.size()); }
+std::string csvField(const std::string& v) {
+  if (v.find_first_of(",\"\r\n") == std::string::npos) return v;
+  std::string out = "\"";
+  for (char c : v) {
+    if (c == '"') out += '"';
+    out += c;
+  }
+  return out + "\"";
+}
 
-void AuditLog::write(const std::string& user_id, const std::string& username, const std::string& action,
-                     const std::string& target, const std::string& detail, const std::string& ip) {
-  // 앞 행의 chain 을 읽고 새 행을 넣는 사이에 다른 쓰기가 끼지 않도록 한 트랜잭션으로 한다.
-  db_.transaction([&](db::Database& d) {
+std::string csvValue(const json& v) {
+  if (v.is_null()) return "";
+  if (v.is_string()) return csvField(v.get<std::string>());
+  return csvField(v.dump());
+}
+
+// ---- 옛 nvr.db audit 표(옛 생성자) ----
+
+std::vector<uint8_t> legacyBlob(const json& v) {
+  if (!v.is_object() || !v.contains("$b64")) return {};
+  return nvr::base64Decode(v["$b64"].get<std::string>()).value_or(std::vector<uint8_t>{});
+}
+
+std::string legacyStr(const json& v) { return v.is_string() ? v.get<std::string>() : std::string{}; }
+
+std::vector<uint8_t> legacyChain(const std::vector<uint8_t>& key, const std::vector<uint8_t>& prev, const json& r) {
+  const std::string body = json::array({r["id"], r["ts_us"], legacyStr(r["user_id"]), legacyStr(r["username"]),
+                                        legacyStr(r["action"]), legacyStr(r["target"]), legacyStr(r["detail"]),
+                                        legacyStr(r["ip"])})
+                               .dump();
+  return hmac(key, prev, body);
+}
+
+// 앞 행의 chain 을 읽고 새 행을 넣는 사이에 다른 쓰기가 끼지 않도록 한 트랜잭션으로 한다.
+void legacyInsert(db::Database& db, const std::vector<uint8_t>& key, const std::string& user_id,
+                  const std::string& username, const std::string& action, const std::string& target,
+                  const std::string& detail, const std::string& ip) {
+  db.transaction([&](db::Database& d) {
     auto last = d.query("SELECT chain FROM audit ORDER BY id DESC LIMIT 1");
-    std::vector<uint8_t> prev = last.empty() ? std::vector<uint8_t>{} : blob(last[0]["chain"]);
+    std::vector<uint8_t> prev = last.empty() ? std::vector<uint8_t>{} : legacyBlob(last[0]["chain"]);
     d.exec("INSERT INTO audit(ts_us, user_id, username, action, target, detail, ip) VALUES(?,?,?,?,?,?,?)",
            {nvr::nowUs(), user_id, username, action, target, detail, ip});
     auto row = d.query("SELECT * FROM audit WHERE id=?", {d.lastInsertRowid()})[0];
-    auto chain = chainOf(key_, prev, row);
+    auto chain = legacyChain(key, prev, row);
     d.exec("UPDATE audit SET chain=? WHERE id=?", {json{{"$b64", nvr::base64Encode(chain)}}, row["id"]});
   });
 }
 
-bool AuditLog::verifyChain() {
-  std::vector<uint8_t> prev;
-  for (const auto& r : db_.query("SELECT * FROM audit ORDER BY id")) {
-    auto want = chainOf(key_, prev, r);
-    auto got = blob(r["chain"]);
-    if (got != want) return false;
-    prev = std::move(got);
+}  // namespace
+
+std::string auditCategoryOf(const std::string& action) {
+  for (const auto& r : kCategories) {
+    const bool prefix = r.code.back() == '.';
+    if (prefix ? action.rfind(r.code, 0) == 0 : action == r.code) return std::string(r.category);
   }
+  return "config";
+}
+
+void to_json(json& j, const AuditCheckpoint& c) {
+  j = {{"node_id", c.node_id},
+       {"seq", c.seq},
+       {"rows", c.rows},
+       {"chain_head", nvr::hexEncode(c.chain_head)},
+       {"ts_us", c.ts_us}};
+}
+
+void from_json(const json& j, AuditCheckpoint& c) {
+  c.node_id = j.value("node_id", "");
+  c.seq = j.at("seq").get<int64_t>();
+  c.rows = j.value("rows", int64_t{0});
+  c.ts_us = j.value("ts_us", int64_t{0});
+  c.chain_head = nvr::hexDecode(j.at("chain_head").get<std::string>()).value_or(std::vector<uint8_t>{});
+}
+
+void to_json(json& j, const AuditCapacity& c) {
+  j = {{"used_pct", c.used_pct}, {"level", c.level}, {"used_bytes", c.used_bytes}, {"max_bytes", c.max_bytes}};
+}
+
+// ---- syslog ----
+
+SyslogCheckpointSink::SyslogCheckpointSink(std::string hostname, Transport transport)
+    : hostname_(std::move(hostname)), transport_(std::move(transport)) {}
+
+std::string SyslogCheckpointSink::frame(const std::string& hostname, const AuditCheckpoint& cp) {
+  // PRI 109 = facility 13(log audit) × 8 + severity 5(notice). PROCID · STRUCTURED-DATA 는 비움("-").
+  const std::string msg = "<109>1 " + nvr::isoUtc(cp.ts_us) + " " + (hostname.empty() ? "-" : hostname) +
+                          " nvr-server - audit.checkpoint - " + json(cp).dump();
+  return std::to_string(msg.size()) + " " + msg;
+}
+
+bool SyslogCheckpointSink::send(const AuditCheckpoint& cp, std::string* error) {
+  return transport_(frame(hostname_, cp), error);
+}
+
+// ---- AuditLog ----
+
+AuditLog::AuditLog(std::vector<uint8_t> audit_key, AuditOptions options)
+    : key_(std::move(audit_key)), opt_(std::move(options)) {
+  opt_.retention_days = std::max(opt_.retention_days, 365);
+  opt_.perm_retention_days = std::max({opt_.perm_retention_days, 1095, opt_.retention_days});
+}
+
+AuditLog::AuditLog(db::Database& db, std::vector<uint8_t> audit_key) : legacy_(&db), key_(std::move(audit_key)) {}
+
+std::unique_ptr<AuditLog> AuditLog::open(const std::filesystem::path& path, std::vector<uint8_t> audit_key,
+                                         AuditOptions options) {
+  if (audit_key.size() != 32) throw std::invalid_argument("AuditLog: audit_key 는 32바이트다");
+  if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path());
+  std::unique_ptr<AuditLog> log(new AuditLog(std::move(audit_key), std::move(options)));
+  const int rc = sqlite3_open_v2(utf8(path).c_str(), &log->db_,
+                                 SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr);
+  if (rc != SQLITE_OK) fail(log->db_, "열기");
+  sqlite3_busy_timeout(log->db_, 5000);
+  execSql(log->db_, "PRAGMA journal_mode=WAL");
+  execSql(log->db_, "PRAGMA synchronous=FULL");
+  execSql(log->db_, kSchema);
+
+  const std::string g = "nvr-audit-genesis" + log->opt_.node_id;
+  log->genesis_ = hmac(log->key_, {}, g);
+  log->last_chain_ = log->genesis_;
+  {
+    Stmt s(log->db_, "SELECT seq, chain FROM audit ORDER BY seq DESC LIMIT 1");
+    if (s.step()) {
+      log->last_seq_ = s.i64(0);
+      log->last_chain_ = s.blob(1);
+    }
+  }
+  // 앞쪽을 모두 정리한 뒤라면 마지막 체크포인트가 체인의 이음매다. 지운 번호를 다시 쓰지 않게 더 큰 쪽에서 잇는다.
+  if (auto cp = readCheckpoint(log->db_, log->opt_.node_id, "ORDER BY seq DESC LIMIT 1", 0)) {
+    log->last_cp_seq_ = cp->seq;
+    log->last_cp_us_ = cp->ts_us;
+    if (cp->seq > log->last_seq_) {
+      log->last_seq_ = cp->seq;
+      log->last_chain_ = cp->chain_head;
+    }
+  } else {
+    log->last_cp_us_ = log->now();
+  }
+  log->refreshCapacityLocked();
+  log->notified_level_ = log->cap_.level;
+  if (log->opt_.background) {
+    AuditLog* self = log.get();
+    log->worker_ = std::thread([self] {
+      std::unique_lock lk(self->stop_mu_);
+      while (!self->stop_cv_.wait_for(lk, std::chrono::seconds(1), [self] { return self->stop_; })) {
+        lk.unlock();
+        try {
+          self->tick();
+        } catch (const std::exception& e) {
+          nvr::log::json({{"level", "error"}, {"event", "audit.tick_failed"}, {"error", e.what()}});
+        }
+        lk.lock();
+      }
+    });
+  }
+  return log;
+}
+
+AuditLog::~AuditLog() {
+  {
+    std::lock_guard lk(stop_mu_);
+    stop_ = true;
+  }
+  stop_cv_.notify_all();
+  if (worker_.joinable()) worker_.join();
+  try {
+    flushDenied(true);
+  } catch (const std::exception& e) {
+    nvr::log::json({{"level", "error"}, {"event", "audit.flush_failed"}, {"error", e.what()}});
+  }
+  if (db_) sqlite3_close_v2(db_);
+  kc_secure_zero(key_.data(), key_.size());
+}
+
+int64_t AuditLog::now() const { return opt_.now_us ? opt_.now_us() : nvr::nowUs(); }
+
+void AuditLog::refreshCapacityLocked() {
+  const int64_t pages = scalar(db_, "PRAGMA page_count") - scalar(db_, "PRAGMA freelist_count");
+  cap_.used_bytes = pages * scalar(db_, "PRAGMA page_size");
+  cap_.max_bytes = opt_.max_bytes;
+  const int64_t normal = std::max<int64_t>(opt_.max_bytes / 100 * 95, 1);
+  cap_.used_pct = static_cast<int>(cap_.used_bytes * 100 / normal);
+  cap_.level = cap_.used_pct >= 100 ? "full" : cap_.used_pct >= 90 ? "critical" : cap_.used_pct >= 70 ? "warn" : "ok";
+  full_ = cap_.level == "full";
+}
+
+bool AuditLog::insertLocked(const AuditEvent& e, const std::string& category, int64_t* seq) {
+  // 덮어쓰지 않는다 — 일반 영역이 차면 예약 대상만, 예약 영역까지 차면 아무것도 받지 않는다.
+  if (cap_.used_bytes >= opt_.max_bytes || (full_ && !reserved(e.action, category))) return false;
+  Row r;
+  r.seq = last_seq_ + 1;
+  r.node_id = opt_.node_id;
+  r.epoch = opt_.epoch ? opt_.epoch() : 0;
+  r.ts_us = now();
+  r.user_id = e.user_id;
+  r.username = e.username.empty() ? "system" : e.username;
+  r.ip = e.ip;
+  r.action = e.action;
+  r.target = e.target;
+  r.result = e.result.empty() ? "ok" : e.result;
+  r.reason = e.reason;
+  r.detail = e.detail.is_null() ? "" : e.detail.dump();
+  r.category = category;
+  r.chain = hmac(key_, last_chain_, canonical(r));
+  Stmt s(db_, std::string("INSERT INTO audit(") + kCols + ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+  s.bind(1, r.seq).bindText(2, r.node_id).bind(3, r.epoch).bind(4, r.ts_us).bind(5, r.user_id).bind(6, r.username);
+  s.bind(7, r.ip).bindText(8, r.action).bind(9, r.target).bindText(10, r.result).bind(11, r.reason);
+  s.bind(12, r.detail).bindText(13, r.category).bind(14, r.chain).run();
+  last_seq_ = r.seq;
+  last_chain_ = std::move(r.chain);
+  *seq = r.seq;
   return true;
 }
 
-json AuditLog::list(int64_t from_us, int64_t to_us, const std::string& user, const std::string& action, int limit) {
-  json out = json::array();
-  for (auto r : db_.query("SELECT * FROM audit WHERE (?=0 OR ts_us>=?) AND (?=0 OR ts_us<?) "
-                          "AND (?='' OR username=? OR user_id=?) AND (?='' OR action=?) ORDER BY id DESC LIMIT ?",
-                          {from_us, from_us, to_us, to_us, user, user, user, action, action, limit})) {
-    r["chain"] = nvr::hexEncode(blob(r["chain"]));
-    out.push_back(std::move(r));
+bool AuditLog::write(const AuditEvent& e) {
+  if (legacy_) return legacyWrite(e);
+  {
+    std::lock_guard lk(mu_);
+    const std::string category = e.category.empty() ? auditCategoryOf(e.action) : e.category;
+    int64_t seq = 0;
+    if (!insertLocked(e, category, &seq)) {
+      nvr::log::json({{"level", "error"}, {"event", "audit.rejected_full"}, {"action", e.action}});
+      return false;
+    }
+    refreshCapacityLocked();
   }
+  afterWrite(true, true);
+  return true;
+}
+
+void AuditLog::afterWrite(bool level_changed, bool checkpoint_due) {
+  if (level_changed) {
+    AuditCapacity c;
+    std::function<void(const AuditCapacity&)> listener;
+    bool up = false;
+    {
+      std::lock_guard lk(mu_);
+      if (cap_.level == notified_level_) {
+        level_changed = false;
+      } else {
+        c = cap_;
+        up = levelRank(c.level) > levelRank(notified_level_);
+        notified_level_ = c.level;
+        listener = cap_listener_;
+      }
+    }
+    if (level_changed) {
+      if (up) {
+        AuditEvent ev;
+        ev.action = c.level == "full" ? "audit.full" : "audit.capacity";
+        ev.target = "audit.db";
+        ev.reason = c.level == "full" ? "100" : c.level == "critical" ? "90" : "70";
+        ev.detail = c;
+        write(ev);
+      }
+      if (listener) listener(c);
+    }
+  }
+  if (checkpoint_due) {
+    bool due = false;
+    {
+      std::lock_guard lk(mu_);
+      due = last_seq_ - last_cp_seq_ >= opt_.checkpoint_rows;
+    }
+    if (due) checkpoint();
+  }
+}
+
+bool AuditLog::legacyWrite(const AuditEvent& e) {
+  // 옛 표에는 result · reason 열이 없어 detail 에 함께 싣는다.
+  std::string detail;
+  if (!e.detail.is_null() || (!e.result.empty() && e.result != "ok") || !e.reason.empty())
+    detail = json{{"result", e.result}, {"reason", e.reason}, {"detail", e.detail}}.dump();
+  legacyInsert(*legacy_, key_, e.user_id, e.username, e.action, e.target, detail, e.ip);
+  return true;
+}
+
+void AuditLog::write(const std::string& user_id, const std::string& username, const std::string& action,
+                     const std::string& target, const std::string& detail, const std::string& ip) {
+  if (legacy_) return legacyInsert(*legacy_, key_, user_id, username, action, target, detail, ip);
+  AuditEvent e;
+  e.action = action;
+  e.user_id = user_id;
+  e.username = username;
+  e.ip = ip;
+  e.target = target;
+  // 옛 호출부는 detail 에 JSON 을 넣거나(바뀐 값) 거부 코드 문자열을 넣었다.
+  auto parsed = json::parse(detail, nullptr, false);
+  if (!detail.empty() && !parsed.is_discarded() && parsed.is_structured())
+    e.detail = std::move(parsed);
+  else
+    e.reason = detail;
+  write(e);
+}
+
+void AuditLog::denied(const std::string& user_id, const std::string& username, const std::string& ip,
+                      const std::string& target, const std::string& code) {
+  const int64_t t = now();
+  const std::string key = user_id + '\x1f' + username + '\x1f' + target;
+  std::optional<AuditEvent> flush;
+  AuditEvent ev;
+  {
+    std::lock_guard lk(denied_mu_);
+    auto it = denied_.find(key);
+    if (it != denied_.end() && t - it->second.start_us < kDeniedWindowUs) {
+      ++it->second.suppressed;
+      return;
+    }
+    if (it != denied_.end() && it->second.suppressed > 0) {
+      flush = it->second.ev;
+      flush->detail = {{"count", it->second.suppressed},
+                       {"from_us", it->second.start_us},
+                       {"to_us", it->second.start_us + kDeniedWindowUs}};
+    }
+    ev.action = "access.denied";
+    ev.category = "view";
+    ev.user_id = user_id;
+    ev.username = username;
+    ev.ip = ip;
+    ev.target = target;
+    ev.result = "denied";
+    ev.reason = code;
+    denied_[key] = Bundle{t, 0, ev};
+  }
+  if (flush) write(*flush);
+  ev.detail = {{"count", 1}};
+  write(ev);
+}
+
+void AuditLog::flushDenied(bool all) {
+  const int64_t t = now();
+  std::vector<AuditEvent> out;
+  {
+    std::lock_guard lk(denied_mu_);
+    for (auto it = denied_.begin(); it != denied_.end();) {
+      if (!all && t - it->second.start_us < kDeniedWindowUs) {
+        ++it;
+        continue;
+      }
+      if (it->second.suppressed > 0) {
+        AuditEvent ev = it->second.ev;
+        ev.detail = {{"count", it->second.suppressed},
+                     {"from_us", it->second.start_us},
+                     {"to_us", it->second.start_us + kDeniedWindowUs}};
+        out.push_back(std::move(ev));
+      }
+      it = denied_.erase(it);
+    }
+  }
+  for (const auto& ev : out) write(ev);
+}
+
+AuditCapacity AuditLog::capacity() {
+  std::lock_guard lk(mu_);
+  if (!legacy_) refreshCapacityLocked();
+  return cap_;
+}
+
+void AuditLog::setCapacityListener(std::function<void(const AuditCapacity&)> fn) {
+  std::lock_guard lk(mu_);
+  cap_listener_ = std::move(fn);
+}
+
+void AuditLog::setCheckpointSink(const std::string& name, std::shared_ptr<IAuditCheckpointSink> sink) {
+  std::lock_guard lk(mu_);
+  if (sink)
+    sinks_[name] = std::move(sink);
+  else
+    sinks_.erase(name);
+}
+
+std::optional<AuditCheckpoint> AuditLog::checkpoint() {
+  if (legacy_) return std::nullopt;
+  AuditCheckpoint cp;
+  std::map<std::string, std::shared_ptr<IAuditCheckpointSink>> sinks;
+  {
+    std::lock_guard lk(mu_);
+    sinks = sinks_;
+    // 체크포인트가 자기 행(audit.checkpoint)까지 덮게 행을 먼저 쓰고 그 행의 chain 을 머리로 삼는다 — 그래야 마지막 행
+    // 하나를 지워도 드러난다.
+    AuditEvent ev;
+    ev.action = "audit.checkpoint";
+    ev.target = std::to_string(last_seq_ + 1);
+    json to = json::array();
+    for (const auto& [name, s] : sinks) to.push_back(name);
+    ev.detail = {{"to", to}};
+    if (!insertLocked(ev, "audit", &cp.seq)) return std::nullopt;
+    cp.node_id = opt_.node_id;
+    cp.ts_us = now();
+    cp.rows = scalar(db_, "SELECT COUNT(*) FROM audit");
+    cp.chain_head = last_chain_;
+    Stmt s(db_, "INSERT INTO audit_checkpoints(seq, ts_us, rows, chain_head, sent_to) VALUES(?,?,?,?,NULL)");
+    s.bind(1, cp.seq).bind(2, cp.ts_us).bind(3, cp.rows).bind(4, cp.chain_head).run();
+    last_cp_seq_ = cp.seq;
+    last_cp_us_ = cp.ts_us;
+    refreshCapacityLocked();
+  }
+  std::string sent;
+  std::vector<std::pair<std::string, std::string>> failures;
+  for (const auto& [name, sink] : sinks) {
+    std::string err;
+    bool ok = false;
+    try {
+      ok = sink->send(cp, &err);
+    } catch (const std::exception& e) {
+      err = e.what();
+    }
+    if (ok) {
+      sent += (sent.empty() ? "" : ",") + name;
+    } else {
+      failures.emplace_back(name, err.empty() ? "send_failed" : err);
+    }
+  }
+  if (!sent.empty()) {
+    std::lock_guard lk(mu_);
+    Stmt s(db_, "UPDATE audit_checkpoints SET sent_to=? WHERE seq=?");
+    s.bind(1, sent).bind(2, cp.seq).run();
+  }
+  for (const auto& [name, err] : failures) {
+    AuditEvent ev;
+    ev.action = "audit.checkpoint";
+    ev.target = std::to_string(cp.seq);
+    ev.result = "failed";
+    ev.reason = err;
+    ev.detail = {{"to", name}};
+    write(ev);
+  }
+  return cp;
+}
+
+std::optional<AuditCheckpoint> AuditLog::latestCheckpoint() {
+  if (legacy_) return std::nullopt;
+  std::lock_guard lk(mu_);
+  return readCheckpoint(db_, opt_.node_id, "ORDER BY seq DESC LIMIT 1", 0);
+}
+
+void AuditLog::tick() {
+  flushDenied(false);
+  if (legacy_) return;
+  bool cp_due = false, purge_due = false;
+  {
+    std::lock_guard lk(mu_);
+    const int64_t t = now();
+    cp_due = last_seq_ > last_cp_seq_ && t - last_cp_us_ >= opt_.checkpoint_interval_us;
+    purge_due = t - last_purge_us_ >= kPurgeEveryUs;
+    if (purge_due) last_purge_us_ = t;
+  }
+  if (cp_due) checkpoint();
+  if (purge_due) purge();
+}
+
+int64_t AuditLog::purge() {
+  if (legacy_) return 0;
+  int64_t from = 0, to = 0, n = 0;
+  {
+    std::lock_guard lk(mu_);
+    const int64_t t = now();
+    // 체인은 앞쪽에서만 끊을 수 있다 — 아직 보관해야 하는 첫 행 앞까지, 그 안에서 노드 밖으로 보낸 마지막 체크포인트까지.
+    Stmt keep(db_, "SELECT MIN(seq) FROM audit WHERE ts_us>=? OR (category='perm' AND ts_us>=?)");
+    keep.bind(1, t - int64_t{opt_.retention_days} * kDayUs).bind(2, t - int64_t{opt_.perm_retention_days} * kDayUs);
+    const int64_t limit = keep.step() && !keep.isNull(0) ? keep.i64(0) - 1 : last_seq_;
+    Stmt cp(db_, "SELECT MAX(seq) FROM audit_checkpoints WHERE seq<=? AND sent_to IS NOT NULL");
+    cp.bind(1, limit);
+    if (!cp.step() || cp.isNull(0)) return 0;
+    to = cp.i64(0);
+    Stmt range(db_, "SELECT MIN(seq), COUNT(*) FROM audit WHERE seq<=?");
+    range.bind(1, to);
+    if (!range.step() || range.i64(1) == 0) return 0;
+    from = range.i64(0);
+    n = range.i64(1);
+    Stmt del(db_, "DELETE FROM audit WHERE seq<=?");
+    del.bind(1, to).run();
+    refreshCapacityLocked();
+  }
+  AuditEvent ev;
+  ev.action = "audit.purge";
+  ev.target = std::to_string(from) + "-" + std::to_string(to);
+  ev.reason = "retention";
+  ev.detail = {{"from_seq", from}, {"to_seq", to}, {"rows", n}};
+  write(ev);
+  return n;
+}
+
+json AuditLog::verify(int64_t from_seq, int64_t to_seq) {
+  json out = {{"ok", true},   {"empty", true}, {"rows", 0},          {"first_seq", 0},
+              {"last_seq", 0}, {"first_bad_seq", nullptr}, {"anchor", nullptr}};
+  if (legacy_) {
+    out["ok"] = verifyChain();
+    out["rows"] = legacy_->query("SELECT COUNT(*) AS n FROM audit")[0]["n"];
+    out["empty"] = out["rows"] == 0;
+    return out;
+  }
+  // 외부 체크포인트는 잠금 밖에서 읽는다(피어 조회는 네트워크를 탄다).
+  std::map<std::string, std::shared_ptr<IAuditCheckpointSink>> sinks;
+  {
+    std::lock_guard lk(mu_);
+    sinks = sinks_;
+  }
+  std::optional<AuditCheckpoint> anchor;
+  std::string source;
+  for (const auto& [name, sink] : sinks) {
+    std::optional<AuditCheckpoint> cp;
+    try {
+      cp = sink->latest();
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "warn"}, {"event", "audit.anchor_unavailable"}, {"sink", name}, {"error", e.what()}});
+    }
+    if (cp && (!anchor || cp->seq > anchor->seq)) {
+      anchor = cp;
+      source = name;
+    }
+  }
+
+  std::lock_guard lk(mu_);
+  if (!anchor) {
+    anchor = readCheckpoint(db_, opt_.node_id, "ORDER BY seq DESC LIMIT 1", 0);
+    source = "local";
+  }
+  int64_t rows = 0, first = 0, last = 0, bad = 0, base_seq = 0;
+  std::vector<uint8_t> prev, base_chain;
+  Stmt s(db_, std::string("SELECT ") + kCols + " FROM audit WHERE seq>=? AND (?=0 OR seq<=?) ORDER BY seq");
+  s.bind(1, from_seq).bind(2, to_seq).bind(3, to_seq);
+  while (s.step()) {
+    Row r = readRow(s);
+    if (rows == 0) {
+      first = r.seq;
+      // 첫 행의 prev: 1번이면 genesis, 아니면 바로 앞 행(범위 검증) 또는 앞쪽을 정리한 이음매 체크포인트.
+      base_seq = r.seq - 1;
+      if (r.seq == 1) {
+        prev = genesis_;
+      } else {
+        Stmt p(db_, "SELECT chain FROM audit WHERE seq=?");
+        p.bind(1, base_seq);
+        if (p.step()) {
+          prev = p.blob(0);
+        } else if (auto cp = readCheckpoint(db_, opt_.node_id, "WHERE seq=?", base_seq)) {
+          prev = cp->chain_head;
+        }
+      }
+      base_chain = prev;
+    } else if (r.seq != last + 1) {
+      prev.clear();  // seq 빈틈 — 가운데 행 삭제
+    }
+    ++rows;
+    last = r.seq;
+    if (prev.empty() || hmac(key_, prev, canonical(r)) != r.chain) {
+      bad = r.seq;
+      break;
+    }
+    prev = r.chain;
+  }
+  out["empty"] = rows == 0;
+  out["rows"] = rows;
+  out["first_seq"] = first;
+  out["last_seq"] = last;
+  if (bad) {
+    out["ok"] = false;
+    out["first_bad_seq"] = bad;
+  }
+  if (anchor) {
+    bool ok = anchor->node_id.empty() || anchor->node_id == opt_.node_id;
+    if (ok) {
+      Stmt a(db_, "SELECT chain FROM audit WHERE seq=?");
+      a.bind(1, anchor->seq);
+      if (a.step())
+        ok = a.blob(0) == anchor->chain_head;
+      else  // 앞쪽을 정리해 그 행이 이음매가 됐으면 이음매의 chain 과 같아야 한다.
+        ok = !bad && rows > 0 && anchor->seq == base_seq && base_chain == anchor->chain_head;
+    }
+    out["anchor"] = {{"seq", anchor->seq}, {"ok", ok}, {"source", source}};
+  }
+  return out;
+}
+
+bool AuditLog::verifyChain() {
+  if (legacy_) {
+    std::vector<uint8_t> prev;
+    for (const auto& r : legacy_->query("SELECT * FROM audit ORDER BY id")) {
+      auto got = legacyBlob(r["chain"]);
+      if (got != legacyChain(key_, prev, r)) return false;
+      prev = std::move(got);
+    }
+    return true;
+  }
+  return verify()["ok"].get<bool>();
+}
+
+json AuditLog::rowJson(const json& r) const {
+  json out = r;
+  out["chain"] = nvr::hexEncode(legacyBlob(r["chain"]));
+  return out;
+}
+
+json AuditLog::list(const AuditQuery& q) {
+  json out = json::array();
+  const int limit = std::max(q.limit, 1);
+  if (legacy_) {
+    for (auto& r : legacy_->query("SELECT * FROM audit WHERE (?=0 OR ts_us>=?) AND (?=0 OR ts_us<?) "
+                                  "AND (?='' OR username=? OR user_id=?) AND (?='' OR action=?) "
+                                  "AND (?='' OR target=?) ORDER BY id DESC LIMIT ?",
+                                  {q.from_us, q.from_us, q.to_us, q.to_us, q.user, q.user, q.user, q.action, q.action,
+                                   q.target, q.target, limit}))
+      out.push_back(rowJson(r));
+    return out;
+  }
+  std::lock_guard lk(mu_);
+  Stmt s(db_, std::string("SELECT ") + kCols +
+                  " FROM audit WHERE (?=0 OR ts_us>=?) AND (?=0 OR ts_us<?) AND (?='' OR username=? OR user_id=?) "
+                  "AND (?='' OR action=?) AND (?='' OR result=?) AND (?='' OR category=?) AND (?='' OR target=?) "
+                  "ORDER BY seq DESC LIMIT ?");
+  s.bind(1, q.from_us).bind(2, q.from_us).bind(3, q.to_us).bind(4, q.to_us);
+  s.bindText(5, q.user).bindText(6, q.user).bindText(7, q.user).bindText(8, q.action).bindText(9, q.action);
+  s.bindText(10, q.result).bindText(11, q.result).bindText(12, q.category).bindText(13, q.category);
+  s.bindText(14, q.target).bindText(15, q.target).bind(16, int64_t{limit});
+  while (s.step()) {
+    Row r = readRow(s);
+    json detail = r.detail.empty() ? json(nullptr) : json::parse(r.detail, nullptr, false);
+    if (detail.is_discarded()) detail = r.detail;
+    out.push_back({{"seq", r.seq},
+                   {"node_id", r.node_id},
+                   {"epoch", r.epoch},
+                   {"ts_us", r.ts_us},
+                   {"user_id", nullable(r.user_id)},
+                   {"username", nullable(r.username)},
+                   {"ip", nullable(r.ip)},
+                   {"action", r.action},
+                   {"target", nullable(r.target)},
+                   {"result", r.result},
+                   {"reason", nullable(r.reason)},
+                   {"detail", std::move(detail)},
+                   {"category", r.category},
+                   {"chain", nvr::hexEncode(r.chain)}});
+  }
+  return out;
+}
+
+json AuditLog::list(int64_t from_us, int64_t to_us, const std::string& user, const std::string& action, int limit) {
+  AuditQuery q;
+  q.from_us = from_us;
+  q.to_us = to_us;
+  q.user = user;
+  q.action = action;
+  q.limit = limit;
+  return list(q);
+}
+
+std::string AuditLog::exportCsv(const AuditQuery& q, int64_t* rows) {
+  static const char* const kHeader[] = {"seq",    "node_id", "epoch",  "ts_us",  "user_id",  "username", "ip",
+                                        "action", "target",  "result", "reason", "detail",   "category", "chain"};
+  json list_rows = list(q);
+  std::string out;
+  for (const char* h : kHeader) out += std::string(out.empty() ? "" : ",") + h;
+  out += "\r\n";
+  for (auto it = list_rows.rbegin(); it != list_rows.rend(); ++it) {
+    bool first = true;
+    for (const char* h : kHeader) {
+      if (!first) out += ',';
+      first = false;
+      // 옛 표의 행은 seq 대신 id 다.
+      const char* key = (std::strcmp(h, "seq") == 0 && !it->contains("seq")) ? "id" : h;
+      out += csvValue(it->value(key, json(nullptr)));
+    }
+    out += "\r\n";
+  }
+  if (rows) *rows = static_cast<int64_t>(list_rows.size());
+  return out;
+}
+
+json AuditLog::addInspection(const std::string& inspector, int64_t from_us, int64_t to_us, const std::string& scope,
+                             const std::string& result, const std::string& action) {
+  if (legacy_) throw std::runtime_error("정기 점검 기록은 audit.db 에만 둔다");
+  json row = {{"id", nvr::Uuid::generate().str()},
+              {"inspector", inspector},
+              {"from_us", from_us},
+              {"to_us", to_us},
+              {"scope", scope},
+              {"result", result},
+              {"action", action},
+              {"ts_us", now()}};
+  std::lock_guard lk(mu_);
+  Stmt s(db_,
+         "INSERT INTO audit_inspections(id, inspector, from_us, to_us, scope, result, action, ts_us) "
+         "VALUES(?,?,?,?,?,?,?,?)");
+  s.bindText(1, row["id"].get<std::string>()).bind(2, inspector).bind(3, from_us).bind(4, to_us).bind(5, scope).bind(6, result);
+  s.bind(7, action).bind(8, row["ts_us"].get<int64_t>()).run();
+  return row;
+}
+
+json AuditLog::inspections(int limit) {
+  if (legacy_) throw std::runtime_error("정기 점검 기록은 audit.db 에만 둔다");
+  json out = json::array();
+  std::lock_guard lk(mu_);
+  Stmt s(db_,
+         "SELECT id, inspector, from_us, to_us, scope, result, action, ts_us FROM audit_inspections "
+         "ORDER BY ts_us DESC LIMIT ?");
+  s.bind(1, int64_t{std::max(limit, 1)});
+  while (s.step())
+    out.push_back({{"id", s.text(0)},
+                   {"inspector", nullable(s.text(1))},
+                   {"from_us", s.i64(2)},
+                   {"to_us", s.i64(3)},
+                   {"scope", nullable(s.text(4))},
+                   {"result", nullable(s.text(5))},
+                   {"action", nullable(s.text(6))},
+                   {"ts_us", s.i64(7)}});
   return out;
 }
 

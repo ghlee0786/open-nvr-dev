@@ -369,4 +369,16 @@ std::optional<LayoutRepo::Layout> LayoutRepo::put(const std::string& user_id, co
   return out;
 }
 
+std::optional<json> SettingsRepo::get(const std::string& key) {
+  auto rows = db_.query("SELECT value FROM settings WHERE key=?", {key});
+  if (rows.empty()) return std::nullopt;
+  auto v = parseCol(rows[0]["value"]);
+  if (v.is_null()) return std::nullopt;
+  return v;
+}
+
+void SettingsRepo::put(const std::string& key, const json& value) {
+  db_.upsert("settings", {{"key", key}, {"value", value.dump()}});
+}
+
 }  // namespace nvr::server::db

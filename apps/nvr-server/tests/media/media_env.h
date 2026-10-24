@@ -5,12 +5,15 @@
 #include <kcrypto/kcrypto.h>
 
 #include <asio.hpp>
+#include <asio/ssl.hpp>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <functional>
+#include <future>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -76,24 +79,46 @@ inline std::shared_ptr<const nvr::Frame> liveFrame(int i) {
   return f;
 }
 
-// 시험용 Media 클라이언트 — 받은 메시지를 nvrcore Decoder 로 잘라 쌓는다.
+// 시험용 Media 클라이언트 — 받은 메시지를 nvrcore Decoder 로 잘라 쌓는다. tls 가 있으면 TLS 로 붙는다.
+// 소켓 읽기 · 쓰기는 모두 자기 io 스레드에서 한다(SSL 객체는 두 스레드가 함께 쓸 수 없다).
+// 서버의 PING 에는 PONG 으로 답한다(setAutoPong(false) 로 끈다).
 class Client {
  public:
-  explicit Client(uint16_t port) : sock_(io_) {
-    sock_.connect({asio::ip::make_address("127.0.0.1"), port});
-    reader_ = std::thread([this] { loop(); });
+  // 연결 · TLS 핸드셰이크가 실패하면 asio::system_error 를 던진다.
+  explicit Client(uint16_t port, asio::ssl::context* tls = nullptr) : guard_(asio::make_work_guard(io_)) {
+    asio::ip::tcp::socket sock(io_);
+    sock.connect({asio::ip::make_address("127.0.0.1"), port});
+    if (tls) {
+      tls_.emplace(std::move(sock), *tls);
+      tls_->handshake(asio::ssl::stream_base::client);
+    } else {
+      plain_.emplace(std::move(sock));
+    }
+    read();
+    reader_ = std::thread([this] { io_.run(); });
   }
   ~Client() {
-    asio::error_code ec;
-    sock_.shutdown(asio::ip::tcp::socket::shutdown_both, ec);
-    sock_.close(ec);
+    asio::post(io_, [this] {
+      asio::error_code ec;
+      lowest().shutdown(asio::ip::tcp::socket::shutdown_both, ec);
+      lowest().close(ec);
+    });
+    guard_.reset();
     if (reader_.joinable()) reader_.join();
   }
 
   void send(proto::MsgType t, const json& j = nullptr) {
-    auto b = j.is_null() ? proto::encode(t, 0, {}) : proto::encodeJson(t, 0, j);
-    asio::write(sock_, asio::buffer(b));
+    sendRaw(j.is_null() ? proto::encode(t, 0, {}) : proto::encodeJson(t, 0, j));
   }
+  // 다 쓸 때까지(또는 실패할 때까지) 기다린다.
+  void sendRaw(std::vector<uint8_t> bytes) {
+    std::promise<void> done;
+    auto written = done.get_future();
+    auto buf = std::make_shared<std::vector<uint8_t>>(std::move(bytes));
+    asio::post(io_, [this, buf, &done] { enqueue(buf, &done); });
+    written.wait();
+  }
+  void setAutoPong(bool on) { auto_pong_ = on; }
 
   // 받기만 하는 긴 시험에서 1초마다 PING 을 보낸다 — 부하로 시험이 길어져도 서버의 무수신 끊김(R13.3)에 걸리지 않게.
   void keepAlive() {
@@ -130,7 +155,7 @@ class Client {
 
   // HELLO → HELLO_OK
   bool hello(const std::string& token) {
-    send(proto::MsgType::Hello, {{"token", token}, {"client", "nvr-test/0.1"}});
+    send(proto::MsgType::Hello, {{"proto", 1}, {"token", token}, {"client", "nvr-test/0.1"}});
     auto m = next([](const proto::Message& m) {
       return m.header.type == proto::MsgType::HelloOk || m.header.type == proto::MsgType::Error;
     });
@@ -138,26 +163,67 @@ class Client {
   }
 
  private:
-  void loop() {
-    std::vector<uint8_t> buf(64 * 1024);
-    proto::Decoder dec;
-    for (;;) {
-      asio::error_code ec;
-      const size_t n = sock_.read_some(asio::buffer(buf), ec);
-      std::lock_guard lk(mu_);
-      if (ec) {
-        eof_ = true;
-        cv_.notify_all();
-        return;
-      }
-      dec.feed(buf.data(), n);
-      while (auto m = dec.next()) q_.push_back(std::move(*m));
-      cv_.notify_all();
-    }
+  struct Out {
+    std::shared_ptr<std::vector<uint8_t>> buf;
+    std::promise<void>* done;  // 자동 PONG 은 기다리는 쪽이 없다
+  };
+
+  asio::ip::tcp::socket& lowest() { return tls_ ? tls_->next_layer() : *plain_; }
+  template <class F>
+  void withStream(F&& f) {
+    if (tls_)
+      f(*tls_);
+    else
+      f(*plain_);
+  }
+
+  // io 스레드에서만
+  void enqueue(std::shared_ptr<std::vector<uint8_t>> buf, std::promise<void>* done) {
+    out_.push_back({std::move(buf), done});
+    if (out_.size() == 1) writeNext();
+  }
+  void writeNext() {
+    withStream([this](auto& s) {
+      asio::async_write(s, asio::buffer(*out_.front().buf), [this](asio::error_code, size_t) {
+        if (out_.front().done) out_.front().done->set_value();
+        out_.pop_front();
+        if (!out_.empty()) writeNext();
+      });
+    });
+  }
+  void read() {
+    withStream([this](auto& s) {
+      s.async_read_some(asio::buffer(rbuf_), [this](asio::error_code ec, size_t n) {
+        bool ping = false;
+        {
+          std::lock_guard lk(mu_);
+          if (ec) {
+            eof_ = true;
+            cv_.notify_all();
+            return;
+          }
+          dec_.feed(rbuf_.data(), n);
+          while (auto m = dec_.next()) {
+            ping = ping || m->header.type == proto::MsgType::Ping;
+            q_.push_back(std::move(*m));
+          }
+          cv_.notify_all();
+        }
+        if (ping && auto_pong_)
+          enqueue(std::make_shared<std::vector<uint8_t>>(proto::encode(proto::MsgType::Pong, 0, {})), nullptr);
+        read();
+      });
+    });
   }
 
   asio::io_context io_;
-  asio::ip::tcp::socket sock_;
+  asio::executor_work_guard<asio::io_context::executor_type> guard_;
+  std::optional<asio::ip::tcp::socket> plain_;  // 둘 중 하나만 있다
+  std::optional<asio::ssl::stream<asio::ip::tcp::socket>> tls_;
+  std::array<uint8_t, 64 * 1024> rbuf_{};
+  proto::Decoder dec_;
+  std::deque<Out> out_;
+  std::atomic<bool> auto_pong_{true};
   std::thread reader_;
   std::mutex mu_;
   std::condition_variable cv_;
@@ -213,10 +279,15 @@ class MediaServerTest : public ::testing::Test {
     admin_ = login("admin", kAdminPw);
 
     ladder_ = std::make_unique<live::DbLadderSource>(*db_);
-    server_ = std::make_unique<media::MediaServer>(
-        media::MediaDeps{*auth_, *perms_, *hub_, synth_->index(), synth_->keys(), &tickets_, ladder_.get()});
+    media::MediaDeps deps{*auth_, *perms_, *hub_, synth_->index(), synth_->keys(), &tickets_, ladder_.get()};
+    deps.tls = tlsProvider();
+    deps.node_id = "node-1";
+    deps.epoch = [] { return int64_t{7}; };
+    server_ = std::make_unique<media::MediaServer>(deps);
     ASSERT_TRUE(server_->start("127.0.0.1", nvr::test::allocatePort()));
   }
+  // TLS 시험 fixture 가 공급자를 준다. nullptr 이면 평문.
+  virtual std::shared_ptr<nvr::tls::TlsProvider> tlsProvider() { return nullptr; }
   void TearDown() override {
     if (server_) server_->stop();
   }
