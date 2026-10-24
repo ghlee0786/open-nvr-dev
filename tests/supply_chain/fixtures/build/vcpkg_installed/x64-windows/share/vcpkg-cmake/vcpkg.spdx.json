@@ -1,0 +1,20 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "dataLicense": "CC0-1.0",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "documentNamespace": "https://spdx.org/spdxdocs/vcpkg-cmake-x64-windows-fixture",
+  "name": "vcpkg-cmake:x64-windows fixture",
+  "comment": "시험 고정 입력: 빌드 도우미 포트 — cpe-map.json 의 exclude 로 SBOM 에서 빠져야 한다(필드가 비어 있어도 실패하지 않는다).",
+  "creationInfo": { "creators": [ "Tool: vcpkg-fixture" ], "created": "2026-10-24T00:00:00Z" },
+  "packages": [
+    {
+      "name": "vcpkg-cmake",
+      "SPDXID": "SPDXRef-port",
+      "versionInfo": "2025-08-07",
+      "downloadLocation": "NOASSERTION",
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "copyrightText": "NOASSERTION"
+    }
+  ]
+}

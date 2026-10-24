@@ -1,0 +1,41 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "dataLicense": "CC0-1.0",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "name": "nvr-fragment-wix",
+  "documentNamespace": "https://nvr.invalid/spdx/fragment/wix-util-6.0.2",
+  "creationInfo": {
+    "created": "2026-10-24T00:00:00Z",
+    "creators": [ "Organization: NVR" ]
+  },
+  "comment": "WiX 가 설치 패키지(.msi)에 넣는 것의 수동 조각(PRD R22.4) — Util 확장의 사용자 지정 동작 DLL. 아직 설치 패키지를 만드는 카드가 없어 버전은 잠정값이다. 설치 패키지를 만들 때 실제로 쓰는 WiX 버전 · 확장으로 같은 커밋에서 고친다. 체크섬은 nuget.org 의 wixtoolset.util.wixext.6.0.2.nupkg.",
+  "packages": [
+    {
+      "SPDXID": "SPDXRef-wix-util",
+      "name": "WixToolset.Util.wixext",
+      "versionInfo": "6.0.2",
+      "supplier": "Organization: WiX Toolset Team",
+      "downloadLocation": "https://api.nuget.org/v3-flatcontainer/wixtoolset.util.wixext/6.0.2/wixtoolset.util.wixext.6.0.2.nupkg",
+      "packageFileName": "wixtoolset.util.wixext.6.0.2.nupkg",
+      "filesAnalyzed": false,
+      "licenseConcluded": "LicenseRef-WiX-OSMF-EULA",
+      "licenseDeclared": "LicenseRef-WiX-OSMF-EULA",
+      "copyrightText": "Copyright (c) .NET Foundation and contributors. All rights reserved.",
+      "homepage": "https://wixtoolset.org",
+      "checksums": [
+        { "algorithm": "SHA256", "checksumValue": "19166934d5bcb47857869e943bc55822955d95a0cac17c9dd9956a4705335b3b" }
+      ],
+      "externalRefs": [
+        { "referenceCategory": "SECURITY", "referenceType": "cpe23Type", "referenceLocator": "cpe:2.3:a:wixtoolset:wix_toolset:6.0.2:*:*:*:*:*:*:*" },
+        { "referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl", "referenceLocator": "pkg:nuget/WixToolset.Util.wixext@6.0.2" }
+      ]
+    }
+  ],
+  "hasExtractedLicensingInfos": [
+    {
+      "licenseId": "LicenseRef-WiX-OSMF-EULA",
+      "name": "WiX Toolset Open Source Maintenance Fee EULA",
+      "extractedText": "OSMFEULA.txt in the WixToolset.Util.wixext package — https://wixtoolset.org/osmf/"
+    }
+  ]
+}
