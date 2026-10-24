@@ -1,6 +1,7 @@
 #pragma once
 // ONVIF SOAP 1.2 클라이언트(PRD R5.2 인증): WS-Security UsernameToken PasswordDigest 로 보내고,
 // 인증이 거절되면 HTTP Digest 로 다시 보낸다. SHA-1 · MD5 는 프로토콜 호환용으로 nvrcore 것을 쓴다.
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -23,6 +24,14 @@ std::string usernameTokenHeader(std::string_view username, std::string_view pass
 // 카메라 시각(지금 + time_offset_ms)을 "yyyy-mm-ddThh:mm:ss.mmmZ" 로
 std::string createdNow(int64_t time_offset_ms);
 
+// SOAP 응답 상한(PRD R23): 본문 1 MiB · XML 깊이 64(루트 요소가 1) · 요소 100,000개. 넘으면 그 호출은 실패다
+// (그 조사 단계 실패 → probe_state=partial). WS-Discovery 메시지도 같은 XML 상한을 쓴다.
+inline constexpr size_t kMaxSoapBytes = 1u << 20;
+inline constexpr size_t kMaxXmlDepth = 64;
+inline constexpr size_t kMaxXmlElements = 100000;
+// xml 의 요소 깊이 · 개수가 위 상한 안인지(크기는 보지 않는다). 형식이 틀린 XML 은 읽은 데까지만 센다.
+bool withinXmlLimits(std::string_view xml);
+
 struct SoapFault {
   std::string code, subcode, reason;
 };
@@ -39,8 +48,8 @@ std::optional<Url> parseUrl(std::string_view url);
 std::string urlString(const Url& u);
 
 struct SoapResult {
-  bool ok = false;  // HTTP 200 이고 Fault 가 없다
-  int http_status = 0;  // 연결 실패면 0
+  bool ok = false;  // HTTP 200 이고 Fault 가 없고 상한 안이다
+  int http_status = 0;  // 연결 실패 · 본문 1 MiB 초과면 0
   std::string body;
   std::optional<SoapFault> fault;
   std::string error;  // 실패 이유(사람이 읽는 문구)

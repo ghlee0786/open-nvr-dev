@@ -1,5 +1,6 @@
 #include "rtsp/rtsp_message.h"
 
+#include <algorithm>
 #include <cctype>
 #include <charconv>
 #include <cstring>
@@ -8,8 +9,6 @@ namespace nvr::server::rtsp {
 
 namespace {
 
-constexpr size_t kMaxHeader = 64 * 1024;
-constexpr size_t kMaxBody = 1024 * 1024;
 
 std::string_view trim(std::string_view s) {
   while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
@@ -130,31 +129,39 @@ StreamParser::Item StreamParser::next() {
       ++begin_;
       continue;
     }
+    // 상한 안에서만 끝(빈 줄)을 찾는다 — 상한 + 1 바이트째에 끝나는 머리는 한꺼번에 와도 거절한다.
+    const size_t scan = std::min(avail, kMaxRtspHead);
     size_t head_len = 0;
-    for (size_t i = 0; i < avail; ++i) {
+    for (size_t i = 0; i < scan; ++i) {
       if (p[i] != '\n') continue;
-      if (i + 1 < avail && p[i + 1] == '\n') {
+      if (i + 1 < scan && p[i + 1] == '\n') {
         head_len = i + 2;
         break;
       }
-      if (i + 2 < avail && p[i + 1] == '\r' && p[i + 2] == '\n') {
+      if (i + 2 < scan && p[i + 1] == '\r' && p[i + 2] == '\n') {
         head_len = i + 3;
         break;
       }
     }
     if (head_len == 0) {
-      if (avail > kMaxHeader) failed_ = true;
-      if (failed_) break;
+      if (avail >= kMaxRtspHead) {
+        failed_ = true;
+        break;
+      }
       return Item::NeedMore;
     }
     if (!parseHead(std::string_view(reinterpret_cast<const char*>(p), head_len), msg_)) {
       ++begin_;
       continue;
     }
+    if (msg_.headers.size() > kMaxRtspHeaders) {
+      failed_ = true;
+      break;
+    }
     int content_length = 0;
     if (std::string cl = msg_.header("Content-Length"); !cl.empty() && !parseInt(cl, content_length))
       content_length = 0;
-    if (content_length < 0 || static_cast<size_t>(content_length) > kMaxBody) {
+    if (content_length < 0 || static_cast<size_t>(content_length) > kMaxRtspBody) {
       failed_ = true;
       break;
     }

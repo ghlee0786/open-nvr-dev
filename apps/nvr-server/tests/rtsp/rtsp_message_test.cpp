@@ -90,3 +90,64 @@ TEST(RtspMessage, OversizedHeaderIsError) {
   p.feed("RTSP/1.0 200 OK\r\nX: " + std::string(70 * 1024, 'a'));
   EXPECT_EQ(p.next(), StreamParser::Item::Error);
 }
+
+namespace {
+
+// 머리(시작 줄 + 헤더 + 빈 줄)가 정확히 size 바이트인 응답
+std::string headOfSize(size_t size) {
+  const std::string start = "RTSP/1.0 200 OK\r\nCSeq: 1\r\nX-Pad: ", end = "\r\n\r\n";
+  return start + std::string(size - start.size() - end.size(), 'a') + end;
+}
+
+StreamParser::Item parseOnce(const std::string& s) {
+  StreamParser p;
+  p.feed(s);
+  return p.next();
+}
+
+}  // namespace
+
+// PRD R23: 시작 줄 + 헤더 16 KiB — 상한은 통과, 상한 + 1 은 한꺼번에 와도 · 나눠 와도 거절한다.
+TEST(RtspMessage, HeadLimitBoundary) {
+  EXPECT_EQ(parseOnce(headOfSize(kMaxRtspHead)), StreamParser::Item::Message);
+  EXPECT_EQ(parseOnce(headOfSize(kMaxRtspHead + 1)), StreamParser::Item::Error);
+
+  const std::string ok = headOfSize(kMaxRtspHead), over = headOfSize(kMaxRtspHead + 1);
+  StreamParser a, b;
+  a.feed(ok.substr(0, ok.size() - 1));
+  EXPECT_EQ(a.next(), StreamParser::Item::NeedMore);
+  a.feed(ok.substr(ok.size() - 1));
+  EXPECT_EQ(a.next(), StreamParser::Item::Message);
+  b.feed(over.substr(0, kMaxRtspHead - 1));
+  EXPECT_EQ(b.next(), StreamParser::Item::NeedMore);
+  b.feed(over.substr(kMaxRtspHead - 1));
+  EXPECT_EQ(b.next(), StreamParser::Item::Error);
+  EXPECT_EQ(b.next(), StreamParser::Item::Error);
+}
+
+// PRD R23: 헤더 100개(CSeq 포함) 통과, 101개 거절
+TEST(RtspMessage, HeaderCountLimitBoundary) {
+  auto withHeaders = [](size_t n) {
+    std::string s = "RTSP/1.0 200 OK\r\nCSeq: 1\r\n";
+    for (size_t i = 1; i < n; ++i) s += "X-" + std::to_string(i) + ": v\r\n";
+    return s + "\r\n";
+  };
+  StreamParser p;
+  p.feed(withHeaders(kMaxRtspHeaders));
+  ASSERT_EQ(p.next(), StreamParser::Item::Message);
+  EXPECT_EQ(p.message().headers.size(), kMaxRtspHeaders);
+  EXPECT_EQ(parseOnce(withHeaders(kMaxRtspHeaders + 1)), StreamParser::Item::Error);
+}
+
+// PRD R23: 본문(SDP) 64 KiB 통과, 64 KiB + 1 거절(본문이 다 오기 전에 Content-Length 로 판정)
+TEST(RtspMessage, BodyLimitBoundary) {
+  auto withBody = [](size_t n, bool send_body) {
+    std::string s = "RTSP/1.0 200 OK\r\nCSeq: 2\r\nContent-Length: " + std::to_string(n) + "\r\n\r\n";
+    return send_body ? s + std::string(n, 'v') : s;
+  };
+  StreamParser p;
+  p.feed(withBody(kMaxRtspBody, true));
+  ASSERT_EQ(p.next(), StreamParser::Item::Message);
+  EXPECT_EQ(p.message().body.size(), kMaxRtspBody);
+  EXPECT_EQ(parseOnce(withBody(kMaxRtspBody + 1, false)), StreamParser::Item::Error);
+}
