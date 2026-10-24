@@ -50,6 +50,8 @@ class ApiServer {
 
   using Handler = std::function<void(const httplib::Request&, httplib::Response&, const auth::Principal&)>;
   // method: GET|POST|PUT|DELETE, pattern: "/api/v1/cameras/:id". global_perm 이 "" 이면 로그인만 요구한다.
+  // 세션 상태 가드를 먼저 본다: 잠긴 세션은 423 session_locked(로그아웃 · 잠금 해제 · 활동 신호 · 비밀번호 변경 제외,
+  // 조작 잠금은 GET 도 받는다), 비밀번호 변경 대기 세션은 403 password_change_required(변경 · 로그아웃 · GET /me 제외).
   void route(const std::string& method, const std::string& pattern, const std::string& global_perm, Handler h);
   void publicRoute(const std::string& method, const std::string& pattern,
                    std::function<void(const httplib::Request&, httplib::Response&)> h);
