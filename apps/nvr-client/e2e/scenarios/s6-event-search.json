@@ -1,0 +1,33 @@
+{
+  "name": "s6-event-search",
+  "description": "S6 이벤트 검색 — Ctrl+Shift+E → 최근 7일 검색(실서버 GET /events) → 결과 머리 · 분포(서버 준비 중) → 매일 시각대 → Enter 검색 → events.search 의도 · 캔버스 S6 과 비교",
+  "steps": [
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "note": "이벤트 검색 작업 공간(Ctrl+Shift+E)", "pause": 1500, "cmd": "key", "seq": "Ctrl+Shift+E" },
+    { "cmd": "wait", "objectName": "S6", "timeout_ms": 10000 },
+    { "cmd": "state", "objectName": "S6-tab", "expect": { "checked": true } },
+    { "note": "카메라 목록이 올 때까지", "pause": 1000, "cmd": "state", "objectName": "S6-04-list", "expect": { "visible": true } },
+    { "note": "최근 7일", "cmd": "click", "objectName": "S6-02-7d" },
+    { "cmd": "state", "objectName": "S6-06-search", "expect": { "dirty": true } },
+    { "cmd": "click", "objectName": "S6-06-search" },
+    { "cmd": "wait", "objectName": "S6-08", "property": "searchPhase", "value": "done", "timeout_ms": 15000 },
+    { "cmd": "state", "objectName": "S6-06-search", "expect": { "dirty": false } },
+    { "note": "시각대별 분포 · 스냅샷은 서버 준비 중", "cmd": "state", "objectName": "S6-07-state", "expect": { "screenState": "server_pending" } },
+    { "cmd": "state", "objectName": "S6-10-snapshot-state", "expect": { "screenState": "server_pending" } },
+    { "cmd": "state", "objectName": "S6-09-state" },
+    { "cmd": "state", "objectName": "S6-08-count" },
+    { "pause": 1000, "cmd": "grab", "window": true, "path": "search.png" },
+    { "note": "매일 이 시각대만(22:00~06:00, +1일)", "cmd": "click", "objectName": "S6-03-toggle" },
+    { "cmd": "wait", "objectName": "S6-03-nextDay", "timeout_ms": 3000 },
+    { "note": "Enter = 검색", "cmd": "key", "objectName": "S6-04-list", "seq": "Return" },
+    { "cmd": "wait", "objectName": "S6-08", "property": "searchPhase", "value": "done", "timeout_ms": 15000 },
+    { "note": "다른 화면이 여는 events.search(인자 없음 = 오늘 · 전체)", "cmd": "invoke", "intent": "events.search", "args": {} },
+    { "cmd": "wait", "objectName": "S6-02-today", "property": "checked", "value": true, "timeout_ms": 3000 },
+    { "cmd": "wait", "objectName": "S6-08", "property": "searchPhase", "value": "done", "timeout_ms": 15000 }
+  ],
+  "compare": [{ "board": "S6", "image": "search.png" }]
+}

@@ -1,0 +1,127 @@
+#pragma once
+// 북마크 · 증거 보존 · 열람 요구(S21) — 머리(잠긴 구간 합계 · [열람 요구 접수]), 목록(거름 칩 · 검색 · 표),
+// 오른쪽 상세(구간 · 카메라 · 잠금 기한 · 사건 · 담당 · 열람 요구 · 메모 · 재생 · 내보내기 · 기한 연장 · 증거 잠금 · 잠금 해제).
+// 서버: GET /api/v1/bookmarks · POST /api/v1/bookmarks/{id}/lock · …/unlock · POST /api/v1/subject-requests.
+// 서버에 없으면 목록 전체가 '서버 준비 중'(판정은 실제 호출 결과). 잠금 해제는 DangerConfirm(사유 · 이름 · 비밀번호 재확인).
+// objectName 은 와이어프레임 요소 ID(S21-01 …).
+#include <functional>
+
+#include <QList>
+#include <QMap>
+#include <QStringList>
+#include <QTimeZone>
+#include <QVariantMap>
+#include <QWidget>
+
+#include "screens/event_search/event_search_logic.h"
+
+class QButtonGroup;
+class QLabel;
+class QLineEdit;
+class QPlainTextEdit;
+class QPushButton;
+class QStandardItemModel;
+
+namespace nvr::client::net {
+class RestClient;
+}
+namespace nvr::client::ui::kit {
+class DangerConfirm;
+class DataTable;
+class ScreenState;
+}  // namespace nvr::client::ui::kit
+
+namespace nvr::client::screens::event_search {
+
+class EvidencePage : public QWidget {
+  Q_OBJECT
+ public:
+  struct Deps {
+    net::RestClient* rest = nullptr;
+    QTimeZone zone = QTimeZone::systemTimeZone();
+    std::function<qint64()> now;
+  };
+  // 증거 잠금 · 기한 연장의 기본 길이(6개월)
+  static constexpr qint64 kLockUs = 180LL * 86400 * 1'000'000;
+  // 열람 요구 처리 기한(접수일 + 10일)
+  static constexpr int kRequestDays = 10;
+
+  explicit EvidencePage(Deps deps, QWidget* parent = nullptr);
+
+  // bookmark.list — 목록을 다시 받는다
+  void reload();
+  void setCameraNames(const QMap<QString, QString>& names);
+  void setFilter(BookmarkFilter filter);
+
+  const QList<BookmarkItem>& bookmarks() const { return items_; }
+  // 지금 거름 · 검색으로 보이는 항목(표 순서)
+  const QList<BookmarkItem>& visible() const { return shown_; }
+  ui::kit::ScreenState* state() const { return state_; }
+  ui::kit::DataTable* table() const { return table_; }
+  void selectRow(int row);
+
+  void lockCurrent();
+  void extendCurrent();
+  // 잠금 해제 확인 창을 만든다(시험이 채워 누를 수 있게 돌려준다 — 닫히면 스스로 지워진다)
+  ui::kit::DangerConfirm* askUnlock();
+  void showIntake();
+
+ signals:
+  void notice(QString text);
+  // playback.open · export.open
+  void intentRequested(QString id, QVariantMap args);
+
+ private:
+  QWidget* buildHead();
+  QWidget* buildList();
+  QWidget* buildDetail();
+  void refreshList();
+  void refreshDetail();
+  const BookmarkItem* current() const;
+  void post(const QString& path, const nlohmann::json& body, const QString& done_text);
+  void submitIntake();
+  qint64 now() const;
+  QString cameraName(const QString& id) const;
+
+  Deps deps_;
+  QList<BookmarkItem> items_, shown_;
+  QMap<QString, QString> names_;
+  BookmarkFilter filter_ = BookmarkFilter::All;
+  quint64 gen_ = 0;
+
+  QPushButton* intake_btn_ = nullptr;
+  QLabel* total_ = nullptr;
+  ui::kit::ScreenState* state_ = nullptr;
+  QButtonGroup* filter_group_ = nullptr;
+  QLineEdit* search_ = nullptr;
+  ui::kit::DataTable* table_ = nullptr;
+  QStandardItemModel* model_ = nullptr;
+
+  QWidget* intake_ = nullptr;
+  QLineEdit* intake_who_ = nullptr;
+  QLineEdit* intake_date_ = nullptr;
+  QLabel* intake_due_ = nullptr;
+  QLineEdit* intake_what_ = nullptr;
+  QPushButton* intake_ok_ = nullptr;
+
+  QWidget* detail_ = nullptr;
+  QLabel* detail_empty_ = nullptr;
+  QLabel* d_title_ = nullptr;
+  QLabel* d_lock_ = nullptr;
+  QLabel* d_range_ = nullptr;
+  QLabel* d_camera_ = nullptr;
+  QLabel* d_due_ = nullptr;
+  QLabel* d_case_ = nullptr;
+  QLabel* d_owner_ = nullptr;
+  QLabel* d_node_ = nullptr;
+  QWidget* request_box_ = nullptr;
+  QLabel* request_title_ = nullptr;
+  QPlainTextEdit* memo_ = nullptr;
+  QPushButton* extend_btn_ = nullptr;
+  QPushButton* lock_btn_ = nullptr;
+  QWidget* unlock_row_ = nullptr;
+  QPushButton* unlock_btn_ = nullptr;
+  QLabel* unlock_blocked_ = nullptr;
+};
+
+}  // namespace nvr::client::screens::event_search
