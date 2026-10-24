@@ -31,6 +31,12 @@ if(WIN32)
 else()
   list(FILTER _nvrcli_sources EXCLUDE REGEX "_win\\.cpp$")
 endif()
+# 앱 내장 시험 드라이버(src/e2e) — e2e 프리셋에서만 nvr-client 에 들어간다(꺼진 빌드에는 코드 · 포트가 없다).
+# 드라이버 시험(tests/e2e_driver)은 옵션과 상관없이 이 소스를 직접 컴파일해 늘 돈다.
+option(NVR_E2E_DRIVER "nvr-client 에 시험 드라이버(--e2e-port)를 넣는다 — scripts/e2e.ps1 전용" OFF)
+set(_e2e_sources ${_nvrcli_sources})
+list(FILTER _e2e_sources INCLUDE REGEX "/src/e2e/")
+list(FILTER _nvrcli_sources EXCLUDE REGEX "/src/e2e/")
 add_library(nvrcli STATIC ${_nvrcli_sources})
 target_include_directories(nvrcli PUBLIC ${NVR_CLIENT_DIR}/src)
 target_link_libraries(nvrcli PUBLIC
@@ -61,6 +67,11 @@ if(WIN32)
   set(NVR_CLIENT_ICO ${_app_icon_dir}/nvr-client.ico)
   configure_file(${NVR_CLIENT_DIR}/res/nvr-client.rc.in ${CMAKE_CURRENT_BINARY_DIR}/nvr-client.rc @ONLY)
   target_sources(nvr-client PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/nvr-client.rc)
+endif()
+if(NVR_E2E_DRIVER)
+  target_sources(nvr-client PRIVATE ${_e2e_sources})
+  target_link_libraries(nvr-client PRIVATE Qt6::Test)
+  target_compile_definitions(nvr-client PRIVATE NVR_E2E_DRIVER=1)
 endif()
 
 if(NVR_BUILD_TESTS)
@@ -93,6 +104,9 @@ if(NVR_BUILD_TESTS)
     gtest_discover_tests(${target} DISCOVERY_MODE PRE_TEST
       PROPERTIES TIMEOUT 300 ENVIRONMENT QT_QPA_PLATFORM=offscreen)
   endforeach()
+  if(TARGET nvr_client_e2e_driver_test)
+    target_sources(nvr_client_e2e_driver_test PRIVATE ${_e2e_sources})
+  endif()
 
   # 실서버 종단 시험(tests/e2e) — 실제 nvr-server 프로세스를 띄우는 서버 통합 시험의 도구(ServerProcess)를 함께 쓴다.
   # nvr-server 대상은 뒤에 정의되지만 생성식 · add_dependencies 는 생성 단계에서 풀린다.
