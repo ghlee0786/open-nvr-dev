@@ -1,0 +1,63 @@
+# CI: push · pull_request 마다 Windows · Linux 에서 scripts/check.ps1 · check.sh(구성 · Release 빌드 · ctest)를 돌린다.
+# 구조 · 캐시 · 로컬에서 같은 검사 돌리기는 docs/ci/README.md. 같은 일을 nightly.yml 이 매일 한 번 더 한다.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# 같은 브랜치(PR)에 새로 push 하면 그 전 실행은 취소한다.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # Linux 이식 완료 후 제거 — 그때까지 Linux 실패는 CI 전체를 실패로 만들지 않는다(docs/ci/linux-port-checklist.md).
+    continue-on-error: ${{ matrix.os == 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # 클라이언트(apps/nvr-client)가 들어오면 그대로 빌드되도록 Qt 도 항상 준비한다.
+      - name: 의존 준비
+        id: deps
+        uses: ./.github/actions/setup-deps
+
+      - name: check(Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1
+
+      - name: check(Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash scripts/check.sh
+
+      # 패키지는 check 의 구성 단계에서 빌드되므로 여기서 저장한다. 실패해도 그때까지 빌드된 패키지는 남긴다.
+      - name: vcpkg 바이너리 캐시 저장
+        if: always() && steps.deps.outputs.vcpkg-cache-hit != 'true' && steps.deps.outputs.vcpkg-cache-key != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vcpkg-bin
+          key: ${{ steps.deps.outputs.vcpkg-cache-key }}
+
+      - name: ctest 로그
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ctest-logs-${{ matrix.os }}
+          path: build/**/Testing/Temporary/*.log
+          if-no-files-found: ignore
+          retention-days: 14
