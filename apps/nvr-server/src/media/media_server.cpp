@@ -1,6 +1,7 @@
 #include "media/media_server.h"
 
 #include <asio.hpp>
+#include <asio/ssl.hpp>
 
 #include <algorithm>
 #include <array>
@@ -29,9 +30,23 @@ using nlohmann::json;
 namespace {
 
 constexpr size_t kMaxQueueBytes = 2u << 20;  // 송신 큐 상한(PRD R13)
-constexpr auto kPingInterval = std::chrono::seconds(5);
-constexpr auto kIdleTimeout = std::chrono::seconds(15);
+constexpr auto kPingInterval = std::chrono::seconds(2);
+constexpr auto kIdleTimeout = std::chrono::seconds(6);
 constexpr int64_t kMaxLiveBacklogUs = 300'000;  // 라이브 송신 큐 상한(PRD R18 3): 300 ms 분량
+
+// 신뢰할 수 없는 입력(인증 전 연결 · 클라이언트 메시지) 상한
+constexpr auto kHelloDeadline = std::chrono::seconds(5);  // 수락 → TLS 핸드셰이크 → HELLO
+constexpr int kMaxUnauthPerIp = 8;
+constexpr int kMaxUnauthTotal = 256;
+constexpr size_t kHelloFailLimit = 10;  // kHelloFailWindow 안의 실패 수
+constexpr auto kHelloFailWindow = std::chrono::minutes(1);
+constexpr auto kHelloBlock = std::chrono::seconds(60);
+constexpr size_t kMaxStreams = 256;  // 라이브 + 재생 부모
+constexpr size_t kMaxPrefetch = 64;
+constexpr uint32_t kMaxClientStreamId = 0x00FFFFFF;  // 그 위는 재생 하위 스트림 번호(0x80000000~)
+constexpr double kC2SRate = 100, kC2SBurst = 200;    // 인증 뒤 C→S 메시지 토큰 버킷(초당 · 순간)
+constexpr size_t kMaxTicketLen = 2048, kMaxTokenLen = 128;
+constexpr uint32_t kProtoVersion = 1;
 
 int64_t steadyUs() {
   return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch())
@@ -96,23 +111,94 @@ json liveInfo(uint32_t sid, const std::string& camera, const nvr::StreamParams* 
           {"width", p.width},       {"height", p.height},    {"extradata", nvr::base64Encode(p.extradata)}};
 }
 
+// 미인증(HELLO_OK 전) 연결 수와 HELLO 실패 차단. io 스레드에서만 쓴다.
+class Admission {
+ public:
+  using Clock = std::chrono::steady_clock;
+
+  // 새 연결을 미인증으로 셀 수 있으면 센다. false 면 수락 즉시 닫는다.
+  bool admit(const asio::ip::address& ip) {
+    const auto now = Clock::now();
+    if (auto it = fails_.find(ip); it != fails_.end()) {
+      if (now < it->second.blocked_until) return false;
+      prune(it->second, now);
+      if (it->second.at.empty()) fails_.erase(it);
+    }
+    auto it = unauth_.try_emplace(ip, 0).first;
+    if (it->second >= kMaxUnauthPerIp || total_ >= kMaxUnauthTotal) {
+      if (it->second == 0) unauth_.erase(it);
+      return false;
+    }
+    ++it->second;
+    ++total_;
+    return true;
+  }
+  // 인증을 마쳤거나 닫혔다.
+  void release(const asio::ip::address& ip) {
+    if (auto it = unauth_.find(ip); it != unauth_.end() && --it->second == 0) unauth_.erase(it);
+    --total_;
+  }
+  void helloFailed(const asio::ip::address& ip) {
+    const auto now = Clock::now();
+    auto& f = fails_[ip];
+    prune(f, now);
+    f.at.push_back(now);
+    if (f.at.size() >= kHelloFailLimit) {
+      f.blocked_until = now + kHelloBlock;
+      f.at.clear();
+    }
+  }
+
+ private:
+  struct Fails {
+    std::deque<Clock::time_point> at;
+    Clock::time_point blocked_until{};
+  };
+  static void prune(Fails& f, Clock::time_point now) {
+    while (!f.at.empty() && now - f.at.front() > kHelloFailWindow) f.at.pop_front();
+  }
+
+  std::map<asio::ip::address, int> unauth_;
+  int total_ = 0;
+  std::map<asio::ip::address, Fails> fails_;
+};
+
 }  // namespace
 
 class Connection : public std::enable_shared_from_this<Connection> {
  public:
-  Connection(tcp::socket sock, MediaDeps& deps, LatencyRecorder& latency, std::function<void(Connection*)> on_closed)
-      : sock_(std::move(sock)),
-        timer_(sock_.get_executor()),
+  // tls 가 있으면 TLS 핸드셰이크부터 한다. 연결은 admission 에 미인증으로 세어진 채로 넘어온다.
+  Connection(tcp::socket sock, asio::ssl::context* tls, asio::ip::address peer, MediaDeps& deps,
+             LatencyRecorder& latency, Admission& admission, std::function<void(Connection*)> on_closed)
+      : ex_(sock.get_executor()),
+        timer_(ex_),
+        peer_(std::move(peer)),
         deps_(deps),
         latency_(latency),
-        on_closed_(std::move(on_closed)) {}
+        admission_(admission),
+        on_closed_(std::move(on_closed)) {
+    if (tls)
+      tls_.emplace(std::move(sock), *tls);
+    else
+      plain_.emplace(std::move(sock));
+    dec_.setMaxPayload(proto::kMaxPreAuthPayload);
+  }
 
   void start() {
     last_rx_ = Clock::now();
     asio::error_code ec;
-    sock_.set_option(tcp::no_delay(true), ec);
-    read();
-    tick();
+    socket().set_option(tcp::no_delay(true), ec);
+    // 핸드셰이크와 HELLO 를 합쳐 5초 — 넘으면 ERROR 없이 닫는다. HELLO_OK 뒤의 tick() 이 이 대기를 취소한다.
+    timer_.expires_after(kHelloDeadline);
+    timer_.async_wait([self = shared_from_this()](asio::error_code ec) {
+      if (ec || self->closed_ || self->authed()) return;
+      self->close();
+    });
+    if (!tls_) return read();
+    tls_->async_handshake(asio::ssl::stream_base::server, [self = shared_from_this()](asio::error_code ec) {
+      if (ec || self->closed_) return self->close();
+      self->read();
+    });
   }
 
   // 아무 스레드에서나 부른다(LiveHub 구독 스레드 · 재생 세션 스레드).
@@ -120,15 +206,7 @@ class Connection : public std::enable_shared_from_this<Connection> {
   void send(std::vector<uint8_t> msg, bool live = false, int64_t rx_us = 0) {
     queued_ += msg.size();
     Out out{std::make_shared<std::vector<uint8_t>>(std::move(msg)), live, rx_us, steadyUs()};
-    asio::post(sock_.get_executor(), [self = shared_from_this(), out] {
-      if (self->closed_) {
-        self->queued_ -= out.buf->size();
-        return;
-      }
-      if (out.live && self->backlog_since_ == 0) self->backlog_since_ = out.enq_us;
-      self->wq_.push_back(out);
-      if (!self->writing_) self->write();
-    });
+    asio::post(ex_, [self = shared_from_this(), out] { self->enqueue(out); });
   }
   bool writable() const { return queued_ < kMaxQueueBytes; }
   // 보내지 못한 라이브 프레임이 300 ms 넘게 쌓였는가 — 그러면 다음 IDR 까지 건너뛰어 지연이 쌓이지 않게 한다.
@@ -143,8 +221,10 @@ class Connection : public std::enable_shared_from_this<Connection> {
     closed_ = true;
     asio::error_code ec;
     timer_.cancel();
-    sock_.shutdown(tcp::socket::shutdown_both, ec);
-    sock_.close(ec);
+    leaveUnauth();
+    // TLS close_notify 는 보내지 않는다 — 닫는 까닭이 대개 상대의 오류 · 무응답이라 기다릴 것이 없다.
+    socket().shutdown(tcp::socket::shutdown_both, ec);
+    socket().close(ec);
     // 구독 · 세션을 멈춘다 — 그쪽 스레드는 send 로 post 만 하므로 여기서 기다려도 막히지 않는다.
     for (auto& [sid, sub] : live_) deps_.live.unsubscribe(sub);
     live_.clear();
@@ -158,6 +238,7 @@ class Connection : public std::enable_shared_from_this<Connection> {
   struct Playback {
     std::unique_ptr<playback::PlaybackSession> session;
     std::vector<std::string> cameras;
+    std::vector<std::optional<MediaTicket>> tickets;  // cameras 와 같은 순서. seek 때 같은 기준으로 다시 본다
   };
   struct Out {
     std::shared_ptr<std::vector<uint8_t>> buf;
@@ -169,19 +250,60 @@ class Connection : public std::enable_shared_from_this<Connection> {
     int64_t from, to;
   };
 
+  tcp::socket& socket() { return tls_ ? tls_->next_layer() : *plain_; }
+  template <class F>
+  void withStream(F&& f) {
+    if (tls_)
+      f(*tls_);
+    else
+      f(*plain_);
+  }
+
+  bool authed() const { return principal_ || hello_ticket_; }
+  // 연결 사용자 — 토큰이면 세션의 사용자, HELLO 티켓이면 티켓의 u.
+  const std::string& user() const { return principal_ ? principal_->user_id : hello_ticket_->user; }
+
+  void leaveUnauth() {
+    if (!unauth_counted_) return;
+    unauth_counted_ = false;
+    admission_.release(peer_);
+  }
+
+  // io 스레드에서만
+  void enqueue(const Out& out) {
+    if (closed_ || finishing_) {
+      queued_ -= out.buf->size();
+      return;
+    }
+    if (out.live && backlog_since_ == 0) backlog_since_ = out.enq_us;
+    wq_.push_back(out);
+    if (!writing_) write();
+  }
+
   void read() {
-    sock_.async_read_some(asio::buffer(rbuf_), [self = shared_from_this()](asio::error_code ec, size_t n) {
-      if (ec || self->closed_) return self->close();
-      self->last_rx_ = Clock::now();
-      self->dec_.feed(self->rbuf_.data(), n);
-      while (!self->closed_ && !self->close_after_write_) {
-        auto m = self->dec_.next();
-        if (!m) break;
-        self->handle(*m);
-      }
-      if (self->dec_.failed()) return self->close();
-      if (!self->closed_ && !self->close_after_write_) self->read();
+    withStream([this](auto& s) {
+      s.async_read_some(asio::buffer(rbuf_),
+                        [self = shared_from_this()](asio::error_code ec, size_t n) { self->onRead(ec, n); });
     });
+  }
+
+  void onRead(asio::error_code ec, size_t n) {
+    if (ec || closed_) return close();
+    last_rx_ = Clock::now();
+    dec_.feed(rbuf_.data(), n);
+    while (!closed_ && !close_after_write_) {
+      auto m = dec_.next();
+      if (!m) break;
+      handle(*m);
+    }
+    if (closed_ || close_after_write_) return;
+    if (dec_.failed()) {
+      // 인증 전에는 알리지 않고 닫는다. 인증 뒤에는 상한을 알리고 닫는다(magic 이 틀린 프레이밍 오류도 같은 길이다 —
+      // Decoder 는 둘을 가르지 않는다).
+      if (!authed()) return close();
+      return error(0, "payload_too_large", "메시지가 크기 상한을 넘었다", true, {{"limit", proto::kMaxC2SPayload}});
+    }
+    read();
   }
 
   void write() {
@@ -194,18 +316,41 @@ class Connection : public std::enable_shared_from_this<Connection> {
       if (out.rx_us) latency_.add(tx - out.rx_us);
     }
     auto buf = out.buf;
-    asio::async_write(sock_, asio::buffer(*buf), [self = shared_from_this(), buf](asio::error_code ec, size_t) {
-      self->queued_ -= buf->size();
-      self->wq_.pop_front();
-      self->writing_ = false;
-      auto next_live = std::find_if(self->wq_.begin(), self->wq_.end(), [](const Out& o) { return o.live; });
-      self->backlog_since_ = next_live == self->wq_.end() ? 0 : next_live->enq_us;
-      if (ec) return self->close();
-      if (!self->wq_.empty()) return self->write();
-      if (self->close_after_write_) self->close();
+    withStream([&](auto& s) {
+      asio::async_write(s, asio::buffer(*buf), [self = shared_from_this(), buf](asio::error_code ec, size_t) {
+        self->queued_ -= buf->size();
+        self->wq_.pop_front();
+        self->writing_ = false;
+        auto next_live = std::find_if(self->wq_.begin(), self->wq_.end(), [](const Out& o) { return o.live; });
+        self->backlog_since_ = next_live == self->wq_.end() ? 0 : next_live->enq_us;
+        if (ec) return self->close();
+        if (!self->wq_.empty()) return self->write();
+        if (self->close_after_write_) self->finish();
+      });
     });
   }
 
+  // 마지막 ERROR 를 다 보낸 뒤: 송신 쪽만 닫고, 남은 수신은 읽어 버리다가 상대가 닫거나 1초가 지나면 닫는다.
+  // 읽지 않은 수신이 남은 채 바로 닫으면 TCP 가 RST 를 보내 상대가 그 ERROR 를 읽기 전에 버릴 수 있다(Windows).
+  void finish() {
+    finishing_ = true;
+    asio::error_code ec;
+    socket().shutdown(tcp::socket::shutdown_send, ec);
+    timer_.expires_after(std::chrono::seconds(1));
+    timer_.async_wait([self = shared_from_this()](asio::error_code ec) {
+      if (!ec && !self->closed_) self->close();
+    });
+    drain();
+  }
+  void drain() {
+    // TLS 레코드도 복호하지 않고 버린다 — 더는 처리하지 않는다.
+    socket().async_read_some(asio::buffer(rbuf_), [self = shared_from_this()](asio::error_code ec, size_t) {
+      if (ec || self->closed_) return self->close();
+      self->drain();
+    });
+  }
+
+  // 2초마다 PING. 6초 동안 아무것도 받지 못하면(PONG 포함) 끊는다 — 클라이언트가 장애 조치를 빨리 알아채게.
   void tick() {
     timer_.expires_after(kPingInterval);
     timer_.async_wait([self = shared_from_this()](asio::error_code ec) {
@@ -216,8 +361,81 @@ class Connection : public std::enable_shared_from_this<Connection> {
     });
   }
 
-  void error(uint32_t sid, const std::string& code, const std::string& message) {
-    send(proto::encodeJson(proto::MsgType::Error, 0, {{"code", code}, {"message", message}, {"stream_id", sid}}));
+  // fatal 이면 ERROR 를 다 보낸 뒤 연결을 닫는다. 그사이 받은 것은 읽지 않는다. io 스레드에서만 부른다.
+  void error(uint32_t sid, const std::string& code, const std::string& message, bool fatal = false,
+             json details = nullptr) {
+    json j{{"code", code}, {"message", message}, {"stream_id", sid}, {"fatal", fatal}};
+    if (!details.is_null()) j["details"] = std::move(details);
+    auto msg = proto::encodeJson(proto::MsgType::Error, 0, j);
+    if (!fatal) return send(std::move(msg));
+    // 큐에 바로 넣는다 — send() 처럼 post 하면 그 전에 다른 쓰기가 끝나 finish() 가 먼저 돌고 ERROR 가 버려진다.
+    queued_ += msg.size();
+    enqueue(Out{std::make_shared<std::vector<uint8_t>>(std::move(msg)), false, 0, steadyUs()});
+    close_after_write_ = true;
+  }
+
+  // 인증 뒤 C→S 메시지 하나를 쓸 수 있는가(토큰 버킷).
+  bool takeToken() {
+    const auto now = Clock::now();
+    tokens_ = std::min(kC2SBurst, tokens_ + std::chrono::duration<double>(now - bucket_at_).count() * kC2SRate);
+    bucket_at_ = now;
+    if (tokens_ < 1) return false;
+    tokens_ -= 1;
+    return true;
+  }
+
+  std::optional<MediaTicket> checkTicket(const std::string& s, std::string* why) {
+    *why = "no_ticket_keys";
+    if (s.size() > kMaxTicketLen) {
+      *why = "too_long";
+      return std::nullopt;
+    }
+    try {
+      if (deps_.tickets) return verifyTicket(s, deps_.tickets->current(), nvr::nowUs(), why);
+    } catch (const std::exception& e) {
+      *why = e.what();
+    }
+    return std::nullopt;
+  }
+
+  void rejectHello(const std::string& code, const std::string& message, json details = nullptr) {
+    admission_.helloFailed(peer_);
+    error(0, code, message, true, std::move(details));
+  }
+
+  // HELLO_OK 전에는 HELLO 하나만 받는다.
+  void hello(const proto::Message& m, const json& j) {
+    if (m.header.type != proto::MsgType::Hello || !j.is_object())
+      return rejectHello("unauthorized", "HELLO 로 먼저 인증해야 한다");
+    // proto 가 없으면 1 로 본다 — proto 를 싣기 전의 클라이언트도 받는다.
+    if (j.contains("proto") && j["proto"] != kProtoVersion)
+      return rejectHello("unsupported", "지원하지 않는 proto 이다", {{"what", "proto"}});
+    std::optional<auth::Principal> p;
+    std::optional<MediaTicket> t;
+    if (j.contains("ticket") && j["ticket"].is_string()) {
+      // 티켓은 서명 · 만료만 본다(관리 서버에 묻지 않는다, PRD R19.5).
+      std::string why;
+      t = checkTicket(j["ticket"].get<std::string>(), &why);
+      if (!t) nvr::log::json({{"level", "warn"}, {"msg", "Media: 미디어 티켓 거절"}, {"reason", why}});
+    } else if (j.contains("token") && j["token"].is_string()) {
+      const auto& token = j["token"].get_ref<const std::string&>();
+      if (token.size() <= kMaxTokenLen) p = deps_.auth.validate(token);
+    }
+    if (!p && !t) return rejectHello("unauthorized", "토큰 · 티켓이 틀렸거나 만료되었다");
+    principal_ = std::move(p);
+    hello_ticket_ = std::move(t);
+    leaveUnauth();
+    dec_.setMaxPayload(proto::kMaxC2SPayload);
+    tokens_ = kC2SBurst;
+    bucket_at_ = Clock::now();
+    send(proto::encodeJson(proto::MsgType::HelloOk, 0,
+                           {{"session", nvr::Uuid::generate().str()},
+                            {"proto", kProtoVersion},
+                            {"node_id", deps_.node_id},
+                            {"epoch", deps_.epoch ? deps_.epoch() : 0},
+                            {"versions", deps_.versions},
+                            {"limits", {{"max_streams", kMaxStreams}, {"max_c2s_payload", proto::kMaxC2SPayload}}}}));
+    tick();
   }
 
   void handle(const proto::Message& m) {
@@ -225,34 +443,8 @@ class Connection : public std::enable_shared_from_this<Connection> {
     const bool obj = j.is_object();
     const uint32_t sid =
         obj && j.contains("stream_id") && j["stream_id"].is_number_unsigned() ? j["stream_id"].get<uint32_t>() : 0;
-    if (!principal_ && !ticket_) {
-      std::optional<auth::Principal> p;
-      std::optional<MediaTicket> t;
-      const bool hello = m.header.type == proto::MsgType::Hello && obj;
-      if (hello && j.contains("ticket") && j["ticket"].is_string()) {
-        // 티켓은 서명 · 만료만 본다(관리 서버에 묻지 않는다, PRD R19.5).
-        std::string why = "no_ticket_keys";
-        try {
-          if (deps_.tickets)
-            t = verifyTicket(j["ticket"].get<std::string>(), deps_.tickets->current(), nvr::nowUs(), &why);
-        } catch (const std::exception& e) {
-          why = e.what();
-        }
-        if (!t) nvr::log::json({{"level", "warn"}, {"msg", "Media: 미디어 티켓 거절"}, {"reason", why}});
-      } else if (hello && j.contains("token") && j["token"].is_string()) {
-        p = deps_.auth.validate(j["token"].get<std::string>());
-      }
-      if (!p && !t) {
-        // ERROR 를 다 보낸 뒤 끊는다. 그사이 받은 것은 읽지 않는다.
-        error(0, "unauthorized", "토큰 · 티켓이 틀렸거나 만료되었다");
-        close_after_write_ = true;
-        return;
-      }
-      principal_ = std::move(p);
-      ticket_ = std::move(t);
-      send(proto::encodeJson(proto::MsgType::HelloOk, 0, {{"session", nvr::Uuid::generate().str()}}));
-      return;
-    }
+    if (!authed()) return hello(m, j);
+    if (!takeToken()) return error(0, "rate_limited", "메시지가 너무 잦다", true, {{"retry_after_s", 1}});
     try {
       switch (m.header.type) {
         case proto::MsgType::OpenLive: return openLive(sid, j);
@@ -271,28 +463,73 @@ class Connection : public std::enable_shared_from_this<Connection> {
     }
   }
 
-  bool allowLive(const std::string& camera) {
-    if (ticket_) return ticket_->camera == camera && (ticket_->ops & nvr::perm::LIVE);
-    return deps_.perms.cameraPerms(*principal_, camera) & nvr::perm::LIVE;
+  // OPEN 의 티켓을 정한다. v 가 있으면 서명 · 만료 · 티켓의 사용자 = 연결 사용자를 보고, 없으면 HELLO 티켓
+  // (티켓으로 붙은 연결)을 쓴다 — 둘 다 없으면 out 은 비고 연결 사용자의 지금 권한으로 판정한다.
+  // 거절하면 그 스트림에 ERROR 를 보내고 false. 티켓 하나가 틀렸다고 다른 스트림까지 끊지는 않는다(fatal:false).
+  bool openTicket(uint32_t sid, const json* v, std::optional<MediaTicket>& out) {
+    if (!v) {
+      out = hello_ticket_;
+      return true;
+    }
+    std::string why = "malformed";
+    if (v->is_string()) out = checkTicket(v->get<std::string>(), &why);
+    if (!out) {
+      error(sid, "unauthorized", "티켓이 틀렸거나 만료되었다", false, {{"reason", why}});
+      return false;
+    }
+    if (out->user != user()) {
+      error(sid, "forbidden", "연결 사용자의 티켓이 아니다");
+      return false;
+    }
+    return true;
+  }
+
+  bool allowLive(const std::string& camera, const std::optional<MediaTicket>& t) {
+    if (t) return t->camera == camera && (t->ops & nvr::perm::LIVE);
+    return principal_ && (deps_.perms.cameraPerms(*principal_, camera) & nvr::perm::LIVE);
   }
 
   // 재생할 수 있는 구간. 권한이 없으면 nullopt. 티켓이면 티켓의 from/to, 아니면 [재생 하한, 끝 없음).
-  std::optional<Range> playbackRange(const std::string& camera, int64_t now) {
-    if (ticket_) {
-      if (ticket_->camera != camera || !(ticket_->ops & nvr::perm::PLAYBACK)) return std::nullopt;
-      return Range{ticket_->from_us, ticket_->to_us};
+  std::optional<Range> playbackRange(const std::string& camera, int64_t now, const std::optional<MediaTicket>& t) {
+    if (t) {
+      if (t->camera != camera || !(t->ops & nvr::perm::PLAYBACK)) return std::nullopt;
+      return Range{t->from_us, t->to_us};
     }
-    if (!(deps_.perms.cameraPerms(*principal_, camera) & nvr::perm::PLAYBACK)) return std::nullopt;
+    if (!principal_ || !(deps_.perms.cameraPerms(*principal_, camera) & nvr::perm::PLAYBACK)) return std::nullopt;
     return Range{deps_.perms.playbackFloorUs(*principal_, camera, now), std::numeric_limits<int64_t>::max()};
   }
 
-  bool streamIdFree(uint32_t sid) { return sid != 0 && !live_.count(sid) && !playback_.count(sid); }
+  bool streamIdFree(uint32_t sid) {
+    return sid != 0 && sid <= kMaxClientStreamId && !live_.count(sid) && !playback_.count(sid);
+  }
+
+  // 연결당 열린 스트림 상한. 넘으면 ERROR{stream_limit} 를 보내고 false.
+  bool streamRoom(uint32_t sid, bool prefetch) {
+    if (live_.size() + playback_.size() >= kMaxStreams) {
+      error(sid, "stream_limit", "연결당 열린 스트림 수를 넘었다", false, {{"limit", kMaxStreams}});
+      return false;
+    }
+    if (prefetch && prefetch_.size() >= kMaxPrefetch) {
+      error(sid, "stream_limit", "연결당 prefetch 스트림 수를 넘었다", false, {{"limit", kMaxPrefetch}});
+      return false;
+    }
+    return true;
+  }
+
+  static const json* field(const json& j, const char* key) {
+    auto it = j.find(key);
+    return it == j.end() ? nullptr : &*it;
+  }
 
   void openLive(uint32_t sid, const json& j) {
     const std::string camera = j.value("camera", ""), stream = j.value("stream", "auto");
+    const bool prefetch = j.value("prefetch", false);
     if (!streamIdFree(sid) || camera.empty() || (stream != "auto" && stream != "sub" && stream != "main"))
-      return error(sid, "bad_request", "stream_id · camera · stream(auto|main|sub) 가 틀렸다");
-    if (!allowLive(camera)) return error(sid, "forbidden", "이 카메라의 라이브 권한이 없다");
+      return error(sid, "bad_request", "stream_id(1~0xFFFFFF) · camera · stream(auto|main|sub) 가 틀렸다");
+    if (!streamRoom(sid, prefetch)) return;
+    std::optional<MediaTicket> ticket;
+    if (!openTicket(sid, field(j, "ticket"), ticket)) return;
+    if (!allowLive(camera, ticket)) return error(sid, "forbidden", "이 카메라의 라이브 권한이 없다");
     // auto 는 sub(라이브 채널)로 처리한다(계약 2). tile_px 가 있으면 스트림 사다리로 단계를 고른다(PRD R20).
     int ch = stream == "main" ? 0 : 1;
     std::optional<live::LadderStep> step;
@@ -329,24 +566,31 @@ class Connection : public std::enable_shared_from_this<Connection> {
                      d.catch_up ? 0 : d.rx_us);
           return true;
         });
+    if (prefetch) prefetch_.insert(sid);
   }
 
   void openPlayback(uint32_t sid, const json& j) {
     const auto cameras = j.value("cameras", std::vector<std::string>{});
     const int64_t start = j.at("start_us").get<int64_t>();
     const double speed = j.value("speed", 1.0);
+    const json* tickets = field(j, "tickets");
     if (!streamIdFree(sid) || cameras.empty() || cameras.size() > playback::PlaybackSession::kMaxCameras ||
-        !playback::validSpeed(speed))
-      return error(sid, "bad_request", "stream_id · cameras(1~16) · speed 가 틀렸다");
+        !playback::validSpeed(speed) || (tickets && !tickets->is_object()))
+      return error(sid, "bad_request", "stream_id(1~0xFFFFFF) · cameras(1~16) · speed · tickets 가 틀렸다");
+    if (!streamRoom(sid, false)) return;
     const int64_t now = nvr::nowUs();
     std::vector<int64_t> floors, ceils;
+    std::vector<std::optional<MediaTicket>> cam_tickets;
     for (const auto& cam : cameras) {
-      auto range = playbackRange(cam, now);
+      std::optional<MediaTicket> ticket;
+      if (!openTicket(sid, tickets ? field(*tickets, cam.c_str()) : nullptr, ticket)) return;
+      auto range = playbackRange(cam, now, ticket);
       if (!range) return error(sid, "forbidden", "재생 권한이 없는 카메라가 있다: " + cam);
       if (start < range->from || start > range->to)
         return error(sid, "playback_limit", "재생할 수 있는 구간 밖이다: " + cam);
       floors.push_back(range->from);
       ceils.push_back(range->to);
+      cam_tickets.push_back(std::move(ticket));
     }
     std::weak_ptr<Connection> weak = shared_from_this();
     auto session = std::make_unique<playback::PlaybackSession>(
@@ -359,7 +603,7 @@ class Connection : public std::enable_shared_from_this<Connection> {
           return !self || self->writable();
         });
     session->start();
-    playback_[sid] = Playback{std::move(session), cameras};
+    playback_[sid] = Playback{std::move(session), cameras, std::move(cam_tickets)};
   }
 
   void control(uint32_t sid, const json& j) {
@@ -373,10 +617,10 @@ class Connection : public std::enable_shared_from_this<Connection> {
     if (op == "seek") {
       const int64_t ts = j.at("value").get<int64_t>();
       const int64_t now = nvr::nowUs();
-      for (const auto& cam : pb.cameras) {
-        auto range = playbackRange(cam, now);
+      for (size_t i = 0; i < pb.cameras.size(); ++i) {
+        auto range = playbackRange(pb.cameras[i], now, pb.tickets[i]);
         if (!range || ts < range->from || ts > range->to)
-          return error(sid, "playback_limit", "재생할 수 있는 구간 밖이다: " + cam);
+          return error(sid, "playback_limit", "재생할 수 있는 구간 밖이다: " + pb.cameras[i]);
       }
       return pb.session->seek(ts);
     }
@@ -397,6 +641,7 @@ class Connection : public std::enable_shared_from_this<Connection> {
     if (auto it = live_.find(sid); it != live_.end()) {
       deps_.live.unsubscribe(it->second);
       live_.erase(it);
+      prefetch_.erase(sid);
     }
     if (auto it = playback_.find(sid); it != playback_.end()) {
       it->second.session->stop();
@@ -404,10 +649,15 @@ class Connection : public std::enable_shared_from_this<Connection> {
     }
   }
 
-  tcp::socket sock_;
+  asio::any_io_executor ex_;
+  std::optional<tcp::socket> plain_;                      // 둘 중 하나만 있다
+  std::optional<asio::ssl::stream<tcp::socket>> tls_;
   asio::steady_timer timer_;
+  asio::ip::address peer_;
   MediaDeps& deps_;
   LatencyRecorder& latency_;
+  Admission& admission_;
+  bool unauth_counted_ = true;
   std::function<void(Connection*)> on_closed_;
   std::array<uint8_t, 64 * 1024> rbuf_{};
   proto::Decoder dec_;
@@ -415,12 +665,16 @@ class Connection : public std::enable_shared_from_this<Connection> {
   std::atomic<int64_t> backlog_since_{0};  // 보내지 못한 가장 오래된 라이브 프레임을 넣은 때(steady, 0 = 없음)
   bool writing_ = false;
   bool close_after_write_ = false;
+  bool finishing_ = false;  // finish() 뒤 — 송신 쪽을 닫았다
   bool closed_ = false;
   std::atomic<size_t> queued_{0};
   Clock::time_point last_rx_;
+  double tokens_ = 0;
+  Clock::time_point bucket_at_;
   std::optional<auth::Principal> principal_;
-  std::optional<MediaTicket> ticket_;
+  std::optional<MediaTicket> hello_ticket_;
   std::map<uint32_t, uint64_t> live_;  // stream_id → LiveHub 구독
+  std::set<uint32_t> prefetch_;        // live_ 가운데 prefetch 로 연 것
   std::map<uint32_t, Playback> playback_;
 };
 
@@ -430,7 +684,14 @@ struct MediaServer::Impl {
   void accept() {
     acceptor->async_accept([this](asio::error_code ec, tcp::socket sock) {
       if (ec) return;  // 닫혔다
-      auto c = std::make_shared<Connection>(std::move(sock), deps, latency, [this](Connection* gone) {
+      asio::error_code ep_ec;
+      const auto peer = sock.remote_endpoint(ep_ec);
+      if (ep_ec || !admission.admit(peer.address())) {
+        sock.close(ep_ec);  // 미인증 상한 · HELLO 실패 차단 — 핸드셰이크 전에 닫는다
+        return accept();
+      }
+      asio::ssl::context* ctx = deps.tls ? &deps.tls->asioServerContext() : nullptr;
+      auto on_closed = [this](Connection* gone) {
         for (auto it = conns.begin(); it != conns.end(); ++it)
           if (it->get() == gone) {
             // 지금 그 연결의 처리기 안일 수 있으므로 놓아 주는 것은 다음 차례로 미룬다.
@@ -438,7 +699,9 @@ struct MediaServer::Impl {
             conns.erase(it);
             break;
           }
-      });
+      };
+      auto c = std::make_shared<Connection>(std::move(sock), ctx, peer.address(), deps, latency, admission,
+                                            std::move(on_closed));
       conns.insert(c);
       c->start();
       accept();
@@ -447,6 +710,7 @@ struct MediaServer::Impl {
 
   MediaDeps deps;
   LatencyRecorder latency;
+  Admission admission;  // io 스레드에서만
   asio::io_context io;
   std::optional<tcp::acceptor> acceptor;
   std::set<std::shared_ptr<Connection>> conns;  // io 스레드에서만
