@@ -7,7 +7,7 @@
 #include <QPushButton>
 #include <QVBoxLayout>
 
-#include "ui/theme.h"
+#include "common/product.h"
 
 namespace nvr::client::app {
 
@@ -21,7 +21,7 @@ QStringList splitServers(const QString& text) {
 LoginDialog::LoginDialog(QWidget* parent)
     : QDialog(parent), servers_(new QLineEdit(this)), user_(new QLineEdit(this)), password_(new QLineEdit(this)),
       error_(new QLabel(this)) {
-  setWindowTitle(QStringLiteral("NVR 로그인"));
+  setWindowTitle(QStringLiteral("%1 로그인").arg(QLatin1StringView(kProductName)));
   servers_->setObjectName(QStringLiteral("loginServers"));
   servers_->setPlaceholderText(QStringLiteral("https://nvr-a:7443, https://nvr-b:7443"));
   user_->setObjectName(QStringLiteral("loginUser"));
@@ -29,7 +29,7 @@ LoginDialog::LoginDialog(QWidget* parent)
   password_->setEchoMode(QLineEdit::Password);
   error_->setObjectName(QStringLiteral("loginError"));
   error_->setWordWrap(true);
-  error_->setStyleSheet(QStringLiteral("color: %1").arg(ui::ThemeManager::instance().color(u"rec").name()));
+  error_->setProperty("state", QStringLiteral("error"));  // 오류 글자색(rect)은 앱 QSS 가 준다
   error_->hide();
 
   auto* form = new QFormLayout;
@@ -38,6 +38,7 @@ LoginDialog::LoginDialog(QWidget* parent)
   form->addRow(QStringLiteral("비밀번호"), password_);
   auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
   buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("로그인"));
+  buttons->button(QDialogButtonBox::Ok)->setProperty("kind", QStringLiteral("primary"));
   buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("취소"));
   connect(buttons, &QDialogButtonBox::accepted, this, [this] {
     if (servers().isEmpty() || user().isEmpty()) return setError(QStringLiteral("서버 주소와 사용자를 넣어 주세요."));

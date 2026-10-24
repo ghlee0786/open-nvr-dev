@@ -1,6 +1,7 @@
 #include "video/video_widget.h"
 
-#include <QFontDatabase>
+#include <algorithm>
+
 #include <QGuiApplication>
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
@@ -10,14 +11,15 @@
 #include <QPainter>
 #include <QVBoxLayout>
 
+#include "ui/metrics.h"
 #include "ui/theme.h"
 
 namespace nvr::client::video {
 
 namespace {
 
-// 영상 배경 · 오버레이 색은 두 테마에서 같은 vid 토큰을 쓴다(싱글턴을 깨우지 않으려고 순수 함수로 읽는다).
-QColor vidColor() { return ui::themeColor(ui::Theme::Dark, u"vid"); }
+// 영상 배경 · 오버레이 색은 테마와 무관한 영상 고정색 표에서 읽는다(싱글턴을 깨우지 않는 순수 함수).
+QColor vidColor() { return ui::videoColor(u"vbg"); }
 
 // 오프스크린 · minimal 플랫폼이나 드라이버가 없는 PC 에서는 컨텍스트를 못 만든다 — 그때는 소프트웨어 경로.
 bool openGlAvailable() {
@@ -75,6 +77,15 @@ void main() {
 })";
 
 }  // namespace
+
+OverlayMode nextOverlayMode(OverlayMode mode) {
+  switch (mode) {
+    case OverlayMode::Off: return OverlayMode::Summary;
+    case OverlayMode::Summary: return OverlayMode::Detail;
+    case OverlayMode::Detail: break;
+  }
+  return OverlayMode::Off;
+}
 
 // OpenGL 경로. 텍스처는 프레임마다 다시 올린다(복사 경로 — D3D11 공유 zero-copy 는 쓰지 않는다).
 class GlVideoView : public QOpenGLWidget, protected QOpenGLFunctions {
@@ -209,9 +220,20 @@ void VideoWidget::setPipeline(LivePipeline* pipeline) {
   requestRepaint();
 }
 
-void VideoWidget::setOverlayVisible(bool visible) {
-  if (overlay_ == visible) return;
-  overlay_ = visible;
+void VideoWidget::setOverlayMode(OverlayMode mode) {
+  if (overlay_ == mode) return;
+  overlay_ = mode;
+  requestRepaint();
+}
+
+OverlayMode VideoWidget::effectiveOverlayMode() const {
+  if (overlay_ == OverlayMode::Detail && height() < kDetailMinHeight) return OverlayMode::Summary;
+  return overlay_;
+}
+
+void VideoWidget::setOverlayTopInset(int px) {
+  if (overlay_top_ == px) return;
+  overlay_top_ = px;
   requestRepaint();
 }
 
@@ -265,18 +287,31 @@ void VideoWidget::paintDecorations(QPainter& p) const {
     c.setAlpha(160);
     p.fillRect(rect(), c);
   }
-  if (!overlay_) return;
-  const QString text = formatLatencyOverlay(pipeline_ ? pipeline_->latency() : LatencyStats{});
-  QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-  font.setPointSizeF(8.5);
+  const OverlayMode mode = effectiveOverlayMode();
+  if (mode == OverlayMode::Off) return;
+  const LatencyStats stats = pipeline_ ? pipeline_->latency() : LatencyStats{};
+  QFont font = ui::uiFont(ui::metrics::kTextXs);
+  ui::setTabularNumbers(font);
   p.setFont(font);
-  const QRect box = p.fontMetrics().boundingRect(QRect(0, 0, width(), height()), Qt::AlignLeft | Qt::AlignTop, text);
-  QColor bg = vidColor();
-  bg.setAlpha(190);
-  const QRect area = box.adjusted(-6, -4, 6, 4).translated(10, 8);
-  p.fillRect(area, bg);
-  p.setPen(ui::themeColor(ui::Theme::Dark, u"tx"));
-  p.drawText(area.adjusted(6, 4, -6, -4), Qt::AlignLeft | Qt::AlignTop, text);
+  const QFontMetrics fm(font);
+  using namespace ui::metrics;
+  const QPoint origin(kSpaceSm, overlay_top_ + kSpaceSm);
+  QString text;
+  QRect box;
+  if (mode == OverlayMode::Summary) {
+    // 한 줄 — 좁은 타일에서는 끝을 줄인다.
+    const int avail = std::max(0, width() - 2 * kSpaceSm - 2 * kSpaceSm);
+    text = fm.elidedText(formatLatencySummary(stats), Qt::ElideRight, avail);
+    box = QRect(origin, QSize(fm.horizontalAdvance(text), fm.height()));
+  } else {
+    text = formatLatencyOverlay(stats);
+    box = fm.boundingRect(QRect(origin, size()), Qt::AlignLeft | Qt::AlignTop, text);
+  }
+  // 영상 위 글자는 반투명 바탕(vov) 위에만 둔다 — 밝은 영상에서도 대비가 남는다.
+  const QRect area = box.adjusted(-kSpaceSm, -kSpace2xs, kSpaceSm, kSpace2xs).translated(kSpaceSm, kSpace2xs);
+  p.fillRect(area, ui::videoColor(u"vov"));
+  p.setPen(ui::videoColor(u"vtx"));
+  p.drawText(area.adjusted(kSpaceSm, kSpace2xs, -kSpaceSm, -kSpace2xs), Qt::AlignLeft | Qt::AlignTop, text);
 }
 
 void VideoWidget::paintEvent(QPaintEvent*) {

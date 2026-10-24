@@ -301,15 +301,26 @@ TEST_F(GridViewTest, StatusAndFlagsShowTileStates) {
   LiveHandle* h = t->handle();
   ASSERT_NE(h, nullptr);
   EXPECT_EQ(t->states(), (std::set<S>{}));
-  EXPECT_EQ(t->badgeText(), QStringLiteral("○ 녹화 안 됨"));
+  // 서버가 녹화 상태를 아직 보내지 않았다 — "녹화 안 됨" 경보 대신 중립 표시
+  EXPECT_EQ(t->badgeText(), QStringLiteral("녹화 상태 모름"));
+  ASSERT_EQ(t->badges().size(), 1u);
+  EXPECT_EQ(t->badges()[0].icon, QStringLiteral("question"));
+  EXPECT_EQ(t->badges()[0].text_color, ui::videoColor(u"vtx3"));
+
+  v->setRecording(QStringLiteral("c0"), false);  // 상태가 오면 지금 규칙대로
+  EXPECT_EQ(t->badgeText(), QStringLiteral("녹화 안 됨"));
+  EXPECT_EQ(t->badges()[0].icon, QStringLiteral("circle"));
 
   v->setRecording(QStringLiteral("c0"), true);
   EXPECT_EQ(t->states(), (std::set<S>{S::T1Recording}));
-  EXPECT_EQ(t->badgeText(), QStringLiteral("● REC"));
+  EXPECT_EQ(t->badgeText(), QStringLiteral("REC"));
+  EXPECT_EQ(t->badges()[0].icon, QStringLiteral("record-fill"));
+  EXPECT_EQ(t->badges()[0].icon_color, ui::videoColor(u"vrecl"));
 
   v->flashEvent(QStringLiteral("c0"), QStringLiteral("motion"), wallUs());
   EXPECT_TRUE(t->states().count(S::T3Event));
-  EXPECT_TRUE(t->badgeText().startsWith(QStringLiteral("⚑ motion "))) << t->badgeText().toStdString();
+  EXPECT_TRUE(t->badgeText().startsWith(QStringLiteral("motion "))) << t->badgeText().toStdString();
+  EXPECT_EQ(t->badges()[0].icon, QStringLiteral("flag-fill"));
 
   // T8: 파이프라인의 과부하 신호
   emit h->pipeline()->overloadChanged(true);
@@ -335,7 +346,8 @@ TEST_F(GridViewTest, StatusAndFlagsShowTileStates) {
   s.next_retry_us = monoUs() + 4'500'000;
   h->setStatus(s);
   EXPECT_TRUE(t->states().count(S::T4Reconnecting));
-  EXPECT_EQ(t->messageText(), QStringLiteral("✕ 끊김 · network · 3회차 · 5초 후 재시도"));
+  EXPECT_EQ(t->messageText(), QStringLiteral("끊김 · network · 3회차 · 5초 후 재시도"));
+  EXPECT_EQ(t->messageIcon(), QStringLiteral("x-circle-fill"));  // 글리프 대신 SVG 아이콘
 
   s = {};
   s.conn = Conn::AuthFailed;
@@ -458,13 +470,18 @@ TEST_F(GridViewTest, EnterMaximizesAndEscRestores) {
 
 TEST_F(GridViewTest, OverlayToggleReachesAllTiles) {
   auto v = showGrid();
-  v->setOverlayVisible(true);
-  for (TileWidget* t : v->tiles()) EXPECT_TRUE(t->video()->overlayVisible());
+  v->setOverlayMode(video::OverlayMode::Detail);
+  for (TileWidget* t : v->tiles()) EXPECT_EQ(t->video()->overlayMode(), video::OverlayMode::Detail);
   model.setGridSize(tab, 3, 3);  // 새 타일도 따른다
   ASSERT_EQ(v->tiles().size(), 9u);
-  for (TileWidget* t : v->tiles()) EXPECT_TRUE(t->video()->overlayVisible());
-  v->setOverlayVisible(false);
-  for (TileWidget* t : v->tiles()) EXPECT_FALSE(t->video()->overlayVisible());
+  for (TileWidget* t : v->tiles()) {
+    EXPECT_EQ(t->video()->overlayMode(), video::OverlayMode::Detail);
+    // 작은 타일은 자세히 대신 한 줄 요약으로 그린다
+    if (t->height() < video::VideoWidget::kDetailMinHeight)
+      EXPECT_EQ(t->video()->effectiveOverlayMode(), video::OverlayMode::Summary);
+  }
+  v->setOverlayMode(video::OverlayMode::Off);
+  for (TileWidget* t : v->tiles()) EXPECT_EQ(t->video()->overlayMode(), video::OverlayMode::Off);
 }
 
 TEST_F(GridViewTest, RepaintsOnThemeChange) {

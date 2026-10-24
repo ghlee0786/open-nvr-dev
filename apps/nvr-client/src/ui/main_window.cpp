@@ -5,12 +5,13 @@
 #include <QStackedWidget>
 #include <QStatusBar>
 
+#include "common/product.h"
 #include "ui/app_bar.h"
 
 namespace nvr::client::ui {
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
-  setWindowTitle(QStringLiteral("NVR 클라이언트"));
+  setWindowTitle(QString::fromUtf8(kProductName));
   app_bar_ = new AppBar(this);
   setMenuWidget(app_bar_);
   connect(app_bar_, &AppBar::workspaceRequested, this, &MainWindow::setWorkspace);

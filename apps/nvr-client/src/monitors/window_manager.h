@@ -28,7 +28,7 @@ namespace nvr::client::monitors {
 // 분리 창의 내용. widget 은 창이 소유한다(nullptr 이면 그 탭은 열지 않는다 — 지워진 탭 등).
 struct TabContent {
   QWidget* widget = nullptr;
-  QString name;  // 창 제목 "<name> — NVR"
+  QString name;  // 창 제목 "<name> — Open NVR"
 };
 using ContentFactory = std::function<TabContent(const QString& tab)>;
 

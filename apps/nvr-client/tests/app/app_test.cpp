@@ -193,7 +193,7 @@ TEST_F(AppTest, EndToEndLiveLayoutAndFailover) {
     ASSERT_TRUE(t && t->handle());
     EXPECT_EQ(t->handle()->status().conn, Conn::Live);
     EXPECT_EQ(t->handle()->status().video_size, QSize(320, 240));
-    EXPECT_TRUE(t->video()->overlayVisible());
+    EXPECT_EQ(t->video()->overlayMode(), video::OverlayMode::Summary);  // --overlay = 요약
     const QString overlay = video::formatLatencyOverlay(t->handle()->pipeline()->latency());
     EXPECT_TRUE(overlay.contains(QStringLiteral("수신→표시  p50"))) << overlay.toStdString();
     EXPECT_TRUE(overlay.contains(QStringLiteral("서버 내부(tx−rx)  p50"))) << overlay.toStdString();
@@ -209,9 +209,13 @@ TEST_F(AppTest, EndToEndLiveLayoutAndFailover) {
     return tile(app, 0, 0)->states().count(gridview::TileState::T1Recording) &&
            tile(app, 0, 1)->states().count(gridview::TileState::T3Event);
   }, kWaitMs));
+  // 녹화 상태를 받지 못한 카메라는 "녹화 안 됨" 이 아니라 중립 표시
+  EXPECT_TRUE(tile(app, 0, 1)->badgeText().contains(QStringLiteral("녹화 상태 모름"))) << tile(app, 0, 1)->badgeText().toStdString();
   // 서버 리소스 폴링
   EXPECT_TRUE(waitFor([&] { return !http_a.requests("GET", QStringLiteral("/api/v1/system/health")).isEmpty(); },
                       kWaitMs));
+  // 창 제목 = 제품 이름 — 사용자
+  EXPECT_EQ(app.window()->windowTitle(), QStringLiteral("Open NVR — admin"));
 
   // 5. Ctrl+4(grid.layout.4x4) → 모델이 바뀌고 0.5초 디바운스 뒤 PUT(If-Match: 1)
   app.window()->activateWindow();
@@ -228,6 +232,13 @@ TEST_F(AppTest, EndToEndLiveLayoutAndFailover) {
   EXPECT_EQ(puts(http_a)[0].json()["live"]["tabs"][0]["grid"].value("rows", 0), 4);
   ASSERT_TRUE(waitFor([&] { return store.value("version", 0) == 2 && !app.layoutSync()->dirty(); }, kWaitMs));
   EXPECT_FALSE(app.window()->findChild<QLabel*>(QStringLiteral("statusPending"))->isVisibleTo(app.window()));
+
+  // 지연 오버레이 단축키(Ctrl+Shift+O): 요약 → 자세히 → 끔 → 요약
+  for (auto want : {video::OverlayMode::Detail, video::OverlayMode::Off, video::OverlayMode::Summary}) {
+    QTest::keyClick(app.window(), Qt::Key_O, Qt::ControlModifier | Qt::ShiftModifier);
+    EXPECT_EQ(app.overlayMode(), want);
+    EXPECT_EQ(app.activeGrid()->overlayMode(), want);
+  }
 
   // 타일이 작아졌다 — 같은 연결에서 CLOSE + 작은 tile_px 로 OPEN_LIVE, 새 단계 화면이 다시 나온다
   ASSERT_TRUE(waitFor([&] {

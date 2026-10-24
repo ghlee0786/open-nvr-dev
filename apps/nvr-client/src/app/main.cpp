@@ -8,6 +8,8 @@
 #include "app/app_controller.h"
 #include "app/login_dialog.h"
 #include "common/media_types.h"
+#include "common/product.h"
+#include "ui/icons.h"
 #include "ui/main_window.h"
 #include "ui/theme.h"
 
@@ -15,19 +17,20 @@ using namespace nvr::client;
 
 int main(int argc, char* argv[]) {
   QApplication app(argc, argv);
-  // QStandardPaths(appDataDir) · QSettings 경로가 이 이름을 따른다.
-  QApplication::setApplicationName(QStringLiteral("nvr-client"));
-  QApplication::setOrganizationName(QStringLiteral("nvr-client"));
+  // 로컬 데이터 폴더(appDataDir)가 조직 이름을 따른다 — %LOCALAPPDATA%\OpenNVR.
+  QApplication::setApplicationName(QString::fromUtf8(kProductName));
+  QApplication::setOrganizationName(QString::fromUtf8(kProductDirName));
+  QApplication::setWindowIcon(ui::appIcon());
   registerMetaTypes();
   ui::ThemeManager::instance();  // client.ini 의 테마를 복원해 적용한다
 
   QCommandLineParser args;
-  args.setApplicationDescription(QStringLiteral("NVR 클라이언트"));
+  args.setApplicationDescription(QStringLiteral("%1 클라이언트").arg(QLatin1StringView(kProductName)));
   args.addHelpOption();
   args.addOption({QStringLiteral("server"), QStringLiteral("서버 주소(이중화 노드는 쉼표로)"), QStringLiteral("url")});
   args.addOption({QStringLiteral("user"), QStringLiteral("사용자 이름(비밀번호는 환경 변수 NVR_PASSWORD)"),
                   QStringLiteral("이름")});
-  args.addOption({QStringLiteral("overlay"), QStringLiteral("지연 오버레이를 켠 채 시작")});
+  args.addOption({QStringLiteral("overlay"), QStringLiteral("지연 오버레이(요약)를 켠 채 시작")});
   args.process(app);
 
   app::AppController::Options options;

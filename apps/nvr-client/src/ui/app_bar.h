@@ -56,8 +56,10 @@ class AppBar : public QWidget {
   ResourceKind popup_kind_ = ResourceKind::Cpu;
 };
 
-// 배지 글자 — "CPU 45%" · "CPU 72% ▲"(70% 이상) · "CPU 95% ●"(90% 이상) · 측정 불가 "CPU —"
+// 배지 글자 — "CPU 45%" · 측정 불가 "CPU —". 수준은 글자 대신 아이콘(badgeIconName)으로 보인다.
 QString badgeText(const ResourceMetric& metric);
+// 배지 아이콘 — 위험(90% 이상) "diamond-fill" · 주의(70% 이상) "triangle-fill" · 그 밖 · 측정 불가 ""
+QString badgeIconName(double percent);
 // 배지 색 토큰 — 위험 "rec" · 주의 "ev" · 측정 불가 "tx4" · 그 밖 "tx2"
 QString badgeColorToken(double percent);
 

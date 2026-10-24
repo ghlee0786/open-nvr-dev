@@ -6,9 +6,9 @@ if(NOT NVR_BUILD_CLIENT)
 endif()
 
 # Qt · FFmpeg 가 없는 PC 에서도 서버 쪽은 구성 · 빌드되어야 하므로 실패 대신 건너뛴다.
-find_package(Qt6 6.8 COMPONENTS Core Gui Widgets Network OpenGL OpenGLWidgets Test QUIET)
+find_package(Qt6 6.8 COMPONENTS Core Gui Widgets Network OpenGL OpenGLWidgets Svg Test QUIET)
 if(NOT Qt6_FOUND)
-  message(STATUS "nvr-client: Qt 6.8(Core Gui Widgets Network OpenGL OpenGLWidgets Test)을 찾지 못해 건너뜀")
+  message(STATUS "nvr-client: Qt 6.8(Core Gui Widgets Network OpenGL OpenGLWidgets Svg Test)을 찾지 못해 건너뜀")
   set(NVR_BUILD_CLIENT OFF CACHE BOOL "" FORCE)
   return()
 endif()
@@ -35,15 +35,33 @@ add_library(nvrcli STATIC ${_nvrcli_sources})
 target_include_directories(nvrcli PUBLIC ${NVR_CLIENT_DIR}/src)
 target_link_libraries(nvrcli PUBLIC
   nvrcore
-  Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::OpenGLWidgets
+  Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::OpenGLWidgets Qt6::Svg
   FFmpeg::avcodec FFmpeg::avformat FFmpeg::avutil FFmpeg::swscale)
 if(WIN32)
   # 이 PC 리소스(PDH) · GPU(DXGI/D3D11) · D3D11VA 디코딩
   target_link_libraries(nvrcli PUBLIC pdh dxgi d3d11 dxguid)
 endif()
 
+# 리소스: 상태 · 도구 아이콘(Phosphor SVG — res/icons) · 창 아이콘(assets/icons/client 의 hicolor PNG).
+# 정적 라이브러리에 붙여도 Qt 6 의 qt_add_resources 가 오브젝트 라이브러리로 링크해 초기화까지 해 준다.
+file(GLOB _nvrcli_icons CONFIGURE_DEPENDS ${NVR_CLIENT_DIR}/res/icons/*.svg)
+qt_add_resources(nvrcli nvrcli_icons PREFIX "/icons" BASE ${NVR_CLIENT_DIR}/res/icons FILES ${_nvrcli_icons})
+set(_app_icon_dir ${CMAKE_SOURCE_DIR}/assets/icons/client)
+set(_app_icons)
+foreach(px 16 32 48 64 128 256)
+  set(_png ${_app_icon_dir}/hicolor/${px}x${px}/apps/open-nvr-client.png)
+  set_source_files_properties(${_png} PROPERTIES QT_RESOURCE_ALIAS open-nvr-client-${px}.png)
+  list(APPEND _app_icons ${_png})
+endforeach()
+qt_add_resources(nvrcli nvrcli_app_icon PREFIX "/app" FILES ${_app_icons})
+
 add_executable(nvr-client WIN32 ${NVR_CLIENT_DIR}/src/app/main.cpp)
 target_link_libraries(nvr-client PRIVATE nvrcli)
+if(WIN32)
+  set(NVR_CLIENT_ICO ${_app_icon_dir}/nvr-client.ico)
+  configure_file(${NVR_CLIENT_DIR}/res/nvr-client.rc.in ${CMAKE_CURRENT_BINARY_DIR}/nvr-client.rc @ONLY)
+  target_sources(nvr-client PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/nvr-client.rc)
+endif()
 
 if(NVR_BUILD_TESTS)
   # nvr_test_support 는 apps/nvr-server/tests/support 가 뒤에 정의한다 — 이름으로 링크하면 생성 단계에서 풀린다.
