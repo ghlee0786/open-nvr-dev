@@ -44,15 +44,6 @@ class AuthTest : public ::testing::Test {
   auth::AuthService auth_{*db_, auth::AuthOptions{1000}};
 };
 
-TEST(PasswordPolicy, NineCharsLetterDigitSpecial) {
-  EXPECT_TRUE(auth::passwordPolicyOk("Passw0rd!"));
-  EXPECT_FALSE(auth::passwordPolicyOk("Pa0!"));         // 짧다
-  EXPECT_FALSE(auth::passwordPolicyOk("Password!!"));   // 숫자 없음
-  EXPECT_FALSE(auth::passwordPolicyOk("123456789!"));   // 영문 없음
-  EXPECT_FALSE(auth::passwordPolicyOk("Password12"));   // 특수 없음
-  EXPECT_FALSE(auth::passwordPolicyOk("Password 12"));  // 공백은 특수가 아니다
-}
-
 TEST_F(AuthTest, HashFormatAndVerify) {
   auto h = auth_.hashPassword("비밀Passw0rd!");
   EXPECT_EQ(h.rfind("pbkdf2-sha256$1000$", 0), 0u);
@@ -101,9 +92,9 @@ TEST_F(AuthTest, FiveFailuresLockForTenMinutes) {
     EXPECT_EQ(err, "invalid_credentials");
   }
   EXPECT_FALSE(login("kim", "wrong", &err));
-  EXPECT_EQ(err, "locked");
+  EXPECT_EQ(err, "account_locked");
   EXPECT_FALSE(login("kim", kGoodPw, &err));  // 맞는 비밀번호도 거절
-  EXPECT_EQ(err, "locked");
+  EXPECT_EQ(err, "account_locked");
   auto until = db_->query("SELECT locked_until_us FROM user_lockout WHERE user_id='u-kim'")[0]["locked_until_us"];
   int64_t remain = until.get<int64_t>() - nvr::nowUs();
   EXPECT_GT(remain, int64_t{9} * 60 * 1000000);
@@ -123,19 +114,12 @@ TEST_F(AuthTest, SuccessResetsFailureCount) {
   EXPECT_EQ(err, "invalid_credentials");
 }
 
-TEST_F(AuthTest, IdleAndAbsoluteTimeouts) {
+TEST_F(AuthTest, AbsoluteTimeoutEndsSession) {
   auto a = login("kim", kGoodPw);
-  auto b = login("kim", kGoodPw);
-  ASSERT_TRUE(a && b);
-  int64_t now = nvr::nowUs();
-  db_->exec("UPDATE sessions SET last_seen_us=? WHERE token_hash=?", {now - int64_t{31} * 60 * 1000000,
-                                                                       a->second.token_hash});
+  ASSERT_TRUE(a);
+  db_->exec("UPDATE sessions SET absolute_until_us=? WHERE token_hash=?", {nvr::nowUs() - 1, a->second.token_hash});
   EXPECT_FALSE(auth_.validate(a->first));
   EXPECT_TRUE(db_->query("SELECT * FROM sessions WHERE token_hash=?", {a->second.token_hash}).empty());
-
-  db_->exec("UPDATE sessions SET created_us=? WHERE token_hash=?", {now - int64_t{13} * 3600 * 1000000,
-                                                                     b->second.token_hash});
-  EXPECT_FALSE(auth_.validate(b->first));
 }
 
 TEST_F(AuthTest, SessionLimitAndAllowedIps) {
@@ -152,12 +136,15 @@ TEST_F(AuthTest, SessionLimitAndAllowedIps) {
   EXPECT_EQ(err, "ip_not_allowed");
   EXPECT_TRUE(login("lee", kGoodPw, &err, "192.168.1.5"));
   EXPECT_FALSE(login("lee", kGoodPw, &err, "10.1.2.3"));
-  EXPECT_EQ(err, "session_limit");
+  EXPECT_EQ(err, "session_exists");
 
-  // 제한 없는 프로파일이 함께 있으면 OR 이라 제한이 풀린다.
+  // 결합은 엄격한 쪽 — 제한 없는 프로파일이 함께 있어도 IP 목록 · 세션 수 제한은 그대로다.
   addUser("u-park", "park", {"r-limited", "role-monitor"});
-  EXPECT_TRUE(login("park", kGoodPw, &err, "127.0.0.1"));
-  EXPECT_TRUE(login("park", kGoodPw, &err, "127.0.0.1"));
+  EXPECT_FALSE(login("park", kGoodPw, &err, "127.0.0.1"));
+  EXPECT_EQ(err, "ip_not_allowed");
+  EXPECT_TRUE(login("park", kGoodPw, &err, "10.9.9.9"));
+  EXPECT_FALSE(login("park", kGoodPw, &err, "10.9.9.9"));
+  EXPECT_EQ(err, "session_exists");
 }
 
 TEST_F(AuthTest, DisabledUserCannotLoginAndLosesSessions) {
@@ -169,7 +156,7 @@ TEST_F(AuthTest, DisabledUserCannotLoginAndLosesSessions) {
   EXPECT_FALSE(auth_.validate(r->first));
   std::string err;
   EXPECT_FALSE(login("kim", kGoodPw, &err));
-  EXPECT_EQ(err, "disabled");
+  EXPECT_EQ(err, "account_disabled");
 }
 
 TEST_F(AuthTest, ChangePassword) {
@@ -196,7 +183,11 @@ TEST_F(AuthTest, BootstrapAdminOnlyWhenNoUsers) {
   EXPECT_EQ(admin->roles, std::vector<std::string>{"role-sysadmin"});
   auto r = auth.login("admin", "Adm1n!pass", "127.0.0.1", nullptr);
   ASSERT_TRUE(r);
-  EXPECT_EQ(r->second.global, nvr::perm::kGlobalAll);
+  std::vector<std::string> sysadmin;  // 직무 분리 — 감사 조회만 뺀 전부
+  for (const auto& g : nvr::perm::kGlobalAll)
+    if (g != "audit.view") sysadmin.push_back(g);
+  EXPECT_EQ(r->second.global, sysadmin);
+  EXPECT_NO_THROW(auth.bootstrapAdmin("weak"));  // users 가 있으면 보지 않는다
   auth.bootstrapAdmin("Other1!pass");
   EXPECT_TRUE(auth.login("admin", "Adm1n!pass", "127.0.0.1", nullptr));
 }

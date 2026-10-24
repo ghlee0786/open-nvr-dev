@@ -109,4 +109,16 @@ class LayoutRepo {
   Database& db_;
 };
 
+// settings(복제 대상) — 값은 JSON 문자열 열이다.
+class SettingsRepo {
+ public:
+  explicit SettingsRepo(Database& db) : db_(db) {}
+  // 없거나 JSON 이 아니면 nullopt
+  std::optional<nlohmann::json> get(const std::string& key);
+  void put(const std::string& key, const nlohmann::json& value);
+
+ private:
+  Database& db_;
+};
+
 }  // namespace nvr::server::db
