@@ -1,0 +1,102 @@
+#pragma once
+// 카메라 추가 마법사(S8 검색 · S9 기능 조사)의 순수 로직 — 서버 응답 해석 · 등록 여부 · 비고 · 조사 단계 표시 · 프로파일 ·
+// 권고 · 기능 요약 · 등록 본문. 위젯과 네트워크를 모르므로 시험에서 그대로 부른다.
+//   검색: POST /api/v1/discovery/scan → GET /api/v1/discovery/{scan_id} {"state","devices":[…]}
+//   조사: POST /api/v1/discovery/probe {host, port | onvif_url, username, password} → 카메라 열 이름 그대로 + "steps"
+//   등록: POST /api/v1/cameras(조사 결과를 그대로 싣는다 — 서버는 다시 조사하지 않는다)
+#include <optional>
+#include <utility>
+#include <vector>
+
+#include <QString>
+#include <QStringList>
+#include <nlohmann/json.hpp>
+
+namespace nvr::client::screens::discovery {
+
+constexpr int kScanTimeoutMs = 3000;  // 자동 검색 시간(서버 기본과 같다)
+constexpr int kMaxRange = 256;        // IP 범위 한 번에 조사할 최대 주소 수
+constexpr int kTimeWarnMs = 2000;     // 카메라 시각 오차가 이보다 크면 권고
+constexpr double kGopWarnSec = 2.0;   // I-frame 간격이 이보다 길면 권고
+constexpr int kStepCount = 10;
+
+// 비고 종류 — 색과 함께 글자 앞 기호(⚠ ✕)로도 가른다
+enum class NoteKind { New, Warn, Bad, Info, Registered };
+
+// 결과 표 한 줄
+struct Found {
+  QString key;  // 같은 카메라를 한 줄로 모으는 열쇠: EPR 주소, 없으면 host:port
+  QString host;
+  int port = 80;
+  QString onvif_url;  // device_service 주소(카메라가 알린 XAddr 또는 host:port 로 만든 것)
+  QString endpoint_ref;
+  QString vendor, model, mac;
+  QStringList profiles;  // S · T · G · M
+  QString scopes;        // 사람이 읽는 Scopes("name/… · location/…")
+  QString name;          // Scopes 의 name — 등록 이름 제안
+  QString camera_id;     // 이미 등록된 카메라면 그 id
+  NoteKind kind = NoteKind::New;
+  QString note;
+  nlohmann::json probe;  // 직접 입력 · IP 범위로 조사한 결과(자동 검색 줄은 null)
+};
+
+QString hostPort(const Found& f);
+// 등록되지 않았고 응답한 것만 고를 수 있다
+bool selectable(const Found& f);
+
+// GET /discovery/{id} 의 devices → 결과 줄. 비고는 아직 정하지 않는다(markRegistered · noteFor).
+std::vector<Found> parseScan(const nlohmann::json& body);
+// 직접 입력 · IP 범위 — 조사 결과로 한 줄을 만든다. reached = 카메라가 HTTP 로 응답했는가.
+Found fromProbe(const QString& host, int port, const nlohmann::json& probe);
+bool reached(const nlohmann::json& probe);
+
+// GET /cameras 로 등록 여부를 정한다: EPR 이 같거나 host · 포트가 같으면 등록됨(서버가 이미 정한 camera_id 는 그대로)
+void markRegistered(std::vector<Found>& rows, const nlohmann::json& cameras);
+// 비고(S8-05) — 등록됨 · 응답 없음 · 시각 오차 · Profile S 만 · 멀티 센서 · 신규
+void noteFor(Found& f, const nlohmann::json& cameras);
+// rows 에 f 를 더한다(같은 key 면 바꾼다)
+void mergeFound(std::vector<Found>& rows, Found f);
+
+// "10.0.50.1" ~ "10.0.50.254" → 주소 목록. 잘못된 주소 · 거꾸로 · kMaxRange 초과면 nullopt.
+std::optional<QStringList> expandRange(const QString& from, const QString& to);
+
+// ---- 조사(S9) ----
+
+// 등록 전 조사는 한 번의 요청으로 끝나 단계별 진행 · 걸린 ms 가 오지 않는다 — 결과가 오기 전 칸은 모두 Waiting.
+enum class StepMark { Ok, Fail, Waiting, Skipped };
+QString markText(StepMark m);  // ✓ ✕ · —
+QString stepName(int index);   // 0 → "시각" … 9 → "녹화G"
+std::vector<StepMark> stepMarks(const nlohmann::json& probe);
+QString stepError(const nlohmann::json& probe, int index);
+
+// 장치 단계가 인증으로 실패했는가(HTTP 401 · NotAuthorized)
+bool authFailed(const nlohmann::json& probe);
+
+struct Profile {
+  QString token, codec;
+  int width = 0, height = 0;
+  double fps = 0;
+  int kbps = 0;
+  int gov = 0;
+  bool usable = true;  // MJPEG 은 사다리 제외
+};
+std::vector<Profile> profiles(const nlohmann::json& probe);
+QString resolution(const Profile& p);
+QString gopText(const Profile& p);  // "60 (3.0초)"
+// 녹화 · 라이브 자동 선택(서버가 고른 record_profile · live_profile)
+std::pair<QString, QString> autoProfiles(const nlohmann::json& probe);
+
+// 권고(S9-04) — 해당 없으면 빈 글자
+QString gopAdvice(const Profile& record);         // "60 (3.0초) → 20 (1초)"
+QString timeAdvice(const nlohmann::json& probe);  // "+2.4초"
+
+// 기능 요약(S9-05) — (이름, 값)
+std::vector<std::pair<QString, QString>> features(const nlohmann::json& probe);
+
+// 등록 이름 제안: Scopes name → 제조사 모델 → host
+QString cameraName(const Found& f);
+// POST /cameras 본문. 조사가 없거나(배치만) 실패했으면 접속 정보만 싣는다(조사는 카메라 설정에서 다시 한다).
+nlohmann::json cameraBody(const Found& f, const QString& user, const QString& password, const QString& record,
+                          const QString& live);
+
+}  // namespace nvr::client::screens::discovery

@@ -1,0 +1,367 @@
+#include "screens/discovery/discovery_logic.h"
+
+#include <cmath>
+#include <cstdlib>
+
+#include <QHostAddress>
+#include <QUrl>
+
+#include "common/json_util.h"
+
+namespace nvr::client::screens::discovery {
+
+using nlohmann::json;
+
+namespace {
+
+QString str(const json& j, const char* key) {
+  if (!j.is_object()) return {};
+  auto it = j.find(key);
+  return it != j.end() && it->is_string() ? qs(it->get<std::string>()) : QString();
+}
+
+int num(const json& j, const char* key, int fallback = 0) {
+  if (!j.is_object()) return fallback;
+  auto it = j.find(key);
+  return it != j.end() && it->is_number() ? it->get<int>() : fallback;
+}
+
+QStringList strings(const json& j) {
+  QStringList out;
+  if (j.is_array())
+    for (const auto& v : j)
+      if (v.is_string()) out << qs(v.get<std::string>());
+  return out;
+}
+
+const json& at(const json& j, std::initializer_list<const char*> path) {
+  static const json kNull;
+  const json* cur = &j;
+  for (const char* k : path) {
+    if (!cur->is_object() || !cur->contains(k)) return kNull;
+    cur = &(*cur)[k];
+  }
+  return *cur;
+}
+
+// onvif://www.onvif.org/<kind>/<값> 들 중 name · location → "name/… · location/…", 그리고 name 값
+QString readableScopes(const QStringList& scopes, QString* name) {
+  QStringList out;
+  for (const QString& s : scopes) {
+    const QString base = QStringLiteral("onvif://www.onvif.org/");
+    if (!s.startsWith(base)) continue;
+    const QString rest = s.mid(base.size());
+    const QString kind = rest.section(QLatin1Char('/'), 0, 0);
+    if (kind != QLatin1String("name") && kind != QLatin1String("location")) continue;
+    const QString value = QUrl::fromPercentEncoding(rest.section(QLatin1Char('/'), 1).toUtf8());
+    if (kind == QLatin1String("name") && name && name->isEmpty()) *name = value;
+    out << kind + QLatin1Char('/') + value;
+  }
+  return out.join(QStringLiteral(" · "));
+}
+
+const json& steps(const json& probe) { return at(probe, {"steps"}); }
+
+QString stepStatus(const json& probe, int index) {
+  const json& s = steps(probe);
+  return s.is_array() && index < static_cast<int>(s.size()) ? str(s[index], "status") : QString();
+}
+
+// 오차를 사람이 읽게: 1분이 넘으면 분, 아니면 0.1초
+QString offsetText(qint64 ms) {
+  const QString sign = ms < 0 ? QStringLiteral("−") : QStringLiteral("+");
+  const qint64 a = std::llabs(ms);
+  if (a >= 60'000) return sign + QStringLiteral("%1분").arg(a / 60'000);
+  return sign + QStringLiteral("%1초").arg(a / 1000.0, 0, 'f', 1);
+}
+
+QString findCameraName(const json& cameras, const QString& id) {
+  if (cameras.is_array())
+    for (const auto& c : cameras)
+      if (str(c, "id") == id) return str(c, "name");
+  return {};
+}
+
+}  // namespace
+
+QString hostPort(const Found& f) { return QStringLiteral("%1:%2").arg(f.host).arg(f.port); }
+
+bool selectable(const Found& f) { return f.kind != NoteKind::Registered && f.kind != NoteKind::Bad; }
+
+std::vector<Found> parseScan(const json& body) {
+  std::vector<Found> out;
+  const json& devices = at(body, {"devices"});
+  if (!devices.is_array()) return out;
+  for (const auto& d : devices) {
+    Found f;
+    f.host = str(d, "ip");
+    f.endpoint_ref = str(d, "endpoint_ref");
+    // 카메라가 알린 주소 중 응답한 IP 와 같은 것을 먼저 — 다른 망 주소를 함께 알리는 카메라가 있다
+    const QStringList xaddrs = strings(at(d, {"xaddrs"}));
+    for (const QString& x : xaddrs) {
+      const QUrl u(x);
+      if (!u.isValid() || !u.scheme().startsWith(QLatin1String("http"))) continue;
+      if (f.onvif_url.isEmpty() || u.host() == f.host) {
+        f.onvif_url = x;
+        f.port = u.port(80);
+        if (u.host() == f.host) break;
+      }
+    }
+    f.model = str(d, "hardware");
+    f.profiles = strings(at(d, {"profiles"}));
+    f.scopes = readableScopes(strings(at(d, {"scopes"})), &f.name);
+    if (f.name.isEmpty()) f.name = str(d, "name");
+    f.camera_id = str(d, "camera_id");
+    f.key = f.endpoint_ref.isEmpty() ? hostPort(f) : f.endpoint_ref;
+    if (f.onvif_url.isEmpty()) f.onvif_url = QStringLiteral("http://%1/onvif/device_service").arg(hostPort(f));
+    out.push_back(std::move(f));
+  }
+  return out;
+}
+
+bool reached(const json& probe) {
+  const json& s = steps(probe);
+  if (!s.is_array()) return false;
+  for (const auto& step : s) {
+    if (str(step, "status") == QLatin1String("ok")) return true;
+    // SOAP 오류 글자는 HTTP 응답을 받았으면 "HTTP <코드>" 로 시작한다 — 연결 실패 · 시간 초과는 그렇지 않다
+    if (str(step, "error").startsWith(QLatin1String("HTTP "))) return true;
+  }
+  return false;
+}
+
+Found fromProbe(const QString& host, int port, const json& probe) {
+  Found f;
+  f.host = host;
+  f.port = port;
+  f.probe = probe;
+  f.onvif_url = str(at(probe, {"services"}), "device");
+  if (f.onvif_url.isEmpty()) f.onvif_url = QStringLiteral("http://%1/onvif/device_service").arg(hostPort(f));
+  f.vendor = str(probe, "vendor");
+  f.model = str(probe, "model");
+  f.mac = str(probe, "mac").toUpper();
+  f.profiles = strings(at(probe, {"onvif_profiles"}));
+  f.scopes = readableScopes(strings(at(probe, {"capabilities", "device", "scopes"})), &f.name);
+  f.key = hostPort(f);
+  return f;
+}
+
+void markRegistered(std::vector<Found>& rows, const json& cameras) {
+  if (!cameras.is_array()) return;
+  for (Found& f : rows) {
+    if (!f.camera_id.isEmpty()) continue;
+    for (const auto& c : cameras) {
+      const QString ep = str(c, "endpoint_ref");
+      if ((!f.endpoint_ref.isEmpty() && ep == f.endpoint_ref) ||
+          (str(c, "host") == f.host && num(c, "http_port", 80) == f.port)) {
+        f.camera_id = str(c, "id");
+        break;
+      }
+    }
+  }
+}
+
+void noteFor(Found& f, const json& cameras) {
+  auto set = [&f](NoteKind k, const QString& text) {
+    f.kind = k;
+    f.note = text;
+  };
+  if (!f.camera_id.isEmpty()) {
+    const QString name = findCameraName(cameras, f.camera_id);
+    return set(NoteKind::Registered, name.isEmpty() ? QStringLiteral("등록됨") : QStringLiteral("등록됨 · ") + name);
+  }
+  if (!f.probe.is_null()) {
+    if (!reached(f.probe)) return set(NoteKind::Bad, QStringLiteral("✕ 응답 없음"));
+    if (authFailed(f.probe)) return set(NoteKind::Warn, QStringLiteral("⚠ 계정 확인 필요"));
+    const json& off = at(f.probe, {"time_offset_ms"});
+    if (off.is_number() && std::llabs(off.get<qint64>()) > kTimeWarnMs)
+      return set(NoteKind::Warn, QStringLiteral("⚠ 시각 ") + offsetText(off.get<qint64>()));
+    const json& sources = at(f.probe, {"capabilities", "io", "video_sources"});
+    if (sources.is_array() && sources.size() > 1)
+      return set(NoteKind::Info, QStringLiteral("멀티 센서 %1채널").arg(sources.size()));
+  }
+  if (f.profiles == QStringList{QStringLiteral("S")}) return set(NoteKind::Info, QStringLiteral("Profile S 만"));
+  set(NoteKind::New, QStringLiteral("신규"));
+}
+
+void mergeFound(std::vector<Found>& rows, Found f) {
+  for (Found& r : rows)
+    if (r.key == f.key || (r.host == f.host && r.port == f.port)) {
+      // 자동 검색이 준 EPR · 등록 여부는 직접 조사한 줄에도 남긴다(같은 카메라로 알아보는 열쇠)
+      if (f.endpoint_ref.isEmpty()) f.endpoint_ref = r.endpoint_ref;
+      if (f.camera_id.isEmpty()) f.camera_id = r.camera_id;
+      if (f.scopes.isEmpty()) f.scopes = r.scopes;
+      if (f.name.isEmpty()) f.name = r.name;
+      r = std::move(f);
+      return;
+    }
+  rows.push_back(std::move(f));
+}
+
+std::optional<QStringList> expandRange(const QString& from, const QString& to) {
+  bool ok_a = false, ok_b = false;
+  const QHostAddress a(from.trimmed()), b(to.trimmed());
+  const quint32 lo = a.toIPv4Address(&ok_a), hi = b.toIPv4Address(&ok_b);
+  if (!ok_a || !ok_b || hi < lo || hi - lo >= static_cast<quint32>(kMaxRange)) return std::nullopt;
+  QStringList out;
+  for (quint32 v = lo; v <= hi; ++v) out << QHostAddress(v).toString();
+  return out;
+}
+
+QString markText(StepMark m) {
+  switch (m) {
+    case StepMark::Ok: return QStringLiteral("✓");
+    case StepMark::Fail: return QStringLiteral("✕");
+    case StepMark::Skipped: return QStringLiteral("—");
+    case StepMark::Waiting: break;
+  }
+  return QStringLiteral("·");
+}
+
+QString stepName(int index) {
+  static const QStringList names = {QStringLiteral("시각"), QStringLiteral("장치"),   QStringLiteral("서비스"),
+                                    QStringLiteral("미디어"), QStringLiteral("인코더"), QStringLiteral("PTZ"),
+                                    QStringLiteral("영상"), QStringLiteral("이벤트"), QStringLiteral("IO"),
+                                    QStringLiteral("녹화G")};
+  return index >= 0 && index < names.size() ? names[index] : QString();
+}
+
+std::vector<StepMark> stepMarks(const json& probe) {
+  std::vector<StepMark> out;
+  for (int i = 0; i < kStepCount; ++i) {
+    const QString s = stepStatus(probe, i);
+    if (s == QLatin1String("ok"))
+      out.push_back(StepMark::Ok);
+    else if (s == QLatin1String("failed"))
+      out.push_back(StepMark::Fail);
+    else if (s == QLatin1String("skipped"))
+      out.push_back(StepMark::Skipped);
+    else
+      out.push_back(StepMark::Waiting);
+  }
+  return out;
+}
+
+QString stepError(const json& probe, int index) {
+  const json& s = steps(probe);
+  return s.is_array() && index < static_cast<int>(s.size()) ? str(s[index], "error") : QString();
+}
+
+bool authFailed(const json& probe) {
+  if (stepStatus(probe, 1) != QLatin1String("failed")) return false;
+  const QString e = stepError(probe, 1);
+  return e.startsWith(QLatin1String("HTTP 401")) || e.contains(QLatin1String("NotAuthorized"), Qt::CaseInsensitive);
+}
+
+std::vector<Profile> profiles(const json& probe) {
+  std::vector<Profile> out;
+  const json& list = at(probe, {"media_profiles"});
+  if (!list.is_array()) return out;
+  for (const auto& m : list) {
+    Profile p;
+    p.token = str(m, "token");
+    const QString codec = str(m, "codec").toLower();
+    p.codec = codec == QLatin1String("h264")   ? QStringLiteral("H.264")
+              : codec == QLatin1String("h265") ? QStringLiteral("H.265")
+                                               : codec.toUpper();
+    p.width = num(m, "width");
+    p.height = num(m, "height");
+    p.fps = m.is_object() && m.contains("fps") && m["fps"].is_number() ? m["fps"].get<double>() : 0;
+    p.kbps = num(m, "bitrate_kbps");
+    p.gov = num(m, "gov");
+    p.usable = codec != QLatin1String("mjpeg") && codec != QLatin1String("jpeg");
+    out.push_back(p);
+  }
+  return out;
+}
+
+QString resolution(const Profile& p) { return QStringLiteral("%1×%2").arg(p.width).arg(p.height); }
+
+QString gopText(const Profile& p) {
+  if (p.gov <= 0) return QStringLiteral("—");
+  if (p.fps <= 0) return QString::number(p.gov);
+  return QStringLiteral("%1 (%2초)").arg(p.gov).arg(p.gov / p.fps, 0, 'f', 1);
+}
+
+std::pair<QString, QString> autoProfiles(const json& probe) { return {str(probe, "record_profile"), str(probe, "live_profile")}; }
+
+QString gopAdvice(const Profile& record) {
+  if (record.gov <= 0 || record.fps <= 0 || record.gov / record.fps <= kGopWarnSec) return {};
+  const int target = static_cast<int>(std::lround(record.fps));
+  return QStringLiteral("%1 → %2 (1초)").arg(gopText(record)).arg(target);
+}
+
+QString timeAdvice(const json& probe) {
+  const json& off = at(probe, {"time_offset_ms"});
+  if (!off.is_number() || std::llabs(off.get<qint64>()) <= kTimeWarnMs) return {};
+  return offsetText(off.get<qint64>());
+}
+
+std::vector<std::pair<QString, QString>> features(const json& probe) {
+  std::vector<std::pair<QString, QString>> out;
+  if (!probe.is_object() || !probe.contains("steps")) return out;
+  const auto has = [&](std::initializer_list<const char*> path) { return !at(probe, path).is_null(); };
+  const auto count = [&](std::initializer_list<const char*> path) {
+    const json& j = at(probe, path);
+    return j.is_array() ? static_cast<int>(j.size()) : 0;
+  };
+  const auto flag = [&](std::initializer_list<const char*> path) {
+    const json& j = at(probe, path);
+    return j.is_boolean() && j.get<bool>();
+  };
+  QString device = (str(probe, "vendor") + QLatin1Char(' ') + str(probe, "model")).trimmed();
+  if (!str(probe, "firmware").isEmpty()) device += QStringLiteral(" · FW ") + str(probe, "firmware");
+  out.emplace_back(QStringLiteral("장치"), device.isEmpty() ? QStringLiteral("—") : device);
+  out.emplace_back(QStringLiteral("S/N"), str(probe, "serial").isEmpty() ? QStringLiteral("—") : str(probe, "serial"));
+  const QStringList prof = strings(at(probe, {"onvif_profiles"}));
+  out.emplace_back(QStringLiteral("Profile"), prof.isEmpty() ? QStringLiteral("—") : prof.join(QStringLiteral(" · ")));
+  if (has({"capabilities", "ptz"}))
+    out.emplace_back(QStringLiteral("PTZ"), flag({"capabilities", "ptz", "supported"})
+                                                ? QStringLiteral("있음 · 프리셋 %1").arg(count({"capabilities", "ptz", "presets"}))
+                                                : QStringLiteral("없음"));
+  if (has({"capabilities", "audio"}))
+    out.emplace_back(QStringLiteral("오디오"), flag({"capabilities", "audio", "supported"})
+                                                   ? QStringLiteral("입력 %1 · 녹음 잠금").arg(count({"capabilities", "audio", "sources"}))
+                                                   : QStringLiteral("없음"));
+  if (has({"capabilities", "io"}))
+    out.emplace_back(QStringLiteral("IO"), QStringLiteral("입력 %1 · 릴레이 %2")
+                                               .arg(count({"capabilities", "io", "digital_inputs"}))
+                                               .arg(count({"capabilities", "io", "relay_outputs"})));
+  if (has({"capabilities", "events"}))
+    out.emplace_back(QStringLiteral("이벤트"), QStringLiteral("토픽 %1").arg(count({"capabilities", "events", "topics"})));
+  if (has({"capabilities", "recording"}))
+    out.emplace_back(QStringLiteral("엣지 녹화"), flag({"capabilities", "recording", "edge_backfill"})
+                                                      ? QStringLiteral("✓ 백필 가능")
+                                                      : QStringLiteral("없음"));
+  if (has({"capabilities", "events"}))
+    out.emplace_back(QStringLiteral("메타데이터"),
+                     flag({"capabilities", "events", "analytics"}) ? QStringLiteral("분석 이벤트 있음") : QStringLiteral("없음"));
+  return out;
+}
+
+QString cameraName(const Found& f) {
+  if (!f.name.isEmpty()) return f.name;
+  const QString vm = (f.vendor + QLatin1Char(' ') + f.model).trimmed();
+  return vm.isEmpty() ? f.host : vm;
+}
+
+json cameraBody(const Found& f, const QString& user, const QString& password, const QString& record, const QString& live) {
+  json body = json::object();
+  const QString state = str(f.probe, "probe_state");
+  if (f.probe.is_object() && (state == QLatin1String("ok") || state == QLatin1String("partial"))) {
+    body = f.probe;
+    body.erase("steps");
+    if (!record.isEmpty()) body["record_profile"] = ss(record);
+    if (!live.isEmpty()) body["live_profile"] = ss(live);
+  }
+  body["name"] = ss(cameraName(f));
+  body["host"] = ss(f.host);
+  body["http_port"] = f.port;
+  body["onvif_url"] = ss(f.onvif_url);
+  if (!f.endpoint_ref.isEmpty()) body["endpoint_ref"] = ss(f.endpoint_ref);
+  if (!user.isEmpty()) body["username"] = ss(user);
+  if (!password.isEmpty()) body["password"] = ss(password);
+  return body;
+}
+
+}  // namespace nvr::client::screens::discovery
