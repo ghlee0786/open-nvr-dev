@@ -60,13 +60,15 @@ json statsJson(const rtsp::RtspClient::Stats& s) {
 struct CameraSessionManager::Target {
   bool enabled = false, record = false;
   std::string record_url, live_url, username, password;
+  std::vector<std::string> profile_urls;  // media_profiles 순서 — stream 2 이상(스트림 사다리의 다른 단계)
   bool tcp = true;
   json cache;  // cameras.rtsp_cache = {"record":{…},"live":{…}}
 };
 
 struct CameraSessionManager::Channel {
   explicit Channel(asio::io_context& io) : retry_timer(io), linger_timer(io) {}
-  const char* name() const { return stream == 0 ? "record" : "live"; }
+  // rtsp_cache · 로그 · diagnostics 의 채널 이름. 사다리의 다른 단계(stream 2 이상)는 "live<stream>".
+  std::string name() const { return stream == 0 ? "record" : stream == 1 ? "live" : "live" + std::to_string(stream); }
 
   std::string camera_id;
   int stream = 0;
@@ -150,6 +152,7 @@ std::vector<std::pair<std::string, CameraSessionManager::Target>> CameraSessionM
     // 라이브 프로파일이 없으면 녹화와 같은 것(PRD R5.2 프로파일 자동 선택)
     t.live_url = uri(c.live_profile);
     if (t.live_url.empty()) t.live_url = t.record_url;
+    for (const auto& p : c.media_profiles) t.profile_urls.push_back(p.rtsp_uri);
     t.username = c.username;
     if (opts_.secrets) {
       if (auto enc = repo.passwordEnc(c.id)) {
@@ -179,7 +182,12 @@ std::shared_ptr<CameraSessionManager::Channel> CameraSessionManager::channelLock
 
 // 주소 · 계정 · 전송 방식이 바뀌었으면 reopen 을 세운다(applyLocked 가 닫고 다시 연다).
 void CameraSessionManager::configureLocked(Channel& ch, const Target& t) {
-  const std::string& url = ch.stream == 0 ? t.record_url : t.live_url;
+  // stream 번호 ↔ 프로파일은 스트림 사다리(live/ladder.h)와 같다: 0 녹화 · 1 라이브 · 2+i = media_profiles[i].
+  const size_t extra = static_cast<size_t>(std::max(0, ch.stream - 2));
+  const std::string url = ch.stream == 0   ? t.record_url
+                          : ch.stream == 1 ? t.live_url
+                          : extra < t.profile_urls.size() ? t.profile_urls[extra]
+                                                          : std::string();
   const bool changed = ch.configured && (ch.url != url || ch.username != t.username || ch.password != t.password ||
                                          ch.tcp != t.tcp);
   if (!ch.configured || changed) {
@@ -405,7 +413,7 @@ void CameraSessionManager::finishClosing(std::vector<Closing> list) {
   }
 }
 
-void CameraSessionManager::saveCache(const std::string& camera_id, const char* channel, const json& cache) {
+void CameraSessionManager::saveCache(const std::string& camera_id, const std::string& channel, const json& cache) {
   // 녹화 · 라이브 채널은 URL 이 달라 SDP · control 도 다르므로 rtsp_cache 를 채널 이름으로 나눠 둔다.
   std::lock_guard lk(cache_mu_);
   try {
@@ -424,9 +432,8 @@ void CameraSessionManager::saveCache(const std::string& camera_id, const char* c
 void CameraSessionManager::invalidateSdp(const std::string& camera_id) {
   {
     std::lock_guard lk(mu_);
-    for (int stream : {0, 1})
-      if (auto it = channels_.find({camera_id, stream}); it != channels_.end() && it->second->cache.is_object())
-        it->second->cache.erase("sdp");
+    for (auto& [key, ch] : channels_)
+      if (key.first == camera_id && ch->cache.is_object()) ch->cache.erase("sdp");
   }
   std::lock_guard lk(cache_mu_);
   try {
@@ -453,8 +460,8 @@ void CameraSessionManager::reconcile() {
       seen.insert(id);
       // 녹화 채널은 필요하면 만들고, 그 밖의 채널은 이미 있는 것(라이브 시청 중)만 설정을 고친다.
       if (t.record && recording_allowed_) channelLocked(id, 0);
-      for (int stream : {0, 1})
-        if (auto it = channels_.find({id, stream}); it != channels_.end()) configureLocked(*it->second, t);
+      for (auto& [key, ch] : channels_)
+        if (key.first == id) configureLocked(*ch, t);
     }
     for (auto& [key, ch] : channels_) {
       if (!seen.count(key.first)) ch->configured = ch->enabled = ch->record_wanted = false;
@@ -497,7 +504,6 @@ void CameraSessionManager::stop() {
 }
 
 void CameraSessionManager::acquireLive(const std::string& camera_id, int stream) {
-  stream = stream == 0 ? 0 : 1;
   auto targets = loadTargets(&camera_id);
   std::vector<Closing> to_close;
   {
@@ -514,7 +520,6 @@ void CameraSessionManager::acquireLive(const std::string& camera_id, int stream)
 }
 
 void CameraSessionManager::releaseLive(const std::string& camera_id, int stream) {
-  stream = stream == 0 ? 0 : 1;
   std::lock_guard lk(mu_);
   auto it = channels_.find({camera_id, stream});
   if (it == channels_.end() || it->second->refs == 0) return;
@@ -547,16 +552,13 @@ json CameraSessionManager::diagnostics(const std::string& camera_id) {
   std::lock_guard lk(mu_);
   json chans = json::object();
   bool any = false;
-  for (int stream : {0, 1}) {
-    const char* name = stream == 0 ? "record" : "live";
-    auto it = channels_.find({camera_id, stream});
-    if (it == channels_.end()) {
-      chans[name] = {{"state", "idle"}, {"attempts", json::array()}, {"stats", statsJson({})}};
-      continue;
-    }
+  for (const char* name : {"record", "live"})
+    chans[name] = {{"state", "idle"}, {"attempts", json::array()}, {"stats", statsJson({})}};
+  for (const auto& [key, chp] : channels_) {
+    if (key.first != camera_id) continue;
     any = true;
-    const auto& ch = *it->second;
-    chans[name] = {{"state", stateName(ch.state)},
+    const auto& ch = *chp;
+    chans[ch.name()] = {{"state", stateName(ch.state)},
                    {"attempts", json(ch.attempts)},
                    {"stats", statsJson(ch.client ? ch.client->stats() : ch.last_stats)}};
   }

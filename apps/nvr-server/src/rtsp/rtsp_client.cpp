@@ -625,7 +625,11 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
         return fail(Stage::Auth, "auth", statusText(m) + " — 자격 증명이 거절되었다");
       if (retry_stale) stale_retried_ = true;
       preemptive_ = false;
-      if (!takeChallenge(m)) return fail(Stage::Auth, "unsupported", "지원하는 인증 방식이 없다");
+      if (!takeChallenge(m)) {
+        // mediamtx 는 거절한 401 에 새 challenge 를 싣지 않는다 — 선제 인증이었으면 인증 없이 다시 물어 challenge 부터 받는다.
+        if (!retry_preemptive) return fail(Stage::Auth, "unsupported", "지원하는 인증 방식이 없다");
+        auth_.clear();
+      }
       sendDescribe();
       // 거절 뒤 연결을 닫는 서버(mediamtx 등)는 nonce 도 연결마다 새로 만든다 → 새 연결에서 challenge 부터 다시 받는다.
       if (retry_preemptive)

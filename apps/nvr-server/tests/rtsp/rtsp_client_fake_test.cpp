@@ -438,6 +438,33 @@ TEST_P(RtspClientStaleNonce, RetriesOnce) {
 INSTANTIATE_TEST_SUITE_P(Close, RtspClientStaleNonce, ::testing::Bool(),
                          [](const auto& info) { return info.param ? std::string("closes") : std::string("keeps"); });
 
+// mediamtx 처럼 틀린 Authorization 에는 WWW-Authenticate 없는 401 을 주고 연결을 닫는 서버. 캐시 nonce 로 다시 연결해도
+// "지원하는 인증 방식이 없다" 로 멈추지 않고 새 연결에서 challenge 부터 다시 받는다.
+TEST(RtspClientFake, RejectedPreemptiveWithoutChallengeStartsOver) {
+  FakeServer server([](const RtspMessage& m, int conn) -> Reply {
+    if (m.method == "TEARDOWN") return {response(m, "200 OK")};
+    const std::string nonce = "n" + std::to_string(conn);
+    const std::string auth = m.header("Authorization");
+    if (auth.empty())
+      return {response(m, "401 Unauthorized", "WWW-Authenticate: Digest realm=\"fake\", nonce=\"" + nonce + "\"\r\n")};
+    if (auth.find("nonce=\"" + nonce + "\"") == std::string::npos) return {response(m, "401 Unauthorized"), true};
+    return basicScript(m, "60");
+  });
+  RtspOptions o;
+  o.url = server.url();
+  o.username = "u";
+  o.password = "p";
+  o.rtp_timeout_ms = 20000;
+  o.cache = {{"auth", {{"scheme", "digest"}, {"realm", "fake"}, {"nonce", "old"}, {"opaque", ""}, {"algorithm", "MD5"}}},
+             {"sdp", kSdp}};
+  Client c(o);
+  ASSERT_TRUE(c.waitStage(Stage::Play, 10s));
+  auto log = server.log();
+  ASSERT_FALSE(log.empty());
+  EXPECT_EQ(log.front(), "0 DESCRIBE nonce=old");
+  EXPECT_EQ(log.back(), "1 PLAY nonce=n1 session=abc");
+}
+
 // 오디오 SETUP 은 비디오 SETUP 응답(Session)을 받은 뒤에, 그 Session 을 달고 나간다. PLAY 는 오디오 SETUP 응답을 기다리지
 // 않고 연달아 나간다(R3.4-2). SETUP 응답을 늦춰 그사이 온 요청을 " early" 로 본다.
 TEST(RtspClientFake, AudioSetupWaitsForVideoSessionThenPipelinesPlay) {
