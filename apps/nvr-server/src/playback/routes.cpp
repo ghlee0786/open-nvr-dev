@@ -1,7 +1,5 @@
 #include "playback/routes.h"
 
-#include <sqlite3.h>
-
 #include <algorithm>
 #include <charconv>
 #include <chrono>
@@ -57,18 +55,6 @@ std::optional<int> timeOfDay(const std::string& s) {
   return h * 3600 + m * 60 + sec;
 }
 
-// R2.3 스키마는 계약이므로 RecIndex 에 없는 읽기 질의는 같은 연결(FULLMUTEX)로 직접 한다.
-std::vector<std::string> column(nvr::store::RecIndex& index, const char* sql, const std::string& arg = {}) {
-  std::vector<std::string> out;
-  sqlite3_stmt* st = nullptr;
-  if (sqlite3_prepare_v2(index.handle(), sql, -1, &st, nullptr) != SQLITE_OK) return out;
-  if (!arg.empty()) sqlite3_bind_text(st, 1, arg.c_str(), static_cast<int>(arg.size()), SQLITE_TRANSIENT);
-  while (sqlite3_step(st) == SQLITE_ROW)
-    if (auto t = sqlite3_column_text(st, 0)) out.emplace_back(reinterpret_cast<const char*>(t));
-  sqlite3_finalize(st);
-  return out;
-}
-
 void timeline(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, const Request& req, Response& res,
               const auth::Principal& p) {
   const auto cams = csv(req.get_param_value("cameras"));
@@ -92,7 +78,7 @@ void timeline(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, con
         else
           spans.push_back({b, e, s.kind});
       }
-      for (const auto& [ts, type, id, sev] : index.eventMarks(cam, lo, *to)) events.push_back({ts, type, id, sev});
+      for (const auto& [ts, type, id, sev] : index.events().marks(cam, lo, *to)) events.push_back({ts, type, id, sev});
     }
     out.push_back({{"id", cam}, {"spans", spans}, {"events", events}});
   }
@@ -113,8 +99,9 @@ void calendar(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, con
     return api::sendError(res, 403, "forbidden", "이 카메라의 재생 권한이 없다");
   const int64_t floor = perms.playbackFloorUs(p, cam, nvr::nowUs());
   json days = json::object();
-  for (const auto& [key, v] : index.calendar(cam, y, m, *tz)) {
-    bool rec = v.first;
+  auto counts = index.events().calendar(cam, y, m, *tz);
+  for (const auto& [key, has_rec] : index.calendar(cam, y, m, *tz)) {
+    bool rec = has_rec;
     namespace chr = std::chrono;
     const chr::year_month_day ymd{chr::year{y}, chr::month{static_cast<unsigned>(m)},
                                   chr::day{static_cast<unsigned>(std::stoi(key.substr(8)))}};
@@ -122,14 +109,15 @@ void calendar(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, con
                        int64_t{*tz} * 60'000'000;
     // 재생 제한 이전은 녹화가 없는 것으로 보인다. 걸친 날은 하한 뒤에 녹화가 있는지 다시 본다.
     if (rec && ds < floor) rec = ds + kDayUs > floor && !index.spans(cam, 0, floor + 1, ds + kDayUs - 1).empty();
-    days[key] = {{"rec", rec}, {"events", v.second}};
+    days[key] = {{"rec", rec}, {"events", counts[key]}};
   }
   api::sendJson(res, 200, {{"days", days}});
 }
 
 void events(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, const Request& req, Response& res,
             const auth::Principal& p) {
-  nvr::store::RecIndex::EventQuery q;
+  auto& store = index.events();
+  nvr::store::EventIndex::Query q;
   const auto from = param<int64_t>(req, "from", int64_t{0});
   const auto to = param<int64_t>(req, "to", std::numeric_limits<int64_t>::max());
   const auto limit = param<int>(req, "limit", 100);
@@ -161,7 +149,7 @@ void events(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, const
   }
 
   const auto asked = csv(req.get_param_value("cameras"));
-  const auto candidates = asked.empty() ? column(index, "SELECT DISTINCT camera_id FROM events") : asked;
+  const auto candidates = asked.empty() ? store.cameras() : asked;
   for (const auto& cam : candidates)
     if (perms.cameraPerms(p, cam) & perm::EVENT) q.cameras.push_back(cam);
   if (q.cameras.empty()) {
@@ -169,7 +157,7 @@ void events(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, const
     return api::sendJson(res, 200, {{"events", json::array()}, {"next_cursor", ""}});
   }
   try {
-    auto [list, next] = index.searchEvents(q);
+    auto [list, next] = store.search(q);
     api::sendJson(res, 200, {{"events", list}, {"next_cursor", next}});
   } catch (const std::invalid_argument&) {
     api::sendError(res, 400, "bad_request", "cursor 가 틀렸다");
@@ -179,11 +167,12 @@ void events(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, const
 void ack(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, const Request& req, Response& res,
          const auth::Principal& p) {
   const std::string id = req.path_params.at("id");
-  const auto cam = column(index, "SELECT camera_id FROM events WHERE id=?", id);
-  if (cam.empty()) return api::sendError(res, 404, "not_found", "이벤트가 없다");
-  if (!(perms.cameraPerms(p, cam[0]) & perm::EVENT))
+  auto& store = index.events();
+  const auto ev = store.byId(id);
+  if (!ev) return api::sendError(res, 404, "not_found", "이벤트가 없다");
+  if (!(perms.cameraPerms(p, ev->camera_id) & perm::EVENT))
     return api::sendError(res, 403, "forbidden", "이 카메라의 이벤트 권한이 없다");
-  index.ackEvent(id, p.username, nvr::nowUs());
+  store.ack(id, p.username, nvr::nowUs());
   api::sendJson(res, 200, {{"ok", true}});
 }
 

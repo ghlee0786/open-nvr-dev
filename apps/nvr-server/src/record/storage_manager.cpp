@@ -6,8 +6,6 @@
 #include <string>
 #include <vector>
 
-#include <sqlite3.h>
-
 #include "db/repos.h"
 #include "nvrcore/log.h"
 #include "record/paths.h"
@@ -20,30 +18,6 @@ namespace store = nvr::store;
 namespace {
 
 constexpr int64_t kDayUs = 86'400LL * 1'000'000;
-
-// RecIndex 에 볼륨 목록 조회가 없어 읽기 전용 질의를 직접 한다.
-std::vector<store::VolumeRow> volumeRows(store::RecIndex& index) {
-  std::vector<store::VolumeRow> out;
-  sqlite3_stmt* st = nullptr;
-  if (sqlite3_prepare_v2(index.handle(), "SELECT id,path,role,max_use_pct,reserve_gb FROM volumes", -1, &st, nullptr) !=
-      SQLITE_OK)
-    return out;
-  while (sqlite3_step(st) == SQLITE_ROW) {
-    store::VolumeRow v;
-    v.id = sqlite3_column_int64(st, 0);
-    auto text = [&](int i) {
-      const auto* p = sqlite3_column_text(st, i);
-      return p ? std::string(reinterpret_cast<const char*>(p)) : std::string();
-    };
-    v.path = text(1);
-    v.role = text(2);
-    v.max_use_pct = sqlite3_column_type(st, 3) == SQLITE_NULL ? 95 : sqlite3_column_int(st, 3);
-    v.reserve_gb = sqlite3_column_type(st, 4) == SQLITE_NULL ? 20 : sqlite3_column_int(st, 4);
-    out.push_back(std::move(v));
-  }
-  sqlite3_finalize(st);
-  return out;
-}
 
 bool overLimit(const store::VolumeRow& v) {
   std::error_code ec;
@@ -65,6 +39,8 @@ void StorageManager::enforce(int64_t now_us) {
   for (const auto& f : files) ++key_users[f.key_id];
 
   auto erase = [&](const store::FileRow& f, const char* reason) {
+    // 파일을 지우는 도중에 죽어도 다음 시작의 reconcile 이 deleting 행을 마저 지운다.
+    index_.markDeleting(f.id);
     std::error_code ec;
     fs::remove(fromUtf8(f.path), ec);
     index_.deleteFile(f.id);
@@ -98,7 +74,7 @@ void StorageManager::enforce(int64_t now_us) {
   }
 
   // ② 볼륨 사용률 — 가장 오래된 파일부터 하나씩 지우며 다시 잰다.
-  for (const auto& v : volumeRows(index_)) {
+  for (const auto& v : index_.volumes()) {
     std::vector<store::FileRow> cand;
     for (const auto& f : kept)
       if (f.volume_id == v.id && deletable(f)) cand.push_back(f);

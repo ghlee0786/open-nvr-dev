@@ -1,13 +1,11 @@
 #include "playback/synth.h"
 
-#include <sqlite3.h>
-
-#include <stdexcept>
 #include <vector>
 
 #include "nvrcore/time.h"
 #include "nvrcore/uuid.h"
 #include "nvrstore/block.h"
+#include "nvrstore/file_id_allocator.h"
 
 namespace nvr::test {
 
@@ -50,24 +48,18 @@ SynthRecording SynthStore::write(const std::string& camera_id, int64_t start_us,
   const std::string day = nvr::dayOf(start_us);
   auto key = keys_->getOrCreate(camera_id, day, 1);
 
-  store::FileRow row;
-  row.camera_id = camera_id;
-  row.volume_id = volume_id_;
-  row.key_id = key.key_id;
-  row.start_us = start_us;
-  const int64_t file_id = index_->createFile(row);
-  // 경로는 file_id 로 정해지므로 행을 만든 뒤에 채운다(Recorder 가 아닌 시험이라 직접 고친다).
+  const int64_t file_id = static_cast<int64_t>(store::FileIdAllocator(*index_).next());
   const auto path = store::recFilePath(volume_, camera_id, day, static_cast<uint64_t>(file_id));
   std::filesystem::create_directories(path.parent_path());
-  {
-    sqlite3_stmt* st = nullptr;
-    sqlite3_prepare_v2(index_->handle(), "UPDATE rec_files SET path=? WHERE id=?", -1, &st, nullptr);
-    const std::string p = utf8(path);
-    sqlite3_bind_text(st, 1, p.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int64(st, 2, file_id);
-    if (sqlite3_step(st) != SQLITE_DONE) throw std::runtime_error("synth: 경로를 고치지 못했다");
-    sqlite3_finalize(st);
-  }
+  store::FileRow row;
+  row.id = file_id;
+  row.camera_id = camera_id;
+  row.volume_id = volume_id_;
+  row.path = utf8(path);
+  row.key_id = key.key_id;
+  row.day = day;
+  row.start_us = start_us;
+  index_->createFile(row);
 
   store::FileHeaderInfo hdr;
   hdr.camera = *nvr::Uuid::parse(camera_id);
