@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<title>Open NVR Server</title>
+<defs>
+<linearGradient id="g-tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1B2D4A"/><stop offset="1" stop-color="#0A1220"/></linearGradient>
+</defs>
+<rect x="8" y="8" width="240" height="240" rx="56" fill="url(#g-tile)"/>
+<rect x="9.5" y="9.5" width="237" height="237" rx="54.5" fill="none" stroke="#FFFFFF" stroke-opacity=".10" stroke-width="3"/>
+<rect x="36" y="40" width="140" height="40" rx="10" fill="#4D9BFF"/>
+<rect x="36" y="92" width="140" height="40" rx="10" fill="#4D9BFF"/>
+<rect x="36" y="144" width="140" height="40" rx="10" fill="#4D9BFF"/>
+<rect x="54" y="55" width="54" height="10" rx="5" fill="#0A1220"/>
+<rect x="54" y="107" width="54" height="10" rx="5" fill="#0A1220"/>
+<rect x="54" y="159" width="54" height="10" rx="5" fill="#0A1220"/>
+<circle cx="156" cy="60" r="7" fill="#36D399"/>
+<circle cx="156" cy="112" r="7" fill="#36D399"/>
+<circle cx="182" cy="182" r="52" fill="#111D31"/>
+<circle cx="182" cy="182" r="42" fill="#4D9BFF"/>
+<circle cx="182" cy="182" r="18" fill="#0A1220"/>
+<circle cx="175" cy="175" r="6" fill="#EAF2FF"/>
+</svg>

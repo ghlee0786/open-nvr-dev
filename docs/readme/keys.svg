@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 478" width="880" height="478" class="root" role="img" aria-labelledby="t d">
+<title id="t">키 계층</title>
+<desc id="d">KWK 가 KEK 를, KEK 가 DEK 를 감싸고 DEK 에서 파일 키를 파생해 프레임 레코드를 ARIA-256-GCM 으로 암호화한다. 재생은 서버 안에서 복호화해 TLS 로 보내고, DEK 와 파일 키는 서버 프로세스 밖으로 나가지 않는다.</desc>
+<style>
+.root{--bg:#ffffff;--panel:#f6f8fa;--ink:#1f2328;--ink2:#59636e;--line:#d0d7de;--rec:#cf222e;--live:#0969da;--ctrl:#8250df;--ok:#1a7f37;--warn:#bc4c00;--ext:#afb8c1;--arc:#6e7781;--tile:#24292f;--tileink:#f0f6fc}
+@media (prefers-color-scheme: dark){.root{--bg:#0d1117;--panel:#161b22;--ink:#e6edf3;--ink2:#9198a1;--line:#3d444d;--rec:#ff7b72;--live:#58a6ff;--ctrl:#d2a8ff;--ok:#3fb950;--warn:#f0883e;--ext:#6e7681;--arc:#a5afba;--tile:#2d333b;--tileink:#e6edf3}}
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif;font-size:13px;fill:var(--ink)}
+.h{font-size:17px;font-weight:700}.h2{font-size:15px;font-weight:700}.b{font-weight:600}.s{font-size:12px;fill:var(--ink2)}
+.cr{fill:var(--rec)}.cl{fill:var(--live)}.cc{fill:var(--ctrl)}.co{fill:var(--ok)}.cw{fill:var(--warn)}.tk{fill:var(--tileink);font-size:12px}
+.card{fill:var(--bg);stroke:var(--line)}
+.col{fill:var(--panel);stroke:var(--line)}
+.box{fill:var(--panel);stroke:var(--line);stroke-width:1.2}
+.nb{fill:var(--bg);stroke:var(--ink2);stroke-width:1.2}
+.dash{stroke-dasharray:5 4}
+.tile{fill:var(--tile)}
+.e-rec{fill:none;stroke:var(--rec);stroke-width:2}
+.e-live{fill:none;stroke:var(--live);stroke-width:2}
+.e-ctrl{fill:none;stroke:var(--ctrl);stroke-width:1.6;stroke-dasharray:5 4}
+.e-arc{fill:none;stroke:var(--arc);stroke-width:1.6}
+.e-ink{fill:none;stroke:var(--ink2);stroke-width:1.4}
+.grid{stroke:var(--line);stroke-width:1}
+.f-rec{fill:var(--rec)}.f-live{fill:var(--live)}.f-ctrl{fill:var(--ctrl)}.f-ok{fill:var(--ok)}.f-warn{fill:var(--warn)}.f-ext{fill:var(--ext)}.f-arc{fill:var(--arc)}.f-ink{fill:var(--ink)}
+.off{fill:none;stroke:var(--line);stroke-width:1.2}
+.base{opacity:.3}
+.pulse{animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+@media (prefers-reduced-motion: reduce){.mv{display:none}.base{opacity:1}.pulse,.hl,.ifr{animation:none}}
+</style>
+<defs>
+<marker id="m-rec" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-rec"/></marker>
+<marker id="m-live" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-live"/></marker>
+<marker id="m-ctrl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-ctrl"/></marker>
+<marker id="m-arc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-arc"/></marker>
+<marker id="m-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-ink"/></marker>
+</defs>
+<rect class="card" x="1" y="1" width="878" height="476" rx="12"/>
+<text x="24" y="34" class="h">키 계층 — DEK 는 서버 밖으로 나가지 않는다</text>
+<text x="24" y="56" class="s">저장 보호(kcrypto)와 전송 보호(TLS)는 키를 나누지 않는다 — 재생은 서버가 복호화한 뒤 TLS 로 다시 보호한다</text>
+<rect x="16" y="70" width="584" height="368" rx="10" style="fill:none;stroke:var(--ink2);stroke-width:1.5"/>
+<text x="32" y="92" class="b">nvr-server 프로세스 (녹화 노드)</text>
+<rect x="32" y="102" width="296" height="292" rx="8" style="fill:none;stroke:var(--rec);stroke-width:1.5;stroke-dasharray:6 4"/>
+<text x="44" y="120" class="s" style="fill:var(--rec)">kcrypto — 암호 모듈 경계 (KCMVP 검증 기준 구조)</text>
+<rect class="box" x="48" y="132" width="268" height="44" rx="6"/>
+<text x="60" y="151" class="b">KWK</text>
+<text x="60" y="168" class="s">DPAPI(머신) · systemd-creds</text>
+<rect class="box" x="48" y="200" width="268" height="44" rx="6"/>
+<text x="60" y="219" class="b">KEK · 256bit</text>
+<text x="60" y="236" class="s">노드마다 따로 · 노드 사이 복사 없음</text>
+<rect class="box" x="48" y="268" width="268" height="44" rx="6"/>
+<text x="60" y="287" class="b">DEK</text>
+<text x="60" y="304" class="s">카메라 × UTC 날짜 · keys.db</text>
+<rect class="box" x="48" y="336" width="268" height="44" rx="6"/>
+<text x="60" y="355" class="b">파일 키</text>
+<text x="60" y="372" class="s">KBKDF(DEK, 헤더 salt) · 모듈 밖으로 안 나감</text>
+<path class="e-ctrl" d="M90,176 L90,196" marker-end="url(#m-ctrl)"/>
+<text x="102" y="192" class="s" style="fill:var(--ctrl)">감쌈(GCM)</text>
+<path class="e-ctrl" d="M90,244 L90,264" marker-end="url(#m-ctrl)"/>
+<text x="102" y="260" class="s" style="fill:var(--ctrl)">감쌈(GCM · AAD 에 카메라 · 날짜)</text>
+<path class="e-ctrl" d="M90,312 L90,332" marker-end="url(#m-ctrl)"/>
+<text x="102" y="328" class="s" style="fill:var(--ctrl)">파생(KBKDF)</text>
+<rect class="box" x="360" y="132" width="222" height="44" rx="6" style="stroke:var(--live)"/>
+<text x="372" y="151" class="b">라이브 AU</text>
+<text x="372" y="168" class="s">카메라에서 받은 그대로</text>
+<rect class="box" x="360" y="200" width="222" height="44" rx="6" style="stroke:var(--live)"/>
+<text x="372" y="219" class="b">TLS 1.2 이상 · 7081</text>
+<text x="372" y="236" class="s">ARIA-GCM 우선 · nvrtls(OpenSSL 3)</text>
+<rect class="box" x="360" y="268" width="222" height="44" rx="6" style="stroke:var(--rec)"/>
+<text x="372" y="287" class="b">재생 · 내보내기</text>
+<text x="372" y="304" class="s">kcrypto 로 서버 안에서 복호화</text>
+<rect class="box" x="360" y="336" width="222" height="44" rx="6" style="stroke:var(--rec)"/>
+<text x="372" y="355" class="b">.nvb 볼륨 (디스크)</text>
+<text x="372" y="372" class="s">레코드마다 AEAD · ARIA-256-GCM</text>
+<path class="e-rec" d="M316,358 L358,358" marker-end="url(#m-rec)"/>
+<path class="e-rec" d="M470,336 L470,314" marker-end="url(#m-rec)"/>
+<path class="e-rec" d="M470,268 L470,246" marker-end="url(#m-rec)"/>
+<path class="e-live" d="M470,176 L470,198" marker-end="url(#m-live)"/>
+<rect class="box" x="640" y="190" width="216" height="64" rx="8" style="stroke:var(--live)"/>
+<text x="652" y="210" class="b">nvr-client</text>
+<text x="652" y="228" class="s">TLS 해제 → 디코딩 → 표시</text>
+<text x="652" y="246" class="s" style="fill:var(--ok)">녹화 키를 받지 않는다</text>
+<path class="e-live" d="M582,222 L638,222" marker-end="url(#m-live)"/>
+<text x="611" y="214" class="s" text-anchor="middle" style="fill:var(--live)">AU</text>
+<path d="M182,394 L182,418 L592,418" style="fill:none;stroke:var(--rec);stroke-width:1.5;stroke-dasharray:3 4"/>
+<path d="M594,408 L610,428 M610,408 L594,428" class="pulse" style="stroke:var(--rec);stroke-width:3"/>
+<text x="620" y="412" class="b" style="fill:var(--rec)">DEK · 파일 키 반출 차단</text>
+<text x="620" y="430" class="s">프로세스 밖으로 나가지 않는다</text>
+<text x="24" y="462" class="s">파기 = 그날의 DEK 삭제 → 그날 영상은 복호화할 수 없다 · 키 백업 · 에스크로만 노드 밖으로 나가는 키 자료</text>
+<g class="mv">
+<circle r="3.5" class="f-ctrl"><animateMotion dur="1.2s" begin="-0.8s" repeatCount="indefinite" path="M90,176 L90,198"/></circle>
+<circle r="3.5" class="f-ctrl"><animateMotion dur="1.2s" begin="-0.4s" repeatCount="indefinite" path="M90,244 L90,266"/></circle>
+<circle r="3.5" class="f-ctrl"><animateMotion dur="1.2s" repeatCount="indefinite" path="M90,312 L90,334"/></circle>
+<circle r="4" class="f-rec"><animateMotion dur="1.0s" repeatCount="indefinite" path="M316,358 L360,358"/></circle>
+<circle r="4" class="f-rec"><animateMotion dur="0.9s" repeatCount="indefinite" path="M470,336 L470,312"/></circle>
+<circle r="4" class="f-rec"><animateMotion dur="0.9s" repeatCount="indefinite" path="M470,268 L470,244"/></circle>
+<circle r="4" class="f-live"><animateMotion dur="0.9s" repeatCount="indefinite" path="M470,176 L470,200"/></circle>
+<circle r="4" class="f-live"><animateMotion dur="1.0s" repeatCount="indefinite" path="M582,222 L640,222"/></circle>
+<circle r="4" class="f-live"><animateMotion dur="1.0s" begin="-0.5s" repeatCount="indefinite" path="M582,222 L640,222"/></circle>
+<circle r="5" class="f-rec"><animateMotion dur="4s" repeatCount="indefinite" path="M182,394 L182,418 L590,418" keyPoints="0;1;1" keyTimes="0;0.75;1" calcMode="linear"/><animate attributeName="opacity" dur="4s" repeatCount="indefinite" values="1;1;0;0" keyTimes="0;0.75;0.85;1"/></circle>
+</g>
+</svg>

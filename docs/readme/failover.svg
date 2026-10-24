@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 350" width="880" height="350" class="root" role="img" aria-labelledby="t d">
+<title id="t">장애 조치 타임라인</title>
+<desc id="d">Active 노드가 멈춘 뒤 임대 만료 5.5초, 임대 획득 0.3초, 승격 0.7초, 카메라 연결 0.6초, 첫 IDR 1초를 지나 약 8초 뒤 Standby 노드가 녹화를 다시 시작한다. 계산 범위 5.5~10.5초, 표기 약 8~10초.</desc>
+<style>
+.root{--bg:#ffffff;--panel:#f6f8fa;--ink:#1f2328;--ink2:#59636e;--line:#d0d7de;--rec:#cf222e;--live:#0969da;--ctrl:#8250df;--ok:#1a7f37;--warn:#bc4c00;--ext:#afb8c1;--arc:#6e7781;--tile:#24292f;--tileink:#f0f6fc}
+@media (prefers-color-scheme: dark){.root{--bg:#0d1117;--panel:#161b22;--ink:#e6edf3;--ink2:#9198a1;--line:#3d444d;--rec:#ff7b72;--live:#58a6ff;--ctrl:#d2a8ff;--ok:#3fb950;--warn:#f0883e;--ext:#6e7681;--arc:#a5afba;--tile:#2d333b;--tileink:#e6edf3}}
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif;font-size:13px;fill:var(--ink)}
+.h{font-size:17px;font-weight:700}.h2{font-size:15px;font-weight:700}.b{font-weight:600}.s{font-size:12px;fill:var(--ink2)}
+.cr{fill:var(--rec)}.cl{fill:var(--live)}.cc{fill:var(--ctrl)}.co{fill:var(--ok)}.cw{fill:var(--warn)}.tk{fill:var(--tileink);font-size:12px}
+.card{fill:var(--bg);stroke:var(--line)}
+.col{fill:var(--panel);stroke:var(--line)}
+.box{fill:var(--panel);stroke:var(--line);stroke-width:1.2}
+.nb{fill:var(--bg);stroke:var(--ink2);stroke-width:1.2}
+.dash{stroke-dasharray:5 4}
+.tile{fill:var(--tile)}
+.e-rec{fill:none;stroke:var(--rec);stroke-width:2}
+.e-live{fill:none;stroke:var(--live);stroke-width:2}
+.e-ctrl{fill:none;stroke:var(--ctrl);stroke-width:1.6;stroke-dasharray:5 4}
+.e-arc{fill:none;stroke:var(--arc);stroke-width:1.6}
+.e-ink{fill:none;stroke:var(--ink2);stroke-width:1.4}
+.grid{stroke:var(--line);stroke-width:1}
+.f-rec{fill:var(--rec)}.f-live{fill:var(--live)}.f-ctrl{fill:var(--ctrl)}.f-ok{fill:var(--ok)}.f-warn{fill:var(--warn)}.f-ext{fill:var(--ext)}.f-arc{fill:var(--arc)}.f-ink{fill:var(--ink)}
+.off{fill:none;stroke:var(--line);stroke-width:1.2}
+.base{opacity:.3}
+.pulse{animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+@media (prefers-reduced-motion: reduce){.mv{display:none}.base{opacity:1}.pulse,.hl,.ifr{animation:none}}
+</style>
+<defs>
+<marker id="m-rec" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-rec"/></marker>
+<marker id="m-live" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-live"/></marker>
+<marker id="m-ctrl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-ctrl"/></marker>
+<marker id="m-arc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-arc"/></marker>
+<marker id="m-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-ink"/></marker>
+</defs>
+<rect class="card" x="1" y="1" width="878" height="348" rx="12"/>
+<text x="24" y="34" class="h">장애 조치 타임라인 — 카메라 하나의 녹화 공백</text>
+<text x="24" y="56" class="s">공백 = T임대 + T획득 + T승격 + T연결 + T첫IDR · 0초 = Active 노드 장애</text>
+<line class="grid" x1="200.0" y1="80" x2="200.0" y2="230"/>
+<line class="grid" x1="248.0" y1="80" x2="248.0" y2="230"/>
+<text x="248.0" y="246" class="s" text-anchor="middle">0</text>
+<line class="grid" x1="296.0" y1="80" x2="296.0" y2="230"/>
+<line class="grid" x1="344.0" y1="80" x2="344.0" y2="230"/>
+<text x="344.0" y="246" class="s" text-anchor="middle">2</text>
+<line class="grid" x1="392.0" y1="80" x2="392.0" y2="230"/>
+<line class="grid" x1="440.0" y1="80" x2="440.0" y2="230"/>
+<text x="440.0" y="246" class="s" text-anchor="middle">4</text>
+<line class="grid" x1="488.0" y1="80" x2="488.0" y2="230"/>
+<line class="grid" x1="536.0" y1="80" x2="536.0" y2="230"/>
+<text x="536.0" y="246" class="s" text-anchor="middle">6</text>
+<line class="grid" x1="584.0" y1="80" x2="584.0" y2="230"/>
+<line class="grid" x1="632.0" y1="80" x2="632.0" y2="230"/>
+<text x="632.0" y="246" class="s" text-anchor="middle">8</text>
+<line class="grid" x1="680.0" y1="80" x2="680.0" y2="230"/>
+<line class="grid" x1="728.0" y1="80" x2="728.0" y2="230"/>
+<text x="728.0" y="246" class="s" text-anchor="middle">10</text>
+<line class="grid" x1="776.0" y1="80" x2="776.0" y2="230"/>
+<line class="grid" x1="824.0" y1="80" x2="824.0" y2="230"/>
+<text x="824.0" y="246" class="s" text-anchor="middle">12초</text>
+<text x="186" y="96" class="b" text-anchor="end">노드 A · Active</text>
+<text x="186" y="122" class="s" text-anchor="end">하트비트 실패</text>
+<text x="186" y="160" class="s" text-anchor="end">녹화 공백 구성</text>
+<text x="186" y="214" class="b" text-anchor="end">노드 B · 승격</text>
+<g class="base">
+<rect class="f-rec" x="200.0" y="82" width="48.0" height="20" rx="3"/>
+<rect class="f-ctrl" x="248.0" y="114" width="144.0" height="10" rx="3"/>
+<rect class="f-ext" x="248.0" y="142" width="264.0" height="28" rx="3" style="stroke:var(--bg);stroke-width:1"/>
+<rect class="f-live" x="512.0" y="142" width="14.4" height="28" rx="3" style="stroke:var(--bg);stroke-width:1"/>
+<rect class="f-warn" x="526.4" y="142" width="33.6" height="28" rx="3" style="stroke:var(--bg);stroke-width:1"/>
+<rect class="f-live" x="560.0" y="142" width="28.8" height="28" rx="3" style="stroke:var(--bg);stroke-width:1"/>
+<rect class="f-ext" x="588.8" y="142" width="48.0" height="28" rx="3" style="stroke:var(--bg);stroke-width:1"/>
+<rect class="f-rec" x="636.8" y="196" width="187.2" height="20" rx="3"/>
+</g>
+<g class="mv">
+<rect class="f-rec" x="200.0" y="82" width="0" height="20" rx="3"><animate attributeName="width" dur="10s" repeatCount="indefinite" values="0;0;48.0;48.0" keyTimes="0;0.0;0.0692;1"/></rect>
+<rect class="f-ctrl" x="248.0" y="114" width="0" height="10" rx="3"><animate attributeName="width" dur="10s" repeatCount="indefinite" values="0;0;144.0;144.0" keyTimes="0;0.0692;0.2769;1"/></rect>
+<rect class="f-ext" x="248.0" y="142" width="0" height="28" rx="3"><animate attributeName="width" dur="10s" repeatCount="indefinite" values="0;0;264.0;264.0" keyTimes="0;0.0692;0.45;1"/></rect>
+<rect class="f-live" x="512.0" y="142" width="0" height="28" rx="3"><animate attributeName="width" dur="10s" repeatCount="indefinite" values="0;0;14.4;14.4" keyTimes="0;0.45;0.4708;1"/></rect>
+<rect class="f-warn" x="526.4" y="142" width="0" height="28" rx="3"><animate attributeName="width" dur="10s" repeatCount="indefinite" values="0;0;33.6;33.6" keyTimes="0;0.4708;0.5192;1"/></rect>
+<rect class="f-live" x="560.0" y="142" width="0" height="28" rx="3"><animate attributeName="width" dur="10s" repeatCount="indefinite" values="0;0;28.8;28.8" keyTimes="0;0.5192;0.5608;1"/></rect>
+<rect class="f-ext" x="588.8" y="142" width="0" height="28" rx="3"><animate attributeName="width" dur="10s" repeatCount="indefinite" values="0;0;48.0;48.0" keyTimes="0;0.5608;0.63;1"/></rect>
+<rect class="f-rec" x="636.8" y="196" width="0" height="20" rx="3"><animate attributeName="width" dur="10s" repeatCount="indefinite" values="0;0;187.2;187.2" keyTimes="0;0.63;0.9;1"/></rect>
+<g><line x1="200.0" y1="76" x2="200.0" y2="226" style="stroke:var(--ink);stroke-width:2"/><animateTransform attributeName="transform" type="translate" dur="10s" repeatCount="indefinite" values="0 0;624.0 0;624.0 0" keyTimes="0;0.9;1"/></g>
+</g>
+<text x="380.0" y="161" class="b" text-anchor="middle">T임대 5.5</text>
+<text x="519.2" y="136" class="s" text-anchor="middle">T획득 0.3</text>
+<text x="574.4" y="136" class="s" text-anchor="middle">T연결 0.6</text>
+<text x="543.2" y="187" class="s" text-anchor="middle">T승격 0.7</text>
+<text x="396.8" y="123" class="s">3회 실패(3초)는 T임대 안에 겹친다</text>
+<text x="612.8" y="160" class="b" text-anchor="middle">IDR</text>
+<line x1="248.0" y1="72" x2="248.0" y2="226" style="stroke:var(--rec);stroke-width:1.5;stroke-dasharray:4 3"/>
+<text x="254.0" y="96" class="b" style="fill:var(--rec)">A 장애</text>
+<line x1="636.8" y1="72" x2="636.8" y2="226" style="stroke:var(--ok);stroke-width:1.5;stroke-dasharray:4 3"/>
+<text x="642.8" y="86" class="b" style="fill:var(--ok)">B 첫 IDR · 녹화 재개</text>
+<text x="642.8" y="104" class="s">보통 약 8초</text>
+<path d="M512.0,254 v8 H752.0 v-8" style="fill:none;stroke:var(--warn);stroke-width:1.5"/>
+<text x="632.0" y="280" class="b" text-anchor="middle" style="fill:var(--warn)">계산 5.5~10.5초 → 표기 약 8~10초</text>
+<text x="24" y="310" class="s">범위 — T임대 5~6(임대 5 + 여유 1) · T획득 0.05~0.55 · T승격 0.3~1 · T연결 0.1~1 · T첫IDR 0~2(GOP 2초)</text>
+<text x="24" y="332" class="s" style="fill:var(--ok)">이중 녹화 카메라 · 수동 전환 · 되돌림은 공백 0초. 클라이언트는 /auth/resume 으로 B 에서 같은 세션을 잇는다.</text>
+</svg>
