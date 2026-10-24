@@ -28,5 +28,6 @@ export LD_LIBRARY_PATH="$deps/ffmpeg/lib${qt:+:$qt/lib}${LD_LIBRARY_PATH:+:$LD_L
 export QT_QPA_PLATFORM=offscreen
 
 cmake -S . -B "$build_dir" -G Ninja "-DCMAKE_BUILD_TYPE=$config" "-DNVR_DEPS=$deps"
-cmake --build "$build_dir" --config "$config" --parallel
+# -k 0: 첫 오류에서 멈추지 않고 실패한 대상을 모두 보인다(실패는 그대로 실패)
+cmake --build "$build_dir" --config "$config" --parallel -- -k 0
 ctest --test-dir "$build_dir" -C "$config" --output-on-failure --timeout 300
