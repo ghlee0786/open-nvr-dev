@@ -90,7 +90,9 @@ function validatePlan(plan, o) {
 // ── 합류(통합 브랜치에 하나씩) ────────────────────────────────────────────────
 async function runChecks(c) {
   if (!c.commands.length) return null;
-  return K.runAll(c.intWt, c.commands, { timeoutMs: c.checkTimeoutMs });
+  // 프로젝트 블록 serial_checks: true 면 다른 작업 · factory 의 검사와 겹치지 않게 하나씩(작업 검사와 같은 잠금)
+  const serial = /^(on|true|yes)$/i.test(K.yamlString(c.root, 'serial_checks') || '');
+  return K.runAll(c.intWt, c.commands, { timeoutMs: c.checkTimeoutMs, serialRoot: serial ? c.root : null });
 }
 async function mergeCard(c, card, task) {
   if (c.baselineP) await c.baselineP;   // 통합 worktree 에서 기준선 검사가 끝난 뒤에만 합친다

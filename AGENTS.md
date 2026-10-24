@@ -54,6 +54,8 @@ effort: "medium"
 verify_model: "claude-opus-5-5"
 verify_effort: "high"
 factory_verify: true
+# 검사(빌드 · ctest)는 한 번에 하나씩 — 16 GB PC 에서 여러 검사가 겹치면 메모리 부족 · 포트 충돌 · 시간 초과로 무관한 시험이 흔들린다
+serial_checks: true
 ```
 
 ## 프로젝트 규칙 (NVR)
