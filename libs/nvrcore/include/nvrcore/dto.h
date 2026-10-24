@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -156,8 +157,24 @@ void from_json(const nlohmann::json& j, LoginResponse& v);
 void to_json(nlohmann::json& j, const Event& v);
 void from_json(const nlohmann::json& j, Event& v);
 
-// {"error":{"code":…,"message":…}}
-nlohmann::json errorJson(const std::string& code, const std::string& message);
+// {"error":{"code":…,"message":…,"details":{…}}} — details 가 비었거나 null 이면 키를 넣지 않는다.
+nlohmann::json errorJson(const std::string& code, const std::string& message,
+                         const nlohmann::json& details = nullptr);
+
+// 오류 코드 표(REST · Media 공용, 이 목록이 유일하다). HTTP 상태가 없는 코드(Media 전용)도 들어 있다.
+inline constexpr std::string_view kErrorCodes[] = {
+    "bad_request",      "unsupported",          "weak_password",       "single_host_only",
+    "out_of_camera_subnet", "audio_forbidden_public", "unauthorized",  "invalid_credentials",
+    "reauth_required",  "account_locked",       "session_locked",      "account_disabled",
+    "account_expired",  "password_change_required", "forbidden",       "grant_exceeds_actor",
+    "self_change",      "self_approval",        "ip_not_allowed",      "mgmt_ip_not_registered",
+    "playback_limit",   "revoked",              "not_found",           "conflict",
+    "session_exists",   "session_budget",       "no_target_volume",    "sod_conflict",
+    "builtin",          "last_holder",          "self_lockout",        "oplog_truncated",
+    "payload_too_large", "rate_limited",        "stream_limit",        "camera_offline",
+    "crypto_error",     "not_active",           "audit_full",          "mgmt_readonly",
+    "node_fenced",      "replication_pending",  "timeout",             "internal"};
+bool isErrorCode(std::string_view code);
 
 }  // namespace nvr::dto
 

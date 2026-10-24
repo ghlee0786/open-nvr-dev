@@ -1,11 +1,14 @@
 #pragma once
-// REST 서버 틀(계약 5): httplib::Server 를 감싸 Bearer 인증 · 전역 권한 검사 · 오류 형식 · 쓰기 막기(WriteGuard)를 한곳에서 한다.
-// 라우트는 start 전에 등록한다.
+// REST 서버 틀: httplib::SSLServer(TLS 문맥은 TlsProvider)를 감싸 Bearer 인증 ·
+// 전역 권한 검사 · 오류 형식 · 요청 상한 · 쓰기 막기(WriteGuard)를 한곳에서 한다. 라우트는 start 전에 등록한다.
 #include <httplib.h>
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -14,16 +17,33 @@
 
 #include "auth/auth.h"
 
+namespace nvr::tls {
+class TlsProvider;
+}
+
 namespace nvr::server::api {
 
 void sendJson(httplib::Response& res, int status, const nlohmann::json& body);
-// {"error":{"code","message"}} — code: unauthorized 401 · forbidden 403 · not_found 404 · bad_request 400 ·
-// conflict 409 · playback_limit 403 · not_active 503 · internal 500
-void sendError(httplib::Response& res, int status, const std::string& code, const std::string& message);
+// {"error":{"code","message","details"?}} — code 는 오류 코드 표(nvr::dto::kErrorCodes)의 값만. 표 밖의 code 는
+// 프로그램 오류라 internal 로 바꿔 보낸다. details 는 코드마다 정해진 필드만(예: 413 {limit} · 429 {retry_after_s} ·
+// 423 account_locked {locked_until_us} · 504 {seq}).
+void sendError(httplib::Response& res, int status, const std::string& code, const std::string& message,
+               const nlohmann::json& details = nullptr);
+
+// REST 요청 상한.
+struct ApiLimits {
+  size_t payload_max = 1 << 20;   // 본문 1 MiB → 413 payload_too_large
+  size_t header_max = 16 << 10;   // 헤더 합 16 KiB → 431(본문 없음). 한 줄이 8 KiB 를 넘으면 httplib 이 먼저 400
+  int read_timeout_s = 30;        // 요청 줄 · 헤더 · 본문 읽기 → 408
+  int connections_per_ip = 64;    // IP 하나의 동시 연결(TLS) → 핸드셰이크 거절
+};
 
 class ApiServer {
  public:
-  explicit ApiServer(auth::AuthService& auth);
+  // tls 가 있으면 HTTPS, nullptr 이면 평문 — 평문은 NVR_INSECURE_DEV 빌드에서만 받는다(아니면 std::invalid_argument).
+  ApiServer(auth::AuthService& auth, std::shared_ptr<nvr::tls::TlsProvider> tls, ApiLimits limits = {});
+  // 옛 API — 프로세스 안 시험이 쓰는 평문 서버(요청 상한 · 오류 형식은 같다). 옛 API 어댑터를 정리할 때 지운다.
+  [[deprecated("ApiServer(auth, tls, limits) 를 쓴다")]] explicit ApiServer(auth::AuthService& auth);
   ~ApiServer();
   ApiServer(const ApiServer&) = delete;
   ApiServer& operator=(const ApiServer&) = delete;
@@ -35,19 +55,34 @@ class ApiServer {
                    std::function<void(const httplib::Request&, httplib::Response&)> h);
   // false 를 돌려주는 동안 /api/v1/auth/* · /api/v1/cluster/* 를 뺀 GET 외 요청을 503 not_active 로 거절한다.
   void setWriteGuard(std::function<bool()> is_active);
-  // 별도 스레드에서 연다. port 0 이면 OS 가 고른다.
+  // 별도 스레드에서 연다. port 0 이면 OS 가 고른다. TLS 문맥을 만들지 못했거나 열지 못하면 false.
   bool start(const std::string& host, uint16_t port);
   void stop();
   uint16_t port() const { return port_; }
+  bool tls() const { return tls_ != nullptr; }
 
   // 계약 밖 — "Authorization: Bearer <token>" 의 토큰(없으면 "")
   static std::string bearerToken(const httplib::Request& req);
 
+  // IP 별 동시 연결 수(TLS 세션이 살아 있는 동안 1)
+  struct ConnLimiter {
+    int max = 0;
+    std::mutex mu;
+    std::map<std::string, int> count;
+    bool acquire(const std::string& ip);
+    void release(const std::string& ip);
+  };
+
  private:
+  ApiServer(auth::AuthService& auth, std::shared_ptr<nvr::tls::TlsProvider> tls, ApiLimits limits, bool allow_plain);
   void add(const std::string& method, const std::string& pattern, httplib::Server::Handler h);
 
   auth::AuthService& auth_;
-  httplib::Server svr_;
+  std::shared_ptr<nvr::tls::TlsProvider> tls_;
+  ApiLimits limits_;
+  // SSL 세션이 해제될 때(ex_data 해제 콜백) 줄인다 — svr_ 보다 먼저 선언해 나중에 사라지게 한다.
+  ConnLimiter conns_;
+  std::unique_ptr<httplib::Server> svr_;
   std::mutex guard_mu_;
   std::function<bool()> guard_;
   std::thread thread_;

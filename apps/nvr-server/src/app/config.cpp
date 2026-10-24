@@ -26,8 +26,23 @@ Config loadConfig(const fs::path& file) {
     c.data_dir = path(j.value("data_dir", ""));
     if (c.data_dir.empty()) throw std::runtime_error("data_dir 가 필요하다");
     c.bind = j.value("bind", c.bind);
+    if (auto t = j.find("tls"); t != j.end() && t->is_object()) {
+      c.tls.enabled = t->value("enabled", c.tls.enabled);
+      c.tls.ca = path(t->value("ca", ""));
+      c.tls.allow_tls13 = t->value("allow_tls13", c.tls.allow_tls13);
+    }
+    if (!c.tls.enabled) {
+#ifdef NVR_INSECURE_DEV
+      c.api_port = 7080;
+#else
+      throw std::runtime_error("tls.enabled=false(평문 REST)는 개발 빌드(NVR_INSECURE_DEV)에서만 받는다");
+#endif
+    }
     c.api_port = j.value("api_port", c.api_port);
     c.media_port = j.value("media_port", c.media_port);
+    c.peer_port = j.value("peer_port", c.peer_port);
+    if (auto l = j.find("live"); l != j.end() && l->is_object())
+      c.live.gop_cache_max_ms = l->value("gop_cache_max_ms", c.live.gop_cache_max_ms);
     if (auto n = j.find("node"); n != j.end() && n->is_object()) {
       c.node_id = n->value("id", "");
       c.node_name = n->value("name", "");

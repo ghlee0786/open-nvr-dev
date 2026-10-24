@@ -1,5 +1,8 @@
 #include "nvrcore/dto.h"
 
+#include <algorithm>
+#include <iterator>
+
 namespace nvr::dto {
 
 using nlohmann::json;
@@ -263,8 +266,14 @@ void from_json(const json& j, User& v) {
   if (j.is_object()) get(j, "password", v.password);
 }
 
-json errorJson(const std::string& code, const std::string& message) {
-  return {{"error", {{"code", code}, {"message", message}}}};
+json errorJson(const std::string& code, const std::string& message, const json& details) {
+  json e{{"code", code}, {"message", message}};
+  if (!details.is_null() && !details.empty()) e["details"] = details;
+  return {{"error", std::move(e)}};
+}
+
+bool isErrorCode(std::string_view code) {
+  return std::find(std::begin(kErrorCodes), std::end(kErrorCodes), code) != std::end(kErrorCodes);
 }
 
 }  // namespace nvr::dto

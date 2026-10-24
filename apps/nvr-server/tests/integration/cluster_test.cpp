@@ -21,7 +21,7 @@ struct Witness {
 };
 
 std::string tcpUrl(uint16_t port) { return "tcp://127.0.0.1:" + std::to_string(port); }
-std::string httpUrl(uint16_t port) { return "http://127.0.0.1:" + std::to_string(port); }
+std::string httpsUrl(uint16_t port) { return "https://127.0.0.1:" + std::to_string(port); }
 
 class Failover : public ::testing::Test {
  protected:
@@ -31,9 +31,11 @@ class Failover : public ::testing::Test {
     const std::string witness = tcpUrl(witness_ ? witness_->port : nvr::test::allocatePort());
     const uint16_t pa = nvr::test::allocatePort(), pb = nvr::test::allocatePort();
     auto config = [&](const char* role, const char* node, uint16_t self, uint16_t peer) {
+      // 피어 REST 도 HTTPS 다 — 서로의 인증서를 시험 인증서(tls.ca)로 검증한다.
       return json{{"api_port", self},
+                  {"tls", {{"ca", nvr::test::utf8Path(testCert().cert)}}},
                   {"node", {{"id", node}, {"name", node}}},
-                  {"cluster", {{"role", role}, {"peers", {httpUrl(peer)}}, {"witness", witness}, {"secret", kSecret}}}};
+                  {"cluster", {{"role", role}, {"peers", {httpsUrl(peer)}}, {"witness", witness}, {"secret", kSecret}}}};
     };
     a_ = std::make_unique<ServerProcess>(tmp_.path() / "a", config("primary", "node-a", pa, pb));
     b_ = std::make_unique<ServerProcess>(tmp_.path() / "b", config("standby", "node-b", pb, pa));
