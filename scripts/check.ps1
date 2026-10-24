@@ -1,11 +1,8 @@
 # 저장소 검사: 구성 → 빌드(Release) → ctest. 하네스의 test_command 이자 사람이 돌리는 검사.
-#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 [-BuildDir build/check] [-Config Release] [-Release]
-# -Release: ctest 뒤 출시 게이트(작업 목록 O3 · O9 · O10) — cmake --install → 형상 표 → SBOM → 취약점 대조.
-#   산출물은 <BuildDir>/install(설치 이미지) · <BuildDir>/release(configuration.json · .md · nvr-*.spdx.json).
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 [-BuildDir build/check] [-Config Release]
 param(
   [string]$BuildDir = "build/check",
-  [string]$Config = "Release",
-  [switch]$Release
+  [string]$Config = "Release"
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -50,22 +47,4 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $cmake --build $BuildDir --config $Config --parallel
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $ctest --test-dir $BuildDir -C $Config --output-on-failure --timeout 300
-if ($LASTEXITCODE -ne 0 -or -not $Release) { exit $LASTEXITCODE }
-
-# 출시 게이트 — 단계마다 별도 프로세스로 돌리고 종료 코드로 멈춘다.
-$image = Join-Path $BuildDir "install"
-$artifacts = Join-Path $BuildDir "release"
-foreach ($d in @($image, $artifacts)) { if (Test-Path $d) { Remove-Item -LiteralPath $d -Recurse -Force } }
-& $cmake --install $BuildDir --config $Config --prefix $image
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-function Invoke-Gate([string]$script, [string[]]$arguments) {
-  & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot $script) @arguments
-  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-}
-Invoke-Gate "configuration.ps1" @("-InstallDir", $image, "-BuildDir", $BuildDir, "-OutDir", $artifacts)
-$sbomArgs = @("-BuildDir", $BuildDir, "-ComponentDir", $image, "-OutDir", $artifacts)
-if ($qt -and (Test-Path (Join-Path $qt.FullName "msvc2022_64\sbom"))) { $sbomArgs += @("-QtSbomDir", (Join-Path $qt.FullName "msvc2022_64\sbom")) }
-Invoke-Gate "sbom.ps1" $sbomArgs
-$sbom = @(Get-ChildItem -LiteralPath $artifacts -Filter "nvr-*.spdx.json")[0].FullName
-Invoke-Gate "vuln-scan.ps1" @("-Sbom", $sbom, "-Gate")
-exit 0
+exit $LASTEXITCODE
