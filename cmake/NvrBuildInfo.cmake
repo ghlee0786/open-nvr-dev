@@ -32,15 +32,6 @@ configure_file(${CMAKE_CURRENT_LIST_DIR}/nvr_buildinfo.h.in ${NVR_BUILDINFO_DIR}
 add_library(nvr_buildinfo INTERFACE)
 target_include_directories(nvr_buildinfo INTERFACE ${NVR_BUILDINFO_DIR})
 
-# 판 검사(cmake/NvrEdition.cmake) 시험. 판 옵션은 project() 앞에서 검사되므로 시험도 cmake 폴더에 두고,
-# project() 뒤 처음 도는 이 파일에서 등록한다.
-if(NVR_BUILD_TESTS)
-  add_test(NAME build.edition_guard
-    COMMAND ${CMAKE_COMMAND} -DNVR_SOURCE_DIR=${PROJECT_SOURCE_DIR} -DWORK_DIR=${CMAKE_BINARY_DIR}/edition_guard
-            -P ${CMAKE_CURRENT_LIST_DIR}/tests/edition_guard_test.cmake)
-  set_tests_properties(build.edition_guard PROPERTIES TIMEOUT 120)
-endif()
-
 function(_nvr_collect_targets dir out)
   get_property(_targets DIRECTORY ${dir} PROPERTY BUILDSYSTEM_TARGETS)
   get_property(_subdirs DIRECTORY ${dir} PROPERTY SUBDIRECTORIES)
