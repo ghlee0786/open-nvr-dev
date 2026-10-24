@@ -75,10 +75,10 @@ function Install-Archive([string]$name, [string]$url, [string]$sha256, [int]$str
 }
 
 # ---------------------------------------------------------------- vcpkg
-# builtin-baseline 커밋까지의 이력을 내용 없이(blob:none) 받는다 — 버전 제약이 있는 포트(예: openssl)는
-# vcpkg 가 과거 포트 트리를 git 에서 꺼내므로 얕은 복제로는 실패한다. 파일 내용은 필요할 때만 내려받는다.
+# builtin-baseline 커밋까지의 이력을 모두 받는다 — 버전 고정 포트(예: openssl override)는 vcpkg 가 과거 포트
+# 트리를 git 에서 꺼내므로 얕은 복제로는 실패하고, 내용 없는 복제(blob:none)는 구성 단계에서 네트워크를 다시 탄다.
 $vcpkgDir = Join-Path $Deps "vcpkg"
-$vcpkgStamp = "$vcpkgCommit+history"
+$vcpkgStamp = "$vcpkgCommit+full"
 if (Test-Stamp $vcpkgDir $vcpkgStamp) {
   Log "vcpkg 최신 — 건너뛴다"
 } else {
@@ -86,7 +86,7 @@ if (Test-Stamp $vcpkgDir $vcpkgStamp) {
   Log "vcpkg $vcpkgCommit 받기(이력 포함)"
   Invoke-Native git @("-C", $vcpkgDir, "init", "-q")
   Invoke-Native git @("-C", $vcpkgDir, "remote", "add", "origin", "https://github.com/microsoft/vcpkg.git")
-  Invoke-Native git @("-C", $vcpkgDir, "fetch", "-q", "--filter=blob:none", "origin", $vcpkgCommit)
+  Invoke-Native git @("-C", $vcpkgDir, "fetch", "-q", "origin", $vcpkgCommit)
   Invoke-Native git @("-C", $vcpkgDir, "checkout", "-q", "--force", "FETCH_HEAD")
   # 부트스트랩은 scripts/vcpkg-tool-metadata.txt 의 SHA512 로 vcpkg.exe 를 확인한다.
   Invoke-Native (Join-Path $vcpkgDir "bootstrap-vcpkg.bat") @("-disableMetrics")

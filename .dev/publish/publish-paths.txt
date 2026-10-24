@@ -17,9 +17,13 @@ tools/
 tests/
 assets/
 installer/
+deps/
 scripts/check.ps1
 scripts/check.sh
 scripts/ci/
+scripts/sbom.ps1
+scripts/vuln-scan.ps1
+scripts/configuration.ps1
 .github/
 docs/readme/
 docs/ci/README.md
@@ -27,6 +31,7 @@ docs/manual/
 
 # 허용된 폴더 안에 있어도 빼는 것
 !.harness/
+!tests/cert_classify/
 !PLAN.md
 !DECISIONS.md
 !BLOCKED.md

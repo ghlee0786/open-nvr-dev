@@ -67,7 +67,7 @@ try {
 
 # 5. 점검 — 빠진 개발 문서를 가리키는 곳 · 비밀처럼 보이는 것
 $patterns = @(
-  'docs/prds/', 'docs/designs/', 'docs/kcmvp/', 'docs/coordinations/', 'AGENTS\.md', 'CLAUDE\.md', '\.harness/',
+  'docs/prds/', 'docs/designs/', 'docs/kcmvp/', 'docs/cert/', 'docs/coordinations/', 'AGENTS\.md', 'CLAUDE\.md', '\.harness/',
   '-----BEGIN [A-Z ]*PRIVATE KEY-----', 'ghp_[A-Za-z0-9]{20,}', 'github_pat_[A-Za-z0-9_]{20,}', 'AKIA[0-9A-Z]{16}'
 )
 # 시험 자료(samples · expected)는 경로 문자열을 데이터로 담는다 — 문서 내용이 아니므로 참조 검사에서 뺀다
