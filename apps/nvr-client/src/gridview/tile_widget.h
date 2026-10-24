@@ -1,6 +1,6 @@
 #pragma once
-// 카메라 타일(S1-10 · T1–T9, 계약 13). VideoWidget 위에 상단(이름 · 지역 경로 · 상태 배지) /
-// 하단(OSD 시각 · SUB/MAIN · 해상도 · fps) / 가운데 안내 · 테두리를 덧그린다.
+// 카메라 타일(S1-10 ~ S1-13 · T0–T13, 계약 13). VideoWidget 위에 상단 띠(이름 · 잠김 · 상태 배지) /
+// 하단 칩(왼쪽 OSD 시각 · 오른쪽 스트림) / 가운데 안내 띠 · 테두리를 덧그린다. 모양은 Tile 캔버스를 따른다.
 // 마우스 · 드롭은 GridView 가 받는다(타일 전체가 마우스에 투명하다).
 #include <cstdint>
 #include <optional>
@@ -24,6 +24,11 @@ namespace nvr::client::gridview {
 struct TileFlags {
   bool has_camera = false, can_view = true, recording = false, selected = false, event = false,
        drop_target = false, decoder_overload = false;
+  bool not_recording = false, recording_gap = false;  // 서버 recording_state(T10 · T11)
+  bool critical = false;           // event 가 심각 알람(T3s)
+  bool awaiting_frame = false;     // Live 인데 첫 화면이 아직 없다(T0 의 "첫 I-frame 대기")
+  bool connect_timed_out = false;  // T0 이 kConnectTimeoutMs 를 넘었다 → T4
+  bool failover = false, locked = false;
 };
 
 // 상단 배지 하나 — 아이콘(없으면 빈 이름) + 글자. 색은 영상 고정색(두 테마 공통).
@@ -32,14 +37,22 @@ struct TileBadge {
   QColor icon_color, text_color;
 };
 
-// 표시 상태 집합. 빈 칸은 T2 · T9 만, 권한 없음(T6)이면 영상 상태(T1 · T4 · T5 · T7 · T8)는 없다.
+// 표시 상태 집합. 빈 칸은 T2 · T9 · T13 만, 권한 없음(T6)이면 영상 · 녹화 상태는 없다.
 std::set<TileState> tileStates(const LiveStatus& status, const TileFlags& flags);
+// property("tileState") 에 쓸 대표 상태 하나(겹치면 더 급한 것). 없으면 nullopt.
+std::optional<TileState> primaryTileState(const std::set<TileState>& states);
+// 이벤트 테두리를 지금 그리는가 — 처음 kEventBlinkMs 동안 1초 주기로 깜박이고 그 뒤로는 늘 켠다.
+bool eventBorderVisible(int64_t elapsed_us);
 
 class TileWidget : public QWidget {
   Q_OBJECT
  public:
-  // 이벤트 표시(T3)를 유지하는 시간
-  static constexpr int kEventShowMs = 10000;
+  // 이벤트(T3 · T3s) 테두리를 깜박이는 시간. 그 뒤로는 clearEvent 까지 유지한다.
+  static constexpr int kEventBlinkMs = 10000;
+  // 연결 중(T0)이 이보다 길면 끊김(T4)으로 본다
+  static constexpr int kConnectTimeoutMs = 10000;
+  // 이보다 좁으면 이름만 남기고(지역 경로 뺌) 배지는 기호만 그린다
+  static constexpr int kCompactWidth = 260;
 
   explicit TileWidget(QWidget* parent = nullptr);
 
@@ -58,10 +71,19 @@ class TileWidget : public QWidget {
 
   // 서버가 녹화 상태를 아직 알려 주지 않았으면 nullopt — "녹화 안 됨" 대신 "녹화 상태 모름"(중립)으로 보인다.
   void setRecording(std::optional<bool> recording);
+  // gap_since_us = 공백이 시작된 UTC μs(0 이면 지금). Gap 일 때만 쓴다.
+  void setRecordingState(RecordingState state, int64_t gap_since_us = 0);
+  RecordingState recordingState() const { return rec_; }
   void setSelected(bool selected);
   // T9. swap_hint 면 'Shift 교환' 도 안내한다(타일 끌기).
   void setDropTarget(bool on, bool swap_hint = false);
-  void flashEvent(const QString& type, int64_t ts_us);
+  // T3(critical 이면 T3s). clearEvent 까지 유지한다.
+  void flashEvent(const QString& type, int64_t ts_us, bool critical = false);
+  void clearEvent();
+  // T12 — 마지막 화면을 멈춰 두고 REC 자리는 "확인 중"
+  void setFailover(bool on);
+  // T13 — 표시는 그대로, 자물쇠만 더한다(조작을 막는 것은 GridView)
+  void setLocked(bool on);
   void setOverlayMode(video::OverlayMode mode);
 
   video::VideoWidget* video() const { return video_; }
@@ -69,10 +91,13 @@ class TileWidget : public QWidget {
   // 덧그리는 글(시험에서도 본다)
   QString titleText() const;    // 이름 · 지역 경로
   QString badgeText() const;    // 상단 오른쪽 상태 배지
-  QString streamText() const;   // 하단 OSD 시각 · SUB/MAIN · 해상도 · fps
-  QString messageText() const;  // 가운데 안내(빈 칸 · 연결 중 · T4 · T5 · T6 · T9)
-  QString messageIcon() const;  // 가운데 안내 앞 아이콘(오류면 x-circle-fill, 없으면 빈 이름)
+  QString osdText() const;      // 하단 왼쪽 OSD 시각(마지막 화면)
+  QString streamText() const;   // 하단 오른쪽 SUB/MAIN · 해상도 · fps
+  QString messageText() const;  // 가운데 안내(빈 칸 '+' · T0 · T4 · T5 · T6 · T8 · T9 · T12)
+  QString messageIcon() const;  // 가운데 안내 앞 아이콘(없으면 빈 이름)
   std::vector<TileBadge> badges() const;  // 상단 오른쪽 배지, 왼쪽부터 그리는 순서
+  // 이벤트 테두리를 지금 그리는가(깜박임의 켜진 쪽 · 유지 중)
+  bool eventBorderShown() const;
 
  protected:
   void paintEvent(QPaintEvent* event) override;
@@ -81,8 +106,8 @@ class TileWidget : public QWidget {
  private:
   friend class TileOverlay;
   LiveStatus status() const { return handle_ ? handle_->status() : LiveStatus{}; }
-  bool eventActive() const;
-  // 상단 · 하단 띠 높이(이름 · OSD 한 줄)
+  bool awaitingFrame() const;
+  // 상단 띠 높이(이름 한 줄 + 위아래 5px)
   int barHeight() const;
   void refresh();
 
@@ -91,13 +116,17 @@ class TileWidget : public QWidget {
   CameraLabel label_;
   QPointer<LiveHandle> handle_;
   QSize requested_px_;
-  std::optional<bool> recording_;
-  bool selected_ = false, drop_target_ = false, swap_hint_ = false, i_only_ = false;
+  RecordingState rec_ = RecordingState::Unknown;
+  int64_t gap_since_us_ = 0;
+  bool selected_ = false, drop_target_ = false, swap_hint_ = false, i_only_ = false, got_frame_ = false,
+       failover_ = false, locked_ = false;
   QString event_type_;
-  int64_t event_ts_us_ = 0, event_until_us_ = 0;
+  bool event_critical_ = false;
+  int64_t event_ts_us_ = 0, event_start_us_ = 0;  // event_start_us_ = monoUs, 0 이면 이벤트 없음
+  int64_t connect_since_us_ = 0;                  // T0 에 들어간 monoUs, 0 이면 연결 중 아님
   video::VideoWidget* video_;
   QWidget* overlay_;
-  QTimer tick_;  // OSD 시각 · 재시도 초 · 이벤트 만료를 1초마다 다시 그린다
+  QTimer tick_;  // OSD 시각 · 경과(ms · 초) · 깜박임을 다시 그린다
 };
 
 }  // namespace nvr::client::gridview
