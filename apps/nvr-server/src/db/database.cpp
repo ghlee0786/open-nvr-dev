@@ -437,7 +437,7 @@ int64_t Database::lastSeq() {
   auto r = query("SELECT MAX(seq) AS s FROM oplog");
   int64_t s = r[0]["s"].is_null() ? 0 : r[0]["s"].get<int64_t>();
   auto base = localGet(kBaseSeqKey);
-  return std::max(s, base.empty() ? int64_t{0} : std::stoll(base));
+  return std::max<int64_t>(s, base.empty() ? 0 : std::stoll(base));
 }
 
 int64_t Database::epoch() {

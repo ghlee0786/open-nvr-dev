@@ -65,7 +65,8 @@ class AppController : public QObject {
     int health_interval_ms = 2000;
   };
 
-  explicit AppController(Options options = {}, QObject* parent = nullptr);
+  // 기본 인자 `= {}` 는 두지 않는다 — GCC 는 바깥 클래스가 끝나기 전에 중첩 구조체의 기본 멤버 초기화를 쓰지 못한다
+  explicit AppController(Options options, QObject* parent = nullptr);
   ~AppController() override;
 
   // 메인 창을 띄우고 로그인한다. 실패하면 loginFailed — 다시 부르면 된다.

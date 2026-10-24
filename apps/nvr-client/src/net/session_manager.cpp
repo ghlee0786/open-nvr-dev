@@ -108,7 +108,7 @@ void SessionManager::clearSession() {
   user_.clear();
   login_urls_.clear();
   info_ = {};
-  url_ = {};
+  url_ = QUrl();
   rest_->setToken({});
   rounds_ = 0;
 }
