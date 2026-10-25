@@ -1,0 +1,189 @@
+#pragma once
+// 이벤트 규칙 — 설정 작업 공간의 페이지 "rules"(objectName S19). 와이어프레임 EventRules.dc.html.
+//   머리줄: 이벤트 규칙 · ? · 저장 상태 · [되돌리기] [시험 실행] [저장]
+//   왼쪽(S19-01): 규칙 목록(우선순위 기호 · 이름 · ● 사용/○ 꺼짐 · 요약) · 검색 · 카메라 거르기 · 고른 규칙 [선택 중지]
+//   가운데: 이름 · 사용 · 우선순위 → 트리거(S19-02, 하나라도) → 조건(S19-03, 카메라 범위 · 일정) → 동작(S19-04, 순서대로)
+//           · 시험 실행 결과(S19-05, 드라이런 — 아무것도 보내지 않음) · [규칙 삭제](S19-06)
+// 위험 동작(삭제 · 일괄 중지)은 영향 범위 + 사유 + 대상 이름 입력(DangerConfirm). 삭제 창에는 [끄기만] 을 함께 둔다.
+// 서버 판정: GET /api/v1/event-rules 가 404 · 405 · 501 이면 목록은 '서버 준비 중' 이고, 새 규칙 초안 · 시험 실행은 되지만
+// 저장은 '저장 실패 · 서버 준비 중' 으로 남는다(편집 유지). 403 이면 권한 없음 카드.
+// event.rule.manage 가 없으면 같은 화면을 읽기 전용으로 연다 — 입력 · 저장 · 삭제는 비활성 + 툴팁(숨기지 않음).
+#include <functional>
+
+#include <QList>
+#include <QPointer>
+#include <QString>
+#include <QWidget>
+#include <nlohmann/json.hpp>
+
+#include "net/rest_client.h"
+#include "screens/rules/rules_logic.h"
+
+class QCheckBox;
+class QComboBox;
+class QDialog;
+class QFrame;
+class QLabel;
+class QLineEdit;
+class QPushButton;
+class QTimeEdit;
+class QVBoxLayout;
+
+namespace nvr::client::net {
+class RestClient;
+class SessionManager;
+}  // namespace nvr::client::net
+
+namespace nvr::client::ui::kit {
+class ScreenState;
+}
+
+namespace nvr::client::screens::rules {
+
+class RulesPage : public QWidget {
+  Q_OBJECT
+ public:
+  struct Deps {
+    net::RestClient* rest = nullptr;
+    net::SessionManager* session = nullptr;  // event.rule.manage 권한 · 서버 전환. 없으면 편집 가능으로 본다.
+    std::function<qint64()> now;             // UTC μs(시험용, 비면 지금)
+  };
+
+  explicit RulesPage(Deps deps, QWidget* parent = nullptr);
+
+  void reload();
+  // 불러오기 전이면 불러온 뒤 고른다. 저장하지 않은 변경이 있으면 무시한다.
+  void openRule(const QString& id);
+  // 그 카메라가 범위에 드는 규칙만 보인다(빈 값 = 거르지 않음)
+  void setCameraFilter(const QString& camera);
+  void addRule();
+
+  const Rule& draft() const { return draft_; }
+  const QList<Rule>& rules() const { return rules_; }
+  QList<Rule> visibleRules() const;
+  bool hasDraft() const { return has_draft_; }
+  bool dirty() const;
+  bool readOnly() const;
+  bool serverPending() const { return server_pending_; }
+  QList<Issue> issues() const { return issues_; }
+
+  void save();
+  void revert();
+  void runTest();
+  QDialog* askDelete();
+  QDialog* askBulkStop();
+
+ signals:
+  void notice(const QString& text);
+
+ protected:
+  void showEvent(QShowEvent* event) override;
+
+ private:
+  QWidget* buildToolbar();
+  QWidget* buildBands();
+  QWidget* buildList(QWidget* parent);
+  QWidget* buildEditor(QWidget* parent);
+  QWidget* buildTriggerCard(QWidget* parent);
+  QWidget* buildConditionCard(QWidget* parent);
+  QWidget* buildActionCard(QWidget* parent);
+  QWidget* buildTestPanel(QWidget* parent);
+
+  void applyLoaded();
+  void selectRule(const QString& id);
+  void setDraft(const Rule& r, bool fresh);
+  void rebuildList();
+  void fillEditor();
+  void fillTriggers();
+  void fillScope();
+  void fillSchedule();
+  void fillActions();
+  void edited();  // 입력이 draft_ 를 바꾼 뒤
+  void refreshState();
+  void showIssues();
+  void stopRules(const QList<Rule>& targets, const QString& reason);
+  void deleteRule(const QString& reason);
+  void fail(const QString& head, const QString& reason, bool save);
+  void showToast(const QString& text);
+  qint64 now() const;
+
+  Deps deps_;
+  bool loaded_ = false;
+  bool saving_ = false;
+  bool switching_ = false;
+  bool server_pending_ = false;
+  bool filling_ = false;
+  int generation_ = 0;
+  int outstanding_ = 0;
+  net::ApiResult list_result_;  // GET /event-rules
+  nlohmann::json regions_, groups_, cameras_;
+  Directory dir_;
+  QList<Rule> rules_;
+  Rule base_, draft_;
+  bool has_draft_ = false;
+  QString want_;    // 불러온 뒤 고를 규칙
+  QString camera_;  // 카메라 거르기
+  QStringList checked_;
+  QString fail_reason_;
+  bool fail_save_ = false;  // 실패한 것이 저장이면 [다시 저장] 을 보인다(삭제 · 일괄 중지는 창에서 다시)
+  QList<Issue> issues_;
+
+  QLabel* status_ = nullptr;
+  QLabel* switching_label_ = nullptr;
+  QPushButton* revert_ = nullptr;
+  QPushButton* test_ = nullptr;
+  QPushButton* save_ = nullptr;
+  QFrame* fail_band_ = nullptr;
+  QLabel* fail_head_ = nullptr;
+  QLabel* fail_text_ = nullptr;
+  QPushButton* retry_ = nullptr;
+  QFrame* error_band_ = nullptr;
+  QLabel* error_text_ = nullptr;
+  QFrame* toast_ = nullptr;
+  QLabel* toast_text_ = nullptr;
+  ui::kit::ScreenState* state_ = nullptr;
+
+  QLabel* count_ = nullptr;
+  QPushButton* add_ = nullptr;
+  QLineEdit* search_ = nullptr;
+  QPushButton* camera_chip_ = nullptr;
+  QPushButton* bulk_ = nullptr;
+  ui::kit::ScreenState* list_state_ = nullptr;
+  QWidget* rows_ = nullptr;
+  QVBoxLayout* rows_box_ = nullptr;
+
+  QWidget* editor_ = nullptr;
+  QLabel* none_ = nullptr;
+  QLineEdit* name_ = nullptr;
+  QPushButton* on_ = nullptr;
+  QList<QPushButton*> prio_;
+  QVBoxLayout* triggers_box_ = nullptr;
+  QComboBox* trigger_pick_ = nullptr;
+  QPushButton* trigger_add_ = nullptr;
+  QVBoxLayout* scope_box_ = nullptr;
+  QComboBox* scope_pick_ = nullptr;
+  QPushButton* scope_add_ = nullptr;
+  QLabel* scope_text_ = nullptr;
+  QCheckBox* always_ = nullptr;
+  QList<QPushButton*> days_;
+  QTimeEdit* from_ = nullptr;
+  QTimeEdit* to_ = nullptr;
+  QLabel* schedule_text_ = nullptr;
+  QVBoxLayout* actions_box_ = nullptr;
+  QComboBox* action_pick_ = nullptr;
+  QPushButton* action_add_ = nullptr;
+  QList<QWidget*> inputs_;  // 읽기 전용 · 저장 중 · 전환 중에 잠그는 입력(행 안의 것은 fill 때 다시 모은다)
+  QList<QPointer<QWidget>> row_inputs_;
+
+  QFrame* test_panel_ = nullptr;
+  QLabel* test_running_ = nullptr;
+  QWidget* test_result_ = nullptr;
+  QLabel* test_event_ = nullptr;
+  QLabel* test_verdict_ = nullptr;
+  QVBoxLayout* test_steps_ = nullptr;
+  QVBoxLayout* test_acts_ = nullptr;
+  int test_gen_ = 0;
+  QPushButton* delete_ = nullptr;
+};
+
+}  // namespace nvr::client::screens::rules
