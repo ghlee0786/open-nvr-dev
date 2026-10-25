@@ -21,7 +21,8 @@ enum class Mode { Region, Group, All };
 // 행의 상태 아이콘. 급한 순서: 알람 > 오프라인 > 연결됐지만 녹화 안 됨(Online) > 녹화 중 > 모름 > 권한 없음.
 enum class Status { Unknown, Online, Recording, Offline, Alarm, NoPermission };
 
-enum class Filter { All, Online, Offline, Recording, Alarm, NoPermission };
+// 칩(S1-08): 전체 · 끊김(Offline) · 녹화 안 됨(NotRecording) · 이벤트(Alarm). 나머지는 API · 시험용(칩 없음).
+enum class Filter { All, Online, Offline, Recording, Alarm, NoPermission, NotRecording };
 
 struct Camera {
   QString id, name, host, model, region_id;
@@ -65,7 +66,7 @@ struct Row {
 };
 
 struct Counts {
-  int total = 0, online = 0, offline = 0, recording = 0, alarm = 0, no_permission = 0;
+  int total = 0, online = 0, offline = 0, recording = 0, alarm = 0, no_permission = 0, not_recording = 0;
 };
 
 // 서버 JSON → 모델(모르는 키 무시, 빠진 키 기본값, 형이 틀린 항목은 버린다)

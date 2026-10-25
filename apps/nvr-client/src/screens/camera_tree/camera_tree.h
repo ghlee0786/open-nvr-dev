@@ -1,6 +1,7 @@
 #pragma once
 // 왼쪽 카메라 트리(S1-08, 루트 objectName "cameraTree") — 모드 지역/그룹/전체 · 검색(이름 · 주소 · 경로) ·
-// 상태 필터(온라인 · 오프라인 · 녹화 중 · 알람 · 권한 없음) · 행마다 상태 아이콘 + 개수 배지(폴더) · 상태 글자(카메라).
+// 상태 필터 칩(캔버스 Main.dc.html 그대로: 전체 · ✕ 끊김 n · ○ 녹화 안 됨 n · ⚑ 이벤트 n — 줄이 모자라면 다음 줄로) ·
+// 폴더 행 = 펼침 삼각형 + 이름 + 개수, 카메라 행 = 상태 점 + 이름 + 상태 글자(⚑ 이벤트는 아이콘).
 //   데이터: GET /api/v1/cameras · /regions · /groups(S11 과 같은 계약, 없으면 그 모드만 서버 준비 중).
 //   상태: SSE(camera_state · recording_state · event, handleSse) + kRefreshMs 마다 주기 갱신(목록 다시 받기 ·
 //         /cameras/{id}/diagnostics(camera.manage 가 있을 때) · 확인 안 된 심각 이벤트 /events?acked=false&severity=3).
@@ -78,7 +79,12 @@ class CameraTree : public QWidget {
   // 서버 전환 중이면 띠를 보이고 상태를 '모름' 으로 둔다(전환이 끝나면 호출자가 reload).
   void setSwitching(bool on);
   bool switching() const { return switching_; }
+  // 조작 잠금(S1-18) 동안 캔버스처럼 흐리게(불투명도 0.45) 둔다 — 입력은 잠금 덮개가 막는다. 루트 속성 controlLocked.
+  void setControlLocked(bool on);
+  bool controlLocked() const { return control_locked_; }
   void focusSearch();
+  // 캔버스 왼쪽 패널 = flex 1 1 260px(최소 240 · 최대 290) — 도크가 처음 잡는 폭을 260 으로
+  QSize sizeHint() const override;
   // 그 카메라가 보이도록 검색 · 필터를 풀고(가렸으면) 폴더를 펼쳐 고른다. 그 모드에 없으면 전체 모드로. 모르면 false.
   bool locate(const QString& camera);
 
@@ -115,6 +121,9 @@ class CameraTree : public QWidget {
 
  protected:
   void keyPressEvent(QKeyEvent* event) override;
+  // 초점 행의 1px 강조 테두리(선택과 따로)는 트리에 초점이 있을 때만
+  void focusInEvent(QFocusEvent* event) override;
+  void focusOutEvent(QFocusEvent* event) override;
 
  private:
   friend class TreeRow;
@@ -159,6 +168,7 @@ class CameraTree : public QWidget {
   bool loaded_ = false;
   bool cameras_seen_ = false, regions_seen_ = false, groups_seen_ = false;  // 한 번이라도 받았다
   bool switching_ = false;
+  bool control_locked_ = false;
   int refresh_ms_ = kRefreshMs;
 
   std::vector<Row> rows_;
@@ -171,7 +181,7 @@ class CameraTree : public QWidget {
   QButtonGroup* modes_;
   QLineEdit* search_;
   std::map<Filter, QToolButton*> chips_;
-  QLabel* switching_band_;
+  QWidget* switching_band_;
   ui::kit::ScreenState* body_;
   QScrollArea* scroll_;
   QWidget* list_;

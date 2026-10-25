@@ -174,11 +174,12 @@ TEST(CameraTreeModel, StatusFilterCountsTagsAndFolderStatus) {
   EXPECT_EQ(n.recording, 2);
   EXPECT_EQ(n.alarm, 1);
   EXPECT_EQ(n.no_permission, 1);
+  EXPECT_EQ(n.not_recording, 1);  // c3 — 연결됐지만 녹화 안 됨(녹화 중 c1 · c5 는 아님)
 
   const auto all = f.build(Mode::All);
   EXPECT_EQ(find(all, QStringLiteral("c2"))->tag, QStringLiteral("끊김"));
   EXPECT_EQ(find(all, QStringLiteral("c3"))->tag, QStringLiteral("녹화 안 됨"));
-  EXPECT_EQ(find(all, QStringLiteral("c5"))->tag, QStringLiteral("알람"));
+  EXPECT_EQ(find(all, QStringLiteral("c5"))->tag, QStringLiteral("이벤트"));
   EXPECT_EQ(find(all, QStringLiteral("c9"))->tag, QStringLiteral("권한 없음"));
   EXPECT_EQ(find(all, QStringLiteral("c1"))->tag, QStringLiteral("PTZ"));
 
@@ -190,6 +191,7 @@ TEST(CameraTreeModel, StatusFilterCountsTagsAndFolderStatus) {
   EXPECT_EQ(labels(f.build(Mode::Region, {}, Filter::Alarm)),
             (QStringList{QStringLiteral("별관동"), QStringLiteral(" 별관 BulletCam5")}));
   EXPECT_EQ(labels(f.build(Mode::All, {}, Filter::NoPermission)), QStringList{QStringLiteral("재생만")});
+  EXPECT_EQ(labels(f.build(Mode::All, {}, Filter::NotRecording)), QStringList{QStringLiteral("DomeCam3")});
 
   // 폴더 상태 = 그 아래 가장 급한 것: 본관동(녹화 중 + 끊김) = 끊김, 별관동(알람 + 권한 없음) = 알람
   const auto region = f.build(Mode::Region);
@@ -315,11 +317,12 @@ TEST_F(CameraTreeTest, LoadsStatesAndGroupModeAloneIsServerPending) {
   EXPECT_EQ(statusOfRow(*t, QStringLiteral("c3")), QStringLiteral("no_permission"));
   EXPECT_EQ(t->findChild<QLabel*>(QStringLiteral("S1-08-count"))->text(), QStringLiteral("1/3"));
   ASSERT_TRUE(waitUntil([&] {
-    return t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-offline"))->text() == QStringLiteral("오프라인 1");
+    return t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-offline"))->text() == QStringLiteral("끊김 1");
   }, kWait));
-  EXPECT_EQ(t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-alarm"))->text(), QStringLiteral("알람 1"));
-  EXPECT_EQ(t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-recording"))->text(), QStringLiteral("녹화 중 1"));
-  EXPECT_EQ(t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-no_permission"))->text(), QStringLiteral("권한 없음 1"));
+  EXPECT_EQ(t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-event"))->text(), QStringLiteral("이벤트 1"));
+  EXPECT_EQ(t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-not_recording"))->text(), QStringLiteral("녹화 안 됨 0"));
+  // 캔버스의 칩은 넷뿐(전체 · 끊김 · 녹화 안 됨 · 이벤트)
+  EXPECT_EQ(t->findChild<QWidget*>(QStringLiteral("S1-08-filters"))->findChildren<QToolButton*>().size(), 4);
   // 행 위젯은 다시 그릴 때마다 새로 만든다 — 앞에서 잡은 포인터 대신 다시 찾는다
   EXPECT_EQ(t->rowWidget(0)->property("status").toString(), QStringLiteral("alarm"));
   // 진단 요청에 볼 권한 없는 c3 는 넣지 않는다
@@ -399,15 +402,26 @@ TEST_F(CameraTreeTest, SearchFilterChipsAndSse) {
   t->handleSse({QStringLiteral("event"), json{{"camera_id", "c2"}, {"type", "motion"}, {"severity", 1}}, {}});  // 알람 아님
   ASSERT_TRUE(waitUntil([&] { return statusOfRow(*t, QStringLiteral("c1")) == QLatin1String("alarm"); }, kWait));
   EXPECT_EQ(statusOfRow(*t, QStringLiteral("c2")), QStringLiteral("online"));
-  auto* online = t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-online"));
-  EXPECT_EQ(online->text(), QStringLiteral("온라인 2"));
+  // c2 = 연결(online)만 · 녹화 모름 → 녹화 안 됨
+  auto* norec = t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-not_recording"));
+  EXPECT_EQ(norec->text(), QStringLiteral("녹화 안 됨 1"));
 
-  t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-alarm"))->click();
+  t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-event"))->click();
   EXPECT_EQ(t->filter(), Filter::Alarm);
+  EXPECT_TRUE(t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-event"))->isChecked());
+  EXPECT_FALSE(t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-all"))->isChecked());
   EXPECT_EQ(labels(t->rows()), (QStringList{QStringLiteral("정문"), QStringLiteral(" 정문 PTZ-01")}));
-  t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-no_permission"))->click();
-  EXPECT_EQ(labels(t->rows()), (QStringList{QStringLiteral("정문"), QStringLiteral(" 보기만")}));
-  t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-no_permission"))->click();  // 다시 누르면 전체
+  norec->click();
+  EXPECT_EQ(t->filter(), Filter::NotRecording);
+  EXPECT_EQ(labels(t->rows()), (QStringList{QStringLiteral("정문"), QStringLiteral(" BulletCam1")}));
+  t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-offline"))->click();
+  EXPECT_EQ(t->filter(), Filter::Offline);
+  EXPECT_EQ(t->body()->state(), SState::Empty);  // 끊긴 카메라 없음 → 빈 상태(검색어 · 필터를 바꿔 보세요)
+  t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-all"))->click();
+  EXPECT_EQ(t->filter(), Filter::All);
+  EXPECT_EQ(t->body()->state(), SState::Ready);
+  norec->click();
+  norec->click();  // 다시 누르면 전체
   EXPECT_EQ(t->filter(), Filter::All);
   EXPECT_TRUE(t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-all"))->isChecked());
 
@@ -420,14 +434,15 @@ TEST_F(CameraTreeTest, ServerSwitchingBandClearsStatesUntilReload) {
   ASSERT_TRUE(waitUntil([&] { return statusOfRow(*t, QStringLiteral("c1")) == QLatin1String("recording"); }, kWait));
   t->setSwitching(true);
   EXPECT_EQ(t->property("treeState").toString(), QStringLiteral("switching"));
-  EXPECT_TRUE(t->findChild<QLabel*>(QStringLiteral("S1-08-switching"))->isVisible());
+  EXPECT_TRUE(t->findChild<QWidget*>(QStringLiteral("S1-08-switching"))->isVisible());
   ASSERT_TRUE(waitUntil([&] { return statusOfRow(*t, QStringLiteral("c1")) == QLatin1String("unknown"); }, kWait));
   EXPECT_EQ(t->rows().size(), 4u);  // 목록은 남겨 둔다(끌어 놓기는 된다)
+  EXPECT_EQ(t->findChild<QLabel*>(QStringLiteral("S1-08-count"))->text(), QStringLiteral("–/3"));  // 연결 수 모름
 
   t->setSwitching(false);
   t->reload();
   EXPECT_EQ(t->property("treeState").toString(), QStringLiteral("ready"));
-  EXPECT_FALSE(t->findChild<QLabel*>(QStringLiteral("S1-08-switching"))->isVisible());
+  EXPECT_FALSE(t->findChild<QWidget*>(QStringLiteral("S1-08-switching"))->isVisible());
   ASSERT_TRUE(waitUntil([&] { return statusOfRow(*t, QStringLiteral("c1")) == QLatin1String("recording"); }, kWait));
 }
 
@@ -631,4 +646,98 @@ TEST_F(CameraTreeTest, PeriodicRefreshPicksUpNewCamerasAndStates) {
   ASSERT_TRUE(waitUntil([&] { return statusOfRow(*t, QStringLiteral("c4")) == QLatin1String("alarm"); }, kWait));
   t->setRefreshInterval(0);
   EXPECT_EQ(t->rows()[0].count, 4);
+}
+
+// 캔버스 DCLogic 대조 — treeModes[].pick = setState({tree: id}): 누른 칸만 켜지고(.on) 행이 그 기준으로 바뀐다.
+// 상태 필터 칩은 캔버스에 처리기가 없지만(장식) 화면 표(S1-08)의 동작대로 누르면 거르고 다시 누르면 전체.
+TEST_F(CameraTreeTest, CanvasTreeModeHandlersSwitchSegmentAndRows) {
+  server.route("GET", "/api/v1/groups", [](const FakeHttpServer::Request&) {
+    return Response::json(200, json::parse(R"([{"id":"g1","name":"Group1 · 정문 감시","members":["c1"]}])"));
+  });
+  auto t = loaded();
+  auto mode = [&](const char* id) { return t->findChild<QPushButton*>(QStringLiteral("S1-08-mode-") + QLatin1String(id)); };
+  auto checked = [&] {
+    QStringList on;
+    for (const char* id : {"region", "group", "all"})
+      if (mode(id)->isChecked()) on << QLatin1String(id);
+    return on;
+  };
+  EXPECT_EQ(checked(), QStringList{QStringLiteral("region")});  // 처음 상태 tree: 'region'
+  EXPECT_EQ(t->rows()[0].label, QStringLiteral("정문"));
+
+  mode("group")->click();
+  EXPECT_EQ(checked(), QStringList{QStringLiteral("group")});
+  EXPECT_EQ(labels(t->rows()), (QStringList{QStringLiteral("Group1 · 정문 감시"), QStringLiteral(" 정문 PTZ-01"),
+                                            QStringLiteral("그룹 없음"), QStringLiteral(" BulletCam1"), QStringLiteral(" 보기만")}));
+  mode("all")->click();
+  EXPECT_EQ(checked(), QStringList{QStringLiteral("all")});
+  for (const Row& r : t->rows()) EXPECT_FALSE(r.folder);
+  mode("region")->click();
+  EXPECT_EQ(checked(), QStringList{QStringLiteral("region")});
+  EXPECT_TRUE(t->rows()[0].folder);
+  // API 로 바꿔도 세그먼트가 따라간다
+  t->setMode(Mode::All);
+  EXPECT_EQ(checked(), QStringList{QStringLiteral("all")});
+}
+
+TEST_F(CameraTreeTest, CanvasShapeHeaderSearchChipsWrapAndRowParts) {
+  auto t = loaded();
+  ASSERT_TRUE(waitUntil([&] { return !t->busy() && statusOfRow(*t, QStringLiteral("c2")) == QLatin1String("offline"); }, kWait));
+  // 머리: "카메라" · 연결/전체 · ? — 아래 선은 S1-08-head
+  ASSERT_TRUE(t->findChild<QWidget*>(QStringLiteral("S1-08-head")));
+  EXPECT_EQ(t->findChild<QLineEdit*>(QStringLiteral("S1-08-search"))->placeholderText(), QStringLiteral("이름 · IP 검색"));
+  // 칩 순서 · 줄 넘김(도크 폭 280 = 캔버스처럼 셋 + 하나)
+  QStringList order;
+  for (const char* id : {"all", "offline", "not_recording", "event"}) {
+    auto* b = t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-") + QLatin1String(id));
+    ASSERT_TRUE(b);
+    EXPECT_LE(b->geometry().right(), t->width());
+    order << b->text();
+  }
+  EXPECT_EQ(order, (QStringList{QStringLiteral("전체"), QStringLiteral("끊김 1"), QStringLiteral("녹화 안 됨 0"),
+                                QStringLiteral("이벤트 0")}));
+  auto* all = t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-all"));
+  auto* event = t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-event"));
+  EXPECT_GT(event->y(), all->y());  // 넷째 칩은 다음 줄
+  EXPECT_FALSE(event->icon().isNull());
+  // 행: 폴더는 개수 · 카메라는 상태 글자(끊김) — 툴팁에 상태 이름
+  EXPECT_EQ(t->rowWidget(0)->property("count").toInt(), 3);
+  QWidget* c2 = t->rowWidget(t->rowOf(QStringLiteral("c2")));
+  EXPECT_EQ(c2->property("tag").toString(), QStringLiteral("끊김"));
+  EXPECT_TRUE(c2->toolTip().contains(QStringLiteral("끊김")));
+  EXPECT_TRUE(t->rowWidget(0)->toolTip().contains(QStringLiteral("끊김 있음")));  // 폴더에는 점 대신 툴팁
+}
+
+// 조작 잠금(S1-18): 덮개가 주 창 위에 뜨면 트리를 흐리게(캔버스 dim 0.45), 덮개가 사라지면 되돌린다
+TEST_F(CameraTreeTest, ControlLockCoverDimsTreeUntilRemoved) {
+  ui::MainWindow window;
+  actions::ActionRegistry registry;
+  actions::registerDefaults(registry);
+  screens::ScreenHost host(&window, &registry);
+  screens::ScreenContext ctx;
+  ctx.rest = &rest;
+  ctx.actions = &registry;
+  ctx.window = &window;
+  ctx.host = &host;
+  screens::installCameraTree(ctx);
+  auto* tree = qobject_cast<CameraTree*>(
+      window.findChild<QDockWidget*>(QStringLiteral("cameraTree"), Qt::FindDirectChildrenOnly)->widget());
+  ASSERT_TRUE(tree);
+  window.show();
+  EXPECT_FALSE(tree->controlLocked());
+
+  auto* cover = new QWidget(host.overlayParent());
+  cover->setObjectName(QStringLiteral("S1-18"));
+  cover->show();
+  ASSERT_TRUE(waitUntil([&] { return tree->controlLocked(); }, kWait));
+  EXPECT_TRUE(tree->property("controlLocked").toBool());
+  EXPECT_TRUE(tree->graphicsEffect());
+  // 다른 덮개(화면 잠금 · 토스트)는 상관없다
+  auto* other = new QWidget(host.overlayParent());
+  other->setObjectName(QStringLiteral("toast"));
+  other->show();
+  cover->deleteLater();
+  ASSERT_TRUE(waitUntil([&] { return !tree->controlLocked(); }, kWait));
+  EXPECT_FALSE(tree->graphicsEffect());
+  delete other;
 }

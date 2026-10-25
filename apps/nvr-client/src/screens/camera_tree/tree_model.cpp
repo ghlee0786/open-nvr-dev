@@ -134,6 +134,9 @@ bool passes(const Camera& c, const LiveState& s, Filter f) {
     case Filter::Recording: return viewable && s.recording == QLatin1String("recording");
     case Filter::Alarm: return viewable && s.alarm;
     case Filter::NoPermission: return !viewable;
+    // 연결됐지만 녹화 안 됨(캔버스 ○) — 녹화가 돌면 연결은 된 것이라 connection 만 online 인 경우
+    case Filter::NotRecording:
+      return viewable && s.connection == QLatin1String("online") && s.recording != QLatin1String("recording");
   }
   return true;
 }
@@ -149,6 +152,7 @@ Counts countStates(const std::vector<Camera>& cameras, const std::map<QString, L
     n.recording += passes(c, s, Filter::Recording);
     n.alarm += passes(c, s, Filter::Alarm);
     n.no_permission += passes(c, s, Filter::NoPermission);
+    n.not_recording += passes(c, s, Filter::NotRecording);
   }
   return n;
 }
@@ -196,7 +200,7 @@ std::vector<Row> buildRows(const BuildInput& in) {
     r.cameras = {c.id};
     r.count = 1;
     switch (r.status) {
-      case Status::Alarm: r.tag = QStringLiteral("알람"); break;
+      case Status::Alarm: r.tag = QStringLiteral("이벤트"); break;  // 행에는 ⚑(flag-fill) 아이콘으로 그린다
       case Status::Offline: r.tag = QStringLiteral("끊김"); break;
       case Status::Online: r.tag = QStringLiteral("녹화 안 됨"); break;
       case Status::NoPermission: r.tag = QStringLiteral("권한 없음"); break;

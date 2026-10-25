@@ -1,5 +1,7 @@
 #include <QAction>
+#include <QChildEvent>
 #include <QDockWidget>
+#include <QPointer>
 
 #include "actions/action_registry.h"
 #include "net/session_manager.h"
@@ -8,6 +10,40 @@
 #include "screens/screen_host.h"
 
 namespace nvr::client::screens {
+
+namespace {
+
+// 조작 잠금(S1-18) 덮개가 주 창 위에 보이는 동안 트리를 흐리게 — 덮개(objectName "S1-18")는 잠금 모듈이 만들고
+// 풀릴 때 지운다. 다른 화면 모듈을 직접 부르지 않도록 덮개가 붙는 위젯의 자식 이벤트만 본다.
+class ControlLockWatch : public QObject {
+ public:
+  ControlLockWatch(QWidget* overlay_parent, camera_tree::CameraTree* tree) : QObject(tree), tree_(tree) {
+    overlay_parent->installEventFilter(this);
+  }
+
+ protected:
+  bool eventFilter(QObject* watched, QEvent* event) override {
+    if (event->type() == QEvent::ChildPolished) {
+      QObject* child = static_cast<QChildEvent*>(event)->child();
+      if (child && child->objectName() == QLatin1String("S1-18") && child != cover_) {
+        cover_ = child;
+        tree_->setControlLocked(true);
+        QPointer<camera_tree::CameraTree> tree = tree_;
+        connect(child, &QObject::destroyed, this, [this, tree] {
+          cover_ = nullptr;
+          if (tree) tree->setControlLocked(false);
+        });
+      }
+    }
+    return QObject::eventFilter(watched, event);
+  }
+
+ private:
+  camera_tree::CameraTree* tree_;
+  QObject* cover_ = nullptr;
+};
+
+}  // namespace
 
 // 왼쪽 도크 "cameraTree"(S1-08) · 의도 'camera.locate {camera}' · 기본 동작 tree.search(Ctrl+Shift+F) = 검색 칸.
 // 세션: 로그인 · 전환 끝 = 다시 읽기, 전환 중(Reconnecting) = 서버 전환 중 띠, SSE = 상태 반영.
@@ -23,6 +59,8 @@ void installCameraTree(const ScreenContext& ctx) {
     dock->show();
     dock->raise();
   };
+
+  if (QWidget* over = host->overlayParent()) new ControlLockWatch(over, tree);
 
   host->registerIntent(QStringLiteral("camera.locate"), [tree, show](const QVariantMap& args) {
     show();
