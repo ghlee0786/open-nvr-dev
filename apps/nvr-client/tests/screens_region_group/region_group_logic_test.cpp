@@ -1,0 +1,145 @@
+// 지역 · 그룹 계산 시험 — 트리 순서 · 하위 · 경로 · 순환 막기 · 카메라 수 · 미배치 · 끌어 옮기기 PUT · 삭제 계획 · 권한 규칙 수.
+#include <gtest/gtest.h>
+
+#include "screens/region_group/region_group_logic.h"
+
+using namespace nvr::client::screens::region_group;
+using nlohmann::json;
+
+namespace {
+
+// campus ─ main ─ gate ─ r101
+//        │      └ lobby
+//        └ park
+// outer(최상위)
+QList<Region> sample() {
+  return regionsFromJson(json::array({
+      {{"id", "campus"}, {"parent_id", nullptr}, {"name", "캠퍼스"}, {"sort", 0}},
+      {{"id", "main"}, {"parent_id", "campus"}, {"name", "본관동"}, {"sort", 0}},
+      {{"id", "park"}, {"parent_id", "campus"}, {"name", "주차장"}, {"sort", 1}},
+      {{"id", "gate"}, {"parent_id", "main"}, {"name", "정문"}, {"sort", 0}},
+      {{"id", "lobby"}, {"parent_id", "main"}, {"name", "1층 로비"}, {"sort", 1}},
+      {{"id", "r101"}, {"parent_id", "gate"}, {"name", "101호"}, {"sort", 0}},
+      {{"id", "outer"}, {"parent_id", ""}, {"name", "외곽"}, {"sort", 1}},
+  }));
+}
+
+QList<Camera> cams() {
+  return camerasFromJson(json::array({
+      {{"id", "ptz"}, {"name", "정문 PTZ-01"}, {"region_id", "gate"}},
+      {{"id", "bc1"}, {"name", "BulletCam1"}, {"region_id", "r101"}},
+      {{"id", "p1"}, {"name", "주차 1"}, {"region_id", "park"}},
+      {{"id", "u1"}, {"name", "미배치 1"}, {"region_id", nullptr}},
+      {{"id", "u2"}, {"name", "사라진 지역"}, {"region_id", "gone"}},
+  }));
+}
+
+}  // namespace
+
+TEST(RegionGroupLogic, TreeOrderSubtreeAndPath) {
+  const RegionIndex idx(sample());
+  EXPECT_EQ(idx.children(QString()), (QStringList{"campus", "outer"}));
+  EXPECT_EQ(idx.children("main"), (QStringList{"gate", "lobby"}));
+  EXPECT_EQ(idx.subtree("main"), (QStringList{"main", "gate", "lobby", "r101"}));
+  EXPECT_EQ(idx.pathNames("r101"), (QStringList{"캠퍼스", "본관동", "정문", "101호"}));
+  // 없는 부모를 가리키는 지역은 최상위로
+  const RegionIndex orphan(regionsFromJson(json::array({{{"id", "x"}, {"parent_id", "nope"}, {"name", "x"}}})));
+  EXPECT_EQ(orphan.children(QString()), QStringList{"x"});
+}
+
+TEST(RegionGroupLogic, CanMoveRejectsCycles) {
+  const RegionIndex idx(sample());
+  EXPECT_TRUE(idx.canMove("gate", "park"));
+  EXPECT_TRUE(idx.canMove("gate", QString()));
+  EXPECT_FALSE(idx.canMove("main", "r101"));  // 자기 하위
+  EXPECT_FALSE(idx.canMove("main", "main"));
+  EXPECT_FALSE(idx.canMove("main", "nope"));
+}
+
+TEST(RegionGroupLogic, CameraCountsAndUnassigned) {
+  const RegionIndex idx(sample());
+  const QList<Camera> c = cams();
+  EXPECT_EQ(directCameraCount(c, "gate"), 1);
+  EXPECT_EQ(totalCameraCount(idx, c, "gate"), 2);
+  EXPECT_EQ(totalCameraCount(idx, c, "campus"), 3);
+  const QList<Camera> un = unassignedCameras(idx, c);
+  ASSERT_EQ(un.size(), 2);
+  EXPECT_EQ(un[0].id, "u1");
+  EXPECT_EQ(un[1].id, "u2");
+}
+
+TEST(RegionGroupLogic, MoveRegionWritesOnlyChangedRows) {
+  const RegionIndex idx(sample());
+  // 같은 부모 안에서 순서만: lobby 를 gate 앞으로
+  QList<Op> ops = moveRegionOps(idx, "lobby", "main", "gate");
+  ASSERT_EQ(ops.size(), 2);
+  EXPECT_EQ(ops[0].path, "/api/v1/regions/lobby");
+  EXPECT_EQ(ops[0].body, (json{{"sort", 0}}));
+  EXPECT_EQ(ops[1].path, "/api/v1/regions/gate");
+  EXPECT_EQ(ops[1].body, (json{{"sort", 1}}));
+  // 다른 부모 끝으로: gate → park(자식 없음) — sort 0 은 그대로, 부모만
+  ops = moveRegionOps(idx, "gate", "park", QString());
+  ASSERT_EQ(ops.size(), 1);
+  EXPECT_EQ(ops[0].body, (json{{"parent_id", "park"}}));
+  // 최상위 outer 앞으로 — park 은 sort 1 그대로 부모만, outer 는 뒤로 밀린다
+  ops = moveRegionOps(idx, "park", QString(), "outer");
+  ASSERT_EQ(ops.size(), 2);
+  EXPECT_EQ(ops[0].path, "/api/v1/regions/park");
+  EXPECT_EQ(ops[0].body, (json{{"parent_id", ""}}));
+  EXPECT_EQ(ops[1].body, (json{{"sort", 2}}));
+  // 하위로는 못 옮기고, 자리가 그대로면 요청 없음
+  EXPECT_TRUE(moveRegionOps(idx, "main", "gate", QString()).isEmpty());
+  EXPECT_TRUE(moveRegionOps(idx, "gate", "main", "lobby").isEmpty());
+}
+
+TEST(RegionGroupLogic, MoveGroupReorders) {
+  const QList<Group> groups = groupsFromJson(json::array({
+      {{"id", "g2"}, {"name", "주차"}, {"sort", 1}, {"members", {"p1"}}},
+      {{"id", "g1"}, {"name", "정문"}, {"sort", 0}, {"members", json::array()}},
+      {{"id", "g3"}, {"name", "야간"}, {"sort", 2}},
+  }));
+  ASSERT_EQ(groups[0].id, "g1");  // sort 순
+  EXPECT_EQ(groups[1].members, QStringList{"p1"});
+  const QList<Op> ops = moveGroupOps(groups, "g3", "g1");
+  ASSERT_EQ(ops.size(), 3);
+  EXPECT_EQ(ops[0].path, "/api/v1/groups/g3");
+  EXPECT_EQ(ops[0].body, (json{{"sort", 0}}));
+  EXPECT_TRUE(moveGroupOps(groups, "g1", "g2").isEmpty());
+}
+
+TEST(RegionGroupLogic, DeletePlanMovesContentsToParentFirst) {
+  const RegionIndex idx(sample());
+  const QList<Camera> c = cams();
+  DeletePlan plan = deletePlan(idx, c, "gate");
+  EXPECT_EQ(plan.parent, "main");
+  EXPECT_EQ(plan.regions, QStringList{"r101"});
+  EXPECT_EQ(plan.cameras, QStringList{"ptz"});
+  EXPECT_EQ(plan.subtree_regions, 1);
+  EXPECT_EQ(plan.subtree_cameras, 2);
+  ASSERT_EQ(plan.ops.size(), 3);
+  EXPECT_EQ(plan.ops[0].path, "/api/v1/regions/r101");
+  EXPECT_EQ(plan.ops[0].body, (json{{"parent_id", "main"}, {"sort", 2}}));  // main 의 끝(gate · lobby 뒤)
+  EXPECT_EQ(plan.ops[1].path, "/api/v1/cameras/ptz");
+  EXPECT_EQ(plan.ops[1].body, (json{{"region_id", "main"}}));
+  EXPECT_EQ(plan.ops[2].method, "DELETE");
+  EXPECT_EQ(plan.ops[2].path, "/api/v1/regions/gate");
+  EXPECT_TRUE(plan.ops[2].body.is_null());
+  // 최상위를 지우면 카메라는 미배치("")
+  plan = deletePlan(idx, c, "outer");
+  ASSERT_EQ(plan.ops.size(), 1);
+  plan = deletePlan(RegionIndex(regionsFromJson(json::array({{{"id", "solo"}, {"name", "solo"}}}))),
+                    camerasFromJson(json::array({{{"id", "k"}, {"region_id", "solo"}}})), "solo");
+  ASSERT_EQ(plan.ops.size(), 2);
+  EXPECT_EQ(plan.ops[0].body, (json{{"region_id", ""}}));
+}
+
+TEST(RegionGroupLogic, RuleCount) {
+  const json roles = json::array({
+      {{"id", "op"}, {"camera_rules", {{{"scope", "region"}, {"target", "gate"}}, {{"scope", "group"}, {"target", "g1"}}}}},
+      {{"id", "aud"}, {"camera_rules", {{{"scope", "region"}, {"target", "gate"}}, {{"scope", "all"}, {"target", ""}}}}},
+  });
+  EXPECT_EQ(ruleCount(roles, "region", "gate"), 2);
+  EXPECT_EQ(ruleCount(roles, "group", "g1"), 1);
+  EXPECT_EQ(ruleCount(roles, "region", "main"), 0);
+  EXPECT_EQ(ruleCount(json(), "region", "gate"), 0);
+}
