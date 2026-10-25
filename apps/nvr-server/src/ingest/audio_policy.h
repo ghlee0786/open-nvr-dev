@@ -25,7 +25,7 @@ std::optional<CameraFieldError> checkCameraSecurity(const dto::Camera& c);
 std::vector<auth::AuditEvent> cameraSecurityAudits(const dto::Camera* before, const dto::Camera& after);
 // audio.policy 가 있으면 실효 권한(AUDIO 비트)이 바뀐다 — 쓰기와 같은 트랜잭션에서 perm_epoch 를 올린다(R8.8).
 bool changesPermissions(const std::vector<auth::AuditEvent>& audits);
-// 감사 행을 남기고, Basic 인증을 켠 카메라는 경고 로그를 남긴다.
+// 감사 행을 남기고, Basic 인증을 켠 카메라는 경고 로그를 남긴다(끌 때는 감사만).
 void writeCameraSecurityAudits(auth::AuditLog& audit, std::vector<auth::AuditEvent> audits, const std::string& user_id,
                                const std::string& username, const std::string& ip);
 
