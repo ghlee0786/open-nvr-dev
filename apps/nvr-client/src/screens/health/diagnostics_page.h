@@ -53,6 +53,8 @@ class DiagnosticsPage : public QWidget {
     QTimeZone zone = QTimeZone::systemTimeZone();
     // 지금 열린 라이브 타일 찾기(시험은 바꿔 끼운다)
     std::function<std::vector<LiveTap>(const QString& camera)> lives = openLives;
+    // 타일의 지연 통계 읽기(비면 pipeline->latency(), pipeline 이 없는 타일은 건너뛴다 — 시험은 값을 넣는다)
+    std::function<video::LatencyStats(const LiveTap& tap)> latency;
     std::function<qint64()> now;  // UTC μs, 비면 지금
     // 권한(서버 권한 id) — 비면 모두 허용
     std::function<bool(const QString& perm)> can;
@@ -80,6 +82,9 @@ class DiagnosticsPage : public QWidget {
   // openApply · closeApply(S7-04 확인 줄)
   void setApplyOpen(bool open);
   bool applyOpen() const { return apply_open_; }
+  // 확인 줄의 [적용](closeApply) — 줄을 닫고 결과를 권고 띠에 남긴다. 카메라 인코더 쓰기(ONVIF SetVideoEncoderConfiguration)는
+  // 2단계 REST 라 아직 보낼 곳이 없다 — 보내지 않았다고 알린다(카메라 설정은 그대로).
+  void runApply();
   // 지연 창(w.pick) · 측정 초기화
   void setWindow(Window w);
   Window latencyWindow() const { return window_; }
@@ -115,6 +120,7 @@ class DiagnosticsPage : public QWidget {
   Deps deps_;
   QString camera_, wanted_;
   QMap<QString, QString> names_;
+  QMap<QString, double> limits_;  // 카메라 media_profiles[0].bitrate_kbps(녹화 · 메인)
   Channel channel_ = Channel::Record;
   View view_ = View::Connection;
   Window window_ = Window::Min10;
@@ -146,6 +152,7 @@ class DiagnosticsPage : public QWidget {
   QPushButton* advice_apply_;
   QWidget* advice_confirm_;
   QPushButton* advice_run_;
+  StatusText* advice_note_;
   // S7-05
   QButtonGroup* filter_group_;
   QLabel* attempts_count_;

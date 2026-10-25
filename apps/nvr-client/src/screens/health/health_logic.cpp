@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdlib>
 
+#include <QRegularExpression>
+
 #include "common/json_util.h"
 #include "sysmon/server_health.h"
 
@@ -38,6 +40,8 @@ ChannelDiag channelFromJson(const json& j) {
   c.gop_ms = num<qint64>(s, "gop_ms");
   c.gov_length = num<int>(s, "gov_length");
   c.codec = str(s, "codec");
+  c.bitrate_limit_kbps = num<double>(s, "bitrate_limit_kbps").value_or(0);
+  c.rate_control = str(s, "rate_control");
   if (j.contains("attempts") && j["attempts"].is_array()) {
     for (const json& a : j["attempts"]) {
       Attempt at;
@@ -112,6 +116,26 @@ QString resultText(AttemptResult r) {
 
 bool isBad(AttemptResult r) { return r == AttemptResult::Failed || r == AttemptResult::Dropped; }
 
+std::vector<AttemptRow> attemptRows(const ChannelDiag& ch) {
+  std::vector<AttemptRow> rows;
+  bool cached = false;  // 앞에서 STREAMING 까지 간 시도가 있다 — rtsp_cache 가 있다
+  for (size_t i = 0; i < ch.attempts.size(); ++i) {
+    const Attempt& a = ch.attempts[i];
+    AttemptRow r = summarizeAttempt(a, i + 1 == ch.attempts.size());
+    const bool reached_options = std::any_of(a.stages.begin(), a.stages.end(),
+                                             [](const Stage& s) { return s.name == QLatin1String("OPTIONS"); });
+    if (r.result == AttemptResult::Failed && a.number != 1 && !reached_options)
+      r.path = cached ? QStringLiteral("빠른 재연결") : QStringLiteral("재연결");
+    if (r.result == AttemptResult::Dropped) {
+      r.path = kNoValue;
+      r.first_keyframe_ms = -1;
+    }
+    if (a.ok) cached = true;
+    rows.push_back(std::move(r));
+  }
+  return rows;
+}
+
 std::vector<WaterfallBar> waterfall(const Attempt& a) {
   std::vector<WaterfallBar> out;
   qint64 prev = 0;
@@ -120,10 +144,13 @@ std::vector<WaterfallBar> waterfall(const Attempt& a) {
     WaterfallBar b;
     b.stage = s.name;
     b.label = s.name;
+    // 캔버스: "DESCRIBE → 401"(응답 코드) · "AUTH (Digest)"(인증 방식은 괄호) · "SETUP video"
     if (!s.detail.isEmpty() && s.detail.size() <= 12) {
       bool digits = false;
       s.detail.toInt(&digits);
-      b.label += (digits ? QStringLiteral(" → ") : QStringLiteral(" ")) + s.detail;
+      if (digits) b.label += QStringLiteral(" → ") + s.detail;
+      else if (s.name == QLatin1String("AUTH")) b.label += QStringLiteral(" (%1)").arg(s.detail);
+      else b.label += QLatin1Char(' ') + s.detail;
     }
     b.start_ms = prev;
     b.skipped = s.skipped;
@@ -183,6 +210,14 @@ std::optional<int> adviceGovLength(const ChannelDiag& ch) {
 QString bitrateText(double kbps) {
   if (kbps >= 1000) return QStringLiteral("%1 Mbps").arg(kbps / 1000.0, 0, 'f', 1);
   return QStringLiteral("%1 kbps").arg(std::lround(kbps));
+}
+
+QString bitrateLimitText(double limit_kbps, const QString& rate_control) {
+  if (limit_kbps <= 0) return {};
+  // 4096 kbps → "4.096", 2000 → "2", 850 → "0.85"
+  QString t = QStringLiteral("상한 %1").arg(QString::number(limit_kbps / 1000.0, 'f', 3).remove(QRegularExpression(QStringLiteral("\\.?0+$"))));
+  if (!rate_control.isEmpty()) t += QStringLiteral(" · ") + rate_control;
+  return t;
 }
 
 QString skewText(qint64 skew_ms) {
@@ -386,6 +421,109 @@ QString gapText(qint64 gap_us, bool ongoing) {
   return ongoing ? t + QStringLiteral("+") : t;
 }
 
+namespace {
+
+bool noRecording(const IntegrityRow& r) {
+  return std::all_of(r.cells.begin(), r.cells.end(), [](Cell c) { return c == Cell::NoRecording || c == Cell::Future; });
+}
+
+void sortRows(std::vector<IntegrityRow>& rows) {
+  std::stable_sort(rows.begin(), rows.end(), [](const IntegrityRow& a, const IntegrityRow& b) {
+    if (a.problem() != b.problem()) return a.problem();
+    if (!a.problem()) return false;
+    if (a.ongoing != b.ongoing) return a.ongoing;
+    return a.gap_us > b.gap_us;
+  });
+}
+
+}  // namespace
+
+void applyCryptoStop(std::vector<IntegrityRow>& rows, const IntegrityOptions& opt, qint64 since_us) {
+  if (opt.cell_us <= 0) return;
+  const qint64 idx = (opt.now_us - opt.from_us) / opt.cell_us;
+  const qint64 stopped = std::max<qint64>(0, opt.now_us - since_us);
+  for (IntegrityRow& r : rows) {
+    if (noRecording(r)) continue;
+    if (idx >= 0 && idx < static_cast<qint64>(r.cells.size())) r.cells[idx] = Cell::Gap;
+    if (!r.ongoing) r.gap_us += std::max<qint64>(stopped, 1);
+    r.ongoing = true;
+  }
+  sortRows(rows);
+}
+
+int recordingRows(const std::vector<IntegrityRow>& rows) {
+  return static_cast<int>(std::count_if(rows.begin(), rows.end(), [](const IntegrityRow& r) { return !noRecording(r); }));
+}
+
+// ---------------------------------------------------------------- 이중화
+
+QString shortNodeName(const QString& name) {
+  static const QRegularExpression re(QStringLiteral("^node[-_ ]?(.+)$"), QRegularExpression::CaseInsensitiveOption);
+  const auto m = re.match(name);
+  return m.hasMatch() ? m.captured(1) : name;
+}
+
+namespace {
+
+QString roleWord(const QString& role) {
+  if (role == QLatin1String("active")) return QStringLiteral("Active");
+  if (role == QLatin1String("standby")) return QStringLiteral("Standby");
+  if (role.isEmpty()) return QStringLiteral("?");
+  return role.left(1).toUpper() + role.mid(1);
+}
+
+QString nodeLabel(const json& n) {
+  QString name = str(n, "name");
+  if (name.isEmpty()) name = str(n, "node");
+  return shortNodeName(name);
+}
+
+}  // namespace
+
+ClusterBrief clusterBrief(const json& status, qint64 now_us) {
+  ClusterBrief b;
+  if (!status.is_object() || str(status, "role").isEmpty()) return b;
+  b.valid = true;
+  QStringList nodes{QStringLiteral("%1 %2").arg(nodeLabel(status), roleWord(str(status, "role")))};
+  bool peer_late = false;
+  if (status.contains("peers") && status["peers"].is_array())
+    for (const json& p : status["peers"]) {
+      if (!p.is_object()) continue;
+      nodes << QStringLiteral("%1 %2").arg(nodeLabel(p), roleWord(str(p, "role")));
+      const qint64 ok = num<qint64>(p, "last_ok_us").value_or(0);
+      const bool late = ok > 0 && now_us - ok > 3'000'000;
+      peer_late = peer_late || late;
+      const bool promotable = !(p.contains("can_promote") && p["can_promote"].is_boolean() && !p["can_promote"].get<bool>());
+      if (str(p, "role") == QLatin1String("standby") && !late && promotable && !b.standby_ready) {
+        b.standby_ready = true;
+        b.standby_name = nodeLabel(p);
+      }
+    }
+  b.value = nodes.join(QStringLiteral(" · "));
+  QStringList d;
+  const json repl = status.contains("replication") && status["replication"].is_object() ? status["replication"] : json();
+  if (const auto lag = num<double>(repl, "lag_ms")) {
+    d << QStringLiteral("복제 지연 %1초").arg(*lag / 1000.0, 0, 'f', 1);
+    b.warn = b.warn || *lag > 10'000;
+  } else if (nodes.size() < 2) {
+    d << QStringLiteral("대기 노드 없음");
+  }
+  if (status.contains("witness_reach") && status["witness_reach"].is_object()) {
+    bool all = true;
+    for (const auto& el : status["witness_reach"].items()) all = all && el.value().is_boolean() && el.value().get<bool>();
+    d << (all ? QStringLiteral("증인 정상") : QStringLiteral("증인 닿지 않음"));
+    b.warn = b.warn || !all;
+  } else if (str(status, "witness").isEmpty()) {
+    d << QStringLiteral("증인 없음");
+  }
+  if (peer_late) {
+    d << QStringLiteral("상대 응답 늦음");
+    b.warn = true;
+  }
+  b.detail = d.join(QStringLiteral(" · "));
+  return b;
+}
+
 // ---------------------------------------------------------------- 카메라 연결 · 시계
 
 CameraLink cameraLink(const QString& camera, const CameraDiag& d, qint64 day_start_us) {
@@ -412,11 +550,18 @@ LinkSummary summarizeLinks(const std::vector<CameraLink>& links) {
     s.drops_today += l.drops_today;
     for (qint64 ms : l.fast_ms) {
       sum += double(ms);
+      s.fast_max_ms = std::max(s.fast_max_ms, double(ms));
       ++n;
     }
   }
   if (n > 0) s.fast_avg_ms = sum / n;
   return s;
+}
+
+QString expectedSwitchGap(const LinkSummary& s) {
+  if (s.fast_avg_ms < 0) return {};
+  const double lo = 0.3 + s.fast_avg_ms / 1000.0, hi = 1.0 + std::max(s.fast_avg_ms, s.fast_max_ms) / 1000.0;
+  return QStringLiteral("예상 공백 약 %1~%2초").arg(lo, 0, 'f', 1).arg(hi, 0, 'f', 1);
 }
 
 bool skewAlert(qint64 skew_ms) { return std::llabs(skew_ms) > kSkewWarnMs; }

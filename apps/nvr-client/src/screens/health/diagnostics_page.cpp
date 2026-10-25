@@ -336,6 +336,7 @@ QWidget* DiagnosticsPage::buildHead() {
     has_diag_ = false;
     history_.clear();
     setApplyOpen(false);
+    advice_note_->hide();
     reload();
     refreshLatency();
   });
@@ -431,7 +432,7 @@ QWidget* DiagnosticsPage::buildConnection() {
   auto* att_title = new QLabel(QStringLiteral("시도 기록"), att);
   att_title->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
   att_head->addWidget(att_title);
-  attempts_count_ = mutedLabel(QStringLiteral("최근 0회"), att);
+  attempts_count_ = mutedLabel(QStringLiteral("최근 %1회").arg(kAttemptKeep), att);
   attempts_count_->setObjectName(QStringLiteral("S7-05-count"));
   attempts_count_->setFont(ui::uiFont(m::kTextSm));
   att_head->addWidget(attempts_count_);
@@ -461,6 +462,9 @@ QWidget* DiagnosticsPage::buildConnection() {
   attempts_->setObjectName(QStringLiteral("S7-05"));
   attempts_->setModel(attempts_model_);
   attempts_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  // 새 시도가 위 — 서버 순서를 그대로 두고 정렬 표시를 붙이지 않는다(캔버스)
+  attempts_->setSortingEnabled(false);
+  attempts_->horizontalHeader()->setSortIndicatorShown(false);
   attempts_->setIconSize(QSize(m::kIconXs, m::kIconXs));
   attempts_->horizontalHeader()->resizeSection(ColNo, 56);
   attempts_->horizontalHeader()->resizeSection(ColTime, 170);
@@ -523,6 +527,12 @@ QWidget* DiagnosticsPage::buildAdvice(QWidget* parent) {
                      "diagnostics 의 stats.gop_ms · gov_length 가 오면 보입니다."),
       advice_));
   row->addStretch();
+  // [적용] 결과 — 보낼 곳(2단계 REST)이 없어 보내지 않았다는 것을 남긴다
+  advice_note_ = new StatusText(advice_);
+  advice_note_->setObjectName(QStringLiteral("S7-04-note"));
+  advice_note_->label()->setFont(ui::uiFont(m::kTextSm));
+  advice_note_->hide();
+  row->addWidget(advice_note_);
   advice_apply_ = ui::kit::secondaryButton(QStringLiteral("카메라에 적용"), advice_);
   advice_apply_->setObjectName(QStringLiteral("S7-04-apply"));
   connect(advice_apply_, &QPushButton::clicked, this, [this] { setApplyOpen(true); });
@@ -540,8 +550,9 @@ QWidget* DiagnosticsPage::buildAdvice(QWidget* parent) {
   connect(cancel, &QPushButton::clicked, this, [this] { setApplyOpen(false); });
   advice_run_ = ui::kit::primaryButton(QStringLiteral("적용"), advice_confirm_);
   advice_run_->setObjectName(QStringLiteral("S7-04-run"));
-  advice_run_->setEnabled(false);
-  advice_run_->setToolTip(QStringLiteral("서버 준비 중 — 카메라 인코더 쓰기(ONVIF SetVideoEncoderConfiguration)는 2단계 REST"));
+  advice_run_->setToolTip(QStringLiteral("카메라 GOP 를 권고 값으로 바꿉니다 — 카메라 인코더 쓰기(ONVIF SetVideoEncoderConfiguration)는 "
+                                         "2단계 REST 라 지금은 보내지 않고 알립니다"));
+  connect(advice_run_, &QPushButton::clicked, this, &DiagnosticsPage::runApply);
   crow->addWidget(impact);
   crow->addWidget(cancel);
   crow->addWidget(advice_run_);
@@ -722,6 +733,7 @@ void DiagnosticsPage::refreshCameras() {
       const QSignalBlocker block(self->camera_box_);
       self->camera_box_->clear();
       self->names_.clear();
+      self->limits_.clear();
       for (const json& c : r.body) {
         if (!c.is_object() || !c.contains("id") || !c["id"].is_string()) continue;
         const QString id = qs(c["id"].get<std::string>());
@@ -733,6 +745,12 @@ void DiagnosticsPage::refreshCameras() {
         if (const QString host = field("host"); !host.isEmpty()) parts << host;
         const QString model = (field("manufacturer") + QLatin1Char(' ') + field("model")).trimmed();
         if (!model.isEmpty()) parts << model;
+        // 녹화 · 메인 프로파일의 비트레이트 설정 = 상한(S7-02 비트레이트 설명)
+        if (c.contains("media_profiles") && c["media_profiles"].is_array() && !c["media_profiles"].empty()) {
+          const json& p = c["media_profiles"][0];
+          if (p.is_object() && p.contains("bitrate_kbps") && p["bitrate_kbps"].is_number())
+            self->limits_[id] = p["bitrate_kbps"].get<double>();
+        }
         self->camera_box_->addItem(parts.join(QStringLiteral(" · ")), id);
       }
     }
@@ -798,7 +816,16 @@ void DiagnosticsPage::setApplyOpen(bool open) {
   apply_open_ = open && advice_->property("advice").toString() == QLatin1String("advise") && advice_apply_->isEnabled();
   advice_confirm_->setVisible(apply_open_);
   advice_apply_->setVisible(!apply_open_);
+  if (apply_open_) advice_note_->hide();
   advice_->setProperty("applyOpen", apply_open_);
+}
+
+void DiagnosticsPage::runApply() {
+  if (!apply_open_ || !can(kCameraManage)) return;
+  setApplyOpen(false);  // closeApply
+  advice_note_->set(Mark::Info, QStringLiteral("보내지 않음 · 카메라 설정 쓰기는 서버 준비 중(2단계) — GOP 는 그대로"), Tone::Muted);
+  advice_note_->show();
+  advice_->setProperty("applied", QStringLiteral("pending"));
 }
 
 void DiagnosticsPage::setWindow(Window w) {
@@ -905,7 +932,14 @@ void DiagnosticsPage::applyDiag() {
   } else {
     stats_[0]->set(Mark::Idle, QStringLiteral("닫힘"), QStringLiteral("이 채널을 열지 않았습니다"), Tone::Muted);
   }
-  stats_[1]->set(bitrateText(ch.bitrate_kbps), QStringLiteral("최근 1초 남짓"));
+  {
+    // 상한 = 서버가 준 값(stats.bitrate_limit_kbps), 없으면 녹화 채널은 카메라 메인 프로파일 설정
+    const double limit = ch.bitrate_limit_kbps > 0 ? ch.bitrate_limit_kbps
+                         : channel_ == Channel::Record ? limits_.value(camera_, 0)
+                                                       : 0;
+    const QString d = bitrateLimitText(limit, ch.rate_control);
+    stats_[1]->set(bitrateText(ch.bitrate_kbps), d.isEmpty() ? QStringLiteral("상한 · 방식은 서버 준비 중") : d);
+  }
   if (ch.gop_ms) {
     QStringList d;
     if (!ch.codec.isEmpty()) d << ch.codec;
@@ -960,7 +994,10 @@ void DiagnosticsPage::applyAdvice() {
   advice_->setProperty("advice", mode);
   advice_->setVisible(mode != QLatin1String("none"));
   advice_gov_->setVisible(!advice_gov_->text().isEmpty());
-  if (mode != QLatin1String("advise")) apply_open_ = false;
+  if (mode != QLatin1String("advise")) {
+    apply_open_ = false;
+    advice_note_->hide();
+  }
   setApplyOpen(apply_open_);
 }
 
@@ -969,8 +1006,7 @@ void DiagnosticsPage::refreshAttempts() {
   const ChannelDiag& ch = current();
   int shown = 0;
   int last_drop = -1;
-  std::vector<AttemptRow> rows;
-  for (size_t i = 0; i < ch.attempts.size(); ++i) rows.push_back(summarizeAttempt(ch.attempts[i], i + 1 == ch.attempts.size()));
+  const std::vector<AttemptRow> rows = attemptRows(ch);
   for (int i = static_cast<int>(rows.size()) - 1; i >= 0; --i) {
     const AttemptRow& r = rows[i];
     if (r.result == AttemptResult::Dropped && last_drop < 0) last_drop = i;
@@ -984,7 +1020,10 @@ void DiagnosticsPage::refreshAttempts() {
               Mark::None, true)});
     ++shown;
   }
-  attempts_count_->setText(QStringLiteral("최근 %1회").arg(rows.size()));
+  // 머리는 보관 범위(서버가 50회까지 남긴다), 지금 받은 수는 툴팁
+  attempts_count_->setText(QStringLiteral("최근 %1회").arg(kAttemptKeep));
+  attempts_count_->setToolTip(QStringLiteral("받은 시도 %1회").arg(rows.size()));
+  attempts_count_->setProperty("rows", static_cast<int>(rows.size()));
   attempts_->setProperty("rows", shown);
   if (last_drop >= 0) {
     const qint64 gap = dropGapUs(ch, static_cast<size_t>(last_drop));
@@ -1005,8 +1044,8 @@ void DiagnosticsPage::refreshLatency() {
   const LiveTap* best = nullptr;
   video::LatencyStats s;
   for (const LiveTap& t : taps) {
-    if (!t.pipeline) continue;
-    const video::LatencyStats ls = t.pipeline->latency();
+    if (!t.pipeline && !deps_.latency) continue;
+    const video::LatencyStats ls = deps_.latency ? deps_.latency(t) : t.pipeline->latency();
     if (!best || ls.samples > s.samples) {
       best = &t;
       s = ls;

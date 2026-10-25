@@ -1,7 +1,8 @@
 // 와이어프레임 대조용 — S7 스트림 진단 · S18 시스템 상태를 캔버스와 같은 가짜 데이터로 1440×900(AppBar 72 포함)에 띄운다.
 // 늘 그려 보고(요소가 있는지), NVR_TEST_GRAB_DIR=<폴더> 가 있으면 PNG 로 남긴다 — scripts/e2e-compare.ps1 -Board S7 · S18 의 -Client.
 //   S7: diagnostics.png(연결) · diagnostics-apply.png(권고 확인 단계) · diagnostics-latency.png(지연) · diagnostics-closed.png(라이브 닫힘)
-//   S18: health.png(현재) · health-crypto.png(암호 ERROR) · health-stale.png(서버 끊김)
+//   S18: health.png(현재) · health-ntp.png(openNtp) · health-preview-crypto.png · health-preview-stale.png(v.pick 예시) ·
+//        health-crypto.png(서버가 준 암호 ERROR) · health-stale.png(실제 서버 끊김)
 #include <QAbstractButton>
 #include <QApplication>
 #include <QDateTime>
@@ -135,6 +136,12 @@ class HealthFidelity : public ::testing::Test {
         cams.push_back({{"id", id}, {"spans", spans({}, now)}, {"untrusted", json::array({json::array({from + 13 * kH, from + 14 * kH})})}});
       return Response::json(200, {{"cameras", cams}});
     });
+    // 캔버스 S18-02 이중화 "A Active · B Standby" · "복제 지연 0.2초 · 증인 정상"
+    http_.route("GET", "/api/v1/cluster/status", [this](const auto&) {
+      return Response::json(200, {{"node", "NODE-A"}, {"name", "NODE-A"}, {"role", "active"}, {"witness", "10.0.0.5"},
+                                  {"replication", {{"lag_ms", 200}}}, {"witness_reach", {{"NODE-A", true}, {"NODE-B", true}}},
+                                  {"peers", json::array({{{"node", "NODE-B"}, {"role", "standby"}, {"last_ok_us", now_}}})}});
+    });
     rest_.setBaseUrl(http_.url());
   }
 
@@ -227,6 +234,15 @@ TEST_F(HealthFidelity, Health) {
   EXPECT_TRUE(page->ntpOpen());
   save(root.get(), "health-ntp.png");
   page->setNtpOpen(false);
+
+  // v.pick — 예시 상태(캔버스 view: crypto · stale 와 나란히)
+  page->findChild<QAbstractButton*>(QStringLiteral("S18-view-crypto"))->click();
+  EXPECT_FALSE(page->findChild<QWidget*>(QStringLiteral("S18-07"))->isHidden());
+  save(root.get(), "health-preview-crypto.png");
+  page->findChild<QAbstractButton*>(QStringLiteral("S18-view-stale"))->click();
+  EXPECT_FALSE(page->findChild<QWidget*>(QStringLiteral("S18-offline"))->isHidden());
+  save(root.get(), "health-preview-stale.png");
+  page->findChild<QAbstractButton*>(QStringLiteral("S18-view-now"))->click();
 
   crypto_error_ = true;
   page->reloadHealth();

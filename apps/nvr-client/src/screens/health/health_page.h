@@ -23,10 +23,12 @@
 #include "screens/health/health_logic.h"
 #include "screens/health/live_probe.h"
 
+class QButtonGroup;
 class QDialog;
 class QFrame;
 class QGridLayout;
 class QLabel;
+class QLineEdit;
 class QPushButton;
 class QScrollArea;
 class QTimer;
@@ -51,6 +53,10 @@ class StatusText;
 class HealthPage : public QWidget {
   Q_OBJECT
  public:
+  // 예시 상태(캔버스 v.pick) — 현재 = 서버가 준 그대로, 암호 ERROR · 서버 끊김 = 그 띠 · 카드 · 무결성이 어떻게 보이는지 미리 본다.
+  // 예시는 "예시 — 실제 상태 아님" 표시를 달고, 예시가 만든 띠의 동작(재초기화 · 다시 시도)은 끈다. 서버 상태는 바꾸지 않는다.
+  enum class Preview { Now, Crypto, Stale };
+
   struct Deps {
     net::RestClient* rest = nullptr;
     QTimeZone zone = QTimeZone::systemTimeZone();
@@ -80,6 +86,12 @@ class HealthPage : public QWidget {
   // openNtp · closeNtp(S18-04 확인 줄)
   void setNtpOpen(bool open);
   bool ntpOpen() const { return ntp_open_; }
+  // 확인 줄의 [적용](closeNtp) — 일괄 적용은 위험 동작이라 영향(대상 n대 · 불연속) + 사유 + 2차 확인(대상 수 입력)이 있어야 켜진다.
+  // 카메라 일괄 NTP(ONVIF SetNTP)는 3단계 서버 기능이라 아직 보낼 곳이 없다 — 줄을 닫고 보내지 않았다고 알린다.
+  void runNtp();
+  // v.pick
+  void setPreview(Preview p);
+  Preview preview() const { return preview_; }
   int issueCount() const { return issues_; }
   bool offline() const { return offline_since_us_ > 0; }
 
@@ -106,8 +118,17 @@ class HealthPage : public QWidget {
   void applyTime();
   void applyCrypto();
   void reloadLinks(const QStringList& ids);
+  void reloadCluster();
+  void applyCluster();
+  void refreshGrid();
   void refreshIssues();
   void wentOffline();
+  void applyOffline();
+  void refreshNtpRun();
+  // 화면에 그리는 상태 — 서버 상태 또는 예시
+  bool cryptoShown() const;
+  bool staleShown() const { return offline() || preview_ == Preview::Stale; }
+  qint64 cryptoSince() const;
   qint64 now() const;
   bool can(const QString& perm) const { return !deps_.can || deps_.can(perm); }
   std::vector<std::pair<QString, qint64>> skewedCameras(bool confirmed) const;
@@ -117,6 +138,8 @@ class HealthPage : public QWidget {
   bool has_info_ = false;
   QMap<QString, QString> names_;
   std::vector<IntegrityRow> integrity_;
+  // 화면에 그린 줄 — integrity_ 에 암호 ERROR(실제 · 예시)의 녹화 중지를 얹은 것
+  std::vector<IntegrityRow> shown_rows_;
   bool has_integrity_ = false;
   std::map<QString, CameraLink> links_;
   bool links_ready_ = false, links_denied_ = false;
@@ -124,14 +147,32 @@ class HealthPage : public QWidget {
   int issues_ = 0;
   qint64 offline_since_us_ = 0, last_ok_us_ = 0, crypto_since_us_ = 0;
   int retry_step_ = 0;
-  quint64 gen_ = 0, igen_ = 0, lgen_ = 0;
+  quint64 gen_ = 0, igen_ = 0, lgen_ = 0, cgen_ = 0;
   ResourceSnapshot local_;
   QString reinit_state_ = QStringLiteral("idle");  // idle · busy · ok · fail
   QString reinit_message_;
   qint64 reinit_at_us_ = 0;
   bool ntp_open_ = false;
+  Preview preview_ = Preview::Now;
+  qint64 preview_since_us_ = 0;
+  IntegrityOptions integrity_opt_;
+  // GET /api/v1/cluster/status(cluster.manage) — valid=false 면 못 받음
+  ClusterBrief cluster_;
+  int cluster_status_ = 0;  // 마지막 HTTP 상태(0 = 아직 · 응답 없음)
+  LinkSummary link_summary_;
 
   ui::kit::Badge* issue_badge_;
+  QButtonGroup* preview_group_;
+  QLabel* preview_note_;
+  QPushButton* offline_retry_;
+  QLabel* switch_text_;
+  StatusText* switch_state_;
+  QLineEdit* ntp_reason_;
+  QLineEdit* ntp_check_;
+  QLabel* ntp_check_label_;
+  QLabel* ntp_targets_;
+  QPushButton* ntp_apply_;
+  StatusText* ntp_note_;
   QLabel* updated_;
   QWidget* offline_band_;
   StatusText* offline_text_;

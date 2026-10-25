@@ -314,3 +314,79 @@ TEST(HealthLogic, LinksClockAndUntrusted) {
   EXPECT_EQ(rows[0].cells[3], Cell::Ok);
   EXPECT_FALSE(rows[0].problem());  // 시각 신뢰 낮음은 공백이 아니다
 }
+
+// 암호 ERROR 녹화 중지 · 이중화 요약 · 예상 전환 공백 · 비트레이트 상한
+TEST(HealthLogic, CryptoStopClusterAndLimits) {
+  constexpr qint64 kH = 3'600'000'000LL, kMin = 60'000'000LL, kSec = 1'000'000LL;
+  const qint64 from = 1'000 * kH;
+  const qint64 now = from + 23 * kH + 30 * kMin;
+  const json body = {
+      {"cameras",
+       json::array({{{"id", "a"}, {"spans", json::array({json::array({from, now, 1})})}},
+                    {{"id", "b"},
+                     {"spans", json::array({json::array({from, from + 5 * kH, 1}),
+                                            json::array({from + 5 * kH + 10 * kMin, now - 20 * kMin, 1})})}},
+                    {{"id", "c"}, {"spans", json::array()}}})}};
+  IntegrityOptions opt;
+  opt.from_us = from;
+  opt.now_us = now;
+  auto rows = integrityFromTimeline(body, opt);
+  EXPECT_EQ(recordingRows(rows), 2);  // c 는 기록 없음
+  applyCryptoStop(rows, opt, now - 134 * kSec);
+  ASSERT_EQ(rows.size(), 3u);
+  // 녹화하던 a · b 가 진행 중 공백 — b(28분+)가 먼저, a 는 ERROR 부터 2분 14초
+  EXPECT_EQ(rows[0].camera, QStringLiteral("b"));
+  EXPECT_EQ(rows[0].gap_us, 28 * kMin);  // 이미 진행 중이면 더하지 않는다
+  EXPECT_EQ(rows[1].camera, QStringLiteral("a"));
+  EXPECT_TRUE(rows[1].ongoing);
+  EXPECT_EQ(rows[1].cells[23], Cell::Gap);
+  EXPECT_EQ(rows[1].gap_us, 134 * kSec);
+  EXPECT_EQ(rows[2].camera, QStringLiteral("c"));
+  EXPECT_FALSE(rows[2].problem());
+  EXPECT_EQ(rows[2].cells[23], Cell::NoRecording);
+
+  // 지금 서버의 /cluster/status 모양(node · name · role · replication · witness · peers)
+  EXPECT_EQ(shortNodeName(QStringLiteral("NODE-A")), QStringLiteral("A"));
+  EXPECT_EQ(shortNodeName(QStringLiteral("edge1")), QStringLiteral("edge1"));
+  const qint64 t = 5'000 * kSec;
+  json st = {{"node", "NODE-A"}, {"name", "NODE-A"}, {"role", "active"}, {"witness", "10.0.0.5"},
+             {"replication", {{"lag_seq", 0}, {"last_ok_us", t}}},
+             {"peers", json::array({{{"node", "NODE-B"}, {"role", "standby"}, {"last_ok_us", t - kSec}}})}};
+  ClusterBrief b = clusterBrief(st, t);
+  ASSERT_TRUE(b.valid);
+  EXPECT_EQ(b.value, QStringLiteral("A Active · B Standby"));
+  EXPECT_TRUE(b.standby_ready);
+  EXPECT_EQ(b.standby_name, QStringLiteral("B"));
+  EXPECT_FALSE(b.warn);
+  // PRD 추가 필드 — 복제 지연 ms · 증인 도달
+  st["replication"]["lag_ms"] = 200;
+  st["witness_reach"] = {{"NODE-A", true}, {"NODE-B", true}};
+  EXPECT_EQ(clusterBrief(st, t).detail, QStringLiteral("복제 지연 0.2초 · 증인 정상"));
+  // 상대가 3초 넘게 응답 없음 → 승격할 수 없음 · 경고
+  st["peers"][0]["last_ok_us"] = t - 5 * kSec;
+  b = clusterBrief(st, t);
+  EXPECT_FALSE(b.standby_ready);
+  EXPECT_TRUE(b.warn);
+  EXPECT_TRUE(b.detail.endsWith(QStringLiteral("상대 응답 늦음")));
+  // can_promote=false 도 승격 불가
+  st["peers"][0]["last_ok_us"] = t;
+  st["peers"][0]["can_promote"] = false;
+  EXPECT_FALSE(clusterBrief(st, t).standby_ready);
+  // 단일 노드
+  const ClusterBrief one = clusterBrief({{"node", "NODE-A"}, {"role", "active"}, {"peers", json::array()}}, t);
+  EXPECT_EQ(one.value, QStringLiteral("A Active"));
+  EXPECT_EQ(one.detail, QStringLiteral("대기 노드 없음 · 증인 없음"));
+  EXPECT_FALSE(clusterBrief(json::object(), t).valid);
+
+  // 예상 전환 공백 = 승격 0.3~1초 + 빠른 재연결(평균 ~ 최대)
+  LinkSummary s;
+  EXPECT_TRUE(expectedSwitchGap(s).isEmpty());
+  s.fast_avg_ms = 491;
+  s.fast_max_ms = 491;
+  EXPECT_EQ(expectedSwitchGap(s), QStringLiteral("예상 공백 약 0.8~1.5초"));
+
+  EXPECT_EQ(bitrateLimitText(4096, {}), QStringLiteral("상한 4.096"));
+  EXPECT_EQ(bitrateLimitText(2000, QStringLiteral("VBR")), QStringLiteral("상한 2 · VBR"));
+  EXPECT_EQ(bitrateLimitText(850, {}), QStringLiteral("상한 0.85"));
+  EXPECT_TRUE(bitrateLimitText(0, QStringLiteral("CBR")).isEmpty());
+}

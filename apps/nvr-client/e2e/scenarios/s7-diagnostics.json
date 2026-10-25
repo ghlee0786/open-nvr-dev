@@ -15,6 +15,7 @@
     { "note": "더미 카메라의 녹화 채널이 붙을 때까지(값 글자 + 상태 아이콘)", "cmd": "wait", "objectName": "S7-02-state-value", "property": "text", "value": "STREAMING", "timeout_ms": 30000 },
     { "cmd": "state", "objectName": "S7-02-state", "expect": { "mark": "check-circle-fill" } },
     { "cmd": "state", "objectName": "S7-02-bitrate-value" },
+    { "note": "비트레이트 설명 — 상한 · 방식(서버 stats 또는 카메라 메인 프로파일)", "cmd": "state", "objectName": "S7-02-bitrate-detail" },
     { "cmd": "state", "objectName": "S7-02-skew-value" },
     { "cmd": "state", "objectName": "S7-03-full-title" },
     { "cmd": "state", "objectName": "S7-03-full-total" },
