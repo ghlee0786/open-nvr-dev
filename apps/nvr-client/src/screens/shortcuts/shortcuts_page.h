@@ -11,6 +11,7 @@
 // 충돌은 범위 위계로 본다(shortcuts_logic.h) — 충돌이 하나라도 있으면 저장이 꺼진다.
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 
 #include <QHash>
@@ -22,6 +23,7 @@
 #include <QVariantMap>
 #include <QWidget>
 
+#include "screens/shortcuts/input_devices.h"
 #include "screens/shortcuts/shortcuts_logic.h"
 
 class QDialog;
@@ -61,6 +63,7 @@ class ShortcutsPage : public QWidget {
     layout::LayoutSync* sync = nullptr;        // 없으면 저장 = 이 PC 에 적용으로 끝
     net::RestClient* rest = nullptr;           // 카메라 · 그룹 · 지역(팔레트 미리보기)
     net::SessionManager* session = nullptr;    // 서버 전환 중 표시
+    InputProbe* devices = nullptr;             // S15-04 장치 상태(없으면 이 PC 의 장치)
   };
   enum class SaveState { Clean, Dirty, Saving, Saved, Failed, Switching };
   struct EditOption {
@@ -122,6 +125,10 @@ class ShortcutsPage : public QWidget {
   void reloadSources();
   // 시각 표현의 기준(시험용). 비우면 지금.
   void setNow(const QDateTime& now);
+  // S15-04 장치 상태를 다시 읽는다(보이는 동안 2초마다 저절로)
+  void refreshDevices();
+  // 장치 상태를 알려 줄 곳을 바꾼다(시험 · 대조 그림). nullptr = 이 PC 의 장치.
+  void setInputProbe(InputProbe* probe);
 
  signals:
   void intentRequested(const QString& id, const QVariantMap& args);
@@ -131,6 +138,7 @@ class ShortcutsPage : public QWidget {
   bool eventFilter(QObject* watched, QEvent* event) override;
   // 화면 모듈이 나중에 등록한 동작이 있으면 표를 다시 만든다
   void showEvent(QShowEvent* event) override;
+  void hideEvent(QHideEvent* event) override;
 
  private:
   QWidget* buildLeft();
@@ -200,7 +208,12 @@ class ShortcutsPage : public QWidget {
   QList<QPushButton*> edit_buttons_;
   QList<QPushButton*> scope_buttons_;
   QTableWidget* table_ = nullptr;
+  QLabel* table_empty_ = nullptr;
   QHash<QString, QPushButton*> key_buttons_;
+  std::unique_ptr<InputProbe> own_probe_;
+  InputProbe* probe_ = nullptr;
+  QTimer device_timer_;
+  QList<QLabel*> device_status_;
 };
 
 }  // namespace nvr::client::screens::shortcuts

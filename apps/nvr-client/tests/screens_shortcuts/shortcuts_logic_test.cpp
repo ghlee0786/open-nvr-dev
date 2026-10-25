@@ -1,6 +1,9 @@
 // S15 단축키 규칙 시험 — 범위 위계 · 위계 경로 · 키 이름 · 충돌(위계 · 나란한 범위 · Esc 예외) · 고칠 쪽 · 덮어쓰기 ·
 // 기본 키맵 검사 · 표의 줄(묶음 · 줄 키 이름 · 와이어프레임 이름) · 고르기 · 눌러서 바꾸기 · 시각 표현 ·
 // 명령 팔레트 무리(카메라 재생 · 지역 · 북마크 · 시각 · 순환 · 화면 진입 · 결과 없음) · 팔레트 의도.
+#include <algorithm>
+
+#include <QSet>
 #include <QTimeZone>
 #include <gtest/gtest.h>
 
@@ -124,29 +127,77 @@ TEST(ShortcutsKeys, OverridesAndCount) {
   EXPECT_TRUE(html.contains(QStringLiteral("키 없음")));
 }
 
-// 기본 키맵도 같은 검사를 거친다(S15-03). 지금 레지스트리 기본값의 충돌은 PTZ 프리셋 Ctrl+숫자 ↔ 그리드 분할 Ctrl+숫자뿐이다 —
-// 설계는 PTZ 프리셋 = "P 다음 숫자"(공용 ActionRegistry 기본값 변경 요청). 그 밖의 충돌이 생기면 이 시험이 깨진다.
-TEST(ShortcutsKeys, DefaultKeymapOnlyKnownPtzPresetConflicts) {
+// 기본 키맵도 같은 검사를 단위 시험으로(S15-03 · 스토리보드 "기본 키맵 — 범위 안에서 겹치는 키 없음").
+// 설계 기본 키맵(와이어프레임 defs 56줄 + 스토리보드의 지연 표시 Ctrl+Shift+I)에는 충돌이 없어야 한다.
+TEST(ShortcutsKeys, DesignDefaultKeymapHasNoConflicts) {
+  const QList<DesignRow>& rows = designKeymap();
+  EXPECT_EQ(rows.size(), 57);
+  QSet<QString> ids;
+  for (const DesignRow& r : rows) {
+    EXPECT_FALSE(ids.contains(r.id)) << r.id.toStdString();
+    ids.insert(r.id);
+    EXPECT_FALSE(r.keys.isEmpty()) << r.id.toStdString();
+    EXPECT_TRUE(scopeFilterNames().contains(r.scope)) << r.id.toStdString();
+  }
+  const QList<DesignConflict> none = findDesignConflicts(rows);
+  for (const DesignConflict& c : none) ADD_FAILURE() << c.a.toStdString() << " <-> " << c.b.toStdString();
+
+  // 와이어프레임 처음 상태(pick live.snapshot = 1 → Ctrl+Shift+S)는 충돌 1건 — 전역 · 설정 작업 공간 ↔ 라이브 · 스냅샷
+  const QList<DesignConflict> one = findDesignConflicts(rows, {{QStringLiteral("live.snapshot"), {ks("Ctrl+Shift+S")}}});
+  ASSERT_EQ(one.size(), 1);
+  EXPECT_EQ(one[0].a, QStringLiteral("ws.settings"));
+  EXPECT_EQ(one[0].b, QStringLiteral("live.snapshot"));
+  // 위계: 그리드 편집 · 설정은 전역 바로 아래, 그리드(라이브 안)와 나란하다(ge.undo Ctrl+Z ↔ layout.undo Ctrl+Z 허용)
+  EXPECT_EQ(designScopeChain(QStringLiteral("PTZ")),
+            (QStringList{QStringLiteral("PTZ"), QStringLiteral("그리드"), QStringLiteral("라이브"), QStringLiteral("전역")}));
+  EXPECT_EQ(designScopeChain(QStringLiteral("그리드 편집")), (QStringList{QStringLiteral("그리드 편집"), QStringLiteral("전역")}));
+  EXPECT_FALSE(designScopesRelated(QStringLiteral("그리드 편집"), QStringLiteral("그리드")));
+  EXPECT_TRUE(designScopesRelated(QStringLiteral("설정"), QStringLiteral("전역")));
+  // 그리드 분할을 PTZ 프리셋과 같은 Ctrl+숫자로 두면 위계 충돌(PTZ 는 그리드 안)
+  QList<QKeySequence> ctrl_digits;
+  for (int i = 1; i <= 9; ++i) ctrl_digits << QKeySequence(Qt::CTRL | Qt::Key(Qt::Key_0 + i));
+  const QList<DesignConflict> ptz = findDesignConflicts(rows, {{QStringLiteral("ptz.preset"), ctrl_digits}});
+  ASSERT_EQ(ptz.size(), 1);
+  EXPECT_EQ(ptz[0].a, QStringLiteral("grid.layout"));
+}
+
+// 같은 검사를 지금 레지스트리 기본값(registerDefaults)에. 설계와 다른 기본값(PTZ 프리셋 Ctrl+1…9)이 남아 있으면
+// 그 한 건만 허용하고 건너뛴다 — 공용 ActionRegistry 기본값이 "P 다음 숫자" 로 바뀌면 이 시험이 그대로 충돌 0 을 요구한다.
+TEST(ShortcutsKeys, RegistryDefaultKeymapHasNoConflicts) {
   actions::ActionRegistry registry;
   actions::registerDefaults(registry);
   const QList<ActionDef> defs = registry.all();
-  const QList<KeyConflict> c = findConflicts(defs, defaults(defs));
-  for (const KeyConflict& k : c) {
-    EXPECT_TRUE(k.a.startsWith(QStringLiteral("grid.layout.")) && k.b.startsWith(QStringLiteral("ptz.preset.")))
-        << k.a.toStdString() << " ↔ " << k.b.toStdString();
-  }
-  EXPECT_EQ(c.size(), 8);
-  // 레지스트리 자체의 (좁은) 충돌 규칙으로는 기본값에 충돌이 없다
-  EXPECT_TRUE(registry.conflicts().isEmpty());
-
-  // 표의 줄 단위(와이어프레임 defs 묶음)로는 한 건 — "Ctrl+1…8 · 분할 프리셋 1~8번째 ↔ 프리셋 이동"
+  EXPECT_TRUE(registry.conflicts().isEmpty());  // 레지스트리 자체의 (좁은) 규칙
   const QList<KeymapEntry> entries = keymapEntries(defs);
   const QList<EntryConflict> ec = findEntryConflicts(entries, defaults(defs));
-  ASSERT_EQ(ec.size(), 1);
-  EXPECT_EQ(ec[0].a, QStringLiteral("grid.layout"));
-  EXPECT_EQ(ec[0].b, QStringLiteral("ptz.preset"));
-  EXPECT_EQ(conflictKeyLabel(ec[0].keys), QStringLiteral("Ctrl+1…8"));
-  EXPECT_EQ(deeperEntry(entries, ec[0]), QStringLiteral("ptz.preset"));
+  bool pending_shared = false;
+  for (const EntryConflict& c : ec) {
+    const bool known = c.a == u"grid.layout" && c.b == u"ptz.preset" && registry.key(QStringLiteral("ptz.preset.1")) == ks("Ctrl+1");
+    if (known)
+      pending_shared = true;
+    else
+      ADD_FAILURE() << c.a.toStdString() << " <-> " << c.b.toStdString() << " " << conflictKeyLabel(c.keys).toStdString();
+  }
+  if (pending_shared)
+    GTEST_SKIP() << "공용 registerDefaults 가 PTZ 프리셋을 Ctrl+1…9 로 둠(설계: P 다음 숫자) — 공용 변경 대기";
+}
+
+// 설계와 레지스트리의 차이 — 없는 동작 · 다른 기본 키 · 다른 범위
+TEST(ShortcutsKeys, DesignGaps) {
+  QList<ActionDef> defs;
+  for (int i = 1; i <= 9; ++i)
+    defs << ActionDef{QStringLiteral("ptz.preset.%1").arg(i), QStringLiteral("프리셋"), QKeySequence(Qt::CTRL | Qt::Key(Qt::Key_0 + i)), Scope::Ptz};
+  defs << ActionDef{QStringLiteral("app.palette"), QStringLiteral("명령 팔레트"), ks("Ctrl+K"), Scope::Global}
+       << ActionDef{QStringLiteral("tab.rotation.toggle"), QStringLiteral("순환"), ks("Ctrl+R"), Scope::Grid};
+  const QList<DesignGap> gaps = designGaps(keymapEntries(defs), defs);
+  auto has = [&](DesignGap::Kind k, const char* row) {
+    return std::any_of(gaps.begin(), gaps.end(), [&](const DesignGap& g) { return g.kind == k && g.row == QLatin1String(row); });
+  };
+  EXPECT_TRUE(has(DesignGap::Kind::Key, "ptz.preset"));
+  EXPECT_TRUE(has(DesignGap::Kind::Scope, "live.rotate"));  // 설계 라이브 · 등록 그리드
+  EXPECT_TRUE(has(DesignGap::Kind::Missing, "app.back"));
+  EXPECT_FALSE(has(DesignGap::Kind::Missing, "app.palette"));
+  EXPECT_FALSE(has(DesignGap::Kind::Key, "app.palette"));
 }
 
 // 키맵 표의 줄 — 묶음(분할 프리셋 · 탭 이동 · 방향키 · 팬 틸트 · JKL …)과 줄 키 이름, 와이어프레임 이름

@@ -139,6 +139,25 @@ std::optional<Scope> scopeFromName(const QString& name) {
   return std::nullopt;
 }
 
+QStringList designScopeChain(const QString& scope) {
+  static const QString global = QStringLiteral("전역");
+  static const QHash<QString, QString> parent = {
+      {QStringLiteral("라이브"), global},
+      {QStringLiteral("그리드"), QStringLiteral("라이브")},
+      {QStringLiteral("PTZ"), QStringLiteral("그리드")},
+  };
+  QStringList out{scope};
+  for (QString s = scope; s != global && out.size() < 8;) {
+    s = parent.value(s, global);
+    out << s;
+  }
+  return out;
+}
+
+bool designScopesRelated(const QString& a, const QString& b) {
+  return a == b || designScopeChain(a).contains(b) || designScopeChain(b).contains(a);
+}
+
 // ---------------------------------------------------------------- 키
 
 bool isStepwise(const QKeySequence& key) { return key == QKeySequence(Qt::Key_Escape); }
@@ -220,6 +239,8 @@ const QList<GroupDef>& groupDefs() {
         QStringLiteral("tile.select.right")}},
       {QStringLiteral("window.detach"), QStringLiteral("다음 · 이전 모니터로 보내기"),
        {QStringLiteral("window.detach.next"), QStringLiteral("window.detach.prev")}},
+      // 멀티 모니터 화면(S3)이 모니터 수만큼 등록하는 "모니터 n 으로 보내기"(기본 키 없음)
+      {QStringLiteral("window.send"), QStringLiteral("모니터 1~n 으로 보내기"), numbered("window.send.%1", 9)},
       {QStringLiteral("ptz.move"), QStringLiteral("팬 · 틸트"),
        {QStringLiteral("ptz.up"), QStringLiteral("ptz.down"), QStringLiteral("ptz.left"), QStringLiteral("ptz.right")}},
       {QStringLiteral("ptz.zoom"), QStringLiteral("줌"), {QStringLiteral("ptz.zoom_in"), QStringLiteral("ptz.zoom_out")}},
@@ -253,8 +274,24 @@ const QHash<QString, QString>& wireframeNames() {
       {QStringLiteral("playback.toggle"), QStringLiteral("재생 · 정지")},
       {QStringLiteral("playback.date"), QStringLiteral("날짜 고르기")},
       {QStringLiteral("playback.snapshot_panel"), QStringLiteral("이벤트 스냅샷 패널")},
+      {QStringLiteral("live.latency_overlay"), QStringLiteral("지연 표시 겹치기")},
+      // 다른 화면 모듈이 등록하는 동작(조립된 앱에서 이 표에 함께 나온다)
+      {QStringLiteral("monitors.arrange"), QStringLiteral("창 배치")},
+      {QStringLiteral("camera.add"), QStringLiteral("카메라 검색")},
+      {QStringLiteral("download.open"), QStringLiteral("녹화 다운로드")},
+      {QStringLiteral("live.undo"), QStringLiteral("레이아웃 되돌리기")},
+      {QStringLiteral("window.detach.new"), QStringLiteral("새 창으로 분리")},
+      {QStringLiteral("alarm.done"), QStringLiteral("조치 완료 (메모 필수)")},
+      {QStringLiteral("alarm.false_alarm"), QStringLiteral("오경보")},
+      {QStringLiteral("alarm.next"), QStringLiteral("다음 알람")},
   };
   return n;
+}
+
+QList<QKeySequence> seqs(std::initializer_list<const char*> portable) {
+  QList<QKeySequence> out;
+  for (const char* p : portable) out << QKeySequence::fromString(QLatin1StringView(p), QKeySequence::PortableText);
+  return out;
 }
 
 QKeySequence chord(QKeyCombination a) { return QKeySequence(a); }
@@ -318,6 +355,17 @@ QList<KeymapEntry> keymapEntries(const QList<ActionDef>& defs) {
       out.append({d.id, displayName(d), d.scope, {d.id}});
     }
   }
+  // 범위 → 와이어프레임 defs 순서 → 등록 순서(설계에 없는 줄은 그 범위 끝에)
+  QHash<QString, int> rank;
+  const QList<DesignRow>& design = designKeymap();
+  for (int i = 0; i < design.size(); ++i)
+    if (!design[i].entry.isEmpty() && !rank.contains(design[i].entry)) rank.insert(design[i].entry, i);
+  const QList<Scope> order = scopeOrder();
+  std::stable_sort(out.begin(), out.end(), [&](const KeymapEntry& a, const KeymapEntry& b) {
+    const auto sa = order.indexOf(a.scope), sb = order.indexOf(b.scope);
+    if (sa != sb) return sa < sb;
+    return rank.value(a.id, int(design.size())) < rank.value(b.id, int(design.size()));
+  });
   return out;
 }
 
@@ -452,6 +500,9 @@ QList<KeyChoice> keyChoices(const KeymapEntry& e, const QList<ActionDef>& defs) 
       {QStringLiteral("tab.rotation.toggle"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_R)},
       {QStringLiteral("tab.close"), QKeySequence(Qt::CTRL | Qt::Key_F4)},
   };
+  // 설계 기본 키가 등록 기본 키와 다르면 그것도 고를 수 있게(지연 표시 Ctrl+Shift+I · PTZ 프리셋 P 다음 숫자)
+  for (const DesignRow& r : designKeymap())
+    if (r.entry == e.id && r.keys.size() == e.members.size()) add(r.keys);
   if (!e.isGroup()) {
     if (const auto it = single.constFind(e.id); it != single.constEnd()) add({*it});
   } else if (e.id == u"ptz.preset") {
@@ -494,6 +545,124 @@ QString summaryHtml(const QList<ActionDef>& defs, const QHash<QString, QKeySeque
         html += QStringLiteral("<tr><td>%1</td><td>%2</td><td>%3</td></tr>")
                     .arg(esc(scopePath(s)), esc(e.name), esc(entryKeyLabel(entryKeys(e, full))));
   return html + QStringLiteral("</table>");
+}
+
+// ---------------------------------------------------------------- 설계 기본 키맵
+
+const QList<DesignRow>& designKeymap() {
+  static const QList<DesignRow> rows = [] {
+    const QString G = QStringLiteral("전역"), L = QStringLiteral("라이브"), R = QStringLiteral("그리드"), P = QStringLiteral("PTZ"),
+                  B = QStringLiteral("재생"), E = QStringLiteral("그리드 편집"), A = QStringLiteral("알람"), S = QStringLiteral("설정");
+    auto series = [](Qt::KeyboardModifiers mods, int n) {
+      QList<QKeySequence> out;
+      for (int i = 1; i <= n; ++i) out << QKeySequence(QKeyCombination(mods, Qt::Key(Qt::Key_0 + i)));
+      return out;
+    };
+    QList<QKeySequence> preset;
+    for (int i = 1; i <= 9; ++i) preset << QKeySequence(Qt::Key_P, Qt::Key(Qt::Key_0 + i));
+    const QList<QKeySequence> pad_move = {QKeySequence(Qt::KeypadModifier | Qt::Key_8), QKeySequence(Qt::KeypadModifier | Qt::Key_2),
+                                          QKeySequence(Qt::KeypadModifier | Qt::Key_4), QKeySequence(Qt::KeypadModifier | Qt::Key_6)};
+    const QList<QKeySequence> pad_zoom = {QKeySequence(Qt::KeypadModifier | Qt::Key_Plus), QKeySequence(Qt::KeypadModifier | Qt::Key_Minus)};
+    auto r = [](const char* id, const QString& scope, const char* name, QList<QKeySequence> keys, const char* entry,
+                bool stepwise = false) {
+      return DesignRow{QString::fromLatin1(id), scope, QString::fromUtf8(name), std::move(keys), stepwise, QString::fromLatin1(entry)};
+    };
+    return QList<DesignRow>{
+        r("app.palette", G, "명령 팔레트", seqs({"Ctrl+K"}), "app.palette"),
+        r("ws.live", G, "라이브 작업 공간", seqs({"Ctrl+Shift+L"}), "workspace.live"),
+        r("ws.playback", G, "재생 작업 공간", seqs({"Ctrl+Shift+P"}), "workspace.playback"),
+        r("ws.search", G, "이벤트 검색 작업 공간", seqs({"Ctrl+Shift+E"}), "workspace.events"),
+        r("ws.settings", G, "설정 작업 공간", seqs({"Ctrl+Shift+S"}), "workspace.settings"),
+        r("win.layout", G, "창 배치", seqs({"Ctrl+Shift+W"}), "monitors.arrange"),
+        r("cam.discover", G, "카메라 검색", seqs({"Ctrl+Shift+D"}), "camera.add"),
+        r("rec.download", G, "녹화 다운로드", seqs({"Ctrl+Shift+X"}), "download.open"),
+        r("app.treesearch", G, "카메라 트리 검색", seqs({"Ctrl+Shift+F"}), "tree.search"),
+        r("app.fullscreen", G, "전체 화면", seqs({"F11"}), "app.fullscreen"),
+        r("app.help", G, "도움말", seqs({"F1"}), "help.shortcuts"),
+        r("app.lock", G, "잠금 (관제석 = 조작 잠금)", seqs({"Ctrl+Alt+L"}), "app.lock"),
+        r("app.back", G, "닫기 · 한 단계 뒤로", seqs({"Esc"}), "", true),
+        r("live.rotate", L, "탭 순환 켜기 · 끄기", seqs({"Ctrl+R"}), "tab.rotation.toggle"),
+        r("live.manualrec", L, "녹화 수동 시작", seqs({"Ctrl+Shift+R"}), ""),
+        r("live.replay", L, "인스턴트 리플레이 30초", seqs({"I"}), "live.replay"),
+        r("live.snapshot", L, "스냅샷", seqs({"S"}), "live.snapshot"),
+        r("live.audio", L, "오디오 켜기 · 끄기", seqs({"A"}), "live.audio"),
+        r("live.zoom", L, "디지털 줌", seqs({"Z"}), "live.zoom"),
+        r("live.latency", L, "지연 표시 겹치기", seqs({"Ctrl+Shift+I"}), "live.latency_overlay"),  // 스토리보드 기본 키맵 표
+        r("grid.layout", R, "분할 프리셋 1~8번째", series(Qt::ControlModifier, 8), "grid.layout"),
+        r("tab.goto", R, "탭 1~9로 이동", series(Qt::AltModifier, 9), "tab.goto"),
+        r("tab.next", R, "다음 탭", seqs({"Ctrl+Tab"}), "tab.next"),
+        r("tab.new", R, "새 탭", seqs({"Ctrl+T"}), "tab.new"),
+        r("tab.close", R, "탭 닫기", seqs({"Ctrl+W"}), "tab.close"),
+        r("tab.rename", R, "탭 이름 바꾸기", seqs({"F2"}), "tab.rename"),
+        r("tile.move", R, "타일 선택 이동", seqs({"Up", "Down", "Left", "Right"}), "tile.select"),
+        r("tile.max", R, "타일 최대화 · 복원", seqs({"Return"}), "tile.maximize"),
+        r("tile.clear", R, "타일 비우기", seqs({"Del"}), "tile.clear"),
+        r("layout.undo", R, "레이아웃 되돌리기", seqs({"Ctrl+Z"}), "live.undo"),
+        r("win.move", R, "다음 · 이전 모니터로 보내기", seqs({"Ctrl+Shift+Right", "Ctrl+Shift+Left"}), "window.detach"),
+        r("win.detach", R, "새 창으로 분리", seqs({"Ctrl+Shift+N"}), "window.detach.new"),
+        r("ptz.move", P, "팬 · 틸트", pad_move, "ptz.move"),
+        r("ptz.zoom", P, "줌", pad_zoom, "ptz.zoom"),
+        r("ptz.preset", P, "프리셋 이동", preset, "ptz.preset"),
+        r("pb.play", B, "재생 · 정지", seqs({"Space"}), "playback.toggle"),
+        r("pb.jkl", B, "역재생 · 정지 · 재생", seqs({"J", "K", "L"}), "playback.jkl"),
+        r("pb.step", B, "이전 · 다음 프레임", seqs({",", "."}), "playback.frame"),
+        r("pb.speed", B, "배속 내림 · 올림", seqs({"[", "]"}), "playback.speed"),
+        r("pb.event", B, "이전 · 다음 이벤트", seqs({"PgUp", "PgDown"}), "playback.event"),
+        r("pb.ends", B, "처음 · 끝", seqs({"Home", "End"}), "playback.day"),
+        r("pb.goto", B, "시각으로 이동", seqs({"Ctrl+G"}), "playback.goto_time"),
+        r("pb.date", B, "날짜 고르기", seqs({"Ctrl+D"}), "playback.date"),
+        r("pb.scale", B, "타임라인 축척", {QKeySequence(Qt::Key_Plus), QKeySequence(Qt::Key_Minus)}, "timeline.zoom"),
+        r("pb.panel", B, "이벤트 스냅샷 패널", seqs({"N"}), "playback.snapshot_panel"),
+        r("pb.bookmark", B, "북마크", seqs({"B"}), "playback.bookmark"),
+        r("pb.snapshot", B, "스냅샷", seqs({"S"}), ""),
+        r("pb.zoom", B, "디지털 줌", seqs({"Z"}), ""),
+        r("pb.export", B, "내보내기", seqs({"X"}), "playback.export"),
+        r("ge.merge", E, "선택 병합", seqs({"Ctrl+M"}), "grid.merge"),
+        r("ge.unmerge", E, "병합 해제", seqs({"Ctrl+Shift+M"}), "grid.unmerge"),
+        r("ge.undo", E, "되돌리기", seqs({"Ctrl+Z"}), ""),
+        r("ge.apply", E, "적용", seqs({"Ctrl+Return"}), ""),
+        r("alarm.done", A, "조치 완료 (메모 필수)", seqs({"F9"}), "alarm.done"),
+        r("alarm.false", A, "오경보", seqs({"F10"}), "alarm.false_alarm"),
+        r("alarm.next", A, "다음 알람", seqs({"F12"}), "alarm.next"),
+        r("set.save", S, "설정 저장", seqs({"Ctrl+S"}), ""),
+    };
+  }();
+  return rows;
+}
+
+QList<DesignConflict> findDesignConflicts(const QList<DesignRow>& rows, const QHash<QString, QList<QKeySequence>>& overrides) {
+  QList<DesignConflict> out;
+  auto keysOf = [&](const DesignRow& r) { return overrides.value(r.id, r.keys); };
+  for (qsizetype i = 0; i < rows.size(); ++i)
+    for (qsizetype j = i + 1; j < rows.size(); ++j) {
+      if (rows[i].stepwise || rows[j].stepwise || !designScopesRelated(rows[i].scope, rows[j].scope)) continue;
+      const QList<QKeySequence> other = keysOf(rows[j]);
+      QList<QKeySequence> shared;
+      for (const QKeySequence& k : keysOf(rows[i]))
+        if (!k.isEmpty() && !isStepwise(k) && other.contains(k) && !shared.contains(k)) shared << k;
+      if (!shared.isEmpty()) out.append({rows[i].id, rows[j].id, shared});
+    }
+  return out;
+}
+
+QList<DesignGap> designGaps(const QList<KeymapEntry>& entries, const QList<ActionDef>& defs) {
+  QList<DesignGap> out;
+  for (const DesignRow& r : designKeymap()) {
+    const KeymapEntry* e = r.entry.isEmpty() ? nullptr : findEntry(entries, r.entry);
+    if (!e) {
+      out.append({DesignGap::Kind::Missing, r.id, {},
+                  QStringLiteral("%1 · %2 · %3 — 등록된 동작 없음").arg(r.scope, r.name, entryKeyLabel(r.keys))});
+      continue;
+    }
+    const QList<QKeySequence> def = entryDefaults(*e, defs);
+    if (def != r.keys)
+      out.append({DesignGap::Kind::Key, r.id, e->id,
+                  QStringLiteral("%1 — 설계 %2 · 등록 %3").arg(r.name, entryKeyLabel(r.keys), entryKeyLabel(def))});
+    if (actions::scopeName(e->scope) != r.scope)
+      out.append({DesignGap::Kind::Scope, r.id, e->id,
+                  QStringLiteral("%1 — 설계 범위 %2 · 등록 범위 %3").arg(r.name, r.scope, actions::scopeName(e->scope))});
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- 시각 표현

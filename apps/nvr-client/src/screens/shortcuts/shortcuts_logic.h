@@ -33,10 +33,15 @@ bool scopesRelated(actions::Scope a, actions::Scope b);
 QString scopePath(actions::Scope s);
 // 범위 필터 단추 순서: 전역 · 라이브 · 그리드 · PTZ · 재생 · 알람
 QList<actions::Scope> scopeOrder();
-// 필터 단추 이름 9개(전체 + 위계 8개). 레지스트리에 아직 없는 범위(그리드 편집 · 설정)도 이름은 있다.
+// 필터 단추 이름 9개(전체 + 위계 8개). 레지스트리에 아직 없는 범위(그리드 편집 · 설정)도 이름은 있다 — 고르면
+// 표가 비고 "이 범위에 등록된 동작 없음" 을 보인다.
 QStringList scopeFilterNames();
 // 필터 이름 → 범위. "전체" 와 레지스트리에 없는 범위는 nullopt.
 std::optional<actions::Scope> scopeFromName(const QString& name);
+
+// 이름으로 본 범위 위계(설계의 8개 범위 — 레지스트리에 없는 그리드 편집 · 설정 포함). 모르는 이름은 전역 바로 아래.
+QStringList designScopeChain(const QString& scope);
+bool designScopesRelated(const QString& a, const QString& b);
 
 // ---------------------------------------------------------------- 키
 
@@ -80,7 +85,7 @@ struct KeymapEntry {
   bool isGroup() const { return members.size() > 1; }
 };
 
-// defs 순서대로(묶음은 첫 멤버 자리에) 줄을 만든다
+// 줄을 만든다(묶음은 첫 멤버 자리에). 순서 = 범위(scopeOrder) → 와이어프레임 defs 순서(designKeymap) → 등록 순서.
 QList<KeymapEntry> keymapEntries(const QList<actions::ActionDef>& defs);
 // 동작 id → 그 동작이 든 줄 id(없으면 빈 문자열)
 QString entryIdOf(const QList<KeymapEntry>& entries, const QString& action_id);
@@ -123,6 +128,36 @@ std::optional<QList<QKeySequence>> keysFromPress(const KeymapEntry& e, const QLi
 
 // 인쇄용 요약(HTML 표) — 범위 순서대로 범위 · 동작 · 키(표와 같은 줄 단위)
 QString summaryHtml(const QList<actions::ActionDef>& defs, const QHash<QString, QKeySequence>& keys);
+
+// ---------------------------------------------------------------- 설계 기본 키맵
+//   와이어프레임 defs(56줄) + 스토리보드 기본 키맵 표의 지연 표시 겹치기(Ctrl+Shift+I). 스토리보드: "기본 키맵 — 범위 안에서
+//   겹치는 키 없음 · 기본 키맵도 같은 검사를 단위 시험으로". 표 줄 순서와 설계 · 레지스트리 차이(designGaps)의 기준이다.
+
+struct DesignRow {
+  QString id;      // 와이어프레임 id(ws.live · live.rotate …)
+  QString scope;   // 범위 이름(전역 · 라이브 · 그리드 · PTZ · 재생 · 그리드 편집 · 알람 · 설정)
+  QString name;
+  QList<QKeySequence> keys;  // 기본 키(묶음은 여러 개)
+  bool stepwise = false;     // Esc — 한 단계씩
+  QString entry;             // 이 클라이언트 키맵 표의 줄 id(레지스트리 · 묶음). 빈 문자열 = 대응하는 등록 동작 없음
+};
+const QList<DesignRow>& designKeymap();
+
+struct DesignConflict {
+  QString a, b;  // 설계 id(표 순서로 a 가 먼저)
+  QList<QKeySequence> keys;
+};
+// overrides = 설계 id → 바꾼 키(와이어프레임 pick). 같은 위계 규칙 · Esc 제외.
+QList<DesignConflict> findDesignConflicts(const QList<DesignRow>& rows, const QHash<QString, QList<QKeySequence>>& overrides = {});
+
+// 설계와 레지스트리(지금 등록된 동작)의 차이 — 화면이 고칠 수 없는 공용 변경 요청의 근거.
+struct DesignGap {
+  enum class Kind { Missing, Key, Scope } kind = Kind::Missing;
+  QString row;    // 설계 id
+  QString entry;  // 표 줄 id(Missing 이면 빈 문자열)
+  QString detail; // "설계 P 다음 숫자 · 등록 Ctrl+1…9" 처럼
+};
+QList<DesignGap> designGaps(const QList<KeymapEntry>& entries, const QList<actions::ActionDef>& defs);
 
 // ---------------------------------------------------------------- 시각 표현
 

@@ -179,6 +179,10 @@ class RowDelegate : public QStyledItemDelegate {
 
 ShortcutsPage::ShortcutsPage(Deps deps, QWidget* parent) : QWidget(parent), deps_(std::move(deps)) {
   setObjectName(QStringLiteral("S15"));
+  if (!deps_.devices) own_probe_ = systemInputProbe();
+  probe_ = deps_.devices ? deps_.devices : own_probe_.get();
+  device_timer_.setInterval(JoystickInput::kIdlePollMs);
+  connect(&device_timer_, &QTimer::timeout, this, &ShortcutsPage::refreshDevices);
   ui::kit::setThemedStyle(
       this,
       QStringLiteral(
@@ -302,28 +306,18 @@ QWidget* ShortcutsPage::buildDevices(QWidget* parent) {
       QStringLiteral("S15-04 입력 장치"), QStringLiteral("조이스틱 · CCTV 키보드 · 마우스도 같은 동작 목록을 씁니다."),
       QStringLiteral("USB 조이스틱: 스틱 = PTZ 팬 · 틸트, 비틀기 = 줌, 버튼 = 프리셋 · 다음 카메라. CCTV 키보드: 카메라 번호 + MON = "
                      "그 카메라를 선택 타일에. 마우스: 휠 = 디지털 줌, 타일 더블클릭 = 최대화. 장치 버튼도 아래 키맵과 같은 충돌 검사를 "
-                     "받습니다. 조이스틱 · CCTV 키보드 연결은 이 클라이언트에 아직 없어 '연결 안 됨' 으로 보입니다."),
+                     "받습니다. CCTV 키보드를 읽는 길은 아직 없어 '연결 안 됨' 으로 보입니다."),
       head));
   col->addWidget(head);
 
-  // 마우스는 운영체제가 알려 준다. 조이스틱 · CCTV 키보드는 입력 연결이 아직 없다(연결 안 됨).
-  bool mouse = false;
-  for (const QInputDevice* d : QInputDevice::devices())
-    if (d->type() == QInputDevice::DeviceType::Mouse || d->type() == QInputDevice::DeviceType::TouchPad) mouse = true;
-  struct Dev {
-    QString name, use, status;
-    bool ok;
-  };
-  const Dev devs[] = {{QStringLiteral("USB 조이스틱"), QStringLiteral("PTZ"), QStringLiteral("○ 연결 안 됨"), false},
-                      {QStringLiteral("CCTV 키보드"), QStringLiteral("카메라 번호 + MON"), QStringLiteral("○ 연결 안 됨"), false},
-                      {QStringLiteral("마우스 휠"), QStringLiteral("디지털 줌"),
-                       mouse ? QStringLiteral("● 사용") : QStringLiteral("○ 찾지 못함"), mouse}};
+  // 마우스 = 운영체제 입력 장치 목록, 조이스틱 = winmm(input_devices.h). 보이는 동안 2초마다 다시 본다(꽂고 빼기).
+  const QList<DeviceRow> devs = deviceRows(*probe_);
   auto* list = new QWidget(box);
   auto* lcol = new QVBoxLayout(list);
   lcol->setContentsMargins(m::kSpaceLg, m::kSpaceXs, m::kSpaceLg, m::kSpaceLg);
   lcol->setSpacing(0);
   int i = 0;
-  for (const Dev& d : devs) {
+  for (const DeviceRow& d : devs) {
     auto* r = new QWidget(list);
     r->setObjectName(QStringLiteral("S15-04-row-%1").arg(i));
     r->setProperty("device", true);
@@ -336,6 +330,7 @@ QWidget* ShortcutsPage::buildDevices(QWidget* parent) {
     QLabel* st = label(d.status, QStringLiteral("S15-04-row-%1-status").arg(i), m::kTextSm, QFont::Normal, r);
     st->setProperty("tone", d.ok ? QStringLiteral("ok") : QStringLiteral("muted"));
     h->addWidget(st);
+    device_status_ << st;
     lcol->addWidget(r);
     ++i;
   }
@@ -372,7 +367,7 @@ QWidget* ShortcutsPage::buildToolbar(QWidget* parent) {
   print_ = ui::kit::iconButton(QStringLiteral("list"), QStringLiteral("인쇄용 요약"), bar);
   print_->setObjectName(QStringLiteral("S15-02-print"));
   print_->setIcon(QIcon(new PrinterIconEngine));
-  print_->setProperty("icon", QStringLiteral("printer"));
+  print_->setProperty("iconName", QStringLiteral("printer"));  // "icon" 은 QToolButton 의 QIcon 속성이라 쓰지 않는다
   connect(print_, &QToolButton::clicked, this, [this] { showSummary(); });
   row->addWidget(print_);
   reset_ = ui::kit::secondaryButton(QStringLiteral("기본값으로"), bar);
@@ -525,9 +520,8 @@ QWidget* ShortcutsPage::buildRight() {
   const QStringList names = scopeFilterNames();
   for (int i = 0; i < names.size(); ++i) {
     QPushButton* b = smallButton(names[i], QStringLiteral("S15-02-scope-%1").arg(i), scopes);
-    const bool known = i == 0 || scopeFromName(names[i]).has_value();
-    b->setEnabled(known);
-    if (!known) b->setToolTip(QStringLiteral("이 범위의 동작은 아직 등록되지 않음"));
+    // 와이어프레임 sb.pick — 9개 모두 scope = v. 레지스트리에 없는 범위(그리드 편집 · 설정)는 빈 표 + 안내.
+    if (i > 0 && !scopeFromName(names[i])) b->setToolTip(QStringLiteral("%1 범위의 동작은 아직 등록되지 않음").arg(names[i]));
     connect(b, &QPushButton::clicked, this, [this, n = names[i]] { setScopeFilter(n); });
     srow->addWidget(b);
     scope_buttons_ << b;
@@ -549,15 +543,21 @@ QWidget* ShortcutsPage::buildRight() {
   QHeaderView* h = table_->horizontalHeader();
   h->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
   h->setFont(ui::uiFont(m::kTextSm, QFont::Medium));
+  // 범위 · 키 · id 는 내용 폭(id 는 mono tx4 로 다 보인다), 남는 폭은 동작 이름이 갖는다(좁으면 이름이 말줄임 + 툴팁).
   h->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-  // 동작 이름이 먼저 — 이름은 내용 폭, 남는 폭은 id(mono tx4 · 말줄임 + 툴팁)가 갖는다
-  h->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+  h->setSectionResizeMode(1, QHeaderView::Stretch);
   h->setSectionResizeMode(2, QHeaderView::Interactive);
-  h->setSectionResizeMode(3, QHeaderView::Stretch);
-  // 좁은 창에서도 가로 스크롤 대신 id 칸이 줄어든다(id 는 툴팁으로 다 보인다)
+  h->setSectionResizeMode(3, QHeaderView::ResizeToContents);
   table_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  table_->setTextElideMode(Qt::ElideRight);
   h->setMinimumSectionSize(m::kSpaceXl * 4);
   col->addWidget(table_, 1);
+  table_empty_ = muted({}, QStringLiteral("S15-02-empty"), m::kTextBody, right);
+  table_empty_->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
+  table_empty_->setContentsMargins(m::kSpaceLg, m::kSpaceXl, m::kSpaceLg, m::kSpaceXl);
+  table_empty_->setWordWrap(true);
+  table_empty_->hide();
+  col->addWidget(table_empty_);
   return right;
 }
 
@@ -717,6 +717,13 @@ bool ShortcutsPage::eventFilter(QObject* watched, QEvent* event) {
 void ShortcutsPage::showEvent(QShowEvent* event) {
   QWidget::showEvent(event);
   if (deps_.actions && deps_.actions->all().size() != defs_.size() && !dirty()) loadFromRegistry();
+  refreshDevices();
+  device_timer_.start();
+}
+
+void ShortcutsPage::hideEvent(QHideEvent* event) {
+  QWidget::hideEvent(event);
+  device_timer_.stop();
 }
 
 // ---------------------------------------------------------------- 범위 필터 · 표
@@ -764,6 +771,18 @@ void ShortcutsPage::rebuildTable() {
     h->addWidget(b, 0, Qt::AlignLeft | Qt::AlignVCenter);
     table_->setCellWidget(r, 2, cell);
     key_buttons_.insert(d.id, b);
+  }
+  // 고른 범위에 줄이 없으면 머리줄만 남기고 안내(레지스트리에 없는 범위면 설계의 동작을 함께 적는다)
+  const bool empty = rows.isEmpty();
+  table_empty_->setVisible(empty);
+  table_->setMaximumHeight(empty ? table_->horizontalHeader()->sizeHint().height() + 2 * table_->frameWidth() : QWIDGETSIZE_MAX);
+  if (empty) {
+    QStringList planned;
+    for (const DesignRow& d : designKeymap())
+      if (d.scope == filter_) planned << d.name + QStringLiteral(" ") + entryKeyLabel(d.keys);
+    table_empty_->setText(planned.isEmpty() || only
+                              ? QStringLiteral("이 범위에 등록된 동작 없음")
+                              : QStringLiteral("이 범위에 등록된 동작 없음 — 설계: %1").arg(planned.join(QStringLiteral(" · "))));
   }
 }
 
@@ -1125,6 +1144,23 @@ QDialog* ShortcutsPage::showSummary() {
 void ShortcutsPage::setNow(const QDateTime& now) {
   now_ = now;
   refreshPreview();
+}
+
+void ShortcutsPage::setInputProbe(InputProbe* probe) {
+  if (!probe && !own_probe_) own_probe_ = systemInputProbe();
+  probe_ = probe ? probe : own_probe_.get();
+  refreshDevices();
+}
+
+void ShortcutsPage::refreshDevices() {
+  if (!probe_) return;
+  const QList<DeviceRow> rows = deviceRows(*probe_);
+  for (int i = 0; i < rows.size() && i < device_status_.size(); ++i) {
+    QLabel* st = device_status_[i];
+    st->setText(rows[i].status);
+    st->setProperty("tone", rows[i].ok ? QStringLiteral("ok") : QStringLiteral("muted"));
+    ui::kit::repolish(st);
+  }
 }
 
 void ShortcutsPage::reloadSources() {

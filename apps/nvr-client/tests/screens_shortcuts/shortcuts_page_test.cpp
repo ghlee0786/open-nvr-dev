@@ -11,8 +11,10 @@
 #include <QDir>
 #include <QLabel>
 #include <QLineEdit>
+#include <QDockWidget>
 #include <QPushButton>
 #include <QSignalSpy>
+#include <QToolButton>
 #include <QTableWidget>
 #include <QTest>
 #include <QTextBrowser>
@@ -22,6 +24,7 @@
 #include "actions/action_registry.h"
 #include "common/json_util.h"
 #include "common/layout_remote.h"
+#include "common/resource_types.h"
 #include "layout/layout_model.h"
 #include "layout/layout_sync.h"
 #include "net/rest_client.h"
@@ -32,6 +35,9 @@
 #include "screens/shortcuts/shortcuts_page.h"
 #include "support/fake_http_server.h"
 #include "support/qt_test_util.h"
+#include "screens/shortcuts/input_devices.h"
+#include "ui/app_bar.h"
+#include "ui/icons.h"
 #include "ui/kit/screen_state.h"
 #include "ui/kit/toast.h"
 #include "ui/main_window.h"
@@ -100,6 +106,43 @@ void registerSmall(actions::ActionRegistry& r) {
   r.add({QStringLiteral("alarm.ack"), QStringLiteral("알람 확인"), {}, actions::Scope::Alarm});
 }
 
+// 조립된 앱의 레지스트리 — registerDefaults + 다른 화면 모듈이 설치 때 등록하는 동작(client-batch 의 discovery · export ·
+// multimonitor · live · alarm install 과 같은 id · 이름 · 키 · 범위). shared_fix = 공용 기본값 변경 요청(PTZ 프리셋
+// "P 다음 숫자" · 지연 표시 Ctrl+Shift+I)을 먼저 등록해 둔 것(add 는 이미 있는 id 를 덮지 않는다).
+void registerApp(actions::ActionRegistry& r, bool shared_fix = false) {
+  using actions::Scope;
+  if (shared_fix) {
+    for (int n = 1; n <= 9; ++n)
+      r.add({QStringLiteral("ptz.preset.%1").arg(n), QStringLiteral("PTZ 프리셋 %1").arg(n), QKeySequence(Qt::Key_P, Qt::Key(Qt::Key_0 + n)),
+             Scope::Ptz});
+    r.add({QStringLiteral("live.latency_overlay"), QStringLiteral("지연 측정 오버레이(끔 · 요약 · 자세히)"), ks("Ctrl+Shift+I"), Scope::Live});
+  }
+  actions::registerDefaults(r);
+  r.add({QStringLiteral("camera.add"), QStringLiteral("카메라 추가"), ks("Ctrl+Shift+D"), Scope::Global});
+  r.add({QStringLiteral("export.open"), QStringLiteral("내보내기…"), {}, Scope::Global});
+  r.add({QStringLiteral("download.open"), QStringLiteral("녹화 다운로드…"), ks("Ctrl+Shift+X"), Scope::Global});
+  r.add({QStringLiteral("export.requests"), QStringLiteral("반출 요청…"), {}, Scope::Global});
+  r.add({QStringLiteral("window.detach.new"), QStringLiteral("현재 탭을 새 창으로 분리"), ks("Ctrl+Shift+N"), Scope::Grid});
+  for (int n = 1; n <= 2; ++n)
+    r.add({QStringLiteral("window.send.%1").arg(n), QStringLiteral("현재 탭을 모니터 %1 로 보내기").arg(n), {}, Scope::Grid});
+  r.add({QStringLiteral("window.send.fullscreen"), QStringLiteral("보낸 뒤 전체 화면"), {}, Scope::Global});
+  r.add({QStringLiteral("monitors.arrange"), QStringLiteral("창 배치"), ks("Ctrl+Shift+W"), Scope::Global});
+  r.add({QStringLiteral("live.undo"), QStringLiteral("되돌리기(탭 닫기)"), ks("Ctrl+Z"), Scope::Grid});
+  r.add({QStringLiteral("live.events.toggle"), QStringLiteral("실시간 이벤트 패널"), ks("Ctrl+E"), Scope::Live});
+  r.add({QStringLiteral("alarm.done"), QStringLiteral("알람 조치 완료(메모 필수)"), ks("F9"), Scope::Alarm});
+  r.add({QStringLiteral("alarm.false_alarm"), QStringLiteral("알람 오경보로 닫기"), ks("F10"), Scope::Alarm});
+  r.add({QStringLiteral("alarm.next"), QStringLiteral("다음 알람"), ks("F12"), Scope::Alarm});
+}
+
+class FakeProbe : public InputProbe {
+ public:
+  JoystickState joy;
+  bool keyboard = false, wheel = true;
+  JoystickState joystick() override { return joy; }
+  bool cctvKeyboard() override { return keyboard; }
+  bool mouse() override { return wheel; }
+};
+
 class ShortcutsPageTest : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -108,9 +151,11 @@ class ShortcutsPageTest : public ::testing::Test {
     ASSERT_TRUE(http_.listen());
     http_.route("GET", "/api/v1/cameras", [this](const auto&) {
       if (cameras_status_ != 200) return Response::error(cameras_status_, QStringLiteral("x"), QStringLiteral("x"));
-      return Response::json(200, json::array({{{"id", "c6"}, {"name", "주차 BulletCam6"}, {"ip", "10.0.0.6"}, {"region_id", "ra"}},
-                                              {{"id", "c7"}, {"name", "주차 BulletCam7"}, {"ip", "10.0.0.7"}, {"region_id", "ra"}},
-                                              {{"id", "c9"}, {"name", "정문 PTZ-09"}, {"ip", "10.0.0.9"}, {"region_id", ""}}}));
+      json cams = json::array({{{"id", "c6"}, {"name", "주차 BulletCam6"}, {"ip", "10.0.0.6"}, {"region_id", "ra"}},
+                               {{"id", "c7"}, {"name", "주차 BulletCam7"}, {"ip", "10.0.0.7"}, {"region_id", "ra"}}});
+      // 권한이 없으면 서버가 거른다(와이어프레임 4번째 예시 "정문 PTZ-09" → 결과 없음)
+      if (!hide_c9_) cams.push_back({{"id", "c9"}, {"name", "정문 PTZ-09"}, {"ip", "10.0.0.9"}, {"region_id", ""}});
+      return Response::json(200, cams);
     });
     http_.route("GET", "/api/v1/groups", [](const auto&) {
       return Response::json(200, json::array({{{"id", "g1"}, {"name", "주차 관제"}, {"members", {"c6", "c7", "c9"}}}}));
@@ -130,17 +175,40 @@ class ShortcutsPageTest : public ::testing::Test {
     model_.setTabInRotation(t1, false);
   }
 
-  std::unique_ptr<ShortcutsPage> page(bool full = false, layout::LayoutSync* sync = nullptr) {
-    if (full)
-      actions::registerDefaults(registry_);
-    else
+  enum class Reg { Small, App, AppSharedFix };
+  std::unique_ptr<ShortcutsPage> page(Reg reg = Reg::Small, layout::LayoutSync* sync = nullptr) {
+    if (reg == Reg::Small)
       registerSmall(registry_);
-    auto p = std::make_unique<ShortcutsPage>(ShortcutsPage::Deps{&registry_, &model_, sync, &rest_, nullptr});
+    else
+      registerApp(registry_, reg == Reg::AppSharedFix);
+    auto p = std::make_unique<ShortcutsPage>(ShortcutsPage::Deps{&registry_, &model_, sync, &rest_, nullptr, &probe_});
     p->setNow(QDateTime(QDate(2026, 10, 23), QTime(14, 33)));
     p->resize(1440, 860);
     p->show();
-    EXPECT_TRUE(waitFor([&] { return p->preview()->sources().cameras.size() == 3; }));
+    const qsizetype cams = hide_c9_ ? 2 : 3;
+    EXPECT_TRUE(waitFor([&] { return p->preview()->sources().cameras.size() == cams; }));
     return p;
+  }
+
+  // 주 창(1440×900)에 설정 › 단축키를 연다 — 다른 화면이 채울 빈 도크는 숨기고 AppBar 자원 배지에 가짜 값
+  ShortcutsPage* openInWindow(ui::MainWindow& window, screens::ScreenHost& host) {
+    screens::installShortcuts({nullptr, &rest_, &model_, nullptr, &registry_, &window, nullptr, nullptr, &host});
+    window.resize(1440, 900);
+    for (QDockWidget* d : {window.leftDock(), window.rightDock()})
+      if (d && !d->widget()) d->hide();
+    ResourceSnapshot snap;
+    snap.taken_us = 1;
+    for (const auto& [kind, pct] : {std::pair{ResourceKind::Cpu, 18.0}, std::pair{ResourceKind::Gpu, 31.0}, std::pair{ResourceKind::Ram, 39.0},
+                                    std::pair{ResourceKind::Disk, 62.0}, std::pair{ResourceKind::Net, 12.0}}) {
+      ResourceMetric m;
+      m.kind = kind;
+      m.percent = pct;
+      snap.metrics << m;
+    }
+    window.appBar()->setResources(snap);
+    window.show();
+    host.invoke(QStringLiteral("shortcuts.open"));
+    return window.findChild<ShortcutsPage*>(QStringLiteral("S15"));
   }
 
   template <class T = QWidget>
@@ -159,13 +227,16 @@ class ShortcutsPageTest : public ::testing::Test {
   net::RestClient rest_;
   actions::ActionRegistry registry_;
   layout::LayoutModel model_;
+  FakeProbe probe_;
   int cameras_status_ = 200;
+  bool hide_c9_ = false;
 };
 
 }  // namespace
 
+// 조립된 앱의 동작(공용 기본값 변경 요청 반영)으로 — 와이어프레임처럼 기본 키맵은 충돌 없음, 처음 상태(스냅샷 = Ctrl+Shift+S)는 1건
 TEST_F(ShortcutsPageTest, TableListsEveryActionWithScopePath) {
-  auto p = page(true);
+  auto p = page(Reg::AppSharedFix);
   EXPECT_EQ(p->objectName(), QStringLiteral("S15"));
   EXPECT_EQ(find<ui::kit::ScreenState>(p.get(), QStringLiteral("S15-state"))->state(), ui::kit::ScreenState::State::Ready);
   auto* table = find<QTableWidget>(p.get(), QStringLiteral("S15-02-table"));
@@ -176,18 +247,67 @@ TEST_F(ShortcutsPageTest, TableListsEveryActionWithScopePath) {
   EXPECT_EQ(p->rowIds().size(), n);
   for (const actions::ActionDef& d : registry_.all()) EXPECT_FALSE(p->entryOf(d.id).isEmpty()) << d.id.toStdString();
   EXPECT_EQ(text(p.get(), QStringLiteral("S15-02-count")), QStringLiteral("동작 %1 · 바꾼 키 0").arg(n));
-  // 위계 순서: 전역 → 라이브 → 그리드 → PTZ → 재생 → 알람
-  EXPECT_EQ(p->rowIds().front(), QStringLiteral("app.palette"));
+  // 순서 = 범위 → 와이어프레임 defs 순서(전역: 팔레트 · 작업 공간 4 · 창 배치 · 카메라 검색 · 녹화 다운로드 · 트리 검색 · 전체 화면 · 도움말 · 잠금)
+  EXPECT_EQ(p->rowIds().mid(0, 12),
+            (QStringList{"app.palette", "workspace.live", "workspace.playback", "workspace.events", "workspace.settings", "monitors.arrange",
+                         "camera.add", "download.open", "tree.search", "app.fullscreen", "help.shortcuts", "app.lock"}));
+  EXPECT_EQ(table->item(6, 1)->text(), QStringLiteral("카메라 검색"));
+  EXPECT_EQ(table->item(7, 1)->text(), QStringLiteral("녹화 다운로드"));
   const qsizetype live = p->rowIds().indexOf(QStringLiteral("live.snapshot")), grid = p->rowIds().indexOf(QStringLiteral("tab.new"));
   EXPECT_LT(live, grid);
+  EXPECT_LT(p->rowIds().indexOf(QStringLiteral("alarm.done")), p->rowIds().indexOf(QStringLiteral("alarm.ack")));
+  EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S15-02-key-alarm.done"))->text(), QStringLiteral("F9"));
+  EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S15-02-key-live.latency_overlay"))->text(), QStringLiteral("Ctrl+Shift+I"));
   const int ptz_row = int(p->rowIds().indexOf(QStringLiteral("ptz.move")));
   EXPECT_EQ(table->item(ptz_row, 0)->text(), QStringLiteral("라이브 › 그리드 › PTZ"));
   EXPECT_EQ(table->item(ptz_row, 1)->text(), QStringLiteral("팬 · 틸트"));
   EXPECT_EQ(table->item(ptz_row, 3)->text(), QStringLiteral("ptz.move"));
   EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S15-02-key-ptz.move"))->text(), QStringLiteral("숫자패드 8 2 4 6"));
   EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S15-02-key-grid.layout"))->text(), QStringLiteral("Ctrl+1…8"));
+  EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S15-02-key-ptz.preset"))->text(), QStringLiteral("P 다음 숫자"));
   EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S15-02-key-tile.restore"))->text(), QStringLiteral("Esc · 단계별"));
-  // 기본 키맵의 알려진 충돌(PTZ 프리셋 Ctrl+숫자 ↔ 그리드 분할) — 와이어프레임처럼 한 줄 "Ctrl+1…8" · 저장 꺼짐
+  // id 칸은 잘리지 않는다(내용 폭) — 가장 긴 id 도 다 보인다
+  const QFontMetrics fm(table->item(0, 3)->font());
+  for (int r = 0; r < table->rowCount(); ++r)
+    EXPECT_GE(table->columnWidth(3), fm.horizontalAdvance(table->item(r, 3)->text())) << table->item(r, 3)->text().toStdString();
+
+  // 기본 키맵 = 충돌 없음 · 저장 켜짐
+  EXPECT_TRUE(p->conflicts().isEmpty());
+  EXPECT_TRUE(shown(p.get(), QStringLiteral("S15-03-ok")));
+  EXPECT_FALSE(shown(p.get(), QStringLiteral("S15-03-conflicts")));
+  auto* save = find<QPushButton>(p.get(), QStringLiteral("S15-02-save"));
+  EXPECT_TRUE(save->isEnabled());
+  EXPECT_EQ(text(p.get(), QStringLiteral("S15-02-status")), QStringLiteral("저장 전"));
+
+  // 와이어프레임 처음 상태 — 스냅샷 op.pick(Ctrl+Shift+S) → 충돌 1건 · 저장 꺼짐 · 행 bb
+  p->startEdit(QStringLiteral("live.snapshot"));
+  QTest::mouseClick(find<QPushButton>(p.get(), QStringLiteral("S15-02-opt-1")), Qt::LeftButton);
+  p->stopEdit();
+  ASSERT_EQ(p->conflicts().size(), 1);
+  EXPECT_EQ(text(p.get(), QStringLiteral("S15-03-head")), QStringLiteral("충돌 1건 · 저장할 수 없음"));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S15-03-key-0")), QStringLiteral("Ctrl+Shift+S"));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S15-03-a-0")), QStringLiteral("전역 · 설정 작업 공간"));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S15-03-b-0")), QStringLiteral("라이브 · 스냅샷"));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S15-02-count")), QStringLiteral("동작 %1 · 바꾼 키 1").arg(n));
+  EXPECT_FALSE(save->isEnabled());
+  EXPECT_EQ(text(p.get(), QStringLiteral("S15-02-status")), QStringLiteral("저장 안 됨"));
+  EXPECT_EQ(table->item(int(p->rowIds().indexOf(QStringLiteral("live.snapshot"))), 1)->background().color(),
+            ui::themeColor(ui::Theme::Dark, u"bb"));
+  // cf.fix → 더 깊은 쪽(라이브 · 스냅샷) 바꾸기 띠 → 기본 S 고르기 → 풀림
+  QTest::mouseClick(find<QPushButton>(p.get(), QStringLiteral("S15-03-fix-0")), Qt::LeftButton);
+  EXPECT_EQ(p->editing(), QStringLiteral("live.snapshot"));
+  QTest::mouseClick(find<QPushButton>(p.get(), QStringLiteral("S15-02-opt-0")), Qt::LeftButton);
+  EXPECT_TRUE(p->conflicts().isEmpty());
+  EXPECT_TRUE(save->isEnabled());
+}
+
+// 지금 공용 기본값(registerDefaults: PTZ 프리셋 Ctrl+1…9) 그대로의 앱 — 위계 충돌 1건을 사실대로 보이고 [바꾸기] 로 푼다.
+// 공용 기본값이 설계대로 바뀌면 이 시험은 건너뛴다(그때는 위 시험이 기본 키맵 충돌 0 을 본다).
+TEST_F(ShortcutsPageTest, RegistryPtzPresetConflictCanBeFixed) {
+  auto p = page(Reg::App);
+  if (registry_.key(QStringLiteral("ptz.preset.1")) != ks("Ctrl+1")) GTEST_SKIP() << "공용 PTZ 프리셋 기본값이 이미 설계대로";
+  auto* table = find<QTableWidget>(p.get(), QStringLiteral("S15-02-table"));
+  const qsizetype n = p->entries().size();
   ASSERT_EQ(p->conflicts().size(), 1);
   EXPECT_TRUE(shown(p.get(), QStringLiteral("S15-03-conflicts")));
   EXPECT_FALSE(shown(p.get(), QStringLiteral("S15-03-ok")));
@@ -322,23 +442,53 @@ TEST_F(ShortcutsPageTest, EditBandCapturesKeysAndOptions) {
 
 TEST_F(ShortcutsPageTest, ScopeFilter) {
   auto p = page();
-  QTest::mouseClick(find<QPushButton>(p.get(), QStringLiteral("S15-02-scope-5")), Qt::LeftButton);  // 재생
-  EXPECT_EQ(p->scopeFilter(), QStringLiteral("재생"));
-  EXPECT_EQ(p->rowIds(), (QStringList{QStringLiteral("playback.snapshot"), QStringLiteral("playback.goto_time")}));
-  EXPECT_TRUE(find<QPushButton>(p.get(), QStringLiteral("S15-02-scope-5"))->property("on").toBool());
-  EXPECT_FALSE(find<QPushButton>(p.get(), QStringLiteral("S15-02-scope-0"))->property("on").toBool());
-  // 레지스트리에 아직 없는 범위 = 꺼짐 + 툴팁
-  auto* settings = find<QPushButton>(p.get(), QStringLiteral("S15-02-scope-8"));
-  EXPECT_FALSE(settings->isEnabled());
-  EXPECT_FALSE(settings->toolTip().isEmpty());
-  p->setScopeFilter(QStringLiteral("PTZ"));
-  EXPECT_EQ(p->rowIds(), QStringList{QStringLiteral("ptz.up")});
+  // sb.pick — 단추 9개를 모두 눌러 scope = v 를 본다(그 범위 줄만 · 그 단추만 on)
+  const QHash<QString, QStringList> expect = {
+      {QStringLiteral("전체"), {}},
+      {QStringLiteral("전역"), {"app.palette", "workspace.playback", "workspace.settings"}},
+      {QStringLiteral("라이브"), {"live.snapshot"}},
+      {QStringLiteral("그리드"), {"tab.rotation.toggle", "tile.restore"}},
+      {QStringLiteral("PTZ"), {"ptz.up"}},
+      {QStringLiteral("재생"), {"playback.goto_time", "playback.snapshot"}},
+      {QStringLiteral("그리드 편집"), {}},
+      {QStringLiteral("알람"), {"alarm.ack"}},
+      {QStringLiteral("설정"), {}},
+  };
+  const QStringList names = scopeFilterNames();
+  ASSERT_EQ(names.size(), 9);
+  for (int i = 0; i < names.size(); ++i) {
+    auto* b = find<QPushButton>(p.get(), QStringLiteral("S15-02-scope-%1").arg(i));
+    ASSERT_TRUE(b->isEnabled()) << i;
+    QTest::mouseClick(b, Qt::LeftButton);
+    EXPECT_EQ(p->scopeFilter(), names[i]);
+    for (int j = 0; j < names.size(); ++j)
+      EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S15-02-scope-%1").arg(j))->property("on").toBool(), i == j) << i << "/" << j;
+    if (i == 0) {
+      EXPECT_EQ(p->rowIds().size(), 10);
+    } else {
+      QStringList rows = p->rowIds();
+      rows.sort();
+      EXPECT_EQ(rows, expect.value(names[i])) << names[i].toStdString();
+    }
+    // 줄이 없는 범위 = 머리줄 + 안내(레지스트리에 없는 범위면 설계의 동작)
+    EXPECT_EQ(shown(p.get(), QStringLiteral("S15-02-empty")), p->rowIds().isEmpty()) << names[i].toStdString();
+  }
+  p->setScopeFilter(QStringLiteral("그리드 편집"));
+  EXPECT_TRUE(text(p.get(), QStringLiteral("S15-02-empty")).contains(QStringLiteral("선택 병합 Ctrl+M")));
+  EXPECT_TRUE(find<QPushButton>(p.get(), QStringLiteral("S15-02-scope-6"))->toolTip().contains(QStringLiteral("아직 등록되지 않음")));
   QTest::mouseClick(find<QPushButton>(p.get(), QStringLiteral("S15-02-scope-0")), Qt::LeftButton);
   EXPECT_EQ(p->rowIds().size(), 10);
+  EXPECT_FALSE(shown(p.get(), QStringLiteral("S15-02-empty")));
 }
 
 TEST_F(ShortcutsPageTest, ResetAsksThenUndoToast) {
   auto p = page();
+  // 바꾼 키가 없으면 askReset 은 띠를 열지 않는다(단추도 꺼짐)
+  ASSERT_EQ(p->changedCount(), 0);
+  p->askReset();
+  EXPECT_FALSE(p->resetAsked());
+  EXPECT_FALSE(shown(p.get(), QStringLiteral("S15-03-reset")));
+  EXPECT_FALSE(find<QPushButton>(p.get(), QStringLiteral("S15-02-reset"))->isEnabled());
   p->setDraftKey(QStringLiteral("tab.rotation.toggle"), ks("Ctrl+Alt+R"));
   p->setDraftKey(QStringLiteral("ptz.up"), QKeySequence());
   auto* reset = find<QPushButton>(p.get(), QStringLiteral("S15-02-reset"));
@@ -363,8 +513,7 @@ TEST_F(ShortcutsPageTest, ResetAsksThenUndoToast) {
   toast->undo();
   EXPECT_EQ(p->changedCount(), 2);
   EXPECT_EQ(p->draftKey(QStringLiteral("tab.rotation.toggle")), ks("Ctrl+Alt+R"));
-  // 바꾼 키가 없으면 askReset 은 띠를 열지 않는다
-  p->doReset();  // 확인 없이 부르면 아무것도 하지 않는다
+  p->doReset();  // 확인(askReset) 없이 부르면 아무것도 하지 않는다
   EXPECT_EQ(p->changedCount(), 2);
 }
 
@@ -393,7 +542,7 @@ TEST_F(ShortcutsPageTest, SaveThroughLayoutSyncFailRetryDiscard) {
   sync.start();
   ASSERT_TRUE(waitFor([&] { return !sync.dirty() && model_.layout().version == 1; }));
   ASSERT_EQ(model_.layout().tabs.size(), 3u);
-  auto p = page(false, &sync);
+  auto p = page(Reg::Small, &sync);
   p->setSaveTimeoutMs(200);
 
   // 온라인 저장 → 서버에 shortcuts
@@ -587,17 +736,42 @@ TEST_F(ShortcutsPageTest, SwitchingLocksChanges) {
 }
 
 TEST_F(ShortcutsPageTest, SummaryAndDevices) {
+  probe_.joy.connected = true;
   auto p = page();
-  QDialog* dlg = p->showSummary();
+  // 인쇄 아이콘(printer) 누르기 → 인쇄용 요약 대화 상자
+  auto* print = find<QToolButton>(p.get(), QStringLiteral("S15-02-print"));
+  EXPECT_EQ(print->toolTip(), QStringLiteral("인쇄용 요약"));
+  EXPECT_EQ(print->property("iconName").toString(), QStringLiteral("printer"));
+  EXPECT_FALSE(print->icon().isNull());
+  // 아이콘이 공용 "list" 가 아니라 프린터 그림인가 — 두 그림의 픽셀이 다르다
+  EXPECT_NE(print->icon().pixmap(16).toImage(), ui::themedIcon(QStringLiteral("list")).pixmap(16).toImage());
+  QTest::mouseClick(print, Qt::LeftButton);
+  auto* dlg = p->findChild<QDialog*>(QStringLiteral("S15-02-summary"));
   ASSERT_NE(dlg, nullptr);
+  EXPECT_TRUE(dlg->isVisible());
   const QString plain = find<QTextBrowser>(dlg, QStringLiteral("S15-02-summary-text"))->toPlainText();
   EXPECT_TRUE(plain.contains(QStringLiteral("탭 순환 켜기 · 끄기")));
-  EXPECT_EQ(find<QWidget>(p.get(), QStringLiteral("S15-02-print"))->toolTip(), QStringLiteral("인쇄용 요약"));
   EXPECT_TRUE(plain.contains(QStringLiteral("라이브 › 그리드")));
-  dlg->close();
+  QTest::mouseClick(find<QPushButton>(dlg, QStringLiteral("S15-02-summary-close")), Qt::LeftButton);
+  EXPECT_TRUE(waitFor([&] {
+    auto* d = p->findChild<QDialog*>(QStringLiteral("S15-02-summary"));
+    return !d || !d->isVisible();
+  }));
+
+  // S15-04 장치 — 설계의 상태 글만(● 연결됨 · ○ 연결 안 됨 · ● 사용)
   EXPECT_EQ(text(p.get(), QStringLiteral("S15-04-row-0-name")), QStringLiteral("USB 조이스틱"));
-  EXPECT_EQ(text(p.get(), QStringLiteral("S15-04-row-0-status")), QStringLiteral("○ 연결 안 됨"));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S15-04-row-0-status")), QStringLiteral("● 연결됨"));
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S15-04-row-0-status"))->property("tone").toString(), QStringLiteral("ok"));
   EXPECT_EQ(text(p.get(), QStringLiteral("S15-04-row-1-use")), QStringLiteral("카메라 번호 + MON"));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S15-04-row-1-status")), QStringLiteral("○ 연결 안 됨"));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S15-04-row-2-status")), QStringLiteral("● 사용"));
+  // 빼면 다시 읽을 때 "연결 안 됨"(마우스가 없어도 설계에 없는 "찾지 못함" 대신 "연결 안 됨")
+  probe_.joy.connected = false;
+  probe_.wheel = false;
+  p->refreshDevices();
+  EXPECT_EQ(text(p.get(), QStringLiteral("S15-04-row-0-status")), QStringLiteral("○ 연결 안 됨"));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S15-04-row-2-status")), QStringLiteral("○ 연결 안 됨"));
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S15-04-row-0-status"))->property("tone").toString(), QStringLiteral("muted"));
   // 테마를 바꿔도 다시 칠한다(충돌 행 바탕 = bb)
   p->setDraftKey(QStringLiteral("live.snapshot"), ks("Ctrl+Shift+S"));
   ui::ThemeManager::instance().setTheme(ui::Theme::Light);
@@ -636,26 +810,180 @@ TEST_F(ShortcutsPageTest, InstallOpensSettingsPageAndF1) {
   EXPECT_EQ(qs(model_.layout().active_tab), tab);
 }
 
-// 와이어프레임 대조용 — 주 창(1440×900)에 설정 › 단축키를 열고 캔버스 처음 상태(라이브 스냅샷 = Ctrl+Shift+S)로 찍는다.
-TEST_F(ShortcutsPageTest, GrabForWireframeCompare) {
-  actions::registerDefaults(registry_);
+// qq.pick 4번째 예시 "정문 PTZ-09" — 권한이 없는 카메라는 서버가 걸러 결과 없음(와이어프레임 noResults)
+TEST_F(ShortcutsPageTest, FourthExampleShowsNoResults) {
+  hide_c9_ = true;
+  auto p = page(Reg::App);
+  PalettePreview* pv = p->preview();
+  QTest::mouseClick(find<QPushButton>(pv, QStringLiteral("S15-01-example-3")), Qt::LeftButton);
+  EXPECT_EQ(pv->currentExample(), 3);
+  EXPECT_EQ(pv->query(), QStringLiteral("정문 PTZ-09"));
+  EXPECT_TRUE(find<QPushButton>(pv, QStringLiteral("S15-01-example-3"))->property("on").toBool());
+  EXPECT_TRUE(pv->groups().isEmpty());
+  EXPECT_TRUE(shown(pv, QStringLiteral("S15-01-empty")));
+  EXPECT_FALSE(shown(pv, QStringLiteral("S15-01-results")));
+  EXPECT_EQ(text(pv, QStringLiteral("S15-01-empty-hint")), QStringLiteral("이름 · IP · 시각으로 찾아 보세요"));
+  // 다른 예시로 돌아가면 결과가 다시 나온다
+  QTest::mouseClick(find<QPushButton>(pv, QStringLiteral("S15-01-example-0")), Qt::LeftButton);
+  EXPECT_FALSE(shown(pv, QStringLiteral("S15-01-empty")));
+  EXPECT_FALSE(pv->groups().isEmpty());
+}
+
+// setTheme — 공용 AppBar 의 테마 단추가 이 화면까지 닿는다(충돌 행 바탕 bb 가 라이트 값으로)
+TEST_F(ShortcutsPageTest, AppBarThemeToggleRepaintsScreen) {
+  registerApp(registry_, true);
   ui::MainWindow window;
   screens::ScreenHost host(&window, &registry_);
-  screens::installShortcuts({nullptr, &rest_, &model_, nullptr, &registry_, &window, nullptr, nullptr, &host});
-  window.resize(1440, 900);
-  window.show();
-  host.invoke(QStringLiteral("shortcuts.open"));
-  auto* page = window.findChild<ShortcutsPage*>(QStringLiteral("S15"));
-  ASSERT_NE(page, nullptr);
+  ShortcutsPage* p = openInWindow(window, host);
+  ASSERT_NE(p, nullptr);
+  p->setDraftKey(QStringLiteral("live.snapshot"), ks("Ctrl+Shift+S"));
+  auto* table = find<QTableWidget>(p, QStringLiteral("S15-02-table"));
+  const int row = int(p->rowIds().indexOf(QStringLiteral("live.snapshot")));
+  ASSERT_EQ(table->item(row, 1)->background().color(), ui::themeColor(ui::Theme::Dark, u"bb"));
+  auto* toggle = window.appBar()->findChild<QToolButton*>(QStringLiteral("themeToggle"));
+  ASSERT_NE(toggle, nullptr);
+  QTest::mouseClick(toggle, Qt::LeftButton);
+  EXPECT_EQ(ui::ThemeManager::instance().theme(), ui::Theme::Light);
+  EXPECT_EQ(table->item(row, 1)->background().color(), ui::themeColor(ui::Theme::Light, u"bb"));
+  QTest::mouseClick(toggle, Qt::LeftButton);
+  EXPECT_EQ(table->item(row, 1)->background().color(), ui::themeColor(ui::Theme::Dark, u"bb"));
+}
+
+// Esc 는 한 단계씩 — 이 화면 안에서는 팔레트(검색어 비움) · 키 바꾸기 띠(닫기)가 각자 한 단계. 키맵에서는 "Esc · 단계별" 로
+// 보이고 충돌 검사에서 빠진다(타일 복원 Esc ↔ 다른 Esc 동작).
+TEST_F(ShortcutsPageTest, EscClosesOneStepAndIsStepwise) {
+  registry_.add({QStringLiteral("app.back"), QStringLiteral("닫기 · 한 단계 뒤로"), ks("Esc"), actions::Scope::Global});
+  auto p = page();
+  EXPECT_TRUE(p->conflicts().isEmpty());  // 전역 Esc ↔ 그리드 Esc(타일 복원) — 단계별이라 충돌 아님
+  EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S15-02-key-app.back"))->text(), QStringLiteral("Esc · 단계별"));
+  PalettePreview* pv = p->preview();
+  auto* input = find<QLineEdit>(pv, QStringLiteral("S15-01-input"));
+  p->startEdit(QStringLiteral("live.snapshot"));
+  ASSERT_FALSE(pv->query().isEmpty());
+  // 1단계: 팔레트에서 Esc → 검색어만 비움(키 바꾸기 띠는 그대로)
+  QTest::keyClick(input, Qt::Key_Escape);
+  EXPECT_TRUE(pv->query().isEmpty());
+  EXPECT_EQ(p->editing(), QStringLiteral("live.snapshot"));
+  // 2단계: 띠에서 Esc → 띠 닫기(키는 그대로 · 포커스는 키 단추로)
+  QTest::keyClick(find<QWidget>(p.get(), QStringLiteral("S15-02-edit")), Qt::Key_Escape);
+  EXPECT_TRUE(p->editing().isEmpty());
+  EXPECT_EQ(p->draftKey(QStringLiteral("live.snapshot")), ks("S"));
+}
+
+// S15-04 조이스틱 → 같은 동작 목록(PTZ). 버튼 = 프리셋, 스틱 = 팬 · 틸트, 비틀기 = 줌 — 눌리는 순간 한 번, 범위 밖이면 무시.
+TEST_F(ShortcutsPageTest, JoystickTriggersPtzActions) {
+  registerApp(registry_, true);
+  auto owned = std::make_unique<FakeProbe>();
+  FakeProbe* fake = owned.get();
+  JoystickInput joy(&registry_, std::move(owned));
+  QSignalSpy fired(&joy, &JoystickInput::triggered);
+  QSignalSpy plugged(&joy, &JoystickInput::connectedChanged);
+  QSignalSpy preset3(registry_.action(QStringLiteral("ptz.preset.3")), &QAction::triggered);
+  registry_.setActiveScopes({actions::Scope::Live, actions::Scope::Grid, actions::Scope::Ptz});
+
+  joy.poll();  // 꽂히지 않음
+  EXPECT_FALSE(joy.connected());
+  EXPECT_TRUE(fired.isEmpty());
+  fake->joy.connected = true;
+  fake->joy.buttons = 1u << 2;  // 버튼 3
+  joy.poll();
+  EXPECT_TRUE(joy.connected());
+  ASSERT_EQ(plugged.size(), 1);
+  EXPECT_EQ(preset3.size(), 1);
+  joy.poll();  // 누른 채 — 다시 실행하지 않음
+  EXPECT_EQ(preset3.size(), 1);
+  fake->joy.buttons = 0;
+  fake->joy.x = 0.9;  // 오른쪽
+  fake->joy.y = -0.8; // 위
+  fake->joy.twist = 0.7;
+  joy.poll();
+  QStringList ids;
+  for (const auto& args : fired) ids << args[0].toString();
+  EXPECT_EQ(ids, (QStringList{"ptz.preset.3", "ptz.right", "ptz.up", "ptz.zoom_in"}));
+  joy.poll();  // 그대로 기울인 채 — 다시 실행하지 않음
+  EXPECT_EQ(fired.size(), 4);
+  fake->joy.x = 0;
+  joy.poll();
+  fake->joy.x = -0.9;  // 가운데로 돌아왔다가 왼쪽
+  joy.poll();
+  EXPECT_EQ(fired.last()[0].toString(), QStringLiteral("ptz.left"));
+  // 범위 밖(PTZ 타일 아님) — 실행하지 않음
+  registry_.setActiveScopes({actions::Scope::Live});
+  fake->joy.buttons = 1u;
+  joy.poll();
+  EXPECT_EQ(fired.last()[0].toString(), QStringLiteral("ptz.left"));
+  fake->joy.connected = false;
+  joy.poll();
+  EXPECT_FALSE(joy.connected());
+  EXPECT_EQ(plugged.size(), 2);
+}
+
+namespace {
+
+// 대조 그림을 찍고 내용을 확인한다 — 캔버스 처음 상태(예시 "주차 재생" · 스냅샷 = Ctrl+Shift+S · 조이스틱 연결)
+void grabCanvasState(ShortcutsPage* page, ui::MainWindow& window, const QString& file) {
   ASSERT_TRUE(waitFor([&] { return page->preview()->sources().cameras.size() == 3; }));
   page->setNow(QDateTime(QDate(2026, 10, 23), QTime(14, 33)));
-  page->preview()->setExamples({QStringLiteral("주차 재생"), QStringLiteral("어제 14:30"), QStringLiteral("순환"), QStringLiteral("정문 PTZ-09")});
   page->preview()->pickExample(0);
   page->setDraftKey(QStringLiteral("live.snapshot"), ks("Ctrl+Shift+S"));
+  // 미뤄 둔 배치(LayoutRequest)가 끝나 충돌 줄 · 팔레트 결과가 자리를 잡을 때까지
+  ASSERT_TRUE(waitFor([&] {
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+    auto* fix = page->findChild<QWidget*>(QStringLiteral("S15-03-fix-0"));
+    auto* row = page->preview()->findChild<QWidget*>(QStringLiteral("S15-01-row-0"));
+    auto* band = page->findChild<QWidget*>(QStringLiteral("S15-03-conflicts"));
+    return fix && row && band && fix->isVisible() && row->isVisible() && row->height() > 0 &&
+           band->rect().contains(QRect(fix->mapTo(band, QPoint(0, 0)), fix->size()));
+  }));
   QApplication::processEvents();
   const QImage shot = window.grab().toImage();
   ASSERT_FALSE(shot.isNull());
+  EXPECT_EQ(shot.width(), 1440);
   const QString dir = QStringLiteral(NVR_SOURCE_DIR "/data/e2e/s15");
   QDir().mkpath(dir);
-  EXPECT_TRUE(shot.save(dir + QStringLiteral("/shortcuts.png")));
+  EXPECT_TRUE(shot.save(dir + u'/' + file));
+}
+
+}  // namespace
+
+// 와이어프레임 대조용 — 공용 기본값 변경 요청(PTZ 프리셋 P 다음 숫자 · 지연 Ctrl+Shift+I)을 반영한 레지스트리.
+// 캔버스와 같은 "충돌 1건"(Ctrl+Shift+S) 이어야 한다.
+TEST_F(ShortcutsPageTest, GrabForWireframeCompare) {
+  registerApp(registry_, true);
+  probe_.joy.connected = true;
+  ui::MainWindow window;
+  screens::ScreenHost host(&window, &registry_);
+  ShortcutsPage* page = openInWindow(window, host);
+  ASSERT_NE(page, nullptr);
+  page->setInputProbe(&probe_);
+  grabCanvasState(page, window, QStringLiteral("shortcuts.png"));
+  // 그림의 내용 — 머리 · 충돌 띠 · 표 · 장치 · 팔레트
+  EXPECT_EQ(text(page, QStringLiteral("S15-02-count")), QStringLiteral("동작 %1 · 바꾼 키 1").arg(page->entries().size()));
+  EXPECT_EQ(text(page, QStringLiteral("S15-03-head")), QStringLiteral("충돌 1건 · 저장할 수 없음"));
+  EXPECT_EQ(text(page, QStringLiteral("S15-03-key-0")), QStringLiteral("Ctrl+Shift+S"));
+  EXPECT_EQ(text(page, QStringLiteral("S15-02-status")), QStringLiteral("저장 안 됨"));
+  EXPECT_FALSE(find<QPushButton>(page, QStringLiteral("S15-02-save"))->isEnabled());
+  EXPECT_EQ(text(page, QStringLiteral("S15-04-row-0-status")), QStringLiteral("● 연결됨"));
+  EXPECT_EQ(text(page, QStringLiteral("S15-04-row-2-status")), QStringLiteral("● 사용"));
+  EXPECT_EQ(text(page->preview(), QStringLiteral("S15-01-row-0-label")), QStringLiteral("주차 BulletCam6 · 재생 (오늘)"));
+  EXPECT_EQ(find<QToolButton>(page, QStringLiteral("S15-02-print"))->property("iconName").toString(), QStringLiteral("printer"));
+  for (int i = 0; i < 9; ++i) EXPECT_TRUE(find<QPushButton>(page, QStringLiteral("S15-02-scope-%1").arg(i))->isEnabled()) << i;
+  auto* table = find<QTableWidget>(page, QStringLiteral("S15-02-table"));
+  const QFontMetrics fm(table->item(0, 3)->font());
+  for (int r = 0; r < table->rowCount(); ++r)
+    EXPECT_GE(table->columnWidth(3), fm.horizontalAdvance(table->item(r, 3)->text())) << table->item(r, 3)->text().toStdString();
+}
+
+// 같은 그림을 지금 공용 기본값 그대로(PTZ 프리셋 Ctrl+1…9)로 — 충돌 2건(Ctrl+Shift+S · Ctrl+1…8)
+TEST_F(ShortcutsPageTest, GrabForWireframeCompareCurrentRegistry) {
+  registerApp(registry_, false);
+  probe_.joy.connected = true;
+  ui::MainWindow window;
+  screens::ScreenHost host(&window, &registry_);
+  ShortcutsPage* page = openInWindow(window, host);
+  ASSERT_NE(page, nullptr);
+  page->setInputProbe(&probe_);
+  grabCanvasState(page, window, QStringLiteral("shortcuts-current-registry.png"));
+  const bool pending = registry_.key(QStringLiteral("ptz.preset.1")) == ks("Ctrl+1");
+  EXPECT_EQ(page->conflicts().size(), pending ? 2 : 1);
 }

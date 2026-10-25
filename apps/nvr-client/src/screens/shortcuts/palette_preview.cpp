@@ -41,16 +41,17 @@ class Backdrop : public QWidget {
 
  protected:
   void paintEvent(QPaintEvent*) override {
+    // 와이어프레임: 바탕(영상 바깥, vbg 보다 어둡다) 위에 2px 간격 3×2 타일을 35% 로 — 타일마다 밝기가 조금씩 다르다
     QPainter p(this);
-    const QColor bg = ui::videoColor(u"vbg");
-    p.fillRect(rect(), bg.darker(160));
+    const QColor vbg = ui::videoColor(u"vbg");
+    p.fillRect(rect(), vbg.darker(280));
     constexpr int cols = 3, rows = 2, gap = 2;
+    constexpr int lift[rows][cols] = {{115, 142, 112}, {122, 130, 118}};  // 와이어프레임 타일 6개의 밝기 차
+    constexpr double kTileOpacity = 0.35;
     const double w = (width() - gap * (cols + 1)) / double(cols), h = (height() - gap * (rows + 1)) / double(rows);
-    QColor cell = bg;
-    cell.setAlphaF(0.35f);
+    p.setOpacity(kTileOpacity);
     for (int r = 0; r < rows; ++r)
-      for (int c = 0; c < cols; ++c)
-        p.fillRect(QRectF(gap + c * (w + gap), gap + r * (h + gap), w, h), (r + c) % 2 ? cell.lighter(115) : cell);
+      for (int c = 0; c < cols; ++c) p.fillRect(QRectF(gap + c * (w + gap), gap + r * (h + gap), w, h), vbg.lighter(lift[r][c]));
   }
 };
 

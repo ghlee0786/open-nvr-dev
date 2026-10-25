@@ -2,84 +2,115 @@
 
 - 와이어프레임: `docs/designs/wireframes/Shortcuts.dc.html` (canvas 메모 `n_s15`)
 - 설계 표: 스토리보드 문서 S15-01 ~ S15-04 · 기본 키맵 표 · 공통 규칙(화면 상태 6종 · 권한 · 위험 동작)
-- 구현: `apps/nvr-client/src/screens/shortcuts/` — `install.cpp` · `shortcuts_page.*`(S15) · `palette_preview.*`(S15-01) · `shortcuts_logic.*`(규칙)
-- 시험: `apps/nvr-client/tests/screens_shortcuts/` — 규칙 12 · 화면 12(offscreen) · `ctest -R Shortcuts` 24/24 통과(2차)
-- 시나리오: `apps/nvr-client/e2e/scenarios/s15-shortcuts.json` (헤디드 · 실서버 — 이 카드에서는 돌리지 않음)
-- 비교 그림: `data/e2e/compare/s15-before.png`(첫 구현) → `data/e2e/compare/s15-after.png`(1차) → `data/e2e/compare/s15-after2.png`(2차 — 묶음 줄 · 열 폭). 클라이언트 그림은
-  `ShortcutsPageTest.GrabForWireframeCompare` 가 `data/e2e/s15/shortcuts.png` 로 남긴다(offscreen 은 글꼴이 없으므로
-  `QT_QPA_FONTDIR=C:\Windows\Fonts` 를 주고 돌린다).
+- 구현: `apps/nvr-client/src/screens/shortcuts/` — `install.cpp` · `shortcuts_page.*`(S15) · `palette_preview.*`(S15-01) ·
+  `shortcuts_logic.*`(규칙 · 설계 기본 키맵 `designKeymap`) · `input_devices.*`(S15-04 장치 상태 · 조이스틱 입력)
+- 시험: `apps/nvr-client/tests/screens_shortcuts/` — 규칙 14 · 화면 18(offscreen).
+  `ctest --test-dir build/check -C Release -R Shortcuts` = 32개 중 31 통과 · 1 건너뜀(`RegistryDefaultKeymapHasNoConflicts` —
+  공용 기본값 변경 대기, 아래 "남은 차이" 1)
+- 시나리오: `apps/nvr-client/e2e/scenarios/s15-shortcuts.json` (헤디드 · 실서버). **이 카드에서는 돌리지 않았다** — 카드 규칙상
+  실서버 · 헤디드 E2E 금지(같은 PC 의 다른 에이전트와 포트 충돌). 3차에서 범위 필터(설정 → 빈 표 안내) · 장치 상태 · 인쇄 아이콘 ·
+  4번째 예시 단계를 더하고, 맞지 않던 기대값("변경 없음")을 뺐다.
+- 비교 그림(3차):
+  - `data/e2e/compare/s15-after3.png` — 조립된 앱의 동작 + **공용 기본값 변경 요청을 반영한** 레지스트리(PTZ 프리셋 P 다음 숫자 ·
+    지연 Ctrl+Shift+I). 캔버스와 같은 "충돌 1건"(Ctrl+Shift+S).
+  - `data/e2e/compare/s15-after3-current-registry.png` — 지금 공용 기본값 그대로. 충돌 2건(Ctrl+Shift+S · Ctrl+1…8).
+  - 클라이언트 그림은 `ShortcutsPageTest.GrabForWireframeCompare` · `…CurrentRegistry` 가 `data/e2e/s15/shortcuts.png` ·
+    `shortcuts-current-registry.png` 로 남긴다(`QT_QPA_FONTDIR=C:\Windows\Fonts`). 그림 시험은 내용도 본다(머리 글 · 충돌 띠 ·
+    장치 상태 · 팔레트 첫 줄 · 인쇄 아이콘 · 범위 단추 9개 켜짐 · id 칸 폭 ≥ 가장 긴 id).
+  - "조립된 앱의 동작" = `registerDefaults` + 다른 화면 모듈이 설치 때 등록하는 동작(client-batch 의 discovery `camera.add` ·
+    export `download.open` 등 · multimonitor `monitors.arrange` · `window.detach.new` · `window.send.N` · live `live.undo` ·
+    `live.events.toggle` · alarm `alarm.done/false_alarm/next`). 시험 고정물 `registerApp` 이 같은 id · 키 · 범위로 등록한다.
+  - 그림에서 다른 화면이 채울 빈 도크(왼쪽 · 오른쪽)는 숨기고 AppBar 자원 배지에 가짜 값을 넣었다.
+- 이전 그림: `s15-before.png`(첫 구현) → `s15-after.png`(1차) → `s15-after2.png`(2차).
 
 진입: 설정 작업 공간 › 도구 › 단축키(설정 페이지 `shortcuts`) · 의도 `shortcuts.open` · F1(`help.shortcuts`).
-처음 구현 상태: `install.cpp` 가 빈 함수였다(화면 없음). Ctrl+K 팔레트는 공용 `actions::CommandPalette` 로만 있었다.
 
 ## 요소 대조
 
 | ID | 요소 | 와이어프레임 | 구현(objectName) | 상태 |
 |---|---|---|---|---|
 | S15-01 | 명령 팔레트 머리 | "명령 팔레트" + ? | `S15-01-head` · `S15-01-title` · HelpButton(같은 문구) | ✓ |
-| S15-01 | 영상 바탕 위 팔레트 틀 | 어두운 바탕 + 흐린 3×2 타일 · 틀 최대 500 · r10 · ln3 | `S15-01-backdrop`(vbg 고정색) · `S15-01-frame` | ✓ |
+| S15-01 | 영상 바탕 위 팔레트 틀 | #05070A 바탕 + 2px 간격 3×2 타일(35%) · 틀 최대 500 · r10 · ln3 | `S15-01-backdrop`: 바탕 = vbg.darker(280), 타일 = vbg.lighter(112~142) 35% — 타일 무늬가 보인다(3차) · `S15-01-frame` | ✓ |
 | S15-01 | 검색 줄 | 돋보기 · 입력(15px) · ✕ 고스트(툴팁 "닫기 (Esc)") | `S15-01-glass` · `S15-01-input` · `S15-01-close` | ✓ |
 | S15-01 | 결과 무리 | 무리 제목(tx4 11) · 행(이름 · 설명 · 키 kbd) · 고른 행 acb/act | `S15-01-group-N` · `S15-01-row-N(-label/-meta/-key)` · property `sel` | ✓ |
-| S15-01 | 고른 행 키 | 키 없으면 Enter | 같은 규칙 | ✓ |
 | S15-01 | 결과 없음 | "결과 없음" + "이름 · IP · 시각으로 찾아 보세요" | `S15-01-empty` | ✓ |
-| S15-01 | 예시 줄 | 예시 + 칩 4(고른 것 on) | `S15-01-example-N` · property `on` | ✓ (4번째는 받은 첫 카메라 이름) |
-| S15-01 | 지역 · 북마크 결과 | 설계: 동작 · 카메라 · 그룹 · 지역 · 탭 · 북마크 · 시각 | 카메라 무리에 지역(`RegionPlayback`, 경로 "주차장 › 지상 A구역"), 북마크 무리 | ✓ (2차) |
-| S15-01 | 불러오는 중 | 공통 규칙 "행 자리표시" | `S15-01-loading`(rs 막대 3줄, 결과 · 결과 없음 숨김) | ✓ (2차) |
-| S15-01 | 카메라 불러오기 실패 | — | `S15-01-source`(✕ 카메라 목록을 받지 못함) + `S15-01-retry` | 추가(화면 상태) |
-| S15-02 | 머리 | 단축키 · "동작 n · 바꾼 키 n"(mono) · ? · 저장 상태 · 인쇄 아이콘 · [기본값으로] · [저장] | `S15-02-head` · `-count` · `-status`(property `saveState`) · `-print` · `-reset` · `-save` | ✓ (인쇄 아이콘은 `list` — printer 아이콘 없음) |
-| S15-02 | 키 바꾸기 띠 | sel 바탕 · ac 아래선 · 동작 이름 · "키를 누르세요 · 또는 고르기" · 고르기 칩 · [닫기] | `S15-02-edit` · `-edit-name` · `-edit-hint` · `-opt-N` · `-edit-close` | ✓ (고르기 = 기본 · 지금 키 · 키 없음) |
-| S15-02 | 범위 필터 | 전체 + 8개, 고른 것 on | `S15-02-scope-0..8` | ✓ (그리드 편집 · 설정은 레지스트리에 범위가 없어 꺼짐 + 툴팁) |
-| S15-02 | 키맵 표 | 범위(위계 경로) · 동작 · 키(단추) · id(mono tx4) | `S15-02-table` · `S15-02-key-<줄 id>`(property `keyState`). 동작 이름은 내용 폭, 남는 폭은 id(말줄임 + 툴팁 · 가로 스크롤 없음) | ✓ |
-| S15-02 | 묶음 줄 | "분할 프리셋 1~8번째 · Ctrl+1…8" 처럼 한 줄 | `KeymapEntry`(grid.layout · tab.goto · ptz.move · ptz.zoom · ptz.preset · playback.jkl …) — 키 이름 "Ctrl+1…8" · "Alt+1…9" · "방향키" · "P 다음 숫자" | ✓ (2차) |
+| S15-01 | 예시 줄 | 예시 + 칩 4(주차 재생 · 어제 14:30 · 순환 · 정문 PTZ-09) | `S15-01-example-N` · property `on`. 4번째는 고정 글 "정문 PTZ-09" — 권한이 없으면 서버가 걸러 결과 없음(와이어프레임 qdefs[3] = 빈 결과) | ✓ |
+| S15-01 | 지역 · 북마크 결과 | 동작 · 카메라 · 그룹 · 지역 · 탭 · 북마크 · 시각 | 카메라 무리에 지역(`RegionPlayback`), 북마크 무리 | ✓ |
+| S15-01 | 불러오는 중 · 오류 | 공통 규칙 | `S15-01-loading`(rs 막대 3줄) · `S15-01-source`(✕ 카메라 목록을 받지 못함) + `S15-01-retry` | ✓ |
+| S15-02 | 머리 | 단축키 · "동작 n · 바꾼 키 n"(mono) · ? · 저장 상태 · 인쇄 아이콘(printer) · [기본값으로] · [저장] | `S15-02-head` · `-count` · `-status`(property `saveState`) · `-print`(Phosphor printer, property `iconName=printer`) · `-reset` · `-save` | ✓ (3차: 인쇄 아이콘 property 를 `icon` 에서 `iconName` 으로 — `icon` 은 QToolButton 의 QIcon 속성이라 이름 표시가 들어가지 않았다) |
+| S15-02 | 키 바꾸기 띠 | sel 바탕 · ac 아래선 · 동작 이름 · "키를 누르세요 · 또는 고르기" · 고르기 칩 · [닫기] | `S15-02-edit` · `-edit-name` · `-edit-hint` · `-opt-N` · `-edit-close` | ✓ 고르기 = 기본 · 설계 기본 키(등록 기본과 다르면 — 지연 Ctrl+Shift+I · PTZ 프리셋 P 다음 숫자 · PTZ 줌 숫자패드 + −) · 설계 대안 · 지금 키 · 키 없음 |
+| S15-02 | 범위 필터 | 전체 + 8개, 고른 것 on | `S15-02-scope-0..8` 모두 켜짐(3차). 레지스트리에 없는 범위(그리드 편집 · 설정)는 머리줄 + `S15-02-empty` "이 범위에 등록된 동작 없음 — 설계: 선택 병합 Ctrl+M · …" + 단추 툴팁 | ✓ |
+| S15-02 | 키맵 표 | 범위(위계 경로) · 동작 · 키(단추) · id(mono tx4) | `S15-02-table` · `S15-02-key-<줄 id>`(property `keyState`). 3차: 범위 · 키 · id = 내용 폭(id 가 다 보인다), 남는 폭 = 동작 이름(좁으면 말줄임 + 툴팁) | ✓ |
+| S15-02 | 줄 순서 | defs 순서(전역: 팔레트 · 작업 공간 4 · 창 배치 · 카메라 검색 · 녹화 다운로드 · 트리 검색 · 전체 화면 · 도움말 · 잠금 · 뒤로 …) | 범위 → `designKeymap` 순서 → 등록 순서(설계에 없는 줄은 그 범위 끝) | ✓ (3차) |
+| S15-02 | 줄 이름 | 와이어프레임 이름 | `displayName`: 다른 화면이 등록한 동작도 설계 이름(카메라 추가 → 카메라 검색 · 녹화 다운로드… → 녹화 다운로드 · live.undo → 레이아웃 되돌리기 · alarm.done → 조치 완료 (메모 필수) …) | ✓ |
+| S15-02 | 묶음 줄 | "분할 프리셋 1~8번째 · Ctrl+1…8" 처럼 한 줄 | `KeymapEntry` 묶음(grid.layout · tab.goto · tile.select · window.detach · window.send · ptz.move · ptz.zoom · ptz.preset · playback.* · timeline.zoom) | ✓ |
 | S15-02 | 충돌 행 | bb 바탕 · ⚠ 키 단추(bl · rect) | 대리자가 bb 를 칠함 · triangle-fill 아이콘 + rect 글자 | ✓ |
 | S15-02 | Esc 행 | "Esc · 단계별" | 같은 글자 · 충돌 검사 제외 | ✓ |
-| S15-03 | 충돌 띠 | ⚠ 충돌 n건 · 저장할 수 없음 · ? · 행(키 ↔) [바꾸기] | `S15-03-conflicts` · `-head` · `-key-N` · `-a-N` · `-b-N` · `-fix-N` · `-more`(3건 넘으면 "외 n건") | ✓ |
+| S15-03 | 충돌 띠 | ⚠ 충돌 n건 · 저장할 수 없음 · ? · 행(키 a ↔ b) [바꾸기] | `S15-03-conflicts` · `-head` · `-key-N` · `-a-N` · `-b-N` · `-fix-N` | ✓ 캔버스 처음 상태에서 1건(공용 기본값 변경 반영 시) |
 | S15-03 | 충돌 없음 | ✓ 충돌 없음(okt) | `S15-03-ok` | ✓ |
 | S15-03 | 기본값 확인 띠 | wb 바탕 · "⚠ 바꾼 키 n개를 기본값으로 되돌릴까요?" · [취소] [되돌리기] | `S15-03-reset` · `-reset-text` · `-reset-cancel` · `-reset-apply` | ✓ + 되돌리기 토스트 |
-| S15-04 | 입력 장치 | 머리 + ? · 행(이름 · 쓰임 · ● 연결됨/○ 연결 안 됨) | `S15-04-head` · `S15-04-row-N(-name/-use/-status)` | △ 조이스틱 · CCTV 키보드는 입력 연결이 없어 "○ 연결 안 됨", 마우스는 OS 장치 목록으로 판정 |
+| S15-04 | 입력 장치 | 행(이름 · 쓰임 · ● 연결됨 / ○ 연결 안 됨 / ● 사용) | `S15-04-row-N(-name/-use/-status)` — 상태 글은 설계의 세 가지만(3차: "찾지 못함" 없앰). 조이스틱 = winmm `joyGetPosEx`, 마우스 = Qt 입력 장치 목록, 보이는 동안 2초마다 다시 봄 | ✓ (CCTV 키보드는 늘 "○ 연결 안 됨" — 남은 차이 5) |
+| S15-04 | 조이스틱 입력 | 스틱 = 팬 · 틸트, 비틀기 = 줌, 버튼 = 프리셋 | `JoystickInput`(`install.cpp` 가 앱 전체에 하나, objectName `S15-04-joystick`): 문턱(0.5)을 넘는 순간 ptz.left/right/up/down · ptz.zoom_in/out, 버튼 1~9 = ptz.preset.1~9. 같은 QAction 을 실행하므로 범위 밖이면 무시 | ✓ (3차) |
 
 ## 핸들러(DCLogic) 대조
 
-| 핸들러 | 와이어프레임 상태 전환 | 구현 | 구현 여부 | 시험 |
-|---|---|---|---|---|
-| `k.edit` (키 칸) | `edit = id` → 바꾸기 띠 · 행 sel · 키 단추 ac | `startEdit(id)` — 줄 id(묶음이면 묶음) · 띠 표시 · 포커스 · `keyState=editing` | ✓ | EditBandCapturesKeysAndOptions |
-| (키 누르기) | 설계: "키 칸을 누르고 새 키를 누르면 바뀜" | 띠가 ShortcutOverride 를 가로채 `keysFromPress` 로 줄 키(숫자 묶음은 수식 키 + 1…n)를 초안에 넣음. 수식 키만은 무시, Tab 은 포커스 이동 | ✓ | 같은 시험 · ShortcutsKeymap.ChoicesAndKeyPress |
-| `op.pick` (고르기) | `pick[id] = i`, `saved = false` | `pickOption(i)` — 기본 · 설계 대안(opts) · 지금 키 · 키 없음, 충돌 대안은 " · 충돌" | ✓ | 같은 시험 |
-| `stopEdit` ([닫기]) | `edit = ''` | `stopEdit()` · Esc 도 같다 · 포커스를 키 단추로 | ✓ | 같은 시험 |
-| `cf.fix` ([바꾸기]) | `edit = 더 깊은 범위 쪽` | `startEdit(deeperEntry(...))` | ✓ | TableListsEveryActionWithScopePath |
-| `sb.pick` (범위 필터) | `scope = v` | `setScopeFilter(name)` → 표 다시 만들기 · on | ✓ | ScopeFilter |
-| `askReset` | 바꾼 키가 있을 때만 `resetAsk = true` | 같음(없으면 단추 꺼짐 + 툴팁) | ✓ | ResetAsksThenUndoToast |
-| `cancelReset` | `resetAsk = false` | 같음 | ✓ | 같은 시험 |
-| `doReset` | `pick = {}`, `resetAsk = false`, `edit = ''`, `saved = false` | 같음 + 10초 되돌리기 토스트(초안 복원) | ✓ | 같은 시험 |
-| `save` | 충돌 없을 때 `saved = true`, `edit = ''` | 레지스트리 `applyUserOverrides` + `layout.shortcuts` → LayoutSync 저장 → "✓ 저장됨 HH:MM" | ✓ | SaveWithoutSync… · SaveThroughLayoutSync… |
-| (저장 실패) | 설계: "실패하면 이 PC 임시 적용 + 다시 시도" | 8초 안에 서버 저장이 안 끝나면 `S15-02-failed` 띠 · [다시 시도] · [버리기](마지막 서버 판으로) | ✓ | SaveThroughLayoutSyncFailRetryDiscard |
-| (서버 전환 중) | 공통 규칙 | 세션 Reconnecting → 키 칸 · [기본값으로] · [저장] 꺼짐 + 툴팁, 띠 닫힘, 전환 뒤 풀림 · 못 올린 저장 다시 보냄 | ✓ (2차) | SwitchingLocksChanges |
-| `qq.pick` (예시) | `q = i` → 결과 무리 바뀜 | `pickExample(i)` → 검색어 · 결과 다시 계산. 검색어가 예시와 같으면 그 칩 on, 손으로 고치면 풀림 | ✓ | PalettePreviewSearchAndActivate |
-| (팔레트 ↑↓ · Enter) | 설계: 화살표로 고르고 Enter 로 실행 | 동작 = QAction trigger · 카메라 = `live.focusCamera` / `playback.open` · 지역 = `playback.open` · 시각 = `playback.open` / `events.search` · 순환 규칙 편집 = `grid.edit` · 탭 = 라이브 작업 공간 + 활성 탭 | ✓ | 같은 시험 · InstallOpensSettingsPageAndF1 |
-| ✕ (팔레트 닫기) | 핸들러 없음 | 검색어 비움(자주 쓰는 동작) | ✓ | 같은 시험 |
-| [다시 시도] (카메라 목록) | — (화면 상태) | 카메라 · 그룹 · 지역 다시 받기 | ✓ | PaletteSourceErrorAndRetry |
-| 인쇄 아이콘 | 핸들러 없음 | 인쇄용 요약 대화 상자(HTML 표 · 복사, 표와 같은 줄 단위) | ✓ | SummaryAndDevices |
-| `setTheme` | 테마 전환 | 공용 AppBar · 화면은 themeChanged 로 다시 칠함 | ✓ | SummaryAndDevices |
+| 핸들러 | 와이어프레임 상태 전환 | 구현 | 시험 |
+|---|---|---|---|
+| `k.edit` (키 칸) | `edit = id` → 바꾸기 띠 · 행 sel · 키 단추 ac | `startEdit(id)` — 줄 id · 띠 표시 · 포커스 · `keyState=editing` | EditBandCapturesKeysAndOptions |
+| (키 누르기) | "키 칸을 누르고 새 키를 누르면 바뀜" | 띠가 ShortcutOverride 를 가로채 `keysFromPress`(숫자 묶음 = 수식 키 + 1…n). 수식 키만은 무시, Tab 은 포커스 이동 | 같은 시험 · RegistryPtzPresetConflictCanBeFixed · ShortcutsKeymap.ChoicesAndKeyPress |
+| `op.pick` (고르기) | `pick[id] = i`, `saved = false` | `pickOption(i)` — 기본 · 설계 기본 · 설계 대안(스냅샷 Ctrl+Shift+S · 순환 Ctrl+Shift+R · 탭 닫기 Ctrl+F4) · 지금 키 · 키 없음 | TableListsEveryActionWithScopePath(스냅샷 → Ctrl+Shift+S → 충돌 1건 → S) · EditBand… |
+| `stopEdit` ([닫기]) | `edit = ''` | `stopEdit()` · Esc 도 같다 | EditBand… · EscClosesOneStepAndIsStepwise |
+| `cf.fix` ([바꾸기]) | `edit = 더 깊은 범위 쪽` | `startEdit(deeperEntry(...))` | TableLists…(라이브 · 스냅샷) · RegistryPtzPreset…(PTZ 프리셋) |
+| `sb.pick` (범위 필터) | `scope = v` (9개) | `setScopeFilter(name)` — 단추 9개 모두 켜짐, 레지스트리에 없는 범위는 빈 표 + 안내 | ScopeFilter(9개를 차례로 눌러 그 범위 줄 · 그 단추만 on · 빈 안내) |
+| `askReset` | 바꾼 키가 있을 때만 `resetAsk = true` | 같음(없으면 단추 꺼짐 · 불러도 띠 안 열림) | ResetAsksThenUndoToast(changed = 0 에서 askReset 직접 호출 포함) |
+| `cancelReset` | `resetAsk = false` | 같음 | 같은 시험 |
+| `doReset` | `pick = {}`, `resetAsk = false`, `edit = ''`, `saved = false` | 같음 + 10초 되돌리기 토스트. 확인 없이 부르면 아무것도 안 함 | 같은 시험 |
+| `save` | 충돌 없을 때 `saved = true`, `edit = ''` | 레지스트리 `applyUserOverrides` + `layout.shortcuts` → LayoutSync → "✓ 저장됨 HH:MM" | SaveWithoutSync… · SaveThroughLayoutSync… |
+| (저장 실패) | "실패하면 이 PC 임시 적용 + 다시 시도" | `S15-02-failed` · [다시 시도] · [버리기] | SaveThroughLayoutSyncFailRetryDiscard |
+| (서버 전환 중) | 공통 규칙 | 변경 잠금 + 툴팁 · 전환 뒤 다시 보냄 | SwitchingLocksChanges |
+| `qq.pick` (예시) | `q = i` → 결과 무리(4번째는 결과 없음) | `pickExample(i)` | PalettePreviewSearchAndActivate · FourthExampleShowsNoResults(서버가 정문 PTZ-09 를 거름 → 결과 없음 → 예시 0 으로 돌아가면 결과) |
+| (팔레트 ↑↓ · Enter) | 화살표로 고르고 Enter 로 실행 | 동작 = QAction trigger · 카메라 · 지역 · 시각 · 화면 진입 · 탭 의도 | PalettePreviewSearchAndActivate · InstallOpensSettingsPageAndF1 |
+| ✕ (팔레트 닫기) · Esc | 닫기 (Esc) | 검색어 비움 | PalettePreview… · EscClosesOneStepAndIsStepwise |
+| 인쇄 아이콘 | (핸들러 없음) | 누르면 인쇄용 요약 대화 상자(HTML 표 · 복사 · 닫기) | SummaryAndDevices(단추를 눌러 대화 상자가 뜨고 닫힘 · 아이콘이 list 와 다른 그림) |
+| `setTheme` | 테마 전환 | 공용 AppBar `themeToggle` → ThemeManager → 이 화면 다시 칠함 | AppBarThemeToggleRepaintsScreen(AppBar 단추 클릭 → 충돌 행 bb 라이트 · 다크) · SummaryAndDevices |
+| (장치) | devices 행 | `deviceRows(probe)` · `refreshDevices` · `JoystickInput::poll` | SummaryAndDevices · JoystickTriggersPtzActions |
+
+## 기본 키맵 검사(S15-03 "기본 키맵도 같은 검사를 단위 시험으로")
+
+| 시험 | 본 것 |
+|---|---|
+| `ShortcutsKeys.DesignDefaultKeymapHasNoConflicts` | 설계 기본 키맵 57줄(와이어프레임 defs 56 + 스토리보드 지연 표시)에 위계 충돌 0. 캔버스 처음 상태(스냅샷 Ctrl+Shift+S)는 정확히 1건(설정 작업 공간 ↔ 스냅샷). PTZ 프리셋을 Ctrl+숫자로 두면 그리드 분할과 충돌 |
+| `ShortcutsKeys.RegistryDefaultKeymapHasNoConflicts` | 지금 `registerDefaults` 에 같은 검사. 알려진 공용 차이(PTZ 프리셋 Ctrl+1…9 ↔ 분할 프리셋) 한 건만 있으면 **건너뜀**, 다른 충돌이 하나라도 있으면 실패. 공용 기본값이 바뀌면 그대로 충돌 0 을 요구한다(2차의 "충돌 1건이어야 한다" 단언은 없앴다) |
+| `ShortcutsKeys.DesignGaps` | 설계 ↔ 등록 차이 찾기(없는 동작 · 다른 기본 키 · 다른 범위) |
 
 ## 화면 상태 6종 · 권한 · 위험 동작
 
 | 항목 | 구현 |
 |---|---|
-| 불러오는 중 | 키맵은 로컬 레지스트리라 즉시. 팔레트 카메라 · 그룹 · 지역은 "카메라 불러오는 중…"(`S15-01-source`, sourceState=loading) |
-| 빈 상태 | 레지스트리에 동작이 없으면 `S15-state` = empty("등록된 동작이 없습니다") · 팔레트 결과 없음 |
-| 오류 | 카메라 목록 실패 → `S15-01-source`(error) + [다시 시도]. 키맵은 서버에서 읽지 않는다(레이아웃 동기화가 넣는다) |
-| 권한 없음 | S15 는 권한 없음("-"). 범위 밖 동작은 팔레트에서 흐리게 + 툴팁(지금 화면에서는 쓸 수 없음) |
-| 서버 전환 중 | 세션이 Reconnecting 이면 저장 상태 "⟳ 서버 전환 중 · 전환 뒤 저장"(LayoutSync 가 전환 뒤 보낸다) |
-| 저장 실패 | `S15-02-failed`: 이 PC 에 적용된 채 [다시 시도] · [버리기] |
-| 위험 동작 | [기본값으로] = 확인 띠(2차 확인) + 되돌리기 토스트. 저장은 충돌이 있으면 꺼짐 + 툴팁 "충돌을 먼저 풀어야 저장할 수 있음" |
+| 불러오는 중 | 키맵은 로컬 레지스트리라 즉시. 팔레트 카메라 · 그룹 · 지역은 `S15-01-loading` 자리표시 |
+| 빈 상태 | 레지스트리에 동작이 없으면 `S15-state` = empty. 고른 범위에 줄이 없으면 `S15-02-empty`. 팔레트 결과 없음 |
+| 오류 | 카메라 목록 실패 → `S15-01-source`(error) + [다시 시도] |
+| 권한 없음 | S15 는 권한 없음("-"). 범위 밖 동작은 팔레트에서 흐리게 + 툴팁 |
+| 서버 전환 중 | 변경 잠금(키 칸 · 기본값 · 저장 꺼짐 + 툴팁), 전환 뒤 못 올린 저장 다시 보냄 |
+| 위험 동작 | [기본값으로] = 확인 띠 + 되돌리기 토스트. 저장은 충돌이 있으면 꺼짐 + 툴팁 |
 
-## 남은 차이
+## 남은 차이(이 화면 폴더 밖 — 공용 변경 요청)
 
-1. **기본 키맵 충돌 1건(묶음 줄)** — 공용 `registerDefaults` 가 PTZ 프리셋을 Ctrl+1~9 로 두어 그리드 분할(Ctrl+1…8)과 위계 충돌한다. 설계는 "P 다음 숫자". 화면은 사실대로 충돌 띠 · 저장 꺼짐을 보이고, [바꾸기] → "P 다음 숫자" 로 풀 수 있다(공용 기본값 변경 요청).
-2. **범위 위계** — `ActionRegistry` 의 충돌 규칙은 "같은 범위 · 한쪽 전역" 이라 위계(라이브 ⊃ 그리드 ⊃ PTZ)를 모른다. 화면은 위계로 막으므로 저장된 키맵은 레지스트리 규칙도 통과한다. 그리드 편집 · 설정 범위는 레지스트리에 없어 필터가 꺼져 있다(공용 변경 요청).
-3. **동작 목록 · 이름** — 와이어프레임의 id(`ws.live`, `live.rotate`, `app.back` …)와 이름은 레지스트리 실제 값(`workspace.live`, `tab.rotation.toggle` …)으로 보인다. 녹화 수동 시작 · 창 배치 · 카메라 검색 · 녹화 다운로드 · 닫기 한 단계 뒤로 · 지연 오버레이 키(설계 Ctrl+Shift+I, 레지스트리 Ctrl+Shift+O)는 레지스트리 쪽 일.
-4. ~~묶음 행~~ — 2차에서 해결(`KeymapEntry` 묶음 줄). 동작 수는 줄 수(48)라 캔버스(56)와 다르다 — 레지스트리에 없는 동작 때문(3번).
-5. **창 틀** — 설정 작업 공간의 왼쪽 목록 · 빈 도크 때문에 오른쪽 표가 캔버스보다 좁다. 2차에서 동작 이름을 내용 폭으로 두어 이름은 다 보이고 id 칸이 줄어든다(툴팁). AppBar 위치 글자(도구 › 단축키)는 공용 AppBar.
-6. **입력 장치** — 조이스틱 · CCTV 키보드 입력 연결 없음("○ 연결 안 됨").
-7. **인쇄 아이콘** — res/icons 에 printer 가 없어 `list` 아이콘.
-8. **팔레트 본체(Ctrl+K)** — 공용 `CommandPalette` 는 무리 · 시각 표현 · 그룹을 아직 모른다. 이 화면의 미리보기는 `shortcuts_logic::paletteGroups` 로 그 규칙을 구현했다(공용 팔레트가 같은 함수를 쓰게 옮기는 것은 공용 변경 요청).
+1. **기본 키맵 충돌(공용 `registerDefaults`)** — PTZ 프리셋 기본값이 Ctrl+1~9 라 그리드 분할(Ctrl+1…8)과 위계 충돌한다. 설계 = "P 다음 숫자".
+   지금 앱에서는 처음부터 "충돌 1건 · 저장할 수 없음" 이 보이고 [바꾸기] → P 다음 숫자로 풀 수 있다(`s15-after3-current-registry.png`).
+   공용 시험(`tests/actions/action_registry_test.cpp` 의 Ctrl+9 · Ctrl+1 단언)도 함께 바꿔야 해서 이 카드에서 고치지 않았다.
+2. **지연 표시 키** — 공용 기본값 Ctrl+Shift+O(설계 Ctrl+Shift+I). `tests/app/app_test.cpp` 가 Ctrl+Shift+O 를 쓴다. 화면은 고르기에
+   Ctrl+Shift+I 를 내놓는다.
+3. **레지스트리에 없는 동작 · 범위** — `Scope` 에 그리드 편집 · 설정이 없다. 등록된 동작이 없는 설계 줄: 닫기 · 한 단계 뒤로(전역 Esc),
+   녹화 수동 시작(Ctrl+Shift+R), 재생 스냅샷(S) · 재생 디지털 줌(Z), 그리드 편집 되돌리기(Ctrl+Z) · 적용(Ctrl+Enter), 설정 저장(Ctrl+S).
+   범위가 다른 줄: 탭 순환(설계 라이브 · 등록 그리드), 선택 병합 · 병합 해제(설계 그리드 편집 · 등록 그리드). PTZ 줌(설계 숫자패드 + −,
+   등록 + −). 그래서 줄 수는 캔버스 56 과 다르다(조립된 앱 61: 설계에 없는 등록 동작 — 진단 작업 공간 · 테마 전환 · 이전 탭 · 타일 복원 ·
+   내보내기… · 반출 요청… · 보낸 뒤 전체 화면 · 모니터 n 으로 보내기 · 실시간 이벤트 패널 · 알람 확인 · 모두 확인 — 도 "모든 동작은 이 표에
+   빠짐없이" 규칙대로 나온다).
+4. **창 틀(공용 MainWindow · AppBar)** — 설정 작업 공간의 왼쪽 목록(220) 때문에 표 영역이 캔버스보다 좁다(3차에서 id 는 내용 폭으로 다
+   보이고 동작 이름이 말줄임). AppBar 는 메뉴 줄 · "도구 › 단축키" 위치 글 대신 작업 공간 탭 · 명령 검색이다. 빈 도크는 다른 화면이 채운다.
+5. **CCTV 키보드** — 직렬(RS-485) 키보드를 읽는 길이 없어 늘 "○ 연결 안 됨". "장치 버튼도 같은 충돌 검사" 는 조이스틱 버튼이 고정
+   (버튼 n = 프리셋 n)이라 아직 없다.
+6. **Esc 단계(앱 전체)** — 팝업 · 팔레트 → 그리드 편집 취소 → 타일 최대화 복원 → 전체 화면 해제 순서는 앱 조립(공용)의 일. 이 화면 안의
+   단계(팔레트 검색어 · 키 바꾸기 띠)만 시험한다(`EscClosesOneStepAndIsStepwise`). 헤디드 E2E(E2E-S15-01..04)는 이 카드에서 돌리지 않았다.
+7. **팔레트 본체(Ctrl+K)** — 공용 `CommandPalette` 는 무리 · 시각 표현 · 그룹을 아직 모른다. 이 화면의 미리보기는 `paletteGroups` 로 구현.

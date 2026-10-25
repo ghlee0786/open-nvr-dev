@@ -4,6 +4,7 @@
 #include "layout/layout_model.h"
 #include "screens/installers.h"
 #include "screens/screen_host.h"
+#include "screens/shortcuts/input_devices.h"
 #include "screens/shortcuts/shortcuts_page.h"
 #include "ui/main_window.h"
 
@@ -29,9 +30,14 @@ void installShortcuts(const ScreenContext& ctx) {
   });
   host->registerIntent(QStringLiteral("shortcuts.open"),
                        [host](const QVariantMap&) { host->invoke(QStringLiteral("settings.open"), {{QStringLiteral("page"), QStringLiteral("shortcuts")}}); });
-  if (ctx.actions)
+  if (ctx.actions) {
     if (QAction* help = ctx.actions->action(QStringLiteral("help.shortcuts")))
       QObject::connect(help, &QAction::triggered, host, [host] { host->invoke(QStringLiteral("shortcuts.open")); });
+    // S15-04 USB 조이스틱 → PTZ 동작(스틱 · 비틀기 · 버튼). 꽂히기를 2초마다 보고, 꽂힌 동안 50ms 마다 읽는다.
+    auto* joystick = new shortcuts::JoystickInput(ctx.actions, shortcuts::systemInputProbe(), host);
+    joystick->setObjectName(QStringLiteral("S15-04-joystick"));
+    joystick->start();
+  }
 }
 
 }  // namespace nvr::client::screens
