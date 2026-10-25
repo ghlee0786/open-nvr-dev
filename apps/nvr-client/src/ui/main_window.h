@@ -13,6 +13,7 @@
 #include "common/workspace.h"
 
 class QDockWidget;
+class QHBoxLayout;
 class QLabel;
 class QToolButton;
 class QListWidget;
@@ -40,7 +41,8 @@ class MainWindow : public QMainWindow {
   void setWorkspace(Workspace w);
   Workspace workspace() const { return workspace_; }
   void showNotice(const QString& text, int ms = 5000);
-  // 상태 표시줄 오른쪽에 더한다 — 늘 끝에 있는 ? 설명 · [시스템 상태](도구 창 "health" 가 있을 때) · 현재 시각(statusClock) 앞.
+  // 상태 표시줄에 더한다(캔버스 Main 아래 줄): 왼쪽부터 항목들 → ? 설명(위로 연다) → 알림(showNotice) → … →
+  // 오른쪽 끝 [시스템 상태](도구 창 "health" 가 있을 때) · 현재 시각(statusClock). 항목은 ? 앞에 더한 차례로 선다.
   void addStatusWidget(QWidget* widget);
 
   // 도크(objectName = id)를 area 에 더한다. 같은 area 의 도크끼리는 탭으로 겹친다. 이미 있는 id 면 그 도크의 내용을 바꾼다.
@@ -101,7 +103,9 @@ class MainWindow : public QMainWindow {
   QStackedWidget* settings_stack_ = nullptr;
   QString current_settings_;
   std::map<QString, ToolWindow> tools_;
-  QWidget* status_tail_ = nullptr;  // 상태 표시줄 끝: ? · [시스템 상태] · 현재 시각
+  QWidget* status_tail_ = nullptr;  // 상태 표시줄 한 줄 전체(항목 · ? · 알림 · [시스템 상태] · 현재 시각)
+  QHBoxLayout* status_items_ = nullptr;  // addStatusWidget 항목이 들어가는 자리(? 앞)
+  QLabel* notice_ = nullptr;             // showNotice 글(statusNotice)
   QToolButton* health_link_ = nullptr;
   QLabel* clock_ = nullptr;
 };

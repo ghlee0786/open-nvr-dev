@@ -240,13 +240,8 @@ class TileOverlay : public QWidget {
         const QRect text_box = mfm.boundingRect(area.adjusted(kSpaceLg + icon_w, 0, -kSpaceLg, 0),
                                                 Qt::AlignCenter | Qt::TextWordWrap, msg)
                                    .translated(icon_w / 2, 0);
-        if (has) {
-          // 캔버스는 위아래 띠 사이를 vov 로 덮는다. 디코더 과부하는 영상이 살아 있으므로 글 둘레만 덮는다.
-          if (st.count(S::T8DecoderOverload) && !st.count(S::T9DropTarget))
-            p.fillRect(text_box.adjusted(-kSpaceMd - icon_w, -kSpaceXs, kSpaceMd, kSpaceXs), band);
-          else
-            p.fillRect(area, band);
-        }
+        // 캔버스는 위아래 띠 사이(inset 28px 0 22px)를 vov 로 덮는다 — 디코더 과부하(T8) 안내도 같은 띠다.
+        if (has) p.fillRect(area, band);
         if (!icon.isEmpty()) drawIcon(icon, pen, text_box.left() - icon_w, text_box.top() + mfm.height() / 2);
         p.setPen(pen);
         p.drawText(text_box, Qt::AlignCenter | Qt::TextWordWrap, msg);
@@ -472,6 +467,9 @@ std::vector<TileBadge> TileWidget::badges() const {
   const LiveStatus s = status();
   std::vector<TileBadge> out;
   // 색만으로 구분하지 않는다 — 상태마다 모양이 다른 아이콘을 붙인다(녹화 = 채운 원, 공백 = 삼각형, 이벤트 = 깃발 …).
+  // 이벤트 배지가 있으면 그 자리를 이벤트가 쓴다(캔버스 T3 · T3s) — 평상 표시(REC · 녹화 상태 모름)는 빼고,
+  // 녹화 · 연결 이상(공백 · 녹화 안 됨 · 끊김 · 인증 · 확인 중)은 이벤트가 가리지 않게 함께 둔다.
+  const bool event_badge = st.count(S::T3sCritical) || st.count(S::T3Event);
   if (st.count(S::T3sCritical))
     out.push_back({QStringLiteral("diamond-fill"),
                    QStringLiteral("심각 %1 %2").arg(event_type_, formatTs(event_ts_us_, QStringLiteral("HH:mm:ss"))),
@@ -492,14 +490,14 @@ std::vector<TileBadge> TileWidget::badges() const {
   } else if (st.count(S::T0Connecting)) {
     out.push_back({{}, QStringLiteral("… 연결 중"), {}, vc(u"vtx3")});
   } else if (st.count(S::T1Recording)) {
-    out.push_back({QStringLiteral("record-fill"), QStringLiteral("REC"), vc(u"vrecl"), vc(u"vrec")});
+    if (!event_badge) out.push_back({QStringLiteral("record-fill"), QStringLiteral("REC"), vc(u"vrecl"), vc(u"vrec")});
   } else if (st.count(S::T11RecordingGap)) {
     const int64_t gap_s = std::max<int64_t>(0, (clock_.wall() - gap_since_us_) / 1'000'000);
     // 녹화 공백 = warning(⚠ — 디자인 시스템 3절). 주의 ▲(triangle-fill)와 모양이 다르다.
     out.push_back({QStringLiteral("warning"), QStringLiteral("녹화 공백 %1초").arg(gap_s), vc(u"vrecl"), vc(u"vrec")});
   } else if (st.count(S::T10NotRecording)) {
     out.push_back({QStringLiteral("circle"), QStringLiteral("녹화 안 됨"), vc(u"vtx3"), vc(u"vtx3")});
-  } else if (cell_.camera && s.conn == Conn::Live) {
+  } else if (cell_.camera && s.conn == Conn::Live && !event_badge) {
     // 서버가 녹화 상태를 아직 보내지 않았으면 잘못된 경보가 되지 않게 중립으로 둔다.
     out.push_back({QStringLiteral("question"), QStringLiteral("녹화 상태 모름"), vc(u"vtx3"), vc(u"vtx3")});
   }
@@ -560,9 +558,13 @@ QString TileWidget::messageText() const {
     const QString line = first.join(QStringLiteral(" · "));
     return second.isEmpty() ? line : line + QLatin1Char('\n') + second;
   };
-  if (st.count(S::T5AuthFailed))
-    return join({QStringLiteral("카메라 인증 실패"), QStringLiteral("재시도 멈춤")},
-                s.next_retry_us > 0 ? QStringLiteral("%1초 후 다시 시도").arg(secondsUntil(s.next_retry_us, now)) : QString());
+  if (st.count(S::T5AuthFailed)) {
+    // 캔버스 T5 "카메라 인증 실패\n5분 대기" — 남은 대기를 1분 이상이면 분(올림), 그 아래는 초로
+    if (s.next_retry_us <= 0) return QStringLiteral("카메라 인증 실패");
+    const int64_t left_s = secondsUntil(s.next_retry_us, now);
+    return join({QStringLiteral("카메라 인증 실패")}, left_s >= 60 ? QStringLiteral("%1분 대기").arg((left_s + 59) / 60)
+                                                                  : QStringLiteral("%1초 대기").arg(left_s));
+  }
   if (st.count(S::T4Reconnecting)) {
     if (s.conn == Conn::Live && stalled())
       return join({QStringLiteral("연결 끊김"), QStringLiteral("무수신")},

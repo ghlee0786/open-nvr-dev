@@ -48,6 +48,19 @@ constexpr int kTextXl = 20, kTextLg = 17, kTextMd = 15, kTextBody = 13, kTextSm 
 // ? 팝업 본문(t-help) — 12.5px · 줄 높이 1.6. 반 px 이라 uiFontF 로 만든다.
 constexpr double kTextHelp = 12.5;
 constexpr int kLineHeightHelpPercent = 160;
+// 공용 부품 캔버스(AppBar.dc.html · Help.dc.html)가 척도 사이에 둔 값 — 그 부품에서만 쓴다(uiFontF).
+constexpr double kTextAppTitle = 13.5;  // AppBar 제품 이름(<b> 13.5)
+constexpr double kTextBar = 12.5;       // 작업 공간 세그먼트 · 사용자 메뉴 · 리소스 팝업 행 이름 · 값
+constexpr double kTextBarNote = 11.5;   // 범위 "이 PC ⇄" · 리소스 팝업 설명 · 기준 안내 · 상태 표시줄(캔버스 Main)
+constexpr int kTextPopupHead = 14;      // 리소스 팝업 머리 "리소스"
+constexpr int kResourceKeyWidth = 44, kResourceValueWidth = 62;  // 리소스 팝업 격자 열(캔버스 44px · 1fr · 62px)
+constexpr int kResourceGridGapX = 10;   // 리소스 팝업 격자 열 간격(캔버스 gap 4px 10px)
+constexpr double kHelpDetailLetterSpacing = 0.5;  // ? 팝업 "자세히" 머리(11 · 600 · letter-spacing 0.5px)
+
+// 떠 있는 것의 그림자(디자인 시스템 6절 e1 · e2 — box-shadow 0 y blur var(--sh)). PopupFrame 이 틀 둘레 투명 여백에
+// 한 번 흐려 둔 그림을 그린다(QGraphicsDropShadowEffect 아님 — 최상위 팝업 창 안이라 영상 위젯과 상관없다).
+constexpr int kShadowE1Y = 8, kShadowE1Blur = 24;   // 메뉴 · 팝오버 · ? 팝업
+constexpr int kShadowE2Y = 16, kShadowE2Blur = 36;  // 대화 상자 · 리소스 팝업
 
 // 포커스 링: 2px 선 + 컨트롤과 2px 간격
 constexpr int kFocusRing = 2, kFocusGap = 2;

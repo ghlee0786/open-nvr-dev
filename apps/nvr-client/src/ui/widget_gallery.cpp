@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include <QFontInfo>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -345,7 +346,7 @@ WidgetGallery::WidgetGallery(QWidget* parent) : QWidget(parent) {
   auto* small = kit::secondaryButton(QStringLiteral("작게 24"), this);
   kit::setButtonSmall(small);
   add(small, "gallerySmall");
-  add(kit::iconButton(QStringLiteral("magnifying-glass"), QStringLiteral("검색"), this), "galleryIcon");
+  add(kit::iconButton(QStringLiteral("sun"), QStringLiteral("설정"), this), "galleryIcon");  // 캔버스: 해 모양 아이콘 · 설정
   add(new HelpButton(QStringLiteral("위젯 갤러리"), QStringLiteral("디자인 시스템 K10 — 공용 부품의 모든 상태를 한 화면에 보인다."),
                      {}, this),
       "galleryHelp");
@@ -375,17 +376,17 @@ WidgetGallery::WidgetGallery(QWidget* parent) : QWidget(parent) {
       edit->setPlaceholderText(QStringLiteral("0–65535"));
       edit->setProperty("state", QStringLiteral("error"));
       edit->setAccessibleDescription(QStringLiteral("필수 · 숫자만"));
-      // 오류 글: x-circle 12 + rect 글자(입력 아래)
+      // 오류 글: x 12(캔버스 ×) + rect 글자(입력 아래)
       auto* row = new QWidget(this);
       auto* rbox = new QHBoxLayout(row);
       rbox->setContentsMargins(0, 0, 0, 0);
       rbox->setSpacing(m::kSpaceXs);
       auto* icon = new QLabel(row);
-      icon->setPixmap(iconPixmap(QStringLiteral("x-circle-fill"), m::kIconXs, ThemeManager::instance().color(u"rect"),
-                                 devicePixelRatioF()));
+      icon->setObjectName(QStringLiteral("galleryInputErrorIcon"));
+      icon->setPixmap(iconPixmap(QStringLiteral("x"), m::kIconXs, ThemeManager::instance().color(u"rect"), devicePixelRatioF()));
       connect(&ThemeManager::instance(), &ThemeManager::themeChanged, icon, [icon] {
-        icon->setPixmap(iconPixmap(QStringLiteral("x-circle-fill"), m::kIconXs, ThemeManager::instance().color(u"rect"),
-                                   icon->devicePixelRatioF()));
+        icon->setPixmap(
+            iconPixmap(QStringLiteral("x"), m::kIconXs, ThemeManager::instance().color(u"rect"), icon->devicePixelRatioF()));
       });
       rbox->addWidget(icon);
       auto* msg = label(QString::fromUtf8(f.note), row, m::kTextSm);
@@ -403,22 +404,18 @@ WidgetGallery::WidgetGallery(QWidget* parent) : QWidget(parent) {
 
   // 의미 배지
   col->addWidget(heading(QStringLiteral("의미 배지 — 색 + 모양 + 글자(색만으로 구분하지 않음)"), this));
-  // 캔버스는 한 줄이 넘치면 접는다(flex-wrap) — 여섯 개씩 두 줄
-  auto* badges = new QGridLayout;
-  badges->setHorizontalSpacing(m::kSpaceSm);
-  badges->setVerticalSpacing(m::kSpaceSm);
-  int bi = 0;
+  // 캔버스 Tokens 보드의 아홉 개를 한 줄로(간격 6). 나머지 종류(녹화 공백 · 전환 중 · 정보)는 보드에 없어 갤러리에도
+  // 두지 않는다 — 모양 · 색은 KitFidelityTest 가 열두 종류 모두 본다.
+  auto* badges = new QHBoxLayout;
+  badges->setSpacing(m::kSpaceSm);
   using K = kit::BadgeKind;
   const std::pair<K, const char*> kinds[] = {
-      {K::Recording, "REC"},      {K::NotRecording, "녹화 안 됨"}, {K::Event, "모션 14:32"},  {K::Warning, "주의 72%"},
-      {K::Error, "끊김"},         {K::Critical, "심각"},           {K::Ok, "정상"},           {K::Selected, "선택됨"},
-      {K::Bookmark, "북마크"},    {K::Gap, "녹화 공백 12초"},      {K::Switching, "전환 중"}, {K::Info, "정보"},
+      {K::Recording, "REC"}, {K::NotRecording, "녹화 안 됨"}, {K::Event, "모션 14:32"}, {K::Warning, "주의 72%"},
+      {K::Error, "끊김"},    {K::Critical, "심각"},           {K::Ok, "정상"},         {K::Selected, "선택됨"},
+      {K::Bookmark, "북마크"},
   };
-  for (const auto& [k, t] : kinds) {
-    badges->addWidget(new kit::Badge(k, QString::fromUtf8(t), this), bi / 6, bi % 6, Qt::AlignLeft);
-    ++bi;
-  }
-  badges->setColumnStretch(6, 1);
+  for (const auto& [k, t] : kinds) badges->addWidget(new kit::Badge(k, QString::fromUtf8(t), this));
+  badges->addStretch(1);
   col->addLayout(badges);
 
   // 글자 척도 · 간격 · 모서리 · 아이콘
@@ -426,7 +423,13 @@ WidgetGallery::WidgetGallery(QWidget* parent) : QWidget(parent) {
   bottom->setSpacing(m::kSpaceXl);
   auto* type = new QVBoxLayout;
   type->setSpacing(m::kSpaceSm);
-  type->addWidget(heading(QStringLiteral("글자 크기 · 굵기(본문 · 코드 고정폭)"), this));
+  // 캔버스 "글자 크기 · 굵기(본문 Pretendard · 코드 IBM Plex Mono)" — 이 PC 에서 실제로 그리는 글꼴 이름을 적는다
+  // (번들하지 않아 대체 순서의 시스템 글꼴이 그린다 — c1 결정 10)
+  auto* type_head = heading(QStringLiteral("글자 크기 · 굵기(본문 %1 · 코드 %2)")
+                                .arg(QFontInfo(uiFont(m::kTextBody)).family(), QFontInfo(monoFont(m::kTextSm)).family()),
+                            this);
+  type_head->setObjectName(QStringLiteral("galleryTypeHeading"));
+  type->addWidget(type_head);
   type->addWidget(label(QStringLiteral("20 · 빈 상태 제목"), this, m::kTextXl, QFont::DemiBold));
   type->addWidget(label(QStringLiteral("17 · 화면 제목"), this, m::kTextLg, QFont::DemiBold));
   type->addWidget(label(QStringLiteral("15 · 대화 상자 · 패널 제목"), this, m::kTextMd, QFont::DemiBold));

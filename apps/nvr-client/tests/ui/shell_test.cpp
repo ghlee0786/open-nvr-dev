@@ -136,7 +136,45 @@ TEST_F(ShellTest, BadgeClickShowsDetailItems) {
   EXPECT_TRUE(popup->isVisible());
   ASSERT_EQ(table->rowCount(), 1);
   EXPECT_EQ(table->item(0, 1)->text(), QStringLiteral("6.4 GB"));
-  popup->close();
+
+  // 캔버스 closeRes — 팝업 머리의 ✕(popupClose)를 누르면 닫힌다
+  auto* close = popup->findChild<QToolButton*>(QStringLiteral("popupClose"));
+  ASSERT_NE(close, nullptr);
+  close->click();
+  EXPECT_FALSE(popup->isVisible());
+
+  // 항목(items)이 없는 배지는 캔버스처럼 다섯 줄 막대 · 설명만 — 요약 · 표는 숨는다
+  bar.setResources(snapshot(ResourceScope::ThisPc, {metric(ResourceKind::Cpu, 10)}));
+  badge(bar, "Cpu")->click();
+  EXPECT_TRUE(popup->isVisible());
+  EXPECT_TRUE(table->isHidden());
+  EXPECT_TRUE(popup->findChild<QLabel*>(QStringLiteral("popupTitle"))->isHidden());
+  EXPECT_EQ(popup->findChild<QLabel*>(QStringLiteral("popupNoteGpu"))->text(), QStringLiteral("측정할 수 없음"));
+  QTest::keyClick(popup, Qt::Key_Escape);  // Esc 로도 닫힌다
+  EXPECT_FALSE(popup->isVisible());
+}
+
+// NET 은 처리량("312M")을 값으로 — 수준(▲ · ◆)은 percent 로 정한다
+TEST_F(ShellTest, BadgeShowsShortValueWhenGiven) {
+  AppBar bar;
+  ResourceMetric net = metric(ResourceKind::Net, 95);
+  net.value = QStringLiteral("950M");
+  bar.setResources(snapshot(ResourceScope::ThisPc, {net}));
+  EXPECT_EQ(badge(bar, "Net")->text(), QStringLiteral("NET 950M"));
+  EXPECT_EQ(badge(bar, "Net")->accessibleName(), QStringLiteral("NET 950M 위험"));
+  EXPECT_FALSE(badge(bar, "Net")->icon().isNull());
+  badge(bar, "Net")->click();
+  EXPECT_EQ(bar.resourcePopup()->findChild<QLabel*>(QStringLiteral("popupValueNet"))->text(), QStringLiteral("950M"));
+  bar.resourcePopup()->close();
+
+  // 서버 이름이 오면 팝업 범위 버튼이 "서버 NODE-A"(캔버스), 범위 토글은 그대로 "서버 ⇄"
+  bar.setServerName(QStringLiteral("NODE-A"));
+  auto* server = bar.findChild<QToolButton*>(QStringLiteral("scopeServer"));
+  EXPECT_EQ(server->text(), QStringLiteral("서버 NODE-A"));
+  server->click();
+  EXPECT_EQ(bar.findChild<QToolButton*>(QStringLiteral("scopeToggle"))->text(), QStringLiteral("서버 ⇄"));
+  bar.setServerName({});
+  EXPECT_EQ(server->text(), QStringLiteral("서버"));
 }
 
 TEST_F(ShellTest, AppBarButtons) {
@@ -172,23 +210,38 @@ TEST_F(ShellTest, HelpButtonPopup) {
   EXPECT_TRUE(popup->isVisible());
   EXPECT_EQ(popup->findChild<QLabel*>(QStringLiteral("helpTitle"))->text(), QStringLiteral("분할 프리셋"));
   EXPECT_EQ(popup->findChild<QLabel*>(QStringLiteral("helpBody"))->text(), QStringLiteral("타일 배치를 고릅니다."));
+  // 캔버스 Help(hasDetail): 구분선 아래 "자세히" 머리 + 글을 늘 펼쳐 보인다(누르는 [자세히] 없음)
   auto* detail = popup->findChild<QLabel*>(QStringLiteral("helpDetail"));
-  auto* more = popup->findChild<QToolButton*>(QStringLiteral("helpMore"));
+  auto* head = popup->findChild<QLabel*>(QStringLiteral("helpDetailHead"));
   ASSERT_NE(detail, nullptr);
-  ASSERT_NE(more, nullptr);
-  EXPECT_TRUE(detail->isHidden());
-  more->click();
+  ASSERT_NE(head, nullptr);
   EXPECT_FALSE(detail->isHidden());
   EXPECT_EQ(detail->text(), QStringLiteral("Ctrl+1~8 로도 바꿉니다."));
-  EXPECT_EQ(more->text(), QStringLiteral("[접기]"));
+  EXPECT_EQ(head->text(), QStringLiteral("자세히"));
+  EXPECT_EQ(head->font().pixelSize(), 11);
+  EXPECT_EQ(head->font().weight(), QFont::DemiBold);
+  EXPECT_DOUBLE_EQ(detail->font().pointSizeF(), 12 * 72.0 / 96.0);
+  EXPECT_EQ(popup->findChild<QToolButton*>(QStringLiteral("helpMore")), nullptr);
 
   QTest::keyClick(popup, Qt::Key_Escape);  // Esc 로 닫힘
   EXPECT_FALSE(popup->isVisible());
+  EXPECT_FALSE(help.property("open").toBool());
+
+  // 캔버스 Help.toggle — 열린 채로 ? 를 다시 누르면 닫히고, 또 누르면 다시 열린다
+  help.click();
+  ASSERT_TRUE(help.popup()->isVisible());
+  EXPECT_TRUE(help.property("open").toBool());
+  help.click();
+  EXPECT_FALSE(help.popup()->isVisible());
+  EXPECT_FALSE(help.property("open").toBool());
+  help.click();
+  EXPECT_TRUE(help.popup()->isVisible());
+  help.popup()->close();
 
   HelpButton plain(QStringLiteral("제목"), QStringLiteral("안내"));
   plain.click();
   ASSERT_NE(plain.popup(), nullptr);
-  EXPECT_EQ(plain.popup()->findChild<QToolButton*>(QStringLiteral("helpMore")), nullptr);
+  EXPECT_EQ(plain.popup()->findChild<QWidget*>(QStringLiteral("helpDetailBox")), nullptr);  // detail 없음 = 자세히 칸 없음
   plain.popup()->close();
 }
 

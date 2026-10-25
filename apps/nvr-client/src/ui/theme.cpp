@@ -86,6 +86,16 @@ constexpr Metric kMetrics[] = {
     {"t-xs", metrics::kTextXs},
     {"t-sm", metrics::kTextSm},
     {"t-body", metrics::kTextBody},
+    {"s-md", metrics::kSpaceMd},
+};
+// 반 px 글자 크기(공용 부품 캔버스 값) — QSS 의 px 는 정수로 잘리므로 pt(= px × 0.75, 논리 96 dpi)로 넣는다.
+struct FontMetric {
+  const char* name;
+  double px;
+};
+constexpr FontMetric kFontMetrics[] = {
+    {"t-bar", metrics::kTextBar},
+    {"t-bar-note", metrics::kTextBarNote},
 };
 
 // 앱 QSS 템플릿 — {{토큰}} 자리에 색, {{크기}} 자리에 px 가 들어간다. 여기에 색 · 크기 숫자를 직접 쓰지 않는다.
@@ -96,11 +106,11 @@ QMainWindow, QDialog { background: {{bg}}; color: {{tx}}; }
 QMainWindow::separator { background: {{ln}}; width: 1px; height: 1px; }
 QDockWidget { color: {{tx2}}; }
 QDockWidget::title { background: {{tb}}; color: {{tx2}}; padding: 5px 8px; border-bottom: 1px solid {{ln}}; text-align: left; }
-QStatusBar { background: {{ch}}; color: {{tx3}}; border-top: 1px solid {{ln}}; min-height: {{h-status}}; font-size: {{t-sm}}; }
+QStatusBar { background: {{ch}}; color: {{tx3}}; border-top: 1px solid {{ln}}; min-height: {{h-status}}; font-size: {{t-bar-note}}; }
 QStatusBar::item { border: none; }
-QStatusBar QLabel { color: {{tx3}}; padding: 0 8px; }
+QStatusBar QLabel { color: {{tx3}}; padding: 0 8px; font-size: {{t-bar-note}}; }
 QStatusBar QLabel#statusClock { color: {{tx}}; }
-QToolButton#statusSystemHealth { color: {{ac}}; padding: 0 8px; min-height: 0; font-size: {{t-sm}}; }
+QToolButton#statusSystemHealth { color: {{ac}}; padding: 0 8px; min-height: 0; font-size: {{t-bar-note}}; }
 QToolButton#statusSystemHealth:hover { background: transparent; text-decoration: underline; }
 QToolTip { background: {{rs}}; color: {{tx}}; border: 1px solid {{ln3}}; padding: 4px 8px; }
 QToolButton { background: transparent; color: {{tx2}}; border: 1px solid transparent; border-radius: {{r-md}}; padding: 0 4px; min-height: {{h-ctl}}; }
@@ -160,23 +170,22 @@ QHeaderView::section { background: {{tb}}; color: {{tx3}}; font-weight: 600; bor
 #themeSegment { border: 1px solid {{ln2}}; border-radius: {{r-md}}; }
 #workspaceSegment { background: {{bg}}; border: 1px solid {{ln2}}; border-radius: {{r-md}}; }
 #themeSegment QToolButton, #scopeSegment QToolButton { color: {{tx3}}; border-radius: {{r-sm}}; padding: 0 8px; min-height: 0; font-size: {{t-sm}}; }
-#workspaceSegment QToolButton { color: {{tx2}}; border-radius: {{r-sm}}; padding: 0 12px; min-height: 0; font-size: {{t-body}}; }
+#workspaceSegment QToolButton { color: {{tx2}}; border-radius: {{r-sm}}; padding: 0 12px; min-height: 0; font-size: {{t-bar}}; }
 #themeSegment QToolButton:checked, #workspaceSegment QToolButton:checked, #scopeSegment QToolButton:checked { background: {{acb}}; color: {{act}}; }
 #workspaceSegment QToolButton:checked { font-weight: 600; }
 #scopeSegment { border: 1px solid {{ln2}}; border-radius: {{r-md}}; }
-QToolButton#scopeToggle { color: {{tx3}}; padding: 0 6px; min-height: 0; font-size: {{t-sm}}; }
-QToolButton#userMenuButton { color: {{tx2}}; padding: 0 8px; min-height: 0; }
+QToolButton#scopeToggle { color: {{tx3}}; padding: 0 6px; min-height: 0; font-size: {{t-bar-note}}; }
+QToolButton#userMenuButton { color: {{tx2}}; padding: 0 8px; min-height: 0; font-size: {{t-bar}}; }
 #popupTitle, #helpTitle { color: {{tx}}; font-weight: 600; }
 #popupDetail, #helpBody { color: {{tx2}}; }
 #helpDetail, QLabel[note="true"] { color: {{tx3}}; }
 #appBarTop QToolButton { min-height: 0; }
 #helpDetailBox { border-top: 1px solid {{ln}}; }
-QToolButton#helpMore, QToolButton#helpMore:checked { background: transparent; color: {{tx3}}; padding: 0; min-height: 0; font-size: {{t-xs}}; font-weight: 600; }
-QToolButton#helpMore:hover { background: transparent; color: {{tx}}; }
+QLabel#popupNote { border-top: 1px solid {{ln}}; padding-top: {{s-md}}; }
 QToolButton#helpClose { border-radius: {{r-sm}}; padding: 0; min-width: {{h-close}}; max-width: {{h-close}}; min-height: {{h-close}}; max-height: {{h-close}}; }
-QToolButton#helpButton, QToolButton#statusHelp { color: {{tx3}}; border: 1px solid {{ln3}}; border-radius: {{r-help}}; padding: 0; min-width: {{h-help}}; max-width: {{h-help}}; min-height: {{h-help}}; max-height: {{h-help}}; font-size: {{t-xs}}; font-weight: 600; }
-QToolButton#helpButton:hover, QToolButton#statusHelp:hover { color: {{ac}}; border-color: {{ac}}; }
-QToolButton#helpButton[open="true"], QToolButton#statusHelp[open="true"] { background: {{acb}}; border-color: {{ac}}; color: {{act}}; }
+QToolButton#helpButton, QToolButton#statusHelp, QToolButton[helpButton="true"] { color: {{tx3}}; border: 1px solid {{ln3}}; border-radius: {{r-help}}; padding: 0; min-width: {{h-help}}; max-width: {{h-help}}; min-height: {{h-help}}; max-height: {{h-help}}; font-size: {{t-xs}}; font-weight: 600; }
+QToolButton#helpButton:hover, QToolButton#statusHelp:hover, QToolButton[helpButton="true"]:hover { color: {{ac}}; border-color: {{ac}}; }
+QToolButton#helpButton[open="true"], QToolButton#statusHelp[open="true"], QToolButton[helpButton="true"][open="true"] { background: {{acb}}; border-color: {{ac}}; color: {{act}}; }
 )";
 
 QString cssColor(const QColor& c) {
@@ -264,6 +273,8 @@ QString applyThemeTokens(const QString& tpl, Theme theme) {
     if (const QColor c = themeColor(theme, name); c.isValid()) value = cssColor(c);
     for (const auto& metric : kMetrics)
       if (name == QLatin1StringView(metric.name)) value = QString::number(metric.px) + QStringLiteral("px");
+    for (const auto& metric : kFontMetrics)
+      if (name == QLatin1StringView(metric.name)) value = QString::number(metric.px * 72.0 / 96.0) + QStringLiteral("pt");
     out += value.isEmpty() ? m.captured(0) : value;
     last = m.capturedEnd();
   }

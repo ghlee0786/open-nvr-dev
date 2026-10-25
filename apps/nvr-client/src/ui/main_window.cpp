@@ -117,8 +117,10 @@ void MainWindow::cycleRegion(int step) {
 }
 
 void MainWindow::buildStatusBar() {
-  // 상태 표시줄(S1-16 · 캔버스 Main 아래 줄): 화면 · 조립이 넣는 항목(addStatusWidget) 뒤에 ? 설명 · [시스템 상태] · 현재 시각.
-  // 높이 24 · ch 바탕 · t-sm tx3 은 앱 QSS(QStatusBar)가 준다.
+  // 상태 표시줄(S1-16 · 캔버스 Main 아래 줄): 화면 · 조립이 넣는 항목(addStatusWidget) → ? 설명 → (빈 칸) →
+  // [시스템 상태] · 현재 시각. 높이 24 · ch 바탕 · 11.5 tx3 은 앱 QSS(QStatusBar)가 준다.
+  // 줄 전체를 늘어나는 영구 위젯 하나로 둔다 — 보통 위젯은 showMessage 동안 숨고, 영구 위젯만으로는 항목이 오른쪽에
+  // 붙는다(캔버스는 왼쪽부터). 그래서 임시 글(showNotice)도 이 줄 안의 statusNotice 에 보인다.
   QStatusBar* bar = statusBar();
   bar->setSizeGripEnabled(false);
   status_tail_ = new QWidget(bar);
@@ -126,6 +128,10 @@ void MainWindow::buildStatusBar() {
   auto* box = new QHBoxLayout(status_tail_);
   box->setContentsMargins(0, 0, 0, 0);
   box->setSpacing(0);
+  status_items_ = new QHBoxLayout;
+  status_items_->setContentsMargins(0, 0, 0, 0);
+  status_items_->setSpacing(0);
+  box->addLayout(status_items_);
   auto* help = new HelpButton(
       QStringLiteral("상태 표시줄"),
       QStringLiteral("연결은 영상이 들어오는 카메라 수, 녹화는 최근 세그먼트를 실제로 닫은 카메라 수입니다. 둘이 다르면 연결됐지만 "
@@ -135,8 +141,13 @@ void MainWindow::buildStatusBar() {
       status_tail_);
   // E2E 가 여러 ? 중 이것을 이름으로 고르게(모양은 QSS 가 helpButton 과 같게 준다)
   help->setObjectName(QStringLiteral("statusHelp"));
+  help->setOpensUp(true);  // 창 아래 끝 — 캔버스 up
+  box->addSpacing(metrics::kSpaceMd);  // 항목 글 끝 ~ ? = 8(항목 오른쪽 안쪽 여백) + 8 = 캔버스 gap 16
   box->addWidget(help);
-  box->addSpacing(metrics::kSpaceMd);
+  notice_ = new QLabel(status_tail_);
+  notice_->setObjectName(QStringLiteral("statusNotice"));
+  connect(bar, &QStatusBar::messageChanged, notice_, &QLabel::setText);
+  box->addWidget(notice_, 1);
   // [시스템 상태] — 시스템 상태 창(S18, 도구 창 id "health")이 등록돼 있을 때만 보인다
   health_link_ = new QToolButton(status_tail_);
   health_link_->setObjectName(QStringLiteral("statusSystemHealth"));
@@ -152,7 +163,7 @@ void MainWindow::buildStatusBar() {
   setTabularNumbers(mono);
   clock_->setFont(mono);
   box->addWidget(clock_);
-  bar->addPermanentWidget(status_tail_);
+  bar->addPermanentWidget(status_tail_, 1);
   auto tick = [this] { clock_->setText(kit::formatTime(QDateTime::currentMSecsSinceEpoch() * 1000)); };
   tick();
   auto* timer = new QTimer(this);
@@ -188,12 +199,10 @@ void MainWindow::setWorkspace(Workspace w) {
 void MainWindow::showNotice(const QString& text, int ms) { statusBar()->showMessage(text, ms); }
 
 void MainWindow::addStatusWidget(QWidget* widget) {
-  // ? · [시스템 상태] · 시각은 늘 끝에 둔다 — 그 앞에 넣는다
-  QStatusBar* bar = statusBar();
-  bar->removeWidget(status_tail_);
-  bar->addPermanentWidget(widget);
-  bar->addPermanentWidget(status_tail_);
-  status_tail_->show();
+  // 항목은 ? 앞에 더한 차례로(왼쪽부터) — ? · 알림 · [시스템 상태] · 시각은 늘 그 뒤
+  status_items_->addWidget(widget);
+  // QStatusBar::addPermanentWidget 처럼 — 부르는 쪽이 일부러 숨긴 항목(statusPending 등)은 숨긴 채로
+  if (!widget->testAttribute(Qt::WA_WState_ExplicitShowHide) || !widget->isHidden()) widget->show();
 }
 
 QDockWidget* MainWindow::addDock(Qt::DockWidgetArea area, const QString& id, const QString& title, QWidget* widget) {

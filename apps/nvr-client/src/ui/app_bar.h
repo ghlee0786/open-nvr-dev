@@ -12,6 +12,7 @@
 
 #include "common/resource_types.h"
 #include "common/workspace.h"
+#include "ui/popup_frame.h"
 
 class QButtonGroup;
 class QFrame;
@@ -31,6 +32,10 @@ class AppBar : public QWidget {
   void setCrumb(const QString& crumb);
   // 사용자 메뉴 버튼 "이름 ▾"(objectName "userMenuButton"). 비우면 숨는다. 항목은 userMenu() 에 채운다.
   void setUser(const QString& user);
+  // 리소스 팝업 범위 세그먼트의 서버 쪽 이름 — "서버 NODE-A"(캔버스). 비우면 "서버". 조립이 Active 노드 이름을 넣는다.
+  void setServerName(const QString& name);
+  // 작업 공간 세그먼트(아랫줄 오른쪽)를 보일지 — 캔버스 active="none" 인 보드(공용 부품)는 숨긴다
+  void setWorkspaceSegmentVisible(bool visible);
   QMenu* userMenu() const { return user_menu_; }
   // 버튼 표시만 바꾼다(workspaceRequested 는 내지 않는다).
   void setWorkspace(Workspace w);
@@ -38,8 +43,8 @@ class AppBar : public QWidget {
   void setResources(const ResourceSnapshot& snapshot);
   ResourceScope resourceScope() const { return scope_; }
   QMenu* mainMenu() const { return menu_; }
-  // 배지를 눌러 연 상세 팝업(objectName "resourcePopup"). 연 적이 없으면 nullptr.
-  QFrame* resourcePopup() const { return popup_shown_ ? popup_ : nullptr; }
+  // 배지를 눌러 연 상세 팝업(objectName "resourcePopup", 그림자 e2). 연 적이 없으면 nullptr. 판의 자리는 panelRect().
+  PopupFrame* resourcePopup() const { return popup_shown_ ? popup_ : nullptr; }
 
  signals:
   void workspaceRequested(nvr::client::Workspace w);
@@ -70,7 +75,8 @@ class AppBar : public QWidget {
   std::map<ResourceKind, QToolButton*> badges_;
   std::map<ResourceScope, ResourceSnapshot> last_;  // 범위별 마지막 스냅샷
   ResourceScope scope_ = ResourceScope::ThisPc;
-  QFrame* popup_ = nullptr;
+  QWidget* ws_segment_ = nullptr;
+  PopupFrame* popup_ = nullptr;
   bool popup_shown_ = false;
   ResourceKind popup_kind_ = ResourceKind::Cpu;
 };

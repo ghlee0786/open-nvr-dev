@@ -1,6 +1,6 @@
 {
   "name": "s1-shared-parts",
-  "description": "공용 부품(C-AppBar · C-Help · 상태 표시줄) — 로그인 → 테마 세그먼트 라이트/다크 → 리소스 배지 → 상세 팝업 · 범위 서버/이 PC → 닫기 → 범위 토글 → 작업 공간 재생/라이브 → 메뉴 막대 → 상태 표시줄 ? 열기 · 자세히 · 닫기. 캔버스 AppBar · Help 와 비교",
+  "description": "공용 부품(C-AppBar · C-Help · 상태 표시줄) — 로그인 → 테마 세그먼트 라이트/다크 → 리소스 배지 → 상세 팝업 · 범위 서버/이 PC → 닫기 → 범위 토글 → 작업 공간 재생/라이브 → 메뉴 막대 → 상태 표시줄 ? 열기 · 자세히 · Esc 닫기 · 다시 눌러 닫기. 캔버스 AppBar · Help 와 비교",
   "steps": [
     { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
     { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
@@ -48,10 +48,15 @@
     { "cmd": "click", "objectName": "statusHelp" },
     { "cmd": "wait", "objectName": "helpPopup", "property": "visible", "value": true, "timeout_ms": 5000 },
     { "cmd": "state", "objectName": "statusHelp", "expect": { "open": true } },
-    { "cmd": "click", "objectName": "helpMore" },
+    { "note": "자세히(머리 + 글)는 늘 펼쳐 보인다(캔버스 Help hasDetail)", "cmd": "state", "objectName": "helpDetailHead", "expect": { "visible": true } },
     { "cmd": "state", "objectName": "helpDetail", "expect": { "visible": true } },
     { "cmd": "grab", "objectName": "helpPopup", "path": "help-popup.png" },
     { "note": "Esc 로 닫으면 열림 표시가 꺼진다", "cmd": "key", "objectName": "helpPopup", "seq": "Escape" },
+    { "cmd": "wait", "objectName": "helpPopup", "property": "visible", "value": false, "timeout_ms": 5000 },
+    { "cmd": "state", "objectName": "statusHelp", "expect": { "open": false } },
+    { "note": "캔버스 Help.toggle — 열린 채로 ? 를 다시 누르면 닫힌다", "cmd": "click", "objectName": "statusHelp" },
+    { "cmd": "wait", "objectName": "helpPopup", "property": "visible", "value": true, "timeout_ms": 5000 },
+    { "cmd": "click", "objectName": "statusHelp" },
     { "cmd": "wait", "objectName": "helpPopup", "property": "visible", "value": false, "timeout_ms": 5000 },
     { "cmd": "state", "objectName": "statusHelp", "expect": { "open": false } },
     { "cmd": "grab", "window": true, "path": "window.png" }

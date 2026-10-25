@@ -1,11 +1,13 @@
 // 위젯 갤러리(K10) · 공용 부품 대조 그림 시험 — 갤러리가 두 테마에서 모든 부품 · 상태를 보이는지 확인하고,
-// NVR_GRAB_DIR 가 있으면 캔버스 보드(Tokens 1440×1200 · AppBar 1440×72 · Help 340×260)와 같은 크기로 그려 PNG 로 남긴다.
+// NVR_GRAB_DIR 가 있으면 캔버스 보드(Tokens 1440×1200 · AppBar 1440×72 · AppBar {"res":true} 1440×300 · Help 340×260)와
+// 같은 크기로 그려 PNG 로 남긴다. 상태 표시줄은 캔버스 Main 의 아래 줄과 견줄 띠(statusbar-dark.png)를 남긴다.
 //   $env:NVR_GRAB_DIR = "<폴더>"; ctest -R "^WidgetGallery\." → scripts/e2e-compare.ps1 -Board Tokens -Client <폴더>/tokens.png
 // 화면 없이(QT_QPA_PLATFORM=offscreen) 돈다. 한글이 네모로 나오면 QT_QPA_FONTDIR 를 Windows 글꼴 폴더로 준다.
 #include <map>
 
 #include <QApplication>
 #include <QDir>
+#include <QFontInfo>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPainter>
@@ -18,6 +20,7 @@
 #include "support/qt_test_util.h"
 #include "ui/app_bar.h"
 #include "ui/help_button.h"
+#include "ui/icons.h"
 #include "ui/kit/badge.h"
 #include "ui/main_window.h"
 #include "ui/metrics.h"
@@ -67,6 +70,7 @@ ResourceSnapshot canvasResources() {
                metric(ResourceKind::Gpu, 31, "하드웨어 디코더 12세션 · VRAM 2.1 / 8 GB"),
                metric(ResourceKind::Ram, 39, "12.4 / 32 GB"), metric(ResourceKind::Disk, 62, "C: 41% · 내보내기 D: 62%"),
                metric(ResourceKind::Net, 31, "수신 312 Mbps · 송신 2 Mbps · 1 GbE")};
+  s.metrics.back().value = QStringLiteral("312M");  // NET 은 처리량(캔버스 "312M") — 수준은 percent
   return s;
 }
 
@@ -102,8 +106,23 @@ TEST_F(WidgetGalleryTest, ShowsEveryPartInBothThemes) {
     EXPECT_EQ(g.findChild<QPushButton*>(QStringLiteral("galleryChecked"))->height(), metrics::kControl);
     EXPECT_EQ(g.findChild<QLineEdit*>(QStringLiteral("galleryInputError"))->property("state").toString(),
               QStringLiteral("error"));
-    EXPECT_EQ(g.findChildren<kit::Badge*>().size(), 12);
+    // 의미 배지 — 캔버스 Tokens 보드의 아홉 개, 한 줄(같은 y)
+    const auto badges = g.findChildren<kit::Badge*>();
+    ASSERT_EQ(badges.size(), 9);
+    for (auto* b : badges) EXPECT_EQ(b->y(), badges.first()->y());
     EXPECT_EQ(g.findChild<QLabel*>(QStringLiteral("galleryTnum"))->font().featureValue(QFont::Tag("tnum")), 1u);
+    // 글자 척도 제목에 글꼴 이름(캔버스 "본문 Pretendard · 코드 IBM Plex Mono") — 이 PC 에서 실제로 그리는 글꼴
+    const QString type_head = g.findChild<QLabel*>(QStringLiteral("galleryTypeHeading"))->text();
+    EXPECT_TRUE(type_head.contains(QStringLiteral("본문 ") + QFontInfo(uiFont(metrics::kTextBody)).family()))
+        << type_head.toStdString();
+    EXPECT_TRUE(type_head.contains(QStringLiteral("코드 "))) << type_head.toStdString();
+    // 아이콘 버튼 = 해 모양(캔버스) · 오류 입력 아래 아이콘 = x(캔버스 ×)
+    auto* icon_button = g.findChild<QToolButton*>(QStringLiteral("galleryIcon"));
+    ASSERT_NE(icon_button, nullptr);
+    EXPECT_EQ(icon_button->icon().pixmap(metrics::kIcon).toImage(),
+              themedIcon(QStringLiteral("sun")).pixmap(metrics::kIcon).toImage());
+    EXPECT_EQ(icon_button->accessibleName(), QStringLiteral("설정"));
+    EXPECT_NE(g.findChild<QLabel*>(QStringLiteral("galleryInputErrorIcon")), nullptr);
   }
 }
 
@@ -160,59 +179,108 @@ TEST_F(WidgetGalleryTest, GrabBoardsForCanvasCompare) {
                                  2 * metrics::kMenuItemPadX + 2 * metrics::kSpaceXs);
   }
 
-  // Help 보드 340×260: ? 를 누른 상태(팝업은 따로 뜬 창이라 같은 자리에 붙여 그린다)
-  std::map<Theme, QImage> helps;
+  // Help 보드 340×260: 캔버스 Help 의 기본값(제목 "도움말" · 안내 · detail 없음)을 {"open":true} 로 연 모양.
+  // 캔버스는 바탕을 칠하지 않은 페이지(흰색) 왼쪽 위에 ? 를 두고 팝업은 top 24 · left -6 — 같은 자리에 붙여 그린다.
+  // detail 이 있는 모양(자세히 머리 · 글)은 보드에 없어 help-detail-*.png 로 따로 남긴다.
+  std::map<Theme, QImage> helps, details;
   for (Theme t : {Theme::Dark, Theme::Light}) {
     ThemeManager::instance().setTheme(t);
-    QWidget host;
-    host.setAttribute(Qt::WA_StyledBackground);
-    host.setObjectName(QStringLiteral("helpHost"));
-    host.setStyleSheet(QStringLiteral("#helpHost { background: %1; }").arg(themeColor(t, u"bg").name()));
-    auto* help = new HelpButton(QStringLiteral("도움말"), QStringLiteral("이 영역에 대한 안내가 여기에 나온다."),
-                                QStringLiteral("규칙 · 단축키 · 예외"), &host);
-    help->move(metrics::kSpaceSm, 0);
-    QImage img = shoot(host, QSize(340, 260));
-    help->click();
-    QApplication::processEvents();
-    QFrame* popup = help->popup();
-    ASSERT_NE(popup, nullptr);
-    popup->findChild<QToolButton*>(QStringLiteral("helpMore"))->click();  // 캔버스는 '자세히' 를 펼쳐 보인다
-    QApplication::processEvents();
-    img = host.grab().toImage();
-    QPainter hp(&img);
-    hp.drawImage(host.mapFromGlobal(popup->pos()), popup->grab().toImage());
-    hp.end();
-    // 팝업 바탕은 pn(투명 창이지만 PopupFrame 이 그린다 — 예전에는 비어 있었다)
-    const QImage pop = popup->grab().toImage();
-    EXPECT_EQ(QColor(pop.pixel(pop.width() / 2, pop.height() - metrics::kSpaceXs)).rgb(), themeColor(t, u"pn").rgb());
-    helps[t] = img;
-    popup->close();
+    for (bool with_detail : {false, true}) {
+      QWidget host;
+      host.setAttribute(Qt::WA_StyledBackground);
+      host.setObjectName(QStringLiteral("helpHost"));
+      host.setStyleSheet(QStringLiteral("#helpHost { background: %1; }").arg(QColor(Qt::white).name()));
+      auto* help = new HelpButton(QStringLiteral("도움말"), QStringLiteral("이 영역에 대한 안내가 여기에 나온다."),
+                                  with_detail ? QStringLiteral("규칙 · 단축키 · 예외") : QString(), &host);
+      help->move(0, 0);
+      QImage img = shoot(host, QSize(340, 260));
+      help->click();
+      QApplication::processEvents();
+      PopupFrame* popup = help->popup();
+      ASSERT_NE(popup, nullptr);
+      img = host.grab().toImage();
+      QPainter hp(&img);
+      hp.drawImage(host.mapFromGlobal(popup->pos()), popup->grab().toImage());
+      hp.end();
+      // 판 바탕은 pn(투명 창이지만 PopupFrame 이 그린다), 판 아래 그림자 여백은 sh 로 흐린 그림자(e1)
+      const QImage pop = popup->grab().toImage();
+      const QRect panel = popup->panelRect();
+      EXPECT_EQ(QColor(pop.pixel(panel.center().x(), panel.bottom() - metrics::kSpaceXs)).rgb(), themeColor(t, u"pn").rgb());
+      EXPECT_GT(qAlpha(pop.pixel(panel.center().x(), panel.bottom() + metrics::kShadowE1Y)), 0);
+      EXPECT_EQ(qAlpha(pop.pixel(0, 0)), 0);  // 모서리 끝은 투명
+      (with_detail ? details : helps)[t] = img;
+      popup->close();
+    }
   }
   ThemeManager::instance().setTheme(Theme::Dark);
+
+  // 리소스 팝업: 캔버스 AppBar {"res":true} 와 같은 자리(바 오른쪽 10 · 위 44) — 1440×300 에 바와 함께 그린다
+  QImage res(1440, 300, QImage::Format_ARGB32_Premultiplied);
+  res.fill(Qt::white);
+  {
+    AppBar bar;
+    bar.setTitle(QStringLiteral("NVR Client"));
+    bar.setUser(QStringLiteral("admin"));
+    bar.setCrumb(QStringLiteral("관제센터 A"));
+    bar.setServerName(QStringLiteral("NODE-A"));
+    bar.setResources(canvasResources());
+    QPainter rp(&res);
+    rp.drawImage(0, 0, shoot(bar, QSize(1440, 72)));
+    bar.findChild<QToolButton*>(QStringLiteral("badgeCpu"))->click();
+    QApplication::processEvents();
+    PopupFrame* popup = bar.resourcePopup();
+    ASSERT_NE(popup, nullptr);
+    EXPECT_EQ(popup->findChild<QToolButton*>(QStringLiteral("scopeServer"))->text(), QStringLiteral("서버 NODE-A"));
+    EXPECT_EQ(popup->findChild<QLabel*>(QStringLiteral("popupValueNet"))->text(), QStringLiteral("312M"));
+    rp.drawImage(bar.mapFromGlobal(popup->pos()), popup->grab().toImage());
+    rp.end();
+    popup->close();
+  }
+
+  // 상태 표시줄: 캔버스 Main 아래 줄과 같은 항목(조립이 넣는 것은 같은 글의 QLabel 로 흉내)
+  QImage status;
+  {
+    MainWindow mw;
+    mw.appBar()->setTitle(QStringLiteral("NVR Client"));
+    mw.appBar()->setUser(QStringLiteral("admin"));
+    mw.appBar()->setCrumb(QStringLiteral("관제센터 A"));
+    mw.appBar()->setResources(canvasResources());
+    QLabel* last_item = nullptr;
+    auto item = [&](const QString& text, const char* token = nullptr) {
+      auto* l = new QLabel(text);
+      if (token) l->setStyleSheet(QStringLiteral("color: %1;").arg(themeColor(Theme::Dark, QString::fromLatin1(token)).name()));
+      mw.addStatusWidget(l);
+      last_item = l;
+    };
+    item(QStringLiteral("● NODE-A Active"), "okt");
+    item(QStringLiteral("● NODE-B Standby · 지연 0.4초"));
+    item(QStringLiteral("연결 46/48"));
+    item(QStringLiteral("녹화 45/48"));
+    item(QStringLiteral("▲ 저장 F: 88% · 보존 약 41일"), "evt");
+    item(QStringLiteral("디코더 HW"));
+    item(QStringLiteral("● 암호 모듈 정상"));
+    mw.addToolWindow(QStringLiteral("health"), QStringLiteral("시스템 상태"), nullptr);
+    const QImage win = shoot(mw, QSize(1440, 300));
+    QStatusBar* sb = mw.statusBar();
+    // 캔버스처럼 항목 → ? 는 왼쪽부터, [시스템 상태] · 시각은 오른쪽 끝
+    auto* help = sb->findChild<HelpButton*>(QStringLiteral("statusHelp"));
+    auto* clock = sb->findChild<QLabel*>(QStringLiteral("statusClock"));
+    ASSERT_TRUE(help && clock);
+    const int help_x = help->mapTo(sb, QPoint(0, 0)).x();
+    const int last_right = last_item->mapTo(sb, QPoint(last_item->width(), 0)).x();
+    EXPECT_GE(help_x, last_right);
+    EXPECT_LE(help_x - last_right, metrics::kSpaceXl);  // ? 는 마지막 항목 바로 뒤(캔버스 gap 16)
+    EXPECT_GT(clock->mapTo(sb, QPoint(0, 0)).x(), sb->width() * 3 / 4);
+    status = win.copy(QRect(sb->mapTo(&mw, QPoint(0, 0)), sb->size()));
+  }
 
   if (dir.isEmpty()) return;
   ASSERT_TRUE(tokens.save(dir + QStringLiteral("/tokens.png")));
   for (Theme t : {Theme::Dark, Theme::Light}) {
     ASSERT_TRUE(bars[t].save(dir + QStringLiteral("/appbar-%1.png").arg(themeId(t))));
     ASSERT_TRUE(helps[t].save(dir + QStringLiteral("/help-%1.png").arg(themeId(t))));
+    ASSERT_TRUE(details[t].save(dir + QStringLiteral("/help-detail-%1.png").arg(themeId(t))));
   }
-  // 리소스 팝업 · 상태 표시줄은 보드가 따로 없어 눈 확인용으로만 남긴다
-  AppBar bar;
-  bar.setResources(canvasResources());
-  shoot(bar, QSize(1440, 72));
-  bar.findChild<QToolButton*>(QStringLiteral("badgeCpu"))->click();
-  QApplication::processEvents();
-  QImage res(bar.resourcePopup()->size(), QImage::Format_ARGB32_Premultiplied);
-  res.fill(themeColor(Theme::Dark, u"bg"));
-  QPainter rp(&res);
-  rp.drawImage(0, 0, bar.resourcePopup()->grab().toImage());
-  rp.end();
-  ASSERT_TRUE(res.save(dir + QStringLiteral("/resource-popup-dark.png")));
-  bar.resourcePopup()->close();
-  MainWindow mw;
-  mw.addStatusWidget(new QLabel(QStringLiteral("노드 A · Active")));
-  mw.addStatusWidget(new QLabel(QStringLiteral("녹화 45/48")));
-  mw.addToolWindow(QStringLiteral("health"), QStringLiteral("시스템 상태"), nullptr);
-  const QImage win = shoot(mw, QSize(1440, 300));
-  ASSERT_TRUE(win.save(dir + QStringLiteral("/mainwindow-dark.png")));
+  ASSERT_TRUE(res.save(dir + QStringLiteral("/appbar-res-dark.png")));
+  ASSERT_TRUE(status.save(dir + QStringLiteral("/statusbar-dark.png")));
 }

@@ -6,6 +6,7 @@
 #include <QFrame>
 #include <QLabel>
 #include <QMenu>
+#include <QPointer>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSettings>
@@ -13,6 +14,7 @@
 #include <QTest>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QWindow>
 #include <gtest/gtest.h>
 
 #include "support/qt_test_util.h"
@@ -23,6 +25,7 @@
 #include "ui/main_window.h"
 #include "ui/metrics.h"
 #include "ui/motion.h"
+#include "ui/popup_frame.h"
 #include "ui/theme.h"
 
 using namespace nvr::client;
@@ -157,6 +160,21 @@ TEST_F(FidelityTest, AppBarTwoRowsLikeCanvas) {
   EXPECT_EQ(visible_ws, 4);
   EXPECT_EQ(child(bar, QStringLiteral("ws_events"))->text(), QStringLiteral("이벤트 검색"));
 
+  // 캔버스 글자 크기(척도 사이 값): 제목 13.5/600 · 범위 11.5 · 사용자 12.5 · 작업 공간 12.5 · 메뉴 13 · crumb 12
+  const auto pt = [](double px) { return px * 72.0 / 96.0; };
+  auto* title = child<QLabel>(bar, QStringLiteral("appTitle"));
+  EXPECT_DOUBLE_EQ(title->font().pointSizeF(), pt(13.5));
+  EXPECT_EQ(title->font().weight(), QFont::DemiBold);
+  EXPECT_DOUBLE_EQ(child(bar, QStringLiteral("scopeToggle"))->font().pointSizeF(), pt(11.5));
+  EXPECT_DOUBLE_EQ(child(bar, QStringLiteral("userMenuButton"))->font().pointSizeF(), pt(12.5));
+  EXPECT_DOUBLE_EQ(child(bar, QStringLiteral("ws_live"))->font().pointSizeF(), pt(12.5));
+  EXPECT_EQ(child(bar, QStringLiteral("menuBar_파일"))->font().pixelSize(), 13);
+  EXPECT_EQ(child<QLabel>(bar, QStringLiteral("appCrumb"))->font().pixelSize(), 12);
+  // 작업 공간 세그먼트는 보드에 따라 숨길 수 있다(캔버스 active="none")
+  bar.setWorkspaceSegmentVisible(false);
+  EXPECT_FALSE(child<QWidget>(bar, QStringLiteral("workspaceSegment"))->isVisible());
+  bar.setWorkspaceSegmentVisible(true);
+
   // 테마 세그먼트 — 라이트를 누르면 라이트, 표시도 따라간다
   child(bar, QStringLiteral("themeLight"))->click();
   EXPECT_EQ(ThemeManager::instance().theme(), Theme::Light);
@@ -225,10 +243,23 @@ TEST_F(FidelityTest, ResourceDotsAndScopeToggle) {
   s.metrics = {cpu};
   bar.setResources(s);
   child(bar, QStringLiteral("badgeCpu"))->click();
-  QFrame* popup = bar.resourcePopup();
+  PopupFrame* popup = bar.resourcePopup();
   ASSERT_NE(popup, nullptr);
-  EXPECT_EQ(popup->width(), metrics::kResourcePopupWidth);
+  EXPECT_EQ(popup->panelRect().width(), metrics::kResourcePopupWidth);
+  EXPECT_EQ(popup->elevation(), Elevation::E2);  // 그림자 0 16px 36px(캔버스 리소스 팝업)
+  EXPECT_EQ(popup->shadowMargins(), QMargins(36, 20, 36, 52));
   EXPECT_TRUE(popup->testAttribute(Qt::WA_TranslucentBackground));
+  // 캔버스 크기: 머리 "리소스" 14/600 · 이름 12.5/600 · 값 고정폭 12.5 · 설명 11.5 · 격자 44 | 1fr | 62 (간격 10)
+  EXPECT_EQ(popup->findChild<QLabel*>(QStringLiteral("popupHead"))->font().pixelSize(), 14);
+  auto* value = popup->findChild<QLabel*>(QStringLiteral("popupValueCpu"));
+  EXPECT_DOUBLE_EQ(value->font().pointSizeF(), 12.5 * 72.0 / 96.0);
+  EXPECT_EQ(value->width(), metrics::kResourceValueWidth);
+  EXPECT_DOUBLE_EQ(popup->findChild<QLabel*>(QStringLiteral("popupNoteCpu"))->font().pointSizeF(), 11.5 * 72.0 / 96.0);
+  auto* bar_cpu = popup->findChild<QWidget*>(QStringLiteral("popupBarCpu"));
+  EXPECT_EQ(value->mapTo(popup, QPoint(0, 0)).x() - (bar_cpu->mapTo(popup, QPoint(0, 0)).x() + bar_cpu->width()),
+            metrics::kResourceGridGapX);
+  EXPECT_EQ(bar_cpu->mapTo(popup, QPoint(0, 0)).x() - popup->panelRect().left(),
+            metrics::kSpaceLg + metrics::kSpace2xs + metrics::kResourceKeyWidth + metrics::kResourceGridGapX);
   EXPECT_EQ(popup->findChild<QLabel*>(QStringLiteral("popupValueCpu"))->text(), QStringLiteral("91%"));
   EXPECT_EQ(popup->findChild<QLabel*>(QStringLiteral("popupValueGpu"))->text(), QStringLiteral("—"));
   EXPECT_EQ(popup->findChild<QLabel*>(QStringLiteral("popupNoteCpu"))->text(), QStringLiteral("8코어"));
@@ -251,12 +282,16 @@ TEST_F(FidelityTest, HelpPopupLikeCanvas) {
   EXPECT_EQ(help->accessibleName(), QStringLiteral("분할 프리셋 도움말"));
 
   help->click();
-  QFrame* popup = help->popup();
+  PopupFrame* popup = help->popup();
   ASSERT_NE(popup, nullptr);
   EXPECT_TRUE(help->property("open").toBool());
   EXPECT_TRUE(qApp->styleSheet().contains(QStringLiteral("QToolButton#helpButton[open=\"true\"]")));
-  EXPECT_EQ(popup->width(), 300);
+  EXPECT_EQ(popup->panelRect().width(), 300);
+  EXPECT_EQ(popup->elevation(), Elevation::E1);  // 그림자 0 8px 24px(캔버스 Help)
+  EXPECT_EQ(popup->shadowMargins(), QMargins(24, 16, 24, 32));
   EXPECT_EQ(popup->layout()->contentsMargins(), QMargins(12, 12, 12, 12));
+  // 판은 ? 아래 6 · 왼쪽 -6(캔버스 top 24 · left -6)
+  EXPECT_EQ(popup->panelPos(), help->mapToGlobal(QPoint(-6, 18 + 6)));
   auto* title = popup->findChild<QLabel*>(QStringLiteral("helpTitle"));
   EXPECT_EQ(title->font().pixelSize(), 13);
   EXPECT_EQ(title->font().weight(), QFont::DemiBold);
@@ -275,6 +310,62 @@ TEST_F(FidelityTest, HelpPopupLikeCanvas) {
   EXPECT_FALSE(popup->isVisible());
   EXPECT_FALSE(help->property("open").toBool());
   EXPECT_TRUE(test::waitFor([&] { return help->hasFocus(); }));
+}
+
+// 캔버스 Help.toggle 을 마우스로: 열린 채로 ? 를 다시 누르면 닫히기만 한다(닫히자마자 다시 열리지 않는다).
+// 팝업이 떠 있는 동안 누름은 팝업(Qt::Popup)이 먼저 받으므로 실제 마우스 경로로 본다.
+TEST_F(FidelityTest, HelpSecondPressClosesPopup) {
+  QWidget host;
+  auto* box = new QVBoxLayout(&host);
+  box->setContentsMargins(metrics::kSpace3xl, metrics::kSpace3xl, metrics::kSpace3xl, metrics::kSpace3xl);
+  auto* help = new HelpButton(QStringLiteral("분할 프리셋"), QStringLiteral("타일 배치를 고릅니다."), {}, &host);
+  box->addWidget(help);
+  auto* other = new QPushButton(QStringLiteral("다른 버튼"), &host);
+  box->addWidget(other);
+  host.show();
+  host.activateWindow();
+  ASSERT_TRUE(QTest::qWaitForWindowActive(&host));
+
+  // 창(QWindow)으로 보내야 Qt 가 떠 있는 팝업에 먼저 넘긴다(위젯으로 보내면 팝업을 건너뛴다)
+  QWindow* win = host.windowHandle();
+  ASSERT_NE(win, nullptr);
+  const QPoint on_help = help->mapTo(&host, help->rect().center());
+  QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier, on_help);
+  ASSERT_TRUE(test::waitFor([&] { return help->popup() && help->popup()->isVisible(); }));
+  QPointer<PopupFrame> first = help->popup();
+  EXPECT_TRUE(help->property("open").toBool());
+
+  QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier, on_help);
+  ASSERT_TRUE(test::waitFor([&] { return !first || !first->isVisible(); }));
+  QApplication::processEvents();
+  ASSERT_FALSE(first.isNull());               // 다시 열었다면 옛 팝업을 지우고 새로 만든다
+  EXPECT_EQ(help->popup(), first.data());     // 새 팝업을 만들지 않았다(다시 열리지 않았다)
+  EXPECT_FALSE(help->popup()->isVisible());
+  EXPECT_FALSE(help->property("open").toBool());
+
+  // 세 번째 누름은 다시 연다
+  QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier, on_help);
+  ASSERT_TRUE(test::waitFor([&] { return help->popup() && help->popup()->isVisible(); }));
+  // 그림자 여백(판 밖)을 누르면 바깥을 누른 것처럼 닫힌다
+  PopupFrame* popup = help->popup();
+  ASSERT_NE(popup->windowHandle(), nullptr);
+  const QPoint in_shadow(popup->panelRect().center().x(), popup->panelRect().bottom() + metrics::kShadowE1Y);
+  QTest::mouseClick(popup->windowHandle(), Qt::LeftButton, Qt::NoModifier, in_shadow);
+  ASSERT_TRUE(test::waitFor([&] { return !popup->isVisible(); }));
+  EXPECT_FALSE(help->property("open").toBool());
+}
+
+// 그림자 그림: 판 모양을 y 만큼 내려 흐린다 — 판 아래 여백이 위 여백보다 진하고, 판에서 멀어질수록 옅다
+TEST(PopupShadow, BlurredBelowPanel) {
+  const QRect panel(24, 16, 100, 60);
+  const QImage img = popupShadowImage(QSize(148, 108), panel, metrics::kRadiusLg, metrics::kShadowE1Y,
+                                      metrics::kShadowE1Blur, QColor(0, 0, 0, 140));
+  const int cx = panel.center().x();
+  const int below = qAlpha(img.pixel(cx, panel.bottom() + 6)), above = qAlpha(img.pixel(cx, panel.top() - 6));
+  EXPECT_GT(below, above);
+  EXPECT_GT(below, qAlpha(img.pixel(cx, panel.bottom() + 24)));
+  EXPECT_LE(qAlpha(img.pixel(cx, panel.center().y())), 140);  // 색의 알파를 넘지 않는다
+  EXPECT_EQ(qAlpha(img.pixel(0, 0)), 0);
 }
 
 // 상태 표시줄(S1-16): 높이 24 · ch 바탕 · 끝에 ? · [시스템 상태] · 현재 시각(고정폭). 화면 · 조립 항목은 그 앞.
@@ -314,11 +405,29 @@ TEST_F(FidelityTest, StatusBarTailStaysLast) {
   EXPECT_TRUE(opened);
   w.toolWindow(QStringLiteral("health"))->close();
 
-  // 나중에 더한 항목도 끝 묶음 앞에 선다
+  // 나중에 더한 항목도 ? 앞에 선다
   auto* later = new QLabel(QStringLiteral("녹화 45/48"));
   w.addStatusWidget(later);
   QApplication::processEvents();
+  EXPECT_LT(right(conn), right(later));
   EXPECT_LT(right(later), right(help));
+  // 캔버스 Main 아래 줄: 항목 → ? 는 왼쪽부터, [시스템 상태] · 시각은 오른쪽 끝. ? 팝업은 위로 연다.
+  EXPECT_LT(right(help), bar->width() / 2);
+  EXPECT_GT(right(clock), bar->width() * 3 / 4);
+  EXPECT_LT(right(link), right(clock));
+  EXPECT_DOUBLE_EQ(conn->font().pointSizeF(), 11.5 * 72.0 / 96.0);  // 캔버스 11.5(QSS t-bar-note)
+  help->click();
+  ASSERT_NE(help->popup(), nullptr);
+  EXPECT_LT(help->popup()->panelPos().y() + help->popup()->panelRect().height(), help->mapToGlobal(QPoint(0, 0)).y());
+  help->popup()->close();
+  // 알림(showNotice)은 줄 안의 statusNotice 에 보인다(항목이 줄을 채워도 가리지 않는다)
+  w.showNotice(QStringLiteral("자동 저장됨"));
+  auto* notice = bar->findChild<QLabel*>(QStringLiteral("statusNotice"));
+  ASSERT_NE(notice, nullptr);
+  EXPECT_EQ(notice->text(), QStringLiteral("자동 저장됨"));
+  EXPECT_TRUE(notice->isVisible());
+  EXPECT_LT(right(help), right(notice));
+  EXPECT_LT(right(notice), right(link));
 }
 
 // 포커스 링 모양(10.1): 키보드 포커스 위젯 바깥 2px 간격에 ac 2px — 프레임이 사방으로 4px 크다.

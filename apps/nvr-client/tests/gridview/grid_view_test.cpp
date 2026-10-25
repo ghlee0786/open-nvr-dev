@@ -9,6 +9,7 @@
 #include <QDragEnterEvent>
 #include <QElapsedTimer>
 #include <QGridLayout>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QMimeData>
 #include <QPushButton>
@@ -26,6 +27,8 @@
 #include "layout/mime.h"
 #include "support/qt_test_util.h"
 #include "support/sample_video.h"
+#include "ui/app_bar.h"
+#include "ui/help_button.h"
 #include "ui/theme.h"
 
 using namespace nvr::client;
@@ -308,8 +311,9 @@ TEST_F(GridViewTest, OpensOncePerCameraCellAndShowsFrames) {
   EXPECT_EQ(v->tileAt(1, 1)->messageText(), QStringLiteral("+"));  // 빈 칸 = '+'
   EXPECT_EQ(v->tileAt(1, 1)->handle(), nullptr);
 
-  // 디바운스가 지나도 다시 열지 않는다(크기 그대로)
-  QTest::qWait(GridView::kRestepDebounceMs + 200);
+  // 디바운스가 지나도 다시 열지 않는다(크기 그대로) — 고정 시간 대신 디바운스 타이머가 끝날 때까지 기다린다
+  ASSERT_TRUE(test::waitFor([&] { return !v->restepPending(); }, 10000));
+  QApplication::processEvents();
   EXPECT_EQ(src.opens.size(), 3u);
   EXPECT_TRUE(src.resizes.empty());
   EXPECT_TRUE(src.closes.empty());
@@ -368,22 +372,23 @@ TEST_F(GridViewTest, ResizeIsDebouncedWithHysteresis) {
   auto v = showGrid();
   ASSERT_EQ(src.opens.size(), 3u);
 
-  // 10% 커짐 → 디바운스 뒤에도 그대로
+  // 10% 커짐 → 디바운스 뒤에도 그대로(고정 시간 대신 디바운스 타이머가 끝날 때까지 기다린다)
+  auto settled = [&] { return test::waitFor([&] { return !v->restepPending(); }, 10000); };
   v->resize(802, 662);
-  QTest::qWait(GridView::kRestepDebounceMs + 200);
+  ASSERT_TRUE(test::waitFor([&] { return v->tileAt(0, 0)->height() > 300; }, 10000));
+  ASSERT_TRUE(settled());
   EXPECT_TRUE(src.resizes.empty());
 
-  // 잇단 크기 변경은 마지막 크기로 한 번만, 0.5초 뒤에
-  v->resize(802, 782);  // 이것도 20% 넘지만 곧 다시 바뀐다
-  QTest::qWait(50);
-  v->resize(802, 902);  // 칸 높이 450 > 300 × 1.2
+  // 잇단 크기 변경은 마지막 크기로 한 번만, 디바운스 뒤에
   QElapsedTimer since_last;
   since_last.start();
-  QTest::qWait(GridView::kRestepDebounceMs / 2);
-  // 부하로 기다림이 디바운스보다 길어졌으면 이 확인은 뜻이 없다(병렬 검사에서 흔들리지 않게).
+  v->resize(802, 782);  // 이것도 20% 넘지만 곧 다시 바뀐다
+  v->resize(802, 902);  // 칸 높이 450 > 300 × 1.2
+  ASSERT_TRUE(test::waitFor([&] { return v->tileAt(0, 0)->height() == 450 || !src.resizes.empty(); }, 10000));
+  // 아직 디바운스 중 — 바로 보내지 않는다(부하로 디바운스보다 오래 걸렸으면 이 확인은 뜻이 없다)
   if (since_last.elapsed() < GridView::kRestepDebounceMs) EXPECT_TRUE(src.resizes.empty());
   ASSERT_TRUE(test::waitFor([&] { return src.resizes.size() == 3u; }, 10000));
-  QTest::qWait(GridView::kRestepDebounceMs + 200);
+  ASSERT_TRUE(settled());
   ASSERT_EQ(src.resizes.size(), 3u);
   for (const auto& [h, px] : src.resizes) EXPECT_EQ(px, QSize(400, 450));
   EXPECT_EQ(v->tileAt(0, 0)->requestedPx(), QSize(400, 450));
@@ -430,7 +435,9 @@ TEST_F(GridViewTest, StatusAndFlagsShowTileStates) {
   EXPECT_TRUE(t->states().count(S::T8DecoderOverload));
   EXPECT_TRUE(t->streamText().startsWith(QStringLiteral("I-ONLY"))) << t->streamText().toStdString();
   EXPECT_EQ(t->messageText(), QStringLiteral("I-frame 전용 표시 중"));
-  EXPECT_EQ(t->badges()[1].text, QStringLiteral("REC"));
+  // 이벤트 배지가 REC 자리를 쓴다(캔버스 T3 — 평상 REC 는 빼고 이벤트 하나)
+  ASSERT_EQ(t->badges().size(), 1u);
+  EXPECT_EQ(t->badges()[0].icon, QStringLiteral("flag-fill"));
   emit h->pipeline()->overloadChanged(false);
   EXPECT_FALSE(t->states().count(S::T8DecoderOverload));
 
@@ -461,7 +468,14 @@ TEST_F(GridViewTest, StatusAndFlagsShowTileStates) {
   s.conn = Conn::AuthFailed;
   h->setStatus(s);
   EXPECT_TRUE(t->states().count(S::T5AuthFailed));
-  EXPECT_TRUE(t->messageText().contains(QStringLiteral("재시도 멈춤")));
+  EXPECT_EQ(t->messageText(), QStringLiteral("카메라 인증 실패"));  // 다음 시도 시각을 모르면 대기 줄 없음
+  // 캔버스 T5 "카메라 인증 실패\n5분 대기" — 1분 이상 남으면 분(올림), 그 아래는 초
+  s.next_retry_us = clk.mono + 300'000'000;
+  h->setStatus(s);
+  EXPECT_EQ(t->messageText(), QStringLiteral("카메라 인증 실패\n5분 대기"));
+  s.next_retry_us = clk.mono + 45'000'000;
+  h->setStatus(s);
+  EXPECT_EQ(t->messageText(), QStringLiteral("카메라 인증 실패\n45초 대기"));
 
   // T6: 권한 없는 카메라는 닫고 다시 열지 않는다
   v->setCameraInfo([](QString camera) {
@@ -758,11 +772,20 @@ TEST_F(GridViewTest, EventBlinksThenStaysUntilCleared) {
   EXPECT_TRUE(t->eventBorderShown());
   ASSERT_TRUE(refeed(t));
   EXPECT_EQ(prop(t, "tileState"), QStringLiteral("T3"));
-  ASSERT_EQ(t->badges().size(), 2u);
+  // 캔버스 T3: 배지는 이벤트 하나(평상 REC 는 그 자리를 내준다). 녹화 상태는 지워지지 않는다(T1 그대로).
+  ASSERT_EQ(t->badges().size(), 1u);
   EXPECT_EQ(t->badges()[0].icon, QStringLiteral("flag-fill"));
-  EXPECT_EQ(t->badges()[1].text, QStringLiteral("REC"));
+  EXPECT_TRUE(t->states().count(S::T1Recording));
+  // 녹화 이상(공백)은 이벤트가 가리지 않는다
+  v->setRecordingState(QStringLiteral("c0"), RecordingState::Gap, clk.wall);
+  ASSERT_EQ(t->badges().size(), 2u);
+  EXPECT_EQ(t->badges()[1].icon, QStringLiteral("warning"));
+  v->setRecording(QStringLiteral("c0"), true);
+  ASSERT_EQ(t->badges().size(), 1u);
 
   v->clearEvent(QStringLiteral("c0"));
+  ASSERT_EQ(t->badges().size(), 1u);
+  EXPECT_EQ(t->badges()[0].text, QStringLiteral("REC"));  // 이벤트를 지우면 REC 가 돌아온다
   EXPECT_FALSE(t->states().count(S::T3Event));
   EXPECT_FALSE(t->eventBorderShown());
   EXPECT_EQ(prop(t, "tileState"), QStringLiteral("T1"));
@@ -940,43 +963,111 @@ TEST_F(GridViewTest, PaintsCanvasBordersOverVideo) {
 // Tile 캔버스 보드처럼 T0–T13 을 한 장에 그린다. NVR_TILE_GALLERY(폴더)가 있으면 tile-gallery.png 로 남긴다 —
 // scripts/e2e-compare.ps1 -Board Tile -Client <그 파일> 로 캔버스와 나란히 놓는다.
 TEST_F(GridViewTest, StateGalleryCoversEveryState) {
+  // 캔버스 Tile 보드: 위 AppBar(active none · crumb "공용 부품 · 타일 상태") → 안쪽 20 24 28 → 제목 줄(17 600 ·
+  // "T0–T13" 12 tx3 · ? 타일 상태 규칙) → 4열 격자(간격 18): 타일 160 · 캡션 줄(id 고정폭 11 tx3 · 이름 13 600 · ?) · 요약 12 tx3
   QWidget board;
+  board.setObjectName(QStringLiteral("tileBoard"));
   board.resize(1440, 1300);
   board.setAutoFillBackground(true);
   QPalette pal = board.palette();
   pal.setColor(QPalette::Window, ui::ThemeManager::instance().color(u"bg"));
   board.setPalette(pal);
-  auto* outer = new QVBoxLayout(&board);
-  outer->setContentsMargins(24, 72 + 20, 24, 28);  // 캔버스: AppBar 72px 아래 20px 24px
+  auto* page = new QVBoxLayout(&board);
+  page->setContentsMargins(0, 0, 0, 0);
+  page->setSpacing(0);
+  auto* bar = new ui::AppBar(&board);
+  bar->setTitle(QStringLiteral("NVR Client"));
+  bar->setCrumb(QStringLiteral("공용 부품 · 타일 상태"));
+  bar->setUser(QStringLiteral("admin"));
+  bar->setWorkspaceSegmentVisible(false);
+  {
+    // 캔버스 AppBar '이 PC' 값(CPU 18 · GPU 31 · RAM 39 · 디스크 62 · NET 312M)
+    ResourceSnapshot res;
+    const std::pair<ResourceKind, double> vals[] = {{ResourceKind::Cpu, 18}, {ResourceKind::Gpu, 31}, {ResourceKind::Ram, 39},
+                                                    {ResourceKind::Disk, 62}, {ResourceKind::Net, 31}};
+    for (const auto& [k, p] : vals) {
+      ResourceMetric m;
+      m.kind = k;
+      m.percent = p;
+      if (k == ResourceKind::Net) m.value = QStringLiteral("312M");
+      res.metrics << m;
+    }
+    bar->setResources(res);
+  }
+  page->addWidget(bar);
+  auto* outer = new QVBoxLayout;
+  outer->setContentsMargins(24, 20, 24, 28);
   outer->setSpacing(16);
-  auto* heading = new QLabel(QStringLiteral("카메라 타일 상태  T0–T13"), &board);
+  page->addLayout(outer, 1);
+  auto* head = new QHBoxLayout;
+  head->setSpacing(8);
+  auto* heading = new QLabel(QStringLiteral("카메라 타일 상태"), &board);
   heading->setFont(ui::uiFont(17, QFont::DemiBold));
-  outer->addWidget(heading);
+  head->addWidget(heading);
+  auto* range = new QLabel(QStringLiteral("T0–T13"), &board);
+  range->setFont(ui::uiFont(12));
+  range->setProperty("note", true);
+  head->addWidget(range);
+  auto* rules = new ui::HelpButton(
+      QStringLiteral("타일 상태 규칙"),
+      QStringLiteral("라이브 · 재생 · 알람 · 분리 창 모든 곳에서 같은 표기를 씁니다. 색만으로 구분하지 않고 글자 · 기호를 함께 씁니다."),
+      QStringLiteral("영상 위의 글자 · 배지 · 테두리는 테마와 상관없이 어두운 고정색(디자인 시스템 '영상 고정색' --v*)입니다. "
+                     "글자는 늘 --vov 바탕 위에 둡니다(밝은 영상에서도 읽히게). 고밀도 그리드(8×8, 1080p 에서 칸 약 240×135px)에서는 "
+                     "이름을 줄이고 상태 기호만 남깁니다. 심각도 기호 = ◆ 심각 · ▲ 주의 · ● 정보."),
+      &board);
+  rules->setObjectName(QStringLiteral("tileRulesHelp"));
+  head->addWidget(rules);
+  head->addStretch(1);
+  outer->addLayout(head);
   auto* grid = new QGridLayout;
-  grid->setSpacing(18);
+  grid->setHorizontalSpacing(18);
+  grid->setVerticalSpacing(18);
   outer->addLayout(grid);
   outer->addStretch(1);
 
+  // 캔버스 Tile 보드의 T(id, 이름, {short, rule, more}) 그대로
   struct Item {
-    QString id, name, note;
+    QString id, name, note, rule, more;
     TileWidget* tile = nullptr;
+    ui::HelpButton* help = nullptr;
   };
   std::vector<Item> items = {
-      {"T0", "연결 중", "단계 · 경과 ms"},
-      {"T1", "정상 · 녹화 중", "● REC = 세그먼트 닫힘 확인"},
-      {"T2", "선택됨", "파란 2px 테두리"},
-      {"T3", "이벤트", "주황 2px + ⚑ 유형 · 시각"},
-      {"T3s", "심각 알람", "빨강 이중 테두리 + ◆ 심각"},
-      {"T4", "연결 끊김 · 재연결 중", "원인 · 회차 · 다음 시도"},
-      {"T5", "인증 실패", "재시도 멈춤 · 5분 대기"},
-      {"T6", "권한 없음", "영상 요청 안 함"},
-      {"T7", "메인 자동 전환", "MAIN 배지 · 전환 중 이전 화면 유지"},
-      {"T8", "디코더 과부하", "I-ONLY · 자동 복귀"},
-      {"T9", "드롭 대상", "파란 점선"},
-      {"T10", "녹화 안 됨", "연결됨 · 저장 안 됨"},
-      {"T11", "녹화 공백", "⚠ + 경과 초"},
-      {"T12", "서버 전환 중", "정지 화면 · 상단 배너와 함께"},
-      {"T13", "조작 잠금", "영상 · 알람 유지 · 조작만 막음"},
+      {"T0", "연결 중", "단계 · 경과 ms",
+       "영상을 연 뒤 첫 I-frame 이 올 때까지의 상태입니다. 단계 이름과 경과 시간을 보여 끊김(T4)과 구분합니다.",
+       "단계 = 세션 열기 → 스트림 요청 → 첫 I-frame 대기. 10초가 넘으면 T4 로 바뀝니다."},
+      {"T1", "정상 · 녹화 중", "● REC = 세그먼트 닫힘 확인",
+       "● REC 는 녹화 채널이 최근 N초 안에 세그먼트를 실제로 닫았을 때만 켭니다.",
+       "서버가 보내는 recording_state(recording · not_recording · gap)로만 판단하고, 카메라 연결 상태와는 따로 봅니다. 연결만 됐으면 T10."},
+      {"T2", "선택됨", "파란 2px 테두리", "방향키 · PTZ · 오디오 · 단축키가 향하는 칸입니다.", "방향키로 이동, Enter 최대화, Esc 복원."},
+      {"T3", "이벤트", "주황 2px + ⚑ 유형 · 시각",
+       "이벤트가 나면 10초 깜박인 뒤 유지합니다(1초 주기 · 움직임 줄이기 설정이면 깜박이지 않고 3px 로 10초). 정보 이벤트는 확인하면 사라집니다.",
+       "알람에 연결된 이벤트는 조치 메모를 적어야 확인됩니다(S1-14 · S16)."},
+      {"T3s", "심각 알람", "빨강 이중 테두리 + ◆ 심각",
+       "심각 알람은 테두리 색에 더해 이중 테두리와 ◆ 심각 글자로 이벤트(T3)와 구분합니다.",
+       "적색약 관제사도 구분할 수 있도록 색만 쓰지 않습니다. 조치 메모 없이 지울 수 없습니다. 화면 전환은 지정한 알람 모니터로, 없으면 주 창 팝업."},
+      {"T4", "연결 끊김 · 재연결 중", "원인 · 회차 · 다음 시도",
+       "원인 분류(network · auth · timeout …)와 재연결 회차 · 다음 시도를 보여 줍니다. 마지막 프레임을 흐리게 유지합니다.",
+       "RTSP 무수신 5초면 끊김으로 봅니다. 녹화 공백 경보 시각도 같이 남깁니다."},
+      {"T5", "인증 실패", "재시도 멈춤 · 5분 대기", "401 이 3번 이어지면 카메라 계정 잠김을 막으려고 재시도를 멈춥니다.",
+       "관리자에게만 [계정 수정] 이 보입니다."},
+      {"T6", "권한 없음", "영상 요청 안 함", "공유 레이아웃에 있지만 권한이 없는 칸입니다. 영상 요청 자체를 하지 않습니다.", ""},
+      {"T7", "메인 자동 전환", "MAIN 배지 · 전환 중 이전 화면 유지", "1분할 · 전체 화면 · 큰 병합 칸이면 녹화 채널(메인)로 바꿉니다.",
+       "전환하는 동안 이전 화면을 유지합니다(R20 스트림 사다리)."},
+      {"T8", "디코더 과부하", "I-ONLY · 자동 복귀", "클라이언트가 스스로 낮춘 품질을 숨기지 않습니다.",
+       "부하가 내려가면 자동으로 원래 품질로 돌아갑니다."},
+      {"T9", "드롭 대상", "파란 점선", "끄는 중 마우스 아래 칸입니다. 놓으면 배치되고 자동 저장됩니다.",
+       "이미 카메라가 있으면 바꾸기, Shift 를 누르면 자리 교환. 10초 동안 되돌리기(Ctrl+Z)."},
+      {"T10", "녹화 안 됨", "연결됨 · 저장 안 됨",
+       "영상은 들어오지만 최근 N초 안에 닫힌 세그먼트가 없는 상태입니다. 보이는데 저장되지 않는 가장 큰 사고라 따로 표시합니다.",
+       "상태 표시줄의 녹화 n/N 은 이 기준으로 셉니다(연결 수와 따로). 원인은 시스템 상태(S18)와 카메라 설정(S10)에서 봅니다."},
+      {"T11", "녹화 공백", "⚠ + 경과 초", "녹화 중이던 채널의 세그먼트가 끊긴 상태입니다. 경과 시간을 올려 셉니다.",
+       "이 구간은 재생 레인에 장애 공백(⚠ 빗금)으로 남습니다."},
+      {"T12", "서버 전환 중", "정지 화면 · 상단 배너와 함께",
+       "Active 노드가 넘어가는 동안 마지막 프레임을 멈추고 상단 배너와 같이 보여 줍니다. 전환 뒤 자동으로 다시 엽니다.",
+       "세션 재개 자격으로 새 노드에 자동 재로그인하므로 로그인 화면으로 가지 않습니다. REC 는 새 노드가 녹화를 확인할 때까지 확인 중으로 둡니다."},
+      {"T13", "조작 잠금", "영상 · 알람 유지 · 조작만 막음",
+       "관제석이 조작 잠금 중입니다. 영상 · REC · 이벤트 표시는 그대로이고, 선택 · PTZ · 끌어 놓기 · 확인만 막습니다.",
+       "해제는 비밀번호 재입력. 사무실 PC 는 화면 잠금(S0)으로 동작합니다."},
   };
   // 캔버스의 OSD 시각(2026-10-23 14:32:07 KST)에 맞춰 시험 영상의 시각을 옮긴다
   const int64_t base_us =
@@ -993,13 +1084,26 @@ TEST_F(GridViewTest, StateGalleryCoversEveryState) {
     tile->setClock(clk.tileClock());
     tile->setFixedHeight(160);
     col->addWidget(tile);
-    auto* name = new QLabel(QStringLiteral("%1   <b>%2</b>").arg(items[i].id, items[i].name), box);
+    auto* caption = new QHBoxLayout;
+    caption->setSpacing(8);
+    auto* id = new QLabel(items[i].id, box);
+    id->setFont(ui::monoFont(11));
+    id->setProperty("note", true);
+    caption->addWidget(id);
+    auto* name = new QLabel(items[i].name, box);
+    name->setFont(ui::uiFont(13, QFont::DemiBold));
+    caption->addWidget(name, 1);
+    auto* help = new ui::HelpButton(items[i].id + QLatin1Char(' ') + items[i].name, items[i].rule, items[i].more, box);
+    help->setObjectName(QStringLiteral("tileHelp_") + items[i].id);
+    caption->addWidget(help);
+    col->addLayout(caption);
     auto* note = new QLabel(items[i].note, box);
     note->setFont(ui::uiFont(12));
-    col->addWidget(name);
+    note->setProperty("note", true);
     col->addWidget(note);
     grid->addWidget(box, static_cast<int>(i / 4), static_cast<int>(i % 4));
     items[i].tile = tile;
+    items[i].help = help;
   }
   auto camCell = [](const char* camera) {
     layout::Cell c;
@@ -1022,18 +1126,24 @@ TEST_F(GridViewTest, StateGalleryCoversEveryState) {
     t->setHandle(h);
     return h;
   };
+  // 서버가 알려 주는 fps(S1-10 "스트림 SUB/MAIN · 해상도 · fps") — 보조 15 · 메인 30, I-frame 전용(T8)은 GOP 1초라 1
   LiveStatus on;
   on.conn = Conn::Live;
   on.video_size = QSize(640, 360);
+  on.fps = 15;
   auto at = [&](const char* id) {
     for (auto& it : items)
       if (it.id == QLatin1String(id)) return it.tile;
     return static_cast<TileWidget*>(nullptr);
   };
-  for (const char* id : {"T1", "T2", "T3", "T3s", "T8", "T10", "T11", "T12", "T13"}) live(at(id), on, true);
+  for (const char* id : {"T1", "T2", "T3", "T3s", "T10", "T11", "T12", "T13"}) live(at(id), on, true);
+  LiveStatus i_only = on;
+  i_only.fps = 1;
+  live(at("T8"), i_only, true);
   LiveStatus main = on;
   main.main_stream = true;
   main.video_size = QSize(2560, 1440);
+  main.fps = 30;
   live(at("T7"), main, true);
   for (const char* id : {"T4", "T5"}) live(at(id), on, true);
   at("T6")->setCell(camCell("cam"));
@@ -1065,7 +1175,8 @@ TEST_F(GridViewTest, StateGalleryCoversEveryState) {
   at("T5")->handle()->setStatus(auth);
   const int64_t event_us = QDateTime(QDate(2026, 10, 23), QTime(5, 32, 7), QTimeZone::UTC).toMSecsSinceEpoch() * 1000;
   at("T3")->flashEvent(QStringLiteral("모션"), event_us);
-  at("T3s")->flashEvent(QStringLiteral("침입"), event_us - 27 * 60'000'000LL, true);
+  at("T3s")->flashEvent(QStringLiteral("침입"), event_us - (27 * 60 - 5) * 1'000'000LL, true);  // 14:05:12(캔버스)
+  clk.advanceMs(320);  // 캔버스 T0 "첫 I-frame 대기 320 ms"(이벤트는 아직 깜박임의 켜진 쪽 · 공백 12초 그대로)
 
   QApplication::processEvents();
   for (const auto& it : items) {
@@ -1084,9 +1195,42 @@ TEST_F(GridViewTest, StateGalleryCoversEveryState) {
     if (const auto e = edge.find(it.id); e != edge.end())
       EXPECT_EQ(img.pixelColor(0, img.height() / 2), e->second) << it.id.toStdString();
   }
+  // 캔버스 글 그대로
   EXPECT_EQ(at("T4")->messageText(), QStringLiteral("연결 끊김 · 3회차\n8초 후 재시도"));
-  EXPECT_EQ(at("T5")->messageText(), QStringLiteral("카메라 인증 실패 · 재시도 멈춤\n300초 후 다시 시도"));
-  EXPECT_EQ(at("T0")->messageText(), QStringLiteral("첫 I-frame 대기\n0 ms"));
+  EXPECT_EQ(at("T5")->messageText(), QStringLiteral("카메라 인증 실패\n5분 대기"));
+  EXPECT_EQ(at("T0")->messageText(), QStringLiteral("첫 I-frame 대기\n320 ms"));
+  for (TileWidget* t : {at("T0"), at("T3"), at("T3s"), at("T11")}) t->update();  // 가짜 시계를 옮겼으니 다시 그린다
+  EXPECT_EQ(at("T8")->messageText(), QStringLiteral("I-frame 전용 표시 중"));
+  EXPECT_EQ(at("T8")->streamText(), QStringLiteral("I-ONLY 1fps"));  // 스스로 낮춘 품질 — 낮은 fps 를 숨기지 않는다
+  EXPECT_EQ(at("T8")->badgeText(), QStringLiteral("REC"));
+  EXPECT_EQ(at("T1")->streamText(), QStringLiteral("SUB 640×360 · 15fps"));
+  EXPECT_EQ(at("T7")->streamText(), QStringLiteral("MAIN 2560×1440 · 30fps · 자동"));
+  // T3 · T3s: 배지는 이벤트 하나(평상 REC 는 그 자리를 내준다)
+  EXPECT_EQ(at("T3")->badgeText(), QStringLiteral("모션 14:32:07"));
+  EXPECT_EQ(at("T3s")->badgeText(), QStringLiteral("심각 침입 14:05:12"));
+  EXPECT_EQ(at("T13")->badgeText(), QStringLiteral("REC"));
+  // T8: 가운데 안내 띠가 위아래 띠 사이 폭 전체를 vov 로 덮는다(캔버스 inset 28px 0 22px) — 글에서 먼 양 끝도 어둡다
+  {
+    const QImage img = at("T8")->grab().toImage();
+    const int y = img.height() / 2;
+    for (int x : {6, img.width() - 6})
+      EXPECT_LT(img.pixelColor(x, y).lightness(), 60) << "T8 band x=" << x;
+  }
+
+  // 제목 줄 ? + 타일마다 ? (캔버스 Help — 제목 "T0 연결 중" · 안내 = 규칙 · 자세히 = 더 보기)
+  EXPECT_EQ(board.findChildren<ui::HelpButton*>().size(), items.size() + 1);
+  EXPECT_NE(board.findChild<ui::HelpButton*>(QStringLiteral("tileRulesHelp")), nullptr);
+  for (const auto& it : items) {
+    ASSERT_NE(it.help, nullptr) << it.id.toStdString();
+    EXPECT_EQ(it.help->accessibleName(), it.id + QLatin1Char(' ') + it.name + QStringLiteral(" 도움말"));
+    EXPECT_EQ(it.help->size(), QSize(18, 18)) << it.id.toStdString();  // 이름을 바꿔도 ? 모양(18 원) 그대로
+  }
+  items[0].help->click();
+  ASSERT_NE(items[0].help->popup(), nullptr);
+  EXPECT_EQ(items[0].help->popup()->findChild<QLabel*>(QStringLiteral("helpTitle"))->text(), QStringLiteral("T0 연결 중"));
+  EXPECT_EQ(items[0].help->popup()->findChild<QLabel*>(QStringLiteral("helpBody"))->text(), items[0].rule);
+  EXPECT_EQ(items[0].help->popup()->findChild<QLabel*>(QStringLiteral("helpDetail"))->text(), items[0].more);
+  items[0].help->popup()->close();
 
   const QImage shot = board.grab().toImage();
   EXPECT_FALSE(shot.isNull());

@@ -38,6 +38,8 @@ class GridView : public QWidget {
   ~GridView() override;
 
   QString tabId() const { return tab_; }
+  // 크기가 바뀐 뒤 사다리 재요청(kRestepDebounceMs 디바운스)을 아직 기다리는 중인가 — 시험이 고정 시간 대신 이것을 기다린다
+  bool restepPending() const { return restep_timer_.isActive(); }
   // 이름 · 지역 경로 · 볼 권한. 넣지 않으면 이름 = 카메라 id, 권한 있음.
   void setCameraInfo(std::function<CameraLabel(QString camera)> info);
   void setRecording(const QString& camera, bool recording);
