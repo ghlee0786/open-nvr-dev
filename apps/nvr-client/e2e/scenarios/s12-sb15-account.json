@@ -7,7 +7,7 @@
     { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
     { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
     { "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
-    { "pause": 1500, "cmd": "invoke", "intent": "settings.open", "args": { "page": "roles" } },
+    { "cmd": "invoke", "intent": "settings.open", "args": { "page": "roles" }, "expect": { "known": true } },
     { "cmd": "wait", "objectName": "S12-state", "property": "screenState", "value": "ready", "timeout_ms": 15000 },
     { "note": "[추가]", "cmd": "click", "objectName": "S12-01-add" },
     { "cmd": "wait", "objectName": "S12-01-user", "property": "visible", "value": true, "timeout_ms": 3000 },

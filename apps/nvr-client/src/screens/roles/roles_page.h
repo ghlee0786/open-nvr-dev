@@ -90,7 +90,8 @@ class RolesPage : public QWidget {
   QDialog* askEditUser();
   // 임시 비밀번호 창(한 번만 보인다)
   void showTempPassword(const QString& username, const QString& password);
-  // 캔버스 pc.pick — 실효 권한 미리보기 카메라(권한 맵 행 번호)
+  // 캔버스 pc.pick — 실효 권한 미리보기 카메라(권한 맵 행 번호). 사람이 고른 뒤로는 프로파일을 바꿔도 그 카메라를 둔다.
+  // 고르기 전에는 프로파일을 고를 때마다 그 프로파일에 자기 규칙(예외)이 있는 첫 카메라 — 캔버스 처음 = BulletCam1(재생 거부).
   void pickPreviewCamera(int row);
   int previewCamera() const { return pv_row_; }
   // 세션 상태(서버 전환 중이면 변경을 잠그고, 전환 뒤 실패한 저장을 다시 보낸다)
@@ -120,6 +121,8 @@ class RolesPage : public QWidget {
   void fillRole();
   void refreshMatrix();
   void refreshPreview();
+  void showPreviewCamera(int row);
+  int defaultPreviewCamera() const;
   void refreshAccount();
   void refreshState();
   void setNotice(const QString& text);
@@ -153,6 +156,7 @@ class RolesPage : public QWidget {
   bool unlock_missing_ = false;  // 잠금 해제 요청이 404 · 405 · 501 로 끝났다
   QSet<QString> just_unlocked_;  // 이 화면에서 방금 푼 계정(캔버스 "잠금 해제됨 · 방금")
   int pv_row_ = -1;
+  bool pv_auto_ = true;  // 미리보기 카메라를 아직 사람이 고르지 않았다
 
   StatusMark* notice_ = nullptr;
   StatusMark* status_ = nullptr;

@@ -3,6 +3,7 @@
 // (잠금 해제됨 · 방금 / 임시 비밀번호) · u.pick · pc.pick 과 모양 규칙(상태 칩 · 깨끗하면 흐린 [저장] 만 · 상태 아이콘 · 권한 비활성 +
 // 툴팁 · 서버 전환 중 변경 잠김 · 전환 뒤 다시 보냄)을 본다.
 #include <QAbstractButton>
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
@@ -23,6 +24,7 @@
 #include "support/qt_test_util.h"
 #include "ui/help_button.h"
 #include "ui/kit/danger_confirm.h"
+#include "ui/kit/format_time.h"
 #include "ui/kit/screen_state.h"
 #include "ui/theme.h"
 
@@ -71,6 +73,22 @@ class RolesCanvasTest : public ::testing::Test {
   static QString saveState(QWidget* root) { return find<QWidget>(root, QStringLiteral("S12-status"))->property("saveState").toString(); }
   static StatusMark* mark(QWidget* root, const QString& name) { return find<StatusMark>(root, name); }
   static QPushButton* button(QObject* root, const QString& name) { return find<QPushButton>(root, name); }
+  // 최관제가 잠긴 시각(가짜 데이터의 풀리는 시각 − 10분)
+  QString lockedAtText(ui::kit::TimeFormat format) const {
+    for (const json& u : data_.users)
+      if (u.value("id", "") == "u-choi") return ui::kit::formatTime(u["locked_until_us"].get<qint64>() - 600'000'000LL, format);
+    return {};
+  }
+  // 눌러서 연 대화 상자(WA_DeleteOnClose 라 닫은 것은 곧 사라진다)
+  static QDialog* openDialog(QWidget* root, const QString& name) {
+    QDialog* found = nullptr;
+    EXPECT_TRUE(waitFor([&] {
+      for (QDialog* d : root->findChildren<QDialog*>(name))
+        if (d->isVisible()) found = d;
+      return found != nullptr;
+    })) << name.toStdString();
+    return found;
+  }
 
   FakeHttpServer http_;
   net::RestClient rest_;
@@ -102,7 +120,8 @@ TEST_F(RolesCanvasTest, OpensLikeCanvas) {
   // 사용자 상태 — 아이콘 + 글(글리프 없음)
   EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S12-01-count"))->text(), QStringLiteral("8"));
   StatusMark* choi = mark(p.get(), QStringLiteral("S12-01-status-u-choi"));
-  EXPECT_TRUE(choi->text().startsWith(QStringLiteral("잠김 · 5회 실패 · ")));
+  // 캔버스 "잠김 · 5회 실패 14:02" — 잠긴 시각(풀리는 시각 − 잠금 10분)
+  EXPECT_EQ(choi->text(), QStringLiteral("잠김 · 5회 실패 %1").arg(lockedAtText(ui::kit::TimeFormat::Time).left(5)));
   EXPECT_EQ(choi->sym(), StatusMark::Sym::Bad);
   StatusMark* vendor = mark(p.get(), QStringLiteral("S12-01-status-u-vendor"));
   EXPECT_TRUE(vendor->text().startsWith(QStringLiteral("계정 만료 ")));
@@ -223,13 +242,22 @@ TEST_F(RolesCanvasTest, UnlockNeedsAckThenShowsJustUnlocked) {
   EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S12-01-id"))->text(), QStringLiteral("choi.op"));
   ASSERT_TRUE(button(p.get(), QStringLiteral("S12-01-unlock"))->isVisible());
   EXPECT_TRUE(button(p.get(), QStringLiteral("S12-01-edit"))->isVisible());
-  QDialog* dlg = p->askUnlock();
+  // openUnlock — [잠금 해제] 를 눌러 연다
+  QTest::mouseClick(button(p.get(), QStringLiteral("S12-01-unlock")), Qt::LeftButton);
+  QDialog* dlg = openDialog(p.get(), QStringLiteral("S12-01-dialog"));
   ASSERT_NE(dlg, nullptr);
   EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S12-01-dialog-title"))->text(), QStringLiteral("잠금 해제 · 최관제 (choi.op)"));
+  // 캔버스 칸: 잠긴 이유 · 시각 · 위치(잠긴 시각 MM-DD HH:MM, IP 는 서버 준비 중) · 기록
+  EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S12-01-dialog-line-0"))->text(), QStringLiteral("비밀번호 5회 실패"));
+  EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S12-01-dialog-line-1"))->text(), lockedAtText(ui::kit::TimeFormat::DateTime).mid(5, 11));
+  EXPECT_EQ(find<QWidget>(dlg, QStringLiteral("S12-01-dialog-where"))->property("screenState").toString(), QStringLiteral("server_pending"));
+  EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S12-01-dialog-line-2"))->text(), QStringLiteral("감사 로그에 남음"));
   auto* go = button(dlg, QStringLiteral("S12-01-go"));
   EXPECT_FALSE(go->isEnabled());
-  find<QCheckBox>(dlg, QStringLiteral("S12-01-ack"))->setChecked(true);  // toggleAck
-  EXPECT_FALSE(go->isEnabled());                                          // 사유도 필수
+  // toggleAck — 캔버스는 체크만으로 켜지지만 설계 문서 S12-01(본인 확인 체크 · 사유)대로 사유도 있어야 켜진다
+  QTest::mouseClick(find<QCheckBox>(dlg, QStringLiteral("S12-01-ack")), Qt::LeftButton, {}, QPoint(6, 6));
+  EXPECT_TRUE(find<QCheckBox>(dlg, QStringLiteral("S12-01-ack"))->isChecked());
+  EXPECT_FALSE(go->isEnabled());  // 사유도 필수
   find<QLineEdit>(dlg, QStringLiteral("S12-01-reason"))->setText(QStringLiteral("전화 확인"));
   ASSERT_TRUE(go->isEnabled());
   QTest::mouseClick(go, Qt::LeftButton);
@@ -244,9 +272,15 @@ TEST_F(RolesCanvasTest, UnlockNeedsAckThenShowsJustUnlocked) {
 TEST_F(RolesCanvasTest, ResetShowsTemporaryPasswordOnce) {
   auto p = page();
   p->selectUser(QStringLiteral("u-park"));
-  QDialog* dlg = p->askReset();
+  EXPECT_FALSE(button(p.get(), QStringLiteral("S12-01-unlock"))->isVisible());  // 잠기지 않은 계정은 [잠금 해제] 없음
+  // openReset — [비밀번호 초기화] 를 눌러 연다
+  QTest::mouseClick(button(p.get(), QStringLiteral("S12-01-reset")), Qt::LeftButton);
+  QDialog* dlg = openDialog(p.get(), QStringLiteral("S12-01-dialog"));
   ASSERT_NE(dlg, nullptr);
   EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S12-01-dialog-title"))->text(), QStringLiteral("비밀번호 초기화 · 박관제 (park.op)"));
+  // 열린 세션 수는 서버 준비 중(계약 없음) — 값 옆 표시 + ?
+  EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S12-01-dialog-line-2"))->text(), QStringLiteral("있으면 모두 즉시 끊김"));
+  EXPECT_EQ(find<QWidget>(dlg, QStringLiteral("S12-01-dialog-sessions"))->property("screenState").toString(), QStringLiteral("server_pending"));
   find<QCheckBox>(dlg, QStringLiteral("S12-01-ack"))->setChecked(true);
   find<QLineEdit>(dlg, QStringLiteral("S12-01-reason"))->setText(QStringLiteral("분실"));
   QTest::mouseClick(button(dlg, QStringLiteral("S12-01-go")), Qt::LeftButton);
@@ -268,13 +302,24 @@ TEST_F(RolesCanvasTest, PreviewCameraSegmentPicks) {
   EXPECT_TRUE(find<QWidget>(p.get(), QStringLiteral("S12-06-seg"))->isVisible());
   EXPECT_FALSE(find<QComboBox>(p.get(), QStringLiteral("S12-06-camera"))->isVisible());
   auto* bullet = find<QAbstractButton>(p.get(), QStringLiteral("S12-06-cam-4"));
+  auto* ptz = find<QAbstractButton>(p.get(), QStringLiteral("S12-06-cam-3"));
   EXPECT_EQ(bullet->text(), QStringLiteral("BulletCam1"));
-  QTest::mouseClick(bullet, Qt::LeftButton);  // pc.pick
+  // 캔버스 처음 pvCam = 4 — 이 프로파일에 자기 규칙(재생 거부)이 있는 카메라로 연다
   EXPECT_EQ(p->previewCamera(), kBullet);
   EXPECT_TRUE(bullet->isChecked());
   EXPECT_EQ(mark(p.get(), QStringLiteral("S12-06-mark-1"))->text(), QStringLiteral("거부"));
-  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S12-06-src-1"))->text(), QStringLiteral("101호 · BulletCam1 · 거부 우선 · 정문 관제요원"));
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S12-06-src-1"))->text(), QStringLiteral("101호 · BulletCam1 · 거부 우선"));
   EXPECT_EQ(mark(p.get(), QStringLiteral("S12-06-mark-0"))->text(), QStringLiteral("허용"));
+  // pc.pick — PTZ-01 을 고르면 프로파일을 오가도 그대로
+  QTest::mouseClick(ptz, Qt::LeftButton);
+  EXPECT_EQ(p->previewCamera(), 3);
+  EXPECT_TRUE(ptz->isChecked());
+  EXPECT_EQ(mark(p.get(), QStringLiteral("S12-06-mark-1"))->text(), QStringLiteral("허용"));
+  p->selectRole(QStringLiteral("operator"));
+  p->selectRole(QStringLiteral("gate"));
+  EXPECT_EQ(p->previewCamera(), 3);
+  QTest::mouseClick(bullet, Qt::LeftButton);
+  EXPECT_EQ(p->previewCamera(), kBullet);
   // 저장 전 변경 반영
   p->cycle(kBullet, kLive);
   p->cycle(kBullet, kLive);
@@ -397,4 +442,97 @@ TEST_F(RolesCanvasTest, EditUserShowsServerRefusal) {
   EXPECT_TRUE(error->text().contains(QStringLiteral("직무 분리")));
   EXPECT_EQ(http_.requests("PUT", QStringLiteral("/api/v1/users/u-park")).front().json()["enabled"], false);
   EXPECT_TRUE(dlg->isVisible());
+}
+
+// openSave 배선 — [저장] 버튼 · Ctrl+S 가 S12-07 을 연다(깨끗하면 Ctrl+S 는 아무것도 열지 않는다)
+TEST_F(RolesCanvasTest, SaveButtonAndCtrlSOpenConfirm) {
+  auto p = page();
+  p->activateWindow();
+  ASSERT_TRUE(QTest::qWaitForWindowActive(p.get()));
+  PermCell* c = cell(p.get(), kBullet, kExport);
+  c->setFocus();
+  ASSERT_TRUE(waitFor([&] { return c->hasFocus(); }));
+  // 깨끗한 처음: Ctrl+S 는 동기로 처리된다 — 키를 넣은 뒤 바로 창이 없어야 한다
+  QTest::keyClick(c, Qt::Key_S, Qt::ControlModifier);
+  QApplication::processEvents();
+  EXPECT_EQ(p->findChild<QDialog*>(QStringLiteral("S12-07")), nullptr);
+
+  // 바꾼 뒤 [저장] 을 누르면 S12-07
+  QTest::mouseClick(c, Qt::LeftButton);
+  ASSERT_EQ(p->dirtyCount(), 1);
+  QTest::mouseClick(button(p.get(), QStringLiteral("S12-save")), Qt::LeftButton);
+  QDialog* dlg = openDialog(p.get(), QStringLiteral("S12-07"));
+  ASSERT_NE(dlg, nullptr);
+  EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S12-07-cut"))->text(), QStringLiteral("끊기는 영상 세션 없음"));
+  QTest::mouseClick(button(dlg, QStringLiteral("S12-07-cancel")), Qt::LeftButton);
+  ASSERT_TRUE(waitFor([&] { return p->findChild<QDialog*>(QStringLiteral("S12-07")) == nullptr; }));
+
+  // Ctrl+S 로도 같은 창
+  p->activateWindow();
+  ASSERT_TRUE(QTest::qWaitForWindowActive(p.get()));
+  c->setFocus();
+  QTest::keyClick(c, Qt::Key_S, Qt::ControlModifier);
+  dlg = openDialog(p.get(), QStringLiteral("S12-07"));
+  ASSERT_NE(dlg, nullptr);
+  QTest::mouseClick(button(dlg, QStringLiteral("S12-07-apply")), Qt::LeftButton);  // 늘리는 변경 = 위험 확인 없이 PUT
+  ASSERT_TRUE(waitFor([&] { return saveState(p.get()) == QStringLiteral("saved") && !p->noticeText().isEmpty(); }));
+  EXPECT_EQ(http_.requests("PUT", QStringLiteral("/api/v1/roles/gate")).size(), 1);
+}
+
+// setTheme — 테마를 바꾸면 화면 바탕(pn)과 권한 맵 칸(허용 = ac)이 그 테마 토큰으로 다시 칠해진다
+TEST_F(RolesCanvasTest, ThemeSwitchRepaintsWithTokens) {
+  auto p = page();
+  auto* left = find<QWidget>(p.get(), QStringLiteral("S12-left"));
+  auto* prof_head = find<QWidget>(p.get(), QStringLiteral("S12-02"));
+  PermCell* allow = cell(p.get(), 1, kLive);
+  ASSERT_EQ(allow->cellState(), QStringLiteral("allow"));
+  // S12-02 머리줄 오른쪽 끝(늘림 자리 — 바탕만 보인다)
+  const QPoint bg = prof_head->mapTo(left, QPoint(prof_head->width() - 6, prof_head->height() / 2));
+  auto sample = [&] {
+    return std::pair{left->grab().toImage().pixelColor(bg), allow->grab().toImage().pixelColor(6, allow->height() / 2)};
+  };
+  auto& tm = ui::ThemeManager::instance();
+  for (const ui::Theme theme : {ui::Theme::Dark, ui::Theme::Light, ui::Theme::Dark}) {
+    tm.setTheme(theme);
+    QApplication::processEvents();
+    const auto [pn, ac] = sample();
+    EXPECT_EQ(pn.name(), tm.color(u"pn").name()) << static_cast<int>(theme);
+    EXPECT_EQ(ac.name(), tm.color(u"ac").name()) << static_cast<int>(theme);
+  }
+  EXPECT_NE(ui::themeColor(ui::Theme::Dark, u"pn"), ui::themeColor(ui::Theme::Light, u"pn"));
+}
+
+// S12-05 정책 — 캔버스 flex-wrap(gap 10 16)처럼 DOM 순서대로 놓고 넘칠 때만 다음 줄로 간다. 칸 폭은 캔버스(PTZ 56 · 동시 44 · IP 130).
+// 줄이 몇 개인지는 가운데 폭(설정 목록 220 을 뺀 660)과 본문 글꼴(맑은 고딕)에 달렸다 — 대조 기록 5절.
+TEST_F(RolesCanvasTest, PolicyFlowsLikeCanvasFlexWrap) {
+  auto p = page();
+  p->resize(1220, 860);
+  QApplication::processEvents();
+  const char* names[] = {"S12-05-range", "S12-05-ptz", "S12-05-sessions", "S12-05-ip", "S12-05-hours", "S12-05-lock", "S12-05-idle"};
+  EXPECT_EQ(find<QWidget>(p.get(), QStringLiteral("S12-05-ptz"))->width(), 56);
+  EXPECT_EQ(find<QWidget>(p.get(), QStringLiteral("S12-05-sessions"))->width(), 44);  // 값 1(캔버스와 같다)
+  EXPECT_EQ(find<QWidget>(p.get(), QStringLiteral("S12-05-ip"))->width(), 130);
+  QWidget* box = find<QWidget>(p.get(), QStringLiteral("S12-05-range"))->parentWidget()->parentWidget();
+  QList<QRect> pairs;
+  for (const char* n : names) {
+    QWidget* pair = find<QWidget>(p.get(), QString::fromLatin1(n))->parentWidget();
+    pairs << QRect(pair->mapTo(box, QPoint(0, 0)), pair->size());
+  }
+  EXPECT_EQ(pairs[0].left(), 0);
+  int rows = 1;
+  for (int i = 1; i < pairs.size(); ++i) {
+    const QRect& prev = pairs[i - 1];
+    const QRect& cur = pairs[i];
+    // 한 줄 안에서는 세로 가운데 맞춤 — 세로 범위가 겹치면 같은 줄
+    if (cur.top() <= prev.bottom() && prev.top() <= cur.bottom()) {
+      EXPECT_EQ(cur.left(), prev.right() + 1 + 16) << i;  // 같은 줄 — 가로 간격 16
+    } else {
+      ++rows;
+      EXPECT_EQ(cur.left(), 0) << i;                                      // 새 줄은 왼쪽 끝에서
+      EXPECT_GT(prev.right() + 1 + 16 + cur.width(), box->width()) << i;  // 앞 줄에 들어가지 않을 때만 넘긴다
+      EXPECT_GE(cur.top(), prev.bottom() + 1 + 10 - 4) << i;              // 세로 간격 10(가운데 맞춤 오차)
+    }
+    EXPECT_LE(cur.right() + 1, box->width()) << i;
+  }
+  EXPECT_LE(rows, 3);
 }

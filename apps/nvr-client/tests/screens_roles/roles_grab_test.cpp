@@ -2,7 +2,9 @@
 // 1440×900 으로 띄우고 캔버스와 같은 가짜 데이터 · 같은 처음 상태(최관제 선택 · 101호 라이브 거부 1건 저장 안 됨)를 찍는다.
 //   roles-window.png  : 메인 창 전체(scripts/e2e-compare.ps1 -Board S12 -Client …)
 //   roles-save.png    : 저장 확인 창(-State '{"dlg":"save"}')
+//   roles-danger.png  : 권한 축소 [적용] 뒤 위험 확인(2단계 — 캔버스에 없음)
 //   roles-unlock.png  : 잠금 해제 확인 창(-State '{"dlg":"unlock"}')
+//   roles-reset.png   : 비밀번호 초기화 확인 창(-State '{"dlg":"reset"}')
 //   roles-temp.png    : 임시 비밀번호 창(-State '{"dlg":"temp"}')
 //   roles-window-light.png : 라이트 테마
 #include <QApplication>
@@ -85,13 +87,24 @@ TEST(RolesGrab, CanvasStates) {
     QDialog* save = page->askSave();
     ASSERT_NE(save, nullptr);
     ASSERT_TRUE(grabDialog(save).save(dir + QStringLiteral("/roles-save.png")));
-    save->reject();
+    // 권한 축소 → [적용] 이 여는 2단계 위험 확인(캔버스에는 없다)
+    QTest::mouseClick(save->findChild<QPushButton*>(QStringLiteral("S12-07-apply")), Qt::LeftButton);
+    QDialog* danger = nullptr;
+    ASSERT_TRUE(waitFor([&] { return (danger = page->findChild<QDialog*>(QStringLiteral("S12-07-danger"))) != nullptr; }));
+    ASSERT_TRUE(grabDialog(danger).save(dir + QStringLiteral("/roles-danger.png")));
+    danger->reject();
     settle();
 
     QDialog* unlock = page->askUnlock();
     ASSERT_NE(unlock, nullptr);
     ASSERT_TRUE(grabDialog(unlock).save(dir + QStringLiteral("/roles-unlock.png")));
     unlock->reject();
+    settle();
+
+    QDialog* reset = page->askReset();
+    ASSERT_NE(reset, nullptr);
+    ASSERT_TRUE(grabDialog(reset).save(dir + QStringLiteral("/roles-reset.png")));
+    reset->reject();
     settle();
 
     page->showTempPassword(QStringLiteral("choi.op"), QStringLiteral("Tq7-#m2K-9xa"));

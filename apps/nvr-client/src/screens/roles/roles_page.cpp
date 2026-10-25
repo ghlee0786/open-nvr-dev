@@ -90,6 +90,9 @@ qint64 jint64(const json& j, const char* key) {
 qint64 nowUs() { return QDateTime::currentMSecsSinceEpoch() * 1000; }
 qint64 lockedUntil(const json& u) { return jint64(u, "locked_until_us"); }
 bool isLocked(const json& u) { return lockedUntil(u) > nowUs(); }
+// 잠긴 시각 — 계약(PRD R8 · 오류 account_locked "5회 실패 10분")대로 풀리는 시각에서 10분을 뺀다
+constexpr qint64 kLockUs = 10LL * 60'000'000LL;
+qint64 lockedAt(const json& u) { return lockedUntil(u) > 0 ? lockedUntil(u) - kLockUs : 0; }
 QStringList rolesOf(const json& u) {
   QStringList out;
   if (u.is_object() && u.contains("roles") && u.at("roles").is_array())
@@ -122,9 +125,9 @@ struct UserState {
 UserState userStatus(const json& u, bool just_unlocked) {
   if (isLocked(u)) {
     const qint64 fails = jint64(u, "failed_count");
-    const QString until = ui::kit::formatTime(lockedUntil(u), ui::kit::TimeFormat::Time).left(5);
-    return {Sym::Bad, fails > 0 ? QStringLiteral("잠김 · %1회 실패 · %2 까지").arg(fails).arg(until) : QStringLiteral("잠김 · %1 까지").arg(until),
-            Tone::Bad};
+    // 캔버스 "잠김 · 5회 실패 14:02" — 잠긴 시각(풀리는 시각이 아니다)
+    const QString at = ui::kit::formatTime(lockedAt(u), ui::kit::TimeFormat::Time).left(5);
+    return {Sym::Bad, fails > 0 ? QStringLiteral("잠김 · %1회 실패 %2").arg(fails).arg(at) : QStringLiteral("잠김 · %1").arg(at), Tone::Bad};
   }
   if (just_unlocked) return {Sym::None, QStringLiteral("잠금 해제됨 · 방금"), Tone::Muted};
   if (!jbool(u, "enabled", true)) return {Sym::None, QStringLiteral("비활성"), Tone::Muted};
@@ -664,7 +667,10 @@ QWidget* RolesPage::buildCenter(QWidget* parent) {
   sessions_->setButtonSymbols(QAbstractSpinBox::NoButtons);
   sessions_->setSpecialValueText(QStringLiteral("제한 없음"));
   sessions_->setFont(ui::monoFont(m::kTextBody));
-  sessions_->setMinimumWidth(kSessionsWidth);
+  // 캔버스 폭 44(값 "1") — "제한 없음"(0)일 때만 그 글이 들어갈 만큼 넓힌다. 폭이 캔버스와 같아야 줄바꿈 자리도 같다.
+  sessions_->setFixedWidth(kSessionsWidth);
+  sessions_->setToolTip(QStringLiteral("0 = 제한 없음"));
+  connect(sessions_, &QSpinBox::valueChanged, this, [this](int v) { sessions_->setFixedWidth(v == 0 ? sessions_->sizeHint().width() : kSessionsWidth); });
   place(QStringLiteral("동시 로그인"), sessions_);
   ips_ = new QLineEdit;
   ips_->setObjectName(QStringLiteral("S12-05-ip"));
@@ -1052,8 +1058,18 @@ void RolesPage::buildMatrix() {
   pv_row_ = -1;
   for (int r : cams)
     if (rows_[r].target == keep) pv_row_ = r;
-  if (pv_row_ < 0 && !cams.isEmpty()) pv_row_ = cams.front();
-  pickPreviewCamera(pv_row_);
+  if (pv_auto_ || (pv_row_ < 0 && !cams.isEmpty())) pv_row_ = defaultPreviewCamera();
+  showPreviewCamera(pv_row_);
+}
+
+int RolesPage::defaultPreviewCamera() const {
+  int first = -1;
+  for (int r = 0; r < rows_.size(); ++r) {
+    if (rows_[r].scope != QLatin1String("camera")) continue;
+    if (first < 0) first = r;
+    if (draft_.allowOf(rows_[r].scope, rows_[r].target) || draft_.denyOf(rows_[r].scope, rows_[r].target)) return r;
+  }
+  return first;
 }
 
 // ---------------------------------------------------------------- 고르기
@@ -1069,6 +1085,7 @@ void RolesPage::selectRole(const QString& id) {
   fail_reason_.clear();
   fillProfiles();
   fillRole();
+  if (pv_auto_) showPreviewCamera(defaultPreviewCamera());
   refreshState();
 }
 
@@ -1085,6 +1102,11 @@ void RolesPage::selectUser(const QString& id) {
 }
 
 void RolesPage::pickPreviewCamera(int row) {
+  pv_auto_ = false;
+  showPreviewCamera(row);
+}
+
+void RolesPage::showPreviewCamera(int row) {
   pv_row_ = row >= 0 && row < rows_.size() && rows_[row].scope == QLatin1String("camera") ? row : -1;
   if (QAbstractButton* b = pv_group_->button(pv_row_)) {
     const QSignalBlocker block(pv_group_);
@@ -1106,6 +1128,7 @@ void RolesPage::fillRole() {
   range_->setCurrentIndex(range_->findData(draft_.playback_limit_hours));
   ptz_->setValue(draft_.ptz_priority);
   sessions_->setValue(draft_.session_limit);
+  sessions_->setFixedWidth(draft_.session_limit == 0 ? sessions_->sizeHint().width() : kSessionsWidth);
   ips_->setText(draft_.allowed_ips.join(QStringLiteral(", ")));
   hours_->setCurrentIndex(std::max(0, hours_->findData(draft_.lock.work_hours)));
   lock_->setCurrentIndex(std::max(0, lock_->findData(draft_.lock.lock_mode)));
@@ -1231,7 +1254,8 @@ void RolesPage::refreshPreview() {
     } else {
       src = rows_[e.source].label + (e.source == row ? QString() : QStringLiteral(" 상속"));
       if (e.mark == Mark::Deny) src += QStringLiteral(" · 거부 우선");
-      if (now.size() > 1) src += QStringLiteral(" · %1").arg(now[e.profile].name);
+      // 고치는 프로파일이 아닌 다른 프로파일이 정했으면 그 이름을 붙인다(캔버스는 고치는 프로파일 근거만 보인다)
+      if (e.profile >= 0 && now[e.profile].id != draft_.id) src += QStringLiteral(" · %1").arg(now[e.profile].name);
     }
     if (was.mark != e.mark) src += QStringLiteral(" · 변경됨");
     pv_srcs_[bit]->setText(src);
@@ -1572,23 +1596,46 @@ QDialog* RolesPage::accountDialog(bool unlock) {
   grid->setHorizontalSpacing(m::kSpaceMd + 2);
   grid->setVerticalSpacing(m::kSpaceMd);
   grid->setColumnMinimumWidth(0, kLabelColumn);
-  QList<std::pair<QString, QString>> lines;
+  // 캔버스 acct.lines — 이름 · 값. 서버가 아직 주지 않는 값(잠긴 곳의 IP · 열린 세션 수)은 값 옆에 서버 준비 중 + ?
+  struct Line {
+    QString key, value;
+    QWidget* pending = nullptr;
+  };
+  QList<Line> lines;
   if (unlock) {
     const qint64 fails = jint64(u, "failed_count");
     lines = {{QStringLiteral("잠긴 이유"), fails > 0 ? QStringLiteral("비밀번호 %1회 실패").arg(fails) : QStringLiteral("비밀번호 연속 실패")},
-             {QStringLiteral("풀리는 시각"), ui::kit::formatTime(lockedUntil(u))},
+             {QStringLiteral("시각 · 위치"), ui::kit::formatTime(lockedAt(u)).mid(5, 11),
+              pendingMark(QStringLiteral("S12-01-dialog-where"), QStringLiteral("잠긴 곳(IP)은 아직 서버가 알려 주지 않습니다."),
+                          QStringLiteral("필요한 서버 항목: GET /api/v1/users 의 마지막 실패 로그인 IP. 시각은 풀리는 시각(locked_until_us)에서 "
+                                         "잠금 10분을 빼서 보입니다."),
+                          dlg, QStringLiteral("위치 서버 준비 중"))},
              {QStringLiteral("기록"), QStringLiteral("감사 로그에 남음")}};
   } else {
     lines = {{QStringLiteral("결과"), QStringLiteral("임시 비밀번호를 한 번만 보여 줌")},
              {QStringLiteral("다음 로그인"), QStringLiteral("새 비밀번호로 변경 필수")},
-             {QStringLiteral("열린 세션"), QStringLiteral("있으면 모두 즉시 끊김 · 감사 로그에 남음")}};
+             {QStringLiteral("열린 세션"), QStringLiteral("있으면 모두 즉시 끊김"),
+              pendingMark(QStringLiteral("S12-01-dialog-sessions"), QStringLiteral("열린 세션 수는 아직 서버가 알려 주지 않습니다."),
+                          QStringLiteral("필요한 서버 항목: 사용자별 열린 세션 수(관제석 · 영상). 수를 몰라도 서버는 초기화할 때 그 사용자의 "
+                                         "세션을 모두 끊고 감사 로그에 남깁니다."),
+                          dlg, QStringLiteral("세션 수 서버 준비 중"))}};
   }
   for (int i = 0; i < lines.size(); ++i) {
-    grid->addWidget(mutLabel(lines[i].first, dlg), i, 0, Qt::AlignTop);
-    auto* v = new QLabel(lines[i].second, dlg);
+    grid->addWidget(mutLabel(lines[i].key, dlg), i, 0, Qt::AlignTop);
+    auto* v = new QLabel(lines[i].value, dlg);
+    v->setObjectName(QStringLiteral("S12-01-dialog-line-%1").arg(i));
     v->setFont(ui::uiFont(m::kTextSm));
-    v->setWordWrap(true);
-    grid->addWidget(v, i, 1);
+    v->setWordWrap(!lines[i].pending);
+    if (!lines[i].pending) {
+      grid->addWidget(v, i, 1);
+      continue;
+    }
+    auto* cell = new QHBoxLayout;
+    cell->setSpacing(m::kSpaceMd);
+    cell->addWidget(v);
+    cell->addWidget(lines[i].pending);
+    cell->addStretch(1);
+    grid->addLayout(cell, i, 1);
   }
   grid->setColumnStretch(1, 1);
   body->addLayout(grid);
