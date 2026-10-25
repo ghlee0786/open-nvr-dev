@@ -17,16 +17,24 @@ struct MonitorItem {
   bool connected() const { return screen >= 0; }
 };
 
-// now(지금 화면, 순서 = 목록 위치) 다음에, 창들이 기억하지만 now 에서 못 찾는 화면(같은 화면은 하나로)
+// now(지금 화면, 순서 = 목록 위치) 다음에, 창들이 기억하지만 now 에서 못 찾는 화면(같은 화면은 하나로).
+// extra = 창 말고도 기억하는 화면(알람 모니터) — now 에서 못 찾으면 같은 규칙으로 뒤에 붙는다.
 std::vector<MonitorItem> monitorItems(const std::vector<monitors::ScreenRef>& now, int primary,
-                                      const std::vector<monitors::WindowState>& windows);
+                                      const std::vector<monitors::WindowState>& windows,
+                                      const std::vector<monitors::ScreenRef>& extra = {});
 
 // 기억이 비었다(기억 지우기 뒤)
 bool isEmptyRef(const monitors::ScreenRef& ref);
 
-// 창이 기억한 화면의 번호 — now 에서 찾으면 그 화면, 못 찾으면 기억만 하는 화면. 기억이 비면 0.
+// 기억한 화면의 번호 — now 에서 찾으면 그 화면, 못 찾으면 기억만 하는 화면. 기억이 비면 0.
+int monitorNumber(const monitors::ScreenRef& want, const std::vector<monitors::ScreenRef>& now, int primary,
+                  const std::vector<MonitorItem>& items);
+// 창이 기억한 화면의 번호(monitorNumber(spec.screen, …))
 int rememberedNumber(const monitors::WindowSpec& spec, const std::vector<monitors::ScreenRef>& now, int primary,
                      const std::vector<MonitorItem>& items);
+
+// 기억할 모니터 값 — 목록 위치 · 모르는 키는 PC 마다 달라 뺀다
+monitors::ScreenRef portableRef(const monitors::ScreenRef& ref);
 
 // "2560×1440 @ (0,0)" · 연결 안 됨이면 "1920×1080 · 마지막 위치 (2560,-900)"
 QString resolutionText(const MonitorItem& item);

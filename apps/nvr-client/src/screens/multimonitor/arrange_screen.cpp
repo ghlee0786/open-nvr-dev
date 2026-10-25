@@ -10,6 +10,8 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMainWindow>
+#include <QPainter>
+#include <QPixmap>
 #include <QPushButton>
 #include <QStandardItemModel>
 #include <QVBoxLayout>
@@ -41,6 +43,7 @@ constexpr int kSideW = 360;
 constexpr int kDetailLabelW = 70;
 constexpr int kVisibleRows = 6;  // 창 목록이 이보다 길면 표 안에서 굴린다
 constexpr int kIdentifySize = 240, kIdentifyPx = 160;
+constexpr int kMapMaxH = 400;  // 모니터 배치도 높이(캔버스)
 
 enum Column { ColWindow, ColContent, ColMonitor, ColMode, ColResult, ColCount };
 
@@ -122,6 +125,43 @@ QPushButton* menuItem(const QString& id, const QString& text, QWidget* parent, Q
   return b;
 }
 
+// 작은 보조 버튼(높이 24 · 안쪽 0 8 · 글자 12) — 알림 줄 · 표 안
+QPushButton* smallButton(const QString& id, const QString& text, QWidget* parent) {
+  QPushButton* b = ui::kit::secondaryButton(text, parent);
+  b->setObjectName(id);
+  b->setFixedHeight(m::kControlSmall);
+  b->setFont(ui::uiFont(m::kTextSm));
+  ui::kit::setThemedStyle(b, QStringLiteral("QPushButton { padding: 0 %1px; min-height: %2px; max-height: %2px; }")
+                                 .arg(m::kSpaceMd)
+                                 .arg(m::kControlSmall - 2));  // 테두리 1px 씩 — 바깥 높이 24
+  return b;
+}
+
+// [식별] 아이콘 — 모니터 + 1(캔버스 svg 와 같은 24 격자 · 선 2). 꺼짐 tx · 켜짐 act 토큰으로 칠한다
+QIcon monitorIcon() {
+  QIcon icon;
+  for (const auto& [state, tok] : {std::pair{QIcon::Off, "tx"}, std::pair{QIcon::On, "act"}}) {
+    constexpr qreal kDpr = 2.0;
+    QPixmap pm(QSize(m::kIcon, m::kIcon) * kDpr);
+    pm.setDevicePixelRatio(kDpr);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.scale(m::kIcon / 24.0, m::kIcon / 24.0);
+    QPen pen(token(tok), 2);
+    pen.setCapStyle(Qt::RoundCap);
+    pen.setJoinStyle(Qt::RoundJoin);
+    p.setPen(pen);
+    p.drawRoundedRect(QRectF(2, 4, 20, 13), 1, 1);
+    p.drawLine(QPointF(8, 21), QPointF(16, 21));
+    p.drawLine(QPointF(12, 17), QPointF(12, 21));
+    p.drawPolyline(QPolygonF({QPointF(11, 8), QPointF(12, 7), QPointF(12, 13)}));
+    p.end();
+    icon.addPixmap(pm, QIcon::Normal, state);
+  }
+  return icon;
+}
+
 QString monitorLabel(const MonitorItem& it) {
   QString s = QStringLiteral("#%1").arg(it.number);
   if (!it.ref.name.empty()) s += QLatin1Char(' ') + qs(it.ref.name);
@@ -187,8 +227,8 @@ ArrangeScreen::ArrangeScreen(const ScreenContext& ctx, WindowActions* actions, Q
   moved_detail_ = mutedLabel({}, moved_);
   mbox->addWidget(moved_detail_);
   mbox->addStretch();
-  QPushButton* more = ui::kit::secondaryButton(QStringLiteral("자세히"), moved_);
-  more->setObjectName(QStringLiteral("S3-04-detail"));
+  QPushButton* more = smallButton(QStringLiteral("S3-04-detail"), QStringLiteral("자세히"), moved_);
+  more->setToolTip(QStringLiteral("없는 모니터 정보 보기"));
   connect(more, &QPushButton::clicked, this, [this] {
     if (moved_monitor_ > 0) selectMonitor(moved_monitor_);
   });
@@ -220,9 +260,14 @@ ArrangeScreen::ArrangeScreen(const ScreenContext& ctx, WindowActions* actions, Q
     });
     connect(ctx_.sync, &layout::LayoutSync::saved, this, [this] {
       saved_at_ = ui::kit::formatTime(QDateTime::currentMSecsSinceEpoch() * 1000, ui::kit::TimeFormat::Time).left(5);
+      merged_ = merging_;
+      merging_ = false;
       refreshSave();
     });
+    connect(ctx_.sync, &layout::LayoutSync::conflictMerged, this, [this] { merging_ = true; });
   }
+  if (actions_) connect(actions_, &WindowActions::alarmMonitorChanged, this, &ArrangeScreen::refresh);
+  connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, identify_, [this] { identify_->setIcon(monitorIcon()); });
   if (ctx_.windows) {
     connect(ctx_.windows, &monitors::WindowManager::windowsChanged, this, &ArrangeScreen::refresh);
     if (ctx_.windows->screenSource())
@@ -267,7 +312,7 @@ QWidget* ArrangeScreen::buildHeader() {
   windows_chip_ = chip(QStringLiteral("S3-head-windows"), head);
   box->addWidget(windows_chip_);
   box->addWidget(new ui::HelpButton(
-      QStringLiteral("분리 창 · 멀티 모니터"),
+      QStringLiteral("S3 분리 창 · 멀티 모니터"),
       QStringLiteral("이 PC 의 모니터와, 각 모니터에 어떤 창이 열리는지 봅니다. 탭을 모니터로 끌거나 탭 오른쪽 클릭 메뉴로 보냅니다."),
       QStringLiteral("열기: 창 배치 (Ctrl+Shift+W). 배치는 사용자 화면 구성으로 서버에 저장되어 다른 PC 에서 로그인해도 "
                      "따라옵니다. 분리 창에서도 카메라 놓기 · 탭 순환 · 단축키가 그대로 동작하며, 단축키는 포커스가 있는 창 "
@@ -277,8 +322,19 @@ QWidget* ArrangeScreen::buildHeader() {
   save_ = mutedLabel({}, head);
   save_->setObjectName(QStringLiteral("S3-06-save"));
   box->addWidget(save_);
+  // 저장 실패 상태의 다음 행동 — 바로 다시 올린다(실패하면 다시 "저장 안 됨")
+  save_retry_ = smallButton(QStringLiteral("S3-06-retry"), QStringLiteral("다시 시도"), head);
+  save_retry_->hide();
+  connect(save_retry_, &QPushButton::clicked, this, [this] {
+    if (!ctx_.sync) return;
+    save_warn_ = false;
+    save_timer_.start();
+    ctx_.sync->flush();
+    refreshSave();
+  });
+  box->addWidget(save_retry_);
   box->addWidget(new ui::HelpButton(
-      QStringLiteral("기억 지우기 · 저장 상태"),
+      QStringLiteral("S3-06 기억 지우기 · 저장 상태"),
       QStringLiteral("창마다 기억한 모니터는 서버에 저장됩니다. 기억 지우기는 확인을 거쳐, 다음 실행부터 모든 창을 주 모니터에 엽니다."),
       QStringLiteral("저장에 실패하면 이 PC 에 임시로 기억해 두고 이 자리에 ⚠ 저장 안 됨 을 띄운 뒤 다시 시도합니다. "
                      "저장 = PUT /api/v1/me/layout 의 windows."),
@@ -286,6 +342,8 @@ QWidget* ArrangeScreen::buildHeader() {
   identify_ = ui::kit::secondaryButton(QStringLiteral("식별"), head);
   identify_->setObjectName(QStringLiteral("S3-01-identify"));
   identify_->setCheckable(true);
+  identify_->setIcon(monitorIcon());
+  identify_->setIconSize(QSize(m::kIcon, m::kIcon));
   identify_->setToolTip(QStringLiteral("모니터마다 큰 번호를 띄운다"));
   ui::kit::setThemedStyle(identify_, QStringLiteral("QPushButton:checked { background: {{acb}}; border-color: {{ac}}; color: {{act}}; "
                                                     "font-weight: 600; }"));
@@ -315,7 +373,7 @@ QWidget* ArrangeScreen::buildLeft() {
   title->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
   row->addWidget(title);
   row->addWidget(new ui::HelpButton(
-      QStringLiteral("모니터 배치도"),
+      QStringLiteral("S3-01 모니터 배치도"),
       QStringLiteral("모니터를 누르면 오른쪽에 자세한 정보가 나오고, 식별을 켜면 실제 화면마다 큰 번호가 뜹니다."),
       QStringLiteral("Windows 디스플레이 설정의 위치 그대로 그립니다(화면 이름 · 시리얼 · 해상도 · 좌표). 점선 = 기억은 하지만 "
                      "지금 연결되지 않은 모니터. 창 상자를 다른 모니터로 끌어 옮길 수 있습니다."),
@@ -324,7 +382,8 @@ QWidget* ArrangeScreen::buildLeft() {
   box->addLayout(row);
 
   map_ = new MonitorMap(left);
-  box->addWidget(map_, 1);
+  map_->setMaximumHeight(kMapMaxH);  // 캔버스 높이 400 — 남는 높이는 아래 빈 자리로
+  box->addWidget(map_, 10);
 
   auto* panel = new QWidget(left);
   panel->setObjectName(QStringLiteral("S3-02"));
@@ -334,7 +393,7 @@ QWidget* ArrangeScreen::buildLeft() {
   pbox->setContentsMargins(1, 0, 1, 1);
   pbox->setSpacing(0);
   pbox->addWidget(panelHead(QStringLiteral("S3-02-head"), QStringLiteral("창"), mutedLabel(QStringLiteral("이번 실행"), panel),
-                            new ui::HelpButton(QStringLiteral("창 목록 · 복원 순서"),
+                            new ui::HelpButton(QStringLiteral("S3-02 창 목록 · S3-04 복원 순서"),
                                                QStringLiteral("창마다 기억한 모니터와, 이번 실행에서 실제로 어디에 열렸는지 보여 줍니다."),
                                                QStringLiteral("복원 순서: 화면 시리얼 → 모델 이름 → 좌표가 같은 화면 → 주 모니터(창 모드 + "
                                                               "알림). 화면 안에서의 자리는 같은 오프셋으로 옮기고, 해상도가 바뀌어 "
@@ -353,7 +412,23 @@ QWidget* ArrangeScreen::buildLeft() {
   table_->setFrameShape(QFrame::NoFrame);
   table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
   pbox->addWidget(table_);
+  // 빈 상태 — 분리 창이 없다: 원인 + 다음 행동
+  empty_ = new QWidget(panel);
+  empty_->setObjectName(QStringLiteral("S3-02-empty"));
+  auto* ebox = new QHBoxLayout(empty_);
+  ebox->setContentsMargins(m::kSpaceLg, m::kSpaceMd, m::kSpaceLg, m::kSpaceMd);
+  ebox->setSpacing(m::kSpaceMd);
+  ebox->addWidget(mutedLabel(QStringLiteral("분리 창 없음 · 탭을 다른 모니터로 보내면 여기에 나옵니다"), empty_, m::kTextBody), 1);
+  QPushButton* detach = smallButton(QStringLiteral("S3-02-detach"), QStringLiteral("새 창으로 분리"), empty_);
+  detach->setToolTip(ui::kit::tooltipWithKey(QStringLiteral("활성 탭을 새 창으로 분리"), QKeySequence(QStringLiteral("Ctrl+Shift+N"))));
+  connect(detach, &QPushButton::clicked, this, [this] {
+    if (actions_ && ctx_.model) actions_->detachNew(qs(ctx_.model->layout().active_tab));
+  });
+  ebox->addWidget(detach);
+  empty_->hide();
+  pbox->addWidget(empty_);
   box->addWidget(panel);
+  box->addStretch(1);
   return left;
 }
 
@@ -396,13 +471,66 @@ QWidget* ArrangeScreen::buildSide() {
   detail_windows_ = row(3, QStringLiteral("창"), QStringLiteral("S3-01-detail-windows"), false);
   box->addLayout(grid);
 
+  // 역할(S3-05) — 일반 / 알람 모니터 세그먼트. 이 PC(관제석)에 한 대만.
+  auto* role = new QVBoxLayout;
+  role->setContentsMargins(m::kSpaceLg, 0, m::kSpaceLg, m::kSpaceLg);
+  role->setSpacing(m::kSpaceMd);
+  auto* role_head = new QHBoxLayout;
+  role_head->setSpacing(m::kSpaceMd);
+  role_head->addWidget(mutedLabel(QStringLiteral("역할"), side));
+  role_head->addWidget(new ui::HelpButton(
+      QStringLiteral("S3-05 모니터 역할 · 알람 모니터"),
+      QStringLiteral("심각 알람이 오면 알람 화면을 이 모니터에 띄웁니다. 한 대만 지정합니다."),
+      QStringLiteral("알람 화면은 그 모니터의 창(순환 창 포함)을 덮어쓰지 않고 임시 층으로 위에 뜨며, 알람을 처리하면 원래 창으로 "
+                     "돌아갑니다. 지정한 모니터가 연결되지 않았거나 지정이 없으면 주 창 위 팝업으로 띄웁니다. 관제석마다 따로 정합니다"
+                     "(이 PC 의 client.ini)."),
+      side));
+  role_head->addStretch();
+  role->addLayout(role_head);
+  auto* seg = new QWidget(side);
+  seg->setObjectName(QStringLiteral("S3-05-seg"));
+  seg->setAttribute(Qt::WA_StyledBackground);
+  ui::kit::setThemedStyle(seg, QStringLiteral("#S3-05-seg { background: {{bg}}; border: 1px solid {{ln2}}; border-radius: %1px; }"
+                                              " #S3-05-seg QPushButton { border: 0; border-radius: %2px; padding: 0 %3px; "
+                                              "background: transparent; color: {{tx3}}; }"
+                                              " #S3-05-seg QPushButton:hover { color: {{tx}}; }"
+                                              " #S3-05-seg QPushButton:checked { background: {{acb}}; color: {{act}}; font-weight: 600; }")
+                                   .arg(m::kRadiusMd)
+                                   .arg(m::kRadiusSm)
+                                   .arg(m::kSpaceLg));
+  auto* sbox = new QHBoxLayout(seg);
+  sbox->setContentsMargins(m::kSpace2xs, m::kSpace2xs, m::kSpace2xs, m::kSpace2xs);
+  sbox->setSpacing(m::kSpace2xs);
+  const auto segButton = [&](const QString& id, const QString& text) {
+    auto* b = new QPushButton(text, seg);
+    b->setObjectName(id);
+    b->setCheckable(true);
+    b->setFont(ui::uiFont(m::kTextBody));
+    b->setFixedHeight(m::kControlSmall);
+    sbox->addWidget(b, 1);
+    return b;
+  };
+  role_normal_ = segButton(QStringLiteral("S3-05-normal"), QStringLiteral("일반"));
+  role_alarm_ = segButton(QStringLiteral("S3-05-alarm"), QStringLiteral("알람 모니터"));
+  role_alarm_->setToolTip(QStringLiteral("심각 알람을 이 모니터에 띄운다(이 PC 에 한 대)"));
+  connect(role_normal_, &QPushButton::clicked, this, [this] { setAlarmRole(false); });
+  connect(role_alarm_, &QPushButton::clicked, this, [this] { setAlarmRole(true); });
+  role->addWidget(seg);
+  role_fallback_ = new QLabel(QStringLiteral("⚠ 연결 안 됨 · 지금은 주 창 팝업으로 뜸"), side);
+  role_fallback_->setObjectName(QStringLiteral("S3-05-fallback"));
+  role_fallback_->setFont(ui::uiFont(m::kTextSm));
+  ui::kit::setThemedStyle(role_fallback_, QStringLiteral("QLabel { color: {{evt}}; }"));
+  role_fallback_->hide();
+  role->addWidget(role_fallback_);
+  box->addLayout(role);
+
   // 탭 메뉴 — 활성 탭에 대한 탭 오른쪽 클릭 메뉴와 같은 동작
   menu_title_ = mutedLabel({}, side);
   menu_title_->setObjectName(QStringLiteral("S3-03-tab"));
   box->addWidget(panelHead(QStringLiteral("S3-03-head"), QStringLiteral("탭 메뉴"), menu_title_,
-                           new ui::HelpButton(QStringLiteral("탭 오른쪽 클릭"),
+                           new ui::HelpButton(QStringLiteral("S3-03 탭 오른쪽 클릭"),
                                               QStringLiteral("탭 바에서 탭을 오른쪽 클릭하면 나오는 메뉴입니다. 여기서는 활성 탭에 씁니다."),
-                                              QStringLiteral("새 창으로 분리 Ctrl+Shift+N · 다음/이전 모니터로 분리 Ctrl+Shift+→ / ← · 이름 "
+                                              QStringLiteral("새 창으로 분리 Ctrl+Shift+N · 다음/이전 모니터로 보내기 Ctrl+Shift+→ / ← · 이름 "
                                                              "바꾸기 F2. 보낸 뒤 전체 화면을 켜 두면 보낸 창이 바로 전체 화면이 됩니다. "
                                                              "연결되지 않은 모니터는 흐리게 보이고 고를 수 없습니다.")),
                            side, true));
@@ -543,6 +671,17 @@ void ArrangeScreen::selectMonitor(int number) {
   refreshDetail();
 }
 
+void ArrangeScreen::setAlarmRole(bool alarm) {
+  const int number = map_->selected();
+  if (actions_ && number >= 1 && number <= static_cast<int>(items_.size())) {
+    if (alarm)
+      actions_->setAlarmMonitor(items_[number - 1].ref);  // 앞 지정은 풀린다(한 대만)
+    else if (alarm_number_ == number)
+      actions_->setAlarmMonitor(std::nullopt);
+  }
+  refreshRole();  // 바뀌지 않았어도 세그먼트를 지금 값으로(눌러 꺼진 체크를 되돌린다)
+}
+
 void ArrangeScreen::setIdentify(bool on) {
   if (identify_->isChecked() != on) return identify_->setChecked(on);  // toggled 가 다시 부른다
   map_->setIdentify(on);
@@ -600,7 +739,9 @@ void ArrangeScreen::refresh() {
   }
   wins.erase(std::remove_if(wins.begin(), wins.end(), [](const monitors::WindowState& w) { return w.spec.kind != "tab"; }),
              wins.end());
-  items_ = monitorItems(now, prim, wins);
+  const std::optional<monitors::ScreenRef> alarm = actions_ ? actions_->alarmMonitor() : std::nullopt;
+  items_ = monitorItems(now, prim, wins, alarm ? std::vector<monitors::ScreenRef>{*alarm} : std::vector<monitors::ScreenRef>{});
+  alarm_number_ = alarm ? monitorNumber(*alarm, now, prim, items_) : 0;
   const auto itemOfScreen = [&](int screen) -> int {
     for (size_t i = 0; i < items_.size(); ++i)
       if (items_[i].screen == screen) return static_cast<int>(i);
@@ -610,8 +751,16 @@ void ArrangeScreen::refresh() {
   // 배치도 상자 · 오른쪽 "창" 줄
   std::vector<BoxInfo> boxes;
   std::vector<QStringList> texts(items_.size());
-  for (const MonitorItem& it : items_) boxes.push_back({it, monitorName(it), {}});
+  for (const MonitorItem& it : items_) boxes.push_back({it, monitorName(it), {}, it.number == alarm_number_});
   const QString active = ctx_.model ? qs(ctx_.model->layout().active_tab) : QString();
+  // 활성 탭이 지금 떠 있는 모니터 — 분리돼 있으면 그 창의 화면, 아니면 메인 창 화면
+  menu_current_ = 0;
+  {
+    int screen = mainScreen();
+    for (const monitors::WindowState& w : wins)
+      if (w.open && qs(w.spec.tab) == active) screen = w.screen >= 0 ? w.screen : prim;
+    if (int i = itemOfScreen(screen); i >= 0) menu_current_ = items_[i].number;
+  }
   if (int i = itemOfScreen(mainScreen()); i >= 0) {
     boxes[i].chips.push_back({{}, active, QStringLiteral("메인 · ") + tabName(ss(active)), false});
     texts[i] << QStringLiteral("메인");
@@ -646,6 +795,10 @@ void ArrangeScreen::refresh() {
   monitors_chip_->setText(QStringLiteral("모니터 %1/%2 연결").arg(connected).arg(items_.size()));
   windows_chip_->setText(QStringLiteral("창 %1").arg(open + 1));  // 메인 창 포함
   forget_->setEnabled(!wins.empty());
+  forget_->setToolTip(wins.empty() ? QStringLiteral("지울 기억이 없음 — 분리 창이 없습니다")
+                                   : QStringLiteral("창마다 기억한 모니터를 지운다(확인을 거친다)"));
+  empty_->setVisible(wins.empty());
+  setProperty("screenState", items_.empty() ? QStringLiteral("error") : wins.empty() ? QStringLiteral("empty") : QStringLiteral("ready"));
 
   // 창 목록 — 메인 + 분리 창(창 순서 = 복원 순서)
   rows_->removeRows(0, rows_->rowCount());
@@ -679,6 +832,7 @@ void ArrangeScreen::refresh() {
     const layout::Tab* t = ctx_.model ? ctx_.model->tab(qs(w.spec.tab)) : nullptr;
     QString content = QStringLiteral("탭 ") + tabName(w.spec.tab);
     if (t) content += QStringLiteral(" · %1×%2").arg(t->grid.rows).arg(t->grid.cols);
+    if (t && t->in_rotation && ctx_.model->layout().rotation_enabled) content += QStringLiteral(" · 순환");
     const int remembered = rememberedNumber(w.spec, now, prim, items_);
     const ResultText result = resultText(w, now, prim);
     results << result.text;
@@ -713,6 +867,7 @@ void ArrangeScreen::refreshDetail() {
     detail_title_->setText(QStringLiteral("모니터"));
     detail_name_->clear();
     for (QLabel* l : {detail_state_, detail_serial_, detail_res_, detail_windows_}) l->clear();
+    refreshRole();
     return;
   }
   const MonitorItem& it = items_[number - 1];
@@ -725,6 +880,19 @@ void ArrangeScreen::refreshDetail() {
   detail_serial_->setText(it.ref.serial.empty() ? QStringLiteral("—") : qs(it.ref.serial));
   detail_res_->setText(resolutionText(it));
   detail_windows_->setText(box_windows_[number - 1]);
+  refreshRole();
+}
+
+void ArrangeScreen::refreshRole() {
+  const int number = map_->selected();
+  const bool known = number >= 1 && number <= static_cast<int>(items_.size());
+  const bool alarm = known && number == alarm_number_;
+  role_normal_->setEnabled(known && actions_);
+  role_alarm_->setEnabled(known && actions_);
+  role_normal_->setChecked(known && !alarm);
+  role_alarm_->setChecked(alarm);
+  // 지정한 모니터가 지금 연결돼 있지 않으면 알람은 주 창 팝업으로 뜬다
+  role_fallback_->setVisible(alarm && !items_[number - 1].connected());
 }
 
 void ArrangeScreen::refreshMenu() {
@@ -734,12 +902,27 @@ void ArrangeScreen::refreshMenu() {
   rotation_->setText(t && !t->in_rotation ? QStringLiteral("순환에 넣기") : QStringLiteral("순환에서 빼기"));
   for (QPushButton* b : send_buttons_) delete b;
   send_buttons_.clear();
+  // 다음 모니터 = 지금 모니터 다음 번호의 연결된 모니터(목록 순환) — Ctrl+Shift+→ 가 보내는 곳
+  int next = 0;
+  for (int k = 1; k < static_cast<int>(items_.size()) + 1 && !next; ++k) {
+    const MonitorItem& it = items_[(std::max(menu_current_, 1) - 1 + k) % items_.size()];
+    if (it.connected() && it.number != menu_current_) next = it.number;
+  }
   for (const MonitorItem& it : items_) {
+    if (it.number == menu_current_) continue;  // 탭이 이미 있는 모니터는 메뉴에 없다(캔버스)
     QLabel* note = nullptr;
     QPushButton* b = menuItem(QStringLiteral("S3-03-send-%1").arg(it.number), QStringLiteral("모니터 %1 로 보내기").arg(it.number),
                               send_box_->parentWidget(), &note);
     note->setText(it.connected() ? monitorName(it) : QStringLiteral("연결 안 됨"));
     b->setEnabled(it.connected() && t);
+    if (!it.connected())
+      b->setToolTip(QStringLiteral("모니터 %1 연결 안 됨 — 연결되면 보낼 수 있습니다").arg(it.number));
+    else if (!t)
+      b->setToolTip(QStringLiteral("보낼 탭이 없음"));
+    else if (it.number == next)
+      b->setToolTip(ui::kit::tooltipWithKey(QStringLiteral("다음 모니터로"), QKeySequence(QStringLiteral("Ctrl+Shift+Right"))));
+    else
+      b->setToolTip(QStringLiteral("모니터 %1 로 보내기").arg(it.number));
     const int number = it.number;
     connect(b, &QPushButton::clicked, this, [this, number, active] {
       if (actions_) actions_->send(active, number);
@@ -754,11 +937,7 @@ void ArrangeScreen::refreshMenu() {
 }
 
 void ArrangeScreen::refreshSave() {
-  if (!ctx_.sync) {
-    save_->clear();
-    return;
-  }
-  const bool pending = ctx_.sync->dirty();
+  const bool pending = ctx_.sync && ctx_.sync->dirty();
   QString text;
   bool warn = false;
   if (pending && save_warn_) {
@@ -768,11 +947,16 @@ void ArrangeScreen::refreshSave() {
     text = QStringLiteral("저장 중…");
   } else if (forgot_) {
     text = QStringLiteral("✓ 기억 지움 · 다음 실행부터");
+  } else if (!ctx_.sync) {
+    text.clear();  // 서버 저장이 없는 구성(시험 · 오프라인 도구)
+  } else if (merged_) {
+    text = QStringLiteral("✓ 다른 PC 의 변경을 합침") + (saved_at_.isEmpty() ? QString() : QLatin1Char(' ') + saved_at_);
   } else {
     text = QStringLiteral("✓ 서버에 저장됨") + (saved_at_.isEmpty() ? QString() : QLatin1Char(' ') + saved_at_);
   }
   save_->setText(text);
   save_->setProperty("warn", warn);
+  save_retry_->setVisible(warn);
   ui::kit::setThemedStyle(save_, warn ? QStringLiteral("QLabel { color: {{evt}}; font-weight: 600; }")
                                       : QStringLiteral("QLabel { color: {{tx3}}; }"));
 }
