@@ -1,14 +1,21 @@
 // 제품 무결성 매니페스트(PRD R21.8 · 작업 목록 O6): exe · dll · 리소스 1바이트 변조 · 서명 변조 → 실패,
 // 개발 키 서명은 strict 판정이 거부. 서명은 실제 도구(nvr-sign)로 만든다.
+// 검사 범위(R21.8): own 변조 → 두 구성 모두 Refuse, lgpl 변조 → 인증 구성 Refuse · 일반 구성 Modified.
 #include <gtest/gtest.h>
+#include <openssl/bn.h>
+#include <openssl/ec.h>
+#include <openssl/evp.h>
 
 #include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <memory>
 #include <string>
 
 #include <kcrypto/kcrypto.h>
+#include <nlohmann/json.hpp>
 #include <nvrcore/encoding.h>
 #include <nvrintegrity/integrity_service.h>
 
@@ -216,4 +223,255 @@ TEST_F(IntegrityTest, ChannelAndVersionMustMatch) {
 TEST_F(IntegrityTest, SignToolRefusesReleaseKeyInsideRepository) {
   EXPECT_NE(runSign("--dir " + q(dir_) + " --key " + q(NVR_DEV_SIGNING_KEY) + " --channel release"), 0);
   EXPECT_FALSE(fs::exists(dir_ / kManifestFile));
+}
+
+// --- 검사 범위(own · lgpl)와 판정(R21.8 검사 범위 표) ---
+
+namespace {
+
+// LGPL 자리의 파일 — 실제 DLL 을 기본 lgpl 규칙에 걸리는 이름(FFmpeg 이름 · plugins/ 아래)으로 복사해 둔다.
+const char* const kLgplDll = "bin/avutil-60.dll";
+const char* const kLgplPlugin = "bin/plugins/platforms/qwindows.dll";
+
+const FileIssue* findIssue(const Report& r, const std::string& path) {
+  for (const auto& i : r.issues)
+    if (i.path == path) return &i;
+  return nullptr;
+}
+
+std::string readText(const fs::path& p) {
+  std::ifstream in(p, std::ios::binary);
+  return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+// 개발 키(PKCS#8 DER hex)로 body 를 nvr-sign 과 같은 방식(SHA-256 → ECDSA P-256 r || s)으로 서명해 설치 폴더에 쓴다.
+// nvr-sign 은 format 2 만 만들므로 format 1 매니페스트는 시험이 직접 서명한다.
+void writeDevSigned(const fs::path& dir, const std::string& body) {
+  std::string hex = readText(NVR_DEV_SIGNING_KEY);
+  hex.erase(hex.find_last_not_of(" \t\r\n") + 1);
+  const auto der = nvr::hexDecode(hex);
+  ASSERT_TRUE(der);
+  const unsigned char* p = der->data();
+  std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> pkey(d2i_AutoPrivateKey(nullptr, &p, static_cast<long>(der->size())),
+                                                           EVP_PKEY_free);
+  ASSERT_TRUE(pkey);
+  uint8_t digest[32];
+  ASSERT_EQ(EVP_Digest(body.data(), body.size(), digest, nullptr, EVP_sha256(), nullptr), 1);
+  std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)> ctx(EVP_PKEY_CTX_new(pkey.get(), nullptr), EVP_PKEY_CTX_free);
+  std::vector<unsigned char> sigDer(EVP_PKEY_get_size(pkey.get()));
+  size_t sigLen = sigDer.size();
+  ASSERT_TRUE(ctx && EVP_PKEY_sign_init(ctx.get()) == 1 && EVP_PKEY_CTX_set_signature_md(ctx.get(), EVP_sha256()) == 1 &&
+              EVP_PKEY_sign(ctx.get(), sigDer.data(), &sigLen, digest, sizeof(digest)) == 1);
+  const unsigned char* sp = sigDer.data();
+  std::unique_ptr<ECDSA_SIG, decltype(&ECDSA_SIG_free)> sig(d2i_ECDSA_SIG(nullptr, &sp, static_cast<long>(sigLen)),
+                                                            ECDSA_SIG_free);
+  uint8_t raw[64];
+  ASSERT_TRUE(sig && BN_bn2binpad(ECDSA_SIG_get0_r(sig.get()), raw, 32) == 32 &&
+              BN_bn2binpad(ECDSA_SIG_get0_s(sig.get()), raw + 32, 32) == 32);
+  std::ofstream(dir / kManifestFile, std::ios::binary) << body;
+  std::ofstream(dir / kSignatureFile, std::ios::binary).write(reinterpret_cast<const char*>(raw), sizeof(raw));
+}
+
+class ScopeTest : public IntegrityTest {
+ protected:
+  void SetUp() override {
+    IntegrityTest::SetUp();
+    for (const char* rel : {kLgplDll, kLgplPlugin}) {
+      fs::create_directories((dir_ / rel).parent_path());
+      fs::copy_file(NVR_TEST_DLL_FILE, dir_ / rel);
+    }
+  }
+  // 매니페스트에 적힌 scope 를 그대로 읽는다(서명 도구의 분류 확인용).
+  std::string scopeOf(const std::string& rel) {
+    const auto j = nlohmann::json::parse(readText(dir_ / kManifestFile));
+    for (const auto& f : j.at("files"))
+      if (f.at("path") == rel) return f.at("scope").get<std::string>();
+    return "(없음)";
+  }
+  void flipMiddle(const std::string& rel) { flipByte(dir_ / rel, static_cast<std::streamoff>(fs::file_size(dir_ / rel) / 2)); }
+
+  const IntegrityService svc_{Mode::Dev};
+};
+
+}  // namespace
+
+TEST_F(ScopeTest, DefaultRulesClassifyLgplAndOwn) {
+  signDev();
+  const auto j = nlohmann::json::parse(readText(dir_ / kManifestFile));
+  EXPECT_EQ(j.at("format"), 2);
+  EXPECT_EQ(scopeOf(kLgplDll), "lgpl");
+  EXPECT_EQ(scopeOf(kLgplPlugin), "lgpl");
+  for (const char* rel : {kExe, kDll, kResource}) EXPECT_EQ(scopeOf(rel), "own") << rel;
+
+  const auto r = svc_.verifyInstall(dir_);
+  EXPECT_TRUE(r.ok) << joined(r);
+  EXPECT_TRUE(r.signature_ok);
+  EXPECT_TRUE(r.ownIntact());
+  EXPECT_FALSE(r.lgplModified());
+  EXPECT_EQ(r.channel, "dev");
+  EXPECT_EQ(r.key_id, keyId(devKey().pub));
+  EXPECT_FALSE(r.product_version.empty());
+  EXPECT_EQ(judge(r, Profile::Standard), Verdict::Pass);
+  EXPECT_EQ(judge(r, Profile::Certified), Verdict::Pass);
+}
+
+// own(실제 exe · dll · 리소스) 1바이트 변조 → 두 구성 모두 시동 거부.
+TEST_F(ScopeTest, OwnTamperRefusesInBothProfiles) {
+  signDev();
+  for (const char* rel : {kExe, kDll, kResource}) {
+    flipMiddle(rel);
+    const auto r = svc_.verifyInstall(dir_);
+    ASSERT_EQ(r.issues.size(), 1u) << joined(r);
+    EXPECT_EQ(r.issues[0].path, rel);
+    EXPECT_EQ(r.issues[0].scope, Scope::Own);
+    EXPECT_EQ(r.issues[0].kind, "modified");
+    EXPECT_TRUE(r.signature_ok);
+    EXPECT_FALSE(r.ownIntact());
+    EXPECT_EQ(judge(r, Profile::Standard), Verdict::Refuse) << rel;
+    EXPECT_EQ(judge(r, Profile::Certified), Verdict::Refuse) << rel;
+    flipMiddle(rel);
+  }
+  EXPECT_EQ(judge(svc_.verifyInstall(dir_), Profile::Certified), Verdict::Pass);
+}
+
+// lgpl(FFmpeg 이름의 dll · plugins/ 아래 파일) 1바이트 변조 → 인증 구성 거부 · 일반 구성 Modified, 두 해시를 남긴다.
+TEST_F(ScopeTest, LgplTamperIsModifiedInStandardRefusedInCertified) {
+  signDev();
+  for (const char* rel : {kLgplDll, kLgplPlugin}) {
+    flipMiddle(rel);
+    const auto r = svc_.verifyInstall(dir_);
+    EXPECT_FALSE(r.ok);
+    ASSERT_EQ(r.issues.size(), 1u) << joined(r);
+    const FileIssue& i = r.issues[0];
+    EXPECT_EQ(i.path, rel);
+    EXPECT_EQ(i.scope, Scope::Lgpl);
+    EXPECT_EQ(i.kind, "modified");
+    EXPECT_EQ(i.expected_sha256.size(), 64u);
+    EXPECT_EQ(i.actual_sha256.size(), 64u);
+    EXPECT_NE(i.expected_sha256, i.actual_sha256);
+    EXPECT_TRUE(mentions(r, std::string(rel) + ": SHA-256 이 다르다")) << joined(r);
+    EXPECT_TRUE(r.ownIntact());
+    EXPECT_TRUE(r.lgplModified());
+    EXPECT_EQ(judge(r, Profile::Standard), Verdict::Modified) << rel;
+    EXPECT_EQ(judge(r, Profile::Certified), Verdict::Refuse) << rel;
+    flipMiddle(rel);
+  }
+}
+
+// 심어 둔 새 dll 은 LGPL 처럼 보이는 이름이어도 Own unexpected → 거부.
+TEST_F(ScopeTest, PlantedDllIsOwnUnexpected) {
+  signDev();
+  fs::copy_file(NVR_TEST_DLL_FILE, dir_ / "bin/avcodec-62.dll");
+  const auto r = svc_.verifyInstall(dir_);
+  const FileIssue* i = findIssue(r, "bin/avcodec-62.dll");
+  ASSERT_NE(i, nullptr) << joined(r);
+  EXPECT_EQ(i->scope, Scope::Own);
+  EXPECT_EQ(i->kind, "unexpected");
+  EXPECT_TRUE(i->expected_sha256.empty());
+  EXPECT_EQ(i->actual_sha256.size(), 64u);
+  EXPECT_EQ(judge(r, Profile::Standard), Verdict::Refuse);
+  EXPECT_EQ(judge(r, Profile::Certified), Verdict::Refuse);
+}
+
+TEST_F(ScopeTest, LgplDeletedIsLgplMissing) {
+  signDev();
+  fs::remove(dir_ / kLgplDll);
+  const auto r = svc_.verifyInstall(dir_);
+  ASSERT_EQ(r.issues.size(), 1u) << joined(r);
+  EXPECT_EQ(r.issues[0].path, kLgplDll);
+  EXPECT_EQ(r.issues[0].scope, Scope::Lgpl);
+  EXPECT_EQ(r.issues[0].kind, "missing");
+  EXPECT_EQ(r.issues[0].expected_sha256.size(), 64u);
+  EXPECT_TRUE(r.issues[0].actual_sha256.empty());
+  EXPECT_EQ(judge(r, Profile::Standard), Verdict::Modified);
+  EXPECT_EQ(judge(r, Profile::Certified), Verdict::Refuse);
+}
+
+// format 1(scope 없음) 매니페스트도 받고, 모든 파일을 own 으로 본다.
+TEST_F(ScopeTest, Format1ManifestIsAllOwn) {
+  signDev();
+  auto j = nlohmann::json::parse(readText(dir_ / kManifestFile));
+  j["format"] = 1;
+  for (auto& f : j["files"]) f.erase("scope");
+  writeDevSigned(dir_, j.dump(2) + "\n");
+
+  auto r = svc_.verifyInstall(dir_);
+  EXPECT_TRUE(r.ok) << joined(r);
+  flipMiddle(kLgplDll);
+  r = svc_.verifyInstall(dir_);
+  ASSERT_EQ(r.issues.size(), 1u) << joined(r);
+  EXPECT_EQ(r.issues[0].scope, Scope::Own);
+  EXPECT_EQ(judge(r, Profile::Standard), Verdict::Refuse);
+
+  // 모르는 format · format 2 인데 scope 가 틀린 매니페스트는 서명이 맞아도 받지 않는다.
+  flipMiddle(kLgplDll);
+  j["format"] = 3;
+  writeDevSigned(dir_, j.dump(2) + "\n");
+  r = svc_.verifyInstall(dir_);
+  EXPECT_FALSE(r.signature_ok);
+  EXPECT_TRUE(mentions(r, "format(3)")) << joined(r);
+  j["format"] = 2;
+  for (auto& f : j["files"]) f["scope"] = "LGPL";
+  writeDevSigned(dir_, j.dump(2) + "\n");
+  r = svc_.verifyInstall(dir_);
+  EXPECT_FALSE(r.signature_ok);
+  EXPECT_TRUE(mentions(r, "모르는 검사 범위(LGPL)")) << joined(r);
+}
+
+// --lgpl 은 규칙을 더하고('/' 가 있으면 경로, 없으면 이름 · 대소문자 무시), --no-default-lgpl 은 기본 규칙을 끈다.
+TEST_F(ScopeTest, LgplOptionAndNoDefault) {
+  ASSERT_EQ(runSign("--dir " + q(dir_) + " --key " + q(NVR_DEV_SIGNING_KEY) +
+                    " --channel dev --lgpl \"SHARE/defaults/*.json\" --lgpl NVR-SERVER.EXE"),
+            0);
+  EXPECT_EQ(scopeOf(kResource), "lgpl");
+  EXPECT_EQ(scopeOf(kExe), "lgpl");
+  EXPECT_EQ(scopeOf(kDll), "own");
+  EXPECT_EQ(scopeOf(kLgplDll), "lgpl");
+  flipMiddle(kResource);
+  auto r = svc_.verifyInstall(dir_);
+  ASSERT_EQ(r.issues.size(), 1u) << joined(r);
+  EXPECT_EQ(r.issues[0].scope, Scope::Lgpl);
+  EXPECT_EQ(judge(r, Profile::Standard), Verdict::Modified);
+  flipMiddle(kResource);
+
+  ASSERT_EQ(runSign("--dir " + q(dir_) + " --key " + q(NVR_DEV_SIGNING_KEY) + " --no-default-lgpl --channel dev"), 0);
+  EXPECT_EQ(scopeOf(kLgplDll), "own");
+  EXPECT_EQ(scopeOf(kLgplPlugin), "own");
+  flipMiddle(kLgplDll);
+  r = svc_.verifyInstall(dir_);
+  ASSERT_EQ(r.issues.size(), 1u) << joined(r);
+  EXPECT_EQ(r.issues[0].scope, Scope::Own);
+  EXPECT_EQ(judge(r, Profile::Standard), Verdict::Refuse);
+  flipMiddle(kLgplDll);
+
+  ASSERT_EQ(runSign("--dir " + q(dir_) + " --key " + q(NVR_DEV_SIGNING_KEY) + " --channel dev --no-default-lgpl --lgpl \"avutil*\""),
+            0);
+  EXPECT_EQ(scopeOf(kLgplDll), "lgpl");
+  EXPECT_EQ(scopeOf(kLgplPlugin), "own");
+  // 값 없는 --lgpl 은 사용법 오류.
+  EXPECT_NE(runSign("--dir " + q(dir_) + " --key " + q(NVR_DEV_SIGNING_KEY) + " --channel dev --lgpl"), 0);
+}
+
+// 내장 키 + Mode::Strict 서비스는 개발 키(dev 채널) 매니페스트를 서명 단계에서 거부한다 — 파일 검사도 하지 않는다.
+TEST_F(ScopeTest, StrictServiceRejectsDevChannel) {
+  signDev();
+  flipMiddle(kLgplDll);
+  const auto r = IntegrityService(Mode::Strict).verifyInstall(dir_);
+  EXPECT_FALSE(r.ok);
+  EXPECT_FALSE(r.signature_ok);
+  EXPECT_TRUE(r.issues.empty());
+  EXPECT_TRUE(mentions(r, "개발 키로 서명한 매니페스트")) << joined(r);
+  EXPECT_FALSE(r.ownIntact());
+  EXPECT_EQ(judge(r, Profile::Standard), Verdict::Refuse);
+  EXPECT_EQ(judge(r, Profile::Certified), Verdict::Refuse);
+}
+
+TEST(ProfileTest, ParseAndName) {
+  EXPECT_EQ(parseProfile("standard"), Profile::Standard);
+  EXPECT_EQ(parseProfile("certified"), Profile::Certified);
+  for (const char* bad : {"", "Standard", "CERTIFIED", "certified ", " standard", "strict", "modified", "standard\n"})
+    EXPECT_FALSE(parseProfile(bad).has_value()) << "'" << bad << "'";
+  for (Profile p : {Profile::Standard, Profile::Certified}) EXPECT_EQ(parseProfile(profileName(p)), p);
+  EXPECT_EQ(profileName(Profile::Standard), "standard");
+  EXPECT_EQ(profileName(Profile::Certified), "certified");
 }

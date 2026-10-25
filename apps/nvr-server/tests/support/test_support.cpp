@@ -6,7 +6,6 @@
 #include <cstdlib>
 #include <fstream>
 #include <mutex>
-#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -16,6 +15,7 @@
 
 #include "nvrcore/encoding.h"
 #include "nvrcore/uuid.h"
+#include "support/port_slot.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -124,20 +124,12 @@ fs::path ffmpegExe() {
 
 // ---------------------------------------------------------------- 포트 · 임시 폴더
 
-uint16_t allocatePort() {
-  static std::mutex mu;
-  static std::set<uint16_t> given;
-  asio::io_context io;
-  for (int attempt = 0; attempt < 200; ++attempt) {
-    asio::ip::tcp::acceptor a(io);
-    a.open(asio::ip::tcp::v4());
-    a.bind({asio::ip::make_address_v4("127.0.0.1"), 0});
-    uint16_t port = a.local_endpoint().port();
-    a.close();
-    std::lock_guard lk(mu);
-    if (given.insert(port).second) return port;
-  }
-  throw std::runtime_error("빈 포트를 얻지 못했다");
+uint16_t allocatePort() { return slots::processAllocator().take(1); }
+
+uint16_t allocateRtpPortPair() {
+  // 블록 안 다음 포트가 홀수일 수 있어 연속 셋을 받아 그 안의 짝수 시작 짝을 쓴다(남는 하나는 버린다).
+  const uint16_t first = slots::processAllocator().take(3);
+  return static_cast<uint16_t>(first + (first & 1u));
 }
 
 TempDir::TempDir() : path_(fs::temp_directory_path() / ("nvr-test-" + nvr::Uuid::generate().str())) {
@@ -285,13 +277,14 @@ constexpr int kStartAttempts = 3;
 TestCamera::TestCamera(TestCameraOptions opts) : opts_(std::move(opts)) {
   ffmpeg_ = ffmpegExe();
   encoder_ = pickEncoder(opts_.codec);
-  // allocatePort 와 mediamtx 의 바인드 사이에 다른 프로세스가 포트를 가져갈 수 있고, 부하로 게시자가 끊길 수도 있어
-  // 실패하면 새 포트로 서버부터 다시 띄운다.
+  // 슬롯 블록 포트라 다른 시험은 같은 포트를 받지 않지만 슬롯 규칙 밖 프로그램이 그새 가져갈 수 있고, 부하로 게시자가
+  // 끊길 수도 있어 실패하면 새 포트로 서버부터 다시 띄운다.
   std::string why;
   for (int attempt = 1; attempt <= kStartAttempts; ++attempt) {
     publishers_.clear();
     server_.reset();
     port_ = allocatePort();
+    rtp_port_ = allocateRtpPortPair();
     why += "\n[시도 " + std::to_string(attempt) + " · 포트 " + std::to_string(port_) + "] ";
     if (!startServer()) {
       why += "mediamtx 를 띄우지 못했다: " + tail(readFile(dir_.path() / ("mediamtx-" + std::to_string(port_) + ".log")));
@@ -316,6 +309,7 @@ std::string TestCamera::subUrl() const { return "rtsp://127.0.0.1:" + std::to_st
 bool TestCamera::startServer() {
   // 설치된 mediamtx(v1.21) 기본 yml 의 키만 쓴다. 다른 시험 · 다른 mediamtx 와 부딪치지 않게
   // RTSP(TCP 전용 — RTP/RTCP UDP 포트를 열지 않는다)만 할당 포트로 켜고 나머지 서버는 모두 끈다.
+  // 쓰지 않는 rtpAddress · rtcpAddress 도 기본값(:8000 · :8001)으로 두지 않고 슬롯 블록 포트로 적는다.
   std::ostringstream y;
   y << "logLevel: info\n"
        "logDestinations: [stdout]\n"
@@ -332,7 +326,7 @@ bool TestCamera::startServer() {
        "rtspTransports: [tcp]\n"
        "rtspEncryption: \"no\"\n"
        "rtspAddress: 127.0.0.1:"
-    << port_
+    << port_ << "\nrtpAddress: 127.0.0.1:" << rtp_port_ << "\nrtcpAddress: 127.0.0.1:" << rtp_port_ + 1
     << "\n"
        "rtspAuthMethods: [basic, digest]\n"
        "authMethod: internal\n"

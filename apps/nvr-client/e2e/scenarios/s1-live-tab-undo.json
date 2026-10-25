@@ -1,6 +1,7 @@
 {
   "name": "s1-live-tab-undo",
   "description": "탭 바(S1-09): 새 탭 → 닫기 → 토스트 '…닫힘 · 되돌리기'(10초) → 되돌리기로 같은 탭이 돌아옴 → 다시 닫아 데모 레이아웃을 남긴다",
+  "needs_focus": true,
   "steps": [
     { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
     { "cmd": "type", "objectName": "loginUser", "text": "${user}" },

@@ -38,7 +38,8 @@ bool dropSdp(json& cache) {
 
 }  // namespace
 
-OnvifManager::OnvifManager(db::Database& db, ISecretBox* secrets) : db_(db), secrets_(secrets) {}
+OnvifManager::OnvifManager(db::Database& db, ISecretBox* secrets, DiscoveryOptions discovery)
+    : db_(db), secrets_(secrets), discovery_(std::move(discovery)) {}
 
 OnvifManager::~OnvifManager() {
   std::map<std::string, std::jthread> workers;
@@ -197,7 +198,7 @@ void OnvifManager::startupCheck() {
 json OnvifManager::discover(int timeout_ms) {
   auto cams = db::CameraRepo(db_).list();
   json out = json::array();
-  for (const auto& d : onvif::discover(timeout_ms)) {
+  for (const auto& d : onvif::discover(timeout_ms, discovery_)) {
     json j = d;
     std::string cam_id;
     for (const auto& c : cams)
