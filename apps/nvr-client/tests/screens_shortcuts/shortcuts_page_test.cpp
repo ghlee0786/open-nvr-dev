@@ -1,7 +1,10 @@
-// S15 단축키 화면 시험(offscreen) — 표(모든 동작 · 위계 경로) · 키 칸 → 바꾸기 띠 · 키 누르기 · 고르기 · Esc · 충돌 띠 · [바꾸기]
-// · 저장 꺼짐 · 범위 필터 · 기본값 확인 띠 · 되돌리기 토스트 · 저장(레지스트리 · 화면 구성 · LayoutSync 저장됨 · 실패 띠 · 다시 시도
-// · 버리기) · 명령 팔레트 미리보기(가짜 REST · 예시 · 화살표 · Enter → 의도 · 동작 실행 · 결과 없음) · 인쇄용 요약 · 설치(F1)
-// · 와이어프레임 대조용 1440×900 그림(data/e2e/s15/shortcuts.png).
+// S15 단축키 화면 시험(offscreen) — 와이어프레임 DCLogic 핸들러마다 상태 전환을 확인한다.
+//   k.edit(키 칸 → 바꾸기 띠 · 행 sel) · 키 누르기(하나짜리 · 숫자 묶음 · 방향 묶음은 고르기만) · op.pick(고르기 · 대안 키)
+//   · stopEdit([닫기] · Esc) · cf.fix([바꾸기] → 더 깊은 쪽) · 저장 꺼짐 + 툴팁 · sb.pick(범위 필터) · askReset / cancelReset
+//   / doReset(2차 확인 띠 · 되돌리기 토스트) · save(레지스트리 · 화면 구성 · LayoutSync 저장됨 · 실패 띠 · 다시 시도 · 버리기)
+//   · 서버 전환 중 잠금 · qq.pick(예시) · 팔레트 화살표 · Enter → 의도 · 동작 실행 · 화면 진입 · 범위 밖 흐림 · 결과 없음
+//   · 불러오는 중 자리표시 · 카메라 목록 오류 + 다시 시도 · 인쇄용 요약 · 테마 · 설치(F1)
+//   · 와이어프레임 대조용 1440×900 그림(data/e2e/s15/shortcuts.png).
 #include <QAction>
 #include <QApplication>
 #include <QDialog>
@@ -22,6 +25,7 @@
 #include "layout/layout_model.h"
 #include "layout/layout_sync.h"
 #include "net/rest_client.h"
+#include "net/session_manager.h"
 #include "screens/installers.h"
 #include "screens/screen_host.h"
 #include "screens/shortcuts/palette_preview.h"
@@ -165,29 +169,77 @@ TEST_F(ShortcutsPageTest, TableListsEveryActionWithScopePath) {
   EXPECT_EQ(p->objectName(), QStringLiteral("S15"));
   EXPECT_EQ(find<ui::kit::ScreenState>(p.get(), QStringLiteral("S15-state"))->state(), ui::kit::ScreenState::State::Ready);
   auto* table = find<QTableWidget>(p.get(), QStringLiteral("S15-02-table"));
-  EXPECT_EQ(table->rowCount(), registry_.all().size());
-  EXPECT_EQ(p->rowIds().size(), registry_.all().size());
-  EXPECT_EQ(text(p.get(), QStringLiteral("S15-02-count")), QStringLiteral("동작 %1 · 바꾼 키 0").arg(registry_.all().size()));
+  // 표의 한 줄 = 와이어프레임 defs 한 줄(묶음). 모든 동작이 어느 줄엔가 든다.
+  const qsizetype n = p->entries().size();
+  EXPECT_LT(n, registry_.all().size());
+  EXPECT_EQ(table->rowCount(), n);
+  EXPECT_EQ(p->rowIds().size(), n);
+  for (const actions::ActionDef& d : registry_.all()) EXPECT_FALSE(p->entryOf(d.id).isEmpty()) << d.id.toStdString();
+  EXPECT_EQ(text(p.get(), QStringLiteral("S15-02-count")), QStringLiteral("동작 %1 · 바꾼 키 0").arg(n));
   // 위계 순서: 전역 → 라이브 → 그리드 → PTZ → 재생 → 알람
   EXPECT_EQ(p->rowIds().front(), QStringLiteral("app.palette"));
   const qsizetype live = p->rowIds().indexOf(QStringLiteral("live.snapshot")), grid = p->rowIds().indexOf(QStringLiteral("tab.new"));
   EXPECT_LT(live, grid);
-  const int ptz_row = int(p->rowIds().indexOf(QStringLiteral("ptz.up")));
+  const int ptz_row = int(p->rowIds().indexOf(QStringLiteral("ptz.move")));
   EXPECT_EQ(table->item(ptz_row, 0)->text(), QStringLiteral("라이브 › 그리드 › PTZ"));
-  EXPECT_EQ(table->item(ptz_row, 3)->text(), QStringLiteral("ptz.up"));
-  EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S15-02-key-ptz.up"))->text(), QStringLiteral("숫자패드 8"));
+  EXPECT_EQ(table->item(ptz_row, 1)->text(), QStringLiteral("팬 · 틸트"));
+  EXPECT_EQ(table->item(ptz_row, 3)->text(), QStringLiteral("ptz.move"));
+  EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S15-02-key-ptz.move"))->text(), QStringLiteral("숫자패드 8 2 4 6"));
+  EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S15-02-key-grid.layout"))->text(), QStringLiteral("Ctrl+1…8"));
   EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S15-02-key-tile.restore"))->text(), QStringLiteral("Esc · 단계별"));
-  // 기본 키맵의 알려진 충돌(PTZ 프리셋 Ctrl+숫자 ↔ 그리드 분할) — 저장 꺼짐 · 3건만 보이고 나머지는 "외 n건"
-  EXPECT_EQ(p->conflicts().size(), 8);
+  // 기본 키맵의 알려진 충돌(PTZ 프리셋 Ctrl+숫자 ↔ 그리드 분할) — 와이어프레임처럼 한 줄 "Ctrl+1…8" · 저장 꺼짐
+  ASSERT_EQ(p->conflicts().size(), 1);
   EXPECT_TRUE(shown(p.get(), QStringLiteral("S15-03-conflicts")));
-  EXPECT_EQ(text(p.get(), QStringLiteral("S15-03-head")), QStringLiteral("충돌 8건 · 저장할 수 없음"));
-  EXPECT_TRUE(shown(p.get(), QStringLiteral("S15-03-more")));
-  EXPECT_FALSE(find<QPushButton>(p.get(), QStringLiteral("S15-02-save"))->isEnabled());
-  EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S15-02-key-ptz.preset.1"))->property("keyState").toString(),
+  EXPECT_FALSE(shown(p.get(), QStringLiteral("S15-03-ok")));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S15-03-head")), QStringLiteral("충돌 1건 · 저장할 수 없음"));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S15-03-key-0")), QStringLiteral("Ctrl+1…8"));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S15-03-a-0")), QStringLiteral("그리드 · 분할 프리셋 1~8번째"));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S15-03-b-0")), QStringLiteral("PTZ · 프리셋 이동"));
+  auto* save = find<QPushButton>(p.get(), QStringLiteral("S15-02-save"));
+  EXPECT_FALSE(save->isEnabled());
+  EXPECT_EQ(save->toolTip(), QStringLiteral("충돌을 먼저 풀어야 저장할 수 있음"));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S15-02-status")), QStringLiteral("저장 안 됨"));
+  EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S15-02-key-ptz.preset"))->property("keyState").toString(),
             QStringLiteral("conflict"));
-  // [바꾸기] → 더 깊은 쪽(PTZ) 키 바꾸기
+  EXPECT_EQ(table->item(int(p->rowIds().indexOf(QStringLiteral("ptz.preset"))), 1)->background().color(),
+            ui::themeColor(ui::Theme::Dark, u"bb"));
+
+  // cf.fix [바꾸기] → 더 깊은 쪽(PTZ 프리셋) 키 바꾸기 띠 — 고르기: 기본(충돌) · P 다음 숫자 · 키 없음
   QTest::mouseClick(find<QPushButton>(p.get(), QStringLiteral("S15-03-fix-0")), Qt::LeftButton);
-  EXPECT_EQ(p->editing(), QStringLiteral("ptz.preset.1"));
+  EXPECT_EQ(p->editing(), QStringLiteral("ptz.preset"));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S15-02-edit-name")), QStringLiteral("프리셋 이동"));
+  const auto opts = p->editOptions();
+  ASSERT_EQ(opts.size(), 3);
+  EXPECT_EQ(opts[0].label, QStringLiteral("Ctrl+1…9 · 기본 · 충돌"));
+  EXPECT_TRUE(opts[0].conflict);
+  EXPECT_TRUE(opts[0].on);
+  EXPECT_EQ(opts[1].label, QStringLiteral("P 다음 숫자"));
+  EXPECT_EQ(opts[2].label, QStringLiteral("키 없음"));
+  // op.pick → 충돌이 풀리고 저장이 켜진다(바꾼 키 1 — 묶음은 한 줄)
+  QTest::mouseClick(find<QPushButton>(p.get(), QStringLiteral("S15-02-opt-1")), Qt::LeftButton);
+  EXPECT_TRUE(p->conflicts().isEmpty());
+  EXPECT_TRUE(shown(p.get(), QStringLiteral("S15-03-ok")));
+  EXPECT_TRUE(save->isEnabled());
+  EXPECT_EQ(text(p.get(), QStringLiteral("S15-02-count")), QStringLiteral("동작 %1 · 바꾼 키 1").arg(n));
+  EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S15-02-key-ptz.preset"))->text(), QStringLiteral("P 다음 숫자"));
+  EXPECT_EQ(p->draftKey(QStringLiteral("ptz.preset.3")), QKeySequence(Qt::Key_P, Qt::Key_3));
+  // 저장 → 레지스트리도 받아들인다
+  QTest::mouseClick(save, Qt::LeftButton);
+  EXPECT_EQ(p->saveState(), Save::Saved);
+  EXPECT_EQ(registry_.key(QStringLiteral("ptz.preset.3")), QKeySequence(Qt::Key_P, Qt::Key_3));
+  EXPECT_TRUE(p->editing().isEmpty());
+
+  // 방향 묶음은 눌러서 바꾸지 않고 고르기만
+  p->startEdit(QStringLiteral("ptz.up"));
+  EXPECT_EQ(p->editing(), QStringLiteral("ptz.move"));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S15-02-edit-hint")), QStringLiteral("묶음 키 · 고르기"));
+  QTest::keyClick(find<QWidget>(p.get(), QStringLiteral("S15-02-edit")), Qt::Key_W);
+  EXPECT_EQ(p->draftKey(QStringLiteral("ptz.up")), QKeySequence(Qt::KeypadModifier | Qt::Key_8));
+  // 숫자 묶음은 같은 수식 키 + 1…n
+  p->startEdit(QStringLiteral("grid.layout"));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S15-02-edit-hint")), QStringLiteral("키를 누르세요 · 또는 고르기"));
+  QTest::keyClick(find<QWidget>(p.get(), QStringLiteral("S15-02-edit")), Qt::Key_1, Qt::ControlModifier | Qt::ShiftModifier);
+  EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S15-02-key-grid.layout"))->text(), QStringLiteral("Ctrl+Shift+1…8"));
 }
 
 TEST_F(ShortcutsPageTest, EditBandCapturesKeysAndOptions) {
@@ -205,10 +257,19 @@ TEST_F(ShortcutsPageTest, EditBandCapturesKeysAndOptions) {
   EXPECT_TRUE(shown(p.get(), QStringLiteral("S15-02-edit")));
   EXPECT_EQ(text(p.get(), QStringLiteral("S15-02-edit-name")), QStringLiteral("스냅샷"));
   EXPECT_EQ(key->property("keyState").toString(), QStringLiteral("editing"));
-  ASSERT_EQ(p->editOptions().size(), 2);
+  // 바꾸는 줄 바탕 = sel
+  auto* table = find<QTableWidget>(p.get(), QStringLiteral("S15-02-table"));
+  const int snap_row = int(p->rowIds().indexOf(QStringLiteral("live.snapshot")));
+  EXPECT_EQ(table->item(snap_row, 1)->background().color(), ui::themeColor(ui::Theme::Dark, u"sel"));
+  // 고르기 = 기본 · 설계한 대안 키(와이어프레임 opts: S / Ctrl+Shift+S, 대안은 전역과 충돌) · 키 없음
+  ASSERT_EQ(p->editOptions().size(), 3);
   EXPECT_EQ(p->editOptions()[0].label, QStringLiteral("S · 기본"));
   EXPECT_TRUE(p->editOptions()[0].on);
-  EXPECT_EQ(p->editOptions()[1].label, QStringLiteral("키 없음"));
+  EXPECT_EQ(p->editOptions()[1].label, QStringLiteral("Ctrl+Shift+S · 충돌"));
+  EXPECT_TRUE(p->editOptions()[1].conflict);
+  EXPECT_FALSE(p->editOptions()[1].on);
+  EXPECT_EQ(p->editOptions()[2].label, QStringLiteral("키 없음"));
+  EXPECT_TRUE(find<QPushButton>(p.get(), QStringLiteral("S15-02-opt-0"))->property("on").toBool());
 
   // 키 누르기 — 전역 Ctrl+Shift+S 와 충돌(라이브는 전역 안)
   auto* band = find<QWidget>(p.get(), QStringLiteral("S15-02-edit"));
@@ -219,7 +280,7 @@ TEST_F(ShortcutsPageTest, EditBandCapturesKeysAndOptions) {
   EXPECT_TRUE(shown(p.get(), QStringLiteral("S15-03-conflicts")));
   EXPECT_EQ(text(p.get(), QStringLiteral("S15-03-head")), QStringLiteral("충돌 1건 · 저장할 수 없음"));
   EXPECT_EQ(text(p.get(), QStringLiteral("S15-03-key-0")), QStringLiteral("Ctrl+Shift+S"));
-  EXPECT_EQ(text(p.get(), QStringLiteral("S15-03-a-0")), QStringLiteral("전역 · 작업 공간: 설정"));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S15-03-a-0")), QStringLiteral("전역 · 설정 작업 공간"));
   EXPECT_EQ(text(p.get(), QStringLiteral("S15-03-b-0")), QStringLiteral("라이브 · 스냅샷"));
   auto* save = find<QPushButton>(p.get(), QStringLiteral("S15-02-save"));
   EXPECT_FALSE(save->isEnabled());
@@ -372,7 +433,8 @@ TEST_F(ShortcutsPageTest, PalettePreviewSearchAndActivate) {
   auto p = page();
   PalettePreview* pv = p->preview();
   EXPECT_EQ(pv->examples().size(), 4);
-  EXPECT_EQ(pv->examples()[3], QStringLiteral("주차 BulletCam6"));  // 마지막 예시는 받은 첫 카메라
+  EXPECT_EQ(pv->examples(), (QStringList{QStringLiteral("주차 재생"), QStringLiteral("어제 14:30"), QStringLiteral("순환"),
+                                         QStringLiteral("정문 PTZ-09")}));  // 와이어프레임 qdefs
   EXPECT_EQ(pv->currentExample(), 0);
   EXPECT_TRUE(find<QPushButton>(pv, QStringLiteral("S15-01-example-0"))->property("on").toBool());
   EXPECT_FALSE(shown(pv, QStringLiteral("S15-01-source")));
@@ -386,11 +448,23 @@ TEST_F(ShortcutsPageTest, PalettePreviewSearchAndActivate) {
   EXPECT_EQ(text(pv, QStringLiteral("S15-01-row-0-meta")), QStringLiteral("주차장 › 지상 A구역"));
   EXPECT_EQ(text(pv, QStringLiteral("S15-01-row-0-key")), QStringLiteral("Enter"));  // 고른 항목
   EXPECT_TRUE(find<QWidget>(pv, QStringLiteral("S15-01-row-0"))->property("sel").toBool());
-  EXPECT_EQ(pv->currentExample(), -1);
+  EXPECT_EQ(pv->currentExample(), 0);  // 검색어가 예시 0 과 같으면 그 칩이 on
+  input->setText(QStringLiteral("주차 재생 "));
+  EXPECT_EQ(pv->currentExample(), -1);  // 손으로 고치면 칩 on 이 풀린다
+  input->setText(QStringLiteral("주차 재생"));
   // 아래 화살표 → 두 번째, Enter → 재생 의도
   QTest::keyClick(input, Qt::Key_Down);
   EXPECT_EQ(pv->selected(), 1);
   EXPECT_FALSE(find<QWidget>(pv, QStringLiteral("S15-01-row-0"))->property("sel").toBool());
+  EXPECT_EQ(text(pv, QStringLiteral("S15-01-row-1-label")), QStringLiteral("주차 BulletCam7 · 재생"));
+  // 동작 무리: "재생 작업 공간으로"(키 Ctrl+Shift+P) · "탭 주차장으로 이동"(Alt+2)
+  EXPECT_EQ(text(pv, QStringLiteral("S15-01-group-1")), QStringLiteral("동작"));
+  EXPECT_EQ(text(pv, QStringLiteral("S15-01-row-3-label")), QStringLiteral("재생 작업 공간으로"));
+  EXPECT_EQ(text(pv, QStringLiteral("S15-01-row-3-key")), QStringLiteral("Ctrl+Shift+P"));
+  QTest::keyClick(input, Qt::Key_Up);
+  QTest::keyClick(input, Qt::Key_Up);  // 맨 위에서 멈춘다
+  EXPECT_EQ(pv->selected(), 0);
+  QTest::keyClick(input, Qt::Key_Down);
   QTest::keyClick(input, Qt::Key_Return);
   ASSERT_EQ(intents.size(), 1);
   EXPECT_EQ(intents[0][0].toString(), QStringLiteral("playback.open"));
@@ -407,17 +481,39 @@ TEST_F(ShortcutsPageTest, PalettePreviewSearchAndActivate) {
 
   // 순환 → 동작(키 표시) + 탭 무리, Enter = 동작 실행
   registry_.setActiveScopes({actions::Scope::Grid, actions::Scope::Live});
+  QApplication::processEvents();  // 동작 활성 변화 → 미리보기 다시 계산(묶어서 한 번)
   pv->pickExample(2);
-  EXPECT_EQ(text(pv, QStringLiteral("S15-01-row-0-label")), QStringLiteral("탭 순환 켜기/끄기"));
+  EXPECT_TRUE(find<QPushButton>(pv, QStringLiteral("S15-01-example-2"))->property("on").toBool());
+  EXPECT_FALSE(find<QPushButton>(pv, QStringLiteral("S15-01-example-1"))->property("on").toBool());
+  EXPECT_EQ(text(pv, QStringLiteral("S15-01-row-0-label")), QStringLiteral("탭 순환 켜기 · 끄기"));
   EXPECT_EQ(text(pv, QStringLiteral("S15-01-row-0-key")), QStringLiteral("Ctrl+R"));
+  EXPECT_EQ(text(pv, QStringLiteral("S15-01-row-1-label")), QStringLiteral("순환 규칙 편집"));
+  EXPECT_EQ(text(pv, QStringLiteral("S15-01-row-1-meta")), QStringLiteral("그리드 편집"));
+  EXPECT_EQ(text(pv, QStringLiteral("S15-01-group-1")), QStringLiteral("탭"));
+  EXPECT_EQ(text(pv, QStringLiteral("S15-01-row-3-label")), QStringLiteral("야간 순찰"));
+  EXPECT_EQ(text(pv, QStringLiteral("S15-01-row-3-meta")), QStringLiteral("순환 · 30초"));
   QSignalSpy triggered(registry_.action(QStringLiteral("tab.rotation.toggle")), &QAction::triggered);
   QTest::keyClick(input, Qt::Key_Return);
   EXPECT_EQ(triggered.size(), 1);
-  // 탭 항목 → tabChosen
-  QSignalSpy tabs(p.get(), &ShortcutsPage::tabChosen);
+  // 화면 진입 항목 → 그리드 편집 의도
   pv->select(1);
   pv->activate();
+  ASSERT_EQ(intents.size(), 3);
+  EXPECT_EQ(intents[2][0].toString(), QStringLiteral("grid.edit"));
+  // 탭 항목 → tabChosen
+  QSignalSpy tabs(p.get(), &ShortcutsPage::tabChosen);
+  pv->select(2);
+  pv->activate();
   ASSERT_EQ(tabs.size(), 1);
+
+  // 범위 밖(비활성) 동작은 흐리게 + 툴팁
+  ASSERT_FALSE(find<QWidget>(pv, QStringLiteral("S15-01-row-0"))->property("off").toBool());
+  registry_.setActiveScopes({actions::Scope::Live});
+  ASSERT_TRUE(waitFor([&] {
+    QWidget* r = pv->findChild<QWidget*>(QStringLiteral("S15-01-row-0"));
+    return r && r->property("off").toBool();
+  }));
+  EXPECT_TRUE(find<QWidget>(pv, QStringLiteral("S15-01-row-0"))->toolTip().contains(QStringLiteral("쓸 수 없음")));
 
   // 결과 없음 · ✕ = 검색어 비움(자주 쓰는 동작)
   input->setText(QStringLiteral("없는것zz"));
@@ -435,6 +531,11 @@ TEST_F(ShortcutsPageTest, PaletteSourceErrorAndRetry) {
   ShortcutsPage p({&registry_, &model_, nullptr, &rest_, nullptr});
   p.show();
   PalettePreview* pv = p.preview();
+  // 받는 중 = 결과 자리에 자리표시 막대(결과 · 결과 없음은 숨김)
+  EXPECT_EQ(pv->sourceState(), QStringLiteral("loading"));
+  EXPECT_TRUE(shown(pv, QStringLiteral("S15-01-loading")));
+  EXPECT_FALSE(shown(pv, QStringLiteral("S15-01-results")));
+  EXPECT_FALSE(shown(pv, QStringLiteral("S15-01-empty")));
   ASSERT_TRUE(waitFor([&] { return find<QLabel>(pv, QStringLiteral("S15-01-source"))->property("sourceState") == QStringLiteral("error"); }));
   EXPECT_TRUE(shown(pv, QStringLiteral("S15-01-source")));
   EXPECT_TRUE(shown(pv, QStringLiteral("S15-01-retry")));
@@ -442,6 +543,47 @@ TEST_F(ShortcutsPageTest, PaletteSourceErrorAndRetry) {
   QTest::mouseClick(find<QPushButton>(pv, QStringLiteral("S15-01-retry")), Qt::LeftButton);
   ASSERT_TRUE(waitFor([&] { return pv->sources().cameras.size() == 3; }));
   EXPECT_FALSE(shown(pv, QStringLiteral("S15-01-source")));
+  EXPECT_FALSE(shown(pv, QStringLiteral("S15-01-loading")));
+  // 지역 경로(바깥 › 안)와 지역 무리
+  ASSERT_EQ(pv->sources().regions.size(), 2);
+  EXPECT_EQ(pv->sources().cameras[0].region, QStringLiteral("주차장 › 지상 A구역"));
+}
+
+// 서버 전환 중(세션 Reconnecting) — 변경 잠김(키 칸 · 기본값 · 저장 꺼짐 + 툴팁), 띠 닫힘, 전환 뒤 풀림
+TEST_F(ShortcutsPageTest, SwitchingLocksChanges) {
+  net::SessionManager session;
+  registerSmall(registry_);
+  ShortcutsPage p({&registry_, &model_, nullptr, &rest_, &session});
+  p.show();
+  p.setDraftKey(QStringLiteral("tab.rotation.toggle"), ks("Ctrl+Alt+R"));
+  p.startEdit(QStringLiteral("live.snapshot"));
+  p.askReset();
+  ASSERT_TRUE(p.resetAsked());
+
+  emit session.stateChanged(net::SessionManager::State::Reconnecting);
+  EXPECT_TRUE(p.locked());
+  EXPECT_EQ(p.saveState(), Save::Switching);
+  EXPECT_TRUE(p.editing().isEmpty());
+  EXPECT_FALSE(p.resetAsked());
+  EXPECT_EQ(find<QLabel>(&p, QStringLiteral("S15-02-status"))->property("saveState").toString(), QStringLiteral("switching"));
+  EXPECT_TRUE(text(&p, QStringLiteral("S15-02-status")).startsWith(QStringLiteral("서버 전환 중")));
+  EXPECT_TRUE(shown(&p, QStringLiteral("S15-02-status-icon")));
+  for (const char* name : {"S15-02-save", "S15-02-reset", "S15-02-key-live.snapshot"}) {
+    auto* b = find<QPushButton>(&p, QString::fromLatin1(name));
+    EXPECT_FALSE(b->isEnabled()) << name;
+    EXPECT_TRUE(b->toolTip().contains(QStringLiteral("서버 전환 중"))) << name;
+  }
+  p.setDraftKey(QStringLiteral("live.snapshot"), ks("Q"));  // 잠김
+  EXPECT_EQ(p.draftKey(QStringLiteral("live.snapshot")), ks("S"));
+  p.startEdit(QStringLiteral("live.snapshot"));
+  EXPECT_TRUE(p.editing().isEmpty());
+
+  emit session.stateChanged(net::SessionManager::State::Online);
+  EXPECT_FALSE(p.locked());
+  EXPECT_EQ(p.saveState(), Save::Dirty);  // 고치던 초안은 그대로
+  EXPECT_EQ(p.draftKey(QStringLiteral("tab.rotation.toggle")), ks("Ctrl+Alt+R"));
+  EXPECT_TRUE(find<QPushButton>(&p, QStringLiteral("S15-02-save"))->isEnabled());
+  EXPECT_FALSE(shown(&p, QStringLiteral("S15-02-status-icon")));
 }
 
 TEST_F(ShortcutsPageTest, SummaryAndDevices) {
@@ -449,7 +591,8 @@ TEST_F(ShortcutsPageTest, SummaryAndDevices) {
   QDialog* dlg = p->showSummary();
   ASSERT_NE(dlg, nullptr);
   const QString plain = find<QTextBrowser>(dlg, QStringLiteral("S15-02-summary-text"))->toPlainText();
-  EXPECT_TRUE(plain.contains(QStringLiteral("탭 순환 켜기/끄기")));
+  EXPECT_TRUE(plain.contains(QStringLiteral("탭 순환 켜기 · 끄기")));
+  EXPECT_EQ(find<QWidget>(p.get(), QStringLiteral("S15-02-print"))->toolTip(), QStringLiteral("인쇄용 요약"));
   EXPECT_TRUE(plain.contains(QStringLiteral("라이브 › 그리드")));
   dlg->close();
   EXPECT_EQ(text(p.get(), QStringLiteral("S15-04-row-0-name")), QStringLiteral("USB 조이스틱"));

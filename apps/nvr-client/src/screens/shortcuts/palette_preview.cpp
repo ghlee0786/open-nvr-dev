@@ -31,6 +31,8 @@ constexpr int kBackdropMinHeight = 380;
 constexpr int kBackdropPadV = 28, kBackdropPadH = 18;
 constexpr int kInputText = m::kTextMd;  // 팔레트 입력 15
 constexpr int kCloseSize = 26;
+constexpr int kPlaceholderRows = 3;
+constexpr int kPlaceholderBar = 14;
 
 // 영상 바탕(테마 무관 vbg) 위에 흐린 3×2 타일 — 팔레트가 라이브 위에 뜬 모습
 class Backdrop : public QWidget {
@@ -95,7 +97,8 @@ PalettePreview::PalettePreview(QWidget* parent) : QWidget(parent) {
                 " #S15-01-examples { border-bottom: 1px solid {{ln}}; }"
                 " QPushButton[small=\"true\"] { min-height: %4px; max-height: %4px; padding: 0 8px; }"
                 " QPushButton[small=\"true\"][on=\"true\"] { background: {{acb}}; border-color: {{ac}}; color: {{act}}; font-weight: 600; }"
-                " QLabel[sourceState=\"error\"] { color: {{rect}}; }")
+                " QLabel[sourceState=\"error\"] { color: {{rect}}; }"
+                " QFrame[placeholder=\"true\"] { background: {{rs}}; border: none; border-radius: %3px; }")
                 .arg(m::kRadiusXl)
                 .arg(m::kRadiusMd)
                 .arg(m::kRadiusSm)
@@ -199,6 +202,25 @@ PalettePreview::PalettePreview(QWidget* parent) : QWidget(parent) {
   hint->setAlignment(Qt::AlignCenter);
   ecol->addWidget(hint);
   fcol->addWidget(empty_);
+
+  // 불러오는 중 — 결과 자리에 회색 자리표시 막대(rs) 3줄(공통 규칙 · 디자인 시스템 표 "행 자리표시")
+  loading_ = new QWidget(frame);
+  loading_->setObjectName(QStringLiteral("S15-01-loading"));
+  loading_->setProperty("screenState", QStringLiteral("loading"));
+  loading_->setAccessibleName(QStringLiteral("카메라 불러오는 중"));
+  auto* lcol = new QVBoxLayout(loading_);
+  lcol->setContentsMargins(m::kSpaceMd + 2, m::kSpaceMd + 2, m::kSpaceMd + 2, m::kSpaceMd + 2);
+  lcol->setSpacing(m::kSpaceMd + 2);
+  for (int i = 0; i < kPlaceholderRows; ++i) {
+    auto* bar = new QFrame(loading_);
+    bar->setObjectName(QStringLiteral("S15-01-loading-%1").arg(i));
+    bar->setProperty("placeholder", true);
+    bar->setFixedHeight(kPlaceholderBar);
+    bar->setMaximumWidth(i == kPlaceholderRows - 1 ? kFrameMaxWidth / 2 : QWIDGETSIZE_MAX);
+    lcol->addWidget(bar);
+  }
+  loading_->hide();
+  fcol->addWidget(loading_);
   col->addWidget(backdrop);
 
   // 예시 줄
@@ -296,11 +318,20 @@ void PalettePreview::activate() {
 }
 
 void PalettePreview::setSourceState(const QString& state, const QString& text) {
+  source_state_ = state;
   source_->setProperty("sourceState", state);
   source_->setText(text);
   source_->setVisible(!text.isEmpty());
   retry_->setVisible(state == QLatin1String("error"));
   ui::kit::repolish(source_);
+  showResultArea();
+}
+
+void PalettePreview::showResultArea() {
+  const bool loading = source_state_ == QLatin1String("loading");
+  loading_->setVisible(loading);
+  results_->setVisible(!loading && !groups_.isEmpty());
+  empty_->setVisible(!loading && groups_.isEmpty());
 }
 
 void PalettePreview::rebuild() {
@@ -349,8 +380,7 @@ void PalettePreview::rebuild() {
       ++index;
     }
   }
-  results_->setVisible(!groups_.isEmpty());
-  empty_->setVisible(groups_.isEmpty());
+  showResultArea();
   selected_ = groups_.isEmpty() ? -1 : 0;
   restyleRows();
 }
