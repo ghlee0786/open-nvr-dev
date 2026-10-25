@@ -61,8 +61,41 @@ TEST(RulesLogic, JsonRoundTrip) {
   EXPECT_EQ(j["conditions"]["cameras"]["include_children"], true);
   EXPECT_EQ(j["conditions"]["schedule"]["days"], json::array({1, 2, 3, 4, 5}));
   EXPECT_EQ(j["conditions"]["schedule"]["from"], "22:00");
-  EXPECT_EQ(j["actions"][1], json({{"type", "preset"}, {"camera", "a"}, {"preset", "2"}}));
+  EXPECT_EQ(j["actions"][1], json({{"type", "preset"}, {"camera", "a"}, {"preset", "2"}, {"home_s", 30}}));
+  EXPECT_FALSE(j.contains("sop"));
+  EXPECT_FALSE(j.contains("updated_us"));  // 서버가 주는 값은 보내지 않는다
   EXPECT_EQ(ruleFromJson(j), r);
+  // 트리거 값(라인 방향 · IO 입력) · 공휴일 · 동작 값 · 대응 절차(받은 그대로 돌려보냄)
+  Rule full = r;
+  full.triggers << QStringLiteral("camera.line") << QStringLiteral("camera.io");
+  full.line_direction = QStringLiteral("b_to_a");
+  full.io_input = QStringLiteral("2");
+  full.schedule.holidays = true;
+  full.sop_json = QStringLiteral(R"([{"text":"경광등 확인"}])");
+  Action relay = defaultAction(QStringLiteral("relay"));
+  relay.camera = QStringLiteral("a");
+  relay.output_name = QStringLiteral("경광등");
+  Action hook = defaultAction(QStringLiteral("webhook"));
+  hook.url = QStringLiteral("https://hub.example/nvr");
+  hook.target = QStringLiteral("통합관제");
+  Action mail = defaultAction(QStringLiteral("notify"));
+  mail.channel = QStringLiteral("mail_sms");
+  mail.to = QStringLiteral("당직자");
+  mail.delay_min = 5;
+  Action rec = defaultAction(QStringLiteral("record"));
+  rec.clip = false;
+  full.actions << relay << hook << mail << rec << defaultAction(QStringLiteral("audit"));
+  const json fj = ruleToJson(full);
+  EXPECT_EQ(fj["triggers"][2]["direction"], "b_to_a");
+  EXPECT_EQ(fj["triggers"][3]["input"], "2");
+  EXPECT_EQ(fj["conditions"]["schedule"]["holidays"], true);
+  EXPECT_EQ(fj["sop"], json::array({{{"text", "경광등 확인"}}}));
+  EXPECT_EQ(fj["actions"][3]["name"], "통합관제");
+  EXPECT_EQ(fj["actions"][4]["channel"], "mail_sms");
+  EXPECT_EQ(fj["actions"][5]["clip"], false);
+  EXPECT_EQ(ruleFromJson(fj), full);
+  EXPECT_EQ(full.sopCount(), 1);
+  EXPECT_EQ(ruleFromJson({{"id", "x"}, {"updated_us", 77}}).updated_us, 77);
   // 일정이 없으면 항상 · 카메라가 없으면 전체
   const Rule bare = ruleFromJson({{"id", "x"}, {"name", "n"}, {"triggers", {"camera.motion"}}});
   EXPECT_TRUE(bare.schedule.always);
@@ -89,16 +122,91 @@ TEST(RulesLogic, ScopeIncludesChildRegionsAndGroups) {
 
 TEST(RulesLogic, TextsAndSearch) {
   const Rule r = sample();
-  EXPECT_EQ(summary(r), QStringLiteral("침입 · 끊김 → 알람 · 프리셋"));
+  EXPECT_EQ(summary(r), QStringLiteral("침입 · 끊김 → 알람 · PTZ 프리셋"));
   EXPECT_EQ(scheduleText(r.schedule), QStringLiteral("월–금 22:00 ~ 06:00"));
+  Schedule holiday = r.schedule;
+  holiday.holidays = true;
+  EXPECT_EQ(scheduleText(holiday), QStringLiteral("월–금 22:00 ~ 06:00 · 공휴일 종일"));
   EXPECT_EQ(scheduleText(Schedule{}), QStringLiteral("항상"));
-  EXPECT_EQ(actionDetail(r.actions[1], dir()), QStringLiteral("정문 PTZ-01 · 프리셋 2"));
+  EXPECT_EQ(actionTitle(r.actions[1], dir()), QStringLiteral("정문 PTZ-01 프리셋 2"));
+  EXPECT_EQ(actionDetail(r.actions[1], dir()), QStringLiteral("30초 후 홈"));
   EXPECT_TRUE(matches(r, QStringLiteral("주차장")));
   EXPECT_TRUE(matches(r, QStringLiteral("프리셋")));
   EXPECT_FALSE(matches(r, QStringLiteral("비상벨")));
   EXPECT_TRUE(matches(r, QStringLiteral("  ")));
   EXPECT_EQ(prioritySymbol(kPriorityHigh), QStringLiteral("▲"));
   EXPECT_EQ(triggerKind(QStringLiteral("x.unknown")).label, QStringLiteral("x.unknown"));
+}
+
+// 동작 줄 · 목록 요약 · 트리거 이름이 캔버스 글과 같은 모양
+TEST(RulesLogic, CanvasTextsForActionsAndTriggers) {
+  const Directory d = dir();
+  Action rec = defaultAction(QStringLiteral("record"));
+  EXPECT_EQ(actionTitle(rec, d), QStringLiteral("이벤트 녹화 + 클립"));
+  EXPECT_EQ(actionDetail(rec, d), QStringLiteral("−5초 · +30초"));
+  rec.clip = false;
+  EXPECT_EQ(actionTitle(rec, d), QStringLiteral("이벤트 녹화만"));
+  Action preset = defaultAction(QStringLiteral("preset"));
+  preset.camera = QStringLiteral("a");
+  preset.preset = QStringLiteral("3");
+  preset.preset_name = QStringLiteral("경비실");
+  preset.home_s = 0;
+  EXPECT_EQ(actionTitle(preset, d), QStringLiteral("정문 PTZ-01 프리셋 3"));
+  EXPECT_EQ(actionDetail(preset, d), QStringLiteral("경비실"));
+  Action relay = defaultAction(QStringLiteral("relay"));
+  relay.camera = QStringLiteral("a");
+  relay.output_name = QStringLiteral("경광등");
+  EXPECT_EQ(actionTitle(relay, d), QStringLiteral("릴레이 1 — 경광등"));
+  EXPECT_EQ(actionDetail(relay, d), QStringLiteral("10초"));
+  Action hook = defaultAction(QStringLiteral("webhook"));
+  hook.url = QStringLiteral("https://hub.example/nvr");
+  EXPECT_EQ(actionTitle(hook, d), QStringLiteral("웹훅 → hub.example"));
+  hook.target = QStringLiteral("통합관제");
+  EXPECT_EQ(actionTitle(hook, d), QStringLiteral("웹훅 → 통합관제"));
+  EXPECT_EQ(actionDetail(hook, d), QStringLiteral("재시도 3회"));
+  Action mail = defaultAction(QStringLiteral("notify"));
+  mail.channel = QStringLiteral("mail_sms");
+  mail.to = QStringLiteral("당직자");
+  mail.delay_min = 5;
+  EXPECT_EQ(actionTitle(mail, d), QStringLiteral("메일 · SMS 당직자"));
+  EXPECT_EQ(actionDetail(mail, d), QStringLiteral("5분 미처리 시"));
+  mail.delay_min = 0;
+  EXPECT_EQ(actionDetail(mail, d), QStringLiteral("즉시"));
+  mail.address = QStringLiteral("facility@");
+  EXPECT_EQ(actionDetail(mail, d), QStringLiteral("facility@"));
+  EXPECT_EQ(actionTitle(defaultAction(QStringLiteral("layout")), d), QStringLiteral("알람 모니터 화면 전환"));
+  EXPECT_EQ(actionDetail(defaultAction(QStringLiteral("layout")), d), QStringLiteral("없으면 주 창 팝업"));
+  EXPECT_EQ(actionTitle(defaultAction(QStringLiteral("audit")), d), QStringLiteral("감사 경보"));
+  EXPECT_EQ(actionDetail(defaultAction(QStringLiteral("audit")), d), QStringLiteral("S20"));
+  EXPECT_EQ(actionDetail(defaultAction(QStringLiteral("alarm")), d), QStringLiteral("S16"));
+
+  Rule r;
+  r.triggers = {QStringLiteral("auth.login_failed")};
+  Action boss = defaultAction(QStringLiteral("notify"));
+  boss.to = QStringLiteral("보안관리자");
+  r.actions = {defaultAction(QStringLiteral("audit")), boss};
+  EXPECT_EQ(summary(r), QStringLiteral("로그인 실패 → 감사 경보 · 메일 보안관리자"));
+  r.triggers = {QStringLiteral("camera.motion")};
+  r.actions = {rec};
+  EXPECT_EQ(summary(r), QStringLiteral("모션 → 이벤트 녹화만"));
+  EXPECT_EQ(triggerLabel(r, QStringLiteral("camera.line")), QStringLiteral("라인 통과 — 방향 A→B"));
+  r.line_direction = QStringLiteral("both");
+  EXPECT_EQ(triggerLabel(r, QStringLiteral("camera.line")), QStringLiteral("라인 통과 — 방향 양방향"));
+  EXPECT_EQ(triggerLabel(r, QStringLiteral("camera.io")), QStringLiteral("IO 입력 1"));
+  EXPECT_EQ(triggerLabel(r, QStringLiteral("camera.motion")), QStringLiteral("모션 감지"));
+}
+
+// 시험 이벤트 줄 · 마지막 저장 시각 글
+TEST(RulesLogic, TestEventAndSavedAtTexts) {
+  const QTimeZone z = QTimeZone::UTC;
+  TestEvent e = ev(QStringLiteral("camera.intrusion"), QStringLiteral("b"), us(2026, 10, 20, 23, 10, z));
+  EXPECT_EQ(testEventText(e, dir(), z), QStringLiteral("주차 BulletCam7 · 침입 · 23:10"));
+  e.object = QStringLiteral("person");
+  e.duration_us = 4'000'000;
+  EXPECT_EQ(testEventText(e, dir(), z), QStringLiteral("주차 BulletCam7 · 침입 · 사람 · 4초 · 23:10"));
+  EXPECT_EQ(savedAtText(0, us(2026, 10, 20, 15, 0, z), z), QString());
+  EXPECT_EQ(savedAtText(us(2026, 10, 20, 14, 20, z), us(2026, 10, 20, 15, 0, z), z), QStringLiteral("14:20"));
+  EXPECT_EQ(savedAtText(us(2026, 10, 18, 14, 20, z), us(2026, 10, 20, 15, 0, z), z), QStringLiteral("10-18 14:20"));
 }
 
 TEST(RulesLogic, ValidateFindsEveryProblem) {

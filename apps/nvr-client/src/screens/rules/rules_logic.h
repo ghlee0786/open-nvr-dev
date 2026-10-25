@@ -30,20 +30,37 @@ const QList<TriggerKind>& triggerCatalog();
 TriggerKind triggerKind(const QString& type);
 
 // 동작 — 위에서부터 차례로 실행(서버). 필드는 종류마다 쓰는 것만 의미가 있다.
+//   alarm(알람 콘솔 S16) · record(이벤트 녹화) · preset(PTZ 프리셋) · relay(릴레이 출력) · layout(알람 모니터 화면 전환, 없으면 주 창 팝업)
+//   · webhook · notify(메일 · SMS) · audit(감사 경보 S20)
 struct Action {
-  QString type;  // alarm | record | preset | relay | layout | webhook | notify  (layout = 알람 모니터 화면 전환, 없으면 주 창 팝업)
+  QString type;
   int pre_s = 5, post_s = 30;  // record
-  QString camera;              // preset · relay
-  QString preset;              // preset
-  QString output;              // relay
-  int seconds = 10;            // relay
+  bool clip = true;            // record — 클립도 만든다(아니면 "이벤트 녹화만")
+  QString camera;              // preset · relay(출력이 달린 장치)
+  QString preset;              // preset 번호
+  QString preset_name;         // preset 이름(예: 경비실)
+  int home_s = 30;             // preset — n초 뒤 홈으로(0 = 그대로)
+  QString output;              // relay 출력 번호
+  QString output_name;         // relay 출력 이름(예: 경광등)
+  int seconds = 10;            // relay 유지
   QString url;                 // webhook
-  QString to;                  // notify(메일 · SMS 받는 사람)
+  QString target;              // webhook 받는 곳 이름(예: 통합관제)
+  int retries = 3;             // webhook 재시도
+  QString channel = QStringLiteral("mail");  // notify: mail | sms | mail_sms
+  QString to;                  // notify 받는 사람(예: 당직자 · 시설팀)
+  QString address;             // notify 주소(메일 · 전화번호, 비면 서버의 받는 사람 목록)
+  int delay_min = 0;           // notify — 알람이 n분 처리되지 않으면 보낸다(0 = 즉시)
   bool operator==(const Action& o) const = default;
 };
 QStringList actionTypes();
-QString actionLabel(const QString& type);  // "알람 콘솔" …
-QString actionShort(const QString& type);  // 목록 요약용 "알람" · "프리셋" …
+QString actionLabel(const QString& type);  // 종류 이름 "알람 콘솔" …(고르기 · 접근 이름)
+QStringList notifyChannels();               // mail · sms · mail_sms
+QString channelLabel(const QString& channel);  // 메일 · SMS · 메일 · SMS
+// 동작 줄 제목(캔버스 S19-04): "이벤트 녹화 + 클립" · "정문 PTZ-01 프리셋 2" · "릴레이 1 — 경광등" · "웹훅 → 통합관제" · "메일 · SMS 당직자".
+// alarm 은 "알람 콘솔"(심각도는 화면이 아이콘 + 글자로 붙인다)
+struct Directory;
+QString actionTitle(const Action& a, const Directory& dir);
+QString actionShort(const Action& a);       // 목록 요약용 "알람" · "PTZ 프리셋" · "메일 시설팀" …
 QString triggerShort(const QString& type);  // 목록 요약용 "침입" · "라인" …
 Action defaultAction(const QString& type);
 
@@ -58,6 +75,7 @@ struct Schedule {
   bool always = true;
   QSet<int> days = {1, 2, 3, 4, 5, 6, 7};  // 1 월 … 7 일(Qt::DayOfWeek)
   int from_min = 22 * 60, to_min = 6 * 60;  // 자정을 넘으면 다음 날 to 까지
+  bool holidays = false;  // 공휴일은 종일(공휴일 달력은 서버가 안다)
   bool operator==(const Schedule& o) const = default;
 };
 
@@ -77,8 +95,20 @@ struct Rule {
   int suppress_s = 0;
   QString armed;
   QList<Action> actions;
+  // 트리거 값 — 라인 통과 방향(a_to_b | b_to_a | both) · IO 입력 번호. 그 트리거가 있을 때만 보낸다.
+  QString line_direction = QStringLiteral("a_to_b");
+  QString io_input = QStringLiteral("1");
+  // 서버가 주는 값(보내지 않음): 마지막 저장 시각(updated_us, μs · 없으면 0)
+  qint64 updated_us = 0;
+  // 이 규칙의 대응 절차(S16-03 SOP 체크리스트) — 화면은 고치지 않고 개수만 보이며, 저장할 때 그대로 돌려보낸다(JSON 글자)
+  QString sop_json;
+  int sopCount() const;
   bool operator==(const Rule& o) const = default;
 };
+QStringList lineDirections();                   // a_to_b · b_to_a · both
+QString lineDirectionLabel(const QString& dir);  // A→B · B→A · 양방향
+// 트리거 줄 이름 — "라인 통과 — 방향 A→B" · "IO 입력 1" · 그 밖은 triggerKind().label
+QString triggerLabel(const Rule& r, const QString& type);
 
 // 덧붙이는 조건의 키(조건 칸 순서) — object · duration · suppress · armed
 QStringList extraConditions();
@@ -119,10 +149,11 @@ QSet<QString> camerasIn(const Scope& s, const Directory& dir);
 bool scopeIncludes(const Scope& s, const Directory& dir, const QString& camera);
 // "전체 카메라 n대" · "주차장 (하위 포함 14대)" · "주차장 외 2곳 · 9대"
 QString scopeText(const Scope& s, const Directory& dir);
-// "항상" · "월–금 22:00 ~ 06:00" · "매일 종일"
+// "항상" · "월–금 22:00 ~ 06:00" · "매일 종일" · "매일 22:00 ~ 06:00 · 공휴일 종일"
 QString scheduleText(const Schedule& s);
+// 동작 줄 오른쪽(캔버스 S19-04): "S16" · "−5초 · +30초" · "30초 후 홈" · "10초" · "재시도 3회" · "5분 미처리 시" · "즉시"
 QString actionDetail(const Action& a, const Directory& dir);
-// 목록 둘째 줄: "모션 감지 · IO 입력 → 알람 콘솔 · 프리셋"
+// 목록 둘째 줄: "침입 · 라인 → 알람 · 녹화 · PTZ 프리셋" · "IO 입력 1 → …" · "로그인 실패 → 감사 경보 · 메일 보안관리자"
 QString summary(const Rule& r);
 // 이름 · 요약에 글자(대소문자 무시)가 있나. 빈 글자는 늘 참.
 bool matches(const Rule& r, const QString& text);
@@ -145,6 +176,10 @@ struct TestEvent {
 // 최근 이벤트(GET /events 응답) 중 규칙의 트리거 · 범위에 맞는 가장 최근 것 → 트리거만 맞는 것 → 만든 가상 이벤트(첫 트리거 ·
 // 범위의 첫 카메라 · now_us) 순으로 고른다. 실제 이벤트를 쓰면 조건 판정이 현장 값으로 나온다.
 TestEvent pickTestEvent(const Rule& r, const nlohmann::json& events, const Directory& dir, qint64 now_us);
+// 시험 패널의 이벤트 줄(캔버스 "주차 BulletCam7 · 침입 · 사람 · 4초 · 23:10") — 카메라 · 트리거 · 객체 · 지속(알면) · 시각
+QString testEventText(const TestEvent& ev, const Directory& dir, const QTimeZone& zone);
+// 마지막 저장 시각 글 — 오늘이면 "14:20", 아니면 "10-24 14:20"(now_us 기준, 0 이면 빈 글자)
+QString savedAtText(qint64 at_us, qint64 now_us, const QTimeZone& zone);
 struct TestStep {
   QString label, note;
   bool ok = false;

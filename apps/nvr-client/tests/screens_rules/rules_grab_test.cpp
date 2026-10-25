@@ -34,18 +34,21 @@ namespace {
 
 constexpr int kWait = 15000;
 
-// 캔버스 renderVals 의 규칙 6개와 같은 내용(서버 계약 모양)
+// 캔버스 renderVals 의 규칙 6개와 같은 내용(서버 계약 모양). r1 의 마지막 저장은 오늘 14:20(캔버스 '저장됨 14:20').
 json canvasRules() {
   auto days = json::array({1, 2, 3, 4, 5, 6, 7});
+  const qint64 saved_us = QDateTime(QDate::currentDate(), QTime(14, 20)).toMSecsSinceEpoch() * 1000;
   return json::array({
       {{"id", "r1"},
        {"name", "야간 주차장 침입"},
        {"enabled", true},
        {"priority", 3},
-       {"triggers", {{{"type", "camera.intrusion"}}, {{"type", "camera.line"}}}},
+       {"updated_us", saved_us},
+       {"sop", json::array({"경광등 · 현장 영상 확인"})},
+       {"triggers", {{{"type", "camera.intrusion"}}, {{"type", "camera.line"}, {"direction", "a_to_b"}}}},
        {"conditions",
         {{"cameras", {{"all", false}, {"regions", {"rp"}}}},
-         {"schedule", {{"days", days}, {"from", "22:00"}, {"to", "06:00"}}},
+         {"schedule", {{"days", days}, {"from", "22:00"}, {"to", "06:00"}, {"holidays", true}}},
          {"object", "person"},
          {"min_duration_s", 3},
          {"suppress_s", 60},
@@ -53,40 +56,42 @@ json canvasRules() {
        {"actions",
         {{{"type", "alarm"}},
          {{"type", "record"}, {"pre_s", 5}, {"post_s", 30}},
-         {{"type", "preset"}, {"camera", "ptz"}, {"preset", "2"}},
-         {{"type", "relay"}, {"camera", "ptz"}, {"output", "1"}, {"seconds", 10}},
+         {{"type", "preset"}, {"camera", "ptz"}, {"preset", "2"}, {"home_s", 30}},
+         {{"type", "relay"}, {"camera", "ptz"}, {"output", "1"}, {"output_name", "경광등"}, {"seconds", 10}},
          {{"type", "layout"}},
-         {{"type", "webhook"}, {"url", "https://hub.example/nvr"}},
-         {{"type", "notify"}, {"to", "당직자"}}}}},
+         {{"type", "webhook"}, {"url", "https://hub.example/nvr"}, {"name", "통합관제"}, {"retries", 3}},
+         {{"type", "notify"}, {"channel", "mail_sms"}, {"to", "당직자"}, {"delay_min", 5}}}}},
       {{"id", "r2"},
        {"name", "비상벨"},
        {"enabled", true},
        {"priority", 2},
-       {"triggers", {{{"type", "camera.io"}}}},
+       {"triggers", {{{"type", "camera.io"}, {"input", "1"}}}},
        {"conditions", {{"cameras", {{"all", false}, {"cameras", {"b1"}}}}, {"suppress_s", 10}}},
        {"actions",
-        {{{"type", "alarm"}}, {{"type", "preset"}, {"camera", "ptz"}, {"preset", "3"}}, {{"type", "record"}, {"pre_s", 10}, {"post_s", 60}}}}},
+        {{{"type", "alarm"}},
+         {{"type", "preset"}, {"camera", "ptz"}, {"preset", "3"}, {"preset_name", "경비실"}, {"home_s", 0}},
+         {{"type", "record"}, {"pre_s", 10}, {"post_s", 60}}}}},
       {{"id", "r3"},
        {"name", "카메라 가림 · 각도 변경"},
        {"enabled", true},
        {"priority", 2},
        {"triggers", {{{"type", "camera.tamper"}}}},
        {"conditions", {{"cameras", {{"all", true}}}, {"min_duration_s", 5}}},
-       {"actions", {{{"type", "alarm"}}, {{"type", "notify"}, {"to", "facility@"}}}}},
+       {"actions", {{{"type", "alarm"}}, {{"type", "notify"}, {"channel", "mail"}, {"to", "시설팀"}, {"address", "facility@"}}}}},
       {{"id", "r4"},
        {"name", "녹화 공백 30초"},
        {"enabled", true},
        {"priority", 3},
        {"triggers", {{{"type", "recording.integrity"}}, {{"type", "camera.offline"}}}},
        {"conditions", {{"cameras", {{"all", true}}}, {"min_duration_s", 30}}},
-       {"actions", {{{"type", "alarm"}}, {{"type", "notify"}, {"to", "당직자 SMS"}}}}},
+       {"actions", {{{"type", "alarm"}}, {{"type", "notify"}, {"channel", "sms"}, {"to", "당직자"}}}}},
       {{"id", "r5"},
        {"name", "관리자 로그인 실패 3회"},
        {"enabled", true},
        {"priority", 3},
        {"triggers", {{{"type", "auth.login_failed"}}}},
        {"conditions", {{"cameras", {{"all", true}}}}},
-       {"actions", {{{"type", "notify"}, {"to", "security@"}}}}},
+       {"actions", {{{"type", "audit"}}, {{"type", "notify"}, {"channel", "mail"}, {"to", "보안관리자"}, {"address", "security@"}}}}},
       {{"id", "r6"},
        {"name", "주말 로비 모션"},
        {"enabled", false},
@@ -95,7 +100,7 @@ json canvasRules() {
        {"conditions",
         {{"cameras", {{"all", false}, {"cameras", {"l1", "l2"}}}},
          {"schedule", {{"days", {6, 7}}, {"from", "00:00"}, {"to", "00:00"}}}}},
-       {"actions", {{{"type", "record"}, {"pre_s", 5}, {"post_s", 10}}}}},
+       {"actions", {{{"type", "record"}, {"pre_s", 5}, {"post_s", 10}, {"clip", false}}}}},
   });
 }
 
@@ -144,9 +149,11 @@ class RulesGrabTest : public ::testing::Test {
     http_.route("GET", "/api/v1/groups", [](const auto&) { return Response::json(200, json::array()); });
     http_.route("GET", "/api/v1/cameras", [](const auto&) { return Response::json(200, canvasCameras()); });
     http_.route("GET", "/api/v1/alarms", [now](const auto&) { return Response::json(200, canvasAlarms(now)); });
-    http_.route("GET", "/api/v1/events", [now](const auto&) {
+    // 캔버스 가상 이벤트 '주차 BulletCam7 · 침입 · 사람 · 4초 · 23:10' — 어제 23:10 의 최근 이벤트
+    const qint64 at = QDateTime(QDate::currentDate().addDays(-1), QTime(23, 10)).toMSecsSinceEpoch() * 1000;
+    http_.route("GET", "/api/v1/events", [at](const auto&) {
       return Response::json(200, {{"events", json::array({{{"id", "e1"}, {"type", "camera.intrusion"}, {"camera_id", "p7"},
-                                                           {"start_us", now - 120'000'000}}})}});
+                                                           {"object", "person"}, {"start_us", at}, {"end_us", at + 4'000'000}}})}});
     });
     rest_.setBaseUrl(http_.url());
     window.resize(1440, 900);
@@ -165,18 +172,21 @@ class RulesGrabTest : public ::testing::Test {
     return p;
   }
 
-  void grab(const QString& name, QWidget* extra = nullptr) {
+  void grab(const QString& name) {
     const QString dir = qEnvironmentVariable("NVR_TEST_GRAB_DIR");
     for (int i = 0; i < 4; ++i) QApplication::processEvents();  // 겹친 레이아웃 요청(안쪽 → 바깥)을 모두 처리
     if (dir.isEmpty()) return;
-    QImage img = window.grab().toImage();
-    if (extra) {
-      // 대화 상자는 따로 뜨는 창이다 — 주 창 그림 가운데에 겹쳐 그린다(캔버스는 같은 판 위에 그린다)
-      QPainter p(&img);
-      const QImage d = extra->grab().toImage();
-      p.drawImage((img.width() - d.width()) / 2, (img.height() - d.height()) / 2, d);
-    }
-    img.save(dir + QStringLiteral("/") + name);
+    // 삭제 확인 창은 주 창 안의 자식 판이라 주 창 그림에 함께 찍힌다(캔버스와 같은 판)
+    window.grab().toImage().save(dir + QStringLiteral("/") + name);
+  }
+
+  // 편집 칸 스크롤 안에서 그 위젯이 위아래로 잘리지 않고 다 보이나
+  static bool fullyVisible(QWidget* w) {
+    QWidget* viewport = w->parentWidget();
+    while (viewport && viewport->objectName() != QStringLiteral("qt_scrollarea_viewport")) viewport = viewport->parentWidget();
+    if (!viewport) return false;
+    const QRect r(w->mapTo(viewport, QPoint(0, 0)), w->size());
+    return viewport->rect().contains(r);
   }
 
   FakeHttpServer http_;
@@ -205,16 +215,23 @@ TEST_F(RulesGrabTest, CanvasStartTestAndDelete) {
   EXPECT_EQ(p->findChild<SymbolLabel*>(QStringLiteral("S19-06-false"))->text(), QStringLiteral("오경보 31 (42%)"));
   EXPECT_EQ(p->findChild<QLabel*>(QStringLiteral("S19-06-fired"))->text(), QStringLiteral("212"));
   EXPECT_EQ(p->findChild<QLabel*>(QStringLiteral("S19-03-scope-text"))->text(), QStringLiteral("주차장 (하위 포함 14대)"));
+  EXPECT_EQ(p->findChild<QLabel*>(QStringLiteral("S19-03-schedule-text"))->text(), QStringLiteral("매일 22:00 ~ 06:00 · 공휴일 종일"));
+  EXPECT_EQ(p->findChild<QLabel*>(QStringLiteral("S19-02-label-1"))->text(), QStringLiteral("라인 통과 — 방향 A→B"));
+  EXPECT_EQ(p->findChild<QLabel*>(QStringLiteral("S19-05-event"))->text(), QStringLiteral("주차 BulletCam7 · 침입 · 사람 · 4초 · 23:10"));
+  EXPECT_EQ(p->findChild<SymbolLabel*>(QStringLiteral("S19-status"))->text(), QStringLiteral("저장됨 14:20"));
+  // 시험 패널을 열어도 S19-06 통계 줄은 다 보인다(캔버스 1440×900)
+  EXPECT_TRUE(fullyVisible(p->findChild<QWidget*>(QStringLiteral("S19-06"))));
 
-  p->modeReal();
+  QTest::mouseClick(p->findChild<QPushButton*>(QStringLiteral("S19-05-real")), Qt::LeftButton);
   grab(QStringLiteral("s19-realask.png"));
-  p->modeMock();
+  QTest::mouseClick(p->findChild<QPushButton*>(QStringLiteral("S19-05-realCancel")), Qt::LeftButton);
 
-  QDialog* dlg = p->askDelete();
+  QTest::mouseClick(p->findChild<QPushButton*>(QStringLiteral("S19-06-delete")), Qt::LeftButton);
+  auto* dlg = window.findChild<QDialog*>(QStringLiteral("S19-06-dialog"));
   ASSERT_NE(dlg, nullptr);
   ASSERT_TRUE(waitUntil([&] { return dlg->isVisible(); }, kWait));
-  grab(QStringLiteral("s19-delete.png"), dlg);
-  dlg->reject();
+  grab(QStringLiteral("s19-delete.png"));
+  QTest::mouseClick(dlg->findChild<QPushButton*>(QStringLiteral("S19-06-cancel")), Qt::LeftButton);
 
   ui::ThemeManager::instance().setTheme(ui::Theme::Light);
   grab(QStringLiteral("s19-test-light.png"));

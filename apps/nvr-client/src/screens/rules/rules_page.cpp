@@ -8,7 +8,6 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
-#include <QDialogButtonBox>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QKeySequence>
@@ -28,11 +27,11 @@
 
 #include "common/json_util.h"
 #include "net/session_manager.h"
+#include "screens/rules/rule_delete_dialog.h"
 #include "screens/rules/symbol_label.h"
 #include "ui/help_button.h"
 #include "ui/icons.h"
 #include "ui/kit/buttons.h"
-#include "ui/kit/danger_confirm.h"
 #include "ui/kit/feature_probe.h"
 #include "ui/kit/require_permission.h"
 #include "ui/kit/screen_state.h"
@@ -55,7 +54,8 @@ const QStringList kEndpoints = {QStringLiteral("GET /api/v1/event-rules"), QStri
 // 실제 출력 포함 시험 — PRD 표에 아직 없는 서버 API(계약 제안: 본문 {rule, event, real:true} → {actions:[{ok}]}).
 // 404 · 405 · 501 이면 "서버 준비 중 · 보내지 않음" 으로 보인다.
 const QString kTestEndpoint = QStringLiteral("/api/v1/event-rules/test");
-constexpr int kListWidth = 300;
+// 캔버스 목록 칸 flex: 1 1 260px(편집 칸 999) — 남는 폭은 거의 편집 칸으로 가서 목록은 260 언저리(1440 캔버스에서 262)
+constexpr int kListWidth = 262;
 constexpr int kTestEvents = 200;                       // 시험 실행이 훑는 최근 이벤트 수
 constexpr qint64 kStatsWindowUs = 7LL * 24 * 3600 * 1'000'000;  // 최근 7일
 constexpr int kCondKeyWidth = 44;                      // 조건 칸 이름 열(캔버스 44)
@@ -92,6 +92,7 @@ QPushButton* smallGhost(const QString& icon, const QString& name, const QString&
   b->setIconSize(QSize(m::kIconXs, m::kIconXs));
   b->setAccessibleName(accessible);
   b->setToolTip(accessible);
+  ui::kit::setButtonSmall(b);  // 버튼 기본 QSS 의 최소 높이(28) 대신 작은 버튼(24) — 캔버스 ✕ 24×24
   b->setFixedSize(m::kControlSmall, m::kControlSmall);
   return b;
 }
@@ -186,6 +187,45 @@ ElideLabel* elided(const QString& text, QWidget* parent, int px, bool mute = fal
   return l;
 }
 
+// 제목 · 설명 한 줄(동작 줄 · 시험 결과 줄). 제목을 먼저 다 보이고 설명은 남는 폭에 오른쪽 정렬로 둔다 —
+// 카드가 좁으면 설명부터 줄고(말줄임, 그래도 최소 kMinDetail 는 남김) 그다음 제목이 준다.
+class PairLine : public QWidget {
+ public:
+  static constexpr int kGap = 8, kMinDetail = 44;
+  PairLine(QWidget* title, QWidget* detail, QWidget* parent) : QWidget(parent), title_(title), detail_(detail) {
+    title_->setParent(this);
+    detail_->setParent(this);
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+  }
+  QSize sizeHint() const override {
+    const QSize a = title_->sizeHint(), b = detail_->sizeHint();
+    return {a.width() + kGap + b.width(), std::max(a.height(), b.height())};
+  }
+  QSize minimumSizeHint() const override { return {0, sizeHint().height()}; }
+  // 글자가 바뀐 뒤 다시 나눈다
+  void relayout() {
+    updateGeometry();
+    place();
+  }
+
+ protected:
+  void resizeEvent(QResizeEvent*) override { place(); }
+
+ private:
+  void place() {
+    const int w = width(), h = height();
+    const int tw = title_->sizeHint().width(), dw = detail_->sizeHint().width();
+    const int keep = std::min(dw, kMinDetail);
+    const int t = std::max(0, std::min(tw, w - kGap - keep));
+    const int d = std::max(0, std::min(dw, w - kGap - t));
+    title_->setGeometry(0, 0, t, h);
+    detail_->setGeometry(w - d, 0, d, h);
+  }
+
+  QWidget* title_;
+  QWidget* detail_;
+};
+
 // 줄 전체를 누르면 activated(알람 콘솔 행과 같은 방식)
 class ClickRow : public QFrame {
  public:
@@ -215,14 +255,41 @@ QString priorityIcon(int p) {
 QString priorityTone(int p) { return p >= kPriorityCritical ? QStringLiteral("rect") : p == kPriorityHigh ? QStringLiteral("evt") : QStringLiteral("ac"); }
 QString priorityWord(int p) { return p >= kPriorityCritical ? QStringLiteral("심각") : p == kPriorityHigh ? QStringLiteral("높음") : QStringLiteral("보통"); }
 
-QString actionTitle(const Action& a, int priority) {
-  return a.type == QLatin1String("alarm") ? QStringLiteral("%1 · %2").arg(actionLabel(a.type), priorityWord(priority)) : actionLabel(a.type);
-}
-QString actionRowDetail(const Action& a, const Directory& dir) {
-  return a.type == QLatin1String("alarm") ? QStringLiteral("S16") : actionDetail(a, dir);
-}
 bool actionHasParams(const QString& type) {
-  return type != QLatin1String("alarm") && type != QLatin1String("layout");
+  return type != QLatin1String("alarm") && type != QLatin1String("layout") && type != QLatin1String("audit");
+}
+
+// 글자 사이 어디서든 줄을 바꿀 수 있게(캔버스 word-break: break-all) — 글자마다 폭 없는 공백(U+200B)을 끼운다
+QString breakAnywhere(const QString& s) {
+  QString out;
+  out.reserve(s.size() * 2);
+  for (const QChar c : s) {
+    out += c;
+    out += QChar(0x200B);
+  }
+  return out;
+}
+
+// 동작 제목 칸 — 알람은 "알람 콘솔" + 우선순위 아이콘 · 글자(캔버스 "알람 콘솔 ◆ 심각"), 그 밖은 actionTitle 한 줄(말줄임)
+QWidget* actionTitleWidget(const Action& a, int priority, const Directory& dir, QWidget* parent, int px, const QString& name) {
+  auto* title = elided(actionTitle(a, dir), parent, px);
+  title->setObjectName(name);
+  if (a.type != QLatin1String("alarm")) return title;
+  auto* box = new QWidget(parent);
+  box->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+  auto* h = new QHBoxLayout(box);
+  h->setContentsMargins(0, 0, 0, 0);
+  h->setSpacing(m::kSpaceXs);
+  title->setParent(box);
+  title->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+  h->addWidget(title);
+  auto* sym = symbol(name + QStringLiteral("-prio"), box, px);
+  sym->set(priorityIcon(priority), priorityWord(priority), priorityTone(priority));
+  sym->setTextTone(QStringLiteral("tx"));
+  sym->setIconSize(px - 2);
+  h->addWidget(sym);
+  h->addStretch(1);
+  return box;
 }
 
 }  // namespace
@@ -301,9 +368,14 @@ RulesPage::RulesPage(Deps deps, QWidget* parent) : QWidget(parent), deps_(std::m
       switching_ = s == net::SessionManager::State::Reconnecting;
       refreshState();
     });
-    // 전환 뒤 — 편집 중이 아니면 새 Active 의 목록으로 다시 받는다(편집 중이면 그대로 두고 저장은 사용자가 다시 누른다)
+    // 전환 뒤 — 미뤄 둔 저장이 있으면 다시 보낸다(공통 규칙 '전환 뒤 다시 보냄'). 편집 중이 아니면 새 Active 의 목록으로 다시 받는다.
     connect(deps_.session, &net::SessionManager::sessionRestored, this, [this] {
-      if (loaded_ && !dirty() && !saving_) reload();
+      switching_ = false;
+      if (resend_) {
+        resend_ = false;
+        return save();
+      }
+      if (loaded_ && !dirty() && stash_.isEmpty() && !saving_) reload();
     });
     switching_ = deps_.session->state() == net::SessionManager::State::Reconnecting;
   }
@@ -320,9 +392,9 @@ QWidget* RulesPage::buildToolbar() {
   bar->addWidget(new ui::HelpButton(
       QStringLiteral("S19 이벤트 규칙"),
       QStringLiteral("언제(트리거) → 어떤 조건이면 → 무엇을 할지(동작)를 정합니다. 규칙은 서버에서 실행되어 클라이언트가 꺼져 있어도 동작합니다."),
-      QStringLiteral("권한 event.rule.manage 가 있어야 편집할 수 있고, 없으면 같은 화면이 읽기 전용(입력 · 저장 비활성)으로 열립니다. "
-                     "저장에 실패하면 '저장 실패 · 다시 시도' 가 뜨고 편집 내용은 그대로 남습니다. 저장 Ctrl+S. 모든 변경은 감사 로그에 "
-                     "남습니다. 서버: GET · POST · PUT · DELETE /api/v1/event-rules."),
+      QStringLiteral("권한 event.rule.manage 가 있어야 편집할 수 있고, 없으면 같은 화면이 읽기 전용(입력 잠김 · 저장 숨김)으로 열립니다. "
+                     "저장에 실패하면 '저장 실패 · 다시 시도' 가 이 줄에 뜨고 편집 내용은 그대로 남습니다. 저장 Ctrl+S. 모든 변경은 감사 "
+                     "로그에 남습니다. 서버: GET · POST · PUT · DELETE /api/v1/event-rules."),
       bar));
   status_ = symbol(QStringLiteral("S19-status"), bar);
   bar->addWidget(status_);
@@ -418,7 +490,7 @@ QWidget* RulesPage::buildList(QWidget* parent) {
   auto* head = new QFrame(panel);
   head->setObjectName(QStringLiteral("S19-01-head"));
   auto* hcol = new QVBoxLayout(head);
-  hcol->setContentsMargins(m::kSpaceLg, m::kSpaceMd + 2, m::kSpaceLg, m::kSpaceMd);
+  hcol->setContentsMargins(m::kSpaceLg, m::kSpaceMd + 2, m::kSpaceLg, m::kSpaceMd + 2);
   hcol->setSpacing(m::kSpaceSm);
   auto* hrow = new QHBoxLayout;
   hrow->setSpacing(m::kSpaceMd);
@@ -432,27 +504,7 @@ QWidget* RulesPage::buildList(QWidget* parent) {
   ui::kit::setButtonSmall(add_);
   connect(add_, &QPushButton::clicked, this, &RulesPage::addRule);
   hrow->addWidget(add_);
-  hrow->addWidget(new ui::HelpButton(
-      QStringLiteral("S19-01 규칙 목록"), QStringLiteral("우선순위 기호 · 이름 · 사용 여부 · 요약을 봅니다. 고르면 오른쪽에서 편집합니다."),
-      QStringLiteral("체크한 규칙은 [선택 중지] 로 한꺼번에 끌 수 있습니다(영향 범위 · 사유 · 확인 입력). 꺼진 규칙은 저장되어 있지만 "
-                     "실행되지 않습니다. 저장하지 않은 변경이 있으면 저장하거나 되돌린 뒤 다른 규칙을 고릅니다."),
-      head));
   hcol->addLayout(hrow);
-  search_ = new QLineEdit(head);
-  search_->setObjectName(QStringLiteral("S19-01-search"));
-  search_->setPlaceholderText(QStringLiteral("규칙 검색"));
-  search_->setAccessibleName(QStringLiteral("규칙 검색"));
-  search_->setClearButtonEnabled(true);
-  connect(search_, &QLineEdit::textChanged, this, [this] { rebuildList(); });
-  auto* frow = new QHBoxLayout;
-  frow->setSpacing(m::kSpaceSm);
-  frow->addWidget(search_, 1);
-  bulk_ = ui::kit::ghostButton(QStringLiteral("선택 중지"), head);
-  bulk_->setObjectName(QStringLiteral("S19-01-bulk"));
-  ui::kit::setButtonSmall(bulk_);
-  connect(bulk_, &QPushButton::clicked, this, [this] { askBulkStop(); });
-  frow->addWidget(bulk_);
-  hcol->addLayout(frow);
   camera_chip_ = ui::kit::ghostButton(QString(), head);
   camera_chip_->setObjectName(QStringLiteral("S19-01-camera"));
   camera_chip_->setToolTip(QStringLiteral("카메라 거르기 풀기"));
@@ -592,10 +644,53 @@ QWidget* RulesPage::buildEditor(QWidget* parent) {
 
   inputs_ = {name_, on_};
   for (QPushButton* b : prio_) inputs_ << b;
-  inputs_ << trigger_pick_ << trigger_add_ << scope_pick_ << scope_add_ << always_ << from_ << to_ << extra_pick_ << extra_add_
-          << action_pick_ << action_add_;
+  inputs_ << scope_pick_ << scope_add_ << always_ << holidays_ << from_ << to_;
+  for (const Picker* p : {&trigger_picker_, &extra_picker_, &action_picker_}) inputs_ << p->add << p->pick << p->ok;
   for (QPushButton* b : days_) inputs_ << b;
   return outer;
+}
+
+RulesPage::Picker RulesPage::makePicker(const QString& prefix, const QString& text, const QString& accessible, QWidget* parent,
+                                        std::function<void(const QString&)> chosen) {
+  Picker p;
+  p.add = addButton(text, prefix + QStringLiteral("-add"), parent);
+  p.add->setToolTip(accessible);
+  p.box = new QWidget(parent);
+  p.box->setObjectName(prefix + QStringLiteral("-picker"));
+  auto* row = new QHBoxLayout(p.box);
+  row->setContentsMargins(0, 0, 0, 0);
+  row->setSpacing(m::kSpaceXs);
+  p.pick = compactCombo(prefix + QStringLiteral("-pick"), accessible, p.box);
+  row->addWidget(p.pick, 1);
+  p.ok = addButton(QStringLiteral("더하기"), prefix + QStringLiteral("-confirm"), p.box);
+  row->addWidget(p.ok);
+  p.cancel = smallGhost(QStringLiteral("x"), prefix + QStringLiteral("-cancel"), QStringLiteral("고르기 닫기"), p.box);
+  row->addWidget(p.cancel);
+  p.box->hide();
+  QPushButton* add = p.add;
+  QWidget* box = p.box;
+  QComboBox* pick = p.pick;
+  connect(add, &QPushButton::clicked, this, [add, box, pick] {
+    add->hide();
+    box->show();
+    pick->setFocus();
+  });
+  auto close = [add, box] {
+    box->hide();
+    add->show();
+  };
+  connect(p.cancel, &QPushButton::clicked, this, close);
+  connect(p.ok, &QPushButton::clicked, this, [pick, close, chosen] {
+    const QString key = pick->currentData().toString();
+    close();
+    if (!key.isEmpty()) chosen(key);
+  });
+  return p;
+}
+
+void RulesPage::closePicker(Picker& p) {
+  p.box->hide();
+  p.add->setVisible(p.pick->count() > 0);  // 더할 것이 없으면 [+ …] 도 숨긴다
 }
 
 QWidget* RulesPage::buildTriggerCard(QWidget* parent) {
@@ -603,27 +698,21 @@ QWidget* RulesPage::buildTriggerCard(QWidget* parent) {
   QFrame* f = card(QStringLiteral("S19-02"), QStringLiteral("트리거"), QStringLiteral("하나라도"), QStringLiteral("S19-02 트리거"),
                    QStringLiteral("이 중 하나라도 일어나면 규칙이 검사를 시작합니다."),
                    QStringLiteral("카메라 트리거는 ONVIF 이벤트 토픽으로 받고, 서버 트리거(카메라 끊김 · 녹화 실패 · 디스크 · 로그인 실패 · "
-                                  "웹훅 수신 · 사용자 버튼)는 서버가 직접 만듭니다."),
+                                  "웹훅 수신 · 사용자 버튼)는 서버가 직접 만듭니다. 라인 통과 · IO 입력 줄을 누르면 방향 · 입력 번호를 고칩니다."),
                    parent, &body);
   auto* list = new QWidget(f);
   triggers_box_ = new QVBoxLayout(list);
   triggers_box_->setContentsMargins(0, 0, 0, 0);
   triggers_box_->setSpacing(m::kSpaceSm);
   body->addWidget(list);
-  auto* add = new QHBoxLayout;
-  add->setSpacing(m::kSpaceXs);
-  trigger_add_ = addButton(QStringLiteral("+ 트리거"), QStringLiteral("S19-02-add"), f);
-  connect(trigger_add_, &QPushButton::clicked, this, [this] {
-    const QString type = trigger_pick_->currentData().toString();
-    if (type.isEmpty() || draft_.triggers.contains(type)) return;
+  trigger_picker_ = makePicker(QStringLiteral("S19-02"), QStringLiteral("+ 트리거"), QStringLiteral("더할 트리거"), f, [this](const QString& type) {
+    if (draft_.triggers.contains(type)) return;
     draft_.triggers << type;
     fillTriggers();
     edited();
   });
-  add->addWidget(trigger_add_);
-  trigger_pick_ = compactCombo(QStringLiteral("S19-02-pick"), QStringLiteral("더할 트리거"), f);
-  add->addWidget(trigger_pick_, 1);
-  body->addLayout(add);
+  body->addWidget(trigger_picker_.add, 0, Qt::AlignLeft);
+  body->addWidget(trigger_picker_.box);
   body->addStretch(1);
   return f;
 }
@@ -775,6 +864,16 @@ QWidget* RulesPage::buildConditionCard(QWidget* parent) {
   trow->addWidget(to_);
   trow->addStretch(1);
   ecol->addLayout(trow);
+  holidays_ = new QCheckBox(QStringLiteral("공휴일 종일"), schedule_edit_);
+  holidays_->setObjectName(QStringLiteral("S19-03-holidays"));
+  holidays_->setToolTip(QStringLiteral("공휴일에는 시각과 관계없이 종일 검사합니다(공휴일 달력은 서버 설정)"));
+  connect(holidays_, &QCheckBox::toggled, this, [this](bool on) {
+    if (filling_) return;
+    draft_.schedule.holidays = on;
+    schedule_text_->setText(scheduleText(draft_.schedule));
+    edited();
+  });
+  ecol->addWidget(holidays_);
   when->addWidget(schedule_edit_);
 
   // 객체 · 지속 · 억제 · 무장 — 있는 것만 줄로 보이고 [+ 조건] 으로 더한다
@@ -783,21 +882,15 @@ QWidget* RulesPage::buildConditionCard(QWidget* parent) {
   extras_box_->setContentsMargins(0, 0, 0, 0);
   extras_box_->setSpacing(m::kSpaceSm + 1);
   body->addWidget(extras);
-  auto* xrow = new QHBoxLayout;
-  xrow->setSpacing(m::kSpaceXs);
-  extra_add_ = addButton(QStringLiteral("+ 조건"), QStringLiteral("S19-03-extra-add"), f);
-  connect(extra_add_, &QPushButton::clicked, this, [this] {
-    const QString key = extra_pick_->currentData().toString();
-    if (key.isEmpty()) return;
+  // 객체 · 지속 · 억제 · 무장을 모두 쓰면 [+ 조건] 은 숨는다(캔버스 조건 칸에는 더하기가 없다)
+  extra_picker_ = makePicker(QStringLiteral("S19-03-extra"), QStringLiteral("+ 조건"), QStringLiteral("더할 조건"), f, [this](const QString& key) {
     addExtra(draft_, key);
     cond_open_.insert(key);  // 새로 더한 조건은 값 입력을 펼쳐 둔다
     fillExtras();
     edited();
   });
-  xrow->addWidget(extra_add_);
-  extra_pick_ = compactCombo(QStringLiteral("S19-03-extra-pick"), QStringLiteral("더할 조건"), f);
-  xrow->addWidget(extra_pick_, 1);
-  body->addLayout(xrow);
+  body->addWidget(extra_picker_.add, 0, Qt::AlignLeft);
+  body->addWidget(extra_picker_.box);
   body->addStretch(1);
   return f;
 }
@@ -815,20 +908,15 @@ QWidget* RulesPage::buildActionCard(QWidget* parent) {
   actions_box_->setContentsMargins(0, 0, 0, 0);
   actions_box_->setSpacing(m::kSpaceXs + 1);
   body->addWidget(list);
-  auto* add = new QHBoxLayout;
-  add->setSpacing(m::kSpaceXs);
-  action_add_ = addButton(QStringLiteral("+ 동작"), QStringLiteral("S19-04-add"), f);
-  connect(action_add_, &QPushButton::clicked, this, [this] {
-    draft_.actions << defaultAction(action_pick_->currentData().toString());
-    expanded_.insert(static_cast<int>(draft_.actions.size()) - 1);  // 새 동작은 값 입력을 펼쳐 둔다
+  action_picker_ = makePicker(QStringLiteral("S19-04"), QStringLiteral("+ 동작"), QStringLiteral("더할 동작"), f, [this](const QString& type) {
+    draft_.actions << defaultAction(type);
+    if (actionHasParams(type)) expanded_.insert(static_cast<int>(draft_.actions.size()) - 1);  // 새 동작은 값 입력을 펼쳐 둔다
     fillActions();
     edited();
   });
-  add->addWidget(action_add_);
-  action_pick_ = compactCombo(QStringLiteral("S19-04-pick"), QStringLiteral("더할 동작"), f);
-  for (const QString& t : actionTypes()) action_pick_->addItem(actionLabel(t), t);
-  add->addWidget(action_pick_, 1);
-  body->addLayout(add);
+  for (const QString& t : actionTypes()) action_picker_.pick->addItem(actionLabel(t), t);
+  body->addWidget(action_picker_.add, 0, Qt::AlignLeft);
+  body->addWidget(action_picker_.box);
   body->addStretch(1);
   return f;
 }
@@ -1069,6 +1157,9 @@ void RulesPage::applyLoaded() {
   server_pending_ = probe == ui::kit::Probe::ServerPending;
   rules_ = server_pending_ ? QList<Rule>() : rulesFromJson(list_result_.body);
 
+  // 다른 곳에서 지워진 규칙의 편집본은 버린다(새 규칙 초안은 남김)
+  for (const QString& id : stash_.keys())
+    if (!id.isEmpty() && std::none_of(rules_.begin(), rules_.end(), [&id](const Rule& r) { return r.id == id; })) stash_.remove(id);
   // 편집 중인 초안은 그대로 둔다(서버 전환 뒤 다시 받아도 변경을 잃지 않게)
   if (has_draft_ && dirty()) {
     rebuildList();
@@ -1094,7 +1185,7 @@ void RulesPage::applyLoaded() {
 QList<Rule> RulesPage::visibleRules() const {
   QList<Rule> out;
   for (const Rule& r : rules_)
-    if (matches(r, search_->text()) && (camera_.isEmpty() || scopeIncludes(r.scope, dir_, camera_))) out << r;
+    if (camera_.isEmpty() || scopeIncludes(r.scope, dir_, camera_)) out << r;
   return out;
 }
 
@@ -1104,7 +1195,7 @@ bool RulesPage::readOnly() const { return deps_.session && !deps_.session->hasGl
 
 void RulesPage::openRule(const QString& id) {
   want_ = id;
-  if (state_->state() != ui::kit::ScreenState::State::Ready || dirty()) return;
+  if (state_->state() != ui::kit::ScreenState::State::Ready) return;
   if (std::any_of(rules_.begin(), rules_.end(), [&id](const Rule& r) { return r.id == id; })) {
     want_.clear();
     selectRule(id);
@@ -1116,25 +1207,43 @@ void RulesPage::setCameraFilter(const QString& camera) {
   camera_chip_->setText(QStringLiteral("카메라: %1 ✕").arg(dir_.cameraName(camera)));
   camera_chip_->setVisible(!camera.isEmpty());
   rebuildList();
-  // 고른 규칙이 걸러졌으면 보이는 첫 규칙으로(편집 중이면 그대로)
-  if (has_draft_ && !dirty() && !camera.isEmpty() && !scopeIncludes(draft_.scope, dir_, camera)) {
+  // 고른 규칙이 걸러졌으면 보이는 첫 규칙으로(편집본은 그 규칙에 남는다)
+  if (has_draft_ && !draft_.id.isEmpty() && !camera.isEmpty() && !scopeIncludes(draft_.scope, dir_, camera)) {
     const QList<Rule> visible = visibleRules();
     if (!visible.isEmpty()) selectRule(visible.front().id);
   }
 }
 
-// 캔버스 r.pick — 규칙을 고르면 시험 결과 · 실제 출력 확인 줄을 닫는다
+// 지금 편집본을 그 규칙 몫으로 넣어 둔다(바뀐 것이 없으면 뺀다)
+void RulesPage::stashCurrent() {
+  if (!has_draft_) return;
+  if (dirty()) stash_.insert(draft_.id, draft_);
+  else stash_.remove(draft_.id);
+}
+
+// 캔버스 r.pick — 언제나 그 규칙으로 바뀌고 시험 결과 · 실제 출력 확인 줄을 닫는다.
+// 저장하지 않은 편집본은 규칙마다 남아(목록 ●) 다시 고르면 이어서 고친다. 빈 id = 저장 안 한 새 규칙.
 void RulesPage::selectRule(const QString& id) {
-  if (has_draft_ && dirty() && id != draft_.id) {
-    showToast(QStringLiteral("저장하거나 되돌린 뒤 다른 규칙을 고르세요"));
-    return;
+  if (saving_) return;
+  if (has_draft_ && id == draft_.id) return setDraft(base_, draft_, true);
+  stashCurrent();
+  if (id.isEmpty()) {
+    if (!stash_.contains(QString())) return;
+    const Rule r = stash_.take(QString());
+    return setDraft(r, r, true);
   }
   for (const Rule& r : rules_)
-    if (r.id == id) return setDraft(r, true);
+    if (r.id == id) {
+      const Rule d = stash_.contains(id) ? stash_.take(id) : r;
+      return setDraft(r, d, true);
+    }
 }
 
 void RulesPage::addRule() {
-  if (readOnly() || dirty() || saving_) return;
+  if (readOnly() || saving_) return;
+  if (has_draft_ && draft_.id.isEmpty()) return;          // 이미 새 규칙을 고치는 중
+  if (stash_.contains(QString())) return selectRule({});  // 넣어 둔 새 규칙 초안으로
+  stashCurrent();
   Rule r = newRule();
   // 거르는 카메라가 있으면 그 카메라로 시작한다(rules.open {camera} 로 연 경우)
   if (!camera_.isEmpty()) r.scope = Scope{false, {}, {}, {camera_}};
@@ -1143,9 +1252,10 @@ void RulesPage::addRule() {
   name_->selectAll();
 }
 
-void RulesPage::setDraft(const Rule& r, bool fresh) {
-  const bool same = has_draft_ && !r.id.isEmpty() && r.id == draft_.id;
-  base_ = draft_ = r;
+void RulesPage::setDraft(const Rule& base, const Rule& draft, bool fresh) {
+  const bool same = has_draft_ && !draft.id.isEmpty() && draft.id == draft_.id;
+  base_ = base;
+  draft_ = draft;
   has_draft_ = true;
   if (fresh) {
     issues_.clear();
@@ -1153,7 +1263,8 @@ void RulesPage::setDraft(const Rule& r, bool fresh) {
     if (!same) {
       expanded_.clear();
       cond_open_.clear();
-      if (r.id.isEmpty()) cond_open_ = {QStringLiteral("camera"), QStringLiteral("schedule")};  // 새 규칙은 범위 · 시간을 펼쳐 둔다
+      trig_open_.clear();
+      if (draft.id.isEmpty()) cond_open_ = {QStringLiteral("camera"), QStringLiteral("schedule")};  // 새 규칙은 범위 · 시간을 펼쳐 둔다
       just_saved_ = false;
     }
     test_panel_->hide();
@@ -1200,16 +1311,17 @@ void RulesPage::paintIcons() {
 void RulesPage::rebuildList() {
   clearBox(rows_box_);
   const QList<Rule> visible = visibleRules();
-  QList<Rule> shown = visible;
-  if (has_draft_ && draft_.id.isEmpty()) shown.prepend(draft_);  // 저장 안 한 새 규칙은 맨 위에
-  checked_.erase(std::remove_if(checked_.begin(), checked_.end(),
-                                [this](const QString& id) {
-                                  return std::none_of(rules_.begin(), rules_.end(), [&id](const Rule& r) { return r.id == id; });
-                                }),
-                 checked_.end());
+  QList<Rule> shown;
+  // 저장 안 한 새 규칙은 맨 위에(고르는 중이거나 넣어 둔 것)
+  if (has_draft_ && draft_.id.isEmpty()) shown << draft_;
+  else if (stash_.contains(QString())) shown << stash_.value(QString());
+  // 목록의 이름 · 사용 · 요약은 편집본을 따른다(넣어 둔 편집본 포함) — 캔버스 patchRule 이 목록 행을 바로 바꾸듯
+  for (const Rule& r : visible) shown << (has_draft_ && r.id == draft_.id ? draft_ : stash_.value(r.id, r));
   int index = 0;  // 저장된 규칙 행의 번호(새 규칙 행은 "new")
   for (const Rule& r : shown) {
     const bool fresh = r.id.isEmpty();
+    const bool current = has_draft_ && r.id == draft_.id;
+    const bool unsaved = fresh || (current ? dirty() : stash_.contains(r.id));
     const QString tag = fresh ? QStringLiteral("new") : QString::number(index++);
     auto* row = new ClickRow(rows_);
     row->setObjectName(QStringLiteral("S19-01-row-%1").arg(tag));
@@ -1217,41 +1329,36 @@ void RulesPage::rebuildList() {
     row->setProperty("ruleId", r.id);
     row->setProperty("ruleEnabled", r.enabled);
     row->setProperty("priority", priorityId(r.priority));
-    row->setProperty("selected", has_draft_ && r.id == draft_.id);
+    row->setProperty("selected", current);
+    row->setProperty("unsaved", unsaved);
     row->setAccessibleName(r.name);
     row->setCursor(Qt::PointingHandCursor);
-    if (!fresh) {
-      const QString id = r.id;
-      row->activated = [this, id] { selectRule(id); };
-    }
+    const QString id = r.id;
+    row->activated = [this, id] { selectRule(id); };
     auto* rcol = new QVBoxLayout(row);
     rcol->setContentsMargins(m::kSpaceLg, m::kSpaceMd + 1, m::kSpaceLg, m::kSpaceMd + 1);
     rcol->setSpacing(m::kSpaceXs - 1);
     auto* top = new QHBoxLayout;
     top->setSpacing(m::kSpaceSm);
-    if (!fresh) {
-      auto* check = new QCheckBox(row);
-      check->setObjectName(QStringLiteral("S19-01-check-%1").arg(tag));
-      check->setAccessibleName(QStringLiteral("%1 고르기").arg(r.name));
-      check->setChecked(checked_.contains(r.id));
-      const QString id = r.id;
-      connect(check, &QCheckBox::toggled, this, [this, id](bool on) {
-        checked_.removeAll(id);
-        if (on) checked_ << id;
-        refreshState();
-      });
-      top->addWidget(check);
-    }
     auto* sym = symbol(QStringLiteral("S19-01-prio-%1").arg(tag), row, m::kTextXs);
     sym->set(priorityIcon(r.priority), QString(), priorityTone(r.priority));
     sym->setIconSize(m::kIconXs - 1);
     sym->setToolTip(priorityLabel(r.priority));
     sym->setAccessibleName(priorityLabel(r.priority).mid(2));
     top->addWidget(sym);
-    auto* name = label(fresh ? QStringLiteral("%1 (저장 안 됨)").arg(r.name) : r.name, row, m::kTextSm + 1, QFont::DemiBold);
+    auto* name = label(r.name, row, m::kTextSm + 1, QFont::DemiBold);
     name->setObjectName(QStringLiteral("S19-01-name-%1").arg(tag));
     name->setProperty("ruleName", r.enabled ? QStringLiteral("on") : QStringLiteral("off"));
     top->addWidget(name, 1);
+    if (unsaved) {
+      // 저장 안 한 편집본이 있는 규칙 — ● 아이콘(evt) · 툴팁
+      auto* mark = symbol(QStringLiteral("S19-01-unsaved-%1").arg(tag), row, m::kTextXs);
+      mark->set(QStringLiteral("record-fill"), QString(), QStringLiteral("evt"));
+      mark->setIconSize(m::kIconXs - 4);
+      mark->setToolTip(QStringLiteral("저장 안 됨"));
+      mark->setAccessibleName(QStringLiteral("저장 안 됨"));
+      top->addWidget(mark);
+    }
     auto* on = symbol(QStringLiteral("S19-01-on-%1").arg(tag), row, m::kTextXs);
     on->set(r.enabled ? QStringLiteral("record-fill") : QStringLiteral("circle"), r.enabled ? QStringLiteral("사용") : QStringLiteral("꺼짐"),
             r.enabled ? QStringLiteral("okt") : QStringLiteral("tx4"));
@@ -1311,7 +1418,8 @@ void RulesPage::fillTriggers() {
   clearBox(triggers_box_);
   for (int i = 0; i < draft_.triggers.size(); ++i) {
     const TriggerKind k = triggerKind(draft_.triggers[i]);
-    auto* row = new QFrame;
+    const bool line_kind = k.type == QLatin1String("camera.line"), io_kind = k.type == QLatin1String("camera.io");
+    auto* row = new ClickRow;
     row->setObjectName(QStringLiteral("S19-02-row-%1").arg(i));
     row->setProperty("item", true);
     row->setProperty("trigger", k.type);
@@ -1320,17 +1428,60 @@ void RulesPage::fillTriggers() {
     h->setSpacing(m::kSpaceSm);
     auto* text = new QVBoxLayout;
     text->setSpacing(2);
-    auto* name = label(k.label, row, m::kTextSm + 1);
+    auto* name = label(triggerLabel(draft_, k.type), row, m::kTextSm + 1);
     name->setObjectName(QStringLiteral("S19-02-label-%1").arg(i));
+    name->setWordWrap(true);
     text->addWidget(name);
-    // 토픽은 '/' 뒤에서 줄을 바꿀 수 있게(캔버스 word-break: break-all)
-    QString shown = k.camera() ? k.topic : QStringLiteral("서버 이벤트 · %1").arg(k.type);
-    shown.replace(QLatin1Char('/'), QStringLiteral("/​"));
-    auto* topic = label(shown, row, m::kTextXs);
+    // 토픽은 글자 어디서든 줄을 바꾼다(캔버스 word-break: break-all)
+    auto* topic = label(breakAnywhere(k.camera() ? k.topic : QStringLiteral("서버 이벤트")), row, m::kTextXs);
     topic->setObjectName(QStringLiteral("S19-02-topic-%1").arg(i));
     topic->setProperty("role", QStringLiteral("mono"));
     topic->setWordWrap(true);
+    topic->setToolTip(k.camera() ? k.topic : k.type);
     text->addWidget(topic);
+    // 라인 통과 방향 · IO 입력 번호 — 줄을 누르면 펼친다
+    if (line_kind || io_kind) {
+      row->setCursor(Qt::PointingHandCursor);
+      row->setToolTip(line_kind ? QStringLiteral("눌러서 방향 고치기") : QStringLiteral("눌러서 입력 번호 고치기"));
+      const QString key = k.type;
+      row->activated = [this, key] {
+        if (trig_open_.contains(key)) trig_open_.remove(key);
+        else trig_open_.insert(key);
+        fillTriggers();
+      };
+      auto* edit = new QWidget(row);
+      edit->setObjectName(QStringLiteral("S19-02-edit-%1").arg(i));
+      auto* er = new QHBoxLayout(edit);
+      er->setContentsMargins(0, m::kSpace2xs, 0, 0);
+      er->setSpacing(m::kSpaceXs);
+      if (line_kind) {
+        auto* c = compactCombo(QStringLiteral("S19-02-direction"), QStringLiteral("라인 통과 방향"), edit);
+        for (const QString& d : lineDirections()) c->addItem(lineDirectionLabel(d), d);
+        c->setCurrentIndex(std::max(0, c->findData(draft_.line_direction)));
+        connect(c, &QComboBox::activated, this, [this, c, name](int) {
+          draft_.line_direction = c->currentData().toString();
+          name->setText(triggerLabel(draft_, QStringLiteral("camera.line")));
+          edited();
+        });
+        row_inputs_ << c;
+        er->addWidget(c, 1);
+      } else {
+        auto* e = new QLineEdit(draft_.io_input, edit);
+        e->setObjectName(QStringLiteral("S19-02-input"));
+        e->setAccessibleName(QStringLiteral("IO 입력 번호"));
+        e->setPlaceholderText(QStringLiteral("입력 번호"));
+        connect(e, &QLineEdit::textEdited, this, [this, name](const QString& t) {
+          if (t.trimmed().isEmpty()) return;  // 비우는 동안은 앞 값을 둔다
+          draft_.io_input = t.trimmed();
+          name->setText(triggerLabel(draft_, QStringLiteral("camera.io")));
+          edited();
+        });
+        row_inputs_ << e;
+        er->addWidget(e, 1);
+      }
+      edit->setVisible(trig_open_.contains(key));
+      text->addWidget(edit);
+    }
     h->addLayout(text, 1);
     auto* remove = smallGhost(QStringLiteral("x"), QStringLiteral("S19-02-remove-%1").arg(i), QStringLiteral("%1 트리거 빼기").arg(k.label), row);
     connect(remove, &QPushButton::clicked, this, [this, i] {
@@ -1342,10 +1493,12 @@ void RulesPage::fillTriggers() {
     h->addWidget(remove, 0, Qt::AlignTop);
     triggers_box_->addWidget(row);
   }
-  trigger_pick_->clear();
+  trigger_picker_.pick->clear();
   for (const TriggerKind& k : triggerCatalog())
     if (!draft_.triggers.contains(k.type))
-      trigger_pick_->addItem(QStringLiteral("%1 · %2").arg(k.label, k.camera() ? QStringLiteral("카메라") : QStringLiteral("서버")), k.type);
+      trigger_picker_.pick->addItem(QStringLiteral("%1 · %2").arg(k.label, k.camera() ? QStringLiteral("카메라") : QStringLiteral("서버")), k.type);
+  closePicker(trigger_picker_);
+  refreshState();
 }
 
 void RulesPage::fillScope() {
@@ -1393,6 +1546,7 @@ void RulesPage::fillSchedule() {
   for (QPushButton* b : days_) b->setChecked(s.days.contains(days_.indexOf(b) + 1));
   from_->setTime(QTime(s.from_min / 60, s.from_min % 60));
   to_->setTime(QTime(s.to_min / 60, s.to_min % 60));
+  holidays_->setChecked(s.holidays);
   schedule_text_->setText(scheduleText(s));
   schedule_edit_->setVisible(!s.always);  // 항상이면 요일 · 시각은 쓰지 않는다
   filling_ = false;
@@ -1491,9 +1645,10 @@ void RulesPage::fillExtras() {
     extras_box_->addWidget(row);
   }
   extras_box_->parentWidget()->setVisible(extras_box_->count() > 0);
-  extra_pick_->clear();
+  extra_picker_.pick->clear();
   for (const QString& key : extraConditions())
-    if (!hasExtra(draft_, key)) extra_pick_->addItem(extraLabel(key), key);
+    if (!hasExtra(draft_, key)) extra_picker_.pick->addItem(extraLabel(key), key);
+  closePicker(extra_picker_);
   applyCondOpen();
   refreshState();
 }
@@ -1544,13 +1699,16 @@ void RulesPage::fillActions() {
     auto* n = label(QString::number(i + 1), row, m::kTextXs);
     n->setProperty("role", QStringLiteral("mono"));
     h->addWidget(n);
-    auto* title = elided(actionTitle(a, draft_.priority), row, m::kTextSm + 1);
-    title->setObjectName(QStringLiteral("S19-04-title-%1").arg(i));
-    h->addWidget(title, 3);
-    auto* detail = elided(actionRowDetail(a, dir_), row, m::kTextXs + 1, true);
+    // 제목 · 설명(오른쪽) 한 줄 — 좁으면 설명부터 말줄임(PairLine)
+    QWidget* title_box = actionTitleWidget(a, draft_.priority, dir_, row, m::kTextSm + 1, QStringLiteral("S19-04-title-%1").arg(i));
+    auto* title = title_box->objectName().isEmpty() ? title_box->findChild<QLabel*>(QStringLiteral("S19-04-title-%1").arg(i))
+                                                     : qobject_cast<QLabel*>(title_box);
+    auto* detail = elided(actionDetail(a, dir_), row, m::kTextXs + 1, true);
     detail->setObjectName(QStringLiteral("S19-04-detail-%1").arg(i));
     detail->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    h->addWidget(detail, 2);
+    h->addWidget(new PairLine(title_box, detail, row), 1);
+    if (a.type == QLatin1String("preset") || a.type == QLatin1String("relay"))
+      title_box->setToolTip(QStringLiteral("%1 · %2").arg(actionTitle(a, dir_), a.camera.isEmpty() ? QStringLiteral("장치 없음") : dir_.cameraName(a.camera)));
     auto* remove = smallGhost(QStringLiteral("x"), QStringLiteral("S19-04-remove-%1").arg(i),
                               QStringLiteral("%1 동작 빼기").arg(actionLabel(a.type)), row);
     connect(remove, &QPushButton::clicked, this, [this, i] {
@@ -1568,15 +1726,24 @@ void RulesPage::fillActions() {
 
     auto* params_box = new QWidget(row);
     params_box->setObjectName(QStringLiteral("S19-04-params-%1").arg(i));
-    auto* params = new QHBoxLayout(params_box);
-    params->setContentsMargins(0, 0, 0, 0);
+    auto* pcol = new QVBoxLayout(params_box);
+    pcol->setContentsMargins(0, 0, 0, 0);
+    pcol->setSpacing(m::kSpaceXs);
+    auto* params = new QHBoxLayout;
     params->setSpacing(m::kSpaceSm);
+    pcol->addLayout(params);
+    QHBoxLayout* const first_line = params;
     // 값이 바뀌면 그 동작만 고치고 설명 글자를 다시 쓴다(행을 다시 만들지 않아 입력 포커스가 남는다)
-    auto update = [this, i, detail](const std::function<void(Action&)>& fn) {
+    auto update = [this, i, detail, title](const std::function<void(Action&)>& fn) {
       if (filling_ || i >= draft_.actions.size()) return;
       fn(draft_.actions[i]);
-      detail->setText(actionRowDetail(draft_.actions[i], dir_));
+      detail->setText(actionDetail(draft_.actions[i], dir_));
       detail->setToolTip(detail->text());
+      if (title) {
+        title->setText(actionTitle(draft_.actions[i], dir_));
+        title->setToolTip(title->text());
+      }
+      if (auto* line = dynamic_cast<PairLine*>(detail->parentWidget())) line->relayout();
       edited();
     };
     auto spin = [&](const QString& name, const QString& prefix, int lo, int hi, int value, auto setter) {
@@ -1606,22 +1773,73 @@ void RulesPage::fillActions() {
       row_inputs_ << c;
       params->addWidget(c, 1);
     };
+    auto check = [&](const QString& name, const QString& text, bool value, auto setter) {
+      auto* c = new QCheckBox(text, params_box);
+      c->setObjectName(name);
+      c->setChecked(value);
+      connect(c, &QCheckBox::toggled, this, [update, setter](bool x) { update([&](Action& act) { setter(act, x); }); });
+      row_inputs_ << c;
+      params->addWidget(c);
+    };
+    // 값 입력이 많은 종류는 두 줄로(카드가 좁다)
+    auto nextLine = [&] {
+      params = new QHBoxLayout;
+      params->setSpacing(m::kSpaceSm);
+      pcol->addLayout(params);
+    };
     if (a.type == QLatin1String("record")) {
       spin(QStringLiteral("S19-04-pre-%1").arg(i), QStringLiteral("사전"), 0, 120, a.pre_s, [](Action& x, int v) { x.pre_s = v; });
       spin(QStringLiteral("S19-04-post-%1").arg(i), QStringLiteral("사후"), 1, 600, a.post_s, [](Action& x, int v) { x.post_s = v; });
+      check(QStringLiteral("S19-04-clip-%1").arg(i), QStringLiteral("클립"), a.clip, [](Action& x, bool v) { x.clip = v; });
     } else if (a.type == QLatin1String("preset")) {
       camera();
       line(QStringLiteral("S19-04-preset-%1").arg(i), QStringLiteral("프리셋 번호"), a.preset, [](Action& x, const QString& v) { x.preset = v.trimmed(); });
+      nextLine();
+      line(QStringLiteral("S19-04-presetName-%1").arg(i), QStringLiteral("프리셋 이름"), a.preset_name, [](Action& x, const QString& v) { x.preset_name = v.trimmed(); });
+      spin(QStringLiteral("S19-04-home-%1").arg(i), QStringLiteral("홈 복귀"), 0, 3600, a.home_s, [](Action& x, int v) { x.home_s = v; });
     } else if (a.type == QLatin1String("relay")) {
       camera();
       line(QStringLiteral("S19-04-output-%1").arg(i), QStringLiteral("출력 번호"), a.output, [](Action& x, const QString& v) { x.output = v.trimmed(); });
+      nextLine();
+      line(QStringLiteral("S19-04-outputName-%1").arg(i), QStringLiteral("출력 이름(예: 경광등)"), a.output_name, [](Action& x, const QString& v) { x.output_name = v.trimmed(); });
       spin(QStringLiteral("S19-04-seconds-%1").arg(i), QStringLiteral("유지"), 1, 3600, a.seconds, [](Action& x, int v) { x.seconds = v; });
     } else if (a.type == QLatin1String("webhook")) {
+      line(QStringLiteral("S19-04-target-%1").arg(i), QStringLiteral("받는 곳 이름"), a.target, [](Action& x, const QString& v) { x.target = v.trimmed(); });
       line(QStringLiteral("S19-04-url-%1").arg(i), QStringLiteral("https://…"), a.url, [](Action& x, const QString& v) { x.url = v.trimmed(); });
+      nextLine();
+      auto* s = new QSpinBox(params_box);
+      s->setObjectName(QStringLiteral("S19-04-retries-%1").arg(i));
+      s->setAccessibleName(QStringLiteral("재시도"));
+      s->setRange(0, 10);
+      s->setPrefix(QStringLiteral("재시도 "));
+      s->setSuffix(QStringLiteral("회"));
+      s->setValue(a.retries);
+      connect(s, &QSpinBox::valueChanged, this, [update](int x) { update([x](Action& act) { act.retries = x; }); });
+      row_inputs_ << s;
+      params->addWidget(s);
+      params->addStretch(1);
     } else if (a.type == QLatin1String("notify")) {
-      line(QStringLiteral("S19-04-to-%1").arg(i), QStringLiteral("받는 사람(메일 · 전화번호)"), a.to, [](Action& x, const QString& v) { x.to = v.trimmed(); });
+      auto* ch = compactCombo(QStringLiteral("S19-04-channel-%1").arg(i), QStringLiteral("보낼 방법"), params_box);
+      for (const QString& c : notifyChannels()) ch->addItem(channelLabel(c), c);
+      ch->setCurrentIndex(std::max(0, ch->findData(a.channel)));
+      connect(ch, &QComboBox::activated, this, [update, ch](int) { update([ch](Action& act) { act.channel = ch->currentData().toString(); }); });
+      row_inputs_ << ch;
+      params->addWidget(ch);
+      line(QStringLiteral("S19-04-to-%1").arg(i), QStringLiteral("받는 사람(예: 당직자)"), a.to, [](Action& x, const QString& v) { x.to = v.trimmed(); });
+      nextLine();
+      line(QStringLiteral("S19-04-address-%1").arg(i), QStringLiteral("주소(메일 · 전화번호)"), a.address, [](Action& x, const QString& v) { x.address = v.trimmed(); });
+      auto* s = new QSpinBox(params_box);
+      s->setObjectName(QStringLiteral("S19-04-delay-%1").arg(i));
+      s->setAccessibleName(QStringLiteral("미처리 대기"));
+      s->setRange(0, 1440);
+      s->setSpecialValueText(QStringLiteral("즉시"));
+      s->setSuffix(QStringLiteral("분 미처리 시"));
+      s->setValue(a.delay_min);
+      connect(s, &QSpinBox::valueChanged, this, [update](int x) { update([x](Action& act) { act.delay_min = x; }); });
+      row_inputs_ << s;
+      params->addWidget(s);
     }
-    if (params->count() > 0) {
+    if (first_line->count() > 0) {
       v->addWidget(params_box);
       params_box->setVisible(expanded_.contains(i));
     } else {
@@ -1629,6 +1847,7 @@ void RulesPage::fillActions() {
     }
     actions_box_->addWidget(row);
   }
+  closePicker(action_picker_);
   refreshState();
 }
 
@@ -1653,7 +1872,7 @@ void RulesPage::edited() {
   just_saved_ = false;
   // 검증 오류를 보이는 중이면 고칠 때마다 다시 판정해 고친 것은 바로 지운다
   if (!issues_.isEmpty()) issues_ = validate(draft_, rules_);
-  if (draft_.id.isEmpty()) rebuildList();  // 새 규칙 행의 이름 · 요약
+  rebuildList();  // 목록 행의 이름 · 사용 · 요약 · 저장 안 됨 표시(캔버스 patchRule 처럼 바로)
   refreshState();
 }
 
@@ -1684,7 +1903,6 @@ void RulesPage::refreshState() {
   };
   for (QWidget* w : inputs_) apply(w);
   for (const QPointer<QWidget>& w : row_inputs_) apply(w);
-  if (!lock && extra_pick_->count() == 0) extra_add_->setEnabled(false);
 
   // 저장 상태 — saveState 는 E2E · 시험이 본다(기호는 아이콘, 글자는 함께)
   QString state;
@@ -1697,6 +1915,9 @@ void RulesPage::refreshState() {
   } else if (saving_) {
     state = QStringLiteral("saving");
     status_->set(QStringLiteral("circle-notch"), QStringLiteral("저장 중…"), QStringLiteral("tx3"));
+  } else if (resend_) {
+    state = QStringLiteral("queued");
+    status_->set(QStringLiteral("arrows-clockwise"), QStringLiteral("전환 뒤 저장"), QStringLiteral("evt"));
   } else if (!fail_reason_.isEmpty() && fail_save_) {
     state = QStringLiteral("failed");
     status_->set(QStringLiteral("x-circle-fill"), QStringLiteral("저장 실패"), QStringLiteral("rect"));
@@ -1707,42 +1928,33 @@ void RulesPage::refreshState() {
     state = QStringLiteral("dirty");
     status_->set(QStringLiteral("record-fill"), draft_.id.isEmpty() ? QStringLiteral("저장 안 됨 · 새 규칙") : QStringLiteral("저장 안 됨"),
                  QStringLiteral("evt"));
-  } else if (just_saved_) {
-    state = QStringLiteral("saved");
-    status_->set(QStringLiteral("check-circle-fill"), QStringLiteral("저장됨 %1").arg(saved_at_), QStringLiteral("okt"));
   } else {
+    // 쉬는 상태 — 마지막 저장 시각(캔버스 "저장됨 14:20"). 서버가 updated_us 를 주지 않으면 글자만.
     state = QStringLiteral("saved");
-    status_->set({}, QStringLiteral("저장됨"), QStringLiteral("tx3"));
+    const QString at = savedAtText(draft_.updated_us, now(), QTimeZone::systemTimeZone());
+    const QString text = at.isEmpty() ? QStringLiteral("저장됨") : QStringLiteral("저장됨 %1").arg(at);
+    if (just_saved_) status_->set(QStringLiteral("check-circle-fill"), text, QStringLiteral("okt"));
+    else status_->set({}, text, QStringLiteral("tx3"));
   }
   status_->setProperty("saveState", state);
   switching_label_->setVisible(switching_);
 
-  save_->setEnabled(has_draft_ && is_dirty && !ro && !saving_ && !switching_);
-  save_->setToolTip(ro ? perm_tip
-                       : switching_ ? QStringLiteral("서버 전환 중 · 전환이 끝나면 저장할 수 있습니다")
-                                    : ui::kit::tooltipWithKey(QStringLiteral("저장"), QKeySequence::Save));
-  revert_->setEnabled(has_draft_ && is_dirty && !ro && !saving_);
-  revert_->setToolTip(ro ? perm_tip : QString());
+  // 읽기 전용이면 [저장] · [되돌리기] 를 숨긴다(설계 S19 상태 줄 '입력 잠김 · 저장 숨김')
+  save_->setVisible(!ro);
+  revert_->setVisible(!ro);
+  // 서버 전환 중에는 입력이 잠기지만 [저장] 은 눌러 둘 수 있다 — 전환이 끝나면 보낸다
+  save_->setEnabled(has_draft_ && is_dirty && !ro && !saving_ && !resend_);
+  save_->setToolTip(switching_ ? QStringLiteral("서버 전환 중 · 누르면 전환이 끝난 뒤 저장합니다")
+                               : ui::kit::tooltipWithKey(QStringLiteral("저장"), QKeySequence::Save));
+  revert_->setEnabled(has_draft_ && is_dirty && !ro && !saving_ && !resend_);
   test_->setEnabled(has_draft_);
   test_->setToolTip(test_real_ ? QStringLiteral("실제 출력 포함 — 실행 전에 한 번 더 확인합니다")
                                : QStringLiteral("모의 실행 — 조건만 판정하고 동작은 보내지 않습니다"));
   const bool api = !server_pending_ && state_->state() == ui::kit::ScreenState::State::Ready;
-  add_->setEnabled(!ro && !is_dirty && !saving_ && state_->state() == ui::kit::ScreenState::State::Ready);
-  add_->setToolTip(ro ? perm_tip : is_dirty ? QStringLiteral("저장하거나 되돌린 뒤 새 규칙을 만듭니다") : QString());
+  add_->setEnabled(!ro && !saving_ && !switching_ && state_->state() == ui::kit::ScreenState::State::Ready);
+  add_->setToolTip(ro ? perm_tip : QString());
   delete_->setEnabled(has_draft_ && !draft_.id.isEmpty() && api && !ro && !saving_ && !switching_);
   delete_->setToolTip(ro ? perm_tip : draft_.id.isEmpty() ? QStringLiteral("저장한 규칙만 삭제할 수 있습니다 — 새 규칙은 [되돌리기]") : QString());
-  int stoppable = 0;
-  for (const Rule& r : rules_)
-    if (r.enabled && checked_.contains(r.id)) ++stoppable;
-  bulk_->setEnabled(stoppable > 0 && api && !ro && !is_dirty && !saving_ && !switching_);
-  bulk_->setText(stoppable > 0 ? QStringLiteral("선택 중지 %1").arg(stoppable) : QStringLiteral("선택 중지"));
-  bulk_->setToolTip(ro ? perm_tip
-                       : is_dirty ? QStringLiteral("저장하거나 되돌린 뒤 쓸 수 있습니다")
-                                  : QStringLiteral("체크한 규칙 중 켜진 것을 한꺼번에 끕니다(영향 범위 · 사유 · 확인 입력)"));
-  for (QCheckBox* c : rows_->findChildren<QCheckBox*>()) {
-    c->setEnabled(!ro && api);
-    c->setToolTip(ro ? perm_tip : QString());
-  }
   // 실제 출력 포함 시험은 규칙 관리 권한이 있어야(모의는 아무것도 보내지 않으므로 된다)
   mode_real_->setEnabled(!ro);
   mode_real_->setToolTip(ro ? perm_tip : QStringLiteral("경광등 · 웹훅 · 메일이 실제로 나갑니다(실행마다 확인)"));
@@ -1807,9 +2019,14 @@ void RulesPage::showIssues() {
 // ---------------------------------------------------------------- 저장 · 삭제 · 일괄 중지
 
 void RulesPage::save() {
-  if (!deps_.rest || !has_draft_ || !dirty() || readOnly() || saving_ || switching_) return;
+  if (!deps_.rest || !has_draft_ || !dirty() || readOnly() || saving_) return;
   issues_ = validate(draft_, rules_);
   if (!issues_.isEmpty()) return refreshState();
+  if (switching_) {
+    // 서버 전환 중 — 전환이 끝나면 보낸다(sessionRestored)
+    resend_ = true;
+    return refreshState();
+  }
   saving_ = true;
   fail_reason_.clear();
   refreshState();
@@ -1820,7 +2037,12 @@ void RulesPage::save() {
   auto done = [self, gen, endpoint](net::ApiResult r) {
     if (!self || gen != self->generation_) return;
     self->saving_ = false;
-    const Rule saved = ruleFromJson(r.body);
+    Rule saved = ruleFromJson(r.body);
+    // 보내는 사이 서버 전환이 시작돼 연결이 끊겼으면 전환 뒤 다시 보낸다
+    if (!r.ok && self->switching_ && (r.error.http_status == 0 || r.error.http_status == 503)) {
+      self->resend_ = true;
+      return self->refreshState();
+    }
     if (!r.ok || saved.id.isEmpty()) {
       // 서버 검증 오류(400 · 422)는 고칠 곳으로 보이고, 그 밖은 저장 실패 띠(편집 유지 · 다시 저장 · 버리기)
       if (r.ok || r.error.http_status == 400 || r.error.http_status == 422) {
@@ -1829,60 +2051,54 @@ void RulesPage::save() {
       }
       return self->fail(QStringLiteral("저장 실패"), failText(r, endpoint), true);
     }
+    if (saved.updated_us <= 0) saved.updated_us = self->now();  // 서버가 저장 시각을 주지 않으면 받은 때
     bool replaced = false;
     for (Rule& x : self->rules_)
       if (x.id == saved.id) x = saved, replaced = true;
     if (!replaced) self->rules_ << saved;
-    self->saved_at_ = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm"));
+    self->stash_.remove(saved.id);
+    // 캔버스 save → '✓ 저장됨 hh:mm'(알림 띠는 없다)
     self->setDraft(saved, true);
     self->just_saved_ = true;
     self->refreshState();
-    self->showToast(QStringLiteral("'%1' 저장됨 %2 · 감사 로그 기록").arg(saved.name, self->saved_at_));
   };
   const json body = ruleToJson(draft_);
   if (fresh) deps_.rest->post(kRules, body, done);
   else deps_.rest->put(kRules + QLatin1Char('/') + draft_.id, body, done);
 }
 
+// 캔버스 askDelete — 확인 창(영향 · [삭제] [끄기만] [취소]). 창은 주 창을 덮는 자식 판이다.
 QDialog* RulesPage::askDelete() {
   if (!has_draft_ || draft_.id.isEmpty() || readOnly() || saving_ || switching_ || server_pending_) return nullptr;
   const Rule& r = base_;
-  QStringList acts;
-  for (const Action& a : r.actions) acts << actionLabel(a.type);
   const RuleStats st = stats_.value(r.id);
-  const QString fired = stats_ok_ ? QStringLiteral("최근 7일 발동 %1회 · 알람 %2건").arg(st.fired).arg(st.alarms) : QStringLiteral("최근 7일 통계 없음");
-  auto* dlg = new ui::kit::DangerConfirm(
-      QStringLiteral("규칙 삭제 · %1").arg(r.name),
-      QStringLiteral("'%1' 규칙을 삭제합니다.\n영향: %2 · %3에서 동작 %4개(%5)가 더 이상 실행되지 않습니다. %6. 지난 이벤트 · 알람 기록은 "
-                     "남습니다.\n잠시 멈추려면 삭제 대신 [끄기만] 을 쓰세요.")
-          .arg(r.name, scopeText(r.scope, dir_), scheduleText(r.schedule))
-          .arg(r.actions.size())
-          .arg(acts.isEmpty() ? QStringLiteral("없음") : acts.join(QStringLiteral(" · ")), fired),
-      r.name, QStringLiteral("삭제"), this);
-  dlg->setAttribute(Qt::WA_DeleteOnClose);
+  const int sops = r.sopCount();
+  const QString fired = stats_ok_ ? QStringLiteral("최근 7일 발동 %1회").arg(st.fired) : QStringLiteral("최근 7일 통계 없음");
+  const QString sop = sops > 0 ? QStringLiteral("대응 절차 %1개 연결").arg(sops) : QStringLiteral("연결된 대응 절차 없음");
+  auto* dlg = new RuleDeleteDialog(window(), r.name, QStringLiteral("%1 · %2").arg(fired, sop), draft_.enabled);
   QPointer<RulesPage> self(this);
-  if (auto* box = dlg->findChild<QDialogButtonBox*>()) {
-    QPushButton* off = box->addButton(QStringLiteral("끄기만"), QDialogButtonBox::ActionRole);
-    off->setObjectName(QStringLiteral("S19-06-offInstead"));
-    off->setAutoDefault(false);
-    off->setEnabled(r.enabled);
-    connect(off, &QPushButton::clicked, dlg, [self, dlg] {
-      dlg->reject();
-      if (!self) return;
-      self->draft_.enabled = false;
-      self->fillEditor();
-      self->edited();
-      self->showToast(QStringLiteral("'%1' 꺼짐 · 저장하면 적용").arg(self->draft_.name));
-    });
-  }
-  connect(dlg, &QDialog::accepted, this, [self, dlg] {
-    if (self) self->deleteRule(dlg->reason());
+  connect(dlg, &RuleDeleteDialog::offRequested, this, [self] {
+    if (self) self->turnOff();
+  });
+  connect(dlg, &QDialog::accepted, this, [self] {
+    if (self) self->deleteRule();
   });
   dlg->open();
+  dlg->raise();
   return dlg;
 }
 
-void RulesPage::deleteRule(const QString& reason) {
+// 캔버스 offInstead — 규칙을 끄고(저장 안 됨) 알림 "NAME 꺼짐 · 저장하면 적용"
+void RulesPage::turnOff() {
+  if (!has_draft_ || readOnly()) return;
+  draft_.enabled = false;
+  fillEditor();
+  edited();
+  showToast(QStringLiteral("%1 꺼짐 · 저장하면 적용").arg(draft_.name));
+}
+
+// 캔버스 doDelete — 지우고 첫 규칙을 고르며 시험 패널을 닫는다. 알림 "NAME 삭제됨 · 감사 로그 기록"
+void RulesPage::deleteRule() {
   if (!deps_.rest || saving_ || draft_.id.isEmpty()) return;
   saving_ = true;
   fail_reason_.clear();
@@ -1890,13 +2106,13 @@ void RulesPage::deleteRule(const QString& reason) {
   const QString id = draft_.id, name = base_.name;
   const int gen = generation_;
   QPointer<RulesPage> self(this);
-  deps_.rest->request("DELETE", kRules + QLatin1Char('/') + id, json{{"reason", ss(reason)}}, [self, gen, id, name](net::ApiResult r) {
+  deps_.rest->request("DELETE", kRules + QLatin1Char('/') + id, std::nullopt, [self, gen, id, name](net::ApiResult r) {
     if (!self || gen != self->generation_) return;
     self->saving_ = false;
     if (!r.ok && r.error.http_status != 404) return self->fail(QStringLiteral("삭제 실패"), failText(r, QStringLiteral("DELETE /api/v1/event-rules/{id}")), false);
     // 404 = 이미 다른 곳에서 지워졌다 — 목록에서도 뺀다
     self->rules_.erase(std::remove_if(self->rules_.begin(), self->rules_.end(), [&id](const Rule& x) { return x.id == id; }), self->rules_.end());
-    self->checked_.removeAll(id);
+    self->stash_.remove(id);
     self->has_draft_ = false;
     self->issues_.clear();
     self->test_panel_->hide();
@@ -1909,90 +2125,8 @@ void RulesPage::deleteRule(const QString& reason) {
       self->fillEditor();
       self->refreshState();
     }
-    self->showToast(QStringLiteral("'%1' 삭제됨 · 감사 로그 기록").arg(name));
+    self->showToast(QStringLiteral("%1 삭제됨 · 감사 로그 기록").arg(name));
   });
-}
-
-QDialog* RulesPage::askBulkStop() {
-  if (readOnly() || dirty() || saving_ || switching_ || server_pending_) return nullptr;
-  QList<Rule> targets;
-  for (const Rule& r : rules_)
-    if (r.enabled && checked_.contains(r.id)) targets << r;
-  if (targets.isEmpty()) return nullptr;
-  QStringList names;
-  QSet<QString> cams;
-  for (const Rule& r : targets) {
-    names << r.name;
-    cams.unite(camerasIn(r.scope, dir_));
-  }
-  const int shown = 5;
-  const QString list = names.size() > shown ? QStringLiteral("%1 외 %2개").arg(names.mid(0, shown).join(QStringLiteral(" · "))).arg(names.size() - shown)
-                                            : names.join(QStringLiteral(" · "));
-  const QString target = QStringLiteral("규칙 %1개").arg(targets.size());
-  auto* dlg = new ui::kit::DangerConfirm(
-      QStringLiteral("규칙 일괄 중지"),
-      QStringLiteral("%1를 끕니다: %2\n영향: 카메라 %3대에서 이 규칙들의 알람 · 녹화 · 프리셋 · 알림이 다시 켤 때까지 실행되지 않습니다. "
-                     "규칙은 지워지지 않고 감사 로그에 사유와 함께 남습니다.")
-          .arg(target, list)
-          .arg(cams.size()),
-      target, QStringLiteral("중지"), this);
-  dlg->setAttribute(Qt::WA_DeleteOnClose);
-  QPointer<RulesPage> self(this);
-  connect(dlg, &QDialog::accepted, this, [self, dlg, targets] {
-    if (self) self->stopRules(targets, dlg->reason());
-  });
-  dlg->open();
-  return dlg;
-}
-
-void RulesPage::stopRules(const QList<Rule>& targets, const QString& reason) {
-  if (!deps_.rest || saving_ || targets.isEmpty()) return;
-  saving_ = true;
-  fail_reason_.clear();
-  refreshState();
-  struct Tally {
-    int left = 0, ok = 0;
-    QStringList failed;
-    QString why;
-  };
-  auto tally = std::make_shared<Tally>();
-  tally->left = static_cast<int>(targets.size());
-  const int gen = generation_;
-  QPointer<RulesPage> self(this);
-  for (const Rule& t : targets) {
-    Rule off = t;
-    off.enabled = false;
-    json body = ruleToJson(off);
-    body["reason"] = ss(reason);
-    deps_.rest->put(kRules + QLatin1Char('/') + t.id, body, [self, gen, tally, off](net::ApiResult r) {
-      if (!self || gen != self->generation_) return;
-      if (r.ok) {
-        ++tally->ok;
-        const Rule saved = r.body.is_object() && !ruleFromJson(r.body).id.isEmpty() ? ruleFromJson(r.body) : off;
-        for (Rule& x : self->rules_)
-          if (x.id == saved.id) x = saved;
-        if (self->has_draft_ && self->draft_.id == saved.id) self->base_ = self->draft_ = saved;
-        self->checked_.removeAll(saved.id);
-      } else {
-        tally->failed << off.name;
-        tally->why = failText(r, QStringLiteral("PUT /api/v1/event-rules/{id}"));
-      }
-      if (--tally->left > 0) return;
-      self->saving_ = false;
-      self->fillEditor();
-      self->rebuildList();
-      if (!tally->failed.isEmpty())
-        self->fail(QStringLiteral("중지 실패"),
-                   QStringLiteral("%1개 중 %2개 중지 · 실패: %3 — %4")
-                       .arg(tally->ok + tally->failed.size())
-                       .arg(tally->ok)
-                       .arg(tally->failed.join(QStringLiteral(" · ")), tally->why),
-                   false);
-      else
-        self->refreshState();
-      if (tally->ok > 0) self->showToast(QStringLiteral("규칙 %1개 중지 · 감사 로그 기록").arg(tally->ok));
-    });
-  }
 }
 
 // ---------------------------------------------------------------- 시험 실행
@@ -2053,12 +2187,9 @@ void RulesPage::startTest(bool real) {
     if (!self || gen != self->test_gen_) return;
     clearBox(self->test_steps_);
     clearBox(self->test_acts_);
-    const QDateTime at = QDateTime::fromMSecsSinceEpoch(ev.at_us / 1000);
     self->test_source_->setText(ev.real ? QStringLiteral("최근 이벤트") : QStringLiteral("가상 이벤트"));
-    self->test_event_->setText(QStringLiteral("%1 · %2 · %3")
-                                   .arg(ev.camera.isEmpty() ? QStringLiteral("카메라 없음") : self->dir_.cameraName(ev.camera),
-                                        ev.type.isEmpty() ? QStringLiteral("트리거 없음") : triggerKind(ev.type).label,
-                                        at.toString(QStringLiteral("MM-dd HH:mm:ss"))));
+    self->test_event_->setText(testEventText(ev, self->dir_, QTimeZone::systemTimeZone()));
+    self->test_event_->setToolTip(QDateTime::fromMSecsSinceEpoch(ev.at_us / 1000).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
     self->test_event_->setProperty("real", ev.real);
     QString first_fail;
     for (int i = 0; i < res.steps.size(); ++i) {
@@ -2100,7 +2231,7 @@ void RulesPage::startTest(bool real) {
       auto* n = label(QString::number(i + 1), row, m::kTextXs);
       n->setProperty("role", QStringLiteral("mono"));
       h->addWidget(n);
-      h->addWidget(elided(actionTitle(a, rule.priority), row, m::kTextSm), 1);
+      h->addWidget(actionTitleWidget(a, rule.priority, self->dir_, row, m::kTextSm, QStringLiteral("S19-05-act-title-%1").arg(i)), 1);
       auto* pill = label(tag_text.value(tag), row, m::kTextXs);
       pill->setObjectName(QStringLiteral("S19-05-act-tag-%1").arg(i));
       pill->setProperty("tag", tag);
