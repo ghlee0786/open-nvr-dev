@@ -13,7 +13,12 @@
 #include "api/api_server.h"
 #include "api/core_routes.h"
 #include "api/sse_hub.h"
+#include "app/diagnostics.h"
+#include "app/doctor.h"
+#include "app/node_keys.h"
+#include "app/service_host.h"
 #include "auth/auth.h"
+#include "clock/clock_monitor.h"
 #include "cluster/cluster_service.h"
 #include "db/database.h"
 #include "db/repos.h"
@@ -46,20 +51,6 @@ using namespace std::chrono_literals;
 namespace {
 
 constexpr auto kStorageInterval = 60s;
-constexpr std::string_view kAuditKeyAad = "nvr-audit-key";
-
-// 작은 비밀(카메라 비밀번호 · 티켓 키)을 KEK 로 감싼다.
-class KeyStoreSecretBox : public ISecretBox {
- public:
-  explicit KeyStoreSecretBox(nvr::store::KeyStore& ks) : ks_(ks) {}
-  std::vector<uint8_t> seal(std::string_view aad, std::span<const uint8_t> plain) override { return ks_.wrap(aad, plain); }
-  std::optional<std::vector<uint8_t>> open(std::string_view aad, std::span<const uint8_t> sealed) override {
-    return ks_.unwrap(aad, sealed);
-  }
-
- private:
-  nvr::store::KeyStore& ks_;
-};
 
 // TLS 개인 키(CertStore)를 서버의 현재 KEK 로 감싼다.
 // AAD 는 "nvr-tls-key/2/<node_id>/<용도>" — 노드 id 가 바뀌면 키를 풀 수 없다.
@@ -81,48 +72,13 @@ class KekTlsKeyWrap : public nvr::tls::IKeyWrap {
   std::string aad_;
 };
 
-// 패스프레이즈로 여는 KEK(runServer · runCertCommand 공용).
-std::unique_ptr<nvr::store::KeyStore> openKeyStore(const Config& cfg, const std::string& passphrase) {
-  fs::create_directories(cfg.data_dir / "keys");
-  return nvr::store::KeyStore::openOrCreate(cfg.data_dir / "keys" / "kek.bin", passphrase, cfg.kek_iterations);
-}
-
-struct NodeIdentity {
-  std::string uuid, id;
-};
-
 // 노드 UUID 는 .nvb 헤더의 node 로 쓰고, node.id 를 정하지 않았으면 노드 이름으로도 쓴다.
-NodeIdentity nodeIdentity(const Config& cfg, db::Database& db) {
-  std::string node_uuid = db.localGet("node.uuid");
-  if (!nvr::Uuid::parse(node_uuid)) {
-    node_uuid = nvr::Uuid::generate().str();
-    db.localSet("node.uuid", node_uuid);
-  }
-  return {node_uuid, cfg.node_id.empty() ? node_uuid : cfg.node_id};
-}
+std::string nodeIdOf(const Config& cfg, const OpenedKeys& o) { return cfg.node_id.empty() ? o.node_uuid : cfg.node_id; }
 
 std::string readFile(const fs::path& p) {
   std::ifstream in(p, std::ios::binary);
   if (!in) throw std::runtime_error("파일을 열 수 없다: " + p.string());
   return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-}
-
-// 감사 로그는 노드 로컬이라 키도 복제되는 settings 가 아닌 <data_dir>/keys/audit.key 에 KEK 로 감싸 둔다.
-std::vector<uint8_t> loadAuditKey(nvr::store::KeyStore& ks, const fs::path& file) {
-  if (fs::exists(file)) {
-    std::ifstream in(file, std::ios::binary);
-    std::vector<uint8_t> sealed((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    auto key = ks.unwrap(kAuditKeyAad, sealed);
-    if (!key || key->size() != 32) throw std::runtime_error("audit.key 를 풀 수 없다(KEK 가 다르거나 파일이 깨졌다)");
-    return *key;
-  }
-  std::vector<uint8_t> key(32);
-  if (kc_random(key.data(), key.size()) != KC_OK) throw std::runtime_error("감사 키를 만들 수 없다(kc_random)");
-  const auto sealed = ks.wrap(kAuditKeyAad, key);
-  std::ofstream out(file, std::ios::binary | std::ios::trunc);
-  out.write(reinterpret_cast<const char*>(sealed.data()), static_cast<std::streamsize>(sealed.size()));
-  if (!out.flush()) throw std::runtime_error("audit.key 를 쓸 수 없다");
-  return key;
 }
 
 std::string hostFor(const std::string& bind) { return bind == "0.0.0.0" ? "127.0.0.1" : bind; }
@@ -140,16 +96,15 @@ struct Pending {
 
 }  // namespace
 
-int runCertCommand(const Config& cfg, const std::string& passphrase, const CertCommand& cmd) {
+int runCertCommand(const Config& cfg, const CertCommand& cmd) {
   try {
-    auto keystore = openKeyStore(cfg, passphrase);
-    auto db = db::Database::open(cfg.data_dir / "nvr.db");
-    const auto node = nodeIdentity(cfg, *db);
-    KekTlsKeyWrap wrap(*keystore, node.id);
+    const auto opened = openKeys(cfg);
+    const std::string node_id = nodeIdOf(cfg, opened);
+    KekTlsKeyWrap wrap(*opened.keys, node_id);
     nvr::tls::CertStore store(cfg.data_dir / "tls", wrap);
     nvr::tls::CertBundle bundle;
     if (cmd.import_chain.empty()) {
-      nvr::tls::CertRequest req{cmd.common_name.empty() ? node.id : cmd.common_name, cmd.san};
+      nvr::tls::CertRequest req{cmd.common_name.empty() ? node_id : cmd.common_name, cmd.san};
       if (req.san.empty()) {
         req.san = {"localhost", "127.0.0.1"};
         if (cfg.bind != "0.0.0.0" && cfg.bind != "127.0.0.1") req.san.push_back(cfg.bind);
@@ -175,17 +130,26 @@ int runCertCommand(const Config& cfg, const std::string& passphrase, const CertC
   }
 }
 
-int runServer(const Config& cfg, const std::string& passphrase, const std::atomic<bool>& stop) {
-  auto keystore = openKeyStore(cfg, passphrase);
-  KeyStoreSecretBox secrets(*keystore);
+int runServer(const Config& cfg, const std::atomic<bool>& stop) {
+  if (const int rc = servicePreflight(cfg); rc != 0) return rc;
+  auto opened = openKeys(cfg);
+  auto& db = opened.db;
+  auto& keystore = opened.keys;
+  const std::string& node_uuid = opened.node_uuid;
+  const std::string node_id = nodeIdOf(cfg, opened);
+  if (cfg.test_mode)
+    nvr::log::json({{"level", "warn"}, {"event", "security.test_mode"}, {"kwk_provider", cfg.key_store.provider}});
 
-  auto db = db::Database::open(cfg.data_dir / "nvr.db");
+  // 1판이 KEK 로 직접 감싸 따로 두던 노드 키를 node_keys 로 옮기고 옛 파일 · 행을 지운다(PRD R1.5).
+  migrateAuditKeyFile(*keystore, cfg.data_dir);
+  migrateLegacyTicketKey(*db, *keystore, node_id);
+  ConfigSecretBox secrets(*keystore);
+
   auto index = nvr::store::RecIndex::open(cfg.data_dir / "recindex.db");
+  // 이벤트 저장소(events.db)는 RecIndex 가 연 것을 함께 쓴다 — 재생 라우트가 index.events() 로 같은 연결을 본다.
+  nvr::store::EventIndex& events = index->events();
+  // 옛 생성자: 녹화기가 아직 DataKey::aead(옛 BlockWriter)를 쓴다 — 녹화기 v2(S5)가 KeyRing(KeyStore&) 로 바꾼다.
   nvr::store::KeyRing keyring(*index, *keystore);
-
-  const auto node = nodeIdentity(cfg, *db);
-  const std::string& node_uuid = node.uuid;
-  const std::string& node_id = node.id;
 
   // REST 는 TLS 로만 연다. tls.enabled=false 는 loadConfig 가 NVR_INSECURE_DEV 빌드에서만 받는다.
   std::shared_ptr<nvr::tls::TlsProvider> tls;
@@ -215,7 +179,34 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
   auth_opts.password_iterations = cfg.password_iterations;
   auth::AuthService auth(*db, auth_opts);
   auth::PermissionEvaluator perms(*db);
-  auth::AuditLog audit(*db, loadAuditKey(*keystore, cfg.data_dir / "keys" / "audit.key"));
+  std::vector<uint8_t> audit_key;
+  {
+    const auto k = keystore->nodeKey(nvr::store::NodeKeyKind::Audit);
+    audit_key.assign(k.key.data(), k.key.data() + k.key.size());
+  }
+  auth::AuditLog audit(*db, std::move(audit_key));
+
+  clock::ClockMonitorOptions clock_opts;
+  clock_opts.ntp_servers = cfg.time.ntp_servers;
+  clock::ClockMonitor clock(clock_opts);
+  clock.on_unsynced = [&](const json& data) {
+    nvr::dto::Event ev;
+    ev.id = nvr::Uuid::generate().str();
+    ev.type = "system.clock_unsynced";
+    ev.severity = 3;
+    ev.start_us = nvr::nowUs();
+    ev.source = "server";
+    ev.data = data;
+    try {
+      events.insert(ev);
+      auth::AuditEvent ae;
+      ae.action = "system.clock_unsynced";
+      ae.detail = data;
+      audit.write(ae);
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "error"}, {"event", "clock.unsynced_record_failed"}, {"error", e.what()}});
+    }
+  };
   api::SseHub sse(*db, auth, perms);  // api 보다 먼저 만든다 — 스트림 스레드가 api.stop 까지 허브를 쓴다
 
   api::ApiServer api(auth, tls);
@@ -244,8 +235,12 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
   routes.keys = keystore.get();
   routes.keyring = &keyring;
   routes.recindex = index.get();
+  routes.events = &events;
+  routes.clock = &clock;
   routes.sse = &sse;
   api::registerCoreRoutes(api, routes);
+  registerDoctorRoutes(api, routes);
+  registerDiagnosticsRoutes(api, routes);
 
   onvif::OnvifManager onvif(*db, &secrets, cfg.discovery);
   onvif::registerRoutes(api, onvif);
@@ -253,7 +248,7 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
   ingest::IngestOptions ingest_opts;
   ingest_opts.secrets = &secrets;
   ingest_opts.live_linger_s = cfg.live_linger_s;
-  ingest::CameraSessionManager sessions(*db, index.get(), ingest_opts);
+  ingest::CameraSessionManager sessions(*db, &events, ingest_opts);
   ingest::registerRoutes(api, sessions);
   routes.sessions = &sessions;
   routes.onvif = &onvif;
@@ -268,7 +263,7 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
   sessions.addSink(&hub);
   sessions.addSink(&sse);
 
-  media::DbTicketKeys tickets(*db, secrets);
+  NodeTicketKeys tickets(*keystore, node_id);
   live::DbLadderSource ladder(*db);
   media::MediaServer media(media::MediaDeps{auth, perms, hub, *index, keyring, &tickets, &ladder});
   routes.media = &media;
@@ -315,6 +310,15 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
     pending.cv.notify_all();
   };
 
+  // 1판이 KEK 로 직접 감싼 카메라 비밀번호를 CK 봉투로 다시 감싼다. cameras 는 복제 테이블이라 Active 만 쓴다.
+  auto rewrapSecrets = [&] {
+    try {
+      rewrapCameraSecrets(*db, *keystore, secrets);
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "error"}, {"event", "keys.camera_secret_rewrap_failed"}, {"error", e.what()}});
+    }
+  };
+
   auto shutdown = [&] {
     sse.stop();
     api.stop();
@@ -322,14 +326,17 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
     sessions.stop();
     recorder.stop();
     cluster.stop();
+    clock.stop();
     db->unsubscribe(sub);
   };
 
   recorder.start();
+  clock.start();
   // 역할을 정하고 admin 을 만든 뒤에 REST 를 연다 — 첫 하트비트가 닿지 않는 피어를 기다리는 동안 들어온 로그인이
   // 아직 없는 admin 때문에 실패하지 않게.
   cluster.start();
   if (cluster.isActive()) {
+    rewrapSecrets();
     bootstrap();
     onvif.startupCheck();
   }
@@ -352,6 +359,8 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
                   {"epoch", cluster.epoch()},
                   {"api", self_url},
                   {"media", media_url}});
+  serviceStarted(routes);
+  doctorStartup(routes);
 
   auto next_storage = std::chrono::steady_clock::now();
   while (!stop) {
@@ -370,6 +379,7 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
       const bool active = cluster.isActive();
       nvr::log::json({{"event", "server.role"}, {"role", active ? "active" : "standby"}, {"epoch", cluster.epoch()}});
       if (active) {
+        rewrapSecrets();
         bootstrap();
         onvif.startupCheck();
       }
@@ -392,10 +402,12 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
         nvr::log::json({{"level", "error"}, {"event", "storage.enforce_failed"}, {"error", e.what()}});
       }
     }
+    serviceTick();
     // 단계 플래그 로그(info)를 곧바로 파일에서 볼 수 있게 자주 내보낸다.
     nvr::log::get()->flush();
   }
 
+  serviceStopping();
   nvr::log::json({{"event", "server.stop"}, {"node", node_id}});
   shutdown();
   nvr::log::get()->flush();

@@ -10,6 +10,13 @@
 
 namespace nvr::server::app {
 
+// 키 저장소(PRD R1.5). provider 는 KWK 공급자 이름 — "dpapi-machine"(Windows 기본) · "systemd-creds"(Linux 기본) ·
+// "test-passphrase"(시험 모드 전용). test_passphrase 는 test-passphrase 공급자의 패스프레이즈로, 시험 모드에서만 받는다.
+struct KeyStoreConfig {
+  std::string provider;
+  std::optional<std::string> test_passphrase;
+};
+
 struct Config {
   std::filesystem::path data_dir;
   std::string bind = "0.0.0.0";  // 계약 밖 — REST · Media 를 열 주소
@@ -34,8 +41,14 @@ struct Config {
   std::vector<std::filesystem::path> volumes;  // 비면 <data_dir>/vol0
   std::filesystem::path log_dir;               // 비면 판의 로그 폴더(<data_dir>/logs — Linux 설치판은 /var/log 아래)
   std::string log_level = "info";
-  std::string kek_passphrase;
-  uint32_t kek_iterations = 600000, password_iterations = 600000;
+  KeyStoreConfig key_store;  // provider 가 비면 loadConfig 가 플랫폼 기본값(시험 모드 + test_passphrase 면 test-passphrase)으로 채운다
+  // 시험 모드 — test-passphrase 공급자를 받는다. 운영 빌드(NVR_INSECURE_DEV 가 아닌 빌드)는 이 값이나 test_passphrase 를
+  // 보면 시작을 거부한다(testModeRefusal).
+  bool test_mode = false;
+  struct {
+    std::vector<std::string> ntp_servers;  // ClockMonitor 가 오차를 잴 SNTP 서버(비면 재지 않는다, PRD R2.4)
+  } time;
+  uint32_t password_iterations = 600000;
   std::string bootstrap_admin_password;
   int live_linger_s = 30;
   // onvif.discovery {"multicast":true,"targets":["IPv4[:포트]"]} — 개발 판만(설치판은 키가 있으면 거부). 기본값은 멀티캐스트만.
@@ -54,5 +67,14 @@ struct ConfigOverrides {
 // 이 판이 쓸 수 없는 경로 · 포트(다른 판의 이름 공간)이거나 읽거나 해석하지 못하면 std::runtime_error.
 Config loadConfig(const std::filesystem::path& file);
 Config loadConfig(const std::filesystem::path& file, const ConfigOverrides& overrides);
+
+// 이 빌드가 NVR_INSECURE_DEV(개발 판의 평문 · 시험용 패스프레이즈) 빌드인가.
+bool insecureDevBuild();
+
+// 시험 모드 판정(PRD R1.5): 시작을 거부할 까닭, 받으면 nullopt. insecure_dev 는 insecureDevBuild() 를 주고, 시험이 운영
+// 빌드 쪽 판정을 개발 빌드에서도 볼 수 있게 인자로 받는다.
+// - 운영 빌드: test_mode · key_store.test_passphrase · test-passphrase 공급자 중 하나라도 있으면 거부.
+// - 개발 빌드: test-passphrase 공급자 · test_passphrase 는 test_mode 와 함께일 때만, 공급자에는 패스프레이즈가 있어야 한다.
+std::optional<std::string> testModeRefusal(const Config& cfg, bool insecure_dev);
 
 }  // namespace nvr::server::app
