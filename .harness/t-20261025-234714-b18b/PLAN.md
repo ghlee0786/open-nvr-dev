@@ -16,7 +16,8 @@
 - 빌드는 `$TEMP\bld`(build/check 는 쓰기 소유 경로 밖이라 쓰지 않음), 생성기 Visual Studio 18 2026.
 - 수정 전: `nvrsrv_api_test.exe --gtest_filter=*BasicAuth*:*AudioPolicy*` → BasicAuthToggleWritesAuditBothWays FAILED(`rows.size()` 1, 기대 2). AudioPolicy 시험은 통과.
 - 수정 후: `nvrsrv_api_test.exe` 전체 → 16 tests PASSED.
-- 전체 검사: `scripts/check.ps1 -BuildDir $TEMP\bld` → 결과는 아래.
+- 전체 검사: `scripts/check.ps1 -BuildDir $TEMP\bld` → 빌드 성공, ctest 992개 중 991 통과 · 1 실패(`EditionServer.DevServerUsesArgumentsAndMakesSelfSignedCertificate`, 4.68초) → 종료 코드 8.
+  - 그 시험만 `ctest -R EditionServer` 로 다시 돌리니 통과(0.58초). 서버 프로세스를 띄우는 판(edition) 시험이고 이 변경(감사 조건)과 닿지 않는다 — 다른 작업과 겹친 부하 때 흔들린 것으로 본다. 고치지 않았다.
 
 ## 남은 일
-- 없음(결과 확인 뒤 적는다).
+- 없음. 받아들일 때 check.ps1 에서 EditionServer 시험이 다시 흔들리면 이 카드와 무관한 문제다.
