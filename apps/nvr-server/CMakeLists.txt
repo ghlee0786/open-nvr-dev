@@ -99,7 +99,4 @@ set_property(TARGET nvrsrv_api PROPERTY LINK_INTERFACE_MULTIPLICITY 4)
 
 if(NVR_BUILD_TESTS)
   nvr_server_add_subdirs(${CMAKE_CURRENT_SOURCE_DIR}/tests)
-  # 통합 시험 가운데 1판 데이터 폴더(키 · nvr.db · 감사 행)를 시험 프로세스에서 미리 만드는 것(node_keys_test.cpp)이
-  # 서버 조립 라이브러리를 쓴다.
-  target_link_libraries(nvr_server_integration_test PRIVATE nvrsrv_app)
 endif()

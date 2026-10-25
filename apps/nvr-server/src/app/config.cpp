@@ -5,7 +5,6 @@
 
 #include <nlohmann/json.hpp>
 
-#include "app/keys_platform.h"
 #include "nvrcore/edition.h"
 #include "record/paths.h"
 
@@ -13,28 +12,6 @@ namespace nvr::server::app {
 
 namespace fs = std::filesystem;
 using nlohmann::json;
-
-bool insecureDevBuild() {
-#ifdef NVR_INSECURE_DEV
-  return true;
-#else
-  return false;
-#endif
-}
-
-std::optional<std::string> testModeRefusal(const Config& c, bool insecure_dev) {
-  const bool test_provider = c.key_store.provider == kTestPassphraseProvider;
-  if (!insecure_dev) {
-    if (c.test_mode || c.key_store.test_passphrase || test_provider)
-      return "운영 빌드는 시험 모드(test_mode · key_store.test_passphrase · test-passphrase 공급자)를 받지 않는다";
-    return std::nullopt;
-  }
-  if ((test_provider || c.key_store.test_passphrase) && !c.test_mode)
-    return "test-passphrase 공급자 · key_store.test_passphrase 는 시험 모드(test_mode: true)에서만 받는다";
-  if (test_provider && (!c.key_store.test_passphrase || c.key_store.test_passphrase->empty()))
-    return "test-passphrase 공급자에는 key_store.test_passphrase 가 있어야 한다";
-  return std::nullopt;
-}
 
 Config loadConfig(const fs::path& file) { return loadConfig(file, ConfigOverrides{}); }
 
@@ -107,20 +84,8 @@ Config loadConfig(const fs::path& file, const ConfigOverrides& overrides) {
       c.log_level = l->value("level", c.log_level);
     }
     if (c.log_dir.empty()) c.log_dir = ed.logDirFor(c.data_dir);
-    // 1판의 kek_passphrase · kek_iterations 는 읽지 않는다 — KEK 는 key_store 의 KWK 공급자로 연다(PRD R1.5).
-    c.test_mode = j.value("test_mode", false);
-    if (auto k = j.find("key_store"); k != j.end() && k->is_object()) {
-      c.key_store.provider = k->value("provider", "");
-      if (auto tp = k->find("test_passphrase"); tp != k->end() && !tp->is_null())
-        c.key_store.test_passphrase = tp->get<std::string>();
-    }
-    if (c.key_store.provider.empty())
-      c.key_store.provider = c.test_mode && c.key_store.test_passphrase ? kTestPassphraseProvider : platformKwkProvider();
-    if (c.key_store.provider != kTestPassphraseProvider && c.key_store.provider != platformKwkProvider())
-      throw std::runtime_error("key_store.provider 는 이 플랫폼에서 " + std::string(platformKwkProvider()) +
-                               " 또는 test-passphrase 여야 한다: " + c.key_store.provider);
-    if (auto t = j.find("time"); t != j.end() && t->is_object())
-      c.time.ntp_servers = t->value("ntp_servers", std::vector<std::string>{});
+    c.kek_passphrase = j.value("kek_passphrase", "");
+    c.kek_iterations = j.value("kek_iterations", c.kek_iterations);
     c.password_iterations = j.value("password_iterations", c.password_iterations);
     c.bootstrap_admin_password = j.value("bootstrap_admin_password", "");
     c.live_linger_s = j.value("live_linger_s", c.live_linger_s);
