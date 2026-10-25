@@ -16,6 +16,7 @@
 #include "cluster/cluster_service.h"
 #include "db/database.h"
 #include "db/repos.h"
+#include "ingest/audio_policy.h"
 #include "ingest/camera_session_manager.h"
 #include "ingest/routes.h"
 #include "live/ladder.h"
@@ -251,6 +252,8 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
   ingest_opts.secrets = &secrets;
   ingest_opts.live_linger_s = cfg.live_linger_s;
   ingest::CameraSessionManager sessions(*db, index.get(), ingest_opts);
+  sessions.setAudit(&audit);
+  ingest::retireRecordAudio(*db, &audit);
   ingest::registerRoutes(api, sessions);
   routes.sessions = &sessions;
   routes.onvif = &onvif;
@@ -261,7 +264,7 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
   routes.recorder = &recorder;
   routes.storage = &storage;
   routes.live = &hub;
-  sessions.addSink(&recorder);
+  sessions.addSink(&recorder, /*records=*/true);
   sessions.addSink(&hub);
 
   media::DbTicketKeys tickets(*db, secrets);

@@ -63,6 +63,7 @@ struct CameraSessionManager::Target {
   std::vector<std::string> profile_urls;  // media_profiles 순서 — stream 2 이상(스트림 사다리의 다른 단계)
   bool tcp = true;
   json cache;  // cameras.rtsp_cache = {"record":{…},"live":{…}}
+  std::string audio_policy = "disabled";
 };
 
 struct CameraSessionManager::Channel {
@@ -77,6 +78,8 @@ struct CameraSessionManager::Channel {
   std::string url, username, password;
   bool tcp = true;
   json cache;
+  bool want_audio = false;               // audio_policy ≠ disabled — 오디오 트랙을 SETUP 한다(R8.10)
+  std::atomic<bool> record_audio{false};  // live_and_record — 오디오 프레임을 녹화기에도 넘긴다
   // 라이브 참조 계수
   int refs = 0;
   bool lingering = false;
@@ -113,9 +116,15 @@ CameraSessionManager::CameraSessionManager(db::Database& db, nvr::store::EventIn
 
 CameraSessionManager::~CameraSessionManager() { stop(); }
 
-void CameraSessionManager::addSink(IFrameSink* sink) {
+void CameraSessionManager::addSink(IFrameSink* sink, bool records) {
   std::unique_lock lk(sinks_mu_);
   sinks_.push_back(sink);
+  if (records) record_sinks_.push_back(sink);
+}
+
+void CameraSessionManager::setAudit(auth::AuditLog* audit) {
+  std::lock_guard lk(mu_);
+  audit_ = audit;
 }
 
 void CameraSessionManager::setRecordingAllowed(bool allowed) {
@@ -164,6 +173,7 @@ std::vector<std::pair<std::string, CameraSessionManager::Target>> CameraSessionM
     }
     t.tcp = c.rtsp_transport != "udp";
     t.cache = c.rtsp_cache.is_object() ? c.rtsp_cache : json::object();
+    t.audio_policy = c.audio_policy;
     out.emplace_back(c.id, std::move(t));
   }
   return out;
@@ -205,7 +215,11 @@ void CameraSessionManager::configureLocked(Channel& ch, const Target& t) {
   ch.username = t.username;
   ch.password = t.password;
   ch.tcp = t.tcp;
-  ch.reopen = ch.reopen || changed;
+  // 오디오 정책이 바뀌면 SETUP 할 트랙이 달라지므로 다시 연다. SDP 는 그대로라 캐시는 둔다.
+  const bool want_audio = t.audio_policy != "disabled";
+  ch.reopen = ch.reopen || changed || ch.want_audio != want_audio;
+  ch.want_audio = want_audio;
+  ch.record_audio = t.audio_policy == "live_and_record";
 }
 
 bool CameraSessionManager::wantedLocked(const Channel& ch) const {
@@ -254,6 +268,7 @@ void CameraSessionManager::openLocked(const std::shared_ptr<Channel>& ch) {
   o.password = ch->password;
   o.tcp = ch->tcp;
   o.cache = ch->cache;
+  o.want_audio = ch->want_audio;
   // fast_start(캐시 SDP 로 DESCRIBE 생략)는 라이브 채널 · 대역 내 파라미터셋을 보내는 카메라에만 쓴다(R3.4-1).
   // 녹화 채널은 녹화 정확성이 왕복 1회보다 우선이라 캐시가 있어도 언제나 DESCRIBE 한다.
   o.fast_start = ch->stream != 0 && ch->cache.is_object() && ch->cache.contains("inband_ps") &&
@@ -304,8 +319,12 @@ void CameraSessionManager::openLocked(const std::shared_ptr<Channel>& ch) {
     auto ch = w.lock();
     if (!ch || ch->gen != gen) return;
     if (f->track == nvr::Track::Video) ch->last_ts = f->ts_us;
+    // live_only 의 오디오는 청취(LiveHub)에만 가고 녹화기에는 가지 않는다(R8.10).
+    const bool no_record = f->track == nvr::Track::Audio && !ch->record_audio;
     std::shared_lock lk(sinks_mu_);
-    for (auto* s : sinks_) s->onFrame(ch->camera_id, ch->stream, f);
+    for (auto* s : sinks_)
+      if (!no_record || std::find(record_sinks_.begin(), record_sinks_.end(), s) == record_sinks_.end())
+        s->onFrame(ch->camera_id, ch->stream, f);
   };
   // 캐시가 바뀔 때마다(STREAMING · GOP 측정 · 대역 내 SPS 변경) 다음 연결에 쓰고 DB 에 남긴다.
   c->on_cache = [this, w, gen](const json& cache) {
