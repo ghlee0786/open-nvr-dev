@@ -2,14 +2,12 @@
 // 앱 내장 시험 드라이버 — e2e 프리셋(NVR_E2E_DRIVER) 빌드에만 들어간다. nvr-client --e2e-port <n> 으로 켠다.
 //   127.0.0.1 에서만 받고, 연결마다 한 줄 = 명령 하나(e2e/e2e_protocol.h)를 차례로 처리해 한 줄로 답한다.
 //   위젯은 objectName 으로만 찾는다(모든 최상위 창의 자식, 같은 이름이 여럿이면 보이는 것 먼저).
-//   입력은 모두 위젯에 직접 보내는 Qt 이벤트다 — OS 입력(SendInput · 커서 이동 · 창 앞으로 가져오기)도, OS 포커스 ·
-//   활성 창도 쓰지 않으므로 같은 PC 에서 여러 클라이언트가 함께 돌아도 서로의 입력을 가로채지 않는다(계약 7).
-//   활성 창이 있어야 동작하는 창 단축키(QShortcut · QAction 단축키)는 시나리오가 "needs_focus": true 로 알린다.
 #include <functional>
 
 #include <QByteArray>
 #include <QJsonObject>
 #include <QObject>
+#include <QPoint>
 
 #include "e2e/e2e_protocol.h"
 
@@ -61,5 +59,9 @@ class E2eDriver : public QObject {
   QTcpServer* server_ = nullptr;
   screens::ScreenHost* host_ = nullptr;
 };
+
+// 실제 마우스로 끈다(Windows: SendInput — QDrag 는 OS 끌어 놓기라 합성 이벤트로는 움직이지 않는다).
+// 물리 화면 좌표. done 은 끝나면 주 스레드에서 부른다. 이 플랫폼에서 못 하면 false(그때는 합성 이벤트로 끈다).
+bool nativeDrag(QPoint from_px, QPoint to_px, std::function<void()> done);
 
 }  // namespace nvr::client::e2e

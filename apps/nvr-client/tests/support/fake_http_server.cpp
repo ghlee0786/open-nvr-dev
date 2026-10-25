@@ -5,8 +5,6 @@
 #include <QTcpSocket>
 #include <QTimer>
 
-#include "support/qt_test_util.h"
-
 namespace nvr::client::test {
 
 using nlohmann::json;
@@ -55,7 +53,7 @@ FakeHttpServer::FakeHttpServer(QObject* parent) : QObject(parent), server_(new Q
 FakeHttpServer::~FakeHttpServer() { close(); }
 
 bool FakeHttpServer::listen(quint16 port) {
-  if (!listenLocal(*server_, port)) return false;
+  if (!server_->listen(QHostAddress::LocalHost, port)) return false;
   port_ = server_->serverPort();
   return true;
 }

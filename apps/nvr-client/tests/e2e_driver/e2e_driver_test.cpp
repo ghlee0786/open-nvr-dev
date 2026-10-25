@@ -1,19 +1,14 @@
 // 시험 드라이버 — 명령 파서(순수) · 위젯 트리에 대한 find · click · state · type · key · wait · grab · drag · invoke · TCP
 #include <memory>
 
-#include <QApplication>
 #include <QCheckBox>
 #include <QDir>
-#include <QDropEvent>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
-#include <QListWidget>
-#include <QMainWindow>
-#include <QMimeData>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QTcpSocket>
@@ -52,21 +47,6 @@ class PressLog : public QWidget {
 
  private:
   QStringList* log_;
-};
-
-// 끌어 놓기를 받아 놓인 MIME 형식을 적는다
-class DropLog : public QWidget {
- public:
-  DropLog() { setAcceptDrops(true); }
-  QStringList formats;
-
- protected:
-  void dragEnterEvent(QDragEnterEvent* e) override { e->acceptProposedAction(); }
-  void dragMoveEvent(QDragMoveEvent* e) override { e->acceptProposedAction(); }
-  void dropEvent(QDropEvent* e) override {
-    formats = e->mimeData()->formats();
-    e->acceptProposedAction();
-  }
 };
 
 class DriverTest : public ::testing::Test {
@@ -302,75 +282,9 @@ TEST_F(DriverTest, GrabSavesPngWithScale) {
 TEST_F(DriverTest, DragPressesOnSourceAndReleasesOnTarget) {
   const QJsonObject r = run(R"({"cmd":"drag","from":"S99-05","to":"S99-06"})");
   ASSERT_TRUE(r.value(QLatin1StringView("ok")).toBool()) << r.value(QLatin1StringView("error")).toString().toStdString();
-  EXPECT_FALSE(r.value(QLatin1StringView("native")).toBool(true));  // 늘 합성 이벤트(OS 입력 없음)
+  EXPECT_FALSE(r.value(QLatin1StringView("native")).toBool(true));  // offscreen 은 합성 이벤트
   EXPECT_TRUE(test::waitFor([&] { return log.size() >= 2; }));
   EXPECT_EQ(log, (QStringList{QStringLiteral("press:S99-05"), QStringLiteral("release:S99-06")}));
-}
-
-// QDrag 원천(끌기를 켠 항목 보기)은 누르기 · 움직이기 대신 원천이 만들 MIME 을 놓을 곳에 끌어 놓기 이벤트로 직접 보낸다.
-TEST_F(DriverTest, DragFromItemViewDropsItsMimeOnTarget) {
-  QWidget window;
-  auto* lay = new QVBoxLayout(&window);
-  auto* list = new QListWidget;
-  list->setObjectName(QStringLiteral("S99-07"));
-  list->setDragEnabled(true);
-  list->addItem(QStringLiteral("정문"));
-  auto* drop = new DropLog;
-  drop->setObjectName(QStringLiteral("S99-10"));
-  drop->setMinimumSize(80, 40);
-  lay->addWidget(list);
-  lay->addWidget(drop);
-  window.show();
-  ASSERT_TRUE(test::waitFor([&] { return window.isVisible(); }));
-  list->scrollToItem(list->item(0));
-  // 항목 가운데가 보기 가운데에 오도록 목록을 항목 하나 높이로 줄인다(드라이버는 from 의 가운데를 누른다)
-  list->setFixedHeight(list->visualItemRect(list->item(0)).height() + 2 * list->frameWidth());
-  ASSERT_TRUE(test::waitFor([&] { return list->indexAt(list->viewport()->rect().center()).isValid(); }));
-
-  const QJsonObject r = run(R"({"cmd":"drag","from":"S99-07","to":"S99-10"})");
-  ASSERT_TRUE(r.value(QLatin1StringView("ok")).toBool()) << r.value(QLatin1StringView("error")).toString().toStdString();
-  EXPECT_TRUE(r.value(QLatin1StringView("drop")).toBool());
-  ASSERT_TRUE(test::waitFor([&] { return !drop->formats.isEmpty(); }));
-  EXPECT_TRUE(drop->formats.contains(QStringLiteral("application/x-qabstractitemmodeldatalist")));
-  EXPECT_TRUE(list->item(0)->isSelected());  // 실제 끌기처럼 누른 항목을 고른다
-}
-
-// 다른 창이 활성인(이 앱이 OS 포커스를 갖지 않은) 상태에서도 명령은 위젯에 직접 가고, 드라이버는 창을 활성화하지
-// 않는다 — 같은 PC 에서 E2E 여러 개가 함께 돌 때의 조건(계약 7).
-TEST_F(DriverTest, CommandsWorkWhileAnotherWindowIsActive) {
-  QMainWindow main;
-  auto* field = new QLineEdit;
-  field->setObjectName(QStringLiteral("S98-01"));
-  main.setCentralWidget(field);
-  main.show();
-  QWidget other;
-  other.setObjectName(QStringLiteral("S97"));
-  other.resize(120, 80);
-  other.show();
-  other.activateWindow();
-  ASSERT_TRUE(test::waitFor([&] { return QApplication::activeWindow() == &other; }));
-  field->setFocus();  // 비활성 창 안에서 마지막 포커스 위젯이 된다(QApplication::focusWidget 은 아니다)
-  ASSERT_NE(QApplication::focusWidget(), field);
-
-  int clicks = 0;
-  QObject::connect(button, &QPushButton::clicked, [&] { ++clicks; });
-  EXPECT_TRUE(run(R"({"cmd":"click","objectName":"S99-02"})").value(QLatin1StringView("ok")).toBool());
-  EXPECT_TRUE(test::waitFor([&] { return clicks == 1; }));
-  EXPECT_TRUE(run(R"({"cmd":"type","objectName":"S99-03","text":"관리자 ab"})").value(QLatin1StringView("ok")).toBool());
-  EXPECT_TRUE(test::waitFor([&] { return edit->text() == QStringLiteral("관리자 ab"); }));
-  EXPECT_TRUE(run(R"({"cmd":"key","objectName":"S99-03","seq":"Backspace"})").value(QLatin1StringView("ok")).toBool());
-  EXPECT_TRUE(test::waitFor([&] { return edit->text() == QStringLiteral("관리자 a"); }));
-  // 이름 없는 글자 · 키는 활성 창(other)이 아니라 주 창의 마지막 포커스 위젯으로
-  EXPECT_TRUE(run(R"({"cmd":"type","text":"xyz"})").value(QLatin1StringView("ok")).toBool());
-  EXPECT_TRUE(test::waitFor([&] { return field->text() == QStringLiteral("xyz"); }));
-  EXPECT_TRUE(run(R"({"cmd":"key","seq":"Backspace"})").value(QLatin1StringView("ok")).toBool());
-  EXPECT_TRUE(test::waitFor([&] { return field->text() == QStringLiteral("xy"); }));
-  EXPECT_TRUE(run(R"({"cmd":"drag","from":"S99-05","to":"S99-06"})").value(QLatin1StringView("ok")).toBool());
-  EXPECT_TRUE(test::waitFor([&] { return log.size() >= 2; }));
-  EXPECT_EQ(log, (QStringList{QStringLiteral("press:S99-05"), QStringLiteral("release:S99-06")}));
-
-  QApplication::processEvents();
-  EXPECT_EQ(QApplication::activeWindow(), &other);  // 드라이버가 창을 활성화하지 않았다
 }
 
 TEST_F(DriverTest, InvokeCallsScreenHostIntent) {

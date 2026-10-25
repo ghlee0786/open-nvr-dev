@@ -3,33 +3,28 @@
 #include <memory>
 
 #include <QAbstractButton>
-#include <QAbstractItemView>
 #include <QApplication>
 #include <QCheckBox>
 #include <QDir>
-#include <QDropEvent>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QHostAddress>
 #include <QImage>
-#include <QItemSelectionModel>
 #include <QJsonArray>
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QMainWindow>
-#include <QMimeData>
 #include <QPixmap>
 #include <QPointer>
 #include <QRadioButton>
+#include <QScreen>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTest>
 #include <QTimer>
 #include <QWidget>
 
-#include "gridview/grid_view.h"
-#include "gridview/tile_widget.h"
-#include "layout/mime.h"
 #include "screens/screen_host.h"
 
 namespace nvr::client::e2e {
@@ -40,69 +35,32 @@ constexpr int kPollMs = 50;
 
 QString notFound(const QString& name) { return QStringLiteral("찾지 못했다: %1").arg(name); }
 
-// 활성 창이 아니라 보이는 주 창(QMainWindow) — 다른 프로그램이 앞에 있어도 같은 창을 고른다.
 QWidget* mainWindow() {
   for (QWidget* w : QApplication::topLevelWidgets())
     if (w->isVisible() && qobject_cast<QMainWindow*>(w)) return w;
-  for (QWidget* w : QApplication::topLevelWidgets())
-    if (w->isVisible()) return w;
-  return nullptr;
+  return QApplication::activeWindow();
 }
 
-// 키 입력 대상: 이름이 있으면 그 위젯, 없으면 Qt 의 팝업 · 모달 스택(OS 활성 창과 무관) → 주 창 안에서 마지막으로
-// 포커스를 받은 위젯(QWidget::focusWidget 은 창이 비활성이어도 남는다) → 그 창.
+// 키 입력 대상: 이름이 있으면 그 위젯, 없으면 포커스 위젯 → 활성 창 → 주 창
 QWidget* keyTarget(const QString& name) {
   if (!name.isEmpty()) return E2eDriver::findWidget(name);
-  QWidget* top = QApplication::activePopupWidget();
-  if (!top) top = QApplication::activeModalWidget();
-  if (!top) top = mainWindow();
-  if (!top) return nullptr;
-  if (QWidget* f = top->focusWidget()) return f;
-  return top;
+  if (QWidget* f = QApplication::focusWidget()) return f;
+  if (QWidget* a = QApplication::activeWindow()) return a;
+  return mainWindow();
 }
 
-// QDrag 로 끄는 원천(카메라가 있는 타일 · 끌기를 켠 항목 보기)이 실을 MIME. 아니면 nullptr(누르기 ~ 놓기를 합성한다).
-// QDrag::exec 는 Windows 에서 OS 끌어 놓기 루프가 실제 마우스만 따르므로 원천이 끌기를 시작하게 두지 않고,
-// 원천이 만들 MIME 을 여기서 만들어 놓을 곳에 끌어 놓기 이벤트로 직접 보낸다.
-QMimeData* dragMime(QWidget* from) {
-  for (QWidget* w = from; w; w = w->parentWidget()) {
-    if (auto* t = qobject_cast<gridview::TileWidget*>(w)) {
-      auto* grid = qobject_cast<gridview::GridView*>(t->parentWidget());
-      if (!grid || !t->cell().camera) return nullptr;
-      return layout::makeTileMime({grid->tabId(), t->cell().r, t->cell().c, t->camera()});
-    }
-    if (auto* v = qobject_cast<QAbstractItemView*>(w)) {
-      if (!v->dragEnabled() || !v->model()) return nullptr;
-      const QModelIndex i = v->indexAt(v->viewport()->mapFromGlobal(from->mapToGlobal(from->rect().center())));
-      if (!i.isValid()) return nullptr;
-      // 실제 끌기처럼 누른 항목이 고른 것에 없으면 그것만 고른다
-      if (!v->selectionModel()->isSelected(i)) v->setCurrentIndex(i);
-      return v->model()->mimeData(v->selectionModel()->selectedIndexes());
-    }
-  }
-  return nullptr;
+// 논리 좌표(전역) → 물리 화면 좌표. Qt 는 화면의 원점을 물리 좌표 그대로 두고 화면 안만 배율로 줄인다.
+QPoint toNativePixels(QWidget* w, QPoint local) {
+  const QPoint global = w->mapToGlobal(local);
+  QScreen* s = w->screen();
+  if (!s) return global;
+  const QPoint origin = s->geometry().topLeft();
+  return origin + (global - origin) * s->devicePixelRatio();
 }
 
-// to 아래에서 끌어 놓기를 받는 첫 위젯에 들어오기 · 움직이기 · 놓기를 보낸다. 받아 주지 않으면 false.
-bool sendDrop(QWidget* to, QMimeData* mime) {
-  QWidget* target = to;
-  while (target && !target->acceptDrops()) target = target->parentWidget();
-  if (!target) return false;
-  const QPointF at = target->mapFromGlobal(to->mapToGlobal(to->rect().center()));
-  const Qt::DropActions actions = Qt::CopyAction | Qt::MoveAction;
-  QDragEnterEvent enter(at.toPoint(), actions, mime, Qt::LeftButton, Qt::NoModifier);
-  QApplication::sendEvent(target, &enter);
-  if (!enter.isAccepted()) return false;
-  QDragMoveEvent move(at.toPoint(), actions, mime, Qt::LeftButton, Qt::NoModifier);
-  QApplication::sendEvent(target, &move);
-  if (!move.isAccepted()) {
-    QDragLeaveEvent leave;
-    QApplication::sendEvent(target, &leave);
-    return false;
-  }
-  QDropEvent drop(at, actions, mime, Qt::LeftButton, Qt::NoModifier);
-  QApplication::sendEvent(target, &drop);
-  return drop.isAccepted();
+bool syntheticInputOnly() {
+  const QString p = QGuiApplication::platformName();
+  return p == QLatin1StringView("offscreen") || p == QLatin1StringView("minimal");
 }
 
 // 누를 곳: 가운데. 체크 상자 · 라디오 단추는 레이아웃이 늘려도 표시 + 글자 영역만 눌리므로 그 안의 가운데.
@@ -309,16 +267,14 @@ QJsonObject E2eDriver::doDrag(const Command& c, QString* error, const Reply& rep
   }
   *deferred = true;
   const QJsonValue id = c.id;
-  // QDrag 원천: 놓을 곳에 끌어 놓기 이벤트를 직접 보낸다. 놓기가 대화 상자를 열 수 있어 먼저 답한다.
-  if (std::unique_ptr<QMimeData> mime{dragMime(from)}) {
-    QTimer::singleShot(0, this, [to, mime = std::shared_ptr<QMimeData>(std::move(mime)), reply, id] {
-      reply(okLine(id, {{QStringLiteral("native"), false}, {QStringLiteral("drop"), true}}));
-      if (to) sendDrop(to, mime.get());
-    });
-    return {};
+  if (!syntheticInputOnly()) {
+    from->window()->raise();
+    from->window()->activateWindow();
+    const QPoint a = toNativePixels(from, from->rect().center());
+    const QPoint b = toNativePixels(to, to->rect().center());
+    if (nativeDrag(a, b, [reply, id] { reply(okLine(id, {{QStringLiteral("native"), true}})); })) return {};
   }
-  // 그 밖(그리드 편집기의 칸 고르기처럼 누르기 ~ 놓기로 보는 끌기): 누르기(from) → 몇 걸음 움직이기 → 놓기(to).
-  // QTest::mouseMove(QWidget*) 는 단추를 누르지 않은 채면 QCursor::setPos 로 OS 커서를 옮기므로 꼭 누른 뒤에만 움직인다.
+  // 합성 이벤트: 누르기(from) → 몇 걸음 움직이기 → 놓기(to). 끌기가 모달 루프를 돌 수 있어 먼저 답한다.
   QTimer::singleShot(0, this, [from, to, reply, id] {
     reply(okLine(id, {{QStringLiteral("native"), false}}));
     if (!from || !to) return;

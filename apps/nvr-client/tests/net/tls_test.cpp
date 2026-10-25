@@ -74,7 +74,7 @@ class TlsServer {
         QObject::connect(s, &QSslSocket::disconnected, s, &QObject::deleteLater);
       }
     });
-    EXPECT_TRUE(test::listenLocal(server_));
+    EXPECT_TRUE(server_.listen(QHostAddress::LocalHost, 0));
   }
   quint16 port() const { return server_.serverPort(); }
   QUrl url() const { return QUrl(QStringLiteral("https://127.0.0.1:%1").arg(port())); }

@@ -13,7 +13,6 @@
 #include "common/media_types.h"
 #include "nvrcore/encoding.h"
 #include "nvrcore/nal.h"
-#include "support/qt_test_util.h"
 
 namespace nvr::client::test {
 
@@ -48,7 +47,7 @@ FakeMediaServer::FakeMediaServer(QObject* parent) : QObject(parent), server_(new
 
 FakeMediaServer::~FakeMediaServer() { close(); }
 
-bool FakeMediaServer::listen(quint16 port) { return listenLocal(*server_, port); }
+bool FakeMediaServer::listen(quint16 port) { return server_->listen(QHostAddress::LocalHost, port); }
 
 quint16 FakeMediaServer::port() const { return server_->serverPort(); }
 

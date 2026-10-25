@@ -1,7 +1,6 @@
 {
   "name": "s4-playback",
   "description": "S4 재생 — 더미 카메라 녹화 재생 · 배속(8× I-frame · 0.25× 슬로) · 일시정지 · 프레임 이동 · 캔버스 S4 와 비교",
-  "needs_focus": true,
   "steps": [
     { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
     { "cmd": "type", "objectName": "loginUser", "text": "${user}" },

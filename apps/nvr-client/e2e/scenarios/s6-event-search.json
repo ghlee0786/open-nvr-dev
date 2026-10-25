@@ -1,7 +1,6 @@
 {
   "name": "s6-event-search",
   "description": "S6 이벤트 검색 — Ctrl+Shift+E → 최근 7일 검색(실서버 GET /events) → 결과 머리 · 분포(서버 준비 중) → 매일 시각대 → Enter 검색 → events.search 의도 · 캔버스 S6 과 비교",
-  "needs_focus": true,
   "steps": [
     { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
     { "cmd": "type", "objectName": "loginUser", "text": "${user}" },

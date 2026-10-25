@@ -1,6 +1,6 @@
 {
   "name": "s9-probe",
-  "description": "S9 기능 조사 — 카메라 추가 → 직접 입력(127.0.0.2:${sim_camera_port_1}, 더미 카메라 cam01 계정) 조사 → 전체 선택 → 다음: 기능 조사 → 실서버 ONVIF 10단계 · 프로파일 사다리 · 권고 · 기능 요약 → 캔버스 S9 와 비교 → 이전 · 닫기(등록은 하지 않아 데모 카메라 수가 그대로)",
+  "description": "S9 기능 조사 — 카메라 추가 → 직접 입력(127.0.0.2:18081, 더미 카메라 cam01 계정) 조사 → 전체 선택 → 다음: 기능 조사 → 실서버 ONVIF 10단계 · 프로파일 사다리 · 권고 · 기능 요약 → 캔버스 S9 와 비교 → 이전 · 닫기(등록은 하지 않아 데모 카메라 수가 그대로)",
   "steps": [
     { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
     { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
@@ -16,7 +16,7 @@
     { "note": "직접 입력 — 등록된 127.0.0.1 과 다른 루프백 주소라 새 카메라로 보인다", "cmd": "click", "objectName": "S8-02-manual" },
     { "cmd": "type", "objectName": "S8-02-host", "text": "127.0.0.2" },
     { "cmd": "key", "objectName": "S8-02-port", "seq": "Ctrl+A" },
-    { "cmd": "type", "objectName": "S8-02-port", "text": "${sim_camera_port_1}" },
+    { "cmd": "type", "objectName": "S8-02-port", "text": "18081" },
     { "cmd": "key", "objectName": "S8-02-port", "seq": "Return" },
     { "cmd": "wait", "objectName": "S8-02-status", "property": "scanPhase", "value": "done", "timeout_ms": 30000 },
     { "cmd": "click", "objectName": "S8-04-all" },

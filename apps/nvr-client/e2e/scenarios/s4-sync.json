@@ -1,7 +1,6 @@
 {
   "name": "s4-sync",
   "description": "S4 동기 재생 — 카메라 두 대를 같은 시각으로 · 동기 끄면 고른 타일만 배속 · 다시 켬 · 캔버스 S4 와 비교",
-  "needs_focus": true,
   "steps": [
     { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
     { "cmd": "type", "objectName": "loginUser", "text": "${user}" },

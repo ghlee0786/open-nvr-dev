@@ -1,7 +1,6 @@
 {
   "name": "s3-arrange",
   "description": "창 배치(S3): Ctrl+Shift+W 로 열기 → 모니터 배치도 · 창 목록(메인) → 모니터 1 고르기 → [식별] 큰 번호 → 비교 이미지 → [식별] 끄기 → Esc 로 닫기",
-  "needs_focus": true,
   "steps": [
     { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
     { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
