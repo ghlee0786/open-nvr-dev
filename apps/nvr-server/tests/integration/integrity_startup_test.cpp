@@ -72,15 +72,15 @@ class IntegrityStartup : public ::testing::Test {
     std::ofstream(install_ / kResource, std::ios::binary) << R"({"resource": "기본 설정 자리"})" << "\n";
 
     api_port_ = nvr::test::allocatePort();
-    const json cfg = {{"data_dir", "data"},
-                      {"bind", "127.0.0.1"},
-                      {"api_port", api_port_},
-                      {"media_port", nvr::test::allocatePort()},
-                      {"log", {{"dir", "data/logs"}, {"level", "info"}}},
-                      {"kek_passphrase", "시험 패스프레이즈"},
-                      {"kek_iterations", 1000},
-                      {"password_iterations", 1000},
-                      {"bootstrap_admin_password", kAdminPw}};
+    json cfg = {{"data_dir", "data"},
+                {"bind", "127.0.0.1"},
+                {"api_port", api_port_},
+                {"media_port", nvr::test::allocatePort()},
+                {"peer_port", nvr::test::allocatePort()},
+                {"log", {{"dir", "data/logs"}, {"level", "info"}}},
+                {"password_iterations", 1000},
+                {"bootstrap_admin_password", kAdminPw}};
+    cfg.update(testKeyStoreConfig());
     std::ofstream(configFile(), std::ios::binary) << cfg.dump(2);
     // REST 는 TLS 로만 열린다 — ServerProcess 와 같은 길로 시험 인증서를 넣는다.
     const auto& tc = testCert();

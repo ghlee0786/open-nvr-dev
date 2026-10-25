@@ -7,10 +7,11 @@
 #include <nvrintegrity/integrity_service.h>
 
 #include "app/config.h"
+#include "integrity/reseal_command.h"
 
 namespace nvr::server::integrity {
 
-// nvr::log::init · kc_init 이 끝난 뒤 부른다. 성공 0 · 거부 또는 실패 1.
-int runSetProfile(const app::Config& cfg, const std::string& passphrase, nvr::integrity::Profile profile);
+// runResealConfig 와 같이 연 db · keys 로 부른다. 성공 0 · 거부 또는 실패 1.
+int runSetProfile(const app::Config& cfg, db::Database& db, nvr::store::KeyStore& keys, nvr::integrity::Profile profile);
 
 }  // namespace nvr::server::integrity

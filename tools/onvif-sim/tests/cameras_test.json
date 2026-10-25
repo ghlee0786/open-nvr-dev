@@ -1,17 +1,17 @@
 {
   "bind": "127.0.0.1",
   "advertise_host": "127.0.0.1",
-  "control_port": 0,
-  "rtsp_port": 0,
-  "rtp_port": 0,
-  "mediamtx_api_port": 0,
-  "discovery_port": 0,
+  "control_port": 10,
+  "rtsp_port": 11,
+  "rtp_port": 12,
+  "mediamtx_api_port": 14,
+  "discovery_port": 15,
   "media_dir": "",
   "lockout": {"failures": 5, "seconds": 3},
   "reboot_s": 3,
   "cameras": [
     {
-      "id": "t01", "port": 0, "name": "Test PTZ", "location": "test/lab/bench-1",
+      "id": "t01", "port": 21, "name": "Test PTZ", "location": "test/lab/bench-1",
       "manufacturer": "Hanbit Optics", "model": "HB-T100", "firmware": "T1.0.0",
       "serial": "TEST0001", "hardware_id": "HBT100", "mac": "02:00:00:00:00:01",
       "users": [{"username": "admin", "password": "T01pass!", "level": "Administrator"}],
@@ -29,7 +29,7 @@
       ]
     },
     {
-      "id": "t02", "port": 0, "name": "Test Legacy", "location": "test/lab/bench-2",
+      "id": "t02", "port": 22, "name": "Test Legacy", "location": "test/lab/bench-2",
       "manufacturer": "NorthStar", "model": "NS-T200", "firmware": "0.9",
       "serial": "TEST0002", "hardware_id": "NST200", "mac": "02:00:00:00:00:02",
       "users": [{"username": "admin", "password": "T02pass!", "level": "Administrator"}],

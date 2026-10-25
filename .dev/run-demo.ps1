@@ -1,31 +1,70 @@
 ﻿# 개발용 데모: 실제 nvr-server(Dev 설정) + onvif-sim 더미 카메라 10대 + 실제 nvr-client 를 이 PC 에서 함께 띄운다.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .dev/run-demo.ps1          # 시작(첫 실행이면 계정 · 카메라 · 레이아웃 준비)
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .dev/run-demo.ps1 -Stop    # 모두 정리
-#   -Reset: 시작 전에 data/demo 를 지우고 처음부터(카메라 등록 · 레이아웃 저장을 다시 한다)
+#   -Reset: 시작 전에 이 슬롯의 실행 폴더(data/demo/slot-NN)를 지우고 처음부터(카메라 등록 · 레이아웃 저장을 다시 한다)
 #   -NoClient: 서버 · 카메라만 띄운다
+#   -Slot: 포트 슬롯(scripts/lib/NvrPortSlot.psm1). 기본 0(포트 20000~), auto 는 빈 슬롯(1..49). 환경 변수 NVR_PORT_BASE 가
+#     있으면(scripts/e2e.ps1 이 띄울 때) 그 슬롯을 물려받는다. -Stop 은 같은 -Slot 의 것만 정리한다.
+#   -ApiPort · -MediaPort: 주면 슬롯의 포트(기준 + 0 · + 1) 대신 쓴다.
 # 자세한 설명은 .dev/README-demo.md.
 param(
   [switch]$Stop,
   [switch]$Reset,
   [switch]$NoClient,
   [string]$BuildDir = "build/check",
-  [int]$ApiPort = 17080,
-  [int]$MediaPort = 17081
+  [string]$Slot = "0",
+  [int]$ApiPort = 0,
+  [int]$MediaPort = 0
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
+Import-Module (Join-Path $root "scripts/lib/NvrPortSlot.psm1")
 
-$demoDir = Join-Path $root "data\demo"
-$runFile = Join-Path $demoDir "run.json"
 $simConfig = Join-Path $root "tools\onvif-sim\cameras.json"
 $simScript = Join-Path $root "tools\onvif-sim\onvif_sim.py"
 $adminUser = "admin"
 $adminPassword = "Demo!2026nvr"
-$apiBase = "http://127.0.0.1:$ApiPort"
 
 function Say([string]$msg) { Write-Host "[데모] $msg" -ForegroundColor Cyan }
 function Warn([string]$msg) { Write-Host "[데모] $msg" -ForegroundColor Yellow }
+
+if ($Slot -notmatch '^(auto|\d+)$') { throw "-Slot 은 auto 또는 슬롯 번호(0..49)다: $Slot" }
+# -Stop 은 잠그지 않는다 — 그 슬롯은 시작한 실행의 보관 프로세스(또는 e2e.ps1)가 쥐고 있다.
+if ($env:NVR_PORT_BASE) {
+  $slotInfo = Enter-NvrPortSlot
+  if ($null -eq $slotInfo.Slot) { throw "NVR_PORT_BASE=$($env:NVR_PORT_BASE) 가 슬롯 시작 포트(20000 + 400N)가 아니다" }
+} elseif ($Stop) {
+  if ($Slot -eq "auto") { throw "-Stop 에는 시작할 때 알린 슬롯 번호를 -Slot 으로 준다" }
+  $slotInfo = [pscustomobject]@{ Slot = [int]$Slot; Base = 20000 + 400 * [int]$Slot; Inherited = $false; KeeperPid = $null }
+} else {
+  # 데모는 이 스크립트가 끝난 뒤에도 돌므로 슬롯은 숨은 보관 프로세스가 쥔다. 보관 프로세스는 실행 폴더의 pids.txt 에
+  # 적힌 PID(이 스크립트 · onvif-sim · 서버 · 클라이언트)가 모두 죽거나 -Stop 이 끝낼 때 슬롯을 놓는다.
+  # auto 는 감시할 실행 폴더를 알려면 슬롯 번호가 먼저 필요하다 — 이 프로세스에서 빈 슬롯을 잡아 번호만 알고 놓은 뒤
+  # 그 번호로 보관 프로세스를 띄운다(그사이 남이 잡으면 다시 고른다).
+  $slotInfo = $null
+  for ($try = 0; $try -lt 5 -and -not $slotInfo; $try++) {
+    $n = if ($Slot -eq "auto") { $probe = Enter-NvrPortSlot; Exit-NvrPortSlot $probe; $probe.Slot } else { [int]$Slot }
+    $pidFile = Join-Path (Get-NvrRunDir -Root $root -Kind demo -Slot $n) "pids.txt"
+    try { $slotInfo = Enter-NvrPortSlot -Slot $n -Keeper -WatchPidFile $pidFile } catch {
+      if ("$($_.Exception.Message)" -notmatch "사용 중") { throw }
+      if ($Slot -ne "auto") {
+        throw "포트 슬롯 $n 이 사용 중이다(이 슬롯의 데모 · e2e 가 떠 있다) — 같은 데모면 먼저 -Stop$(if ($n -ne 0) { " -Slot $n" }), 함께 띄우려면 -Slot auto 또는 다른 번호를 준다"
+      }
+    }
+  }
+  if (-not $slotInfo) { throw "빈 포트 슬롯을 잡지 못했다(다른 실행과 연달아 겹쳤다) — 다시 돌린다" }
+}
+$base = $slotInfo.Base
+$demoRel = "data/demo/slot-{0:D2}" -f $slotInfo.Slot
+# -Stop 은 실행 폴더를 새로 만들지 않는다
+$demoDir = if ($Stop) { Join-Path $root $demoRel } else { Get-NvrRunDir -Root $root -Kind demo -Slot $slotInfo.Slot }
+$runFile = Join-Path $demoDir "run.json"
+$pidFile = Join-Path $demoDir "pids.txt"
+if ($ApiPort -eq 0) { $ApiPort = Get-NvrPort -Base $base -Name api }
+if ($MediaPort -eq 0) { $MediaPort = Get-NvrPort -Base $base -Name media }
+$peerPort = Get-NvrPort -Base $base -Name peer
+$apiBase = "http://127.0.0.1:$ApiPort"
 
 function Find-CMake {
   $c = Get-Command cmake -ErrorAction SilentlyContinue
@@ -90,15 +129,17 @@ if ($Stop) {
     if ($run.server_pid) { Stop-Pid $run.server_pid "nvr-server" }
     if ($run.sim_pid) {
       Say "onvif-sim 을 내린다(mediamtx · 송출 ffmpeg 포함)"
-      & python $simScript down --config $simConfig
+      & python $simScript down --config $simConfig --port-base $base
       Stop-Pid $run.sim_pid "onvif-sim"
     }
+    if ($run.keeper_pid) { Stop-Pid $run.keeper_pid "포트 슬롯 $($slotInfo.Slot) 보관 프로세스" }
     Remove-Item $runFile -Force
   } else {
-    Warn "실행 기록(data/demo/run.json)이 없다 — onvif-sim 만 내려 본다"
-    & python $simScript down --config $simConfig
+    # 기록이 없으면 그 슬롯의 onvif-sim 은 다른 worktree 의 실행 것일 수 있어 건드리지 않는다
+    Warn "실행 기록($demoRel/run.json)이 없다 — 이 worktree 에서 슬롯 $($slotInfo.Slot) 로 띄운 데모가 없다. 남은 onvif-sim 이 이 실행 것이면: python tools/onvif-sim/onvif_sim.py down --port-base $base"
   }
-  Say "정리했다(녹화 · DB 는 data/demo 에 남는다. 지우려면 -Reset 으로 다시 시작)"
+  Remove-Item $pidFile -Force -ErrorAction SilentlyContinue
+  Say "슬롯 $($slotInfo.Slot) 을 정리했다(녹화 · DB 는 $demoRel 에 남는다. 지우려면 -Reset 으로 다시 시작)"
   exit 0
 }
 
@@ -109,12 +150,18 @@ if (Test-Path $runFile) {
   }
 }
 if ($Reset -and (Test-Path $demoDir)) {
-  Say "data/demo 를 지우고 처음부터 시작한다"
+  Say "$demoRel 를 지우고 처음부터 시작한다"
   Remove-Item $demoDir -Recurse -Force
 }
 New-Item -ItemType Directory -Force (Join-Path $demoDir "logs") | Out-Null
-$run = [ordered]@{}
-function Save-Run { $run | ConvertTo-Json | Set-Content -Encoding utf8 $runFile }
+$run = [ordered]@{ slot = $slotInfo.Slot; port_base = $base; keeper_pid = $slotInfo.KeeperPid }
+# pids.txt — 보관 프로세스가 감시하는 PID 목록(모두 죽으면 슬롯을 놓는다)
+function Save-Run {
+  $run | ConvertTo-Json | Set-Content -Encoding utf8 $runFile
+  (@($PID, $run.sim_pid, $run.server_pid, $run.client_pid) | Where-Object { $_ }) -join " " | Set-Content -Encoding ascii $pidFile
+}
+Save-Run
+Say "포트 슬롯 $($slotInfo.Slot)(기준 포트 $base$(if ($slotInfo.Inherited) { ' — 부모 실행에게서 물려받음' })) · 실행 폴더 $demoRel"
 
 # ---------------------------------------------------------------- 1. 빌드
 $deps = Find-Deps
@@ -138,15 +185,23 @@ $env:PATH = (@((Join-Path $deps "ffmpeg\bin")) + $(if ($qt) { @(Join-Path $qt.Fu
 Say "2/6 onvif-sim 반복 영상을 준비한다(이미 있으면 건너뛴다)"
 & python $simScript setup --config $simConfig
 if ($LASTEXITCODE -ne 0) { throw "onvif-sim setup 실패" }
+# cameras.json 의 포트는 기준 포트에서의 오프셋이다(계약 2) — 이 슬롯의 실제 포트로 풀어 쓴다.
 $simCfg = Get-Content $simConfig -Raw -Encoding utf8 | ConvertFrom-Json
-$simStatus = "http://127.0.0.1:$($simCfg.control_port)/api/status"
+for ($k = 1; $k -le @($simCfg.cameras).Count; $k++) {
+  $cam = $simCfg.cameras[$k - 1]
+  $port = if ($cam.PSObject.Properties["port"]) { $base + [int]$cam.port } else { Get-NvrPort -Base $base -Name camera -Camera $k }
+  $cam | Add-Member -NotePropertyName port -NotePropertyValue $port -Force
+}
+$simControl = Get-NvrPort -Base $base -Name sim_control
+$simStatus = "http://127.0.0.1:$simControl/api/status"
 $simUp = $false
 try { Invoke-RestMethod $simStatus -TimeoutSec 2 | Out-Null; $simUp = $true } catch {}
 if ($simUp) {
-  Warn "onvif-sim 이 이미 떠 있다(제어 포트 $($simCfg.control_port)) — 그것을 쓴다"
+  Warn "onvif-sim 이 이미 떠 있다(제어 포트 $simControl) — 그것을 쓴다"
 } else {
-  Say "2/6 onvif-sim 으로 더미 카메라 $($simCfg.cameras.Count)대를 띄운다(ONVIF 18081~, RTSP $($simCfg.rtsp_port))"
-  $p = Start-Process python -ArgumentList @("`"$simScript`"", "up", "--config", "`"$simConfig`"") -WindowStyle Hidden -PassThru `
+  Say "2/6 onvif-sim 으로 더미 카메라 $($simCfg.cameras.Count)대를 띄운다(ONVIF $($simCfg.cameras[0].port)~, RTSP $(Get-NvrPort -Base $base -Name sim_rtsp), WS-Discovery UDP $(Get-NvrPort -Base $base -Name sim_discovery))"
+  # 멀티캐스트(3702)는 PC 전체가 나눠 쓰므로 켜지 않는다 — 서버가 이 슬롯의 검색 포트로만 유니캐스트로 찾는다.
+  $p = Start-Process python -ArgumentList @("`"$simScript`"", "up", "--config", "`"$simConfig`"", "--port-base", "$base") -WindowStyle Hidden -PassThru `
     -RedirectStandardOutput (Join-Path $demoDir "logs\onvif-sim.out") -RedirectStandardError (Join-Path $demoDir "logs\onvif-sim.err")
   $run.sim_pid = $p.Id
   Save-Run
@@ -160,35 +215,40 @@ do {
     throw "onvif-sim 이 끝나 버렸다: $(Get-Content (Join-Path $demoDir 'logs\onvif-sim.out') -Encoding utf8 -Raw)"
   }
 } until (($st -and $st.ready) -or (Get-Date) -gt $deadline)
-if (-not ($st -and $st.ready)) { throw "onvif-sim 이 90초 안에 준비되지 않았다 — data/demo/logs/onvif-sim.* 를 본다" }
+if (-not ($st -and $st.ready)) { throw "onvif-sim 이 90초 안에 준비되지 않았다 — $demoRel/logs/onvif-sim.* 를 본다" }
 Say "2/6 더미 카메라가 모두 송출 중이다"
 
 # ---------------------------------------------------------------- 3. 서버
 $config = Join-Path $demoDir "nvr-server.json"
 $firstRun = -not (Test-Path (Join-Path $demoDir "nvr.db"))
 if (-not (Test-Path $config)) {
-  # 데이터는 이 폴더(data/demo), 포트는 설치판(7080 · 7081)과 겹치지 않게. 개발용이라 KEK 패스프레이즈를 설정에 둔다.
+  # 데이터는 이 실행 폴더. KEK 는 플랫폼 기본 KWK 공급자(DPAPI)로 감싼다 — 서버는 패스프레이즈를 받지 않는다(PRD R1.5).
   [ordered]@{
     data_dir = "."
     bind = "127.0.0.1"
-    api_port = $ApiPort
-    media_port = $MediaPort
     log = @{ dir = "logs"; level = "info" }
-    kek_passphrase = "nvr-demo-passphrase"
     bootstrap_admin_password = $adminPassword
     live_linger_s = 30
   } | ConvertTo-Json | Set-Content -Encoding utf8 $config
 } else {
-  # 남아 있는 설정도 이번 포트로 맞춘다 — scripts/e2e.ps1 은 실행마다 빈 포트를 골라 넘긴다.
+  # 패스프레이즈 KEK 로 만든 옛 데모 데이터는 새 서버(KWK 공급자)가 열지 못한다. 포트는 아래에서 실행마다 맞춘다.
   $cfg = Get-Content $config -Raw -Encoding utf8 | ConvertFrom-Json
-  if ($cfg.api_port -ne $ApiPort -or $cfg.media_port -ne $MediaPort) {
-    $cfg.api_port = $ApiPort
-    $cfg.media_port = $MediaPort
-    $cfg | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 $config
+  if ($cfg.PSObject.Properties.Name -contains "kek_passphrase") {
+    throw "$demoRel 은 패스프레이즈 KEK(kek_passphrase)로 만든 옛 데모 데이터다 — -Reset 으로 처음부터 다시 시작한다"
   }
 }
+# 포트 · 카메라 검색 대상은 실행마다 이 슬롯 것으로 맞춘다(-ApiPort · -MediaPort 를 바꿔 줄 수 있다). 서버에는 --port-base
+# 대신 설정 파일로 준다 — 판의 --port-base 오프셋이 슬롯 구역을 넘는다(계약 2). 검색은 멀티캐스트 없이 이 슬롯의
+# onvif-sim 검색 포트로만 유니캐스트로 한다(계약 5) — 같은 PC 의 다른 슬롯 카메라가 섞이지 않는다.
+$cfg = Get-Content $config -Raw -Encoding utf8 | ConvertFrom-Json
+$cfg | Add-Member -NotePropertyName api_port -NotePropertyValue $ApiPort -Force
+$cfg | Add-Member -NotePropertyName media_port -NotePropertyValue $MediaPort -Force
+$cfg | Add-Member -NotePropertyName peer_port -NotePropertyValue $peerPort -Force
+$cfg | Add-Member -NotePropertyName onvif -Force -NotePropertyValue ([ordered]@{
+    discovery = [ordered]@{ multicast = $false; targets = @("127.0.0.1:$(Get-NvrPort -Base $base -Name sim_discovery)") } })
+$cfg | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 $config
 # 서버 보안 2차(REST · Media TLS)가 들어간 판인지 — 그 판의 nvr-server 는 인증서 넣기 옵션(--import-cert)을 갖고,
-# 인증서 없이는 REST 를 열지 않는다(개발 판은 첫 실행 때 data/demo/tls/active.pem 에 자체 서명 인증서를 스스로 만든다).
+# 인증서 없이는 REST 를 열지 않는다(개발 판은 첫 실행 때 <실행 폴더>/tls/active.pem 에 자체 서명 인증서를 스스로 만든다).
 # 실행 파일 안의 옵션 이름으로 가린다(평문 판은 지금처럼 http 로 돈다).
 $tls = [bool](Select-String -LiteralPath $serverExe -Pattern "--import-cert" -SimpleMatch -Quiet)
 $activePem = Join-Path $demoDir "tls\active.pem"
@@ -222,8 +282,8 @@ public static class DemoTlsPin {
 }
 $run.api_base = $apiBase
 $run.fingerprint = $null
-Say "3/6 nvr-server 를 Dev 설정으로 시작한다(REST $apiBase · Media $(if ($tls) { 'tls' } else { 'tcp' })://127.0.0.1:$MediaPort · 데이터 data/demo)"
-$p = Start-Process $serverExe -ArgumentList @("--config", "`"$config`"") -WindowStyle Hidden -PassThru `
+Say "3/6 nvr-server 를 Dev 설정으로 시작한다(REST $apiBase · Media $(if ($tls) { 'tls' } else { 'tcp' })://127.0.0.1:$MediaPort · 데이터 $demoRel)"
+$p = Start-Process $serverExe -ArgumentList @("--config", "`"$config`"", "--data-dir", "`"$demoDir`"") -WindowStyle Hidden -PassThru `
   -RedirectStandardOutput (Join-Path $demoDir "logs\server.out") -RedirectStandardError (Join-Path $demoDir "logs\server.err")
 $run.server_pid = $p.Id
 Save-Run
@@ -247,7 +307,7 @@ do {
     if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 401) { $up = $true }
   }
 } until ($up -or (Get-Date) -gt $deadline)
-if (-not $up) { throw "nvr-server 가 뜨지 않았다 — data/demo/logs/server.* · nvr-server.jsonl 을 본다" }
+if (-not $up) { throw "nvr-server 가 뜨지 않았다 — $demoRel/logs/server.* · nvr-server.jsonl 을 본다" }
 $token = (Invoke-Api POST "/api/v1/auth/login" @{ user = $adminUser; password = $adminPassword }).token
 Say "3/6 서버가 떴다 — 관리자 '$adminUser' 로 로그인했다"
 
@@ -335,10 +395,11 @@ Say "5/6 녹화 수신 중 $($health.recording)/$($health.cameras)대 · kcrypto
 if ($NoClient) {
   Say "6/6 -NoClient — 클라이언트는 띄우지 않는다"
 } else {
-  # 클라이언트 캐시(레이아웃 · 노드 목록 · 설정)는 설치판과 섞이지 않게 data/demo/client 에 둔다.
-  $env:NVR_CLIENT_DATA_DIR = Join-Path $demoDir "client"
+  # 클라이언트 캐시(레이아웃 · 노드 목록 · 설정)는 설치판 · 다른 슬롯과 섞이지 않게 <실행 폴더>/client 에 둔다.
+  $clientDir = Join-Path $demoDir "client"
+  $env:NVR_CLIENT_DATA_DIR = $clientDir
   $env:NVR_PASSWORD = $adminPassword
-  $clientArgs = @("--server", $apiBase, "--user", $adminUser, "--overlay")
+  $clientArgs = @("--server", $apiBase, "--user", $adminUser, "--overlay", "--settings-dir", "`"$clientDir`"")
   if ($run.fingerprint) { $clientArgs += @("--fingerprint", $run.fingerprint) }  # TLS 판: 서버 인증서 지문을 고정해 믿는다
   Say "6/6 nvr-client 를 띄운다($($clientArgs -join ' '), 지연 오버레이 켬)"
   $p = Start-Process $clientExe -ArgumentList $clientArgs -PassThru
@@ -346,4 +407,4 @@ if ($NoClient) {
   $run.client_pid = $p.Id
   Save-Run
 }
-Say "준비 끝 — 탭 '2×2' · '4×4' 를 오간다(Ctrl+Tab). 정리: powershell -File .dev/run-demo.ps1 -Stop"
+Say "준비 끝 — 탭 '2×2' · '4×4' 를 오간다(Ctrl+Tab). 정리: powershell -File .dev/run-demo.ps1 -Stop$(if ($slotInfo.Slot -ne 0) { " -Slot $($slotInfo.Slot)" })"

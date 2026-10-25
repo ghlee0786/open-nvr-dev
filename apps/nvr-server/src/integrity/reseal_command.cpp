@@ -58,14 +58,10 @@ LocalAdmin checkLocalAdmin() {
 #endif
 }
 
-int runResealConfig(const app::Config& cfg, const std::string& passphrase) {
+int runResealConfig(const app::Config& cfg, db::Database& db, nvr::store::KeyStore& keys) {
   try {
-    // server.cpp 의 openKeyStore · 감사 로그와 같은 길로 연다 — 서버가 읽는 같은 감사 표에 남는다.
-    fs::create_directories(cfg.data_dir / "keys");
-    auto keystore =
-        nvr::store::KeyStore::openOrCreate(cfg.data_dir / "keys" / "kek.bin", passphrase, cfg.kek_iterations);
-    auto db = db::Database::open(cfg.data_dir / "nvr.db");
-    auth::AuditLog audit(*db, loadAuditKey(*keystore, cfg.data_dir / "keys" / "audit.key"));
+    // server.cpp 의 감사 로그와 같은 키로 쓴다 — 서버가 읽는 같은 감사 표 · 체인에 남는다.
+    auth::AuditLog audit(db, loadAuditKey(keys));
 
     auth::AuditEvent ev;
     ev.action = "config.reseal";
@@ -82,7 +78,7 @@ int runResealConfig(const app::Config& cfg, const std::string& passphrase) {
       return 1;
     }
 
-    ConfigMacGuard guard(*db, loadConfigMacKey(*keystore), cfg.config_file);
+    ConfigMacGuard guard(db, loadConfigMacKey(keys), cfg.config_file);
     const ConfigMacResult before = guard.verifyAll();
     guard.resealAll();
     ev.detail = {{"mismatched", before.mismatched}, {"local_admin", who.how}};

@@ -1,8 +1,9 @@
 ﻿# 설치 관리자 시험 — 관리자 권한 없이 돈다. 모든 파일은 -Work(기본 %TEMP% 아래) 에만 만든다.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File installer/tests/run-tests.ps1 [-BuildDir build/check]
 # 1. build.ps1 로 서버 설치 파일 · 클라이언트 스크립트 컴파일(경고 0)
-# 2. 서버 자체 시험 빌드(/DSelfTest): 응답 파일 · 명령줄 · 비밀 파일 · JSON · 기본 검사 · 창 로직
-# 3. 클라이언트(자리 표시 실행 파일) — /CURRENTUSER 조용한 설치 · 검사 실패 · 업그레이드 · 판 낮추기 거부 · 응답 파일 · 제거
+# 2. 스테이징한 nvr-server.exe 의 --validate-setup(결과 JSON · 종료 코드 1 · 인자 오류 2)
+# 3. 서버 자체 시험 빌드(/DSelfTest, 자리 표시 서버 실행 파일): 응답 파일 · 명령줄 · 비밀 파일 · JSON · 기본 검사 · 창 로직
+# 4. 클라이언트(자리 표시 실행 파일) — /CURRENTUSER 조용한 설치 · 검사 실패 · 업그레이드 · 판 낮추기 거부 · 응답 파일 · 제거
 param(
   [string]$BuildDir = "build/check",
   [string]$Work = (Join-Path $env:TEMP "opennvr-installer-test")
@@ -41,8 +42,28 @@ Check "server stage has no FFmpeg" (-not (Test-Path "$Work\stage\server\avcodec-
 Check "server stage has kcrypto" (Test-Path "$Work\stage\server\kcrypto.dll")
 Check "placeholder client setup not placed in dist" (-not (Test-Path "$Work\dist\OpenNVR-Client-1.0.0-x64-setup.exe"))
 
-Write-Host "[2] server self-test build"
-Compile "installer\server\open-nvr-server.iss" "1.0.0" "$Work\stage\server" "$Work\selftest" @("/DSelfTest")
+Write-Host "[2] server --validate-setup (staged nvr-server.exe)"
+# 실제 실행 파일의 검사 계약(installer/common/code.iss ExeValidate): 결과 JSON · 종료 코드 0/1/2.
+$vin = "$Work\validate-values.json"
+$vout = "$Work\validate-result.json"
+'{"Scope": "LogLevel,MgmtIps", "LogLevel": "trace", "MgmtIps": "10.0.0.0/24"}' | Set-Content $vin -Encoding ASCII
+$p = Start-Process "$Work\stage\server\nvr-server.exe" -ArgumentList @("--validate-setup", "`"$vin`"", "--out", "`"$vout`"") -Wait -PassThru -WindowStyle Hidden
+$vres = if (Test-Path $vout) { Get-Content $vout -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
+Check "validate-setup failing values exit 1 (exit $($p.ExitCode))" ($p.ExitCode -eq 1)
+Check "validate-setup result lists both errors" ($vres -and @($vres.items | Where-Object { $_.result -eq 'error' }).Count -eq 2)
+Remove-Item $vout -ErrorAction SilentlyContinue
+$p = Start-Process "$Work\stage\server\nvr-server.exe" -ArgumentList @("--validate-setup", "`"$vin`"") -Wait -PassThru -WindowStyle Hidden
+Check "validate-setup usage error exit 2 without result" ($p.ExitCode -eq 2 -and -not (Test-Path $vout))
+
+Write-Host "[3] server self-test build"
+# 자체 시험은 "옵션을 모르는 판이면 기본 검사로 대신한다" 를 보므로 자리 표시 실행 파일(늘 종료 코드 2)로 만든다 —
+# 실제 nvr-server.exe 는 --validate-setup 을 지원한다(위 [2]).
+$stageSelf = "$Work\stage-selftest"
+Copy-Item "$Work\stage\server" $stageSelf -Recurse
+Remove-Item "$stageSelf\nvr-server.exe"
+Add-Type -TypeDefinition (Get-Content "installer\tools\placeholder-client.cs" -Raw -Encoding UTF8) `
+  -OutputAssembly "$stageSelf\nvr-server.exe" -OutputType ConsoleApplication
+Compile "installer\server\open-nvr-server.iss" "1.0.0" $stageSelf "$Work\selftest" @("/DSelfTest")
 $inf = "$Work\server-answers.inf"
 @"
 [Setup]
@@ -72,7 +93,7 @@ Check "validator fallback logged" ($st -match 'validate engine=builtin reason="n
 Check "password file wiped" (-not (Test-Path $pwFile))
 Check "nothing installed by self-test" (-not (Test-Path "$env:LOCALAPPDATA\Programs\OpenNVR\Server"))
 
-Write-Host "[3] client install / upgrade / uninstall (/CURRENTUSER)"
+Write-Host "[4] client install / upgrade / uninstall (/CURRENTUSER)"
 $stageV1 = "$Work\stage-client-1.0.0"
 $stageV2 = "$Work\stage-client-1.1.0"
 New-Item -ItemType Directory -Force $stageV1, $stageV2 | Out-Null

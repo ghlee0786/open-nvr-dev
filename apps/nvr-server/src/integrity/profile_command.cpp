@@ -42,19 +42,15 @@ void writeProfile(const fs::path& file, std::string_view profile) {
 
 }  // namespace
 
-int runSetProfile(const app::Config& cfg, const std::string& passphrase, nvr::integrity::Profile profile) {
+int runSetProfile(const app::Config& cfg, db::Database& db, nvr::store::KeyStore& keys, nvr::integrity::Profile profile) {
   const std::string to(nvr::integrity::profileName(profile));
   try {
     if (cfg.config_file.empty()) {
       nvr::log::json({{"level", "error"}, {"event", "integrity.set_profile_failed"}, {"error", "설정 파일이 없다 — --config 로 준다"}});
       return 1;
     }
-    // reseal_command.cpp 와 같은 길로 연다 — 서버가 읽는 같은 감사 표에 남는다.
-    fs::create_directories(cfg.data_dir / "keys");
-    auto keystore =
-        nvr::store::KeyStore::openOrCreate(cfg.data_dir / "keys" / "kek.bin", passphrase, cfg.kek_iterations);
-    auto db = db::Database::open(cfg.data_dir / "nvr.db");
-    auth::AuditLog audit(*db, loadAuditKey(*keystore, cfg.data_dir / "keys" / "audit.key"));
+    // reseal_command.cpp 와 같은 키로 쓴다 — 서버가 읽는 같은 감사 표 · 체인에 남는다.
+    auth::AuditLog audit(db, loadAuditKey(keys));
 
     auth::AuditEvent ev;
     ev.action = "config.profile";
@@ -74,7 +70,7 @@ int runSetProfile(const app::Config& cfg, const std::string& passphrase, nvr::in
     ev.detail["local_admin"] = who.how;
 
     // 이미 서버 밖에서 바뀐 설정을 프로파일 변경이 함께 봉인해 덮지 않게, 먼저 지금 기록과 맞는지 본다.
-    ConfigMacGuard guard(*db, loadConfigMacKey(*keystore), cfg.config_file);
+    ConfigMacGuard guard(db, loadConfigMacKey(keys), cfg.config_file);
     if (const auto before = guard.startupCheck(); !before.ok) {
       ev.result = "failed";
       ev.reason = "config_mismatch";
