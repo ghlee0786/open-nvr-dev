@@ -54,7 +54,8 @@ Reply http(uint16_t port, const std::string& method, const std::string& path, co
 bool waitUntil(const std::function<bool()>& pred, std::chrono::milliseconds timeout);
 
 // nvr-server 자식 프로세스. dir 아래에 nvr-server.json · data · logs · server.out 을 둔다.
-// 반복 수(KEK · 비밀번호)는 1000 으로 줄이고, 주소는 127.0.0.1 · 포트는 allocatePort 로 받는다.
+// 반복 수(KEK · 비밀번호)는 1000 으로 줄이고, 주소는 127.0.0.1 · 포트(api_port · media_port · peer_port)는 allocatePort 로
+// 받는다. 개발 판은 --data-dir <dir>/data 로도 데이터 폴더를 준다(판의 기본 데이터 폴더를 쓰지 않는다).
 // REST 는 HTTPS 다 — 첫 start 가 testCert 의 서버 인증서를 nvr-server --import-cert 로 넣는다.
 class ServerProcess {
  public:
@@ -69,6 +70,7 @@ class ServerProcess {
 
   uint16_t apiPort() const { return api_port_; }
   uint16_t mediaPort() const { return media_port_; }
+  uint16_t peerPort() const { return peer_port_; }
   std::string url() const { return "https://127.0.0.1:" + std::to_string(api_port_); }
   fs::path dataDir() const { return dir_ / "data"; }
   // 실패하면 "" — response 에 로그인 응답 본문을 둔다.
@@ -78,8 +80,11 @@ class ServerProcess {
   std::string output() const;
 
  private:
+  // --config(· 개발 판의 --data-dir) — start 와 --import-cert 가 같은 데이터 폴더를 보게 한곳에서 만든다.
+  std::vector<std::string> baseArgs() const;
+
   fs::path dir_;
-  uint16_t api_port_, media_port_;
+  uint16_t api_port_, media_port_, peer_port_;
   std::unique_ptr<nvr::test::Process> proc_;
 };
 
