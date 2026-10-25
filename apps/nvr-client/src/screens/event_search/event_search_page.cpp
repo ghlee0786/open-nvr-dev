@@ -34,6 +34,7 @@
 #include <QTimeEdit>
 #include <QToolButton>
 #include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -46,6 +47,7 @@
 #include "ui/kit/data_table.h"
 #include "ui/kit/feature_probe.h"
 #include "ui/kit/format_time.h"
+#include "ui/kit/require_permission.h"
 #include "ui/kit/screen_state.h"
 #include "ui/kit/style.h"
 #include "ui/kit/toolbar.h"
@@ -70,6 +72,7 @@ constexpr int kCardMinWidth = 180;
 constexpr int kLoadMoreRows = 5;  // 아래 끝에서 이만큼 남으면 다음 묶음을 부른다
 constexpr int kMaxSnapshots = 300;
 constexpr int kCsvMaxRows = 100000;
+constexpr int kTreeMaxRows = 10;  // 카메라 트리가 이보다 길면 트리 안에서 스크롤
 const QString kEventsEndpoint = QStringLiteral("GET /api/v1/events");
 const QString kSnapshotEndpoint = QStringLiteral("GET /api/v1/events/{id}/snapshot");
 const QString kFacetsEndpoint = QStringLiteral("GET /api/v1/events?facets=hour,type");
@@ -175,6 +178,8 @@ EventSearchPage::EventSearchPage(Deps deps, QWidget* parent)
                                                " #S6-08-count { color: {{tx}}; }"
                                                " #S6-04-list { background: transparent; border: 0; }"
                                                " #S6-04-list::item { padding: 1px 0; }"
+                                               // 와이어프레임은 지역 줄에 꺾쇠가 없다 — 펴기 · 접기는 두 번 누르기 · ←/→
+                                               " #S6-04-list::branch { image: none; border-image: none; background: transparent; }"
                                                " QCheckBox::indicator, QTreeWidget::indicator { width: 13px; height: 13px; border: 1px solid {{ln3}}; border-radius: 3px; background: {{bg}}; }"
                                                " QCheckBox::indicator:checked, QTreeWidget::indicator:checked { background: {{ac}}; border-color: {{ac}}; }"
                                                " QTreeWidget::indicator:indeterminate { background: {{acb}}; border-color: {{ac}}; }"
@@ -186,7 +191,7 @@ EventSearchPage::EventSearchPage(Deps deps, QWidget* parent)
     connect(deps_.session, &net::SessionManager::sessionRestored, this, [this] {
       if (!retry_on_restore_) return;
       retry_on_restore_ = false;
-      search();
+      retrySearch();  // 실패한 그 검색(고른 시각 포함)을 다시
     });
   connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, this, [this] {
     applyFacets();
@@ -227,7 +232,7 @@ QWidget* EventSearchPage::buildSavedBar() {
       QStringLiteral("본인 필터와 팀에 공유된 필터가 함께 보입니다. 필터는 계정 레이아웃(saved_filters)에 저장되어 다른 PC 에서도 "
                      "같습니다. 왼쪽 아래 [필터 저장]으로 지금 조건을 저장합니다. 서버: GET · PUT /api/v1/me/layout 의 saved_filters"),
       top_bar_);
-  help->setObjectName(QStringLiteral("S6-01-help"));
+  help->setProperty("elementId", QStringLiteral("S6-01-help"));  // objectName 은 helpButton 그대로(공용 원 모양 QSS)
   top_bar_->addWidget(help);
   top_bar_->addStretch();
   return top_bar_;
@@ -280,6 +285,7 @@ QWidget* EventSearchPage::buildFilterPanel() {
   const char* ids[] = {"today", "yesterday", "7d", "month", "custom"};
   for (int i = 0; i < 5; ++i) {
     QToolButton* b = chipButton(QStringLiteral("S6-02-%1").arg(QLatin1String(ids[i])), QString::fromUtf8(periods[i].second), chips_w);
+    fitChip(b);
     period_group_->addButton(b, static_cast<int>(periods[i].first));
     chips->addWidget(b);
   }
@@ -399,7 +405,7 @@ QWidget* EventSearchPage::buildFilterPanel() {
                                                      "나오지 않고 검색 결과에서도 빠집니다(서버가 거름). 권한 밖으로 빠진 대수는 결과 "
                                                      "머리에 따로 표시합니다. 서버: GET /api/v1/regions · GET /api/v1/cameras"),
                                       cams);
-  cam_help->setObjectName(QStringLiteral("S6-04-help"));
+  cam_help->setProperty("elementId", QStringLiteral("S6-04-help"));  // objectName 은 helpButton 그대로(공용 원 모양 QSS)
   cam_head->addWidget(cam_help);
   g->addLayout(cam_head);
   camera_tree_ = new QTreeWidget(cams);
@@ -411,7 +417,9 @@ QWidget* EventSearchPage::buildFilterPanel() {
   camera_tree_->setIndentation(20);
   camera_tree_->setFrameShape(QFrame::NoFrame);
   camera_tree_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-  camera_tree_->setFixedHeight(m::kTreeRow * 5);
+  // 높이 = 보이는 줄 수만큼(fitCameraTree) — 고정 높이는 줄 아래에 빈 띠를 남겼다(와이어프레임: 줄 다음 바로 간격 16)
+  camera_tree_->setFixedHeight(m::kTreeRow);
+  camera_tree_->setExpandsOnDoubleClick(true);
   camera_tree_->header()->setStretchLastSection(false);
   camera_tree_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
   camera_tree_->header()->setSectionResizeMode(1, QHeaderView::Fixed);
@@ -423,6 +431,8 @@ QWidget* EventSearchPage::buildFilterPanel() {
     refreshHeader();
     markDirty();
   });
+  connect(camera_tree_, &QTreeWidget::itemExpanded, this, &EventSearchPage::fitCameraTree);
+  connect(camera_tree_, &QTreeWidget::itemCollapsed, this, &EventSearchPage::fitCameraTree);
   g->addWidget(camera_tree_);
   box->addWidget(cams);
 
@@ -438,7 +448,7 @@ QWidget* EventSearchPage::buildFilterPanel() {
                                                       "녹화 실패는 카메라 이벤트가 아니라 시스템 이벤트입니다. 기호 ◆ 심각 · ▲ 높음 · "
                                                       "● 보통 은 규칙(S19)에서 정한 우선순위입니다."),
                                        types);
-  type_help->setObjectName(QStringLiteral("S6-05-help"));
+  type_help->setProperty("elementId", QStringLiteral("S6-05-help"));  // objectName 은 helpButton 그대로(공용 원 모양 QSS)
   type_head->addWidget(type_help);
   g->addLayout(type_head);
   for (const TypeRow& t : typeRows()) {
@@ -714,7 +724,7 @@ QWidget* EventSearchPage::buildCenter() {
   }
   result_state_ = new ui::kit::ScreenState(views_, center);
   result_state_->setObjectName(QStringLiteral("S6-09-state"));
-  connect(result_state_, &ui::kit::ScreenState::retryRequested, this, &EventSearchPage::search);
+  connect(result_state_, &ui::kit::ScreenState::retryRequested, this, &EventSearchPage::retrySearch);
   connect(result_state_, &ui::kit::ScreenState::actionRequested, this, [this] {
     setPeriod(Period::ThisMonth);
     search();
@@ -952,14 +962,18 @@ void EventSearchPage::refreshCameras() {
     for (const QString& id : self->query().cameras)
       if (!checked.contains(id)) checked << id;
     self->cameras_json_ = r.body;
+    self->camera_perms_.clear();
     for (const json& c : r.body) {
       if (!c.is_object() || !c.contains("id") || !c["id"].is_string()) continue;
       const QString id = qs(c["id"].get<std::string>());
+      if (c.contains("effective_perms") && c["effective_perms"].is_number_unsigned())
+        self->camera_perms_[id] = c["effective_perms"].get<quint32>();
       self->names_[id] = c.contains("name") && c["name"].is_string() ? qs(c["name"].get<std::string>()) : QString();
       if (c.contains("region_id") && c["region_id"].is_string()) self->camera_region_[id] = qs(c["region_id"].get<std::string>());
     }
     self->rebuildCameraTree(checked);
     emit self->cameraNamesChanged(self->names_);
+    emit self->cameraPermsChanged(self->camera_perms_);
     self->refreshHeader();
     // 이름이 새로 왔으면 결과 표의 카메라 칸도 다시
     for (int row = 0; row < self->model_->rowCount() && row < self->events_.size(); ++row)
@@ -1026,7 +1040,15 @@ void EventSearchPage::rebuildCameraTree(const QStringList& checked) {
   };
   for (int i = camera_tree_->topLevelItemCount() - 1; i >= 0; --i)
     if (count(camera_tree_->topLevelItem(i)) == 0) delete camera_tree_->takeTopLevelItem(i);
-  // 하위 지역이 있는 지역은 펴고, 카메라만 있는 지역은 접는다(와이어프레임: 지역까지만 보인다)
+  camera_tree_->setRootIsDecorated(false);
+  refreshTreeMarks();
+  expandCameraTree();
+}
+
+void EventSearchPage::expandCameraTree() {
+  // 와이어프레임: 지역까지만 보이고, 일부만 고른 지역은 펴서 무엇을 골랐는지 보인다(본관동 일부 › 정문).
+  // 아무것도 고르지 않았으면 하위 지역이 있는 지역만 편다(구조가 보이게). 카메라만 있는 지역은 접는다.
+  const bool none = query().cameras.isEmpty();
   std::function<void(QTreeWidgetItem*)> expand = [&](QTreeWidgetItem* it) {
     bool has_region = false;
     for (int i = 0; i < it->childCount(); ++i)
@@ -1034,11 +1056,27 @@ void EventSearchPage::rebuildCameraTree(const QStringList& checked) {
         has_region = true;
         expand(it->child(i));
       }
-    it->setExpanded(has_region);
+    it->setExpanded(has_region && (none || it->checkState(0) == Qt::PartiallyChecked));
   };
-  for (int i = 0; i < camera_tree_->topLevelItemCount(); ++i) expand(camera_tree_->topLevelItem(i));
-  camera_tree_->setRootIsDecorated(false);
-  refreshTreeMarks();
+  {
+    const QSignalBlocker block(camera_tree_);
+    for (int i = 0; i < camera_tree_->topLevelItemCount(); ++i) expand(camera_tree_->topLevelItem(i));
+  }
+  fitCameraTree();
+}
+
+void EventSearchPage::fitCameraTree() {
+  // 보이는 줄 수만큼 높인다(최대 kTreeMaxRows 줄 — 넘으면 트리 안에서 스크롤)
+  int rows = 0;
+  for (QTreeWidgetItemIterator it(camera_tree_); *it; ++it) {
+    bool shown = true;
+    for (QTreeWidgetItem* p = (*it)->parent(); p; p = p->parent())
+      if (!p->isExpanded()) shown = false;
+    if (shown) ++rows;
+  }
+  const int hint = camera_tree_->topLevelItemCount() > 0 ? camera_tree_->sizeHintForRow(0) : -1;
+  const int row_h = hint > 0 ? hint : m::kTreeRow;
+  camera_tree_->setFixedHeight(std::clamp(rows, 1, kTreeMaxRows) * row_h + 2 * camera_tree_->frameWidth());
 }
 
 void EventSearchPage::refreshTreeMarks() {
@@ -1071,6 +1109,7 @@ void EventSearchPage::setCheckedCameras(const QStringList& ids) {
   refreshTreeMarks();
   // 목록이 아직 오지 않았으면 오면 체크한다
   pending_cameras_ = cameraTotal() == 0 ? ids : QStringList();
+  expandCameraTree();
 }
 
 void EventSearchPage::setCheckedTypes(const QStringList& server_types) {
@@ -1129,6 +1168,7 @@ void EventSearchPage::rebuildSavedChips() {
   }
   for (const SavedFilter& f : saved_) {
     QToolButton* b = chipButton(QStringLiteral("S6-01-%1").arg(f.id), f.name, saved_chips_);
+    fitChip(b);
     b->setToolTip(f.shared ? QStringLiteral("팀에 공유된 필터 — 누르면 바로 검색") : QStringLiteral("누르면 바로 검색"));
     b->setChecked(f.id == saved_id_);
     saved_group_->addButton(b);
@@ -1141,7 +1181,11 @@ void EventSearchPage::rebuildSavedChips() {
 void EventSearchPage::pickSaved(const QString& id) {
   auto it = std::find_if(saved_.begin(), saved_.end(), [&](const SavedFilter& f) { return f.id == id; });
   if (it == saved_.end()) return;
-  const SavedFilter f = *it;
+  applySaved(*it);
+  search();
+}
+
+void EventSearchPage::applySaved(const SavedFilter& f) {
   applying_ = true;
   hour_ = -1;
   if (f.period) setPeriod(*f.period);
@@ -1158,7 +1202,6 @@ void EventSearchPage::pickSaved(const QString& id) {
   saved_id_ = f.id;
   for (QAbstractButton* b : saved_group_->buttons()) b->setChecked(b->objectName() == QStringLiteral("S6-01-%1").arg(f.id));
   refreshHeader();
-  search();
 }
 
 // ---------------------------------------------------------------- 조건
@@ -1286,7 +1329,15 @@ void EventSearchPage::restoreView() {
   views_->setCurrentWidget(view_ == View::Thumb ? static_cast<QWidget*>(cards_) : table_);
 }
 
-void EventSearchPage::search() { fetch(false); }
+void EventSearchPage::search() {
+  // 와이어프레임 search(patch): { phase: searching, hour: -1, memo: false } — 막대로 고른 시각 거름을 풀고 메모 창을 닫는다
+  hour_ = -1;
+  hideMemo();
+  refreshBars();
+  fetch(false);
+}
+
+void EventSearchPage::retrySearch() { fetch(false); }
 
 void EventSearchPage::loadMore() {
   if (loading_ || cursor_.isEmpty()) return;
@@ -1297,7 +1348,7 @@ void EventSearchPage::pickHour(int hour) {
   hour_ = hour < 0 || hour == hour_ ? -1 : hour;
   hideMemo();
   refreshBars();
-  search();
+  fetch(false);  // search() 는 시각을 풀므로 쓰지 않는다
 }
 
 void EventSearchPage::setView(View view) {
@@ -1422,11 +1473,14 @@ void EventSearchPage::cancelSearch() {
 }
 
 void EventSearchPage::resetFilter() {
+  // 와이어프레임 resetFilter: search({ saved: 'night', period: '7d', tod: true }) — 처음 상태(첫 저장한 필터를 고른 상태)로.
+  // 처음 조건을 깔고, 저장한 필터가 있으면 첫 칩의 조건을 채워 그 칩을 고른다(없으면 처음 조건만, 칩 없음).
   applying_ = true;
   applyDefaults();
   applying_ = false;
   saved_id_.clear();
   for (QAbstractButton* b : saved_group_->buttons()) b->setChecked(false);
+  if (!saved_.isEmpty()) applySaved(saved_.first());
   refreshHeader();
 }
 
@@ -1507,6 +1561,7 @@ void EventSearchPage::refreshHeader() {
   }
   hour_chip_->setVisible(hour_ >= 0);
   hour_chip_->setText(QStringLiteral("%1시만 ✕").arg(hour_, 2, 10, QLatin1Char('0')));
+  fitChip(hour_chip_);
   excluded_->setVisible(facets_.excluded_cameras > 0);
   excluded_->setText(QStringLiteral("권한 밖 %1대 제외").arg(facets_.excluded_cameras));
   excluded_->setToolTip(QStringLiteral("권한 밖 카메라 %1대는 검색에서 빠졌습니다").arg(facets_.excluded_cameras));
@@ -1516,8 +1571,14 @@ void EventSearchPage::refreshHeader() {
                                                     : QStringLiteral("%1대").arg(total));
   // CSV — 결과가 있을 때만(지금 조건 전체를 받는다). 서버가 주지 않으면 비활성 + 이유.
   const bool has = phase == QLatin1String("done") && !events_.isEmpty();
-  csv_btn_->setEnabled(has && !csv_pending_);
-  csv_btn_->setToolTip(csv_pending_ ? QStringLiteral("서버 준비 중 — %1(최대 10만 건 · 감사 기록)").arg(kCsvEndpoint)
+  // 권한: 고른(없으면 전부) 카메라 중 EVENT 가 하나도 없으면 미리 비활성(서버가 effective_perms 를 줄 때만 판정)
+  QStringList cams = query().cameras;
+  if (cams.isEmpty()) cams = camera_perms_.keys();
+  const bool csv_perm = camera_perms_.isEmpty() ||
+                        std::any_of(cams.begin(), cams.end(), [this](const QString& c) { return cameraAllows(c, nvr::perm::EVENT); });
+  csv_btn_->setEnabled(has && !csv_pending_ && csv_perm);
+  csv_btn_->setToolTip(!csv_perm      ? ui::kit::permissionTooltip(QStringLiteral("EVENT"))
+                       : csv_pending_ ? QStringLiteral("서버 준비 중 — %1(최대 10만 건 · 감사 기록)").arg(kCsvEndpoint)
                        : has        ? QStringLiteral("지금 조건의 전체 결과를 CSV 로(최대 10만 건 · 감사 기록)")
                                     : QStringLiteral("검색한 뒤 내려받을 수 있습니다"));
   csv_btn_->setProperty("screenState", csv_pending_ ? QStringLiteral("server_pending") : QStringLiteral("ready"));
@@ -1588,10 +1649,33 @@ void EventSearchPage::refreshDetail() {
   d_alarm_->setProperty("plainText", ev->alarm.isEmpty() ? QStringLiteral("없음 · 정보 이벤트")
                                                          : ev->alarm + QStringLiteral(" · ") + alarmHandlerText(*ev, me()));
   ack_btn_->setVisible(!ev->acked() && memo_box_->isHidden());
-  ack_btn_->setToolTip(ev->alarm.isEmpty() ? QStringLiteral("이벤트 확인") : QStringLiteral("알람 조치 메모를 적고 확인"));
+  // 권한 없는 버튼은 숨기지 않고 비활성 + "권한: … 필요"(공통 규칙) — 카메라 권한 비트로 미리 판정
+  gate(ack_btn_, !ack_forbidden_ && cameraAllows(ev->camera, nvr::perm::EVENT), QStringLiteral("EVENT"),
+       ev->alarm.isEmpty() ? QStringLiteral("이벤트 확인") : QStringLiteral("알람 조치 메모를 적고 확인"));
+  gate(play_btn_, cameraAllows(ev->camera, nvr::perm::PLAYBACK), QStringLiteral("PLAYBACK"),
+       QStringLiteral("이벤트 5초 전부터 재생 화면(S4)"));
+  gate(bookmark_btn_, cameraAllows(ev->camera, nvr::perm::BOOKMARK), QStringLiteral("BOOKMARK"),
+       ui::kit::tooltipWithKey(QStringLiteral("북마크"), QKeySequence(Qt::Key_B)));
   const int n = static_cast<int>(selectedEvents().size());
-  detail_export_->setToolTip(n > 1 ? QStringLiteral("고른 이벤트 %1건의 구간을 내보내기(S5)").arg(n)
-                                   : QStringLiteral("이 이벤트 구간을 내보내기(S5)"));
+  gate(detail_export_, selectionAllows(nvr::perm::EXPORT), QStringLiteral("EXPORT"),
+       n > 1 ? QStringLiteral("고른 이벤트 %1건의 구간을 내보내기(S5)").arg(n) : QStringLiteral("이 이벤트 구간을 내보내기(S5)"));
+}
+
+bool EventSearchPage::cameraAllows(const QString& camera, quint32 bit) const {
+  const auto it = camera_perms_.constFind(camera);
+  return it == camera_perms_.constEnd() || (*it & bit) != 0;
+}
+
+bool EventSearchPage::selectionAllows(quint32 bit) const {
+  QList<EventItem> sel = selectedEvents();
+  if (sel.isEmpty())
+    if (const EventItem* ev = currentEvent()) sel << *ev;
+  return std::all_of(sel.begin(), sel.end(), [&](const EventItem& e) { return cameraAllows(e.camera, bit); });
+}
+
+void EventSearchPage::gate(QWidget* w, bool allowed, const QString& perm_label, const QString& tip) {
+  w->setEnabled(allowed);
+  w->setToolTip(allowed ? tip : ui::kit::permissionTooltip(perm_label));
 }
 
 void EventSearchPage::refreshSnapshot() {
@@ -1667,13 +1751,13 @@ void EventSearchPage::loadSnapshots() {
 
 void EventSearchPage::playSelected() {
   const EventItem* ev = currentEvent();
-  if (!ev) return;
+  if (!ev || !cameraAllows(ev->camera, nvr::perm::PLAYBACK)) return;
   emit intentRequested(QStringLiteral("playback.open"), {{QStringLiteral("cameras"), QStringList{ev->camera}},
                                                          {QStringLiteral("at_us"), ev->start_us - kClipBeforeUs}});
 }
 
 void EventSearchPage::bookmarkCurrent() {
-  if (const EventItem* ev = currentEvent())
+  if (const EventItem* ev = currentEvent(); ev && cameraAllows(ev->camera, nvr::perm::BOOKMARK))
     emit intentRequested(QStringLiteral("bookmark.add"), {{QStringLiteral("camera"), ev->camera},
                                                           {QStringLiteral("at_us"), ev->start_us},
                                                           {QStringLiteral("end_us"), ev->end_us}});
@@ -1687,7 +1771,7 @@ void EventSearchPage::openAlarm() {
 
 void EventSearchPage::acknowledgeCurrent() {
   const EventItem* ev = currentEvent();
-  if (!ev || ev->acked()) return;
+  if (!ev || ev->acked() || ack_forbidden_ || !cameraAllows(ev->camera, nvr::perm::EVENT)) return;
   if (ev->alarm.isEmpty()) return ack(*ev, {});
   memo_->clear();
   memo_box_->show();
@@ -1711,9 +1795,9 @@ void EventSearchPage::ack(const EventItem& ev, const QString& memo) {
       case Probe::ServerPending:
         return emit self->notice(QStringLiteral("서버 준비 중 — POST %1").arg(path));
       case Probe::NoPermission:
-        self->ack_btn_->setEnabled(false);
-        self->ack_btn_->setToolTip(QStringLiteral("권한: EVENT 필요"));
-        return emit self->notice(QStringLiteral("권한: EVENT 필요"));
+        self->ack_forbidden_ = true;
+        self->refreshDetail();
+        return emit self->notice(ui::kit::permissionTooltip(QStringLiteral("EVENT")));
       case Probe::Error:
         // 저장 실패 — 메모는 그대로 두고 다시 누를 수 있다
         return emit self->notice(QStringLiteral("확인하지 못했습니다 — %1 · 다시 시도").arg(r.error.message));
@@ -1747,7 +1831,7 @@ void EventSearchPage::exportSelected() {
   QList<EventItem> sel = selectedEvents();
   if (sel.isEmpty())
     if (const EventItem* ev = currentEvent()) sel << *ev;
-  if (sel.isEmpty()) return;
+  if (sel.isEmpty() || !selectionAllows(nvr::perm::EXPORT)) return;
   const Selection s = selectionOf(sel);
   emit intentRequested(QStringLiteral("export.open"), {{QStringLiteral("cameras"), s.cameras},
                                                        {QStringLiteral("start_us"), s.start_us},

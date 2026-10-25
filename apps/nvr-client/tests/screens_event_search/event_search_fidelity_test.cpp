@@ -2,9 +2,11 @@
 // 가짜 서버(listen(0))의 캔버스와 같은 데이터로 채운 뒤 grab 한다. 환경 변수 NVR_FIDELITY_OUT 이 있으면 그 폴더에
 // S6.png · S21.png 를 남기고(scripts/e2e-compare.ps1 -Board S6 -Client <png> 로 캔버스와 나란히 본다), 없으면 찍기만 확인한다.
 #include <QAbstractButton>
+#include <QAbstractItemView>
 #include <QBuffer>
 #include <QDir>
 #include <QImage>
+#include <QLabel>
 #include <QPainter>
 #include <QTest>
 #include <QTreeWidget>
@@ -18,9 +20,11 @@
 #include "screens/screen_host.h"
 #include "support/fake_http_server.h"
 #include "support/qt_test_util.h"
+#include "ui/help_button.h"
 #include "ui/kit/data_table.h"
 #include "ui/kit/screen_state.h"
 #include "ui/main_window.h"
+#include "ui/metrics.h"
 #include "ui/theme.h"
 
 using namespace nvr::client;
@@ -123,22 +127,27 @@ TEST(S6Fidelity, GrabSearchAndEvidence) {
   ui::ThemeManager::instance().setTheme(ui::Theme::Dark);
   FakeHttpServer http;
   ASSERT_TRUE(http.listen());
-  // 캔버스 S6-04 트리: 본관(일부) › 정문 · 로비, 주차장, 별관 · 외곽
+  // 캔버스 S6-04 트리: 본관(일부) › 정문 · 로비, 주차장(› 지상 A구역 · 지하 B1 — 상세 "주차장 › 지상 A구역"), 별관 · 외곽
   http.route("GET", "/api/v1/regions", [](const auto&) {
     return Response::json(200, json::array({{{"id", "main"}, {"name", "본관"}},
                                             {{"id", "gate"}, {"name", "정문"}, {"parent_id", "main"}},
                                             {{"id", "lobby"}, {"name", "로비"}, {"parent_id", "main"}},
                                             {{"id", "park"}, {"name", "주차장"}},
+                                            {{"id", "parkA"}, {"name", "지상 A구역"}, {"parent_id", "park"}},
+                                            {{"id", "parkB"}, {"name", "지하 B1"}, {"parent_id", "park"}},
                                             {{"id", "out"}, {"name", "별관 · 외곽"}}}));
   });
   http.route("GET", "/api/v1/cameras", [](const auto&) {
-    return Response::json(200, json::array({{{"id", "c7"}, {"name", "주차 BulletCam7"}, {"region_id", "park"}},
-                                            {{"id", "c6"}, {"name", "주차 BulletCam6"}, {"region_id", "park"}},
-                                            {{"id", "c8"}, {"name", "지하 DomeCam8"}, {"region_id", "park"}},
+    return Response::json(200, json::array({{{"id", "c7"}, {"name", "주차 BulletCam7"}, {"region_id", "parkA"}},
+                                            {{"id", "c6"}, {"name", "주차 BulletCam6"}, {"region_id", "parkA"}},
+                                            {{"id", "c8"}, {"name", "지하 DomeCam8"}, {"region_id", "parkB"}},
                                             {{"id", "p1"}, {"name", "정문 PTZ-01"}, {"region_id", "gate"}},
                                             {{"id", "c1"}, {"name", "BulletCam1"}, {"region_id", "lobby"}},
                                             {{"id", "c3"}, {"name", "DomeCam3"}, {"region_id", "lobby"}},
-                                            {{"id", "o1"}, {"name", "외곽 BulletCam2"}, {"region_id", "out"}}}));
+                                            {{"id", "d1"}, {"name", "로비 DomeCam1"}, {"region_id", "lobby"}},
+                                            {{"id", "d2"}, {"name", "로비 DomeCam2"}, {"region_id", "lobby"}},
+                                            {{"id", "o1"}, {"name", "외곽 BulletCam2"}, {"region_id", "out"}},
+                                            {{"id", "c9"}, {"name", "후문 BulletCam9"}, {"region_id", "out"}}}));
   });
   // 캔버스 S6-01 저장한 필터 3개(처음 상태 = 야간 주차장 침입)
   http.route("GET", "/api/v1/me/layout", [](const auto&) {
@@ -178,36 +187,40 @@ TEST(S6Fidelity, GrabSearchAndEvidence) {
         return r;
       },
       true);
+  // 설치된 화면은 실제 시각을 쓴다 — 캔버스의 "D-6" · "D-1" 이 나오게 기한은 오늘 기준으로 둔다
+  const qint64 now_us = QDateTime::currentMSecsSinceEpoch() * 1000;
   http.route("GET", "/api/v1/bookmarks", [=](const auto&) {
-    auto b = [](const char* id, const char* name, const char* cam, qint64 from, qint64 to, bool locked, qint64 until,
+    auto b = [](const char* id, const char* name, json cams, qint64 from, qint64 to, bool locked, qint64 until,
                 const char* case_no, const char* owner, qint64 size) {
-      json j = {{"id", id},       {"name", name},         {"camera", cam},       {"at_us", from},   {"end_us", to},
-                {"locked", locked}, {"lock_until_us", until}, {"case_no", case_no}, {"owner", owner}, {"size_bytes", size}};
+      json j = {{"id", id},         {"name", name},           {"camera", cams[0]},   {"cameras", cams},  {"at_us", from},
+                {"end_us", to},     {"locked", locked},       {"lock_until_us", until}, {"case_no", case_no}, {"owner", owner},
+                {"size_bytes", size}};
       return j;
     };
     json list = json::array();
-    list.push_back(b("night", "야간 주차장 침입", "c7", at(10, 23, 2, 40), at(10, 23, 2, 50), true, at(10, 23, 0, 0) + 182 * kDay,
-                     "내부 2026-118", "김관제", 3'100'000'000LL));
+    // 캔버스: "주차 BulletCam7 외 2"(카메라 3대) · "정문 PTZ-01 외 1" · 로비 DomeCam1 · 로비 DomeCam2
+    list.push_back(b("night", "야간 주차장 침입", json::array({"c7", "c8", "c6"}), at(10, 23, 2, 40), at(10, 23, 2, 50), true,
+                     at(10, 23, 0, 0) + 182 * kDay, "내부 2026-118", "김관제", 3'100'000'000LL));
     list.back()["pending_export"] = "EX-20261023-0034";
     list.back()["memo"] = "외부인 펜스 넘어 진입 → 순찰조 귀가 조치. 재발 시 경찰 신고 예정.";
-    list.push_back(b("gate", "정문 차량 출입 확인", "p1", at(10, 23, 14, 3), at(10, 23, 14, 8), true, at(11, 22, 0, 0),
-                     "경찰 공문 2026-1023-17호", "김관제", 400'000'000LL));
+    list.push_back(b("gate", "정문 차량 출입 확인", json::array({"p1", "c1"}), at(10, 23, 14, 3), at(10, 23, 14, 8), true,
+                     at(11, 22, 0, 0), "경찰 공문 2026-1023-17호", "김관제", 400'000'000LL));
     list.back()["pending_export"] = "EX-20261023-0031";
-    list.push_back(b("bell", "비상벨 오작동", "c1", at(10, 22, 10, 52), at(10, 22, 10, 54), false, 0, "", "박관제", 0));
-    list.push_back(b("crash", "주차 접촉 사고", "c6", at(10, 15, 18, 21), at(10, 15, 18, 40), true, at(10, 29, 0, 0),
-                     "보험 접수 2026-1016", "박관제", 1'200'000'000LL));
-    list.push_back(b("lobby", "분실물(로비)", "c3", at(10, 9, 12, 0), at(10, 9, 13, 0), true, at(11, 9, 0, 0), "열람 요구 #12",
-                     "박관제 · 결재 이보안", 2'900'000'000LL));
+    list.push_back(b("bell", "비상벨 오작동", json::array({"c1"}), at(10, 22, 10, 52), at(10, 22, 10, 54), false, 0, "", "박관제", 0));
+    list.push_back(b("crash", "주차 접촉 사고", json::array({"c6"}), at(10, 15, 18, 21), at(10, 15, 18, 40), true,
+                     now_us + 5 * kDay + kDay / 2, "보험 접수 2026-1016", "박관제", 1'200'000'000LL));
+    list.push_back(b("lobby", "분실물(로비)", json::array({"d1", "d2"}), at(10, 9, 12, 0), at(10, 9, 13, 0), true, at(11, 9, 0, 0),
+                     "열람 요구 #12", "박관제 · 결재 이보안", 2'900'000'000LL));
     list.back()["request_id"] = "12";
     list.back()["request_step"] = "approval";
-    list.back()["request_due_us"] = at(10, 24, 0, 0);
+    list.back()["request_due_us"] = now_us + kDay / 2;
     list.back()["request_note"] = "접수 10-14 · 박관제 · 본인 외 얼굴 가림 필요";
     list.back()["links"] = "열람 요구 #12 · 반출 SR-12(결재 대기)";
     list.back()["memo"] = "본인 가방 분실 시각 확인 요청. 본인 외 3명 얼굴 가림 필요.";
     list.back()["updated_us"] = at(10, 23, 14, 31);  // 범례 "저장됨 14:31"
     list.back()["retention_days"] = 30;
-    list.push_back(b("fence", "외곽 펜스 훼손", "c8", at(9, 30, 1, 10), at(9, 30, 1, 40), true, at(10, 23, 0, 0) + 159 * kDay,
-                     "내부 2026-104", "김관제", 1'800'000'000LL));
+    list.push_back(b("fence", "외곽 펜스 훼손", json::array({"c9"}), at(9, 30, 1, 10), at(9, 30, 1, 40), true,
+                     at(10, 23, 0, 0) + 159 * kDay, "내부 2026-104", "김관제", 1'800'000'000LL));
     list.back()["node"] = "NODE-B";
     return Response::json(200, {{"bookmarks", list}, {"locked_bytes", 412'000'000'000LL}, {"volume_percent", 1.1}});
   });
@@ -255,6 +268,30 @@ TEST(S6Fidelity, GrabSearchAndEvidence) {
     ASSERT_NE(chip, nullptr);
     EXPECT_LE(chip->geometry().bottom(), chip->parentWidget()->rect().bottom()) << n;
   }
+  // ---- 캔버스와 대조(그림만 남기지 않고 판정한다)
+  auto w = [&](const char* name) { return window.findChild<QWidget*>(QString::fromLatin1(name)); };
+  // S6-02 기간 칩 4개가 한 줄(캔버스 flex-wrap: 오늘 · 어제 · 최근 7일 · 이번 달 / 직접)
+  EXPECT_EQ(w("S6-02-month")->y(), w("S6-02-today")->y());
+  EXPECT_GT(w("S6-02-custom")->y(), w("S6-02-today")->y());
+  // ? 단추는 모두 공용 원 모양(objectName helpButton, 지름 kHelpButton = 내용 16 + 테두리) — S6-01 · S6-04 · S6-05 포함
+  int helps = 0;
+  for (ui::HelpButton* h : window.findChildren<ui::HelpButton*>()) {
+    if (!h->isVisibleTo(&window)) continue;
+    ++helps;
+    EXPECT_EQ(h->objectName(), QStringLiteral("helpButton")) << h->property("elementId").toString().toStdString();
+    EXPECT_EQ(h->width(), ui::metrics::kHelpButton) << h->property("elementId").toString().toStdString();
+  }
+  EXPECT_GE(helps, 8);
+  // S6-04 트리는 보이는 줄만큼(본관 일부 › 정문 · 로비, 주차장, 별관 · 외곽 = 5줄) — 아래 빈 띠 없이 유형이 온다
+  QTreeWidget* tree = page->cameraTree();
+  EXPECT_TRUE(tree->topLevelItem(0)->isExpanded());   // 본관 = 일부 → 편다
+  EXPECT_FALSE(tree->topLevelItem(1)->isExpanded());  // 주차장 = 전부 → 접는다(캔버스)
+  EXPECT_EQ(tree->topLevelItem(0)->text(1), QStringLiteral("일부"));
+  EXPECT_EQ(tree->height(), 5 * tree->sizeHintForRow(0) + 2 * tree->frameWidth());
+  EXPECT_EQ(w("S6-04")->geometry().bottom() + 1 + ui::metrics::kSpaceXl, w("S6-05")->y());
+  // S6-09 · S6-10 카메라: 카드 = "이름 · 지역", 상세 = "이름 · 주차장 › 지상 A구역"(깊은 지역 경로)
+  EXPECT_EQ(page->table()->model()->index(0, 2).data().toString(), QStringLiteral("주차 BulletCam7 · 지상 A구역"));
+  EXPECT_EQ(window.findChild<QLabel*>("S6-10-camera")->text(), QStringLiteral("주차 BulletCam7 · 주차장 › 지상 A구역"));
   save(&window, QStringLiteral("S6.png"));
 
   ws->showTab(EventsWorkspace::Tab::Evidence);
@@ -268,5 +305,50 @@ TEST(S6Fidelity, GrabSearchAndEvidence) {
   auto* legend = window.findChild<QWidget*>(QStringLiteral("S21-01-legend"));
   ASSERT_TRUE(table && legend);
   EXPECT_LT(legend->y() - table->geometry().bottom(), 24);
+  // S21-01 · S21-02 카메라: 여러 대 = "첫 카메라 외 n", 상세 = 전부
+  auto* model = ev->table()->model();
+  EXPECT_EQ(model->index(0, 1).data().toString(), QStringLiteral("주차 BulletCam7 외 2"));
+  EXPECT_EQ(model->index(1, 1).data().toString(), QStringLiteral("정문 PTZ-01 외 1"));
+  EXPECT_EQ(window.findChild<QLabel*>("S21-02-camera")->text(), QStringLiteral("로비 DomeCam1 · 로비 DomeCam2"));
+  // S21-05 단계 알약: 캔버스처럼 "✓ 가림 내보내기 › ● 결재 › 제공 · 종결" 이 한 줄, 앞 세 개는 윗줄. 글이 테두리에 붙지 않는다.
+  auto step = [&](const char* id) { return window.findChild<QLabel*>(QStringLiteral("S21-05-step-%1").arg(QLatin1String(id))); };
+  EXPECT_EQ(step("masked")->y(), step("approval")->y());
+  EXPECT_EQ(step("approval")->y(), step("provide")->y());
+  EXPECT_LT(step("locked")->y(), step("masked")->y());
+  for (const char* id : {"received", "approval", "provide"})
+    EXPECT_GE(step(id)->width(), step(id)->fontMetrics().horizontalAdvance(step(id)->text()) + 2 * ui::metrics::kSpaceMd) << id;
+  // S21-01 고른 줄 왼쪽 3px ac 막대(캔버스 box-shadow inset 3px var(--ac))
+  {
+    QAbstractItemView* view = ev->table();
+    int sel = -1;
+    for (int i = 0; i < ev->visible().size(); ++i)
+      if (ev->visible()[i].id == QLatin1String("lobby")) sel = i;
+    const QRect r = view->visualRect(model->index(sel, 0));
+    const QImage img = view->viewport()->grab().toImage();
+    EXPECT_EQ(img.pixelColor(1, r.center().y()).rgb(), ui::ThemeManager::instance().color(u"ac").rgb());
+    // 위 줄 맞춤: 제목 칸과 상태 칸의 첫 글 줄이 같은 높이 — 칸 위쪽 여백 안의 첫 글 픽셀 행을 찾는다
+    auto firstInk = [&](int col) {
+      const QRect c = view->visualRect(model->index(0, col));
+      const QColor bg = img.pixelColor(c.right() - 2, c.top() + 2);
+      for (int y = c.top() + 1; y < c.bottom(); ++y)
+        for (int x = c.left() + 4; x < c.right() - 4; ++x)
+          if (qAbs(img.pixelColor(x, y).lightness() - bg.lightness()) > 60) return y;
+      return -1;
+    };
+    const int title_y = firstInk(0), status_y = firstInk(2), size_y = firstInk(5);
+    EXPECT_GE(title_y, 0);
+    EXPECT_LE(qAbs(title_y - status_y), 3) << title_y << " " << status_y;
+    EXPECT_LE(qAbs(title_y - size_y), 3) << title_y << " " << size_y;
+  }
   save(&window, QStringLiteral("S21.png"));
+  // [잠금 해제] 단추 = 위험 단추 모양(bb 바탕) — 막는 것 없는 '주차 접촉 사고' 에서
+  for (int i = 0; i < ev->visible().size(); ++i)
+    if (ev->visible()[i].id == QLatin1String("crash")) ev->selectRow(i);
+  QCoreApplication::processEvents();
+  auto* unlock = window.findChild<QWidget*>(QStringLiteral("S21-04-unlock"));
+  ASSERT_TRUE(unlock && unlock->isVisible());
+  const QImage ub = unlock->grab().toImage();
+  const QColor bb = ui::ThemeManager::instance().color(u"bb"), got = ub.pixelColor(ub.width() / 2, 4);
+  EXPECT_LE(qAbs(got.red() - bb.red()) + qAbs(got.green() - bb.green()) + qAbs(got.blue() - bb.blue()), 12) << got.name().toStdString();
+  save(&window, QStringLiteral("S21-unlock.png"));
 }

@@ -4,6 +4,7 @@
 
 #include <QAbstractButton>
 #include <QButtonGroup>
+#include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QHelpEvent>
 #include <QKeyEvent>
@@ -424,9 +425,19 @@ void EvidenceCellDelegate::paint(QPainter* p, const QStyleOptionViewItem& opt, c
   const QRect r = opt.rect.adjusted(m::kSpaceMd, m::kSpaceSm, -m::kSpaceMd, -m::kSpaceSm);
   p->save();
   p->setRenderHint(QPainter::Antialiasing);
+  // 고른 줄 왼쪽 막대 — 0번 칸을 이 delegate 가 그리므로 공용 DataTable delegate 의 막대를 여기서 대신 그린다
+  if (index.column() == 0 && (opt.state & QStyle::State_Selected))
+    p->fillRect(QRect(opt.rect.left(), opt.rect.top(), kSelectionBar, opt.rect.height()), tok(u"ac"));
   const QColor fg = index.data(Qt::ForegroundRole).canConvert<QColor>() ? index.data(Qt::ForegroundRole).value<QColor>()
                                                                         : tok(u"tx");
-  if (kind_ == Kind::Title) {
+  if (kind_ == Kind::Plain) {
+    p->setFont(font);
+    const QFontMetrics fm(font);
+    const QRect l1(r.left(), r.top(), r.width(), fm.height());
+    const Qt::Alignment h = base.displayAlignment & Qt::AlignHorizontal_Mask;
+    p->setPen(fg);
+    p->drawText(l1, (h ? h : Qt::AlignLeft) | Qt::AlignVCenter, fm.elidedText(text, Qt::ElideRight, r.width()));
+  } else if (kind_ == Kind::Title) {
     QFont f = font;
     f.setWeight(QFont::DemiBold);
     p->setFont(f);
@@ -475,6 +486,11 @@ QToolButton* chipButton(const QString& id, const QString& text, QWidget* parent)
   b->setProperty("chip", true);
   b->setFixedHeight(m::kControlSmall);
   return b;
+}
+
+void fitChip(QToolButton* chip) {
+  QFont f = ui::uiFont(m::kTextSm, QFont::DemiBold);
+  chip->setFixedWidth(QFontMetrics(f).horizontalAdvance(chip->text()) + 2 * m::kSpaceMd + 2);
 }
 
 QString chipStyleTemplate() {

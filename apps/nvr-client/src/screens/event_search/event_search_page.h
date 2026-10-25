@@ -86,10 +86,12 @@ class EventSearchPage : public QWidget {
   void setPeriod(Period period);
   // 지금 필터의 조건(분포 막대로 고른 시각이 있으면 그 한 시간이 시각대가 된다)
   EventQuery query() const;
+  // 와이어프레임 search() — 분포 막대로 고른 시각을 풀고(hour -1) 조치 메모 창을 닫은 뒤 지금 조건으로 찾는다
   void search();
   void cancelSearch();
   void loadMore();
-  // 필터를 처음 값으로(와이어프레임 resetFilter — 최근 7일 · 시각대 켬 · 월~금 · 전체 카메라 · 기본 유형)
+  // 필터를 처음 값으로(와이어프레임 resetFilter — saved: 첫 저장한 필터 · 최근 7일 · 시각대 켬). 처음 조건(최근 7일 ·
+  // 시각대 켬 · 월~금 · 전체 카메라 · 기본 유형) 위에 첫 저장한 필터가 있으면 그것을 채우고 칩을 고른다.
   void resetFilter();
   // 저장한 필터 칩(sv.pick) — 그 조건으로 채우고 바로 찾는다
   void pickSaved(const QString& id);
@@ -132,6 +134,8 @@ class EventSearchPage : public QWidget {
   void intentRequested(QString id, QVariantMap args);
   // 카메라 목록을 새로 받았다(id → 이름)
   void cameraNamesChanged(QMap<QString, QString> names);
+  // 카메라 권한 비트(effective_perms)를 새로 받았다 — 북마크 화면의 잠금 · 기한 연장 · 재생 · 내보내기 판정
+  void cameraPermsChanged(QMap<QString, quint32> perms);
 
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
@@ -164,6 +168,16 @@ class EventSearchPage : public QWidget {
   void rebuildSavedChips();
   void rebuildCameraTree(const QStringList& checked);
   void refreshTreeMarks();
+  void expandCameraTree();
+  void fitCameraTree();
+  // 카메라 권한 비트(GET /cameras 의 effective_perms) — 서버가 주지 않은 카메라는 막지 않는다
+  bool cameraAllows(const QString& camera, quint32 bit) const;
+  bool selectionAllows(quint32 bit) const;
+  // 권한 비트가 없으면 비활성 + "권한: … 필요"(숨기지 않는다), 있으면 활성 + 평소 툴팁
+  void gate(QWidget* w, bool allowed, const QString& perm_label, const QString& tip);
+  // [검색] · Enter · 넓히기 · 초기화(와이어프레임 search: hour -1 · memo 닫기) 와 달리 같은 조건으로 다시 보낸다
+  void retrySearch();
+  void applySaved(const SavedFilter& f);
   void setCheckedCameras(const QStringList& ids);
   void setCheckedTypes(const QStringList& server_types);
   void showResultMenu(const QPoint& global);
@@ -188,6 +202,8 @@ class EventSearchPage : public QWidget {
   int hour_ = -1;
   QMap<QString, QString> names_;
   QMap<QString, QString> camera_region_;  // 카메라 id → 지역 id
+  QMap<QString, quint32> camera_perms_;   // 카메라 id → effective_perms(서버가 준 것만)
+  bool ack_forbidden_ = false;            // 확인이 403 이었다(이 세션 동안 [확인] 비활성)
   QMap<QString, QString> region_paths_;   // 지역 id → "주차장 › 지상 A구역"
   nlohmann::json regions_json_;           // 지난번 GET /regions(트리 다시 그리기)
   nlohmann::json cameras_json_;

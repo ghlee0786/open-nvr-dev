@@ -49,11 +49,13 @@ using ui::kit::SectionHeader;
 
 namespace {
 
-constexpr int kDetailWidth = 380;
+// 와이어프레임 상세 = flex: 1 1 340px(목록이 flex-grow 999 라 사실상 340) — 단계 알약도 이 폭에서 캔버스처럼 줄을 바꾼다
+constexpr int kDetailWidth = 340;
 const QString kBookmarks = QStringLiteral("/api/v1/bookmarks");
 const QString kRequests = QStringLiteral("/api/v1/subject-requests");
 const QString kStorageManage = QStringLiteral("storage.manage");
 const QString kRequestManage = QStringLiteral("request.manage");
+const QString kSwitchingTip = QStringLiteral("서버 전환 중 — 전환되면 다시 보냅니다");
 
 // 와이어프레임 6열 — 제목(+ 다른 노드 칩) · 카메라 · 구간(두 줄) · 상태 · 기한 · 사건 · 담당 · 크기
 enum Column { ColTitle, ColCamRange, ColStatus, ColDue, ColCase, ColSize, ColCount };
@@ -68,6 +70,11 @@ QString sizeText(qint64 bytes) {
   if (bytes >= 100'000'000LL) return num(bytes / 1e9) + QStringLiteral(" GB");
   if (bytes >= 1'000'000LL) return num(bytes / 1e6) + QStringLiteral(" MB");
   return num(bytes / 1e3) + QStringLiteral(" KB");
+}
+
+// 서버 전환 중(연결 끊김 · 대기 노드 503 not_active) — 오류가 아니라 전환 뒤 다시 보낼 것
+bool serverSwitching(const net::ApiResult& r) {
+  return r.error.code == QLatin1String("offline") || r.error.code == QLatin1String("not_active") || r.status == 503;
 }
 
 QLabel* muted(const QString& text, QWidget* parent) {
@@ -102,17 +109,32 @@ EvidencePage::EvidencePage(Deps deps, QWidget* parent) : QWidget(parent), deps_(
                                                " #S21-05-title { color: {{pu}}; font-weight: 600; }"
                                                " #S21-05-due[soon=\"true\"] { color: {{evt}}; font-weight: 600; }"
                                                " #S21-05-due { color: {{tx2}}; }"
-                                               " QLabel[step=\"done\"] { color: {{okt}}; border: 1px solid {{ln2}}; border-radius: 10px; padding: 1px 7px; }"
-                                               " QLabel[step=\"cur\"] { color: {{act}}; background: {{acb}}; border: 1px solid {{ac}}; border-radius: 10px; padding: 1px 7px; }"
-                                               " QLabel[step=\"todo\"] { color: {{tx3}}; border: 1px solid {{ln2}}; border-radius: 10px; padding: 1px 7px; }"
+                                               // 단계 알약 — 좌우 여백은 contentsMargins(크기 계산에 확실히 들어간다)
+                                               " QLabel[step=\"done\"] { color: {{okt}}; border: 1px solid {{ln2}}; border-radius: 10px; }"
+                                               " QLabel[step=\"cur\"] { color: {{act}}; background: {{acb}}; border: 1px solid {{ac}}; border-radius: 10px; }"
+                                               " QLabel[step=\"todo\"] { color: {{tx3}}; border: 1px solid {{ln2}}; border-radius: 10px; }"
                                                " QLabel[stepSep=\"true\"] { color: {{tx4}}; }"
                                                " #S21-04 { border-top: 1px solid {{ln}}; }"
+                                               // [잠금 해제] = 와이어프레임 class="b d"(bb 바탕 · bl 테두리 · rect 글자). 실행 버튼(rec 바탕)은
+                                               // 확인 창 안에만 있고, 이것은 확인 창을 여는 단추다.
+                                               " QPushButton#S21-04-unlock { background: {{bb}}; border: 1px solid {{bl}}; color: {{rect}}; }"
+                                               " QPushButton#S21-04-unlock:hover { border-color: {{rect}}; }"
+                                               " QPushButton#S21-04-unlock:disabled { background: {{rs}}; border-color: {{ln2}}; color: {{txd}}; }"
                                                " #S21-04-blocked { color: {{evt}}; }"
                                                " #S21-02-due[soon=\"true\"] { color: {{evt}}; font-weight: 600; }"
                                                " #S21-01-total b { color: {{tx}}; }")
                                         .arg(m::kRadiusLg) +
                                     chipStyleTemplate());
-  if (deps_.session) connect(deps_.session, &net::SessionManager::loggedIn, this, &EvidencePage::refreshPermissions);
+  if (deps_.session) {
+    connect(deps_.session, &net::SessionManager::loggedIn, this, &EvidencePage::refreshPermissions);
+    // 서버 전환 중 = 변경 잠김, 전환이 끝나면 모아 둔 요청을 다시 보낸다
+    connect(deps_.session, &net::SessionManager::stateChanged, this, [this](net::SessionManager::State s) {
+      if (s == net::SessionManager::State::Reconnecting) enterSwitching();
+    });
+    connect(deps_.session, &net::SessionManager::sessionRestored, this, [this] {
+      if (switching_) leaveSwitching();
+    });
+  }
   refreshPermissions();
   refreshDetail();
 }
@@ -130,7 +152,7 @@ QWidget* EvidencePage::buildHead() {
                      "POST %1/{id}/lock · POST %1/{id}/unlock · POST %2")
           .arg(kBookmarks, kRequests),
       top_bar_);
-  help->setObjectName(QStringLiteral("S21-help"));
+  help->setProperty("elementId", QStringLiteral("S21-help"));  // objectName 은 helpButton 그대로(공용 원 모양 QSS)
   top_bar_->addWidget(help);
   top_bar_->addStretch();
   // 잠긴 구간 합계(n GB · 볼륨 n%)는 서버가 줄 때만 — 목록 크기를 더해 볼륨 비율처럼 보이게 하지 않는다
@@ -165,6 +187,7 @@ QWidget* EvidencePage::buildList() {
   const char* ids[] = {"all", "locked", "bookmark", "due", "request", "expired"};
   for (int i = 0; i < 6; ++i) {
     QToolButton* b = chipButton(QStringLiteral("S21-01-filter-%1").arg(QLatin1String(ids[i])), chips[i].second, list);
+    fitChip(b);
     filter_group_->addButton(b, static_cast<int>(chips[i].first));
     filters->addWidget(b);
   }
@@ -190,14 +213,17 @@ QWidget* EvidencePage::buildList() {
   table_->setModel(model_);
   table_->setSortingEnabled(false);
   table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-  table_->setNumericColumn(ColSize);
   table_->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
   table_->setWordWrap(false);
   // 두 줄 칸(카메라 위 · 구간 아래 mono 흐림) — 이 표만 줄을 높인다
   table_->verticalHeader()->setDefaultSectionSize(kRowHeight);
   table_->verticalHeader()->setMinimumSectionSize(kRowHeight);
+  // 모든 칸을 같은 delegate 로 — 글의 위 줄이 칸마다 같다(와이어프레임 td vertical-align: top). 공용 숫자 칸(세로 가운데)은
+  // 쓰지 않고 크기 칸은 오른쪽 맞춤 · mono(와이어프레임 td.mono). 고른 줄 막대도 이 delegate 가 0번 칸에 그린다.
   table_->setItemDelegateForColumn(ColTitle, new EvidenceCellDelegate(EvidenceCellDelegate::Kind::Title, table_));
   table_->setItemDelegateForColumn(ColCamRange, new EvidenceCellDelegate(EvidenceCellDelegate::Kind::TwoLine, table_));
+  for (int c : {ColStatus, ColDue, ColCase, ColSize})
+    table_->setItemDelegateForColumn(c, new EvidenceCellDelegate(EvidenceCellDelegate::Kind::Plain, table_));
   fitTable();
   connect(table_->selectionModel(), &QItemSelectionModel::currentChanged, this, [this] {
     saveMemo();  // 다른 항목으로 옮기기 전에 고친 메모를 저장한다
@@ -267,14 +293,8 @@ QWidget* EvidencePage::buildDetail() {
   form_btns->addWidget(cancel);
   form_btns->addWidget(intake_ok_);
   form->addLayout(form_btns);
-  auto refresh_form = [this] {
-    const QDate d = QDate::fromString(intake_date_->text(), QStringLiteral("yyyy-MM-dd"));
-    intake_due_->setText(d.isValid() ? d.addDays(kRequestDays).toString(QStringLiteral("yyyy-MM-dd")) : QStringLiteral("—"));
-    const bool ok = d.isValid() && !intake_who_->text().trimmed().isEmpty() && !intake_what_->text().trimmed().isEmpty();
-    intake_ok_->setEnabled(ok);
-    intake_ok_->setToolTip(ok ? QString() : QStringLiteral("요구자 · 접수일 · 요구 내용을 채우세요"));
-  };
-  for (QLineEdit* e : {intake_who_, intake_date_, intake_what_}) connect(e, &QLineEdit::textChanged, this, refresh_form);
+  for (QLineEdit* e : {intake_who_, intake_date_, intake_what_})
+    connect(e, &QLineEdit::textChanged, this, &EvidencePage::refreshIntakeOk);
   intake_->hide();
   col->addWidget(intake_);
 
@@ -369,6 +389,9 @@ QWidget* EvidencePage::buildDetail() {
     pill->setObjectName(QStringLiteral("S21-05-step-%1").arg(QLatin1String(steps[i].id)));
     pill->setFont(ui::uiFont(m::kTextXs));
     pill->setFixedHeight(20);
+    // 와이어프레임 padding 2px 8px — QSS padding 은 크기 계산에 늦게 들어가 글이 테두리에 붙었다
+    pill->setContentsMargins(m::kSpaceMd, 0, m::kSpaceMd, 0);
+    pill->setAlignment(Qt::AlignCenter);
     request_steps_ << pill;
     flow->addWidget(pill);
   }
@@ -381,10 +404,11 @@ QWidget* EvidencePage::buildDetail() {
   auto* rbtns = new QHBoxLayout;
   rbtns->setSpacing(m::kSpaceSm);
   QPushButton* masked = ui::kit::primaryButton(QStringLiteral("가림 내보내기 상태"), request_box_);
+  request_export_ = masked;
   masked->setObjectName(QStringLiteral("S21-05-export"));
   masked->setFixedHeight(m::kControlSmall);
   connect(masked, &QPushButton::clicked, this, [this] {
-    if (const BookmarkItem* b = current())
+    if (const BookmarkItem* b = current(); b && cameraAllows(*b, nvr::perm::EXPORT))
       emit intentRequested(QStringLiteral("export.open"), {{QStringLiteral("cameras"), QStringList{b->camera}},
                                                            {QStringLiteral("start_us"), b->at_us},
                                                            {QStringLiteral("end_us"), b->end_us},
@@ -420,16 +444,18 @@ QWidget* EvidencePage::buildDetail() {
   auto* acts = new QHBoxLayout;
   acts->setSpacing(m::kSpaceSm);
   QPushButton* play = ui::kit::primaryButton(QStringLiteral("재생"), detail_);
+  play_btn_ = play;
   play->setObjectName(QStringLiteral("S21-02-play"));
   connect(play, &QPushButton::clicked, this, [this] {
-    if (const BookmarkItem* b = current())
+    if (const BookmarkItem* b = current(); b && cameraAllows(*b, nvr::perm::PLAYBACK))
       emit intentRequested(QStringLiteral("playback.open"),
                            {{QStringLiteral("cameras"), QStringList{b->camera}}, {QStringLiteral("at_us"), b->at_us}});
   });
   QPushButton* exp = ui::kit::secondaryButton(QStringLiteral("내보내기"), detail_);
+  export_btn_ = exp;
   exp->setObjectName(QStringLiteral("S21-02-export"));
   connect(exp, &QPushButton::clicked, this, [this] {
-    if (const BookmarkItem* b = current())
+    if (const BookmarkItem* b = current(); b && cameraAllows(*b, nvr::perm::EXPORT))
       emit intentRequested(QStringLiteral("export.open"), {{QStringLiteral("cameras"), QStringList{b->camera}},
                                                            {QStringLiteral("start_us"), b->at_us},
                                                            {QStringLiteral("end_us"), b->end_us}});
@@ -491,6 +517,13 @@ void EvidencePage::reload() {
   QPointer<EvidencePage> self(this);
   deps_.rest->get(kBookmarks, [self, gen](net::ApiResult r) {
     if (!self || gen != self->gen_) return;
+    if (serverSwitching(r)) {
+      // 서버 전환 중 — 보던 목록을 남기고(띠) 변경을 잠근다. 전환이 끝나면 다시 받는다.
+      self->enterSwitching();
+      if (!self->items_.isEmpty()) self->state_->showReady();
+      self->state_->showError(QStringLiteral("서버 전환 중 — 전환되면 다시 받습니다"));
+      return;
+    }
     const Probe probe = ui::kit::classifyProbe(r);
     self->server_ok_ = probe == Probe::Available;
     self->refreshPermissions();
@@ -508,12 +541,46 @@ void EvidencePage::reload() {
                                 : -1;
     for (const BookmarkItem& b : self->items_) self->saved_us_ = std::max(self->saved_us_, b.updated_us);
     self->refreshList();
+    // 세션 신호 없이도(다른 노드로 바로 붙었다) 받기가 되면 전환이 끝난 것 — 모아 둔 요청을 보낸다
+    if (self->switching_) self->leaveSwitching(false);
   });
 }
 
 void EvidencePage::setCameraNames(const QMap<QString, QString>& names) {
   names_ = names;
   refreshList();
+}
+
+void EvidencePage::setCameraPerms(const QMap<QString, quint32>& perms) {
+  camera_perms_ = perms;
+  refreshDetail();
+}
+
+bool EvidencePage::cameraAllows(const BookmarkItem& b, quint32 bit) const {
+  QStringList cams = b.cameras;
+  if (cams.isEmpty() && !b.camera.isEmpty()) cams << b.camera;
+  return std::all_of(cams.begin(), cams.end(), [&](const QString& c) {
+    const auto it = camera_perms_.constFind(c);
+    return it == camera_perms_.constEnd() || (*it & bit) != 0;
+  });
+}
+
+void EvidencePage::enterSwitching() {
+  if (switching_) return;
+  switching_ = true;
+  refreshPermissions();
+  refreshDetail();
+}
+
+void EvidencePage::leaveSwitching(bool reload_after) {
+  switching_ = false;
+  refreshPermissions();
+  refreshDetail();
+  // 전환 중 실패한 요청을 차례로 다시 보낸다(각각 끝나면 목록을 다시 받는다) · 고치던 메모도
+  const QList<Queued> queued = std::exchange(queued_, {});
+  for (const Queued& q : queued) send(q.method, q.path, q.body, q.done_text, q.after);
+  saveMemo();
+  if (queued.isEmpty() && reload_after) reload();
 }
 
 void EvidencePage::setFilter(BookmarkFilter filter) {
@@ -543,6 +610,9 @@ void EvidencePage::refreshList() {
   const ui::ThemeManager& theme = ui::ThemeManager::instance();
   QFont bold = table_->font();
   bold.setWeight(QFont::DemiBold);
+  QFont mono = table_->font();  // 크기 칸(와이어프레임 td.mono) — 자리 맞춘 숫자
+  mono.setFamilies({QStringLiteral("IBM Plex Mono"), QStringLiteral("Consolas")});
+  ui::setTabularNumbers(mono);
   int select = -1;
   for (const BookmarkItem& b : shown_) {
     QList<QStandardItem*> row;
@@ -568,6 +638,7 @@ void EvidencePage::refreshList() {
     for (int c : {ColStatus, ColDue, ColCase})
       row[c]->setData(QVariant::fromValue(Qt::Alignment(Qt::AlignLeft | Qt::AlignTop)), Qt::TextAlignmentRole);
     row[ColSize]->setData(QVariant::fromValue(Qt::Alignment(Qt::AlignRight | Qt::AlignTop)), Qt::TextAlignmentRole);
+    row[ColSize]->setFont(mono);
     if (!b.locked) row[ColStatus]->setForeground(theme.color(u"tx3"));
     if (dueSoon(b, t) || lockExpired(b, t)) {
       row[ColDue]->setForeground(theme.color(u"evt"));
@@ -642,7 +713,20 @@ void EvidencePage::refreshPermissions() {
   intake_btn_->setEnabled(server_ok_ && req);
   intake_btn_->setToolTip(!req ? ui::kit::permissionTooltip(kRequestManage)
                                : !server_ok_ ? QStringLiteral("서버 준비 중 — POST %1").arg(kRequests) : QString());
-  if (!intake_btn_->isEnabled()) intake_->hide();
+  // 서버 전환 중에는 접수 칸을 닫지 않는다(적은 것을 남긴다) — [접수]만 잠긴다
+  if (!intake_btn_->isEnabled() && !switching_) intake_->hide();
+  refreshIntakeOk();
+}
+
+void EvidencePage::refreshIntakeOk() {
+  const QDate d = QDate::fromString(intake_date_->text(), QStringLiteral("yyyy-MM-dd"));
+  intake_due_->setText(d.isValid() ? d.addDays(kRequestDays).toString(QStringLiteral("yyyy-MM-dd")) : QStringLiteral("—"));
+  const bool filled = d.isValid() && !intake_who_->text().trimmed().isEmpty() && !intake_what_->text().trimmed().isEmpty();
+  intake_ok_->setEnabled(filled && !switching_ && !intake_busy_);
+  intake_ok_->setToolTip(switching_     ? kSwitchingTip
+                         : intake_busy_ ? QStringLiteral("보내는 중…")
+                         : filled       ? QString()
+                                        : QStringLiteral("요구자 · 접수일 · 요구 내용을 채우세요"));
 }
 
 void EvidencePage::refreshDetail() {
@@ -707,8 +791,9 @@ void EvidencePage::refreshDetail() {
   request_note_->setVisible(!b->request_note.isEmpty());
   const bool at_provide = ci == 5;
   const bool req_ok = can(kRequestManage);
-  request_close_->setEnabled(at_provide && req_ok && !b->request_export.isEmpty());
+  request_close_->setEnabled(at_provide && req_ok && !b->request_export.isEmpty() && !switching_);
   request_close_->setToolTip(!req_ok        ? ui::kit::permissionTooltip(kRequestManage)
+                             : switching_  ? kSwitchingTip
                              : !at_provide ? QStringLiteral("결재 뒤에 할 수 있습니다")
                              : b->request_export.isEmpty() ? QStringLiteral("열람 요구 반출 작업이 없습니다")
                                                            : QStringLiteral("제공 기록 · 대장 종결"));
@@ -720,39 +805,57 @@ void EvidencePage::refreshDetail() {
     memo_loading_ = false;
   }
   shown_id_ = b->id;
-  memo_->setReadOnly(memo_pending_);
-  if (memo_pending_) memo_->setToolTip(QStringLiteral("서버 준비 중 — PUT %1/{id} {memo}").arg(kBookmarks));
+  // 서버 전환 중에는 고치지 못하게(고치던 글은 남기고 전환 뒤 보낸다)
+  memo_->setReadOnly(memo_pending_ || switching_);
+  memo_->setToolTip(memo_pending_ ? QStringLiteral("서버 준비 중 — PUT %1/{id} {memo}").arg(kBookmarks)
+                    : switching_  ? kSwitchingTip
+                                  : QStringLiteral("고치면 잠시 뒤 저장됩니다(PUT %1/{id})").arg(kBookmarks));
   extend_btn_->setVisible(b->locked);
   lock_btn_->setVisible(!b->locked);
   unlock_row_->setVisible(b->locked);
+  // 권한(카메라 비트)과 서버 전환 중 — 숨기지 않고 비활성 + 이유
+  const bool bookmark_ok = cameraAllows(*b, nvr::perm::BOOKMARK);
+  for (auto [btn, tip] : {std::pair{lock_btn_, QStringLiteral("보존기간이 지나도 지워지지 않게 6개월 잠급니다")},
+                          std::pair{extend_btn_, QStringLiteral("잠금 기한을 6개월 늘립니다")}}) {
+    btn->setEnabled(bookmark_ok && !switching_);
+    btn->setToolTip(!bookmark_ok ? ui::kit::permissionTooltip(QStringLiteral("BOOKMARK")) : switching_ ? kSwitchingTip : tip);
+  }
+  const bool play_ok = cameraAllows(*b, nvr::perm::PLAYBACK), export_ok = cameraAllows(*b, nvr::perm::EXPORT);
+  play_btn_->setEnabled(play_ok);
+  play_btn_->setToolTip(play_ok ? QStringLiteral("이 구간을 재생 화면(S4)에서") : ui::kit::permissionTooltip(QStringLiteral("PLAYBACK")));
+  for (QPushButton* btn : {export_btn_, request_export_}) {
+    btn->setEnabled(export_ok);
+    btn->setToolTip(export_ok ? QStringLiteral("내보내기(S5)") : ui::kit::permissionTooltip(QStringLiteral("EXPORT")));
+  }
   // 열린 열람 요구 · 결재 대기 반출이 걸린 구간은 풀 수 없다(서버도 막지만 누르기 전에 이유를 보인다)
   const QString blocker = unlockBlocker(*b);
   const bool storage_ok = can(kStorageManage);
-  unlock_btn_->setEnabled(blocker.isEmpty() && storage_ok);
+  unlock_btn_->setEnabled(blocker.isEmpty() && storage_ok && !switching_);
   unlock_btn_->setVisible(blocker.isEmpty());
-  unlock_btn_->setToolTip(storage_ok ? QStringLiteral("사유 · 대상 이름 · 비밀번호를 다시 받습니다")
-                                     : ui::kit::permissionTooltip(kStorageManage));
+  unlock_btn_->setToolTip(!storage_ok ? ui::kit::permissionTooltip(kStorageManage)
+                          : switching_ ? kSwitchingTip
+                                       : QStringLiteral("사유 · 대상 이름 · 비밀번호를 다시 받습니다"));
   unlock_blocked_->setVisible(!blocker.isEmpty());
   unlock_blocked_->setText(QStringLiteral("⊘ %1 이 걸려 있어 해제할 수 없습니다").arg(blocker));
 }
 
 void EvidencePage::lockCurrent() {
   const BookmarkItem* b = current();
-  if (!b) return;
+  if (!b || !lock_btn_->isEnabled()) return;
   post(QStringLiteral("%1/%2/lock").arg(kBookmarks, b->id), {{"lock_until_us", now() + kLockUs}},
        QStringLiteral("증거 잠금 — 보존기간이 지나도 지워지지 않습니다"));
 }
 
 void EvidencePage::extendCurrent() {
   const BookmarkItem* b = current();
-  if (!b) return;
+  if (!b || !b->locked || !extend_btn_->isEnabled()) return;
   post(QStringLiteral("%1/%2/lock").arg(kBookmarks, b->id), {{"lock_until_us", std::max(b->lock_until_us, now()) + kLockUs}},
        QStringLiteral("잠금 기한을 늘렸습니다"));
 }
 
 ui::kit::DangerConfirm* EvidencePage::askUnlock() {
   const BookmarkItem* b = current();
-  if (!b || !b->locked || !unlockBlocker(*b).isEmpty() || !can(kStorageManage)) return nullptr;
+  if (!b || !b->locked || !unlockBlocker(*b).isEmpty() || !can(kStorageManage) || switching_) return nullptr;
   const QString id = b->id;
   auto* dlg = new ui::kit::DangerConfirm(
       QStringLiteral("잠금을 해제할까요?"),
@@ -790,6 +893,11 @@ ui::kit::DangerConfirm* EvidencePage::askUnlock() {
 
 void EvidencePage::showIntake() {
   if (!intake_btn_->isEnabled()) return;
+  // 이미 열려 있으면(저장 실패 뒤 · 보내는 중) 적은 것을 그대로 둔다
+  if (!intake_->isHidden()) {
+    intake_who_->setFocus();
+    return;
+  }
   intake_who_->clear();
   intake_what_->clear();
   intake_date_->setText(QDateTime::fromMSecsSinceEpoch(now() / 1000, deps_.zone).date().toString(QStringLiteral("yyyy-MM-dd")));
@@ -802,12 +910,24 @@ void EvidencePage::closeIntake() { intake_->hide(); }
 void EvidencePage::submitIntake() {
   const QDate d = QDate::fromString(intake_date_->text(), QStringLiteral("yyyy-MM-dd"));
   if (!d.isValid()) return;
+  if (intake_busy_ || switching_) return;
   const json body = {{"requester", ss(intake_who_->text().trimmed())},
                      {"received", ss(d.toString(Qt::ISODate))},
                      {"due", ss(d.addDays(kRequestDays).toString(Qt::ISODate))},
                      {"detail", ss(intake_what_->text().trimmed())}};
-  closeIntake();
-  post(kRequests, body, QStringLiteral("열람 요구를 접수했습니다 — 기한 %1").arg(d.addDays(kRequestDays).toString(Qt::ISODate)));
+  // 칸은 성공한 뒤에만 닫는다 — 실패하면 적은 것을 남기고(다시 [접수] = 다시 시도, [취소] = 버리기)
+  intake_busy_ = true;
+  refreshIntakeOk();
+  post(kRequests, body, QStringLiteral("열람 요구를 접수했습니다 — 기한 %1").arg(d.addDays(kRequestDays).toString(Qt::ISODate)),
+       [this](bool ok) {
+         intake_busy_ = false;
+         if (ok) {
+           intake_who_->clear();
+           intake_what_->clear();
+           closeIntake();
+         }
+         refreshIntakeOk();
+       });
 }
 
 void EvidencePage::closeRequest() {
@@ -817,17 +937,34 @@ void EvidencePage::closeRequest() {
        QStringLiteral("열람 요구 #%1 을 제공 · 종결했습니다").arg(b->request));
 }
 
-void EvidencePage::post(const QString& path, const json& body, const QString& done_text) {
+void EvidencePage::post(const QString& path, const json& body, const QString& done_text, std::function<void(bool)> after) {
+  send(QStringLiteral("POST"), path, body, done_text, std::move(after));
+}
+
+void EvidencePage::send(const QString& method, const QString& path, const json& body, const QString& done_text,
+                        std::function<void(bool)> after) {
   if (!deps_.rest) return;
+  if (switching_) {
+    // 서버 전환 중 — 지금은 보내지 않고 전환 뒤 다시 보낸다
+    queued_ << Queued{method, path, body, done_text, std::move(after)};
+    return emit notice(kSwitchingTip);
+  }
   QPointer<EvidencePage> self(this);
-  deps_.rest->post(path, body, [self, path, done_text](net::ApiResult r) {
+  auto done = [self, method, path, body, done_text, after](net::ApiResult r) {
     if (!self) return;
-    switch (ui::kit::classifyProbe(r)) {
+    if (serverSwitching(r)) {
+      self->queued_ << Queued{method, path, body, done_text, after};
+      self->enterSwitching();
+      return emit self->notice(kSwitchingTip);
+    }
+    const Probe probe = ui::kit::classifyProbe(r);
+    if (after) after(probe == Probe::Available);
+    switch (probe) {
       case Probe::Available:
-        emit self->notice(done_text);
+        if (!done_text.isEmpty()) emit self->notice(done_text);
         return self->reload();
       case Probe::ServerPending:
-        return emit self->notice(QStringLiteral("서버 준비 중 — POST %1").arg(path));
+        return emit self->notice(QStringLiteral("서버 준비 중 — %1 %2").arg(method, path));
       case Probe::NoPermission:
         return emit self->notice(path.endsWith(QLatin1String("/unlock"))  ? ui::kit::permissionTooltip(kStorageManage)
                                  : path.endsWith(QLatin1String("/close")) ? ui::kit::permissionTooltip(kRequestManage)
@@ -836,7 +973,11 @@ void EvidencePage::post(const QString& path, const json& body, const QString& do
       case Probe::Error:
         return emit self->notice(QStringLiteral("처리하지 못했습니다 — %1 · 다시 시도").arg(r.error.message));
     }
-  });
+  };
+  if (method == QLatin1String("PUT"))
+    deps_.rest->put(path, body, std::move(done));
+  else
+    deps_.rest->post(path, body, std::move(done));
 }
 
 qint64 EvidencePage::now() const { return deps_.now ? deps_.now() : QDateTime::currentMSecsSinceEpoch() * 1000; }
@@ -855,6 +996,7 @@ QStringList EvidencePage::cameraNames(const BookmarkItem& b) const {
 
 void EvidencePage::saveMemo() {
   if (memo_timer_) memo_timer_->stop();
+  if (switching_) return;  // 고치던 항목(memo_id_)을 그대로 두고 전환이 끝나면(leaveSwitching) 보낸다
   const QString id = memo_id_;
   memo_id_.clear();
   if (id.isEmpty() || memo_pending_ || !deps_.rest) return;
@@ -871,8 +1013,19 @@ void EvidencePage::saveMemo() {
   setLocal(id, text);
   QPointer<EvidencePage> self(this);
   const QString path = QStringLiteral("%1/%2").arg(kBookmarks, id);
-  deps_.rest->put(path, {{"memo", ss(text)}}, [self, path, id, old, setLocal](net::ApiResult r) {
+  deps_.rest->put(path, {{"memo", ss(text)}}, [self, path, id, old, text, setLocal](net::ApiResult r) {
     if (!self) return;
+    if (serverSwitching(r)) {
+      // 서버 전환 중 — 고친 글은 화면에 두고 전환 뒤 그대로 다시 보낸다
+      self->queued_ << Queued{QStringLiteral("PUT"), path, {{"memo", ss(text)}}, QString(), [self](bool ok) {
+                                if (self && ok) {
+                                  self->saved_us_ = self->now();
+                                  self->refreshLegend();
+                                }
+                              }};
+      self->enterSwitching();
+      return emit self->notice(kSwitchingTip);
+    }
     const Probe probe = ui::kit::classifyProbe(r);
     if (probe == Probe::Error || probe == Probe::NoPermission) {
       setLocal(id, old);

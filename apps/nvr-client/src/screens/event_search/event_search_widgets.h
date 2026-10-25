@@ -150,13 +150,16 @@ class FlowLayout : public QLayout {
   int hspace_, vspace_;
 };
 
-// 북마크 표(S21-01)의 두 줄 칸 — 제목(굵게 + 다른 노드면 NODE 칩) · 카메라 · 구간(아래 줄 mono 흐림).
-// 아래 줄 · 칩 글은 kSubRole 에 둔다.
+// 북마크 표(S21-01)의 칸 — 모든 칸이 같은 위 줄(와이어프레임 td vertical-align: top)에 글을 놓는다.
+// Title = 굵게 + 다른 노드면 NODE 칩, TwoLine = 위 줄 + 아래 줄(mono 흐림), Plain = 위 줄만(TextAlignmentRole 의 가로
+// 맞춤을 따른다 — 크기 칸은 오른쪽 · mono). 아래 줄 · 칩 글은 kSubRole 에 둔다.
+// 0번 칸이면 고른 줄 왼쪽에 3px ac 막대(와이어프레임 box-shadow inset 3px var(--ac)).
 class EvidenceCellDelegate : public QStyledItemDelegate {
   Q_OBJECT
  public:
   static constexpr int kSubRole = Qt::UserRole + 20;
-  enum class Kind { Title, TwoLine };
+  static constexpr int kSelectionBar = 3;
+  enum class Kind { Title, TwoLine, Plain };
   EvidenceCellDelegate(Kind kind, QObject* parent = nullptr);
   void paint(QPainter* p, const QStyleOptionViewItem& opt, const QModelIndex& index) const override;
 
@@ -166,6 +169,9 @@ class EvidenceCellDelegate : public QStyledItemDelegate {
 
 // 칩 모양 토글(기간 · 요일 · 시각대 · 거름) — 테두리 ln2 · 켜짐 acb/ac/act. 모양은 화면 QSS 의 QToolButton[chip="true"].
 QToolButton* chipButton(const QString& id, const QString& text, QWidget* parent);
+// 칩 폭을 글자에 맞춘다(와이어프레임 .b.s = 글 + 좌우 8 + 테두리) — Qt 도구 버튼의 기본 여백이 CSS 보다 넓어
+// 기간 칩이 한 줄에 3개만 들어가던 것. 켜짐(굵게) 폭으로 잡아 켜고 꺼도 크기가 변하지 않는다.
+void fitChip(QToolButton* chip);
 // 화면 QSS 조각: 칩 · 세그먼트 · 흐린 글
 QString chipStyleTemplate();
 

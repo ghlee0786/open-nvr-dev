@@ -56,6 +56,7 @@ EventsWorkspace::EventsWorkspace(EventSearchPage::Deps search, EvidencePage::Dep
   col->addWidget(stack_, 1);
   // 카메라 이름은 검색 쪽이 받는다 — 북마크 표도 같은 이름을 쓴다
   connect(search_, &EventSearchPage::cameraNamesChanged, evidence_, &EvidencePage::setCameraNames);
+  connect(search_, &EventSearchPage::cameraPermsChanged, evidence_, &EvidencePage::setCameraPerms);
   showTab(Tab::Search);
 }
 

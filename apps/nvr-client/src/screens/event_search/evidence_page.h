@@ -5,7 +5,10 @@
 // 서버: GET /api/v1/bookmarks · PUT /api/v1/bookmarks/{id} {memo} · POST /api/v1/bookmarks/{id}/lock · …/unlock ·
 // POST /api/v1/subject-requests · POST /api/v1/exports/{id}/close(열람 요구 제공 · 종결).
 // 서버에 없으면 목록 전체가 '서버 준비 중'(판정은 실제 호출 결과).
-// 권한: 잠금 해제 = storage.manage, 열람 요구 = request.manage — 없으면 버튼을 숨기지 않고 비활성 + 툴팁.
+// 권한: 잠금 해제 = storage.manage, 열람 요구 = request.manage(전역), 증거 잠금 · 기한 연장 = BOOKMARK · 재생 = PLAYBACK ·
+// 내보내기 = EXPORT(카메라 권한 비트 effective_perms) — 없으면 버튼을 숨기지 않고 비활성 + 툴팁.
+// 서버 전환 중(연결 끊김 · 503 not_active · 세션 Reconnecting): 변경 버튼 · 메모 · 접수를 잠그고, 실패한 요청은 모아 두었다가
+// 전환이 끝나면(sessionRestored 또는 다음 목록 받기 성공) 다시 보낸다. 저장 실패(오류)면 입력을 남기고 "… · 다시 시도".
 // 잠금 해제는 DangerConfirm(영향 · 사유 · 대상 이름 · 비밀번호 재확인). objectName 은 와이어프레임 요소 ID(S21-01 …).
 #include <functional>
 
@@ -58,6 +61,11 @@ class EvidencePage : public QWidget {
   // bookmark.list — 목록을 다시 받는다
   void reload();
   void setCameraNames(const QMap<QString, QString>& names);
+  // 카메라 권한 비트(GET /cameras 의 effective_perms) — 받지 못한 카메라는 막지 않는다
+  void setCameraPerms(const QMap<QString, quint32>& perms);
+  // 서버 전환 중(변경 잠김 · 실패한 요청은 전환 뒤 다시 보냄)
+  bool switching() const { return switching_; }
+  int queuedRequests() const { return static_cast<int>(queued_.size()); }
   void setFilter(BookmarkFilter filter);
 
   const QList<BookmarkItem>& bookmarks() const { return items_; }
@@ -94,8 +102,15 @@ class EvidencePage : public QWidget {
   void refreshList();
   void refreshDetail();
   void refreshPermissions();
+  void refreshIntakeOk();
   const BookmarkItem* current() const;
-  void post(const QString& path, const nlohmann::json& body, const QString& done_text);
+  // after(ok) = 끝난 결과(성공 · 실패). 서버 전환 중이면 모아 두었다가 전환 뒤 다시 보내고 그때 부른다.
+  void post(const QString& path, const nlohmann::json& body, const QString& done_text, std::function<void(bool)> after = {});
+  void send(const QString& method, const QString& path, const nlohmann::json& body, const QString& done_text,
+            std::function<void(bool)> after);
+  void enterSwitching();
+  void leaveSwitching(bool reload_after = true);
+  bool cameraAllows(const BookmarkItem& b, quint32 bit) const;
   void submitIntake();
   bool can(const QString& perm) const;
   qint64 now() const;
@@ -111,6 +126,17 @@ class EvidencePage : public QWidget {
   BookmarkFilter filter_ = BookmarkFilter::All;
   quint64 gen_ = 0;
   bool server_ok_ = false;    // GET /bookmarks 가 됐다(열람 요구 접수를 열 수 있다)
+  QMap<QString, quint32> camera_perms_;
+  bool switching_ = false;    // 서버 전환 중 — 변경 잠김
+  struct Queued {
+    QString method;  // POST | PUT
+    QString path;
+    nlohmann::json body;
+    QString done_text;
+    std::function<void(bool)> after;
+  };
+  QList<Queued> queued_;      // 전환 중 실패한 요청(전환 뒤 다시 보낸다)
+  bool intake_busy_ = false;  // 접수를 보내는 중
   qint64 locked_bytes_ = -1;  // 서버가 준 잠긴 구간 합계
   double volume_percent_ = -1;
 
@@ -156,6 +182,9 @@ class EvidencePage : public QWidget {
   QList<QLabel*> request_steps_;
   QLabel* request_note_ = nullptr;
   QPushButton* request_close_ = nullptr;
+  QPushButton* request_export_ = nullptr;
+  QPushButton* play_btn_ = nullptr;
+  QPushButton* export_btn_ = nullptr;
   QPlainTextEdit* memo_ = nullptr;
   QPushButton* extend_btn_ = nullptr;
   QPushButton* lock_btn_ = nullptr;
