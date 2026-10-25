@@ -1,0 +1,146 @@
+#pragma once
+// 내보내기 작업 대기열 — S5(내보내기)와 S23(녹화 다운로드)이 함께 쓴다(같은 서버 작업 exports, PRD R16).
+// 작업 하나 = ExportTask: POST /exports → GET /exports/{id} 를 poll_ms 마다 보며 상태 · 진행률을 따르고, 파일이 ready 가
+// 되는 대로 GET /exports/{id}/files/{n} 을 저장 위치의 "<이름>.part" 로 받는다. 일시정지 · 끊김 뒤에는 Range(+If-Range =
+// ETag "<sha256>")로 이어받고, 다 받으면 SHA-256 을 목록 값과 맞춰 본 뒤 이름을 바꾼다(맞지 않으면 실패 — 파일을 남기지 않음).
+// 서버 작업은 창을 닫아도 계속된다 — 대기열은 install 이 소유해 창보다 오래 산다.
+#include <functional>
+
+#include <QFile>
+#include <QList>
+#include <QNetworkReply>
+#include <QObject>
+#include <QPointer>
+#include <QSet>
+#include <QString>
+
+#include "screens/export/export_logic.h"
+
+class QNetworkAccessManager;
+class QTimer;
+
+namespace nvr::client::net {
+class RestClient;
+}
+
+namespace nvr::client::screens::exporting {
+
+class ExportTask : public QObject {
+  Q_OBJECT
+ public:
+  // 서버 쪽 상태(job.state)와 따로 둔 이 PC 쪽 단계
+  enum class Phase {
+    Submitting,  // POST 보내는 중
+    Waiting,     // 서버가 결재 · 준비 중(받을 파일 없음)
+    Downloading,
+    Paused,
+    NodeSwitch,  // 노드가 바뀜 — 확인하면 남은 것을 이어받는다(받은 파일 유지)
+    Done,        // 받을 것을 모두 받고 검증함(또는 저장 위치 없이 서버 준비 끝)
+    Failed,
+    Cancelled,
+  };
+  Q_ENUM(Phase)
+
+  ExportTask(net::RestClient* rest, QNetworkAccessManager* nam, ExportRequest request, QString folder, int poll_ms,
+             QObject* parent = nullptr);
+
+  void start();
+  void pause();
+  void resume();
+  // 서버 작업을 지우고(DELETE) 받다 만 .part 를 지운다. 이미 검증한 파일은 남긴다.
+  void cancel();
+  // 실패한 곳부터 다시: 서버 작업이 실패 · 거절이면 같은 요청을 새로 보내고, 받기 실패면 이어받는다
+  void retry();
+  void nodeSwitched(const QString& node);
+  void confirmNodeSwitch();
+
+  const ExportRequest& request() const { return request_; }
+  const ExportJob& job() const { return job_; }
+  Phase phase() const { return phase_; }
+  QString folder() const { return folder_; }
+  QString error() const { return error_; }
+  QString node() const { return node_; }
+  bool approval() const { return approval_; }  // 결재 단계를 거친 작업
+  bool finished() const { return phase_ == Phase::Done || phase_ == Phase::Failed || phase_ == Phase::Cancelled; }
+  qint64 receivedBytes() const;
+  qint64 totalBytes() const;
+  int verifiedFiles() const { return verified_.size(); }
+  bool isVerified(int n) const { return verified_.contains(n); }
+  double bytesPerSecond() const { return speed_; }
+  // 남은 초(모르면 -1)
+  int etaSeconds() const;
+  // "◔ 준비 62%" · "▼ 받는 중" · "↻ 이어받기" · "⇄ 노드 전환" · "✓ 검증 완료(SHA-256)" · "✕ 실패" …
+  QString label() const;
+  QString title() const;
+  // 받은(검증한) 파일의 전체 경로
+  QStringList savedPaths() const;
+
+ signals:
+  void changed();
+
+ private:
+  void setPhase(Phase p);
+  void poll();
+  void schedulePoll();
+  void apply(const ExportJob& j);
+  void downloadNext();
+  void startFile(const ExportFile& f);
+  void finishFile(const ExportFile& f);
+  void fail(const QString& why);
+  void dropReply();
+  QString partPath(const ExportFile& f) const;
+  QString finalPath(const ExportFile& f) const;
+
+  net::RestClient* rest_;
+  QNetworkAccessManager* nam_;
+  ExportRequest request_;
+  QString folder_;
+  int poll_ms_;
+  ExportJob job_;
+  Phase phase_ = Phase::Submitting;
+  bool approval_ = false;
+  bool resumed_ = false;  // 이어받는 중(Range) — 표시용
+  QString error_, node_;
+  QTimer* poll_timer_;
+  QPointer<QNetworkReply> reply_;
+  QFile out_;
+  int current_ = -1;  // 받는 중인 파일 n
+  qint64 current_bytes_ = 0;  // 받는 중인 파일의 .part 크기
+  QSet<int> verified_;
+  quint64 gen_ = 0;  // 다시 보낸 뒤 늦게 온 응답을 버리려고
+  // 속도: 최근 구간의 바이트/초(지수 평균)
+  qint64 speed_mark_ms_ = 0, speed_mark_bytes_ = 0;
+  double speed_ = 0;
+};
+
+class ExportQueue : public QObject {
+  Q_OBJECT
+ public:
+  explicit ExportQueue(net::RestClient* rest, QObject* parent = nullptr);
+
+  // 시험은 짧게 준다(기본 1초)
+  void setPollMs(int ms) { poll_ms_ = ms; }
+  ExportTask* add(const ExportRequest& request, const QString& folder);
+  void remove(ExportTask* task);
+  const QList<ExportTask*>& tasks() const { return tasks_; }
+  // 끝나지 않은 작업 수(사용자당 동시 2개 — PRD R16)
+  int activeCount() const;
+  // 세션이 다른 노드로 옮겼다 — 받는 중인 작업은 멈추고 확인을 기다린다
+  void nodeSwitched(const QString& node);
+  QString switchedNode() const { return switched_; }
+  void clearSwitchNotice();
+
+ signals:
+  void tasksChanged();
+  void taskChanged(nvr::client::screens::exporting::ExportTask* task);
+  void switchNoticeChanged();
+
+ private:
+  net::RestClient* rest_;
+  QNetworkAccessManager* nam_;
+  int poll_ms_ = 1000;
+  QList<ExportTask*> tasks_;
+  QString switched_;
+};
+
+}  // namespace nvr::client::screens::exporting
