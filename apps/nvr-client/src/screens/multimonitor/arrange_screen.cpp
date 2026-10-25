@@ -83,7 +83,7 @@ QLabel* chip(const QString& id, QWidget* parent) {
   auto* l = new QLabel(parent);
   l->setObjectName(id);
   l->setFont(ui::uiFont(m::kTextXs));
-  ui::kit::setThemedStyle(l, QStringLiteral("QLabel { color: {{tx2}}; border: 1px solid {{ln2}}; border-radius: 10px; padding: 1px 9px; }"));
+  ui::kit::setThemedStyle(l, QStringLiteral("QLabel { color: {{tx2}}; border: 1px solid {{ln2}}; border-radius: {{r-xl}}; padding: 1px %1px; }").arg(m::kBadgePadX));
   return l;
 }
 
@@ -448,7 +448,7 @@ QWidget* ArrangeScreen::buildLeft() {
   auto* panel = new QWidget(left);
   panel->setObjectName(QStringLiteral("S3-02"));
   panel->setAttribute(Qt::WA_StyledBackground);
-  ui::kit::setThemedStyle(panel, QStringLiteral("#S3-02 { background: {{pn}}; border: 1px solid {{ln}}; border-radius: 8px; }"));
+  ui::kit::setThemedStyle(panel, QStringLiteral("#S3-02 { background: {{pn}}; border: 1px solid {{ln}}; border-radius: {{r-lg}}; }"));
   auto* pbox = new QVBoxLayout(panel);
   pbox->setContentsMargins(1, 0, 1, 1);
   pbox->setSpacing(0);
@@ -617,16 +617,17 @@ QWidget* ArrangeScreen::buildSide() {
   menu->setObjectName(QStringLiteral("S3-03"));
   menu->setAttribute(Qt::WA_StyledBackground);
   // 다음 모니터 항목(Ctrl+Shift+→ 가 보내는 곳)은 캔버스처럼 acb 바탕 · act 글자로 둔다
-  ui::kit::setThemedStyle(menu, QStringLiteral("#S3-03 { background: {{tb}}; border: 1px solid {{ln3}}; border-radius: 8px; }"
-                                               " #S3-03 QPushButton { text-align: left; border: 0; border-radius: 5px; "
-                                               "padding: 0 10px; min-height: %1px; max-height: %1px; background: transparent; "
+  ui::kit::setThemedStyle(menu, QStringLiteral("#S3-03 { background: {{tb}}; border: 1px solid {{ln3}}; border-radius: {{r-lg}}; }"
+                                               " #S3-03 QPushButton { text-align: left; border: 0; border-radius: {{r-sm}}; "
+                                               "padding: 0 %2px; min-height: %1px; max-height: %1px; background: transparent; "
                                                "color: {{tx}}; }"
                                                " #S3-03 QPushButton:hover { background: {{sel}}; }"
                                                " #S3-03 QPushButton[next=\"true\"] { background: {{acb}}; color: {{act}}; }"
                                                " #S3-03 QPushButton:disabled { color: {{tx4}}; }"
                                                " #S3-03 QLabel { color: {{tx3}}; }"
                                                " #S3-03 QPushButton[next=\"true\"] QLabel { color: {{act}}; }")
-                                    .arg(kMenuItemH));
+                                    .arg(kMenuItemH)
+                                    .arg(m::kSpaceMd + m::kSpace2xs));
   auto* mbox = new QVBoxLayout(menu);
   mbox->setContentsMargins(m::kSpaceXs, m::kSpaceXs, m::kSpaceXs, m::kSpaceXs);
   mbox->setSpacing(0);

@@ -32,32 +32,10 @@ QPixmap drawnPixmap(Glyph g, int px, const QColor& color, qreal dpr) {
   p.scale(px / 256.0, px / 256.0);
   QPen pen(color, 16, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
   switch (g) {
-    case Glyph::CheckCircle:  // check-circle(Fill)
-      p.setPen(Qt::NoPen);
-      p.setBrush(color);
-      p.drawEllipse(QPointF(128, 128), 104, 104);
-      p.setCompositionMode(QPainter::CompositionMode_Clear);
-      p.setPen(QPen(color, 24, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));  // Clear — 색은 쓰이지 않는다(지우개)
-      p.drawPolyline(QPolygonF({QPointF(84, 132), QPointF(112, 160), QPointF(172, 100)}));
-      break;
     case Glyph::Check:  // check(Regular)
       p.setPen(pen);
       p.drawPolyline(QPolygonF({QPointF(40, 144), QPointF(96, 200), QPointF(224, 72)}));
       break;
-    case Glyph::Warning: {  // warning(Regular) — 둥근 삼각형 + 느낌표
-      p.setPen(pen);
-      QPainterPath tri;
-      tri.moveTo(128, 36);
-      tri.lineTo(232, 212);
-      tri.lineTo(24, 212);
-      tri.closeSubpath();
-      p.drawPath(tri);
-      p.drawLine(QPointF(128, 104), QPointF(128, 144));
-      p.setPen(Qt::NoPen);
-      p.setBrush(color);
-      p.drawEllipse(QPointF(128, 180), 12, 12);
-      break;
-    }
     case Glyph::Dot:  // 연결 — 가운데 점
       p.setPen(Qt::NoPen);
       p.setBrush(color);
@@ -99,6 +77,8 @@ void paintGlyph(QPainter& p, const QRectF& r, Glyph g, const QColor& color) {
     case Glyph::Flag: pm = ui::iconPixmap(QStringLiteral("flag-fill"), px, color, dpr); break;
     case Glyph::Ring: pm = ui::iconPixmap(QStringLiteral("circle"), px, color, dpr); break;
     case Glyph::Sync: pm = ui::iconPixmap(QStringLiteral("arrows-clockwise"), px, color, dpr); break;
+    case Glyph::CheckCircle: pm = ui::iconPixmap(QStringLiteral("check-circle-fill"), px, color, dpr); break;
+    case Glyph::Warning: pm = ui::iconPixmap(QStringLiteral("warning"), px, color, dpr); break;
     default: pm = drawnPixmap(g, px, color, dpr); break;
   }
   p.drawPixmap(QRectF(r.x() + (r.width() - px) / 2.0, r.y() + (r.height() - px) / 2.0, px, px), pm, QRectF(pm.rect()));
