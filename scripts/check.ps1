@@ -28,6 +28,17 @@ function Find-CMake {
   throw "cmake 를 찾지 못했다(PATH 또는 Visual Studio 2022)"
 }
 
+# CMake 생성기: NVR_CMAKE_GENERATOR → 설치된 Visual Studio 판(2022 가 있으면 2022, 없으면 2026)
+function Find-Generator {
+  if ($env:NVR_CMAKE_GENERATOR) { return $env:NVR_CMAKE_GENERATOR }
+  $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+  if ((Test-Path $vswhere) -and -not (& $vswhere -version "[17.0,18.0)" -products * -property installationPath) -and
+      (& $vswhere -version "[18.0,19.0)" -products * -property installationPath)) {
+    return "Visual Studio 18 2026"
+  }
+  return "Visual Studio 17 2022"
+}
+
 function Find-Deps {
   if ($env:NVR_DEPS -and (Test-Path $env:NVR_DEPS)) { return (Resolve-Path $env:NVR_DEPS).Path }
   $d = $root
@@ -50,7 +61,7 @@ if ($qt) { $paths += (Join-Path $qt.FullName "msvc2022_64\bin") }
 $env:PATH = ($paths -join ";") + ";" + $env:PATH
 $env:QT_QPA_PLATFORM = "offscreen"
 
-& $cmake -S . -B $BuildDir -G "Visual Studio 17 2022" -A x64 "-DNVR_DEPS=$deps"
+& $cmake -S . -B $BuildDir -G (Find-Generator) -A x64 "-DNVR_DEPS=$deps"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 # 동시 컴파일 수: 여러 빌드가 겹치면(16 GB PC) 컴파일러 힙이 바닥나므로 기본은 논리 CPU 의 절반. NVR_BUILD_JOBS 로 바꾼다.
 $jobs = if ($env:NVR_BUILD_JOBS) { [int]$env:NVR_BUILD_JOBS } else { [Math]::Max(2, [int]([Environment]::ProcessorCount / 2)) }
