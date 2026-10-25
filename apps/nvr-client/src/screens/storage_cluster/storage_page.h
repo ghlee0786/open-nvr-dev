@@ -123,7 +123,8 @@ class StoragePage : public QWidget {
   QMap<QString, double> kbps_;
   nlohmann::json targets_ = nlohmann::json::array();
   nlohmann::json crypto_, keys_, shred_;
-  QString tested_backup_;  // 이 화면에서 시험 복호화를 통과한 백업 이름
+  QString tested_backup_;     // 이 화면에서 시험 복호화를 통과한 백업 이름
+  qint64 kek_changed_us_ = 0;  // 이 화면에서 KEK 교체를 적용한 시각 — 그 전에 만든 백업은 옛 KEK 백업
 
   QLabel* node_label_ = nullptr;
   QFrame* node_seg_ = nullptr;

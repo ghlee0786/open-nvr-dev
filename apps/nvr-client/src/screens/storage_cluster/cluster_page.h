@@ -53,6 +53,9 @@ class ClusterPage : public QWidget {
   QString switchTarget() const;
   // 수동 전환 확인 창(openDlg — 조건이 안 되면 nullptr). 닫힐 때 스스로 지워진다.
   QDialog* askSwitchover();
+  // 유지보수 모드 확인 창 — Standby 를 점검용으로 빼고 자동 장애 조치를 멈춘다(status.maintenance 가 있으면 끝내기).
+  // POST /api/v1/cluster/maintenance {enable, node, reason} — 서버 계약 추가 필요(받지 않으면 창 안에 서버 준비 중).
+  QDialog* askMaintenance();
 
  signals:
   void notice(const QString& text);

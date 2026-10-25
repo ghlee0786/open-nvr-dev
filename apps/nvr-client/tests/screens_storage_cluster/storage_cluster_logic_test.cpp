@@ -62,6 +62,60 @@ TEST(StorageClusterLogic, RetentionEstimateScalesWhenShort) {
   EXPECT_DOUBLE_EQ(unknown.est_days[0], 30);
 }
 
+TEST(StorageClusterLogic, RetentionPerVolumeGivesMixedVerdicts) {
+  // 와이어프레임 ✓ 34일 · ▲ 26일 · ✓ 41일 — 카메라는 볼륨 하나에 고정, 꽉 찬 볼륨의 카메라만 부족(PRD R2.6)
+  const QList<Volume> vols = volumesFromJson(json::array(
+      {{{"id", 1}, {"role", "record"}, {"capacity_bytes", 4e12}, {"max_use_pct", 90}, {"cameras", json::array({"a", "c"})}},
+       {{"id", 2}, {"role", "record"}, {"capacity_bytes", 1e12}, {"max_use_pct", 90}, {"cameras", json::array({"b"})}},
+       {{"id", 3}, {"role", "record"}, {"capacity_bytes", 2e12}, {"max_use_pct", 90}}}));  // 배정 목록 없음 → 나머지가 함께
+  ASSERT_EQ(vols[0].cameras, (QStringList{QStringLiteral("a"), QStringLiteral("c")}));
+  const QList<RetentionInput> cams = {{QStringLiteral("a"), 4000, 30}, {QStringLiteral("b"), 8000, 30}, {QStringLiteral("c"), 2000, 30},
+                                      {QStringLiteral("d"), 4000, 30}};
+  const RetentionEstimate e = estimateRetention(cams, vols);
+  ASSERT_EQ(e.est_days.size(), 4);
+  const double day4 = bytesPerDay(4000), day8 = bytesPerDay(8000), day2 = bytesPerDay(2000);
+  // 볼륨 1: (4 + 2 Mbps) × 30 = 1.94 TB ≤ 3.6 TB → 같은 비율로 ✓
+  EXPECT_NEAR(e.est_days[0], 30 * 3.6e12 / ((day4 + day2) * 30), 1e-6);
+  EXPECT_NEAR(e.est_days[2], e.est_days[0], 1e-9);
+  EXPECT_GT(e.est_days[0], 30);
+  // 볼륨 2: 8 Mbps × 30 = 2.59 TB > 0.9 TB → ▲
+  EXPECT_NEAR(e.est_days[1], 30 * 0.9e12 / (day8 * 30), 1e-6);
+  EXPECT_LT(e.est_days[1], 30);
+  // 배정을 모르는 d 는 배정 목록 없는 볼륨 3(1.8 TB)을 쓴다
+  EXPECT_NEAR(e.est_days[3], 30 * 1.8e12 / (day4 * 30), 1e-6);
+  EXPECT_TRUE(e.shortfall);
+  EXPECT_DOUBLE_EQ(e.usable, 3.6e12 + 0.9e12 + 1.8e12);
+  EXPECT_NEAR(e.per_day, 2 * day4 + day8 + day2, 1e-3);
+
+  // 볼륨의 실측 쓰기 속도가 비트레이트 합보다 크면 그것으로 채운다(목록에 없는 카메라 · 이벤트 앞뒤 녹화)
+  QList<Volume> w = vols;
+  w[0].write_bps = 3.6e12 / 20 / 86400;  // 하루 0.18 TB → 20일
+  const RetentionEstimate e2 = estimateRetention(cams, w);
+  EXPECT_NEAR(e2.est_days[0], 20, 1e-6);
+  EXPECT_NEAR(e2.est_days[2], 20, 1e-6);
+  // 배정을 아무도 주지 않으면 녹화 볼륨 전체가 한 덩어리(예전 계산과 같다)
+  QList<Volume> pool = vols;
+  for (Volume& v : pool) v.cameras.clear();
+  const RetentionEstimate e3 = estimateRetention(cams, pool);
+  const RetentionEstimate e4 = estimateRetention(cams, usableRecordBytes(pool));
+  for (int i = 0; i < cams.size(); ++i) EXPECT_NEAR(e3.est_days[i], e4.est_days[i], 1e-9);
+  EXPECT_EQ(e3.shortfall, e4.shortfall);
+}
+
+TEST(StorageClusterLogic, SessionLinkTextShowsTls) {
+  // S14-08 연결 — 와이어프레임 "NODE-A · TLS"
+  EXPECT_EQ(sessionLinkText(QStringLiteral("NODE-A"), QStringLiteral("https://10.0.0.11:7443")), QStringLiteral("NODE-A · TLS"));
+  EXPECT_EQ(sessionLinkText(QStringLiteral("NODE-A"), QStringLiteral("http://127.0.0.1:8080")), QStringLiteral("NODE-A · 평문(개발)"));
+  EXPECT_EQ(sessionLinkText(QString(), QStringLiteral("https://nvr-a.site.local:7443")), QStringLiteral("nvr-a.site.local · TLS"));
+}
+
+TEST(StorageClusterLogic, VolumeRoleLineUsesRaidWhenGiven) {
+  const QList<Volume> v = volumesFromJson(json::array({{{"id", 1}, {"role", "record"}, {"capacity_bytes", 36e12}, {"raid", "RAID6 8×6TB"}},
+                                                       {{"id", 2}, {"role", "record"}, {"capacity_bytes", 12e12}}}));
+  EXPECT_EQ(volumeRoleLine(v[0]), QStringLiteral("녹화 · RAID6 8×6TB"));
+  EXPECT_EQ(volumeRoleLine(v[1]), QStringLiteral("녹화 · 12 TB"));
+}
+
 TEST(StorageClusterLogic, VolumeRowTextsLikeWireframe) {
   QList<Volume> v = volumesFromJson(json::array(
       {{{"id", 1}, {"node", "NODE-A"}, {"role", "record"}, {"capacity_bytes", 36e12}, {"used_bytes", 25.9e12}, {"write_bps", 31e6}},

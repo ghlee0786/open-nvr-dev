@@ -109,7 +109,10 @@ StoragePage::StoragePage(Deps deps, QWidget* parent) : QWidget(parent), deps_(st
   ui::kit::setThemedStyle(this, camera_settings::settingsStyle() + storageClusterStyle() +
                                     QStringLiteral(" #S13-body { background: {{bg}}; }"
                                                    " QLabel[head=\"true\"] { color: {{tx3}}; }"
-                                                   " QLabel[shred=\"true\"] { color: {{tx2}}; }"));
+                                                   // 파기 기록 줄 — 보존 파기는 tx2, 용량 선삭제(▲)는 줄 전체 evt(와이어프레임).
+                                                   // 이 페이지 규칙이 카드 안쪽 tone 규칙보다 가까우므로 선삭제 색도 여기서 정한다.
+                                                   " QLabel[shred=\"retention\"] { color: {{tx2}}; }"
+                                                   " QLabel[shred=\"early\"] { color: {{evt}}; }"));
   auto* col = new QVBoxLayout(this);
   col->setContentsMargins(0, 0, 0, 0);
   col->setSpacing(0);
@@ -275,8 +278,9 @@ QWidget* StoragePage::buildRetention(QWidget* parent) {
   cardHead(card, QStringLiteral("보존 예측"), nullptr, QStringLiteral("S13-02 보존 예측"),
            QStringLiteral("카메라별 실측 비트레이트로 설정한 보존 일수를 채울 수 있는지 계산합니다."),
            QStringLiteral("부족한 카메라는 ▲ 로 표시합니다. 해결: 보존 일수 · 비트레이트 조정(카메라 설정 S10-06), 볼륨 추가. 예상은 녹화 볼륨(쓰기 "
-                          "상한까지)을 모든 카메라가 나눠 쓴다고 보고 계산합니다. 실측 전에는 녹화 프로파일의 설정 비트레이트를 씁니다. 이중 녹화 "
-                          "카메라는 두 노드에서 각각 계산합니다."));
+                          "상한까지 · 이중화면 Active 노드의 것)마다 그 볼륨에 배정된 카메라가 나눠 쓴다고 보고 계산합니다 — 꽉 찬 볼륨의 카메라만 부족해집니다. 볼륨이 실측 "
+                          "쓰기 속도를 알려 주면 그것으로 채움 속도를 잽니다. 배정을 모르면 녹화 볼륨 전체를 함께 쓴다고 봅니다. 실측 전에는 녹화 "
+                          "프로파일의 설정 비트레이트를 씁니다. 이중 녹화 카메라는 두 노드에서 각각 계산합니다."));
   auto* content = new QWidget;
   auto* box = new QVBoxLayout(content);
   box->setContentsMargins(0, 0, 0, 0);
@@ -352,6 +356,7 @@ void StoragePage::loadCluster() {
     self->cluster_ = r.ok && r.body.is_object() ? r.body : json();
     self->fillNodes();
     self->fillKeys();
+    self->fillRetention();  // 녹화하는 노드(Active)의 볼륨으로 다시 센다
     self->refreshState();
   });
 }
@@ -587,8 +592,17 @@ void StoragePage::fillRetention() {
   }
   QList<RetentionInput> in;
   for (const QString& id : order_) in << RetentionInput{id, kbps_.value(id), days_.value(id)};
-  const double usable = volumes_known_ ? usableRecordBytes(volumes_) : 0;
-  const RetentionEstimate e = estimateRetention(in, usable);
+  // 카메라는 녹화 볼륨 하나에 고정된다 — 볼륨별로 계산해 꽉 찬 볼륨의 카메라만 ▲ 부족(PRD R2.6)
+  // 녹화는 Active 노드가 한다 — 이중화면 Active 노드의 볼륨만 센다(Standby · 보관 노드 볼륨을 더하지 않는다)
+  QString rec_node;
+  if (jstr(cluster_, "role") == QLatin1String("active")) rec_node = jstr(cluster_, "name").isEmpty() ? jstr(cluster_, "node") : jstr(cluster_, "name");
+  for (const json& peer : field(cluster_, "peers"))
+    if (rec_node.isEmpty() && jstr(peer, "role") == QLatin1String("active")) rec_node = jstr(peer, "name").isEmpty() ? jstr(peer, "node") : jstr(peer, "name");
+  QList<Volume> rec_volumes;
+  for (const Volume& v : volumes_)
+    if (rec_node.isEmpty() || v.node.isEmpty() || v.node == rec_node) rec_volumes << v;
+  const RetentionEstimate e = volumes_known_ ? estimateRetention(in, rec_volumes) : estimateRetention(in, 0.0);
+  const double usable = e.usable;
   int r = 1;
   for (int i = 0; i < order_.size(); ++i) {
     const QString& id = order_[i];
@@ -885,6 +899,10 @@ QDialog* StoragePage::askRemoveVolume(const QString& id) {
   confirm->setPlaceholderText(v.path);
   confirm->setFont(monoFont(m::kTextBody));
   col->addWidget(new ui::kit::FormRow(QStringLiteral("경로를 입력해 확인"), confirm, dlg, true));
+  auto* err = valueLabel(QStringLiteral("S13-01-remove-error"), dlg);
+  setLabelTone(err, QStringLiteral("bad"));
+  err->hide();
+  col->addWidget(err);
   auto* buttons = new QHBoxLayout;
   buttons->setSpacing(m::kSpaceMd);
   buttons->addWidget(new ui::HelpButton(QStringLiteral("볼륨 제거"), QStringLiteral("새 녹화는 남은 녹화 볼륨으로 옮겨 갑니다. 마지막 녹화 볼륨은 제거할 수 없습니다."),
@@ -913,22 +931,33 @@ QDialog* StoragePage::askRemoveVolume(const QString& id) {
   connect(reason, &QLineEdit::textChanged, dlg, check);
   connect(confirm, &QLineEdit::textChanged, dlg, check);
   check();
-  connect(ok, &QPushButton::clicked, dlg, &QDialog::accept);
   QPointer<StoragePage> self(this);
-  connect(dlg, &QDialog::accepted, this, [self, id, detach, reason] {
-    if (!self || self->switching()) return;
+  QPointer<PanelDialog> guard(dlg);
+  // closeDlg(제거) — 서버가 받아야 닫는다. 실패면 창 · 사유 · 경로 · 방식을 그대로 두고 다시 누르게(저장 실패: 변경 유지 + 다시 시도)
+  connect(ok, &QPushButton::clicked, dlg, [self, guard, id, detach, reason, ok, err, check] {
+    if (!self || !guard || self->switching()) return;
     const bool out = detach->isChecked();
     const json body = {{"reason", ss(reason->text().trimmed())}};
-    auto done = [self, out](net::ApiResult r) {
+    ok->setEnabled(false);
+    err->hide();
+    auto done = [self, guard, out, ok, err, check](net::ApiResult r) {
       if (!self) return;
       if (!r.ok) {
         const QString why = r.error.code == QLatin1String("no_target_volume") ? QStringLiteral("받을 녹화 볼륨이 없습니다") : failReason(r, kStorageManage);
-        self->setMessage(self->vol_msg_, QStringLiteral("✕ 제거 실패 · %1").arg(why), true);
-      } else {
-        self->setMessage(self->vol_msg_, out ? QStringLiteral("✓ 목록에서 뺐습니다 · 감사 기록") : QStringLiteral("✓ 쓰기 멈춤 · 열린 파일을 닫는 중 · 감사 기록"),
-                         false);
-        emit self->notice(out ? QStringLiteral("볼륨을 목록에서 뺐습니다") : QStringLiteral("볼륨 쓰기 멈춤"));
+        if (guard) {
+          err->setText(QStringLiteral("✕ 제거 실패 · %1 · 아무것도 바꾸지 않았습니다").arg(why));
+          err->show();
+          check();
+          guard->adjustSize();
+        } else {
+          self->setMessage(self->vol_msg_, QStringLiteral("✕ 제거 실패 · %1").arg(why), true);
+        }
+        return self->loadVolumes();
       }
+      if (guard) guard->accept();
+      self->setMessage(self->vol_msg_, out ? QStringLiteral("✓ 목록에서 뺐습니다 · 감사 기록") : QStringLiteral("✓ 쓰기 멈춤 · 열린 파일을 닫는 중 · 감사 기록"),
+                       false);
+      emit self->notice(out ? QStringLiteral("볼륨을 목록에서 뺐습니다") : QStringLiteral("볼륨 쓰기 멈춤"));
       self->loadVolumes();
     };
     if (out)

@@ -301,9 +301,11 @@ void StoragePage::fillKeys() {
   if (!keys_.is_object()) return;
   key_state_->showReady();
   QString active;
-  qint64 escrow = 1;
+  qint64 escrow = 1, kek_since = 0;
   for (const json& k : field(keys_, "kek"))
-    if (jstr(k, "state") == QLatin1String("active")) active = jstr(k, "id"), escrow = jint(k, "escrowed_us");
+    if (jstr(k, "state") == QLatin1String("active")) active = jstr(k, "id"), escrow = jint(k, "escrowed_us"), kek_since = jint(k, "created_us");
+  // 이 화면에서 KEK 를 바꿨으면(passApply) 서버가 새 KEK 를 알리기 전이라도 그 시각부터가 새 KEK 다
+  kek_since = std::max(kek_since, kek_changed_us_);
   key_kek_->setText(active.isEmpty() ? QStringLiteral("—") : active);
   // 두 노드 확인 — 서버가 kek_match 를 주면 그것, 피어가 꺼져 있으면 확인 불가, 단일이면 없음
   QString match, tone = QStringLiteral("ok");
@@ -321,6 +323,9 @@ void StoragePage::fillKeys() {
     if (tone == QLatin1String("ok")) tone = QStringLiteral("warn");
   }
   key_kek_state_->setText(match.isEmpty() ? QString() : QStringLiteral("· ") + match);
+  key_kek_state_->setToolTip(keys_.contains("kek_match") || field(cluster_, "peers").empty()
+                                 ? QString()
+                                 : QStringLiteral("두 노드 KEK 일치 확인은 서버가 kek_match 를 알려 줘야 보입니다(서버 계약 추가 필요)"));
   setLabelTone(key_kek_state_, tone);
   const json dek = field(keys_, "dek");
   if (!dek.is_object())
@@ -336,18 +341,24 @@ void StoragePage::fillKeys() {
                                         [](const json& a, const json& b) { return jint(a, "created_us") < jint(b, "created_us"); });
     const QString date = ui::kit::formatTime(jint(last, "created_us"), ui::kit::TimeFormat::Date);
     const qint64 age_days = (nowUs() - jint(last, "created_us")) / 86'400'000'000LL;
-    const bool tested = jint(last, "verified_us") > 0 || jstr(last, "name") == tested_backup_;
+    // 지금 KEK 보다 먼저 만든 백업은 옛 KEK 로 감싼 것 — 시험을 통과했어도 확인 상태가 아니다(와이어프레임 passApply:
+    // backedUp = false · tested = false)
+    const bool old_kek = kek_since > 0 && jint(last, "created_us") < kek_since;
+    const bool tested = !old_kek && (jint(last, "verified_us") > 0 || jstr(last, "name") == tested_backup_);
     if (tested) {
       key_backup_->setText(QStringLiteral("✓ %1 · 시험 복호화 통과").arg(date));
       setLabelTone(key_backup_, QStringLiteral("ok"));
     } else if (age_days > kBackupStaleDays) {
       key_backup_->setText(QStringLiteral("▲ %1 · %2일 지남").arg(date).arg(age_days));
       setLabelTone(key_backup_, QStringLiteral("warn"));
+    } else if (old_kek) {
+      key_backup_->setText(QStringLiteral("▲ %1 · 옛 KEK 백업 · 새로 만들기 필요").arg(date));
+      setLabelTone(key_backup_, QStringLiteral("warn"));
     } else {
       key_backup_->setText(QStringLiteral("▲ %1 만듦 · 시험 복호화 전").arg(date));
       setLabelTone(key_backup_, QStringLiteral("warn"));
     }
-    key_backup_->setProperty("backupState", tested ? QStringLiteral("tested") : QStringLiteral("untested"));
+    key_backup_->setProperty("backupState", tested ? QStringLiteral("tested") : old_kek ? QStringLiteral("old_kek") : QStringLiteral("untested"));
   } else {
     key_backup_->setText(QStringLiteral("▲ 백업 없음 · 키 백업을 만들어 별도 매체에 두세요"));
     key_backup_->setProperty("backupState", QStringLiteral("none"));
@@ -383,7 +394,7 @@ void StoragePage::fillShred() {
     l->setObjectName(QStringLiteral("S13-06-row-%1").arg(i++));
     l->setFont(monoFont(m::kTextSm));
     l->setWordWrap(true);
-    l->setProperty("shred", true);
+    l->setProperty("shred", early ? QStringLiteral("early") : QStringLiteral("retention"));
     if (early) setLabelTone(l, QStringLiteral("warn"));
     shred_rows_->addWidget(l);
     l->show();
@@ -559,6 +570,9 @@ QDialog* StoragePage::askChangeKek() {
     p2->setVisible(n == 2);
     p3->setVisible(n == 3);
     dlg->adjustSize();
+    // 2 · 3 단계에는 입력 칸이 없다 — 숨긴 칸의 초점이 닫기(✕)로 옮겨 가 초점 고리가 생기지 않게 창 자체가 초점을 갖는다
+    // (Tab 을 누르면 그 단계의 첫 버튼으로 간다)
+    if (n > 1) dlg->setFocus(Qt::OtherFocusReason);
   };
 
   // 노드 준비 확인 — GET /cluster/status. 단일 구성(404 · 405 · 501)이면 이 노드만.
@@ -621,6 +635,17 @@ QDialog* StoragePage::askChangeKek() {
         addNode(name, up ? QStringLiteral("✓ 준비됨") : QStringLiteral("✕ 응답 없음 · 꺼짐"), up ? QStringLiteral("ok") : QStringLiteral("bad"), i++);
       }
       setReady(false, all, QStringLiteral("두 노드가 모두 준비돼야 합니다."));
+      // recheckB — 다시 확인한 노드 상태는 화면 전체에도 반영한다(노드 고르기 · KEK 두 노드 줄 · 연결 안 됨 띠).
+      // 볼륨(노드의 offline 여부) · 키(kek_match)도 새로 읽는다.
+      if (r.body.is_object()) {
+        self->cluster_ = r.body;
+        self->fillNodes();
+        self->fillKeys();
+        self->fillRetention();
+        self->refreshState();
+        self->loadVolumes();
+        self->loadKeys();
+      }
     });
   };
 
@@ -656,6 +681,10 @@ QDialog* StoragePage::askChangeKek() {
       escrow->setText(need_escrow ? QStringLiteral("▲ 서버 콘솔에서 내보내기 필요 · nvr-server keys escrow-export") : QStringLiteral("✓ 끝"));
       setLabelTone(escrow, need_escrow ? QStringLiteral("warn") : QStringLiteral("ok"));
       setStep(3);
+      // passApply — 키 카드의 백업 줄도 확인 상태에서 빠진다(옛 KEK 로 감싼 백업 · backedUp = false · tested = false)
+      self->tested_backup_.clear();
+      self->kek_changed_us_ = nowUs();
+      self->fillKeys();
       emit self->notice(QStringLiteral("KEK 교체 적용됨"));
       self->loadKeys();
     });
@@ -749,15 +778,27 @@ QDialog* StoragePage::askBackup() {
     self->deps_.rest->post(kKeys + QStringLiteral("/backup"), {{"password", ss(password->text())}},
                            [self, guard, make, err, file, sha, p1, p2](net::ApiResult r) {
                              if (!self) return;
-                             self->loadKeys();
-                             if (!guard) return;
                              if (!r.ok) {
+                               self->loadKeys();
+                               if (!guard) return;
                                err->setText(QStringLiteral("✕ 백업 실패 · %1").arg(failReason(r, kSystemConfig)));
                                err->show();
                                make->setEnabled(true);
                                return;
                              }
                              const QString name = jstr(r.body, "name");
+                             // bkMake — 키 카드는 서버를 다시 읽기 전에도 새 백업으로("▲ 만듦 · 시험 복호화 전")
+                             if (self->keys_.is_object()) {
+                               json& list = self->keys_["backups"];
+                               if (!list.is_array()) list = json::array();
+                               const bool known = std::any_of(list.begin(), list.end(), [&](const json& b) { return jstr(b, "name") == name; });
+                               if (!known && !name.isEmpty())
+                                 list.push_back({{"name", ss(name)}, {"created_us", jint(r.body, "created_us") > 0 ? jint(r.body, "created_us") : nowUs()}});
+                             }
+                             self->kek_changed_us_ = 0;  // 새 KEK 로 만든 백업이다
+                             self->fillKeys();
+                             self->loadKeys();
+                             if (!guard) return;
                              guard->setProperty("backupName", name);
                              file->setText(name.isEmpty() ? QStringLiteral("—") : name);
                              const QString h = jstr(r.body, "sha256");
@@ -767,6 +808,7 @@ QDialog* StoragePage::askBackup() {
                              p2->show();
                              guard->setProperty("step", 2);
                              guard->adjustSize();
+                             guard->setFocus(Qt::OtherFocusReason);  // 2 단계엔 입력 칸이 없다 — 닫기(✕)에 초점 고리를 두지 않는다
                              emit self->notice(QStringLiteral("키 백업 만듦"));
                            });
   });

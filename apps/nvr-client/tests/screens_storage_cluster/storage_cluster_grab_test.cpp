@@ -9,6 +9,7 @@
 #include <QLineEdit>
 #include <QPainter>
 #include <QPushButton>
+#include <QToolButton>
 #include <gtest/gtest.h>
 
 #include "actions/action_registry.h"
@@ -59,12 +60,24 @@ class GrabTest : public ::testing::Test {
                              volume(5, "NODE-B", "D:\\rec", "record", 36 * TB, 25.6 * TB, "offline"),
                              volume(6, "NODE-B", "E:\\events", "event", 2 * TB, 0.60 * TB, "offline"),
                              volume(7, "archive-01", "H:\\archive", "event", 24 * TB, 9.8 * TB)});
-    vols[0]["write_bps"] = 31e6;
+    // 카메라 배정(PRD R2.6) · 실측 쓰기 속도 — D:\rec(정문 · 로비)은 34일을 담고, 꽉 찬 F:\rec2(주차)는 26일만 담는다
+    // (와이어프레임 ✓ 34일 · ▲ 26일 · ✓ 41일의 판정 모양). 쓰기 속도는 그 일수가 나오는 값이다(캔버스 "쓰기 31 MB/s" 는 예시).
+    vols[0]["raid"] = "RAID6 8×6TB";
+    vols[0]["cameras"] = json::array({"c1", "c3"});
+    vols[0]["write_bps"] = 36 * TB * 0.95 / 34 / 86400;
+    vols[1]["cameras"] = json::array({"c2"});
+    vols[1]["write_bps"] = 12 * TB * 0.95 / 26.4 / 86400;  // 26.4일 — 부족은 내림으로 "▲ 26일"
     vols[1]["pruning"] = true;
     vols[4]["state_us"] = todayAt(13, 10);
     vols[5]["state_us"] = todayAt(13, 10);
     vols[6]["queued"] = 37;
-    http_.route("GET", "/api/v1/storage/volumes", [vols](const auto&) { return Response::json(200, vols); });
+    // NODE-B 가 돌아오면(recheckB) 그 볼륨도 다시 보인다
+    http_.route("GET", "/api/v1/storage/volumes", [this, vols](const auto&) {
+      json v = vols;
+      if (peer_up_)
+        for (int i : {4, 5}) v[i]["state"] = "active";
+      return Response::json(200, v);
+    });
     http_.route("GET", "/api/v1/cameras", [](const auto&) {
       json cams = json::array();
       const std::pair<const char*, double> list[] = {{"정문 PTZ-01", 4100}, {"주차 BulletCam6", 6800}, {"로비 DomeCam1", 2200}};
@@ -94,15 +107,24 @@ class GrabTest : public ::testing::Test {
                                   {"load_pct", 9},
                                   {"selftest", {{"at_us", todayAt(9, 0)}, {"ok", true}, {"kind", "startup"}, {"tests", tests}}}});
     });
-    http_.route("GET", "/api/v1/keys", [](const auto&) {
-      return Response::json(200, {{"kwk_provider", "dpapi-machine"},
-                                  {"kek", json::array({{{"id", "kek-2026-10"}, {"state", "active"}, {"created_us", todayAt(9, 0, 23)}, {"escrowed_us", todayAt(9, 0, 23)}}})},
-                                  {"dek", {{"active", 1440}, {"shredded", 96}, {"today", 48}}},
-                                  {"backups", json::array({{{"name", "keys-A-0715.nkb"}, {"created_us", todayAt(10, 0, 100)}, {"expires_us", todayAt(10, 0, 65)}}})}});
+    backups_ = json::array({{{"name", "keys-A-0715.nkb"}, {"created_us", todayAt(10, 0, 100)}, {"expires_us", todayAt(10, 0, 65)}}});
+    // kek_match — 두 노드가 모두 살아 있을 때만 서버가 비교해 알린다(서버 계약 추가 필요 · 클라이언트가 기대하는 모양)
+    http_.route("GET", "/api/v1/keys", [this](const auto&) {
+      json k = {{"kwk_provider", "dpapi-machine"},
+                {"kek", json::array({{{"id", "kek-2026-10"}, {"state", "active"}, {"created_us", todayAt(9, 0, 23)}, {"escrowed_us", todayAt(9, 0, 23)}}})},
+                {"dek", {{"active", 1440}, {"shredded", 96}, {"today", 48}}},
+                {"backups", backups_}};
+      if (peer_up_) k["kek_match"] = true;
+      return Response::json(200, k);
     });
+    http_.route("PUT", "/api/v1/keys/kek", [](const auto&) {
+      return Response::json(200, {{"job", "j1"}, {"state", "escrow_required"}, {"done_rows", 1440}, {"total_rows", 1440}});
+    });
+    // 대상 날은 공통 규칙 "시각 표기"대로 YYYY-MM-DD
     http_.route("GET", "/api/v1/storage/shred-log", [](const auto&) {
-      return Response::json(200, json::array({{{"at_us", todayAt(0, 5)}, {"day", "09-22"}, {"cameras", 48}, {"files", 1152}, {"deks", 48}, {"reason", "retention"}},
-                                              {{"at_us", todayAt(0, 5, 1)}, {"day", "09-21"}, {"cameras", 48}, {"files", 1149}, {"deks", 48}, {"reason", "retention"}},
+      const QString d1 = QDate::currentDate().addDays(-31).toString(Qt::ISODate), d2 = QDate::currentDate().addDays(-32).toString(Qt::ISODate);
+      return Response::json(200, json::array({{{"at_us", todayAt(0, 5)}, {"day", d1.toStdString()}, {"cameras", 48}, {"files", 1152}, {"deks", 48}, {"reason", "retention"}},
+                                              {{"at_us", todayAt(0, 5, 1)}, {"day", d2.toStdString()}, {"cameras", 48}, {"files", 1149}, {"deks", 48}, {"reason", "retention"}},
                                               {{"at_us", todayAt(13, 40, 2)}, {"reason", "volume_full"}, {"camera_name", "주차 BulletCam6"}, {"hours", 2}}}));
     });
     status_ = {{"node", "A"},
@@ -137,9 +159,12 @@ class GrabTest : public ::testing::Test {
       s["peers"][0]["last_ok_us"] = peer_up_ ? nowUs() : nowUs() - 60'000'000;
       return Response::json(200, s);
     });
-    http_.route("POST", "/api/v1/keys/backup", [](const auto&) {
-      return Response::json(200, {{"name", "keys-A-20261023T140000.nkb"}, {"created_us", nowUs()}, {"expires_us", nowUs()},
-                                  {"sha256", "3f9a00112233445566778899aabbccddeeff00112233445566778899aabbc21e"}});
+    // bkMake — 만든 백업은 다음 GET /keys 에도 나온다(키 카드 "▲ 만듦 · 시험 복호화 전")
+    http_.route("POST", "/api/v1/keys/backup", [this](const auto&) {
+      json b = {{"name", "keys-A-20261023T140000.nkb"}, {"created_us", nowUs()}, {"expires_us", nowUs()}};
+      backups_.push_back(b);
+      b["sha256"] = "3f9a00112233445566778899aabbccddeeff00112233445566778899aabbc21e";
+      return Response::json(200, b);
     });
     rest_.setBaseUrl(http_.url());
     // 이 PC 연결(S14-08) — 두 노드를 알리는 로그인. NODE-B 주소는 전환 때만 쓰므로 닿지 않는 이름(.invalid)이다.
@@ -182,7 +207,7 @@ class GrabTest : public ::testing::Test {
 
   FakeHttpServer http_;
   net::RestClient rest_;
-  json status_;
+  json status_, backups_;
   bool peer_up_ = true;
   net::SessionManager session_;
   ui::MainWindow window_;
@@ -207,6 +232,15 @@ TEST_F(GrabTest, Storage) {
                         kWait));
   ASSERT_TRUE(waitUntil([&] { return p->findChild<QWidget*>(QStringLiteral("S13-01-vol-4")) && p->findChild<QWidget*>(QStringLiteral("S13-06-row-2")); }, kWait));
   ASSERT_TRUE(waitUntil([&] { return p->findChild<QWidget*>(QStringLiteral("S13-01-vol-4"))->isVisible(); }, kWait));
+  // 그림에 보일 판정 — 볼륨별 보존 예측(✓ · ▲ 부족 · ✓) · 용량 선삭제 줄은 evt
+  auto estimate = [&](const char* id) { return p->findChild<QLabel*>(QStringLiteral("S13-02-est-%1").arg(QLatin1String(id)))->property("estimate").toString(); };
+  EXPECT_EQ(estimate("c1"), QStringLiteral("ok"));
+  EXPECT_EQ(estimate("c2"), QStringLiteral("short"));
+  EXPECT_EQ(estimate("c3"), QStringLiteral("ok"));
+  EXPECT_EQ(p->findChild<QLabel*>(QStringLiteral("S13-01-role-1"))->text(), QStringLiteral("녹화 · RAID6 8×6TB"));
+  auto* early = p->findChild<QLabel*>(QStringLiteral("S13-06-row-2"));
+  early->ensurePolished();
+  EXPECT_EQ(early->palette().color(QPalette::WindowText), ui::ThemeManager::instance().color(u"evt"));
   save(QStringLiteral("s13-storage"), nullptr, p->findChild<QWidget*>(QStringLiteral("S13-06-row-2")));
 
   // 볼륨 제거(v.remove — G:\spare)
@@ -232,12 +266,38 @@ TEST_F(GrabTest, Storage) {
   bk->findChild<QLineEdit*>(QStringLiteral("S13-05-backup-password"))->setText(QStringLiteral("pw"));
   bk->findChild<QPushButton*>(QStringLiteral("S13-05-backup-make"))->click();
   ASSERT_TRUE(waitUntil([&] { return bk->property("step").toInt() == 2; }, kWait));
+  // bkMake — 키 카드 백업 줄도 새 백업으로
+  auto* backup_line = p->findChild<QLabel*>(QStringLiteral("S13-05-backup"));
+  ASSERT_TRUE(waitUntil([&] { return backup_line->text().endsWith(QStringLiteral("만듦 · 시험 복호화 전")); }, kWait));
   save(QStringLiteral("s13-backup-2"), bk, bk->findChild<QWidget*>(QStringLiteral("S13-05-backup-test")));
   bk->reject();
 
   // 노드 B 고름(n.pick) — 연결 안 됨 띠 · 흐림
   p->setNode(QStringLiteral("NODE-B"));
   save(QStringLiteral("s13-node-b"), nullptr, p->findChild<QWidget*>(QStringLiteral("S13-01-vol-6")));
+  p->setNode(QStringLiteral("NODE-A"));
+
+  // recheckB — NODE-B 가 돌아오면 대화 상자 · 화면 전체(노드 고르기 · KEK 두 노드 일치)가 함께 바뀐다
+  QDialog* pass2 = p->askChangeKek();
+  ASSERT_NE(pass2, nullptr);
+  pass2->findChild<QLineEdit*>(QStringLiteral("S13-05-pass-reason"))->setText(QStringLiteral("정기 교체"));
+  pass2->findChild<QLineEdit*>(QStringLiteral("S13-05-pass-password"))->setText(QStringLiteral("pw"));
+  pass2->findChild<QPushButton*>(QStringLiteral("S13-05-pass-next"))->click();
+  ASSERT_TRUE(waitUntil([&] { return pass2->findChild<QWidget*>(QStringLiteral("S13-05-pass-fail"))->isVisible(); }, kWait));
+  peer_up_ = true;
+  pass2->findChild<QPushButton*>(QStringLiteral("S13-05-pass-recheck"))->click();
+  ASSERT_TRUE(waitUntil([&] { return pass2->findChild<QWidget*>(QStringLiteral("S13-05-pass-apply"))->isVisible(); }, kWait));
+  auto label = [&](const char* name) { return p->findChild<QLabel*>(QString::fromLatin1(name))->text(); };
+  ASSERT_TRUE(waitUntil([&] { return label("S13-05-kek-state").contains(QStringLiteral("✓ 두 노드 일치")); }, kWait));
+  ASSERT_TRUE(waitUntil([&] { return p->findChild<QToolButton*>(QStringLiteral("S13-node-1"))->text() == QStringLiteral("NODE-B ● Standby"); }, kWait));
+  // 돌아온 NODE-B(Standby)의 볼륨은 보존 예측의 보유 용량에 더하지 않는다(녹화는 Active 가 한다)
+  EXPECT_TRUE(label("S13-02-total").contains(QStringLiteral("보유 45.60 TB"))) << label("S13-02-total").toStdString();
+  save(QStringLiteral("s13-pass-recheck"), pass2, pass2->findChild<QWidget*>(QStringLiteral("S13-05-pass-ready")));
+  // passApply — 3 적용(백업 새로 만들기 필요)
+  pass2->findChild<QPushButton*>(QStringLiteral("S13-05-pass-apply"))->click();
+  ASSERT_TRUE(waitUntil([&] { return pass2->property("step").toInt() == 3; }, kWait));
+  save(QStringLiteral("s13-pass-3"), pass2, pass2->findChild<QWidget*>(QStringLiteral("S13-05-pass-done")));
+  pass2->reject();
 }
 
 TEST_F(GrabTest, Cluster) {

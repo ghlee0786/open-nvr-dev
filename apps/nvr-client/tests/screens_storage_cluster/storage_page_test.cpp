@@ -61,7 +61,10 @@ class StoragePageTest : public ::testing::Test {
     });
     // drain · DELETE — /api/v1/storage/volumes/<id>[/drain]
     for (const char* method : {"POST", "DELETE"})
-      http_.route(method, "/api/v1/storage/volumes/", [](const auto&) { return Response::json(202, {{"state", "draining"}, {"open_files", 2}}); }, true);
+      http_.route(method, "/api/v1/storage/volumes/", [this](const auto&) {
+        if (remove_status_ != 202) return Response::error(remove_status_, QStringLiteral("no_target_volume"), QStringLiteral("받을 볼륨 없음"));
+        return Response::json(202, {{"state", "draining"}, {"open_files", 2}});
+      }, true);
     http_.route("GET", "/api/v1/cameras", [](const auto&) {
       return Response::json(200, json::array({{{"id", "a"},
                                                {"name", "정문 PTZ-01"},
@@ -98,10 +101,12 @@ class StoragePageTest : public ::testing::Test {
     http_.route("POST", "/api/v1/system/crypto/reinit", [](const auto&) { return Response::json(200, {{"state", "APPROVED"}, {"recording_resumed", true}}); });
     http_.route("GET", "/api/v1/keys", [this](const auto&) {
       if (keys_status_ != 200) return Response::error(keys_status_, QStringLiteral("x"), QStringLiteral("x"));
-      return Response::json(200, {{"kwk_provider", "dpapi-machine"},
-                                  {"kek", json::array({{{"id", "kek-2026-10"}, {"state", "active"}, {"created_us", 1'700'000'000'000'000}, {"escrowed_us", 0}}})},
-                                  {"dek", {{"active", 1440}, {"shredded", 48}}},
-                                  {"backups", backups_}});
+      json k = {{"kwk_provider", "dpapi-machine"},
+                {"kek", json::array({{{"id", "kek-2026-10"}, {"state", "active"}, {"created_us", 1'700'000'000'000'000}, {"escrowed_us", 0}}})},
+                {"dek", {{"active", 1440}, {"shredded", 48}}},
+                {"backups", backups_}};
+      if (kek_match_ && peer_up_) k["kek_match"] = true;  // 서버 계약 추가 필요 — 두 노드가 살아 있을 때만 비교한다
+      return Response::json(200, k);
     });
     http_.route("PUT", "/api/v1/keys/kek", [this](const auto&) {
       if (kek_status_ != 200) return Response::error(kek_status_, QStringLiteral("internal"), QStringLiteral("노드 B 준비 실패"));
@@ -159,8 +164,8 @@ class StoragePageTest : public ::testing::Test {
   net::RestClient rest_;
   json volumes_, backups_ = json::array();
   int volumes_status_ = 200, add_status_ = 200, targets_status_ = 200, keys_status_ = 200, kek_status_ = 200, verify_status_ = 200,
-      shred_status_ = 200, cluster_status_ = 200;
-  bool peer_up_ = true;
+      shred_status_ = 200, cluster_status_ = 200, remove_status_ = 202;
+  bool peer_up_ = true, kek_match_ = false;
   QString crypto_state_ = QStringLiteral("APPROVED");
 };
 
@@ -217,6 +222,35 @@ TEST_F(StoragePageTest, LoadsAllSectionsLikeWireframe) {
   EXPECT_TRUE(text(p.get(), QStringLiteral("S13-06-row-0")).endsWith(QStringLiteral(" · 09-22 · 48대 · 1,152 파일 · DEK 48")));
   EXPECT_TRUE(text(p.get(), QStringLiteral("S13-06-row-1")).startsWith(QStringLiteral("▲ ")));
   EXPECT_TRUE(text(p.get(), QStringLiteral("S13-06-row-1")).endsWith(QStringLiteral(" · 용량 선삭제 · 주차 BulletCam6 · 2시간")));
+  // 용량 선삭제 줄은 기호만이 아니라 줄 전체가 evt(와이어프레임), 보존 파기 줄은 tx2 — 실제로 칠해진 글자색을 본다
+  auto* early = find<QLabel>(p.get(), QStringLiteral("S13-06-row-1"));
+  auto* normal = find<QLabel>(p.get(), QStringLiteral("S13-06-row-0"));
+  EXPECT_EQ(early->property("shred").toString(), QStringLiteral("early"));
+  EXPECT_EQ(early->property("tone").toString(), QStringLiteral("warn"));
+  early->ensurePolished();
+  normal->ensurePolished();
+  auto& tm = ui::ThemeManager::instance();
+  EXPECT_EQ(early->palette().color(QPalette::WindowText), tm.color(u"evt"));
+  EXPECT_EQ(normal->palette().color(QPalette::WindowText), tm.color(u"tx2"));
+}
+
+TEST_F(StoragePageTest, RetentionEstimateIsPerVolumeSoOneCameraCanBeShort) {
+  // 카메라는 녹화 볼륨 하나에 고정된다(PRD R2.6) — 꽉 찬 볼륨의 카메라만 ▲ 부족, 다른 볼륨의 카메라는 ✓(와이어프레임 ✓ · ▲ · ✓)
+  volumes_ = json::array({{{"id", 1}, {"path", "D:\\rec"}, {"role", "record"}, {"state", "active"}, {"capacity_bytes", 4e12}, {"used_bytes", 2e12},
+                           {"max_use_pct", 95}, {"cameras", json::array({"a"})}, {"raid", "RAID6 8×6TB"}},
+                          {{"id", 4}, {"path", "F:\\rec2"}, {"role", "record"}, {"state", "active"}, {"capacity_bytes", 1e12}, {"used_bytes", 0.9e12},
+                           {"max_use_pct", 95}, {"cameras", json::array({"b"})}, {"pruning", true}}});
+  auto p = page();
+  ASSERT_TRUE(waitUntil([&] { return text(p.get(), QStringLiteral("S13-02-avg-b")) == QStringLiteral("4.0 Mbps"); }, kWait));
+  ASSERT_TRUE(waitUntil([&] { return text(p.get(), QStringLiteral("S13-02-avg-a")) == QStringLiteral("8.0 Mbps"); }, kWait));
+  // a: 8 Mbps × 30일 = 2.59 TB ≤ 3.8 TB → ✓ 44일 · b: 4 Mbps × 30일 = 1.30 TB > 0.95 TB → ▲ 21일
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S13-02-est-a"))->property("estimate").toString(), QStringLiteral("ok"));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S13-02-est-a")), QStringLiteral("✓ 44일"));
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S13-02-est-b"))->property("estimate").toString(), QStringLiteral("short"));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S13-02-est-b")), QStringLiteral("▲ 21일 · 부족"));
+  EXPECT_TRUE(find<QLabel>(p.get(), QStringLiteral("S13-02-total"))->property("shortfall").toBool());
+  // RAID 설명을 주면 역할 줄에 쓴다
+  EXPECT_EQ(text(p.get(), QStringLiteral("S13-01-role-1")), QStringLiteral("녹화 · RAID6 8×6TB"));
 }
 
 TEST_F(StoragePageTest, NodePickSwitchesVolumesAndShowsDownBand) {
@@ -404,7 +438,9 @@ TEST_F(StoragePageTest, KekChangeThreeStepsThenBackup) {
 TEST_F(StoragePageTest, KekChangeWaitsForBothNodesAndRecheck) {
   // 핸들러 10(recheckB) · 9 · 11(2 단계 취소) · 6(✕) · 7(1 단계 취소) · 13(3 닫기)
   peer_up_ = false;
+  kek_match_ = true;
   auto p = page();
+  ASSERT_TRUE(waitUntil([&] { return text(p.get(), QStringLiteral("S13-05-kek-state")).contains(QStringLiteral("▲ NODE-B 확인 불가")); }, kWait));
   QPointer<QDialog> d1 = p->askChangeKek();
   ASSERT_TRUE(d1);
   find<QPushButton>(d1, QStringLiteral("S13-05-pass-cancel-1"))->click();
@@ -424,11 +460,16 @@ TEST_F(StoragePageTest, KekChangeWaitsForBothNodesAndRecheck) {
   EXPECT_FALSE(shown(dlg, QStringLiteral("S13-05-pass-apply")));
   EXPECT_TRUE(shown(dlg, QStringLiteral("S13-05-pass-recheck")));
   EXPECT_TRUE(http_.requests("PUT", QStringLiteral("/api/v1/keys/kek")).isEmpty());  // 아무것도 바꾸지 않았다
+  // 2 단계엔 입력 칸이 없다 — 숨긴 칸의 초점이 닫기(✕)로 가지 않고 창이 갖는다(초점 고리 없음)
+  EXPECT_EQ(dlg->focusWidget(), dlg.data());
   // B 가 돌아오면 다시 확인 → 적용 가능
   peer_up_ = true;
   find<QPushButton>(dlg, QStringLiteral("S13-05-pass-recheck"))->click();
   ASSERT_TRUE(waitUntil([&] { return shown(dlg, QStringLiteral("S13-05-pass-apply")); }, kWait));
   EXPECT_FALSE(shown(dlg, QStringLiteral("S13-05-pass-fail")));
+  // recheckB 는 화면 전체의 nodeBUp 이다 — 키 카드의 두 노드 줄도 바뀐다(대화 상자를 닫기 전에)
+  ASSERT_TRUE(waitUntil([&] { return text(p.get(), QStringLiteral("S13-05-kek-state")).contains(QStringLiteral("✓ 두 노드 일치")); }, kWait));
+  EXPECT_FALSE(text(p.get(), QStringLiteral("S13-05-kek-state")).contains(QStringLiteral("확인 불가")));
   // 적용 실패 — 단계 · 입력 유지 + 다시 누를 수 있다(저장 실패 상태)
   kek_status_ = 500;
   find<QPushButton>(dlg, QStringLiteral("S13-05-pass-apply"))->click();
@@ -451,6 +492,99 @@ TEST_F(StoragePageTest, KekChangeWaitsForBothNodesAndRecheck) {
   find<QPushButton>(d2, QStringLiteral("S13-05-pass-cancel-2"))->click();
   ASSERT_TRUE(waitUntil([&] { return d2.isNull(); }, kWait));
   EXPECT_EQ(http_.requests("PUT", QStringLiteral("/api/v1/keys/kek")).size(), 2);
+}
+
+TEST_F(StoragePageTest, RecheckUpdatesNodePickAndDownBand) {
+  // recheckB(nodeBUp = true) — 노드 고르기 "NODE-B ● Standby" · 연결 안 됨 띠가 걷힘 · KEK "✓ 두 노드 일치"
+  auto nodes = [this](bool b_up) {
+    volumes_ = json::array({{{"id", 1}, {"node", "NODE-A"}, {"path", "D:\\rec"}, {"role", "record"}, {"capacity_bytes", 36e12}, {"used_bytes", 25.9e12}},
+                            {{"id", 5}, {"node", "NODE-B"}, {"path", "D:\\rec"}, {"role", "record"}, {"state", b_up ? "active" : "offline"},
+                             {"capacity_bytes", 36e12}, {"used_bytes", 25.6e12}, {"state_us", 1'761'000'000'000'000}}});
+  };
+  nodes(false);
+  peer_up_ = false;
+  kek_match_ = true;
+  auto p = page();
+  ASSERT_TRUE(waitUntil([&] { return find<QToolButton>(p.get(), QStringLiteral("S13-node-1"))->text() == QStringLiteral("NODE-B ○ 꺼짐"); }, kWait));
+  p->setNode(QStringLiteral("NODE-B"));
+  ASSERT_TRUE(find<QWidget>(p.get(), QStringLiteral("S13-nodeband"))->isVisible());
+  QPointer<QDialog> dlg = p->askChangeKek();
+  ASSERT_TRUE(dlg);
+  find<QLineEdit>(dlg, QStringLiteral("S13-05-pass-reason"))->setText(QStringLiteral("정기 교체"));
+  find<QLineEdit>(dlg, QStringLiteral("S13-05-pass-password"))->setText(QStringLiteral("pw"));
+  find<QPushButton>(dlg, QStringLiteral("S13-05-pass-next"))->click();
+  ASSERT_TRUE(waitUntil([&] { return shown(dlg, QStringLiteral("S13-05-pass-fail")); }, kWait));
+  nodes(true);
+  peer_up_ = true;
+  find<QPushButton>(dlg, QStringLiteral("S13-05-pass-recheck"))->click();
+  ASSERT_TRUE(waitUntil([&] { return shown(dlg, QStringLiteral("S13-05-pass-apply")); }, kWait));
+  // 대화 상자를 닫지 않아도 화면 뒤가 바뀐다
+  ASSERT_TRUE(waitUntil([&] { return find<QToolButton>(p.get(), QStringLiteral("S13-node-1"))->text() == QStringLiteral("NODE-B ● Standby"); }, kWait));
+  ASSERT_TRUE(waitUntil([&] { return !find<QWidget>(p.get(), QStringLiteral("S13-nodeband"))->isVisible(); }, kWait));
+  EXPECT_FALSE(p->nodeDown());
+  EXPECT_EQ(p->node(), QStringLiteral("NODE-B"));  // 고른 노드는 그대로
+  ASSERT_TRUE(waitUntil([&] { return text(p.get(), QStringLiteral("S13-05-kek-state")).contains(QStringLiteral("✓ 두 노드 일치")); }, kWait));
+  EXPECT_TRUE(dlg->isVisible());
+  dlg->reject();
+}
+
+TEST_F(StoragePageTest, KekChangeTakesKeyCardBackupOutOfTested) {
+  // passApply: backedUp = false · tested = false — 옛 KEK 로 만든 백업은 시험을 통과했어도 확인 상태가 아니다
+  backups_ = json::array({{{"name", "keys-A-old.nkb"}, {"created_us", nowUs() - 86'400'000'000LL}, {"verified_us", nowUs() - 3'600'000'000LL}}});
+  auto p = page();
+  auto* line = find<QLabel>(p.get(), QStringLiteral("S13-05-backup"));
+  ASSERT_TRUE(waitUntil([&] { return line->property("backupState").toString() == QStringLiteral("tested"); }, kWait));
+  EXPECT_TRUE(line->text().endsWith(QStringLiteral("시험 복호화 통과")));
+  QPointer<QDialog> dlg = p->askChangeKek();
+  ASSERT_TRUE(dlg);
+  find<QLineEdit>(dlg, QStringLiteral("S13-05-pass-reason"))->setText(QStringLiteral("정기 교체"));
+  find<QLineEdit>(dlg, QStringLiteral("S13-05-pass-password"))->setText(QStringLiteral("pw"));
+  find<QPushButton>(dlg, QStringLiteral("S13-05-pass-next"))->click();
+  ASSERT_TRUE(waitUntil([&] { return shown(dlg, QStringLiteral("S13-05-pass-apply")); }, kWait));
+  find<QPushButton>(dlg, QStringLiteral("S13-05-pass-apply"))->click();
+  ASSERT_TRUE(waitUntil([&] { return dlg->property("step").toInt() == 3; }, kWait));
+  // 대화 상자 안("▲ 새로 만들기 필요")과 함께 키 카드도 확인 상태에서 빠진다(서버의 verified_us 가 남아 있어도)
+  EXPECT_EQ(line->property("backupState").toString(), QStringLiteral("old_kek"));
+  EXPECT_TRUE(line->text().startsWith(QStringLiteral("▲ ")));
+  EXPECT_TRUE(line->text().endsWith(QStringLiteral("옛 KEK 백업 · 새로 만들기 필요")));
+  // 3 의 [키 백업] → 새 백업을 만들면 "▲ 만듦 · 시험 복호화 전"
+  find<QPushButton>(dlg, QStringLiteral("S13-05-pass-backup"))->click();
+  QPointer<QDialog> bk = p->findChild<QDialog*>(QStringLiteral("S13-05-backup-dialog"));
+  ASSERT_TRUE(bk);
+  find<QLineEdit>(bk, QStringLiteral("S13-05-backup-password"))->setText(QStringLiteral("pw"));
+  find<QPushButton>(bk, QStringLiteral("S13-05-backup-make"))->click();
+  ASSERT_TRUE(waitUntil([&] { return bk->property("step").toInt() == 2; }, kWait));
+  EXPECT_EQ(line->property("backupState").toString(), QStringLiteral("untested"));
+  EXPECT_TRUE(line->text().endsWith(QStringLiteral("만듦 · 시험 복호화 전")));
+  // 2 단계엔 입력 칸이 없다 — 닫기(✕)에 초점이 가지 않는다
+  EXPECT_EQ(bk->focusWidget(), bk.data());
+  bk->reject();
+}
+
+TEST_F(StoragePageTest, RemoveVolumeFailureKeepsDialogAndInput) {
+  // 저장 실패 — 창을 닫지 않고 사유 · 경로 · 방식을 그대로 두고 다시 누른다
+  remove_status_ = 409;
+  auto p = page();
+  QPointer<QDialog> dlg = p->askRemoveVolume(QStringLiteral("3"));
+  ASSERT_TRUE(dlg);
+  find<QLineEdit>(dlg, QStringLiteral("S13-01-remove-reason"))->setText(QStringLiteral("디스크 교체"));
+  find<QLineEdit>(dlg, QStringLiteral("S13-01-remove-path"))->setText(QStringLiteral("F:\\spare"));
+  find<QRadioButton>(dlg, QStringLiteral("S13-01-mode-detach"))->setChecked(true);
+  auto* ok = find<QPushButton>(dlg, QStringLiteral("S13-01-remove-ok"));
+  ok->click();
+  ASSERT_TRUE(waitUntil([&] { return dlg && shown(dlg, QStringLiteral("S13-01-remove-error")); }, kWait));
+  EXPECT_TRUE(text(dlg, QStringLiteral("S13-01-remove-error")).startsWith(QStringLiteral("✕ 제거 실패 · 받을 녹화 볼륨이 없습니다")));
+  EXPECT_TRUE(dlg->isVisible());
+  EXPECT_EQ(find<QLineEdit>(dlg, QStringLiteral("S13-01-remove-reason"))->text(), QStringLiteral("디스크 교체"));
+  EXPECT_EQ(find<QLineEdit>(dlg, QStringLiteral("S13-01-remove-path"))->text(), QStringLiteral("F:\\spare"));
+  EXPECT_TRUE(find<QRadioButton>(dlg, QStringLiteral("S13-01-mode-detach"))->isChecked());
+  EXPECT_TRUE(ok->isEnabled());  // 다시 시도
+  remove_status_ = 202;
+  ok->click();
+  ASSERT_TRUE(waitUntil([&] { return dlg.isNull(); }, kWait));
+  EXPECT_EQ(http_.requests("DELETE", QStringLiteral("/api/v1/storage/volumes/3")).size(), 2);
+  ASSERT_TRUE(waitUntil([&] { return shown(p.get(), QStringLiteral("S13-01-msg")); }, kWait));
+  EXPECT_TRUE(text(p.get(), QStringLiteral("S13-01-msg")).startsWith(QStringLiteral("✓ 목록에서 뺐습니다")));
 }
 
 TEST_F(StoragePageTest, KekChangeOnSingleNodeNeedsOnlyThisNode) {

@@ -26,6 +26,9 @@ struct Volume {
   bool pruning = false;
   double write_bps = 0;
   qint64 queued = -1;
+  // 있을 때만(서버 계약에 추가 필요): 배정된 카메라 id(PRD R2.6 "카메라 해시로 고정") · RAID 설명("RAID6 8×6TB")
+  QStringList cameras;
+  QString raid;
 };
 
 Volume volumeFromJson(const nlohmann::json& j);
@@ -41,7 +44,7 @@ struct VolumeStatus {
   QString text, tone;
 };
 VolumeStatus volumeStatus(const Volume& v);
-// "녹화 · 36 TB" — 역할 + 용량
+// "녹화 · RAID6 8×6TB"(서버가 RAID 설명을 주면) · "녹화 · 36 TB" — 역할 + 구성 또는 용량
 QString volumeRoleLine(const Volume& v);
 // "25.9 / 36 TB · 72%" — 용량 단위로 맞춘다. 용량을 모르면 "용량 모름", 대기 핫 스페어(0 사용)는 "대기"
 QString volumeUsageText(const Volume& v);
@@ -60,7 +63,13 @@ QString formatBytes(double bytes);
 double bytesPerDay(double kbps);
 
 // 보존 예측 — 카메라마다 평균 비트레이트 · 설정 일수. 쓸 수 있는 용량 = active 녹화 볼륨 용량 × max_use_pct.
-// 모든 카메라가 같은 비율로 용량을 나눠 쓴다고 보고(오래된 것부터 지우므로) 예상 일수 = 설정 × 쓸 수 있는 용량 / 필요량.
+// 카메라는 녹화 볼륨 하나에 고정된다(PRD R2.6) — 볼륨이 꽉 차면 그 볼륨 안에서 오래된 것부터 지우므로 같은 볼륨의 카메라는
+// 같은 비율로 나눠 쓴다. 볼륨마다: 예상 일수 = 설정 × 볼륨의 쓸 수 있는 용량 / 그 볼륨 필요량. 그래서 꽉 찬 볼륨의 카메라만
+// ▲ 부족이 되고 다른 볼륨의 카메라는 ✓ 이다(와이어프레임 ✓ 34일 · ▲ 26일 · ✓ 41일).
+// 필요량은 그 볼륨 카메라의 비트레이트 합이고, 볼륨이 실측 쓰기 속도(write_bps)를 주면 그것이 더 클 때 그것으로 키운다
+// (목록에 없는 카메라 · 이벤트 앞뒤 녹화까지 담긴 실제 채움 속도).
+// 배정을 모르는 카메라(어느 볼륨의 cameras 에도 없음)는 배정 목록이 없는 녹화 볼륨들을 함께 쓴다고 본다 — 아무 볼륨도 배정을
+// 주지 않으면 녹화 볼륨 전체가 한 덩어리다.
 struct RetentionInput {
   QString camera;
   double kbps = 0;
@@ -74,7 +83,13 @@ struct RetentionEstimate {
   bool shortfall = false;
 };
 double usableRecordBytes(const QList<Volume>& all);
+// 녹화 볼륨 전체를 한 덩어리로(배정 · 실측 쓰기 속도를 모를 때)
 RetentionEstimate estimateRetention(const QList<RetentionInput>& cams, double usable);
+// 볼륨별(배정 · 실측 쓰기 속도가 있으면 쓴다). 녹화 볼륨이 없으면 usable = 0.
+RetentionEstimate estimateRetention(const QList<RetentionInput>& cams, const QList<Volume>& volumes);
+
+// S14-08 연결 글 — "NODE-A · TLS"(https) · "NODE-A · 평문(개발)"(http). 노드를 모르면 주소의 호스트.
+QString sessionLinkText(const QString& node, const QString& url);
 
 // ---------------------------------------------------------------- 이중화
 

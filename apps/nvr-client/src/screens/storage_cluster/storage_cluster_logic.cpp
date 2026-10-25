@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <utility>
 
+#include <QHash>
 #include <QLocale>
+#include <QUrl>
 
 #include "common/json_util.h"
 
@@ -42,6 +44,12 @@ Volume volumeFromJson(const json& j) {
   v.pruning = j.is_object() && j.contains("pruning") && j.at("pruning").is_boolean() && j.at("pruning").get<bool>();
   v.write_bps = jnum(j, "write_bps");
   v.queued = jint(j, "queued", -1);
+  if (j.is_object() && j.contains("cameras") && j.at("cameras").is_array())
+    for (const json& c : j.at("cameras")) {
+      if (c.is_string()) v.cameras << qs(c.get<std::string>());
+      else if (c.is_number_integer()) v.cameras << QString::number(c.get<qint64>());
+    }
+  v.raid = jstr(j, "raid");
   return v;
 }
 
@@ -109,6 +117,7 @@ VolumeStatus volumeStatus(const Volume& v) {
 }
 
 QString volumeRoleLine(const Volume& v) {
+  if (!v.raid.isEmpty()) return QStringLiteral("%1 · %2").arg(volumeRoleName(v.role), v.raid);
   if (v.capacity_bytes <= 0) return volumeRoleName(v.role);
   const auto [div, unit] = unitFor(v.capacity_bytes);
   return QStringLiteral("%1 · %2 %3").arg(volumeRoleName(v.role), compact(v.capacity_bytes / div), unit);
@@ -185,6 +194,70 @@ RetentionEstimate estimateRetention(const QList<RetentionInput>& cams, double us
   const double ratio = usable > 0 && e.need > 0 ? usable / e.need : 1.0;
   for (const RetentionInput& c : cams) e.est_days << (c.kbps > 0 ? c.days * ratio : -1.0);
   return e;
+}
+
+RetentionEstimate estimateRetention(const QList<RetentionInput>& cams, const QList<Volume>& volumes) {
+  // 녹화 볼륨 묶음 — 배정 목록이 있는 볼륨은 저마다 하나, 없는 볼륨은 모두 함께(pool)
+  struct Group {
+    double usable = 0, write_day = 0;
+    QList<int> members;
+  };
+  QList<Group> groups;
+  Group pool;
+  QHash<QString, int> owner;
+  for (const Volume& v : volumes) {
+    if (v.role != QLatin1String("record") || v.state != QLatin1String("active")) continue;
+    const double usable = v.capacity_bytes * v.max_use_pct / 100.0;
+    const double write_day = std::max(0.0, v.write_bps) * 86400.0;
+    if (v.cameras.isEmpty()) {
+      pool.usable += usable;
+      pool.write_day += write_day;
+      continue;
+    }
+    for (const QString& c : v.cameras)
+      if (!owner.contains(c)) owner.insert(c, static_cast<int>(groups.size()));
+    groups << Group{usable, write_day, {}};
+  }
+  for (int i = 0; i < cams.size(); ++i) {
+    const auto it = owner.constFind(cams[i].camera);
+    if (it != owner.cend()) groups[*it].members << i;
+    else pool.members << i;
+  }
+  RetentionEstimate e;
+  e.usable = usableRecordBytes(volumes);
+  // 배정을 모르는 카메라가 있는데 배정 목록 없는 녹화 볼륨이 없으면 — 녹화 용량 전체를 함께 쓴다고 본다(어림)
+  if (!pool.members.isEmpty() && pool.usable <= 0 && !groups.isEmpty()) {
+    pool.usable = e.usable;
+    pool.write_day = 0;
+  }
+  groups << pool;
+  for (int i = 0; i < cams.size(); ++i) e.est_days << -1.0;
+  for (const Group& g : groups) {
+    if (g.members.isEmpty()) continue;
+    double day_sum = 0, need = 0;
+    for (int i : g.members) {
+      const double d = bytesPerDay(cams[i].kbps);
+      day_sum += d;
+      need += d * cams[i].days;
+    }
+    // 볼륨의 실측 쓰기 속도가 카메라 비트레이트 합보다 크면 그것이 실제 채움 속도다
+    if (g.write_day > day_sum) {
+      if (day_sum > 0) need *= g.write_day / day_sum;
+      day_sum = g.write_day;
+    }
+    e.per_day += day_sum;
+    e.need += need;
+    if (g.usable > 0 && need > g.usable) e.shortfall = true;
+    const double ratio = g.usable > 0 && need > 0 ? g.usable / need : 1.0;
+    for (int i : g.members) e.est_days[i] = cams[i].kbps > 0 ? cams[i].days * ratio : -1.0;
+  }
+  return e;
+}
+
+QString sessionLinkText(const QString& node, const QString& url) {
+  const QUrl u(url);
+  const bool tls = u.scheme() == QLatin1String("https");
+  return QStringLiteral("%1 · %2").arg(node.isEmpty() ? u.host() : node, tls ? QStringLiteral("TLS") : QStringLiteral("평문(개발)"));
 }
 
 // ---------------------------------------------------------------- 이중화

@@ -47,6 +47,7 @@ namespace {
 
 const QString kStatus = QStringLiteral("/api/v1/cluster/status");
 const QString kSwitchover = QStringLiteral("/api/v1/cluster/switchover");
+const QString kMaintenance = QStringLiteral("/api/v1/cluster/maintenance");  // 서버 계약 추가 필요
 const QString kManage = QStringLiteral("cluster.manage");
 const QString kIndepTip = QStringLiteral("관리 계층 복구 후 가능");
 constexpr int kSideWidth = 340;    // 오른쪽 열 — 와이어프레임 flex 1 1 340px
@@ -154,7 +155,8 @@ QWidget* ClusterPage::buildToolbar() {
   bar->addWidget(new ui::HelpButton(
       QStringLiteral("S14 이중화"), QStringLiteral("두 노드(Active · Standby)와 증인의 상태, 설정 복제, 전환 이력을 봅니다. 1초마다 갱신합니다."),
       QStringLiteral("cluster.manage 권한이 있어야 수동 전환 · 유지보수를 할 수 있고, 없으면 보기 전용입니다. 서버: GET /api/v1/cluster/status · "
-                     "POST /api/v1/cluster/switchover. 불러오는 중에는 자리표시가 보입니다. 이 PC 가 다른 노드로 다시 붙는 동안 조작이 잠기고, "
+                     "POST /api/v1/cluster/switchover · POST /api/v1/cluster/maintenance(유지보수 — 서버 계약 추가 필요). 불러오는 중에는 "
+                     "자리표시가 보입니다. 이 PC 가 다른 노드로 다시 붙는 동안 조작이 잠기고, "
                      "붙으면 새 노드의 상태를 다시 읽습니다."),
       bar));
   epoch_ = new QLabel(bar);
@@ -169,6 +171,7 @@ QWidget* ClusterPage::buildToolbar() {
   bar->addWidget(ro_);
   maint_ = ui::kit::secondaryButton(QStringLiteral("유지보수 모드"), bar);
   maint_->setObjectName(QStringLiteral("S14-06-maint"));
+  connect(maint_, &QPushButton::clicked, this, [this] { askMaintenance(); });
   bar->addWidget(maint_);
   switch_ = ui::kit::secondaryButton(QStringLiteral("수동 전환…"), bar);
   switch_->setObjectName(QStringLiteral("S14-06"));
@@ -605,8 +608,7 @@ void ClusterPage::fill() {
     // 노드 id(A) → 상태가 알려 준 이름(NODE-A) — 와이어프레임 "NODE-A · TLS"
     for (const NodeView& n : nodes_)
       if (!node.isEmpty() && n.id == node && !n.name.isEmpty()) node = n.name;
-    conn_node_->setText(QStringLiteral("%1 · %2").arg(node.isEmpty() ? url.host() : node,
-                                                     url.scheme() == QLatin1String("https") ? QStringLiteral("TLS") : QStringLiteral("평문(개발)")));
+    conn_node_->setText(sessionLinkText(node, url.toString()));
     const bool online = deps_.session->state() == net::SessionManager::State::Online;
     conn_resume_->setText(online ? QStringLiteral("✓ 유효 · 메모리에만") : QStringLiteral("↻ 다시 붙는 중"));
     setLabelTone(conn_resume_, online ? QStringLiteral("ok") : QStringLiteral("warn"));
@@ -834,11 +836,19 @@ void ClusterPage::refreshState() {
                       : !active ? QStringLiteral("이 노드가 Active 가 아닙니다")
                       : target.isEmpty() ? QStringLiteral("넘겨받을 Standby 노드가 없습니다")
                                          : QStringLiteral("Active 를 %1 로 넘깁니다 — 위험 동작 · 사유 · 공백 확인").arg(target));
-  // 유지보수 모드 — 서버 계약에 아직 없다(남김): 늘 비활성 + 이유
-  maint_->setEnabled(false);
-  maint_->setToolTip(!manage ? ui::kit::permissionTooltip(kManage)
-                     : indep ? kIndepTip
-                             : QStringLiteral("서버 준비 중 · 유지보수 모드 API(Standby 를 점검용으로 빼고 자동 장애 조치를 멈춤)가 아직 없습니다"));
+  // 유지보수 모드 — Standby 를 점검용으로 빼고 자동 장애 조치를 멈춘다. 서버 계약에 아직 없어 이름을 정해 부르고
+  // (POST /api/v1/cluster/maintenance), 서버가 받지 않으면 대화 상자 안에 "서버 준비 중"을 보인다.
+  const bool maint_on = field(status_, "maintenance").is_object();
+  maint_->setText(maint_on ? QStringLiteral("유지보수 끝내기") : QStringLiteral("유지보수 모드"));
+  maint_->setEnabled(manage && !locked && ready && active && (maint_on || !target.isEmpty()));
+  maint_->setToolTip(!manage   ? ui::kit::permissionTooltip(kManage)
+                     : indep   ? kIndepTip
+                     : locked  ? QStringLiteral("전환 중 · 조작 잠김")
+                     : !ready  ? QStringLiteral("이중화 상태를 아직 모릅니다")
+                     : !active ? QStringLiteral("이 노드가 Active 가 아닙니다")
+                     : maint_on ? QStringLiteral("자동 장애 조치를 다시 켜고 Standby 를 되돌립니다")
+                     : target.isEmpty() ? QStringLiteral("점검으로 뺄 Standby 노드가 없습니다")
+                                        : QStringLiteral("Standby 를 점검용으로 빼고 자동 장애 조치를 멈춥니다"));
   setProperty("switching", locked);
 }
 
@@ -901,17 +911,26 @@ QDialog* ClusterPage::askSwitchover() {
   auto* reason = new QLineEdit(dlg);
   reason->setObjectName(QStringLiteral("S14-06-reason"));
   reason->setPlaceholderText(QStringLiteral("예: NODE-A 디스크 3 교체 작업"));
-  col->addWidget(new ui::kit::FormRow(QStringLiteral("사유 (필수)"), reason, dlg, true));
+  // 라벨에 이미 "(필수)" 가 있다 — FormRow 의 필수 표시(*)를 겹쳐 달지 않고 접근 이름에만 필수를 둔다
+  col->addWidget(new ui::kit::FormRow(QStringLiteral("사유 (필수)"), reason, dlg));
+  reason->setAccessibleName(QStringLiteral("사유 필수"));
   auto* ack = new QCheckBox(dlg);
   ack->setObjectName(QStringLiteral("S14-06-ack"));
   col->addWidget(ack);
+  auto* err = new QLabel(dlg);
+  err->setObjectName(QStringLiteral("S14-06-error"));
+  err->setWordWrap(true);
+  setLabelTone(err, QStringLiteral("bad"));
+  err->hide();
+  col->addWidget(err);
   auto* buttons = new QHBoxLayout;
   buttons->setSpacing(m::kSpaceMd);
   buttons->addWidget(new ui::HelpButton(
       QStringLiteral("S14-06 수동 전환"), QStringLiteral("Active 를 Standby 로 넘깁니다. 넘기는 동안 클라이언트는 자동으로 다시 붙습니다."),
       QStringLiteral("겹쳐 넘기기: 새 노드가 먼저 녹화를 시작하고 30초 겹친 뒤 옛 노드가 멈춥니다(공백 0, 약 40초 소요). 카메라 세션 한도 때문에 "
                      "겹칠 수 없는 카메라는 즉시 넘깁니다. 즉시 넘기기: 임대를 바로 반납하므로 공백 = 카메라 연결 + 첫 I-frame. 참고로 자동 장애 "
-                     "조치 공백은 약 8~10초(실측은 이력에)입니다. 방식을 바꾸면 공백 확인을 다시 받습니다. 사유는 감사 기록에 남습니다."),
+                     "조치 공백은 약 8~10초(실측은 이력에)입니다. 확인 글은 고른 방식의 공백을 보입니다. 서버가 받아야 창이 닫히고, 실패하면 "
+                     "입력을 그대로 두고 다시 시작할 수 있습니다. 사유는 감사 기록에 남습니다."),
       dlg));
   buttons->addStretch(1);
   auto* cancel = ui::kit::ghostButton(QStringLiteral("취소"), dlg);
@@ -922,7 +941,6 @@ QDialog* ClusterPage::askSwitchover() {
   auto* start = ui::kit::primaryButton(QStringLiteral("전환 시작"), dlg);
   start->setObjectName(QStringLiteral("S14-06-start"));
   start->setAutoDefault(false);
-  connect(start, &QPushButton::clicked, dlg, &QDialog::accept);
   buttons->addWidget(start);
   col->addLayout(buttons);
 
@@ -933,7 +951,8 @@ QDialog* ClusterPage::askSwitchover() {
     start->setEnabled(ok);
     start->setToolTip(ok ? QString() : !ack->isChecked() ? QStringLiteral("공백 확인에 체크해야 합니다") : QStringLiteral("사유를 입력해야 합니다"));
   };
-  // modeOverlap · modeNow — 표 · 안내 · 확인 글이 바뀌고, 확인 체크는 새 방식에 대해 다시 받는다
+  // modeOverlap · modeNow — 표 · 안내 · 확인 글이 바뀐다. 확인 체크는 그대로 둔다(와이어프레임: mode 만 바꾸고 ack 는 유지 —
+  // 체크 글이 새 방식의 공백으로 바뀌어 보인다). 체크는 창을 열 때(openDlg) · 닫을 때(closeDlg)만 풀린다.
   auto setMode = [dlg, pl, kinds, counts, gaps, note, ack, relogin, check](bool ov) {
     dlg->setProperty("mode", ov ? QStringLiteral("overlap") : QStringLiteral("immediate"));
     const QList<GapRow> rows = switchoverGapRows(pl, ov);
@@ -945,7 +964,6 @@ QDialog* ClusterPage::askSwitchover() {
     }
     note->setText(QStringLiteral("소요 약 %1 · %2 · 라이브 끊김 약 1초").arg(ov ? QStringLiteral("40초") : QStringLiteral("3초"), relogin));
     ack->setText(switchoverAckText(pl, ov));
-    ack->setChecked(false);
     check();
   };
   connect(overlap, &QToolButton::clicked, dlg, [setMode] { setMode(true); });
@@ -955,21 +973,33 @@ QDialog* ClusterPage::askSwitchover() {
   setMode(true);
 
   QPointer<ClusterPage> self(this);
-  // startRun — 띠(전환 중) · epoch 7 → 8
-  connect(dlg, &QDialog::accepted, this, [self, immediate, reason, target] {
-    if (!self || self->switching()) return;
+  QPointer<PanelDialog> guard(dlg);
+  // startRun — 띠(전환 중) · epoch 7 → 8. 서버가 받으면 창을 닫고(dlg = false), 실패하면 창 · 방식 · 사유 · 확인을 그대로 두고
+  // 다시 누르게 한다(저장 실패: 변경 유지 + 다시 시도).
+  connect(start, &QPushButton::clicked, dlg, [self, guard, immediate, reason, target, start, err, check] {
+    if (!self || !guard || self->switching()) return;
     const json body = {{"mode", immediate->isChecked() ? "immediate" : "overlap"}, {"reason", ss(reason->text().trimmed())}, {"to", ss(target)}};
+    start->setEnabled(false);
+    err->hide();
     self->requested_ = true;
     self->requested_to_ = target;
     self->refreshBanner();
     self->refreshState();
-    self->deps_.rest->post(kSwitchover, body, [self, target](net::ApiResult r) {
+    self->deps_.rest->post(kSwitchover, body, [self, guard, target, start, err, check](net::ApiResult r) {
       if (!self) return;
       if (!r.ok) {
         self->requested_ = false;
-        self->msg_->setText(QStringLiteral("✕ 전환 실패 · %1").arg(failReason(r, kManage)));
+        const QString why = QStringLiteral("✕ 전환 실패 · %1").arg(failReason(r, kManage));
+        self->msg_->setText(why);
         setLabelTone(self->msg_, QStringLiteral("bad"));
+        if (guard) {
+          err->setText(why);
+          err->show();
+          check();
+          guard->adjustSize();
+        }
       } else {
+        if (guard) guard->accept();
         self->msg_->setText(QStringLiteral("✓ 전환 요청됨 · %1 · 감사 기록").arg(target));
         setLabelTone(self->msg_, QStringLiteral("ok"));
         emit self->notice(QStringLiteral("수동 전환 요청됨 · %1").arg(target));
@@ -978,6 +1008,112 @@ QDialog* ClusterPage::askSwitchover() {
       }
       self->msg_->show();
       self->refreshBanner();
+      self->refreshState();
+    });
+  });
+  dlg->open();
+  return dlg;
+}
+
+// ---------------------------------------------------------------- 유지보수 모드
+
+QDialog* ClusterPage::askMaintenance() {
+  if (!deps_.rest || !maint_->isEnabled()) return nullptr;
+  const json maint = field(status_, "maintenance");
+  const bool on = maint.is_object();
+  const QString target = on && !jstr(maint, "node").isEmpty() ? jstr(maint, "node") : switchTarget();
+  const QString self_name = nodes_.isEmpty() ? QString() : nodeName(nodes_.front());
+  auto* dlg = new PanelDialog(on ? QStringLiteral("유지보수 끝내기 · %1").arg(target) : QStringLiteral("유지보수 모드 · %1").arg(target),
+                              QStringLiteral("S14-06-maint-dialog"), kDialogWidth, this);
+  QVBoxLayout* col = dlg->body();
+  // 영향 — 위험 동작(자동 장애 조치를 멈춘다)
+  auto* impact = chipLabel(QStringLiteral("S14-06-maint-impact"), dlg);
+  if (on)
+    setChip(impact, QStringLiteral("✓ 자동 장애 조치 다시 켬 · %1 복귀").arg(target), Tone::Ok);
+  else
+    setChip(impact, QStringLiteral("▲ 자동 장애 조치 멈춤 · 그동안 %1 이(가) 멈추면 녹화가 끊깁니다").arg(self_name), Tone::Warn);
+  col->addWidget(impact, 0, Qt::AlignLeft);
+  auto* note = new QLabel(on ? QStringLiteral("%1 을(를) 다시 Standby 로 들이고 자동 장애 조치를 켭니다. 설정 복제를 따라잡은 뒤 승격 가능이 됩니다.").arg(target)
+                             : QStringLiteral("%1 을(를) 점검용으로 빼고 자동 장애 조치를 멈춥니다. 점검이 끝나면 [유지보수 끝내기]로 되돌립니다.").arg(target),
+                          dlg);
+  note->setObjectName(QStringLiteral("S14-06-maint-note"));
+  note->setProperty("muted", true);
+  note->setWordWrap(true);
+  col->addWidget(note);
+  auto* reason = new QLineEdit(dlg);
+  reason->setObjectName(QStringLiteral("S14-06-maint-reason"));
+  reason->setPlaceholderText(QStringLiteral("예: NODE-B 디스크 교체"));
+  col->addWidget(new ui::kit::FormRow(QStringLiteral("사유 (필수)"), reason, dlg));
+  reason->setAccessibleName(QStringLiteral("사유 필수"));
+  auto* err = new QLabel(dlg);
+  err->setObjectName(QStringLiteral("S14-06-maint-error"));
+  err->setWordWrap(true);
+  err->hide();
+  col->addWidget(err);
+  auto* buttons = new QHBoxLayout;
+  buttons->setSpacing(m::kSpaceMd);
+  buttons->addWidget(new ui::HelpButton(
+      QStringLiteral("유지보수 모드"), QStringLiteral("Standby 를 점검용으로 빼고 자동 장애 조치를 멈춥니다."),
+      QStringLiteral("점검 중에는 Active 가 멈춰도 넘겨받을 노드가 없어 녹화가 끊길 수 있습니다. 이중 녹화 카메라는 Active 에서만 녹화합니다. "
+                     "사유와 함께 감사 기록에 남습니다. 서버: POST /api/v1/cluster/maintenance {enable, node, reason}(서버 계약 추가 필요) — 서버가 "
+                     "아직 받지 않으면 이 창에 '서버 준비 중'이 보입니다."),
+      dlg));
+  buttons->addStretch(1);
+  auto* cancel = ui::kit::ghostButton(QStringLiteral("취소"), dlg);
+  cancel->setObjectName(QStringLiteral("S14-06-maint-cancel"));
+  cancel->setDefault(true);
+  connect(cancel, &QPushButton::clicked, dlg, &QDialog::reject);
+  buttons->addWidget(cancel);
+  auto* ok = ui::kit::primaryButton(on ? QStringLiteral("유지보수 끝") : QStringLiteral("유지보수 시작"), dlg);
+  ok->setObjectName(QStringLiteral("S14-06-maint-ok"));
+  ok->setAutoDefault(false);
+  buttons->addWidget(ok);
+  col->addLayout(buttons);
+  auto check = [ok, reason] {
+    const bool ready = !reason->text().trimmed().isEmpty();
+    ok->setEnabled(ready);
+    ok->setToolTip(ready ? QString() : QStringLiteral("사유를 입력해야 합니다"));
+  };
+  connect(reason, &QLineEdit::textChanged, dlg, check);
+  check();
+
+  QPointer<ClusterPage> self(this);
+  QPointer<PanelDialog> guard(dlg);
+  connect(ok, &QPushButton::clicked, dlg, [self, guard, on, target, reason, ok, err, check] {
+    if (!self || !guard || self->switching()) return;
+    ok->setEnabled(false);
+    err->hide();
+    const json body = {{"enable", !on}, {"node", ss(target)}, {"reason", ss(reason->text().trimmed())}};
+    self->deps_.rest->post(kMaintenance, body, [self, guard, on, target, ok, err, check](net::ApiResult r) {
+      if (!self) return;
+      if (!r.ok) {
+        // 창을 닫지 않는다 — 사유를 그대로 두고 다시 누르게. 서버에 아직 없으면 서버 준비 중.
+        if (guard) {
+          const bool pending = ui::kit::classifyProbe(r) == ui::kit::Probe::ServerPending;
+          err->setText(pending ? QStringLiteral("▲ 서버 준비 중 · 유지보수 모드 API(POST /api/v1/cluster/maintenance)가 아직 없습니다")
+                               : QStringLiteral("✕ 유지보수 %1 실패 · %2").arg(on ? QStringLiteral("끝내기") : QStringLiteral("시작"), failReason(r, kManage)));
+          setLabelTone(err, pending ? QStringLiteral("warn") : QStringLiteral("bad"));
+          guard->setProperty("serverPending", pending);
+          err->show();
+          check();
+          guard->adjustSize();
+        }
+        return;
+      }
+      if (guard) guard->accept();
+      self->msg_->setText(on ? QStringLiteral("✓ 유지보수 끝 · %1 복귀 · 자동 장애 조치 켬 · 감사 기록").arg(target)
+                             : QStringLiteral("✓ 유지보수 모드 · %1 점검 · 자동 장애 조치 멈춤 · 감사 기록").arg(target));
+      setLabelTone(self->msg_, QStringLiteral("ok"));
+      self->msg_->show();
+      emit self->notice(on ? QStringLiteral("유지보수 끝") : QStringLiteral("유지보수 모드 · %1").arg(target));
+      if (r.body.is_object() && r.body.contains("role")) {
+        self->status_ = r.body;
+        self->fill();
+      } else {
+        // 서버가 새 상태를 주지 않으면 이 창에서 안 것으로 버튼을 맞추고 다음 갱신에서 다시 읽는다
+        if (on) self->status_.erase("maintenance");
+        else self->status_["maintenance"] = {{"node", ss(target)}};
+      }
       self->refreshState();
     });
   });

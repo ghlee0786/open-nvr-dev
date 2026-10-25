@@ -88,6 +88,14 @@ class ClusterPageTest : public ::testing::Test {
       status_["peers"][0]["role"] = "active";
       return Response::json(200, status_);
     });
+    // 유지보수 모드 — 서버 계약 추가 필요(기본은 아직 없는 서버: 404)
+    http_.route("POST", "/api/v1/cluster/maintenance", [this](const FakeHttpServer::Request& r) {
+      if (maint_code_ != 200) return Response::error(maint_code_, QStringLiteral("not_found"), QStringLiteral("x"));
+      const json b = r.json();
+      if (b.value("enable", false)) status_["maintenance"] = {{"node", b.value("node", "")}, {"since_us", nowUs()}};
+      else status_.erase("maintenance");
+      return Response::json(200, status_);
+    });
     rest_.setBaseUrl(http_.url());
   }
 
@@ -115,7 +123,7 @@ class ClusterPageTest : public ::testing::Test {
   FakeHttpServer http_;
   net::RestClient rest_;
   json status_;
-  int status_code_ = 200, switch_code_ = 200;
+  int status_code_ = 200, switch_code_ = 200, maint_code_ = 404;
 };
 
 }  // namespace
@@ -165,12 +173,13 @@ TEST_F(ClusterPageTest, ShowsNodesLikeWireframe) {
   EXPECT_FALSE(find<QWidget>(p.get(), QStringLiteral("S14-05-pending"))->isVisible());
   EXPECT_FALSE(find<QLabel>(p.get(), QStringLiteral("S14-05-empty"))->isVisible());
   EXPECT_FALSE(find<QWidget>(p.get(), QStringLiteral("S14-07"))->isVisible());
-  // 머리줄 버튼: 수동 전환 켜짐 · 유지보수(서버 계약 없음)는 꺼짐 + 이유
+  // 머리줄 버튼: 수동 전환 · 유지보수 모드 모두 켜짐(와이어프레임 정상 상태)
   EXPECT_TRUE(find<QPushButton>(p.get(), QStringLiteral("S14-06"))->isEnabled());
   auto* maint = find<QPushButton>(p.get(), QStringLiteral("S14-06-maint"));
   EXPECT_TRUE(maint->isVisible());
-  EXPECT_FALSE(maint->isEnabled());
-  EXPECT_TRUE(maint->toolTip().startsWith(QStringLiteral("서버 준비 중")));
+  EXPECT_TRUE(maint->isEnabled());
+  EXPECT_EQ(maint->text(), QStringLiteral("유지보수 모드"));
+  EXPECT_EQ(maint->toolTip(), QStringLiteral("Standby 를 점검용으로 빼고 자동 장애 조치를 멈춥니다"));
   EXPECT_FALSE(find<QLabel>(p.get(), QStringLiteral("S14-ro"))->isVisible());
   EXPECT_EQ(p->switchTarget(), QStringLiteral("NODE-B"));
 }
@@ -243,18 +252,37 @@ TEST_F(ClusterPageTest, SwitchoverDialogHandlers) {
   EXPECT_EQ(start->toolTip(), QStringLiteral("사유를 입력해야 합니다"));
   find<QLineEdit>(dlg, QStringLiteral("S14-06-reason"))->setText(QStringLiteral("NODE-A 디스크 3 교체 작업"));
   EXPECT_TRUE(start->isEnabled());
-  // modeNow — 표 · 안내 · 확인 글이 바뀌고 확인은 다시 받는다
+  // 사유 라벨은 와이어프레임대로 "사유 (필수)" 한 번(필수 표시 * 를 겹쳐 달지 않는다) · 접근 이름에 필수
+  EXPECT_EQ(text(dlg, QStringLiteral("formLabel")), QStringLiteral("사유 (필수)"));
+  EXPECT_EQ(find<QLineEdit>(dlg, QStringLiteral("S14-06-reason"))->accessibleName(), QStringLiteral("사유 필수"));
+  // modeNow — 표 · 안내 · 확인 글이 바뀐다. 확인 체크는 그대로(와이어프레임: ack 유지)
   find<QToolButton>(dlg, QStringLiteral("S14-06-immediate"))->click();
   EXPECT_EQ(dlg->property("mode").toString(), QStringLiteral("immediate"));
+  EXPECT_EQ(text(dlg, QStringLiteral("S14-06-row-0-kind")), QStringLiteral("이중 녹화"));
+  EXPECT_EQ(text(dlg, QStringLiteral("S14-06-row-1-kind")), QStringLiteral("장애 조치"));
   EXPECT_EQ(text(dlg, QStringLiteral("S14-06-row-1-count")), QStringLiteral("42대"));
+  EXPECT_EQ(text(dlg, QStringLiteral("S14-06-row-1-gap")), QStringLiteral("▲ 1.5~2.5초"));
   EXPECT_EQ(text(dlg, QStringLiteral("S14-06-row-2-kind")), QStringLiteral("GOP 2초 카메라"));
-  EXPECT_TRUE(text(dlg, QStringLiteral("S14-06-note")).startsWith(QStringLiteral("소요 약 3초")));
+  EXPECT_EQ(text(dlg, QStringLiteral("S14-06-row-2-count")), QStringLiteral("9대"));
+  EXPECT_EQ(text(dlg, QStringLiteral("S14-06-row-2-gap")), QStringLiteral("▲ 최대 3초"));
+  EXPECT_EQ(text(dlg, QStringLiteral("S14-06-note")), QStringLiteral("소요 약 3초 · 클라이언트 6대 자동 재로그인 · 라이브 끊김 약 1초"));
   EXPECT_EQ(ack->text(), QStringLiteral("42대에 최대 3초 공백이 생기는 것을 확인했습니다"));
-  EXPECT_FALSE(ack->isChecked());
-  EXPECT_FALSE(start->isEnabled());
-  // modeOverlap 으로 되돌림
+  EXPECT_TRUE(ack->isChecked());
+  EXPECT_TRUE(start->isEnabled());
+  // 이미 고른 방식을 다시 눌러도 바뀌는 것이 없다
+  find<QToolButton>(dlg, QStringLiteral("S14-06-immediate"))->click();
+  EXPECT_TRUE(ack->isChecked());
+  // modeOverlap 으로 되돌림 — 표 · 안내 · 확인 글이 겹쳐 넘기기 값으로 돌아온다
   find<QToolButton>(dlg, QStringLiteral("S14-06-overlap"))->click();
   EXPECT_EQ(dlg->property("mode").toString(), QStringLiteral("overlap"));
+  EXPECT_EQ(text(dlg, QStringLiteral("S14-06-row-1-kind")), QStringLiteral("장애 조치 · 겹침 가능"));
+  EXPECT_EQ(text(dlg, QStringLiteral("S14-06-row-1-count")), QStringLiteral("39대"));
+  EXPECT_EQ(text(dlg, QStringLiteral("S14-06-row-1-gap")), QStringLiteral("✓ 0초"));
+  EXPECT_EQ(text(dlg, QStringLiteral("S14-06-row-2-kind")), QStringLiteral("세션 한도로 즉시 이전"));
+  EXPECT_EQ(text(dlg, QStringLiteral("S14-06-row-2-count")), QStringLiteral("3대"));
+  EXPECT_EQ(text(dlg, QStringLiteral("S14-06-note")), QStringLiteral("소요 약 40초 · 클라이언트 6대 자동 재로그인 · 라이브 끊김 약 1초"));
+  EXPECT_EQ(ack->text(), QStringLiteral("3대에 최대 2.5초 공백이 생기는 것을 확인했습니다"));
+  EXPECT_TRUE(ack->isChecked());
   // ✕ 닫기 — 아무것도 보내지 않는다
   find<QToolButton>(dlg, QStringLiteral("S14-06-dialog-close"))->click();
   ASSERT_TRUE(waitUntil([&] { return dlg.isNull(); }, kWait));
@@ -304,6 +332,60 @@ TEST_F(ClusterPageTest, StartRunShowsSwitchingBannerUntilAnswer) {
   EXPECT_FALSE(banner->isVisible());
   EXPECT_TRUE(find<QPushButton>(p.get(), QStringLiteral("S14-06"))->isEnabled());
   EXPECT_EQ(text(p.get(), QStringLiteral("S14-epoch")), QStringLiteral("epoch 7 · 임대 5초 · 갱신 1초"));
+  // 저장 실패 — 창은 그대로(사유 · 방식 · 확인 유지) · 창 안에도 원인 · [전환 시작] 다시 누름
+  ASSERT_TRUE(dlg);
+  EXPECT_TRUE(dlg->isVisible());
+  EXPECT_TRUE(shown(dlg, QStringLiteral("S14-06-error")));
+  EXPECT_EQ(text(dlg, QStringLiteral("S14-06-error")), QStringLiteral("✕ 전환 실패 · 승격을 받아 준 피어가 없다"));
+  EXPECT_EQ(find<QLineEdit>(dlg, QStringLiteral("S14-06-reason"))->text(), QStringLiteral("점검"));
+  EXPECT_TRUE(find<QCheckBox>(dlg, QStringLiteral("S14-06-ack"))->isChecked());
+  auto* start = find<QPushButton>(dlg, QStringLiteral("S14-06-start"));
+  EXPECT_TRUE(start->isEnabled());
+  switch_code_ = 200;
+  start->click();
+  ASSERT_TRUE(waitUntil([&] { return dlg.isNull(); }, kWait));
+  EXPECT_EQ(http_.requests("POST", QStringLiteral("/api/v1/cluster/switchover")).size(), 2);
+  ASSERT_TRUE(waitUntil([&] { return text(p.get(), QStringLiteral("S14-msg")).startsWith(QStringLiteral("✓ 전환 요청됨")); }, kWait));
+}
+
+TEST_F(ClusterPageTest, MaintenanceModeDialogPendingThenOnAndOff) {
+  auto p = page();
+  auto* maint = find<QPushButton>(p.get(), QStringLiteral("S14-06-maint"));
+  ASSERT_TRUE(maint->isEnabled());
+  maint->click();
+  QPointer<QDialog> dlg = p->findChild<QDialog*>(QStringLiteral("S14-06-maint-dialog"));
+  ASSERT_TRUE(dlg);
+  EXPECT_EQ(text(dlg, QStringLiteral("S14-06-maint-dialog-title")), QStringLiteral("유지보수 모드 · NODE-B"));
+  EXPECT_TRUE(text(dlg, QStringLiteral("S14-06-maint-impact")).startsWith(QStringLiteral("▲ 자동 장애 조치 멈춤")));
+  auto* ok = find<QPushButton>(dlg, QStringLiteral("S14-06-maint-ok"));
+  EXPECT_FALSE(ok->isEnabled());  // 사유(필수)
+  find<QLineEdit>(dlg, QStringLiteral("S14-06-maint-reason"))->setText(QStringLiteral("NODE-B 디스크 교체"));
+  EXPECT_TRUE(ok->isEnabled());
+  // 서버에 아직 없다(404) — 창 안에 서버 준비 중, 사유 유지
+  ok->click();
+  ASSERT_TRUE(waitUntil([&] { return dlg && shown(dlg, QStringLiteral("S14-06-maint-error")); }, kWait));
+  EXPECT_TRUE(text(dlg, QStringLiteral("S14-06-maint-error")).startsWith(QStringLiteral("▲ 서버 준비 중")));
+  EXPECT_TRUE(dlg->property("serverPending").toBool());
+  EXPECT_EQ(find<QLineEdit>(dlg, QStringLiteral("S14-06-maint-reason"))->text(), QStringLiteral("NODE-B 디스크 교체"));
+  // 서버가 받으면 닫히고 버튼이 "유지보수 끝내기"
+  maint_code_ = 200;
+  ok->click();
+  ASSERT_TRUE(waitUntil([&] { return dlg.isNull(); }, kWait));
+  const json body = http_.requests("POST", QStringLiteral("/api/v1/cluster/maintenance")).back().json();
+  EXPECT_EQ(body["enable"], true);
+  EXPECT_EQ(body["node"], "NODE-B");
+  EXPECT_EQ(body["reason"], "NODE-B 디스크 교체");
+  ASSERT_TRUE(waitUntil([&] { return maint->text() == QStringLiteral("유지보수 끝내기"); }, kWait));
+  EXPECT_TRUE(text(p.get(), QStringLiteral("S14-msg")).startsWith(QStringLiteral("✓ 유지보수 모드 · NODE-B")));
+  // 끝내기
+  QPointer<QDialog> off = p->askMaintenance();
+  ASSERT_TRUE(off);
+  EXPECT_EQ(text(off, QStringLiteral("S14-06-maint-dialog-title")), QStringLiteral("유지보수 끝내기 · NODE-B"));
+  find<QLineEdit>(off, QStringLiteral("S14-06-maint-reason"))->setText(QStringLiteral("교체 끝"));
+  find<QPushButton>(off, QStringLiteral("S14-06-maint-ok"))->click();
+  ASSERT_TRUE(waitUntil([&] { return off.isNull(); }, kWait));
+  EXPECT_EQ(http_.requests("POST", QStringLiteral("/api/v1/cluster/maintenance")).back().json()["enable"], false);
+  ASSERT_TRUE(waitUntil([&] { return maint->text() == QStringLiteral("유지보수 모드"); }, kWait));
 }
 
 TEST_F(ClusterPageTest, ServerReportedSwitchingAndIndependentBanners) {
