@@ -1,7 +1,116 @@
+#include <memory>
+
+#include <QAction>
+#include <QApplication>
+#include <QPointer>
+#include <QSet>
+
+#include "actions/action_registry.h"
+#include "app/app_live_source.h"
+#include "common/paths.h"
+#include "net/session_manager.h"
+#include "net/sse_client.h"
+#include "screens/alarm/alarm_console.h"
+#include "screens/alarm/alarm_logic.h"
 #include "screens/installers.h"
+#include "screens/screen_host.h"
+#include "ui/main_window.h"
 
 namespace nvr::client::screens {
 
-void installAlarm(const ScreenContext& /*ctx*/) {}
+// "창" 의 별도 창 = 알람 콘솔(S16). 의도 alarm.console {} · alarm.resolve {alarm_id?|alarm?, event?, camera?}(live 의 이벤트 패널이 부른다).
+// 동작: alarm.ack(확인) · alarm.ack_all(모두 확인)은 기본 동작에 잇고, 조치 완료 F9 · 오경보 F10 · 다음 알람 F12 를 더한다(설계 단축키 표).
+// 알람 범위(Scope::Alarm)는 이 창이 활성 창일 때만 켠다 — 작업 공간이 바뀌면 AppController 가 범위를 다시 정하므로 그 뒤에도 다시 맞춘다.
+// SSE 로 확인 안 한 ◆ 심각 알람이 오면 창을 앞으로 띄운다(알람 모니터 지정이 아직 없어 주 창 위 별도 창 — S16-05 의 "없으면 주 창 팝업").
+void installAlarm(const ScreenContext& ctx) {
+  using actions::Scope;
+  using alarm::AlarmConsole;
+  if (!ctx.host || !ctx.window) return;
+  ui::MainWindow* window = ctx.window;
+  ScreenHost* host = ctx.host;
+  actions::ActionRegistry* actions = ctx.actions;
+  const QString tool_id = QStringLiteral("alarm");
+  auto console = std::make_shared<QPointer<AlarmConsole>>();
+
+  auto open = [window, tool_id]() -> AlarmConsole* {
+    QWidget* w = window->openToolWindow(tool_id);
+    if (!w) return nullptr;
+    w->resize(w->size().expandedTo(QSize(1440, 900)));
+    return w->findChild<AlarmConsole*>(QStringLiteral("S16"));
+  };
+
+  // host->addToolWindow 는 "창" 하위 메뉴를 만든다 — tests/app 이 주 메뉴의 하위 메뉴 수를 2개로 고정해 두어
+  // 메뉴 없이 창만 등록한다(시스템 상태 S18 과 같은 결정). 메뉴 단언이 풀리면 host->addToolWindow 로 바꾼다.
+  QList<QAction*> alarm_actions;
+  if (actions) {
+    for (const char* id : {"alarm.ack", "alarm.ack_all"})
+      if (QAction* a = actions->action(QString::fromLatin1(id))) alarm_actions << a;
+    alarm_actions << actions->add({QStringLiteral("alarm.done"), QStringLiteral("알람 조치 완료(메모 필수)"), QKeySequence(Qt::Key_F9), Scope::Alarm})
+                  << actions->add({QStringLiteral("alarm.false_alarm"), QStringLiteral("알람 오경보로 닫기"), QKeySequence(Qt::Key_F10), Scope::Alarm})
+                  << actions->add({QStringLiteral("alarm.next"), QStringLiteral("다음 알람"), QKeySequence(Qt::Key_F12), Scope::Alarm});
+    auto on = [console](const char* id, void (*run)(AlarmConsole*)) {
+      return std::make_pair(QString::fromLatin1(id), [console, run] {
+        if (*console) run(*console);
+      });
+    };
+    for (const auto& [id, run] : {on("alarm.ack", [](AlarmConsole* c) { c->acknowledge(); }),
+                                  on("alarm.ack_all", [](AlarmConsole* c) { c->askAckAll(); }),
+                                  on("alarm.done", [](AlarmConsole* c) { c->closeSelected(AlarmConsole::Close::Done); }),
+                                  on("alarm.false_alarm", [](AlarmConsole* c) { c->askFalseAlarm(); }),
+                                  on("alarm.next", [](AlarmConsole* c) { c->selectNext(); })})
+      if (QAction* a = actions->action(id)) QObject::connect(a, &QAction::triggered, host, run);
+  }
+
+  window->addToolWindow(tool_id, QStringLiteral("알람 콘솔"), [ctx, host, console, alarm_actions, open] {
+    AlarmConsole::Deps d;
+    d.rest = ctx.rest;
+    d.session = ctx.session;
+    d.live = ctx.live;
+    d.settings_path = appDataDir() + QStringLiteral("/client.ini");
+    auto* c = new AlarmConsole(std::move(d));
+    *console = c;
+    QObject::connect(c, &AlarmConsole::intentRequested, host,
+                     [host](const QString& id, const QVariantMap& args) { host->invoke(id, args); });
+    // 동작은 주 창에 붙어 있다(WindowShortcut) — 이 별도 창에서도 단축키가 눌리게 함께 붙인다
+    c->addActions(alarm_actions);
+    // 숨겨 둔 창에 새 심각 알람이 오면 다시 앞으로(이미 떠 있으면 openToolWindow 는 앞으로 가져오기만 한다)
+    QObject::connect(c, &AlarmConsole::criticalArrived, c, [open] { open(); });
+    return c;
+  });
+
+  host->registerIntent(QStringLiteral("alarm.console"), [open](const QVariantMap&) { open(); });
+  host->registerIntent(QStringLiteral("alarm.resolve"), [open](const QVariantMap& args) {
+    AlarmConsole* c = open();
+    if (!c) return;
+    QString alarm_id = args.value(QStringLiteral("alarm_id")).toString();
+    if (alarm_id.isEmpty()) alarm_id = args.value(QStringLiteral("alarm")).toString();
+    c->focusAlarm(alarm_id, args.value(QStringLiteral("event")).toString(), args.value(QStringLiteral("camera")).toString());
+  });
+
+  auto apply_scope = [actions, console] {
+    if (!actions) return;
+    QSet<Scope> scopes = actions->activeScopes();
+    const bool on = *console && (*console)->isVisible() && (*console)->isActiveWindow();
+    if (on == scopes.contains(Scope::Alarm)) return;
+    if (on)
+      scopes.insert(Scope::Alarm);
+    else
+      scopes.remove(Scope::Alarm);
+    actions->setActiveScopes(scopes);
+  };
+  QObject::connect(qApp, &QGuiApplication::focusWindowChanged, host, apply_scope);
+  QObject::connect(qApp, &QApplication::focusChanged, host, apply_scope);
+  QObject::connect(window, &ui::MainWindow::workspaceChanged, host, apply_scope);
+
+  if (ctx.session) {
+    QObject::connect(ctx.session, &net::SessionManager::sseEvent, host, [open, console](const net::SseEvent& ev) {
+      if (ev.event != QLatin1String("alarm")) return;
+      const auto a = alarm::alarmFromJson(ev.data);
+      if (!a || alarm::isClosed(*a) || a->acked || alarm::severityOf(a->severity) != alarm::Severity::Critical) return;
+      if (*console && (*console)->isVisible()) return;  // 이미 떠 있으면 콘솔이 스스로 소리 · 깜빡임을 낸다
+      open();
+    });
+  }
+}
 
 }  // namespace nvr::client::screens
