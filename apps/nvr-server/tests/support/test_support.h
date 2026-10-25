@@ -99,6 +99,7 @@ struct TestCameraOptions {
   nvr::Codec codec = nvr::Codec::H264;
   int main_w = 1280, main_h = 720, sub_w = 640, sub_h = 360, fps = 30, gop = 30;
   std::string user, password;
+  bool udp = false;  // RTP/RTCP UDP 전송도 받는다(rtspTransports [udp, tcp]). 기본은 TCP 전용
 };
 
 // mediamtx(RTSP 서버) + ffmpeg 게시자 두 개(/main · /sub). 생성자는 두 경로가 준비될 때까지(단계마다 최대 60초)

@@ -209,10 +209,13 @@ TEST_F(MediaTlsTest, OneTicketConnectionOpensTwoCamerasWithPerOpenTickets) {
   synth_->write(kCamC, t0, 20);
   feedGop(kCamA, 1);
   feedGop(kCamC, 1);
+  // 판정에 쓰지 않는 대기 상한 — TLS 연결 · 스트림 스레드 · 재생 세그먼트 읽기가 부하(병렬 ctest · 동시 검사)로
+  // 늦어도 조건이 맞으면 곧 돌아온다.
+  constexpr auto kWait = 15s;
   Client c(server_->port(), tls());
   // HELLO 티켓은 연결 사용자(u-watch)만 정한다.
   c.send(proto::MsgType::Hello, {{"proto", 1}, {"ticket", ticket("u-watch", kCamA, perm::LIVE)}});
-  ASSERT_TRUE(c.next(proto::MsgType::HelloOk));
+  ASSERT_TRUE(c.next(proto::MsgType::HelloOk, kWait));
 
   // 관제 프로파일은 카메라 C 에 권한이 없지만, OPEN 마다 그 카메라의 티켓을 실으면 티켓으로 판정한다.
   c.send(proto::MsgType::OpenLive,
@@ -226,7 +229,7 @@ TEST_F(MediaTlsTest, OneTicketConnectionOpensTwoCamerasWithPerOpenTickets) {
     auto info = c.next([](const proto::Message& m) {
       return (m.header.type == proto::MsgType::StreamInfo && (m.header.stream_id == 1 || m.header.stream_id == 2)) ||
              m.header.type == proto::MsgType::Error;
-    });
+    }, kWait);
     ASSERT_TRUE(info) << "받은 STREAM_INFO " << infos.size() << "개";
     ASSERT_EQ(info->header.type, proto::MsgType::StreamInfo) << info->json().dump();
     infos.insert(info->header.stream_id);
@@ -241,7 +244,7 @@ TEST_F(MediaTlsTest, OneTicketConnectionOpensTwoCamerasWithPerOpenTickets) {
   auto pinfo = c.next([](const proto::Message& m) {
     return (m.header.type == proto::MsgType::StreamInfo && m.header.stream_id == playbackSubId(3)) ||
            m.header.type == proto::MsgType::Error;
-  });
+  }, kWait);
   ASSERT_TRUE(pinfo);
   ASSERT_EQ(pinfo->header.type, proto::MsgType::StreamInfo) << pinfo->json().dump();
 }

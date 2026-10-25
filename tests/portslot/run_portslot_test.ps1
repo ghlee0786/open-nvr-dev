@@ -33,6 +33,14 @@ function Wait-For([scriptblock]$pred, [int]$TimeoutSec = 30) {
   return [bool](& $pred)
 }
 
+# 자식이 이름 바꾸기로 막 만든 결과 파일 → 내용. Windows 는 그 직후 백신 · 색인기가 파일을 잠깐 쥐어 열기가 공유 위반일 수
+# 있으므로(부하 · 동시 실행에서 드러났다) 읽힐 때까지 기다린다. 시간이 다 되면 $null.
+function Read-ChildOut([string]$path, [int]$TimeoutSec) {
+  $script:text = $null
+  Wait-For { try { $script:text = [IO.File]::ReadAllText($path).Trim(); $true } catch { $false } } $TimeoutSec | Out-Null
+  return $script:text
+}
+
 function Start-Child([string]$exe, [string]$argLine) {
   $psi = New-Object Diagnostics.ProcessStartInfo $exe, $argLine
   $psi.UseShellExecute = $false
@@ -46,8 +54,9 @@ function Start-Child([string]$exe, [string]$argLine) {
 function Invoke-PsChild([string]$Mode, [string]$Extra = '', [switch]$NoWait) {
   $out = Join-Path $work ("out-" + [Guid]::NewGuid().ToString("N") + ".txt")
   $p = Start-Child $powershell "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$childScript`" -Module `"$module`" -Out `"$out`" -Mode $Mode $Extra"
-  if (-not (Wait-For { Test-Path -LiteralPath $out } 60)) { throw "자식($Mode)이 결과를 쓰지 않았다(종료 여부 $($p.HasExited))" }
-  return @{ Proc = $p; Line = [IO.File]::ReadAllText($out).Trim() }
+  $line = Read-ChildOut $out 60
+  if ($null -eq $line) { throw "자식($Mode)이 결과를 쓰지 않았다(종료 여부 $($p.HasExited))" }
+  return @{ Proc = $p; Line = $line }
 }
 
 function Test-SlotFree([int]$Slot) {
@@ -135,8 +144,9 @@ try {
     Check ((& $Python $probe $simDir trylock $path) -eq 'busy') "PowerShell 이 잡은 슬롯 $($s.Slot) 를 Python 은 사용 중으로 본다"
     $out = Join-Path $work 'py-hold.txt'
     $py = Start-Child $Python "`"$probe`" `"$simDir`" hold `"$out`""
-    Check (Wait-For { Test-Path -LiteralPath $out } 30) "Python 자식이 슬롯을 잡는다"
-    $ps = [int][IO.File]::ReadAllText($out)
+    $held = Read-ChildOut $out 30
+    Check ($null -ne $held) "Python 자식이 슬롯을 잡는다"
+    $ps = [int]$held
     Check ($ps -ne $s.Slot) "Python 은 PowerShell 이 쥔 슬롯을 건너뛴다(Python $ps · PowerShell $($s.Slot))"
     # NVR_PORT_BASE 가 있으면 Enter 가 물려받기로 끝나므로 잠시 비운다
     $env:NVR_PORT_BASE = $null

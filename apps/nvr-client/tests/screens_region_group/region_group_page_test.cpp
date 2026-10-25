@@ -139,7 +139,8 @@ class RegionGroupTest : public ::testing::Test {
     p->show();
     auto* state = p->findChild<ui::kit::ScreenState*>(QStringLiteral("S11-state"));
     if (first_state) *first_state = state->state();  // 보이자마자(응답 전)
-    EXPECT_TRUE(waitFor([&] { return state->state() != SState::Loading; }));
+    // 첫 불러오기는 가짜 REST 왕복 세 번 — 병렬 ctest · 동시 검사 부하에서 5초(waitFor 기본)를 넘을 수 있다
+    EXPECT_TRUE(test::waitUntil([&] { return state->state() != SState::Loading; }, 15000));
     return p;
   }
   // 보이는 상태 카드의 동작 버튼(바깥 S11-state 의 [다시 시도] 등)

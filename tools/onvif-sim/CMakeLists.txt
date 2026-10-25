@@ -17,4 +17,5 @@ add_test(NAME onvif_sim_tests
 # 포트 오프셋을 더해 띄운다(ctest 병렬 실행 · 다른 작업 트리의 동시 검사 대비).
 set_tests_properties(onvif_sim_tests PROPERTIES
   TIMEOUT 900
+  LABELS net  # 네트워크 시험 묶음 — scripts/check-parallel.ps1
   ENVIRONMENT "NVR_DEPS=${NVR_DEPS};PYTHONIOENCODING=utf-8")

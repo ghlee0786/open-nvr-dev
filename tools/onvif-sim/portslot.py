@@ -162,11 +162,12 @@ def acquire_block(prefer_slot=None, root=None, skip=()):
 
 
 def _bindable(port):
-    # SO_REUSEADDR 없이 TCP · UDP 둘 다 bind 되는지 본다.
-    for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+    # SO_REUSEADDR 없이 TCP · UDP 둘 다 bind 되는지 본다. TCP 는 0.0.0.0 으로도 본다 — Windows 는 다른 프로그램이
+    # 0.0.0.0:P 로 듣고 있어도 127.0.0.1:P bind 를 허락하고 그 포트 연결은 그 프로그램에 닿는다(port_slot.cpp 와 같다).
+    for kind, host in ((socket.SOCK_STREAM, "0.0.0.0"), (socket.SOCK_STREAM, "127.0.0.1"), (socket.SOCK_DGRAM, "127.0.0.1")):
         with socket.socket(socket.AF_INET, kind) as s:
             try:
-                s.bind(("127.0.0.1", port))
+                s.bind((host, port))
             except OSError:
                 return False
     return True

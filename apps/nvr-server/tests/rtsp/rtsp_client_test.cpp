@@ -3,8 +3,6 @@
 
 #include <chrono>
 #include <condition_variable>
-#include <fstream>
-#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -322,54 +320,16 @@ TEST(RtspClientClose, PublisherStopClosesSession) {
   EXPECT_EQ(ev.stages.back().stage, Stage::Failed);
 }
 
-// TestCamera 는 TCP 전용이라, UDP 시험은 RTP/RTCP UDP 리스너를 연 mediamtx 를 직접 띄운다.
+// UDP 전송 — TestCamera 의 udp 옵션(RTP/RTCP 짝도 슬롯 블록 포트)으로 띄운다. 기동 대기 · 새 포트로 다시 띄우기 · 실패 때
+// mediamtx · ffmpeg 로그는 TestCamera 가 맡는다(예전에는 mediamtx 를 따로 띄워 실패 원인이 남지 않았다).
 TEST(RtspClientUdp, StreamsOverUdp) {
-  namespace t = nvr::test;
-  // TestCamera 와 같이: 부하로 기동이 늦을 수 있어 단계마다 60초까지 기다리고, 실패하면 새 포트로 처음부터(모두 3번).
-  t::TempDir dir;
-  const std::string enc = t::pickEncoder(nvr::Codec::H264);
-  std::unique_ptr<t::Process> server, publisher;
-  std::string url, why;
-  for (int attempt = 0; attempt < 3 && !publisher; ++attempt) {
-    publisher.reset();
-    server.reset();
-    const uint16_t port = t::allocatePort();
-    const uint16_t rtp = t::allocateRtpPortPair();  // RTP 짝수 · RTCP 그다음(둘 다 슬롯 블록 포트)
-    url = "rtsp://127.0.0.1:" + std::to_string(port) + "/main";
-    const auto log = dir.path() / ("mediamtx-" + std::to_string(port) + ".log");
-    auto yml = dir.path() / ("mediamtx-" + std::to_string(port) + ".yml");
-    std::ofstream(yml) << "logLevel: info\nlogDestinations: [stdout]\napi: false\nmetrics: false\npprof: false\n"
-                          "playback: false\nrtmp: false\nhls: false\nwebrtc: false\nsrt: false\nmoq: false\n"
-                          "rtsp: true\nrtspTransports: [udp, tcp]\nrtspEncryption: \"no\"\n"
-                       << "rtspAddress: 127.0.0.1:" << port << "\nrtpAddress: 127.0.0.1:" << rtp
-                       << "\nrtcpAddress: 127.0.0.1:" << rtp + 1 << "\npaths:\n  main:\n";
-    server = std::make_unique<t::Process>(t::mediamtxExe(), std::vector<std::string>{t::utf8Path(yml)}, log);
-    int st = 0;
-    t::waitUntil([&] { return !server->running() || (st = t::rtspDescribe(url, {}, {}, 1000).status) != 0; }, 60s);
-    if (st == 0) {
-      why += "\n[포트 " + std::to_string(port) + "] UDP 를 연 mediamtx 를 띄우지 못했다";
-      continue;
-    }
-    std::vector<std::string> args = {"-hide_banner", "-nostdin", "-loglevel", "warning", "-re", "-f", "lavfi", "-i",
-                                     "testsrc=size=1280x720:rate=30", "-c:v", enc};
-    for (auto& a : t::encoderArgs(enc, 30)) args.push_back(a);
-    for (const char* a : {"-f", "rtsp", "-rtsp_transport", "tcp"}) args.emplace_back(a);
-    args.push_back(url);
-    publisher = std::make_unique<t::Process>(t::ffmpegExe(), args, dir.path() / ("ffmpeg-" + std::to_string(port) + ".log"));
-    t::waitUntil([&] {
-      return !server->running() || !publisher->running() || (st = t::rtspDescribe(url, {}, {}, 1000).status) == 200;
-    }, 60s);
-    if (st != 200) {
-      why += "\n[포트 " + std::to_string(port) + "] 게시가 준비되지 않았다";
-      publisher.reset();
-    }
-  }
-  ASSERT_TRUE(publisher) << "UDP 시험 카메라를 3번 띄워 보았지만 준비되지 않았다:" << why;
-
+  nvr::test::TestCameraOptions co;
+  co.udp = true;
+  nvr::test::TestCamera cam(co);
   Events ev;
   IoThread io;
   RtspOptions o;
-  o.url = url;
+  o.url = cam.mainUrl();
   o.tcp = false;
   RtspClient client(io.io, o);
   ev.attach(client);

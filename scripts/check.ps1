@@ -5,7 +5,7 @@
 # -Perf: 성능 기준 시험(ctest 라벨 perf — 지연 · 처리량 상한을 고정값으로 단언) 처리. 다른 작업과 겹치면 흔들리므로
 #   기본(exclude)은 뺀다. include 는 함께 돌리고(RUN_SERIAL 이라 혼자 돈다), only 는 perf 만 돌린다(야간 검사).
 #   환경 변수 NVR_CHECK_PERF 로도 준다.
-# 환경: NVR_BUILD_JOBS(동시 프로젝트 수) · NVR_CL_MP(프로젝트 안 cl.exe 수). 셸이 경로로 바꾼 _CL_ · CL 과 실패한 구성이 남긴
+# 환경: NVR_BUILD_JOBS(동시 프로젝트 수) · NVR_CL_MP(프로젝트 안 cl.exe 수) · NVR_CTEST_JOBS(동시 시험 수, 기본 논리 CPU 의 절반). 셸이 경로로 바꾼 _CL_ · CL 과 실패한 구성이 남긴
 #   빈 빌드 플래그 캐시는 스스로 정리한다(-SelfTest 로 그 점검만 시험).
 param(
   [string]$BuildDir = "build/check",
@@ -153,7 +153,9 @@ $msbuildArgs = if ($clMp) { @("--", "/p:UseMultiToolTask=true", "/p:CL_MPCount=$
 & $cmake --build $BuildDir --config $Config --parallel $jobs @msbuildArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $labels = @{ exclude = @("-LE", "perf"); include = @(); only = @("-L", "perf") }[$Perf]
-& $ctest --test-dir $BuildDir -C $Config --output-on-failure --timeout 300 @labels
+# 시험은 포트 슬롯 블록으로 격리되어 동시에 돈다(계약 8). 성능 · 시간 측정 · PC 전역 자원 시험은 RUN_SERIAL 이라 혼자 돈다.
+$ctestJobs = if ($env:NVR_CTEST_JOBS) { [int]$env:NVR_CTEST_JOBS } else { [Math]::Max(2, [int]([Environment]::ProcessorCount / 2)) }
+& $ctest --test-dir $BuildDir -C $Config --output-on-failure --timeout 300 -j $ctestJobs @labels
 if ($LASTEXITCODE -ne 0 -or -not $Release) { exit $LASTEXITCODE }
 
 # 출시 게이트 — 단계마다 별도 프로세스로 돌리고 종료 코드로 멈춘다.

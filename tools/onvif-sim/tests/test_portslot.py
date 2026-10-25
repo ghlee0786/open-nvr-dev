@@ -76,8 +76,19 @@ class PortSlotTest(unittest.TestCase):
         p = subprocess.Popen([sys.executable, "-c", CHILD, str(SIM_DIR), str(self.out)], env=env)
         self._children.append(p)
         held = self.out / "held"
-        self.assertTrue(wait_until(held.exists), "자식이 슬롯을 잡지 못했다")
-        slot, port = map(int, held.read_text().split())
+        got = []
+
+        # Windows 는 os.replace 로 막 생긴 파일을 백신 · 색인기가 잠깐 쥐어 열기가 PermissionError 일 수 있다
+        # (부하 · 동시 실행에서 드러났다) — 읽힐 때까지 기다린다.
+        def read_held():
+            try:
+                got[:] = map(int, held.read_text().split())
+            except (FileNotFoundError, PermissionError):
+                return False
+            return True
+
+        self.assertTrue(wait_until(read_held), "자식이 슬롯을 잡지 못했다")
+        slot, port = got
         return p, slot, port
 
     def test_layout(self):
@@ -177,6 +188,15 @@ class PortSlotTest(unittest.TestCase):
             self.assertEqual(alloc.take(), first + 3, "TCP · UDP 어느 쪽이든 bind 중인 포트는 건너뛴다")
             mid.bind(("127.0.0.1", first + 6))
             self.assertEqual(alloc.take(5), first + 7, "연속 구간 가운데에 쓰는 포트가 끼면 그 뒤에서 찾는다")
+
+    def test_allocator_skips_wildcard_listener(self):
+        # 다른 프로그램이 0.0.0.0:P 로 듣는 포트 — Windows 는 127.0.0.1:P bind 를 허락하지만 연결은 그 프로그램에 닿는다
+        alloc = portslot.PortAllocator(self.locks, portslot.SLOT_COUNT - 1)
+        self.addCleanup(alloc.close)
+        first = alloc.take()
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as any_:
+            any_.bind(("0.0.0.0", first + 1))  # listen 은 방화벽 확인 창을 띄울 수 있어 bind 만(같은 충돌)
+            self.assertEqual(alloc.take(), first + 2)
 
     def test_allocator_thread_safe(self):
         alloc = portslot.PortAllocator(self.locks, portslot.SLOT_COUNT - 1)
