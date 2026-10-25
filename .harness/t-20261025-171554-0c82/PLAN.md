@@ -16,7 +16,7 @@ NVR_DEV_LOCK_DIR 를 임시 폴더로 둔다. 완료 신호: `scripts/check.ps1`
 - [x] `tools/onvif-sim/tests/test_portslot.py` — 10건(자식 = `python -c`)
 - [x] `tests/portslot/` — CMakeLists.txt(WIN32 · powershell, Python3 있으면 -Python) · run_portslot_test.ps1 · portslot_child.ps1 · portslot_probe.py
 - [x] Linux 빌드 · 실행 확인(docker ubuntu:24.04)
-- [ ] 전체 `scripts/check.ps1` 종료 코드 0 — 아래 '검증' 에 결과
+- [x] 전체 `scripts/check.ps1` 종료 코드 0 — 아래 '검증' 에 결과
 
 ## 새로 온 사람을 위한 위치
 - 등록은 고치지 않았다: `apps/nvr-server/tests/support/CMakeLists.txt` 가 `*.cpp`(시험 제외)를 nvr_test_support 로,
@@ -37,7 +37,8 @@ NVR_DEV_LOCK_DIR 를 임시 폴더로 둔다. 완료 신호: `scripts/check.ps1`
 - `python -m unittest discover -s tests -p test_portslot.py -v`(tools/onvif-sim 에서) → Ran 10 tests OK
 - `powershell -NoProfile -ExecutionPolicy Bypass -File tests/portslot/run_portslot_test.ps1 -Root <worktree> -Python <python.exe>` → 37개 확인 모두 통과(보관 프로세스 30초 유예 포함 약 50초)
 - docker `ubuntu:24.04`(g++ · libasio-dev · libgtest-dev): port_slot.cpp + process.cpp + port_slot_test.cpp + 작은 stub 빌드 → 11 tests PASSED, Python 10 tests OK
-- `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1` → (아래에 갱신)
+- `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1` → 종료 코드 0, "100% tests passed, 0 tests failed out of 990"(비활성 1건 = 자식용 PortSlotHelper.DISABLED_HoldSlotAndPort).
+  새 시험: PortSlot.* 8건 · PortAllocator.* 3건 Passed, onvif_sim_tests(test_portslot.py 포함) Passed 58.6초, portslot.powershell Passed 36.1초
 
 ## 남은 일
 - 다른 카드: c03(allocatePort → processAllocator), c04 · c05 · c09(스크립트 · sim 이 Enter-NvrPortSlot · portslot 사용).
