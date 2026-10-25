@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QLabel>
 #include <QPlainTextEdit>
+#include <QSettings>
 #include <QTest>
 #include <gtest/gtest.h>
 
@@ -37,7 +38,12 @@ qint64 canvasNow() {
 TEST(AlarmGrab, CanvasInitialState) {
   const QString dir = qEnvironmentVariable("NVR_GRAB_DIR");
   if (dir.isEmpty()) GTEST_SKIP() << "NVR_GRAB_DIR 없음";
-  test::tempDataDir();
+  const QString data = test::tempDataDir();
+  const QString ini = data + QStringLiteral("/client-grab.ini");
+  {
+    QSettings s(ini, QSettings::IniFormat);
+    s.setValue(QStringLiteral("alarm/monitor"), 3);  // 캔버스 "모니터 3 · 관제석 2"
+  }
   ui::ThemeManager::instance().setTheme(ui::Theme::Dark);
   const qint64 now = canvasNow();
   auto at = [&](int h, int m, int s) { return QDateTime(QDate(2026, 10, 24), QTime(h, m, s)).toMSecsSinceEpoch() * 1000; };
@@ -68,7 +74,7 @@ TEST(AlarmGrab, CanvasInitialState) {
     closed.push_back({{"id", "H" + std::to_string(i)}, {"camera_id", "c1"}, {"type", "motion"}, {"severity", 1},
                       {"state", "resolved"}, {"opened_us", now - 3600 * kSec}, {"closed_us", now - 3000 * kSec}});
   http.route("GET", "/api/v1/cameras", [](const auto&) {
-    return Response::json(200, json::array({{{"id", "c7"}, {"name", "주차 BulletCam7"}, {"location", "주차장 › 지상 A구역"}},
+    return Response::json(200, json::array({{{"id", "c7"}, {"name", "주차 BulletCam7"}, {"location", "주차장 › 지상 A구역"}, {"recording_state", "recording"}},
                                             {{"id", "c9"}, {"name", "후문 BulletCam9"}, {"location", "외곽 › 후문"}},
                                             {{"id", "c8"}, {"name", "지하 DomeCam8"}, {"location", "주차장 › 지하 B1"}},
                                             {{"id", "c1"}, {"name", "BulletCam1"}, {"location", "본관동 › 101호"}},
@@ -92,6 +98,12 @@ TEST(AlarmGrab, CanvasInitialState) {
   d.reload_ms = 600000;
   d.sound_ms = 600000;
   d.blink_ms = 600000;
+  d.settings_path = ini;
+  d.station = QStringLiteral("관제석 2");
+  d.monitor_count = [] { return 3; };
+  // 반복 재생 — 가짜 Media 없이 그린다(엔드포인트가 답하지 않음 = 재생 준비 중)
+  d.replay_endpoint = [](const QString&, const QString&, qint64, qint64,
+                         std::function<void(std::optional<net::MediaEndpoint>, net::ApiError)>) {};
   AlarmConsole c(std::move(d));
   c.resize(1440, 900);
   c.show();

@@ -19,6 +19,8 @@
 #include <gtest/gtest.h>
 
 #include "actions/action_registry.h"
+#include "layout/layout_model.h"
+#include "screens/alarm/alarm_replay.h"
 #include "net/rest_client.h"
 #include "net/sse_client.h"
 #include "screens/alarm/alarm_console.h"
@@ -167,13 +169,15 @@ TEST_F(AlarmConsoleTest, QueueSortedGroupedAndCounted) {
   EXPECT_EQ(c->mode(), AlarmConsole::Mode::Alarms);
   QStringList ids;
   for (const Alarm& a : c->queue()) ids << a.id;
-  // 심각도 → 오래된 순
-  EXPECT_EQ(ids, (QStringList{QStringLiteral("a2"), QStringLiteral("a1"), QStringLiteral("a4"), QStringLiteral("a3"), QStringLiteral("a5")}));
+  // 심각도 → (내 담당 · 미배정 · 다른 사람 담당) → 오래된 순 — 다른 사람(kim)이 처리 중인 a4 는 같은 높음 안에서 아래로
+  EXPECT_EQ(ids, (QStringList{QStringLiteral("a2"), QStringLiteral("a1"), QStringLiteral("a3"), QStringLiteral("a4"), QStringLiteral("a5")}));
   EXPECT_EQ(find(c.get(), QStringLiteral("S16-01-row-0"))->property("alarmId").toString(), QStringLiteral("a2"));
-  EXPECT_EQ(find(c.get(), QStringLiteral("S16-01-row-2"))->property("count").toInt(), 3);
-  EXPECT_TRUE(find(c.get(), QStringLiteral("S16-01-row-3"))->property("escalated").toBool());   // 서버가 상위 보고
-  EXPECT_TRUE(find(c.get(), QStringLiteral("S16-01-row-4"))->property("escalated").toBool());   // 미담당 9분
-  EXPECT_FALSE(find(c.get(), QStringLiteral("S16-01-row-1"))->property("escalated").toBool());  // 미담당 72초
+  EXPECT_EQ(find(c.get(), QStringLiteral("S16-01-row-3"))->property("count").toInt(), 3);
+  EXPECT_TRUE(find(c.get(), QStringLiteral("S16-01-row-2"))->property("escalated").toBool());  // 서버가 상위 보고(state escalated)
+  EXPECT_NE(c->findChild<QLabel*>(QStringLiteral("S16-01-esc-2")), nullptr);                   // "⇧ 상위 보고"
+  // 미담당 9분이어도 서버가 상위 보고하지 않았으면 ⇧ 없음(캔버스 AL-0224)
+  EXPECT_FALSE(find(c.get(), QStringLiteral("S16-01-row-4"))->property("escalated").toBool());
+  EXPECT_FALSE(find(c.get(), QStringLiteral("S16-01-row-1"))->property("escalated").toBool());
   EXPECT_EQ(c->property("pendingCount").toInt(), 5);
   EXPECT_EQ(find<QLabel>(c.get(), QStringLiteral("S16-00-pending"))->text(), QStringLiteral("대기 5"));
   EXPECT_EQ(find<QLabel>(c.get(), QStringLiteral("S16-00-mine"))->text(), QStringLiteral("내 담당 0"));
@@ -185,6 +189,16 @@ TEST_F(AlarmConsoleTest, QueueSortedGroupedAndCounted) {
   EXPECT_EQ(find<SymLabel>(c.get(), QStringLiteral("S16-00-live"))->icon(), QStringLiteral("record-fill"));
   EXPECT_FALSE(find(c.get(), QStringLiteral("S16-00-mode"))->isVisible());
   EXPECT_TRUE(find(c.get(), QStringLiteral("S16-00-rotation"))->isVisible());  // 미처리 심각 알람 — 순환 멈춤
+  EXPECT_EQ(find<QLabel>(c.get(), QStringLiteral("S16-00-rotation"))->text(), QStringLiteral("순환 멈춤"));
+  // ● 보통 은 글리프가 아니라 직접 그린 채운 원("dot")
+  {
+    QWidget* row4 = find(c.get(), QStringLiteral("S16-01-row-4"));
+    EXPECT_EQ(row4->property("alarmId").toString(), QStringLiteral("a5"));
+    auto* sym = row4->findChild<SymLabel*>();
+    ASSERT_NE(sym, nullptr);
+    EXPECT_EQ(sym->icon(), QStringLiteral("dot"));
+    EXPECT_EQ(sym->text(), QStringLiteral("보통"));
+  }
   // 처음 고른 것은 맨 위 · 이름은 카메라 목록에서
   EXPECT_EQ(c->selected(), QStringLiteral("a2"));
   EXPECT_TRUE(waitUntil([&] { return find<QLabel>(c.get(), QStringLiteral("S16-02-title"))->text().contains(QStringLiteral("후문 BulletCam9")); }, kWaitMs));
@@ -209,10 +223,13 @@ TEST_F(AlarmConsoleTest, HandlerPickRow) {
   c->pickNearby(1);
   find<QPushButton>(c.get(), QStringLiteral("S16-04-done"))->click();  // 메모 없음 → 오류
   ASSERT_TRUE(c->memoErrorShown());
-  auto* row = find(c.get(), QStringLiteral("S16-01-row-0"));  // a2
+  // a1 을 담당했으니 a1(내 담당)이 맨 위, a2 는 둘째 줄
+  EXPECT_EQ(find(c.get(), QStringLiteral("S16-01-row-0"))->property("alarmId").toString(), QStringLiteral("a1"));
+  auto* row = find(c.get(), QStringLiteral("S16-01-row-1"));
+  ASSERT_EQ(row->property("alarmId").toString(), QStringLiteral("a2"));
   QTest::mouseClick(row, Qt::LeftButton, {}, QPoint(20, 10));
   EXPECT_EQ(c->selected(), QStringLiteral("a2"));
-  EXPECT_TRUE(row->property("selected").toBool());
+  EXPECT_TRUE(find(c.get(), QStringLiteral("S16-01-row-1"))->property("selected").toBool());
   EXPECT_FALSE(c->memoErrorShown());
   EXPECT_FALSE(c->falseAsking());
   EXPECT_EQ(c->nearbyIndex(), 0);
@@ -306,9 +323,9 @@ TEST_F(AlarmConsoleTest, HandlerFalseAlarmConfirmAndEscalateKeepsOwner) {
 TEST_F(AlarmConsoleTest, HandlerSopQuickMemoNearbyAndNext) {
   auto c = ready();
   c->select(QStringLiteral("a1"));
-  // 인접 카메라 — 알람 카메라가 맨 앞, 누르면 라이브 칸만
+  // 인접 카메라 — 알람 카메라가 맨 앞, 누르면 라이브 칸만(이름은 카메라 목록이 온 뒤)
   ASSERT_NE(c->findChild<QPushButton*>(QStringLiteral("S16-02-near-2")), nullptr);
-  EXPECT_EQ(find<QPushButton>(c.get(), QStringLiteral("S16-02-near-0"))->text(), QStringLiteral("주차 BulletCam7"));
+  EXPECT_TRUE(waitUntil([&] { return find<QPushButton>(c.get(), QStringLiteral("S16-02-near-0"))->text() == QStringLiteral("주차 BulletCam7"); }, kWaitMs));
   EXPECT_TRUE(find<QPushButton>(c.get(), QStringLiteral("S16-02-near-0"))->property("on").toBool());
   find<QPushButton>(c.get(), QStringLiteral("S16-02-near-1"))->click();
   EXPECT_EQ(c->nearbyIndex(), 1);
@@ -318,17 +335,26 @@ TEST_F(AlarmConsoleTest, HandlerSopQuickMemoNearbyAndNext) {
   EXPECT_FALSE(find<QPushButton>(c.get(), QStringLiteral("S16-02-near-0"))->property("on").toBool());
   EXPECT_EQ(c->selected(), QStringLiteral("a1"));  // 고른 알람은 그대로
 
-  // 대응 절차 — 담당 전에는 잠김, 서버 done 값으로 시작
+  // 대응 절차(캔버스 sp.pick) — 서버 done 값으로 시작, 담당 전에도 누르면 체크가 반전된다(role=checkbox)
   EXPECT_EQ(find<QLabel>(c.get(), QStringLiteral("S16-03-count"))->text(), QStringLiteral("1/3"));
-  EXPECT_FALSE(find<QCheckBox>(c.get(), QStringLiteral("S16-03-item-0"))->isEnabled());
-  claim(c.get(), QStringLiteral("a1"));
-  auto* item0 = find<QCheckBox>(c.get(), QStringLiteral("S16-03-item-0"));
+  auto* item0 = find<SopRow>(c.get(), QStringLiteral("S16-03-item-0"));
   ASSERT_TRUE(item0->isEnabled());
-  item0->click();
+  EXPECT_TRUE(item0->isCheckable());
+  EXPECT_FALSE(item0->isChecked());
+  EXPECT_TRUE(find<SopRow>(c.get(), QStringLiteral("S16-03-item-1"))->isChecked());
+  EXPECT_EQ(item0->text(), QStringLiteral("영상으로 사람 확인"));
+  QTest::mouseClick(item0, Qt::LeftButton);
   EXPECT_TRUE(c->sopChecks().value(0));
   EXPECT_EQ(find<QLabel>(c.get(), QStringLiteral("S16-03-count"))->text(), QStringLiteral("2/3"));
-  find<QCheckBox>(c.get(), QStringLiteral("S16-03-item-1"))->click();
+  EXPECT_TRUE(find<SopRow>(c.get(), QStringLiteral("S16-03-item-0"))->isChecked());  // 다시 그린 줄도 체크
+  claim(c.get(), QStringLiteral("a1"));
+  EXPECT_EQ(find<QLabel>(c.get(), QStringLiteral("S16-03-count"))->text(), QStringLiteral("2/3"));  // 담당해도 체크는 그대로
+  find<SopRow>(c.get(), QStringLiteral("S16-03-item-0"))->click();
+  EXPECT_FALSE(c->sopChecks().value(0));
+  find<SopRow>(c.get(), QStringLiteral("S16-03-item-1"))->click();
   EXPECT_FALSE(c->sopChecks().value(1));
+  EXPECT_EQ(find<QLabel>(c.get(), QStringLiteral("S16-03-count"))->text(), QStringLiteral("0/3"));
+  find<SopRow>(c.get(), QStringLiteral("S16-03-item-1"))->click();
   EXPECT_EQ(find<QLabel>(c.get(), QStringLiteral("S16-03-count"))->text(), QStringLiteral("1/3"));
 
   // 빠른 메모 — 비었으면 그대로, 있으면 ", " 로 잇고 메모 오류를 지운다
@@ -342,12 +368,17 @@ TEST_F(AlarmConsoleTest, HandlerSopQuickMemoNearbyAndNext) {
   EXPECT_EQ(find<QPlainTextEdit>(c.get(), QStringLiteral("S16-04-memo"))->toPlainText(), QStringLiteral("현장 확인 · 이상 없음, 순찰조 출동"));
 
   // next — 다음 대기 알람, 라이브 칸은 알람 카메라로 · 끝이면 처음으로
+  // (a1 을 담당했으니 대기열은 a1(내 담당) · a2 · a3 · a4 · a5)
   find<QPushButton>(c.get(), QStringLiteral("S16-04-next"))->click();
+  EXPECT_EQ(c->selected(), QStringLiteral("a2"));
+  EXPECT_EQ(c->nearbyIndex(), 0);
+  c->select(QStringLiteral("a3"));
+  c->selectNext();
   EXPECT_EQ(c->selected(), QStringLiteral("a4"));
   EXPECT_EQ(c->nearbyIndex(), 0);
   c->select(QStringLiteral("a5"));
   c->selectNext();
-  EXPECT_EQ(c->selected(), QStringLiteral("a2"));
+  EXPECT_EQ(c->selected(), QStringLiteral("a1"));
   // 쓰다 만 메모와 체크는 알람마다 남는다
   c->select(QStringLiteral("a1"));
   EXPECT_EQ(find<QPlainTextEdit>(c.get(), QStringLiteral("S16-04-memo"))->toPlainText(), QStringLiteral("현장 확인 · 이상 없음, 순찰조 출동"));
@@ -412,7 +443,7 @@ TEST_F(AlarmConsoleTest, HandlerHandover) {
   EXPECT_EQ(find<QLabel>(c.get(), QStringLiteral("S16-06-mine"))->text(), QStringLiteral("내 담당 1"));
   find<QPushButton>(c.get(), QStringLiteral("S16-06-ask"))->click();
   EXPECT_EQ(c->handover(), AlarmConsole::Handover::Confirm);
-  EXPECT_EQ(symText(c.get(), QStringLiteral("S16-06-confirm-title")), QStringLiteral("park에게 인계할까요?"));
+  EXPECT_EQ(symText(c.get(), QStringLiteral("S16-06-confirm-title")), QStringLiteral("박야간에게 인계할까요?"));
   EXPECT_EQ(find<QLabel>(c.get(), QStringLiteral("S16-06-confirm-text"))->text(),
             QStringLiteral("내 담당 1건이 넘어가고 이 관제석은 조작 잠금됩니다."));
   find<QPushButton>(c.get(), QStringLiteral("S16-06-cancel"))->click();
@@ -435,8 +466,8 @@ TEST_F(AlarmConsoleTest, HandlerHandover) {
   EXPECT_EQ(req.back().json().value("to_user", ""), "park");
   EXPECT_EQ(req.back().json().value("memo", ""), "후문 끊김 — 06시 점검");
   EXPECT_EQ(req.back().json()["alarm_ids"], json::array({"a1"}));
-  EXPECT_TRUE(symText(c.get(), QStringLiteral("S16-06-done-text")).endsWith(QStringLiteral("park에게 인계됨")));
-  EXPECT_EQ(c->toastText(), QStringLiteral("park에게 인계함 · 조작 잠금"));
+  EXPECT_TRUE(symText(c.get(), QStringLiteral("S16-06-done-text")).endsWith(QStringLiteral("박야간에게 인계됨")));
+  EXPECT_EQ(c->toastText(), QStringLiteral("박야간에게 인계함 · 조작 잠금"));
   auto* log = find<QPushButton>(c.get(), QStringLiteral("S16-06-log"));
   EXPECT_FALSE(log->isEnabled());
   EXPECT_TRUE(log->toolTip().contains(QStringLiteral("서버 준비 중")));
@@ -698,8 +729,178 @@ TEST_F(AlarmConsoleTest, ReplayPaneOpensPlayback) {
   const QVariantMap args = intents[0][1].toMap();
   EXPECT_EQ(args.value(QStringLiteral("cameras")).toStringList(), QStringList{QStringLiteral("c2")});
   EXPECT_EQ(args.value(QStringLiteral("at_us")).toLongLong(), kNow - 95 * kSec - 5 * kSec);
+  EXPECT_EQ(args.value(QStringLiteral("from_us")).toLongLong(), kNow - 100 * kSec);
+  EXPECT_EQ(args.value(QStringLiteral("to_us")).toLongLong(), kNow - 95 * kSec + 30 * kSec);
+  EXPECT_EQ(args.value(QStringLiteral("alarm_id")).toString(), QStringLiteral("a2"));
+  EXPECT_EQ(args.value(QStringLiteral("event_id")).toString(), QStringLiteral("e2"));
+  EXPECT_FALSE(args.contains(QStringLiteral("limit")));  // 세션 없음 = 권한 판단 안 함
   find<QPushButton>(c.get(), QStringLiteral("S16-05-arrange"))->click();
   EXPECT_EQ(intents[1][0].toString(), QStringLiteral("monitors.arrange"));
+}
+
+// 이벤트 재생 칸(−5초 반복) — 칸을 띄우면 그 알람 구간으로 엔드포인트를 묻고, 서버 상태를 칸 가운데 글로 보인다
+TEST_F(AlarmConsoleTest, ReplayPaneAsksWindowAndShowsState) {
+  struct Ask {
+    QString camera, event;
+    qint64 from, to;
+  };
+  std::vector<Ask> asked;
+  int status = 404;
+  AlarmConsole::Deps d;
+  d.rest = &rest_;
+  d.user = QStringLiteral("me");
+  d.now = [] { return kNow; };
+  d.reload_ms = 600000;
+  d.sound_ms = 60000;
+  d.replay_endpoint = [&](const QString& camera, const QString& event, qint64 from, qint64 to,
+                          std::function<void(std::optional<net::MediaEndpoint>, net::ApiError)> done) {
+    asked.push_back({camera, event, from, to});
+    done(std::nullopt, net::ApiError{status, QStringLiteral("x"), QStringLiteral("재생 거절")});
+  };
+  auto c = std::make_unique<AlarmConsole>(std::move(d));
+  c->resize(1440, 900);
+  c->show();
+  ASSERT_TRUE(waitUntil([&] { return !c->queue().isEmpty() && !asked.empty(); }, kWaitMs));
+  EXPECT_EQ(asked.back().camera, QStringLiteral("c2"));
+  EXPECT_EQ(asked.back().event, QStringLiteral("e2"));
+  EXPECT_EQ(asked.back().from, kNow - 100 * kSec);
+  EXPECT_EQ(asked.back().to, kNow - 65 * kSec);
+  auto* note = find<QLabel>(c.get(), QStringLiteral("S16-02-replay-note"));
+  EXPECT_TRUE(note->isVisible());
+  EXPECT_TRUE(note->text().startsWith(QStringLiteral("서버 준비 중")));
+  EXPECT_FALSE(find(c.get(), QStringLiteral("S16-02-replay-video"))->isVisible());
+  EXPECT_EQ(c->replay()->state(), AlarmReplay::State::ServerPending);
+  // 다른 알람을 고르면 그 알람으로 다시 묻는다 · 403 = 권한 없음
+  status = 403;
+  c->select(QStringLiteral("a1"));
+  ASSERT_TRUE(waitUntil([&] { return asked.back().event == QLatin1String("e1"); }, kWaitMs));
+  EXPECT_EQ(c->replay()->state(), AlarmReplay::State::NoPermission);
+  EXPECT_TRUE(note->text().startsWith(QStringLiteral("권한 없음")));
+}
+
+// ● REC — 라이브 칸 카메라가 녹화 중일 때만(카메라 목록 recording_state · SSE recording_state)
+TEST_F(AlarmConsoleTest, RecBadgeFollowsRecordingState) {
+  http_.route("GET", "/api/v1/cameras", [](const auto&) {
+    return Response::json(200, json::array({{{"id", "c1"}, {"name", "주차 BulletCam7"}, {"recording_state", "idle"}},
+                                            {{"id", "c2"}, {"name", "후문 BulletCam9"}, {"recording_state", "recording"}},
+                                            {{"id", "c3"}, {"name", "지하 DomeCam8"}, {"recording", false}}}));
+  });
+  auto c = ready();
+  ASSERT_EQ(c->selected(), QStringLiteral("a2"));  // c2
+  auto* rec = find<SymLabel>(c.get(), QStringLiteral("S16-02-rec"));
+  ASSERT_TRUE(waitUntil([&] { return rec->isVisible(); }, kWaitMs));
+  EXPECT_EQ(rec->text(), QStringLiteral("REC"));
+  EXPECT_EQ(rec->icon(), QStringLiteral("dot"));
+  EXPECT_TRUE(c->liveRecording());
+  // 녹화가 멈췄다(SSE)
+  net::SseEvent ev;
+  ev.event = QStringLiteral("recording_state");
+  ev.data = {{"camera", "c2"}, {"state", "stopped"}};
+  c->handleSse(ev);
+  EXPECT_FALSE(rec->isVisible());
+  // 녹화 안 하는 카메라 알람으로 바꾸면 없음
+  ev.data = {{"camera_id", "c2"}, {"state", "recording"}};
+  c->handleSse(ev);
+  EXPECT_TRUE(rec->isVisible());
+  c->select(QStringLiteral("a1"));
+  EXPECT_FALSE(rec->isVisible());
+}
+
+// escalate(캔버스) — 메모 없이도 상위 보고(서버 메모 칸은 자동 문구), 메모 오류를 띄우지 않고 담당 유지
+TEST_F(AlarmConsoleTest, HandlerEscalateWithoutMemo) {
+  auto c = ready();
+  claim(c.get(), QStringLiteral("a1"));
+  ASSERT_TRUE(find<QPlainTextEdit>(c.get(), QStringLiteral("S16-04-memo"))->toPlainText().isEmpty());
+  find<QPushButton>(c.get(), QStringLiteral("S16-04-escalate"))->click();
+  EXPECT_FALSE(c->memoErrorShown());
+  ASSERT_TRUE(waitUntil([&] { return posts(QStringLiteral("/api/v1/alarms/a1/escalate")).size() == 1; }, kWaitMs));
+  EXPECT_EQ(posts(QStringLiteral("/api/v1/alarms/a1/escalate"))[0].json().value("memo", ""), "상위 보고(메모 없음)");
+  ASSERT_TRUE(waitUntil([&] { return saveState(c.get()) == QLatin1String("saved"); }, kWaitMs)) << saveState(c.get()).toStdString();
+  EXPECT_EQ(c->toastText(), QStringLiteral("a1 상위 보고함 · 담당 유지"));
+  EXPECT_EQ(c->queue().size(), 5);
+  // 조치 완료는 여전히 메모 필수
+  find<QPushButton>(c.get(), QStringLiteral("S16-04-done"))->click();
+  EXPECT_TRUE(c->memoErrorShown());
+  EXPECT_TRUE(posts(QStringLiteral("/api/v1/alarms/a1/resolve")).isEmpty());
+}
+
+// 순환 칩 — 레이아웃 탭 순환 상태(꺼짐 · 중 · 멈춤)
+TEST_F(AlarmConsoleTest, RotationChipFollowsLayoutModel) {
+  layout::LayoutModel model;
+  model.setRotation(false, true);
+  AlarmConsole::Deps d;
+  d.rest = &rest_;
+  d.user = QStringLiteral("me");
+  d.now = [] { return kNow; };
+  d.reload_ms = 600000;
+  d.model = &model;
+  auto c = std::make_unique<AlarmConsole>(std::move(d));
+  c->resize(1440, 900);
+  c->show();
+  ASSERT_TRUE(waitUntil([&] { return !c->queue().isEmpty(); }, kWaitMs));
+  auto* chip = find<QLabel>(c.get(), QStringLiteral("S16-00-rotation"));
+  EXPECT_EQ(chip->text(), QStringLiteral("순환 꺼짐"));
+  EXPECT_EQ(c->property("rotation").toString(), QStringLiteral("off"));
+  model.setRotation(true, true);  // 미처리 심각 알람(a1 · a2) — 멈춤
+  EXPECT_EQ(chip->text(), QStringLiteral("순환 멈춤"));
+  EXPECT_EQ(c->property("rotation").toString(), QStringLiteral("held"));
+  model.setRotation(true, false);  // 알람에 멈추지 않는 순환
+  EXPECT_EQ(chip->text(), QStringLiteral("순환 중"));
+  EXPECT_TRUE(chip->isVisible());
+}
+
+// 알람 모니터가 연결되어 있으면 "모니터 n · 관제석 에 임시 레이어"(캔버스 S16-05)
+TEST_F(AlarmConsoleTest, AlarmMonitorConnectedShowsStation) {
+  const QString ini = data_dir_ + QStringLiteral("/client-mon3.ini");
+  {
+    QSettings s(ini, QSettings::IniFormat);
+    s.setValue(QStringLiteral("alarm/monitor"), 3);
+  }
+  AlarmConsole::Deps d;
+  d.rest = &rest_;
+  d.user = QStringLiteral("me");
+  d.now = [] { return kNow; };
+  d.reload_ms = 600000;
+  d.settings_path = ini;
+  d.station = QStringLiteral("관제석 2");
+  d.monitor_count = [] { return 3; };
+  auto c = std::make_unique<AlarmConsole>(std::move(d));
+  c->resize(1440, 900);
+  c->show();
+  ASSERT_TRUE(waitUntil([&] { return !c->queue().isEmpty(); }, kWaitMs));
+  EXPECT_TRUE(c->alarmMonitorConnected());
+  EXPECT_EQ(find<QLabel>(c.get(), QStringLiteral("S16-05-label"))->text(), QStringLiteral("모니터 3 · 관제석 2 에 임시 레이어"));
+  EXPECT_TRUE(find<MonitorDiagram>(c.get(), QStringLiteral("S16-05-diagram"))->alarmMonitor());
+  EXPECT_EQ(c->stationName(), QStringLiteral("관제석 2"));
+}
+
+// 담당이 남은 채 로그아웃 — 인계 칸에 "인계한 뒤 로그아웃" · 취소 · 인계 끝나면 logoutApproved
+TEST_F(AlarmConsoleTest, LogoutWaitsForHandover) {
+  auto c = ready();
+  QSignalSpy approved(c.get(), &AlarmConsole::logoutApproved);
+  // 담당이 없으면 바로
+  c->requestLogout();
+  EXPECT_EQ(approved.count(), 1);
+  EXPECT_FALSE(c->logoutPending());
+
+  claim(c.get(), QStringLiteral("a1"));
+  c->requestLogout();
+  EXPECT_EQ(approved.count(), 1);
+  EXPECT_TRUE(c->logoutPending());
+  auto* band = find(c.get(), QStringLiteral("S16-06-logout"));
+  EXPECT_TRUE(band->isVisible());
+  EXPECT_EQ(symText(c.get(), QStringLiteral("S16-06-logout-text")), QStringLiteral("담당 알람 1건이 남아 있습니다 — 인계한 뒤 로그아웃합니다"));
+  find<QPushButton>(c.get(), QStringLiteral("S16-06-logout-cancel"))->click();
+  EXPECT_FALSE(c->logoutPending());
+  EXPECT_FALSE(band->isVisible());
+
+  c->requestLogout();
+  ASSERT_TRUE(waitUntil([&] { return find<QComboBox>(c.get(), QStringLiteral("S16-06-to"))->count() == 2; }, kWaitMs));
+  c->askHandover();
+  find<QPushButton>(c.get(), QStringLiteral("S16-06-do"))->click();
+  ASSERT_TRUE(waitUntil([&] { return approved.count() == 2; }, kWaitMs));
+  EXPECT_EQ(c->handover(), AlarmConsole::Handover::Done);
+  EXPECT_FALSE(c->logoutPending());
 }
 
 TEST_F(AlarmConsoleTest, InstallRegistersIntentsActionsAndAlarmScope) {
@@ -715,6 +916,8 @@ TEST_F(AlarmConsoleTest, InstallRegistersIntentsActionsAndAlarmScope) {
   screens::installAlarm(ctx);
   EXPECT_TRUE(host.hasIntent(QStringLiteral("alarm.console")));
   EXPECT_TRUE(host.hasIntent(QStringLiteral("alarm.resolve")));
+  EXPECT_TRUE(host.hasIntent(QStringLiteral("alarm.handover")));
+  EXPECT_TRUE(host.hasIntent(QStringLiteral("alarm.logout")));
   ASSERT_NE(registry.action(QStringLiteral("alarm.done")), nullptr);
   EXPECT_EQ(registry.key(QStringLiteral("alarm.done")), QKeySequence(Qt::Key_F9));
   EXPECT_EQ(registry.key(QStringLiteral("alarm.false_alarm")), QKeySequence(Qt::Key_F10));
@@ -735,7 +938,7 @@ TEST_F(AlarmConsoleTest, InstallRegistersIntentsActionsAndAlarmScope) {
   EXPECT_TRUE(registry.action(QStringLiteral("alarm.ack"))->isEnabled());
   // 동작 → 콘솔: 다음 알람(F12)
   registry.action(QStringLiteral("alarm.next"))->trigger();
-  EXPECT_EQ(c->selected(), QStringLiteral("a3"));
+  EXPECT_EQ(c->selected(), QStringLiteral("a5"));  // 높음 안에서 다른 사람(kim) 담당 a4 가 아래 → 그 다음은 보통 a5
   window.activateWindow();
   ASSERT_TRUE(waitUntil([&] { return !registry.activeScopes().contains(actions::Scope::Alarm); }, kWaitMs));
   EXPECT_FALSE(registry.action(QStringLiteral("alarm.ack"))->isEnabled());

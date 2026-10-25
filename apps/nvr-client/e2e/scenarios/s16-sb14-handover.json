@@ -25,6 +25,14 @@
     { "cmd": "state", "objectName": "S16-06-error" },
     { "cmd": "wait", "objectName": "S16", "property": "handover", "value": "confirm", "timeout_ms": 3000 },
     { "cmd": "click", "objectName": "S16-06-cancel" },
-    { "cmd": "wait", "objectName": "S16", "property": "handover", "value": "idle", "timeout_ms": 3000 }
+    { "cmd": "wait", "objectName": "S16", "property": "handover", "value": "idle", "timeout_ms": 3000 },
+    { "note": "담당이 남은 채 로그아웃 — 인계 칸에 '인계한 뒤 로그아웃' 이 뜨고 로그아웃하지 않는다", "cmd": "invoke", "intent": "alarm.logout", "args": {} },
+    { "cmd": "wait", "objectName": "S16", "property": "logoutPending", "value": true, "timeout_ms": 3000 },
+    { "cmd": "wait", "objectName": "S16-06-logout", "property": "visible", "value": true, "timeout_ms": 3000 },
+    { "cmd": "state", "objectName": "S16-06-logout-text" },
+    { "pause": 300, "cmd": "grab", "objectName": "S16", "path": "handover-logout-guard.png" },
+    { "cmd": "click", "objectName": "S16-06-logout-cancel" },
+    { "cmd": "wait", "objectName": "S16", "property": "logoutPending", "value": false, "timeout_ms": 3000 },
+    { "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 3000 }
   ]
 }

@@ -1,14 +1,18 @@
 #pragma once
 // 알람 콘솔(S16) — "창" 의 별도 창(도구 창 "alarm")에 뜨는 화면. objectName S16. 캔버스 Alarm.dc.html 의 배치를 따른다.
+// 콘솔 자체는 머리(S16-00)부터다 — 캔버스 위의 AppBar 는 공용 부품이라 이 별도 창에는 싣지 않는다(대조 기록 5절).
 //   S16-00 머리: ◆ 알람 콘솔 · 대기 n · 내 담당 n · 오늘 처리 n · ● 실시간 수신(끊기면 ○ 수신 중단 n초) · ⟳ 전환 중 · ?
-//          · 순환 멈춤 · ? · 소리 아이콘 · [라이브로]. 바로 아래 처리 알림 띠(✓ … · ✕).
-//   S16-01 대기열(왼쪽 280): 심각도 → 오래된 순 · 대기 시간 · 담당자 · ×N 묶음 · ⇧ 상위 보고. 비면 "✓ 처리 대기 알람 없음".
+//          · 순환 칩(레이아웃의 탭 순환: 멈춤 · 중 · 꺼짐) · ? · 소리 아이콘 · [라이브로]. 바로 아래 처리 알림 띠(✓ … · ✕).
+//   S16-01 대기열(왼쪽 280): 심각도 → 내 담당 · 미배정 · 다른 사람 → 오래된 순 · 대기 시간 · 담당자 · ×N 묶음
+//          · ⇧ 상위 보고(서버 state escalated). 비면 "✓ 처리 대기 알람 없음".
 //   S16-02 알람 영상(가운데 위): 심각도 칩 · 유형 · 카메라 · 번호 · 위치 · 내용 · [담당하기] / "누구 처리 중" [가져오기] / 내 담당
-//          · 이벤트 재생(−5초 반복 — 누르면 재생 화면) + 라이브 · 인접 카메라(라이브 칸만 바꾼다)
-//   S16-03 대응 절차(가운데 아래 왼쪽): 규칙의 체크리스트 n/m. 체크 내역은 조치 기록과 함께 보낸다.
-//   S16-04 처리(가운데 아래 오른쪽): 담당 뒤에만 — 조치 메모(필수) · 빠른 메모 · 조치 완료 · 오경보(확인) · 상위 보고 · 다음 알람
-//   S16-05 알람 화면(오른쪽 280): 알람 모니터 [모니터 n | 없음] · 그림 · 모니터 배치 · 심각도 범례
-//   S16-06 교대 인계(오른쪽 아래): 미처리 · 내 담당 · 다음 근무자 · 인계 메모 → 확인 → 인계 확정(POST /handovers · 조작 잠금)
+//          · 이벤트 재생(−5초 반복 재생 — AlarmReplay, 누르면 재생 화면) + 라이브(● REC) · 인접 카메라(라이브 칸만 바꾼다)
+//   S16-03 대응 절차(가운데 아래 왼쪽): 규칙의 체크리스트 n/m — 언제든 체크(캔버스 sp.pick). 체크 내역은 조치 기록과 함께 보낸다.
+//   S16-04 처리(가운데 아래 오른쪽): 담당 뒤에만 — 조치 메모(조치 완료 · 오경보는 필수) · 빠른 메모 · 조치 완료 · 오경보(확인)
+//          · 상위 보고(메모 없이도 — 캔버스 escalate) · 다음 알람
+//   S16-05 알람 화면(오른쪽 280): 알람 모니터 [모니터 n | 없음] · 그림 · "모니터 n · 관제석 에 임시 레이어" · 모니터 배치 · 범례
+//   S16-06 교대 인계(오른쪽 아래): 미처리 · 내 담당 · 다음 근무자 · 인계 메모 → 확인 → 인계 확정(POST /handovers · 조작 잠금).
+//          담당 알람이 남은 채 로그아웃하려 하면(requestLogout) 인계 칸에 "인계한 뒤 로그아웃" 을 띄우고 인계가 끝나면 logoutApproved.
 // 담당(alarm.ack) = POST /alarms/{id}/claim. 모두 확인(alarm.ack_all) = 확인 안 한 것 모두 담당 — 영향 범위 + 사유 + 2차 확인.
 // 처리 = POST /alarms/{id}/resolve {memo, sop}(오경보면 result:"false_alarm") · …/escalate {memo}. 조치 메모가 없으면 닫지 않는다.
 // 서버에 알람이 없으면(GET /alarms 404 · 405 · 501) 이벤트 대체 모드: 미확인 이벤트를 60초 묶음 알람으로 보이고, 담당은 이 관제석에서만,
@@ -26,6 +30,7 @@
 #include <QVariantMap>
 #include <QWidget>
 
+#include "net/session_manager.h"
 #include "screens/alarm/alarm_logic.h"
 
 class QCheckBox;
@@ -59,11 +64,16 @@ class VideoWidget;
 namespace nvr::client::ui::kit {
 class ScreenState;
 }
+namespace nvr::client::layout {
+class LayoutModel;
+}
 
 namespace nvr::client::screens::alarm {
 
 class SymLabel;
+class SopRow;
 class MonitorDiagram;
+class AlarmReplay;
 
 class AlarmConsole : public QWidget {
   Q_OBJECT
@@ -78,6 +88,13 @@ class AlarmConsole : public QWidget {
     int sound_ms = 3000;
     int blink_ms = 500;
     QString settings_path;  // 소리 · 깜빡임 · 알람 모니터 설정을 남길 client.ini. 비면 남기지 않는다.
+    layout::LayoutModel* model = nullptr;  // 탭 순환 상태(순환 칩). 없으면 미처리 심각 알람이 있을 때 "순환 멈춤"
+    QString station;                       // 관제석 이름. 비면 client.ini station/name → 이 PC 이름
+    std::function<int()> monitor_count;    // 연결된 모니터 수(시험용). 없으면 QGuiApplication::screens()
+    // 알람 반복 재생 엔드포인트(시험용). 없으면 session 으로(AlarmReplay::sessionEndpoint), session 도 없으면 재생하지 않는다.
+    std::function<void(const QString&, const QString&, qint64, qint64,
+                       std::function<void(std::optional<net::MediaEndpoint>, net::ApiError)>)>
+        replay_endpoint;
   };
   enum class Mode { Unknown, Alarms, Events };
   enum class Close { Done, FalseAlarm, Escalate };
@@ -143,14 +160,29 @@ class AlarmConsole : public QWidget {
   void setAlarmMonitorOn(bool on);
   bool alarmMonitorOn() const { return mon_on_; }
   int alarmMonitorNumber() const;
+  // 지정한 알람 모니터가 연결되어 있는가(연결 안 됐으면 주 창 위 팝업으로 바뀐다)
+  bool alarmMonitorConnected() const;
   // 알람 화면을 띄울 모니터 — 지정했고 연결되어 있으면 그 화면, 아니면 nullptr(주 창 위 팝업)
   QScreen* alarmScreen() const;
+  QString stationName() const;
 
   // hoAsk · hoCancel · hoDo — 교대 인계
   void askHandover();
   void cancelHandover();
   void doHandover();
   Handover handover() const { return ho_; }
+  // 로그아웃하려 한다 — 내 담당이 없으면 바로 logoutApproved, 있으면 인계 칸에 "인계한 뒤 로그아웃" 을 띄우고
+  // 인계가 끝나면 logoutApproved(아직 대기열을 못 받았으면 받은 뒤 판단한다)
+  void requestLogout();
+  void cancelLogout();
+  bool logoutPending() const { return logout_wanted_; }
+  // 인계 메모 칸에 포커스(사용자 메뉴의 "교대 인계")
+  void focusHandover();
+
+  // 알람 반복 재생(왼쪽 영상 칸)
+  AlarmReplay* replay() const { return replay_player_; }
+  // 라이브 칸 카메라가 녹화 중인가(● REC)
+  bool liveRecording() const;
 
   // 서버 전환 중 — 머리에 "전환 중", 보내는 담당 · 처리는 모아 둔다
   void setSwitching(bool on);
@@ -164,6 +196,8 @@ class AlarmConsole : public QWidget {
   void intentRequested(const QString& id, const QVariantMap& args);
   // 확인 안 한 새 ◆ 심각 알람이 왔다(설치가 창을 앞으로 · 알람 모니터로 띄운다)
   void criticalArrived();
+  // requestLogout 이 통과했다(내 담당 없음 · 인계 끝) — 설치가 세션을 끝낸다
+  void logoutApproved();
 
  protected:
   void showEvent(QShowEvent* event) override;
@@ -222,12 +256,18 @@ class AlarmConsole : public QWidget {
 
   void openLive();
   void closeLive();
+  void openReplay();
+  void refreshReplay();
+  void refreshRec();
+  void evaluateLogout();
+  int mineCount() const;
   void saveSettings() const;
 
   Deps deps_;
   Mode mode_ = Mode::Unknown;
   QList<Alarm> queue_;
   std::map<QString, QString> camera_names_, camera_places_;
+  std::map<QString, bool> recording_;         // 카메라 id → 녹화 중(카메라 목록 recording_state · SSE recording_state)
   std::map<QString, QString> memos_;          // 알람 id → 쓰다 만 조치 메모(고르는 알람이 바뀌어도 남긴다)
   std::map<QString, QList<bool>> sops_;       // 알람 id → 대응 절차 체크
   QString selected_;
@@ -250,6 +290,7 @@ class AlarmConsole : public QWidget {
   bool receiving_ = true;
   bool false_ask_ = false;
   bool memo_err_ = false;
+  bool logout_wanted_ = false;
   QString toast_;
   Handover ho_ = Handover::Idle;
   QString ho_to_name_, ho_done_text_, ho_error_;
@@ -289,10 +330,14 @@ class AlarmConsole : public QWidget {
   QPushButton* replay_ = nullptr;
   SymLabel* replay_sev_ = nullptr;
   QLabel* replay_time_ = nullptr;
+  video::VideoWidget* replay_video_ = nullptr;
+  QLabel* replay_note_ = nullptr;
+  AlarmReplay* replay_player_ = nullptr;
   QWidget* live_stage_ = nullptr;
   video::VideoWidget* video_ = nullptr;
   QLabel* stage_note_ = nullptr;
   QLabel* live_label_ = nullptr;
+  SymLabel* rec_badge_ = nullptr;
   QLabel* live_clock_ = nullptr;
   QWidget* nearby_box_ = nullptr;
   QHBoxLayout* nearby_row_ = nullptr;
@@ -302,7 +347,7 @@ class AlarmConsole : public QWidget {
   // S16-03
   QLabel* sop_count_ = nullptr;
   QVBoxLayout* sop_rows_ = nullptr;
-  QList<QCheckBox*> sop_boxes_;
+  QList<SopRow*> sop_boxes_;
   QLabel* sop_none_ = nullptr;
   // S16-04
   QLabel* save_status_ = nullptr;
@@ -336,6 +381,8 @@ class AlarmConsole : public QWidget {
   QPushButton* ho_do_ = nullptr;
   QLabel* ho_error_label_ = nullptr;
   SymLabel* ho_done_label_ = nullptr;
+  QFrame* ho_logout_band_ = nullptr;
+  SymLabel* ho_logout_text_ = nullptr;
 
   QTimer* reload_timer_ = nullptr;
   QTimer* tick_timer_ = nullptr;

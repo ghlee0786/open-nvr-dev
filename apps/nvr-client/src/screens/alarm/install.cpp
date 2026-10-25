@@ -67,11 +67,15 @@ void installAlarm(const ScreenContext& ctx) {
     d.rest = ctx.rest;
     d.session = ctx.session;
     d.live = ctx.live;
+    d.model = ctx.model;  // 순환 칩(S16-00) — 레이아웃의 탭 순환 상태
     d.settings_path = appDataDir() + QStringLiteral("/client.ini");
     auto* c = new AlarmConsole(std::move(d));
     *console = c;
     QObject::connect(c, &AlarmConsole::intentRequested, host,
                      [host](const QString& id, const QVariantMap& args) { host->invoke(id, args); });
+    QObject::connect(c, &AlarmConsole::logoutApproved, c, [session = ctx.session] {
+      if (session) session->logout();
+    });
     // 동작은 주 창에 붙어 있다(WindowShortcut) — 이 별도 창에서도 단축키가 눌리게 함께 붙인다
     c->addActions(alarm_actions);
     // 숨겨 둔 창에 새 심각 알람이 오면 다시 앞으로(이미 떠 있으면 openToolWindow 는 앞으로 가져오기만 한다).
@@ -91,6 +95,18 @@ void installAlarm(const ScreenContext& ctx) {
     QString alarm_id = args.value(QStringLiteral("alarm_id")).toString();
     if (alarm_id.isEmpty()) alarm_id = args.value(QStringLiteral("alarm")).toString();
     c->focusAlarm(alarm_id, args.value(QStringLiteral("event")).toString(), args.value(QStringLiteral("camera")).toString());
+  });
+  // 사용자 메뉴의 "교대 인계"(S16-06) — 콘솔을 열고 인계 메모 칸으로
+  host->registerIntent(QStringLiteral("alarm.handover"), [open](const QVariantMap&) {
+    if (AlarmConsole* c = open()) c->focusHandover();
+  });
+  // 로그아웃 전 확인 — 내 담당 알람이 남았으면 인계 칸에 "인계한 뒤 로그아웃" 을 띄우고, 인계가 끝나면(또는 담당이 없으면) 로그아웃.
+  // 로그아웃 메뉴가 이 의도를 부르게 하는 것은 공용(AppBar 사용자 메뉴) 몫이다.
+  host->registerIntent(QStringLiteral("alarm.logout"), [open, session = ctx.session](const QVariantMap&) {
+    if (AlarmConsole* c = open())
+      c->requestLogout();  // logoutApproved → session->logout()(창을 만들 때 이었다)
+    else if (session)
+      session->logout();
   });
 
   auto apply_scope = [actions, console] {

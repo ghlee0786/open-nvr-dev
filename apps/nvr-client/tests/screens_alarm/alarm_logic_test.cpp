@@ -97,6 +97,29 @@ TEST(AlarmLogic, SortsBySeverityThenOldest) {
   EXPECT_EQ(ids, (QStringList{QStringLiteral("crit-old"), QStringLiteral("crit-new"), QStringLiteral("high"), QStringLiteral("normal")}));
 }
 
+// 캔버스 Alarm 의 순서 — 같은 심각도 안에서 내 담당 → 미배정 → 다른 사람 담당, 그 안은 오래된 순
+TEST(AlarmLogic, SortsMineThenUnownedThenOthersWithinSeverity) {
+  auto make = [](const char* id, int sev, qint64 at, const char* owner) {
+    Alarm a;
+    a.id = QString::fromLatin1(id);
+    a.severity = sev;
+    a.opened_us = at;
+    a.owner = QString::fromUtf8(owner);
+    return a;
+  };
+  // 캔버스 표본: a1 02:41:18 심각 내 담당 · a2 02:40:55 심각 미배정 · a3 02:39:02 높음 미배정 · a4 02:35:40 높음 김관제 · a5 보통
+  QList<Alarm> q{make("a5", 1, 10, ""), make("a4", 2, 20, "김관제"), make("a3", 2, 40, ""), make("a2", 3, 50, ""),
+                 make("a1", 3, 60, "me"), make("a6", 3, 30, "")};
+  sortQueue(q, QStringLiteral("me"));
+  QStringList ids;
+  for (const Alarm& a : q) ids << a.id;
+  EXPECT_EQ(ids, (QStringList{QStringLiteral("a1"), QStringLiteral("a6"), QStringLiteral("a2"), QStringLiteral("a3"), QStringLiteral("a4"),
+                              QStringLiteral("a5")}));
+  // 나를 모르면 담당자 있는 알람은 모두 "다른 사람"
+  sortQueue(q);
+  EXPECT_EQ(q[0].id, QStringLiteral("a6"));
+}
+
 TEST(AlarmLogic, SeverityAndNames) {
   EXPECT_EQ(severitySymbol(3), QStringLiteral("◆"));
   EXPECT_EQ(severitySymbol(2), QStringLiteral("▲"));
@@ -109,15 +132,16 @@ TEST(AlarmLogic, SeverityAndNames) {
   EXPECT_TRUE(memoValid(QStringLiteral(" 조치 ")));
 }
 
-TEST(AlarmLogic, AutoEscalationAndWaitText) {
+// ⇧ 상위 보고는 서버 state 만 — 캔버스 AL-0224(보통 · 미배정 9분 18초)에는 ⇧ 가 없다
+TEST(AlarmLogic, EscalationFollowsServerStateAndWaitText) {
   Alarm a;
   a.opened_us = 1000 * kSec;
-  EXPECT_FALSE(escalated(a, 1119 * kSec));
-  EXPECT_TRUE(escalated(a, 1120 * kSec));  // 담당자 없이 2분
+  EXPECT_FALSE(escalated(a));  // 미배정이 오래되어도 서버가 상위 보고하기 전에는 표시하지 않는다
   a.owner = QStringLiteral("kim");
-  EXPECT_FALSE(escalated(a, 2000 * kSec));
+  a.state = QStringLiteral("claimed");
+  EXPECT_FALSE(escalated(a));
   a.state = QStringLiteral("escalated");
-  EXPECT_TRUE(escalated(a, 1001 * kSec));
+  EXPECT_TRUE(escalated(a));
   EXPECT_EQ(waitText(0, 35 * kSec), QStringLiteral("대기 35초"));
   EXPECT_EQ(waitText(0, 72 * kSec), QStringLiteral("대기 1분 12초"));
   EXPECT_EQ(waitText(0, 7380 * kSec), QStringLiteral("대기 2시간 3분"));
@@ -208,4 +232,11 @@ TEST(AlarmLogic, MemoSopAndHandoverTexts) {
   // 반복 재생 시작 = 이벤트 5초 전, 밀리초까지
   const qint64 at = QDateTime(QDate(2026, 10, 24), QTime(2, 41, 18)).toMSecsSinceEpoch() * 1000;
   EXPECT_EQ(replayStartText(at), QStringLiteral("02:41:13.000"));
+  // 반복 구간 — 서버 끝이 없으면 이벤트 뒤 30초, 있으면 그 끝, 어느 쪽이든 최대 60초
+  EXPECT_EQ(replayWindow(100 * kSec), std::make_pair(95 * kSec, 130 * kSec));
+  EXPECT_EQ(replayWindow(100 * kSec, 110 * kSec), std::make_pair(95 * kSec, 110 * kSec));
+  EXPECT_EQ(replayWindow(100 * kSec, 400 * kSec), std::make_pair(95 * kSec, 155 * kSec));
+  // 다음 근무자 이름 — 표시 이름의 사람 이름
+  EXPECT_EQ(personName(QStringLiteral("박야간 · 관제 2조"), QStringLiteral("park")), QStringLiteral("박야간"));
+  EXPECT_EQ(personName(QString(), QStringLiteral("park")), QStringLiteral("park"));
 }

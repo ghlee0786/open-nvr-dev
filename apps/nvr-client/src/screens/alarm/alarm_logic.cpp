@@ -179,18 +179,17 @@ bool isClosed(const Alarm& a) {
   return a.state == QLatin1String("resolved") || a.state == QLatin1String("false_alarm") || a.state == QLatin1String("closed");
 }
 
-void sortQueue(QList<Alarm>& queue) {
-  std::stable_sort(queue.begin(), queue.end(), [](const Alarm& a, const Alarm& b) {
+void sortQueue(QList<Alarm>& queue, const QString& me) {
+  auto owner_rank = [&me](const Alarm& a) { return a.owner.isEmpty() ? 1 : (!me.isEmpty() && a.owner == me) ? 0 : 2; };
+  std::stable_sort(queue.begin(), queue.end(), [&](const Alarm& a, const Alarm& b) {
     if (rank(a.severity) != rank(b.severity)) return rank(a.severity) < rank(b.severity);
+    if (owner_rank(a) != owner_rank(b)) return owner_rank(a) < owner_rank(b);
     if (a.opened_us != b.opened_us) return a.opened_us < b.opened_us;
     return a.id < b.id;
   });
 }
 
-bool escalated(const Alarm& a, qint64 now_us) {
-  if (a.state == QLatin1String("escalated")) return true;
-  return a.owner.isEmpty() && a.opened_us > 0 && now_us - a.opened_us >= kAutoEscalateUs;
-}
+bool escalated(const Alarm& a) { return a.state == QLatin1String("escalated"); }
 
 QString waitText(qint64 opened_us, qint64 now_us) {
   const qint64 s = std::max<qint64>(0, (now_us - opened_us) / 1'000'000);
@@ -315,6 +314,17 @@ QString replayStartText(qint64 opened_us) {
 
 QString handoverConfirmText(int mine) {
   return QStringLiteral("내 담당 %1건이 넘어가고 이 관제석은 조작 잠금됩니다.").arg(mine);
+}
+
+QString personName(const QString& display_name, const QString& username) {
+  const QString person = display_name.section(QStringLiteral(" · "), 0, 0).trimmed();
+  return person.isEmpty() ? username : person;
+}
+
+std::pair<qint64, qint64> replayWindow(qint64 opened_us, qint64 server_to_us) {
+  const qint64 from = opened_us - kReplayLeadUs;
+  const qint64 to = server_to_us > from ? server_to_us : opened_us + kReplayTailUs;
+  return {from, std::min(to, from + kReplayMaxUs)};
 }
 
 }  // namespace nvr::client::screens::alarm

@@ -14,7 +14,9 @@
 namespace nvr::client::screens::alarm {
 
 constexpr qint64 kGroupWindowUs = 60LL * 1'000'000;      // 같은 카메라 · 유형 반복을 묶는 범위(S16-01)
-constexpr qint64 kAutoEscalateUs = 120LL * 1'000'000;    // 미담당 2분이면 상위 보고 표시(⇧)
+constexpr qint64 kAutoEscalateUs = 120LL * 1'000'000;    // 서버가 미담당 2분이면 자동 상위 보고한다(state escalated)
+constexpr qint64 kReplayMaxUs = 60LL * 1'000'000;        // 알람 반복 재생 구간 최대(PRD — EVENT 만 있으면 60초)
+constexpr qint64 kReplayTailUs = 30LL * 1'000'000;       // 서버가 구간을 안 주면 이벤트 뒤 30초까지(SB3 사후 30초)
 constexpr qint64 kReplayLeadUs = 5LL * 1'000'000;        // 알람 영상은 이벤트 5초 전부터(S16-02)
 
 enum class Severity { Critical, High, Normal };
@@ -58,10 +60,12 @@ Severity severityOf(int server_severity);
 QString severitySymbol(int server_severity);  // ◆ ▲ ●
 QString severityName(int server_severity);    // 심각 · 높음 · 보통
 bool isClosed(const Alarm& a);
-// 심각도(심각 → 보통) → 오래된 순 → id
-void sortQueue(QList<Alarm>& queue);
-// 서버가 상위 보고했거나 담당자 없이 2분이 지났다
-bool escalated(const Alarm& a, qint64 now_us);
+// 심각도(심각 → 보통) → 담당(내 담당 → 미배정 → 다른 사람 담당) → 오래된 순 → id.
+// 같은 심각도 안에서 내가 잡은 알람이 위에 남고, 다른 사람이 처리 중인 알람은 아래로 간다(캔버스 Alarm 의 순서).
+void sortQueue(QList<Alarm>& queue, const QString& me = {});
+// 상위 보고됨(⇧) — 서버 state escalated 만 본다. 2분 미담당 자동 상위 보고는 서버가 state 를 바꿔 알린다
+// (클라이언트가 시각으로 짐작하면 서버 · 다른 관제석과 표시가 어긋난다).
+bool escalated(const Alarm& a);
 // "대기 1분 12초" · "대기 35초" · "대기 2시간 3분"
 QString waitText(qint64 opened_us, qint64 now_us);
 // 서버 유형 id → 화면 이름(모르면 그대로)
@@ -101,5 +105,9 @@ QStringList nearbyCameras(const Alarm& a);
 QString replayStartText(qint64 opened_us);
 // 교대 인계 확인 문구
 QString handoverConfirmText(int mine);
+// 다음 근무자 이름 — 표시 이름 "박야간 · 관제 2조" 의 사람 이름 "박야간", 표시 이름이 없으면 사용자 id
+QString personName(const QString& display_name, const QString& username);
+// 반복 재생 구간 [from, to) — 이벤트 5초 전부터. 서버 구간 끝(server_to_us)이 있으면 거기까지, 없으면 이벤트 뒤 30초. 최대 60초.
+std::pair<qint64, qint64> replayWindow(qint64 opened_us, qint64 server_to_us = 0);
 
 }  // namespace nvr::client::screens::alarm
