@@ -31,7 +31,8 @@ auth::Principal principal(std::vector<dto::RoleProfile> profiles) {
   return p;
 }
 
-// 지역 트리 A > B > C 와 D, 카메라 cam_c(C) · cam_d(D), 그룹 g = {cam_d}
+// 지역 트리 A > B > C 와 D, 카메라 cam_c(C) · cam_d(D), 그룹 g = {cam_d}. 두 카메라는 녹음 · 청취를 켠
+// 비공개 장소라 AUDIO 비트가 규칙대로 나온다(잠긴 카메라는 DisabledAudioPolicyDropsAudioBit).
 class PermissionTest : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -48,6 +49,8 @@ class PermissionTest : public ::testing::Test {
       c.name = id;
       c.host = "h";
       c.region_id = region;
+      c.site_type = "non_public";
+      c.audio_policy = "live_and_record";
       cams.put(c, std::nullopt);
     }
     db::GroupRepo groups(*db_);
@@ -124,6 +127,23 @@ TEST_F(PermissionTest, PlaybackLimitHours) {
   auto none = principal({profile({{"all", "", perm::LIVE, 0}})});
   EXPECT_FALSE(eval_.canPlayback(none, "cam_c", now, now));
   EXPECT_EQ(eval_.playbackFloorUs(none, "cam_c", now), std::numeric_limits<int64_t>::max());
+}
+
+// 녹음 · 청취가 잠긴(disabled, 기본) 카메라에는 어떤 규칙도 AUDIO 를 주지 못한다(R8.10).
+TEST_F(PermissionTest, DisabledAudioPolicyDropsAudioBit) {
+  db::CameraRepo cams(*db_);
+  dto::Camera c;
+  c.id = "cam_e";
+  c.name = "cam_e";
+  c.host = "h";
+  cams.put(c, std::nullopt);
+  auto p = principal({profile({{"all", "", perm::ALL, 0}})});
+  EXPECT_EQ(eval_.cameraPerms(p, "cam_e"), perm::ALL & ~perm::AUDIO);
+  EXPECT_EQ(eval_.cameraPerms(p, "cam_c"), perm::ALL);
+  c.site_type = "non_public";
+  c.audio_policy = "live_only";
+  cams.put(c, std::nullopt);
+  EXPECT_EQ(eval_.cameraPerms(p, "cam_e"), perm::ALL);
 }
 
 TEST_F(PermissionTest, BuiltinProfilesAndGlobal) {

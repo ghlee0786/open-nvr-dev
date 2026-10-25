@@ -21,14 +21,13 @@ struct MediaProfile {
   std::string rtsp_uri, snapshot_uri;
 };
 
-// PRD R6
+// PRD R6. 녹음은 카메라 audio_policy 로 정한다(R8.10) — 옛 입력의 record_audio 는 모르는 키로 버린다.
 struct RecordingSettings {
   std::string mode = "continuous";  // continuous | schedule | event | off
   nlohmann::json schedule;          // 기본 null
   int segment_seconds = 4;
   int pre_event_s = 5, post_event_s = 10;
   int retention_days = 30;
-  bool record_audio = false;
   std::string cipher_suite = "ARIA256-GCM";
   bool dual_record = false;
   std::string event_storage;
@@ -45,6 +44,13 @@ struct Camera {
   std::string username;
   std::string password;  // 입력 전용 — 비어 있으면 JSON 에 쓰지 않는다. 응답 전에 서버가 비운다.
   std::string vendor, model, firmware, serial, hardware_id, mac, endpoint_ref;
+  // 녹음 · 청취(R8.10) · 카메라 자격 증명 보호(R15) · 세션 한도(R20.2)
+  std::string site_type = "public";       // public | non_public
+  std::string audio_policy = "disabled";  // disabled | live_only | live_and_record
+  nlohmann::json audio_basis;             // 기본 null — {ground, doc_ref, reason}
+  std::optional<int> max_sessions;        // 관리자 값. null 이면 실측(rtsp_cache.observed_max_sessions) → 3
+  bool allow_basic_auth = false;          // RTSP Basic 허용
+  std::string identity_state = "ok";      // ok | mismatch(장치 지문이 저장값과 다르다)
   std::vector<std::string> onvif_profiles;
   nlohmann::json services, capabilities;
   std::vector<MediaProfile> media_profiles;
