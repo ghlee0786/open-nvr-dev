@@ -1,0 +1,21 @@
+{
+  "name": "s1-tile-disconnect",
+  "description": "실서버 상태 → 타일: 데모 2×2 첫 칸(cam01) 녹화 중(T1) → 더미 카메라 송출 멈춤 → 무수신 5초 = 끊김(T4, 마지막 화면 흐리게) → 다시 송출 → T1 · 캔버스 Tile 과 비교. 카메라 멈춤 · 재개는 러너의 sim 단계(onvif-sim 제어 API POST /api/cameras/<id>/<동작>)가 필요하다 — 아직 러너에 없으면 그 단계는 건너뛰어져 T4 대기에서 실패한다(.harness/t-20261025-175420-a933/DECISIONS.md 3번)",
+  "steps": [
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "note": "첫 화면 · 서버 녹화 확인 = T1", "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileState", "value": "T1", "timeout_ms": 30000 },
+    { "cmd": "state", "objectName": "S1-10-0-0", "expect": { "tileState": "T1" } },
+    { "note": "더미 카메라 cam01 송출 멈춤(러너 sim 단계)", "sim": "cam01/pause" },
+    { "note": "무수신 5초 = 끊김", "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileState", "value": "T4", "timeout_ms": 30000 },
+    { "cmd": "state", "objectName": "S1-10-0-0", "expect": { "tileState": "T4" } },
+    { "cmd": "grab", "objectName": "livePage", "path": "grid-t4.png" },
+    { "note": "다시 송출(러너 sim 단계)", "sim": "cam01/resume" },
+    { "note": "화면이 다시 오면 바로 T1", "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileState", "value": "T1", "timeout_ms": 60000 },
+    { "cmd": "state", "objectName": "S1-10-0-0", "expect": { "tileState": "T1" } }
+  ],
+  "compare": [{ "board": "Tile", "image": "grid-t4.png" }]
+}
