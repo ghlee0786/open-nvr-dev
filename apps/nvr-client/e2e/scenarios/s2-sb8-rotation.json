@@ -11,7 +11,7 @@
     { "note": "[편집] → 편집 화면", "cmd": "click", "objectName": "S1-04" },
     { "cmd": "wait", "objectName": "S2", "timeout_ms": 5000 },
     { "cmd": "wait", "objectName": "S2-08-dirty", "property": "text", "value": "바뀐 내용 없음", "timeout_ms": 3000 },
-    { "note": "저장 상태 기호 ✓", "cmd": "wait", "objectName": "S2-08-version-icon", "property": "icon", "value": "check-circle-fill", "timeout_ms": 3000 },
+    { "note": "저장 상태 기호 ✓", "cmd": "wait", "objectName": "S2-08-version-icon", "property": "icon", "value": "check", "timeout_ms": 3000 },
     { "note": "분리 창도 각자 순환 켬 → 되돌리기 → 다시 켬", "cmd": "click", "objectName": "S2-06-windows" },
     { "cmd": "wait", "objectName": "S2-06-windows", "property": "checked", "value": true, "timeout_ms": 3000 },
     { "cmd": "key", "objectName": "S2", "seq": "Ctrl+Z" },

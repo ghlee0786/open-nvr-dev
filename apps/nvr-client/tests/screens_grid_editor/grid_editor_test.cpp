@@ -5,6 +5,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
+#include <QEnterEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -34,6 +35,7 @@
 #include "support/qt_test_util.h"
 #include "ui/app_bar.h"
 #include "ui/help_button.h"
+#include "ui/kit/toast.h"
 #include "ui/main_window.h"
 #include "ui/theme.h"
 
@@ -73,7 +75,7 @@ class FakeRemote : public ILayoutRemote {
  public:
   json server = json{{"version", 0}};
   bool is_online = true;
-  int puts = 0;
+  int puts = 0, conflicts = 0;
 
   void fetch(std::function<void(LayoutRemoteResult)> done) override {
     QTimer::singleShot(0, this, [this, done] {
@@ -83,12 +85,16 @@ class FakeRemote : public ILayoutRemote {
       done(r);
     });
   }
-  void put(const json& layout, int64_t, std::function<void(LayoutRemoteResult)> done) override {
+  void put(const json& layout, int64_t if_match, std::function<void(LayoutRemoteResult)> done) override {
     ++puts;
-    QTimer::singleShot(0, this, [this, layout, done] {
+    QTimer::singleShot(0, this, [this, layout, if_match, done] {
       LayoutRemoteResult r;
       if (!is_online) {
         r.status = LayoutRemoteResult::Status::Offline;
+      } else if (check_if_match && if_match != server.value("version", int64_t{0})) {
+        ++conflicts;
+        r.status = LayoutRemoteResult::Status::Conflict;
+        r.layout = server;
       } else {
         const int64_t next = server.value("version", int64_t{0}) + 1;
         server = layout;
@@ -100,6 +106,8 @@ class FakeRemote : public ILayoutRemote {
     });
   }
   bool online() const override { return is_online; }
+  // 켜면 If-Match 가 서버 판과 다를 때 409(Conflict) + 서버 판 — 다른 PC 가 먼저 바꾼 경우
+  bool check_if_match = false;
   void setOnline(bool on) {
     is_online = on;
     emit onlineChanged(on);
@@ -461,7 +469,7 @@ TEST_F(GridEditorScreenTest, ApplyWithoutSyncWritesModelAndCloses) {
   e->applyPreset(QStringLiteral("1"));
   EXPECT_TRUE(find(e, "S2-08-hidden")->isVisible());
   EXPECT_EQ(find<QLabel>(e, "S2-08-hidden-text")->text(), QStringLiteral("숨김 3대"));
-  EXPECT_EQ(find(e, "S2-08-hidden-icon")->property("icon").toString(), QStringLiteral("warning"));  // 캔버스 ⚠
+  EXPECT_EQ(find(e, "S2-08-hidden-icon")->property("icon").toString(), QStringLiteral("warning-fill"));  // 캔버스 ⚠
   QSignalSpy closed(e, &GridEditor::closed);
   e->setFocus();
   QTest::keyClick(e, Qt::Key_Return, Qt::ControlModifier);
@@ -513,7 +521,7 @@ TEST_F(GridEditorScreenTest, ApplySavesThroughSyncOrKeepsEditingWithRetry) {
   const QString version_text = find<QLabel>(e, "S2-08-version")->text();
   EXPECT_TRUE(QRegularExpression(QStringLiteral("^서버 버전 1 · \\d\\d:\\d\\d 저장$")).match(version_text).hasMatch())
       << version_text.toStdString();
-  EXPECT_EQ(find(e, "S2-08-version-icon")->property("icon").toString(), QStringLiteral("check-circle-fill"));
+  EXPECT_EQ(find(e, "S2-08-version-icon")->property("icon").toString(), QStringLiteral("check"));
   find<QCheckBox>(e, "S2-06-event")->click();
   alive = e;
   find<QPushButton>(e, "S2-08-apply")->click();
@@ -530,7 +538,7 @@ TEST_F(GridEditorScreenTest, HandlersMatchCanvasLogic) {
   ASSERT_NE(e, nullptr);
   // 처음: 되돌리기 비활성 · 바뀐 내용 없음 · 서버 버전 ✓
   EXPECT_FALSE(find(e, "S2-08-undo")->isEnabled());
-  EXPECT_EQ(find(e, "S2-08-version-icon")->property("icon").toString(), QStringLiteral("check-circle-fill"));
+  EXPECT_EQ(find(e, "S2-08-version-icon")->property("icon").toString(), QStringLiteral("check"));
   // rowsUp → 토스트 "행 3 · 열 2" · 바꾼 내용 1건 · 선택 비움(캔버스 commit sel = [])
   e->canvas()->toggle(0, 0);
   find<QPushButton>(e, "S2-02-rows-up")->click();
@@ -610,10 +618,16 @@ TEST_F(GridEditorScreenTest, HandlersMatchCanvasLogic) {
   find<QPushButton>(e, "S2-04-clear")->click();
   EXPECT_EQ(e->canvas()->selectedCount(), 0);
   EXPECT_FALSE(find(e, "S2-03-merge")->isEnabled());
+  // clearSel 은 0칸이어도 누를 수 있다(캔버스 "b g" — aria-disabled 없음) · 아무것도 바뀌지 않는다
+  EXPECT_TRUE(find(e, "S2-04-clear")->isEnabled());
+  const int before_clear = e->draft().changes();
+  find<QPushButton>(e, "S2-04-clear")->click();
+  EXPECT_EQ(e->draft().changes(), before_clear);
+  EXPECT_EQ(e->canvas()->selectedCount(), 0);
   // askCancel → 확인 줄(⚠ 기호 + 글자) → keepEditing
   find<QPushButton>(e, "S2-08-cancel")->click();
   ASSERT_TRUE(find(e, "S2-08-confirm")->isVisible());
-  EXPECT_EQ(find(e, "S2-08-confirm-icon")->property("icon").toString(), QStringLiteral("warning"));
+  EXPECT_EQ(find(e, "S2-08-confirm-icon")->property("icon").toString(), QStringLiteral("warning-fill"));
   EXPECT_EQ(find<QLabel>(e, "S2-08-confirm-text")->text(), QStringLiteral("바꾼 내용 1건을 버릴까요?"));
   find<QPushButton>(e, "S2-08-keep")->click();
   EXPECT_FALSE(find(e, "S2-08-confirm")->isVisible());
@@ -695,7 +709,8 @@ TEST_F(GridEditorScreenTest, ServerSwitchingLocksEditsAndDefersSaveUntilSwitchEn
   EXPECT_EQ(find(e, "S2-08-switching-icon")->property("icon").toString(), QStringLiteral("arrows-clockwise"));
   EXPECT_EQ(find<QLabel>(e, "S2-08-switching-text")->text(), QStringLiteral("서버 전환 중 · 편집 잠김 · 전환이 끝나면 다시 고칠 수 있습니다"));
   // 변경 잠김 — 프리셋 · 행열 · 칸 · 탭 설정 · 규칙 · 순서 · 되돌리기는 꺼지고, 함수로 불러도 바뀌지 않는다
-  for (const char* id : {"S2-01", "S2-02", "S2-03", "S2-05-name", "S2-05-rotation", "S2-05-dwell", "S2-06-event", "S2-07", "S2-08-undo"})
+  for (const char* id : {"S2-01", "S2-02", "S2-03", "S2-04-clear", "S2-05-name", "S2-05-rotation", "S2-05-dwell", "S2-06-event", "S2-07",
+                         "S2-08-undo"})
     EXPECT_FALSE(find(e, id)->isEnabled()) << id;
   EXPECT_TRUE(find(e, "S2-08-apply")->isEnabled());
   EXPECT_TRUE(find(e, "S2-08-cancel")->isEnabled());
@@ -787,4 +802,158 @@ TEST_F(GridEditorScreenTest, SaveFailureDropAsksAndRevertsModel) {
   ASSERT_EQ(closed.size(), 1);
   EXPECT_FALSE(closed[0][0].toBool());
   EXPECT_EQ(model.tab(a)->grid, original);
+}
+// 되돌리기 알림 10초(캔버스 commit 의 setTimeout 10000) — 새 작업이 오면 같은 자리 글을 바꾸고 다시 10초(toastSeq),
+// 마우스가 올라가 있으면 시간이 멈추고 나가면 남은 시간부터 다시 잰다. 닫혀도 바꾼 내용은 그대로.
+TEST_F(GridEditorScreenTest, UndoNoteClosesAfterTenSecondsRestartsAndPausesOnHover) {
+  install();
+  GridEditor* e = open(a);
+  ASSERT_NE(e, nullptr);
+  find<QPushButton>(e, "S2-02-rows-up")->click();
+  UndoNote* note = e->lastToast();
+  ASSERT_NE(note, nullptr);
+  EXPECT_EQ(UndoNote::kUndoMs, 10000);
+  EXPECT_EQ(note->duration(), UndoNote::kUndoMs);
+  EXPECT_TRUE(note->counting());
+  EXPECT_GT(note->remainingMs(), UndoNote::kUndoMs - 1000);
+  // 시간이 조금 흐른 뒤 새 작업 → 같은 알림의 글이 바뀌고 다시 10초
+  ASSERT_TRUE(test::waitUntil([&] { return note->remainingMs() < UndoNote::kUndoMs - 400; }, 10000));
+  find<QPushButton>(e, "S2-02-cols-up")->click();
+  EXPECT_EQ(e->lastToast(), note);
+  EXPECT_EQ(note->text(), QStringLiteral("행 3 · 열 3"));
+  EXPECT_GT(note->remainingMs(), UndoNote::kUndoMs - 300);
+
+  // 짧은 시간으로 — 마우스가 올라가면 멈추고(닫히지 않음), 나가면 다시 재서 닫힌다
+  note->setDuration(300);
+  find<QPushButton>(e, "S2-02-cols-down")->click();
+  ASSERT_TRUE(note->shown());
+  EXPECT_TRUE(note->counting());
+  QEnterEvent enter(QPointF(5, 5), QPointF(5, 5), note->mapToGlobal(QPointF(5, 5)));
+  QApplication::sendEvent(note, &enter);
+  EXPECT_FALSE(note->counting());
+  const int left = note->remainingMs();
+  EXPECT_GT(left, 0);
+  EXPECT_LE(left, 300);
+  QApplication::processEvents();
+  EXPECT_TRUE(note->shown());
+  EXPECT_EQ(note->remainingMs(), left);  // 멈춘 동안 줄지 않는다
+  QEvent leave(QEvent::Leave);
+  QApplication::sendEvent(note, &leave);
+  EXPECT_TRUE(note->counting());
+  ASSERT_TRUE(test::waitUntil([&] { return !note->shown(); }, 10000));
+  EXPECT_EQ(e->lastToast(), nullptr);
+  EXPECT_EQ(e->draft().changes(), 3);
+  EXPECT_EQ(find<QLabel>(e, "S2-02-cols")->text(), QStringLiteral("2"));
+}
+
+// S2-08 "다른 PC 에서 먼저 바꿔 탭 단위로 합쳤다" — 적용한 PUT 이 409(다른 PC 가 먼저 올림)를 받으면 LayoutSync 가 탭 단위로
+// 합쳐(conflictMerged) 다시 올리고, 저장되면 편집 화면이 닫히며 합친 알림을 띄운다. 두 PC 의 바꾼 내용이 모두 남는다.
+TEST_F(GridEditorScreenTest, ConflictOnApplyMergesTabsAndShowsMergedToast) {
+  FakeRemote remote;
+  remote.server = layout::toJson(model.layout());
+  layout::LayoutSync sync(&model, &remote, QDir(test::tempDataDir()).filePath(QStringLiteral("layout.json")));
+  sync.setDebounceMs(60000);
+  sync.start();
+  ASSERT_TRUE(test::waitUntil([&] { return model.tab(a) != nullptr && !sync.dirty(); }, 10000));
+  install(&sync);
+  GridEditor* e = open(a);
+  ASSERT_NE(e, nullptr);
+  e->resizeGrid(1, 2);
+  // 그 사이 다른 PC 가 "주차장" 탭 이름을 바꿔 먼저 올렸다
+  remote.check_if_match = true;
+  json other = remote.server;
+  for (json& t : other["live"]["tabs"])
+    if (t.value("name", std::string()) == "주차장") t["name"] = "주차장 B";
+  other["version"] = remote.server.value("version", int64_t{0}) + 1;
+  remote.server = other;
+
+  QSignalSpy merged(&sync, &layout::LayoutSync::conflictMerged);
+  QPointer<GridEditor> alive(e);
+  find<QPushButton>(e, "S2-08-apply")->click();
+  ASSERT_TRUE(test::waitUntil([&] { return alive.isNull(); }, 10000));
+  EXPECT_EQ(merged.size(), 1);
+  EXPECT_EQ(remote.conflicts, 1);
+  // 두 PC 의 바꾼 내용이 모두 남는다
+  EXPECT_EQ(model.tab(a)->grid.cols, 2);
+  EXPECT_EQ(qs(model.tab(b)->name), QStringLiteral("주차장 B"));
+  EXPECT_EQ(model.layout().version, remote.server.value("version", int64_t{0}));
+  QStringList texts;
+  for (auto* t : window.findChildren<ui::kit::Toast*>())
+    for (auto* l : t->findChildren<QLabel*>()) texts << l->text();
+  EXPECT_TRUE(texts.contains(QStringLiteral("다른 PC 에서 먼저 바꿔 탭 단위로 합쳤다 · 서버 버전 %1").arg(model.layout().version)))
+      << texts.join(QStringLiteral(" | ")).toStdString();
+
+  // 다음 적용은 충돌 없이 — 보통 알림
+  e = open(a);
+  ASSERT_NE(e, nullptr);
+  e->resizeGrid(1, 1);
+  alive = e;
+  find<QPushButton>(e, "S2-08-apply")->click();
+  ASSERT_TRUE(test::waitUntil([&] { return alive.isNull(); }, 10000));
+  texts.clear();
+  for (auto* t : window.findChildren<ui::kit::Toast*>())
+    for (auto* l : t->findChildren<QLabel*>()) texts << l->text();
+  EXPECT_TRUE(texts.contains(QStringLiteral("그리드 편집 적용함 · 서버 버전 %1").arg(model.layout().version)))
+      << texts.join(QStringLiteral(" | ")).toStdString();
+}
+
+// 편집 화면 안에서 칸을 마우스로 누르기 · 끌기(c.toggle) — 선택 n칸 · 병합(2칸 이상이면 주 버튼) · 병합 해제 · 선택 해제가
+// 따라 바뀌고, 칸 누르기는 취소 확인 줄을 건드리지 않는다(캔버스 toggle 은 sel 만 바꾼다).
+TEST_F(GridEditorScreenTest, MouseSelectionInsideEditorDrivesMergeButtonsAndKeepsConfirm) {
+  install();
+  GridEditor* e = open(a);
+  ASSERT_NE(e, nullptr);
+  QApplication::processEvents();
+  auto* merge = find<QPushButton>(e, "S2-03-merge");
+  auto* unmerge = find<QPushButton>(e, "S2-04");
+  auto* count = find<QLabel>(e, "S2-03-count");
+  const auto click = [e](int r, int c) {
+    GridCell* cell = e->canvas()->cellWidget(r, c);
+    ASSERT_NE(cell, nullptr);
+    QTest::mouseClick(cell, Qt::LeftButton, {}, cell->rect().center());
+  };
+  click(0, 0);
+  EXPECT_EQ(count->text(), QStringLiteral("선택 1칸"));
+  EXPECT_FALSE(merge->isEnabled());
+  EXPECT_TRUE(merge->property("kind").toString().isEmpty());
+  click(0, 1);
+  EXPECT_EQ(count->text(), QStringLiteral("선택 2칸"));
+  EXPECT_TRUE(merge->isEnabled());
+  EXPECT_EQ(merge->property("kind").toString(), QStringLiteral("primary"));
+  EXPECT_FALSE(unmerge->isEnabled());
+  merge->click();
+  EXPECT_EQ(find<QLabel>(e, "S2-08-summary")->text(), QStringLiteral("2×2 · 칸 3 · 병합 1"));
+  EXPECT_EQ(count->text(), QStringLiteral("선택 0칸"));
+  ASSERT_NE(e->lastToast(), nullptr);
+  EXPECT_TRUE(e->lastToast()->text().startsWith(QStringLiteral("1×2 로 병합함")));
+
+  // 확인 줄이 뜬 채 칸을 누르고 끌어도 확인 줄은 그대로
+  find<QPushButton>(e, "S2-08-cancel")->click();
+  ASSERT_TRUE(find(e, "S2-08-confirm")->isVisible());
+  QApplication::processEvents();
+  GridCell* c10 = e->canvas()->cellWidget(1, 0);
+  GridCell* c11 = e->canvas()->cellWidget(1, 1);
+  ASSERT_NE(c10, nullptr);
+  ASSERT_NE(c11, nullptr);
+  QTest::mousePress(c10, Qt::LeftButton, {}, c10->rect().center());
+  QTest::mouseMove(c10, c10->mapFromGlobal(c11->mapToGlobal(c11->rect().center())));
+  QTest::mouseRelease(c11, Qt::LeftButton, {}, c11->rect().center());
+  EXPECT_EQ(count->text(), QStringLiteral("선택 2칸"));
+  EXPECT_TRUE(merge->isEnabled());
+  EXPECT_TRUE(find(e, "S2-08-confirm")->isVisible());
+  EXPECT_EQ(find<QLabel>(e, "S2-08-confirm-text")->text(), QStringLiteral("바꾼 내용 1건을 버릴까요?"));
+  // 선택 해제 → 0칸(확인 줄 그대로)
+  find<QPushButton>(e, "S2-04-clear")->click();
+  EXPECT_EQ(count->text(), QStringLiteral("선택 0칸"));
+  EXPECT_TRUE(find(e, "S2-08-confirm")->isVisible());
+
+  // 병합 칸 하나만 누르면 그 칸의 자리 2개가 들어간다 — 병합 해제는 켜지고, 같은 칸으로 다시 병합할 것은 없어 병합은 꺼진다
+  // (캔버스는 sel ≥ 2 면 켜고 같은 모양으로 기록을 남긴다 — 대조 기록 4절)
+  click(0, 0);
+  EXPECT_EQ(count->text(), QStringLiteral("선택 2칸"));
+  EXPECT_TRUE(unmerge->isEnabled());
+  EXPECT_FALSE(merge->isEnabled());
+  unmerge->click();
+  EXPECT_EQ(find<QLabel>(e, "S2-08-summary")->text(), QStringLiteral("2×2 · 칸 4 · 병합 0"));
+  EXPECT_FALSE(find(e, "S2-08-confirm")->isVisible());  // commit 은 confirm = false
 }

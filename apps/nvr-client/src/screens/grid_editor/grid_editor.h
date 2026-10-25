@@ -61,6 +61,10 @@ class UndoNote : public QFrame {
   QString text() const;
   bool shown() const { return !isHidden(); }
   void setDuration(int ms) { duration_ms_ = ms; }
+  int duration() const { return duration_ms_; }
+  // 닫힐 때까지 시간을 재는 중인가(마우스가 올라가 있으면 멈춘다) · 남은 시간
+  bool counting() const { return timer_.isActive(); }
+  int remainingMs() const { return timer_.isActive() ? timer_.remainingTime() : remaining_ms_; }
 
  protected:
   void enterEvent(QEnterEvent* event) override;
@@ -135,6 +139,7 @@ class GridEditor : public QWidget {
   void refreshVersion();
   void restyleIcons();
   // 상태 기호(아이콘 + 글자의 아이콘 쪽) — token 색으로 그리고 테마가 바뀌면 다시 그린다
+  // icon 은 아이콘 모음 이름이거나 이 화면이 그리는 "check"(✓) · "warning-fill"(속이 찬 ⚠)
   QLabel* stateIcon(QWidget* parent, const QString& icon, const QString& token, int px = 16);
   void setStateIcon(QLabel* label, const QString& icon, const QString& token);
   // 패널 머리(캔버스 .ph) — 제목 13/600 · 간격 8 · 안쪽 10 12 · 아래 선(top_line 이면 위 선도) · 오른쪽 끝 ?

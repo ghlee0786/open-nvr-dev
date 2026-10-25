@@ -20,6 +20,7 @@
 #include <QPainterPath>
 #include <QPushButton>
 #include <QStyledItemDelegate>
+#include <QSvgRenderer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -99,6 +100,53 @@ QIcon undoGlyph() {
   icon.addPixmap(draw(off), QIcon::Disabled);
   return icon;
 }
+
+// 상태 기호 중 아이콘 모음(res/icons)에 아직 없는 두 모양 — 캔버스 글자 ✓(가는 체크) · ⚠(속이 찬 삼각형).
+// Phosphor check-bold(12px 에서 획 1px 남짓 — 글자 ✓ 굵기) · warning-fill 의 경로(256 격자)를 토큰 색으로 그린다.
+// 그 밖의 이름은 아이콘 모음에서 꺼낸다.
+const char* localGlyphPath(const QString& name) {
+  if (name == u"check")
+    return "M232.49,80.49l-128,128a12,12,0,0,1-17,0l-56-56a12,12,0,1,1,17-17L96,183,215.51,63.51a12,12,0,0,1,17,17Z";
+  if (name == u"warning-fill")
+    return "M236.8,188.09,149.35,36.22h0a24.76,24.76,0,0,0-42.7,0L19.2,188.09a23.51,23.51,0,0,0,0,23.72A24.35,24.35,0,0,0,40.55,"
+           "224h174.9a24.35,24.35,0,0,0,21.33-12.19A23.51,23.51,0,0,0,236.8,188.09ZM120,104a8,8,0,0,1,16,0v40a8,8,0,0,1-16,0Zm8,"
+           "88a12,12,0,1,1,12-12A12,12,0,0,1,128,192Z";
+  return nullptr;
+}
+
+QPixmap glyphPixmap(const QString& name, int px, const QColor& color, qreal dpr) {
+  const char* path = localGlyphPath(name);
+  if (!path) return ui::iconPixmap(name, px, color, dpr);
+  const QByteArray svg = QByteArrayLiteral("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 256 256\"><path fill-rule=\"evenodd\" fill=\"") +
+                         color.name(QColor::HexRgb).toLatin1() + QByteArrayLiteral("\" fill-opacity=\"") +
+                         QByteArray::number(color.alphaF()) + QByteArrayLiteral("\" d=\"") + path + QByteArrayLiteral("\"/></svg>");
+  QSvgRenderer renderer(svg);
+  QPixmap pm(QSize(px, px) * dpr);
+  pm.fill(Qt::transparent);
+  QPainter g(&pm);
+  g.setRenderHint(QPainter::Antialiasing);
+  renderer.render(&g, QRectF(QPointF(0, 0), QSizeF(pm.size())));
+  g.end();
+  pm.setDevicePixelRatio(dpr);
+  return pm;
+}
+
+// 머무는 시간 콤보 — 캔버스 select 처럼 오른쪽에 ⌄(caret-down). QSS 로 상자를 칠하면 Fusion 화살표가 사라지므로
+// 아이콘 모음의 caret-down 을 토큰 색(tx3 · 꺼지면 txd)으로 직접 그린다.
+class DwellCombo : public QComboBox {
+ public:
+  static constexpr int kArrowBox = 26;  // 오른쪽 화살표 자리(안쪽 여백 9 + 아이콘 16 + 테두리 1)
+  using QComboBox::QComboBox;
+
+ protected:
+  void paintEvent(QPaintEvent* event) override {
+    QComboBox::paintEvent(event);
+    QPainter p(this);
+    const int px = m::kIcon;
+    const QRect box(width() - kArrowBox, (height() - px) / 2, px, px);
+    p.drawPixmap(box, ui::iconPixmap(QStringLiteral("caret-down"), px, token(isEnabled() ? "tx3" : "txd"), devicePixelRatioF()));
+  }
+};
 
 // 순환 순서 한 줄 — 손잡이 점 · 이름 · 머무는 시간. 순환에서 뺀 탭은 점선, 편집 중인 탭은 강조 테두리.
 class OrderDelegate : public QStyledItemDelegate {
@@ -271,7 +319,7 @@ QLabel* GridEditor::stateIcon(QWidget* parent, const QString& icon, const QStrin
 
 void GridEditor::setStateIcon(QLabel* label, const QString& icon, const QString& token) {
   label->setProperty("icon", icon);
-  label->setPixmap(ui::iconPixmap(icon, label->width(), ui::ThemeManager::instance().color(token), devicePixelRatioF()));
+  label->setPixmap(glyphPixmap(icon, label->width(), ui::ThemeManager::instance().color(token), devicePixelRatioF()));
   for (auto& [l, spec] : strip_icons_)
     if (l == label) return void(spec = icon + QLatin1Char('|') + token);
   strip_icons_.emplace_back(label, icon + QLatin1Char('|') + token);
@@ -329,8 +377,8 @@ GridEditor::GridEditor(const ScreenContext& ctx, const QString& tab, QWidget* pa
   confirm_text_->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
   ui::kit::setThemedStyle(confirm_text_, QStringLiteral("QLabel { color: {{evt}}; }"));
   auto* cbox = static_cast<QHBoxLayout*>(confirm_->layout());
-  // 상태 기호 ⚠ + 글자(캔버스 "⚠ 바꾼 내용 n건을 버릴까요?")
-  QLabel* cicon = stateIcon(confirm_, QStringLiteral("warning"), QStringLiteral("evt"));
+  // 상태 기호 ⚠(속이 찬 삼각형) + 글자(캔버스 "⚠ 바꾼 내용 n건을 버릴까요?")
+  QLabel* cicon = stateIcon(confirm_, QStringLiteral("warning-fill"), QStringLiteral("evt"));
   cicon->setObjectName(QStringLiteral("S2-08-confirm-icon"));
   cbox->addWidget(cicon);
   cbox->addWidget(confirm_text_);
@@ -475,7 +523,7 @@ QWidget* GridEditor::buildHeader() {
   ui::setTabularNumbers(sf);
   summary_->setFont(sf);
   box->addWidget(summary_);
-  // 숨김 칩(캔버스 "⚠ 숨김 n대" — wb 바탕 · wl 테두리 · evt 글자). ⚠ 는 글리프 대신 warning 아이콘(컬러 이모지로 바뀌지 않게).
+  // 숨김 칩(캔버스 "⚠ 숨김 n대" — wb 바탕 · wl 테두리 · evt 글자). ⚠ 는 글리프 대신 속이 찬 warning-fill 기호(컬러 이모지로 바뀌지 않게).
   hidden_ = new QWidget(head);
   hidden_->setObjectName(QStringLiteral("S2-08-hidden"));
   hidden_->setAttribute(Qt::WA_StyledBackground);
@@ -487,7 +535,7 @@ QWidget* GridEditor::buildHeader() {
   auto* hbox = new QHBoxLayout(hidden_);
   hbox->setContentsMargins(9, 0, 9, 0);
   hbox->setSpacing(m::kSpaceXs);
-  QLabel* hicon = stateIcon(hidden_, QStringLiteral("warning"), QStringLiteral("evt"), m::kIconXs);
+  QLabel* hicon = stateIcon(hidden_, QStringLiteral("warning-fill"), QStringLiteral("evt"), m::kIconXs);
   hicon->setObjectName(QStringLiteral("S2-08-hidden-icon"));
   hbox->addWidget(hicon);
   hidden_text_ = new QLabel(hidden_);
@@ -638,6 +686,9 @@ QWidget* GridEditor::buildCenter() {
   connect(unmerge_, &QPushButton::clicked, this, &GridEditor::unmergeSelection);
   clear_ = ui::kit::ghostButton(QStringLiteral("선택 해제"), center);
   clear_->setObjectName(QStringLiteral("S2-04-clear"));
+  // 캔버스 clearSel 은 늘 누를 수 있다(고른 칸이 없으면 아무 일도 없음). 잠긴 동안만 끈다 — 앱 QSS 의 고스트 색(tx2)이
+  // :disabled 글자색을 덮어 꺼진 것이 보이지 않으므로 이 버튼에서 비활성 글자(txd)를 다시 준다.
+  ui::kit::setThemedStyle(clear_, QStringLiteral("QPushButton:disabled { color: {{txd}}; }"));
   row->addWidget(merge_);
   row->addWidget(unmerge_);
   row->addWidget(clear_);
@@ -690,6 +741,9 @@ QWidget* GridEditor::buildSide() {
   name_ = new QLineEdit(side);
   name_->setObjectName(QStringLiteral("S2-05-name"));
   name_->setAccessibleName(QStringLiteral("탭 이름"));
+  // 캔버스 .in — 앱 QSS 입력(bg · ln3 · 모서리 6 · 높이 28)에 글자 들여쓰기만 9. QLineEdit 은 글자 앞에 2px 를 더 두므로
+  // 안쪽 여백은 7(포커스 2px 테두리면 6) — 머무는 시간 콤보(안쪽 9)와 글자 시작이 같다.
+  ui::kit::setThemedStyle(name_, QStringLiteral("QLineEdit { padding: 0 7px; } QLineEdit:focus { padding: 0 6px; }"));
   connect(name_, &QLineEdit::editingFinished, this, [this] {
     if (draft_.setName(name_->text())) changed();
     else name_->setText(qs(draft_.state().tab.name));  // 빈 이름은 받지 않는다
@@ -702,9 +756,22 @@ QWidget* GridEditor::buildSide() {
   });
   tab_box->addWidget(in_rotation_);
   tab_box->addWidget(mutedLabel(QStringLiteral("머무는 시간"), side));
-  dwell_ = new QComboBox(side);
+  dwell_ = new DwellCombo(side);
   dwell_->setObjectName(QStringLiteral("S2-05-dwell"));
   dwell_->setAccessibleName(QStringLiteral("머무는 시간"));
+  // 캔버스 .in(select) — 입력과 같은 모양: bg 바탕 · ln3 테두리 · 모서리 6 · 높이 28 · 안쪽 9. 앱 QSS 에 콤보 모양이 없어
+  // Fusion 기본(흐려지는 바탕 · 토큰 아닌 테두리)으로 그려지던 것을 이 화면에서 칠한다. 펼친 목록은 pn 바탕 · sel 선택.
+  dwell_->setFixedHeight(m::kControl);
+  ui::kit::setThemedStyle(dwell_, QStringLiteral("QComboBox { background: {{bg}}; color: {{tx}}; border: 1px solid {{ln3}}; "
+                                                 "border-radius: %1px; padding: 0 9px; }"
+                                                 " QComboBox:focus { border: 2px solid {{ac}}; padding: 0 8px; }"
+                                                 " QComboBox:disabled { background: {{rs}}; color: {{txd}}; }"
+                                                 " QComboBox::drop-down { border: none; width: %2px; }"
+                                                 " QComboBox::down-arrow { image: none; width: 0; height: 0; }"
+                                                 " QComboBox QAbstractItemView { background: {{pn}}; color: {{tx}}; border: 1px solid {{ln3}};"
+                                                 " selection-background-color: {{sel}}; selection-color: {{tx}}; outline: none; }")
+                                      .arg(m::kRadiusMd)
+                                      .arg(DwellCombo::kArrowBox));
   connect(dwell_, &QComboBox::activated, this, [this](int i) {
     if (draft_.setDwell(dwell_->itemData(i).toInt())) changed();
   });
@@ -765,7 +832,7 @@ QWidget* GridEditor::buildSide() {
   auto* fbox = new QHBoxLayout(foot);
   fbox->setContentsMargins(m::kSpaceLg, m::kSpaceMd + 2, m::kSpaceLg, m::kSpaceMd + 2);
   fbox->setSpacing(m::kSpaceSm);
-  version_icon_ = stateIcon(foot, QStringLiteral("check-circle-fill"), QStringLiteral("okt"), m::kIconXs);
+  version_icon_ = stateIcon(foot, QStringLiteral("check"), QStringLiteral("okt"), m::kIconXs);  // 캔버스 가는 ✓
   version_icon_->setObjectName(QStringLiteral("S2-08-version-icon"));
   fbox->addWidget(version_icon_);
   version_ = new QLabel(foot);
@@ -969,7 +1036,7 @@ void GridEditor::refreshSelection() {
   merge_->setProperty("kind", can ? QStringLiteral("primary") : QString());
   ui::kit::repolish(merge_);
   unmerge_->setEnabled(!locked() && draft_.mergedTouched(canvas_->selection()) > 0);
-  clear_->setEnabled(!locked() && n > 0);
+  clear_->setEnabled(!locked());  // 캔버스 clearSel — 0칸이어도 누를 수 있다(no-op)
 }
 
 QString GridEditor::tabName(const std::string& id) const {
@@ -1021,7 +1088,7 @@ void GridEditor::refreshVersion() {
   else if (pending)
     setStateIcon(version_icon_, QStringLiteral("arrows-clockwise"), QStringLiteral("tx3"));
   else
-    setStateIcon(version_icon_, QStringLiteral("check-circle-fill"), QStringLiteral("okt"));
+    setStateIcon(version_icon_, QStringLiteral("check"), QStringLiteral("okt"));
 }
 
 void GridEditor::requestCancel() {

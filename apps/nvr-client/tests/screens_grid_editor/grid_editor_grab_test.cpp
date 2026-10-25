@@ -5,6 +5,9 @@
 //   s2-merged.png       — 병합 뒤 되돌리기 알림                                 -State '{"merges":[[0,0,2,2],[2,2,2,2]],"hist":[…],"sel":[],"toast":"…"}'
 //   s2-confirm.png      — 병합 → 알림 ✕ → [취소] → 확인 줄                      -State '{… "toast":"","confirm":true}'
 //   s2-confirm-light.png — 같은 상태 밝은 테마                                 -State '{… "theme":"light"}'
+#include <algorithm>
+#include <cstdlib>
+
 #include <QAction>
 #include <QApplication>
 #include <QDir>
@@ -115,6 +118,50 @@ class GridEditorGrabTest : public ::testing::Test {
 
   static QColor token(const char* name) { return ui::ThemeManager::instance().color(QString::fromLatin1(name)); }
 
+  // w 영역에서 가장 밝은 화소의 밝기(0~255) — 글자색 비교용
+  static int brightest(const QImage& img, QWidget* w, QWidget* top) {
+    const QRect r(w->mapTo(top, QPoint(0, 0)) * img.devicePixelRatio(), w->size() * img.devicePixelRatio());
+    int best = 0;
+    for (int y = r.top(); y <= r.bottom(); ++y)
+      for (int x = r.left(); x <= r.right(); ++x) best = std::max(best, img.pixelColor(x, y).lightness());
+    return best;
+  }
+
+  // 그림에서 color 에 가까운(채널 차 24 이하) 진한(알파 100 초과) 화소 수 — 가는 획은 가장자리가 반투명이다
+  static int inkOf(const QImage& img, const QColor& color) {
+    int n = 0;
+    for (int y = 0; y < img.height(); ++y)
+      for (int x = 0; x < img.width(); ++x) {
+        const QColor c = img.pixelColor(x, y);
+        n += c.alpha() > 100 && std::abs(c.red() - color.red()) <= 24 && std::abs(c.green() - color.green()) <= 24 &&
+             std::abs(c.blue() - color.blue()) <= 24;
+      }
+    return n;
+  }
+
+  // S2-05 이름 · 머무는 시간 — 캔버스 .in: 높이 28 · 위아래 테두리 ln3 · 안 바탕 bg(지금 테마)
+  void checkInputs(const QImage& img, const char* when) {
+    for (const char* id : {"S2-05-name", "S2-05-dwell"}) {
+      auto* w = window.findChild<QWidget*>(QString::fromLatin1(id));
+      ASSERT_NE(w, nullptr) << id;
+      EXPECT_EQ(w->height(), 28) << id << " " << when;
+      EXPECT_EQ(pixel(img, w, &window, QPoint(w->width() / 2, 0)), token("ln3")) << id << " 위 테두리 " << when;
+      EXPECT_EQ(pixel(img, w, &window, QPoint(w->width() / 2, w->height() - 1)), token("ln3")) << id << " 아래 테두리 " << when;
+      EXPECT_EQ(pixel(img, w, &window, QPoint(w->width() / 2, 4)), token("bg")) << id << " 바탕 " << when;
+      EXPECT_EQ(pixel(img, w, &window, QPoint(w->width() / 2, w->height() - 5)), token("bg")) << id << " 바탕(아래) " << when;
+    }
+    // 콤보 오른쪽 ⌄(caret-down, tx3) — 상자를 칠해도 화살표가 남아 있어야 콤보로 보인다
+    auto* dwell = window.findChild<QWidget*>(QStringLiteral("S2-05-dwell"));
+    const QColor tx3 = token("tx3");
+    bool arrow = false;
+    for (int y = 6; y < dwell->height() - 6 && !arrow; ++y)
+      for (int x = dwell->width() - 26; x < dwell->width() - 6 && !arrow; ++x) {
+        const QColor c = pixel(img, dwell, &window, QPoint(x, y));
+        arrow = std::abs(c.red() - tx3.red()) <= 40 && std::abs(c.green() - tx3.green()) <= 40 && std::abs(c.blue() - tx3.blue()) <= 40;
+      }
+    EXPECT_TRUE(arrow) << "머무는 시간 화살표 " << when;
+  }
+
   layout::LayoutModel model;
   GrabRemote remote;
   std::unique_ptr<layout::LayoutSync> sync;
@@ -156,6 +203,29 @@ TEST_F(GridEditorGrabTest, CanvasStartStateAndToastAndConfirm) {
   }
   QWidget* foot = find("S2-08-foot");
   EXPECT_EQ(pixel(img, foot, &window, QPoint(foot->width() / 2, 0)), ln) << "서버 버전 위 선";
+  // S2-05 이름 · 머무는 시간 = 캔버스 .in(bg 바탕 · ln3 테두리 · 높이 28) — 콤보가 Fusion 기본 모양이던 것
+  checkInputs(img, "어두운 테마");
+  // 서버 버전 ✓ 는 가는 체크(속이 찬 원이 아님): 기호 가운데는 비어 있고(pn) 체크 획에 okt 가 있다
+  {
+    auto* icon = e->findChild<QLabel*>(QStringLiteral("S2-08-version-icon"));
+    EXPECT_EQ(icon->property("icon").toString(), QStringLiteral("check"));
+    const QImage glyph = icon->pixmap().toImage();
+    EXPECT_EQ(glyph.pixelColor(glyph.width() / 2, glyph.height() / 5).alpha(), 0) << "✓ 위쪽 가운데는 비어 있다";
+    EXPECT_GT(inkOf(glyph, token("okt")), 0);
+  }
+  // 선택 해제(S2-04-clear) — 0칸이어도 켜짐(캔버스 clearSel). 잠기면 꺼지고 글자가 흐려진다(비활성 + 표시)
+  {
+    auto* clear = e->findChild<QPushButton*>(QStringLiteral("S2-04-clear"));
+    e->canvas()->clearSelection();
+    ASSERT_TRUE(clear->isEnabled());
+    const int on = brightest(grab(QStringLiteral("s2-clear-on.png")), clear, &window);
+    e->setServerSwitching(true);
+    ASSERT_FALSE(clear->isEnabled());
+    const int off = brightest(grab(QStringLiteral("s2-clear-off.png")), clear, &window);
+    EXPECT_LT(off, on - 40) << "비활성 선택 해제가 켜진 것처럼 보인다 on=" << on << " off=" << off;
+    e->setServerSwitching(false);
+    e->canvas()->selectArea(QRect(2, 2, 2, 2));
+  }
 
   // 병합 → 되돌리기 알림(그리드 아래 가운데 · 오른쪽 패널 바닥을 가리지 않는다) · 숨김 칩(wb 바탕 · wl 테두리)
   e->mergeSelection();
@@ -192,5 +262,15 @@ TEST_F(GridEditorGrabTest, CanvasStartStateAndToastAndConfirm) {
   img = grab(QStringLiteral("s2-confirm-light.png"));
   QWidget* h = find("S2-05");
   EXPECT_EQ(pixel(img, h, &window, QPoint(h->width() / 2, h->height() - 1)), token("ln")) << "밝은 테마 머리 선";
+  checkInputs(img, "밝은 테마");
+  // 확인 줄 · 숨김 칩의 ⚠ 는 속이 찬 삼각형(캔버스 글자 ⚠) — 기호 아래쪽 가운데 왼편이 evt 로 차 있다
+  for (const char* id : {"S2-08-confirm-icon", "S2-08-hidden-icon"}) {
+    auto* icon = e->findChild<QLabel*>(QString::fromLatin1(id));
+    EXPECT_EQ(icon->property("icon").toString(), QStringLiteral("warning-fill")) << id;
+    const QImage glyph = icon->pixmap().toImage();
+    const QColor c = glyph.pixelColor(glyph.width() * 3 / 10, glyph.height() * 3 / 4);
+    EXPECT_EQ(c.alpha(), 255) << id << " 속이 차 있어야 한다";
+    EXPECT_EQ(c.rgb(), token("evt").rgb()) << id;
+  }
   ui::ThemeManager::instance().setTheme(ui::Theme::Dark);
 }
