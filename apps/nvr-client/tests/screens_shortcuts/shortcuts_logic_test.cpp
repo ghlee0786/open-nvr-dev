@@ -1,0 +1,211 @@
+// S15 단축키 규칙 시험 — 범위 위계 · 위계 경로 · 키 이름 · 충돌(위계 · 나란한 범위 · Esc 예외) · 고칠 쪽 · 덮어쓰기 ·
+// 기본 키맵 검사 · 시각 표현 · 명령 팔레트 무리(카메라 재생 · 시각 · 순환 · 결과 없음) · 팔레트 의도.
+#include <QTimeZone>
+#include <gtest/gtest.h>
+
+#include "actions/action_registry.h"
+#include "screens/shortcuts/shortcuts_logic.h"
+
+using namespace nvr::client;
+using namespace nvr::client::screens::shortcuts;
+using actions::ActionDef;
+using actions::Scope;
+
+namespace {
+
+QKeySequence ks(const char* s) { return QKeySequence::fromString(QLatin1StringView(s), QKeySequence::PortableText); }
+
+QHash<QString, QKeySequence> defaults(const QList<ActionDef>& defs) {
+  QHash<QString, QKeySequence> out;
+  for (const ActionDef& d : defs) out.insert(d.id, d.default_key);
+  return out;
+}
+
+const QTimeZone kSeoul(QByteArrayLiteral("Asia/Seoul"));
+QDateTime seoul(int y, int mo, int d, int h, int mi, int s = 0) { return QDateTime(QDate(y, mo, d), QTime(h, mi, s), kSeoul); }
+
+PaletteSources sources() {
+  PaletteSources src;
+  src.actions = {{QStringLiteral("workspace.playback"), QStringLiteral("작업 공간: 재생"), Scope::Global, ks("Ctrl+Shift+P"), true},
+                 {QStringLiteral("playback.toggle"), QStringLiteral("재생/정지"), Scope::Playback, ks("Space"), false},
+                 {QStringLiteral("playback.goto_time"), QStringLiteral("시각으로 이동"), Scope::Playback, ks("Ctrl+G"), false},
+                 {QStringLiteral("tab.rotation.toggle"), QStringLiteral("탭 순환 켜기/끄기"), Scope::Grid, ks("Ctrl+R"), true}};
+  src.cameras = {{QStringLiteral("c6"), QStringLiteral("주차 BulletCam6"), QStringLiteral("10.0.0.6"), QStringLiteral("주차장 › 지상 A구역")},
+                 {QStringLiteral("c7"), QStringLiteral("주차 BulletCam7"), QStringLiteral("10.0.0.7"), QStringLiteral("주차장 › 지상 A구역")},
+                 {QStringLiteral("c1"), QStringLiteral("정문 PTZ-09"), QStringLiteral("10.0.0.9"), QStringLiteral("본관")}};
+  src.groups = {{QStringLiteral("g1"), QStringLiteral("주차 관제"), {QStringLiteral("c6"), QStringLiteral("c7"), QStringLiteral("c1")}}};
+  src.tabs = {{QStringLiteral("t1"), QStringLiteral("정문 감시"), false, 15, ks("Alt+1")},
+              {QStringLiteral("t2"), QStringLiteral("주차장"), true, 15, ks("Alt+2")},
+              {QStringLiteral("t3"), QStringLiteral("야간 순찰"), true, 30, ks("Alt+3")}};
+  src.grid_cameras = {QStringLiteral("c1"), QStringLiteral("c6"), QStringLiteral("c7"), QStringLiteral("c9")};
+  src.now = seoul(2026, 10, 23, 14, 33);
+  return src;
+}
+
+QStringList labels(const PaletteGroup& g) {
+  QStringList out;
+  for (const PaletteEntry& e : g.entries) out << e.label;
+  return out;
+}
+
+}  // namespace
+
+TEST(ShortcutsScope, HierarchyAndPath) {
+  EXPECT_EQ(scopeChain(Scope::Ptz), (QList<Scope>{Scope::Ptz, Scope::Grid, Scope::Live, Scope::Global}));
+  EXPECT_EQ(scopeChain(Scope::Playback), (QList<Scope>{Scope::Playback, Scope::Global}));
+  EXPECT_TRUE(scopesRelated(Scope::Live, Scope::Grid));
+  EXPECT_TRUE(scopesRelated(Scope::Ptz, Scope::Live));
+  EXPECT_TRUE(scopesRelated(Scope::Alarm, Scope::Global));
+  EXPECT_FALSE(scopesRelated(Scope::Live, Scope::Playback));  // 나란한 범위
+  EXPECT_FALSE(scopesRelated(Scope::Ptz, Scope::Playback));
+  EXPECT_FALSE(scopesRelated(Scope::Alarm, Scope::Grid));
+  EXPECT_EQ(scopePath(Scope::Global), QStringLiteral("전역"));
+  EXPECT_EQ(scopePath(Scope::Grid), QStringLiteral("라이브 › 그리드"));
+  EXPECT_EQ(scopePath(Scope::Ptz), QStringLiteral("라이브 › 그리드 › PTZ"));
+  EXPECT_EQ(scopePath(Scope::Playback), QStringLiteral("재생"));
+  EXPECT_EQ(scopeFilterNames().size(), 9);
+  EXPECT_EQ(scopeFromName(QStringLiteral("PTZ")), Scope::Ptz);
+  EXPECT_FALSE(scopeFromName(QStringLiteral("전체")).has_value());
+  EXPECT_FALSE(scopeFromName(QStringLiteral("그리드 편집")).has_value());  // 레지스트리에 아직 없다
+}
+
+TEST(ShortcutsKeys, Labels) {
+  EXPECT_EQ(keyLabel(QKeySequence()), QStringLiteral("키 없음"));
+  EXPECT_EQ(keyLabel(ks("Ctrl+Shift+S")), QStringLiteral("Ctrl+Shift+S"));
+  EXPECT_EQ(keyLabel(ks("Return")), QStringLiteral("Enter"));
+  EXPECT_EQ(keyLabel(ks("Ctrl+Return")), QStringLiteral("Ctrl+Enter"));
+  EXPECT_EQ(keyLabel(ks("PgDown")), QStringLiteral("PgDn"));
+  EXPECT_EQ(keyLabel(QKeySequence(Qt::KeypadModifier | Qt::Key_8)), QStringLiteral("숫자패드 8"));
+  EXPECT_TRUE(isStepwise(ks("Esc")));
+  EXPECT_FALSE(isStepwise(ks("Shift+Esc")));
+}
+
+TEST(ShortcutsKeys, ConflictsFollowHierarchy) {
+  const QList<ActionDef> defs = {{QStringLiteral("ws.settings"), QStringLiteral("설정 작업 공간"), ks("Ctrl+Shift+S"), Scope::Global},
+                                 {QStringLiteral("live.snapshot"), QStringLiteral("스냅샷"), ks("S"), Scope::Live},
+                                 {QStringLiteral("grid.s"), QStringLiteral("그리드 S"), ks("Q"), Scope::Grid},
+                                 {QStringLiteral("pb.snapshot"), QStringLiteral("재생 스냅샷"), ks("S"), Scope::Playback},
+                                 {QStringLiteral("tile.restore"), QStringLiteral("복원"), ks("Esc"), Scope::Grid},
+                                 {QStringLiteral("app.back"), QStringLiteral("뒤로"), ks("Esc"), Scope::Global}};
+  QHash<QString, QKeySequence> keys = defaults(defs);
+  // 라이브 S 와 재생 S 는 나란한 범위 · Esc 는 단계별 — 충돌 없음
+  EXPECT_TRUE(findConflicts(defs, keys).isEmpty());
+
+  keys[QStringLiteral("live.snapshot")] = ks("Ctrl+Shift+S");  // 전역과 부딪힘
+  const QList<KeyConflict> c = findConflicts(defs, keys);
+  ASSERT_EQ(c.size(), 1);
+  EXPECT_EQ(c[0], (KeyConflict{QStringLiteral("ws.settings"), QStringLiteral("live.snapshot"), ks("Ctrl+Shift+S")}));
+  EXPECT_EQ(deeperOf(defs, c[0]), QStringLiteral("live.snapshot"));
+
+  // 그리드는 라이브 안 — 같은 키 금지
+  keys[QStringLiteral("live.snapshot")] = ks("S");
+  keys[QStringLiteral("grid.s")] = ks("S");
+  ASSERT_EQ(findConflicts(defs, keys).size(), 1);
+  EXPECT_EQ(deeperOf(defs, findConflicts(defs, keys)[0]), QStringLiteral("grid.s"));
+  EXPECT_EQ(conflictsFor(defs, keys, QStringLiteral("grid.s"), ks("S")), QStringList{QStringLiteral("live.snapshot")});
+  EXPECT_TRUE(conflictsFor(defs, keys, QStringLiteral("grid.s"), QKeySequence()).isEmpty());
+  EXPECT_TRUE(conflictsFor(defs, keys, QStringLiteral("pb.snapshot"), ks("S")).isEmpty());  // 재생은 나란하다
+}
+
+TEST(ShortcutsKeys, OverridesAndCount) {
+  const QList<ActionDef> defs = {{QStringLiteral("a"), QStringLiteral("A"), ks("Ctrl+A"), Scope::Global},
+                                 {QStringLiteral("b"), QStringLiteral("B"), ks("B"), Scope::Live}};
+  QHash<QString, QKeySequence> keys = defaults(defs);
+  EXPECT_EQ(changedCount(defs, keys), 0);
+  keys[QStringLiteral("a")] = ks("Ctrl+Shift+A");
+  keys[QStringLiteral("b")] = QKeySequence();
+  const auto o = overridesFrom(defs, keys);
+  EXPECT_EQ(o, (std::map<std::string, std::string>{{"a", "Ctrl+Shift+A"}, {"b", ""}}));
+  EXPECT_EQ(changedCount(defs, keys), 2);
+  const QString html = summaryHtml(defs, keys);
+  EXPECT_TRUE(html.contains(QStringLiteral("Ctrl+Shift+A")));
+  EXPECT_TRUE(html.contains(QStringLiteral("키 없음")));
+}
+
+// 기본 키맵도 같은 검사를 거친다(S15-03). 지금 레지스트리 기본값의 충돌은 PTZ 프리셋 Ctrl+숫자 ↔ 그리드 분할 Ctrl+숫자뿐이다 —
+// 설계는 PTZ 프리셋 = "P 다음 숫자"(공용 ActionRegistry 기본값 변경 요청). 그 밖의 충돌이 생기면 이 시험이 깨진다.
+TEST(ShortcutsKeys, DefaultKeymapOnlyKnownPtzPresetConflicts) {
+  actions::ActionRegistry registry;
+  actions::registerDefaults(registry);
+  const QList<ActionDef> defs = registry.all();
+  const QList<KeyConflict> c = findConflicts(defs, defaults(defs));
+  for (const KeyConflict& k : c) {
+    EXPECT_TRUE(k.a.startsWith(QStringLiteral("grid.layout.")) && k.b.startsWith(QStringLiteral("ptz.preset.")))
+        << k.a.toStdString() << " ↔ " << k.b.toStdString();
+  }
+  EXPECT_EQ(c.size(), 8);
+  // 레지스트리 자체의 (좁은) 충돌 규칙으로는 기본값에 충돌이 없다
+  EXPECT_TRUE(registry.conflicts().isEmpty());
+}
+
+TEST(ShortcutsTime, Expressions) {
+  const QDateTime now = seoul(2026, 10, 23, 14, 33);
+  EXPECT_EQ(parseTimeExpression(QStringLiteral("어제 14:30"), now), seoul(2026, 10, 22, 14, 30));
+  EXPECT_EQ(parseTimeExpression(QStringLiteral("오늘 09:05:07"), now), seoul(2026, 10, 23, 9, 5, 7));
+  EXPECT_EQ(parseTimeExpression(QStringLiteral("-15m"), now), seoul(2026, 10, 23, 14, 18));
+  EXPECT_EQ(parseTimeExpression(QStringLiteral("-2h"), now), seoul(2026, 10, 23, 12, 33));
+  EXPECT_EQ(parseTimeExpression(QStringLiteral("10/21 02:41"), now), seoul(2026, 10, 21, 2, 41));
+  EXPECT_EQ(parseTimeExpression(QStringLiteral("12/25 10:00"), now), seoul(2025, 12, 25, 10, 0));  // 앞으로의 날짜는 지난해
+  EXPECT_EQ(parseTimeExpression(QStringLiteral("2026-10-01 08:00"), now), seoul(2026, 10, 1, 8, 0));
+  EXPECT_EQ(parseTimeExpression(QStringLiteral("13:00"), now), seoul(2026, 10, 23, 13, 0));
+  EXPECT_FALSE(parseTimeExpression(QStringLiteral("25:00"), now).has_value());
+  EXPECT_FALSE(parseTimeExpression(QStringLiteral("정문"), now).has_value());
+  EXPECT_FALSE(parseTimeExpression(QString(), now).has_value());
+}
+
+TEST(ShortcutsPalette, CameraPlaybackQuery) {
+  const QList<PaletteGroup> g = paletteGroups(QStringLiteral("주차 재생"), sources());
+  ASSERT_EQ(g.size(), 2);
+  EXPECT_EQ(g[0].title, QStringLiteral("카메라"));
+  EXPECT_EQ(labels(g[0]), (QStringList{QStringLiteral("주차 BulletCam6 · 재생 (오늘)"), QStringLiteral("주차 BulletCam7 · 재생 (오늘)"),
+                                       QStringLiteral("그룹 주차 관제 · 재생 2×2")}));
+  EXPECT_EQ(g[0].entries[0].meta, QStringLiteral("주차장 › 지상 A구역"));
+  EXPECT_EQ(g[0].entries[2].meta, QStringLiteral("3대"));
+  EXPECT_EQ(g[1].title, QStringLiteral("동작"));
+  EXPECT_EQ(labels(g[1]), (QStringList{QStringLiteral("작업 공간: 재생"), QStringLiteral("탭 주차장으로 이동")}));
+  EXPECT_EQ(g[1].entries[0].key, ks("Ctrl+Shift+P"));
+  EXPECT_EQ(g[1].entries[1].key, ks("Alt+2"));
+
+  const auto [id, args] = paletteIntent(g[0].entries[0]);
+  EXPECT_EQ(id, QStringLiteral("playback.open"));
+  EXPECT_EQ(args.value(QStringLiteral("cameras")).toStringList(), QStringList{QStringLiteral("c6")});
+  EXPECT_EQ(args.value(QStringLiteral("at_us")).toLongLong(), seoul(2026, 10, 23, 0, 0).toMSecsSinceEpoch() * 1000);
+}
+
+TEST(ShortcutsPalette, TimeQuery) {
+  const QList<PaletteGroup> g = paletteGroups(QStringLiteral("어제 14:30"), sources());
+  ASSERT_EQ(g.size(), 2);
+  EXPECT_EQ(g[0].title, QStringLiteral("시각"));
+  EXPECT_EQ(labels(g[0]), (QStringList{QStringLiteral("2026-10-22 14:30:00 재생"), QStringLiteral("그 시각 ±5분 이벤트 검색")}));
+  EXPECT_EQ(g[0].entries[0].meta, QStringLiteral("그리드 카메라 4대"));
+  EXPECT_EQ(labels(g[1]), QStringList{QStringLiteral("시각으로 이동")});
+
+  const auto [id, args] = paletteIntent(g[0].entries[1]);
+  EXPECT_EQ(id, QStringLiteral("events.search"));
+  const qint64 at = seoul(2026, 10, 22, 14, 30).toMSecsSinceEpoch() * 1000;
+  EXPECT_EQ(args.value(QStringLiteral("from_us")).toLongLong(), at - 300'000'000);
+  EXPECT_EQ(args.value(QStringLiteral("to_us")).toLongLong(), at + 300'000'000);
+  EXPECT_EQ(args.value(QStringLiteral("cameras")).toStringList().size(), 4);
+}
+
+TEST(ShortcutsPalette, RotationAndEmpty) {
+  const QList<PaletteGroup> g = paletteGroups(QStringLiteral("순환"), sources());
+  ASSERT_EQ(g.size(), 2);
+  EXPECT_EQ(g[0].title, QStringLiteral("동작"));
+  EXPECT_EQ(labels(g[0]), QStringList{QStringLiteral("탭 순환 켜기/끄기")});
+  EXPECT_EQ(g[0].entries[0].meta, QStringLiteral("그리드"));
+  EXPECT_EQ(g[1].title, QStringLiteral("탭"));
+  EXPECT_EQ(labels(g[1]), (QStringList{QStringLiteral("주차장"), QStringLiteral("야간 순찰")}));
+  EXPECT_EQ(g[1].entries[1].meta, QStringLiteral("순환 · 30초"));
+
+  EXPECT_TRUE(paletteGroups(QStringLiteral("없는것zz"), sources()).isEmpty());
+  // 빈 검색어 = 자주 쓰는 동작
+  const QList<PaletteGroup> empty = paletteGroups({}, sources());
+  ASSERT_EQ(empty.size(), 1);
+  EXPECT_EQ(labels(empty[0]), QStringList{QStringLiteral("작업 공간: 재생")});
+  // 카메라 이름 · IP
+  const QList<PaletteGroup> ip = paletteGroups(QStringLiteral("10.0.0.9"), sources());
+  ASSERT_FALSE(ip.isEmpty());
+  EXPECT_EQ(labels(ip[0]).value(0), QStringLiteral("정문 PTZ-09"));
+  EXPECT_EQ(paletteIntent(ip[0].entries[0]).first, QStringLiteral("live.focusCamera"));
+}

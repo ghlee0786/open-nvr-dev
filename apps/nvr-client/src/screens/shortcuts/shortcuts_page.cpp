@@ -1,27 +1,46 @@
 #include "screens/shortcuts/shortcuts_page.h"
 
-#include <climits>
-#include <functional>
+#include <algorithm>
+#include <memory>
 #include <utility>
 
-#include <QButtonGroup>
+#include <QAction>
+#include <QApplication>
+#include <QClipboard>
+#include <QDateTime>
+#include <QDialog>
+#include <QEvent>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QInputDevice>
 #include <QKeyEvent>
 #include <QLabel>
-#include <QLineEdit>
+#include <QPointer>
 #include <QPushButton>
-#include <QScrollBar>
 #include <QSet>
-#include <QTreeWidget>
+#include <QPainter>
+#include <QShortcut>
+#include <QStyledItemDelegate>
+#include <QTableWidget>
+#include <QTextBrowser>
+#include <QToolButton>
 #include <QVBoxLayout>
 
-#include "actions/command_palette.h"
+#include "actions/action_registry.h"
+#include "common/json_util.h"
+#include "layout/layout_model.h"
 #include "layout/layout_sync.h"
+#include "net/rest_client.h"
+#include "net/session_manager.h"
+#include "screens/shortcuts/palette_preview.h"
+#include "ui/help_button.h"
+#include "ui/icons.h"
 #include "ui/kit/buttons.h"
+#include "ui/kit/format_time.h"
+#include "ui/kit/screen_state.h"
 #include "ui/kit/style.h"
-#include "ui/kit/toolbar.h"
+#include "ui/kit/toast.h"
 #include "ui/metrics.h"
 #include "ui/theme.h"
 
@@ -30,534 +49,1016 @@ namespace nvr::client::screens::shortcuts {
 namespace m = ui::metrics;
 using actions::ActionDef;
 using actions::Scope;
+using nlohmann::json;
 
 namespace {
 
-constexpr Scope kScopes[] = {Scope::Global, Scope::Grid, Scope::Live, Scope::Playback, Scope::Ptz, Scope::Alarm};
+constexpr int kLeftMin = 460, kLeftMax = 560;
+constexpr int kTableRow = 30;
+constexpr int kCellPad = 10;
+constexpr int kKeyColumnMin = 120;
+constexpr int kIdColumn = 180;  // 긴 id 는 말줄임 + 툴팁
+constexpr int kSaveTimeoutMs = 8000;
+constexpr int kConflictRowsShown = 3;
+constexpr int kTitleText = m::kTextMd;  // 머리 "단축키"
 
-// 범위 칩 objectName 꼬리(S15-02-scope-<꼬리>)
-QString scopeTag(Scope s) {
-  switch (s) {
-    case Scope::Global: return QStringLiteral("global");
-    case Scope::Grid: return QStringLiteral("grid");
-    case Scope::Live: return QStringLiteral("live");
-    case Scope::Playback: return QStringLiteral("playback");
-    case Scope::Ptz: return QStringLiteral("ptz");
-    case Scope::Alarm: return QStringLiteral("alarm");
+QLabel* label(const QString& text, const QString& name, int px, QFont::Weight weight, QWidget* parent) {
+  auto* l = new QLabel(text, parent);
+  l->setObjectName(name);
+  l->setFont(ui::uiFont(px, weight));
+  return l;
+}
+
+QLabel* muted(const QString& text, const QString& name, int px, QWidget* parent) {
+  QLabel* l = label(text, name, px, QFont::Normal, parent);
+  l->setProperty("muted", true);
+  return l;
+}
+
+QPushButton* smallButton(const QString& text, const QString& name, QWidget* parent) {
+  auto* b = ui::kit::secondaryButton(text, parent);
+  b->setObjectName(name);
+  b->setProperty("small", true);
+  b->setFont(ui::uiFont(m::kTextSm));
+  return b;
+}
+
+QPixmap warnIcon(const QString& token, const QWidget* w) {
+  return ui::iconPixmap(QStringLiteral("triangle-fill"), m::kIconXs, ui::ThemeManager::instance().color(token),
+                        w ? w->devicePixelRatioF() : 1.0);
+}
+
+QHash<QString, QKeySequence> keysOf(const actions::ActionRegistry* r, const QList<ActionDef>& defs) {
+  QHash<QString, QKeySequence> out;
+  if (!r) return out;
+  for (const ActionDef& d : defs) out.insert(d.id, r->key(d.id));
+  return out;
+}
+
+QString jstr(const json& j, const char* key) {
+  return j.is_object() && j.contains(key) && j.at(key).is_string() ? qs(j.at(key).get<std::string>()) : QString();
+}
+
+// 바로 트리에서 떼어 낸다 — deleteLater 만 하면 지워지기 전까지 같은 objectName 으로 찾힌다
+void dropWidget(QWidget* w) {
+  w->hide();
+  w->setParent(nullptr);
+  w->deleteLater();
+}
+
+QString nowHm() { return ui::kit::formatTime(QDateTime::currentMSecsSinceEpoch() * 1000, ui::kit::TimeFormat::Time).left(5); }
+
+// 표 칸 — 행 바탕(충돌 bb · 바꾸는 중 sel)을 칠하고 아래에 ln 구분선, 글자는 좌우 10 안쪽. 앱 QSS 의 ::item 규칙은
+// 칸의 BackgroundRole 을 무시하므로 바탕 · 선은 여기서 그린다.
+class RowDelegate : public QStyledItemDelegate {
+ public:
+  using QStyledItemDelegate::QStyledItemDelegate;
+  void paint(QPainter* p, const QStyleOptionViewItem& opt, const QModelIndex& index) const override {
+    QStyleOptionViewItem o(opt);
+    initStyleOption(&o, index);
+    if (const QVariant bg = index.data(Qt::BackgroundRole); bg.canConvert<QBrush>()) p->fillRect(opt.rect, bg.value<QBrush>());
+    o.backgroundBrush = Qt::NoBrush;
+    o.state &= ~(QStyle::State_Selected | QStyle::State_MouseOver | QStyle::State_HasFocus);
+    o.rect = opt.rect.adjusted(kCellPad, 0, -kCellPad, 0);
+    const QWidget* w = opt.widget;
+    (w ? w->style() : QApplication::style())->drawControl(QStyle::CE_ItemViewItem, &o, p, w);
+    p->save();
+    p->setPen(ui::ThemeManager::instance().color(u"ln"));
+    p->drawLine(opt.rect.bottomLeft(), opt.rect.bottomRight());
+    p->restore();
   }
-  return {};
-}
-
-QString keyText(const QKeySequence& key) {
-  return key.isEmpty() ? QStringLiteral("—") : key.toString(QKeySequence::NativeText);
-}
-
-QFont monoFont() {
-  QFont f = ui::uiFont(m::kTextSm);
-  f.setFamilies({QStringLiteral("IBM Plex Mono"), QStringLiteral("Consolas"), QStringLiteral("monospace")});
-  return f;
-}
+  QSize sizeHint(const QStyleOptionViewItem& opt, const QModelIndex& index) const override {
+    return QStyledItemDelegate::sizeHint(opt, index) + QSize(2 * kCellPad, 0);
+  }
+};
 
 }  // namespace
 
-// 키 하나(수식키 + 키)를 받는 칸. 앱 단축키보다 먼저 받아야(ShortcutOverride 수락) Ctrl+K 같은 전역 키도 새 키로 고를 수 있다.
-// Esc 단독 = 취소. 수식키만 누른 것은 무시한다.
-class KeyCapture : public QLineEdit {
- public:
-  explicit KeyCapture(QWidget* parent) : QLineEdit(parent) {
-    setReadOnly(true);
-    setPlaceholderText(QStringLiteral("키를 누르세요 · Esc = 취소"));
-  }
-  std::function<void(const QKeySequence&)> onKey;
-  std::function<void()> onCancel;
-
- protected:
-  bool event(QEvent* e) override {
-    if (e->type() == QEvent::ShortcutOverride) {
-      e->accept();
-      return true;
-    }
-    // Tab · Shift+Tab 도 포커스 이동이 아니라 키로 받는다
-    if (e->type() == QEvent::KeyPress) {
-      handle(static_cast<QKeyEvent*>(e));
-      return true;
-    }
-    return QLineEdit::event(e);
-  }
-
- private:
-  void handle(QKeyEvent* e) {
-    int key = e->key();
-    Qt::KeyboardModifiers mods = e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier |
-                                                   Qt::MetaModifier | Qt::KeypadModifier);
-    switch (key) {
-      case Qt::Key_Control:
-      case Qt::Key_Shift:
-      case Qt::Key_Alt:
-      case Qt::Key_Meta:
-      case Qt::Key_AltGr:
-      case Qt::Key_unknown: return;
-      case Qt::Key_Escape:
-        if (mods == Qt::NoModifier) {
-          if (onCancel) onCancel();
-          return;
-        }
-        break;
-      case Qt::Key_Backtab:
-        key = Qt::Key_Tab;
-        mods |= Qt::ShiftModifier;
-        break;
-      default: break;
-    }
-    const QKeySequence seq(QKeyCombination(mods, Qt::Key(key)));
-    setText(seq.toString(QKeySequence::NativeText));
-    if (onKey) onKey(seq);
-  }
-};
+// ---------------------------------------------------------------- 만들기
 
 ShortcutsPage::ShortcutsPage(Deps deps, QWidget* parent) : QWidget(parent), deps_(std::move(deps)) {
   setObjectName(QStringLiteral("S15"));
   ui::kit::setThemedStyle(
-      this, QStringLiteral("#S15 { background: {{bg}}; }"
-                           " #S15-02 { background: {{pn}}; border: none; border-top: 1px solid {{ln}}; }"
-                           " QPushButton[keycap] { border: 1px solid {{ln3}}; border-radius: %1px; background: {{bg}};"
-                           "   color: {{tx}}; padding: 0 %2px; text-align: left; }"
-                           " QPushButton[keycap=\"changed\"] { border-color: {{ac}}; color: {{ac}}; }"
-                           " QPushButton[keycap=\"editing\"] { border-color: {{ac}}; background: {{acb}}; color: {{act}}; }"
-                           " QPushButton[keycap=\"conflict\"] { border-color: {{bl}}; background: {{pn}}; color: {{rect}}; }"
-                           " QPushButton[keycap]:focus { border: 2px solid {{ac}}; }"
-                           " QPushButton[chip] { border: 1px solid {{ln2}}; border-radius: %3px; background: transparent;"
-                           "   color: {{tx2}}; padding: 2px %4px; min-height: %5px; }"
-                           " QPushButton[chip]:checked { background: {{acb}}; border-color: {{ac}}; color: {{act}}; font-weight: 600; }"
-                           " #S15-03 { background: {{pn}}; border: none; border-bottom: 1px solid {{ln}}; }"
-                           " #S15-03[conflict=\"true\"] { background: {{bb}}; border-bottom: 1px solid {{bl}}; }"
-                           " #S15-03-resetAsk { background: {{wb}}; border: none; border-bottom: 1px solid {{wl}}; }"
-                           " #S15-02-edit { background: {{pn}}; border: 1px solid {{ac}}; border-radius: %6px; }"
-                           " QLabel[tone=\"bad\"] { color: {{rect}}; } QLabel[tone=\"ok\"] { color: {{okt}}; }"
-                           " QLabel[tone=\"warn\"] { color: {{evt}}; } QLabel[tone=\"muted\"] { color: {{tx3}}; }")
-                .arg(m::kRadiusSm)
-                .arg(m::kSpaceMd)
-                .arg(m::kBadge / 2)
-                .arg(m::kSpaceMd)
-                .arg(m::kBadge)
-                .arg(m::kRadiusMd));
+      this,
+      QStringLiteral(
+          "#S15-left { background: {{pn}}; border-right: 1px solid {{ln}}; }"
+          " #S15-right { background: {{bg}}; }"
+          " #S15-02-head { background: {{tb}}; border-bottom: 1px solid {{ln}}; }"
+          " QLabel[muted=\"true\"] { color: {{tx3}}; }"
+          " QLabel[tone=\"ok\"] { color: {{okt}}; } QLabel[tone=\"bad\"] { color: {{rect}}; }"
+          " QLabel[tone=\"warn\"] { color: {{evt}}; } QLabel[tone=\"muted\"] { color: {{tx3}}; }"
+          " #S15-03-reset { background: {{wb}}; border: none; border-bottom: 1px solid {{wl}}; }"
+          " #S15-02-failed, #S15-03-conflicts { background: {{bb}}; border: none; border-bottom: 1px solid {{bl}}; }"
+          " #S15-03-ok { border-bottom: 1px solid {{ln}}; }"
+          " #S15-02-edit { background: {{sel}}; border: none; border-bottom: 1px solid {{ac}}; }"
+          " #S15-02-edit:focus { border-bottom: 2px solid {{ac}}; }"
+          " #S15-02-scopes { border-bottom: 1px solid {{ln}}; }"
+          " QLabel[kbd=\"true\"] { color: {{tx2}}; background: {{bg}}; border: 1px solid {{ln3}}; border-radius: %1px; padding: 1px 6px; }"
+          " QLabel[kbd=\"bad\"] { color: {{rect}}; background: {{bg}}; border: 1px solid {{bl}}; border-radius: %1px; padding: 1px 6px; }"
+          " QPushButton[small=\"true\"] { min-height: %2px; max-height: %2px; padding: 0 8px; }"
+          " QPushButton[small=\"true\"][on=\"true\"] { background: {{acb}}; border-color: {{ac}}; color: {{act}}; font-weight: 600; }"
+          " #S15-02-table { background: {{bg}}; border: none; }"
+          " QPushButton[keyState] { padding: 0 8px; min-height: 18px; max-height: 20px; border-radius: %1px; text-align: left; }"
+          " QPushButton[keyState=\"normal\"] { background: {{bg}}; border: 1px solid {{ln3}}; color: {{tx}}; }"
+          " QPushButton[keyState=\"conflict\"] { background: {{pn}}; border: 1px solid {{bl}}; color: {{rect}}; }"
+          " QPushButton[keyState=\"editing\"] { background: {{acb}}; border: 1px solid {{ac}}; color: {{act}}; }"
+          " QWidget[device=\"true\"] { border-bottom: 1px solid {{ln}}; }"
+          " #S15-04-head { border-top: 1px solid {{ln}}; border-bottom: 1px solid {{ln}}; }")
+          .arg(m::kRadiusSm)
+          .arg(m::kControlSmall - 2));
+
+  save_timer_.setSingleShot(true);
+  save_timer_.setInterval(kSaveTimeoutMs);
+  connect(&save_timer_, &QTimer::timeout, this, [this] {
+    if (save_state_ != SaveState::Saving) return;
+    if (deps_.sync && !deps_.sync->dirty()) return onSynced();
+    const bool switching = deps_.session && deps_.session->state() == net::SessionManager::State::Reconnecting;
+    setSaveState(switching ? SaveState::Switching : SaveState::Failed);
+  });
+
+  auto* body = new QWidget;
+  auto* row = new QHBoxLayout(body);
+  row->setContentsMargins(0, 0, 0, 0);
+  row->setSpacing(0);
+  row->addWidget(buildLeft());
+  row->addWidget(buildRight(), 1);
   auto* col = new QVBoxLayout(this);
   col->setContentsMargins(0, 0, 0, 0);
   col->setSpacing(0);
-  col->addWidget(buildToolbar());
+  state_ = new ui::kit::ScreenState(body, this);
+  state_->setObjectName(QStringLiteral("S15-state"));
+  col->addWidget(state_, 1);
 
-  reset_ask_ = new QFrame(this);
-  reset_ask_->setObjectName(QStringLiteral("S15-03-resetAsk"));
-  {
-    auto* row = new QHBoxLayout(reset_ask_);
-    row->setContentsMargins(m::kSpaceLg, m::kSpaceSm, m::kSpaceLg, m::kSpaceSm);
-    reset_text_ = new QLabel(reset_ask_);
-    reset_text_->setProperty("tone", QStringLiteral("warn"));
-    row->addWidget(reset_text_, 1);
-    // 기본 = 취소(Enter 로 되돌리지 않게) — 2차 확인
-    auto* cancel = ui::kit::secondaryButton(QStringLiteral("취소"), reset_ask_);
-    cancel->setObjectName(QStringLiteral("S15-03-resetCancel"));
-    auto* confirm = ui::kit::primaryButton(QStringLiteral("되돌리기"), reset_ask_);
-    confirm->setObjectName(QStringLiteral("S15-03-resetConfirm"));
-    row->addWidget(cancel);
-    row->addWidget(confirm);
-    connect(cancel, &QPushButton::clicked, reset_ask_, &QWidget::hide);
-    connect(confirm, &QPushButton::clicked, this, [this] {
-      reset_ask_->hide();
-      closeEdit();
-      if (!deps_.registry) return;
-      deps_.registry->applyUserOverrides({});
-      emit notice(QStringLiteral("단축키를 모두 기본값으로 되돌렸다"));
+  auto* save_key = new QShortcut(QKeySequence::Save, this);
+  save_key->setContext(Qt::WidgetWithChildrenShortcut);
+  connect(save_key, &QShortcut::activated, this, &ShortcutsPage::save);
+
+  if (deps_.actions)
+    connect(deps_.actions, &actions::ActionRegistry::keysChanged, this, [this] {
+      if (applying_) return;
+      const bool was_dirty = dirty();
+      applied_ = keysOf(deps_.actions, defs_);
+      if (!was_dirty) draft_ = applied_;  // 다른 PC 의 변경 · 시작 때 복원 — 고치는 중이면 초안을 지킨다
+      refresh();
+    });
+  if (deps_.sync) {
+    connect(deps_.sync, &layout::LayoutSync::saved, this, &ShortcutsPage::onSynced);
+    connect(deps_.sync, &layout::LayoutSync::pendingChanged, this, [this](bool pending) {
+      if (!pending) onSynced();
     });
   }
-  reset_ask_->hide();
-  col->addWidget(reset_ask_);
+  if (deps_.session)
+    connect(deps_.session, &net::SessionManager::stateChanged, this, [this](net::SessionManager::State s) {
+      if (s == net::SessionManager::State::Reconnecting && (save_state_ == SaveState::Saving || save_state_ == SaveState::Failed))
+        setSaveState(SaveState::Switching);
+    });
+  if (deps_.model) {
+    connect(deps_.model, &layout::LayoutModel::tabsChanged, this, &ShortcutsPage::refreshPreview);
+    connect(deps_.model, &layout::LayoutModel::activeTabChanged, this, &ShortcutsPage::refreshPreview);
+  }
+  connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, this, &ShortcutsPage::refresh);
 
-  conflicts_ = new QFrame(this);
-  conflicts_->setObjectName(QStringLiteral("S15-03"));
-  conflict_rows_ = new QVBoxLayout(conflicts_);
-  conflict_rows_->setContentsMargins(m::kSpaceLg, m::kSpaceSm, m::kSpaceLg, m::kSpaceSm);
-  conflict_rows_->setSpacing(m::kSpaceXs);
-  col->addWidget(conflicts_);
-
-  col->addWidget(buildFilter());
-  col->addWidget(buildEdit());
-
-  table_ = new QTreeWidget(this);
-  table_->setObjectName(QStringLiteral("S15-02"));
-  table_->setColumnCount(4);
-  table_->setHeaderLabels({QStringLiteral("동작"), QStringLiteral("키"), QStringLiteral("id"), QString()});
-  table_->setRootIsDecorated(false);
-  table_->setUniformRowHeights(true);
-  table_->setSelectionMode(QAbstractItemView::SingleSelection);
-  table_->header()->setStretchLastSection(false);
-  table_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-  table_->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-  table_->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-  table_->header()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-  connect(table_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem* item) {
-    const QString id = item->data(0, Qt::UserRole).toString();
-    if (!id.isEmpty()) editAction(id);
-  });
-  col->addWidget(table_, 1);
-  empty_ = new QLabel(QStringLiteral("맞는 동작이 없음 — 다른 이름 · 키 · id 로 찾아 보세요"), this);
-  empty_->setObjectName(QStringLiteral("S15-02-empty"));
-  empty_->setAlignment(Qt::AlignCenter);
-  empty_->setProperty("tone", QStringLiteral("muted"));
-  empty_->hide();
-  col->addWidget(empty_, 1);
-
-  if (deps_.registry) connect(deps_.registry, &actions::ActionRegistry::keysChanged, this, &ShortcutsPage::rebuild);
-  if (deps_.sync) connect(deps_.sync, &layout::LayoutSync::pendingChanged, this, &ShortcutsPage::refreshSave);
-  connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, this, &ShortcutsPage::rebuild);
-  rebuild();
-  refreshSave();
+  preview_->setExamples({QStringLiteral("재생"), QStringLiteral("어제 14:30"), QStringLiteral("순환"), QStringLiteral("PTZ")});
+  loadFromRegistry();
+  reloadSources();
+  preview_->pickExample(0);
 }
 
-QWidget* ShortcutsPage::buildToolbar() {
-  auto* bar = new ui::kit::Toolbar(this);
-  auto* title = new QLabel(QStringLiteral("단축키"), bar);
-  title->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
-  bar->addWidget(title);
-  count_ = new QLabel(bar);
-  count_->setObjectName(QStringLiteral("S15-02-count"));
-  count_->setProperty("tone", QStringLiteral("muted"));
-  bar->addWidget(count_);
-  bar->addStretch();
-  save_ = new QLabel(bar);
-  save_->setObjectName(QStringLiteral("S15-02-save"));
-  bar->addWidget(save_);
-  auto* help = ui::kit::ghostButton(QStringLiteral("단축키 도움말"), bar);
-  help->setObjectName(QStringLiteral("S15-help"));
-  help->setToolTip(ui::kit::tooltipWithKey(QStringLiteral("단축키 도움말"),
-                                           deps_.registry ? deps_.registry->key(QStringLiteral("help.shortcuts")) : QKeySequence()));
-  connect(help, &QPushButton::clicked, this, &ShortcutsPage::helpRequested);
-  bar->addWidget(help);
+QWidget* ShortcutsPage::buildLeft() {
+  auto* left = new QWidget(this);
+  left->setObjectName(QStringLiteral("S15-left"));
+  left->setAttribute(Qt::WA_StyledBackground);
+  left->setMinimumWidth(kLeftMin);
+  left->setMaximumWidth(kLeftMax);
+  left->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+  auto* col = new QVBoxLayout(left);
+  col->setContentsMargins(0, 0, 0, 0);
+  col->setSpacing(0);
+  preview_ = new PalettePreview(left);
+  connect(preview_, &PalettePreview::activated, this, &ShortcutsPage::activateEntry);
+  connect(preview_, &PalettePreview::retryRequested, this, &ShortcutsPage::reloadSources);
+  col->addWidget(preview_);
+  col->addWidget(buildDevices(left));
+  col->addStretch(1);
+  return left;
+}
+
+QWidget* ShortcutsPage::buildDevices(QWidget* parent) {
+  auto* box = new QWidget(parent);
+  box->setObjectName(QStringLiteral("S15-04"));
+  auto* col = new QVBoxLayout(box);
+  col->setContentsMargins(0, 0, 0, 0);
+  col->setSpacing(0);
+  auto* head = new QWidget(box);
+  head->setObjectName(QStringLiteral("S15-04-head"));
+  head->setAttribute(Qt::WA_StyledBackground);
+  auto* hrow = new QHBoxLayout(head);
+  hrow->setContentsMargins(m::kSpaceLg, m::kSpaceMd + 2, m::kSpaceLg, m::kSpaceMd + 2);
+  hrow->addWidget(label(QStringLiteral("입력 장치"), QStringLiteral("S15-04-title"), m::kTextBody, QFont::DemiBold, head));
+  hrow->addStretch(1);
+  hrow->addWidget(new ui::HelpButton(
+      QStringLiteral("S15-04 입력 장치"), QStringLiteral("조이스틱 · CCTV 키보드 · 마우스도 같은 동작 목록을 씁니다."),
+      QStringLiteral("USB 조이스틱: 스틱 = PTZ 팬 · 틸트, 비틀기 = 줌, 버튼 = 프리셋 · 다음 카메라. CCTV 키보드: 카메라 번호 + MON = "
+                     "그 카메라를 선택 타일에. 마우스: 휠 = 디지털 줌, 타일 더블클릭 = 최대화. 장치 버튼도 아래 키맵과 같은 충돌 검사를 "
+                     "받습니다. 조이스틱 · CCTV 키보드 연결은 이 클라이언트에 아직 없어 '연결 안 됨' 으로 보입니다."),
+      head));
+  col->addWidget(head);
+
+  // 마우스는 운영체제가 알려 준다. 조이스틱 · CCTV 키보드는 입력 연결이 아직 없다(연결 안 됨).
+  bool mouse = false;
+  for (const QInputDevice* d : QInputDevice::devices())
+    if (d->type() == QInputDevice::DeviceType::Mouse || d->type() == QInputDevice::DeviceType::TouchPad) mouse = true;
+  struct Dev {
+    QString name, use, status;
+    bool ok;
+  };
+  const Dev devs[] = {{QStringLiteral("USB 조이스틱"), QStringLiteral("PTZ"), QStringLiteral("○ 연결 안 됨"), false},
+                      {QStringLiteral("CCTV 키보드"), QStringLiteral("카메라 번호 + MON"), QStringLiteral("○ 연결 안 됨"), false},
+                      {QStringLiteral("마우스 휠"), QStringLiteral("디지털 줌"),
+                       mouse ? QStringLiteral("● 사용") : QStringLiteral("○ 찾지 못함"), mouse}};
+  auto* list = new QWidget(box);
+  auto* lcol = new QVBoxLayout(list);
+  lcol->setContentsMargins(m::kSpaceLg, m::kSpaceXs, m::kSpaceLg, m::kSpaceLg);
+  lcol->setSpacing(0);
+  int i = 0;
+  for (const Dev& d : devs) {
+    auto* r = new QWidget(list);
+    r->setObjectName(QStringLiteral("S15-04-row-%1").arg(i));
+    r->setProperty("device", true);
+    r->setAttribute(Qt::WA_StyledBackground);
+    auto* h = new QHBoxLayout(r);
+    h->setContentsMargins(0, m::kSpaceSm + 1, 0, m::kSpaceSm + 1);
+    h->setSpacing(m::kSpaceMd + 2);
+    h->addWidget(label(d.name, QStringLiteral("S15-04-row-%1-name").arg(i), m::kTextBody, QFont::Normal, r), 1);
+    h->addWidget(muted(d.use, QStringLiteral("S15-04-row-%1-use").arg(i), m::kTextSm, r));
+    QLabel* st = label(d.status, QStringLiteral("S15-04-row-%1-status").arg(i), m::kTextSm, QFont::Normal, r);
+    st->setProperty("tone", d.ok ? QStringLiteral("ok") : QStringLiteral("muted"));
+    h->addWidget(st);
+    lcol->addWidget(r);
+    ++i;
+  }
+  col->addWidget(list);
+  return box;
+}
+
+QWidget* ShortcutsPage::buildToolbar(QWidget* parent) {
+  auto* bar = new QWidget(parent);
+  bar->setObjectName(QStringLiteral("S15-02-head"));
+  bar->setAttribute(Qt::WA_StyledBackground);
+  auto* row = new QHBoxLayout(bar);
+  row->setContentsMargins(m::kSpaceLg, m::kSpaceMd, m::kSpaceLg, m::kSpaceMd);
+  row->setSpacing(m::kSpaceMd);
+  row->addWidget(label(QStringLiteral("단축키"), QStringLiteral("S15-02-title"), kTitleText, QFont::DemiBold, bar));
+  count_ = muted({}, QStringLiteral("S15-02-count"), m::kTextSm, bar);
+  count_->setFont(keyFont(m::kTextSm));
+  row->addWidget(count_);
+  row->addWidget(new ui::HelpButton(
+      QStringLiteral("S15-02 키맵"),
+      QStringLiteral("키 칸을 누른 뒤 원하는 키를 누르면 바뀝니다. 사용자 화면 구성(shortcuts)으로 서버에 저장되어 어느 PC 에서나 같습니다."),
+      QStringLiteral("모든 동작은 ActionRegistry 에 id 로 등록되고 이 표에 빠짐없이 나옵니다(메뉴 · 화면 진입 키 포함). 저장에 "
+                     "실패하면 이 PC 에만 임시로 적용하고 다시 시도 버튼을 띄웁니다. 범위 칸의 › 는 범위가 어디 안에 들어 있는지를 "
+                     "뜻합니다. 저장 Ctrl+S."),
+      bar));
+  row->addStretch(1);
+  status_ = label({}, QStringLiteral("S15-02-status"), m::kTextSm, QFont::Normal, bar);
+  row->addWidget(status_);
+  print_ = ui::kit::iconButton(QStringLiteral("list"), QStringLiteral("인쇄용 요약"), bar);
+  print_->setObjectName(QStringLiteral("S15-02-print"));
+  connect(print_, &QToolButton::clicked, this, [this] { showSummary(); });
+  row->addWidget(print_);
   reset_ = ui::kit::secondaryButton(QStringLiteral("기본값으로"), bar);
-  reset_->setObjectName(QStringLiteral("S15-03-reset"));
-  connect(reset_, &QPushButton::clicked, this, [this] {
-    reset_ask_->show();
-    if (auto* cancel = reset_ask_->findChild<QPushButton*>(QStringLiteral("S15-03-resetCancel"))) cancel->setFocus();
-  });
-  bar->addWidget(reset_);
-  bar->setHelp(QStringLiteral("단축키"),
-               QStringLiteral("키 칸을 누르고 새 키를 누르면 바로 바뀐다. 바꾼 키는 사용자 화면 구성으로 서버에 저장된다."),
-               QStringLiteral("충돌: 같은 범위이거나 한쪽이 전역이면 같은 키를 쓸 수 없다. 다른 범위끼리(그리드 Ctrl+1 · PTZ 프리셋 Ctrl+1)는 "
-                              "된다. 충돌하면 상대 동작을 보이고 [덮어쓰기] 로 상대 키를 비운 뒤 준다. 서버에 저장하지 못하면 이 PC 에 "
-                              "임시로 적용하고 연결되면 다시 올린다."));
+  reset_->setObjectName(QStringLiteral("S15-02-reset"));
+  connect(reset_, &QPushButton::clicked, this, &ShortcutsPage::askReset);
+  row->addWidget(reset_);
+  save_ = ui::kit::primaryButton(QStringLiteral("저장"), bar);
+  save_->setObjectName(QStringLiteral("S15-02-save"));
+  connect(save_, &QPushButton::clicked, this, &ShortcutsPage::save);
+  row->addWidget(save_);
   return bar;
 }
 
-QWidget* ShortcutsPage::buildFilter() {
-  auto* w = new QWidget(this);
-  auto* row = new QHBoxLayout(w);
-  row->setContentsMargins(m::kSpaceLg, m::kSpaceMd, m::kSpaceLg, m::kSpaceMd);
-  row->setSpacing(m::kSpaceSm);
-  search_ = new QLineEdit(w);
-  search_->setObjectName(QStringLiteral("S15-02-search"));
-  search_->setPlaceholderText(QStringLiteral("동작 · 키 · id 검색"));
-  search_->setClearButtonEnabled(true);
-  search_->setMaximumWidth(280);
-  connect(search_, &QLineEdit::textChanged, this, &ShortcutsPage::rebuild);
-  row->addWidget(search_);
-  scopes_ = new QButtonGroup(w);
-  auto chip = [&](const QString& tag, const QString& text, const QString& scope) {
-    auto* b = new QPushButton(text, w);
-    b->setObjectName(QStringLiteral("S15-02-scope-") + tag);
-    b->setProperty("chip", true);
-    b->setCheckable(true);
-    b->setChecked(scope.isEmpty());
-    scopes_->addButton(b);
-    connect(b, &QPushButton::clicked, this, [this, scope] {
-      filter_scope_ = scope;
-      rebuild();
-    });
-    row->addWidget(b);
+QWidget* ShortcutsPage::buildBands(QWidget* parent) {
+  auto* box = new QWidget(parent);
+  auto* col = new QVBoxLayout(box);
+  col->setContentsMargins(0, 0, 0, 0);
+  col->setSpacing(0);
+  const QMargins band(m::kSpaceLg, m::kSpaceMd, m::kSpaceLg, m::kSpaceMd);
+
+  // 기본값 복원 확인
+  reset_band_ = new QFrame(box);
+  reset_band_->setObjectName(QStringLiteral("S15-03-reset"));
+  reset_band_->setAccessibleName(QStringLiteral("기본값 복원 확인"));
+  auto* rrow = new QHBoxLayout(reset_band_);
+  rrow->setContentsMargins(band);
+  rrow->setSpacing(m::kSpaceMd + 2);
+  auto* ricon = new QLabel(reset_band_);
+  ricon->setObjectName(QStringLiteral("S15-03-reset-icon"));
+  rrow->addWidget(ricon);
+  reset_text_ = label({}, QStringLiteral("S15-03-reset-text"), m::kTextBody, QFont::DemiBold, reset_band_);
+  reset_text_->setProperty("tone", QStringLiteral("warn"));
+  rrow->addWidget(reset_text_);
+  rrow->addStretch(1);
+  auto* rcancel = ui::kit::secondaryButton(QStringLiteral("취소"), reset_band_);
+  rcancel->setObjectName(QStringLiteral("S15-03-reset-cancel"));
+  connect(rcancel, &QPushButton::clicked, this, &ShortcutsPage::cancelReset);
+  rrow->addWidget(rcancel);
+  auto* rapply = ui::kit::primaryButton(QStringLiteral("되돌리기"), reset_band_);
+  rapply->setObjectName(QStringLiteral("S15-03-reset-apply"));
+  connect(rapply, &QPushButton::clicked, this, &ShortcutsPage::doReset);
+  rrow->addWidget(rapply);
+  col->addWidget(reset_band_);
+
+  // 저장 실패
+  fail_band_ = new QFrame(box);
+  fail_band_->setObjectName(QStringLiteral("S15-02-failed"));
+  auto* frow = new QHBoxLayout(fail_band_);
+  frow->setContentsMargins(band);
+  frow->setSpacing(m::kSpaceMd + 2);
+  QLabel* ftext = label(QStringLiteral("✕ 서버에 저장하지 못함 · 이 PC 에만 임시 적용"), QStringLiteral("S15-02-failed-text"),
+                        m::kTextBody, QFont::DemiBold, fail_band_);
+  ftext->setProperty("tone", QStringLiteral("bad"));
+  frow->addWidget(ftext);
+  frow->addStretch(1);
+  auto* retry = ui::kit::primaryButton(QStringLiteral("다시 시도"), fail_band_);
+  retry->setObjectName(QStringLiteral("S15-02-retry"));
+  connect(retry, &QPushButton::clicked, this, &ShortcutsPage::retrySave);
+  frow->addWidget(retry);
+  auto* discard = ui::kit::ghostButton(QStringLiteral("버리기"), fail_band_);
+  discard->setObjectName(QStringLiteral("S15-02-discard"));
+  discard->setToolTip(QStringLiteral("마지막으로 서버에 저장된 키맵으로 되돌림"));
+  connect(discard, &QPushButton::clicked, this, &ShortcutsPage::discard);
+  frow->addWidget(discard);
+  col->addWidget(fail_band_);
+
+  // 충돌
+  conflict_band_ = new QFrame(box);
+  conflict_band_->setObjectName(QStringLiteral("S15-03-conflicts"));
+  auto* ccol = new QVBoxLayout(conflict_band_);
+  ccol->setContentsMargins(band);
+  ccol->setSpacing(m::kSpaceSm);
+  auto* chead = new QHBoxLayout;
+  chead->setSpacing(m::kSpaceMd);
+  auto* cicon = new QLabel(conflict_band_);
+  cicon->setObjectName(QStringLiteral("S15-03-icon"));
+  chead->addWidget(cicon);
+  conflict_head_ = label({}, QStringLiteral("S15-03-head"), m::kTextBody, QFont::DemiBold, conflict_band_);
+  conflict_head_->setProperty("tone", QStringLiteral("bad"));
+  chead->addWidget(conflict_head_);
+  chead->addWidget(new ui::HelpButton(
+      QStringLiteral("S15-03 충돌 규칙"),
+      QStringLiteral("같은 범위이거나, 한 범위가 다른 범위 안에 들어 있으면 같은 키를 쓸 수 없습니다. 서로 나란한 범위(라이브와 재생 "
+                     "등)는 같은 키를 써도 됩니다."),
+      QStringLiteral("범위 위계: 전역 ⊃ 라이브 ⊃ 그리드 ⊃ PTZ(선택한 PTZ 타일). 재생 · 그리드 편집 · 알람 · 설정은 전역 바로 아래. "
+                     "기본 키맵도 같은 검사를 단위 시험으로 돌립니다. 예외: Esc 는 한 단계씩 닫는 순서로 처리 — 팝업 · 팔레트 → "
+                     "그리드 편집 취소 → 타일 최대화 복원 → 전체 화면 해제."),
+      conflict_band_));
+  chead->addStretch(1);
+  ccol->addLayout(chead);
+  conflict_rows_ = new QVBoxLayout;
+  conflict_rows_->setSpacing(m::kSpaceSm);
+  ccol->addLayout(conflict_rows_);
+  col->addWidget(conflict_band_);
+
+  ok_ = label(QStringLiteral("✓ 충돌 없음"), QStringLiteral("S15-03-ok"), m::kTextBody, QFont::Normal, box);
+  ok_->setProperty("tone", QStringLiteral("ok"));
+  ok_->setAttribute(Qt::WA_StyledBackground);
+  ok_->setContentsMargins(m::kSpaceLg, m::kSpaceSm + 1, m::kSpaceLg, m::kSpaceSm + 1);
+  col->addWidget(ok_);
+
+  // 키 바꾸기 — 이 띠가 포커스를 가진 동안 누른 키가 새 키가 된다
+  edit_band_ = new QFrame(box);
+  edit_band_->setObjectName(QStringLiteral("S15-02-edit"));
+  edit_band_->setFocusPolicy(Qt::StrongFocus);
+  edit_band_->installEventFilter(this);
+  auto* erow = new QHBoxLayout(edit_band_);
+  erow->setContentsMargins(band);
+  erow->setSpacing(m::kSpaceMd);
+  edit_name_ = label({}, QStringLiteral("S15-02-edit-name"), m::kTextBody, QFont::DemiBold, edit_band_);
+  erow->addWidget(edit_name_);
+  erow->addWidget(muted(QStringLiteral("키를 누르세요 · 또는 고르기"), QStringLiteral("S15-02-edit-hint"), m::kTextSm, edit_band_));
+  edit_opts_ = new QHBoxLayout;
+  edit_opts_->setSpacing(m::kSpaceSm);
+  erow->addLayout(edit_opts_);
+  erow->addStretch(1);
+  auto* eclose = ui::kit::ghostButton(QStringLiteral("닫기"), edit_band_);
+  eclose->setObjectName(QStringLiteral("S15-02-edit-close"));
+  eclose->setToolTip(ui::kit::tooltipWithKey(QStringLiteral("닫기"), QKeySequence(Qt::Key_Escape)));
+  connect(eclose, &QPushButton::clicked, this, &ShortcutsPage::stopEdit);
+  erow->addWidget(eclose);
+  col->addWidget(edit_band_);
+
+  auto paintIcons = [ricon, cicon] {
+    ricon->setPixmap(warnIcon(QStringLiteral("evt"), ricon));
+    cicon->setPixmap(warnIcon(QStringLiteral("rect"), cicon));
   };
-  chip(QStringLiteral("all"), QStringLiteral("전체"), {});
-  for (const Scope s : kScopes) chip(scopeTag(s), actions::scopeName(s), actions::scopeName(s));
-  row->addStretch(1);
-  return w;
+  paintIcons();
+  connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, box, paintIcons);
+  return box;
 }
 
-QWidget* ShortcutsPage::buildEdit() {
-  auto* wrap = new QWidget(this);
-  auto* outer = new QVBoxLayout(wrap);
-  outer->setContentsMargins(m::kSpaceLg, 0, m::kSpaceLg, m::kSpaceMd);
-  edit_ = new QFrame(wrap);
-  edit_->setObjectName(QStringLiteral("S15-02-edit"));
-  outer->addWidget(edit_);
-  auto* box = new QVBoxLayout(edit_);
-  box->setContentsMargins(m::kSpaceLg, m::kSpaceMd, m::kSpaceLg, m::kSpaceMd);
-  box->setSpacing(m::kSpaceSm);
-  auto* top = new QHBoxLayout;
-  top->setSpacing(m::kSpaceMd);
-  edit_title_ = new QLabel(edit_);
-  edit_title_->setObjectName(QStringLiteral("S15-02-editTitle"));
-  edit_title_->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
-  top->addWidget(edit_title_);
-  capture_ = new KeyCapture(edit_);
-  capture_->setObjectName(QStringLiteral("S15-02-capture"));
-  capture_->setFont(monoFont());
-  capture_->setFixedWidth(220);
-  capture_->onKey = [this](const QKeySequence& k) { captured(k); };
-  capture_->onCancel = [this] { closeEdit(); };
-  top->addWidget(capture_);
-  top->addStretch(1);
-  auto* clear = ui::kit::ghostButton(QStringLiteral("키 없음"), edit_);
-  clear->setObjectName(QStringLiteral("S15-02-clear"));
-  connect(clear, &QPushButton::clicked, this, [this] {
-    if (deps_.registry) deps_.registry->setUserKey(editing_, QKeySequence());  // 빈 키는 충돌하지 않는다
-    closeEdit();
-  });
-  top->addWidget(clear);
-  default_ = ui::kit::secondaryButton(QStringLiteral("기본값으로"), edit_);
-  default_->setObjectName(QStringLiteral("S15-02-default"));
-  connect(default_, &QPushButton::clicked, this, [this] {
-    if (!deps_.registry) return;
-    // 기본 키를 그사이 다른 동작이 가져갔으면 resetUserKey 가 실패한다 — 그때는 새 키처럼 충돌을 보이고 덮어쓰기를 묻는다
-    deps_.registry->resetUserKey(editing_);
-    if (deps_.registry->isCustomized(editing_))
-      captured(deps_.registry->def(editing_).default_key);
-    else
-      closeEdit();
-  });
-  top->addWidget(default_);
-  auto* close = ui::kit::ghostButton(QStringLiteral("닫기"), edit_);
-  close->setObjectName(QStringLiteral("S15-02-close"));
-  connect(close, &QPushButton::clicked, this, &ShortcutsPage::closeEdit);
-  top->addWidget(close);
-  box->addLayout(top);
+QWidget* ShortcutsPage::buildRight() {
+  auto* right = new QWidget(this);
+  right->setObjectName(QStringLiteral("S15-right"));
+  right->setAttribute(Qt::WA_StyledBackground);
+  auto* col = new QVBoxLayout(right);
+  col->setContentsMargins(0, 0, 0, 0);
+  col->setSpacing(0);
+  col->addWidget(buildToolbar(right));
+  col->addWidget(buildBands(right));
 
-  auto* bottom = new QHBoxLayout;
-  conflict_ = new QLabel(edit_);
-  conflict_->setObjectName(QStringLiteral("S15-02-conflict"));
-  conflict_->setProperty("tone", QStringLiteral("bad"));
-  conflict_->setWordWrap(true);
-  bottom->addWidget(conflict_, 1);
-  overwrite_ = ui::kit::primaryButton(QStringLiteral("덮어쓰기"), edit_);
-  overwrite_->setObjectName(QStringLiteral("S15-02-overwrite"));
-  connect(overwrite_, &QPushButton::clicked, this, &ShortcutsPage::overwrite);
-  bottom->addWidget(overwrite_);
-  box->addLayout(bottom);
-  conflict_->hide();
-  overwrite_->hide();
-  edit_->hide();
-  return wrap;
-}
-
-QString ShortcutsPage::label(const QString& id) const {
-  const ActionDef d = deps_.registry ? deps_.registry->def(id) : ActionDef{};
-  return actions::scopeName(d.scope) + QStringLiteral(" · ") + d.name;
-}
-
-void ShortcutsPage::editAction(const QString& id) {
-  if (!deps_.registry || deps_.registry->def(id).id.isEmpty()) {
-    closeEdit();
-    return;
+  auto* scopes = new QWidget(right);
+  scopes->setObjectName(QStringLiteral("S15-02-scopes"));
+  scopes->setAttribute(Qt::WA_StyledBackground);
+  auto* srow = new QHBoxLayout(scopes);
+  srow->setContentsMargins(m::kSpaceLg, m::kSpaceMd, m::kSpaceLg, m::kSpaceMd);
+  srow->setSpacing(m::kSpaceSm);
+  const QStringList names = scopeFilterNames();
+  for (int i = 0; i < names.size(); ++i) {
+    QPushButton* b = smallButton(names[i], QStringLiteral("S15-02-scope-%1").arg(i), scopes);
+    const bool known = i == 0 || scopeFromName(names[i]).has_value();
+    b->setEnabled(known);
+    if (!known) b->setToolTip(QStringLiteral("이 범위의 동작은 아직 등록되지 않음"));
+    connect(b, &QPushButton::clicked, this, [this, n = names[i]] { setScopeFilter(n); });
+    srow->addWidget(b);
+    scope_buttons_ << b;
   }
-  editing_ = id;
-  pending_ = QKeySequence();
-  const ActionDef d = deps_.registry->def(id);
-  edit_title_->setText(label(id) + QStringLiteral(" — 지금 ") + keyText(deps_.registry->key(id)));
-  default_->setText(QStringLiteral("기본값으로(%1)").arg(keyText(d.default_key)));
-  default_->setEnabled(deps_.registry->isCustomized(id));
-  capture_->clear();
-  conflict_->hide();
-  overwrite_->hide();
-  edit_->show();
-  capture_->setFocus();
-  rebuild();
+  srow->addStretch(1);
+  col->addWidget(scopes);
+
+  table_ = new QTableWidget(0, 4, right);
+  table_->setObjectName(QStringLiteral("S15-02-table"));
+  table_->setHorizontalHeaderLabels({QStringLiteral("범위"), QStringLiteral("동작"), QStringLiteral("키"), QStringLiteral("id")});
+  table_->verticalHeader()->hide();
+  table_->setShowGrid(false);
+  table_->setSelectionMode(QAbstractItemView::NoSelection);
+  table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  table_->setFocusPolicy(Qt::NoFocus);
+  table_->setWordWrap(false);
+  table_->verticalHeader()->setDefaultSectionSize(kTableRow);
+  table_->setItemDelegate(new RowDelegate(table_));
+  QHeaderView* h = table_->horizontalHeader();
+  h->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+  h->setFont(ui::uiFont(m::kTextSm, QFont::Medium));
+  h->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+  h->setSectionResizeMode(1, QHeaderView::Stretch);
+  h->setSectionResizeMode(2, QHeaderView::Interactive);
+  h->setSectionResizeMode(3, QHeaderView::Interactive);
+  table_->setColumnWidth(3, kIdColumn);
+  h->setMinimumSectionSize(m::kSpaceXl * 4);
+  col->addWidget(table_, 1);
+  return right;
 }
 
-void ShortcutsPage::captured(const QKeySequence& key) {
-  if (!deps_.registry || editing_.isEmpty()) return;
-  capture_->setText(keyText(key));
-  if (key == deps_.registry->key(editing_)) {
-    closeEdit();
-    return;
+// ---------------------------------------------------------------- 초안
+
+void ShortcutsPage::loadFromRegistry() {
+  defs_ = deps_.actions ? deps_.actions->all() : QList<ActionDef>{};
+  const QList<Scope> order = scopeOrder();
+  std::stable_sort(defs_.begin(), defs_.end(),
+                   [&](const ActionDef& a, const ActionDef& b) { return order.indexOf(a.scope) < order.indexOf(b.scope); });
+  applied_ = draft_ = keysOf(deps_.actions, defs_);
+  if (deps_.actions) server_base_ = deps_.actions->userOverrides();
+  if (defs_.isEmpty())
+    state_->showEmpty(QStringLiteral("등록된 동작이 없습니다"), QStringLiteral("로그인 뒤 화면 모듈이 동작을 등록하면 이 표에 나옵니다."));
+  else
+    state_->showReady();
+  rebuildTable();
+  refresh();
+}
+
+void ShortcutsPage::setDraftKey(const QString& id, const QKeySequence& key) {
+  if (!draft_.contains(id) || draft_.value(id) == key) return;
+  draft_[id] = key;
+  setSaveState(dirty() ? SaveState::Dirty : SaveState::Clean);
+}
+
+int ShortcutsPage::changedCount() const { return shortcuts::changedCount(defs_, draft_); }
+
+bool ShortcutsPage::dirty() const { return draft_ != applied_; }
+
+QString ShortcutsPage::saveStateId(SaveState s) {
+  switch (s) {
+    case SaveState::Clean: return QStringLiteral("clean");
+    case SaveState::Dirty: return QStringLiteral("dirty");
+    case SaveState::Saving: return QStringLiteral("saving");
+    case SaveState::Saved: return QStringLiteral("saved");
+    case SaveState::Failed: return QStringLiteral("failed");
+    case SaveState::Switching: return QStringLiteral("switching");
   }
-  QString other;
-  if (deps_.registry->setUserKey(editing_, key, &other)) {
-    emit notice(QStringLiteral("%1 → %2").arg(label(editing_), keyText(key)));
-    closeEdit();
-    return;
+  return {};
+}
+
+QString ShortcutsPage::actionName(const QString& id) const {
+  for (const ActionDef& d : defs_)
+    if (d.id == id) return d.name;
+  return id;
+}
+
+QString ShortcutsPage::scopeLabel(const QString& id) const {
+  for (const ActionDef& d : defs_)
+    if (d.id == id) return actions::scopeName(d.scope) + QStringLiteral(" · ") + d.name;
+  return id;
+}
+
+// ---------------------------------------------------------------- 키 바꾸기
+
+void ShortcutsPage::startEdit(const QString& id) {
+  if (!draft_.contains(id)) return;
+  edit_ = id;
+  reset_asked_ = false;
+  refresh();
+  edit_band_->setFocus(Qt::OtherFocusReason);
+}
+
+void ShortcutsPage::stopEdit() {
+  if (edit_.isEmpty()) return;
+  const QString was = edit_;
+  edit_.clear();
+  refresh();
+  if (QPushButton* b = key_buttons_.value(was)) b->setFocus(Qt::OtherFocusReason);
+}
+
+QList<ShortcutsPage::EditOption> ShortcutsPage::editOptions() const {
+  QList<EditOption> out;
+  const auto def = std::find_if(defs_.begin(), defs_.end(), [&](const ActionDef& d) { return d.id == edit_; });
+  if (def == defs_.end()) return out;
+  const QKeySequence cur = draft_.value(edit_);
+  auto add = [&](const QString& text, const QKeySequence& key) {
+    if (std::any_of(out.begin(), out.end(), [&](const EditOption& o) { return o.key == key; })) return;
+    EditOption o;
+    o.key = key;
+    o.conflict = !conflictsFor(defs_, draft_, edit_, key).isEmpty();
+    o.on = key == cur;
+    o.label = text + (o.conflict ? QStringLiteral(" · 충돌") : QString());
+    out << o;
+  };
+  add(keyLabel(def->default_key) + QStringLiteral(" · 기본"), def->default_key);
+  if (cur != def->default_key && !cur.isEmpty()) add(keyLabel(cur), cur);
+  add(QStringLiteral("키 없음"), QKeySequence());
+  return out;
+}
+
+void ShortcutsPage::pickOption(int index) {
+  const QList<EditOption> opts = editOptions();
+  if (index < 0 || index >= opts.size()) return;
+  setDraftKey(edit_, opts[index].key);
+  refresh();
+}
+
+bool ShortcutsPage::eventFilter(QObject* watched, QEvent* event) {
+  if (watched == edit_band_ && !edit_.isEmpty()) {
+    // 앱 단축키보다 먼저 받는다(Ctrl+K 등도 새 키로 쓸 수 있게)
+    if (event->type() == QEvent::ShortcutOverride) {
+      event->accept();
+      return true;
+    }
+    if (event->type() == QEvent::KeyPress) {
+      auto* ke = static_cast<QKeyEvent*>(event);
+      const int key = ke->key();
+      if (key == Qt::Key_Escape && ke->modifiers() == Qt::NoModifier) {
+        stopEdit();
+        return true;
+      }
+      if (key == Qt::Key_unknown || key == Qt::Key_Shift || key == Qt::Key_Control || key == Qt::Key_Alt ||
+          key == Qt::Key_Meta || key == Qt::Key_AltGr)
+        return true;
+      const Qt::KeyboardModifiers mods =
+          ke->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier | Qt::KeypadModifier);
+      if ((key == Qt::Key_Tab || key == Qt::Key_Backtab) && (mods & ~Qt::ShiftModifier) == Qt::NoModifier)
+        return false;  // 포커스 이동
+      setDraftKey(edit_, QKeySequence(QKeyCombination(mods, Qt::Key(key))));
+      refresh();
+      return true;
+    }
   }
-  // 충돌 — 바로 바꾸지 않고 상대를 보인 뒤 [덮어쓰기]로 확인받는다
-  pending_ = key;
-  conflict_->setText(QStringLiteral("⚠ %1 은(는) '%2' 이(가) 쓰고 있다. 덮어쓰면 그 동작은 키가 없어진다.")
-                         .arg(keyText(key), label(other)));
-  conflict_->show();
-  overwrite_->show();
-  rebuild();
+  return QWidget::eventFilter(watched, event);
 }
 
-void ShortcutsPage::overwrite() {
-  if (!deps_.registry || editing_.isEmpty() || pending_.isEmpty()) return;
-  const QString id = editing_;
-  const QKeySequence key = pending_;
-  const QStringList cleared = deps_.registry->forceUserKey(id, key);
-  QStringList names;
-  for (const QString& c : cleared) names << label(c);
-  emit notice(QStringLiteral("%1 → %2 · 키를 비운 동작: %3").arg(label(id), keyText(key), names.join(QStringLiteral(", "))));
-  closeEdit();
+void ShortcutsPage::showEvent(QShowEvent* event) {
+  QWidget::showEvent(event);
+  if (deps_.actions && deps_.actions->all().size() != defs_.size() && !dirty()) loadFromRegistry();
 }
 
-void ShortcutsPage::closeEdit() {
-  const bool was = !editing_.isEmpty();
-  editing_.clear();
-  pending_ = QKeySequence();
-  edit_->hide();
-  if (was) rebuild();
+// ---------------------------------------------------------------- 범위 필터 · 표
+
+void ShortcutsPage::setScopeFilter(const QString& name) {
+  if (!scopeFilterNames().contains(name) || filter_ == name) return;
+  filter_ = name;
+  rebuildTable();
+  refresh();
 }
 
-void ShortcutsPage::rebuild() {
-  // 키 칸을 누를 때마다 다시 만드므로 스크롤 위치를 지킨다(편집 행은 setCurrentItem 이 보이게 한다)
-  const int scroll = table_->verticalScrollBar()->value();
-  QTreeWidgetItem* current = nullptr;
-  // 칸 버튼은 바로 지운다 — clear() 는 deleteLater 라 같은 objectName 의 옛 버튼이 잠시 남아 찾기(시험 · E2E)를 헷갈리게 한다.
-  // 표 안 버튼의 clicked 는 QueuedConnection 이라 여기서 지워도 신호를 내는 중인 버튼은 없다.
-  qDeleteAll(table_->viewport()->findChildren<QPushButton*>(QString(), Qt::FindDirectChildrenOnly));
-  table_->clear();
-  actions::ActionRegistry* reg = deps_.registry;
-  if (!reg) {
-    refreshHeader();
-    return;
+void ShortcutsPage::rebuildTable() {
+  const std::optional<Scope> only = scopeFromName(filter_);
+  row_ids_.clear();
+  key_buttons_.clear();
+  table_->clearContents();
+  QList<const ActionDef*> rows;
+  for (const ActionDef& d : defs_)
+    if (filter_ == scopeFilterNames().front() || (only && d.scope == *only)) rows << &d;
+  table_->setRowCount(int(rows.size()));
+  for (int r = 0; r < rows.size(); ++r) {
+    const ActionDef& d = *rows[r];
+    row_ids_ << d.id;
+    auto* path = new QTableWidgetItem(scopePath(d.scope));
+    path->setFont(ui::uiFont(m::kTextSm));
+    table_->setItem(r, 0, path);
+    auto* name = new QTableWidgetItem(d.name);
+    name->setFont(ui::uiFont(m::kTextBody));
+    name->setToolTip(d.name);
+    table_->setItem(r, 1, name);
+    table_->setItem(r, 2, new QTableWidgetItem);
+    auto* id = new QTableWidgetItem(d.id);
+    id->setFont(keyFont(m::kTextXs));
+    id->setToolTip(d.id);
+    table_->setItem(r, 3, id);
+
+    auto* cell = new QWidget;
+    auto* h = new QHBoxLayout(cell);
+    h->setContentsMargins(m::kSpaceMd + 2, 0, m::kSpaceMd + 2, 0);
+    auto* b = new QPushButton(cell);
+    b->setObjectName(QStringLiteral("S15-02-key-") + d.id);
+    b->setFont(keyFont(m::kTextSm));
+    b->setProperty("keyState", QStringLiteral("normal"));
+    connect(b, &QPushButton::clicked, this, [this, id = d.id] { startEdit(id); });
+    h->addWidget(b, 0, Qt::AlignLeft | Qt::AlignVCenter);
+    table_->setCellWidget(r, 2, cell);
+    key_buttons_.insert(d.id, b);
   }
-  // 충돌 표시 대상: 지금 충돌하는 쌍(기본 키끼리 — add 는 충돌을 막지 않는다)
+}
+
+// ---------------------------------------------------------------- 그리기
+
+void ShortcutsPage::refresh() {
+  conflicts_ = findConflicts(defs_, draft_);
+  refreshStatus();
+  refreshConflicts();
+  refreshEdit();
+  refreshTable();
+  refreshPreview();
+}
+
+void ShortcutsPage::refreshStatus() {
+  const int changed = changedCount();
+  count_->setText(QStringLiteral("동작 %1 · 바꾼 키 %2").arg(defs_.size()).arg(changed));
+  const bool has_conflicts = !conflicts_.isEmpty();
+  QString text, tone = QStringLiteral("muted");
+  switch (save_state_) {
+    case SaveState::Clean: text = QStringLiteral("변경 없음"); break;
+    case SaveState::Dirty: text = has_conflicts ? QStringLiteral("저장 안 됨") : QStringLiteral("저장 전"); break;
+    case SaveState::Saving: text = QStringLiteral("저장 중…"); break;
+    case SaveState::Saved:
+      text = QStringLiteral("✓ 저장됨 %1").arg(saved_at_);
+      tone = QStringLiteral("ok");
+      break;
+    case SaveState::Failed:
+      text = QStringLiteral("✕ 저장 실패 · 이 PC 에만 적용");
+      tone = QStringLiteral("bad");
+      break;
+    case SaveState::Switching:
+      text = QStringLiteral("⟳ 서버 전환 중 · 전환 뒤 저장");
+      tone = QStringLiteral("warn");
+      break;
+  }
+  status_->setText(text);
+  status_->setProperty("tone", tone);
+  status_->setProperty("saveState", saveStateId(save_state_));
+  ui::kit::repolish(status_);
+
+  reset_->setEnabled(changed > 0 && save_state_ != SaveState::Saving);
+  reset_->setToolTip(changed > 0 ? QStringLiteral("바꾼 키를 모두 기본값으로") : QStringLiteral("바꾼 키가 없음"));
+  save_->setEnabled(!has_conflicts && save_state_ != SaveState::Saving && !defs_.isEmpty());
+  save_->setToolTip(has_conflicts ? QStringLiteral("충돌을 먼저 풀어야 저장할 수 있음")
+                                  : ui::kit::tooltipWithKey(QStringLiteral("저장 (서버 · 사용자 화면 구성)"), QKeySequence::Save));
+
+  reset_band_->setVisible(reset_asked_);
+  reset_text_->setText(QStringLiteral("바꾼 키 %1개를 기본값으로 되돌릴까요?").arg(changed));
+  fail_band_->setVisible(save_state_ == SaveState::Failed);
+}
+
+void ShortcutsPage::refreshConflicts() {
+  while (QLayoutItem* item = conflict_rows_->takeAt(0)) {
+    if (QLayout* l = item->layout())
+      while (QLayoutItem* sub = l->takeAt(0)) {
+        if (QWidget* w = sub->widget()) {
+          dropWidget(w);
+        }
+        delete sub;
+      }
+    if (QWidget* w = item->widget()) {
+      dropWidget(w);
+    }
+    delete item;
+  }
+  conflict_band_->setVisible(!conflicts_.isEmpty());
+  ok_->setVisible(conflicts_.isEmpty());
+  conflict_head_->setText(QStringLiteral("충돌 %1건 · 저장할 수 없음").arg(conflicts_.size()));
+  for (int i = 0; i < conflicts_.size() && i < kConflictRowsShown; ++i) {
+    const KeyConflict& c = conflicts_[i];
+    auto* row = new QHBoxLayout;
+    row->setSpacing(m::kSpaceMd);
+    QLabel* key = label(keyLabel(c.key), QStringLiteral("S15-03-key-%1").arg(i), m::kTextXs, QFont::Normal, conflict_band_);
+    key->setFont(keyFont(m::kTextXs));
+    key->setProperty("kbd", QStringLiteral("bad"));
+    row->addWidget(key);
+    row->addWidget(label(scopeLabel(c.a), QStringLiteral("S15-03-a-%1").arg(i), m::kTextBody, QFont::Normal, conflict_band_));
+    row->addWidget(muted(QStringLiteral("↔"), QStringLiteral("S15-03-arrow-%1").arg(i), m::kTextBody, conflict_band_));
+    row->addWidget(label(scopeLabel(c.b), QStringLiteral("S15-03-b-%1").arg(i), m::kTextBody, QFont::Normal, conflict_band_));
+    QPushButton* fix = smallButton(QStringLiteral("바꾸기"), QStringLiteral("S15-03-fix-%1").arg(i), conflict_band_);
+    fix->setToolTip(QStringLiteral("%1 의 키 바꾸기").arg(actionName(deeperOf(defs_, c))));
+    connect(fix, &QPushButton::clicked, this, [this, id = deeperOf(defs_, c)] { startEdit(id); });
+    row->addWidget(fix);
+    row->addStretch(1);
+    conflict_rows_->addLayout(row);
+  }
+  if (conflicts_.size() > kConflictRowsShown)
+    conflict_rows_->addWidget(muted(QStringLiteral("외 %1건 · 표의 ⚠ 행").arg(conflicts_.size() - kConflictRowsShown),
+                                    QStringLiteral("S15-03-more"), m::kTextSm, conflict_band_));
+}
+
+void ShortcutsPage::refreshEdit() {
+  for (QPushButton* b : std::as_const(edit_buttons_)) {
+    dropWidget(b);
+  }
+  edit_buttons_.clear();
+  edit_band_->setVisible(!edit_.isEmpty());
+  if (edit_.isEmpty()) return;
+  edit_name_->setText(actionName(edit_));
+  const QList<EditOption> opts = editOptions();
+  for (int i = 0; i < opts.size(); ++i) {
+    QPushButton* b = smallButton(opts[i].label, QStringLiteral("S15-02-opt-%1").arg(i), edit_band_);
+    b->setProperty("on", opts[i].on);
+    if (opts[i].conflict) b->setIcon(QIcon(warnIcon(QStringLiteral("rect"), b)));
+    connect(b, &QPushButton::clicked, this, [this, i] { pickOption(i); });
+    edit_opts_->addWidget(b);
+    edit_buttons_ << b;
+  }
+}
+
+void ShortcutsPage::refreshTable() {
   QSet<QString> bad;
-  for (const auto& [a, b] : reg->conflicts()) bad << a << b;
-  QSet<QString> matched;
-  const QString q = search_->text().trimmed();
-  if (!q.isEmpty()) {
-    // 팔레트와 같은 검색(초성 · 퍼지 · 부제) — 제목 = 이름, 부제 = id · 지금 키
-    QList<actions::PaletteItem> items;
-    for (const ActionDef& d : reg->all())
-      items.push_back({actions::PaletteItem::Kind::Action, d.id, d.name,
-                       d.id + u' ' + reg->key(d.id).toString(QKeySequence::NativeText), {}});
-    for (const actions::PaletteItem& p : actions::search(q, items, INT_MAX)) matched << p.id;
-  }
-  int shown = 0;
-  for (const auto& [scope, defs] : reg->groupedByScope()) {
-    if (!filter_scope_.isEmpty() && scope != filter_scope_) continue;
-    QTreeWidgetItem* group = nullptr;
-    int n = 0;
-    for (const ActionDef& d : defs) {
-      if (!q.isEmpty() && !matched.contains(d.id)) continue;
-      if (!group) {
-        group = new QTreeWidgetItem(table_);
-        group->setFlags(Qt::ItemIsEnabled);
-        group->setFirstColumnSpanned(true);
-        group->setFont(0, ui::uiFont(m::kTextSm, QFont::DemiBold));
-        group->setSizeHint(0, QSize(0, m::kRow));  // uniformRowHeights — 첫 행 높이가 모든 행 높이
+  for (const KeyConflict& c : std::as_const(conflicts_)) bad << c.a << c.b;
+  auto& tm = ui::ThemeManager::instance();
+  int key_width = 0;
+  for (int r = 0; r < row_ids_.size(); ++r) {
+    const QString& id = row_ids_[r];
+    const bool is_bad = bad.contains(id), editing = id == edit_;
+    const QColor bg = is_bad ? tm.color(u"bb") : editing ? tm.color(u"sel") : QColor(Qt::transparent);
+    for (int c = 0; c < 4; ++c)
+      if (QTableWidgetItem* it = table_->item(r, c)) {
+        it->setBackground(bg);
+        it->setForeground(tm.color(c == 0 ? u"tx3" : c == 3 ? u"tx4" : u"tx"));
       }
-      ++n;
-      auto* row = new QTreeWidgetItem(group, {d.name, QString(), d.id, QString()});
-      row->setData(0, Qt::UserRole, d.id);
-      row->setFont(2, monoFont());
-      row->setForeground(2, ui::ThemeManager::instance().color(u"tx3"));
-      const QKeySequence key = reg->key(d.id);
-      const bool changed = reg->isCustomized(d.id);
-      auto* cap = new QPushButton(keyText(key) + (changed ? QStringLiteral(" · 바뀜") : QString()));
-      cap->setObjectName(QStringLiteral("S15-02-key-") + d.id);
-      cap->setFont(monoFont());
-      cap->setFlat(true);
-      cap->setFixedHeight(m::kBadge);  // 행(kRow) 안에 들어가게 — 표 안 버튼 크기
-      cap->setProperty("keycap", d.id == editing_      ? QStringLiteral("editing")
-                                 : bad.contains(d.id) ? QStringLiteral("conflict")
-                                 : changed            ? QStringLiteral("changed")
-                                                      : QStringLiteral("normal"));
-      cap->setToolTip(QStringLiteral("%1 키 %2%3 — 눌러서 바꾸기")
-                          .arg(d.name, keyText(key), bad.contains(d.id) ? QStringLiteral(" · 충돌") : QString()));
-      const QString id = d.id;
-      // 표 안 버튼은 다음 이벤트 때 처리한다 — 처리 중 rebuild 가 그 버튼을 지운다
-      connect(cap, &QPushButton::clicked, this, [this, id] { editAction(id); }, Qt::QueuedConnection);
-      table_->setItemWidget(row, 1, cap);
-      if (changed) {
-        auto* back = ui::kit::ghostButton(QStringLiteral("기본값"));
-        back->setObjectName(QStringLiteral("S15-02-reset-") + d.id);
-        back->setFixedHeight(m::kBadge);
-        back->setToolTip(QStringLiteral("기본값(%1)으로 되돌리기").arg(keyText(d.default_key)));
-        connect(
-            back, &QPushButton::clicked, this,
-            [this, id] {
-              editAction(id);
-              default_->click();
-            },
-            Qt::QueuedConnection);
-        table_->setItemWidget(row, 3, back);
-      }
-      if (d.id == editing_) current = row;
-    }
-    if (group) {
-      group->setText(0, QStringLiteral("%1 · %2").arg(scope).arg(n));
-      group->setExpanded(true);
-    }
-    shown += n;
+    QPushButton* b = key_buttons_.value(id);
+    if (!b) continue;
+    const QKeySequence k = draft_.value(id);
+    const QString text = keyLabel(k) + (isStepwise(k) ? QStringLiteral(" · 단계별") : QString());
+    b->setText(text);
+    b->setIcon(is_bad ? QIcon(warnIcon(QStringLiteral("rect"), b)) : QIcon());
+    b->setAccessibleName(QStringLiteral("%1 키 %2%3 — 바꾸기").arg(actionName(id), keyLabel(k), is_bad ? QStringLiteral(" 충돌") : QString()));
+    b->setToolTip(QStringLiteral("눌러서 키 바꾸기"));
+    b->setProperty("keyState", is_bad ? QStringLiteral("conflict") : editing ? QStringLiteral("editing") : QStringLiteral("normal"));
+    ui::kit::repolish(b);
+    // QSS 안쪽 여백이 있는 단추의 sizeHint 는 아이콘 폭을 빼먹는다 — 아이콘 칸을 더한다
+    const int w = b->sizeHint().width() + (is_bad ? m::kIconXs + m::kSpaceXs : 0);
+    b->setMinimumWidth(w);
+    key_width = std::max(key_width, w);
   }
-  table_->setVisible(shown > 0);
-  empty_->setVisible(shown == 0);
-  table_->doItemsLayout();
-  table_->verticalScrollBar()->setValue(scroll);
-  if (current) table_->setCurrentItem(current);
-  refreshHeader();
-}
-
-void ShortcutsPage::refreshHeader() {
-  actions::ActionRegistry* reg = deps_.registry;
-  const QList<ActionDef> defs = reg ? reg->all() : QList<ActionDef>{};
-  int changed = 0;
-  for (const ActionDef& d : defs)
-    if (reg->isCustomized(d.id)) ++changed;
-  count_->setText(QStringLiteral("동작 %1 · 바꾼 키 %2").arg(defs.size()).arg(changed));
-  reset_->setEnabled(changed > 0);
-  reset_->setToolTip(changed > 0 ? QStringLiteral("바꾼 키 %1개를 모두 기본값으로").arg(changed)
-                                 : QStringLiteral("바꾼 키가 없다"));
-  reset_text_->setText(QStringLiteral("⚠ 바꾼 키 %1개를 기본값으로 되돌릴까요? 서버의 사용자 화면 구성에도 반영된다.").arg(changed));
-  if (changed == 0) reset_ask_->hide();
-
-  // 충돌 띠 — 줄을 다시 만든다
-  while (QLayoutItem* it = conflict_rows_->takeAt(0)) {
-    delete it->widget();  // [바꾸기] 는 QueuedConnection — 신호를 내는 중인 줄은 없다
-    delete it;
-  }
-  const QList<QPair<QString, QString>> pairs = reg ? reg->conflicts() : QList<QPair<QString, QString>>{};
-  conflicts_->setProperty("conflict", !pairs.isEmpty());
-  ui::kit::repolish(conflicts_);
-  auto* summary = new QLabel(pairs.isEmpty() ? QStringLiteral("✓ 충돌 없음")
-                                             : QStringLiteral("⚠ 충돌 %1건 — 둘 중 하나의 키를 바꾸세요").arg(pairs.size()),
-                             conflicts_);
-  summary->setObjectName(QStringLiteral("S15-03-summary"));
-  summary->setProperty("tone", pairs.isEmpty() ? QStringLiteral("ok") : QStringLiteral("bad"));
-  conflict_rows_->addWidget(summary);
-  for (int i = 0; i < pairs.size(); ++i) {
-    const auto& [a, b] = pairs[i];
-    auto* line = new QWidget(conflicts_);
-    auto* h = new QHBoxLayout(line);
-    h->setContentsMargins(0, 0, 0, 0);
-    h->setSpacing(m::kSpaceMd);
-    auto* keys = new QLabel(keyText(reg->key(a)), line);
-    keys->setFont(monoFont());
-    h->addWidget(keys);
-    h->addWidget(new QLabel(QStringLiteral("%1 ↔ %2").arg(label(a), label(b)), line), 1);
-    // 더 좁은 범위(나중에 등록된) 쪽을 바꾸게 권한다 — 전역 키는 여러 화면이 기대고 있다
-    auto* fix = ui::kit::secondaryButton(QStringLiteral("바꾸기"), line);
-    fix->setObjectName(QStringLiteral("S15-03-fix-%1").arg(i));
-    const QString target = b;
-    connect(fix, &QPushButton::clicked, this, [this, target] { editAction(target); }, Qt::QueuedConnection);
-    h->addWidget(fix);
-    conflict_rows_->addWidget(line);
+  // 키 칸은 칸 위젯(단추)이라 내용 맞춤이 단추를 모른다 — 가장 넓은 단추 + 좌우 여백
+  table_->setColumnWidth(2, std::max(key_width + 2 * (m::kSpaceMd + 2), kKeyColumnMin));
+  const QStringList names = scopeFilterNames();
+  for (int i = 0; i < scope_buttons_.size(); ++i) {
+    scope_buttons_[i]->setProperty("on", names[i] == filter_);
+    ui::kit::repolish(scope_buttons_[i]);
   }
 }
 
-void ShortcutsPage::refreshSave() {
-  save_->setVisible(deps_.sync != nullptr);
+void ShortcutsPage::refreshPreview() {
+  PaletteSources src = sources_;
+  src.actions.clear();
+  for (const ActionDef& d : defs_) {
+    if (d.id == QLatin1String("app.palette")) continue;
+    PaletteSources::Action a{d.id, d.name, d.scope, draft_.value(d.id), true};
+    if (deps_.actions)
+      if (QAction* qa = deps_.actions->action(d.id)) a.enabled = qa->isEnabled();
+    src.actions << a;
+  }
+  src.tabs.clear();
+  src.grid_cameras.clear();
+  if (deps_.model) {
+    const layout::Layout& l = deps_.model->layout();
+    for (size_t i = 0; i < l.tabs.size(); ++i) {
+      const layout::Tab& t = l.tabs[i];
+      PaletteSources::Tab tab{qs(t.id), qs(t.name), t.in_rotation, t.dwell_s, {}};
+      if (i < 9) tab.key = draft_.value(QStringLiteral("tab.goto.%1").arg(i + 1));
+      src.tabs << tab;
+      if (t.id == l.active_tab)
+        for (const layout::Cell& c : t.grid.cells)
+          if (c.camera) src.grid_cameras << qs(*c.camera);
+    }
+  }
+  src.now = now_.isValid() ? now_ : QDateTime::currentDateTime();
+  preview_->setSources(src);
+}
+
+// ---------------------------------------------------------------- 기본값 · 저장
+
+void ShortcutsPage::askReset() {
+  if (changedCount() == 0) return;
+  reset_asked_ = true;
+  refreshStatus();
+}
+
+void ShortcutsPage::cancelReset() {
+  reset_asked_ = false;
+  refreshStatus();
+}
+
+void ShortcutsPage::doReset() {
+  if (!reset_asked_) return;
+  const QHash<QString, QKeySequence> before = draft_;
+  for (const ActionDef& d : std::as_const(defs_)) draft_[d.id] = d.default_key;
+  reset_asked_ = false;
+  edit_.clear();
+  setSaveState(dirty() ? SaveState::Dirty : SaveState::Clean);
+  QPointer<ShortcutsPage> self(this);
+  ui::kit::Toast::post(window(), QStringLiteral("바꾼 키를 기본값으로 되돌림 · 저장해야 적용됨"), [self, before] {
+    if (!self) return;
+    self->draft_ = before;
+    self->setSaveState(self->dirty() ? SaveState::Dirty : SaveState::Clean);
+  });
+}
+
+void ShortcutsPage::setSaveState(SaveState s) {
+  save_state_ = s;
+  if (s != SaveState::Saving) save_timer_.stop();
+  refresh();
+}
+
+void ShortcutsPage::save() {
+  if (!deps_.actions || !conflicts_.isEmpty() || save_state_ == SaveState::Saving || defs_.isEmpty()) return;
+  edit_.clear();
+  reset_asked_ = false;
+  applying_ = true;
+  deps_.actions->applyUserOverrides(overridesFrom(defs_, draft_));
+  if (deps_.model && deps_.model->layout().shortcuts != deps_.actions->userOverrides())
+    deps_.model->setShortcuts(deps_.actions->userOverrides());
+  applying_ = false;
+  applied_ = keysOf(deps_.actions, defs_);
+  draft_ = applied_;  // 레지스트리가 받아들인 그대로(위계 검사를 통과했으므로 같다)
+  if (!deps_.sync) {
+    saved_at_ = nowHm();
+    server_base_ = deps_.actions->userOverrides();
+    return setSaveState(SaveState::Saved);
+  }
+  deps_.sync->flush();
+  save_timer_.start();
+  setSaveState(SaveState::Saving);
+  if (!deps_.sync->dirty()) onSynced();
+}
+
+void ShortcutsPage::onSynced() {
+  if (!deps_.sync || deps_.sync->dirty()) return;
+  if (save_state_ != SaveState::Saving && save_state_ != SaveState::Failed && save_state_ != SaveState::Switching) return;
+  saved_at_ = nowHm();
+  if (deps_.actions) server_base_ = deps_.actions->userOverrides();
+  setSaveState(SaveState::Saved);
+}
+
+void ShortcutsPage::retrySave() {
   if (!deps_.sync) return;
-  const bool dirty = deps_.sync->dirty();
-  save_->setText(dirty ? QStringLiteral("● 저장 대기 — 이 PC 에 임시 적용, 연결되면 서버에 올린다")
-                       : QStringLiteral("✓ 서버에 저장됨"));
-  save_->setProperty("tone", dirty ? QStringLiteral("warn") : QStringLiteral("ok"));
-  ui::kit::repolish(save_);
+  deps_.sync->flush();
+  save_timer_.start();
+  setSaveState(SaveState::Saving);
+  if (!deps_.sync->dirty()) onSynced();
+}
+
+void ShortcutsPage::discard() {
+  if (!deps_.actions) return;
+  applying_ = true;
+  deps_.actions->applyUserOverrides(server_base_);
+  if (deps_.model && deps_.model->layout().shortcuts != server_base_) deps_.model->setShortcuts(server_base_);
+  applying_ = false;
+  applied_ = draft_ = keysOf(deps_.actions, defs_);
+  setSaveState(SaveState::Clean);
+}
+
+QDialog* ShortcutsPage::showSummary() {
+  auto* dlg = new QDialog(this);
+  dlg->setObjectName(QStringLiteral("S15-02-summary"));
+  dlg->setAttribute(Qt::WA_DeleteOnClose);
+  dlg->setWindowTitle(QStringLiteral("단축키 인쇄용 요약"));
+  dlg->resize(560, 640);
+  auto* col = new QVBoxLayout(dlg);
+  col->setContentsMargins(20, 20, 20, 20);
+  auto* text = new QTextBrowser(dlg);
+  text->setObjectName(QStringLiteral("S15-02-summary-text"));
+  const QString html = summaryHtml(defs_, draft_);
+  text->setHtml(html);
+  col->addWidget(text, 1);
+  auto* row = new QHBoxLayout;
+  row->addStretch(1);
+  auto* copy = ui::kit::secondaryButton(QStringLiteral("복사"), dlg);
+  copy->setObjectName(QStringLiteral("S15-02-summary-copy"));
+  connect(copy, &QPushButton::clicked, dlg, [text] { QApplication::clipboard()->setText(text->toPlainText()); });
+  row->addWidget(copy);
+  auto* close = ui::kit::primaryButton(QStringLiteral("닫기"), dlg);
+  close->setObjectName(QStringLiteral("S15-02-summary-close"));
+  connect(close, &QPushButton::clicked, dlg, &QDialog::accept);
+  row->addWidget(close);
+  col->addLayout(row);
+  dlg->show();
+  return dlg;
+}
+
+// ---------------------------------------------------------------- 팔레트 미리보기
+
+void ShortcutsPage::setNow(const QDateTime& now) {
+  now_ = now;
+  refreshPreview();
+}
+
+void ShortcutsPage::reloadSources() {
+  if (!deps_.rest) return;
+  const int gen = ++fetch_generation_;
+  preview_->setSourceState(QStringLiteral("loading"), QStringLiteral("카메라 불러오는 중…"));
+  struct Acc {
+    json cameras, groups, regions;
+    bool cameras_ok = false;
+    int left = 3;
+  };
+  auto acc = std::make_shared<Acc>();
+  QPointer<ShortcutsPage> self(this);
+  auto done = [self, gen, acc] {
+    if (!self || gen != self->fetch_generation_ || --acc->left > 0) return;
+    // 지역 경로(바깥 › 안)
+    QHash<QString, QPair<QString, QString>> regions;  // id → (parent, name)
+    if (acc->regions.is_array())
+      for (const json& r : acc->regions) regions.insert(jstr(r, "id"), {jstr(r, "parent_id"), jstr(r, "name")});
+    auto pathOf = [&](QString id) {
+      QStringList names;
+      for (int guard = 0; !id.isEmpty() && regions.contains(id) && guard < 16; ++guard) {
+        names.prepend(regions[id].second);
+        id = regions[id].first;
+      }
+      return names.join(QStringLiteral(" › "));
+    };
+    self->sources_.cameras.clear();
+    self->sources_.groups.clear();
+    if (acc->cameras.is_array())
+      for (const json& c : acc->cameras) {
+        const QString id = jstr(c, "id");
+        if (id.isEmpty()) continue;
+        QString address = jstr(c, "ip");
+        if (address.isEmpty()) address = jstr(c, "host");
+        self->sources_.cameras.push_back({id, jstr(c, "name").isEmpty() ? id : jstr(c, "name"), address, pathOf(jstr(c, "region_id"))});
+      }
+    if (acc->groups.is_array())
+      for (const json& g : acc->groups) {
+        QStringList members;
+        if (g.contains("members") && g.at("members").is_array())
+          for (const json& mbr : g.at("members"))
+            if (mbr.is_string()) members << qs(mbr.get<std::string>());
+        self->sources_.groups.push_back({jstr(g, "id"), jstr(g, "name"), members});
+      }
+    if (acc->cameras_ok)
+      self->preview_->setSourceState({}, {});
+    else
+      self->preview_->setSourceState(QStringLiteral("error"), QStringLiteral("✕ 카메라 목록을 받지 못함"));
+    // 마지막 예시를 첫 카메라 이름으로(데이터에 맞는 예시)
+    QStringList ex = self->preview_->examples();
+    if (!self->sources_.cameras.isEmpty() && ex.size() >= 4) {
+      const int keep = self->preview_->currentExample();
+      ex[3] = self->sources_.cameras.front().name;
+      self->preview_->setExamples(ex);
+      if (keep >= 0) self->preview_->pickExample(keep);
+    }
+    self->refreshPreview();
+  };
+  deps_.rest->get(QStringLiteral("/api/v1/cameras"), [acc, done](net::ApiResult r) {
+    acc->cameras_ok = r.ok && r.body.is_array();
+    if (acc->cameras_ok) acc->cameras = r.body;
+    done();
+  });
+  deps_.rest->get(QStringLiteral("/api/v1/groups"), [acc, done](net::ApiResult r) {
+    if (r.ok) acc->groups = r.body;
+    done();
+  });
+  deps_.rest->get(QStringLiteral("/api/v1/regions"), [acc, done](net::ApiResult r) {
+    if (r.ok) acc->regions = r.body;
+    done();
+  });
+}
+
+// 범위 밖(비활성) 동작은 QAction::trigger 가 무시한다
+void ShortcutsPage::activateEntry(const PaletteEntry& e) {
+  if (e.kind == PaletteEntry::Kind::Action) {
+    if (QAction* a = deps_.actions ? deps_.actions->action(e.id) : nullptr) a->trigger();
+    return;
+  }
+  if (e.kind == PaletteEntry::Kind::Tab) return emit tabChosen(e.id);
+  const auto [id, args] = paletteIntent(e);
+  if (!id.isEmpty()) emit intentRequested(id, args);
 }
 
 }  // namespace nvr::client::screens::shortcuts
