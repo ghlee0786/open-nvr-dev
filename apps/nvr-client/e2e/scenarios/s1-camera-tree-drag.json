@@ -1,6 +1,6 @@
 {
   "name": "s1-camera-tree-drag",
-  "description": "S1-08 카메라 트리 → 그리드 끌어 놓기(실제 마우스): 4×4 탭의 빈 칸에 카메라 하나 · 여러 개(Shift+아래로 고름) · 그룹 모드 폴더(그 그룹 카메라 전부, 빈 칸부터) → 놓은 칸의 tileState T1 → 캔버스 Main(S1) 과 비교 → 놓은 칸을 비워 데모 레이아웃으로 되돌림. 모두 조건 대기",
+  "description": "S1-08 카메라 트리 → 그리드 끌어 놓기(실제 마우스): 4×4 탭의 빈 칸에 카메라 하나 · 여러 개(Shift+아래로 고름) · 폴더(그 아래 카메라 전부, 빈 칸부터) → 놓은 칸의 tileState T1 → 캔버스 Main(S1) 과 비교 → 놓은 칸을 비워 데모 레이아웃으로 되돌림. 모두 조건 대기",
   "steps": [
     { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
     { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
@@ -30,7 +30,7 @@
     { "cmd": "wait", "objectName": "S1-10-3-2", "property": "tileState", "value": "T1", "timeout_ms": 30000 },
     { "cmd": "wait", "objectName": "S1-10-3-3", "property": "tileState", "value": "T1", "timeout_ms": 30000 },
 
-    { "note": "그룹 모드 폴더(데모는 그룹이 없어 '그룹 없음' = 10대) → (3,0) 부터 빈 칸 채움", "cmd": "click", "objectName": "S1-08-mode-group" },
+    { "note": "지역 모드 폴더(데모는 지역이 없어 '지역 없음' = 10대 — 그룹 모드는 캔버스처럼 그룹 폴더뿐이라 그룹 없는 데모에서는 비어 있다) → (3,0) 부터 빈 칸 채움", "cmd": "click", "objectName": "S1-08-mode-region" },
     { "cmd": "wait", "objectName": "S1-08-row-0", "property": "kind", "value": "folder", "timeout_ms": 5000 },
     { "cmd": "state", "objectName": "S1-08-row-0", "expect": { "count": 10 } },
     { "cmd": "drag", "from": "S1-08-row-0", "to": "S1-10-3-0" },

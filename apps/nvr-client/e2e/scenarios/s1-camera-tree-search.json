@@ -44,13 +44,13 @@
     { "cmd": "click", "objectName": "S1-08-filter-all" },
     { "cmd": "state", "objectName": "S1-08-filter-not_recording", "expect": { "checked": false } },
     { "cmd": "wait", "objectName": "S1-08-body", "property": "screenState", "value": "ready", "timeout_ms": 5000 },
-    { "note": "⚑ 이벤트 칩(확인 안 된 심각 이벤트) — 켜고 다시 눌러 끔", "cmd": "click", "objectName": "S1-08-filter-event" },
+    { "note": "⚑ 이벤트 칩(확인 안 된 이벤트) — 켜고 다시 눌러 끔", "cmd": "click", "objectName": "S1-08-filter-event" },
     { "cmd": "state", "objectName": "S1-08-filter-event", "expect": { "checked": true } },
     { "cmd": "click", "objectName": "S1-08-filter-event" },
     { "cmd": "state", "objectName": "S1-08-filter-all", "expect": { "checked": true } },
 
-    { "note": "그룹 모드(데모는 그룹이 없다 — '그룹 없음' 폴더)", "cmd": "click", "objectName": "S1-08-mode-group" },
-    { "cmd": "wait", "objectName": "S1-08-row-0", "property": "label", "value": "그룹 없음", "timeout_ms": 5000 },
+    { "note": "그룹 모드(캔버스처럼 그룹 폴더뿐 — 데모는 그룹이 없어 빈 상태)", "cmd": "click", "objectName": "S1-08-mode-group" },
+    { "cmd": "wait", "objectName": "S1-08-body", "property": "screenState", "value": "empty", "timeout_ms": 5000 },
     { "cmd": "click", "objectName": "S1-08-mode-all" },
     { "cmd": "wait", "objectName": "S1-08-row-0", "property": "kind", "value": "camera", "timeout_ms": 5000 },
 

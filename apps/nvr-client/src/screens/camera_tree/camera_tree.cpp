@@ -150,6 +150,7 @@ class FilterChip : public QToolButton {
     setAttribute(Qt::WA_Hover);
     setFont(ui::uiFontF(kChipText));
     setCursor(Qt::PointingHandCursor);
+    setProperty("iconName", icon_);
     if (!icon_.isEmpty()) {
       // 그림은 paintEvent 가 그린다 — 아이콘은 접근성 · 시험이 읽는 값
       auto paint = [this] { setIcon(ui::colorIcon(icon_, ui::ThemeManager::instance().color(token_))); };
@@ -168,13 +169,20 @@ class FilterChip : public QToolButton {
     return {2 + 2 * kChipPadX + content, kChipHeight};
   }
   QSize minimumSizeHint() const override { return sizeHint(); }
+  // 수가 새로 받지 못한 직전 값 — 흐리게 그리되 누를 수는 있다
+  void setStale(bool on) {
+    if (stale_ == on) return;
+    stale_ = on;
+    setProperty("stale", on);
+    update();
+  }
 
  protected:
   void paintEvent(QPaintEvent*) override {
     auto& tm = ui::ThemeManager::instance();
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    if (!isEnabled()) p.setOpacity(kDisabledOpacity);
+    if (!isEnabled() || stale_) p.setOpacity(kDisabledOpacity);
     const bool on = isChecked() && !plain_;
     const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     p.setPen(QPen(tm.color(on || hasFocus() ? u"ac" : u"ln2"), 1));
@@ -194,7 +202,18 @@ class FilterChip : public QToolButton {
  private:
   QString icon_, token_;
   bool plain_;
+  bool stale_ = false;
 };
+
+// 흐림(불투명도 45%) 효과를 걸거나 걷는다 — 속성 stale 은 시험 · E2E 가 읽는다
+void setDimmed(QWidget* w, bool on) {
+  w->setProperty("stale", on);
+  if (on == (w->graphicsEffect() != nullptr)) return;
+  if (!on) return w->setGraphicsEffect(nullptr);
+  auto* fx = new QGraphicsOpacityEffect(w);
+  fx->setOpacity(kDisabledOpacity);
+  w->setGraphicsEffect(fx);
+}
 
 FilterChip* chipOf(QToolButton* b) { return static_cast<FilterChip*>(b); }
 
@@ -266,14 +285,21 @@ class TreeRow : public QWidget {
     setProperty("selected", on);
     update();
   }
+  // 이 행이 보이는 값 가운데 새로 받지 못한 직전 값이 있다(속성 stale — 그리기는 paintEvent 가 트리에서 읽는다)
+  void markStale() {
+    setProperty("stale", tree_->listsStale() || (tree_->eventsStale() && row_.status == Status::Alarm));
+  }
 
  protected:
   void paintEvent(QPaintEvent*) override {
     auto& tm = ui::ThemeManager::instance();
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    // 새로 받지 못한 직전 값(오류 띠가 떠 목록이 꺼진 동안)은 흐리게
-    if (!isEnabled()) p.setOpacity(kDisabledOpacity);
+    // 새로 받지 못한 직전 값은 흐리게 — 목록이면 행 전체, 이벤트 상태만이면 이 행의 이벤트 표시(점 · ⚑)만.
+    // 흐려도 고르기 · 끌기 · 메뉴는 그대로 된다.
+    const bool row_dim = !isEnabled() || tree_->listsStale();
+    const bool event_dim = !row_dim && tree_->eventsStale() && row_.status == Status::Alarm;
+    if (row_dim) p.setOpacity(kDisabledOpacity);
     if (selected_) p.fillRect(rect(), tm.color(u"sel"));
     else if (underMouse() && isEnabled()) p.fillRect(rect(), tm.color(u"rs"));
     // 키보드 초점 행 = 1px 강조 안쪽 테두리(디자인 시스템: 선택 바탕과 포커스를 따로 보인다)
@@ -319,7 +345,9 @@ class TreeRow : public QWidget {
                                                                  : u"tx4";
         p.setPen(Qt::NoPen);
         p.setBrush(tm.color(tok));
+        if (event_dim) p.setOpacity(kDisabledOpacity);
         p.drawEllipse(dot);
+        if (event_dim) p.setOpacity(1);
       }
       x += kDot + kRowGap;
     }
@@ -330,7 +358,9 @@ class TreeRow : public QWidget {
     if (!row_.folder && row_.status == Status::Alarm) {
       // 이벤트 = ⚑ 아이콘(글꼴 글리프는 이모지로 바뀔 수 있어 SVG). 글자는 툴팁 · 접근 이름 · 칩 '⚑ 이벤트 n' 에.
       const QPixmap flag = ui::iconPixmap(QStringLiteral("flag-fill"), m::kIconXs, tm.color(u"evt"), devicePixelRatioF());
+      if (event_dim) p.setOpacity(kDisabledOpacity);
       p.drawPixmap(right - m::kIconXs, cy - m::kIconXs / 2, flag);
+      if (event_dim) p.setOpacity(1);
       text_right = right - m::kIconXs - kRowGap;
     } else if (!badge.isEmpty()) {
       QFont f = ui::uiFont(m::kTextXs);
@@ -422,8 +452,7 @@ CameraTree::CameraTree(Deps deps, QWidget* parent) : QWidget(parent), deps_(deps
       "#S1-08-search:focus { min-height: %6px; max-height: %6px; }"
       "QToolButton[chip=\"true\"] { border: 0; padding: 0; min-height: %7px; max-height: %7px; }"
       "#S1-08-head { border-bottom: 1px solid {{ln}}; } #S1-08-count { color: {{tx3}}; }"
-      "#S1-08-switching { background: {{wb}}; border-top: 1px solid {{wl}}; border-bottom: 1px solid {{wl}}; }"
-      "#S1-08-switching QLabel { color: {{evt}}; }"
+      "#S1-08-screenlock { background: {{bg}}; } #S1-08-screenlock QLabel { color: {{tx3}}; }"
       "#S1-08-list { background: {{pn}}; border: 0; border-top: 1px solid {{ln}}; }"
       "#S1-08-viewport, #S1-08-rows { background: {{pn}}; }")
       .arg(m::kRadiusMd + 1).arg(m::kRadiusMd - 1).arg(m::kButtonPadX).arg(kSegButton)
@@ -433,14 +462,27 @@ CameraTree::CameraTree(Deps deps, QWidget* parent) : QWidget(parent), deps_(deps
   box->setContentsMargins(0, 0, 0, 0);
   box->setSpacing(0);
 
-  // 머리(캔버스 .ph): 안쪽 여백 10 · 12, 아래 선 ln — "카메라" · 연결/전체(t-sm tx3) · ?(오른쪽 끝)
+  // 조작 잠금 띠(S1-18-bar)가 트리 위를 겹쳐 덮는 동안 그 높이만큼 머리 위를 비운다(updateLockGap)
+  lock_gap_ = new QWidget(this);
+  lock_gap_->setObjectName(QStringLiteral("S1-08-lockgap"));
+  lock_gap_->setFixedHeight(0);
+  lock_gap_->hide();
+  box->addWidget(lock_gap_);
+
+  // 머리(캔버스 .ph): 안쪽 여백 10 · 12, 아래 선 ln — "카메라"(13px 600) · 연결/전체(12px tx3) · ?(오른쪽 끝).
+  // 도크 제목 줄은 없다(캔버스) — 머리를 두 번 누르면 떼어 내고 붙인다(detachRequested).
   auto* head_wrap = new QWidget(this);
+  head_ = head_wrap;
   head_wrap->setObjectName(QStringLiteral("S1-08-head"));
   head_wrap->setAttribute(Qt::WA_StyledBackground);
+  head_wrap->installEventFilter(this);
   auto* head_box = new QHBoxLayout(head_wrap);
   head_box->setContentsMargins(m::kSpaceLg, m::kSpaceMd + m::kSpace2xs, m::kSpaceLg, m::kSpaceMd + m::kSpace2xs);
   auto* head = new ui::kit::SectionHeader(QStringLiteral("카메라"), ui::kit::SectionHeader::Level::Panel, head_wrap);
   head->setObjectName(QStringLiteral("S1-08-header"));
+  // 캔버스 .ph = 본문 13px · 600(패널 제목 t-md 15px 보다 작다) — 이 패널만 머리 글자를 캔버스에 맞춘다
+  if (auto* title = head->findChild<QLabel*>(QStringLiteral("sectionTitle")))
+    title->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
   count_ = new QLabel(head);
   count_->setObjectName(QStringLiteral("S1-08-count"));
   QFont count_font = ui::uiFont(m::kTextSm);
@@ -456,10 +498,12 @@ CameraTree::CameraTree(Deps deps, QWidget* parent) : QWidget(parent), deps_(deps
                                "화면이 열립니다."),
                 QStringLiteral("폴더를 놓으면 빈 칸부터 차례로 채웁니다. 이미 카메라가 있는 칸에 놓으면 바꾸고, Shift 를 누른 채 "
                                "놓으면 자리를 바꿉니다. 지역 · 그룹 · 전체 보기는 같은 카메라를 다른 기준으로 묶은 것입니다. "
-                               "속이 빈 점 = 연결됐지만 녹화 안 됨. ⚑ = 확인 안 된 심각 이벤트, 빗금 친 점 = 볼 권한 없음. "
+                               "속이 빈 점 = 연결됐지만 녹화 안 됨. ⚑ = 확인 안 된 이벤트, 빗금 친 점 = 볼 권한 없음. "
                                "Ctrl · Shift 를 누른 채 눌러 여러 대를 고르고 함께 끌 수 있고, 검색은 이름 · IP · 모델 · 지역 "
                                "경로 · 그룹 이름으로 찾습니다. 더블클릭 = 크게 보기, 오른쪽 클릭 = 재생 · 녹화 다운로드 · 설정 · "
-                               "진단 · 지도(권한이 없으면 꺼져 있습니다). 상태는 서버에서 10초마다 다시 받습니다."));
+                               "진단 · 지도(권한이 없으면 꺼져 있습니다). 상태는 서버에서 10초마다 다시 받고, 새로 받지 못한 "
+                               "값은 흐리게 남습니다. 머리를 두 번 누르면 트리를 떼어 따로 띄우고, 떠 있는 창의 제목 줄을 두 번 "
+                               "누르면 다시 붙습니다."));
   head_box->addWidget(head);
   box->addWidget(head_wrap);
 
@@ -511,9 +555,10 @@ CameraTree::CameraTree(Deps deps, QWidget* parent) : QWidget(parent), deps_(deps
   chips_box->setContentsMargins(m::kSpaceLg, 0, m::kSpaceLg, m::kSpaceMd);
   const std::tuple<Filter, const char*, const char*, const char16_t*, QString> chips[] = {
       {Filter::All, "all", "", u"tx2", QStringLiteral("모든 카메라")},
-      {Filter::Offline, "offline", "x-circle-fill", u"rect", QStringLiteral("영상이 끊긴 카메라")},
+      // 기호는 캔버스 글리프(✕ ○ ⚑)와 같은 모양의 SVG — ✕ = 원 없는 x
+      {Filter::Offline, "offline", "x", u"rect", QStringLiteral("영상이 끊긴 카메라")},
       {Filter::NotRecording, "not_recording", "circle", u"tx3", QStringLiteral("연결됐지만 최근 세그먼트가 닫히지 않은 카메라")},
-      {Filter::Alarm, "event", "flag-fill", u"evt", QStringLiteral("확인 안 된 심각 이벤트가 있는 카메라(24시간)")},
+      {Filter::Alarm, "event", "flag-fill", u"evt", QStringLiteral("확인 안 된 이벤트가 있는 카메라(24시간)")},
   };
   for (const auto& [f, id, icon, tok, tip] : chips) {
     auto* b = new FilterChip(QLatin1String(icon), QString::fromUtf16(tok), f == Filter::All, chips_wrap);
@@ -528,30 +573,6 @@ CameraTree::CameraTree(Deps deps, QWidget* parent) : QWidget(parent), deps_(deps
     chips_box->addWidget(b);
   }
   box->addWidget(chips_wrap);
-
-  // 서버 전환 중(S1-17 과 같은 ⟳ · 주의 색): 상태 점은 '모름' 으로 두고 전환 뒤 다시 받는다. 목록 · 끌어 놓기는 그대로.
-  switching_band_ = new QWidget(this);
-  switching_band_->setObjectName(QStringLiteral("S1-08-switching"));
-  switching_band_->setAttribute(Qt::WA_StyledBackground);
-  auto* band_box = new QHBoxLayout(switching_band_);
-  band_box->setContentsMargins(m::kSpaceLg, m::kSpaceSm, m::kSpaceLg, m::kSpaceSm);
-  band_box->setSpacing(m::kSpaceSm);
-  auto* band_icon = new QLabel(switching_band_);
-  band_icon->setObjectName(QStringLiteral("S1-08-switching-icon"));
-  auto paint_band = [band_icon] {
-    band_icon->setPixmap(ui::iconPixmap(QStringLiteral("arrows-clockwise"), m::kIconXs,
-                                        ui::ThemeManager::instance().color(u"evt"), band_icon->devicePixelRatioF()));
-  };
-  paint_band();
-  connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, band_icon, paint_band);
-  band_box->addWidget(band_icon, 0, Qt::AlignTop);
-  auto* band_text = new QLabel(QStringLiteral("서버 전환 중 · 상태는 전환 뒤 다시 받습니다"), switching_band_);
-  band_text->setObjectName(QStringLiteral("S1-08-switching-text"));
-  band_text->setFont(ui::uiFont(m::kTextSm));
-  band_text->setWordWrap(true);
-  band_box->addWidget(band_text, 1);
-  switching_band_->hide();
-  box->addWidget(switching_band_);
 
   list_ = new QWidget;
   list_->setObjectName(QStringLiteral("S1-08-rows"));
@@ -581,6 +602,31 @@ CameraTree::CameraTree(Deps deps, QWidget* parent) : QWidget(parent), deps_(deps
   connect(refresh_timer_, &QTimer::timeout, this, [this] {
     if (pending_ == 0) reload();
   });
+
+  // 화면 잠금 덮개(불투명) — 레이아웃 밖에서 트리 전체를 덮는다(resizeEvent). 떼어 낸 창에서 카메라 이름 · 상태를 가린다.
+  screen_cover_ = new QWidget(this);
+  screen_cover_->setObjectName(QStringLiteral("S1-08-screenlock"));
+  screen_cover_->setAttribute(Qt::WA_StyledBackground);
+  auto* cover_box = new QVBoxLayout(screen_cover_);
+  cover_box->setSpacing(m::kSpaceSm);
+  cover_box->addStretch(1);
+  auto* cover_icon = new QLabel(screen_cover_);
+  cover_icon->setAlignment(Qt::AlignCenter);
+  auto paint_cover = [cover_icon] {
+    cover_icon->setPixmap(ui::iconPixmap(QStringLiteral("lock-simple"), m::kIcon, ui::ThemeManager::instance().color(u"tx3"),
+                                         cover_icon->devicePixelRatioF()));
+  };
+  paint_cover();
+  connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, cover_icon, paint_cover);
+  cover_box->addWidget(cover_icon);
+  auto* cover_text = new QLabel(QStringLiteral("화면 잠김 · 주 창에서 잠금을 풉니다"), screen_cover_);
+  cover_text->setObjectName(QStringLiteral("S1-08-screenlock-text"));
+  cover_text->setFont(ui::uiFont(m::kTextSm));
+  cover_text->setAlignment(Qt::AlignCenter);
+  cover_text->setWordWrap(true);
+  cover_box->addWidget(cover_text);
+  cover_box->addStretch(2);
+  screen_cover_->hide();
 
   setMinimumWidth(240);
   updateCounts();
@@ -667,13 +713,14 @@ void CameraTree::refreshStates() {
         self->scheduleRebuild();
       });
     }
-  // 알람: 확인 안 된 심각(severity 3) 이벤트가 있는 카메라. 서버가 EVENT 권한 있는 카메라만 돌려준다.
-  const QString path = QStringLiteral("/api/v1/events?from=%1&acked=false&severity=3&limit=1000").arg(nowUs() - kAlarmWindowUs);
+  // ⚑: 확인 안 된 이벤트가 있는 카메라 — 등급과 상관없이(캔버스 '모션 감지'(▲ 주의)도 ⚑, 칩 '⚑ 이벤트 n' = 확인 안 된
+  // 것 모두). 서버가 EVENT 권한 있는 카메라만 돌려준다.
+  const QString path = QStringLiteral("/api/v1/events?from=%1&acked=false&limit=1000").arg(nowUs() - kAlarmWindowUs);
   ++state_pending_;
   deps_.rest->get(path, [self, gen, done](net::ApiResult r) {
     if (!self || !done(self, gen)) return;
     if (!r.ok || !r.body.is_object()) {
-      // 이벤트 상태를 새로 받지 못했다 — ⚑ 는 직전 값이라 흐리게 두고 띠에 원인 + [다시 시도]
+      // 이벤트 상태를 새로 받지 못했다 — ⚑ · 이벤트 칩은 직전 값이라 흐리게(나머지 · 조작은 그대로), 띠에 원인 + [다시 시도]
       self->events_err_ = r.ok ? QStringLiteral("응답 형식이 맞지 않습니다") : causeOf(r);
       return self->scheduleRebuild();
     }
@@ -705,9 +752,10 @@ void CameraTree::handleSse(const net::SseEvent& ev) {
     (ev.event == QLatin1String("camera_state") ? s.connection : s.recording) = jstr(d, "state");
     scheduleRebuild();
   } else if (ev.event == QLatin1String("event")) {
+    // 새 이벤트는 아직 확인 전이다(등급 상관없이 ⚑ — 주기 갱신과 같은 판정)
     const QString camera = jstr(d, "camera_id");
-    auto sev = d.find("severity");
-    if (camera.isEmpty() || sev == d.end() || !sev->is_number() || sev->get<int>() < 3) return;
+    if (camera.isEmpty()) return;
+    if (auto acked = d.find("acked"); acked != d.end() && acked->is_boolean() && acked->get<bool>()) return;
     states_[camera].alarm = true;  // 확인되면 다음 주기 갱신에서 풀린다
     scheduleRebuild();
   }
@@ -716,19 +764,14 @@ void CameraTree::handleSse(const net::SseEvent& ev) {
 void CameraTree::setSwitching(bool on) {
   if (switching_ == on) return;
   switching_ = on;
-  switching_band_->setVisible(on);
   if (on) {
-    // 전환 중에는 상태를 알 수 없다 — 옛 노드의 상태를 그대로 보이지 않는다. 늦게 온 응답도 버린다.
+    // 캔버스(fo:'switching'): 트리는 그대로 — 서버 전환 중이라는 알림은 전역 배너(S1-17)가 맡는다. 다만 옛 노드로 보낸
+    // 갱신은 늦게 와도 버리고, 전환이 끝날 때까지 주기 갱신을 멈춘다(끝나면 호출자가 reload).
     refresh_timer_->stop();
     ++gen_;
     ++state_gen_;
     pending_ = 0;
     state_pending_ = 0;
-    states_.clear();
-    events_err_.clear();  // 상태는 모두 '모름'이라 '새로 받지 못함'이 아니다
-    // 상태를 모르는 동안 상태 필터는 거짓 빈 상태('맞는 카메라가 없습니다')만 만든다 — 풀고 칩을 끈다(updateCounts)
-    setFilter(Filter::All);
-    scheduleRebuild();
   }
   updateCounts();
   updateTreeState();
@@ -860,6 +903,7 @@ void CameraTree::paintSelection() {
   // 선택과 함께 초점 행(1px 테두리)도 옮겨 가므로 모두 다시 그린다(update 는 합쳐진다)
   for (size_t i = 0; i < row_widgets_.size(); ++i) {
     row_widgets_[i]->setSelected(selected_.count(rows_[i].key) > 0);
+    row_widgets_[i]->markStale();  // 흐림(직전 값)이 바뀌었을 수 있다
     row_widgets_[i]->update();
   }
 }
@@ -910,10 +954,12 @@ void CameraTree::rebuild() {
     if (!rows_.empty() && stale.isEmpty()) {
       body_->showReady();
     } else if (!rows_.empty()) {
-      // 직전 값은 흐리게(목록 꺼짐) 남기고 위 띠에 원인 + [다시 시도] — ScreenState 의 '내용 위 오류'
+      // 직전 값은 흐리게 남기고 위 띠에 원인 + [다시 시도] — ScreenState 의 '내용 위 오류'. ScreenState 는 내용을 끄지만
+      // 규칙은 '흐리게 유지'이지 조작 차단이 아니다 — 목록을 다시 켜고 흐림은 행 · 개수 · 칩이 스스로 그린다.
       if (body_->state() != ui::kit::ScreenState::State::Ready && body_->state() != ui::kit::ScreenState::State::Error)
         body_->showReady();
       body_->showError(stale);
+      scroll_->setEnabled(true);
     } else if (cameras_.empty())
       body_->showEmpty(QStringLiteral("등록된 카메라가 없습니다"), QStringLiteral("카메라 추가 마법사에서 카메라를 찾아 등록합니다"),
                        QStringLiteral("카메라 추가"));
@@ -948,6 +994,7 @@ void CameraTree::rebuild() {
   for (size_t i = 0; i < rows_.size(); ++i) {
     auto* w = new TreeRow(this, static_cast<int>(i), rows_[i], list_);
     w->setSelected(selected_.count(rows_[i].key) > 0);
+    w->markStale();
     list_box_->insertWidget(static_cast<int>(i), w);
     w->show();  // 레이아웃은 다음 이벤트 루프에서야 보이게 한다 — 그 틈에 옛 행은 숨고 새 행은 안 보이는 일이 없게
     row_widgets_.push_back(w);
@@ -958,25 +1005,30 @@ void CameraTree::rebuild() {
 void CameraTree::updateCounts() {
   const Counts n = counts();
   const bool known = loaded_ && cameras_probe_ == Probe::Available;
-  // 서버 전환 중에는 연결 수를 모른다(0 으로 보이지 않게 –)
-  count_->setText(!known ? QString() : switching_ ? QStringLiteral("–/%1").arg(n.total) : QStringLiteral("%1/%2").arg(n.online).arg(n.total));
-  count_->setToolTip(switching_ ? QStringLiteral("서버 전환 중 · 연결 수 모름 · 전체 %1").arg(n.total)
-                                : QStringLiteral("연결 %1 · 전체 %2").arg(n.online).arg(n.total));
-  // 서버 전환 중에는 상태 칩의 수도 모른다 — 0(거짓 '없음') 대신 –, 누를 수 없게(누르면 거짓 빈 상태만 나온다)
-  auto num = [this](int v) { return switching_ ? QStringLiteral("–") : QString::number(v); };
+  // 새로 받지 못한 직전 값은 행처럼 흐리게: 목록이면 머리 개수 · 상태 칩 수 모두, 이벤트 상태만이면 이벤트 칩
+  const bool lists = listsStale(), events = eventsStale();
+  const QString old = QStringLiteral(" · 직전 값(새로 받지 못했습니다)");
+  const QString moving = switching_ ? QStringLiteral(" · 서버 전환 중 — 전환 뒤 다시 받습니다") : QString();
+  count_->setText(!known ? QString() : QStringLiteral("%1/%2").arg(n.online).arg(n.total));
+  count_->setToolTip(QStringLiteral("연결 %1 · 전체 %2").arg(n.online).arg(n.total) + (lists ? old : QString()) + moving);
+  setDimmed(count_, lists);
   chipOf(chips_[Filter::All])->setLabel(QStringLiteral("전체"));
-  chipOf(chips_[Filter::Offline])->setLabel(QStringLiteral("끊김 %1").arg(num(n.offline)));
-  chipOf(chips_[Filter::NotRecording])->setLabel(QStringLiteral("녹화 안 됨 %1").arg(num(n.not_recording)));
-  chipOf(chips_[Filter::Alarm])->setLabel(QStringLiteral("이벤트 %1").arg(num(n.alarm)));
+  chipOf(chips_[Filter::Offline])->setLabel(QStringLiteral("끊김 %1").arg(n.offline));
+  chipOf(chips_[Filter::NotRecording])->setLabel(QStringLiteral("녹화 안 됨 %1").arg(n.not_recording));
+  chipOf(chips_[Filter::Alarm])->setLabel(QStringLiteral("이벤트 %1").arg(n.alarm));
   for (Filter f : {Filter::Offline, Filter::NotRecording, Filter::Alarm}) {
-    QToolButton* b = chips_[f];
-    b->setEnabled(!switching_);
-    b->setToolTip(switching_ ? QStringLiteral("서버 전환 중 · 상태는 전환 뒤 다시 받습니다") : b->property("tip").toString());
+    const bool stale = lists || (f == Filter::Alarm && events);
+    chipOf(chips_[f])->setStale(stale);
+    chips_[f]->setToolTip(chips_[f]->property("tip").toString() + (stale ? old : QString()) + moving);
   }
 }
 
+bool CameraTree::listsStale() const {
+  return !cameras_err_.isEmpty() || (mode_ == Mode::Region && !regions_err_.isEmpty()) ||
+         (mode_ == Mode::Group && !groups_err_.isEmpty());
+}
+
 QString CameraTree::staleReason() const {
-  if (switching_) return {};
   auto line = [](const QString& what, const QString& cause) {
     return QStringLiteral("%1 새로 받지 못했습니다 — %2. 흐린 값은 이전 값입니다.").arg(what, cause);
   };
@@ -999,30 +1051,89 @@ void CameraTree::gateEmptyAction() {
 
 QSize CameraTree::sizeHint() const { return {260, QWidget::sizeHint().height()}; }
 
-void CameraTree::setControlLocked(bool on) {
-  if (control_locked_ == on) return;
-  control_locked_ = on;
-  setProperty("controlLocked", on);
-  if (on) {
-    auto* fx = new QGraphicsOpacityEffect(this);
-    fx->setOpacity(kDisabledOpacity);  // 캔버스 dim(opacity 0.45)
-    setGraphicsEffect(fx);  // 이전 효과는 Qt 가 지운다
+void CameraTree::setControlLocked(bool on, QWidget* bar) {
+  QWidget* want = on ? bar : nullptr;
+  if (lock_bar_ != want) {
+    if (lock_bar_) lock_bar_->removeEventFilter(this);
+    lock_bar_ = want;
+    if (want) want->installEventFilter(this);  // 띠가 자리 · 크기를 바꾸면 빈 줄을 다시 맞춘다
+  }
+  if (control_locked_ != on) {
+    control_locked_ = on;
+    setProperty("controlLocked", on);
+    if (on) {
+      auto* fx = new QGraphicsOpacityEffect(this);
+      fx->setOpacity(kDisabledOpacity);  // 캔버스 dim(opacity 0.45)
+      setGraphicsEffect(fx);             // 이전 효과는 Qt 가 지운다
+    } else {
+      setGraphicsEffect(nullptr);
+    }
+    applyInputBlock();
+  }
+  updateLockGap();
+  // 잠금 모듈은 덮개를 띄운 뒤에 띠 자리를 잡는다 — 그 뒤에 한 번 더
+  if (on) QTimer::singleShot(0, this, &CameraTree::updateLockGap);
+}
+
+void CameraTree::updateLockGap() {
+  int gap = 0;
+  QWidget* bar = lock_bar_;
+  if (control_locked_ && bar && bar->isVisible() && bar->window() == window()) {
+    const QRect b(bar->mapToGlobal(QPoint(0, 0)), bar->size());
+    const QRect me(mapToGlobal(QPoint(0, 0)), size());
+    // 띠가 트리 맨 위를 덮으면 덮은 높이만큼(트리 안에서 시작하는 띠는 상관없다)
+    if (b.intersects(me) && b.top() <= me.top()) gap = std::min(b.bottom() + 1 - me.top(), height() / 2);
+  }
+  gap = std::max(gap, 0);
+  lock_gap_->setProperty("gap", gap);
+  if (lock_gap_->height() == gap && lock_gap_->isVisible() == (gap > 0)) return;
+  lock_gap_->setFixedHeight(gap);
+  lock_gap_->setVisible(gap > 0);
+}
+
+void CameraTree::setScreenLocked(bool on) {
+  if (screen_locked_ == on) return;
+  screen_locked_ = on;
+  setProperty("screenLocked", on);
+  screen_cover_->setGeometry(rect());
+  screen_cover_->setVisible(on);
+  if (on) screen_cover_->raise();
+  applyInputBlock();
+}
+
+void CameraTree::applyInputBlock() {
+  const bool block = control_locked_ || screen_locked_;
+  if (block == input_blocked_) return;
+  input_blocked_ = block;
+  if (block) {
     // 캔버스 pointer-events:none — 잠금 덮개는 주 창에만 있어 떼어 낸 도크 창까지 덮지 못하므로 트리 스스로도 막는다
     qApp->installEventFilter(this);
     if (QWidget* f = QApplication::focusWidget(); f && (f == this || isAncestorOf(f))) f->clearFocus();
   } else {
     qApp->removeEventFilter(this);
-    setGraphicsEffect(nullptr);
   }
 }
 
+void CameraTree::resizeEvent(QResizeEvent* event) {
+  QWidget::resizeEvent(event);
+  screen_cover_->setGeometry(rect());
+  if (control_locked_) updateLockGap();
+}
+
 bool CameraTree::eventFilter(QObject* watched, QEvent* event) {
-  if (control_locked_ && watched->isWidgetType() && lockBlocks(event->type())) {
+  const QEvent::Type t = event->type();
+  if (input_blocked_ && watched->isWidgetType() && lockBlocks(t)) {
     auto* w = static_cast<QWidget*>(watched);
     if (w == this || isAncestorOf(w)) {
-      if (event->type() == QEvent::ShortcutOverride) event->accept();  // 트리 안 키가 주 창 단축키로 새지 않게
+      if (t == QEvent::ShortcutOverride) event->accept();  // 트리 안 키가 주 창 단축키로 새지 않게
       return true;
     }
+  }
+  if (watched == lock_bar_ && (t == QEvent::Move || t == QEvent::Resize || t == QEvent::Show || t == QEvent::Hide))
+    updateLockGap();
+  if (watched == head_ && t == QEvent::MouseButtonDblClick && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) {
+    emit detachRequested();
+    return true;
   }
   return QWidget::eventFilter(watched, event);
 }

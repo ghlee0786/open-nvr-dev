@@ -269,12 +269,8 @@ std::vector<Row> buildRows(const BuildInput& in) {
             cams << id;
           }
         });
-      const auto loose = [&](const Camera& c) {
-        return std::none_of(groups.begin(), groups.end(), [&](const Group& g) { return g.members.contains(c.id); });
-      };
-      if (std::any_of(visible.begin(), visible.end(), [&](const Camera* c) { return loose(*c); }))
-        addFolder(rows, QStringLiteral("g:"), QStringLiteral("그룹 없음"), {}, 0,
-                  [&](std::vector<Row>& sub, QStringList& cams) { addCameras(sub, cams, 1, loose); });
+      // 어느 그룹에도 없는 카메라는 그룹 보기에 넣지 않는다(캔버스 그룹 보기 = 그룹 폴더만) — 지역 · 전체 보기에서 찾는다.
+      // locate() 는 그 모드에 없으면 전체 보기로 간다.
       break;
     }
 

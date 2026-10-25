@@ -4,13 +4,15 @@
 // 폴더 행 = 펼침 삼각형 + 이름 + 개수, 카메라 행 = 상태 점 + 이름 + 상태 글자(⚑ 이벤트는 아이콘).
 //   데이터: GET /api/v1/cameras · /regions · /groups(S11 과 같은 계약, 없으면 그 모드만 서버 준비 중).
 //   상태: SSE(camera_state · recording_state · event, handleSse) + kRefreshMs 마다 주기 갱신(목록 다시 받기 ·
-//         /cameras/{id}/diagnostics(camera.manage 가 있을 때) · 확인 안 된 심각 이벤트 /events?acked=false&severity=3).
+//         /cameras/{id}/diagnostics(camera.manage 가 있을 때) · 확인 안 된 이벤트 /events?acked=false — 등급 상관없이,
+//         캔버스의 '모션'(정보 이벤트)도 ⚑).
 //   선택: 클릭 = 하나, Ctrl = 더하기 · 빼기, Shift = 범위(키보드 Shift+위/아래 · Ctrl+A 도).
 //   끌기: 고른 행 모두(폴더 = 그 아래 보이는 카메라) — layout/mime.h 의 카메라 MIME(볼 권한 LIVE 없는 카메라는 뺀다).
 //   더블클릭 · Enter = 'live.focusCamera {camera}', 오른쪽 클릭 = 재생 · 녹화 다운로드 · 설정 · 진단 · 지도에서 보기
 //   (권한이 없으면 숨기지 않고 비활성 + 툴팁). locate() = 'camera.locate' 의도(펼치고 고른다).
-//   화면 상태: 불러오는 중 · 빈 상태 · 오류 · 권한 없음 · 서버 준비 중(S1-08-body 의 screenState) + 서버 전환 중 띠.
-//   한 번 받은 뒤의 일시 오류(목록 · 이벤트 상태)는 직전 값을 흐리게 남기고 띠에 원인 + [다시 시도]. 전환 중 칩 수 = –.
+//   화면 상태: 불러오는 중 · 빈 상태 · 오류 · 권한 없음 · 서버 준비 중(S1-08-body 의 screenState). 서버 전환 중은
+//   캔버스처럼 트리를 그대로 둔다(전역 S1-17 배너). 한 번 받은 뒤의 일시 오류(목록 · 이벤트 상태)는 직전 값(행 · 머리
+//   개수 · 칩 수, 이벤트만이면 ⚑ · 이벤트 칩)을 흐리게 남기고 띠에 원인 + [다시 시도] — 조작은 막지 않는다.
 //   루트 속성 treeState = loading|ready|empty|error|no_permission|server_pending|switching(E2E 용).
 // 행은 위젯 하나씩(objectName "S1-08-row-<표시 순서>", 속성 kind · key · label · tag · status · count · selected) —
 // E2E 드라이버가 objectName 으로 찾은 위젯만 누르고 끌 수 있어 항목 뷰 대신 행 위젯을 쓴다(수백 대까지).
@@ -20,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include <QPointer>
 #include <QString>
 #include <QVariantMap>
 #include <QWidget>
@@ -77,13 +80,26 @@ class CameraTree : public QWidget {
   bool busy() const { return pending_ > 0 || state_pending_ > 0; }
   // camera_state · recording_state · event 를 반영하고 reset · config_changed · perm_changed 면 다시 읽는다.
   void handleSse(const net::SseEvent& ev);
-  // 서버 전환 중이면 띠를 보이고 상태를 '모름' 으로 둔다(전환이 끝나면 호출자가 reload).
+  // 서버 전환 중(캔버스 fo:'switching' = 트리는 그대로, 알림은 전역 S1-17 배너): 행 · 상태 · 개수 · 칩을 그대로 두고
+  // 주기 갱신과 늦게 온 응답만 멈춘다(전환이 끝나면 호출자가 reload). 루트 속성 treeState = switching.
   void setSwitching(bool on);
   bool switching() const { return switching_; }
   // 조작 잠금(S1-18) 동안 캔버스처럼 흐리게(불투명도 0.45) 두고 트리로 가는 입력(누름 · 끌기 · 휠 · 키 · 메뉴 ·
   // 툴팁)을 트리 스스로도 버린다(캔버스 pointer-events:none — 떼어 낸 도크 창에서도). 루트 속성 controlLocked.
-  void setControlLocked(bool on);
+  // bar = 잠금 띠(S1-18-bar). 띠가 트리 위를 겹쳐 덮으면 그만큼 트리 안 맨 위에 빈 줄(S1-08-lockgap)을 넣어
+  // 머리 · 목록을 아래로 민다(캔버스: 띠가 레이아웃 안에 있어 트리 전체가 내려간다).
+  void setControlLocked(bool on, QWidget* bar = nullptr);
   bool controlLocked() const { return control_locked_; }
+  // 잠금 띠가 트리 위를 덮는 높이만큼 맨 위 빈 줄을 맞춘다(띠 · 도크가 움직이면 — 떼어 낸 창이면 0)
+  void updateLockGap();
+  // 화면 잠금(S0-lock) 동안 트리를 불투명 덮개(S1-08-screenlock)로 가리고 입력을 버린다 — 주 창 덮개는 떼어 낸
+  // 도크 창을 덮지 못한다. 루트 속성 screenLocked.
+  void setScreenLocked(bool on);
+  bool screenLocked() const { return screen_locked_; }
+  // 한 번 받은 뒤 새로 받지 못한 직전 값 — 목록(카메라 · 이 모드의 지역/그룹) · 이벤트 상태. 흐리게(0.45) 그리되
+  // 고르기 · 끌기 · 메뉴는 그대로 된다(공통 규칙 '오류 = 직전 값 흐리게 유지').
+  bool listsStale() const;
+  bool eventsStale() const { return !events_err_.isEmpty(); }
   void focusSearch();
   // 캔버스 왼쪽 패널 = flex 1 1 260px(최소 240 · 최대 290) — 도크가 처음 잡는 폭을 260 으로
   QSize sizeHint() const override;
@@ -121,7 +137,12 @@ class CameraTree : public QWidget {
   // 더블클릭 · Enter: 카메라면 live.focusCamera, 폴더면 접기 · 펴기
   void activateRow(int index);
 
+ signals:
+  // 머리(S1-08-head)를 두 번 눌렀다 — 도크를 떼거나 붙인다(도크 제목 줄은 캔버스처럼 없다)
+  void detachRequested();
+
  protected:
+  void resizeEvent(QResizeEvent* event) override;
   void keyPressEvent(QKeyEvent* event) override;
   // 초점 행의 1px 강조 테두리(선택과 따로)는 트리에 초점이 있을 때만
   void focusInEvent(QFocusEvent* event) override;
@@ -151,6 +172,8 @@ class CameraTree : public QWidget {
   QString staleReason() const;
   // 빈 상태의 [카메라 추가]는 camera.manage 가 있어야 — 없으면 끄고 툴팁에 이유
   void gateEmptyAction();
+  // 잠금(조작 · 화면) 동안만 앱 이벤트 필터를 건다
+  void applyInputBlock();
 
   Deps deps_;
   IntentHandler intent_;
@@ -179,6 +202,9 @@ class CameraTree : public QWidget {
   QString cameras_err_, regions_err_, groups_err_, events_err_;
   bool switching_ = false;
   bool control_locked_ = false;
+  bool screen_locked_ = false;
+  bool input_blocked_ = false;  // 앱 이벤트 필터를 걸어 두었다
+  QPointer<QWidget> lock_bar_;
   int refresh_ms_ = kRefreshMs;
 
   std::vector<Row> rows_;
@@ -188,10 +214,12 @@ class CameraTree : public QWidget {
   bool rebuild_queued_ = false, rebuild_after_drag_ = false;
 
   QLabel* count_;
+  QWidget* head_;
+  QWidget* lock_gap_;
+  QWidget* screen_cover_;
   QButtonGroup* modes_;
   QLineEdit* search_;
   std::map<Filter, QToolButton*> chips_;
-  QWidget* switching_band_;
   ui::kit::ScreenState* body_;
   QScrollArea* scroll_;
   QWidget* list_;

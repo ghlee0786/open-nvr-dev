@@ -9,6 +9,7 @@
 #include <QApplication>
 #include <QDockWidget>
 #include <QDropEvent>
+#include <QGraphicsOpacityEffect>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -99,6 +100,15 @@ struct Fixture {
   }
 };
 
+// 위젯 그림에서 가장 밝은 픽셀의 밝기(0~255) — 흐림(불투명도)을 그림으로 확인한다
+int maxLuma(QWidget* w) {
+  const QImage img = w->grab().toImage();
+  int best = 0;
+  for (int y = 0; y < img.height(); ++y)
+    for (int x = 0; x < img.width(); ++x) best = std::max(best, qGray(img.pixel(x, y)));
+  return best;
+}
+
 const Row* find(const std::vector<Row>& rows, const QString& key) {
   for (const Row& r : rows)
     if (r.key == key) return &r;
@@ -124,13 +134,12 @@ TEST(CameraTreeModel, RegionModeNestsCamerasBeforeSubRegionsWithBadges) {
   EXPECT_EQ(rows[8].key, QStringLiteral("r:"));
 }
 
-TEST(CameraTreeModel, GroupModeKeepsUngroupedAndAllModeIsFlat) {
+TEST(CameraTreeModel, GroupModeShowsOnlyGroupsAndAllModeIsFlat) {
   Fixture f;
-  // 그룹 안 = 그룹 순서(members c1 · c5), 그룹 없음 = 이름순
+  // 그룹 안 = 그룹 순서(members c1 · c5). 캔버스 그룹 보기에는 그룹 폴더뿐 — 어느 그룹에도 없는 카메라는 넣지 않는다
   EXPECT_EQ(labels(f.build(Mode::Group)),
-            (QStringList{QStringLiteral("Group1 · 정문 감시"), QStringLiteral(" 정문 PTZ-01"), QStringLiteral(" 별관 BulletCam5"),
-                         QStringLiteral("그룹 없음"), QStringLiteral(" BulletCam1"), QStringLiteral(" DomeCam3"),
-                         QStringLiteral(" 재생만")}));
+            (QStringList{QStringLiteral("Group1 · 정문 감시"), QStringLiteral(" 정문 PTZ-01"), QStringLiteral(" 별관 BulletCam5")}));
+  EXPECT_EQ(folderPathOf(f.input(Mode::Group), QStringLiteral("c2")), std::nullopt);  // 찾아가기는 전체 보기로
   f.groups[0].members = {QStringLiteral("c5"), QStringLiteral("c1"), QStringLiteral("c5")};  // 순서를 바꾸면 따라간다(중복은 한 번)
   EXPECT_EQ(labels(f.build(Mode::Group)).mid(0, 3),
             (QStringList{QStringLiteral("Group1 · 정문 감시"), QStringLiteral(" 별관 BulletCam5"), QStringLiteral(" 정문 PTZ-01")}));
@@ -333,7 +342,10 @@ TEST_F(CameraTreeTest, LoadsStatesAndGroupModeAloneIsServerPending) {
   EXPECT_EQ(t->rowWidget(0)->property("status").toString(), QStringLiteral("alarm"));
   // 진단 요청에 볼 권한 없는 c3 는 넣지 않는다
   EXPECT_TRUE(server.requests("GET", QStringLiteral("/api/v1/cameras/c3/diagnostics")).isEmpty());
-  EXPECT_FALSE(server.requests("GET", QStringLiteral("/api/v1/events")).first().query.queryItemValue(QStringLiteral("acked")).isEmpty());
+  // ⚑ = 확인 안 된 이벤트(등급 상관없이 — 캔버스 '모션'도 ⚑): acked=false, severity 로 거르지 않는다
+  const QUrlQuery events_query = server.requests("GET", QStringLiteral("/api/v1/events")).first().query;
+  EXPECT_EQ(events_query.queryItemValue(QStringLiteral("acked")), QStringLiteral("false"));
+  EXPECT_FALSE(events_query.hasQueryItem(QStringLiteral("severity")));
 
   // 알람이 확인되면 다음 갱신에서 풀린다
   events = json::array();
@@ -371,10 +383,16 @@ TEST_F(CameraTreeTest, CameraListErrorsEmptyAndTransientFailure) {
   emit t->body()->actionRequested();
   EXPECT_EQ(intents, QStringList{QStringLiteral("camera.add")});
 
-  // 한 번 받은 뒤의 일시 오류(주기 갱신 실패)는 트리를 지우지 않고 직전 값을 흐리게(꺼짐) 둔 채 띠에 원인 + [다시 시도]
+  // 한 번 받은 뒤의 일시 오류(주기 갱신 실패)는 트리를 지우지 않고 직전 값(행 · 머리 개수 · 칩 수)을 흐리게 둔 채
+  // 띠에 원인 + [다시 시도] — 흐려도 고르기 · 끌기는 된다(규칙은 '흐리게 유지'이지 조작 차단이 아니다)
   server.route("GET", "/api/v1/cameras", [this](const FakeHttpServer::Request&) { return Response::json(200, cameras); });
   t->reload();
-  ASSERT_TRUE(waitUntil([&] { return t->body()->state() == SState::Ready; }, kWait));
+  ASSERT_TRUE(waitUntil([&] { return t->body()->state() == SState::Ready && !t->busy(); }, kWait));
+  auto* count = t->findChild<QLabel*>(QStringLiteral("S1-08-count"));
+  auto chip = [&](const char* id) { return t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-") + QLatin1String(id)); };
+  EXPECT_FALSE(count->property("stale").toBool());
+  EXPECT_FALSE(count->graphicsEffect());
+  const int fresh_luma = maxLuma(t->rowWidget(0));
   server.route("GET", "/api/v1/cameras", [](const FakeHttpServer::Request&) {
     return Response::error(503, QStringLiteral("unavailable"), QStringLiteral("잠시 안 됨"));
   });
@@ -386,7 +404,27 @@ TEST_F(CameraTreeTest, CameraListErrorsEmptyAndTransientFailure) {
   EXPECT_EQ(t->rows().size(), 4u);
   ASSERT_TRUE(t->rowWidget(0));
   EXPECT_TRUE(t->rowWidget(0)->isVisible());
-  EXPECT_FALSE(t->rowWidget(0)->isEnabled());  // 흐리게(불투명도 45%) · 누를 수 없음
+  EXPECT_TRUE(t->listsStale());
+  for (int i = 0; i < 4; ++i) EXPECT_TRUE(t->rowWidget(i)->property("stale").toBool()) << i;
+  // 머리 개수 · 상태 칩 수도 같은 직전 값 — 흐리게(0.45), 툴팁에 '직전 값'
+  EXPECT_TRUE(count->property("stale").toBool());
+  auto* count_fx = qobject_cast<QGraphicsOpacityEffect*>(count->graphicsEffect());
+  ASSERT_TRUE(count_fx);
+  EXPECT_DOUBLE_EQ(count_fx->opacity(), 0.45);
+  EXPECT_TRUE(count->toolTip().contains(QStringLiteral("직전 값")));
+  for (const char* id : {"offline", "not_recording", "event"}) {
+    EXPECT_TRUE(chip(id)->property("stale").toBool()) << id;
+    EXPECT_TRUE(chip(id)->isEnabled()) << id;
+  }
+  EXPECT_FALSE(chip("all")->property("stale").toBool());
+  // 흐린 행 = 그림에서도 흐리다: 가장 밝은 픽셀(이름 글자)이 평소보다 어둡다(다크 바탕 위 불투명도 0.45)
+  EXPECT_LT(maxLuma(t->rowWidget(0)), fresh_luma * 0.8);
+  // 조작은 그대로: 목록은 켜져 있고 누르면 골라지고 끌 MIME 이 나온다
+  EXPECT_TRUE(t->rowWidget(0)->isEnabled());
+  QTest::mouseClick(t->rowWidget(t->rowOf(QStringLiteral("c2"))), Qt::LeftButton);
+  EXPECT_EQ(t->selectedKeys(), QStringList{QStringLiteral("c2")});
+  std::unique_ptr<QMimeData> stale_mime(t->dragMime(t->rowOf(QStringLiteral("c2"))));
+  EXPECT_TRUE(stale_mime);
   auto* banner = t->findChild<QWidget*>(QStringLiteral("stateBanner"));
   ASSERT_TRUE(banner);
   EXPECT_TRUE(banner->isVisible());
@@ -398,7 +436,10 @@ TEST_F(CameraTreeTest, CameraListErrorsEmptyAndTransientFailure) {
   t->findChild<QPushButton*>(QStringLiteral("stateBannerRetry"))->click();
   ASSERT_TRUE(waitUntil([&] { return t->body()->state() == SState::Ready && !t->busy(); }, kWait));
   EXPECT_FALSE(banner->isVisible());
-  EXPECT_TRUE(t->rowWidget(0)->isEnabled());
+  EXPECT_FALSE(t->listsStale());
+  EXPECT_FALSE(t->rowWidget(0)->property("stale").toBool());
+  EXPECT_FALSE(count->graphicsEffect());
+  EXPECT_FALSE(chip("offline")->property("stale").toBool());
 
   // 연결이 끊긴 서버(http 0)도 같은 길 — 원인은 '서버에 연결하지 못했습니다'
   server.close();
@@ -408,7 +449,8 @@ TEST_F(CameraTreeTest, CameraListErrorsEmptyAndTransientFailure) {
   EXPECT_EQ(t->rows().size(), 4u);
 }
 
-// 이벤트 상태 · 진단을 새로 받지 못하면 옛 값을 사실처럼 두지 않는다: 이벤트 = 흐리게 + 띠, 진단 = 그 카메라 '모름'
+// 이벤트 상태 · 진단을 새로 받지 못하면 옛 값을 사실처럼 두지 않는다: 이벤트 = ⚑ · 이벤트 칩만 흐리게 + 띠,
+// 진단 = 그 카메라 '모름'. 이벤트만 못 받았다고 목록 · 끌어 놓기를 막지 않는다.
 TEST_F(CameraTreeTest, FailedStateRefreshIsShownNotSilentlyStale) {
   events = json::array({{{"id", "e1"}, {"camera_id", "c2"}, {"severity", 3}}});
   auto t = loaded();
@@ -425,7 +467,27 @@ TEST_F(CameraTreeTest, FailedStateRefreshIsShownNotSilentlyStale) {
   EXPECT_TRUE(t->findChild<QLabel*>(QStringLiteral("stateBannerText"))->text().contains(QStringLiteral("이벤트 상태를 새로 받지 못했습니다")));
   ASSERT_TRUE(waitUntil([&] { return statusOfRow(*t, QStringLiteral("c1")) == QLatin1String("unknown"); }, kWait));
   EXPECT_EQ(statusOfRow(*t, QStringLiteral("c2")), QStringLiteral("alarm"));  // 직전 ⚑ 는 흐리게 남는다
-  EXPECT_FALSE(t->rowWidget(0)->isEnabled());
+  EXPECT_TRUE(t->eventsStale());
+  EXPECT_FALSE(t->listsStale());
+  QWidget* c2 = t->rowWidget(t->rowOf(QStringLiteral("c2")));
+  EXPECT_TRUE(c2->property("stale").toBool());
+  EXPECT_FALSE(t->rowWidget(t->rowOf(QStringLiteral("c1")))->property("stale").toBool());  // 목록 · 이름은 새것
+  auto chip = [&](const char* id) { return t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-") + QLatin1String(id)); };
+  EXPECT_TRUE(chip("event")->property("stale").toBool());
+  EXPECT_FALSE(chip("offline")->property("stale").toBool());
+  EXPECT_FALSE(t->findChild<QLabel*>(QStringLiteral("S1-08-count"))->property("stale").toBool());
+  // 조작은 막히지 않는다 — 누름 · 여러 개 고르기 · 끌 MIME · 더블클릭
+  for (int i = 0; i < static_cast<int>(t->rows().size()); ++i) EXPECT_TRUE(t->rowWidget(i)->isEnabled()) << i;
+  QTest::mouseClick(t->rowWidget(t->rowOf(QStringLiteral("c1"))), Qt::LeftButton);
+  QTest::mouseClick(t->rowWidget(t->rowOf(QStringLiteral("c2"))), Qt::LeftButton, Qt::ControlModifier);
+  EXPECT_EQ(t->selectedCameras(), (QStringList{QStringLiteral("c2"), QStringLiteral("c1")}));  // 표시 순서(BulletCam1 · 정문 PTZ-01)
+  std::unique_ptr<QMimeData> mime(t->dragMime(t->rowOf(QStringLiteral("c1"))));
+  ASSERT_TRUE(mime);
+  const std::optional<QStringList> dragged = layout::parseCameraMime(mime.get());
+  ASSERT_TRUE(dragged);
+  EXPECT_EQ(*dragged, (QStringList{QStringLiteral("c2"), QStringLiteral("c1")}));
+  QTest::mouseDClick(t->rowWidget(t->rowOf(QStringLiteral("c1"))), Qt::LeftButton);
+  EXPECT_TRUE(intents.contains(QStringLiteral("live.focusCamera")));
 
   events = json::array();
   server.route("GET", "/api/v1/events", [this](const FakeHttpServer::Request&) { return Response::json(200, {{"events", events}}); });
@@ -473,8 +535,9 @@ TEST_F(CameraTreeTest, SearchFilterChipsAndSse) {
   ASSERT_TRUE(waitUntil([&] { return statusOfRow(*t, QStringLiteral("c2")) == QLatin1String("offline"); }, kWait));
   // SSE 가 다음 주기 갱신보다 먼저 바꾼다
   t->handleSse({QStringLiteral("camera_state"), json{{"camera", "c2"}, {"state", "online"}}, {}});
-  t->handleSse({QStringLiteral("event"), json{{"camera_id", "c1"}, {"type", "intrusion"}, {"severity", 3}}, {}});
-  t->handleSse({QStringLiteral("event"), json{{"camera_id", "c2"}, {"type", "motion"}, {"severity", 1}}, {}});  // 알람 아님
+  // 정보 등급 '모션'도 확인 전이면 ⚑(캔버스 로비 DomeCam1 '모션 감지'), 이미 확인된 이벤트는 아니다
+  t->handleSse({QStringLiteral("event"), json{{"camera_id", "c1"}, {"type", "motion"}, {"severity", 1}}, {}});
+  t->handleSse({QStringLiteral("event"), json{{"camera_id", "c2"}, {"type", "intrusion"}, {"severity", 3}, {"acked", true}}, {}});
   ASSERT_TRUE(waitUntil([&] { return statusOfRow(*t, QStringLiteral("c1")) == QLatin1String("alarm"); }, kWait));
   EXPECT_EQ(statusOfRow(*t, QStringLiteral("c2")), QStringLiteral("online"));
   // c2 = 연결(online)만 · 녹화 모름 → 녹화 안 됨
@@ -504,38 +567,51 @@ TEST_F(CameraTreeTest, SearchFilterChipsAndSse) {
   EXPECT_EQ(t->body()->state(), SState::Empty);
 }
 
-TEST_F(CameraTreeTest, ServerSwitchingBandClearsStatesUntilReload) {
+// 캔버스 fo:'switching' — 트리는 그대로(행 · 점 · 개수 · 칩 · 필터), 서버 전환 중 알림은 전역 S1-17 배너가 맡는다.
+// 옛 노드로 보낸 갱신은 버리고(늦게 와도 반영하지 않음) 전환이 끝나면 다시 읽는다.
+TEST_F(CameraTreeTest, ServerSwitchingKeepsTreeLikeCanvasAndReloadsAfter) {
   auto t = loaded();
   ASSERT_TRUE(waitUntil([&] { return !t->busy() && statusOfRow(*t, QStringLiteral("c2")) == QLatin1String("offline"); }, kWait));
   auto chip = [&](const char* id) { return t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-") + QLatin1String(id)); };
+  auto* count = t->findChild<QLabel*>(QStringLiteral("S1-08-count"));
   chip("offline")->click();  // 상태 필터를 건 채 전환이 시작되면
   ASSERT_EQ(t->filter(), Filter::Offline);
+  const QStringList before = labels(t->rows());
+
+  // 전환 직전에 보낸 갱신(c2 가 되살아났다는 답)이 전환 중에 와도 버린다
+  server.route("GET", "/api/v1/cameras/", [](const FakeHttpServer::Request& req) {
+    const std::string id = req.path.section(QLatin1Char('/'), -2, -2).toStdString();
+    return Response::json(200, {{"camera_id", id}, {"channels", {{"record", {{"state", "streaming"}}}, {"live", {{"state", "idle"}}}}}});
+  }, true);
+  const qsizetype asked = server.requests("GET", QStringLiteral("/api/v1/cameras")).size();
+  t->reload();
   t->setSwitching(true);
+  EXPECT_FALSE(t->busy());
   EXPECT_EQ(t->property("treeState").toString(), QStringLiteral("switching"));
-  EXPECT_TRUE(t->findChild<QWidget*>(QStringLiteral("S1-08-switching"))->isVisible());
-  ASSERT_TRUE(waitUntil([&] { return statusOfRow(*t, QStringLiteral("c1")) == QLatin1String("unknown"); }, kWait));
-  EXPECT_EQ(t->rows().size(), 4u);  // 목록은 남겨 둔다(끌어 놓기는 된다)
-  EXPECT_EQ(t->findChild<QLabel*>(QStringLiteral("S1-08-count"))->text(), QStringLiteral("–/3"));  // 연결 수 모름
-  // 칩 수도 모름(0 = 거짓 '없음'이 아니라 –) · 누를 수 없음 · 필터는 풀린다(거짓 빈 상태가 나오지 않게)
-  EXPECT_EQ(t->filter(), Filter::All);
-  EXPECT_EQ(chip("offline")->text(), QStringLiteral("끊김 –"));
-  EXPECT_EQ(chip("not_recording")->text(), QStringLiteral("녹화 안 됨 –"));
-  EXPECT_EQ(chip("event")->text(), QStringLiteral("이벤트 –"));
-  for (const char* id : {"offline", "not_recording", "event"}) {
-    EXPECT_FALSE(chip(id)->isEnabled()) << id;
-    EXPECT_TRUE(chip(id)->toolTip().contains(QStringLiteral("서버 전환 중"))) << id;
-  }
-  EXPECT_TRUE(chip("all")->isEnabled());
+  EXPECT_FALSE(t->findChild<QWidget*>(QStringLiteral("S1-08-switching")));  // 트리 안 띠는 없다(캔버스)
+  // 늦은 답이 도착할 때까지 기다린 뒤에도 그대로
+  ASSERT_TRUE(waitUntil([&] { return server.requests("GET", QStringLiteral("/api/v1/cameras")).size() > asked; }, kWait));
+  QApplication::processEvents();
+  EXPECT_EQ(t->filter(), Filter::Offline);
+  EXPECT_EQ(labels(t->rows()), before);
+  EXPECT_EQ(statusOfRow(*t, QStringLiteral("c2")), QStringLiteral("offline"));
+  EXPECT_EQ(count->text(), QStringLiteral("1/3"));
+  EXPECT_FALSE(count->property("stale").toBool());
+  EXPECT_TRUE(count->toolTip().contains(QStringLiteral("서버 전환 중")));
+  EXPECT_EQ(chip("offline")->text(), QStringLiteral("끊김 1"));
+  for (const char* id : {"offline", "not_recording", "event"}) EXPECT_TRUE(chip(id)->isEnabled()) << id;
   EXPECT_EQ(t->body()->state(), SState::Ready);
+  // 조작은 그대로 — 고르고 끌 수 있다
+  QTest::mouseClick(t->rowWidget(t->rowOf(QStringLiteral("c2"))), Qt::LeftButton);
+  EXPECT_EQ(t->selectedKeys(), QStringList{QStringLiteral("c2")});
 
   t->setSwitching(false);
-  t->reload();
+  t->reload();  // 전환이 끝나면 호출자(설치)가 다시 읽는다 — 새 노드의 상태
   EXPECT_EQ(t->property("treeState").toString(), QStringLiteral("ready"));
-  EXPECT_FALSE(t->findChild<QWidget*>(QStringLiteral("S1-08-switching"))->isVisible());
-  ASSERT_TRUE(waitUntil([&] { return statusOfRow(*t, QStringLiteral("c1")) == QLatin1String("recording"); }, kWait));
-  ASSERT_TRUE(waitUntil([&] { return chip("offline")->text() == QStringLiteral("끊김 1"); }, kWait));
-  EXPECT_TRUE(chip("offline")->isEnabled());
-  EXPECT_FALSE(chip("offline")->toolTip().contains(QStringLiteral("서버 전환 중")));
+  ASSERT_TRUE(waitUntil([&] { return !t->busy() && chip("offline")->text() == QStringLiteral("끊김 0"); }, kWait));
+  EXPECT_EQ(statusOfRow(*t, QStringLiteral("c2")), QString());  // 끊김 필터에 남는 카메라가 없다 → 빈 상태
+  EXPECT_EQ(t->body()->state(), SState::Empty);
+  EXPECT_FALSE(count->toolTip().contains(QStringLiteral("서버 전환 중")));
 }
 
 TEST_F(CameraTreeTest, MultiSelectAndFolderDragMimeFillGridFromEmptyCells) {
@@ -759,8 +835,8 @@ TEST_F(CameraTreeTest, CanvasTreeModeHandlersSwitchSegmentAndRows) {
 
   mode("group")->click();
   EXPECT_EQ(checked(), QStringList{QStringLiteral("group")});
-  EXPECT_EQ(labels(t->rows()), (QStringList{QStringLiteral("Group1 · 정문 감시"), QStringLiteral(" 정문 PTZ-01"),
-                                            QStringLiteral("그룹 없음"), QStringLiteral(" BulletCam1"), QStringLiteral(" 보기만")}));
+  // 캔버스 trees.group = 그룹 폴더뿐('그룹 없음' 폴더는 없다)
+  EXPECT_EQ(labels(t->rows()), (QStringList{QStringLiteral("Group1 · 정문 감시"), QStringLiteral(" 정문 PTZ-01")}));
   mode("all")->click();
   EXPECT_EQ(checked(), QStringList{QStringLiteral("all")});
   for (const Row& r : t->rows()) EXPECT_FALSE(r.folder);
@@ -792,6 +868,11 @@ TEST_F(CameraTreeTest, CanvasShapeHeaderSearchChipsWrapAndRowParts) {
   auto* event = t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-event"));
   EXPECT_GT(event->y(), all->y());  // 넷째 칩은 다음 줄
   EXPECT_FALSE(event->icon().isNull());
+  // 기호 = 캔버스 글리프 모양: ✕(원 없는 x) · ○ · ⚑
+  EXPECT_EQ(t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-offline"))->property("iconName").toString(), QStringLiteral("x"));
+  EXPECT_EQ(t->findChild<QToolButton*>(QStringLiteral("S1-08-filter-not_recording"))->property("iconName").toString(),
+            QStringLiteral("circle"));
+  EXPECT_EQ(event->property("iconName").toString(), QStringLiteral("flag-fill"));
   // 행: 폴더는 개수 · 카메라는 상태 글자(끊김) — 툴팁에 상태 이름
   EXPECT_EQ(t->rowWidget(0)->property("count").toInt(), 3);
   QWidget* c2 = t->rowWidget(t->rowOf(QStringLiteral("c2")));
@@ -813,6 +894,10 @@ TEST_F(CameraTreeTest, CanvasMetricsHeadCountSegmentSearchChipsAndListBackground
     auto* count = t->findChild<QLabel*>(QStringLiteral("S1-08-count"));
     ASSERT_TRUE(title && count);
     EXPECT_EQ(count->text(), QStringLiteral("1/3"));
+    // 제목 = 캔버스 .ph 13px · 600, 개수 = 12px
+    EXPECT_EQ(title->font().pixelSize(), 13);
+    EXPECT_EQ(title->font().weight(), QFont::DemiBold);
+    EXPECT_EQ(count->font().pixelSize(), 12);
     const int gap = count->geometry().left() - title->geometry().right() - 1;
     EXPECT_GE(gap, 6);
     EXPECT_LE(gap, 10);
@@ -885,7 +970,10 @@ TEST_F(CameraTreeTest, ControlLockCoverDimsTreeUntilRemoved) {
   cover->show();
   ASSERT_TRUE(waitUntil([&] { return tree->controlLocked(); }, kWait));
   EXPECT_TRUE(tree->property("controlLocked").toBool());
-  EXPECT_TRUE(tree->graphicsEffect());
+  auto* fx = qobject_cast<QGraphicsOpacityEffect*>(tree->graphicsEffect());
+  ASSERT_TRUE(fx);
+  EXPECT_DOUBLE_EQ(fx->opacity(), 0.45);  // 캔버스 dim = opacity 0.45
+  EXPECT_FALSE(tree->findChild<QWidget*>(QStringLiteral("S1-08-lockgap"))->isVisible());  // 띠 없는 덮개 = 밀 것 없음
   // 캔버스 pointer-events:none — 누름 · Ctrl+누름 · 더블클릭 · 오른쪽 클릭 · 키 · 끌기 · 칩 · 세그먼트 모두 아무 일도 없다
   QTest::mouseClick(tree->rowWidget(c2), Qt::LeftButton);
   QTest::mouseClick(tree->rowWidget(0), Qt::LeftButton, Qt::ControlModifier);
@@ -910,7 +998,7 @@ TEST_F(CameraTreeTest, ControlLockCoverDimsTreeUntilRemoved) {
   QTest::keyClicks(search, QStringLiteral("bullet"));
   EXPECT_TRUE(search->text().isEmpty());
 
-  // 다른 덮개(화면 잠금 · 토스트)는 상관없다
+  // 잠금이 아닌 덮개(토스트)는 상관없다
   auto* other = new QWidget(host.overlayParent());
   other->setObjectName(QStringLiteral("toast"));
   other->show();
@@ -951,6 +1039,11 @@ TEST_F(CameraTreeTest, RealControlLockBlocksFloatingDockTree) {
   locks->setControlLock(true);
   ASSERT_EQ(locks->kind(), screens::login::LockManager::Kind::Control);
   ASSERT_TRUE(waitUntil([&] { return tree->controlLocked(); }, kWait));
+  auto* fx = qobject_cast<QGraphicsOpacityEffect*>(tree->graphicsEffect());
+  ASSERT_TRUE(fx);
+  EXPECT_DOUBLE_EQ(fx->opacity(), 0.45);
+  // 떠 있는 창은 주 창 띠와 겹치지 않는다 — 머리를 밀지 않는다
+  EXPECT_FALSE(tree->findChild<QWidget*>(QStringLiteral("S1-08-lockgap"))->isVisible());
   const int c2 = tree->rowOf(QStringLiteral("c2"));
   QTest::mouseClick(tree->rowWidget(c2), Qt::LeftButton);
   QTest::keyClick(tree, Qt::Key_Down);
@@ -959,6 +1052,187 @@ TEST_F(CameraTreeTest, RealControlLockBlocksFloatingDockTree) {
 
   locks.reset();  // 잠금이 끝나면(덮개가 지워지면) 되돌린다
   ASSERT_TRUE(waitUntil([&] { return !tree->controlLocked(); }, kWait));
+  QTest::mouseClick(tree->rowWidget(c2), Qt::LeftButton);
+  EXPECT_EQ(tree->selectedKeys(), QStringList{QStringLiteral("c2")});
+}
+
+// 캔버스에는 도크 제목 줄이 없다 — 붙어 있으면 빈 제목 줄(트리 머리가 도크 맨 위), 머리를 두 번 누르면 떼어 내고
+// (떠 있는 창 = 기본 제목 줄로 옮기기 · 붙이기) 다시 두 번 누르면 붙는다
+TEST_F(CameraTreeTest, DockHasNoTitleRowAndHeadDoubleClickDetaches) {
+  ui::MainWindow window;
+  actions::ActionRegistry registry;
+  actions::registerDefaults(registry);
+  screens::ScreenHost host(&window, &registry);
+  screens::ScreenContext ctx;
+  ctx.rest = &rest;
+  ctx.actions = &registry;
+  ctx.window = &window;
+  ctx.host = &host;
+  screens::installCameraTree(ctx);
+  auto* dock = window.findChild<QDockWidget*>(QStringLiteral("cameraTree"), Qt::FindDirectChildrenOnly);
+  auto* tree = qobject_cast<CameraTree*>(dock->widget());
+  ASSERT_TRUE(tree);
+  window.resize(1200, 800);
+  window.show();
+  ASSERT_TRUE(QTest::qWaitForWindowExposed(&window, kWait));
+  ASSERT_FALSE(dock->isFloating());
+  ASSERT_TRUE(dock->titleBarWidget());
+  QApplication::processEvents();
+  EXPECT_LE(tree->mapTo(dock, QPoint(0, 0)).y(), 1);  // 제목 줄 높이 없음 — 머리가 곧 맨 위
+  auto* head = tree->findChild<QWidget*>(QStringLiteral("S1-08-head"));
+  ASSERT_TRUE(head);
+  EXPECT_LE(head->mapTo(tree, QPoint(0, 0)).y(), 0);
+
+  QTest::mouseDClick(head, Qt::LeftButton, {}, QPoint(3, 3));
+  ASSERT_TRUE(waitUntil([&] { return dock->isFloating(); }, kWait));
+  EXPECT_FALSE(dock->titleBarWidget());  // 떠 있는 창은 기본 제목 줄
+  QTest::mouseDClick(head, Qt::LeftButton, {}, QPoint(3, 3));
+  ASSERT_TRUE(waitUntil([&] { return !dock->isFloating(); }, kWait));
+  EXPECT_TRUE(dock->titleBarWidget());
+}
+
+namespace {
+
+// 로그인된 세션 + 실제 잠금 모듈(LockManager)이 쓰는 서버 길(로그인 · SSE · 잠금 해제 비밀번호 확인)
+void routeSession(FakeHttpServer& server) {
+  server.route("POST", "/api/v1/auth/login", [](const FakeHttpServer::Request& r) {
+    return Response::json(200, {{"token", "tok"},
+                                {"user", {{"id", "u1"}, {"username", r.json().value("user", "")}}},
+                                {"session", {{"kind", "work"}, {"idle_s", 600}, {"lock_mode", "operation"}}},
+                                {"cluster", {{"nodes", json::array()}}}});
+  });
+  server.route("GET", "/api/v1/events/stream", [](const FakeHttpServer::Request&) { return Response::sseStream(); });
+  server.route("POST", "/api/v1/auth/unlock", [](const FakeHttpServer::Request& r) {
+    if (r.json().value("password", "") == "pw") return Response::json(200, json::object());
+    return Response::json(401, {{"error", {{"code", "invalid_credentials"}, {"message", "틀렸다"}, {"details", {{"remaining", 4}}}}}});
+  });
+}
+
+}  // namespace
+
+// 실제 조작 잠금(붙은 도크): 띠(S1-18-bar)가 트리 머리를 덮지 않게 머리 · 목록을 띠 아래로 민다(캔버스: 띠가 레이아웃
+// 안에 있어 트리가 내려간다). 해제는 실제 길 — 띠의 비밀번호 → [잠금 해제] → 서버 확인 → 덮개 지움 → 트리 되돌림.
+TEST_F(CameraTreeTest, RealControlLockKeepsHeadBelowBarAndUnlocksByPassword) {
+  routeSession(server);
+  net::SessionManager session;
+  session.login({server.url().toString()}, QStringLiteral("kim"), QStringLiteral("pw"));
+  ASSERT_TRUE(waitUntil([&] { return session.state() == net::SessionManager::State::Online; }, kWait));
+  ui::MainWindow window;
+  actions::ActionRegistry registry;
+  actions::registerDefaults(registry);
+  screens::ScreenHost host(&window, &registry);
+  screens::ScreenContext ctx;
+  ctx.session = &session;
+  ctx.rest = session.rest();
+  ctx.actions = &registry;
+  ctx.window = &window;
+  ctx.host = &host;
+  screens::installCameraTree(ctx);
+  auto* dock = window.findChild<QDockWidget*>(QStringLiteral("cameraTree"), Qt::FindDirectChildrenOnly);
+  auto* tree = qobject_cast<CameraTree*>(dock->widget());
+  ASSERT_TRUE(tree);
+  window.resize(1200, 800);
+  window.show();
+  ASSERT_TRUE(QTest::qWaitForWindowExposed(&window, kWait));
+  ASSERT_TRUE(waitUntil([&] { return tree->body()->state() == SState::Ready && !tree->busy(); }, kWait));
+  auto* head = tree->findChild<QWidget*>(QStringLiteral("S1-08-head"));
+  auto* gap = tree->findChild<QWidget*>(QStringLiteral("S1-08-lockgap"));
+  const int head_top_before = head->mapToGlobal(QPoint(0, 0)).y();
+
+  screens::login::LockManager locks(ctx);
+  locks.setIdleIntervalMs(0);
+  locks.setControlLock(true);
+  ASSERT_TRUE(waitUntil([&] { return tree->controlLocked(); }, kWait));
+  auto* bar = window.findChild<QWidget*>(QStringLiteral("S1-18-bar"));
+  ASSERT_TRUE(bar);
+  const int bar_bottom = bar->mapToGlobal(QPoint(0, bar->height())).y();
+  // 띠가 트리 맨 위를 덮던 자리 → 머리는 띠 바로 아래에서 시작한다(잘리지 않는다)
+  ASSERT_LT(head_top_before, bar_bottom);  // 이 창 배치에서는 띠가 트리 위에 겹친다
+  ASSERT_TRUE(waitUntil([&] { return head->mapToGlobal(QPoint(0, 0)).y() >= bar_bottom; }, kWait));
+  EXPECT_TRUE(gap->isVisible());
+  EXPECT_EQ(gap->property("gap").toInt(), bar_bottom - tree->mapToGlobal(QPoint(0, 0)).y());
+  // '카메라 n/m' 이 띠에 가리지 않는다
+  auto* count = tree->findChild<QLabel*>(QStringLiteral("S1-08-count"));
+  EXPECT_GE(count->mapToGlobal(QPoint(0, 0)).y(), bar_bottom);
+  auto* fx = qobject_cast<QGraphicsOpacityEffect*>(tree->graphicsEffect());
+  ASSERT_TRUE(fx);
+  EXPECT_DOUBLE_EQ(fx->opacity(), 0.45);
+
+  // 실제 해제 길(캔버스 doUnlock → lock:false)
+  auto* password = window.findChild<QLineEdit*>(QStringLiteral("S1-18-password"));
+  ASSERT_TRUE(password);
+  password->setText(QStringLiteral("pw"));
+  QTest::mouseClick(window.findChild<QPushButton*>(QStringLiteral("S1-18-unlock")), Qt::LeftButton);
+  ASSERT_TRUE(waitUntil([&] { return !locks.isLocked() && !tree->controlLocked(); }, kWait));
+  EXPECT_EQ(server.requests("POST", QStringLiteral("/api/v1/auth/unlock")).size(), 1);
+  EXPECT_FALSE(tree->graphicsEffect());
+  EXPECT_FALSE(gap->isVisible());
+  ASSERT_TRUE(waitUntil([&] { return head->mapToGlobal(QPoint(0, 0)).y() == head_top_before; }, kWait));  // 제자리로
+  const int c2 = tree->rowOf(QStringLiteral("c2"));
+  QTest::mouseClick(tree->rowWidget(c2), Qt::LeftButton);
+  EXPECT_EQ(tree->selectedKeys(), QStringList{QStringLiteral("c2")});
+}
+
+// 화면 잠금(S0-lock, 불투명): 주 창 덮개는 떼어 낸 트리 창을 덮지 못한다 — 트리가 스스로 불투명 덮개로 가리고 입력을
+// 버린다. 실제 해제(S0-06 비밀번호 → [잠금 해제])로 풀리면 다시 보인다.
+TEST_F(CameraTreeTest, ScreenLockCoversFloatingDockTreeUntilUnlocked) {
+  routeSession(server);
+  net::SessionManager session;
+  session.login({server.url().toString()}, QStringLiteral("kim"), QStringLiteral("pw"));
+  ASSERT_TRUE(waitUntil([&] { return session.state() == net::SessionManager::State::Online; }, kWait));
+  ui::MainWindow window;
+  actions::ActionRegistry registry;
+  actions::registerDefaults(registry);
+  screens::ScreenHost host(&window, &registry);
+  screens::ScreenContext ctx;
+  ctx.session = &session;
+  ctx.rest = session.rest();
+  ctx.actions = &registry;
+  ctx.window = &window;
+  ctx.host = &host;
+  screens::installCameraTree(ctx);
+  auto* dock = window.findChild<QDockWidget*>(QStringLiteral("cameraTree"), Qt::FindDirectChildrenOnly);
+  auto* tree = qobject_cast<CameraTree*>(dock->widget());
+  ASSERT_TRUE(tree);
+  window.resize(1200, 800);
+  window.show();
+  ASSERT_TRUE(QTest::qWaitForWindowExposed(&window, kWait));
+  dock->setFloating(true);
+  ASSERT_TRUE(QTest::qWaitForWindowExposed(dock, kWait));
+  ASSERT_TRUE(waitUntil([&] { return tree->body()->state() == SState::Ready && !tree->busy(); }, kWait));
+  ASSERT_NE(tree->window(), &window);
+  auto* cover = tree->findChild<QWidget*>(QStringLiteral("S1-08-screenlock"));
+  ASSERT_TRUE(cover);
+  EXPECT_FALSE(cover->isVisible());
+
+  screens::login::LockManager locks(ctx);
+  locks.setIdleIntervalMs(0);
+  locks.lockScreen();
+  ASSERT_EQ(locks.kind(), screens::login::LockManager::Kind::Screen);
+  ASSERT_TRUE(waitUntil([&] { return tree->screenLocked(); }, kWait));
+  EXPECT_TRUE(tree->property("screenLocked").toBool());
+  EXPECT_TRUE(cover->isVisible());
+  EXPECT_EQ(cover->geometry(), tree->rect());
+  // 카메라 상태가 보이지 않는다 — 행 왼쪽(상태 점 자리, 덮개 안내 글자 밖)의 그림이 덮개 바탕(bg) 한 색.
+  // 덮개를 걷으면 같은 자리에 끊김 점(rec)이 보인다는 것은 아래 해제 뒤에 본다.
+  const int c2 = tree->rowOf(QStringLiteral("c2"));
+  QWidget* row = tree->rowWidget(c2);
+  const QColor bg = ui::ThemeManager::instance().color(u"bg");
+  const QPoint dot = row->mapTo(tree, QPoint(12 + 16 + 3, row->height() / 2));  // 들여쓰기 12 + 깊이 1 × 16 + 점 반지름
+  const QImage img = tree->grab().toImage();
+  for (int x = 0; x < dot.x() + 6; ++x) EXPECT_EQ(img.pixelColor(x, dot.y()).rgb(), bg.rgb()) << x;
+  // 입력도 버린다
+  QTest::mouseClick(row, Qt::LeftButton);
+  QTest::keyClick(tree, Qt::Key_Down);
+  EXPECT_TRUE(tree->selectedKeys().isEmpty());
+
+  auto* password = window.findChild<QLineEdit*>(QStringLiteral("S0-06-password"));
+  ASSERT_TRUE(password);
+  password->setText(QStringLiteral("pw"));
+  QTest::mouseClick(window.findChild<QPushButton*>(QStringLiteral("S0-06-unlock")), Qt::LeftButton);
+  ASSERT_TRUE(waitUntil([&] { return !locks.isLocked() && !tree->screenLocked(); }, kWait));
+  EXPECT_FALSE(cover->isVisible());
+  EXPECT_NE(tree->grab().toImage().pixelColor(dot).rgb(), bg.rgb());  // 다시 보인다
   QTest::mouseClick(tree->rowWidget(c2), Qt::LeftButton);
   EXPECT_EQ(tree->selectedKeys(), QStringList{QStringLiteral("c2")});
 }

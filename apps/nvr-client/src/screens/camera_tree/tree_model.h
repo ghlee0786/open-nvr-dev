@@ -1,7 +1,7 @@
 #pragma once
 // 카메라 트리의 데이터 → 화면 행(순수 함수). 위젯(camera_tree.h)은 이 결과를 그리기만 한다.
 //   지역: 지역 부모 · 자식 순서(sort → 이름) 아래 그 지역 카메라, 지역이 없거나 모르는 지역의 카메라는 "지역 없음".
-//   그룹: 그룹마다 구성원 카메라, 어느 그룹에도 없는 카메라는 "그룹 없음". 전체: 카메라만 이름순.
+//   그룹: 그룹마다 구성원 카메라(그룹 순서) — 어느 그룹에도 없는 카메라는 넣지 않는다(캔버스). 전체: 카메라만 이름순.
 // 검색(이름 · 주소 · 모델 · 지역 경로 · 그룹 이름) · 상태 필터가 걸리면 맞는 카메라가 없는 폴더는 숨긴다.
 // 폴더 배지 = 그 아래(하위 포함) 보이는 카메라 수, 폴더 상태 = 그 아래 카메라 중 가장 급한 상태.
 #include <cstdint>
@@ -45,7 +45,7 @@ struct Group {
 struct LiveState {
   QString connection;  // online · offline (빈 값 = 모름)
   QString recording;   // recording · not_recording (빈 값 = 모름)
-  bool alarm = false;  // 확인 안 된 심각 이벤트가 있다
+  bool alarm = false;  // 확인 안 된 이벤트가 있다(등급 상관없음 — 캔버스 '모션'도 ⚑)
 };
 
 Status statusOf(const Camera& c, const LiveState& s);
@@ -55,7 +55,7 @@ bool isOnline(const LiveState& s);
 struct Row {
   bool folder = false;
   int depth = 0;
-  QString key;  // 폴더: "r:<id>" · "g:<id>" · "r:"(지역 없음) · "g:"(그룹 없음), 카메라: camera id
+  QString key;  // 폴더: "r:<id>" · "g:<id>" · "r:"(지역 없음), 카메라: camera id
   QString label;
   QString tag;   // 카메라: 상태 글자 · PTZ, 폴더: 비움
   int count = 0;  // 폴더 배지: 그 아래 보이는 카메라 수
