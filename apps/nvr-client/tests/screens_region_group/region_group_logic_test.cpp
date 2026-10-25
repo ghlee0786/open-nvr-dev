@@ -143,3 +143,34 @@ TEST(RegionGroupLogic, RuleCount) {
   EXPECT_EQ(ruleCount(roles, "region", "main"), 0);
   EXPECT_EQ(ruleCount(json(), "region", "gate"), 0);
 }
+
+TEST(RegionGroupLogic, RegionTypesAndOptionalFields) {
+  EXPECT_EQ(regionTypeLabel(QStringLiteral("building")), QStringLiteral("건물"));
+  EXPECT_EQ(regionTypeLabel(QStringLiteral("구역")), QStringLiteral("구역"));  // 한국어로 와도 그대로
+  EXPECT_EQ(regionTypeCode(QStringLiteral("호실")), QStringLiteral("room"));
+  EXPECT_EQ(regionTypeTone(QStringLiteral("사이트")), QStringLiteral("pu"));
+  EXPECT_EQ(regionTypeTone(QStringLiteral("카메라")), QStringLiteral("tx3"));
+  EXPECT_EQ(regionTypeCodes().size(), 5);
+  const json with = json::array({{{"id", "a"}, {"name", "A"}, {"type", nullptr}}, {{"id", "b"}, {"name", "B"}, {"type", "floor"}}});
+  EXPECT_TRUE(regionsHaveField(with, "type"));
+  EXPECT_FALSE(regionsHaveField(with, "map_name"));
+  const QList<Region> r = regionsFromJson(with);
+  EXPECT_TRUE(r[0].type.isEmpty());
+  EXPECT_EQ(r[1].type, QStringLiteral("floor"));
+  const QList<Camera> c = camerasFromJson(json::array({{{"id", "c"}, {"state", "streaming"}, {"suggested_region_id", "b"}}}));
+  EXPECT_TRUE(cameraOnline(c[0].state));
+  EXPECT_FALSE(cameraOnline(QStringLiteral("offline")));
+  EXPECT_EQ(c[0].suggested_region, QStringLiteral("b"));
+  EXPECT_EQ(groupsFromJson(json::array({{{"id", "g"}, {"description", "정문 감시"}}}))[0].description, QStringLiteral("정문 감시"));
+}
+
+TEST(RegionGroupLogic, AccessPreviewParses) {
+  const AccessPreview p = accessPreviewFromJson(
+      {{"lose", {{{"user", "이관제"}, {"role", "관제요원"}, {"rule", "본관동 규칙"}}, "박야간"}}, {"gain", json::array()}, {"same", 5}});
+  ASSERT_EQ(p.lose.size(), 2);
+  EXPECT_EQ(p.lose[0].detail, QStringLiteral("관제요원 · 본관동 규칙"));
+  EXPECT_EQ(p.lose[1].user, QStringLiteral("박야간"));
+  EXPECT_TRUE(p.gain.isEmpty());
+  EXPECT_EQ(p.same, 5);
+  EXPECT_EQ(accessPreviewFromJson(json()).same, -1);
+}

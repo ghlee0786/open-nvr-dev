@@ -190,7 +190,11 @@ TEST_F(RegionGroupTest, LoadsTreeGroupsUnassignedAndDetail) {
   EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S11-03-count"))->text(), QStringLiteral("2"));
   auto* un = find<DropTree>(p.get(), QStringLiteral("S11-03-list"));
   ASSERT_EQ(un->topLevelItemCount(), 2);
-  EXPECT_EQ(un->topLevelItem(0)->text(1), QStringLiteral("✕ 조사 실패"));  // Hikvision(이름 순)
+  // 카드: 조사 실패는 ✕ + 글자(색만으로 가르지 않게) · 나머지는 IP
+  EXPECT_EQ(un->topLevelItem(0)->data(0, kSubRole).toString(), QStringLiteral("✕ 조사 실패 · 배치만"));  // Hikvision(이름 순)
+  EXPECT_EQ(un->topLevelItem(0)->data(0, kSubToneRole).toString(), QStringLiteral("rect"));
+  EXPECT_EQ(un->topLevelItem(1)->data(0, kSubRole).toString(), QStringLiteral("10.0.30.13"));
+  EXPECT_TRUE(un->topLevelItem(0)->data(0, kCardRole).toBool());
 
   // 첫 최상위 지역이 골라져 있다
   EXPECT_EQ(p->selectedRegion(), QStringLiteral("main"));
@@ -199,8 +203,15 @@ TEST_F(RegionGroupTest, LoadsTreeGroupsUnassignedAndDetail) {
   EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S11-04-path"))->text(), QStringLiteral("본관동"));
   EXPECT_EQ(find<QLineEdit>(p.get(), QStringLiteral("S11-04-edit"))->text(), QStringLiteral("정문"));
   EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S11-04-count"))->text(), QStringLiteral("직접 1 · 하위 포함 2대"));
-  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S11-04-rules"))->text(), QStringLiteral("1개"));
-  EXPECT_FALSE(find<QComboBox>(p.get(), QStringLiteral("S11-04-type"))->isEnabled());  // 서버 준비 중
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S11-04-rules"))->text(), QStringLiteral("1개 ·"));
+  // 서버가 type · map_name 을 주지 않는다 — 유형은 꺼짐 + 이유, 배지 없음, 평면도는 서버 준비 중
+  auto* type = find<QComboBox>(p.get(), QStringLiteral("S11-04-type"));
+  EXPECT_FALSE(type->isEnabled());
+  EXPECT_TRUE(type->toolTip().contains(QStringLiteral("서버 준비 중")));
+  EXPECT_FALSE(find<QLabel>(p.get(), QStringLiteral("S11-04-badge"))->isVisible());
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S11-04-map"))->text(), QStringLiteral("서버 준비 중"));
+  EXPECT_TRUE(tree->findItem(QLatin1Char('r'), "gate")->data(0, kBadgeRole).toString().isEmpty());
+  EXPECT_EQ(tree->findItem(QLatin1Char('c'), "ptz")->data(0, kBadgeRole).toString(), QStringLiteral("카메라"));
   EXPECT_NE(find<QPushButton>(p.get(), QStringLiteral("S11-04-move-0")), nullptr);
   EXPECT_NE(find<QPushButton>(p.get(), QStringLiteral("S11-04-move-1")), nullptr);  // 101호의 BulletCam1 도
   EXPECT_EQ(saveState(p.get()), QStringLiteral("saved"));
@@ -280,7 +291,10 @@ TEST_F(RegionGroupTest, MoveCameraAsksAndSendsOnePut) {
   ASSERT_TRUE(waitFor([&] { return (dlg = p->findChild<QDialog*>(QStringLiteral("S11-04-dialog"))) != nullptr; }));
   auto* target = find<QComboBox>(dlg, QStringLiteral("S11-04-target"));
   EXPECT_EQ(target->currentData().toString(), QStringLiteral("annex"));
-  EXPECT_NE(dlg->findChild<QWidget*>(QStringLiteral("S11-04-impact")), nullptr);  // 볼 수 있는 사람 변화(서버 준비 중)
+  EXPECT_FALSE(target->isVisible());  // 끌어 놓은 곳이 정해져 있다 — 굵은 이름
+  EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S11-04-target-name"))->text(), QStringLiteral("별관동"));
+  // 볼 수 있는 사람 변화 — access-preview 가 없는 서버(404)면 서버 준비 중 카드
+  EXPECT_TRUE(waitFor([&] { return dlg->findChild<QWidget*>(QStringLiteral("S11-04-impact")) != nullptr; }));
   EXPECT_EQ(writes(), 0);  // 확인 전에는 보내지 않는다
   QTest::mouseClick(find<QPushButton>(dlg, QStringLiteral("S11-04-dialog-ok")), Qt::LeftButton);
   ASSERT_TRUE(waitFor([&] { return cams_["un1"]["region_id"] == "annex"; }));
@@ -301,21 +315,32 @@ TEST_F(RegionGroupTest, MoveCameraAsksAndSendsOnePut) {
   ASSERT_TRUE(waitFor([&] { return cams_["un1"]["region_id"] == ""; }));
 }
 
-TEST_F(RegionGroupTest, DeleteRegionNeedsNameAndMovesContentsFirst) {
+TEST_F(RegionGroupTest, DeleteRegionNeedsCheckAndMovesContentsFirst) {
   auto p = page();
   p->selectRegion("gate");
   QTest::mouseClick(find<QPushButton>(p.get(), QStringLiteral("S11-05")), Qt::LeftButton);
-  ui::kit::DangerConfirm* dlg = nullptr;
-  ASSERT_TRUE(waitFor([&] { return (dlg = p->findChild<ui::kit::DangerConfirm*>(QStringLiteral("S11-05-dialog"))) != nullptr; }));
-  const QString impact = find<QLabel>(dlg, QStringLiteral("dangerImpact"))->text();
-  EXPECT_TRUE(impact.contains(QStringLiteral("하위 지역 1 · 카메라 2대"))) << impact.toStdString();
-  EXPECT_TRUE(impact.contains(QStringLiteral("옮길 곳: 본관동 (상위 지역)")));
-  EXPECT_TRUE(impact.contains(QStringLiteral("⚠ 1개")));
-  EXPECT_EQ(dlg->executeButton()->text(), QStringLiteral("옮기고 삭제"));
-  EXPECT_FALSE(dlg->executeButton()->isEnabled());
-  dlg->nameEdit()->setText(QStringLiteral("정문"));
-  ASSERT_TRUE(dlg->executeButton()->isEnabled());  // 사유는 받지 않는다(서버 DELETE 에 본문 없음)
-  QTest::mouseClick(dlg->executeButton(), Qt::LeftButton);
+  QDialog* dlg = nullptr;
+  ASSERT_TRUE(waitFor([&] { return (dlg = p->findChild<QDialog*>(QStringLiteral("S11-05-dialog"))) != nullptr; }));
+  EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S11-05-title"))->text(), QStringLiteral("지역 삭제 · 정문"));
+  EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S11-05-inside"))->text(), QStringLiteral("하위 지역 1 · 카메라 2대"));
+  EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S11-05-target"))->text(), QStringLiteral("본관동"));
+  EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S11-05-rules"))->text(), QStringLiteral("⚠ 1개 함께 삭제"));
+  // 볼 수 있는 사람 — access-preview 가 없는 서버면 서버 준비 중
+  EXPECT_TRUE(waitFor([&] { return find<QLabel>(dlg, QStringLiteral("S11-05-lose"))->text() == QStringLiteral("서버 준비 중"); }));
+  auto* execute = find<QPushButton>(dlg, QStringLiteral("S11-05-execute"));
+  auto* check = find<QCheckBox>(dlg, QStringLiteral("S11-05-ok"));
+  EXPECT_EQ(execute->text(), QStringLiteral("옮기고 삭제"));
+  // toggleDelOk — 체크 전에는 꺼짐 + 이유, 체크하면 켜짐, 다시 풀면 꺼짐
+  EXPECT_FALSE(execute->isEnabled());
+  EXPECT_EQ(execute->toolTip(), QStringLiteral("확인란을 먼저 체크하세요"));
+  EXPECT_TRUE(find<QPushButton>(dlg, QStringLiteral("S11-05-cancel"))->isDefault());  // Enter 는 취소
+  check->setChecked(true);
+  EXPECT_TRUE(execute->isEnabled());
+  check->setChecked(false);
+  EXPECT_FALSE(execute->isEnabled());
+  check->setChecked(true);
+  EXPECT_EQ(writes(), 0);
+  QTest::mouseClick(execute, Qt::LeftButton);
   ASSERT_TRUE(waitFor([&] { return !regions_.count("gate"); }));
   ASSERT_TRUE(settled(p.get()));
   EXPECT_EQ(regions_["r101"]["parent_id"], "main");
@@ -452,6 +477,174 @@ TEST_F(RegionGroupTest, ReadOnlyWithoutPermission) {
   EXPECT_EQ(p->askDeleteRegion(), nullptr);
 }
 
+// ---------------------------------------------------------------- 와이어프레임 핸들러(RegionGroup.dc.html DCLogic)
+
+// region[n].pick — 지역을 누르면 상세가 그 지역으로(카메라 행은 고르지 않는다). 서버가 type 을 주면 배지 · 유형 칸.
+TEST_F(RegionGroupTest, PickRegionShowsTypeBadgeAndSavesType) {
+  regions_["main"]["type"] = "building";
+  regions_["gate"]["type"] = "zone";
+  regions_["r101"]["type"] = "room";
+  regions_["annex"]["type"] = nullptr;
+  regions_["main"]["map_name"] = "본관동_1F.png";
+  auto p = page();
+  auto* tree = find<DropTree>(p.get(), QStringLiteral("S11-01-tree"));
+  tree->expandAll();
+  QTreeWidgetItem* gate = tree->findItem(QLatin1Char('r'), "gate");
+  EXPECT_EQ(gate->data(0, kBadgeRole).toString(), QStringLiteral("구역"));
+  EXPECT_EQ(gate->data(0, kBadgeToneRole).toString(), QStringLiteral("evt"));
+  EXPECT_EQ(tree->findItem(QLatin1Char('r'), "main")->data(0, kBadgeToneRole).toString(), QStringLiteral("ac"));
+  // 누르기
+  QTest::mouseClick(tree->viewport(), Qt::LeftButton, {}, tree->visualItemRect(gate).center());
+  ASSERT_EQ(p->selectedRegion(), QStringLiteral("gate"));
+  auto* badge = find<QLabel>(p.get(), QStringLiteral("S11-04-badge"));
+  EXPECT_TRUE(badge->isVisible());
+  EXPECT_EQ(badge->text(), QStringLiteral("구역"));
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S11-04-title"))->text(), QStringLiteral("정문"));
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S11-04-map"))->text(), QStringLiteral("없음"));
+  auto* type = find<QComboBox>(p.get(), QStringLiteral("S11-04-type"));
+  EXPECT_TRUE(type->isEnabled());
+  EXPECT_EQ(type->currentText(), QStringLiteral("구역"));
+  // 카메라 행을 눌러도 고른 지역은 그대로
+  QTreeWidgetItem* ptz = tree->findItem(QLatin1Char('c'), "ptz");
+  QTest::mouseClick(tree->viewport(), Qt::LeftButton, {}, tree->visualItemRect(ptz).center());
+  EXPECT_EQ(p->selectedRegion(), QStringLiteral("gate"));
+  // 유형 바꾸기 → PUT {type}
+  p->setRegionType("gate", "floor");
+  ASSERT_TRUE(waitFor([&] { return regions_["gate"]["type"] == "floor"; }));
+  ASSERT_TRUE(settled(p.get()));
+  p->selectRegion("main");
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S11-04-map"))->text(), QStringLiteral("본관동_1F.png"));
+}
+
+// c.move → 이동 확인(볼 수 있는 사람 변화) · closeDialog(✕ · 취소) · confirmMove
+TEST_F(RegionGroupTest, MoveDialogShowsAccessChangeAndClosesWithoutWrite) {
+  http_.route("GET", "/api/v1/cameras/", [](const FakeHttpServer::Request& req) {
+    if (!req.path.endsWith(QStringLiteral("/access-preview"))) return Response::error(404, QStringLiteral("not_found"), QString());
+    const bool annex = req.query.queryItemValue(QStringLiteral("region_id")) == QStringLiteral("annex");
+    return Response::json(200, {{"lose", annex ? json::array({{{"user", "이관제"}, {"role", "관제요원"}, {"rule", "본관동 규칙"}},
+                                                            {{"user", "박야간"}, {"role", "관제요원"}, {"rule", "본관동 규칙"}}})
+                                               : json::array()},
+                                {"gain", json::array({{{"user", "최별관"}, {"role", "관제요원"}, {"rule", "별관동 규칙"}}})},
+                                {"same", 5},
+                                {"same_note", "관리자 · 감사자 · Group1 규칙"}});
+  }, true);
+  auto p = page();
+  p->selectRegion("gate");
+  // [다른 지역으로] — 옮길 곳은 목록에서 고른다
+  QTest::mouseClick(find<QPushButton>(p.get(), QStringLiteral("S11-04-move-1")), Qt::LeftButton);  // BulletCam1(101호)
+  QDialog* dlg = nullptr;
+  ASSERT_TRUE(waitFor([&] { return (dlg = p->findChild<QDialog*>(QStringLiteral("S11-04-dialog"))) != nullptr; }));
+  auto* target = find<QComboBox>(dlg, QStringLiteral("S11-04-target"));
+  EXPECT_TRUE(target->isVisible());
+  EXPECT_FALSE(find<QPushButton>(dlg, QStringLiteral("S11-04-dialog-ok"))->isEnabled());  // 지금 지역 그대로
+  target->setCurrentIndex(target->findData("annex"));
+  QWidget* lose = nullptr;
+  ASSERT_TRUE(waitFor([&] { return (lose = dlg->findChild<QWidget*>(QStringLiteral("S11-04-lose"))) != nullptr; }));
+  EXPECT_EQ(lose->findChildren<QLabel*>().first()->text(), QStringLiteral("− 볼 수 없게 됨 2"));
+  auto* gain = find<QWidget>(dlg, QStringLiteral("S11-04-gain"));
+  EXPECT_EQ(gain->findChildren<QLabel*>().first()->text(), QStringLiteral("+ 새로 볼 수 있음 1"));
+  EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S11-04-same"))->text(), QStringLiteral("= 그대로 5명 (관리자 · 감사자 · Group1 규칙)"));
+  const auto previews = http_.requests("GET", "/api/v1/cameras/bc1/access-preview");
+  ASSERT_FALSE(previews.isEmpty());
+  EXPECT_EQ(previews.last().query.queryItemValue(QStringLiteral("region_id")), QStringLiteral("annex"));
+  // ✕ 닫기 = 보내지 않음
+  QTest::mouseClick(find<QPushButton>(dlg, QStringLiteral("S11-04-dialog-close")), Qt::LeftButton);
+  ASSERT_TRUE(waitFor([&] { return p->findChild<QDialog*>(QStringLiteral("S11-04-dialog")) == nullptr; }));
+  EXPECT_EQ(writes(), 0);
+  // 다시 열어 [취소] — 보내지 않음, [취소] 가 기본 버튼
+  dlg = p->askMoveCamera("bc1", "annex");
+  ASSERT_NE(dlg, nullptr);
+  EXPECT_TRUE(find<QPushButton>(dlg, QStringLiteral("S11-04-dialog-cancel"))->isDefault());
+  QTest::mouseClick(find<QPushButton>(dlg, QStringLiteral("S11-04-dialog-cancel")), Qt::LeftButton);
+  ASSERT_TRUE(waitFor([&] { return p->findChild<QDialog*>(QStringLiteral("S11-04-dialog")) == nullptr; }));
+  EXPECT_EQ(writes(), 0);
+  // confirmMove
+  dlg = p->askMoveCamera("bc1", "annex");
+  ASSERT_NE(dlg, nullptr);
+  QTest::mouseClick(find<QPushButton>(dlg, QStringLiteral("S11-04-dialog-ok")), Qt::LeftButton);
+  ASSERT_TRUE(waitFor([&] { return cams_["bc1"]["region_id"] == "annex"; }));
+}
+
+// openDelete → 삭제 확인: 볼 수 있는 사람 "− n · + n" · closeDialog(✕)
+TEST_F(RegionGroupTest, DeleteDialogShowsPeopleChangeAndCloses) {
+  http_.route("GET", "/api/v1/regions/", [](const FakeHttpServer::Request& req) {
+    if (!req.path.endsWith(QStringLiteral("/access-preview"))) return Response::error(404, QStringLiteral("not_found"), QString());
+    return Response::json(200, {{"lose", json::array({"u1", "u2"})}, {"gain", json::array()}, {"same", 6}});
+  }, true);
+  auto p = page();
+  p->selectRegion("gate");
+  QDialog* dlg = p->askDeleteRegion();
+  ASSERT_NE(dlg, nullptr);
+  ASSERT_TRUE(waitFor([&] { return find<QLabel>(dlg, QStringLiteral("S11-05-lose"))->text() == QStringLiteral("− 2"); }));
+  EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S11-05-lose"))->property("tone").toString(), QStringLiteral("bad"));
+  EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S11-05-gain"))->text(), QStringLiteral("+ 0"));
+  EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S11-05-map"))->text(), QStringLiteral("서버 준비 중"));
+  QTest::mouseClick(find<QPushButton>(dlg, QStringLiteral("S11-05-close")), Qt::LeftButton);
+  ASSERT_TRUE(waitFor([&] { return p->findChild<QDialog*>(QStringLiteral("S11-05-dialog")) == nullptr; }));
+  EXPECT_EQ(writes(), 0);
+  EXPECT_EQ(p->selectedRegion(), QStringLiteral("gate"));
+}
+
+// acceptAxis — 미배치 카드의 [제안대로] 를 누르면 제안된 지역으로 바로(카드가 빠지고 수가 준다)
+TEST_F(RegionGroupTest, AcceptSuggestionMovesUnassignedCamera) {
+  cams_["un1"]["suggested_region_id"] = "annex";
+  auto p = page();
+  auto* un = find<DropTree>(p.get(), QStringLiteral("S11-03-list"));
+  QTreeWidgetItem* card = un->findItem(QLatin1Char('c'), "un1");
+  ASSERT_NE(card, nullptr);
+  EXPECT_EQ(card->data(0, kSuggestRole).toString(), QStringLiteral("제안 · 별관동"));
+  EXPECT_TRUE(un->findItem(QLatin1Char('c'), "un2")->data(0, kSuggestRole).toString().isEmpty());
+  const QModelIndex index = un->model()->index(un->indexOfTopLevelItem(card), 0);
+  const QRect button = RowDelegate::suggestButtonRect(un->visualItemRect(card), index);
+  ASSERT_TRUE(button.isValid());
+  ASSERT_TRUE(un->viewport()->rect().contains(button));
+  QTest::mouseClick(un->viewport(), Qt::LeftButton, {}, button.center());
+  ASSERT_TRUE(waitFor([&] { return cams_["un1"]["region_id"] == "annex"; }));
+  EXPECT_EQ(http_.requests("PUT", "/api/v1/cameras/un1").size(), 1);
+  ASSERT_TRUE(settled(p.get()));
+  EXPECT_TRUE(waitFor([&] { return find<QLabel>(p.get(), QStringLiteral("S11-03-count"))->text() == QStringLiteral("1"); }));
+  EXPECT_EQ(un->findItem(QLatin1Char('c'), "un1"), nullptr);
+  EXPECT_EQ(find<DropTree>(p.get(), QStringLiteral("S11-01-tree"))->findItem(QLatin1Char('r'), "annex")->text(1), QStringLiteral("1"));
+}
+
+// 서버 전환 중 — 변경 잠김 · 응답 없음으로 실패한 변경은 전환이 끝나면 한 번 자동으로 다시 보낸다
+TEST_F(RegionGroupTest, SwitchingLocksAndResendsAfterFailover) {
+  auto p = page();
+  http_.close();  // 노드 장애 — 응답 없음
+  p->renameRegion("gate", QStringLiteral("정문2"));
+  ASSERT_TRUE(waitFor([&] { return p->saveFailed() && !p->busy(); }, 15000));
+  EXPECT_TRUE(find<QLabel>(p.get(), QStringLiteral("S11-failed-text"))->text().startsWith(QStringLiteral("서버 응답 없음")));
+  p->setSwitching(true);
+  EXPECT_EQ(saveState(p.get()), QStringLiteral("switching"));
+  EXPECT_TRUE(find<QLabel>(p.get(), QStringLiteral("S11-status"))->text().startsWith(QStringLiteral("⟳ 서버 전환 중")));
+  EXPECT_FALSE(find<QPushButton>(p.get(), QStringLiteral("S11-01-add"))->isEnabled());
+  EXPECT_EQ(p->askDeleteRegion(), nullptr);
+  ASSERT_TRUE(http_.restart());
+  p->setSwitching(false);
+  ASSERT_TRUE(waitFor([&] { return regions_["gate"]["name"] == "정문2"; }));
+  ASSERT_TRUE(settled(p.get()));
+  EXPECT_EQ(saveState(p.get()), QStringLiteral("saved"));
+}
+
+// 마법사 3/5 — 단계 칩 · [이전] · [다음: 녹화 설정]
+TEST_F(RegionGroupTest, WizardStepShowsNavigation) {
+  auto p = page();
+  auto* chip = find<QLabel>(p.get(), QStringLiteral("S11-wizard"));
+  auto* next = find<QPushButton>(p.get(), QStringLiteral("S11-next"));
+  EXPECT_FALSE(chip->isVisible());
+  EXPECT_FALSE(next->isVisible());
+  p->setWizard(true);
+  EXPECT_TRUE(chip->isVisible());
+  EXPECT_EQ(chip->text(), QStringLiteral("카메라 추가 3/5"));
+  EXPECT_TRUE(find<QPushButton>(p.get(), QStringLiteral("S11-prev"))->isVisible());
+  QSignalSpy intents(p.get(), &RegionGroupPage::intentRequested);
+  QTest::mouseClick(next, Qt::LeftButton);
+  ASSERT_EQ(intents.size(), 1);
+  EXPECT_EQ(intents[0][0].toString(), QStringLiteral("settings.open"));
+  EXPECT_EQ(intents[0][1].toMap().value(QStringLiteral("page")).toString(), QStringLiteral("camera"));
+  EXPECT_FALSE(p->wizard());
+}
+
 TEST(RegionGroupInstall, RegistersSettingsPage) {
   test::tempDataDir();
   ui::ThemeManager::instance().setTheme(ui::Theme::Dark);
@@ -468,4 +661,10 @@ TEST(RegionGroupInstall, RegistersSettingsPage) {
   ASSERT_NE(page, nullptr);
   EXPECT_EQ(page->objectName(), QStringLiteral("S11"));
   EXPECT_FALSE(qobject_cast<RegionGroupPage*>(page)->canEditRegions());
+  // 카메라 추가 마법사 3/5 로 열기 → 단계 표시, 설정 목록으로 다시 열면 꺼짐
+  EXPECT_TRUE(host.hasIntent(QStringLiteral("region_group.wizard")));
+  host.invoke(QStringLiteral("region_group.wizard"));
+  EXPECT_TRUE(qobject_cast<RegionGroupPage*>(page)->wizard());
+  host.invoke(QStringLiteral("settings.open"), {{QStringLiteral("page"), QStringLiteral("region_group")}});
+  EXPECT_FALSE(qobject_cast<RegionGroupPage*>(page)->wizard());
 }

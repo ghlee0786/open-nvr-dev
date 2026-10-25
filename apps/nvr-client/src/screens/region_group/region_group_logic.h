@@ -13,17 +13,45 @@ namespace nvr::client::screens::region_group {
 struct Region {
   QString id, parent, name;
   int sort = 0;
+  QString type;      // site · building · floor · zone · room (서버가 주면). 빈 값 = 없음
+  QString map_name;  // 연결된 평면도 파일 이름(E-map). 빈 값 = 없음
 };
 
 struct Camera {
   QString id, name, host, region, probe_state;
+  QString state;             // 연결 상태(streaming · connected · offline …). 빈 값 = 서버가 주지 않음
+  QString suggested_region;  // 카메라가 알린 위치(ONVIF Scopes location)로 서버가 고른 지역. 빈 값 = 제안 없음
 };
 
 struct Group {
   QString id, name;
   int sort = 0;
   QStringList members;
+  QString description;  // "정문 감시" 같은 짧은 설명
 };
+
+// 서버가 이 필드를 다루는가 — 지역 JSON 에 키가 하나라도 있으면(값이 null 이어도) 지원으로 본다
+bool regionsHaveField(const nlohmann::json& j, const char* key);
+
+// 지역 유형 — 서버 값(site …) ↔ 화면 글자(사이트 …) ↔ 배지 글자색 토큰
+QStringList regionTypeCodes();                // site building floor zone room
+QString regionTypeLabel(const QString& code);  // 모르는 값은 그대로(한국어로 온 값 포함)
+QString regionTypeCode(const QString& label);  // 화면 글자 → 서버 값
+QString regionTypeTone(const QString& label);  // 사이트 pu · 건물 ac · 층 okt · 구역 evt · 호실 tx2 · 카메라 tx3
+
+// 연결 상태가 정상인가(영상을 받는 중)
+bool cameraOnline(const QString& state);
+
+// 옮기기 전 볼 수 있는 사람 변화 — GET /cameras/{id}/access-preview?region_id= · GET /regions/{id}/access-preview
+struct AccessPreview {
+  struct Person {
+    QString user, detail;  // detail = "관제요원 · 본관동 규칙"
+  };
+  QList<Person> lose, gain;
+  int same = -1;  // 그대로 보는 사람 수(-1 = 모름)
+  QString same_note;
+};
+AccessPreview accessPreviewFromJson(const nlohmann::json& j);
 
 QList<Region> regionsFromJson(const nlohmann::json& j);
 QList<Camera> camerasFromJson(const nlohmann::json& j);

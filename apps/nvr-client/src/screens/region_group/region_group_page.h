@@ -1,11 +1,16 @@
 #pragma once
-// 지역 · 그룹 — 설정 작업 공간의 페이지 "region_group"(objectName S11).
-//   머리줄: 지역 · 그룹 · 저장 상태(✓ 저장됨 · 저장 중 · ✕ 저장 안 됨 · 읽기 전용) · ?
-//   저장 실패 띠: 무엇 → 어디 · 원인 · 시각 + [다시 시도] [변경 버리기]
-//   지역 트리(끌어 옮기기 · 순서 · [+ 하위 지역]) | 그룹(끌어 배정 · 순서 · [+ 그룹] · [카메라 배정…]) | 미배치 카메라 | 지역 상세
-//   (이름 · 카메라 수 · 권한 규칙 · 이 지역의 카메라 [다른 지역으로]) · [지역 삭제](위험 확인 — 안에 있는 것을 상위로 옮기고 삭제).
+// 지역 · 그룹 — 설정 작업 공간의 페이지 "region_group"(objectName S11). 캔버스 docs/designs/wireframes/RegionGroup.dc.html.
+//   머리줄: 지역 · 그룹 · ? · (마법사면 "카메라 추가 3/5") · 저장 상태(✓ 저장됨 · ⟳ 저장 중 · ✕ 저장 안 됨 · ⟳ 서버 전환 중 ·
+//           읽기 전용) · (마법사면 [이전] [다음: 녹화 설정])
+//   저장 실패 띠: ✕ 저장 실패 · 무엇 → 어디 · 원인 · 시각 · ? + [다시 시도] [변경 버리기]
+//   지역 트리([유형] 이름 · 하위 포함 카메라 수 · 끌어 옮기기 · [+ 하위 지역]) | 그룹(이름 · 설명 · 끌어 배정 · [+ 그룹])
+//   | 미배치 카드(IP · 조사 실패 · 제안 칩 + [제안대로]) | 지역 상세([유형] 이름 · 경로 · [지역 삭제] · 이름 · 유형 · 카메라 수 ·
+//   평면도 · 권한 규칙 · 이 지역의 카메라 [다른 지역으로])
+//   카메라 이동 확인 창(− 볼 수 없게 됨 · + 새로 볼 수 있음 · = 그대로) · 지역 삭제 확인 창(안에 있는 것 · 옮길 곳 · 권한 규칙 ·
+//   볼 수 있는 사람 · 평면도 · "되돌릴 수 없음" 체크 → [옮기고 삭제]).
 // 바꾼 것은 곧바로 서버에 보낸다(요청 여러 개면 차례로). 실패하면 남은 요청을 들고 띠를 보이고, 충돌(409)이면 최신을 다시 받는다.
-// 서버에 없는 것(지역 유형 · 평면도 · 옮기기 전 볼 수 있는 사람 계산)은 "서버 준비 중" 으로 보인다.
+// 서버 전환 중에는 변경을 잠그고, 응답 없음으로 실패한 변경은 전환이 끝나면 한 번 자동으로 다시 보낸다.
+// 서버가 아직 주지 않는 것(지역 type · map_name 필드, access-preview)은 "서버 준비 중" 으로 보인다.
 #include <functional>
 
 #include <QDateTime>
@@ -49,6 +54,7 @@ class RegionGroupPage : public QWidget {
   };
 
   explicit RegionGroupPage(Deps deps, QWidget* parent = nullptr);
+  ~RegionGroupPage() override;
 
   // 지역 · 그룹 · 카메라 · 역할을 다시 받는다(고른 지역 · 그룹은 그대로)
   void reload();
@@ -72,7 +78,17 @@ class RegionGroupPage : public QWidget {
   void moveRegion(const QString& id, const QString& new_parent, const QString& before);
   // 카메라를 다른 지역으로(빈 값 = 미배치) — 확인 창. target 이 비고 pick 이면 고른 지역을 처음 값으로.
   QDialog* askMoveCamera(const QString& camera, const QString& target);
-  ui::kit::DangerConfirm* askDeleteRegion();
+  // 지역 삭제 확인 창(S11-05) — "되돌릴 수 없음을 확인했습니다" 를 체크해야 [옮기고 삭제] 가 켜진다
+  QDialog* askDeleteRegion();
+  void setRegionType(const QString& id, const QString& code);
+  // 미배치 카메라를 제안된 지역으로(미배치 → 지역은 볼 수 있는 사람이 늘기만 해 확인 없이 보낸다)
+  void acceptSuggestion(const QString& camera);
+  // 카메라 추가 마법사 3/5 단계로 열렸는가 — 머리줄에 단계 칩 · [이전] · [다음: 녹화 설정]
+  void setWizard(bool on);
+  bool wizard() const { return wizard_; }
+  // 서버 전환 중(세션 Reconnecting) — 변경을 잠그고, 끝나면 응답 없음으로 실패한 변경을 한 번 다시 보낸다
+  void setSwitching(bool on);
+  bool switching() const { return switching_; }
   void addGroup();
   void renameGroup(const QString& id, const QString& name);
   void moveGroup(const QString& id, const QString& before);
@@ -114,6 +130,11 @@ class RegionGroupPage : public QWidget {
   const Camera* camera(const QString& id) const;
   const Group* group(const QString& id) const;
   QString regionLabel(const QString& id) const;  // "본관동 › 정문" · 빈 값 = "미배치"
+  QString shortPath(const QString& id) const;    // 마지막 두 단계("정문 › 101호") · 빈 값 = "미배치"
+  // access-preview 를 받는다. guard 가 사라졌으면 부르지 않는다. 서버에 없으면(404 · 405 · 501) Pending.
+  enum class PreviewState { Ready, Pending, Failed };
+  void fetchPreview(const QString& path, QObject* guard,
+                    std::function<void(PreviewState, const AccessPreview&, const QString& reason)> done);
   QString cameraName(const QString& id) const;
 
   Deps deps_;
@@ -130,6 +151,12 @@ class RegionGroupPage : public QWidget {
   int waiting_ = 0;
   bool loaded_ = false;
   bool filling_ = false;  // 트리 · 칸을 채우는 중 — 바뀜 신호를 사용자 편집으로 보지 않는다
+  bool types_supported_ = false;  // 지역 JSON 에 type 이 있다
+  bool maps_supported_ = false;   // 지역 JSON 에 map_name 이 있다
+  bool wizard_ = false;
+  bool switching_ = false;
+  bool auto_retried_ = false;  // 전환 뒤 자동 다시 보내기는 실패 1건에 한 번
+  int fail_status_ = -1;       // 실패한 요청의 HTTP 상태(0 = 응답 없음)
   net::ApiResult load_regions_, load_cameras_, load_groups_, load_roles_;
   // 보내는 중 · 실패해 남은 요청
   bool busy_ = false;
@@ -141,6 +168,11 @@ class RegionGroupPage : public QWidget {
   QString select_after_region_, select_after_group_;
 
   QLabel* status_ = nullptr;
+  QLabel* wizard_chip_ = nullptr;
+  QPushButton* prev_ = nullptr;
+  QPushButton* next_ = nullptr;
+  QLabel* detail_type_ = nullptr;
+  QLabel* map_ = nullptr;
   QFrame* fail_band_ = nullptr;
   QLabel* fail_what_ = nullptr;
   QLabel* fail_text_ = nullptr;

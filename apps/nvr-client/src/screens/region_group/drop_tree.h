@@ -5,12 +5,42 @@
 #include <functional>
 
 #include <QString>
+#include <QStyledItemDelegate>
 #include <QTreeWidget>
 
 namespace nvr::client::screens::region_group {
 
 constexpr int kKindRole = Qt::UserRole + 1;
 constexpr int kIdRole = Qt::UserRole + 2;
+// 행 그리기(RowDelegate) — 캔버스처럼 [유형 배지] 이름 · 덧붙임
+constexpr int kBadgeRole = Qt::UserRole + 3;      // 배지 글자(사이트 · 건물 · … · 카메라). 비면 배지 없음
+constexpr int kBadgeToneRole = Qt::UserRole + 4;  // 배지 글자색 토큰(pu · ac · okt · evt · tx2 · tx3)
+constexpr int kMetaRole = Qt::UserRole + 5;       // 이름 뒤 흐린 덧붙임("· 정문 감시" · "· 정문 › 101호")
+constexpr int kMetaToneRole = Qt::UserRole + 6;   // 덧붙임 글자색 토큰(기본 tx3)
+// 카드 모양(미배치 목록): 이름 + 아랫줄 + (제안 칩 + [제안대로])
+constexpr int kCardRole = Qt::UserRole + 7;
+constexpr int kSubRole = Qt::UserRole + 8;       // 아랫줄 글자(IP · "✕ 조사 실패 · 배치만")
+constexpr int kSubToneRole = Qt::UserRole + 9;   // 아랫줄 글자색 토큰(기본 tx3)
+constexpr int kSubMonoRole = Qt::UserRole + 10;  // 아랫줄을 고정폭으로(IP)
+constexpr int kSuggestRole = Qt::UserRole + 11;  // 제안 칩 글자("제안 · 외곽 › 후문"). 있으면 [제안대로] 를 그린다
+
+// 행 · 카드를 그리고 카드 안 [제안대로] 누름을 알린다
+class RowDelegate : public QStyledItemDelegate {
+  Q_OBJECT
+ public:
+  using QStyledItemDelegate::QStyledItemDelegate;
+  void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override;
+  QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override;
+  // 카드 안 [제안대로] 자리(뷰포트 좌표). 제안이 없으면 빈 사각형.
+  static QRect suggestButtonRect(const QRect& item_rect, const QModelIndex& index);
+
+ signals:
+  void suggestClicked(const QModelIndex& index);
+
+ protected:
+  bool editorEvent(QEvent* event, QAbstractItemModel* model, const QStyleOptionViewItem& option,
+                   const QModelIndex& index) override;
+};
 
 class DropTree : public QTreeWidget {
   Q_OBJECT
@@ -35,8 +65,16 @@ class DropTree : public QTreeWidget {
   bool dropAt(const Drag& d, const QPoint& pos);
 
   static const char* mimeType();
+  // 카드 모양 목록(한 열 · 들여쓰기 없음 · 행 대신 카드)
+  void setCardMode(bool on);
+  // 고른 행 왼쪽에 2px 강조 막대(캔버스의 inset 2px --ac)
+  void setSelectionBar(bool on) { selection_bar_ = on; }
+
+ signals:
+  void suggestClicked(QTreeWidgetItem* item);
 
  protected:
+  void drawRow(QPainter* painter, const QStyleOptionViewItem& options, const QModelIndex& index) const override;
   QStringList mimeTypes() const override;
   QMimeData* mimeData(const QList<QTreeWidgetItem*>& items) const override;
   Qt::DropActions supportedDropActions() const override;
@@ -55,6 +93,7 @@ class DropTree : public QTreeWidget {
   QTreeWidgetItem* hint_item_ = nullptr;
   Where hint_where_ = Where::On;
   bool hint_ = false;
+  bool selection_bar_ = false;
 };
 
 }  // namespace nvr::client::screens::region_group

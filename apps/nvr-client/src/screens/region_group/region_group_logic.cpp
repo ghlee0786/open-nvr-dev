@@ -24,11 +24,80 @@ QString regionPath(const QString& id) { return QStringLiteral("/api/v1/regions/"
 
 }  // namespace
 
+bool regionsHaveField(const json& j, const char* key) {
+  if (!j.is_array()) return false;
+  return std::any_of(j.begin(), j.end(), [key](const json& r) { return r.is_object() && r.contains(key); });
+}
+
+namespace {
+struct TypeRow {
+  const char* code;
+  const char* label;
+  const char* tone;
+};
+const TypeRow kTypes[] = {{"site", "사이트", "pu"}, {"building", "건물", "ac"}, {"floor", "층", "okt"},
+                          {"zone", "구역", "evt"},  {"room", "호실", "tx2"}};
+}  // namespace
+
+QStringList regionTypeCodes() {
+  QStringList out;
+  for (const TypeRow& t : kTypes) out << QString::fromLatin1(t.code);
+  return out;
+}
+
+QString regionTypeLabel(const QString& code) {
+  for (const TypeRow& t : kTypes)
+    if (code == QLatin1String(t.code)) return QString::fromUtf8(t.label);
+  return code;
+}
+
+QString regionTypeCode(const QString& label) {
+  for (const TypeRow& t : kTypes)
+    if (label == QString::fromUtf8(t.label) || label == QLatin1String(t.code)) return QString::fromLatin1(t.code);
+  return label;
+}
+
+QString regionTypeTone(const QString& label) {
+  for (const TypeRow& t : kTypes)
+    if (label == QString::fromUtf8(t.label) || label == QLatin1String(t.code)) return QString::fromLatin1(t.tone);
+  return QStringLiteral("tx3");  // 카메라 · 모르는 유형
+}
+
+bool cameraOnline(const QString& state) {
+  return state == QLatin1String("streaming") || state == QLatin1String("connected") || state == QLatin1String("online") ||
+         state == QLatin1String("recording");
+}
+
+AccessPreview accessPreviewFromJson(const json& j) {
+  AccessPreview out;
+  if (!j.is_object()) return out;
+  auto people = [](const json& a) {
+    QList<AccessPreview::Person> list;
+    if (!a.is_array()) return list;
+    for (const json& p : a) {
+      if (p.is_string()) {
+        list << AccessPreview::Person{qs(p.get<std::string>()), {}};
+        continue;
+      }
+      QStringList detail;
+      for (const char* k : {"role", "rule"})
+        if (!jstr(p, k).isEmpty()) detail << jstr(p, k);
+      list << AccessPreview::Person{jstr(p, "user"), detail.join(QStringLiteral(" · "))};
+    }
+    return list;
+  };
+  out.lose = people(j.value("lose", json()));
+  out.gain = people(j.value("gain", json()));
+  out.same = j.contains("same") && j["same"].is_number() ? j["same"].get<int>() : -1;
+  out.same_note = jstr(j, "same_note");
+  return out;
+}
+
 QList<Region> regionsFromJson(const json& j) {
   QList<Region> out;
   if (!j.is_array()) return out;
   for (const json& r : j) {
-    Region x{jstr(r, "id"), jstr(r, "parent_id"), jstr(r, "name"), jint(r, "sort")};
+    Region x{jstr(r, "id"), jstr(r, "parent_id"), jstr(r, "name"), jint(r, "sort"), jstr(r, "type"), jstr(r, "map_name")};
     if (!x.id.isEmpty()) out << x;
   }
   return out;
@@ -38,7 +107,8 @@ QList<Camera> camerasFromJson(const json& j) {
   QList<Camera> out;
   if (!j.is_array()) return out;
   for (const json& c : j) {
-    Camera x{jstr(c, "id"), jstr(c, "name"), jstr(c, "host"), jstr(c, "region_id"), jstr(c, "probe_state")};
+    Camera x{jstr(c, "id"), jstr(c, "name"), jstr(c, "host"), jstr(c, "region_id"), jstr(c, "probe_state"), jstr(c, "state"),
+             jstr(c, "suggested_region_id")};
     if (x.id.isEmpty()) continue;
     if (x.name.isEmpty()) x.name = x.id;
     out << x;
@@ -50,7 +120,7 @@ QList<Group> groupsFromJson(const json& j) {
   QList<Group> out;
   if (!j.is_array()) return out;
   for (const json& g : j) {
-    Group x{jstr(g, "id"), jstr(g, "name"), jint(g, "sort"), {}};
+    Group x{jstr(g, "id"), jstr(g, "name"), jint(g, "sort"), {}, jstr(g, "description")};
     if (x.id.isEmpty()) continue;
     if (g.contains("members") && g["members"].is_array())
       for (const json& m : g["members"])
