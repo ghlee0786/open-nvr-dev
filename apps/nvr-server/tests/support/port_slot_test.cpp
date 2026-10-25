@@ -223,6 +223,20 @@ TEST(PortAllocator, SkipsPortsInUse) {
   EXPECT_EQ(alloc.take(5), next + 3);
 }
 
+// 다른 프로그램이 0.0.0.0:P 로 듣는 포트도 건너뛴다 — Windows 는 그때도 127.0.0.1:P bind 를 허락하지만 그 포트로 연결하면
+// 그 프로그램에 닿는다('죽은 포트' 로 받은 포트가 살아 있었다).
+TEST(PortAllocator, SkipsPortsWithWildcardListener) {
+  TempDir locks;
+  PortAllocator alloc(locks.path(), kSlotCount - 1);
+  uint16_t first = alloc.take();
+  asio::io_context io;
+  asio::ip::tcp::acceptor any(io);
+  any.open(asio::ip::tcp::v4());
+  // listen 은 하지 않는다 — 0.0.0.0 에서 들으면 방화벽 확인 창이 뜰 수 있다. bind 만으로 같은 충돌이 난다.
+  any.bind({asio::ip::address_v4::any(), static_cast<uint16_t>(first + 1)});
+  EXPECT_EQ(alloc.take(), first + 2);
+}
+
 TEST(PortAllocator, ThreadSafe) {
   TempDir locks;
   PortAllocator alloc(locks.path(), kSlotCount - 1);

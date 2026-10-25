@@ -9,3 +9,5 @@ nvr_server_test(nvr_server_integration_test
   DEPS nvrcore httplib::httplib asio::asio unofficial::sqlite3::sqlite3)
 target_compile_definitions(nvr_server_integration_test PRIVATE NVR_SERVER_EXE="$<TARGET_FILE:nvr-server>")
 add_dependencies(nvr_server_integration_test nvr-server)
+# 네트워크 시험 묶음(라벨 net) — scripts/check-parallel.ps1 이 슬롯 여러 개로 동시에 돌려 포트 격리를 증명한다.
+set_property(DIRECTORY PROPERTY LABELS net)

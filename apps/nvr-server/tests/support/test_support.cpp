@@ -308,8 +308,8 @@ std::string TestCamera::subUrl() const { return "rtsp://127.0.0.1:" + std::to_st
 
 bool TestCamera::startServer() {
   // 설치된 mediamtx(v1.21) 기본 yml 의 키만 쓴다. 다른 시험 · 다른 mediamtx 와 부딪치지 않게
-  // RTSP(TCP 전용 — RTP/RTCP UDP 포트를 열지 않는다)만 할당 포트로 켜고 나머지 서버는 모두 끈다.
-  // 쓰지 않는 rtpAddress · rtcpAddress 도 기본값(:8000 · :8001)으로 두지 않고 슬롯 블록 포트로 적는다.
+  // RTSP(기본 TCP 전용 — RTP/RTCP UDP 포트를 열지 않는다. opts_.udp 면 UDP 도)만 할당 포트로 켜고 나머지 서버는 모두 끈다.
+  // rtpAddress · rtcpAddress 는 기본값(:8000 · :8001)으로 두지 않고 슬롯 블록 포트 짝으로 적는다.
   std::ostringstream y;
   y << "logLevel: info\n"
        "logDestinations: [stdout]\n"
@@ -323,7 +323,9 @@ bool TestCamera::startServer() {
        "srt: false\n"
        "moq: false\n"
        "rtsp: true\n"
-       "rtspTransports: [tcp]\n"
+       "rtspTransports: "
+    << (opts_.udp ? "[udp, tcp]" : "[tcp]")
+    << "\n"
        "rtspEncryption: \"no\"\n"
        "rtspAddress: 127.0.0.1:"
     << port_ << "\nrtpAddress: 127.0.0.1:" << rtp_port_ << "\nrtcpAddress: 127.0.0.1:" << rtp_port_ + 1

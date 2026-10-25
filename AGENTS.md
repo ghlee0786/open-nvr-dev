@@ -54,8 +54,8 @@ effort: "medium"
 verify_model: "claude-opus-5-5"
 verify_effort: "high"
 factory_verify: true
-# 검사는 한 번에 하나씩 — 포트 격리(검사마다 겹치지 않는 포트 범위 · 멀티캐스트 격리)가 들어가기 전까지. 들어가면 false 로 바꿔 동시 실행한다.
-serial_checks: true
+# 검사 동시 실행 — 포트 격리(포트 슬롯 · 시험 포트 블록 · 멀티캐스트 끔)와 병렬 ctest 가 들어갔다(증명: scripts/check-parallel.ps1 3회차 · check.ps1 3회 연속 실패 0, 2026-10-26).
+serial_checks: false
 ```
 
 ## 프로젝트 규칙 (NVR)

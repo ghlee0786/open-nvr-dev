@@ -40,4 +40,7 @@ export QT_QPA_PLATFORM=offscreen
 cmake -S . -B "$build_dir" -G Ninja "-DCMAKE_BUILD_TYPE=$config" "-DNVR_DEPS=$deps"
 # -k 0: 첫 오류에서 멈추지 않고 실패한 대상을 모두 보인다(실패는 그대로 실패)
 cmake --build "$build_dir" --config "$config" --parallel -- -k 0
-ctest --test-dir "$build_dir" -C "$config" --output-on-failure --timeout 300 "${labels[@]}"
+# 시험은 포트 블록 잠금으로 격리되어 동시에 돈다(계약 8). 성능 · 시간 측정 · PC 전역 자원 시험은 RUN_SERIAL 이라 혼자 돈다.
+# 동시 시험 수는 NVR_CTEST_JOBS(기본 논리 CPU 의 절반, 최소 2) — check.ps1 과 같다.
+ctest_jobs=${NVR_CTEST_JOBS:-$(( $(nproc) / 2 > 2 ? $(nproc) / 2 : 2 ))}
+ctest --test-dir "$build_dir" -C "$config" --output-on-failure --timeout 300 -j "$ctest_jobs" "${labels[@]}"

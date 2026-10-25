@@ -101,8 +101,13 @@ if(NVR_BUILD_TESTS)
     set(target nvr_client_${name}_test)
     add_executable(${target} ${_test_sources} ${NVR_CLIENT_DIR}/tests/support/qt_gtest_main.cpp)
     target_link_libraries(${target} PRIVATE nvrcli_test_support)
+    # 종단 시험(e2e · e2e_driver)은 네트워크 시험 묶음(라벨 net) — scripts/check-parallel.ps1
+    set(_labels)
+    if(name MATCHES "^e2e")
+      set(_labels LABELS net)
+    endif()
     gtest_discover_tests(${target} DISCOVERY_MODE PRE_TEST
-      PROPERTIES TIMEOUT 300 ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+      PROPERTIES TIMEOUT 300 ENVIRONMENT QT_QPA_PLATFORM=offscreen ${_labels})
   endforeach()
   # TLS 시험(tests/net/tls_test.cpp)은 시험 인증서를 libs/nvrtls 의 시험용 PKI 로 실행 때 만든다 — 개인 키를 저장소에 두지 않는다.
   if(TARGET nvr_client_net_test)

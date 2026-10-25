@@ -126,7 +126,8 @@ class RegionGroupTest : public ::testing::Test {
     p->resize(1440, 860);
     p->show();
     auto* state = p->findChild<ui::kit::ScreenState*>(QStringLiteral("S11-state"));
-    EXPECT_TRUE(waitFor([&] { return state->state() != SState::Loading; }));
+    // 첫 불러오기는 가짜 REST 왕복 세 번 — 병렬 ctest · 동시 검사 부하에서 5초(waitFor 기본)를 넘을 수 있다
+    EXPECT_TRUE(test::waitUntil([&] { return state->state() != SState::Loading; }, 15000));
     return p;
   }
 

@@ -57,10 +57,19 @@ fs::path blockLockPath(const fs::path& lock_dir, int slot, int block) {
 }
 
 // SO_REUSEADDR 없이 bind 해 본다(acceptor 생성자는 reuse_address 를 켜므로 open · bind 를 따로 부른다).
+// TCP 는 0.0.0.0 으로도 본다 — Windows 는 다른 프로그램이 0.0.0.0:P 로 듣고 있어도 127.0.0.1:P bind 를 허락하고,
+// 그 포트로 연결하면 그 프로그램에 닿는다(슬롯 범위 안에서 듣는 상주 프로그램 때문에 '죽은 포트' 시험이 연결에 성공했다).
+// 와일드카드 bind 는 127.0.0.1:P 를 쥔 소켓과도 부딪치므로 이것 하나로 둘 다 걸러지지만, 계약(127.0.0.1 TCP · UDP)도 그대로 본다.
 bool bindable(uint16_t port) {
   static asio::io_context io;
   const auto addr = asio::ip::make_address_v4("127.0.0.1");
   std::error_code ec;
+  {
+    asio::ip::tcp::acceptor any(io);
+    any.open(asio::ip::tcp::v4(), ec);
+    if (!ec) any.bind({asio::ip::address_v4::any(), port}, ec);
+    if (ec) return false;
+  }
   asio::ip::tcp::acceptor tcp(io);
   tcp.open(asio::ip::tcp::v4(), ec);
   if (!ec) tcp.bind({addr, port}, ec);
