@@ -1,0 +1,34 @@
+{
+  "name": "s1-live-sb8-lock",
+  "description": "SB8 유휴 → 조작 잠금(S1 화면의 반응) — 캔버스 핸들러 openUnlock · doUnlock 과 상태 보기 '조작 잠금': session.controlLock {on:true} → 덮개 S1-18 · 라이브 도구줄 · 탭 바 · PTZ 막힘(흐림) · 이벤트 [확인] 자리 '잠김' · 영상은 그대로 → 비밀번호로 해제 → 모두 다시 켜짐",
+  "steps": [
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "cmd": "wait", "objectName": "livePage", "timeout_ms": 10000 },
+    { "cmd": "state", "objectName": "S1-toolbar", "expect": { "enabled": true } },
+
+    { "note": "잠금", "cmd": "invoke", "intent": "session.controlLock", "args": { "on": true }, "expect": { "known": true } },
+    { "cmd": "wait", "objectName": "S1-18", "timeout_ms": 10000 },
+    { "cmd": "wait", "objectName": "S1-toolbar", "property": "enabled", "value": false, "timeout_ms": 5000 },
+    { "cmd": "state", "objectName": "liveTabs", "expect": { "enabled": false } },
+    { "cmd": "state", "objectName": "S1-15", "expect": { "enabled": false } },
+    { "note": "영상 · 이벤트는 그대로 보인다", "cmd": "state", "objectName": "S1-14", "expect": { "visible": true } },
+    { "cmd": "state", "objectName": "S1-10-0-0", "expect": { "visible": true } },
+    { "pause": 1500, "cmd": "grab", "window": true, "path": "lock.png" },
+
+    { "note": "doUnlock — 비밀번호", "cmd": "type", "objectName": "S1-18-password", "text": "${password}" },
+    { "cmd": "key", "objectName": "S1-18-password", "seq": "Return" },
+    { "cmd": "wait", "objectName": "S1-18", "property": "visible", "value": false, "timeout_ms": 30000 },
+    { "cmd": "wait", "objectName": "S1-toolbar", "property": "enabled", "value": true, "timeout_ms": 5000 },
+    { "cmd": "state", "objectName": "liveTabs", "expect": { "enabled": true } },
+    { "cmd": "state", "objectName": "S1-15", "expect": { "enabled": true } },
+    { "pause": 1500, "cmd": "grab", "window": true, "path": "window.png" }
+  ],
+  "compare": [
+    { "board": "S1", "image": "lock.png" },
+    { "board": "S1", "image": "window.png" }
+  ]
+}

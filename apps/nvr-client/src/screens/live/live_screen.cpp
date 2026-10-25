@@ -18,6 +18,7 @@
 #include "monitors/window_manager.h"
 #include "net/rest_client.h"
 #include "net/session_manager.h"
+#include "screens/live/alarm_memo.h"
 #include "screens/live/event_panel.h"
 #include "screens/live/failover_banner.h"
 #include "screens/live/live_page.h"
@@ -50,8 +51,22 @@ QToolBar* topBar(ui::MainWindow* window, const QString& id, QWidget* content) {
   bar->setContextMenuPolicy(Qt::PreventContextMenu);
   ui::kit::setThemedStyle(bar, QStringLiteral("QToolBar { border: none; padding: 0; spacing: 0; background: {{tb}}; }"));
   bar->addWidget(content);
+  bar->setContentsMargins(0, 0, 0, 0);  // 캔버스: 배너 · 도구줄이 창 폭 끝까지 붙는다(도구줄 기본 여백 없이)
+  if (bar->layout()) {
+    bar->layout()->setContentsMargins(0, 0, 0, 0);
+    bar->layout()->setSpacing(0);
+  }
   window->addToolBar(Qt::TopToolBarArea, bar);
   return bar;
+}
+
+// 지금 붙은 노드가 아닌 첫 노드(이중화의 상대) — 이름 · 역할
+std::pair<QString, QString> peerOf(net::SessionManager* s) {
+  if (!s) return {};
+  const QString active = s->activeNodeId();
+  for (const auto& node : s->nodes())
+    if (qs(node.id) != active && !node.id.empty()) return {qs(node.id), qs(node.role)};
+  return {};
 }
 
 // 타일 쪽(GridView)의 전환 표시(setFailover)는 다른 작업이 병렬로 넣고 있다. 그 함수가 있는 판 · 없는 판 어느 쪽과
@@ -69,12 +84,17 @@ LiveScreen::LiveScreen(const ScreenContext& ctx, LivePage* page, QObject* parent
       events_(new EventPanel(ctx.rest)), ptz_(new PtzPanel(ctx.rest)), timeline_(new LiveTimeline(ctx.rest, ctx.model)),
       status_(new LiveStatusBar), rotation_(new TabRotation(ctx.model, this)) {
   // 위쪽: 서버 전환 배너(모든 작업 공간) → 줄바꿈 → 라이브 도구줄(라이브일 때만). 도크 위를 가로질러 캔버스처럼 창 폭 전체.
+  banner_->setAutoHide(false);
+  banner_->show();
   banner_bar_ = topBar(ctx_.window, QStringLiteral("S1-17-bar"), banner_);
   ctx_.window->addToolBarBreak(Qt::TopToolBarArea);
   controls_bar_ = topBar(ctx_.window, QStringLiteral("S1-toolbar-bar"), toolbar_);
   banner_bar_->setVisible(false);
   connect(banner_, &FailoverBanner::stateChanged, this, [this](const QString& s) {
     banner_bar_->setVisible(!s.isEmpty());
+    status_->setFailover(s, banner_->target());  // S1-16 노드 표기도 함께(캔버스 nodeTx)
+    setGridFailover(page_->activeGrid(), s == QLatin1String("switching"));  // T12 — 정지 화면 · REC 자리 "확인 중"
+    if (memo_) memo_->setSwitching(s == QLatin1String("switching"));
     refreshTabStatus();
   });
 
@@ -110,6 +130,7 @@ LiveScreen::LiveScreen(const ScreenContext& ctx, LivePage* page, QObject* parent
   });
   connect(page_, &LivePage::gridChanged, this, [this](gridview::GridView* g) {
     setGridFailover(g, banner_->switching());
+    if (g) g->setTileLocked(locked_);
   });
   connect(page_, &LivePage::selectedCameraChanged, this,
           [this](const QString& camera) { ptz_->setCamera(camera, cameraName(camera)); });
@@ -131,13 +152,7 @@ LiveScreen::LiveScreen(const ScreenContext& ctx, LivePage* page, QObject* parent
     ctx_.host->invoke(QStringLiteral("playback.open"),
                       {{QStringLiteral("cameras"), QStringList{camera}}, {QStringLiteral("at_us"), at}});
   });
-  connect(events_, &EventPanel::alarmResolveRequested, this, [this](const LiveEvent& ev) {
-    ctx_.host->invoke(QStringLiteral("alarm.resolve"), {{QStringLiteral("alarm"), ev.alarm},
-                                                       {QStringLiteral("event"), ev.id},
-                                                       {QStringLiteral("camera"), ev.camera},
-                                                       {QStringLiteral("type"), ev.type},
-                                                       {QStringLiteral("at_us"), ev.at_us}});
-  });
+  connect(events_, &EventPanel::alarmResolveRequested, this, &LiveScreen::openMemo);
   connect(events_, &EventPanel::criticalPendingChanged, rotation_, &TabRotation::setAlarmPending);
   connect(events_, &EventPanel::notice, ctx_.window, [this](const QString& t) { ctx_.window->showNotice(t); });
   connect(ptz_, &PtzPanel::notice, ctx_.window, [this](const QString& t) { ctx_.window->showNotice(t); });
@@ -153,7 +168,6 @@ LiveScreen::LiveScreen(const ScreenContext& ctx, LivePage* page, QObject* parent
 
   // 상태 표시줄 — 기본 항목(저장 대기 · 노드 · 연결) 왼쪽에, 알림 글자 자리를 남긴 채
   ctx_.window->statusBar()->insertPermanentWidget(0, status_);
-  connect(status_, &LiveStatusBar::healthRequested, this, [this] { ctx_.host->invoke(QStringLiteral("system.health")); });
   health_timer_.setInterval(kHealthMs);
   connect(&health_timer_, &QTimer::timeout, this, &LiveScreen::pollHealth);
   health_timer_.start();
@@ -185,6 +199,22 @@ LiveScreen::LiveScreen(const ScreenContext& ctx, LivePage* page, QObject* parent
     // 보기 메뉴에는 아직 넣지 않는다 — 조립 시험이 화면 모듈의 메뉴 항목이 없다고 가정한다(DECISIONS 14). 키 · 명령 팔레트로 연다.
   }
 
+  // 조작 잠금 — login 모듈이 먼저 설치된다(installAll 순서와 상관없게 이름으로 찾는다. 없으면 잠금 반응 없음)
+  if (QObject* lock = ctx_.host->findChild<QObject*>(QStringLiteral("lockManager")))
+    if (lock->metaObject()->indexOfSignal("lockChanged(nvr::client::screens::login::LockManager::Kind)") >= 0)
+      connect(lock, SIGNAL(lockChanged(nvr::client::screens::login::LockManager::Kind)), this, SLOT(onLockChanged()));
+
+  // 알람 조치 메모 창을 바로 연다(명령 팔레트 · E2E) — {alarm, event, camera, type?, at_us?}
+  ctx_.host->registerIntent(QStringLiteral("live.alarmMemo"), [this](const QVariantMap& args) {
+    LiveEvent ev;
+    ev.alarm = args.value(QStringLiteral("alarm")).toString();
+    ev.id = args.value(QStringLiteral("event")).toString();
+    ev.camera = args.value(QStringLiteral("camera")).toString();
+    ev.type = args.value(QStringLiteral("type")).toString();
+    ev.at_us = args.value(QStringLiteral("at_us")).toLongLong();
+    if (ev.at_us <= 0) ev.at_us = QDateTime::currentMSecsSinceEpoch() * 1000;
+    if (!ev.alarm.isEmpty() && !ev.id.isEmpty()) openMemo(ev);
+  });
   ctx_.host->registerIntent(QStringLiteral("live.focusCamera"), [this](const QVariantMap& args) {
     focusCamera(args.value(QStringLiteral("camera")).toString());
   });
@@ -220,6 +250,46 @@ ui::kit::Toast* LiveScreen::lastUndo() const { return undo_ && !undo_->isDismiss
 QString LiveScreen::cameraName(const QString& camera) const {
   auto it = names_.find(camera);
   return it != names_.end() && !it->second.isEmpty() ? it->second : camera;
+}
+
+void LiveScreen::openMemo(const LiveEvent& ev) {
+  if (locked_) return;
+  if (memo_) memo_->close();
+  memo_ = new AlarmMemoDialog(ctx_.rest, ev, cameraName(ev.camera), ctx_.window);
+  memo_->setAttribute(Qt::WA_DeleteOnClose);
+  memo_->setSwitching(banner_->switching());
+  connect(memo_, &AlarmMemoDialog::recorded, events_, [this](const QString& id) { events_->markAcked(id); });
+  connect(memo_, &AlarmMemoDialog::consoleRequested, this, [this](const LiveEvent& e) {
+    ctx_.host->invoke(QStringLiteral("alarm.resolve"), {{QStringLiteral("alarm"), e.alarm},
+                                                       {QStringLiteral("event"), e.id},
+                                                       {QStringLiteral("camera"), e.camera},
+                                                       {QStringLiteral("type"), e.type},
+                                                       {QStringLiteral("at_us"), e.at_us}});
+  });
+  memo_->open();
+}
+
+void LiveScreen::setControlLocked(bool locked) {
+  if (locked_ == locked) return;
+  locked_ = locked;
+  // 캔버스 dim — 도구줄 · 탭 바 · PTZ 흐림(조작 막음), 이벤트 [확인] → 잠김, 타일은 T13. 영상 · 알람 · 상태는 그대로.
+  toolbar_->setEnabled(!locked);
+  page_->setLocked(locked);
+  ptz_->setEnabled(!locked);
+  events_->setLocked(locked);
+  if (gridview::GridView* g = page_->activeGrid()) g->setTileLocked(locked);
+  if (locked && memo_) memo_->reject();
+}
+
+void LiveScreen::onLockChanged() {
+  // 덮개 "S1-18"(조작 잠금)이 있는 동안 잠금. 화면 잠금(S0-lock)은 화면 전체를 가리므로 따로 반응하지 않는다.
+  QWidget* cover = ctx_.host->overlayParent() ? ctx_.host->overlayParent()->findChild<QWidget*>(QStringLiteral("S1-18"))
+                                              : nullptr;
+  if (cover && cover != lock_cover_) {
+    lock_cover_ = cover;
+    connect(cover, &QObject::destroyed, this, [this] { setControlLocked(false); });
+  }
+  setControlLocked(lock_cover_ != nullptr);
 }
 
 void LiveScreen::trigger(const char* action_id) {
@@ -294,7 +364,7 @@ void LiveScreen::onSessionState() {
   const State s = ctx_.session->state();
   events_->setReceiving(s == State::Online);
   if (s == State::Reconnecting) {
-    banner_->startSwitching();
+    banner_->startSwitching(peerOf(ctx_.session).first);
     setGridFailover(page_->activeGrid(), true);
   }
 }
@@ -330,9 +400,12 @@ void LiveScreen::pollHealth() {
 }
 
 void LiveScreen::refreshStatus() {
-  if (ctx_.session)
+  if (ctx_.session) {
     status_->setNode(!ctx_.session->activeNodeId().isEmpty() ? ctx_.session->activeNodeId()
                                                              : ctx_.session->activeUrl().authority());
+    const auto [peer, role] = peerOf(ctx_.session);
+    status_->setPeer(peer, role);
+  }
   int placed = 0, live = 0, hw = 0, sw = 0;
   if (gridview::GridView* g = page_->activeGrid())
     for (const gridview::TileWidget* t : g->tiles()) {

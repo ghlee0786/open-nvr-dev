@@ -2,8 +2,11 @@
 // 라이브 작업 공간 조립 — 조립이 만든 LivePage 에 도구줄 · 서버 전환 배너(주 창 위쪽) · 아래 타임라인 · 오른쪽 이벤트/PTZ 도크
 // · 상태 표시줄 항목 · 탭 순환 · 탭 닫기 되돌리기 · 의도(live.focusCamera)를 붙인다. 화면 기반(ScreenContext · ScreenHost)만 쓴다.
 //   [편집] → grid.edit {tab} · [검색 · 명령] → palette.open(없으면 명령 팔레트 동작) · 분리 → window.detach.next
-//   이벤트 · 깃발 · 타임라인 → playback.open {cameras, at_us} · 알람 연결 이벤트 [확인] → alarm.resolve
-//   · [시스템 상태] → system.health
+//   이벤트 · 깃발 · 타임라인 → playback.open {cameras, at_us} · 알람 연결 이벤트 [확인] → 알람 조치 메모 창(S1-19,
+//   AlarmMemoDialog) — 그 창의 [알람 콘솔에서 열기] → alarm.resolve
+// 조작 잠금(S1-18 덮개는 login 모듈의 LockManager 가 띄운다): lockChanged 를 받아 덮개 "S1-18" 이 있는 동안 setControlLocked(true)
+//   — 도구줄 · 탭 바 · PTZ 를 막고(흐림), 이벤트 [확인] 은 "잠김", 그리드는 T13(타일 잠금). 영상 · 이벤트 · 상태는 그대로.
+// 서버 전환: 배너(S1-17) 상태를 상태 표시줄 노드 표기(S1-16)와 메모 창에 함께 건넨다.
 // 동작: live.undo(Ctrl+Z, 마지막 되돌리기 토스트) · live.events.toggle(Ctrl+E).
 #include <map>
 
@@ -12,6 +15,7 @@
 #include <QString>
 #include <QTimer>
 
+#include "screens/live/alarm_memo.h"  // QPointer<AlarmMemoDialog> 는 완전한 형이 있어야 한다
 #include "screens/screen_context.h"
 
 class QDockWidget;
@@ -51,6 +55,11 @@ class LiveScreen : public QObject {
   LiveStatusBar* status() const { return status_; }
   TabRotation* rotation() const { return rotation_; }
   QDockWidget* eventsDock() const { return dock_; }
+  // 열린 알람 조치 메모 창(S1-19, 없으면 nullptr)
+  AlarmMemoDialog* memo() const { return memo_; }
+  void openMemo(const LiveEvent& ev);
+  void setControlLocked(bool locked);
+  bool controlLocked() const { return locked_; }
   // 마지막 탭 닫기 토스트(닫혔으면 nullptr)
   ui::kit::Toast* lastUndo() const;
 
@@ -59,6 +68,10 @@ class LiveScreen : public QObject {
   // 그 카메라가 있는 탭(활성 탭 먼저)으로 가서 칸을 고른다. 어느 탭에도 없으면 활성 탭의 첫 빈 칸에 놓는다.
   void focusCamera(const QString& camera);
   QString cameraName(const QString& camera) const;
+
+ private slots:
+  // login 모듈 LockManager::lockChanged(이름으로 잇는다 — 다른 화면 모듈을 include 하지 않는다)
+  void onLockChanged();
 
  private:
   void onTabClosed(const layout::Tab& tab, int index, bool active);
@@ -84,6 +97,9 @@ class LiveScreen : public QObject {
   QToolBar* controls_bar_;
   QDockWidget* dock_ = nullptr;
   QPointer<ui::kit::Toast> undo_;
+  QPointer<AlarmMemoDialog> memo_;
+  QPointer<QWidget> lock_cover_;
+  bool locked_ = false;
   std::map<QString, QString> names_;  // GET /api/v1/cameras id → name
   bool events_open_ = true;
   qint64 saved_us_ = 0;

@@ -125,13 +125,9 @@ EventPanel::EventPanel(net::RestClient* rest, QWidget* parent)
                      "시점 재생으로 이동합니다. 실시간 수신이 끊기면 이 머리글에 '수신 중단 n초'가 뜹니다. 이벤트 스냅샷 "
                      "이미지는 서버가 내려 주면 보입니다(GET /api/v1/events/{id}/snapshot)."),
       head));
-  auto* close = new QToolButton(head);
+  QToolButton* close = ui::kit::iconButton(QStringLiteral("x"), QStringLiteral("이벤트 패널 닫기"), head, ui::kit::IconSize::Small,
+                                           QKeySequence(QStringLiteral("Ctrl+E")));
   close->setObjectName(QStringLiteral("S1-14-close"));
-  close->setText(QStringLiteral("✕"));
-  close->setAutoRaise(true);
-  close->setFixedSize(m::kControlSmall, m::kControlSmall);
-  close->setAccessibleName(QStringLiteral("이벤트 패널 닫기"));
-  close->setToolTip(QStringLiteral("이벤트 패널 닫기 (Ctrl+E)"));
   connect(close, &QToolButton::clicked, this, &EventPanel::closeRequested);
   hbox->addWidget(close);
   box->addWidget(head);
@@ -152,7 +148,7 @@ EventPanel::EventPanel(net::RestClient* rest, QWidget* parent)
 
   ui::kit::setThemedStyle(this, QStringLiteral("#S1-14 { background: {{pn}}; }"
                                                " #S1-14-head { border-bottom: 1px solid {{ln}}; }"
-                                               " #S1-14-unacked { color: {{evt}}; border: 1px solid {{wl}}; border-radius: 9px;"
+                                               " #S1-14-unacked { color: {{evt}}; border: 1px solid {{wl}}; border-radius: {{r-help}};"
                                                "   padding: 1px 8px; }"
                                                " #S1-14-stall { color: {{rect}}; }"
                                                " #S1-14-list, #S1-14-list > QWidget > QWidget { background: {{pn}}; }"
@@ -160,7 +156,7 @@ EventPanel::EventPanel(net::RestClient* rest, QWidget* parent)
                                                " QFrame[eventRow=\"true\"]:hover { background: {{rs}}; }"
                                                " QLabel[role=\"time\"] { color: {{tx2}}; }"
                                                " QLabel[role=\"note\"] { color: {{tx3}}; }"
-                                               " QLabel[role=\"alarm\"] { color: {{rect}}; border: 1px solid {{bl}}; border-radius: 8px;"
+                                               " QLabel[role=\"alarm\"] { color: {{rect}}; border: 1px solid {{bl}}; border-radius: {{r-lg}};"
                                                "   padding: 0 6px; }"));
   connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, this, &EventPanel::rebuild);
 
@@ -233,7 +229,7 @@ bool EventPanel::criticalPending() const {
 
 void EventPanel::acknowledge(const QString& id) {
   auto it = std::find_if(events_.begin(), events_.end(), [&](const LiveEvent& e) { return e.id == id; });
-  if (it == events_.end() || it->acked) return;
+  if (it == events_.end() || it->acked || locked_) return;  // 잠긴 동안에는 확인하지 않는다(S1-18)
   if (!it->alarm.isEmpty()) {
     emit alarmResolveRequested(*it);
     return;
@@ -252,10 +248,21 @@ void EventPanel::acknowledge(const QString& id) {
       }
       return;
     }
-    for (LiveEvent& e : self->events_)
-      if (e.id == id) e.acked = true;
-    self->rebuild();
+    self->markAcked(id);
   });
+}
+
+void EventPanel::markAcked(const QString& id) {
+  acked_here_.insert(id);
+  for (LiveEvent& e : events_)
+    if (e.id == id) e.acked = true;
+  rebuild();
+}
+
+void EventPanel::setLocked(bool locked) {
+  if (locked_ == locked) return;
+  locked_ = locked;
+  rebuild();
 }
 
 void EventPanel::updateHeader() {
@@ -267,11 +274,15 @@ void EventPanel::updateHeader() {
 QWidget* EventPanel::makeRow(const LiveEvent& ev, int index) {
   const auto& theme = ui::ThemeManager::instance();
   const QString sev = timeline::severityFromServer(ev.severity);
-  const char* bar = ev.acked ? "ok" : sev == QLatin1String("critical") ? "rec" : sev == QLatin1String("warning") ? "ev" : "ac";
-  const char* text = ev.acked ? "okt" : sev == QLatin1String("critical") ? "rect" : sev == QLatin1String("warning") ? "evt" : "ac";
-  const QString icon = ev.acked ? QString() : sev == QLatin1String("critical") ? QStringLiteral("diamond-fill")
-                                          : sev == QLatin1String("warning")  ? QStringLiteral("triangle-fill")
-                                                                             : QStringLiteral("record-fill");
+  const bool here = acked_here_.contains(ev.id);
+  // 서버에서 이미 처리된 채 온 알람 = ✓ 처리됨(정상 색). 그 밖은 확인해도 심각도 표기를 그대로 둔다(캔버스 evDefs).
+  const bool processed = ev.acked && !here && !ev.alarm.isEmpty();
+  const char* bar = processed ? "ok" : sev == QLatin1String("critical") ? "rec" : sev == QLatin1String("warning") ? "ev" : "ac";
+  const char* text = processed ? "okt" : sev == QLatin1String("critical") ? "rect" : sev == QLatin1String("warning") ? "evt" : "ac";
+  const QString icon = processed ? QStringLiteral("check-circle-fill")
+                       : sev == QLatin1String("critical") ? QStringLiteral("diamond-fill")
+                       : sev == QLatin1String("warning")  ? QStringLiteral("triangle-fill")
+                                                          : QStringLiteral("info");
 
   auto* row = new EventRow(list_);
   row->setObjectName(QStringLiteral("S1-14-row-%1").arg(index));
@@ -303,7 +314,8 @@ QWidget* EventPanel::makeRow(const LiveEvent& ev, int index) {
     sym->setPixmap(ui::iconPixmap(icon, m::kIconXs - 2, theme.color(QString::fromLatin1(text)), devicePixelRatioF()));
     line->addWidget(sym);
   }
-  auto* type = new QLabel((ev.acked ? QStringLiteral("✓ ") : QString()) + eventTypeName(ev.type), row);
+  auto* type = new QLabel(eventTypeName(ev.type) + (processed ? QStringLiteral(" · 처리됨") : QString()), row);
+  type->setObjectName(QStringLiteral("S1-14-type-%1").arg(index));
   type->setFont(ui::uiFont(m::kTextXs, QFont::DemiBold));
   type->setStyleSheet(QStringLiteral("color: %1;").arg(theme.color(QString::fromLatin1(text)).name()));
   line->addWidget(type);
@@ -322,16 +334,23 @@ QWidget* EventPanel::makeRow(const LiveEvent& ev, int index) {
   body->addWidget(cam);
   box->addLayout(body, 1);
 
-  if (!ev.acked) {
+  // [확인] · 잠김 · 확인됨 · 조치 기록(캔버스 showAck · note)
+  const QString note_text = !ev.acked && locked_ ? QStringLiteral("잠김")
+                            : here               ? (ev.alarm.isEmpty() ? QStringLiteral("확인됨") : QStringLiteral("조치 기록"))
+                                                 : QString();
+  if (!ev.acked && !locked_) {
     QPushButton* ack = ui::kit::secondaryButton(QStringLiteral("확인"), row);
+    ui::kit::setButtonSmall(ack);
     ack->setObjectName(QStringLiteral("S1-14-ack-%1").arg(index));
     ack->setToolTip(ev.alarm.isEmpty() ? QStringLiteral("이벤트 확인") : QStringLiteral("알람 조치 메모를 적고 확인"));
     connect(ack, &QPushButton::clicked, this, [this, id = ev.id] { acknowledge(id); });
     box->addWidget(ack);
-  } else {
-    auto* note = new QLabel(QStringLiteral("확인됨"), row);
+  } else if (!note_text.isEmpty()) {
+    auto* note = new QLabel(note_text, row);
+    note->setObjectName(QStringLiteral("S1-14-note-%1").arg(index));
     note->setProperty("role", "note");
     note->setFont(ui::uiFont(m::kTextXs));
+    if (!ev.acked && locked_) note->setToolTip(QStringLiteral("조작 잠김 — 잠금을 풀면 확인할 수 있습니다"));
     box->addWidget(note);
   }
   return row;
