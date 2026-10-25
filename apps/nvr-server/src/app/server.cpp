@@ -12,6 +12,7 @@
 
 #include "api/api_server.h"
 #include "api/core_routes.h"
+#include "api/sse_hub.h"
 #include "auth/auth.h"
 #include "cluster/cluster_service.h"
 #include "db/database.h"
@@ -215,6 +216,7 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
   auth::AuthService auth(*db, auth_opts);
   auth::PermissionEvaluator perms(*db);
   auth::AuditLog audit(*db, loadAuditKey(*keystore, cfg.data_dir / "keys" / "audit.key"));
+  api::SseHub sse(*db, auth, perms);  // api 보다 먼저 만든다 — 스트림 스레드가 api.stop 까지 허브를 쓴다
 
   api::ApiServer api(auth, tls);
   cluster::ClusterConfig cc;
@@ -242,6 +244,7 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
   routes.keys = keystore.get();
   routes.keyring = &keyring;
   routes.recindex = index.get();
+  routes.sse = &sse;
   api::registerCoreRoutes(api, routes);
 
   onvif::OnvifManager onvif(*db, &secrets);
@@ -257,12 +260,13 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
 
   record::Recorder recorder(*db, *index, keyring, record::RecorderOptions{cfg.volumes, *nvr::Uuid::parse(node_uuid)});
   record::StorageManager storage(*index, keyring, *db);
-  live::LiveHub hub(sessions);
+  live::LiveHub hub(sessions, cfg.live.gop_cache_max_ms);
   routes.recorder = &recorder;
   routes.storage = &storage;
   routes.live = &hub;
   sessions.addSink(&recorder);
   sessions.addSink(&hub);
+  sessions.addSink(&sse);
 
   media::DbTicketKeys tickets(*db, secrets);
   live::DbLadderSource ladder(*db);
@@ -312,6 +316,7 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
   };
 
   auto shutdown = [&] {
+    sse.stop();
     api.stop();
     media.stop();
     sessions.stop();
