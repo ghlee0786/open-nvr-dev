@@ -18,6 +18,8 @@
 | 2026-10-25 15:30–16:30 | 격리 f-20261025-152126-deaa · c01 전체 검사 복구 | 1(작업 안) | t-20261025-153029-c0a3 | 작업 안 검사 두 번 무효(종료 1 · 종료 8 — 974 중 8 실패) | **운영 실수**: factory 를 띄울 때 준 환경 변수 `_CL_=/MP2` 가 Git Bash 에서 `C:\Program Files\Git\MP2` 로 바뀌어 구성이 실패하고, CMakeCache 에 CMAKE_CXX_FLAGS 가 빈 값으로 남아 `/EHsc` 없이 빌드 → 예외 쓰는 시험 8건 실패. 코드 결함 아님. check.ps1 이 스스로 막도록 c01 에 지시함 | 작업 PLAN.md 의 "발견" | |
 | 2026-10-25 19:03 | (작업자 세션 안) nvr_client_e2e_driver_test.exe 직접 실행 | — | 미상(작업자 1명) | Windows 시스템 오류 창 12개(Qt6Widgets · Qt6Network · Qt6OpenGL · Qt6OpenGLWidgets.dll 없음) — 창이 닫힐 때까지 프로세스 멈춤 | 시험 exe 를 ctest 없이 PATH 없이 실행. 돌던 작업자 전원에 직접 실행 금지 지시, 구조 수정 작업 t-20261025-193405-0572(실행 파일 옆에 런타임 DLL 복사) 띄움 | 시스템 이벤트 로그(Application Popup) | |
 | 2026-10-25 21:06–21:24 | 합류 검사 동시 3개(바깥 세마포, 20:05 시작) 구간 — 격리 c04 · srv-app c5 · srv-cluster c2 · srv-record c3 · 클라이언트 c1 · c7 | 각 1 | 각 카드 작업 | 통합 브랜치 합류 뒤 검사 1건 실패 → 되돌림 · 재시도(카드 다시 만듦) | 확인된 실패: RtspClientUdp.StreamsOverUdp(srv-cluster 21:13 · 클라이언트 19:53 에도), MediaTlsTest.OneTicketConnectionOpensTwoCamerasWithPerOpenTickets(srv-integrity 20:45), GridViewTest.EventBlinksThenStaysUntilCleared(클라이언트 19:53). 동시 실행 · 부하 때 흔들리는 시험 — 이전 PC 기록에도 같은 이름이 있다. **조치: 21:33 세마포를 멈추고 직렬로 되돌림.** 포트 · 부하 격리가 main 에 들어가기 전에는 동시 검사를 하지 않는다 | factory run.json 의 retry_note · 통합 worktree 의 LastTestsFailed.log | |
+| 2026-10-25 21:51 | srv-app f-20261025-175149-08dd · c1 A1 서버 조립 | 1 | t-20261025-175732-6267 | 직렬 검사에서 합류 뒤 1건 실패 → 재시도 | 시험 이름은 retry_note 에 남지 않음(출력 앞부분만 기록) — 하네스 개선 이슈 #48 에 더할 것 | factory run.json | |
+| 2026-10-25 22:09 | 클라이언트 f-20261025-175157-cdd2 · c8 S17 E-map | 1 | t-20261025-175431-dc27 | 직렬 검사에서 합류 뒤 1건 실패 → 재시도 | 시험 이름 미상(같은 이유) | factory run.json | |
 
 ## 이전 PC 의 실패(2026-10-23 ~ 24, git 이력에서)
 
