@@ -278,6 +278,30 @@ TEST_F(PlaybackPageTest, NoRecordingDay) {
   find<QPushButton>("S4-11-prevDay")->click();
   EXPECT_EQ(page_->day(), QDate(2026, 10, 10));
   EXPECT_EQ(find<QPushButton>("S4-02")->text(), QStringLiteral("2026-10-10 (토)"));
+  // nextDay — 다음 날로(캔버스 day + 1)
+  ASSERT_TRUE(waitFor([&] { return find<QPushButton>("S4-11-nextDay")->text() == QStringLiteral("10월 11일 ›"); }));
+  EXPECT_TRUE(find<QPushButton>("S4-11-nextDay")->isEnabled());
+  find<QPushButton>("S4-11-nextDay")->click();
+  EXPECT_EQ(page_->day(), QDate(2026, 10, 11));
+  EXPECT_EQ(find<QPushButton>("S4-02")->text(), QStringLiteral("2026-10-11 (일)"));
+  ASSERT_TRUE(waitFor([&] {
+    return !find("S4-11-norec")->isHidden() &&
+           find("S4-11-norec")->findChild<QLabel*>()->text() == QStringLiteral("10월 11일 녹화 없음");
+  }));
+}
+
+// nextDay — 오늘이 녹화 없는 날이면 [다음 날] 은 비활성 + 툴팁(오지 않은 날은 고를 수 없다), 눌러도 날이 바뀌지 않는다.
+TEST_F(PlaybackPageTest, NoRecordingTodayDisablesNextDay) {
+  empty_day_ = true;
+  openAB(at(kToday, 9, 0));
+  ASSERT_TRUE(waitFor([&] { return !find("S4-11-norec")->isHidden(); }));
+  auto* next = find<QPushButton>("S4-11-nextDay");
+  EXPECT_EQ(next->text(), QStringLiteral("10월 24일 ›"));
+  EXPECT_FALSE(next->isEnabled());
+  EXPECT_EQ(next->toolTip(), QStringLiteral("오지 않은 날은 고를 수 없습니다"));
+  next->click();  // 비활성 단추는 눌리지 않는다
+  EXPECT_EQ(page_->day(), kToday);
+  EXPECT_TRUE(find<QPushButton>("S4-11-prevDay")->isEnabled());
 }
 
 // 달력: 카메라마다 calendar 를 불러 합치고, 오지 않은 날은 고를 수 없다. 날을 고르면 그날 같은 시각으로.

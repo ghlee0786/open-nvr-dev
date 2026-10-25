@@ -35,7 +35,9 @@
 
 class QAbstractButton;
 class QButtonGroup;
+class QGraphicsOpacityEffect;
 class QGridLayout;
+class QImage;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -119,7 +121,7 @@ class PlaybackPage : public QWidget {
   void exportSelection();
   // Ctrl+Z — 10초 안의 레이아웃 바꾸기(채운 칸 바꾸기)를 되돌린다(토스트 [되돌리기] 와 같다). 되돌릴 것이 없으면 false.
   bool undoLayout();
-  // 서버 전환 중(SessionManager Reconnecting) — 타일 "⟳ 서버 전환 중 · 정지 화면", 저장 동작(북마크 · 스냅샷 · 내보내기) 잠금,
+  // 서버 전환 중(SessionManager Reconnecting) — 타일 아이콘 + "서버 전환 중 · 정지 화면", 저장 동작(북마크 · 스냅샷 · 내보내기) 잠금,
   // 타임라인 알림. 끝나면(false) 타임라인 · 북마크를 다시 부르고 재생을 그 위치에서 다시 연다(공통 규칙 '서버 전환').
   void setServerSwitching(bool on);
   bool serverSwitching() const { return switching_; }
@@ -127,6 +129,12 @@ class PlaybackPage : public QWidget {
   bool hasThumb(const QString& event_id) const { return thumbs_.contains(event_id); }
   // 고른 날 타임라인 · 이벤트를 다시 부른다(S4-11 [다시 시도] 와 같다 — 서버 전환 중이면 부르지 않는다)
   void loadDay();
+  // 타임라인 오류 뒤 직전 값(레인 · 깃발 · 카드)을 흐리게 보이는 중인가
+  bool stale() const;
+  // 저장 실패(북마크 · 스냅샷) — 변경(보낼 값)은 남기고 [다시 시도] · [버리기](공통 규칙 '저장 실패')
+  bool saveFailed() const { return static_cast<bool>(save_retry_); }
+  void retrySave();
+  void discardSave();
 
   PlaybackEngine* engine() const { return engine_; }
   PlaybackTimeline* timeline() const { return timeline_; }
@@ -176,6 +184,10 @@ class PlaybackPage : public QWidget {
   void showRangeMenu(qint64 s, qint64 e);
   void syncScaleButtons();
   void loadThumb(const QString& event_id);
+  void setStale(bool stale);
+  void saveSnapshot(const QString& camera, qint64 at, const QImage& image);
+  void showSaveFailed(QToolButton* source, const QString& what, const QString& reason, std::function<void()> retry);
+  void clearSaveFailed();
   void placeCamera(const QString& id);
   qint64 now() const;
   QString cameraName(const QString& id) const;
@@ -200,6 +212,14 @@ class PlaybackPage : public QWidget {
   std::set<QString> collapsed_;  // 사용자가 접은 폴더
   std::set<QString> expanded_;   // 사용자가 편 폴더(재생 중 카메라가 없어도 펼쳐 둔다)
   QList<timeline::Flag> flags_;
+  // 마지막으로 받은 그날 값 — 오류가 나면 흐리게 되살린다
+  QDate shown_day_;
+  QStringList shown_cams_;
+  QList<Lane> shown_lanes_;
+  QList<timeline::Flag> shown_flags_;
+  QString selected_event_;  // 고른 카드(이벤트 id) — 목록을 다시 그려도 남긴다
+  std::function<void()> save_retry_;  // 저장 실패한 동작(같은 값으로 다시 보낸다)
+  QString save_what_;
   bool day_loading_ = false;
   bool no_recording_ = false;  // 고른 날 녹화가 하나도 없다(타일 가운데 "이 날 녹화 없음")
   EventFilter event_filter_ = EventFilter::All;
@@ -254,6 +274,10 @@ class PlaybackPage : public QWidget {
   QLabel* event_count_ = nullptr;
   QLabel* event_empty_ = nullptr;
   QPushButton* event_range_ = nullptr;
+  QGraphicsOpacityEffect* stale_effect_ = nullptr;
+  QWidget* save_fail_ = nullptr;
+  QLabel* save_fail_text_ = nullptr;
+  QToolButton* save_fail_source_ = nullptr;
   QToolButton* event_close_ = nullptr;
   QToolButton* event_open_ = nullptr;
 };

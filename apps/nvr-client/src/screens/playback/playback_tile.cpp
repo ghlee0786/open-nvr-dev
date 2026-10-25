@@ -1,15 +1,19 @@
 #include "screens/playback/playback_tile.h"
 
+#include <algorithm>
+
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLayout>
 #include <QMouseEvent>
 #include <QPainter>
 
 #include "layout/mime.h"
 #include "screens/playback/playback_icons.h"
 #include "screens/playback/playback_logic.h"
+#include "ui/icons.h"
 #include "ui/kit/format_time.h"
 #include "ui/metrics.h"
 #include "ui/theme.h"
@@ -55,7 +59,8 @@ QString centerFor(const TileStatus& s) {
 
 PlaybackTile::PlaybackTile(int index, QWidget* parent)
     : QWidget(parent), index_(index), video_(new video::VideoWidget(this)), head_(new QWidget(this)),
-      name_(new QLabel(head_)), state_icon_(new QLabel(head_)), speed_(new QLabel(head_)), center_(new QLabel(this)),
+      name_(new QLabel(head_)), state_icon_(new QLabel(head_)), speed_(new QLabel(head_)), center_box_(new QWidget(this)),
+      center_icon_(new QLabel(center_box_)), center_(new QLabel(center_box_)),
       osd_(new QLabel(this)), codec_(new QLabel(this)), zoom_chip_(new QLabel(this)) {
   setObjectName(QStringLiteral("S4-07-%1").arg(index + 1));
   setProperty("zoom", 1);
@@ -64,7 +69,7 @@ PlaybackTile::PlaybackTile(int index, QWidget* parent)
   video_->setHoldLastFrame(true);
   video_->setOverlayTopInset(kHeadHeight);
   // 영상 위 글 · 띠가 마우스를 가로채지 않게 한다(누르기 · 끌어 놓기는 타일이 받는다)
-  for (QWidget* w : std::initializer_list<QWidget*>{video_, head_, center_, osd_, codec_, zoom_chip_})
+  for (QWidget* w : std::initializer_list<QWidget*>{video_, head_, center_box_, osd_, codec_, zoom_chip_})
     w->setAttribute(Qt::WA_TransparentForMouseEvents);
 
   auto* row = new QHBoxLayout(head_);
@@ -76,6 +81,18 @@ PlaybackTile::PlaybackTile(int index, QWidget* parent)
   name_->setFont(ui::uiFont(m::kTextSm, QFont::DemiBold));
   speed_->setFont(ui::uiFont(m::kTextXs, QFont::DemiBold));
   state_icon_->setFixedSize(m::kIconXs, m::kIconXs);
+  // 가운데 띠: 늘이개 · 아이콘 · 글 · 늘이개(캔버스 flex 가운데 정렬 · 안쪽 0 10)
+  center_box_->setAttribute(Qt::WA_StyledBackground);
+  center_box_->setObjectName(QStringLiteral("S4-07-center"));
+  auto* cbox = new QHBoxLayout(center_box_);
+  cbox->setContentsMargins(m::kSpaceMd + 2, 0, m::kSpaceMd + 2, 0);
+  cbox->setSpacing(m::kSpaceXs + 2);
+  cbox->addStretch(1);
+  cbox->addWidget(center_icon_);
+  cbox->addWidget(center_);
+  cbox->addStretch(1);
+  center_icon_->setFixedSize(m::kIcon, m::kIcon);
+  center_icon_->hide();
   center_->setAlignment(Qt::AlignCenter);
   center_->setWordWrap(true);
   center_->setFont(ui::uiFont(m::kTextSm));
@@ -93,7 +110,8 @@ void PlaybackTile::restyle() {
   head_->setStyleSheet(QStringLiteral("background:%1;").arg(vcss(u"vov")));
   name_->setStyleSheet(QStringLiteral("color:%1;background:transparent;").arg(vcss(u"vtx")));
   speed_->setStyleSheet(QStringLiteral("color:%1;background:transparent;").arg(vcss(u"vact")));
-  center_->setStyleSheet(QStringLiteral("color:%1;background:%2;padding:0 10px;").arg(vcss(u"vtx2"), vcss(u"vov")));
+  center_box_->setStyleSheet(QStringLiteral("#S4-07-center{background:%1;}").arg(vcss(u"vov")));
+  center_->setStyleSheet(QStringLiteral("color:%1;background:transparent;").arg(vcss(u"vtx2")));
   osd_->setStyleSheet(QStringLiteral("color:%1;background:transparent;").arg(vcss(u"vtx")));
   codec_->setStyleSheet(QStringLiteral("color:%1;background:%2;padding:1px 5px;border-radius:%3px;")
                             .arg(vcss(u"vtx2"), vcss(u"vov"))
@@ -116,11 +134,16 @@ void PlaybackTile::setStatus(const TileStatus& s, const QString& name) {
   state_icon_->setAccessibleName(paused_ ? QStringLiteral("일시정지") : QStringLiteral("재생"));
   speed_->setText(speedLabel(s.speed));
   const bool waiting = s.state == State::Loading || s.state == State::Gap || s.state == State::Ended;
-  const QString center = has && !block_note_.isEmpty()            ? block_note_
+  const bool blocked = has && !block_note_.isEmpty();
+  const QString center = blocked                                  ? block_note_
                          : has && waiting && !day_note_.isEmpty() ? day_note_
                                                                   : centerFor(s);
   center_->setText(center);
-  center_->setVisible(!center.isEmpty());
+  center_box_->setVisible(!center.isEmpty());
+  center_icon_name_ = blocked ? block_icon_ : QString();
+  center_icon_->setVisible(!center_icon_name_.isEmpty());
+  if (!center_icon_name_.isEmpty())
+    center_icon_->setPixmap(ui::iconPixmap(center_icon_name_, m::kIcon, ui::videoColor(u"vtx2"), devicePixelRatioF()));
   osd_->setVisible(has);
   osd_->setText(s.position_us > 0 ? ui::kit::formatTime(s.position_us, ui::kit::TimeFormat::TimeMillis)
                                   : QStringLiteral("--:--:--"));
@@ -148,7 +171,9 @@ void PlaybackTile::setZoom(int factor) {
   place();
 }
 
-QString PlaybackTile::centerText() const { return center_->isHidden() ? QString() : center_->text(); }
+QString PlaybackTile::centerText() const { return center_box_->isHidden() ? QString() : center_->text(); }
+
+QString PlaybackTile::centerIcon() const { return center_box_->isHidden() ? QString() : center_icon_name_; }
 
 QString PlaybackTile::timeText() const { return osd_->text(); }
 
@@ -177,7 +202,15 @@ void PlaybackTile::place() {
     video_->setGeometry(in);
   }
   head_->setGeometry(in.left(), in.top(), in.width(), kHeadHeight);
-  center_->setGeometry(in.adjusted(0, head_->isVisible() ? kHeadHeight : 0, 0, 0));
+  center_box_->setGeometry(in.adjusted(0, head_->isVisible() ? kHeadHeight : 0, 0, 0));
+  // 줄바꿈 글은 늘이개 사이에서 좁은 크기 힌트로 일찍 접힌다 — 한 줄에 들어가면 한 줄로(넘칠 때만 접는다)
+  {
+    const QMargins mg = center_box_->layout()->contentsMargins();
+    int room = center_box_->width() - mg.left() - mg.right();
+    if (!center_icon_->isHidden()) room -= center_icon_->width() + center_box_->layout()->spacing();
+    const int want = center_->fontMetrics().horizontalAdvance(center_->text()) + 2;
+    center_->setMinimumWidth(std::max(0, std::min(want, room)));
+  }
   osd_->adjustSize();
   codec_->adjustSize();
   zoom_chip_->adjustSize();

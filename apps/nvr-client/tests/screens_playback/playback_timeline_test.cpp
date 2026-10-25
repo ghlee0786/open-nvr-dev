@@ -2,7 +2,9 @@
 // 레인 이름 아래 녹화 모드 · 불러오는 중 자리표시 · 재생 위치 숨김, 그리고 화면의 Ctrl+Z 되돌리기 · 서버 전환 중 ·
 // S4-14 카드 썸네일(GET /events/{id}/snapshot). 가짜 REST · Media 서버(listen(0)), offscreen.
 #include <QAbstractButton>
+#include <QApplication>
 #include <QBuffer>
+#include <QGraphicsOpacityEffect>
 #include <QDateTime>
 #include <QImage>
 #include <QLabel>
@@ -178,7 +180,10 @@ TEST(PlaybackTimelineWidget, LoadingPlayheadClickWheel) {
   QSignalSpy seek(&tl, &PlaybackTimeline::seekRequested);
   const QRect area = tl.laneArea();
   EXPECT_EQ(area.left(), PlaybackTimeline::kLabelWidth);
-  EXPECT_EQ(area.width(), 1000 - PlaybackTimeline::kLabelWidth - PlaybackTimeline::kRightPad);
+  EXPECT_EQ(area.width(), 1000 - PlaybackTimeline::kLabelWidth - PlaybackTimeline::laneRightPad());
+  // 끝 눈금 글 "24:00"(왼쪽 4 + 글 폭)이 레인 오른쪽 여백 안에 들어간다 — 글을 빼지 않는다
+  EXPECT_GT(PlaybackTimeline::laneRightPad(), PlaybackTimeline::kRightPad);
+  EXPECT_LE(area.right() + 1 + PlaybackTimeline::laneRightPad(), tl.width());
   QTest::mouseClick(&tl, Qt::LeftButton, {}, QPoint(area.left() + area.width() / 2, area.top() + 30));
   ASSERT_EQ(seek.count(), 1);
   EXPECT_NEAR(double(seek.at(0).at(0).toLongLong()), double(at(12, 0)), 120.0 * kSec);
@@ -282,35 +287,66 @@ TEST_F(PlaybackScreenStates, LanesShowReasonsAndMode) {
   EXPECT_TRUE(page_->timeline()->playheadVisible());
 }
 
-// Ctrl+Z — 10초 안의 레이아웃 바꾸기(채운 칸 바꾸기)를 토스트 [되돌리기] 와 같이 되돌린다. 없으면 알림.
+// Ctrl+Z · Z · S — 화면 안 단축키(WidgetWithChildrenShortcut)를 실제 키 입력으로 누른다. 포커스가 화면 안에 있을 때만 닿는다.
+// Ctrl+Z 는 10초 안의 레이아웃 바꾸기(채운 칸 바꾸기)를 토스트 [되돌리기] 와 같이 되돌린다. 없으면 알림.
 TEST_F(PlaybackScreenStates, CtrlZUndoesLayoutChange) {
   QSignalSpy notice(page_.get(), &PlaybackPage::notice);
   page_->show();
+  page_->activateWindow();
+  ASSERT_TRUE(QTest::qWaitForWindowActive(page_.get()));
   openAB();
   auto* key = page_->findChild<QShortcut*>(QStringLiteral("S4-key-undo"));
   ASSERT_NE(key, nullptr);
   EXPECT_EQ(key->key(), QKeySequence(QStringLiteral("Ctrl+Z")));
-  ASSERT_NE(page_->findChild<QShortcut*>(QStringLiteral("S4-key-snapshot")), nullptr);
-  ASSERT_NE(page_->findChild<QShortcut*>(QStringLiteral("S4-key-zoom")), nullptr);
+  EXPECT_EQ(key->context(), Qt::WidgetWithChildrenShortcut);
   EXPECT_FALSE(page_->undoLayout());
+  // 키는 화면 안 위젯(카메라 목록)에 포커스가 있을 때 누른다
+  QWidget* focus = find("S4-06-list");
+  focus->setFocus();
+  ASSERT_TRUE(waitFor([&] { return QApplication::focusWidget() == focus; }));
+
+  // Z — 고른 타일 디지털 줌 1 → 2
+  ASSERT_EQ(page_->tile(0)->zoom(), 1);
+  QTest::keyClick(focus, Qt::Key_Z);
+  EXPECT_EQ(page_->tile(0)->zoom(), 2);
+  // S — 스냅샷 허가 요청(POST /snapshots/save)
+  const auto snaps = http_.requests("POST", "/api/v1/snapshots/save").size();
+  QTest::keyClick(focus, Qt::Key_S);
+  ASSERT_TRUE(waitFor([&] { return http_.requests("POST", "/api/v1/snapshots/save").size() == snaps + 1; }));
+
   emit page_->tile(0)->cameraDropped(0, {QStringLiteral("b9")});
   EXPECT_EQ(page_->engine()->cameras(), (QStringList{QStringLiteral("b9"), QStringLiteral("b")}));
-  emit key->activated();
+  focus->setFocus();
+  QTest::keyClick(focus, Qt::Key_Z, Qt::ControlModifier);
   EXPECT_EQ(page_->engine()->cameras(), (QStringList{QStringLiteral("a"), QStringLiteral("b")}));
   for (ui::kit::Toast* t : page_->findChildren<ui::kit::Toast*>()) EXPECT_TRUE(t->isDismissed());
   const int before = notice.count();
-  emit key->activated();  // 되돌릴 것이 없다
+  QTest::keyClick(focus, Qt::Key_Z, Qt::ControlModifier);  // 되돌릴 것이 없다
   ASSERT_EQ(notice.count(), before + 1);
   EXPECT_EQ(notice.last().at(0).toString(), QStringLiteral("되돌릴 레이아웃 변경이 없습니다"));
+
+  // 포커스가 화면 밖(다른 창)에 있으면 화면 단축키가 닿지 않는다(문맥 WidgetWithChildrenShortcut)
+  QWidget other;
+  other.setFocusPolicy(Qt::StrongFocus);
+  other.show();
+  other.activateWindow();
+  ASSERT_TRUE(QTest::qWaitForWindowActive(&other));
+  other.setFocus();
+  const int zoom = page_->tile(0)->zoom();
+  QTest::keyClick(&other, Qt::Key_Z);
+  EXPECT_EQ(page_->tile(0)->zoom(), zoom);
 }
 
-// 서버 전환 중 — 타일 "⟳ 서버 전환 중 · 정지 화면" · 저장 동작 잠금(툴팁) · 타임라인 알림. 끝나면 다시 부른다.
+// 서버 전환 중 — 타일 "서버 전환 중 · 정지 화면"(글꼴 글리프 없이 아이콘) · 저장 동작 잠금(툴팁) · 타임라인 알림.
+// 끝나면 다시 부른다.
 TEST_F(PlaybackScreenStates, ServerSwitching) {
   openAB();
   const int calls = timeline_calls_;
   page_->setServerSwitching(true);
   EXPECT_TRUE(page_->serverSwitching());
-  EXPECT_EQ(page_->tile(0)->centerText(), QStringLiteral("⟳ 서버 전환 중 · 정지 화면"));
+  EXPECT_EQ(page_->tile(0)->centerText(), QStringLiteral("서버 전환 중 · 정지 화면"));
+  EXPECT_EQ(page_->tile(0)->centerIcon(), QStringLiteral("arrows-clockwise"));  // 상태 표시에 글꼴 글리프 0개
+  EXPECT_FALSE(page_->tile(0)->centerText().contains(QChar(0x27F3)));
   EXPECT_EQ(noteState(), QStringLiteral("switching"));
   for (const char* id : {"S4-05-export", "S4-05-snapshot", "S4-05-bookmark"}) {
     auto* b = find(QString::fromLatin1(id));
@@ -322,7 +358,8 @@ TEST_F(PlaybackScreenStates, ServerSwitching) {
   page_->setServerSwitching(false);
   ASSERT_TRUE(waitFor([&] { return noteState() == QLatin1String("ready"); }));
   EXPECT_EQ(timeline_calls_, calls + 1);
-  EXPECT_NE(page_->tile(0)->centerText(), QStringLiteral("⟳ 서버 전환 중 · 정지 화면"));
+  EXPECT_NE(page_->tile(0)->centerText(), QStringLiteral("서버 전환 중 · 정지 화면"));
+  EXPECT_TRUE(page_->tile(0)->centerIcon().isEmpty());
   EXPECT_TRUE(find("S4-05-export")->isEnabled());
 }
 
@@ -361,4 +398,134 @@ TEST_F(PlaybackScreenStates, EventThumbnails) {
   ASSERT_TRUE(waitFor([&] { return noteState() == QLatin1String("ready"); }));
   EXPECT_EQ(http_.requests("GET", "/api/v1/events/ev2/snapshot").size(), asked);
   EXPECT_EQ(http_.requests("GET", "/api/v1/events/ev1/snapshot").size(), 1);  // 받은 것은 다시 받지 않는다
+}
+
+// 오류 = 원인 + 다시 시도, 직전 값 흐리게 유지(공통 규칙) — 같은 날을 다시 부르다 500 이 나면 직전 레인 · 깃발 · 카드를 흐리게
+// 남긴다. 다시 시도가 되면 흐림을 푼다. 다른 날에서 난 오류는 그 날 것처럼 보이지 않게 직전 값을 되살리지 않는다.
+TEST_F(PlaybackScreenStates, ErrorKeepsLastValuesDimmed) {
+  openAB();
+  const QList<Lane> before = page_->timeline()->lanes();
+  ASSERT_EQ(before.size(), 2);
+  ASSERT_FALSE(before[0].spans.isEmpty());
+  auto* cards = find<QListWidget>("S4-14-list");
+  ASSERT_EQ(cards->count(), 2);
+  EXPECT_FALSE(page_->stale());
+
+  bool fail = true;
+  http_.route("GET", "/api/v1/recordings/timeline", [&fail, this](const FakeHttpServer::Request& r) {
+    ++timeline_calls_;
+    if (fail) return Response::error(500, QStringLiteral("internal"), QStringLiteral("색인 오류"));
+    const qint64 from = r.query.queryItemValue("from").toLongLong();
+    json cams = json::array();
+    for (const QString& c : r.query.queryItemValue("cameras").split(','))
+      cams.push_back({{"id", c.toStdString()}, {"spans", json::array({{from, from + 3600 * kSec, 1}})}, {"events", json::array()}});
+    return Response::json(200, {{"cameras", cams}});
+  });
+  page_->loadDay();
+  ASSERT_TRUE(waitFor([&] { return noteState() == QLatin1String("error"); }));
+  EXPECT_TRUE(find<QLabel>("S4-11-note-text")->text().contains(QStringLiteral("색인 오류")));  // 원인
+  EXPECT_FALSE(find("S4-11-retry")->isHidden());                                                 // 다시 시도
+  // 직전 값 — 레인 막대 · 깃발 · 카드가 그대로, 흐리게
+  ASSERT_EQ(page_->timeline()->lanes().size(), 2);
+  EXPECT_EQ(page_->timeline()->lanes()[0].spans.size(), before[0].spans.size());
+  EXPECT_EQ(page_->flags().size(), 2);
+  EXPECT_EQ(cards->count(), 2);
+  EXPECT_TRUE(page_->stale());
+  EXPECT_TRUE(page_->timeline()->stale());
+  auto* effect = qobject_cast<QGraphicsOpacityEffect*>(cards->graphicsEffect());
+  ASSERT_NE(effect, nullptr);
+  EXPECT_TRUE(effect->isEnabled());
+  EXPECT_LT(effect->opacity(), 1.0);
+
+  // 다시 시도 → 새 값, 흐림 풀림
+  fail = false;
+  find<QPushButton>("S4-11-retry")->click();
+  ASSERT_TRUE(waitFor([&] { return noteState() == QLatin1String("ready"); }));
+  EXPECT_FALSE(page_->stale());
+  EXPECT_FALSE(effect->isEnabled());
+  EXPECT_EQ(page_->flags().size(), 0);
+
+  // 다른 날에서 난 오류 — 직전(다른 날) 값을 되살리지 않는다(레인 자리만)
+  fail = true;
+  page_->setDay(kToday.addDays(-1));
+  ASSERT_TRUE(waitFor([&] { return noteState() == QLatin1String("error"); }));
+  EXPECT_FALSE(page_->stale());
+  for (const Lane& l : page_->timeline()->lanes()) EXPECT_TRUE(l.spans.isEmpty());
+}
+
+// 저장 실패 = 변경 유지 + 다시 시도 · 버리기(공통 규칙). 북마크 POST 500 → 띠 "북마크 저장 실패 · 원인" + [다시 시도] · [버리기],
+// 다시 시도는 같은 값(카메라 · 시각)으로 다시 보내고, 버리기는 보내지 않고 표시를 지운다.
+TEST_F(PlaybackScreenStates, SaveFailedRetryAndDiscard) {
+  QSignalSpy notice(page_.get(), &PlaybackPage::notice);
+  int status = 500;
+  json posted = json::array();
+  http_.route("POST", "/api/v1/bookmarks", [&](const FakeHttpServer::Request& r) {
+    posted.push_back(r.json());
+    if (status != 201) return Response::error(status, QStringLiteral("internal"), QStringLiteral("디스크 가득 참"));
+    return Response::json(201, {{"id", "bm1"}});
+  });
+  http_.route("GET", "/api/v1/bookmarks", [](const auto&) { return Response::json(200, {{"bookmarks", json::array()}}); });
+  page_->show();
+  openAB();
+  auto* bar = find("S4-05-savefail");
+  auto* mark = find("S4-05-bookmark");
+  ASSERT_NE(bar, nullptr);
+  EXPECT_TRUE(bar->isHidden());
+
+  page_->addBookmark(QStringLiteral("a"), at(10, 5), at(10, 6));
+  ASSERT_TRUE(waitFor([&] { return page_->saveFailed(); }));
+  EXPECT_FALSE(bar->isHidden());
+  EXPECT_EQ(mark->property("screenState").toString(), QStringLiteral("save_failed"));
+  EXPECT_EQ(find<QLabel>("S4-05-savefail-text")->text(), QStringLiteral("북마크 저장 실패 · 디스크 가득 참"));
+  EXPECT_TRUE(mark->toolTip().contains(QStringLiteral("[다시 시도] · [버리기]")));
+  for (ui::kit::Toast* t : page_->findChildren<ui::kit::Toast*>()) EXPECT_TRUE(t->isDismissed());  // 오류는 토스트 금지
+
+  // 다시 시도 — 같은 값으로 다시 보낸다, 이번엔 저장됨 → 띠 · 단추 표시가 지워진다
+  status = 201;
+  find<QPushButton>("S4-05-savefail-retry")->click();
+  ASSERT_TRUE(waitFor([&] { return posted.size() == 2 && !page_->saveFailed(); }));
+  EXPECT_EQ(posted[1], posted[0]);
+  EXPECT_EQ(posted[1], (json{{"camera", "a"}, {"at_us", at(10, 5)}, {"end_us", at(10, 6)}}));
+  ASSERT_TRUE(waitFor([&] { return bar->isHidden(); }));
+  EXPECT_TRUE(mark->property("screenState").toString().isEmpty());
+
+  // 또 실패 → 버리기 — 보내지 않고 표시만 지운다
+  status = 500;
+  page_->addBookmark(QStringLiteral("b"), at(11, 0));
+  ASSERT_TRUE(waitFor([&] { return page_->saveFailed(); }));
+  const size_t sent = posted.size();
+  find<QPushButton>("S4-05-savefail-discard")->click();
+  EXPECT_FALSE(page_->saveFailed());
+  EXPECT_TRUE(bar->isHidden());
+  EXPECT_TRUE(mark->property("screenState").toString().isEmpty());
+  EXPECT_EQ(notice.last().at(0).toString(), QStringLiteral("북마크 저장을 버렸습니다"));
+  QCoreApplication::processEvents();
+  EXPECT_EQ(posted.size(), sent);
+}
+
+// setTheme(AppBar) — 화면은 themeChanged 에 아이콘 · 시각 글 · 카드 · 레인을 다시 칠한다(라이트 ↔ 다크).
+TEST_F(PlaybackScreenStates, ThemeChangeRepaints) {
+  page_->show();
+  openAB();
+  auto iconImage = [&](const char* id) {
+    auto* b = find<QAbstractButton>(QString::fromLatin1(id));
+    return b->icon().pixmap(QSize(16, 16)).toImage();
+  };
+  auto& theme = ui::ThemeManager::instance();
+  const QImage toggleDark = iconImage("S4-08-toggle"), eventPrevDark = iconImage("S4-08-eventPrev");
+  const QImage laneDark = page_->timeline()->grab().toImage();
+  const QString darkTx = theme.color(QStringLiteral("tx")).name();
+  EXPECT_TRUE(find<QLabel>("S4-03-text")->text().contains(darkTx));
+
+  theme.setTheme(ui::Theme::Light);
+  const QString lightTx = theme.color(QStringLiteral("tx")).name();
+  ASSERT_NE(lightTx, darkTx);
+  EXPECT_TRUE(find<QLabel>("S4-03-text")->text().contains(lightTx));  // 지금 시각 글
+  EXPECT_NE(iconImage("S4-08-eventPrev"), eventPrevDark);             // 보조 단추 아이콘(tx)
+  EXPECT_NE(iconImage("S4-08-toggle"), toggleDark);                   // 주 단추 아이콘(inv)
+  EXPECT_NE(page_->timeline()->grab().toImage(), laneDark);          // 레인(pn · lane 토큰)
+  auto* cards = find<QListWidget>("S4-14-list");
+  ASSERT_EQ(cards->count(), 2);                                       // 카드는 다시 만든다(고른 카드 유지)
+  theme.setTheme(ui::Theme::Dark);
+  EXPECT_TRUE(find<QLabel>("S4-03-text")->text().contains(darkTx));
 }

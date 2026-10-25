@@ -141,11 +141,13 @@ class PlaybackHandlersTest : public ::testing::Test {
 // toggleCal — 날짜 단추가 달력을 열고 다시 누르면 닫는다. calDays.pick — 지워진 날 · 범위 밖은 고를 수 없고, 고르면 닫힌다.
 TEST_F(PlaybackHandlersTest, ToggleCalendarAndPickDay) {
   page_->show();
+  page_->activateWindow();
+  ASSERT_TRUE(QTest::qWaitForWindowActive(page_.get()));
   openAB();
   auto* date = find<QPushButton>("S4-02");
-  date->click();
+  QTest::mouseClick(date, Qt::LeftButton);
   CalendarPopup* cal = page_->calendar();
-  EXPECT_TRUE(cal->isVisible());
+  ASSERT_TRUE(waitFor([&] { return cal->isVisible(); }));
   ASSERT_TRUE(waitFor([&] { return cal->days().size() == 3; }));
   EXPECT_FALSE(cal->dayButton(1)->isEnabled());  // 보존기간 지남
   EXPECT_TRUE(cal->dayButton(1)->property("purged").toBool());
@@ -153,9 +155,19 @@ TEST_F(PlaybackHandlersTest, ToggleCalendarAndPickDay) {
   EXPECT_FALSE(cal->dayButton(5)->isEnabled());  // 역할 재생 범위 밖
   EXPECT_TRUE(cal->dayButton(20)->isEnabled());
   EXPECT_FALSE(cal->dayButton(24)->isEnabled());  // 오지 않은 날
-  page_->showCalendar();                          // 다시 누름 = 닫기
+  // 날짜 단추를 다시 누르면 닫힌다 — 팝업 밖 누르기는 팝업이 먼저 받아 닫고(WA_NoMouseReplay) 단추에 다시 전달하지 않으므로
+  // 닫힌 뒤 곧바로 다시 열리지 않는다(실제 마우스 길: 팝업이 열린 채로 단추를 누른다)
+  QTest::mouseClick(date, Qt::LeftButton);
+  ASSERT_TRUE(waitFor([&] { return !cal->isVisible(); }));
+  QCoreApplication::processEvents();
   EXPECT_FALSE(cal->isVisible());
+  // Ctrl+D 와 같은 길(showCalendar)도 열고 닫는다
   page_->showCalendar();
+  EXPECT_TRUE(cal->isVisible());
+  page_->showCalendar();
+  EXPECT_FALSE(cal->isVisible());
+  QTest::mouseClick(date, Qt::LeftButton);
+  ASSERT_TRUE(waitFor([&] { return cal->isVisible(); }));
   cal->dayButton(20)->click();
   EXPECT_FALSE(cal->isVisible());
   EXPECT_EQ(page_->day(), QDate(2026, 10, 20));

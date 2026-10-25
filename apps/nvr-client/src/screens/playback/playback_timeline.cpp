@@ -30,6 +30,7 @@ constexpr int kFlagGrab = 5;
 // 레인 안 세로 위치(캔버스): 막대 15~27 · 바탕 줄 19~23 · 깃발 4~30 · 이름 위 4 · ⚠ 막대 위 13
 constexpr int kBarTop = 15, kBarHeight = 12, kBaseTop = 19, kBaseHeight = 4, kFlagTop = 4, kFlagHeight = 26;
 constexpr int kNameTop = 4, kNameLeft = 10, kNameWidth = 130;
+constexpr double kStaleOpacity = 0.45;  // 흐린 직전 값(디자인 시스템 '비활성 45%')
 constexpr double kLabelMinPct = 7.0;  // 막대 폭이 보이는 구간의 7% 를 넘으면 이름을 얹는다(캔버스 w > 7)
 
 QColor token(const char* name) { return ui::ThemeManager::instance().color(QString::fromLatin1(name)); }
@@ -134,6 +135,17 @@ void PlaybackTimeline::setLoading(bool loading) {
   update();
 }
 
+void PlaybackTimeline::setStale(bool stale) {
+  stale_ = stale;
+  update();
+}
+
+int PlaybackTimeline::laneRightPad() {
+  QFont f = ui::monoFont(m::kTextXs);
+  ui::setTabularNumbers(f);
+  return std::max(kRightPad, 4 + QFontMetrics(f).horizontalAdvance(QStringLiteral("24:00")) + 1);
+}
+
 void PlaybackTimeline::setPlayheadShown(bool shown) {
   playhead_shown_ = shown;
   update();
@@ -160,7 +172,7 @@ Window PlaybackTimeline::window() const {
 }
 
 QRect PlaybackTimeline::laneArea() const {
-  return QRect(kLabelWidth, kRulerHeight, std::max(1, width() - kLabelWidth - kRightPad), int(lanes_.size()) * kLaneHeight);
+  return QRect(kLabelWidth, kRulerHeight, std::max(1, width() - kLabelWidth - laneRightPad()), int(lanes_.size()) * kLaneHeight);
 }
 
 double PlaybackTimeline::xForTime(qint64 t) const {
@@ -293,6 +305,9 @@ void PlaybackTimeline::paintLane(QPainter& p, int lane, const QRect& area) {
     p.drawRoundedRect(QRectF(area.left(), top + kBaseTop, area.width(), kBaseHeight), 2, 2);
   if (loading_) return;
 
+  // 오류 뒤 직전 값은 흐리게(막대 · 깃발)
+  p.save();
+  if (stale_) p.setOpacity(kStaleOpacity);
   for (const Span& s : ln.spans) {
     if (s.e <= win.from_us || s.s >= win.to_us) continue;
     const double l = std::max(xForTime(s.s), double(area.left()));
@@ -333,6 +348,7 @@ void PlaybackTimeline::paintLane(QPainter& p, int lane, const QRect& area) {
       default: p.drawEllipse(QPointF(x, y + 3), 3, 3);  // ● 6
     }
   }
+  p.restore();
 }
 
 void PlaybackTimeline::paintEvent(QPaintEvent*) {
@@ -353,8 +369,8 @@ void PlaybackTimeline::paintEvent(QPaintEvent*) {
     p.drawLine(QPointF(x, 0), QPointF(x, kRulerHeight));
     p.setPen(token("tx3"));
     const int w = tfm.horizontalAdvance(t.label);
-    // 끝 눈금 글은 오른쪽 여백을 넘으면 눈금 왼쪽에 붙인다(캔버스는 칸 밖으로 넘쳐 보인다). 레인이 좁아 앞 글과 겹치면
-    // ("22:00" 과 "24:00") 끝 글을 빼서 글자가 뭉개지지 않게 한다.
+    // 끝 눈금 글은 laneRightPad 안에 들어간다. 그보다 긴 글(10분 이하 축척 "HH:MM:SS")이 위젯을 넘으면 눈금 왼쪽에 붙이고,
+    // 그래도 앞 글과 겹치면 그 글을 빼서 글자가 뭉개지지 않게 한다.
     const double tx = x + 4 + w > width() ? x - 4 - w : x + 4;
     if (tx < last_right + 6) continue;
     p.drawText(QPointF(tx, 4 + tfm.ascent()), t.label);

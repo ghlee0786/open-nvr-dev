@@ -33,12 +33,18 @@ class PlaybackTile : public QWidget {
   // 화면이 아는 그날 사정(예: "이 날 녹화 없음") — 비어 있지 않으면 불러오는 중 · 공백 · 끝 대신 가운데에 보인다.
   // 다음 setStatus 부터 반영된다.
   void setDayNote(const QString& note) { day_note_ = note; }
-  // 화면 전체 사정(예: "⟳ 서버 전환 중 · 정지 화면") — 비어 있지 않으면 상태와 상관없이 가운데에 보인다(다음 setStatus 부터).
-  void setBlockNote(const QString& note) { block_note_ = note; }
+  // 화면 전체 사정(예: 서버 전환 중 · 정지 화면) — 비어 있지 않으면 상태와 상관없이 가운데에 보인다(다음 setStatus 부터).
+  // icon 은 res/icons 이름(예: "arrows-clockwise") — 글꼴 글리프 대신 글 앞에 아이콘으로 그린다(디자인 시스템 7절).
+  void setBlockNote(const QString& note, const QString& icon = {}) {
+    block_note_ = note;
+    block_icon_ = icon;
+  }
   // 1 · 2 · 4 — 그 밖의 값은 1
   void setZoom(int factor);
   int zoom() const { return zoom_; }
   QString centerText() const;
+  // 가운데 글 앞 아이콘 이름(없으면 빈 값) — 시험용
+  QString centerIcon() const;
   QString timeText() const;
   QString speedText() const;
   video::VideoWidget* video() const { return video_; }
@@ -68,11 +74,15 @@ class PlaybackTile : public QWidget {
   int zoom_ = 1;
   QString day_note_;
   QString block_note_;
+  QString block_icon_;
+  QString center_icon_name_;
   video::VideoWidget* video_;
   QWidget* head_;
   QLabel* name_;
   QLabel* state_icon_;
   QLabel* speed_;
+  QWidget* center_box_;   // 가운데 상태 띠(vov) — 아이콘 + 글
+  QLabel* center_icon_;
   QLabel* center_;
   QLabel* osd_;
   QLabel* codec_;

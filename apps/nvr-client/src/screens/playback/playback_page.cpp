@@ -10,6 +10,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFrame>
+#include <QGraphicsOpacityEffect>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -75,6 +76,10 @@ constexpr int kTimeInputWidth = 160;                   // S4-03 직접 입력 �
 constexpr int kToggleWidth = 40;                       // S4-08 재생/정지(주 버튼)
 constexpr int kThumbW = 104, kThumbH = 58;             // S4-14 카드 썸네일
 constexpr int kChipHeight = 22;                        // 칩(배지 · 필터)
+constexpr double kStaleOpacity = 0.45;                 // 오류 때 흐리게 남기는 직전 값(디자인 시스템 '비활성 45%')
+// 서버 전환 중 타일 안내 — 글꼴 글리프(⟳) 대신 아이콘(res/icons arrows-clockwise) + 글(디자인 시스템 7절)
+const QString kSwitchingNote = QStringLiteral("서버 전환 중 · 정지 화면");
+const QString kSwitchingIcon = QStringLiteral("arrows-clockwise");
 
 // 카메라 트리 항목 역할
 constexpr int kRoleId = Qt::UserRole;            // 카메라 id(폴더는 빈 값)
@@ -84,6 +89,8 @@ constexpr int kRoleDepth = Qt::UserRole + 3;
 constexpr int kRoleKey = Qt::UserRole + 4;       // 폴더 key(접기)
 constexpr int kRoleNoPerm = Qt::UserRole + 5;    // PLAYBACK 없음(회색 · 끌 수 없음)
 constexpr int kRoleExpanded = Qt::UserRole + 6;
+// 이벤트 카드 항목 역할(UserRole = 시각 · +1 = 카메라)
+constexpr int kRoleEventId = Qt::UserRole + 2;
 
 QString speedId(double speed) {
   return speed < 0 ? QStringLiteral("r%1").arg(-speed) : QString::number(speed, 'g', 3);
@@ -360,7 +367,7 @@ PlaybackPage::PlaybackPage(Deps deps, QWidget* parent)
   tl_grid->setContentsMargins(0, 0, 0, 0);
   tl_grid->setSpacing(0);
   tl_grid->setColumnMinimumWidth(0, PlaybackTimeline::kLabelWidth);
-  tl_grid->setColumnMinimumWidth(2, PlaybackTimeline::kRightPad);
+  tl_grid->setColumnMinimumWidth(2, PlaybackTimeline::laneRightPad());
   tl_grid->setColumnStretch(1, 1);
   tl_grid->setRowMinimumHeight(0, PlaybackTimeline::kRulerHeight);
   tl_grid->setRowMinimumHeight(2, PlaybackTimeline::kBottomPad);
@@ -568,6 +575,39 @@ QWidget* PlaybackPage::buildToolbar() {
   mode_badge_->setFixedHeight(kChipHeight);
   bar->addWidget(mode_badge_);
   bar->addStretch();
+
+  // 저장 실패(공통 규칙): 원인 + [다시 시도] · [버리기]. 오류는 토스트로 내지 않고 여기와 단추 표시로 남긴다.
+  save_fail_ = new QWidget(bar);
+  save_fail_->setObjectName(QStringLiteral("S4-05-savefail"));
+  save_fail_->setAttribute(Qt::WA_StyledBackground);
+  save_fail_->setProperty("screenState", QStringLiteral("save_failed"));
+  ui::kit::setThemedStyle(save_fail_, QStringLiteral("#S4-05-savefail{background:{{bb}};border:1px solid {{bl}};border-radius:{{r-md}};}"));
+  auto* sf = new QHBoxLayout(save_fail_);
+  sf->setContentsMargins(m::kSpaceSm, m::kSpace2xs, m::kSpace2xs, m::kSpace2xs);
+  sf->setSpacing(m::kSpaceSm);
+  auto* sfIcon = new QLabel(save_fail_);
+  sfIcon->setObjectName(QStringLiteral("S4-05-savefail-icon"));
+  auto paintSfIcon = [sfIcon] {
+    sfIcon->setPixmap(ui::iconPixmap(QStringLiteral("warning"), m::kIconXs, tc(u"rect"), sfIcon->devicePixelRatioF()));
+  };
+  paintSfIcon();
+  connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, sfIcon, paintSfIcon);
+  save_fail_text_ = new QLabel(save_fail_);
+  save_fail_text_->setObjectName(QStringLiteral("S4-05-savefail-text"));
+  save_fail_text_->setFont(ui::uiFont(m::kTextSm));
+  ui::kit::setThemedStyle(save_fail_text_, QStringLiteral("color:{{tx}};background:transparent;"));
+  auto* sfRetry = smallButton(QStringLiteral("S4-05-savefail-retry"), QStringLiteral("다시 시도"),
+                              QStringLiteral("같은 내용으로 다시 저장"), save_fail_);
+  auto* sfDiscard = smallButton(QStringLiteral("S4-05-savefail-discard"), QStringLiteral("버리기"),
+                                QStringLiteral("저장하지 않고 버리기"), save_fail_);
+  connect(sfRetry, &QPushButton::clicked, this, &PlaybackPage::retrySave);
+  connect(sfDiscard, &QPushButton::clicked, this, &PlaybackPage::discardSave);
+  sf->addWidget(sfIcon);
+  sf->addWidget(save_fail_text_);
+  sf->addWidget(sfRetry);
+  sf->addWidget(sfDiscard);
+  save_fail_->hide();
+  bar->addWidget(save_fail_);
 
   sync_btn_ = smallButton(QStringLiteral("S4-05-sync"), QStringLiteral("동기"),
                           QStringLiteral("동기 재생 — 켜면 모든 타일이 같은 시각, 끄면 고른 타일만 제어"), bar, true);
@@ -953,13 +993,24 @@ QWidget* PlaybackPage::buildEventPanel() {
   event_empty_->setFont(ui::uiFont(m::kTextSm));
   ui::kit::setThemedStyle(event_empty_, QStringLiteral("color:{{tx3}};padding:24px 12px;"));
   col->addWidget(event_empty_, 1);
-  connect(event_list_, &QListWidget::itemClicked, this,
-          [this](QListWidgetItem* it) { seekTo(it->data(Qt::UserRole).toLongLong() - kEventLeadUs); });
+  // 누르기 · Enter = 이벤트 5초 전으로(고른 카드는 ac 테두리 · sel 바탕, 목록을 다시 그려도 남는다)
+  auto seekCard = [this](QListWidgetItem* it) {
+    selected_event_ = it->data(kRoleEventId).toString();
+    seekTo(it->data(Qt::UserRole).toLongLong() - kEventLeadUs);
+  };
+  connect(event_list_, &QListWidget::itemClicked, this, seekCard);
+  connect(event_list_, &QListWidget::itemActivated, this, seekCard);
+  // 오류 뒤 직전 카드는 흐리게(공통 규칙 '오류')
+  stale_effect_ = new QGraphicsOpacityEffect(event_list_);
+  stale_effect_->setOpacity(kStaleOpacity);
+  stale_effect_->setEnabled(false);
+  event_list_->setGraphicsEffect(stale_effect_);
   connect(event_list_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* it) {
     const int i = static_cast<int>(engine_->cameras().indexOf(it->data(Qt::UserRole + 1).toString()));
     if (i >= 0 && maximized_ != i) toggleMaximize(i);
   });
   connect(event_list_, &QListWidget::currentItemChanged, this, [this](QListWidgetItem* cur, QListWidgetItem* prev) {
+    if (cur) selected_event_ = cur->data(kRoleEventId).toString();
     for (QListWidgetItem* it : {prev, cur}) {
       if (!it) continue;
       if (QWidget* card = event_list_->itemWidget(it)) {
@@ -1225,7 +1276,7 @@ void PlaybackPage::layoutTiles() {
     connect(t, &PlaybackTile::activated, this, &PlaybackPage::selectTile);
     connect(t, &PlaybackTile::maximizeRequested, this, &PlaybackPage::toggleMaximize);
     connect(t, &PlaybackTile::cameraDropped, this, &PlaybackPage::dropOnTile);
-    t->setBlockNote(switching_ ? QStringLiteral("⟳ 서버 전환 중 · 정지 화면") : QString());
+    if (switching_) t->setBlockNote(kSwitchingNote, kSwitchingIcon);
     tiles_.push_back(t);
   }
   for (PlaybackTile* t : tiles_) grid_->removeWidget(t);
@@ -1382,6 +1433,7 @@ void PlaybackPage::loadDay() {
   const QStringList cams = engine_->cameras();
   if (cams.isEmpty()) {
     day_loading_ = false;
+    setStale(false);
     timeline_->setLoading(false);
     timeline_->setLanes({});
     timeline_->setFlags({});
@@ -1396,6 +1448,7 @@ void PlaybackPage::loadDay() {
     return;
   }
   // 불러오는 동안 레인 자리(이름 + 12px 회색 막대)를 먼저 보이고 재생 위치 · 깃발은 숨긴다(캔버스 '불러오는 중')
+  setStale(false);
   QList<Lane> skeleton;
   for (const QString& c : cams) skeleton.push_back({c, cameraName(c), QString(), {}});
   timeline_->setLanes(skeleton);
@@ -1430,6 +1483,14 @@ void PlaybackPage::loadDay() {
         self->setTimelineNote(QStringLiteral("no_permission"), ui::kit::permissionTooltip(QStringLiteral("PLAYBACK")));
         return self->refreshEventPanel();
       case Probe::Error:
+        // 오류 = 원인 + 다시 시도, 직전 값 흐리게 유지(공통 규칙) — 같은 날 · 같은 카메라의 직전 레인 · 깃발 · 카드를 되살려
+        // 흐리게 둔다. 다른 날이나 다른 카메라의 값은 이 날 것처럼 보이면 안 되므로 되살리지 않는다(레인 자리만).
+        if (self->shown_day_ == day && self->shown_cams_ == cams && !self->shown_lanes_.isEmpty()) {
+          self->timeline_->setLanes(self->shown_lanes_);
+          self->flags_ = self->shown_flags_;
+          self->timeline_->setFlags(self->flags_);
+          self->setStale(true);
+        }
         self->setTimelineNote(QStringLiteral("error"), QStringLiteral("타임라인을 불러오지 못했습니다 · %1").arg(r.error.message),
                               true);
         return self->refreshEventPanel();
@@ -1450,11 +1511,24 @@ void PlaybackPage::loadDay() {
     self->timeline_->setLanes(lanes);
     self->flags_ = timeline::flagsFromTimeline(r.body);
     self->timeline_->setFlags(self->flags_);
+    // 다음 오류 때 흐리게 남길 직전 값
+    self->shown_day_ = day;
+    self->shown_cams_ = cams;
+    self->shown_lanes_ = lanes;
+    self->shown_flags_ = self->flags_;
     self->setTimelineNote(QStringLiteral("ready"), QString());
     self->showNoRecording(!any);
     self->refreshEventPanel();
   });
 }
+
+void PlaybackPage::setStale(bool stale) {
+  timeline_->setStale(stale);
+  stale_effect_->setEnabled(stale);
+  event_list_->setProperty("stale", stale);
+}
+
+bool PlaybackPage::stale() const { return timeline_->stale(); }
 
 void PlaybackPage::showNoRecording(bool show) {
   norec_->setVisible(show);
@@ -1526,7 +1600,10 @@ void PlaybackPage::refreshEventPanel() {
              list.end());
   // 최근 것이 위
   std::sort(list.begin(), list.end(), [](const timeline::Flag& a, const timeline::Flag& b) { return a.at_us > b.at_us; });
+  const QString remembered = selected_event_;
   event_list_->clear();
+  selected_event_ = remembered;  // clear() 가 고른 카드를 잊게 하지 않는다
+  QListWidgetItem* current = nullptr;
   const int width = event_list_->viewport()->width() > 0 ? event_list_->viewport()->width() : kEventMin;
   for (int i = 0; i < list.size(); ++i) {
     const timeline::Flag& f = list[i];
@@ -1534,6 +1611,7 @@ void PlaybackPage::refreshEventPanel() {
     auto* it = new QListWidgetItem(event_list_);
     it->setData(Qt::UserRole, f.at_us);
     it->setData(Qt::UserRole + 1, f.camera);
+    it->setData(kRoleEventId, f.id);
     it->setData(Qt::DisplayRole, QString());
     it->setData(Qt::AccessibleTextRole, QStringLiteral("%1 %2 %3 %4").arg(timeline::severitySymbol(f.severity),
                                                                          eventTypeLabel(f.type), time, cameraName(f.camera)));
@@ -1550,6 +1628,12 @@ void PlaybackPage::refreshEventPanel() {
     loadThumb(f.id);
     it->setSizeHint(QSize(width - 2 * m::kSpaceXs, kThumbH + 2 * m::kSpaceSm + 2));
     event_list_->setItemWidget(it, card);
+    if (!selected_event_.isEmpty() && f.id == selected_event_) current = it;
+  }
+  if (current) {
+    const QString keep = selected_event_;
+    event_list_->setCurrentItem(current);
+    selected_event_ = keep;
   }
   event_count_->setText(QString::number(list.size()));
   event_list_->setVisible(!list.isEmpty());
@@ -1745,10 +1829,11 @@ void PlaybackPage::addBookmark(const QString& camera, qint64 at_us, qint64 end_u
   json body{{"camera", ss(camera)}, {"at_us", at_us}};
   if (end_us > at_us) body["end_us"] = end_us;
   QPointer<PlaybackPage> self(this);
-  deps_.rest->post(kBookmarksPath, body, [self, at_us](net::ApiResult r) {
+  deps_.rest->post(kBookmarksPath, body, [self, camera, at_us, end_us](net::ApiResult r) {
     if (!self) return;
     switch (ui::kit::classifyProbe(r)) {
       case Probe::Available:
+        if (self->save_fail_source_ == self->bookmark_btn_) self->clearSaveFailed();
         self->bookmark_btn_->setProperty("screenState", QString());
         emit self->notice(QStringLiteral("북마크를 더했습니다 · %1")
                               .arg(ui::kit::formatTime(at_us, ui::kit::TimeFormat::DateTime, self->deps_.zone)));
@@ -1762,10 +1847,11 @@ void PlaybackPage::addBookmark(const QString& camera, qint64 at_us, qint64 end_u
         self->bookmark_btn_->setProperty("screenState", QStringLiteral("no_permission"));
         return emit self->notice(ui::kit::permissionTooltip(QStringLiteral("BOOKMARK")));
       case Probe::Error:
-        // 저장 실패 — 단추에 표시를 남기고 다시 누르면 다시 시도한다(오류는 토스트로 내지 않는다)
-        self->bookmark_btn_->setProperty("screenState", QStringLiteral("save_failed"));
-        self->bookmark_btn_->setToolTip(QStringLiteral("북마크 저장 실패 · %1 — 다시 누르면 다시 시도").arg(r.error.message));
-        return emit self->notice(QStringLiteral("북마크를 더하지 못했습니다 · %1").arg(r.error.message));
+        // 저장 실패 — 보낼 값(카메라 · 시각)은 남기고 [다시 시도] · [버리기](오류는 토스트로 내지 않는다)
+        return self->showSaveFailed(self->bookmark_btn_, QStringLiteral("북마크"), r.error.message,
+                                    [self, camera, at_us, end_us] {
+                                      if (self) self->addBookmark(camera, at_us, end_us);
+                                    });
     }
   });
 }
@@ -1782,7 +1868,10 @@ bool PlaybackPage::undoLayout() {
 void PlaybackPage::setServerSwitching(bool on) {
   if (on == switching_) return;
   switching_ = on;
-  for (PlaybackTile* t : tiles_) t->setBlockNote(on ? QStringLiteral("⟳ 서버 전환 중 · 정지 화면") : QString());
+  for (PlaybackTile* t : tiles_) {
+    if (on) t->setBlockNote(kSwitchingNote, kSwitchingIcon);
+    else t->setBlockNote({});
+  }
   refreshTiles();
   refreshPermissions();
   if (on) {
@@ -1811,6 +1900,11 @@ void PlaybackPage::takeSnapshot() {
   if (!deps_.rest) return;
   // 저장 전에 서버가 허가 · 기록한다(PRD R8.9) — 200 일 때만 저장하고 응답의 워터마크를 넣는다
   const QImage image = tile(engine_->target()) ? tile(engine_->target())->videoImage() : QImage();
+  saveSnapshot(camera, at, image);
+}
+
+void PlaybackPage::saveSnapshot(const QString& camera, qint64 at, const QImage& image) {
+  if (!deps_.rest) return;
   QPointer<PlaybackPage> self(this);
   deps_.rest->post(kSnapshotPath, json{{"camera", ss(camera)}, {"ts_us", at}, {"source", "playback"}},
                    [self, camera, at, image](net::ApiResult r) {
@@ -1826,9 +1920,12 @@ void PlaybackPage::takeSnapshot() {
                          self->snapshot_btn_->setProperty("screenState", QStringLiteral("no_permission"));
                          return emit self->notice(ui::kit::permissionTooltip(QStringLiteral("EXPORT")));
                        case Probe::Error:
-                         self->snapshot_btn_->setProperty("screenState", QStringLiteral("save_failed"));
-                         return emit self->notice(QStringLiteral("스냅샷을 저장하지 못했습니다 · %1").arg(r.error.message));
+                         return self->showSaveFailed(self->snapshot_btn_, QStringLiteral("스냅샷"), r.error.message,
+                                                     [self, camera, at, image] {
+                                                       if (self) self->saveSnapshot(camera, at, image);
+                                                     });
                      }
+                     if (self->save_fail_source_ == self->snapshot_btn_) self->clearSaveFailed();
                      self->snapshot_btn_->setProperty("screenState", QString());
                      const QString watermark = r.body.is_object() && r.body.contains("watermark") && r.body["watermark"].is_string()
                                                    ? qs(r.body["watermark"].get<std::string>())
@@ -1855,12 +1952,52 @@ void PlaybackPage::takeSnapshot() {
                          dir, safe,
                          QDateTime::fromMSecsSinceEpoch(at / 1000, self->deps_.zone).toString(QStringLiteral("yyyyMMdd-HHmmss-zzz")));
                      if (!out.save(path)) {
-                       self->snapshot_btn_->setProperty("screenState", QStringLiteral("save_failed"));
-                       return emit self->notice(QStringLiteral("스냅샷 파일을 쓰지 못했습니다 · %1").arg(path));
+                       return self->showSaveFailed(self->snapshot_btn_, QStringLiteral("스냅샷"),
+                                                   QStringLiteral("파일을 쓰지 못했습니다 %1").arg(QDir::toNativeSeparators(path)),
+                                                   [self, camera, at, image] {
+                                                     if (self) self->saveSnapshot(camera, at, image);
+                                                   });
                      }
                      self->last_snapshot_ = path;
                      emit self->notice(QStringLiteral("스냅샷을 저장했습니다 · %1").arg(QDir::toNativeSeparators(path)));
                    });
+}
+
+void PlaybackPage::showSaveFailed(QToolButton* source, const QString& what, const QString& reason,
+                                  std::function<void()> retry) {
+  if (save_fail_source_ && save_fail_source_ != source) save_fail_source_->setProperty("screenState", QString());
+  save_fail_source_ = source;
+  save_what_ = what;
+  save_retry_ = std::move(retry);
+  const QString text = QStringLiteral("%1 저장 실패 · %2").arg(what, reason.isEmpty() ? QStringLiteral("원인 모름") : reason);
+  source->setProperty("screenState", QStringLiteral("save_failed"));
+  source->setToolTip(text + QStringLiteral(" — [다시 시도] · [버리기]"));
+  save_fail_text_->setText(text);
+  save_fail_->setToolTip(text);
+  save_fail_->show();
+  emit notice(text);
+}
+
+void PlaybackPage::clearSaveFailed() {
+  if (save_fail_source_) save_fail_source_->setProperty("screenState", QString());
+  save_fail_source_ = nullptr;
+  save_retry_ = nullptr;
+  save_fail_->hide();
+  refreshPermissions();  // 단추 툴팁을 평소대로
+}
+
+void PlaybackPage::retrySave() {
+  if (!save_retry_) return;
+  const std::function<void()> again = save_retry_;
+  clearSaveFailed();
+  again();  // 또 실패하면 다시 이 띠가 뜬다
+}
+
+void PlaybackPage::discardSave() {
+  if (!save_retry_) return;
+  const QString what = save_what_;
+  clearSaveFailed();
+  emit notice(QStringLiteral("%1 저장을 버렸습니다").arg(what));
 }
 
 void PlaybackPage::exportSelection() {

@@ -36,6 +36,9 @@ class PlaybackTimeline : public QWidget {
   void setLoading(bool loading);
   // 재생 위치 선을 그릴지(녹화 없는 날 · 불러오는 중이면 끔 — 캔버스 showPlayhead: normal)
   void setPlayheadShown(bool shown);
+  // 오류 뒤 직전 값 — 레인 막대 · 깃발을 흐리게(45%) 그린다(공통 규칙 '오류 = 원인 + 다시 시도, 직전 값 흐리게 유지')
+  void setStale(bool stale);
+  bool stale() const { return stale_; }
   void setTimeZone(const QTimeZone& zone);
   void clearSelection();
 
@@ -61,7 +64,10 @@ class PlaybackTimeline : public QWidget {
   QList<timeline::Tick> ticks() const;
 
   static constexpr int kLabelWidth = 150;  // 캔버스 padding-left 150(이름 칸 left -140 · 폭 130)
-  static constexpr int kRightPad = 10;
+  static constexpr int kRightPad = 10;  // 범례 줄 · 위젯 오른쪽 안쪽(캔버스 padding-right 10)
+  // 레인 오른쪽 끝 ~ 위젯 끝. 캔버스는 끝 눈금 글("24:00")이 칸 밖으로 넘쳐 보이지만 위젯은 넘칠 수 없으므로,
+  // 눈금 글(왼쪽 4 + 글 폭)이 들어갈 만큼 둔다 — 끝 눈금 글을 빼지 않는다.
+  static int laneRightPad();
   static constexpr int kRulerHeight = 24;
   static constexpr int kLaneHeight = 36;
   static constexpr int kBottomPad = 6;
@@ -99,6 +105,7 @@ class PlaybackTimeline : public QWidget {
   qint64 pending_playhead_ = -1;
   bool loading_ = false;
   bool playhead_shown_ = true;
+  bool stale_ = false;
   QTimeZone zone_ = QTimeZone::systemTimeZone();
   timeline::Window selection_;
   timeline::Window frozen_;

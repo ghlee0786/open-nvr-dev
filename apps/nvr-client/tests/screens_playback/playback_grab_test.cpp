@@ -4,10 +4,13 @@
 //   상태: normal(평상) · loading(불러오는 중) · norec(녹화 없는 날) · calendar(달력 펼침 — 팝업만 따로 찍어 붙인다)
 // 비교: scripts/e2e-compare.ps1 -Board S4 -Client <png> [-State loading|"녹화 없는 날"]
 #include <QApplication>
+#include <QBuffer>
 #include <QDateTime>
+#include <QDockWidget>
 #include <QFile>
 #include <QFontDatabase>
 #include <QTextStream>
+#include <QLabel>
 #include <QListWidget>
 #include <QPainter>
 #include <QTest>
@@ -22,6 +25,7 @@
 #include "support/qt_test_util.h"
 #include "support/sample_video.h"
 #include "screens/playback/playback_timeline.h"
+#include "common/resource_types.h"
 #include "ui/app_bar.h"
 #include "ui/main_window.h"
 #include "ui/theme.h"
@@ -48,6 +52,27 @@ qint64 at(QDate d, int h, int m, int s = 0, int ms = 0) {
 const qint64 kNow = at(kToday, 14, 32, 10);
 const qint64 kOpen = at(kToday, 14, 32, 7, 240);
 uint32_t sub(uint32_t parent, uint32_t index) { return 0x80000000u + parent * 16 + index; }
+
+// 카드 썸네일 — 캔버스 snaps 의 그림(어두운 장면 · 바닥 · 주황 상자 · 사람)과 같은 모양의 가짜 스냅샷(PNG — 이미지 플러그인 없이 읽힌다)
+QByteArray thumbPng() {
+  QImage img(320, 180, QImage::Format_RGB32);
+  img.fill(QColor(0x10, 0x16, 0x1D));
+  QPainter p(&img);
+  p.setRenderHint(QPainter::Antialiasing);
+  p.fillRect(QRect(0, 76, 320, 104), QColor(0x14, 0x1A, 0x22));
+  p.setPen(QPen(QColor(0xFF, 0xA5, 0x3D), 3));
+  p.drawRect(QRect(120, 70, 80, 70));
+  p.setPen(Qt::NoPen);
+  p.setBrush(QColor(0x3A, 0x46, 0x56));
+  p.drawEllipse(QPointF(160, 98), 7, 7);
+  p.drawRoundedRect(QRectF(153, 105, 14, 28), 3, 3);
+  p.end();
+  QByteArray png;
+  QBuffer buf(&png);
+  buf.open(QIODevice::WriteOnly);
+  img.save(&buf, "PNG");
+  return png;
+}
 
 struct Cam {
   const char* id;
@@ -91,6 +116,17 @@ class Board {
                                               {{"id", "r-out"}, {"name", "외곽"}, {"sort", 3}}}));
     });
     http_.route("GET", "/api/v1/groups", [](const auto&) { return Response::json(200, json::array()); });
+    http_.route(
+        "GET", "/api/v1/events/",
+        [](const auto&) {
+          Response r;
+          r.status = 200;
+          r.headers.push_back({"Content-Type", "image/jpeg"});
+          static const QByteArray png = thumbPng();
+          r.body = png;
+          return r;
+        },
+        true);
     http_.route("GET", "/api/v1/recordings/timeline", [this](const FakeHttpServer::Request& r) {
       if (hold_timeline_) {
         Response held = Response::json(200, {{"cameras", json::array()}});
@@ -155,6 +191,7 @@ class Board {
     return d;
   }
 
+  // 카메라마다 첫 I-frame 하나 — 그 프레임이 그려지면 타일 OSD · 지금 시각이 캔버스와 같은 14:32:07.240 에 머문다(재생 중)
   void feed(PlaybackPage* page, int cams) {
     static const auto frames = test::makeSampleStream(nvr::Codec::H264, 320, 180, 10, 5);
     for (int i = 0; i < cams; ++i) {
@@ -162,10 +199,8 @@ class Board {
       media_.sendJson(proto::MsgType::StreamInfo, sid,
                       {{"stream_id", sid}, {"camera", page->engine()->cameras()[i].toStdString()}, {"parent_stream_id", 1},
                        {"codec", "h264"}, {"width", i == 0 ? 2560 : 1920}, {"height", i == 0 ? 1440 : 1080}, {"extradata", ""}});
-      for (int f = 0; f < static_cast<int>(frames.size()); ++f) {
-        const proto::FrameMeta meta{kOpen + f * 33'333, frames[f].key ? uint32_t{proto::kFrameKey} : 0u, nvr::Codec::H264};
-        media_.sendRaw(FakeMediaServer::frameMessage(sid, meta, *frames[f].data));
-      }
+      const proto::FrameMeta meta{kOpen, uint32_t{proto::kFrameKey}, nvr::Codec::H264};
+      media_.sendRaw(FakeMediaServer::frameMessage(sid, meta, *frames[0].data));
     }
   }
 
@@ -183,6 +218,21 @@ void shoot(const QString& state, ui::Theme theme, const QString& dir) {
   ui::MainWindow mw;
   mw.appBar()->setUser(QStringLiteral("admin"));
   mw.appBar()->setCrumb(QStringLiteral("관제센터 A"));
+  // AppBar 리소스 값(캔버스: CPU 18 · GPU 31 · RAM 39 · 디스크 62 · NET) — 찍기용 가짜 측정값
+  ResourceSnapshot res;
+  res.scope = ResourceScope::ThisPc;
+  for (auto [kind, pct] : {std::pair{ResourceKind::Cpu, 18.0}, {ResourceKind::Gpu, 31.0}, {ResourceKind::Ram, 39.0},
+                           {ResourceKind::Disk, 62.0}, {ResourceKind::Net, 12.0}}) {
+    ResourceMetric metric;
+    metric.kind = kind;
+    metric.percent = pct;
+    res.metrics.push_back(metric);
+  }
+  mw.appBar()->setResources(res);
+  // 공용 MainWindow 의 빈 기본 도크(dockLeft · dockRight)는 재생 작업 공간에 쓰이지 않는다 — 캔버스처럼 화면만 보이도록 닫는다.
+  // (앱에서는 공용 부품이 작업 공간마다 도크를 감춰야 한다 — 공용 요청, 대조 기록 5절)
+  mw.leftDock()->hide();
+  mw.rightDock()->hide();
   auto* page = new PlaybackPage(board.deps());
   mw.setWorkspaceWidget(Workspace::Playback, page);
   mw.setWorkspace(Workspace::Playback);
@@ -198,10 +248,28 @@ void shoot(const QString& state, ui::Theme theme, const QString& dir) {
     ASSERT_TRUE(waitFor([&] { return page->timeline()->lanes().size() == 4; }, 10000));
     ASSERT_TRUE(waitFor([&] { return !board.media_.receivedOf(proto::MsgType::OpenPlayback).empty(); }, 10000));
     if (state != QLatin1String("norec")) {
+      // 캔버스 평상 = 재생 중(주 단추 ❚❚ · 타일 머리 ▶ 1×) · 타일 OSD 14:32:07.240 — 프레임이 그려질 때까지 확인한다
       board.feed(page, 4);
-      waitFor([&] { return page->tile(3)->property("playState").toString() == QLatin1String("playing"); }, 10000);
-      page->engine()->pause();
-      waitFor([&] { return page->tile(0)->property("playState").toString() == QLatin1String("paused"); }, 3000);
+      for (int i = 0; i < 4; ++i) {
+        ASSERT_TRUE(waitFor([&] { return page->tile(i)->property("playState").toString() == QLatin1String("playing"); }, 10000))
+            << "tile " << i << " " << page->tile(i)->property("playState").toString().toStdString();
+        ASSERT_TRUE(waitFor([&] { return page->tile(i)->timeText() == QLatin1String("14:32:07.240"); }, 10000))
+            << "tile " << i << " osd " << page->tile(i)->timeText().toStdString();
+      }
+      ASSERT_TRUE(page->engine()->playing());
+      ASSERT_EQ(page->timeText(), QStringLiteral("14:32:07.240"));
+      // 캔버스 첫 카드 = 고른 카드(ac 테두리 · sel) — 키보드로 첫 카드에 온 상태(Enter 를 누르기 전이라 이동은 없음)
+      auto* cards = page->findChild<QListWidget*>(QStringLiteral("S4-14-list"));
+      ASSERT_GT(cards->count(), 0);
+      cards->setCurrentRow(0);
+      ASSERT_TRUE(cards->itemWidget(cards->item(0))->property("selected").toBool());
+      // 썸네일(가짜 스냅샷)이 붙을 때까지
+      ASSERT_TRUE(waitFor([&] {
+        for (int i = 0; i < std::min(cards->count(), 6); ++i)
+          if (!cards->itemWidget(cards->item(i))->findChild<QLabel*>(QStringLiteral("S4-14-thumb"))->property("loaded").toBool())
+            return false;
+        return true;
+      }, 10000));
     }
   } else {
     ASSERT_TRUE(waitFor([&] { return !board.http_.requests("GET", "/api/v1/recordings/timeline").isEmpty(); }, 10000));
