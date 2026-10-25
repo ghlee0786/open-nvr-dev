@@ -1,5 +1,6 @@
 // 알람 콘솔(S16) 순수 계산 시험 — 알람 행 해석 · 목록 모양 · 이벤트 60초 묶음 · 정렬 · 자동 상위 보고 · 대기 표기
 // · 모두 확인 영향 범위 · 처리 내역 필터.
+#include <QDateTime>
 #include <gtest/gtest.h>
 
 #include "screens/alarm/alarm_logic.h"
@@ -170,4 +171,41 @@ TEST(AlarmLogic, HistoryFilter) {
   EXPECT_TRUE(matchesHistory(a, g, QString()));  // 메모
   g.text = QStringLiteral("정문");
   EXPECT_FALSE(matchesHistory(a, g, QStringLiteral("후문 BulletCam9")));
+}
+
+TEST(AlarmLogic, ParsesOptionalSopNearbyQuickMemos) {
+  const auto a = alarmFromJson({{"id", "a1"},
+                                {"camera_id", "c1"},
+                                {"type", "intrusion"},
+                                {"summary", "사람 1"},
+                                {"sop", json::array({"하나", {{"label", "둘"}, {"done", true}}, 3})},
+                                {"nearby_camera_ids", json::array({"c2", "", "c1", "c3"})},
+                                {"quick_memos", json::array({"순찰"})}});
+  ASSERT_TRUE(a);
+  EXPECT_EQ(a->summary, QStringLiteral("사람 1"));
+  ASSERT_EQ(a->sop.size(), 2);
+  EXPECT_EQ(a->sop[0].label, QStringLiteral("하나"));
+  EXPECT_FALSE(a->sop[0].done);
+  EXPECT_TRUE(a->sop[1].done);
+  // 인접 카메라 — 알람 카메라가 맨 앞, 겹침 · 빈 값은 빠진다
+  EXPECT_EQ(nearbyCameras(*a), (QStringList{QStringLiteral("c1"), QStringLiteral("c2"), QStringLiteral("c3")}));
+  EXPECT_EQ(quickMemos(*a), QStringList{QStringLiteral("순찰")});
+  // sop_json 은 JSON 문자열이어도 받는다
+  const auto b = alarmFromJson({{"id", "b"}, {"type", "tamper"}, {"sop_json", R"(["가림 확인","각도 복구"])"}});
+  ASSERT_TRUE(b);
+  EXPECT_EQ(b->sop.size(), 2);
+  EXPECT_EQ(quickMemos(*b), (QStringList{QStringLiteral("순찰조 각도 복구"), QStringLiteral("이물 제거")}));
+  EXPECT_TRUE(nearbyCameras(*b).isEmpty());
+}
+
+TEST(AlarmLogic, MemoSopAndHandoverTexts) {
+  EXPECT_EQ(appendMemo(QString(), QStringLiteral("순찰조 출동")), QStringLiteral("순찰조 출동"));
+  EXPECT_EQ(appendMemo(QStringLiteral("  "), QStringLiteral("가")), QStringLiteral("가"));
+  EXPECT_EQ(appendMemo(QStringLiteral("가"), QStringLiteral("나")), QStringLiteral("가, 나"));
+  EXPECT_EQ(sopProgress({true, true, false, false, false}, 5), QStringLiteral("2/5"));
+  EXPECT_EQ(sopProgress({}, 3), QStringLiteral("0/3"));
+  EXPECT_EQ(handoverConfirmText(2), QStringLiteral("내 담당 2건이 넘어가고 이 관제석은 조작 잠금됩니다."));
+  // 반복 재생 시작 = 이벤트 5초 전, 밀리초까지
+  const qint64 at = QDateTime(QDate(2026, 10, 24), QTime(2, 41, 18)).toMSecsSinceEpoch() * 1000;
+  EXPECT_EQ(replayStartText(at), QStringLiteral("02:41:13.000"));
 }

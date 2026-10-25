@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <map>
 
+#include <QDateTime>
+
 #include "common/json_util.h"
 
 namespace nvr::client::screens::alarm {
@@ -54,6 +56,31 @@ std::optional<Alarm> alarmFromJson(const json& j) {
   a.count = std::max<int>(1, static_cast<int>(ji64(j, "count")));
   // 담당자가 있으면 이미 누군가 확인한 것이다(소리 · 깜빡임을 내지 않는다)
   a.acked = !a.owner.isEmpty();
+  a.summary = jstr(j, "summary");
+  json sop = j.contains("sop") ? j["sop"] : j.contains("sop_json") ? j["sop_json"] : json();
+  if (sop.is_string()) sop = json::parse(sop.get<std::string>(), nullptr, false);
+  if (sop.is_object() && sop.contains("items")) sop = sop["items"];
+  if (sop.is_array())
+    for (const json& s : sop) {
+      SopItem item;
+      if (s.is_string()) {
+        item.label = qs(s.get<std::string>());
+      } else if (s.is_object()) {
+        item.label = jstr(s, "label");
+        auto d = s.find("done");
+        item.done = d != s.end() && d->is_boolean() && d->get<bool>();
+      }
+      if (!item.label.isEmpty()) a.sop << item;
+    }
+  auto strings = [&](const char* key) {
+    QStringList out;
+    if (auto it = j.find(key); it != j.end() && it->is_array())
+      for (const json& s : *it)
+        if (s.is_string() && !s.get<std::string>().empty()) out << qs(s.get<std::string>());
+    return out;
+  };
+  a.nearby = strings("nearby_camera_ids");
+  a.quick_memos = strings("quick_memos");
   return a;
 }
 
@@ -244,6 +271,50 @@ bool matchesHistory(const Alarm& a, const HistoryFilter& f, const QString& camer
   for (const QString& field : {camera_name, a.camera, typeName(a.type), a.type, a.memo, a.owner})
     if (field.contains(t, Qt::CaseInsensitive)) return true;
   return false;
+}
+
+QStringList quickMemos(const Alarm& a) {
+  if (!a.quick_memos.isEmpty()) return a.quick_memos;
+  const QString t = a.type;
+  if (t == QLatin1String("intrusion") || t == QLatin1String("motion"))
+    return {QStringLiteral("현장 확인 · 이상 없음"), QStringLiteral("순찰조 출동"), QStringLiteral("112 신고")};
+  if (t == QLatin1String("recording.gap") || t == QLatin1String("video_loss") || t == QLatin1String("camera.offline") ||
+      t == QLatin1String("recording.integrity"))
+    return {QStringLiteral("시설팀 점검 요청"), QStringLiteral("전원 재투입")};
+  if (t == QLatin1String("tamper")) return {QStringLiteral("순찰조 각도 복구"), QStringLiteral("이물 제거")};
+  if (t == QLatin1String("io") || t == QLatin1String("digital_input"))
+    return {QStringLiteral("인터폰 확인 · 오조작"), QStringLiteral("순찰조 출동")};
+  if (t == QLatin1String("line_crossing")) return {QStringLiteral("통행 확인 · 이상 없음")};
+  return {QStringLiteral("현장 확인 · 이상 없음"), QStringLiteral("순찰조 출동")};
+}
+
+QString appendMemo(const QString& memo, const QString& add) {
+  if (memo.trimmed().isEmpty()) return add;
+  return memo + QStringLiteral(", ") + add;
+}
+
+QString sopProgress(const QList<bool>& checks, int total) {
+  int done = 0;
+  for (int i = 0; i < std::min<int>(total, static_cast<int>(checks.size())); ++i)
+    if (checks[i]) ++done;
+  return QStringLiteral("%1/%2").arg(done).arg(total);
+}
+
+QStringList nearbyCameras(const Alarm& a) {
+  QStringList out;
+  if (!a.camera.isEmpty()) out << a.camera;
+  for (const QString& c : a.nearby)
+    if (!c.isEmpty() && !out.contains(c)) out << c;
+  return out;
+}
+
+QString replayStartText(qint64 opened_us) {
+  const QDateTime t = QDateTime::fromMSecsSinceEpoch((opened_us - kReplayLeadUs) / 1000);
+  return t.toString(QStringLiteral("HH:mm:ss.zzz"));
+}
+
+QString handoverConfirmText(int mine) {
+  return QStringLiteral("내 담당 %1건이 넘어가고 이 관제석은 조작 잠금됩니다.").arg(mine);
 }
 
 }  // namespace nvr::client::screens::alarm

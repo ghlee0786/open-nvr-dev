@@ -1,0 +1,30 @@
+{
+  "name": "s16-sb14-handover",
+  "description": "SB14 교대 근무 인계 첫 컷 · S16-06 — 알람을 담당한 뒤 다음 근무자 · 인계 메모 → [인계] → 확인(내 담당 n건 · 조작 잠금) → [인계 확정]. 서버에 POST /api/v1/handovers 가 아직 없어(PRD 2단계) 확인 단계에 남아 '서버 준비 중' 원인을 보이는지 본다 — 서버가 생기면 마지막 대기를 handover=done · 조작 잠금(S0 control lock)으로 바꾼다.",
+  "steps": [
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "cmd": "invoke", "intent": "alarm.console", "args": {} },
+    { "cmd": "wait", "objectName": "S16", "property": "hasPending", "value": true, "timeout_ms": 60000 },
+    { "note": "알람 하나를 담당(인계할 '내 담당')", "cmd": "click", "objectName": "S16-01-row-0" },
+    { "cmd": "wait", "objectName": "S16-04-ack", "property": "enabled", "value": true, "timeout_ms": 5000 },
+    { "cmd": "click", "objectName": "S16-04-ack" },
+    { "cmd": "wait", "objectName": "S16-04-status", "property": "saveState", "value": "acked", "timeout_ms": 15000 },
+    { "cmd": "state", "objectName": "S16-06-mine" },
+    { "note": "인계 메모 · [인계]", "cmd": "type", "objectName": "S16-06-memo", "text": "E2E 인계 — 더미 카메라 끊김 확인 중" },
+    { "cmd": "click", "objectName": "S16-06-ask" },
+    { "cmd": "wait", "objectName": "S16", "property": "handover", "value": "confirm", "timeout_ms": 3000 },
+    { "cmd": "state", "objectName": "S16-06-confirm-title" },
+    { "cmd": "state", "objectName": "S16-06-confirm-text" },
+    { "pause": 500, "cmd": "grab", "objectName": "S16", "path": "handover-confirm.png" },
+    { "note": "[인계 확정] — 서버 준비 중이면 확인 단계에 남고 원인", "cmd": "click", "objectName": "S16-06-do" },
+    { "cmd": "wait", "objectName": "S16-06-error", "property": "visible", "value": true, "timeout_ms": 15000 },
+    { "cmd": "state", "objectName": "S16-06-error" },
+    { "cmd": "wait", "objectName": "S16", "property": "handover", "value": "confirm", "timeout_ms": 3000 },
+    { "cmd": "click", "objectName": "S16-06-cancel" },
+    { "cmd": "wait", "objectName": "S16", "property": "handover", "value": "idle", "timeout_ms": 3000 }
+  ]
+}

@@ -3,6 +3,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QPointer>
+#include <QScreen>
 #include <QSet>
 
 #include "actions/action_registry.h"
@@ -73,8 +74,13 @@ void installAlarm(const ScreenContext& ctx) {
                      [host](const QString& id, const QVariantMap& args) { host->invoke(id, args); });
     // 동작은 주 창에 붙어 있다(WindowShortcut) — 이 별도 창에서도 단축키가 눌리게 함께 붙인다
     c->addActions(alarm_actions);
-    // 숨겨 둔 창에 새 심각 알람이 오면 다시 앞으로(이미 떠 있으면 openToolWindow 는 앞으로 가져오기만 한다)
-    QObject::connect(c, &AlarmConsole::criticalArrived, c, [open] { open(); });
+    // 숨겨 둔 창에 새 심각 알람이 오면 다시 앞으로(이미 떠 있으면 openToolWindow 는 앞으로 가져오기만 한다).
+    // 알람 모니터(S16-05)가 지정되어 연결되어 있으면 그 모니터로, 아니면 주 창 위 팝업 그대로.
+    QObject::connect(c, &AlarmConsole::criticalArrived, c, [open, c] {
+      open();
+      if (QScreen* s = c->alarmScreen())
+        if (QWidget* w = c->window(); w && w->screen() != s) w->move(s->availableGeometry().topLeft());
+    });
     return c;
   });
 

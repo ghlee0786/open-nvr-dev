@@ -19,6 +19,12 @@ constexpr qint64 kReplayLeadUs = 5LL * 1'000'000;        // 알람 영상은 이
 
 enum class Severity { Critical, High, Normal };
 
+// 대응 절차(S16-03) 한 항목 — 규칙(S19)이 정한 점검 목록
+struct SopItem {
+  QString label;
+  bool done = false;
+};
+
 struct Alarm {
   QString id;
   QString event_id;
@@ -30,9 +36,15 @@ struct Alarm {
   qint64 opened_us = 0, closed_us = 0;
   int count = 1;
   bool acked = false;  // 이 관제석에서 확인함(소리 · 깜빡임 멈춤)
+  // 선택 필드(서버가 주면 쓴다 — 없으면 화면이 기본값을 쓴다)
+  QString summary;          // 이벤트 내용 한 줄("영역 펜스 안쪽 · 사람 1")
+  QList<SopItem> sop;       // sop · sop_json(규칙의 대응 절차)
+  QStringList nearby;       // nearby_camera_ids(E-map 배치 · 규칙 범위의 인접 카메라)
+  QStringList quick_memos;  // quick_memos(빠른 메모)
 };
 
 // 알람 행(서버 JSON). id 가 없으면 nullopt. camera_id 또는 camera, opened_us 가 없으면 start_us.
+// sop · sop_json 은 [문자열 | {label, done}] 배열 또는 그 배열을 담은 JSON 문자열.
 std::optional<Alarm> alarmFromJson(const nlohmann::json& j);
 // 목록 응답 — 배열 · {items:[…]} · {alarms:[…]} 모두 받는다.
 QList<Alarm> alarmsFromJson(const nlohmann::json& body);
@@ -76,5 +88,18 @@ struct HistoryFilter {
 // [from_us, to_us) — today_start_us 는 이 PC 표준시 오늘 0시(UTC μs)
 std::pair<qint64, qint64> historyRange(const HistoryFilter& f, qint64 now_us, qint64 today_start_us);
 bool matchesHistory(const Alarm& a, const HistoryFilter& f, const QString& camera_name);
+
+// 빠른 메모(S16-04) — 서버가 준 quick_memos, 없으면 유형별 기본값
+QStringList quickMemos(const Alarm& a);
+// 빠른 메모 덧붙이기 — 비었으면 그대로, 있으면 ", " 로 잇는다
+QString appendMemo(const QString& memo, const QString& add);
+// 대응 절차 진행 "2/5"
+QString sopProgress(const QList<bool>& checks, int total);
+// 인접 카메라(S16-02) — 알람 카메라가 맨 앞, 그다음 서버의 nearby(겹침 · 빈 값 제외)
+QStringList nearbyCameras(const Alarm& a);
+// 알람 영상 반복 시작 시각 "HH:MM:SS.000"(이벤트 5초 전, 이 PC 표준시)
+QString replayStartText(qint64 opened_us);
+// 교대 인계 확인 문구
+QString handoverConfirmText(int mine);
 
 }  // namespace nvr::client::screens::alarm
