@@ -1,0 +1,612 @@
+// E-map(S17) 화면 시험 — 서버처럼 상태를 갖는 가짜 REST(지역 · 카메라 · 지도 API · 이벤트 · 알람)로
+// offscreen 그리기(평면도 · 부채꼴 · 상태 고리 · 핫스팟) · 계층 이동(핫스팟 · 하위 지도 · 상위 · 층) · 미리보기 의도 ·
+// 깜박임(동작 줄이기) · 편집(카메라 MIME 놓기 · 옮기기 · 방향 · 평면도 20 MB) · 저장 · 저장 실패(다시 시도 · 버리기) ·
+// 지도 API 없음(서버 준비 중) · 평면도 없음 · 오류 · 권한 없음 · SSE · 의도 emap.open 설치를 본다.
+#include <cmath>
+
+#include <QApplication>
+#include <QBuffer>
+#include <QDropEvent>
+#include <QFile>
+#include <QLabel>
+#include <QListWidget>
+#include <QMimeData>
+#include <QPushButton>
+#include <QSignalSpy>
+#include <QSpinBox>
+#include <QTemporaryDir>
+#include <QTest>
+#include <gtest/gtest.h>
+
+#include "actions/action_registry.h"
+#include "layout/mime.h"
+#include "net/rest_client.h"
+#include "net/session_manager.h"
+#include "net/sse_client.h"
+#include "screens/emap/emap_canvas.h"
+#include "screens/emap/emap_page.h"
+#include "screens/installers.h"
+#include "screens/screen_host.h"
+#include "support/fake_http_server.h"
+#include "support/qt_test_util.h"
+#include "ui/kit/require_permission.h"
+#include "ui/kit/screen_state.h"
+#include "ui/main_window.h"
+#include "ui/theme.h"
+
+using namespace nvr::client;
+using namespace nvr::client::screens::emap;
+using nvr::client::test::FakeHttpServer;
+using nvr::client::test::waitUntil;
+using nlohmann::json;
+using Response = FakeHttpServer::Response;
+using SState = ui::kit::ScreenState::State;
+
+namespace {
+
+constexpr qint64 kNow = 1'800'000'000'000'000;
+constexpr int kWaitMs = 15000;
+const QColor kPlanColor(10, 200, 30);  // 시험 평면도(단색 PNG)
+
+QByteArray pngBytes(QSize size, const QColor& color) {
+  QImage img(size, QImage::Format_RGB32);
+  img.fill(color);
+  QByteArray bytes;
+  QBuffer buf(&bytes);
+  buf.open(QIODevice::WriteOnly);
+  img.save(&buf, "PNG");
+  return bytes;
+}
+
+// 색이 가까운가(안티앨리어싱 · 반투명 겹침을 넉넉히 본다)
+bool similar(const QColor& a, const QColor& b, int tol = 40) {
+  return std::abs(a.red() - b.red()) <= tol && std::abs(a.green() - b.green()) <= tol &&
+         std::abs(a.blue() - b.blue()) <= tol;
+}
+
+// 둘레 고리를 찾는다 — 원 가운데에서 반지름 r 근처에 그 색이 있는가
+bool ringHas(const QImage& img, QPoint c, int r, const QColor& color) {
+  for (int dx = -2; dx <= 2; ++dx)
+    for (int dy = -2; dy <= 2; ++dy)
+      if (similar(img.pixelColor(c + QPoint(r + dx, dy)), color, 30)) return true;
+  return false;
+}
+
+class EmapTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    test::tempDataDir();
+    ui::ThemeManager::instance().setTheme(ui::Theme::Dark);
+    ASSERT_TRUE(http_.listen());
+    regions_ = json::array({
+        {{"id", "campus"}, {"parent_id", nullptr}, {"name", "캠퍼스"}, {"sort", 0}},
+        {{"id", "f1"}, {"parent_id", "campus"}, {"name", "본관동 1층"}, {"sort", 0}},
+        {{"id", "f2"}, {"parent_id", "campus"}, {"name", "본관동 2층"}, {"sort", 1}},
+        {{"id", "gate"}, {"parent_id", "f1"}, {"name", "정문 구역"}, {"sort", 0}},
+    });
+    cams_ = {
+        {"c1", {{"id", "c1"}, {"name", "로비 DomeCam1"}, {"region_id", "f1"}, {"map_id", "f1"}, {"map_x", 0.6}, {"map_y", 0.42}}},
+        {"c2", {{"id", "c2"}, {"name", "로비 DomeCam2"}, {"region_id", "f1"}, {"map_id", "f1"}, {"map_x", 0.9}, {"map_y", 0.14}}},
+        {"c3", {{"id", "c3"}, {"name", "BulletCam1"}, {"region_id", "f1"}, {"map_id", "f1"}, {"map_x", 0.1}, {"map_y", 0.8}}},
+        {"c4", {{"id", "c4"}, {"name", "DomeCam3"}, {"region_id", "f1"}, {"map_id", "f1"}, {"map_x", 0.52}, {"map_y", 0.12},
+                {"conn_state", "offline"}}},
+        {"c5", {{"id", "c5"}, {"name", "복도 DomeCam4"}, {"region_id", "f1"}, {"map_id", nullptr}}},
+        {"g1", {{"id", "g1"}, {"name", "정문 PTZ-01"}, {"region_id", "gate"}, {"map_id", nullptr}}},
+        {"o1", {{"id", "o1"}, {"name", "2층 DomeCam5"}, {"region_id", "f2"}, {"map_id", nullptr}}},
+    };
+    maps_ = {
+        {"f1", {{"id", "f1"},
+                {"image", {{"content_type", "image/png"}, {"bytes", 1}}},
+                {"cameras", {{{"camera", "c1"}, {"dir_deg", 300}, {"fov_deg", 60}, {"range", 0.2}},
+                             {{"camera", "c3"}, {"dir_deg", 0}, {"fov_deg", 90}, {"range", 0.25}}}},
+                {"hotspots", {{{"region_id", "gate"}, {"x", 0.3}, {"y", 0.55}, {"w", 0.2}, {"h", 0.2}}}}}},
+    };
+    images_["f1"] = pngBytes(QSize(400, 250), kPlanColor);
+    http_.route("GET", "/api/v1/regions", [this](const auto&) {
+      if (regions_status_ != 200) return Response::error(regions_status_, QStringLiteral("internal"), QStringLiteral("NODE-A 응답 없음"));
+      return Response::json(200, regions_);
+    });
+    http_.route("GET", "/api/v1/cameras", [this](const auto&) {
+      json a = json::array();
+      for (const auto& [k, v] : cams_) a.push_back(v);
+      return Response::json(200, a);
+    });
+    http_.route("GET", "/api/v1/maps", [this](const auto&) {
+      if (!maps_api_) return Response::error(404, QStringLiteral("not_found"), QStringLiteral("없음"));
+      json a = json::array();
+      for (const auto& [k, v] : maps_) a.push_back(v);
+      return Response::json(200, a);
+    });
+    http_.route("GET", "/api/v1/maps/", [this](const FakeHttpServer::Request& req) {
+      const std::string id = req.path.section(QLatin1Char('/'), -2, -2).toStdString();
+      if (image_status_ != 200) return Response::error(image_status_, QStringLiteral("internal"), QStringLiteral("디스크 오류"));
+      if (!images_.count(id)) return Response::error(404, QStringLiteral("not_found"), QStringLiteral("없음"));
+      return Response::json(200, {{"content_type", "image/png"}, {"data_base64", images_[id].toBase64().toStdString()}});
+    }, true);
+    http_.route("PUT", "/api/v1/maps/", [this](const FakeHttpServer::Request& req) {
+      if (put_status_ != 200) return Response::error(put_status_, QStringLiteral("internal"), QStringLiteral("NODE-A 응답 없음"));
+      const bool image = req.path.endsWith(QStringLiteral("/image"));
+      const std::string id = req.path.section(QLatin1Char('/'), image ? -2 : -1, image ? -2 : -1).toStdString();
+      json& m = maps_[id];
+      m["id"] = id;
+      if (image) {
+        images_[id] = QByteArray::fromBase64(QByteArray::fromStdString(req.json()["data_base64"].get<std::string>()));
+        m["image"] = {{"content_type", req.json()["content_type"]}, {"bytes", images_[id].size()}};
+      } else {
+        m["cameras"] = req.json()["cameras"];
+        m["hotspots"] = req.json()["hotspots"];
+      }
+      return Response::json(200, m);
+    }, true);
+    http_.route("PUT", "/api/v1/cameras/", [this](const FakeHttpServer::Request& req) {
+      if (put_status_ != 200) return Response::error(put_status_, QStringLiteral("internal"), QStringLiteral("NODE-A 응답 없음"));
+      json& c = cams_[req.path.section(QLatin1Char('/'), -1).toStdString()];
+      c.update(req.json());
+      return Response::json(200, c);
+    }, true);
+    http_.route("GET", "/api/v1/events", [](const auto&) {
+      return Response::json(200, json::array({{{"id", "e1"}, {"camera_id", "c1"}, {"type", "motion"},
+                                               {"start_us", kNow - 60'000'000}, {"severity", 2}}}));
+    });
+    http_.route("GET", "/api/v1/alarms", [](const auto&) {
+      return Response::json(200, json::array({{{"id", "a1"}, {"camera_id", "c2"}, {"state", "open"}}}));
+    });
+    rest_.setBaseUrl(http_.url());
+  }
+
+  std::unique_ptr<EmapPage> page(net::SessionManager* session = nullptr, bool reduced = false) {
+    EmapPage::Deps d;
+    d.rest = &rest_;
+    d.session = session;
+    d.now = [] { return kNow; };
+    d.reduced_motion = [reduced] { return reduced; };
+    d.pick_file = [this](QWidget*) { return pick_; };
+    auto p = std::make_unique<EmapPage>(std::move(d));
+    p->resize(1440, 860);
+    p->show();
+    EXPECT_TRUE(waitUntil([&] { return p->loaded(); }, kWaitMs));
+    return p;
+  }
+  // f1(평면도 있음)을 열고 이미지 · 상태가 올 때까지
+  std::unique_ptr<EmapPage> f1Page(net::SessionManager* session = nullptr, bool reduced = false) {
+    auto p = page(session, reduced);
+    p->openMap(QStringLiteral("f1"));
+    EXPECT_TRUE(waitUntil([&] { return p->canvas()->hasPlanImage(); }, kWaitMs));
+    EXPECT_TRUE(waitUntil([&] { return states(p.get()).contains(QStringLiteral("c2=alarm")); }, kWaitMs));
+    return p;
+  }
+
+  template <class T = QWidget>
+  static T* find(QWidget* root, const QString& name) {
+    T* w = root->findChild<T*>(name);
+    EXPECT_NE(w, nullptr) << name.toStdString();
+    return w;
+  }
+  static QStringList states(EmapPage* p) { return p->canvas()->property("cameraStates").toStringList(); }
+  static QString saveState(EmapPage* p) { return find<QLabel>(p, QStringLiteral("S17-05-status"))->property("saveState").toString(); }
+  static ui::kit::ScreenState* mapState(EmapPage* p) { return find<ui::kit::ScreenState>(p, QStringLiteral("S17-state")); }
+  static void click(QWidget* w, QPoint at) { QTest::mouseClick(w, Qt::LeftButton, {}, at); }
+  static void drop(EmapCanvas* canvas, const QStringList& cameras, QPointF at) {
+    std::unique_ptr<QMimeData> mime(layout::makeCameraMime(cameras));
+    QDragEnterEvent enter(at.toPoint(), Qt::CopyAction, mime.get(), Qt::LeftButton, {});
+    QApplication::sendEvent(canvas, &enter);
+    QDropEvent ev(at, Qt::CopyAction, mime.get(), Qt::LeftButton, {});
+    QApplication::sendEvent(canvas, &ev);
+  }
+  int writes() const {
+    int n = 0;
+    for (const auto& r : http_.requests())
+      if (r.method != "GET") ++n;
+    return n;
+  }
+
+  FakeHttpServer http_;
+  net::RestClient rest_;
+  json regions_;
+  std::map<std::string, json> cams_, maps_;
+  std::map<std::string, QByteArray> images_;
+  int regions_status_ = 200, put_status_ = 200, image_status_ = 200;
+  bool maps_api_ = true;
+  QString pick_;
+};
+
+}  // namespace
+
+TEST_F(EmapTest, OpensFirstRootAsCampusWithSubMapBoxes) {
+  auto p = page();
+  EXPECT_EQ(p->objectName(), QStringLiteral("S17"));
+  EXPECT_EQ(p->currentMap(), QStringLiteral("campus"));
+  EXPECT_EQ(mapState(p.get())->state(), SState::Ready);
+  // 평면도 · 서버 핫스팟이 없으면 하위 지역을 상자로
+  EXPECT_EQ(p->canvas()->property("hotspotCount").toInt(), 2);
+  auto* subs = find<QListWidget>(p.get(), QStringLiteral("S17-03-list"));
+  ASSERT_EQ(subs->count(), 2);
+  EXPECT_TRUE(subs->item(0)->text().startsWith(QStringLiteral("본관동 1층")));
+  EXPECT_TRUE(subs->item(0)->text().contains(QStringLiteral("카메라 6")));  // 하위(정문) 포함
+  EXPECT_FALSE(find<QPushButton>(p.get(), QStringLiteral("S17-01-up"))->isVisible());
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S17-01-path"))->text(), QStringLiteral("캠퍼스"));
+  // 상자를 누르면 그 지도
+  const auto box = p->canvas()->spotRect(QStringLiteral("f2"));
+  ASSERT_TRUE(box.has_value());
+  click(p->canvas(), box->center());
+  EXPECT_EQ(p->currentMap(), QStringLiteral("f2"));
+}
+
+TEST_F(EmapTest, DrawsPlanConesStatusRingsAndHotspotsOffscreen) {
+  auto p = f1Page();
+  EmapCanvas* canvas = p->canvas();
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S17-01-path"))->text(), QStringLiteral("캠퍼스 › 본관동 1층"));
+  const QStringList st = states(p.get());
+  EXPECT_TRUE(st.contains(QStringLiteral("c1=event")));
+  EXPECT_TRUE(st.contains(QStringLiteral("c2=alarm")));
+  EXPECT_TRUE(st.contains(QStringLiteral("c3=ok")));
+  EXPECT_TRUE(st.contains(QStringLiteral("c4=offline")));  // GET /cameras conn_state
+  EXPECT_FALSE(st.join(QLatin1Char(',')).contains(QStringLiteral("c5=")));  // 지도에 놓이지 않음
+  EXPECT_EQ(canvas->property("hotspotCount").toInt(), 1);
+  EXPECT_FALSE(find<QLabel>(p.get(), QStringLiteral("S17-01-plan"))->isVisible());
+
+  // 와이어프레임과 눈으로 맞춰 볼 때: NVR_TEST_GRAB_DIR=<폴더> 면 화면 전체를 PNG 로 남긴다
+  if (const QString dir = qEnvironmentVariable("NVR_TEST_GRAB_DIR"); !dir.isEmpty()) {
+    click(canvas, *canvas->cameraCenter(QStringLiteral("c1")));
+    p->grab().save(dir + QStringLiteral("/emap-f1.png"));
+    click(canvas, canvas->toWidget(QPointF(0.8, 0.95)).toPoint());
+  }
+  const QImage img = canvas->grab().toImage();
+  const qreal dpr = img.devicePixelRatio();
+  auto at = [&](QPointF w) { return (w * dpr).toPoint(); };
+  // 평면도 이미지(아무것도 없는 곳)
+  EXPECT_TRUE(similar(img.pixelColor(at(canvas->toWidget(QPointF(0.8, 0.9)))), kPlanColor, 12));
+  // 부채꼴 — c3 오른쪽(0°) 안쪽은 강조색이 섞여 평면도 색과 달라진다
+  const QColor cone = img.pixelColor(at(canvas->toWidget(QPointF(0.1, 0.8)) + QPointF(60, 0)));
+  EXPECT_FALSE(similar(cone, kPlanColor, 8));
+  // 상태 고리 = 토큰 색(정상 ok · 끊김 rec)
+  auto& theme = ui::ThemeManager::instance();
+  EXPECT_TRUE(ringHas(img, at(*canvas->cameraCenter(QStringLiteral("c3"))), int(14 * dpr), theme.color(u"ok")));
+  EXPECT_TRUE(ringHas(img, at(*canvas->cameraCenter(QStringLiteral("c4"))), int(14 * dpr), theme.color(u"rec")));
+  // 오른쪽 목록 — 지도에 없는 카메라도 보인다
+  auto* list = find<QListWidget>(p.get(), QStringLiteral("S17-02-list"));
+  EXPECT_EQ(list->count(), 5);
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S17-02-count"))->text(), QStringLiteral("5"));
+  EXPECT_TRUE(list->item(4)->text().contains(QStringLiteral("지도에 없음")));
+  // 끌면 카메라 MIME(그리드가 받는다)
+  std::unique_ptr<QMimeData> mime(list->model()->mimeData({list->model()->index(0, 0)}));
+  ASSERT_NE(mime, nullptr);
+  EXPECT_EQ(layout::parseCameraMime(mime.get()), (QStringList{list->item(0)->data(Qt::UserRole).toString()}));
+  // 시야각 끄기
+  find<QPushButton>(p.get(), QStringLiteral("S17-01-cones"))->click();
+  const QImage off = canvas->grab().toImage();
+  EXPECT_TRUE(similar(off.pixelColor(at(canvas->toWidget(QPointF(0.1, 0.8)) + QPointF(60, 0))), kPlanColor, 12));
+  // 확대
+  const QRectF before = canvas->planRect();
+  click(find<QPushButton>(p.get(), QStringLiteral("S17-01-zoom-in")), {5, 5});
+  EXPECT_GT(canvas->planRect().width(), before.width());
+  click(find<QPushButton>(p.get(), QStringLiteral("S17-01-zoom-fit")), {5, 5});
+  EXPECT_EQ(canvas->planRect(), before);
+}
+
+TEST_F(EmapTest, HierarchyNavigation) {
+  auto p = f1Page();
+  // 층 단추: 부모 + 형제
+  EXPECT_NE(p->findChild<QWidget*>(QStringLiteral("S17-01-floor-campus")), nullptr);
+  auto* floor_f2 = find<QAbstractButton>(p.get(), QStringLiteral("S17-01-floor-f2"));
+  EXPECT_TRUE(waitUntil([&] { return floor_f2->isVisible(); }, kWaitMs));
+  EXPECT_FALSE(floor_f2->isChecked());
+  EXPECT_TRUE(find<QAbstractButton>(p.get(), QStringLiteral("S17-01-floor-f1"))->isChecked());
+  // 핫스팟 → 하위 지도
+  const auto spot = p->canvas()->spotRect(QStringLiteral("gate"));
+  ASSERT_TRUE(spot.has_value());
+  click(p->canvas(), spot->center());
+  ASSERT_EQ(p->currentMap(), QStringLiteral("gate"));
+  // 평면도 · 놓인 카메라 · 하위가 없다 → 빈 상태(평면도 없음)
+  EXPECT_EQ(mapState(p.get())->state(), SState::Empty);
+  EXPECT_EQ(find<QListWidget>(p.get(), QStringLiteral("S17-02-list"))->count(), 1);
+  auto* up = find<QPushButton>(p.get(), QStringLiteral("S17-01-up"));
+  ASSERT_TRUE(up->isVisible());
+  up->click();
+  EXPECT_EQ(p->currentMap(), QStringLiteral("f1"));
+  EXPECT_EQ(mapState(p.get())->state(), SState::Ready);  // 받은 평면도는 다시 받지 않는다
+  // 하위 지도 목록
+  auto* subs = find<QListWidget>(p.get(), QStringLiteral("S17-03-list"));
+  ASSERT_EQ(subs->count(), 1);
+  emit subs->itemClicked(subs->item(0));
+  EXPECT_TRUE(waitUntil([&] { return p->currentMap() == QLatin1String("gate"); }, kWaitMs));
+}
+
+TEST_F(EmapTest, PreviewAndIntents) {
+  auto p = f1Page();
+  QSignalSpy spy(p.get(), &EmapPage::intentRequested);
+  click(p->canvas(), *p->canvas()->cameraCenter(QStringLiteral("c1")));
+  ASSERT_EQ(p->previewCamera(), QStringLiteral("c1"));
+  auto* preview = find<QWidget>(p.get(), QStringLiteral("S17-04"));
+  EXPECT_TRUE(preview->isVisible());
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S17-04-name"))->text(), QStringLiteral("로비 DomeCam1"));
+  EXPECT_TRUE(find<QLabel>(p.get(), QStringLiteral("S17-04-status"))->text().startsWith(QStringLiteral("! 모션 감지")));
+  EXPECT_EQ(p->canvas()->selected(), QStringLiteral("c1"));
+  find<QPushButton>(p.get(), QStringLiteral("S17-04-live"))->click();
+  find<QPushButton>(p.get(), QStringLiteral("S17-04-playback"))->click();
+  ASSERT_EQ(spy.size(), 2);
+  EXPECT_EQ(spy[0][0].toString(), QStringLiteral("live.focusCamera"));
+  EXPECT_EQ(spy[0][1].toMap().value(QStringLiteral("camera")).toString(), QStringLiteral("c1"));
+  EXPECT_EQ(spy[1][0].toString(), QStringLiteral("playback.open"));
+  const QVariantMap args = spy[1][1].toMap();
+  EXPECT_EQ(args.value(QStringLiteral("cameras")).toStringList(), QStringList{QStringLiteral("c1")});
+  EXPECT_EQ(args.value(QStringLiteral("at_us")).toLongLong(), kNow - 60'000'000 - 5'000'000);  // 이벤트 5초 전
+  // 끊긴 카메라 — 영상 자리에 신호 없음
+  click(p->canvas(), *p->canvas()->cameraCenter(QStringLiteral("c4")));
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S17-04-video"))->text(), QStringLiteral("✕ 신호 없음"));
+  // 목록 클릭도 미리보기, 빈 곳 클릭은 닫기
+  auto* list = find<QListWidget>(p.get(), QStringLiteral("S17-02-list"));
+  const QString third = list->item(2)->data(Qt::UserRole).toString();
+  emit list->itemClicked(list->item(2));
+  EXPECT_TRUE(waitUntil([&] { return p->previewCamera() == third; }, kWaitMs));
+  EXPECT_NE(p->findChild<QWidget*>(QStringLiteral("S17-02-list-row-2")), nullptr);  // E2E 가 누르는 행 자리표
+  click(p->canvas(), p->canvas()->toWidget(QPointF(0.8, 0.95)).toPoint());
+  EXPECT_TRUE(p->previewCamera().isEmpty());
+  EXPECT_FALSE(preview->isVisible());
+  // 놓이지 않은 카메라로 focus — 지도 · 목록은 그대로, 미리보기는 열린다
+  p->focusCamera(QStringLiteral("g1"));
+  EXPECT_EQ(p->currentMap(), QStringLiteral("gate"));
+  EXPECT_EQ(p->previewCamera(), QStringLiteral("g1"));
+}
+
+TEST_F(EmapTest, BlinkFollowsToggleAndReducedMotion) {
+  auto p = f1Page();
+  EXPECT_TRUE(p->canvas()->blinking());
+  EXPECT_TRUE(p->canvas()->property("blinking").toBool());
+  find<QPushButton>(p.get(), QStringLiteral("S17-01-blink"))->click();
+  EXPECT_FALSE(p->canvas()->blinking());
+  p.reset();
+  auto r = f1Page(nullptr, /*reduced=*/true);
+  EXPECT_FALSE(r->canvas()->blinking());  // 동작 줄이기면 깜박이지 않는다(고리는 늘 보인다)
+  const QImage img = r->canvas()->grab().toImage();
+  const qreal dpr = img.devicePixelRatio();
+  EXPECT_TRUE(ringHas(img, (QPointF(*r->canvas()->cameraCenter(QStringLiteral("c1"))) * dpr).toPoint(), int(18 * dpr),
+                      ui::ThemeManager::instance().color(u"ev")));
+}
+
+TEST_F(EmapTest, EditDropMoveConeAndSave) {
+  auto p = f1Page();
+  auto* edit = find<QPushButton>(p.get(), QStringLiteral("S17-05-edit"));
+  ASSERT_TRUE(edit->isEnabled());
+  edit->click();
+  ASSERT_TRUE(p->editing());
+  EXPECT_TRUE(find<QWidget>(p.get(), QStringLiteral("S17-05"))->isVisible());
+  EXPECT_TRUE(p->canvas()->property("editing").toBool());
+  EXPECT_FALSE(find<QPushButton>(p.get(), QStringLiteral("S17-05-save"))->isEnabled());  // 바꾼 것 없음
+  // 트리 · 목록에서 끌어 온 카메라(다른 지역 o1 포함)를 놓는다
+  drop(p->canvas(), {QStringLiteral("c5"), QStringLiteral("o1")}, p->canvas()->toWidget(QPointF(0.7, 0.7)));
+  ASSERT_EQ(p->draft().moved.size(), 2);
+  EXPECT_NEAR(p->draft().moved[QStringLiteral("c5")].x(), 0.7, 0.01);
+  EXPECT_TRUE(states(p.get()).contains(QStringLiteral("o1=ok")));
+  EXPECT_EQ(saveState(p.get()), QStringLiteral("dirty"));
+  // 원을 끌어 옮긴다
+  const QPoint from = *p->canvas()->cameraCenter(QStringLiteral("c3"));
+  const QPoint to = p->canvas()->toWidget(QPointF(0.2, 0.9)).toPoint();
+  QTest::mousePress(p->canvas(), Qt::LeftButton, {}, from);
+  QMouseEvent move(QEvent::MouseMove, QPointF(to), p->canvas()->mapToGlobal(QPointF(to)), Qt::NoButton, Qt::LeftButton, {});
+  QApplication::sendEvent(p->canvas(), &move);
+  QTest::mouseRelease(p->canvas(), Qt::LeftButton, {}, to);
+  ASSERT_TRUE(p->draft().moved.contains(QStringLiteral("c3")));
+  EXPECT_NEAR(p->draft().moved[QStringLiteral("c3")].y(), 0.9, 0.01);
+  // 방향 · 시야각(고른 카메라 = 방금 옮긴 c3)
+  auto* dir = find<QSpinBox>(p.get(), QStringLiteral("S17-05-dir"));
+  ASSERT_TRUE(dir->isEnabled());
+  EXPECT_EQ(dir->value(), 0);
+  dir->setValue(135);
+  ASSERT_TRUE(p->draft().cones.contains(QStringLiteral("c3")));
+  EXPECT_DOUBLE_EQ(p->draft().cones[QStringLiteral("c3")].dir_deg, 135);
+  // 다른 지도로 가려 하면 막는다(초안 보호)
+  p->openMap(QStringLiteral("f2"));
+  EXPECT_EQ(p->currentMap(), QStringLiteral("f1"));
+
+  find<QPushButton>(p.get(), QStringLiteral("S17-05-save"))->click();
+  ASSERT_TRUE(waitUntil([&] { return !p->editing() && !p->busy() && saveState(p.get()) == QLatin1String("saved"); }, kWaitMs));
+  EXPECT_EQ(cams_["c5"]["map_id"], "f1");
+  EXPECT_NEAR(cams_["o1"]["map_x"].get<double>(), 0.73, 0.01);  // 두 번째는 조금 비켜 놓는다
+  EXPECT_NEAR(cams_["c3"]["map_y"].get<double>(), 0.9, 0.01);
+  bool found = false;
+  for (const json& c : maps_["f1"]["cameras"])
+    if (c["camera"] == "c3") found = c["dir_deg"].get<double>() == 135;
+  EXPECT_TRUE(found);
+  EXPECT_EQ(maps_["f1"]["hotspots"].size(), 1u);  // 핫스팟은 그대로 보낸다
+  EXPECT_EQ(writes(), 4);
+  ASSERT_TRUE(waitUntil([&] { return states(p.get()).contains(QStringLiteral("c5=ok")); }, kWaitMs));  // 다시 불러옴
+}
+
+TEST_F(EmapTest, SaveFailureKeepsDraftThenRetryOrDiscard) {
+  auto p = f1Page();
+  p->setEditing(true);
+  p->placeCamera(QStringLiteral("c5"), QPointF(0.5, 0.5));
+  p->setCone(QStringLiteral("c5"), Cone{90, 40, 0.2});
+  put_status_ = 500;
+  p->save();
+  ASSERT_TRUE(waitUntil([&] { return p->saveFailed(); }, kWaitMs));
+  EXPECT_EQ(saveState(p.get()), QStringLiteral("failed"));
+  auto* band = find<QWidget>(p.get(), QStringLiteral("S17-failed"));
+  EXPECT_TRUE(band->isVisible());
+  EXPECT_TRUE(find<QLabel>(p.get(), QStringLiteral("S17-failed-text"))->text().contains(QStringLiteral("NODE-A 응답 없음")));
+  EXPECT_TRUE(p->editing());  // 편집 내용은 남는다
+  EXPECT_EQ(p->draft().moved.size(), 1);
+  EXPECT_TRUE(states(p.get()).contains(QStringLiteral("c5=ok")));
+  // 다시 시도 → 남은 요청부터
+  put_status_ = 200;
+  find<QPushButton>(p.get(), QStringLiteral("S17-retry"))->click();
+  ASSERT_TRUE(waitUntil([&] { return saveState(p.get()) == QLatin1String("saved"); }, kWaitMs));
+  EXPECT_FALSE(band->isVisible());
+  EXPECT_EQ(cams_["c5"]["map_id"], "f1");
+
+  // 버리기 — 서버 값으로 되돌린다
+  p->setEditing(true);
+  p->placeCamera(QStringLiteral("c1"), QPointF(0.05, 0.05));
+  put_status_ = 503;
+  p->save();
+  ASSERT_TRUE(waitUntil([&] { return p->saveFailed(); }, kWaitMs));
+  find<QPushButton>(p.get(), QStringLiteral("S17-discard"))->click();
+  EXPECT_FALSE(p->editing());
+  EXPECT_TRUE(p->draft().empty());
+  ASSERT_TRUE(waitUntil([&] { return p->loaded() && !band->isVisible(); }, kWaitMs));
+  EXPECT_DOUBLE_EQ(cams_["c1"]["map_x"].get<double>(), 0.6);
+}
+
+TEST_F(EmapTest, PlanUploadRejectsOver20MbAndUploads) {
+  auto p = f1Page();
+  p->setEditing(true);
+  QTemporaryDir dir;
+  // 21 MB — 읽지 않고 거부
+  const QString big = dir.filePath(QStringLiteral("big.png"));
+  {
+    QFile f(big);
+    ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+    f.write(pngBytes(QSize(4, 4), Qt::white));
+    f.resize(21LL * 1024 * 1024);
+  }
+  pick_ = big;
+  find<QPushButton>(p.get(), QStringLiteral("S17-05-image"))->click();
+  auto* err = find<QLabel>(p.get(), QStringLiteral("S17-05-image-error"));
+  EXPECT_TRUE(err->isVisible());
+  EXPECT_TRUE(err->text().contains(QStringLiteral("20 MB")));
+  EXPECT_TRUE(err->text().contains(QStringLiteral("21.0 MB")));
+  EXPECT_TRUE(p->draft().image.isEmpty());
+  // 형식이 아니면 거부
+  const QString txt = dir.filePath(QStringLiteral("plan.svg"));
+  {
+    QFile f(txt);
+    ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+    f.write("hello");
+  }
+  EXPECT_FALSE(p->loadPlanFile(txt));
+  EXPECT_TRUE(err->text().contains(QStringLiteral("PNG · SVG")));
+  // SVG 평면도
+  const QString svg = dir.filePath(QStringLiteral("plan.svg"));
+  {
+    QFile f(svg);
+    ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    f.write("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\"><rect width=\"200\" height=\"100\" "
+            "fill=\"rgb(200,20,20)\"/></svg>");
+  }
+  pick_ = svg;
+  find<QPushButton>(p.get(), QStringLiteral("S17-05-image"))->click();
+  EXPECT_FALSE(err->isVisible());
+  EXPECT_EQ(p->draft().image_type, QStringLiteral("image/svg+xml"));
+  const QImage shown = p->canvas()->grab().toImage();
+  EXPECT_TRUE(similar(shown.pixelColor((p->canvas()->toWidget(QPointF(0.8, 0.95)) * shown.devicePixelRatio()).toPoint()),
+                   QColor(200, 20, 20), 12));
+  p->save();
+  ASSERT_TRUE(waitUntil([&] { return saveState(p.get()) == QLatin1String("saved"); }, kWaitMs));
+  EXPECT_EQ(maps_["f1"]["image"]["content_type"], "image/svg+xml");
+  EXPECT_TRUE(images_["f1"].contains("<svg"));
+  EXPECT_EQ(http_.requests("PUT", QStringLiteral("/api/v1/maps/f1/image")).size(), 1);
+}
+
+TEST_F(EmapTest, WithoutMapsApiPositionsStillWork) {
+  maps_api_ = false;
+  auto p = page();
+  p->openMap(QStringLiteral("f1"));
+  EXPECT_FALSE(p->mapsAvailable());
+  auto* chip = find<QLabel>(p.get(), QStringLiteral("S17-01-plan"));
+  EXPECT_TRUE(chip->isVisible());
+  EXPECT_TRUE(chip->toolTip().contains(QStringLiteral("GET /api/v1/maps")));
+  EXPECT_FALSE(p->canvas()->hasPlanImage());
+  EXPECT_TRUE(states(p.get()).contains(QStringLiteral("c3=ok")));  // PRD map_x · map_y 로 그린다
+  for (const auto& pin : p->canvas()->pins()) EXPECT_FALSE(pin.cone.has_value());
+  EXPECT_FALSE(find<QPushButton>(p.get(), QStringLiteral("S17-01-cones"))->isEnabled());
+  p->setEditing(true);
+  auto* image = find<QPushButton>(p.get(), QStringLiteral("S17-05-image"));
+  EXPECT_FALSE(image->isEnabled());
+  EXPECT_TRUE(image->toolTip().startsWith(QStringLiteral("서버 준비 중")));
+  EXPECT_FALSE(find<QSpinBox>(p.get(), QStringLiteral("S17-05-dir"))->isEnabled());
+  p->placeCamera(QStringLiteral("c5"), QPointF(0.3, 0.3));
+  p->save();
+  ASSERT_TRUE(waitUntil([&] { return saveState(p.get()) == QLatin1String("saved"); }, kWaitMs));
+  EXPECT_EQ(writes(), 1);  // PUT /cameras/c5 만
+  EXPECT_EQ(cams_["c5"]["map_id"], "f1");
+}
+
+TEST_F(EmapTest, ErrorStatesAndRetry) {
+  regions_status_ = 500;
+  auto p = std::make_unique<EmapPage>(EmapPage::Deps{&rest_, nullptr, nullptr, [] { return kNow; }, [] { return false; }, {}});
+  p->resize(1200, 800);
+  p->show();
+  auto* state = mapState(p.get());
+  ASSERT_TRUE(waitUntil([&] { return state->state() == SState::Error; }, kWaitMs));
+  regions_status_ = 200;
+  emit state->retryRequested();
+  ASSERT_TRUE(waitUntil([&] { return state->state() == SState::Ready; }, kWaitMs));
+  // 평면도 이미지 오류 → 다시 시도
+  image_status_ = 500;
+  p->openMap(QStringLiteral("f1"));
+  ASSERT_TRUE(waitUntil([&] { return state->state() == SState::Error; }, kWaitMs));
+  image_status_ = 200;
+  emit state->retryRequested();
+  ASSERT_TRUE(waitUntil([&] { return p->canvas()->hasPlanImage() && state->state() == SState::Ready; }, kWaitMs));
+  // 지역이 없으면 빈 상태 → 지역 · 그룹 열기
+  regions_ = json::array();
+  p->reload();
+  ASSERT_TRUE(waitUntil([&] { return state->state() == SState::Empty; }, kWaitMs));
+  QSignalSpy spy(p.get(), &EmapPage::intentRequested);
+  emit state->actionRequested();
+  ASSERT_EQ(spy.size(), 1);
+  EXPECT_EQ(spy[0][1].toMap().value(QStringLiteral("page")).toString(), QStringLiteral("region_group"));
+}
+
+TEST_F(EmapTest, NoPermissionDisablesEditWithTooltip) {
+  net::SessionManager session;  // 로그인 전 = 권한 없음
+  auto p = f1Page(&session);
+  auto* edit = find<QPushButton>(p.get(), QStringLiteral("S17-05-edit"));
+  EXPECT_FALSE(edit->isEnabled());
+  EXPECT_TRUE(edit->isVisible());  // 숨기지 않는다
+  EXPECT_EQ(edit->toolTip(), ui::kit::permissionTooltip(QStringLiteral("camera.manage")));
+  EXPECT_EQ(saveState(p.get()), QStringLiteral("readonly"));
+  p->setEditing(true);
+  EXPECT_FALSE(p->editing());
+  p->placeCamera(QStringLiteral("c5"), QPointF(0.5, 0.5));
+  EXPECT_TRUE(p->draft().empty());
+  // 평면도 없는 지도의 빈 상태는 올리기 대신 안내만
+  p->openMap(QStringLiteral("gate"));
+  EXPECT_EQ(mapState(p.get())->state(), SState::Empty);
+  EXPECT_EQ(writes(), 0);
+
+  // SSE — 이벤트 · 끊김 · 알람 처리
+  p->openMap(QStringLiteral("f1"));
+  emit session.sseEvent(net::SseEvent{QStringLiteral("camera_state"), {{"camera", "c3"}, {"state", "offline"}}, {}});
+  EXPECT_TRUE(states(p.get()).contains(QStringLiteral("c3=offline")));
+  emit session.sseEvent(net::SseEvent{QStringLiteral("alarm"), {{"id", "a1"}, {"state", "resolved"}}, {}});
+  EXPECT_TRUE(states(p.get()).contains(QStringLiteral("c2=ok")));
+  emit session.sseEvent(net::SseEvent{
+      QStringLiteral("event"), {{"id", "e9"}, {"camera_id", "c2"}, {"type", "intrusion"}, {"start_us", kNow - 1'000'000}}, {}});
+  EXPECT_TRUE(states(p.get()).contains(QStringLiteral("c2=event")));
+}
+
+TEST(EmapInstall, RegistersIntentAndToolWindow) {
+  test::tempDataDir();
+  ui::ThemeManager::instance().setTheme(ui::Theme::Dark);
+  FakeHttpServer http;
+  ASSERT_TRUE(http.listen());
+  http.route("GET", "/api/v1/regions", [](const auto&) {
+    return Response::json(200, json::array({{{"id", "r1"}, {"parent_id", nullptr}, {"name", "본관"}, {"sort", 0}},
+                                            {{"id", "r2"}, {"parent_id", nullptr}, {"name", "별관"}, {"sort", 1}}}));
+  });
+  http.route("GET", "/api/v1/cameras", [](const auto&) {
+    return Response::json(200, json::array({{{"id", "k1"}, {"name", "별관 카메라"}, {"region_id", "r2"},
+                                             {"map_id", "r2"}, {"map_x", 0.5}, {"map_y", 0.5}}}));
+  });
+  net::SessionManager session;
+  session.rest()->setBaseUrl(http.url());
+  ui::MainWindow window;
+  actions::ActionRegistry registry;
+  screens::ScreenHost host(&window, &registry);
+  screens::ScreenContext ctx{&session, session.rest(), nullptr, nullptr, &registry, &window, nullptr, nullptr, &host};
+  screens::installEmap(ctx);
+  ASSERT_TRUE(host.hasIntent(QStringLiteral("emap.open")));
+  EXPECT_EQ(window.toolWindow(QStringLiteral("emap")), nullptr);  // 처음 열 때 만든다
+  host.invoke(QStringLiteral("emap.open"), {{QStringLiteral("camera"), QStringLiteral("k1")}});
+  QWidget* w = window.toolWindow(QStringLiteral("emap"));
+  ASSERT_NE(w, nullptr);
+  auto* page = w->findChild<EmapPage*>(QStringLiteral("S17"));
+  ASSERT_NE(page, nullptr);
+  ASSERT_TRUE(waitUntil([&] { return page->previewCamera() == QLatin1String("k1"); }, kWaitMs));
+  EXPECT_EQ(page->currentMap(), QStringLiteral("r2"));
+  host.invoke(QStringLiteral("emap.open"), {{QStringLiteral("map_id"), QStringLiteral("r1")}});
+  EXPECT_EQ(window.toolWindow(QStringLiteral("emap")), w);  // 같은 창
+  EXPECT_EQ(page->currentMap(), QStringLiteral("r1"));
+}
