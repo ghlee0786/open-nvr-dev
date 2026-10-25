@@ -23,6 +23,7 @@ void installPlayback(const ScreenContext& ctx) {
     session->fetchMediaEndpoint(camera, QStringLiteral("playback"), 0, std::numeric_limits<int64_t>::max(),
                                 std::move(done));
   };
+  deps.overlay = ctx.host->overlayParent();  // 되돌리기 토스트는 주 창 오른쪽 아래
   auto* page = new PlaybackPage(std::move(deps));
   ctx.host->setWorkspacePage(Workspace::Playback, page);
   page->refreshCameras();
@@ -68,6 +69,9 @@ void installPlayback(const ScreenContext& ctx) {
   on("playback.snapshot_panel", [page] { page->toggleEventPanel(); });
   on("playback.bookmark", [page] { page->bookmarkHere(); });
   on("playback.export", [page] { page->exportSelection(); });
+  // S · Z — 키맵(ActionRegistry)에 동작이 생기면 바로 붙는다(공용 요청: playback.snapshot · playback.zoom)
+  on("playback.snapshot", [page] { page->takeSnapshot(); });
+  on("playback.zoom", [page] { page->cycleZoom(); });
   // "재생" 메뉴(addMenuAction)는 아직 넣지 않는다 — tests/app 이 하위 메뉴 수를 2개로 고정해 두었다(결정 기록 9).
 }
 

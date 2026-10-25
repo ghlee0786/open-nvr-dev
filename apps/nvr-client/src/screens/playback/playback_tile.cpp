@@ -8,6 +8,7 @@
 #include <QPainter>
 
 #include "layout/mime.h"
+#include "screens/playback/playback_icons.h"
 #include "screens/playback/playback_logic.h"
 #include "ui/kit/format_time.h"
 #include "ui/metrics.h"
@@ -54,32 +55,36 @@ QString centerFor(const TileStatus& s) {
 
 PlaybackTile::PlaybackTile(int index, QWidget* parent)
     : QWidget(parent), index_(index), video_(new video::VideoWidget(this)), head_(new QWidget(this)),
-      name_(new QLabel(head_)), speed_(new QLabel(head_)), center_(new QLabel(this)), osd_(new QLabel(this)),
-      codec_(new QLabel(this)) {
+      name_(new QLabel(head_)), state_icon_(new QLabel(head_)), speed_(new QLabel(head_)), center_(new QLabel(this)),
+      osd_(new QLabel(this)), codec_(new QLabel(this)), zoom_chip_(new QLabel(this)) {
   setObjectName(QStringLiteral("S4-07-%1").arg(index + 1));
+  setProperty("zoom", 1);
   setAcceptDrops(true);
   setMinimumSize(80, 60);
   video_->setHoldLastFrame(true);
   video_->setOverlayTopInset(kHeadHeight);
   // 영상 위 글 · 띠가 마우스를 가로채지 않게 한다(누르기 · 끌어 놓기는 타일이 받는다)
-  for (QWidget* w : std::initializer_list<QWidget*>{video_, head_, center_, osd_, codec_})
+  for (QWidget* w : std::initializer_list<QWidget*>{video_, head_, center_, osd_, codec_, zoom_chip_})
     w->setAttribute(Qt::WA_TransparentForMouseEvents);
 
   auto* row = new QHBoxLayout(head_);
   row->setContentsMargins(m::kSpaceMd, 0, m::kSpaceMd, 0);
-  row->setSpacing(m::kSpaceMd);
+  row->setSpacing(m::kSpaceXs);
   row->addWidget(name_, 1);
+  row->addWidget(state_icon_);
   row->addWidget(speed_);
   name_->setFont(ui::uiFont(m::kTextSm, QFont::DemiBold));
   speed_->setFont(ui::uiFont(m::kTextXs, QFont::DemiBold));
+  state_icon_->setFixedSize(m::kIconXs, m::kIconXs);
   center_->setAlignment(Qt::AlignCenter);
   center_->setWordWrap(true);
   center_->setFont(ui::uiFont(m::kTextSm));
-  QFont mono = ui::uiFont(m::kTextXs);
-  mono.setFamilies({QStringLiteral("IBM Plex Mono"), QStringLiteral("Consolas"), QStringLiteral("monospace")});
+  QFont mono = ui::monoFont(m::kTextXs);
   ui::setTabularNumbers(mono);
   osd_->setFont(mono);
   codec_->setFont(mono);
+  zoom_chip_->setFont(ui::uiFont(m::kTextXs, QFont::DemiBold));
+  zoom_chip_->hide();
   restyle();
   setStatus({}, {});
 }
@@ -93,6 +98,9 @@ void PlaybackTile::restyle() {
   codec_->setStyleSheet(QStringLiteral("color:%1;background:%2;padding:1px 5px;border-radius:%3px;")
                             .arg(vcss(u"vtx2"), vcss(u"vov"))
                             .arg(m::kRadiusXs));
+  zoom_chip_->setStyleSheet(QStringLiteral("color:%1;background:%2;padding:1px 5px;border-radius:%3px;")
+                                .arg(vcss(u"vact"), vcss(u"vov"))
+                                .arg(m::kRadiusXs));
 }
 
 void PlaybackTile::setStatus(const TileStatus& s, const QString& name) {
@@ -101,9 +109,14 @@ void PlaybackTile::setStatus(const TileStatus& s, const QString& name) {
   setProperty("camera", s.camera);
   head_->setVisible(has);
   name_->setText(name.isEmpty() ? s.camera : name);
-  const bool paused = s.state == State::Paused;
-  speed_->setText(QStringLiteral("%1 %2").arg(paused ? QStringLiteral("❚❚") : QStringLiteral("▶"), speedLabel(s.speed)));
-  const QString center = centerFor(s);
+  paused_ = s.state == State::Paused;
+  // 글꼴 글리프(▶ ❚❚) 대신 직접 그린 아이콘 — 영상 위 고정색 vact
+  state_icon_->setPixmap(glyphPixmap(paused_ ? Glyph::Pause : Glyph::Play, m::kIconXs, ui::videoColor(u"vact"),
+                                     devicePixelRatioF()));
+  state_icon_->setAccessibleName(paused_ ? QStringLiteral("일시정지") : QStringLiteral("재생"));
+  speed_->setText(speedLabel(s.speed));
+  const bool waiting = s.state == State::Loading || s.state == State::Gap || s.state == State::Ended;
+  const QString center = has && waiting && !day_note_.isEmpty() ? day_note_ : centerFor(s);
   center_->setText(center);
   center_->setVisible(!center.isEmpty());
   osd_->setVisible(has);
@@ -111,6 +124,7 @@ void PlaybackTile::setStatus(const TileStatus& s, const QString& name) {
                                   : QStringLiteral("--:--:--"));
   codec_->setVisible(has);
   codec_->setText(s.codec.isEmpty() ? QStringLiteral("—") : s.codec);
+  if (!has && zoom_ != 1) setZoom(1);
   place();
 }
 
@@ -124,23 +138,55 @@ void PlaybackTile::setSelected(bool selected) {
   update();
 }
 
+void PlaybackTile::setZoom(int factor) {
+  zoom_ = factor == 2 || factor == 4 ? factor : 1;
+  setProperty("zoom", zoom_);
+  zoom_chip_->setText(QStringLiteral("줌 %1×").arg(zoom_));
+  zoom_chip_->setVisible(zoom_ > 1);
+  place();
+}
+
 QString PlaybackTile::centerText() const { return center_->isHidden() ? QString() : center_->text(); }
 
 QString PlaybackTile::timeText() const { return osd_->text(); }
 
+QString PlaybackTile::speedText() const { return speed_->text(); }
+
+QImage PlaybackTile::videoImage() {
+  const int b = selected_ ? 2 : 1;
+  const QRect in = rect().adjusted(b, b + (head_->isVisible() ? kHeadHeight : 0), -b, -b);
+  if (in.isEmpty()) return {};
+  // 영상 위젯이 타일보다 클 수 있다(줌) — 타일 안에 보이는 부분만
+  const QImage full = video_->grab().toImage();
+  if (full.isNull()) return {};
+  const QPoint off = in.topLeft() - video_->geometry().topLeft();
+  const qreal dpr = full.devicePixelRatio();
+  return full.copy(QRect(off * dpr, in.size() * dpr));
+}
+
 void PlaybackTile::place() {
   const int b = selected_ ? 2 : 1;
   const QRect in = rect().adjusted(b, b, -b, -b);
-  video_->setGeometry(in);
+  if (zoom_ > 1) {
+    // 가운데를 키운다 — 넘친 부분은 타일이 자른다
+    const QSize big = in.size() * zoom_;
+    video_->setGeometry(QRect(in.center() - QPoint(big.width() / 2, big.height() / 2), big));
+  } else {
+    video_->setGeometry(in);
+  }
   head_->setGeometry(in.left(), in.top(), in.width(), kHeadHeight);
   center_->setGeometry(in.adjusted(0, head_->isVisible() ? kHeadHeight : 0, 0, 0));
   osd_->adjustSize();
   codec_->adjustSize();
+  zoom_chip_->adjustSize();
   osd_->move(in.left() + m::kSpaceMd, in.bottom() - m::kSpaceSm - osd_->height());
   codec_->move(in.right() - m::kSpaceMd - codec_->width(), in.bottom() - m::kSpaceSm - codec_->height());
+  zoom_chip_->move(in.left() + m::kSpaceMd, in.top() + kHeadHeight + m::kSpaceSm);
   // 가운데 글이 영상을 덮을 때도 시각 · 코덱은 보이게 위로 올린다
+  head_->raise();
   osd_->raise();
   codec_->raise();
+  zoom_chip_->raise();
 }
 
 void PlaybackTile::resizeEvent(QResizeEvent* event) {

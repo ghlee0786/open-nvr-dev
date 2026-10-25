@@ -35,8 +35,12 @@ class DayButton : public QAbstractButton {
     setText(QString::number(day.day()));
     setProperty("rec", info.rec);
     setProperty("events", info.events);
+    setProperty("purged", info.purged);
+    setProperty("allowed", info.allowed);
     QString aria = day.toString(QStringLiteral("M월 d일"));
-    if (!info.rec) aria += QStringLiteral(" · 녹화 없음");
+    if (info.purged) aria += QStringLiteral(" · 보존기간 지남");
+    else if (!info.allowed) aria += QStringLiteral(" · 재생 범위 밖");
+    else if (!info.rec) aria += QStringLiteral(" · 녹화 없음");
     if (info.events > 0) aria += QStringLiteral(" · 이벤트 %1").arg(info.events);
     setAccessibleName(aria);
     setToolTip(aria);
@@ -49,7 +53,7 @@ class DayButton : public QAbstractButton {
     const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     QColor bg = Qt::transparent, border = Qt::transparent;
     if (picked_) bg = tc(u"acb"), border = tc(u"ac");
-    else if (info_.rec) bg = tc(u"rs");
+    else if (info_.rec && isEnabled()) bg = tc(u"rs");
     if (!picked_ && today_) border = tc(u"ln3");
     if (hasFocus()) border = tc(u"ac");
     p.setPen(border == Qt::transparent ? Qt::NoPen : QPen(border, 1));
@@ -61,16 +65,19 @@ class DayButton : public QAbstractButton {
     const QColor fg = !isEnabled() ? tc(u"tx4") : info_.rec ? tc(u"tx") : tc(u"tx4");
     const bool has_ev = info_.events > 0;
     const QRect num = QRect(0, has_ev ? 3 : 0, width(), has_ev ? 16 : height());
+    // 보존기간이 지난 날은 취소선(색만으로 말하지 않는다)
+    f.setStrikeOut(info_.purged);
+    p.setFont(f);
     p.setPen(fg);
     p.drawText(num, Qt::AlignCenter, text());
-    if (info_.rec) {
+    if (info_.rec && isEnabled()) {
       const QFontMetrics fm(f);
       const int w = fm.horizontalAdvance(text());
       const int y = num.center().y() + fm.ascent() / 2 + 3;
       p.setPen(QPen(tc(u"lane"), 2));
       p.drawLine(width() / 2 - w / 2, y, width() / 2 + w / 2, y);
     }
-    if (has_ev) {
+    if (has_ev && isEnabled()) {
       // 11px 미만은 쓰지 않는다 — 숫자만이라 칸 아래에 맞는다
       p.setFont(ui::uiFont(m::kTextXs));
       p.setPen(tc(u"evt"));
@@ -140,14 +147,23 @@ CalendarPopup::CalendarPopup(QWidget* parent) : QFrame(parent, Qt::Popup), title
   rec->setTextFormat(Qt::RichText);
   rec->setFont(ui::uiFont(m::kTextXs));
   ui::kit::setThemedStyle(rec, QStringLiteral("color:{{tx3}};"));
-  rec->setText(QStringLiteral("<u>12</u> 녹화 · 숫자 아래 = 이벤트 수"));
+  rec->setText(QStringLiteral("<u>12</u> 녹화"));
   legend->addWidget(rec);
+  legend->addSpacing(m::kSpaceMd);
+  auto* purged = new QLabel(this);
+  purged->setTextFormat(Qt::RichText);
+  purged->setFont(ui::uiFont(m::kTextXs));
+  ui::kit::setThemedStyle(purged, QStringLiteral("color:{{tx3}};"));
+  purged->setText(QStringLiteral("<s>1</s> 보존 지남"));
+  legend->addWidget(purged);
   legend->addStretch(1);
   legend->addWidget(new ui::HelpButton(
       QStringLiteral("S4-02 달력"), QStringLiteral("밑줄은 녹화가 있는 날, 숫자 아래는 그날의 이벤트 수입니다."),
-      QStringLiteral("보존기간이 지난 날과 내 역할의 재생 범위 밖 날짜는 녹화가 없는 날로 보입니다. 오지 않은 날은 고를 수 "
-                     "없습니다. Ctrl+D 로 엽니다."),
+      QStringLiteral("보존기간이 지난 날과 내 역할의 재생 범위(예: 최근 72시간) 밖 날짜는 고를 수 없습니다. 밑줄 없는 날은 "
+                     "녹화가 없는 날입니다. Ctrl+D 로 엽니다."),
       this));
+  // 열려 있을 때 날짜 단추를 다시 누르면 닫히기만 한다(캔버스 toggleCal) — 바깥 누르기를 다시 보내지 않는다
+  setAttribute(Qt::WA_NoMouseReplay);
   col->addLayout(legend);
 
   connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, this, [this] { update(); });
@@ -190,8 +206,10 @@ void CalendarPopup::rebuild() {
   const QDate today = today_.isValid() ? today_ : QDate::currentDate();
   for (int d = 1; d <= month_.daysInMonth(); ++d) {
     const QDate day(month_.year(), month_.month(), d);
-    auto* b = new DayButton(day, days_.value(day), day == today, day == selected_, this);
-    b->setEnabled(day <= today);
+    const CalendarDay info = days_.value(day);
+    auto* b = new DayButton(day, info, day == today, day == selected_, this);
+    // 오지 않은 날 · 보존기간 지난 날 · 역할 재생 범위 밖은 고를 수 없다(캔버스 calDays.pick 은 noop)
+    b->setEnabled(day <= today && info.pickable());
     const int cell = lead + d - 1;
     grid_->addWidget(b, cell / 7, cell % 7);
     connect(b, &QAbstractButton::clicked, this, [this, day] { emit dayPicked(day); });

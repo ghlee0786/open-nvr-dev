@@ -104,7 +104,9 @@ class PlaybackPageTest : public ::testing::Test {
   // 카메라 a · b 를 놓고 타임라인이 올 때까지
   void openAB(qint64 when = at(kToday, 10, 0)) {
     page_->openAt({QStringLiteral("a"), QStringLiteral("b")}, when);
-    ASSERT_TRUE(waitFor([&] { return page_->timeline()->lanes().size() == 2; }));
+    // 불러오는 동안에도 레인 자리(이름 + 빈 바탕)가 보이므로 타임라인 표시가 '준비됨' 이 될 때까지
+    ASSERT_TRUE(waitFor([&] { return find("S4-11-note")->property("screenState").toString() == QLatin1String("ready"); }));
+    ASSERT_EQ(page_->timeline()->lanes().size(), 2);
   }
 
   FakeHttpServer http_;
@@ -119,17 +121,29 @@ class PlaybackPageTest : public ::testing::Test {
 // 화면 요소는 와이어프레임 요소 ID 로 찾을 수 있다.
 TEST_F(PlaybackPageTest, ElementIds) {
   for (const char* id : {"S4", "S4-01-1", "S4-01-2", "S4-01-3", "S4-01-4", "S4-02", "S4-03", "S4-04", "S4-05-sync",
-                         "S4-05-bookmark", "S4-05-export", "S4-06", "S4-06-list", "S4-07", "S4-07-1", "S4-07-4",
+                         "S4-05-zoom", "S4-05-snapshot", "S4-05-bookmark", "S4-05-export", "S4-06", "S4-06-mode-region",
+                         "S4-06-mode-group", "S4-06-mode-all", "S4-06-list", "S4-07", "S4-07-1", "S4-07-4",
                          "S4-08-eventPrev", "S4-08-reverse", "S4-08-framePrev", "S4-08-toggle", "S4-08-frameNext",
                          "S4-08-forward", "S4-08-eventNext", "S4-09-r8", "S4-09-r4", "S4-09-r1", "S4-09-0.1",
-                         "S4-09-0.25", "S4-09-0.5", "S4-09-1", "S4-09-6", "S4-09-32", "S4-11", "S4-11-legend", "S4-14"})
+                         "S4-09-0.5", "S4-09-1", "S4-09-6", "S4-09-32", "S4-10", "S4-10-24h", "S4-10-1m", "S4-11",
+                         "S4-11-legend", "S4-11-swatch-gap", "S4-13", "S4-13-settings", "S4-14", "S4-14-filter-all",
+                         "S4-14-filter-motion", "S4-14-filter-intrusion", "S4-14-filter-line", "S4-14-range",
+                         "S4-14-close"})
     EXPECT_NE(find(QString::fromLatin1(id)), nullptr) << id;
+  EXPECT_EQ(find("S4-09-0.25"), nullptr);  // 캔버스 · 요소 표 S4-09 는 12단계(0.25 없음)
+  EXPECT_EQ(speedSteps().size(), find("S4-09")->findChildren<QAbstractButton*>().size());
   EXPECT_EQ(find<QAbstractButton>("S4-01-2")->isChecked(), true);
   EXPECT_EQ(find<QPushButton>("S4-02")->text(), QStringLiteral("2026-10-23 (금)"));
   EXPECT_EQ(find<QLabel>("S4-04")->text(), QStringLiteral("전체 프레임"));
   EXPECT_TRUE(find<QAbstractButton>("S4-05-sync")->isChecked());
+  EXPECT_TRUE(find<QAbstractButton>("S4-10-24h")->isChecked());
   EXPECT_EQ(find("S4-07-1")->property("playState").toString(), QStringLiteral("empty"));
-  EXPECT_EQ(find<QLabel>("S4-11-note")->property("screenState").toString(), QStringLiteral("empty"));
+  EXPECT_EQ(find("S4-11-note")->property("screenState").toString(), QStringLiteral("empty"));
+  EXPECT_EQ(find<QLabel>("S4-13")->text(), QStringLiteral("세그먼트 — · GOP — · —"));
+  EXPECT_EQ(page_->timeText(), QStringLiteral("--:--:--.---"));
+  // 아이콘만 있는 단추는 접근 이름 + 툴팁(단축키)
+  EXPECT_EQ(find("S4-05-snapshot")->accessibleName(), QStringLiteral("스냅샷"));
+  EXPECT_TRUE(find("S4-05-zoom")->toolTip().contains(QStringLiteral("(Z)")));
   EXPECT_EQ(page_->timeline()->rangeFrom(), at(kToday, 0, 0));
 }
 
@@ -146,7 +160,8 @@ TEST_F(PlaybackPageTest, OpenAtLoadsTilesAndTimeline) {
   EXPECT_EQ(page_->timeline()->lanes()[0].label, QStringLiteral("정문"));
   EXPECT_EQ(page_->flags().size(), 2);
   EXPECT_EQ(find<QListWidget>("S4-14-list")->count(), 2);
-  EXPECT_EQ(find<QPushButton>("S4-03")->text(), QStringLiteral("10:00:00.000"));
+  EXPECT_EQ(page_->timeText(), QStringLiteral("10:00:00.000"));
+  EXPECT_EQ(find("S4-03")->property("timeText").toString(), QStringLiteral("10:00:00.000"));
   EXPECT_FALSE(find("S4-11-note")->isVisible() && page_->isVisible());
   ASSERT_TRUE(waitFor([&] { return !media_.receivedOf(proto::MsgType::OpenPlayback).empty(); }));
   EXPECT_EQ(media_.receivedOf(proto::MsgType::OpenPlayback)[0].json,
@@ -166,8 +181,9 @@ TEST_F(PlaybackPageTest, SpeedButtonsAndBadge) {
   EXPECT_TRUE(find("S4-04")->property("keyframeOnly").toBool());
   page_->speedUp();
   EXPECT_EQ(page_->engine()->speed(), 16);
-  find<QAbstractButton>("S4-09-0.25")->click();
+  find<QAbstractButton>("S4-09-0.5")->click();
   EXPECT_EQ(find<QLabel>("S4-04")->text(), QStringLiteral("슬로 모션"));
+  EXPECT_FALSE(find("S4-04")->property("keyframeOnly").toBool());
   page_->playReverse();
   EXPECT_EQ(page_->engine()->speed(), -1);
   page_->playReverse();
@@ -177,7 +193,8 @@ TEST_F(PlaybackPageTest, SpeedButtonsAndBadge) {
   EXPECT_EQ(page_->engine()->speed(), 1);
   page_->stop();
   EXPECT_FALSE(page_->engine()->playing());
-  EXPECT_EQ(find<QPushButton>("S4-08-toggle")->text(), QStringLiteral("▶"));
+  EXPECT_FALSE(find("S4-08-toggle")->property("playing").toBool());
+  EXPECT_EQ(find("S4-08-toggle")->accessibleName(), QStringLiteral("재생"));
   find<QAbstractButton>("S4-08-toggle")->click();
   EXPECT_TRUE(page_->engine()->playing());
   ASSERT_TRUE(waitFor([&] {
@@ -239,6 +256,11 @@ TEST_F(PlaybackPageTest, NoRecordingDay) {
   EXPECT_EQ(find("S4-11-norec")->findChild<QLabel*>()->text(), QStringLiteral("10월 11일 녹화 없음"));
   EXPECT_EQ(find<QPushButton>("S4-11-prevDay")->text(), QStringLiteral("‹ 10월 10일"));
   EXPECT_EQ(find<QPushButton>("S4-11-nextDay")->text(), QStringLiteral("10월 12일 ›"));
+  // 녹화 없는 날 = 장애 공백이 아니다 — 레인은 바탕만 · 재생 위치 없음 · 타일 "이 날 녹화 없음"(캔버스 상태 보기)
+  for (const timeline::Lane& l : page_->timeline()->lanes()) EXPECT_TRUE(l.spans.isEmpty());
+  EXPECT_EQ(page_->timeline()->playhead(), 0);
+  EXPECT_EQ(page_->tile(0)->centerText(), QStringLiteral("이 날 녹화 없음"));
+  EXPECT_EQ(find<QLabel>("S4-14-empty")->text(), QStringLiteral("이 날 이벤트 없음"));
   find<QPushButton>("S4-11-prevDay")->click();
   EXPECT_EQ(page_->day(), QDate(2026, 10, 10));
   EXPECT_EQ(find<QPushButton>("S4-02")->text(), QStringLiteral("2026-10-10 (토)"));

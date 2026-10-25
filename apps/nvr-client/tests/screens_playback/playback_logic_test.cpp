@@ -21,7 +21,7 @@ const QDate kDay(2026, 10, 23);
 }  // namespace
 
 TEST(PlaybackLogic, SpeedSteps) {
-  EXPECT_EQ(speedSteps(), (QList<double>{-8, -4, -1, 0.1, 0.25, 0.5, 1, 2, 4, 6, 8, 16, 32}));
+  EXPECT_EQ(speedSteps(), (QList<double>{-8, -4, -1, 0.1, 0.5, 1, 2, 4, 6, 8, 16, 32}));  // 캔버스 S4-09 12개
   EXPECT_EQ(speedLabel(-8), QStringLiteral("◀8×"));
   EXPECT_EQ(speedLabel(0.1), QStringLiteral("0.1×"));
   EXPECT_EQ(speedLabel(0.25), QStringLiteral("0.25×"));
@@ -45,7 +45,7 @@ TEST(PlaybackLogic, BracketAndJkl) {
   EXPECT_EQ(speedUp(32), 32);
   EXPECT_EQ(speedDown(0.1), -1);
   EXPECT_EQ(speedDown(-8), -8);
-  EXPECT_EQ(speedDown(0.5), 0.25);
+  EXPECT_EQ(speedDown(0.5), 0.1);
   EXPECT_EQ(speedUp(3), 4);    // 단추에 없는 값 — 다음 단추
   EXPECT_EQ(speedDown(3), 2);  // 그 아래 단추
   // L: 멈춤 · 역방향이면 1×, 재생 중이면 한 단계씩
@@ -140,4 +140,50 @@ TEST(PlaybackLogic, Bookmarks) {
   EXPECT_EQ(list[1].e, 30);
   EXPECT_EQ(bookmarksFromJson(body, {}).size(), 3);
   EXPECT_TRUE(bookmarksFromJson(json{{"x", 1}}, {}).isEmpty());
+}
+
+// 달력 응답의 allowed · purged(계약 GET /recordings/calendar) — 지워진 날 · 범위 밖은 고를 수 없다. 합칠 때는 한 카메라라도
+// 고를 수 있으면 고를 수 있다.
+TEST(PlaybackLogic, CalendarAllowedPurged) {
+  const json a{{"days",
+                {{"2026-10-01", {{"rec", false}, {"events", 0}, {"purged", true}}},
+                 {"2026-10-20", {{"rec", true}, {"events", 1}, {"allowed", false}}},
+                 {"2026-10-21", {{"rec", true}, {"events", 2}}}}}};
+  auto days = calendarDays(a);
+  EXPECT_TRUE(days[QDate(2026, 10, 1)].purged);
+  EXPECT_FALSE(days[QDate(2026, 10, 1)].pickable());
+  EXPECT_FALSE(days[QDate(2026, 10, 20)].allowed);
+  EXPECT_FALSE(days[QDate(2026, 10, 20)].pickable());
+  EXPECT_TRUE(days[QDate(2026, 10, 21)].pickable());
+  const json b{{"days", {{"2026-10-01", {{"rec", true}, {"events", 3}, {"purged", false}}},
+                         {"2026-10-20", {{"rec", true}, {"events", 1}, {"allowed", false}}}}}};
+  mergeCalendar(days, calendarDays(b));
+  EXPECT_FALSE(days[QDate(2026, 10, 1)].purged);  // 다른 카메라는 남아 있다
+  EXPECT_TRUE(days[QDate(2026, 10, 1)].pickable());
+  EXPECT_FALSE(days[QDate(2026, 10, 20)].pickable());  // 둘 다 범위 밖
+  EXPECT_EQ(days[QDate(2026, 10, 20)].events, 2);
+}
+
+// S4-14 카드 글 · 필터 칩
+TEST(PlaybackLogic, EventTypesAndFilter) {
+  EXPECT_EQ(eventTypeLabel(QStringLiteral("motion")), QStringLiteral("모션 감지"));
+  EXPECT_EQ(eventTypeLabel(QStringLiteral("intrusion")), QStringLiteral("침입 감지"));
+  EXPECT_EQ(eventTypeLabel(QStringLiteral("line_crossing")), QStringLiteral("라인 통과"));
+  EXPECT_EQ(eventTypeLabel(QStringLiteral("io")), QStringLiteral("IO 입력"));
+  EXPECT_EQ(eventTypeLabel(QStringLiteral("custom")), QStringLiteral("custom"));
+  EXPECT_TRUE(passesFilter(QStringLiteral("io"), EventFilter::All));
+  EXPECT_TRUE(passesFilter(QStringLiteral("motion"), EventFilter::Motion));
+  EXPECT_FALSE(passesFilter(QStringLiteral("motion"), EventFilter::Intrusion));
+  EXPECT_TRUE(passesFilter(QStringLiteral("line_crossing"), EventFilter::Line));
+  EXPECT_FALSE(passesFilter(QStringLiteral("io"), EventFilter::Line));
+}
+
+// S4-13 세그먼트 정보 — 카메라 JSON 의 녹화 설정 · 녹화 프로파일
+TEST(PlaybackLogic, SegmentInfo) {
+  const json cam{{"record_profile", "main"},
+                 {"media_profiles", {{{"token", "sub"}, {"fps", 15}, {"gov", 60}}, {{"token", "main"}, {"fps", 30}, {"gov", 30}}}},
+                 {"recording", {{"segment_seconds", 4}, {"cipher_suite", "ARIA256-GCM"}}}};
+  EXPECT_EQ(segmentInfo(cam), QStringLiteral("세그먼트 4초 · GOP 1초 · ARIA-256-GCM"));
+  EXPECT_EQ(segmentInfo(json::object()), QStringLiteral("세그먼트 — · GOP — · —"));
+  EXPECT_EQ(cipherLabel(QStringLiteral("AES256-GCM")), QStringLiteral("AES-256-GCM"));
 }
