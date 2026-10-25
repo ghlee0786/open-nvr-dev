@@ -20,6 +20,9 @@
 | 2026-10-25 21:06–21:24 | 합류 검사 동시 3개(바깥 세마포, 20:05 시작) 구간 — 격리 c04 · srv-app c5 · srv-cluster c2 · srv-record c3 · 클라이언트 c1 · c7 | 각 1 | 각 카드 작업 | 통합 브랜치 합류 뒤 검사 1건 실패 → 되돌림 · 재시도(카드 다시 만듦) | 확인된 실패: RtspClientUdp.StreamsOverUdp(srv-cluster 21:13 · 클라이언트 19:53 에도), MediaTlsTest.OneTicketConnectionOpensTwoCamerasWithPerOpenTickets(srv-integrity 20:45), GridViewTest.EventBlinksThenStaysUntilCleared(클라이언트 19:53). 동시 실행 · 부하 때 흔들리는 시험 — 이전 PC 기록에도 같은 이름이 있다. **조치: 21:33 세마포를 멈추고 직렬로 되돌림.** 포트 · 부하 격리가 main 에 들어가기 전에는 동시 검사를 하지 않는다 | factory run.json 의 retry_note · 통합 worktree 의 LastTestsFailed.log | |
 | 2026-10-25 21:51 | srv-app f-20261025-175149-08dd · c1 A1 서버 조립 | 1 | t-20261025-175732-6267 | 직렬 검사에서 합류 뒤 1건 실패 → 재시도 | 시험 이름은 retry_note 에 남지 않음(출력 앞부분만 기록) — 하네스 개선 이슈 #48 에 더할 것 | factory run.json | |
 | 2026-10-25 22:09 | 클라이언트 f-20261025-175157-cdd2 · c8 S17 E-map | 1 | t-20261025-175431-dc27 | 직렬 검사에서 합류 뒤 1건 실패 → 재시도 | 시험 이름 미상(같은 이유) | factory run.json | |
+| 2026-10-25 22:55–23:04 | 화면 워크플로 에이전트(작업 폴더 안) nvr-server.exe 직접 실행 | — | 워크플로 wkk05sce0 | 시스템 오류 창 8개(brotlienc · brotlidec · libssl-3 · libcrypto-3 DLL 없음) | 실행 파일 옆 런타임 DLL 복사(t-20261025-193405-0572)가 아직 main 에 못 들어감(하네스 검사 줄). 23:06 부터 이런 창을 자동으로 닫는 감시 스크립트(close-dll-popups.ps1) 가동 | 시스템 이벤트 로그 | |
+| 2026-10-25 23:00–23:04 | srv-camera f-20261025-175151-03a8 · c3 N3 카메라 세션 예산 | 2(재시도 뒤 실패) | t-20261025-210628-2206 · t-20261025-230048-69a3 | 1회 합류 실패 → 재시도 작업 BLOCKED → 카드 failed | 소유 경로 밖 시험 apps/nvr-server/tests/media/media_server_test.cpp 두 개가 옛 규칙을 직접 검사 — 그 파일은 srv-media 영역이라 고칠 수 없음(영역 나누기의 빈틈). srv-media 가 main 에 들어간 뒤 두 경로를 함께 맡는 작업으로 다시 한다 | 작업 브랜치 harness/t-20261025-230048-69a3 · BLOCKED.md | |
+| 2026-10-25 22:1x | 화면 워크플로 · s0-login(S0 로그인) | 1 | 워크플로 wkk05sce0 | 에이전트가 시작되지 못하고 failed(agentId 없음) | 원인 미상(워크플로 런타임). 통합 단계에서 다시 돌린다 | journal.jsonl | |
 
 ## 이전 PC 의 실패(2026-10-23 ~ 24, git 이력에서)
 
