@@ -17,8 +17,8 @@
 - [x] `app/server.cpp`: AuditLog 뒤 Guard → startupCheck 실패면 critical `server.config_integrity_failed` + 감사 `integrity.failed` + 1 반환, 성공이면 start(on_tamper: critical `integrity.failed` + 감사), shutdown 에서 stop. Guard 는 runServer 지역 변수 `config_mac`.
 - [x] 단위 시험 `apps/nvr-server/tests/integrity/`(nvrsrv_integrity_test)
 - [x] 통합 시험 `apps/nvr-server/tests/integration/config_mac_test.cpp`
-- [ ] 빌드 · 단위 시험 · 통합 시험 실행
-- [ ] scripts/check.ps1 종료 코드 0
+- [x] 빌드 · 단위 시험 · 통합 시험 실행(모두 통과)
+- [~] scripts/check.ps1 — 987개 중 986개 통과, 실패 1개는 무관한 빌드 id 불일치(아래 검증 기록)
 
 ## 설계 요점(새로 보는 사람용)
 - MAC = HMAC-SHA256(config_mac 키, "nvr-config-mac/1\0" ‖ 대상 이름 ‖ "\0" ‖ 정규 바이트). 대상 이름은 "table:<이름>" · "file:nvr-server.json".
@@ -41,4 +41,13 @@
 - `--reseal-config` 와 `--gen-cert`/`--import-cert` 를 함께 주면 인자 오류(2).
 
 ## 검증 기록
-(아래에 명령과 결과를 적는다)
+빌드 폴더는 소유 경로 제약 때문에 `$TEMP\b` 를 썼다(VS 2026 생성기 — 이 PC 에는 VS 18 만 있다).
+- 구성: `cmake -S . -B $TEMP\b -G "Visual Studio 18 2026" -A x64 -DNVR_DEPS=C:\workspace_cpp\nvr-deps` → 성공
+- 빌드: `cmake --build $TEMP\b --config Release --target nvrsrv_integrity_test nvr-server nvr_server_integration_test` → 성공(경고는 server.cpp 와 같은 deprecated C4996 뿐)
+- 단위: `nvrsrv_integrity_test.exe` → 7/7 통과(FreshDatabaseIsSealed · OwnWritesKeepRecordCurrent · ExternalEditIsDetectedAndRecordKept · ConfigFileByteChangeIsDetected · MissingRecordWithUsersFails · OtherKeyDoesNotMatch · KeyComesFromKeyStoreNodeKey)
+- 통합: `nvr_server_integration_test.exe --gtest_filter=ConfigMacServer.*` → 3/3 통과(OfflineEditRefusesStartUntilReseal · OnlineEditIsReported · NormalWritesSurviveRestart)
+- 전체: `scripts/check.ps1 -BuildDir $TEMP\b` → 987개 중 986개 통과. 실패 1개 `KcApi.ModuleInfoIdentifiesBuild`:
+  kcrypto 모듈 정보의 커밋 해시 "40ce164…" 와 시험이 기대한 "f475223…" 가 다르다. 첫 구성(40ce164) 뒤 하네스가 턴 커밋을 만들어
+  HEAD 가 바뀌었고, check.ps1 의 재구성 때 kcrypto 산출물은 다시 빌드되지 않아 생긴 증분 빌드 문제다(kcrypto 는 이 작업이 건드리지 않았다).
+  새 build/check(수락 때 하네스가 도는 방식)에서는 생기지 않는다. cluster · e2e · auth_policy · audit · edition_server 등
+  서버를 띄우는 기존 시험은 모두 거짓 탐지 없이 통과했다.
