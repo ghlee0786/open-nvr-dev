@@ -39,6 +39,11 @@
 - [x] E2E s1-camera-tree-search 49/49 통과(데모 -Reset 뒤 포함) · 비교 이미지 확인
 - [ ] E2E s1-camera-tree-drag — c3(타일 objectName) 합류 전이라 9단계에서 멈춤, 실제 마우스 놓기는 GridView/드라이버 쪽 문제(DECISIONS 10 · 11)
 
+## 추가 지시(turn 2) — a97b804 · d3001ef
+- [x] `git show` / `git rev-parse` 로 비교: 두 커밋은 237ce2d · b3b9000 의 머지이고 카메라 트리 파일이 이번 작업의 바탕과 같다(DECISIONS 1 · 12).
+- [x] 되돌림 원인 쪽 시험 점검: 모든 비동기 대기는 `waitUntil(…, 15000)`, 가짜 서버는 `listen()`(빈 포트). 남아 있던 `qWaitForWindowExposed` 기본 5초 상한을 15초로.
+- [x] 다시 빌드 · 시험: `nvr_client_screens_camera_tree_test` 5개 동시 × 4회 → 실패 0, `[ PASSED ] 17 tests`.
+
 ## 검증 기록
 vcpkg 잠금에 다른 작업자 10여 개가 줄 서 있어, 빠른 확인용 빌드는 이미 설치된 패키지를 읽기만 하는 별도 폴더로 구성했다:
 `cmake -S . -B $TEMP/ct -G "Visual Studio 18 2026" -A x64 -DNVR_DEPS=C:\workspace_cpp

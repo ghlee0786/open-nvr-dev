@@ -468,7 +468,7 @@ TEST_F(CameraTreeTest, MultiSelectAndFolderDragMimeFillGridFromEmptyCells) {
   gridview::GridView grid(&model, tab, nullptr);
   grid.resize(402, 302);
   grid.show();
-  ASSERT_TRUE(QTest::qWaitForWindowExposed(&grid));
+  ASSERT_TRUE(QTest::qWaitForWindowExposed(&grid, kWait));  // 기본 5초는 부하에서 모자랄 수 있다
   const QPoint pos = grid.tileAt(0, 1)->geometry().center();
   QDragEnterEvent enter(pos, Qt::CopyAction, both.get(), Qt::LeftButton, Qt::NoModifier);
   QApplication::sendEvent(&grid, &enter);

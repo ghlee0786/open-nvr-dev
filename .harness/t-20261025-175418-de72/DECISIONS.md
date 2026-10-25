@@ -65,3 +65,9 @@
 - chosen: 기록만 한다.
 - why: 임시 진단(지금은 지움)으로 본 사실 — 트리 행의 누름 → 움직임이 80ms 안에 오고 `QDrag::exec` 가 카메라 MIME 으로 약 570ms 돌지만 결과가 `IgnoreAction` 이다. 3×3 빈 탭의 칸 한가운데(livePage 가운데)에 놓아도 같다. 그리드 쪽 놓기 처리는 오프스크린 시험(`MultiSelectAndFolderDragMimeFillGridFromEmptyCells` — 같은 MIME 을 GridView 에 dragEnter · drop 으로 넣으면 빈 칸부터 채움)에서 통과한다. 그래서 Windows OLE 놓기 대상 등록(GridView/주 창) 또는 드라이버 `native_drag_win.cpp` 의 입력 시간 쪽을 봐야 한다. 둘 다 `src/gridview/**` · `src/e2e/**` 로 이 카드가 고칠 수 없다. 앞 시도(237ce2d)의 `s1-tree-drag` 도 놓은 결과를 단언하지 않아 같은 문제가 드러나지 않았던 것으로 보인다.
 - effect: **다른 곳 확인 필요** — GridView(`dragEnterEvent` 가 OLE 에서 불리는지)와 E2E 드라이버의 실제 마우스 끌기. 고쳐지면 `s1-camera-tree-drag.json` 이 그대로 돈다(c3 합류 후).
+
+## 12. 추가 지시(a97b804 · d3001ef 를 옮겨 쓰고 되돌림 원인 시험만 고친다)와 이미 한 작업의 관계
+- options: 그 커밋의 파일을 그대로 다시 올리고 바뀐 요구만 덧붙임 / 지금 구현을 유지하고 그 커밋과의 관계만 확인 · 기록
+- chosen: 지금 구현 유지. `git rev-parse` 로 비교하니 a97b804 · d3001ef 는 237ce2d · b3b9000 을 main 에 합친 머지이고 카메라 트리 파일 6개(tree_model · camera_tree · install · 시험)가 한 글자도 다르지 않다 — 이번 작업은 처음부터 그 구현을 바탕으로 했다(결정 1).
+- why: pattern: reuse. 그 커밋과 달라진 부분은 이번 목표 · 계약이 요구한 것(루트 이름 `cameraTree`, 필터 5종, 경로 검색, 다중 선택, 메뉴 설정 · 지도, `camera.locate`, 주기 갱신, 서버 전환 중, 시험 폴더 · 시나리오 이름)과 처음 실행에서 드러난 결함 수정뿐이다. 되돌림 원인(통합 검사의 부하 흔들림 · 시간 상한)에 대해서는 시험을 모두 조건 대기(`waitUntil`, 상한 15초) · 가짜 서버 빈 포트(`listen()`=0)로 썼고, 옛 시험의 기본 5초 `waitFor` 와 같은 상한이던 `qWaitForWindowExposed` 도 15초로 늘렸다. 상태 요청이 겹칠 때 앞 응답이 버려지던 것 · 목록이 반쯤 바뀐 채 다시 그려지던 것도 고쳤다(부하에서 흔들릴 수 있는 곳).
+- effect: 옛 시험 파일 `tests/camera_tree/` 는 만들지 않는다(계약의 `tests/screens_camera_tree/`). 첫 되돌림의 직접 원인이던 `onvif_sim_tests` 고정 포트는 `tools/onvif-sim`(쓰기 범위 밖)이라 손대지 않았다 — 이번 전체 검사에서는 통과.
