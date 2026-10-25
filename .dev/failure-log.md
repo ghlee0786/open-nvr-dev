@@ -14,6 +14,7 @@
 | 2026-10-25 12:53 | 서버 f-20261025-105715-5b12 · c04 M3 GOP 캐시 상한 | 1 | t-20261025-123418-6d11 | 중단(사용자 지시) | 실패 아님 · 진행분 파일 9개. 이전 factory 에서 세 번 되돌려진 카드 | 브랜치 harness/t-20261025-123418-6d11 | |
 
 | 2026-10-25 13:5x | 서버 c01 + c02 → main accept | 1 | t-20261025-115558-f725 | 받아들임(검사 745 통과 · 1 실패) | 실패 1건은 기준선(97ad835)에도 있던 것 — 새 실패 아님. 아마 RealServer.LoginLayoutAndLiveVideoFromServerProcess(TLS 뒤 평문 연결, 클라이언트 c1 이 고침) | main 6f83513 | |
+| 2026-10-25 14:35 | client-phase2-wip + 클라이언트 c1 → main accept | 1 | t-20261025-115344-1be4 | 거절 — main 을 작업 브랜치에 들인 뒤 검사 973 통과 · 3 실패(기준선 a696418 은 0) | RealServer.LoginLayoutAndLiveVideoFromServerProcess · RolesPageTest.LoadsUsersProfilesAndMatrix · MediaTlsTest.OneTicketConnectionOpensTwoCamerasWithPerOpenTickets — 서버 O22(판 · 경로 · 포트 공급자)와 클라이언트 TLS 의 상호작용 또는 흔들림 추정. 같은 작업을 resume 해 고침 | 브랜치 harness/t-20261025-115344-1be4(46dd042, main 포함) | |
 
 ## 이전 PC 의 실패(2026-10-23 ~ 24, git 이력에서)
 
