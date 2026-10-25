@@ -12,16 +12,28 @@ namespace nvr::client::gridview {
 
 // 디자인 문서 '카메라 타일 상태' 표 그대로. 여러 개가 겹칠 수 있다.
 enum class TileState {
+  T0Connecting,
   T1Recording,
   T2Selected,
   T3Event,
+  T3sCritical,
   T4Reconnecting,
   T5AuthFailed,
   T6Forbidden,
   T7MainSwitch,
   T8DecoderOverload,
-  T9DropTarget
+  T9DropTarget,
+  T10NotRecording,
+  T11RecordingGap,
+  T12Failover,
+  T13Locked
 };
+
+// "T0" … "T13" · "T3s"(E2E 의 property("tileState") 값)
+QString tileStateId(TileState state);
+
+// 서버 recording_state(recording · not_recording · gap). 아직 받지 못했으면 Unknown.
+enum class RecordingState { Unknown, Recording, NotRecording, Gap };
 
 struct LiveStatus {
   enum class Conn { Idle, Connecting, Live, Reconnecting, AuthFailed, Forbidden, Error } conn = Conn::Idle;
