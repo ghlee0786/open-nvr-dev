@@ -19,8 +19,8 @@
 - [x] `install.cpp` — 별도 창 2개 · 의도 3개 · 동작 3개(Ctrl+Shift+X) · "파일" 메뉴 · 장애 조치 신호 → 대기열
 - [x] 시험 4개 파일(logic · queue · page · download) + 가짜 서버 `fake_exports.h`
 - [x] E2E 시나리오 `s5-export.json` · `s23-download.json`
-- [ ] 빌드 · 시험 통과 확인(아래 "검증")
-- [ ] 전체 검사 `scripts/check.ps1`
+- [x] 빌드 · 시험 통과 확인(아래 "검증")
+- [x] 전체 검사 `scripts/check.ps1` — 1009건 모두 통과, 종료 코드 0
 
 ## 코드 위치(새로 온 사람용)
 - `apps/nvr-client/src/screens/export/` — 이 카드의 전부. 다른 화면 · 공용 파일은 고치지 않았다.
@@ -45,6 +45,7 @@
   같은 계열: 노드 전환 시험은 abort 한 응답의 finished 가 늦게 와 새 요청을 막았다 → `dropReply()`(신호를 떼고 abort · deleteLater · .part 닫기).
   가짜 서버는 한 연결의 응답을 차례로 내므로 늦춘 첫 응답(10초)이 끝난 뒤 이어받기가 돈다 — 상한 30초 안.
 - 고친 뒤 부하 시험: 시험 실행 파일 6개를 동시에 3바퀴 → 18/18 모두 32건 통과.
+- 최종 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1` → 100% tests passed, 0 tests failed out of 1009, 종료 코드 0.
 - hex 색 grep(`src/screens/export`) → 없음.
 - E2E(`scripts/e2e.ps1`)는 돌리지 않았다 — e2e 프리셋 전체 빌드 + 실제 창 · 마우스가 필요하고, 실서버에 exports 가 없어 지금 시나리오는 서버 준비 중 판정 · 캔버스 비교만 한다(DECISIONS 4). 드라이버 명령 형식은 기존 s18 · s21 시나리오와 같게 썼다.
 
