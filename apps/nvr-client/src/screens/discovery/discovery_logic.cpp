@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdlib>
 
+#include <QDateTime>
 #include <QHostAddress>
 #include <QUrl>
 
@@ -109,6 +110,10 @@ std::vector<Found> parseScan(const json& body) {
       }
     }
     f.model = str(d, "hardware");
+    // 서버가 장치 정보까지 실어 주면(제조사 · MAC) 쓴다 — WS-Discovery 만으로는 비어 있다
+    f.vendor = str(d, "vendor");
+    if (f.vendor.isEmpty()) f.vendor = str(d, "manufacturer");
+    f.mac = str(d, "mac").toUpper();
     f.profiles = strings(at(d, {"profiles"}));
     f.scopes = readableScopes(strings(at(d, {"scopes"})), &f.name);
     if (f.name.isEmpty()) f.name = str(d, "name");
@@ -183,12 +188,13 @@ void noteFor(Found& f, const json& cameras) {
   if (!f.probe.is_null()) {
     if (!reached(f.probe)) return set(NoteKind::Bad, QStringLiteral("✕ 응답 없음"));
     if (authFailed(f.probe)) return set(NoteKind::Warn, QStringLiteral("⚠ 계정 확인 필요"));
+    if (authLocked(f.probe)) return set(NoteKind::Warn, QStringLiteral("⚠ 카메라 잠김"));
     const json& off = at(f.probe, {"time_offset_ms"});
     if (off.is_number() && std::llabs(off.get<qint64>()) > kTimeWarnMs)
       return set(NoteKind::Warn, QStringLiteral("⚠ 시각 ") + offsetText(off.get<qint64>()));
     const json& sources = at(f.probe, {"capabilities", "io", "video_sources"});
     if (sources.is_array() && sources.size() > 1)
-      return set(NoteKind::Info, QStringLiteral("멀티 센서 %1채널").arg(sources.size()));
+      return set(NoteKind::Info, QStringLiteral("멀티 센서 → %1대").arg(sources.size()));
   }
   if (f.profiles == QStringList{QStringLiteral("S")}) return set(NoteKind::Info, QStringLiteral("Profile S 만"));
   set(NoteKind::New, QStringLiteral("신규"));
@@ -202,6 +208,12 @@ void mergeFound(std::vector<Found>& rows, Found f) {
       if (f.camera_id.isEmpty()) f.camera_id = r.camera_id;
       if (f.scopes.isEmpty()) f.scopes = r.scopes;
       if (f.name.isEmpty()) f.name = r.name;
+      // 다시 검색해도 직접 조사한 결과(제조사 · MAC · 조사)는 남긴다
+      if (f.probe.is_null()) f.probe = r.probe;
+      if (f.vendor.isEmpty()) f.vendor = r.vendor;
+      if (f.model.isEmpty()) f.model = r.model;
+      if (f.mac.isEmpty()) f.mac = r.mac;
+      if (f.profiles.isEmpty()) f.profiles = r.profiles;
       r = std::move(f);
       return;
     }
@@ -221,6 +233,7 @@ std::optional<QStringList> expandRange(const QString& from, const QString& to) {
 QString markText(StepMark m) {
   switch (m) {
     case StepMark::Ok: return QStringLiteral("✓");
+    case StepMark::Warn: return QStringLiteral("⚠");
     case StepMark::Fail: return QStringLiteral("✕");
     case StepMark::Skipped: return QStringLiteral("—");
     case StepMark::Waiting: break;
@@ -244,6 +257,8 @@ std::vector<StepMark> stepMarks(const json& probe) {
       out.push_back(StepMark::Ok);
     else if (s == QLatin1String("failed"))
       out.push_back(StepMark::Fail);
+    else if (s == QLatin1String("partial") || s == QLatin1String("warning"))
+      out.push_back(StepMark::Warn);
     else if (s == QLatin1String("skipped"))
       out.push_back(StepMark::Skipped);
     else
@@ -261,6 +276,17 @@ bool authFailed(const json& probe) {
   if (stepStatus(probe, 1) != QLatin1String("failed")) return false;
   const QString e = stepError(probe, 1);
   return e.startsWith(QLatin1String("HTTP 401")) || e.contains(QLatin1String("NotAuthorized"), Qt::CaseInsensitive);
+}
+
+bool authLocked(const json& probe) {
+  if (stepStatus(probe, 1) != QLatin1String("failed")) return false;
+  const QString e = stepError(probe, 1);
+  return e.startsWith(QLatin1String("HTTP 423")) || e.contains(QLatin1String("locked"), Qt::CaseInsensitive);
+}
+
+QString lockedUntil(const json& probe) {
+  const QDateTime t = QDateTime::fromString(str(probe, "locked_until"), Qt::ISODate);
+  return t.isValid() ? t.toString(QStringLiteral("HH:mm")) : QString();
 }
 
 std::vector<Profile> profiles(const json& probe) {
@@ -294,6 +320,30 @@ QString gopText(const Profile& p) {
 }
 
 std::pair<QString, QString> autoProfiles(const json& probe) { return {str(probe, "record_profile"), str(probe, "live_profile")}; }
+
+QString autoThird(const json& probe, const QString& record, const QString& live) {
+  // 남은 것 중 가장 큰 것(같으면 H.265) — 큰 타일 · 전체 화면용
+  const Profile* best = nullptr;
+  const auto list = profiles(probe);
+  const auto area = [](const Profile& p) { return double(p.width) * p.height + (p.codec == QLatin1String("H.265") ? 0.5 : 0); };
+  for (const Profile& p : list)
+    if (p.usable && p.token != record && p.token != live && (!best || area(p) > area(*best))) best = &p;
+  return best ? best->token : QString();
+}
+
+json ladder(const json& probe, const QStringList& tokens) {
+  std::vector<Profile> rungs;
+  for (const Profile& p : profiles(probe))
+    if (p.usable && tokens.contains(p.token)) rungs.push_back(p);
+  std::sort(rungs.begin(), rungs.end(), [](const Profile& a, const Profile& b) { return a.width * a.height < b.width * b.height; });
+  json out = json::array();
+  for (const Profile& p : rungs) {
+    json r = {{"profile", ss(p.token)}, {"width", p.width}, {"height", p.height}, {"fps", p.fps}};
+    if (p.kbps > 0) r["kbps"] = p.kbps;
+    out.push_back(r);
+  }
+  return out;
+}
 
 QString gopAdvice(const Profile& record) {
   if (record.gov <= 0 || record.fps <= 0 || record.gov / record.fps <= kGopWarnSec) return {};
@@ -355,7 +405,8 @@ QString cameraName(const Found& f) {
   return vm.isEmpty() ? f.host : vm;
 }
 
-json cameraBody(const Found& f, const QString& user, const QString& password, const QString& record, const QString& live) {
+json cameraBody(const Found& f, const QString& user, const QString& password, const QString& record, const QString& live,
+                const QString& third, bool allow_basic) {
   json body = json::object();
   const QString state = str(f.probe, "probe_state");
   if (f.probe.is_object() && (state == QLatin1String("ok") || state == QLatin1String("partial"))) {
@@ -363,7 +414,12 @@ json cameraBody(const Found& f, const QString& user, const QString& password, co
     body.erase("steps");
     if (!record.isEmpty()) body["record_profile"] = ss(record);
     if (!live.isEmpty()) body["live_profile"] = ss(live);
+    // 사다리(R20.1) — 녹화 · 라이브 · 3단계(안 쓰면 빼서 카메라 세션 하나를 아낀다)
+    QStringList rungs{record, live};
+    if (!third.isEmpty() && third != QLatin1String("none")) rungs << third;
+    if (json l = ladder(f.probe, rungs); !l.empty()) body["ladder"] = l;
   }
+  if (allow_basic) body["allow_basic_auth"] = true;
   body["name"] = ss(cameraName(f));
   body["host"] = ss(f.host);
   body["http_port"] = f.port;

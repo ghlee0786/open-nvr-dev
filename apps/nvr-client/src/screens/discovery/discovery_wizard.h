@@ -1,13 +1,16 @@
 #pragma once
 // 카메라 추가 마법사 — 설정 작업 공간의 페이지 "discovery"(camera.add · Ctrl+Shift+D 가 연다).
-//   머리: 카메라 추가 · 요약 · [닫기] / 단계: 1 검색 → 2 인증 · 기능 조사 → 3 지역 · 그룹 → 4 녹화 설정 → 5 완료
-//   S8 검색: 자동 검색(서버 WS-Discovery) · IP 범위 · 직접 입력(둘 다 서버 조사 요청) → 한 결과 표 → 공통 계정
-//   S9 기능 조사: 고른 카메라를 서버가 조사 → 단계 표 · 인증 실패 · 프로파일 사다리(녹화 · 라이브 고르기) · 권고 · 기능 요약
+//   머리: 카메라 추가 · ? · 요약 · [닫기] / 단계: 1 검색 → 2 인증 · 기능 조사 → 3 지역 · 그룹 → 4 녹화 설정 → 5 완료
+//   S8 검색: 자동 검색(서버 WS-Discovery) · IP 범위 · 직접 입력(둘 다 서버 조사 요청) → 한 결과 표 → 공통 계정 · Basic 허용
+//   S9 기능 조사: 고른 카메라를 서버가 조사 → 단계 표 · 인증 실패 / 카메라 잠김 · 프로파일 사다리(녹화 · 라이브 · 3단계) ·
+//   권고(그대로 두기 ↔ 되돌리기) · 기능 요약 · 조사 원본.
 //   [다음: 지역 · 그룹] = 등록(POST /cameras) 뒤 settings.open {page:"region_group"}.
 // 3단계부터는 지역 · 그룹 화면이 맡는다 — 이 마법사는 1 · 2단계만 그린다.
+// 와이어프레임: docs/designs/wireframes/Discovery.dc.html · Probe.dc.html, 대조 기록: docs/designs/fidelity/s8-discovery.md
 #include <functional>
 #include <vector>
 
+#include <QHash>
 #include <QPointer>
 #include <QString>
 #include <QTimer>
@@ -20,12 +23,13 @@
 class QButtonGroup;
 class QCheckBox;
 class QComboBox;
+class QFrame;
 class QLabel;
 class QLineEdit;
 class QPushButton;
+class QRadioButton;
 class QStackedWidget;
 class QStandardItemModel;
-class QToolButton;
 class QVBoxLayout;
 
 namespace nvr::client::net {
@@ -33,12 +37,20 @@ class RestClient;
 struct ApiResult;
 }  // namespace nvr::client::net
 
+namespace nvr::client::ui {
+class HelpButton;
+}
+
 namespace nvr::client::ui::kit {
 class DataTable;
 class ScreenState;
 }  // namespace nvr::client::ui::kit
 
 namespace nvr::client::screens::discovery {
+
+class ProgressStrip;
+class StepDot;
+class Switch;
 
 class DiscoveryWizard : public QWidget {
   Q_OBJECT
@@ -49,6 +61,8 @@ class DiscoveryWizard : public QWidget {
   struct Deps {
     net::RestClient* rest = nullptr;
     int poll_ms = 500;  // 검색 결과를 다시 묻는 간격(시험은 짧게)
+    // 전역 권한 판정(camera.discover · camera.manage). 비면 모두 허용 — 서버가 다시 거른다.
+    std::function<bool(const QString&)> allowed;
   };
 
   explicit DiscoveryWizard(Deps deps, QWidget* parent = nullptr);
@@ -61,6 +75,8 @@ class DiscoveryWizard : public QWidget {
   void stopSearch();
   // 처음 상태로(결과 · 조사 · 입력 비움, S8)
   void reset();
+  // 로그인 · 권한이 바뀌면 다시 판정한다(권한 없는 버튼은 비활성 + "권한: … 필요")
+  void refreshPermissions();
 
   const std::vector<Found>& found() const { return found_; }
   QStandardItemModel* results() const { return results_; }
@@ -78,6 +94,9 @@ class DiscoveryWizard : public QWidget {
     bool place_only = false;  // 인증 실패 · 응답 없음 → 접속 정보만 등록
     QString user, password;   // 이 카메라만 다르게 넣은 계정(비면 공통 계정)
     QString record, live;     // 고른 프로파일(비면 자동)
+    QString third;            // 3단계 프로파일 — "none" 이면 안 씀
+    bool allow_basic = false; // RTSP Basic 허용(S8-06 스위치)
+    int auth_failures = 0;    // 401 받은 횟수(자동 재시도는 하지 않는다)
     QString registered_id;
     QString register_error;
   };
@@ -88,10 +107,15 @@ class DiscoveryWizard : public QWidget {
   QStandardItemModel* profileRows() const { return profile_rows_; }
   // 프로파일 사다리에서 녹화 · 라이브를 고른다
   void pickProfile(const QString& token, bool record);
+  // 3단계 — token 이 비거나 "none" 이면 안 씀
+  void pickThird(const QString& token);
   // [다시 조사] · [재조사] — index 의 카메라를 (새 계정으로) 다시 조사
   void reprobe(int index);
-  // [다음: 지역 · 그룹] — 아직 등록하지 않은 카메라를 등록하고, 모두 되면 지역 · 그룹으로
+  // [다음: 지역 · 그룹] — 아직 등록하지 않은 카메라를 등록하고, 모두 되면 지역 · 그룹으로.
+  // 조사가 아직 끝나지 않았거나 실패한 카메라는 접속 정보만 등록한다(배치만).
   void registerAll();
+  // 권고 상태(S9-04): "todo" · "kept" — kind 는 "gop" · "time"
+  QString recommendation(const QString& kind) const;
 
  signals:
   void notice(const QString& text);
@@ -107,11 +131,15 @@ class DiscoveryWizard : public QWidget {
   QWidget* buildSearchPage();
   QWidget* buildProbePage();
   QWidget* buildSearchBar(QWidget* parent);
+  QWidget* buildEmpty(QWidget* parent);
   QWidget* buildAccount(QWidget* parent);
+  QWidget* buildAuth(QWidget* parent);
   QWidget* buildSide(QWidget* parent);
 
   void setStep(Step step);
+  // 검색 상태 줄: phase = idle · running · done, tone = okt · tx2 · evt · rect, word = 굵은 낱말, detail = 흐린 글
   void setPhase(const QString& phase, const QString& text = {});
+  void setStatus(const QString& icon, const QString& tone, const QString& word, const QString& detail);
   void loadCameras(std::function<void()> then);
   void pollScan(const QString& scan_id, int generation, qint64 started_ms);
   void finishScan(const net::ApiResult& result, int generation);
@@ -123,11 +151,15 @@ class DiscoveryWizard : public QWidget {
   void refreshSelection();
   void refreshProbe();
   void refreshTargetDetail();
-  void refreshSummary();
+  void refreshRecommendations();
   void refreshStepBar();
+  void refreshBasic();
+  void refreshIcons();
+  void emptyAction(const QString& action);
   void registerNext(int generation);
   QString targetUser(const Target& t) const;
   QString targetPassword(const Target& t) const;
+  bool allowed(const QString& perm) const { return !deps_.allowed || deps_.allowed(perm); }
 
   Deps deps_;
   Step step_ = Step::Search;
@@ -144,10 +176,16 @@ class DiscoveryWizard : public QWidget {
   int current_ = -1;
   bool registering_ = false;
   bool hide_registered_ = true;
+  bool search_failed_ = false;  // 서버 준비 중 · 권한 없음 · 오류 카드를 표가 덮지 않게
+  bool syncing_ = false;        // 표 체크를 선택에 맞추는 중(itemChanged 를 다시 받지 않는다)
+  QHash<QString, QString> rec_state_;  // "<key>/gop" → kept
 
   // 머리 · 단계
+  QWidget* card_ = nullptr;
+  ui::HelpButton* help_s8_ = nullptr;
+  ui::HelpButton* help_s9_ = nullptr;
   QLabel* summary_ = nullptr;
-  std::vector<QLabel*> step_dots_;
+  std::vector<StepDot*> step_dots_;
   std::vector<QLabel*> step_labels_;
   QStackedWidget* pages_ = nullptr;
   // S8
@@ -160,39 +198,70 @@ class DiscoveryWizard : public QWidget {
   QLineEdit* manual_port_ = nullptr;
   QPushButton* scan_ = nullptr;
   QPushButton* stop_ = nullptr;
+  QLabel* status_icon_ = nullptr;
+  QLabel* status_word_ = nullptr;
   QLabel* status_ = nullptr;
+  ProgressStrip* progress_ = nullptr;
+  QWidget* results_head_ = nullptr;  // "결과 · n 표시 · ? · 등록됨 숨기기" — 빈 상태에서는 숨긴다(캔버스 '0대')
   QLabel* count_ = nullptr;
   QCheckBox* hide_ = nullptr;
   QCheckBox* all_ = nullptr;
   ui::kit::ScreenState* result_state_ = nullptr;
+  QStackedWidget* result_body_ = nullptr;
   ui::kit::DataTable* result_table_ = nullptr;
+  QLabel* waiting_ = nullptr;
   QStandardItemModel* results_ = nullptr;
+  QWidget* empty_ = nullptr;
+  QLabel* empty_title_ = nullptr;
+  QLabel* empty_sub_ = nullptr;
+  QPushButton* empty_primary_ = nullptr;
+  QPushButton* empty_secondary_ = nullptr;
   QLabel* account_count_ = nullptr;
   QLineEdit* user_ = nullptr;
   QLineEdit* password_ = nullptr;
+  Switch* basic_ = nullptr;
+  QLabel* basic_icon_ = nullptr;
+  QLabel* basic_label_ = nullptr;
   QPushButton* next_ = nullptr;
   // S9
   ui::kit::DataTable* probe_table_ = nullptr;
   QStandardItemModel* probe_rows_ = nullptr;
+  QPushButton* reprobe_ = nullptr;
   QWidget* auth_ = nullptr;
+  QLabel* auth_icon_ = nullptr;
+  QLabel* auth_title_ = nullptr;
   QLabel* auth_target_ = nullptr;
+  QLabel* auth_chip_ = nullptr;
+  ui::HelpButton* auth_help_fail_ = nullptr;
+  ui::HelpButton* auth_help_lock_ = nullptr;
+  QWidget* auth_fields_ = nullptr;
   QLineEdit* auth_user_ = nullptr;
   QLineEdit* auth_password_ = nullptr;
+  QPushButton* auth_retry_ = nullptr;
   QLabel* ladder_camera_ = nullptr;
   QLabel* sessions_ = nullptr;
-  QLabel* record_card_ = nullptr;
-  QLabel* live_card_ = nullptr;
-  ui::kit::ScreenState* ladder_state_ = nullptr;
+  struct LadderCard {
+    QFrame* box = nullptr;
+    QLabel* role = nullptr;
+    QLabel* res = nullptr;
+    QLabel* sub = nullptr;
+  };
+  LadderCard ladder_[3];
+  QWidget* ladder_box_ = nullptr;
   ui::kit::DataTable* profile_table_ = nullptr;
   QStandardItemModel* profile_rows_ = nullptr;
+  QRadioButton* third_none_ = nullptr;
+  QLabel* no_profile_ = nullptr;
   QLabel* rec_camera_ = nullptr;
   QWidget* gop_card_ = nullptr;
+  QLabel* gop_icon_ = nullptr;
   QLabel* gop_text_ = nullptr;
+  QPushButton* gop_apply_ = nullptr;
+  QPushButton* gop_keep_ = nullptr;
+  QPushButton* gop_reset_ = nullptr;
   QWidget* time_card_ = nullptr;
   QLabel* time_text_ = nullptr;
   QLabel* no_rec_ = nullptr;
-  QStringList kept_;  // [그대로 두기] 한 권고("<key>/gop" · "<key>/time")
-  QVBoxLayout* features_box_ = nullptr;
   QWidget* features_ = nullptr;
   QPushButton* raw_ = nullptr;
   QLabel* probe_note_ = nullptr;

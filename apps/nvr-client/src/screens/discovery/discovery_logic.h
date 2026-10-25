@@ -63,14 +63,18 @@ std::optional<QStringList> expandRange(const QString& from, const QString& to);
 // ---- 조사(S9) ----
 
 // 등록 전 조사는 한 번의 요청으로 끝나 단계별 진행 · 걸린 ms 가 오지 않는다 — 결과가 오기 전 칸은 모두 Waiting.
-enum class StepMark { Ok, Fail, Waiting, Skipped };
-QString markText(StepMark m);  // ✓ ✕ · —
+enum class StepMark { Ok, Warn, Fail, Waiting, Skipped };
+QString markText(StepMark m);  // ✓ ⚠ ✕ · —(글자 표기 — 화면은 아이콘으로 그린다)
 QString stepName(int index);   // 0 → "시각" … 9 → "녹화G"
 std::vector<StepMark> stepMarks(const nlohmann::json& probe);
 QString stepError(const nlohmann::json& probe, int index);
 
 // 장치 단계가 인증으로 실패했는가(HTTP 401 · NotAuthorized)
 bool authFailed(const nlohmann::json& probe);
+// 카메라가 로그인을 잠갔는가(HTTP 423 · Locked) — 풀릴 때까지 다시 묻지 않는다
+bool authLocked(const nlohmann::json& probe);
+// 풀림 예상 시각 "HH:mm"(조사 결과의 locked_until, 없으면 빈 글자)
+QString lockedUntil(const nlohmann::json& probe);
 
 struct Profile {
   QString token, codec;
@@ -85,6 +89,10 @@ QString resolution(const Profile& p);
 QString gopText(const Profile& p);  // "60 (3.0초)"
 // 녹화 · 라이브 자동 선택(서버가 고른 record_profile · live_profile)
 std::pair<QString, QString> autoProfiles(const nlohmann::json& probe);
+// 3단계 자동 선택: 녹화 · 라이브가 아닌 것 중 가장 큰 것(같으면 H.265). 없으면 빈 글자(= 안 씀).
+QString autoThird(const nlohmann::json& probe, const QString& record, const QString& live);
+// 카메라 ladder(R20.1) — tokens 의 프로파일을 해상도 순 [{profile, width, height, fps, kbps}]
+nlohmann::json ladder(const nlohmann::json& probe, const QStringList& tokens);
 
 // 권고(S9-04) — 해당 없으면 빈 글자
 QString gopAdvice(const Profile& record);         // "60 (3.0초) → 20 (1초)"
@@ -96,7 +104,8 @@ std::vector<std::pair<QString, QString>> features(const nlohmann::json& probe);
 // 등록 이름 제안: Scopes name → 제조사 모델 → host
 QString cameraName(const Found& f);
 // POST /cameras 본문. 조사가 없거나(배치만) 실패했으면 접속 정보만 싣는다(조사는 카메라 설정에서 다시 한다).
+// third = 3단계 토큰("none" · 빈 글자 = 안 씀), allow_basic = RTSP Basic 허용(allow_basic_auth, 켜면 경고 · 감사).
 nlohmann::json cameraBody(const Found& f, const QString& user, const QString& password, const QString& record,
-                          const QString& live);
+                          const QString& live, const QString& third = {}, bool allow_basic = false);
 
 }  // namespace nvr::client::screens::discovery
