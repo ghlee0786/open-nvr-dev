@@ -5,9 +5,12 @@
 #include <QAbstractItemView>
 #include <QBuffer>
 #include <QDir>
+#include <QFile>
+#include <QFontDatabase>
 #include <QImage>
 #include <QLabel>
 #include <QPainter>
+#include <QStatusBar>
 #include <QTest>
 #include <QTreeWidget>
 #include <gtest/gtest.h>
@@ -110,6 +113,14 @@ QByteArray fakeJpeg() {
   return bytes;
 }
 
+// 오프스크린 플랫폼은 시스템 글꼴을 찾지 못한다 — 글꼴이 없으면 모든 글자가 12px 네모로 재어져 칩 · 단계 알약 폭이
+// 실제 창(맑은 고딕)보다 넓게 잡히고 줄이 바뀐다. 앱 글꼴(맑은 고딕 → Segoe UI)을 올린다(있으면).
+void loadFonts() {
+  const QString dir = qEnvironmentVariable("WINDIR", QStringLiteral("C:/Windows")) + QStringLiteral("/Fonts/");
+  for (const char* f : {"malgun.ttf", "malgunbd.ttf", "segoeui.ttf", "segoeuib.ttf", "consola.ttf"})
+    if (QFile::exists(dir + QLatin1String(f))) QFontDatabase::addApplicationFont(dir + QLatin1String(f));
+}
+
 void save(QWidget* w, const QString& name) {
   const QImage shot = w->grab().toImage();
   ASSERT_FALSE(shot.isNull());
@@ -124,6 +135,7 @@ void save(QWidget* w, const QString& name) {
 // 주 창 1440×900 — S6(캔버스의 처음 상태: 최근 7일 · 매일 22:00~06:00 · 월~금) · S21(로비 분실물 · 열람 요구 #12 선택).
 TEST(S6Fidelity, GrabSearchAndEvidence) {
   test::tempDataDir();
+  loadFonts();
   ui::ThemeManager::instance().setTheme(ui::Theme::Dark);
   FakeHttpServer http;
   ASSERT_TRUE(http.listen());
@@ -273,12 +285,14 @@ TEST(S6Fidelity, GrabSearchAndEvidence) {
   // S6-02 기간 칩 4개가 한 줄(캔버스 flex-wrap: 오늘 · 어제 · 최근 7일 · 이번 달 / 직접)
   EXPECT_EQ(w("S6-02-month")->y(), w("S6-02-today")->y());
   EXPECT_GT(w("S6-02-custom")->y(), w("S6-02-today")->y());
-  // ? 단추는 모두 공용 원 모양(objectName helpButton, 지름 kHelpButton = 내용 16 + 테두리) — S6-01 · S6-04 · S6-05 포함
+  // ? 단추는 모두 공용 원 모양(objectName helpButton, 지름 kHelpButton = 내용 16 + 테두리) — S6-01 · S6-04 · S6-05 포함.
+  // 주 창 상태 표시줄의 ? 만 이름이 statusHelp 다(docs/designs/fidelity/README.md — E2E 가 구분, 모양은 QSS 가 같게 준다).
   int helps = 0;
   for (ui::HelpButton* h : window.findChildren<ui::HelpButton*>()) {
     if (!h->isVisibleTo(&window)) continue;
     ++helps;
-    EXPECT_EQ(h->objectName(), QStringLiteral("helpButton")) << h->property("elementId").toString().toStdString();
+    if (h != window.statusBar()->findChild<ui::HelpButton*>(QStringLiteral("statusHelp")))
+      EXPECT_EQ(h->objectName(), QStringLiteral("helpButton")) << h->property("elementId").toString().toStdString();
     EXPECT_EQ(h->width(), ui::metrics::kHelpButton) << h->property("elementId").toString().toStdString();
   }
   EXPECT_GE(helps, 8);
