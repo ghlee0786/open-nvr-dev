@@ -291,3 +291,71 @@ TEST(LiveHub, ActiveStreamsListsChannelsWithSubscribers) {
   EXPECT_EQ(hub.activeStreams("cam"), std::vector<int>{5});
   hub.unsubscribe(b);
 }
+
+namespace {
+
+// key 를 직접 정하는 프레임(장GOP 시험용). ts 는 frame(i) 와 같이 i * kFrameUs.
+std::shared_ptr<const nvr::Frame> gopFrame(int i, bool key) {
+  auto f = std::make_shared<nvr::Frame>(*frame(i));
+  f->key = key;
+  f->data[4] = key ? 0x65 : 0x41;
+  return f;
+}
+
+struct Got {
+  int i;
+  bool catch_up;
+};
+
+}  // namespace
+
+// 캐시된 GOP(3초)가 gop_cache_max_ms(2초)보다 길면 key 하나만 표시용(catch_up 아님)으로 주고, 그 뒤는 다음 key 부터.
+TEST(LiveHub, LongCachedGopSendsOnlyKeyThenNextKey) {
+  FakeControl ctl;
+  LiveHub hub(ctl, 2000);
+  for (int i = 0; i < 90; ++i) hub.onFrame("cam", 1, gopFrame(i, i == 0));  // key 0 ~ 89(약 3초)
+  std::mutex mu;
+  std::vector<Got> got;
+  const auto id = hub.subscribeDelivery("cam", 1, [&](const LiveHub::Delivery& d) {
+    std::lock_guard lk(mu);
+    got.push_back({static_cast<int>(d.frame->ts_us / kFrameUs), d.catch_up});
+    return true;
+  });
+  for (int i = 90; i < 130; ++i) hub.onFrame("cam", 1, gopFrame(i, i == 120));
+  EXPECT_TRUE(nvr::test::waitUntil([&] {
+    std::lock_guard lk(mu);
+    return !got.empty() && got.back().i == 129;
+  }));
+  hub.unsubscribe(id);
+  ASSERT_EQ(got.size(), 11u);
+  EXPECT_EQ(got[0].i, 0);
+  EXPECT_FALSE(got[0].catch_up);
+  for (size_t k = 1; k < got.size(); ++k) {
+    EXPECT_EQ(got[k].i, 119 + static_cast<int>(k));
+    EXPECT_FALSE(got[k].catch_up);
+  }
+}
+
+// 상한 안의 GOP 는 전부 따라잡기용으로 주고 마지막 프레임만 표시용이다(상한을 넉넉히 주면 3초 GOP 도 그렇다).
+TEST(LiveHub, CachedGopWithinLimitIsSentWhole) {
+  FakeControl ctl;
+  LiveHub hub(ctl, 5000);
+  for (int i = 0; i < 90; ++i) hub.onFrame("cam", 1, gopFrame(i, i == 0));
+  std::mutex mu;
+  std::vector<Got> got;
+  const auto id = hub.subscribeDelivery("cam", 1, [&](const LiveHub::Delivery& d) {
+    std::lock_guard lk(mu);
+    got.push_back({static_cast<int>(d.frame->ts_us / kFrameUs), d.catch_up});
+    return true;
+  });
+  EXPECT_TRUE(nvr::test::waitUntil([&] {
+    std::lock_guard lk(mu);
+    return got.size() >= 90;
+  }));
+  hub.unsubscribe(id);
+  ASSERT_EQ(got.size(), 90u);
+  for (size_t k = 0; k < got.size(); ++k) {
+    EXPECT_EQ(got[k].i, static_cast<int>(k));
+    EXPECT_EQ(got[k].catch_up, k < 89) << k;
+  }
+}
