@@ -9,7 +9,7 @@ const fs = require('node:fs'), path = require('node:path'), crypto = require('no
 const S = require('./state'), G = require('./git'), K = require('./checks');
 
 const FID_RE = /^f-\d{8}-\d{6}-[0-9a-f]{4}$/;
-const DEFAULTS = { jobs: 3, maxCards: 12, budgetUsd: 60, cardBudgetUsd: 15, planBudgetUsd: 3, maxAttempts: 2, planTimeoutMs: 20 * 60 * 1000 };
+const DEFAULTS = { jobs: 3, maxCards: 12, budgetUsd: 60, cardBudgetUsd: 15, planBudgetUsd: 3, maxAttempts: 4, planTimeoutMs: 20 * 60 * 1000 };
 
 const newFid = () => S.newId().replace(/^t-/, 'f-');
 function dirs(root, fid) {
@@ -90,7 +90,9 @@ function validatePlan(plan, o) {
 // ── 합류(통합 브랜치에 하나씩) ────────────────────────────────────────────────
 async function runChecks(c) {
   if (!c.commands.length) return null;
-  return K.runAll(c.intWt, c.commands, { timeoutMs: c.checkTimeoutMs });
+  // 프로젝트 블록 serial_checks: true 면 다른 작업 · factory 의 검사와 겹치지 않게 하나씩(작업 검사와 같은 잠금)
+  const serial = /^(on|true|yes)$/i.test(K.yamlString(c.root, 'serial_checks') || '');
+  return K.runAll(c.intWt, c.commands, { timeoutMs: c.checkTimeoutMs, serialRoot: serial ? c.root : null });
 }
 async function mergeCard(c, card, task) {
   if (c.baselineP) await c.baselineP;   // 통합 worktree 에서 기준선 검사가 끝난 뒤에만 합친다
@@ -128,8 +130,8 @@ async function runCard(c, card) {
   event(root, run.id, { event: 'card_start', card: card.id, attempt: card.attempts });
   let res;
   try {
-    res = await require('./loop').go({ root, goal: cardGoal(c, card), base: c.branch, owns: card.owns, run: o.run, runtime: o.runtime, mode: o.mode, model: o.model,
-      budgetUsd: Math.min(o.cardBudgetUsd, Math.max(1, o.budgetUsd - spent(c))), wallMin: o.cardWallMin, log: o.log || (() => {}), checks: o.checks, factory: { run: run.id, card: card.id } });
+    res = await require('./loop').go({ root, goal: cardGoal(c, card), base: c.branch, owns: card.owns, run: o.run, runtime: o.runtime, mode: o.mode, model: o.model, effort: o.effort,
+      budgetUsd: Math.min(o.cardBudgetUsd, Math.max(1, o.budgetUsd - spent(c))), wallMin: o.cardWallMin, maxContinuations: o.cardMaxContinuations, log: o.log || (() => {}), checks: o.checks, factory: { run: run.id, card: card.id } });
   } catch (e) { res = { status: 'error', reason: e.message }; }
   card.task_ids = [...(card.task_ids || []), res.id].filter(Boolean);
   if (res.status !== 'done') { card.status = 'failed'; card.reason = `task ${res.id || ''} ended ${res.status}: ${String(res.reason || '').slice(0, 300)}`; save(root, run); event(root, run.id, { event: 'card_failed', card: card.id, task: res.id, status: res.status }); return; }
@@ -200,7 +202,7 @@ async function start(o0) {
     try {
       for (let attempt = 1; attempt <= 2 && !plan; attempt++) {
         const prompt = plannerPrompt(run.request, o) + (problems.length ? `\n\nYour previous plan was rejected:\n- ${problems.join('\n- ')}\nFix these and reply with the whole JSON again.` : '');
-        const r = await o.run({ runtime: o.runtime || 'claude', cwd: D.planWt, prompt, newSessionId: crypto.randomUUID(), model: o.model || ((o.runtime || 'claude') === 'claude' ? 'opus' : null), budgetUsd: o.planBudgetUsd, timeoutMs: o.planTimeoutMs,
+        const r = await o.run({ runtime: o.runtime || 'claude', cwd: D.planWt, prompt, newSessionId: crypto.randomUUID(), model: o.model || ((o.runtime || 'claude') === 'claude' ? 'opus' : null), effort: o.effort, budgetUsd: o.planBudgetUsd, timeoutMs: o.planTimeoutMs,
           allowCommands: [], allowRules: [], workerPermissions: 'strict', systemAppend: '' });
         run.plan_cost_usd += Number(r && r.cost_usd) || 0;
         const p = parsePlan(r && r.final_text), v = validatePlan(p, o);

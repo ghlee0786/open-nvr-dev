@@ -75,10 +75,18 @@ struct Env {
     repo.put(*c, std::nullopt);
   }
 
-  // recindex.db 에 직접 SQL(시험의 상태 조작용)
+  // recindex.db 에 직접 SQL(시험의 상태 조작용) — RecIndex 와 따로 연결을 연다(WAL 이라 바로 보인다).
   void sql(const std::string& q) {
+    sqlite3* db = nullptr;
+    const auto p = (tmp.path() / "recindex.db").u8string();
+    ASSERT_EQ(sqlite3_open(std::string(p.begin(), p.end()).c_str(), &db), SQLITE_OK);
+    sqlite3_busy_timeout(db, 5000);
     char* err = nullptr;
-    ASSERT_EQ(sqlite3_exec(index->handle(), q.c_str(), nullptr, nullptr, &err), SQLITE_OK) << (err ? err : "");
+    const int rc = sqlite3_exec(db, q.c_str(), nullptr, nullptr, &err);
+    const std::string msg = err ? err : "";
+    sqlite3_free(err);
+    sqlite3_close(db);
+    ASSERT_EQ(rc, SQLITE_OK) << msg;
   }
 };
 

@@ -140,7 +140,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1   # ctest 
 ```
 
 `tools/onvif-sim/CMakeLists.txt` 가 Python 3(3.10 이상)을 찾으면 `onvif_sim_tests` 로 등록한다. `tests/cameras_test.json`
-(카메라 2대 · 저해상도 10초 영상 · 포트 28000 · 28081~28082 · 28554 · 28556~28557 · 28997 · UDP 23702 — 기본 구성과 겹치지 않는다)
+(카메라 2대 · 저해상도 10초 영상 · 포트는 모두 0 — 시험이 실행마다 OS 가 고른 빈 포트로 채워 임시 구성으로 띄우므로 병렬 실행과 겹치지 않는다)
 으로 setup → up 한 뒤 확인한다: 각 서비스 SOAP 응답의 필드 · 네임스페이스, Digest · UsernameToken(Digest/Text) 성공과 실패,
 5회 실패 잠금과 풀림, 시계 +7분 카메라의 Created 거부와 보정 후 성공, PullPoint 롱 폴링 · 필터 · Renew · Unsubscribe,
 ffprobe 로 모든 스트림 DESCRIBE(코덱 · 해상도) · 다른 카메라 비밀번호 거부, SetVideoEncoderConfiguration 으로 영상 교체,

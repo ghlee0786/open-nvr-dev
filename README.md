@@ -34,20 +34,23 @@ IP 카메라 영상을 녹화 · 관제하는 서버와 클라이언트다. 공�
 
 ## 진행 상태
 
+2026-10-24 기준. 서버 · 더미 카메라 10대 · 클라이언트를 함께 띄우면 10대 모두 녹화되고 클라이언트 그리드에 라이브 영상이 나온다(H.264 · H.265 하드웨어 디코딩). 자동 시험 약 620개.
+
 | 영역 | 내용 | 상태 |
 |---|---|---|
-| 서버 핵심 | 수집 · 녹화 · 라이브 · 재생 · REST · ONVIF · 권한 · 이중화와 종단 통합 시험, 내보내기 CLI(`nvr-export`) | 완료 |
-| 암호 모듈 | `kcrypto` — 공유 라이브러리 하나가 모듈 경계 · 자가시험 · 상태기계 · KBKDF · ECDH · 시험 벡터 응답 도구 | 완료 |
+| 서버 핵심 | 수집 · 녹화(암호화) · 라이브 · 재생 · REST · ONVIF 자동 등록 · 권한 · 이중화, 실제 서버와 클라이언트를 붙인 종단 시험 | 완료 |
+| 암호 모듈 | `kcrypto` — 공유 라이브러리 하나가 모듈 경계 · 자가시험 · 상태기계 · KBKDF · ECDH · ECDSA · 시험 벡터 응답 도구 | 완료 |
+| 저장 · 내보내기 | 녹화 파일 포맷 v2 · 무결성 검증기 · 복구, 녹화 색인 · 이벤트 색인 분리, 키 저장소(교체 · 백업 · 파기), `nvr-export` 검증 보고 | 완료 |
+| 보안 강화 — 전송 · 감사 | TLS(관리 API 7443 · 영상 7081, OpenSSL 3 경계 `libs/nvrtls`), 감사 기록 위변조 방지 체인 · 검증, 입력 상한 · 퍼징, SBOM · 취약점 대조 | 완료 |
+| 보안 강화 — 계정 · 이중화 · 운영 | 계정 정책(직무 분리 · 세션 · 관리 단말 IP · 비밀번호), 서비스 등록 · 자가 진단, 이중화 임대 · 펜싱 · 세션 복제 · 노드 간 mTLS, 영상 유출 경로 통제, 설정값 무결성 | 개발 중 |
+| 클라이언트 기반 | 서버 연결 · 장애 조치, 영상 수신 · 하드웨어 디코딩, 그리드 · 레이아웃 동기화, 단축키 · 명령 팔레트, 멀티 모니터, 디자인 시스템(다크 · 라이트) | 완료 |
+| 클라이언트 화면 | 타임라인 위젯 · 화면 틀 · 헤디드 E2E 시험 기반 완료. 로그인 · 카메라 트리 진행 중. 라이브 작업 공간 · 재생 · 이벤트 검색 · 내보내기 · 설정 화면 예정 | 개발 중 |
 | ONVIF 더미 카메라 | [`tools/onvif-sim`](tools/onvif-sim) — 서로 다른 카메라 10대 시뮬레이터 | 완료 |
+| CI | GitHub Actions — Windows 빌드 · 시험 통과, Linux 빌드 통과 · 시험 마무리 중 | 진행 중 |
+| 설치 · 업그레이드 | Windows Inno Setup 설치 관리자(설정 입력 창 · 업그레이드 때 설정 · 데이터 유지) 완료 — 서버 서비스 등록 명령이 들어오면 서버 설치 완성. Linux .deb/.rpm 예정 | 진행 중 |
 | 아이콘 | [`assets/icons`](assets/icons) — 서버 · 클라이언트 아이콘(Windows .ico · Linux hicolor) | 완료 |
-| 보안 강화 | TLS(REST 7443 · Media 7081 · 노드 간 mTLS) · 키 보관(DPAPI) · 저장 포맷 개선 · 권한 · 감사 강화 · SBOM | 개발 중 |
-| 클라이언트 기반 | 세션 · REST/SSE · Media 연결 · 디코딩 파이프라인 · 레이아웃 · 그리드 | 개발 중 |
-| CI | GitHub Actions — Windows · Linux 빌드와 시험 | 예정 |
-| 설치 · 업그레이드 | Windows Inno Setup 설치 관리자, Linux .deb/.rpm. 업그레이드 때 설정 · 데이터 유지 | 예정 |
-| 클라이언트 화면 | 라이브 관제 · 재생 · 내보내기 · 이벤트 검색 · 설정 화면 | 개발 예정 |
 | 클라이언트 업데이트 알림 | GitHub Releases 로 새 버전 확인 → 사용자에게 알림 | 예정 |
 | 확장 · 인증 대비 | 관리 3대 쿼럼 · 녹화 풀 · 중계 · 보관, 내보내기 전용 재생기, 1주 연속 안정성 시험, 국가 보안기능 시험 신청 | 예정 |
-| Linux 서버 | 서버 코드는 이식 가능하게 작성, 배포는 Windows 먼저 | 예정 |
 
 ## 주요 기능
 
@@ -122,7 +125,7 @@ TLS 는 보안 강화 작업으로 들어간다. 지금 main 의 서버는 개�
 | 언어 · 빌드 | C++20 · CMake 3.25 이상 · vcpkg(매니페스트) · MSVC 2022 |
 | 서버 · 공용 | asio(RTSP · Media) · cpp-httplib(REST · ONVIF SOAP) · SQLite(WAL) · pugixml · spdlog · nlohmann-json |
 | 암호 | `libs/kcrypto` — ARIA · LEA · GCM · SHA-2 · HMAC · HMAC_DRBG · PBKDF2 · KBKDF 를 직접 구현, C API(`kcrypto.h`) 하나로만 노출 |
-| 전송 보호 | OpenSSL 3(`TlsProvider` 경계 뒤, 개발 중) |
+| 전송 보호 | OpenSSL 3.5 LTS(`libs/nvrtls` 의 `TlsProvider` 경계 뒤) |
 | 클라이언트 | Qt 6.8 LTS Widgets · FFmpeg 8.1 LGPL 공유 빌드(하드웨어 디코딩) |
 | 시험 | GoogleTest · ctest · mediamtx + ffmpeg 시험 카메라 · Python 3.12 더미 카메라 |
 | CI · 배포 | GitHub Actions(Windows · Linux) · Inno Setup · .deb/.rpm (예정) |
@@ -135,7 +138,11 @@ TLS 는 보안 강화 작업으로 들어간다. 지금 main 의 서버는 개�
 | [`libs/nvrcore`](libs/nvrcore) | 공용 모델(JSON) · 시간 · 로깅 · H.264/H.265 NAL 도구 · Media 프로토콜 프레이밍 |
 | [`libs/nvrstore`](libs/nvrstore) | `.nvb` 블록 파일 쓰기 · 읽기 · 검증 · 복구 · 녹화 인덱스 · 키 계층 |
 | [`apps/nvr-server`](apps/nvr-server) | 서버 — `src/` 아래 rtsp · ingest · record · live · playback · media · onvif · db · auth · api · cluster · app |
+| [`libs/nvrtls`](libs/nvrtls) | TLS 경계(`TlsProvider` · 인증서 저장소) — OpenSSL 3 |
+| [`apps/nvr-client`](apps/nvr-client) | 클라이언트(Qt 6 Widgets) — 셸 · 서버 연결 · 영상 디코딩 · 그리드 · 화면 · 헤디드 E2E 시험 드라이버 |
 | [`apps/nvr-export`](apps/nvr-export) | `.nvb` → 복호화 → MP4 리먹스 · 무결성 보고 CLI |
+| [`installer`](installer) | Windows Inno Setup 설치 관리자(서버 · 클라이언트) |
+| [`.github/workflows`](.github/workflows) | CI(Windows · Linux) · 야간 시험 |
 | [`tools/onvif-sim`](tools/onvif-sim) | ONVIF 더미 카메라 시뮬레이터(개발 · 시험 도구, 제품에 들어가지 않는다) |
 | [`tests`](tests) | 루트 스모크 시험 (모듈 시험은 각 모듈의 `tests/`) |
 | [`assets/icons`](assets/icons) | 서버 · 클라이언트 아이콘 원본(SVG)과 .ico · PNG |
@@ -143,8 +150,7 @@ TLS 는 보안 강화 작업으로 들어간다. 지금 main 의 서버는 개�
 | [`scripts/check.ps1`](scripts/check.ps1) | 구성 → Release 빌드 → ctest 전체 |
 | [`docs/readme`](docs/readme) | 이 README 의 그림 |
 
-새 모듈은 `libs/<이름>/` 이나 `apps/<이름>/` 에 자기 `CMakeLists.txt` 만 두면 루트가 자동으로 포함한다. 개발 중인 클라이언트(`apps/nvr-client`)와 TLS 라이브러리(`libs/nvrtls`)는 합쳐지는 대로 이 표에 더한다.
-
+새 모듈은 `libs/<이름>/` 이나 `apps/<이름>/` 에 자기 `CMakeLists.txt` 만 두면 루트가 자동으로 포함한다.
 ## 빌드
 
 ### 1. 의존 폴더 `nvr-deps` 준비

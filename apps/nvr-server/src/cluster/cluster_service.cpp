@@ -42,8 +42,10 @@ std::pair<std::string, std::string> splitUrl(const std::string& url) {
   return {url.substr(0, slash), url.substr(slash)};
 }
 
-httplib::Client client(const std::string& base, int connect_ms, int read_ms) {
+// ca_pem 은 https 피어의 인증서를 검증할 CA(비면 시스템 신뢰 저장소).
+httplib::Client client(const std::string& base, int connect_ms, int read_ms, const std::string& ca_pem) {
   httplib::Client cli(base);
+  if (!ca_pem.empty()) cli.load_ca_cert_store(ca_pem.data(), ca_pem.size());
   cli.set_connection_timeout(std::chrono::milliseconds(connect_ms));
   cli.set_read_timeout(std::chrono::milliseconds(read_ms));
   cli.set_write_timeout(std::chrono::milliseconds(read_ms));
@@ -52,8 +54,8 @@ httplib::Client client(const std::string& base, int connect_ms, int read_ms) {
 
 // 200 이 아니거나 연결 · JSON 이 실패하면 nullopt
 std::optional<json> getJson(const std::string& base, const std::string& path, const std::string& secret,
-                            int connect_ms, int read_ms) {
-  auto cli = client(base, connect_ms, read_ms);
+                            int connect_ms, int read_ms, const std::string& ca_pem) {
+  auto cli = client(base, connect_ms, read_ms, ca_pem);
   auto r = cli.Get(path, httplib::Headers{{kSecretHeader, secret}});
   if (!r || r->status != 200) return std::nullopt;
   auto j = json::parse(r->body, nullptr, false);
@@ -136,7 +138,8 @@ void ClusterService::registerRoutes() {
       auto body = req.body.empty() ? json::object() : json::parse(req.body);
       std::string from = body.value("url", std::string{});
       if (!from.empty()) {
-        auto hb = getJson(from, "/api/v1/cluster/heartbeat", cfg_.secret, cfg_.heartbeat_ms, kBulkTimeoutMs);
+        auto hb =
+            getJson(from, "/api/v1/cluster/heartbeat", cfg_.secret, cfg_.heartbeat_ms, kBulkTimeoutMs, cfg_.ca_pem);
         if (!hb) return api::sendError(res, 409, "conflict", "요청한 노드의 하트비트를 받지 못했다: " + from);
         replicateFrom(from, hb->value("oplog_seq", int64_t{0}));
       }
@@ -209,7 +212,7 @@ void ClusterService::round() {
   bool any_failed = false;
   for (size_t i = 0; i < cfg_.peers.size(); ++i) {
     auto hb = getJson(cfg_.peers[i], "/api/v1/cluster/heartbeat", cfg_.secret, cfg_.heartbeat_ms,
-                      std::max(cfg_.heartbeat_ms * 2, 500));
+                      std::max(cfg_.heartbeat_ms * 2, 500), cfg_.ca_pem);
     std::lock_guard lk(mu_);
     Peer& p = peers_[i];
     if (!hb) {
@@ -293,7 +296,7 @@ void ClusterService::replicateFrom(const std::string& url, int64_t active_seq) {
     for (;;) {
       auto r = getJson(url,
                        "/api/v1/cluster/oplog?after=" + std::to_string(after) + "&limit=" + std::to_string(kOplogPage),
-                       cfg_.secret, cfg_.heartbeat_ms, kBulkTimeoutMs);
+                       cfg_.secret, cfg_.heartbeat_ms, kBulkTimeoutMs, cfg_.ca_pem);
       if (!r) throw std::runtime_error("oplog 를 받지 못했다: " + url);
       auto entries = r->at("entries").get<std::vector<db::OplogEntry>>();
       size_t i = 0;
@@ -321,7 +324,8 @@ void ClusterService::replicateFrom(const std::string& url, int64_t active_seq) {
   }
 
   if (resync) {
-    auto snap = getJson(url, "/api/v1/cluster/snapshot", cfg_.secret, cfg_.heartbeat_ms, kBulkTimeoutMs);
+    auto snap =
+        getJson(url, "/api/v1/cluster/snapshot", cfg_.secret, cfg_.heartbeat_ms, kBulkTimeoutMs, cfg_.ca_pem);
     if (!snap) throw std::runtime_error("snapshot 을 받지 못했다: " + url);
     db_.loadSnapshot(*snap);
     // loadSnapshot 은 epoch 를 스냅숏 값으로 되돌리므로 이미 본 큰 epoch 를 다시 적는다.
@@ -350,7 +354,7 @@ bool ClusterService::witnessVisible() const {
   }
   if (startsWith(w, "http://")) {
     auto [base, path] = splitUrl(w);
-    auto cli = client(base, timeout, timeout);
+    auto cli = client(base, timeout, timeout, cfg_.ca_pem);
     return static_cast<bool>(cli.Get(path));  // 상태 코드와 관계없이 응답이 오면 보인다.
   }
   return false;  // 증인을 정하지 않았으면 자동 승격하지 않는다.
@@ -392,7 +396,7 @@ bool ClusterService::switchover(std::string* error) {
   setRole(false, e, "switchover");
   std::string body = heartbeatJson().dump();
   for (const auto& url : cfg_.peers) {
-    auto cli = client(url, cfg_.heartbeat_ms, kBulkTimeoutMs);
+    auto cli = client(url, cfg_.heartbeat_ms, kBulkTimeoutMs, cfg_.ca_pem);
     auto r = cli.Post("/api/v1/cluster/promote", httplib::Headers{{kSecretHeader, cfg_.secret}}, body,
                       "application/json");
     if (r && r->status == 200) {

@@ -15,3 +15,5 @@ __pycache__/
 *.py[cod]
 # 설치 관리자 · 패키지 산출물
 /dist/
+# 원격지 작업 재개용 개인 컨텍스트(직접 복사)
+/CONTEXT.local.md

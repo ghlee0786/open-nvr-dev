@@ -48,6 +48,14 @@ reply_language: "Korean"
 bug_report: off
 insights: off
 outside_git_ok: ["build/*", "data/*"]
+# 작업자 모델 — 개발은 Opus 5.5 medium, 검증(factory 시험 에이전트 · 전략가)은 Opus 5.5 high (2026-10-24 사용자 지시)
+model: "claude-opus-5-5"
+effort: "medium"
+verify_model: "claude-opus-5-5"
+verify_effort: "high"
+factory_verify: true
+# 검사는 한 번에 하나씩 — 포트 격리(검사마다 겹치지 않는 포트 범위 · 멀티캐스트 격리)가 들어가기 전까지. 들어가면 false 로 바꿔 동시 실행한다.
+serial_checks: true
 ```
 
 ## 프로젝트 규칙 (NVR)

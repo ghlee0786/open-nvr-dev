@@ -155,7 +155,8 @@ async function go(o) {
   if (!['thin', 'full'].includes(mode)) throw Object.assign(new Error(`unknown mode: ${mode} (thin or full)`), { code: 'USAGE' });
   const id = o.id || S.newId(), P = S.taskPaths(root, id);
   const lock = S.acquire(root, `task-${id}`);
-  const task = S.newTask({ id, goal, runtime, model: o.model || (runtime === 'claude' ? DEFAULTS.model : null), effort: o.effort || null,
+  // 모델 · 추론 강도: 인자 > 프로젝트 블록 model: · effort: > 기본
+  const task = S.newTask({ id, goal, runtime, model: o.model || (runtime === 'claude' ? (K.yamlString(here, 'model') || DEFAULTS.model) : null), effort: o.effort || K.yamlString(here, 'effort') || null,
     base_branch: o.base ? o.base.replace(/^refs\/heads\//, '') : G.currentBranch(here), base_commit: baseCommit, branch: P.branch, worktree: P.wt,
     owner: S.ownerRecord(), caps: capsFrom(o), docs, allow, language, mode });
   // [PRD R3] 쓰기 소유 경로 — worktree 기준 상대 glob 만(절대 경로 · .. 은 받지 않는다)

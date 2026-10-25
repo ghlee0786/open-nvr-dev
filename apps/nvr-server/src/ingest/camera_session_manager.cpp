@@ -100,8 +100,8 @@ struct CameraSessionManager::Closing {
   std::unique_ptr<rtsp::RtspClient> client;
 };
 
-CameraSessionManager::CameraSessionManager(db::Database& db, nvr::store::RecIndex* index, IngestOptions opts)
-    : db_(db), index_(index), opts_(std::move(opts)) {
+CameraSessionManager::CameraSessionManager(db::Database& db, nvr::store::EventIndex* events, IngestOptions opts)
+    : db_(db), events_(events), opts_(std::move(opts)) {
   if (!opts_.sha256_hex) {
     opts_.sha256_hex = [](std::string_view s) {
       uint8_t d[32];
@@ -567,7 +567,7 @@ json CameraSessionManager::diagnostics(const std::string& camera_id) {
 }
 
 void CameraSessionManager::event(const std::string& camera_id, const std::string& type, int severity, json data) {
-  if (!index_) return;
+  if (!events_) return;
   nvr::dto::Event ev;
   ev.id = nvr::Uuid::generate().str();
   ev.camera_id = camera_id;
@@ -577,7 +577,7 @@ void CameraSessionManager::event(const std::string& camera_id, const std::string
   ev.source = "ingest";
   ev.data = std::move(data);
   try {
-    index_->insertEvent(ev);
+    events_->insert(ev);
   } catch (const std::exception& ex) {
     nvr::log::json({{"level", "warn"}, {"cam", camera_id}, {"msg", "이벤트 저장 실패"}, {"detail", ex.what()}});
   }

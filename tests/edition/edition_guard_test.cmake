@@ -1,0 +1,105 @@
+# 판 검사(cmake/NvrEdition.cmake) 시험 — release 프리셋에서 dev 판, installed 판에서 평문 · 시험 훅이면 FATAL_ERROR 여야 한다.
+#   cmake -DNVR_SOURCE_DIR=<저장소> [-DWORK_DIR=<빈 작업 폴더>] -P edition_guard_test.cmake
+# FATAL_ERROR 는 스크립트를 끝내므로 경우마다 이 파일을 자식 cmake 로 다시 띄운다(_CASE 가 정의된 실행).
+include(${NVR_SOURCE_DIR}/cmake/NvrEdition.cmake)
+if(DEFINED _CASE)
+  nvr_edition_guard()
+  return()
+endif()
+
+# _check(<기대: PASS|FAIL> <기대 메시지의 ASCII 조각> <설명> <rc> <err>)
+# 자식의 오류 출력은 콘솔 코드 페이지로 바뀌어 올 수 있으니 ASCII 부분(옵션 이름)만 본다.
+function(_check expect needle what rc err)
+  set(ok FALSE)
+  if(expect STREQUAL "PASS" AND rc EQUAL 0)
+    set(ok TRUE)
+  elseif(expect STREQUAL "FAIL" AND NOT rc EQUAL 0 AND err MATCHES "${needle}")
+    set(ok TRUE)
+  endif()
+  if(ok)
+    message(STATUS "통과: ${what}")
+  else()
+    message(SEND_ERROR "실패: ${what} — 기대 ${expect}, 종료 코드 ${rc}\n${err}")
+  endif()
+endfunction()
+
+# _run(<기대> <조각> <설명> -D…) — 가드 함수만 스크립트 모드로 부른다.
+function(_run expect needle what)
+  execute_process(
+    COMMAND ${CMAKE_COMMAND} -D_CASE=1 -DNVR_SOURCE_DIR=${NVR_SOURCE_DIR} ${ARGN} -P ${CMAKE_CURRENT_LIST_FILE}
+    RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+  _check(${expect} "${needle}" "${what}" "${rc}" "${err}")
+endfunction()
+
+_run(PASS "" "dev 판은 평문 · 시험 훅을 켤 수 있다" -DNVR_EDITION=dev -DNVR_INSECURE_DEV=ON -DNVR_TEST_HOOKS=ON)
+_run(PASS "" "installed 판 · 평문 · 시험 훅 끔이면 통과" -DNVR_EDITION=installed -DNVR_INSECURE_DEV=OFF -DNVR_TEST_HOOKS=OFF)
+_run(PASS "" "release 프리셋 + installed 면 통과"
+  -DNVR_PRESET=release -DNVR_EDITION=installed -DNVR_INSECURE_DEV=OFF -DNVR_TEST_HOOKS=OFF)
+_run(FAIL "NVR_EDITION=installed" "release 프리셋 + NVR_EDITION=dev 면 실패"
+  -DNVR_PRESET=release -DNVR_EDITION=dev -DNVR_INSECURE_DEV=OFF -DNVR_TEST_HOOKS=OFF)
+_run(FAIL "NVR_INSECURE_DEV=ON" "installed 판 + NVR_INSECURE_DEV=ON 이면 실패" -DNVR_EDITION=installed -DNVR_INSECURE_DEV=ON)
+_run(FAIL "NVR_TEST_HOOKS=ON" "installed 판 + NVR_TEST_HOOKS=ON 이면 실패" -DNVR_EDITION=installed -DNVR_TEST_HOOKS=ON)
+_run(FAIL "NVR_EDITION" "NVR_EDITION 이 installed · dev 가 아니면 실패" -DNVR_EDITION=beta)
+
+# 프리셋 값 자체: release 는 installed, dev · fuzz(그리고 base 를 물려받는 다른 프리셋)는 dev.
+file(READ ${NVR_SOURCE_DIR}/CMakePresets.json _presets)
+string(JSON _n LENGTH "${_presets}" configurePresets)
+math(EXPR _last "${_n} - 1")
+foreach(_i RANGE ${_last})
+  string(JSON _name GET "${_presets}" configurePresets ${_i} name)
+  # 프리셋 상속을 따라 NVR_EDITION 을 찾는다(자기 값이 먼저).
+  set(_cur ${_name})
+  set(_edition "")
+  while(_cur AND NOT _edition)
+    set(_found FALSE)
+    foreach(_j RANGE ${_last})
+      string(JSON _nm GET "${_presets}" configurePresets ${_j} name)
+      if(_nm STREQUAL _cur)
+        string(JSON _edition ERROR_VARIABLE _e GET "${_presets}" configurePresets ${_j} cacheVariables NVR_EDITION)
+        if(_e)
+          set(_edition "")
+        endif()
+        string(JSON _cur ERROR_VARIABLE _e GET "${_presets}" configurePresets ${_j} inherits)
+        if(_e)
+          set(_cur "")
+        endif()
+        set(_found TRUE)
+        break()
+      endif()
+    endforeach()
+    if(NOT _found)
+      set(_cur "")
+    endif()
+  endwhile()
+  string(JSON _hidden ERROR_VARIABLE _e GET "${_presets}" configurePresets ${_i} hidden)
+  if(_hidden STREQUAL "ON" OR _hidden STREQUAL "true")
+    continue()
+  endif()
+  if(_name STREQUAL "release")
+    set(_want installed)
+  else()
+    set(_want dev)
+  endif()
+  if(_edition STREQUAL _want)
+    message(STATUS "통과: ${_name} 프리셋은 NVR_EDITION=${_want}")
+  else()
+    message(SEND_ERROR "실패: ${_name} 프리셋은 NVR_EDITION=${_want} 이어야 한다(현재 \"${_edition}\")")
+  endif()
+endforeach()
+
+# 실제 구성: release 프리셋에 -D 로 덮어쓰면 project() 앞에서 멈춘다(컴파일러 탐색 · vcpkg 설치 전).
+# 프리셋의 생성기가 Visual Studio 라 Windows 에서만 돈다.
+if(CMAKE_HOST_WIN32 AND DEFINED WORK_DIR)
+  foreach(_c "NVR_EDITION=dev|NVR_EDITION=installed" "NVR_INSECURE_DEV=ON|NVR_INSECURE_DEV")
+    string(REPLACE "|" ";" _parts "${_c}")
+    list(GET _parts 0 _def)
+    list(GET _parts 1 _needle)
+    string(MAKE_C_IDENTIFIER "${_def}" _dir)
+    file(REMOVE_RECURSE ${WORK_DIR}/${_dir})
+    execute_process(
+      COMMAND ${CMAKE_COMMAND} -S ${NVR_SOURCE_DIR} -B ${WORK_DIR}/${_dir} --preset release -D${_def}
+      RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+    _check(FAIL "${_needle}" "release 프리셋 구성 + -D${_def} 면 구성 실패" "${rc}" "${err}")
+    file(REMOVE_RECURSE ${WORK_DIR}/${_dir})
+  endforeach()
+endif()

@@ -22,9 +22,12 @@ namespace nvr::server::cluster {
 struct ClusterConfig {
   std::string role;  // primary | standby | archive
   std::string node_id, node_name;
-  std::string self_url;   // http://h:p
-  std::string media_url;  // tcp://h:p
+  std::string self_url;   // https://h:p
+  std::string media_url;  // tls://h:p
   std::vector<std::string> peers;
+  // 피어 REST(https://) 인증서를 검증할 CA PEM. 비면 시스템 신뢰 저장소만 쓴다.
+  // 노드 간 통신이 전용 포트의 상호 인증 TLS(노드 인증서 · 클러스터 CA)로 옮겨 가면 없어질 임시 경로다.
+  std::string ca_pem;
   std::string witness;  // http://… 면 HTTP 응답, tcp://h:p 면 연결이 되면 보이는 것
   std::string secret;
   int heartbeat_ms = 1000, lease_ms = 5000, fail_threshold = 3, resync_threshold = 10000;

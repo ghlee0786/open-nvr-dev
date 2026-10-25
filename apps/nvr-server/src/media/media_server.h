@@ -1,11 +1,15 @@
 #pragma once
-// Media 프로토콜 서버(계약 8, PRD R13). asio TCP 로 자기 스레드에서 돈다.
+// Media 프로토콜 서버(계약 8, PRD R13). asio TCP(TLS 공급자가 있으면 TLS)로 자기 스레드에서 돈다.
 //   HELLO 토큰 검증 → OPEN_LIVE(LiveHub 구독) · OPEN_PLAYBACK(재생 세션) · CONTROL · CLOSE · PING/PONG.
-//   권한은 요청마다 카메라별로 본다(LIVE · PLAYBACK · 재생 시간 제한). HELLO 가 미디어 티켓이면 티켓의
-//   cam · ops · from/to 로 판정한다(PRD R19.5).
+//   권한은 OPEN 마다 카메라별로 본다: OPEN 에 티켓(ticket · tickets{cam})이 있으면 티켓(서명 · 만료 · 티켓의
+//   사용자 = 연결 사용자 · cam · ops · from/to), 없으면 연결 사용자의 지금 권한(LIVE · PLAYBACK · 재생 시간 제한).
+//   HELLO 가 티켓이면 티켓은 연결 사용자를 정하고, 티켓 없는 OPEN 은 그 HELLO 티켓으로 판정한다.
+//   연결 상한: 수락 → 핸드셰이크 → HELLO 5초, 미인증 연결 IP 별 8 · 전체 256, HELLO 실패 IP 별 1분 10회면
+//   60초 거절, payload 인증 전 4 KiB · 뒤 64 KiB, C→S 초당 100건(순간 200), 열린 스트림 256(prefetch 64).
 //   라이브 FRAME 은 nvrcore encodeFrame 의 시각 확장(rx_us · tx_us, 둘 다 nvr::monotonicUs)을 싣는다
 //   (PRD R13.3.1 · R18 측정). tx_us 는 소켓에 넘기기 직전에 채운다. 재생 FRAME 은 확장이 없다.
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -17,6 +21,7 @@
 #include "nvrcore/media_protocol.h"
 #include "nvrstore/keys.h"
 #include "nvrstore/recindex.h"
+#include "nvrtls/tls_provider.h"
 
 namespace nvr::server::media {
 
@@ -29,6 +34,12 @@ struct MediaDeps {
   // 계약 밖 확장 — 없으면 티켓 HELLO 는 unauthorized, tile_px 는 무시(auto=sub)한다.
   ITicketKeys* tickets = nullptr;
   live::ILadderSource* ladder = nullptr;
+  // nullptr 이면 평문 TCP 다(시험 · 개발 빌드). 운영 구성은 서버 조립이 공급자를 넣는다.
+  std::shared_ptr<nvr::tls::TlsProvider> tls;
+  // HELLO_OK 에 싣는 노드 정보. epoch 가 없으면 0.
+  std::string node_id;
+  std::function<int64_t()> epoch;
+  nlohmann::json versions = nlohmann::json::object();
 };
 
 // 라이브 프레임의 서버 내부 지연(tx_us − rx_us, catch_up 제외) 최근 표본의 분포

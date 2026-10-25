@@ -63,7 +63,9 @@ $env:QT_QPA_PLATFORM = "offscreen"
 
 & $cmake -S . -B $BuildDir -G (Find-Generator) -A x64 "-DNVR_DEPS=$deps"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-& $cmake --build $BuildDir --config $Config --parallel
+# 동시 컴파일 수: 여러 빌드가 겹치면(16 GB PC) 컴파일러 힙이 바닥나므로 기본은 논리 CPU 의 절반. NVR_BUILD_JOBS 로 바꾼다.
+$jobs = if ($env:NVR_BUILD_JOBS) { [int]$env:NVR_BUILD_JOBS } else { [Math]::Max(2, [int]([Environment]::ProcessorCount / 2)) }
+& $cmake --build $BuildDir --config $Config --parallel $jobs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $labels = @{ exclude = @("-LE", "perf"); include = @(); only = @("-L", "perf") }[$Perf]
 & $ctest --test-dir $BuildDir -C $Config --output-on-failure --timeout 300 @labels

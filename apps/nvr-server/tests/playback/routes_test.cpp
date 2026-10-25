@@ -100,7 +100,7 @@ class PlaybackRoutesTest : public ::testing::Test {
     e.severity = 2;
     e.start_us = e.end_us = ts;
     e.source = "test";
-    synth_->index().insertEvent(e);
+    synth_->index().events().insert(e);
   }
 
   Reply call(const std::string& method, const std::string& path, const std::string& token) {

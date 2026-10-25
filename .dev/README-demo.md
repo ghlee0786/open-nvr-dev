@@ -51,7 +51,7 @@ PID 는 `data/demo/run.json` 에 남고 `-Stop` 이 그것으로 클라이언트
 
 ## 알려진 한계
 
-- 타일 오른쪽 위가 늘 "○ 녹화 안 됨" 이다. 실제로는 녹화 중이다(`health.recording` · `check-playback.py`). 클라이언트는
+- 타일 오른쪽 위가 늘 "? 녹화 상태 모름" 이다. 실제로는 녹화 중이다(`health.recording` · `check-playback.py`). 클라이언트는
   서버의 `recording_state`(카메라 목록 필드 · SSE `GET /api/v1/events/stream`)로만 ● REC 를 켜는데, 서버에 아직 둘 다 없다
   (SSE 는 404 — 클라이언트는 그러면 SSE 를 멈추고 계속 동작한다).
 - 첫 실행 클라이언트가 서버 레이아웃을 받지 못하고 "탭이 없다" 에 머문 적이 두 번 있었다(PC 가 CPU 100% 이던 때,

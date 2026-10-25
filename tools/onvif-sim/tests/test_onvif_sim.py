@@ -9,6 +9,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -29,10 +30,12 @@ sys.path.insert(0, str(SIM_DIR))
 import simmedia  # noqa: E402
 from onvif_sim import http_json, pid_alive  # noqa: E402
 
-CONFIG = HERE / "cameras_test.json"
-CFG = json.loads(CONFIG.read_text(encoding="utf-8"))
+# 포트는 고정하지 않는다: cameras_test.json 의 포트(0)를 실행마다 OS 가 고른 빈 포트로 채운 구성을 임시 폴더에 써서
+# up 한다 — ctest 병렬 실행 · 같은 PC 의 다른 빌드와 겹쳐도 부딪히지 않게.
+TMP = Path(tempfile.mkdtemp(prefix="onvif-sim-test-"))
+CONFIG = TMP / "cameras_test.json"
+CFG = json.loads((HERE / "cameras_test.json").read_text(encoding="utf-8"))
 T01, T02 = CFG["cameras"]
-CTRL = f"http://127.0.0.1:{CFG['control_port']}"
 SIM = [sys.executable, str(SIM_DIR / "onvif_sim.py")]
 ENV = {**os.environ, "PYTHONIOENCODING": "utf-8"}  # 자식 출력(한국어)을 콘솔 코드 페이지와 무관하게 읽는다
 
@@ -118,7 +121,39 @@ def fault_codes(root):
 
 
 def ctl(path, body=None):
-    return http_json(CTRL + path, body, timeout=30)
+    return http_json(f"http://127.0.0.1:{CFG['control_port']}{path}", body, timeout=30)
+
+
+def assign_ports():
+    """빈 포트를 OS 에 받아(0 으로 bind) CFG 에 채우고 CONFIG 에 쓴다. 다 고를 때까지 소켓을 쥐고 있어 서로 겹치지 않는다.
+    mediamtx 는 RTP · RTCP 를 rtp_port · rtp_port+1(UDP)에 여니 둘 다 빈 짝을 고른다."""
+    held = []
+
+    def take(kind, port=0):
+        s = socket.socket(socket.AF_INET, kind)
+        s.bind(("127.0.0.1", port))
+        held.append(s)
+        return s.getsockname()[1]
+
+    try:
+        for key in ("control_port", "rtsp_port", "mediamtx_api_port"):
+            CFG[key] = take(socket.SOCK_STREAM)
+        for cam in CFG["cameras"]:
+            cam["port"] = take(socket.SOCK_STREAM)
+        CFG["discovery_port"] = take(socket.SOCK_DGRAM)
+        while True:
+            rtp = take(socket.SOCK_DGRAM)
+            if rtp % 2 == 0 and rtp < 65535:
+                try:
+                    take(socket.SOCK_DGRAM, rtp + 1)
+                    CFG["rtp_port"] = rtp
+                    break
+                except OSError:
+                    pass
+    finally:
+        for s in held:
+            s.close()
+    CONFIG.write_text(json.dumps(CFG, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 def cam_status(cam_id):
@@ -162,27 +197,39 @@ def wait_ready(timeout=60):
 class OnvifSimTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        assign_ports()
         r = subprocess.run(SIM + ["setup", "--config", str(CONFIG)], capture_output=True, text=True, encoding="utf-8",
                            errors="replace", env=ENV, timeout=1200)
         if r.returncode:
+            shutil.rmtree(TMP, ignore_errors=True)
             raise AssertionError(f"setup 실패(mediamtx · ffmpeg 가 nvr-deps 에 있어야 한다):\n{r.stdout}\n{r.stderr}")
-        subprocess.run(SIM + ["down", "--config", str(CONFIG)], capture_output=True, env=ENV, timeout=60)  # 지난 실행의 잔여
-        cls.log = tempfile.TemporaryFile()
-        cls.proc = subprocess.Popen(SIM + ["up", "--config", str(CONFIG)], stdout=cls.log, stderr=subprocess.STDOUT,
-                                    env=ENV)
-        try:
+        # 고른 포트를 닫은 뒤 시뮬레이터 · mediamtx 가 열기 전에 다른 프로세스가 가져갈 수 있다 — 그러면 새 포트로 다시 띄운다.
+        for attempt in range(3):
+            if attempt:
+                assign_ports()
+            cls.log = tempfile.TemporaryFile()
+            cls.proc = subprocess.Popen(SIM + ["up", "--config", str(CONFIG)], stdout=cls.log, stderr=subprocess.STDOUT,
+                                        env=ENV)
+            # 준비 = 제어 API 가 응답하고 모든 카메라 HTTP · 스트림이 섰다. Discovery 는 열지 못해도 시뮬레이터가 계속 돌므로
+            # 따로 본다.
             deadline = time.time() + 90
+            st = None
             while time.time() < deadline and cls.proc.poll() is None:
                 try:
-                    if ctl("/api/status")["ready"]:
-                        return
+                    st = ctl("/api/status")
+                    if st["ready"]:
+                        break
                 except OSError:
                     pass
                 time.sleep(0.5)
-            raise AssertionError("시뮬레이터가 준비되지 않았다")
-        except AssertionError as e:
+            if st and st["ready"] and st["discovery"]:
+                return
+            out = cls.output()
             cls._teardown()
-            raise AssertionError(f"{e}:\n{cls.output()}")
+            cls.log.close()
+            if attempt == 2:
+                shutil.rmtree(TMP, ignore_errors=True)  # setUpClass 가 실패하면 tearDownClass 는 돌지 않는다
+                raise AssertionError(f"시뮬레이터가 준비되지 않았다:\n{out}")
 
     @classmethod
     def output(cls):
@@ -197,11 +244,15 @@ class OnvifSimTest(unittest.TestCase):
                 cls.proc.wait(30)
             except subprocess.TimeoutExpired:
                 cls.proc.kill()
+                cls.proc.wait()
+        # 실행 폴더(sim-media/run-<제어 포트>)는 포트가 실행마다 달라 쌓이므로 지운다.
+        shutil.rmtree(simmedia.run_dir(CFG), ignore_errors=True)
 
     @classmethod
     def tearDownClass(cls):
         cls._teardown()
         cls.log.close()
+        shutil.rmtree(TMP, ignore_errors=True)
 
     def setUp(self):
         wait_ready()

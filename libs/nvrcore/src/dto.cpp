@@ -1,5 +1,8 @@
 #include "nvrcore/dto.h"
 
+#include <algorithm>
+#include <iterator>
+
 namespace nvr::dto {
 
 using nlohmann::json;
@@ -184,6 +187,14 @@ template <class F>
 void fields(LoginRequest& v, F&& f) {
   f("user", v.user);
   f("password", v.password);
+  f("force", v.force);
+}
+
+template <class F>
+void fields(LoginSession& v, F&& f) {
+  f("kind", v.kind);
+  f("idle_s", v.idle_s);
+  f("lock_mode", v.lock_mode);
 }
 
 template <class F>
@@ -193,6 +204,8 @@ void fields(LoginResponse& v, F&& f) {
   f("permissions", v.permissions);
   f("cluster", v.cluster);
   f("must_change_password", v.must_change_password);
+  f("session", v.session);
+  f("password_expired", v.password_expired);
 }
 
 template <class F>
@@ -238,6 +251,7 @@ NVR_DTO_JSON(RoleProfile)
 NVR_DTO_JSON(ClusterNode)
 NVR_DTO_JSON(ClusterInfo)
 NVR_DTO_JSON(LoginRequest)
+NVR_DTO_JSON(LoginSession)
 NVR_DTO_JSON(LoginResponse)
 NVR_DTO_JSON(Event)
 
@@ -263,8 +277,14 @@ void from_json(const json& j, User& v) {
   if (j.is_object()) get(j, "password", v.password);
 }
 
-json errorJson(const std::string& code, const std::string& message) {
-  return {{"error", {{"code", code}, {"message", message}}}};
+json errorJson(const std::string& code, const std::string& message, const json& details) {
+  json e{{"code", code}, {"message", message}};
+  if (!details.is_null() && !details.empty()) e["details"] = details;
+  return {{"error", std::move(e)}};
+}
+
+bool isErrorCode(std::string_view code) {
+  return std::find(std::begin(kErrorCodes), std::end(kErrorCodes), code) != std::end(kErrorCodes);
 }
 
 }  // namespace nvr::dto

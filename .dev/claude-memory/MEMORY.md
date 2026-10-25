@@ -1,0 +1,4 @@
+﻿- [Accept 상시 승인](accept-standing-approval.md) — 하네스 accept · factory accept 는 묻지 않고 진행(push · 삭제는 별개)
+- [공개 저장소 흐름](open-nvr-publish-flow.md) — ghlee0786/open-nvr 에는 허용 목록 스냅샷만, 개발 문서 · 하네스 기록 제외
+- [NIS 54개 항목 원문 대기](nis-54-items-pending.md) — 사용자가 3편 원문을 주면 항목 대조표 작성
+- [세션 마무리 기록](session-handoff.md) — 이어 갈 때 .dev/session-notes/2026-10-25-세션기록.md 의 '멈춘 지점' 부터
