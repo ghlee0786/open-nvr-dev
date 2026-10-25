@@ -2,7 +2,9 @@
 // 카메라 기능 조사를 돌리고 결과를 cameras 에 저장한다(PRD R5.2). 재시작 때는 조사하지 않은 카메라만 조사한다.
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -13,13 +15,15 @@
 #include "api/api_server.h"
 #include "common/common/interfaces.h"
 #include "db/database.h"
+#include "onvif/discovery.h"
+#include "onvif/pullpoint.h"
 
 namespace nvr::server::onvif {
 
 class OnvifManager {
  public:
-  // secrets 가 없거나 비밀번호를 풀지 못하면 빈 비밀번호로 조사한다.
-  OnvifManager(db::Database& db, ISecretBox* secrets);
+  // secrets 가 없거나 비밀번호를 풀지 못하면 빈 비밀번호로 조사한다. discovery 는 discover 가 Probe 를 보낼 곳(설정 onvif.discovery).
+  OnvifManager(db::Database& db, ISecretBox* secrets, DiscoveryOptions discovery = {});
   // 돌고 있는 조사가 끝날 때까지 기다린다.
   ~OnvifManager();
   OnvifManager(const OnvifManager&) = delete;
@@ -32,7 +36,8 @@ class OnvifManager {
   // {"camera_id","state":"idle|running|done","steps"?,"probe_state","probed_us"?,"error"?}
   // 이 프로세스에서 조사한 적이 없으면 DB 의 probe_state 로 답한다(state 는 probe_state 가 있으면 done, 없으면 idle).
   nlohmann::json probeProgress(const std::string& id);
-  // onvif_url 이 있고 probe_state 가 빈 카메라만 probeAsync 한다. 처음 부를 때 1시간 주기 시각 측정(refreshTimeOffsets)도 띄운다.
+  // onvif_url 이 있고 probe_state 가 빈 카메라만 probeAsync 한다. 처음 부를 때 1시간 주기 시각 측정(refreshTimeOffsets)과
+  // PullPoint 구독 맞춤(reconcileSubscriptions)도 띄운다.
   void startupCheck();
 
   // 카메라 시각 오차를 인증 없는 GetSystemDateAndTime 으로 재어(왕복 시간의 절반을 반영) cameras.time_offset_ms 에 둔다.
@@ -48,13 +53,46 @@ class OnvifManager {
   // 계약 밖 — WS-Discovery 결과(DiscoveredDevice JSON)에 같은 EPR 또는 host 로 등록된 카메라 id 를 "camera_id" 로 붙인다.
   nlohmann::json discover(int timeout_ms);
 
+  // ---- PullPoint 이벤트 구독(R5.4) — startupCheck 가 띄우고 소멸자가 모두 Unsubscribe 한다 ----
+  // 이 노드가 녹화 임대를 가졌는지(Active). 기본은 항상 true(단일 구성). H1 이 holdsLease 를 잇는다.
+  void setLeaseHolder(std::function<bool()> holds);
+  // 이 노드가 녹화하는 카메라인지. 기본은 enabled 카메라 전부(사용 안 함 카메라는 이것과 무관하게 구독하지 않는다).
+  void setRecordingFilter(std::function<bool(const std::string& camera_id)> records);
+  // 받은 알림(type "onvif.notification")과 camera.event_unavailable. 기본(빈 함수)은 로그만 남긴다.
+  void setEventSink(PullPointSubscriber::EventFn sink);
+  // 시험이 주기를 줄인다. startupCheck 전에 부른다.
+  void setPullPointOptions(PullPointOptions opts);
+  // lease 를 가졌으면 enabled · 녹화 대상 · capabilities.events.ws_pullpoint · services.events 가 있는 카메라를 구독하고
+  // 나머지는 멈춘다(Unsubscribe). lease 가 없으면 모두 멈춘다. startupCheck 뒤 reconcile_interval 마다 스스로 부른다.
+  void reconcileSubscriptions();
+  // 카메라의 구독 상태(PullPointSubscriber::status). 구독기가 없으면 {"state":"idle"}. 진단 화면용.
+  nlohmann::json eventStatus(const std::string& id);
+
  private:
+  std::string password(const std::string& id);  // 풀지 못하면 ""
+  // cameras.capabilities.events.last_subscription 을 바꾼다(null 이면 지운다).
+  void saveSubscription(const std::string& id, const nlohmann::json& sub);
+  void stopSubscribers(std::map<std::string, std::unique_ptr<PullPointSubscriber>> subs);
+
   db::Database& db_;
   ISecretBox* secrets_;
+  const DiscoveryOptions discovery_;
   std::mutex mu_;
   std::map<std::string, nlohmann::json> progress_;
   std::map<std::string, std::jthread> workers_;
   std::map<std::string, std::chrono::steady_clock::time_point> offset_checked_;  // 마지막 시각 측정
+
+  std::mutex caps_mu_;  // capabilities 읽고-고쳐-쓰기(조사 저장 · 구독 주소 저장)를 줄 세운다
+  std::mutex pp_mu_;    // 아래 PullPoint 상태
+  std::function<bool()> lease_holder_;
+  std::function<bool(const std::string&)> recording_filter_;
+  PullPointSubscriber::EventFn event_sink_;
+  PullPointOptions pp_opts_;
+  std::map<std::string, std::unique_ptr<PullPointSubscriber>> subscribers_;
+  std::map<std::string, std::string> subscriber_keys_;  // 구독 대상이 바뀌었는지(주소 · 자격 증명)
+  std::mutex reconcile_mu_;  // reconcileSubscriptions 를 한 번에 하나만
+
+  std::jthread reconciler_;
   std::jthread refresher_;  // 마지막에 선언 — 먼저 멈춘다
 };
 

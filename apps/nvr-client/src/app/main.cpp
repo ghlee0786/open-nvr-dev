@@ -1,9 +1,12 @@
 // nvr-client 진입점.
 //   nvr-client [--server <url[,url…]>] [--user <이름>] [--overlay] [--ca <pem>] [--fingerprint <sha256>]
+//              [--settings-dir <폴더>]
 //   비밀번호는 환경 변수 NVR_PASSWORD. 서버 · 사용자 · 비밀번호 중 하나라도 없으면 임시 로그인 대화 상자를 띄운다
 //   (2차에서 로그인 화면 S0 으로 바뀐다). 로그인이 실패해도 대화 상자로 돌아간다.
 //   https 서버는 --ca(서버 CA PEM) · --fingerprint(서버 인증서 SHA-256 지문)로 믿는다. 둘 다 없고 시스템 CA 로도
 //   검증되지 않으면 처음 보는 지문을 확인받아 기억한다(TOFU, net/tls_trust.h).
+//   --settings-dir: 설정 폴더(client.ini · 지문 · 캐시 — common/paths.h). 환경 변수 NVR_CLIENT_DATA_DIR 와 같은 뜻이고
+//   옵션이 앞선다. 폴더가 다르면 한 PC 에서 여러 클라이언트를 함께 띄워도 서로의 설정을 보지 않는다.
 //   e2e 프리셋 빌드에만: --e2e-port <n> — 127.0.0.1:<n> 에서 시험 드라이버(src/e2e)를 켠다.
 #include <cstdio>
 
@@ -13,6 +16,7 @@
 #include "app/app_controller.h"
 #include "app/login_dialog.h"
 #include "common/media_types.h"
+#include "common/paths.h"
 #include "common/product.h"
 #include "net/tls_trust.h"
 #include "ui/icons.h"
@@ -31,7 +35,6 @@ int main(int argc, char* argv[]) {
   QApplication::setOrganizationName(QString::fromUtf8(kProductDirName));
   QApplication::setWindowIcon(ui::appIcon());
   registerMetaTypes();
-  ui::ThemeManager::instance();  // client.ini 의 테마를 복원해 적용한다
 
   QCommandLineParser args;
   args.setApplicationDescription(QStringLiteral("%1 클라이언트").arg(QLatin1StringView(kProductName)));
@@ -43,11 +46,16 @@ int main(int argc, char* argv[]) {
   args.addOption({QStringLiteral("ca"), QStringLiteral("https 서버 인증서를 검증할 CA 파일(PEM)"), QStringLiteral("pem")});
   args.addOption({QStringLiteral("fingerprint"), QStringLiteral("믿을 서버 인증서 SHA-256 지문(hex, 콜론 무시)"),
                   QStringLiteral("sha256")});
+  args.addOption({QStringLiteral("settings-dir"),
+                  QStringLiteral("설정 폴더(환경 변수 NVR_CLIENT_DATA_DIR 보다 앞선다)"), QStringLiteral("폴더")});
 #ifdef NVR_E2E_DRIVER
   args.addOption(
       {QStringLiteral("e2e-port"), QStringLiteral("시험 드라이버를 127.0.0.1:<n> 에서 켠다"), QStringLiteral("n")});
 #endif
   args.process(app);
+  // 설정(client.ini · known_servers.json …)을 읽는 무엇보다 먼저 — 그래서 테마 복원도 옵션 해석 뒤로 둔다.
+  if (args.isSet(QStringLiteral("settings-dir"))) setSettingsDir(args.value(QStringLiteral("settings-dir")));
+  ui::ThemeManager::instance();  // client.ini 의 테마를 복원해 적용한다
   if (args.isSet(QStringLiteral("ca")) && !net::TlsTrust::instance().setCaFile(args.value(QStringLiteral("ca")))) {
     std::fprintf(stderr, "CA 파일을 읽지 못했다(--ca %s)\n", qPrintable(args.value(QStringLiteral("ca"))));
     return 2;

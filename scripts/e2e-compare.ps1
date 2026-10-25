@@ -36,7 +36,11 @@ if (-not $hit) {
 }
 $stem = $hit.File -replace '\.dc\.html$', ''
 
-if (-not $Out) { $Out = Join-Path $root "data\e2e\compare\$stem.png" }
+# 기본 결과 위치: 포트 슬롯 안에서 돌면(scripts/e2e.ps1 의 자식 · NVR_PORT_SLOT) 그 실행 폴더, 아니면 data/e2e/compare
+if (-not $Out) {
+  $outDir = if ($env:NVR_PORT_SLOT -match '^\d+$') { Join-Path $root ("data\e2e\slot-{0:D2}\compare" -f [int]$env:NVR_PORT_SLOT) } else { Join-Path $root "data\e2e\compare" }
+  $Out = Join-Path $outDir "$stem.png"
+}
 $Out = [IO.Path]::GetFullPath($(if ([IO.Path]::IsPathRooted($Out)) { $Out } else { Join-Path $root $Out }))
 New-Item -ItemType Directory -Force (Split-Path -Parent $Out) | Out-Null
 $canvasPng = [IO.Path]::ChangeExtension($Out, $null).TrimEnd('.') + "-canvas.png"
@@ -66,9 +70,9 @@ elseif ($State) { $viewJson = ConvertTo-Json $State.Trim() -Compress }
 # 런타임 안의 '</script>' 글자도 같은 까닭으로 '<\/' 로(JS 문자열 · 정규식에서 뜻은 같다)
 $runtime = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "e2e\dc-render.js"), [Text.Encoding]::UTF8) -replace '</', '<\/'
 $tmp = if ($env:TEMP) { $env:TEMP } else { [IO.Path]::GetTempPath() }
-# 실행마다 다른 이름 — 여러 카드가 동시에 비교 이미지를 만들어도 임시 HTML · 브라우저 프로필이 겹치지 않게
-$runId = "$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
-$page = Join-Path $tmp "nvr-e2e-$stem-$runId.html"
+# 임시 페이지 · 브라우저 프로필은 실행마다 따로 — 같은 프로필 폴더를 두 헤드리스 브라우저가 함께 쓰면 뒤의 것이 실패한다
+$tmpTag = "$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
+$page = Join-Path $tmp "nvr-e2e-$stem-$tmpTag.html"
 $html = @"
 <!doctype html><html lang="ko"><head><meta charset="utf-8"><title>$stem</title><style>html,body{margin:0}</style></head><body>
 <script>window.DC_SOURCES = $json; window.DC_BOARD = "$stem"; window.DC_STATE = $stateJson; window.DC_VIEW = $viewJson;</script>
@@ -88,7 +92,7 @@ if (-not $Browser) {
   $Browser = $cands | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
   if (-not $Browser) { throw "Chrome · Edge 를 찾지 못했다 — -Browser 로 알려 준다" }
 }
-$profileDir = Join-Path $tmp "nvr-e2e-chrome-$runId"
+$profileDir = Join-Path $tmp "nvr-e2e-chrome-$tmpTag"
 if (Test-Path $canvasPng) { Remove-Item $canvasPng -Force }
 $pageUrl = ([Uri]$page).AbsoluteUri
 # --virtual-time-budget: 웹 글꼴(Pretendard · IBM Plex)을 받을 시간. 받지 못하면 시스템 글꼴로 그린다.

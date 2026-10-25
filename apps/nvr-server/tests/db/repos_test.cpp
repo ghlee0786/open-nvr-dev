@@ -79,6 +79,43 @@ TEST_F(ReposTest, CameraJsonColumnsRoundTrip) {
   EXPECT_EQ(repo.list().size(), 1u);
 }
 
+// 카메라 보안 열(0301): audio_basis 는 JSON 열, allow_basic_auth 는 0/1, max_sessions 는 NULL 이 될 수 있다.
+TEST_F(ReposTest, CameraSecurityColumnsRoundTrip) {
+  CameraRepo repo(*db_);
+  auto c = sampleCamera();
+  c.site_type = "non_public";
+  c.audio_policy = "live_and_record";
+  c.audio_basis = {{"ground", "law"}, {"doc_ref", "L-1"}, {"reason", "법정 녹음"}};
+  c.max_sessions = 2;
+  c.allow_basic_auth = true;
+  c.identity_state = "mismatch";
+  repo.put(c, std::nullopt);
+  auto row = db_->query("SELECT * FROM cameras")[0];
+  EXPECT_EQ(json::parse(row["audio_basis"].get<std::string>()), c.audio_basis);
+  EXPECT_EQ(row["allow_basic_auth"], 1);
+  EXPECT_EQ(row["max_sessions"], 2);
+  auto got = repo.get(c.id);
+  ASSERT_TRUE(got);
+  EXPECT_EQ(got->site_type, "non_public");
+  EXPECT_EQ(got->audio_policy, "live_and_record");
+  EXPECT_EQ(got->audio_basis, c.audio_basis);
+  EXPECT_EQ(got->max_sessions, 2);
+  EXPECT_TRUE(got->allow_basic_auth);
+  EXPECT_EQ(got->identity_state, "mismatch");
+
+  // 기본값으로 되돌리면 열도 기본값 · NULL
+  c = sampleCamera();
+  repo.put(c, std::nullopt);
+  row = db_->query("SELECT * FROM cameras")[0];
+  EXPECT_TRUE(row["audio_basis"].is_null());
+  EXPECT_TRUE(row["max_sessions"].is_null());
+  EXPECT_EQ(row["allow_basic_auth"], 0);
+  got = repo.get(c.id);
+  EXPECT_FALSE(got->allow_basic_auth);
+  EXPECT_FALSE(got->max_sessions.has_value());
+  EXPECT_EQ(got->audio_policy, "disabled");
+}
+
 TEST_F(ReposTest, CameraRemoveAlsoDropsGroupMembership) {
   CameraRepo cams(*db_);
   GroupRepo groups(*db_);

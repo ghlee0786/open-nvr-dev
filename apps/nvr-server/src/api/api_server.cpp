@@ -185,10 +185,17 @@ ApiServer::ApiServer(auth::AuthService& auth, std::shared_ptr<nvr::tls::TlsProvi
       sendError(res, 503, "audit_full", "감사 저장소가 가득 차 이 요청을 받을 수 없다");
       return HandlerResponse::Handled;
     }
-    std::function<bool()> guard;
+    std::function<bool()> guard, integrity_guard;
     {
       std::lock_guard lk(guard_mu_);
       guard = guard_;
+      integrity_guard = integrity_guard_;
+    }
+    // 무결성 실패 뒤에도 감사자가 감사를 보고 관리자가 다시 검증할 수 있어야 한다.
+    if (integrity_guard && !startsWith(req.path, "/api/v1/integrity/") && !startsWith(req.path, "/api/v1/audit") &&
+        !integrity_guard()) {
+      sendError(res, 503, "mgmt_readonly", "무결성 검사가 실패해 관리 쓰기를 받지 않는다(다음 시동은 거부된다)");
+      return HandlerResponse::Handled;
     }
     if (!guard || guard()) return HandlerResponse::Unhandled;
     sendError(res, 503, "not_active", "이 노드는 활성(active)이 아니라 쓰기를 받지 않는다");
@@ -288,6 +295,11 @@ void ApiServer::publicRoute(const std::string& method, const std::string& patter
 void ApiServer::setWriteGuard(std::function<bool()> is_active) {
   std::lock_guard lk(guard_mu_);
   guard_ = std::move(is_active);
+}
+
+void ApiServer::setIntegrityGuard(std::function<bool()> writes_allowed) {
+  std::lock_guard lk(guard_mu_);
+  integrity_guard_ = std::move(writes_allowed);
 }
 
 void ApiServer::setAudit(auth::AuditLog* audit) { audit_ = audit; }

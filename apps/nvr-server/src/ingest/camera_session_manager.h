@@ -23,6 +23,10 @@
 #include "db/database.h"
 #include "nvrstore/recindex.h"
 
+namespace nvr::server::auth {
+class AuditLog;
+}
+
 namespace nvr::server::ingest {
 
 struct IngestOptions {
@@ -46,7 +50,10 @@ class CameraSessionManager : public ILiveChannelControl {
   CameraSessionManager& operator=(const CameraSessionManager&) = delete;
 
   // sink 호출은 수집 io 스레드에서 온다 — 오래 막지 않는다(녹화 경로).
-  void addSink(IFrameSink* sink);
+  // records 는 녹화기(Recorder) — 카메라 audio_policy 가 live_and_record 가 아니면 오디오 프레임을 받지 않는다(R8.10).
+  void addSink(IFrameSink* sink, bool records = false);
+  // 수집 경로의 감사(카메라 보안 이벤트)를 남길 곳. nullptr 이면 남기지 않는다.
+  void setAudit(auth::AuditLog* audit);
   // false 면 녹화 채널을 열지 않는다(Standby 등). start 뒤에 바꾸면 곧바로 reconcile 한다.
   void setRecordingAllowed(bool allowed);
   // cameras 를 읽어 녹화 채널을 열고 닫는다. URL · 계정 · 전송 방식이 바뀐 채널은 다시 연다.
@@ -93,6 +100,8 @@ class CameraSessionManager : public ILiveChannelControl {
 
   std::shared_mutex sinks_mu_;
   std::vector<IFrameSink*> sinks_;
+  std::vector<IFrameSink*> record_sinks_;  // sinks_ 가운데 녹화기
+  auth::AuditLog* audit_ = nullptr;
   std::mutex cache_mu_;  // cameras.rtsp_cache 읽고-고쳐-쓰기
 
   std::mutex mu_;

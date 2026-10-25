@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "db/repos.h"
+#include "ingest/audio_policy.h"
 
 namespace nvr::server::api {
 
@@ -26,10 +27,12 @@ std::optional<std::string> checkRecording(const dto::RecordingSettings& r) {
   return std::nullopt;
 }
 
-std::optional<std::string> checkCamera(const dto::Camera& c) {
-  if (c.name.empty() || c.host.empty()) return "name 과 host 가 필요하다";
-  if (c.rtsp_transport != "tcp" && c.rtsp_transport != "udp") return "rtsp_transport 는 tcp 또는 udp 여야 한다";
-  return checkRecording(c.recording);
+std::optional<ingest::CameraFieldError> checkCamera(const dto::Camera& c) {
+  if (c.name.empty() || c.host.empty()) return ingest::CameraFieldError{"bad_request", "name 과 host 가 필요하다"};
+  if (c.rtsp_transport != "tcp" && c.rtsp_transport != "udp")
+    return ingest::CameraFieldError{"bad_request", "rtsp_transport 는 tcp 또는 udp 여야 한다"};
+  if (auto e = checkRecording(c.recording)) return ingest::CameraFieldError{"bad_request", *e};
+  return ingest::checkCameraSecurity(c);
 }
 
 json cameraOut(const RouteContext& d, dto::Camera c, uint32_t perms) {
@@ -45,6 +48,20 @@ std::optional<std::vector<uint8_t>> sealPassword(const RouteContext& d, const dt
   if (!d.secrets) throw std::runtime_error("카메라 비밀번호를 감쌀 ISecretBox 가 없다");
   std::span<const uint8_t> plain(reinterpret_cast<const uint8_t*>(c.password.data()), c.password.size());
   return d.secrets->seal("nvr-cred|" + c.id, plain);
+}
+
+// 카메라를 저장하고 보안 필드 변경을 감사한다. 오디오 정책이 바뀌면 AUDIO 실효 권한이 바뀌므로 같은 트랜잭션에서
+// perm_epoch 를 올리고 커밋 뒤 접속 중인 사용자를 다시 평가하게 한다(R8.8 · R8.10).
+void saveCamera(const RouteContext& d, const auth::Principal& p, const Request& req, const dto::Camera* old,
+                const dto::Camera& c) {
+  auto audits = ingest::cameraSecurityAudits(old, c);
+  const bool perms_changed = ingest::changesPermissions(audits);
+  d.db->transaction([&](db::Database&) {
+    db::CameraRepo(*d.db).put(c, sealPassword(d, c));
+    if (perms_changed) d.auth->bumpPermEpoch();
+  });
+  ingest::writeCameraSecurityAudits(*d.audit, std::move(audits), p.user_id, p.username, req.remote_addr);
+  if (perms_changed) d.auth->notifyPrincipalChanged(d.auth->activeUsers());
 }
 
 }  // namespace
@@ -75,10 +92,10 @@ void registerCameraRoutes(ApiServer& api, RouteContext& d) {
               } else {
                 return sendError(res, 400, "bad_request", "id 는 UUID 여야 한다");
               }
-              if (auto e = checkCamera(c)) return sendError(res, 400, "bad_request", *e);
+              if (auto e = checkCamera(c)) return sendError(res, 400, e->code, e->message);
               db::CameraRepo repo(*d.db);
               if (repo.get(c.id)) return sendError(res, 409, "conflict", "이미 있는 카메라 id 다");
-              repo.put(c, sealPassword(d, c));
+              saveCamera(d, p, req, nullptr, c);
               auditWrite(d, p, req, "camera.create", c.id, c.name);
               sendJson(res, 201, cameraOut(d, *repo.get(c.id), d.perms->cameraPerms(p, c.id)));
             });
@@ -90,8 +107,8 @@ void registerCameraRoutes(ApiServer& api, RouteContext& d) {
               if (!old) return sendError(res, 404, "not_found", "카메라가 없다");
               auto c = merged(*old, body(req));
               c.id = old->id;
-              if (auto e = checkCamera(c)) return sendError(res, 400, "bad_request", *e);
-              repo.put(c, sealPassword(d, c));
+              if (auto e = checkCamera(c)) return sendError(res, 400, e->code, e->message);
+              saveCamera(d, p, req, &*old, c);
               auditWrite(d, p, req, "camera.update", c.id, c.password.empty() ? "" : "password");
               sendJson(res, 200, cameraOut(d, *repo.get(c.id), d.perms->cameraPerms(p, c.id)));
             });

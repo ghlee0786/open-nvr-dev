@@ -119,6 +119,7 @@ class AuthService {
 
   // 남기면 계정 잠금(auth.lockout) · 유휴 잠금(session.lock) · 시간 만료(session.timeout)를 감사에 쓴다.
   void setAudit(AuditLog* audit);
+  AuditLog* audit() const { return audit_.load(); }
 
   LoginResult login(const LoginAttempt& a);
   // 옛 API — force 없이 login(LoginAttempt) 를 부른다. 실패하면 error_code 에 LoginResult::error 를 둔다.
@@ -127,6 +128,8 @@ class AuthService {
   // 없거나 끝난 세션(절대 시간 · 잠긴 관리 세션의 유휴 · 사용자 없음 · 비활성)은 nullopt. 잠긴 세션도 Principal 을
   // 돌려준다(locked=true) — 막는 것은 호출자(REST 라우트 가드 · Media)다. Touch::Activity 는 잠기지 않은 세션의 유휴를 다시 센다.
   std::optional<Principal> validate(const std::string& token, Touch touch = Touch::None);
+  // validate 와 같되 토큰 대신 tokenHash(token) 로 — Media 주기 재검증이 원본 토큰을 쥐고 있지 않게(PRD R8.8).
+  std::optional<Principal> validateHash(const std::string& token_hash, Touch touch = Touch::None);
   void logout(const std::string& token);
   // 세션을 잠근다(수동). 없는 세션이면 false.
   bool lock(const std::string& token);

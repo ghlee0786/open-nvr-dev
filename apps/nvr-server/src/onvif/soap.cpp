@@ -262,7 +262,7 @@ SoapClient::SoapClient(std::string username, std::string password, int64_t time_
       time_offset_ms_(time_offset_ms),
       timeout_ms_(timeout_ms) {}
 
-SoapResult SoapClient::call(const std::string& url, const std::string& body_xml, bool auth) {
+SoapResult SoapClient::call(const std::string& url, const std::string& body_xml, bool auth, const std::string& header_xml) {
   auto u = parseUrl(url);
   if (!u || u->scheme != "http") {
     SoapResult out;
@@ -291,12 +291,12 @@ SoapResult SoapClient::call(const std::string& url, const std::string& body_xml,
     }
     header = usernameTokenHeader(username_, password_, nonce, createdNow(time_offset_ms_));
   }
-  auto r = post(buildEnvelope(body_xml, header), {});
+  auto r = post(buildEnvelope(body_xml, header + header_xml), {});
   auto out = toResult(r);
   if (!wss || out.ok || !authRejected(out)) return out;
 
   // WS-Security 가 거절됐다 → 보안 헤더 없이 HTTP Digest 로 다시 보낸다.
-  std::string plain = buildEnvelope(body_xml);
+  std::string plain = buildEnvelope(body_xml, header_xml);
   std::string challenge = r ? digestChallenge(*r) : "";
   if (challenge.empty()) {
     r = post(plain, {});

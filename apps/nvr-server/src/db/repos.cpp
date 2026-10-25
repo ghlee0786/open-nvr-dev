@@ -13,8 +13,8 @@ using nlohmann::json;
 
 namespace {
 
-const std::set<std::string> kCameraJsonCols = {"onvif_profiles", "services",  "capabilities",
-                                               "media_profiles", "recording", "rtsp_cache"};
+const std::set<std::string> kCameraJsonCols = {"onvif_profiles", "services",   "capabilities", "media_profiles",
+                                               "recording",      "rtsp_cache", "audio_basis"};
 // DTO 에만 있는 출력 · 입력 전용 필드
 const std::set<std::string> kCameraNotStored = {"effective_perms", "groups", "password"};
 
@@ -60,6 +60,7 @@ dto::Camera rowCamera(const json& row) {
     j[k] = kCameraJsonCols.count(k) ? parseCol(v) : v;
   }
   j["enabled"] = boolCol(row, "enabled", true);
+  j["allow_basic_auth"] = boolCol(row, "allow_basic_auth", false);
   return j.get<dto::Camera>();
 }
 

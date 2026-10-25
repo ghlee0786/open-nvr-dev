@@ -75,7 +75,6 @@ void fields(RecordingSettings& v, F&& f) {
   f("pre_event_s", v.pre_event_s);
   f("post_event_s", v.post_event_s);
   f("retention_days", v.retention_days);
-  f("record_audio", v.record_audio);
   f("cipher_suite", v.cipher_suite);
   f("dual_record", v.dual_record);
   f("event_storage", v.event_storage);
@@ -100,6 +99,12 @@ void fields(Camera& v, F&& f) {
   f("hardware_id", v.hardware_id);
   f("mac", v.mac);
   f("endpoint_ref", v.endpoint_ref);
+  f("site_type", v.site_type);
+  f("audio_policy", v.audio_policy);
+  f("audio_basis", v.audio_basis);
+  f("max_sessions", v.max_sessions);
+  f("allow_basic_auth", v.allow_basic_auth);
+  f("identity_state", v.identity_state);
   f("onvif_profiles", v.onvif_profiles);
   f("services", v.services);
   f("capabilities", v.capabilities);
