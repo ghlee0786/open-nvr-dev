@@ -1,12 +1,15 @@
 #pragma once
-// 카메라 설정 — 설정 작업 공간의 페이지 "camera"(objectName S10).
-//   머리줄: 설정 › 카메라 › <이름> · 저장 상태(✓ 저장됨 · ● 저장 안 됨 n · ✕ 저장 실패 · 읽기 전용 · 저장 잠김) · [되돌리기] [저장]
+// 카메라 설정 — 설정 작업 공간의 페이지 "camera"(objectName S10). 와이어프레임 CameraSettings.dc.html.
+//   머리줄: 설정 › 카메라 › <지역 경로> › [카메라 ▾] · ? · 저장 상태(✓ 저장됨 · ● 저장 안 됨 n · ✕ 저장 실패 · 읽기 전용 · 저장 잠김)
+//          · [되돌리기] [저장]. 카메라 칸은 바꾼 것이 있으면 저장하거나 되돌릴 때까지 잠긴다.
 //   저장 실패 띠: 원인 · 변경 n개 유지 + [다시 시도] [버리기]
-//   왼쪽 카메라 목록(바꾼 것이 있으면 저장하거나 되돌릴 때까지 잠김) · 오른쪽 상세:
-//   일반(이름 · 주소 · 포트) · 채널(녹화 · 라이브 프로파일, 사다리, 전송) · 세그먼트 길이(+ 그룹에 적용) · 녹화 모드 · 주간 스케줄
-//   · 버퍼 · 보존 · 녹음 잠금 · 암호 · 이중 녹화 · 이벤트 저장 · 예상 사용량 · 보안 · 계정 · 장치 교체.
+//   왼쪽 설정 메뉴(CameraNav, S10-01): 스트림 · 녹화(기본) · 보안 · 계정 · 일반 · 장치는 이 페이지 안 묶음, 그 밖은 다른 화면으로.
+//   스트림 · 녹화: 머리 카드(이름 · ID · 모델 · 주소 · REC · [장치 교체]) · 채널(녹화 · 라이브 프로파일, 사다리 · 빠른 시작
+//   스위치, 전송) · 세그먼트 길이(+ 그룹에 적용) · 녹화 모드 · 주간 스케줄 · 버퍼 · 보존 · 녹음 잠금([해제 요청…]) · 암호 · 이중
+//   녹화 · 이벤트 저장(대상 · 업로드 대기) · 예상 사용량. 보안 · 계정: 계정 · 비밀번호 · 인증 방식 · Basic 허용 스위치(+ 경고 띠).
 // 저장은 PUT /cameras/{id} 한 번(바뀐 필드 + 녹화 설정 전체)이라 일부만 반영되지 않는다. 녹화 끄기는 위험 확인을 거친다.
-// 서버에 없는 항목(녹음 해제 요청 · Basic 허용 · 이벤트 저장 대상 목록 · 장치 교체)은 "서버 준비 중" 으로 보인다.
+// 계약에 있으나 서버가 아직 돌려주지 않는 필드(allow_basic_auth · fast_start · ladder_large_record)는 카메라 JSON 에 그 키가
+// 있을 때만 바꿀 수 있고, 없으면 비활성 + "서버 준비 중" 툴팁이다. 이벤트 저장 대상은 GET /storage/event-targets 로 판정한다.
 #include <QPointer>
 #include <QString>
 #include <QVariantMap>
@@ -40,7 +43,9 @@ class ScreenState;
 
 namespace nvr::client::screens::camera_settings {
 
+class CameraNav;
 class ScheduleGrid;
+class SwitchButton;
 
 class CameraSettingsPage : public QWidget {
   Q_OBJECT
@@ -73,6 +78,12 @@ class CameraSettingsPage : public QWidget {
   QDialog* askGroupApply();
   // [장치 교체]
   QDialog* askReplace();
+  // 녹음 [해제 요청…] — 근거 · 사유 · 비밀번호 재확인 → PUT /cameras/{id} {site_type, audio_policy, audio_basis}
+  QDialog* askAudioUnlock();
+
+  // 설정 메뉴의 이 페이지 안 묶음: "stream"(기본) · "sec" · "general"
+  QString section() const { return section_; }
+  void setSection(const QString& id);
 
  signals:
   void intentRequested(const QString& id, const QVariantMap& args);
@@ -86,7 +97,13 @@ class CameraSettingsPage : public QWidget {
  private:
   QWidget* buildToolbar();
   QWidget* buildFailBand();
-  QWidget* buildList();
+  QWidget* buildNav();
+  void pickNav(const QString& id);
+  void loadRegions();
+  void loadTargets();
+  void fillTargets();
+  // 계약 필드가 서버 JSON 에 있으면 스위치를 켜 두고 값을 넣는다(없으면 비활성 + 서버 준비 중)
+  void fillSwitch(class SwitchButton* sw, const char* key, bool def);
   QWidget* buildDetail();
   QWidget* buildHead(QWidget* parent);
   QWidget* buildGeneral(QWidget* parent);
@@ -134,18 +151,26 @@ class CameraSettingsPage : public QWidget {
   QStringList group_members_;
   bool group_pending_ = false;
   int group_failed_ = 0;
+  QString section_ = QStringLiteral("stream");
+  nlohmann::json regions_ = nlohmann::json::array();
+  // 이벤트 저장 대상(GET /storage/event-targets) — 판정 전 · 있음 · 서버 준비 중 · 권한 없음 · 오류
+  nlohmann::json targets_ = nlohmann::json::array();
+  QString targets_note_;  // 대상 목록을 못 받은 까닭(칸 툴팁)
 
   // 머리줄 · 띠
   QLabel* path_name_ = nullptr;
+  QComboBox* camera_box_ = nullptr;
   QLabel* status_ = nullptr;
   QPushButton* revert_ = nullptr;
   QPushButton* save_ = nullptr;
   QFrame* fail_band_ = nullptr;
   QLabel* fail_text_ = nullptr;
-  // 목록
-  QLineEdit* search_ = nullptr;
-  QListWidget* list_ = nullptr;
+  // 설정 메뉴 · 묶음
+  class CameraNav* nav_ = nullptr;
   ui::kit::ScreenState* state_ = nullptr;
+  QWidget* stream_box_ = nullptr;
+  QWidget* general_card_ = nullptr;
+  QWidget* security_card_ = nullptr;
   QWidget* body_ = nullptr;
   // 상세
   QLabel* head_name_ = nullptr;
@@ -159,6 +184,8 @@ class CameraSettingsPage : public QWidget {
   QComboBox* live_profile_ = nullptr;
   QLabel* ladder_small_ = nullptr;
   QLabel* ladder_big_ = nullptr;
+  class SwitchButton* ladder_ = nullptr;
+  class SwitchButton* fast_ = nullptr;
   QButtonGroup* transport_ = nullptr;
   QLabel* channels_changed_ = nullptr;
   QLabel* segment_value_ = nullptr;
@@ -182,16 +209,22 @@ class CameraSettingsPage : public QWidget {
   QSpinBox* retention_ = nullptr;
   QLabel* buffer_changed_ = nullptr;
   QLabel* audio_lock_ = nullptr;
+  QPushButton* audio_request_ = nullptr;
   QComboBox* cipher_ = nullptr;
-  QCheckBox* dual_ = nullptr;
+  class SwitchButton* dual_ = nullptr;
   QLabel* dual_label_ = nullptr;
   QLabel* cipher_changed_ = nullptr;
-  QLabel* event_target_ = nullptr;
+  QComboBox* event_target_ = nullptr;
+  QPushButton* event_pending_ = nullptr;
   QLabel* usage_node_ = nullptr;
   QLabel* usage_total_ = nullptr;
   QLineEdit* user_ = nullptr;
   QLineEdit* password_ = nullptr;
   QLabel* security_changed_ = nullptr;
+  QLabel* auth_label_ = nullptr;
+  class SwitchButton* basic_ = nullptr;
+  QLabel* basic_label_ = nullptr;
+  QFrame* basic_warn_ = nullptr;
   QList<QWidget*> editors_;  // 읽기 전용 · 저장 중에 끄는 칸
 };
 

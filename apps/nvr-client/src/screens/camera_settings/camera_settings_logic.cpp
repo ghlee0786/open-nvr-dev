@@ -116,14 +116,15 @@ QString usageTotal(double kbps, int days, bool dual) {
 const QStringList& cameraKeys() {
   static const QStringList k = {QStringLiteral("name"),          QStringLiteral("host"),         QStringLiteral("http_port"),
                                 QStringLiteral("username"),      QStringLiteral("password"),     QStringLiteral("record_profile"),
-                                QStringLiteral("live_profile"),  QStringLiteral("rtsp_transport")};
+                                QStringLiteral("live_profile"),  QStringLiteral("rtsp_transport"), QStringLiteral("allow_basic_auth"),
+                                QStringLiteral("fast_start"),    QStringLiteral("ladder_large_record")};
   return k;
 }
 
 const QStringList& recordingKeys() {
   static const QStringList k = {QStringLiteral("mode"),         QStringLiteral("schedule"),     QStringLiteral("segment_seconds"),
                                 QStringLiteral("pre_event_s"),  QStringLiteral("post_event_s"), QStringLiteral("retention_days"),
-                                QStringLiteral("cipher_suite"), QStringLiteral("dual_record")};
+                                QStringLiteral("cipher_suite"), QStringLiteral("dual_record"),  QStringLiteral("event_storage")};
   return k;
 }
 
@@ -188,9 +189,14 @@ json privacyToJson(const PrivacyDraft& d) {
     masks.push_back({{"id", ss(m.id)}, {"name", ss(m.name)}, {"kind", m.kind == Mask::Kind::Rect ? "rect" : "polygon"},
                      {"points", pts}});
   }
-  return {{"masks", masks},
-          {"scopes", {{"live", d.live}, {"playback", d.playback}, {"export", d.exporting}}},
-          {"burn_in", d.burn_in}};
+  json out = {{"masks", masks},
+              {"scopes", {{"live", d.live}, {"playback", d.playback}, {"export", d.exporting}}},
+              {"burn_in", d.burn_in},
+              {"live_unmask", d.live_unmask},
+              {"resolution_review", nullptr}};
+  if (!d.review_from.isEmpty() || !d.review_to.isEmpty())
+    out["resolution_review"] = {{"from", ss(d.review_from)}, {"to", ss(d.review_to)}};
+  return out;
 }
 
 PrivacyDraft privacyFromJson(const json& j) {
@@ -220,6 +226,11 @@ PrivacyDraft privacyFromJson(const json& j) {
   d.exporting = flag("export", d.exporting);
   const json burn = valueOf(j, "burn_in");
   d.burn_in = burn.is_boolean() && burn.get<bool>();
+  const json lu = valueOf(j, "live_unmask");
+  d.live_unmask = lu.is_boolean() && lu.get<bool>();
+  const json review = valueOf(j, "resolution_review");
+  d.review_from = str(review, "from");
+  d.review_to = str(review, "to");
   return d;
 }
 

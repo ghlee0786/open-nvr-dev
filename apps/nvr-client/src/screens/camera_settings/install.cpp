@@ -33,10 +33,20 @@ void installCameraSettings(const ScreenContext& ctx) {
                           return page;
                         });
   host->addSettingsPage(QStringLiteral("privacy"), QStringLiteral("PTZ · 마스킹"), QStringLiteral("카메라"),
-                        [ctx, host, intent, notice]() -> QWidget* {
+                        [ctx, host, window, intent, notice]() -> QWidget* {
                           auto* page = new PrivacyPage({ctx.rest, ctx.live, ctx.session});
                           QObject::connect(page, &PrivacyPage::intentRequested, host, intent);
                           QObject::connect(page, &PrivacyPage::notice, host, notice);
+                          // 설정 메뉴의 카메라 묶음 · [카메라 설정] — 같은 카메라 · 그 묶음으로 카메라 설정을 연다
+                          QObject::connect(page, &PrivacyPage::cameraSettingsRequested, host,
+                                           [host, window](const QString& camera, const QString& section) {
+                                             host->invoke(QStringLiteral("settings.open"), {{QStringLiteral("page"), QStringLiteral("camera")}});
+                                             auto* p = window ? qobject_cast<CameraSettingsPage*>(window->settingsPage(QStringLiteral("camera")))
+                                                              : nullptr;
+                                             if (!p) return;
+                                             p->setSection(section);
+                                             if (!camera.isEmpty()) p->setCamera(camera);
+                                           });
                           return page;
                         });
 }

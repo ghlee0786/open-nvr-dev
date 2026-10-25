@@ -52,8 +52,6 @@ namespace {
 
 const QString kCameras = QStringLiteral("/api/v1/cameras");
 const QString kGroups = QStringLiteral("/api/v1/groups");
-constexpr int kListWidth = 220;
-constexpr int kIdRole = Qt::UserRole + 1;
 const QString kManage = QStringLiteral("camera.manage");
 
 struct ModeDef {
@@ -145,7 +143,7 @@ CameraSettingsPage::CameraSettingsPage(Deps deps, QWidget* parent) : QWidget(par
   col->addWidget(buildFailBand());
   auto* split = new QHBoxLayout;
   split->setSpacing(0);
-  split->addWidget(buildList());
+  split->addWidget(buildNav());
   state_ = new ui::kit::ScreenState(buildDetail(), this);
   state_->setObjectName(QStringLiteral("S10-state"));
   connect(state_, &ui::kit::ScreenState::retryRequested, this, [this] {
@@ -171,13 +169,28 @@ CameraSettingsPage::CameraSettingsPage(Deps deps, QWidget* parent) : QWidget(par
 QWidget* CameraSettingsPage::buildToolbar() {
   auto* bar = new ui::kit::Toolbar(this);
   bar->setObjectName(QStringLiteral("S10-01"));
-  auto* path = new QLabel(QStringLiteral("설정 › 카메라 ›"), bar);
-  path->setProperty("muted", true);
-  bar->addWidget(path);
-  path_name_ = new QLabel(bar);
+  // 경로: 설정 › 카메라 › <지역 경로> › [카메라 ▾] — 카메라는 이 칸에서 고른다(바꾼 것이 있으면 잠김)
+  path_name_ = new QLabel(QStringLiteral("설정 › 카메라 ›"), bar);
   path_name_->setObjectName(QStringLiteral("S10-path"));
-  path_name_->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
+  path_name_->setProperty("muted", true);
+  path_name_->setFont(ui::uiFont(m::kTextBody));
   bar->addWidget(path_name_);
+  camera_box_ = new QComboBox(bar);
+  camera_box_->setObjectName(QStringLiteral("S10-camera"));
+  camera_box_->setAccessibleName(QStringLiteral("카메라"));
+  camera_box_->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
+  camera_box_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+  camera_box_->setMinimumWidth(140);
+  bar->addWidget(camera_box_);
+  connect(camera_box_, &QComboBox::activated, this, [this] { setCamera(camera_box_->currentData().toString()); });
+  bar->addWidget(new ui::HelpButton(
+      QStringLiteral("S10 카메라 설정"),
+      QStringLiteral("바꾼 값은 저장을 눌러야 서버에 반영됩니다. 바뀐 카드에는 변경됨 표시가 붙습니다."),
+      QStringLiteral("저장 Ctrl+S · 되돌리기 Ctrl+Z. 바꾼 것이 있는 동안에는 다른 카메라를 고를 수 없습니다(저장하거나 되돌린 뒤 "
+                     "고름). 저장에 실패하면 변경은 화면에 남고 다시 시도할 수 있습니다. 불러오는 중에는 회색 자리표시로 보이고, "
+                     "서버 전환 중에는 저장이 잠깁니다(전환 뒤 다시 누름). camera.manage 권한이 없으면 모든 칸이 읽기 전용입니다. "
+                     "저장은 PUT /api/v1/cameras/{id} 한 번으로 반영돼 일부만 바뀌는 일이 없습니다."),
+      bar));
   bar->addStretch();
   status_ = chipLabel(QStringLiteral("S10-status"), bar);
   bar->addWidget(status_);
@@ -190,12 +203,6 @@ QWidget* CameraSettingsPage::buildToolbar() {
   save_->setObjectName(QStringLiteral("S10-save"));
   connect(save_, &QPushButton::clicked, this, &CameraSettingsPage::save);
   bar->addWidget(save_);
-  bar->setHelp(QStringLiteral("카메라 설정"),
-               QStringLiteral("바꾼 값은 저장을 눌러야 서버에 반영됩니다. 바뀐 카드에는 변경됨 표시가 붙습니다."),
-               QStringLiteral("저장 Ctrl+S · 되돌리기 Ctrl+Z. 바꾼 것이 있는 동안에는 다른 카메라를 고를 수 없습니다(저장하거나 되돌린 뒤 "
-                              "고름). 저장에 실패하면 변경은 화면에 남고 다시 시도할 수 있습니다. 서버 전환 중에는 저장이 잠기고, "
-                              "camera.manage 권한이 없으면 모든 칸이 읽기 전용입니다. 저장은 PUT /api/v1/cameras/{id} 한 번으로 "
-                              "반영돼 일부만 바뀌는 일이 없습니다."));
   return bar;
 }
 
@@ -230,45 +237,35 @@ QWidget* CameraSettingsPage::buildFailBand() {
   return fail_band_;
 }
 
-QWidget* CameraSettingsPage::buildList() {
-  auto* side = new QFrame(this);
-  side->setObjectName(QStringLiteral("S10-side"));
-  side->setFixedWidth(kListWidth);
-  side->setAttribute(Qt::WA_StyledBackground);
-  ui::kit::setThemedStyle(side, QStringLiteral("#S10-side { background: {{pn}}; border-right: 1px solid {{ln}}; }"
-                                               " #S10-list { background: transparent; border: none; }"));
-  auto* col = new QVBoxLayout(side);
-  col->setContentsMargins(m::kSpaceMd, m::kSpaceMd, m::kSpaceMd, m::kSpaceMd);
-  col->setSpacing(m::kSpaceSm);
-  auto* head = hbox();
-  auto* title = new QLabel(QStringLiteral("카메라"), side);
-  title->setFont(ui::uiFont(m::kTextSm, QFont::DemiBold));
-  title->setProperty("muted", true);
-  head->addWidget(title, 1);
-  head->addWidget(new ui::HelpButton(
-      QStringLiteral("카메라 목록"), QStringLiteral("설정을 볼 카메라를 고릅니다."),
-      QStringLiteral("바꾼 것이 있으면 저장하거나 되돌린 뒤 다른 카메라를 고를 수 있습니다. 볼 권한이 있는 카메라만 보입니다."), side));
-  col->addLayout(head);
-  search_ = new QLineEdit(side);
-  search_->setObjectName(QStringLiteral("S10-search"));
-  search_->setPlaceholderText(QStringLiteral("이름 · 주소 검색"));
-  search_->setClearButtonEnabled(true);
-  col->addWidget(search_);
-  list_ = new QListWidget(side);
-  list_->setObjectName(QStringLiteral("S10-list"));
-  list_->setAccessibleName(QStringLiteral("카메라 목록"));
-  col->addWidget(list_, 1);
-  connect(search_, &QLineEdit::textChanged, this, [this](const QString& text) {
-    for (int i = 0; i < list_->count(); ++i) {
-      QListWidgetItem* it = list_->item(i);
-      it->setHidden(!text.isEmpty() && !it->text().contains(text, Qt::CaseInsensitive) &&
-                    !it->toolTip().contains(text, Qt::CaseInsensitive));
-    }
-  });
-  connect(list_, &QListWidget::currentItemChanged, this, [this](QListWidgetItem* item) {
-    if (item) setCamera(item->data(kIdRole).toString());
-  });
-  return side;
+QWidget* CameraSettingsPage::buildNav() {
+  nav_ = new CameraNav(QStringLiteral("S10"), this);
+  nav_->setPending(QStringLiteral("video"), QStringLiteral("서버 준비 중 — 영상(Imaging: 밝기 · WDR · 주야간) 설정 엔드포인트가 없습니다"));
+  nav_->setCurrent(section_);
+  connect(nav_, &CameraNav::picked, this, &CameraSettingsPage::pickNav);
+  return nav_;
+}
+
+// 설정 메뉴 — 이 페이지 안 묶음은 바꿔 보이고, 그 밖은 해당 화면을 연다(PTZ · 마스킹은 이 카메라로)
+void CameraSettingsPage::pickNav(const QString& id) {
+  if (id == QLatin1String("stream") || id == QLatin1String("sec") || id == QLatin1String("general")) return setSection(id);
+  nav_->setCurrent(section_);
+  const QVariantMap cam{{QStringLiteral("camera"), camera_}};
+  if (id == QLatin1String("privacy")) return emit privacyRequested(camera_);
+  if (id == QLatin1String("diag")) return emit intentRequested(QStringLiteral("camera.diagnose"), cam);
+  static const std::pair<const char*, const char*> pages[] = {
+      {"event", "event_rules"}, {"storage", "storage"}, {"cluster", "cluster"}, {"roles", "roles"}, {"shortcuts", "shortcuts"}};
+  for (const auto& [nav, page] : pages)
+    if (id == QLatin1String(nav))
+      return emit intentRequested(QStringLiteral("settings.open"), {{QStringLiteral("page"), QString::fromLatin1(page)}});
+}
+
+void CameraSettingsPage::setSection(const QString& id) {
+  if (id != QLatin1String("stream") && id != QLatin1String("sec") && id != QLatin1String("general")) return;
+  section_ = id;
+  nav_->setCurrent(id);
+  stream_box_->setVisible(id == QLatin1String("stream"));
+  security_card_->setVisible(id == QLatin1String("sec"));
+  general_card_->setVisible(id == QLatin1String("general"));
 }
 
 QWidget* CameraSettingsPage::buildDetail() {
@@ -282,23 +279,36 @@ QWidget* CameraSettingsPage::buildDetail() {
   col->setContentsMargins(m::kSpaceXl, m::kSpaceLg + 2, m::kSpaceXl, m::kSpaceLg + 2);
   col->setSpacing(m::kSpaceLg + 2);
   col->addWidget(buildHead(body_));
+  // 스트림 · 녹화 묶음
+  stream_box_ = new QWidget(body_);
+  stream_box_->setObjectName(QStringLiteral("S10-stream"));
+  auto* stream = new QVBoxLayout(stream_box_);
+  stream->setContentsMargins(0, 0, 0, 0);
+  stream->setSpacing(m::kSpaceLg + 2);
   auto* row1 = hbox();
   row1->setSpacing(m::kSpaceLg + 2);
-  row1->addWidget(buildChannels(body_), 1);
-  row1->addWidget(buildSegment(body_), 1);
-  col->addLayout(row1);
-  col->addWidget(buildMode(body_));
+  row1->addWidget(buildChannels(stream_box_), 1);
+  row1->addWidget(buildSegment(stream_box_), 1);
+  stream->addLayout(row1);
+  stream->addWidget(buildMode(stream_box_));
   auto* row2 = hbox();
   row2->setSpacing(m::kSpaceLg + 2);
-  row2->addWidget(buildBuffer(body_), 1);
-  row2->addWidget(buildCipher(body_), 1);
-  row2->addWidget(buildEvents(body_), 1);
-  col->addLayout(row2);
-  auto* row3 = hbox();
-  row3->setSpacing(m::kSpaceLg + 2);
-  row3->addWidget(buildGeneral(body_), 1);
-  row3->addWidget(buildSecurity(body_), 1);
-  col->addLayout(row3);
+  row2->addWidget(buildBuffer(stream_box_), 1);
+  row2->addWidget(buildCipher(stream_box_), 1);
+  row2->addWidget(buildEvents(stream_box_), 1);
+  stream->addLayout(row2);
+  col->addWidget(stream_box_);
+  // 보안 · 계정 · 일반 · 장치 묶음(카드 너비 560 까지)
+  security_card_ = buildSecurity(body_);
+  security_card_->setMaximumWidth(560);
+  security_card_->setMinimumWidth(480);
+  col->addWidget(security_card_, 0, Qt::AlignLeft);
+  general_card_ = buildGeneral(body_);
+  general_card_->setMaximumWidth(560);
+  general_card_->setMinimumWidth(480);
+  col->addWidget(general_card_, 0, Qt::AlignLeft);
+  security_card_->hide();
+  general_card_->hide();
   col->addStretch(1);
   scroll->setWidget(body_);
   return scroll;
@@ -323,17 +333,12 @@ QWidget* CameraSettingsPage::buildHead(QWidget* parent) {
   head_rec_->setFont(ui::uiFont(m::kTextSm, QFont::DemiBold));
   row->addWidget(head_rec_);
   row->addStretch(1);
-  auto* diagnose = ui::kit::ghostButton(QStringLiteral("스트림 진단"), card);
-  diagnose->setObjectName(QStringLiteral("S10-diagnose"));
-  connect(diagnose, &QPushButton::clicked, this,
-          [this] { emit intentRequested(QStringLiteral("camera.diagnose"), {{QStringLiteral("camera"), camera_}}); });
-  row->addWidget(diagnose);
-  auto* privacy = ui::kit::secondaryButton(QStringLiteral("PTZ · 마스킹"), card);
-  privacy->setObjectName(QStringLiteral("S10-privacy"));
-  connect(privacy, &QPushButton::clicked, this, [this] { emit privacyRequested(camera_); });
-  row->addWidget(privacy);
+  // 스트림 진단 · PTZ · 마스킹은 왼쪽 설정 메뉴(진단 · PTZ · 마스킹)로 간다
   auto* replace = ui::kit::secondaryButton(QStringLiteral("장치 교체"), card);
   replace->setObjectName(QStringLiteral("S10-10"));
+  replace->setIcon(glyphIcon(Glyph::Swap, ui::ThemeManager::instance().color(u"tx")));
+  connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, replace,
+          [replace] { replace->setIcon(glyphIcon(Glyph::Swap, ui::ThemeManager::instance().color(u"tx"))); });
   connect(replace, &QPushButton::clicked, this, [this] { askReplace(); });
   editors_ << replace;
   row->addWidget(replace);
@@ -384,10 +389,23 @@ QWidget* CameraSettingsPage::buildChannels(QWidget* parent) {
   ladder_big_ = new QLabel(ladder);
   ladder_big_->setObjectName(QStringLiteral("S10-03-big"));
   lc->addWidget(ladder_big_, 1, 1);
+  ladder_ = new SwitchButton(QStringLiteral("S10-03-ladder"), QStringLiteral("큰 타일 녹화 채널 전환"), ladder);
+  lc->addWidget(ladder_, 1, 2);
   lc->setColumnStretch(1, 1);
+  lc->setColumnMinimumWidth(0, 108);
   card->box()->addWidget(ladder);
+  connect(ladder_, &QAbstractButton::toggled, this, [this](bool on) {
+    if (!filling_) setDraft(QStringLiteral("ladder_large_record"), on);
+  });
 
   auto* row = hbox();
+  row->addWidget(fieldLabel(QStringLiteral("빠른 시작"), card));
+  fast_ = new SwitchButton(QStringLiteral("S10-03-fast"), QStringLiteral("빠른 시작"), card);
+  row->addWidget(fast_);
+  connect(fast_, &QAbstractButton::toggled, this, [this](bool on) {
+    if (!filling_) setDraft(QStringLiteral("fast_start"), on);
+  });
+  row->addStretch(1);
   row->addWidget(fieldLabel(QStringLiteral("전송"), card));
   transport_ = new QButtonGroup(card);
   transport_->addButton(health::segButton(QStringLiteral("TCP"), QStringLiteral("S10-03-tcp"), card), 0);
@@ -399,7 +417,6 @@ QWidget* CameraSettingsPage::buildChannels(QWidget* parent) {
   QWidget* segs = segRow(transport_, card);
   qobject_cast<QHBoxLayout*>(segs->layout())->addWidget(multicast);
   row->addWidget(segs);
-  row->addStretch(1);
   card->box()->addLayout(row);
   connect(transport_, &QButtonGroup::idClicked, this,
           [this](int id) { setDraft(QStringLiteral("rtsp_transport"), id == 1 ? "udp" : "tcp"); });
@@ -638,15 +655,14 @@ QWidget* CameraSettingsPage::buildBuffer(QWidget* parent) {
   audio->addWidget(new ui::HelpButton(
       QStringLiteral("녹음 잠금"), QStringLiteral("공개된 장소의 영상정보처리기기는 녹음할 수 없어 기본으로 잠겨 있습니다."),
       QStringLiteral("개인정보보호법 제25조 제5항. 비공개 장소이거나 법적 근거가 있을 때만 시스템관리자가 사유 · 근거 · 재인증과 함께 "
-                     "해제를 요청하고, 승인 · 해제는 감사 로그에 남습니다. 서버 준비 중 — 카메라 audio_policy · site_type 필드와 "
-                     "해제 요청 · 승인 흐름(PUT /api/v1/cameras/{id})이 아직 없습니다."),
+                     "해제를 요청하고, 승인 · 해제는 감사 로그에 남습니다(카메라 site_type · audio_policy · audio_basis, "
+                     "PRD R8.10)."),
       card));
   audio->addStretch(1);
-  auto* request = ui::kit::ghostButton(QStringLiteral("해제 요청…"), card);
-  request->setObjectName(QStringLiteral("S10-06-audio"));
-  request->setEnabled(false);
-  request->setToolTip(QStringLiteral("서버 준비 중 — audio_policy · 해제 승인 흐름"));
-  audio->addWidget(request);
+  audio_request_ = ui::kit::ghostButton(QStringLiteral("해제 요청…"), card);
+  audio_request_->setObjectName(QStringLiteral("S10-06-audio"));
+  connect(audio_request_, &QPushButton::clicked, this, [this] { askAudioUnlock(); });
+  audio->addWidget(audio_request_);
   card->box()->addLayout(audio);
   return card;
 }
@@ -676,9 +692,7 @@ QWidget* CameraSettingsPage::buildCipher(QWidget* parent) {
   });
   grid->addWidget(fieldLabel(QStringLiteral("이중 녹화"), card), 1, 0);
   auto* dual = hbox();
-  dual_ = new QCheckBox(card);
-  dual_->setObjectName(QStringLiteral("S10-07-dual"));
-  dual_->setAccessibleName(QStringLiteral("이중 녹화"));
+  dual_ = new SwitchButton(QStringLiteral("S10-07-dual"), QStringLiteral("이중 녹화"), card);
   editors_ << dual_;
   dual->addWidget(dual_);
   dual_label_ = new QLabel(card);
@@ -686,7 +700,7 @@ QWidget* CameraSettingsPage::buildCipher(QWidget* parent) {
   dual->addWidget(dual_label_, 1);
   grid->addLayout(dual, 1, 1);
   grid->setColumnStretch(1, 1);
-  connect(dual_, &QCheckBox::toggled, this, [this](bool on) {
+  connect(dual_, &QAbstractButton::toggled, this, [this](bool on) {
     if (!filling_) setRecording("dual_record", on);
   });
   card->box()->addLayout(grid);
@@ -698,13 +712,30 @@ QWidget* CameraSettingsPage::buildEvents(QWidget* parent) {
   auto* card = new Card(parent);
   card->setObjectName(QStringLiteral("S10-08"));
   cardHead(card, QStringLiteral("이벤트 저장 · 사용량"), nullptr, QStringLiteral("이벤트 저장 · 예상 사용량"),
-           QStringLiteral("이벤트 클립을 따로 저장할 곳과 이 카메라의 예상 저장 사용량입니다."),
-           QStringLiteral("예상 사용량 = 실측 비트레이트(스트림 진단의 녹화 채널) × 보존 일수 × 이중 녹화(2). 서버 준비 중 — 이벤트 "
-                          "저장 대상 목록(event_targets)과 업로드 대기 수를 주는 엔드포인트가 없어 지금 대상만 보입니다."));
+           QStringLiteral("이벤트 클립을 따로 저장할 곳입니다. 녹화본에 표시만을 고르면 녹화본에 표시만 남깁니다."),
+           QStringLiteral("원격 대상이 끊기면 클립은 로컬 디스크 버퍼에 쌓였다가 다시 올라갑니다. 대상 상태는 저장소에서 봅니다. 예상 "
+                          "사용량 = 실측 비트레이트(스트림 진단의 녹화 채널) × 보존 일수 × 이중 녹화(2). 대상 목록은 "
+                          "GET /api/v1/storage/event-targets(storage.manage)에서 받습니다."));
   card->box()->addWidget(fieldLabel(QStringLiteral("이벤트 영상"), card));
-  event_target_ = new QLabel(card);
+  event_target_ = new QComboBox(card);
   event_target_->setObjectName(QStringLiteral("S10-08-target"));
+  event_target_->setAccessibleName(QStringLiteral("이벤트 영상"));
   card->box()->addWidget(event_target_);
+  connect(event_target_, &QComboBox::currentIndexChanged, this, [this] {
+    if (!filling_ && event_target_->currentData().isValid())
+      setRecording("event_storage", ss(event_target_->currentData().toString()));
+  });
+  event_pending_ = new QPushButton(card);
+  event_pending_->setObjectName(QStringLiteral("S10-08-pending"));
+  event_pending_->setProperty("link", true);
+  health::setTone(event_pending_, Tone::Warn);
+  event_pending_->setFont(ui::uiFont(m::kTextSm));
+  event_pending_->setCursor(Qt::PointingHandCursor);
+  event_pending_->setToolTip(QStringLiteral("저장소 › 이벤트 저장 대상"));
+  event_pending_->hide();
+  connect(event_pending_, &QPushButton::clicked, this,
+          [this] { emit intentRequested(QStringLiteral("settings.open"), {{QStringLiteral("page"), QStringLiteral("storage")}}); });
+  card->box()->addWidget(event_pending_, 0, Qt::AlignLeft);
   auto* line = new QFrame(card);
   line->setObjectName(QStringLiteral("divider"));
   line->setFrameShape(QFrame::HLine);
@@ -771,10 +802,11 @@ QWidget* CameraSettingsPage::buildSecurity(QWidget* parent) {
   auto* card = new Card(parent);
   card->setObjectName(QStringLiteral("S10-sec"));
   security_changed_ = changedLabel(QStringLiteral("S10-sec-changed"), card);
-  cardHead(card, QStringLiteral("보안 · 계정"), security_changed_, QStringLiteral("RTSP 인증"),
+  cardHead(card, QStringLiteral("보안 · 계정"), security_changed_, QStringLiteral("S10-01 RTSP Basic 인증"),
            QStringLiteral("카메라 인증은 Digest 를 씁니다. Basic 은 비밀번호가 사실상 평문으로 오가므로 기본으로 꺼져 있습니다."),
-           QStringLiteral("비밀번호는 바꿀 때만 넣습니다(서버가 암호화해 저장하며 이 PC 에는 남지 않음). 서버 준비 중 — 카메라별 "
-                          "allow_basic_auth 필드가 아직 없어 Basic 허용은 바꿀 수 없습니다."));
+           QStringLiteral("Basic 만 지원하는 카메라(기능 조사 ⚠ basic_only)는 이 카메라에서만 허용해야 등록 · 녹화됩니다. 켜면 경고가 "
+                          "붙고, 허용 · 해제는 저장할 때 감사 로그에 남습니다(카메라 allow_basic_auth, PRD R15). 계정 비밀번호는 바꿀 "
+                          "때만 넣습니다 — 서버가 암호화해 저장하며 이 PC 에는 남지 않습니다."));
   auto* grid = new QGridLayout;
   grid->setHorizontalSpacing(m::kSpaceLg);
   grid->setVerticalSpacing(m::kSpaceMd);
@@ -794,17 +826,42 @@ QWidget* CameraSettingsPage::buildSecurity(QWidget* parent) {
   connect(password_, &QLineEdit::textEdited, this, [this](const QString& t) { setDraft(QStringLiteral("password"), ss(t)); });
   editors_ << user_ << password_;
   grid->addWidget(fieldLabel(QStringLiteral("인증 방식"), card), 2, 0);
-  auto* auth = new QLabel(QStringLiteral("Digest"), card);
-  auth->setFont(monoFont(m::kTextSm));
-  grid->addWidget(auth, 2, 1);
+  auth_label_ = new QLabel(QStringLiteral("Digest"), card);
+  auth_label_->setObjectName(QStringLiteral("S10-sec-auth"));
+  auth_label_->setFont(monoFont(m::kTextSm));
+  grid->addWidget(auth_label_, 2, 1);
   grid->addWidget(fieldLabel(QStringLiteral("Basic 허용"), card), 3, 0);
-  auto* basic = new QCheckBox(QStringLiteral("꺼짐 · 기본"), card);
-  basic->setObjectName(QStringLiteral("S10-sec-basic"));
-  basic->setEnabled(false);
-  basic->setToolTip(QStringLiteral("서버 준비 중 — allow_basic_auth"));
-  grid->addWidget(basic, 3, 1);
+  auto* brow = hbox();
+  basic_ = new SwitchButton(QStringLiteral("S10-sec-basic"), QStringLiteral("RTSP Basic 인증 허용"), card);
+  brow->addWidget(basic_);
+  basic_label_ = new QLabel(card);
+  basic_label_->setObjectName(QStringLiteral("S10-sec-basic-label"));
+  brow->addWidget(basic_label_, 1);
+  grid->addLayout(brow, 3, 1);
   grid->setColumnStretch(1, 1);
   card->box()->addLayout(grid);
+  connect(basic_, &QAbstractButton::toggled, this, [this](bool on) {
+    if (!filling_) setDraft(QStringLiteral("allow_basic_auth"), on);
+  });
+  // 켜면: ▲ Basic 허용 · 이 카메라만 · 저장하면 감사 기록
+  basic_warn_ = new QFrame(card);
+  basic_warn_->setObjectName(QStringLiteral("S10-sec-warn"));
+  basic_warn_->setAttribute(Qt::WA_StyledBackground);
+  basic_warn_->setAccessibleName(QStringLiteral("Basic 허용 경고"));
+  auto* wrow = new QHBoxLayout(basic_warn_);
+  wrow->setContentsMargins(m::kSpaceMd + 2, m::kSpaceMd, m::kSpaceMd + 2, m::kSpaceMd);
+  wrow->setSpacing(m::kSpaceMd);
+  auto* whead = new QLabel(QStringLiteral("▲ Basic 허용"), basic_warn_);
+  whead->setFont(ui::uiFont(m::kTextSm, QFont::DemiBold));
+  health::setTone(whead, Tone::Warn);
+  wrow->addWidget(whead);
+  auto* wtext = new QLabel(QStringLiteral("이 카메라만 · 저장하면 감사 기록"), basic_warn_);
+  wtext->setFont(ui::uiFont(m::kTextSm));
+  wrow->addWidget(wtext, 1);
+  ui::kit::setThemedStyle(basic_warn_, QStringLiteral("#S10-sec-warn { background: {{wb}}; border: 1px solid {{wl}}; border-radius: 6px; }"
+                                                      " #S10-sec-warn QLabel { background: transparent; }"));
+  basic_warn_->hide();
+  card->box()->addWidget(basic_warn_);
   card->box()->addStretch(1);
   return card;
 }
@@ -829,15 +886,12 @@ void CameraSettingsPage::refreshCameras() {
     }
     self->cameras_ = r.body.is_array() ? r.body : json::array();
     {
-      const QSignalBlocker block(self->list_);
-      self->list_->clear();
+      const QSignalBlocker block(self->camera_box_);
+      self->camera_box_->clear();
       for (const json& c : self->cameras_) {
-        auto* it = new QListWidgetItem(jstr(c, "name"), self->list_);
-        it->setData(kIdRole, jstr(c, "id"));
-        it->setToolTip(jstr(c, "host"));
-        it->setSizeHint(QSize(0, m::kRow));
+        self->camera_box_->addItem(jstr(c, "name"), jstr(c, "id"));
+        self->camera_box_->setItemData(self->camera_box_->count() - 1, jstr(c, "host"), Qt::ToolTipRole);
       }
-      emit self->search_->textChanged(self->search_->text());
     }
     if (self->cameras_.empty()) {
       self->camera_.clear();
@@ -852,10 +906,77 @@ void CameraSettingsPage::refreshCameras() {
       return self->setCamera(jstr(self->cameras_.front(), "id"));
     }
     // 고른 카메라 표시를 되살린다
-    const QSignalBlocker block(self->list_);
-    for (int i = 0; i < self->list_->count(); ++i)
-      if (self->list_->item(i)->data(kIdRole).toString() == keep) self->list_->setCurrentRow(i);
+    {
+      const QSignalBlocker block(self->camera_box_);
+      self->camera_box_->setCurrentIndex(self->camera_box_->findData(keep));
+    }
+    if (!self->base_.contains("id")) self->loadCamera(keep);
   });
+  loadRegions();
+  loadTargets();
+}
+
+// 경로의 지역 이름(GET /regions) — 못 받으면 "설정 › 카메라 ›" 만 보인다
+void CameraSettingsPage::loadRegions() {
+  QPointer<CameraSettingsPage> self(this);
+  deps_.rest->get(QStringLiteral("/api/v1/regions"), [self](net::ApiResult r) {
+    if (!self) return;
+    self->regions_ = r.ok && r.body.is_array() ? r.body : json::array();
+    self->refreshState();
+  });
+}
+
+// 이벤트 저장 대상(GET /storage/event-targets) — 404 · 501 이면 서버 준비 중, 403 이면 storage.manage 없음
+void CameraSettingsPage::loadTargets() {
+  QPointer<CameraSettingsPage> self(this);
+  deps_.rest->get(QStringLiteral("/api/v1/storage/event-targets"), [self](net::ApiResult r) {
+    if (!self) return;
+    switch (ui::kit::classifyProbe(r)) {
+      case Probe::Available:
+        self->targets_ = r.body.is_array() ? r.body : json::array();
+        self->targets_note_.clear();
+        break;
+      case Probe::ServerPending:
+        self->targets_ = json::array();
+        self->targets_note_ = QStringLiteral("서버 준비 중 — GET /api/v1/storage/event-targets");
+        break;
+      case Probe::NoPermission:
+        self->targets_ = json::array();
+        self->targets_note_ = ui::kit::permissionTooltip(QStringLiteral("storage.manage"));
+        break;
+      case Probe::Error:
+        self->targets_ = json::array();
+        self->targets_note_ = QStringLiteral("저장 대상 목록을 받지 못했습니다 — %1").arg(failReason(r));
+        break;
+    }
+    self->fillTargets();
+    self->refreshState();
+  });
+}
+
+namespace {
+QString targetLabel(const json& t) {
+  const QString kind = jstr(t, "kind"), name = jstr(t, "name").isEmpty() ? jstr(t, "id") : jstr(t, "name");
+  if (kind == QLatin1String("none")) return QStringLiteral("녹화본에 표시만");
+  if (kind == QLatin1String("local")) return QStringLiteral("로컬 · %1").arg(name);
+  const QString addr = jstr(t, "address");
+  return QStringLiteral("원격 · %1%2").arg(name, addr.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(addr));
+}
+}  // namespace
+
+void CameraSettingsPage::fillTargets() {
+  const bool was = filling_;
+  filling_ = true;
+  event_target_->clear();
+  const QString cur = jstr(field(draft_, "recording"), "event_storage");
+  for (const json& t : targets_) event_target_->addItem(targetLabel(t), jstr(t, "id"));
+  if (event_target_->findData(cur) < 0) {
+    // 목록을 못 받았거나 목록에 없는 값 — 지금 값만(빈 값 = 녹화본에 표시만)
+    event_target_->addItem(cur.isEmpty() || cur == QLatin1String("none") ? QStringLiteral("녹화본에 표시만") : cur, cur);
+  }
+  event_target_->setCurrentIndex(event_target_->findData(cur));
+  event_target_->setToolTip(targets_note_);
+  filling_ = was;
 }
 
 json CameraSettingsPage::cameraById(const QString& id) const {
@@ -865,19 +986,22 @@ json CameraSettingsPage::cameraById(const QString& id) const {
 }
 
 void CameraSettingsPage::setCamera(const QString& id) {
-  if (id.isEmpty() || dirtyCount() > 0 || saving_) {
+  if (id.isEmpty() || (id != camera_ && (dirtyCount() > 0 || saving_))) {
     // 고른 표시를 지금 카메라로 되돌린다
-    const QSignalBlocker block(list_);
-    for (int i = 0; i < list_->count(); ++i)
-      if (list_->item(i)->data(kIdRole).toString() == camera_) list_->setCurrentRow(i);
+    const QSignalBlocker block(camera_box_);
+    camera_box_->setCurrentIndex(camera_box_->findData(camera_));
     return;
   }
   {
-    const QSignalBlocker block(list_);
-    for (int i = 0; i < list_->count(); ++i)
-      if (list_->item(i)->data(kIdRole).toString() == id) list_->setCurrentRow(i);
+    const QSignalBlocker block(camera_box_);
+    camera_box_->setCurrentIndex(camera_box_->findData(id));
   }
   if (id == camera_ && base_.contains("id")) return;
+  if (!loaded_) {
+    // 목록을 받기 전에 불렸으면(PTZ · 마스킹 화면의 [카메라 설정] 등) 목록을 받은 뒤 이 카메라를 연다
+    camera_ = id;
+    return refreshCameras();
+  }
   loadCamera(id);
 }
 
@@ -975,12 +1099,23 @@ void CameraSettingsPage::fillFields() {
   if (!suite.isEmpty() && cipher_->findData(suite) < 0) cipher_->addItem(suite, suite);
   cipher_->setCurrentIndex(std::max(0, cipher_->findData(suite)));
   dual_->setChecked(field(rec, "dual_record").is_boolean() && rec.at("dual_record").get<bool>());
-  const QString target = jstr(rec, "event_storage");
-  event_target_->setText(target.isEmpty() ? QStringLiteral("녹화본에 표시만") : target);
-  const bool audio = field(rec, "record_audio").is_boolean() && rec.at("record_audio").get<bool>();
-  setChip(audio_lock_, audio ? QStringLiteral("▲ 녹음 켜짐") : QStringLiteral("잠김"), Tone::Warn);
+  fillTargets();
+  fillSwitch(ladder_, "ladder_large_record", true);
+  fillSwitch(fast_, "fast_start", true);
+  fillSwitch(basic_, "allow_basic_auth", false);
+  // 녹음은 카메라 audio_policy(R8.10). 없거나 disabled = 잠김
+  const QString audio = jstr(draft_, "audio_policy");
+  setChip(audio_lock_, audio.isEmpty() || audio == QLatin1String("disabled") ? QStringLiteral("잠김") : QStringLiteral("▲ 녹음 켜짐"),
+          Tone::Warn);
   filling_ = false;
   refreshMode();
+}
+
+void CameraSettingsPage::fillSwitch(SwitchButton* sw, const char* key, bool def) {
+  const json v = field(draft_, key);
+  sw->setChecked(v.is_boolean() ? v.get<bool>() : def);
+  // 서버가 이 키를 돌려주지 않으면(구현 전) 바꿔도 저장되지 않으므로 잠근다
+  sw->setProperty("serverPending", !field(base_, key).is_boolean());
 }
 
 void CameraSettingsPage::setDraft(const QString& key, const json& value) {
@@ -1072,12 +1207,12 @@ void CameraSettingsPage::refreshState() {
     return std::any_of(keys.begin(), keys.end(), [&](const char* k) { return changed.contains(QString::fromLatin1(k)); });
   };
   general_changed_->setVisible(any({"name", "host", "http_port"}));
-  channels_changed_->setVisible(any({"record_profile", "live_profile", "rtsp_transport"}));
+  channels_changed_->setVisible(any({"record_profile", "live_profile", "rtsp_transport", "fast_start", "ladder_large_record"}));
   segment_changed_->setVisible(any({"recording.segment_seconds"}) || group_pending_);
   mode_changed_->setVisible(any({"recording.mode", "recording.schedule"}));
   buffer_changed_->setVisible(any({"recording.pre_event_s", "recording.post_event_s", "recording.retention_days"}));
   cipher_changed_->setVisible(any({"recording.cipher_suite", "recording.dual_record"}));
-  security_changed_->setVisible(any({"username", "password"}));
+  security_changed_->setVisible(any({"username", "password", "allow_basic_auth"}));
 
   QString state;
   if (!have) {
@@ -1105,12 +1240,56 @@ void CameraSettingsPage::refreshState() {
   revert_->setEnabled(have && dirty > 0 && !saving_);
   fail_band_->setVisible(failed_);
   fail_text_->setText(QStringLiteral("%1 · 변경 %2개 유지").arg(fail_reason_).arg(dirty));
-  list_->setEnabled(dirty == 0 && !saving_);
-  list_->setToolTip(dirty > 0 ? QStringLiteral("저장하거나 되돌린 뒤 다른 카메라를 고릅니다") : QString());
+  camera_box_->setEnabled(dirty == 0 && !saving_);
+  camera_box_->setToolTip(dirty > 0 ? QStringLiteral("저장하거나 되돌린 뒤 다른 카메라를 고릅니다") : QString());
   for (QWidget* w : editors_) w->setEnabled(have && !ro && !saving_);
+  for (SwitchButton* sw : {ladder_, fast_, basic_}) {
+    const bool pending = sw->property("serverPending").toBool();
+    sw->setEnabled(have && !ro && !saving_ && !pending);
+    sw->setToolTip(pending ? QStringLiteral("서버 준비 중 — 카메라 응답에 이 설정이 없습니다") : ro ? ui::kit::permissionTooltip(kManage)
+                                                                                     : sw->accessibleName());
+  }
+  // 보안 · 계정: Basic 허용 스위치 · 인증 방식 · 경고 띠
+  const bool basic = field(draft_, "allow_basic_auth").is_boolean() && draft_.at("allow_basic_auth").get<bool>();
+  basic_label_->setText(basic ? QStringLiteral("⚠ 허용 · 평문 자격 증명") : QStringLiteral("꺼짐 · 기본"));
+  basic_label_->setFont(ui::uiFont(m::kTextSm, basic ? QFont::DemiBold : QFont::Normal));
+  health::setTone(basic_label_, basic ? Tone::Warn : Tone::Muted);
+  auth_label_->setText(basic ? QStringLiteral("Digest · Basic") : QStringLiteral("Digest"));
+  basic_warn_->setVisible(basic);
+  // 이벤트 저장: 고른 대상의 업로드 대기
+  event_target_->setEnabled(have && !ro && !saving_ && !targets_.empty());
+  event_pending_->hide();
+  for (const json& t : targets_) {
+    if (jstr(t, "id") != jstr(field(draft_, "recording"), "event_storage")) continue;
+    const int pending = jint(t, "pending", 0);
+    if (pending <= 0) break;
+    event_pending_->setText(QStringLiteral("▲ 업로드 대기 %1%2")
+                                .arg(pending)
+                                .arg(jstr(t, "state") == QLatin1String("retrying") ? QStringLiteral(" · 재시도 중") : QString()));
+    event_pending_->show();
+  }
+  // 녹음 해제 요청: camera.manage + 서버가 audio_policy 를 돌려줄 때(R8.10)
+  const bool audio_contract = field(base_, "audio_policy").is_string();
+  audio_request_->setEnabled(have && !ro && !saving_ && audio_contract);
+  audio_request_->setToolTip(!audio_contract ? QStringLiteral("서버 준비 중 — 카메라 audio_policy · site_type")
+                             : ro            ? ui::kit::permissionTooltip(kManage)
+                                             : QStringLiteral("녹음 잠금 해제 요청"));
 
   const QString name = jstr(draft_, "name");
-  path_name_->setText(name);
+  // 경로: 설정 › 카메라 › <상위 지역 …> ›
+  QStringList crumb = {QStringLiteral("설정"), QStringLiteral("카메라")};
+  {
+    QStringList chain;
+    QString rid = jstr(draft_, "region_id");
+    for (int guard = 0; !rid.isEmpty() && guard < 16; ++guard) {
+      const auto it = std::find_if(regions_.begin(), regions_.end(), [&](const json& r) { return jstr(r, "id") == rid; });
+      if (it == regions_.end()) break;
+      chain.prepend(jstr(*it, "name"));
+      rid = jstr(*it, "parent_id");
+    }
+    crumb << chain;
+  }
+  path_name_->setText(crumb.join(QStringLiteral(" › ")) + QStringLiteral(" ›"));
   head_name_->setText(name);
   QStringList meta = {camera_.left(8)};
   if (!jstr(draft_, "model").isEmpty()) meta << jstr(draft_, "model");
@@ -1288,6 +1467,108 @@ QDialog* CameraSettingsPage::askGroupApply() {
     group_pending_ = true;
     failed_ = false;
     refreshState();
+  });
+  dlg->open();
+  return dlg;
+}
+
+QDialog* CameraSettingsPage::askAudioUnlock() {
+  if (!base_.contains("id") || readOnly() || !audio_request_->isEnabled()) return nullptr;
+  auto* dlg = new QDialog(this);
+  dlg->setObjectName(QStringLiteral("S10-06-dialog"));
+  dlg->setAttribute(Qt::WA_DeleteOnClose);
+  dlg->setWindowTitle(QStringLiteral("녹음 잠금 해제 요청"));
+  dlg->setMinimumWidth(460);
+  ui::kit::setThemedStyle(dlg, settingsStyle());
+  auto* col = new QVBoxLayout(dlg);
+  col->setContentsMargins(m::kSpaceXl + 2, m::kSpaceXl + 2, m::kSpaceXl + 2, m::kSpaceXl + 2);
+  col->setSpacing(m::kSpaceLg);
+  auto* title = new QLabel(QStringLiteral("녹음 잠금 해제 요청"), dlg);
+  title->setFont(ui::uiFont(m::kTextMd, QFont::DemiBold));
+  col->addWidget(title);
+  auto* chip = chipLabel(QStringLiteral("S10-06-dialog-chip"), dlg);
+  setChip(chip, QStringLiteral("▲ 공개 장소는 녹음 불가"), Tone::Warn);
+  col->addWidget(chip, 0, Qt::AlignLeft);
+  auto field_box = [&](const QString& label, QWidget* w) {
+    auto* box = new QVBoxLayout;
+    box->setSpacing(m::kSpaceXs + 1);
+    box->addWidget(fieldLabel(label, dlg));
+    box->addWidget(w);
+    col->addLayout(box);
+  };
+  auto* basis = new QComboBox(dlg);
+  basis->setObjectName(QStringLiteral("S10-06-basis"));
+  basis->setAccessibleName(QStringLiteral("근거"));
+  basis->addItem(QStringLiteral("비공개 장소"), QStringLiteral("consent"));
+  basis->addItem(QStringLiteral("법령에 근거 있음"), QStringLiteral("law"));
+  field_box(QStringLiteral("근거"), basis);
+  auto* why = new QLineEdit(dlg);
+  why->setObjectName(QStringLiteral("S10-06-reason"));
+  why->setAccessibleName(QStringLiteral("사유"));
+  why->setPlaceholderText(QStringLiteral("근거 문서 번호 · 설명"));
+  field_box(QStringLiteral("사유"), why);
+  auto* pw = new QLineEdit(dlg);
+  pw->setObjectName(QStringLiteral("S10-06-password"));
+  pw->setAccessibleName(QStringLiteral("비밀번호 재확인"));
+  pw->setEchoMode(QLineEdit::Password);
+  field_box(QStringLiteral("비밀번호 재확인"), pw);
+  auto* result = new QLabel(dlg);
+  result->setObjectName(QStringLiteral("S10-06-result"));
+  result->setWordWrap(true);
+  result->hide();
+  col->addWidget(result);
+  auto* buttons = hbox();
+  auto* note = health::mutedLabel(QStringLiteral("시스템관리자 승인 후 적용"), dlg);
+  note->setFont(ui::uiFont(m::kTextSm));
+  buttons->addWidget(note, 1);
+  auto* cancel = ui::kit::secondaryButton(QStringLiteral("취소"), dlg);
+  cancel->setObjectName(QStringLiteral("S10-06-cancel"));
+  connect(cancel, &QPushButton::clicked, dlg, &QDialog::reject);
+  buttons->addWidget(cancel);
+  auto* send = ui::kit::primaryButton(QStringLiteral("요청 보내기"), dlg);
+  send->setObjectName(QStringLiteral("S10-06-send"));
+  send->setEnabled(false);
+  buttons->addWidget(send);
+  col->addLayout(buttons);
+  auto ready = [why, pw, send] { send->setEnabled(!why->text().trimmed().isEmpty() && !pw->text().isEmpty()); };
+  connect(why, &QLineEdit::textChanged, dlg, ready);
+  connect(pw, &QLineEdit::textChanged, dlg, ready);
+  const QString path = kCameras + QLatin1Char('/') + camera_;
+  QPointer<CameraSettingsPage> self(this);
+  QPointer<QDialog> guard(dlg);
+  connect(send, &QPushButton::clicked, dlg, [=, this] {
+    send->setEnabled(false);
+    // R8.10: 비공개 장소 + 근거(ground · doc_ref · reason) — 재인증 비밀번호는 current_password(카메라 password 와 겹치지 않게)
+    const QString reason = why->text().trimmed();
+    const json body = {{"site_type", "non_public"},
+                       {"audio_policy", "live_and_record"},
+                       {"audio_basis", {{"ground", ss(basis->currentData().toString())}, {"doc_ref", ss(reason.section(QStringLiteral(" · "), 0, 0))},
+                                        {"reason", ss(reason)}}},
+                       {"current_password", ss(pw->text())}};
+    deps_.rest->put(path, body, [self, guard, send, result](net::ApiResult r) {
+      if (!self || !guard) return;
+      send->setEnabled(true);
+      QString text;
+      if (r.ok && r.body.is_object() && r.body.contains("audio_policy")) {
+        emit self->notice(QStringLiteral("녹음 해제를 요청했습니다 · 시스템관리자 승인 후 적용"));
+        guard->accept();
+        return self->loadCamera(self->camera_);
+      }
+      if (r.ok) {
+        text = QStringLiteral("서버 준비 중 — audio_policy 를 저장하지 않았습니다");
+      } else if (r.error.code == QLatin1String("audio_forbidden_public")) {
+        text = QStringLiteral("공개 장소 카메라는 녹음할 수 없습니다(개인정보 보호법 제25조 제5항)");
+      } else if (r.status == 401) {
+        text = QStringLiteral("비밀번호가 맞지 않습니다");
+      } else if (r.status == 403) {
+        text = ui::kit::permissionTooltip(kManage);
+      } else {
+        text = QStringLiteral("요청하지 못했습니다 — %1").arg(failReason(r));
+      }
+      result->setText(text);
+      health::setTone(result, r.ok ? Tone::Muted : Tone::Bad);
+      result->show();
+    });
   });
   dlg->open();
   return dlg;

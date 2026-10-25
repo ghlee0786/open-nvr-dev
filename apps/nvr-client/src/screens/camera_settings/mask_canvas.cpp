@@ -118,7 +118,8 @@ void MaskCanvas::paintEvent(QPaintEvent*) {
     p.setPen(QPen(pu, on ? 3 : 2));
     p.drawPolygon(poly);
     p.setPen(ui::videoColor(u"vtx"));
-    p.drawText(poly.boundingRect(), Qt::AlignCenter, mk.name);
+    // 영상 위에는 짧은 이름("마스크 1 · 인접 주택 창문" → "마스크 1") — 긴 설명은 오른쪽 목록에
+    p.drawText(poly.boundingRect(), Qt::AlignCenter, mk.name.section(QStringLiteral(" · "), 0, 0));
   }
   // 그리는 중 = 점선
   QPen dash(pu, 2, Qt::DashLine);

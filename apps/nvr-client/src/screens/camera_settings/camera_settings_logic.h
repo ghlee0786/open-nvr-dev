@@ -75,10 +75,17 @@ Mask rectMask(const QString& id, const QString& name, QPointF a, QPointF b);
 int nextMaskNumber(const std::vector<Mask>& masks);
 
 // 마스크 · 적용 범위 — 서버 필드 privacy_masks 의 모양
+//   {masks:[{id,name,kind,points}], scopes:{live,playback,export}, burn_in, live_unmask, resolution_review:{from,to}|null}
+//   live_unmask · resolution_review 는 PRD R15 에 이름이 없어 이 화면이 정한 모양이다(fidelity/s10-camera.md 의 계약 요청).
 struct PrivacyDraft {
   std::vector<Mask> masks;
   bool live = true, playback = true, exporting = false;
   bool burn_in = false;  // 원본 녹화에 입히기(되돌릴 수 없음)
+  bool live_unmask = false;  // 라이브에서도 UNMASK 해제 허용(S22-03)
+  // 해상도 변경 재확인(S22-06) — 서버가 해상도 차이를 감지하면 채운다("2560×1440" → "1920×1080").
+  // 비어 있지 않으면 마스크 위치를 확인할 때까지 마스크 내보내기가 막힌다. [위치 확인 완료] 는 둘 다 비운다.
+  QString review_from, review_to;
+  bool reviewPending() const { return !review_from.isEmpty() || !review_to.isEmpty(); }
   friend bool operator==(const PrivacyDraft&, const PrivacyDraft&) = default;
 };
 nlohmann::json privacyToJson(const PrivacyDraft& d);

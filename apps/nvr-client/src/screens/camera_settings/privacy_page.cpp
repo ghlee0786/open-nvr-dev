@@ -7,6 +7,7 @@
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDateTime>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -47,7 +48,7 @@ namespace {
 
 const QString kCameras = QStringLiteral("/api/v1/cameras");
 const QString kManage = QStringLiteral("camera.manage");
-constexpr int kSideWidth = 340;
+constexpr int kSideWidth = 320;
 
 json field(const json& j, const char* key) { return j.is_object() && j.contains(key) ? j.at(key) : json(); }
 QString jstr(const json& j, const char* key) {
@@ -165,7 +166,11 @@ PrivacyPage::PrivacyPage(Deps deps, QWidget* parent) : QWidget(parent), deps_(st
   setObjectName(QStringLiteral("S22"));
   ui::kit::setThemedStyle(this, settingsStyle() + QStringLiteral(" #S22-side { background: {{pn}}; border-left: 1px solid {{ln}}; }"
                                                                  " QFrame[section=\"true\"] { border: none; border-bottom: 1px solid {{ln}}; }"
-                                                                 " #S22-01-list { background: transparent; border: none; }"));
+                                                                 " #S22-01-list { background: transparent; border: none; }"
+                                                                 " #S22-01-list::item { border: 1px solid transparent; border-radius: 6px; }"
+                                                                 " #S22-01-list::item:selected { background: {{sel}}; border-color: {{ac}}; }"
+                                                                 " QFrame[maskSwatch=\"true\"] { border: 2px solid {{pu}}; border-radius: 2px;"
+                                                                 "   background: transparent; }"));
   auto* col = new QVBoxLayout(this);
   col->setContentsMargins(0, 0, 0, 0);
   col->setSpacing(0);
@@ -183,7 +188,17 @@ PrivacyPage::PrivacyPage(Deps deps, QWidget* parent) : QWidget(parent), deps_(st
     camera_.isEmpty() ? refreshCameras() : loadCamera(camera_);
   });
   connect(state_, &ui::kit::ScreenState::actionRequested, this, [this] { emit intentRequested(QStringLiteral("camera.add"), {}); });
-  col->addWidget(state_, 1);
+  // 왼쪽 설정 메뉴(PTZ · 마스킹 고름) · 화면 상태 틀
+  auto* row = new QHBoxLayout;
+  row->setContentsMargins(0, 0, 0, 0);
+  row->setSpacing(0);
+  nav_ = new CameraNav(QStringLiteral("S22"), this);
+  nav_->setCurrent(QStringLiteral("privacy"));
+  nav_->setPending(QStringLiteral("video"), QStringLiteral("서버 준비 중 — 영상(Imaging) 설정 엔드포인트가 없습니다"));
+  connect(nav_, &CameraNav::picked, this, &PrivacyPage::pickNav);
+  row->addWidget(nav_);
+  row->addWidget(state_, 1);
+  col->addLayout(row, 1);
 
   auto* save_key = new QShortcut(QKeySequence::Save, this);
   save_key->setContext(Qt::WidgetWithChildrenShortcut);
@@ -195,6 +210,29 @@ PrivacyPage::PrivacyPage(Deps deps, QWidget* parent) : QWidget(parent), deps_(st
 }
 
 PrivacyPage::~PrivacyPage() { closeLive(); }
+
+void PrivacyPage::pickNav(const QString& id) {
+  nav_->setCurrent(QStringLiteral("privacy"));
+  if (id == QLatin1String("privacy")) return;
+  if (id == QLatin1String("stream") || id == QLatin1String("sec") || id == QLatin1String("general"))
+    return emit cameraSettingsRequested(camera_, id);
+  if (id == QLatin1String("diag"))
+    return emit intentRequested(QStringLiteral("camera.diagnose"), {{QStringLiteral("camera"), camera_}});
+  static const std::pair<const char*, const char*> pages[] = {
+      {"event", "event_rules"}, {"storage", "storage"}, {"cluster", "cluster"}, {"roles", "roles"}, {"shortcuts", "shortcuts"}};
+  for (const auto& [nav, page] : pages)
+    if (id == QLatin1String(nav))
+      return emit intentRequested(QStringLiteral("settings.open"), {{QStringLiteral("page"), QString::fromLatin1(page)}});
+}
+
+void PrivacyPage::confirmResolution() {
+  if (!draft_.reviewPending() || readOnly() || saving_) return;
+  draft_.review_from.clear();
+  draft_.review_to.clear();
+  review_confirmed_ = true;
+  fail_reason_.clear();
+  refreshState();
+}
 
 QWidget* PrivacyPage::buildToolbar() {
   auto* bar = new ui::kit::Toolbar(this);
@@ -211,6 +249,13 @@ QWidget* PrivacyPage::buildToolbar() {
   auto* title = new QLabel(QStringLiteral("› PTZ · 마스킹"), bar);
   title->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
   bar->addWidget(title);
+  bar->addWidget(new ui::HelpButton(
+      QStringLiteral("S22 프라이버시 마스킹 · PTZ 제한"),
+      QStringLiteral("설치 목적 밖의 영역을 가리고, PTZ 가 비출 수 있는 범위를 제한합니다."),
+      QStringLiteral("camera.manage 권한이 필요하며, 없으면 읽기 전용으로 보입니다. 바꾼 값은 저장해야 반영되고, 저장 실패 시 "
+                     "변경은 화면에 남습니다. 저장 Ctrl+S · 되돌리기 Ctrl+Z. 안내판 문구 · 운영 방침(설치 목적 · 장소 · 촬영 범위 · "
+                     "보관 기간 · 담당자)도 카메라 · 지역에 기록해 보고서로 출력합니다."),
+      bar));
   bar->addStretch();
   status_ = chipLabel(QStringLiteral("S22-status"), bar);
   bar->addWidget(status_);
@@ -223,10 +268,6 @@ QWidget* PrivacyPage::buildToolbar() {
   save_->setObjectName(QStringLiteral("S22-save"));
   connect(save_, &QPushButton::clicked, this, &PrivacyPage::save);
   bar->addWidget(save_);
-  bar->setHelp(QStringLiteral("프라이버시 마스킹 · PTZ 제한"),
-               QStringLiteral("설치 목적 밖의 영역을 가리고, PTZ 가 비출 수 있는 범위를 제한합니다."),
-               QStringLiteral("camera.manage 권한이 필요하며, 없으면 읽기 전용으로 보입니다. 바꾼 값은 저장해야 반영되고, 저장 실패 시 "
-                              "변경은 화면에 남습니다. 저장 Ctrl+S · 되돌리기 Ctrl+Z."));
   return bar;
 }
 
@@ -259,6 +300,46 @@ QWidget* PrivacyPage::buildPending() {
   row->addStretch(1);
   col->addWidget(pending_);
   pending_->hide();
+
+  // S22-06 해상도 변경 재확인
+  review_ = new QFrame(wrap);
+  review_->setObjectName(QStringLiteral("S22-06"));
+  review_->setProperty("strip", QStringLiteral("warn"));
+  review_->setAttribute(Qt::WA_StyledBackground);
+  review_->setAccessibleName(QStringLiteral("해상도 바뀜"));
+  auto* rrow = new QHBoxLayout(review_);
+  rrow->setContentsMargins(m::kSpaceLg + 2, m::kSpaceMd, m::kSpaceLg + 2, m::kSpaceMd);
+  rrow->setSpacing(m::kSpaceMd + 2);
+  auto* rhead = new QLabel(QStringLiteral("▲ 해상도 바뀜"), review_);
+  rhead->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
+  health::setTone(rhead, Tone::Warn);
+  rrow->addWidget(rhead);
+  review_text_ = new QLabel(review_);
+  review_text_->setObjectName(QStringLiteral("S22-06-text"));
+  {
+    QFont f = ui::uiFont(m::kTextBody);
+    ui::setTabularNumbers(f);
+    review_text_->setFont(f);
+  }
+  rrow->addWidget(review_text_);
+  auto* rnote = new QLabel(QStringLiteral("마스크 위치 확인 전 · 내보내기 막힘"), review_);
+  rrow->addWidget(rnote);
+  rrow->addWidget(new ui::HelpButton(
+      QStringLiteral("S22-06 해상도 변경 재확인"),
+      QStringLiteral("녹화 해상도나 화각이 바뀌면 마스크가 원래 자리를 벗어날 수 있습니다. 위치를 확인할 때까지 이 카메라의 마스크 "
+                     "내보내기를 막습니다."),
+      QStringLiteral("펌웨어 업데이트 · 프로파일 변경 · 장치 교체(SB10) 때 서버가 해상도 차이를 감지해 이 상태로 바꿉니다"
+                     "(privacy_masks.resolution_review). 라이브 · 재생 가림은 계속되며, 마스크 좌표는 영상 기준 비율이라 같은 비율이면 "
+                     "비례로 옮겨진 자리에 보입니다. 확인은 저장할 때 반영되고 감사 로그에 남습니다."),
+      review_));
+  rrow->addStretch(1);
+  auto* rconfirm = ui::kit::primaryButton(QStringLiteral("위치 확인 완료"), review_);
+  rconfirm->setObjectName(QStringLiteral("S22-06-confirm"));
+  connect(rconfirm, &QPushButton::clicked, this, &PrivacyPage::confirmResolution);
+  editors_ << rconfirm;
+  rrow->addWidget(rconfirm);
+  col->addWidget(review_);
+  review_->hide();
 
   fail_band_ = new QFrame(wrap);
   fail_band_->setObjectName(QStringLiteral("S22-failed"));
@@ -318,24 +399,35 @@ QWidget* PrivacyPage::buildMain(QWidget* parent) {
     connect(sc, &QShortcut::activated, b, &QToolButton::click);
   }
   tools_->button(static_cast<int>(MaskCanvas::Tool::Select))->setChecked(true);
-  delete_ = ui::kit::ghostButton(QStringLiteral("지우기"), main);
+  // 지우기 = 고스트 아이콘 단추(접근 이름 · 툴팁)
+  delete_ = new QToolButton(main);
   delete_->setObjectName(QStringLiteral("S22-01-delete"));
+  delete_->setProperty("kind", QStringLiteral("ghost"));
+  delete_->setAccessibleName(QStringLiteral("고른 마스크 지우기"));
   delete_->setToolTip(ui::kit::tooltipWithKey(QStringLiteral("고른 마스크 지우기"), QKeySequence(QKeySequence::Delete)));
-  head->addWidget(delete_);
+  delete_->setAutoRaise(true);
+  delete_->setFixedSize(30, 30);
+  delete_->setIconSize(QSize(m::kIcon, m::kIcon));
+  auto paintTrash = [this] { delete_->setIcon(glyphIcon(Glyph::Trash, ui::ThemeManager::instance().color(u"tx2"), m::kIcon)); };
+  paintTrash();
+  connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, delete_, paintTrash);
   editors_ << delete_;
-  head->addWidget(new ui::HelpButton(
+  // 머리줄: 제목 · ? | 늘림 | 도구 · 지우기
+  head->insertWidget(1, new ui::HelpButton(
       QStringLiteral("마스크 영역"), QStringLiteral("영상 위에 사각형이나 다각형을 그려 가릴 곳을 정합니다."),
       QStringLiteral("사각형은 끌어 그리고, 끌지 않고 누르면 그 자리에 기본 크기로 놓입니다. 다각형은 점을 차례로 찍고 첫 점을 다시 "
                      "누르거나 두 번 눌러 닫습니다(Esc = 그리던 것 버림). Del 은 고른 마스크를 지우고, 저장 전까지 되돌리기로 살릴 수 "
-                     "있습니다. 좌표는 영상 기준 비율이라 해상도가 바뀌어도 같은 자리를 가리킵니다."),
+                     "있습니다. 좌표는 영상 기준 비율이라 해상도가 바뀌어도 같은 자리를 가리킵니다. PTZ 카메라는 마스크를 팬 · 틸트 · "
+                     "줌 좌표에 고정하고, 카메라가 자체 마스킹을 지원하면 카메라에도 설정합니다."),
       main));
+  head->addWidget(delete_);
   col->addLayout(head);
 
   stage_ = new VideoStage(main);
   canvas_ = stage_->canvas();
   col->addWidget(stage_, 1);
   connect(tools_, &QButtonGroup::idClicked, this, [this](int t) { canvas_->setTool(static_cast<MaskCanvas::Tool>(t)); });
-  connect(delete_, &QPushButton::clicked, this, [this] { canvas_->removeSelected(); });
+  connect(delete_, &QToolButton::clicked, this, [this] { canvas_->removeSelected(); });
   connect(canvas_, &MaskCanvas::masksChanged, this, [this] {
     draft_.masks = canvas_->masks();
     fail_reason_.clear();
@@ -360,13 +452,16 @@ QWidget* PrivacyPage::buildMain(QWidget* parent) {
                           "시간이 더 걸리고 화질이 약간 떨어집니다. 마스크를 입히지 못하면 작업을 실패로 끝내고 가리지 않은 원본을 "
                           "내보내지 않습니다. 원본 녹화에 입히기는 카메라 쪽 마스킹이라 되돌릴 수 없어 확인 단계를 거칩니다."));
   auto* row = new QHBoxLayout;
-  row->setSpacing(m::kSpaceXl + 2);
-  auto check = [&](const QString& text, const QString& name, bool PrivacyDraft::*flag) {
-    auto* c = new QCheckBox(text, scope);
-    c->setObjectName(name);
-    row->addWidget(c);
+  row->setSpacing(m::kSpaceLg);
+  auto check =[&](const QString& text, const QString& name, bool PrivacyDraft::*flag) {
+    auto* item = new QHBoxLayout;
+    item->setSpacing(m::kSpaceMd);
+    auto* c = new SwitchButton(name, text, scope);
+    item->addWidget(c);
+    item->addWidget(new QLabel(text, scope));
+    row->addLayout(item);
     editors_ << c;
-    connect(c, &QCheckBox::toggled, this, [this, flag](bool on) {
+    connect(c, &QAbstractButton::toggled, this, [this, flag](bool on) {
       if (filling_) return;
       draft_.*flag = on;
       refreshState();
@@ -379,6 +474,11 @@ QWidget* PrivacyPage::buildMain(QWidget* parent) {
   export_warn_ = chipLabel(QStringLiteral("S22-02-export-warn"), scope);
   setChip(export_warn_, QStringLiteral("▲ 재인코딩 · 시간 · 화질 영향"), Tone::Warn);
   row->addWidget(export_warn_);
+  row->addStretch(1);
+  scope->box()->addLayout(row);
+  // 원본에 입히기는 둘째 줄 오른쪽(와이어프레임은 flex-wrap — 좁은 폭에서 줄을 바꾼다)
+  row = new QHBoxLayout;
+  row->setSpacing(m::kSpaceMd);
   row->addStretch(1);
   burn_ = ui::kit::secondaryButton(QStringLiteral("원본 녹화에 입히기…"), scope);
   burn_->setObjectName(QStringLiteral("S22-02-burn"));
@@ -439,17 +539,49 @@ QWidget* PrivacyPage::buildSide(QWidget* parent) {
   });
   col->addWidget(list);
 
-  // 마스크 해제 — 서버에 UNMASK 권한 · 해제 기록이 없다
+  // 마스크 해제(S22-03) — UNMASK 권한 · 라이브 해제 스위치(privacy_masks.live_unmask) · 최근 해제(GET /audit?action=unmask)
   auto* unmask = sideSection(QStringLiteral("S22-03"), side);
-  sectionHead(unmask, QStringLiteral("마스크 해제"), QStringLiteral("마스크 해제"),
+  sectionHead(unmask, QStringLiteral("마스크 해제"), QStringLiteral("S22-03 마스크 해제"),
               QStringLiteral("UNMASK 권한이 있는 사용자만 재생 화면에서 마스크를 잠시 걷을 수 있습니다."),
-              QStringLiteral("누를 때마다 사유를 입력하고 감사 로그에 남습니다. 라이브에서는 기본으로 해제할 수 없고, 허용 스위치를 켤 "
-                             "때만 가능합니다. 권한 부여는 역할 · 권한에서 합니다."));
-  auto* unmask_state = new ui::kit::ScreenState(nullptr, unmask);
-  unmask_state->setObjectName(QStringLiteral("S22-03-state"));
-  unmask_state->showServerPending({QStringLiteral("UNMASK 권한(역할 · 권한)"), QStringLiteral("privacy_masks.live_unmask"),
-                                   QStringLiteral("감사 security/unmask 기록")});
-  unmask->layout()->addWidget(unmask_state);
+              QStringLiteral("누를 때마다 사유를 입력하고 감사 로그(S20)에 남습니다. 라이브에서는 기본으로 해제할 수 없고, 아래 스위치로 "
+                             "허용할 때만 가능합니다. 권한 부여는 역할 · 권한(S12)에서 합니다."));
+  auto* ugrid = new QGridLayout;
+  ugrid->setHorizontalSpacing(m::kSpaceLg);
+  ugrid->setVerticalSpacing(m::kSpaceMd);
+  ugrid->addWidget(health::mutedLabel(QStringLiteral("권한"), unmask), 0, 0);
+  auto* roles = new QPushButton(QStringLiteral("UNMASK · 역할 · 권한"), unmask);
+  roles->setObjectName(QStringLiteral("S22-03-roles"));
+  roles->setProperty("link", true);
+  roles->setCursor(Qt::PointingHandCursor);
+  connect(roles, &QPushButton::clicked, this,
+          [this] { emit intentRequested(QStringLiteral("settings.open"), {{QStringLiteral("page"), QStringLiteral("roles")}}); });
+  ugrid->addWidget(roles, 0, 1, Qt::AlignLeft);
+  ugrid->addWidget(health::mutedLabel(QStringLiteral("라이브 해제"), unmask), 1, 0);
+  auto* lrow = new QHBoxLayout;
+  lrow->setSpacing(m::kSpaceMd);
+  live_unmask_ = new SwitchButton(QStringLiteral("S22-03-live"), QStringLiteral("라이브에서 해제 허용"), unmask);
+  editors_ << live_unmask_;
+  lrow->addWidget(live_unmask_);
+  live_unmask_label_ = new QLabel(QStringLiteral("허용 안 함"), unmask);
+  live_unmask_label_->setObjectName(QStringLiteral("S22-03-live-label"));
+  lrow->addWidget(live_unmask_label_, 1);
+  ugrid->addLayout(lrow, 1, 1);
+  connect(live_unmask_, &QAbstractButton::toggled, this, [this](bool on) {
+    if (filling_) return;
+    draft_.live_unmask = on;
+    refreshState();
+  });
+  ugrid->addWidget(health::mutedLabel(QStringLiteral("최근"), unmask), 2, 0);
+  unmask_recent_ = new QLabel(QStringLiteral("—"), unmask);
+  unmask_recent_->setObjectName(QStringLiteral("S22-03-recent"));
+  {
+    QFont f = ui::uiFont(m::kTextSm);
+    ui::setTabularNumbers(f);
+    unmask_recent_->setFont(f);
+  }
+  ugrid->addWidget(unmask_recent_, 2, 1);
+  ugrid->setColumnStretch(1, 1);
+  qobject_cast<QVBoxLayout*>(unmask->layout())->addLayout(ugrid);
   col->addWidget(unmask);
 
   col->addWidget(buildPtz(side));
@@ -467,14 +599,14 @@ QWidget* PrivacyPage::buildSide(QWidget* parent) {
   arow->addStretch(1);
   auto* settings = ui::kit::ghostButton(QStringLiteral("카메라 설정"), audio);
   settings->setObjectName(QStringLiteral("S22-05-settings"));
-  connect(settings, &QPushButton::clicked, this,
-          [this] { emit intentRequested(QStringLiteral("settings.open"), {{QStringLiteral("page"), QStringLiteral("camera")}}); });
-  arow->addWidget(settings);
-  arow->addWidget(new ui::HelpButton(
-      QStringLiteral("녹음 잠금"), QStringLiteral("공개된 장소의 영상정보처리기기는 녹음 기능을 쓸 수 없습니다."),
-      QStringLiteral("개인정보보호법 제25조 제5항. 비공개 장소이거나 법적 근거가 있을 때만 시스템관리자가 사유와 함께 카메라 설정에서 "
-                     "해제를 요청합니다."),
+  connect(settings, &QPushButton::clicked, this, [this] { emit cameraSettingsRequested(camera_, QStringLiteral("stream")); });
+  // 와이어프레임 순서: 녹음 · 잠김 · ? | 늘림 | [카메라 설정]
+  arow->insertWidget(2, new ui::HelpButton(
+      QStringLiteral("S22-05 녹음 잠금"), QStringLiteral("공개된 장소의 영상정보처리기기는 녹음 기능을 쓸 수 없습니다."),
+      QStringLiteral("개인정보보호법 제25조 제5항. 비공개 장소이거나 법적 근거가 있을 때만 시스템관리자가 사유와 함께 카메라 설정(S10-06)"
+                     "에서 해제를 요청합니다."),
       audio));
+  arow->addWidget(settings);
   qobject_cast<QVBoxLayout*>(audio->layout())->addLayout(arow);
   audio->setProperty("section", false);
   col->addWidget(audio);
@@ -637,9 +769,11 @@ void PrivacyPage::loadCamera(const QString& id) {
     self->ptz_ = self->base_ptz_;
     const json ptz = field(field(r.body, "capabilities"), "ptz");
     self->has_ptz_ = field(ptz, "supported").is_boolean() && ptz.at("supported").get<bool>();
+    self->review_confirmed_ = false;
     self->fillFields();
     self->state_->showReady();
     self->refreshState();
+    self->loadUnmaskAudit();
     if (self->isVisible()) self->openLive();
   });
 }
@@ -662,7 +796,7 @@ void PrivacyPage::fillFields() {
   const int w = rec && field(*rec, "width").is_number() ? rec->at("width").get<int>() : 0;
   const int h = rec && field(*rec, "height").is_number() ? rec->at("height").get<int>() : 0;
   stage_->setAspect(QSize(w, h));
-  stage_->setLabel(w > 0 ? QStringLiteral("%1×%2 · 녹화 채널").arg(w).arg(h) : QStringLiteral("해상도 모름 · 기능 조사 필요"));
+  live_unmask_->setChecked(draft_.live_unmask);
   filling_ = false;
   if (!has_ptz_) {
     ptz_state_->showEmpty(QStringLiteral("이 카메라는 PTZ 가 없습니다"), QStringLiteral("기능 조사 결과 PTZ 서비스가 없습니다"));
@@ -676,21 +810,26 @@ void PrivacyPage::fillPresets() {
   delete presets_->findChild<QWidget*>(QStringLiteral("S22-04-preset-list"), Qt::FindDirectChildrenOnly);
   auto* list = new QWidget(presets_);
   list->setObjectName(QStringLiteral("S22-04-preset-list"));
-  auto* col = new QVBoxLayout(list);
+  // 허용 프리셋 = 고를 수 있는 칩(켜짐 = 허용), 두 개씩 줄을 바꾼다
+  auto* col = new QGridLayout(list);
   col->setContentsMargins(0, 0, 0, 0);
-  col->setSpacing(m::kSpaceXs);
+  col->setHorizontalSpacing(m::kSpaceSm);
+  col->setVerticalSpacing(m::kSpaceSm);
   const json presets = field(field(field(camera_json_, "capabilities"), "ptz"), "presets");
-  if (!presets.is_array() || presets.empty()) col->addWidget(health::mutedLabel(QStringLiteral("프리셋 없음"), list));
+  if (!presets.is_array() || presets.empty()) col->addWidget(health::mutedLabel(QStringLiteral("프리셋 없음"), list), 0, 0);
+  int n = 0;
   for (const json& p : presets.is_array() ? presets : json::array()) {
     const QString token = jstr(p, "token");
-    auto* c = new QCheckBox(QStringLiteral("%1 %2").arg(token, jstr(p, "name")).trimmed(), list);
-    c->setObjectName(QStringLiteral("S22-04-preset-%1").arg(token));
+    auto* c = chipButton(QStringLiteral("%1 %2").arg(token, jstr(p, "name")).trimmed(), QStringLiteral("S22-04-preset-%1").arg(token), list);
+    c->setAccessibleName(QStringLiteral("허용 프리셋 %1").arg(c->text()));
     c->setChecked(!ptz_.restrict_presets || ptz_.presets.contains(token));
     c->setEnabled(!readOnly());
-    connect(c, &QCheckBox::toggled, this, [this, list] {
+    col->addWidget(c, n / 2, n % 2, Qt::AlignLeft);
+    ++n;
+    connect(c, &QToolButton::toggled, this, [this, list] {
       QStringList on;
       bool all = true;
-      for (QCheckBox* b : list->findChildren<QCheckBox*>()) {
+      for (QToolButton* b : list->findChildren<QToolButton*>()) {
         const QString t = b->objectName().mid(QStringLiteral("S22-04-preset-").size());
         if (b->isChecked()) on << t;
         else all = false;
@@ -700,8 +839,8 @@ void PrivacyPage::fillPresets() {
       ptz_.presets = all ? QStringList() : on;
       refreshState();
     });
-    col->addWidget(c);
   }
+  col->setColumnStretch(2, 1);
   presets_box_->addWidget(list);
 }
 
@@ -717,7 +856,8 @@ int PrivacyPage::dirtyCount() const {
   const auto& a = draft_;
   const auto& b = base_draft_;
   return (a.masks != b.masks) + (a.live != b.live) + (a.playback != b.playback) + (a.exporting != b.exporting) +
-         (a.burn_in != b.burn_in) + (has_ptz_ && ptz_ != base_ptz_);
+         (a.burn_in != b.burn_in) + (a.live_unmask != b.live_unmask) +
+         (a.review_from != b.review_from || a.review_to != b.review_to) + (has_ptz_ && ptz_ != base_ptz_);
 }
 
 bool PrivacyPage::readOnly() const { return deps_.session && !deps_.session->hasGlobalPermission(kManage); }
@@ -726,9 +866,28 @@ void PrivacyPage::refreshList() {
   const QSignalBlocker block(mask_list_);
   mask_list_->clear();
   for (const Mask& mk : draft_.masks) {
-    auto* it = new QListWidgetItem(QStringLiteral("%1 · %2").arg(mk.name, maskKindName(mk.kind)), mask_list_);
+    // 항목 글(접근 · 검색용)은 "이름 · 종류", 보이는 줄은 [□ 이름 ……… 종류]
+    auto* it = new QListWidgetItem(mask_list_);
+    it->setData(Qt::AccessibleTextRole, QStringLiteral("%1 · %2").arg(mk.name, maskKindName(mk.kind)));
+    it->setToolTip(mk.name);
     it->setData(Qt::UserRole, mk.id);
-    it->setSizeHint(QSize(0, m::kRow));
+    it->setSizeHint(QSize(0, m::kRow + 4));
+    auto* row = new QWidget;
+    row->setAttribute(Qt::WA_TransparentForMouseEvents);
+    auto* box = new QHBoxLayout(row);
+    box->setContentsMargins(m::kSpaceMd, 0, m::kSpaceMd, 0);
+    box->setSpacing(m::kSpaceMd);
+    auto* sw = new QFrame(row);
+    sw->setProperty("maskSwatch", true);
+    sw->setFixedSize(10, 10);
+    box->addWidget(sw);
+    auto* name = new QLabel(mk.name, row);
+    name->setFont(ui::uiFont(m::kTextSm + 1));
+    box->addWidget(name, 1);
+    auto* kind = health::mutedLabel(maskKindName(mk.kind), row);
+    kind->setFont(ui::uiFont(m::kTextSm));
+    box->addWidget(kind);
+    mask_list_->setItemWidget(it, row);
     if (mk.id == canvas_->selected()) mask_list_->setCurrentItem(it);
   }
   mask_count_->setText(QString::number(draft_.masks.size()));
@@ -767,6 +926,20 @@ void PrivacyPage::refreshState() {
   export_warn_->setVisible(draft_.exporting);
   burn_->setVisible(!draft_.burn_in);
   burn_on_->setVisible(draft_.burn_in);
+  // S22-06 해상도 변경 재확인 띠 · 영상 판 해상도 표시
+  review_->setVisible(have && draft_.reviewPending());
+  review_text_->setText(QStringLiteral("%1 → %2").arg(draft_.review_from, draft_.review_to));
+  {
+    const json* rec = findProfile(camera_json_, jstr(camera_json_, "record_profile"));
+    const int w = rec && field(*rec, "width").is_number() ? rec->at("width").get<int>() : 0;
+    const int h = rec && field(*rec, "height").is_number() ? rec->at("height").get<int>() : 0;
+    QString label = w > 0 ? QStringLiteral("%1×%2").arg(w).arg(h) : QStringLiteral("해상도 모름 · 기능 조사 필요");
+    if (draft_.reviewPending() && !draft_.review_to.isEmpty()) label = draft_.review_to;
+    if (review_confirmed_ && !draft_.reviewPending()) label += QStringLiteral(" · 확인됨");
+    else if (!draft_.reviewPending() && w > 0) label += QStringLiteral(" · 녹화 채널");
+    stage_->setLabel(label);
+  }
+  live_unmask_label_->setText(draft_.live_unmask ? QStringLiteral("허용") : QStringLiteral("허용 안 함"));
   delete_->setEnabled(have && !canvas_->selected().isEmpty() && !ro && !saving_);
 }
 
@@ -776,8 +949,28 @@ void PrivacyPage::revert() {
   ptz_ = base_ptz_;
   fail_reason_.clear();
   burn_reason_.clear();
+  review_confirmed_ = false;
   fillFields();
   refreshState();
+}
+
+// 최근 해제 기록 — GET /audit?action=unmask&target=<카메라>&limit=1(audit.view). 없거나 못 보면 그 까닭을 짧게.
+void PrivacyPage::loadUnmaskAudit() {
+  unmask_recent_->setText(QStringLiteral("—"));
+  if (!deps_.rest || camera_.isEmpty()) return;
+  const int gen = generation_;
+  QPointer<PrivacyPage> self(this);
+  deps_.rest->get(QStringLiteral("/api/v1/audit?action=unmask&target=%1&limit=1").arg(camera_), [self, gen](net::ApiResult r) {
+    if (!self || gen != self->generation_) return;
+    if (r.status == 403) return self->unmask_recent_->setText(ui::kit::permissionTooltip(QStringLiteral("audit.view")));
+    if (!r.ok || !r.body.is_array()) return self->unmask_recent_->setText(QStringLiteral("—"));
+    const json* last = nullptr;
+    for (const json& e : r.body)
+      if (field(e, "ts_us").is_number() && (!last || e.at("ts_us").get<qint64>() > last->at("ts_us").get<qint64>())) last = &e;
+    if (!last) return self->unmask_recent_->setText(QStringLiteral("기록 없음"));
+    const QDateTime at = QDateTime::fromMSecsSinceEpoch(last->at("ts_us").get<qint64>() / 1000);
+    self->unmask_recent_->setText(QStringLiteral("%1 · %2").arg(at.toString(QStringLiteral("MM-dd HH:mm")), jstr(*last, "username")));
+  });
 }
 
 void PrivacyPage::save() {
