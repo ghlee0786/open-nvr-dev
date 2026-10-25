@@ -3,6 +3,7 @@
 // 설치(설정 페이지 storage · cluster)를 본다. 기다림은 모두 조건 대기다.
 #include <QDateTime>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPushButton>
 #include <QRadioButton>
 #include <gtest/gtest.h>
@@ -150,7 +151,8 @@ TEST_F(ClusterPageTest, CurrentServerShapeShowsPendingSectionsAndSingleNode) {
   EXPECT_TRUE(find<QWidget>(p.get(), QStringLiteral("S14-04-pending"))->isVisible());
   EXPECT_FALSE(find<QWidget>(p.get(), QStringLiteral("S14-02-pending"))->isVisible());  // 증인 자체가 없다
   EXPECT_TRUE(text(p.get(), QStringLiteral("S14-02-text")).startsWith(QStringLiteral("증인 없음")));
-  EXPECT_TRUE(find<QLabel>(p.get(), QStringLiteral("S14-01-single"))->isVisible());
+  // 보이는 레이아웃에 더한 위젯은 다음 이벤트 루프에서 보인다(Qt 의 지연 show) — 조건 대기
+  EXPECT_TRUE(waitUntil([&] { return find<QLabel>(p.get(), QStringLiteral("S14-01-single"))->isVisible(); }, kWait));
   EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S14-03"))->property("lagState").toString(), QStringLiteral("single"));
   auto* sw = find<QPushButton>(p.get(), QStringLiteral("S14-06"));
   EXPECT_FALSE(sw->isEnabled());

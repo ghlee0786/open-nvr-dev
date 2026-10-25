@@ -47,13 +47,27 @@ wireframes/Storage.dc.html · Cluster.dc.html 대로 `apps/nvr-client/src/screen
 - [x] S13 화면(볼륨 · 보존 정책 · 이벤트 저장 대상 · 암호 모듈 · 키) + 시험
 - [x] S14 화면 + 시험 + 설치 시험
 - [x] E2E 시나리오 s13-storage · s14-cluster
-- [ ] 빌드 · 시험 통과 확인(아래 "검증")
-- [ ] scripts/check.ps1 전체
-- [ ] (가능하면) 헤디드 E2E 두 시나리오
+- [x] 빌드 · 시험 통과 확인(아래 "검증")
+- [x] scripts/check.ps1 전체
+- [x] 헤디드 E2E 두 시나리오(s13-storage · s14-cluster) 통과 · 캔버스 비교 이미지 확인
 
 ## 검증(명령과 결과)
-- 기준선(변경 전 코드로 시작한 전체 검사): `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1` → 결과는 아래에 채운다.
+- 기준선(변경 전, 이 카드 파일 없이 구성된 build/check): `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1` →
+  977건 중 2건 실패(`MediaTlsTest.OneTicketConnectionOpensTwoCamerasWithPerOpenTickets` · `RtspClientUdp.StreamsOverUdp`) — 이 카드와 무관한 네트워크 시험.
+- 이 카드 시험만: build/check 를 다시 구성(glob)하고 `cmake --build build/check --config Release --target nvr_client_screens_storage_cluster_test`
+  → 실행 파일을 QT_QPA_PLATFORM=offscreen 으로 3회 연속 34/34 통과, 4개 동시 실행(부하)도 4 × 34/34 통과.
+  (처음 실행에서 1건 실패: 보이는 레이아웃에 더한 위젯은 다음 이벤트 루프에서 보인다(Qt 지연 show) — 시험을 조건 대기로 고쳤다.)
+- 변경 후 전체: `scripts/check.ps1` → 1011건 중 1건 실패(`RtspClientUdp.StreamsOverUdp`, 기준선에서도 실패) · 이 카드 시험 34건 포함 나머지 모두 통과. 기준선보다 나빠지지 않음.
+- hex 금지: `grep -nE '#[0-9a-fA-F]{3,8}' apps/nvr-client/src/screens/storage_cluster/*` → 없음.
+- 헤디드 E2E: e2e 프리셋은 생성기를 "Visual Studio 17 2022" 로 고정해 이 PC(VS 2026 만 있음)에서 구성이 실패한다(scripts/e2e.ps1 · CMakePresets.json 은 이 카드가 고칠 수 없음).
+  그래서 `cmake --fresh -S . -B build/e2e -G "Visual Studio 18 2026" -A x64 -DNVR_DEPS=… -DNVR_EDITION=dev -DNVR_PRESET=e2e -DNVR_BUILD_TESTS=OFF -DNVR_E2E_DRIVER=ON` 로 구성 · 빌드한 뒤
+  `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -NoBuild -Scenario "apps/nvr-client/e2e/scenarios/s1[34]-*.json"` →
+  s13-storage 통과(18/18, 7초) · s14-cluster 통과(18/18, 4.3초), 서버 · 카메라는 스크립트가 정리. 비교 이미지 `data/e2e/compare/s13-storage-S13.png` · `s14-cluster-S14.png`:
+  실서버에서 S13 은 보존 정책 · 예측(카메라 10대 · 실측 비트레이트)이 채워지고 볼륨 · 이벤트 저장 대상 · 암호 모듈 · 키는 "서버 준비 중",
+  S14 는 단일 노드 ACTIVE · 대기 노드 없음 · 증인 없음 · 전환 이력/녹화 배치 "서버 준비 중" · 수동 전환 비활성.
+- 참고: 처음 따로 만든 build/sc(이 카드 대상만 짓던 빌드 폴더, vcpkg 잠금 대기로 중단)는 소유 경로 밖이라 지우지 못했다(.gitignore 대상).
 
 ## 남은 일 · 이유
+- 캔버스와의 차이: 서버가 볼륨 · 대상 · 암호 · 키 · 이력 · 배치를 아직 주지 않아 그 구역은 자리표시 대신 "서버 준비 중" 카드다. 노드 이름이 없으면 노드 id(지금 서버는 UUID)를 그대로 보여 카드에서 잘린다 — 서버 status 에 name 이 오면 해결.
 - 서버 엔드포인트(DECISIONS 1 · 2 · 3)는 서버 카드 몫. 들어오면 클라이언트는 고치지 않고 채워진다.
 - S13-06 파기 기록 · 패스프레이즈 2단계 · 시험 복호화는 범위 밖(DECISIONS 7).

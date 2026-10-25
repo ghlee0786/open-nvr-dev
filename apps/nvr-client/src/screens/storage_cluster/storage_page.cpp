@@ -1,6 +1,7 @@
 #include "screens/storage_cluster/storage_page.h"
 
 #include <algorithm>
+#include <optional>
 #include <utility>
 
 #include <QComboBox>
@@ -905,7 +906,7 @@ QDialog* StoragePage::askRemoveVolume(const QString& id) {
       self->loadVolumes();
     };
     if (out)
-      self->deps_.rest->request("DELETE", kVolumes + QLatin1Char('/') + id, body, done);
+      self->deps_.rest->request("DELETE", kVolumes + QLatin1Char('/') + id, std::optional<json>(body), done);
     else
       self->deps_.rest->post(kVolumes + QLatin1Char('/') + id + QStringLiteral("/drain"), body, done);
   });

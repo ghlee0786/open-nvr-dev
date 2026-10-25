@@ -59,3 +59,9 @@
 - chosen: 둘 다 "시스템"
 - why: 와이어프레임 Storage.dc.html 의 설정 메뉴가 저장소 · 이중화를 "시스템" 묶음에 둔다.
 - effect: install.cpp 의 문자열 두 곳.
+
+## 10. e2e 프리셋이 VS 2022 생성기를 고정해 이 PC 에서 구성이 안 됨
+- options: (가) E2E 를 건너뛴다 · (나) CMakePresets.json · scripts/e2e.ps1 을 고친다 · (다) 같은 캐시 값으로 VS 2026 생성기를 써서 build/e2e 를 직접 구성하고 `e2e.ps1 -NoBuild` 로 돌린다
+- chosen: (다)
+- why: (나)는 이 카드의 소유 경로 밖이다. (다)는 프리셋과 같은 옵션(NVR_PRESET=e2e · NVR_E2E_DRIVER=ON · NVR_BUILD_TESTS=OFF)이고 check.ps1 도 VS 2026 을 고른다. pattern: verify.
+- effect: scripts/e2e.ps1 이 check.ps1 처럼 생성기를 고르게(또는 NVR_CMAKE_GENERATOR 를 따르게) 고치면 `-NoBuild` 없이 돈다 — 스크립트 담당 카드 몫.
