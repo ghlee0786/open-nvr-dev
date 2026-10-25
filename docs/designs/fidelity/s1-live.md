@@ -105,7 +105,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e-compare.ps1 -Boa
 - MainWindow: 화면이 머리를 직접 그리는 도크(cameraTree)의 도크 제목 줄 숨기기(setTitleBarWidget).
 - tile_widget: OSD 시각만(HH:mm:ss) · 좁은 칸도 "● REC" · "○ 녹화 안 됨" · "⚑ 유형" 글 · 스트림 칩 "SUB" / 큰 칸 "MAIN · 자동" · 끊김 둘째 줄 "재연결 n회차 · n초 후" + 이름 흐림 · 서버 전환 중 끊긴 칸 T4 유지.
 - grid_view: 빈 탭 카드 아이콘을 카드 자체에(지금은 라이브 화면이 얹는다).
-- login(LockManager): 띠 아이콘 이름 `lock` → `lock-simple` · 단계(닫힘/열림)를 LockManager 가 직접(지금은 ControlLockBand 가 맞춤).
+- ~~login(LockManager): 띠 아이콘 이름 `lock` → `lock-simple` · 단계(닫힘/열림)를 LockManager 가 직접~~ — 됨(login 카드). 묶음을 합친 뒤
+  ControlLockBand 는 자기 단계 · 아이콘을 버리고 LockManager 의 단계(`S1-18-open` ↔ `S1-18-form`)를 따라간다: 아이콘은
+  LockManager 의 `S1-18-icon`, [취소] 는 띠의 `S1-18-close-unlock` 하나(LockManager 의 `S1-18-close` 는 숨김).
 - kit Toast: 폭을 글에 맞추는 선택.
 - 서버: `/system/health` 에 `connected`(영상이 들어오는 카메라 수) · `replication.lag_ms`(설계 S1-16), `GET /cameras/{id}/ptz` 에 `controller{user, priority}` · `locked`(설계 S1-15).
 

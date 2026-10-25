@@ -5,8 +5,10 @@
 //   열림(openUnlock):  … 비밀번호 칸 · [취소](closeUnlock) · [해제](doUnlock = LockManager 의 해제 — 서버가 비밀번호 확인)
 //   띠에 있던 [다른 사용자로 로그인] 은 S1-18 요소 정의(비밀번호 · [해제])에 없어 숨긴다.
 // 캔버스는 띠가 도구줄을 아래로 밀어 낸다 — 띠 높이만큼의 빈 도구줄 줄 "S1-18-space" 를 주 창 위쪽 맨 앞에 넣는다(띠는 그 위에 놓인다).
-// objectName(띠 안): 아이콘 "S1-18-icon" · [취소] "S1-18-close-unlock". 기존: 비밀번호 "S1-18-password" · [잠금 해제]/[해제] "S1-18-unlock".
-#include <QLabel>  // QPointer 는 완전한 형이 있어야 한다(moc 파일 포함)
+// objectName(띠 안): [취소] "S1-18-close-unlock". LockManager 것: 아이콘 "S1-18-icon" · 비밀번호 "S1-18-password" ·
+// [잠금 해제]/[해제] "S1-18-unlock".
+// 단계 자체는 LockManager 가 가진다(닫힘 [잠금 해제] "S1-18-open" ↔ 열림 폼 "S1-18-form") — 띠는 그 폼이 보이고 숨는 것을
+// 따라가며(eventFilter) 겉모양만 바꾼다. 따로 상태를 들면 {on:false}(LockManager 의 openUnlock) 같은 길에서 둘이 어긋난다.
 #include <QLineEdit>
 #include <QMainWindow>
 #include <QObject>
@@ -33,13 +35,11 @@ class ControlLockBand : public QObject {
 
  private:
   void apply();
-  void paintIcon();
   void fitSpacer();
 
-  QPointer<QWidget> bar_;
+  QPointer<QWidget> bar_, form_;
   QPointer<QLineEdit> password_;
-  QPointer<QPushButton> unlock_, switch_, cancel_;
-  QPointer<QLabel> icon_;
+  QPointer<QPushButton> unlock_, switch_, cancel_, open_button_, close_;
   QPointer<QMainWindow> window_;
   QPointer<QToolBar> first_, spacer_;
   bool open_ = false;

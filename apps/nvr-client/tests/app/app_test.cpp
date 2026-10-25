@@ -213,8 +213,11 @@ TEST_F(AppTest, EndToEndLiveLayoutAndFailover) {
     return tile(app, 0, 0)->states().count(gridview::TileState::T1Recording) &&
            tile(app, 0, 1)->states().count(gridview::TileState::T3Event);
   }, kWaitMs));
-  // 녹화 상태를 받지 못한 카메라는 "녹화 안 됨" 이 아니라 중립 표시
-  EXPECT_TRUE(tile(app, 0, 1)->badgeText().contains(QStringLiteral("녹화 상태 모름"))) << tile(app, 0, 1)->badgeText().toStdString();
+  // 녹화 상태를 받지 못한 카메라는 "녹화 안 됨" 이 아니라 중립(모름). 이 타일은 이벤트 중이라 배지는 이벤트 하나 —
+  // 평상 "녹화 상태 모름" 은 그 자리를 내준다(docs/designs/fidelity/shared.md T3 · T3s, GridViewTest 의 T3 대조)
+  EXPECT_EQ(tile(app, 0, 1)->recordingState(), gridview::RecordingState::Unknown);
+  EXPECT_FALSE(tile(app, 0, 1)->badgeText().contains(QStringLiteral("녹화 안 됨"))) << tile(app, 0, 1)->badgeText().toStdString();
+  EXPECT_TRUE(tile(app, 0, 1)->badgeText().startsWith(QStringLiteral("motion "))) << tile(app, 0, 1)->badgeText().toStdString();
   // 서버 리소스 폴링
   EXPECT_TRUE(waitFor([&] { return !http_a.requests("GET", QStringLiteral("/api/v1/system/health")).isEmpty(); },
                       kWaitMs));
