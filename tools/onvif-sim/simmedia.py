@@ -8,7 +8,10 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
+
+import portslot
 
 HERE = Path(__file__).resolve().parent
 EXE = ".exe" if os.name == "nt" else ""
@@ -49,6 +52,30 @@ def load_config(path):
     return cfg
 
 
+# config 의 전역 포트 항목 → 계약 2 의 슬롯 오프셋 이름(항목이 없을 때의 기본값). 카메라 k(1부터)는 camera + k.
+PORT_KEYS = {"control_port": "sim_control", "rtsp_port": "sim_rtsp", "rtp_port": "sim_rtp",
+             "mediamtx_api_port": "sim_mediamtx_api", "discovery_port": "sim_discovery"}
+
+
+def apply_port_base(cfg, base):
+    """config 의 포트 값(기준 포트에서의 오프셋)을 base 를 더한 실제 포트로 바꾼다(cfg 를 그대로 고친다)."""
+    def port(off, what):
+        # 오프셋은 슬롯의 스크립트 구역 [0,100) 안 — 그 밖은 시험 프로세스용 블록(계약 1)이라 남과 겹친다.
+        if not (isinstance(off, int) and 0 <= off < portslot.SCRIPT_PORTS):
+            raise SimError(f"{what} 의 포트 오프셋 {off!r} 가 0..{portslot.SCRIPT_PORTS - 1} 밖이다")
+        if not 0 < base + off <= 65535:
+            raise SimError(f"기준 포트 {base} + {what} 오프셋 {off} 가 포트 범위 밖이다")
+        return base + off
+
+    for key, name in PORT_KEYS.items():
+        cfg[key] = port(cfg.get(key, portslot.OFFSETS[name]), key)
+    for k, cam in enumerate(cfg["cameras"], 1):
+        cam["port"] = port(cam.get("port", portslot.OFFSETS["camera"] + k), f"{cam['id']} port")
+    if cfg["rtp_port"] % 2:  # mediamtx 는 RTP 짝수 · RTCP 는 그다음 포트만 받는다
+        raise SimError(f"RTP 포트 {cfg['rtp_port']} 가 홀수다 — 기준 포트를 짝수로 준다")
+    return cfg
+
+
 def media_dir(cfg):
     if cfg.get("media_dir"):
         return Path(cfg["media_dir"])
@@ -59,7 +86,8 @@ def media_dir(cfg):
 
 
 def run_dir(cfg):
-    """실행 중 파일(mediamtx 설정 · 로그 · 상태) — 제어 포트별로 나눠 여러 구성이 함께 돌 수 있게 한다."""
+    """실행 중 파일(mediamtx 설정 · 로그 · 상태) — 제어 포트별로 나눠 여러 구성이 함께 돌 수 있게 한다.
+    제어 포트는 슬롯 · 블록 잠금으로 실행마다 다르고, up 은 이 폴더의 up.lock 을 쥔 채 돈다."""
     return media_dir(cfg) / f"run-{cfg['control_port']}"
 
 
@@ -160,6 +188,21 @@ def setup(cfg, log=print):
     tool("mediamtx")  # up 에 필요하니 setup 때 미리 알린다
     mdir = media_dir(cfg)
     mdir.mkdir(parents=True, exist_ok=True)
+    # 같은 영상 폴더(nvr-deps/sim-media)를 여러 작업 트리의 시험이 함께 쓴다 — setup 을 한 번에 하나씩 돌려 같은 영상을
+    # 동시에 인코딩하지 않게 한다(뒤의 것은 기다렸다가 이미 있는 파일을 건너뛴다).
+    lock = portslot.try_lock(mdir / "setup.lock")
+    if lock is None:
+        log(f"[setup] 다른 setup 이 {mdir} 를 쓰고 있어 끝나기를 기다린다")
+        while lock is None:
+            time.sleep(0.5)
+            lock = portslot.try_lock(mdir / "setup.lock")
+    with lock:
+        for tmp in mdir.glob("*.tmp"):  # 끊긴 setup 이 남긴 것(잠금을 쥐었으니 지금 쓰는 setup 은 없다)
+            tmp.unlink(missing_ok=True)
+        return _encode_all(cfg, ffmpeg, mdir, log)
+
+
+def _encode_all(cfg, ffmpeg, mdir, log):
     enc = pick_encoders(ffmpeg)
     font = find_font()
     made = 0
@@ -217,6 +260,9 @@ def mediamtx_config(cfg, cameras, pub_user, pub_pass, api_port):
             # 카메라 계정은 자기 카메라 경로만 읽는다(같은 이름 admin 이 카메라마다 비밀번호가 달라도 된다).
             lines += [f"  - user: {q(u['username'])}", f"    pass: {q(u['password'])}", "    ips: []",
                       "    permissions:", "      - action: read", f"        path: {q('~^' + cam['id'] + '/')}"]
+    # 수신은 모두 슬롯 포트(api · rtsp · rtp · rtcp)이거나 끈다 — 동시에 도는 다른 시뮬레이터와 겹치는 기본 포트(8554 ·
+    # 9997 · 1935 · 8888 · 8889 · 8890 · 9998 · 9999 · 9996 …)를 하나도 열지 않는다. RTSPS · 멀티캐스트 RTP 포트는
+    # rtspEncryption "no" · rtspTransports 에 multicast 가 없으면 열리지 않는다.
     lines += [
         "api: true", f"apiAddress: 127.0.0.1:{api_port}",
         "metrics: false", "pprof: false", "playback: false",

@@ -2,7 +2,7 @@
 
 실제 nvr-server(Dev 설정) + 더미 카메라 10대(onvif-sim) + 실제 nvr-client 창을 띄우고, 클라이언트 안에 넣은 **시험 드라이버**에 줄 단위 JSON 명령을 보내 화면을 조작 · 확인하는 시험이다. 화면 카드는 시나리오를 `scenarios/` 에 더하고, 같은 크기로 찍은 클라이언트 스크린샷과 와이어프레임 캔버스 렌더를 나란히 놓은 비교 이미지를 `data/e2e/compare/` 에 남긴다.
 
-실제 창 · 마우스를 쓰므로 `scripts/check.ps1` 에는 들어가지 않는다. 드라이버 자체(명령 파서 · find/click/state …)는 `tests/e2e_driver/` 에서 offscreen 으로 늘 시험된다.
+실제 서버 · 카메라 · 창을 띄우므로 `scripts/check.ps1` 에는 들어가지 않는다. 드라이버 자체(명령 파서 · find/click/state …)는 `tests/e2e_driver/` 에서 offscreen 으로 늘 시험된다.
 
 ## 실행
 
@@ -14,21 +14,22 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Scenario "apps/nvr-client/e2e/scenarios/s1-*.json" -NoBuild
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Reset
 
-# 끝나도 서버 · 카메라를 두기(-Keep) · 남은 것 정리(-Stop)
+# 끝나도 서버 · 카메라를 두기(-Keep — 끝에 슬롯 번호를 알린다) · 남은 것 정리(-Stop -Slot <그 번호>)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Keep
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Stop
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Stop -Slot 7
 ```
 
+- 포트 슬롯: 시작할 때 빈 포트 슬롯(1..49, `scripts/lib/NvrPortSlot.psm1`)을 하나 잡고 환경 변수 `NVR_PORT_BASE` 로 데모 스크립트 · 서버 · onvif-sim · 클라이언트에 물려준다 — 여러 worktree 에서 E2E 를 함께 돌려도 포트 · 폴더가 겹치지 않는다. 슬롯 N 의 기준 포트 B = `20000 + 400N`. `-Slot <N>` 으로 정할 수 있고, `NVR_PORT_BASE` 가 이미 있으면 그것을 쓴다. 보통은 이 스크립트 프로세스가 슬롯 잠금을 쥐고(끝나거나 죽으면 OS 가 푼다), `-Keep` 이면 숨은 보관 프로세스가 쥐어 실행 폴더의 `pids.txt`(스크립트 · 서버 · onvif-sim)가 모두 죽거나 `-Stop -Slot <N>` 이 끝낼 때까지 남는다.
 - 빌드: `cmake --preset e2e` · `cmake --build --preset e2e` — `build/e2e`, Release, `NVR_E2E_DRIVER=ON`(드라이버가 들어간 nvr-client). 다른 빌드(`dev` · `release` · `scripts/check.ps1`)의 nvr-client 에는 드라이버 코드도 `--e2e-port` 인자도 없다.
-- 서버 · 카메라: `.dev/run-demo.ps1 -BuildDir build/e2e -NoClient` — REST · Media 포트는 실행마다 빈 포트(포트 0 으로 열어 OS 가 고른 번호)를 골라 넘긴다(여러 작업이 함께 돌려도 겹치지 않게, 고정하려면 `-ApiPort` · `-MediaPort`). 데이터는 데모와 같은 `data/demo`.
-- 서버가 TLS 판(서버 보안 2차 — REST https · Media tls)이면 개발 판 서버가 첫 실행 때 `data/demo/tls/active.pem` 에 자체 서명 인증서를 만든다. 데모 스크립트는 그 인증서의 지문으로만 자기 REST 호출을 믿고, SHA-256 지문을 `data/demo/run.json` 의 `fingerprint` 에 남겨 클라이언트에 `--fingerprint` 로 준다. 평문 판은 지금처럼 http 로 돈다.
-- 클라이언트: 시나리오마다 새로 띄운다 — `nvr-client --server <REST 주소> --e2e-port <빈 포트>`(사용자 · 비밀번호는 주지 않으므로 로그인 대화 상자부터 시작한다). 캐시 · 설정은 `data/e2e/<시나리오>/client`.
-- 결과: 시나리오마다 통과/실패 · 걸린 시간 · 진행한 단계 · 실패 이유를 표로 보이고 `data/e2e/results.json` 에 남긴다. 하나라도 실패하면 종료 코드 1. 실패한 순간의 창은 `data/e2e/<시나리오>/failure.png`.
-- 실제 창이 화면에 보여야 한다(끌기는 실제 마우스를 움직인다). 도는 동안 마우스 · 키보드를 건드리지 않는다.
+- 서버 · 카메라: `.dev/run-demo.ps1 -BuildDir build/e2e -NoClient` — 슬롯을 물려받아 REST B+0 · Media B+1 · peer B+2 · onvif-sim B+10~ (카메라 k 는 B+20+k)로 띄운다(`-ApiPort` · `-MediaPort` · `-DriverPort` 를 주면 덮어쓴다). 서버의 카메라 검색은 멀티캐스트 없이 이 슬롯의 onvif-sim 검색 포트(B+15)로만 하므로 다른 실행의 카메라가 섞이지 않는다. 데이터는 `data/demo/slot-NN`.
+- 서버가 TLS 판(서버 보안 2차 — REST https · Media tls)이면 개발 판 서버가 첫 실행 때 `data/demo/slot-NN/tls/active.pem` 에 자체 서명 인증서를 만든다. 데모 스크립트는 그 인증서의 지문으로만 자기 REST 호출을 믿고, SHA-256 지문을 `data/demo/slot-NN/run.json` 의 `fingerprint` 에 남겨 클라이언트에 `--fingerprint` 로 준다. 평문 판은 http 로 돈다.
+- 클라이언트: 시나리오마다 새로 띄운다 — `nvr-client --server <REST 주소> --e2e-port <B+3> --settings-dir data/e2e/slot-NN/client-<시나리오>`(사용자 · 비밀번호는 주지 않으므로 로그인 대화 상자부터 시작한다). 설정 폴더는 시나리오마다 비우고 시작한다(`NVR_CLIENT_DATA_DIR` 도 같은 값).
+- 결과(실행 폴더 `data/e2e/slot-NN/`): 시나리오마다 통과/실패 · 걸린 시간 · 진행한 단계 · 실패 이유를 표로 보이고 `results.json` 에 남긴다. 하나라도 실패하면 종료 코드 1. 산출물은 `<시나리오>/`, 실패한 순간의 창은 `<시나리오>/failure.png`, 비교 이미지는 `compare/`.
+- 드라이버 입력은 위젯에 직접 보내는 Qt 이벤트라 OS 마우스 · 키보드 · 포커스를 쓰지 않는다 — 다른 창에 가려지거나 E2E 가 여럿 함께 돌아도 된다. 창 단축키(QShortcut · QAction — Qt 의 활성 창을 본다)를 쓰는 시나리오만 `"needs_focus": true` 로 표시하고, 그 시나리오는 PC 전체 데스크톱 잠금(`%LOCALAPPDATA%\nvr-dev\desktop.lock`, `Enter-NvrDesktopLock`) 안에서 하나씩 돈다(잠금을 기다리는 동안 `needs_focus — 데스크톱 잠금을 기다린다`). 그 시나리오가 도는 동안은 마우스 · 키보드를 건드리지 않는다.
 
 ## 시나리오 JSON
 
-`scenarios/<이름>.json` — 파일 이름이 시나리오 이름이다(산출물 폴더 `data/e2e/<이름>/`).
+`scenarios/<이름>.json` — 파일 이름이 시나리오 이름이다(산출물 폴더 `data/e2e/slot-NN/<이름>/`).
 
 ```json
 {
@@ -54,10 +55,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Stop
 | `steps[].expect` | 응답의 필드와 글자로 비교한다(`true` 와 `"true"` 는 같다). 예: `{ "tileState": "T1", "enabled": true }` |
 | `steps[].pause` | 그 단계 앞에서 기다릴 ms. `cmd` 없이 `pause` 만 있어도 된다. |
 | `steps[].note` | 진행 표시에 붙는 설명(드라이버로 보내지 않는다). |
-| `compare[]` | 모든 단계가 통과하면 `scripts/e2e-compare.ps1 -Board <board> -Client data/e2e/<이름>/<image>` 로 `data/e2e/compare/<이름>-<board>.png` 를 만든다. |
+| `compare[]` | 모든 단계가 통과하면 `scripts/e2e-compare.ps1 -Board <board> -Client data/e2e/slot-NN/<이름>/<image>` 로 `data/e2e/slot-NN/compare/<이름>-<board>.png` 를 만든다. |
 | `client_args` | 클라이언트에 더 줄 인자(선택). |
+| `needs_focus` | `true` 면 진짜 OS 포커스 · 활성 창이 있어야 하는 시나리오(창 단축키) — 데스크톱 잠금 안에서 하나씩 돈다(선택, 기본 `false`). |
 
-문자열 안의 `${user}` · `${password}`(데모 관리자) · `${server}`(REST 주소) · `${out}`(산출물 폴더) · `${root}`(저장소)는 실행할 때 바뀐다. `grab` 의 상대 `path` 는 산출물 폴더 기준이다.
+문자열 안의 `${user}` · `${password}`(데모 관리자) · `${server}`(REST 주소) · `${out}`(산출물 폴더) · `${root}`(저장소)와 슬롯 포트 `${port_base}`(기준 포트 B) · `${sim_rtsp_port}`(onvif-sim RTSP, B+11) · `${sim_camera_port_<k>}`(`tools/onvif-sim/cameras.json` 의 k 번째 카메라 ONVIF 포트, 1부터 — cam01 은 `${sim_camera_port_1}` = B+21)는 실행할 때 바뀐다. 포트를 숫자로 적지 않는다(슬롯마다 다르다). `grab` 의 상대 `path` 는 산출물 폴더 기준이다.
 
 ## 드라이버 명령
 
@@ -71,7 +73,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Stop
 | `click` · `dblclick` · `rightclick` | `objectName` | 위젯 가운데를 누른다(체크 상자 · 라디오는 표시 + 글자 영역). 보이지 않거나 꺼져 있으면 실패. |
 | `type` | `text`, `objectName`? | 그 위젯에 포커스를 주고 글자를 친다(한글 됨). `objectName` 이 없으면 지금 포커스 위젯. |
 | `key` | `seq`, `objectName`? | `QKeySequence` 글자(`Return` · `Ctrl+Shift+F` · `F11`). 단축키도 이것으로. |
-| `drag` | `from`, `to` | `from` 가운데에서 눌러 `to` 가운데에서 놓는다. Windows 실제 창에서는 실제 마우스(SendInput)로 — 카메라 트리 → 그리드 같은 끌어 놓기(QDrag)가 그대로 돈다. 응답 `native`. |
+| `drag` | `from`, `to` | `from` 가운데에서 눌러 `to` 가운데에서 놓는다 — 위젯에 직접 보내는 Qt 이벤트. QDrag 를 쓰는 원천(카메라가 있는 타일 · 카메라 트리 등)은 원천이 만들 MIME 을 놓을 곳에 직접 놓는다(QDragEnter/Move/Drop, 응답 `drop: true`). 응답 `native` 는 늘 `false`. |
 | `wait` | `objectName`, `property`?, `value`?, `timeout_ms`? | 조건이 맞을 때까지 기다린다(50ms 마다, 기본 5000ms). `property` 가 없으면 보일 때까지, `value` 가 없으면 `true`. `property` 는 `visible` · `enabled` · `text` 또는 Qt 속성 이름(`tileState` …). `"property": "visible", "value": false` 는 사라질 때(지워진 것 포함)도 맞다. 응답에 `elapsed_ms`. |
 | `grab` | `objectName` 또는 `"window": true`, `path` | 위젯(또는 주 창 내용)을 PNG 로. 응답 `path` · `width` · `height` · `dpr`. 화면 배율은 PNG 해상도(96 dpi × 배율)로도 남아 비교 스크립트가 읽는다. |
 | `state` | `objectName` | `class` · `objectName` · `visible` · `enabled` · `geometry`([x, y, w, h], 창 기준) · `text` · `checked`(체크 가능한 단추) · 동적 속성 전부(`tileState` …). |
@@ -82,7 +84,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Stop
 손으로 보내 보기:
 
 ```powershell
-$c = New-Object Net.Sockets.TcpClient "127.0.0.1", 17190  # e2e.ps1 -DriverPort 17190 -Keep 으로 띄웠을 때
+$c = New-Object Net.Sockets.TcpClient "127.0.0.1", 20803  # 드라이버 포트 = 슬롯 기준 + 3(이 예는 슬롯 2) — 시나리오가 도는 동안
 $w = New-Object IO.StreamWriter $c.GetStream(); $r = New-Object IO.StreamReader $c.GetStream()
 $w.WriteLine('{"id":1,"cmd":"state","objectName":"statusConnection"}'); $w.Flush(); $r.ReadLine()
 ```
@@ -90,10 +92,10 @@ $w.WriteLine('{"id":1,"cmd":"state","objectName":"statusConnection"}'); $w.Flush
 ## 비교 이미지
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e-compare.ps1 -Board S1 -Client data/e2e/s1-smoke/window.png
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e-compare.ps1 -Board S1 -Client data/e2e/slot-01/s1-smoke/window.png
 ```
 
 - `-Board` 는 `canvas.json` 의 아트보드 — 파일 이름(`Main`) 또는 제목의 화면 ID(`S1` · `SB3` · `Tile`).
-- 캔버스를 클라이언트 스크린샷과 **같은 논리 크기 · 배율**로 헤드리스 Chrome(없으면 Edge)에서 그려 왼쪽(캔버스) · 오른쪽(클라이언트)으로 붙인다. 결과 `data/e2e/compare/<보드>.png`(시나리오에서는 `<이름>-<보드>.png`) 와 캔버스만 찍은 `…-canvas.png`.
+- 캔버스를 클라이언트 스크린샷과 **같은 논리 크기 · 배율**로 헤드리스 Chrome(없으면 Edge)에서 그려 왼쪽(캔버스) · 오른쪽(클라이언트)으로 붙인다. 결과 `data/e2e/compare/<보드>.png`(포트 슬롯 안 — e2e.ps1 의 자식 · `NVR_PORT_SLOT` 이 있으면 `data/e2e/slot-NN/compare/`, 시나리오에서는 `<이름>-<보드>.png`) 와 캔버스만 찍은 `…-canvas.png`. 임시 페이지 · 헤드리스 브라우저 프로필은 실행마다 따로 만들고 지운다(함께 돌아도 된다).
 - 캔버스는 처음 상태 한 장이다. 다른 상태는 `-State '{"theme":"light"}'` 처럼 덮어쓴다. `-Client` 를 빼면 캔버스만 `canvas.json` 크기로 그린다.
 - 캔버스 런타임(support.js)이 저장소에 없어 `scripts/e2e/dc-render.js` 가 필요한 만큼(`{{…}}` · `sc-if` · `sc-for` · `dc-import`)만 따라 한다. 웹 글꼴을 받지 못하면 시스템 글꼴로 그린다.

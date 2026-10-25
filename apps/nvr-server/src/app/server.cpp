@@ -247,7 +247,7 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
   routes.sse = &sse;
   api::registerCoreRoutes(api, routes);
 
-  onvif::OnvifManager onvif(*db, &secrets);
+  onvif::OnvifManager onvif(*db, &secrets, cfg.discovery);
   onvif::registerRoutes(api, onvif);
 
   ingest::IngestOptions ingest_opts;

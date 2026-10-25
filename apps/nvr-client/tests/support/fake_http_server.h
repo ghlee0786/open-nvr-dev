@@ -1,6 +1,6 @@
 #pragma once
 // 시험용 작은 HTTP/1.1 서버(c4 · c11) — #include "support/fake_http_server.h"
-// 127.0.0.1 임의 포트 · keep-alive · Content-Length. 라우트 처리기가 응답을 정하고, 받은 요청은 모두 기록한다.
+// 127.0.0.1 시험 포트 · keep-alive · Content-Length. 라우트 처리기가 응답을 정하고, 받은 요청은 모두 기록한다.
 // SSE 응답은 연결을 열어 둔 채 pushSse 로 이벤트를 흘린다(chunked). close()/restart() 로 노드 장애를 흉내 낸다.
 #include <functional>
 #include <map>
@@ -47,7 +47,7 @@ class FakeHttpServer : public QObject {
   explicit FakeHttpServer(QObject* parent = nullptr);
   ~FakeHttpServer() override;
 
-  // 127.0.0.1 의 port(0 = 임의)에서 듣는다.
+  // 127.0.0.1 의 port 에서 듣는다. 0 이면 포트 슬롯 블록 포트(listenLocal).
   bool listen(quint16 port = 0);
   // 듣기를 멈추고 열린 연결을 모두 끊는다(노드 장애). 라우트 · 기록 · 포트는 남는다.
   void close();

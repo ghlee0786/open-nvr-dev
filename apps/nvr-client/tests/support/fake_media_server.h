@@ -50,7 +50,7 @@ class FakeMediaServer : public QObject {
   explicit FakeMediaServer(QObject* parent = nullptr);
   ~FakeMediaServer() override;
 
-  // port 0 이면 OS 가 고른다.
+  // port 0 이면 포트 슬롯 블록 포트(listenLocal).
   bool listen(quint16 port = 0);
   quint16 port() const;
   // media-endpoint 응답에 쓰는 "tcp://127.0.0.1:<port>"

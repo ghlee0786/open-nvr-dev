@@ -4,14 +4,24 @@
 #include <vector>
 
 #include <QDir>
+#include <QTcpServer>
 #include <QTemporaryDir>
 #include <QTest>
+
+#include "support/test_support.h"
 
 namespace nvr::client::test {
 
 bool waitFor(std::function<bool()> pred, int timeout_ms) { return QTest::qWaitFor(pred, timeout_ms); }
 
 bool waitUntil(std::function<bool()> pred, int timeout_ms) { return waitFor(std::move(pred), timeout_ms); }
+
+bool listenLocal(QTcpServer& server, quint16 port) {
+  if (port != 0) return server.listen(QHostAddress::LocalHost, port);
+  for (int attempt = 0; attempt < 5; ++attempt)
+    if (server.listen(QHostAddress::LocalHost, nvr::test::allocatePort())) return true;
+  return false;
+}
 
 QString tempDataDir() {
   static std::vector<std::unique_ptr<QTemporaryDir>> dirs;
