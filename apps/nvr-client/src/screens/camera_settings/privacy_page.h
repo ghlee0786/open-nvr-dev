@@ -9,6 +9,8 @@
 //          · 녹음 잠금.
 // 서버 판정: 카메라 JSON 에 privacy_masks · ptz_limits 필드가 없으면 그 저장은 서버 준비 중 — 그린 영역은 이 화면에만 남고
 // 저장은 잠긴다(서버가 모르는 키를 조용히 버리므로 200 을 성공으로 보지 않는다). 원본에 입히기는 위험 확인을 거친다.
+#include <functional>
+
 #include <QPointer>
 #include <QString>
 #include <QVariantMap>
@@ -54,10 +56,13 @@ class VideoStage;
 class PrivacyPage : public QWidget {
   Q_OBJECT
  public:
+  // 다른 화면(의도 · 인자)을 열 수 있는가 — 설정 메뉴 · 링크가 등록되지 않은 화면으로 가지 않게. 없으면 모두 연다.
+  using LinkCheck = std::function<bool(const QString& intent, const QVariantMap& args)>;
   struct Deps {
     net::RestClient* rest = nullptr;
     gridview::ILiveSource* live = nullptr;   // 마스크 밑 라이브 영상. 없으면 빈 영상 판.
-    net::SessionManager* session = nullptr;  // camera.manage 권한. 없으면 보지 않는다.
+    net::SessionManager* session = nullptr;  // camera.manage 권한 · 서버 전환 중 잠금. 없으면 보지 않는다.
+    LinkCheck can_open;
   };
 
   explicit PrivacyPage(Deps deps, QWidget* parent = nullptr);
@@ -83,6 +88,11 @@ class PrivacyPage : public QWidget {
 
   // [위치 확인 완료](S22-06) — 해상도 변경 재확인을 초안에서 지운다(저장할 때 반영 · 감사)
   void confirmResolution();
+
+  // 서버 전환 중(SessionManager Reconnecting) — 칸을 잠그고, 그동안 누른 저장은 전환이 끝나면 다시 보낸다
+  void setServerSwitching(bool on);
+  bool serverSwitching() const { return switching_; }
+  bool resendPending() const { return resend_pending_; }
 
  signals:
   void intentRequested(const QString& id, const QVariantMap& args);
@@ -127,6 +137,10 @@ class PrivacyPage : public QWidget {
   QPointer<gridview::LiveHandle> live_;
 
   bool review_confirmed_ = false;  // 이번에 [위치 확인 완료] 를 눌렀다 — 영상 판 표시 "· 확인됨"
+  bool switching_ = false;         // 서버 전환 중
+  bool resend_pending_ = false;    // 전환 중에 누른 저장 — 전환 뒤 다시 보낸다
+  QPushButton* roles_link_ = nullptr;
+  QLabel* audio_lock_ = nullptr;
 
   CameraNav* nav_ = nullptr;
   QFrame* review_ = nullptr;

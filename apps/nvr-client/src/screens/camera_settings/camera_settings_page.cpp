@@ -104,16 +104,14 @@ class CellSwatch : public QWidget {
   char kind_;
 };
 
-QWidget* segRow(QButtonGroup* group, QWidget* parent) {
-  auto* box = new QWidget(parent);
-  auto* row = new QHBoxLayout(box);
-  row->setContentsMargins(0, 0, 0, 0);
-  row->setSpacing(m::kSpace2xs);
-  for (QAbstractButton* b : group->buttons()) {
-    b->setParent(box);
-    row->addWidget(b);
-  }
-  return box;
+// 카드 안 가는 선(와이어프레임 border-top: 1px ln)
+QFrame* divider(QWidget* parent) {
+  auto* line = new QFrame(parent);
+  line->setObjectName(QStringLiteral("divider"));
+  line->setFrameShape(QFrame::NoFrame);
+  line->setAttribute(Qt::WA_StyledBackground);
+  line->setFixedHeight(1);
+  return line;
 }
 
 QFrame* strip(const QString& name, const char* tone, QWidget* parent) {
@@ -159,9 +157,24 @@ CameraSettingsPage::CameraSettingsPage(Deps deps, QWidget* parent) : QWidget(par
   auto* undo_key = new QShortcut(QKeySequence::Undo, this);
   undo_key->setContext(Qt::WidgetWithChildrenShortcut);
   connect(undo_key, &QShortcut::activated, this, &CameraSettingsPage::revert);
-  if (deps_.session)
-    connect(deps_.session, &net::SessionManager::stateChanged, this, [this] { refreshState(); });
+  if (deps_.session) {
+    switching_ = deps_.session->state() == net::SessionManager::State::Reconnecting;
+    connect(deps_.session, &net::SessionManager::stateChanged, this,
+            [this](net::SessionManager::State s) { setServerSwitching(s == net::SessionManager::State::Reconnecting); });
+  }
   refreshState();
+}
+
+void CameraSettingsPage::setServerSwitching(bool on) {
+  if (switching_ == on) return refreshState();
+  switching_ = on;
+  refreshState();
+  refreshMode();
+  // 전환이 끝났다 — 전환 중에 누른 저장을 다시 보낸다(스토리보드 공통 규칙 "전환 뒤 다시 보냄")
+  if (!on && resend_pending_) {
+    resend_pending_ = false;
+    save();
+  }
 }
 
 // ---------------------------------------------------------------- 구성
@@ -178,9 +191,11 @@ QWidget* CameraSettingsPage::buildToolbar() {
   camera_box_ = new QComboBox(bar);
   camera_box_->setObjectName(QStringLiteral("S10-camera"));
   camera_box_->setAccessibleName(QStringLiteral("카메라"));
+  camera_box_->setToolTip(QStringLiteral("카메라 바꾸기"));
+  camera_box_->setProperty("flat", true);  // 와이어프레임은 굵은 글자 — 누르면 카메라 목록
+  camera_box_->setCursor(Qt::PointingHandCursor);
   camera_box_->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
   camera_box_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-  camera_box_->setMinimumWidth(140);
   bar->addWidget(camera_box_);
   connect(camera_box_, &QComboBox::activated, this, [this] { setCamera(camera_box_->currentData().toString()); });
   bar->addWidget(new ui::HelpButton(
@@ -188,7 +203,8 @@ QWidget* CameraSettingsPage::buildToolbar() {
       QStringLiteral("바꾼 값은 저장을 눌러야 서버에 반영됩니다. 바뀐 카드에는 변경됨 표시가 붙습니다."),
       QStringLiteral("저장 Ctrl+S · 되돌리기 Ctrl+Z. 바꾼 것이 있는 동안에는 다른 카메라를 고를 수 없습니다(저장하거나 되돌린 뒤 "
                      "고름). 저장에 실패하면 변경은 화면에 남고 다시 시도할 수 있습니다. 불러오는 중에는 회색 자리표시로 보이고, "
-                     "서버 전환 중에는 저장이 잠깁니다(전환 뒤 다시 누름). camera.manage 권한이 없으면 모든 칸이 읽기 전용입니다. "
+                     "서버 전환 중에는 칸이 잠기고, 그동안 누른 저장은 전환이 끝나면 다시 보냅니다. camera.manage 권한이 없으면 "
+                     "모든 칸이 읽기 전용입니다. "
                      "저장은 PUT /api/v1/cameras/{id} 한 번으로 반영돼 일부만 바뀌는 일이 없습니다."),
       bar));
   bar->addStretch();
@@ -241,22 +257,20 @@ QWidget* CameraSettingsPage::buildNav() {
   nav_ = new CameraNav(QStringLiteral("S10"), this);
   nav_->setPending(QStringLiteral("video"), QStringLiteral("서버 준비 중 — 영상(Imaging: 밝기 · WDR · 주야간) 설정 엔드포인트가 없습니다"));
   nav_->setCurrent(section_);
+  nav_->refreshLinks(deps_.can_open);
   connect(nav_, &CameraNav::picked, this, &CameraSettingsPage::pickNav);
   return nav_;
 }
 
-// 설정 메뉴 — 이 페이지 안 묶음은 바꿔 보이고, 그 밖은 해당 화면을 연다(PTZ · 마스킹은 이 카메라로)
+// 설정 메뉴 — 이 페이지 안 묶음은 바꿔 보이고, 그 밖은 해당 화면을 연다(PTZ · 마스킹은 이 카메라로).
+// 등록되지 않은 화면의 항목은 비활성(refreshLinks)이라 여기까지 오지 않는다.
 void CameraSettingsPage::pickNav(const QString& id) {
   if (id == QLatin1String("stream") || id == QLatin1String("sec") || id == QLatin1String("general")) return setSection(id);
   nav_->setCurrent(section_);
-  const QVariantMap cam{{QStringLiteral("camera"), camera_}};
   if (id == QLatin1String("privacy")) return emit privacyRequested(camera_);
-  if (id == QLatin1String("diag")) return emit intentRequested(QStringLiteral("camera.diagnose"), cam);
-  static const std::pair<const char*, const char*> pages[] = {
-      {"event", "event_rules"}, {"storage", "storage"}, {"cluster", "cluster"}, {"roles", "roles"}, {"shortcuts", "shortcuts"}};
-  for (const auto& [nav, page] : pages)
-    if (id == QLatin1String(nav))
-      return emit intentRequested(QStringLiteral("settings.open"), {{QStringLiteral("page"), QString::fromLatin1(page)}});
+  const auto [intent, args] = CameraNav::link(id, camera_);
+  if (intent.isEmpty() || (deps_.can_open && !deps_.can_open(intent, args))) return;
+  emit intentRequested(intent, args);
 }
 
 void CameraSettingsPage::setSection(const QString& id) {
@@ -410,12 +424,14 @@ QWidget* CameraSettingsPage::buildChannels(QWidget* parent) {
   transport_ = new QButtonGroup(card);
   transport_->addButton(health::segButton(QStringLiteral("TCP"), QStringLiteral("S10-03-tcp"), card), 0);
   transport_->addButton(health::segButton(QStringLiteral("UDP"), QStringLiteral("S10-03-udp"), card), 1);
-  auto* multicast = health::segButton(QStringLiteral("멀티캐스트"), QStringLiteral("S10-03-multicast"), card);
-  multicast->setEnabled(false);
-  multicast->setToolTip(QStringLiteral("서버 준비 중 — rtsp_transport 는 tcp · udp 만 받습니다"));
   for (QAbstractButton* b : transport_->buttons()) editors_ << b;
-  QWidget* segs = segRow(transport_, card);
-  qobject_cast<QHBoxLayout*>(segs->layout())->addWidget(multicast);
+  QFrame* segs = segFrame(transport_, card, QStringLiteral("전송 방식"));
+  // 멀티캐스트는 계약(rtsp_transport = tcp · udp) 밖 — 같은 묶음 안에 비활성 + 툴팁
+  multicast_ = health::segButton(QStringLiteral("멀티캐스트"), QStringLiteral("S10-03-multicast"), segs);
+  multicast_->setFixedHeight(m::kControlSmall);
+  multicast_->setEnabled(false);
+  multicast_->setToolTip(QStringLiteral("서버 준비 중 — rtsp_transport 는 tcp · udp 만 받습니다"));
+  qobject_cast<QHBoxLayout*>(segs->layout())->addWidget(multicast_);
   row->addWidget(segs);
   card->box()->addLayout(row);
   connect(transport_, &QButtonGroup::idClicked, this,
@@ -487,13 +503,14 @@ QWidget* CameraSettingsPage::buildSegment(QWidget* parent) {
     segment_presets_->addButton(b, v);
     editors_ << b;
   }
-  card->box()->addWidget(segRow(segment_presets_, card));
+  {
+    QFrame* presets = segFrame(segment_presets_, card, QStringLiteral("세그먼트 길이 빠른 선택"));
+    presets->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    card->box()->addWidget(presets);
+  }
   connect(segment_presets_, &QButtonGroup::idClicked, this, [this](int v) { setRecording("segment_seconds", v); });
 
-  auto* line = new QFrame(card);
-  line->setObjectName(QStringLiteral("divider"));
-  line->setFrameShape(QFrame::HLine);
-  card->box()->addWidget(line);
+  card->box()->addWidget(divider(card));
   auto* grow = hbox();
   grow->addWidget(fieldLabel(QStringLiteral("같은 그룹"), card));
   group_label_ = health::mutedLabel(QStringLiteral("—"), card);
@@ -539,8 +556,8 @@ QWidget* CameraSettingsPage::buildMode(QWidget* parent) {
     modes_->addButton(b, i);
     editors_ << b;
   }
-  // 머리줄: 제목 · 변경됨 · 모드 | 늘림 | 붓 · ?
-  head->insertWidget(2, segRow(modes_, card));
+  // 머리줄(와이어프레임 .ch): 제목 · 변경됨 · ? · 모드 | 늘림 | 붓 · 붓 묶음
+  head->insertWidget(head->count() - 1, segFrame(modes_, card, QStringLiteral("녹화 모드")));
   brushes_ = new QButtonGroup(card);
   const std::pair<char, const char*> brushes[] = {{kContinuous, "연속"}, {kEvent, "이벤트"}, {kNone, "안 함"}};
   const char* brush_ids[] = {"c", "e", "n"};
@@ -559,9 +576,8 @@ QWidget* CameraSettingsPage::buildMode(QWidget* parent) {
     brushes_->addButton(b, brushes[i].first);
   }
   brushes_->button(kContinuous)->setChecked(true);
-  const int at = head->count() - 1;
-  head->insertWidget(at, fieldLabel(QStringLiteral("붓"), card));
-  head->insertWidget(at + 1, segRow(brushes_, card));
+  head->addWidget(fieldLabel(QStringLiteral("붓"), card));
+  head->addWidget(segFrame(brushes_, card, QStringLiteral("칠할 종류")));
   connect(modes_, &QButtonGroup::idClicked, this, [this](int i) {
     const QString mode = QString::fromLatin1(kModes[i].id);
     if (mode == QLatin1String("off")) {
@@ -644,13 +660,10 @@ QWidget* CameraSettingsPage::buildBuffer(QWidget* parent) {
   });
   card->box()->addLayout(grid);
 
-  auto* line = new QFrame(card);
-  line->setObjectName(QStringLiteral("divider"));
-  line->setFrameShape(QFrame::HLine);
-  card->box()->addWidget(line);
+  card->box()->addWidget(divider(card));
   auto* audio = hbox();
   audio->addWidget(fieldLabel(QStringLiteral("녹음"), card));
-  audio_lock_ = chipLabel(QStringLiteral("S10-06-audio-lock"), card);
+  audio_lock_ = glyphChipLabel(QStringLiteral("S10-06-audio-lock"), Glyph::Lock, card);
   audio->addWidget(audio_lock_);
   audio->addWidget(new ui::HelpButton(
       QStringLiteral("녹음 잠금"), QStringLiteral("공개된 장소의 영상정보처리기기는 녹음할 수 없어 기본으로 잠겨 있습니다."),
@@ -733,13 +746,13 @@ QWidget* CameraSettingsPage::buildEvents(QWidget* parent) {
   event_pending_->setCursor(Qt::PointingHandCursor);
   event_pending_->setToolTip(QStringLiteral("저장소 › 이벤트 저장 대상"));
   event_pending_->hide();
-  connect(event_pending_, &QPushButton::clicked, this,
-          [this] { emit intentRequested(QStringLiteral("settings.open"), {{QStringLiteral("page"), QStringLiteral("storage")}}); });
+  connect(event_pending_, &QPushButton::clicked, this, [this] {
+    const QVariantMap args{{QStringLiteral("page"), QStringLiteral("storage")}};
+    if (deps_.can_open && !deps_.can_open(QStringLiteral("settings.open"), args)) return;
+    emit intentRequested(QStringLiteral("settings.open"), args);
+  });
   card->box()->addWidget(event_pending_, 0, Qt::AlignLeft);
-  auto* line = new QFrame(card);
-  line->setObjectName(QStringLiteral("divider"));
-  line->setFrameShape(QFrame::HLine);
-  card->box()->addWidget(line);
+  card->box()->addWidget(divider(card));
   auto* grid = new QGridLayout;
   grid->setHorizontalSpacing(m::kSpaceLg);
   grid->setVerticalSpacing(m::kSpaceXs);
@@ -870,6 +883,8 @@ QWidget* CameraSettingsPage::buildSecurity(QWidget* parent) {
 
 void CameraSettingsPage::showEvent(QShowEvent* event) {
   QWidget::showEvent(event);
+  // 다른 화면은 나중에 등록될 수 있으므로 보일 때마다 메뉴 링크를 다시 판정한다
+  nav_->refreshLinks(deps_.can_open);
   if (!loaded_) refreshCameras();
 }
 
@@ -1010,7 +1025,7 @@ void CameraSettingsPage::loadCamera(const QString& id) {
   const int gen = ++generation_;
   camera_ = id;
   base_ = draft_ = json::object();
-  failed_ = forbidden_ = group_pending_ = false;
+  failed_ = forbidden_ = group_pending_ = resend_pending_ = false;
   off_reason_.clear();
   record_kbps_ = 0;
   record_state_.clear();
@@ -1105,8 +1120,15 @@ void CameraSettingsPage::fillFields() {
   fillSwitch(basic_, "allow_basic_auth", false);
   // 녹음은 카메라 audio_policy(R8.10). 없거나 disabled = 잠김
   const QString audio = jstr(draft_, "audio_policy");
-  setChip(audio_lock_, audio.isEmpty() || audio == QLatin1String("disabled") ? QStringLiteral("잠김") : QStringLiteral("▲ 녹음 켜짐"),
+  const bool audio_locked = audio.isEmpty() || audio == QLatin1String("disabled");
+  audio_lock_->setProperty("glyph", audio_locked);  // 잠김 = 자물쇠 아이콘 + "잠김"
+  ui::kit::repolish(audio_lock_);
+  setChip(audio_lock_,
+          audio_locked                              ? QStringLiteral("잠김")
+          : audio == QLatin1String("live_only")     ? QStringLiteral("▲ 청취만 허용")
+                                                    : QStringLiteral("▲ 녹음 · 청취 허용"),
           Tone::Warn);
+  audio_lock_->setAccessibleName(QStringLiteral("녹음 %1").arg(audio_lock_->text()));
   filling_ = false;
   refreshMode();
 }
@@ -1151,6 +1173,7 @@ void CameraSettingsPage::revert() {
   draft_ = base_;
   group_pending_ = false;
   failed_ = false;
+  resend_pending_ = false;
   off_reason_.clear();
   fillFields();
   refreshState();
@@ -1165,8 +1188,9 @@ void CameraSettingsPage::refreshMode() {
   const Schedule sched = scheduleFromJson(field(rec, "schedule"));
   grid_->setSchedule(sched);
   const bool on = mode == QLatin1String("schedule");
-  grid_->setEditable(on && !readOnly() && !saving_);
-  for (QAbstractButton* b : brushes_->buttons()) b->setEnabled(on && !readOnly() && !saving_);
+  const bool editable = !readOnly() && !saving_ && !switching_;
+  grid_->setEditable(on && editable);
+  for (QAbstractButton* b : brushes_->buttons()) b->setEnabled(on && editable);
   schedule_note_->setVisible(!on);
   tz_->setText(sched.tz);
 }
@@ -1202,8 +1226,8 @@ void CameraSettingsPage::refreshState() {
   const QStringList changed = have ? changedKeys(base_, draft_) : QStringList();
   const int dirty = dirtyCount();
   const bool ro = readOnly();
-  const bool locked = deps_.session && deps_.session->state() == net::SessionManager::State::Reconnecting;
-  auto any = [&](std::initializer_list<const char*> keys) {
+  const bool locked = switching_;
+  auto any =[&](std::initializer_list<const char*> keys) {
     return std::any_of(keys.begin(), keys.end(), [&](const char* k) { return changed.contains(QString::fromLatin1(k)); });
   };
   general_changed_->setVisible(any({"name", "host", "http_port"}));
@@ -1225,7 +1249,9 @@ void CameraSettingsPage::refreshState() {
       setChip(status_, QStringLiteral("저장 중…"), Tone::Normal), state = QStringLiteral("saving");
     } else if (failed_) {
       setChip(status_, QStringLiteral("✕ 저장 실패"), Tone::Bad), state = QStringLiteral("failed");
-    } else if (dirty > 0 && locked) {
+    } else if (locked && resend_pending_) {
+      setChip(status_, QStringLiteral("● 저장 대기 · 전환 뒤 보냄"), Tone::Warn), state = QStringLiteral("queued");
+    } else if (locked) {
       setChip(status_, QStringLiteral("● 저장 잠김 · 서버 전환 중"), Tone::Warn), state = QStringLiteral("locked");
     } else if (dirty > 0) {
       setChip(status_, QStringLiteral("● 저장 안 됨 · %1").arg(dirty), Tone::Warn), state = QStringLiteral("dirty");
@@ -1234,20 +1260,28 @@ void CameraSettingsPage::refreshState() {
     }
   }
   status_->setProperty("saveState", state);
-  save_->setEnabled(have && dirty > 0 && !ro && !saving_ && !locked);
-  save_->setToolTip(locked ? QStringLiteral("서버 전환 중 · 저장 잠김")
+  // 서버 전환 중: 칸은 잠그고, 저장은 눌러 둘 수 있다(전환이 끝나면 다시 보낸다 — 공통 규칙 "변경 잠김 · 전환 뒤 다시 보냄")
+  save_->setEnabled(have && dirty > 0 && !ro && !saving_ && !(locked && resend_pending_));
+  save_->setToolTip(locked ? QStringLiteral("서버 전환 중 — 누르면 전환이 끝난 뒤 보냅니다")
                            : ro ? ui::kit::permissionTooltip(kManage) : ui::kit::tooltipWithKey(QStringLiteral("저장"), QKeySequence::Save));
   revert_->setEnabled(have && dirty > 0 && !saving_);
   fail_band_->setVisible(failed_);
   fail_text_->setText(QStringLiteral("%1 · 변경 %2개 유지").arg(fail_reason_).arg(dirty));
-  camera_box_->setEnabled(dirty == 0 && !saving_);
-  camera_box_->setToolTip(dirty > 0 ? QStringLiteral("저장하거나 되돌린 뒤 다른 카메라를 고릅니다") : QString());
-  for (QWidget* w : editors_) w->setEnabled(have && !ro && !saving_);
+  camera_box_->setEnabled(dirty == 0 && !saving_ && !locked);
+  camera_box_->setToolTip(dirty > 0 ? QStringLiteral("저장하거나 되돌린 뒤 다른 카메라를 고릅니다") : QStringLiteral("카메라 바꾸기"));
+  const bool editable = have && !ro && !saving_ && !locked;
+  const QString lock_tip = locked ? QStringLiteral("서버 전환 중 · 변경 잠김") : ro ? ui::kit::permissionTooltip(kManage) : QString();
+  for (QWidget* w : editors_) {
+    w->setEnabled(editable);
+    // 잠긴 까닭을 툴팁으로(원래 툴팁은 처음 한 번 기억해 둔다)
+    if (!w->property("baseTip").isValid()) w->setProperty("baseTip", w->toolTip());
+    w->setToolTip(editable || lock_tip.isEmpty() ? w->property("baseTip").toString() : lock_tip);
+  }
   for (SwitchButton* sw : {ladder_, fast_, basic_}) {
     const bool pending = sw->property("serverPending").toBool();
-    sw->setEnabled(have && !ro && !saving_ && !pending);
-    sw->setToolTip(pending ? QStringLiteral("서버 준비 중 — 카메라 응답에 이 설정이 없습니다") : ro ? ui::kit::permissionTooltip(kManage)
-                                                                                     : sw->accessibleName());
+    sw->setEnabled(editable && !pending);
+    sw->setToolTip(pending ? QStringLiteral("서버 준비 중 — 카메라 응답에 이 설정이 없습니다")
+                           : !lock_tip.isEmpty() ? lock_tip : sw->accessibleName());
   }
   // 보안 · 계정: Basic 허용 스위치 · 인증 방식 · 경고 띠
   const bool basic = field(draft_, "allow_basic_auth").is_boolean() && draft_.at("allow_basic_auth").get<bool>();
@@ -1257,7 +1291,8 @@ void CameraSettingsPage::refreshState() {
   auth_label_->setText(basic ? QStringLiteral("Digest · Basic") : QStringLiteral("Digest"));
   basic_warn_->setVisible(basic);
   // 이벤트 저장: 고른 대상의 업로드 대기
-  event_target_->setEnabled(have && !ro && !saving_ && !targets_.empty());
+  event_target_->setEnabled(editable && !targets_.empty());
+  event_target_->setToolTip(!targets_note_.isEmpty() ? targets_note_ : lock_tip);
   event_pending_->hide();
   for (const json& t : targets_) {
     if (jstr(t, "id") != jstr(field(draft_, "recording"), "event_storage")) continue;
@@ -1268,12 +1303,19 @@ void CameraSettingsPage::refreshState() {
                                 .arg(jstr(t, "state") == QLatin1String("retrying") ? QStringLiteral(" · 재시도 중") : QString()));
     event_pending_->show();
   }
+  {
+    const QVariantMap storage{{QStringLiteral("page"), QStringLiteral("storage")}};
+    const bool can = !deps_.can_open || deps_.can_open(QStringLiteral("settings.open"), storage);
+    event_pending_->setEnabled(can);
+    event_pending_->setToolTip(can ? QStringLiteral("저장소 › 이벤트 저장 대상")
+                                   : CameraNav::unavailableTip(QStringLiteral("settings.open"), storage));
+  }
   // 녹음 해제 요청: camera.manage + 서버가 audio_policy 를 돌려줄 때(R8.10)
   const bool audio_contract = field(base_, "audio_policy").is_string();
-  audio_request_->setEnabled(have && !ro && !saving_ && audio_contract);
-  audio_request_->setToolTip(!audio_contract ? QStringLiteral("서버 준비 중 — 카메라 audio_policy · site_type")
-                             : ro            ? ui::kit::permissionTooltip(kManage)
-                                             : QStringLiteral("녹음 잠금 해제 요청"));
+  audio_request_->setEnabled(editable && audio_contract);
+  audio_request_->setToolTip(!audio_contract     ? QStringLiteral("서버 준비 중 — 카메라 audio_policy · site_type")
+                             : !lock_tip.isEmpty() ? lock_tip
+                                                   : QStringLiteral("녹음 잠금 해제 요청"));
 
   const QString name = jstr(draft_, "name");
   // 경로: 설정 › 카메라 › <상위 지역 …> ›
@@ -1314,14 +1356,20 @@ void CameraSettingsPage::refreshState() {
   ladder_big_->setText(QStringLiteral("녹화 · %1").arg(sizeOf(rec_p)));
   refreshSegment();
   refreshUsage();
-  grid_->setEditable(jstr(field(draft_, "recording"), "mode") == QLatin1String("schedule") && !ro && !saving_);
+  grid_->setEditable(jstr(field(draft_, "recording"), "mode") == QLatin1String("schedule") && editable);
+  group_apply_->setEnabled(group_apply_->isEnabled() && !locked);
 }
 
 // ---------------------------------------------------------------- 저장
 
 void CameraSettingsPage::save() {
-  const bool locked = deps_.session && deps_.session->state() == net::SessionManager::State::Reconnecting;
-  if (!deps_.rest || saving_ || readOnly() || locked || dirtyCount() == 0) return;
+  if (!deps_.rest || saving_ || readOnly() || dirtyCount() == 0) return;
+  if (switching_) {
+    // 서버 전환 중 — 지금은 보내지 않고, 전환이 끝나면 setServerSwitching(false) 가 다시 부른다
+    resend_pending_ = true;
+    refreshState();
+    return;
+  }
   json patch = savePatch(base_, draft_);
   // 사유는 서버 감사 기록용 — 지금 서버는 모르는 키를 무시한다
   if (!off_reason_.isEmpty() && patch.contains("recording")) patch["reason"] = ss(off_reason_);

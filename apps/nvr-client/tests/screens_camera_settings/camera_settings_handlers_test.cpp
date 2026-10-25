@@ -127,8 +127,9 @@ class Handlers : public ::testing::Test {
     rest_.setBaseUrl(http_.url());
   }
 
-  std::unique_ptr<CameraSettingsPage> settings(net::SessionManager* session = nullptr) {
-    auto p = std::make_unique<CameraSettingsPage>(CameraSettingsPage::Deps{&rest_, session});
+  std::unique_ptr<CameraSettingsPage> settings(net::SessionManager* session = nullptr,
+                                               CameraSettingsPage::LinkCheck can_open = {}) {
+    auto p = std::make_unique<CameraSettingsPage>(CameraSettingsPage::Deps{&rest_, session, std::move(can_open)});
     p->resize(1440, 860);
     p->show();
     EXPECT_TRUE(waitFor([&] { return p->base().contains("id"); }));
@@ -137,8 +138,8 @@ class Handlers : public ::testing::Test {
     return p;
   }
 
-  std::unique_ptr<PrivacyPage> privacy() {
-    auto p = std::make_unique<PrivacyPage>(PrivacyPage::Deps{&rest_, nullptr, nullptr});
+  std::unique_ptr<PrivacyPage> privacy(PrivacyPage::LinkCheck can_open = {}) {
+    auto p = std::make_unique<PrivacyPage>(PrivacyPage::Deps{&rest_, nullptr, nullptr, std::move(can_open)});
     p->resize(1440, 860);
     p->show();
     EXPECT_TRUE(waitFor([&] { return find<ui::kit::ScreenState>(p.get(), QStringLiteral("S22-state"))->state() == SState::Ready; }));
@@ -338,7 +339,9 @@ TEST_F(Handlers, S10AudioUnlockRequestSendsBasis) {
   EXPECT_EQ(body["audio_basis"]["ground"], "law");
   EXPECT_EQ(body["audio_basis"]["doc_ref"], "DOC-17");
   EXPECT_EQ(body["current_password"], "pw");
-  ASSERT_TRUE(waitFor([&] { return text(p.get(), QStringLiteral("S10-06-audio-lock")) == QStringLiteral("▲ 녹음 켜짐"); }));
+  // 잠김(자물쇠 아이콘 + "잠김") → 해제됨(아이콘 없이 ▲ + 글)
+  ASSERT_TRUE(waitFor([&] { return text(p.get(), QStringLiteral("S10-06-audio-lock")) == QStringLiteral("▲ 녹음 · 청취 허용"); }));
+  EXPECT_FALSE(find(p.get(), QStringLiteral("S10-06-audio-lock"))->property("glyph").toBool());
 
   // closeDlg: 취소하면 아무것도 보내지 않는다
   http_.clearRequests();
@@ -393,7 +396,91 @@ TEST_F(Handlers, S10ReadOnlyWithoutPermission) {
   EXPECT_EQ(p->askAudioUnlock(), nullptr);
 }
 
+// 서버 전환 중(화면 상태) — 칸 잠김 + 툴팁, 그동안 누른 저장은 전환이 끝나면 한 번 보낸다
+TEST_F(Handlers, S10ServerSwitchingLocksAndResendsSave) {
+  auto p = settings();
+  click(p.get(), QStringLiteral("S10-05-p6"));
+  ASSERT_EQ(p->dirtyCount(), 1);
+  p->setServerSwitching(true);
+  EXPECT_EQ(saveState(p.get(), QStringLiteral("S10-status")), QStringLiteral("locked"));
+  auto* up = find<QAbstractButton>(p.get(), QStringLiteral("S10-05-up"));
+  EXPECT_FALSE(up->isEnabled());
+  EXPECT_TRUE(up->toolTip().contains(QStringLiteral("서버 전환 중")));
+  EXPECT_FALSE(find<QAbstractButton>(p.get(), QStringLiteral("S10-03-fast"))->isEnabled());
+  EXPECT_FALSE(find<QComboBox>(p.get(), QStringLiteral("S10-camera"))->isEnabled());
+  click(p.get(), QStringLiteral("S10-save"));  // 전환 중에도 눌러 둘 수 있다
+  EXPECT_EQ(saveState(p.get(), QStringLiteral("S10-status")), QStringLiteral("queued"));
+  EXPECT_TRUE(p->resendPending());
+  EXPECT_FALSE(find<QAbstractButton>(p.get(), QStringLiteral("S10-save"))->isEnabled());
+  EXPECT_TRUE(http_.requests("PUT", QStringLiteral("/api/v1/cameras/a")).isEmpty());
+  p->setServerSwitching(false);  // 전환 끝 → 다시 보냄
+  ASSERT_TRUE(waitFor([&] { return saveState(p.get(), QStringLiteral("S10-status")) == QStringLiteral("saved"); }));
+  EXPECT_EQ(http_.requests("PUT", QStringLiteral("/api/v1/cameras/a")).size(), 1);
+  EXPECT_TRUE(up->isEnabled());
+  EXPECT_FALSE(up->toolTip().contains(QStringLiteral("서버 전환 중")));
+  EXPECT_FALSE(p->resendPending());
+}
+
+// 등록되지 않은 화면으로 가는 메뉴 · 링크는 비활성 + 툴팁(화면 준비 중), 등록된 것은 그대로 연다
+TEST_F(Handlers, S10NavLinksDisabledWhenScreenMissing) {
+  auto p = settings(nullptr, [](const QString& intent, const QVariantMap& args) {
+    if (intent != QLatin1String("settings.open")) return true;
+    return args.value(QStringLiteral("page")).toString() == QLatin1String("roles");
+  });
+  auto* storage = find<QAbstractButton>(p.get(), QStringLiteral("S10-nav-storage"));
+  EXPECT_FALSE(storage->isEnabled());
+  EXPECT_TRUE(storage->toolTip().contains(QStringLiteral("storage")));
+  EXPECT_FALSE(find<QAbstractButton>(p.get(), QStringLiteral("S10-nav-cluster"))->isEnabled());
+  EXPECT_TRUE(find<QAbstractButton>(p.get(), QStringLiteral("S10-nav-roles"))->isEnabled());
+  EXPECT_TRUE(find<QAbstractButton>(p.get(), QStringLiteral("S10-nav-diag"))->isEnabled());
+  EXPECT_FALSE(find<QAbstractButton>(p.get(), QStringLiteral("S10-nav-video"))->isEnabled());  // 서버 준비 중은 그대로
+  EXPECT_TRUE(find<QAbstractButton>(p.get(), QStringLiteral("S10-nav-video"))->toolTip().contains(QStringLiteral("서버 준비 중")));
+  auto* pending = find<QPushButton>(p.get(), QStringLiteral("S10-08-pending"));
+  EXPECT_TRUE(pending->isVisible());
+  EXPECT_FALSE(pending->isEnabled());  // 업로드 대기 → 저장소 페이지가 없다
+  QSignalSpy intents(p.get(), &CameraSettingsPage::intentRequested);
+  click(p.get(), QStringLiteral("S10-nav-roles"));
+  ASSERT_EQ(intents.size(), 1);
+  EXPECT_EQ(intents.front()[1].toMap().value(QStringLiteral("page")).toString(), QStringLiteral("roles"));
+}
+
 // ---------------------------------------------------------------- S22 Privacy.dc.html
+
+// 서버 전환 중 — 칸 · 캔버스 잠김, 저장은 전환 뒤 보냄
+TEST_F(Handlers, S22ServerSwitchingQueuesSave) {
+  auto p = privacy();
+  click(p.get(), QStringLiteral("S22-02-export"));
+  ASSERT_EQ(p->dirtyCount(), 1);
+  p->setServerSwitching(true);
+  EXPECT_EQ(saveState(p.get(), QStringLiteral("S22-status")), QStringLiteral("locked"));
+  auto* live = find<QAbstractButton>(p.get(), QStringLiteral("S22-02-live"));
+  EXPECT_FALSE(live->isEnabled());
+  EXPECT_TRUE(live->toolTip().contains(QStringLiteral("서버 전환 중")));
+  EXPECT_FALSE(find<QAbstractButton>(p.get(), QStringLiteral("S22-01-rect"))->isEnabled());
+  click(p.get(), QStringLiteral("S22-save"));
+  EXPECT_EQ(saveState(p.get(), QStringLiteral("S22-status")), QStringLiteral("queued"));
+  EXPECT_TRUE(http_.requests("PUT", QStringLiteral("/api/v1/cameras/a")).isEmpty());
+  p->setServerSwitching(false);
+  ASSERT_TRUE(waitFor([&] { return saveState(p.get(), QStringLiteral("S22-status")) == QStringLiteral("saved"); }));
+  ASSERT_EQ(http_.requests("PUT", QStringLiteral("/api/v1/cameras/a")).size(), 1);
+  EXPECT_EQ(http_.requests("PUT", QStringLiteral("/api/v1/cameras/a")).front().json()["privacy_masks"]["scopes"]["export"], false);
+  EXPECT_TRUE(live->isEnabled());
+  EXPECT_TRUE(find<QAbstractButton>(p.get(), QStringLiteral("S22-01-rect"))->isEnabled());
+}
+
+// [역할 · 권한] 링크 · 설정 메뉴 — 역할 페이지가 없으면 비활성 + 툴팁 · 녹음 잠김 칩은 자물쇠 아이콘
+TEST_F(Handlers, S22LinksDisabledWhenScreenMissingAndAudioLockGlyph) {
+  auto p = privacy([](const QString& intent, const QVariantMap&) { return intent != QLatin1String("settings.open"); });
+  auto* roles = find<QPushButton>(p.get(), QStringLiteral("S22-03-roles"));
+  EXPECT_FALSE(roles->isEnabled());
+  EXPECT_TRUE(roles->toolTip().contains(QStringLiteral("roles")));
+  EXPECT_FALSE(find<QAbstractButton>(p.get(), QStringLiteral("S22-nav-roles"))->isEnabled());
+  EXPECT_TRUE(find<QAbstractButton>(p.get(), QStringLiteral("S22-nav-diag"))->isEnabled());
+  EXPECT_TRUE(find<QAbstractButton>(p.get(), QStringLiteral("S22-nav-sec"))->isEnabled());  // 같은 카메라 설정 묶음
+  auto* lock = find<QLabel>(p.get(), QStringLiteral("S22-05-lock"));
+  EXPECT_EQ(lock->text(), QStringLiteral("잠김"));
+  EXPECT_TRUE(lock->property("glyph").toBool());
+}
 
 // t.pick · m.pick · r.pick · delMask · revert
 TEST_F(Handlers, S22ToolsSelectDeleteAndRevert) {

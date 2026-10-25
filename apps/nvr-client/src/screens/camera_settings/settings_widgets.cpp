@@ -2,12 +2,15 @@
 
 #include <iterator>
 
+#include <QButtonGroup>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QSpinBox>
 #include <QStyle>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -49,8 +52,114 @@ QString settingsStyle() {
              " QPushButton[link=\"true\"] { border: none; background: transparent; padding: 0; min-height: 0; text-align: left;"
              "   color: {{ac}}; }"
              " QPushButton[link=\"true\"][tone=\"warn\"] { color: {{evt}}; }"
-             " QPushButton[link=\"true\"]:hover { text-decoration: underline; }")
-             .arg(m::kBadge / 2);
+             " QPushButton[link=\"true\"]:hover { text-decoration: underline; }"
+             " QPushButton[link=\"true\"]:disabled { color: {{tx4}}; }"
+             " QLabel[chip=\"true\"][glyph=\"true\"] { padding-left: %2px; }"
+             // 세그먼트(와이어프레임 .seg): bg 바탕 · ln2 테두리 · 2px 안쪽, 고른 것 = acb · act · 600
+             " QFrame[seg=\"true\"] { background: {{bg}}; border: 1px solid {{ln2}}; border-radius: %3px; }"
+             " QFrame[seg=\"true\"] QToolButton { border: none; border-radius: %4px; padding: 0 12px; background: transparent;"
+             "   color: {{tx3}}; }"
+             " QFrame[seg=\"true\"] QToolButton:hover:!checked { color: {{tx}}; }"
+             " QFrame[seg=\"true\"] QToolButton:checked { background: {{acb}}; color: {{act}}; font-weight: 600; }"
+             " QFrame[seg=\"true\"] QToolButton:disabled { color: {{tx4}}; }"
+             " QFrame#divider { border: none; background: {{ln}}; min-height: 1px; max-height: 1px; }"
+             // 경로의 카메라 칸 — 와이어프레임은 굵은 글자(<b>). 테두리 · 화살표 없이 글자처럼 보이고 누르면 목록이 열린다.
+             " QComboBox[flat=\"true\"] { border: none; background: transparent; padding: 0 2px; color: {{tx}}; font-weight: 600;"
+             "   min-height: 0; }"
+             " QComboBox[flat=\"true\"][muted=\"true\"] { color: {{tx3}}; font-weight: 400; }"
+             " QComboBox[flat=\"true\"]:hover { color: {{ac}}; }"
+             " QComboBox[flat=\"true\"]:disabled { color: {{tx}}; }"
+             " QComboBox[flat=\"true\"][muted=\"true\"]:disabled { color: {{tx3}}; }"
+             " QComboBox[flat=\"true\"]::drop-down { width: 0; border: none; }"
+             " QComboBox[flat=\"true\"]::down-arrow { image: none; width: 0; height: 0; }"
+             // 각도 칸(팬 · 틸트) — 와이어프레임은 화살표 없는 글자 칸 64px, ° 는 칸 밖
+             " QSpinBox[degree=\"true\"] { min-width: 0; }")
+             .arg(m::kBadge / 2)
+             .arg(9 + m::kIconXs + m::kSpaceXs)
+             .arg(m::kRadiusMd + 1)
+             .arg(m::kRadiusMd - 1);
+}
+
+QFrame* segFrame(QButtonGroup* group, QWidget* parent, const QString& accessible_name) {
+  auto* box = new QFrame(parent);
+  box->setProperty("seg", true);
+  box->setAttribute(Qt::WA_StyledBackground);
+  box->setAccessibleName(accessible_name);
+  auto* row = new QHBoxLayout(box);
+  row->setContentsMargins(m::kSpace2xs, m::kSpace2xs, m::kSpace2xs, m::kSpace2xs);
+  row->setSpacing(m::kSpace2xs);
+  for (QAbstractButton* b : group->buttons()) {
+    b->setParent(box);
+    b->setFixedHeight(m::kControlSmall);
+    row->addWidget(b);
+  }
+  box->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+  return box;
+}
+
+// ---------------------------------------------------------------- 아이콘 칩 · 각도 칸
+
+namespace {
+class GlyphChip : public QLabel {
+ public:
+  GlyphChip(Glyph g, QWidget* parent) : QLabel(parent), glyph_(g) {}
+
+ protected:
+  void paintEvent(QPaintEvent* e) override {
+    QLabel::paintEvent(e);
+    // 글자색(칩 색조)과 같은 색으로 왼쪽에 아이콘 — glyph=false 이면 글자만(왼쪽 여백도 QSS 가 되돌린다)
+    if (!property("glyph").toBool()) return;
+    const QColor c = palette().color(foregroundRole());
+    QPainter p(this);
+    const int y = (height() - m::kIconXs) / 2;
+    glyphIcon(glyph_, c, m::kIconXs).paint(&p, QRect(9, y, m::kIconXs, m::kIconXs));
+  }
+
+ private:
+  Glyph glyph_;
+};
+
+class DegreeBox : public QSpinBox {
+ public:
+  using QSpinBox::QSpinBox;
+
+ protected:
+  // 양수는 + 를 붙인다(와이어프레임 "+75")
+  QString textFromValue(int v) const override { return v > 0 ? QStringLiteral("+%1").arg(v) : QString::number(v); }
+  int valueFromText(const QString& text) const override {
+    QString t = text.trimmed();
+    if (t.startsWith(QLatin1Char('+'))) t.remove(0, 1);
+    return t.toInt();
+  }
+  QValidator::State validate(QString& text, int&) const override {
+    static const QRegularExpression re(QStringLiteral("^[+-]?\\d{0,3}$"));
+    return re.match(text.trimmed()).hasMatch() ? QValidator::Acceptable : QValidator::Invalid;
+  }
+};
+}  // namespace
+
+QLabel* glyphChipLabel(const QString& object_name, Glyph g, QWidget* parent) {
+  auto* l = new GlyphChip(g, parent);
+  l->setObjectName(object_name);
+  l->setProperty("chip", true);
+  l->setProperty("glyph", true);
+  l->setFont(ui::uiFont(m::kTextSm, QFont::Medium));
+  l->setFixedHeight(m::kBadge);
+  return l;
+}
+
+QSpinBox* degreeBox(const QString& object_name, int limit, QWidget* parent) {
+  auto* s = new DegreeBox(parent);
+  s->setObjectName(object_name);
+  s->setProperty("degree", true);
+  s->setRange(-limit, limit);
+  s->setButtonSymbols(QAbstractSpinBox::NoButtons);
+  s->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+  QFont f = ui::uiFont(m::kTextBody);
+  ui::setTabularNumbers(f);
+  s->setFont(f);
+  s->setFixedWidth(64);
+  return s;
 }
 
 // ---------------------------------------------------------------- 스위치
@@ -134,6 +243,7 @@ QToolButton* chipButton(const QString& text, const QString& object_name, QWidget
   b->setCheckable(true);
   b->setFont(ui::uiFont(m::kTextSm));
   b->setCursor(Qt::PointingHandCursor);
+  b->setFixedHeight(m::kBadge);  // 와이어프레임 .chip 높이(글자 칩과 같음) — 공용 단추 높이로 커지지 않게
   return b;
 }
 
@@ -211,6 +321,29 @@ CameraNav::CameraNav(const QString& prefix, QWidget* parent) : QFrame(parent), p
   col->addStretch(1);
 }
 
+std::pair<QString, QVariantMap> CameraNav::link(const QString& id, const QString& camera) {
+  if (id == QLatin1String("diag")) return {QStringLiteral("camera.diagnose"), {{QStringLiteral("camera"), camera}}};
+  static const std::pair<const char*, const char*> pages[] = {
+      {"event", "event_rules"}, {"storage", "storage"}, {"cluster", "cluster"}, {"roles", "roles"}, {"shortcuts", "shortcuts"}};
+  for (const auto& [nav, page] : pages)
+    if (id == QLatin1String(nav)) return {QStringLiteral("settings.open"), {{QStringLiteral("page"), QString::fromLatin1(page)}}};
+  return {};
+}
+
+QString CameraNav::unavailableTip(const QString& intent, const QVariantMap& args) {
+  const QString page = args.value(QStringLiteral("page")).toString();
+  return page.isEmpty() ? QStringLiteral("화면 준비 중 — '%1' 화면이 아직 없습니다").arg(intent)
+                        : QStringLiteral("화면 준비 중 — 설정 페이지 '%1' 이 아직 없습니다").arg(page);
+}
+
+void CameraNav::refreshLinks(const LinkCheck& can_open) {
+  for (const QString& id : cameraIds() + systemIds()) {
+    const auto [intent, args] = link(id, {});
+    if (intent.isEmpty()) continue;
+    setLinkAvailable(id, !can_open || can_open(intent, args), unavailableTip(intent, args));
+  }
+}
+
 QAbstractButton* CameraNav::item(const QString& id) const {
   return findChild<QAbstractButton*>(prefix_ + QStringLiteral("-nav-") + id);
 }
@@ -232,7 +365,15 @@ void CameraNav::setPending(const QString& id, const QString& tooltip) {
   if (QAbstractButton* b = item(id)) {
     b->setEnabled(false);
     b->setToolTip(tooltip);
+    b->setProperty("pending", true);
   }
+}
+
+void CameraNav::setLinkAvailable(const QString& id, bool available, const QString& tooltip) {
+  QAbstractButton* b = item(id);
+  if (!b || b->property("pending").toBool()) return;
+  b->setEnabled(available);
+  b->setToolTip(available ? QString() : tooltip);
 }
 
 QLabel* chipLabel(const QString& object_name, QWidget* parent) {
@@ -272,9 +413,9 @@ QHBoxLayout* cardHead(Card* card, const QString& title, QLabel* changed, const Q
   t->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
   row->addWidget(t);
   if (changed) row->addWidget(changed);
-  row->addStretch(1);
-  // ? 는 늘 줄 오른쪽 끝 — 더하는 버튼은 늘림과 ? 사이에 들어간다
+  // ? 는 와이어프레임처럼 제목(· ● 변경됨) 바로 뒤 — 더하는 것은 ? 뒤(index 3 = 늘림 앞) 또는 줄 끝에 붙인다
   row->addWidget(new ui::HelpButton(help_title, help_body, help_detail, card));
+  row->addStretch(1);
   card->box()->addLayout(row);
   return row;
 }

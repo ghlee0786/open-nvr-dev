@@ -51,6 +51,19 @@ grab 시험: `tests/screens_camera_settings/camera_settings_fidelity_test.cpp`(`
 | S22-04 프리셋 | 체크박스 세로 목록 | 고를 수 있는 칩(켜짐 = acb · ac · act), 두 개씩 줄 바꿈 |
 | 영상 위 마스크 이름 | 긴 이름이 잘림 | 짧은 이름("마스크 1") — 긴 설명은 목록에 |
 
+### 2차(10-26, 재부팅 뒤 이어서)
+
+| 구역 | 1차 | 2차 |
+|---|---|---|
+| 카드 머리 `?` | 줄 오른쪽 끝 | 와이어프레임 `.ch` 처럼 제목(· ● 변경됨) 바로 뒤(`cardHead` · S22 `sectionHead`) |
+| 세그먼트 묶음 | 단추를 늘어놓기만 | `.seg` 틀(bg 바탕 · ln2 테두리 · 2px 안쪽, 고른 것 acb · act · 600) — 전송 · 빠른 선택 · 모드 · 붓 · S22 도구 |
+| 경로의 카메라 칸 | 테두리 있는 콤보 | 굵은 글자처럼 보이는 평평한 칸(S22 는 흐린 글자 + `›` + "PTZ · 마스킹") — 누르면 카메라 목록 |
+| 녹음 잠김 칩 | 글자만 | 자물쇠 아이콘 + "잠김"(`glyphChipLabel`), 해제되면 아이콘 없이 "▲ 녹음 · 청취 허용" / "▲ 청취만 허용" |
+| PTZ 팬 · 틸트 | 화살표 있는 숫자 칸 + ° | 화살표 없는 64px 칸("-60" · "+75"), ° 는 칸 밖 |
+| 허용 프리셋 칩 | 격자 — 둘째 칩이 첫 칸 너비만큼 밀림 · 공용 단추 높이 | 줄마다 왼쪽부터 두 개씩(flex-wrap) · 높이 kBadge |
+| 서버 전환 중 | S10 저장만 잠김 · S22 없음 | S10 · S22 모두 칸 · 스위치 · 캔버스 · 카메라 고르기 잠김 + "서버 전환 중 · 변경 잠김" 툴팁, 상태 칩 "● 저장 잠김 · 서버 전환 중"; 그동안 누른 저장은 "● 저장 대기 · 전환 뒤 보냄" → 전환이 끝나면 한 번 보냄(공통 규칙) |
+| 메뉴 · 링크 | 등록 안 된 화면으로도 의도를 보냄 | `can_open`(설정 페이지 id · 의도 등록 여부)으로 판정 — 없으면 비활성 + "화면 준비 중 — 설정 페이지 '<id>' 이 아직 없습니다" (설정 메뉴 · 업로드 대기 링크 · UNMASK 역할 링크) |
+
 ## 요소 대조 — S10
 
 | ID | 와이어프레임 | 구현(objectName) | 상태 |
@@ -62,7 +75,7 @@ grab 시험: `tests/screens_camera_settings/camera_settings_fidelity_test.cpp`(`
 | S10-03 | 사다리 표 + 큰 타일 스위치 · 빠른 시작 · 전송 TCP/UDP/멀티캐스트 | `S10-03` · `S10-03-ladder` · `S10-03-fast` · `S10-03-tcp` · `-udp` · `-multicast` | 멀티캐스트 비활성(계약 `rtsp_transport` 은 tcp · udp) |
 | S10-04 | 모드 4 · 붓 3 · 7×24 칸 · 범례 · "스케줄 모드에서만 적용" · Asia/Seoul | `S10-04-continuous/schedule/event/off` · `S10-04-brush-c/e/n` · `S10-04-grid` · `S10-04-note` · `S10-04-tz` | 같음 |
 | S10-05 | − 값 + · 실제 · 하루 · 인덱스 · 빠른 선택 7 · 같은 그룹 · [그룹에 적용…] / ● n대에 적용 예정 [취소] | `S10-05-down/value/up` · `S10-05-actual/perday/index` · `S10-05-p1…p60` · `S10-05-groupname` · `S10-05-group` · `S10-05-group-pending` · `S10-05-group-cancel` | 같음 |
-| S10-06 | 사전 · 사후 · 보존 · 녹음 잠김 · ? · [해제 요청…] | `S10-06-pre/post/retention` · `S10-06-audio-lock` · `S10-06-audio` · 대화 상자 `S10-06-dialog` | 보존 일수는 숫자 칸(운영 방침 상한 API 없음) · 잠김 칩의 자물쇠 아이콘 없음 |
+| S10-06 | 사전 · 사후 · 보존 · 녹음 잠김 · ? · [해제 요청…] | `S10-06-pre/post/retention` · `S10-06-audio-lock`(자물쇠 + 잠김) · `S10-06-audio` · 대화 상자 `S10-06-dialog` | 보존 일수는 숫자 칸(운영 방침 상한 API 없음) |
 | S10-07 | 암호 스위트 · 이중 녹화 스위치 · 라벨 | `S10-07-cipher` · `S10-07-dual` · `S10-07-dual-label` | 라벨 "대기 노드도 녹화"(노드 이름은 이중화 API 에서) |
 | S10-08 | 이벤트 영상 고르기 · ▲ 업로드 대기 | `S10-08-target` · `S10-08-pending` | 같음 |
 | S10-09 | 노드당 · 합계 | `S10-09-node` · `S10-09-total` | 같음 |
@@ -79,7 +92,8 @@ grab 시험: `tests/screens_camera_settings/camera_settings_fidelity_test.cpp`(`
 | S22-02 | 라이브 · 재생 · 내보내기 스위치 · ▲ 재인코딩 칩 · [원본 녹화에 입히기…] / ● 원본에 입힘 [취소] | `S22-02-live/playback/export` · `S22-02-export-warn` · `S22-02-burn` · `S22-02-burn-on` · `S22-02-burn-cancel` | 원본 단추는 둘째 줄(좁은 폭) |
 | S22-03 | 권한 UNMASK · n명 · 라이브 해제 스위치 · 최근 | `S22-03-roles` · `S22-03-live` · `S22-03-live-label` · `S22-03-recent` | "n명" 대신 "역할 · 권한" 링크(보유자 수 API 없음) |
 | S22-04 | 팬 · 틸트 · 홈 복귀 · 허용 프리셋 칩 · 조작 기록 | `S22-04-pan-min/max` · `S22-04-tilt-min/max` · `S22-04-home` · `S22-04-preset-<token>` · `S22-04-state` | 홈 복귀 글에 "· 프리셋 1" 없음(홈 프리셋 필드 없음) |
-| S22-05 | 녹음 · 잠김 · ? · [카메라 설정] | `S22-05` · `S22-05-lock` · `S22-05-settings` | 같음 |
+| S22-04 칩 | 허용 프리셋 칩 줄 바꿈 | 두 개씩 왼쪽부터(flex-wrap) | 같음 |
+| S22-05 | 녹음 · 잠김 · ? · [카메라 설정] | `S22-05` · `S22-05-lock`(자물쇠 + 잠김, 카메라 audio_policy) · `S22-05-settings` | 같음 |
 
 ## 핸들러 대조 — CameraSettings.dc.html(onClick 33)
 
@@ -149,9 +163,10 @@ grab 시험: `tests/screens_camera_settings/camera_settings_fidelity_test.cpp`(`
 | 빈 상태 | 카메라 0대 → "등록된 카메라가 없습니다" + [카메라 추가](camera.add) | 같음 |
 | 오류 | 원인 + 다시 시도(목록 · 상세) | 같음 |
 | 권한 없음 | 403 → no_permission(camera.manage) · 권한이 없으면 읽기 전용(모든 칸 · 스위치 비활성 + "권한: camera.manage 필요" 툴팁, 상태 칩 "읽기 전용") | 같음(캔버스 읽기 전용) |
-| 서버 전환 중 | 상태 칩 "● 저장 잠김 · 서버 전환 중" · 저장 비활성(전환 뒤 다시 누름) | 저장 잠김은 서버 준비 중 띠로만(전환 잠금은 아직) |
+| 서버 전환 중 | 칸 · 스위치 · 카메라 고르기 잠김 + 툴팁 "서버 전환 중 · 변경 잠김", 상태 칩 "● 저장 잠김 · 서버 전환 중"; 저장을 누르면 "● 저장 대기 · 전환 뒤 보냄" → 전환 끝나면 한 번 보냄 (Handlers.S10ServerSwitchingLocksAndResendsSave) | 같음 + 캔버스 읽기 전용 · 프리셋 칩 잠김 (Handlers.S22ServerSwitchingQueuesSave) |
 | 저장 실패 | ✕ 저장 실패 띠 · 변경 n개 유지 + [다시 시도] [버리기] | 같음 |
 | (서버 준비 중) | 계약 필드가 응답에 없으면 해당 스위치 · 단추 비활성 + 툴팁, 영상 메뉴 비활성 | privacy_masks · ptz_limits 가 없으면 ▲ 서버 준비 중 띠 · 저장 잠김 |
+| (화면 준비 중) | 등록되지 않은 설정 페이지 · 의도로 가는 메뉴 · 업로드 대기 링크 비활성 + 툴팁 (Handlers.S10NavLinksDisabledWhenScreenMissing) | 메뉴 · UNMASK 역할 링크 같음 (Handlers.S22LinksDisabledWhenScreenMissingAndAudioLockGlyph) |
 
 ## 위험 동작
 
@@ -181,7 +196,9 @@ grab 시험: `tests/screens_camera_settings/camera_settings_fidelity_test.cpp`(`
 ## 공용 변경 요청
 
 - **설정 작업 공간 왼쪽 목록(MainWindow `settings_nav_`)** 과 이 화면의 설정 메뉴(CameraNav)가 나란히 둘 보인다. 와이어프레임은 설정 메뉴 하나(카메라 7 · 시스템 4)뿐이다 — 카메라 묶음 페이지(camera · privacy)를 열 때 공용 목록을 숨기거나, 공용 목록이 카메라 하위 묶음을 품도록 바꿔 달라. 지금은 본문이 공용 목록 너비(약 150px)만큼 좁다.
-- **공용 아이콘(res/icons)** 에 trash · lock · arrows-left-right(Phosphor)가 없어 이 폴더에서 선으로 그린다(`glyphIcon`). 공용 세트에 넣어 주면 바꾼다. 녹음 "잠김" 칩의 자물쇠 아이콘은 칩(QLabel)에 넣을 수 없어 빠져 있다.
+- **공용 아이콘(res/icons)** 에 trash · lock · arrows-left-right(Phosphor)가 없어 이 폴더에서 선으로 그린다(`glyphIcon` · 칩은 `glyphChipLabel`). 공용 세트에 넣어 주면 바꾼다.
+- **ui::kit 세그먼트 틀 · 아이콘 칩** — `.seg` 틀(`segFrame`)과 아이콘 칩(`glyphChipLabel`)을 이 폴더에 두었다. 다른 화면도 같은 모양이면 kit 으로 옮기기를 제안.
+- **설정 페이지 · 의도 등록 여부** 는 `MainWindow::settingsPageIds()` · `ScreenHost::hasIntent()` 로 판정한다(install.cpp, 공용 파일은 고치지 않음). 페이지가 나중에 등록돼도 보일 때마다 다시 판정한다.
 - **ui::kit 스위치** 가 없어 이 폴더에 `SwitchButton` 을 두었다(다른 화면 S8-06 · S12 등도 같은 모양을 쓴다) — kit 으로 옮기기를 제안.
 - **Toolbar `?` 자리**: kit 은 `?` 를 도구줄 오른쪽 끝에 두지만 와이어프레임은 화면 이름 바로 뒤다. 이 화면은 와이어프레임대로 이름 뒤에 둔다.
 - 설정 페이지 id `event_rules` · `storage` · `cluster` · `shortcuts` 는 아직 등록되지 않았다 — 등록되면 메뉴가 그 페이지로 간다(지금은 설정 작업 공간만 연다).
@@ -195,8 +212,12 @@ grab 시험: `tests/screens_camera_settings/camera_settings_fidelity_test.cpp`(`
 - S22 영상 판: 라이브 영상이 없으면 "영상 없음", 지금 프리셋 이름 표시 없음 · 홈 복귀 글에 홈 프리셋 없음.
 - S22-03 "UNMASK · n명" 대신 링크.
 - S22 적용 범위의 [원본 녹화에 입히기…] 가 둘째 줄(본문 폭).
-- 녹음 잠김 칩 자물쇠 아이콘 없음.
 - 멀티캐스트 전송 비활성(계약 밖).
+- S22 마스크 목록 아래 빈 자리가 와이어프레임보다 크다(오른쪽 열이 영상 판 높이를 따라 늘어남).
+- 비밀번호 칸은 "바꿀 때만 입력"(서버가 비밀번호를 돌려주지 않음) — 와이어프레임은 ●●● 로 채워 보임.
+- 대조 grab 에서는 시스템 메뉴(저장소 · 이중화 · 역할 · 단축키) · UNMASK 링크가 흐리다 — 시험 창에 그 설정 페이지가 등록되지 않아서(화면 준비 중 판정, 실제 앱은 등록된 만큼 켜짐).
+
+비교 이미지(2차): `build/check/fidelity/cmp-s10-v2.png` · `cmp-s10-sec-v2.png` · `cmp-s22-v2.png`.
 
 ## 헤디드 E2E 시나리오(돌리지 않음)
 

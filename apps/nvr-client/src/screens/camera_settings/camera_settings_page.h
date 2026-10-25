@@ -10,6 +10,8 @@
 // 저장은 PUT /cameras/{id} 한 번(바뀐 필드 + 녹화 설정 전체)이라 일부만 반영되지 않는다. 녹화 끄기는 위험 확인을 거친다.
 // 계약에 있으나 서버가 아직 돌려주지 않는 필드(allow_basic_auth · fast_start · ladder_large_record)는 카메라 JSON 에 그 키가
 // 있을 때만 바꿀 수 있고, 없으면 비활성 + "서버 준비 중" 툴팁이다. 이벤트 저장 대상은 GET /storage/event-targets 로 판정한다.
+#include <functional>
+
 #include <QPointer>
 #include <QString>
 #include <QVariantMap>
@@ -18,6 +20,7 @@
 
 #include "screens/camera_settings/camera_settings_logic.h"
 
+class QAbstractButton;
 class QButtonGroup;
 class QCheckBox;
 class QComboBox;
@@ -50,9 +53,12 @@ class SwitchButton;
 class CameraSettingsPage : public QWidget {
   Q_OBJECT
  public:
+  // 다른 화면(의도 · 인자)을 열 수 있는가 — 설정 메뉴 · 링크가 등록되지 않은 화면으로 가지 않게. 없으면 모두 연다.
+  using LinkCheck = std::function<bool(const QString& intent, const QVariantMap& args)>;
   struct Deps {
     net::RestClient* rest = nullptr;
     net::SessionManager* session = nullptr;  // 권한(camera.manage) · 서버 전환 중 저장 잠금. 없으면 둘 다 보지 않는다.
+    LinkCheck can_open;
   };
 
   explicit CameraSettingsPage(Deps deps, QWidget* parent = nullptr);
@@ -78,8 +84,15 @@ class CameraSettingsPage : public QWidget {
   QDialog* askGroupApply();
   // [장치 교체]
   QDialog* askReplace();
-  // 녹음 [해제 요청…] — 근거 · 사유 · 비밀번호 재확인 → PUT /cameras/{id} {site_type, audio_policy, audio_basis}
+  // 녹음 [해제 요청…] — 근거 · 사유 · 비밀번호 재확인 → PUT /cameras/{id} {site_type, audio_policy, audio_basis,
+  // current_password}(PRD R8.10 계약). 페이지 초안과 따로 바로 보내고, 성공이면 닫고 카메라를 다시 불러온다.
   QDialog* askAudioUnlock();
+
+  // 서버 전환 중(SessionManager Reconnecting) — 칸 · 스위치를 잠그고, 그동안 누른 저장은 전환이 끝나면 다시 보낸다.
+  // session 의 stateChanged 가 이것을 부른다.
+  void setServerSwitching(bool on);
+  bool serverSwitching() const { return switching_; }
+  bool resendPending() const { return resend_pending_; }
 
   // 설정 메뉴의 이 페이지 안 묶음: "stream"(기본) · "sec" · "general"
   QString section() const { return section_; }
@@ -156,6 +169,9 @@ class CameraSettingsPage : public QWidget {
   // 이벤트 저장 대상(GET /storage/event-targets) — 판정 전 · 있음 · 서버 준비 중 · 권한 없음 · 오류
   nlohmann::json targets_ = nlohmann::json::array();
   QString targets_note_;  // 대상 목록을 못 받은 까닭(칸 툴팁)
+  bool switching_ = false;              // 서버 전환 중
+  bool resend_pending_ = false;         // 전환 중에 누른 저장 — 전환 뒤 다시 보낸다
+  QAbstractButton* multicast_ = nullptr;
 
   // 머리줄 · 띠
   QLabel* path_name_ = nullptr;
