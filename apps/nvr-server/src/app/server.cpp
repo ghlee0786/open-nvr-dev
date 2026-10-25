@@ -14,6 +14,7 @@
 #include "api/core_routes.h"
 #include "auth/auth.h"
 #include "cluster/cluster_service.h"
+#include "cluster/witness_node.h"
 #include "db/database.h"
 #include "db/repos.h"
 #include "ingest/camera_session_manager.h"
@@ -217,8 +218,17 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
   auth::AuditLog audit(*db, loadAuditKey(*keystore, cfg.data_dir / "keys" / "audit.key"));
 
   api::ApiServer api(auth, tls);
+  if (cfg.cluster.role == "witness")
+    return cluster::runWitness(
+        api, {cfg.data_dir / "witness.db", cfg.cluster.secret, cfg.cluster.lease_ms, cfg.cluster.grace_ms}, cfg.bind,
+        cfg.api_port, stop);
   cluster::ClusterConfig cc;
   cc.role = cfg.cluster.role;
+  cc.priority = cfg.cluster.priority;
+  cc.lease_ms = cfg.cluster.lease_ms;
+  cc.heartbeat_ms = cfg.cluster.heartbeat_ms;
+  cc.grace_ms = cfg.cluster.grace_ms;
+  cc.cold_start_wait_ms = cfg.cluster.cold_start_wait_ms;
   cc.node_id = node_id;
   cc.node_name = cfg.node_name.empty() ? node_id : cfg.node_name;
   cc.self_url = self_url;
@@ -273,8 +283,9 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
 
   // Standby 는 녹화 채널을 열지 않는다. dual_record 카메라가 있으면 두 노드가 함께 녹화한다(PRD R7.3).
   // setRecordingAllowed 는 카메라별이 아니라서 dual_record 카메라가 하나라도 있으면 Standby 도 녹화를 연다.
+  // fenced 는 하던 녹화를 계속한다(영상 보존 우선).
   auto recordingAllowed = [&] {
-    if (cluster.isActive()) return true;
+    if (cluster.isActive() || cluster.state() == cluster::State::Fenced) return true;
     for (const auto& c : db::CameraRepo(*db).list())
       if (c.enabled && c.recording.dual_record) return true;
     return false;
@@ -305,11 +316,13 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
       pending.all_cameras = true;
     pending.cv.notify_all();
   });
-  cluster.on_role_change = [&pending](bool) {
+  // fenced 면 isActive()(임대) 가 false 라 아래 처리가 ONVIF 조사를 멈추고 녹화는 이어 간다(PRD R7.3).
+  cluster.on_state_change = [&pending](cluster::State) {
     std::lock_guard lk(pending.mu);
     pending.role = true;
     pending.cv.notify_all();
   };
+  cluster.on_audit = [&audit](const auth::AuditEvent& e) { audit.write(e); };
 
   auto shutdown = [&] {
     api.stop();
@@ -343,7 +356,7 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
   sessions.start();
   nvr::log::json({{"event", "server.start"},
                   {"node", node_id},
-                  {"role", cluster.isActive() ? "active" : "standby"},
+                  {"state", cluster::stateName(cluster.state())},
                   {"epoch", cluster.epoch()},
                   {"api", self_url},
                   {"media", media_url}});
@@ -363,7 +376,7 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
     }
     if (role) {
       const bool active = cluster.isActive();
-      nvr::log::json({{"event", "server.role"}, {"role", active ? "active" : "standby"}, {"epoch", cluster.epoch()}});
+      nvr::log::json({{"event", "server.role"}, {"state", cluster::stateName(cluster.state())}, {"epoch", cluster.epoch()}});
       if (active) {
         bootstrap();
         onvif.startupCheck();
