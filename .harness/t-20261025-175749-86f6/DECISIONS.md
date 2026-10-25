@@ -48,6 +48,12 @@
 - why: 목표가 "Events GetServiceCapabilities 를 불러" 저장하라고 한다. 모르는 값을 false 로 단정하지 않는다
 - effect: 재조사하면 다시 시도한다. ③ 으로 넓히려면 `probe.cpp stepServices` 에서 `info->capabilities["events"]` 를 읽는다
 
+## 10. 시험 exe 직접 실행 금지 지시를 어떻게 반영하나
+- options: ① 앞서 직접 돌린 결과를 그대로 둔다 ② ctest 로 다시 돌려 확인하고, 이후 모든 시험은 ctest 로만 돌린다
+- chosen: ② — 남은 프로세스가 없는지 먼저 확인했고, `ctest -R "Onvif|PullPoint"` 로 43/43 통과를 다시 확인했다
+- why: 지시가 앞선 방식보다 앞선다. 다시 돌리는 비용이 작다 (pattern: verify)
+- effect: 앞의 부하 시험(실행 파일 6개 동시 · 직접 실행) 결과는 기록으로만 남긴다. 다시 재려면 `ctest -R "Onvif|PullPoint" --repeat until-fail:N` 을 쓴다
+
 ## 9. PRD 반영
 - options: ① PRD 를 고친다 ② 고치지 않는다
 - chosen: ② — 이 작업은 `docs/` 를 고칠 수 없다(경로 제한). 계약 자체는 바꾸지 않았다(capabilities.events = {ws_pullpoint, max_pullpoints} 는 계약 그대로)

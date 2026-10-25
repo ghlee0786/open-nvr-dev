@@ -47,5 +47,12 @@ OnvifManager 의 구독기 수명 관리(lease · 녹화 대상 주입 지점), 
   앞 작업 t-20261024-063714-9850 · t-20261024-041614-c7a8 의 PLAN 에도 같은 시험이 같은 식으로 실패한 기록이 있다(원래 있던 흔들림).
   이 작업은 rtsp 시험을 고칠 수 없는 경로라 손대지 않았다.
 
+## 추가 지시 반영(시험 exe 직접 실행 금지)
+- 앞에서는 `nvrsrv_onvif_test.exe` 를 PATH 에 ffmpeg\bin 만 넣고 직접 실행했다(Qt 를 링크하지 않는 실행 파일이라 오류 창은 뜨지 않았다).
+  확인: `Get-Process | ? Path -like "*t-20261025-175749-86f6*"` → 남은 프로세스 없음.
+- 이후 시험은 ctest 로만 돌린다(PATH 에 nvr-deps\ffmpeg\bin · nvr-deps\Qt\6.8.3\msvc2022_64\bin, `QT_QPA_PLATFORM=offscreen`):
+  `ctest --test-dir build/check -C Release -R "Onvif|PullPoint" --timeout 300` → `100% tests passed, 0 tests failed out of 43`
+- 이어서 하는 사람도 같은 방식으로: 하나만 돌릴 때는 `ctest --test-dir build/check -C Release -R <이름>`.
+
 ## 하지 않은 것
 - 실 카메라(cameras.local.json) 구독 확인은 하지 않았다 — 선택 사항이고, 이 경로에서 실연결 시험을 하려면 따로 도구를 만들어야 한다. 고정 XML 시험으로 완료 기준을 덮었다.
