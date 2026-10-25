@@ -284,6 +284,90 @@ TEST(DiscoveryLogic, Features) {
   EXPECT_TRUE(features(json()).empty());
 }
 
+// 캔버스 글: 진행 단계 번호 "4/10" · 실패 칸 아래 HTTP 코드 · "6,144 kbps VBR" · 기능 요약 값 · basic_only · GOP 바꾸기.
+TEST(DiscoveryLogic, ProgressCodesBitrateFeaturesAndBasicOnly) {
+  // Hikvision 진행 중(캔버스 'ooopqqqqqq' → "… 4/10")
+  json run = {{"state", "running"}, {"steps", json::array()}};
+  for (int i = 0; i < kStepCount; ++i)
+    run["steps"].push_back({{"step", i + 1}, {"status", i < 3 ? "ok" : i == 3 ? "running" : "pending"}});
+  EXPECT_TRUE(probeRunning(run));
+  EXPECT_EQ(stepsDone(run), 3);
+  EXPECT_EQ(progressStep(run), 4);
+  EXPECT_EQ(progressStep(probeOk()), kStepCount);
+  // 실패한 단계는 칸 아래 HTTP 코드(캔버스 '401' · '423'), 나머지는 ms
+  json fail = probeAuthFail();
+  fail["steps"][0]["ms"] = 9;
+  EXPECT_EQ(stepSub(fail, 0), QStringLiteral("9"));
+  EXPECT_EQ(stepSub(fail, 1), QStringLiteral("401"));
+  fail["steps"][1]["error"] = "HTTP 423 Locked";
+  EXPECT_EQ(stepSub(fail, 1), QStringLiteral("423"));
+  EXPECT_TRUE(stepSub(probeUnreachable(), 1).isEmpty());  // 연결 실패는 코드가 없다
+
+  json p = probeOk();
+  p["media_profiles"][0]["rate_control"] = "vbr";
+  const auto list = profiles(p);
+  EXPECT_EQ(bitrateText(list[0]), QStringLiteral("6,144 kbps VBR"));
+  EXPECT_EQ(bitrateText(list[1]), QStringLiteral("1,024 kbps"));
+  EXPECT_EQ(bitrateText(list[2]), QStringLiteral("—"));
+  setProfileGov(p, QStringLiteral("p1"), 20);
+  EXPECT_EQ(gopText(profiles(p)[0]), QStringLiteral("20 (1.0초)"));
+  EXPECT_TRUE(gopAdvice(profiles(p)[0]).isEmpty());
+
+  // 기능 요약 — 캔버스 Hanwha 값
+  p["capabilities"]["ptz"]["digital"] = true;
+  p["capabilities"]["audio"]["outputs"] = {"o1"};
+  p["capabilities"]["recording"]["storage_gb"] = 256;
+  p["capabilities"]["metadata"] = {{"classes", {"human", "vehicle"}}};
+  auto value = [](const json& probe, const QString& k) {
+    for (const auto& [name, v] : features(probe))
+      if (name == k) return v;
+    return QString();
+  };
+  EXPECT_EQ(value(p, QStringLiteral("PTZ")), QStringLiteral("없음 · 디지털만"));
+  EXPECT_EQ(value(p, QStringLiteral("오디오")), QStringLiteral("입력 1 · 출력 1 · 녹음 잠금"));
+  EXPECT_EQ(value(p, QStringLiteral("엣지 녹화")), QStringLiteral("✓ 백필 가능 · SD 256GB"));
+  EXPECT_EQ(value(p, QStringLiteral("메타데이터")), QStringLiteral("사람 · 차량 분류"));
+  // 조사 중이면 아직 끝나지 않은 단계의 값은 "… 조사 중"(캔버스 Axis '엣지 녹화 … 조사 중')
+  json partial = p;
+  partial["state"] = "running";
+  partial["steps"][8]["status"] = "running";
+  partial["steps"][9]["status"] = "pending";
+  EXPECT_EQ(value(partial, QStringLiteral("엣지 녹화")), QStringLiteral("… 조사 중"));
+  EXPECT_EQ(value(partial, QStringLiteral("오디오")), QStringLiteral("… 조사 중"));
+  EXPECT_EQ(value(partial, QStringLiteral("PTZ")), QStringLiteral("없음 · 디지털만"));
+
+  EXPECT_FALSE(basicOnly(probeOk()));
+  json basic = probeOk();
+  basic["basic_only"] = true;
+  EXPECT_TRUE(basicOnly(basic));
+  basic.erase("basic_only");
+  basic["rtsp_auth"] = "Basic";
+  EXPECT_TRUE(basicOnly(basic));
+}
+
+// 검색 위치(S8-03): NIC 목록 · 카메라 대역 → 망 다름(고른 NIC 이 대상 대역에 닿지 않음)과 닿는 NIC 제안.
+TEST(DiscoveryLogic, NicsAndNetMismatch) {
+  const json body = {{"node", "NODE-A"},
+                     {"nics", {{{"name", "eth1"}, {"cidr", "10.0.0.0/16"}, {"address", "10.0.0.10"}},
+                               {{"name", "eth2"}, {"cidr", "192.168.10.0/24"}, {"address", "192.168.10.1"}}}},
+                     {"camera_subnets", {"10.0.0.0/16", "192.168.10.0/24"}}};
+  const auto nics = parseNics(body);
+  ASSERT_EQ(nics.size(), 2u);
+  EXPECT_EQ(nics[1].address, QStringLiteral("192.168.10.1"));
+  EXPECT_TRUE(cidrContains(QStringLiteral("10.0.0.0/16"), QStringLiteral("10.0.30.13")));
+  EXPECT_FALSE(cidrContains(QStringLiteral("10.0.0.0/16"), QStringLiteral("192.168.10.5")));
+  EXPECT_TRUE(cidrOverlaps(QStringLiteral("10.0.0.0/8"), QStringLiteral("10.0.30.0/24")));
+  EXPECT_FALSE(cidrOverlaps(QStringLiteral("10.0.0.0/16"), QStringLiteral("192.168.10.0/24")));
+  const auto m = netMismatch(nics, QStringLiteral("eth1"), cameraSubnets(body));
+  ASSERT_TRUE(m);
+  EXPECT_EQ(m->target, QStringLiteral("192.168.10.0/24"));
+  EXPECT_EQ(m->suggest, QStringLiteral("eth2"));
+  // 고른 NIC 이 모든 카메라 대역에 닿으면 망 다름이 아니다 · NIC 을 모르면 판단하지 않는다
+  EXPECT_FALSE(netMismatch(nics, QStringLiteral("eth1"), {QStringLiteral("10.0.40.0/24")}));
+  EXPECT_FALSE(netMismatch(nics, QStringLiteral("eth9"), cameraSubnets(body)));
+  EXPECT_FALSE(netMismatch({}, {}, cameraSubnets(body)));
+}
+
 TEST(DiscoveryLogic, CameraBody) {
   Found f = fromProbe(QStringLiteral("10.0.0.5"), 8080, probeOk());
   f.endpoint_ref = QStringLiteral("urn:uuid:1");

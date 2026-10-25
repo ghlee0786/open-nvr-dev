@@ -7,7 +7,14 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QSignalSpy>
+#include <QAbstractItemView>
+#include <QApplication>
+#include <QComboBox>
+#include <QDialog>
+#include <QFrame>
+#include <QPlainTextEdit>
 #include <QStandardItemModel>
+#include <QTest>
 #include <gtest/gtest.h>
 
 #include "actions/action_registry.h"
@@ -132,10 +139,16 @@ TEST_F(DiscoveryWizardTest, ElementIds) {
                          "S8-03", "S8-04", "S8-04-state", "S8-04-hide", "S8-04-all", "S8-06", "S8-06-user", "S8-06-password",
                          "S8-06-basic", "S8-next", "S8-cancel", "S8-close", "S9", "S9-01", "S9-01-reprobe", "S9-02", "S9-03",
                          "S9-03-table", "S9-03-third", "S9-03-third-none", "S9-04", "S9-04-gop", "S9-04-time", "S9-05", "S9-06",
-                         "S9-back", "S9-next", "S8-04-empty"})
+                         "S9-back", "S9-next", "S8-04-empty", "S8-04-empty-icon", "S8-03-net", "S8-03-net-switch",
+                         "S9-01-state", "S9-01-basic", "S9-04-gop-apply", "S9-04-time-apply"})
     EXPECT_NE(find(QString::fromLatin1(id)), nullptr) << id;
-  for (const char* id : {"S8-03", "S9-04-gop-apply", "S9-04-time-apply"})
-    EXPECT_EQ(find(QString::fromLatin1(id))->property("screenState").toString(), QStringLiteral("server_pending")) << id;
+  // 이 가짜 서버에는 NIC 목록이 없다(404) — 검색 위치는 서버 준비 중(서버 기본 경로)
+  ASSERT_TRUE(waitFor([&] { return !http_.requests("GET", "/api/v1/system/nics").isEmpty(); }));
+  EXPECT_EQ(find("S8-03")->property("screenState").toString(), QStringLiteral("server_pending"));
+  EXPECT_FALSE(find("S8-03")->isEnabled());
+  // 등록됨 숨기기 · 전체 선택은 표 행 체크와 같은 모양(직접 그린 체크 상자)
+  EXPECT_NE(qobject_cast<CheckBox*>(find("S8-04-hide")), nullptr);
+  EXPECT_NE(qobject_cast<CheckBox*>(find("S8-04-all")), nullptr);
   EXPECT_EQ(wiz_->step(), DiscoveryWizard::Step::Search);
   EXPECT_EQ(find("S8-04-state")->property("screenState").toString(), QStringLiteral("empty"));
   EXPECT_FALSE(find("S8-next")->isEnabled());
@@ -199,9 +212,21 @@ TEST_F(DiscoveryWizardTest, EmptyScanOffersRange) {
   primary->click();
   EXPECT_EQ(wiz_->mode(), DiscoveryWizard::Mode::Range);
   EXPECT_TRUE(find("S8-02-from")->isVisibleTo(wiz_.get()));
+  // DCLogic toRange: view = 'result' — 빈 카드가 사라지고 빈 결과 표 · 결과 머리가 보인다
+  EXPECT_FALSE(find("S8-04-empty")->isVisibleTo(wiz_.get()));
+  EXPECT_TRUE(find("S8-04")->isVisibleTo(wiz_.get()));
+  EXPECT_TRUE(find("S8-04-head")->isVisibleTo(wiz_.get()));
+  EXPECT_EQ(find("S8-04-state")->property("screenState").toString(), QStringLiteral("ready"));
+  EXPECT_EQ(find<QLabel>("S8-04-count")->text(), QStringLiteral("0 표시"));
+  // 다시 빈 상태로(검색 0대) → [직접 입력] — toManual 도 결과 보기로
+  wiz_->setMode(DiscoveryWizard::Mode::Auto);
+  scanAndWait();
+  ASSERT_TRUE(find("S8-04-empty")->isVisibleTo(wiz_.get()));
   find<QAbstractButton>("S8-04-empty-secondary")->click();
   EXPECT_EQ(wiz_->mode(), DiscoveryWizard::Mode::Manual);
   EXPECT_TRUE(find("S8-02-host")->isVisibleTo(wiz_.get()));
+  EXPECT_FALSE(find("S8-04-empty")->isVisibleTo(wiz_.get()));
+  EXPECT_TRUE(find("S8-04")->isVisibleTo(wiz_.get()));
 }
 
 // 등록된 카메라만 응답했으면 빈 상태의 [등록됨 보이기] 가 숨기기를 끈다.
@@ -313,9 +338,20 @@ TEST_F(DiscoveryWizardTest, LockedCameraShowsUnlockTimeAndRetryNow) {
   EXPECT_EQ(find<QAbstractButton>("S9-02-retry")->text(), QStringLiteral("지금 다시 조사"));
   EXPECT_FALSE(find("S9-02-user")->isVisibleTo(wiz_.get()));
   EXPECT_EQ(http_.requests("POST", "/api/v1/discovery/probe").size(), 1);  // 서버가 풀릴 때까지 다시 묻지 않는다
+  // 상태 칸은 캔버스 '✕ 잠김'(실패 기호), 칸 아래 '423', 줄은 자물쇠
+  EXPECT_EQ(wiz_->probeRows()->item(0, kStepCount + 1)->data(kIconRole).toString(), QStringLiteral("x-circle-fill"));
+  EXPECT_EQ(wiz_->probeRows()->item(0, kStepCount + 1)->toolTip(), QStringLiteral("풀림 예상 14:58"));
+  EXPECT_EQ(wiz_->probeRows()->item(0, 2)->data(kSubRole).toString(), QStringLiteral("423"));
+  EXPECT_EQ(find("S9-02-icon")->property("iconName").toString(), QStringLiteral("lock-simple"));
+  // 카메라 웹 화면에서 잠금을 풀었다 — [지금 다시 조사] 는 넣어 둔 계정 그대로 묻고, 되면 잠김 줄이 사라진다
+  http_.route("POST", "/api/v1/discovery/probe", [](const auto&) { return Response::json(200, probeFor("admin")); });
   find<QAbstractButton>("S9-02-retry")->click();
   EXPECT_TRUE(waitFor([&] { return http_.requests("POST", "/api/v1/discovery/probe").size() == 2; }));
   ASSERT_TRUE(waitFor([&] { return !probing(); }));
+  EXPECT_EQ(wiz_->probeRows()->item(0, kStepCount + 1)->text(), QStringLiteral("완료"));
+  EXPECT_FALSE(find("S9-02")->isVisibleTo(wiz_.get()));
+  EXPECT_TRUE(find("S9-next")->isEnabled());
+  EXPECT_EQ(find<QLabel>("discoverySummary")->text(), QStringLiteral("1대 완료"));
 }
 
 
@@ -378,9 +414,29 @@ TEST_F(DiscoveryWizardTest, ProbeAuthRetryPickAndRegister) {
   EXPECT_EQ(wiz_->probeRows()->item(1, kStepCount + 1)->text(), QStringLiteral("인증 실패"));
   EXPECT_EQ(wiz_->probeRows()->item(1, 2)->text(), QStringLiteral("✕"));
   EXPECT_EQ(wiz_->probeRows()->item(1, 2)->data(kIconRole).toString(), QStringLiteral("x-circle-fill"));
-  EXPECT_EQ(http_.requests("POST", "/api/v1/discovery/probe").size(), 2);  // 자동 재시도 없음
+  // 401 은 한 번 더 자동으로 묻고 2회째에 멈춘다(설계 S9-02 '401 2회면 자동 재시도 중지') — 1 + 2 = 3번
+  EXPECT_EQ(http_.requests("POST", "/api/v1/discovery/probe").size(), 3);
+  EXPECT_EQ(wiz_->targets()[1].auth_failures, 2);
   EXPECT_TRUE(find("S9-02")->isVisibleTo(wiz_.get()));
-  EXPECT_EQ(find<QLabel>("S9-02-chip")->text(), QStringLiteral("401 · 1회 · 재시도 멈춤"));
+  EXPECT_EQ(find<QLabel>("S9-02-chip")->text(), QStringLiteral("401 · 2회 · 재시도 멈춤"));
+  // 실패한 단계 칸 아래 HTTP 코드(캔버스 '401')
+  EXPECT_EQ(wiz_->probeRows()->item(1, 2)->data(kSubRole).toString(), QStringLiteral("401"));
+  EXPECT_EQ(wiz_->probeRows()->item(1, kStepCount + 1)->toolTip(), QStringLiteral("401 · 2회 · 재시도 멈춤"));
+
+  // DCLogic rows[].pick — 표에서 카메라 행을 누르면 그 카메라의 사다리 · 권고로
+  wiz_->show();
+  ASSERT_TRUE(QTest::qWaitForWindowExposed(wiz_.get()));
+  auto* table = find<QAbstractItemView>("S9-01");
+  const QRect row1 = table->visualRect(wiz_->probeRows()->index(1, 0));
+  ASSERT_TRUE(row1.isValid());
+  QTest::mouseClick(table->viewport(), Qt::LeftButton, {}, row1.center());
+  EXPECT_EQ(wiz_->currentTarget(), 1);
+  EXPECT_TRUE(find<QLabel>("S9-03-camera")->text().endsWith(QStringLiteral("10.0.0.6")));
+  EXPECT_EQ(find<QLabel>("S9-03-empty")->text(), QStringLiteral("인증이 된 뒤 조사합니다"));
+  EXPECT_EQ(find<QLabel>("S9-04-none")->text(), QStringLiteral("인증 뒤 표시"));
+  const QRect row0 = table->visualRect(wiz_->probeRows()->index(0, 0));
+  QTest::mouseClick(table->viewport(), Qt::LeftButton, {}, row0.center());
+  EXPECT_EQ(wiz_->currentTarget(), 0);
   EXPECT_EQ(find<QLabel>("S9-note")->text(), QStringLiteral("인증 안 된 1대는 배치만 진행"));
   EXPECT_EQ(find<QLabel>("discoverySummary")->text(), QStringLiteral("2대 중 1대 완료 · 1대 인증 실패"));
 
@@ -402,7 +458,7 @@ TEST_F(DiscoveryWizardTest, ProbeAuthRetryPickAndRegister) {
   EXPECT_TRUE(find("S9-04-gop")->isVisibleTo(wiz_.get()));
   EXPECT_FALSE(find("S9-04-gop-keep")->isVisibleTo(wiz_.get()));
   EXPECT_TRUE(find("S9-04-gop-reset")->isVisibleTo(wiz_.get()));
-  EXPECT_EQ(find<QLabel>("S9-04-gop-text")->text(), QStringLiteral("40 (4.0초) 그대로"));
+  EXPECT_EQ(find<QLabel>("S9-04-gop-text")->text(), QStringLiteral("40 (4초) 그대로"));  // 캔버스 '60 (3초) 그대로'
   find<QAbstractButton>("S9-04-gop-reset")->click();
   EXPECT_EQ(wiz_->recommendation(QStringLiteral("gop")), QStringLiteral("todo"));
   EXPECT_TRUE(find("S9-04-gop-keep")->isVisibleTo(wiz_.get()));
@@ -531,6 +587,378 @@ TEST_F(DiscoveryWizardTest, ProbeStatusTotalSecondsNtpAndName) {
   EXPECT_EQ(find<QLabel>("S9-04-time-text")->text(), QStringLiteral("+2.4초 · NTP 없음"));
   EXPECT_EQ(find<QAbstractButton>("S9-04-time-apply")->text(),
             QStringLiteral("NTP 를 서버 %1 으로").arg(rest_.baseUrl().host()));
+}
+
+// 조사 진행 작업(202 probe_id → GET /discovery/probe/{id}): 단계마다 ✓ · 진행 중(…) · ms 가 쌓이고 상태 칸 "4/10"
+// (진행 중인 단계 번호, 캔버스 '… 4/10'), 머리 "1대 진행 중", 끝나면 "완료 · 0.7초".
+TEST_F(DiscoveryWizardTest, ProbeProgressPollsAndShowsRunningStep) {
+  int polls = 0;
+  bool hold = true;
+  const auto progress = [] {
+    json s = json::array();
+    const int ms[] = {9, 48, 66};
+    for (int i = 0; i < kStepCount; ++i) {
+      json st = {{"step", i + 1}, {"status", i < 3 ? "ok" : i == 3 ? "running" : "pending"}};
+      if (i < 3) st["ms"] = ms[i];
+      s.push_back(st);
+    }
+    return s;
+  };
+  http_.route("POST", "/api/v1/discovery/probe", [progress](const auto&) {
+    return Response::json(202, {{"probe_id", "pr1"}, {"state", "running"}, {"steps", progress()}});
+  });
+  http_.route("GET", "/api/v1/discovery/probe/pr1", [&](const auto&) {
+    ++polls;
+    if (hold) return Response::json(200, {{"probe_id", "pr1"}, {"state", "running"}, {"steps", progress()}});
+    json done = probeFor("admin");
+    for (auto& s : done["steps"]) s["ms"] = 70;
+    done["state"] = "done";
+    return Response::json(200, done);
+  });
+  scanAndWait();
+  wiz_->setSelected(QStringLiteral("urn:uuid:5"), true);
+  wiz_->goProbe();
+  ASSERT_TRUE(waitFor([&] { return polls >= 2; }));
+  ASSERT_TRUE(probing());
+  auto* st = wiz_->probeRows()->item(0, kStepCount + 1);
+  EXPECT_EQ(st->text(), QStringLiteral("4/10"));
+  EXPECT_EQ(st->data(kIconRole).toString(), QStringLiteral("circle-notch"));
+  EXPECT_EQ(st->data(kTokenRole).toString(), QStringLiteral("ac"));
+  EXPECT_EQ(wiz_->probeRows()->item(0, 1)->data(kIconRole).toString(), QStringLiteral("check-circle-fill"));
+  EXPECT_EQ(wiz_->probeRows()->item(0, 1)->data(kSubRole).toString(), QStringLiteral("9"));
+  EXPECT_EQ(wiz_->probeRows()->item(0, 4)->data(kIconRole).toString(), QStringLiteral("circle-notch"));  // 4 미디어 진행 중
+  EXPECT_EQ(wiz_->probeRows()->item(0, 4)->text(), QStringLiteral("…"));
+  EXPECT_EQ(wiz_->probeRows()->item(0, 5)->text(), QStringLiteral("·"));  // 대기
+  EXPECT_EQ(find<QLabel>("discoverySummary")->text(), QStringLiteral("1대 진행 중"));
+  EXPECT_EQ(find<QLabel>("S9-03-empty")->text(), QStringLiteral("조사 중 · 4 미디어 단계가 끝나면 표시"));
+  EXPECT_FALSE(find("S9-next")->isEnabled());  // 조사가 끝난 카메라가 없다
+  hold = false;
+  ASSERT_TRUE(waitFor([&] { return !probing(); }));
+  EXPECT_EQ(wiz_->probeRows()->item(0, kStepCount + 1)->text(), QStringLiteral("완료 · 0.7초"));
+  EXPECT_TRUE(find("S9-next")->isEnabled());
+}
+
+// 조사 요청 자체가 실패: 500 = 상태 칸 "조사 오류" + 원인 툴팁 · 오류 줄([다시 조사]), 404 = 서버 준비 중 카드,
+// 403 = 권한 없음 카드(공통 규칙 화면 상태).
+TEST_F(DiscoveryWizardTest, ProbeRequestErrorsShowCauseAndRetry) {
+  int status = 500;
+  http_.route("POST", "/api/v1/discovery/probe", [&](const auto&) {
+    if (status == 200) return Response::json(200, probeFor("admin"));
+    return Response::error(status, status == 404 ? "not_found" : status == 403 ? "forbidden" : "internal",
+                           QStringLiteral("조사 실패"));
+  });
+  scanAndWait();
+  wiz_->setSelected(QStringLiteral("urn:uuid:5"), true);
+  wiz_->goProbe();
+  ASSERT_TRUE(waitFor([&] { return !probing(); }));
+  auto* st = wiz_->probeRows()->item(0, kStepCount + 1);
+  EXPECT_EQ(st->text(), QStringLiteral("조사 오류"));
+  EXPECT_EQ(st->data(kIconRole).toString(), QStringLiteral("x-circle-fill"));
+  EXPECT_TRUE(st->toolTip().contains(QStringLiteral("HTTP 500")));
+  EXPECT_TRUE(st->toolTip().contains(QStringLiteral("다시 조사")));
+  EXPECT_TRUE(wiz_->probeRows()->item(0, 1)->toolTip().contains(QStringLiteral("조사하지 못함")));
+  EXPECT_TRUE(find("S9-02")->isVisibleTo(wiz_.get()));
+  EXPECT_EQ(find("S9-02")->property("authState").toString(), QStringLiteral("error"));
+  EXPECT_EQ(find<QLabel>("S9-02-title")->text(), QStringLiteral("조사하지 못했습니다"));
+  EXPECT_TRUE(find<QLabel>("S9-02-chip")->text().startsWith(QStringLiteral("HTTP 500")));
+  EXPECT_FALSE(find("S9-02-user")->isVisibleTo(wiz_.get()));
+  EXPECT_FALSE(find("S9-01-state")->isVisibleTo(wiz_.get()));
+  // [다시 조사] — 서버가 되살아났다
+  status = 200;
+  find<QAbstractButton>("S9-02-retry")->click();
+  ASSERT_TRUE(waitFor([&] { return !probing() && wiz_->probeRows()->item(0, kStepCount + 1)->text() == QStringLiteral("완료"); }));
+  EXPECT_FALSE(find("S9-02")->isVisibleTo(wiz_.get()));
+
+  // 서버에 조사 엔드포인트가 없다(404) — 모든 카메라가 그렇다면 서버 준비 중 카드
+  status = 404;
+  wiz_->reprobe(0);
+  ASSERT_TRUE(waitFor([&] { return !probing(); }));
+  EXPECT_EQ(wiz_->probeRows()->item(0, kStepCount + 1)->text(), QStringLiteral("서버 준비 중"));
+  EXPECT_TRUE(find("S9-01-state")->isVisibleTo(wiz_.get()));
+  EXPECT_EQ(find<ui::kit::ScreenState>("S9-01-state")->state(), SState::ServerPending);
+  EXPECT_FALSE(find("S9-02")->isVisibleTo(wiz_.get()));
+  // 권한 없음(403)
+  status = 403;
+  wiz_->reprobe(0);
+  ASSERT_TRUE(waitFor([&] { return !probing(); }));
+  EXPECT_EQ(wiz_->probeRows()->item(0, kStepCount + 1)->text(), QStringLiteral("권한 없음"));
+  EXPECT_EQ(find<ui::kit::ScreenState>("S9-01-state")->state(), SState::NoPermission);
+  EXPECT_EQ(wiz_->probeRows()->item(0, kStepCount + 1)->toolTip(), QStringLiteral("권한: camera.discover 필요"));
+}
+
+// 권고 적용(DCLogic applyGop · resetGop · setNtp): [카메라에 적용] → POST /discovery/encoder(gov = fps) → 초록 카드
+// "10 (1초) 적용됨" · 표 GOP 가 바뀜 · [되돌리기] → 원래 값으로 다시 POST. [NTP 를 서버 …] → POST /discovery/ntp → "NTP … · 오차 0.1초".
+TEST_F(DiscoveryWizardTest, GopApplyUndoAndNtpSet) {
+  http_.route("POST", "/api/v1/discovery/probe", [](const auto&) {
+    json p = probeFor("admin");
+    p["time_offset_ms"] = 2400;
+    p["date_time_type"] = "Manual";
+    return Response::json(200, p);
+  });
+  http_.route("POST", "/api/v1/discovery/encoder", [](const FakeHttpServer::Request& r) {
+    return Response::json(200, {{"profile", r.json()["profile"]}, {"gov", r.json()["gov"]}});
+  });
+  http_.route("POST", "/api/v1/discovery/ntp", [](const FakeHttpServer::Request& r) {
+    return Response::json(200, {{"ntp_server", r.json()["ntp_server"]}, {"offset_ms", 100}});
+  });
+  find<QLineEdit>("S8-06-user")->setText(QStringLiteral("admin"));
+  find<QLineEdit>("S8-06-password")->setText(QStringLiteral("pw"));
+  scanAndWait();
+  wiz_->setSelected(QStringLiteral("urn:uuid:5"), true);
+  wiz_->goProbe();
+  ASSERT_TRUE(waitFor([&] { return !probing(); }));
+  EXPECT_EQ(find<QLabel>("S9-04-gop-text")->text(), QStringLiteral("40 (4초) → 10 (1초)"));
+  EXPECT_TRUE(find("S9-04-gop-apply")->isEnabled());
+
+  find<QAbstractButton>("S9-04-gop-apply")->click();
+  ASSERT_TRUE(waitFor([&] { return wiz_->recommendation(QStringLiteral("gop")) == QStringLiteral("applied"); }));
+  const json put = http_.requests("POST", "/api/v1/discovery/encoder")[0].json();
+  EXPECT_EQ(put["profile"], "main");
+  EXPECT_EQ(put["gov"], 10);
+  EXPECT_EQ(put["username"], "admin");
+  EXPECT_EQ(put["onvif_url"], "http://10.0.0.5/onvif/device_service");
+  EXPECT_EQ(find("S9-04-gop")->property("recState").toString(), QStringLiteral("applied"));
+  EXPECT_EQ(find<QLabel>("S9-04-gop-text")->text(), QStringLiteral("10 (1초) 적용됨"));
+  EXPECT_EQ(find("S9-04-gop-icon")->property("iconName").toString(), QStringLiteral("check-circle-fill"));
+  EXPECT_TRUE(find("S9-04-gop")->isVisibleTo(wiz_.get()));
+  EXPECT_FALSE(find("S9-04-gop-apply")->isVisibleTo(wiz_.get()));
+  EXPECT_FALSE(find("S9-04-gop-keep")->isVisibleTo(wiz_.get()));
+  EXPECT_TRUE(find("S9-04-gop-reset")->isVisibleTo(wiz_.get()));
+  EXPECT_EQ(wiz_->profileRows()->item(0, 5)->text(), QStringLiteral("10 (1.0초)"));  // 표 GOP 도 따라간다
+  EXPECT_TRUE(wiz_->profileRows()->item(0, 5)->data(kIconRole).toString().isEmpty());  // 주의 표시가 사라진다
+
+  find<QAbstractButton>("S9-04-gop-reset")->click();
+  ASSERT_TRUE(waitFor([&] { return wiz_->recommendation(QStringLiteral("gop")) == QStringLiteral("todo"); }));
+  ASSERT_EQ(http_.requests("POST", "/api/v1/discovery/encoder").size(), 2);
+  EXPECT_EQ(http_.requests("POST", "/api/v1/discovery/encoder")[1].json()["gov"], 40);
+  EXPECT_EQ(find<QLabel>("S9-04-gop-text")->text(), QStringLiteral("40 (4초) → 10 (1초)"));
+  EXPECT_EQ(wiz_->profileRows()->item(0, 5)->text(), QStringLiteral("40 (4.0초)"));
+
+  // NTP — 접속한 서버 주소로(NIC 목록이 없으면 baseUrl 호스트)
+  const QString server = rest_.baseUrl().host();
+  find<QAbstractButton>("S9-04-time-apply")->click();
+  ASSERT_TRUE(waitFor([&] { return wiz_->recommendation(QStringLiteral("time")) == QStringLiteral("set"); }));
+  EXPECT_EQ(http_.requests("POST", "/api/v1/discovery/ntp")[0].json()["ntp_server"], server.toStdString());
+  EXPECT_EQ(find("S9-04-time")->property("recState").toString(), QStringLiteral("set"));
+  EXPECT_EQ(find<QLabel>("S9-04-time-text")->text(), QStringLiteral("NTP %1 · 오차 0.1초").arg(server));
+  EXPECT_EQ(find("S9-04-time-icon")->property("iconName").toString(), QStringLiteral("check-circle-fill"));
+  EXPECT_FALSE(find("S9-04-time-apply")->isVisibleTo(wiz_.get()));
+
+  // 서버에 적용 엔드포인트가 없으면(404) 서버 준비 중 — 버튼이 잠기고 툴팁에 엔드포인트
+  http_.route("POST", "/api/v1/discovery/encoder", [](const auto&) { return Response::error(404, "not_found", "없음"); });
+  QSignalSpy notices(wiz_.get(), &DiscoveryWizard::notice);
+  find<QAbstractButton>("S9-04-gop-apply")->click();
+  ASSERT_TRUE(waitFor([&] { return find("S9-04-gop-apply")->property("screenState") == QStringLiteral("server_pending"); }));
+  EXPECT_FALSE(find("S9-04-gop-apply")->isEnabled());
+  EXPECT_EQ(find("S9-04-gop-apply")->toolTip(), QStringLiteral("서버 준비 중 — POST /api/v1/discovery/encoder"));
+  EXPECT_EQ(wiz_->recommendation(QStringLiteral("gop")), QStringLiteral("todo"));
+  EXPECT_FALSE(notices.isEmpty());
+}
+
+// 사다리(DCLogic pickRec · pickLive · pickThird · pickThirdNone): 카드 · 세션 수 · 표 라디오 · 등록 ladder 가 따라간다.
+TEST_F(DiscoveryWizardTest, LadderPicksThirdNoneAndSessions) {
+  http_.route("POST", "/api/v1/discovery/probe", [](const auto&) {
+    json p = probeFor("admin");
+    p["media_profiles"].push_back({{"token", "mid"}, {"codec", "h265"}, {"width", 1280}, {"height", 720}, {"fps", 10}, {"gov", 10}});
+    return Response::json(200, p);
+  });
+  scanAndWait();
+  wiz_->setSelected(QStringLiteral("urn:uuid:5"), true);
+  wiz_->goProbe();
+  ASSERT_TRUE(waitFor([&] { return !probing(); }));
+  // 자동: 녹화 main · 라이브 sub · 3단계 = 남은 것 중 가장 큰 mid
+  EXPECT_EQ(wiz_->targets()[0].third, QStringLiteral("mid"));
+  EXPECT_EQ(find<QLabel>("S9-03-sessions")->text(), QStringLiteral("카메라 세션 3/3"));
+  EXPECT_EQ(find<QLabel>("S9-03-sessions")->property("tone").toString(), QStringLiteral("evt"));
+  auto* third_res = find<QFrame>("S9-03-third")->findChildren<QLabel*>()[1];
+  EXPECT_EQ(third_res->text(), QStringLiteral("1280×720"));
+  EXPECT_EQ(wiz_->profileRows()->item(2, 8)->data(Qt::CheckStateRole).toInt(), Qt::Checked);
+  EXPECT_TRUE(wiz_->profileRows()->item(2, 8)->data(kAutoRole).toBool());
+
+  // [3단계 안 씀] → "안 씀 · 세션 1개 절약", 세션 2/3, 카드 꺼짐
+  find<QAbstractButton>("S9-03-third-none")->click();
+  EXPECT_EQ(wiz_->targets()[0].third, QStringLiteral("none"));
+  EXPECT_TRUE(find<QAbstractButton>("S9-03-third-none")->isChecked());
+  EXPECT_EQ(third_res->text(), QStringLiteral("안 씀"));
+  EXPECT_EQ(find<QFrame>("S9-03-third")->findChildren<QLabel*>()[2]->text(), QStringLiteral("세션 1개 절약"));
+  EXPECT_FALSE(find("S9-03-third")->property("active").toBool());
+  EXPECT_EQ(find<QLabel>("S9-03-sessions")->text(), QStringLiteral("카메라 세션 2/3"));
+  EXPECT_EQ(wiz_->profileRows()->item(2, 8)->data(Qt::CheckStateRole).toInt(), Qt::Unchecked);
+
+  // 표의 3단계 칸 → 다시 그 프로파일, 녹화 칸 → 녹화를 sub 로(pickRec)
+  wiz_->pickThird(QStringLiteral("mid"));
+  EXPECT_FALSE(find<QAbstractButton>("S9-03-third-none")->isChecked());
+  EXPECT_EQ(find<QLabel>("S9-03-sessions")->text(), QStringLiteral("카메라 세션 3/3"));
+  wiz_->pickProfile(QStringLiteral("sub"), true);
+  EXPECT_EQ(wiz_->targets()[0].record, QStringLiteral("sub"));
+  EXPECT_EQ(find<QFrame>("S9-03-record")->findChildren<QLabel*>()[1]->text(), QStringLiteral("640×360"));
+  EXPECT_EQ(find<QLabel>("S9-03-sessions")->text(), QStringLiteral("카메라 세션 2/3"));  // sub · mid
+  wiz_->pickProfile(QStringLiteral("nope"), true);  // 없는 토큰은 무시
+  EXPECT_EQ(wiz_->targets()[0].record, QStringLiteral("sub"));
+
+  QSignalSpy intents(wiz_.get(), &DiscoveryWizard::intentRequested);
+  wiz_->pickThird(QStringLiteral("none"));
+  wiz_->registerAll();
+  ASSERT_TRUE(waitFor([&] { return intents.size() == 1; }));
+  const json body = http_.requests("POST", "/api/v1/cameras")[0].json();
+  EXPECT_EQ(body["record_profile"], "sub");
+  ASSERT_EQ(body["ladder"].size(), 1u);  // 녹화 · 라이브가 같은 sub, 3단계 안 씀
+}
+
+// basic_only: RTSP Basic 만 되는 카메라는 ⚠ basic_only · 카메라별 [이 카메라 Basic 허용](경고 글) — 허용해야 조사 결과로 등록,
+// 허용하지 않으면 접속 정보만(배치만).
+TEST_F(DiscoveryWizardTest, BasicOnlyNeedsPerCameraAllow) {
+  http_.route("POST", "/api/v1/discovery/probe", [](const auto&) {
+    json p = probeFor("admin");
+    p["basic_only"] = true;
+    return Response::json(200, p);
+  });
+  scanAndWait();
+  for (const char* k : {"urn:uuid:5", "10.0.0.6:80"}) wiz_->setSelected(QString::fromLatin1(k), true);
+  wiz_->goProbe();
+  ASSERT_TRUE(waitFor([&] { return !probing(); }));
+  auto* st = wiz_->probeRows()->item(0, kStepCount + 1);
+  EXPECT_EQ(st->text(), QStringLiteral("basic_only"));
+  EXPECT_EQ(st->data(kIconRole).toString(), QStringLiteral("triangle-fill"));
+  EXPECT_EQ(st->data(kTokenRole).toString(), QStringLiteral("evt"));
+  EXPECT_TRUE(find("S9-01-basic")->isVisibleTo(wiz_.get()));
+  EXPECT_EQ(find<QLabel>("S9-01-basic-state")->text(), QStringLiteral("허용하지 않으면 배치만"));
+  EXPECT_EQ(find<QLabel>("S9-note")->text(), QStringLiteral("Basic 을 허용하지 않은 2대는 배치만 진행"));
+  find<QAbstractButton>("S9-01-basic-allow")->click();  // 첫 카메라만 허용
+  EXPECT_TRUE(wiz_->targets()[0].allow_basic);
+  EXPECT_FALSE(wiz_->targets()[1].allow_basic);
+  EXPECT_EQ(wiz_->probeRows()->item(0, kStepCount + 1)->text(), QStringLiteral("완료"));
+  EXPECT_EQ(find<QLabel>("S9-note")->text(), QStringLiteral("Basic 을 허용하지 않은 1대는 배치만 진행"));
+  wiz_->setCurrentTarget(0);
+  EXPECT_EQ(find("S9-01-basic")->property("target").toInt(), 0);
+  EXPECT_EQ(find<QLabel>("S9-01-basic-state")->text(), QStringLiteral("허용 · 평문 자격 증명 · 감사 기록"));
+  EXPECT_EQ(find<QLabel>("S9-01-basic-state")->property("tone").toString(), QStringLiteral("evt"));
+
+  QSignalSpy intents(wiz_.get(), &DiscoveryWizard::intentRequested);
+  wiz_->registerAll();
+  ASSERT_TRUE(waitFor([&] { return intents.size() == 1; }));
+  const auto posts = http_.requests("POST", "/api/v1/cameras");
+  ASSERT_EQ(posts.size(), 2);
+  EXPECT_EQ(posts[0].json()["allow_basic_auth"], true);
+  EXPECT_EQ(posts[0].json()["probe_state"], "ok");
+  EXPECT_FALSE(posts[1].json().contains("allow_basic_auth"));
+  EXPECT_FALSE(posts[1].json().contains("probe_state"));  // 허용하지 않은 카메라는 접속 정보만
+}
+
+// 검색 위치(S8-03) · 망 다름(DCLogic useEth2): NIC 목록을 받으면 고를 수 있고 검색 본문에 nic, 응답 0 + 고른 NIC 이 카메라
+// 대역에 닿지 않으면 "⚠ 응답 0 · 망 다름" · 망 다름 줄 · [eth2 로 다시 검색] → eth2 로 다시 검색, [IP 범위로 검색] → 결과 보기.
+TEST_F(DiscoveryWizardTest, NicListAndNetMismatch) {
+  http_.route("GET", "/api/v1/system/nics", [](const auto&) {
+    return Response::json(200, {{"node", "NODE-A"},
+                                {"nics", {{{"name", "eth1"}, {"cidr", "10.0.0.0/16"}, {"address", "10.0.0.10"}},
+                                          {{"name", "eth2"}, {"cidr", "192.168.10.0/24"}, {"address", "192.168.10.1"}}}},
+                                {"camera_subnets", {"10.0.0.0/16", "192.168.10.0/24"}}});
+  });
+  DiscoveryWizard::Deps deps;
+  deps.rest = &rest_;
+  deps.poll_ms = 10;
+  wiz_ = std::make_unique<DiscoveryWizard>(deps);
+  ASSERT_TRUE(waitFor([&] { return find("S8-03")->isEnabled(); }));
+  auto* nic = find<QComboBox>("S8-03");
+  ASSERT_EQ(nic->count(), 2);
+  EXPECT_EQ(nic->itemText(0), QStringLiteral("서버 NODE-A · eth1 10.0.0.0/16"));
+  EXPECT_EQ(find("S8-03")->property("screenState").toString(), QStringLiteral("ready"));
+  EXPECT_EQ(wiz_->nic(), QStringLiteral("eth1"));
+
+  http_.route("GET", "/api/v1/discovery/s1",
+              [](const auto&) { return Response::json(200, {{"state", "done"}, {"devices", json::array()}}); });
+  scanAndWait();
+  EXPECT_EQ(http_.requests("POST", "/api/v1/discovery/scan").back().json()["nic"], "eth1");
+  EXPECT_EQ(find<QLabel>("S8-02-status-word")->text(), QStringLiteral("응답 0"));
+  EXPECT_EQ(find<QLabel>("S8-02-status")->text(), QStringLiteral("망 다름"));
+  EXPECT_EQ(find("S8-02-status-icon")->property("iconToken").toString(), QStringLiteral("evt"));
+  EXPECT_TRUE(find("S8-03-net")->isVisibleTo(wiz_.get()));
+  EXPECT_EQ(find<QLabel>("S8-03-net-text")->text(), QStringLiteral("eth1 10.0.0.0/16 · 대상 192.168.10.0/24"));
+  EXPECT_EQ(find<QAbstractButton>("S8-03-net-switch")->text(), QStringLiteral("eth2 로 다시 검색"));
+  EXPECT_EQ(find<QLabel>("S8-04-empty-title")->text(), QStringLiteral("이 대역에서 응답 없음"));
+  EXPECT_EQ(find<QLabel>("S8-04-empty-sub")->text(), QStringLiteral("대상 192.168.10.0/24 · eth1 에서 닿지 않음"));
+
+  // [eth2 로 다시 검색] — NIC 을 바꿔 다시 검색(view = scan), 이번엔 응답이 있다
+  http_.route("GET", "/api/v1/discovery/s1", [](const auto&) {
+    return Response::json(200, {{"state", "done"},
+                                {"devices", json::array({{{"ip", "192.168.10.5"},
+                                                          {"endpoint_ref", "urn:uuid:9"},
+                                                          {"xaddrs", {"http://192.168.10.5/onvif/device_service"}}}})}});
+  });
+  find<QAbstractButton>("S8-03-net-switch")->click();
+  EXPECT_EQ(wiz_->nic(), QStringLiteral("eth2"));
+  EXPECT_FALSE(find("S8-03-net")->isVisibleTo(wiz_.get()));
+  ASSERT_TRUE(waitFor([&] { return phase() == QLatin1String("done"); }));
+  EXPECT_EQ(http_.requests("POST", "/api/v1/discovery/scan").back().json()["nic"], "eth2");
+  EXPECT_EQ(wiz_->results()->rowCount(), 1);
+  EXPECT_FALSE(find("S8-03-net")->isVisibleTo(wiz_.get()));
+
+  // 다시 eth1 · 응답 0 → [IP 범위로 검색] 은 방식만 바꾸고 결과 보기로(망 다름 줄도 닫힘)
+  http_.route("GET", "/api/v1/discovery/s1",
+              [](const auto&) { return Response::json(200, {{"state", "done"}, {"devices", json::array()}}); });
+  wiz_->reset();
+  wiz_->setNic(QStringLiteral("eth1"));
+  scanAndWait();
+  ASSERT_TRUE(find("S8-03-net")->isVisibleTo(wiz_.get()));
+  find<QAbstractButton>("S8-03-net-range")->click();
+  EXPECT_EQ(wiz_->mode(), DiscoveryWizard::Mode::Range);
+  EXPECT_FALSE(find("S8-03-net")->isVisibleTo(wiz_.get()));
+  EXPECT_FALSE(find("S8-04-empty")->isVisibleTo(wiz_.get()));
+}
+
+// 조사 원본(S9-06): 재조사하면 앞 결과와 지금 결과를 나란히(설계 '재조사 전후 비교'), 처음이면 하나.
+TEST_F(DiscoveryWizardTest, RawJsonComparesBeforeAndAfterReprobe) {
+  int n = 0;
+  http_.route("POST", "/api/v1/discovery/probe", [&](const auto&) {
+    json p = probeFor("admin");
+    p["firmware"] = ++n == 1 ? "1.0" : "2.0";
+    return Response::json(200, p);
+  });
+  scanAndWait();
+  wiz_->setSelected(QStringLiteral("urn:uuid:5"), true);
+  wiz_->goProbe();
+  ASSERT_TRUE(waitFor([&] { return !probing(); }));
+  find<QAbstractButton>("S9-06")->click();
+  auto* dlg = wiz_->findChild<QDialog*>(QStringLiteral("S9-06-dialog"));
+  ASSERT_NE(dlg, nullptr);
+  EXPECT_FALSE(dlg->property("compare").toBool());
+  EXPECT_EQ(dlg->findChild<QPlainTextEdit*>(QStringLiteral("S9-06-before")), nullptr);
+  dlg->close();
+  QApplication::processEvents();
+
+  find<QAbstractButton>("S9-01-reprobe")->click();
+  ASSERT_TRUE(waitFor([&] { return !probing() && n == 2; }));
+  find<QAbstractButton>("S9-06")->click();
+  QDialog* cmp = nullptr;
+  for (auto* d : wiz_->findChildren<QDialog*>(QStringLiteral("S9-06-dialog")))
+    if (d->property("compare").toBool()) cmp = d;
+  ASSERT_NE(cmp, nullptr);
+  auto* before = cmp->findChild<QPlainTextEdit*>(QStringLiteral("S9-06-before"));
+  auto* after = cmp->findChild<QPlainTextEdit*>(QStringLiteral("S9-06-after"));
+  ASSERT_NE(before, nullptr);
+  ASSERT_NE(after, nullptr);
+  EXPECT_TRUE(before->toPlainText().contains(QStringLiteral("\"1.0\"")));
+  EXPECT_TRUE(after->toPlainText().contains(QStringLiteral("\"2.0\"")));
+  cmp->close();
+}
+
+// 결과 표의 비고 렌더링: 서버가 default_password 를 주면 "기본 비밀번호 의심"(triangle-fill · evt) — 고를 수 있다.
+TEST_F(DiscoveryWizardTest, DefaultPasswordNoteInTable) {
+  http_.route("GET", "/api/v1/discovery/s1", [](const auto&) {
+    return Response::json(200, {{"state", "done"},
+                                {"devices", json::array({{{"ip", "10.0.40.12"},
+                                                          {"endpoint_ref", "urn:uuid:c"},
+                                                          {"xaddrs", {"http://10.0.40.12:8080/onvif/device_service"}},
+                                                          {"default_password", true}}})}});
+  });
+  scanAndWait();
+  ASSERT_EQ(wiz_->results()->rowCount(), 1);
+  auto* note = wiz_->results()->item(0, 7);
+  EXPECT_EQ(note->text(), QStringLiteral("기본 비밀번호 의심"));
+  EXPECT_EQ(note->data(kIconRole).toString(), QStringLiteral("triangle-fill"));
+  EXPECT_EQ(note->data(kTokenRole).toString(), QStringLiteral("evt"));
+  EXPECT_TRUE(wiz_->results()->item(0, 0)->isCheckable());
+  EXPECT_EQ(wiz_->results()->item(0, 1)->text(), QStringLiteral("10.0.40.12:8080"));
 }
 
 // 설치: 설정 페이지 discovery · camera.add 의도 · Ctrl+Shift+D 동작.

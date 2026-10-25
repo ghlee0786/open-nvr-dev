@@ -8,6 +8,7 @@
 // 3단계부터는 지역 · 그룹 화면이 맡는다 — 이 마법사는 1 · 2단계만 그린다.
 // 와이어프레임: docs/designs/wireframes/Discovery.dc.html · Probe.dc.html, 대조 기록: docs/designs/fidelity/s8-discovery.md
 #include <functional>
+#include <optional>
 #include <vector>
 
 #include <QHash>
@@ -90,14 +91,21 @@ class DiscoveryWizard : public QWidget {
 
   struct Target {
     Found found;
-    nlohmann::json probe;  // null = 아직(조사 중)
+    nlohmann::json probe;           // null = 아직, 진행 작업이면 지금까지의 단계(state running)
+    nlohmann::json previous_probe;  // 재조사 전 결과(S9-06 전후 비교) — 처음 조사면 null
     bool running = false;
+    QString probe_id;         // 서버 진행 작업 id(GET /discovery/probe/{id} 폴링)
+    int probe_seq = 0;        // 조사 요청 번호 — 다시 조사하면 앞 요청의 늦은 응답을 버린다
     bool place_only = false;  // 인증 실패 · 응답 없음 → 접속 정보만 등록
     QString user, password;   // 이 카메라만 다르게 넣은 계정(비면 공통 계정)
     QString record, live;     // 고른 프로파일(비면 자동)
     QString third;            // 3단계 프로파일 — "none" 이면 안 씀
-    bool allow_basic = false; // RTSP Basic 허용(S8-06 스위치)
-    int auth_failures = 0;    // 401 받은 횟수(자동 재시도는 하지 않는다)
+    bool allow_basic = false; // RTSP Basic 허용(S8-06 스위치 또는 basic_only 카메라별 허용)
+    // 401 받은 횟수(같은 계정으로 연달아) — 1회면 한 번 더 자동으로 묻고 2회면 멈춘다(설계 S9-02 '401 2회면 자동 재시도 중지')
+    int auth_failures = 0;
+    QString tried_user, tried_password;  // auth_failures 를 센 계정 — 바뀌면 다시 센다
+    // 조사 요청 자체가 실패한 까닭: "" · server_pending(404) · no_permission(403) · error(500 · 연결) — error_text 에 원인
+    QString error_kind, error_text;
     QString registered_id;
     QString register_error;
   };
@@ -115,8 +123,15 @@ class DiscoveryWizard : public QWidget {
   // [다음: 지역 · 그룹] — 아직 등록하지 않은 카메라를 등록하고, 모두 되면 지역 · 그룹으로.
   // 조사가 아직 끝나지 않았거나 실패한 카메라는 접속 정보만 등록한다(배치만).
   void registerAll();
-  // 권고 상태(S9-04): "todo" · "kept" — kind 는 "gop" · "time"
+  // 권고 상태(S9-04): gop = "todo" · "applied" · "kept", time = "todo" · "set"
   QString recommendation(const QString& kind) const;
+  // [카메라에 적용](undo=false) · 적용 뒤 [되돌리기](undo=true) — POST /discovery/encoder(DCLogic applyGop · resetGop)
+  void applyGop(bool undo = false);
+  // [NTP 를 서버 … 으로] — POST /discovery/ntp(DCLogic setNtp)
+  void setNtp();
+  // 검색 위치(S8-03) — 서버 NIC 이름(목록을 못 받았으면 빈 글자 = 서버 기본 경로)
+  QString nic() const;
+  void setNic(const QString& name);
 
  signals:
   void notice(const QString& text);
@@ -152,12 +167,25 @@ class DiscoveryWizard : public QWidget {
   void probeNextRange(int generation);
   void probeHost(const QString& host, int port, int generation, bool keep_unreached);
   void probeTarget(int index);
+  // 조사 진행 작업을 끝날 때까지 묻는다 / 끝난 결과(또는 실패)를 target 에 넣는다
+  void pollProbe(int index, int generation, const QString& key);
+  void finishProbe(int index, const net::ApiResult& result);
+  // 서버 NIC 목록 · 카메라 대역(GET /system/nics) — 없으면 검색 위치는 서버 준비 중
+  void loadNics();
+  // 망 다름 줄 · 빈 상태 글(응답 0 이고 고른 NIC 이 카메라 대역에 닿지 않을 때)
+  void refreshNet();
+  QString nicLabel() const;  // "서버 NODE-A · eth1 10.0.0.0/16"(모르면 "서버 · 기본 경로")
+  // 권고 적용 요청 본문의 카메라 접속 정보
+  nlohmann::json targetAccess(const Target& t) const;
+  // [NTP 를 서버 … 으로] 의 주소 — 지금 카메라에 닿는 서버 NIC 주소, 모르면 접속한 서버 주소
+  QString ntpServerAddress() const;
   bool failSearch(const net::ApiResult& result);
   void refreshResults();
   void refreshSelection();
   void refreshProbe();
   void refreshTargetDetail();
   void refreshRecommendations();
+  void refreshBasicBar();
   void refreshStepBar();
   void refreshBasic();
   void refreshIcons();
@@ -189,7 +217,18 @@ class DiscoveryWizard : public QWidget {
   bool stale_ = false;          // 다시 검색이 오류 — 직전 결과를 흐리게 남긴다(화면 상태: 오류)
   // 숨기려는 위젯이 포커스를 갖고 있으면 to 로 옮긴다 — Qt 가 다음 위젯으로 Tab 이동시켜 포커스 링이 뜨지 않게
   void moveFocusOff(QWidget* leaving, QWidget* to);
-  QHash<QString, QString> rec_state_;  // "<key>/gop" → kept
+  QHash<QString, QString> rec_state_;  // "<key>/gop" → applied · kept, "<key>/time" → set
+  QHash<QString, int> gop_original_;   // "<key>" → 적용 전 GOP(되돌리기)
+  QHash<QString, QString> ntp_text_;   // "<key>" → "NTP 10.0.0.10 · 오차 0.1초"
+  QString rec_busy_;                   // 적용 요청 중인 "<key>/gop" · "<key>/time"
+  // 검색 위치
+  std::vector<Nic> nics_;
+  QStringList camera_subnets_;
+  QString nic_node_;
+  bool nics_loaded_ = false;
+  bool nics_pending_ = false;                       // NIC 목록을 묻는 중 — 자동 검색은 답을 받은 뒤 고른 NIC 으로
+  std::vector<std::function<void()>> nic_waiters_;  // 답을 기다리는 검색
+  std::optional<NetMismatch> mismatch_;  // 마지막 검색이 응답 0 · 망 다름
 
   // 머리 · 단계
   QWidget* card_ = nullptr;
@@ -213,6 +252,10 @@ class DiscoveryWizard : public QWidget {
   QLabel* status_word_ = nullptr;
   QLabel* status_ = nullptr;
   ProgressStrip* progress_ = nullptr;
+  QComboBox* nic_ = nullptr;
+  QWidget* net_bar_ = nullptr;        // "⚠ 망 다름 · eth1 … · 대상 … · [eth2 로 다시 검색] [IP 범위로 검색]"
+  QLabel* net_text_ = nullptr;
+  QPushButton* net_switch_ = nullptr;
   QWidget* results_head_ = nullptr;  // "결과 · n 표시 · ? · 등록됨 숨기기" — 빈 상태에서는 숨긴다(캔버스 '0대')
   QLabel* count_ = nullptr;
   QCheckBox* hide_ = nullptr;
@@ -253,6 +296,13 @@ class DiscoveryWizard : public QWidget {
   QLineEdit* auth_user_ = nullptr;
   QLineEdit* auth_password_ = nullptr;
   QPushButton* auth_retry_ = nullptr;
+  QPushButton* auth_place_ = nullptr;
+  ui::kit::ScreenState* probe_state_ = nullptr;  // 모든 카메라의 조사 요청이 서버 준비 중 · 권한 없음이면 카드
+  QWidget* basic_bar_ = nullptr;                 // basic_only 카메라 — 카메라별 Basic 허용
+  QLabel* basic_bar_target_ = nullptr;
+  QLabel* basic_bar_host_ = nullptr;
+  QLabel* basic_bar_state_ = nullptr;
+  QPushButton* basic_bar_allow_ = nullptr;
   QLabel* ladder_camera_ = nullptr;
   QLabel* sessions_ = nullptr;
   struct LadderCard {
@@ -275,6 +325,7 @@ class DiscoveryWizard : public QWidget {
   QPushButton* gop_keep_ = nullptr;
   QPushButton* gop_reset_ = nullptr;
   QWidget* time_card_ = nullptr;
+  QLabel* time_icon_ = nullptr;
   QLabel* time_text_ = nullptr;
   QPushButton* time_apply_ = nullptr;
   QLabel* no_rec_ = nullptr;

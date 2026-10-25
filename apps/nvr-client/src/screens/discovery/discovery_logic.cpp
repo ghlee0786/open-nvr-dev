@@ -4,8 +4,11 @@
 #include <cmath>
 #include <cstdlib>
 
+#include <functional>
+
 #include <QDateTime>
 #include <QHostAddress>
+#include <QLocale>
 #include <QUrl>
 
 #include "common/json_util.h"
@@ -302,12 +305,31 @@ int stepsDone(const json& probe) {
   return n;
 }
 
+int progressStep(const json& probe) {
+  const auto marks = stepMarks(probe);
+  for (int i = 0; i < static_cast<int>(marks.size()); ++i)
+    if (marks[i] == StepMark::Running) return i + 1;
+  return stepsDone(probe);
+}
+
 QString stepMs(const json& probe, int index) {
   const json& s = steps(probe);
   if (!s.is_array() || index < 0 || index >= static_cast<int>(s.size()) || !s[index].is_object()) return {};
   for (const char* k : {"ms", "elapsed_ms"})
     if (s[index].contains(k) && s[index][k].is_number()) return QString::number(s[index][k].get<qint64>());
   return {};
+}
+
+QString stepSub(const json& probe, int index) {
+  if (stepStatus(probe, index) == QLatin1String("failed")) {
+    // "HTTP 401" · "HTTP 423 Locked" → "401" · "423"(캔버스 칸 아래 글) — 연결 실패 · 시간 초과는 코드가 없다
+    const QString e = stepError(probe, index);
+    if (e.startsWith(QLatin1String("HTTP "))) {
+      const QString code = e.mid(5, 3);
+      if (code.size() == 3 && code.toInt() >= 100) return code;
+    }
+  }
+  return stepMs(probe, index);
 }
 
 qint64 stepsTotalMs(const json& probe) {
@@ -333,6 +355,14 @@ QString lockedUntil(const json& probe) {
   return t.isValid() ? t.toString(QStringLiteral("HH:mm")) : QString();
 }
 
+bool basicOnly(const json& probe) {
+  return boolField(probe, "basic_only") || str(probe, "rtsp_auth").compare(QLatin1String("basic"), Qt::CaseInsensitive) == 0;
+}
+
+bool probeRunning(const json& probe) {
+  return str(probe, "state") == QLatin1String("running") || str(probe, "probe_state") == QLatin1String("running");
+}
+
 std::vector<Profile> profiles(const json& probe) {
   std::vector<Profile> out;
   const json& list = at(probe, {"media_profiles"});
@@ -348,6 +378,8 @@ std::vector<Profile> profiles(const json& probe) {
     p.height = num(m, "height");
     p.fps = m.is_object() && m.contains("fps") && m["fps"].is_number() ? m["fps"].get<double>() : 0;
     p.kbps = num(m, "bitrate_kbps");
+    p.rate_control = str(m, "rate_control").toUpper();
+    if (p.rate_control.isEmpty()) p.rate_control = str(m, "bitrate_mode").toUpper();
     p.gov = num(m, "gov");
     p.usable = codec != QLatin1String("mjpeg") && codec != QLatin1String("jpeg");
     out.push_back(p);
@@ -356,6 +388,19 @@ std::vector<Profile> profiles(const json& probe) {
 }
 
 QString resolution(const Profile& p) { return QStringLiteral("%1×%2").arg(p.width).arg(p.height); }
+
+QString bitrateText(const Profile& p) {
+  if (p.kbps <= 0) return QStringLiteral("—");
+  QString s = QLocale(QLocale::English).toString(p.kbps) + QStringLiteral(" kbps");
+  if (!p.rate_control.isEmpty()) s += QLatin1Char(' ') + p.rate_control;
+  return s;
+}
+
+void setProfileGov(json& probe, const QString& token, int gov) {
+  if (!probe.is_object() || !probe.contains("media_profiles") || !probe["media_profiles"].is_array()) return;
+  for (auto& m : probe["media_profiles"])
+    if (str(m, "token") == token) m["gov"] = gov;
+}
 
 QString gopText(const Profile& p) {
   if (p.gov <= 0) return QStringLiteral("—");
@@ -427,34 +472,115 @@ std::vector<std::pair<QString, QString>> features(const json& probe) {
     const json& j = at(probe, path);
     return j.is_boolean() && j.get<bool>();
   };
-  QString device = (str(probe, "vendor") + QLatin1Char(' ') + str(probe, "model")).trimmed();
-  if (!str(probe, "firmware").isEmpty()) device += QStringLiteral(" · FW ") + str(probe, "firmware");
-  out.emplace_back(QStringLiteral("장치"), device.isEmpty() ? QStringLiteral("—") : device);
-  out.emplace_back(QStringLiteral("S/N"), str(probe, "serial").isEmpty() ? QStringLiteral("—") : str(probe, "serial"));
-  const QStringList prof = strings(at(probe, {"onvif_profiles"}));
-  out.emplace_back(QStringLiteral("Profile"), prof.isEmpty() ? QStringLiteral("—") : prof.join(QStringLiteral(" · ")));
-  if (has({"capabilities", "ptz"}))
-    out.emplace_back(QStringLiteral("PTZ"), flag({"capabilities", "ptz", "supported"})
-                                                ? QStringLiteral("있음 · 프리셋 %1").arg(count({"capabilities", "ptz", "presets"}))
-                                                : QStringLiteral("없음"));
-  if (has({"capabilities", "audio"}))
-    out.emplace_back(QStringLiteral("오디오"), flag({"capabilities", "audio", "supported"})
-                                                   ? QStringLiteral("입력 %1 · 녹음 잠금").arg(count({"capabilities", "audio", "sources"}))
-                                                   : QStringLiteral("없음"));
-  if (has({"capabilities", "io"}))
-    out.emplace_back(QStringLiteral("IO"), QStringLiteral("입력 %1 · 릴레이 %2")
-                                               .arg(count({"capabilities", "io", "digital_inputs"}))
-                                               .arg(count({"capabilities", "io", "relay_outputs"})));
-  if (has({"capabilities", "events"}))
-    out.emplace_back(QStringLiteral("이벤트"), QStringLiteral("토픽 %1").arg(count({"capabilities", "events", "topics"})));
-  if (has({"capabilities", "recording"}))
-    out.emplace_back(QStringLiteral("엣지 녹화"), flag({"capabilities", "recording", "edge_backfill"})
-                                                      ? QStringLiteral("✓ 백필 가능")
-                                                      : QStringLiteral("없음"));
-  if (has({"capabilities", "events"}))
-    out.emplace_back(QStringLiteral("메타데이터"),
-                     flag({"capabilities", "events", "analytics"}) ? QStringLiteral("분석 이벤트 있음") : QStringLiteral("없음"));
+  // 조사가 진행 중이면 아직 끝나지 않은 단계의 값은 "… 조사 중"(캔버스 Axis '엣지 녹화 … 조사 중')
+  const auto marks = stepMarks(probe);
+  const bool in_progress =
+      probeRunning(probe) || std::find(marks.begin(), marks.end(), StepMark::Running) != marks.end();
+  const auto pending = [&](int step) {
+    return in_progress && (marks[step] == StepMark::Running || marks[step] == StepMark::Waiting);
+  };
+  const QString kPending = QStringLiteral("… 조사 중");
+  // step = 그 값을 채우는 조사 단계(0부터), shown = 끝났을 때 줄을 둘지
+  const auto row = [&](const QString& name, int step, bool shown, const std::function<QString()>& value) {
+    if (pending(step))
+      out.emplace_back(name, kPending);
+    else if (shown)
+      out.emplace_back(name, value());
+  };
+  row(QStringLiteral("장치"), 1, true, [&] {
+    QString device = (str(probe, "vendor") + QLatin1Char(' ') + str(probe, "model")).trimmed();
+    if (!str(probe, "firmware").isEmpty()) device += QStringLiteral(" · FW ") + str(probe, "firmware");
+    return device.isEmpty() ? QStringLiteral("—") : device;
+  });
+  row(QStringLiteral("S/N"), 1, true, [&] { return str(probe, "serial").isEmpty() ? QStringLiteral("—") : str(probe, "serial"); });
+  row(QStringLiteral("Profile"), 2, true, [&] {
+    const QStringList prof = strings(at(probe, {"onvif_profiles"}));
+    return prof.isEmpty() ? QStringLiteral("—") : prof.join(QStringLiteral(" · "));
+  });
+  row(QStringLiteral("PTZ"), 5, has({"capabilities", "ptz"}), [&] {
+    if (flag({"capabilities", "ptz", "supported"}))
+      return QStringLiteral("있음 · 프리셋 %1").arg(count({"capabilities", "ptz", "presets"}));
+    return flag({"capabilities", "ptz", "digital"}) ? QStringLiteral("없음 · 디지털만") : QStringLiteral("없음");
+  });
+  row(QStringLiteral("오디오"), 8, has({"capabilities", "audio"}), [&] {
+    if (!flag({"capabilities", "audio", "supported"})) return QStringLiteral("없음");
+    QString v = QStringLiteral("입력 %1").arg(count({"capabilities", "audio", "sources"}));
+    if (const int outs = count({"capabilities", "audio", "outputs"}); outs > 0) v += QStringLiteral(" · 출력 %1").arg(outs);
+    return v + QStringLiteral(" · 녹음 잠금");
+  });
+  row(QStringLiteral("IO"), 8, has({"capabilities", "io"}), [&] {
+    return QStringLiteral("입력 %1 · 릴레이 %2")
+        .arg(count({"capabilities", "io", "digital_inputs"}))
+        .arg(count({"capabilities", "io", "relay_outputs"}));
+  });
+  row(QStringLiteral("이벤트"), 7, has({"capabilities", "events"}),
+      [&] { return QStringLiteral("토픽 %1").arg(count({"capabilities", "events", "topics"})); });
+  row(QStringLiteral("엣지 녹화"), 9, has({"capabilities", "recording"}), [&] {
+    if (!flag({"capabilities", "recording", "edge_backfill"})) return QStringLiteral("없음");
+    QString v = QStringLiteral("✓ 백필 가능");
+    if (const int gb = num(at(probe, {"capabilities", "recording"}), "storage_gb"); gb > 0) v += QStringLiteral(" · SD %1GB").arg(gb);
+    return v;
+  });
+  row(QStringLiteral("메타데이터"), 7, has({"capabilities", "events"}) || has({"capabilities", "metadata"}), [&] {
+    // 분석 분류(사람 · 차량 …) — 카메라가 알린 이름을 한국어로
+    static const std::pair<const char*, const char*> kNames[] = {
+        {"human", "사람"}, {"person", "사람"}, {"vehicle", "차량"}, {"car", "차량"}, {"face", "얼굴"},
+        {"plate", "번호판"}, {"lpr", "번호판"}, {"animal", "동물"}, {"bicycle", "자전거"}};
+    QStringList names;
+    for (const QString& c : strings(at(probe, {"capabilities", "metadata", "classes"}))) {
+      QString n = c;
+      for (const auto& [en, ko] : kNames)
+        if (c.compare(QLatin1String(en), Qt::CaseInsensitive) == 0) n = QString::fromUtf8(ko);
+      if (!names.contains(n)) names << n;
+    }
+    if (!names.isEmpty()) return names.join(QStringLiteral(" · ")) + QStringLiteral(" 분류");
+    return flag({"capabilities", "events", "analytics"}) ? QStringLiteral("분석 이벤트 있음") : QStringLiteral("없음");
+  });
   return out;
+}
+
+// ---- 검색 위치 ----
+
+std::vector<Nic> parseNics(const json& body) {
+  std::vector<Nic> out;
+  const json& list = body.is_array() ? body : at(body, {"nics"});
+  if (!list.is_array()) return out;
+  for (const auto& n : list) {
+    Nic nic{str(n, "name"), str(n, "cidr"), str(n, "address")};
+    if (!nic.name.isEmpty()) out.push_back(nic);
+  }
+  return out;
+}
+
+QStringList cameraSubnets(const json& body) { return strings(at(body, {"camera_subnets"})); }
+
+bool cidrContains(const QString& cidr, const QString& ip) {
+  const auto net = QHostAddress::parseSubnet(cidr);
+  const QHostAddress a(ip);
+  return !a.isNull() && !net.first.isNull() && a.isInSubnet(net);
+}
+
+bool cidrOverlaps(const QString& a, const QString& b) {
+  const auto na = QHostAddress::parseSubnet(a), nb = QHostAddress::parseSubnet(b);
+  if (na.first.isNull() || nb.first.isNull()) return false;
+  // 두 대역이 겹치면 짧은 쪽(넓은 대역)이 다른 쪽의 시작 주소를 품는다
+  return na.first.isInSubnet(nb) || nb.first.isInSubnet(na);
+}
+
+std::optional<NetMismatch> netMismatch(const std::vector<Nic>& nics, const QString& chosen, const QStringList& subnets) {
+  const auto it = std::find_if(nics.begin(), nics.end(), [&](const Nic& n) { return n.name == chosen; });
+  if (it == nics.end() || it->cidr.isEmpty()) return std::nullopt;
+  for (const QString& s : subnets) {
+    if (cidrOverlaps(it->cidr, s)) continue;
+    NetMismatch m{s, {}};
+    for (const Nic& n : nics)
+      if (n.name != chosen && cidrOverlaps(n.cidr, s)) {
+        m.suggest = n.name;
+        break;
+      }
+    return m;
+  }
+  return std::nullopt;
 }
 
 QString cameraName(const Found& f) {

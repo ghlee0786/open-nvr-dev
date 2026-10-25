@@ -1,6 +1,7 @@
 #include "screens/discovery/discovery_wizard.h"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 #include <QApplication>
@@ -58,12 +59,16 @@ constexpr int kResultRow = m::kRow + m::kSpaceMd;   // 36
 constexpr int kIpInput = 120, kPortInput = 64, kUserInput = 150, kPasswordInput = 170;
 constexpr int kAuthUser = 110, kAuthPassword = 130;
 constexpr int kNicWidth = 170;
-constexpr int kEmptyIcon = m::kIconLg + m::kSpaceMd;  // 32
 constexpr int kRangeParallel = 4;
 constexpr int kSessionLimit = 3;  // 카메라가 세션 한도를 알리지 않으면 3
+constexpr int kStateCard = 200;   // S9 조사 상태 카드(서버 준비 중 · 권한 없음) 높이
 
 const QString kScanEndpoint = QStringLiteral("POST /api/v1/discovery/scan");
 const QString kProbeEndpoint = QStringLiteral("POST /api/v1/discovery/probe");
+const QString kNicsEndpoint = QStringLiteral("GET /api/v1/system/nics");
+const QString kEncoderEndpoint = QStringLiteral("POST /api/v1/discovery/encoder");
+const QString kNtpEndpoint = QStringLiteral("POST /api/v1/discovery/ntp");
+constexpr int kAuthAutoRetries = 2;  // 401 이 이만큼 이어지면 자동 재시도를 멈춘다(설계 S9-02)
 const QString kPermission = QStringLiteral("camera.discover");
 const QString kManage = QStringLiteral("camera.manage");
 
@@ -135,6 +140,12 @@ void markPending(QWidget* w, const QString& endpoint) {
   w->setEnabled(false);
   w->setProperty("screenState", QStringLiteral("server_pending"));
   w->setToolTip(QStringLiteral("서버 준비 중 — ") + endpoint);
+}
+
+void markReady(QWidget* w) {
+  w->setEnabled(true);
+  w->setProperty("screenState", QStringLiteral("ready"));
+  w->setToolTip({});
 }
 
 QString noteToken(NoteKind k) {
@@ -217,6 +228,12 @@ bool probeOk(const json& probe) {
   return reached(probe) && !authFailed(probe) && !authLocked(probe) && state != QLatin1String("failed");
 }
 
+// 검색 위치 글 — 캔버스 "서버 NODE-A · eth1 10.0.0.0/16"
+QString nicText(const QString& node, const Nic& n) {
+  const QString where = (n.name + QLatin1Char(' ') + n.cidr).trimmed();
+  return node.isEmpty() ? QStringLiteral("서버 · ") + where : QStringLiteral("서버 %1 · %2").arg(node, where);
+}
+
 void fitTableHeight(ui::kit::DataTable* t, int rows, int row_h) {
   t->setFixedHeight(t->horizontalHeader()->height() + rows * row_h + 2);
 }
@@ -267,8 +284,13 @@ DiscoveryWizard::DiscoveryWizard(Deps deps, QWidget* parent) : QWidget(parent), 
                 " #S8-04-wait { color: {{tx3}}; border-bottom: 1px solid {{ln}}; }"
                 " QLabel[role=\"chip\"] { color: {{tx2}}; border: 1px solid {{ln2}}; border-radius: 10px; padding: 1px 9px; }"
                 " #S9-02 { background: {{bb}}; border: 1px solid {{bl}}; border-radius: {{r-md}}; }"
-                " #S9-04-gop[recState=\"todo\"], #S9-04-time { background: {{wb}}; border: 1px solid {{wl}}; border-radius: {{r-lg}}; }"
+                " #S8-03-net, #S9-01-basic { background: {{wb}}; border: 1px solid {{wl}}; border-radius: {{r-md}}; }"
+                " #S9-04-gop[recState=\"todo\"], #S9-04-time[recState=\"todo\"] { background: {{wb}}; border: 1px solid {{wl}};"
+                " border-radius: {{r-lg}}; }"
                 " #S9-04-gop[recState=\"kept\"] { background: transparent; border: 1px solid {{ln2}}; border-radius: {{r-lg}}; }"
+                // 적용됨(DCLogic gop=applied · ntp=set) — 초록 카드
+                " #S9-04-gop[recState=\"applied\"], #S9-04-time[recState=\"set\"] { background: {{okb}}; border: 1px solid {{ok}};"
+                " border-radius: {{r-lg}}; }"
                 " QFrame[role=\"ladder\"] { background: transparent; border: 1px solid {{ln}}; border-radius: {{r-md}}; }"
                 " QFrame[role=\"ladder\"][active=\"true\"] { background: {{bg}}; border-color: {{ln3}}; }"
                 " QFrame[role=\"ladder\"] QLabel { border: 0; background: transparent; }"
@@ -397,6 +419,56 @@ QWidget* DiscoveryWizard::buildSearchPage() {
   col->setSpacing(0);
   col->addWidget(buildSearchBar(page));
 
+  // 망 다름(S8-03) — 고른 서버 NIC 이 카메라 대역에 닿지 않아 응답 0(캔버스 '망 다름' · DCLogic useEth2)
+  auto* net_holder = new QWidget(page);
+  auto* nh = new QVBoxLayout(net_holder);
+  nh->setContentsMargins(m::kSpaceXl, m::kSpaceLg, m::kSpaceXl, 0);
+  net_bar_ = new QWidget(net_holder);
+  net_bar_->setObjectName(QStringLiteral("S8-03-net"));
+  net_bar_->setAttribute(Qt::WA_StyledBackground);
+  net_bar_->setAccessibleName(QStringLiteral("망 다름"));
+  {
+    auto* nb = new QHBoxLayout(net_bar_);
+    nb->setContentsMargins(m::kSpaceLg, m::kSpaceMd + m::kSpace2xs, m::kSpaceLg, m::kSpaceMd + m::kSpace2xs);
+    nb->setSpacing(m::kSpaceMd + m::kSpace2xs);
+    auto* icon = iconLabel(net_bar_, QStringLiteral("triangle-fill"), QStringLiteral("evt"), m::kIconXs);
+    nb->addWidget(icon);
+    auto* word = new QLabel(QStringLiteral("망 다름"), net_bar_);
+    word->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
+    setTone(word, QStringLiteral("evt"));
+    nb->addWidget(word);
+    net_text_ = new QLabel(net_bar_);
+    net_text_->setObjectName(QStringLiteral("S8-03-net-text"));
+    net_text_->setFont(ui::monoFont(m::kTextSm));
+    nb->addWidget(net_text_);
+    nb->addWidget(new ui::HelpButton(
+        QStringLiteral("망 다름"),
+        QStringLiteral("고른 서버 NIC 과 찾으려는 카메라 대역이 다릅니다. 자동 검색 신호가 라우터를 넘지 못해 응답이 오지 않습니다."),
+        QStringLiteral("해결 순서: 1) 카메라 대역에 닿는 NIC 으로 바꿔 다시 검색. 2) 라우팅만 되면 IP 범위로 검색. 3) 서버에 그 대역으로 "
+                       "가는 길이 없으면 망 관리자에게 라우팅 · 방화벽(TCP 80 · 554) 허용을 요청합니다."),
+        net_bar_));
+    nb->addStretch();
+    net_switch_ = ui::kit::secondaryButton({}, net_bar_);
+    net_switch_->setObjectName(QStringLiteral("S8-03-net-switch"));
+    ui::kit::setButtonSmall(net_switch_);
+    connect(net_switch_, &QPushButton::clicked, this, [this] {
+      // DCLogic useEth2: 그 NIC 으로 바꿔 다시 검색(view = scan)
+      if (!mismatch_ || mismatch_->suggest.isEmpty()) return;
+      setNic(mismatch_->suggest);
+      if (mode_ != Mode::Auto) setMode(Mode::Auto);
+      startSearch();
+    });
+    nb->addWidget(net_switch_);
+    auto* to_range = ui::kit::secondaryButton(QStringLiteral("IP 범위로 검색"), net_bar_);
+    to_range->setObjectName(QStringLiteral("S8-03-net-range"));
+    ui::kit::setButtonSmall(to_range);
+    connect(to_range, &QPushButton::clicked, this, [this] { emptyAction(QStringLiteral("range")); });
+    nb->addWidget(to_range);
+  }
+  nh->addWidget(net_bar_);
+  net_holder->setVisible(false);  // refreshNet 이 net_bar_->parentWidget() 를 켠다
+  col->addWidget(net_holder);
+
   results_head_ = new QWidget(page);
   results_head_->setObjectName(QStringLiteral("S8-04-head"));
   auto* head = new QHBoxLayout(results_head_);
@@ -416,10 +488,11 @@ QWidget* DiscoveryWizard::buildSearchPage() {
       QStringLiteral("S8-05 비고"), QStringLiteral("주의 표시는 등록은 되지만 확인할 것, ✕ 표시는 등록할 수 없는 것입니다."),
       QStringLiteral("시각 오차: 등록 때 인증 시각만 보정하고 NTP 설정을 권고(S9) — 녹화 시각은 서버 시계 기준. Profile S 만: "
                      "이벤트 · 엣지 녹화 불가. 멀티 센서: 채널 수만큼 카메라로 등록. 응답 없음: HTTP 는 열렸으나 ONVIF 가 꺼졌을 수 "
-                     "있음. 계정 확인 필요: 넣은 계정으로 장치 정보를 읽지 못했습니다. 기본 비밀번호 의심은 서버 준비 중."),
+                     "있음. 계정 확인 필요: 넣은 계정으로 장치 정보를 읽지 못했습니다. 기본 비밀번호 의심: 제조사 기본 계정으로 응답 — "
+                     "등록 뒤 변경을 권고합니다."),
       page));
   head->addStretch();
-  hide_ = new QCheckBox(QStringLiteral("등록됨 숨기기"), page);
+  hide_ = new CheckBox(QStringLiteral("등록됨 숨기기"), page);  // 표 행 체크와 같은 모양(켜면 ac 채움)
   hide_->setObjectName(QStringLiteral("S8-04-hide"));
   hide_->setFont(ui::uiFont(m::kTextSm));
   hide_->setChecked(hide_registered_);
@@ -455,7 +528,7 @@ QWidget* DiscoveryWizard::buildSearchPage() {
     setSelected(item->data(Qt::UserRole).toString(), item->checkState() == Qt::Checked);
   });
   // 전체 선택 — 표 머리 첫 칸 안의 체크 상자
-  all_ = new QCheckBox(rh);
+  all_ = new CheckBox({}, rh);
   all_->setObjectName(QStringLiteral("S8-04-all"));
   all_->setAccessibleName(QStringLiteral("전체 선택"));
   all_->setToolTip(QStringLiteral("전체 선택"));
@@ -510,7 +583,9 @@ QWidget* DiscoveryWizard::buildEmpty(QWidget* parent) {
   auto* v = new QVBoxLayout(empty_);
   v->setContentsMargins(m::kSpaceXl, m::kSpace3xl + m::kSpaceLg, m::kSpaceXl, m::kSpace3xl + m::kSpaceLg);
   v->setSpacing(m::kSpaceMd + m::kSpace2xs);
-  v->addWidget(iconLabel(empty_, QStringLiteral("magnifying-glass"), QStringLiteral("tx4"), kEmptyIcon), 0, Qt::AlignHCenter);
+  auto* empty_icon = new EmptySearchIcon(empty_);  // 캔버스 magnifying-glass-minus(돋보기 안 '−')
+  empty_icon->setObjectName(QStringLiteral("S8-04-empty-icon"));
+  v->addWidget(empty_icon, 0, Qt::AlignHCenter);
   auto* title_row = new QHBoxLayout;
   title_row->setSpacing(m::kSpaceSm);
   title_row->addStretch();
@@ -551,7 +626,10 @@ void DiscoveryWizard::emptyAction(const QString& action) {
   // 캔버스 DCLogic: toRange / toManual = 방식을 바꾸고 결과 보기로, 등록됨 보이기 = 숨기기 끔
   if (action == QLatin1String("range") || action == QLatin1String("manual")) {
     empty_dismissed_ = true;
+    mismatch_.reset();  // 결과 보기로 — 망 다름 줄도 닫는다(DCLogic toRange view='result')
     moveFocusOff(empty_, nullptr);  // 빈 카드가 사라진다 — 포커스는 setMode 가 입력 칸으로
+    moveFocusOff(net_bar_, nullptr);
+    refreshNet();
     setMode(action == QLatin1String("range") ? Mode::Range : Mode::Manual);
   }
   else if (action == QLatin1String("show_registered"))
@@ -639,20 +717,25 @@ QWidget* DiscoveryWizard::buildSearchBar(QWidget* parent) {
 
   box->addWidget(divider(bar));
   box->addWidget(fieldLabel(QStringLiteral("검색 위치"), bar));
-  auto* nic = new QComboBox(bar);
-  nic->setObjectName(QStringLiteral("S8-03"));
-  nic->setAccessibleName(QStringLiteral("검색 위치"));
-  nic->addItem(QStringLiteral("서버 · 기본 경로"));
-  nic->setFixedWidth(kNicWidth);
-  // 서버 NIC 목록을 주는 엔드포인트가 아직 없다 — 서버의 기본 경로로만 검색한다
-  markPending(nic, QStringLiteral("GET /api/v1/system/nics"));
-  box->addWidget(nic);
+  nic_ = new QComboBox(bar);
+  nic_->setObjectName(QStringLiteral("S8-03"));
+  nic_->setAccessibleName(QStringLiteral("검색 위치"));
+  nic_->addItem(QStringLiteral("서버 · 기본 경로"));
+  nic_->setMinimumWidth(kNicWidth);
+  nic_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+  // NIC 목록(GET /system/nics)을 받기 전 · 서버에 없으면 서버 기본 경로로만 검색한다(loadNics 가 켠다)
+  markPending(nic_, kNicsEndpoint);
+  connect(nic_, &QComboBox::currentIndexChanged, this, [this] {
+    mismatch_.reset();  // 다른 NIC 을 고르면 앞 검색의 '망 다름' 은 뜻이 없다
+    refreshNet();
+  });
+  box->addWidget(nic_);
   box->addWidget(new ui::HelpButton(
       QStringLiteral("S8-03 검색 위치"),
       QStringLiteral("검색은 이 PC 가 아니라 서버가 합니다. 카메라 망에 닿는 서버 NIC 을 고르세요."),
       QStringLiteral("관제 PC 와 카메라 망이 분리된 현장이 많아, 카메라와 통신하는 것은 언제나 서버입니다. 자동 검색 신호는 "
-                     "라우터를 넘지 못하므로 다른 대역은 IP 범위로 검색합니다. 서버 NIC 고르기 · '망 다름' 안내는 서버 준비 중: "
-                     "GET /api/v1/system/nics"),
+                     "라우터를 넘지 못하므로 다른 대역은 IP 범위로 검색합니다. 응답이 없고 고른 NIC 이 카메라 대역(시스템 설정 "
+                     "camera_subnets)에 닿지 않으면 '망 다름' 과 닿는 NIC 을 알려 줍니다."),
       bar));
 
   scan_ = ui::kit::secondaryButton(QStringLiteral("검색"), bar);
@@ -882,11 +965,13 @@ void DiscoveryWizard::startSearch() {
   setStatus(QStringLiteral("circle-notch"), QStringLiteral("ac"), QStringLiteral("검색 중"),
             QStringLiteral("0.0 / %1초 · 응답 0").arg(kScanTimeoutMs / 1000.0, 0, 'f', 1));
   refreshResults();
-  loadCameras([this, gen] {
+  const auto scan = [this, gen] {
     if (gen != generation_) return;
     const qint64 started = QDateTime::currentMSecsSinceEpoch();
     QPointer<DiscoveryWizard> self(this);
-    deps_.rest->post(QStringLiteral("/api/v1/discovery/scan"), json{{"timeout_ms", kScanTimeoutMs}},
+    json body{{"timeout_ms", kScanTimeoutMs}};
+    if (!nic().isEmpty()) body["nic"] = ss(nic());  // 검색 위치(S8-03) — 비면 서버 기본 경로
+    deps_.rest->post(QStringLiteral("/api/v1/discovery/scan"), body,
                      [self, gen, started](net::ApiResult r) {
                        if (!self || gen != self->generation_) return;
                        const QString id = r.ok ? field(r.body, "scan_id") : QString();
@@ -896,6 +981,13 @@ void DiscoveryWizard::startSearch() {
                        }
                        self->pollScan(id, gen, started);
                      });
+  };
+  loadCameras([this, scan] {
+    // NIC 목록을 묻는 중이면 답을 받은 뒤(고른 NIC 으로) 검색한다
+    if (nics_pending_)
+      nic_waiters_.push_back(scan);
+    else
+      scan();
   });
 }
 
@@ -904,6 +996,81 @@ void DiscoveryWizard::beginRun() {
   run_keys_.clear();
   empty_dismissed_ = false;
   stale_ = false;
+  mismatch_.reset();
+  refreshNet();
+}
+
+QString DiscoveryWizard::nic() const { return nic_ && nic_->isEnabled() ? nic_->currentData().toString() : QString(); }
+
+void DiscoveryWizard::setNic(const QString& name) {
+  const int i = nic_->findData(name);
+  if (i >= 0) nic_->setCurrentIndex(i);
+}
+
+QString DiscoveryWizard::nicLabel() const {
+  const QString name = nic();
+  for (const Nic& n : nics_)
+    if (n.name == name) return nicText(nic_node_, n);
+  return QStringLiteral("서버 · 기본 경로");
+}
+
+void DiscoveryWizard::loadNics() {
+  if (!deps_.rest || nics_pending_) return;
+  nics_pending_ = true;
+  QPointer<DiscoveryWizard> self(this);
+  deps_.rest->get(QStringLiteral("/api/v1/system/nics"), [self](net::ApiResult r) {
+    if (!self) return;
+    self->nics_pending_ = false;
+    // 기다리던 검색은 이 함수가 끝난 뒤(고른 NIC 이 정해진 뒤) 보낸다
+    struct RunWaiters {
+      QPointer<DiscoveryWizard> w;
+      ~RunWaiters() {
+        if (!w) return;
+        auto waiters = std::move(w->nic_waiters_);
+        w->nic_waiters_.clear();
+        for (auto& f : waiters) f();
+      }
+    } run{self};
+    const auto list = r.ok ? parseNics(r.body) : std::vector<Nic>{};
+    if (list.empty()) {
+      // 서버에 없거나(404) 권한 · 오류 — 서버 기본 경로로만 검색한다(비활성 + 원인 툴팁)
+      const Probe p = ui::kit::classifyProbe(r);
+      markPending(self->nic_, kNicsEndpoint);
+      if (p == Probe::NoPermission) {
+        self->nic_->setProperty("screenState", QStringLiteral("no_permission"));
+        self->nic_->setToolTip(ui::kit::permissionTooltip(kPermission));
+      } else if (p == Probe::Error) {
+        self->nic_->setProperty("screenState", QStringLiteral("error"));
+        self->nic_->setToolTip(QStringLiteral("NIC 목록을 받지 못해 서버 기본 경로로 검색합니다 — ") +
+                               (r.error.message.isEmpty() ? QStringLiteral("서버 오류") : r.error.message));
+      }
+      return;
+    }
+    self->nics_ = list;
+    self->camera_subnets_ = cameraSubnets(r.body);
+    self->nic_node_ = field(r.body, "node");
+    self->nics_loaded_ = true;
+    const QSignalBlocker block(self->nic_);
+    self->nic_->clear();
+    for (const Nic& n : list) self->nic_->addItem(nicText(self->nic_node_, n), n.name);
+    markReady(self->nic_);
+    self->refreshNet();
+    self->refreshResults();
+  });
+}
+
+void DiscoveryWizard::refreshNet() {
+  if (!net_bar_) return;
+  const bool show = mismatch_.has_value() && step_ == Step::Search && !stale_ && !search_failed_;
+  net_bar_->parentWidget()->setVisible(show);
+  if (!show) return;
+  QString cidr;
+  for (const Nic& n : nics_)
+    if (n.name == nic()) cidr = n.cidr;
+  net_text_->setText(QStringLiteral("%1 %2 · 대상 %3").arg(nic(), cidr, mismatch_->target));
+  net_switch_->setText(QStringLiteral("%1 로 다시 검색").arg(mismatch_->suggest));
+  net_switch_->setVisible(!mismatch_->suggest.isEmpty());
+  net_switch_->setEnabled(allowed(kPermission));
 }
 
 void DiscoveryWizard::mergeRun(std::vector<Found> rows) {
@@ -958,11 +1125,16 @@ void DiscoveryWizard::finishScan(const net::ApiResult& result, int generation) {
   mergeRun(std::move(rows));
   setPhase(QStringLiteral("done"));
   const QString secs = QStringLiteral("%1초").arg(kScanTimeoutMs / 1000.0, 0, 'f', 1);
-  if (fresh + registered == 0)
+  // 응답 0 + 고른 NIC 이 카메라 대역에 닿지 않으면 망 다름(캔버스 '⚠ 응답 0 · 망 다름')
+  if (fresh + registered == 0) mismatch_ = netMismatch(nics_, nic(), camera_subnets_);
+  if (fresh + registered == 0 && mismatch_)
+    setStatus(QStringLiteral("triangle-fill"), QStringLiteral("evt"), QStringLiteral("응답 0"), QStringLiteral("망 다름"));
+  else if (fresh + registered == 0)
     setStatus(QStringLiteral("circle"), QStringLiteral("tx2"), QStringLiteral("응답 0"), secs);
   else
     setStatus(QStringLiteral("check-circle-fill"), QStringLiteral("okt"), QStringLiteral("완료"),
               QStringLiteral("%1 · 응답 %2 (신규 %3 · 등록됨 %4)").arg(secs).arg(fresh + registered).arg(fresh).arg(registered));
+  refreshNet();
   refreshResults();
 }
 
@@ -1028,6 +1200,8 @@ bool DiscoveryWizard::failSearch(const net::ApiResult& result) {
   range_queue_.clear();
   range_inflight_ = 0;
   search_failed_ = true;
+  mismatch_.reset();
+  refreshNet();
   setPhase(QStringLiteral("idle"), QString());
   const Probe kind = ui::kit::classifyProbe(result);
   if (kind != Probe::ServerPending && kind != Probe::NoPermission && !found_.empty()) {
@@ -1143,7 +1317,7 @@ void DiscoveryWizard::refreshResults() {
     if (stale_) result_state_->setProperty("screenState", QStringLiteral("error"));
   } else {
     // 빈 상태 — 원인 + 다음 행동(캔버스 '0대': [IP 범위로 검색] [직접 입력])
-    const QString where = QStringLiteral("서버 · 기본 경로");
+    const QString where = nicLabel();  // 캔버스 "서버 NODE-A · eth1 10.0.0.0/16"
     auto setAction = [](QPushButton* b, const QString& text, const QString& action) {
       b->setText(text);
       b->setProperty("action", action);
@@ -1159,6 +1333,12 @@ void DiscoveryWizard::refreshResults() {
       empty_sub_->setText(QStringLiteral("응답한 %1대는 모두 이미 등록되어 있습니다").arg(hidden));
       setAction(empty_primary_, QStringLiteral("등록됨 보이기"), QStringLiteral("show_registered"));
       setAction(empty_secondary_, QStringLiteral("IP 범위로 검색"), QStringLiteral("range"));
+    } else if (mismatch_) {
+      // 망 다름(캔버스 '망 다름'): 고른 NIC 에서 대상 대역이 닿지 않는다
+      empty_title_->setText(QStringLiteral("이 대역에서 응답 없음"));
+      empty_sub_->setText(QStringLiteral("대상 %1 · %2 에서 닿지 않음").arg(mismatch_->target, nic()));
+      setAction(empty_primary_, QStringLiteral("IP 범위로 검색"), QStringLiteral("range"));
+      setAction(empty_secondary_, QStringLiteral("직접 입력"), QStringLiteral("manual"));
     } else {
       empty_title_->setText(QStringLiteral("응답한 카메라가 없습니다"));
       empty_sub_->setText(mode_ == Mode::Auto ? QStringLiteral("%1 · %2초").arg(where).arg(kScanTimeoutMs / 1000.0, 0, 'f', 1)
@@ -1255,8 +1435,9 @@ QWidget* DiscoveryWizard::buildProbePage() {
       QStringLiteral("서버가 카메라마다 ONVIF 10단계를 차례로 묻고 결과를 저장합니다. 칸 아래 숫자는 걸린 ms 입니다."),
       QStringLiteral("성공(✓) · 일부 지원(주의) · 실패(✕) · 진행 중(…) · 대기(·) · 해당 없음(—). 1 시각 · 2 장치 · 3 서비스 · 4 미디어 · "
                      "5 인코더 옵션 · 6 PTZ · 7 영상 · 8 이벤트 · 9 IO · 10 녹화(Profile G). 칸에 마우스를 올리면 실패 원인이 "
-                     "보입니다. 카메라 이름을 누르면 아래에 그 카메라의 프로파일이 나옵니다. 단계별 진행 · ms 는 서버가 주면 "
-                     "보입니다. RTSP Basic 만 되는 카메라(basic_only) 표시는 서버 준비 중."),
+                     "보입니다(실패한 단계 아래 숫자는 HTTP 코드). 카메라 이름을 누르면 아래에 그 카메라의 프로파일이 나옵니다. "
+                     "진행 상황은 서버가 실시간으로 보냅니다. RTSP Basic 인증만 되는 카메라는 상태가 ⚠ basic_only 이며, "
+                     "카메라별로 허용해야 녹화합니다(경고 · 감사)."),
       main));
   head->addStretch();
   reprobe_ = ui::kit::ghostButton(QStringLiteral("재조사"), main);
@@ -1293,7 +1474,63 @@ QWidget* DiscoveryWizard::buildProbePage() {
             if (cur.isValid() && cur.row() != current_) setCurrentTarget(cur.row());
           });
   col->addWidget(probe_table_);
+  // 모든 카메라의 조사 요청이 서버 준비 중(404) · 권한 없음(403)이면 화면 상태 카드
+  probe_state_ = new ui::kit::ScreenState(nullptr, main);
+  probe_state_->setObjectName(QStringLiteral("S9-01-state"));
+  probe_state_->setMinimumHeight(kStateCard);
+  probe_state_->showReady();
+  probe_state_->setVisible(false);
+  col->addWidget(probe_state_);
   col->addWidget(buildAuth(main));
+
+  // basic_only — RTSP Basic 인증만 되는 카메라는 카메라별로 허용해야 녹화한다(경고 · 감사, 설계 S9-01 · 569)
+  basic_bar_ = new QWidget(main);
+  basic_bar_->setObjectName(QStringLiteral("S9-01-basic"));
+  basic_bar_->setAttribute(Qt::WA_StyledBackground);
+  basic_bar_->setAccessibleName(QStringLiteral("Basic 인증만 되는 카메라"));
+  {
+    auto* bb = new QHBoxLayout(basic_bar_);
+    bb->setContentsMargins(m::kSpaceLg, m::kSpaceMd + m::kSpace2xs, m::kSpaceLg, m::kSpaceMd + m::kSpace2xs);
+    bb->setSpacing(m::kSpaceMd + m::kSpace2xs);
+    bb->addWidget(iconLabel(basic_bar_, QStringLiteral("triangle-fill"), QStringLiteral("evt"), m::kIconXs));
+    auto* title = new QLabel(QStringLiteral("Basic 인증만 지원"), basic_bar_);
+    title->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
+    setTone(title, QStringLiteral("evt"));
+    bb->addWidget(title);
+    basic_bar_target_ = new QLabel(basic_bar_);
+    basic_bar_target_->setObjectName(QStringLiteral("S9-01-basic-target"));
+    bb->addWidget(basic_bar_target_);
+    basic_bar_host_ = muted({}, basic_bar_);
+    basic_bar_host_->setFont(ui::monoFont(m::kTextSm));
+    bb->addWidget(basic_bar_host_);
+    auto* chip = new QLabel(QStringLiteral("basic_only"), basic_bar_);
+    chip->setProperty("role", QStringLiteral("chip"));
+    chip->setFont(ui::monoFont(m::kTextXs));
+    bb->addWidget(chip);
+    bb->addWidget(new ui::HelpButton(
+        QStringLiteral("basic_only"),
+        QStringLiteral("이 카메라는 RTSP Basic 인증만 됩니다. Basic 은 자격 증명이 평문으로 오가므로 기본으로 막혀 있습니다."),
+        QStringLiteral("허용하면 이 카메라에만 Basic 을 쓰고(allow_basic_auth) 감사 로그에 남습니다. 허용하지 않으면 접속 정보만 "
+                       "등록하고 녹화는 하지 않습니다 — 카메라 펌웨어에서 Digest 를 켜는 것이 먼저입니다."),
+        basic_bar_));
+    bb->addStretch();
+    basic_bar_state_ = new QLabel(basic_bar_);
+    basic_bar_state_->setObjectName(QStringLiteral("S9-01-basic-state"));
+    basic_bar_state_->setFont(ui::uiFont(m::kTextSm));
+    bb->addWidget(basic_bar_state_);
+    basic_bar_allow_ = ui::kit::secondaryButton({}, basic_bar_);
+    basic_bar_allow_->setObjectName(QStringLiteral("S9-01-basic-allow"));
+    ui::kit::setButtonSmall(basic_bar_allow_);
+    connect(basic_bar_allow_, &QPushButton::clicked, this, [this] {
+      const int i = basic_bar_->property("target").toInt();
+      if (i < 0 || i >= static_cast<int>(targets_.size())) return;
+      targets_[i].allow_basic = !targets_[i].allow_basic;
+      refreshProbe();
+    });
+    bb->addWidget(basic_bar_allow_);
+  }
+  basic_bar_->setVisible(false);
+  col->addWidget(basic_bar_);
 
   auto* lhead = new QHBoxLayout;
   lhead->setSpacing(m::kSpaceMd);
@@ -1434,6 +1671,7 @@ QWidget* DiscoveryWizard::buildAuth(QWidget* parent) {
   auto* top = new QHBoxLayout;
   top->setSpacing(m::kSpaceMd + m::kSpace2xs);
   auth_icon_ = iconLabel(auth_, QStringLiteral("x-circle-fill"), QStringLiteral("rect"), m::kIcon - 1);
+  auth_icon_->setObjectName(QStringLiteral("S9-02-icon"));
   top->addWidget(auth_icon_);
   auth_title_ = new QLabel(auth_);
   auth_title_->setObjectName(QStringLiteral("S9-02-title"));
@@ -1506,15 +1744,18 @@ QWidget* DiscoveryWizard::buildAuth(QWidget* parent) {
   connect(auth_retry_, &QPushButton::clicked, this, [this] {
     const int i = auth_->property("target").toInt();
     if (i < 0 || i >= static_cast<int>(targets_.size())) return;
-    if (!auth_fields_->isHidden()) {  // 잠김이면 계정 칸이 없다 — 넣어 둔 계정 그대로 다시 묻는다
+    if (!auth_fields_->isHidden()) {  // 잠김 · 조사 오류면 계정 칸이 없다 — 넣어 둔 계정 그대로 다시 묻는다
       targets_[i].user = auth_user_->text();
       targets_[i].password = auth_password_->text();
+      auth_password_->clear();
     }
-    auth_password_->clear();
+    // 사람이 다시 누른 것 — 401 횟수는 계정이 바뀌면 probeTarget 이 다시 센다, 같은 계정이면 한 번만 더 묻는다
+    targets_[i].auth_failures = std::min(targets_[i].auth_failures, kAuthAutoRetries - 1);
     reprobe(i);
   });
   actions->addWidget(auth_retry_);
   QPushButton* place = ui::kit::ghostButton(QStringLiteral("배치만"), auth_buttons_);
+  auth_place_ = place;
   place->setObjectName(QStringLiteral("S9-02-place"));
   place->setToolTip(QStringLiteral("접속 정보만 등록하고 계정은 나중에 카메라 설정에서 넣습니다"));
   connect(place, &QPushButton::clicked, this, [this] {
@@ -1549,8 +1790,8 @@ QWidget* DiscoveryWizard::buildSide(QWidget* parent) {
   head->addWidget(new ui::HelpButton(
       QStringLiteral("S9-04 권고"),
       QStringLiteral("조사 결과로 녹화 품질에 영향을 주는 설정을 찾아 알려 줍니다. 적용하면 서버가 카메라 설정을 바꿉니다."),
-      QStringLiteral("그대로 두어도 등록과 녹화는 됩니다. [그대로 두기] 는 [되돌리기] 로 되돌립니다. [카메라에 적용] · [NTP 를 서버로] "
-                     "는 서버 준비 중: ONVIF SetVideoEncoderConfiguration · SetNTP 를 부르는 카메라 설정 엔드포인트."),
+      QStringLiteral("카메라 설정 변경은 ONVIF SetVideoEncoderConfiguration · SetNTP 로 하고, 결과는 재조사 해당 단계에서 다시 "
+                     "확인합니다. 그대로 두어도 등록과 녹화는 됩니다. [그대로 두기] 와 [카메라에 적용] 은 [되돌리기] 로 되돌립니다."),
       side));
   head->addStretch();
   col->addLayout(head);
@@ -1587,7 +1828,7 @@ QWidget* DiscoveryWizard::buildSide(QWidget* parent) {
     buttons->setSpacing(m::kSpaceSm);
     gop_apply_ = ui::kit::primaryButton(QStringLiteral("카메라에 적용"), gop_card_);
     gop_apply_->setObjectName(QStringLiteral("S9-04-gop-apply"));
-    markPending(gop_apply_, QStringLiteral("ONVIF SetVideoEncoderConfiguration 엔드포인트"));
+    connect(gop_apply_, &QPushButton::clicked, this, [this] { applyGop(false); });
     gop_keep_ = ui::kit::ghostButton(QStringLiteral("그대로 두기"), gop_card_);
     gop_keep_->setObjectName(QStringLiteral("S9-04-gop-keep"));
     gop_reset_ = ui::kit::ghostButton(QStringLiteral("되돌리기"), gop_card_);
@@ -1608,7 +1849,13 @@ QWidget* DiscoveryWizard::buildSide(QWidget* parent) {
       refreshRecommendations();
     };
     connect(gop_keep_, &QPushButton::clicked, this, [setRec] { setRec(QStringLiteral("kept")); });
-    connect(gop_reset_, &QPushButton::clicked, this, [setRec] { setRec(QStringLiteral("todo")); });
+    // [되돌리기] — 그대로 두기는 권고로만, 적용했으면 카메라 GOP 를 원래 값으로 다시 바꾼다(DCLogic resetGop)
+    connect(gop_reset_, &QPushButton::clicked, this, [this, setRec] {
+      if (recommendation(QStringLiteral("gop")) == QLatin1String("applied"))
+        applyGop(true);
+      else
+        setRec(QStringLiteral("todo"));
+    });
   }
   rec_box->addWidget(gop_card_);
   // 시각 권고 — NTP 를 서버로(캔버스에는 그대로 두기가 없다)
@@ -1621,7 +1868,9 @@ QWidget* DiscoveryWizard::buildSide(QWidget* parent) {
     v->setSpacing(m::kSpaceMd);
     auto* top = new QHBoxLayout;
     top->setSpacing(m::kSpaceSm);
-    top->addWidget(iconLabel(time_card_, QStringLiteral("triangle-fill"), QStringLiteral("evt"), m::kIconXs));
+    time_icon_ = iconLabel(time_card_, QStringLiteral("triangle-fill"), QStringLiteral("evt"), m::kIconXs);
+    time_icon_->setObjectName(QStringLiteral("S9-04-time-icon"));
+    top->addWidget(time_icon_);
     top->addWidget(strong(QStringLiteral("시각"), time_card_, m::kTextSm));
     time_text_ = new QLabel(time_card_);
     time_text_->setObjectName(QStringLiteral("S9-04-time-text"));
@@ -1641,7 +1890,7 @@ QWidget* DiscoveryWizard::buildSide(QWidget* parent) {
         server.isEmpty() ? QStringLiteral("NTP 를 서버로") : QStringLiteral("NTP 를 서버 %1 으로").arg(server), time_card_);
     time_apply_->setObjectName(QStringLiteral("S9-04-time-apply"));
     ui::kit::setButtonSmall(time_apply_);
-    markPending(time_apply_, QStringLiteral("ONVIF SetNTP 엔드포인트"));
+    connect(time_apply_, &QPushButton::clicked, this, &DiscoveryWizard::setNtp);
     auto* buttons = new QHBoxLayout;
     buttons->addWidget(time_apply_);
     buttons->addStretch();
@@ -1689,12 +1938,25 @@ QWidget* DiscoveryWizard::buildSide(QWidget* parent) {
     dlg->setObjectName(QStringLiteral("S9-06-dialog"));
     dlg->setAttribute(Qt::WA_DeleteOnClose);
     dlg->setWindowTitle(QStringLiteral("조사 원본 JSON — ") + cameraName(t.found));
-    auto* v = new QVBoxLayout(dlg);
-    auto* text = new QPlainTextEdit(qs(t.probe.dump(2)), dlg);
-    text->setReadOnly(true);
-    text->setFont(ui::monoFont(m::kTextSm));
-    v->addWidget(text);
-    dlg->resize(m::kDialogLarge, m::kDialogMedium);
+    // 재조사했으면 전 · 후를 나란히(설계 S9-06 '재조사 전후 비교'), 처음 조사면 지금 결과 하나
+    auto* v = new QHBoxLayout(dlg);
+    v->setSpacing(m::kSpaceLg);
+    const auto pane = [dlg, v](const QString& title, const json& probe, const char* id) {
+      auto* col = new QVBoxLayout;
+      col->setSpacing(m::kSpaceSm);
+      col->addWidget(strong(title, dlg, m::kTextSm));
+      auto* text = new QPlainTextEdit(qs(probe.dump(2)), dlg);
+      text->setObjectName(QString::fromLatin1(id));
+      text->setReadOnly(true);
+      text->setFont(ui::monoFont(m::kTextSm));
+      col->addWidget(text, 1);
+      v->addLayout(col, 1);
+    };
+    const bool compare = t.previous_probe.is_object();
+    if (compare) pane(QStringLiteral("재조사 전"), t.previous_probe, "S9-06-before");
+    pane(compare ? QStringLiteral("지금") : QStringLiteral("조사 결과"), t.probe, "S9-06-after");
+    dlg->setProperty("compare", compare);
+    dlg->resize(compare ? m::kDialogLarge * 3 / 2 : m::kDialogLarge, m::kDialogMedium);
     dlg->open();
   });
   auto* raw_row = new QHBoxLayout;
@@ -1702,7 +1964,8 @@ QWidget* DiscoveryWizard::buildSide(QWidget* parent) {
   raw_row->addWidget(raw_);
   raw_row->addWidget(new ui::HelpButton(
       QStringLiteral("S9-06 조사 원본"),
-      QStringLiteral("저장된 조사 결과를 원본 그대로 봅니다. 재조사 전후를 나란히 비교할 수 있습니다."), {}, side));
+      QStringLiteral("저장된 조사 결과를 원본 그대로 봅니다. 재조사 전후를 나란히 비교할 수 있습니다."),
+      QStringLiteral("[재조사] · [다시 조사] 를 한 카메라는 바로 앞 조사 결과와 지금 결과를 나란히 보여 줍니다."), side));
   raw_row->addStretch();
   col->addLayout(raw_row);
   col->addStretch();
@@ -1749,46 +2012,119 @@ QString DiscoveryWizard::targetPassword(const Target& t) const {
   return t.user.isEmpty() ? password_->text() : t.password;
 }
 
-void DiscoveryWizard::probeTarget(int index) {
-  Target& t = targets_[index];
-  t.running = true;
-  t.probe = json();
-  t.place_only = false;
+json DiscoveryWizard::targetAccess(const Target& t) const {
   json body = {{"username", ss(targetUser(t))}, {"password", ss(targetPassword(t))}};
   if (!t.found.onvif_url.isEmpty())
     body["onvif_url"] = ss(t.found.onvif_url);
   else
     body.update({{"host", ss(t.found.host)}, {"port", t.found.port}});
+  return body;
+}
+
+void DiscoveryWizard::probeTarget(int index) {
+  Target& t = targets_[index];
+  // 재조사면 앞 결과를 남겨 둔다(S9-06 전후 비교) — 진행 중이던 것 · 요청 실패는 비교할 것이 아니다
+  if (t.probe.is_object() && t.probe.contains("steps") && !t.running && t.error_kind.isEmpty()) t.previous_probe = t.probe;
+  // 401 횟수는 같은 계정으로 연달아 받은 것만 센다 — 계정을 바꿔 다시 조사하면 처음부터
+  if (t.tried_user != targetUser(t) || t.tried_password != targetPassword(t)) t.auth_failures = 0;
+  t.tried_user = targetUser(t);
+  t.tried_password = targetPassword(t);
+  t.running = true;
+  t.probe = json();
+  t.probe_id.clear();
+  t.error_kind.clear();
+  t.error_text.clear();
+  t.place_only = false;
   refreshProbe();
   QPointer<DiscoveryWizard> self(this);
   const int gen = generation_;
   const QString key = t.found.key;
-  deps_.rest->post(QStringLiteral("/api/v1/discovery/probe"), body, [self, gen, index, key](net::ApiResult r) {
+  const int seq = ++t.probe_seq;
+  deps_.rest->post(QStringLiteral("/api/v1/discovery/probe"), targetAccess(t), [self, gen, index, key, seq](net::ApiResult r) {
     if (!self || gen != self->generation_ || index >= static_cast<int>(self->targets_.size())) return;
     Target& t = self->targets_[index];
-    if (t.found.key != key) return;
-    t.running = false;
-    const Probe p = ui::kit::classifyProbe(r);
-    if (p == Probe::ServerPending || p == Probe::NoPermission)
-      emit self->notice(p == Probe::NoPermission ? ui::kit::permissionTooltip(kPermission)
-                                                 : QStringLiteral("서버 준비 중 — ") + kProbeEndpoint);
-    t.probe = r.ok && r.body.is_object() ? r.body
-                                         : json{{"probe_state", "failed"}, {"steps", json::array()}, {"error", ss(r.error.message)}};
-    if (authFailed(t.probe)) ++t.auth_failures;
-    // 자동 검색 줄은 제조사 · 모델 · 위치를 모를 수 있다 — 조사가 알려 주면 채워 조사 화면 이름("<위치> <모델>")에 쓴다
-    if (r.ok) {
-      const Found pf = fromProbe(t.found.host, t.found.port, t.probe);
-      if (t.found.vendor.isEmpty()) t.found.vendor = pf.vendor;
-      if (t.found.model.isEmpty()) t.found.model = pf.model;
-      if (t.found.location.isEmpty()) t.found.location = pf.location;
+    if (t.found.key != key || t.probe_seq != seq) return;  // 그 사이 다시 조사했다 — 앞 요청의 늦은 응답은 버린다
+    // 진행 작업(202 {probe_id, state:"running", steps}) — 끝날 때까지 단계 진행을 보이며 묻는다(R5.2 진행 스트리밍)
+    const QString id = r.ok ? field(r.body, "probe_id") : QString();
+    if (!id.isEmpty() && probeRunning(r.body)) {
+      t.probe_id = id;
+      t.probe = r.body;
+      self->refreshProbe();
+      self->pollProbe(index, gen, key);
+      return;
     }
-    const auto [rec, live] = autoProfiles(t.probe);
-    t.record = rec;
-    t.live = live;
-    const QString third = autoThird(t.probe, rec, live);
-    t.third = third.isEmpty() ? QStringLiteral("none") : third;
-    self->refreshProbe();
+    self->finishProbe(index, r);
   });
+}
+
+void DiscoveryWizard::pollProbe(int index, int generation, const QString& key) {
+  QPointer<DiscoveryWizard> self(this);
+  QTimer::singleShot(deps_.poll_ms, this, [self, index, generation, key] {
+    if (!self || generation != self->generation_ || index >= static_cast<int>(self->targets_.size())) return;
+    Target& t = self->targets_[index];
+    if (t.found.key != key || t.probe_id.isEmpty()) return;
+    const QString id = t.probe_id;
+    self->deps_.rest->get(QStringLiteral("/api/v1/discovery/probe/") + id,
+                          [self, index, generation, key, id](net::ApiResult r) {
+                            if (!self || generation != self->generation_ ||
+                                index >= static_cast<int>(self->targets_.size()))
+                              return;
+                            Target& t = self->targets_[index];
+                            // 그 사이 다시 조사했으면(새 요청 · 새 작업) 앞 작업의 늦은 응답은 버린다
+                            if (t.found.key != key || !t.running || t.probe_id != id) return;
+                            if (r.ok && probeRunning(r.body)) {
+                              t.probe = r.body;
+                              self->refreshProbe();
+                              self->pollProbe(index, generation, key);
+                              return;
+                            }
+                            self->finishProbe(index, r);
+                          });
+  });
+}
+
+void DiscoveryWizard::finishProbe(int index, const net::ApiResult& r) {
+  Target& t = targets_[index];
+  t.running = false;
+  t.probe_id.clear();
+  const Probe p = ui::kit::classifyProbe(r);
+  if (!r.ok || !r.body.is_object()) {
+    // 조사 요청 자체가 실패 — 원인을 남겨 상태 칸 · 툴팁 · 오류 줄에 보인다(공통 규칙 '오류: 원인 + 다시 시도')
+    t.error_kind = p == Probe::ServerPending  ? QStringLiteral("server_pending")
+                   : p == Probe::NoPermission ? QStringLiteral("no_permission")
+                                              : QStringLiteral("error");
+    const QString why = r.error.message.isEmpty() ? QStringLiteral("서버 오류") : r.error.message;
+    t.error_text = p == Probe::ServerPending  ? QStringLiteral("서버 준비 중 — ") + kProbeEndpoint
+                   : p == Probe::NoPermission ? ui::kit::permissionTooltip(kPermission)
+                   : r.status > 0             ? QStringLiteral("HTTP %1 · %2").arg(r.status).arg(why)
+                                              : why;
+    t.probe = json{{"probe_state", "failed"}, {"steps", json::array()}, {"error", ss(t.error_text)}};
+    refreshProbe();
+    return;
+  }
+  t.probe = r.body;
+  // 자동 검색 줄은 제조사 · 모델 · 위치를 모를 수 있다 — 조사가 알려 주면 채워 조사 화면 이름("<위치> <모델>")에 쓴다
+  const Found pf = fromProbe(t.found.host, t.found.port, t.probe);
+  if (t.found.vendor.isEmpty()) t.found.vendor = pf.vendor;
+  if (t.found.model.isEmpty()) t.found.model = pf.model;
+  if (t.found.location.isEmpty()) t.found.location = pf.location;
+  const auto [rec, live] = autoProfiles(t.probe);
+  t.record = rec;
+  t.live = live;
+  const QString third = autoThird(t.probe, rec, live);
+  t.third = third.isEmpty() ? QStringLiteral("none") : third;
+  if (authFailed(t.probe)) {
+    ++t.auth_failures;
+    // 401 이 한 번이면 한 번 더 묻고(시각 보정 · 일시 오류), 2회째에 멈춰 사람의 입력을 기다린다 — 카메라 계정 잠김 방지
+    if (t.auth_failures < kAuthAutoRetries) {
+      refreshProbe();
+      probeTarget(index);
+      return;
+    }
+  } else {
+    t.auth_failures = 0;
+  }
+  refreshProbe();
 }
 
 void DiscoveryWizard::reprobe(int index) {
@@ -1831,34 +2167,55 @@ void DiscoveryWizard::refreshProbe() {
         auto* c = cell(markText(marks[i]), markToken(marks[i]));
         c->setData(markIcon(marks[i]), kIconRole);
         c->setTextAlignment(Qt::AlignCenter);
+        // 칸 아래: 걸린 ms, 실패한 단계는 HTTP 코드(캔버스 Hikvision 2단계 '401' · '423')
         const QString ms = stepMs(t.probe, i);
-        if (!ms.isEmpty()) c->setData(ms, kSubRole);
+        if (const QString sub = stepSub(t.probe, i); !sub.isEmpty()) c->setData(sub, kSubRole);
         QString tip = QStringLiteral("%1 %2 · %3").arg(i + 1).arg(stepName(i), markWord(marks[i]));
         if (!ms.isEmpty()) tip += QStringLiteral(" · %1ms").arg(ms);
         if (const QString e = stepError(t.probe, i); !e.isEmpty()) tip += QStringLiteral(" · ") + e;
+        if (i == 0 && !t.error_text.isEmpty()) tip += QStringLiteral(" · 조사하지 못함 — ") + t.error_text;
         c->setToolTip(tip);
         c->setAccessibleText(tip);
         row << c;
       }
-      QString status, token, icon;
+      QString status, token, icon, tip;
       const QString state = field(t.probe, "probe_state");
+      const bool progress = std::any_of(marks.begin(), marks.end(), [](StepMark mk) { return mk != StepMark::Waiting; });
       if (!t.registered_id.isEmpty()) {
         status = QStringLiteral("등록됨"), token = QStringLiteral("okt"), icon = QStringLiteral("check-circle-fill");
       } else if (!t.register_error.isEmpty()) {
         status = QStringLiteral("등록 실패"), token = QStringLiteral("rect"), icon = QStringLiteral("x-circle-fill");
+        tip = t.register_error;
+      } else if (t.running && progress) {
+        // 서버가 단계마다 진행을 주면 캔버스 "… 4/10"(진행 중인 단계 번호)
+        status = QStringLiteral("%1/%2").arg(progressStep(t.probe)).arg(kStepCount), token = QStringLiteral("ac"),
+        icon = QStringLiteral("circle-notch");
       } else if (t.running) {
         status = QStringLiteral("조사 중"), token = QStringLiteral("ac"), icon = QStringLiteral("circle-notch");
       } else if (t.place_only) {
         status = QStringLiteral("배치만"), token = QStringLiteral("tx2");
+      } else if (t.error_kind == QLatin1String("server_pending")) {
+        status = QStringLiteral("서버 준비 중"), token = QStringLiteral("tx2"), icon = QStringLiteral("circle"), tip = t.error_text;
+      } else if (t.error_kind == QLatin1String("no_permission")) {
+        status = QStringLiteral("권한 없음"), token = QStringLiteral("tx2"), icon = QStringLiteral("lock-simple"), tip = t.error_text;
+      } else if (t.error_kind == QLatin1String("error")) {
+        status = QStringLiteral("조사 오류"), token = QStringLiteral("rect"), icon = QStringLiteral("x-circle-fill");
+        tip = t.error_text + QStringLiteral(" — [다시 조사] 로 다시 시도");
       } else if (authLocked(t.probe)) {
-        status = QStringLiteral("잠김"), token = QStringLiteral("rect"), icon = QStringLiteral("lock-simple");
+        // 캔버스 '✕ 잠김'(실패 기호) — 자물쇠는 아래 잠김 줄에
+        status = QStringLiteral("잠김"), token = QStringLiteral("rect"), icon = QStringLiteral("x-circle-fill");
+        if (const QString until = lockedUntil(t.probe); !until.isEmpty()) tip = QStringLiteral("풀림 예상 ") + until;
       } else if (authFailed(t.probe)) {
         status = QStringLiteral("인증 실패"), token = QStringLiteral("rect"), icon = QStringLiteral("x-circle-fill");
+        tip = QStringLiteral("401 · %1회 · 재시도 멈춤").arg(t.auth_failures);
       } else if (state == QLatin1String("running") ||
                  std::find(marks.begin(), marks.end(), StepMark::Running) != marks.end()) {
-        // 서버가 단계마다 진행을 주면 캔버스 "… 4/10"
-        status = QStringLiteral("%1/%2").arg(stepsDone(t.probe)).arg(kStepCount), token = QStringLiteral("ac"),
+        status = QStringLiteral("%1/%2").arg(progressStep(t.probe)).arg(kStepCount), token = QStringLiteral("ac"),
         icon = QStringLiteral("circle-notch");
+      } else if (basicOnly(t.probe) && probeOk(t.probe) && !t.allow_basic) {
+        // RTSP Basic 만 되는 카메라 — 카메라별로 허용해야 영상을 받는다(설계 S9-01 · 569)
+        status = QStringLiteral("basic_only"), token = QStringLiteral("evt"), icon = QStringLiteral("triangle-fill");
+        tip = QStringLiteral("RTSP Basic 인증만 됩니다 — 이 카메라에 Basic 을 허용해야 녹화합니다");
       } else if (!reached(t.probe)) {
         status = QStringLiteral("응답 없음"), token = QStringLiteral("rect"), icon = QStringLiteral("x-circle-fill");
       } else if (state == QLatin1String("ok")) {
@@ -1874,7 +2231,8 @@ void DiscoveryWizard::refreshProbe() {
       auto* st = cell(status, token);
       st->setData(icon, kIconRole);
       st->setData(true, kBoldRole);
-      if (!t.register_error.isEmpty()) st->setToolTip(t.register_error);
+      st->setToolTip(tip);
+      st->setAccessibleText(tip.isEmpty() ? status : status + QStringLiteral(" · ") + tip);
       row << st;
       probe_rows_->appendRow(row);
     }
@@ -1882,43 +2240,73 @@ void DiscoveryWizard::refreshProbe() {
   }
   fitTableHeight(probe_table_, probe_rows_->rowCount(), kProbeRow);
 
-  // 인증 실패 · 잠김 줄 — 고른 카메라가 실패했으면 그것, 아니면 처음 실패한 것
+  // 인증 실패 · 잠김 · 조사 오류 줄 — 고른 카메라가 실패했으면 그것, 아니면 처음 실패한 것
+  const auto needsBar = [](const Target& t) {
+    return !t.running && !t.place_only && t.registered_id.isEmpty() &&
+           (authFailed(t.probe) || authLocked(t.probe) || !t.error_kind.isEmpty());
+  };
   int auth = -1;
   for (int i = 0; i < static_cast<int>(targets_.size()); ++i) {
-    const Target& t = targets_[i];
-    if (t.running || t.place_only || !t.registered_id.isEmpty() || !(authFailed(t.probe) || authLocked(t.probe))) continue;
+    if (!needsBar(targets_[i])) continue;
     if (auth < 0 || i == current_) auth = i;
   }
+  // 모든 카메라의 조사 요청이 서버 준비 중 · 권한 없음이면 화면 상태 카드(공통 규칙 '서버 준비 중' · '권한 없음')
+  const auto all_kind = [this](const char* kind) {
+    return !targets_.empty() && std::all_of(targets_.begin(), targets_.end(), [kind](const Target& t) {
+      return !t.running && t.error_kind == QLatin1String(kind);
+    });
+  };
+  const bool pending_all = all_kind("server_pending"), denied_all = all_kind("no_permission");
+  if (pending_all)
+    probe_state_->showServerPending({kProbeEndpoint});
+  else if (denied_all)
+    probe_state_->showNoPermission(kPermission);
+  else
+    probe_state_->showReady();
+  probe_state_->setVisible(pending_all || denied_all);
+  if (pending_all || denied_all) auth = -1;  // 카드가 알린다 — 줄은 겹쳐 띄우지 않는다
   auth_->setVisible(auth >= 0);
   auth_->setProperty("target", auth);
   if (auth >= 0) {
     const Target& t = targets_[auth];
-    const bool locked = authLocked(t.probe);
-    auth_->setProperty("authState", locked ? QStringLiteral("locked") : QStringLiteral("failed"));
-    setIconOf(auth_icon_, locked ? QStringLiteral("lock-simple") : QStringLiteral("x-circle-fill"), QStringLiteral("rect"),
-              m::kIcon - 1);
-    auth_title_->setText(locked ? QStringLiteral("카메라 잠김") : QStringLiteral("인증 실패"));
+    const bool locked = t.error_kind.isEmpty() && authLocked(t.probe);
+    const bool failed = t.error_kind.isEmpty() && !locked;
+    const QString kind = locked ? QStringLiteral("locked") : failed ? QStringLiteral("failed") : t.error_kind;
+    auth_->setProperty("authState", kind);
+    setIconOf(auth_icon_,
+              locked                                     ? QStringLiteral("lock-simple")
+              : t.error_kind == QLatin1String("server_pending") ? QStringLiteral("circle")
+                                                                 : QStringLiteral("x-circle-fill"),
+              QStringLiteral("rect"), m::kIcon - 1);
+    auth_title_->setText(locked                                            ? QStringLiteral("카메라 잠김")
+                         : failed                                          ? QStringLiteral("인증 실패")
+                         : t.error_kind == QLatin1String("server_pending") ? QStringLiteral("서버 준비 중")
+                         : t.error_kind == QLatin1String("no_permission")  ? QStringLiteral("권한 없음")
+                                                                           : QStringLiteral("조사하지 못했습니다"));
     auth_target_->setText(targetName(t));
     auth_host_->setText(t.found.host);
-    // 잠김은 계정 칸이 없다 — 버튼을 첫 줄 끝으로 올려 캔버스처럼 한 줄로
-    QHBoxLayout* want = locked ? auth_top_ : auth_row_;
+    // 계정 칸은 인증 실패에만 — 그 밖은 버튼을 첫 줄 끝으로 올려 캔버스처럼 한 줄로
+    QHBoxLayout* want = failed ? auth_row_ : auth_top_;
     if (want->indexOf(auth_buttons_) < 0) {
-      (locked ? auth_row_ : auth_top_)->removeWidget(auth_buttons_);
+      (failed ? auth_top_ : auth_row_)->removeWidget(auth_buttons_);
       want->addWidget(auth_buttons_);
     }
     const QString until = lockedUntil(t.probe);
-    auth_chip_->setText(locked ? (until.isEmpty() ? QStringLiteral("풀림 시각 모름") : QStringLiteral("풀림 예상 ") + until)
-                               : QStringLiteral("401 · %1회 · 재시도 멈춤").arg(std::max(1, t.auth_failures)));
-    auth_help_fail_->setVisible(!locked);
+    auth_chip_->setText(locked   ? (until.isEmpty() ? QStringLiteral("풀림 시각 모름") : QStringLiteral("풀림 예상 ") + until)
+                        : failed ? QStringLiteral("401 · %1회 · 재시도 멈춤").arg(std::max(1, t.auth_failures))
+                                 : t.error_text);
+    auth_help_fail_->setVisible(failed);
     auth_help_lock_->setVisible(locked);
-    auth_fields_->setVisible(!locked);
+    auth_fields_->setVisible(failed);
     auth_retry_->setText(locked ? QStringLiteral("지금 다시 조사") : QStringLiteral("다시 조사"));
     auth_retry_->setEnabled(allowed(kPermission));
+    auth_retry_->setToolTip(allowed(kPermission) ? QString() : ui::kit::permissionTooltip(kPermission));
     if (auth_user_->text().isEmpty()) auth_user_->setText(targetUser(t));
   }
+  refreshBasicBar();
 
   // 머리 요약 — "4대 중 2대 완료 · 1대 진행 중 · 1대 인증 실패"
-  int done = 0, running = 0, auth_fail = 0, locked = 0, failed = 0, place = 0, auth_place = 0;
+  int done = 0, running = 0, auth_fail = 0, locked = 0, failed = 0, place = 0, auth_place = 0, basic_place = 0;
   for (const Target& t : targets_) {
     const bool pending = t.registered_id.isEmpty();
     if (t.running) {  // 조사 중인 카메라는 끝나기를 기다린다(그 전에 넘어가면 배치만 — [다음] 툴팁)
@@ -1934,9 +2322,11 @@ void DiscoveryWizard::refreshProbe() {
       ++auth_fail;
     else
       ++failed;
-    if ((!ok || t.place_only) && pending) {
+    const bool basic_block = ok && basicOnly(t.probe) && !t.allow_basic;
+    if ((!ok || t.place_only || basic_block) && pending) {
       ++place;
       if (authFailed(t.probe) || authLocked(t.probe)) ++auth_place;
+      if (basic_block && !t.place_only) ++basic_place;
     }
   }
   QStringList parts;
@@ -1950,9 +2340,10 @@ void DiscoveryWizard::refreshProbe() {
                                      : (trouble ? QStringLiteral("%1대 중 ").arg(targets_.size()) : QString()) +
                                            parts.join(QStringLiteral(" · ")));
   summary_->setProperty("running", running);
-  probe_note_->setText(place == 0         ? QString()
-                       : auth_place == place ? QStringLiteral("인증 안 된 %1대는 배치만 진행").arg(place)
-                                             : QStringLiteral("조사가 안 된 %1대는 배치만 진행").arg(place));
+  probe_note_->setText(place == 0              ? QString()
+                       : auth_place == place  ? QStringLiteral("인증 안 된 %1대는 배치만 진행").arg(place)
+                       : basic_place == place ? QStringLiteral("Basic 을 허용하지 않은 %1대는 배치만 진행").arg(place)
+                                              : QStringLiteral("조사가 안 된 %1대는 배치만 진행").arg(place));
   const bool pending = std::any_of(targets_.begin(), targets_.end(), [](const Target& t) { return t.registered_id.isEmpty(); });
   const bool any_done = std::any_of(targets_.begin(), targets_.end(), [](const Target& t) { return !t.running; });
   const bool manage = allowed(kManage);
@@ -1965,6 +2356,34 @@ void DiscoveryWizard::refreshProbe() {
   reprobe_->setEnabled(allowed(kPermission) && current_ >= 0 && current_ < static_cast<int>(targets_.size()) &&
                        targets_[current_].registered_id.isEmpty() && !registering_);
   refreshTargetDetail();
+}
+
+void DiscoveryWizard::refreshBasicBar() {
+  // 고른 카메라가 basic_only 면 그것, 아니면 아직 허용하지 않은 첫 카메라(없으면 허용한 첫 카메라)
+  int at = -1;
+  for (int i = 0; i < static_cast<int>(targets_.size()); ++i) {
+    const Target& t = targets_[i];
+    if (t.running || !t.registered_id.isEmpty() || t.place_only || !basicOnly(t.probe) || !probeOk(t.probe)) continue;
+    if (i == current_) {
+      at = i;
+      break;
+    }
+    if (at < 0 || (targets_[at].allow_basic && !t.allow_basic)) at = i;
+  }
+  basic_bar_->setVisible(at >= 0);
+  basic_bar_->setProperty("target", at);
+  if (at < 0) return;
+  const Target& t = targets_[at];
+  basic_bar_->setProperty("allowed", t.allow_basic);
+  basic_bar_target_->setText(targetName(t));
+  basic_bar_host_->setText(t.found.host);
+  basic_bar_state_->setText(t.allow_basic ? QStringLiteral("허용 · 평문 자격 증명 · 감사 기록")
+                                          : QStringLiteral("허용하지 않으면 배치만"));
+  basic_bar_state_->setFont(ui::uiFont(m::kTextSm, t.allow_basic ? QFont::DemiBold : QFont::Normal));
+  setTone(basic_bar_state_, t.allow_basic ? QStringLiteral("evt") : QStringLiteral("tx3"));
+  basic_bar_allow_->setText(t.allow_basic ? QStringLiteral("허용 취소") : QStringLiteral("이 카메라 Basic 허용"));
+  basic_bar_allow_->setEnabled(allowed(kManage) && !registering_);
+  basic_bar_allow_->setToolTip(allowed(kManage) ? QString() : ui::kit::permissionTooltip(kManage));
 }
 
 void DiscoveryWizard::refreshTargetDetail() {
@@ -1990,6 +2409,7 @@ void DiscoveryWizard::refreshTargetDetail() {
   for (const Profile& p : list) {
     const QString dim = p.usable ? QString() : QStringLiteral("tx4");
     auto* tok = monoCell(p.token, dim);
+    tok->setToolTip(p.token);
     tok->setData(p.usable, Qt::UserRole);
     tok->setData(p.token, Qt::UserRole + 1);
     const bool in_use = p.usable && t && (p.token == t->record || p.token == t->live || p.token == t->third);
@@ -2001,7 +2421,7 @@ void DiscoveryWizard::refreshTargetDetail() {
                               cell(p.codec, dim),
                               monoCell(resolution(p), dim),
                               monoCell(QString::number(p.fps, 'g', 3), dim),
-                              monoCell(p.kbps > 0 ? QStringLiteral("%L1 kbps").arg(p.kbps) : QStringLiteral("—"), dim),
+                              monoCell(bitrateText(p), dim),  // 캔버스 "6,144 kbps VBR"
                               gop};
     if (p.usable) {
       const QString roles[] = {QStringLiteral(" 녹화"), QStringLiteral(" 라이브"), QStringLiteral(" 3단계")};
@@ -2057,13 +2477,21 @@ void DiscoveryWizard::refreshTargetDetail() {
 
   refreshRecommendations();
 
+  raw_->setEnabled(t && t->probe.is_object());
+  // 기능 요약 — 값이 바뀔 때만 다시 만든다(조사 진행 폴링마다 다시 만들면 깜박이고, 새 위젯은 다음 이벤트에야 보인다)
+  const auto feats = t ? features(t->probe) : std::vector<std::pair<QString, QString>>{};
+  QStringList sig{t && t->running ? QStringLiteral("running") : QStringLiteral("idle")};
+  for (const auto& [k, v] : feats) sig << k + QLatin1Char('=') + v;
+  const QString signature = sig.join(QLatin1Char('\n'));
+  if (features_->property("signature").toString() == signature && features_->layout()->count() > 0) return;
+  features_->setProperty("signature", signature);
   auto* grid = static_cast<QGridLayout*>(features_->layout());
   while (QLayoutItem* item = grid->takeAt(0)) {
     delete item->widget();
     delete item;
   }
   int r = 0;
-  for (const auto& [k, v] : t ? features(t->probe) : std::vector<std::pair<QString, QString>>{}) {
+  for (const auto& [k, v] : feats) {
     auto* key = muted(k, features_);
     key->setFont(ui::uiFont(m::kTextSm));
     grid->addWidget(key, r, 0);
@@ -2072,11 +2500,15 @@ void DiscoveryWizard::refreshTargetDetail() {
     vb->setContentsMargins(0, 0, 0, 0);
     vb->setSpacing(m::kSpaceXs);
     const bool ok = v.startsWith(QStringLiteral("✓"));
+    const bool wait = v.startsWith(QStringLiteral("… "));  // 그 단계가 아직 조사 중(캔버스 '… 조사 중' tx3)
     if (ok) vb->addWidget(iconLabel(value_box, QStringLiteral("check-circle-fill"), QStringLiteral("okt"), m::kIconXs));
-    auto* value = new QLabel(stripMark(v), value_box);
+    auto* value = new QLabel(wait ? v.mid(2) : stripMark(v), value_box);
+    value->setObjectName(QStringLiteral("S9-05-value"));
+    value->setProperty("feature", k);
     value->setFont(ui::uiFont(m::kTextSm));
     value->setWordWrap(true);
     if (ok) setTone(value, QStringLiteral("okt"));
+    if (wait) setTone(value, QStringLiteral("tx3"));
     vb->addWidget(value, 1);
     grid->addWidget(value_box, r++, 1);
   }
@@ -2085,7 +2517,6 @@ void DiscoveryWizard::refreshTargetDetail() {
     none->setFont(ui::uiFont(m::kTextSm));
     grid->addWidget(none, 0, 0, 1, 2);
   }
-  raw_->setEnabled(t && t->probe.is_object());
 }
 
 void DiscoveryWizard::refreshRecommendations() {
@@ -2097,19 +2528,56 @@ void DiscoveryWizard::refreshRecommendations() {
   const QString gop = rec ? gopAdvice(*rec) : QString();
   const QString time = t && !t->running ? timeAdvice(t->probe) : QString();
   const QString state = recommendation(QStringLiteral("gop"));
+  const QString key = t ? t->found.key : QString();
+  const bool busy_gop = t && rec_busy_ == key + QStringLiteral("/gop");
+  const bool busy_time = t && rec_busy_ == key + QStringLiteral("/time");
+  const bool manage = allowed(kManage);
   gop_card_->setProperty("recState", state);
   ui::kit::repolish(gop_card_);
-  const bool kept = state == QLatin1String("kept");
-  setIconOf(gop_icon_, kept ? QStringLiteral("circle") : QStringLiteral("triangle-fill"),
-            kept ? QStringLiteral("tx3") : QStringLiteral("evt"), m::kIconXs);
-  gop_text_->setText(kept && rec ? gopText(*rec) + QStringLiteral(" 그대로") : gop);
-  gop_apply_->setVisible(!kept);
-  gop_keep_->setVisible(!kept);
-  gop_reset_->setVisible(kept);
-  gop_card_->setVisible(!gop.isEmpty());
-  time_text_->setText(time.isEmpty() ? QString() : time + QStringLiteral(" · ") + ntpState(t->probe));
-  time_card_->setVisible(!time.isEmpty());
-  no_rec_->setVisible(gop.isEmpty() && time.isEmpty());
+  // DCLogic gopT: todo ⚠ "60 (3초) → 20 (1초)" · applied ✓ "20 (1초) 적용됨"(초록) · kept ○ "60 (3초) 그대로"
+  const bool kept = state == QLatin1String("kept"), applied = state == QLatin1String("applied");
+  setIconOf(gop_icon_,
+            applied ? QStringLiteral("check-circle-fill") : kept ? QStringLiteral("circle") : QStringLiteral("triangle-fill"),
+            applied ? QStringLiteral("okt") : kept ? QStringLiteral("tx3") : QStringLiteral("evt"), m::kIconXs);
+  gop_text_->setText(applied && rec ? gopShort(*rec) + QStringLiteral(" 적용됨")
+                     : kept && rec  ? gopShort(*rec) + QStringLiteral(" 그대로")
+                                    : gop);
+  setTone(gop_text_, applied ? QStringLiteral("okt") : QStringLiteral("tx"));
+  gop_apply_->setVisible(!kept && !applied);
+  gop_keep_->setVisible(!kept && !applied);
+  gop_reset_->setVisible(kept || applied);
+  gop_apply_->setText(busy_gop && !applied ? QStringLiteral("적용 중…") : QStringLiteral("카메라에 적용"));
+  gop_reset_->setText(busy_gop && applied ? QStringLiteral("되돌리는 중…") : QStringLiteral("되돌리기"));
+  for (QPushButton* b : {gop_apply_, gop_reset_}) {
+    if (b->property("screenState").toString() == QLatin1String("server_pending")) continue;  // 서버에 없음 — 그대로 둔다
+    b->setEnabled(manage && !busy_gop);
+    b->setToolTip(manage ? QString() : ui::kit::permissionTooltip(kManage));
+  }
+  gop_keep_->setEnabled(!busy_gop);
+  const bool show_gop = !gop.isEmpty() || kept || applied;
+  gop_card_->setVisible(show_gop);
+
+  // DCLogic ntpT: todo ⚠ "+2.4초 · NTP 없음" · set ✓ "NTP 10.0.0.10 · 오차 0.1초"(초록, 버튼 없음)
+  const QString time_state = recommendation(QStringLiteral("time"));
+  const bool set = time_state == QLatin1String("set");
+  time_card_->setProperty("recState", set ? QStringLiteral("set") : QStringLiteral("todo"));
+  ui::kit::repolish(time_card_);
+  setIconOf(time_icon_, set ? QStringLiteral("check-circle-fill") : QStringLiteral("triangle-fill"),
+            set ? QStringLiteral("okt") : QStringLiteral("evt"), m::kIconXs);
+  time_text_->setText(set ? ntp_text_.value(key) : time.isEmpty() ? QString() : time + QStringLiteral(" · ") + ntpState(t->probe));
+  setTone(time_text_, set ? QStringLiteral("okt") : QStringLiteral("tx"));
+  time_apply_->setVisible(!set);
+  const QString ntp = ntpServerAddress();
+  time_apply_->setText(busy_time       ? QStringLiteral("맞추는 중…")
+                       : ntp.isEmpty() ? QStringLiteral("NTP 를 서버로")
+                                       : QStringLiteral("NTP 를 서버 %1 으로").arg(ntp));
+  if (time_apply_->property("screenState").toString() != QLatin1String("server_pending")) {
+    time_apply_->setEnabled(manage && !busy_time);
+    time_apply_->setToolTip(manage ? QString() : ui::kit::permissionTooltip(kManage));
+  }
+  const bool show_time = !time.isEmpty() || set;
+  time_card_->setVisible(show_time);
+  no_rec_->setVisible(!show_gop && !show_time);
   no_rec_->setText(!t || t->running || t->probe.is_null()       ? QStringLiteral("조사 전")
                    : authFailed(t->probe) || authLocked(t->probe) ? QStringLiteral("인증 뒤 표시")
                                                                   : QStringLiteral("권고 없음"));
@@ -2118,6 +2586,108 @@ void DiscoveryWizard::refreshRecommendations() {
 QString DiscoveryWizard::recommendation(const QString& kind) const {
   if (current_ < 0 || current_ >= static_cast<int>(targets_.size())) return QStringLiteral("todo");
   return rec_state_.value(targets_[current_].found.key + QLatin1Char('/') + kind, QStringLiteral("todo"));
+}
+
+QString DiscoveryWizard::ntpServerAddress() const {
+  const Target* t = current_ >= 0 && current_ < static_cast<int>(targets_.size()) ? &targets_[current_] : nullptr;
+  // 카메라 망 쪽 서버 주소(캔버스 "NTP 를 서버 10.0.0.10 으로") — 카메라 주소를 품는 NIC, 없으면 고른 NIC
+  for (const Nic& n : nics_)
+    if (t && !n.address.isEmpty() && cidrContains(n.cidr, t->found.host)) return n.address;
+  for (const Nic& n : nics_)
+    if (n.name == nic() && !n.address.isEmpty()) return n.address;
+  return deps_.rest ? deps_.rest->baseUrl().host() : QString();
+}
+
+void DiscoveryWizard::applyGop(bool undo) {
+  if (current_ < 0 || current_ >= static_cast<int>(targets_.size()) || !rec_busy_.isEmpty() || !allowed(kManage)) return;
+  Target& t = targets_[current_];
+  const QString key = t.found.key;
+  const Profile* rec = nullptr;
+  const auto list = profiles(t.probe);
+  for (const Profile& p : list)
+    if (p.token == t.record) rec = &p;
+  if (!rec || rec->fps <= 0) return;
+  // 적용 = fps × 1초(PRD R5 권고 GOP 1~2초), 되돌리기 = 적용 전 값
+  const int gov = undo ? gop_original_.value(key, rec->gov) : static_cast<int>(std::lround(rec->fps));
+  if (!undo) gop_original_.insert(key, rec->gov);
+  json body = targetAccess(t);
+  body["profile"] = ss(rec->token);
+  body["gov"] = gov;
+  rec_busy_ = key + QStringLiteral("/gop");
+  refreshRecommendations();
+  QPointer<DiscoveryWizard> self(this);
+  const int gen = generation_;
+  const QString token = rec->token;
+  deps_.rest->post(QStringLiteral("/api/v1/discovery/encoder"), body, [self, gen, key, token, gov, undo](net::ApiResult r) {
+    if (!self || gen != self->generation_) return;
+    self->rec_busy_.clear();
+    auto t = std::find_if(self->targets_.begin(), self->targets_.end(), [&](const Target& x) { return x.found.key == key; });
+    if (t == self->targets_.end()) return;
+    if (!r.ok) {
+      const Probe p = ui::kit::classifyProbe(r);
+      if (p == Probe::ServerPending) {
+        markPending(self->gop_apply_, kEncoderEndpoint);  // 서버에 없음 — 버튼에 드러내고 알림
+        emit self->notice(QStringLiteral("서버 준비 중 — ") + kEncoderEndpoint);
+      } else {
+        emit self->notice(QStringLiteral("GOP 를 바꾸지 못했습니다 — ") +
+                          (p == Probe::NoPermission ? ui::kit::permissionTooltip(kManage)
+                                                    : (r.error.message.isEmpty() ? QStringLiteral("서버 오류") : r.error.message)));
+      }
+      if (!undo) self->gop_original_.remove(key);
+      self->refreshRecommendations();
+      return;
+    }
+    // 카메라가 받아들인 값(서버가 돌려주면 그것) — 표 · 권고 글이 따라간다
+    const int now = r.body.is_object() && r.body.contains("gov") && r.body["gov"].is_number() ? r.body["gov"].get<int>() : gov;
+    setProfileGov(t->probe, token, now);
+    if (undo) {
+      self->rec_state_.remove(key + QStringLiteral("/gop"));
+      self->gop_original_.remove(key);
+    } else {
+      self->rec_state_.insert(key + QStringLiteral("/gop"), QStringLiteral("applied"));
+    }
+    emit self->notice(undo ? QStringLiteral("GOP 를 되돌렸습니다") : QStringLiteral("카메라 GOP 를 바꿨습니다 — 재조사 때 다시 확인합니다"));
+    self->refreshTargetDetail();
+  });
+}
+
+void DiscoveryWizard::setNtp() {
+  if (current_ < 0 || current_ >= static_cast<int>(targets_.size()) || !rec_busy_.isEmpty() || !allowed(kManage)) return;
+  Target& t = targets_[current_];
+  const QString key = t.found.key;
+  const QString server = ntpServerAddress();
+  if (server.isEmpty()) return;
+  json body = targetAccess(t);
+  body["ntp_server"] = ss(server);
+  rec_busy_ = key + QStringLiteral("/time");
+  refreshRecommendations();
+  QPointer<DiscoveryWizard> self(this);
+  const int gen = generation_;
+  deps_.rest->post(QStringLiteral("/api/v1/discovery/ntp"), body, [self, gen, key, server](net::ApiResult r) {
+    if (!self || gen != self->generation_) return;
+    self->rec_busy_.clear();
+    if (!r.ok) {
+      const Probe p = ui::kit::classifyProbe(r);
+      if (p == Probe::ServerPending) {
+        markPending(self->time_apply_, kNtpEndpoint);
+        emit self->notice(QStringLiteral("서버 준비 중 — ") + kNtpEndpoint);
+      } else {
+        emit self->notice(QStringLiteral("NTP 를 맞추지 못했습니다 — ") +
+                          (p == Probe::NoPermission ? ui::kit::permissionTooltip(kManage)
+                                                    : (r.error.message.isEmpty() ? QStringLiteral("서버 오류") : r.error.message)));
+      }
+      self->refreshRecommendations();
+      return;
+    }
+    // "NTP 10.0.0.10 · 오차 0.1초" — 서버가 맞춘 뒤 다시 잰 오차(offset_ms)를 주면 함께
+    QString text = QStringLiteral("NTP ") + (field(r.body, "ntp_server").isEmpty() ? server : field(r.body, "ntp_server"));
+    if (r.body.is_object() && r.body.contains("offset_ms") && r.body["offset_ms"].is_number())
+      text += QStringLiteral(" · 오차 %1초").arg(std::abs(r.body["offset_ms"].get<double>()) / 1000.0, 0, 'f', 1);
+    self->ntp_text_.insert(key, text);
+    self->rec_state_.insert(key + QStringLiteral("/time"), QStringLiteral("set"));
+    emit self->notice(QStringLiteral("카메라 시각을 서버 NTP 로 맞췄습니다"));
+    self->refreshRecommendations();
+  });
 }
 
 void DiscoveryWizard::pickProfile(const QString& token, bool record) {
@@ -2173,8 +2743,9 @@ void DiscoveryWizard::registerNext(int generation) {
     return;
   }
   Found f = it->found;
-  // 배치만 · 조사 중 · 조사 실패면 조사 결과를 싣지 않는다 — 접속 정보만 두고 카메라 설정에서 다시 조사한다
-  const bool place = it->place_only || it->running || !probeOk(it->probe);
+  // 배치만 · 조사 중 · 조사 실패 · Basic 을 허용하지 않은 basic_only 면 조사 결과를 싣지 않는다 — 접속 정보만 두고
+  // 카메라 설정에서 다시 조사한다
+  const bool place = it->place_only || it->running || !probeOk(it->probe) || (basicOnly(it->probe) && !it->allow_basic);
   f.probe = place ? json() : it->probe;
   const json body = cameraBody(f, targetUser(*it), targetPassword(*it), it->record, it->live, it->third, it->allow_basic);
   const QString key = it->found.key;
@@ -2206,6 +2777,7 @@ void DiscoveryWizard::setStep(Step step) {
   help_s8_->setVisible(step == Step::Search);
   help_s9_->setVisible(step == Step::Probe);
   refreshStepBar();
+  refreshNet();
   if (step == Step::Search) summary_->clear();
   if (step == Step::Probe) refreshProbe();
 }
@@ -2226,6 +2798,11 @@ void DiscoveryWizard::reset() {
   run_keys_.clear();
   empty_dismissed_ = false;
   stale_ = false;
+  mismatch_.reset();
+  gop_original_.clear();
+  ntp_text_.clear();
+  rec_busy_.clear();
+  if (!nics_loaded_) loadNics();
   password_->clear();
   auth_user_->clear();
   auth_password_->clear();

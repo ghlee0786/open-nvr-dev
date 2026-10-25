@@ -3,6 +3,7 @@
 // 상태 기호(✓ ⚠ ✕)는 글리프가 아니라 아이콘(ui/icons.h)으로 그리고, 색은 토큰 이름으로 들고 있다가 그릴 때 읽는다
 // (테마가 바뀌어도 다시 채울 필요가 없다).
 #include <QAbstractButton>
+#include <QCheckBox>
 #include <QStyledItemDelegate>
 #include <QWidget>
 
@@ -44,6 +45,29 @@ class Switch : public QAbstractButton {
  public:
   explicit Switch(QWidget* parent = nullptr);
   QSize sizeHint() const override;
+
+ protected:
+  void paintEvent(QPaintEvent* event) override;
+};
+
+// 체크 상자 — 표 행 체크(CellDelegate)와 같은 모양: 끔 ln3 테두리 · bg 바탕 / 켬 ac 채움 · inv 체크(캔버스 input checkbox)
+class CheckBox : public QCheckBox {
+  Q_OBJECT
+ public:
+  explicit CheckBox(const QString& text = {}, QWidget* parent = nullptr);
+  QSize sizeHint() const override;
+  QSize minimumSizeHint() const override { return sizeHint(); }
+
+ protected:
+  void paintEvent(QPaintEvent* event) override;
+  bool hitButton(const QPoint& pos) const override { return rect().contains(pos); }
+};
+
+// 빈 결과 아이콘(32) — 돋보기 안 '−'(캔버스 magnifying-glass-minus), tx4 선 1.6
+class EmptySearchIcon : public QWidget {
+  Q_OBJECT
+ public:
+  explicit EmptySearchIcon(QWidget* parent = nullptr);
 
  protected:
   void paintEvent(QPaintEvent* event) override;

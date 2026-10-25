@@ -117,6 +117,62 @@ void Switch::paintEvent(QPaintEvent*) {
   }
 }
 
+// ---- CheckBox ----
+
+CheckBox::CheckBox(const QString& text, QWidget* parent) : QCheckBox(text, parent) {
+  setCursor(Qt::PointingHandCursor);
+  connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, this, qOverload<>(&QWidget::update));
+}
+
+QSize CheckBox::sizeHint() const {
+  const int text_w = text().isEmpty() ? 0 : m::kSpaceSm + fontMetrics().horizontalAdvance(text());
+  return {kBox + text_w + 2, std::max(kBox + 2, fontMetrics().height())};
+}
+
+void CheckBox::paintEvent(QPaintEvent*) {
+  QPainter p(this);
+  p.setRenderHint(QPainter::Antialiasing);
+  if (!isEnabled()) p.setOpacity(ui::kDisabledOpacity);
+  const bool on = isChecked();
+  const QRectF box(1.5, (height() - kBox) / 2.0 + 0.5, kBox - 1, kBox - 1);
+  p.setPen(QPen(tok(on ? QStringLiteral("ac") : QStringLiteral("ln3")), 1));
+  p.setBrush(tok(on ? QStringLiteral("ac") : QStringLiteral("bg")));
+  p.drawRoundedRect(box, m::kRadiusXs, m::kRadiusXs);
+  if (on) drawCheck(&p, box, tok(QStringLiteral("inv")), m::kFocusRing - 0.5);
+  if (hasFocus()) {  // 포커스 링(ac 2px) — Switch 와 같다
+    p.setPen(QPen(tok(QStringLiteral("ac")), m::kFocusRing));
+    p.setBrush(Qt::NoBrush);
+    p.drawRoundedRect(box.adjusted(-1, -1, 1, 1), m::kRadiusXs + 1, m::kRadiusXs + 1);
+  }
+  if (!text().isEmpty()) {
+    p.setFont(font());
+    p.setPen(tok(QStringLiteral("tx2")));
+    p.drawText(QRectF(kBox + 2 + m::kSpaceSm, 0, width() - kBox - 2 - m::kSpaceSm, height()), Qt::AlignLeft | Qt::AlignVCenter,
+               text());
+  }
+}
+
+// ---- EmptySearchIcon ----
+
+EmptySearchIcon::EmptySearchIcon(QWidget* parent) : QWidget(parent) {
+  setFixedSize(m::kIconLg + m::kSpaceMd, m::kIconLg + m::kSpaceMd);  // 32
+  setAccessibleName(QStringLiteral("응답 없음"));
+  connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, this, qOverload<>(&QWidget::update));
+}
+
+void EmptySearchIcon::paintEvent(QPaintEvent*) {
+  // 캔버스 svg(24 상자): circle(11, 11, r7) · path M20 20 l-4-4 · M8 11 h6, stroke 1.6
+  QPainter p(this);
+  p.setRenderHint(QPainter::Antialiasing);
+  const qreal s = width() / 24.0;
+  p.scale(s, s);
+  p.setPen(QPen(tok(QStringLiteral("tx4")), 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+  p.setBrush(Qt::NoBrush);
+  p.drawEllipse(QPointF(11, 11), 7, 7);
+  p.drawLine(QPointF(20, 20), QPointF(16, 16));
+  p.drawLine(QPointF(8, 11), QPointF(14, 11));
+}
+
 // ---- ProgressStrip ----
 
 ProgressStrip::ProgressStrip(QWidget* parent) : QWidget(parent) {
