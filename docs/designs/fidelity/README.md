@@ -2,7 +2,7 @@
 
 클라이언트 화면을 와이어프레임 캔버스(`docs/designs/wireframes/*.dc.html` · `canvas.json`) · [설계 문서](../2026-10-23-nvr-클라이언트-와이어프레임-및-스토리보드.md) ·
 [디자인 시스템](../2026-10-24-nvr-디자인-시스템.md)과 **눈으로 대조한** 기록이다. 화면 폴더마다 한 문서(`<화면폴더>.md`, 공용 부품은
-[`common.md`](common.md))와 전후 비교 이미지(`img/<화면폴더>/`)를 둔다.
+[`shared.md`](shared.md))와 전후 비교 이미지(`img/<화면폴더>/`)를 둔다.
 
 ## 1. 헤디드 실행 · 비교 이미지 만들기
 
@@ -115,7 +115,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e-compare.ps1 -Boa
   `themeSegment`(`themeDark` · `themeLight`) · `userMenuButton`, 아랫줄 `appMenuRow` · `menuBar_<메뉴 이름>` · `workspaceSegment`(`ws_live` ·
   `ws_playback` · `ws_events` · `ws_settings`), 리소스 팝업 `resourcePopup`(`scopeThisPc` · `scopeServer` · `popupClose`). 새 API:
   `setCrumb` · `setUser` · `userMenu()` · `badgeDotToken()`.
-- 상태 표시줄(`ui/main_window.h`): 끝 묶음 `statusTail` = `?`(helpButton) · `statusSystemHealth`(도구 창 "health" 가 있을 때) ·
+- 상태 표시줄(`ui/main_window.h`): 끝 묶음 `statusTail` = `?`(statusHelp) · `statusSystemHealth`(도구 창 "health" 가 있을 때) ·
   `statusClock`. `addStatusWidget` 은 그 앞에 넣는다.
-- 타일(`gridview/tile_widget.h`): 새 조회 `osdText()` · `streamInfoText()`(아래 왼쪽 · 오른쪽 칩). 상태 배지 `badges()` 의 글 —
-  `REC` · `녹화 안 됨` · `녹화 상태 모름` · `끊김`(새) · `인증`(새) · `… 연결 중`(새) · `I-ONLY` · `MAIN · 자동` · `전환 중` · 이벤트.
+- 타일(`gridview/tile_widget.h`): 조회 `osdText()`(아래 왼쪽 칩) · `streamText()`(아래 오른쪽 칩) · `eventBorderShown()` ·
+  `eventBorderWidth()`(새 — 움직임 줄이기면 깜박임 대신 3px 10초 → 2px). 상태 배지 `badges()` 의 글 —
+  `REC` · `녹화 안 됨` · `녹화 상태 모름` · `녹화 공백 n초`(아이콘 warning) · `끊김` · `인증` · `… 연결 중` · `… 확인 중` · 이벤트.
+- 떠 있는 팝업 틀(새, `ui/popup_frame.h`): `PopupFrame(parent, metrics::kRadiusLg | kRadiusXl)` — 모서리 밖 투명 + 바탕 pn · 테두리
+  ln3 을 직접 그린다. 투명 창(WA_TranslucentBackground)에는 QSS 바탕이 그려지지 않으므로 팝업은 이것을 쓴다.
+- 위젯 갤러리(새, `ui/widget_gallery.h`, K10): `WidgetGallery` · `VideoColorStrip` — 시험 `tests/ui/gallery_test.cpp` 가 캔버스
+  Tokens · AppBar · Help 보드 크기로 그려 남긴다(`NVR_GRAB_DIR`). 공용 부품 대조 기록은 [`shared.md`](shared.md).
+- 버튼 켜짐(새 QSS): 체크된 `QPushButton` = acb 바탕 · ac 테두리 · act 글자 600(캔버스 '선택됨').
+- 상태 표시줄 `?` 의 이름은 `statusHelp`(새 — E2E 가 다른 `helpButton` 과 구분).
+- 크기(새): `metrics::kMenuItemPadX 10`(AppBar 메뉴 항목 좌우 여백).

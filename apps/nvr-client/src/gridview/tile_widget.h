@@ -112,8 +112,11 @@ class TileWidget : public QWidget {
   QString messageText() const;  // 가운데 안내(빈 칸 '+' · T0 · T4 · T5 · T6 · T8 · T9 · T12)
   QString messageIcon() const;  // 가운데 안내 앞 아이콘(없으면 빈 이름)
   std::vector<TileBadge> badges() const;  // 상단 오른쪽 배지, 왼쪽부터 그리는 순서
-  // 이벤트 테두리를 지금 그리는가(깜박임의 켜진 쪽 · 유지 중)
+  // 이벤트 테두리를 지금 그리는가(깜박임의 켜진 쪽 · 유지 중). 움직임 줄이기면 깜박이지 않고 늘 그린다.
   bool eventBorderShown() const;
+  // 이벤트 테두리 두께 — 보통 2px, 움직임 줄이기면 처음 kEventBlinkMs 동안 3px(깜박임 대신 정적 강조) 뒤 2px
+  int eventBorderWidth() const;
+  static constexpr int kEventBorder = 2;
 
  protected:
   void paintEvent(QPaintEvent* event) override;
@@ -139,6 +142,7 @@ class TileWidget : public QWidget {
        failover_ = false, locked_ = false;
   QString event_type_;
   bool event_critical_ = false;
+  bool reduce_motion_ = false;  // 이벤트가 있는 동안 refresh 마다 ui::motion::reducedMotion() 을 읽어 둔다
   int64_t event_ts_us_ = 0, event_start_us_ = 0;  // event_start_us_ = clock_.mono(), 0 이면 이벤트 없음
   int64_t connect_since_us_ = 0;                  // T0 에 들어간 clock_.mono(), 0 이면 연결 중 아님
   int64_t last_frame_us_ = 0;                     // 마지막 화면이 온 clock_.mono(), 0 이면 아직 없음

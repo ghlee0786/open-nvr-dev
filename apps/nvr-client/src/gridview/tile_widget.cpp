@@ -13,6 +13,7 @@
 #include "common/json_util.h"
 #include "ui/icons.h"
 #include "ui/metrics.h"
+#include "ui/motion.h"
 #include "ui/theme.h"
 
 namespace nvr::client::gridview {
@@ -57,23 +58,6 @@ QFont osdFont() {
 
 // 상단 · 하단 칩 안 여백(캔버스: 띠 5px 8px, 칩 1px 4px)
 constexpr int kBarPadY = 5, kChipPadX = 4, kChipPadY = 1, kChipMarginY = 6;
-
-// 자물쇠(T13). Phosphor 묶음에 자물쇠가 없어 캔버스의 선 그림을 그대로 옮긴다(24 격자 → box).
-void drawLock(QPainter& p, const QRectF& box, const QColor& color) {
-  const qreal k = box.width() / 24.0;
-  p.save();
-  p.setRenderHint(QPainter::Antialiasing);
-  p.setPen(QPen(color, std::max<qreal>(1.0, 2 * k)));
-  p.setBrush(Qt::NoBrush);
-  p.drawRoundedRect(QRectF(box.x() + 5 * k, box.y() + 11 * k, 14 * k, 10 * k), 2 * k, 2 * k);
-  QPainterPath shackle;
-  shackle.moveTo(box.x() + 8 * k, box.y() + 11 * k);
-  shackle.lineTo(box.x() + 8 * k, box.y() + 8 * k);
-  shackle.arcTo(QRectF(box.x() + 8 * k, box.y() + 4 * k, 8 * k, 8 * k), 180, -180);
-  shackle.lineTo(box.x() + 16 * k, box.y() + 11 * k);
-  p.drawPath(shackle);
-  p.restore();
-}
 
 }  // namespace
 
@@ -196,7 +180,7 @@ class TileOverlay : public QWidget {
           right -= tw + kSpaceXs;
         }
         right -= kIconXs;
-        drawLock(p, QRectF(right, (bar - kIconXs) / 2.0, kIconXs, kIconXs), vc(u"vact"));
+        drawIcon(QStringLiteral("lock-simple"), vc(u"vact"), right, bar / 2);
         right -= kSpaceMd;
       }
       const QFont tf = titleFont();
@@ -288,10 +272,12 @@ class TileOverlay : public QWidget {
     if (tile_->eventBorderShown()) {
       const int inset = selected ? 3 : 0;
       if (st.count(S::T3sCritical)) {
-        border(vc(u"vrecl"), 1, Qt::SolidLine, inset);
-        border(vc(u"vrecl"), 1, Qt::SolidLine, inset + 2);
+        // 이중선(캔버스 3px double) — 움직임 줄이기의 강조 구간은 바깥선을 2px 로
+        const int outer = tile_->eventBorderWidth() - 1;
+        border(vc(u"vrecl"), outer, Qt::SolidLine, inset);
+        border(vc(u"vrecl"), 1, Qt::SolidLine, inset + outer + 1);
       } else {
-        border(vc(u"vevl"), 2, Qt::SolidLine, inset);
+        border(vc(u"vevl"), tile_->eventBorderWidth(), Qt::SolidLine, inset);
       }
     }
     if (selected) {
@@ -451,7 +437,14 @@ bool TileWidget::stalled() const {
 }
 
 bool TileWidget::eventBorderShown() const {
-  return event_start_us_ != 0 && eventBorderVisible(clock_.mono() - event_start_us_);
+  if (!event_start_us_) return false;
+  // 움직임 줄이기: 깜박이지 않고 늘 그린다(처음 10초는 3px 로 강조 — eventBorderWidth)
+  return reduce_motion_ || eventBorderVisible(clock_.mono() - event_start_us_);
+}
+
+int TileWidget::eventBorderWidth() const {
+  const bool fresh = event_start_us_ && clock_.mono() - event_start_us_ < int64_t{kEventBlinkMs} * 1000;
+  return reduce_motion_ && fresh ? ui::motion::kStaticEmphasis : kEventBorder;
 }
 
 std::set<TileState> TileWidget::states() const {
@@ -502,8 +495,8 @@ std::vector<TileBadge> TileWidget::badges() const {
     out.push_back({QStringLiteral("record-fill"), QStringLiteral("REC"), vc(u"vrecl"), vc(u"vrec")});
   } else if (st.count(S::T11RecordingGap)) {
     const int64_t gap_s = std::max<int64_t>(0, (clock_.wall() - gap_since_us_) / 1'000'000);
-    out.push_back({QStringLiteral("triangle-fill"), QStringLiteral("녹화 공백 %1초").arg(gap_s), vc(u"vrecl"),
-                   vc(u"vrec")});
+    // 녹화 공백 = warning(⚠ — 디자인 시스템 3절). 주의 ▲(triangle-fill)와 모양이 다르다.
+    out.push_back({QStringLiteral("warning"), QStringLiteral("녹화 공백 %1초").arg(gap_s), vc(u"vrecl"), vc(u"vrec")});
   } else if (st.count(S::T10NotRecording)) {
     out.push_back({QStringLiteral("circle"), QStringLiteral("녹화 안 됨"), vc(u"vtx3"), vc(u"vtx3")});
   } else if (cell_.camera && s.conn == Conn::Live) {
@@ -614,8 +607,12 @@ void TileWidget::refresh() {
   const bool connecting = handle_ && (s.conn == Conn::Connecting || awaitingFrame());
   if (!connecting) connect_since_us_ = 0;
   else if (!connect_since_us_) connect_since_us_ = clock_.mono();
-  const bool blinking = event_start_us_ != 0 && clock_.mono() - event_start_us_ < int64_t{kEventBlinkMs} * 1000;
-  const bool ticking = handle_ || blinking || rec_ == RecordingState::Gap;
+  // 움직임 줄이기 설정은 이벤트가 있을 때만 읽는다(설정 파일을 타일마다 매 틱 읽지 않게). 실행 중에 바꿔도 다음 틱에 따른다.
+  reduce_motion_ = event_start_us_ != 0 && ui::motion::reducedMotion();
+  const bool fresh_event = event_start_us_ != 0 && clock_.mono() - event_start_us_ < int64_t{kEventBlinkMs} * 1000;
+  const bool blinking = fresh_event && !reduce_motion_;
+  // 줄이기여도 10초 뒤 3px → 2px 로 바뀌어야 하므로 이벤트 처음 10초 동안은 돈다(느린 틱)
+  const bool ticking = handle_ || fresh_event || rec_ == RecordingState::Gap;
   const int interval = connecting || blinking ? kFastTickMs : kSlowTickMs;
   if (tick_.interval() != interval) tick_.setInterval(interval);
   if (ticking && !tick_.isActive()) tick_.start();

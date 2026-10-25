@@ -19,6 +19,7 @@
 #include "common/product.h"
 #include "ui/icons.h"
 #include "ui/metrics.h"
+#include "ui/popup_frame.h"
 #include "ui/theme.h"
 
 namespace nvr::client::ui {
@@ -72,6 +73,13 @@ QToolButton* makeIconButton(QWidget* parent, const QString& name, const QString&
   b->setAccessibleName(tip);
   b->setToolButtonStyle(Qt::ToolButtonIconOnly);
   return b;
+}
+
+// 글자 버튼의 폭을 캔버스처럼 '글자 + 좌우 안쪽 여백' 으로 고정한다. QToolButton 의 sizeHint 는 글자 양옆에 빈칸 폭을
+// 더하고 스타일 여백을 또 더해 캔버스보다 20px 쯤 넓어진다. font 는 가장 굵은 상태(켜짐 600)로 재서 눌러도 폭이 같다.
+void fitTextWidth(QToolButton* b, const QFont& font, int pad_x) {
+  // + 테두리 1px × 2 + 반올림 여유
+  b->setFixedWidth(QFontMetrics(font).horizontalAdvance(b->text()) + 2 * pad_x + 2 + metrics::kSpace2xs);
 }
 
 // 세그먼트 틀(테두리 ln2 · 모서리 6 · 안쪽 2) — 안의 버튼은 켜지면 acb 바탕 · act 글자(QSS)
@@ -334,7 +342,8 @@ AppBar::AppBar(QWidget* parent) : QWidget(parent) {
   }
   connect(theme_dark_, &QToolButton::clicked, this, [] { ThemeManager::instance().setTheme(Theme::Dark); });
   connect(theme_light_, &QToolButton::clicked, this, [] { ThemeManager::instance().setTheme(Theme::Light); });
-  row->addWidget(theme_seg);
+  // 틀은 버튼 높이만큼(캔버스 30) — 줄 높이(40)로 늘어나지 않게 가운데에 둔다
+  row->addWidget(theme_seg, 0, Qt::AlignVCenter);
   // 한 버튼으로 바꾸던 이전 판 — 부르는 쪽 · 시험을 위해 남기고 숨긴다
   theme_button_ = makeIconButton(top, QStringLiteral("themeToggle"), QStringLiteral("sun"), {});
   connect(theme_button_, &QToolButton::clicked, this, [] { ThemeManager::instance().toggle(); });
@@ -366,6 +375,7 @@ AppBar::AppBar(QWidget* parent) : QWidget(parent) {
     const QString name = QString::fromUtf8(raw);
     auto* b = makeButton(bottom, QStringLiteral("menuBar_") + name, name);
     b->setFixedHeight(metrics::kControl);
+    fitTextWidth(b, uiFont(metrics::kTextBody), metrics::kMenuItemPadX);
     auto* m = new QMenu(b);
     m->setObjectName(QStringLiteral("menuBarMenu_") + name);
     connect(m, &QMenu::aboutToShow, this, [this, m, name] { fillMenu(m, name); });
@@ -383,6 +393,7 @@ AppBar::AppBar(QWidget* parent) : QWidget(parent) {
     auto* b = makeButton(ws_seg, QStringLiteral("ws_") + workspaceId(w), workspaceName(w));
     b->setCheckable(true);
     b->setFixedHeight(metrics::kControlSmall - metrics::kSpace2xs);
+    fitTextWidth(b, uiFont(metrics::kTextBody, QFont::DemiBold), metrics::kButtonPadX);
     workspaces_->addButton(b, static_cast<int>(w));
     ws_seg->layout()->addWidget(b);
     if (w == Workspace::Diagnostics) b->hide();
@@ -390,7 +401,7 @@ AppBar::AppBar(QWidget* parent) : QWidget(parent) {
   workspaces_->button(static_cast<int>(Workspace::Live))->setChecked(true);
   connect(workspaces_, &QButtonGroup::idClicked, this,
           [this](int id) { emit workspaceRequested(static_cast<Workspace>(id)); });
-  mrow->addWidget(ws_seg);
+  mrow->addWidget(ws_seg, 0, Qt::AlignVCenter);
 
   buildPopup();
   connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [this] {
@@ -497,9 +508,9 @@ void AppBar::fillMenu(QMenu* menu, const QString& name) {
 void AppBar::buildPopup() {
   // 캔버스의 리소스 팝업: 머리(리소스 · 범위 세그먼트 · 닫기) · 다섯 항목 막대 · 고른 배지의 상세 표 · 기준 안내.
   // 범위 세그먼트(scopeThisPc · scopeServer)가 여기 있으므로 처음부터 만들어 두고, 열기 전에는 resourcePopup() 이 nullptr.
-  popup_ = new QFrame(this, Qt::Popup | Qt::FramelessWindowHint);
+  // 모서리 r-xl 밖은 투명, 바탕 pn · 테두리 ln3 은 PopupFrame 이 그린다
+  popup_ = new PopupFrame(this, metrics::kRadiusXl);
   popup_->setObjectName(QStringLiteral("resourcePopup"));
-  popup_->setAttribute(Qt::WA_TranslucentBackground);  // 모서리 r-xl 밖을 투명하게
   popup_->setFixedWidth(metrics::kResourcePopupWidth);
   auto* box = new QVBoxLayout(popup_);
   box->setContentsMargins(metrics::kSpaceLg, metrics::kSpaceLg, metrics::kSpaceLg, metrics::kSpaceLg);

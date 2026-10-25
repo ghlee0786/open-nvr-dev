@@ -37,6 +37,8 @@ constexpr int kSpace2xs = 2, kSpaceXs = 4, kSpaceSm = 6, kSpaceMd = 8, kSpaceLg 
               kSpace3xl = 32;
 // 부품 안쪽 여백: 배지 좌우 7 · 버튼 좌우 12(작게 8) · 대화 상자 20
 constexpr int kBadgePadX = 7, kButtonPadX = 12, kButtonPadXSmall = 8, kDialogPad = 20;
+// AppBar 아랫줄 메뉴 항목 좌우 안쪽 여백(캔버스 padding 5px 10px)
+constexpr int kMenuItemPadX = 10;
 
 // 아이콘 — 12 는 영상 위 오버레이 · 배지 안에만
 constexpr int kIconXs = 12, kIcon = 16, kIconMd = 20, kIconLg = 24;

@@ -133,6 +133,8 @@ void MainWindow::buildStatusBar() {
       QStringLiteral("타일의 REC 도 같은 기준입니다(녹화 안 됨 = 연결만 됨). 저장 사용률 · 예상 보존 · 복제 지연은 서버 값이며, "
                      "주의 이상이면 늘 보입니다. 시스템 상태를 누르면 S18 로 갑니다."),
       status_tail_);
+  // E2E 가 여러 ? 중 이것을 이름으로 고르게(모양은 QSS 가 helpButton 과 같게 준다)
+  help->setObjectName(QStringLiteral("statusHelp"));
   box->addWidget(help);
   box->addSpacing(metrics::kSpaceMd);
   // [시스템 상태] — 시스템 상태 창(S18, 도구 창 id "health")이 등록돼 있을 때만 보인다

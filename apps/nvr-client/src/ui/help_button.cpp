@@ -17,6 +17,7 @@
 #include "ui/icons.h"
 #include "ui/kit/style.h"
 #include "ui/metrics.h"
+#include "ui/popup_frame.h"
 #include "ui/theme.h"
 
 namespace nvr::client::ui {
@@ -90,11 +91,9 @@ bool HelpButton::eventFilter(QObject* watched, QEvent* event) {
 void HelpButton::showPopup() {
   // 열 때마다 새로 만들어 [자세히] 를 접힌 상태로 시작한다.
   delete popup_;
-  popup_ = new QFrame(this, Qt::Popup | Qt::FramelessWindowHint);
+  // 모서리 r-lg 밖은 투명, 바탕 pn · 테두리 ln3 은 PopupFrame 이 그린다(투명 창에서는 QSS 바탕이 그려지지 않는다)
+  popup_ = new PopupFrame(this, metrics::kRadiusLg);
   popup_->setObjectName(QStringLiteral("helpPopup"));
-  // 모서리 r-lg 를 QSS 로 그리려면 창 바탕이 투명해야 한다(둥근 모서리 밖이 검게 남지 않게)
-  popup_->setAttribute(Qt::WA_TranslucentBackground);
-  popup_->setAttribute(Qt::WA_StyledBackground);
   popup_->setFixedWidth(metrics::kHelpPopupWidth);
   auto* box = new QVBoxLayout(popup_);
   box->setContentsMargins(metrics::kSpaceLg, metrics::kSpaceLg, metrics::kSpaceLg, metrics::kSpaceLg);

@@ -112,6 +112,7 @@ QToolButton::menu-indicator { image: none; width: 0; }
 QPushButton { background: {{pn}}; color: {{tx}}; border: 1px solid {{ln2}}; border-radius: {{r-md}}; padding: 0 12px; min-height: {{h-ctl}}; }
 QPushButton:hover { background: {{rs}}; }
 QPushButton:pressed { background: {{sel}}; }
+QPushButton:checked { background: {{acb}}; border-color: {{ac}}; color: {{act}}; font-weight: 600; }
 QPushButton:disabled { color: {{txd}}; }
 QPushButton[kind="primary"] { background: {{ac}}; border-color: {{ac}}; color: {{inv}}; font-weight: 600; }
 QPushButton[kind="primary"]:hover { background: {{ach}}; border-color: {{ach}}; }
@@ -159,25 +160,23 @@ QHeaderView::section { background: {{tb}}; color: {{tx3}}; font-weight: 600; bor
 #themeSegment { border: 1px solid {{ln2}}; border-radius: {{r-md}}; }
 #workspaceSegment { background: {{bg}}; border: 1px solid {{ln2}}; border-radius: {{r-md}}; }
 #themeSegment QToolButton, #scopeSegment QToolButton { color: {{tx3}}; border-radius: {{r-sm}}; padding: 0 8px; min-height: 0; font-size: {{t-sm}}; }
-#workspaceSegment QToolButton { color: {{tx2}}; border-radius: {{r-sm}}; padding: 0 12px; min-height: 0; }
+#workspaceSegment QToolButton { color: {{tx2}}; border-radius: {{r-sm}}; padding: 0 12px; min-height: 0; font-size: {{t-body}}; }
 #themeSegment QToolButton:checked, #workspaceSegment QToolButton:checked, #scopeSegment QToolButton:checked { background: {{acb}}; color: {{act}}; }
 #workspaceSegment QToolButton:checked { font-weight: 600; }
 #scopeSegment { border: 1px solid {{ln2}}; border-radius: {{r-md}}; }
 QToolButton#scopeToggle { color: {{tx3}}; padding: 0 6px; min-height: 0; font-size: {{t-sm}}; }
 QToolButton#userMenuButton { color: {{tx2}}; padding: 0 8px; min-height: 0; }
-QFrame#resourcePopup { background: {{pn}}; border: 1px solid {{ln3}}; border-radius: {{r-xl}}; }
-QFrame#helpPopup { background: {{pn}}; border: 1px solid {{ln3}}; border-radius: {{r-lg}}; }
 #popupTitle, #helpTitle { color: {{tx}}; font-weight: 600; }
 #popupDetail, #helpBody { color: {{tx2}}; }
 #helpDetail, QLabel[note="true"] { color: {{tx3}}; }
 #appBarTop QToolButton { min-height: 0; }
 #helpDetailBox { border-top: 1px solid {{ln}}; }
-QToolButton#helpMore { color: {{tx3}}; padding: 0; min-height: 0; font-size: {{t-sm}}; }
+QToolButton#helpMore, QToolButton#helpMore:checked { background: transparent; color: {{tx3}}; padding: 0; min-height: 0; font-size: {{t-xs}}; font-weight: 600; }
 QToolButton#helpMore:hover { background: transparent; color: {{tx}}; }
 QToolButton#helpClose { border-radius: {{r-sm}}; padding: 0; min-width: {{h-close}}; max-width: {{h-close}}; min-height: {{h-close}}; max-height: {{h-close}}; }
-QToolButton#helpButton { color: {{tx3}}; border: 1px solid {{ln3}}; border-radius: {{r-help}}; padding: 0; min-width: {{h-help}}; max-width: {{h-help}}; min-height: {{h-help}}; max-height: {{h-help}}; font-size: {{t-xs}}; font-weight: 600; }
-QToolButton#helpButton:hover { color: {{ac}}; border-color: {{ac}}; }
-QToolButton#helpButton[open="true"] { background: {{acb}}; border-color: {{ac}}; color: {{act}}; }
+QToolButton#helpButton, QToolButton#statusHelp { color: {{tx3}}; border: 1px solid {{ln3}}; border-radius: {{r-help}}; padding: 0; min-width: {{h-help}}; max-width: {{h-help}}; min-height: {{h-help}}; max-height: {{h-help}}; font-size: {{t-xs}}; font-weight: 600; }
+QToolButton#helpButton:hover, QToolButton#statusHelp:hover { color: {{ac}}; border-color: {{ac}}; }
+QToolButton#helpButton[open="true"], QToolButton#statusHelp[open="true"] { background: {{acb}}; border-color: {{ac}}; color: {{act}}; }
 )";
 
 QString cssColor(const QColor& c) {

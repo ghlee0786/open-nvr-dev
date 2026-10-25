@@ -12,6 +12,7 @@
 #include <QLabel>
 #include <QMimeData>
 #include <QPushButton>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QTest>
 #include <QTimeZone>
@@ -99,7 +100,9 @@ class PaintCounter : public QObject {
 class GridViewTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    test::tempDataDir();
+    // 깜박임 시험이 이 PC 의 Windows '애니메이션 효과' 설정에 흔들리지 않게 앱 설정으로 움직임 줄이기를 끈다
+    QSettings(test::tempDataDir() + QStringLiteral("/client.ini"), QSettings::IniFormat)
+        .setValue(QStringLiteral("ui/reduce_motion"), false);
     ui::ThemeManager::instance().setTheme(ui::Theme::Dark);
     tab = model.addTab(QStringLiteral("A"));
     model.setGridSize(tab, 2, 2);
@@ -788,7 +791,7 @@ TEST_F(GridViewTest, RecordingGapCountsUpAndFailoverRechecks) {
   v->setRecordingState(QStringLiteral("c0"), RecordingState::Gap, clk.wall - 12'000'000);
   EXPECT_EQ(prop(t, "tileState"), QStringLiteral("T11"));
   ASSERT_EQ(t->badges().size(), 1u);
-  EXPECT_EQ(t->badges()[0].icon, QStringLiteral("triangle-fill"));
+  EXPECT_EQ(t->badges()[0].icon, QStringLiteral("warning"));  // ⚠ 녹화 공백(▲ 주의와 다른 모양)
   EXPECT_EQ(t->badgeText(), QStringLiteral("녹화 공백 12초"));
   clk.advanceMs(3'000);  // 경과 초가 늘어난다
   EXPECT_EQ(t->badgeText(), QStringLiteral("녹화 공백 15초"));

@@ -1,0 +1,60 @@
+{
+  "name": "s1-shared-parts",
+  "description": "공용 부품(C-AppBar · C-Help · 상태 표시줄) — 로그인 → 테마 세그먼트 라이트/다크 → 리소스 배지 → 상세 팝업 · 범위 서버/이 PC → 닫기 → 범위 토글 → 작업 공간 재생/라이브 → 메뉴 막대 → 상태 표시줄 ? 열기 · 자세히 · 닫기. 캔버스 AppBar · Help 와 비교",
+  "steps": [
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "cmd": "wait", "objectName": "livePage", "timeout_ms": 30000 },
+
+    { "note": "AppBar 두 줄 — 윗줄 · 메뉴 줄 · 작업 공간 라이브 켜짐", "cmd": "state", "objectName": "appBarTop", "expect": { "visible": true } },
+    { "cmd": "state", "objectName": "appMenuRow", "expect": { "visible": true } },
+    { "cmd": "state", "objectName": "ws_live", "expect": { "checked": true } },
+    { "cmd": "state", "objectName": "themeDark", "expect": { "checked": true } },
+    { "cmd": "grab", "objectName": "appBar", "path": "appbar-dark.png" },
+
+    { "note": "테마 세그먼트 — 라이트(재시작 없이 모든 창)", "cmd": "click", "objectName": "themeLight" },
+    { "cmd": "wait", "objectName": "themeLight", "property": "checked", "value": true, "timeout_ms": 5000 },
+    { "cmd": "state", "objectName": "themeDark", "expect": { "checked": false } },
+    { "cmd": "grab", "window": true, "path": "window-light.png" },
+    { "cmd": "click", "objectName": "themeDark" },
+    { "cmd": "wait", "objectName": "themeDark", "property": "checked", "value": true, "timeout_ms": 5000 },
+
+    { "note": "리소스 배지 → 상세 팝업(바 오른쪽 아래)", "cmd": "click", "objectName": "badgeCpu" },
+    { "cmd": "wait", "objectName": "resourcePopup", "property": "visible", "value": true, "timeout_ms": 5000 },
+    { "cmd": "state", "objectName": "scopeThisPc", "expect": { "checked": true } },
+    { "cmd": "grab", "objectName": "resourcePopup", "path": "resource-popup.png" },
+    { "note": "팝업 안 범위 세그먼트 — 서버", "cmd": "click", "objectName": "scopeServer" },
+    { "cmd": "wait", "objectName": "scopeToggle", "property": "text", "value": "서버 ⇄", "timeout_ms": 5000 },
+    { "cmd": "click", "objectName": "popupClose" },
+    { "cmd": "wait", "objectName": "resourcePopup", "property": "visible", "value": false, "timeout_ms": 5000 },
+    { "note": "범위 토글 '서버 ⇄' → 이 PC", "cmd": "click", "objectName": "scopeToggle" },
+    { "cmd": "wait", "objectName": "scopeToggle", "property": "text", "value": "이 PC ⇄", "timeout_ms": 5000 },
+
+    { "note": "작업 공간 세그먼트 — 재생 → 라이브", "cmd": "click", "objectName": "ws_playback" },
+    { "cmd": "wait", "objectName": "ws_playback", "property": "checked", "value": true, "timeout_ms": 10000 },
+    { "cmd": "click", "objectName": "ws_live" },
+    { "cmd": "wait", "objectName": "ws_live", "property": "checked", "value": true, "timeout_ms": 10000 },
+    { "cmd": "state", "objectName": "livePage", "expect": { "visible": true } },
+
+    { "note": "메뉴 막대 '보기' 는 펼치기만 하고 Esc", "cmd": "click", "objectName": "menuBar_보기" },
+    { "cmd": "wait", "objectName": "menuBarMenu_보기", "property": "visible", "value": true, "timeout_ms": 5000 },
+    { "cmd": "key", "objectName": "menuBarMenu_보기", "seq": "Escape" },
+    { "cmd": "wait", "objectName": "menuBarMenu_보기", "property": "visible", "value": false, "timeout_ms": 5000 },
+
+    { "note": "상태 표시줄 끝 ? — 열면 열림 표시 · 팝업 · 자세히", "cmd": "state", "objectName": "statusClock", "expect": { "visible": true } },
+    { "cmd": "click", "objectName": "statusHelp" },
+    { "cmd": "wait", "objectName": "helpPopup", "property": "visible", "value": true, "timeout_ms": 5000 },
+    { "cmd": "state", "objectName": "statusHelp", "expect": { "open": true } },
+    { "cmd": "click", "objectName": "helpMore" },
+    { "cmd": "state", "objectName": "helpDetail", "expect": { "visible": true } },
+    { "cmd": "grab", "objectName": "helpPopup", "path": "help-popup.png" },
+    { "note": "Esc 로 닫으면 열림 표시가 꺼진다", "cmd": "key", "objectName": "helpPopup", "seq": "Escape" },
+    { "cmd": "wait", "objectName": "helpPopup", "property": "visible", "value": false, "timeout_ms": 5000 },
+    { "cmd": "state", "objectName": "statusHelp", "expect": { "open": false } },
+    { "cmd": "grab", "window": true, "path": "window.png" }
+  ],
+  "compare": [{ "board": "AppBar", "image": "appbar-dark.png" }]
+}
