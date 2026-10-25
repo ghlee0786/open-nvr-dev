@@ -39,6 +39,17 @@ function Find-CMake {
   throw "cmake 를 찾지 못했다(PATH 또는 Visual Studio 2022)"
 }
 
+# CMake 생성기: NVR_CMAKE_GENERATOR → 설치된 Visual Studio 판(2022 가 있으면 2022, 없으면 2026) — scripts/check.ps1 과 같다
+function Find-Generator {
+  if ($env:NVR_CMAKE_GENERATOR) { return $env:NVR_CMAKE_GENERATOR }
+  $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+  if ((Test-Path $vswhere) -and -not (& $vswhere -version "[17.0,18.0)" -products * -property installationPath) -and
+      (& $vswhere -version "[18.0,19.0)" -products * -property installationPath)) {
+    return "Visual Studio 18 2026"
+  }
+  return "Visual Studio 17 2022"
+}
+
 function Find-Deps {
   if ($env:NVR_DEPS -and (Test-Path $env:NVR_DEPS)) { return (Resolve-Path $env:NVR_DEPS).Path }
   $d = $root
@@ -113,7 +124,7 @@ $clientExe = Join-Path $bin "nvr-client.exe"
 if (-not (Test-Path $serverExe) -or -not (Test-Path $clientExe)) {
   Say "1/6 Release 빌드가 없어 빌드한다($BuildDir — 처음이면 수십 분 걸린다)"
   $cmake = Find-CMake
-  & $cmake -S . -B $BuildDir -G "Visual Studio 17 2022" -A x64 "-DNVR_DEPS=$deps"
+  & $cmake -S . -B $BuildDir -G (Find-Generator) -A x64 "-DNVR_DEPS=$deps"
   if ($LASTEXITCODE -ne 0) { throw "cmake 구성 실패" }
   & $cmake --build $BuildDir --config Release --parallel --target nvr-server nvr-client
   if ($LASTEXITCODE -ne 0) { throw "빌드 실패" }
