@@ -4,7 +4,9 @@
 #include <QApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <QSettings>
 #include <QVariant>
 #include <QWidget>
 #include <gtest/gtest.h>
@@ -15,6 +17,8 @@
 #include "common/paths.h"
 #include "common/resource_types.h"
 #include "common/workspace.h"
+#include "net/tls_trust.h"
+#include "ui/theme.h"
 #include "support/qt_test_util.h"
 
 using namespace nvr::client;
@@ -89,6 +93,56 @@ TEST(Paths, AppDataDirFollowsEnv) {
   EXPECT_EQ(QDir(appDataDir()), QDir(sub));
   EXPECT_TRUE(QFileInfo(sub).isDir());
 
+  test::tempDataDir();  // 다른 시험이 지울 폴더를 가리키지 않도록 되돌린다
+}
+
+// --settings-dir(setSettingsDir)가 환경 변수 NVR_CLIENT_DATA_DIR 보다 앞서고, 해제하면 환경 변수로 돌아간다.
+TEST(Paths, SettingsDirOverridesEnv) {
+  const QString env_dir = test::tempDataDir();
+  const QString option_dir = env_dir + "/option";
+  setSettingsDir(option_dir);
+  EXPECT_EQ(QDir(appDataDir()), QDir(option_dir));
+  EXPECT_TRUE(QFileInfo(option_dir).isDir());
+  EXPECT_EQ(qEnvironmentVariable("NVR_CLIENT_DATA_DIR"), env_dir);  // 환경 변수는 건드리지 않는다
+
+  setSettingsDir({});
+  EXPECT_EQ(QDir(appDataDir()), QDir(env_dir));
+}
+
+// 설정 폴더가 다른 두 클라이언트는 서로의 client.ini(테마) · TOFU 지문(known_servers.json)을 보지 않는다.
+TEST(Paths, SettingsDirsDoNotShareIniOrFingerprints) {
+  const QString root = test::tempDataDir();
+  const QString a = root + "/a", b = root + "/b";
+  auto& theme = ui::ThemeManager::instance();
+  auto& trust = net::TlsTrust::instance();
+  auto known = [](const QString& dir) {
+    QFile f(dir + "/known_servers.json");
+    if (!f.open(QIODevice::ReadOnly)) return json();
+    return parseJson(f.readAll()).value_or(json());
+  };
+
+  setSettingsDir(a);
+  theme.setTheme(ui::Theme::Dark);
+  theme.setTheme(ui::Theme::Light);
+  trust.trust(QStringLiteral("nvr-a:7443"), QStringLiteral("AA:AA"));
+  EXPECT_EQ(QSettings(a + "/client.ini", QSettings::IniFormat).value("ui/theme").toString(), QStringLiteral("light"));
+
+  setSettingsDir(b);
+  theme.restore();
+  EXPECT_EQ(theme.theme(), ui::Theme::Dark) << "B 가 A 의 client.ini 를 읽었다";
+  EXPECT_FALSE(QFileInfo::exists(b + "/known_servers.json"));
+  trust.trust(QStringLiteral("nvr-b:7443"), QStringLiteral("BB:BB"));
+  // B 에서 기억하면 B 의 파일에는 B 의 지문만(정규화 — 소문자 · 콜론 없음) — A 의 기억을 불러와 섞지 않았다.
+  EXPECT_EQ(known(b), (json{{"nvr-b:7443", "bbbb"}}));
+  EXPECT_EQ(known(a), (json{{"nvr-a:7443", "aaaa"}}));
+  EXPECT_FALSE(QFileInfo::exists(b + "/client.ini"));
+
+  setSettingsDir(a);
+  theme.restore();
+  EXPECT_EQ(theme.theme(), ui::Theme::Light);
+
+  setSettingsDir({});
+  theme.setTheme(ui::Theme::Dark);
   test::tempDataDir();  // 다른 시험이 지울 폴더를 가리키지 않도록 되돌린다
 }
 
