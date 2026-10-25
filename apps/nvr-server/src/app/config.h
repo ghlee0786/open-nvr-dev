@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "cluster/cluster_config.h"
 #include "onvif/discovery.h"
 
 namespace nvr::server::app {
@@ -35,11 +36,7 @@ struct Config {
     int gop_cache_max_ms = 2000;  // 캐시된 GOP 가 이보다 길면 IDR 하나만 표시용으로 보낸다
   } live;
   std::string node_id, node_name;  // 비면 nvr.db 에 둔 노드 UUID
-  struct {
-    std::string role = "primary";
-    std::vector<std::string> peers;
-    std::string witness, secret, self_url, media_url;  // self_url · media_url 이 비면 bind 와 포트로 만든다
-  } cluster;
+  cluster::ClusterSettings cluster;  // "cluster" 절 — cluster::parseClusterConfig 가 읽는다
   std::vector<std::filesystem::path> volumes;  // 비면 <data_dir>/vol0
   std::filesystem::path log_dir;               // 비면 판의 로그 폴더(<data_dir>/logs — Linux 설치판은 /var/log 아래)
   std::string log_level = "info";

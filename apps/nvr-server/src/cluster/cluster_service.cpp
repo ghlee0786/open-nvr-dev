@@ -1,12 +1,16 @@
 #include "cluster/cluster_service.h"
 
-#include <asio.hpp>
+#include <kcrypto/kcrypto.h>
 
 #include <algorithm>
 #include <chrono>
+#include <future>
 #include <optional>
 #include <stdexcept>
+#include <tuple>
 
+#include "cluster/force_active.h"
+#include "cluster/versions.h"
 #include "nvrcore/log.h"
 #include "nvrcore/time.h"
 
@@ -19,12 +23,14 @@ using nlohmann::json;
 namespace {
 
 constexpr const char* kSecretHeader = "X-NVR-Cluster-Secret";
+// 강제 요청(kForceKey)을 어느 epoch 까지 적용했는가 — 다시 띄워도 같은 요청으로 또 오르지 않게.
+constexpr const char* kForceAppliedKey = "cluster.force_applied";
 constexpr int kOplogPage = 1000;
 constexpr int kOplogMaxLimit = 10000;
 // oplog · snapshot 은 크기가 하트비트와 달라 읽기 시간을 넉넉히 둔다.
 constexpr int kBulkTimeoutMs = 30000;
 
-bool startsWith(const std::string& s, std::string_view prefix) { return s.rfind(prefix, 0) == 0; }
+int64_t mono() { return nvr::monotonicUs(); }
 
 // 길이가 같으면 끝까지 비교한다(비밀 값을 시간 차로 알아내지 못하게).
 bool sameSecret(const std::string& a, const std::string& b) {
@@ -32,14 +38,6 @@ bool sameSecret(const std::string& a, const std::string& b) {
   unsigned char diff = 0;
   for (size_t i = 0; i < a.size(); ++i) diff |= static_cast<unsigned char>(a[i] ^ b[i]);
   return diff == 0;
-}
-
-// "http://h:p/path" → ("http://h:p", "/path")
-std::pair<std::string, std::string> splitUrl(const std::string& url) {
-  auto scheme_end = url.find("://");
-  auto slash = url.find('/', scheme_end == std::string::npos ? 0 : scheme_end + 3);
-  if (slash == std::string::npos) return {url, "/"};
-  return {url.substr(0, slash), url.substr(slash)};
 }
 
 // ca_pem 은 https 피어의 인증서를 검증할 CA(비면 시스템 신뢰 저장소).
@@ -52,36 +50,56 @@ httplib::Client client(const std::string& base, int connect_ms, int read_ms, con
   return cli;
 }
 
-// 200 이 아니거나 연결 · JSON 이 실패하면 nullopt
-std::optional<json> getJson(const std::string& base, const std::string& path, const std::string& secret,
-                            int connect_ms, int read_ms, const std::string& ca_pem) {
-  auto cli = client(base, connect_ms, read_ms, ca_pem);
-  auto r = cli.Get(path, httplib::Headers{{kSecretHeader, secret}});
+std::optional<json> parsed(const httplib::Result& r) {
   if (!r || r->status != 200) return std::nullopt;
   auto j = json::parse(r->body, nullptr, false);
   if (j.is_discarded()) return std::nullopt;
   return j;
 }
 
-bool tcpReachable(const std::string& host, const std::string& port, int timeout_ms) {
-  asio::io_context io;
-  asio::ip::tcp::resolver resolver(io);
-  std::error_code ec;
-  auto eps = resolver.resolve(host, port, ec);
-  if (ec) return false;
-  asio::ip::tcp::socket sock(io);
-  bool ok = false;
-  asio::async_connect(sock, eps, [&](const std::error_code& e, const asio::ip::tcp::endpoint&) { ok = !e; });
-  io.run_for(std::chrono::milliseconds(timeout_ms));
-  return ok;
+// 200 이 아니거나 연결 · JSON 이 실패하면 nullopt
+std::optional<json> getJson(const std::string& base, const std::string& path, const std::string& secret,
+                            int connect_ms, int read_ms, const std::string& ca_pem) {
+  auto cli = client(base, connect_ms, read_ms, ca_pem);
+  return parsed(cli.Get(path, httplib::Headers{{kSecretHeader, secret}}));
+}
+
+std::optional<json> postJson(const std::string& base, const std::string& path, const std::string& secret,
+                             const json& body, int connect_ms, int read_ms, const std::string& ca_pem) {
+  auto cli = client(base, connect_ms, read_ms, ca_pem);
+  return parsed(cli.Post(path, httplib::Headers{{kSecretHeader, secret}}, body.dump(), "application/json"));
 }
 
 }  // namespace
 
+const char* stateName(State s) {
+  switch (s) {
+    case State::Standby: return "standby";
+    case State::Candidate: return "candidate";
+    case State::Active: return "active";
+    case State::Fenced: return "fenced";
+    case State::Syncing: return "syncing";
+  }
+  return "unknown";
+}
+
+void recordEpoch(db::Database& db, int64_t epoch, const std::string& node, int64_t start_seq, const std::string& reason,
+                 const std::string& prev_node) {
+  db.exec("INSERT OR REPLACE INTO epoch_history(epoch, node_id, start_seq, started_us, reason, prev_node) "
+          "VALUES(?, ?, ?, ?, ?, ?)",
+          {epoch, node, start_seq, nvr::nowUs(), reason, prev_node.empty() ? json(nullptr) : json(prev_node)});
+}
+
 ClusterService::ClusterService(db::Database& db, api::ApiServer& api, ClusterConfig cfg)
-    : db_(db), api_(api), cfg_(std::move(cfg)) {
+    : db_(db),
+      api_(api),
+      cfg_(std::move(cfg)),
+      single_(cfg_.role != "archive" && cfg_.peers.empty() && cfg_.witness.empty()) {
   for (const auto& url : cfg_.peers) peers_.push_back(Peer{url});
-  api_.setWriteGuard([this] { return isActive(); });
+  // 늦은 응답도 받아 주면 임대가 된다(마감은 보낸 시각 기준) — 시간 초과는 짧은 임대가 흔들리지 않을 만큼 둔다.
+  if (!cfg_.witness.empty())
+    witness_ = std::make_unique<WitnessClient>(cfg_.witness, cfg_.secret, std::max(cfg_.lease_ms / 2, 1000), cfg_.ca_pem);
+  api_.setWriteGuard([this] { return holdsLease() && !writes_paused_; });
   registerRoutes();
 }
 
@@ -91,18 +109,37 @@ ClusterService::~ClusterService() {
   api_.setWriteGuard([] { return false; });
 }
 
+bool ClusterService::holdsLease() const {
+  return state_ == State::Active && (forced_ || mono() < lease_deadline_us_);
+}
+
 bool ClusterService::secretOk(const Request& req) const {
   // 비밀을 정하지 않은 노드는 노드 사이 요청을 아무것도 받지 않는다.
   return !cfg_.secret.empty() && sameSecret(req.get_header_value(kSecretHeader), cfg_.secret);
 }
 
-json ClusterService::heartbeatJson() const {
-  bool active = active_;
+json ClusterService::heartbeatJson() {
+  const State s = state_;
+  const int64_t seq = db_.lastSeq();
+  int64_t remaining = 0, acked = seq;
+  if (s == State::Active) {
+    remaining = forced_ ? cfg_.lease_ms : std::max<int64_t>(0, (lease_deadline_us_ - mono()) / 1000);
+    // Active 의 acked_seq 는 피어가 마지막으로 알린 적용 seq 다(피어가 여럿이면 가장 늦은 것).
+    std::lock_guard lk(mu_);
+    for (const auto& p : peers_) acked = std::min(acked, p.oplog_seq);
+  }
+  // recording_digest · camera_sessions 는 녹화 이중화(R7.5) · 세션 예산(R20.2)이 채운다 — 지금은 빈 값이다.
   return {{"node", cfg_.node_id},
+          {"state", stateName(s)},
           {"epoch", epoch_.load()},
-          {"role", active ? "active" : "standby"},
-          {"oplog_seq", db_.lastSeq()},
-          {"lease_until", active ? nvr::nowUs() + int64_t{cfg_.lease_ms} * 1000 : 0},
+          {"oplog_seq", seq},
+          {"acked_seq", acked},
+          {"lease_remaining_ms", remaining},
+          {"split_brain_epoch", split_epoch_.load()},
+          {"versions", versions(db_)},
+          {"recording_digest", json::array()},
+          {"camera_sessions", json::object()},
+          {"priority", cfg_.priority},
           {"url", cfg_.self_url},
           {"media", cfg_.media_url}};
 }
@@ -114,6 +151,11 @@ void ClusterService::registerRoutes() {
   api_.publicRoute("GET", "/api/v1/cluster/heartbeat", [this, unauthorized](const Request& req, Response& res) {
     if (!secretOk(req)) return unauthorized(res);
     api::sendJson(res, 200, heartbeatJson());
+  });
+  // Standby 의 표(R7.2) — renew · transfer. 본문 · op 가 틀리면 예외 처리기가 400 bad_request 로 답한다.
+  api_.publicRoute("POST", "/api/v1/cluster/lease", [this, unauthorized](const Request& req, Response& res) {
+    if (!secretOk(req)) return unauthorized(res);
+    api::sendJson(res, 200, leaseVote(json::parse(req.body)));
   });
   api_.publicRoute("GET", "/api/v1/cluster/oplog", [this, unauthorized](const Request& req, Response& res) {
     if (!secretOk(req)) return unauthorized(res);
@@ -128,25 +170,6 @@ void ClusterService::registerRoutes() {
     if (!secretOk(req)) return unauthorized(res);
     api::sendJson(res, 200, db_.snapshot());
   });
-  // 계약 밖 노드 사이 라우트 — 수동 전환 때 내려가는 active 가 상대에게 승격을 요청한다. 본문은 요청한 쪽의
-  // 하트비트 JSON 이고, 승격 전에 그 노드의 oplog 를 끝까지 당겨 잃는 쓰기가 없게 한다.
-  api_.publicRoute("POST", "/api/v1/cluster/promote", [this, unauthorized](const Request& req, Response& res) {
-    if (!secretOk(req)) return unauthorized(res);
-    std::lock_guard work(work_mu_);
-    if (cfg_.role == "archive") return api::sendError(res, 409, "conflict", "archive 노드는 승격하지 않는다");
-    if (!active_) {
-      auto body = req.body.empty() ? json::object() : json::parse(req.body);
-      std::string from = body.value("url", std::string{});
-      if (!from.empty()) {
-        auto hb =
-            getJson(from, "/api/v1/cluster/heartbeat", cfg_.secret, cfg_.heartbeat_ms, kBulkTimeoutMs, cfg_.ca_pem);
-        if (!hb) return api::sendError(res, 409, "conflict", "요청한 노드의 하트비트를 받지 못했다: " + from);
-        replicateFrom(from, hb->value("oplog_seq", int64_t{0}));
-      }
-      promote("switchover");
-    }
-    api::sendJson(res, 200, {{"epoch", epoch_.load()}, {"role", "active"}});
-  });
   api_.route("GET", "/api/v1/cluster/status", "cluster.manage",
              [this](const Request&, Response& res, const auth::Principal&) { api::sendJson(res, 200, status()); });
   api_.route("POST", "/api/v1/cluster/switchover", "cluster.manage",
@@ -157,25 +180,115 @@ void ClusterService::registerRoutes() {
              });
 }
 
+json ClusterService::leaseVote(const json& body) {
+  if (!body.is_object()) throw std::invalid_argument("본문은 JSON 객체다");
+  const std::string op = body.value("op", std::string{}), node = body.value("node", std::string{});
+  const int64_t seen = body.value("epoch_seen", int64_t{-1});
+  if (node.empty() || node == cfg_.node_id) throw std::invalid_argument("node 가 없거나 이 노드 자신이다");
+  if (op != "renew" && op != "transfer") throw std::invalid_argument("op 는 renew|transfer 다: " + op);
+  const std::string to = body.value("to", std::string{});
+  if (op == "transfer" && (to.empty() || to == node)) throw std::invalid_argument("transfer 대상(to)이 없거나 요청한 노드다");
+
+  bool granted = false, to_me = false;
+  int64_t adopted = 0;
+  json out;
+  {
+    std::lock_guard lk(vote_mu_);
+    const int64_t now = mono();
+    const int64_t until = now + int64_t{cfg_.lease_ms + cfg_.grace_ms} * 1000;
+    const bool valid = !vote_.holder.empty() && now < vote_.deadline_us;
+    const bool mine = vote_.holder == node && vote_.epoch == seen;
+    if (cfg_.role == "archive") {
+      // 임대에 참여하지 않는다 — 언제나 거절하고 기록을 그대로 돌려준다.
+    } else if (op == "renew") {
+      if (mine) {
+        vote_.deadline_us = until;  // holder · epoch 가 같으니 디스크에 다시 쓸 것이 없다
+        granted = true;
+      } else if (seen > vote_.epoch && (!valid || vote_.holder == node || vote_.holder == cfg_.node_id)) {
+        // 더 큰 epoch 는 증인 CAS · 이전 · 강제 승격으로만 생긴다. 다른 노드에게 한 약속이 남아 있지 않을 때만 따른다
+        // (내 옛 임대 · 같은 노드의 옛 epoch 는 막을 이유가 없다).
+        Vote v{node, seen, until};
+        saveVote(v);
+        vote_ = v;
+        granted = true;
+        adopted = seen;
+      }
+    } else if (mine) {  // transfer — 지금 holder 만 넘길 수 있다
+      Vote v{to, vote_.epoch + 1, until};
+      saveVote(v);
+      vote_ = v;
+      granted = true;
+      adopted = v.epoch;
+      to_me = to == cfg_.node_id;
+    }
+    const int64_t remaining = vote_.holder.empty() ? 0 : std::max<int64_t>(0, (vote_.deadline_us - now) / 1000);
+    out = {{"granted", granted},
+           {"holder", vote_.holder},
+           {"epoch", vote_.epoch},
+           {"lease_ms", cfg_.lease_ms},
+           {"remaining_ms", remaining}};
+  }
+  if (to_me) {
+    // 수동 전환 ③ — 내려가는 Active 가 증인 기록을 먼저 나에게 넘겼다. 내 표 + 증인 표로 임대가 선다. 증인의 약속은
+    // 이 요청보다 앞서 시작했으므로 마감을 Δ 만큼 당겨 잡고, 곧바로 한 바퀴 돌아 갱신한다.
+    promote(adopted, "switchover", node, mono() - int64_t{cfg_.grace_ms} * 1000);
+    {
+      std::lock_guard lk(run_mu_);
+      wake_ = true;
+    }
+    run_cv_.notify_all();
+  } else if (adopted > epoch_) {
+    // 다른 노드가 더 큰 epoch 의 Active 다 — 곧바로 standby 로 내려와 따른다(R7.2 epoch).
+    setState(State::Standby, adopted, "higher_epoch");
+  }
+  return out;
+}
+
+void ClusterService::saveVote(const Vote& v) {
+  db_.transaction([&](db::Database& d) {
+    d.localSet(kVoteHolderKey, v.holder);
+    d.localSet(kVoteEpochKey, std::to_string(v.epoch));
+  });
+}
+
 void ClusterService::start() {
   if (thread_.joinable()) return;
-  int64_t stored = db_.epoch();
-  if (cfg_.role == "primary") {
-    epoch_ = std::max<int64_t>(stored, 1);
-    db_.setEpoch(epoch_);
-    active_ = true;
-  } else {
-    epoch_ = stored;
-    active_ = false;
+  const int64_t stored = db_.epoch();
+  {
+    std::lock_guard lk(vote_mu_);
+    vote_.holder = db_.localGet(kVoteHolderKey);
+    const std::string e = db_.localGet(kVoteEpochKey);
+    vote_.epoch = e.empty() ? 0 : std::stoll(e);
+    // 꺼져 있던 시간을 잴 수 없다 — 기록된 holder 가 그동안 갱신하던 중일 수 있으므로 약속 하나만큼 다시 지킨다.
+    vote_.deadline_us = vote_.holder.empty() ? 0 : mono() + int64_t{cfg_.lease_ms + cfg_.grace_ms} * 1000;
   }
+  {
+    std::lock_guard lk(state_mu_);
+    lease_deadline_us_ = 0;
+    writes_paused_ = false;
+    if (single_) {
+      epoch_ = std::max<int64_t>(stored, 1);
+      if (epoch_ != stored) db_.setEpoch(epoch_);
+      forced_ = true;
+      state_ = State::Active;
+    } else {
+      epoch_ = stored;
+      forced_ = false;
+      state_ = State::Standby;
+    }
+  }
+  if (single_) return;  // 임대 · 하트비트가 없다
   {
     std::lock_guard lk(mu_);
     fails_ = 0;
-    last_active_us_ = nvr::nowUs();  // 막 뜬 standby 도 임대 하나만큼은 기다린 뒤 승격한다.
+    peer_seen_ = false;
+    started_us_ = mono();
+    crypto_bad_since_us_ = 0;
   }
   {
     std::lock_guard lk(run_mu_);
     stopping_ = false;
+    wake_ = false;
   }
   round();
   thread_ = std::thread([this] { run(); });
@@ -195,7 +308,12 @@ void ClusterService::run() {
   for (;;) {
     {
       std::unique_lock lk(run_mu_);
-      if (run_cv_.wait_for(lk, std::chrono::milliseconds(cfg_.heartbeat_ms), [this] { return stopping_; })) return;
+      // 획득을 노리는 동안(candidate · fenced)은 재시도 간격으로 돈다(R7.2 — 0.5초마다 acquire).
+      const State s = state_;
+      const int ms = s == State::Candidate || s == State::Fenced ? cfg_.acquire_retry_ms : cfg_.heartbeat_ms;
+      run_cv_.wait_for(lk, std::chrono::milliseconds(ms), [this] { return stopping_ || wake_; });
+      if (stopping_) return;
+      wake_ = false;
     }
     round();
   }
@@ -203,60 +321,133 @@ void ClusterService::run() {
 
 void ClusterService::round() {
   std::lock_guard work(work_mu_);
-  // 피어 하트비트(잠금 없이 요청하고 결과만 반영한다)
-  struct Seen {
-    size_t idx;
-    json hb;
-  };
+  // 이 스레드가 예외로 끝나면 프로세스가 죽는다 — DB · 네트워크 오류는 남기고 다음 바퀴에 다시 본다.
+  try {
+    applyForce();
+    if (state_ == State::Active)
+      roundActive();
+    else
+      roundPassive();
+  } catch (const std::exception& e) {
+    nvr::log::json({{"level", "error"}, {"event", "cluster.round_failed"}, {"error", e.what()}});
+  }
+}
+
+std::vector<ClusterService::Seen> ClusterService::pollPeers() {
   std::vector<Seen> seen;
-  bool any_failed = false;
   for (size_t i = 0; i < cfg_.peers.size(); ++i) {
     auto hb = getJson(cfg_.peers[i], "/api/v1/cluster/heartbeat", cfg_.secret, cfg_.heartbeat_ms,
                       std::max(cfg_.heartbeat_ms * 2, 500), cfg_.ca_pem);
     std::lock_guard lk(mu_);
     Peer& p = peers_[i];
     if (!hb) {
-      any_failed = true;
-      p.role = "unknown";
+      p.state = "unknown";
       continue;
     }
     p.node = hb->value("node", p.node);
     p.media = hb->value("media", p.media);
-    p.role = hb->value("role", std::string{"unknown"});
+    p.state = hb->value("state", std::string{"unknown"});
     p.epoch = hb->value("epoch", int64_t{0});
     p.oplog_seq = hb->value("oplog_seq", int64_t{0});
+    p.priority = hb->value("priority", 0);
     p.last_ok_us = nvr::nowUs();
+    peer_seen_ = true;
     seen.push_back({i, std::move(*hb)});
   }
+  return seen;
+}
 
-  // 가장 큰 epoch 의 active 피어. 같은 epoch 면 node id 가 작은 쪽을 앞세운다(둘 다 active 로 남지 않게).
-  const Seen* best = nullptr;
+void ClusterService::roundActive() {
+  const int64_t e = epoch_;
+  const int64_t sent = mono();
+  // 암호 모듈이 60초 넘게 비정상이면 갱신을 멈춰 임대를 내려놓는다 — 평문으로 녹화할 수 없다(R7.2).
+  const bool crypto = cryptoHealthy();
+  // 투표자 모두에 병렬로 갱신한다 — 한 곳이 느리거나 죽어도 다른 곳의 표로 마감을 늘린다. 마감은 표가 오는 대로 늘린다
+  // (느린 투표자를 기다리는 동안 이미 받은 표의 마감이 지나 버리지 않게).
+  auto extend = [this, sent] {
+    const int64_t until = sent + int64_t{cfg_.lease_ms} * 1000;
+    int64_t cur = lease_deadline_us_;
+    while (cur < until && !lease_deadline_us_.compare_exchange_weak(cur, until)) {
+    }
+  };
+  std::vector<std::future<int64_t>> votes;  // 거절이면 투표자가 아는 epoch, 받아 주면 0
+  if (crypto) {
+    const json body = {{"op", "renew"}, {"node", cfg_.node_id}, {"epoch_seen", e}};
+    for (const auto& url : cfg_.peers)
+      votes.push_back(std::async(std::launch::async, [this, url, body, extend]() -> int64_t {
+        auto j = postJson(url, "/api/v1/cluster/lease", cfg_.secret, body, cfg_.heartbeat_ms,
+                          std::max(cfg_.lease_ms / 2, 1000), cfg_.ca_pem);
+        if (!j) return 0;
+        if (!j->value("granted", false)) return j->value("epoch", int64_t{0});
+        extend();
+        return 0;
+      }));
+    if (witness_)
+      votes.push_back(std::async(std::launch::async, [this, e, extend]() -> int64_t {
+        auto w = witness_->renew(cfg_.node_id, e);
+        if (!w.granted) return w.epoch;
+        extend();
+        return 0;
+      }));
+  }
+  const auto seen = pollPeers();
+  int64_t higher = 0;
+  for (auto& f : votes)
+    if (const int64_t refused = f.get(); refused > e) higher = std::max(higher, refused);
+  std::string split_peer;
   for (const auto& s : seen) {
-    if (s.hb.value("role", "") != "active") continue;
-    if (!best || s.hb.value("epoch", int64_t{0}) > best->hb.value("epoch", int64_t{0}) ||
-        (s.hb.value("epoch", int64_t{0}) == best->hb.value("epoch", int64_t{0}) &&
-         s.hb.value("node", "") < best->hb.value("node", "")))
-      best = &s;
+    if (s.hb.value("state", "") != "active") continue;
+    const int64_t pe = s.hb.value("epoch", int64_t{0});
+    if (pe > e) higher = std::max(higher, pe);
+    if (pe == e) split_peer = s.hb.value("node", cfg_.peers[s.idx]);
   }
-  int64_t best_epoch = best ? best->hb.value("epoch", int64_t{0}) : 0;
-
-  if (active_) {
-    // 펜싱: 더 큰 epoch 의 active 를 보면 곧바로 내려온다.
-    if (best && (best_epoch > epoch_ || (best_epoch == epoch_ && best->hb.value("node", "") < cfg_.node_id)))
-      setRole(false, best_epoch, "fenced");
-    else
-      return;
+  for (const auto& s : seen)
+    if (e > 0 && s.hb.value("split_brain_epoch", int64_t{0}) == e) split_peer = s.hb.value("node", cfg_.peers[s.idx]);
+  // 더 큰 epoch 를 보면 곧바로 내려온다.
+  if (higher > e) {
+    setState(State::Standby, higher, "higher_epoch", State::Active);
+    return;
   }
+  // 같은 epoch 의 Active 가 또 있다(분할 뇌) — 어느 쪽 쓰기가 옳은지 여기서 알 수 없으므로 둘 다 격리한다.
+  // 격리된 두 노드는 증인 CAS 로 다시 하나만 오른다.
+  if (!split_peer.empty()) {
+    nvr::log::json({{"level", "error"},
+                    {"event", "cluster.split_brain_detected"},
+                    {"node", cfg_.node_id},
+                    {"peer", split_peer},
+                    {"epoch", e}});
+    audit("cluster.split_brain_detected", "failed", "same_epoch_active", {{"epoch", e}, {"peer", split_peer}});
+    lease_deadline_us_ = 0;
+    split_epoch_ = e;
+    setState(State::Fenced, e, "split_brain", State::Active);
+    return;
+  }
+  // 자기 펜싱: 마감은 받아 준 갱신을 "보낸" 시각 + L 이다. 투표자는 받은 시각 + L + Δ 까지 다른 노드에 표를 주지
+  // 않으므로, 투표자가 다른 노드를 받아 줄 때 이 노드는 이미 멈춰 있다(R7.2). holdsLease() 는 부를 때마다 마감을 본다.
+  if (!forced_ && mono() >= lease_deadline_us_) {
+    lease_deadline_us_ = 0;
+    setState(State::Fenced, e, crypto ? "lease_expired" : "crypto_unhealthy", State::Active);
+  }
+}
 
-  if (best) {
-    std::string url = cfg_.peers[best->idx];
+void ClusterService::roundPassive() {
+  const State s = state_;
+  const auto seen = pollPeers();
+  const Seen* best = nullptr;
+  for (const auto& p : seen)
+    if (p.hb.value("state", "") == "active" &&
+        (!best || p.hb.value("epoch", int64_t{0}) > best->hb.value("epoch", int64_t{0})))
+      best = &p;
+
+  if (best && best->hb.value("epoch", int64_t{0}) >= epoch_) {
+    const std::string url = cfg_.peers[best->idx];
+    const int64_t be = best->hb.value("epoch", int64_t{0});
     {
       std::lock_guard lk(mu_);
       fails_ = 0;
-      last_active_us_ = nvr::nowUs();
       active_url_ = url;
     }
-    if (best_epoch > epoch_) setRole(false, best_epoch, "follow");
+    if (s != State::Standby || be > epoch_) setState(State::Standby, be, "follow", s);
     try {
       replicateFrom(url, best->hb.value("oplog_seq", int64_t{0}));
     } catch (const std::exception& e) {
@@ -266,17 +457,137 @@ void ClusterService::round() {
     return;
   }
 
-  // active 가 안 보인다. 응답한 피어가 모두 standby 면 실패로 세지 않는다 — 그쪽도 승격을 노리면 같은 epoch 로
-  // 둘이 함께 오를 수 있다.
-  bool may_promote;
+  // 따르지 않는 피어의 더 큰 epoch 도 이어 받는다 — 획득 요청의 epoch_seen 이 증인보다 작으면 거절된다. 격리된 노드는
+  // 그 사이 다른 노드가 새 epoch 를 얻었으므로 standby 가 된다.
+  for (const auto& p : seen)
+    if (const int64_t pe = p.hb.value("epoch", int64_t{0}); pe > epoch_)
+      setState(s == State::Fenced ? State::Standby : s, pe, "peer_epoch", s);
   {
     std::lock_guard lk(mu_);
-    if (any_failed) ++fails_;
-    may_promote = cfg_.role != "archive" && fails_ >= cfg_.fail_threshold &&
-                  nvr::nowUs() - last_active_us_ >= int64_t{cfg_.lease_ms} * 1000;
+    ++fails_;
   }
-  // 증인을 못 보면 자기 쪽 네트워크가 끊긴 것일 수 있으므로 승격하지 않는다(분할 뇌 방지).
-  if (may_promote && witnessVisible()) promote("failover");
+  if (!shouldAcquire(seen)) {
+    if (state_ == State::Candidate) setState(State::Standby, epoch_, "defer", State::Candidate);
+    return;
+  }
+  if (state_ == State::Standby) setState(State::Candidate, epoch_, "no_active", State::Standby);
+  tryAcquire();
+}
+
+bool ClusterService::shouldAcquire(const std::vector<Seen>& seen) {
+  if (cfg_.role == "archive" || !witness_) return false;  // 획득은 증인의 CAS 로만 한다
+  if (!cryptoHealthy()) return false;
+  // 격리된 노드는 투표자에 닿는 대로 다시 시도한다(R7.3).
+  if (state_ == State::Fenced) return true;
+  int fails = 0;
+  bool peer_seen = false;
+  int64_t started = 0;
+  {
+    std::lock_guard lk(mu_);
+    fails = fails_;
+    peer_seen = peer_seen_;
+    started = started_us_;
+  }
+  if (fails < cfg_.fail_threshold) return false;
+  // 찬 시동(R7.2): 시작한 뒤 cold_start_wait_ms 동안은 피어를 기다린다 — 함께 켜진 두 노드 가운데 한쪽만 시도하게.
+  // 끝내 안 보이면 혼자 시도한다(증인 표가 있어야 성립한다). 그 뒤에는 둘 다 시도해도 증인 CAS 가 하나만 받는다 —
+  // 증인에 닿지 않는 쪽이 더 크다고 다른 쪽까지 막지 않게.
+  if (mono() - started >= int64_t{cfg_.cold_start_wait_ms} * 1000) return true;
+  if (!peer_seen) return false;
+  // 피어가 보이면 (epoch, oplog_seq, priority) 가 큰 쪽만 시도한다. 모두 같으면 node id 로 가른다.
+  const auto mine = std::make_tuple(epoch_.load(), db_.lastSeq(), cfg_.priority, cfg_.node_id);
+  for (const auto& p : seen) {
+    if (p.hb.value("state", "") == "active") continue;  // 내 epoch 보다 작은 옛 Active — 곧 내려온다
+    const auto theirs = std::make_tuple(p.hb.value("epoch", int64_t{0}), p.hb.value("oplog_seq", int64_t{0}),
+                                        p.hb.value("priority", 0), p.hb.value("node", std::string{}));
+    if (theirs > mine) return false;
+  }
+  return true;
+}
+
+void ClusterService::tryAcquire() {
+  std::string prev;
+  {
+    std::lock_guard lk(vote_mu_);
+    // 자기 표: 다른 노드에게 한 약속이 남아 있으면 그 노드가 아직 Active 일 수 있다(R7.2 — 같은 규칙).
+    if (!vote_.holder.empty() && vote_.holder != cfg_.node_id && mono() < vote_.deadline_us) return;
+    prev = vote_.holder;
+  }
+  const State s = state_;
+  const int64_t e = epoch_;
+  const std::string reason = e == 0 ? "bootstrap" : prev == cfg_.node_id ? "reacquire" : "failover";
+  const int64_t sent = mono();
+  const auto w = witness_->acquire(cfg_.node_id, e, cfg_.priority, db_.lastSeq(), reason);
+  if (w.status != 200) return;  // 증인에 닿지 않았거나 비밀이 틀렸다 — 지금 상태로 다시 시도한다
+  if (w.granted) {
+    promote(w.epoch, reason, prev, sent);
+    return;
+  }
+  // 거절 — 증인이 아는 epoch 를 이어 받는다. 격리된 노드는 그 사이 다른 노드가 얻었으면 standby 가 된다(R7.3).
+  const bool lost = s == State::Fenced && !w.holder.empty() && w.holder != cfg_.node_id;
+  if (w.epoch > e || lost) setState(lost ? State::Standby : s, w.epoch, "witness_epoch", s);
+}
+
+void ClusterService::promote(int64_t epoch, const std::string& reason, const std::string& prev_node,
+                             int64_t lease_from_us) {
+  // epoch_history 는 승격한 노드의 첫 쓰기다 — start_seq 는 그 앞의 마지막 seq(갈라진 꼬리를 가리는 기준, R7.4).
+  recordEpoch(db_, epoch, cfg_.node_id, db_.lastSeq(), reason, prev_node);
+  {
+    std::lock_guard lk(vote_mu_);
+    Vote v{cfg_.node_id, epoch, lease_from_us + int64_t{cfg_.lease_ms + cfg_.grace_ms} * 1000};
+    saveVote(v);
+    vote_ = v;
+  }
+  lease_deadline_us_ = lease_from_us + int64_t{cfg_.lease_ms} * 1000;
+  if (!setState(State::Active, epoch, reason)) return;
+  {
+    std::lock_guard lk(mu_);
+    fails_ = 0;
+    active_url_.clear();
+  }
+  audit("cluster.acquire", "ok", reason, {{"epoch", epoch}, {"prev_node", prev_node}});
+}
+
+void ClusterService::applyForce() {
+  const std::string raw = db_.localGet(kForceKey);
+  if (raw.empty()) return;
+  const json f = json::parse(raw, nullptr, false);
+  const int64_t e = f.is_object() ? f.value("epoch", int64_t{0}) : 0;
+  const std::string applied = db_.localGet(kForceAppliedKey);
+  if (e <= 0 || (!applied.empty() && std::stoll(applied) >= e)) return;
+  db_.localSet(kForceAppliedKey, std::to_string(e));
+  const std::string reason = f.value("reason", std::string{});
+  if (e < epoch_) {
+    nvr::log::json({{"level", "warn"}, {"event", "cluster.force_active_ignored"}, {"epoch", e}, {"current", epoch_.load()}});
+    return;
+  }
+  // 강제 단독 운영(R7.2 이중 장애 비상 수단) — 투표 없이 이 epoch 의 Active 가 된다. 더 큰 epoch 를 보면 내려온다.
+  {
+    std::lock_guard lk(vote_mu_);
+    Vote v{cfg_.node_id, e, mono() + int64_t{cfg_.lease_ms + cfg_.grace_ms} * 1000};
+    saveVote(v);
+    vote_ = v;
+  }
+  forced_ = true;
+  if (!setState(State::Active, e, "force")) {
+    forced_ = false;
+    return;
+  }
+  nvr::log::json({{"level", "warn"}, {"event", "cluster.force_active"}, {"epoch", e}, {"reason", reason},
+                  {"msg", "강제 단독 운영"}});
+  audit("cluster.force_active", "ok", reason, {{"epoch", e}});
+}
+
+bool ClusterService::cryptoHealthy() {
+  const bool ok = cfg_.crypto_ok ? cfg_.crypto_ok() : kc_get_state() == KC_STATE_APPROVED;
+  std::lock_guard lk(mu_);
+  if (ok) {
+    crypto_bad_since_us_ = 0;
+    return true;
+  }
+  const int64_t now = mono();
+  if (crypto_bad_since_us_ == 0) crypto_bad_since_us_ = now;
+  return now - crypto_bad_since_us_ < int64_t{cfg_.crypto_fail_ms} * 1000;
 }
 
 void ClusterService::replicateFrom(const std::string& url, int64_t active_seq) {
@@ -343,95 +654,164 @@ void ClusterService::replicateFrom(const std::string& url, int64_t active_seq) {
   repl_error_.clear();
 }
 
-bool ClusterService::witnessVisible() const {
-  const std::string& w = cfg_.witness;
-  int timeout = std::max(cfg_.heartbeat_ms, 100);
-  if (startsWith(w, "tcp://")) {
-    std::string hp = w.substr(6);
-    auto colon = hp.rfind(':');
-    if (colon == std::string::npos) return false;
-    return tcpReachable(hp.substr(0, colon), hp.substr(colon + 1), timeout);
-  }
-  if (startsWith(w, "http://")) {
-    auto [base, path] = splitUrl(w);
-    auto cli = client(base, timeout, timeout, cfg_.ca_pem);
-    return static_cast<bool>(cli.Get(path));  // 상태 코드와 관계없이 응답이 오면 보인다.
-  }
-  return false;  // 증인을 정하지 않았으면 자동 승격하지 않는다.
-}
-
-void ClusterService::promote(const char* reason) {
-  setRole(true, epoch_ + 1, reason);
-  std::lock_guard lk(mu_);
-  fails_ = 0;
-  active_url_.clear();
-}
-
-void ClusterService::setRole(bool active, int64_t epoch, const char* reason) {
-  // epoch 를 먼저 저장하고 역할을 바꾼다 — 새 active 의 첫 쓰기가 옛 epoch 를 달지 않게.
-  int64_t e = std::max(epoch_.load(), epoch);
+bool ClusterService::setState(State to, int64_t epoch, const std::string& reason, std::optional<State> expect) {
+  std::lock_guard lk(state_mu_);
+  const State from = state_;
+  if (expect && from != *expect) return false;
+  // 작은 epoch 를 근거로 한 결정은 늦은 것이다 — Active 로 올리지도, Active 를 내리지도 않는다.
+  if (epoch < epoch_ && (to == State::Active || from == State::Active)) return false;
+  // epoch 를 먼저 저장하고 상태를 바꾼다 — 새 Active 의 첫 쓰기가 옛 epoch 를 달지 않게.
+  const int64_t e = std::max(epoch_.load(), epoch);
   if (e != db_.epoch()) db_.setEpoch(e);
   epoch_ = e;
-  bool was = active_.exchange(active);
-  if (was == active) return;
-  nvr::log::json({{"event", "cluster.role"},
+  if (to != State::Active) forced_ = false;
+  if (to == State::Active) split_epoch_ = 0;
+  if (from == to) return true;
+  state_ = to;
+  nvr::log::json({{"event", "cluster.state"},
                   {"node", cfg_.node_id},
-                  {"role", active ? "active" : "standby"},
+                  {"state", stateName(to)},
+                  {"from", stateName(from)},
                   {"epoch", e},
                   {"reason", reason}});
-  if (on_role_change) on_role_change(active);
+  if (to == State::Fenced) audit("cluster.fenced", "ok", reason, {{"epoch", e}});
+  if (on_state_change) on_state_change(to);
+  return true;
+}
+
+void ClusterService::audit(const std::string& action, const std::string& result, const std::string& reason,
+                           json detail) {
+  if (!on_audit) return;
+  auth::AuditEvent ev;
+  ev.action = action;
+  ev.target = cfg_.node_id;
+  ev.result = result;
+  ev.reason = reason;
+  ev.detail = std::move(detail);
+  try {
+    on_audit(ev);
+  } catch (const std::exception& e) {
+    nvr::log::json({{"level", "error"}, {"event", "cluster.audit_failed"}, {"action", action}, {"error", e.what()}});
+  }
 }
 
 bool ClusterService::switchover(std::string* error) {
+  if (!holdsLease()) {
+    *error = "이 노드는 임대를 가진 active 가 아니다";
+    return false;
+  }
+  if (!witness_) {
+    *error = "증인이 없어 임대를 넘길 수 없다";
+    return false;
+  }
+  std::string url, to;
+  {
+    std::lock_guard lk(mu_);
+    for (const auto& p : peers_)
+      if (p.state == "standby" && !p.node.empty()) {
+        url = p.url;
+        to = p.node;
+        break;
+      }
+  }
+  if (to.empty()) {
+    *error = "넘겨받을 standby 피어가 보이지 않는다";
+    return false;
+  }
+  const int64_t e = epoch_;
+  // ① 쓰기를 멈춘다 ② Standby 가 마지막 seq 까지 따라잡았는지 본다(최대 switchover_catchup_ms). 넘으면 취소하고
+  // 쓰기를 재개한다. 그동안 작업 스레드는 임대를 계속 갱신한다.
+  writes_paused_ = true;
+  const int64_t last = db_.lastSeq();
+  bool caught = false;
+  const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(cfg_.switchover_catchup_ms);
+  while (holdsLease() && std::chrono::steady_clock::now() < until) {
+    auto hb = getJson(url, "/api/v1/cluster/heartbeat", cfg_.secret, cfg_.heartbeat_ms,
+                      std::max(cfg_.heartbeat_ms * 2, 500), cfg_.ca_pem);
+    if ((caught = hb && hb->value("oplog_seq", int64_t{0}) >= last)) break;
+    std::unique_lock lk(run_mu_);
+    if (run_cv_.wait_for(lk, std::chrono::milliseconds(50), [this] { return stopping_; })) break;
+  }
+  if (!caught) {
+    writes_paused_ = false;
+    *error = "standby 가 " + std::to_string(cfg_.switchover_catchup_ms / 1000) + "초 안에 따라잡지 못했다 — 전환을 취소했다";
+    audit("cluster.switchover", "failed", "catch_up_timeout", {{"to", to}, {"epoch", e}});
+    return false;
+  }
+
   std::lock_guard work(work_mu_);
-  if (!active_) {
-    *error = "이 노드는 active 가 아니다";
+  // 이제부터는 실패해도 같은 epoch 로 되돌아가지 않는다(R7.2) — 먼저 내려오고, 정상 획득 절차로만 다시 오른다.
+  const bool down = setState(State::Standby, e, "switchover", State::Active);
+  writes_paused_ = false;
+  if (!down) {
+    *error = "전환 중에 상태가 바뀌었다";
     return false;
   }
-  if (cfg_.peers.empty()) {
-    *error = "넘겨줄 피어가 없다";
+  lease_deadline_us_ = 0;
+  // ③ 투표자 둘의 기록을 {holder: to, epoch: e+1} 로 바꾼다 — 증인 먼저(CAS · fsync), 그다음 대상의 표.
+  const auto w = witness_->transfer(cfg_.node_id, e, to, last);
+  if (!w.granted) {
+    *error = "증인이 임대 이전을 받지 않았다 — 이 노드는 standby 로 남는다";
+    audit("cluster.switchover", "failed", "witness_refused", {{"to", to}, {"epoch", e}});
     return false;
   }
-  int64_t e = epoch_;
-  setRole(false, e, "switchover");
-  std::string body = heartbeatJson().dump();
-  for (const auto& url : cfg_.peers) {
-    auto cli = client(url, cfg_.heartbeat_ms, kBulkTimeoutMs, cfg_.ca_pem);
-    auto r = cli.Post("/api/v1/cluster/promote", httplib::Headers{{kSecretHeader, cfg_.secret}}, body,
-                      "application/json");
-    if (r && r->status == 200) {
-      std::lock_guard lk(mu_);
-      active_url_ = url;
-      last_active_us_ = nvr::nowUs();
-      fails_ = 0;
-      return true;
-    }
+  {
+    std::lock_guard lk(vote_mu_);
+    Vote v{to, w.epoch, mono() + int64_t{cfg_.lease_ms + cfg_.grace_ms} * 1000};
+    saveVote(v);
+    vote_ = v;
   }
-  // 아무도 승격하지 않았다 — 같은 epoch 로 되돌아간다(그 사이 다른 노드가 더 큰 epoch 를 잡았다면 펜싱으로 다시 내려온다).
-  setRole(true, e, "switchover_failed");
-  *error = "승격을 받아 준 피어가 없다";
-  return false;
+  setState(State::Standby, w.epoch, "switchover");
+  auto r = postJson(url, "/api/v1/cluster/lease", cfg_.secret,
+                    {{"op", "transfer"}, {"node", cfg_.node_id}, {"epoch_seen", e}, {"to", to}, {"start_seq", last}},
+                    cfg_.heartbeat_ms, kBulkTimeoutMs, cfg_.ca_pem);
+  if (!r || !r->value("granted", false)) {
+    // 증인 기록은 이미 대상에게 넘어갔다 — 대상은 약속이 끝난 뒤 정상 획득으로 오른다.
+    *error = "대상 노드가 이전을 받지 않았다 — 이 노드는 standby 로 남는다";
+    audit("cluster.switchover", "failed", "peer_refused", {{"to", to}, {"epoch", w.epoch}});
+    return false;
+  }
+  {
+    std::lock_guard lk(mu_);
+    active_url_ = url;
+    fails_ = 0;
+  }
+  audit("cluster.switchover", "ok", "", {{"from", cfg_.node_id}, {"to", to}, {"epoch", w.epoch}});
+  return true;
 }
 
 std::vector<nvr::dto::ClusterNode> ClusterService::nodes() const {
   std::vector<nvr::dto::ClusterNode> out;
-  out.push_back({cfg_.node_id, cfg_.self_url, cfg_.media_url, active_ ? "active" : "standby"});
+  out.push_back({cfg_.node_id, cfg_.self_url, cfg_.media_url, stateName(state_)});
   std::lock_guard lk(mu_);
-  for (const auto& p : peers_) out.push_back({p.node, p.url, p.media, p.role});
+  for (const auto& p : peers_) out.push_back({p.node, p.url, p.media, p.state});
   return out;
 }
 
 json ClusterService::status() const {
   int64_t seq = db_.lastSeq();
+  const State s = state_;
   json j = {{"node", cfg_.node_id},
             {"name", cfg_.node_name},
             {"config_role", cfg_.role},
-            {"role", active_ ? "active" : "standby"},
+            {"state", stateName(s)},
             {"epoch", epoch_.load()},
+            {"priority", cfg_.priority},
+            {"holds_lease", holdsLease()},
+            {"forced", s == State::Active && forced_ && !single_},
+            {"lease_remaining_ms", s == State::Active && !forced_
+                                       ? std::max<int64_t>(0, (lease_deadline_us_ - mono()) / 1000)
+                                       : int64_t{0}},
             {"oplog_seq", seq},
             {"url", cfg_.self_url},
             {"media", cfg_.media_url},
             {"witness", cfg_.witness}};
+  {
+    std::lock_guard lk(vote_mu_);
+    j["vote"] = {{"holder", vote_.holder},
+                 {"epoch", vote_.epoch},
+                 {"remaining_ms", std::max<int64_t>(0, (vote_.deadline_us - mono()) / 1000)}};
+  }
   std::lock_guard lk(mu_);
   j["fail_count"] = fails_;
   j["replication"] = {{"source", active_url_},
@@ -444,7 +824,7 @@ json ClusterService::status() const {
     peers.push_back({{"url", p.url},
                      {"node", p.node},
                      {"media", p.media},
-                     {"role", p.role},
+                     {"state", p.state},
                      {"epoch", p.epoch},
                      {"oplog_seq", p.oplog_seq},
                      {"last_ok_us", p.last_ok_us}});

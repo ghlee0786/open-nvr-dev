@@ -92,14 +92,7 @@ Config loadConfig(const fs::path& file, const ConfigOverrides& overrides) {
       c.node_id = n->value("id", "");
       c.node_name = n->value("name", "");
     }
-    if (auto cl = j.find("cluster"); cl != j.end() && cl->is_object()) {
-      c.cluster.role = cl->value("role", c.cluster.role);
-      c.cluster.peers = cl->value("peers", std::vector<std::string>{});
-      c.cluster.witness = cl->value("witness", "");
-      c.cluster.secret = cl->value("secret", "");
-      c.cluster.self_url = cl->value("self_url", "");
-      c.cluster.media_url = cl->value("media_url", "");
-    }
+    if (auto cl = j.find("cluster"); cl != j.end()) c.cluster = cluster::parseClusterConfig(*cl);
     if (auto v = j.find("volumes"); v != j.end() && v->is_array())
       for (const auto& vol : *v) c.volumes.push_back(path(vol.is_string() ? vol.get<std::string>() : vol.value("path", "")));
     if (c.volumes.empty()) c.volumes.push_back(c.data_dir / "vol0");
@@ -130,8 +123,7 @@ Config loadConfig(const fs::path& file, const ConfigOverrides& overrides) {
   } catch (const json::exception& e) {
     throw std::runtime_error(std::string("설정 값의 형식이 틀렸다: ") + e.what());
   }
-  if (c.cluster.role != "primary" && c.cluster.role != "standby" && c.cluster.role != "archive")
-    throw std::runtime_error("cluster.role 은 primary|standby|archive 중 하나여야 한다");
+  // cluster.role 검사는 cluster::parseClusterConfig 가 한다.
   if (c.product.profile != "standard" && c.product.profile != "certified")
     throw std::runtime_error("product.profile 은 standard|certified 중 하나여야 한다");
   // 한 PC 에서 설치판과 개발 판이 함께 돌아도 서로의 데이터 · 포트를 건드리지 않게 다른 판의 이름 공간을 거부한다.
