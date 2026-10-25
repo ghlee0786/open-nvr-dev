@@ -32,6 +32,8 @@
 | 2026-10-26 02:2x | (작업자 세션 안) S19 이벤트 규칙 검토 수정(cs/s19-rules) | 작업 중 시험 3회 | 워크플로 wf_cbfcfe55-ea5-19 | 시험 실패 → 같은 작업 안에서 고침 | ① 새로 보인 체크박스(S19-03-holidays)를 레이아웃 전 0 크기에서 눌러 클릭이 빗나감 → 크기 생길 때까지 조건 대기 ② `findChild("stateAction")` 이 안쪽 ScreenState(목록 칸)의 숨은 단추를 먼저 찾음 → 보이는 것을 고름 ③ grab 시험 'S19-06 이 다 보인다' 실패 — 앱 QSS 의 버튼 최소 높이(28)가 `setFixedSize(24,24)` 를 이겨 동작 줄이 4px씩 커짐 → `setButtonSmall` 뒤 고정 크기. 또 `ctest -R "RulesLogicTest"` 는 TEST(RulesLogic, …) 이름과 맞지 않아 논리 시험이 빠졌었다 → `-R "Rules(Page\|Grab)Test\|RulesLogic"` | docs/designs/fidelity/s19-rules.md | |
 | 2026-10-26 02:08–02:17 | 서버 4개 영역 강제 accept 뒤 main | — | main ee396c5 | 빌드 실패 — nvrsrv_onvif_test LNK2019(platformKwkProvider) | 시험이 config.cpp 만 따로 묶고 있었는데 합친 뒤 config.cpp 가 keys_platform 의 함수를 씀. 4ced426 에서 nvrsrv_app 을 링크하게 고침 → main 검사 1170 통과 · 0 실패(03:1x). 그 사이 띄운 서버 factory 3개는 깨진 main 기준이라 멈추고 다시 띄움(작업 5개 취소) | main 4ced426 | |
 | 2026-10-26 02:51 | 클라이언트 묶음 → main accept | 1 | t-20261026-024747-5544 | 거절 — main 작업 폴더의 미커밋 변경이 합칠 파일과 겹침 | 화면 워크플로 에이전트가 자기 worktree 가 아닌 main 폴더에 파일 7개(s7-diagnostics.json 수정 · *.cpp/*.h 6개)를 잘못 씀. scratchpad\stray-main-files 로 옮기고 다시 accept → 39195e8 로 합쳐짐 | 백업 폴더 | |
+| 2026-10-26 03:5x–04:15 | 클라이언트 묶음(39195e8) 강제 accept 뒤 main | — | main | 빌드 실패 — region_group_page.cpp 소멸자 두 번 정의(C2084) | 하네스 묶음(앞 factory)과 s11 화면 에이전트(main 기준에서 시작)가 같은 소멸자를 각각 더함 — 충돌 없이 둘 다 들어감. 하나를 지워 고침(main 4ced 다음 커밋), 검사 다시 | main | |
+| 2026-10-26 04:03 | srv-camera3 f-20261026-022142-892b · c1 | 1 | — | 합류 뒤 검사 실패 → 재시도 | 시험 이름 미확인(통합 worktree LastTestsFailed.log 확인 예정) | factory run.json | |
 
 ## 이전 PC 의 실패(2026-10-23 ~ 24, git 이력에서)
 
