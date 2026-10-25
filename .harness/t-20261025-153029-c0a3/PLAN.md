@@ -49,5 +49,25 @@
 - 최종: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1` 두 번 연속 → 둘 다 종료 0,
   974 통과 · 0 실패(실행 안 됨 5: Disabled 4 · EditionServer.InstalledServerAcceptsOnlyConfig Skipped — 원래 그렇다).
 
+## 추가 지시(2회차 턴): check.ps1 이 Git Bash 환경을 스스로 막는다
+- 사용자 참고: 통합 브랜치 기준선은 이미 977 통과 · 0 실패(15:45). 위 두 건(MediaTls · RegionGroup)은 그래도 흔들림의
+  원인 수정이라 그대로 둔다.
+- [x] (1) `scripts/check.ps1` 의 `Repair-ClEnv`: `_CL_` · `CL` 이 /MP 로 시작하지 않으면 메시지를 남기고 지운다.
+      cl.exe 병렬도 = `NVR_CL_MP`(없으면 지운 값 끝 숫자, 예 `…/MP2` → 2) → `cmake --build … -- /p:UseMultiToolTask=true /p:CL_MPCount=N`.
+      프로젝트 병렬은 그대로 `NVR_BUILD_JOBS`. (DECISIONS 2 · 3)
+- [x] (2) `Get-PoisonedCacheFlags`: 구성 전에 `<BuildDir>/CMakeCache.txt` 의 C · CXX 언어 플래그(구성별 포함) · EXE · SHARED ·
+      MODULE 링커 플래그가 빈 값이면 `-U CMAKE_C_FLAGS* -U CMAKE_CXX_FLAGS* -U CMAKE_*_LINKER_FLAGS* -U CMAKE_RC_FLAGS*` 를
+      구성 명령에 붙인다. (DECISIONS 4)
+- [x] (3) `check.ps1 -SelfTest`(가짜 환경 변수 · 임시 캐시로 두 함수를 시험) + ctest `build.check_env`(`tests/build/CMakeLists.txt`, WIN32).
+- check.sh(Linux)는 MSVC 환경 변수와 무관해 바꾸지 않았다.
+
+### 검증(추가 지시)
+- `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -SelfTest` → 종료 0, ok 10개.
+- **Git Bash 에서**(경로로 바뀐 `_CL_=C:/Program Files/Git/MP2` 를 물려받은 채) `scripts/check.ps1` → 첫 줄에 `_CL_` 무시 메시지,
+  구성 성공, 975 통과 · 0 실패(`build.check_env` 포함), 종료 0. 이번 첫 턴에서는 같은 실행이 구성 실패(종료 1)였다.
+- Git Bash 에서 2회차(연속) → 같은 메시지, 975 통과 · 0 실패, 종료 0. 두 번 연속 종료 0 확인.
+- 빈 플래그 캐시 복구(2)는 실제 build/check 를 다시 망가뜨리지 않고 `-SelfTest` 의 임시 캐시로만 시험했다
+  (build/check 쓰기는 소유 경로 밖). 실제로 깨진 캐시는 첫 턴에 같은 `-U` 명령으로 손으로 고쳐 효과를 확인했다.
+
 ## 남은 일
 - 없음(이 카드 범위). 후속 후보: DECISIONS 1 의 Media TLS 배선, grid_editor 의 같은 꼴 방어.
