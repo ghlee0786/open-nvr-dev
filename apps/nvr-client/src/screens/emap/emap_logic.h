@@ -41,6 +41,7 @@ struct Cone {
 
 struct MapCamera {
   QString id, name, region;
+  QString description;         // PRD cameras.description(캔버스 목록 오른쪽 "101호" 같은 설치 자리)
   QString map;                 // 놓인 지도(지역 id). 비면 어느 지도에도 없음
   std::optional<QPointF> pos;  // 0~1
 };
@@ -67,6 +68,9 @@ nlohmann::json coneToJson(const QString& camera, const Cone& c);
 enum class Status { Ok, Event, Offline, Alarm };
 QString statusId(Status s);    // ok · event · offline · alarm
 QString statusName(Status s);  // 정상 · 이벤트 · 끊김 · 알람
+// 상태 기호 아이콘(ui/icons.h, 디자인 시스템 3절): record-fill(●) · flag-fill(이벤트) · x-circle-fill(✕) · diamond-fill(◆).
+// 캔버스의 "!" 는 표기법 — 앱은 글꼴 글리프 대신 이 아이콘을 범례 · 목록 · 원 배지 · 이름표 · 미리보기에 같게 쓴다.
+QString statusIconName(Status s);
 
 // 카메라 상태 모음 — GET /events · /alarms 와 SSE(event · camera_state · alarm)를 받아 둔다.
 class StatusBook {
@@ -107,8 +111,11 @@ MapSummary summarize(const RegionIndex& index, const QList<MapCamera>& cameras, 
                      const QString& region, qint64 now_us);
 // 이 지도에 보이는 카메라 — 이 지역에 속하거나 이 지도에 놓인 것(놓인 것 먼저, 그다음 이름 순)
 QList<MapCamera> camerasOf(const QList<MapCamera>& cameras, const QString& map);
-// 도구줄 층 단추: 부모(있으면) + 부모의 하위(자기 포함). 최상위면 최상위 전체.
+// 도구줄 층 단추: 부모(있으면) + 부모의 하위(자기 포함). 최상위면 최상위 전체 + 자기 하위.
 QStringList siblingMaps(const RegionIndex& index, const QString& map);
+// 이름표 · 목록의 짧은 이벤트 이름(캔버스 "모션") — 라이브 이름("모션 감지")에서 끝의 " 감지" 를 뗀다.
+// 미리보기 상태 줄은 라이브와 같은 긴 이름을 쓴다(캔버스 "! 모션 감지 14:32:07 · 미확인").
+QString shortEventName(const QString& name);
 // 평면도 · 서버 핫스팟이 없는 지도의 하위 지역 상자(캠퍼스 보기).
 //   full = 판에 놓인 카메라가 없음 → 판 전체를 줄마다 2개(5개부터 3개)로, 마지막 줄은 남은 상자가 채운다.
 //   아니면 위쪽 60% 안에 줄마다 최대 3개(아래에 놓인 카메라 아이콘이 보이게).

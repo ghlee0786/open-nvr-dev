@@ -11,13 +11,11 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
-#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
 #include <QPainter>
 #include <QPushButton>
-#include <QScreen>
 #include <QSpinBox>
 #include <QStyledItemDelegate>
 #include <QSvgRenderer>
@@ -81,16 +79,6 @@ QString failReason(const net::ApiResult& r) {
   return r.error.message.isEmpty() ? QStringLiteral("HTTP %1").arg(r.error.http_status) : r.error.message;
 }
 
-QString statusIcon(Status s) {
-  switch (s) {
-    case Status::Event: return QStringLiteral("flag-fill");
-    case Status::Offline: return QStringLiteral("x-circle-fill");
-    case Status::Alarm: return QStringLiteral("diamond-fill");
-    case Status::Ok: break;
-  }
-  return QStringLiteral("record-fill");
-}
-
 QColor statusColor(Status s) {
   auto& t = ui::ThemeManager::instance();
   switch (s) {
@@ -145,9 +133,10 @@ class RowDelegate : public QStyledItemDelegate {
     const QRect body = r.adjusted(m::kSpaceLg, 0, -m::kSpaceLg, 0);
     const QRect glyph(body.left(), r.center().y() - m::kIconXs / 2, m::kIconXs + 2, m::kIconXs);
     p->drawPixmap(QRect(glyph.left() + 1, glyph.top(), m::kIconXs, m::kIconXs),
-                  ui::iconPixmap(statusIcon(s), m::kIconXs, statusColor(s), p->device()->devicePixelRatioF()));
-    const QString sub = index.data(kSubRole).toString();
+                  ui::iconPixmap(statusIconName(s), m::kIconXs, statusColor(s), p->device()->devicePixelRatioF()));
     const QFont subFont = ui::uiFont(m::kTextXs);
+    // 오른쪽 작은 글은 행의 40% 까지(설치 자리 설명이 길면 줄인다) — 이름이 먼저 보인다
+    const QString sub = QFontMetrics(subFont).elidedText(index.data(kSubRole).toString(), Qt::ElideRight, body.width() * 2 / 5);
     const int subW = sub.isEmpty() ? 0 : QFontMetrics(subFont).horizontalAdvance(sub);
     if (!sub.isEmpty()) {
       p->setFont(subFont);
@@ -245,7 +234,7 @@ EmapPage::EmapPage(Deps deps, QWidget* parent) : QWidget(parent), deps_(std::mov
                                " QFrame#S17-04 { background: {{pn}}; border: 1px solid {{ln3}}; border-radius: %2px; }"
                                " QFrame#S17-04[alert=\"true\"] { border-color: {{ev}}; }"
                                " QFrame#S17-04 QLabel { background: transparent; border: none; }"
-                               " QLabel#S17-04-video { background: {{ch}}; color: {{tx3}}; }")
+                               " QWidget#S17-04-video { background: {{ch}}; }")
                     .arg(m::kRadiusMd)
                     .arg(m::kRadiusLg));
   auto* col = new QVBoxLayout(this);
@@ -372,29 +361,20 @@ QWidget* EmapPage::buildToolbar() {
       dropDraft(false);
   });
   bar->addWidget(edit_btn_);
-  // 다른 모니터로(캔버스 "별도 창으로 분리") — E-map 은 이미 별도 창이므로 다음 모니터로 옮겨 최대화한다
+  // 별도 창으로 분리(캔버스 링크 → MultiMonitor) — 창 배치(monitors.arrange, S3)를 열어 E-map 창을 둘 모니터를 고른다
   detach_ = ui::kit::ghostButton(QString(), bar);
   detach_->setObjectName(QStringLiteral("S17-detach"));
-  detach_->setAccessibleName(QStringLiteral("다른 모니터로 옮기기"));
+  detach_->setAccessibleName(QStringLiteral("별도 창으로 분리"));
+  detach_->setToolTip(QStringLiteral("별도 창으로 분리"));
   detach_->setFixedSize(m::kControl + 2, m::kControl + 2);
   detach_->setIconSize(QSize(m::kIcon, m::kIcon));
-  connect(detach_, &QPushButton::clicked, this, &EmapPage::moveToOtherScreen);
+  connect(detach_, &QPushButton::clicked, this, [this] {
+    emit intentRequested(QStringLiteral("monitors.arrange"), {{QStringLiteral("window"), QStringLiteral("emap")}});
+  });
   bar->addWidget(detach_);
   status_ = camera_settings::chipLabel(QStringLiteral("S17-05-status"), bar);
   bar->addWidget(status_);
   return bar;
-}
-
-void EmapPage::moveToOtherScreen() {
-  const QList<QScreen*> screens = QGuiApplication::screens();
-  QWidget* w = window();
-  if (screens.size() < 2 || !w) return;
-  const qsizetype at = screens.indexOf(w->screen());
-  QScreen* next = screens[(at + 1) % screens.size()];
-  w->showNormal();
-  w->setGeometry(next->availableGeometry());
-  w->showMaximized();
-  emit notice(QStringLiteral("E-map 을 %1 로 옮겼습니다").arg(next->name()));
 }
 
 QWidget* EmapPage::buildFailBand() {
@@ -406,10 +386,17 @@ QWidget* EmapPage::buildFailBand() {
   auto* row = new QHBoxLayout(fail_band_);
   row->setContentsMargins(m::kSpaceLg, m::kSpaceMd, m::kSpaceLg, m::kSpaceMd);
   row->setSpacing(m::kSpaceMd + 2);
-  auto* head = new QLabel(QStringLiteral("✕ 저장 실패"), fail_band_);
+  auto* head_box = new QHBoxLayout;
+  head_box->setSpacing(m::kSpaceXs);
+  auto* head_icon = new QLabel(fail_band_);
+  head_icon->setObjectName(QStringLiteral("S17-failed-icon"));
+  head_icon->setProperty("statusIcon", int(Status::Offline));  // ✕ 기호(x-circle-fill) · rect — 테마가 바뀌면 다시 칠한다
+  head_box->addWidget(head_icon);
+  auto* head = new QLabel(QStringLiteral("저장 실패"), fail_band_);
   head->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
   health::setTone(head, Tone::Bad);
-  row->addWidget(head);
+  head_box->addWidget(head);
+  row->addLayout(head_box);
   fail_text_ = health::mutedLabel(QString(), fail_band_);
   fail_text_->setObjectName(QStringLiteral("S17-failed-text"));
   fail_text_->setFont(ui::uiFont(m::kTextSm));
@@ -461,6 +448,11 @@ QWidget* EmapPage::buildMap() {
   connect(canvas_, &EmapCanvas::hotspotClicked, this, &EmapPage::openMap);
   connect(canvas_, &EmapCanvas::backgroundClicked, this, &EmapPage::closePreview);
   connect(canvas_, &EmapCanvas::cameraMoved, this, &EmapPage::placeCamera);
+  // 부채꼴 손잡이(S17-05) — 끄는 대로 초안에 넣고 편집 칸 숫자도 맞춘다
+  connect(canvas_, &EmapCanvas::coneEdited, this, [this](const QString& id, const Cone& cone) {
+    setCone(id, cone);
+    refreshEditPanel();
+  });
   connect(canvas_, &EmapCanvas::camerasDropped, this, [this](const QStringList& ids, QPointF pos) {
     // 여러 대를 함께 놓으면 오른쪽으로 조금씩 비켜 놓는다
     for (int i = 0; i < ids.size(); ++i) placeCamera(ids[i], QPointF(std::min(1.0, pos.x() + 0.03 * i), pos.y()));
@@ -545,10 +537,22 @@ QWidget* EmapPage::buildPreview(QWidget* parent) {
   preview_video_->setObjectName(QStringLiteral("S17-04-stream"));
   preview_video_->hide();
   stack->addWidget(preview_video_);
-  preview_placeholder_ = new QLabel(stage);
+  // 영상 자리 글(영상 없음 · 신호 없음) — 끊김이면 ✕ 기호 아이콘을 앞에(캔버스 "✕ 신호 없음")
+  preview_placeholder_ = new QWidget(stage);
   preview_placeholder_->setObjectName(QStringLiteral("S17-04-video"));
-  preview_placeholder_->setAlignment(Qt::AlignCenter);
-  preview_placeholder_->setFont(ui::uiFont(m::kTextSm, QFont::DemiBold));
+  preview_placeholder_->setAttribute(Qt::WA_StyledBackground);
+  auto* prow = new QHBoxLayout(preview_placeholder_);
+  prow->setSpacing(m::kSpaceXs);
+  prow->addStretch(1);
+  preview_placeholder_icon_ = new QLabel(preview_placeholder_);
+  preview_placeholder_icon_->setObjectName(QStringLiteral("S17-04-video-icon"));
+  preview_placeholder_icon_->setProperty("statusIcon", int(Status::Offline));
+  prow->addWidget(preview_placeholder_icon_);
+  preview_placeholder_text_ = new QLabel(preview_placeholder_);
+  preview_placeholder_text_->setObjectName(QStringLiteral("S17-04-video-text"));
+  preview_placeholder_text_->setFont(ui::uiFont(m::kTextSm, QFont::DemiBold));
+  prow->addWidget(preview_placeholder_text_);
+  prow->addStretch(1);
   stack->addWidget(preview_placeholder_);
   // 영상 위 띠(캔버스: 이름 · 시각, 영상 고정색 vov · vtx — 테마와 무관)
   auto* bar = new QWidget(stage);
@@ -576,10 +580,18 @@ QWidget* EmapPage::buildPreview(QWidget* parent) {
   auto* body = new QVBoxLayout;
   body->setContentsMargins(m::kSpaceMd + 2, m::kSpaceMd, m::kSpaceMd + 2, m::kSpaceMd);
   body->setSpacing(m::kSpaceSm);
+  // 상태 줄: 기호 아이콘 + 글(캔버스 "! 모션 감지 14:32:07 · 미확인" · "✕ 연결 끊김" · "● 정상")
+  auto* srow = new QHBoxLayout;
+  srow->setSpacing(m::kSpaceXs);
+  preview_status_icon_ = new QLabel(preview_);
+  preview_status_icon_->setObjectName(QStringLiteral("S17-04-status-icon"));
+  preview_status_icon_->setProperty("statusIcon", int(Status::Ok));
+  srow->addWidget(preview_status_icon_);
   preview_status_ = new QLabel(preview_);
   preview_status_->setObjectName(QStringLiteral("S17-04-status"));
   preview_status_->setFont(ui::uiFont(m::kTextSm, QFont::DemiBold));
-  body->addWidget(preview_status_);
+  srow->addWidget(preview_status_, 1);
+  body->addLayout(srow);
   auto* row = new QHBoxLayout;
   row->setSpacing(m::kSpaceSm);
   preview_live_ = ui::kit::secondaryButton(QStringLiteral("라이브"), preview_);
@@ -684,8 +696,8 @@ QWidget* EmapPage::buildSide() {
   row->addWidget(new ui::HelpButton(
       QStringLiteral("S17-02 이 지역 카메라"),
       QStringLiteral("누르면 지도에서 그 카메라를 고르고 미리보기를 엽니다. 그리드로 끌어 놓을 수도 있습니다."),
-      QStringLiteral("평면도가 없는 지역도 이 목록은 그대로 동작합니다. 상태는 기호로도 표시합니다: ● 정상 · ! 이벤트 · "
-                     "✕ 끊김 · ◆ 알람. 지도에 아직 놓이지 않은 카메라는 '지도에 없음' 으로 보이고, 편집에서 지도로 끌어 놓습니다."),
+      QStringLiteral("평면도가 없는 지역도 이 목록은 그대로 동작합니다. 상태는 색과 함께 기호로도 표시합니다(정상 원 · 이벤트 "
+                     "깃발 · 끊김 X · 알람 마름모 — 범례와 같음). 지도에 아직 놓이지 않은 카메라는 '지도에 없음' 으로 보이고, 편집에서 지도로 끌어 놓습니다."),
       head));
   col->addWidget(head);
   cam_list_ = makeList(new CameraList, QStringLiteral("S17-02-list"), QStringLiteral("이 지역 카메라"), side);
@@ -1207,14 +1219,27 @@ QString EmapPage::mapName(const QString& id) const {
   return r ? r->name : QString();
 }
 
+QString EmapPage::mapTitle(const QString& id) const {
+  // 부모가 최상위가 아니고 평면도 없는 묶음(건물)이면 부모 이름을 앞에 — 캔버스 "본관동 2층"(층만으로는 어느 건물인지 모른다).
+  // 부모에 평면도가 있으면(1층 › 정문 구역) 그 지도 안의 구역이므로 이름만(캔버스 "정문 구역").
+  const Region* r = index_.find(id);
+  if (!r) return {};
+  const Region* parent = index_.find(r->parent);
+  if (!parent || !index_.find(parent->parent)) return r->name;
+  const auto plan = plans_.constFind(parent->id);
+  const bool parent_has_plan = images_.contains(parent->id) || (plan != plans_.cend() && plan->has_image);
+  return parent_has_plan ? r->name : parent->name + QLatin1Char(' ') + r->name;
+}
+
 qint64 EmapPage::now() const { return deps_.now ? deps_.now() : QDateTime::currentMSecsSinceEpoch() * 1000; }
 
-QString EmapPage::noteOf(const QString& id) const {
+QString EmapPage::noteOf(const QString& id, bool brief) const {
   const Status s = book_.status(id, now());
   if (s == Status::Offline) return statusName(s);
   const QString type = book_.eventType(id, now());
   if (type.isEmpty()) return s == Status::Alarm ? statusName(s) : QString();
-  const QString text = live::eventTypeName(type) + QLatin1Char(' ') +
+  const QString name = brief ? shortEventName(live::eventTypeName(type)) : live::eventTypeName(type);
+  const QString text = name + QLatin1Char(' ') +
                        ui::kit::formatTime(book_.eventAt(id, now()), ui::kit::TimeFormat::Time);
   return s == Status::Alarm ? statusName(s) + QStringLiteral(" · ") + text : text;
 }
@@ -1306,9 +1331,6 @@ void EmapPage::refreshToolbar() {
   else
     edit_btn_->setToolTip(editing_ ? QStringLiteral("편집 끝내기(바꾼 내용은 버리고 10초 안에 되돌릴 수 있습니다)")
                                    : QStringLiteral("평면도 · 카메라 배치 편집"));
-  const bool screens = QGuiApplication::screens().size() > 1;
-  detach_->setEnabled(screens);
-  detach_->setToolTip(screens ? QStringLiteral("다른 모니터로 옮기기") : QStringLiteral("다른 모니터가 없습니다"));
 }
 
 void EmapPage::refreshCanvas() {
@@ -1328,7 +1350,7 @@ void EmapPage::refreshCanvas() {
     p.name = c.name;
     p.pos = *c.pos;
     p.status = book_.status(c.id, now());
-    p.note = noteOf(c.id);
+    p.note = noteOf(c.id, true);  // 이름표는 짧게(캔버스 "모션 14:32:07")
     p.cone = maps_ok_ ? coneOf(c.id) : std::nullopt;
     p.number = n;
     pins << p;
@@ -1403,14 +1425,17 @@ void EmapPage::refreshLists() {
   for (const MapCamera& c : cams) {
     ++n;
     const Status s = book_.status(c.id, now());
-    // 오른쪽 작은 글: 이벤트 유형 · 끊김 · 알람(시각은 이름표 · 미리보기에) · 지도에 아직 없음
+    // 오른쪽 작은 글(캔버스 "모션" · "끊김" · "101호"): 이벤트 유형(짧게) · 끊김 · 알람(시각은 이름표 · 미리보기에),
+    // 정상이면 설치 자리(cameras.description) · 지도에 아직 없음
     QString sub;
     if (s == Status::Offline || s == Status::Alarm)
       sub = statusName(s);
     else if (s == Status::Event)
-      sub = live::eventTypeName(book_.eventType(c.id, now()));
+      sub = shortEventName(live::eventTypeName(book_.eventType(c.id, now())));
+    else
+      sub = c.description;
     // 평면도가 없는 지도(빈 · 오류 · 불러오는 중)는 놓을 판이 없으므로 "지도에 없음" 을 붙이지 않는다(캔버스 f2 · b1 목록)
-    if (!c.pos && has_image) sub = sub.isEmpty() ? QStringLiteral("지도에 없음") : sub + QStringLiteral(" · 지도에 없음");
+    if (!c.pos && has_image) sub = s == Status::Ok ? QStringLiteral("지도에 없음") : sub + QStringLiteral(" · 지도에 없음");
     auto* it = new QListWidgetItem(c.name, cam_list_);
     it->setData(kIdRole, c.id);
     it->setData(kSubRole, sub);
@@ -1428,11 +1453,15 @@ void EmapPage::refreshLists() {
     for (const MapCamera& c : cams) ids << c.id;
     return ids;
   }());
-  // 범례 기호
-  for (QLabel* l : legend_->findChildren<QLabel*>())
+  // 기호 아이콘(범례 · 저장 실패 띠 · 미리보기 상태 · 신호 없음) — 테마 색으로 다시 칠한다
+  paintStatusIcons();
+}
+
+void EmapPage::paintStatusIcons() {
+  for (QLabel* l : findChildren<QLabel*>())
     if (l->property("statusIcon").isValid()) {
       const auto s = Status(l->property("statusIcon").toInt());
-      l->setPixmap(ui::iconPixmap(statusIcon(s), m::kIconXs, statusColor(s), devicePixelRatioF()));
+      l->setPixmap(ui::iconPixmap(statusIconName(s), m::kIconXs, statusColor(s), devicePixelRatioF()));
     }
 }
 
@@ -1479,8 +1508,13 @@ void EmapPage::refreshEditPanel() {
     s->setToolTip(maps_ok_ ? QString() : pending_tip + QStringLiteral("PUT /api/v1/maps/{id}"));
   }
   cancel_->setEnabled(!busy_);
-  save_->setEnabled(!busy_ && !switching() && (!draft_.empty() || !pending_.isEmpty()));
-  save_->setToolTip(switching() ? QStringLiteral("서버 전환 중 — 전환 뒤 저장합니다") : QString());
+  // 캔버스 [저장](주 버튼, 늘 켬 — toggleEdit): 바꾼 것이 없으면 누르면 편집만 끝낸다(요청 없음)
+  save_->setEnabled(!busy_ && !switching());
+  save_->setToolTip(switching()                              ? QStringLiteral("서버 전환 중 — 전환 뒤 저장합니다")
+                    : busy_                                  ? QStringLiteral("저장 중…")
+                    : draft_.empty() && pending_.isEmpty()   ? QStringLiteral("바꾼 내용이 없습니다 — 누르면 편집을 끝냅니다")
+                                                             : QStringLiteral("바꾼 내용 %1건을 저장합니다").arg(
+                                                                   std::max(draft_.count(), int(pending_.size()))));
 }
 
 void EmapPage::refreshPreview() {
@@ -1495,24 +1529,30 @@ void EmapPage::refreshPreview() {
   preview_name_->setText(c->name);
   refreshClock();
   clock_tick_->start();
+  // 기호는 아이콘(S17-04-status-icon), 글은 기호 없이
   QString text;
   switch (s) {
-    case Status::Ok: text = QStringLiteral("● 정상"); break;
-    case Status::Event: text = QStringLiteral("! ") + noteOf(c->id) + QStringLiteral(" · 미확인"); break;
-    case Status::Offline: text = QStringLiteral("✕ 연결 끊김"); break;
-    case Status::Alarm: text = QStringLiteral("◆ ") + noteOf(c->id); break;
+    case Status::Ok: text = QStringLiteral("정상"); break;
+    case Status::Event: text = noteOf(c->id, false) + QStringLiteral(" · 미확인"); break;
+    case Status::Offline: text = QStringLiteral("연결 끊김"); break;
+    case Status::Alarm: text = noteOf(c->id, false); break;
   }
   preview_status_->setText(text);
   preview_status_->setProperty("status", statusId(s));
+  preview_status_icon_->setProperty("statusIcon", int(s));
+  preview_status_icon_->setAccessibleName(statusName(s));
   health::setTone(preview_status_, s == Status::Ok ? Tone::Ok : s == Status::Event ? Tone::Warn : Tone::Bad);
   preview_->setProperty("alert", s == Status::Event || s == Status::Alarm);
   ui::kit::repolish(preview_);
   const bool video = live_ && s != Status::Offline;
   preview_video_->setVisible(video);
   preview_placeholder_->setVisible(!video);
-  preview_placeholder_->setText(s == Status::Offline ? QStringLiteral("✕ 신호 없음")
-                                : deps_.live          ? QStringLiteral("영상을 열지 못했습니다")
-                                                      : QStringLiteral("영상 없음"));
+  preview_placeholder_icon_->setVisible(s == Status::Offline);
+  preview_placeholder_text_->setText(s == Status::Offline ? QStringLiteral("신호 없음")
+                                     : deps_.live          ? QStringLiteral("영상을 열지 못했습니다")
+                                                           : QStringLiteral("영상 없음"));
+  health::setTone(preview_placeholder_text_, s == Status::Offline ? Tone::Bad : Tone::Muted);
+  paintStatusIcons();
   preview_->show();
   preview_->raise();
   placePreview();
@@ -1562,7 +1602,7 @@ void EmapPage::refreshMapState() {
       const QString tip = !canEdit()  ? ui::kit::permissionTooltip(kCameraManage)
                           : switching() ? QStringLiteral("서버 전환 중 — 전환이 끝나면 올릴 수 있습니다")
                                         : QString();
-      map_state_->showEmpty(QStringLiteral("평면도 없음 · ") + mapName(map_),
+      map_state_->showEmpty(QStringLiteral("평면도 없음 · ") + mapTitle(map_),
                             QStringLiteral("카메라 %1대 · 목록에서 보기").arg(cams.size()),
                             maps_ok_ ? QStringLiteral("평면도 올리기") : QStringLiteral("카메라 배치하기"), can, tip);
     } else {

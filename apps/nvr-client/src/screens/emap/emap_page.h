@@ -1,7 +1,7 @@
 #pragma once
 // E-map(S17) — "창" 의 별도 창(도구 창 id "emap")에 뜨는 화면. objectName S17. 와이어프레임 EMap.dc.html.
 //   도구줄: E-map · ? · 위치 경로(S17-01-path) · [상위 지역] · 층(형제 지도) 단추 · [시야각] [이벤트 깜박임](켬 = 강조) ·
-//           [편집](켬 = "편집 중") · 다른 모니터로(S17-detach) · 저장 상태 칩.
+//           [편집](켬 = "편집 중") · 별도 창으로 분리(S17-detach → 창 배치 monitors.arrange) · 저장 상태 칩.
 //   저장 실패 띠(S17-failed): 원인 · 시각 + [다시 시도] [변경 버리기] — 편집 내용은 그대로 남는다.
 //   지도 틀(S17-01 판, emap_canvas.h) + 범례 · 확대 단추 · 미리보기(S17-04: 영상 위 이름 · 시각, 상태, [라이브] [재생] ✕) ·
 //   판 안 상태 카드(S17-01-state: 평면도 없음 · 불러오는 중 · 오류, emap_state_view.h).
@@ -141,13 +141,16 @@ class EmapPage : public QWidget {
   void refreshClock();
   // 편집 초안을 버린다 — 바꾼 것이 있으면 10초 되돌리기 토스트(되돌리면 같은 지도에서 편집을 다시 연다)
   void dropDraft(bool and_reload);
-  void moveToOtherScreen();
+  void paintStatusIcons();  // property("statusIcon") 을 단 QLabel 에 상태 아이콘(테마 색)
   void openLive();
   void closeLive();
   void step();
   const MapCamera* camera(const QString& id) const;
   QString mapName(const QString& id) const;
-  QString noteOf(const QString& camera) const;
+  // 판 안 빈 카드 제목의 지도 이름 — 부모가 평면도 없는 묶음(건물)이면 "본관동 2층" 처럼 부모 이름을 앞에
+  QString mapTitle(const QString& id) const;
+  // 상태 글(기호 없이): brief = 이름표 · 목록용 짧은 이벤트 이름("모션 14:32:07"), 아니면 라이브 이름("모션 감지 …")
+  QString noteOf(const QString& camera, bool brief) const;
   std::optional<Cone> coneOf(const QString& camera) const;
   QList<MapCamera> visibleCameras() const;
   bool switching() const;
@@ -207,7 +210,10 @@ class EmapPage : public QWidget {
   QLabel* preview_clock_ = nullptr;
   QTimer* clock_tick_ = nullptr;
   QLabel* preview_status_ = nullptr;
-  QLabel* preview_placeholder_ = nullptr;
+  QLabel* preview_status_icon_ = nullptr;
+  QWidget* preview_placeholder_ = nullptr;
+  QLabel* preview_placeholder_icon_ = nullptr;
+  QLabel* preview_placeholder_text_ = nullptr;
   video::VideoWidget* preview_video_ = nullptr;
   QPushButton* preview_live_ = nullptr;
   QPushButton* preview_playback_ = nullptr;

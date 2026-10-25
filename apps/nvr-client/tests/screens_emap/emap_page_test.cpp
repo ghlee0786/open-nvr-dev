@@ -2,9 +2,12 @@
 // offscreen 그리기(평면도 · 부채꼴 · 상태 고리 · 핫스팟) · 계층 이동(핫스팟 · 하위 지도 · 상위 · 층) · 미리보기 의도 ·
 // 깜박임(동작 줄이기) · 편집(카메라 MIME 놓기 · 옮기기 · 방향 · 평면도 20 MB) · 저장 · 저장 실패(다시 시도 · 버리기) ·
 // 지도 API 없음(서버 준비 중) · 평면도 없음 · 오류 · 권한 없음 · SSE · 의도 emap.open 설치를 본다.
+#include <algorithm>
 #include <cmath>
 
 #include <QApplication>
+#include <QLineF>
+#include <QtMath>
 #include <QBuffer>
 #include <QComboBox>
 #include <QDropEvent>
@@ -274,10 +277,41 @@ TEST_F(EmapTest, DrawsPlanConesStatusRingsAndHotspotsOffscreen) {
   // 부채꼴 — c3 오른쪽(0°) 안쪽은 강조색이 섞여 평면도 색과 달라진다
   const QColor cone = img.pixelColor(at(canvas->toWidget(QPointF(0.1, 0.8)) + QPointF(60, 0)));
   EXPECT_FALSE(similar(cone, kPlanColor, 8));
+  // 부채꼴 모양 = 캔버스와 같은 이등변 삼각형(c3: 0° · 시야각 90° · 축 길이 L). 축 0.9L · 옆 0.8L 은 삼각형 안이지만
+  // 카메라에서 1.2L 이라 호(부채꼴)라면 밖이다. 축 1.1L 은 둘 다 밖.
+  {
+    const QPointF c3(*canvas->cameraCenter(QStringLiteral("c3")));
+    const double L = 0.25 * std::max(canvas->planRect().width(), canvas->planRect().height());
+    EXPECT_FALSE(similar(img.pixelColor(at(c3 + QPointF(0.9 * L, -0.8 * L))), kPlanColor, 8)) << "삼각형 모서리 쪽이 비었다";
+    EXPECT_TRUE(similar(img.pixelColor(at(c3 + QPointF(1.1 * L, 0))), kPlanColor, 12)) << "축 길이 밖까지 칠했다";
+  }
+  // 이름표 글(캔버스 "로비 DomeCam1 · ! 모션 14:32:07" · "DomeCam3 · ✕ 끊김") — 기호는 아이콘이라 글에는 없다
+  for (const auto& pin : canvas->pins()) {
+    if (pin.id == QLatin1String("c1"))
+      EXPECT_EQ(pin.note, QStringLiteral("모션 ") + ui::kit::formatTime(kNow - 60'000'000, ui::kit::TimeFormat::Time));
+    if (pin.id == QLatin1String("c4")) EXPECT_EQ(pin.note, QStringLiteral("끊김"));
+    if (pin.id == QLatin1String("c3")) EXPECT_TRUE(pin.note.isEmpty());
+  }
   // 상태 고리 = 토큰 색(정상 ok · 끊김 rec)
   auto& theme = ui::ThemeManager::instance();
   EXPECT_TRUE(ringHas(img, at(*canvas->cameraCenter(QStringLiteral("c3"))), int(14 * dpr), theme.color(u"ok")));
   EXPECT_TRUE(ringHas(img, at(*canvas->cameraCenter(QStringLiteral("c4"))), int(14 * dpr), theme.color(u"rec")));
+  // 원 배지(캔버스 자리 +8 · −20, 14px): 상태색 바탕 + inv 기호 아이콘 — 이벤트 ev · 끊김 rec
+  auto badge = [&](const QString& id, const QColor& bg) {
+    const QPointF b = QPointF(*canvas->cameraCenter(id)) + QPointF(15, -13);
+    bool has_bg = false, has_mark = false;
+    for (int dx = -5; dx <= 5; ++dx)
+      for (int dy = -5; dy <= 5; ++dy) {
+        if (dx * dx + dy * dy > 25) continue;
+        const QColor px = img.pixelColor(at(b + QPointF(dx, dy)));
+        has_bg |= similar(px, bg, 20);
+        has_mark |= similar(px, theme.color(u"inv"), 30);
+      }
+    return has_bg && has_mark;
+  };
+  EXPECT_TRUE(badge(QStringLiteral("c1"), theme.color(u"ev")));
+  EXPECT_TRUE(badge(QStringLiteral("c4"), theme.color(u"rec")));
+  EXPECT_FALSE(badge(QStringLiteral("c3"), theme.color(u"ev")));  // 정상은 배지 없음
   // 오른쪽 목록 — 지도에 없는 카메라도 보인다
   auto* list = find<QListWidget>(p.get(), QStringLiteral("S17-02-list"));
   EXPECT_EQ(list->count(), 5);
@@ -287,7 +321,7 @@ TEST_F(EmapTest, DrawsPlanConesStatusRingsAndHotspotsOffscreen) {
   // 행 오른쪽 작은 글 = 상태(이벤트 유형 · 끊김 · 알람), 기호 · 색은 kStatusRole
   for (int i = 0; i < list->count(); ++i) {
     const QString id = list->item(i)->data(Qt::UserRole).toString();
-    if (id == QLatin1String("c1")) EXPECT_EQ(sub(list, i), QStringLiteral("모션 감지"));  // 이벤트 유형 이름은 라이브와 같다
+    if (id == QLatin1String("c1")) EXPECT_EQ(sub(list, i), QStringLiteral("모션"));  // 캔버스 "모션"(짧은 이름)
     if (id == QLatin1String("c4")) EXPECT_EQ(sub(list, i), QStringLiteral("끊김"));
     if (id == QLatin1String("c2")) EXPECT_EQ(sub(list, i), QStringLiteral("알람"));
   }
@@ -312,11 +346,31 @@ TEST_F(EmapTest, DrawsPlanConesStatusRingsAndHotspotsOffscreen) {
 TEST_F(EmapTest, HierarchyNavigation) {
   auto p = f1Page();
   // 층 단추: 부모 + 형제
-  EXPECT_NE(p->findChild<QWidget*>(QStringLiteral("S17-01-floor-campus")), nullptr);
+  auto* floor_campus = find<QAbstractButton>(p.get(), QStringLiteral("S17-01-floor-campus"));
+  EXPECT_TRUE(floor_campus->isVisible());
+  EXPECT_FALSE(floor_campus->isChecked());
   auto* floor_f2 = find<QAbstractButton>(p.get(), QStringLiteral("S17-01-floor-f2"));
   EXPECT_TRUE(waitUntil([&] { return floor_f2->isVisible(); }, kWaitMs));
   EXPECT_FALSE(floor_f2->isChecked());
   EXPECT_TRUE(find<QAbstractButton>(p.get(), QStringLiteral("S17-01-floor-f1"))->isChecked());
+  // f.pick(go): 보던 층(f1)을 다시 누르면 sel 유지, 다른 지도로 가면 sel = '', 돌아와도 비어 있다(캔버스 sel: v === 'f1' ? s.sel : '')
+  p->selectCamera(QStringLiteral("c1"));
+  find<QAbstractButton>(p.get(), QStringLiteral("S17-01-floor-f1"))->click();
+  EXPECT_EQ(p->currentMap(), QStringLiteral("f1"));
+  EXPECT_EQ(p->previewCamera(), QStringLiteral("c1"));
+  EXPECT_TRUE(find(p.get(), QStringLiteral("S17-04"))->isVisible());
+  EXPECT_TRUE(find<QAbstractButton>(p.get(), QStringLiteral("S17-01-floor-f1"))->isChecked());
+  find<QAbstractButton>(p.get(), QStringLiteral("S17-01-floor-campus"))->click();
+  ASSERT_EQ(p->currentMap(), QStringLiteral("campus"));
+  EXPECT_TRUE(p->previewCamera().isEmpty());
+  EXPECT_TRUE(p->canvas()->selected().isEmpty());
+  // 캠퍼스(최상위)에도 층 단추가 있다(캔버스 캠퍼스 보기) — 캠퍼스 켬
+  EXPECT_TRUE(find(p.get(), QStringLiteral("S17-01-floors"))->isVisible());
+  EXPECT_TRUE(find<QAbstractButton>(p.get(), QStringLiteral("S17-01-floor-campus"))->isChecked());
+  find<QAbstractButton>(p.get(), QStringLiteral("S17-01-floor-f1"))->click();
+  ASSERT_EQ(p->currentMap(), QStringLiteral("f1"));
+  EXPECT_TRUE(p->previewCamera().isEmpty());
+  EXPECT_FALSE(find(p.get(), QStringLiteral("S17-04"))->isVisible());
   // 핫스팟 → 하위 지도
   const auto spot = p->canvas()->spotRect(QStringLiteral("gate"));
   ASSERT_TRUE(spot.has_value());
@@ -359,7 +413,12 @@ TEST_F(EmapTest, PreviewAndIntents) {
   auto* preview = find<QWidget>(p.get(), QStringLiteral("S17-04"));
   EXPECT_TRUE(preview->isVisible());
   EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S17-04-name"))->text(), QStringLiteral("로비 DomeCam1"));
-  EXPECT_TRUE(find<QLabel>(p.get(), QStringLiteral("S17-04-status"))->text().startsWith(QStringLiteral("! 모션 감지")));
+  // 상태 줄 = 기호 아이콘(이벤트 flag — 범례 · 목록 · 배지와 같음) + 라이브와 같은 긴 이름
+  EXPECT_TRUE(find<QLabel>(p.get(), QStringLiteral("S17-04-status"))->text().startsWith(QStringLiteral("모션 감지 ")));
+  EXPECT_TRUE(find<QLabel>(p.get(), QStringLiteral("S17-04-status"))->text().endsWith(QStringLiteral(" · 미확인")));
+  auto* status_icon = find<QLabel>(p.get(), QStringLiteral("S17-04-status-icon"));
+  EXPECT_EQ(Status(status_icon->property("statusIcon").toInt()), Status::Event);
+  EXPECT_FALSE(status_icon->pixmap().isNull());
   EXPECT_EQ(p->canvas()->selected(), QStringLiteral("c1"));
   find<QPushButton>(p.get(), QStringLiteral("S17-04-live"))->click();
   find<QPushButton>(p.get(), QStringLiteral("S17-04-playback"))->click();
@@ -372,7 +431,11 @@ TEST_F(EmapTest, PreviewAndIntents) {
   EXPECT_EQ(args.value(QStringLiteral("at_us")).toLongLong(), kNow - 60'000'000 - 5'000'000);  // 이벤트 5초 전
   // 끊긴 카메라 — 영상 자리에 신호 없음
   click(p->canvas(), *p->canvas()->cameraCenter(QStringLiteral("c4")));
-  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S17-04-video"))->text(), QStringLiteral("✕ 신호 없음"));
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S17-04-video-text"))->text(), QStringLiteral("신호 없음"));
+  EXPECT_TRUE(find<QLabel>(p.get(), QStringLiteral("S17-04-video-icon"))->isVisible());  // ✕ 기호 아이콘
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S17-04-status"))->text(), QStringLiteral("연결 끊김"));
+  EXPECT_EQ(Status(find<QLabel>(p.get(), QStringLiteral("S17-04-status-icon"))->property("statusIcon").toInt()),
+            Status::Offline);
   // 목록 클릭도 미리보기, 빈 곳 클릭은 닫기
   auto* list = find<QListWidget>(p.get(), QStringLiteral("S17-02-list"));
   const QString third = list->item(2)->data(Qt::UserRole).toString();
@@ -411,7 +474,11 @@ TEST_F(EmapTest, EditDropMoveConeAndSave) {
   ASSERT_TRUE(p->editing());
   EXPECT_TRUE(find<QWidget>(p.get(), QStringLiteral("S17-05"))->isVisible());
   EXPECT_TRUE(p->canvas()->property("editing").toBool());
-  EXPECT_FALSE(find<QPushButton>(p.get(), QStringLiteral("S17-05-save"))->isEnabled());  // 바꾼 것 없음
+  // 캔버스 [저장]은 주 버튼 · 늘 켬 — 바꾼 것이 없으면 이유를 툴팁에
+  auto* save_btn = find<QPushButton>(p.get(), QStringLiteral("S17-05-save"));
+  EXPECT_TRUE(save_btn->isEnabled());
+  EXPECT_EQ(save_btn->property("kind").toString(), QStringLiteral("primary"));
+  EXPECT_EQ(save_btn->toolTip(), QStringLiteral("바꾼 내용이 없습니다 — 누르면 편집을 끝냅니다"));
   // 트리 · 목록에서 끌어 온 카메라(다른 지역 o1 포함)를 놓는다
   drop(p->canvas(), {QStringLiteral("c5"), QStringLiteral("o1")}, p->canvas()->toWidget(QPointF(0.7, 0.7)));
   ASSERT_EQ(p->draft().moved.size(), 2);
@@ -670,18 +737,120 @@ TEST_F(EmapTest, WireframeHandlersToggleZoomCloseSel) {
   // c.pick → sel = n, closeSel(✕) → sel = ''
   click(canvas, *canvas->cameraCenter(QStringLiteral("c3")));
   ASSERT_EQ(p->previewCamera(), QStringLiteral("c3"));
-  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S17-04-status"))->text(), QStringLiteral("● 정상"));
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S17-04-status"))->text(), QStringLiteral("정상"));
+  EXPECT_EQ(Status(find<QLabel>(p.get(), QStringLiteral("S17-04-status-icon"))->property("statusIcon").toInt()), Status::Ok);
   EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S17-04-clock"))->text(),
             ui::kit::formatTime(kNow, ui::kit::TimeFormat::Time));
   find<QPushButton>(p.get(), QStringLiteral("S17-04-close"))->click();
   EXPECT_TRUE(p->previewCamera().isEmpty());
   EXPECT_FALSE(find(p.get(), QStringLiteral("S17-04"))->isVisible());
-  // 다른 모니터로 — 화면이 하나면 비활성 + 툴팁
+  // 별도 창으로 분리(캔버스 링크 → MultiMonitor) = 창 배치 의도 — 모니터 수와 관계없이 늘 같다
   auto* detach = find<QPushButton>(p.get(), QStringLiteral("S17-detach"));
-  if (QGuiApplication::screens().size() < 2) {
-    EXPECT_FALSE(detach->isEnabled());
-    EXPECT_EQ(detach->toolTip(), QStringLiteral("다른 모니터가 없습니다"));
-  }
+  EXPECT_TRUE(detach->isEnabled());
+  EXPECT_EQ(detach->accessibleName(), QStringLiteral("별도 창으로 분리"));
+  EXPECT_EQ(detach->toolTip(), QStringLiteral("별도 창으로 분리"));
+  EXPECT_FALSE(detach->icon().isNull());
+  QSignalSpy intents(p.get(), &EmapPage::intentRequested);
+  detach->click();
+  ASSERT_EQ(intents.size(), 1);
+  EXPECT_EQ(intents[0][0].toString(), QStringLiteral("monitors.arrange"));
+  EXPECT_EQ(intents[0][1].toMap().value(QStringLiteral("window")).toString(), QStringLiteral("emap"));
+}
+
+// toggleEdit 을 [저장]으로 — 바꾼 것이 없으면 요청 없이 편집만 끝낸다(캔버스 [저장] onClick = toggleEdit)
+TEST_F(EmapTest, SaveWithoutChangesJustEndsEdit) {
+  auto p = f1Page();
+  p->setEditing(true);
+  ASSERT_TRUE(p->editing());
+  auto* save_btn = find<QPushButton>(p.get(), QStringLiteral("S17-05-save"));
+  ASSERT_TRUE(save_btn->isEnabled());
+  save_btn->click();
+  EXPECT_FALSE(p->editing());
+  EXPECT_FALSE(find(p.get(), QStringLiteral("S17-05"))->isVisible());
+  EXPECT_EQ(writes(), 0);
+  EXPECT_EQ(p->findChild<ui::kit::Toast*>(), nullptr);  // 버린 것이 없으니 되돌리기 토스트도 없다
+  // 바꾼 것이 있으면 툴팁이 건수를 말한다
+  p->setEditing(true);
+  p->placeCamera(QStringLiteral("c5"), QPointF(0.4, 0.4));
+  EXPECT_EQ(save_btn->toolTip(), QStringLiteral("바꾼 내용 1건을 저장합니다"));
+}
+
+// S17-05 부채꼴 손잡이: 끝을 끌면 방향 · 거리, 양옆을 끌면 시야각 — 초안 · 편집 칸 숫자가 함께 바뀐다
+TEST_F(EmapTest, ConeHandlesSetDirectionRangeAndFov) {
+  auto p = f1Page();
+  EmapCanvas* canvas = p->canvas();
+  using H = EmapCanvas::ConeHandle;
+  // 보기 모드에는 손잡이가 없다(끌면 그리드로 끌기)
+  p->setEditing(true);
+  click(canvas, *canvas->cameraCenter(QStringLiteral("c3")));  // 편집 중 원 클릭 = 고르기
+  ASSERT_EQ(canvas->selected(), QStringLiteral("c3"));
+  const QPointF c(*canvas->cameraCenter(QStringLiteral("c3")));
+  const double side = std::max(canvas->planRect().width(), canvas->planRect().height());
+  // 놓는 자리는 소수 좌표 그대로(정수로 반올림하면 각이 0.5° 씩 흔들린다)
+  auto drag = [&](QPoint from, QPointF to) {
+    QTest::mousePress(canvas, Qt::LeftButton, {}, from);
+    QMouseEvent move(QEvent::MouseMove, to, canvas->mapToGlobal(to), Qt::NoButton, Qt::LeftButton, {});
+    QApplication::sendEvent(canvas, &move);
+    QMouseEvent release(QEvent::MouseButtonRelease, to, canvas->mapToGlobal(to), Qt::LeftButton, Qt::NoButton, {});
+    QApplication::sendEvent(canvas, &release);
+  };
+  auto polar = [&](double deg, double r) {
+    const double a = qDegreesToRadians(deg);
+    return c + QPointF(std::cos(a), std::sin(a)) * r * side;
+  };
+  // 끝 손잡이 = 축 끝(c3: 0° · 거리 0.25)
+  const auto tip = canvas->coneHandle(QStringLiteral("c3"), H::Tip);
+  ASSERT_TRUE(tip.has_value());
+  EXPECT_NEAR(tip->x(), c.x() + 0.25 * side, 2);
+  EXPECT_NEAR(tip->y(), c.y(), 2);
+  // 오른쪽 위(315°)로 0.15 — 방향 315 · 거리 0.15, 시야각은 그대로
+  drag(*tip, polar(315, 0.15));
+  ASSERT_TRUE(p->draft().cones.contains(QStringLiteral("c3")));
+  EXPECT_DOUBLE_EQ(p->draft().cones[QStringLiteral("c3")].dir_deg, 315);
+  EXPECT_DOUBLE_EQ(p->draft().cones[QStringLiteral("c3")].range, 0.15);
+  EXPECT_DOUBLE_EQ(p->draft().cones[QStringLiteral("c3")].fov_deg, 90);
+  EXPECT_EQ(find<QSpinBox>(p.get(), QStringLiteral("S17-05-dir"))->value(), 315);
+  EXPECT_EQ(find<QSpinBox>(p.get(), QStringLiteral("S17-05-range"))->value(), 15);
+  // 옆 손잡이(축 + 45°)를 축에서 30° 로 — 시야각 60
+  const auto right = canvas->coneHandle(QStringLiteral("c3"), H::Right);
+  ASSERT_TRUE(right.has_value());
+  EXPECT_NEAR(QLineF(QPointF(*right), polar(0, 0.15 * std::sqrt(2.0))).length(), 0, 2);  // 삼각형 먼 변 끝
+  drag(*right, polar(345, 0.15));
+  EXPECT_DOUBLE_EQ(p->draft().cones[QStringLiteral("c3")].fov_deg, 60);
+  EXPECT_DOUBLE_EQ(p->draft().cones[QStringLiteral("c3")].dir_deg, 315);
+  EXPECT_EQ(find<QSpinBox>(p.get(), QStringLiteral("S17-05-fov"))->value(), 60);
+  EXPECT_EQ(saveState(p.get()), QStringLiteral("dirty"));
+  // 저장하면 지도 API 로 간다
+  p->save();
+  ASSERT_TRUE(waitUntil([&] { return saveState(p.get()) == QLatin1String("saved"); }, kWaitMs));
+  bool found = false;
+  for (const json& cam : maps_["f1"]["cameras"])
+    if (cam["camera"] == "c3") found = cam["dir_deg"].get<double>() == 315 && cam["fov_deg"].get<double>() == 60;
+  EXPECT_TRUE(found);
+}
+
+// 손잡이는 편집 중 · 고른 카메라에만 — 다른 카메라를 고르면 c3 의 손잡이 자리를 끌어도 바뀌지 않는다
+TEST_F(EmapTest, ConeHandlesOnlyForSelectedWhileEditing) {
+  auto p = f1Page();
+  EmapCanvas* canvas = p->canvas();
+  const auto tip = canvas->coneHandle(QStringLiteral("c3"), EmapCanvas::ConeHandle::Tip);
+  ASSERT_TRUE(tip.has_value());
+  auto drag = [&](QPoint from, QPoint to) {
+    QTest::mousePress(canvas, Qt::LeftButton, {}, from);
+    QMouseEvent move(QEvent::MouseMove, QPointF(to), canvas->mapToGlobal(QPointF(to)), Qt::NoButton, Qt::LeftButton, {});
+    QApplication::sendEvent(canvas, &move);
+    QTest::mouseRelease(canvas, Qt::LeftButton, {}, to);
+  };
+  // 보기 모드: 고른 카메라라도 손잡이 없음
+  p->selectCamera(QStringLiteral("c3"));
+  drag(*tip, *tip + QPoint(0, 40));
+  EXPECT_TRUE(p->draft().empty());
+  // 편집 중 · c1 을 고름 → c3 손잡이 자리는 빈 판
+  p->setEditing(true);
+  click(canvas, *canvas->cameraCenter(QStringLiteral("c1")));
+  ASSERT_EQ(canvas->selected(), QStringLiteral("c1"));
+  drag(*tip, *tip + QPoint(0, 40));
+  EXPECT_FALSE(p->draft().cones.contains(QStringLiteral("c3")));
 }
 
 TEST_F(EmapTest, BlinkStopsAfterTenSecondsRingStays) {

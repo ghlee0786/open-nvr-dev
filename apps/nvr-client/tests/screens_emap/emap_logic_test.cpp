@@ -105,7 +105,17 @@ TEST(EmapLogic, HierarchySummaryAndSiblings) {
   EXPECT_EQ(ids, (QStringList{QStringLiteral("b"), QStringLiteral("c")}));  // d 는 f2 에 놓였다
   EXPECT_EQ(siblingMaps(idx, QStringLiteral("f1")),
             (QStringList{QStringLiteral("campus"), QStringLiteral("f1"), QStringLiteral("f2")}));
-  EXPECT_EQ(siblingMaps(idx, QStringLiteral("campus")), (QStringList{QStringLiteral("campus")}));
+  // 최상위(캠퍼스 보기)도 층 단추가 있다: 최상위 지도들 + 자기 하위(캔버스 캠퍼스 · 1층 · 2층 · B1)
+  EXPECT_EQ(siblingMaps(idx, QStringLiteral("campus")),
+            (QStringList{QStringLiteral("campus"), QStringLiteral("f1"), QStringLiteral("f2")}));
+  EXPECT_EQ(siblingMaps(idx, QStringLiteral("gate")), (QStringList{QStringLiteral("f1"), QStringLiteral("gate")}));
+  // 짧은 이벤트 이름(이름표 · 목록) — 끝의 " 감지" 만 뗀다
+  EXPECT_EQ(shortEventName(QStringLiteral("모션 감지")), QStringLiteral("모션"));
+  EXPECT_EQ(shortEventName(QStringLiteral("라인 통과")), QStringLiteral("라인 통과"));
+  EXPECT_EQ(shortEventName(QStringLiteral(" 감지")), QStringLiteral(" 감지"));
+  // 설치 자리(PRD cameras.description)는 목록 오른쪽 글
+  EXPECT_EQ(mapCamerasFromJson(json::array({{{"id", "x"}, {"description", " 101호 "}}}))[0].description, QStringLiteral("101호"));
+  EXPECT_EQ(statusIconName(Status::Event), QStringLiteral("flag-fill"));
   const auto boxes = autoHotspots({QStringLiteral("f1"), QStringLiteral("f2"), QStringLiteral("x"), QStringLiteral("y")});
   ASSERT_EQ(boxes.size(), 4);
   for (const auto& b : boxes) EXPECT_TRUE(QRectF(0, 0, 1, 1).contains(b.rect));

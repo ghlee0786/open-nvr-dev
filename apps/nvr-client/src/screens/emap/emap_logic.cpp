@@ -47,6 +47,7 @@ QList<MapCamera> mapCamerasFromJson(const json& j) {
     m.name = jstr(c, "name");
     if (m.name.isEmpty()) m.name = m.id;
     m.region = jstr(c, "region_id");
+    m.description = jstr(c, "description").simplified();
     m.map = jstr(c, "map_id");
     const auto x = jnum(c, "map_x"), y = jnum(c, "map_y");
     if (!m.map.isEmpty() && x && y) m.pos = QPointF(std::clamp(*x, 0.0, 1.0), std::clamp(*y, 0.0, 1.0));
@@ -112,6 +113,16 @@ QString statusName(Status s) {
     case Status::Ok: break;
   }
   return QStringLiteral("정상");
+}
+
+QString statusIconName(Status s) {
+  switch (s) {
+    case Status::Event: return QStringLiteral("flag-fill");
+    case Status::Offline: return QStringLiteral("x-circle-fill");
+    case Status::Alarm: return QStringLiteral("diamond-fill");
+    case Status::Ok: break;
+  }
+  return QStringLiteral("record-fill");
 }
 
 // ---------------------------------------------------------------- 상태
@@ -224,9 +235,20 @@ QStringList siblingMaps(const RegionIndex& index, const QString& map) {
   if (!r) return index.children(QString());
   const QString parent = r->parent.isEmpty() || !index.find(r->parent) ? QString() : r->parent;
   QStringList out;
-  if (!parent.isEmpty()) out << parent;
-  out << index.children(parent);
+  if (!parent.isEmpty()) {
+    out << parent << index.children(parent);
+    return out;
+  }
+  // 최상위(캔버스 캠퍼스 보기): 최상위 지도들 + 자기 하위 — 캠퍼스에서도 층 단추가 보인다(캔버스 캠퍼스 · 1층 · 2층 · B1)
+  out << index.children(QString());
+  for (const QString& child : index.children(map))
+    if (!out.contains(child)) out << child;
   return out;
+}
+
+QString shortEventName(const QString& name) {
+  static const QString suffix = QStringLiteral(" 감지");
+  return name.endsWith(suffix) && name.size() > suffix.size() ? name.left(name.size() - suffix.size()) : name;
 }
 
 QList<Hotspot> autoHotspots(const QStringList& children, bool full) {

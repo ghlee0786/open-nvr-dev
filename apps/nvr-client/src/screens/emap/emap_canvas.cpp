@@ -14,6 +14,7 @@
 #include <QPainterPath>
 #include <QTimer>
 #include <QWheelEvent>
+#include <QtMath>
 
 #include "layout/mime.h"
 #include "ui/icons.h"
@@ -52,6 +53,67 @@ QColor textColor(Status s) {
 }
 
 bool attention(Status s) { return s == Status::Event || s == Status::Alarm; }
+
+// 부채꼴 모양 — 캔버스 SVG(M10 45 L130 5 L130 85 Z)와 같은 이등변 삼각형: 꼭짓점 = 카메라, 축 길이 = 거리,
+// 먼 변은 축에 수직. 시야각이 넓으면(150° 이상 — 어안 · 파노라마) 삼각형이 끝없이 넓어지므로 호(부채꼴)로 그린다.
+constexpr double kTriangleMaxFov = 150;
+constexpr int kHandle = 5;     // 편집 손잡이 반지름
+constexpr int kHandleHit = 9;  // 손잡이 누름 판정
+
+struct ConeGeom {
+  QPointF tip, left, right;  // 축 끝(방향 · 거리 손잡이) · 양옆(시야각 손잡이)
+};
+
+ConeGeom coneGeom(QPointF c, const Cone& cone, double length) {
+  const double a = qDegreesToRadians(cone.dir_deg), half = qDegreesToRadians(cone.fov_deg / 2);
+  const QPointF axis(std::cos(a), std::sin(a)), perp(-std::sin(a), std::cos(a));
+  ConeGeom g;
+  g.tip = c + axis * length;
+  if (cone.fov_deg < kTriangleMaxFov) {
+    const double w = length * std::tan(half);
+    g.left = g.tip - perp * w;
+    g.right = g.tip + perp * w;
+  } else {
+    g.left = c + QPointF(std::cos(a - half), std::sin(a - half)) * length;
+    g.right = c + QPointF(std::cos(a + half), std::sin(a + half)) * length;
+  }
+  return g;
+}
+
+QPainterPath conePath(QPointF c, const Cone& cone, double length) {
+  QPainterPath path(c);
+  if (cone.fov_deg < kTriangleMaxFov) {
+    const ConeGeom g = coneGeom(c, cone, length);
+    path.lineTo(g.left);
+    path.lineTo(g.right);
+  } else {
+    // Qt 각도는 반시계 · 3시 기준, 지도 방향은 시계 방향
+    path.arcTo(QRectF(c.x() - length, c.y() - length, length * 2, length * 2), -cone.dir_deg + cone.fov_deg / 2,
+               -cone.fov_deg);
+  }
+  path.closeSubpath();
+  return path;
+}
+
+// 상태 기호 아이콘 + 글 한 줄(이름표 · 건물 상자). 왼쪽 위 = at, 높이 = h. 그린 폭을 돌려준다.
+double drawIconText(QPainter& p, QPointF at, double h, const QString& icon, const QString& text, const QFont& font,
+                    const QColor& color, qreal dpr) {
+  const QFontMetrics fm(font);
+  double x = at.x();
+  if (!icon.isEmpty()) {
+    const int px = m::kIconXs;
+    p.drawPixmap(QRectF(x, at.y() + (h - px) / 2.0, px, px).toRect(), ui::iconPixmap(icon, px, color, dpr));
+    x += px + m::kSpace2xs + 1;
+  }
+  p.setFont(font);
+  p.setPen(color);
+  p.drawText(QRectF(x, at.y(), fm.horizontalAdvance(text) + 1, h), Qt::AlignLeft | Qt::AlignVCenter, text);
+  return x + fm.horizontalAdvance(text) - at.x();
+}
+
+double iconTextWidth(const QString& icon, const QString& text, const QFont& font) {
+  return (icon.isEmpty() ? 0 : m::kIconXs + m::kSpace2xs + 1) + QFontMetrics(font).horizontalAdvance(text);
+}
 
 }  // namespace
 
@@ -218,6 +280,56 @@ std::optional<QRect> EmapCanvas::spotRect(const QString& region) const {
   return std::nullopt;
 }
 
+double EmapCanvas::coneLength(const Cone& cone) const {
+  const QRectF plan = planRect();
+  return cone.range * std::max(plan.width(), plan.height());
+}
+
+std::optional<QPoint> EmapCanvas::coneHandle(const QString& camera, ConeHandle which) const {
+  for (const Pin& p : pins_) {
+    if (p.id != camera || !p.cone) continue;
+    const ConeGeom g = coneGeom(toWidget(p.pos), *p.cone, coneLength(*p.cone));
+    return (which == ConeHandle::Tip ? g.tip : which == ConeHandle::Left ? g.left : g.right).toPoint();
+  }
+  return std::nullopt;
+}
+
+std::optional<EmapCanvas::ConeHandle> EmapCanvas::handleAt(QPointF at) const {
+  // 손잡이는 편집 중 · 시야각 켬 · 고른 카메라에만(그린 것과 같은 조건)
+  if (!editing_ || !cones_ || selected_.isEmpty()) return std::nullopt;
+  for (const Pin& p : pins_) {
+    if (p.id != selected_ || !p.cone || p.status == Status::Offline) continue;
+    for (ConeHandle h : {ConeHandle::Tip, ConeHandle::Left, ConeHandle::Right})
+      if (auto pt = coneHandle(p.id, h); pt && QLineF(QPointF(*pt), at).length() <= kHandleHit) return h;
+  }
+  return std::nullopt;
+}
+
+void EmapCanvas::dragHandle(QPointF at) {
+  for (Pin& p : pins_) {
+    if (p.id != selected_ || !p.cone) continue;
+    const QPointF v = at - toWidget(p.pos);
+    const double ang = std::fmod(qRadiansToDegrees(std::atan2(v.y(), v.x())) + 360.0, 360.0);
+    Cone cone = *p.cone;
+    if (*handle_ == ConeHandle::Tip) {
+      // 끝: 방향 = 카메라 → 손잡이, 거리 = 판 긴 변에 대한 비율(1% 단위 — 편집 칸과 같은 걸음)
+      const QRectF plan = planRect();
+      cone.dir_deg = std::fmod(std::round(ang), 360.0);
+      cone.range = std::clamp(std::round(std::hypot(v.x(), v.y()) / std::max(1.0, std::max(plan.width(), plan.height())) *
+                                         100.0) / 100.0,
+                              0.01, 1.0);
+    } else {
+      // 양옆: 시야각 = 방향과 이루는 각의 두 배(5° ~ 360°)
+      cone.fov_deg = std::clamp(std::round(2.0 * std::abs(std::remainder(ang - cone.dir_deg, 360.0))), 5.0, 360.0);
+    }
+    if (cone == *p.cone) return;
+    p.cone = cone;
+    update();
+    emit coneEdited(p.id, cone);
+    return;
+  }
+}
+
 const EmapCanvas::Pin* EmapCanvas::pinAt(QPointF p) const {
   // 나중에 그린 것(위)이 먼저 맞는다
   for (auto it = pins_.crbegin(); it != pins_.crend(); ++it)
@@ -277,17 +389,11 @@ void EmapCanvas::paintEvent(QPaintEvent*) {
     for (const Pin& pin : pins_) {
       if (!pin.cone || pin.status == Status::Offline) continue;
       const QPointF c = toWidget(drag_pos_ && dragging_ && pin.id == press_camera_ ? *drag_pos_ : pin.pos);
-      const double radius = pin.cone->range * std::max(plan.width(), plan.height());
-      QPainterPath path(c);
-      // Qt 각도는 반시계 · 3시 기준, 지도 방향은 시계 방향
-      path.arcTo(QRectF(c.x() - radius, c.y() - radius, radius * 2, radius * 2),
-                 -pin.cone->dir_deg + pin.cone->fov_deg / 2, -pin.cone->fov_deg);
-      path.closeSubpath();
       QColor fill = attention(pin.status) ? (pin.status == Status::Alarm ? tok("rec") : tok("ev")) : tok("ac");
       fill.setAlphaF(attention(pin.status) ? 0.26 : 0.16);
       p.setPen(Qt::NoPen);
       p.setBrush(fill);
-      p.drawPath(path);
+      p.drawPath(conePath(c, *pin.cone, coneLength(*pin.cone)));
     }
   p.restore();
 
@@ -316,35 +422,50 @@ void EmapCanvas::paintEvent(QPaintEvent*) {
     p.setPen(tok("tx"));
     p.drawText(QRectF(c.x() - kDot, c.y() - kDot, kDot * 2, kDot * 2), Qt::AlignCenter, QString::number(pin.number));
 
-    // 상태 기호(색만으로 가르지 않는다) — 오른쪽 위 작은 원
+    // 상태 배지(색만으로 가르지 않는다) — 캔버스 자리(가운데에서 +8, −20) 14px 원: 상태색 바탕 + inv 기호 아이콘
+    // (이벤트 flag · 끊김 x · 알람 diamond — 범례 · 목록 · 이름표 · 미리보기와 같은 기호)
     if (pin.status != Status::Ok) {
-      const QRectF b(c.x() + 1, c.y() - kDot - 6, m::kIcon - 2, m::kIcon - 2);
-      if (pin.status == Status::Event) {
-        p.setPen(Qt::NoPen);
-        p.setBrush(tok("ev"));
-        p.drawEllipse(b);
-        p.setPen(tok("inv"));
-        p.setFont(ui::uiFont(m::kTextXs, QFont::DemiBold));
-        p.drawText(b, Qt::AlignCenter, QStringLiteral("!"));
+      const QRectF b(c.x() + 8, c.y() - 20, m::kIcon - 2, m::kIcon - 2);
+      p.setPen(Qt::NoPen);
+      p.setBrush(pin.status == Status::Event ? tok("ev") : tok("rec"));
+      p.drawEllipse(b);
+      if (pin.status == Status::Offline) {
+        // ✕: 작은 원 안에서는 x 아이콘(Regular) 선이 너무 가늘어 2px 선 두 개로 그린다
+        const double r = 3;
+        p.setPen(QPen(tok("inv"), 2, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(b.center() + QPointF(-r, -r), b.center() + QPointF(r, r));
+        p.drawLine(b.center() + QPointF(-r, r), b.center() + QPointF(r, -r));
       } else {
-        p.setPen(Qt::NoPen);
-        p.setBrush(tok("pn"));
-        p.drawEllipse(b);
-        const QString icon = pin.status == Status::Alarm ? QStringLiteral("diamond-fill") : QStringLiteral("x-circle-fill");
-        p.drawPixmap(b.toRect(), ui::iconPixmap(icon, int(b.width()), tok("rec"), devicePixelRatioF()));
+        const int px = int(b.width()) - 6;
+        p.drawPixmap(QRectF(b.center().x() - px / 2.0, b.center().y() - px / 2.0, px, px).toRect(),
+                     ui::iconPixmap(statusIconName(pin.status), px, tok("inv"), devicePixelRatioF()));
       }
     }
 
-    const QString text = pin.note.isEmpty() ? pin.name : pin.name + QStringLiteral(" · ") + pin.note;
-    p.setFont(label);
+    // 이름표: "이름 · [기호] 상태"(캔버스 "로비 DomeCam1 · ! 모션 14:32:07" · "DomeCam3 · ✕ 끊김")
     const QFontMetrics fm(label);
-    const QRectF lr(c.x() + kDot + 4, c.y() + 6, fm.horizontalAdvance(text) + 12, fm.height() + 2);
+    const QString head = pin.note.isEmpty() ? pin.name : pin.name + QStringLiteral(" · ");
+    const QString icon = pin.note.isEmpty() || pin.status == Status::Ok ? QString() : statusIconName(pin.status);
+    const double w = fm.horizontalAdvance(head) + (pin.note.isEmpty() ? 0 : iconTextWidth(icon, pin.note, label));
+    const QRectF lr(c.x() + kDot + 4, c.y() + 8, w + 12, fm.height() + 2);
     p.setPen(QPen(tok("ln"), 1));
     p.setBrush(tok("pn"));
     p.drawRoundedRect(lr, m::kRadiusXs, m::kRadiusXs);
-    p.setPen(textColor(pin.status));
-    p.drawText(lr, Qt::AlignCenter, text);
+    const double x = lr.left() + 6 + drawIconText(p, QPointF(lr.left() + 6, lr.top()), lr.height(), QString(), head, label,
+                                                  textColor(pin.status), devicePixelRatioF());
+    if (!pin.note.isEmpty())
+      drawIconText(p, QPointF(x, lr.top()), lr.height(), icon, pin.note, label, textColor(pin.status), devicePixelRatioF());
   }
+
+  // 편집 손잡이(S17-05): 고른 카메라의 부채꼴 끝 = 방향 · 거리, 양옆 = 시야각
+  if (editing_ && cones_)
+    for (const Pin& pin : pins_) {
+      if (pin.id != selected_ || !pin.cone || pin.status == Status::Offline) continue;
+      const ConeGeom g = coneGeom(toWidget(pin.pos), *pin.cone, coneLength(*pin.cone));
+      p.setPen(QPen(tok("ac"), 2));
+      p.setBrush(tok("pn"));
+      for (const QPointF& h : {g.tip, g.left, g.right}) p.drawEllipse(h, kHandle, kHandle);
+    }
 
   // 놓을 자리(트리에서 끌어 오는 중)
   if (drag_pos_ && !dragging_) {
@@ -384,10 +505,14 @@ void EmapCanvas::paintSpot(QPainter& p, const Spot& s) {
                QFontMetrics(meta).elidedText(s.detail.isEmpty() ? camText : camText + QStringLiteral(" · ") + s.detail,
                                              Qt::ElideRight, int(r.width()) - 2 * m::kSpaceMd));
     if (ev) {
+      // 캔버스 "! 이벤트 n" — 기호는 이벤트 아이콘(목록 · 범례와 같은 flag)
       line.translate(0, mh + gap);
-      p.setFont(ui::uiFont(m::kTextSm, QFont::DemiBold));
-      p.setPen(tok("evt"));
-      p.drawText(line, Qt::AlignCenter, QStringLiteral("! 이벤트 %1").arg(s.summary.events));
+      const QFont evFont = ui::uiFont(m::kTextSm, QFont::DemiBold);
+      const QString text = QStringLiteral("이벤트 %1").arg(s.summary.events);
+      const QString icon = statusIconName(Status::Event);
+      const double w = iconTextWidth(icon, text, evFont);
+      drawIconText(p, QPointF(line.center().x() - w / 2, line.top()), line.height(), icon, text, evFont, tok("evt"),
+                   devicePixelRatioF());
     }
     return;
   }
@@ -418,6 +543,12 @@ void EmapCanvas::mousePressEvent(QMouseEvent* e) {
     update();
     return;
   }
+  if (auto h = handleAt(e->position())) {  // 부채꼴 손잡이(편집)
+    handle_ = h;
+    press_camera_.clear();
+    e->accept();
+    return;
+  }
   const Pin* pin = pinAt(e->position());
   press_camera_ = pin ? pin->id : QString();
   press_pos_ = e->position();
@@ -432,7 +563,16 @@ void EmapCanvas::mouseMoveEvent(QMouseEvent* e) {
     update();
     return;
   }
-  if (!(e->buttons() & Qt::LeftButton) || press_camera_.isEmpty()) return QWidget::mouseMoveEvent(e);
+  if (handle_ && (e->buttons() & Qt::LeftButton)) {
+    dragHandle(e->position());
+    return;
+  }
+  if (!(e->buttons() & Qt::LeftButton)) {
+    // 손잡이 위에서는 끌 수 있다는 커서
+    if (!draw_) setCursor(handleAt(e->position()) ? Qt::SizeAllCursor : Qt::ArrowCursor);
+    return QWidget::mouseMoveEvent(e);
+  }
+  if (press_camera_.isEmpty()) return QWidget::mouseMoveEvent(e);
   if (!dragging_ && QLineF(press_pos_, e->position()).length() < QApplication::startDragDistance()) return;
   if (editing_) {
     dragging_ = true;
@@ -457,6 +597,11 @@ void EmapCanvas::mouseReleaseEvent(QMouseEvent* e) {
     update();
     // 너무 작은 영역(클릭)은 버린다 — 판의 2% 미만
     if (r.width() >= 0.02 && r.height() >= 0.02) emit hotspotDrawn(r);
+    return;
+  }
+  if (handle_) {
+    dragHandle(e->position());
+    handle_.reset();
     return;
   }
   const QString camera = press_camera_;

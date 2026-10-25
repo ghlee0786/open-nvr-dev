@@ -4,7 +4,10 @@
 // 카메라 원(상태색 = 테마 토큰, 기호 ! ✕ ◆ 를 함께) · 이름표 · 선택 고리 · 이벤트 · 알람 깜박임.
 //   보기: 원 클릭 = cameraClicked(미리보기), 원 끌기 = 카메라 MIME(그리드 칸에 놓기), 핫스팟 클릭 = hotspotClicked, 휠 = 확대.
 //   편집: 원 끌기 = 위치 옮김(cameraMoved), 카메라 MIME(layout/mime.h)을 놓으면 camerasDropped,
-//         하위 지역 그리기(setDrawMode) 중 빈 곳 끌기 = 영역(hotspotDrawn, 0~1).
+//         하위 지역 그리기(setDrawMode) 중 빈 곳 끌기 = 영역(hotspotDrawn, 0~1),
+//         고른 카메라의 부채꼴 손잡이 끌기 = 끝 → 방향 · 거리, 양옆 → 시야각(coneEdited).
+// 부채꼴은 캔버스 SVG 와 같은 이등변 삼각형(꼭짓점 = 카메라, 축 길이 = 거리) — 시야각 150° 이상만 호로 그린다.
+// 상태 기호는 글꼴 글리프가 아니라 아이콘(statusIconName): 원 배지 · 이름표 · 건물 상자 "이벤트 n".
 // 확대는 캔버스와 같은 걸음: + − 0.25 씩 0.75 ~ 2, 맞춤 = 1.
 // 깜박임은 1Hz · 이벤트를 처음 본 뒤 최대 10초(디자인 시스템 6절 · T3), 켬 · 끔과 시스템 동작 줄이기를 따른다 —
 // 깜박이지 않을 때는 고리를 늘 보인다.
@@ -81,6 +84,10 @@ class EmapCanvas : public QWidget {
   // 시험 · 미리보기 자리: 원 가운데(없으면 nullopt)
   std::optional<QPoint> cameraCenter(const QString& camera) const;
   std::optional<QRect> spotRect(const QString& region) const;
+  // 부채꼴 손잡이 자리(S17-05): Tip = 축 끝(끌면 방향 · 거리), Left · Right = 먼 변 양 끝(끌면 시야각).
+  // 손잡이는 편집 중 · 시야각 켬 · 고른(setSelected) 카메라에만 보이고 끌린다.
+  enum class ConeHandle { Tip, Left, Right };
+  std::optional<QPoint> coneHandle(const QString& camera, ConeHandle which) const;
 
  signals:
   void cameraClicked(const QString& camera);
@@ -89,6 +96,7 @@ class EmapCanvas : public QWidget {
   void cameraMoved(const QString& camera, QPointF pos);
   void camerasDropped(const QStringList& cameras, QPointF pos);
   void hotspotDrawn(const QRectF& rect);
+  void coneEdited(const QString& camera, const Cone& cone);  // 손잡이 끌기(편집) — 끄는 동안 계속
   void zoomChanged(double zoom);
 
  protected:
@@ -105,6 +113,9 @@ class EmapCanvas : public QWidget {
  private:
   const Pin* pinAt(QPointF p) const;
   const Spot* spotAt(QPointF p) const;
+  double coneLength(const Cone& cone) const;  // 축 길이(px) = 거리 × 판 긴 변
+  std::optional<ConeHandle> handleAt(QPointF p) const;
+  void dragHandle(QPointF at);
   bool pinBlinks(const Pin& pin) const;
   qint64 nowMs() const;
   void refreshProps();
@@ -127,6 +138,7 @@ class EmapCanvas : public QWidget {
   bool dragging_ = false;
   std::optional<QPointF> drag_pos_;    // 편집 중 옮기는 원 · 놓을 자리 표시(0~1)
   std::optional<QRectF> draw_rect_;    // 그리는 중인 하위 지역(0~1)
+  std::optional<ConeHandle> handle_;   // 끄는 중인 부채꼴 손잡이
 };
 
 }  // namespace nvr::client::screens::emap
