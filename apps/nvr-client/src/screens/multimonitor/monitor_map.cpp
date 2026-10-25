@@ -8,6 +8,7 @@
 #include <QPainter>
 #include <QPainterPath>
 
+#include "screens/multimonitor/status_glyph.h"
 #include "ui/kit/style.h"
 #include "ui/metrics.h"
 #include "ui/theme.h"
@@ -109,10 +110,10 @@ void MonitorMap::paintEvent(QPaintEvent*) {
   p.setBrush(token("rs"));
   p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), m::kRadiusLg, m::kRadiusLg);
   if (boxes_.empty()) {
-    // 오류 상태 — 화면 목록을 못 읽었다(원인 + 다음 행동은 글자로: 디스플레이 설정 확인 뒤 다시 연다)
+    // 오류 상태인데 직전 값도 없다 — 원인 + 다음 행동은 화면 위 오류 줄(S3-01-error · [다시 시도])
     p.setFont(ui::uiFont(m::kTextBody));
     p.setPen(token("tx3"));
-    p.drawText(rect(), Qt::AlignCenter, QStringLiteral("모니터 정보를 읽지 못했습니다 · 디스플레이 연결을 확인한 뒤 창 배치를 다시 여세요"));
+    p.drawText(rect(), Qt::AlignCenter, QStringLiteral("모니터 정보 없음"));
   }
 }
 
@@ -253,9 +254,8 @@ void MonitorBox::paintEvent(QPaintEvent*) {
     // 알람 모니터 표시가 주 모니터 표시보다 앞선다(캔버스 tag)
     const QString tag = info_.alarm ? QStringLiteral("⚑ 알람") : QStringLiteral("주");
     p.setFont(ui::uiFont(m::kTextXs, QFont::DemiBold));
-    p.setPen(token(info_.alarm ? "evt" : "tx3"));
-    p.drawText(head, Qt::AlignRight | Qt::AlignVCenter, tag);
-    tag_w = p.fontMetrics().horizontalAdvance(tag) + m::kSpaceMd;
+    drawGlyphText(p, head, Qt::AlignRight | Qt::AlignVCenter, tag, token(info_.alarm ? "evt" : "tx3"));
+    tag_w = glyphTextWidth(p.fontMetrics(), tag) + m::kSpaceMd;
   }
   p.setFont(ui::uiFont(m::kTextBody));
   p.setPen(token("tx"));
@@ -279,8 +279,8 @@ void MonitorBox::paintEvent(QPaintEvent*) {
   const int n = static_cast<int>(info_.chips.size());
   const QString state = on ? (n ? QStringLiteral("● 연결 · 창 %1").arg(n) : QStringLiteral("● 연결")) : QStringLiteral("○ 연결 안 됨");
   p.setFont(ui::uiFont(m::kTextXs));
-  p.setPen(token(on ? "okt" : "evt"));
-  p.drawText(QRect(kBoxPadX, height() - kBoxPadY - kStateH, w, kStateH), Qt::AlignLeft | Qt::AlignVCenter, state);
+  drawGlyphText(p, QRect(kBoxPadX, height() - kBoxPadY - kStateH, w, kStateH), Qt::AlignLeft | Qt::AlignVCenter, state,
+                token(on ? "okt" : "evt"));
 }
 
 void MonitorBox::mousePressEvent(QMouseEvent* event) {

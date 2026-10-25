@@ -94,4 +94,30 @@ ResultText resultText(const monitors::WindowState& w, const std::vector<ScreenRe
   return {QStringLiteral("⚠ 못 찾음 → 주 모니터 · 창 모드"), false};
 }
 
+ResultText mainResultText(const std::optional<ScreenRef>& remembered, bool forgot, const std::vector<ScreenRef>& now,
+                          int primary, int current) {
+  if (forgot) return {QStringLiteral("✓ 기억 지움 · 다음 실행부터 주 모니터"), true};
+  if (!remembered || isEmptyRef(*remembered)) return {QStringLiteral("✓ 처음 실행 · 끝낼 때 기억"), true};
+  const monitors::ScreenResolution r =
+      now.empty() ? monitors::ScreenResolution{} : monitors::resolveScreen(*remembered, now, primary);
+  if (now.empty() || r.match == ScreenMatch::Primary) return {QStringLiteral("⚠ 기억한 모니터 없음"), false};
+  if (r.index != current) return {QStringLiteral("⚠ 다른 모니터에 열림"), false};
+  switch (r.match) {
+    case ScreenMatch::Serial: return {QStringLiteral("✓ 시리얼 일치"), true};
+    case ScreenMatch::Name: return {QStringLiteral("✓ 이름 일치"), true};
+    default: return {QStringLiteral("✓ 좌표 일치"), true};
+  }
+}
+
+bool sameArrangement(const nlohmann::json& a, const nlohmann::json& b) {
+  if (!a.is_array() || !b.is_array() || a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    const monitors::WindowSpec x = monitors::windowSpecFromJson(a[i]), y = monitors::windowSpecFromJson(b[i]);
+    if (x.id != y.id || x.tab != y.tab || x.fullscreen != y.fullscreen) return false;
+    const ScreenRef p = portableRef(x.screen), q = portableRef(y.screen);
+    if (p.serial != q.serial || p.name != q.name || p.geometry != q.geometry) return false;
+  }
+  return true;
+}
+
 }  // namespace nvr::client::screens::multimonitor
