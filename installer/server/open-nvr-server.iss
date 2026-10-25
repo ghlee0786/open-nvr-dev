@@ -482,6 +482,14 @@ begin
   end;
 end;
 
+// 확인 칸은 화면에만 있다(실행 파일에 넘기지 않는다) — 어느 검사 엔진이든 여기서 본다.
+procedure ChkPwConfirm(const Scope: String; R: TStringList);
+begin
+  if InScope(Scope, 'AdminPasswordConfirm') and not WizardSilent and not ExistingConfig and
+     (AdminPw2Edit <> nil) and (AdminPw2Edit.Text <> AdminPw) then
+    AddRes(R, 'error', 'AdminPasswordConfirm', FmtMessage(CustomMessage('V_PwMatch'), [Fld('AdminPasswordConfirm')]));
+end;
+
 procedure BuiltinServerChecks(const Scope: String; R: TStringList);
 begin
   BuiltinBegin;
@@ -525,9 +533,7 @@ begin
       ChkPassword(R, 'AdminPassword', AdminPw, GetV('AdminUser'));
     ChkChoice(R, 'AdminMustChange', '0,1');
   end;
-  if InScope(Scope, 'AdminPasswordConfirm') and not WizardSilent and not ExistingConfig and
-     (AdminPw2Edit <> nil) and (AdminPw2Edit.Text <> AdminPw) then
-    AddRes(R, 'error', 'AdminPasswordConfirm', FmtMessage(CustomMessage('V_PwMatch'), [Fld('AdminPasswordConfirm')]));
+  ChkPwConfirm(Scope, R);
   if InScope(Scope, 'KeyProvider') then ChkChoice(R, 'KeyProvider', 'dpapi-machine');
   if InScope(Scope, 'EscrowDir') and (GetV('EscrowDir') <> '') then begin
     ChkDir(R, 'EscrowDir', False);
@@ -566,7 +572,14 @@ procedure ValidateScope(const Scope: String; R: TStringList);
 begin
   WriteSecrets;
   try
-    if not ExeValidate(Scope, R) then BuiltinServerChecks(Scope, R);
+    if not ExeValidate(Scope, R) then BuiltinServerChecks(Scope, R)
+    else begin
+      // 실행 파일은 마법사인지 모른다 — 비밀번호 파일이 없으면 조용한 설치로 보고(부트스트랩 비밀번호) 규칙을 보지 않으므로,
+      // 마법사에서 비운 칸은 여기서 막는다.
+      ChkPwConfirm(Scope, R);
+      if InScope(Scope, 'AdminUser') and not WizardSilent and not ExistingConfig and (AdminPw = '') then
+        AddRes(R, 'error', 'AdminPassword', FmtMessage(CustomMessage('V_Required'), [Fld('AdminPassword')]));
+    end;
   finally
     WipeSecrets;
   end;
@@ -744,7 +757,9 @@ begin
     finally
       WipeSecrets;
     end;
-    if not Ok then begin
+    // 실행 파일의 --validate-setup 은 주소 형식만 본다 — 형식이 맞으면(또는 그 명령을 모르는 판이면) 도달 · 오프셋은 w32tm 으로 잰다.
+    if Ok then Note('ntp format engine=exe');
+    if R.Count = 0 then begin
       SplitTo(GetV('NtpServers'), ',', L);
       for i := 0 to L.Count - 1 do begin
         RunTool(ExpandConstant('{sys}\w32tm.exe'), '/stripchart /computer:' + L[i] + ' /samples:1 /dataonly', Code, Txt);

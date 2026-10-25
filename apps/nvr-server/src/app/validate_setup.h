@@ -1,6 +1,6 @@
 #pragma once
 // 설치 관리자 즉시 검사(PRD R22.13 · installer/common/code.iss 계약): <exe> --validate-setup <값 JSON> --out <결과 JSON>.
-// 지금은 자리만 있다 — 본문은 --validate-setup 카드가 채운다(검사 논리는 setup_checks.h/.cpp).
+// 이 파일은 입출력(인자 · 값 JSON · 결과 JSON · 종료 코드)만 맡고, 검사 논리는 setup_checks.h/.cpp 에 있다.
 #include <string>
 #include <vector>
 
