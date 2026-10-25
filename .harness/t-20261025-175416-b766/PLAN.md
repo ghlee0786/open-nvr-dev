@@ -33,8 +33,8 @@
 - [x] offscreen 시험 작성
 - [x] 빌드 · 시험 통과
 - [x] (사용자 지시 추가) 되돌려진 앞 구현 0ef2fdf · 50ad04f 를 옮겨 쓴 범위 · 새로 쓴 부분 기록 — DECISIONS 12
-- [ ] check.ps1
-- [ ] E2E(e2e 빌드 · 실서버) · 캔버스 비교
+- [x] check.ps1 와 같은 빌드 · ctest(아래 — 구성 단계는 공용 vcpkg 잠금 때문에 건너뜀)
+- [x] E2E(실서버 + 더미 카메라) 세 시나리오 통과 · 캔버스 S0 비교
 
 ## 결정
 DECISIONS.md 1–12.
@@ -45,7 +45,22 @@ DECISIONS.md 1–12.
 - `build/check/bin/Release/nvr_client_screens_login_test.exe`(QT_QPA_PLATFORM=offscreen) → `[  PASSED  ] 15 tests`(LoginTest 5 · LockTest 10).
 - 흔들림 확인: 같은 실행 파일을 8개 프로세스 동시 × 3회(24회, 다른 작업자 빌드가 함께 도는 중) → 24/24 `PASSED 15 tests`.
 - `build/check/bin/Release/nvr_client_app_test.exe` → `[  PASSED  ] 4 tests`(새 LoginProgressDialogFollowsSession 포함, 기존 EndToEnd · ScreensInstalledAfterLoginBuildMenu 그대로 통과).
-- 첫 세션의 check.ps1 · e2e.ps1 는 공용 vcpkg 잠금(`vcpkg-running.lock: waiting to take filesystem lock`)에서 기다리다 세션이 끝나 결과 없음 → 다시 돌림(아래).
+- 첫 세션의 check.ps1 · e2e.ps1 는 공용 vcpkg 잠금(`vcpkg-running.lock: waiting to take filesystem lock`)에서 30분 넘게 기다렸다(다른 작업자들의 check.ps1 이 줄 서 있음).
+  이 작업이 띄운 그 두 프로세스(와 자식 cmake · vcpkg)를 멈추고, 이미 구성된 build/check 로 check.ps1 의 나머지 단계를 그대로 돌렸다:
+  - `cmake --build build/check --config Release --parallel 16` → 종료 코드 0.
+  - `ctest --test-dir build/check -C Release --output-on-failure --timeout 300 -LE perf`(QT_QPA_PLATFORM=offscreen, Qt · FFmpeg PATH — check.ps1 과 같음)
+    → `99% tests passed, 1 tests failed out of 993`. 실패한 것은 서버 쪽 `EditionServer.DevServerUsesArgumentsAndMakesSelfSignedCertificate`(서버 로그에서
+    `server.dev_self_signed` 줄을 찾지 못함 — 클라이언트와 무관). `ctest -R DevServerUsesArguments --repeat until-pass:3` → 다시 돌리면 통과(흔들림).
+    이 실행에서 LoginTest 5 · LockTest 10 · AppTest 4(LoginProgressDialogFollowsSession 포함) · RealServer.LoginLayoutAndLiveVideoFromServerProcess 모두 통과.
+- E2E: `cmake --preset e2e` 는 이 PC 에서 실패한다(프리셋이 VS 2022(v143) 생성기를 고정하는데 VS 2026 만 설치됨 — 이 카드와 무관).
+  build/e2e 는 이 작업의 쓰기 범위 밖이라, 같은 캐시 값(`NVR_EDITION=dev NVR_PRESET=e2e NVR_BUILD_TESTS=OFF NVR_E2E_DRIVER=ON`)에 생성기만 `Visual Studio 18 2026` 으로
+  `$TEMP\e2e` 에 구성 · `nvr-server nvr-client` 를 빌드했다. `scripts/e2e.ps1` 사본(`$TEMP\e2e-s0.ps1`)에서 `$root` · `$buildDir`(위 폴더를 가리키는 상대 경로) · e2e-compare 경로만 바꿔 `-NoBuild` 로 실행:
+  - `-Scenario "apps/nvr-client/e2e/scenarios/s0-*.json"` → 종료 코드 0. s0-control-lock 23/23 · s0-login 17/17 · s0-screen-lock 32/32 통과(data/e2e/results.json).
+  - 같은 실행 환경에서 s1-smoke 10/10 통과(로그인 흐름 회귀 없음). 글로브를 잘못 넓게 줘서 s1-live-* 넷도 같이 돌았는데 모두 실패했다(S1-10 칸 · S1-13 · 타임라인 레인 —
+    데모 화면 구성의 "탭 1" 이 비어 있어 칸 · 레인을 찾지 못함). 잠금은 걸려 있지 않았고 로그인 · 잠금 코드를 거치지 않는다. 기준선(변경 전)에서 다시 돌려 보지는 않았다.
+- 비교 이미지 `data/e2e/compare/s0-login-S0.png`(캔버스 S0 처음 상태 = 로그인 실패 · 클라이언트 실패 상태, 직접 열어 봄): 카드 · 서버 · 사용자 ID · 비밀번호(빨간 테두리) · "✕ 비밀번호가 맞지 않습니다" · 로그인 버튼 · 테마 전환이
+  같은 모양 · 색이다. 다른 점: 제품 이름(Open NVR), 서버 칸이 이름 있는 목록 대신 주소 편집 콤보, 노드 줄 없음(nodes.json 없음), 횟수 (3/5) 없음(DECISIONS 5), 카드가 조금 위(아래 여백 2:1).
+- `data/e2e/s0-control-lock/control-lock.png`: AppBar 아래 acb 띠 "조작 잠김 · 관제석 <PC> · 시각 부터 · ? · [비밀번호] [잠금 해제] [다른 사용자로 로그인]", 라이브 · 이벤트 패널은 그대로 보인다.
 
 ## 남은 일(이 카드 밖)
 - 기반: `net::ApiError` 에 응답 details(로그인 실패의 remaining · locked_until_us) — DECISIONS 5.
