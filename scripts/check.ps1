@@ -91,6 +91,12 @@ if ($SelfTest) {
   exit 0
 }
 
+# 포트 슬롯(scripts/lib/NvrPortSlot.psm1) — 여러 worktree 의 검사가 한 PC 에서 함께 돌아도 포트가 겹치지 않게 빈 슬롯을 잡고
+# NVR_PORT_BASE 로 ctest · 시험 프로세스에 물려준다(시험은 그 슬롯의 블록부터 포트를 받는다). 잠금은 이 프로세스가 끝날 때 풀린다.
+Import-Module (Join-Path $root "scripts/lib/NvrPortSlot.psm1")
+$portSlot = Enter-NvrPortSlot
+Write-Host "check: 포트 슬롯 $($portSlot.Slot)(기준 포트 $($portSlot.Base)$(if ($portSlot.Inherited) { ' — 물려받음' }))"
+
 function Find-CMake {
   $c = Get-Command cmake -ErrorAction SilentlyContinue
   if ($c) { return $c.Source }
