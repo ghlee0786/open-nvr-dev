@@ -1,6 +1,7 @@
 {
   "name": "s21-evidence",
   "description": "S21 북마크 · 증거 보존 — 이벤트 검색 옆 탭 → 실서버 GET /bookmarks 판정(없으면 서버 준비 중 · 열람 요구 접수 꺼짐) → bookmark.list 의도 · 캔버스 S21 과 비교",
+  "needs_focus": true,
   "steps": [
     { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
     { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
