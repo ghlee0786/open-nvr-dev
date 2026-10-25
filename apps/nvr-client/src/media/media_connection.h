@@ -1,5 +1,7 @@
 #pragma once
 // Media 프로토콜 클라이언트(계약 8, PRD R13) — TCP 7081 연결 하나. 프레이밍은 nvrcore/media_protocol.h.
+//   TLS: 주소가 TLS 로 적혀 있으면(net::TlsTrust::mediaTls — tls:// 또는 https 서버) TLS 로 붙고 서버 인증서는
+//   TlsTrust 규칙(CA 파일 · 지문 고정)으로 믿는다. 핸드셰이크가 끝난 뒤 HELLO 를 보낸다.
 //   연결 → HELLO(ticket 우선, 아니면 token) → HELLO_OK 면 ready. 그 전에 부른 openLive/openPlayback 은 대기열에 두었다 보낸다.
 //   수신: STREAM_INFO · FRAME(frame times 확장) · GAP · EOS · ERROR · PING(→ PONG).
 //   생존: PING 을 주기마다 보내고, 한도 동안 아무것도 못 받으면 끊는다. 재접속은 하지 않는다(위에서 정한다).

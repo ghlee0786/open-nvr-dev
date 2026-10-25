@@ -23,6 +23,8 @@ $simScript = Join-Path $root "tools\onvif-sim\onvif_sim.py"
 $adminUser = "admin"
 $adminPassword = "Demo!2026nvr"
 $apiBase = "http://127.0.0.1:$ApiPort"
+# 서버가 TLS 판이면 쓰는 데모 인증서(시험 인증서와 같다 — 개인 키가 저장소에 있으니 개발 데모 전용)
+$tlsDir = Join-Path $root "apps\nvr-client\tests\net\data"
 
 function Say([string]$msg) { Write-Host "[데모] $msg" -ForegroundColor Cyan }
 function Warn([string]$msg) { Write-Host "[데모] $msg" -ForegroundColor Yellow }
@@ -178,8 +180,50 @@ if (-not (Test-Path $config)) {
     bootstrap_admin_password = $adminPassword
     live_linger_s = 30
   } | ConvertTo-Json | Set-Content -Encoding utf8 $config
+} else {
+  # 남아 있는 설정도 이번 포트로 맞춘다 — scripts/e2e.ps1 은 실행마다 빈 포트를 골라 넘긴다.
+  $cfg = Get-Content $config -Raw -Encoding utf8 | ConvertFrom-Json
+  if ($cfg.api_port -ne $ApiPort -or $cfg.media_port -ne $MediaPort) {
+    $cfg.api_port = $ApiPort
+    $cfg.media_port = $MediaPort
+    $cfg | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 $config
+  }
 }
-Say "3/6 nvr-server 를 Dev 설정으로 시작한다(REST $apiBase · Media tcp://127.0.0.1:$MediaPort · 데이터 data/demo)"
+# 서버 보안 2차(REST · Media TLS)가 들어간 판인지 — 그 판의 nvr-server 는 인증서 넣기 옵션(--import-cert)을 갖고,
+# 인증서 없이는 REST 를 열지 않는다. 실행 파일 안의 옵션 이름으로 가린다(평문 판은 지금처럼 http 로 돈다).
+$tls = [bool](Select-String -LiteralPath $serverExe -Pattern "--import-cert" -SimpleMatch -Quiet)
+if ($tls) {
+  $apiBase = "https://127.0.0.1:$ApiPort"
+  if (-not (Test-Path (Join-Path $demoDir "tls\active.pem"))) {
+    Say "3/6 TLS 판 서버 — 데모 인증서를 넣는다(apps/nvr-client/tests/net/data/server.pem · --import-cert)"
+    $p = Start-Process $serverExe -ArgumentList @("--config", "`"$config`"", "--import-cert", "`"$(Join-Path $tlsDir 'server.pem')`"",
+      "--key", "`"$(Join-Path $tlsDir 'server.key')`"") -WindowStyle Hidden -PassThru -Wait `
+      -RedirectStandardOutput (Join-Path $demoDir "logs\import-cert.out") -RedirectStandardError (Join-Path $demoDir "logs\import-cert.err")
+    if ($p.ExitCode -ne 0) { throw "nvr-server --import-cert 실패 — data/demo/logs/import-cert.* 를 본다" }
+  }
+  # 이 스크립트의 REST 호출(PowerShell 5.1 — -SkipCertificateCheck 가 없다)은 데모 서버 인증서의 지문으로만 믿는다.
+  $pem = Get-Content (Join-Path $tlsDir "server.pem") -Raw
+  $der = [Convert]::FromBase64String(([regex]::Match($pem, "-----BEGIN CERTIFICATE-----(.+?)-----END CERTIFICATE-----", "Singleline")).Groups[1].Value)
+  if (-not ("DemoTlsPin" -as [type])) {
+    Add-Type @"
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
+public static class DemoTlsPin {
+  public static string Thumbprint;
+  static bool Check(object s, X509Certificate c, X509Chain ch, SslPolicyErrors e) {
+    return c != null && string.Equals(c.GetCertHashString(), Thumbprint, System.StringComparison.OrdinalIgnoreCase);
+  }
+  public static RemoteCertificateValidationCallback Callback { get { return Check; } }
+}
+"@
+  }
+  [DemoTlsPin]::Thumbprint = (New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 (, $der)).Thumbprint
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  [Net.ServicePointManager]::ServerCertificateValidationCallback = [DemoTlsPin]::Callback
+}
+$run.api_base = $apiBase
+$run.ca = $(if ($tls) { Join-Path $tlsDir "ca.pem" } else { $null })
+Say "3/6 nvr-server 를 Dev 설정으로 시작한다(REST $apiBase · Media $(if ($tls) { 'tls' } else { 'tcp' })://127.0.0.1:$MediaPort · 데이터 data/demo)"
 $p = Start-Process $serverExe -ArgumentList @("--config", "`"$config`"") -WindowStyle Hidden -PassThru `
   -RedirectStandardOutput (Join-Path $demoDir "logs\server.out") -RedirectStandardError (Join-Path $demoDir "logs\server.err")
 $run.server_pid = $p.Id
@@ -284,8 +328,10 @@ if ($NoClient) {
   # 클라이언트 캐시(레이아웃 · 노드 목록 · 설정)는 설치판과 섞이지 않게 data/demo/client 에 둔다.
   $env:NVR_CLIENT_DATA_DIR = Join-Path $demoDir "client"
   $env:NVR_PASSWORD = $adminPassword
-  Say "6/6 nvr-client 를 띄운다(--server $apiBase --user $adminUser, 지연 오버레이 켬)"
-  $p = Start-Process $clientExe -ArgumentList @("--server", $apiBase, "--user", $adminUser, "--overlay") -PassThru
+  $clientArgs = @("--server", $apiBase, "--user", $adminUser, "--overlay")
+  if ($run.ca) { $clientArgs += @("--ca", "`"$($run.ca)`"") }  # TLS 판: 데모 CA 로 서버 인증서를 믿는다
+  Say "6/6 nvr-client 를 띄운다($($clientArgs -join ' '), 지연 오버레이 켬)"
+  $p = Start-Process $clientExe -ArgumentList $clientArgs -PassThru
   Remove-Item Env:NVR_PASSWORD
   $run.client_pid = $p.Id
   Save-Run

@@ -20,8 +20,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Stop
 ```
 
 - 빌드: `cmake --preset e2e` · `cmake --build --preset e2e` — `build/e2e`, Release, `NVR_E2E_DRIVER=ON`(드라이버가 들어간 nvr-client). 다른 빌드(`dev` · `release` · `scripts/check.ps1`)의 nvr-client 에는 드라이버 코드도 `--e2e-port` 인자도 없다.
-- 서버 · 카메라: `.dev/run-demo.ps1 -BuildDir build/e2e -NoClient` — 포트는 데모(17080)와 겹치지 않게 REST 17180 · Media 17181(`-ApiPort` · `-MediaPort`). 데이터는 데모와 같은 `data/demo`.
-- 클라이언트: 시나리오마다 새로 띄운다 — `nvr-client --server http://127.0.0.1:17180 --e2e-port 17190`(사용자 · 비밀번호는 주지 않으므로 로그인 대화 상자부터 시작한다). 캐시 · 설정은 `data/e2e/<시나리오>/client`.
+- 서버 · 카메라: `.dev/run-demo.ps1 -BuildDir build/e2e -NoClient` — REST · Media 포트는 실행마다 빈 포트(포트 0 으로 열어 OS 가 고른 번호)를 골라 넘긴다(여러 작업이 함께 돌려도 겹치지 않게, 고정하려면 `-ApiPort` · `-MediaPort`). 데이터는 데모와 같은 `data/demo`.
+- 서버가 TLS 판(서버 보안 2차 — REST https · Media tls)이면 데모 스크립트가 데모 인증서(`apps/nvr-client/tests/net/data`)를 `nvr-server --import-cert` 로 넣고, 클라이언트에는 `--ca <ca.pem>` 을 준다. 평문 판은 지금처럼 http 로 돈다.
+- 클라이언트: 시나리오마다 새로 띄운다 — `nvr-client --server <REST 주소> --e2e-port <빈 포트>`(사용자 · 비밀번호는 주지 않으므로 로그인 대화 상자부터 시작한다). 캐시 · 설정은 `data/e2e/<시나리오>/client`.
 - 결과: 시나리오마다 통과/실패 · 걸린 시간 · 진행한 단계 · 실패 이유를 표로 보이고 `data/e2e/results.json` 에 남긴다. 하나라도 실패하면 종료 코드 1. 실패한 순간의 창은 `data/e2e/<시나리오>/failure.png`.
 - 실제 창이 화면에 보여야 한다(끌기는 실제 마우스를 움직인다). 도는 동안 마우스 · 키보드를 건드리지 않는다.
 
@@ -81,7 +82,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Stop
 손으로 보내 보기:
 
 ```powershell
-$c = New-Object Net.Sockets.TcpClient "127.0.0.1", 17190
+$c = New-Object Net.Sockets.TcpClient "127.0.0.1", 17190  # e2e.ps1 -DriverPort 17190 -Keep 으로 띄웠을 때
 $w = New-Object IO.StreamWriter $c.GetStream(); $r = New-Object IO.StreamReader $c.GetStream()
 $w.WriteLine('{"id":1,"cmd":"state","objectName":"statusConnection"}'); $w.Flush(); $r.ReadLine()
 ```

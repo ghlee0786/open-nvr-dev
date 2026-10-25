@@ -7,6 +7,7 @@
 #include <QTimer>
 
 #include "common/json_util.h"
+#include "net/tls_trust.h"
 
 namespace nvr::client::net {
 
@@ -79,6 +80,7 @@ void RestClient::del(const QString& p, Done done, Headers h) { request("DELETE",
 void RestClient::send(std::shared_ptr<Call> call) {
   const QUrl sent_base = base_;
   QNetworkRequest req(QUrl(base_.toString() + call->path));
+  if (base_.scheme() == QLatin1String("https")) req.setSslConfiguration(TlsTrust::instance().configuration());
   req.setRawHeader("Accept", "application/json");
   if (!token_.isEmpty()) req.setRawHeader("Authorization", "Bearer " + token_.toUtf8());
   for (const auto& [k, v] : call->headers) req.setRawHeader(k, v);
@@ -89,6 +91,7 @@ void RestClient::send(std::shared_ptr<Call> call) {
   } else {
     reply = nam_->sendCustomRequest(req, call->method);
   }
+  TlsTrust::instance().attach(reply);
 
   // QNetworkRequest::setTransferTimeout 은 '데이터가 오가지 않은 시간' 이라 요청 전체 시간을 재려고 따로 둔다.
   auto timed_out = std::make_shared<bool>(false);
@@ -103,7 +106,13 @@ void RestClient::send(std::shared_ptr<Call> call) {
   connect(reply, &QNetworkReply::finished, this, [this, reply, call, timed_out, sent_base] {
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     ApiResult r;
-    if (status == 0) {
+    const QString tls_error = TlsTrust::tlsErrorOf(reply);
+    if (status == 0 && !tls_error.isEmpty()) {
+      r.error = {0, tls_error,
+                 tls_error == QLatin1String("tls_mismatch")
+                     ? QStringLiteral("서버 인증서 지문이 기억한 것과 다르다 — 인증서가 바뀌었거나 다른 서버다")
+                     : QStringLiteral("서버 인증서를 믿을 수 없다(설정한 CA 로 검증되지 않고 지문도 확인하지 않았다)")};
+    } else if (status == 0) {
       r.error = *timed_out ? ApiError{0, QStringLiteral("timeout"), QStringLiteral("서버 응답 시간이 지났다")}
                            : ApiError{0, QStringLiteral("network"),
                                       QStringLiteral("서버에 연결할 수 없다: %1").arg(reply->errorString())};

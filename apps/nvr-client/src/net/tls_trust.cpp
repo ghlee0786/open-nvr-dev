@@ -1,0 +1,177 @@
+#include "net/tls_trust.h"
+
+#include <QCryptographicHash>
+#include <QFile>
+#include <QMutexLocker>
+#include <QNetworkReply>
+#include <QSaveFile>
+#include <QSslCertificate>
+#include <QSslSocket>
+
+#include "common/json_util.h"
+#include "common/paths.h"
+
+namespace nvr::client::net {
+
+using nlohmann::json;
+
+namespace {
+
+constexpr const char* kErrorProp = "nvrTlsError";
+
+QString knownPath() { return appDataDir() + QStringLiteral("/known_servers.json"); }
+
+// 비교용 — 콜론 · 공백을 빼고 소문자 hex.
+QString normalized(const QString& fingerprint) {
+  QString s = fingerprint.toLower();
+  s.remove(QLatin1Char(':'));
+  s.remove(QLatin1Char(' '));
+  return s;
+}
+
+}  // namespace
+
+TlsTrust& TlsTrust::instance() {
+  static TlsTrust t;
+  return t;
+}
+
+QString TlsTrust::fingerprintOf(const QSslCertificate& cert) {
+  return QString::fromLatin1(cert.digest(QCryptographicHash::Sha256).toHex(':').toUpper());
+}
+
+QString TlsTrust::hostPort(const QString& host, quint16 port) {
+  return QStringLiteral("%1:%2").arg(host.toLower()).arg(port);
+}
+
+bool TlsTrust::setCaFile(const QString& pem_path) {
+  QList<QSslCertificate> certs;
+  if (!pem_path.isEmpty()) {
+    certs = QSslCertificate::fromPath(pem_path, QSsl::Pem);
+    if (certs.isEmpty()) return false;
+  }
+  QMutexLocker lock(&mu_);
+  ca_ = certs;
+  return true;
+}
+
+void TlsTrust::setPinnedFingerprint(const QString& fingerprint) {
+  QMutexLocker lock(&mu_);
+  global_pin_ = normalized(fingerprint);
+}
+
+void TlsTrust::loadKnown() {
+  const QString path = knownPath();
+  if (path == known_path_) return;
+  known_path_ = path;
+  known_.clear();
+  QFile f(path);
+  if (!f.open(QIODevice::ReadOnly)) return;
+  auto j = parseJson(f.readAll());
+  if (!j || !j->is_object()) return;
+  for (auto it = j->begin(); it != j->end(); ++it)
+    if (it.value().is_string()) known_.insert(qs(it.key()), normalized(qs(it.value().get<std::string>())));
+}
+
+void TlsTrust::trust(const QString& host_port, const QString& fingerprint) {
+  QMutexLocker lock(&mu_);
+  loadKnown();
+  known_.insert(host_port.toLower(), normalized(fingerprint));
+  json j = json::object();
+  for (auto it = known_.cbegin(); it != known_.cend(); ++it) j[ss(it.key())] = ss(it.value());
+  QSaveFile f(known_path_);
+  if (f.open(QIODevice::WriteOnly)) {
+    f.write(toBytes(j));
+    f.commit();
+  }
+  if (last_untrusted_ && last_untrusted_->host_port == host_port.toLower()) last_untrusted_.reset();
+}
+
+std::optional<TlsTrust::Untrusted> TlsTrust::lastUntrusted() const {
+  QMutexLocker lock(&mu_);
+  return last_untrusted_;
+}
+
+void TlsTrust::reset() {
+  QMutexLocker lock(&mu_);
+  ca_.clear();
+  global_pin_.clear();
+  known_path_.clear();
+  known_.clear();
+  media_tls_.clear();
+  last_untrusted_.reset();
+}
+
+void TlsTrust::setMediaTls(const QString& host, quint16 port, bool tls) {
+  QMutexLocker lock(&mu_);
+  media_tls_.insert(hostPort(host, port), tls);
+}
+
+bool TlsTrust::mediaTls(const QString& host, quint16 port) const {
+  QMutexLocker lock(&mu_);
+  return media_tls_.value(hostPort(host, port), false);
+}
+
+QSslConfiguration TlsTrust::configuration() const {
+  QSslConfiguration c = QSslConfiguration::defaultConfiguration();
+  c.setProtocol(QSsl::TlsV1_2OrLater);
+  QMutexLocker lock(&mu_);
+  if (!ca_.isEmpty()) c.setCaCertificates(ca_);
+  return c;
+}
+
+QString TlsTrust::pinFor(const QString& host_port) {
+  QMutexLocker lock(&mu_);
+  loadKnown();
+  const QString pin = known_.value(host_port);
+  return pin.isEmpty() ? global_pin_ : pin;
+}
+
+bool TlsTrust::acceptErrors(const QSslCertificate& peer, const QString& host_port, const QList<QSslError>&) {
+  const QString pin = pinFor(host_port);
+  const QString fp = fingerprintOf(peer);
+  if (!pin.isEmpty()) return normalized(fp) == pin;
+  // 고정된 지문이 없는 서버 — 사용자가 확인할 수 있도록 남긴다(TOFU).
+  QMutexLocker lock(&mu_);
+  last_untrusted_ = Untrusted{host_port, fp};
+  return false;
+}
+
+bool TlsTrust::checkPinned(const QSslCertificate& peer, const QString& host_port, QString* error) {
+  const QString pin = pinFor(host_port);
+  if (pin.isEmpty() || normalized(fingerprintOf(peer)) == pin) return true;
+  *error = QStringLiteral("tls_mismatch");
+  return false;
+}
+
+void TlsTrust::attach(QNetworkReply* reply) {
+  if (reply->url().scheme() != QLatin1String("https")) return;
+  const QString hp = hostPort(reply->url().host(), static_cast<quint16>(reply->url().port(443)));
+  QObject::connect(reply, &QNetworkReply::sslErrors, reply, [this, reply, hp](const QList<QSslError>& errors) {
+    const QSslCertificate peer = reply->sslConfiguration().peerCertificate();
+    if (acceptErrors(peer, hp, errors)) return reply->ignoreSslErrors();
+    reply->setProperty(kErrorProp, pinFor(hp).isEmpty() ? QStringLiteral("tls_untrusted") : QStringLiteral("tls_mismatch"));
+  });
+  // CA 로 검증된 연결도 고정 지문과 다르면 끊는다(sslErrors 가 오지 않는 경우).
+  QObject::connect(reply, &QNetworkReply::encrypted, reply, [this, reply, hp] {
+    QString error;
+    if (checkPinned(reply->sslConfiguration().peerCertificate(), hp, &error)) return;
+    reply->setProperty(kErrorProp, error);
+    reply->abort();
+  });
+}
+
+QString TlsTrust::tlsErrorOf(const QNetworkReply* reply) { return reply->property(kErrorProp).toString(); }
+
+void TlsTrust::attach(QSslSocket* socket, const QString& host_port, std::function<void(bool)> encrypted) {
+  socket->setSslConfiguration(configuration());
+  QObject::connect(socket, &QSslSocket::sslErrors, socket, [this, socket, host_port](const QList<QSslError>& errors) {
+    if (acceptErrors(socket->peerCertificate(), host_port, errors)) socket->ignoreSslErrors();
+  });
+  QObject::connect(socket, &QSslSocket::encrypted, socket, [this, socket, host_port, encrypted = std::move(encrypted)] {
+    QString error;
+    encrypted(checkPinned(socket->peerCertificate(), host_port, &error));
+  });
+}
+
+}  // namespace nvr::client::net

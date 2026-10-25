@@ -11,6 +11,8 @@ namespace nvr::client::test {
 
 bool waitFor(std::function<bool()> pred, int timeout_ms) { return QTest::qWaitFor(pred, timeout_ms); }
 
+bool waitUntil(std::function<bool()> pred, int timeout_ms) { return waitFor(std::move(pred), timeout_ms); }
+
 QString tempDataDir() {
   static std::vector<std::unique_ptr<QTemporaryDir>> dirs;
   auto& dir = dirs.emplace_back(std::make_unique<QTemporaryDir>(QDir::tempPath() + "/nvr-client-test-XXXXXX"));

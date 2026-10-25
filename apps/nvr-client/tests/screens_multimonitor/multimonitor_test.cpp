@@ -1,6 +1,7 @@
 // 창 배치(S3) 시험 — 모니터 번호(연결 + 기억만) · 이번 실행 결과 글자 · 탭 메뉴용 동작(새 창 · 모니터 N · 보낸 뒤 전체 화면)
 // · 화면(의도 · 키로 열기 · 배치도 · 창 목록 · 끌어 옮기기 · 주 모니터로 옮긴 창 알림 · 기억 지우기 확인 · Esc).
 #include <QAction>
+#include <QElapsedTimer>
 #include <QLabel>
 #include <QPushButton>
 #include <QSignalSpy>
@@ -154,8 +155,23 @@ class MultiMonitorTest : public ::testing::Test {
     return -1;
   }
 
-  // 디바운스 뒤 windowsChanged 로 화면이 다시 그려질 때까지
-  void settle() { QTest::qWait(80); }
+  // 디바운스 뒤 windowsChanged 로 화면이 다시 그려질 때까지 — 창 이동 · 크기 이벤트가 늦게 오면 디바운스(20 ms)가 다시
+  // 걸리므로 고정 시간 대신 windowsChanged 가 디바운스의 다섯 배 동안 더 오지 않을 때까지 본다(부하로 늦으면 그만큼 기다린다).
+  void settle() {
+    QSignalSpy changed(windows.get(), &monitors::WindowManager::windowsChanged);
+    QElapsedTimer quiet;
+    quiet.start();
+    qsizetype seen = 0;
+    ASSERT_TRUE(test::waitUntil(
+        [&] {
+          if (changed.count() != seen) {
+            seen = changed.count();
+            quiet.restart();
+          }
+          return quiet.elapsed() >= 100;
+        },
+        10000));
+  }
 
   FakeScreens screens;
   layout::LayoutModel model;
@@ -325,8 +341,10 @@ TEST_F(MultiMonitorTest, MissingMonitorShowsDashedBoxBannerAndForgetConfirm) {
   EXPECT_FALSE(find(s, "S3-06-confirm")->isVisible());
   EXPECT_TRUE(s->isVisible());
   find<QPushButton>(s, "S3-06-forget")->click();
+  QSignalSpy changed(windows.get(), &monitors::WindowManager::windowsChanged);
   find<QPushButton>(s, "S3-06-yes")->click();
-  settle();
+  // 디바운스 뒤 다시 적은 뒤에도 잊은 채여야 한다
+  ASSERT_TRUE(test::waitUntil([&] { return changed.count() > 0; }, 10000));
   EXPECT_EQ(windows->toJson()[0]["screen"], json::object());
   EXPECT_FALSE(windows->toJson()[0]["fullscreen"].get<bool>());
   EXPECT_NE(windows->windowForTab(b), nullptr);  // 창은 그대로

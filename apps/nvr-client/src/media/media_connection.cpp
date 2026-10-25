@@ -4,12 +4,14 @@
 #include <utility>
 
 #include <QMetaObject>
+#include <QSslSocket>
 #include <QTcpSocket>
 #include <QThread>
 #include <QTimer>
 
 #include "common/clock.h"
 #include "common/json_util.h"
+#include "net/tls_trust.h"
 #include "nvrcore/encoding.h"
 
 namespace nvr::client::media {
@@ -50,6 +52,7 @@ QString socketReason(QAbstractSocket::SocketError e, const QString& detail) {
     case QAbstractSocket::ConnectionRefusedError: return QStringLiteral("연결이 거부되었다");
     case QAbstractSocket::HostNotFoundError: return QStringLiteral("서버를 찾지 못했다");
     case QAbstractSocket::SocketTimeoutError: return QStringLiteral("응답 없음");
+    case QAbstractSocket::SslHandshakeFailedError: return QStringLiteral("서버 인증서를 믿을 수 없다: %1").arg(detail);
     default: return QStringLiteral("소켓 오류: %1").arg(detail);
   }
 }
@@ -142,15 +145,30 @@ void MediaConnection::startConnect(const QString& host, quint16 port, const Medi
   ping_timer_->setInterval(ping_ms_);
   idle_timer_->setInterval(timeout_ms_);
 
-  socket_ = new QTcpSocket(this);
-  connect(socket_, &QTcpSocket::connected, this, &MediaConnection::onConnected);
+  // TLS 여부는 주소를 읽은 SessionManager 가 TlsTrust 에 적어 두었다(tls:// · https 서버) — 부르는 쪽은 신경 쓰지 않는다.
+  const bool tls = net::TlsTrust::instance().mediaTls(host, port);
+  if (tls) {
+    auto* s = new QSslSocket(this);
+    net::TlsTrust::instance().attach(s, net::TlsTrust::hostPort(host, port), [this, s](bool trusted) {
+      if (socket_ != s) return;  // 이미 끊고 버린 소켓(teardown 은 this 로 맺은 연결만 끊는다)
+      if (!trusted) return teardown(QStringLiteral("서버 인증서 지문이 기억한 것과 다르다"));
+      onConnected();
+    });
+    socket_ = s;
+  } else {
+    socket_ = new QTcpSocket(this);
+    connect(socket_, &QTcpSocket::connected, this, &MediaConnection::onConnected);
+  }
   connect(socket_, &QTcpSocket::readyRead, this, &MediaConnection::onReadyRead);
   connect(socket_, &QTcpSocket::errorOccurred, this,
           [this](QAbstractSocket::SocketError e) { teardown(socketReason(e, socket_->errorString())); });
   connect(socket_, &QTcpSocket::disconnected, this, [this] { teardown(QStringLiteral("서버가 연결을 끊었다")); });
   // 연결 · HELLO 응답 대기도 무응답 한도에 든다.
   idle_timer_->start();
-  socket_->connectToHost(host, port);
+  if (tls)
+    static_cast<QSslSocket*>(socket_)->connectToHostEncrypted(host, port);
+  else
+    socket_->connectToHost(host, port);
 }
 
 void MediaConnection::onConnected() {

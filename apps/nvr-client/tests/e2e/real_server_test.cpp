@@ -3,6 +3,7 @@
 // → 스트림 사다리) → 디코딩 · 표시 · 지연 오버레이. 가짜 서버 시험이 계약을 잘못 흉내 내면 여기서 드러난다.
 #include "server_env.h"
 
+#include <QSslCertificate>
 #include <QTest>
 #include <gtest/gtest.h>
 
@@ -11,6 +12,7 @@
 #include "gridview/grid_view.h"
 #include "layout/layout_model.h"
 #include "net/session_manager.h"
+#include "net/tls_trust.h"
 #include "support/qt_test_util.h"
 #include "video/latency_stats.h"
 
@@ -38,6 +40,17 @@ QString describe(AppController& app, int r, int c) {
   if (!t || !t->handle()) return QStringLiteral("타일 없음");
   const auto& s = t->handle()->status();
   return QStringLiteral("conn=%1 reason=%2").arg(static_cast<int>(s.conn)).arg(s.reason);
+}
+
+// 서버가 TLS 를 켜는 판(ServerProcess::url() 이 https — 서버 보안 2차)이면 그 서버가 쓰는 인증서(<data>/tls/active.pem 의
+// 첫 인증서 — 시험 서버 인증서)의 지문을 고정해 믿는다. 클라이언트가 이 인증서를 모르면 로그인이 TLS 에서 막혀
+// LoggedOut 으로 끝난다(탭 t4 대기 시간 초과로 보이던 실패). 평문 판에서는 아무것도 하지 않는다.
+void trustServer(const itest::ServerProcess& srv) {
+  if (srv.url().rfind("https://", 0) != 0) return;
+  const auto certs = QSslCertificate::fromPath(
+      QString::fromUtf8(nvr::test::utf8Path(srv.dataDir() / "tls" / "active.pem")), QSsl::Pem);
+  ASSERT_FALSE(certs.isEmpty()) << "서버 인증서(<data>/tls/active.pem)를 읽지 못했다";
+  net::TlsTrust::instance().setPinnedFingerprint(net::TlsTrust::fingerprintOf(certs.first()));
 }
 
 }  // namespace
@@ -86,14 +99,19 @@ TEST(RealServer, LoginLayoutAndLiveVideoFromServerProcess) {
   auto put = itest::http(srv.apiPort(), "PUT", "/api/v1/me/layout", token, layout, {{"If-Match", "0"}});
   ASSERT_EQ(put.status, 200) << put.body.dump();
 
+  ASSERT_NO_FATAL_FAILURE(trustServer(srv));
   AppController::Options opt;
   opt.latency_overlay = true;
   AppController app(opt);
+  QString login_error;  // 실패하면 원인(TLS · 자격 증명 · 연결)을 함께 보인다
+  QObject::connect(&app, &AppController::loginFailed, &app,
+                   [&](const net::ApiError& e) { login_error = e.code + QStringLiteral(": ") + e.message; });
   app.start({QString::fromStdString(srv.url())}, QStringLiteral("admin"), QString::fromUtf8(itest::kAdminPw));
 
   // 1. 로그인 → 서버 레이아웃
   ASSERT_TRUE(waitFor([&] { return app.activeGrid() && app.activeGrid()->tabId() == QLatin1String("t4"); }, kWaitMs))
-      << "state=" << static_cast<int>(app.session()->state()) << " tabs=" << app.model()->layout().tabs.size();
+      << "state=" << static_cast<int>(app.session()->state()) << " tabs=" << app.model()->layout().tabs.size()
+      << " login_error=" << login_error.toStdString();
   EXPECT_EQ(app.session()->state(), net::SessionManager::State::Online);
 
   // 2. 두 타일 모두 실제 서버 Media 에서 받은 영상을 디코딩해 표시한다

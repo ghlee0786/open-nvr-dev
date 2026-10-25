@@ -4,6 +4,8 @@
 #   -NoBuild: 빌드를 건너뛴다(build/e2e 가 이미 있을 때) · -Reset: 데모 데이터(data/demo)를 지우고 처음부터
 #   -Keep: 끝나도 서버 · 카메라를 내리지 않는다(다음에 -NoBuild 로 다시 돌리기 전 -Stop 한 번)
 #   -Stop: 남은 서버 · 카메라만 정리하고 끝낸다
+#   -ApiPort · -MediaPort · -DriverPort: 주지 않으면 빈 포트를 고른다(-Keep 으로 남긴 서버에 -NoBuild 로 다시 붙을 때는 같은 값을 준다)
+# 서버가 TLS 판(서버 보안 2차)이면 데모 스크립트가 데모 인증서를 넣고, 여기서는 클라이언트에 그 CA(--ca)를 준다.
 # 시나리오 형식 · 산출물 위치는 apps/nvr-client/e2e/README.md. 산출물은 data/e2e/<시나리오>/ · data/e2e/compare/.
 param(
   [string]$Scenario = "apps/nvr-client/e2e/scenarios/*.json",
@@ -11,19 +13,30 @@ param(
   [switch]$Reset,
   [switch]$Keep,
   [switch]$Stop,
-  [int]$ApiPort = 17180,
-  [int]$MediaPort = 17181,
-  [int]$DriverPort = 17190
+  [int]$ApiPort = 0,
+  [int]$MediaPort = 0,
+  [int]$DriverPort = 0
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
+# 포트를 주지 않으면(0) 127.0.0.1 의 빈 포트를 포트 0 으로 열어 받는다 — 여러 작업이 E2E 를 함께 돌려도 겹치지 않게
+function Get-FreePort {
+  $l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+  $l.Start()
+  try { return $l.LocalEndpoint.Port } finally { $l.Stop() }
+}
+if ($ApiPort -eq 0) { $ApiPort = Get-FreePort }
+if ($MediaPort -eq 0) { do { $MediaPort = Get-FreePort } while ($MediaPort -eq $ApiPort) }
+if ($DriverPort -eq 0) { do { $DriverPort = Get-FreePort } while ($DriverPort -in @($ApiPort, $MediaPort)) }
+
 # 데모 스크립트의 관리자 계정(.dev/run-demo.ps1 과 같아야 한다)
 $adminUser = "admin"
 $adminPassword = "Demo!2026nvr"
 $buildDir = "build/e2e"
-$apiBase = "http://127.0.0.1:$ApiPort"
+$apiBase = "http://127.0.0.1:$ApiPort"  # TLS 판이면 데모 스크립트가 띄운 뒤 run.json 의 api_base(https)로 바꾼다
+$caFile = $null
 $outRoot = Join-Path $root "data\e2e"
 $demo = Join-Path $root ".dev\run-demo.ps1"
 
@@ -143,6 +156,7 @@ function Invoke-Scenario($file) {
   # 클라이언트 캐시 · 설정은 설치판 · 데모와 섞이지 않게 시나리오마다 새로
   $env:NVR_CLIENT_DATA_DIR = Join-Path $out "client"
   $clientArgs = @("--server", $apiBase, "--e2e-port", "$DriverPort")
+  if ($caFile) { $clientArgs += @("--ca", "`"$caFile`"") }
   if ($sc.client_args) { $clientArgs += @($sc.client_args) }
   $proc = Start-Process $clientExe -ArgumentList $clientArgs -PassThru
   $conn = $null
@@ -201,6 +215,10 @@ if ($code -ne 0) {
   Invoke-Demo @("-Stop") | Out-Null
   throw "데모 서버를 띄우지 못했다(종료 코드 $code)"
 }
+# 데모 스크립트가 정한 REST 주소(TLS 판이면 https)와 클라이언트가 믿을 CA
+$demoRun = Get-Content (Join-Path $root "data\demo\run.json") -Raw | ConvertFrom-Json
+if ($demoRun.api_base) { $apiBase = $demoRun.api_base }
+if ($demoRun.ca) { $caFile = $demoRun.ca; Say "  TLS 판 서버 — 클라이언트에 --ca $caFile 를 준다" }
 
 # ---------------------------------------------------------------- 3. 시나리오
 $results = @()
