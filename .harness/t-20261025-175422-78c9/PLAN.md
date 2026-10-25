@@ -49,5 +49,12 @@
 - hex 색 grep(`src/screens/export`) → 없음.
 - E2E(`scripts/e2e.ps1`)는 돌리지 않았다 — e2e 프리셋 전체 빌드 + 실제 창 · 마우스가 필요하고, 실서버에 exports 가 없어 지금 시나리오는 서버 준비 중 판정 · 캔버스 비교만 한다(DECISIONS 4). 드라이버 명령 형식은 기존 s18 · s21 시나리오와 같게 썼다.
 
+## 시험 실행 규칙(사용자 추가 지시)
+- 시험 exe 를 ctest 없이 맨몸으로 실행하지 않는다(Qt · FFmpeg DLL 이 없으면 '시스템 오류' 창이 떠 프로세스가 멈춘다).
+  하나만 돌릴 때: `ctest --test-dir build/check -C Release -R "ExportPageTest|ExportQueueTest|DownloadPageTest|ExportLogic|ExportInstall"`.
+  직접 실행이 꼭 필요하면 PATH 앞에 `nvr-depsfmpegin` · `nvr-deps\Qt.8.3\msvc2022_64in` 을 넣고 `QT_QPA_PLATFORM=offscreen`(check.ps1 과 같은 방식).
+- 이 작업에서 직접 실행한 `nvr_client_screens_export_test.exe` · `nvr_client_app_test.exe` 는 모두 위 방식(PATH 에 nvr-deps 의 ffmpegin · Qt 6.x msvc2022_64in, offscreen)으로 돌렸고 정상 종료했다 — 오류 창을 띄운 실행은 없다. 이후로는 ctest -R 을 쓴다.
+- 확인: `ctest --test-dir build/check -C Release -R "ExportPageTest|ExportQueueTest|DownloadPageTest|ExportLogic|ExportInstall"`(PATH 에 nvr-deps · offscreen) → 32건 모두 통과(27.4초).
+
 ## 남은 일
 - 서버 R16 exports 구현 뒤 E2E 두 시나리오의 기대값을 `ready` 로 바꾸고 실제 내보내기 · 받기 단계를 더한다(DECISIONS 4).
