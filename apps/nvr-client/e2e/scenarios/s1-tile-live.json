@@ -1,0 +1,23 @@
+{
+  "name": "s1-tile-live",
+  "description": "로그인 → 데모 2×2 탭 첫 칸이 연결 중(T0)을 지나 녹화 중(T1) → 선택(T2) → 최대화 · 복원 · 캔버스 Tile 과 비교",
+  "steps": [
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "note": "첫 칸 타일", "cmd": "wait", "objectName": "S1-10-0-0", "timeout_ms": 10000 },
+    { "note": "첫 화면 · 서버 녹화 확인 = T1", "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileState", "value": "T1", "timeout_ms": 30000 },
+    { "cmd": "grab", "objectName": "S1-10-0-0", "path": "tile-t1.png" },
+    { "note": "누르면 선택 = T2", "cmd": "click", "objectName": "S1-10-0-1" },
+    { "cmd": "wait", "objectName": "S1-10-0-1", "property": "tileState", "value": "T2", "timeout_ms": 5000 },
+    { "cmd": "grab", "objectName": "livePage", "path": "grid.png" },
+    { "note": "Enter = 최대화", "cmd": "key", "objectName": "livePage", "seq": "Return" },
+    { "note": "다른 칸은 숨는다", "cmd": "wait", "objectName": "S1-10-0-0", "property": "visible", "value": false, "timeout_ms": 5000 },
+    { "cmd": "grab", "objectName": "S1-10-0-1", "path": "tile-max.png" },
+    { "note": "Esc = 복원", "cmd": "key", "objectName": "livePage", "seq": "Escape" },
+    { "cmd": "wait", "objectName": "S1-10-0-0", "property": "visible", "value": true, "timeout_ms": 5000 }
+  ],
+  "compare": [{ "board": "Tile", "image": "grid.png" }]
+}

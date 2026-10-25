@@ -1,6 +1,6 @@
 {
   "name": "s22-privacy",
-  "description": "S22 프라이버시 마스킹 · PTZ 제한 — settings.open privacy → 실서버 카메라에 privacy_masks · ptz_limits 가 없어 서버 준비 중 띠 · 저장 잠김 · 마스크 해제 서버 준비 중 → 라이브 영상 위 사각형 그리기(개수 · 변경 수) · 내보내기 범위 켜면 재인코딩 경고 → 원본에 입히기 위험 확인(취소) → 캔버스 S22 와 비교 → 되돌리기",
+  "description": "S22 프라이버시 마스킹 · PTZ 제한 — settings.open privacy → 실서버 카메라에 privacy_masks · ptz_limits 가 없어 서버 준비 중 띠 · 저장 잠김 · 마스크 해제(라이브 해제 스위치 · 최근 기록) → 라이브 영상 위 사각형 그리기(개수 · 변경 수) · 내보내기 범위 켜면 재인코딩 경고 → 원본에 입히기 위험 확인(취소) → 캔버스 S22 와 비교 → 되돌리기 → 설정 메뉴로 카메라 설정",
   "steps": [
     { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
     { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
@@ -12,7 +12,10 @@
     { "cmd": "wait", "objectName": "S22-state", "property": "screenState", "value": "ready", "timeout_ms": 15000 },
     { "cmd": "state", "objectName": "S22-camera" },
     { "note": "서버 판정 — 카메라 JSON 에 privacy_masks 가 없다", "cmd": "state", "objectName": "S22-pending", "expect": { "visible": true, "screenState": "server_pending" } },
-    { "cmd": "state", "objectName": "S22-03-state", "expect": { "screenState": "server_pending" } },
+    { "cmd": "state", "objectName": "S22-nav-privacy", "expect": { "current": true } },
+    { "note": "해상도 변경 재확인 — 서버가 resolution_review 를 주지 않으면 띠가 없다", "cmd": "state", "objectName": "S22-06", "expect": { "visible": false } },
+    { "cmd": "state", "objectName": "S22-03-live" },
+    { "cmd": "state", "objectName": "S22-03-recent" },
     { "cmd": "state", "objectName": "S22-04-state" },
     { "cmd": "state", "objectName": "S22-01-resolution" },
     { "note": "라이브 영상", "cmd": "wait", "objectName": "S22-01-video", "property": "visible", "value": true, "timeout_ms": 5000 },

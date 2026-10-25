@@ -6,6 +6,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMenu>
+#include <QPainter>
 #include <QSignalBlocker>
 #include <QTabBar>
 #include <QToolButton>
@@ -15,6 +16,8 @@
 #include "gridview/grid_view.h"
 #include "layout/layout_model.h"
 #include "screens/live/live_presets.h"
+#include "ui/icons.h"
+#include "ui/kit/buttons.h"
 #include "ui/kit/style.h"
 #include "ui/metrics.h"
 #include "ui/theme.h"
@@ -54,11 +57,12 @@ LivePage::LivePage(layout::LayoutModel* model, GridFactory make_grid, DetachedPr
   tab_bar_->setObjectName(QStringLiteral("liveTabs"));
   tab_bar_->setExpanding(false);
   tab_bar_->setDrawBase(false);
-  tab_bar_->setTabsClosable(true);
+  tab_bar_->setTabsClosable(false);  // 닫기 단추는 refreshCloseButtons 가 활성 탭에만 단다
   tab_bar_->setMovable(true);
   tab_bar_->setContextMenuPolicy(Qt::CustomContextMenu);
   new_tab_->setObjectName(QStringLiteral("S1-09-new"));
   new_tab_->setText(QStringLiteral("+"));
+  new_tab_->setFont(ui::uiFont(m::kTextMd));
   new_tab_->setAutoRaise(true);
   new_tab_->setAccessibleName(QStringLiteral("새 탭"));
   new_tab_->setToolTip(QStringLiteral("새 탭 (Ctrl+T)"));
@@ -75,6 +79,7 @@ LivePage::LivePage(layout::LayoutModel* model, GridFactory make_grid, DetachedPr
 
   connect(tab_bar_, &QTabBar::currentChanged, this, [this](int i) {
     if (i >= 0) model_->setActiveTab(tab_bar_->tabData(i).toString());
+    refreshCloseButtons();
   });
   connect(tab_bar_, &QTabBar::tabCloseRequested, this,
           [this](int i) { closeTab(tab_bar_->tabData(i).toString()); });
@@ -89,7 +94,12 @@ LivePage::LivePage(layout::LayoutModel* model, GridFactory make_grid, DetachedPr
     if (QMenu* menu = tabMenu(tab_bar_->tabData(i).toString())) menu->popup(tab_bar_->mapToGlobal(pos));
   });
   connect(new_tab_, &QToolButton::clicked, this, [this] {
-    model_->setActiveTab(model_->addTab(QStringLiteral("탭 %1").arg(model_->layout().tabs.size() + 1)));
+    // 새 탭은 지금 탭의 분할 모양을 따른다(카메라 없이 — 캔버스 addTab: 같은 프리셋의 빈 칸 + 빈 탭 안내)
+    const layout::Tab* cur = model_->tab(qs(model_->layout().active_tab));
+    const QString shape = cur ? presetOf(cur->grid) : QString();
+    const QString id = model_->addTab(newTabName(model_->layout()));
+    if (!shape.isEmpty()) applyGridPreset(model_, id, shape);
+    model_->setActiveTab(id);
   });
 
   connect(model_, &layout::LayoutModel::tabsChanged, this, &LivePage::trackTabs);
@@ -115,11 +125,61 @@ void LivePage::setStatusText(const QString& text, bool warn) {
   status_->setText(text);
   ui::kit::setThemedStyle(this, QStringLiteral("#livePage { background: {{bg}}; }"
                                                " #liveTabs { background: transparent; }"
+                                               " #liveTabs::tab { background: transparent; color: {{tx3}}; border: 1px solid transparent;"
+                                               "   border-bottom: none; border-top-left-radius: {{r-md}}; border-top-right-radius: {{r-md}};"
+                                               "   padding: 0 {{p-btn}}; min-height: {{h-tab}}; margin-right: 2px; }"
+                                               " #liveTabs::tab:selected { background: {{bg}}; color: {{tx}}; border-color: {{ln2}}; }"
+                                               " #liveTabs::tab:hover:!selected { color: {{tx}}; }"
                                                " #S1-09-status { color: %1; }")
                                     .arg(warn ? QStringLiteral("{{evt}}") : QStringLiteral("{{tx3}}")));
+  // 스타일을 다시 입힌 뒤의 글꼴로 폭을 잡는다 — 탭이 늘어도 글이 잘리지 않게(빈 탭에서 "자동 저장됨 0…" 으로 잘렸다)
+  status_->ensurePolished();
+  status_->setMinimumWidth(status_->sizeHint().width());
 }
 
 QString LivePage::statusText() const { return status_->text(); }
+
+void LivePage::setLocked(bool locked) {
+  tab_bar_->setEnabled(!locked);
+  new_tab_->setEnabled(!locked);
+}
+
+QString LivePage::newTabName(const layout::Layout& l) {
+  const auto taken = [&](const QString& name) {
+    return std::any_of(l.tabs.begin(), l.tabs.end(), [&](const layout::Tab& t) { return qs(t.name) == name; });
+  };
+  QString name = QStringLiteral("새 탭");
+  for (int n = 2; taken(name); ++n) name = QStringLiteral("새 탭 %1").arg(n);
+  return name;
+}
+
+void LivePage::paintEvent(QPaintEvent* event) {
+  QWidget::paintEvent(event);
+  // 탭 바 줄 = 도구줄 바탕 + 아래 선(캔버스 tabBarStyle). 활성 탭은 그 선을 덮어 아래 그리드와 이어진다.
+  const int bottom = tab_bar_->geometry().bottom() + 1;
+  QPainter g(this);
+  const auto& theme = ui::ThemeManager::instance();
+  g.fillRect(QRect(0, 0, width(), bottom), theme.color(u"tb"));
+  g.fillRect(QRect(0, bottom - 1, width(), 1), theme.color(u"ln"));
+}
+
+void LivePage::refreshCloseButtons() {
+  const bool closable = tab_bar_->count() > 1;
+  for (int i = 0; i < tab_bar_->count(); ++i) {
+    auto* b = qobject_cast<QToolButton*>(tab_bar_->tabButton(i, QTabBar::RightSide));
+    const QString id = tab_bar_->tabData(i).toString();
+    if (!b || b->property("tab").toString() != id) {
+      b = ui::kit::iconButton(QStringLiteral("x"), QStringLiteral("탭 닫기"), tab_bar_, ui::kit::IconSize::Small,
+                              QKeySequence(QStringLiteral("Ctrl+W")));
+      b->setObjectName(QStringLiteral("S1-09-close-") + id);
+      b->setProperty("tab", id);
+      b->setFixedSize(m::kIconMd, m::kIconMd);
+      connect(b, &QToolButton::clicked, this, [this, id] { closeTab(id); });
+      tab_bar_->setTabButton(i, QTabBar::RightSide, b);
+    }
+    b->setVisible(closable && i == tab_bar_->currentIndex());
+  }
+}
 
 QString LivePage::selectedCamera() const {
   if (!grid_ || !grid_->currentCell()) return {};
@@ -133,11 +193,14 @@ void LivePage::closeTab(const QString& tab) {
 }
 
 void LivePage::trackTabs() {
-  const auto& now = model_->layout().tabs;
-  for (size_t i = 0; i < last_tabs_.size(); ++i) {
-    const layout::Tab& old = last_tabs_[i];
+  // 사본으로 돈다 — tabClosed 를 받은 쪽이 모델을 바꾸면(닫은 뒤 첫 탭 활성) changed 가 last_tabs_ 를 새로 쓴다
+  const std::vector<layout::Tab> before = last_tabs_;
+  const std::string before_active = last_active_;
+  const std::vector<layout::Tab> now = model_->layout().tabs;
+  for (size_t i = 0; i < before.size(); ++i) {
+    const layout::Tab& old = before[i];
     if (std::any_of(now.begin(), now.end(), [&](const layout::Tab& t) { return t.id == old.id; })) continue;
-    emit tabClosed(old, static_cast<int>(i), old.id == last_active_);
+    emit tabClosed(old, static_cast<int>(i), old.id == before_active);
   }
 }
 
@@ -179,6 +242,7 @@ void LivePage::refreshTabs() {
     // 끌어서 옮긴 직후에는 탭 바가 이미 모델과 같다 — 끄는 중에 탭을 다시 만들지 않는다
     for (int i = 0; i < tab_bar_->count(); ++i)
       if (tab_bar_->tabData(i).toString() == qs(model_->layout().active_tab)) tab_bar_->setCurrentIndex(i);
+    refreshCloseButtons();
     return;
   }
   while (tab_bar_->count() > 0) tab_bar_->removeTab(0);
@@ -188,10 +252,8 @@ void LivePage::refreshTabs() {
     tab_bar_->setTabToolTip(i, qs(t.name) + QStringLiteral(" — ") + tabMeta(t));
     if (t.id == model_->layout().active_tab) tab_bar_->setCurrentIndex(i);
   }
-  // 마지막 탭은 닫지 않는다 — 닫기 단추를 감춘다
-  if (tab_bar_->count() == 1)
-    for (auto side : {QTabBar::LeftSide, QTabBar::RightSide})
-      if (QWidget* b = tab_bar_->tabButton(0, side)) b->hide();
+  // 마지막 탭은 닫지 않는다 — 닫기 단추는 탭이 둘 이상일 때 활성 탭에만
+  refreshCloseButtons();
 }
 
 void LivePage::showActiveTab() {

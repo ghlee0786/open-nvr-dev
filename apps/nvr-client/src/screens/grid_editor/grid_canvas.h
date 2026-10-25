@@ -28,6 +28,9 @@ class GridCanvas : public QWidget {
   void setGrid(const layout::Grid& grid);
   const layout::Grid& grid() const { return grid_; }
   void setCameraNames(std::function<QString(const QString&)> names);
+  // 카메라 이름을 받는 중(화면 상태 '불러오는 중') — 카메라가 있는 칸은 이름 자리에 회색 막대를 그린다
+  void setNamesPending(bool pending);
+  bool namesPending() const { return names_pending_; }
 
   std::vector<QPoint> selection() const;
   // 선택 자리를 감싸는 사각형(비었으면 빈 사각형)
@@ -60,6 +63,7 @@ class GridCanvas : public QWidget {
   std::vector<GridCell*> cells_;
   std::set<std::pair<int, int>> selected_;  // (행, 열)
   std::function<QString(const QString&)> names_;
+  bool names_pending_ = false;
   bool pressing_ = false, dragged_ = false;
   QPoint anchor_, current_;
   std::set<std::pair<int, int>> before_drag_;
@@ -75,6 +79,9 @@ class GridCell : public QWidget {
   bool selected() const { return property("selected").toBool(); }
   void setSelected(bool on);
   void setCameraName(const QString& name);
+  // 이름을 받는 중 — 이름 자리에 회색 막대, 접근 이름 "이름 불러오는 중"
+  void setPending(bool pending);
+  bool pending() const { return pending_; }
 
  protected:
   void paintEvent(QPaintEvent* event) override;
@@ -87,6 +94,7 @@ class GridCell : public QWidget {
   GridCanvas* canvas_;
   layout::Cell cell_;
   QString name_;
+  bool pending_ = false;
 };
 
 }  // namespace nvr::client::screens::grid_editor

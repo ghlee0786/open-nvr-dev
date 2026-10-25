@@ -36,10 +36,12 @@ std::string readAll(const fs::path& p) {
 // 데이터 폴더 · 포트를 적지 않은 설정 — 그 값은 판의 기본값이나 실행 인자에서 와야 한다.
 fs::path writeConfig(const fs::path& dir, const json& extra = json::object()) {
   json cfg = {{"bind", "127.0.0.1"},
-              {"kek_passphrase", "시험 패스프레이즈"},
-              {"kek_iterations", 1000},
               {"password_iterations", 1000},
               {"bootstrap_admin_password", "Edition-Test-Pw-2026!"}};
+#ifdef NVR_INSECURE_DEV
+  // 개발 빌드는 시험 모드의 패스프레이즈 KWK, 그 밖은 플랫폼 기본 공급자(시험 모드를 거부한다, PRD R1.5).
+  cfg.update({{"test_mode", true}, {"key_store", {{"provider", "test-passphrase"}, {"test_passphrase", "시험 패스프레이즈"}}}});
+#endif
   cfg.update(extra);
   fs::create_directories(dir);
   const fs::path f = dir / "nvr-server.json";

@@ -1,12 +1,18 @@
 #pragma once
-// 관리(설정) 이중화(계약 9, PRD R7.1 · R7.2): 하트비트 · 임대(lease) · 증인 · 승격 · 펜싱 · oplog 복제 · 스냅숏 재동기.
-// 노드 사이 요청은 X-NVR-Cluster-Secret 헤더로 확인한다. 라우트는 생성자에서 ApiServer 에 등록하므로
-// ApiServer::start 전에 만든다.
+// 관리(설정) 이중화(PRD R7.1 · R7.2 · R7.3): 하트비트 · 임대(lease) · 증인 · 자기 펜싱 · 승격 · 수동 전환 · oplog 복제 ·
+// 스냅숏 재동기. 노드 사이 요청은 X-NVR-Cluster-Secret 헤더로 확인한다(노드 인증서 mTLS 는 T3 가 덧씌운다).
+// 라우트는 생성자에서 ApiServer 에 등록하므로 ApiServer::start 전에 만든다.
+//
+// 임대: 자기 표 + 투표자(피어 · 증인) 1곳 이상. Active 는 heartbeat_ms 마다 투표자 모두에 병렬로 갱신하고, 받아 준
+// 마지막 갱신을 "보낸" 시각(단조 시계) + lease_ms 가 지나면 곧바로 fenced 가 된다. 획득은 증인의 CAS 로만 한다(epoch 가
+// 한 곳에서만 오른다). peers · witness 가 모두 비면 단일 구성으로 보고 임대 없이 언제나 Active 다.
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -14,23 +20,42 @@
 #include <nlohmann/json.hpp>
 
 #include "api/api_server.h"
+#include "auth/audit_log.h"
+#include "cluster/witness_service.h"
 #include "db/database.h"
 #include "nvrcore/dto.h"
 
 namespace nvr::server::cluster {
 
+// R7.1 의 실행 상태. 하트비트 · 상태 응답에는 stateName 으로 낸다.
+enum class State { Standby, Candidate, Active, Fenced, Syncing };
+const char* stateName(State s);
+
+// 노드 로컬(cluster_state) 키 — Standby 의 표(임대 기록). 다시 띄우면 기록된 holder 는 시작부터 L + Δ 동안 유효로 본다.
+inline constexpr const char* kVoteHolderKey = "lease.holder";
+inline constexpr const char* kVoteEpochKey = "lease.epoch";
+
+// epoch_history(0031) 한 행. 같은 epoch 가 있으면 덮어쓴다(증인과 같은 값을 다시 적는 경우).
+void recordEpoch(db::Database& db, int64_t epoch, const std::string& node, int64_t start_seq, const std::string& reason,
+                 const std::string& prev_node);
+
 struct ClusterConfig {
-  std::string role;  // primary | standby | archive
+  std::string role = "member";  // member | archive(임대에 참여하지 않는다)
   std::string node_id, node_name;
   std::string self_url;   // https://h:p
   std::string media_url;  // tls://h:p
   std::vector<std::string> peers;
-  // 피어 REST(https://) 인증서를 검증할 CA PEM. 비면 시스템 신뢰 저장소만 쓴다.
+  // 피어 · 증인 REST(https://) 인증서를 검증할 CA PEM. 비면 시스템 신뢰 저장소만 쓴다.
   // 노드 간 통신이 전용 포트의 상호 인증 TLS(노드 인증서 · 클러스터 CA)로 옮겨 가면 없어질 임시 경로다.
   std::string ca_pem;
-  std::string witness;  // http://… 면 HTTP 응답, tcp://h:p 면 연결이 되면 보이는 것
+  std::string witness;  // 증인 REST 주소 http(s)://h:p(role=witness 인 nvr-server)
   std::string secret;
-  int heartbeat_ms = 1000, lease_ms = 5000, fail_threshold = 3, resync_threshold = 10000;
+  int priority = 0;
+  // 시간 상수(PRD R7.2). 시험은 줄여서 쓴다.
+  int heartbeat_ms = 1000, lease_ms = 5000, grace_ms = 1000, fail_threshold = 3, acquire_retry_ms = 500,
+      cold_start_wait_ms = 10000, switchover_catchup_ms = 10000, crypto_fail_ms = 60000, resync_threshold = 10000;
+  // 암호 모듈 상태. 비면 kc_get_state() == KC_STATE_APPROVED(시험이 바꿔 넣는다).
+  std::function<bool()> crypto_ok;
 };
 
 class ClusterService {
@@ -41,58 +66,103 @@ class ClusterService {
   ClusterService(const ClusterService&) = delete;
   ClusterService& operator=(const ClusterService&) = delete;
 
-  // primary 는 active(epoch=max(저장값,1)), 나머지는 standby 로 시작한다. 첫 하트비트는 돌아오기 전에 한 번 돈다 —
-  // 다시 띄운 옛 active 가 더 큰 epoch 를 보고 쓰기를 받기 전에 내려오게 하려는 것이다. stop 뒤 다시 부를 수 있다.
+  // 언제나 standby 로 시작한다(저장된 epoch · priority 로 Active 가 되지 않는다). 첫 하트비트는 돌아오기 전에 한 번
+  // 돈다 — 다시 띄운 옛 Active 가 지금의 epoch 를 곧바로 따르게. 단일 구성만 곧바로 Active 다. stop 뒤 다시 부를 수 있다.
   void start();
   void stop();
-  bool isActive() const { return active_; }
+  State state() const { return state_; }
+  // 임대를 가진 Active 인가(설정 쓰기 · 로그인 · 티켓 · 규칙 엔진의 조건). 마감은 부를 때마다 단조 시계로 본다 —
+  // 작업 스레드가 늦어도 마감이 지나면 곧바로 false 다.
+  bool holdsLease() const;
+  // 옛 이름 — holdsLease() 와 같다(api 라우트가 쓴다).
+  bool isActive() const { return holdsLease(); }
   int64_t epoch() const { return epoch_; }
-  // 자기와 피어의 {id, url, media, role}. role: active | standby | unknown(피어 하트비트 실패)
+  // 자기와 피어의 {id, url, media, role}. role 은 실행 상태(stateName) — 피어 하트비트가 실패하면 unknown
   std::vector<nvr::dto::ClusterNode> nodes() const;
-  // 계약 밖 — GET /api/v1/cluster/status 본문(역할 · epoch · 피어 · 복제 지연)
+  // GET /api/v1/cluster/status 본문(상태 · epoch · 임대 · 표 · 피어 · 복제 지연)
   nlohmann::json status() const;
-  // 역할이 바뀔 때(승격 · 펜싱 · 수동 전환) 작업 스레드나 요청 스레드에서 부른다. start 때의 처음 역할로는 부르지
-  // 않는다(isActive() 를 본다). start 전에 정하고, 안에서 switchover 를 부르지 않는다(같은 잠금).
-  std::function<void(bool active)> on_role_change;
+
+  // 상태가 바뀔 때(승격 · 펜싱 · 내려옴 · 수동 전환) 작업 스레드나 요청 스레드에서 부른다. start 때의 처음 상태로는
+  // 부르지 않는다. start 전에 정하고, 안에서 이 객체의 상태를 바꾸지 않는다(같은 잠금).
+  std::function<void(State)> on_state_change;
+  // 감사 이벤트(cluster.acquire · cluster.fenced · cluster.switchover · cluster.force_active ·
+  // cluster.split_brain_detected). start 전에 정한다.
+  std::function<void(const auth::AuditEvent&)> on_audit;
 
  private:
   struct Peer {
-    std::string url, node, media, role = "unknown";
+    std::string url, node, media, state = "unknown";
     int64_t epoch = 0, oplog_seq = 0, last_ok_us = 0;
+    int priority = 0;
+  };
+  struct Seen {
+    size_t idx;
+    nlohmann::json hb;
+  };
+  // 이 노드가 투표자로서 한 약속
+  struct Vote {
+    std::string holder;
+    int64_t epoch = 0;
+    int64_t deadline_us = 0;  // nvr::monotonicUs 기준(L + Δ 포함)
   };
 
   void registerRoutes();
   bool secretOk(const httplib::Request& req) const;
-  nlohmann::json heartbeatJson() const;
+  nlohmann::json heartbeatJson();
+  nlohmann::json leaseVote(const nlohmann::json& body);
   void run();
   void round();
+  std::vector<Seen> pollPeers();
+  void roundActive();
+  void roundPassive();
+  bool shouldAcquire(const std::vector<Seen>& seen);
+  void tryAcquire();
+  void promote(int64_t epoch, const std::string& reason, const std::string& prev_node, int64_t lease_from_us);
+  void applyForce();
+  bool cryptoHealthy();
   void replicateFrom(const std::string& url, int64_t active_seq);
-  bool witnessVisible() const;
-  void promote(const char* reason);
-  void setRole(bool active, int64_t epoch, const char* reason);
+  // to 로 바꾼다. expect 가 있으면 지금 상태가 그것일 때만, Active 로는 epoch 가 지금보다 작지 않을 때만 바꾼다
+  // (다른 스레드가 먼저 더 큰 epoch 로 내려 보낸 뒤의 늦은 결정을 버린다). 바꿨으면 true.
+  bool setState(State to, int64_t epoch, const std::string& reason, std::optional<State> expect = std::nullopt);
+  void saveVote(const Vote& v);
+  void audit(const std::string& action, const std::string& result, const std::string& reason, nlohmann::json detail);
   bool switchover(std::string* error);
 
   db::Database& db_;
   api::ApiServer& api_;
   ClusterConfig cfg_;
+  const bool single_;
+  std::unique_ptr<WitnessClient> witness_;
 
-  std::atomic<bool> active_{false};
+  std::atomic<State> state_{State::Standby};
   std::atomic<int64_t> epoch_{0};
+  std::atomic<int64_t> lease_deadline_us_{0};  // monotonicUs — Active 일 때만 뜻이 있다
+  std::atomic<bool> forced_{false};            // 단일 구성 · force-active — 임대 마감을 보지 않는다
+  std::atomic<bool> writes_paused_{false};     // 수동 전환 ① 쓰기 정지
+  // 분할 뇌를 보고 격리한 epoch(아니면 0). 하트비트에 실어 상대도 같은 epoch 면 함께 격리하게 한다 — 먼저 본 쪽만
+  // 내려오면 다른 쪽이 그 epoch 의 쓰기를 계속 받는다.
+  std::atomic<int64_t> split_epoch_{0};
 
-  // 하트비트 한 바퀴 · 승격 · 수동 전환을 한 줄로 세운다. 피어에게 답하는 라우트(heartbeat · oplog · snapshot)는
-  // 이것을 잡지 않는다 — 두 노드가 서로 요청을 기다리며 막히지 않게.
+  // 하트비트 한 바퀴 · 수동 전환의 이전 단계를 한 줄로 세운다. 피어에게 답하는 라우트(heartbeat · lease · oplog ·
+  // snapshot)는 이것을 잡지 않는다 — 두 노드가 서로의 요청을 기다리며 막히지 않게.
   std::mutex work_mu_;
+  std::mutex state_mu_;    // 상태 전이(setState)
+  mutable std::mutex vote_mu_;  // vote_
+  Vote vote_;
   mutable std::mutex mu_;  // 아래 상태
   std::vector<Peer> peers_;
-  std::string active_url_;     // 마지막으로 본 active 피어
-  int fails_ = 0;              // active 를 못 본 채 피어 하트비트가 실패한 연속 횟수
-  int64_t last_active_us_ = 0;  // 마지막으로 active 를 본 시각(임대 계산)
+  std::string active_url_;      // 마지막으로 본 active 피어
+  int fails_ = 0;               // active 를 못 본 연속 바퀴 수
+  bool peer_seen_ = false;      // 시작한 뒤 피어 하트비트를 한 번이라도 받았는가(찬 시동)
+  int64_t started_us_ = 0;      // monotonicUs
+  int64_t crypto_bad_since_us_ = 0;
   int64_t repl_lag_ = 0, repl_ok_us_ = 0, snapshots_ = 0;
   std::string repl_error_;
 
   std::mutex run_mu_;
   std::condition_variable run_cv_;
   bool stopping_ = false;
+  bool wake_ = false;  // 다음 바퀴를 곧바로 돈다(이전을 받아 승격한 직후 갱신)
   std::thread thread_;
 };
 

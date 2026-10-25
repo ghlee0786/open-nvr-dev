@@ -133,9 +133,9 @@ TEST_F(CameraSettingsTest, LoadsCameraIntoFields) {
   auto p = page();
   EXPECT_EQ(p->objectName(), QStringLiteral("S10"));
   EXPECT_EQ(p->camera(), QStringLiteral("a"));
-  EXPECT_EQ(find<QListWidget>(p.get(), QStringLiteral("S10-list"))->count(), 2);
+  EXPECT_EQ(find<QComboBox>(p.get(), QStringLiteral("S10-camera"))->count(), 2);
   EXPECT_EQ(find<QLineEdit>(p.get(), QStringLiteral("S10-name"))->text(), QStringLiteral("정문 PTZ-01"));
-  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S10-path"))->text(), QStringLiteral("정문 PTZ-01"));
+  EXPECT_EQ(find<QComboBox>(p.get(), QStringLiteral("S10-camera"))->currentText(), QStringLiteral("정문 PTZ-01"));
   EXPECT_TRUE(find<QComboBox>(p.get(), QStringLiteral("S10-02-record"))->currentText().startsWith(QStringLiteral("profile1 · H.264 2560×1440")));
   EXPECT_EQ(find<QComboBox>(p.get(), QStringLiteral("S10-02-live"))->currentData().toString(), QStringLiteral("profile3"));
   EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S10-03-small"))->text(), QStringLiteral("라이브 · 640×360"));
@@ -162,7 +162,7 @@ TEST_F(CameraSettingsTest, EditMarksDirtyAndSaveSendsOnePatch) {
   EXPECT_FALSE(find<QLabel>(p.get(), QStringLiteral("S10-02-changed"))->isVisible());
   EXPECT_EQ(status(p.get()), QStringLiteral("dirty"));
   EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S10-status"))->text(), QStringLiteral("● 저장 안 됨 · 1"));
-  EXPECT_FALSE(find<QListWidget>(p.get(), QStringLiteral("S10-list"))->isEnabled());  // 저장 · 되돌리기 전에는 못 바꿈
+  EXPECT_FALSE(find<QComboBox>(p.get(), QStringLiteral("S10-camera"))->isEnabled());  // 저장 · 되돌리기 전에는 못 바꿈
 
   auto* name = find<QLineEdit>(p.get(), QStringLiteral("S10-name"));
   // keyClicks 는 글자를 Latin-1 로 보내므로 한글 대신 영문으로 친다
@@ -180,7 +180,7 @@ TEST_F(CameraSettingsTest, EditMarksDirtyAndSaveSendsOnePatch) {
   EXPECT_EQ(body["recording"]["retention_days"], 30);  // 녹화 설정은 통째로
   EXPECT_FALSE(body.contains("host"));
   EXPECT_EQ(p->dirtyCount(), 0);
-  EXPECT_TRUE(find<QListWidget>(p.get(), QStringLiteral("S10-list"))->isEnabled());
+  EXPECT_TRUE(find<QComboBox>(p.get(), QStringLiteral("S10-camera"))->isEnabled());
   EXPECT_FALSE(find<QLabel>(p.get(), QStringLiteral("S10-05-changed"))->isVisible());
 }
 
@@ -227,6 +227,8 @@ TEST_F(CameraSettingsTest, RecordingOffNeedsDangerConfirm) {
   EXPECT_EQ(p->draft()["recording"]["mode"], "off");
   EXPECT_TRUE(find<QAbstractButton>(p.get(), QStringLiteral("S10-04-off"))->isChecked());
   EXPECT_EQ(cams_["a"]["recording"]["mode"], "continuous");  // 저장 전에는 서버에 안 감
+  // 와이어프레임 confirmOff: 머리 REC 글은 확인 즉시(저장 전) 초안 mode 로 바뀐다
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S10-head-rec"))->text(), QStringLiteral("○ 녹화 꺼짐"));
   p->save();
   ASSERT_TRUE(waitFor([&] { return status(p.get()) == QStringLiteral("saved"); }));
   const json body = http_.requests("PUT", QStringLiteral("/api/v1/cameras/a")).front().json();
@@ -331,9 +333,9 @@ TEST_F(CameraSettingsTest, PrivacyDrawsMasksButSaveWaitsForServer) {
   auto* pending = find<QWidget>(&p, QStringLiteral("S22-pending"));
   EXPECT_TRUE(pending->isVisible());
   EXPECT_EQ(pending->property("screenState").toString(), QStringLiteral("server_pending"));
-  EXPECT_EQ(find<ui::kit::ScreenState>(&p, QStringLiteral("S22-03-state"))->state(), SState::ServerPending);
+  EXPECT_EQ(find<QLabel>(&p, QStringLiteral("S22-03-live-label"))->text(), QStringLiteral("허용 안 함"));
   EXPECT_EQ(find<ui::kit::ScreenState>(&p, QStringLiteral("S22-04-state"))->state(), SState::Ready);
-  EXPECT_NE(p.findChild<QCheckBox*>(QStringLiteral("S22-04-preset-1")), nullptr);  // 조사 결과의 프리셋
+  EXPECT_NE(p.findChild<QAbstractButton*>(QStringLiteral("S22-04-preset-1")), nullptr);  // 조사 결과의 프리셋
   EXPECT_EQ(find<QLabel>(&p, QStringLiteral("S22-01-resolution"))->text(), QStringLiteral("2560×1440 · 녹화 채널"));
 
   // 사각형: 끌어 그리기 · 누르기만 = 기본 크기
@@ -387,10 +389,10 @@ TEST_F(CameraSettingsTest, PrivacyBurnInConfirmAndSaveWhenServerSupportsIt) {
 
   QTest::mouseClick(find<QAbstractButton>(&p, QStringLiteral("S22-01-rect")), Qt::LeftButton);
   QTest::mouseClick(p.canvas(), Qt::LeftButton, {}, p.canvas()->rect().center());
-  find<QCheckBox>(&p, QStringLiteral("S22-02-export"))->setChecked(true);
+  find<QAbstractButton>(&p, QStringLiteral("S22-02-export"))->setChecked(true);
   EXPECT_TRUE(find<QLabel>(&p, QStringLiteral("S22-02-export-warn"))->isVisible());
   find<QSpinBox>(&p, QStringLiteral("S22-04-pan-min"))->setValue(-60);
-  find<QCheckBox>(&p, QStringLiteral("S22-04-preset-1"))->setChecked(false);
+  find<QAbstractButton>(&p, QStringLiteral("S22-04-preset-1"))->setChecked(false);
 
   ui::kit::DangerConfirm* dlg = p.askBurnIn();
   ASSERT_NE(dlg, nullptr);

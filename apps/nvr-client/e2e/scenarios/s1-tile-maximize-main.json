@@ -1,0 +1,21 @@
+{
+  "name": "s1-tile-maximize-main",
+  "description": "칸을 최대화하면 큰 칸에 메인 스트림(T7)으로 바뀌고 전환 중 이전 화면 유지 → 복원하면 SUB 로 돌아옴",
+  "steps": [
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileState", "value": "T1", "timeout_ms": 30000 },
+    { "cmd": "click", "objectName": "S1-10-0-0" },
+    { "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileState", "value": "T2", "timeout_ms": 5000 },
+    { "note": "Enter = 최대화 → 사다리가 높은 단계를 준다", "cmd": "key", "objectName": "livePage", "seq": "Return" },
+    { "note": "MAIN 을 받으면 T7 — 선택(T2)이 대표 상태라 tileStates 로 본다", "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileStates", "value": ["T1", "T2", "T7"], "timeout_ms": 15000 },
+    { "note": "다른 칸은 숨는다", "cmd": "wait", "objectName": "S1-10-0-1", "property": "visible", "value": false, "timeout_ms": 5000 },
+    { "cmd": "grab", "objectName": "S1-10-0-0", "path": "tile-main.png" },
+    { "note": "Esc = 복원 → SUB", "cmd": "key", "objectName": "livePage", "seq": "Escape" },
+    { "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileStates", "value": ["T1", "T2"], "timeout_ms": 15000 }
+  ],
+  "compare": [{ "board": "Tile", "image": "tile-main.png" }]
+}

@@ -74,3 +74,6 @@ function(nvr_import_ffmpeg)
       INTERFACE_INCLUDE_DIRECTORIES "${NVR_FFMPEG_DIR}/include")
   endforeach()
 endfunction()
+
+# Windows: 실행 파일 출력 폴더마다 런타임 DLL · Qt 플러그인을 복사한다(구성 끝에 지연 실행).
+include(${CMAKE_CURRENT_LIST_DIR}/NvrRuntimeDlls.cmake)

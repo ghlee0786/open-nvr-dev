@@ -57,6 +57,9 @@ class ApiServer {
                    std::function<void(const httplib::Request&, httplib::Response&)> h);
   // false 를 돌려주는 동안 /api/v1/auth/* · /api/v1/cluster/* 를 뺀 GET 외 요청을 503 not_active 로 거절한다.
   void setWriteGuard(std::function<bool()> is_active);
+  // false 를 돌려주는 동안(운영 중 무결성 실패, PRD R21.7) /api/v1/auth/* · /api/v1/integrity/* · /api/v1/audit* ·
+  // /api/v1/cluster/* 를 뺀 GET 외 요청을 503 mgmt_readonly 로 거절한다. setWriteGuard 와 따로 둔다.
+  void setIntegrityGuard(std::function<bool()> writes_allowed);
   // 감사 로그를 붙이면 403 · 423 응답을 access.denied 로 남기고, 감사 저장소가 가득 찬 동안(auditFull)
   // /api/v1/auth/* · /api/v1/audit* · /api/v1/cluster/* 를 뺀 GET 외 요청을 503 audit_full 로 거절한다.
   void setAudit(auth::AuditLog* audit);
@@ -90,6 +93,7 @@ class ApiServer {
   std::unique_ptr<httplib::Server> svr_;
   std::mutex guard_mu_;
   std::function<bool()> guard_;
+  std::function<bool()> integrity_guard_;
   std::atomic<auth::AuditLog*> audit_{nullptr};
   std::thread thread_;
   std::atomic<uint16_t> port_{0};

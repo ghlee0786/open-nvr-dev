@@ -15,6 +15,7 @@ enum class ResourceScope { ThisPc, Server };
 struct ResourceMetric {
   ResourceKind kind = ResourceKind::Cpu;
   double percent = -1;                   // 0~100, <0 측정 불가
+  QString value;                         // 배지 · 팝업에 % 대신 보일 짧은 값(NET 처리량 "312M"). 비면 percent
   QString detail;                        // 한 줄 요약
   QList<QPair<QString, QString>> items;  // 팝업 상세 행
 };

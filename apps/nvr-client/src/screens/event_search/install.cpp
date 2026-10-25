@@ -16,8 +16,10 @@ void installEventSearch(const ScreenContext& ctx) {
 
   EventSearchPage::Deps search;
   search.rest = ctx.rest;
+  search.session = ctx.session;
   EvidencePage::Deps evidence;
   evidence.rest = ctx.rest;
+  evidence.session = ctx.session;
   auto* page = new EventsWorkspace(std::move(search), std::move(evidence));
   ctx.host->setWorkspacePage(Workspace::Events, page);
   page->search()->refreshCameras();

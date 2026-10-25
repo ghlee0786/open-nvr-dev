@@ -5,6 +5,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "app/keys_platform.h"
 #include "nvrcore/edition.h"
 #include "record/paths.h"
 
@@ -12,6 +13,28 @@ namespace nvr::server::app {
 
 namespace fs = std::filesystem;
 using nlohmann::json;
+
+bool insecureDevBuild() {
+#ifdef NVR_INSECURE_DEV
+  return true;
+#else
+  return false;
+#endif
+}
+
+std::optional<std::string> testModeRefusal(const Config& c, bool insecure_dev) {
+  const bool test_provider = c.key_store.provider == kTestPassphraseProvider;
+  if (!insecure_dev) {
+    if (c.test_mode || c.key_store.test_passphrase || test_provider)
+      return "운영 빌드는 시험 모드(test_mode · key_store.test_passphrase · test-passphrase 공급자)를 받지 않는다";
+    return std::nullopt;
+  }
+  if ((test_provider || c.key_store.test_passphrase) && !c.test_mode)
+    return "test-passphrase 공급자 · key_store.test_passphrase 는 시험 모드(test_mode: true)에서만 받는다";
+  if (test_provider && (!c.key_store.test_passphrase || c.key_store.test_passphrase->empty()))
+    return "test-passphrase 공급자에는 key_store.test_passphrase 가 있어야 한다";
+  return std::nullopt;
+}
 
 Config loadConfig(const fs::path& file) { return loadConfig(file, ConfigOverrides{}); }
 
@@ -29,6 +52,7 @@ Config loadConfig(const fs::path& file, const ConfigOverrides& overrides) {
   auto path = [&](const std::string& s) { return s.empty() ? fs::path() : base / record::fromUtf8(s); };
 
   Config c;
+  if (!file.empty()) c.config_file = fs::absolute(file);
   try {
     if (!overrides.instance.empty())
       if (auto why = ed.rejectInstance(overrides.instance)) throw std::runtime_error(*why);
@@ -68,14 +92,7 @@ Config loadConfig(const fs::path& file, const ConfigOverrides& overrides) {
       c.node_id = n->value("id", "");
       c.node_name = n->value("name", "");
     }
-    if (auto cl = j.find("cluster"); cl != j.end() && cl->is_object()) {
-      c.cluster.role = cl->value("role", c.cluster.role);
-      c.cluster.peers = cl->value("peers", std::vector<std::string>{});
-      c.cluster.witness = cl->value("witness", "");
-      c.cluster.secret = cl->value("secret", "");
-      c.cluster.self_url = cl->value("self_url", "");
-      c.cluster.media_url = cl->value("media_url", "");
-    }
+    if (auto cl = j.find("cluster"); cl != j.end()) c.cluster = cluster::parseClusterConfig(*cl);
     if (auto v = j.find("volumes"); v != j.end() && v->is_array())
       for (const auto& vol : *v) c.volumes.push_back(path(vol.is_string() ? vol.get<std::string>() : vol.value("path", "")));
     if (c.volumes.empty()) c.volumes.push_back(c.data_dir / "vol0");
@@ -84,17 +101,31 @@ Config loadConfig(const fs::path& file, const ConfigOverrides& overrides) {
       c.log_level = l->value("level", c.log_level);
     }
     if (c.log_dir.empty()) c.log_dir = ed.logDirFor(c.data_dir);
-    c.kek_passphrase = j.value("kek_passphrase", "");
-    c.kek_iterations = j.value("kek_iterations", c.kek_iterations);
+    // 1판의 kek_passphrase · kek_iterations 는 읽지 않는다 — KEK 는 key_store 의 KWK 공급자로 연다(PRD R1.5).
+    c.test_mode = j.value("test_mode", false);
+    if (auto k = j.find("key_store"); k != j.end() && k->is_object()) {
+      c.key_store.provider = k->value("provider", "");
+      if (auto tp = k->find("test_passphrase"); tp != k->end() && !tp->is_null())
+        c.key_store.test_passphrase = tp->get<std::string>();
+    }
+    if (c.key_store.provider.empty())
+      c.key_store.provider = c.test_mode && c.key_store.test_passphrase ? kTestPassphraseProvider : platformKwkProvider();
+    if (c.key_store.provider != kTestPassphraseProvider && c.key_store.provider != platformKwkProvider())
+      throw std::runtime_error("key_store.provider 는 이 플랫폼에서 " + std::string(platformKwkProvider()) +
+                               " 또는 test-passphrase 여야 한다: " + c.key_store.provider);
+    if (auto t = j.find("time"); t != j.end() && t->is_object())
+      c.time.ntp_servers = t->value("ntp_servers", std::vector<std::string>{});
     c.password_iterations = j.value("password_iterations", c.password_iterations);
     c.bootstrap_admin_password = j.value("bootstrap_admin_password", "");
     c.live_linger_s = j.value("live_linger_s", c.live_linger_s);
+    if (auto p = j.find("product"); p != j.end() && p->is_object()) c.product.profile = p->value("profile", c.product.profile);
     c.discovery = onvif::parseDiscoveryOptions(j.value("onvif", json()), ed);
   } catch (const json::exception& e) {
     throw std::runtime_error(std::string("설정 값의 형식이 틀렸다: ") + e.what());
   }
-  if (c.cluster.role != "primary" && c.cluster.role != "standby" && c.cluster.role != "archive")
-    throw std::runtime_error("cluster.role 은 primary|standby|archive 중 하나여야 한다");
+  // cluster.role 검사는 cluster::parseClusterConfig 가 한다.
+  if (c.product.profile != "standard" && c.product.profile != "certified")
+    throw std::runtime_error("product.profile 은 standard|certified 중 하나여야 한다");
   // 한 PC 에서 설치판과 개발 판이 함께 돌아도 서로의 데이터 · 포트를 건드리지 않게 다른 판의 이름 공간을 거부한다.
   std::vector<fs::path> dirs = {c.data_dir, c.log_dir};
   dirs.insert(dirs.end(), c.volumes.begin(), c.volumes.end());

@@ -209,7 +209,7 @@ TEST(DiscoveryLogic, ProfilesAndAdvice) {
   EXPECT_EQ(resolution(list[0]), QStringLiteral("3840×2160"));
   EXPECT_EQ(gopText(list[0]), QStringLiteral("60 (3.0초)"));
   EXPECT_FALSE(list[2].usable);  // MJPEG
-  EXPECT_EQ(gopAdvice(list[0]), QStringLiteral("60 (3.0초) → 20 (1초)"));
+  EXPECT_EQ(gopAdvice(list[0]), QStringLiteral("60 (3초) → 20 (1초)"));  // 캔버스 권고 글 — 정수 초는 소수점 없이
   EXPECT_TRUE(gopAdvice(list[1]).isEmpty());
   EXPECT_EQ(autoProfiles(probeOk()), std::make_pair(QStringLiteral("p1"), QStringLiteral("p2")));
   EXPECT_EQ(timeAdvice(probeOk()), QStringLiteral("+2.4초"));
@@ -218,6 +218,54 @@ TEST(DiscoveryLogic, ProfilesAndAdvice) {
   EXPECT_EQ(timeAdvice(late), QStringLiteral("−7분"));
   late["time_offset_ms"] = 1500;
   EXPECT_TRUE(timeAdvice(late).isEmpty());
+}
+
+// 캔버스 글을 만드는 작은 규칙들: 진행 단계 · 걸린 시간 · NTP 글 · 조사 화면 이름 · 기본 비밀번호 의심.
+TEST(DiscoveryLogic, ProgressNtpDisplayNameAndDefaultPassword) {
+  json p = probeOk();
+  EXPECT_EQ(stepsDone(p), kStepCount);
+  EXPECT_EQ(stepsTotalMs(p), 0);  // ms 를 주지 않으면 0 — 상태 칸은 "완료"
+  for (int i = 0; i < kStepCount; ++i) p["steps"][i]["ms"] = 70;
+  EXPECT_EQ(stepsTotalMs(p), 700);
+  EXPECT_EQ(stepMs(p, 3), QStringLiteral("70"));
+  EXPECT_TRUE(stepMs(p, 99).isEmpty());
+  json running = probeOk();
+  running["probe_state"] = "running";
+  for (int i = 4; i < kStepCount; ++i) running["steps"][i]["status"] = i == 4 ? "running" : "pending";
+  EXPECT_EQ(stepMarks(running)[4], StepMark::Running);
+  EXPECT_EQ(markText(StepMark::Running), QStringLiteral("…"));
+  EXPECT_EQ(stepsDone(running), 4);
+
+  EXPECT_EQ(ntpState(probeOk()), QStringLiteral("NTP 확인"));  // 알리지 않음 — 없다고 단정하지 않는다
+  json manual = probeOk();
+  manual["date_time_type"] = "Manual";
+  EXPECT_EQ(ntpState(manual), QStringLiteral("NTP 없음"));
+  manual["date_time_type"] = "NTP";
+  EXPECT_EQ(ntpState(manual), QStringLiteral("NTP 어긋남"));
+
+  // "<제조사> <모델>" — 같은 기종이 둘 이상이면 "<위치> <모델>" → Scopes name → host
+  Found f = fromProbe(QStringLiteral("10.0.0.5"), 8080, probeOk());
+  EXPECT_EQ(f.location, QStringLiteral("seoul"));
+  EXPECT_EQ(displayName(f), QStringLiteral("Hanbit Optics HB-N2310"));
+  EXPECT_EQ(displayName(f, true), QStringLiteral("seoul HB-N2310"));
+  Found twin = fromProbe(QStringLiteral("10.0.0.6"), 80, probeOk());
+  EXPECT_TRUE(sameModel(f, twin));
+  twin.model = QStringLiteral("other");
+  EXPECT_FALSE(sameModel(f, twin));
+  f.location.clear();
+  EXPECT_EQ(displayName(f, true), QStringLiteral("Hanbit Optics HB-N2310"));
+  Found bare;
+  bare.host = QStringLiteral("10.0.0.9");
+  EXPECT_EQ(displayName(bare), QStringLiteral("10.0.0.9"));
+
+  json dp = probeOk();
+  dp["time_offset_ms"] = 0;
+  dp["default_password"] = true;
+  Found weak = fromProbe(QStringLiteral("10.0.0.5"), 80, dp);
+  noteFor(weak, json::array());
+  EXPECT_EQ(weak.kind, NoteKind::Warn);
+  EXPECT_EQ(weak.note, QStringLiteral("⚠ 기본 비밀번호 의심"));
+  EXPECT_TRUE(selectable(weak));
 }
 
 TEST(DiscoveryLogic, Features) {
@@ -234,6 +282,90 @@ TEST(DiscoveryLogic, Features) {
   EXPECT_EQ(value(QStringLiteral("이벤트")), QStringLiteral("토픽 2"));
   EXPECT_EQ(value(QStringLiteral("엣지 녹화")), QStringLiteral("✓ 백필 가능"));
   EXPECT_TRUE(features(json()).empty());
+}
+
+// 캔버스 글: 진행 단계 번호 "4/10" · 실패 칸 아래 HTTP 코드 · "6,144 kbps VBR" · 기능 요약 값 · basic_only · GOP 바꾸기.
+TEST(DiscoveryLogic, ProgressCodesBitrateFeaturesAndBasicOnly) {
+  // Hikvision 진행 중(캔버스 'ooopqqqqqq' → "… 4/10")
+  json run = {{"state", "running"}, {"steps", json::array()}};
+  for (int i = 0; i < kStepCount; ++i)
+    run["steps"].push_back({{"step", i + 1}, {"status", i < 3 ? "ok" : i == 3 ? "running" : "pending"}});
+  EXPECT_TRUE(probeRunning(run));
+  EXPECT_EQ(stepsDone(run), 3);
+  EXPECT_EQ(progressStep(run), 4);
+  EXPECT_EQ(progressStep(probeOk()), kStepCount);
+  // 실패한 단계는 칸 아래 HTTP 코드(캔버스 '401' · '423'), 나머지는 ms
+  json fail = probeAuthFail();
+  fail["steps"][0]["ms"] = 9;
+  EXPECT_EQ(stepSub(fail, 0), QStringLiteral("9"));
+  EXPECT_EQ(stepSub(fail, 1), QStringLiteral("401"));
+  fail["steps"][1]["error"] = "HTTP 423 Locked";
+  EXPECT_EQ(stepSub(fail, 1), QStringLiteral("423"));
+  EXPECT_TRUE(stepSub(probeUnreachable(), 1).isEmpty());  // 연결 실패는 코드가 없다
+
+  json p = probeOk();
+  p["media_profiles"][0]["rate_control"] = "vbr";
+  const auto list = profiles(p);
+  EXPECT_EQ(bitrateText(list[0]), QStringLiteral("6,144 kbps VBR"));
+  EXPECT_EQ(bitrateText(list[1]), QStringLiteral("1,024 kbps"));
+  EXPECT_EQ(bitrateText(list[2]), QStringLiteral("—"));
+  setProfileGov(p, QStringLiteral("p1"), 20);
+  EXPECT_EQ(gopText(profiles(p)[0]), QStringLiteral("20 (1.0초)"));
+  EXPECT_TRUE(gopAdvice(profiles(p)[0]).isEmpty());
+
+  // 기능 요약 — 캔버스 Hanwha 값
+  p["capabilities"]["ptz"]["digital"] = true;
+  p["capabilities"]["audio"]["outputs"] = {"o1"};
+  p["capabilities"]["recording"]["storage_gb"] = 256;
+  p["capabilities"]["metadata"] = {{"classes", {"human", "vehicle"}}};
+  auto value = [](const json& probe, const QString& k) {
+    for (const auto& [name, v] : features(probe))
+      if (name == k) return v;
+    return QString();
+  };
+  EXPECT_EQ(value(p, QStringLiteral("PTZ")), QStringLiteral("없음 · 디지털만"));
+  EXPECT_EQ(value(p, QStringLiteral("오디오")), QStringLiteral("입력 1 · 출력 1 · 녹음 잠금"));
+  EXPECT_EQ(value(p, QStringLiteral("엣지 녹화")), QStringLiteral("✓ 백필 가능 · SD 256GB"));
+  EXPECT_EQ(value(p, QStringLiteral("메타데이터")), QStringLiteral("사람 · 차량 분류"));
+  // 조사 중이면 아직 끝나지 않은 단계의 값은 "… 조사 중"(캔버스 Axis '엣지 녹화 … 조사 중')
+  json partial = p;
+  partial["state"] = "running";
+  partial["steps"][8]["status"] = "running";
+  partial["steps"][9]["status"] = "pending";
+  EXPECT_EQ(value(partial, QStringLiteral("엣지 녹화")), QStringLiteral("… 조사 중"));
+  EXPECT_EQ(value(partial, QStringLiteral("오디오")), QStringLiteral("… 조사 중"));
+  EXPECT_EQ(value(partial, QStringLiteral("PTZ")), QStringLiteral("없음 · 디지털만"));
+
+  EXPECT_FALSE(basicOnly(probeOk()));
+  json basic = probeOk();
+  basic["basic_only"] = true;
+  EXPECT_TRUE(basicOnly(basic));
+  basic.erase("basic_only");
+  basic["rtsp_auth"] = "Basic";
+  EXPECT_TRUE(basicOnly(basic));
+}
+
+// 검색 위치(S8-03): NIC 목록 · 카메라 대역 → 망 다름(고른 NIC 이 대상 대역에 닿지 않음)과 닿는 NIC 제안.
+TEST(DiscoveryLogic, NicsAndNetMismatch) {
+  const json body = {{"node", "NODE-A"},
+                     {"nics", {{{"name", "eth1"}, {"cidr", "10.0.0.0/16"}, {"address", "10.0.0.10"}},
+                               {{"name", "eth2"}, {"cidr", "192.168.10.0/24"}, {"address", "192.168.10.1"}}}},
+                     {"camera_subnets", {"10.0.0.0/16", "192.168.10.0/24"}}};
+  const auto nics = parseNics(body);
+  ASSERT_EQ(nics.size(), 2u);
+  EXPECT_EQ(nics[1].address, QStringLiteral("192.168.10.1"));
+  EXPECT_TRUE(cidrContains(QStringLiteral("10.0.0.0/16"), QStringLiteral("10.0.30.13")));
+  EXPECT_FALSE(cidrContains(QStringLiteral("10.0.0.0/16"), QStringLiteral("192.168.10.5")));
+  EXPECT_TRUE(cidrOverlaps(QStringLiteral("10.0.0.0/8"), QStringLiteral("10.0.30.0/24")));
+  EXPECT_FALSE(cidrOverlaps(QStringLiteral("10.0.0.0/16"), QStringLiteral("192.168.10.0/24")));
+  const auto m = netMismatch(nics, QStringLiteral("eth1"), cameraSubnets(body));
+  ASSERT_TRUE(m);
+  EXPECT_EQ(m->target, QStringLiteral("192.168.10.0/24"));
+  EXPECT_EQ(m->suggest, QStringLiteral("eth2"));
+  // 고른 NIC 이 모든 카메라 대역에 닿으면 망 다름이 아니다 · NIC 을 모르면 판단하지 않는다
+  EXPECT_FALSE(netMismatch(nics, QStringLiteral("eth1"), {QStringLiteral("10.0.40.0/24")}));
+  EXPECT_FALSE(netMismatch(nics, QStringLiteral("eth9"), cameraSubnets(body)));
+  EXPECT_FALSE(netMismatch({}, {}, cameraSubnets(body)));
 }
 
 TEST(DiscoveryLogic, CameraBody) {

@@ -110,6 +110,10 @@ TEST(CameraSettingsLogic, MasksAndPtzJson) {
   EXPECT_EQ(j["masks"][1]["kind"], "polygon");
   EXPECT_EQ(j["scopes"]["export"], true);
   EXPECT_EQ(privacyFromJson(j), d);
+  EXPECT_FALSE(j.contains("preset"));  // 마스크를 그린 프리셋이 없으면 키도 없다
+  d.preset = QStringLiteral("1");
+  EXPECT_EQ(privacyToJson(d)["preset"], "1");
+  EXPECT_EQ(privacyFromJson(privacyToJson(d)), d);
   // 점이 셋 미만인 마스크 · 잘못된 점은 버린다
   const PrivacyDraft bad = privacyFromJson({{"masks", {{{"id", "x"}, {"points", {{0.1, 0.1}, {"a", 1}}}}}}});
   EXPECT_TRUE(bad.masks.empty());
@@ -120,6 +124,9 @@ TEST(CameraSettingsLogic, MasksAndPtzJson) {
   p.pan_max = 75;
   p.home_return_s = 120;
   EXPECT_TRUE(ptzToJson(p)["presets"].is_null());  // 제한 없음
+  EXPECT_EQ(ptzFromJson(ptzToJson(p)), p);
+  p.home_preset = QStringLiteral("1");  // 홈 복귀 프리셋
+  EXPECT_EQ(ptzToJson(p)["home_preset"], "1");
   EXPECT_EQ(ptzFromJson(ptzToJson(p)), p);
   p.restrict_presets = true;
   p.presets = {QStringLiteral("1"), QStringLiteral("3")};

@@ -17,10 +17,6 @@
 
 namespace nvr::client::ui::kit {
 
-namespace {
-constexpr int kWidth = 360;
-}
-
 Toast* Toast::post(QWidget* host, const QString& text, std::function<void()> undo) {
   auto* t = new Toast(host, text, std::move(undo));
   // 넘치면 오래된 것(앞쪽 자식)부터 닫는다
@@ -41,7 +37,7 @@ Toast::Toast(QWidget* host, const QString& text, std::function<void()> undo)
   setThemedStyle(this, QStringLiteral("#toast { background: {{pn}}; border: 1px solid {{ln3}}; border-radius: %1px; }"
                                       " #toastText { color: {{tx}}; }")
                            .arg(metrics::kRadiusLg));
-  setFixedWidth(kWidth);
+  setFixedWidth(metrics::kToastWidth);
   auto* box = new QHBoxLayout(this);
   box->setContentsMargins(metrics::kSpaceLg, metrics::kSpaceMd, metrics::kSpaceMd, metrics::kSpaceMd);
   box->setSpacing(metrics::kSpaceMd);

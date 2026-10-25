@@ -60,7 +60,8 @@ class SoapClient {
   SoapClient(std::string username, std::string password, int64_t time_offset_ms = 0, int timeout_ms = 5000);
   void setTimeOffsetMs(int64_t ms) { time_offset_ms_ = ms; }
   // body_xml 은 Body 안 요소(봉투의 접두사를 쓴다). auth=false 면 인증 없이 한 번만 보낸다.
-  SoapResult call(const std::string& url, const std::string& body_xml, bool auth = true);
+  // header_xml 은 보안 헤더 뒤에 덧붙이는 헤더 요소(PullPoint 의 WS-Addressing Action · To · 참조 매개변수).
+  SoapResult call(const std::string& url, const std::string& body_xml, bool auth = true, const std::string& header_xml = {});
 
  private:
   std::string username_, password_;

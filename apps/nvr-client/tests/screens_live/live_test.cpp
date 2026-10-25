@@ -23,6 +23,7 @@
 #include "layout/layout_model.h"
 #include "net/rest_client.h"
 #include "net/session_manager.h"
+#include "screens/live/alarm_memo.h"
 #include "screens/live/event_panel.h"
 #include "screens/live/failover_banner.h"
 #include "screens/live/live_page.h"
@@ -184,7 +185,10 @@ TEST_F(LiveTest, LivePageTabBarClosesMovesAndReportsClosedTabs) {
   page.showActiveTab();
   ASSERT_EQ(page.tabBar()->count(), 2);
   EXPECT_EQ(page.tabBar()->parentWidget(), &page);
-  EXPECT_TRUE(page.tabBar()->tabsClosable());
+  // 닫기 단추는 활성 탭에만(x 아이콘)
+  ASSERT_NE(page.findChild<QToolButton*>(QStringLiteral("S1-09-close-") + b), nullptr);
+  EXPECT_FALSE(page.findChild<QToolButton*>(QStringLiteral("S1-09-close-") + b)->isHidden());
+  EXPECT_TRUE(page.findChild<QToolButton*>(QStringLiteral("S1-09-close-") + a)->isHidden());
   EXPECT_TRUE(page.tabBar()->isMovable());
   EXPECT_TRUE(page.tabBar()->tabToolTip(1).contains(QStringLiteral("2×2")));
   ASSERT_NE(page.activeGrid(), nullptr);
@@ -204,6 +208,8 @@ TEST_F(LiveTest, LivePageTabBarClosesMovesAndReportsClosedTabs) {
   page.findChild<QToolButton*>(QStringLiteral("S1-09-new"))->click();
   ASSERT_EQ(m.layout().tabs.size(), 2u);
   EXPECT_EQ(m.layout().active_tab, m.layout().tabs[1].id);
+  EXPECT_EQ(qs(m.layout().tabs[1].name), QStringLiteral("새 탭"));
+  EXPECT_EQ(LivePage::newTabName(m.layout()), QStringLiteral("새 탭 2"));
 
   // 통째로 바뀐 판(서버 · 되돌리기)은 닫힘으로 세지 않는다
   closed.clear();
@@ -436,6 +442,19 @@ TEST_F(LiveTest, TimelineShowsActiveTabCamerasAndOpensPlaybackFromFlags) {
   const QString tab = addTab(m, QStringLiteral("정문"), 2, camList(2));
   m.setActiveTab(empty);
   LiveTimeline tl(&rest, &m);
+  // 처음에는 머리 줄만(캔버스 S1 에는 아래 타임라인이 없다) — 누르면 레인을 편다
+  EXPECT_FALSE(tl.expanded());
+  EXPECT_TRUE(tl.state()->isHidden());
+  EXPECT_EQ(tl.maximumHeight(), LiveTimeline::kHeadHeight + 1);
+  auto* toggle = tl.findChild<QToolButton*>(QStringLiteral("S1-timeline-toggle"));
+  ASSERT_NE(toggle, nullptr);
+  toggle->click();
+  EXPECT_TRUE(tl.expanded());
+  EXPECT_FALSE(tl.state()->isHidden());
+  EXPECT_GT(tl.minimumHeight(), LiveTimeline::kHeadHeight * 3);
+  toggle->click();
+  EXPECT_FALSE(tl.expanded());
+  tl.setExpanded(true);
   tl.refresh();
   EXPECT_EQ(tl.state()->state(), SState::Empty);
   tl.setCameraNames([](const QString& c) { return QStringLiteral("이름-") + c; });
@@ -473,7 +492,7 @@ TEST_F(LiveTest, FailoverBannerSwitchingThenDone) {
   EXPECT_FALSE(banner.isHidden());
   banner.finish(QStringLiteral("NODE-B"));
   EXPECT_EQ(banner.property("bannerState").toString(), QStringLiteral("done"));
-  EXPECT_EQ(banner.findChild<QLabel*>(QStringLiteral("S1-17-text"))->text(), QStringLiteral("✓ NODE-B 로 전환됨"));
+  EXPECT_EQ(banner.findChild<QLabel*>(QStringLiteral("S1-17-text"))->text(), QStringLiteral("NODE-B 로 전환됨"));
   QSignalSpy gap(&banner, &FailoverBanner::gapRequested);
   banner.findChild<QPushButton*>(QStringLiteral("S1-17-gap"))->click();
   ASSERT_EQ(gap.size(), 1);
@@ -497,10 +516,9 @@ TEST_F(LiveTest, StatusBarShowsHealthAndTiles) {
   bar.setHealth({{"role", "standby"}, {"kcrypto_state", "ERROR"}});
   EXPECT_TRUE(text("S1-16-node").contains(QStringLiteral("Standby")));
   EXPECT_TRUE(text("S1-16-crypto").contains(QStringLiteral("ERROR")));
-  QSignalSpy health(&bar, &LiveStatusBar::healthRequested);
-  bar.findChild<QPushButton*>(QStringLiteral("S1-16-health"))->click();
-  EXPECT_EQ(health.size(), 1);
-  EXPECT_TRUE(text("S1-16-clock").contains(QRegularExpression(QStringLiteral("\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d"))));
+  // [시스템 상태] · 시각은 주 창 끝 묶음에만 있다(겹치지 않게)
+  EXPECT_EQ(bar.findChild<QWidget*>(QStringLiteral("S1-16-health")), nullptr);
+  EXPECT_EQ(bar.findChild<QWidget*>(QStringLiteral("S1-16-clock")), nullptr);
 }
 
 // ---------------------------------------------------------------- 화면 모듈 조립
@@ -592,12 +610,14 @@ TEST_F(LiveScreenTest, AttachesToolbarDockBottomPanelAndStatus) {
 TEST_F(LiveScreenTest, EventsPanelOpensAndClosesByButtonAndAction) {
   window.show();
   EXPECT_TRUE(screen->eventsDock()->isVisible());
-  screen->events()->findChild<QToolButton*>(QStringLiteral("S1-14-close"))->click();
-  EXPECT_FALSE(screen->eventsDock()->isVisible());
-  EXPECT_FALSE(screen->eventsOpen());
+  // 캔버스 패널 머리에는 닫기 단추가 없다 — 접기는 Ctrl+E(live.events.toggle)
+  EXPECT_EQ(screen->events()->findChild<QToolButton*>(QStringLiteral("S1-14-close")), nullptr);
   QAction* toggle = registry.action(QStringLiteral("live.events.toggle"));
   ASSERT_NE(toggle, nullptr);
   EXPECT_EQ(toggle->shortcut(), QKeySequence(QStringLiteral("Ctrl+E")));
+  toggle->trigger();
+  EXPECT_FALSE(screen->eventsDock()->isVisible());
+  EXPECT_FALSE(screen->eventsOpen());
   toggle->trigger();
   EXPECT_TRUE(screen->eventsDock()->isVisible());
   EXPECT_TRUE(toggle->isChecked());
@@ -644,11 +664,13 @@ TEST_F(LiveScreenTest, EventRowsAndTimelineOpenPlayback) {
   emit screen->timeline()->openRequested({QStringLiteral("cam1")}, 888);
   ASSERT_EQ(opened.size(), 2);
   EXPECT_EQ(opened[1].value(QStringLiteral("at_us")).toLongLong(), 888);
-  // 알람 연결 이벤트 → alarm.resolve(등록한 화면이 없으면 '준비 중')
+  // 알람 연결 이벤트 → 알람 조치 메모 창(S1-19) → [알람 콘솔에서 열기] = alarm.resolve
   QVariantMap resolved;
   host.registerIntent(QStringLiteral("alarm.resolve"), [&](const QVariantMap& args) { resolved = args; });
   screen->events()->addEvent({QStringLiteral("e2"), QStringLiteral("cam1"), QStringLiteral("intrusion"), QStringLiteral("al7"), 3, 999, false});
   screen->events()->acknowledge(QStringLiteral("e2"));
+  ASSERT_NE(screen->memo(), nullptr);
+  screen->memo()->findChild<QPushButton*>(QStringLiteral("S1-19-console"))->click();
   EXPECT_EQ(resolved.value(QStringLiteral("alarm")).toString(), QStringLiteral("al7"));
   EXPECT_EQ(resolved.value(QStringLiteral("event")).toString(), QStringLiteral("e2"));
   // 처리 안 된 심각 알람이 있으면 순환을 멈춘다

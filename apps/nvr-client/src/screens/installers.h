@@ -24,6 +24,7 @@ void installShortcuts(const ScreenContext& ctx);  // screens/shortcuts/install.c
 void installAlarm(const ScreenContext& ctx);  // screens/alarm/install.cpp
 void installEmap(const ScreenContext& ctx);  // screens/emap/install.cpp
 void installAudit(const ScreenContext& ctx);  // screens/audit/install.cpp
+void installRules(const ScreenContext& ctx);  // screens/rules/install.cpp
 
 // AppController 가 부른다. 순서는 의미가 없어야 한다(의도는 invoke 할 때 찾는다).
 inline void installAll(const ScreenContext& ctx) {
@@ -45,6 +46,7 @@ inline void installAll(const ScreenContext& ctx) {
   installAlarm(ctx);
   installEmap(ctx);
   installAudit(ctx);
+  installRules(ctx);
 }
 
 }  // namespace nvr::client::screens

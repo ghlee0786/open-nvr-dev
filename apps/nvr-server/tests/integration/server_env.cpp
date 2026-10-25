@@ -102,6 +102,14 @@ bool waitUntil(const std::function<bool()>& pred, std::chrono::milliseconds time
 
 // ---------------------------------------------------------------- ServerProcess
 
+json testKeyStoreConfig() {
+#ifdef NVR_INSECURE_DEV
+  return {{"test_mode", true}, {"key_store", {{"provider", "test-passphrase"}, {"test_passphrase", kTestPassphrase}}}};
+#else
+  return json::object();
+#endif
+}
+
 ServerProcess::ServerProcess(fs::path dir, const json& extra)
     : dir_(std::move(dir)),
       api_port_(nvr::test::allocatePort()),
@@ -117,11 +125,10 @@ ServerProcess::ServerProcess(fs::path dir, const json& extra)
               {"media_port", media_port_},
               {"peer_port", peer_port_},
               {"log", {{"dir", "data/logs"}, {"level", "info"}}},
-              {"kek_passphrase", "시험 패스프레이즈"},
-              {"kek_iterations", 1000},
               {"password_iterations", 1000},
               {"bootstrap_admin_password", kAdminPw},
               {"live_linger_s", 2}};
+  cfg.update(testKeyStoreConfig());
   cfg.update(extra);
   // 이중화 시험은 서로의 주소를 미리 알아야 하므로 포트를 extra 로 줄 수 있다.
   api_port_ = cfg["api_port"].get<uint16_t>();
@@ -155,6 +162,17 @@ void ServerProcess::start() {
   const bool up = waitUntil(
       [&] { return !proc_->running() || http(api_port_, "GET", "/api/v1/system/health").status == 401; }, 60s);
   if (!up || !proc_->running()) throw std::runtime_error("nvr-server 가 뜨지 않았다:\n" + output());
+  // 1판 방식으로 keys/kek.bin 을 다른 노드에 복사하는 시험(cluster_test 의 startPair)이 아직 있다. 서버는 이제 노드마다
+  // 자기 KEK(kek-<id>.bin)를 만들고 kek.bin 은 쓰지도 읽지도 않으므로(PRD R1.5), 복사가 실패하지 않게 활성 KEK 파일
+  // 사본만 둔다. 그 시험이 복사를 지우면 이 블록도 지운다.
+  const fs::path kek_bin = dataDir() / "keys" / "kek.bin";
+  std::error_code ec;
+  if (!fs::exists(kek_bin))
+    for (const auto& e : fs::directory_iterator(dataDir() / "keys", ec))
+      if (const auto n = e.path().filename().string(); n.rfind("kek-", 0) == 0 && e.path().extension() == ".bin") {
+        fs::copy_file(e.path(), kek_bin, ec);
+        break;
+      }
 }
 
 void ServerProcess::kill() {

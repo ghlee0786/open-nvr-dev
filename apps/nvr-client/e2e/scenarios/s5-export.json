@@ -1,0 +1,22 @@
+{
+  "name": "s5-export",
+  "description": "S5 내보내기 · 반출 요청 — export.open 의도로 별도 창 → 실서버 GET /api/v1/exports 판정(서버에 exports 가 아직 없으면 화면 전체 서버 준비 중 · [내보내기] 꺼짐) → 반출 요청 탭(export.requests) · 파일 메뉴 동작 · 캔버스 S5 와 비교. 서버가 PRD R16 exports 를 갖추면 screenState 기대값을 ready 로 바꾸고 구간 내보내기 · 받기 단계를 더한다(DECISIONS).",
+  "steps": [
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "note": "재생 X 와 같은 길 — export.open", "pause": 1500, "cmd": "invoke", "intent": "export.open", "args": {}, "expect": { "known": true } },
+    { "cmd": "wait", "objectName": "S5", "timeout_ms": 10000 },
+    { "note": "실서버 판정(가짜 데이터 없음)", "cmd": "wait", "objectName": "S5-state", "property": "screenState", "value": "server_pending", "timeout_ms": 15000 },
+    { "cmd": "state", "objectName": "S5-submit", "expect": { "enabled": false } },
+    { "cmd": "state", "objectName": "S5-tab-new", "expect": { "checked": true } },
+    { "pause": 800, "cmd": "grab", "objectName": "export", "path": "export.png" },
+    { "note": "반출 요청 탭", "cmd": "invoke", "intent": "export.requests", "args": {}, "expect": { "known": true } },
+    { "cmd": "wait", "objectName": "S5-tab-requests", "property": "checked", "value": true, "timeout_ms": 5000 },
+    { "note": "같은 의도를 다시 부르면 같은 창", "cmd": "invoke", "intent": "export.open", "args": {} },
+    { "cmd": "wait", "objectName": "S5-tab-new", "property": "checked", "value": true, "timeout_ms": 5000 }
+  ],
+  "compare": [{ "board": "S5", "image": "export.png" }]
+}

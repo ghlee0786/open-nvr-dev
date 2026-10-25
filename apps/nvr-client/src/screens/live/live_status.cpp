@@ -1,13 +1,12 @@
 #include "screens/live/live_status.h"
 
-#include <QDateTime>
+#include <algorithm>
+
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QPushButton>
 
 #include "common/json_util.h"
-#include "ui/help_button.h"
-#include "ui/kit/format_time.h"
+#include "ui/icons.h"
 #include "ui/kit/style.h"
 #include "ui/metrics.h"
 #include "ui/theme.h"
@@ -24,74 +23,75 @@ QString jstr(const json& j, const char* key) {
   return j.is_object() && it != j.end() && it->is_string() ? qs(it->get<std::string>()) : QString();
 }
 
-int jint(const json& j, const char* key) {
+double jnum(const json& j, const char* key) {
   auto it = j.find(key);
-  return j.is_object() && it != j.end() && it->is_number_integer() ? it->get<int>() : -1;
+  return j.is_object() && it != j.end() && it->is_number() ? it->get<double>() : -1;
 }
 
-// 색은 rich text 로 칠한다 — 표시줄 글자 하나 안에서 기호만 의미 색
-QString colored(const char* token, const QString& text) {
-  return QStringLiteral("<span style=\"color:%1\">%2</span>")
-      .arg(ui::ThemeManager::instance().color(QString::fromLatin1(token)).name(), text.toHtmlEscaped());
-}
+QColor token(const char* name) { return ui::ThemeManager::instance().color(QString::fromLatin1(name)); }
 
+// 고정폭 값(캔버스 .mono · 글자색 tx) — 표시줄 글자 하나 안에서 값만 다르게
 QString mono(const QString& text) {
-  return QStringLiteral("<span style=\"color:%1\">%2</span>")
-      .arg(ui::ThemeManager::instance().color(u"tx").name(), text.toHtmlEscaped());
+  return QStringLiteral("<span style=\"font-family:'IBM Plex Mono','Consolas'; color:%1\">%2</span>")
+      .arg(token("tx").name(), text.toHtmlEscaped());
 }
 
 }  // namespace
 
-LiveStatusBar::LiveStatusBar(QWidget* parent)
-    : QWidget(parent), node_label_(new QLabel(this)), connected_(new QLabel(this)), recording_(new QLabel(this)),
-      decoder_(new QLabel(this)), crypto_(new QLabel(this)), clock_(new QLabel(this)),
-      health_btn_(new QPushButton(QStringLiteral("시스템 상태"), this)) {
+LiveStatusBar::LiveStatusBar(QWidget* parent) : QWidget(parent) {
   setObjectName(QStringLiteral("S1-16"));
   auto* box = new QHBoxLayout(this);
-  box->setContentsMargins(m::kSpaceLg, 0, m::kSpaceLg, 0);
+  box->setContentsMargins(m::kSpaceLg, 0, m::kSpaceMd, 0);
   box->setSpacing(m::kSpaceXl);
-  const auto put = [&](QLabel* l, const char* id) {
-    l->setObjectName(QStringLiteral("S1-16-") + QLatin1StringView(id));
-    l->setTextFormat(Qt::RichText);
-    l->setFont(ui::uiFont(m::kTextXs));
-    box->addWidget(l);
-  };
-  put(node_label_, "node");
-  put(connected_, "connected");
-  put(recording_, "recording");
-  put(decoder_, "decoder");
-  put(crypto_, "crypto");
-  box->addWidget(new ui::HelpButton(
-      QStringLiteral("상태 표시줄"),
-      QStringLiteral("연결은 이 화면 타일 중 영상이 들어오는 수, 녹화는 서버가 지금 녹화 중인 카메라 수입니다. 둘이 다르면 "
-                     "연결됐지만 녹화가 안 되는 카메라가 있습니다."),
-      QStringLiteral("타일의 ● REC 도 같은 기준입니다(○ 녹화 안 됨 = 연결만 됨). 저장 사용률 · 예상 보존은 서버 값이며, 주의 "
-                     "이상이면 ▲ 로 늘 보입니다. 시스템 상태를 누르면 시스템 상태 창으로 갑니다."),
-      this));
-  health_btn_->setObjectName(QStringLiteral("S1-16-health"));
-  health_btn_->setFlat(true);
-  health_btn_->setCursor(Qt::PointingHandCursor);
-  health_btn_->setFont(ui::uiFont(m::kTextXs));
-  connect(health_btn_, &QPushButton::clicked, this, &LiveStatusBar::healthRequested);
-  box->addWidget(health_btn_);
-  put(clock_, "clock");
-  QFont f = clock_->font();
-  ui::setTabularNumbers(f);
-  clock_->setFont(f);
-
-  ui::kit::setThemedStyle(this, QStringLiteral("#S1-16 QLabel { color: {{tx3}}; }"
-                                               " #S1-16-health { color: {{ac}}; border: none; background: transparent;"
-                                               "   text-decoration: underline; padding: 0; }"));
+  node_item_ = addItem("node");
+  peer_item_ = addItem("peer");
+  connected_ = addItem("connected");
+  recording_ = addItem("recording");
+  storage_ = addItem("storage");
+  decoder_ = addItem("decoder");
+  crypto_ = addItem("crypto");
+  recording_.text->setToolTip(QStringLiteral("최근 세그먼트를 실제로 닫은(녹화 중) 카메라 수 / 전체 카메라 수"));
+  ui::kit::setThemedStyle(this, QStringLiteral("#S1-16 QLabel { color: {{tx3}}; padding: 0; font-size: {{t-xs}}; }"));
   connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, this, &LiveStatusBar::refreshTexts);
-  timer_.setInterval(1000);
-  connect(&timer_, &QTimer::timeout, this, &LiveStatusBar::tickClock);
-  timer_.start();
-  tickClock();
   refreshTexts();
 }
 
+LiveStatusBar::Item LiveStatusBar::addItem(const char* id) {
+  auto* w = new QWidget(this);
+  auto* h = new QHBoxLayout(w);
+  h->setContentsMargins(0, 0, 0, 0);
+  h->setSpacing(m::kSpaceXs);
+  auto* icon = new QLabel(w);
+  icon->setObjectName(QStringLiteral("S1-16-%1-icon").arg(QLatin1StringView(id)));
+  icon->setFixedSize(m::kIconXs, m::kIconXs);
+  auto* text = new QLabel(w);
+  text->setObjectName(QStringLiteral("S1-16-") + QLatin1StringView(id));
+  text->setTextFormat(Qt::RichText);
+  text->setFont(ui::uiFont(m::kTextXs));
+  h->addWidget(icon);
+  h->addWidget(text);
+  static_cast<QHBoxLayout*>(layout())->addWidget(w);
+  return {w, icon, text};
+}
+
+void LiveStatusBar::setItem(const Item& item, const QString& icon, const char* icon_token, const QString& rich,
+                            const char* text_token) {
+  item.icon->setVisible(!icon.isEmpty());
+  if (!icon.isEmpty()) item.icon->setPixmap(ui::iconPixmap(icon, m::kIconXs, token(icon_token), devicePixelRatioF()));
+  item.text->setText(text_token ? QStringLiteral("<span style=\"color:%1\">%2</span>").arg(token(text_token).name(), rich) : rich);
+  item.box->setVisible(!rich.isEmpty());
+}
+
 void LiveStatusBar::setNode(const QString& node) {
+  if (node_ == node) return;
   node_ = node;
+  refreshTexts();
+}
+
+void LiveStatusBar::setPeer(const QString& node, const QString& role) {
+  if (peer_ == node && peer_role_ == role) return;
+  peer_ = node;
+  peer_role_ = role;
   refreshTexts();
 }
 
@@ -109,33 +109,101 @@ void LiveStatusBar::setTiles(int placed, int live, int hw, int sw) {
   refreshTexts();
 }
 
-void LiveStatusBar::tickClock() { clock_->setText(mono(ui::kit::formatTime(QDateTime::currentMSecsSinceEpoch() * 1000))); }
+void LiveStatusBar::setFailover(const QString& state, const QString& target) {
+  if (state == QLatin1String("switching") && failover_ != state) {
+    from_ = node_;  // 전환이 시작될 때 붙어 있던 노드
+    target_.clear();
+  }
+  failover_ = state;
+  if (!target.isEmpty()) target_ = target;
+  refreshTexts();
+}
 
 void LiveStatusBar::refreshTexts() {
   const QString role = jstr(health_, "role");
-  const QString name = node_.isEmpty() ? QStringLiteral("노드") : node_;
-  if (role.isEmpty())
-    node_label_->setText(colored("tx4", QStringLiteral("● ")) + name.toHtmlEscaped());
-  else
-    node_label_->setText(colored(role == QLatin1String("active") ? "okt" : "tx3",
-                                 QStringLiteral("● %1 %2").arg(name, role == QLatin1String("active") ? QStringLiteral("Active")
-                                                                                                     : QStringLiteral("Standby"))));
-  connected_->setText(QStringLiteral("연결 ") + mono(QStringLiteral("%1/%2").arg(live_).arg(placed_)));
-  connected_->setToolTip(QStringLiteral("이 화면 타일 중 영상이 들어오는 수 / 카메라가 놓인 칸 수"));
-  const int cams = jint(health_, "cameras"), rec = jint(health_, "recording");
-  recording_->setText(QStringLiteral("녹화 ") + mono(cams < 0 || rec < 0 ? QStringLiteral("—")
-                                                                         : QStringLiteral("%1/%2").arg(rec).arg(cams)));
-  decoder_->setText(QStringLiteral("디코더 ") + (hw_ + sw_ == 0 ? QStringLiteral("—")
-                                                 : hw_ > 0 && sw_ > 0 ? QStringLiteral("HW+SW")
-                                                 : hw_ > 0            ? QStringLiteral("HW")
-                                                                      : QStringLiteral("SW")));
+  const auto esc = [](const QString& s) { return s.toHtmlEscaped(); };
+  const QString name = esc(node_.isEmpty() ? QStringLiteral("노드") : node_);
+  const QString from = esc(from_.isEmpty() ? QStringLiteral("이전 노드") : from_);
+  const QString to = esc(!target_.isEmpty() ? target_ : !peer_.isEmpty() ? peer_ : QStringLiteral("다른 노드"));
+
+  // 노드 — 평상 · 전환 중 · 전환됨(캔버스 nodeTx)
+  if (failover_ == QLatin1String("switching")) {
+    setItem(node_item_, QStringLiteral("x-circle-fill"), "rect", from + QStringLiteral(" 응답 없음"), "rect");
+    setItem(peer_item_, QStringLiteral("arrows-clockwise"), "evt", to + QStringLiteral(" 승격 중"), "evt");
+  } else if (failover_ == QLatin1String("done") && from != to) {
+    setItem(node_item_, QStringLiteral("x-circle-fill"), "rect", from + QStringLiteral(" 끊김"), "rect");
+    setItem(peer_item_, QStringLiteral("record-fill"), "okt", to + QStringLiteral(" Active"), "okt");
+  } else {
+    if (role.isEmpty())
+      setItem(node_item_, QStringLiteral("record-fill"), "tx4", name, nullptr);
+    else if (role == QLatin1String("active"))
+      setItem(node_item_, QStringLiteral("record-fill"), "okt", name + QStringLiteral(" Active"), "okt");
+    else
+      setItem(node_item_, QStringLiteral("record-fill"), "tx3", name + QStringLiteral(" Standby"), "tx3");
+    // 복제 지연(설계 S1-16 "노드(Active/Standby · 복제 지연)") — health.replication.lag_ms 가 있으면 Standby 뒤에
+    QString lag;
+    if (auto it = health_.find("replication"); health_.is_object() && it != health_.end() && it->is_object())
+      if (const double ms = jnum(*it, "lag_ms"); ms >= 0)
+        lag = QStringLiteral(" · 지연 %1초").arg(QString::number(ms / 1000.0, 'f', ms < 10000 ? 1 : 0));
+    if (peer_.isEmpty())
+      setItem(peer_item_, {}, "tx3", {}, nullptr);
+    else if (peer_role_ == QLatin1String("active"))
+      setItem(peer_item_, QStringLiteral("record-fill"), "okt", esc(peer_) + QStringLiteral(" Active"), "okt");
+    else
+      setItem(peer_item_, QStringLiteral("record-fill"), "tx3", esc(peer_) + QStringLiteral(" Standby") + lag, "tx3");
+  }
+
+  // 연결 n/N — 서버가 셈(health.connected / cameras, 캔버스 46/48)을 주면 그것, 없으면 이 화면 타일(영상이 들어오는 칸 / 놓인 칸)
+  const double connected = jnum(health_, "connected"), total = jnum(health_, "cameras");
+  const bool server_count = connected >= 0 && total >= 0;
+  setItem(connected_, {}, "tx3",
+          QStringLiteral("연결 ") + mono(server_count ? QStringLiteral("%1/%2").arg(static_cast<int>(connected)).arg(static_cast<int>(total))
+                                                     : QStringLiteral("%1/%2").arg(live_).arg(placed_)),
+          nullptr);
+  connected_.text->setToolTip(server_count ? QStringLiteral("영상이 들어오는 카메라 수 / 전체 카메라 수(서버)")
+                                           : QStringLiteral("이 화면 타일 중 영상이 들어오는 수 / 카메라가 놓인 칸 수"));
+  const double cams = jnum(health_, "cameras"), rec = jnum(health_, "recording");
+  setItem(recording_, {}, "tx3",
+          QStringLiteral("녹화 ") + mono(cams < 0 || rec < 0 ? QStringLiteral("—") : QStringLiteral("%1/%2").arg(static_cast<int>(rec)).arg(static_cast<int>(cams))),
+          nullptr);
+
+  // 저장 — 가장 찬 볼륨이 70% 이상이면 ▲ 주의, 90% 이상이면 ◆ 위험(디자인 시스템 3절). 그 아래면 숨긴다.
+  double worst = -1, retention = jnum(health_, "retention_days");
+  QString vol;
+  if (auto it = health_.find("volumes"); health_.is_object() && it != health_.end() && it->is_array())
+    for (const json& v : *it) {
+      double pct = jnum(v, "used_pct");
+      if (pct < 0 && jnum(v, "total_bytes") > 0) pct = 100.0 * jnum(v, "used_bytes") / jnum(v, "total_bytes");
+      if (pct <= worst) continue;
+      worst = pct;
+      vol = jstr(v, "path").isEmpty() ? jstr(v, "id") : jstr(v, "path");
+      if (jnum(v, "retention_days") >= 0) retention = jnum(v, "retention_days");
+    }
+  if (worst >= 70) {
+    const bool danger = worst >= 90;
+    if (!vol.isEmpty() && !vol.endsWith(QLatin1Char(':'))) vol += QLatin1Char(':');
+    QString t = QStringLiteral("저장 ") + (vol.isEmpty() ? QString() : esc(vol) + QLatin1Char(' ')) +
+                QStringLiteral("%1%").arg(static_cast<int>(worst));
+    if (retention >= 0) t += QStringLiteral(" · 보존 약 %1일").arg(static_cast<int>(retention));
+    setItem(storage_, danger ? QStringLiteral("diamond-fill") : QStringLiteral("triangle-fill"), danger ? "rect" : "evt",
+            t, danger ? "rect" : "evt");
+  } else {
+    setItem(storage_, {}, "tx3", {}, nullptr);
+  }
+
+  setItem(decoder_, {}, "tx3",
+          QStringLiteral("디코더 ") + (hw_ + sw_ == 0       ? QStringLiteral("—")
+                                       : hw_ > 0 && sw_ > 0 ? QStringLiteral("HW+SW")
+                                       : hw_ > 0            ? QStringLiteral("HW")
+                                                            : QStringLiteral("SW")),
+          nullptr);
   const QString kc = jstr(health_, "kcrypto_state");
   if (kc.isEmpty())
-    crypto_->setText(colored("tx4", QStringLiteral("● ")) + QStringLiteral("암호 모듈 —"));
+    setItem(crypto_, QStringLiteral("record-fill"), "tx4", QStringLiteral("암호 모듈 —"), nullptr);
   else if (kc == QLatin1String("APPROVED"))
-    crypto_->setText(colored("okt", QStringLiteral("● ")) + QStringLiteral("암호 모듈 정상"));
+    setItem(crypto_, QStringLiteral("record-fill"), "okt", QStringLiteral("암호 모듈 정상"), nullptr);
   else
-    crypto_->setText(colored("rect", QStringLiteral("◆ 암호 모듈 %1").arg(kc)));
+    setItem(crypto_, QStringLiteral("diamond-fill"), "rect", QStringLiteral("암호 모듈 %1").arg(esc(kc)), "rect");
 }
 
 }  // namespace nvr::client::screens::live
