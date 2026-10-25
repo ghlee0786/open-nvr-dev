@@ -13,7 +13,11 @@ factory f-20261025-175155-3c17 의 통합 브랜치(이 브랜치)를 main 에 �
 - 같은 성격의 운반 작업 t-20261026-013442-53ce(factory f-20261025-175149-08dd)가 다른 worktree 에서 동시에 돈다 — 겹치는 파일을 건드리지 않으려고 이 작업은 `.harness/t-20261026-013445-216f/` 아래만 쓴다.
 
 ## 검증
-- 목표가 "코드를 고치지 말고 바로 끝낸다" 이므로 이 턴에서 빌드 · `scripts/check.ps1` 은 돌리지 않았다. 코드 변경이 없어 검사 결과가 이 작업으로 나빠질 수 없고, 검사는 accept 단계에서 돈다.
+- 1턴: 목표("바로 끝낸다")에 따라 검사를 돌리지 않았다.
+- 2턴: 하네스가 ".harness/ 밖 변경 없음" 을 지적했다. 목표상 저장소 파일 변경은 필요 없다(DECISIONS.md 1번). 근거를 남기려고 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1` 을 돌렸다.
+  - 결과: 빌드 뒤 ctest 가 1011개 중 753번(`fuzz.rtsp_response.corpus`)까지 진행됐다. 남은 출력 범위에서는 모두 Passed 였다.
+  - 754번 `fuzz.sdp.corpus` 를 도는 중에 백그라운드 시간 한도(약 20분)로 강제 종료됐다. `EXIT=1` 은 이 강제 종료 때문이다.
+  - 따라서 전체 통과는 확인하지 못했다. 목표가 검사를 accept 에 맡기므로 다시 돌리지 않았다.
 
 ## 남은 일
 - accept: main 으로 합치기, 충돌 해결, `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1` 실행.
