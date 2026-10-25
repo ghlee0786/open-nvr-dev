@@ -135,7 +135,11 @@ TEST_F(RolesPageTest, LoadsUsersProfilesAndMatrix) {
   EXPECT_EQ(cell(p.get(), 2, 1)->property("cell").toString(), QStringLiteral("none"));
   EXPECT_TRUE(find<QCheckBox>(p.get(), QStringLiteral("S12-03-camera.discover"))->isChecked());
   EXPECT_EQ(p->findChild<QCheckBox*>(QStringLiteral("S12-03-audit.view")), nullptr);  // 감사자 전용
-  EXPECT_FALSE(find<QCheckBox>(p.get(), QStringLiteral("S12-03-request.manage"))->isEnabled());  // 서버가 모르는 권한
+  // request.manage 는 서버 전역 권한 목록(nvrcore dto.h kGlobalAll)에 들어왔다 — 이제 아는 권한이라 고를 수 있다.
+  auto* request = find<QCheckBox>(p.get(), QStringLiteral("S12-03-request.manage"));
+  EXPECT_TRUE(request->property("known").toBool());
+  EXPECT_TRUE(request->isEnabled());
+  EXPECT_TRUE(request->toolTip().isEmpty());
   EXPECT_EQ(find<QComboBox>(p.get(), QStringLiteral("S12-05-range"))->currentData().toInt(), 72);
   EXPECT_EQ(status(p.get()), QStringLiteral("saved"));
   EXPECT_FALSE(find<QPushButton>(p.get(), QStringLiteral("S12-save"))->isEnabled());

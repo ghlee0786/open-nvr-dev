@@ -5,7 +5,7 @@
 #   -Keep: 끝나도 서버 · 카메라를 내리지 않는다(다음에 -NoBuild 로 다시 돌리기 전 -Stop 한 번)
 #   -Stop: 남은 서버 · 카메라만 정리하고 끝낸다
 #   -ApiPort · -MediaPort · -DriverPort: 주지 않으면 빈 포트를 고른다(-Keep 으로 남긴 서버에 -NoBuild 로 다시 붙을 때는 같은 값을 준다)
-# 서버가 TLS 판(서버 보안 2차)이면 데모 스크립트가 데모 인증서를 넣고, 여기서는 클라이언트에 그 CA(--ca)를 준다.
+# 서버가 TLS 판(서버 보안 2차)이면 서버가 만든 인증서의 SHA-256 지문(데모 스크립트가 run.json 에 남김)을 클라이언트에 --fingerprint 로 준다.
 # 시나리오 형식 · 산출물 위치는 apps/nvr-client/e2e/README.md. 산출물은 data/e2e/<시나리오>/ · data/e2e/compare/.
 param(
   [string]$Scenario = "apps/nvr-client/e2e/scenarios/*.json",
@@ -36,7 +36,7 @@ $adminUser = "admin"
 $adminPassword = "Demo!2026nvr"
 $buildDir = "build/e2e"
 $apiBase = "http://127.0.0.1:$ApiPort"  # TLS 판이면 데모 스크립트가 띄운 뒤 run.json 의 api_base(https)로 바꾼다
-$caFile = $null
+$fingerprint = $null
 $outRoot = Join-Path $root "data\e2e"
 $demo = Join-Path $root ".dev\run-demo.ps1"
 
@@ -156,7 +156,7 @@ function Invoke-Scenario($file) {
   # 클라이언트 캐시 · 설정은 설치판 · 데모와 섞이지 않게 시나리오마다 새로
   $env:NVR_CLIENT_DATA_DIR = Join-Path $out "client"
   $clientArgs = @("--server", $apiBase, "--e2e-port", "$DriverPort")
-  if ($caFile) { $clientArgs += @("--ca", "`"$caFile`"") }
+  if ($fingerprint) { $clientArgs += @("--fingerprint", $fingerprint) }
   if ($sc.client_args) { $clientArgs += @($sc.client_args) }
   $proc = Start-Process $clientExe -ArgumentList $clientArgs -PassThru
   $conn = $null
@@ -215,10 +215,10 @@ if ($code -ne 0) {
   Invoke-Demo @("-Stop") | Out-Null
   throw "데모 서버를 띄우지 못했다(종료 코드 $code)"
 }
-# 데모 스크립트가 정한 REST 주소(TLS 판이면 https)와 클라이언트가 믿을 CA
+# 데모 스크립트가 정한 REST 주소(TLS 판이면 https)와 클라이언트가 고정할 서버 인증서 지문
 $demoRun = Get-Content (Join-Path $root "data\demo\run.json") -Raw | ConvertFrom-Json
 if ($demoRun.api_base) { $apiBase = $demoRun.api_base }
-if ($demoRun.ca) { $caFile = $demoRun.ca; Say "  TLS 판 서버 — 클라이언트에 --ca $caFile 를 준다" }
+if ($demoRun.fingerprint) { $fingerprint = $demoRun.fingerprint; Say "  TLS 판 서버 — 클라이언트에 서버 인증서 지문(--fingerprint)을 준다" }
 
 # ---------------------------------------------------------------- 3. 시나리오
 $results = @()

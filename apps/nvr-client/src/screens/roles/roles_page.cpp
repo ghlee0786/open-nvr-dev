@@ -405,7 +405,7 @@ QWidget* RolesPage::buildCenter(QWidget* parent) {
   QStringList perms;
   for (const std::string& p : nvr::perm::kGlobalAll)
     if (qs(p) != kAudit) perms << qs(p);
-  // 열람 요구 처리 권한은 화면 설계에 있으나 서버 전역 권한 목록에 아직 없다
+  // 열람 요구 처리 권한은 화면 설계에 있다 — 서버 전역 권한 목록에 없는 판(옛 nvrcore)이면 흐린 칸으로 더한다
   const QString request = QStringLiteral("request.manage");
   if (!perms.contains(request)) perms << request;
   for (int i = 0; i < perms.size(); ++i) {

@@ -23,8 +23,6 @@ $simScript = Join-Path $root "tools\onvif-sim\onvif_sim.py"
 $adminUser = "admin"
 $adminPassword = "Demo!2026nvr"
 $apiBase = "http://127.0.0.1:$ApiPort"
-# 서버가 TLS 판이면 쓰는 데모 인증서(시험 인증서와 같다 — 개인 키가 저장소에 있으니 개발 데모 전용)
-$tlsDir = Join-Path $root "apps\nvr-client\tests\net\data"
 
 function Say([string]$msg) { Write-Host "[데모] $msg" -ForegroundColor Cyan }
 function Warn([string]$msg) { Write-Host "[데모] $msg" -ForegroundColor Yellow }
@@ -190,20 +188,21 @@ if (-not (Test-Path $config)) {
   }
 }
 # 서버 보안 2차(REST · Media TLS)가 들어간 판인지 — 그 판의 nvr-server 는 인증서 넣기 옵션(--import-cert)을 갖고,
-# 인증서 없이는 REST 를 열지 않는다. 실행 파일 안의 옵션 이름으로 가린다(평문 판은 지금처럼 http 로 돈다).
+# 인증서 없이는 REST 를 열지 않는다(개발 판은 첫 실행 때 data/demo/tls/active.pem 에 자체 서명 인증서를 스스로 만든다).
+# 실행 파일 안의 옵션 이름으로 가린다(평문 판은 지금처럼 http 로 돈다).
 $tls = [bool](Select-String -LiteralPath $serverExe -Pattern "--import-cert" -SimpleMatch -Quiet)
+$activePem = Join-Path $demoDir "tls\active.pem"
+# active.pem 의 첫 인증서(서버 인증서) DER — 없으면 $null
+function Get-ServerCertDer {
+  if (-not (Test-Path $activePem)) { return $null }
+  $m = [regex]::Match((Get-Content $activePem -Raw), "-----BEGIN CERTIFICATE-----(.+?)-----END CERTIFICATE-----", "Singleline")
+  if (-not $m.Success) { return $null }
+  return , [Convert]::FromBase64String($m.Groups[1].Value)
+}
 if ($tls) {
   $apiBase = "https://127.0.0.1:$ApiPort"
-  if (-not (Test-Path (Join-Path $demoDir "tls\active.pem"))) {
-    Say "3/6 TLS 판 서버 — 데모 인증서를 넣는다(apps/nvr-client/tests/net/data/server.pem · --import-cert)"
-    $p = Start-Process $serverExe -ArgumentList @("--config", "`"$config`"", "--import-cert", "`"$(Join-Path $tlsDir 'server.pem')`"",
-      "--key", "`"$(Join-Path $tlsDir 'server.key')`"") -WindowStyle Hidden -PassThru -Wait `
-      -RedirectStandardOutput (Join-Path $demoDir "logs\import-cert.out") -RedirectStandardError (Join-Path $demoDir "logs\import-cert.err")
-    if ($p.ExitCode -ne 0) { throw "nvr-server --import-cert 실패 — data/demo/logs/import-cert.* 를 본다" }
-  }
-  # 이 스크립트의 REST 호출(PowerShell 5.1 — -SkipCertificateCheck 가 없다)은 데모 서버 인증서의 지문으로만 믿는다.
-  $pem = Get-Content (Join-Path $tlsDir "server.pem") -Raw
-  $der = [Convert]::FromBase64String(([regex]::Match($pem, "-----BEGIN CERTIFICATE-----(.+?)-----END CERTIFICATE-----", "Singleline")).Groups[1].Value)
+  # 이 스크립트의 REST 호출(PowerShell 5.1 — -SkipCertificateCheck 가 없다)은 서버 인증서의 지문으로만 믿는다.
+  # 지문은 서버가 인증서를 만든 뒤(아래 기동 대기) 채운다 — 그 전에는 모든 https 응답을 거부한다.
   if (-not ("DemoTlsPin" -as [type])) {
     Add-Type @"
 using System.Net.Security;
@@ -217,12 +216,12 @@ public static class DemoTlsPin {
 }
 "@
   }
-  [DemoTlsPin]::Thumbprint = (New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 (, $der)).Thumbprint
+  [DemoTlsPin]::Thumbprint = $null
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
   [Net.ServicePointManager]::ServerCertificateValidationCallback = [DemoTlsPin]::Callback
 }
 $run.api_base = $apiBase
-$run.ca = $(if ($tls) { Join-Path $tlsDir "ca.pem" } else { $null })
+$run.fingerprint = $null
 Say "3/6 nvr-server 를 Dev 설정으로 시작한다(REST $apiBase · Media $(if ($tls) { 'tls' } else { 'tcp' })://127.0.0.1:$MediaPort · 데이터 data/demo)"
 $p = Start-Process $serverExe -ArgumentList @("--config", "`"$config`"") -WindowStyle Hidden -PassThru `
   -RedirectStandardOutput (Join-Path $demoDir "logs\server.out") -RedirectStandardError (Join-Path $demoDir "logs\server.err")
@@ -233,6 +232,17 @@ $up = $false
 do {
   Start-Sleep -Milliseconds 500
   if ($p.HasExited) { break }
+  if ($tls -and -not $run.fingerprint) {
+    $der = Get-ServerCertDer
+    if ($der) {
+      $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 (, $der)
+      [DemoTlsPin]::Thumbprint = $cert.Thumbprint
+      # 클라이언트에는 SHA-256 지문을 고정해 준다(--fingerprint)
+      $sha = [Security.Cryptography.SHA256]::Create()
+      $run.fingerprint = (($sha.ComputeHash($der) | ForEach-Object { $_.ToString("X2") }) -join ":")
+      Save-Run
+    }
+  }
   try { Invoke-WebRequest "$apiBase/api/v1/system/health" -UseBasicParsing -TimeoutSec 2 | Out-Null } catch {
     if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 401) { $up = $true }
   }
@@ -329,7 +339,7 @@ if ($NoClient) {
   $env:NVR_CLIENT_DATA_DIR = Join-Path $demoDir "client"
   $env:NVR_PASSWORD = $adminPassword
   $clientArgs = @("--server", $apiBase, "--user", $adminUser, "--overlay")
-  if ($run.ca) { $clientArgs += @("--ca", "`"$($run.ca)`"") }  # TLS 판: 데모 CA 로 서버 인증서를 믿는다
+  if ($run.fingerprint) { $clientArgs += @("--fingerprint", $run.fingerprint) }  # TLS 판: 서버 인증서 지문을 고정해 믿는다
   Say "6/6 nvr-client 를 띄운다($($clientArgs -join ' '), 지연 오버레이 켬)"
   $p = Start-Process $clientExe -ArgumentList $clientArgs -PassThru
   Remove-Item Env:NVR_PASSWORD

@@ -84,6 +84,8 @@ class MediaConnection : public QObject {
   void inOwnThread(F&& f);
   void startConnect(const QString& host, quint16 port, const MediaAuth& auth);
   void onConnected();
+  // TLS 연결이 인증서를 받기 전에 끊겼을 때 개발 판이면 평문으로 한 번 다시 붙는다(true = 다시 붙는 중).
+  bool plainFallback(const QString& host, quint16 port);
   void onReadyRead();
   void handle(nvr::media::Message m);
   void handleFrame(nvr::media::Message m);

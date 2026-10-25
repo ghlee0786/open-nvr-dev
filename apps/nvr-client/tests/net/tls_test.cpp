@@ -1,6 +1,7 @@
 // 클라이언트 TLS(net/tls_trust.h) — 시험 CA 로 서명한 서버 인증서를 쓰는 가짜 TLS 서버(QSslServer)에 REST · Media 가
 // 붙는다. CA 파일 · 지문 고정 · 처음 보는 지문(TOFU) · 틀린 지문 거부를 본다.
-// 인증서: tests/net/data/README.md(P-256 · SAN localhost · 127.0.0.1 · 2076년까지 — 데모 · 헤디드 E2E 도 같은 것을 쓴다).
+// 인증서는 실행 때 만든다(아래 dataPath).
+#include <filesystem>
 #include <functional>
 #include <optional>
 
@@ -10,15 +11,19 @@
 #include <QSslKey>
 #include <QSslServer>
 #include <QSslSocket>
+#include <QTemporaryDir>
 #include <gtest/gtest.h>
+#include <nvrtls/test_pki.h>
 
 #include "common/paths.h"
 #include "media/media_connection.h"
 #include "net/rest_client.h"
 #include "net/session_manager.h"
 #include "net/tls_trust.h"
+#include "nvrcore/edition.h"
 #include "nvrcore/media_protocol.h"
 #include "support/fake_http_server.h"
+#include "support/fake_media_server.h"
 #include "support/qt_test_util.h"
 
 using namespace nvr::client;
@@ -34,8 +39,17 @@ constexpr int kWaitMs = 15000;
 // 시험 인증서와 다른 지문(전부 0)
 const QString kWrongFingerprint = QString(QStringLiteral("00:")).repeated(31) + QStringLiteral("00");
 
+// 시험 PKI — 실행 때 임시 폴더에 만든다(libs/nvrtls 시험용 PKI: P-256 · SAN localhost · 127.0.0.1). 개인 키를 저장소에
+// 두지 않는다. 이름: ca.pem(CA) · server.pem(서버 → CA 체인) · server.key(서버 개인 키), 그 밖의 이름은 없는 파일.
 QString dataPath(const char* name) {
-  return QStringLiteral(NVR_SOURCE_DIR "/apps/nvr-client/tests/net/data/") + QLatin1String(name);
+  static QTemporaryDir dir;
+  static const nvr::tls::testing::Pki pki = nvr::tls::testing::makePki(dir.path().toStdWString());
+  auto q = [](const std::filesystem::path& p) { return QString::fromStdWString(p.wstring()); };
+  const QLatin1String n(name);
+  if (n == QLatin1String("ca.pem")) return q(pki.ca_cert);
+  if (n == QLatin1String("server.pem")) return q(pki.server.cert);
+  if (n == QLatin1String("server.key")) return q(pki.server.key);
+  return dir.filePath(n);
 }
 
 QString serverFingerprint() {
@@ -188,6 +202,28 @@ TEST_F(TlsTest, MediaRejectsWrongFingerprint) {
   ASSERT_TRUE(waitUntil([&] { return disc.count() >= 1; }, kWaitMs));
   EXPECT_EQ(ready.count(), 0);
   EXPECT_TRUE(disc.at(0).at(0).toString().contains(QStringLiteral("인증서"))) << disc.at(0).at(0).toString().toStdString();
+}
+
+// tls:// 로 알렸지만 Media 리스너는 평문인 서버(서버 보안 2차의 지금 판) — 개발 판은 인증서를 받기 전에 끊기면
+// 평문으로 한 번 다시 붙고, 그 사이 넣은 OPEN 도 잃지 않는다. 설치판은 평문으로 내려가지 않는다.
+TEST_F(TlsTest, MediaFallsBackToPlainOnlyInDevWhenServerDoesNotSpeakTls) {
+  test::FakeMediaServer plain;
+  ASSERT_TRUE(plain.listen());
+  plain.setAllowedTokens({QStringLiteral("tok")});
+  TlsTrust::instance().setMediaTls(QStringLiteral("127.0.0.1"), plain.port(), true);
+  media::MediaConnection c;
+  QSignalSpy ready(&c, &media::MediaConnection::ready);
+  QSignalSpy disc(&c, &media::MediaConnection::disconnected);
+  c.connectTo(QStringLiteral("127.0.0.1"), plain.port(), {QString(), QStringLiteral("tok")});
+  c.openLive(QStringLiteral("cam1"));
+  if (nvr::Edition::current().isDev()) {
+    ASSERT_TRUE(waitUntil([&] { return ready.count() == 1; }, kWaitMs)) << "끊김 " << disc.count();
+    EXPECT_FALSE(TlsTrust::instance().mediaTls(QStringLiteral("127.0.0.1"), plain.port()));
+    EXPECT_TRUE(waitUntil([&] { return !plain.receivedOf(proto::MsgType::OpenLive).empty(); }, kWaitMs));
+  } else {
+    ASSERT_TRUE(waitUntil([&] { return disc.count() >= 1; }, kWaitMs));
+    EXPECT_EQ(ready.count(), 0);
+  }
 }
 
 // media-endpoint 주소의 scheme 이 TLS 여부를 정한다(없으면 REST 를 따른다).

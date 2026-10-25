@@ -104,6 +104,10 @@ if(NVR_BUILD_TESTS)
     gtest_discover_tests(${target} DISCOVERY_MODE PRE_TEST
       PROPERTIES TIMEOUT 300 ENVIRONMENT QT_QPA_PLATFORM=offscreen)
   endforeach()
+  # TLS 시험(tests/net/tls_test.cpp)은 시험 인증서를 libs/nvrtls 의 시험용 PKI 로 실행 때 만든다 — 개인 키를 저장소에 두지 않는다.
+  if(TARGET nvr_client_net_test)
+    target_link_libraries(nvr_client_net_test PRIVATE nvrtls_testing)
+  endif()
   if(TARGET nvr_client_e2e_driver_test)
     target_sources(nvr_client_e2e_driver_test PRIVATE ${_e2e_sources})
   endif()

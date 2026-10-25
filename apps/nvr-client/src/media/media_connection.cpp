@@ -12,6 +12,7 @@
 #include "common/clock.h"
 #include "common/json_util.h"
 #include "net/tls_trust.h"
+#include "nvrcore/edition.h"
 #include "nvrcore/encoding.h"
 
 namespace nvr::client::media {
@@ -160,15 +161,39 @@ void MediaConnection::startConnect(const QString& host, quint16 port, const Medi
     connect(socket_, &QTcpSocket::connected, this, &MediaConnection::onConnected);
   }
   connect(socket_, &QTcpSocket::readyRead, this, &MediaConnection::onReadyRead);
-  connect(socket_, &QTcpSocket::errorOccurred, this,
-          [this](QAbstractSocket::SocketError e) { teardown(socketReason(e, socket_->errorString())); });
-  connect(socket_, &QTcpSocket::disconnected, this, [this] { teardown(QStringLiteral("서버가 연결을 끊었다")); });
+  connect(socket_, &QTcpSocket::errorOccurred, this, [this, host, port](QAbstractSocket::SocketError e) {
+    // 연결은 됐는데 서버가 TLS 를 말하지 않고 끊은 경우만 평문 재시도 대상이다(거부 · 시간 초과는 아니다).
+    const bool closed = e == QAbstractSocket::RemoteHostClosedError || e == QAbstractSocket::SslHandshakeFailedError;
+    if (!closed || !plainFallback(host, port)) teardown(socketReason(e, socket_->errorString()));
+  });
+  connect(socket_, &QTcpSocket::disconnected, this, [this, host, port] {
+    if (!plainFallback(host, port)) teardown(QStringLiteral("서버가 연결을 끊었다"));
+  });
   // 연결 · HELLO 응답 대기도 무응답 한도에 든다.
   idle_timer_->start();
   if (tls)
     static_cast<QSslSocket*>(socket_)->connectToHostEncrypted(host, port);
   else
     socket_->connectToHost(host, port);
+}
+
+bool MediaConnection::plainFallback(const QString& host, quint16 port) {
+  // 개발 판 전용: 서버가 Media 주소를 tls:// 로 알리면서 Media 리스너는 아직 평문인 판(서버 보안 2차 — server.cpp 가
+  // MediaDeps 에 TLS 공급자를 넘기지 않는다)이 있다. TLS 를 말하지 않는 서버(인증서를 받기 전에 끊김)면 이 주소를
+  // 평문으로 적고 한 번 다시 붙는다 — 대기열(OPEN 등)은 그대로 둔다. 인증서를 받았는데 믿지 못한 경우나 설치판은
+  // 평문으로 내려가지 않는다(내려가기 공격 · PRD R17.4).
+  auto* s = qobject_cast<QSslSocket*>(socket_);
+  if (!nvr::Edition::current().isDev() || !s || s->isEncrypted() || !s->peerCertificate().isNull()) return false;
+  net::TlsTrust::instance().setMediaTls(host, port, false);
+  ++gen_;
+  socket_->disconnect(this);
+  socket_->abort();
+  socket_->deleteLater();
+  socket_ = nullptr;
+  decoder_ = {};
+  const MediaAuth auth = auth_;
+  QMetaObject::invokeMethod(this, [this, host, port, auth] { startConnect(host, port, auth); }, Qt::QueuedConnection);
+  return true;
 }
 
 void MediaConnection::onConnected() {
