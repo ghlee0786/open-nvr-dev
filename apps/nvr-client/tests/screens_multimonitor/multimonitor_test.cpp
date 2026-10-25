@@ -256,7 +256,7 @@ TEST_F(MultiMonitorTest, OpensByIntentAndShortcutShowsMapAndRows) {
   EXPECT_EQ(windowScreen(a), 1);
   ASSERT_TRUE(test::waitFor([&] { return find<QLabel>(s, "S3-head-windows")->text() == QStringLiteral("창 2"); }));
   ASSERT_EQ(s->rows()->rowCount(), 2);
-  EXPECT_EQ(s->rows()->item(1, 1)->text(), QStringLiteral("탭 정문 감시 · 1×1"));
+  EXPECT_EQ(s->rows()->item(1, 1)->text(), QStringLiteral("탭 정문 감시"));
   EXPECT_EQ(s->rows()->item(1, 2)->text(), QStringLiteral("#2 LG 27UL850 · 106NTKF4A"));
   EXPECT_EQ(s->rows()->item(1, 3)->text(), QStringLiteral("창 모드"));
   EXPECT_EQ(s->rows()->item(1, 4)->text(), QStringLiteral("✓ 이번 실행에 분리"));

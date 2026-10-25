@@ -1,7 +1,7 @@
 // 창 배치(S3) 와이어프레임 대조 시험 — MultiMonitor.dc.html 의 처음 상태(모니터 2/3 연결 · w2 주차장 · w3 야간 순찰 못 찾음)를
 // 가짜 화면 목록 · 가짜 서버 저장소로 1440×900 에 띄워 grab 한 PNG 를 남기고(data/e2e/fidelity/s3-multimon*.png),
-// DCLogic 핸들러(m.pick · pickMon3 · setNormal · setAlarm · toggleIdentify · toggleFull · askForget · cancelForget · doForget)
-// 마다 같은 상태 전환을 확인한다.
+// DCLogic 핸들러(m.pick · pickMon3 · setNormal · setAlarm · toggleIdentify · toggleFull · askForget · cancelForget · doForget ·
+// 닫기 · 탭 메뉴 링크)마다 같은 상태 전환을 확인한다. SB7(분리 → 재시작 복원 → 모니터 없음 → 돌아옴)도 여기서 돈다.
 #include <QAccessible>
 #include <QAction>
 #include <QApplication>
@@ -12,13 +12,22 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFontDatabase>
+#include <QPointer>
 #include <QLabel>
+#include <QPainter>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QStandardItemModel>
 #include <QTest>
 #include <QTimer>
+#include <QWindow>
 #include <gtest/gtest.h>
+// 창 시스템 알림(QPA) — 시험 대상이 Qt6::GuiPrivate 를 받지 않아 설치된 Qt 의 판 폴더에서 찾는다
+#if __has_include(<qpa/qwindowsysteminterface.h>)
+#include <qpa/qwindowsysteminterface.h>
+#else
+#include <QtGui/6.8.3/QtGui/qpa/qwindowsysteminterface.h>
+#endif
 
 #include "actions/action_registry.h"
 #include "common/json_util.h"
@@ -35,6 +44,7 @@
 #include "ui/metrics.h"
 #include "screens/screen_host.h"
 #include "support/qt_test_util.h"
+#include "ui/app_bar.h"
 #include "ui/main_window.h"
 #include "ui/theme.h"
 
@@ -107,6 +117,57 @@ const ScreenRef kDell = ref("5CD2341KX", "DELL U2723QE", {0, 0, 2560, 1440});
 const ScreenRef kLg = ref("106NTKF4A", "LG 27UL850", {2560, 180, 1920, 1080});
 const ScreenRef kSamsung = ref("H4ZR600112", "Samsung S24", {2560, -900, 1920, 1080});
 
+// 오프스크린 플랫폼은 전체 화면 · 최대화 창을 자기 화면(0,0 800×600)으로 옮긴다 — 실제 Windows 처럼
+// 전체 화면 = 그 창이 있던 (가짜) 모니터 전체, 최대화 = 그때 크기(작업 영역)로 되돌려 둔다. 창 상태(isFullScreen ·
+// isMaximized)는 플랫폼 상태 그대로 두고 자리만 바로잡는다.
+class WindowStateEmulator : public QObject {
+ public:
+  explicit WindowStateEmulator(const FakeScreens* screens) : screens_(screens) { qApp->installEventFilter(this); }
+  ~WindowStateEmulator() override { qApp->removeEventFilter(this); }
+
+  bool eventFilter(QObject* o, QEvent* e) override {
+    auto* w = qobject_cast<QWidget*>(o);
+    if (!w || !w->isWindow()) return false;
+    if (e->type() == QEvent::WindowStateChange) {
+      if (w->windowState() & (Qt::WindowFullScreen | Qt::WindowMaximized)) {
+        if (!targets_.contains(w)) {
+          targets_.insert(w, target(w));
+          connect(w, &QObject::destroyed, this, [this, w] { targets_.remove(w); });
+        }
+      } else {
+        targets_.remove(w);
+      }
+    }
+    if (targets_.contains(w) && (e->type() == QEvent::Move || e->type() == QEvent::Resize ||
+                                 e->type() == QEvent::WindowStateChange || e->type() == QEvent::Show)) {
+      QPointer<QWidget> guard(w);
+      QTimer::singleShot(0, this, [this, guard] {
+        if (!guard || !targets_.contains(guard)) return;
+        if (!(guard->windowState() & (Qt::WindowFullScreen | Qt::WindowMaximized))) {
+          targets_.remove(guard);
+          return;
+        }
+        // QWidget::setGeometry 는 전체 화면 · 최대화 상태를 풀고, 오프스크린 플랫폼 창은 그 상태에서 자리를 바꾸지 않는다 —
+        // 실제 플랫폼처럼 "창이 그 자리로 옮겨졌다" 는 창 시스템 알림을 보낸다
+        if (guard->geometry() != targets_.value(guard) && guard->windowHandle())
+          QWindowSystemInterface::handleGeometryChange<QWindowSystemInterface::SynchronousDelivery>(guard->windowHandle(),
+                                                                                                  targets_.value(guard));
+      });
+    }
+    return false;
+  }
+
+ private:
+  QRect target(QWidget* w) const {
+    if (w->windowState() & Qt::WindowFullScreen)
+      for (const ScreenRef& r : screens_->screens())
+        if (r.geometry.contains(w->geometry().center())) return r.geometry;
+    return w->geometry();
+  }
+  const FakeScreens* screens_;
+  QHash<QWidget*, QRect> targets_;
+};
+
 monitors::WindowSpec spec(const char* id, const QString& tab, const ScreenRef& screen, bool fullscreen) {
   monitors::WindowSpec w;
   w.id = id;
@@ -143,6 +204,7 @@ class MultiMonitorFidelity : public ::testing::Test {
       return monitors::TabContent{new QLabel(tab), tab};
     });
     windows->setDebounceMs(20);
+    emulator = std::make_unique<WindowStateEmulator>(&screens);
     remote.server = layout::toJson(model.layout());  // 서버 판 = 지금 판(받아 와도 탭이 그대로)
     remote.server["version"] = 1;
     sync = std::make_unique<layout::LayoutSync>(&model, &remote, data + QStringLiteral("/layout.json"));
@@ -153,9 +215,18 @@ class MultiMonitorFidelity : public ::testing::Test {
     window.show();
     window.activateWindow();
     ASSERT_TRUE(QTest::qWaitForWindowActive(&window));
-    // 캔버스 처음 상태: w2 = 모니터 2(시리얼 일치), w3 = 모니터 3(지금 없음 → 주 모니터 창 모드).
-    // 오프스크린 플랫폼은 전체 화면 창을 자기 화면에 두므로 w2 는 창 모드로 둔다(모드 칸만 다르다).
-    windows->restore(json::array({monitors::toJson(spec("w2", b, kLg, false)), monitors::toJson(spec("w3", c, kSamsung, true))}));
+    // 캔버스 처음 상태: w2 = 모니터 2 전체 화면(시리얼 일치), w3 = 모니터 3 전체 화면(지금 없음 → 주 모니터 창 모드).
+    windows->restore(json::array({monitors::toJson(spec("w2", b, kLg, true)), monitors::toJson(spec("w3", c, kSamsung, true))}));
+    // 전체 화면 w2 가 모니터 2 자리에 있고 창 관리자가 그 자리를 기억할 때까지
+    ASSERT_TRUE(test::waitUntil(
+        [&] {
+          QWidget* w2 = windows->windowForTab(b);
+          const json now = windows->toJson();
+          return w2 && w2->isFullScreen() && kLg.geometry.contains(w2->geometry().center()) && now.size() == 2 &&
+                 now[0]["screen"]["serial"] == "106NTKF4A" && now[0].value("fullscreen", false);
+        },
+        10000))
+        << windows->toJson().dump();
   }
 
   ArrangeScreen* open() {
@@ -185,11 +256,18 @@ class MultiMonitorFidelity : public ::testing::Test {
   screens::ScreenHost host{&window, &registry};
   std::unique_ptr<monitors::WindowManager> windows;
   std::unique_ptr<layout::LayoutSync> sync;
+  std::unique_ptr<WindowStateEmulator> emulator;  // 마지막에 두어 가장 먼저 지운다
   QString a, b, c;
 };
 
 TEST_F(MultiMonitorFidelity, GrabsCanvasInitialState) {
   saveMainMonitor(kDell);  // 지난 실행을 모니터 1 에서 끝냈다 → 메인 줄 "✓ 시리얼 일치"
+  // 메인 창 = 최대화(캔버스 모드 열 "최대화") — 작업 영역 1440×900 으로 본다
+  window.showMaximized();
+  ASSERT_TRUE(test::waitUntil([&] { return window.isMaximized() && window.size() == QSize(1440, 900); }, 10000))
+      << window.width() << "x" << window.height();
+  // AppBar 위치 표시 — 앱이 사이트 이름을 위치로 둔 상태(캔버스 AppBar 기본 crumb "관제센터 A")
+  window.appBar()->setCrumb(QStringLiteral("관제센터 A"));
   ArrangeScreen* s = open();
   ASSERT_NE(s, nullptr);
   // 캔버스 처음 상태: 순환 켬(야간 순찰만 순환) · 알람 모니터 = 2 · 고른 모니터 = 1
@@ -202,8 +280,33 @@ TEST_F(MultiMonitorFidelity, GrabsCanvasInitialState) {
   ASSERT_TRUE(test::waitUntil([&] { return find<QLabel>(s, "S3-06-save")->text().startsWith(QStringLiteral("✓ 서버에 저장됨 ")); }, 10000))
       << find<QLabel>(s, "S3-06-save")->text().toStdString();
   EXPECT_EQ(s->alarmNumber(), 2);
-  EXPECT_EQ(s->rows()->item(2, 1)->text(), QStringLiteral("탭 야간 순찰 · 1×1 · 순환"));
+  // 내용 열 — 나눈 탭만 그리드 크기(캔버스 "탭 주차장 · 3×3" · "탭 야간 순찰 · 순환")
+  EXPECT_EQ(s->rows()->item(2, 1)->text(), QStringLiteral("탭 야간 순찰 · 순환"));
   EXPECT_EQ(s->rows()->item(1, 1)->text(), QStringLiteral("탭 주차장 · 3×3"));
+  // 모드 열 — 캔버스: 메인 최대화 · w2 전체 화면 · w3 전체 화면(기억한 모드. 지금은 주 모니터 창 모드 = 결과 열)
+  EXPECT_EQ(s->rows()->item(0, 3)->text(), QStringLiteral("최대화"));
+  EXPECT_EQ(s->rows()->item(1, 3)->text(), QStringLiteral("전체 화면"));
+  EXPECT_EQ(s->rows()->item(2, 3)->text(), QStringLiteral("전체 화면"));
+  // 배치도 상자 — 태그(주 / ⚑ 알람) · 상태 줄(● 연결 · 창 n / ○ 연결 안 됨)
+  EXPECT_EQ(s->map()->box(1)->property("tag").toString(), QStringLiteral("주"));
+  EXPECT_EQ(s->map()->box(2)->property("tag").toString(), QStringLiteral("⚑ 알람"));
+  EXPECT_EQ(s->map()->box(3)->property("tag").toString(), QString());
+  EXPECT_EQ(s->map()->box(1)->property("state").toString(), QStringLiteral("● 연결 · 창 2"));
+  EXPECT_EQ(s->map()->box(2)->property("state").toString(), QStringLiteral("● 연결 · 창 1"));
+  EXPECT_EQ(s->map()->box(3)->property("state").toString(), QStringLiteral("○ 연결 안 됨"));
+  EXPECT_NE(find(s, "S3-01-win-w2"), nullptr);
+  EXPECT_EQ(find(s, "S3-01-win-w2")->parentWidget(), s->map()->box(2));
+  // 배치도 모양 — 연결 안 된 모니터 3 은 모니터 2 보다 작고(3/4) 그 위에, 모니터 사이는 띄운다, 왼쪽 가장자리 = 너비 5%
+  {
+    const QRect r1 = s->map()->box(1)->geometry(), r2 = s->map()->box(2)->geometry(), r3 = s->map()->box(3)->geometry();
+    EXPECT_LT(r3.width(), r2.width());
+    EXPECT_LT(r3.height(), r2.height());
+    EXPECT_LT(r3.bottom(), r2.top());
+    EXPECT_GE(r2.left() - r1.right(), 12);
+    EXPECT_NEAR(r1.left(), s->map()->width() * 0.05 + 8, 3);
+  }
+  // AppBar 위치 표시 — 캔버스 crumb "관제센터 A › 창 배치"
+  EXPECT_EQ(window.appBar()->findChild<QLabel*>(QStringLiteral("appCrumb"))->text(), QStringLiteral("관제센터 A › 창 배치"));
   // 결과 칸 — 캔버스: 메인 · w2 시리얼 일치, w3 못 찾음
   EXPECT_EQ(s->rows()->item(0, 2)->text(), QStringLiteral("#1 DELL U2723QE · 5CD2341KX"));
   EXPECT_EQ(s->rows()->item(0, 4)->text(), QStringLiteral("✓ 시리얼 일치"));
@@ -356,6 +459,156 @@ TEST_F(MultiMonitorFidelity, TabMenuFullscreenToggleAndItems) {
   EXPECT_FALSE(send3->isEnabled());
   EXPECT_EQ(send3->toolTip(), QStringLiteral("모니터 3 연결 안 됨 — 연결되면 보낼 수 있습니다"));
   EXPECT_EQ(find<QLabel>(s, "S3-03-send-3-note")->text(), QStringLiteral("연결 안 됨"));
+
+  // 보낸 뒤 전체 화면 켬 → 보낸 창이 그 모니터에서 바로 전체 화면
+  ASSERT_TRUE(full->isChecked());
+  send2->click();
+  ASSERT_TRUE(test::waitUntil(
+      [&] {
+        QWidget* w = windows->windowForTab(a);
+        return w && w->isFullScreen() && kLg.geometry.contains(w->geometry().center());
+      },
+      10000));
+  // 끔 → 다음에 보낸 창은 창 모드(야간 순찰: 지금 모니터 1 에 옮겨 와 있다 → 모니터 2 로)
+  full->click();
+  ASSERT_FALSE(registry.action(kSendFullscreenId)->isChecked());
+  model.setActiveTab(c);
+  ASSERT_TRUE(test::waitUntil([&] { return find(s, "S3-03-send-2") && find(s, "S3-03-send-2")->isEnabled(); }, 10000));
+  find<QPushButton>(s, "S3-03-send-2")->click();
+  ASSERT_TRUE(test::waitUntil(
+      [&] {
+        QWidget* w = windows->windowForTab(c);
+        return w && kLg.geometry.contains(w->geometry().center());
+      },
+      10000));
+  EXPECT_FALSE(windows->windowForTab(c)->isFullScreen());
+}
+
+// 닫기 링크 — [닫기] 를 누르면 화면이 닫히고(Main 으로) AppBar 위치 표시가 원래대로
+TEST_F(MultiMonitorFidelity, CloseButtonClosesAndRestoresCrumb) {
+  window.appBar()->setCrumb(QStringLiteral("관제센터 A"));
+  auto* crumb = window.appBar()->findChild<QLabel*>(QStringLiteral("appCrumb"));
+  ASSERT_NE(crumb, nullptr);
+  ArrangeScreen* s = open();
+  ASSERT_NE(s, nullptr);
+  EXPECT_EQ(crumb->text(), QStringLiteral("관제센터 A › 창 배치"));
+  EXPECT_EQ(open(), s);  // 다시 열어도 " › 창 배치" 를 두 번 붙이지 않는다
+  EXPECT_EQ(crumb->text(), QStringLiteral("관제센터 A › 창 배치"));
+  QSignalSpy closed(s, &ArrangeScreen::closed);
+  auto* close_btn = find<QPushButton>(s, "S3-close");
+  ASSERT_NE(close_btn, nullptr);
+  EXPECT_EQ(close_btn->toolTip(), QStringLiteral("닫기 (Esc)"));
+  QTest::mouseClick(close_btn, Qt::LeftButton);
+  EXPECT_EQ(closed.count(), 1);
+  EXPECT_FALSE(s->isVisible());
+  EXPECT_EQ(crumb->text(), QStringLiteral("관제센터 A"));
+  ASSERT_TRUE(test::waitFor([&] { return window.findChild<ArrangeScreen*>(QStringLiteral("S3")) == nullptr; }));
+  // 위치가 없던 앱에서는 "창 배치" 만
+  window.appBar()->setCrumb({});
+  ArrangeScreen* t = open();
+  ASSERT_NE(t, nullptr);
+  EXPECT_EQ(crumb->text(), QStringLiteral("창 배치"));
+  QTest::keyClick(t, Qt::Key_Escape);
+  EXPECT_TRUE(crumb->text().isEmpty());
+  EXPECT_FALSE(crumb->isVisible());
+}
+
+// 탭 메뉴 링크 — 그리드 편집(캔버스 href=GridEditor.dc.html) = grid.edit {tab} · 이름 바꾸기 = tab.rename(F2) ·
+// 순환에서 빼기 / 순환에 넣기 = 활성 탭의 순환 전환
+TEST_F(MultiMonitorFidelity, TabMenuEditRenameRotation) {
+  QVariantMap edit_args;
+  int edits = 0;
+  host.registerIntent(QStringLiteral("grid.edit"), [&](const QVariantMap& args) {
+    edit_args = args;
+    ++edits;
+  });
+  model.setRotation(true, true);
+  ArrangeScreen* s = open();
+  ASSERT_NE(s, nullptr);
+  auto* rotation = find<QPushButton>(s, "S3-03-rotation");
+  ASSERT_TRUE(model.tab(a)->in_rotation);
+  EXPECT_EQ(rotation->text(), QStringLiteral("순환에서 빼기"));
+  rotation->click();
+  EXPECT_FALSE(model.tab(a)->in_rotation);
+  ASSERT_TRUE(test::waitFor([&] { return rotation->text() == QStringLiteral("순환에 넣기"); }));
+  rotation->click();
+  EXPECT_TRUE(model.tab(a)->in_rotation);
+  ASSERT_TRUE(test::waitFor([&] { return rotation->text() == QStringLiteral("순환에서 빼기"); }));
+
+  // 그리드 편집 — 이 화면을 닫고 그리드 편집기(S9)를 활성 탭으로 연다
+  find<QPushButton>(s, "S3-03-edit")->click();
+  EXPECT_EQ(edits, 1);
+  EXPECT_EQ(edit_args.value(QStringLiteral("tab")).toString(), a);
+  EXPECT_FALSE(s->isVisible());
+  ASSERT_TRUE(test::waitFor([&] { return window.findChild<ArrangeScreen*>(QStringLiteral("S3")) == nullptr; }));
+
+  // 이름 바꾸기 — 이 화면을 닫고 탭 바의 이름 바꾸기(tab.rename · F2)를 부른다
+  actions::registerDefaults(registry);
+  registry.setActiveScopes({actions::Scope::Grid});
+  QAction* rename_action = registry.action(QStringLiteral("tab.rename"));
+  ASSERT_NE(rename_action, nullptr);
+  ASSERT_TRUE(rename_action->isEnabled());
+  QSignalSpy renamed(rename_action, &QAction::triggered);
+  s = open();
+  ASSERT_NE(s, nullptr);
+  EXPECT_EQ(find<QPushButton>(s, "S3-03-rename")->toolTip(), QStringLiteral("이름 바꾸기 (F2)"));
+  find<QPushButton>(s, "S3-03-rename")->click();
+  EXPECT_EQ(renamed.count(), 1);
+  EXPECT_FALSE(s->isVisible());
+}
+
+// SB7 — 분리(모니터 2 · 전체 화면) → 재시작 복원에서 모니터 2 가 없음 → 주 모니터에 창 모드 + 알림 → 모니터가 돌아오면
+// 제자리 · 전체 화면. 헤디드 드라이버는 분리 창을 닫지 못하고 E2E PC 는 모니터 한 대라 이 흐름은 가짜 화면 목록으로 돈다.
+TEST_F(MultiMonitorFidelity, Sb7DetachRestartMissingMonitorAndReturn) {
+  screens.set({kDell, kLg, kSamsung});  // 처음엔 세 대 모두 — w3 도 제자리
+  ArrangeScreen* s = open();
+  ASSERT_NE(s, nullptr);
+  ASSERT_TRUE(test::waitUntil([&] { return !find(s, "S3-04")->isVisible(); }, 10000));
+  // 분리 — 탭 메뉴 "모니터 2 로 보내기"(보낸 뒤 전체 화면 켬)
+  find<QPushButton>(s, "S3-03-send-2")->click();
+  ASSERT_TRUE(test::waitUntil(
+      [&] {
+        QWidget* w = windows->windowForTab(a);
+        return w && w->isFullScreen() && s->rows()->rowCount() == 4;
+      },
+      10000))
+      << windows->toJson().dump();
+  EXPECT_EQ(s->rows()->item(3, 4)->text(), QStringLiteral("✓ 이번 실행에 분리"));
+  ASSERT_TRUE(test::waitUntil([&] { return windows->toJson().size() == 3 && windows->toJson()[2]["screen"]["serial"] == "106NTKF4A"; },
+                              10000))
+      << windows->toJson().dump();
+  find<QPushButton>(s, "S3-close")->click();
+  ASSERT_TRUE(test::waitFor([&] { return window.findChild<ArrangeScreen*>(QStringLiteral("S3")) == nullptr; }));
+
+  // 재시작 — 창 배치(windows[])를 남기고 분리 창을 모두 닫은 뒤, 모니터 2 · 3 이 빠진 채로 다시 연다
+  const json saved = windows->toJson();
+  windows->restore(json::array());
+  screens.set({kDell});
+  windows->restore(saved);
+  s = open();
+  ASSERT_NE(s, nullptr);
+  ASSERT_TRUE(test::waitUntil([&] { return find(s, "S3-04")->isVisible(); }, 10000));
+  EXPECT_EQ(find<QLabel>(s, "S3-04-text")->text(), QStringLiteral("⚠ 분리 창 3개를 주 모니터로 옮김"));
+  EXPECT_EQ(find<QLabel>(s, "S3-head-monitors")->text(), QStringLiteral("모니터 1/3 연결"));
+  ASSERT_EQ(s->rows()->rowCount(), 4);
+  EXPECT_EQ(s->rows()->item(3, 0)->text(), qs(saved[2]["id"].get<std::string>()));
+  EXPECT_EQ(s->rows()->item(3, 3)->text(), QStringLiteral("전체 화면"));  // 기억한 모드
+  EXPECT_EQ(s->rows()->item(3, 4)->text(), QStringLiteral("⚠ 못 찾음 → 주 모니터 · 창 모드"));
+  EXPECT_FALSE(windows->windowForTab(a)->isFullScreen());
+  EXPECT_TRUE(kDell.geometry.contains(windows->windowForTab(a)->geometry().center()));
+  EXPECT_FALSE(s->map()->box(2)->property("connected").toBool());
+
+  // 모니터 2 가 돌아오면 그 모니터 · 전체 화면으로 돌아가고 알림은 남은 창(w3)만
+  screens.set({kDell, kLg});
+  ASSERT_TRUE(test::waitUntil(
+      [&] {
+        QWidget* w = windows->windowForTab(a);
+        return w && w->isFullScreen() && kLg.geometry.contains(w->geometry().center()) &&
+               find<QLabel>(s, "S3-04-text")->text() == QStringLiteral("⚠ 분리 창 1개를 주 모니터로 옮김");
+      },
+      10000))
+      << find<QLabel>(s, "S3-04-text")->text().toStdString();
+  EXPECT_EQ(s->rows()->item(3, 4)->text(), QStringLiteral("✓ 시리얼 일치"));
 }
 
 // askForget · cancelForget · doForget — 확인 줄(alertdialog · 영향 = 머리 칩과 같은 "창 3") · 취소 · Esc 는 아무것도 바꾸지 않음 ·
@@ -521,6 +774,18 @@ TEST(MultiMonitorGlyph, SplitsLeadingStatusSymbol) {
   // 아이콘으로 그리면 기호 자리의 너비 = 아이콘 12 + 간격 4
   const QFontMetrics fm(ui::uiFont(12));
   EXPECT_EQ(glyphTextWidth(fm, QStringLiteral("✓ 저장")), 12 + 4 + fm.horizontalAdvance(QStringLiteral("저장")));
+  // ● 연결됨 · 메뉴 ✓ 도 공용 아이콘 check-circle-fill(3절 "정상") — 화면 안에서 따로 그리지 않는다
+  const auto paint = [](Glyph g) {
+    QImage img(16, 16, QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::transparent);
+    QPainter p(&img);
+    paintGlyph(p, QRectF(0, 0, 16, 16), g, Qt::green);
+    return img;
+  };
+  const QImage check_circle = paint(Glyph::CheckCircle);
+  EXPECT_NE(check_circle, paint(Glyph::None));
+  EXPECT_EQ(paint(Glyph::Dot), check_circle);
+  EXPECT_EQ(paint(Glyph::Check), check_circle);
 }
 
 // 저장 실패 — "⚠ 저장 안 됨" + [다시 시도] → 다시 올라가면 "✓ 서버에 저장됨"

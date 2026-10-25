@@ -3,6 +3,7 @@
 //   머리: 모니터 n/m 연결 · 창 n · 저장 상태 · [식별] [기억 지우기] [닫기]
 //   왼쪽: 모니터 배치도(창 상자를 끌어 다른 모니터로) · 창 목록(이번 실행 결과)
 //   오른쪽: 고른 모니터 정보 · 역할(일반 / 알람 모니터, S3-05) · 탭 메뉴(활성 탭에 대한 탭 오른쪽 클릭 메뉴와 같은 동작)
+// 열려 있는 동안 AppBar 위치 표시(crumb)에 "› 창 배치" 를 붙인다(닫으면 되돌림).
 // 화면은 WindowManager 의 지금 상태를 그대로 보일 뿐 따로 기억하지 않는다 — 창이 바뀌면(windowsChanged) 다시 그린다.
 // 캔버스(MultiMonitor.dc.html) 핸들러 대응: m.pick = selectMonitor · pickMon3 = [자세히] · setNormal / setAlarm = 역할 ·
 // toggleIdentify = [식별] · toggleFull = 보낸 뒤 전체 화면 · askForget / cancelForget / doForget = 기억 지우기 확인 줄.
@@ -76,6 +77,8 @@ class ArrangeScreen : public QWidget {
   QWidget* buildHeader();
   QWidget* buildLeft();
   QWidget* buildSide();
+  // AppBar 위치 표시(crumb) — 열면 "<지금 위치> › 창 배치"(캔버스 "관제센터 A › 창 배치"), 닫으면 되돌린다
+  void showCrumb(bool on);
   void refreshDetail();
   void refreshMenu();
   void refreshSave();
@@ -98,6 +101,8 @@ class ArrangeScreen : public QWidget {
   bool discarded_ = false;                 // [버리기] 뒤 — 저장된 배치로 되돌림
   nlohmann::json saved_windows_;           // 마지막으로 서버와 같았던 windows[](없으면 null)
   QString saved_at_;
+  QString crumb_base_;      // 열기 전 AppBar 위치 표시(사이트 이름 등)
+  bool crumb_shown_ = false;
   int alarm_number_ = 0;
   int windows_count_ = 1;  // 머리 칩 "창 n" — 메인 창 포함
   bool has_windows_ = false;  // 분리 창(기억 포함)이 있다 — [기억 지우기] 대상
