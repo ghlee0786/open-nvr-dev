@@ -136,8 +136,13 @@ struct ExportJob {
   bool mask = false;
   QString approved_by;   // 서버가 주면 "✓ 승인 · <이름>"
   QString title;         // 서버가 주면 카드 제목
+  qint64 downloaded_us = 0;  // 서버가 주면(downloaded_us · 종결의 delivered_us) 카드 끝 "받기 완료 MM-dd"
 };
 ExportJob jobFromJson(const nlohmann::json& j);
+
+// 결재를 거칠 요청인가 — 와이어프레임 규칙(needApprove = isMp4): 복호화해 나가는 MP4 는 결재, 암호화 원본은 불필요.
+// 계약에 결재 정책 조회가 없어 이 규칙으로 미리 보이고, 서버가 다르게 답하면(awaiting_approval 유무) 그 답을 따른다.
+bool expectsApproval(const ExportRequest& r);
 // 목록은 배열 또는 {items:[…], next_cursor}
 QList<ExportJob> jobsFromJson(const nlohmann::json& j);
 

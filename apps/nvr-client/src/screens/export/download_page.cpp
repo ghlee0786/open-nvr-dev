@@ -14,9 +14,13 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QApplication>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QStyledItemDelegate>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -65,6 +69,53 @@ QLabel* fieldLabel(const QString& text, QWidget* parent) {
   return l;
 }
 
+// S23-01 트리 체크 상자 — 앱 스타일의 빈 상자는 어두운 바탕에서 보이지 않는다(캔버스: 빈 상자 ln3 테두리).
+// 상자는 CheckChip 과 같은 그림(빈 = ln3 테두리, 켬 = ac 채움 + inv 체크, 일부 = ac 테두리 + ac 막대)으로 그리고,
+// 나머지(바탕 · 아이콘 · 글)는 스타일에 맡긴다. 클릭 판정은 기본 delegate 그대로(같은 상자 자리).
+class TreeCheckDelegate : public QStyledItemDelegate {
+ public:
+  using QStyledItemDelegate::QStyledItemDelegate;
+  void paint(QPainter* p, const QStyleOptionViewItem& option, const QModelIndex& index) const override {
+    QStyleOptionViewItem opt(option);
+    initStyleOption(&opt, index);
+    if (!(opt.features & QStyleOptionViewItem::HasCheckIndicator)) return QStyledItemDelegate::paint(p, option, index);
+    const QWidget* w = opt.widget;
+    QStyle* st = w ? w->style() : QApplication::style();
+    const QRect box_area = st->subElementRect(QStyle::SE_ItemViewItemCheckIndicator, &opt, w);
+    st->drawPrimitive(QStyle::PE_PanelItemViewItem, &opt, p, w);
+    QStyleOptionViewItem rest(opt);
+    rest.features &= ~QStyleOptionViewItem::HasCheckIndicator;
+    rest.rect.setLeft(box_area.right() + 1 + m::kSpaceXs);
+    st->drawControl(QStyle::CE_ItemViewItem, &rest, p, w);
+
+    constexpr int kBox = 14;
+    const QRectF r(box_area.center().x() - kBox / 2.0 + 0.5, box_area.center().y() - kBox / 2.0 + 0.5, kBox - 1, kBox - 1);
+    auto tok = [](const char16_t* n) { return ui::ThemeManager::instance().color(QStringView(n)); };
+    const bool enabled = opt.state & QStyle::State_Enabled;
+    const Qt::CheckState cs = opt.checkState;
+    p->save();
+    p->setRenderHint(QPainter::Antialiasing);
+    if (!enabled) p->setOpacity(0.45);
+    p->setPen(QPen(cs == Qt::Unchecked ? tok(u"ln3") : tok(u"ac"), 1));
+    p->setBrush(cs == Qt::Checked ? tok(u"ac") : QColor(Qt::transparent));
+    p->drawRoundedRect(r, m::kRadiusXs, m::kRadiusXs);
+    if (cs == Qt::Checked) {
+      QPainterPath tick;
+      tick.moveTo(r.left() + kBox * 0.25, r.top() + kBox * 0.52);
+      tick.lineTo(r.left() + kBox * 0.43, r.top() + kBox * 0.70);
+      tick.lineTo(r.left() + kBox * 0.76, r.top() + kBox * 0.32);
+      p->setPen(QPen(tok(u"inv"), 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+      p->setBrush(Qt::NoBrush);
+      p->drawPath(tick);
+    } else if (cs == Qt::PartiallyChecked) {
+      p->setPen(Qt::NoPen);
+      p->setBrush(tok(u"ac"));
+      p->drawRoundedRect(QRectF(r.left() + kBox * 0.25, r.center().y() - 1, kBox * 0.5, 2), 1, 1);
+    }
+    p->restore();
+  }
+};
+
 }  // namespace
 
 DownloadPage::DownloadPage(Deps deps, QWidget* parent) : QWidget(parent), deps_(std::move(deps)) {
@@ -111,7 +162,7 @@ DownloadPage::DownloadPage(Deps deps, QWidget* parent) : QWidget(parent), deps_(
   bar->setHelp(QStringLiteral("S23 녹화 다운로드"),
                QStringLiteral("날짜 · 시각을 정해 여러 카메라의 녹화를 한 번에 받습니다. 재생 화면의 내보내기(S5)와 같은 서버 작업입니다."),
                QStringLiteral("열기: 파일 › 녹화 다운로드 또는 Ctrl+Shift+X. 필요 권한: 카메라별 EXPORT, 재생 시간 제한도 그대로 "
-                              "적용됩니다. 결재가 필요한 반출은 S5 의 반출 요청 탭에서 처리됩니다. 한 작업 최대 7일 · 동시 작업 사용자당 "
+                              "적용됩니다. MP4 는 결재를 거치고(승인되면 자동으로 받음), 결재 · 종결은 S5 의 반출 요청 탭에서 처리됩니다. 한 작업 최대 7일 · 동시 작업 사용자당 "
                               "2개 · 서버 보관 24시간. 서버: POST %1/estimate · POST %1 {origin:\"download\"} · GET %1/{id} · GET "
                               "%1/{id}/files/{n}")
                    .arg(kExports));
@@ -193,6 +244,8 @@ QWidget* DownloadPage::buildCameras() {
   tree_->setHeaderHidden(true);
   tree_->setUniformRowHeights(true);
   tree_->setFrameShape(QFrame::NoFrame);
+  tree_->setItemDelegate(new TreeCheckDelegate(tree_));
+  connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, tree_, [this] { tree_->viewport()->update(); });
   connect(tree_, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* changed) {
     if (building_) return;
     // 지역을 체크하면 Qt 가 자식 모두에 내려보낸다 — 권한 없는(비활성) 카메라는 다시 끈다
@@ -425,7 +478,7 @@ QWidget* DownloadPage::buildForm() {
   auto* left = new QVBoxLayout;
   left->setSpacing(m::kSpaceSm);
   QHBoxLayout* rh = headRow(QStringLiteral("반출 사유"), QStringLiteral("S23-07 사유 · 저장 · 결재"),
-                            QStringLiteral("사유는 반출 대장에 남습니다. MP4 처럼 복호화해 나가는 반출은 결재가 필요할 수 있습니다."),
+                            QStringLiteral("사유는 반출 대장에 남습니다. MP4 처럼 복호화해 나가는 반출은 결재가 필요합니다."),
                             QStringLiteral("결재가 필요하면 대기열에 결재 대기로 올라가고, 승인되면 자동으로 준비가 시작됩니다. 결재 · 종결은 "
                                            "S5 반출 요청 탭에서, 감사 화면(S20)은 조회만 합니다. 동시 작업은 사용자당 2개."),
                             form);
@@ -756,9 +809,13 @@ void DownloadPage::refresh() {
     case EstimateView::Status::Busy: estimate_label_->setText(QStringLiteral("예상 계산 중…")); break;
     default: estimate_label_->setText(QStringLiteral("예상 불가"));
   }
-  // 트리가 EXPORT 없는 카메라를 막으므로 여기서 고른 것은 바로 준비된다. 서버 정책이 결재를 요구하면(2단계)
-  // 작업이 ◔ 결재 대기로 대기열에 보이고, 승인되면 자동으로 받는다. 계약에 정책 조회가 없어 미리 "필요" 를 단정하지 않는다.
-  approval_->setText(QStringLiteral("○ 결재는 서버 정책 — 필요하면 대기열에 결재 대기"), QStringLiteral("muted"));
+  // 캔버스 f.pick → needApprove = isMp4: MP4 는 "◔ 결재 필요" · [결재 요청], 원본은 "✓ 결재 불필요" · [다운로드 시작].
+  // 결재 요청은 대기열에 ◔ 결재 대기 + [요청 취소] 로 올라가고, 승인되면 자동으로 준비 · 받기(서버 답을 따른다).
+  const bool approval = expectsApproval(r);
+  approval_->setText(approval ? QStringLiteral("◔ 결재 필요 — 승인되면 자동으로 준비") : QStringLiteral("✓ 결재 불필요"),
+                     approval ? QStringLiteral("warn") : QStringLiteral("ok"));
+  start_->setText(approval ? QStringLiteral("결재 요청") : QStringLiteral("다운로드 시작"));
+  start_->setToolTip(approval ? QStringLiteral("결재자가 승인하면 서버가 준비하고 자동으로 받습니다") : QString());
   const QString p = problem();
   problem_->setText(p);
   problem_->setVisible(!p.isEmpty());
@@ -769,7 +826,8 @@ ExportTask* DownloadPage::start() {
   if (!problem().isEmpty() || !deps_.queue) return nullptr;
   const ExportRequest r = draft();
   ExportTask* t = deps_.queue->add(r, QDir::fromNativeSeparators(folder_->text().trimmed()));
-  emit notice(QStringLiteral("다운로드를 대기열에 넣었습니다 — 서버가 준비하는 대로 받습니다"));
+  emit notice(expectsApproval(r) ? QStringLiteral("결재 요청을 보냈습니다 — 승인되면 자동으로 준비해 받습니다")
+                                 : QStringLiteral("다운로드를 대기열에 넣었습니다 — 서버가 준비하는 대로 받습니다"));
   return t;
 }
 

@@ -1,5 +1,6 @@
 // 와이어프레임 대조용 화면 찍기(offscreen) — S5(새 내보내기 · 반출 요청 탭) · S23 을 가짜 exports 서버(listen(0))의 데이터로
-// 띄워 1440×900 판에 놓고 PNG 로 남긴다. NVR_GRAB_DIR 이 있으면 그 폴더, 없으면 임시 폴더(시험은 그림이 비지 않았는지만 본다).
+// 띄워 1440×900 판에 놓고 PNG 로 남긴다. NVR_GRAB_DIR 이 있으면 그 폴더, 없으면 임시 폴더. 찍은 순간 녹화 구간 레인 · 이름 ·
+// 요약 · 눈금이 보였는지, 결재 표시 · 탭 숫자 · 카드 순서 · 카드 끝 시각이 캔버스대로인지도 본다.
 // 판의 위 72px 은 AppBar 자리(주 창 부품 — 이 화면 밖)라 ch 로 칠해 둔다. S5 는 캔버스처럼 1000px 대화 상자를 가운데 둔다.
 //   scripts/e2e-compare.ps1 -Board Export -Client <dir>/s5-new.png
 #include <QCoreApplication>
@@ -9,6 +10,8 @@
 #include <QFontDatabase>
 #include <QFrame>
 #include <QImage>
+#include <QLabel>
+#include <QLayout>
 #include <QLineEdit>
 #include <QPainter>
 #include <QPushButton>
@@ -16,6 +19,7 @@
 #include <QToolButton>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <memory>
 
 #include "fake_exports.h"
@@ -54,11 +58,16 @@ QString outDir() {
   return tmp.path();
 }
 
+// 레이아웃에 새로 넣은 부품은 다음 이벤트 차례에 보인다(지연 show) — 남은 이벤트를 몇 바퀴 비운다(고정 대기 아님)
+void settle() {
+  for (int i = 0; i < 5; ++i) QCoreApplication::processEvents();
+}
+
 // page 를 place 크기로 찍어 1440×900 판에 놓는다
 QImage board(QWidget* page, const QRect& place, QStringView backdrop) {
   page->resize(place.size());
   page->show();
-  QCoreApplication::processEvents();
+  settle();
   QImage img(kBoardW, kBoardH, QImage::Format_ARGB32);
   img.fill(ui::ThemeManager::instance().color(backdrop));
   QPainter p(&img);
@@ -105,6 +114,29 @@ class ExportGrab : public ::testing::Test {
     EXPECT_TRUE(img.save(QDir(outDir()).filePath(name))) << name.toStdString();
   }
 
+  // 찍기 전에 녹화 구간이 다 그려졌는지 — 레인 · 이름 · 요약이 카메라마다, 눈금(있으면) 5개가 보여야 한다.
+  // (예전 비교 이미지는 레인 · 눈금이 빈 채로 남았다 — 그림이 비지 않았는지만 보던 시험이 놓쳤다)
+  static void expectLanes(QWidget* page, const QString& id, int cameras, bool ticks) {
+    for (int i = 0; i < cameras; ++i) {
+      auto* lane = page->findChild<QWidget*>(QStringLiteral("%1-lane-%2").arg(id).arg(i));
+      ASSERT_NE(lane, nullptr) << id.toStdString() << " lane " << i;
+      EXPECT_TRUE(lane->isVisibleTo(page)) << id.toStdString() << " lane " << i;
+      EXPECT_GT(lane->width(), 100) << id.toStdString() << " lane " << i;
+      auto* sum = page->findChild<QLabel*>(QStringLiteral("%1-sum-%2").arg(id).arg(i));
+      ASSERT_NE(sum, nullptr);
+      EXPECT_TRUE(sum->isVisibleTo(page));
+      EXPECT_NE(sum->text(), QStringLiteral("—"));
+    }
+    if (ticks) {
+      auto* t = page->findChild<QWidget*>(id + QStringLiteral("-ticks"));
+      ASSERT_NE(t, nullptr);
+      EXPECT_TRUE(t->isVisibleTo(page));
+      int shown = 0;
+      for (QLabel* l : t->findChildren<QLabel*>(Qt::FindDirectChildrenOnly)) shown += l->isVisibleTo(page) && !l->text().isEmpty();
+      EXPECT_EQ(shown, 5);
+    }
+  }
+
   FakeExports fx_;
   QTemporaryDir dir_;
   net::RestClient rest_;
@@ -114,18 +146,22 @@ class ExportGrab : public ::testing::Test {
 }  // namespace
 
 TEST_F(ExportGrab, ExportNewAndRequests) {
+  fx_.cameras[1]["effective_perms"] = 1023;  // S5 캔버스는 BulletCam1 도 고른다(S23 캔버스에서만 권한 없음)
+  // 서버 순서를 캔버스와 다르게 준다 — 화면이 대기 → 그 밖 → 본인 요청 순으로 놓는지 본다
+  addJob("EX-20261016-0012", "ready", "lee",
+         {{"purpose", "general"}, {"format", "nvb_player"}, {"ledger_state", "open"}, {"approved_by", "이보안"},
+          {"reason", "보험 접수 — 보험사 제출"}, {"cameras", json::array({"park6"})}, {"from_us", at(15, 18, 21)}, {"to_us", at(15, 18, 40)},
+          {"created_us", at(15, 19)}, {"downloaded_us", at(17, 10)}});
+  addJob("EX-20261023-0034", "awaiting_approval", "op1",
+         {{"purpose", "general"}, {"reason", "내부 2026-118 — 경찰 신고 대비"}, {"cameras", json::array({"park7", "dome8"})},
+          {"from_us", at(23, 2, 40)}, {"to_us", at(23, 2, 50)}, {"created_us", at(23, 14, 10)}});
   addJob("EX-20261023-0031", "awaiting_approval", "kim",
-         {{"purpose", "investigation"}, {"reason", "경찰서 수사 협조 요청(공문 2026-1023-17호)"}, {"cameras", json::array({"gate", "bullet"})}});
+         {{"purpose", "investigation"}, {"reason", "경찰서 수사 협조 요청(공문 2026-1023-17호)"}, {"cameras", json::array({"gate", "bullet"})},
+          {"created_us", at(23, 13, 50)}});
   addJob("SR-12", "awaiting_approval", "kim",
          {{"kind", "subject_request"}, {"purpose", "subject_request"}, {"mask", true}, {"due_us", at(24, 23, 59)},
           {"reason", "정보주체 열람 요구 #12 — 본인 외 얼굴 가림"}, {"cameras", json::array({"lobby"})},
-          {"from_us", at(9, 12)}, {"to_us", at(9, 13)}});
-  addJob("EX-20261016-0012", "ready", "lee",
-         {{"purpose", "general"}, {"format", "nvb_player"}, {"ledger_state", "open"}, {"approved_by", "이보안"},
-          {"reason", "보험 접수 — 보험사 제출"}, {"cameras", json::array({"park6"})}, {"from_us", at(15, 18, 21)}, {"to_us", at(15, 18, 40)}});
-  addJob("EX-20261023-0034", "awaiting_approval", "op1",
-         {{"purpose", "general"}, {"reason", "내부 2026-118 — 경찰 신고 대비"}, {"cameras", json::array({"park7", "dome8"})},
-          {"from_us", at(23, 2, 40)}, {"to_us", at(23, 2, 50)}});
+          {"from_us", at(9, 12)}, {"to_us", at(9, 13)}, {"created_us", at(14, 9)}});
 
   ExportPage::Deps d;
   d.rest = &rest_;
@@ -151,11 +187,34 @@ TEST_F(ExportGrab, ExportNewAndRequests) {
   page->findChild<QToolButton*>(QStringLiteral("S5-02-cam-3"))->click();
   ASSERT_TRUE(waitUntil([&] { return page->estimateView()->status() == EstimateView::Status::Ready; }, kWait));
   const QRect dialog((kBoardW - 1000) / 2, kAppBar + 18, 1000, 640);  // install 이 여는 창 크기와 같다
-  save(board(page.get(), dialog, u"ch"), QStringLiteral("s5-new.png"));
+  QImage img = board(page.get(), dialog, u"ch");
+  expectLanes(page.get(), QStringLiteral("S5-01"), 2, false);
+  // 캔버스 기본(MP4) = 결재 필요 · [결재 요청] · 4단계
+  EXPECT_EQ(page->findChild<QPushButton*>(QStringLiteral("S5-submit"))->text(), QStringLiteral("결재 요청"));
+  EXPECT_EQ(page->findChild<StepRow*>(QStringLiteral("S5-07-steps"))->text(), QStringLiteral("● 요청 › 결재 › 만들기 › 받기 · 종결"));
+  save(img, QStringLiteral("s5-new.png"));
 
   page->showTab(ExportPage::Tab::Requests);
   ASSERT_TRUE(waitUntil([&] { return page->requests()->findChild<QFrame*>(QStringLiteral("S5-08-card-SR-12")) != nullptr; }, kWait));
-  save(board(page.get(), dialog, u"ch"), QStringLiteral("s5-requests.png"));
+  img = board(page.get(), dialog, u"ch");
+  // 탭 숫자 = 내가 결재할 대기(본인 요청 빼고) — 캔버스 waitCount 2
+  EXPECT_EQ(page->findChild<QToolButton*>(QStringLiteral("S5-tab-requests"))->text(), QStringLiteral("반출 요청 2"));
+  // 카드 순서: 대기 두 장 → 승인 → 본인 요청
+  QStringList order;
+  QList<QFrame*> cards;
+  for (QFrame* f : page->requests()->findChildren<QFrame*>())
+    if (f->objectName().startsWith(QStringLiteral("S5-08-card-")) && f->property("card").isValid() && f->isVisibleTo(page.get()))
+      cards << f;
+  auto at = [](QFrame* f) { return f->parentWidget()->layout()->indexOf(f); };  // 목록 레이아웃 안 순서 = 위에서 아래
+  std::sort(cards.begin(), cards.end(), [&](QFrame* a, QFrame* b) { return at(a) < at(b); });
+  for (QFrame* f : cards) order << f->objectName().mid(QStringLiteral("S5-08-card-").size());
+  EXPECT_EQ(order, (QStringList{QStringLiteral("EX-20261023-0031"), QStringLiteral("SR-12"), QStringLiteral("EX-20261016-0012"),
+                                QStringLiteral("EX-20261023-0034")}));
+  // 카드 2줄 끝: 접수 시각 · 받기 완료 날짜(열람 요구는 기한)
+  EXPECT_EQ(page->findChild<QLabel*>(QStringLiteral("S5-08-card-EX-20261023-0031-when"))->text(), QStringLiteral("접수 오늘 13:50"));
+  EXPECT_EQ(page->findChild<QLabel*>(QStringLiteral("S5-08-card-EX-20261016-0012-when"))->text(), QStringLiteral("받기 완료 10-17"));
+  EXPECT_EQ(page->findChild<QLabel*>(QStringLiteral("S5-08-card-EX-20261023-0034-when"))->text(), QStringLiteral("접수 오늘 14:10"));
+  save(img, QStringLiteral("s5-requests.png"));
 }
 
 TEST_F(ExportGrab, Download) {
@@ -194,5 +253,9 @@ TEST_F(ExportGrab, Download) {
   ASSERT_TRUE(waitUntil([&] { return moving->phase() == ExportTask::Phase::Downloading; }, kWait));
   queue_.nodeSwitched(QStringLiteral("NODE-B"));
   ASSERT_TRUE(waitUntil([&] { return !moving->recalcBusy(); }, kWait));
-  save(board(page.get(), QRect(0, kAppBar, kBoardW, kBoardH - kAppBar), u"bg"), QStringLiteral("s23.png"));
+  const QImage img = board(page.get(), QRect(0, kAppBar, kBoardW, kBoardH - kAppBar), u"bg");
+  expectLanes(page.get(), QStringLiteral("S23-03"), 3, true);
+  // 캔버스 기본(MP4) = "◔ 결재 필요" · [결재 요청]
+  EXPECT_EQ(page->findChild<QPushButton*>(QStringLiteral("S23-07-start"))->text(), QStringLiteral("결재 요청"));
+  save(img, QStringLiteral("s23.png"));
 }

@@ -329,7 +329,36 @@ void ExportTask::nodeSwitched(const QString& node) {
 }
 
 void ExportTask::confirmNodeSwitch() {
-  if (phase_ == Phase::NodeSwitch) resume();
+  if (phase_ != Phase::NodeSwitch) return;
+  QList<Range> on, off;
+  for (const Recalc& r : recalc_) (r.on_node ? on : off) << r.range;
+  // 남은 것이 다 새 노드에 있거나, 다시 계산 전 · 실패면(단추 글이 "확인 · 이어받기") 같은 작업을 이어받는다
+  if (recalc_busy_ || off.isEmpty()) return resume();
+  if (on.isEmpty()) {
+    error_ = QStringLiteral("%1 에 남은 구간이 없습니다 — 이전 노드가 돌아온 뒤 [다시 시도]").arg(node_.isEmpty() ? QStringLiteral("새 노드") : node_);
+    left_out_ = off;
+    poll_timer_->stop();
+    ++gen_;
+    return setPhase(Phase::Failed);
+  }
+  // 받다 만 .part 는 새 작업의 같은 이름 파일과 섞이지 않게 지우고, 검증한 파일은 남긴다(폴더 열기 · 경로 목록에 그대로)
+  if (current_ >= 0)
+    for (const ExportFile& f : job_.files)
+      if (f.n == current_) QFile::remove(partPath(f));
+  prior_paths_ += savedPaths();
+  prior_paths_.removeDuplicates();
+  current_ = -1;
+  current_bytes_ = 0;
+  resumed_ = false;
+  if (!job_.id.isEmpty() && !isFinal(job_.state) && rest_)
+    rest_->del(QStringLiteral("%1/%2").arg(kExports, job_.id), [](net::ApiResult) {});
+  request_.from_us = on.first().first;
+  request_.to_us = on.last().second;
+  // 새 구간 안에 낀 다른 노드 구간은 서버가 빼고 excluded(other_node)로 알린다 — 알림에는 모두 적는다
+  left_out_ = off;
+  requeued_ = true;
+  recalc_.clear();
+  start();
 }
 
 qint64 ExportTask::remainingFromUs() const {
@@ -410,7 +439,7 @@ QString ExportTask::title() const {
 }
 
 QStringList ExportTask::savedPaths() const {
-  QStringList out;
+  QStringList out = prior_paths_;
   for (const ExportFile& f : job_.files)
     if (verified_.contains(f.n)) out << finalPath(f);
   return out;

@@ -246,7 +246,7 @@ QWidget* ExportPage::buildForm() {
   g2->setSpacing(m::kSpaceSm);
   QHBoxLayout* h2 = group(QStringLiteral("카메라"), QStringLiteral("S5-02 카메라"),
                           QStringLiteral("재생 중인 카메라 중에서 고릅니다."),
-                          QStringLiteral("EXPORT 권한이 없는 카메라를 고르면 결재(export.approve)를 거치는 반출 요청이 됩니다."), form);
+                          QStringLiteral("EXPORT 권한이 없는 카메라는 보이되 고를 수 없습니다(툴팁 \"권한: EXPORT 필요\")."), form);
   cams_count_ = mutedLabel(QString(), form, m::kTextSm);
   cams_count_->setObjectName(QStringLiteral("S5-02-count"));
   headAdd(h2, cams_count_);
@@ -267,8 +267,8 @@ QWidget* ExportPage::buildForm() {
                       QStringLiteral("원본은 저장된 암호화 세그먼트를 그대로 묶고, MP4 는 복호화해 어느 재생기에서나 열리게 합니다."),
                       QStringLiteral("원본: .nvb 레코드를 작업마다 새 반출 키로 다시 암호화 + 내보내기 비밀번호로 감싼 키 + 전용 재생기"
                                      "(NVRPlayer.exe) + SHA-256 무결성 목록. 저장 키는 넣지 않습니다. 받는 쪽에는 비밀번호를 따로 "
-                                     "전달합니다. MP4: 기본은 재인코딩 없는 리먹스(화질 손실 없음). 복호화 반출이므로 사유 필수, 관리자 "
-                                     "설정에 따라 결재(export.approve)를 거칩니다."),
+                                     "전달합니다. MP4: 기본은 재인코딩 없는 리먹스(화질 손실 없음). 복호화 반출이므로 사유 필수, "
+                                     "결재(export.approve)를 거칩니다 — 요청 · 결재 · 만들기 · 받기 4단계. 원본은 결재 없이 2단계."),
                       form));
   auto* fmts = new QHBoxLayout;
   fmts->setSpacing(m::kSpaceMd);
@@ -606,7 +606,14 @@ void ExportPage::rebuildCameras() {
     delete it;
   }
   const QStringList ids = shownIds();
-  picked_.erase(std::remove_if(picked_.begin(), picked_.end(), [&](const QString& id) { return !ids.contains(id); }), picked_.end());
+  auto canExport = [this](const QString& id) {
+    for (const CameraInfo& c : cameras_)
+      if (c.id == id) return c.can_export;
+    return true;  // 목록을 못 받았으면 서버가 판단한다
+  };
+  // EXPORT 없는 카메라는 고를 수 없다(권한 규칙 — S23 트리와 같게 비활성 + 툴팁)
+  picked_.erase(std::remove_if(picked_.begin(), picked_.end(), [&](const QString& id) { return !ids.contains(id) || !canExport(id); }),
+                picked_.end());
   int i = 0;
   for (const QString& id : ids) {
     auto* b = new CheckChip(cameraName(id), cams_);
@@ -614,11 +621,9 @@ void ExportPage::rebuildCameras() {
     b->setObjectName(QStringLiteral("S5-02-cam-%1").arg(i));
     b->setProperty("cameraId", id);
     b->setChecked(picked_.contains(id));
-    bool can = true;
-    for (const CameraInfo& c : cameras_)
-      if (c.id == id) can = c.can_export;
-    b->setProperty("needsApproval", !can);
-    if (!can) b->setToolTip(QStringLiteral("권한: EXPORT 없음 — 고르면 결재(export.approve)를 거치는 반출 요청이 됩니다"));
+    const bool can = canExport(id);
+    b->setEnabled(can);
+    if (!can) b->setToolTip(QStringLiteral("권한: EXPORT 필요"));
     connect(b, &QToolButton::toggled, this, [this, id](bool on) {
       picked_.removeAll(id);
       if (on) picked_ << id;
@@ -655,12 +660,7 @@ ExportRequest ExportPage::draft() const {
   return r;
 }
 
-bool ExportPage::needsApproval() const {
-  const ExportRequest r = draft();
-  for (const CameraInfo& c : cameras_)
-    if (r.cameras.contains(c.id) && !c.can_export) return true;
-  return false;
-}
+bool ExportPage::needsApproval() const { return expectsApproval(draft()); }
 
 ExportPage::Step ExportPage::step() const {
   if (!task_ || task_->finished()) return Step::Draft;
@@ -723,12 +723,15 @@ void ExportPage::refresh() {
 }
 
 void ExportPage::refreshTask() {
-  const bool approval = task_ ? (task_approval_ || task_->approval()) : needsApproval();
+  // 보내기 전 = 형식 규칙, 보내는 중 = 보낼 때의 규칙, 서버가 답한 뒤 = 서버(awaiting_approval 를 거쳤는가)
+  // 취소한 작업은 없던 것으로 본다(draft — 지금 형식의 단계)
+  const bool live = task_ && task_->phase() != ExportTask::Phase::Cancelled;
+  bool approval = needsApproval();
+  if (live) approval = task_->job().state.isEmpty() ? task_approval_ : task_->approval();
   const QStringList names = stepNames(approval);
   // 캔버스: 결재 흐름이면 draft 에서도 "● 요청" 이 지금 단계, 아니면 보내기 전에는 지금 단계가 없다
   int cur = approval ? 0 : -1;
-  if (task_ && task_->phase() != ExportTask::Phase::Cancelled)
-    cur = currentStep(task_->job(), approval, task_->phase() == ExportTask::Phase::Done);
+  if (live) cur = currentStep(task_->job(), approval, task_->phase() == ExportTask::Phase::Done);
   steps_->setSteps(names, cur);
   const Step s = step();
   draft_row_->setVisible(s == Step::Draft);

@@ -53,7 +53,12 @@ class ExportTask : public QObject {
   // 실패한 곳부터 다시: 서버 작업이 실패 · 거절이면 같은 요청을 새로 보내고, 받기 실패면 이어받는다
   void retry();
   void nodeSwitched(const QString& node);
+  // 노드 전환 확인(S23-08 ⇄ 의 주 단추, 캔버스 node = 'requeued'). 남은 구간이 모두 새 노드에 있으면 같은 작업을 이어받고,
+  // 일부가 다른 노드에만 있으면 옛 작업을 지우고(DELETE) 새 노드에 있는 구간만 새로 요청한다(POST — 구간이 줄어듦).
+  // 다른 노드에만 있는 구간은 leftOut() 으로 남겨 "… 이후는 이전 노드 복구 뒤 따로" 로 알린다. 이미 검증한 파일은 남긴다.
   void confirmNodeSwitch();
+  bool requeued() const { return requeued_; }
+  const QList<Range>& leftOut() const { return left_out_; }
   // 끊긴 받기를 기다리지 않고 지금 이어받는다(S23-08 [지금 이어받기])
   void resumeNow();
   // 끊긴 뒤 자동으로 이어받기까지 기다리는 시간(시험은 짧게)
@@ -123,6 +128,9 @@ class ExportTask : public QObject {
   int resume_delay_ms_ = 5000;
   QList<Recalc> recalc_;
   bool recalc_busy_ = false;
+  bool requeued_ = false;
+  QList<Range> left_out_;
+  QStringList prior_paths_;  // 다시 요청하기 전에 검증해 둔 파일
   QPointer<QNetworkReply> reply_;
   QFile out_;
   int current_ = -1;  // 받는 중인 파일 n

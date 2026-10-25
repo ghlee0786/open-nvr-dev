@@ -8,6 +8,7 @@
 #include <QFrame>
 #include <QKeySequence>
 #include <QLabel>
+#include <QLayout>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSignalSpy>
@@ -15,6 +16,7 @@
 #include <QToolButton>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <memory>
 
 #include "actions/action_registry.h"
@@ -147,16 +149,17 @@ TEST_F(ExportPageTest, OpenFillsRangeAndPreviewsLanes) {
   EXPECT_EQ(child<QLabel>(page.get(), QStringLiteral("S5-02-count"))->text(), QStringLiteral("재생 중 2대"));
   EXPECT_EQ(child<QLabel>(page.get(), QStringLiteral("S5-06-cams"))->text(), QStringLiteral("2대"));
   EXPECT_EQ(child<QLabel>(page.get(), QStringLiteral("S5-06-files"))->text(), QStringLiteral("3개 · 공백 1"));
-  EXPECT_EQ(child<QLabel>(page.get(), QStringLiteral("S5-06-approval"))->text(), QStringLiteral("불필요"));
+  // 기본 형식 MP4 = 결재 필요(캔버스 needApprove = isMp4)
+  EXPECT_TRUE(child<QLabel>(page.get(), QStringLiteral("S5-06-approval"))->text().startsWith(QStringLiteral("필요")));
   EXPECT_EQ(child<QLabel>(page.get(), QStringLiteral("S5-06-path"))->text(), QStringLiteral("리먹스 · 약 1분"));
   EXPECT_TRUE(child<QLabel>(page.get(), QStringLiteral("S5-06-folder"))->text().contains(QStringLiteral("20261023_정문PTZ-01_1403-1408")));
   // 반출 종류 기본 = 캔버스 첫 항목(수사기관 제공)
   EXPECT_EQ(child<QComboBox>(page.get(), QStringLiteral("S5-05-kind"))->currentText(), QStringLiteral("수사기관 제공"));
   auto* submit = child<QPushButton>(page.get(), QStringLiteral("S5-submit"));
   EXPECT_TRUE(submit->isEnabled()) << page->problem().toStdString();
-  EXPECT_EQ(submit->text(), QStringLiteral("내보내기 시작"));
+  EXPECT_EQ(submit->text(), QStringLiteral("결재 요청"));
   EXPECT_EQ(page->step(), Step::Draft);
-  EXPECT_EQ(child<StepRow>(page.get(), QStringLiteral("S5-07-steps"))->text(), QStringLiteral("만들기 › 받기 · 종결"));
+  EXPECT_EQ(child<StepRow>(page.get(), QStringLiteral("S5-07-steps"))->text(), QStringLiteral("● 요청 › 결재 › 만들기 › 받기 · 종결"));
 
   // c.toggle — 카메라를 모두 빼면 레인 상자 안에 안내, 보내기 막음
   child<QToolButton>(page.get(), QStringLiteral("S5-02-cam-0"))->click();
@@ -223,17 +226,64 @@ TEST_F(ExportPageTest, FormatMaskWatermarkHandlers) {
   EXPECT_FALSE(child<QLineEdit>(page.get(), QStringLiteral("S5-04-password"))->isVisibleTo(page.get()));
 }
 
+TEST_F(ExportPageTest, FormatPickSwitchesApprovalLabelStepsAndSubmit) {
+  // 캔버스 f.pick → needApprove = isMp4: MP4 = "필요" · [결재 요청] · 4단계(● 요청), 원본 = "불필요" · [내보내기 시작] · 2단계
+  auto page = make();
+  openReady(page.get(), {QStringLiteral("cam1")});
+  auto* submit = child<QPushButton>(page.get(), QStringLiteral("S5-submit"));
+  auto* approval = child<QLabel>(page.get(), QStringLiteral("S5-06-approval"));
+  auto* steps = child<StepRow>(page.get(), QStringLiteral("S5-07-steps"));
+  EXPECT_TRUE(page->needsApproval());
+  EXPECT_TRUE(approval->text().startsWith(QStringLiteral("필요")));
+  EXPECT_EQ(approval->property("tone").toString(), QStringLiteral("warn"));
+  EXPECT_EQ(submit->text(), QStringLiteral("결재 요청"));
+  EXPECT_EQ(steps->text(), QStringLiteral("● 요청 › 결재 › 만들기 › 받기 · 종결"));
+
+  child<QToolButton>(page.get(), QStringLiteral("S5-03-nvb"))->click();
+  EXPECT_FALSE(page->needsApproval());
+  EXPECT_EQ(approval->text(), QStringLiteral("불필요"));
+  EXPECT_EQ(approval->property("tone").toString(), QStringLiteral("ok"));
+  EXPECT_EQ(submit->text(), QStringLiteral("내보내기 시작"));
+  EXPECT_EQ(steps->text(), QStringLiteral("만들기 › 받기 · 종결"));
+
+  child<QToolButton>(page.get(), QStringLiteral("S5-03-mp4"))->click();
+  EXPECT_EQ(submit->text(), QStringLiteral("결재 요청"));
+  EXPECT_EQ(steps->text(), QStringLiteral("● 요청 › 결재 › 만들기 › 받기 · 종결"));
+
+  // 원본으로 보내면 결재 없이 바로 running(캔버스 submit: step = running)
+  child<QToolButton>(page.get(), QStringLiteral("S5-03-nvb"))->click();
+  child<QLineEdit>(page.get(), QStringLiteral("S5-04-password"))->setText(QStringLiteral("Evidence-2026"));
+  ASSERT_TRUE(submit->isEnabled()) << page->problem().toStdString();
+  submit->click();
+  ASSERT_NE(page->currentTask(), nullptr);
+  EXPECT_NE(page->step(), Step::Pending);
+  ASSERT_TRUE(waitUntil([&] { return page->step() == Step::Running; }, kWait));
+  ASSERT_TRUE(waitUntil([&] { return fx_.created.size() == 1 && !page->currentTask()->job().state.isEmpty(); }, kWait));
+  ASSERT_TRUE(waitUntil([&] { return steps->text().startsWith(QStringLiteral("● 만들기")); }, kWait)) << steps->text().toStdString();
+  EXPECT_FALSE(page->currentTask()->approval());
+  EXPECT_EQ(fx_.created[0]["format"], "nvb_player");
+}
+
+TEST_F(ExportPageTest, CameraWithoutExportIsDisabledWithTooltip) {
+  // 권한 규칙: EXPORT 없는 카메라는 숨기지 않고 비활성 + 툴팁, 의도로 받아도 고르지 않는다
+  auto page = make();
+  openReady(page.get(), {QStringLiteral("cam1"), QStringLiteral("cam3")});
+  auto* denied = child<QToolButton>(page.get(), QStringLiteral("S5-02-cam-1"));
+  EXPECT_EQ(denied->text(), QStringLiteral("로비 DomeCam1"));
+  EXPECT_FALSE(denied->isEnabled());
+  EXPECT_FALSE(denied->isChecked());
+  EXPECT_EQ(denied->toolTip(), QStringLiteral("권한: EXPORT 필요"));
+  EXPECT_EQ(page->draft().cameras, QStringList{QStringLiteral("cam1")});
+}
+
 TEST_F(ExportPageTest, SubmitNeedingApprovalGoesPendingThenRunsAndCompletes) {
   fx_.initial_state = QStringLiteral("awaiting_approval");
   auto page = make();
-  openReady(page.get(), {QStringLiteral("cam3")});
+  openReady(page.get(), {QStringLiteral("cam1")});
   auto* submit = child<QPushButton>(page.get(), QStringLiteral("S5-submit"));
-  EXPECT_TRUE(page->needsApproval());
+  EXPECT_TRUE(page->needsApproval());  // MP4
   EXPECT_EQ(submit->text(), QStringLiteral("결재 요청"));
   EXPECT_TRUE(child<QLabel>(page.get(), QStringLiteral("S5-06-approval"))->text().startsWith(QStringLiteral("필요")));
-  auto* cam = child<QToolButton>(page.get(), QStringLiteral("S5-02-cam-0"));
-  EXPECT_TRUE(cam->property("needsApproval").toBool());
-  EXPECT_TRUE(cam->toolTip().contains(QStringLiteral("EXPORT")));
   auto* steps = child<StepRow>(page.get(), QStringLiteral("S5-07-steps"));
   EXPECT_EQ(steps->text(), QStringLiteral("● 요청 › 결재 › 만들기 › 받기 · 종결"));  // draft = 요청 단계
 
@@ -246,7 +296,7 @@ TEST_F(ExportPageTest, SubmitNeedingApprovalGoesPendingThenRunsAndCompletes) {
   ASSERT_TRUE(waitUntil([&] { return steps->text().contains(QStringLiteral("● 결재")); }, kWait)) << steps->text().toStdString();
   EXPECT_TRUE(steps->text().startsWith(QStringLiteral("✓ 요청")));
   ASSERT_EQ(fx_.created.size(), 1);
-  EXPECT_EQ(fx_.created[0]["cameras"], json::array({"cam3"}));
+  EXPECT_EQ(fx_.created[0]["cameras"], json::array({"cam1"}));
   EXPECT_EQ(fx_.created[0]["reason"], "경찰서 제출");
   EXPECT_EQ(fx_.created[0]["purpose"], "investigation");
 
@@ -261,7 +311,7 @@ TEST_F(ExportPageTest, SubmitNeedingApprovalGoesPendingThenRunsAndCompletes) {
   auto* detail = child<QLabel>(page.get(), QStringLiteral("S5-07-job-detail"));
   EXPECT_TRUE(detail->text().contains(QStringLiteral("SHA-256 일치"))) << detail->text().toStdString();
   EXPECT_TRUE(detail->toolTip().contains(fx_.sha())) << detail->toolTip().toStdString();  // 파일별 무결성 해시
-  EXPECT_EQ(child<QLabel>(page.get(), QStringLiteral("S5-07-job-title"))->text(), QStringLiteral("로비 DomeCam1 10-23 14:03 · MP4"));
+  EXPECT_EQ(child<QLabel>(page.get(), QStringLiteral("S5-07-job-title"))->text(), QStringLiteral("정문 PTZ-01 10-23 14:03 · MP4"));
   EXPECT_EQ(child<StatusLabel>(page.get(), QStringLiteral("S5-07-job-state"))->text(), QStringLiteral("✓ 검증 완료(SHA-256)"));
   EXPECT_TRUE(child<QPushButton>(page.get(), QStringLiteral("S5-07-job-folder"))->isVisibleTo(page.get()));
   // 끝나면 다시 draft(새 내보내기)
@@ -271,7 +321,7 @@ TEST_F(ExportPageTest, SubmitNeedingApprovalGoesPendingThenRunsAndCompletes) {
 TEST_F(ExportPageTest, CancelRequestReturnsToDraft) {
   fx_.initial_state = QStringLiteral("awaiting_approval");
   auto page = make();
-  openReady(page.get(), {QStringLiteral("cam3")});
+  openReady(page.get(), {QStringLiteral("cam1")});
   child<QPushButton>(page.get(), QStringLiteral("S5-submit"))->click();
   ASSERT_TRUE(waitUntil([&] { return page->step() == Step::Pending && !page->currentTask()->job().id.isEmpty(); }, kWait));
   // cancelReq — step = draft, 서버 작업은 DELETE
@@ -335,7 +385,22 @@ TEST_F(ExportPageTest, RequestsTabHandlersFollowWireframe) {
   EXPECT_EQ(page->tab(), ExportPage::Tab::Requests);
   RequestsPanel* req = page->requests();
   ASSERT_TRUE(waitUntil([&] { return req->findChild<QFrame*>(QStringLiteral("S5-08-card-r1")) != nullptr; }, kWait));
-  EXPECT_EQ(child<QToolButton>(page.get(), QStringLiteral("S5-tab-requests"))->text(), QStringLiteral("반출 요청 3"));
+  // 탭 숫자 = 캔버스 waitCount: 내가 결재할 대기만(본인 요청 r2 는 빼고) — 대기 3건 중 2
+  EXPECT_EQ(child<QToolButton>(page.get(), QStringLiteral("S5-tab-requests"))->text(), QStringLiteral("반출 요청 2"));
+  EXPECT_EQ(req->waitingCount(), 2);
+  // 카드 순서: 내가 결재할 대기(r1 · r4) → 그 밖(r3) → 본인 요청(r2) — 서버 순서와 상관없이
+  {
+    QList<QFrame*> cards;
+    for (QFrame* f : req->findChildren<QFrame*>())
+      if (f->objectName().startsWith(QStringLiteral("S5-08-card-")) && f->property("card").isValid()) cards << f;
+    auto at = [](QFrame* f) { return f->parentWidget()->layout()->indexOf(f); };  // 목록 레이아웃 안 순서 = 위에서 아래
+    std::sort(cards.begin(), cards.end(), [&](QFrame* a, QFrame* b) { return at(a) < at(b); });
+    QStringList order;
+    for (QFrame* f : cards) order << f->objectName().mid(QStringLiteral("S5-08-card-").size());
+    EXPECT_EQ(order.size(), 4);
+    EXPECT_EQ(order.last(), QStringLiteral("r2")) << order.join(QLatin1Char(',')).toStdString();
+    EXPECT_EQ(order.value(2), QStringLiteral("r3")) << order.join(QLatin1Char(',')).toStdString();
+  }
   // 카드: 종류 꼬리표 · 요청자 · 카메라 · 구간 · 형식 · 기한
   EXPECT_EQ(child<QLabel>(req, QStringLiteral("S5-08-card-r1-kind"))->text(), QStringLiteral("수사기관 제공"));
   EXPECT_EQ(child<QLabel>(req, QStringLiteral("S5-08-card-r3-kind"))->text(), QStringLiteral("열람 요구"));
@@ -406,7 +471,7 @@ TEST_F(ExportPageTest, RequestsTabHandlersFollowWireframe) {
   EXPECT_EQ(intent[0][0].toString(), QStringLiteral("bookmark.list"));
 
   // 거름
-  ASSERT_TRUE(waitUntil([&] { return req->jobs().size() == 5 && req->waitingCount() == 1; }, kWait));
+  ASSERT_TRUE(waitUntil([&] { return req->jobs().size() == 5 && req->waitingCount() == 0; }, kWait));
   req->setFilter(RequestFilter::Closed);
   EXPECT_NE(req->findChild<QFrame*>(QStringLiteral("S5-08-card-r3")), nullptr);
   EXPECT_EQ(req->findChild<QFrame*>(QStringLiteral("S5-08-card-r1")), nullptr);

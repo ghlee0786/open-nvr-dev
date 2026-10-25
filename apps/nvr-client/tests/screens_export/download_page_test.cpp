@@ -307,6 +307,81 @@ TEST_F(DownloadPageTest, NodeSwitchRecalcShowsRangesPerNode) {
   ASSERT_TRUE(waitUntil([&] { return confirm->text() == QStringLiteral("NODE-B 에 있는 구간만 요청"); }, kWait)) << confirm->text().toStdString();
   EXPECT_TRUE(child<QWidget>(page.get(), QStringLiteral("S23-08-job-0-recalc"))->isVisibleTo(page.get()));
   EXPECT_EQ(confirm->property("kind").toString(), QStringLiteral("primary"));
+
+  // 캔버스 node = 'requeued': 새 노드에 있는 구간만 새로 요청 — 구간이 줄고, 상태는 ◔ 준비 쪽, 남은 구간은 따로라고 알린다
+  const qint64 from = t->request().from_us, to = t->request().to_us;
+  const Range on = t->recalc()[0].range;
+  ASSERT_EQ(on.first, from);
+  ASSERT_LT(on.second, to);
+  confirm->click();
+  ASSERT_TRUE(waitUntil([&] { return fx_.created.size() == 2; }, kWait));
+  EXPECT_EQ(fx_.created[1]["from_us"], from);
+  EXPECT_EQ(fx_.created[1]["to_us"], on.second);
+  EXPECT_EQ(fx_.created[1]["cameras"], json::array({"cam1"}));
+  EXPECT_EQ(fx_.created[1]["reason"], "민원 확인");
+  // 같은 작업을 이어받지 않는다 — 옛 작업은 서버에서 다 만들어졌으므로(ready) 지우지 않고 만료에 맡긴다(만드는 중이면 DELETE)
+  EXPECT_TRUE(t->requeued());
+  EXPECT_EQ(fx_.jobs[QStringLiteral("ex1")]["state"], "ready");
+  EXPECT_EQ(t->request().to_us, on.second);
+  ASSERT_EQ(t->leftOut().size(), 1);
+  EXPECT_EQ(t->leftOut()[0], (Range{on.second, to}));
+  ASSERT_TRUE(waitUntil([&] { return t->job().id == QStringLiteral("ex2") && t->phase() == Phase::Waiting && !t->job().state.isEmpty(); }, kWait));
+  auto* st = child<StatusLabel>(page.get(), QStringLiteral("S23-08-job-0-state"));
+  ASSERT_TRUE(waitUntil([&] { return st->text().startsWith(QStringLiteral("◔")); }, kWait)) << st->text().toStdString();
+  const QString hm = QDateTime::fromMSecsSinceEpoch(on.second / 1000, kSeoul).toString(QStringLiteral("HH:mm"));
+  EXPECT_EQ(child<QLabel>(page.get(), QStringLiteral("S23-08-job-0-detail"))->text(),
+            QStringLiteral("NODE-B 에 재요청함 · %1 이후는 이전 노드 복구 뒤 따로").arg(hm));
+  EXPECT_FALSE(confirm->isVisibleTo(page.get()));
+  EXPECT_FALSE(child<QWidget>(page.get(), QStringLiteral("S23-08-job-0-recalc"))->isVisibleTo(page.get()));
+  EXPECT_TRUE(child<QPushButton>(page.get(), QStringLiteral("S23-08-job-0-cancel"))->isVisibleTo(page.get()));
+  // 새 작업이 준비되면 받는다
+  fx_.makeReady(QStringLiteral("ex2"));
+  ASSERT_TRUE(waitUntil([&] { return t->phase() == Phase::Done; }, kWait)) << t->error().toStdString();
+}
+
+TEST_F(DownloadPageTest, FormatPickSwitchesApprovalAndSubmitLabel) {
+  // 캔버스 f.pick → needApprove = isMp4: MP4 = "◔ 결재 필요" · [결재 요청], 원본 = "✓ 결재 불필요" · [다운로드 시작]
+  auto page = make();
+  openReady(page.get(), {QStringLiteral("cam1")});
+  auto* start = child<QPushButton>(page.get(), QStringLiteral("S23-07-start"));
+  auto* approval = child<StatusLabel>(page.get(), QStringLiteral("S23-07-approval"));
+  EXPECT_EQ(start->text(), QStringLiteral("결재 요청"));
+  EXPECT_TRUE(approval->text().startsWith(QStringLiteral("◔ 결재 필요"))) << approval->text().toStdString();
+  child<QToolButton>(page.get(), QStringLiteral("S23-04-nvb"))->click();
+  EXPECT_EQ(start->text(), QStringLiteral("다운로드 시작"));
+  EXPECT_EQ(approval->text(), QStringLiteral("✓ 결재 불필요"));
+  child<QToolButton>(page.get(), QStringLiteral("S23-04-mp4"))->click();
+  EXPECT_EQ(start->text(), QStringLiteral("결재 요청"));
+}
+
+TEST_F(DownloadPageTest, ApprovalRequestWaitsWithCancelThenDownloads) {
+  // 캔버스 submit(결재 필요): 대기열 맨 위 "◔ 결재 대기" · "결재자 … 승인되면 준비 시작" · [요청 취소] → 확인 줄 "결재 요청을 거둘까요?"
+  fx_.initial_state = QStringLiteral("awaiting_approval");
+  auto page = make();
+  openReady(page.get(), {QStringLiteral("cam1")});
+  child<QLineEdit>(page.get(), QStringLiteral("S23-07-reason"))->setText(QStringLiteral("민원 확인"));
+  auto* start = child<QPushButton>(page.get(), QStringLiteral("S23-07-start"));
+  ASSERT_EQ(start->text(), QStringLiteral("결재 요청"));
+  QSignalSpy notice(page.get(), &DownloadPage::notice);
+  start->click();
+  ASSERT_EQ(notice.size(), 1);
+  EXPECT_TRUE(notice[0][0].toString().startsWith(QStringLiteral("결재 요청을 보냈습니다")));
+  ExportTask* t = queue_.tasks().first();
+  ASSERT_TRUE(waitUntil([&] { return t->job().state == QStringLiteral("awaiting_approval"); }, kWait));
+  auto* state = child<StatusLabel>(page.get(), QStringLiteral("S23-08-job-0-state"));
+  ASSERT_TRUE(waitUntil([&] { return state->text() == QStringLiteral("◔ 결재 대기"); }, kWait)) << state->text().toStdString();
+  EXPECT_TRUE(child<QLabel>(page.get(), QStringLiteral("S23-08-job-0-detail"))->text().contains(QStringLiteral("승인되면 준비 시작")));
+  auto* cancel = child<QPushButton>(page.get(), QStringLiteral("S23-08-job-0-cancel"));
+  EXPECT_EQ(cancel->text(), QStringLiteral("요청 취소"));
+  cancel->click();
+  EXPECT_EQ(child<StatusLabel>(page.get(), QStringLiteral("S23-08-job-0-ask-text"))->text(), QStringLiteral("▲ 결재 요청을 거둘까요?"));
+  EXPECT_EQ(child<QPushButton>(page.get(), QStringLiteral("S23-08-job-0-ask-ok"))->text(), QStringLiteral("요청 취소"));
+  child<QPushButton>(page.get(), QStringLiteral("S23-08-job-0-ask-no"))->click();
+  // 승인되면 자동으로 준비 → 받기
+  fx_.setState(QStringLiteral("ex1"), "queued");
+  fx_.makeReady(QStringLiteral("ex1"));
+  ASSERT_TRUE(waitUntil([&] { return t->phase() == Phase::Done; }, kWait)) << t->error().toStdString();
+  EXPECT_TRUE(t->approval());
 }
 
 TEST_F(DownloadPageTest, CancelAndRemoveAskFirst) {

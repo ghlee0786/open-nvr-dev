@@ -190,6 +190,41 @@ TEST_F(ExportQueueTest, NodeSwitchWaitsForConfirmThenResumes) {
   EXPECT_TRUE(queue_.switchedNode().isEmpty());
 }
 
+TEST_F(ExportQueueTest, NodeSwitchRequeueAsksOnlyNewNodeRangesAndDropsUnfinishedJob) {
+  // 남은 구간의 뒤 1/3 은 다른 노드에만 있다(estimate other_node) — 확인하면 앞 2/3 만 새로 요청하고 만들던 옛 작업은 DELETE
+  using nlohmann::json;
+  fx_.http.route("POST", "/api/v1/exports/estimate", [](const FakeExports::Request& req) {
+    const json b = req.json();
+    const qint64 from = b.value("from_us", qint64(0)), to = b.value("to_us", qint64(0));
+    const qint64 mid = from + (to - from) * 2 / 3;
+    json out = json::array();
+    for (const json& c : b.value("cameras", json::array()))
+      out.push_back({{"camera", c}, {"recorded_us", to - from}, {"bytes", 1024}, {"files", 1}, {"gaps", json::array()},
+                     {"forbidden", json::array()}, {"other_node", json::array({json::array({mid, to})})}});
+    return FakeExports::Response::json(200, {{"cameras", out}});
+  });
+  ExportTask* t = add();
+  fx_.file_delay_ms = 10000;
+  fx_.makeReady(QStringLiteral("ex1"), 1, "preparing");  // 서버는 아직 만드는 중, 첫 파일만 준비됨
+  ASSERT_TRUE(waitUntil([&] { return t->phase() == Phase::Downloading; }, kWait));
+  queue_.nodeSwitched(QStringLiteral("NODE-B"));
+  ASSERT_TRUE(waitUntil([&] { return !t->recalcBusy() && t->recalc().size() == 2; }, kWait));
+  const qint64 mid = t->recalc()[0].range.second;
+  t->confirmNodeSwitch();
+  ASSERT_TRUE(waitUntil([&] { return fx_.created.size() == 2; }, kWait));
+  EXPECT_EQ(fx_.created[1]["from_us"], request().from_us);
+  EXPECT_EQ(fx_.created[1]["to_us"], mid);
+  ASSERT_TRUE(waitUntil([&] { return fx_.jobs[QStringLiteral("ex1")]["state"] == "cancelled"; }, kWait));
+  EXPECT_FALSE(QFile::exists(saved() + QStringLiteral(".part")));  // 받다 만 조각은 새 작업과 섞이지 않게 지움
+  EXPECT_TRUE(t->requeued());
+  ASSERT_EQ(t->leftOut().size(), 1);
+  EXPECT_EQ(t->leftOut()[0].second, request().to_us);
+  fx_.makeReady(QStringLiteral("ex2"));
+  ASSERT_TRUE(waitUntil([&] { return t->phase() == Phase::Done; }, kWait)) << t->error().toStdString();
+  EXPECT_EQ(t->job().id, QStringLiteral("ex2"));
+  EXPECT_TRUE(QFile::exists(saved()));
+}
+
 TEST_F(ExportQueueTest, ApprovalFlowMarksTask) {
   fx_.initial_state = QStringLiteral("awaiting_approval");
   ExportTask* t = add();

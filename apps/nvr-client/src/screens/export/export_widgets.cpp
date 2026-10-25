@@ -542,12 +542,16 @@ EstimateView::EstimateView(net::RestClient* rest, const QString& id, int debounc
 
 void EstimateView::setQuery(const QStringList& cameras, const QMap<QString, QString>& names, qint64 from_us, qint64 to_us,
                             const QString& stream) {
-  names_ = names;
-  // 같은 조건이면 다시 묻지 않는다(changed → 화면 갱신 → setQuery 로 다시 들어와도 돌지 않게)
+  // 같은 조건이면 다시 묻지 않는다(changed → 화면 갱신 → setQuery 로 다시 들어와도 돌지 않게). 레인도 이름이 바뀔 때만
+  // 다시 만든다 — 대기열 작업이 바뀔 때마다(poll 주기) 다시 만들면 새 부품이 보이기 전(지연 show)에 찍혀 레인 · 눈금이 빈다
   if (cameras == cameras_ && from_us == from_ && to_us == to_ && stream == stream_) {
-    rebuildLanes();  // 이름만 바뀌었을 수 있다
+    if (names != names_) {
+      names_ = names;
+      rebuildLanes();
+    }
     return;
   }
+  names_ = names;
   cameras_ = cameras;
   from_ = from_us;
   to_ = to_us;
@@ -908,8 +912,23 @@ void TaskRow::refresh() {
     }
     default: {
       QStringList parts;
+      if (task_->requeued()) {
+        // 캔버스 node = 'requeued': "NODE-B 에 재요청함 · 12:41 이후는 A 복구 뒤 따로"
+        auto hm = [this](qint64 us) { return QDateTime::fromMSecsSinceEpoch(us / 1000, zone_).toString(QStringLiteral("HH:mm")); };
+        const QList<Range>& left = task_->leftOut();
+        QString rest;
+        if (left.size() == 1 && left.first().first >= task_->request().to_us) {
+          rest = QStringLiteral("%1 이후는").arg(hm(left.first().first));
+        } else {
+          QStringList spans;
+          for (const Range& g : left) spans << QStringLiteral("%1–%2").arg(hm(g.first), hm(g.second));
+          rest = spans.join(QStringLiteral(", ")) + QStringLiteral(" 은");
+        }
+        parts << QStringLiteral("%1 에 재요청함").arg(task_->node().isEmpty() ? QStringLiteral("새 노드") : task_->node());
+        if (!left.isEmpty()) parts << QStringLiteral("%1 이전 노드 복구 뒤 따로").arg(rest);
+      }
       if (awaiting) parts << QStringLiteral("결재를 기다립니다 · 승인되면 준비 시작");
-      else if (!server_done && !j.id.isEmpty())
+      else if (!server_done && !j.id.isEmpty() && !task_->requeued())
         parts << QStringLiteral("준비 %1% · 준비되는 파일부터 받음").arg(qRound(j.progress * 100));
       if (total > 0) parts << QStringLiteral("받음 %1 / %2").arg(sizeLabel(task_->receivedBytes()), sizeLabel(total));
       if (ph == P::Paused) parts << QStringLiteral("일시정지됨");

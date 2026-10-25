@@ -6,7 +6,8 @@
 //   draft  — [취소](창 닫기) · [결재 요청 | 내보내기 시작] → submit
 //   pending — "◔ 결재 대기" · [요청 취소] → 서버 작업 취소 → draft
 //   running — "▶ 서버에서 만드는 중" · [닫기]
-// 고른 카메라 중 EXPORT 권한이 없는 것이 있으면 결재가 필요한 요청으로 보낸다(서버가 awaiting_approval 로 답하면 그대로 따른다).
+// 결재는 형식으로 정한다(캔버스 needApprove = isMp4): MP4 = "필요" · [결재 요청] · 4단계, 원본 = "불필요" · [내보내기 시작]
+// · 2단계(만들기 · 받기 · 종결). 서버가 다르게 답하면(awaiting_approval 유무) 그 답을 따른다. EXPORT 없는 카메라는 비활성 + 툴팁.
 // 서버에 exports 가 없으면 화면 전체가 '서버 준비 중'(판정은 GET /api/v1/exports 실제 호출 결과).
 #include <functional>
 

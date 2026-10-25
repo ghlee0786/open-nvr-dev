@@ -129,7 +129,9 @@ void RequestsPanel::setFilter(RequestFilter f) {
 }
 
 int RequestsPanel::waitingCount() const {
-  return static_cast<int>(std::count_if(jobs_.begin(), jobs_.end(), [](const ExportJob& j) { return j.state == QLatin1String("awaiting_approval"); }));
+  // 캔버스 waitCount: 내가 결재할 수 있는 대기만 센다(본인 요청 'mine' 은 빼고)
+  return static_cast<int>(std::count_if(jobs_.begin(), jobs_.end(),
+                                        [this](const ExportJob& j) { return j.state == QLatin1String("awaiting_approval") && !mine(j); }));
 }
 
 const ExportJob* RequestsPanel::find(const QString& id) const {
@@ -171,8 +173,17 @@ void RequestsPanel::rebuild() {
     }
     delete it;
   }
+  // 캔버스 순서: 내가 결재할 대기 → 그 밖(승인 · 반려 · 종결) → 본인 요청 대기. 같은 무리 안은 서버 순서 그대로
+  QList<const ExportJob*> order;
+  for (const ExportJob& j : jobs_) order << &j;
+  auto rank = [this](const ExportJob* j) {
+    if (j->state != QLatin1String("awaiting_approval")) return 1;
+    return mine(*j) ? 2 : 0;
+  };
+  std::stable_sort(order.begin(), order.end(), [&](const ExportJob* a, const ExportJob* b) { return rank(a) < rank(b); });
   int shown = 0;
-  for (const ExportJob& j : jobs_) {
+  for (const ExportJob* jp : order) {
+    const ExportJob& j = *jp;
     if (!matches(j, filter_)) continue;
     list_box_->insertWidget(shown++, card(j));
   }
@@ -240,10 +251,15 @@ QWidget* RequestsPanel::card(const ExportJob& j) {
     QLabel* l = add(QStringLiteral("기한 %1 · %2").arg(d.toString(QStringLiteral("MM-dd")), due), false, soon ? "warn" : nullptr);
     l->setObjectName(id + QStringLiteral("-due"));
     if (!soon) l->setProperty("muted", true);
+  } else if (j.downloaded_us > 0) {
+    // 캔버스 "받기 완료 10-17"
+    QLabel* l = add(QStringLiteral("받기 완료 %1").arg(QDateTime::fromMSecsSinceEpoch(j.downloaded_us / 1000, deps_.zone).toString(QStringLiteral("MM-dd"))));
+    l->setObjectName(id + QStringLiteral("-when"));
   } else if (j.created_us > 0) {
     const QDateTime t = QDateTime::fromMSecsSinceEpoch(j.created_us / 1000, deps_.zone);
     const bool today = t.date() == QDateTime::fromMSecsSinceEpoch(now() / 1000, deps_.zone).date();
-    add(QStringLiteral("접수 %1").arg(today ? QStringLiteral("오늘 ") + t.toString(QStringLiteral("HH:mm")) : t.toString(QStringLiteral("MM-dd HH:mm"))));
+    QLabel* l = add(QStringLiteral("접수 %1").arg(today ? QStringLiteral("오늘 ") + t.toString(QStringLiteral("HH:mm")) : t.toString(QStringLiteral("MM-dd HH:mm"))));
+    l->setObjectName(id + QStringLiteral("-when"));
   }
   meta->addStretch(1);
   col->addLayout(meta);

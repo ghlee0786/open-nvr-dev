@@ -290,8 +290,12 @@ ExportJob jobFromJson(const json& j) {
   job.mask = j.contains("mask") && j["mask"].is_boolean() && j["mask"].get<bool>();
   job.approved_by = str(j, "approved_by");
   job.title = str(j, "title");
+  job.downloaded_us = i64(j, "downloaded_us");
+  if (!job.downloaded_us) job.downloaded_us = i64(j, "delivered_us");
   return job;
 }
+
+bool expectsApproval(const ExportRequest& r) { return r.format == Format::Mp4; }
 
 QList<ExportJob> jobsFromJson(const json& j) {
   const json& arr = j.is_object() && j.contains("items") ? j["items"] : j;
