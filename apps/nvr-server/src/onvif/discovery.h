@@ -1,5 +1,6 @@
 #pragma once
 // WS-Discovery(PRD R5.1): UDP 멀티캐스트 239.255.255.250:3702 로 Probe 를 보내고 ProbeMatch 를 모은다.
+// 개발 판은 설정 onvif.discovery 로 멀티캐스트를 끄고 유니캐스트 대상(시뮬레이터)에만 보낼 수 있다.
 #include <cstddef>
 #include <map>
 #include <string>
@@ -7,6 +8,10 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
+
+namespace nvr {
+class Edition;
+}
 
 namespace nvr::server::onvif {
 
@@ -37,7 +42,18 @@ std::vector<DiscoveredDevice> parseProbeMatches(std::string_view xml, const std:
 // 스캔 결과(키: EPR, 없으면 IP)에 d 를 더한다. 같은 키는 처음 것을 남기고, 장치 상한이 차면 새 장치는 버린다.
 void addDiscovered(std::map<std::string, DiscoveredDevice>& found, DiscoveredDevice d);
 
+// Probe 를 보낼 곳(설정 onvif.discovery). 기본값은 멀티캐스트만이다.
+struct DiscoveryOptions {
+  bool multicast = true;
+  // "IPv4[:포트]"(포트를 빼면 3702) — 멀티캐스트와 같은 Probe 를 이 주소로도 보낸다.
+  std::vector<std::string> targets;
+};
+// 설정 파일의 "onvif" 값(없으면 null)에서 discovery 를 읽는다. 형식이 틀리거나, 설치판(ed)에서 onvif.discovery 를
+// 쓰면 std::runtime_error — 멀티캐스트를 끄는 것은 실제 LAN 카메라와 섞이지 않게 하려는 개발 · 시험용이다.
+DiscoveryOptions parseDiscoveryOptions(const nlohmann::json& onvif, const nvr::Edition& ed);
+
 // 1초 간격으로 Probe 를 2회 보내고 timeout_ms 동안 모은다(addDiscovered). 네트워크 오류는 빈 결과로 끝낸다.
-std::vector<DiscoveredDevice> discover(int timeout_ms = 3000);
+// opts.multicast 면 멀티캐스트 그룹으로, 그리고 opts.targets 마다 유니캐스트로 같은 Probe 를 보낸다.
+std::vector<DiscoveredDevice> discover(int timeout_ms = 3000, const DiscoveryOptions& opts = {});
 
 }  // namespace nvr::server::onvif
