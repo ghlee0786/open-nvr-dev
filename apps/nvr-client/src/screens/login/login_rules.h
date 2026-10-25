@@ -1,0 +1,52 @@
+#pragma once
+// 로그인 · 잠금(S0)의 규칙 — 화면 위젯과 따로 두어 시험한다.
+//   실패 판정 · 안내 문장 · 최근 서버(client.ini) · 기억한 이중화 노드(nodes.json) · 유휴 잠금 덮어쓰기 · Caps Lock.
+#include <optional>
+
+#include <QList>
+#include <QString>
+#include <QStringList>
+#include <nlohmann/json.hpp>
+
+namespace nvr::client::screens::login {
+
+// 계정 잠금까지 허용하는 실패 횟수(서버 기본 정책 lock_threshold 5)
+constexpr int kMaxAttempts = 5;
+
+struct LoginFailure {
+  // BadCredentials = 비밀번호 틀림(S0-03) · Locked = 계정 잠김(S0-03) · Fingerprint = 서버 인증서 지문 경고
+  enum class Kind { None, BadCredentials, Locked, Fingerprint, Other };
+  Kind kind = Kind::None;
+  int remaining = -1;          // 잠기기까지 남은 횟수(서버가 주지 않으면 -1)
+  qint64 locked_until_us = 0;  // 잠김이 풀리는 시각(UTC μs, 모르면 0)
+  QString message;             // 서버 · 연결 오류 문장
+};
+
+// 서버 오류 코드 · HTTP 상태 · 응답 본문(details.remaining · details.locked_until_us)으로 가른다.
+//   invalid_credentials · bad_credentials · 401 → BadCredentials, account_locked · 423 → Locked,
+//   tls_mismatch · tls_untrusted → Fingerprint, 그 밖 → Other. body 는 없어도 된다(그때는 횟수 · 시각을 모른다).
+LoginFailure classifyFailure(int http_status, const QString& code, const QString& message,
+                             const nlohmann::json& body = nullptr);
+// "✕ 비밀번호가 맞지 않습니다 (3/5)" — remaining 을 모르면 횟수를 빼고 쓴다.
+QString badCredentialsText(int remaining);
+// 남은 시간 "9:12"(분:초, 1시간 넘으면 "1:05:00"). 지났으면 "0:00".
+QString remainingText(qint64 until_us, qint64 now_us);
+
+// 최근 서버 — client.ini 'login/recent_servers'(한 항목 = 쉼표로 이은 이중화 주소). 앞이 최근, 최대 kMaxRecent.
+constexpr int kMaxRecent = 5;
+QStringList recentServers();
+void rememberServers(const QStringList& servers);
+
+// 지난 로그인 응답의 cluster.nodes(appDataDir()/nodes.json — net::SessionManager 가 쓴다)
+struct KnownNode {
+  QString id, url, role;
+};
+QList<KnownNode> knownNodes();
+
+// 이 관제석의 유휴 잠금 덮어쓰기 — client.ini 'lock/idle_minutes'(0 = 안 함). 값이 없으면 nullopt(서버 정책을 따른다).
+std::optional<int> idleLockMinutesOverride();
+
+// Caps Lock 이 켜졌는가. 이 플랫폼에서 물어볼 수 없으면 nullopt(그때는 입력한 글자로 짐작한다).
+std::optional<bool> capsLockState();
+
+}  // namespace nvr::client::screens::login
