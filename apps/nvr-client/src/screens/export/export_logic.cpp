@@ -223,6 +223,22 @@ QString processingLabel(const ExportRequest& r) {
   return QStringLiteral("✓ 리먹스 · 재인코딩 없음");
 }
 
+QString processingHead(const ExportRequest& r) {
+  if (r.format == Format::NvbPlayer) return QStringLiteral("원본 묶음");
+  return needsReencode(r) ? QStringLiteral("▲ 재인코딩 필요") : QStringLiteral("✓ 리먹스 · 재인코딩 없음");
+}
+
+QString processingSub(const ExportRequest& r) {
+  if (r.format == Format::NvbPlayer) return QStringLiteral("가림 · 워터마크 없음");
+  if (needsReencode(r)) return QStringLiteral("시간 약 %1분 · 화질 약간 저하").arg(estimatedMinutes(r));
+  return QStringLiteral("원본 화질 · 약 %1분").arg(estimatedMinutes(r));
+}
+
+QString processingSummary(const ExportRequest& r) {
+  if (r.format == Format::NvbPlayer) return QStringLiteral("원본 묶음");
+  return QStringLiteral("%1 · 약 %2분").arg(needsReencode(r) ? QStringLiteral("재인코딩") : QStringLiteral("리먹스")).arg(estimatedMinutes(r));
+}
+
 QString fileNamePreview(const QString& camera_name, qint64 from_us, qint64 to_us, Format f, const QTimeZone& zone) {
   const QDateTime a = QDateTime::fromMSecsSinceEpoch(from_us / 1000, zone), b = QDateTime::fromMSecsSinceEpoch(to_us / 1000, zone);
   if (f == Format::NvbPlayer) return QStringLiteral("NVRExport_%1_xxxxxxxx.zip").arg(a.toString(QStringLiteral("yyyyMMdd")));
@@ -269,6 +285,11 @@ ExportJob jobFromJson(const json& j) {
   job.reason = str(j, "reason");
   job.due_us = i64(j, "due_us");
   if (!job.due_us && j.contains("subject") && j["subject"].is_object()) job.due_us = i64(j["subject"], "due_us");
+  job.purpose = str(j, "purpose");
+  job.watermark = str(j, "watermark");
+  job.mask = j.contains("mask") && j["mask"].is_boolean() && j["mask"].get<bool>();
+  job.approved_by = str(j, "approved_by");
+  job.title = str(j, "title");
   return job;
 }
 
@@ -336,6 +357,58 @@ QString dueLabel(qint64 due_us, qint64 now_us) {
   const qint64 days = diff >= 0 ? (diff + day - 1) / day : -((-diff) / day);
   if (days == 0) return QStringLiteral("D-day");
   return days > 0 ? QStringLiteral("D-%1").arg(days) : QStringLiteral("D+%1").arg(-days);
+}
+
+bool isSubject(const ExportJob& j) {
+  return j.kind == QLatin1String("subject_request") || j.purpose == QLatin1String("subject_request");
+}
+
+QString purposeLabel(const ExportJob& j) {
+  if (isSubject(j)) return QStringLiteral("열람 요구");
+  if (j.purpose == QLatin1String("investigation")) return QStringLiteral("수사기관 제공");
+  return QStringLiteral("일반 반출");
+}
+
+QString camerasSummary(const QStringList& names) {
+  if (names.isEmpty()) return QStringLiteral("카메라 —");
+  if (names.size() == 1) return names.first();
+  return QStringLiteral("%1 외 %2").arg(names.first()).arg(names.size() - 1);
+}
+
+QString shortRange(qint64 from_us, qint64 to_us, const QTimeZone& zone) {
+  if (from_us <= 0 || to_us <= 0) return QStringLiteral("—");
+  const QDateTime a = QDateTime::fromMSecsSinceEpoch(from_us / 1000, zone), b = QDateTime::fromMSecsSinceEpoch(to_us / 1000, zone);
+  return a.toString(QStringLiteral("MM-dd HH:mm")) + QStringLiteral(" – ") +
+         b.toString(a.date() == b.date() ? QStringLiteral("HH:mm") : QStringLiteral("MM-dd HH:mm"));
+}
+
+QString jobFormatLabel(const ExportJob& j) {
+  if (j.format == QLatin1String("nvb_player")) return QStringLiteral("원본 + 재생기");
+  QStringList parts{QStringLiteral("MP4")};
+  if (j.mask) parts << QStringLiteral("가림");
+  if (j.watermark == QLatin1String("burn_in")) parts << QStringLiteral("워터마크");
+  parts << (j.mask || j.watermark == QLatin1String("burn_in") ? QStringLiteral("재인코딩") : QStringLiteral("리먹스"));
+  return parts.join(QStringLiteral(" · "));
+}
+
+QString requestStateLabel(const ExportJob& j, const QString& approved_here) {
+  if (j.ledger_state == QLatin1String("closed")) return QStringLiteral("■ 종결");
+  if (j.state == QLatin1String("awaiting_approval")) return QStringLiteral("◔ 결재 대기");
+  if (j.state == QLatin1String("rejected")) return QStringLiteral("✕ 반려");
+  const QString by = j.approved_by.isEmpty() ? approved_here : j.approved_by;
+  const bool alive = j.state == QLatin1String("queued") || j.state == QLatin1String("preparing") || j.state == QLatin1String("ready") ||
+                     j.state == QLatin1String("partial");
+  if (alive && !by.isEmpty()) return QStringLiteral("✓ 승인 · %1").arg(by);
+  return stateLabel(j.state, j.progress);
+}
+
+QString jobTitle(const ExportJob& j, const QString& first_camera_name, const QTimeZone& zone) {
+  if (!j.title.isEmpty()) return j.title;
+  const QString when = j.from_us > 0 ? QDateTime::fromMSecsSinceEpoch(j.from_us / 1000, zone).toString(QStringLiteral("MM-dd HH:mm")) : QString();
+  QString fmt = j.format == QLatin1String("nvb_player") ? QStringLiteral("원본") : j.mask ? QStringLiteral("가림 MP4") : QStringLiteral("MP4");
+  QString cam = first_camera_name.isEmpty() ? QStringLiteral("카메라") : first_camera_name;
+  if (j.cameras.size() > 1) cam += QStringLiteral(" 외 %1").arg(j.cameras.size() - 1);
+  return QStringLiteral("%1 %2 · %3").arg(cam, when, fmt).simplified();
 }
 
 QString sizeLabel(qint64 bytes) {

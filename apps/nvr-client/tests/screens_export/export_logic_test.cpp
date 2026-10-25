@@ -244,3 +244,44 @@ TEST(ExportLogic, CamerasReadExportBit) {
   EXPECT_TRUE(cams[2].can_export);  // 권한 값이 없으면 서버가 거른 목록으로 본다
   EXPECT_EQ(cams[2].name, QStringLiteral("c3"));
 }
+
+TEST(ExportLogic, RequestCardLabels) {
+  json j = {{"id", "SR-12"}, {"kind", "subject_request"}, {"state", "awaiting_approval"}, {"format", "mp4"}, {"mask", true},
+            {"watermark", "subtitle"}, {"cameras", json::array({"a", "b"})}, {"from_us", kT0}, {"to_us", kT0 + 5 * kMin},
+            {"purpose", "subject_request"}};
+  ExportJob e = jobFromJson(j);
+  EXPECT_TRUE(isSubject(e));
+  EXPECT_EQ(purposeLabel(e), QStringLiteral("열람 요구"));
+  EXPECT_EQ(jobFormatLabel(e), QStringLiteral("MP4 · 가림 · 재인코딩"));
+  EXPECT_EQ(requestStateLabel(e), QStringLiteral("◔ 결재 대기"));
+  EXPECT_EQ(shortRange(e.from_us, e.to_us, kSeoul), QStringLiteral("10-23 14:03 – 14:08"));
+  EXPECT_EQ(camerasSummary({QStringLiteral("정문 PTZ-01"), QStringLiteral("BulletCam1")}), QStringLiteral("정문 PTZ-01 외 1"));
+  EXPECT_EQ(jobTitle(e, QStringLiteral("로비"), kSeoul), QStringLiteral("로비 외 1 10-23 14:03 · 가림 MP4"));
+  e.state = QStringLiteral("queued");
+  EXPECT_EQ(requestStateLabel(e, QStringLiteral("이보안")), QStringLiteral("✓ 승인 · 이보안"));
+  e.approved_by = QStringLiteral("김결재");
+  EXPECT_EQ(requestStateLabel(e), QStringLiteral("✓ 승인 · 김결재"));
+  e.ledger_state = QStringLiteral("closed");
+  EXPECT_EQ(requestStateLabel(e), QStringLiteral("■ 종결"));
+  e.ledger_state.clear();
+  e.state = QStringLiteral("rejected");
+  EXPECT_EQ(requestStateLabel(e), QStringLiteral("✕ 반려"));
+  ExportJob g = jobFromJson({{"purpose", "investigation"}, {"format", "nvb_player"}});
+  EXPECT_EQ(purposeLabel(g), QStringLiteral("수사기관 제공"));
+  EXPECT_EQ(jobFormatLabel(g), QStringLiteral("원본 + 재생기"));
+  EXPECT_EQ(purposeLabel(jobFromJson(json::object())), QStringLiteral("일반 반출"));
+}
+
+TEST(ExportLogic, ProcessingHeadSubSummary) {
+  ExportRequest r = sample();
+  EXPECT_EQ(processingHead(r), QStringLiteral("✓ 리먹스 · 재인코딩 없음"));
+  EXPECT_TRUE(processingSub(r).startsWith(QStringLiteral("원본 화질")));
+  EXPECT_TRUE(processingSummary(r).startsWith(QStringLiteral("리먹스")));
+  r.mask = true;
+  EXPECT_EQ(processingHead(r), QStringLiteral("▲ 재인코딩 필요"));
+  EXPECT_TRUE(processingSub(r).endsWith(QStringLiteral("화질 약간 저하")));
+  EXPECT_TRUE(processingSummary(r).startsWith(QStringLiteral("재인코딩")));
+  r.format = Format::NvbPlayer;
+  EXPECT_EQ(processingHead(r), QStringLiteral("원본 묶음"));
+  EXPECT_EQ(processingSummary(r), QStringLiteral("원본 묶음"));
+}

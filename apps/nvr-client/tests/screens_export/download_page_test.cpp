@@ -22,6 +22,7 @@
 #include "screens/export/download_page.h"
 #include "screens/export/export_queue.h"
 #include "screens/export/export_widgets.h"
+#include <QSignalSpy>
 #include "support/qt_test_util.h"
 #include "ui/kit/screen_state.h"
 #include "ui/theme.h"
@@ -106,18 +107,22 @@ TEST_F(DownloadPageTest, CameraTreeGroupsByRegionAndDisablesNoExport) {
   openReady(page.get(), {QStringLiteral("cam1")});
   QTreeWidget* tree = page->tree();
   ASSERT_EQ(tree->topLevelItemCount(), 2);
-  EXPECT_EQ(tree->topLevelItem(0)->text(0), QStringLiteral("본관동"));
+  EXPECT_TRUE(tree->topLevelItem(0)->text(0).startsWith(QStringLiteral("본관동")));
   // 본관동은 1대만 골랐다 → "일부"
   EXPECT_EQ(tree->topLevelItem(0)->checkState(0), Qt::PartiallyChecked);
   QTreeWidgetItem* denied = item(page.get(), QStringLiteral("cam2"));
   ASSERT_NE(denied, nullptr);
   EXPECT_FALSE(denied->flags() & Qt::ItemIsEnabled);
-  EXPECT_TRUE(denied->text(0).contains(QStringLiteral("⊘ 권한 없음")));
+  EXPECT_TRUE(denied->text(0).contains(QStringLiteral("권한 없음")));
+  EXPECT_FALSE(denied->icon(0).isNull());  // 기호 대신 lock 아이콘
+  EXPECT_TRUE(tree->topLevelItem(0)->text(0).contains(QStringLiteral("일부")));
   EXPECT_EQ(denied->toolTip(0), QStringLiteral("권한: EXPORT 필요"));
-  EXPECT_EQ(child<QLabel>(page.get(), QStringLiteral("S23-01-count"))->text(), QStringLiteral("3대 중 2대 가능"));
+  EXPECT_EQ(child<QLabel>(page.get(), QStringLiteral("S23-01-count"))->text(), QStringLiteral("1대"));
   // 지역을 체크하면 권한 있는 카메라만 들어간다
   tree->topLevelItem(1)->setCheckState(0, Qt::Checked);
   EXPECT_EQ(page->picked(), (QStringList{QStringLiteral("cam1"), QStringLiteral("cam6")}));
+  EXPECT_EQ(child<QLabel>(page.get(), QStringLiteral("S23-01-count"))->text(), QStringLiteral("2대"));
+  EXPECT_FALSE(tree->topLevelItem(1)->text(0).contains(QStringLiteral("일부")));
   // 검색
   child<QLineEdit>(page.get(), QStringLiteral("S23-01-search"))->setText(QStringLiteral("주차"));
   EXPECT_TRUE(tree->topLevelItem(0)->isHidden());
@@ -169,12 +174,20 @@ TEST_F(DownloadPageTest, QuickRangesSpanLimitAndOptions) {
   stream->setCurrentIndex(0);
 
   // 옵션 — 워터마크 · 가림 = 재인코딩, 원본이면 끔
-  auto* path = child<QLabel>(page.get(), QStringLiteral("S23-06-path"));
-  EXPECT_EQ(path->text(), QStringLiteral("✓ 리먹스 · 재인코딩 없음"));
-  child<QCheckBox>(page.get(), QStringLiteral("S23-06-wm"))->setChecked(true);
-  EXPECT_TRUE(path->text().startsWith(QStringLiteral("▲ 재인코딩 필요")));
-  child<QToolButton>(page.get(), QStringLiteral("S23-04-nvb"))->click();
-  EXPECT_FALSE(child<QCheckBox>(page.get(), QStringLiteral("S23-06-wm"))->isEnabled());
+  auto* path = child<NoticeBox>(page.get(), QStringLiteral("S23-06-path"));
+  EXPECT_EQ(path->head(), QStringLiteral("✓ 리먹스 · 재인코딩 없음"));
+  child<QToolButton>(page.get(), QStringLiteral("S23-06-wm"))->click();  // o.toggle
+  EXPECT_EQ(path->head(), QStringLiteral("▲ 재인코딩 필요"));
+  EXPECT_EQ(path->tone(), QStringLiteral("warn"));
+  child<QToolButton>(page.get(), QStringLiteral("S23-06-wm"))->click();
+  child<QToolButton>(page.get(), QStringLiteral("S23-06-mask"))->click();
+  EXPECT_EQ(path->head(), QStringLiteral("▲ 재인코딩 필요"));
+  EXPECT_TRUE(page->draft().mask);
+  child<QToolButton>(page.get(), QStringLiteral("S23-04-nvb"))->click();  // f.pick 원본 — 워터마크 · 가림은 비활성 + 툴팁
+  EXPECT_FALSE(child<QToolButton>(page.get(), QStringLiteral("S23-06-wm"))->isEnabled());
+  EXPECT_EQ(child<QToolButton>(page.get(), QStringLiteral("S23-06-wm"))->toolTip(), QStringLiteral("원본 형식에는 넣을 수 없습니다"));
+  EXPECT_EQ(path->head(), QStringLiteral("원본 묶음"));
+  EXPECT_TRUE(child<QLineEdit>(page.get(), QStringLiteral("S23-04-password"))->isVisibleTo(page.get()));
   EXPECT_TRUE(page->problem().contains(QStringLiteral("비밀번호")));
   child<QLineEdit>(page.get(), QStringLiteral("S23-04-password"))->setText(QStringLiteral("Evidence-2026"));
   const json body = requestBody(page->draft());
@@ -203,8 +216,8 @@ TEST_F(DownloadPageTest, QueueDownloadsPausesFailsAndRetries) {
   // 일시정지 → 서버가 준비해도 받지 않음 → 재개
   auto* pause = child<QPushButton>(page.get(), QStringLiteral("S23-08-job-0-pause"));
   pause->click();
-  EXPECT_EQ(pause->text(), QStringLiteral("재개"));
-  EXPECT_EQ(child<QLabel>(page.get(), QStringLiteral("S23-08-job-0-state"))->text(), QStringLiteral("‖ 일시정지"));
+  EXPECT_EQ(pause->text(), QStringLiteral("계속"));
+  EXPECT_EQ(child<StatusLabel>(page.get(), QStringLiteral("S23-08-job-0-state"))->text(), QStringLiteral("‖ 일시정지"));
   fx_.setState(QStringLiteral("ex1"), "preparing", 0.5);
   ASSERT_TRUE(waitUntil([&] { return queue_.tasks().first()->job().progress == 0.5; }, kWait));
   auto* bar = child<DualProgress>(page.get(), QStringLiteral("S23-08-job-0-bar"));
@@ -212,7 +225,7 @@ TEST_F(DownloadPageTest, QueueDownloadsPausesFailsAndRetries) {
   EXPECT_DOUBLE_EQ(bar->received(), 0.0);
   pause->click();
   fx_.makeReady(QStringLiteral("ex1"));
-  auto* state = child<QLabel>(page.get(), QStringLiteral("S23-08-job-0-state"));
+  auto* state = child<StatusLabel>(page.get(), QStringLiteral("S23-08-job-0-state"));
   ASSERT_TRUE(waitUntil([&] { return state->text() == QStringLiteral("✓ 검증 완료(SHA-256)"); }, kWait)) << state->text().toStdString();
   EXPECT_DOUBLE_EQ(bar->received(), 1.0);
   EXPECT_TRUE(QFile::exists(QDir(dir_.path()).filePath(QStringLiteral("cam1_20261023_140000-140500_0.mp4"))));
@@ -226,7 +239,7 @@ TEST_F(DownloadPageTest, QueueDownloadsPausesFailsAndRetries) {
   fx_.makeReady(QStringLiteral("ex2"));
   // 새 작업이 맨 위(job-0)
   ASSERT_TRUE(waitUntil([&] {
-    auto* st = page->findChild<QLabel*>(QStringLiteral("S23-08-job-0-state"));
+    auto* st = page->findChild<StatusLabel*>(QStringLiteral("S23-08-job-0-state"));
     return st && st->text() == QStringLiteral("✕ 실패");
   }, kWait));
   EXPECT_TRUE(child<QLabel>(page.get(), QStringLiteral("S23-08-job-0-detail"))->text().startsWith(QStringLiteral("무결성 불일치")));
@@ -250,14 +263,105 @@ TEST_F(DownloadPageTest, NodeSwitchShowsBannerAndWaitsForConfirm) {
   queue_.nodeSwitched(QStringLiteral("NODE-B"));
   auto* banner = child<QWidget>(page.get(), QStringLiteral("S23-banner"));
   EXPECT_TRUE(banner->isVisibleTo(page.get()));
-  EXPECT_TRUE(child<QLabel>(page.get(), QStringLiteral("S23-banner-text"))->text().startsWith(QStringLiteral("⇄ NODE-B 로 전환됨")));
-  EXPECT_EQ(child<QLabel>(page.get(), QStringLiteral("S23-08-job-0-state"))->text(), QStringLiteral("⇄ 노드 전환"));
+  EXPECT_EQ(child<StatusLabel>(page.get(), QStringLiteral("S23-banner-text"))->text(), QStringLiteral("⇄ NODE-B 로 전환됨"));
+  EXPECT_TRUE(child<QLabel>(page.get(), QStringLiteral("S23-banner-time"))->text().endsWith(QStringLiteral("자동 재로그인 완료")));
+  EXPECT_EQ(child<StatusLabel>(page.get(), QStringLiteral("S23-08-job-0-state"))->text(), QStringLiteral("⇄ 노드 전환"));
   auto* confirm = child<QPushButton>(page.get(), QStringLiteral("S23-08-job-0-confirm"));
   EXPECT_TRUE(confirm->isVisibleTo(page.get()));
+  // 새 노드에 남은 구간이 다 있으면 그냥 이어받기
+  ASSERT_TRUE(waitUntil([&] { return !queue_.tasks().first()->recalcBusy(); }, kWait));
+  EXPECT_EQ(confirm->text(), QStringLiteral("확인 · 이어받기"));
   confirm->click();
   ASSERT_TRUE(waitUntil([&] { return queue_.tasks().first()->phase() == Phase::Done; }, kWait));
+  // hideBanner
   child<QPushButton>(page.get(), QStringLiteral("S23-banner-close"))->click();
   EXPECT_FALSE(banner->isVisibleTo(page.get()));
+}
+
+TEST_F(DownloadPageTest, NodeSwitchRecalcShowsRangesPerNode) {
+  // 노드 전환 뒤 남은 구간 중 일부가 다른 노드에만 있다(estimate other_node)
+  fx_.http.route("POST", "/api/v1/exports/estimate", [](const FakeExports::Request& req) {
+    const json b = req.json();
+    const qint64 from = b.value("from_us", qint64(0)), to = b.value("to_us", qint64(0));
+    const qint64 mid = from + (to - from) * 2 / 3;
+    json out = json::array();
+    for (const json& c : b.value("cameras", json::array()))
+      out.push_back({{"camera", c}, {"recorded_us", to - from}, {"bytes", 1024}, {"files", 1}, {"gaps", json::array()},
+                     {"forbidden", json::array()}, {"other_node", json::array({json::array({mid, to})})}});
+    return FakeExports::Response::json(200, {{"cameras", out}});
+  });
+  auto page = make();
+  openReady(page.get(), {QStringLiteral("cam1")});
+  child<QLineEdit>(page.get(), QStringLiteral("S23-07-reason"))->setText(QStringLiteral("민원 확인"));
+  fx_.file_delay_ms = 10000;
+  page->start();
+  ASSERT_TRUE(waitUntil([&] { return fx_.jobs.contains(QStringLiteral("ex1")); }, kWait));
+  fx_.makeReady(QStringLiteral("ex1"));
+  ASSERT_TRUE(waitUntil([&] { return queue_.tasks().first()->phase() == Phase::Downloading; }, kWait));
+  queue_.nodeSwitched(QStringLiteral("NODE-B"));
+  ExportTask* t = queue_.tasks().first();
+  ASSERT_TRUE(waitUntil([&] { return !t->recalcBusy() && t->recalc().size() == 2; }, kWait));
+  EXPECT_TRUE(t->recalc()[0].on_node);
+  EXPECT_FALSE(t->recalc()[1].on_node);
+  auto* confirm = child<QPushButton>(page.get(), QStringLiteral("S23-08-job-0-confirm"));
+  ASSERT_TRUE(waitUntil([&] { return confirm->text() == QStringLiteral("NODE-B 에 있는 구간만 요청"); }, kWait)) << confirm->text().toStdString();
+  EXPECT_TRUE(child<QWidget>(page.get(), QStringLiteral("S23-08-job-0-recalc"))->isVisibleTo(page.get()));
+  EXPECT_EQ(confirm->property("kind").toString(), QStringLiteral("primary"));
+}
+
+TEST_F(DownloadPageTest, CancelAndRemoveAskFirst) {
+  auto page = make();
+  openReady(page.get(), {QStringLiteral("cam1")});
+  child<QLineEdit>(page.get(), QStringLiteral("S23-07-reason"))->setText(QStringLiteral("민원 확인"));
+  page->start();
+  ASSERT_TRUE(waitUntil([&] { return fx_.jobs.contains(QStringLiteral("ex1")); }, kWait));
+  ASSERT_TRUE(waitUntil([&] { return page->findChild<QPushButton*>(QStringLiteral("S23-08-job-0-cancel")) != nullptr; }, kWait));
+  // askCancel → 확인 줄, clearAsk(그만두기) → 그대로
+  child<QPushButton>(page.get(), QStringLiteral("S23-08-job-0-cancel"))->click();
+  auto* ask = child<QWidget>(page.get(), QStringLiteral("S23-08-job-0-ask"));
+  EXPECT_TRUE(ask->isVisibleTo(page.get()));
+  EXPECT_EQ(child<StatusLabel>(page.get(), QStringLiteral("S23-08-job-0-ask-text"))->text(),
+            QStringLiteral("▲ 작업을 취소할까요? 받은 파일은 남습니다."));
+  EXPECT_EQ(child<QPushButton>(page.get(), QStringLiteral("S23-08-job-0-ask-ok"))->text(), QStringLiteral("작업 취소"));
+  child<QPushButton>(page.get(), QStringLiteral("S23-08-job-0-ask-no"))->click();
+  EXPECT_FALSE(ask->isVisibleTo(page.get()));
+  EXPECT_FALSE(queue_.tasks().first()->finished());
+  // 다시 열고 확인 → 서버 작업 DELETE
+  child<QPushButton>(page.get(), QStringLiteral("S23-08-job-0-cancel"))->click();
+  child<QPushButton>(page.get(), QStringLiteral("S23-08-job-0-ask-ok"))->click();
+  EXPECT_EQ(queue_.tasks().first()->phase(), Phase::Cancelled);
+  ASSERT_TRUE(waitUntil([&] { return fx_.jobs[QStringLiteral("ex1")]["state"] == "cancelled"; }, kWait));
+  // 취소된 작업 지우기 — 확인 뒤 대기열에서 빠진다
+  auto* remove = child<QPushButton>(page.get(), QStringLiteral("S23-08-job-0-remove"));
+  ASSERT_TRUE(remove->isVisibleTo(page.get()));
+  remove->click();
+  EXPECT_EQ(child<QPushButton>(page.get(), QStringLiteral("S23-08-job-0-ask-ok"))->text(), QStringLiteral("지우기"));
+  child<QPushButton>(page.get(), QStringLiteral("S23-08-job-0-ask-ok"))->click();
+  ASSERT_TRUE(waitUntil([&] { return queue_.tasks().isEmpty(); }, kWait));
+  EXPECT_EQ(child<QLabel>(page.get(), QStringLiteral("S23-08-count"))->text(), QStringLiteral("0"));
+  EXPECT_TRUE(child<QLabel>(page.get(), QStringLiteral("S23-08-empty"))->isVisibleTo(page.get()));
+}
+
+TEST_F(DownloadPageTest, ConnectionDropWaitsThenResumeNow) {
+  queue_.setResumeDelayMs(600000);  // 자동 이어받기를 기다리지 않고 [지금 이어받기]로
+  auto page = make();
+  openReady(page.get(), {QStringLiteral("cam1")});
+  child<QLineEdit>(page.get(), QStringLiteral("S23-07-reason"))->setText(QStringLiteral("민원 확인"));
+  fx_.file_delay_ms = 10000;  // 파일 응답 중에 서버를 끊는다
+  page->start();
+  ASSERT_TRUE(waitUntil([&] { return fx_.jobs.contains(QStringLiteral("ex1")); }, kWait));
+  fx_.makeReady(QStringLiteral("ex1"));
+  ExportTask* t = queue_.tasks().first();
+  ASSERT_TRUE(waitUntil([&] { return t->phase() == Phase::Downloading; }, kWait));
+  fx_.http.close();
+  ASSERT_TRUE(waitUntil([&] { return t->phase() == Phase::Interrupted; }, kWait)) << t->error().toStdString();
+  EXPECT_EQ(child<StatusLabel>(page.get(), QStringLiteral("S23-08-job-0-state"))->text(), QStringLiteral("↻ 이어받기"));
+  EXPECT_TRUE(child<QLabel>(page.get(), QStringLiteral("S23-08-job-0-detail"))->text().startsWith(QStringLiteral("연결 끊김")));
+  auto* now = child<QPushButton>(page.get(), QStringLiteral("S23-08-job-0-resume"));
+  ASSERT_TRUE(now->isVisibleTo(page.get()));
+  ASSERT_TRUE(fx_.http.restart());
+  now->click();
+  ASSERT_TRUE(waitUntil([&] { return t->phase() == Phase::Done; }, kWait)) << t->error().toStdString();
 }
 
 TEST_F(DownloadPageTest, CameraLoadFailureOffersRetry) {

@@ -40,7 +40,7 @@ void installExport(const ScreenContext& ctx) {
   auto intent = [host](const QString& id, const QVariantMap& args) { host->invoke(id, args); };
 
   const QString export_id = QStringLiteral("export"), download_id = QStringLiteral("download");
-  window->addToolWindow(export_id, QStringLiteral("내보내기 · 반출 요청"), [ctx, queue, can, me, notice] {
+  window->addToolWindow(export_id, QStringLiteral("내보내기 · 반출 요청"), [ctx, queue, can, me, notice, intent] {
     ExportPage::Deps d;
     d.rest = ctx.rest;
     d.queue = queue;
@@ -48,6 +48,8 @@ void installExport(const ScreenContext& ctx) {
     d.me = me;
     auto* p = new ExportPage(std::move(d));
     QObject::connect(p, &ExportPage::notice, p, notice);
+    // [증거 보존 보기](S5-08) → S21
+    QObject::connect(p, &ExportPage::intentRequested, p, intent);
     return p;
   });
   window->addToolWindow(download_id, QStringLiteral("녹화 다운로드"), [ctx, queue, notice, intent] {
@@ -61,7 +63,7 @@ void installExport(const ScreenContext& ctx) {
   });
   auto openExport = [window, export_id]() -> ExportPage* {
     QWidget* w = window->openToolWindow(export_id);
-    if (w) w->resize(w->size().expandedTo(QSize(1180, 780)));
+    if (w) w->resize(w->size().expandedTo(QSize(1000, 640)));  // 캔버스 대화 상자 너비 1000
     return w ? w->findChild<ExportPage*>() : nullptr;
   };
   auto openDownload = [window, download_id]() -> DownloadPage* {

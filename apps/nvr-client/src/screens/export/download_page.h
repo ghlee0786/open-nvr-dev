@@ -1,9 +1,10 @@
 #pragma once
-// 녹화 다운로드(S23 · PRD R16) — 별도 창. 왼쪽 카메라 트리(S23-01, 지역별 · 검색 · "일부" · 권한 없는 카메라는 ⊘ 비활성),
-// 가운데 날짜 · 시각(S23-02, 빠른 선택 · 자정 넘김 · 최대 7일) · 녹화 구간 미리보기(S23-03) · 형식 · 화질(S23-04)
-// · 파일 나누기(S23-05) · 옵션(S23-06, 워터마크 · 가림 = 재인코딩 전환) · 사유 · 저장 위치 · 예상 · 결재(S23-07),
-// 오른쪽 다운로드 대기열(S23-08 — 2겹 막대 · 속도 · 남은 시간 · 일시정지/재개 · 취소 · 실패 다시 시도 · 노드 전환 확인).
-// 대기열은 S5 와 함께 쓰는 ExportQueue 다(같은 서버 작업 exports, origin = download).
+// 녹화 다운로드(S23 · PRD R16) — 별도 창. 위 노드 전환 배너(⇄ NODE-B 로 전환됨 · [닫기]) · 도구줄(제목 · ? · [반출 요청]),
+// 왼쪽 카메라 트리(S23-01, 지역별 · 검색 · "일부" · 권한 없는 카메라는 권한 없음 비활성 + 툴팁), 가운데 날짜 · 시각
+// (S23-02, 빠른 선택 · 자정 넘김 · 최대 7일) · 녹화 구간 카드(S23-03 눈금 · 레인 · ▲ 경고) · 형식 카드(S23-04) · 파일 나누기 ·
+// 옵션 카드(S23-05 · S23-06, 워터마크 · 가림 = 재인코딩 안내) · 사유 · 저장 위치 · 예상 · 결재 · [다운로드 시작](S23-07),
+// 오른쪽 다운로드 대기열(S23-08 — 작업 카드: 2겹 막대 · 일시정지/계속 · 취소 확인 줄 · 지금 이어받기 · 노드 전환 다시 계산 ·
+// 실패 다시 시도 · 지우기 · 폴더 열기 · 반출 기록). 대기열은 S5 와 함께 쓰는 ExportQueue 다(같은 서버 작업, origin = download).
 #include <functional>
 
 #include <QList>
@@ -17,6 +18,7 @@
 class QCheckBox;
 class QComboBox;
 class QDateTimeEdit;
+class QHBoxLayout;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -29,15 +31,17 @@ namespace nvr::client::net {
 class RestClient;
 }
 namespace nvr::client::ui::kit {
-class FormRow;
 class ScreenState;
 }  // namespace nvr::client::ui::kit
 
 namespace nvr::client::screens::exporting {
 
+class CheckChip;
 class EstimateView;
 class ExportQueue;
 class ExportTask;
+class NoticeBox;
+class StatusLabel;
 
 class DownloadPage : public QWidget {
   Q_OBJECT
@@ -82,6 +86,7 @@ class DownloadPage : public QWidget {
   void loadCameras();
   void rebuildTree();
   void filterTree();
+  void markPartial();
   void refresh();
   void rebuildQueue();
   void refreshBanner();
@@ -97,7 +102,8 @@ class DownloadPage : public QWidget {
 
   ui::kit::ScreenState* state_ = nullptr;
   QWidget* banner_ = nullptr;
-  QLabel* banner_text_ = nullptr;
+  StatusLabel* banner_text_ = nullptr;
+  QLabel* banner_time_ = nullptr;
 
   ui::kit::ScreenState* cam_state_ = nullptr;
   QLabel* cam_count_ = nullptr;
@@ -111,21 +117,21 @@ class DownloadPage : public QWidget {
   EstimateView* estimate_ = nullptr;
   QToolButton* fmt_mp4_ = nullptr;
   QToolButton* fmt_nvb_ = nullptr;
-  ui::kit::FormRow* password_row_ = nullptr;
+  QWidget* password_box_ = nullptr;
   QLineEdit* password_ = nullptr;
   QComboBox* stream_ = nullptr;
   QComboBox* unit_ = nullptr;
   QComboBox* max_ = nullptr;
   QCheckBox* gap_ = nullptr;
   QLabel* name_preview_ = nullptr;
-  QCheckBox* subs_ = nullptr;
-  QCheckBox* wm_ = nullptr;
-  QCheckBox* mask_ = nullptr;
-  QLabel* processing_ = nullptr;
+  CheckChip* subs_ = nullptr;
+  CheckChip* wm_ = nullptr;
+  CheckChip* mask_ = nullptr;
+  NoticeBox* processing_ = nullptr;
   QLineEdit* reason_ = nullptr;
   QLineEdit* folder_ = nullptr;
   QLabel* estimate_label_ = nullptr;
-  QLabel* approval_ = nullptr;
+  StatusLabel* approval_ = nullptr;
   QLabel* problem_ = nullptr;
   QPushButton* start_ = nullptr;
 

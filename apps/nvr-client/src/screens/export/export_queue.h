@@ -35,6 +35,7 @@ class ExportTask : public QObject {
     Downloading,
     Paused,
     NodeSwitch,  // 노드가 바뀜 — 확인하면 남은 것을 이어받는다(받은 파일 유지)
+    Interrupted,  // 받다가 연결이 끊김 — kResumeDelayMs 뒤(또는 [지금 이어받기]) Range 로 이어받는다
     Done,        // 받을 것을 모두 받고 검증함(또는 저장 위치 없이 서버 준비 끝)
     Failed,
     Cancelled,
@@ -53,6 +54,19 @@ class ExportTask : public QObject {
   void retry();
   void nodeSwitched(const QString& node);
   void confirmNodeSwitch();
+  // 끊긴 받기를 기다리지 않고 지금 이어받는다(S23-08 [지금 이어받기])
+  void resumeNow();
+  // 끊긴 뒤 자동으로 이어받기까지 기다리는 시간(시험은 짧게)
+  void setResumeDelayMs(int ms) { resume_delay_ms_ = ms; }
+  int resumeDelayMs() const { return resume_delay_ms_; }
+
+  // 노드 전환 뒤 남은 구간 다시 계산(S23-08 ⇄) — 새 노드에 있는 구간(on_node = true)과 다른 노드에만 있는 구간
+  struct Recalc {
+    Range range;
+    bool on_node = true;
+  };
+  const QList<Recalc>& recalc() const { return recalc_; }
+  bool recalcBusy() const { return recalc_busy_; }
 
   const ExportRequest& request() const { return request_; }
   const ExportJob& job() const { return job_; }
@@ -90,6 +104,9 @@ class ExportTask : public QObject {
   void dropReply();
   QString partPath(const ExportFile& f) const;
   QString finalPath(const ExportFile& f) const;
+  void interrupt();
+  void recalculate();
+  qint64 remainingFromUs() const;
 
   net::RestClient* rest_;
   QNetworkAccessManager* nam_;
@@ -102,6 +119,10 @@ class ExportTask : public QObject {
   bool resumed_ = false;  // 이어받는 중(Range) — 표시용
   QString error_, node_;
   QTimer* poll_timer_;
+  QTimer* resume_timer_;
+  int resume_delay_ms_ = 5000;
+  QList<Recalc> recalc_;
+  bool recalc_busy_ = false;
   QPointer<QNetworkReply> reply_;
   QFile out_;
   int current_ = -1;  // 받는 중인 파일 n
@@ -120,6 +141,7 @@ class ExportQueue : public QObject {
 
   // 시험은 짧게 준다(기본 1초)
   void setPollMs(int ms) { poll_ms_ = ms; }
+  void setResumeDelayMs(int ms) { resume_delay_ms_ = ms; }
   ExportTask* add(const ExportRequest& request, const QString& folder);
   void remove(ExportTask* task);
   const QList<ExportTask*>& tasks() const { return tasks_; }
@@ -139,6 +161,7 @@ class ExportQueue : public QObject {
   net::RestClient* rest_;
   QNetworkAccessManager* nam_;
   int poll_ms_ = 1000;
+  int resume_delay_ms_ = 5000;
   QList<ExportTask*> tasks_;
   QString switched_;
 };

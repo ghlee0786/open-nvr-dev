@@ -5,8 +5,10 @@
 
 #include <QButtonGroup>
 #include <QDateTime>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
@@ -15,12 +17,13 @@
 
 #include "common/json_util.h"
 #include "net/rest_client.h"
+#include "screens/export/export_widgets.h"
 #include "ui/kit/buttons.h"
-#include "ui/kit/danger_confirm.h"
 #include "ui/kit/feature_probe.h"
 #include "ui/kit/require_permission.h"
 #include "ui/kit/screen_state.h"
 #include "ui/kit/style.h"
+#include "ui/kit/toolbar.h"
 #include "ui/metrics.h"
 #include "ui/theme.h"
 
@@ -33,16 +36,12 @@ using ui::kit::Probe;
 namespace {
 
 const QString kApprovePerm = QStringLiteral("export.approve");
+const QString kRequestPerm = QStringLiteral("request.manage");
 
-QLabel* muted(const QString& text, QWidget* parent) {
-  auto* l = new QLabel(text, parent);
-  l->setProperty("muted", true);
-  return l;
-}
-
-QString kindText(const ExportJob& j) {
-  if (j.kind == QLatin1String("subject_request")) return QStringLiteral("◆ 열람 요구");
-  return j.origin == QLatin1String("download") ? QStringLiteral("녹화 다운로드") : QStringLiteral("반출");
+QPushButton* small(QPushButton* b, const QString& id) {
+  ui::kit::setButtonSmall(b);
+  b->setObjectName(id);
+  return b;
 }
 
 }  // namespace
@@ -50,11 +49,17 @@ QString kindText(const ExportJob& j) {
 RequestsPanel::RequestsPanel(Deps deps, QWidget* parent) : QWidget(parent), deps_(std::move(deps)) {
   setObjectName(QStringLiteral("S5-08"));
   auto* col = new QVBoxLayout(this);
-  col->setContentsMargins(m::kSpaceXl, m::kSpaceLg, m::kSpaceXl, m::kSpaceLg);
-  col->setSpacing(m::kSpaceMd);
+  col->setContentsMargins(m::kSpaceXl + m::kSpace2xs, m::kSpaceLg + m::kSpace2xs, m::kSpaceXl + m::kSpace2xs, m::kSpaceLg);
+  col->setSpacing(m::kSpaceMd + m::kSpace2xs);
 
-  auto* chips = new QHBoxLayout;
-  chips->setSpacing(m::kSpaceSm);
+  // 머리: 제목 · 거름 알약 · ?(제목 줄 오른쪽 끝 — 공용 규칙)
+  QHBoxLayout* head = headRow(
+      QStringLiteral("반출 · 열람 요청"), QStringLiteral("S5-08 반출 · 열람 요청"),
+      QStringLiteral("결재 권한(export.approve)이 있으면 대기 중인 요청을 승인하거나 반려합니다. 제공을 마치면 종결합니다."),
+      QStringLiteral("본인이 올린 요청은 결재할 수 없습니다(직무 분리). 반려에는 사유가 필요합니다. 종결하면 더는 파일을 받을 수 "
+                     "없고 대장이 닫힙니다. 모든 처리는 반출 대장에 남고, 감사자는 감사 화면(S20)에서 조회만 합니다. 열람 "
+                     "요구는 접수일로부터 10일 안에 처리해야 합니다."),
+      this);
   filters_ = new QButtonGroup(this);
   const std::pair<RequestFilter, QString> items[] = {{RequestFilter::All, QStringLiteral("전체")},
                                                      {RequestFilter::Waiting, QStringLiteral("결재 대기")},
@@ -66,23 +71,19 @@ RequestsPanel::RequestsPanel(Deps deps, QWidget* parent) : QWidget(parent), deps
     b->setObjectName(QStringLiteral("S5-08-filter-%1").arg(QLatin1String(ids[i])));
     b->setText(items[i].second);
     b->setCheckable(true);
-    b->setFixedHeight(m::kControlSmall);
+    b->setProperty("chip", true);
+    b->setFixedHeight(m::kBadge);
     filters_->addButton(b, static_cast<int>(items[i].first));
-    chips->addWidget(b);
+    headAddRight(head, b);
   }
   filters_->button(static_cast<int>(RequestFilter::All))->setChecked(true);
   connect(filters_, &QButtonGroup::idClicked, this, [this](int id) { setFilter(static_cast<RequestFilter>(id)); });
-  chips->addStretch();
-  QPushButton* refresh = ui::kit::ghostButton(QStringLiteral("새로 고침"), this);
-  refresh->setObjectName(QStringLiteral("S5-08-refresh"));
-  connect(refresh, &QPushButton::clicked, this, &RequestsPanel::reload);
-  chips->addWidget(refresh);
-  col->addLayout(chips);
+  col->addLayout(head);
 
   list_ = new QWidget;
   list_box_ = new QVBoxLayout(list_);
   list_box_->setContentsMargins(0, 0, 0, 0);
-  list_box_->setSpacing(m::kSpaceMd);
+  list_box_->setSpacing(m::kSpaceMd + m::kSpace2xs);
   list_box_->addStretch();
   auto* scroll = new QScrollArea;
   scroll->setWidgetResizable(true);
@@ -94,13 +95,7 @@ RequestsPanel::RequestsPanel(Deps deps, QWidget* parent) : QWidget(parent), deps
   // 빈 상태의 [전체 보기]
   connect(state_, &ui::kit::ScreenState::actionRequested, this, [this] { setFilter(RequestFilter::All); });
   col->addWidget(state_, 1);
-
-  ui::kit::setThemedStyle(this, QStringLiteral("QFrame[card=\"true\"] { background: {{pn}}; border: 1px solid {{ln}}; border-radius: %1px; }"
-                                               " QLabel[muted=\"true\"] { color: {{tx3}}; }"
-                                               " QLabel[tone=\"warn\"] { color: {{evt}}; }"
-                                               " QLabel[tone=\"ok\"] { color: {{okt}}; }"
-                                               " QLabel[tone=\"bad\"] { color: {{rect}}; }")
-                                    .arg(m::kRadiusLg));
+  ui::kit::setThemedStyle(this, exportStyle());
 }
 
 void RequestsPanel::reload() {
@@ -128,6 +123,7 @@ void RequestsPanel::reload() {
 
 void RequestsPanel::setFilter(RequestFilter f) {
   filter_ = f;
+  ask_.clear();
   if (QAbstractButton* b = filters_->button(static_cast<int>(f))) b->setChecked(true);
   rebuild();
 }
@@ -147,13 +143,32 @@ bool RequestsPanel::mine(const ExportJob& j) const {
   return deps_.me().contains(j.created_by);
 }
 
+QString RequestsPanel::myName() const {
+  const QStringList me = deps_.me ? deps_.me() : QStringList{};
+  return me.size() > 1 && !me[1].isEmpty() ? me[1] : me.value(0);
+}
+
 bool RequestsPanel::canApprove() const { return deps_.can && deps_.can(kApprovePerm); }
+
+bool RequestsPanel::closable(const ExportJob& j) const {
+  return j.ledger_state == QLatin1String("open") && (j.state == QLatin1String("ready") || j.state == QLatin1String("partial"));
+}
+
+bool RequestsPanel::canCloseJob(const ExportJob& j) const {
+  if (isSubject(j)) return deps_.can && deps_.can(kRequestPerm);
+  return mine(j) || canApprove();
+}
 
 void RequestsPanel::rebuild() {
   if (!loaded_) return;  // 서버 준비 중 · 권한 없음 · 첫 오류 상태를 거름 단추가 덮지 않게
+  // 누른 단추가 든 카드를 지우는 중일 수 있어 트리에서 떼고 나중에 지운다
   while (list_box_->count() > 1) {
     QLayoutItem* it = list_box_->takeAt(0);
-    delete it->widget();
+    if (QWidget* w = it->widget()) {
+      w->hide();
+      w->setParent(nullptr);
+      w->deleteLater();
+    }
     delete it;
   }
   int shown = 0;
@@ -171,147 +186,228 @@ void RequestsPanel::rebuild() {
 
 QWidget* RequestsPanel::card(const ExportJob& j) {
   const QString id = QStringLiteral("S5-08-card-%1").arg(j.id);
+  const bool waiting = j.state == QLatin1String("awaiting_approval");
+  const bool own = mine(j);
   auto* c = new QFrame;
   c->setObjectName(id);
-  c->setProperty("card", true);
+  c->setProperty("card", waiting ? QStringLiteral("hot") : QStringLiteral("true"));
   auto* col = new QVBoxLayout(c);
-  col->setContentsMargins(m::kSpaceLg, m::kSpaceMd, m::kSpaceLg, m::kSpaceMd);
-  col->setSpacing(m::kSpaceXs);
+  col->setContentsMargins(m::kSpaceLg, m::kSpaceMd + m::kSpace2xs, m::kSpaceLg, m::kSpaceMd + m::kSpace2xs);
+  col->setSpacing(m::kSpaceSm);
 
+  // 1줄: 종류 꼬리표 · 제목 · 번호 · (오른쪽) 상태
   auto* head = new QHBoxLayout;
-  auto* kind = new QLabel(kindText(j), c);
-  kind->setProperty("tone", j.kind == QLatin1String("subject_request") ? QStringLiteral("warn") : QString());
+  head->setSpacing(m::kSpaceMd);
+  auto* kind = new QLabel(purposeLabel(j), c);
+  kind->setObjectName(id + QStringLiteral("-kind"));
+  kind->setProperty("kindtag", isSubject(j) ? QStringLiteral("subject") : QStringLiteral("plain"));
   head->addWidget(kind);
   QStringList names;
   for (const QString& cam : j.cameras) names << (deps_.camera_name ? deps_.camera_name(cam) : cam);
-  auto* title = new QLabel(names.isEmpty() ? QStringLiteral("(카메라 정보 없음)") : names.join(QStringLiteral(", ")), c);
+  auto* title = new QLabel(jobTitle(j, names.value(0), deps_.zone), c);
+  title->setObjectName(id + QStringLiteral("-title"));
   title->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
-  head->addWidget(title, 1);
-  auto* num = muted(j.id, c);
-  num->setFont(ui::uiFont(m::kTextSm));
+  head->addWidget(title);
+  auto* num = mutedLabel(j.id, c);
+  num->setFont(ui::monoFont(m::kTextXs));
   head->addWidget(num);
-  auto* st = new QLabel(stateLabel(j.state, j.progress), c);
+  head->addStretch(1);
+  auto* st = new StatusLabel(c);
   st->setObjectName(id + QStringLiteral("-state"));
-  st->setProperty("tone", j.state == QLatin1String("awaiting_approval") ? QStringLiteral("warn")
-                          : j.state == QLatin1String("rejected") || j.state == QLatin1String("failed") ? QStringLiteral("bad")
-                          : j.state == QLatin1String("ready") ? QStringLiteral("ok")
-                                                              : QString());
+  st->setText(requestStateLabel(j, approved_here_.contains(j.id) ? myName() : QString()),
+              waiting ? QStringLiteral("warn") : j.ledger_state == QLatin1String("closed") ? QStringLiteral("muted") : QString());
   head->addWidget(st);
   col->addLayout(head);
 
-  QStringList meta{j.created_by.isEmpty() ? QStringLiteral("요청자 —") : j.created_by,
-                   QStringLiteral("카메라 %1대").arg(j.cameras.size()), rangeLabel(j.from_us, j.to_us, deps_.zone),
-                   j.format == QLatin1String("nvb_player") ? QStringLiteral("원본 + 재생기") : QStringLiteral("MP4")};
+  // 2줄: 요청자 · 카메라 · 구간 · 형식 · 기한(또는 접수)
+  auto* meta = new QHBoxLayout;
+  meta->setSpacing(m::kSpaceXl);
+  auto add = [&](const QString& text, bool mono = false, const char* tone = nullptr) {
+    auto* l = new QLabel(text, c);
+    l->setFont(mono ? ui::monoFont(m::kTextSm) : ui::uiFont(m::kTextSm, tone ? QFont::DemiBold : QFont::Normal));
+    l->setProperty(tone ? "tone" : "meta", tone ? QVariant(QString::fromLatin1(tone)) : QVariant(true));
+    meta->addWidget(l);
+    return l;
+  };
+  add(QStringLiteral("요청 %1%2").arg(j.created_by.isEmpty() ? QStringLiteral("—") : j.created_by, own ? QStringLiteral("(본인)") : QString()));
+  add(camerasSummary(names));
+  add(shortRange(j.from_us, j.to_us, deps_.zone), true);
+  add(jobFormatLabel(j));
   const QString due = dueLabel(j.due_us, now());
-  if (!due.isEmpty()) meta << QStringLiteral("기한 %1").arg(due);
-  if (j.ledger_state == QLatin1String("closed")) meta << QStringLiteral("✓ 종결");
-  col->addWidget(muted(meta.join(QStringLiteral(" · ")), c));
+  if (!due.isEmpty()) {
+    const QDateTime d = QDateTime::fromMSecsSinceEpoch(j.due_us / 1000, deps_.zone);
+    const bool soon = j.due_us - now() <= 2 * 86400LL * 1'000'000;
+    QLabel* l = add(QStringLiteral("기한 %1 · %2").arg(d.toString(QStringLiteral("MM-dd")), due), false, soon ? "warn" : nullptr);
+    l->setObjectName(id + QStringLiteral("-due"));
+    if (!soon) l->setProperty("muted", true);
+  } else if (j.created_us > 0) {
+    const QDateTime t = QDateTime::fromMSecsSinceEpoch(j.created_us / 1000, deps_.zone);
+    const bool today = t.date() == QDateTime::fromMSecsSinceEpoch(now() / 1000, deps_.zone).date();
+    add(QStringLiteral("접수 %1").arg(today ? QStringLiteral("오늘 ") + t.toString(QStringLiteral("HH:mm")) : t.toString(QStringLiteral("MM-dd HH:mm"))));
+  }
+  meta->addStretch(1);
+  col->addLayout(meta);
   if (!j.reason.isEmpty()) {
-    auto* reason = new QLabel(QStringLiteral("사유: %1").arg(j.reason), c);
+    auto* reason = mutedLabel(j.reason, c, m::kTextSm);
+    reason->setObjectName(id + QStringLiteral("-reason"));
     reason->setWordWrap(true);
     col->addWidget(reason);
   }
 
-  const bool waiting = j.state == QLatin1String("awaiting_approval");
-  const bool closable = j.ledger_state == QLatin1String("open") && (j.state == QLatin1String("ready") || j.state == QLatin1String("partial"));
-  if (waiting || closable) {
-    auto* acts = new QHBoxLayout;
-    acts->setSpacing(m::kSpaceSm);
-    const bool own = mine(j), can = canApprove();
-    auto gate = [&](QPushButton* b) {
-      if (!can) {
-        b->setEnabled(false);
-        b->setToolTip(ui::kit::permissionTooltip(kApprovePerm));
-      } else if (own) {
-        b->setEnabled(false);
-        b->setToolTip(QStringLiteral("본인 요청은 결재할 수 없습니다"));
-      }
-    };
-    const QString jid = j.id;
-    if (waiting) {
-      QPushButton* ok = ui::kit::primaryButton(QStringLiteral("승인"), c);
-      ok->setObjectName(id + QStringLiteral("-approve"));
-      connect(ok, &QPushButton::clicked, this, [this, jid] { askApprove(jid); });
-      QPushButton* no = ui::kit::secondaryButton(QStringLiteral("반려"), c);
-      no->setObjectName(id + QStringLiteral("-reject"));
+  const QString jid = j.id;
+  // 결재(승인 · 반려) — 본인 요청이 아니고 대기 중일 때
+  if (waiting && !own) {
+    if (ask_ == QStringLiteral("rj-") + jid) {
+      auto* row = new QFrame(c);
+      row->setProperty("ask", true);
+      auto* r = new QHBoxLayout(row);
+      r->setContentsMargins(0, m::kSpaceMd, 0, 0);
+      r->setSpacing(m::kSpaceSm);
+      auto* lb = new QLabel(QStringLiteral("반려 사유"), row);
+      lb->setFont(ui::uiFont(m::kTextSm));
+      lb->setProperty("meta", true);
+      auto* input = new QLineEdit(row);
+      input->setObjectName(id + QStringLiteral("-rj-input"));
+      input->setPlaceholderText(QStringLiteral("필수"));
+      input->setAccessibleName(QStringLiteral("반려 사유 필수"));
+      lb->setBuddy(input);
+      QPushButton* ok = small(ui::kit::dangerButton(QStringLiteral("반려 확정"), row), id + QStringLiteral("-rj-ok"));
+      QPushButton* no = small(ui::kit::ghostButton(QStringLiteral("그만두기"), row), id + QStringLiteral("-rj-no"));
+      ok->setEnabled(false);
+      connect(input, &QLineEdit::textChanged, ok, [ok](const QString& t) { ok->setEnabled(!t.trimmed().isEmpty()); });
+      connect(ok, &QPushButton::clicked, this, [this, jid, input] { reject(jid, input->text()); });
+      connect(no, &QPushButton::clicked, this, &RequestsPanel::clearAsk);
+      r->addWidget(lb);
+      r->addWidget(input, 1);
+      r->addSpacing(m::kSpaceXl - m::kSpaceSm);  // 위험 단추는 다른 단추와 16 이상
+      r->addWidget(ok);
+      r->addSpacing(m::kSpaceXl - m::kSpaceSm);
+      r->addWidget(no);
+      col->addWidget(row);
+      input->setFocus();
+    } else {
+      auto* r = new QHBoxLayout;
+      r->setSpacing(m::kSpaceSm);
+      QPushButton* ok = small(ui::kit::primaryButton(QStringLiteral("승인"), c), id + QStringLiteral("-approve"));
+      QPushButton* no = small(ui::kit::secondaryButton(QStringLiteral("반려"), c), id + QStringLiteral("-reject"));
+      connect(ok, &QPushButton::clicked, this, [this, jid] { approve(jid); });
       connect(no, &QPushButton::clicked, this, [this, jid] { askReject(jid); });
-      gate(ok);
-      gate(no);
-      acts->addWidget(ok);
-      acts->addWidget(no);
+      for (QPushButton* b : {ok, no})
+        if (!canApprove()) {
+          b->setEnabled(false);
+          b->setToolTip(ui::kit::permissionTooltip(kApprovePerm));
+        }
+      r->addWidget(ok);
+      r->addWidget(no);
+      r->addStretch(1);
+      col->addLayout(r);
     }
-    if (closable) {
-      QPushButton* close = ui::kit::secondaryButton(QStringLiteral("제공 · 종결"), c);
-      close->setObjectName(id + QStringLiteral("-close"));
-      connect(close, &QPushButton::clicked, this, [this, jid] { askClose(jid); });
-      // 종결은 결재와 달리 요청자 본인도 할 수 있다(받아서 제공한 사람이 닫는다) — 권한만 본다
-      if (!can) {
-        close->setEnabled(false);
-        close->setToolTip(ui::kit::permissionTooltip(kApprovePerm));
+  }
+  // 제공 · 종결 — 받을 수 있게 된(승인된) 요청
+  if (closable(j)) {
+    if (ask_ == QStringLiteral("cl-") + jid) {
+      auto* row = new QFrame(c);
+      row->setProperty("ask", true);
+      auto* r = new QHBoxLayout(row);
+      r->setContentsMargins(0, m::kSpaceMd, 0, 0);
+      r->setSpacing(m::kSpaceSm);
+      auto* warn = new StatusLabel(row);
+      warn->setObjectName(id + QStringLiteral("-cl-text"));
+      warn->setText(QStringLiteral("▲ 종결하면 더 받을 수 없고 대장이 닫힙니다."));
+      QPushButton* ok = small(ui::kit::primaryButton(QStringLiteral("종결"), row), id + QStringLiteral("-cl-ok"));
+      QPushButton* no = small(ui::kit::ghostButton(QStringLiteral("그만두기"), row), id + QStringLiteral("-cl-no"));
+      connect(ok, &QPushButton::clicked, this, [this, jid] { close(jid); });
+      connect(no, &QPushButton::clicked, this, &RequestsPanel::clearAsk);
+      r->addWidget(warn);
+      r->addWidget(ok);
+      r->addWidget(no);
+      r->addStretch(1);
+      col->addWidget(row);
+    } else {
+      auto* r = new QHBoxLayout;
+      r->setSpacing(m::kSpaceSm);
+      QPushButton* cl = small(ui::kit::secondaryButton(QStringLiteral("제공 · 종결"), c), id + QStringLiteral("-close"));
+      connect(cl, &QPushButton::clicked, this, [this, jid] { askClose(jid); });
+      if (!canCloseJob(j)) {
+        cl->setEnabled(false);
+        cl->setToolTip(ui::kit::permissionTooltip(isSubject(j) ? kRequestPerm : kApprovePerm));
       }
-      acts->addWidget(close);
+      QPushButton* ev = small(ui::kit::ghostButton(QStringLiteral("증거 보존 보기"), c), id + QStringLiteral("-evidence"));
+      connect(ev, &QPushButton::clicked, this, [this] { emit intentRequested(QStringLiteral("bookmark.list"), {}); });
+      r->addWidget(cl);
+      r->addWidget(ev);
+      r->addStretch(1);
+      col->addLayout(r);
     }
-    acts->addStretch();
-    if (own && waiting) {
-      auto* note = muted(QStringLiteral("본인 요청 — 다른 결재자가 처리합니다"), c);
-      note->setObjectName(id + QStringLiteral("-own"));
-      acts->addWidget(note);
-    }
-    col->addLayout(acts);
+  }
+  if (own && waiting) {
+    auto* note = mutedLabel(QStringLiteral("본인 요청 — 다른 결재자가 처리합니다"), c, m::kTextXs);
+    note->setObjectName(id + QStringLiteral("-own"));
+    col->addWidget(note);
   }
   return c;
 }
 
-ui::kit::DangerConfirm* RequestsPanel::confirm(const QString& id, const QString& title, const QString& impact,
-                                               const QString& action, const QString& suffix) {
-  auto* dlg = new ui::kit::DangerConfirm(title, impact, id, action, this);
-  dlg->setObjectName(QStringLiteral("S5-08-confirm"));
-  dlg->setAttribute(Qt::WA_DeleteOnClose);
+bool RequestsPanel::approve(const QString& id) {
+  const ExportJob* j = find(id);
+  if (!j || j->state != QLatin1String("awaiting_approval") || !canApprove() || mine(*j)) return false;
+  ask_.clear();
   QPointer<RequestsPanel> self(this);
-  connect(dlg, &QDialog::accepted, this, [self, dlg, id, suffix, action] {
-    if (!self) return;
-    json body = {{"reason", ss(dlg->reason())}};
-    if (suffix == QLatin1String("close"))
-      body = {{"method", "download"}, {"delivered_us", self->now()}, {"note", ss(dlg->reason())}};
-    self->post(QStringLiteral("%1/%2/%3").arg(kExports, id, suffix), body, QStringLiteral("%1 — %2").arg(action, id));
+  post(QStringLiteral("%1/%2/approve").arg(kExports, id), json::object(), QStringLiteral("승인 — %1").arg(id), [self, id] {
+    if (self) self->approved_here_.insert(id);
   });
-  dlg->open();
-  return dlg;
+  return true;
 }
 
-ui::kit::DangerConfirm* RequestsPanel::askApprove(const QString& id) {
+bool RequestsPanel::askReject(const QString& id) {
   const ExportJob* j = find(id);
-  if (!j || j->state != QLatin1String("awaiting_approval") || !canApprove() || mine(*j)) return nullptr;
-  return confirm(id, QStringLiteral("반출 요청을 승인할까요?"),
-                 QStringLiteral("승인하면 서버가 파일을 만들고 요청자가 받을 수 있습니다 · 카메라 %1대 · %2 · 반출 대장에 승인자와 "
-                                "사유가 남습니다.")
-                     .arg(j->cameras.size())
-                     .arg(rangeLabel(j->from_us, j->to_us, deps_.zone)),
-                 QStringLiteral("승인"), QStringLiteral("approve"));
+  if (!j || j->state != QLatin1String("awaiting_approval") || !canApprove() || mine(*j)) return false;
+  ask_ = QStringLiteral("rj-") + id;
+  rebuild();
+  return true;
 }
 
-ui::kit::DangerConfirm* RequestsPanel::askReject(const QString& id) {
+bool RequestsPanel::reject(const QString& id, const QString& reason) {
   const ExportJob* j = find(id);
-  if (!j || j->state != QLatin1String("awaiting_approval") || !canApprove() || mine(*j)) return nullptr;
-  return confirm(id, QStringLiteral("반출 요청을 반려할까요?"),
-                 QStringLiteral("반려하면 이 요청으로는 파일을 만들 수 없습니다. 요청자는 사유를 보고 새로 요청합니다."),
-                 QStringLiteral("반려"), QStringLiteral("reject"));
+  if (!j || reason.trimmed().isEmpty() || j->state != QLatin1String("awaiting_approval") || !canApprove() || mine(*j)) return false;
+  ask_.clear();
+  post(QStringLiteral("%1/%2/reject").arg(kExports, id), {{"reason", ss(reason.trimmed())}}, QStringLiteral("반려 — %1").arg(id));
+  rebuild();
+  return true;
 }
 
-ui::kit::DangerConfirm* RequestsPanel::askClose(const QString& id) {
+bool RequestsPanel::askClose(const QString& id) {
   const ExportJob* j = find(id);
-  if (!j || j->ledger_state != QLatin1String("open") || !canApprove()) return nullptr;
-  return confirm(id, QStringLiteral("제공하고 종결할까요?"),
-                 QStringLiteral("▲ 종결하면 더 받을 수 없고 대장이 닫힙니다."), QStringLiteral("종결"), QStringLiteral("close"));
+  if (!j || !closable(*j) || !canCloseJob(*j)) return false;
+  ask_ = QStringLiteral("cl-") + id;
+  rebuild();
+  return true;
 }
 
-void RequestsPanel::post(const QString& path, const json& body, const QString& done_text) {
+bool RequestsPanel::close(const QString& id) {
+  const ExportJob* j = find(id);
+  if (!j || !closable(*j) || !canCloseJob(*j)) return false;
+  ask_.clear();
+  post(QStringLiteral("%1/%2/close").arg(kExports, id), {{"method", "download"}, {"delivered_us", now()}, {"note", ""}},
+       QStringLiteral("종결 — %1").arg(id));
+  rebuild();
+  return true;
+}
+
+void RequestsPanel::clearAsk() {
+  if (ask_.isEmpty()) return;
+  ask_.clear();
+  rebuild();
+}
+
+void RequestsPanel::post(const QString& path, const json& body, const QString& done_text, std::function<void()> ok) {
   if (!deps_.rest) return;
   QPointer<RequestsPanel> self(this);
-  deps_.rest->post(path, body, [self, path, done_text](net::ApiResult r) {
+  deps_.rest->post(path, body, [self, path, done_text, ok](net::ApiResult r) {
     if (!self) return;
     switch (ui::kit::classifyProbe(r)) {
       case Probe::Available:
+        if (ok) ok();
         emit self->notice(done_text);
         return self->reload();
       case Probe::ServerPending: return emit self->notice(QStringLiteral("서버 준비 중 — POST %1").arg(path));

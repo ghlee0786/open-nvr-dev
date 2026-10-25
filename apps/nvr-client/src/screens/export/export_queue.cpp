@@ -52,6 +52,9 @@ ExportTask::ExportTask(net::RestClient* rest, QNetworkAccessManager* nam, Export
   poll_timer_ = new QTimer(this);
   poll_timer_->setSingleShot(true);
   connect(poll_timer_, &QTimer::timeout, this, &ExportTask::poll);
+  resume_timer_ = new QTimer(this);
+  resume_timer_->setSingleShot(true);
+  connect(resume_timer_, &QTimer::timeout, this, &ExportTask::resumeNow);
 }
 
 void ExportTask::setPhase(Phase p) {
@@ -68,7 +71,13 @@ void ExportTask::start() {
   setPhase(Phase::Submitting);
   QPointer<ExportTask> self(this);
   rest_->post(kExports, requestBody(request_), [self, gen](net::ApiResult r) {
-    if (!self || gen != self->gen_ || self->phase_ == Phase::Cancelled) return;
+    if (!self || gen != self->gen_) return;
+    if (self->phase_ == Phase::Cancelled) {
+      // 보내는 중에 취소했다 — 서버가 만든 작업도 지운다
+      const QString id = r.ok ? jobFromJson(r.body).id : QString();
+      if (!id.isEmpty() && self->rest_) self->rest_->del(QStringLiteral("%1/%2").arg(kExports, id), [](net::ApiResult) {});
+      return;
+    }
     if (!r.ok) return self->fail(apiError(r, QStringLiteral("POST %1").arg(kExports)));
     self->job_ = jobFromJson(r.body);
     if (self->job_.id.isEmpty()) return self->fail(QStringLiteral("서버가 작업 id 를 주지 않았습니다"));
@@ -118,7 +127,7 @@ void ExportTask::apply(const ExportJob& j) {
 }
 
 void ExportTask::downloadNext() {
-  if (phase_ == Phase::Paused || phase_ == Phase::NodeSwitch || finished() || reply_) return;
+  if (phase_ == Phase::Paused || phase_ == Phase::NodeSwitch || phase_ == Phase::Interrupted || finished() || reply_) return;
   const bool server_done = job_.state == QLatin1String("ready") || job_.state == QLatin1String("partial");
   if (folder_.isEmpty()) {
     // 저장 위치 없이 맡긴 작업(서버에서 만들기만) — 서버가 끝내면 끝
@@ -209,6 +218,8 @@ void ExportTask::startFile(const ExportFile& f) {
     if (reply->error() != QNetworkReply::NoError || status < 200 || status >= 300) {
       if (status == 404 || status == 410) return fail(QStringLiteral("서버에 파일이 없습니다(만료 · 삭제)"));
       if (status == 403) return fail(QStringLiteral("권한: EXPORT 필요"));
+      // 연결이 끊김(HTTP 응답 없음) — 받은 만큼은 .part 에 두고 잠시 뒤 Range 로 이어받는다
+      if (!status && reply->error() != QNetworkReply::OperationCanceledError) return interrupt();
       return fail(QStringLiteral("받기 실패 — %1").arg(status ? QStringLiteral("HTTP %1").arg(status) : reply->errorString()));
     }
     finishFile(file);
@@ -252,8 +263,22 @@ void ExportTask::fail(const QString& why) {
   setPhase(Phase::Failed);
 }
 
+void ExportTask::interrupt() {
+  setPhase(Phase::Interrupted);
+  resume_timer_->start(resume_delay_ms_);
+}
+
+void ExportTask::resumeNow() {
+  if (phase_ != Phase::Interrupted) return;
+  resume_timer_->stop();
+  setPhase(Phase::Waiting);
+  downloadNext();
+  poll();
+}
+
 void ExportTask::pause() {
   if (finished() || phase_ == Phase::Paused) return;
+  resume_timer_->stop();
   setPhase(Phase::Paused);
   dropReply();
 }
@@ -268,6 +293,7 @@ void ExportTask::resume() {
 void ExportTask::cancel() {
   if (phase_ == Phase::Cancelled) return;
   poll_timer_->stop();
+  resume_timer_->stop();
   const bool server_running = !job_.id.isEmpty() && !isFinal(job_.state);
   setPhase(Phase::Cancelled);
   dropReply();  // .part 를 닫는다 — Windows 는 열린 파일을 지우지 못한다
@@ -292,9 +318,11 @@ void ExportTask::retry() {
 void ExportTask::nodeSwitched(const QString& node) {
   node_ = node;
   if (finished()) return;
-  if (phase_ == Phase::Downloading) {
+  if (phase_ == Phase::Downloading || phase_ == Phase::Interrupted) {
+    resume_timer_->stop();
     setPhase(Phase::NodeSwitch);
     dropReply();
+    recalculate();
   } else {
     emit changed();
   }
@@ -302,6 +330,41 @@ void ExportTask::nodeSwitched(const QString& node) {
 
 void ExportTask::confirmNodeSwitch() {
   if (phase_ == Phase::NodeSwitch) resume();
+}
+
+qint64 ExportTask::remainingFromUs() const {
+  qint64 from = request_.from_us;
+  for (const ExportFile& f : job_.files)
+    if (verified_.contains(f.n) && f.to_us > from) from = f.to_us;
+  return std::min(from, request_.to_us);
+}
+
+void ExportTask::recalculate() {
+  recalc_.clear();
+  const qint64 from = remainingFromUs(), to = request_.to_us;
+  if (!rest_ || to <= from) return;
+  recalc_busy_ = true;
+  emit changed();
+  QPointer<ExportTask> self(this);
+  rest_->post(kExports + QStringLiteral("/estimate"), estimateBody(request_.cameras, from, to, request_.stream),
+              [self, from, to](net::ApiResult r) {
+                if (!self) return;
+                self->recalc_busy_ = false;
+                QList<Range> away;
+                if (r.ok)
+                  for (const CameraEstimate& c : estimateFromJson(r.body).cameras)
+                    for (const Range& g : c.other_node) away << Range{std::max(g.first, from), std::min(g.second, to)};
+                std::sort(away.begin(), away.end());
+                qint64 cursor = from;
+                for (const Range& g : away) {
+                  if (g.second <= cursor) continue;
+                  if (g.first > cursor) self->recalc_ << Recalc{{cursor, g.first}, true};
+                  self->recalc_ << Recalc{{std::max(cursor, g.first), g.second}, false};
+                  cursor = g.second;
+                }
+                if (r.ok && cursor < to) self->recalc_ << Recalc{{cursor, to}, true};
+                emit self->changed();
+              });
 }
 
 qint64 ExportTask::receivedBytes() const {
@@ -330,6 +393,7 @@ QString ExportTask::label() const {
     case Phase::Downloading: return resumed_ ? QStringLiteral("↻ 이어받기") : QStringLiteral("▼ 받는 중");
     case Phase::Paused: return QStringLiteral("‖ 일시정지");
     case Phase::NodeSwitch: return QStringLiteral("⇄ 노드 전환");
+    case Phase::Interrupted: return QStringLiteral("↻ 이어받기");
     case Phase::Done:
       if (folder_.isEmpty()) return stateLabel(job_.state);
       return job_.state == QLatin1String("partial") ? QStringLiteral("▲ 일부 검증 완료(SHA-256)") : QStringLiteral("✓ 검증 완료(SHA-256)");
@@ -357,6 +421,7 @@ ExportQueue::ExportQueue(net::RestClient* rest, QObject* parent)
 
 ExportTask* ExportQueue::add(const ExportRequest& request, const QString& folder) {
   auto* t = new ExportTask(rest_, nam_, request, folder, poll_ms_, this);
+  t->setResumeDelayMs(resume_delay_ms_);
   connect(t, &ExportTask::changed, this, [this, t] { emit taskChanged(t); });
   tasks_.prepend(t);
   emit tasksChanged();

@@ -94,6 +94,12 @@ QString validate(const ExportRequest& r);
 nlohmann::json requestBody(const ExportRequest& r);
 // "▲ 재인코딩 필요 · 시간 약 n분 · 화질 약간 저하" · "✓ 리먹스 · 재인코딩 없음" · "원본 묶음 · 다시 암호화"
 QString processingLabel(const ExportRequest& r);
+// 처리 안내 상자(S5-04 · S23-06)의 머리 · 설명 — "✓ 리먹스 · 재인코딩 없음" + "원본 화질 · 약 n분",
+// "▲ 재인코딩 필요" + "시간 약 n분 · 화질 약간 저하", 원본 "원본 묶음" + "가림 · 워터마크 없음"
+QString processingHead(const ExportRequest& r);
+QString processingSub(const ExportRequest& r);
+// 요약(S5-06)의 처리 칸 — "원본 묶음" · "리먹스 · 약 n분" · "재인코딩 · 약 n분"
+QString processingSummary(const ExportRequest& r);
 // 재인코딩 예상 분(실시간의 3/8), 리먹스 예상 분(시간당 0.6분) — 와이어프레임의 어림셈, 최소 1분
 int estimatedMinutes(const ExportRequest& r);
 // 파일 이름 미리보기 <카메라명>_<YYYYMMDD>_<HHMMSS>-<HHMMSS>.mp4(서버 표준시) — 패키지는 NVRExport_<날짜>_<id 8자>.zip
@@ -124,6 +130,12 @@ struct ExportJob {
   qint64 from_us = 0, to_us = 0;
   QString format, reason;
   qint64 due_us = 0;
+  // 있으면 쓰는 값(계약 R16 의 요청 본문 · 결재 기록) — 반출 요청 카드(S5-08)의 종류 · 형식 · 결재자
+  QString purpose;       // investigation · general · subject_request
+  QString watermark;     // subtitle · burn_in · none
+  bool mask = false;
+  QString approved_by;   // 서버가 주면 "✓ 승인 · <이름>"
+  QString title;         // 서버가 주면 카드 제목
 };
 ExportJob jobFromJson(const nlohmann::json& j);
 // 목록은 배열 또는 {items:[…], next_cursor}
@@ -144,6 +156,22 @@ enum class RequestFilter { All, Waiting, Subject, Closed };
 bool matches(const ExportJob& j, RequestFilter f);
 // "D-3" · "D-day" · "D+2"(기한 넘김) · 기한 없으면 ""
 QString dueLabel(qint64 due_us, qint64 now_us);
+
+// ── 반출 요청 카드(S5-08) · 최근 작업(S5-07) 표기 ──
+// 반출 종류: purpose(없으면 kind) → "수사기관 제공" · "일반 반출" · "열람 요구"
+QString purposeLabel(const ExportJob& j);
+bool isSubject(const ExportJob& j);
+// "정문 PTZ-01 외 1" — names 는 보일 이름(순서 그대로)
+QString camerasSummary(const QStringList& names);
+// "10-23 14:03 – 14:08"(날짜가 다르면 끝에도 날짜)
+QString shortRange(qint64 from_us, qint64 to_us, const QTimeZone& zone);
+// "MP4 · 리먹스" · "MP4 · 가림 · 재인코딩" · "MP4 · 워터마크 · 재인코딩" · "원본 + 재생기"
+QString jobFormatLabel(const ExportJob& j);
+// 카드 상태: 종결 "■ 종결" · 결재 대기 "◔ 결재 대기" · 반려 "✕ 반려" · 결재자가 있으면 "✓ 승인 · <이름>"
+// · 그 밖은 stateLabel. approved_by 가 비고 approved_here 가 있으면 그 이름으로 승인 표시.
+QString requestStateLabel(const ExportJob& j, const QString& approved_here = {});
+// 최근 작업 제목 "정문 PTZ-01 10-23 14:03 · MP4"(가림 MP4 · 원본)
+QString jobTitle(const ExportJob& j, const QString& first_camera_name, const QTimeZone& zone);
 
 // ── 표기 ──
 QString sizeLabel(qint64 bytes);      // 1.2 GB

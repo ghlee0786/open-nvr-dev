@@ -10,6 +10,7 @@
 #include <QDateTimeEdit>
 #include <QDir>
 #include <QFileDialog>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -24,9 +25,10 @@
 #include "net/rest_client.h"
 #include "screens/export/export_queue.h"
 #include "screens/export/export_widgets.h"
+#include "ui/help_button.h"
+#include "ui/icons.h"
 #include "ui/kit/buttons.h"
 #include "ui/kit/feature_probe.h"
-#include "ui/kit/form_row.h"
 #include "ui/kit/screen_state.h"
 #include "ui/kit/style.h"
 #include "ui/kit/toolbar.h"
@@ -37,37 +39,37 @@ namespace nvr::client::screens::exporting {
 
 namespace m = ui::metrics;
 using nlohmann::json;
-using ui::kit::SectionHeader;
 
 namespace {
 
 constexpr int kCamerasWidth = 260;
-constexpr int kQueueWidth = 380;
+constexpr int kQueueWidth = 350;
+constexpr int kDateWidth = 180;
 constexpr qint64 kHourUs = 3600LL * 1'000'000;
 constexpr qint64 kGB = 1024LL * 1024 * 1024;
+constexpr int kRegionName = Qt::UserRole + 1;
 const QString kCameras = QStringLiteral("/api/v1/cameras");
 const QString kRegions = QStringLiteral("/api/v1/regions");
 
-QLabel* muted(const QString& text, QWidget* parent) {
-  auto* l = new QLabel(text, parent);
-  l->setProperty("muted", true);
-  return l;
+QFrame* card(QWidget* parent, const QString& id) {
+  auto* c = new QFrame(parent);
+  c->setObjectName(id);
+  c->setProperty("card", true);
+  return c;
 }
 
-QVBoxLayout* group(const QString& title, const QString& help_title, const QString& help, QVBoxLayout* into, QWidget* parent) {
-  auto* head = new SectionHeader(title, SectionHeader::Level::Group, parent);
-  if (!help.isEmpty()) head->setHelp(help_title, help);
-  into->addWidget(head);
-  auto* body = new QVBoxLayout;
-  body->setSpacing(m::kSpaceSm);
-  into->addLayout(body);
-  return body;
+QLabel* fieldLabel(const QString& text, QWidget* parent) {
+  auto* l = new QLabel(text, parent);
+  l->setFont(ui::uiFont(m::kTextSm));
+  l->setProperty("meta", true);
+  return l;
 }
 
 }  // namespace
 
 DownloadPage::DownloadPage(Deps deps, QWidget* parent) : QWidget(parent), deps_(std::move(deps)) {
   setObjectName(QStringLiteral("S23"));
+  setAttribute(Qt::WA_StyledBackground);
   if (deps_.folder.isEmpty()) deps_.folder = defaultFolder();
   auto* col = new QVBoxLayout(this);
   col->setContentsMargins(0, 0, 0, 0);
@@ -77,13 +79,22 @@ DownloadPage::DownloadPage(Deps deps, QWidget* parent) : QWidget(parent), deps_(
   banner_ = new QWidget(this);
   banner_->setObjectName(QStringLiteral("S23-banner"));
   banner_->setAttribute(Qt::WA_StyledBackground);
+  banner_->setAccessibleName(QStringLiteral("노드 전환 알림"));
   auto* brow = new QHBoxLayout(banner_);
-  brow->setContentsMargins(m::kSpaceLg, m::kSpaceXs, m::kSpaceLg, m::kSpaceXs);
-  banner_text_ = new QLabel(banner_);
+  brow->setContentsMargins(m::kSpaceXl, m::kSpaceSm, m::kSpaceXl, m::kSpaceSm);
+  brow->setSpacing(m::kSpaceMd);
+  banner_text_ = new StatusLabel(banner_);
   banner_text_->setObjectName(QStringLiteral("S23-banner-text"));
-  brow->addWidget(banner_text_, 1);
+  banner_time_ = new QLabel(banner_);
+  banner_time_->setObjectName(QStringLiteral("S23-banner-time"));
+  banner_time_->setFont(ui::uiFont(m::kTextSm));
+  brow->addWidget(banner_text_);
+  brow->addWidget(banner_time_);
+  brow->addStretch(1);
   QPushButton* bclose = ui::kit::ghostButton(QStringLiteral("닫기"), banner_);
+  ui::kit::setButtonSmall(bclose);
   bclose->setObjectName(QStringLiteral("S23-banner-close"));
+  bclose->setAccessibleName(QStringLiteral("알림 닫기"));
   connect(bclose, &QPushButton::clicked, this, [this] {
     if (deps_.queue) deps_.queue->clearSwitchNotice();
   });
@@ -93,21 +104,22 @@ DownloadPage::DownloadPage(Deps deps, QWidget* parent) : QWidget(parent), deps_(
 
   auto* bar = new ui::kit::Toolbar(this);
   bar->setObjectName(QStringLiteral("S23-head"));
+  bar->setFixedHeight(m::kToolbar + m::kSpaceXs);
   auto* title = new QLabel(QStringLiteral("녹화 다운로드"), bar);
   title->setFont(ui::uiFont(m::kTextMd, QFont::DemiBold));
   bar->addWidget(title);
+  bar->setHelp(QStringLiteral("S23 녹화 다운로드"),
+               QStringLiteral("날짜 · 시각을 정해 여러 카메라의 녹화를 한 번에 받습니다. 재생 화면의 내보내기(S5)와 같은 서버 작업입니다."),
+               QStringLiteral("열기: 파일 › 녹화 다운로드 또는 Ctrl+Shift+X. 필요 권한: 카메라별 EXPORT, 재생 시간 제한도 그대로 "
+                              "적용됩니다. 결재가 필요한 반출은 S5 의 반출 요청 탭에서 처리됩니다. 한 작업 최대 7일 · 동시 작업 사용자당 "
+                              "2개 · 서버 보관 24시간. 서버: POST %1/estimate · POST %1 {origin:\"download\"} · GET %1/{id} · GET "
+                              "%1/{id}/files/{n}")
+                   .arg(kExports));
   bar->addStretch();
   QPushButton* requests = ui::kit::ghostButton(QStringLiteral("반출 요청"), bar);
   requests->setObjectName(QStringLiteral("S23-requests"));
   connect(requests, &QPushButton::clicked, this, [this] { emit intentRequested(QStringLiteral("export.requests"), {}); });
   bar->addWidget(requests);
-  bar->setHelp(QStringLiteral("S23 녹화 다운로드"),
-               QStringLiteral("날짜 · 시각을 정해 여러 카메라의 녹화를 내려받습니다. 서버가 파일을 만드는 대로 받고, 받은 파일은 "
-                              "SHA-256 으로 확인합니다."),
-               QStringLiteral("필요 권한: 카메라별 EXPORT(없으면 ⊘). 한 작업 최대 7일 · 동시 작업 사용자당 2개 · 서버 보관 24시간. "
-                              "끊기면 Range 로 이어받습니다. 노드가 바뀌면 받은 파일은 그대로 두고 확인 뒤 남은 것을 받습니다. "
-                              "서버: POST %1/estimate · POST %1 {origin:\"download\"} · GET %1/{id} · GET %1/{id}/files/{n}")
-                   .arg(kExports));
   col->addWidget(bar);
 
   auto* body = new QWidget;
@@ -135,16 +147,16 @@ DownloadPage::DownloadPage(Deps deps, QWidget* parent) : QWidget(parent), deps_(
     connect(deps_.queue, &ExportQueue::switchNoticeChanged, this, &DownloadPage::refreshBanner);
   }
 
-  ui::kit::setThemedStyle(this, QStringLiteral("#S23-01-panel { background: {{pn}}; border-right: 1px solid {{ln}}; }"
-                                               " #S23-08 { background: {{pn}}; border-left: 1px solid {{ln}}; }"
-                                               " #S23-banner { background: {{acb}}; border-bottom: 1px solid {{ln}}; }"
-                                               " #S23-banner-text { color: {{act}}; }"
-                                               " QLabel[muted=\"true\"] { color: {{tx3}}; }"
-                                               " QLabel[tone=\"warn\"] { color: {{evt}}; }"
-                                               " QLabel[tone=\"ok\"] { color: {{okt}}; }"
-                                               " #S23-04-mp4, #S23-04-nvb { text-align: left; padding: %1px %2px; }")
-                                    .arg(m::kSpaceMd)
-                                    .arg(m::kSpaceLg));
+  ui::kit::setThemedStyle(this, QStringLiteral("#S23 { background: {{bg}}; }"
+                                               " #S23-01-panel { background: {{pn}}; border-right: 1px solid {{ln}}; }"
+                                               " #S23-08 { background: {{tb}}; border-left: 1px solid {{ln}}; }"
+                                               " #S23-08-list { background: {{tb}}; }"
+                                               " #S23-banner { background: {{acb}}; border-bottom: 1px solid {{ac}}; }"
+                                               " #S23-banner QLabel { color: {{act}}; }"
+                                               " #S23-form { background: {{bg}}; }"
+                                               " #S23-split-options { border-top: 1px solid {{ln}}; }"
+                                               " QLabel[meta=\"true\"] { color: {{tx2}}; }") +
+                                    exportStyle());
   applyQuick(Quick::LastHour);
   rebuildQueue();
   refreshBanner();
@@ -156,25 +168,31 @@ QWidget* DownloadPage::buildCameras() {
   panel->setAttribute(Qt::WA_StyledBackground);
   panel->setFixedWidth(kCamerasWidth);
   auto* col = new QVBoxLayout(panel);
-  col->setContentsMargins(m::kSpaceLg, m::kSpaceLg, m::kSpaceLg, m::kSpaceLg);
+  col->setContentsMargins(m::kSpaceLg, m::kSpaceMd + m::kSpace2xs, m::kSpaceLg, m::kSpaceLg);
   col->setSpacing(m::kSpaceSm);
-  auto* head = new SectionHeader(QStringLiteral("카메라"), SectionHeader::Level::Group, panel);
+  auto* head = new ui::kit::SectionHeader(QStringLiteral("카메라"), ui::kit::SectionHeader::Level::Panel, panel);
   head->setHelp(QStringLiteral("S23-01 카메라"),
-                QStringLiteral("지역 단위로 고를 수 있습니다. 내보내기 권한이 없는 카메라는 ⊘ 로 보이고 고를 수 없습니다."));
-  cam_count_ = muted(QStringLiteral("0대"), panel);
+                QStringLiteral("폴더나 카메라를 체크합니다. 내보내기 권한이 없는 카메라는 고를 수 없습니다."),
+                QStringLiteral("폴더 옆 일부 = 그 안의 일부만 선택됨. 권한은 서버의 effective_perms 기준입니다. 목록을 못 불러오면 이 "
+                               "칸에 다시 시도가 나옵니다."));
+  cam_count_ = mutedLabel(QStringLiteral("0대"), head, m::kTextSm);
   cam_count_->setObjectName(QStringLiteral("S23-01-count"));
   head->addWidget(cam_count_);
   col->addWidget(head);
   search_ = new QLineEdit(panel);
   search_->setObjectName(QStringLiteral("S23-01-search"));
-  search_->setPlaceholderText(QStringLiteral("검색 — 이름"));
+  search_->setPlaceholderText(QStringLiteral("이름 · IP"));
   search_->setAccessibleName(QStringLiteral("카메라 검색"));
   connect(search_, &QLineEdit::textChanged, this, &DownloadPage::filterTree);
+  QLabel* sl = fieldLabel(QStringLiteral("검색"), panel);
+  sl->setBuddy(search_);
+  col->addWidget(sl);
   col->addWidget(search_);
   tree_ = new QTreeWidget;
   tree_->setObjectName(QStringLiteral("S23-01"));
   tree_->setHeaderHidden(true);
   tree_->setUniformRowHeights(true);
+  tree_->setFrameShape(QFrame::NoFrame);
   connect(tree_, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* changed) {
     if (building_) return;
     // 지역을 체크하면 Qt 가 자식 모두에 내려보낸다 — 권한 없는(비활성) 카메라는 다시 끈다
@@ -182,6 +200,7 @@ QWidget* DownloadPage::buildCameras() {
     if (changed && changed->childCount())
       for (int k = 0; k < changed->childCount(); ++k)
         if (!(changed->child(k)->flags() & Qt::ItemIsEnabled)) changed->child(k)->setCheckState(0, Qt::Unchecked);
+    markPartial();
     building_ = false;
     refresh();
   });
@@ -194,15 +213,16 @@ QWidget* DownloadPage::buildCameras() {
 
 QWidget* DownloadPage::buildForm() {
   auto* form = new QWidget;
+  form->setObjectName(QStringLiteral("S23-form"));
+  form->setAttribute(Qt::WA_StyledBackground);
   auto* col = new QVBoxLayout(form);
-  col->setContentsMargins(m::kSpaceXl, m::kSpaceLg, m::kSpaceXl, m::kSpaceLg);
-  col->setSpacing(m::kSpaceLg);
+  col->setContentsMargins(m::kSpaceXl + m::kSpace2xs, m::kSpaceLg + m::kSpace2xs, m::kSpaceXl + m::kSpace2xs, m::kSpaceLg);
+  col->setSpacing(m::kSpaceLg + m::kSpace2xs);
 
-  // S23-02 날짜 · 시각
-  QVBoxLayout* b = group(QStringLiteral("날짜 · 시각"), QStringLiteral("S23-02 날짜 · 시각"),
-                         QStringLiteral("자정을 넘기거나 여러 날을 고를 수 있습니다. 한 작업은 최대 7일입니다."), col, form);
-  auto* quick = new QHBoxLayout;
-  quick->setSpacing(m::kSpaceSm);
+  // S23-02 날짜 · 시각 — 제목 · 빠른 선택 · ?
+  QHBoxLayout* h = headRow(QStringLiteral("날짜 · 시각"), QStringLiteral("S23-02 날짜 · 시각"),
+                           QStringLiteral("빠른 선택을 누르거나 시작 · 끝을 직접 입력합니다. 자정을 넘기거나 여러 날에 걸쳐도 됩니다."),
+                           QStringLiteral("달력은 칸의 ▾ 로 엽니다. 한 작업은 최대 7일입니다."), form);
   auto* qgroup = new QButtonGroup(this);
   const std::pair<Quick, QString> qs_[] = {{Quick::LastHour, QStringLiteral("최근 1시간")},
                                            {Quick::Today, QStringLiteral("오늘")},
@@ -214,25 +234,34 @@ QWidget* DownloadPage::buildForm() {
     q->setObjectName(QStringLiteral("S23-02-%1").arg(QLatin1String(ids[i])));
     q->setText(qs_[i].second);
     q->setCheckable(true);
-    q->setFixedHeight(m::kControlSmall);
+    q->setProperty("checkchip", true);
+    q->setProperty("small", true);
     qgroup->addButton(q, i);
-    quick->addWidget(q);
+    headAdd(h, q);
     quick_[i] = q;
   }
   connect(qgroup, &QButtonGroup::idClicked, this, [this](int id) { applyQuick(static_cast<Quick>(id)); });
-  quick->addStretch();
-  b->addLayout(quick);
+  col->addLayout(h);
   auto* times = new QHBoxLayout;
   times->setSpacing(m::kSpaceMd);
   from_ = timeEdit(QStringLiteral("S23-02-from"), form);
   to_ = timeEdit(QStringLiteral("S23-02-to"), form);
-  times->addWidget(new ui::kit::FormRow(QStringLiteral("시작"), from_, form, true));
-  times->addWidget(new ui::kit::FormRow(QStringLiteral("끝"), to_, form, true));
-  duration_ = new QLabel(form);
-  duration_->setObjectName(QStringLiteral("S23-02-dur"));
-  times->addWidget(duration_, 0, Qt::AlignBottom);
+  from_->setAccessibleName(QStringLiteral("시작 날짜 · 시각"));
+  to_->setAccessibleName(QStringLiteral("끝 날짜 · 시각"));
+  for (QDateTimeEdit* e : {from_, to_}) e->setFixedWidth(kDateWidth);
+  QLabel* lf = mutedLabel(QStringLiteral("시작"), form, m::kTextSm);
+  lf->setBuddy(from_);
+  QLabel* lt = mutedLabel(QStringLiteral("끝"), form, m::kTextSm);
+  lt->setBuddy(to_);
+  duration_ = chipLabel(QStringLiteral("S23-02-dur"), form);
+  times->addWidget(lf);
+  times->addWidget(from_);
+  times->addWidget(mutedLabel(QStringLiteral("~"), form));
+  times->addWidget(lt);
+  times->addWidget(to_);
+  times->addWidget(duration_);
   times->addStretch();
-  b->addLayout(times);
+  col->addLayout(times);
   for (QDateTimeEdit* e : {from_, to_})
     connect(e, &QDateTimeEdit::dateTimeChanged, this, [this] {
       if (building_) return;
@@ -240,135 +269,219 @@ QWidget* DownloadPage::buildForm() {
       refresh();
     });
 
-  // S23-03 녹화 구간
-  b = group(QStringLiteral("녹화 구간"), QStringLiteral("S23-03 녹화 구간"),
-            QStringLiteral("카메라별로 녹화 · 공백 · 권한 밖을 미리 봅니다. 공백에서는 파일이 나뉩니다."), col, form);
-  estimate_ = new EstimateView(deps_.rest, QStringLiteral("S23-03"), deps_.estimate_debounce_ms, form);
+  // S23-03 녹화 구간 카드 — 머리 오른쪽에 범례
+  QFrame* c3 = card(form, QStringLiteral("S23-03-card"));
+  auto* c3l = new QVBoxLayout(c3);
+  c3l->setContentsMargins(m::kSpaceLg + m::kSpace2xs, m::kSpaceLg, m::kSpaceLg + m::kSpace2xs, m::kSpaceLg);
+  c3l->setSpacing(m::kSpaceMd);
+  QHBoxLayout* h3 = headRow(QStringLiteral("녹화 구간"), QStringLiteral("S23-03 녹화 구간 미리보기"),
+                            QStringLiteral("고른 범위 안에서 실제로 받을 녹화를 카메라별로 보여 줍니다."),
+                            QStringLiteral("녹화 = 세그먼트가 닫힌 구간. 공백 ✕ = 장애로 녹화가 없음. 권한 밖 = 재생 시간 제한으로 받을 수 "
+                                           "없음. 다른 노드 = 그 노드가 만듭니다. 서버 계산 중에는 계산 중…, 실패하면 예상 불가 · 다시 "
+                                           "계산이 보입니다."),
+                            c3);
+  headAddRight(h3, laneLegend(c3));
+  c3l->addLayout(h3);
+  estimate_ = new EstimateView(deps_.rest, QStringLiteral("S23-03"), deps_.estimate_debounce_ms, c3, EstimateView::Layout::Card);
+  estimate_->setZone(deps_.zone);
   connect(estimate_, &EstimateView::changed, this, &DownloadPage::refresh);
-  b->addWidget(estimate_);
+  c3l->addWidget(estimate_);
+  col->addWidget(c3);
 
+  auto* pair = new QHBoxLayout;
+  pair->setSpacing(m::kSpaceLg);
   // S23-04 형식 · 화질
-  b = group(QStringLiteral("형식 · 화질"), QStringLiteral("S23-04 형식 · 화질"),
-            QStringLiteral("MP4 는 서버가 복호화해 재인코딩 없이 묶습니다. 원본은 내보내기 비밀번호로 감싼 전용 재생기 묶음입니다."),
-            col, form);
-  auto* fmts = new QHBoxLayout;
+  QFrame* c4 = card(form, QStringLiteral("S23-04-card"));
+  auto* c4l = new QVBoxLayout(c4);
+  c4l->setContentsMargins(m::kSpaceLg + m::kSpace2xs, m::kSpaceLg, m::kSpaceLg + m::kSpace2xs, m::kSpaceLg);
+  c4l->setSpacing(m::kSpaceMd);
+  c4l->addLayout(headRow(QStringLiteral("형식"), QStringLiteral("S23-04 형식 · 화질"),
+                         QStringLiteral("MP4 는 어느 재생기에서나 열리고, 원본은 암호화된 세그먼트를 그대로 묶어 증거로 제출합니다."),
+                         QStringLiteral("MP4 기본 = 재인코딩 없는 리먹스(화질 손실 없음), 복호화 반출이므로 사유 필수 · 관리자 설정에 따라 "
+                                        "결재. 원본 = .nvb + 내보내기 비밀번호로 감싼 키 + 전용 재생기 + SHA-256 목록(저장 DEK 는 패키지에 "
+                                        "없음), 비밀번호는 받는 쪽에 따로 전달. 서브 화질은 이중 스트림으로 녹화한 카메라만 고를 수 "
+                                        "있습니다."),
+                         c4));
   fmt_mp4_ = choiceButton(QStringLiteral("S23-04-mp4"), QStringLiteral("표준 MP4"),
-                          QStringLiteral("복호화 · 어느 재생기나 · 사유 필수"), form);
+                          QStringLiteral("복호화 · 어느 재생기나 · 사유 필수"), c4);
   fmt_nvb_ = choiceButton(QStringLiteral("S23-04-nvb"), QStringLiteral("암호화 원본 + 전용 재생기"),
-                          QStringLiteral("원본 그대로 · 증거 제출용"), form);
+                          QStringLiteral("원본 그대로 · 증거 제출용"), c4);
   auto* fgroup = new QButtonGroup(this);
   fgroup->addButton(fmt_mp4_);
   fgroup->addButton(fmt_nvb_);
   fmt_mp4_->setChecked(true);
   connect(fgroup, &QButtonGroup::buttonClicked, this, &DownloadPage::refresh);
-  fmts->addWidget(fmt_mp4_);
-  fmts->addWidget(fmt_nvb_);
-  b->addLayout(fmts);
-  auto* fmt_row = new QHBoxLayout;
-  password_ = new QLineEdit(form);
+  c4l->addWidget(fmt_mp4_);
+  c4l->addWidget(fmt_nvb_);
+  password_box_ = new QWidget(c4);
+  auto* pc = new QVBoxLayout(password_box_);
+  pc->setContentsMargins(0, 0, 0, 0);
+  pc->setSpacing(m::kSpaceSm);
+  password_ = new QLineEdit(password_box_);
   password_->setObjectName(QStringLiteral("S23-04-password"));
   password_->setEchoMode(QLineEdit::Password);
+  password_->setAccessibleName(QStringLiteral("내보내기 비밀번호 필수"));
   connect(password_, &QLineEdit::textChanged, this, &DownloadPage::refresh);
-  password_row_ = new ui::kit::FormRow(QStringLiteral("내보내기 비밀번호"), password_, form, true);
-  password_row_->setHelpText(QStringLiteral("받는 쪽에 따로 전달 · 9자 이상"));
-  fmt_row->addWidget(password_row_, 1);
-  stream_ = new QComboBox(form);
+  QLabel* pl = fieldLabel(QStringLiteral("내보내기 비밀번호"), password_box_);
+  pl->setBuddy(password_);
+  pc->addWidget(pl);
+  pc->addWidget(password_);
+  pc->addWidget(mutedLabel(QStringLiteral("받는 쪽에 따로 전달 · 9자 이상"), password_box_, m::kTextXs));
+  c4l->addWidget(password_box_);
+  stream_ = new QComboBox(c4);
   stream_->setObjectName(QStringLiteral("S23-04-stream"));
   stream_->addItem(QStringLiteral("메인 — 원본 화질"), QStringLiteral("main"));
   stream_->addItem(QStringLiteral("서브 — 이중 스트림 카메라만"), QStringLiteral("sub"));
   connect(stream_, &QComboBox::currentIndexChanged, this, &DownloadPage::refresh);
-  fmt_row->addWidget(new ui::kit::FormRow(QStringLiteral("화질"), stream_, form), 1);
-  b->addLayout(fmt_row);
+  QLabel* ql = fieldLabel(QStringLiteral("화질"), c4);
+  ql->setBuddy(stream_);
+  c4l->addWidget(ql);
+  c4l->addWidget(stream_);
+  c4l->addStretch(1);
+  pair->addWidget(c4, 1);
 
-  // S23-05 파일 나누기
-  b = group(QStringLiteral("파일 나누기"), QStringLiteral("S23-05 파일 나누기"),
-            QStringLiteral("길이 · 크기 단위로 파일을 나눕니다. 공백에서 끊으면 파일마다 이어진 녹화만 담깁니다."), col, form);
+  // S23-05 파일 나누기 · S23-06 옵션
+  QFrame* c5 = card(form, QStringLiteral("S23-05-card"));
+  auto* c5l = new QVBoxLayout(c5);
+  c5l->setContentsMargins(m::kSpaceLg + m::kSpace2xs, m::kSpaceLg, m::kSpaceLg + m::kSpace2xs, m::kSpaceLg);
+  c5l->setSpacing(m::kSpaceMd);
+  c5l->addLayout(headRow(QStringLiteral("파일 나누기"), QStringLiteral("S23-05 파일 나누기"),
+                         QStringLiteral("카메라별로 정한 길이 · 크기마다 파일을 나눕니다."),
+                         QStringLiteral("공백에서 끊기를 끄면 파일 안에서 시각이 건너뜁니다. 파일 이름 = 카메라_날짜_시작-끝."), c5));
   auto* split = new QHBoxLayout;
-  unit_ = new QComboBox(form);
+  split->setSpacing(m::kSpaceMd);
+  unit_ = new QComboBox(c5);
   unit_->setObjectName(QStringLiteral("S23-05-unit"));
   unit_->addItem(QStringLiteral("60분"), 60);
   unit_->addItem(QStringLiteral("30분"), 30);
   unit_->addItem(QStringLiteral("나누지 않음"), 0);
-  max_ = new QComboBox(form);
+  max_ = new QComboBox(c5);
   max_->setObjectName(QStringLiteral("S23-05-max"));
-  max_->addItem(QStringLiteral("최대 4 GB"), 4 * kGB);
-  max_->addItem(QStringLiteral("최대 2 GB"), 2 * kGB);
-  max_->addItem(QStringLiteral("크기 제한 없음"), 0LL);
-  gap_ = new QCheckBox(QStringLiteral("공백에서 끊기"), form);
+  max_->addItem(QStringLiteral("4 GB"), 4 * kGB);
+  max_->addItem(QStringLiteral("2 GB"), 2 * kGB);
+  max_->addItem(QStringLiteral("제한 없음"), 0LL);
+  QLabel* ul = fieldLabel(QStringLiteral("단위"), c5);
+  ul->setBuddy(unit_);
+  QLabel* ml = fieldLabel(QStringLiteral("최대"), c5);
+  ml->setBuddy(max_);
+  split->addWidget(ul);
+  split->addWidget(unit_);
+  split->addWidget(ml);
+  split->addWidget(max_);
+  split->addStretch();
+  c5l->addLayout(split);
+  gap_ = new QCheckBox(QStringLiteral("공백에서 끊기"), c5);
   gap_->setObjectName(QStringLiteral("S23-05-gap"));
   gap_->setChecked(true);
-  split->addWidget(new ui::kit::FormRow(QStringLiteral("단위"), unit_, form));
-  split->addWidget(new ui::kit::FormRow(QStringLiteral("크기"), max_, form));
-  split->addWidget(gap_, 0, Qt::AlignBottom);
-  split->addStretch();
-  b->addLayout(split);
-  name_preview_ = muted(QString(), form);
+  c5l->addWidget(gap_);
+  name_preview_ = mutedLabel(QString(), c5);
   name_preview_->setObjectName(QStringLiteral("S23-05-name"));
-  b->addWidget(name_preview_);
+  name_preview_->setFont(ui::monoFont(m::kTextXs));
+  name_preview_->setWordWrap(true);
+  c5l->addWidget(name_preview_);
   for (QComboBox* c : {unit_, max_}) connect(c, &QComboBox::currentIndexChanged, this, &DownloadPage::refresh);
   connect(gap_, &QCheckBox::toggled, this, &DownloadPage::refresh);
 
-  // S23-06 옵션
-  b = group(QStringLiteral("옵션"), QStringLiteral("S23-06 옵션"),
-            QStringLiteral("시각 자막은 별도 트랙이라 재인코딩이 없습니다. 워터마크 · 가림을 켜면 재인코딩 작업이 됩니다."), col, form);
+  auto* opts_box = new QWidget(c5);
+  opts_box->setObjectName(QStringLiteral("S23-split-options"));
+  opts_box->setAttribute(Qt::WA_StyledBackground);
+  auto* ol = new QVBoxLayout(opts_box);
+  ol->setContentsMargins(0, m::kSpaceMd, 0, 0);
+  ol->setSpacing(m::kSpaceMd);
+  ol->addLayout(headRow(QStringLiteral("옵션"), QStringLiteral("S23-06 옵션"),
+                        QStringLiteral("워터마크 · 가림은 영상 픽셀을 바꾸므로 그 작업만 디코딩 · 재인코딩합니다."),
+                        QStringLiteral("시각 자막은 별도 자막 트랙이라 재인코딩이 없습니다. 워터마크(사용자 · 내보낸 시각)는 영상에 새겨 지울 "
+                                       "수 없게 합니다. 가림은 S22 에서 정한 마스크 영역을 입힙니다. 가림을 적용하지 못하면 작업을 실패로 "
+                                       "끝내고 원본을 대신 내보내지 않습니다. 원본 형식에는 넣을 수 없습니다."),
+                        opts_box));
   auto* opts = new QHBoxLayout;
-  subs_ = new QCheckBox(QStringLiteral("시각 자막"), form);
+  opts->setSpacing(m::kSpaceSm);
+  subs_ = new CheckChip(QStringLiteral("시각 자막"), opts_box);
   subs_->setObjectName(QStringLiteral("S23-06-subs"));
   subs_->setChecked(true);
-  wm_ = new QCheckBox(QStringLiteral("워터마크"), form);
+  wm_ = new CheckChip(QStringLiteral("워터마크"), opts_box);
   wm_->setObjectName(QStringLiteral("S23-06-wm"));
-  mask_ = new QCheckBox(QStringLiteral("가림(S22 마스크)"), form);
+  mask_ = new CheckChip(QStringLiteral("가림"), opts_box);
   mask_->setObjectName(QStringLiteral("S23-06-mask"));
-  for (QCheckBox* c : {subs_, wm_, mask_}) {
+  mask_->setToolTip(QStringLiteral("S22 에서 정한 마스크 영역"));
+  for (CheckChip* c : {subs_, wm_, mask_}) {
+    c->setSmall(true);
     opts->addWidget(c);
-    connect(c, &QCheckBox::toggled, this, &DownloadPage::refresh);
+    connect(c, &QToolButton::toggled, this, &DownloadPage::refresh);
   }
   opts->addStretch();
-  b->addLayout(opts);
-  processing_ = new QLabel(form);
+  ol->addLayout(opts);
+  processing_ = new NoticeBox(opts_box);
   processing_->setObjectName(QStringLiteral("S23-06-path"));
-  b->addWidget(processing_);
+  ol->addWidget(processing_);
+  c5l->addWidget(opts_box);
+  c5l->addStretch(1);
+  pair->addWidget(c5, 1);
+  col->addLayout(pair);
 
-  // S23-07 사유 · 저장 위치 · 예상 · 결재
-  b = group(QStringLiteral("사유 · 저장 위치"), QStringLiteral("S23-07 사유 · 저장 위치"),
-            QStringLiteral("사유는 반출 대장에 남습니다(필수). 권한이 모자라면 결재 요청이 되고, 승인되면 자동으로 받습니다."), col, form);
+  // S23-07 사유 · 저장 위치 | 예상 · 결재 · 시작
+  auto* foot = new QHBoxLayout;
+  foot->setSpacing(m::kSpaceLg + m::kSpace2xs);
+  auto* left = new QVBoxLayout;
+  left->setSpacing(m::kSpaceSm);
+  QHBoxLayout* rh = headRow(QStringLiteral("반출 사유"), QStringLiteral("S23-07 사유 · 저장 · 결재"),
+                            QStringLiteral("사유는 반출 대장에 남습니다. MP4 처럼 복호화해 나가는 반출은 결재가 필요할 수 있습니다."),
+                            QStringLiteral("결재가 필요하면 대기열에 결재 대기로 올라가고, 승인되면 자동으로 준비가 시작됩니다. 결재 · 종결은 "
+                                           "S5 반출 요청 탭에서, 감사 화면(S20)은 조회만 합니다. 동시 작업은 사용자당 2개."),
+                            form);
+  auto* req = new QLabel(QStringLiteral("필수"), form);
+  req->setProperty("tone", QStringLiteral("req"));
+  headAdd(rh, req);
+  left->addLayout(rh);
   reason_ = new QLineEdit(form);
   reason_->setObjectName(QStringLiteral("S23-07-reason"));
   reason_->setPlaceholderText(QStringLiteral("예: 10/21 야간 외곽 침입 확인"));
+  reason_->setAccessibleName(QStringLiteral("반출 사유 필수"));
   connect(reason_, &QLineEdit::textChanged, this, &DownloadPage::refresh);
-  b->addWidget(new ui::kit::FormRow(QStringLiteral("반출 사유"), reason_, form, true));
+  left->addWidget(reason_);
   auto* place = new QHBoxLayout;
+  place->setSpacing(m::kSpaceMd);
   folder_ = new QLineEdit(QDir::toNativeSeparators(deps_.folder), form);
   folder_->setObjectName(QStringLiteral("S23-07-folder"));
+  folder_->setFont(ui::monoFont(m::kTextSm));
+  folder_->setAccessibleName(QStringLiteral("저장 위치 필수"));
   connect(folder_, &QLineEdit::textChanged, this, &DownloadPage::refresh);
-  place->addWidget(new ui::kit::FormRow(QStringLiteral("저장 위치"), folder_, form, true), 1);
+  QLabel* fl = fieldLabel(QStringLiteral("저장 위치"), form);
+  fl->setBuddy(folder_);
+  place->addWidget(fl);
+  place->addWidget(folder_, 1);
   QPushButton* browse = ui::kit::secondaryButton(QStringLiteral("찾아보기"), form);
   browse->setObjectName(QStringLiteral("S23-07-browse"));
   connect(browse, &QPushButton::clicked, this, [this] {
     const QString dir = QFileDialog::getExistingDirectory(this, QStringLiteral("저장 위치"), folder_->text());
     if (!dir.isEmpty()) folder_->setText(QDir::toNativeSeparators(dir));
   });
-  place->addWidget(browse, 0, Qt::AlignBottom);
-  b->addLayout(place);
-  auto* foot = new QHBoxLayout;
-  auto* info = new QVBoxLayout;
+  place->addWidget(browse);
+  left->addLayout(place);
+  foot->addLayout(left, 1);
+  auto* right = new QVBoxLayout;
+  right->setSpacing(m::kSpaceSm);
+  right->addStretch(1);
   estimate_label_ = new QLabel(form);
   estimate_label_->setObjectName(QStringLiteral("S23-07-estimate"));
-  approval_ = new QLabel(form);
+  estimate_label_->setFont(ui::uiFont(m::kTextSm));
+  approval_ = new StatusLabel(form);
   approval_->setObjectName(QStringLiteral("S23-07-approval"));
-  problem_ = new QLabel(form);
-  problem_->setObjectName(QStringLiteral("S23-problem"));
-  problem_->setProperty("tone", QStringLiteral("warn"));
-  problem_->setWordWrap(true);
-  info->addWidget(estimate_label_);
-  info->addWidget(approval_);
-  info->addWidget(problem_);
-  foot->addLayout(info, 1);
   start_ = ui::kit::primaryButton(QStringLiteral("다운로드 시작"), form);
   start_->setObjectName(QStringLiteral("S23-07-start"));
   connect(start_, &QPushButton::clicked, this, &DownloadPage::start);
-  foot->addWidget(start_, 0, Qt::AlignBottom);
-  b->addLayout(foot);
+  right->addWidget(estimate_label_, 0, Qt::AlignRight);
+  right->addWidget(approval_, 0, Qt::AlignRight);
+  right->addWidget(start_, 0, Qt::AlignRight);
+  foot->addLayout(right);
+  col->addLayout(foot);
+  problem_ = new QLabel(form);
+  problem_->setObjectName(QStringLiteral("S23-problem"));
+  problem_->setProperty("tone", QStringLiteral("warn"));
+  problem_->setFont(ui::uiFont(m::kTextSm));
+  problem_->setWordWrap(true);
+  problem_->setAlignment(Qt::AlignRight);
+  col->addWidget(problem_);
   col->addStretch();
   return form;
 }
@@ -379,28 +492,32 @@ QWidget* DownloadPage::buildQueue() {
   panel->setAttribute(Qt::WA_StyledBackground);
   panel->setFixedWidth(kQueueWidth);
   auto* col = new QVBoxLayout(panel);
-  col->setContentsMargins(0, m::kSpaceLg, 0, m::kSpaceLg);
+  col->setContentsMargins(0, m::kSpaceMd + m::kSpace2xs, 0, m::kSpaceMd);
   col->setSpacing(m::kSpaceSm);
-  auto* head = new SectionHeader(QStringLiteral("대기열"), SectionHeader::Level::Group, panel);
+  auto* head = new ui::kit::SectionHeader(QStringLiteral("대기열"), ui::kit::SectionHeader::Level::Panel, panel);
   head->setContentsMargins(m::kSpaceLg, 0, m::kSpaceLg, 0);
   head->setHelp(QStringLiteral("S23-08 다운로드 대기열"),
-                QStringLiteral("옅은 막대 = 서버 준비, 진한 막대 = 받은 양. 일시정지 · 끊김 뒤에는 이어받고, 다 받으면 SHA-256 으로 "
-                               "확인합니다."));
-  queue_count_ = muted(QStringLiteral("0"), panel);
+                QStringLiteral("옅은 막대 = 서버 준비, 진한 막대 = 받은 양. 준비된 파일부터 바로 받습니다."),
+                QStringLiteral("◔ 준비 · ▼ 받는 중 · ↻ 이어받기(끊긴 곳부터 HTTP Range) · ⇄ 노드 전환(새 노드에서 구간을 다시 계산해 "
+                               "보여 주고, 확인하면 재요청) · ✓ 검증 완료(SHA-256 일치) · ✕ 실패. 서버 보관 24시간."));
+  queue_count_ = mutedLabel(QStringLiteral("0"), head, m::kTextSm);
   queue_count_->setObjectName(QStringLiteral("S23-08-count"));
   head->addWidget(queue_count_);
   col->addWidget(head);
   queue_list_ = new QWidget;
+  queue_list_->setObjectName(QStringLiteral("S23-08-list"));
+  queue_list_->setAttribute(Qt::WA_StyledBackground);
   queue_box_ = new QVBoxLayout(queue_list_);
-  queue_box_->setContentsMargins(0, 0, 0, 0);
-  queue_box_->setSpacing(0);
+  queue_box_->setContentsMargins(m::kSpaceLg, m::kSpaceXs, m::kSpaceLg, m::kSpaceXs);
+  queue_box_->setSpacing(m::kSpaceMd + m::kSpace2xs);
   queue_box_->addStretch();
   auto* scroll = new QScrollArea(panel);
   scroll->setWidgetResizable(true);
   scroll->setFrameShape(QFrame::NoFrame);
+  scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   scroll->setWidget(queue_list_);
   col->addWidget(scroll, 1);
-  queue_empty_ = muted(QStringLiteral("대기열이 비어 있습니다"), panel);
+  queue_empty_ = mutedLabel(QStringLiteral("대기열이 비어 있습니다"), panel, m::kTextSm);
   queue_empty_->setObjectName(QStringLiteral("S23-08-empty"));
   queue_empty_->setAlignment(Qt::AlignCenter);
   col->addWidget(queue_empty_);
@@ -471,20 +588,21 @@ void DownloadPage::rebuildTree() {
   building_ = true;
   tree_->clear();
   QMap<QString, QTreeWidgetItem*> groups;
-  int allowed = 0;
+  const QColor dim = ui::ThemeManager::instance().color(u"tx4");
   for (const CameraInfo& c : cameras_) {
     const QString gname = regions_.value(c.region, c.region.isEmpty() ? QStringLiteral("지역 미지정") : c.region);
     QTreeWidgetItem*& g = groups[gname];
     if (!g) {
       g = new QTreeWidgetItem(tree_, {gname});
+      g->setData(0, kRegionName, gname);
       g->setFlags(g->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsAutoTristate);
       g->setCheckState(0, Qt::Unchecked);
       g->setExpanded(true);
     }
-    auto* it = new QTreeWidgetItem(g, {c.can_export ? c.name : QStringLiteral("%1  ⊘ 권한 없음").arg(c.name)});
+    auto* it = new QTreeWidgetItem(g, {c.can_export ? c.name : QStringLiteral("%1  권한 없음").arg(c.name)});
     it->setData(0, Qt::UserRole, c.id);
+    it->setData(0, kRegionName, c.name);
     if (c.can_export) {
-      ++allowed;
       it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
       it->setCheckState(0, want.contains(c.id) ? Qt::Checked : Qt::Unchecked);
     } else {
@@ -492,17 +610,30 @@ void DownloadPage::rebuildTree() {
       it->setCheckState(0, Qt::Unchecked);
       it->setFlags(it->flags() & ~(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable));
       it->setToolTip(0, QStringLiteral("권한: EXPORT 필요"));
+      it->setIcon(0, ui::colorIcon(QStringLiteral("lock-simple"), dim));
     }
   }
+  markPartial();
   building_ = false;
   if (!cameras_.isEmpty()) want_.clear();  // 목록이 오기 전에 받은 의도는 목록이 온 뒤에 체크한다
   if (cameras_.isEmpty())
     cam_state_->showEmpty(QStringLiteral("볼 수 있는 카메라가 없습니다"), QStringLiteral("카메라 · 권한은 관리자에게 요청합니다"));
   else
     cam_state_->showReady();
-  cam_count_->setText(QStringLiteral("%1대 중 %2대 가능").arg(cameras_.size()).arg(allowed));
   filterTree();
   refresh();
+}
+
+void DownloadPage::markPartial() {
+  // 캔버스: 일부만 고른 폴더 옆 "일부"
+  const bool was = building_;
+  building_ = true;
+  for (int i = 0; i < tree_->topLevelItemCount(); ++i) {
+    QTreeWidgetItem* g = tree_->topLevelItem(i);
+    const QString name = g->data(0, kRegionName).toString();
+    g->setText(0, g->checkState(0) == Qt::PartiallyChecked ? QStringLiteral("%1   일부").arg(name) : name);
+  }
+  building_ = was;
 }
 
 void DownloadPage::filterTree() {
@@ -512,7 +643,8 @@ void DownloadPage::filterTree() {
     int shown = 0;
     for (int k = 0; k < g->childCount(); ++k) {
       QTreeWidgetItem* it = g->child(k);
-      const bool hit = q.isEmpty() || it->text(0).contains(q, Qt::CaseInsensitive) || g->text(0).contains(q, Qt::CaseInsensitive);
+      const bool hit = q.isEmpty() || it->text(0).contains(q, Qt::CaseInsensitive) ||
+                       g->data(0, kRegionName).toString().contains(q, Qt::CaseInsensitive);
       it->setHidden(!hit);
       shown += hit;
     }
@@ -594,18 +726,19 @@ void DownloadPage::refresh() {
   const bool overnight = QDateTime::fromMSecsSinceEpoch(r.from_us / 1000, deps_.zone).date() !=
                          QDateTime::fromMSecsSinceEpoch(r.to_us / 1000, deps_.zone).date();
   duration_->setText(span > 0 ? durationLabel(span) + (overnight ? QStringLiteral(" · 자정 넘김") : QString()) : QStringLiteral("—"));
+  cam_count_->setText(QStringLiteral("%1대").arg(r.cameras.size()));
   QMap<QString, QString> names;
   for (const QString& id : r.cameras) names[id] = cameraName(id);
   estimate_->setQuery(r.cameras, names, r.from_us, r.to_us, r.stream);
 
-  password_row_->setVisible(!mp4);
-  for (QCheckBox* c : {subs_, wm_, mask_}) {
+  password_box_->setVisible(!mp4);
+  // 워터마크 · 가림은 MP4 만(원본이면 숨기지 않고 비활성 + 툴팁) — 시각 자막도 MP4 트랙
+  for (CheckChip* c : {subs_, wm_, mask_}) {
     c->setEnabled(mp4);
-    c->setToolTip(mp4 ? QString() : QStringLiteral("원본 형식에는 넣을 수 없습니다"));
+    c->setToolTip(mp4 ? (c == mask_ ? QStringLiteral("S22 에서 정한 마스크 영역") : QString()) : QStringLiteral("원본 형식에는 넣을 수 없습니다"));
   }
-  processing_->setText(processingLabel(r));
-  processing_->setProperty("tone", needsReencode(r) ? QStringLiteral("warn") : mp4 ? QStringLiteral("ok") : QString());
-  ui::kit::repolish(processing_);
+  processing_->setNotice(needsReencode(r) ? QStringLiteral("warn") : mp4 ? QStringLiteral("ok") : QStringLiteral("plain"), processingHead(r),
+                         processingSub(r));
   name_preview_->setText(r.cameras.isEmpty() ? QStringLiteral("파일 이름 — 카메라_날짜_시작-끝")
                                              : fileNamePreview(cameraName(r.cameras.first()), r.from_us,
                                                                r.split_minutes > 0 ? std::min(r.to_us, r.from_us + qint64(r.split_minutes) * 60'000'000)
@@ -615,7 +748,7 @@ void DownloadPage::refresh() {
   const Estimate& e = estimate_->estimate();
   switch (estimate_->status()) {
     case EstimateView::Status::Ready:
-      estimate_label_->setText(QStringLiteral("예상 %1 · 파일 %2개 · 처리 약 %3분")
+      estimate_label_->setText(QStringLiteral("예상 %1 · 파일 %2개 · 약 %3분")
                                    .arg(sizeLabel(e.bytes()))
                                    .arg(e.files())
                                    .arg(estimatedMinutes(r)));
@@ -624,9 +757,8 @@ void DownloadPage::refresh() {
     default: estimate_label_->setText(QStringLiteral("예상 불가"));
   }
   // 트리가 EXPORT 없는 카메라를 막으므로 여기서 고른 것은 바로 준비된다. 서버 정책이 결재를 요구하면(2단계)
-  // 작업이 ◔ 결재 대기로 대기열에 보이고, 승인되면 자동으로 받는다.
-  approval_->setText(QStringLiteral("결재 — 서버 정책이 요구하면 대기열에 ◔ 결재 대기로 보입니다(승인되면 자동으로 받음)"));
-  approval_->setProperty("muted", true);
+  // 작업이 ◔ 결재 대기로 대기열에 보이고, 승인되면 자동으로 받는다. 계약에 정책 조회가 없어 미리 "필요" 를 단정하지 않는다.
+  approval_->setText(QStringLiteral("○ 결재는 서버 정책 — 필요하면 대기열에 결재 대기"), QStringLiteral("muted"));
   const QString p = problem();
   problem_->setText(p);
   problem_->setVisible(!p.isEmpty());
@@ -642,16 +774,25 @@ ExportTask* DownloadPage::start() {
 }
 
 void DownloadPage::rebuildQueue() {
+  // 지우기 확인 단추(행 안)에서 불릴 수 있어 트리에서 떼고 나중에 지운다
   while (queue_box_->count() > 1) {
     QLayoutItem* it = queue_box_->takeAt(0);
-    delete it->widget();
+    if (QWidget* w = it->widget()) {
+      w->hide();
+      w->setParent(nullptr);
+      w->deleteLater();
+    }
     delete it;
   }
   const QList<ExportTask*> tasks = deps_.queue ? deps_.queue->tasks() : QList<ExportTask*>{};
   int i = 0;
   for (ExportTask* t : tasks) {
-    auto* row = new TaskRow(t, QStringLiteral("S23-08-job-%1").arg(i), deps_.zone, queue_list_);
+    auto* row = new TaskRow(t, QStringLiteral("S23-08-job-%1").arg(i), deps_.zone, queue_list_, TaskRow::Style::Card);
+    row->setCameraNames([this](const QString& id) { return cameraName(id); });
     connect(row, &TaskRow::ledgerRequested, this, [this] { emit intentRequested(QStringLiteral("export.requests"), {}); });
+    connect(row, &TaskRow::removeRequested, this, [this, t] {
+      if (deps_.queue) deps_.queue->remove(t);
+    });
     queue_box_->insertWidget(i++, row);
   }
   queue_count_->setText(QString::number(tasks.size()));
@@ -661,8 +802,9 @@ void DownloadPage::rebuildQueue() {
 void DownloadPage::refreshBanner() {
   const QString node = deps_.queue ? deps_.queue->switchedNode() : QString();
   banner_->setVisible(!node.isEmpty());
-  banner_text_->setText(QStringLiteral("⇄ %1 로 전환됨 %2 · 자동 재로그인 완료")
-                            .arg(node, QDateTime::fromMSecsSinceEpoch(now() / 1000, deps_.zone).toString(QStringLiteral("HH:mm:ss"))));
+  banner_text_->setText(QStringLiteral("⇄ %1 로 전환됨").arg(node), QStringLiteral("act"));
+  banner_time_->setText(QStringLiteral("%1 · 자동 재로그인 완료")
+                            .arg(QDateTime::fromMSecsSinceEpoch(now() / 1000, deps_.zone).toString(QStringLiteral("HH:mm:ss"))));
 }
 
 qint64 DownloadPage::now() const { return deps_.now ? deps_.now() : QDateTime::currentMSecsSinceEpoch() * 1000; }
