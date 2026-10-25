@@ -9,7 +9,7 @@ const fs = require('node:fs'), path = require('node:path'), crypto = require('no
 const S = require('./state'), G = require('./git'), K = require('./checks');
 
 const FID_RE = /^f-\d{8}-\d{6}-[0-9a-f]{4}$/;
-const DEFAULTS = { jobs: 3, maxCards: 12, budgetUsd: 60, cardBudgetUsd: 15, planBudgetUsd: 3, maxAttempts: 2, planTimeoutMs: 20 * 60 * 1000 };
+const DEFAULTS = { jobs: 3, maxCards: 12, budgetUsd: 60, cardBudgetUsd: 15, planBudgetUsd: 3, maxAttempts: 4, planTimeoutMs: 20 * 60 * 1000 };
 
 const newFid = () => S.newId().replace(/^t-/, 'f-');
 function dirs(root, fid) {
