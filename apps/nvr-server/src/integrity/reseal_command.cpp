@@ -30,15 +30,12 @@ namespace fs = std::filesystem;
 
 namespace {
 
-struct LocalAdmin {
-  bool ok = false;
-  std::string how;  // ok 면 확인 방법(elevated · root · test_assume), 아니면 거부 사유(not_admin · remote_session)
-};
-
 bool envIs(const char* name, const char* value) {
   const char* e = std::getenv(name);
   return e && std::string(e) == value;
 }
+
+}  // namespace
 
 LocalAdmin checkLocalAdmin() {
   if (nvr::Edition::current().isDev() && envIs("NVR_TEST_ASSUME_LOCAL_ADMIN", "1")) return {true, "test_assume"};
@@ -60,8 +57,6 @@ LocalAdmin checkLocalAdmin() {
   return {true, "root"};
 #endif
 }
-
-}  // namespace
 
 int runResealConfig(const app::Config& cfg, const std::string& passphrase) {
   try {

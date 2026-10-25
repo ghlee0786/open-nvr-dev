@@ -19,6 +19,7 @@
 #include "ingest/camera_session_manager.h"
 #include "ingest/routes.h"
 #include "integrity/config_mac.h"
+#include "integrity/integrity_monitor.h"
 #include "live/ladder.h"
 #include "live/live_hub.h"
 #include "media/endpoint_routes.h"
@@ -219,6 +220,14 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
 
   // 설정 MAC(PRD R21.8) — 서버 밖에서 고친 보호 테이블 · 설정 파일이면 시동을 거부한다.
   integrity::ConfigMacGuard config_mac(*db, integrity::loadConfigMacKey(*keystore), cfg.config_file);
+  // 제품 무결성(PRD R21.7 · R21.8) — 변조된 코드로 REST 를 열지 않는다. 판정 · 로그 · 감사는 IntegrityMonitor 가 한다.
+  integrity::IntegrityMonitor::Options integrity_opts;
+  integrity_opts.profile = *nvr::integrity::parseProfile(cfg.product.profile);
+  integrity::IntegrityMonitor integrity_monitor(integrity_opts, &config_mac, &audit);
+  if (integrity_monitor.startupCheck() == nvr::integrity::Verdict::Refuse) {
+    nvr::log::get()->flush();
+    return 1;
+  }
   auto integrityFailed = [&](const integrity::ConfigMacResult& r) {
     auth::AuditEvent ev;
     ev.action = "integrity.failed";
@@ -236,12 +245,11 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
     nvr::log::get()->flush();
     return 1;
   }
-  config_mac.start([&](const integrity::ConfigMacResult& r) {
-    nvr::log::json({{"level", "critical"}, {"event", "integrity.failed"}, {"target", "config"}, {"mismatched", r.mismatched}});
-    integrityFailed(r);
-  });
+  config_mac.start([&](const integrity::ConfigMacResult& r) { integrity_monitor.onConfigTamper(r); });
+  integrity_monitor.start();
 
   api::ApiServer api(auth, tls);
+  api.setIntegrityGuard([&] { return integrity_monitor.writesAllowed(); });
   cluster::ClusterConfig cc;
   cc.role = cfg.cluster.role;
   cc.node_id = node_id;
@@ -267,6 +275,7 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
   routes.keys = keystore.get();
   routes.keyring = &keyring;
   routes.recindex = index.get();
+  routes.integrity_monitor = &integrity_monitor;
   api::registerCoreRoutes(api, routes);
 
   onvif::OnvifManager onvif(*db, &secrets);
@@ -343,6 +352,7 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
     recorder.stop();
     cluster.stop();
     db->unsubscribe(sub);
+    integrity_monitor.stop();
     config_mac.stop();
   };
 
