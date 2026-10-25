@@ -54,6 +54,7 @@ class PortSlotTest(unittest.TestCase):
         self.out = Path(self._tmp.name) / "out"
         self.out.mkdir()
         self._env = {k: os.environ.get(k) for k in ("NVR_DEV_LOCK_DIR", "NVR_PORT_BASE")}
+        self.real_locks = portslot.lock_dir()  # 임시 폴더로 바꾸기 전 — hold_real_test_blocks 가 쓴다
         os.environ["NVR_DEV_LOCK_DIR"] = str(self.locks)
         os.environ.pop("NVR_PORT_BASE", None)
         self._children = []
@@ -67,6 +68,30 @@ class PortSlotTest(unittest.TestCase):
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+
+    def hold_real_test_blocks(self, timeout=240.0):
+        """실제 포트를 bind 해 보는 시험의 첫 줄. 이 시험들은 임시 잠금 폴더로 슬롯 0 의 블록 0 · 1 과 슬롯 49 의 블록 전부에서
+        포트를 bind 하는데, 실제 잠금 폴더는 그 블록이 비었다고 보아 동시에 도는 다른 검사의 시험 프로세스(자기 슬롯 블록이 차면
+        슬롯 0 블록 0 부터 넘어온다)가 같은 포트를 받을 수 있다. 시험 동안 실제 잠금 폴더에서 그 블록을 모두 쥔다(port_slot_test.cpp
+        의 holdRealTestBlocks 와 같다). 일부만 쥔 채 기다리지 않는다 — 서로 기다리다 멈추지 않게 모두 놓고 다시 시도한다."""
+        blocks = [(0, 0), (0, 1)] + [(portslot.SLOT_COUNT - 1, b) for b in range(portslot.BLOCKS_PER_SLOT)]
+        end = time.monotonic() + timeout
+        while True:
+            got = []
+            for s, b in blocks:
+                h = portslot.try_lock(portslot._block_path(self.real_locks, s, b))
+                if h is None:
+                    break
+                got.append(h)
+            if len(got) == len(blocks):
+                for h in got:
+                    self.addCleanup(h.close)
+                return
+            for h in got:
+                h.close()
+            if time.monotonic() > end:
+                self.fail(f"포트 블록을 {timeout:.0f}초 안에 잡지 못했다 — 다른 시험 프로세스가 놓지 않는다: {self.real_locks}")
+            time.sleep(0.2)
 
     def start_child(self, port_base=None):
         env = dict(os.environ)
@@ -131,6 +156,7 @@ class PortSlotTest(unittest.TestCase):
             x.close()
 
     def test_child_holds_until_killed(self):
+        self.hold_real_test_blocks()
         p, slot, port = self.start_child()
         self.assertEqual(slot, 1)
         self.assertTrue(in_block(port, 0, 0), port)
@@ -153,15 +179,18 @@ class PortSlotTest(unittest.TestCase):
         bh.close()
 
     def test_aligned_port_base_prefers_that_slot(self):
+        self.hold_real_test_blocks()
         last = portslot.SLOT_COUNT - 1
         _, _, port = self.start_child(portslot.slot_base(last))
         self.assertTrue(in_block(port, last, 0), port)
 
     def test_unaligned_port_base_uses_slot_order(self):
+        self.hold_real_test_blocks()
         _, _, port = self.start_child(portslot.slot_base(portslot.SLOT_COUNT - 1) + 1)
         self.assertTrue(in_block(port, 0, 0), port)
 
     def test_allocator_never_repeats_and_moves_to_next_block(self):
+        self.hold_real_test_blocks()
         last = portslot.SLOT_COUNT - 1  # 다른 실행이 거의 쓰지 않는 끝 슬롯 — 실제 할당기와 bind 확인이 겹치지 않게
         alloc = portslot.PortAllocator(self.locks, last)
         self.addCleanup(alloc.close)
@@ -177,6 +206,7 @@ class PortSlotTest(unittest.TestCase):
         self.assertIn((0, 0), blocks, "선호 슬롯이 차면 슬롯 0 의 블록으로 넘어가야 한다")
 
     def test_allocator_skips_ports_in_use(self):
+        self.hold_real_test_blocks()
         alloc = portslot.PortAllocator(self.locks, portslot.SLOT_COUNT - 1)
         self.addCleanup(alloc.close)
         first = alloc.take()
@@ -190,6 +220,7 @@ class PortSlotTest(unittest.TestCase):
             self.assertEqual(alloc.take(5), first + 7, "연속 구간 가운데에 쓰는 포트가 끼면 그 뒤에서 찾는다")
 
     def test_allocator_skips_wildcard_listener(self):
+        self.hold_real_test_blocks()
         # 다른 프로그램이 0.0.0.0:P 로 듣는 포트 — Windows 는 127.0.0.1:P bind 를 허락하지만 연결은 그 프로그램에 닿는다
         alloc = portslot.PortAllocator(self.locks, portslot.SLOT_COUNT - 1)
         self.addCleanup(alloc.close)
@@ -199,6 +230,7 @@ class PortSlotTest(unittest.TestCase):
             self.assertEqual(alloc.take(), first + 2)
 
     def test_allocator_thread_safe(self):
+        self.hold_real_test_blocks()
         alloc = portslot.PortAllocator(self.locks, portslot.SLOT_COUNT - 1)
         self.addCleanup(alloc.close)
         got = [[] for _ in range(4)]

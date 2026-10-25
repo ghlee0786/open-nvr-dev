@@ -40,16 +40,27 @@ endfunction()
 # nvr_server_test_executable(<name> <소스…> DEPS … [PROPERTIES …] [SERIAL <gtest 필터>]) — GoogleTest 실행 파일 하나.
 # NVR_SOURCE_DIR 로 저장소 루트를 알려 준다. SERIAL 에 든 시험(gtest 필터, 'A.B:C.*')만 RUN_SERIAL 로 따로 등록한다 —
 # ctest -j 에서 다른 시험과 겹치면 재는 값(시간 상한)이 흔들리는 시험. 나머지는 그 필터를 뺀 채 함께 돈다.
+# NET <gtest 필터>: 그 시험만 라벨 net(네트워크 시험 묶음 — scripts/check-parallel.ps1)을 붙인다. 폴더 전체가 네트워크
+# 시험이 아닐 때 쓴다(폴더 전체면 set_property(DIRECTORY PROPERTY LABELS net)). SERIAL 과 함께 쓰지 않는다.
 function(nvr_server_test_executable name)
-  cmake_parse_arguments(ARG "" "SERIAL" "DEPS;PROPERTIES" ${ARGN})
+  cmake_parse_arguments(ARG "" "SERIAL;NET" "DEPS;PROPERTIES" ${ARGN})
   add_executable(${name} ${ARG_UNPARSED_ARGUMENTS})
   target_link_libraries(${name} PRIVATE GTest::gtest_main nvr_test_support ${ARG_DEPS})
   target_compile_definitions(${name} PRIVATE NVR_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
-  if(ARG_SERIAL)
-    gtest_discover_tests(${name} DISCOVERY_MODE PRE_TEST TEST_FILTER "-${ARG_SERIAL}"
+  if(ARG_SERIAL AND ARG_NET)
+    message(FATAL_ERROR "${name}: SERIAL 과 NET 을 함께 줄 수 없다")
+  elseif(ARG_SERIAL)
+    set(split "${ARG_SERIAL}")
+    set(split_props RUN_SERIAL TRUE)
+  elseif(ARG_NET)
+    set(split "${ARG_NET}")
+    set(split_props LABELS net)
+  endif()
+  if(split)
+    gtest_discover_tests(${name} DISCOVERY_MODE PRE_TEST TEST_FILTER "-${split}"
       PROPERTIES TIMEOUT 300 ${ARG_PROPERTIES})
-    gtest_discover_tests(${name} DISCOVERY_MODE PRE_TEST TEST_FILTER "${ARG_SERIAL}"
-      PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE ${ARG_PROPERTIES})
+    gtest_discover_tests(${name} DISCOVERY_MODE PRE_TEST TEST_FILTER "${split}"
+      PROPERTIES TIMEOUT 300 ${split_props} ${ARG_PROPERTIES})
   else()
     gtest_discover_tests(${name} DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 300 ${ARG_PROPERTIES})
   endif()
@@ -59,9 +70,9 @@ endfunction()
 # - *_perf_test.cpp(성능 기준)는 <name 의 _test → _perf_test> 로 따로 묶고 라벨 perf · RUN_SERIAL 을 붙인다
 #   (기본 검사에서 빠지고, 다른 시험과 겹쳐 재지 않는다).
 # - *_load_test.cpp(대량 부하)는 NVR_LOAD_TESTS 일 때만 <name 의 _test → _load_test> 로 묶고 라벨 load 를 붙인다.
-# - SERIAL <gtest 필터>: <name> 안의 그 시험만 RUN_SERIAL(nvr_server_test_executable 참고).
+# - SERIAL <gtest 필터>: <name> 안의 그 시험만 RUN_SERIAL. NET <gtest 필터>: 그 시험만 라벨 net(nvr_server_test_executable 참고).
 function(nvr_server_test name)
-  cmake_parse_arguments(ARG "" "SERIAL" "SOURCES;DEPS" ${ARGN})
+  cmake_parse_arguments(ARG "" "SERIAL;NET" "SOURCES;DEPS" ${ARGN})
   nvr_server_glob(tests "*_test.cpp")
   set(perf ${tests})
   list(FILTER perf INCLUDE REGEX "_perf_test\\.cpp$")
@@ -70,7 +81,7 @@ function(nvr_server_test name)
   list(FILTER tests EXCLUDE REGEX "_(perf|load)_test\\.cpp$")
   string(REGEX REPLACE "_test$" "" base ${name})
 
-  nvr_server_test_executable(${name} ${tests} ${ARG_SOURCES} DEPS ${ARG_DEPS} SERIAL "${ARG_SERIAL}")
+  nvr_server_test_executable(${name} ${tests} ${ARG_SOURCES} DEPS ${ARG_DEPS} SERIAL "${ARG_SERIAL}" NET "${ARG_NET}")
   if(perf)
     nvr_server_test_executable(${base}_perf_test ${perf} ${ARG_SOURCES} DEPS ${ARG_DEPS}
       PROPERTIES LABELS perf RUN_SERIAL TRUE)

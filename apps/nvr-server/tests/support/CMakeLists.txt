@@ -9,3 +9,5 @@ target_link_libraries(nvr_test_support PUBLIC nvrcore PRIVATE asio::asio)
 target_compile_definitions(nvr_test_support PRIVATE NVR_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
 nvr_server_test(nvr_test_support_test DEPS asio::asio)
+# 포트 슬롯 · 할당기 · 시험 카메라 시험은 실제 포트를 bind 한다 — 네트워크 시험 묶음(라벨 net) — scripts/check-parallel.ps1
+set_property(DIRECTORY PROPERTY LABELS net)

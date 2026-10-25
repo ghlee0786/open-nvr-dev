@@ -6,6 +6,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 #include <asio.hpp>
 
@@ -173,6 +174,29 @@ FileLock acquireSlot(int* slot_out, int first) {
   }
   throw std::runtime_error("빈 포트 슬롯이 없다 — " + u8(dir / "port-slots") + " 의 slot-" + twoDigits(first) +
                            ".lock ~ slot-" + twoDigits(kSlotCount - 1) + ".lock 이 모두 사용 중이다");
+}
+
+std::optional<std::vector<FileLock>> tryReserveBlocks(const fs::path& lock_dir,
+                                                      const std::vector<std::pair<int, int>>& blocks) {
+  std::vector<FileLock> got;
+  for (auto [s, b] : blocks) {
+    auto lock = FileLock::tryAcquire(blockLockPath(lock_dir, s, b));
+    if (!lock) return std::nullopt;  // 잡은 것은 got 이 풀린다 — 일부만 쥔 채 기다리면 서로 기다리다 멈출 수 있다
+    got.push_back(std::move(*lock));
+  }
+  return got;
+}
+
+std::vector<FileLock> reserveBlocks(const fs::path& lock_dir, const std::vector<std::pair<int, int>>& blocks,
+                                    std::chrono::seconds timeout) {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  for (;;) {
+    if (auto got = tryReserveBlocks(lock_dir, blocks)) return std::move(*got);
+    if (std::chrono::steady_clock::now() > deadline)
+      throw std::runtime_error("포트 블록을 " + std::to_string(timeout.count()) + "초 안에 잡지 못했다 — 다른 시험 프로세스가 " +
+                               u8(lock_dir / "port-slots") + " 의 블록 잠금을 놓지 않는다");
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  }
 }
 
 PortAllocator::PortAllocator(fs::path lock_dir, std::optional<int> prefer_slot)
