@@ -1,18 +1,23 @@
 #pragma once
 // 이벤트 규칙 — 설정 작업 공간의 페이지 "rules"(objectName S19). 와이어프레임 EventRules.dc.html.
-//   머리줄: 이벤트 규칙 · ? · 저장 상태 · [되돌리기] [시험 실행] [저장]
-//   왼쪽(S19-01): 규칙 목록(우선순위 기호 · 이름 · ● 사용/○ 꺼짐 · 요약) · 검색 · 카메라 거르기 · 고른 규칙 [선택 중지]
-//   가운데: 이름 · 사용 · 우선순위 → 트리거(S19-02, 하나라도) → 조건(S19-03, 카메라 범위 · 일정) → 동작(S19-04, 순서대로)
-//           · 시험 실행 결과(S19-05, 드라이런 — 아무것도 보내지 않음) · [규칙 삭제](S19-06)
+//   머리줄: 이벤트 규칙 · ? · 저장 상태 · [되돌리기] [시험 실행] [저장]   (그 아래 저장 실패 · 고칠 곳 · 알림 띠)
+//   왼쪽(S19-01): 규칙 목록(우선순위 기호 · 이름 · 사용/꺼짐 · 요약) · 검색 · 카메라 거르기 · 고른 규칙 [선택 중지]
+//   가운데: 이름 · 사용 · 우선순위 → 트리거(S19-02, 하나라도) → 조건(S19-03, 카메라 · 시간 · 객체 · 지속 · 억제 · 무장, 모두)
+//           → 동작(S19-04, 순서대로) · 시험 실행(S19-05, 모의 / 실제 출력 포함) · 최근 7일 통계 · [전후 비교] · [규칙 삭제](S19-06)
 // 위험 동작(삭제 · 일괄 중지)은 영향 범위 + 사유 + 대상 이름 입력(DangerConfirm). 삭제 창에는 [끄기만] 을 함께 둔다.
+// 실제 출력 포함 시험은 "경광등 · 웹훅 · 메일이 실제로 나갑니다" 확인 줄의 [실제로 실행] 을 눌러야만 보낸다(실행마다 확인).
 // 서버 판정: GET /api/v1/event-rules 가 404 · 405 · 501 이면 목록은 '서버 준비 중' 이고, 새 규칙 초안 · 시험 실행은 되지만
 // 저장은 '저장 실패 · 서버 준비 중' 으로 남는다(편집 유지). 403 이면 권한 없음 카드.
-// event.rule.manage 가 없으면 같은 화면을 읽기 전용으로 연다 — 입력 · 저장 · 삭제는 비활성 + 툴팁(숨기지 않음).
+// event.rule.manage 가 없으면 같은 화면을 읽기 전용으로 연다 — 입력 · 저장 · 삭제 · 실제 출력 시험은 비활성 + 툴팁(숨기지 않음).
+// 통계(S19-06)는 GET /api/v1/alarms?from=&to=(최근 7일)의 rule_id · count · state 로 센다. 못 받으면 그 줄만 '통계 없음'.
 #include <functional>
 
+#include <QHash>
 #include <QList>
 #include <QPointer>
+#include <QSet>
 #include <QString>
+#include <QVariantMap>
 #include <QWidget>
 #include <nlohmann/json.hpp>
 
@@ -26,6 +31,7 @@ class QFrame;
 class QLabel;
 class QLineEdit;
 class QPushButton;
+class QSpinBox;
 class QTimeEdit;
 class QVBoxLayout;
 
@@ -39,6 +45,8 @@ class ScreenState;
 }
 
 namespace nvr::client::screens::rules {
+
+class SymbolLabel;
 
 class RulesPage : public QWidget {
   Q_OBJECT
@@ -66,15 +74,28 @@ class RulesPage : public QWidget {
   bool readOnly() const;
   bool serverPending() const { return server_pending_; }
   QList<Issue> issues() const { return issues_; }
+  // 최근 7일 통계를 받았나 · 그 규칙의 통계
+  bool statsLoaded() const { return stats_ok_; }
+  RuleStats stats(const QString& id) const { return stats_.value(id); }
 
+  // 와이어프레임 DCLogic 핸들러와 같은 이름의 상태 전환
   void save();
   void revert();
-  void runTest();
+  void runTest();     // 모의면 바로 실행, 실제 출력 포함이면 확인 줄(realAsk)을 띄운다
+  void modeMock();    // 모의로 · 확인 줄 닫음
+  void modeReal();    // 실제 출력 포함으로 · 확인 줄을 띄움(읽기 전용이면 무시)
+  void realGo();      // 확인 줄의 [실제로 실행]
+  void closeTest();   // 시험 결과 닫기
+  void closeToast();  // 알림 닫기
+  bool testReal() const { return test_real_; }
+  bool realAsking() const { return real_ask_; }
   QDialog* askDelete();
   QDialog* askBulkStop();
 
  signals:
   void notice(const QString& text);
+  // 다른 화면 열기(전후 비교 → events.search {cameras, from_us, to_us, type})
+  void intentRequested(const QString& id, const QVariantMap& args);
 
  protected:
   void showEvent(QShowEvent* event) override;
@@ -88,6 +109,7 @@ class RulesPage : public QWidget {
   QWidget* buildConditionCard(QWidget* parent);
   QWidget* buildActionCard(QWidget* parent);
   QWidget* buildTestPanel(QWidget* parent);
+  QWidget* buildStats(QWidget* parent);
 
   void applyLoaded();
   void selectRule(const QString& id);
@@ -97,10 +119,16 @@ class RulesPage : public QWidget {
   void fillTriggers();
   void fillScope();
   void fillSchedule();
+  void fillExtras();
+  void applyCondOpen();
   void fillActions();
+  void fillStats();
+  void paintIcons();
   void edited();  // 입력이 draft_ 를 바꾼 뒤
   void refreshState();
+  void refreshTest();
   void showIssues();
+  void startTest(bool real);
   void stopRules(const QList<Rule>& targets, const QString& reason);
   void deleteRule(const QString& reason);
   void fail(const QString& head, const QString& reason, bool save);
@@ -113,6 +141,8 @@ class RulesPage : public QWidget {
   bool switching_ = false;
   bool server_pending_ = false;
   bool filling_ = false;
+  bool just_saved_ = false;  // 이번에 저장함 → "✓ 저장됨 HH:mm"
+  QString saved_at_;
   int generation_ = 0;
   int outstanding_ = 0;
   net::ApiResult list_result_;  // GET /event-rules
@@ -127,20 +157,30 @@ class RulesPage : public QWidget {
   QString fail_reason_;
   bool fail_save_ = false;  // 실패한 것이 저장이면 [다시 저장] 을 보인다(삭제 · 일괄 중지는 창에서 다시)
   QList<Issue> issues_;
+  QSet<int> expanded_;       // 값 입력을 펼친 동작 행
+  QSet<QString> cond_open_;  // 값 입력을 펼친 조건 줄(camera · schedule · object · duration · suppress · armed)
 
-  QLabel* status_ = nullptr;
-  QLabel* switching_label_ = nullptr;
+  QHash<QString, RuleStats> stats_;
+  bool stats_ok_ = false;
+  QString stats_reason_;
+
+  bool test_real_ = false;  // 시험 방식: 실제 출력 포함
+  bool real_ask_ = false;   // 실제 출력 확인 줄을 보이는 중
+  int test_gen_ = 0;
+
+  SymbolLabel* status_ = nullptr;
+  SymbolLabel* switching_label_ = nullptr;
   QPushButton* revert_ = nullptr;
   QPushButton* test_ = nullptr;
   QPushButton* save_ = nullptr;
   QFrame* fail_band_ = nullptr;
-  QLabel* fail_head_ = nullptr;
+  SymbolLabel* fail_head_ = nullptr;
   QLabel* fail_text_ = nullptr;
   QPushButton* retry_ = nullptr;
   QFrame* error_band_ = nullptr;
   QLabel* error_text_ = nullptr;
   QFrame* toast_ = nullptr;
-  QLabel* toast_text_ = nullptr;
+  SymbolLabel* toast_text_ = nullptr;
   ui::kit::ScreenState* state_ = nullptr;
 
   QLabel* count_ = nullptr;
@@ -165,10 +205,14 @@ class RulesPage : public QWidget {
   QPushButton* scope_add_ = nullptr;
   QLabel* scope_text_ = nullptr;
   QCheckBox* always_ = nullptr;
+  QWidget* schedule_edit_ = nullptr;
   QList<QPushButton*> days_;
   QTimeEdit* from_ = nullptr;
   QTimeEdit* to_ = nullptr;
   QLabel* schedule_text_ = nullptr;
+  QVBoxLayout* extras_box_ = nullptr;
+  QComboBox* extra_pick_ = nullptr;
+  QPushButton* extra_add_ = nullptr;
   QVBoxLayout* actions_box_ = nullptr;
   QComboBox* action_pick_ = nullptr;
   QPushButton* action_add_ = nullptr;
@@ -176,13 +220,25 @@ class RulesPage : public QWidget {
   QList<QPointer<QWidget>> row_inputs_;
 
   QFrame* test_panel_ = nullptr;
-  QLabel* test_running_ = nullptr;
+  QPushButton* mode_mock_ = nullptr;
+  QPushButton* mode_real_ = nullptr;
+  QFrame* real_band_ = nullptr;
+  QPushButton* real_go_ = nullptr;
+  SymbolLabel* test_running_ = nullptr;
   QWidget* test_result_ = nullptr;
+  QLabel* test_source_ = nullptr;
   QLabel* test_event_ = nullptr;
-  QLabel* test_verdict_ = nullptr;
+  SymbolLabel* test_verdict_ = nullptr;
+  QLabel* test_note_ = nullptr;
   QVBoxLayout* test_steps_ = nullptr;
   QVBoxLayout* test_acts_ = nullptr;
-  int test_gen_ = 0;
+
+  QLabel* stat_fired_ = nullptr;
+  QLabel* stat_alarms_ = nullptr;
+  SymbolLabel* stat_false_ = nullptr;
+  QWidget* stat_values_ = nullptr;
+  QLabel* stats_note_ = nullptr;
+  QPushButton* compare_ = nullptr;
   QPushButton* delete_ = nullptr;
 };
 

@@ -22,6 +22,15 @@ qint64 us(int y, int mo, int d, int h, int mi, const QTimeZone& z) {
   return QDateTime(QDate(y, mo, d), QTime(h, mi), z).toMSecsSinceEpoch() * 1000;
 }
 
+TestEvent ev(const QString& type, const QString& camera, qint64 at) {
+  TestEvent e;
+  e.type = type;
+  e.camera = camera;
+  e.at_us = at;
+  e.real = true;
+  return e;
+}
+
 Rule sample() {
   Rule r;
   r.id = QStringLiteral("r1");
@@ -80,7 +89,7 @@ TEST(RulesLogic, ScopeIncludesChildRegionsAndGroups) {
 
 TEST(RulesLogic, TextsAndSearch) {
   const Rule r = sample();
-  EXPECT_EQ(summary(r), QStringLiteral("침입 감지 · 카메라 끊김 → 알람 콘솔 · PTZ 프리셋"));
+  EXPECT_EQ(summary(r), QStringLiteral("침입 · 끊김 → 알람 · 프리셋"));
   EXPECT_EQ(scheduleText(r.schedule), QStringLiteral("월–금 22:00 ~ 06:00"));
   EXPECT_EQ(scheduleText(Schedule{}), QStringLiteral("항상"));
   EXPECT_EQ(actionDetail(r.actions[1], dir()), QStringLiteral("정문 PTZ-01 · 프리셋 2"));
@@ -125,7 +134,7 @@ TEST(RulesLogic, OvernightScheduleBelongsToStartDay) {
   r.scope = Scope{};
   r.triggers = {QStringLiteral("camera.intrusion")};
   auto pass = [&](qint64 at) {
-    return dryRun(r, TestEvent{QStringLiteral("camera.intrusion"), QStringLiteral("a"), at, true}, dir(), z).pass;
+    return dryRun(r, ev(QStringLiteral("camera.intrusion"), QStringLiteral("a"), at), dir(), z).pass;
   };
   // 2026-10-20 = 화요일 · 24 = 토요일 · 26 = 월요일
   EXPECT_TRUE(pass(us(2026, 10, 20, 23, 0, z)));
@@ -141,16 +150,76 @@ TEST(RulesLogic, DryRunReportsEachCondition) {
   const QTimeZone z = QTimeZone::UTC;
   Rule r = sample();
   r.schedule = Schedule{};
-  const TestResult ok = dryRun(r, {QStringLiteral("camera.intrusion"), QStringLiteral("b"), us(2026, 10, 20, 23, 0, z), true}, dir(), z);
+  const TestResult ok = dryRun(r, ev(QStringLiteral("camera.intrusion"), QStringLiteral("b"), us(2026, 10, 20, 23, 0, z)), dir(), z);
   ASSERT_EQ(ok.steps.size(), 3);
   EXPECT_TRUE(ok.pass);
   EXPECT_EQ(ok.steps[0].note, QStringLiteral("침입 감지"));
   EXPECT_EQ(ok.steps[2].note, QStringLiteral("화 23:00 · 항상"));
-  const TestResult out = dryRun(r, {QStringLiteral("camera.intrusion"), QStringLiteral("c"), 0, true}, dir(), z);
+  const TestResult out = dryRun(r, ev(QStringLiteral("camera.intrusion"), QStringLiteral("c"), 0), dir(), z);
   EXPECT_FALSE(out.pass);
   EXPECT_TRUE(out.steps[0].ok);
   EXPECT_FALSE(out.steps[1].ok);
-  EXPECT_FALSE(dryRun(r, {QStringLiteral("camera.motion"), QStringLiteral("a"), 0, true}, dir(), z).steps[0].ok);
+  EXPECT_FALSE(dryRun(r, ev(QStringLiteral("camera.motion"), QStringLiteral("a"), 0), dir(), z).steps[0].ok);
+}
+
+// 조건 칸의 객체 · 지속 · 억제 · 무장(S19-03) — JSON 왕복 · 글 · 드라이런(무장은 ▲ 시험에서만 통과)
+TEST(RulesLogic, ExtraConditionsRoundTripAndDryRun) {
+  const QTimeZone z = QTimeZone::UTC;
+  Rule r = sample();
+  r.schedule = Schedule{};
+  for (const QString& k : extraConditions()) EXPECT_FALSE(hasExtra(r, k)) << k.toStdString();
+  for (const QString& k : extraConditions()) addExtra(r, k);
+  EXPECT_EQ(extraText(r, QStringLiteral("object")), QStringLiteral("사람"));
+  EXPECT_EQ(extraText(r, QStringLiteral("duration")), QStringLiteral("3초 이상"));
+  EXPECT_EQ(extraText(r, QStringLiteral("suppress")), QStringLiteral("같은 카메라 60초 묶음"));
+  EXPECT_EQ(extraText(r, QStringLiteral("armed")), QStringLiteral("야간 경계 모드일 때"));
+  const json j = ruleToJson(r);
+  EXPECT_EQ(j["conditions"]["object"], "person");
+  EXPECT_EQ(j["conditions"]["min_duration_s"], 3);
+  EXPECT_EQ(j["conditions"]["suppress_s"], 60);
+  EXPECT_EQ(j["conditions"]["armed"], "야간 경계");
+  EXPECT_EQ(ruleFromJson(j), r);
+  EXPECT_FALSE(ruleToJson(sample())["conditions"].contains("armed"));  // 없는 조건은 보내지 않는다
+
+  TestResult res = dryRun(r, ev(QStringLiteral("camera.intrusion"), QStringLiteral("b"), us(2026, 10, 20, 23, 0, z)), dir(), z);
+  ASSERT_EQ(res.steps.size(), 7);  // 트리거 · 카메라 · 시간 · 객체 · 지속 · 억제 · 무장
+  EXPECT_EQ(res.steps[0].label, QStringLiteral("트리거 일치"));
+  EXPECT_EQ(res.steps[2].label, QStringLiteral("시간"));
+  EXPECT_TRUE(res.pass);
+  EXPECT_TRUE(res.warned);
+  EXPECT_TRUE(res.steps[6].warn);
+  EXPECT_EQ(res.steps[6].note, QStringLiteral("지금 꺼짐 · 시험에서만 통과"));
+  // 실제 이벤트의 객체 · 지속이 다르면 그 조건에서 떨어진다
+  TestEvent car = ev(QStringLiteral("camera.intrusion"), QStringLiteral("b"), us(2026, 10, 20, 23, 0, z));
+  car.object = QStringLiteral("vehicle");
+  car.duration_us = 1'000'000;
+  res = dryRun(r, car, dir(), z);
+  EXPECT_FALSE(res.pass);
+  EXPECT_FALSE(res.warned);
+  EXPECT_FALSE(res.steps[3].ok);
+  EXPECT_EQ(res.steps[3].note, QStringLiteral("사람 · 이벤트 차량"));
+  EXPECT_FALSE(res.steps[4].ok);
+  clearExtra(r, QStringLiteral("armed"));
+  EXPECT_FALSE(hasExtra(r, QStringLiteral("armed")));
+}
+
+// 최근 7일 통계(S19-06) — 알람 행의 count 합 = 발동, 행 수 = 알람, false_alarm = 오경보, 30% 넘으면 warn
+TEST(RulesLogic, StatsFromAlarms) {
+  const json body = json::array({{{"rule_id", "r1"}, {"count", 3}, {"state", "false_alarm"}, {"opened_us", 2000}},
+                                 {{"rule_id", "r1"}, {"count", 2}, {"state", "resolved"}, {"opened_us", 2000}},
+                                 {{"rule_id", "r1"}, {"state", "open"}, {"opened_us", 2000}},
+                                 {{"rule_id", "r1"}, {"count", 9}, {"state", "false_alarm"}, {"opened_us", 10}},  // 7일 밖
+                                 {{"rule_id", "r2"}, {"count", 1}, {"state", "resolved"}, {"opened_us", 2000}},
+                                 {{"count", 1}}});
+  const auto s = statsFromAlarms(body, 1000);
+  EXPECT_EQ(s.size(), 2);
+  EXPECT_EQ(s.value(QStringLiteral("r1")).fired, 6);
+  EXPECT_EQ(s.value(QStringLiteral("r1")).alarms, 3);
+  EXPECT_EQ(s.value(QStringLiteral("r1")).falses, 1);
+  EXPECT_EQ(s.value(QStringLiteral("r1")).falseRate(), 33);
+  EXPECT_TRUE(s.value(QStringLiteral("r1")).warn());
+  EXPECT_FALSE(s.value(QStringLiteral("r2")).warn());
+  EXPECT_EQ(statsFromAlarms({{"alarms", body}}, 1000).size(), 2);
 }
 
 TEST(RulesLogic, PickTestEventPrefersMatchingRecentEvent) {

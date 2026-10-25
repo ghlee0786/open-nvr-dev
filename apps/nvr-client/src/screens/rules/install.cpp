@@ -11,11 +11,14 @@ void installRules(const ScreenContext& ctx) {
   if (!ctx.host) return;
   ScreenHost* host = ctx.host;
   ui::MainWindow* window = ctx.window;
-  host->addSettingsPage(QStringLiteral("rules"), QStringLiteral("이벤트 규칙"), QStringLiteral("이벤트"), [ctx, window]() -> QWidget* {
+  host->addSettingsPage(QStringLiteral("rules"), QStringLiteral("이벤트 규칙"), QStringLiteral("이벤트"), [ctx, window, host]() -> QWidget* {
     auto* page = new rules::RulesPage({ctx.rest, ctx.session, {}});
     QObject::connect(page, &rules::RulesPage::notice, page, [window](const QString& text) {
       if (window) window->showNotice(text);
     });
+    // [전후 비교] → 이벤트 검색(S6) 의도
+    QObject::connect(page, &rules::RulesPage::intentRequested, page,
+                     [host](const QString& id, const QVariantMap& args) { host->invoke(id, args); });
     return page;
   });
   host->registerIntent(QStringLiteral("rules.open"), [host, window](const QVariantMap& args) {

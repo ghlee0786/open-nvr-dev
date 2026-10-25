@@ -121,8 +121,8 @@ TriggerKind triggerKind(const QString& type) {
 }
 
 QStringList actionTypes() {
-  return {QStringLiteral("alarm"), QStringLiteral("record"), QStringLiteral("preset"),
-          QStringLiteral("relay"), QStringLiteral("webhook"), QStringLiteral("notify")};
+  return {QStringLiteral("alarm"),  QStringLiteral("record"),  QStringLiteral("preset"), QStringLiteral("relay"),
+          QStringLiteral("layout"), QStringLiteral("webhook"), QStringLiteral("notify")};
 }
 
 QString actionLabel(const QString& type) {
@@ -130,9 +130,84 @@ QString actionLabel(const QString& type) {
   if (type == QLatin1String("record")) return QStringLiteral("이벤트 녹화 + 클립");
   if (type == QLatin1String("preset")) return QStringLiteral("PTZ 프리셋");
   if (type == QLatin1String("relay")) return QStringLiteral("릴레이 출력");
+  if (type == QLatin1String("layout")) return QStringLiteral("알람 모니터 화면 전환");
   if (type == QLatin1String("webhook")) return QStringLiteral("웹훅");
   if (type == QLatin1String("notify")) return QStringLiteral("메일 · SMS");
   return type;
+}
+
+QString actionShort(const QString& type) {
+  if (type == QLatin1String("alarm")) return QStringLiteral("알람");
+  if (type == QLatin1String("record")) return QStringLiteral("녹화");
+  if (type == QLatin1String("preset")) return QStringLiteral("프리셋");
+  if (type == QLatin1String("relay")) return QStringLiteral("릴레이");
+  if (type == QLatin1String("layout")) return QStringLiteral("화면 전환");
+  if (type == QLatin1String("webhook")) return QStringLiteral("웹훅");
+  if (type == QLatin1String("notify")) return QStringLiteral("메일 · SMS");
+  return type;
+}
+
+QString triggerShort(const QString& type) {
+  static const QHash<QString, QString> names = {
+      {QStringLiteral("camera.motion"), QStringLiteral("모션")},          {QStringLiteral("camera.intrusion"), QStringLiteral("침입")},
+      {QStringLiteral("camera.line"), QStringLiteral("라인")},            {QStringLiteral("camera.tamper"), QStringLiteral("탬퍼")},
+      {QStringLiteral("camera.io"), QStringLiteral("IO 입력")},           {QStringLiteral("camera.offline"), QStringLiteral("끊김")},
+      {QStringLiteral("camera.online"), QStringLiteral("연결")},          {QStringLiteral("camera.auth_failed"), QStringLiteral("인증 실패")},
+      {QStringLiteral("recording.integrity"), QStringLiteral("녹화 실패")}, {QStringLiteral("storage.volume_failed"), QStringLiteral("디스크")},
+      {QStringLiteral("auth.login_failed"), QStringLiteral("로그인 실패")}, {QStringLiteral("webhook.received"), QStringLiteral("웹훅 수신")},
+      {QStringLiteral("user.button"), QStringLiteral("사용자 버튼")}};
+  return names.value(type, triggerKind(type).label);
+}
+
+QStringList extraConditions() {
+  return {QStringLiteral("object"), QStringLiteral("duration"), QStringLiteral("suppress"), QStringLiteral("armed")};
+}
+
+QString extraLabel(const QString& key) {
+  if (key == QLatin1String("object")) return QStringLiteral("객체");
+  if (key == QLatin1String("duration")) return QStringLiteral("지속");
+  if (key == QLatin1String("suppress")) return QStringLiteral("억제");
+  if (key == QLatin1String("armed")) return QStringLiteral("무장");
+  return key;
+}
+
+bool hasExtra(const Rule& r, const QString& key) {
+  if (key == QLatin1String("object")) return !r.object.isEmpty();
+  if (key == QLatin1String("duration")) return r.min_duration_s > 0;
+  if (key == QLatin1String("suppress")) return r.suppress_s > 0;
+  if (key == QLatin1String("armed")) return !r.armed.isEmpty();
+  return false;
+}
+
+void clearExtra(Rule& r, const QString& key) {
+  if (key == QLatin1String("object")) r.object.clear();
+  if (key == QLatin1String("duration")) r.min_duration_s = 0;
+  if (key == QLatin1String("suppress")) r.suppress_s = 0;
+  if (key == QLatin1String("armed")) r.armed.clear();
+}
+
+void addExtra(Rule& r, const QString& key) {
+  if (hasExtra(r, key)) return;
+  if (key == QLatin1String("object")) r.object = QStringLiteral("person");
+  if (key == QLatin1String("duration")) r.min_duration_s = 3;
+  if (key == QLatin1String("suppress")) r.suppress_s = 60;
+  if (key == QLatin1String("armed")) r.armed = QStringLiteral("야간 경계");
+}
+
+QStringList objectKinds() { return {QStringLiteral("person"), QStringLiteral("vehicle")}; }
+
+QString objectLabel(const QString& kind) {
+  if (kind == QLatin1String("person")) return QStringLiteral("사람");
+  if (kind == QLatin1String("vehicle")) return QStringLiteral("차량");
+  return kind;
+}
+
+QString extraText(const Rule& r, const QString& key) {
+  if (key == QLatin1String("object")) return objectLabel(r.object);
+  if (key == QLatin1String("duration")) return QStringLiteral("%1초 이상").arg(r.min_duration_s);
+  if (key == QLatin1String("suppress")) return QStringLiteral("같은 카메라 %1초 묶음").arg(r.suppress_s);
+  if (key == QLatin1String("armed")) return QStringLiteral("%1 모드일 때").arg(r.armed);
+  return {};
 }
 
 Action defaultAction(const QString& type) {
@@ -173,6 +248,10 @@ Rule ruleFromJson(const json& j) {
       r.schedule.from_min = minutesOf(jstr(sch, "from"), 0);
       r.schedule.to_min = minutesOf(jstr(sch, "to"), 0);
     }
+    r.object = jstr(cond, "object");
+    r.min_duration_s = std::max(0, static_cast<int>(ji64(cond, "min_duration_s")));
+    r.suppress_s = std::max(0, static_cast<int>(ji64(cond, "suppress_s")));
+    r.armed = jstr(cond, "armed");
   }
   if (auto it = j.find("actions"); it != j.end() && it->is_array())
     for (const json& x : *it) {
@@ -215,6 +294,10 @@ json ruleToJson(const Rule& r) {
     for (int x : days) d.push_back(x);
     cond["schedule"] = {{"days", d}, {"from", ss(hhmm(r.schedule.from_min))}, {"to", ss(hhmm(r.schedule.to_min))}};
   }
+  if (!r.object.isEmpty()) cond["object"] = ss(r.object);
+  if (r.min_duration_s > 0) cond["min_duration_s"] = r.min_duration_s;
+  if (r.suppress_s > 0) cond["suppress_s"] = r.suppress_s;
+  if (!r.armed.isEmpty()) cond["armed"] = ss(r.armed);
   json actions = json::array();
   for (const Action& a : r.actions) {
     json o = {{"type", ss(a.type)}};
@@ -368,6 +451,7 @@ QString actionDetail(const Action& a, const Directory& dir) {
   if (a.type == QLatin1String("relay"))
     return a.camera.isEmpty() ? QStringLiteral("카메라 고르기")
                               : QStringLiteral("%1 · 출력 %2 · %3초").arg(dir.cameraName(a.camera), a.output).arg(a.seconds);
+  if (a.type == QLatin1String("layout")) return QStringLiteral("없으면 주 창 팝업");
   if (a.type == QLatin1String("webhook")) return a.url;
   if (a.type == QLatin1String("notify")) return a.to;
   return {};
@@ -375,8 +459,8 @@ QString actionDetail(const Action& a, const Directory& dir) {
 
 QString summary(const Rule& r) {
   QStringList t, a;
-  for (const QString& x : r.triggers) t << triggerKind(x).label;
-  for (const Action& x : r.actions) a << actionLabel(x.type);
+  for (const QString& x : r.triggers) t << triggerShort(x);
+  for (const Action& x : r.actions) a << actionShort(x.type);
   const QString left = t.isEmpty() ? QStringLiteral("트리거 없음") : t.join(QStringLiteral(" · "));
   const QString right = a.isEmpty() ? QStringLiteral("동작 없음") : a.join(QStringLiteral(" · "));
   return QStringLiteral("%1 → %2").arg(left, right);
@@ -437,7 +521,13 @@ TestEvent pickTestEvent(const Rule& r, const json& events, const Directory& dir,
     TestEvent best;
     for (const json& j : *list) {
       if (!j.is_object()) continue;
-      TestEvent e{jstr(j, "type"), jstr(j, "camera_id"), ji64(j, "start_us"), true};
+      TestEvent e;
+      e.type = jstr(j, "type");
+      e.camera = jstr(j, "camera_id");
+      e.object = jstr(j, "object");
+      e.at_us = ji64(j, "start_us");
+      if (const qint64 end = ji64(j, "end_us", 0); end > e.at_us) e.duration_us = end - e.at_us;
+      e.real = true;
       if (!r.triggers.contains(e.type)) continue;
       if (scopeIncludes(r.scope, dir, e.camera)) {
         if (e.at_us >= best.at_us) best = e;
@@ -461,18 +551,54 @@ TestEvent pickTestEvent(const Rule& r, const json& events, const Directory& dir,
 TestResult dryRun(const Rule& r, const TestEvent& ev, const Directory& dir, const QTimeZone& zone) {
   TestResult out;
   const bool trig = !ev.type.isEmpty() && r.triggers.contains(ev.type);
-  out.steps << TestStep{QStringLiteral("트리거"), ev.type.isEmpty() ? QStringLiteral("트리거 없음") : triggerKind(ev.type).label, trig};
+  out.steps << TestStep{QStringLiteral("트리거 일치"), ev.type.isEmpty() ? QStringLiteral("트리거 없음") : triggerKind(ev.type).label, trig};
   const bool cam = !ev.camera.isEmpty() && scopeIncludes(r.scope, dir, ev.camera);
   out.steps << TestStep{QStringLiteral("카메라"),
                         QStringLiteral("%1 · %2").arg(ev.camera.isEmpty() ? QStringLiteral("—") : dir.cameraName(ev.camera), scopeText(r.scope, dir)),
                         cam};
   const QDateTime local = QDateTime::fromMSecsSinceEpoch(ev.at_us / 1000, zone);
   const bool when = inSchedule(r.schedule, local);
-  out.steps << TestStep{QStringLiteral("일정"),
+  out.steps << TestStep{QStringLiteral("시간"),
                         QStringLiteral("%1 %2 · %3")
                             .arg(dayName(local.date().dayOfWeek()), local.toString(QStringLiteral("HH:mm")), scheduleText(r.schedule)),
                         when};
-  out.pass = trig && cam && when;
+  bool extras = true;
+  for (const QString& key : extraConditions()) {
+    if (!hasExtra(r, key)) continue;
+    TestStep s{extraLabel(key), extraText(r, key), true};
+    if (key == QLatin1String("object") && !ev.object.isEmpty()) {
+      s.ok = ev.object == r.object;
+      s.note = QStringLiteral("%1 · 이벤트 %2").arg(extraText(r, key), objectLabel(ev.object));
+    } else if (key == QLatin1String("duration") && ev.duration_us >= 0) {
+      s.ok = ev.duration_us >= qint64(r.min_duration_s) * 1'000'000;
+      s.note = QStringLiteral("%1 · 이벤트 %2초").arg(extraText(r, key)).arg(ev.duration_us / 1'000'000);
+    } else if (key == QLatin1String("armed")) {
+      // 무장 상태는 관제석이 켜는 모드라 클라이언트가 지금 값을 모른다 — 시험에서만 통과로 보고 ▲ 로 표시한다
+      s.warn = true;
+      s.note = QStringLiteral("지금 꺼짐 · 시험에서만 통과");
+      out.warned = true;
+    }
+    extras = extras && s.ok;
+    out.steps << s;
+  }
+  out.pass = trig && cam && when && extras;
+  if (!out.pass) out.warned = false;
+  return out;
+}
+
+QHash<QString, RuleStats> statsFromAlarms(const json& body, qint64 from_us) {
+  QHash<QString, RuleStats> out;
+  const json* list = listIn(body, {"alarms", "items"});
+  if (!list) return out;
+  for (const json& a : *list) {
+    if (!a.is_object()) continue;
+    const QString rule = jstr(a, "rule_id");
+    if (rule.isEmpty() || ji64(a, "opened_us", from_us) < from_us) continue;
+    RuleStats& s = out[rule];
+    ++s.alarms;
+    s.fired += std::max<int>(1, static_cast<int>(ji64(a, "count", 1)));
+    if (jstr(a, "state") == QLatin1String("false_alarm")) ++s.falses;
+  }
   return out;
 }
 

@@ -8,6 +8,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTest>
@@ -18,6 +19,7 @@
 #include "net/session_manager.h"
 #include "screens/installers.h"
 #include "screens/rules/rules_page.h"
+#include "screens/rules/symbol_label.h"
 #include "screens/screen_host.h"
 #include "support/fake_http_server.h"
 #include "support/qt_test_util.h"
@@ -114,7 +116,7 @@ class RulesPageTest : public ::testing::Test {
   }
   static ui::kit::ScreenState* state(QWidget* root) { return find<ui::kit::ScreenState>(root, QStringLiteral("S19-state")); }
   static ui::kit::ScreenState* listState(QWidget* root) { return find<ui::kit::ScreenState>(root, QStringLiteral("S19-01-state")); }
-  static QString saveState(QWidget* root) { return find<QLabel>(root, QStringLiteral("S19-status"))->property("saveState").toString(); }
+  static QString saveState(QWidget* root) { return find<QWidget>(root, QStringLiteral("S19-status"))->property("saveState").toString(); }
   static void click(QWidget* root, const QString& name) { QTest::mouseClick(find<QPushButton>(root, name), Qt::LeftButton); }
   // 한글 입력 — QTest::keyClicks 는 ASCII 만 받으므로 글자를 실은 키 이벤트를 직접 보낸다(textEdited 가 난다)
   static void typeText(QWidget* w, const QString& text) {
@@ -128,6 +130,14 @@ class RulesPageTest : public ::testing::Test {
     QWidget* row = find<QWidget>(root, QStringLiteral("S19-01-row-%1").arg(n));
     ASSERT_TRUE(waitUntil([&] { return row->height() > 0; }, kWait));
     QTest::mouseClick(row, Qt::LeftButton);
+  }
+  // 조건 줄(카메라 · 시간 · 객체 …)을 눌러 값 입력을 펼친다 — 왼쪽 이름 칸을 누른다
+  static void openCond(QWidget* root, const QString& key) {
+    QWidget* k = find<QWidget>(root, QStringLiteral("S19-03-k-%1").arg(key));
+    if (!k) k = find<QWidget>(root, QStringLiteral("S19-03-extra-%1").arg(key));
+    ASSERT_TRUE(waitUntil([&] { return k->height() > 0; }, kWait));
+    QTest::mouseClick(k, Qt::LeftButton, {}, QPoint(4, 4));
+    ASSERT_FALSE(find<QWidget>(root, QStringLiteral("S19-03-edit-%1").arg(key))->isHidden());
   }
   static void addTrigger(QWidget* root, const QString& type) {
     auto* pick = find<QComboBox>(root, QStringLiteral("S19-02-pick"));
@@ -161,8 +171,11 @@ TEST_F(RulesPageTest, LoadsListAndFillsEditor) {
   EXPECT_EQ(p->draft().id, QStringLiteral("r1"));
   EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S19-01-count"))->text(), QStringLiteral("2"));
   EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S19-01-name-1"))->text(), QStringLiteral("비상벨"));
-  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S19-01-on-0"))->text(), QStringLiteral("● 사용"));
-  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S19-01-desc-0"))->text(), QStringLiteral("침입 감지 → 알람 콘솔 · PTZ 프리셋"));
+  EXPECT_EQ(find<SymbolLabel>(p.get(), QStringLiteral("S19-01-on-0"))->text(), QStringLiteral("사용"));
+  EXPECT_EQ(find<SymbolLabel>(p.get(), QStringLiteral("S19-01-on-0"))->icon(), QStringLiteral("record-fill"));
+  EXPECT_EQ(find<SymbolLabel>(p.get(), QStringLiteral("S19-01-prio-0"))->icon(), QStringLiteral("diamond-fill"));
+  EXPECT_EQ(find<SymbolLabel>(p.get(), QStringLiteral("S19-01-prio-1"))->icon(), QStringLiteral("triangle-fill"));
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S19-01-desc-0"))->property("fullText").toString(), QStringLiteral("침입 → 알람 · 프리셋"));
   EXPECT_TRUE(find<QWidget>(p.get(), QStringLiteral("S19-01-row-0"))->property("selected").toBool());
   EXPECT_EQ(find<QLineEdit>(p.get(), QStringLiteral("S19-name"))->text(), QStringLiteral("야간 주차장 침입"));
   EXPECT_TRUE(find<QPushButton>(p.get(), QStringLiteral("S19-prio-critical"))->isChecked());
@@ -204,7 +217,7 @@ TEST_F(RulesPageTest, EditAndSaveSendsPut) {
   EXPECT_EQ(saveState(p.get()), QStringLiteral("dirty"));
   click(p.get(), QStringLiteral("S19-prio-normal"));
   click(p.get(), QStringLiteral("S19-on"));
-  EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S19-on"))->text(), QStringLiteral("○ 꺼짐"));
+  EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S19-on"))->text(), QStringLiteral("꺼짐"));
   // 저장 안 한 변경이 있으면 다른 규칙으로 가지 않는다
   clickRow(p.get(), 1);
   EXPECT_EQ(p->draft().id, QStringLiteral("r1"));
@@ -220,7 +233,7 @@ TEST_F(RulesPageTest, EditAndSaveSendsPut) {
   EXPECT_EQ(body["triggers"][0]["topic"], "tns1:RuleEngine/FieldDetector/ObjectsInside");
   EXPECT_EQ(body["conditions"]["cameras"]["regions"], json::array({"r2"}));
   EXPECT_TRUE(find<QWidget>(p.get(), QStringLiteral("S19-toast"))->isVisible());
-  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S19-01-on-0"))->text(), QStringLiteral("○ 꺼짐"));
+  EXPECT_EQ(find<SymbolLabel>(p.get(), QStringLiteral("S19-01-on-0"))->text(), QStringLiteral("꺼짐"));
   EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S19-01-name-0"))->text(), QStringLiteral("야간 주차장 침입 2"));
 }
 
@@ -357,18 +370,21 @@ TEST_F(RulesPageTest, DryRunUsesRecentEventAndSendsNothing) {
   ASSERT_TRUE(waitUntil([&] { return panel->property("testState").toString() == QStringLiteral("done"); }, kWait));
   EXPECT_TRUE(find<QLabel>(p.get(), QStringLiteral("S19-05-event"))->property("real").toBool());
   EXPECT_TRUE(find<QLabel>(p.get(), QStringLiteral("S19-05-event"))->text().startsWith(QStringLiteral("주차 BulletCam7 · 침입 감지")));
-  auto* verdict = find<QLabel>(p.get(), QStringLiteral("S19-05-verdict"));
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S19-05-source"))->text(), QStringLiteral("최근 이벤트"));
+  auto* verdict = find<SymbolLabel>(p.get(), QStringLiteral("S19-05-verdict"));
   EXPECT_TRUE(verdict->property("pass").toBool());
-  EXPECT_EQ(verdict->text(), QStringLiteral("✓ 통과"));
-  EXPECT_TRUE(find<QLabel>(p.get(), QStringLiteral("S19-05-step-1"))->property("ok").toBool());
-  EXPECT_TRUE(find<QLabel>(p.get(), QStringLiteral("S19-05-act-1"))->text().endsWith(QStringLiteral("모의 · 보내지 않음")));
-  // 편집본으로 시험 — 일정에서 요일을 모두 빼면 일정 조건이 실패
+  EXPECT_EQ(verdict->text(), QStringLiteral("통과"));
+  EXPECT_TRUE(find<QWidget>(p.get(), QStringLiteral("S19-05-step-1"))->property("ok").toBool());
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S19-05-act-tag-1"))->text(), QStringLiteral("모의"));
+  // 편집본으로 시험 — 일정에서 요일을 모두 빼면 일정 조건이 실패(시간 줄을 눌러 펼친 뒤)
+  EXPECT_TRUE(find<QWidget>(p.get(), QStringLiteral("S19-03-edit-schedule"))->isHidden());
+  openCond(p.get(), QStringLiteral("schedule"));
   QTest::mouseClick(find<QCheckBox>(p.get(), QStringLiteral("S19-03-always")), Qt::LeftButton);
   for (int d = 1; d <= 7; ++d) click(p.get(), QStringLiteral("S19-03-day-%1").arg(d));
   click(p.get(), QStringLiteral("S19-05-run"));
   ASSERT_TRUE(waitUntil([&] { return panel->property("testState").toString() == QStringLiteral("done") && !verdict->property("pass").toBool(); }, kWait));
-  EXPECT_EQ(verdict->text(), QStringLiteral("✕ 통과 못 함 · 일정"));
-  EXPECT_FALSE(find<QLabel>(p.get(), QStringLiteral("S19-05-step-2"))->property("ok").toBool());
+  EXPECT_EQ(verdict->text(), QStringLiteral("통과 못 함 · 시간"));
+  EXPECT_FALSE(find<QWidget>(p.get(), QStringLiteral("S19-05-step-2"))->property("ok").toBool());
   for (const auto& r : http_.requests()) EXPECT_EQ(r.method, QByteArray("GET")) << r.path.toStdString();
   click(p.get(), QStringLiteral("S19-05-close"));
   EXPECT_FALSE(panel->isVisible());
@@ -385,7 +401,7 @@ TEST_F(RulesPageTest, DeleteNeedsReasonAndName) {
   ASSERT_EQ(dels.size(), 1);
   EXPECT_EQ(dels.front().json()["reason"], "야간 점검");
   EXPECT_EQ(p->draft().id, QStringLiteral("r2"));
-  EXPECT_TRUE(find<QLabel>(p.get(), QStringLiteral("S19-toast-text"))->text().contains(QStringLiteral("삭제됨")));
+  EXPECT_TRUE(find<SymbolLabel>(p.get(), QStringLiteral("S19-toast-text"))->text().contains(QStringLiteral("삭제됨")));
 }
 
 TEST_F(RulesPageTest, DeleteDialogOffersTurnOffInstead) {
@@ -397,6 +413,22 @@ TEST_F(RulesPageTest, DeleteDialogOffersTurnOffInstead) {
   EXPECT_EQ(saveState(p.get()), QStringLiteral("dirty"));
   EXPECT_TRUE(http_.requests("DELETE", QStringLiteral("/api/v1/event-rules/r1")).isEmpty());
   EXPECT_EQ(p->rules().size(), 2);
+}
+
+// cancelDelete — 창의 [취소] 는 아무것도 바꾸지 않는다(규칙 · 사용 · 저장 상태 그대로, DELETE 없음)
+TEST_F(RulesPageTest, DeleteDialogCancelChangesNothing) {
+  auto p = page();
+  QPointer<QDialog> dlg = p->askDelete();
+  ASSERT_NE(dlg, nullptr);
+  ASSERT_TRUE(waitUntil([&] { return dlg->isVisible(); }, kWait));
+  dlg->reject();
+  ASSERT_TRUE(waitUntil([&] { return dlg.isNull() || !dlg->isVisible(); }, kWait));
+  EXPECT_TRUE(p->draft().enabled);
+  EXPECT_EQ(p->draft().id, QStringLiteral("r1"));
+  EXPECT_EQ(saveState(p.get()), QStringLiteral("saved"));
+  EXPECT_EQ(p->rules().size(), 2);
+  EXPECT_TRUE(http_.requests("DELETE", QStringLiteral("/api/v1/event-rules/r1")).isEmpty());
+  EXPECT_FALSE(find<QWidget>(p.get(), QStringLiteral("S19-toast"))->isVisible());
 }
 
 TEST_F(RulesPageTest, BulkStopConfirmsAndPutsEach) {
@@ -414,7 +446,7 @@ TEST_F(RulesPageTest, BulkStopConfirmsAndPutsEach) {
   EXPECT_TRUE(impact.contains(QStringLiteral("야간 주차장 침입 · 비상벨")));
   EXPECT_TRUE(impact.contains(QStringLiteral("카메라 2대")));
   confirm(dlg, QStringLiteral("규칙 2개"));
-  ASSERT_TRUE(waitUntil([&] { return find<QLabel>(p.get(), QStringLiteral("S19-01-on-1"))->text() == QStringLiteral("○ 꺼짐"); }, kWait));
+  ASSERT_TRUE(waitUntil([&] { return find<SymbolLabel>(p.get(), QStringLiteral("S19-01-on-1"))->text() == QStringLiteral("꺼짐"); }, kWait));
   for (const char* id : {"r1", "r2"}) {
     const auto puts = http_.requests("PUT", QStringLiteral("/api/v1/event-rules/") + QLatin1StringView(id));
     ASSERT_EQ(puts.size(), 1) << id;
@@ -436,8 +468,8 @@ TEST_F(RulesPageTest, BulkStopReportsFailures) {
   ASSERT_TRUE(waitUntil([&] { return band->isVisible(); }, kWait));
   EXPECT_TRUE(find<QLabel>(p.get(), QStringLiteral("S19-failed-text"))->text().startsWith(QStringLiteral("2개 중 1개 중지 · 실패: 비상벨")));
   EXPECT_FALSE(find<QPushButton>(p.get(), QStringLiteral("S19-retry"))->isVisible());
-  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S19-01-on-0"))->text(), QStringLiteral("○ 꺼짐"));
-  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S19-01-on-1"))->text(), QStringLiteral("● 사용"));
+  EXPECT_EQ(find<SymbolLabel>(p.get(), QStringLiteral("S19-01-on-0"))->text(), QStringLiteral("꺼짐"));
+  EXPECT_EQ(find<SymbolLabel>(p.get(), QStringLiteral("S19-01-on-1"))->text(), QStringLiteral("사용"));
 }
 
 // 설치 · 의도 · 권한 없음(로그인 전 세션 = event.rule.manage 없음 → 읽기 전용, 숨기지 않고 비활성 + 툴팁)
@@ -470,8 +502,234 @@ TEST_F(RulesPageTest, InstallIntentAndReadOnly) {
   EXPECT_EQ(saveState(p), QStringLiteral("readonly"));
   EXPECT_TRUE(find<QPushButton>(p, QStringLiteral("S19-05-run"))->isEnabled());  // 시험 실행은 아무것도 보내지 않으므로 된다
   EXPECT_EQ(p->askDelete(), nullptr);
+  // 실제 출력 포함 시험은 권한이 있어야 — 비활성 + 툴팁, modeReal 은 무시
+  EXPECT_FALSE(find<QPushButton>(p, QStringLiteral("S19-05-real"))->isEnabled());
+  EXPECT_EQ(find<QPushButton>(p, QStringLiteral("S19-05-real"))->toolTip(), tip);
+  p->modeReal();
+  EXPECT_FALSE(p->realAsking());
+  EXPECT_FALSE(p->testReal());
   // 카메라로 열기 — 그 카메라가 범위에 드는 규칙만
   host.invoke(QStringLiteral("rules.open"), {{QStringLiteral("camera"), QStringLiteral("b")}});
   EXPECT_EQ(p->visibleRules().size(), 1);
   EXPECT_EQ(p->draft().id, QStringLiteral("r1"));
+}
+
+// ---------------------------------------------------------------- 와이어프레임 DCLogic 핸들러별 상태 전환
+
+// modeReal → 확인 줄(realAsk) · modeMock(취소) → 닫힘 · realGo → 실제 출력 POST(실행함) · 다시 실행해도 매번 확인 · closeTest
+TEST_F(RulesPageTest, RealOutputTestAsksEveryTimeThenPosts) {
+  const qint64 now = QDateTime::currentMSecsSinceEpoch() * 1000;
+  events_ = json::array({{{"id", "e1"}, {"type", "camera.intrusion"}, {"camera_id", "b"}, {"start_us", now - 60'000'000}}});
+  http_.route("POST", "/api/v1/event-rules/test", [](const auto&) {
+    return Response::json(200, {{"actions", json::array({{{"ok", true}}, {{"ok", false}}})}});
+  });
+  auto p = page();
+  auto* panel = find<QWidget>(p.get(), QStringLiteral("S19-05"));
+  auto* band = find<QWidget>(p.get(), QStringLiteral("S19-05-realAsk"));
+  EXPECT_EQ(panel->property("testState").toString(), QStringLiteral("idle"));
+  // 모의 실행 먼저
+  click(p.get(), QStringLiteral("S19-05-run"));
+  ASSERT_TRUE(waitUntil([&] { return panel->property("testState").toString() == QStringLiteral("done"); }, kWait));
+  EXPECT_TRUE(find<QPushButton>(p.get(), QStringLiteral("S19-05-mock"))->isChecked());
+  // 실제 출력 포함 → 확인 줄, 아직 아무것도 보내지 않음
+  click(p.get(), QStringLiteral("S19-05-real"));
+  EXPECT_TRUE(p->testReal());
+  EXPECT_TRUE(p->realAsking());
+  EXPECT_TRUE(band->isVisible());
+  EXPECT_EQ(panel->property("testState").toString(), QStringLiteral("asking"));
+  EXPECT_EQ(find<SymbolLabel>(p.get(), QStringLiteral("S19-05-realAsk-text"))->text(), QStringLiteral("경광등 · 웹훅 · 메일이 실제로 나갑니다"));
+  // 취소 = modeMock
+  click(p.get(), QStringLiteral("S19-05-realCancel"));
+  EXPECT_FALSE(p->testReal());
+  EXPECT_FALSE(band->isVisible());
+  EXPECT_EQ(panel->property("testState").toString(), QStringLiteral("done"));
+  EXPECT_TRUE(http_.requests("POST", QStringLiteral("/api/v1/event-rules/test")).isEmpty());
+  // 다시 실제 → 실제로 실행
+  click(p.get(), QStringLiteral("S19-05-real"));
+  click(p.get(), QStringLiteral("S19-05-realGo"));
+  ASSERT_TRUE(waitUntil([&] { return http_.requests("POST", QStringLiteral("/api/v1/event-rules/test")).size() == 1 &&
+                                     panel->property("testState").toString() == QStringLiteral("done"); }, kWait));
+  const json body = http_.requests("POST", QStringLiteral("/api/v1/event-rules/test")).front().json();
+  EXPECT_EQ(body["real"], true);
+  EXPECT_EQ(body["rule"]["name"], "야간 주차장 침입");
+  EXPECT_EQ(body["event"]["camera_id"], "b");
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S19-05-act-tag-0"))->text(), QStringLiteral("실행함"));
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S19-05-act-tag-1"))->text(), QStringLiteral("실패"));
+  EXPECT_FALSE(band->isVisible());
+  // 도구줄 [시험 실행] 을 다시 눌러도 실제 방식이면 또 확인한다(보내지 않음)
+  click(p.get(), QStringLiteral("S19-05-run"));
+  EXPECT_TRUE(p->realAsking());
+  EXPECT_EQ(http_.requests("POST", QStringLiteral("/api/v1/event-rules/test")).size(), 1);
+  // closeTest — 패널 · 확인 줄 닫힘
+  click(p.get(), QStringLiteral("S19-05-close"));
+  EXPECT_FALSE(panel->isVisible());
+  EXPECT_FALSE(p->realAsking());
+  EXPECT_EQ(panel->property("testState").toString(), QStringLiteral("idle"));
+}
+
+// 실제 출력 시험 API 가 서버에 없으면(404) 보내지 않았다고 보인다
+TEST_F(RulesPageTest, RealOutputWithoutServerApiSaysNotSent) {
+  auto p = page();
+  p->modeReal();
+  p->realGo();
+  auto* panel = find<QWidget>(p.get(), QStringLiteral("S19-05"));
+  ASSERT_TRUE(waitUntil([&] { return panel->property("testState").toString() == QStringLiteral("done"); }, kWait));
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S19-05-act-tag-0"))->text(), QStringLiteral("보내지 않음"));
+  auto* note = find<QLabel>(p.get(), QStringLiteral("S19-05-note"));
+  EXPECT_FALSE(note->isHidden());
+  EXPECT_TRUE(note->text().startsWith(QStringLiteral("서버 준비 중 · POST /api/v1/event-rules/test")));
+}
+
+// r.pick — 다른 규칙을 고르면 시험 결과 · 확인 줄을 닫는다. closeToast — 알림 닫기
+TEST_F(RulesPageTest, PickClosesTestAndToastCloses) {
+  auto p = page();
+  p->modeReal();
+  ASSERT_TRUE(p->realAsking());
+  clickRow(p.get(), 1);
+  ASSERT_EQ(p->draft().id, QStringLiteral("r2"));
+  EXPECT_FALSE(find<QWidget>(p.get(), QStringLiteral("S19-05"))->isVisible());
+  EXPECT_FALSE(p->realAsking());
+  QDialog* dlg = p->askDelete();
+  ASSERT_NE(dlg, nullptr);
+  QTest::mouseClick(find<QPushButton>(dlg, QStringLiteral("S19-06-offInstead")), Qt::LeftButton);
+  auto* toast = find<QWidget>(p.get(), QStringLiteral("S19-toast"));
+  EXPECT_TRUE(toast->isVisible());
+  EXPECT_EQ(find<SymbolLabel>(p.get(), QStringLiteral("S19-toast-text"))->text(), QStringLiteral("'비상벨' 꺼짐 · 저장하면 적용"));
+  EXPECT_EQ(find<SymbolLabel>(p.get(), QStringLiteral("S19-toast-text"))->icon(), QStringLiteral("check-circle-fill"));
+  click(p.get(), QStringLiteral("S19-toast-close"));
+  EXPECT_FALSE(toast->isVisible());
+}
+
+// toggleOn · prios.pick · save — 저장 상태 기호(●/✓ 아이콘) + 글자, 알람 동작 제목의 심각도
+TEST_F(RulesPageTest, ToggleOnPriorityAndSaveStatus) {
+  auto p = page();
+  auto* status = find<SymbolLabel>(p.get(), QStringLiteral("S19-status"));
+  EXPECT_EQ(status->text(), QStringLiteral("저장됨"));
+  EXPECT_TRUE(status->icon().isEmpty());
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S19-04-title-0"))->text(), QStringLiteral("알람 콘솔 · 심각"));
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S19-04-detail-0"))->text(), QStringLiteral("S16"));
+  click(p.get(), QStringLiteral("S19-prio-high"));
+  EXPECT_EQ(p->draft().priority, kPriorityHigh);
+  EXPECT_TRUE(find<QPushButton>(p.get(), QStringLiteral("S19-prio-high"))->isChecked());
+  EXPECT_FALSE(find<QPushButton>(p.get(), QStringLiteral("S19-prio-critical"))->isChecked());
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S19-04-title-0"))->text(), QStringLiteral("알람 콘솔 · 높음"));
+  EXPECT_EQ(status->text(), QStringLiteral("저장 안 됨"));
+  EXPECT_EQ(status->icon(), QStringLiteral("record-fill"));
+  click(p.get(), QStringLiteral("S19-on"));
+  EXPECT_FALSE(p->draft().enabled);
+  click(p.get(), QStringLiteral("S19-on"));
+  EXPECT_TRUE(p->draft().enabled);
+  click(p.get(), QStringLiteral("S19-save"));
+  ASSERT_TRUE(waitUntil([&] { return saveState(p.get()) == QStringLiteral("saved"); }, kWait));
+  EXPECT_TRUE(status->text().startsWith(QStringLiteral("저장됨 ")));
+  EXPECT_EQ(status->icon(), QStringLiteral("check-circle-fill"));
+  EXPECT_EQ(http_.requests("PUT", QStringLiteral("/api/v1/event-rules/r1")).front().json()["priority"], 2);
+  // revert(되돌리기) — 고친 뒤 되돌리면 저장본으로
+  click(p.get(), QStringLiteral("S19-prio-normal"));
+  click(p.get(), QStringLiteral("S19-revert"));
+  EXPECT_EQ(p->draft().priority, kPriorityHigh);
+  EXPECT_EQ(saveState(p.get()), QStringLiteral("saved"));
+}
+
+// tg.remove · ac.remove — 빼면 바로 목록에서 사라지고 저장 안 됨. 동작 줄을 누르면 값 입력이 펼쳐진다
+TEST_F(RulesPageTest, RemoveTriggerAndActionAndExpandAction) {
+  auto p = page();
+  ASSERT_EQ(p->draft().actions.size(), 2);
+  auto* params = find<QWidget>(p.get(), QStringLiteral("S19-04-params-1"));
+  EXPECT_TRUE(params->isHidden());
+  QWidget* row = find<QWidget>(p.get(), QStringLiteral("S19-04-row-1"));
+  ASSERT_TRUE(waitUntil([&] { return row->height() > 0; }, kWait));
+  QTest::mouseClick(row, Qt::LeftButton, {}, QPoint(row->width() / 3, 8));
+  params = find<QWidget>(p.get(), QStringLiteral("S19-04-params-1"));
+  EXPECT_FALSE(params->isHidden());
+  EXPECT_TRUE(find<QWidget>(p.get(), QStringLiteral("S19-04-row-1"))->property("expanded").toBool());
+  click(p.get(), QStringLiteral("S19-04-remove-0"));
+  ASSERT_EQ(p->draft().actions.size(), 1);
+  EXPECT_EQ(p->draft().actions[0].type, QStringLiteral("preset"));
+  EXPECT_TRUE(find<QWidget>(p.get(), QStringLiteral("S19-04-row-0"))->property("expanded").toBool());  // 펼침도 함께 당겨진다
+  EXPECT_EQ(p->findChild<QWidget*>(QStringLiteral("S19-04-row-1")), nullptr);
+  click(p.get(), QStringLiteral("S19-02-remove-0"));
+  EXPECT_TRUE(p->draft().triggers.isEmpty());
+  EXPECT_EQ(p->findChild<QWidget*>(QStringLiteral("S19-02-row-0")), nullptr);
+  EXPECT_EQ(saveState(p.get()), QStringLiteral("dirty"));
+}
+
+// 조건 칸 — [+ 조건] 으로 무장 · 객체를 더하고 ✕ 로 뺀다(PUT 본문에 실린다)
+TEST_F(RulesPageTest, ExtraConditionsAddEditRemove) {
+  auto p = page();
+  EXPECT_EQ(p->findChild<QWidget*>(QStringLiteral("S19-03-extra-armed")), nullptr);
+  auto* pick = find<QComboBox>(p.get(), QStringLiteral("S19-03-extra-pick"));
+  EXPECT_EQ(pick->count(), 4);
+  pick->setCurrentIndex(pick->findData(QStringLiteral("armed")));
+  click(p.get(), QStringLiteral("S19-03-extra-add"));
+  EXPECT_EQ(p->draft().armed, QStringLiteral("야간 경계"));
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S19-03-armed-text"))->text(), QStringLiteral("야간 경계 모드일 때"));
+  pick->setCurrentIndex(pick->findData(QStringLiteral("suppress")));
+  click(p.get(), QStringLiteral("S19-03-extra-add"));
+  find<QSpinBox>(p.get(), QStringLiteral("S19-03-suppress"))->setValue(30);
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S19-03-suppress-text"))->text(), QStringLiteral("같은 카메라 30초 묶음"));
+  EXPECT_EQ(pick->count(), 2);
+  // 무장 조건이 있으면 시험 판정은 ▲ 통과(무장 조건 제외)
+  click(p.get(), QStringLiteral("S19-05-run"));
+  auto* panel = find<QWidget>(p.get(), QStringLiteral("S19-05"));
+  ASSERT_TRUE(waitUntil([&] { return panel->property("testState").toString() == QStringLiteral("done"); }, kWait));
+  auto* verdict = find<SymbolLabel>(p.get(), QStringLiteral("S19-05-verdict"));
+  EXPECT_EQ(verdict->text(), QStringLiteral("통과(무장 조건 제외)"));
+  EXPECT_EQ(verdict->icon(), QStringLiteral("triangle-fill"));
+  click(p.get(), QStringLiteral("S19-03-armed-remove"));
+  EXPECT_TRUE(p->draft().armed.isEmpty());
+  EXPECT_EQ(p->findChild<QWidget*>(QStringLiteral("S19-03-extra-armed")), nullptr);
+  click(p.get(), QStringLiteral("S19-save"));
+  ASSERT_TRUE(waitUntil([&] { return saveState(p.get()) == QStringLiteral("saved"); }, kWait));
+  const json cond = http_.requests("PUT", QStringLiteral("/api/v1/event-rules/r1")).front().json()["conditions"];
+  EXPECT_EQ(cond["suppress_s"], 30);
+  EXPECT_FALSE(cond.contains("armed"));
+}
+
+// S19-06 통계 — 최근 7일 알람으로 발동 · 알람 · 오경보(30% 넘으면 ▲) · [전후 비교] → events.search
+TEST_F(RulesPageTest, StatsAndCompareOpensEventSearch) {
+  const qint64 now = QDateTime::currentMSecsSinceEpoch() * 1000;
+  http_.route("GET", "/api/v1/alarms", [now](const auto&) {
+    return Response::json(200, json::array({{{"rule_id", "r1"}, {"count", 4}, {"state", "false_alarm"}, {"opened_us", now - 1000}},
+                                            {{"rule_id", "r1"}, {"count", 1}, {"state", "resolved"}, {"opened_us", now - 1000}},
+                                            {{"rule_id", "r2"}, {"count", 1}, {"state", "resolved"}, {"opened_us", now - 1000}}}));
+  });
+  auto p = page();
+  ASSERT_TRUE(p->statsLoaded());
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S19-06-fired"))->text(), QStringLiteral("5"));
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S19-06-alarms"))->text(), QStringLiteral("2"));
+  auto* rate = find<SymbolLabel>(p.get(), QStringLiteral("S19-06-false"));
+  EXPECT_EQ(rate->text(), QStringLiteral("오경보 1 (50%)"));
+  EXPECT_EQ(rate->icon(), QStringLiteral("triangle-fill"));
+  auto* compare = find<QPushButton>(p.get(), QStringLiteral("S19-06-compare"));
+  EXPECT_TRUE(compare->isVisible());
+  const auto gets = http_.requests("GET", QStringLiteral("/api/v1/alarms"));
+  ASSERT_EQ(gets.size(), 1);
+  EXPECT_FALSE(gets.front().query.queryItemValue(QStringLiteral("from")).isEmpty());
+  QString intent;
+  QVariantMap args;
+  QObject::connect(p.get(), &RulesPage::intentRequested, [&](const QString& id, const QVariantMap& a) { intent = id, args = a; });
+  QTest::mouseClick(compare, Qt::LeftButton);
+  EXPECT_EQ(intent, QStringLiteral("events.search"));
+  EXPECT_EQ(args.value(QStringLiteral("cameras")).toStringList(), QStringList{QStringLiteral("b")});
+  EXPECT_EQ(args.value(QStringLiteral("type")).toString(), QStringLiteral("camera.intrusion"));
+  // 오경보율 낮은 규칙은 ▲ 없음 · 전후 비교 숨김
+  clickRow(p.get(), 1);
+  EXPECT_TRUE(rate->icon().isEmpty());
+  EXPECT_FALSE(compare->isVisible());
+  // 삭제 창 영향 범위에 발동 수
+  QDialog* dlg = p->askDelete();
+  ASSERT_NE(dlg, nullptr);
+  EXPECT_TRUE(find<QLabel>(dlg, QStringLiteral("dangerImpact"))->text().contains(QStringLiteral("최근 7일 발동 1회 · 알람 1건")));
+  dlg->reject();
+}
+
+// 통계 API 가 없으면 그 줄만 '통계 서버 준비 중'
+TEST_F(RulesPageTest, StatsServerPendingShowsNote) {
+  auto p = page();
+  EXPECT_FALSE(p->statsLoaded());
+  auto* note = find<QLabel>(p.get(), QStringLiteral("S19-06-note"));
+  EXPECT_TRUE(note->isVisible());
+  EXPECT_EQ(note->text(), QStringLiteral("통계 서버 준비 중 · GET /api/v1/alarms"));
+  EXPECT_FALSE(find<QPushButton>(p.get(), QStringLiteral("S19-06-compare"))->isVisible());
 }

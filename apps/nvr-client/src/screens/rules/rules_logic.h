@@ -31,7 +31,7 @@ TriggerKind triggerKind(const QString& type);
 
 // 동작 — 위에서부터 차례로 실행(서버). 필드는 종류마다 쓰는 것만 의미가 있다.
 struct Action {
-  QString type;  // alarm | record | preset | relay | webhook | notify
+  QString type;  // alarm | record | preset | relay | layout | webhook | notify  (layout = 알람 모니터 화면 전환, 없으면 주 창 팝업)
   int pre_s = 5, post_s = 30;  // record
   QString camera;              // preset · relay
   QString preset;              // preset
@@ -43,6 +43,8 @@ struct Action {
 };
 QStringList actionTypes();
 QString actionLabel(const QString& type);  // "알람 콘솔" …
+QString actionShort(const QString& type);  // 목록 요약용 "알람" · "프리셋" …
+QString triggerShort(const QString& type);  // 목록 요약용 "침입" · "라인" …
 Action defaultAction(const QString& type);
 
 struct Scope {
@@ -59,6 +61,9 @@ struct Schedule {
   bool operator==(const Schedule& o) const = default;
 };
 
+// 조건(S19-03)의 나머지 — 비어 있으면(0 · 빈 글자) 그 조건은 없다.
+//   object: 카메라 분석(Profile M)이 보낸 객체 분류(person · vehicle) · min_duration_s: 지속 n초 이상 ·
+//   suppress_s: 같은 카메라에서 n초 안에 반복되면 알람 하나로 묶음(×N) · armed: 관제석에서 켜는 무장 모드 이름(예: 야간 경계)
 struct Rule {
   QString id;  // 비면 새 규칙(POST)
   QString name;
@@ -67,9 +72,23 @@ struct Rule {
   QStringList triggers;  // 트리거 type
   Scope scope;
   Schedule schedule;
+  QString object;
+  int min_duration_s = 0;
+  int suppress_s = 0;
+  QString armed;
   QList<Action> actions;
   bool operator==(const Rule& o) const = default;
 };
+
+// 덧붙이는 조건의 키(조건 칸 순서) — object · duration · suppress · armed
+QStringList extraConditions();
+QString extraLabel(const QString& key);  // 객체 · 지속 · 억제 · 무장
+bool hasExtra(const Rule& r, const QString& key);
+void clearExtra(Rule& r, const QString& key);
+void addExtra(Rule& r, const QString& key);  // 기본값으로 켠다(사람 · 3초 · 60초 · 야간 경계)
+QString extraText(const Rule& r, const QString& key);  // "사람" · "3초 이상" · "같은 카메라 60초 묶음" · "야간 경계 모드일 때"
+QStringList objectKinds();                // person · vehicle
+QString objectLabel(const QString& kind);  // 사람 · 차량
 
 Rule ruleFromJson(const nlohmann::json& j);
 nlohmann::json ruleToJson(const Rule& r);
@@ -118,7 +137,9 @@ QList<Issue> validate(const Rule& r, const QList<Rule>& others);
 // 시험 실행(드라이런)
 struct TestEvent {
   QString type, camera;
+  QString object;           // 객체 분류(있으면)
   qint64 at_us = 0;
+  qint64 duration_us = -1;  // 모르면 -1
   bool real = false;  // 서버에 실제로 있던 이벤트인가(아니면 만든 가상 이벤트)
 };
 // 최근 이벤트(GET /events 응답) 중 규칙의 트리거 · 범위에 맞는 가장 최근 것 → 트리거만 맞는 것 → 만든 가상 이벤트(첫 트리거 ·
@@ -127,11 +148,22 @@ TestEvent pickTestEvent(const Rule& r, const nlohmann::json& events, const Direc
 struct TestStep {
   QString label, note;
   bool ok = false;
+  bool warn = false;  // 시험에서만 통과로 본 조건(무장 — 지금 상태를 클라이언트가 모른다)
 };
 struct TestResult {
-  QList<TestStep> steps;  // 트리거 · 카메라 · 일정 순
+  QList<TestStep> steps;  // 트리거 · 카메라 · 시간 · (객체 · 지속 · 억제 · 무장) 순
   bool pass = false;
+  bool warned = false;  // 통과지만 시험에서만 통과로 본 조건이 있다 → "통과(무장 조건 제외)"
 };
+
+// 최근 7일 실행 통계(S19-06) — GET /alarms 의 알람 행(rule_id · count · state)에서 센다.
+//   fired = 발동(묶음 count 의 합) · alarms = 콘솔에 올라간 알람 수 · falses = 오경보로 닫은 수
+struct RuleStats {
+  int fired = 0, alarms = 0, falses = 0;
+  int falseRate() const { return alarms > 0 ? (falses * 100 + alarms / 2) / alarms : 0; }
+  bool warn() const { return falseRate() > 30; }
+};
+QHash<QString, RuleStats> statsFromAlarms(const nlohmann::json& body, qint64 from_us);
 TestResult dryRun(const Rule& r, const TestEvent& ev, const Directory& dir, const QTimeZone& zone);
 
 }  // namespace nvr::client::screens::rules
