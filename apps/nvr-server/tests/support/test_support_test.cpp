@@ -204,8 +204,16 @@ TEST(AllocatePort, ChildProcessesOfDifferentExesGetDisjointPortsInSlot) {
   TempDir t;
   const fs::path locks = t.path() / "locks", out = t.path() / "out";
   fs::create_directories(out);
-  // 이 프로세스가 실제로 쥔 블록의 슬롯을 물려준다 — 그 포트 대역은 다른 시험이 받지 않는다.
-  const int slot = (int{allocatePort()} - slots::kFirstPort) / slots::kSlotSize;
+  // 자식 둘은 임시 잠금 폴더로 그 슬롯의 블록을 넷까지 쓴다(60개씩 — 블록 둘씩). 실제 잠금 폴더에서 블록 여섯이 모두 빈 슬롯을
+  // 통째로 쥐고 물려준다 — 블록 하나만 쥐면 나머지 블록은 동시에 도는 다른 시험 프로세스가 받아 같은 포트를 bind 할 수 있다.
+  std::optional<std::vector<slots::FileLock>> real;
+  int slot = slots::kSlotCount;
+  while (!real && --slot > 0) {
+    std::vector<std::pair<int, int>> blocks;
+    for (int b = 0; b < slots::kBlocksPerSlot; ++b) blocks.emplace_back(slot, b);
+    real = slots::tryReserveBlocks(slots::lockDir(), blocks);
+  }
+  ASSERT_TRUE(real) << "블록 여섯이 모두 빈 슬롯이 없다";
   const uint16_t base = slots::slotBase(slot);
 
   const fs::path self = currentExecutable();

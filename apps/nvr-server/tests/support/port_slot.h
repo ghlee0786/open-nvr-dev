@@ -4,6 +4,7 @@
 //   잠금 폴더 = NVR_DEV_LOCK_DIR → Windows %LOCALAPPDATA%\nvr-dev · Linux $XDG_RUNTIME_DIR/nvr-dev → $HOME/.cache/nvr-dev
 //   슬롯 N(0..49) = 포트 [20000 + 400N, +400), 잠금 <잠금 폴더>/port-slots/slot-NN.lock
 //   오프셋 [0,100) 은 스크립트의 이름 붙은 포트, [100,400) 은 시험 프로세스용 블록 6개(slot-NN-block-B.lock, 50개씩)
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
@@ -70,5 +71,14 @@ PortAllocator& processAllocator();
 
 // 슬롯 first..49 중 빈 첫 슬롯을 잠근다. 모두 사용 중이면 std::runtime_error.
 FileLock acquireSlot(int* slot_out, int first = 1);
+
+// 블록 (슬롯, 블록) 들의 잠금을 모두 잡거나(전부) 하나도 잡지 않는다(nullopt — 잡은 것은 바로 푼다).
+std::optional<std::vector<FileLock>> tryReserveBlocks(const std::filesystem::path& lock_dir,
+                                                      const std::vector<std::pair<int, int>>& blocks);
+// tryReserveBlocks 가 될 때까지 기다린다(다른 시험 프로세스가 그 블록을 다 쓰고 놓을 때까지). timeout 이 지나면 std::runtime_error.
+// 임시 잠금 폴더(NVR_DEV_LOCK_DIR)로 할당 규칙을 시험하면서 실제 포트를 bind 해 보는 시험이, 동시에 도는 다른 검사의 시험
+// 프로세스와 같은 포트를 쓰지 않게 실제 잠금 폴더의 그 블록을 먼저 쥐는 데 쓴다.
+std::vector<FileLock> reserveBlocks(const std::filesystem::path& lock_dir, const std::vector<std::pair<int, int>>& blocks,
+                                    std::chrono::seconds timeout);
 
 }  // namespace nvr::test::slots

@@ -55,6 +55,16 @@ bool inBlock(uint16_t port, int slot, int block) {
   return port >= blockBase(slot, block) && port < blockBase(slot, block) + kBlockSize;
 }
 
+// 아래 시험들은 임시 잠금 폴더로 할당 규칙을 보면서 슬롯 0 의 블록 0 · 1 과 슬롯 49 의 블록 전부에서 실제 포트를 bind 한다.
+// 실제 잠금 폴더는 그 블록이 비었다고 보므로, 동시에 도는 다른 검사의 시험 프로세스(자기 슬롯 블록이 차면 슬롯 0 블록 0 부터
+// 넘어온다)가 같은 포트를 받으면 bind 가 부딪친다(예: ValidateSetup 이 '이미 쓰는 포트' 로 오판). 시험 동안 실제 잠금 폴더에서 그
+// 블록을 쥔다 — 실제 lockDir() 을 읽어야 하므로 NVR_DEV_LOCK_DIR 를 바꾸기 전에 부른다.
+std::vector<FileLock> holdRealTestBlocks() {
+  std::vector<std::pair<int, int>> blocks = {{0, 0}, {0, 1}};
+  for (int b = 0; b < kBlocksPerSlot; ++b) blocks.emplace_back(kSlotCount - 1, b);
+  return reserveBlocks(lockDir(), blocks, std::chrono::seconds(240));
+}
+
 // 자식(DISABLED_HoldSlotAndPort)이 슬롯을 잡고 processAllocator 에서 포트 하나를 받은 뒤 쥔 채로 기다린다.
 struct Child {
   Process proc;
@@ -152,6 +162,7 @@ TEST(PortSlot, AcquireSlotSkipsHeldAndFailsWhenFull) {
 
 // 자식이 슬롯 · 블록을 쥔 동안 부모는 다른 슬롯 · 블록을 받고, 자식을 kill 하면 그 슬롯 · 블록을 다시 잡을 수 있다.
 TEST(PortSlot, ChildProcessHoldsUntilKilled) {
+  const auto real = holdRealTestBlocks();
   TempDir locks, out;
   ScopedEnv env("NVR_DEV_LOCK_DIR", locks.path().string());
   Child c = startChild(locks.path(), out.path());
@@ -172,12 +183,14 @@ TEST(PortSlot, ChildProcessHoldsUntilKilled) {
 }
 
 TEST(PortSlot, AlignedPortBasePrefersThatSlotsBlocks) {
+  const auto real = holdRealTestBlocks();
   TempDir locks, out;
   Child c = startChild(locks.path(), out.path(), std::to_string(slotBase(kSlotCount - 1)));
   EXPECT_TRUE(inBlock(c.port, kSlotCount - 1, 0)) << c.port;
 }
 
 TEST(PortSlot, UnalignedPortBaseUsesSlotOrder) {
+  const auto real = holdRealTestBlocks();
   TempDir locks, out;
   Child c = startChild(locks.path(), out.path(), std::to_string(slotBase(kSlotCount - 1) + 1));
   EXPECT_TRUE(inBlock(c.port, 0, 0)) << c.port;
@@ -185,6 +198,7 @@ TEST(PortSlot, UnalignedPortBaseUsesSlotOrder) {
 
 // 블록이 차면 다음 블록을 잡는다 — 선호 슬롯의 블록을 다 쓰면 슬롯 0 부터 차례로.
 TEST(PortAllocator, NeverRepeatsAndMovesToNextBlock) {
+  const auto real = holdRealTestBlocks();
   TempDir locks;
   const int slot = kSlotCount - 1;  // 다른 실행이 거의 쓰지 않는 끝 슬롯 — 실제 할당기와 bind 확인이 겹치지 않게
   PortAllocator alloc(locks.path(), slot);
@@ -203,6 +217,7 @@ TEST(PortAllocator, NeverRepeatsAndMovesToNextBlock) {
 }
 
 TEST(PortAllocator, SkipsPortsInUse) {
+  const auto real = holdRealTestBlocks();
   TempDir locks;
   PortAllocator alloc(locks.path(), kSlotCount - 1);
   uint16_t first = alloc.take();
@@ -226,6 +241,7 @@ TEST(PortAllocator, SkipsPortsInUse) {
 // 다른 프로그램이 0.0.0.0:P 로 듣는 포트도 건너뛴다 — Windows 는 그때도 127.0.0.1:P bind 를 허락하지만 그 포트로 연결하면
 // 그 프로그램에 닿는다('죽은 포트' 로 받은 포트가 살아 있었다).
 TEST(PortAllocator, SkipsPortsWithWildcardListener) {
+  const auto real = holdRealTestBlocks();
   TempDir locks;
   PortAllocator alloc(locks.path(), kSlotCount - 1);
   uint16_t first = alloc.take();
@@ -238,6 +254,7 @@ TEST(PortAllocator, SkipsPortsWithWildcardListener) {
 }
 
 TEST(PortAllocator, ThreadSafe) {
+  const auto real = holdRealTestBlocks();
   TempDir locks;
   PortAllocator alloc(locks.path(), kSlotCount - 1);
   std::vector<uint16_t> got[4];

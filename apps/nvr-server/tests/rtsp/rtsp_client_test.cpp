@@ -348,13 +348,23 @@ TEST(RtspClientClose, StopGivesNoCallbacksAndConnectFailureIsNetwork) {
   IoThread io;
   // 아무도 듣지 않는 포트 → TCP_CONNECT 실패(network)
   {
+    const uint16_t port = nvr::test::allocatePort();
+    // 받은 포트를 0.0.0.0 에 bind 만 해(listen 하지 않는다) 쥐고 있는다 — 그동안 슬롯 규칙 밖 프로그램이 그 포트에서 들을 수 없어
+    // 연결은 반드시 거부된다(0.0.0.0 에서 듣는 상주 프로그램에 연결이 닿아 이 시험이 흔들린 적이 있다).
+    asio::io_context hold_io;
+    asio::ip::tcp::acceptor hold(hold_io);
+    hold.open(asio::ip::tcp::v4());
+    hold.bind({asio::ip::address_v4::any(), port});
     Events ev;
     RtspOptions o;
-    o.url = "rtsp://127.0.0.1:" + std::to_string(nvr::test::allocatePort()) + "/main";
+    o.url = "rtsp://127.0.0.1:" + std::to_string(port) + "/main";
+    // Windows 는 RST 를 받아도 SYN 을 두 번 더 보낸 뒤에야(약 2초) 거부를 알린다. 동시 검사의 부하로 그것이 기본 연결
+    // 제한(5초)을 넘기면 "timeout" 으로 분류된다 — 이 시험은 거부의 분류를 보는 것이라 제한을 넉넉히 준다.
+    o.connect_timeout_ms = 30000;
     RtspClient client(io.io, o);
     ev.attach(client);
     client.start();
-    ASSERT_TRUE(ev.waitFor([&] { return ev.closed.has_value(); }, 15s)) << ev.dump();
+    ASSERT_TRUE(ev.waitFor([&] { return ev.closed.has_value(); }, 60s)) << ev.dump();
     std::lock_guard lk(ev.mu);
     EXPECT_EQ(ev.closed->first, "network");
     const StageEvent* tcp = ev.find(Stage::TcpConnect);

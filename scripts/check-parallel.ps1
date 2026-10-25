@@ -1,4 +1,5 @@
-﻿# 포트 격리 증명: 네트워크 시험 묶음(ctest 라벨 net — 서버 integration · media · onvif · rtsp, 클라이언트 e2e · e2e_driver,
+﻿# 포트 격리 증명: 네트워크 시험 묶음(ctest 라벨 net — 서버 integration · media · onvif · rtsp · support(포트 슬롯 · 시험 카메라)
+# · app 의 ValidateSetup*, 클라이언트 e2e · e2e_driver,
 # onvif-sim)을 포트 슬롯 여러 개로 동시에 돌린다. 회차마다 슬롯 수만큼 ctest 를 함께 띄우고(각자 다른 슬롯의 NVR_PORT_BASE),
 # 모두 끝나면 다음 회차. 하나라도 실패하면 종료 코드 1. AGENTS.md 의 serial_checks 를 false 로 둔 근거다(계약 8).
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-parallel.ps1 [-BuildDir build/check] [-Config Release] [-Slots 3] [-Rounds 3]
