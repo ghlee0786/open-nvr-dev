@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 #include "common/json_util.h"
 #include "sysmon/server_health.h"
@@ -34,6 +35,9 @@ ChannelDiag channelFromJson(const json& j) {
   c.jitter_ms = num<double>(s, "jitter_ms").value_or(0);
   c.lost = num<qint64>(s, "lost").value_or(0);
   c.clock_skew_ms = num<qint64>(s, "clock_skew_ms");
+  c.gop_ms = num<qint64>(s, "gop_ms");
+  c.gov_length = num<int>(s, "gov_length");
+  c.codec = str(s, "codec");
   if (j.contains("attempts") && j["attempts"].is_array()) {
     for (const json& a : j["attempts"]) {
       Attempt at;
@@ -97,11 +101,11 @@ AttemptRow summarizeAttempt(const Attempt& a, bool latest) {
 
 QString resultText(AttemptResult r) {
   switch (r) {
-    case AttemptResult::Success: return QStringLiteral("✓ 성공");
-    case AttemptResult::Failed: return QStringLiteral("✕ 실패");
-    case AttemptResult::Dropped: return QStringLiteral("▲ 끊김");
-    case AttemptResult::InProgress: return QStringLiteral("○ 진행 중");
-    case AttemptResult::Closed: return QStringLiteral("○ 닫힘");
+    case AttemptResult::Success: return QStringLiteral("성공");
+    case AttemptResult::Failed: return QStringLiteral("실패");
+    case AttemptResult::Dropped: return QStringLiteral("끊김");
+    case AttemptResult::InProgress: return QStringLiteral("진행 중");
+    case AttemptResult::Closed: return QStringLiteral("닫힘");
   }
   return {};
 }
@@ -115,6 +119,12 @@ std::vector<WaterfallBar> waterfall(const Attempt& a) {
     if (s.name == kStreaming || s.name == kFailed) continue;
     WaterfallBar b;
     b.stage = s.name;
+    b.label = s.name;
+    if (!s.detail.isEmpty() && s.detail.size() <= 12) {
+      bool digits = false;
+      s.detail.toInt(&digits);
+      b.label += (digits ? QStringLiteral(" → ") : QStringLiteral(" ")) + s.detail;
+    }
     b.start_ms = prev;
     b.skipped = s.skipped;
     b.failed = !s.ok;
@@ -131,10 +141,43 @@ qint64 waterfallTotalMs(const std::vector<WaterfallBar>& bars) {
   return t;
 }
 
+namespace {
+
+bool reachedKeyframe(const Attempt& a) {
+  return std::any_of(a.stages.begin(), a.stages.end(),
+                     [](const Stage& s) { return s.name == QLatin1String("FIRST_KEYFRAME") && s.ok; });
+}
+
+}  // namespace
+
 const Attempt* latestAttempt(const ChannelDiag& ch, bool fast) {
-  for (auto it = ch.attempts.rbegin(); it != ch.attempts.rend(); ++it)
-    if (!it->stages.empty() && isFastPath(*it) == fast) return &*it;
-  return nullptr;
+  const Attempt* any = nullptr;
+  for (auto it = ch.attempts.rbegin(); it != ch.attempts.rend(); ++it) {
+    if (it->stages.empty() || isFastPath(*it) != fast) continue;
+    if (reachedKeyframe(*it)) return &*it;
+    if (!any) any = &*it;
+  }
+  return any;
+}
+
+qint64 dropGapUs(const ChannelDiag& ch, size_t index) {
+  if (index >= ch.attempts.size()) return -1;
+  const Attempt& a = ch.attempts[index];
+  if (!a.ok) return -1;  // STREAMING 전에 실패한 시도는 끊김이 아니다
+  const auto failed = std::find_if(a.stages.begin(), a.stages.end(), [](const Stage& s) { return s.name == kFailed; });
+  if (failed == a.stages.end()) return -1;
+  const qint64 dropped_us = a.started_us + failed->t_ms * 1000;
+  for (size_t i = index + 1; i < ch.attempts.size(); ++i)
+    for (const Stage& s : ch.attempts[i].stages)
+      if (s.name == QLatin1String("FIRST_KEYFRAME") && s.ok)
+        return std::max<qint64>(0, ch.attempts[i].started_us + s.t_ms * 1000 - dropped_us);
+  return -1;
+}
+
+std::optional<int> adviceGovLength(const ChannelDiag& ch) {
+  if (!ch.gop_ms || *ch.gop_ms <= kAdviceGopMs) return std::nullopt;
+  if (!ch.gov_length || *ch.gov_length <= 0) return std::nullopt;
+  return std::max(1, static_cast<int>(std::lround(double(*ch.gov_length) * kAdviceGopMs / double(*ch.gop_ms))));
 }
 
 QString bitrateText(double kbps) {
@@ -179,23 +222,23 @@ std::vector<LatencyRow> latencyRows(const video::LatencyStats& s) {
   auto v = [](bool ok, double x) { return ok ? x : -1.0; };
   std::vector<LatencyRow> rows;
   rows.push_back({QStringLiteral("서버 내부"), QStringLiteral("rx_us→tx_us"), QStringLiteral("p99 < 15"),
-                  v(server, s.server_p50_ms), v(server, s.server_p99_ms),
+                  v(server, s.server_p50_ms), -1, v(server, s.server_p99_ms),
                   server ? p99Verdict(s.server_p99_ms, 15) : Verdict::None});
   // 서버 송신 시각과 이 PC 수신 시각은 서로 다른 시계라 오프셋 보정 없이는 빼지 않는다
-  rows.push_back({QStringLiteral("네트워크"), QStringLiteral("tx_us→수신"), kNoValue, -1, -1, Verdict::None});
+  rows.push_back({QStringLiteral("네트워크"), QStringLiteral("tx_us→수신"), kNoValue, -1, -1, -1, Verdict::None});
   rows.push_back({QStringLiteral("지터 버퍼"), QStringLiteral("수신→디코딩 시작"), QStringLiteral("0~80 적응"),
-                  v(client, s.queue_p50_ms), v(client, s.queue_p99_ms),
+                  v(client, s.queue_p50_ms), -1, v(client, s.queue_p99_ms),
                   client ? (s.queue_p99_ms <= 80 ? Verdict::Ok : Verdict::Over) : Verdict::None});
   rows.push_back({QStringLiteral("디코딩"), s.decoder.isEmpty() ? QStringLiteral("디코더") : s.decoder, kNoValue,
-                  v(client, s.decode_p50_ms), v(client, s.decode_p99_ms), Verdict::None});
-  rows.push_back({QStringLiteral("표시 대기"), QStringLiteral("디코딩→화면"), kNoValue, v(client, s.present_p50_ms),
+                  v(client, s.decode_p50_ms), -1, v(client, s.decode_p99_ms), Verdict::None});
+  rows.push_back({QStringLiteral("표시 대기"), QStringLiteral("디코딩→화면"), kNoValue, v(client, s.present_p50_ms), -1,
                   v(client, s.present_p99_ms), Verdict::None});
   LatencyRow pc{QStringLiteral("PC 합계"), QStringLiteral("수신→표시"), QStringLiteral("p95 < 40"),
-                v(client, s.client_p50_ms), v(client, s.client_p99_ms),
+                v(client, s.client_p50_ms), -1, v(client, s.client_p99_ms),
                 client ? p95Verdict(s.client_p50_ms, s.client_p99_ms, 40) : Verdict::None};
   pc.total = true;
   rows.push_back(pc);
-  LatencyRow sys{QStringLiteral("시스템 추가 지연"), QStringLiteral("rx_us→표시"), QStringLiteral("p95 < 60"), -1, -1,
+  LatencyRow sys{QStringLiteral("시스템 추가 지연"), QStringLiteral("rx_us→표시"), QStringLiteral("p95 < 60"), -1, -1, -1,
                  Verdict::None};
   sys.total = true;
   rows.push_back(sys);
@@ -204,12 +247,48 @@ std::vector<LatencyRow> latencyRows(const video::LatencyStats& s) {
 
 QString verdictText(Verdict v) {
   switch (v) {
-    case Verdict::Ok: return QStringLiteral("✓ 목표 안");
-    case Verdict::Over: return QStringLiteral("▲ 목표 넘음");
-    case Verdict::Unknown: return QStringLiteral("○ 판정 보류");
+    case Verdict::Ok: return QStringLiteral("목표 안");
+    case Verdict::Over: return QStringLiteral("목표 넘음");
+    case Verdict::Unknown: return QStringLiteral("판정 보류");
     case Verdict::None: break;
   }
   return kNoValue;
+}
+
+video::LatencyStats windowStats(const std::vector<LatencySnapshot>& snaps, qint64 from_us) {
+  std::vector<const LatencySnapshot*> in;
+  for (const auto& sn : snaps)
+    if (sn.t_us >= from_us && sn.s.samples > 0) in.push_back(&sn);
+  if (in.empty()) return {};
+  video::LatencyStats out = in.back()->s;  // 디코더 · 해상도 · fps 는 마지막 것
+  using L = video::LatencyStats;
+  auto median = [&](double L::*f) {
+    std::vector<double> v;
+    for (const auto* sn : in)
+      if (sn->s.*f > 0) v.push_back(sn->s.*f);
+    return v.empty() ? 0.0 : video::percentile(v, 50);
+  };
+  auto maxOf = [&](double L::*f) {
+    double mx = 0;
+    for (const auto* sn : in) mx = std::max(mx, sn->s.*f);
+    return mx;
+  };
+  out.server_p50_ms = median(&L::server_p50_ms);
+  out.server_p99_ms = maxOf(&L::server_p99_ms);
+  out.client_p50_ms = median(&L::client_p50_ms);
+  out.client_p99_ms = maxOf(&L::client_p99_ms);
+  out.queue_p50_ms = median(&L::queue_p50_ms);
+  out.queue_p99_ms = maxOf(&L::queue_p99_ms);
+  out.decode_p50_ms = median(&L::decode_p50_ms);
+  out.decode_p99_ms = maxOf(&L::decode_p99_ms);
+  out.present_p50_ms = median(&L::present_p50_ms);
+  out.present_p99_ms = maxOf(&L::present_p99_ms);
+  int server = 0;
+  for (const auto* sn : in) server = std::max(server, sn->s.server_samples);
+  out.server_samples = server;
+  const qint64 shown = static_cast<qint64>(in.back()->s.displayed) - static_cast<qint64>(in.front()->s.displayed);
+  out.samples = in.size() > 1 && shown > 0 ? static_cast<int>(shown) : in.back()->s.samples;
+  return out;
 }
 
 QString msText(double ms) { return ms < 0 ? kNoValue : QString::number(ms, 'f', ms < 10 ? 1 : 0); }
@@ -223,6 +302,14 @@ HealthInfo healthFromJson(const json& body) {
   h.recording = num<int>(body, "recording").value_or(-1);
   h.role = str(body, "role");
   h.epoch = num<qint64>(body, "epoch").value_or(-1);
+  if (body.is_object() && body.contains("clock") && body["clock"].is_object()) {
+    const json& c = body["clock"];
+    h.has_clock = true;
+    h.clock_synced = flag(c, "synced");
+    h.clock_offset_ms = num<qint64>(c, "offset_ms").value_or(0);
+    h.clock_checked_us = num<qint64>(c, "checked_us").value_or(0);
+    h.clock_source = str(c, "source");
+  }
   h.server = sysmon::fromHealthJson(body);
   return h;
 }
@@ -243,6 +330,11 @@ std::vector<IntegrityRow> integrityFromTimeline(const json& body, const Integrit
         if (s.is_array() && s.size() >= 2 && s[0].is_number() && s[1].is_number())
           spans.emplace_back(s[0].get<qint64>(), s[1].get<qint64>());
     std::sort(spans.begin(), spans.end());
+    std::vector<std::pair<qint64, qint64>> untrusted;
+    if (cam.contains("untrusted") && cam["untrusted"].is_array())
+      for (const json& s : cam["untrusted"])
+        if (s.is_array() && s.size() >= 2 && s[0].is_number() && s[1].is_number())
+          untrusted.emplace_back(s[0].get<qint64>(), s[1].get<qint64>());
     if (spans.empty()) {
       row.cells.assign(opt.cells, Cell::NoRecording);
       for (int i = 0; i < opt.cells; ++i)
@@ -268,15 +360,20 @@ std::vector<IntegrityRow> integrityFromTimeline(const json& body, const Integrit
       }
       const qint64 gap = (hi - lo) - covered;
       const bool is_gap = gap > opt.tolerance_us;
-      row.cells.push_back(is_gap ? Cell::Gap : Cell::Ok);
+      const bool low = std::any_of(untrusted.begin(), untrusted.end(),
+                                   [&](const auto& u) { return u.first < hi && u.second > lo; });
+      row.cells.push_back(is_gap ? Cell::Gap : low ? Cell::Untrusted : Cell::Ok);
       if (is_gap) row.gap_us += gap;
     }
     // 마지막 구간이 판정 끝보다 일찍 끝났으면 공백이 지금도 이어진다
     row.ongoing = spans.back().second + opt.tolerance_us < judged_to;
     (row.problem() ? problems : fine).push_back(std::move(row));
   }
-  std::stable_sort(problems.begin(), problems.end(),
-                   [](const IntegrityRow& a, const IntegrityRow& b) { return a.gap_us > b.gap_us; });
+  // 지금 이어지는 공백이 먼저, 그다음 공백이 큰 순
+  std::stable_sort(problems.begin(), problems.end(), [](const IntegrityRow& a, const IntegrityRow& b) {
+    if (a.ongoing != b.ongoing) return a.ongoing;
+    return a.gap_us > b.gap_us;
+  });
   problems.insert(problems.end(), std::make_move_iterator(fine.begin()), std::make_move_iterator(fine.end()));
   return problems;
 }
@@ -288,5 +385,40 @@ QString gapText(qint64 gap_us, bool ongoing) {
   else t = QStringLiteral("%1분").arg(std::lround(s / 60));
   return ongoing ? t + QStringLiteral("+") : t;
 }
+
+// ---------------------------------------------------------------- 카메라 연결 · 시계
+
+CameraLink cameraLink(const QString& camera, const CameraDiag& d, qint64 day_start_us) {
+  CameraLink l;
+  l.camera = camera;
+  l.state = d.record.state;
+  l.skew_ms = d.record.clock_skew_ms;
+  const auto& at = d.record.attempts;
+  for (size_t i = 0; i < at.size(); ++i) {
+    const AttemptRow r = summarizeAttempt(at[i], i + 1 == at.size());
+    if (r.started_us >= day_start_us && isBad(r.result)) ++l.drops_today;
+    if (r.result != AttemptResult::Failed && isFastPath(at[i]) && r.first_keyframe_ms >= 0) l.fast_ms.push_back(r.first_keyframe_ms);
+  }
+  return l;
+}
+
+LinkSummary summarizeLinks(const std::vector<CameraLink>& links) {
+  LinkSummary s;
+  double sum = 0;
+  int n = 0;
+  for (const auto& l : links) {
+    ++s.total;
+    if (l.state == QLatin1String("streaming")) ++s.connected;
+    s.drops_today += l.drops_today;
+    for (qint64 ms : l.fast_ms) {
+      sum += double(ms);
+      ++n;
+    }
+  }
+  if (n > 0) s.fast_avg_ms = sum / n;
+  return s;
+}
+
+bool skewAlert(qint64 skew_ms) { return std::llabs(skew_ms) > kSkewWarnMs; }
 
 }  // namespace nvr::client::screens::health

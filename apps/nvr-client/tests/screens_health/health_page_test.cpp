@@ -2,6 +2,10 @@
 // 지연(열린 타일 있음 / 없음) · 상태 카드 · 녹화 무결성 칸 클릭 → 재생 의도 · 서버 응답 없음 띠 · 설치(의도 · 작업 공간 · 별도 창)를 본다.
 #include <QAbstractButton>
 #include <QComboBox>
+#include <QDialog>
+#include <QFile>
+#include <QLineEdit>
+#include <QPushButton>
 #include <QLabel>
 #include <QSignalSpy>
 #include <QStackedWidget>
@@ -42,7 +46,7 @@ json stage(const char* name, qint64 t, bool ok = true, bool skipped = false, con
   return {{"stage", name}, {"t_ms", t}, {"ok", ok}, {"skipped", skipped}, {"detail", detail}};
 }
 
-json diagnostics(const char* live_state = "idle") {
+json diagnostics(const char* live_state = "idle", bool gop = false) {
   const json ok = {{"attempt", 1},
                    {"started_us", 1'761'200'000'000'000LL},
                    {"ok", true},
@@ -63,7 +67,9 @@ json diagnostics(const char* live_state = "idle") {
            {{"record",
              {{"state", "streaming"},
               {"attempts", json::array({ok, failed, fast})},
-              {"stats", {{"bitrate_kbps", 4100.0}, {"fps", 20.0}, {"lost", 0}, {"jitter_ms", 0.4}, {"clock_skew_ms", 2400}}}}},
+              {"stats", gop ? json{{"bitrate_kbps", 4100.0}, {"fps", 20.0}, {"lost", 0}, {"jitter_ms", 0.4}, {"clock_skew_ms", 2400},
+                                {"gop_ms", 2000}, {"gov_length", 40}, {"codec", "H.265"}}
+                         : json{{"bitrate_kbps", 4100.0}, {"fps", 20.0}, {"lost", 0}, {"jitter_ms", 0.4}, {"clock_skew_ms", 2400}}}}},
             {"live", {{"state", live_state}, {"attempts", json::array()}, {"stats", {{"bitrate_kbps", 0}, {"fps", 0}}}}}}}};
 }
 
@@ -79,7 +85,9 @@ class HealthScreensTest : public ::testing::Test {
     });
     http_.route("GET", "/api/v1/cameras/a/diagnostics", [this](const auto&) {
       if (forbid_) return Response::error(403, QStringLiteral("forbidden"), QStringLiteral("권한 없음"));
-      return Response::json(200, diagnostics());
+      json d = diagnostics("idle", gop_);
+      if (gop_) d["channels"]["record"]["stats"]["gov_length"] = gov_;
+      return Response::json(200, d);
     });
     http_.route("GET", "/api/v1/cameras/b/diagnostics",
                 [](const auto&) { return Response::json(200, diagnostics("streaming")); });
@@ -90,6 +98,12 @@ class HealthScreensTest : public ::testing::Test {
     DiagnosticsPage::Deps d;
     d.rest = &rest_;
     d.zone = kSeoul;
+    d.now = [this] { return now_; };
+    d.can = [this](const QString& perm) { return !denied_.contains(perm); };
+    d.save_path = [this](const QString& suggested) {
+      suggested_ = suggested;
+      return save_to_;
+    };
     d.lives = [taps](const QString&) { return taps ? *taps : std::vector<LiveTap>{}; };
     auto page = std::make_unique<DiagnosticsPage>(d);
     page->resize(1440, 860);
@@ -108,7 +122,11 @@ class HealthScreensTest : public ::testing::Test {
 
   FakeHttpServer http_;
   net::RestClient rest_;
-  bool forbid_ = false;
+  bool forbid_ = false, gop_ = false;
+  int gov_ = 40;
+  QStringList denied_;
+  qint64 now_ = 1'761'200'030'000'000LL;
+  QString save_to_, suggested_;
 };
 
 }  // namespace
@@ -120,15 +138,22 @@ TEST_F(HealthScreensTest, DiagnosticsShowsStatsAndAttempts) {
   EXPECT_EQ(page->objectName(), QStringLiteral("S7"));
   EXPECT_EQ(page->camera(), QStringLiteral("a"));
   EXPECT_EQ(find<QComboBox>(page.get(), QStringLiteral("S7-01-camera"))->count(), 3);
-  EXPECT_EQ(value(page.get(), QStringLiteral("S7-02-state")), QStringLiteral("✓ STREAMING"));
+  EXPECT_EQ(value(page.get(), QStringLiteral("S7-02-state")), QStringLiteral("STREAMING"));
   EXPECT_EQ(find<StatCard>(page.get(), QStringLiteral("S7-02-state"))->tone(), Tone::Ok);
+  EXPECT_EQ(find<StatCard>(page.get(), QStringLiteral("S7-02-state"))->mark(), Mark::Ok);  // 기호는 아이콘(글리프 아님)
   EXPECT_EQ(value(page.get(), QStringLiteral("S7-02-bitrate")), QStringLiteral("4.1 Mbps"));
-  EXPECT_EQ(value(page.get(), QStringLiteral("S7-02-skew")), QStringLiteral("▲ +2.4초"));
+  EXPECT_EQ(value(page.get(), QStringLiteral("S7-02-skew")), QStringLiteral("+2.4초"));
+  EXPECT_EQ(find<StatCard>(page.get(), QStringLiteral("S7-02-skew"))->mark(), Mark::Warn);
   EXPECT_EQ(find<StatCard>(page.get(), QStringLiteral("S7-02-skew"))->tone(), Tone::Warn);
   EXPECT_EQ(find<StatCard>(page.get(), QStringLiteral("S7-02-queue"))->tone(), Tone::Muted);
-  EXPECT_EQ(find<ui::kit::ScreenState>(page.get(), QStringLiteral("S7-04-state"))->state(), SState::ServerPending);
-  // 일반 경로의 마지막 시도 = 실패한 #2(TCP_CONNECT 에서 2초)
-  EXPECT_EQ(find<QLabel>(page.get(), QStringLiteral("S7-03-full-total"))->text(), QStringLiteral("2000 ms"));
+  // GOP 측정이 없으면 권고는 서버 준비 중 — [카메라에 적용] 꺼짐, 확인 줄은 열리지 않는다
+  EXPECT_EQ(find<QWidget>(page.get(), QStringLiteral("S7-04"))->property("advice").toString(), QStringLiteral("pending"));
+  EXPECT_FALSE(find<QAbstractButton>(page.get(), QStringLiteral("S7-04-apply"))->isEnabled());
+  page->setApplyOpen(true);
+  EXPECT_FALSE(page->applyOpen());
+  // 일반 경로 = 첫 I-frame 까지 간 마지막 시도 #1(최초 연결 700 ms) — #2 는 TCP 에서 실패
+  EXPECT_EQ(find<QLabel>(page.get(), QStringLiteral("S7-03-full-total"))->text(), QStringLiteral("700 ms"));
+  EXPECT_EQ(find<QLabel>(page.get(), QStringLiteral("S7-03-full-title"))->text(), QStringLiteral("#1 최초 연결"));
   EXPECT_EQ(find<QLabel>(page.get(), QStringLiteral("S7-03-fast-total"))->text(), QStringLiteral("400 ms"));
 
   // 시도 기록 — 새 시도가 위
@@ -136,12 +161,21 @@ TEST_F(HealthScreensTest, DiagnosticsShowsStatsAndAttempts) {
   auto* model = qobject_cast<QStandardItemModel*>(table->model());
   ASSERT_EQ(model->rowCount(), 3);
   EXPECT_EQ(model->item(0, 0)->text(), QStringLiteral("3"));
-  EXPECT_EQ(model->item(1, 3)->text(), QStringLiteral("✕ 실패"));
-  EXPECT_EQ(model->item(2, 3)->text(), QStringLiteral("▲ 끊김"));
+  EXPECT_EQ(model->item(1, 3)->text(), QStringLiteral("실패"));
+  EXPECT_EQ(model->item(1, 3)->data(Qt::UserRole + 1).toString(), QStringLiteral("x-circle-fill"));
+  EXPECT_FALSE(model->item(1, 3)->icon().isNull());
+  EXPECT_EQ(model->item(2, 3)->text(), QStringLiteral("끊김"));
   EXPECT_EQ(model->item(2, 6)->text(), QStringLiteral("700 ms"));
-  EXPECT_FALSE(find<QLabel>(page.get(), QStringLiteral("S7-05-drop"))->isHidden());
+  // #1 이 9초에 끊기고 #3 이 20.4초에 첫 I-frame → 녹화 공백 11.4초
+  EXPECT_FALSE(find<QWidget>(page.get(), QStringLiteral("S7-05-drop"))->isHidden());
+  EXPECT_EQ(find<StatusText>(page.get(), QStringLiteral("S7-05-drop"))->text(), QStringLiteral("#1 끊김 → 녹화 공백 11.4초"));
+  // fBad · fAll
   find<QAbstractButton>(page.get(), QStringLiteral("S7-05-bad"))->click();
+  EXPECT_TRUE(page->badOnly());
   EXPECT_EQ(model->rowCount(), 2);
+  find<QAbstractButton>(page.get(), QStringLiteral("S7-05-all"))->click();
+  EXPECT_FALSE(page->badOnly());
+  EXPECT_EQ(model->rowCount(), 3);
 
   // 끊김 → 녹화 무결성 보기 = system.health
   QSignalSpy spy(page.get(), &DiagnosticsPage::intentRequested);
@@ -155,12 +189,86 @@ TEST_F(HealthScreensTest, DiagnosticsShowsStatsAndAttempts) {
   auto* stack = find<QWidget>(page.get(), QStringLiteral("S7-01-closed"))->parentWidget();
   EXPECT_EQ(qobject_cast<QStackedWidget*>(stack)->currentWidget()->objectName(), QStringLiteral("S7-01-closed"));
   EXPECT_FALSE(find<QWidget>(page.get(), QStringLiteral("S7-01-test"))->isEnabled());
+  EXPECT_TRUE(find<QLabel>(page.get(), QStringLiteral("S7-01-closed-detail"))->text().startsWith(QStringLiteral("시청자 0명 · 마지막 연결")));
+  // chRec — 연결 보기로 돌아온다
+  find<QAbstractButton>(page.get(), QStringLiteral("S7-01-record"))->click();
+  EXPECT_EQ(qobject_cast<QStackedWidget*>(stack)->currentWidget()->objectName(), QStringLiteral("S7-conn"));
+  // tabLat · tabConn
+  find<QAbstractButton>(page.get(), QStringLiteral("S7-tab-lat"))->click();
+  EXPECT_EQ(qobject_cast<QStackedWidget*>(stack)->currentWidget()->objectName(), QStringLiteral("S7-lat"));
+  find<QAbstractButton>(page.get(), QStringLiteral("S7-tab-conn"))->click();
+  EXPECT_EQ(qobject_cast<QStackedWidget*>(stack)->currentWidget()->objectName(), QStringLiteral("S7-conn"));
+  find<QAbstractButton>(page.get(), QStringLiteral("S7-01-live"))->click();
 
   // 다른 카메라(camera.diagnose 가 부르는 길)
   page->setCamera(QStringLiteral("b"));
-  ASSERT_TRUE(waitFor([&] { return value(page.get(), QStringLiteral("S7-02-state")) == QStringLiteral("✓ STREAMING") &&
+  ASSERT_TRUE(waitFor([&] { return value(page.get(), QStringLiteral("S7-02-state")) == QStringLiteral("STREAMING") &&
                                    page->camera() == QStringLiteral("b"); }));
   EXPECT_EQ(qobject_cast<QStackedWidget*>(stack)->currentWidget()->objectName(), QStringLiteral("S7-conn"));
+}
+
+// S7-04 openApply · closeApply — GOP 측정이 있으면 권고 + [카메라에 적용] → 확인 줄(스트림 재시작 · 녹화 공백 약 1초) → 취소.
+// 카메라 인코더 쓰기는 2단계 REST 라 확인 줄의 [적용]은 꺼져 있다. 권한이 없으면 [카메라에 적용]이 꺼지고 툴팁.
+TEST_F(HealthScreensTest, DiagnosticsAdviceConfirmStep) {
+  gop_ = true;
+  auto page = diagPage();
+  auto* state = find<ui::kit::ScreenState>(page.get(), QStringLiteral("S7-state"));
+  ASSERT_TRUE(waitFor([&] { return state->state() == SState::Ready; }));
+  auto* advice = find<QWidget>(page.get(), QStringLiteral("S7-04"));
+  EXPECT_EQ(advice->property("advice").toString(), QStringLiteral("advise"));
+  EXPECT_EQ(find<QLabel>(page.get(), QStringLiteral("S7-04-text"))->text(), QStringLiteral("GOP 2.0초 → <b>1.0초</b>"));
+  EXPECT_EQ(find<QLabel>(page.get(), QStringLiteral("S7-04-gov"))->text(), QStringLiteral("GovLength 40 → 20"));
+  EXPECT_EQ(value(page.get(), QStringLiteral("S7-02-fps")), QStringLiteral("20.0 · 2.0초"));
+  auto* apply = find<QAbstractButton>(page.get(), QStringLiteral("S7-04-apply"));
+  auto* confirm = find<QWidget>(page.get(), QStringLiteral("S7-04-confirm"));
+  ASSERT_TRUE(apply->isEnabled());
+  EXPECT_TRUE(confirm->isHidden());
+  apply->click();  // openApply
+  EXPECT_TRUE(page->applyOpen());
+  EXPECT_FALSE(confirm->isHidden());
+  EXPECT_TRUE(apply->isHidden());
+  EXPECT_EQ(find<QLabel>(page.get(), QStringLiteral("S7-04-impact"))->text(), QStringLiteral("스트림 재시작 · 녹화 공백 약 1초"));
+  auto* run = find<QAbstractButton>(page.get(), QStringLiteral("S7-04-run"));
+  EXPECT_FALSE(run->isEnabled());
+  EXPECT_TRUE(run->toolTip().startsWith(QStringLiteral("서버 준비 중")));
+  // 5초 갱신이 와도 확인 줄은 그대로(다음 응답은 GovLength 50)
+  gov_ = 50;
+  page->reload();
+  ASSERT_TRUE(waitFor([&] { return find<QLabel>(page.get(), QStringLiteral("S7-04-gov"))->text() == QStringLiteral("GovLength 50 → 25"); }));
+  EXPECT_TRUE(page->applyOpen());
+  find<QAbstractButton>(page.get(), QStringLiteral("S7-04-cancel"))->click();  // closeApply
+  EXPECT_FALSE(page->applyOpen());
+  EXPECT_TRUE(confirm->isHidden());
+  EXPECT_FALSE(apply->isHidden());
+
+  // 권한 없음 — 비활성 + 툴팁
+  denied_ << QStringLiteral("camera.manage");
+  page->reload();
+  ASSERT_TRUE(waitFor([&] { return !apply->isEnabled(); }));
+  EXPECT_EQ(apply->toolTip(), QStringLiteral("권한: camera.manage 필요"));
+  apply->click();
+  EXPECT_FALSE(page->applyOpen());
+}
+
+// 로그 내보내기 — 받은 진단 JSON 을 파일로
+TEST_F(HealthScreensTest, DiagnosticsExportsLog) {
+  save_to_ = test::tempDataDir() + QStringLiteral("/diag.json");
+  auto page = diagPage();
+  auto* exp = find<QAbstractButton>(page.get(), QStringLiteral("S7-export"));
+  EXPECT_FALSE(exp->isEnabled());
+  auto* state = find<ui::kit::ScreenState>(page.get(), QStringLiteral("S7-state"));
+  ASSERT_TRUE(waitFor([&] { return state->state() == SState::Ready; }));
+  ASSERT_TRUE(exp->isEnabled());
+  exp->click();
+  EXPECT_TRUE(suggested_.startsWith(QStringLiteral("diagnostics-a-")));
+  QFile f(save_to_);
+  ASSERT_TRUE(f.open(QIODevice::ReadOnly));
+  const json j = json::parse(f.readAll().toStdString());
+  EXPECT_EQ(j["camera"], "a");
+  EXPECT_EQ(j["diagnostics"]["channels"]["record"]["attempts"].size(), 3u);
+  // 취소(빈 경로)면 아무것도 쓰지 않는다
+  save_to_.clear();
+  EXPECT_TRUE(page->exportLog().isEmpty());
 }
 
 TEST_F(HealthScreensTest, DiagnosticsNoPermission) {
@@ -180,14 +288,29 @@ TEST_F(HealthScreensTest, DiagnosticsLatencyReadsOpenTile) {
   EXPECT_EQ(lat->state(), SState::Empty);
   EXPECT_EQ(find<QLabel>(page.get(), QStringLiteral("S7-06-samples"))->text(), QStringLiteral("측정 프레임 0"));
 
+  // 타일이 열렸지만 아직 표시한 프레임이 없다 — 표본을 모으는 중
   video::LivePipeline pipeline;
   taps.push_back({QStringLiteral("a"), &pipeline});
   page->refreshLatency();
   EXPECT_EQ(lat->state(), SState::Ready);
+  EXPECT_EQ(find<StatCard>(page.get(), QStringLiteral("S7-06-pc"))->tone(), Tone::Muted);
   auto* model = qobject_cast<QStandardItemModel*>(find<ui::kit::DataTable>(page.get(), QStringLiteral("S7-06"))->model());
-  ASSERT_EQ(model->rowCount(), 7);
-  EXPECT_TRUE(model->item(5, 0)->text().startsWith(QStringLiteral("PC 합계")));
-  EXPECT_EQ(model->item(5, 1)->text(), QStringLiteral("—"));  // 아직 표시한 프레임이 없다
+  EXPECT_EQ(model->rowCount(), 0);
+  EXPECT_EQ(model->columnCount(), 6);  // 구간 · p50 · p95 · p99 · 목표 · 판정
+
+  // w.pick — 1분 · 10분(처음) · 1시간
+  EXPECT_EQ(page->latencyWindow(), DiagnosticsPage::Window::Min10);
+  EXPECT_TRUE(find<QAbstractButton>(page.get(), QStringLiteral("S7-06-win-10m"))->isChecked());
+  find<QAbstractButton>(page.get(), QStringLiteral("S7-06-win-1m"))->click();
+  EXPECT_EQ(page->latencyWindow(), DiagnosticsPage::Window::Min1);
+  EXPECT_TRUE(find<QAbstractButton>(page.get(), QStringLiteral("S7-06-win-1m"))->isChecked());
+  find<QAbstractButton>(page.get(), QStringLiteral("S7-06-win-1h"))->click();
+  EXPECT_EQ(page->latencyWindow(), DiagnosticsPage::Window::Hour1);
+  // 측정 초기화는 켜져 있고 누르면 모은 표본을 버린다
+  auto* reset = find<QAbstractButton>(page.get(), QStringLiteral("S7-06-reset"));
+  EXPECT_TRUE(reset->isEnabled());
+  reset->click();
+  EXPECT_EQ(find<QLabel>(page.get(), QStringLiteral("S7-06-samples"))->text(), QStringLiteral("측정 프레임 0"));
   EXPECT_EQ(find<ui::kit::ScreenState>(page.get(), QStringLiteral("S7-06-hist-state"))->state(), SState::Empty);
 }
 
@@ -219,21 +342,31 @@ TEST_F(HealthScreensTest, HealthCardsIntegrityAndOffline) {
   auto* cards = find<ui::kit::ScreenState>(&page, QStringLiteral("S18-02-state"));
   auto* integrity = find<ui::kit::ScreenState>(&page, QStringLiteral("S18-01-state"));
   ASSERT_TRUE(waitFor([&] { return cards->state() == SState::Ready && integrity->state() == SState::Ready; }));
-  ASSERT_TRUE(waitFor([&] { return value(&page, QStringLiteral("S18-02-recording")).contains(QStringLiteral("2 / 3")) &&
-                                   find<StatCard>(&page, QStringLiteral("S18-02-recording"))->detail().contains(QStringLiteral("공백 1대")); }));
-  EXPECT_EQ(value(&page, QStringLiteral("S18-02-recording")), QStringLiteral("✕ 2 / 3"));
-  EXPECT_EQ(find<StatCard>(&page, QStringLiteral("S18-02-recording"))->tone(), Tone::Bad);
-  EXPECT_EQ(value(&page, QStringLiteral("S18-02-crypto")), QStringLiteral("✓ APPROVED"));
-  EXPECT_EQ(value(&page, QStringLiteral("S18-02-cluster")), QStringLiteral("✓ Active"));
+  // 닫힌 세그먼트 기준: a · b 는 녹화가 이어지고(b 는 지난 공백 1) c 는 기록 없음
+  ASSERT_TRUE(waitFor([&] { return find<StatCard>(&page, QStringLiteral("S18-02-recording"))->detail().contains(QStringLiteral("공백 1")); }));
+  EXPECT_EQ(value(&page, QStringLiteral("S18-02-recording")), QStringLiteral("2 / 3"));
+  EXPECT_EQ(find<StatCard>(&page, QStringLiteral("S18-02-recording"))->tone(), Tone::Warn);
+  EXPECT_EQ(find<StatCard>(&page, QStringLiteral("S18-02-recording"))->detail(), QStringLiteral("공백 1 · 기록 없음 1"));
+  EXPECT_EQ(value(&page, QStringLiteral("S18-02-crypto")), QStringLiteral("APPROVED"));
+  EXPECT_EQ(find<StatCard>(&page, QStringLiteral("S18-02-crypto"))->mark(), Mark::Ok);
+  EXPECT_EQ(value(&page, QStringLiteral("S18-02-cluster")), QStringLiteral("Active"));
+  // 카메라 연결 — 카메라별 진단(a · b 는 streaming, c 는 진단 없음)
+  ASSERT_TRUE(waitFor([&] { return value(&page, QStringLiteral("S18-02-connection")) == QStringLiteral("2 / 2"); }));
+  EXPECT_TRUE(find<StatCard>(&page, QStringLiteral("S18-02-connection"))->detail().contains(QStringLiteral("재연결 평균 0.40초")));
   EXPECT_EQ(find<StatCard>(&page, QStringLiteral("S18-02-storage"))->tone(), Tone::Muted);  // 볼륨 값이 응답에 없다
   EXPECT_EQ(find<StatCard>(&page, QStringLiteral("S18-02-license"))->tone(), Tone::Muted);
-  EXPECT_EQ(find<ui::kit::ScreenState>(&page, QStringLiteral("S18-04-state"))->state(), SState::ServerPending);
+  EXPECT_EQ(find<ui::kit::ScreenState>(&page, QStringLiteral("S18-04-state"))->state(), SState::Ready);
+  // 서버 시계는 응답에 없음, 카메라 a · b 는 +2.4초 — 1분 전이라 지켜보는 중(경고 아님)
+  EXPECT_EQ(find<StatusText>(&page, QStringLiteral("S18-04-server-state"))->text(), QStringLiteral("서버 응답에 없음"));
+  EXPECT_TRUE(find<StatusText>(&page, QStringLiteral("S18-04-row-0-state"))->text().startsWith(QStringLiteral("지켜보는 중")));
+  EXPECT_TRUE(find<QWidget>(&page, QStringLiteral("S18-ntp"))->isHidden());
+  EXPECT_FALSE(find<QAbstractButton>(&page, QStringLiteral("S18-04-ntp"))->isEnabled());
   EXPECT_EQ(find<ui::kit::ScreenState>(&page, QStringLiteral("S18-03-state"))->state(), SState::ServerPending);
   EXPECT_TRUE(find<QWidget>(&page, QStringLiteral("S18-07"))->isHidden());
   EXPECT_EQ(find<QLabel>(&page, QStringLiteral("S18-06-decoder"))->text(), QStringLiteral("열린 라이브 없음"));
-  // 녹화 2/3 + 공백 카메라 1대
-  EXPECT_EQ(page.issueCount(), 2);
-  EXPECT_EQ(find<ui::kit::Badge>(&page, QStringLiteral("S18-issues"))->text(), QStringLiteral("문제 2건"));
+  // 공백 카메라 1대(녹화 수는 무결성으로 판정)
+  EXPECT_EQ(page.issueCount(), 1);
+  EXPECT_EQ(find<ui::kit::Badge>(&page, QStringLiteral("S18-issues"))->text(), QStringLiteral("문제 1건"));
   const auto reqs = http_.requests("GET", QStringLiteral("/api/v1/recordings/timeline"));
   ASSERT_FALSE(reqs.isEmpty());
   EXPECT_EQ(reqs.back().query.queryItemValue(QStringLiteral("cameras")), QStringLiteral("a,b,c"));
@@ -258,10 +391,139 @@ TEST_F(HealthScreensTest, HealthCardsIntegrityAndOffline) {
   page.reloadHealth();
   ASSERT_TRUE(waitFor([&] { return page.offline(); }));
   EXPECT_FALSE(find<QWidget>(&page, QStringLiteral("S18-offline"))->isHidden());
-  EXPECT_TRUE(find<QLabel>(&page, QStringLiteral("S18-offline-text"))->text().startsWith(QStringLiteral("▲ 서버 응답 없음")));
-  EXPECT_EQ(value(&page, QStringLiteral("S18-02-crypto")), QStringLiteral("✓ APPROVED"));
+  EXPECT_TRUE(find<StatusText>(&page, QStringLiteral("S18-offline-text"))->text().startsWith(QStringLiteral("서버 응답 없음")));
+  EXPECT_EQ(find<StatusText>(&page, QStringLiteral("S18-offline-text"))->mark(), Mark::Warn);
+  EXPECT_TRUE(find<QLabel>(&page, QStringLiteral("S18-offline-detail"))->text().contains(QStringLiteral("값 · 다시 연결 중")));
+  // 직전 값을 흐리게 유지
+  EXPECT_NE(find<QWidget>(&page, QStringLiteral("S18-body"))->graphicsEffect(), nullptr);
+  EXPECT_EQ(value(&page, QStringLiteral("S18-02-crypto")), QStringLiteral("APPROVED"));
   EXPECT_EQ(cards->state(), SState::Ready);
   page.hide();
+}
+
+// S18-07 runReinit — 암호 모듈 ERROR 띠 → [재초기화 실행] → 사유 · 비밀번호(재인증) → POST /system/crypto/reinit
+// 실패면 "실패 · 원인 · 시각 · 감사 기록됨" + [다시 실행], 통과면 상태를 다시 받아 띠가 사라진다. 자동 강등 남은 초.
+TEST_F(HealthScreensTest, HealthCryptoReinitFlow) {
+  QString crypto = QStringLiteral("ERROR");
+  http_.route("GET", "/api/v1/system/health", [&crypto](const auto&) {
+    return Response::json(200, {{"kcrypto_state", crypto.toStdString()}, {"cameras", 3}, {"recording", 0}, {"role", "active"}, {"epoch", 4}});
+  });
+  int reinit_status = 500;
+  http_.route("POST", "/api/v1/system/crypto/reinit", [&](const auto&) {
+    if (reinit_status == 200) {
+      crypto = QStringLiteral("APPROVED");
+      return Response::json(200, {{"state", "APPROVED"}});
+    }
+    return Response::error(500, QStringLiteral("selftest_failed"), QStringLiteral("KAT ARIA-256-GCM 불일치"));
+  });
+  qint64 t = QDateTime(QDate(2026, 10, 23), QTime(14, 30, 2), kSeoul).toMSecsSinceEpoch() * 1000;
+  HealthPage::Deps d;
+  d.rest = &rest_;
+  d.zone = kSeoul;
+  d.now = [&t] { return t; };
+  d.lives = [](const QString&) { return std::vector<LiveTap>{}; };
+  d.sample_local = false;
+  d.can = [this](const QString& perm) { return !denied_.contains(perm); };
+  HealthPage page(d);
+  page.resize(1440, 900);
+  page.reloadHealth();
+  auto* band = find<QWidget>(&page, QStringLiteral("S18-07"));
+  ASSERT_TRUE(waitFor([&] { return !band->isHidden(); }));
+  EXPECT_EQ(value(&page, QStringLiteral("S18-02-crypto")), QStringLiteral("ERROR"));
+  EXPECT_EQ(find<StatCard>(&page, QStringLiteral("S18-02-crypto"))->tone(), Tone::Bad);
+  EXPECT_EQ(find<ui::kit::Badge>(&page, QStringLiteral("S18-issues"))->kind(), ui::kit::BadgeKind::Error);
+  // 자동 강등 — 처음 본 때부터 60초
+  t += 14'000'000;
+  page.reloadHealth();
+  ASSERT_TRUE(waitFor([&] { return find<QLabel>(&page, QStringLiteral("S18-07-demote"))->text() == QStringLiteral("46초 남음"); }));
+  EXPECT_TRUE(find<QLabel>(&page, QStringLiteral("S18-07-stop"))->text().contains(QStringLiteral("녹화 중지 14초 · 3대")));
+  EXPECT_EQ(page.reinitState(), QStringLiteral("idle"));
+  EXPECT_TRUE(find<QAbstractButton>(&page, QStringLiteral("S18-07-reinit-again"))->isHidden());
+
+  // runReinit — 실패
+  QDialog* dlg = page.askReinit();
+  ASSERT_NE(dlg, nullptr);
+  auto* ok = dlg->findChild<QPushButton*>(QStringLiteral("S18-07-reinit-dialog-ok"));
+  EXPECT_FALSE(ok->isEnabled());  // 사유 · 비밀번호가 있어야
+  dlg->findChild<QLineEdit*>(QStringLiteral("S18-07-reinit-dialog-reason"))->setText(QStringLiteral("모듈 ERROR 복구"));
+  dlg->findChild<QLineEdit*>(QStringLiteral("S18-07-reinit-dialog-password"))->setText(QStringLiteral("pw"));
+  ASSERT_TRUE(ok->isEnabled());
+  ok->click();
+  ASSERT_TRUE(waitFor([&] { return page.reinitState() == QStringLiteral("fail"); }));
+  const auto posts = http_.requests("POST", QStringLiteral("/api/v1/system/crypto/reinit"));
+  ASSERT_EQ(posts.size(), 1);
+  EXPECT_EQ(posts[0].json()["reason"], "모듈 ERROR 복구");
+  EXPECT_EQ(posts[0].json()["password"], "pw");
+  EXPECT_EQ(find<StatusText>(&page, QStringLiteral("S18-07-result"))->text(), QStringLiteral("실패 · KAT ARIA-256-GCM 불일치"));
+  EXPECT_EQ(find<StatusText>(&page, QStringLiteral("S18-07-result"))->mark(), Mark::Bad);
+  EXPECT_TRUE(find<QLabel>(&page, QStringLiteral("S18-07-result-time"))->text().endsWith(QStringLiteral("감사 기록됨")));
+  EXPECT_FALSE(find<QAbstractButton>(&page, QStringLiteral("S18-07-reinit-again"))->isHidden());
+  EXPECT_TRUE(find<QAbstractButton>(&page, QStringLiteral("S18-07-reinit"))->isHidden());
+
+  // 다시 실행 — 통과하면 상태를 다시 받아 띠가 사라진다
+  reinit_status = 200;
+  dlg = page.askReinit();
+  ASSERT_NE(dlg, nullptr);
+  dlg->findChild<QLineEdit*>(QStringLiteral("S18-07-reinit-dialog-reason"))->setText(QStringLiteral("재시도"));
+  dlg->findChild<QLineEdit*>(QStringLiteral("S18-07-reinit-dialog-password"))->setText(QStringLiteral("pw"));
+  dlg->findChild<QPushButton*>(QStringLiteral("S18-07-reinit-dialog-ok"))->click();
+  ASSERT_TRUE(waitFor([&] { return band->isHidden(); }));
+  EXPECT_EQ(value(&page, QStringLiteral("S18-02-crypto")), QStringLiteral("APPROVED"));
+  EXPECT_EQ(page.reinitState(), QStringLiteral("idle"));
+  EXPECT_EQ(page.askReinit(), nullptr);  // ERROR 가 아니면 열지 않는다
+
+  // 권한 없음 — 비활성 + 툴팁
+  crypto = QStringLiteral("ERROR");
+  denied_ << QStringLiteral("system.config");
+  page.reloadHealth();
+  ASSERT_TRUE(waitFor([&] { return !band->isHidden(); }));
+  auto* reinit = find<QAbstractButton>(&page, QStringLiteral("S18-07-reinit"));
+  EXPECT_FALSE(reinit->isEnabled());
+  EXPECT_EQ(reinit->toolTip(), QStringLiteral("권한: system.config 필요"));
+  EXPECT_EQ(page.askReinit(), nullptr);
+}
+
+// S18-04 openNtp · closeNtp — 카메라 시계 차이가 2초 넘게 1분 이어지면 경고 띠 + [일괄 NTP 적용…] → 확인 줄(n대 · 서버 · 불연속) → 취소.
+// 일괄 NTP 는 3단계 서버 기능이라 [적용]은 꺼져 있다. 서버 시계는 health clock 으로.
+TEST_F(HealthScreensTest, HealthClockSkewAndNtpConfirm) {
+  http_.route("GET", "/api/v1/system/health", [](const auto&) {
+    return Response::json(200, {{"kcrypto_state", "APPROVED"}, {"cameras", 3}, {"recording", 3}, {"role", "active"},
+                                {"clock", {{"synced", true}, {"offset_ms", 3}, {"source", "10.0.0.10"}, {"checked_us", 1}}}});
+  });
+  http_.route("GET", "/api/v1/recordings/timeline", [](const auto&) { return Response::json(200, {{"cameras", json::array()}}); });
+  qint64 t = QDateTime(QDate(2026, 10, 23), QTime(14, 30, 0), kSeoul).toMSecsSinceEpoch() * 1000;
+  HealthPage::Deps d;
+  d.rest = &rest_;
+  d.zone = kSeoul;
+  d.now = [&t] { return t; };
+  d.lives = [](const QString&) { return std::vector<LiveTap>{}; };
+  d.sample_local = false;
+  HealthPage page(d);
+  page.resize(1440, 900);
+  page.reload();
+  ASSERT_TRUE(waitFor([&] { return find<QWidget>(&page, QStringLiteral("S18-04-row-0")) != nullptr; }));
+  EXPECT_EQ(find<QLabel>(&page, QStringLiteral("S18-04-server-offset"))->text(), QStringLiteral("+0.003초"));
+  EXPECT_EQ(find<StatusText>(&page, QStringLiteral("S18-04-server-state"))->text(), QStringLiteral("동기"));
+  EXPECT_TRUE(find<QWidget>(&page, QStringLiteral("S18-ntp"))->isHidden());  // 아직 1분 전
+  // 1분 넘게 이어짐 → 경고
+  t += 61'000'000;
+  page.reloadIntegrity();
+  ASSERT_TRUE(waitFor([&] { return !find<QWidget>(&page, QStringLiteral("S18-ntp"))->isHidden(); }));
+  EXPECT_EQ(find<StatusText>(&page, QStringLiteral("S18-ntp-title"))->text(), QStringLiteral("카메라 시계 어긋남 2대"));
+  EXPECT_EQ(find<StatusText>(&page, QStringLiteral("S18-04-row-0-state"))->text(), QStringLiteral("시각 맞춤 권고"));
+  EXPECT_EQ(page.issueCount(), 2);
+  auto* ntp = find<QAbstractButton>(&page, QStringLiteral("S18-04-ntp"));
+  auto* confirm = find<QWidget>(&page, QStringLiteral("S18-04-ntp-confirm"));
+  ASSERT_TRUE(ntp->isEnabled());
+  ntp->click();  // openNtp
+  EXPECT_TRUE(page.ntpOpen());
+  EXPECT_FALSE(confirm->isHidden());
+  EXPECT_EQ(find<QLabel>(&page, QStringLiteral("S18-04-ntp-title"))->text(), QStringLiteral("2대에 NTP 10.0.0.10 설정"));
+  EXPECT_FALSE(find<QAbstractButton>(&page, QStringLiteral("S18-04-ntp-apply"))->isEnabled());
+  find<QAbstractButton>(&page, QStringLiteral("S18-04-ntp-cancel"))->click();  // closeNtp
+  EXPECT_FALSE(page.ntpOpen());
+  EXPECT_TRUE(confirm->isHidden());
+  EXPECT_FALSE(ntp->isHidden());
 }
 
 TEST(HealthInstall, RegistersWorkspaceToolWindowAndIntents) {

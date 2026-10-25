@@ -80,7 +80,7 @@ TEST(HealthLogic, SummarizesAttempts) {
   EXPECT_EQ(failed.cause, QStringLiteral("TCP_CONNECT: 연결 거부"));
   EXPECT_EQ(failed.first_keyframe_ms, -1);
   EXPECT_TRUE(isBad(failed.result));
-  EXPECT_EQ(resultText(failed.result), QStringLiteral("✕ 실패"));
+  EXPECT_EQ(resultText(failed.result), QStringLiteral("실패"));
 
   // STREAMING 뒤 FAILED = 끊김
   Attempt dropped = a[0];
@@ -88,7 +88,7 @@ TEST(HealthLogic, SummarizesAttempts) {
   const AttemptRow dr = summarizeAttempt(dropped, false);
   EXPECT_EQ(dr.result, AttemptResult::Dropped);
   EXPECT_EQ(dr.stopped_stage, QStringLiteral("STREAMING"));
-  EXPECT_EQ(resultText(dr.result), QStringLiteral("▲ 끊김"));
+  EXPECT_EQ(resultText(dr.result), QStringLiteral("끊김"));
 
   // 끝 표시가 없으면 마지막 시도는 진행 중, 그 앞 시도는 닫힘
   Attempt open = a[2];
@@ -120,7 +120,13 @@ TEST(HealthLogic, WaterfallFromCumulativeStages) {
   EXPECT_TRUE(failed[1].failed);
 
   EXPECT_EQ(latestAttempt(d.record, true)->number, 2);
-  EXPECT_EQ(latestAttempt(d.record, false)->number, 3);
+  // 일반 경로는 첫 I-frame 까지 간 시도를 먼저(#3 은 TCP 에서 실패) — 캔버스의 "#1 최초 연결"
+  EXPECT_EQ(latestAttempt(d.record, false)->number, 1);
+  // 짧은 detail 은 이름에 붙는다(숫자면 →)
+  EXPECT_EQ(fast[2].label, QStringLiteral("OPTIONS 캐시"));
+  Attempt a401;
+  a401.stages = {{QStringLiteral("DESCRIBE"), QStringLiteral("401"), 34, true, false}};
+  EXPECT_EQ(waterfall(a401)[0].label, QStringLiteral("DESCRIBE → 401"));
   EXPECT_EQ(latestAttempt(ChannelDiag{}, true), nullptr);
 }
 
@@ -159,7 +165,8 @@ TEST(HealthLogic, LatencyVerdicts) {
   rows = latencyRows(s);
   EXPECT_EQ(rows[5].verdict, Verdict::Over);
   EXPECT_EQ(rows[0].verdict, Verdict::Over);
-  EXPECT_EQ(verdictText(Verdict::Unknown), QStringLiteral("○ 판정 보류"));
+  EXPECT_EQ(verdictText(Verdict::Unknown), QStringLiteral("판정 보류"));
+  EXPECT_EQ(rows[5].p95, -1);  // 파이프라인이 p95 를 공개하지 않는다
   EXPECT_EQ(msText(9.64), QStringLiteral("9.6"));
   EXPECT_EQ(msText(58), QStringLiteral("58"));
 }
@@ -216,4 +223,94 @@ TEST(HealthLogic, HealthAndText) {
   EXPECT_EQ(bitrateText(850), QStringLiteral("850 kbps"));
   EXPECT_EQ(gapText(8'200'000, false), QStringLiteral("8.2초"));
   EXPECT_EQ(gapText(0, false), QStringLiteral("0초"));
+}
+
+TEST(HealthLogic, DropGapAndAdvice) {
+  // #1 이 9초에 끊기고 #2 는 실패, #3(빠른 재연결)이 20초 + 0.491초에 첫 I-frame
+  json dropped = fullAttempt(1, 0);
+  dropped["stages"].push_back(stage("FAILED", 9000, false, false, "RTP 5초 무수신"));
+  json fast = fastAttempt(3);
+  fast["started_us"] = 20'000'000;
+  const CameraDiag d = diagnosticsFromJson(
+      {{"channels",
+        {{"record",
+          {{"attempts", json::array({dropped, failedAttempt(2), fast})},
+           {"stats", {{"gop_ms", 2000}, {"gov_length", 40}, {"codec", "H.265"}}}}}}}});
+  EXPECT_EQ(dropGapUs(d.record, 0), 20'491'000 - 9'000'000);
+  EXPECT_EQ(dropGapUs(d.record, 1), -1);  // 끊김이 아니다
+  ASSERT_TRUE(d.record.gop_ms.has_value());
+  EXPECT_EQ(d.record.codec, QStringLiteral("H.265"));
+  EXPECT_EQ(adviceGovLength(d.record), 20);
+  ChannelDiag ok_gop;
+  ok_gop.gop_ms = 1000;
+  ok_gop.gov_length = 20;
+  EXPECT_FALSE(adviceGovLength(ok_gop).has_value());
+  EXPECT_FALSE(adviceGovLength(ChannelDiag{}).has_value());  // 서버가 GOP 를 주지 않음
+}
+
+TEST(HealthLogic, LatencyWindowAggregates) {
+  auto snap = [](qint64 t, double p50, double p99, uint64_t displayed) {
+    LatencySnapshot s;
+    s.t_us = t;
+    s.s.samples = 300;
+    s.s.client_p50_ms = p50;
+    s.s.client_p99_ms = p99;
+    s.s.displayed = displayed;
+    return s;
+  };
+  const std::vector<LatencySnapshot> v = {snap(0, 10, 30, 1000), snap(30'000'000, 20, 50, 1900), snap(60'000'000, 12, 35, 2800)};
+  const auto all = windowStats(v, 0);
+  EXPECT_DOUBLE_EQ(all.client_p50_ms, 12);  // 중앙값
+  EXPECT_DOUBLE_EQ(all.client_p99_ms, 50);  // 최댓값
+  EXPECT_EQ(all.samples, 1800);             // 표시한 프레임 증가분
+  const auto last = windowStats(v, 50'000'000);
+  EXPECT_DOUBLE_EQ(last.client_p99_ms, 35);
+  EXPECT_EQ(last.samples, 300);  // 표본 하나면 그 창의 프레임 수
+  EXPECT_EQ(windowStats({}, 0).samples, 0);
+}
+
+TEST(HealthLogic, LinksClockAndUntrusted) {
+  json dropped = fullAttempt(1, 5'000'000);
+  dropped["stages"].push_back(stage("FAILED", 9000, false, false, "RTP 5초 무수신"));
+  const CameraDiag d = diagnosticsFromJson({{"channels",
+                                             {{"record",
+                                               {{"state", "streaming"},
+                                                {"attempts", json::array({dropped, failedAttempt(2), fastAttempt(3)})},
+                                                {"stats", {{"clock_skew_ms", -192000}}}}}}}});
+  const CameraLink l = cameraLink(QStringLiteral("c1"), d, 2500);  // 오늘 = 2500 μs 뒤
+  EXPECT_EQ(l.drops_today, 2);  // 끊김(5초) + 실패(3000) — 빠른 재연결 성공은 빼고
+  ASSERT_EQ(l.fast_ms.size(), 1u);
+  EXPECT_EQ(l.fast_ms[0], 491);
+  ASSERT_TRUE(l.skew_ms.has_value());
+  EXPECT_TRUE(skewAlert(*l.skew_ms));
+  EXPECT_FALSE(skewAlert(1999));
+  CameraLink off;
+  off.state = QStringLiteral("backoff");
+  const LinkSummary s = summarizeLinks({l, off});
+  EXPECT_EQ(s.connected, 1);
+  EXPECT_EQ(s.total, 2);
+  EXPECT_EQ(s.drops_today, 2);
+  EXPECT_DOUBLE_EQ(s.fast_avg_ms, 491);
+
+  const HealthInfo h = healthFromJson({{"clock", {{"synced", false}, {"offset_ms", -1500}, {"source", "10.0.0.10"}, {"checked_us", 7}}}});
+  EXPECT_TRUE(h.has_clock);
+  EXPECT_FALSE(h.clock_synced);
+  EXPECT_EQ(h.clock_offset_ms, -1500);
+  EXPECT_EQ(h.clock_source, QStringLiteral("10.0.0.10"));
+  EXPECT_FALSE(healthFromJson(json::object()).has_clock);
+
+  constexpr qint64 kH = 3'600'000'000LL;
+  const qint64 from = 1'000 * kH, now = from + 24 * kH;
+  IntegrityOptions opt;
+  opt.from_us = from;
+  opt.now_us = now;
+  const auto rows = integrityFromTimeline(
+      {{"cameras", json::array({{{"id", "a"},
+                                 {"spans", json::array({json::array({from, now, 1})})},
+                                 {"untrusted", json::array({json::array({from + 4 * kH + 10, from + 4 * kH + 20})})}}})}},
+      opt);
+  ASSERT_EQ(rows.size(), 1u);
+  EXPECT_EQ(rows[0].cells[4], Cell::Untrusted);
+  EXPECT_EQ(rows[0].cells[3], Cell::Ok);
+  EXPECT_FALSE(rows[0].problem());  // 시각 신뢰 낮음은 공백이 아니다
 }
