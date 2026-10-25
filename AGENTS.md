@@ -54,9 +54,8 @@ effort: "medium"
 verify_model: "claude-opus-5-5"
 verify_effort: "high"
 factory_verify: true
-# 검사는 동시에 돈다 — 작업마다 worktree · 빌드 폴더가 따로이고, 시험은 OS 가 고른 빈 포트(allocatePort · listen(0) · onvif-sim 포트 0)와 시험마다 새 임시 폴더를 쓴다.
-# (16 GB PC 시절엔 메모리 부족 · 고정 포트 충돌로 true 였다 — 64 GB PC 로 옮긴 2026-10-25 사용자 지시로 끔)
-serial_checks: false
+# 검사는 한 번에 하나씩 — 포트 격리(검사마다 겹치지 않는 포트 범위 · 멀티캐스트 격리)가 들어가기 전까지. 들어가면 false 로 바꿔 동시 실행한다.
+serial_checks: true
 ```
 
 ## 프로젝트 규칙 (NVR)
