@@ -1,0 +1,433 @@
+#include <gtest/gtest.h>
+#include <httplib.h>
+#include <kcrypto/kcrypto.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <mutex>
+#include <thread>
+
+#include <pugixml.hpp>
+
+#include "db/repos.h"
+#include "nvrcore/time.h"
+#include "nvrcore/uuid.h"
+#include "onvif/onvif_manager.h"
+#include "onvif/parsers.h"
+#include "onvif/pullpoint.h"
+#include "samples.h"
+#include "support/test_support.h"
+
+using namespace nvr::server;
+using nlohmann::json;
+using namespace std::chrono_literals;
+using Clock = std::chrono::steady_clock;
+namespace dto = nvr::dto;
+
+namespace {
+
+void replaceAll(std::string& s, const std::string& from, const std::string& to) {
+  for (size_t p = 0; (p = s.find(from, p)) != std::string::npos; p += to.size()) s.replace(p, from.size(), to);
+}
+
+std::string fault(const std::string& subcode, const std::string& reason) {
+  return "<?xml version=\"1.0\"?><env:Envelope xmlns:env=\"http://www.w3.org/2003/05/soap-envelope\" "
+         "xmlns:ter=\"http://www.onvif.org/ver10/error\"><env:Body><env:Fault><env:Code><env:Value>env:Receiver</env:Value>"
+         "<env:Subcode><env:Value>" +
+         subcode + "</env:Value></env:Subcode></env:Code><env:Reason><env:Text xml:lang=\"en\">" + reason +
+         "</env:Text></env:Reason></env:Fault></env:Body></env:Envelope>";
+}
+
+// "PT6S" · "PT1.500S" → ms
+std::chrono::milliseconds duration(const std::string& s) {
+  double sec = 0;
+  return std::sscanf(s.c_str(), "PT%lfS", &sec) == 1 ? std::chrono::milliseconds(static_cast<int64_t>(sec * 1000)) : 0ms;
+}
+
+// 가짜 ONVIF 이벤트 서비스: data/pullpoint/<접두사>_<동작>.xml 로 답하고 요청을 적어 둔다. 구독 주소는 카메라가
+// 자기 쪽 IP(192.168.1.64)로 알리는 것처럼 만든다 — 구독기가 우리가 닿은 host:port 로 바꿔 보내는지 본다.
+// PullMessages 는 Timeout 까지(또는 알림이 들어올 때까지) 붙잡는다(long-poll).
+class FakeEventDevice {
+ public:
+  struct Req {
+    std::string op, path, to, subscription_id;
+    std::chrono::milliseconds requested{0};  // InitialTerminationTime · Timeout
+    Clock::time_point at;
+  };
+
+  FakeEventDevice() {
+    svr_.Post(".*", [this](const httplib::Request& req, httplib::Response& res) { handle(req, res); });
+    port_ = nvr::test::allocatePort();
+    th_ = std::thread([this] { svr_.listen("127.0.0.1", port_); });
+    svr_.wait_until_ready();
+  }
+  ~FakeEventDevice() {
+    {
+      std::lock_guard lk(mu_);
+      closing_ = true;
+    }
+    cv_.notify_all();
+    svr_.stop();
+    th_.join();
+  }
+  std::string eventsUrl() const { return "http://127.0.0.1:" + std::to_string(port_) + "/onvif/Events"; }
+  static std::string advertised(int n) { return "http://192.168.1.64/onvif/subscription/" + std::to_string(n); }
+
+  std::vector<Req> requests() {
+    std::lock_guard lk(mu_);
+    return reqs_;
+  }
+  int count(const std::string& op) {
+    std::lock_guard lk(mu_);
+    return static_cast<int>(std::count_if(reqs_.begin(), reqs_.end(), [&](const Req& r) { return r.op == op; }));
+  }
+  // 비면 정상. 아니면 Create 를 그 Fault subcode 로 거절한다.
+  void failCreate(std::string subcode) {
+    std::lock_guard lk(mu_);
+    fail_create_ = std::move(subcode);
+  }
+  void pushMotion() {
+    {
+      std::lock_guard lk(mu_);
+      ++pending_;
+    }
+    cv_.notify_all();
+  }
+
+ private:
+  void handle(const httplib::Request& req, httplib::Response& res) {
+    pugi::xml_document doc;
+    doc.load_string(req.body.c_str());
+    auto env = doc.document_element();
+    auto op = env.child("s:Body").first_child();
+    std::string name = op.name();
+    auto colon = name.find(':');
+    Req r;
+    r.op = name.substr(colon + 1);
+    r.path = req.path;
+    r.to = env.child("s:Header").child_value("wsa:To");
+    r.subscription_id = env.child("s:Header").child_value("dom0:SubscriptionId");
+    r.at = Clock::now();
+    if (r.op == "CreatePullPointSubscription") r.requested = duration(op.child_value("tev:InitialTerminationTime"));
+    if (r.op == "Renew") r.requested = duration(op.child_value("wsnt:TerminationTime"));
+    if (r.op == "PullMessages") r.requested = duration(op.child_value("tev:Timeout"));
+
+    std::string file = "pullpoint/" + name.substr(0, colon) + "_" + r.op + ".xml";
+    int id = 0;
+    {
+      std::unique_lock lk(mu_);
+      reqs_.push_back(r);
+      if (r.op == "CreatePullPointSubscription") {
+        if (!fail_create_.empty()) {
+          res.status = 500;
+          res.set_content(fault(fail_create_, "Unable to create subscription"), "application/soap+xml");
+          return;
+        }
+        id = ++created_;
+        lifetime_ = r.requested;
+      }
+      if (r.op == "Renew") lifetime_ = r.requested;
+      if (r.op == "PullMessages") {
+        cv_.wait_for(lk, r.requested, [&] { return closing_ || pending_ > 0; });
+        if (pending_ > 0) {
+          --pending_;
+          file = "pullpoint/tev_PullMessages_motion.xml";
+        }
+      }
+    }
+    std::string body = onvif_test::sample(file);
+    const int64_t now = nvr::nowUs();
+    replaceAll(body, "{{ADDRESS}}", advertised(id));
+    replaceAll(body, "{{ID}}", std::to_string(id));
+    replaceAll(body, "{{CURRENT}}", nvr::isoUtc(now));
+    replaceAll(body, "{{TERMINATION}}", nvr::isoUtc(now + std::chrono::microseconds(lifetime_).count()));
+    replaceAll(body, "{{UTC}}", "2026-10-25T01:02:03Z");
+    res.set_content(body, "application/soap+xml; charset=utf-8");
+  }
+
+  httplib::Server svr_;
+  std::thread th_;
+  uint16_t port_ = 0;
+  std::mutex mu_;
+  std::condition_variable cv_;
+  bool closing_ = false;
+  std::vector<Req> reqs_;
+  std::string fail_create_;
+  int created_ = 0, pending_ = 0;
+  std::chrono::milliseconds lifetime_{60000};
+};
+
+// 받은 이벤트 · 저장한 구독 주소를 모은다.
+struct Sink {
+  std::mutex mu;
+  std::vector<dto::Event> events;
+  std::vector<json> persisted;
+  std::vector<dto::Event> ofType(const std::string& type) {
+    std::lock_guard lk(mu);
+    std::vector<dto::Event> out;
+    for (const auto& e : events)
+      if (e.type == type) out.push_back(e);
+    return out;
+  }
+  onvif::PullPointSubscriber::EventFn eventFn() {
+    return [this](const dto::Event& e) {
+      std::lock_guard lk(mu);
+      events.push_back(e);
+    };
+  }
+  onvif::PullPointSubscriber::PersistFn persistFn() {
+    return [this](const json& s) {
+      std::lock_guard lk(mu);
+      persisted.push_back(s);
+    };
+  }
+};
+
+onvif::PullPointOptions shortOptions() {
+  onvif::PullPointOptions o;
+  o.termination = 6s;
+  o.renew_before = 3s;
+  o.pull_timeout = 1s;
+  o.backoff = 1500ms;
+  o.reconcile_interval = 200ms;
+  return o;
+}
+
+class PullPointManagerTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    ASSERT_EQ(kc_init(), KC_OK);
+    db_ = db::Database::open(dir_.path() / "nvr.db");
+  }
+
+  // 조사가 끝난 카메라처럼 services.events · capabilities.events 를 채워 둔다(onvif_url 을 비워 조사 · 시각 측정은 하지 않는다).
+  std::string addCamera(const std::string& events_url, bool ws_pullpoint, json last_subscription = nullptr) {
+    dto::Camera c;
+    c.id = nvr::Uuid::generate().str();
+    c.name = "cam";
+    c.host = "127.0.0.1";
+    c.probe_state = "ok";
+    c.services = {{"events", events_url}};
+    c.capabilities = {{"events", {{"ws_pullpoint", ws_pullpoint}, {"max_pullpoints", 10}}}};
+    if (!last_subscription.is_null()) c.capabilities["events"]["last_subscription"] = last_subscription;
+    db::CameraRepo(*db_).put(c, std::nullopt);
+    return c.id;
+  }
+  json lastSubscription(const std::string& id) {
+    auto caps = db::CameraRepo(*db_).get(id).value().capabilities;
+    return caps["events"].value("last_subscription", json());
+  }
+
+  nvr::test::TempDir dir_;
+  std::unique_ptr<db::Database> db_;
+};
+
+}  // namespace
+
+TEST(OnvifPullPointParsers, FixedSamples) {
+  auto caps = onvif::parseEventServiceCapabilities(onvif_test::sample("hikvision/tev_GetServiceCapabilities.xml"));
+  ASSERT_TRUE(caps);
+  EXPECT_EQ(*caps, json::parse(R"({"ws_pullpoint":true,"max_pullpoints":10})"));
+
+  std::string create = onvif_test::sample("pullpoint/tev_CreatePullPointSubscription.xml");
+  replaceAll(create, "{{ADDRESS}}", "http://192.168.1.64/onvif/subscription/3");
+  replaceAll(create, "{{ID}}", "3");
+  replaceAll(create, "{{CURRENT}}", "2026-10-25T09:00:00Z");
+  replaceAll(create, "{{TERMINATION}}", "2026-10-25T18:01:00+09:00");  // 오프셋이 붙은 시각
+  auto sub = onvif::parseCreatePullPointSubscription(create);
+  ASSERT_TRUE(sub);
+  EXPECT_EQ(sub->address, "http://192.168.1.64/onvif/subscription/3");
+  ASSERT_TRUE(sub->current_us && sub->termination_us);
+  EXPECT_EQ(*sub->termination_us - *sub->current_us, 60'000'000);
+  // 참조 매개변수는 봉투의 접두사 선언을 함께 옮겨 따로 떼어도 읽힌다.
+  pugi::xml_document part;
+  ASSERT_TRUE(part.load_string(sub->reference_parameters.c_str())) << sub->reference_parameters;
+  EXPECT_STREQ(part.document_element().name(), "dom0:SubscriptionId");
+  EXPECT_STREQ(part.document_element().attribute("xmlns:dom0").value(), "http://www.axis.com/2009/event");
+  EXPECT_FALSE(onvif::parseCreatePullPointSubscription(onvif_test::sample("pullpoint/wsnt_Renew.xml")));
+
+  std::string pull = onvif_test::sample("pullpoint/tev_PullMessages_motion.xml");
+  replaceAll(pull, "{{UTC}}", "2026-10-25T01:02:03.250Z");
+  auto msgs = onvif::parsePullMessages(pull);
+  ASSERT_TRUE(msgs);
+  ASSERT_EQ(msgs->size(), 1u);
+  const auto& m = (*msgs)[0];
+  EXPECT_EQ(m.topic, "RuleEngine/CellMotionDetector/Motion");
+  EXPECT_EQ(m.property_operation, "Changed");
+  EXPECT_EQ(m.source["Rule"], "MyMotionDetectorRule");
+  EXPECT_EQ(m.data["IsMotion"], "true");
+  ASSERT_TRUE(m.utc_us);
+  EXPECT_EQ(nvr::isoUtc(*m.utc_us), "2026-10-25T01:02:03.250000Z");
+  auto empty = onvif::parsePullMessages(onvif_test::sample("pullpoint/tev_PullMessages.xml"));
+  ASSERT_TRUE(empty);
+  EXPECT_TRUE(empty->empty());
+}
+
+TEST(OnvifPullPoint, DefaultsArePrdValues) {
+  onvif::PullPointOptions o;
+  EXPECT_EQ(o.termination, 60s);
+  EXPECT_EQ(o.renew_before, 20s);
+  EXPECT_EQ(o.pull_timeout, 5s);
+  EXPECT_EQ(o.message_limit, 100);
+  EXPECT_EQ(o.backoff, 30s);
+}
+
+// Create(PT6S) → SetSynchronizationPoint → PullMessages … → 종료 3초 전 Renew → 알림 전달 → 멈추면 Unsubscribe
+TEST(OnvifPullPoint, SubscribeSyncPullRenewAndUnsubscribe) {
+  ASSERT_EQ(kc_init(), KC_OK);
+  FakeEventDevice dev;
+  Sink sink;
+  const int64_t offset_ms = 1500;  // 카메라 시계가 1.5초 빠르다
+  auto sub = std::make_unique<onvif::PullPointSubscriber>(
+      onvif::PullPointTarget{"cam-1", dev.eventsUrl(), "", "", offset_ms, 10}, shortOptions(), sink.eventFn(),
+      sink.persistFn());
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return dev.count("Renew") >= 1; }, 30s));
+
+  auto reqs = dev.requests();
+  ASSERT_GE(reqs.size(), 3u);
+  EXPECT_EQ(reqs[0].op, "CreatePullPointSubscription");
+  EXPECT_EQ(reqs[0].requested, 6s);
+  EXPECT_EQ(reqs[0].path, "/onvif/Events");
+  EXPECT_EQ(reqs[1].op, "SetSynchronizationPoint");  // 구독 직후, 첫 Pull 전에
+  EXPECT_EQ(reqs[2].op, "PullMessages");
+  Clock::time_point renew_at;
+  for (const auto& r : reqs) {
+    if (r.op == "CreatePullPointSubscription") continue;
+    // 카메라가 알린 주소(192.168.1.64)가 아니라 닿은 host:port 로 보내고, To · 참조 매개변수는 그대로 싣는다.
+    EXPECT_EQ(r.path, "/onvif/subscription/1") << r.op;
+    EXPECT_EQ(r.to, FakeEventDevice::advertised(1)) << r.op;
+    EXPECT_EQ(r.subscription_id, "1") << r.op;
+    if (r.op == "PullMessages") EXPECT_LE(r.requested, 1s);
+    if (r.op == "Renew" && renew_at == Clock::time_point{}) {
+      renew_at = r.at;
+      EXPECT_EQ(r.requested, 6s);
+    }
+  }
+  // 종료(6초) 3초 전 — 일찍 보내지 않고, 구독이 끝나기 전에 보낸다.
+  auto since_create = std::chrono::duration_cast<std::chrono::milliseconds>(renew_at - reqs[0].at);
+  EXPECT_GE(since_create, 2500ms);
+  EXPECT_LT(since_create, 6s);
+
+  dev.pushMotion();
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return !sink.ofType("onvif.notification").empty(); }, 30s));
+  auto ev = sink.ofType("onvif.notification")[0];
+  EXPECT_EQ(ev.camera_id, "cam-1");
+  EXPECT_EQ(ev.data["topic"], "RuleEngine/CellMotionDetector/Motion");
+  EXPECT_EQ(ev.data["data"]["IsMotion"], "true");
+  // 메시지 UtcTime(01:02:03) 에서 카메라 시계 오차를 뺀 값
+  EXPECT_EQ(nvr::isoUtc(ev.start_us + offset_ms * 1000), "2026-10-25T01:02:03.000000Z");
+  EXPECT_EQ(sub->status()["state"], "subscribed");
+  EXPECT_GE(sub->status()["renewals"].get<int>(), 1);
+
+  sub.reset();  // 소멸 = 멈춤 → Unsubscribe 까지 끝낸다
+  EXPECT_EQ(dev.count("Unsubscribe"), 1);
+  EXPECT_EQ(dev.requests().back().path, "/onvif/subscription/1");
+  std::lock_guard lk(sink.mu);
+  ASSERT_EQ(sink.persisted.size(), 2u);
+  EXPECT_EQ(sink.persisted[0]["address"], FakeEventDevice::advertised(1));
+  EXPECT_TRUE(sink.persisted[1].is_null());
+}
+
+// 슬롯 부족 → camera.event_unavailable(바뀔 때 한 번) · backoff 뒤 다시 Create · 풀리면 구독
+TEST(OnvifPullPoint, FailureEmitsUnavailableAndBacksOff) {
+  ASSERT_EQ(kc_init(), KC_OK);
+  FakeEventDevice dev;
+  dev.failCreate("ter:MaxPullPointsReached");
+  Sink sink;
+  auto opts = shortOptions();
+  onvif::PullPointSubscriber sub({"cam-2", dev.eventsUrl(), "", "", 0, 2}, opts, sink.eventFn(), sink.persistFn());
+  // 두 번째 Create 도 거절돼 다시 backoff 에 들어갈 때까지
+  ASSERT_TRUE(nvr::test::waitUntil(
+      [&] { return dev.count("CreatePullPointSubscription") >= 2 && sub.status()["state"] == "unavailable"; }, 30s));
+
+  auto reqs = dev.requests();
+  EXPECT_GE(reqs[1].at - reqs[0].at, opts.backoff - 100ms);  // 다시 시도는 backoff 뒤
+  auto st = sub.status();
+  EXPECT_EQ(st["state"], "unavailable");
+  EXPECT_EQ(st["reason"], "no_slot");
+  EXPECT_GT(st["retry_at_us"].get<int64_t>(), 0);
+  auto un = sink.ofType("camera.event_unavailable");
+  ASSERT_EQ(un.size(), 1u);  // 두 번 실패해도 이벤트는 바뀔 때 한 번
+  EXPECT_EQ(un[0].camera_id, "cam-2");
+  EXPECT_EQ(un[0].data["reason"], "no_slot");
+  EXPECT_EQ(un[0].data["retry_ms"], 1500);
+  EXPECT_EQ(un[0].data["max_pullpoints"], 2);
+
+  dev.failCreate("");
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return sub.status()["state"] == "subscribed"; }, 30s));
+  EXPECT_EQ(sink.ofType("camera.event_unavailable").size(), 1u);
+}
+
+// 앞 프로세스가 Unsubscribe 없이 끝나 구독 주소가 남아 있다 → 다시 시작하면 그 주소에 Unsubscribe 부터 하고 새로 구독한다.
+// 새 주소는 capabilities.events.last_subscription 에 두고, 정상 종료(소멸)하면 Unsubscribe 하고 지운다.
+TEST_F(PullPointManagerTest, RestartUnsubscribesLeftoverSubscriptionFirst) {
+  FakeEventDevice dev;
+  auto id = addCamera(dev.eventsUrl(), true,
+                      {{"address", "http://192.168.1.64/onvif/subscription/old"},
+                       {"reference_parameters",
+                        "<dom0:SubscriptionId xmlns:dom0=\"http://www.axis.com/2009/event\">old</dom0:SubscriptionId>"}});
+  {
+    onvif::OnvifManager mgr(*db_, nullptr);
+    mgr.setPullPointOptions(shortOptions());
+    mgr.startupCheck();
+    // 주소는 SetSynchronizationPoint 전에 저장하고, 상태는 그 뒤에 subscribed 가 된다 — 둘 다 기다린다.
+    ASSERT_TRUE(nvr::test::waitUntil(
+        [&] {
+          auto s = lastSubscription(id);  // 남은 주소를 지운 뒤 새 주소를 쓰기 전에는 null 이다
+          return s.is_object() && s.value("address", "") == FakeEventDevice::advertised(1) &&
+                 mgr.eventStatus(id)["state"] == "subscribed";
+        },
+        30s));
+    auto reqs = dev.requests();
+    ASSERT_GE(reqs.size(), 2u);
+    EXPECT_EQ(reqs[0].op, "Unsubscribe");
+    EXPECT_EQ(reqs[0].path, "/onvif/subscription/old");
+    EXPECT_EQ(reqs[0].subscription_id, "old");
+    EXPECT_EQ(reqs[1].op, "CreatePullPointSubscription");
+    EXPECT_EQ(mgr.eventStatus(id)["state"], "subscribed");
+    EXPECT_EQ(lastSubscription(id)["reference_parameters"].get<std::string>().find("<dom0:SubscriptionId"), 0u);
+  }
+  EXPECT_EQ(dev.count("Unsubscribe"), 2);
+  EXPECT_EQ(dev.requests().back().path, "/onvif/subscription/1");
+  EXPECT_TRUE(lastSubscription(id).is_null());
+  EXPECT_EQ(db::CameraRepo(*db_).get(id)->capabilities["events"]["ws_pullpoint"], true);  // 다른 키는 그대로
+}
+
+// lease 가 없으면(Standby) Create 를 보내지 않는다 · 녹화 대상 · ws_pullpoint 만 구독 · lease 를 잃으면 Unsubscribe
+TEST_F(PullPointManagerTest, OnlyLeaseHolderSubscribesRecordedPullPointCameras) {
+  FakeEventDevice dev;
+  auto id = addCamera(dev.eventsUrl(), true);
+  auto no_pp = addCamera(dev.eventsUrl(), false);
+  std::atomic<bool> lease{false}, records{true};
+  onvif::OnvifManager mgr(*db_, nullptr);
+  auto opts = shortOptions();
+  opts.reconcile_interval = 1h;  // 맞춤은 시험이 직접 부른다
+  mgr.setPullPointOptions(opts);
+  mgr.setLeaseHolder([&] { return lease.load(); });
+  mgr.setRecordingFilter([&](const std::string& cam) { return cam != id || records.load(); });
+  mgr.startupCheck();
+  mgr.reconcileSubscriptions();
+  EXPECT_EQ(mgr.eventStatus(id)["state"], "idle");
+  EXPECT_TRUE(dev.requests().empty());  // Standby: 구독기를 만들지 않으므로 아무것도 보내지 않는다
+
+  lease = true;
+  records = false;  // 이 노드가 녹화하지 않는 카메라
+  mgr.reconcileSubscriptions();
+  EXPECT_EQ(mgr.eventStatus(id)["state"], "idle");
+  EXPECT_TRUE(dev.requests().empty());
+
+  records = true;
+  mgr.reconcileSubscriptions();
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return mgr.eventStatus(id)["state"] == "subscribed"; }, 30s));
+  EXPECT_EQ(mgr.eventStatus(no_pp)["state"], "idle");  // WSPullPointSupport 가 없는 카메라
+  EXPECT_EQ(dev.count("CreatePullPointSubscription"), 1);
+
+  lease = false;  // 역할 전환(Active → Standby)
+  mgr.reconcileSubscriptions();
+  EXPECT_EQ(dev.count("Unsubscribe"), 1);
+  EXPECT_EQ(mgr.eventStatus(id)["state"], "idle");
+  EXPECT_TRUE(lastSubscription(id).is_null());
+}

@@ -236,6 +236,8 @@ TEST_F(OnvifProbeTest, ProbeCameraStoresResultsAndSelectsProfiles) {
   EXPECT_EQ(caps["events"]["motion"], true);
   EXPECT_EQ(caps["events"]["tamper"], true);
   EXPECT_EQ(caps["events"]["io"], true);
+  EXPECT_EQ(caps["events"]["ws_pullpoint"], true);  // 3단계 Events GetServiceCapabilities(R5.4)
+  EXPECT_EQ(caps["events"]["max_pullpoints"], 10);
   EXPECT_EQ(caps["io"]["relay_outputs"].size(), 1u);
   EXPECT_EQ(caps["audio"]["supported"], true);
   EXPECT_EQ(caps["recording"]["edge_backfill"], true);
@@ -276,6 +278,8 @@ TEST_F(OnvifProbeTest, RestartDoesNotProbeAgainAndStartupProbesOnlyUnprobed) {
   db_ = db::Database::open(dir_.path() / "nvr.db");
   {
     onvif::OnvifManager mgr(*db_, &secrets_);
+    // 이 시험은 요청 수로 "다시 조사하지 않음" 을 본다 — PullPoint 구독(요청을 더 보낸다)은 Standby 로 끈다.
+    mgr.setLeaseHolder([] { return false; });
     mgr.startupCheck();
     ASSERT_TRUE(waitUntil([&] { return mgr.probeProgress(b)["state"] == "done"; }, 60000));
     EXPECT_EQ(mgr.probeProgress(a)["state"], "done");  // DB 의 probe_state 로 답한다
@@ -290,6 +294,7 @@ TEST_F(OnvifProbeTest, RestartDoesNotProbeAgainAndStartupProbesOnlyUnprobed) {
   EXPECT_EQ(cb.vendor, "Dahua");
   EXPECT_EQ(cb.mac, "3c:ef:8c:a1:b2:c3");
   EXPECT_EQ(cb.capabilities["media"]["api"], "media");
+  EXPECT_FALSE(cb.capabilities["events"].contains("ws_pullpoint"));  // GetServiceCapabilities 가 없으면 두지 않는다
   EXPECT_EQ(cb.record_profile, "MediaProfile00000");
   EXPECT_EQ(cb.live_profile, "MediaProfile00001");
   EXPECT_EQ(cb.onvif_profiles, std::vector<std::string>{"S"});
@@ -301,6 +306,7 @@ TEST_F(OnvifProbeTest, RestartDoesNotProbeAgainAndStartupProbesOnlyUnprobed) {
   db_ = db::Database::open(dir_.path() / "nvr.db");
   {
     onvif::OnvifManager mgr(*db_, &secrets_);
+    mgr.setLeaseHolder([] { return false; });
     mgr.startupCheck();
   }
   EXPECT_EQ(hik.requests(), hik_before);
