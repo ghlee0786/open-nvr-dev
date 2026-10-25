@@ -1,6 +1,7 @@
 // 그리드 편집(S2) 시험 — 작업본(프리셋 · 행열 · 병합 규칙 · 숨김 · 되돌리기 · 탭 설정 · 순서 · 모델에 덮어쓰기)
 // · 칸 선택(누르기 · 끌기) · 화면(의도로 열기 · 머리 · 키 · 취소 확인 · 적용 → LayoutSync 저장 · 실패 시 다시 시도).
 #include <QAction>
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
@@ -8,6 +9,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTest>
 #include <QTimer>
@@ -20,15 +22,18 @@
 #include "layout/grid_engine.h"
 #include "layout/layout_model.h"
 #include "layout/layout_sync.h"
+#include "net/rest_client.h"
+#include "net/session_manager.h"
 #include "screens/grid_editor/grid_canvas.h"
 #include "screens/grid_editor/grid_draft.h"
 #include "screens/grid_editor/grid_editor.h"
 #include "screens/installers.h"
 #include "screens/screen_host.h"
+#include "screens_storage_cluster/session_fixture.h"
+#include "support/fake_http_server.h"
 #include "support/qt_test_util.h"
+#include "ui/app_bar.h"
 #include "ui/help_button.h"
-#include "ui/kit/badge.h"
-#include "ui/kit/toast.h"
 #include "ui/main_window.h"
 #include "ui/theme.h"
 
@@ -298,8 +303,8 @@ class GridEditorScreenTest : public GridEditorTest {
     QObject::connect(live_undo, &QAction::triggered, [this] { ++live_undos; });
   }
 
-  void install(layout::LayoutSync* sync = nullptr) {
-    screens::installGridEditor({nullptr, nullptr, &model, sync, &registry, &window, nullptr, nullptr, &host});
+  void install(layout::LayoutSync* sync = nullptr, net::SessionManager* session = nullptr, net::RestClient* rest = nullptr) {
+    screens::installGridEditor({session, rest, &model, sync, &registry, &window, nullptr, nullptr, &host});
     window.show();
     window.activateWindow();
     ASSERT_TRUE(QTest::qWaitForWindowActive(&window));
@@ -326,6 +331,9 @@ class GridEditorScreenTest : public GridEditorTest {
 TEST_F(GridEditorScreenTest, IntentOpensEditorOverWindowWithHeader) {
   install();
   ASSERT_TRUE(host.hasIntent(QStringLiteral("grid.edit")));
+  window.appBar()->setCrumb(QStringLiteral("관제센터 A"));
+  auto* crumb = window.appBar()->findChild<QLabel*>(QStringLiteral("appCrumb"));
+  ASSERT_NE(crumb, nullptr);
   GridEditor* e = open(b);
   ASSERT_NE(e, nullptr);
   EXPECT_TRUE(e->isVisible());
@@ -352,10 +360,25 @@ TEST_F(GridEditorScreenTest, IntentOpensEditorOverWindowWithHeader) {
   ASSERT_EQ(order->count(), 2);
   EXPECT_EQ(order->item(0)->text(), QStringLiteral("정문 감시"));
   EXPECT_EQ(find<QLabel>(e, "S2-08-version")->text(), QStringLiteral("서버 버전 0"));
+  // AppBar 위치 — 캔버스 "관제센터 A › 그리드 편집"(두 번 열어도 한 번만 붙는다)
+  EXPECT_EQ(crumb->text(), QStringLiteral("관제센터 A › 그리드 편집"));
+  // 패널 머리 제목은 본문 13/600(캔버스 .ph) · "이 사용자 전체" 는 제목 바로 뒤(간격 8)
+  for (const char* id : {"S2-01-head-title", "S2-05-title", "S2-06-title", "S2-07-head-title"}) {
+    auto* t = find<QLabel>(e, id);
+    ASSERT_NE(t, nullptr) << id;
+    EXPECT_EQ(t->font().pixelSize(), 13) << id;
+    EXPECT_EQ(t->font().weight(), QFont::DemiBold) << id;
+  }
+  QApplication::processEvents();
+  auto* rot_title = find<QLabel>(e, "S2-06-title");
+  auto* scope = find<QLabel>(e, "S2-06-scope");
+  EXPECT_EQ(scope->parentWidget(), rot_title->parentWidget());
+  EXPECT_EQ(scope->geometry().left() - rot_title->geometry().right() - 1, 8);
 
-  // 바꾼 게 없으면 [취소] 는 바로 닫는다
+  // 바꾼 게 없으면 [취소] 는 바로 닫는다 — 위치도 되돌린다
   find<QPushButton>(e, "S2-08-cancel")->click();
   ASSERT_TRUE(test::waitFor([&] { return window.findChild<GridEditor*>() == nullptr; }));
+  EXPECT_EQ(crumb->text(), QStringLiteral("관제센터 A"));
   // 없는 탭은 열지 않는다
   EXPECT_EQ(open(QStringLiteral("nope")), nullptr);
 }
@@ -437,7 +460,8 @@ TEST_F(GridEditorScreenTest, ApplyWithoutSyncWritesModelAndCloses) {
   ASSERT_NE(e, nullptr);
   e->applyPreset(QStringLiteral("1"));
   EXPECT_TRUE(find(e, "S2-08-hidden")->isVisible());
-  EXPECT_EQ(find<ui::kit::Badge>(e, "S2-08-hidden")->text(), QStringLiteral("숨김 3대"));
+  EXPECT_EQ(find<QLabel>(e, "S2-08-hidden-text")->text(), QStringLiteral("숨김 3대"));
+  EXPECT_EQ(find(e, "S2-08-hidden-icon")->property("icon").toString(), QStringLiteral("warning"));  // 캔버스 ⚠
   QSignalSpy closed(e, &GridEditor::closed);
   e->setFocus();
   QTest::keyClick(e, Qt::Key_Return, Qt::ControlModifier);
@@ -483,10 +507,13 @@ TEST_F(GridEditorScreenTest, ApplySavesThroughSyncOrKeepsEditingWithRetry) {
   EXPECT_EQ(model.layout().version, 1);
   EXPECT_EQ(remote.server["live"]["tabs"][0]["grid"]["cols"], 2);
 
-  // 정상: 적용 → 저장 → 닫힘, 다음에 열면 서버 버전이 보인다(✓ 저장됨 기호)
+  // 정상: 적용 → 저장 → 닫힘, 다음에 열면 서버 버전과 저장 시각이 보인다(✓ 저장됨 기호 · 설계 문서 S2-08 "서버 버전 n · 시각 저장")
   e = open(a);
   ASSERT_NE(e, nullptr);
-  EXPECT_EQ(find<QLabel>(e, "S2-08-version")->text(), QStringLiteral("서버 버전 1"));
+  const QString version_text = find<QLabel>(e, "S2-08-version")->text();
+  EXPECT_TRUE(QRegularExpression(QStringLiteral("^서버 버전 1 · \\d\\d:\\d\\d 저장$")).match(version_text).hasMatch())
+      << version_text.toStdString();
+  EXPECT_EQ(find(e, "S2-08-version-icon")->property("icon").toString(), QStringLiteral("check-circle-fill"));
   find<QCheckBox>(e, "S2-06-event")->click();
   alive = e;
   find<QPushButton>(e, "S2-08-apply")->click();
@@ -504,9 +531,12 @@ TEST_F(GridEditorScreenTest, HandlersMatchCanvasLogic) {
   // 처음: 되돌리기 비활성 · 바뀐 내용 없음 · 서버 버전 ✓
   EXPECT_FALSE(find(e, "S2-08-undo")->isEnabled());
   EXPECT_EQ(find(e, "S2-08-version-icon")->property("icon").toString(), QStringLiteral("check-circle-fill"));
-  // rowsUp → 토스트 "행 3 · 열 2" · 바꾼 내용 1건
+  // rowsUp → 토스트 "행 3 · 열 2" · 바꾼 내용 1건 · 선택 비움(캔버스 commit sel = [])
+  e->canvas()->toggle(0, 0);
   find<QPushButton>(e, "S2-02-rows-up")->click();
   ASSERT_NE(e->lastToast(), nullptr);
+  EXPECT_EQ(e->lastToast()->text(), QStringLiteral("행 3 · 열 2"));
+  EXPECT_EQ(e->canvas()->selectedCount(), 0);
   EXPECT_EQ(find<QLabel>(e, "S2-08-dirty")->text(), QStringLiteral("바꾼 내용 1건 · 적용 전"));
   EXPECT_TRUE(find(e, "S2-08-undo")->isEnabled());
   // 칸 선택 후 이름만 바꿔도(그리드는 그대로) 되돌리기는 선택을 비운다
@@ -519,10 +549,58 @@ TEST_F(GridEditorScreenTest, HandlersMatchCanvasLogic) {
   EXPECT_EQ(e->canvas()->selectedCount(), 0);
   EXPECT_EQ(e->lastToast(), nullptr);  // toast = ''
   EXPECT_EQ(find<QLabel>(e, "S2-08-tab")->text(), QStringLiteral("탭 · 정문 감시"));
-  // 토스트의 [되돌리기] = undo — 행 3 → 2
+  // 토스트의 [되돌리기] = undo — 열 3 → 2
   find<QPushButton>(e, "S2-02-cols-up")->click();
   ASSERT_NE(e->lastToast(), nullptr);
-  e->lastToast()->undo();
+  EXPECT_EQ(e->lastToast()->text(), QStringLiteral("행 3 · 열 3"));
+  find<QPushButton>(e, "S2-toast-undo")->click();
+  EXPECT_EQ(find<QLabel>(e, "S2-02-cols")->text(), QStringLiteral("2"));
+  EXPECT_EQ(e->draft().changes(), 1);
+  EXPECT_EQ(e->lastToast(), nullptr);
+
+  // closeToast — ✕ 는 알림만 닫는다(toast = ''), 바꾼 내용은 그대로
+  find<QPushButton>(e, "S2-02-cols-up")->click();
+  ASSERT_NE(e->lastToast(), nullptr);
+  find<QToolButton>(e, "S2-toast-close")->click();
+  EXPECT_EQ(e->lastToast(), nullptr);
+  EXPECT_FALSE(find(e, "S2-toast")->isVisible());
+  EXPECT_EQ(find<QLabel>(e, "S2-02-cols")->text(), QStringLiteral("3"));
+  EXPECT_EQ(e->draft().changes(), 2);
+  e->setFocus();
+  QTest::keyClick(e, Qt::Key_Z, Qt::ControlModifier);  // Ctrl+Z 는 알림이 닫혀도 된다
+  EXPECT_EQ(find<QLabel>(e, "S2-02-cols")->text(), QStringLiteral("2"));
+
+  // pick — 프리셋 토스트 · 선택 비움. 이미 켜진 프리셋을 다시 누르면(캔버스 if (!active)) 아무것도 바뀌지 않는다
+  e->canvas()->toggle(0, 0);
+  find<QPushButton>(e, "S2-01-3x3")->click();
+  ASSERT_NE(e->lastToast(), nullptr);
+  EXPECT_EQ(e->lastToast()->text(), QStringLiteral("프리셋 3×3 적용함"));
+  EXPECT_EQ(e->canvas()->selectedCount(), 0);
+  const int after_pick = e->draft().changes();
+  e->lastToast()->close();
+  find<QPushButton>(e, "S2-01-3x3")->click();
+  EXPECT_EQ(e->draft().changes(), after_pick);
+  EXPECT_EQ(e->lastToast(), nullptr);
+  EXPECT_TRUE(find<QPushButton>(e, "S2-01-3x3")->isChecked());
+
+  // merge → "1×2 로 병합함" · unmerge → "병합 1개 해제함"
+  e->canvas()->toggle(0, 0);
+  e->canvas()->toggle(0, 1);
+  find<QPushButton>(e, "S2-03-merge")->click();
+  ASSERT_NE(e->lastToast(), nullptr);
+  EXPECT_EQ(e->lastToast()->text(), QStringLiteral("1×2 로 병합함"));
+  e->canvas()->toggle(0, 0);
+  find<QPushButton>(e, "S2-04")->click();
+  ASSERT_NE(e->lastToast(), nullptr);
+  EXPECT_EQ(e->lastToast()->text(), QStringLiteral("병합 1개 해제함"));
+  EXPECT_EQ(e->canvas()->selectedCount(), 0);
+  // 줄여서 범위 밖 병합이 풀리면 토스트에 붙는다
+  find<QPushButton>(e, "S2-01-1+5")->click();  // 3×3 · 왼쪽 위 2×2
+  find<QPushButton>(e, "S2-02-rows-down")->click();
+  find<QPushButton>(e, "S2-02-rows-down")->click();
+  ASSERT_NE(e->lastToast(), nullptr);
+  EXPECT_EQ(e->lastToast()->text(), QStringLiteral("행 1 · 열 3 · 병합 1개 풀림"));
+  while (e->draft().changes() > 1) e->undo();
   EXPECT_EQ(find<QLabel>(e, "S2-02-cols")->text(), QStringLiteral("2"));
   EXPECT_EQ(e->draft().changes(), 1);
   // 선택 2칸 → 병합 버튼이 주 버튼 · 선택 해제
@@ -552,36 +630,96 @@ TEST_F(GridEditorScreenTest, HelpTitlesCarryElementIds) {
     EXPECT_TRUE(titles.contains(QString::fromUtf8(t))) << t;
 }
 
-// 화면 상태 '서버 전환 중' — 띠(⟳ + 글자), 적용은 전환이 끝난 뒤 보낸다(그동안 저장 제한 시간을 재지 않는다)
-TEST_F(GridEditorScreenTest, ServerSwitchingDefersSaveUntilSwitchEnds) {
+// 화면 상태 '서버 전환 중'(공통 규칙 "변경 잠김 · 전환 뒤 다시 보냄") — 실제 SessionManager 를 가짜 서버로 Reconnecting 에
+// 보낸다: 띠(⟳ + 글자) · 편집 컨트롤 잠김(작업본 유지) · [적용] 은 받아 두었다가 전환이 끝난 뒤 보낸다(그동안 저장 제한 시간을 재지 않는다)
+TEST_F(GridEditorScreenTest, ServerSwitchingLocksEditsAndDefersSaveUntilSwitchEnds) {
+  test::FakeHttpServer http;
+  ASSERT_TRUE(http.listen(0));
+  net::SessionManager session;
+  ASSERT_TRUE(test::loginSession(http, session, {}));
   FakeRemote remote;
   remote.server = layout::toJson(model.layout());  // 처음 받아 오는 판 = 지금 모델(탭이 그대로 남게)
   layout::LayoutSync sync(&model, &remote, QDir(test::tempDataDir()).filePath(QStringLiteral("layout.json")));
   sync.setDebounceMs(60000);
   sync.start();
   ASSERT_TRUE(test::waitFor([&] { return model.tab(a) != nullptr && !sync.dirty(); }));
-  install(&sync);
+  install(&sync, &session);
   GridEditor* e = open(a);
   ASSERT_NE(e, nullptr);
   e->setSaveTimeoutMs(100);
   EXPECT_FALSE(find(e, "S2-08-switching")->isVisible());
-  e->setServerSwitching(true);
+  e->resizeGrid(1, 2);  // 전환 전에 고친 것은 작업본에 남는다
+  ASSERT_EQ(e->draft().changes(), 1);
+
+  ASSERT_TRUE(test::startSwitching(http, session));
+  ASSERT_TRUE(test::waitUntil([&] { return e->serverSwitching(); }, 10000));
   EXPECT_TRUE(find(e, "S2-08-switching")->isVisible());
   EXPECT_EQ(find(e, "S2-08-switching-icon")->property("icon").toString(), QStringLiteral("arrows-clockwise"));
-  e->resizeGrid(1, 2);
+  EXPECT_EQ(find<QLabel>(e, "S2-08-switching-text")->text(), QStringLiteral("서버 전환 중 · 편집 잠김 · 전환이 끝나면 다시 고칠 수 있습니다"));
+  // 변경 잠김 — 프리셋 · 행열 · 칸 · 탭 설정 · 규칙 · 순서 · 되돌리기는 꺼지고, 함수로 불러도 바뀌지 않는다
+  for (const char* id : {"S2-01", "S2-02", "S2-03", "S2-05-name", "S2-05-rotation", "S2-05-dwell", "S2-06-event", "S2-07", "S2-08-undo"})
+    EXPECT_FALSE(find(e, id)->isEnabled()) << id;
+  EXPECT_TRUE(find(e, "S2-08-apply")->isEnabled());
+  EXPECT_TRUE(find(e, "S2-08-cancel")->isEnabled());
+  EXPECT_EQ(find<QLabel>(e, "S2-08-dirty")->text(), QStringLiteral("편집 잠김 · 바꾼 내용 1건"));
+  e->resizeGrid(1, 3);
+  e->undo();
+  EXPECT_EQ(e->draft().changes(), 1);
+  EXPECT_EQ(e->draft().grid().cols, 2);
+
   const int puts_before = remote.puts;
   find<QPushButton>(e, "S2-08-apply")->click();
   EXPECT_EQ(e->saveState(), GridEditor::SaveState::Saving);
   EXPECT_FALSE(e->saveTimerRunning());
   EXPECT_EQ(find<QLabel>(e, "S2-08-dirty")->text(), QStringLiteral("전환 뒤 보냄"));
-  EXPECT_FALSE(find(e, "S2-08-cancel")->isEnabled());  // 변경 잠김
+  EXPECT_EQ(find<QLabel>(e, "S2-08-switching-text")->text(), QStringLiteral("서버 전환 중 · 적용한 내용은 전환이 끝나면 보냅니다"));
+  EXPECT_FALSE(find(e, "S2-08-cancel")->isEnabled());
   EXPECT_EQ(remote.puts, puts_before);
-  // 전환이 끝나면 바로 보내고, 저장되면 닫힌다
+  // 전환이 끝나면(SessionManager Online) 바로 보내고, 저장되면 닫힌다
   QPointer<GridEditor> alive(e);
-  e->setServerSwitching(false);
-  ASSERT_TRUE(test::waitFor([&] { return alive.isNull(); }));
+  ASSERT_TRUE(test::finishSwitching(http, session));
+  ASSERT_TRUE(test::waitUntil([&] { return alive.isNull(); }, 10000));
   EXPECT_EQ(remote.puts, puts_before + 1);
   EXPECT_EQ(remote.server["live"]["tabs"][0]["grid"]["cols"], 2);
+}
+
+// 화면 상태 '불러오는 중' · '오류'(카메라 이름 GET /api/v1/cameras) — 받는 동안 칸 이름 자리에 회색 자리 표시,
+// 실패하면 원인 + [다시 시도] 줄(편집은 계속 · 칸에는 id), 다시 시도가 성공하면 줄이 닫히고 이름이 보인다
+TEST_F(GridEditorScreenTest, CameraNamesLoadingAndErrorWithRetry) {
+  test::FakeHttpServer http;
+  ASSERT_TRUE(http.listen(0));
+  bool fail = true;
+  http.route("GET", QStringLiteral("/api/v1/cameras"), [&fail](const test::FakeHttpServer::Request&) {
+    if (fail) return test::FakeHttpServer::Response::error(500, QStringLiteral("internal"), QStringLiteral("카메라 목록 오류"));
+    return test::FakeHttpServer::Response::json(200, json::array({{{"id", "cam1"}, {"name", "정문 PTZ-01"}}}));
+  });
+  net::RestClient rest;
+  rest.setBaseUrl(http.url());
+  install(nullptr, nullptr, &rest);
+  GridEditor* e = open(a);
+  ASSERT_NE(e, nullptr);
+  GridCell* c00 = e->canvas()->cellWidget(0, 0);
+  ASSERT_NE(c00, nullptr);
+  EXPECT_TRUE(e->canvas()->namesPending());
+  EXPECT_TRUE(c00->pending());
+  EXPECT_EQ(c00->accessibleName(), QStringLiteral("1행 1열 칸 · 이름 불러오는 중"));
+
+  ASSERT_TRUE(test::waitUntil([&] { return find(e, "S2-03-names-error")->isVisible(); }, 10000));
+  EXPECT_FALSE(e->canvas()->namesPending());
+  EXPECT_EQ(find<QLabel>(e, "S2-03-names-error-text")->text(),
+            QStringLiteral("카메라 이름을 받지 못함 · 카메라 목록 오류 · 칸에는 카메라 id 를 보입니다"));
+  EXPECT_EQ(find(e, "S2-03-names-error-icon")->property("icon").toString(), QStringLiteral("x-circle-fill"));
+  EXPECT_EQ(c00->accessibleName(), QStringLiteral("1행 1열 칸 · cam1"));
+  EXPECT_TRUE(find(e, "S2-01")->isEnabled());  // 편집은 계속
+
+  fail = false;
+  find<QPushButton>(e, "S2-03-names-retry")->click();
+  EXPECT_FALSE(find(e, "S2-03-names-error")->isVisible());
+  EXPECT_TRUE(e->canvas()->namesPending());
+  ASSERT_TRUE(test::waitUntil([&] { return !e->canvas()->namesPending(); }, 10000));
+  EXPECT_FALSE(find(e, "S2-03-names-error")->isVisible());
+  EXPECT_EQ(c00->accessibleName(), QStringLiteral("1행 1열 칸 · 정문 PTZ-01"));
+  EXPECT_EQ(http.requests("GET", QStringLiteral("/api/v1/cameras")).size(), 2);
 }
 
 // 화면 상태 '저장 실패' — ✕ 기호 + 글자 · 편집 유지 · [다시 시도] · [버리기](한 번 더 묻고 적용 전 판으로 되돌림)

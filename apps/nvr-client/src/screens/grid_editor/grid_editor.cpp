@@ -8,6 +8,8 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
+#include <QEnterEvent>
+#include <QGraphicsDropShadowEffect>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -27,9 +29,9 @@
 #include "net/rest_client.h"
 #include "net/session_manager.h"
 #include "screens/grid_editor/grid_canvas.h"
+#include "ui/app_bar.h"
 #include "ui/help_button.h"
 #include "ui/icons.h"
-#include "ui/kit/badge.h"
 #include "ui/kit/buttons.h"
 #include "ui/kit/format_time.h"
 #include "ui/kit/style.h"
@@ -172,30 +174,139 @@ QWidget* strip(const QString& id, QWidget* parent, const char* bg = "wb", const 
   return w;
 }
 
-// 패널 머리(캔버스 .ph) — 안쪽 여백 10 · 12, 아래 선 ln(둘째 구역부터는 위 선도)
-void panelHead(ui::kit::SectionHeader* head, const QString& id, bool top_line) {
-  head->setObjectName(id);
-  head->setAttribute(Qt::WA_StyledBackground);
-  head->layout()->setContentsMargins(m::kSpaceLg, m::kSpaceMd + 2, m::kSpaceLg, m::kSpaceMd + 2);
-  ui::kit::setThemedStyle(head, QStringLiteral("#%1 { border-bottom: 1px solid {{ln}};%2 }")
-                                    .arg(id, top_line ? QStringLiteral(" border-top: 1px solid {{ln}};") : QString()));
-}
+// 칩(캔버스 .chip — 둥근 알약 · 11.5 · 안쪽 2 9). 높이를 정해 두고 모서리를 그 반으로 — 줄 높이에 늘어나지 않게.
+constexpr int kChipH = 20;
 
 }  // namespace
 
-QLabel* GridEditor::stateIcon(QWidget* parent, const QString& icon, const QString& token) {
+// ---------------------------------------------------------------- UndoNote
+
+UndoNote::UndoNote(QWidget* parent) : QFrame(parent), text_(new QLabel(this)) {
+  setObjectName(QStringLiteral("S2-toast"));
+  setAccessibleName(QStringLiteral("작업 알림"));
+  setFocusPolicy(Qt::NoFocus);
+  ui::kit::setThemedStyle(this, QStringLiteral("#S2-toast { background: {{pn}}; border: 1px solid {{ln3}}; border-radius: %1px; }"
+                                               " #S2-toast-text { color: {{tx}}; }"
+                                               // ✕ 는 24 정사각 — 앱 QSS 의 도구 버튼 최소 높이(28)를 푼다
+                                               " #S2-toast QToolButton { min-height: 0; padding: 0; }")
+                                    .arg(m::kRadiusLg));
+  auto* shadow = new QGraphicsDropShadowEffect(this);
+  shadow->setBlurRadius(20);
+  shadow->setOffset(0, 8);
+  shadow->setColor(token("sh"));
+  setGraphicsEffect(shadow);
+  connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, shadow, [shadow] { shadow->setColor(token("sh")); });
+  auto* box = new QHBoxLayout(this);
+  // 캔버스 padding 6 8 6 12 · gap 10
+  box->setContentsMargins(m::kSpaceLg, m::kSpaceSm, m::kSpaceMd, m::kSpaceSm);
+  box->setSpacing(m::kSpaceMd + 2);
+  text_->setObjectName(QStringLiteral("S2-toast-text"));
+  text_->setFont(ui::uiFont(m::kTextBody));
+  box->addWidget(text_);
+  QPushButton* undo = ui::kit::secondaryButton(QStringLiteral("되돌리기"), this);
+  undo->setObjectName(QStringLiteral("S2-toast-undo"));
+  ui::kit::setButtonSmall(undo);
+  undo->setFocusPolicy(Qt::NoFocus);
+  undo->setToolTip(ui::kit::tooltipWithKey(QStringLiteral("되돌리기"), QKeySequence(QStringLiteral("Ctrl+Z"))));
+  connect(undo, &QPushButton::clicked, this, &UndoNote::undo);
+  box->addWidget(undo);
+  QToolButton* x = ui::kit::iconButton(QStringLiteral("x"), QStringLiteral("알림 닫기"), this, ui::kit::IconSize::Small);
+  x->setObjectName(QStringLiteral("S2-toast-close"));
+  x->setFixedSize(m::kControlSmall, m::kControlSmall);  // 캔버스 24 × 24
+  x->setFocusPolicy(Qt::NoFocus);
+  connect(x, &QToolButton::clicked, this, &UndoNote::close);
+  box->addWidget(x);
+  timer_.setSingleShot(true);
+  connect(&timer_, &QTimer::timeout, this, &UndoNote::close);
+  hide();
+}
+
+void UndoNote::post(const QString& text, std::function<void()> undo) {
+  text_->setText(text);
+  undo_ = std::move(undo);
+  remaining_ms_ = duration_ms_;
+  timer_.start(remaining_ms_);
+  running_.start();
+  show();
+}
+
+void UndoNote::close() {
+  timer_.stop();
+  undo_ = {};
+  hide();
+}
+
+void UndoNote::undo() {
+  auto fn = std::move(undo_);
+  close();
+  if (fn) fn();
+}
+
+QString UndoNote::text() const { return text_->text(); }
+
+void UndoNote::enterEvent(QEnterEvent* event) {
+  if (timer_.isActive()) {
+    remaining_ms_ = std::max(0, remaining_ms_ - static_cast<int>(running_.elapsed()));
+    timer_.stop();
+  }
+  QFrame::enterEvent(event);
+}
+
+void UndoNote::leaveEvent(QEvent* event) {
+  if (shown() && !timer_.isActive()) {
+    timer_.start(std::max(1, remaining_ms_));
+    running_.restart();
+  }
+  QFrame::leaveEvent(event);
+}
+
+// ---------------------------------------------------------------- GridEditor
+
+QLabel* GridEditor::stateIcon(QWidget* parent, const QString& icon, const QString& token, int px) {
   auto* l = new QLabel(parent);
-  l->setFixedSize(m::kIcon, m::kIcon);
+  l->setFixedSize(px, px);
   setStateIcon(l, icon, token);
   return l;
 }
 
 void GridEditor::setStateIcon(QLabel* label, const QString& icon, const QString& token) {
   label->setProperty("icon", icon);
-  label->setPixmap(ui::iconPixmap(icon, m::kIcon, ui::ThemeManager::instance().color(token), devicePixelRatioF()));
+  label->setPixmap(ui::iconPixmap(icon, label->width(), ui::ThemeManager::instance().color(token), devicePixelRatioF()));
   for (auto& [l, spec] : strip_icons_)
     if (l == label) return void(spec = icon + QLatin1Char('|') + token);
   strip_icons_.emplace_back(label, icon + QLatin1Char('|') + token);
+}
+
+QWidget* GridEditor::panelHead(const QString& id, const QString& title, bool top_line, QWidget* parent, const QString& help_title,
+                               const QString& body, const QString& detail, QWidget* extra) {
+  auto* head = new QWidget(parent);
+  head->setObjectName(id);
+  head->setAttribute(Qt::WA_StyledBackground);
+  ui::kit::setThemedStyle(head, QStringLiteral("#%1 { border-bottom: 1px solid {{ln}};%2 } #%1 > QLabel#%1-title { color: {{tx}}; }")
+                                    .arg(id, top_line ? QStringLiteral(" border-top: 1px solid {{ln}};") : QString()));
+  auto* box = new QHBoxLayout(head);
+  box->setContentsMargins(m::kSpaceLg, m::kSpaceMd + 2, m::kSpaceLg, m::kSpaceMd + 2);
+  box->setSpacing(m::kSpaceMd);
+  auto* t = new QLabel(title, head);
+  t->setObjectName(id + QStringLiteral("-title"));
+  t->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
+  box->addWidget(t);
+  if (extra) {
+    extra->setParent(head);
+    box->addWidget(extra);
+  }
+  box->addStretch(1);
+  auto* help = new ui::HelpButton(help_title, body, detail, head);
+  help->setAccessibleName(help_title + QStringLiteral(" 도움말"));
+  box->addWidget(help);
+  return head;
+}
+
+bool GridEditor::locked() const { return save_state_ == SaveState::Saving || switching_; }
+
+void GridEditor::setSyncStamp(std::shared_ptr<const SyncStamp> stamp) {
+  stamp_ = std::move(stamp);
+  refreshVersion();
 }
 
 GridEditor::GridEditor(const ScreenContext& ctx, const QString& tab, QWidget* parent)
@@ -260,19 +371,38 @@ GridEditor::GridEditor(const ScreenContext& ctx, const QString& tab, QWidget* pa
   ebox->addWidget(retry);
   root->addWidget(error_);
 
-  // 서버 전환 중(화면 상태 '서버 전환 중') — ⟳ 기호 + 글자. 편집은 이 화면 안에서 계속하고, 적용한 내용은 전환 뒤 보낸다.
+  // 서버 전환 중(화면 상태 '서버 전환 중' — 공통 규칙 "변경 잠김 · 전환 뒤 다시 보냄") — ⟳ 기호 + 글자.
+  // 편집 컨트롤은 잠그고(작업본은 그대로), [적용] 한 내용은 전환이 끝나면 보낸다.
   switching_strip_ = strip(QStringLiteral("S2-08-switching"), this);
   auto* sbox = static_cast<QHBoxLayout*>(switching_strip_->layout());
   QLabel* sicon = stateIcon(switching_strip_, QStringLiteral("arrows-clockwise"), QStringLiteral("evt"));
   sicon->setObjectName(QStringLiteral("S2-08-switching-icon"));
   sbox->addWidget(sicon);
-  auto* stext = new QLabel(QStringLiteral("서버 전환 중 · 적용한 내용은 전환이 끝나면 보냅니다"), switching_strip_);
-  stext->setObjectName(QStringLiteral("S2-08-switching-text"));
-  stext->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
-  ui::kit::setThemedStyle(stext, QStringLiteral("QLabel { color: {{evt}}; }"));
-  sbox->addWidget(stext);
+  switching_text_ = new QLabel(switching_strip_);
+  switching_text_->setObjectName(QStringLiteral("S2-08-switching-text"));
+  switching_text_->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
+  ui::kit::setThemedStyle(switching_text_, QStringLiteral("QLabel { color: {{evt}}; }"));
+  sbox->addWidget(switching_text_);
   sbox->addStretch();
   root->addWidget(switching_strip_);
+
+  // 카메라 이름을 받지 못함(화면 상태 '오류' — 원인 + 다시 시도). 편집은 계속되고 칸에는 카메라 id 가 보인다.
+  names_error_ = strip(QStringLiteral("S2-03-names-error"), this, "bb", "bl");
+  auto* nbox = static_cast<QHBoxLayout*>(names_error_->layout());
+  QLabel* nicon = stateIcon(names_error_, QStringLiteral("x-circle-fill"), QStringLiteral("rect"));
+  nicon->setObjectName(QStringLiteral("S2-03-names-error-icon"));
+  nbox->addWidget(nicon);
+  names_error_text_ = new QLabel(names_error_);
+  names_error_text_->setObjectName(QStringLiteral("S2-03-names-error-text"));
+  names_error_text_->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
+  ui::kit::setThemedStyle(names_error_text_, QStringLiteral("QLabel { color: {{rect}}; }"));
+  nbox->addWidget(names_error_text_);
+  nbox->addStretch();
+  QPushButton* nretry = ui::kit::secondaryButton(QStringLiteral("다시 시도"), names_error_);
+  nretry->setObjectName(QStringLiteral("S2-03-names-retry"));
+  connect(nretry, &QPushButton::clicked, this, &GridEditor::fetchCameras);
+  nbox->addWidget(nretry);
+  root->addWidget(names_error_);
 
   auto* body = new QHBoxLayout;
   body->setContentsMargins(0, 0, 0, 0);
@@ -292,7 +422,6 @@ GridEditor::GridEditor(const ScreenContext& ctx, const QString& tab, QWidget* pa
   });
   if (ctx_.sync) {
     connect(ctx_.sync, &layout::LayoutSync::saved, this, [this] {
-      saved_at_ = ui::kit::formatTime(QDateTime::currentMSecsSinceEpoch() * 1000, ui::kit::TimeFormat::Time).left(5);
       refreshVersion();
       if (save_state_ != SaveState::Idle && !ctx_.sync->dirty()) finish();
     });
@@ -317,7 +446,6 @@ GridEditor::GridEditor(const ScreenContext& ctx, const QString& tab, QWidget* pa
 
 QString GridEditor::tabId() const { return qs(draft_.state().tab.id); }
 
-ui::kit::Toast* GridEditor::lastToast() const { return toast_ && !toast_->isDismissed() ? toast_.data() : nullptr; }
 
 QWidget* GridEditor::buildHeader() {
   auto* head = new QWidget(this);
@@ -331,22 +459,42 @@ QWidget* GridEditor::buildHeader() {
   auto* title = new QLabel(QStringLiteral("그리드 편집"), head);
   title->setFont(ui::uiFont(m::kTextMd, QFont::DemiBold));
   box->addWidget(title);
+  // 탭 칩(캔버스 .chip) — 알약 모양: 높이 20 · 모서리 10 · 안쪽 0 9
   tab_chip_ = new QLabel(head);
   tab_chip_->setObjectName(QStringLiteral("S2-08-tab"));
   tab_chip_->setFont(ui::uiFont(m::kTextXs));
-  ui::kit::setThemedStyle(tab_chip_, QStringLiteral("QLabel { color: {{tx2}}; border: 1px solid {{ln2}}; border-radius: 10px; "
-                                                    "padding: 1px 9px; }"));
-  box->addWidget(tab_chip_);
+  tab_chip_->setFixedHeight(kChipH);
+  tab_chip_->setAlignment(Qt::AlignCenter);
+  ui::kit::setThemedStyle(tab_chip_, QStringLiteral("QLabel { color: {{tx2}}; border: 1px solid {{ln2}}; border-radius: %1px; "
+                                                    "padding: 0 9px; }")
+                                         .arg(kChipH / 2));
+  box->addWidget(tab_chip_, 0, Qt::AlignVCenter);
   summary_ = mutedLabel({}, head);
   summary_->setObjectName(QStringLiteral("S2-08-summary"));
   QFont sf = summary_->font();
   ui::setTabularNumbers(sf);
   summary_->setFont(sf);
   box->addWidget(summary_);
-  hidden_ = new ui::kit::Badge(ui::kit::BadgeKind::Warning, {}, head);
+  // 숨김 칩(캔버스 "⚠ 숨김 n대" — wb 바탕 · wl 테두리 · evt 글자). ⚠ 는 글리프 대신 warning 아이콘(컬러 이모지로 바뀌지 않게).
+  hidden_ = new QWidget(head);
   hidden_->setObjectName(QStringLiteral("S2-08-hidden"));
+  hidden_->setAttribute(Qt::WA_StyledBackground);
+  hidden_->setFixedHeight(kChipH);
   hidden_->setToolTip(QStringLiteral("칸이 모자라 탭에 숨겨 둔 카메라 — 빈 칸이 생기면 차례로 다시 들어간다"));
-  box->addWidget(hidden_);
+  ui::kit::setThemedStyle(hidden_, QStringLiteral("#S2-08-hidden { background: {{wb}}; border: 1px solid {{wl}}; border-radius: %1px; }"
+                                                  " #S2-08-hidden QLabel { color: {{evt}}; background: transparent; }")
+                                       .arg(kChipH / 2));
+  auto* hbox = new QHBoxLayout(hidden_);
+  hbox->setContentsMargins(9, 0, 9, 0);
+  hbox->setSpacing(m::kSpaceXs);
+  QLabel* hicon = stateIcon(hidden_, QStringLiteral("warning"), QStringLiteral("evt"), m::kIconXs);
+  hicon->setObjectName(QStringLiteral("S2-08-hidden-icon"));
+  hbox->addWidget(hicon);
+  hidden_text_ = new QLabel(hidden_);
+  hidden_text_->setObjectName(QStringLiteral("S2-08-hidden-text"));
+  hidden_text_->setFont(ui::uiFont(m::kTextXs));
+  hbox->addWidget(hidden_text_);
+  box->addWidget(hidden_, 0, Qt::AlignVCenter);
   box->addWidget(new ui::HelpButton(
       QStringLiteral("S2 그리드 편집 · S2-08 머리 · 저장"),
       QStringLiteral("프리셋을 고르거나 행 · 열을 바꾼 뒤, 칸을 골라 합칩니다. 적용하면 이 탭의 배치가 서버에 저장되어 다른 PC 에서도 "
@@ -396,12 +544,11 @@ QWidget* GridEditor::buildPresets() {
   auto* box = new QVBoxLayout(panel);
   box->setContentsMargins(0, 0, 0, 0);
   box->setSpacing(0);
-  auto* head = new ui::kit::SectionHeader(QStringLiteral("프리셋"), ui::kit::SectionHeader::Level::Panel, panel);
-  panelHead(head, QStringLiteral("S2-01-head"), false);
-  head->setHelp(QStringLiteral("S2-01 프리셋"), QStringLiteral("누르면 행 · 열과 병합이 그 모양으로 바뀝니다."),
-                QStringLiteral("9종: 1 · 2×2 · 3×3 · 4×4 · 5×5 · 1+5 · 1+7 · 1+12 · 2+8. 라이브 도구줄의 분할 버튼(Ctrl+1~8)은 이 중 "
-                               "자주 쓰는 것을 고른 목록입니다. 프리셋을 바꿔도 되돌리기로 돌아올 수 있습니다."));
-  box->addWidget(head);
+  presets_panel_ = panel;
+  box->addWidget(panelHead(QStringLiteral("S2-01-head"), QStringLiteral("프리셋"), false, panel, QStringLiteral("S2-01 프리셋"),
+                           QStringLiteral("누르면 행 · 열과 병합이 그 모양으로 바뀝니다."),
+                           QStringLiteral("9종: 1 · 2×2 · 3×3 · 4×4 · 5×5 · 1+5 · 1+7 · 1+12 · 2+8. 라이브 도구줄의 분할 버튼(Ctrl+1~8)은 "
+                                          "이 중 자주 쓰는 것을 고른 목록입니다. 프리셋을 바꿔도 되돌리기로 돌아올 수 있습니다.")));
   auto* list = new QVBoxLayout;
   list->setContentsMargins(m::kSpaceMd + 2, m::kSpaceMd + 2, m::kSpaceMd + 2, m::kSpaceMd + 2);
   list->setSpacing(m::kSpaceSm);
@@ -430,6 +577,7 @@ QWidget* GridEditor::buildCenter() {
   auto* row = new QHBoxLayout;
   row->setSpacing(m::kSpaceMd);
   auto* dims = new QWidget(center);
+  dims_ = dims;
   dims->setObjectName(QStringLiteral("S2-02"));
   // − · + 는 28 정사각 — 보조 버튼의 좌우 12 안쪽 여백을 빼야 글자가 잘리지 않는다
   ui::kit::setThemedStyle(dims, QStringLiteral("#S2-02 QPushButton { padding: 0; }"));
@@ -507,6 +655,9 @@ QWidget* GridEditor::buildCenter() {
 
   canvas_ = new GridCanvas(center);
   box->addWidget(canvas_, 1);
+  // 되돌리기 알림 — 캔버스처럼 그리드 아래 가운데(보일 때만 자리를 차지한다)
+  toast_ = new UndoNote(center);
+  box->addWidget(toast_, 0, Qt::AlignHCenter);
   connect(clear_, &QPushButton::clicked, canvas_, &GridCanvas::clearSelection);
   connect(canvas_, &GridCanvas::selectionChanged, this, &GridEditor::refreshSelection);
   return center;
@@ -521,22 +672,20 @@ QWidget* GridEditor::buildSide() {
   auto* box = new QVBoxLayout(side);
   box->setContentsMargins(0, 0, 0, 0);
   box->setSpacing(0);
-  const auto section = [side, box](const QString& title, const QString& help_title, const QString& body, const QString& detail) {
-    auto* head = new ui::kit::SectionHeader(title, ui::kit::SectionHeader::Level::Panel, side);
-    head->setHelp(help_title, body, detail);
-    box->addWidget(head);
+  const auto section = [this, side, box](const QString& id, const QString& title, bool top_line, const QString& help_title,
+                                         const QString& body, const QString& detail, QWidget* extra = nullptr) {
+    box->addWidget(panelHead(id, title, top_line, side, help_title, body, detail, extra));
     auto* inner = new QVBoxLayout;
     inner->setContentsMargins(m::kSpaceLg, m::kSpaceLg, m::kSpaceLg, m::kSpaceLg);
     inner->setSpacing(m::kSpaceMd);
     box->addLayout(inner);
-    return std::pair{head, inner};
+    return inner;
   };
 
-  auto [tab_head, tab_box] = section(QStringLiteral("탭"), QStringLiteral("S2-05 탭 설정"),
-                                     QStringLiteral("탭 이름과, 이 탭이 순환에 들어가는지 · 얼마나 머무는지를 정합니다."),
-                                     QStringLiteral("이름 바꾸기는 탭 바에서 F2 로도 됩니다. 순환에서 뺀 탭은 순서 목록에 점선으로 "
-                                                    "남습니다."));
-  panelHead(tab_head, QStringLiteral("S2-05"), false);
+  QVBoxLayout* tab_box = section(QStringLiteral("S2-05"), QStringLiteral("탭"), false, QStringLiteral("S2-05 탭 설정"),
+                                 QStringLiteral("탭 이름과, 이 탭이 순환에 들어가는지 · 얼마나 머무는지를 정합니다."),
+                                 QStringLiteral("이름 바꾸기는 탭 바에서 F2 로도 됩니다. 순환에서 뺀 탭은 순서 목록에 점선으로 "
+                                                "남습니다."));
   tab_box->addWidget(mutedLabel(QStringLiteral("이름"), side));
   name_ = new QLineEdit(side);
   name_->setObjectName(QStringLiteral("S2-05-name"));
@@ -561,14 +710,15 @@ QWidget* GridEditor::buildSide() {
   });
   tab_box->addWidget(dwell_);
 
-  auto [rot_head, rot_box] = section(
-      QStringLiteral("순환"), QStringLiteral("S2-06 순환 규칙"),
+  QLabel* scope = mutedLabel(QStringLiteral("이 사용자 전체"), side);
+  scope->setObjectName(QStringLiteral("S2-06-scope"));
+  QVBoxLayout* rot_box = section(
+      QStringLiteral("S2-06"), QStringLiteral("순환"), true, QStringLiteral("S2-06 순환 규칙"),
       QStringLiteral("순환은 탭을 정해진 시간마다 넘깁니다. 이벤트나 사람 입력이 있으면 멈춥니다."),
       QStringLiteral("이벤트가 오면 순환을 멈추고 그 탭 · 타일을 강조합니다. 처리하지 않은 심각 알람이 남아 있으면 30초가 지나도 다시 "
                      "돌지 않습니다(알람 탭이 가려지지 않게). 알람 화면 전환은 창 배치에서 지정한 알람 모니터에 임시로 띄우며, 그 "
-                     "모니터의 순환 창보다 알람이 우선합니다. 처리 후 원래 창으로 돌아갑니다."));
-  panelHead(rot_head, QStringLiteral("S2-06"), true);
-  rot_head->addWidget(mutedLabel(QStringLiteral("이 사용자 전체"), side));
+                     "모니터의 순환 창보다 알람이 우선합니다. 처리 후 원래 창으로 돌아갑니다."),
+      scope);
   rule_event_ = new QCheckBox(QStringLiteral("이벤트가 오면 멈춤"), side);
   rule_event_->setObjectName(QStringLiteral("S2-06-event"));
   rule_input_ = new QCheckBox(QStringLiteral("입력 30초 동안 멈춤"), side);
@@ -586,9 +736,9 @@ QWidget* GridEditor::buildSide() {
   }
   for (QCheckBox* c : {rule_event_, rule_input_, rule_windows_, rule_alarm}) rot_box->addWidget(c);
 
-  auto [order_head, order_box] = section(QStringLiteral("순서"), QStringLiteral("S2-07 순환 순서"), QStringLiteral("끌어서 순서를 바꿉니다."),
-                                         QStringLiteral("점선 = 순환에서 뺀 탭. 오른쪽 숫자는 그 탭에 머무는 시간입니다."));
-  panelHead(order_head, QStringLiteral("S2-07-head"), true);
+  QVBoxLayout* order_box =
+      section(QStringLiteral("S2-07-head"), QStringLiteral("순서"), true, QStringLiteral("S2-07 순환 순서"),
+              QStringLiteral("끌어서 순서를 바꿉니다."), QStringLiteral("점선 = 순환에서 뺀 탭. 오른쪽 숫자는 그 탭에 머무는 시간입니다."));
   order_ = new QListWidget(side);
   order_->setObjectName(QStringLiteral("S2-07"));
   order_->setAccessibleName(QStringLiteral("순환 순서"));
@@ -615,7 +765,7 @@ QWidget* GridEditor::buildSide() {
   auto* fbox = new QHBoxLayout(foot);
   fbox->setContentsMargins(m::kSpaceLg, m::kSpaceMd + 2, m::kSpaceLg, m::kSpaceMd + 2);
   fbox->setSpacing(m::kSpaceSm);
-  version_icon_ = stateIcon(foot, QStringLiteral("check-circle-fill"), QStringLiteral("okt"));
+  version_icon_ = stateIcon(foot, QStringLiteral("check-circle-fill"), QStringLiteral("okt"), m::kIconXs);
   version_icon_->setObjectName(QStringLiteral("S2-08-version-icon"));
   fbox->addWidget(version_icon_);
   version_ = new QLabel(foot);
@@ -640,6 +790,13 @@ void GridEditor::open() {
   show();
   raise();
   setFocus();
+  // AppBar 위치(crumb) "관제센터 A › 그리드 편집" — 열기 전 글은 닫을 때 되돌린다
+  if (!crumb_before_ && ctx_.window && ctx_.window->appBar()) {
+    auto* crumb = ctx_.window->appBar()->findChild<QLabel*>(QStringLiteral("appCrumb"));
+    const QString before = crumb ? crumb->text() : QString();
+    crumb_before_ = before;
+    ctx_.window->appBar()->setCrumb(before.isEmpty() ? QStringLiteral("그리드 편집") : before + QStringLiteral(" › 그리드 편집"));
+  }
 }
 
 void GridEditor::fit() {
@@ -700,40 +857,43 @@ void GridEditor::keyPressEvent(QKeyEvent* event) {
 
 void GridEditor::changed(const QString& text) {
   confirm_->hide();
+  if (!text.isEmpty()) canvas_->clearSelection();  // 캔버스 commit: sel = [] · confirm = false
   refresh();
   if (text.isEmpty()) return;
-  if (toast_) toast_->dismiss();  // 되돌리기는 마지막 작업만 — 앞 토스트는 닫는다
+  // 되돌리기는 마지막 작업만 — 같은 자리의 글을 바꾸고 다시 10초(캔버스 toastSeq)
   QPointer<GridEditor> self(this);
-  toast_ = ui::kit::Toast::post(this, text, [self] {
+  toast_->post(text, [self] {
     if (self) self->undo();
   });
 }
 
+UndoNote* GridEditor::lastToast() const { return toast_ && toast_->shown() ? toast_ : nullptr; }
+
 void GridEditor::undo() {
-  if (save_state_ == SaveState::Saving || !draft_.undo()) return;
-  if (toast_) toast_->dismiss();
+  if (locked() || !draft_.undo()) return;
+  toast_->close();
   canvas_->clearSelection();  // 캔버스 undo: sel = [] · toast = ''
   changed();
 }
 
 void GridEditor::applyPreset(const QString& id) {
-  if (save_state_ == SaveState::Saving) return refresh();
-  changed(draft_.applyPreset(id));  // 같은 모양이면 바뀌지 않지만 checked 는 되돌린다
+  if (locked()) return refresh();
+  changed(draft_.applyPreset(id));  // 같은 모양이면(캔버스 if (!active)) 바뀌지 않지만 checked 는 되돌린다
 }
 
 void GridEditor::resizeGrid(int rows, int cols) {
-  if (save_state_ == SaveState::Saving) return;
+  if (locked()) return;
   changed(draft_.resize(rows, cols));
 }
 
 void GridEditor::mergeSelection() {
-  if (save_state_ == SaveState::Saving) return;
+  if (locked()) return;
   const QString text = draft_.merge(canvas_->selectionBounds());
   if (!text.isEmpty()) changed(text);
 }
 
 void GridEditor::unmergeSelection() {
-  if (save_state_ == SaveState::Saving) return;
+  if (locked()) return;
   const QString text = draft_.unmerge(canvas_->selection());
   if (!text.isEmpty()) changed(text);
 }
@@ -753,21 +913,31 @@ void GridEditor::refresh() {
 
   tab_chip_->setText(QStringLiteral("탭 · ") + qs(s.tab.name));
   summary_->setText(draft_.summary());
-  hidden_->setText(QStringLiteral("숨김 %1대").arg(s.hidden.size()));
+  hidden_text_->setText(QStringLiteral("숨김 %1대").arg(s.hidden.size()));
+  hidden_->setAccessibleName(hidden_text_->text());
   hidden_->setVisible(!s.hidden.empty());
   const int n = draft_.changes();
   const bool saving = save_state_ == SaveState::Saving;
   dirty_->setText(saving && switching_ ? QStringLiteral("전환 뒤 보냄")
                   : saving             ? QStringLiteral("저장 중…")
+                  : switching_         ? QStringLiteral("편집 잠김 · 바꾼 내용 %1건").arg(n)
                   : n > 0              ? QStringLiteral("바꾼 내용 %1건 · 적용 전").arg(n)
                                        : QStringLiteral("바뀐 내용 없음"));
   confirm_text_->setText(QStringLiteral("바꾼 내용 %1건을 버릴까요?").arg(n));
-  undo_->setEnabled(n > 0 && !saving);
+  // 저장 중 · 서버 전환 중에는 편집을 잠근다(작업본은 그대로). 전환 중에도 [적용](전환 뒤 보냄) · [취소] 는 된다.
+  const bool edit = !locked();
+  for (QWidget* w : std::initializer_list<QWidget*>{presets_panel_, dims_, canvas_, name_, in_rotation_, dwell_, rule_event_,
+                                                    rule_input_, rule_windows_, order_})
+    w->setEnabled(edit);
+  undo_->setEnabled(n > 0 && edit);
   cancel_->setEnabled(!saving);
   apply_->setEnabled(!saving);
   error_text_->setText(QStringLiteral("저장 실패 · 바꾼 내용 %1건 유지 · 연결되면 다시 올립니다").arg(n));
   error_->setVisible(save_state_ == SaveState::Failed);
+  switching_text_->setText(saving ? QStringLiteral("서버 전환 중 · 적용한 내용은 전환이 끝나면 보냅니다")
+                                  : QStringLiteral("서버 전환 중 · 편집 잠김 · 전환이 끝나면 다시 고칠 수 있습니다"));
   switching_strip_->setVisible(switching_);
+  if (!edit) toast_->close();  // 잠긴 동안 되돌리기 알림은 닫는다
 
   if (!name_->hasFocus()) name_->setText(qs(s.tab.name));
   QSignalBlocker b1(in_rotation_), b2(rule_event_), b3(rule_input_), b4(rule_windows_);
@@ -787,13 +957,13 @@ void GridEditor::refresh() {
 void GridEditor::refreshSelection() {
   const int n = canvas_->selectedCount();
   sel_count_->setText(QStringLiteral("선택 %1칸").arg(n));
-  const bool can = save_state_ != SaveState::Saving && draft_.canMerge(canvas_->selectionBounds());
+  const bool can = !locked() && draft_.canMerge(canvas_->selectionBounds());
   merge_->setEnabled(can);
   // 병합할 수 있으면 이 줄의 주 동작이다
   merge_->setProperty("kind", can ? QStringLiteral("primary") : QString());
   ui::kit::repolish(merge_);
-  unmerge_->setEnabled(save_state_ != SaveState::Saving && draft_.mergedTouched(canvas_->selection()) > 0);
-  clear_->setEnabled(n > 0);
+  unmerge_->setEnabled(!locked() && draft_.mergedTouched(canvas_->selection()) > 0);
+  clear_->setEnabled(!locked() && n > 0);
 }
 
 QString GridEditor::tabName(const std::string& id) const {
@@ -832,12 +1002,13 @@ void GridEditor::refreshOrder() {
 
 void GridEditor::refreshVersion() {
   const qint64 version = ctx_.model ? ctx_.model->layout().version : 0;
+  // 캔버스 "✓ 서버 버전 7 · 14:31 저장" — 이 PC 가 올린 시각. 올린 적 없이 서버에서 받은 판이면 받은 시각.
   QString text = QStringLiteral("서버 버전 %1").arg(version);
   const bool pending = ctx_.sync && ctx_.sync->dirty();
   if (pending)
     text += QStringLiteral(" · 저장 대기");
-  else if (!saved_at_.isEmpty())
-    text += QStringLiteral(" · %1 저장").arg(saved_at_);
+  else if (stamp_ && stamp_->version == version && !stamp_->time.isEmpty())
+    text += QStringLiteral(" · %1 %2").arg(stamp_->time, stamp_->saved ? QStringLiteral("저장") : QStringLiteral("받음"));
   version_->setText(text);
   if (save_state_ == SaveState::Failed)
     setStateIcon(version_icon_, QStringLiteral("x-circle-fill"), QStringLiteral("rect"));
@@ -905,7 +1076,8 @@ void GridEditor::close(bool applied) {
   if (closing_) return;
   closing_ = true;
   save_timer_.stop();
-  if (toast_) toast_->dismiss();
+  toast_->close();
+  if (crumb_before_ && ctx_.window && ctx_.window->appBar()) ctx_.window->appBar()->setCrumb(*crumb_before_);
   // 저장에 실패한 채 [버리기] — 적용 전 판으로 되돌린다(LayoutSync 는 되돌린 판을 올린다)
   if (!applied && before_apply_ && ctx_.model) ctx_.model->replace(*before_apply_);
   hide();
@@ -915,9 +1087,21 @@ void GridEditor::close(bool applied) {
 
 void GridEditor::fetchCameras() {
   if (!ctx_.rest) return;
+  // 불러오는 중 — 칸의 이름 자리에 회색 자리 표시
+  names_error_->hide();
+  canvas_->setNamesPending(true);
   QPointer<GridEditor> self(this);
   ctx_.rest->get(QStringLiteral("/api/v1/cameras"), [self](net::ApiResult r) {
-    if (!self || !r.ok || !r.body.is_array()) return;
+    if (!self) return;
+    self->canvas_->setNamesPending(false);
+    if (!r.ok || !r.body.is_array()) {
+      // 오류 — 원인 + [다시 시도]. 칸에는 카메라 id 를 보이고 편집은 계속된다.
+      QString cause = !r.ok ? r.error.message : QStringLiteral("목록 형식이 아님");
+      if (cause.isEmpty()) cause = r.error.http_status == 0 ? QStringLiteral("서버에 연결하지 못함") : QStringLiteral("HTTP %1").arg(r.error.http_status);
+      self->names_error_text_->setText(QStringLiteral("카메라 이름을 받지 못함 · %1 · 칸에는 카메라 id 를 보입니다").arg(cause));
+      self->names_error_->show();
+      return;
+    }
     for (const json& c : r.body) {
       if (!c.is_object() || !c.contains("id") || !c["id"].is_string()) continue;
       if (c.contains("name") && c["name"].is_string())

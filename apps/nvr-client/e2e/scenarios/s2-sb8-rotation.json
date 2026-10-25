@@ -1,6 +1,6 @@
 {
   "name": "s2-sb8-rotation",
-  "description": "SB8 탭 순환 준비(S2): [편집] → 머무는 시간 · 순환 포함 · 순환 규칙(분리 창도 각자 순환)을 바꾼 뒤 되돌리기(Ctrl+Z)로 하나 되돌리고 다시 바꿈 → [적용](LayoutSync 저장 · ✓ 서버 버전) → 다시 열어 값이 남았는지 확인 → 처음 값으로 돌려 적용",
+  "description": "SB8 탭 순환 준비(S2): [편집] → 머무는 시간 · 순환 포함 · 순환 규칙(분리 창도 각자 순환)을 바꾼 뒤 되돌리기(Ctrl+Z)로 하나 되돌리고 다시 바꿈 → [적용](LayoutSync 저장 · ✓ 서버 버전) → 다시 열어 값이 남았는지 확인 → 처음 값으로 돌려 적용 → 새 빈 탭으로 순환을 켜 머무는 시간 뒤 다음 탭으로 넘어갔다가 한 바퀴 돌아오는지 확인(이벤트 · 입력 멈춤과 분리 창 순환은 이 시나리오 밖 — 라이브 순환 단위 시험 몫)",
   "steps": [
     { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
     { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
@@ -21,7 +21,7 @@
     { "note": "이 탭을 순환에서 뺀다(순서 목록에 점선 · 제외)", "cmd": "click", "objectName": "S2-05-rotation" },
     { "cmd": "wait", "objectName": "S2-05-rotation", "property": "checked", "value": false, "timeout_ms": 3000 },
     { "cmd": "wait", "objectName": "S2-08-dirty", "property": "text", "value": "바꾼 내용 2건 · 적용 전", "timeout_ms": 3000 },
-    { "pause": 500, "cmd": "grab", "window": true, "path": "rotation.png" },
+    { "note": "되돌리기 알림 없이(설정 변경은 알림을 띄우지 않는다) 머리 글이 맞은 뒤 찍는다", "cmd": "grab", "window": true, "path": "rotation.png" },
     { "note": "적용 → 저장되면 닫힌다", "cmd": "click", "objectName": "S2-08-apply" },
     { "cmd": "wait", "objectName": "S2", "property": "visible", "value": false, "timeout_ms": 15000 },
     { "note": "다시 열면 값이 남아 있다", "cmd": "click", "objectName": "S1-04" },
@@ -32,7 +32,23 @@
     { "cmd": "click", "objectName": "S2-06-windows" },
     { "cmd": "key", "objectName": "S2", "seq": "Ctrl+Return" },
     { "cmd": "wait", "objectName": "S2", "property": "visible", "value": false, "timeout_ms": 15000 },
-    { "cmd": "wait", "objectName": "livePage", "timeout_ms": 3000 }
+    { "cmd": "wait", "objectName": "livePage", "timeout_ms": 3000 },
+    { "note": "SB8 순환이 실제로 도는지 — 새 빈 탭(순환 포함 · 15초)을 만들어 활성으로", "cmd": "click", "objectName": "S1-09-new" },
+    { "cmd": "wait", "objectName": "S1-13", "timeout_ms": 5000 },
+    { "note": "편집 화면에서 새 탭이 순환에 들어 있고 15초인지 확인 → 바꾼 것 없이 [적용](바로 닫힘)", "cmd": "click", "objectName": "S1-04" },
+    { "cmd": "wait", "objectName": "S2", "timeout_ms": 5000 },
+    { "cmd": "wait", "objectName": "S2-05-rotation", "property": "checked", "value": true, "timeout_ms": 3000 },
+    { "cmd": "wait", "objectName": "S2-05-dwell", "property": "currentText", "value": "15초", "timeout_ms": 3000 },
+    { "cmd": "click", "objectName": "S2-08-apply" },
+    { "cmd": "wait", "objectName": "S2", "property": "visible", "value": false, "timeout_ms": 5000 },
+    { "note": "탭 순환 켬(S1-05)", "cmd": "click", "objectName": "S1-05" },
+    { "cmd": "wait", "objectName": "S1-05", "property": "checked", "value": true, "timeout_ms": 3000 },
+    { "note": "머무는 시간(15초) 뒤 다음 순환 탭으로 넘어간다 — 빈 탭 안내(S1-13)가 사라짐(조건 대기, 고정 sleep 없음)", "cmd": "wait", "objectName": "S1-13", "property": "visible", "value": false, "timeout_ms": 30000 },
+    { "note": "한 바퀴 돌아 새 탭으로 돌아온다", "cmd": "wait", "objectName": "S1-13", "property": "visible", "value": true, "timeout_ms": 120000 },
+    { "note": "순환 끔 → 새 탭 닫기(데모 레이아웃을 남긴다)", "cmd": "click", "objectName": "S1-05" },
+    { "cmd": "wait", "objectName": "S1-05", "property": "checked", "value": false, "timeout_ms": 3000 },
+    { "cmd": "key", "objectName": "livePage", "seq": "Ctrl+W" },
+    { "cmd": "wait", "objectName": "S1-13", "property": "visible", "value": false, "timeout_ms": 5000 }
   ],
   "compare": [{ "board": "S2", "image": "rotation.png" }]
 }

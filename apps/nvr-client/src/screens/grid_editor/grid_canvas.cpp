@@ -52,10 +52,16 @@ void GridCell::setCameraName(const QString& name) {
   name_ = name;
   QString text = QStringLiteral("%1행 %2열").arg(cell_.r + 1).arg(cell_.c + 1);
   text += merged(cell_) ? QStringLiteral(" %1 병합 칸").arg(spanText(cell_)) : QStringLiteral(" 칸");
-  text += QStringLiteral(" · ") + (cell_.camera ? name_ : QStringLiteral("빈 칸"));
+  text += QStringLiteral(" · ") + (!cell_.camera ? QStringLiteral("빈 칸") : pending_ ? QStringLiteral("이름 불러오는 중") : name_);
   if (selected()) text += QStringLiteral(" · 선택됨");
   setAccessibleName(text);
   update();
+}
+
+void GridCell::setPending(bool pending) {
+  if (pending_ == pending) return;
+  pending_ = pending;
+  setCameraName(name_);
 }
 
 void GridCell::paintEvent(QPaintEvent*) {
@@ -74,9 +80,17 @@ void GridCell::paintEvent(QPaintEvent*) {
   p.setPen(token("tx4"));
   p.drawText(inner, Qt::AlignLeft | Qt::AlignTop, spanText(cell_));
   p.setFont(ui::uiFont(m::kTextBody));
-  p.setPen(token(cell_.camera ? "tx" : "tx4"));
-  const QString cam = cell_.camera ? name_ : QStringLiteral("빈 칸");
-  p.drawText(inner, Qt::AlignLeft | Qt::AlignBottom, p.fontMetrics().elidedText(cam, Qt::ElideRight, inner.width()));
+  if (cell_.camera && pending_) {
+    // 불러오는 중 — 이름 자리에 회색 자리 표시(공통 규칙: 불러오는 중 = 회색 자리 표시)
+    const int h = 10, w = std::min(inner.width(), 96);
+    p.setPen(Qt::NoPen);
+    p.setBrush(token("ln2"));
+    p.drawRoundedRect(QRectF(inner.left(), inner.bottom() - h - 2, w, h), m::kRadiusXs, m::kRadiusXs);
+  } else {
+    p.setPen(token(cell_.camera ? "tx" : "tx4"));
+    const QString cam = cell_.camera ? name_ : QStringLiteral("빈 칸");
+    p.drawText(inner, Qt::AlignLeft | Qt::AlignBottom, p.fontMetrics().elidedText(cam, Qt::ElideRight, inner.width()));
+  }
   if (hasFocus()) {
     p.setPen(QPen(token("ac"), m::kFocusRing, Qt::DotLine));
     p.setBrush(Qt::NoBrush);
@@ -136,8 +150,14 @@ void GridCanvas::setCameraNames(std::function<QString(const QString&)> names) {
   refreshCells();
 }
 
+void GridCanvas::setNamesPending(bool pending) {
+  names_pending_ = pending;
+  refreshCells();
+}
+
 void GridCanvas::refreshCells() {
   for (GridCell* w : cells_) {
+    w->setPending(names_pending_);
     const QString id = w->cell().camera ? qs(*w->cell().camera) : QString();
     w->setCameraName(names_ && !id.isEmpty() ? names_(id) : id);
     bool on = false;
