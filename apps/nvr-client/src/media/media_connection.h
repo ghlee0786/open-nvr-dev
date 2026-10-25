@@ -1,5 +1,7 @@
 #pragma once
 // Media 프로토콜 클라이언트(계약 8, PRD R13) — TCP 7081 연결 하나. 프레이밍은 nvrcore/media_protocol.h.
+//   TLS: 주소가 TLS 로 적혀 있으면(net::TlsTrust::mediaTls — tls:// 또는 https 서버) TLS 로 붙고 서버 인증서는
+//   TlsTrust 규칙(CA 파일 · 지문 고정)으로 믿는다. 핸드셰이크가 끝난 뒤 HELLO 를 보낸다.
 //   연결 → HELLO(ticket 우선, 아니면 token) → HELLO_OK 면 ready. 그 전에 부른 openLive/openPlayback 은 대기열에 두었다 보낸다.
 //   수신: STREAM_INFO · FRAME(frame times 확장) · GAP · EOS · ERROR · PING(→ PONG).
 //   생존: PING 을 주기마다 보내고, 한도 동안 아무것도 못 받으면 끊는다. 재접속은 하지 않는다(위에서 정한다).
@@ -44,7 +46,17 @@ class MediaConnection : public QObject {
   uint32_t openPlayback(const QStringList& cameras, int64_t start_us, double speed);
   // value 가 null 이면 value 키를 넣지 않는다(play · pause).
   void control(uint32_t stream_id, const QString& op, const nlohmann::json& value = nullptr);
+  // 재생 CONTROL — 서버 op 이름 그대로(play · pause · seek(value=ts_us) · speed(value=배속) · step(value=+1|−1)).
+  void play(uint32_t stream_id) { control(stream_id, QStringLiteral("play")); }
+  void pause(uint32_t stream_id) { control(stream_id, QStringLiteral("pause")); }
+  void seek(uint32_t stream_id, int64_t ts_us) { control(stream_id, QStringLiteral("seek"), ts_us); }
+  void setSpeed(uint32_t stream_id, double speed) { control(stream_id, QStringLiteral("speed"), speed); }
+  void step(uint32_t stream_id, int dir) { control(stream_id, QStringLiteral("step"), dir < 0 ? -1 : 1); }
   void close(uint32_t stream_id);
+
+  // 서버가 모르는 CONTROL op 에 답한 ERROR 인가(서버에 아직 없는 명령 — 화면은 '서버 준비 중' 으로 보인다).
+  // 서버는 bad_request + "모르는 op …" 로 답한다. not_implemented · unsupported 도 같은 뜻으로 받는다.
+  static bool isUnsupportedOp(const QString& code, const QString& message);
 
   // PING 간격 · 무응답 한도(기본 5초 · 15초). 시험이 줄여 쓴다. 다음 connectTo 부터 적용된다.
   void setKeepAliveMs(int ping_ms, int timeout_ms);
@@ -52,6 +64,10 @@ class MediaConnection : public QObject {
  signals:
   void ready(QString session);
   void streamInfo(nvr::client::StreamInfo info);
+  // 재생 STREAM_INFO 의 추가 필드 — streamInfo 바로 뒤에 같은 메시지로 낸다. 동기 재생은 카메라마다 하위 stream_id 로
+  // 알리므로 parent 로 어느 OPEN_PLAYBACK 것인지 안다(없으면 0). display_from_us 는 seek 뒤 이 시각 전 프레임을
+  // 표시하지 않는다는 뜻(없으면 -1).
+  void playbackInfo(uint32_t stream_id, uint32_t parent_stream_id, qint64 display_from_us);
   void frame(nvr::client::EncodedFrame frame);
   void gap(uint32_t stream_id, qint64 from_us, qint64 next_us /* -1 = null */);
   void eos(uint32_t stream_id);
@@ -68,6 +84,8 @@ class MediaConnection : public QObject {
   void inOwnThread(F&& f);
   void startConnect(const QString& host, quint16 port, const MediaAuth& auth);
   void onConnected();
+  // TLS 연결이 인증서를 받기 전에 끊겼을 때 개발 판이면 평문으로 한 번 다시 붙는다(true = 다시 붙는 중).
+  bool plainFallback(const QString& host, quint16 port);
   void onReadyRead();
   void handle(nvr::media::Message m);
   void handleFrame(nvr::media::Message m);

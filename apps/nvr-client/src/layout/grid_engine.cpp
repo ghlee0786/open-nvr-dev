@@ -110,6 +110,50 @@ std::optional<int> merge(Grid& g, const QRect& area) {
   return dropped;
 }
 
+QRect mergeArea(const Grid& g, const QRect& selection) {
+  QRect area = selection.intersected(QRect(0, 0, g.cols, g.rows));
+  if (area.isEmpty()) return {};
+  for (bool grew = true; grew;) {
+    grew = false;
+    for (const Cell& cell : g.cells) {
+      const QRect cr = areaOf(cell);
+      if (cr.intersects(area) && !area.contains(cr)) {
+        area = area.united(cr);
+        grew = true;
+      }
+    }
+  }
+  return area;
+}
+
+std::vector<std::string> fillEmpty(Grid& g, const std::vector<std::string>& cameras) {
+  size_t next = 0;
+  for (Cell& cell : g.cells) {
+    if (next == cameras.size()) break;
+    if (cell.camera) continue;
+    cell.camera = cameras[next++];
+    cell.stream = "auto";
+  }
+  return std::vector<std::string>(cameras.begin() + static_cast<std::ptrdiff_t>(next), cameras.end());
+}
+
+std::optional<std::vector<std::string>> mergeKeeping(Grid& g, const QRect& selection) {
+  const QRect area = mergeArea(g, selection);
+  if (!canMerge(g, area)) return std::nullopt;
+  // 왼쪽 위 칸만 카메라를 남겨 merge 가 그 카메라를 고르게 하고, 나머지는 합친 뒤 빈 칸으로 옮긴다
+  sortCells(g.cells);
+  const int top_left = cellAt(g, area.y(), area.x());
+  std::vector<std::string> moving;
+  for (size_t i = 0; i < g.cells.size(); ++i) {
+    Cell& cell = g.cells[i];
+    if (static_cast<int>(i) == top_left || !area.contains(areaOf(cell)) || !cell.camera) continue;
+    moving.push_back(*cell.camera);
+    clearCamera(cell);
+  }
+  merge(g, area);
+  return fillEmpty(g, moving);
+}
+
 bool unmerge(Grid& g, int r, int c) {
   const int i = cellAt(g, r, c);
   if (i < 0) return false;

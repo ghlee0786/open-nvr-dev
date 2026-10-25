@@ -4,12 +4,15 @@
 #include <utility>
 
 #include <QMetaObject>
+#include <QSslSocket>
 #include <QTcpSocket>
 #include <QThread>
 #include <QTimer>
 
 #include "common/clock.h"
 #include "common/json_util.h"
+#include "net/tls_trust.h"
+#include "nvrcore/edition.h"
 #include "nvrcore/encoding.h"
 
 namespace nvr::client::media {
@@ -50,6 +53,7 @@ QString socketReason(QAbstractSocket::SocketError e, const QString& detail) {
     case QAbstractSocket::ConnectionRefusedError: return QStringLiteral("연결이 거부되었다");
     case QAbstractSocket::HostNotFoundError: return QStringLiteral("서버를 찾지 못했다");
     case QAbstractSocket::SocketTimeoutError: return QStringLiteral("응답 없음");
+    case QAbstractSocket::SslHandshakeFailedError: return QStringLiteral("서버 인증서를 믿을 수 없다: %1").arg(detail);
     default: return QStringLiteral("소켓 오류: %1").arg(detail);
   }
 }
@@ -124,6 +128,11 @@ void MediaConnection::close(uint32_t stream_id) {
   });
 }
 
+bool MediaConnection::isUnsupportedOp(const QString& code, const QString& message) {
+  if (code == QLatin1String("not_implemented") || code == QLatin1String("unsupported")) return true;
+  return code == QLatin1String("bad_request") && message.startsWith(QStringLiteral("모르는 op"));
+}
+
 void MediaConnection::startConnect(const QString& host, quint16 port, const MediaAuth& auth) {
   if (socket_) teardown({});
   auth_ = auth;
@@ -137,15 +146,54 @@ void MediaConnection::startConnect(const QString& host, quint16 port, const Medi
   ping_timer_->setInterval(ping_ms_);
   idle_timer_->setInterval(timeout_ms_);
 
-  socket_ = new QTcpSocket(this);
-  connect(socket_, &QTcpSocket::connected, this, &MediaConnection::onConnected);
+  // TLS 여부는 주소를 읽은 SessionManager 가 TlsTrust 에 적어 두었다(tls:// · https 서버) — 부르는 쪽은 신경 쓰지 않는다.
+  const bool tls = net::TlsTrust::instance().mediaTls(host, port);
+  if (tls) {
+    auto* s = new QSslSocket(this);
+    net::TlsTrust::instance().attach(s, net::TlsTrust::hostPort(host, port), [this, s](bool trusted) {
+      if (socket_ != s) return;  // 이미 끊고 버린 소켓(teardown 은 this 로 맺은 연결만 끊는다)
+      if (!trusted) return teardown(QStringLiteral("서버 인증서 지문이 기억한 것과 다르다"));
+      onConnected();
+    });
+    socket_ = s;
+  } else {
+    socket_ = new QTcpSocket(this);
+    connect(socket_, &QTcpSocket::connected, this, &MediaConnection::onConnected);
+  }
   connect(socket_, &QTcpSocket::readyRead, this, &MediaConnection::onReadyRead);
-  connect(socket_, &QTcpSocket::errorOccurred, this,
-          [this](QAbstractSocket::SocketError e) { teardown(socketReason(e, socket_->errorString())); });
-  connect(socket_, &QTcpSocket::disconnected, this, [this] { teardown(QStringLiteral("서버가 연결을 끊었다")); });
+  connect(socket_, &QTcpSocket::errorOccurred, this, [this, host, port](QAbstractSocket::SocketError e) {
+    // 연결은 됐는데 서버가 TLS 를 말하지 않고 끊은 경우만 평문 재시도 대상이다(거부 · 시간 초과는 아니다).
+    const bool closed = e == QAbstractSocket::RemoteHostClosedError || e == QAbstractSocket::SslHandshakeFailedError;
+    if (!closed || !plainFallback(host, port)) teardown(socketReason(e, socket_->errorString()));
+  });
+  connect(socket_, &QTcpSocket::disconnected, this, [this, host, port] {
+    if (!plainFallback(host, port)) teardown(QStringLiteral("서버가 연결을 끊었다"));
+  });
   // 연결 · HELLO 응답 대기도 무응답 한도에 든다.
   idle_timer_->start();
-  socket_->connectToHost(host, port);
+  if (tls)
+    static_cast<QSslSocket*>(socket_)->connectToHostEncrypted(host, port);
+  else
+    socket_->connectToHost(host, port);
+}
+
+bool MediaConnection::plainFallback(const QString& host, quint16 port) {
+  // 개발 판 전용: 서버가 Media 주소를 tls:// 로 알리면서 Media 리스너는 아직 평문인 판(서버 보안 2차 — server.cpp 가
+  // MediaDeps 에 TLS 공급자를 넘기지 않는다)이 있다. TLS 를 말하지 않는 서버(인증서를 받기 전에 끊김)면 이 주소를
+  // 평문으로 적고 한 번 다시 붙는다 — 대기열(OPEN 등)은 그대로 둔다. 인증서를 받았는데 믿지 못한 경우나 설치판은
+  // 평문으로 내려가지 않는다(내려가기 공격 · PRD R17.4).
+  auto* s = qobject_cast<QSslSocket*>(socket_);
+  if (!nvr::Edition::current().isDev() || !s || s->isEncrypted() || !s->peerCertificate().isNull()) return false;
+  net::TlsTrust::instance().setMediaTls(host, port, false);
+  ++gen_;
+  socket_->disconnect(this);
+  socket_->abort();
+  socket_->deleteLater();
+  socket_ = nullptr;
+  decoder_ = {};
+  const MediaAuth auth = auth_;
+  QMetaObject::invokeMethod(this, [this, host, port, auth] { startConnect(host, port, auth); }, Qt::QueuedConnection);
+  return true;
 }
 
 void MediaConnection::onConnected() {
@@ -204,7 +252,11 @@ void MediaConnection::handle(proto::Message m) {
       info.profile = jstr(j, "profile");
       if (auto extra = nvr::base64Decode(ss(jstr(j, "extradata"))))
         info.extradata = QByteArray(reinterpret_cast<const char*>(extra->data()), static_cast<qsizetype>(extra->size()));
-      return emit streamInfo(info);
+      const uint64_t gen = gen_;
+      emit streamInfo(info);
+      if (gen != gen_ || (!j.contains("parent_stream_id") && !j.contains("display_from_us"))) return;
+      return emit playbackInfo(info.stream_id, static_cast<uint32_t>(jint(j, "parent_stream_id", 0)),
+                               jint(j, "display_from_us", -1));
     }
     case proto::MsgType::Gap: {
       const json j = m.json();

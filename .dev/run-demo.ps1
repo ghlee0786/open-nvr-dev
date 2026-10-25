@@ -178,8 +178,51 @@ if (-not (Test-Path $config)) {
     bootstrap_admin_password = $adminPassword
     live_linger_s = 30
   } | ConvertTo-Json | Set-Content -Encoding utf8 $config
+} else {
+  # 남아 있는 설정도 이번 포트로 맞춘다 — scripts/e2e.ps1 은 실행마다 빈 포트를 골라 넘긴다.
+  $cfg = Get-Content $config -Raw -Encoding utf8 | ConvertFrom-Json
+  if ($cfg.api_port -ne $ApiPort -or $cfg.media_port -ne $MediaPort) {
+    $cfg.api_port = $ApiPort
+    $cfg.media_port = $MediaPort
+    $cfg | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 $config
+  }
 }
-Say "3/6 nvr-server 를 Dev 설정으로 시작한다(REST $apiBase · Media tcp://127.0.0.1:$MediaPort · 데이터 data/demo)"
+# 서버 보안 2차(REST · Media TLS)가 들어간 판인지 — 그 판의 nvr-server 는 인증서 넣기 옵션(--import-cert)을 갖고,
+# 인증서 없이는 REST 를 열지 않는다(개발 판은 첫 실행 때 data/demo/tls/active.pem 에 자체 서명 인증서를 스스로 만든다).
+# 실행 파일 안의 옵션 이름으로 가린다(평문 판은 지금처럼 http 로 돈다).
+$tls = [bool](Select-String -LiteralPath $serverExe -Pattern "--import-cert" -SimpleMatch -Quiet)
+$activePem = Join-Path $demoDir "tls\active.pem"
+# active.pem 의 첫 인증서(서버 인증서) DER — 없으면 $null
+function Get-ServerCertDer {
+  if (-not (Test-Path $activePem)) { return $null }
+  $m = [regex]::Match((Get-Content $activePem -Raw), "-----BEGIN CERTIFICATE-----(.+?)-----END CERTIFICATE-----", "Singleline")
+  if (-not $m.Success) { return $null }
+  return , [Convert]::FromBase64String($m.Groups[1].Value)
+}
+if ($tls) {
+  $apiBase = "https://127.0.0.1:$ApiPort"
+  # 이 스크립트의 REST 호출(PowerShell 5.1 — -SkipCertificateCheck 가 없다)은 서버 인증서의 지문으로만 믿는다.
+  # 지문은 서버가 인증서를 만든 뒤(아래 기동 대기) 채운다 — 그 전에는 모든 https 응답을 거부한다.
+  if (-not ("DemoTlsPin" -as [type])) {
+    Add-Type @"
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
+public static class DemoTlsPin {
+  public static string Thumbprint;
+  static bool Check(object s, X509Certificate c, X509Chain ch, SslPolicyErrors e) {
+    return c != null && string.Equals(c.GetCertHashString(), Thumbprint, System.StringComparison.OrdinalIgnoreCase);
+  }
+  public static RemoteCertificateValidationCallback Callback { get { return Check; } }
+}
+"@
+  }
+  [DemoTlsPin]::Thumbprint = $null
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  [Net.ServicePointManager]::ServerCertificateValidationCallback = [DemoTlsPin]::Callback
+}
+$run.api_base = $apiBase
+$run.fingerprint = $null
+Say "3/6 nvr-server 를 Dev 설정으로 시작한다(REST $apiBase · Media $(if ($tls) { 'tls' } else { 'tcp' })://127.0.0.1:$MediaPort · 데이터 data/demo)"
 $p = Start-Process $serverExe -ArgumentList @("--config", "`"$config`"") -WindowStyle Hidden -PassThru `
   -RedirectStandardOutput (Join-Path $demoDir "logs\server.out") -RedirectStandardError (Join-Path $demoDir "logs\server.err")
 $run.server_pid = $p.Id
@@ -189,6 +232,17 @@ $up = $false
 do {
   Start-Sleep -Milliseconds 500
   if ($p.HasExited) { break }
+  if ($tls -and -not $run.fingerprint) {
+    $der = Get-ServerCertDer
+    if ($der) {
+      $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 (, $der)
+      [DemoTlsPin]::Thumbprint = $cert.Thumbprint
+      # 클라이언트에는 SHA-256 지문을 고정해 준다(--fingerprint)
+      $sha = [Security.Cryptography.SHA256]::Create()
+      $run.fingerprint = (($sha.ComputeHash($der) | ForEach-Object { $_.ToString("X2") }) -join ":")
+      Save-Run
+    }
+  }
   try { Invoke-WebRequest "$apiBase/api/v1/system/health" -UseBasicParsing -TimeoutSec 2 | Out-Null } catch {
     if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 401) { $up = $true }
   }
@@ -284,8 +338,10 @@ if ($NoClient) {
   # 클라이언트 캐시(레이아웃 · 노드 목록 · 설정)는 설치판과 섞이지 않게 data/demo/client 에 둔다.
   $env:NVR_CLIENT_DATA_DIR = Join-Path $demoDir "client"
   $env:NVR_PASSWORD = $adminPassword
-  Say "6/6 nvr-client 를 띄운다(--server $apiBase --user $adminUser, 지연 오버레이 켬)"
-  $p = Start-Process $clientExe -ArgumentList @("--server", $apiBase, "--user", $adminUser, "--overlay") -PassThru
+  $clientArgs = @("--server", $apiBase, "--user", $adminUser, "--overlay")
+  if ($run.fingerprint) { $clientArgs += @("--fingerprint", $run.fingerprint) }  # TLS 판: 서버 인증서 지문을 고정해 믿는다
+  Say "6/6 nvr-client 를 띄운다($($clientArgs -join ' '), 지연 오버레이 켬)"
+  $p = Start-Process $clientExe -ArgumentList $clientArgs -PassThru
   Remove-Item Env:NVR_PASSWORD
   $run.client_pid = $p.Id
   Save-Run

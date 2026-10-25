@@ -1,0 +1,29 @@
+{
+  "name": "s2-grid-cancel",
+  "description": "그리드 편집(S2) 취소: 탭 이름 · 머무는 시간 · 순환 규칙을 바꾼 뒤 Esc → '바꾼 내용 n건을 버릴까요?' → [계속 편집] → [취소] → [버리고 닫기]. 라이브 탭 이름은 그대로",
+  "steps": [
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "cmd": "wait", "objectName": "livePage", "timeout_ms": 10000 },
+    { "note": "의도로 연다(탭을 비우면 활성 탭)", "cmd": "invoke", "intent": "grid.edit", "args": {} },
+    { "cmd": "wait", "objectName": "S2", "timeout_ms": 5000 },
+    { "cmd": "type", "objectName": "S2-05-name", "text": " 편집" },
+    { "cmd": "key", "objectName": "S2-05-name", "seq": "Return" },
+    { "cmd": "click", "objectName": "S2-06-windows" },
+    { "cmd": "wait", "objectName": "S2-08-dirty", "property": "text", "value": "바꾼 내용 2건 · 적용 전", "timeout_ms": 3000 },
+    { "note": "Esc → 확인 줄", "cmd": "key", "objectName": "S2", "seq": "Escape" },
+    { "cmd": "wait", "objectName": "S2-08-confirm", "timeout_ms": 3000 },
+    { "cmd": "click", "objectName": "S2-08-keep" },
+    { "cmd": "wait", "objectName": "S2-08-confirm", "property": "visible", "value": false, "timeout_ms": 3000 },
+    { "cmd": "click", "objectName": "S2-08-cancel" },
+    { "cmd": "wait", "objectName": "S2-08-confirm", "timeout_ms": 3000 },
+    { "pause": 500, "cmd": "grab", "window": true, "path": "confirm.png" },
+    { "cmd": "click", "objectName": "S2-08-discard" },
+    { "cmd": "wait", "objectName": "S2", "property": "visible", "value": false, "timeout_ms": 5000 },
+    { "cmd": "wait", "objectName": "livePage", "timeout_ms": 3000 }
+  ],
+  "compare": [{ "board": "S2", "image": "confirm.png" }]
+}

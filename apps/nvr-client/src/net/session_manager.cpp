@@ -8,6 +8,7 @@
 
 #include "common/json_util.h"
 #include "common/paths.h"
+#include "net/tls_trust.h"
 
 namespace nvr::client::net {
 
@@ -32,16 +33,24 @@ void appendUnique(std::vector<QUrl>& out, const QUrl& u) {
   if (u.isValid() && !u.isEmpty() && std::find(out.begin(), out.end(), u) == out.end()) out.push_back(u);
 }
 
-// "tcp://host:port" · "host:port" · "host" → (host, port). 0.0.0.0 · :: 같은 '모든 주소' 는 REST 호스트로 바꾼다.
+// "tls://host:port" · "tcp://host:port" · "host:port" · "host" → (host, port). 0.0.0.0 · :: 같은 '모든 주소' 는 REST 호스트로
+// 바꾼다. TLS 여부는 scheme 이 정하고(tls · ssl · tcps = TLS, tcp = 평문), 없으면 REST 를 따른다(https 면 TLS).
+// MediaConnection 이 주소만 받고도 TLS 로 붙도록 TlsTrust 에 적어 둔다.
 std::optional<std::pair<QString, quint16>> parseMediaUrl(const QString& s, const QUrl& rest) {
   QString t = s.trimmed();
   if (t.isEmpty()) return std::nullopt;
-  if (!t.contains(QLatin1String("://"))) t.prepend(QLatin1String("tcp://"));
+  const bool has_scheme = t.contains(QLatin1String("://"));
+  if (!has_scheme) t.prepend(QLatin1String("tcp://"));
   const QUrl u(t);
   QString host = u.host();
   if (!u.isValid() || host.isEmpty()) return std::nullopt;
   if (host == QLatin1String("0.0.0.0") || host == QLatin1String("::")) host = rest.host();
-  return std::make_pair(host, static_cast<quint16>(u.port(7081)));
+  const quint16 port = static_cast<quint16>(u.port(7081));
+  const QString scheme = u.scheme().toLower();
+  const bool tls = has_scheme ? scheme == QLatin1String("tls") || scheme == QLatin1String("ssl") || scheme == QLatin1String("tcps")
+                              : rest.scheme() == QLatin1String("https");
+  TlsTrust::instance().setMediaTls(host, port, tls);
+  return std::make_pair(host, port);
 }
 
 ApiError offlineError() {
@@ -272,6 +281,7 @@ void SessionManager::fetchMediaEndpoint(const QString& camera, const QString& mo
     std::optional<std::pair<QString, quint16>> hp;
     for (const auto& n : info_.cluster.nodes)
       if (qs(n.id) == ep.node_id) hp = parseMediaUrl(qs(n.media), url_);
+    if (!hp) hp = parseMediaUrl(url_.host(), url_);  // REST 호스트:7081 — TLS 여부는 REST 를 따른다
     std::tie(ep.host, ep.port) = hp.value_or(std::make_pair(url_.host(), quint16(7081)));
     done(ep, {});
   });

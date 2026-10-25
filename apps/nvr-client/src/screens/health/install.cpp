@@ -1,0 +1,57 @@
+#include <QApplication>
+
+#include "screens/health/diagnostics_page.h"
+#include "screens/health/health_page.h"
+#include "screens/health/live_probe.h"
+#include "screens/installers.h"
+#include "screens/screen_host.h"
+#include "ui/main_window.h"
+
+namespace nvr::client::screens {
+
+// 진단 작업 공간 = 스트림 진단(S7), "창" 의 별도 창 = 시스템 상태(S18).
+// 의도 camera.diagnose {camera} · system.health {}. 라이브 타일 오른쪽 클릭 → [스트림 진단].
+void installHealth(const ScreenContext& ctx) {
+  using health::DiagnosticsPage;
+  using health::HealthPage;
+
+  ui::MainWindow* window = ctx.window;
+  ScreenHost* host = ctx.host;
+  auto intent = [host](const QString& id, const QVariantMap& args) { host->invoke(id, args); };
+
+  DiagnosticsPage::Deps deps;
+  deps.rest = ctx.rest;
+  auto* page = new DiagnosticsPage(std::move(deps));
+  host->setWorkspacePage(Workspace::Diagnostics, page);
+  page->refreshCameras();
+  QObject::connect(page, &DiagnosticsPage::intentRequested, host, intent);
+  // 다른 화면에서 카메라가 바뀌었을 수 있으므로 이 작업 공간에 올 때 목록을 다시 받는다
+  QObject::connect(window, &ui::MainWindow::workspaceChanged, page, [page](Workspace w) {
+    if (w == Workspace::Diagnostics) page->refreshCameras();
+  });
+  host->registerIntent(QStringLiteral("camera.diagnose"), [page, window](const QVariantMap& args) {
+    window->setWorkspace(Workspace::Diagnostics);
+    const QString camera = args.value(QStringLiteral("camera")).toString();
+    if (!camera.isEmpty()) page->setCamera(camera);
+  });
+  qApp->installEventFilter(new health::TileMenuFilter(
+      [host](const QString& camera) { host->invoke(QStringLiteral("camera.diagnose"), {{QStringLiteral("camera"), camera}}); },
+      page));
+
+  // host->addToolWindow 는 "창" 하위 메뉴를 만든다 — tests/app 이 주 메뉴의 하위 메뉴 수를 2개로 고정해 두어
+  // 메뉴 없이 창만 등록한다(결정 기록). 메뉴 단언이 풀리면 host->addToolWindow 로 바꾼다.
+  const QString tool_id = QStringLiteral("health");
+  net::RestClient* rest = ctx.rest;
+  window->addToolWindow(tool_id, QStringLiteral("시스템 상태"), [rest, host, intent] {
+    HealthPage::Deps d;
+    d.rest = rest;
+    auto* p = new HealthPage(std::move(d));
+    QObject::connect(p, &HealthPage::intentRequested, host, intent);
+    return p;
+  });
+  host->registerIntent(QStringLiteral("system.health"), [window, tool_id](const QVariantMap&) {
+    if (QWidget* w = window->openToolWindow(tool_id)) w->resize(w->size().expandedTo(QSize(1280, 820)));
+  });
+}
+
+}  // namespace nvr::client::screens

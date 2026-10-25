@@ -9,6 +9,7 @@
 
 #include "common/json_util.h"
 #include "net/rest_client.h"
+#include "net/tls_trust.h"
 
 namespace nvr::client::net {
 
@@ -47,6 +48,7 @@ void SseClient::stop() {
 void SseClient::open() {
   if (!running_) return;
   QNetworkRequest req(QUrl(base_.toString() + QStringLiteral("/api/v1/events/stream")));
+  if (base_.scheme() == QLatin1String("https")) req.setSslConfiguration(TlsTrust::instance().configuration());
   req.setRawHeader("Accept", "text/event-stream");
   req.setRawHeader("Cache-Control", "no-cache");
   if (!token_.isEmpty()) req.setRawHeader("Authorization", "Bearer " + token_.toUtf8());
@@ -56,6 +58,7 @@ void SseClient::open() {
   has_data_ = false;
   ev_type_.clear();
   reply_ = nam_->get(req);
+  TlsTrust::instance().attach(reply_);
   // 헤더만 오고 본문이 아직 없어도 연결됨을 알도록 metaDataChanged 도 본다.
   connect(reply_, &QNetworkReply::metaDataChanged, this, &SseClient::checkConnected);
   connect(reply_, &QNetworkReply::readyRead, this, &SseClient::onReadyRead);

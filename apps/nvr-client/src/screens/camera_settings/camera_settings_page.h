@@ -1,0 +1,198 @@
+#pragma once
+// 카메라 설정 — 설정 작업 공간의 페이지 "camera"(objectName S10).
+//   머리줄: 설정 › 카메라 › <이름> · 저장 상태(✓ 저장됨 · ● 저장 안 됨 n · ✕ 저장 실패 · 읽기 전용 · 저장 잠김) · [되돌리기] [저장]
+//   저장 실패 띠: 원인 · 변경 n개 유지 + [다시 시도] [버리기]
+//   왼쪽 카메라 목록(바꾼 것이 있으면 저장하거나 되돌릴 때까지 잠김) · 오른쪽 상세:
+//   일반(이름 · 주소 · 포트) · 채널(녹화 · 라이브 프로파일, 사다리, 전송) · 세그먼트 길이(+ 그룹에 적용) · 녹화 모드 · 주간 스케줄
+//   · 버퍼 · 보존 · 녹음 잠금 · 암호 · 이중 녹화 · 이벤트 저장 · 예상 사용량 · 보안 · 계정 · 장치 교체.
+// 저장은 PUT /cameras/{id} 한 번(바뀐 필드 + 녹화 설정 전체)이라 일부만 반영되지 않는다. 녹화 끄기는 위험 확인을 거친다.
+// 서버에 없는 항목(녹음 해제 요청 · Basic 허용 · 이벤트 저장 대상 목록 · 장치 교체)은 "서버 준비 중" 으로 보인다.
+#include <QPointer>
+#include <QString>
+#include <QVariantMap>
+#include <QWidget>
+#include <nlohmann/json.hpp>
+
+#include "screens/camera_settings/camera_settings_logic.h"
+
+class QButtonGroup;
+class QCheckBox;
+class QComboBox;
+class QDialog;
+class QFrame;
+class QLabel;
+class QLineEdit;
+class QListWidget;
+class QPushButton;
+class QSpinBox;
+class QToolButton;
+
+namespace nvr::client::net {
+class RestClient;
+class SessionManager;
+struct ApiResult;
+}  // namespace nvr::client::net
+
+namespace nvr::client::ui::kit {
+class DangerConfirm;
+class ScreenState;
+}  // namespace nvr::client::ui::kit
+
+namespace nvr::client::screens::camera_settings {
+
+class ScheduleGrid;
+
+class CameraSettingsPage : public QWidget {
+  Q_OBJECT
+ public:
+  struct Deps {
+    net::RestClient* rest = nullptr;
+    net::SessionManager* session = nullptr;  // 권한(camera.manage) · 서버 전환 중 저장 잠금. 없으면 둘 다 보지 않는다.
+  };
+
+  explicit CameraSettingsPage(Deps deps, QWidget* parent = nullptr);
+
+  // 카메라 목록을 다시 받는다(고른 카메라는 그대로)
+  void refreshCameras();
+  // 바꾼 것이 있으면 무시한다(저장하거나 되돌린 뒤 고른다)
+  void setCamera(const QString& id);
+  QString camera() const { return camera_; }
+
+  const nlohmann::json& base() const { return base_; }
+  const nlohmann::json& draft() const { return draft_; }
+  int dirtyCount() const;
+  bool readOnly() const;
+  bool saveFailed() const { return failed_; }
+  bool groupPending() const { return group_pending_; }
+
+  void save();
+  void revert();
+  // 녹화 모드 [끄기] — 위험 확인(사유 · 카메라 이름). 확인하면 초안만 끈다(저장할 때 반영).
+  ui::kit::DangerConfirm* askRecordingOff();
+  // [그룹에 적용…] — 같은 그룹 카메라 목록(현재 값 → 새 값) 확인
+  QDialog* askGroupApply();
+  // [장치 교체]
+  QDialog* askReplace();
+
+ signals:
+  void intentRequested(const QString& id, const QVariantMap& args);
+  void notice(const QString& text);
+  // [PTZ · 마스킹] — 이 카메라로 프라이버시 페이지를 연다
+  void privacyRequested(const QString& camera);
+
+ protected:
+  void showEvent(QShowEvent* event) override;
+
+ private:
+  QWidget* buildToolbar();
+  QWidget* buildFailBand();
+  QWidget* buildList();
+  QWidget* buildDetail();
+  QWidget* buildHead(QWidget* parent);
+  QWidget* buildGeneral(QWidget* parent);
+  QWidget* buildChannels(QWidget* parent);
+  QWidget* buildSegment(QWidget* parent);
+  QWidget* buildMode(QWidget* parent);
+  QWidget* buildBuffer(QWidget* parent);
+  QWidget* buildCipher(QWidget* parent);
+  QWidget* buildEvents(QWidget* parent);
+  QWidget* buildSecurity(QWidget* parent);
+
+  void loadCamera(const QString& id);
+  void loadGroups();
+  void loadStats();
+  // 초안 → 입력 칸(신호를 막고)
+  void fillFields();
+  // 초안 값을 바꾸고 표시를 새로 한다
+  void setDraft(const QString& key, const nlohmann::json& value);
+  void setRecording(const char* key, const nlohmann::json& value);
+  void refreshState();
+  void refreshSegment();
+  void refreshMode();
+  void refreshUsage();
+  void finishSave(const net::ApiResult& r);
+  void saveGroup(int index, int generation);
+  void fail(const QString& reason);
+  nlohmann::json cameraById(const QString& id) const;
+
+  Deps deps_;
+  nlohmann::json cameras_ = nlohmann::json::array();
+  QString camera_;
+  nlohmann::json base_ = nlohmann::json::object(), draft_ = nlohmann::json::object();
+  bool loaded_ = false;
+  bool filling_ = false;  // fillFields 중 — 칸의 변경 신호를 초안 변경으로 보지 않는다
+  bool saving_ = false;
+  bool failed_ = false;
+  bool forbidden_ = false;  // 저장이 403 — 이 카메라는 읽기 전용
+  QString fail_reason_;
+  QString off_reason_;  // 녹화 끄기 사유 — 저장 본문에 싣는다
+  int generation_ = 0;  // 카메라를 바꾸면 올린다 — 앞 카메라의 늦은 응답을 버린다
+  double record_kbps_ = 0;
+  QString record_state_;
+  // 같은 그룹(첫 그룹) · 적용 예정
+  QString group_name_;
+  QStringList group_members_;
+  bool group_pending_ = false;
+  int group_failed_ = 0;
+
+  // 머리줄 · 띠
+  QLabel* path_name_ = nullptr;
+  QLabel* status_ = nullptr;
+  QPushButton* revert_ = nullptr;
+  QPushButton* save_ = nullptr;
+  QFrame* fail_band_ = nullptr;
+  QLabel* fail_text_ = nullptr;
+  // 목록
+  QLineEdit* search_ = nullptr;
+  QListWidget* list_ = nullptr;
+  ui::kit::ScreenState* state_ = nullptr;
+  QWidget* body_ = nullptr;
+  // 상세
+  QLabel* head_name_ = nullptr;
+  QLabel* head_meta_ = nullptr;
+  QLabel* head_rec_ = nullptr;
+  QLineEdit* name_ = nullptr;
+  QLineEdit* host_ = nullptr;
+  QSpinBox* port_ = nullptr;
+  QLabel* general_changed_ = nullptr;
+  QComboBox* record_profile_ = nullptr;
+  QComboBox* live_profile_ = nullptr;
+  QLabel* ladder_small_ = nullptr;
+  QLabel* ladder_big_ = nullptr;
+  QButtonGroup* transport_ = nullptr;
+  QLabel* channels_changed_ = nullptr;
+  QLabel* segment_value_ = nullptr;
+  QLabel* segment_actual_ = nullptr;
+  QLabel* segment_per_day_ = nullptr;
+  QLabel* segment_index_ = nullptr;
+  QButtonGroup* segment_presets_ = nullptr;
+  QLabel* segment_changed_ = nullptr;
+  QLabel* group_label_ = nullptr;
+  QPushButton* group_apply_ = nullptr;
+  QWidget* group_pending_box_ = nullptr;
+  QLabel* group_pending_label_ = nullptr;
+  QButtonGroup* modes_ = nullptr;
+  QButtonGroup* brushes_ = nullptr;
+  ScheduleGrid* grid_ = nullptr;
+  QLabel* mode_changed_ = nullptr;
+  QLabel* schedule_note_ = nullptr;
+  QLabel* tz_ = nullptr;
+  QComboBox* pre_ = nullptr;
+  QComboBox* post_ = nullptr;
+  QSpinBox* retention_ = nullptr;
+  QLabel* buffer_changed_ = nullptr;
+  QLabel* audio_lock_ = nullptr;
+  QComboBox* cipher_ = nullptr;
+  QCheckBox* dual_ = nullptr;
+  QLabel* dual_label_ = nullptr;
+  QLabel* cipher_changed_ = nullptr;
+  QLabel* event_target_ = nullptr;
+  QLabel* usage_node_ = nullptr;
+  QLabel* usage_total_ = nullptr;
+  QLineEdit* user_ = nullptr;
+  QLineEdit* password_ = nullptr;
+  QLabel* security_changed_ = nullptr;
+  QList<QWidget*> editors_;  // 읽기 전용 · 저장 중에 끄는 칸
+};
+
+}  // namespace nvr::client::screens::camera_settings

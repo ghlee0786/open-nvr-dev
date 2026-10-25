@@ -1,0 +1,74 @@
+#include <limits>
+#include <utility>
+
+#include <QAction>
+
+#include "actions/action_registry.h"
+#include "net/session_manager.h"
+#include "screens/installers.h"
+#include "screens/playback/playback_page.h"
+#include "screens/screen_host.h"
+#include "ui/main_window.h"
+
+namespace nvr::client::screens {
+
+void installPlayback(const ScreenContext& ctx) {
+  using playback::PlaybackEngine;
+  using playback::PlaybackPage;
+
+  PlaybackPage::Deps deps;
+  deps.rest = ctx.rest;
+  net::SessionManager* session = ctx.session;
+  deps.endpoint = [session](const QString& camera, PlaybackEngine::EndpointDone done) {
+    session->fetchMediaEndpoint(camera, QStringLiteral("playback"), 0, std::numeric_limits<int64_t>::max(),
+                                std::move(done));
+  };
+  auto* page = new PlaybackPage(std::move(deps));
+  ctx.host->setWorkspacePage(Workspace::Playback, page);
+  page->refreshCameras();
+
+  ui::MainWindow* window = ctx.window;
+  ScreenHost* host = ctx.host;
+  QObject::connect(page, &PlaybackPage::notice, window, [window](const QString& text) { window->showNotice(text); });
+  QObject::connect(page, &PlaybackPage::intentRequested, host,
+                   [host](const QString& id, const QVariantMap& args) { host->invoke(id, args); });
+  // 다른 화면에서 카메라가 바뀌었을 수 있으므로 재생 작업 공간에 올 때 목록을 다시 받는다
+  QObject::connect(window, &ui::MainWindow::workspaceChanged, page, [page](Workspace w) {
+    if (w == Workspace::Playback) page->refreshCameras();
+  });
+
+  host->registerIntent(QStringLiteral("playback.open"), [page, window](const QVariantMap& args) {
+    window->setWorkspace(Workspace::Playback);
+    page->openAt(args.value(QStringLiteral("cameras")).toStringList(), args.value(QStringLiteral("at_us")).toLongLong());
+  });
+  host->registerIntent(QStringLiteral("bookmark.add"), [page](const QVariantMap& args) {
+    page->addBookmark(args.value(QStringLiteral("camera")).toString(), args.value(QStringLiteral("at_us")).toLongLong(),
+                      args.value(QStringLiteral("end_us")).toLongLong());
+  });
+
+  auto on = [&](const char* id, auto fn) {
+    if (QAction* a = ctx.actions->action(QString::fromLatin1(id))) QObject::connect(a, &QAction::triggered, page, fn);
+  };
+  on("playback.toggle", [page] { page->togglePlay(); });
+  on("playback.forward", [page] { page->playForward(); });
+  on("playback.reverse", [page] { page->playReverse(); });
+  on("playback.stop", [page] { page->stop(); });
+  on("playback.frame.prev", [page] { page->stepFrame(-1); });
+  on("playback.frame.next", [page] { page->stepFrame(1); });
+  on("playback.speed.down", [page] { page->speedDown(); });
+  on("playback.speed.up", [page] { page->speedUp(); });
+  on("playback.event.prev", [page] { page->gotoEvent(false); });
+  on("playback.event.next", [page] { page->gotoEvent(true); });
+  on("playback.day.start", [page] { page->gotoDayEdge(false); });
+  on("playback.day.end", [page] { page->gotoDayEdge(true); });
+  on("playback.goto_time", [page] { page->showGoto(); });
+  on("timeline.zoom_in", [page] { page->zoomTimeline(true); });
+  on("timeline.zoom_out", [page] { page->zoomTimeline(false); });
+  on("playback.date", [page] { page->showCalendar(); });
+  on("playback.snapshot_panel", [page] { page->toggleEventPanel(); });
+  on("playback.bookmark", [page] { page->bookmarkHere(); });
+  on("playback.export", [page] { page->exportSelection(); });
+  // "재생" 메뉴(addMenuAction)는 아직 넣지 않는다 — tests/app 이 하위 메뉴 수를 2개로 고정해 두었다(결정 기록 9).
+}
+
+}  // namespace nvr::client::screens

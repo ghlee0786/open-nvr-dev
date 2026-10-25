@@ -1,0 +1,86 @@
+#include "screens/screen_host.h"
+
+#include <utility>
+
+#include <QAction>
+#include <QDockWidget>
+
+#include "actions/action_registry.h"
+#include "ui/main_window.h"
+
+namespace nvr::client::screens {
+
+ScreenHost::ScreenHost(ui::MainWindow* window, actions::ActionRegistry* actions, QObject* parent)
+    : QObject(parent), window_(window), actions_(actions) {
+  registerIntent(QStringLiteral("settings.open"), [this](const QVariantMap& args) {
+    const QString page = args.value(QStringLiteral("page")).toString();
+    if (!window_->openSettingsPage(page) && !page.isEmpty()) window_->showNotice(QStringLiteral("준비 중"));
+  });
+}
+
+void ScreenHost::setWorkspacePage(Workspace w, QWidget* page) { window_->setWorkspaceWidget(w, page); }
+
+QDockWidget* ScreenHost::addLeftDock(const QString& id, const QString& title, QWidget* widget) {
+  return window_->addDock(Qt::LeftDockWidgetArea, id, title, widget);
+}
+
+QDockWidget* ScreenHost::addRightDock(const QString& id, const QString& title, QWidget* widget) {
+  return window_->addDock(Qt::RightDockWidgetArea, id, title, widget);
+}
+
+void ScreenHost::addBottomPanel(Workspace w, QWidget* panel) { window_->setBottomPanel(w, panel); }
+
+void ScreenHost::addSettingsPage(const QString& page_id, const QString& title, const QString& group,
+                                 Factory factory) {
+  window_->addSettingsPage(page_id, title, group, std::move(factory));
+}
+
+QString ScreenHost::toolWindowActionId(const QString& id) { return QStringLiteral("window.tool.") + id; }
+
+void ScreenHost::addToolWindow(const QString& id, const QString& title, Factory factory) {
+  window_->addToolWindow(id, title, std::move(factory));
+  const QString action_id = toolWindowActionId(id);
+  const bool fresh = !actions_->action(action_id);
+  QAction* a = actions_->add({action_id, title, {}, actions::Scope::Global});
+  if (fresh) {
+    window_->addAction(a);  // 사용자가 키를 붙이면 눌리게
+    connect(a, &QAction::triggered, this, [this, id] { window_->openToolWindow(id); });
+  }
+  addMenuAction(QStringLiteral("창"), action_id);
+}
+
+QStringList ScreenHost::menuNames() {
+  return {QStringLiteral("파일"), QStringLiteral("보기"), QStringLiteral("카메라"), QStringLiteral("재생"),
+          QStringLiteral("이벤트"), QStringLiteral("도구"), QStringLiteral("관리"), QStringLiteral("창"),
+          QStringLiteral("도움말")};
+}
+
+void ScreenHost::addMenuAction(const QString& menu, const QString& action_id) {
+  Q_ASSERT_X(menuNames().contains(menu), "ScreenHost::addMenuAction", "모르는 메뉴");
+  QStringList& items = menus_[menu];
+  if (items.contains(action_id)) return;
+  items << action_id;
+  emit menuChanged();
+}
+
+QStringList ScreenHost::menuActions(const QString& menu) const {
+  auto it = menus_.find(menu);
+  return it != menus_.end() ? it->second : QStringList();
+}
+
+void ScreenHost::registerIntent(const QString& id, Intent handler) { intents_[id] = std::move(handler); }
+
+bool ScreenHost::hasIntent(const QString& id) const { return intents_.count(id) > 0; }
+
+void ScreenHost::invoke(const QString& id, const QVariantMap& args) {
+  auto it = intents_.find(id);
+  if (it == intents_.end()) {
+    window_->showNotice(QStringLiteral("준비 중"));
+    return;
+  }
+  it->second(args);
+}
+
+QWidget* ScreenHost::overlayParent() const { return window_; }
+
+}  // namespace nvr::client::screens

@@ -45,12 +45,23 @@
         "NVR_BUILD_TESTS": "ON",
         "NVR_FUZZ": "ON"
       }
+    },
+    {
+      "name": "e2e",
+      "inherits": "base",
+      "displayName": "헤디드 E2E(앱 내장 시험 드라이버 — scripts/e2e.ps1)",
+      "cacheVariables": {
+        "NVR_PRESET": "e2e",
+        "NVR_BUILD_TESTS": "OFF",
+        "NVR_E2E_DRIVER": "ON"
+      }
     }
   ],
   "buildPresets": [
     { "name": "dev", "configurePreset": "dev", "configuration": "Debug" },
     { "name": "release", "configurePreset": "release", "configuration": "Release" },
-    { "name": "fuzz", "configurePreset": "fuzz", "configuration": "RelWithDebInfo" }
+    { "name": "fuzz", "configurePreset": "fuzz", "configuration": "RelWithDebInfo" },
+    { "name": "e2e", "configurePreset": "e2e", "configuration": "Release", "targets": ["nvr-server", "nvr-client"] }
   ],
   "testPresets": [
     { "name": "dev", "configurePreset": "dev", "configuration": "Debug", "output": { "outputOnFailure": true } },

@@ -33,4 +33,7 @@ class LoginDialog : public QDialog {
 // "a, b,,c" → ["a","b","c"]
 QStringList splitServers(const QString& text);
 
+// 처음 보는 서버 인증서 지문을 확인받는다(TOFU) — objectName "loginTrustFingerprint" 인 모달 질문. 믿으면 true.
+bool confirmServerFingerprint(QWidget* parent, const QString& host_port, const QString& fingerprint);
+
 }  // namespace nvr::client::app

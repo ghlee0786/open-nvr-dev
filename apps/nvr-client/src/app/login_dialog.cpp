@@ -4,6 +4,7 @@
 #include <QFormLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QVBoxLayout>
 
@@ -63,6 +64,23 @@ void LoginDialog::setError(const QString& message) {
 }
 
 QStringList LoginDialog::servers() const { return splitServers(servers_->text()); }
+
+bool confirmServerFingerprint(QWidget* parent, const QString& host_port, const QString& fingerprint) {
+  QMessageBox box(QMessageBox::Warning, QStringLiteral("서버 인증서 확인"),
+                  QStringLiteral("%1 의 인증서를 처음 봅니다(설정한 CA 로 검증되지 않음).\n\n"
+                                 "SHA-256 지문:\n%2\n\n"
+                                 "서버 관리자에게 받은 지문과 같을 때만 신뢰하세요. 신뢰하면 이 지문을 기억하고, "
+                                 "다음부터 지문이 바뀌면 연결하지 않습니다.")
+                      .arg(host_port, fingerprint),
+                  QMessageBox::NoButton, parent);
+  box.setObjectName(QStringLiteral("loginTrustFingerprint"));
+  box.setTextInteractionFlags(Qt::TextSelectableByMouse);
+  QPushButton* trust = box.addButton(QStringLiteral("신뢰하고 계속"), QMessageBox::AcceptRole);
+  trust->setObjectName(QStringLiteral("loginTrustAccept"));
+  box.addButton(QStringLiteral("취소"), QMessageBox::RejectRole);
+  box.exec();
+  return box.clickedButton() == trust;
+}
 
 QString LoginDialog::user() const { return user_->text().trimmed(); }
 

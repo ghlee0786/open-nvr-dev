@@ -1,0 +1,177 @@
+#include "screens/playback/playback_tile.h"
+
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QMouseEvent>
+#include <QPainter>
+
+#include "layout/mime.h"
+#include "screens/playback/playback_logic.h"
+#include "ui/kit/format_time.h"
+#include "ui/metrics.h"
+#include "ui/theme.h"
+#include "video/video_widget.h"
+
+namespace nvr::client::screens::playback {
+
+namespace m = ui::metrics;
+using State = TileStatus::State;
+
+namespace {
+
+constexpr int kHeadHeight = 26;
+
+// 영상 위 색(테마와 무관) → QSS 값
+QString vcss(QStringView token) {
+  const QColor c = ui::videoColor(token);
+  return QStringLiteral("rgba(%1,%2,%3,%4)").arg(c.red()).arg(c.green()).arg(c.blue()).arg(c.alpha());
+}
+
+QString centerFor(const TileStatus& s) {
+  if (s.camera.isEmpty()) return QStringLiteral("카메라를 끌어다 놓으면 재생합니다");
+  switch (s.state) {
+    case State::Empty:
+    case State::Playing:
+    case State::Paused: return {};
+    case State::Loading: return QStringLiteral("불러오는 중 · 첫 I-frame 대기");
+    case State::Gap:
+      if (s.next_us < 0) return QStringLiteral("이 시각 이후 녹화 없음");
+      return QStringLiteral("이 시각 녹화 없음 · 다음 녹화 %1 · 자동으로 이어 재생")
+          .arg(ui::kit::formatTime(s.next_us, ui::kit::TimeFormat::Time));
+    case State::Ended: return QStringLiteral("녹화 끝");
+    case State::Error:
+      return s.message.isEmpty() ? QStringLiteral("재생 오류 · 재생을 누르면 다시 엽니다")
+                                 : QStringLiteral("%1 · 재생을 누르면 다시 엽니다").arg(s.message);
+    case State::NoPermission: return QStringLiteral("이 카메라의 재생 권한이 없습니다");
+    case State::ServerPending: return QStringLiteral("서버 준비 중 — 재생 미디어를 열 수 없습니다");
+  }
+  return {};
+}
+
+}  // namespace
+
+PlaybackTile::PlaybackTile(int index, QWidget* parent)
+    : QWidget(parent), index_(index), video_(new video::VideoWidget(this)), head_(new QWidget(this)),
+      name_(new QLabel(head_)), speed_(new QLabel(head_)), center_(new QLabel(this)), osd_(new QLabel(this)),
+      codec_(new QLabel(this)) {
+  setObjectName(QStringLiteral("S4-07-%1").arg(index + 1));
+  setAcceptDrops(true);
+  setMinimumSize(80, 60);
+  video_->setHoldLastFrame(true);
+  video_->setOverlayTopInset(kHeadHeight);
+  // 영상 위 글 · 띠가 마우스를 가로채지 않게 한다(누르기 · 끌어 놓기는 타일이 받는다)
+  for (QWidget* w : std::initializer_list<QWidget*>{video_, head_, center_, osd_, codec_})
+    w->setAttribute(Qt::WA_TransparentForMouseEvents);
+
+  auto* row = new QHBoxLayout(head_);
+  row->setContentsMargins(m::kSpaceMd, 0, m::kSpaceMd, 0);
+  row->setSpacing(m::kSpaceMd);
+  row->addWidget(name_, 1);
+  row->addWidget(speed_);
+  name_->setFont(ui::uiFont(m::kTextSm, QFont::DemiBold));
+  speed_->setFont(ui::uiFont(m::kTextXs, QFont::DemiBold));
+  center_->setAlignment(Qt::AlignCenter);
+  center_->setWordWrap(true);
+  center_->setFont(ui::uiFont(m::kTextSm));
+  QFont mono = ui::uiFont(m::kTextXs);
+  mono.setFamilies({QStringLiteral("IBM Plex Mono"), QStringLiteral("Consolas"), QStringLiteral("monospace")});
+  ui::setTabularNumbers(mono);
+  osd_->setFont(mono);
+  codec_->setFont(mono);
+  restyle();
+  setStatus({}, {});
+}
+
+void PlaybackTile::restyle() {
+  head_->setStyleSheet(QStringLiteral("background:%1;").arg(vcss(u"vov")));
+  name_->setStyleSheet(QStringLiteral("color:%1;background:transparent;").arg(vcss(u"vtx")));
+  speed_->setStyleSheet(QStringLiteral("color:%1;background:transparent;").arg(vcss(u"vact")));
+  center_->setStyleSheet(QStringLiteral("color:%1;background:%2;padding:0 10px;").arg(vcss(u"vtx2"), vcss(u"vov")));
+  osd_->setStyleSheet(QStringLiteral("color:%1;background:transparent;").arg(vcss(u"vtx")));
+  codec_->setStyleSheet(QStringLiteral("color:%1;background:%2;padding:1px 5px;border-radius:%3px;")
+                            .arg(vcss(u"vtx2"), vcss(u"vov"))
+                            .arg(m::kRadiusXs));
+}
+
+void PlaybackTile::setStatus(const TileStatus& s, const QString& name) {
+  const bool has = !s.camera.isEmpty();
+  setProperty("playState", has ? tileStateId(s.state) : QStringLiteral("empty"));
+  setProperty("camera", s.camera);
+  head_->setVisible(has);
+  name_->setText(name.isEmpty() ? s.camera : name);
+  const bool paused = s.state == State::Paused;
+  speed_->setText(QStringLiteral("%1 %2").arg(paused ? QStringLiteral("❚❚") : QStringLiteral("▶"), speedLabel(s.speed)));
+  const QString center = centerFor(s);
+  center_->setText(center);
+  center_->setVisible(!center.isEmpty());
+  osd_->setVisible(has);
+  osd_->setText(s.position_us > 0 ? ui::kit::formatTime(s.position_us, ui::kit::TimeFormat::TimeMillis)
+                                  : QStringLiteral("--:--:--"));
+  codec_->setVisible(has);
+  codec_->setText(s.codec.isEmpty() ? QStringLiteral("—") : s.codec);
+  place();
+}
+
+void PlaybackTile::setPipeline(video::LivePipeline* pipeline) { video_->setPipeline(pipeline); }
+
+void PlaybackTile::setSelected(bool selected) {
+  if (selected_ == selected) return;
+  selected_ = selected;
+  setProperty("selected", selected);
+  place();
+  update();
+}
+
+QString PlaybackTile::centerText() const { return center_->isHidden() ? QString() : center_->text(); }
+
+QString PlaybackTile::timeText() const { return osd_->text(); }
+
+void PlaybackTile::place() {
+  const int b = selected_ ? 2 : 1;
+  const QRect in = rect().adjusted(b, b, -b, -b);
+  video_->setGeometry(in);
+  head_->setGeometry(in.left(), in.top(), in.width(), kHeadHeight);
+  center_->setGeometry(in.adjusted(0, head_->isVisible() ? kHeadHeight : 0, 0, 0));
+  osd_->adjustSize();
+  codec_->adjustSize();
+  osd_->move(in.left() + m::kSpaceMd, in.bottom() - m::kSpaceSm - osd_->height());
+  codec_->move(in.right() - m::kSpaceMd - codec_->width(), in.bottom() - m::kSpaceSm - codec_->height());
+  // 가운데 글이 영상을 덮을 때도 시각 · 코덱은 보이게 위로 올린다
+  osd_->raise();
+  codec_->raise();
+}
+
+void PlaybackTile::resizeEvent(QResizeEvent* event) {
+  QWidget::resizeEvent(event);
+  place();
+}
+
+void PlaybackTile::paintEvent(QPaintEvent*) {
+  QPainter p(this);
+  // 고르지 않은 타일은 테두리 없이 영상 바탕색 — 칸 사이 2px 틈(그리드 바탕)이 경계가 된다
+  p.fillRect(rect(), selected_ ? ui::videoColor(u"vac") : ui::videoColor(u"vbg"));
+}
+
+void PlaybackTile::mousePressEvent(QMouseEvent* event) {
+  if (event->button() == Qt::LeftButton) emit activated(index_);
+  QWidget::mousePressEvent(event);
+}
+
+void PlaybackTile::mouseDoubleClickEvent(QMouseEvent* event) {
+  if (event->button() == Qt::LeftButton) emit maximizeRequested(index_);
+}
+
+void PlaybackTile::dragEnterEvent(QDragEnterEvent* event) {
+  if (layout::parseCameraMime(event->mimeData())) event->acceptProposedAction();
+}
+
+void PlaybackTile::dropEvent(QDropEvent* event) {
+  const auto cams = layout::parseCameraMime(event->mimeData());
+  if (!cams || cams->isEmpty()) return;
+  event->acceptProposedAction();
+  emit cameraDropped(index_, *cams);
+}
+
+}  // namespace nvr::client::screens::playback

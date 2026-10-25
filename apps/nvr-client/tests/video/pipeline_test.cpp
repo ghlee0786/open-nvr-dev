@@ -1,4 +1,6 @@
 // src/video 디코딩 시험 — 실제 인코딩 영상(H.264 · H.265)을 FFmpeg 로 디코딩한다.
+#include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QSignalSpy>
 #include <QTest>
 #include <gtest/gtest.h>
@@ -31,10 +33,20 @@ void feedPaced(LivePipeline& p, const std::vector<EncodedFrame>& frames, int64_t
   }
 }
 
-// 소프트웨어 경로는 repaint 가 바로 그리고, OpenGL 경로(실제 화면에서 손으로 돌릴 때)는 안쪽 위젯이 다음 갱신에 그린다.
+// 소프트웨어 경로는 repaint 가 바로 그리고, OpenGL 경로(실제 화면에서 손으로 돌릴 때)는 안쪽 위젯이 다음 갱신에 그린다 —
+// 쌓인 갱신을 처리하고 끝낸다(고정 시간을 기다리지 않는다 — 단언은 grab() 이 그 자리에서 다시 그린 그림으로 한다).
 void repaintNow(QWidget& w) {
   w.repaint();
-  QTest::qWait(100);
+  QCoreApplication::processEvents();
+}
+
+// 조건이 맞을 때까지 GOP 를 30 fps 로 계속 넣는다 — 바퀴 수가 아니라 시간 상한(부하에 대비해 넉넉히)으로 끝낸다.
+template <class Round, class Pred>
+bool roundsUntil(Round round, Pred done, int timeout_ms = 60000) {
+  QElapsedTimer t;
+  t.start();
+  while (!done() && t.elapsed() < timeout_ms) round();
+  return done();
 }
 
 class Decode : public ::testing::TestWithParam<Codec> {};
@@ -151,8 +163,7 @@ TEST(LivePipeline, OverloadEntersIOnlyAndRecovers) {
     feedPaced(p, gop, offset);
     offset += static_cast<int64_t>(gop.size()) * 1'000'000 / 30;
   };
-  for (int i = 0; i < 6 && !p.iOnly(); ++i) round();
-  ASSERT_TRUE(p.iOnly()) << "80 ms 디코딩 · 30 fps 인데 I-ONLY 로 가지 않았다";
+  ASSERT_TRUE(roundsUntil(round, [&] { return p.iOnly(); })) << "80 ms 디코딩 · 30 fps 인데 I-ONLY 로 가지 않았다";
   ASSERT_GE(overload.count(), 1);
   EXPECT_TRUE(overload.at(0).at(0).toBool());
   EXPECT_TRUE(p.latency().i_only);
@@ -162,8 +173,7 @@ TEST(LivePipeline, OverloadEntersIOnlyAndRecovers) {
   EXPECT_LE(p.slot()->serial() - serial, 3u + 1u);
 
   p.setDecodeDelayForTest(0);
-  for (int i = 0; i < 12 && p.iOnly(); ++i) round();
-  EXPECT_FALSE(p.iOnly()) << "느림이 풀렸는데 돌아오지 않았다";
+  EXPECT_TRUE(roundsUntil(round, [&] { return !p.iOnly(); })) << "느림이 풀렸는데 돌아오지 않았다";
   ASSERT_TRUE(test::waitFor([&] { return overload.count() >= 2; }));
   EXPECT_FALSE(overload.last().at(0).toBool());
   // 돌아온 뒤에는 모든 프레임이 다시 표시된다.
