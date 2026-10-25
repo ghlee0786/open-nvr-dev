@@ -78,7 +78,7 @@ class Prober {
   std::vector<std::string> scopes_;
   std::vector<ProfileInfo> profiles_;
   bool media2_ = false;
-  std::string record_token_, video_source_;
+  std::string record_token_, video_source_, video_source_config_;
 };
 
 void Prober::stepTime() {
@@ -218,7 +218,10 @@ void Prober::stepMedia() {
   auto [rec, live] = selectProfiles(plain);
   record_token_ = rec;
   for (const auto& pi : profiles_)
-    if (pi.profile.token == rec) video_source_ = pi.video_source_token;
+    if (pi.profile.token == rec) {
+      video_source_ = pi.video_source_token;
+      video_source_config_ = pi.video_source_config_token;
+    }
   out_["media_profiles"] = list;
   out_["record_profile"] = rec;
   out_["live_profile"] = live;
@@ -239,6 +242,16 @@ void Prober::stepEncoderOptions() {
                           "<trt:GetVideoEncoderConfigurationOptions><trt:ProfileToken>" + tok +
                               "</trt:ProfileToken></trt:GetVideoEncoderConfigurationOptions>");
   caps_["encoder_options"] = r.ok ? parseVideoEncoderOptions(r.body) : json::array();
+  // 인코더 인스턴스 수는 참고용이다 — 세션 한도(R20.2)에는 쓰지 않고, 못 얻어도 5단계 결과를 바꾸지 않는다.
+  if (!video_source_config_.empty()) {
+    const std::string cfg = esc(video_source_config_);
+    auto n = media2_ ? call(url("media2"), "<tr2:GetVideoEncoderInstances><tr2:ConfigurationToken>" + cfg +
+                                               "</tr2:ConfigurationToken></tr2:GetVideoEncoderInstances>")
+                     : call(url("media").empty() ? t_.device_url : url("media"),
+                            "<trt:GetGuaranteedNumberOfVideoEncoderInstances><trt:ConfigurationToken>" + cfg +
+                                "</trt:ConfigurationToken></trt:GetGuaranteedNumberOfVideoEncoderInstances>");
+    if (auto total = n.ok ? parseVideoEncoderInstances(n.body) : std::nullopt) caps_["encoder_instances"] = *total;
+  }
   if (r.ok)
     mark(5, "ok");
   else

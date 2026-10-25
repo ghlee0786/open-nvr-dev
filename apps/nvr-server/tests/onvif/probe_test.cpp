@@ -229,6 +229,7 @@ TEST_F(OnvifProbeTest, ProbeCameraStoresResultsAndSelectsProfiles) {
   EXPECT_EQ(caps["device"]["hostname"], "IPDome-Lobby");
   EXPECT_EQ(caps["media"]["api"], "media2");
   EXPECT_EQ(caps["encoder_options"].size(), 2u);
+  EXPECT_EQ(caps["encoder_instances"], 3);  // 5단계 GetVideoEncoderInstances — 참고용(세션 한도 아님, R20.2)
   EXPECT_EQ(caps["ptz"]["supported"], true);
   EXPECT_EQ(caps["ptz"]["presets"].size(), 2u);
   EXPECT_EQ(caps["imaging"]["video_source"], "VideoSource_1");
