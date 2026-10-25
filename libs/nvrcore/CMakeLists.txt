@@ -11,6 +11,11 @@ add_library(nvrcore STATIC ${srcs})
 target_include_directories(nvrcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(nvrcore PUBLIC nlohmann_json::nlohmann_json spdlog::spdlog)
 target_compile_features(nvrcore PUBLIC cxx_std_20)
+# 판(cmake/NvrOptions.cmake 의 NVR_EDITION). 개발 판 데이터는 빌드한 저장소의 data/dev/<인스턴스> 에 두므로
+# 그 경로를 nvrcore 에만 넣는다(설치판 바이너리에는 들어가지 않는다). 다른 코드는 nvr::Edition::current() 로 판을 본다.
+if(NVR_EDITION STREQUAL "dev")
+  target_compile_definitions(nvrcore PUBLIC NVR_EDITION_DEV=1 PRIVATE "NVR_DEV_ROOT=\"${PROJECT_SOURCE_DIR}\"")
+endif()
 
 if(NVR_BUILD_TESTS)
   add_subdirectory(tests)
