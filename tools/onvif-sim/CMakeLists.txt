@@ -13,7 +13,7 @@ endif()
 add_test(NAME onvif_sim_tests
   COMMAND ${Python3_EXECUTABLE} -m unittest discover -s ${CMAKE_CURRENT_SOURCE_DIR}/tests -v)
 # 처음 실행 때는 setup(시험용 영상 인코딩)이 함께 돌고, 바쁜 PC 에서는 2분을 넘기기도 한다.
-# 포트는 tests/cameras_test.json(28000 · 28081~28082 · 28554 · 28556~28557 · 28997 · UDP 23702) — 기본 구성(18xxx)과도 겹치지 않는다.
+# 포트는 고정하지 않는다 — 시험이 실행마다 OS 가 고른 빈 포트로 tests/cameras_test.json 을 채워 띄운다(ctest 병렬 실행 대비).
 set_tests_properties(onvif_sim_tests PROPERTIES
   TIMEOUT 900
   ENVIRONMENT "NVR_DEPS=${NVR_DEPS};PYTHONIOENCODING=utf-8")

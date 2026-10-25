@@ -9,6 +9,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "media_env.h"
@@ -51,11 +52,59 @@ class MediaTlsTest : public MediaServerTest {
   static bool isError(const proto::Message& m, uint32_t sid) {
     return m.header.type == proto::MsgType::Error && m.json()["stream_id"] == sid;
   }
-  // 토큰 버킷(초당 100 · 순간 200)에 걸리지 않게 초당 약 80건으로 보낸다.
-  static void paced(Client& c, proto::MsgType t, const json& j) {
-    c.send(t, j);
-    std::this_thread::sleep_for(12ms);
-  }
+  // 서버의 C→S 토큰 버킷(초당 100 · 순간 200)을 부하 · 시계 속도와 상관없이 넘지 않게 보낸다.
+  // 버킷은 서버가 메시지를 '처리한' 때를 기준으로 채워진다 — 서버가 부하로 멈췄다가 쌓인 것을 몰아 처리하면 보낸 간격과
+  // 무관하게 순간 상한을 넘는다(고정 sleep 으로 속도를 맞추던 예전 시험이 동시 실행 때 rate_limited 로 끊긴 까닭).
+  // 그래서 묶음 끝에 PING 을 붙여 PONG(= 앞의 것을 서버가 모두 처리했다)을 받은 뒤에만 다음 묶음을 보내고, 남은 토큰은
+  // 'PONG 을 받은 뒤 다음 묶음을 보낼 때까지' 흐른 시간으로만 채워 센다. 이 시간은 서버가 두 묶음을 처리한 사이보다
+  // 늘 짧으므로 이 셈은 서버 버킷보다 크지 않다.
+  class PacedSender {
+   public:
+    explicit PacedSender(Client& c) : c_(c), acked_(std::chrono::steady_clock::now()) {}
+
+    void send(proto::MsgType t, const json& j) {
+      group_.emplace_back(t, j);
+      if (group_.size() == kGroup) flush();
+    }
+    // 보낸 것을 서버가 모두 처리할 때까지 기다리고 그사이 받은 ERROR 들을 돌려준다. PONG 이 오지 않으면(끊김) nullopt.
+    std::optional<std::vector<json>> sync() {
+      if (!group_.empty()) flush();
+      if (!ok_) return std::nullopt;
+      return std::exchange(errors_, {});
+    }
+
+   private:
+    // 서버 상한(200)보다 낮게 센다 — 클라이언트의 자동 PONG(서버 PING 2초마다)도 서버 토큰을 쓴다.
+    static constexpr double kRate = 100, kBurst = 180;
+    static constexpr size_t kGroup = 20;
+
+    double tokensAt(std::chrono::steady_clock::time_point now) const {
+      return std::min(kBurst, tokens_ + std::chrono::duration<double>(now - acked_).count() * kRate);
+    }
+    void flush() {
+      const double need = static_cast<double>(group_.size()) + 1;  // + 묶음 끝 PING
+      ok_ = ok_ && waitUntil([&] { return tokensAt(std::chrono::steady_clock::now()) >= need; }, 60s);
+      tokens_ = tokensAt(std::chrono::steady_clock::now()) - need;
+      for (const auto& [t, j] : group_) c_.send(t, j);
+      group_.clear();
+      c_.send(proto::MsgType::Ping);
+      auto pong = c_.next(
+          [&](const proto::Message& m) {
+            if (m.header.type == proto::MsgType::Error) errors_.push_back(m.json());
+            return m.header.type == proto::MsgType::Pong;
+          },
+          60s);  // 구독 해제는 구독 스레드를 모두 깨우고 기다리므로 부하에서 느릴 수 있다
+      ok_ = ok_ && pong;
+      acked_ = std::chrono::steady_clock::now();
+    }
+
+    Client& c_;
+    std::vector<std::pair<proto::MsgType, json>> group_;
+    std::vector<json> errors_;
+    double tokens_ = kBurst;  // HELLO_OK 때 서버 버킷은 가득 찬다
+    std::chrono::steady_clock::time_point acked_;
+    bool ok_ = true;
+  };
 
   std::shared_ptr<nvr::tls::TlsProvider> client_;
 };
@@ -224,60 +273,69 @@ TEST_F(MediaTlsTest, OpenWithOtherUsersOrForgedTicketIsRejected) {
 TEST_F(MediaTlsTest, StreamIdRangeAndStreamLimits) {
   Client c(server_->port(), tls());
   ASSERT_TRUE(c.hello(admin_));
-  c.send(proto::MsgType::OpenLive, {{"stream_id", 0x01000000}, {"camera", kCamC}, {"stream", "sub"}});
-  auto bad = c.next([](const proto::Message& m) { return isError(m, 0x01000000); });
-  ASSERT_TRUE(bad);
-  EXPECT_EQ(bad->json()["code"], "bad_request");
-
+  PacedSender p(c);
+  auto open = [&p](uint32_t sid, bool prefetch) {
+    json j{{"stream_id", sid}, {"camera", kCamC}, {"stream", "sub"}};
+    if (prefetch) j["prefetch"] = true;
+    p.send(proto::MsgType::OpenLive, j);
+  };
+  open(0x01000000, false);
   // prefetch 는 64 개까지
-  for (uint32_t sid = 1; sid <= 64; ++sid)
-    paced(c, proto::MsgType::OpenLive, {{"stream_id", sid}, {"camera", kCamC}, {"stream", "sub"}, {"prefetch", true}});
-  paced(c, proto::MsgType::OpenLive, {{"stream_id", 65}, {"camera", kCamC}, {"stream", "sub"}, {"prefetch", true}});
-  auto pe = c.next([](const proto::Message& m) { return m.header.type == proto::MsgType::Error; });
-  ASSERT_TRUE(pe);
-  EXPECT_EQ(pe->json()["stream_id"], 65);
-  EXPECT_EQ(pe->json()["code"], "stream_limit");
-  EXPECT_EQ(pe->json()["details"]["limit"], 64);
+  for (uint32_t sid = 1; sid <= 65; ++sid) open(sid, true);
+  auto errs = p.sync();
+  ASSERT_TRUE(errs) << "연결이 닫혔다";
+  ASSERT_EQ(errs->size(), 2u) << json(*errs).dump();
+  EXPECT_EQ((*errs)[0]["stream_id"], 0x01000000);
+  EXPECT_EQ((*errs)[0]["code"], "bad_request");
+  EXPECT_EQ((*errs)[1]["stream_id"], 65);
+  EXPECT_EQ((*errs)[1]["code"], "stream_limit");
+  EXPECT_EQ((*errs)[1]["details"]["limit"], 64);
 
   // 열린 스트림은 256 개까지 — 257번째는 stream_limit
-  for (uint32_t sid = 65; sid <= 256; ++sid)
-    paced(c, proto::MsgType::OpenLive, {{"stream_id", sid}, {"camera", kCamC}, {"stream", "sub"}});
-  paced(c, proto::MsgType::OpenLive, {{"stream_id", 257}, {"camera", kCamC}, {"stream", "sub"}});
-  auto le = c.next([](const proto::Message& m) { return m.header.type == proto::MsgType::Error; }, 15s);
-  ASSERT_TRUE(le);
-  EXPECT_EQ(le->json()["stream_id"], 257);  // 앞의 256 개는 오류 없이 열렸다
-  EXPECT_EQ(le->json()["code"], "stream_limit");
-  EXPECT_EQ(le->json()["details"]["limit"], 256);
-  EXPECT_EQ(le->json()["fatal"], false);
+  for (uint32_t sid = 65; sid <= 257; ++sid) open(sid, false);
+  errs = p.sync();
+  ASSERT_TRUE(errs) << "연결이 닫혔다";
+  ASSERT_EQ(errs->size(), 1u) << json(*errs).dump();  // 앞의 256 개는 오류 없이 열렸다
+  EXPECT_EQ((*errs)[0]["stream_id"], 257);
+  EXPECT_EQ((*errs)[0]["code"], "stream_limit");
+  EXPECT_EQ((*errs)[0]["details"]["limit"], 256);
+  EXPECT_EQ((*errs)[0]["fatal"], false);
 
-  // 하나를 닫으면 다시 열 수 있다. 구독 해제는 구독 스레드 256개를 깨우고 하나를 기다리므로 부하에서 느릴 수 있다.
-  paced(c, proto::MsgType::Close, {{"stream_id", 256}});
-  paced(c, proto::MsgType::OpenLive, {{"stream_id", 257}, {"camera", kCamC}, {"stream", "sub"}});
-  paced(c, proto::MsgType::Ping, nullptr);
-  auto after = c.next(
-      [](const proto::Message& m) {
-        return m.header.type == proto::MsgType::Error || m.header.type == proto::MsgType::Pong;
-      },
-      15s);
-  ASSERT_TRUE(after) << "연결이 닫혔나: " << c.waitClosed(0ms);
-  EXPECT_EQ(after->header.type, proto::MsgType::Pong) << after->json().dump();
+  // 하나를 닫으면 다시 열 수 있다.
+  p.send(proto::MsgType::Close, {{"stream_id", 256}});
+  open(257, false);
+  errs = p.sync();
+  ASSERT_TRUE(errs) << "연결이 닫혔다";
+  EXPECT_TRUE(errs->empty()) << json(*errs).dump();
 }
 
 TEST_F(MediaTlsTest, ClientMessageFloodIsRateLimited) {
   Client c(server_->port(), tls());
   ASSERT_TRUE(c.hello(admin_));
-  // 순간 200건을 넘긴다. 끊긴 뒤의 쓰기는 실패해도 된다.
-  int sent = 0;
-  for (; sent < 1000 && !c.waitClosed(0ms); ++sent) c.send(proto::MsgType::Ping);
-  int pongs = 0;
-  auto e = c.next([&](const proto::Message& m) {
-    pongs += m.header.type == proto::MsgType::Pong;
-    return m.header.type == proto::MsgType::Error;
-  });
-  ASSERT_TRUE(e) << "sent " << sent << " pongs " << pongs;
-  EXPECT_EQ(e->json()["code"], "rate_limited");
-  EXPECT_EQ(e->json()["fatal"], true);
-  EXPECT_TRUE(c.waitClosed());
+  // 실제 시계 속도에 기대지 않는다: 순간 상한(200)을 크게 넘는 PING 1000건을 한 번의 쓰기로 묶어 보내 서버가 한꺼번에
+  // 읽게 하고, ERROR 나 연결 종료가 올 때까지 되풀이한다(부하로 서버가 느려 버킷이 그새 차도 다음 묶음이 다시 넘긴다).
+  std::vector<uint8_t> flood;
+  for (int i = 0; i < 1000; ++i) {
+    const auto ping = proto::encode(proto::MsgType::Ping, 0, {});
+    flood.insert(flood.end(), ping.begin(), ping.end());
+  }
+  std::optional<proto::Message> e;
+  bool closed = false;
+  int floods = 0;
+  for (const auto end = std::chrono::steady_clock::now() + 60s;
+       !e && !closed && std::chrono::steady_clock::now() < end; ++floods) {
+    c.sendRaw(flood);  // 끊긴 뒤의 쓰기는 실패해도 된다
+    e = c.next(proto::MsgType::Error, 1s);
+    closed = c.waitClosed(0ms);
+  }
+  if (!e) e = c.next(proto::MsgType::Error, 0ms);  // 닫힘을 먼저 보았어도 그 앞에 받아 둔 ERROR 가 있을 수 있다
+  // 마지막 ERROR 는 RST 에 밀려 버려질 수 있다(Windows) — 그때는 연결 종료로 판정한다.
+  ASSERT_TRUE(e || closed) << "묶음 " << floods << " 번을 보내도 제한되지 않았다";
+  if (e) {
+    EXPECT_EQ(e->json()["code"], "rate_limited");
+    EXPECT_EQ(e->json()["fatal"], true);
+    EXPECT_TRUE(c.waitClosed(30s));
+  }
 }
 
 TEST_F(MediaTlsTest, SilentClientIsDisconnectedAfter6sButPongKeepsAlive) {
