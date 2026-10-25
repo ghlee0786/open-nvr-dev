@@ -132,6 +132,9 @@ void LivePage::setStatusText(const QString& text, bool warn) {
                                                " #liveTabs::tab:hover:!selected { color: {{tx}}; }"
                                                " #S1-09-status { color: %1; }")
                                     .arg(warn ? QStringLiteral("{{evt}}") : QStringLiteral("{{tx3}}")));
+  // 스타일을 다시 입힌 뒤의 글꼴로 폭을 잡는다 — 탭이 늘어도 글이 잘리지 않게(빈 탭에서 "자동 저장됨 0…" 으로 잘렸다)
+  status_->ensurePolished();
+  status_->setMinimumWidth(status_->sizeHint().width());
 }
 
 QString LivePage::statusText() const { return status_->text(); }
@@ -190,11 +193,14 @@ void LivePage::closeTab(const QString& tab) {
 }
 
 void LivePage::trackTabs() {
-  const auto& now = model_->layout().tabs;
-  for (size_t i = 0; i < last_tabs_.size(); ++i) {
-    const layout::Tab& old = last_tabs_[i];
+  // 사본으로 돈다 — tabClosed 를 받은 쪽이 모델을 바꾸면(닫은 뒤 첫 탭 활성) changed 가 last_tabs_ 를 새로 쓴다
+  const std::vector<layout::Tab> before = last_tabs_;
+  const std::string before_active = last_active_;
+  const std::vector<layout::Tab> now = model_->layout().tabs;
+  for (size_t i = 0; i < before.size(); ++i) {
+    const layout::Tab& old = before[i];
     if (std::any_of(now.begin(), now.end(), [&](const layout::Tab& t) { return t.id == old.id; })) continue;
-    emit tabClosed(old, static_cast<int>(i), old.id == last_active_);
+    emit tabClosed(old, static_cast<int>(i), old.id == before_active);
   }
 }
 

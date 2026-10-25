@@ -6,7 +6,12 @@
 //   AlarmMemoDialog) — 그 창의 [알람 콘솔에서 열기] → alarm.resolve
 // 조작 잠금(S1-18 덮개는 login 모듈의 LockManager 가 띄운다): lockChanged 를 받아 덮개 "S1-18" 이 있는 동안 setControlLocked(true)
 //   — 도구줄 · 탭 바 · PTZ 를 막고(흐림), 이벤트 [확인] 은 "잠김", 그리드는 T13(타일 잠금). 영상 · 이벤트 · 상태는 그대로.
-// 서버 전환: 배너(S1-17) 상태를 상태 표시줄 노드 표기(S1-16)와 메모 창에 함께 건넨다.
+//   띠 모양 · 단계(닫힘 [잠금 해제] → 열림 비밀번호 · [취소] · [해제])와 도구줄 밀어 내기는 ControlLockBand(live_lock_band.h),
+//   흐림(캔버스 dim = 불투명도 0.45)은 도구줄 · 탭 바 · 카메라 트리 · PTZ.
+// 서버 전환: 배너(S1-17) 상태를 상태 표시줄 노드 표기(S1-16)와 메모 창에 함께 건넨다. 전환이 끝나면(전환됨) 새 노드의
+//   GET /api/v1/cameras recording_state 로 타일 녹화 표시를 다시 채운다(T12 "확인 중" → ● REC).
+// 탭 닫기(closeTab): 닫은 탭이 활성이었으면 첫 탭이 활성(캔버스 tab=t1) · 되돌리기 토스트는 그리드 아래 가운데(캔버스).
+// 알람 조치 메모 창이 떠 있는 동안 주 창 위에 어두운 막(sh — 캔버스 memo 바탕) "S1-19-scrim".
 // 동작: live.undo(Ctrl+Z, 마지막 되돌리기 토스트) · live.events.toggle(Ctrl+E).
 #include <map>
 
@@ -16,6 +21,7 @@
 #include <QTimer>
 
 #include "screens/live/alarm_memo.h"  // QPointer<AlarmMemoDialog> 는 완전한 형이 있어야 한다
+#include "screens/live/live_lock_band.h"  // QPointer<ControlLockBand> 도
 #include "screens/screen_context.h"
 
 class QDockWidget;
@@ -23,6 +29,9 @@ class QToolBar;
 
 namespace nvr::client::layout {
 struct Tab;
+}
+namespace nvr::client::gridview {
+class GridView;
 }
 namespace nvr::client::net {
 struct SseEvent;
@@ -33,6 +42,7 @@ class Toast;
 
 namespace nvr::client::screens::live {
 
+class ControlLockBand;
 class EventPanel;
 class FailoverBanner;
 class LivePage;
@@ -68,12 +78,23 @@ class LiveScreen : public QObject {
   // 그 카메라가 있는 탭(활성 탭 먼저)으로 가서 칸을 고른다. 어느 탭에도 없으면 활성 탭의 첫 빈 칸에 놓는다.
   void focusCamera(const QString& camera);
   QString cameraName(const QString& camera) const;
+  // 조작 잠금 띠 맞춤(잠기지 않았으면 nullptr)
+  ControlLockBand* lockBand() const { return band_; }
+  // 메모 창의 어두운 막(없으면 nullptr)
+  QWidget* memoScrim() const { return scrim_; }
+
+ protected:
+  bool eventFilter(QObject* watched, QEvent* event) override;
 
  private slots:
   // login 모듈 LockManager::lockChanged(이름으로 잇는다 — 다른 화면 모듈을 include 하지 않는다)
   void onLockChanged();
+  void scheduleStatus();
 
  private:
+  void applyRecording(gridview::GridView* grid);
+  void centerToasts();
+  void decorateEmptyTab(gridview::GridView* grid);
   void onTabClosed(const layout::Tab& tab, int index, bool active);
   void onSessionState();
   void onSse(const net::SseEvent& ev);
@@ -99,8 +120,13 @@ class LiveScreen : public QObject {
   QPointer<ui::kit::Toast> undo_;
   QPointer<AlarmMemoDialog> memo_;
   QPointer<QWidget> lock_cover_;
+  QPointer<ControlLockBand> band_;
+  QPointer<QWidget> scrim_;
   bool locked_ = false;
   std::map<QString, QString> names_;  // GET /api/v1/cameras id → name
+  // GET /api/v1/cameras recording_state — 1 recording · 2 not_recording · 3 gap(since_us)
+  std::map<QString, std::pair<int, qint64>> recording_;
+  QTimer status_soon_;
   bool events_open_ = true;
   qint64 saved_us_ = 0;
   QTimer health_timer_, tiles_timer_;

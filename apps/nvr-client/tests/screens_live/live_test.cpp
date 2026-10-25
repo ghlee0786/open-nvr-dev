@@ -442,6 +442,19 @@ TEST_F(LiveTest, TimelineShowsActiveTabCamerasAndOpensPlaybackFromFlags) {
   const QString tab = addTab(m, QStringLiteral("정문"), 2, camList(2));
   m.setActiveTab(empty);
   LiveTimeline tl(&rest, &m);
+  // 처음에는 머리 줄만(캔버스 S1 에는 아래 타임라인이 없다) — 누르면 레인을 편다
+  EXPECT_FALSE(tl.expanded());
+  EXPECT_TRUE(tl.state()->isHidden());
+  EXPECT_EQ(tl.maximumHeight(), LiveTimeline::kHeadHeight + 1);
+  auto* toggle = tl.findChild<QToolButton*>(QStringLiteral("S1-timeline-toggle"));
+  ASSERT_NE(toggle, nullptr);
+  toggle->click();
+  EXPECT_TRUE(tl.expanded());
+  EXPECT_FALSE(tl.state()->isHidden());
+  EXPECT_GT(tl.minimumHeight(), LiveTimeline::kHeadHeight * 3);
+  toggle->click();
+  EXPECT_FALSE(tl.expanded());
+  tl.setExpanded(true);
   tl.refresh();
   EXPECT_EQ(tl.state()->state(), SState::Empty);
   tl.setCameraNames([](const QString& c) { return QStringLiteral("이름-") + c; });
@@ -597,12 +610,14 @@ TEST_F(LiveScreenTest, AttachesToolbarDockBottomPanelAndStatus) {
 TEST_F(LiveScreenTest, EventsPanelOpensAndClosesByButtonAndAction) {
   window.show();
   EXPECT_TRUE(screen->eventsDock()->isVisible());
-  screen->events()->findChild<QToolButton*>(QStringLiteral("S1-14-close"))->click();
-  EXPECT_FALSE(screen->eventsDock()->isVisible());
-  EXPECT_FALSE(screen->eventsOpen());
+  // 캔버스 패널 머리에는 닫기 단추가 없다 — 접기는 Ctrl+E(live.events.toggle)
+  EXPECT_EQ(screen->events()->findChild<QToolButton*>(QStringLiteral("S1-14-close")), nullptr);
   QAction* toggle = registry.action(QStringLiteral("live.events.toggle"));
   ASSERT_NE(toggle, nullptr);
   EXPECT_EQ(toggle->shortcut(), QKeySequence(QStringLiteral("Ctrl+E")));
+  toggle->trigger();
+  EXPECT_FALSE(screen->eventsDock()->isVisible());
+  EXPECT_FALSE(screen->eventsOpen());
   toggle->trigger();
   EXPECT_TRUE(screen->eventsDock()->isVisible());
   EXPECT_TRUE(toggle->isChecked());

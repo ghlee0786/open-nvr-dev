@@ -5,9 +5,15 @@
 #include <QAction>
 #include <QDateTime>
 #include <QDockWidget>
+#include <QEvent>
+#include <QGraphicsOpacityEffect>
+#include <QLabel>
+#include <QPainter>
 #include <QPointer>
 #include <QStatusBar>
+#include <QTabBar>
 #include <QToolBar>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include "actions/action_registry.h"
@@ -21,6 +27,7 @@
 #include "screens/live/alarm_memo.h"
 #include "screens/live/event_panel.h"
 #include "screens/live/failover_banner.h"
+#include "screens/live/live_lock_band.h"
 #include "screens/live/live_page.h"
 #include "screens/live/live_rotation.h"
 #include "screens/live/live_status.h"
@@ -32,6 +39,8 @@
 #include "ui/kit/style.h"
 #include "ui/kit/toast.h"
 #include "ui/main_window.h"
+#include "ui/metrics.h"
+#include "ui/theme.h"
 
 namespace nvr::client::screens::live {
 
@@ -77,6 +86,57 @@ void setGridFailover(Grid* g, bool on) {
     if (g) g->setFailover(on);
 }
 
+// 캔버스 dim — 불투명도 0.45(조작은 setEnabled · LockManager 가 막는다)
+constexpr qreal kDimOpacity = 0.45;
+void setDimmed(QWidget* w, bool on) {
+  if (!w) return;
+  if (on) {
+    auto* e = new QGraphicsOpacityEffect(w);
+    e->setOpacity(kDimOpacity);
+    w->setGraphicsEffect(e);
+  } else {
+    w->setGraphicsEffect(nullptr);
+  }
+}
+
+// GET /api/v1/cameras 의 recording_state — 문자열 또는 {state, since_us}. 1 recording · 2 not_recording · 3 gap, 0 = 없음
+std::pair<int, qint64> recordingOf(const json& c) {
+  auto it = c.find("recording_state");
+  if (it == c.end()) return {0, 0};
+  std::string state;
+  qint64 since = 0;
+  if (it->is_string()) {
+    state = it->get<std::string>();
+  } else if (it->is_object()) {
+    if (auto s = it->find("state"); s != it->end() && s->is_string()) state = s->get<std::string>();
+    if (auto s = it->find("since_us"); s != it->end() && s->is_number_integer()) since = s->get<qint64>();
+  }
+  if (state == "recording") return {1, 0};
+  if (state == "not_recording") return {2, 0};
+  if (state == "gap") return {3, since};
+  return {0, 0};
+}
+
+// 빈 탭 카드 아이콘(캔버스: 2×2 칸 중 셋 + 더하기, 28px, tx4)
+QPixmap emptyTabIcon(qreal dpr) {
+  const int px = 28;
+  QPixmap pm(QSize(px, px) * dpr);
+  pm.setDevicePixelRatio(dpr);
+  pm.fill(Qt::transparent);
+  QPainter g(&pm);
+  g.setRenderHint(QPainter::Antialiasing);
+  QPen pen(ui::ThemeManager::instance().color(u"tx4"), 1.6 * px / 24.0);
+  pen.setCapStyle(Qt::RoundCap);
+  g.setPen(pen);
+  g.scale(px / 24.0, px / 24.0);
+  g.drawRoundedRect(QRectF(3, 3, 8, 8), 1, 1);
+  g.drawRoundedRect(QRectF(13, 3, 8, 8), 1, 1);
+  g.drawRoundedRect(QRectF(3, 13, 8, 8), 1, 1);
+  g.drawLine(QPointF(17, 14), QPointF(17, 20));
+  g.drawLine(QPointF(14, 17), QPointF(20, 17));
+  return pm;
+}
+
 }  // namespace
 
 LiveScreen::LiveScreen(const ScreenContext& ctx, LivePage* page, QObject* parent)
@@ -95,6 +155,8 @@ LiveScreen::LiveScreen(const ScreenContext& ctx, LivePage* page, QObject* parent
     status_->setFailover(s, banner_->target());  // S1-16 노드 표기도 함께(캔버스 nodeTx)
     setGridFailover(page_->activeGrid(), s == QLatin1String("switching"));  // T12 — 정지 화면 · REC 자리 "확인 중"
     if (memo_) memo_->setSwitching(s == QLatin1String("switching"));
+    // 전환이 끝나면 새 노드의 녹화 상태로 타일을 다시 채운다(T12 "확인 중" 에서 ● REC 로 — 캔버스 isRec)
+    if (s == QLatin1String("done")) fetchCameras();
     refreshTabStatus();
   });
 
@@ -131,7 +193,16 @@ LiveScreen::LiveScreen(const ScreenContext& ctx, LivePage* page, QObject* parent
   connect(page_, &LivePage::gridChanged, this, [this](gridview::GridView* g) {
     setGridFailover(g, banner_->switching());
     if (g) g->setTileLocked(locked_);
+    if (!banner_->switching()) applyRecording(g);
+    decorateEmptyTab(g);
+    scheduleStatus();  // 탭을 바꾸면 연결 n/N · 디코더를 그 탭 타일로 바로 다시 센다
   });
+  status_soon_.setSingleShot(true);
+  status_soon_.setInterval(0);
+  connect(&status_soon_, &QTimer::timeout, this, &LiveScreen::refreshStatus);
+  page_->installEventFilter(this);  // 되돌리기 토스트를 그리드 아래 가운데로
+  connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, this,
+          [this] { decorateEmptyTab(page_->activeGrid()); });
   connect(page_, &LivePage::selectedCameraChanged, this,
           [this](const QString& camera) { ptz_->setCamera(camera, cameraName(camera)); });
 
@@ -146,8 +217,7 @@ LiveScreen::LiveScreen(const ScreenContext& ctx, LivePage* page, QObject* parent
   rbox->addWidget(events_, 1);
   rbox->addWidget(ptz_);
   dock_ = ctx_.host->addRightDock(QStringLiteral("events"), QStringLiteral("실시간 이벤트"), right);
-  dock_->setTitleBarWidget(new QWidget(dock_));  // 머리는 패널 안에 있다(제목 · 미확인 · ? · 닫기)
-  connect(events_, &EventPanel::closeRequested, this, [this] { setEventsOpen(false); });
+  dock_->setTitleBarWidget(new QWidget(dock_));  // 머리는 패널 안에 있다(제목 · 미확인 · ?). 접기는 Ctrl+E(live.events.toggle)
   connect(events_, &EventPanel::playRequested, this, [this](const QString& camera, qint64 at) {
     ctx_.host->invoke(QStringLiteral("playback.open"),
                       {{QStringLiteral("cameras"), QStringList{camera}}, {QStringLiteral("at_us"), at}});
@@ -177,6 +247,8 @@ LiveScreen::LiveScreen(const ScreenContext& ctx, LivePage* page, QObject* parent
 
   connect(rotation_, &TabRotation::statusChanged, this, &LiveScreen::refreshTabStatus);
   if (ctx_.sync) {
+    // 지금 레이아웃이 서버 판과 같으면 그때 저장된 것으로 본다(캔버스 "자동 저장됨 14:31")
+    if (!ctx_.sync->dirty()) saved_us_ = QDateTime::currentMSecsSinceEpoch() * 1000;
     connect(ctx_.sync, &layout::LayoutSync::pendingChanged, this, &LiveScreen::refreshTabStatus);
     connect(ctx_.sync, &layout::LayoutSync::saved, this, [this] {
       saved_us_ = QDateTime::currentMSecsSinceEpoch() * 1000;
@@ -266,7 +338,62 @@ void LiveScreen::openMemo(const LiveEvent& ev) {
                                                        {QStringLiteral("type"), e.type},
                                                        {QStringLiteral("at_us"), e.at_us}});
   });
+  // 캔버스 memo 바탕 — 주 창 전체에 어두운 막(sh). 창이 닫히면(지워지면) 함께 걷는다.
+  if (!scrim_) {
+    scrim_ = new QWidget(ctx_.window);
+    scrim_->setObjectName(QStringLiteral("S1-19-scrim"));
+    scrim_->setAttribute(Qt::WA_StyledBackground);
+    ui::kit::setThemedStyle(scrim_, QStringLiteral("#S1-19-scrim { background: {{sh}}; }"));
+    ctx_.window->installEventFilter(this);
+  }
+  scrim_->setGeometry(ctx_.window->rect());
+  scrim_->show();
+  scrim_->raise();
+  connect(memo_, &QObject::destroyed, this, [this, dialog = static_cast<QObject*>(memo_.data())] {
+    // 새 메모 창으로 바뀌었으면 막을 그대로 둔다
+    if ((!memo_ || memo_.data() == dialog) && scrim_) scrim_->deleteLater();
+  });
   memo_->open();
+}
+
+bool LiveScreen::eventFilter(QObject* watched, QEvent* event) {
+  if (event->type() == QEvent::Resize) {
+    if (watched == ctx_.window && scrim_) scrim_->setGeometry(ctx_.window->rect());
+    if (watched == page_) QTimer::singleShot(0, this, &LiveScreen::centerToasts);  // kit Toast 가 먼저 오른쪽 아래로 놓는다
+  }
+  return QObject::eventFilter(watched, event);
+}
+
+void LiveScreen::centerToasts() {
+  // 캔버스 toast: 그리드 영역 아래 가운데(left 50% · bottom 14px)
+  for (ui::kit::Toast* t : page_->findChildren<ui::kit::Toast*>(Qt::FindDirectChildrenOnly))
+    if (!t->isDismissed()) t->move((page_->width() - t->width()) / 2, t->y());
+}
+
+void LiveScreen::scheduleStatus() { status_soon_.start(); }
+
+void LiveScreen::applyRecording(gridview::GridView* grid) {
+  if (!grid) return;
+  for (const auto& [camera, rec] : recording_) {
+    using RS = gridview::RecordingState;
+    const RS s = rec.first == 1 ? RS::Recording : rec.first == 2 ? RS::NotRecording : RS::Gap;
+    grid->setRecordingState(camera, s, rec.second);
+  }
+}
+
+void LiveScreen::decorateEmptyTab(gridview::GridView* grid) {
+  // 빈 탭 카드(S1-13 — 그리드가 그린다) 맨 위에 캔버스 아이콘(그리드 + 더하기)을 얹는다
+  QWidget* card = grid ? grid->findChild<QWidget*>(QStringLiteral("S1-13")) : nullptr;
+  auto* box = card ? qobject_cast<QBoxLayout*>(card->layout()) : nullptr;
+  if (!box) return;
+  auto* icon = card->findChild<QLabel*>(QStringLiteral("S1-13-icon"));
+  if (!icon) {
+    icon = new QLabel(card);
+    icon->setObjectName(QStringLiteral("S1-13-icon"));
+    icon->setAlignment(Qt::AlignCenter);
+    box->insertWidget(0, icon, 0, Qt::AlignHCenter);
+  }
+  icon->setPixmap(emptyTabIcon(card->devicePixelRatioF()));
 }
 
 void LiveScreen::setControlLocked(bool locked) {
@@ -278,6 +405,15 @@ void LiveScreen::setControlLocked(bool locked) {
   ptz_->setEnabled(!locked);
   events_->setLocked(locked);
   if (gridview::GridView* g = page_->activeGrid()) g->setTileLocked(locked);
+  // 캔버스 ctlStyle · tabBarStyle · treeStyle · ptzStyle 의 dim(불투명도 0.45)
+  setDimmed(controls_bar_, locked);
+  setDimmed(page_->tabBar(), locked);
+  setDimmed(page_->findChild<QToolButton*>(QStringLiteral("S1-09-new")), locked);
+  setDimmed(ptz_, locked);
+  if (auto* tree = ctx_.window->findChild<QDockWidget*>(QStringLiteral("cameraTree")); tree && tree->widget()) {
+    tree->widget()->setEnabled(!locked);
+    setDimmed(tree->widget(), locked);
+  }
   if (locked && memo_) memo_->reject();
 }
 
@@ -287,8 +423,14 @@ void LiveScreen::onLockChanged() {
                                               : nullptr;
   if (cover && cover != lock_cover_) {
     lock_cover_ = cover;
-    connect(cover, &QObject::destroyed, this, [this] { setControlLocked(false); });
+    delete band_;
+    band_ = new ControlLockBand(cover, ctx_.window, banner_bar_, this);  // 캔버스 띠 모양 · 단계 · 도구줄 밀어 내기
+    connect(cover, &QObject::destroyed, this, [this] {
+      delete band_;
+      setControlLocked(false);
+    });
   }
+  if (!lock_cover_) delete band_;
   setControlLocked(lock_cover_ != nullptr);
 }
 
@@ -312,14 +454,17 @@ void LiveScreen::applyWorkspace() {
 }
 
 void LiveScreen::onTabClosed(const layout::Tab& tab, int index, bool active) {
+  // 캔버스 closeTab: 닫은 탭이 보이던 탭이면 첫 탭으로(tab = t1). 되돌리면 닫은 탭이 다시 활성.
+  if (active && !ctx_.model->layout().tabs.empty())
+    ctx_.model->setActiveTab(qs(ctx_.model->layout().tabs.front().id));
   if (ctx_.sync) ctx_.sync->flush();  // 탭 닫기는 바로 저장한다
   QPointer<LiveScreen> self(this);
-  undo_ = ui::kit::Toast::post(ctx_.host->overlayParent(), QStringLiteral("'%1' 닫힘").arg(qs(tab.name)),
-                               [self, tab, index, active] {
-                                 if (!self) return;
-                                 self->ctx_.model->replace(withTabRestored(self->ctx_.model->layout(), tab, index, active));
-                                 if (self->ctx_.sync) self->ctx_.sync->flush();
-                               });
+  undo_ = ui::kit::Toast::post(page_, QStringLiteral("'%1' 닫힘").arg(qs(tab.name)), [self, tab, index, active] {
+    if (!self) return;
+    self->ctx_.model->replace(withTabRestored(self->ctx_.model->layout(), tab, index, active));
+    if (self->ctx_.sync) self->ctx_.sync->flush();
+  });
+  centerToasts();
 }
 
 void LiveScreen::focusCamera(const QString& camera) {
@@ -382,9 +527,12 @@ void LiveScreen::fetchCameras() {
     self->names_.clear();
     for (const json& c : r.body) {
       if (!c.is_object() || !c.contains("id") || !c["id"].is_string()) continue;
-      self->names_[qs(c["id"].get<std::string>())] =
-          c.contains("name") && c["name"].is_string() ? qs(c["name"].get<std::string>()) : QString();
+      const QString id = qs(c["id"].get<std::string>());
+      self->names_[id] = c.contains("name") && c["name"].is_string() ? qs(c["name"].get<std::string>()) : QString();
+      if (const auto rec = recordingOf(c); rec.first != 0) self->recording_[id] = rec;
     }
+    // 전환 중에는 새 노드가 확인하기 전이라 타일을 "확인 중" 에 둔다(GridView::setFailover)
+    if (!self->banner_->switching()) self->applyRecording(self->page_->activeGrid());
     const auto name = [s = self.data()](const QString& c) { return s->cameraName(c); };
     self->events_->setCameraNames(name);
     self->timeline_->setCameraNames(name);
@@ -411,7 +559,8 @@ void LiveScreen::refreshStatus() {
     for (const gridview::TileWidget* t : g->tiles()) {
       if (t->camera().isEmpty()) continue;
       ++placed;
-      const gridview::LiveHandle* h = t->handle();
+      gridview::LiveHandle* h = t->handle();
+      if (h) connect(h, &gridview::LiveHandle::statusChanged, this, &LiveScreen::scheduleStatus, Qt::UniqueConnection);
       if (!h || h->status().conn != gridview::LiveStatus::Conn::Live) continue;
       ++live;
       (h->pipeline()->hardwareActive() ? hw : sw)++;
@@ -420,13 +569,17 @@ void LiveScreen::refreshStatus() {
 }
 
 void LiveScreen::refreshTabStatus() {
-  // 탭 바 오른쪽: 전환 중 저장 보류 > 순환 > 저장 대기 > 자동 저장됨
+  // 탭 바 오른쪽: 전환 중 저장 보류 > 순환 > 저장 대기 > 자동 저장됨.
+  // 건수 = 서버에 아직 올리지 못한 레이아웃 판 수(LayoutSync 는 레이아웃 전체를 한 판으로 올린다 — 있으면 1건)
+  const int pending = ctx_.sync && ctx_.sync->dirty() ? 1 : 0;
   if (banner_->switching()) {
-    page_->setStatusText(QStringLiteral("저장 대기 · 전환 뒤 전송"), true);
+    page_->setStatusText(pending > 0 ? QStringLiteral("저장 대기 %1건 · 전환 뒤 전송").arg(pending)
+                                     : QStringLiteral("저장 보류 · 전환 뒤 전송"),
+                         true);
   } else if (rotation_->enabled()) {
     page_->setStatusText(rotation_->statusText(), rotation_->held());
-  } else if (ctx_.sync && ctx_.sync->dirty()) {
-    page_->setStatusText(QStringLiteral("저장 대기"), true);
+  } else if (pending > 0) {
+    page_->setStatusText(QStringLiteral("저장 대기 %1건").arg(pending), true);
   } else {
     page_->setStatusText(saved_us_ > 0 ? QStringLiteral("자동 저장됨 %1")
                                              .arg(ui::kit::formatTime(saved_us_, ui::kit::TimeFormat::Time).left(5))

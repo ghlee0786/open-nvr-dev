@@ -25,7 +25,8 @@ using nlohmann::json;
 namespace m = ui::metrics;
 
 PtzPanel::PtzPanel(net::RestClient* rest, QWidget* parent)
-    : QWidget(parent), rest_(rest), name_(new QLabel(this)), state_(new ui::kit::ScreenState), presets_(new QComboBox) {
+    : QWidget(parent), rest_(rest), name_(new QLabel(this)), controller_(new QLabel), state_(new ui::kit::ScreenState),
+      presets_(new QComboBox) {
   setObjectName(QStringLiteral("S1-15"));
   setAttribute(Qt::WA_StyledBackground);
   auto* box = new QVBoxLayout(this);
@@ -50,15 +51,22 @@ PtzPanel::PtzPanel(net::RestClient* rest, QWidget* parent)
       this));
   box->addLayout(head);
 
-  auto* controls = new QWidget;
+  auto* body = new QWidget;
+  auto* bbox = new QVBoxLayout(body);
+  bbox->setContentsMargins(m::kSpaceLg, 0, m::kSpaceLg, m::kSpaceLg);
+  bbox->setSpacing(m::kSpaceSm);
+  auto* controls = new QWidget(body);
+  controls->setObjectName(QStringLiteral("S1-15-controls"));
   auto* cbox = new QHBoxLayout(controls);
-  cbox->setContentsMargins(m::kSpaceLg, 0, m::kSpaceLg, m::kSpaceLg);
+  cbox->setContentsMargins(0, 0, 0, 0);
   cbox->setSpacing(14);
   auto* pad = new QGridLayout;
   pad->setSpacing(3);
+  // 캔버스 pad: 30×30 보조 버튼(b i) 3×3, 가운데 홈
   const auto arrow = [&](const char* id, const QString& text, const QString& name, int r, int c, auto fn) {
     auto* b = new QToolButton(controls);
     b->setObjectName(QStringLiteral("S1-15-") + QLatin1StringView(id));
+    b->setProperty("ptzPad", true);
     b->setText(text);
     b->setAccessibleName(name);
     b->setToolTip(name);
@@ -66,6 +74,10 @@ PtzPanel::PtzPanel(net::RestClient* rest, QWidget* parent)
     connect(b, &QToolButton::clicked, this, fn);
     pad->addWidget(b, r, c);
   };
+  for (int i = 0; i < 3; ++i) {
+    pad->setRowMinimumHeight(i, 30);
+    pad->setColumnMinimumWidth(i, 30);
+  }
   arrow("up", QStringLiteral("▲"), QStringLiteral("위"), 0, 1, [this] { send("move", 0, 1, 0); });
   arrow("left", QStringLiteral("◀"), QStringLiteral("왼쪽"), 1, 0, [this] { send("move", -1, 0, 0); });
   arrow("home", QStringLiteral("홈"), QStringLiteral("홈"), 1, 1, [this] { send("home", 0, 0, 0); });
@@ -91,14 +103,35 @@ PtzPanel::PtzPanel(net::RestClient* rest, QWidget* parent)
   });
   right->addWidget(presets_);
   cbox->addLayout(right, 1);
+  bbox->addWidget(controls);
+  // "제어 중: 누구"(S1-15) — 서버가 알려 준 지금 제어자. 더 높은 우선순위가 쥐고 있으면 잠김.
+  controller_->setParent(body);
+  controller_->setObjectName(QStringLiteral("S1-15-controller"));
+  controller_->setFont(ui::uiFont(m::kTextXs));
+  bbox->addWidget(controller_);
 
   state_->setObjectName(QStringLiteral("S1-15-state"));
-  state_->setContent(controls);
+  state_->setContent(body);
   box->addWidget(state_);
   connect(state_, &ui::kit::ScreenState::retryRequested, this, &PtzPanel::probe);
   ui::kit::setThemedStyle(this, QStringLiteral("#S1-15 { background: {{pn}}; border-top: 1px solid {{ln}}; }"
-                                               " #S1-15-camera { color: {{tx3}}; }"));
+                                               " #S1-15-camera, #S1-15-controller { color: {{tx3}}; }"
+                                               " #S1-15-controller[locked=\"true\"] { color: {{evt}}; }"
+                                               " QToolButton[ptzPad=\"true\"] { background: {{pn}}; color: {{tx}};"
+                                               "   border: 1px solid {{ln2}}; border-radius: {{r-md}}; padding: 0; }"
+                                               " QToolButton[ptzPad=\"true\"]:hover { background: {{rs}}; }"
+                                               " QToolButton[ptzPad=\"true\"]:disabled { color: {{tx4}}; }"
+                                               " QToolButton#S1-15-home { font-size: 10px; }"));
+  setController({}, false);
   setCamera({}, {});
+}
+
+void PtzPanel::setController(const QString& user, bool locked) {
+  controller_->setText(QStringLiteral("제어 중: ") + (user.isEmpty() ? QStringLiteral("없음") : user) +
+                       (locked ? QStringLiteral(" · 잠김") : QString()));
+  controller_->setProperty("locked", locked);
+  ui::kit::repolish(controller_);
+  if (QWidget* c = findChild<QWidget*>(QStringLiteral("S1-15-controls"))) c->setEnabled(!locked);
 }
 
 void PtzPanel::setCamera(const QString& camera, const QString& name) {
@@ -132,6 +165,12 @@ void PtzPanel::probe() {
         if (!token.isEmpty()) self->presets_->addItem(name, token);
       }
     self->presets_->setEnabled(self->presets_->count() > 0);
+    // controller: {user, priority} | null · locked: 다른 사용자가 더 높은 우선순위로 제어 중
+    QString user;
+    if (auto it = r.body.find("controller"); r.body.is_object() && it != r.body.end() && it->is_object())
+      if (auto u = it->find("user"); u != it->end() && u->is_string()) user = qs(u->get<std::string>());
+    const bool locked = r.body.is_object() && r.body.value("locked", false);
+    self->setController(user, locked);
     self->state_->showReady();
   });
 }

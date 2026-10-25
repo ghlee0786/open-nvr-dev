@@ -50,7 +50,6 @@ LiveStatusBar::LiveStatusBar(QWidget* parent) : QWidget(parent) {
   storage_ = addItem("storage");
   decoder_ = addItem("decoder");
   crypto_ = addItem("crypto");
-  connected_.text->setToolTip(QStringLiteral("이 화면 타일 중 영상이 들어오는 수 / 카메라가 놓인 칸 수"));
   recording_.text->setToolTip(QStringLiteral("최근 세그먼트를 실제로 닫은(녹화 중) 카메라 수 / 전체 카메라 수"));
   ui::kit::setThemedStyle(this, QStringLiteral("#S1-16 QLabel { color: {{tx3}}; padding: 0; font-size: {{t-xs}}; }"));
   connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, this, &LiveStatusBar::refreshTexts);
@@ -141,15 +140,28 @@ void LiveStatusBar::refreshTexts() {
       setItem(node_item_, QStringLiteral("record-fill"), "okt", name + QStringLiteral(" Active"), "okt");
     else
       setItem(node_item_, QStringLiteral("record-fill"), "tx3", name + QStringLiteral(" Standby"), "tx3");
+    // 복제 지연(설계 S1-16 "노드(Active/Standby · 복제 지연)") — health.replication.lag_ms 가 있으면 Standby 뒤에
+    QString lag;
+    if (auto it = health_.find("replication"); health_.is_object() && it != health_.end() && it->is_object())
+      if (const double ms = jnum(*it, "lag_ms"); ms >= 0)
+        lag = QStringLiteral(" · 지연 %1초").arg(QString::number(ms / 1000.0, 'f', ms < 10000 ? 1 : 0));
     if (peer_.isEmpty())
       setItem(peer_item_, {}, "tx3", {}, nullptr);
+    else if (peer_role_ == QLatin1String("active"))
+      setItem(peer_item_, QStringLiteral("record-fill"), "okt", esc(peer_) + QStringLiteral(" Active"), "okt");
     else
-      setItem(peer_item_, QStringLiteral("record-fill"), peer_role_ == QLatin1String("active") ? "okt" : "tx3",
-              esc(peer_) + (peer_role_ == QLatin1String("active") ? QStringLiteral(" Active") : QStringLiteral(" Standby")),
-              peer_role_ == QLatin1String("active") ? "okt" : "tx3");
+      setItem(peer_item_, QStringLiteral("record-fill"), "tx3", esc(peer_) + QStringLiteral(" Standby") + lag, "tx3");
   }
 
-  setItem(connected_, {}, "tx3", QStringLiteral("연결 ") + mono(QStringLiteral("%1/%2").arg(live_).arg(placed_)), nullptr);
+  // 연결 n/N — 서버가 셈(health.connected / cameras, 캔버스 46/48)을 주면 그것, 없으면 이 화면 타일(영상이 들어오는 칸 / 놓인 칸)
+  const double connected = jnum(health_, "connected"), total = jnum(health_, "cameras");
+  const bool server_count = connected >= 0 && total >= 0;
+  setItem(connected_, {}, "tx3",
+          QStringLiteral("연결 ") + mono(server_count ? QStringLiteral("%1/%2").arg(static_cast<int>(connected)).arg(static_cast<int>(total))
+                                                     : QStringLiteral("%1/%2").arg(live_).arg(placed_)),
+          nullptr);
+  connected_.text->setToolTip(server_count ? QStringLiteral("영상이 들어오는 카메라 수 / 전체 카메라 수(서버)")
+                                           : QStringLiteral("이 화면 타일 중 영상이 들어오는 수 / 카메라가 놓인 칸 수"));
   const double cams = jnum(health_, "cameras"), rec = jnum(health_, "recording");
   setItem(recording_, {}, "tx3",
           QStringLiteral("녹화 ") + mono(cams < 0 || rec < 0 ? QStringLiteral("—") : QStringLiteral("%1/%2").arg(static_cast<int>(rec)).arg(static_cast<int>(cams))),

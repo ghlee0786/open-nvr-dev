@@ -19,6 +19,12 @@
     { "cmd": "state", "objectName": "S1-10-0-0", "expect": { "visible": true } },
     { "pause": 1500, "cmd": "grab", "window": true, "path": "lock.png" },
 
+    { "note": "openUnlock — [잠금 해제] 를 누르면 비밀번호 칸 · [취소] · [해제]", "cmd": "click", "objectName": "S1-18-unlock" },
+    { "cmd": "wait", "objectName": "S1-18-password", "property": "visible", "value": true, "timeout_ms": 5000 },
+    { "note": "closeUnlock — [취소] 로 닫고 다시 연다", "cmd": "click", "objectName": "S1-18-close-unlock" },
+    { "cmd": "wait", "objectName": "S1-18-password", "property": "visible", "value": false, "timeout_ms": 5000 },
+    { "cmd": "click", "objectName": "S1-18-unlock" },
+
     { "note": "doUnlock — 비밀번호", "cmd": "type", "objectName": "S1-18-password", "text": "${password}" },
     { "cmd": "key", "objectName": "S1-18-password", "seq": "Return" },
     { "cmd": "wait", "objectName": "S1-18", "property": "visible", "value": false, "timeout_ms": 30000 },

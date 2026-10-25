@@ -125,11 +125,6 @@ EventPanel::EventPanel(net::RestClient* rest, QWidget* parent)
                      "시점 재생으로 이동합니다. 실시간 수신이 끊기면 이 머리글에 '수신 중단 n초'가 뜹니다. 이벤트 스냅샷 "
                      "이미지는 서버가 내려 주면 보입니다(GET /api/v1/events/{id}/snapshot)."),
       head));
-  QToolButton* close = ui::kit::iconButton(QStringLiteral("x"), QStringLiteral("이벤트 패널 닫기"), head, ui::kit::IconSize::Small,
-                                           QKeySequence(QStringLiteral("Ctrl+E")));
-  close->setObjectName(QStringLiteral("S1-14-close"));
-  connect(close, &QToolButton::clicked, this, &EventPanel::closeRequested);
-  hbox->addWidget(close);
   box->addWidget(head);
 
   rows_->setContentsMargins(0, 0, 0, 0);
@@ -282,7 +277,7 @@ QWidget* EventPanel::makeRow(const LiveEvent& ev, int index) {
   const QString icon = processed ? QStringLiteral("check-circle-fill")
                        : sev == QLatin1String("critical") ? QStringLiteral("diamond-fill")
                        : sev == QLatin1String("warning")  ? QStringLiteral("triangle-fill")
-                                                          : QStringLiteral("info");
+                                                          : QStringLiteral("record-fill");  // 캔버스 ● 정보
 
   auto* row = new EventRow(list_);
   row->setObjectName(QStringLiteral("S1-14-row-%1").arg(index));

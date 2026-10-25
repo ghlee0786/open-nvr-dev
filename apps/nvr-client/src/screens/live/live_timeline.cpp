@@ -4,7 +4,10 @@
 #include <utility>
 
 #include <QDateTime>
+#include <QHBoxLayout>
 #include <QScrollArea>
+#include <QSignalBlocker>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include "common/json_util.h"
@@ -13,6 +16,9 @@
 #include "timeline/timeline_widget.h"
 #include "ui/kit/feature_probe.h"
 #include "ui/kit/screen_state.h"
+#include "ui/kit/style.h"
+#include "ui/metrics.h"
+#include "ui/theme.h"
 
 namespace nvr::client::screens::live {
 
@@ -33,6 +39,27 @@ LiveTimeline::LiveTimeline(net::RestClient* rest, layout::LayoutModel* model, QW
       state_(new ui::kit::ScreenState), timeline_(new timeline::TimelineWidget) {
   auto* box = new QVBoxLayout(this);
   box->setContentsMargins(0, 0, 0, 0);
+  box->setSpacing(0);
+  // 머리 줄 — 캔버스 S1 에는 아래 타임라인이 없어 처음에는 이 한 줄만 둔다(그리드가 캔버스 높이를 갖게). 누르면 레인을 편다.
+  auto* head = new QWidget;
+  head->setObjectName(QStringLiteral("S1-timeline-head"));
+  head->setAttribute(Qt::WA_StyledBackground);
+  auto* hbox = new QHBoxLayout(head);
+  hbox->setContentsMargins(ui::metrics::kSpaceSm, 0, ui::metrics::kSpaceMd, 0);
+  hbox->setSpacing(ui::metrics::kSpaceSm);
+  toggle_ = new QToolButton(head);
+  toggle_->setObjectName(QStringLiteral("S1-timeline-toggle"));
+  toggle_->setCheckable(true);
+  toggle_->setAutoRaise(true);
+  toggle_->setFont(ui::uiFont(ui::metrics::kTextXs));
+  toggle_->setFixedHeight(kHeadHeight);
+  hbox->addWidget(toggle_);
+  hbox->addStretch(1);
+  box->addWidget(head);
+  ui::kit::setThemedStyle(head, QStringLiteral("#S1-timeline-head { background: {{tb}}; border-top: 1px solid {{ln}}; }"
+                                               " #S1-timeline-toggle { color: {{tx3}}; border: none; padding: 0 6px; }"
+                                               " #S1-timeline-toggle:hover { color: {{tx}}; }"));
+  connect(toggle_, &QToolButton::toggled, this, &LiveTimeline::setExpanded);
   auto* scroll = new QScrollArea;
   scroll->setWidgetResizable(true);
   scroll->setFrameShape(QFrame::NoFrame);
@@ -43,9 +70,8 @@ LiveTimeline::LiveTimeline(net::RestClient* rest, layout::LayoutModel* model, QW
   box->addWidget(state_);
   // 레인이 많아도 그리드를 덮지 않게 — 눈금 + 배율 줄 + 레인 4개 높이까지
   // 아래로 레인 2개는 늘 보이게(분할기가 그리드 쪽으로 다 주지 않게)
-  const int base = timeline::TimelineWidget::kRulerHeight + timeline::TimelineWidget::kBottomPad + 8;
-  setMaximumHeight(base + timeline::TimelineWidget::kLaneHeight * (kMaxVisibleLanes + 1));
-  setMinimumHeight(base + timeline::TimelineWidget::kLaneHeight * 3);
+  setExpanded(false);
+
   timeline_->setScale(timeline::Scale::H1);
   timeline_->setRange(todayStartUs(), todayStartUs() + 24LL * 3600 * 1'000'000);
   timeline_->setPlayhead(nowUs());
@@ -65,6 +91,25 @@ LiveTimeline::LiveTimeline(net::RestClient* rest, layout::LayoutModel* model, QW
   clock_.setInterval(1000);
   connect(&clock_, &QTimer::timeout, this, &LiveTimeline::tick);
   clock_.start();
+}
+
+void LiveTimeline::setExpanded(bool on) {
+  expanded_ = on;
+  {
+    const QSignalBlocker block(toggle_);
+    toggle_->setChecked(on);
+  }
+  toggle_->setText(on ? QStringLiteral("▾ 타임라인") : QStringLiteral("▸ 타임라인"));
+  toggle_->setToolTip(on ? QStringLiteral("타임라인 접기") : QStringLiteral("오늘 녹화 · 이벤트 타임라인 펴기"));
+  state_->setVisible(on);
+  if (on) {
+    const int base = kHeadHeight + timeline::TimelineWidget::kRulerHeight + timeline::TimelineWidget::kBottomPad + 8;
+    setMinimumHeight(base + timeline::TimelineWidget::kLaneHeight * 3);
+    setMaximumHeight(base + timeline::TimelineWidget::kLaneHeight * (kMaxVisibleLanes + 1));
+  } else {
+    setMinimumHeight(kHeadHeight + 1);
+    setMaximumHeight(kHeadHeight + 1);
+  }
 }
 
 void LiveTimeline::setCameraNames(std::function<QString(const QString&)> name) {
