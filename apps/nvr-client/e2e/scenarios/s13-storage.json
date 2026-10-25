@@ -1,6 +1,6 @@
 {
   "name": "s13-storage",
-  "description": "S13 저장소 · 키 — settings.open storage → 실서버 카메라로 보존 정책 · 예측 구역(ready · 저장됨) → 서버에 아직 없는 볼륨 · 이벤트 저장 대상 · 암호 모듈 · 키 구역은 서버 준비 중(가짜 데이터 없음) → 버튼은 숨기지 않고 비활성 → 캔버스 S13 과 비교",
+  "description": "S13 저장소 · 키(와이어프레임 Storage) — settings.open storage → 실서버 카메라로 보존 예측 표(ready · 읽기 전용 · 합계 줄) → 서버에 아직 없는 볼륨 · 이벤트 저장 대상 · 암호 모듈 · 키 · 파기 기록 구역은 서버 준비 중(가짜 데이터 없음) → 버튼은 숨기지 않고 비활성 + 툴팁 → 노드 고르기는 볼륨 노드가 둘 이상일 때만 → 캔버스 S13 과 비교",
   "steps": [
     { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
     { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
@@ -9,17 +9,19 @@
     { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
     { "cmd": "invoke", "intent": "settings.open", "args": { "page": "storage" }, "expect": { "known": true } },
     { "cmd": "wait", "objectName": "S13", "timeout_ms": 10000 },
-    { "note": "보존 정책 · 예측 — GET /api/v1/cameras(실서버)", "cmd": "wait", "objectName": "S13-02-state", "property": "screenState", "value": "ready", "timeout_ms": 15000 },
-    { "cmd": "state", "objectName": "S13-status", "expect": { "saveState": "saved" } },
-    { "cmd": "state", "objectName": "S13-02-total" },
-    { "note": "서버 판정 — 볼륨 API 없음", "cmd": "wait", "objectName": "S13-01-state", "property": "screenState", "value": "server_pending", "timeout_ms": 15000 },
+    { "cmd": "state", "objectName": "S13-title", "expect": { "text": "저장소 · 키" } },
+    { "note": "보존 예측 — GET /api/v1/cameras(실서버) · 읽기 전용 표 + 합계", "cmd": "wait", "objectName": "S13-02-state", "property": "screenState", "value": "ready", "timeout_ms": 15000 },
+    { "cmd": "state", "objectName": "S13-02-total", "expect": { "visible": true } },
+    { "note": "서버 판정 — 볼륨 · 대상 · 암호 모듈 · 키 · 파기 기록 API 없음", "cmd": "wait", "objectName": "S13-01-state", "property": "screenState", "value": "server_pending", "timeout_ms": 15000 },
     { "cmd": "wait", "objectName": "S13-03-state", "property": "screenState", "value": "server_pending", "timeout_ms": 15000 },
     { "cmd": "wait", "objectName": "S13-04-state-box", "property": "screenState", "value": "server_pending", "timeout_ms": 15000 },
     { "cmd": "wait", "objectName": "S13-05-state", "property": "screenState", "value": "server_pending", "timeout_ms": 15000 },
-    { "note": "권한은 있어도 서버에 없는 기능 — 비활성 + 툴팁", "cmd": "state", "objectName": "S13-01-add", "expect": { "visible": true, "enabled": false } },
-    { "cmd": "state", "objectName": "S13-save", "expect": { "visible": true, "enabled": false } },
+    { "cmd": "wait", "objectName": "S13-06-state", "property": "screenState", "value": "server_pending", "timeout_ms": 15000 },
+    { "note": "권한은 있어도 서버에 없는 기능 — 비활성 + 툴팁(숨기지 않는다)", "cmd": "state", "objectName": "S13-01-add", "expect": { "visible": true, "enabled": false } },
+    { "note": "볼륨을 모르면 노드 고르기 · 연결 안 됨 띠는 없다", "cmd": "state", "objectName": "S13-node", "expect": { "visible": false } },
+    { "cmd": "state", "objectName": "S13-nodeband", "expect": { "visible": false } },
     { "cmd": "state", "objectName": "S13-switching", "expect": { "visible": false } },
-    { "pause": 800, "cmd": "grab", "window": true, "path": "storage.png" }
+    { "cmd": "grab", "window": true, "path": "storage.png" }
   ],
   "compare": [{ "board": "S13", "image": "storage.png" }]
 }

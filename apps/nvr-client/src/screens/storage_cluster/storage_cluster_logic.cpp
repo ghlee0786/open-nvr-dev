@@ -1,6 +1,9 @@
 #include "screens/storage_cluster/storage_cluster_logic.h"
 
 #include <algorithm>
+#include <utility>
+
+#include <QLocale>
 
 #include "common/json_util.h"
 
@@ -36,6 +39,9 @@ Volume volumeFromJson(const json& j) {
   v.max_use_pct = static_cast<int>(jint(j, "max_use_pct", 95));
   v.reserve_gb = static_cast<int>(jint(j, "reserve_gb", 20));
   v.state_us = jint(j, "state_us");
+  v.pruning = j.is_object() && j.contains("pruning") && j.at("pruning").is_boolean() && j.at("pruning").get<bool>();
+  v.write_bps = jnum(j, "write_bps");
+  v.queued = jint(j, "queued", -1);
   return v;
 }
 
@@ -67,11 +73,82 @@ double usedPct(const Volume& v) {
   return std::clamp(v.used_bytes * 100.0 / v.capacity_bytes, 0.0, 100.0);
 }
 
+namespace {
+
+// 한 단위 안의 숫자 — 1 미만은 소수 둘째, 100 미만은 첫째, 그 위는 정수. 끝의 0 은 뗀다(36.0 → 36)
+QString compact(double n) {
+  QString s = QString::number(n, 'f', n < 1 ? 2 : n < 100 ? 1 : 0);
+  if (s.contains(QLatin1Char('.'))) {
+    while (s.endsWith(QLatin1Char('0'))) s.chop(1);
+    if (s.endsWith(QLatin1Char('.'))) s.chop(1);
+  }
+  return s;
+}
+
+std::pair<double, QString> unitFor(double bytes) {
+  if (bytes >= 1e12) return {1e12, QStringLiteral("TB")};
+  if (bytes >= 1e9) return {1e9, QStringLiteral("GB")};
+  return {1e6, QStringLiteral("MB")};
+}
+
+}  // namespace
+
+VolumeStatus volumeStatus(const Volume& v) {
+  if (v.state == QLatin1String("offline")) return {QStringLiteral("○ 알 수 없음"), QStringLiteral("idle")};
+  if (v.state == QLatin1String("failed")) return {QStringLiteral("✕ 고장"), QStringLiteral("bad")};
+  if (v.state == QLatin1String("draining")) return {QStringLiteral("▲ 비우는 중 · 열린 파일 닫는 중"), QStringLiteral("warn")};
+  if (v.state == QLatin1String("drained")) return {QStringLiteral("○ 쓰기 멈춤 · 읽기 전용"), QStringLiteral("idle")};
+  if (v.state != QLatin1String("active")) return {v.state, QStringLiteral("idle")};
+  if (v.role == QLatin1String("spare")) return {QStringLiteral("○ 대기 · 고장 시 자동 전환"), QStringLiteral("idle")};
+  if (v.pruning || (v.capacity_bytes > 0 && usedPct(v) >= v.max_use_pct))
+    return {QStringLiteral("▲ 오래된 것부터 삭제 중"), QStringLiteral("warn")};
+  QString text = QStringLiteral("● 정상");
+  if (v.write_bps > 0) text += QStringLiteral(" · 쓰기 %1 MB/s").arg(compact(v.write_bps / 1e6));
+  if (v.queued >= 0) text += QStringLiteral(" · 수신 대기 %1").arg(v.queued);
+  return {text, QStringLiteral("ok")};
+}
+
+QString volumeRoleLine(const Volume& v) {
+  if (v.capacity_bytes <= 0) return volumeRoleName(v.role);
+  const auto [div, unit] = unitFor(v.capacity_bytes);
+  return QStringLiteral("%1 · %2 %3").arg(volumeRoleName(v.role), compact(v.capacity_bytes / div), unit);
+}
+
+QString volumeUsageText(const Volume& v) {
+  if (v.capacity_bytes <= 0) return QStringLiteral("용량 모름");
+  if (v.role == QLatin1String("spare") && v.used_bytes <= 0) return QStringLiteral("대기");
+  const auto [div, unit] = unitFor(v.capacity_bytes);
+  return QStringLiteral("%1 / %2 %3 · %4%").arg(compact(v.used_bytes / div), compact(v.capacity_bytes / div), unit).arg(usedPct(v), 0, 'f', 0);
+}
+
+QStringList volumeNodes(const QList<Volume>& all) {
+  QStringList out;
+  for (const Volume& v : all)
+    if (!v.node.isEmpty() && !out.contains(v.node)) out << v.node;
+  return out;
+}
+
+bool nodeOffline(const QList<Volume>& all, const QString& node) {
+  bool any = false;
+  for (const Volume& v : all) {
+    if (v.node != node) continue;
+    if (v.state != QLatin1String("offline")) return false;
+    any = true;
+  }
+  return any;
+}
+
+QString groupedNumber(qint64 n) { return QLocale(QLocale::English).toString(n); }
+
 bool isLastRecordVolume(const QList<Volume>& all, const QString& id) {
+  // 노드마다 따로 녹화한다 — 같은 노드의 녹화 볼륨만 센다
+  QString node;
+  for (const Volume& v : all)
+    if (v.id == id) node = v.node;
   int writable = 0;
   bool self = false;
   for (const Volume& v : all)
-    if (v.role == QLatin1String("record") && v.state == QLatin1String("active")) {
+    if (v.node == node && v.role == QLatin1String("record") && v.state == QLatin1String("active")) {
       ++writable;
       self = self || v.id == id;
     }
@@ -103,8 +180,9 @@ RetentionEstimate estimateRetention(const QList<RetentionInput>& cams, double us
     e.need += day * c.days;
   }
   e.shortfall = usable > 0 && e.need > usable;
-  // 용량을 모르면(볼륨 목록이 없음) 줄이지 않는다 — 예상은 설정과 같다
-  const double ratio = e.shortfall ? usable / e.need : 1.0;
+  // 예상 = 설정 일수 × (쓸 수 있는 용량 / 필요량) — 넉넉하면 설정보다 길고(✓ 34일), 모자라면 짧다(▲ 26일).
+  // 용량을 모르면(볼륨 목록이 없음) 설정과 같게 둔다.
+  const double ratio = usable > 0 && e.need > 0 ? usable / e.need : 1.0;
   for (const RetentionInput& c : cams) e.est_days << (c.kbps > 0 ? c.days * ratio : -1.0);
   return e;
 }
@@ -207,6 +285,27 @@ QString historyKindText(const HistoryRow& r) {
 QString historyGapText(const HistoryRow& r) {
   if (r.gap_cameras <= 0) return QStringLiteral("✓ 0초");
   return QStringLiteral("▲ %1대 · 평균 %2초").arg(r.gap_cameras).arg(r.gap_avg_ms / 1000.0, 0, 'f', 1);
+}
+
+QList<GapRow> switchoverGapRows(const json& placement, bool overlap) {
+  const bool known = placement.is_object();
+  auto count = [&](const char* key) { return known && placement.contains(key) ? static_cast<int>(jint(placement, key)) : -1; };
+  const int dual = count("dual"), failover = count("failover"), limited = count("session_limited");
+  // 겹쳐 넘기기: 새 노드가 먼저 녹화를 시작한다(공백 0). 카메라 세션 한도로 겹칠 수 없는 카메라만 즉시 옮긴다(연결 + 첫 I-frame).
+  if (overlap)
+    return {{QStringLiteral("이중 녹화"), dual, QStringLiteral("✓ 0초"), false},
+            {QStringLiteral("장애 조치 · 겹침 가능"), failover >= 0 && limited >= 0 ? failover - limited : -1, QStringLiteral("✓ 0초"), false},
+            {QStringLiteral("세션 한도로 즉시 이전"), limited, QStringLiteral("▲ 1.5~2.5초"), true}};
+  return {{QStringLiteral("이중 녹화"), dual, QStringLiteral("✓ 0초"), false},
+          {QStringLiteral("장애 조치"), failover, QStringLiteral("▲ 1.5~2.5초"), true},
+          {QStringLiteral("GOP 2초 카메라"), count("gop_long"), QStringLiteral("▲ 최대 3초"), true}};
+}
+
+QString switchoverAckText(const json& placement, bool overlap) {
+  const int n = static_cast<int>(jint(placement, overlap ? "session_limited" : "failover", -1));
+  const QString who = n >= 0 ? QStringLiteral("%1대에").arg(n) : QStringLiteral("일부 카메라에");
+  return overlap ? QStringLiteral("%1 최대 2.5초 공백이 생기는 것을 확인했습니다").arg(who)
+                 : QStringLiteral("%1 최대 3초 공백이 생기는 것을 확인했습니다").arg(who);
 }
 
 }  // namespace nvr::client::screens::storage_cluster

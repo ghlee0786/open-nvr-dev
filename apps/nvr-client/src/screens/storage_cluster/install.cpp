@@ -16,6 +16,10 @@ void installStorageCluster(const ScreenContext& ctx) {
   ctx.host->addSettingsPage(QStringLiteral("storage"), QStringLiteral("저장소 · 키"), QStringLiteral("시스템"), [ctx, notice]() -> QWidget* {
     auto* page = new storage_cluster::StoragePage({ctx.rest, ctx.session});
     QObject::connect(page, &storage_cluster::StoragePage::notice, page, notice);
+    // 노드 연결 안 됨 띠의 [이중화 보기]
+    ScreenHost* host = ctx.host;
+    QObject::connect(page, &storage_cluster::StoragePage::openCluster, page,
+                     [host] { host->invoke(QStringLiteral("settings.open"), {{QStringLiteral("page"), QStringLiteral("cluster")}}); });
     return page;
   });
   ctx.host->addSettingsPage(QStringLiteral("cluster"), QStringLiteral("이중화"), QStringLiteral("시스템"), [ctx, notice]() -> QWidget* {

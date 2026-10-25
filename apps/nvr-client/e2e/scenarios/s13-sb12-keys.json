@@ -1,0 +1,24 @@
+{
+  "name": "s13-sb12-keys",
+  "description": "SB12 보존기간 파기 · 용량 · 키 관리(S13 · S14) — 저장소 화면에서 파기 기록(S13-06) · 보존 예측(S13-02) · 키(S13-05)를 보고 → 키 API 가 없는 실서버에서는 [KEK 교체] · [키 백업] · [자가시험 실행]이 숨지 않고 비활성 + 툴팁 → 이중화 화면(S14)으로 옮겨 노드 상태를 확인. 서버에 /keys · /storage/shred-log 가 생기면 KEK 교체 3단계(입력 → 두 노드 준비 → 적용)와 키 백업 → 시험 복호화를 이어서 확인한다(가짜 서버 시험 tests/screens_storage_cluster 가 그 흐름을 덮는다).",
+  "steps": [
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "note": "SB12 컷 1 · 3 — 파기 기록 · 보존 예측", "cmd": "invoke", "intent": "settings.open", "args": { "page": "storage" }, "expect": { "known": true } },
+    { "cmd": "wait", "objectName": "S13", "timeout_ms": 10000 },
+    { "cmd": "wait", "objectName": "S13-02-state", "property": "screenState", "value": "ready", "timeout_ms": 15000 },
+    { "cmd": "state", "objectName": "S13-02-total", "expect": { "visible": true } },
+    { "cmd": "wait", "objectName": "S13-06-state", "property": "screenState", "value": "server_pending", "timeout_ms": 15000 },
+    { "note": "SB12 컷 4 · 5 — 키 백업 · KEK 교체: 서버 준비 중이면 비활성", "cmd": "wait", "objectName": "S13-05-state", "property": "screenState", "value": "server_pending", "timeout_ms": 15000 },
+    { "cmd": "state", "objectName": "S13-05-pass", "expect": { "visible": false } },
+    { "cmd": "grab", "window": true, "path": "sb12-storage.png" },
+    { "note": "S14 — 두 노드 상태(KEK 교체는 두 노드가 모두 준비돼야 적용)", "cmd": "invoke", "intent": "settings.open", "args": { "page": "cluster" }, "expect": { "known": true } },
+    { "cmd": "wait", "objectName": "S14-state", "property": "screenState", "value": "ready", "timeout_ms": 15000 },
+    { "cmd": "state", "objectName": "S14-01-role-0", "expect": { "role": "active" } },
+    { "cmd": "grab", "window": true, "path": "sb12-cluster.png" }
+  ],
+  "compare": [{ "board": "S13", "image": "sb12-storage.png" }, { "board": "S14", "image": "sb12-cluster.png" }]
+}

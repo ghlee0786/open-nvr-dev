@@ -54,9 +54,59 @@ TEST(StorageClusterLogic, RetentionEstimateScalesWhenShort) {
   EXPECT_EQ(e.est_days[1], -1);  // 비트레이트 모름
   const RetentionEstimate ok = estimateRetention({{QStringLiteral("a"), 8000, 7}}, usable);
   EXPECT_FALSE(ok.shortfall);
-  EXPECT_DOUBLE_EQ(ok.est_days[0], 7);
-  // 용량을 모르면 줄이지 않는다
-  EXPECT_FALSE(estimateRetention({{QStringLiteral("a"), 8000, 30}}, 0).shortfall);
+  // 넉넉하면 설정보다 길게(와이어프레임 "✓ 34일")
+  EXPECT_NEAR(ok.est_days[0], 7 * 1.8e12 / 6.048e11, 1e-6);
+  // 용량을 모르면 설정 그대로
+  const RetentionEstimate unknown = estimateRetention({{QStringLiteral("a"), 8000, 30}}, 0);
+  EXPECT_FALSE(unknown.shortfall);
+  EXPECT_DOUBLE_EQ(unknown.est_days[0], 30);
+}
+
+TEST(StorageClusterLogic, VolumeRowTextsLikeWireframe) {
+  QList<Volume> v = volumesFromJson(json::array(
+      {{{"id", 1}, {"node", "NODE-A"}, {"role", "record"}, {"capacity_bytes", 36e12}, {"used_bytes", 25.9e12}, {"write_bps", 31e6}},
+       {{"id", 2}, {"node", "NODE-A"}, {"role", "record"}, {"capacity_bytes", 12e12}, {"used_bytes", 10.6e12}, {"pruning", true}},
+       {{"id", 3}, {"node", "NODE-A"}, {"role", "event"}, {"capacity_bytes", 2e12}, {"used_bytes", 0.62e12}},
+       {{"id", 4}, {"node", "NODE-A"}, {"role", "spare"}, {"capacity_bytes", 12e12}, {"used_bytes", 0}},
+       {{"id", 5}, {"node", "NODE-B"}, {"role", "record"}, {"state", "offline"}, {"capacity_bytes", 36e12}, {"used_bytes", 25.6e12}}}));
+  EXPECT_EQ(volumeRoleLine(v[0]), QStringLiteral("녹화 · 36 TB"));
+  EXPECT_EQ(volumeUsageText(v[0]), QStringLiteral("25.9 / 36 TB · 72%"));
+  EXPECT_EQ(volumeUsageText(v[2]), QStringLiteral("0.62 / 2 TB · 31%"));
+  EXPECT_EQ(volumeUsageText(v[3]), QStringLiteral("대기"));
+  EXPECT_EQ(volumeStatus(v[0]).text, QStringLiteral("● 정상 · 쓰기 31 MB/s"));
+  EXPECT_EQ(volumeStatus(v[0]).tone, QStringLiteral("ok"));
+  EXPECT_EQ(volumeStatus(v[1]).text, QStringLiteral("▲ 오래된 것부터 삭제 중"));
+  EXPECT_EQ(volumeStatus(v[3]).text, QStringLiteral("○ 대기 · 고장 시 자동 전환"));
+  EXPECT_EQ(volumeStatus(v[4]).text, QStringLiteral("○ 알 수 없음"));
+  EXPECT_EQ(volumeStatus(v[4]).tone, QStringLiteral("idle"));
+  EXPECT_EQ(volumeNodes(v), (QStringList{QStringLiteral("NODE-A"), QStringLiteral("NODE-B")}));
+  EXPECT_TRUE(nodeOffline(v, QStringLiteral("NODE-B")));
+  EXPECT_FALSE(nodeOffline(v, QStringLiteral("NODE-A")));
+  EXPECT_FALSE(nodeOffline(v, QStringLiteral("없음")));
+  // 마지막 녹화 볼륨은 노드마다 센다 — B 의 꺼진 볼륨은 A 의 판정에 끼지 않는다
+  EXPECT_FALSE(isLastRecordVolume(v, QStringLiteral("1")));
+  v[1].state = QStringLiteral("drained");
+  EXPECT_TRUE(isLastRecordVolume(v, QStringLiteral("1")));
+  EXPECT_EQ(groupedNumber(18422), QStringLiteral("18,422"));
+}
+
+TEST(StorageClusterLogic, SwitchoverGapRowsLikeWireframe) {
+  const json pl = {{"failover", 42}, {"dual", 6}, {"session_limited", 3}, {"gop_long", 9}};
+  const QList<GapRow> ov = switchoverGapRows(pl, true);
+  ASSERT_EQ(ov.size(), 3);
+  EXPECT_EQ(ov[1].kind, QStringLiteral("장애 조치 · 겹침 가능"));
+  EXPECT_EQ(ov[1].cameras, 39);
+  EXPECT_EQ(ov[2].gap, QStringLiteral("▲ 1.5~2.5초"));
+  EXPECT_TRUE(ov[2].warn);
+  const QList<GapRow> now = switchoverGapRows(pl, false);
+  EXPECT_EQ(now[1].cameras, 42);
+  EXPECT_EQ(now[2].kind, QStringLiteral("GOP 2초 카메라"));
+  EXPECT_EQ(now[2].gap, QStringLiteral("▲ 최대 3초"));
+  EXPECT_EQ(switchoverAckText(pl, true), QStringLiteral("3대에 최대 2.5초 공백이 생기는 것을 확인했습니다"));
+  EXPECT_EQ(switchoverAckText(pl, false), QStringLiteral("42대에 최대 3초 공백이 생기는 것을 확인했습니다"));
+  // 서버가 세지 않았으면 "—"(-1)
+  EXPECT_EQ(switchoverGapRows(json(), true)[0].cameras, -1);
+  EXPECT_EQ(switchoverAckText(json(), true), QStringLiteral("일부 카메라에 최대 2.5초 공백이 생기는 것을 확인했습니다"));
 }
 
 TEST(StorageClusterLogic, NodesFromStatusAndLag) {
