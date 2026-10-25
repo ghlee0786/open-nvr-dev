@@ -384,9 +384,10 @@ TEST(RtspClientUdp, StreamsOverUdp) {
   EXPECT_EQ(client.cache()["transport"], "udp");
 }
 
-TEST(RtspClientClose, StopGivesNoCallbacksAndConnectFailureIsNetwork) {
+TEST(RtspClientClose, StopGivesNoCallbacksAndConnectRefusedIsSessionLimit) {
   IoThread io;
-  // 아무도 듣지 않는 포트 → TCP_CONNECT 실패(network)
+  // 아무도 듣지 않는 포트 → TCP_CONNECT 실패. 연결 거부는 세션 한도에 닿은 카메라의 거절로 분류한다(R3.3 · R20.2) —
+  // 서비스가 내려간 카메라와의 구분은 ingest 가 한다(열린 세션이 없으면 실측 한도로 남기지 않는다).
   {
     Events ev;
     RtspOptions o;
@@ -396,7 +397,7 @@ TEST(RtspClientClose, StopGivesNoCallbacksAndConnectFailureIsNetwork) {
     client.start();
     ASSERT_TRUE(ev.waitFor([&] { return ev.closed.has_value(); }, 15s)) << ev.dump();
     std::lock_guard lk(ev.mu);
-    EXPECT_EQ(ev.closed->first, "network");
+    EXPECT_EQ(ev.closed->first, "session_limit");
     const StageEvent* tcp = ev.find(Stage::TcpConnect);
     ASSERT_NE(tcp, nullptr);
     EXPECT_FALSE(tcp->ok);

@@ -28,6 +28,7 @@ struct StageEvent {
   bool skipped = false;
   std::string detail;
   // network | auth | not_found | unsupported | timeout | server_error | stale_cache(fast_start 캐시가 스트림과 다르다)
+  // | session_limit(DESCRIBE · SETUP 453 · 503, TCP 연결 거부 — 카메라 세션 한도, R20.2)
   std::string failure_class;
 };
 

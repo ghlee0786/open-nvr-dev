@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <climits>
 #include <deque>
 #include <optional>
 #include <random>
@@ -30,6 +31,7 @@ constexpr int kIoThreads = 2;
 constexpr int kAuthFailLimit = 3;
 constexpr int64_t kAuthLockMs = 5 * 60 * 1000;
 constexpr std::array<int64_t, 6> kBackoffMs = {1000, 2000, 4000, 8000, 16000, 30000};
+constexpr auto kObservedWriteGap = std::chrono::minutes(1);
 
 enum class State { Idle, Connecting, Streaming, Backoff };
 
@@ -94,6 +96,14 @@ struct CameraSessionManager::Channel {
   bool online = false;
   std::deque<json> attempts;
   bool reopen = false;  // 설정이 바뀌어 다시 열어야 한다
+  // 카메라가 세션을 거절해(session_limit) 이 단계를 열지 않는다 — 시청자는 녹화 채널(stream 0) 프레임을 이 stream
+  // 번호로 받는다. 시청자가 모두 떠나면(linger 뒤) 풀리고, 다음 시청은 다시 자기 단계를 열어 본다.
+  bool fanout = false;
+  // stream 0 에서만 쓴다(fanout_mu): 팬아웃할 stream 과 그 stream 이 갈아탔는지, 마지막 StreamParams.
+  // 프레임 경로가 mu_ 없이 읽으므로 따로 잠근다. fanout_mu 를 쥔 채 mu_ 를 잡지 않는다.
+  std::mutex fanout_mu;
+  std::vector<std::pair<int, bool>> fanout_to;
+  std::shared_ptr<const nvr::StreamParams> params;
   rtsp::RtspClient::Stats last_stats;
   asio::steady_timer retry_timer, linger_timer;
 };
@@ -223,8 +233,66 @@ void CameraSessionManager::configureLocked(Channel& ch, const Target& t) {
 }
 
 bool CameraSessionManager::wantedLocked(const Channel& ch) const {
-  return started_ && ch.configured && ch.enabled && !ch.url.empty() &&
-         (ch.record_wanted || ch.refs > 0 || ch.lingering);
+  return started_ && ch.configured && ch.enabled && !ch.url.empty() && !ch.fanout &&
+         (ch.record_wanted || ch.refs > 0 || ch.lingering || (ch.stream == 0 && fanoutViewersLocked(ch.camera_id)));
+}
+
+bool CameraSessionManager::fanoutViewersLocked(const std::string& camera_id) const {
+  for (auto it = channels_.lower_bound({camera_id, INT_MIN}); it != channels_.end() && it->first.first == camera_id; ++it)
+    if (it->second->fanout) return true;
+  return false;
+}
+
+int CameraSessionManager::openSessionsLocked(const std::string& camera_id, const Channel* except) const {
+  int n = 0;
+  for (auto it = channels_.lower_bound({camera_id, INT_MIN}); it != channels_.end() && it->first.first == camera_id; ++it)
+    n += it->second.get() != except &&
+         (it->second->state == State::Connecting || it->second->state == State::Streaming);
+  return n;
+}
+
+void CameraSessionManager::syncFanoutLocked(const std::string& camera_id) {
+  auto it0 = channels_.find({camera_id, 0});
+  if (it0 == channels_.end()) return;
+  std::vector<std::pair<int, bool>> next;
+  for (auto it = channels_.lower_bound({camera_id, 1}); it != channels_.end() && it->first.first == camera_id; ++it)
+    if (it->second->fanout) next.emplace_back(it->first.second, false);
+  Channel& c0 = *it0->second;
+  std::lock_guard fl(c0.fanout_mu);
+  for (auto& [stream, started] : next)
+    for (const auto& [old_stream, old_started] : c0.fanout_to)
+      if (old_stream == stream) started = old_started;
+  c0.fanout_to = std::move(next);
+}
+
+void CameraSessionManager::forwardFanout(Channel& ch, const std::shared_ptr<const nvr::Frame>& f) {
+  std::vector<int> to, starting;
+  std::shared_ptr<const nvr::StreamParams> params;
+  {
+    std::lock_guard fl(ch.fanout_mu);
+    if (ch.fanout_to.empty()) return;
+    params = ch.params;
+    for (auto& [stream, started] : ch.fanout_to) {
+      if (!started) {
+        // 받던 단계의 GOP 와 섞이지 않게 녹화 채널의 키프레임에서 갈아탄다.
+        if (!params || f->track != nvr::Track::Video || !f->key) continue;
+        started = true;
+        starting.push_back(stream);
+      }
+      to.push_back(stream);
+    }
+  }
+  if (to.empty()) return;
+  std::shared_lock lk(sinks_mu_);
+  for (auto* s : sinks_) {
+    // 녹화기는 stream 0 으로 이미 받았다 — 같은 프레임을 다른 stream 번호로 주지 않는다.
+    if (std::find(record_sinks_.begin(), record_sinks_.end(), s) != record_sinks_.end()) continue;
+    for (int st : starting) {
+      s->onChannelDown(ch.camera_id, st);  // 라이브 단계의 남은 GOP 캐시를 버린다
+      s->onStreamInfo(ch.camera_id, st, *params);
+    }
+    for (int st : to) s->onFrame(ch.camera_id, st, f);
+  }
 }
 
 // 원하는 상태와 지금 상태를 맞춘다.
@@ -233,11 +301,20 @@ void CameraSessionManager::applyLocked(const std::shared_ptr<Channel>& ch, std::
     ch->reopen = false;
     closeLocked(ch, to_close);
   }
+  const bool fanout_done = ch->fanout && ch->refs == 0 && !ch->lingering;
+  if (fanout_done) {
+    ch->fanout = false;
+    syncFanoutLocked(ch->camera_id);
+  }
   const bool wanted = wantedLocked(*ch);
   if (wanted && ch->state == State::Idle)
     openLocked(ch);
   else if (!wanted)
     closeLocked(ch, to_close);
+  // 팬아웃 시청자가 모두 떠났다 — 녹화를 하지 않는 카메라면 녹화 채널도 닫는다.
+  if (fanout_done)
+    if (auto it = channels_.find({ch->camera_id, 0}); it != channels_.end() && !wantedLocked(*it->second))
+      closeLocked(it->second, to_close);
 }
 
 // 클라이언트를 떼어 to_close 로 넘긴다. RtspClient::stop 은 도는 콜백이 끝나기를 기다리므로, 그 콜백이 기다리는
@@ -258,6 +335,11 @@ void CameraSessionManager::openLocked(const std::shared_ptr<Channel>& ch) {
   ch->retry_timer.cancel();
   const uint64_t gen = ++ch->gen;
   ch->state = State::Connecting;
+  if (ch->stream == 0) {
+    // 새 세션의 첫 키프레임에서 팬아웃 stream 도 다시 갈아탄다.
+    std::lock_guard fl(ch->fanout_mu);
+    for (auto& e : ch->fanout_to) e.second = false;
+  }
   ch->attempts.push_back(json{{"attempt", ++ch->attempt}, {"started_us", nvr::nowUs()}, {"ok", false},
                               {"stages", json::array()}});
   while (ch->attempts.size() > kMaxAttempts) ch->attempts.pop_front();
@@ -311,6 +393,11 @@ void CameraSessionManager::openLocked(const std::shared_ptr<Channel>& ch) {
   c->on_stream_info = [this, w, gen](const nvr::StreamParams& p) {
     auto ch = w.lock();
     if (!ch || ch->gen != gen) return;
+    if (ch->stream == 0) {
+      std::lock_guard fl(ch->fanout_mu);
+      ch->params = std::make_shared<const nvr::StreamParams>(p);
+      for (auto& e : ch->fanout_to) e.second = false;  // 다음 키프레임에서 새 StreamParams 를 알린다
+    }
     std::shared_lock lk(sinks_mu_);
     for (auto* s : sinks_) s->onStreamInfo(ch->camera_id, ch->stream, p);
   };
@@ -321,10 +408,13 @@ void CameraSessionManager::openLocked(const std::shared_ptr<Channel>& ch) {
     if (f->track == nvr::Track::Video) ch->last_ts = f->ts_us;
     // live_only 의 오디오는 청취(LiveHub)에만 가고 녹화기에는 가지 않는다(R8.10).
     const bool no_record = f->track == nvr::Track::Audio && !ch->record_audio;
-    std::shared_lock lk(sinks_mu_);
-    for (auto* s : sinks_)
-      if (!no_record || std::find(record_sinks_.begin(), record_sinks_.end(), s) == record_sinks_.end())
-        s->onFrame(ch->camera_id, ch->stream, f);
+    {
+      std::shared_lock lk(sinks_mu_);
+      for (auto* s : sinks_)
+        if (!no_record || std::find(record_sinks_.begin(), record_sinks_.end(), s) == record_sinks_.end())
+          s->onFrame(ch->camera_id, ch->stream, f);
+    }
+    if (ch->stream == 0) forwardFanout(*ch, f);
   };
   // 캐시가 바뀔 때마다(STREAMING · GOP 측정 · 대역 내 SPS 변경) 다음 연결에 쓰고 DB 에 남긴다.
   c->on_cache = [this, w, gen](const json& cache) {
@@ -361,6 +451,26 @@ void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t
   bool went_offline = false, auth_locked = false;
   int64_t delay_ms = 0;
   std::optional<json> stale;  // stale_cache 로 SDP 를 지운 캐시
+  const bool limit = failure_class == "session_limit";
+  bool lim = false;                 // 세션 한도로 다룬다(limit 이고 카메라가 내려간 것이 아니다)
+  int observed = 0;                 // session_limit 때 남길 실측 한도
+  std::vector<Closing> to_close;    // 녹화 채널에 세션을 내주려고 닫는 라이브 단계
+  std::optional<Target> target;     // 녹화 채널을 아직 설정하지 않은 카메라(녹화 꺼짐)의 팬아웃용
+  int peers = 0;
+  if (limit) {
+    // DB · 피어 조회는 mu_ 밖에서 한다.
+    std::function<std::map<std::string, int>()> peer_fn;
+    {
+      std::lock_guard lk(mu_);
+      peer_fn = peer_counts_;
+    }
+    if (peer_fn) {
+      const auto counts = peer_fn();
+      if (auto it = counts.find(ch->camera_id); it != counts.end()) peers = std::max(0, it->second);
+    }
+    if (ch->stream != 0)
+      if (auto t = loadTargets(&ch->camera_id); !t.empty()) target = std::move(t[0].second);
+  }
   {
     std::lock_guard lk(mu_);
     if (ch->gen != gen) return;
@@ -383,7 +493,33 @@ void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t
       delay_ms = jitter(kBackoffMs[std::min<size_t>(ch->backoff_idx, kBackoffMs.size() - 1)]);
       ++ch->backoff_idx;
     }
-    delay_ms = std::max<int64_t>(1, static_cast<int64_t>(delay_ms * opts_.backoff_scale));
+    const int open_now = openSessionsLocked(ch->camera_id, ch.get()) + peers;
+    // 열린 세션이 하나도 없는데 TCP 연결이 거부되면 한도가 아니라 카메라 RTSP 서비스가 내려간 것이다(재부팅 등) —
+    // 실측 한도를 1 로 깎지 않고 보통 실패처럼 다시 시도한다.
+    // (RtspClient 의 실패 detail 은 "<단계>: …" 꼴이다.)
+    lim = limit && !(open_now == 0 && detail.rfind("TCP_CONNECT", 0) == 0);
+    if (lim) {
+      // 카메라가 세션을 더 받지 않는다 — 그 순간 열려 있던 수(이 채널 빼고, 피어 포함)가 실측 한도다(R20.2).
+      observed = std::max(1, open_now);
+      if (ch->stream != 0) {
+        // 라이브 단계는 다시 시도하지 않고 시청자를 녹화 채널 팬아웃으로 보낸다.
+        ch->fanout = ch->refs > 0 || ch->lingering;
+        auto c0 = channelLocked(ch->camera_id, 0);
+        if (!c0->configured && target) configureLocked(*c0, *target);
+        if (wantedLocked(*c0) && c0->state == State::Idle) openLocked(c0);
+      } else {
+        // 녹화 채널이 막혔다 — 라이브 단계를 닫아 세션을 내주고, 그 시청자를 녹화 채널 팬아웃으로 옮긴 뒤 곧 다시 연다.
+        for (auto it = channels_.lower_bound({ch->camera_id, 1});
+             it != channels_.end() && it->first.first == ch->camera_id; ++it) {
+          auto& live = it->second;
+          if (live->fanout || (live->refs == 0 && !live->lingering)) continue;
+          closeLocked(live, to_close);
+          live->fanout = true;
+        }
+        if (!to_close.empty())
+          delay_ms = std::max<int64_t>(1, static_cast<int64_t>(jitter(kBackoffMs[0]) * opts_.backoff_scale));
+      }
+    }
     if (wantedLocked(*ch)) {
       ch->state = State::Backoff;
       scheduleRetry(ch, delay_ms);
@@ -392,10 +528,21 @@ void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t
     }
   }
   old.reset();
+  finishClosing(std::move(to_close));
   if (stale) saveCache(ch->camera_id, ch->name(), *stale);
+  if (lim) {
+    saveObservedMax(ch->camera_id, observed);
+    nvr::log::json({{"level", "warn"}, {"cam", ch->camera_id}, {"ch", ch->name()}, {"msg", "카메라 세션 한도"},
+                    {"observed_max_sessions", observed}, {"detail", detail}});
+  }
   {
     std::shared_lock lk(sinks_mu_);
     for (auto* s : sinks_) s->onChannelDown(ch->camera_id, ch->stream);
+  }
+  // 팬아웃 전달은 끊김을 알린 뒤에 건다 — 먼저 걸면 갈아탄 키프레임을 위 onChannelDown 이 지운다.
+  if (lim) {
+    std::lock_guard lk(mu_);
+    syncFanoutLocked(ch->camera_id);
   }
   if (went_offline)
     event(ch->camera_id, "camera.offline", 2, {{"ch", ch->name()}, {"failure_class", failure_class}, {"detail", detail}});
@@ -446,6 +593,38 @@ void CameraSessionManager::saveCache(const std::string& camera_id, const std::st
   } catch (const std::exception& ex) {
     nvr::log::json({{"level", "warn"}, {"cam", camera_id}, {"msg", "rtsp_cache 저장 실패"}, {"detail", ex.what()}});
   }
+}
+
+void CameraSessionManager::saveObservedMax(const std::string& camera_id, int sessions) {
+  std::lock_guard lk(cache_mu_);
+  try {
+    db::CameraRepo repo(db_);
+    auto cam = repo.get(camera_id);
+    if (!cam) return;
+    json all = cam->rtsp_cache.is_object() ? cam->rtsp_cache : json::object();
+    if (all.value("observed_max_sessions", json()) == sessions) return;
+    const auto now = std::chrono::steady_clock::now();
+    auto it = observed_saved_.find(camera_id);
+    if (it != observed_saved_.end() && now - it->second < kObservedWriteGap) return;
+    all["observed_max_sessions"] = sessions;
+    repo.updateFields(camera_id, {{"rtsp_cache", all}});
+    observed_saved_[camera_id] = now;
+  } catch (const std::exception& ex) {
+    nvr::log::json({{"level", "warn"}, {"cam", camera_id}, {"msg", "observed_max_sessions 저장 실패"}, {"detail", ex.what()}});
+  }
+}
+
+std::map<std::string, int> CameraSessionManager::sessionCounts() const {
+  std::lock_guard lk(mu_);
+  std::map<std::string, int> out;
+  for (const auto& [key, ch] : channels_)
+    if (ch->state == State::Connecting || ch->state == State::Streaming) ++out[key.first];
+  return out;
+}
+
+void CameraSessionManager::setPeerSessionCounts(std::function<std::map<std::string, int>()> fn) {
+  std::lock_guard lk(mu_);
+  peer_counts_ = std::move(fn);
 }
 
 void CameraSessionManager::invalidateSdp(const std::string& camera_id) {
@@ -580,6 +759,7 @@ json CameraSessionManager::diagnostics(const std::string& camera_id) {
     chans[ch.name()] = {{"state", stateName(ch.state)},
                    {"attempts", json(ch.attempts)},
                    {"stats", statsJson(ch.client ? ch.client->stats() : ch.last_stats)}};
+    if (ch.fanout) chans[ch.name()]["fanout"] = true;  // 세션 한도로 녹화 채널 팬아웃 중(R20.2)
   }
   if (!known && !any) return nullptr;
   return {{"camera_id", camera_id}, {"channels", std::move(chans)}};

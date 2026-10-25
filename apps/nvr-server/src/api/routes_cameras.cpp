@@ -8,6 +8,7 @@
 
 #include "db/repos.h"
 #include "ingest/audio_policy.h"
+#include "ingest/session_budget.h"
 
 namespace nvr::server::api {
 
@@ -108,6 +109,13 @@ void registerCameraRoutes(ApiServer& api, RouteContext& d) {
               auto c = merged(*old, body(req));
               c.id = old->id;
               if (auto e = checkCamera(c)) return sendError(res, 400, e->code, e->message);
+              // 카메라 전체 저장으로도 이중 녹화를 켤 수 있으므로 녹화 설정 저장과 같은 예산 검사를 한다(R20.2).
+              // 한도는 같은 저장에서 바꾼 max_sessions 를 쓰고, 켜는지는 저장 전 녹화 설정과 비교한다.
+              dto::Camera before = c;
+              before.recording = old->recording;
+              if (auto b = ingest::checkSessionBudget(before, c.recording, 0); !b.ok)
+                return sendError(res, 409, "session_budget", "카메라 세션 예산을 넘는 녹화 설정이다",
+                                 {{"max_sessions", b.max_sessions}, {"needed", b.needed}});
               saveCamera(d, p, req, &*old, c);
               auditWrite(d, p, req, "camera.update", c.id, c.password.empty() ? "" : "password");
               sendJson(res, 200, cameraOut(d, *repo.get(c.id), d.perms->cameraPerms(p, c.id)));
@@ -137,6 +145,10 @@ void registerCameraRoutes(ApiServer& api, RouteContext& d) {
               if (!c) return sendError(res, 404, "not_found", "카메라가 없다");
               auto rec = merged(c->recording, body(req));
               if (auto e = checkRecording(rec)) return sendError(res, 400, "bad_request", *e);
+              // 피어 세션 수(하트비트 camera_sessions)는 이중화 조립이 넘겨 줄 때까지 0(단일 구성)이다.
+              if (auto b = ingest::checkSessionBudget(*c, rec, 0); !b.ok)
+                return sendError(res, 409, "session_budget", "카메라 세션 예산을 넘는 녹화 설정이다",
+                                 {{"max_sessions", b.max_sessions}, {"needed", b.needed}});
               repo.updateFields(c->id, {{"recording", rec}});
               auditWrite(d, p, req, "camera.recording", c->id, json(rec).dump());
               sendJson(res, 200, rec);

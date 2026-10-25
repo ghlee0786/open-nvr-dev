@@ -229,6 +229,23 @@ TEST(OnvifParsers, VideoEncoderOptionsMedia2AndMedia1) {
   EXPECT_EQ(h264["profiles"], json::parse(R"(["Baseline","Main","High"])"));
 }
 
+// 인코더 인스턴스 수(참고용, R20.2) — Media2 Info/Total · Media1 TotalNumber. 인스턴스 조회의 ConfigurationToken 은
+// VideoSourceConfiguration 의 token 이다(SourceToken 이 아니다).
+TEST(OnvifParsers, VideoEncoderInstancesMedia2AndMedia1) {
+  EXPECT_EQ(parseVideoEncoderInstances(sample("hikvision/tr2_GetVideoEncoderInstances.xml")), 3);
+  EXPECT_EQ(parseVideoEncoderInstances(sample("dahua/trt_GetGuaranteedNumberOfVideoEncoderInstances.xml")), 4);
+  EXPECT_FALSE(parseVideoEncoderInstances(sample("hikvision/tr2_GetVideoEncoderConfigurationOptions.xml")));
+  EXPECT_FALSE(parseVideoEncoderInstances("<not xml"));
+
+  auto hik = parseMedia2Profiles(sample("hikvision/tr2_GetProfiles.xml"));
+  ASSERT_TRUE(hik && !hik->empty());
+  EXPECT_EQ((*hik)[0].video_source_config_token, "VideoSourceToken");
+  EXPECT_EQ((*hik)[0].video_source_token, "VideoSource_1");
+  auto dh = parseMedia1Profiles(sample("dahua/trt_GetProfiles.xml"));
+  ASSERT_TRUE(dh && !dh->empty());
+  EXPECT_EQ((*dh)[0].video_source_config_token, "00000");
+}
+
 TEST(OnvifParsers, PtzNodesConfigurationsPresets) {
   auto nodes = parsePtzNodes(sample("hikvision/tptz_GetNodes.xml"));
   ASSERT_EQ(nodes.size(), 1u);

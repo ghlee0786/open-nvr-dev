@@ -43,6 +43,7 @@ std::vector<std::string> estimateProfiles(const nlohmann::json& service_urls);
 struct ProfileInfo {
   nvr::dto::MediaProfile profile;  // rtsp_uri · snapshot_uri 는 비어 있다(GetStreamUri · GetSnapshotUri 로 채운다)
   std::string video_source_token;
+  std::string video_source_config_token;  // VideoSourceConfiguration 의 token — 인코더 인스턴스 조회의 ConfigurationToken
 };
 // Media2 GetProfiles(tr2:Profiles/Configurations/VideoEncoder)
 std::optional<std::vector<ProfileInfo>> parseMedia2Profiles(std::string_view xml);
@@ -54,6 +55,9 @@ std::optional<std::string> parseMediaUri(std::string_view xml);
 // GetVideoEncoderConfigurationOptions(Media1 · Media2) →
 // [{"encoding","resolutions":[[w,h]…],"gov_min","gov_max","fps_min","fps_max","bitrate_min","bitrate_max","profiles":[…]}]
 nlohmann::json parseVideoEncoderOptions(std::string_view xml);
+// GetVideoEncoderInstances(Media2 Info/Total) · GetGuaranteedNumberOfVideoEncoderInstances(Media1 TotalNumber) →
+// 인코더 인스턴스 수. capabilities.encoder_instances 에 참고로만 둔다 — RTSP 세션 한도가 아니다(R20.2).
+std::optional<int> parseVideoEncoderInstances(std::string_view xml);
 
 // PTZ GetNodes → [{"token","name","spaces":[…],"max_presets","home_supported"}]
 nlohmann::json parsePtzNodes(std::string_view xml);
