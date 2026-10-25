@@ -13,6 +13,10 @@ objectName `S1-10-<행>-<열>` · 빈 탭 카드 `S1-13`. 아래는 이번에 �
   (T0 10초 초과, 깜박임 대기 3초, "5초 후 재시도" 반올림, 녹화 공백 경과 초)만 주입 시계로 바꾸면 된다.
   live_screen.cpp 는 이미 `setFailover` 를, live_page.cpp 는 `gridEditRequested(QString)` 신호를 '있으면' 잇게 되어 있어 그대로 맞물린다.
 - effect: 결정 1–7(앞선 기록)이 그대로 유효하다.
+- 사용자 추가 지시(작업 중): "db1dbe3 · cac7d0d 를 git show 로 확인해 옮겨 쓰고, 되돌림 원인인 시험만 조건 대기 · 빈 포트로 고친다".
+  `git diff --stat dcc2903 db1dbe3` · `git diff --stat dcc2903 cac7d0d`(gridview · tests/gridview · e2e/scenarios)가 모두 비어 있다 —
+  세 커밋의 구현이 같으므로 이미 되살린 것이 그 구현이다. 이 카드의 시험은 서버 · 소켓을 열지 않아(가짜 ILiveSource) 포트를 쓰지 않는다.
+  E2E 시나리오의 포트는 scripts/e2e.ps1 의 포트 슬롯이 정한다(시나리오에 고정 포트 없음).
 
 ## 2. 시간 기반 상태를 어떻게 시험하나(주입 가능한 시계)
 - options: (a) `TileClock{mono_us, wall_us}`(std::function 둘)을 TileWidget · GridView 에 `setClock` 으로 넣는다
