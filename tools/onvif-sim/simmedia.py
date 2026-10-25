@@ -174,7 +174,8 @@ def setup(cfg, log=print):
                     log(f"[setup] {out.name} 인코딩({encoder})")
                     scene = cam.get("scene", "testsrc2")
                     src = scene + (":" if "=" in scene else "=") + f"size={v['width']}x{v['height']}:rate={v['fps']}"
-                    tmp = out.with_suffix(".tmp")
+                    # 같은 sim-media 를 쓰는 setup 이 동시에 돌 수 있어(병렬 시험) 임시 이름에 pid 를 넣는다
+                    tmp = out.with_suffix(f".{os.getpid()}.tmp")
                     _run([ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                           "-f", "lavfi", "-i", src, "-t", str(cam.get("loop_s", 30)),
                           "-vf", video_filter(cam, index, v, font), *encoder_args(encoder, v),
@@ -183,7 +184,7 @@ def setup(cfg, log=print):
                     made += 1
                 jpg = snapshot_file(out)
                 if not jpg.is_file():
-                    tmp = jpg.with_suffix(".tmp")
+                    tmp = jpg.with_suffix(f".{os.getpid()}.tmp")
                     _run([ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-ss", "1", "-i", str(out),
                           "-frames:v", "1", "-q:v", "3", "-f", "image2", "-c:v", "mjpeg", str(tmp)], f"{jpg.name} 스냅샷")
                     os.replace(tmp, jpg)

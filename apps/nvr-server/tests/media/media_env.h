@@ -284,7 +284,8 @@ class MediaServerTest : public ::testing::Test {
     deps.node_id = "node-1";
     deps.epoch = [] { return int64_t{7}; };
     server_ = std::make_unique<media::MediaServer>(deps);
-    ASSERT_TRUE(server_->start("127.0.0.1", nvr::test::allocatePort()));
+    // 0 으로 bind 해 OS 가 고른 포트를 쓴다(server_->port()). 미리 고른 포트는 닫았다 다시 여는 틈에 동시 실행이 가져갈 수 있다.
+    ASSERT_TRUE(server_->start("127.0.0.1", 0));
   }
   // TLS 시험 fixture 가 공급자를 준다. nullptr 이면 평문.
   virtual std::shared_ptr<nvr::tls::TlsProvider> tlsProvider() { return nullptr; }
@@ -304,7 +305,7 @@ class MediaServerTest : public ::testing::Test {
     for (int i = from; i < from + 30; ++i) hub_->onFrame(cam, stream, liveFrame(i));
   }
 
-  bool waitUntil(std::function<bool()> pred, std::chrono::milliseconds t = 5s) {
+  static bool waitUntil(std::function<bool()> pred, std::chrono::milliseconds t = 5s) {
     const auto end = std::chrono::steady_clock::now() + t;
     while (std::chrono::steady_clock::now() < end) {
       if (pred()) return true;
