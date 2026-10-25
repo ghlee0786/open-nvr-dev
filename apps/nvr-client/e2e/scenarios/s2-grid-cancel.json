@@ -1,6 +1,6 @@
 {
   "name": "s2-grid-cancel",
-  "description": "그리드 편집(S2) 취소: 탭 이름 · 머무는 시간 · 순환 규칙을 바꾼 뒤 Esc → '바꾼 내용 n건을 버릴까요?' → [계속 편집] → [취소] → [버리고 닫기]. 라이브 탭 이름은 그대로",
+  "description": "그리드 편집(S2) 취소: 탭 이름 · 머무는 시간 · 순환 규칙을 바꾼 뒤 Esc → '바꾼 내용 n건을 버릴까요?' → [계속 편집] → [취소] → 확인 줄이 뜬 채 되돌리기(건수만 줄고 줄은 남음) → [버리고 닫기]. 라이브 탭 이름은 그대로",
   "steps": [
     { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
     { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
@@ -22,7 +22,10 @@
     { "cmd": "wait", "objectName": "S2-08-confirm", "property": "visible", "value": false, "timeout_ms": 3000 },
     { "cmd": "click", "objectName": "S2-08-cancel" },
     { "cmd": "wait", "objectName": "S2-08-confirm", "timeout_ms": 3000 },
-    { "pause": 500, "cmd": "grab", "window": true, "path": "confirm.png" },
+    { "note": "확인 줄이 떠 있는 채 되돌리기(캔버스 undo 는 confirm 을 그대로 두고 건수만 줄인다)", "cmd": "click", "objectName": "S2-08-undo" },
+    { "cmd": "wait", "objectName": "S2-08-confirm-text", "property": "text", "value": "바꾼 내용 1건을 버릴까요?", "timeout_ms": 3000 },
+    { "cmd": "wait", "objectName": "S2-08-confirm", "property": "visible", "value": true, "timeout_ms": 3000 },
+    { "cmd": "grab", "window": true, "path": "confirm.png" },
     { "cmd": "click", "objectName": "S2-08-discard" },
     { "cmd": "wait", "objectName": "S2", "property": "visible", "value": false, "timeout_ms": 5000 },
     { "cmd": "wait", "objectName": "livePage", "timeout_ms": 3000 }

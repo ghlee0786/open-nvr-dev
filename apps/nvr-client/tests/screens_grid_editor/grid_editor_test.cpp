@@ -617,6 +617,44 @@ TEST_F(GridEditorScreenTest, HandlersMatchCanvasLogic) {
   EXPECT_EQ(find<QLabel>(e, "S2-08-confirm-text")->text(), QStringLiteral("바꾼 내용 1건을 버릴까요?"));
   find<QPushButton>(e, "S2-08-keep")->click();
   EXPECT_FALSE(find(e, "S2-08-confirm")->isVisible());
+
+  // 확인 줄이 떠 있는 동안: toggle · clearSel · 켜진 프리셋 다시 누르기는 confirm 을 건드리지 않는다
+  find<QPushButton>(e, "S2-02-rows-up")->click();  // 2건
+  find<QPushButton>(e, "S2-08-cancel")->click();
+  ASSERT_TRUE(find(e, "S2-08-confirm")->isVisible());
+  e->canvas()->toggle(0, 0);
+  find<QPushButton>(e, "S2-04-clear")->click();
+  EXPECT_TRUE(find(e, "S2-08-confirm")->isVisible());
+  // 끝(행 8)에 닿지 않은 같은 크기 요청 · 켜진 프리셋은 no-op
+  e->resizeGrid(e->draft().grid().rows, e->draft().grid().cols);
+  EXPECT_TRUE(find(e, "S2-08-confirm")->isVisible());
+  // undo — 캔버스는 confirm 을 그대로 두고 건수만 줄인다(2 → 1)
+  find<QToolButton>(e, "S2-08-undo")->click();
+  ASSERT_TRUE(find(e, "S2-08-confirm")->isVisible());
+  EXPECT_EQ(find<QLabel>(e, "S2-08-confirm-text")->text(), QStringLiteral("바꾼 내용 1건을 버릴까요?"));
+  // commit(이 경우 rowsUp) 은 confirm = false
+  find<QPushButton>(e, "S2-02-rows-up")->click();
+  EXPECT_FALSE(find(e, "S2-08-confirm")->isVisible());
+  // 다시 묻고 → 되돌려 바꾼 게 하나도 없어지면 물을 것이 없어 닫힌다
+  find<QPushButton>(e, "S2-08-cancel")->click();
+  ASSERT_TRUE(find(e, "S2-08-confirm")->isVisible());
+  e->undo();
+  e->undo();
+  EXPECT_EQ(e->draft().changes(), 0);
+  EXPECT_FALSE(find(e, "S2-08-confirm")->isVisible());
+  // 켜진 프리셋을 다시 눌러도 확인 줄은 그대로(캔버스 pick: if (!active))
+  find<QPushButton>(e, "S2-02-rows-up")->click();
+  find<QPushButton>(e, "S2-08-cancel")->click();
+  ASSERT_TRUE(find(e, "S2-08-confirm")->isVisible());
+  const QString shape = find<QLabel>(e, "S2-08-summary")->text();
+  find<QPushButton>(e, "S2-01-1")->click();  // 다른 모양 — commit, confirm 닫힘
+  EXPECT_FALSE(find(e, "S2-08-confirm")->isVisible());
+  find<QPushButton>(e, "S2-08-cancel")->click();
+  ASSERT_TRUE(find(e, "S2-08-confirm")->isVisible());
+  find<QPushButton>(e, "S2-01-1")->click();  // 이미 켜진 모양 — no-op
+  EXPECT_TRUE(find(e, "S2-08-confirm")->isVisible());
+  EXPECT_TRUE(find<QPushButton>(e, "S2-01-1")->isChecked());
+  EXPECT_NE(find<QLabel>(e, "S2-08-summary")->text(), shape);
 }
 
 TEST_F(GridEditorScreenTest, HelpTitlesCarryElementIds) {

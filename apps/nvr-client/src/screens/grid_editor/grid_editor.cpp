@@ -872,18 +872,24 @@ UndoNote* GridEditor::lastToast() const { return toast_ && toast_->shown() ? toa
 void GridEditor::undo() {
   if (locked() || !draft_.undo()) return;
   toast_->close();
-  canvas_->clearSelection();  // 캔버스 undo: sel = [] · toast = ''
-  changed();
+  canvas_->clearSelection();  // 캔버스 undo: sel = [] · toast = '' — confirm 은 건드리지 않는다
+  // 취소 확인 줄이 떠 있으면 그대로 두고 건수만 줄인다. 되돌려 바꾼 게 없어지면 물을 것이 없으니 닫는다.
+  if (draft_.changes() == 0) confirm_->hide();
+  refresh();
 }
 
 void GridEditor::applyPreset(const QString& id) {
   if (locked()) return refresh();
-  changed(draft_.applyPreset(id));  // 같은 모양이면(캔버스 if (!active)) 바뀌지 않지만 checked 는 되돌린다
+  const QString text = draft_.applyPreset(id);
+  // 같은 모양이면(캔버스 if (!active)) 아무것도 바뀌지 않는다 — 확인 줄도 그대로, checked 만 되돌린다
+  if (text.isEmpty()) return refresh();
+  changed(text);
 }
 
 void GridEditor::resizeGrid(int rows, int cols) {
   if (locked()) return;
-  changed(draft_.resize(rows, cols));
+  const QString text = draft_.resize(rows, cols);
+  if (!text.isEmpty()) changed(text);  // 캔버스 resize: 같은 크기(1 · 8 끝)면 return
 }
 
 void GridEditor::mergeSelection() {

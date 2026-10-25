@@ -35,12 +35,12 @@
 | 캔버스 핸들러 | 상태 전환 | 클라이언트 | 구현 | 시험 |
 |---|---|---|---|---|
 | `c.toggle` | 칸의 자리 전부를 넣거나 뺌 | `GridCanvas::toggle`(누르기 · Space · 끌기) | 됨 | CanvasClickTogglesAndDragSelectsRectangle |
-| `p.pick` | 켜진 모양이 아니면 commit · "프리셋 X 적용함" · sel=[] / 켜진 것이면 아무것도 안 함 | `applyPreset` | 됨 | HandlersMatchCanvasLogic(글 · 선택 비움 · 켜진 프리셋 다시 누르면 기록 · 알림 없음) |
-| `rowsUp/rowsDown/colsUp/colsDown` | 1~8 · commit · "행 R · 열 C (· 병합 n개 풀림)" · sel=[] | `resizeGrid` | 됨 | HandlersMatchCanvasLogic("행 3 · 열 2" · "행 3 · 열 3" · "행 1 · 열 3 · 병합 1개 풀림" · 선택 비움) |
+| `p.pick` | 켜진 모양이 아니면 commit · "프리셋 X 적용함" · sel=[] · confirm=false / 켜진 것이면 아무것도 안 함(확인 줄도 그대로) | `applyPreset` | 됨(3차: 켜진 프리셋이 확인 줄을 닫던 것 고침) | HandlersMatchCanvasLogic(글 · 선택 비움 · 켜진 프리셋 다시 누르면 기록 · 알림 · 확인 줄 그대로) |
+| `rowsUp/rowsDown/colsUp/colsDown` | 1~8 · 같은 크기면 return · commit · "행 R · 열 C (· 병합 n개 풀림)" · sel=[] · confirm=false | `resizeGrid` | 됨(3차: 같은 크기 요청이 확인 줄을 닫던 것 고침) | HandlersMatchCanvasLogic("행 3 · 열 2" · "행 3 · 열 3" · "행 1 · 열 3 · 병합 1개 풀림" · 선택 비움 · no-op 은 확인 줄 그대로) |
 | `merge` | 감싸는 직사각형 · 걸친 병합 흡수 · "R×C 로 병합함" · sel=[] | `mergeSelection` · Ctrl+M | 됨(밀려난 카메라는 "· 카메라 n대 숨김") | HandlersMatchCanvasLogic("1×2 로 병합함") · 그랩 시험("2×2 로 병합함 · 카메라 1대 숨김") |
 | `unmerge` | 걸친 병합 풀기 · "병합 n개 해제함" · sel=[] | `unmergeSelection` · Ctrl+Shift+M | 됨 | HandlersMatchCanvasLogic("병합 1개 해제함") |
 | `clearSel` | sel=[] | `S2-04-clear` | 됨 | HandlersMatchCanvasLogic |
-| `undo` | 앞 판 · hist-1 · sel=[] · toast='' | `undo` · Ctrl+Z · 알림 [되돌리기] | 됨 | HandlersMatchCanvasLogic(S2-toast-undo 클릭 · 알림 닫힘) |
+| `undo` | 앞 판 · hist-1 · sel=[] · toast='' · confirm 은 그대로 | `undo` · Ctrl+Z · 알림 [되돌리기] | 됨(3차: 확인 줄을 닫던 것 → 그대로 두고 건수만 줄임. 바꾼 내용이 0건이 되면 물을 것이 없어 닫음) | HandlersMatchCanvasLogic(S2-toast-undo 클릭 · 알림 닫힘 · 확인 줄 "2건 → 1건" 유지 · 0건이면 닫힘) |
 | `closeToast` | toast='' | 알림 ✕(`S2-toast-close`) → `UndoNote::close` | 고침(새로 만듦) | HandlersMatchCanvasLogic(알림만 닫히고 바꾼 내용 · Ctrl+Z 는 그대로) · 그랩 시험 |
 | `askCancel` | confirm=true(바꾼 게 없으면 바로 닫기 링크) | `requestCancel` · Esc | 됨 | HandlersMatchCanvasLogic · IntentOpens… |
 | `keepEditing` | confirm=false | `S2-08-keep` · 확인 중 Esc | 됨 | HandlersMatchCanvasLogic · EditWithButtons… |
@@ -75,8 +75,14 @@
 | S2-03 병합 뒤 카메라 자리 | 캔버스는 칸 순서대로 이름을 다시 매기고, 클라이언트는 카메라를 제자리에 두고 밀려난 것만 빈 칸으로 | 설계 문서 S2-03 "합친 칸은 왼쪽 위 칸의 카메라를 유지하고, 나머지 카메라는 빈 칸으로 옮깁니다" |
 | 머리 | 캔버스 상단 바 "NVR Client", 클라이언트 "Open NVR" · 배지 값 | 공용 부품 — AppBar(제목 · 리소스 값은 실행 환경) |
 | S2-08-foot 시각 | 캔버스 고정 "14:31", 클라이언트 실제 저장 시각 · 올린 적 없이 받은 판이면 "받음" | 서버 계약(R11)에 저장 시각이 없어 이 PC 가 저장 · 받은 시각을 쓴다 |
+| S2-08-confirm(undo 뒤) | 캔버스는 되돌려 hist 가 0 이 되어도 "바꾼 내용 0건을 버릴까요?" 를 남기고, 클라이언트는 0건이 되면 확인 줄을 닫는다 | 버릴 것이 없는 확인은 위험 동작 규칙(되돌릴 수 없는 일만 묻는다)에 맞지 않음 — 1건 이상이면 캔버스와 같다 |
+| S2-02 끝 | 캔버스는 1 · 8 에서도 −/+ 를 누를 수 있고(no-op), 클라이언트는 비활성 | 공통 규칙 "할 수 없는 동작은 비활성" |
 
 ## 5. 전후 이미지(왼쪽 캔버스 · 오른쪽 클라이언트, 같은 판)
+3차(2026-10-26)에 네 장을 모두 다시 만들어 Read 로 보았다 — 처음 · 병합+알림 · 확인 줄(어두운 · 밝은) 모두 위치 · 크기 · 글 · 토큰 색이
+캔버스와 같고, 남은 것은 4절의 차이뿐이다. 주의: `-State` JSON 은 `powershell -File` 로 넘기면 따옴표가 벗겨지므로 같은 셸에서
+`& .\scripts\e2e-compare.ps1 -State $json` 으로 부른다.
+
 - `img/s2-grid/GridEditor-start-before.png` — 처음 상태(첫 카드 고치기 전)
 - `img/s2-grid/GridEditor-start-after.png` — 처음 상태 · `-State` 없음
 - `img/s2-grid/GridEditor-merged-after.png` — 오른쪽 아래 2×2 병합 + 알림 · `-State '{"merges":[[0,0,2,2],[2,2,2,2]],"hist":[{"rows":4,"cols":4,"merges":[[0,0,2,2]]}],"sel":[],"toast":"2×2 로 병합함 · 카메라 1대 숨김"}'`
@@ -85,7 +91,8 @@
 
 ## 6. 다룬 SB 흐름 · 시나리오(헤디드 — 이 카드에서는 돌리지 않음: 실서버 · 더미 카메라 · 실제 창이 필요하고 같은 PC 에서 다른 작업이 함께 돈다)
 - SB2 — `apps/nvr-client/e2e/scenarios/s2-grid-merge.json`(프리셋 → 끌어 고르기 → 병합 → Ctrl+Z → Ctrl+M → 적용 → 라이브 반영)
-- SB2 — `apps/nvr-client/e2e/scenarios/s2-grid-cancel.json`(취소 확인 줄 · ⚠ 기호 · 계속 편집 · 버리고 닫기)
+- SB2 — `apps/nvr-client/e2e/scenarios/s2-grid-cancel.json`(취소 확인 줄 · ⚠ 기호 · 계속 편집 · 확인 줄이 뜬 채 되돌리기(건수만 줄음) · 버리고 닫기)
+- 3차: 두 SB2 시나리오의 고정 `pause` 를 조건 대기(확인 줄 글 · S2-toast 보임)로 바꿨다.
 - SB8 — `apps/nvr-client/e2e/scenarios/s2-sb8-rotation.json` — 순환 설정 바꾸기 · Ctrl+Z · 적용 · 다시 열어 확인 · 되돌려 적용, 그리고
   새 빈 탭(순환 포함 · 15초)으로 순환을 켜(S1-05) 머무는 시간 뒤 다음 탭으로 넘어가고(S1-13 사라짐) 한 바퀴 돌아오는지 조건 대기로
   확인한 뒤 순환을 끄고 탭을 닫는다. 고정 pause 없음. 이벤트 · 입력 멈춤과 분리 창 순환은 라이브 순환(S1, 공용) 쪽 시험 몫으로 이 시나리오에 없다.
