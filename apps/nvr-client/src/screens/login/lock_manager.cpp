@@ -206,6 +206,7 @@ QWidget* LockManager::buildControlCover() {
   box->setContentsMargins(m::kSpaceLg, m::kSpaceSm, m::kSpaceLg, m::kSpaceSm);
   box->setSpacing(m::kSpaceMd + 2);
   auto* icon = new QLabel(bar);
+  icon->setObjectName(QStringLiteral("S1-18-icon"));
   icon->setFixedSize(m::kIcon, m::kIcon);
   auto paintIcon = [icon] {
     icon->setPixmap(ui::iconPixmap(QStringLiteral("lock-simple"), m::kIcon, ui::ThemeManager::instance().color(u"act"),

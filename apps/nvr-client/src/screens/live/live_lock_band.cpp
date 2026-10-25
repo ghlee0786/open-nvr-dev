@@ -2,21 +2,15 @@
 
 #include <QBoxLayout>
 #include <QEvent>
-#include <QLabel>
 #include <QLineEdit>
 #include <QMainWindow>
 #include <QPushButton>
 #include <QToolBar>
 
-#include "ui/icons.h"
 #include "ui/kit/buttons.h"
 #include "ui/kit/style.h"
-#include "ui/metrics.h"
-#include "ui/theme.h"
 
 namespace nvr::client::screens::live {
-
-namespace m = ui::metrics;
 
 ControlLockBand::ControlLockBand(QWidget* cover, QMainWindow* window, QToolBar* first, QObject* parent)
     : QObject(parent), window_(window), first_(first) {
@@ -25,17 +19,14 @@ ControlLockBand::ControlLockBand(QWidget* cover, QMainWindow* window, QToolBar* 
   password_ = cover->findChild<QLineEdit*>(QStringLiteral("S1-18-password"));
   unlock_ = cover->findChild<QPushButton*>(QStringLiteral("S1-18-unlock"));
   switch_ = cover->findChild<QPushButton*>(QStringLiteral("S1-18-switch"));
-  if (bar_) {
-    // 자물쇠 아이콘 — 띠 맨 앞(LockManager 의 아이콘 이름 'lock' 은 리소스에 없어 숨어 있다)
-    if (auto* box = qobject_cast<QBoxLayout*>(bar_->layout())) {
-      icon_ = new QLabel(bar_);
-      icon_->setObjectName(QStringLiteral("S1-18-icon"));
-      icon_->setFixedSize(m::kIcon, m::kIcon);
-      box->insertWidget(0, icon_);
-      paintIcon();
-      connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, this, &ControlLockBand::paintIcon);
-    }
-    bar_->installEventFilter(this);
+  form_ = cover->findChild<QWidget*>(QStringLiteral("S1-18-form"));
+  open_button_ = cover->findChild<QPushButton*>(QStringLiteral("S1-18-open"));
+  close_ = cover->findChild<QPushButton*>(QStringLiteral("S1-18-close"));
+  // 자물쇠 아이콘은 LockManager 의 것(S1-18-icon)을 그대로 쓴다
+  if (bar_) bar_->installEventFilter(this);
+  if (form_) {
+    open_ = !form_->isHidden();
+    form_->installEventFilter(this);
   }
   if (password_ && unlock_) {
     // [취소] — 비밀번호 칸과 [해제] 사이(캔버스 순서)
@@ -75,34 +66,23 @@ ControlLockBand::~ControlLockBand() {
   }
 }
 
+// 여닫기는 LockManager 의 [잠금 해제](openForm — 비밀번호 칸에 포커스) · [취소](closeForm — 칸 · 오류를 비운다)를 누른다.
+// 폼이 보이고 숨는 것을 eventFilter 가 받아 open_ 과 겉모양을 맞춘다.
 void ControlLockBand::openUnlock() {
-  if (open_) return;
-  open_ = true;
-  apply();
-  if (password_) password_->setFocus();
+  if (!open_ && open_button_) open_button_->click();
 }
 
 void ControlLockBand::closeUnlock() {
-  if (!open_) return;
-  open_ = false;
-  if (password_) password_->clear();
-  if (bar_)
-    if (auto* error = bar_->findChild<QLabel*>(QStringLiteral("S1-18-error"))) error->hide();
-  apply();
+  if (open_ && close_) close_->click();
 }
 
 void ControlLockBand::apply() {
   if (password_) password_->setVisible(open_);
   if (cancel_) cancel_->setVisible(open_);
+  if (close_) close_->hide();  // [취소] 는 띠의 S1-18-close-unlock 하나(같은 단추가 둘 보이지 않게)
   if (switch_) switch_->hide();
   if (unlock_) unlock_->setText(open_ ? QStringLiteral("해제") : QStringLiteral("잠금 해제"));
   fitSpacer();
-}
-
-void ControlLockBand::paintIcon() {
-  if (!icon_) return;
-  icon_->setPixmap(ui::iconPixmap(QStringLiteral("lock-simple"), m::kIcon, ui::ThemeManager::instance().color(u"act"),
-                                  icon_->devicePixelRatioF()));
 }
 
 void ControlLockBand::fitSpacer() {
@@ -113,6 +93,10 @@ void ControlLockBand::fitSpacer() {
 
 bool ControlLockBand::eventFilter(QObject* watched, QEvent* event) {
   if (watched == bar_ && (event->type() == QEvent::Resize || event->type() == QEvent::LayoutRequest)) fitSpacer();
+  if (watched == form_ && (event->type() == QEvent::ShowToParent || event->type() == QEvent::HideToParent)) {
+    open_ = event->type() == QEvent::ShowToParent;
+    apply();
+  }
   return QObject::eventFilter(watched, event);
 }
 
