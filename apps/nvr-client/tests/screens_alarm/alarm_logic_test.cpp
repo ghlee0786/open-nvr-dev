@@ -97,8 +97,8 @@ TEST(AlarmLogic, SortsBySeverityThenOldest) {
   EXPECT_EQ(ids, (QStringList{QStringLiteral("crit-old"), QStringLiteral("crit-new"), QStringLiteral("high"), QStringLiteral("normal")}));
 }
 
-// 캔버스 Alarm 의 순서 — 같은 심각도 안에서 내 담당 → 미배정 → 다른 사람 담당, 그 안은 오래된 순
-TEST(AlarmLogic, SortsMineThenUnownedThenOthersWithinSeverity) {
+// 설계 문서 S16-01 "심각도 → 오래된 순" — 담당자(내 담당 · 미배정 · 다른 사람)는 순서를 바꾸지 않는다
+TEST(AlarmLogic, OwnerDoesNotChangeOrder) {
   auto make = [](const char* id, int sev, qint64 at, const char* owner) {
     Alarm a;
     a.id = QString::fromLatin1(id);
@@ -107,17 +107,44 @@ TEST(AlarmLogic, SortsMineThenUnownedThenOthersWithinSeverity) {
     a.owner = QString::fromUtf8(owner);
     return a;
   };
-  // 캔버스 표본: a1 02:41:18 심각 내 담당 · a2 02:40:55 심각 미배정 · a3 02:39:02 높음 미배정 · a4 02:35:40 높음 김관제 · a5 보통
   QList<Alarm> q{make("a5", 1, 10, ""), make("a4", 2, 20, "김관제"), make("a3", 2, 40, ""), make("a2", 3, 50, ""),
                  make("a1", 3, 60, "me"), make("a6", 3, 30, "")};
-  sortQueue(q, QStringLiteral("me"));
+  sortQueue(q);
   QStringList ids;
   for (const Alarm& a : q) ids << a.id;
-  EXPECT_EQ(ids, (QStringList{QStringLiteral("a1"), QStringLiteral("a6"), QStringLiteral("a2"), QStringLiteral("a3"), QStringLiteral("a4"),
+  EXPECT_EQ(ids, (QStringList{QStringLiteral("a6"), QStringLiteral("a2"), QStringLiteral("a1"), QStringLiteral("a4"), QStringLiteral("a3"),
                               QStringLiteral("a5")}));
-  // 나를 모르면 담당자 있는 알람은 모두 "다른 사람"
-  sortQueue(q);
-  EXPECT_EQ(q[0].id, QStringLiteral("a6"));
+}
+
+// 알람 번호 — 서버 number · no, 숫자 id 면 AL-0231, 그 밖은 id
+TEST(AlarmLogic, AlarmNumberFromServerOrNumericId) {
+  const auto numeric = alarmFromJson({{"id", 231}, {"camera_id", "c1"}});
+  ASSERT_TRUE(numeric.has_value());
+  EXPECT_EQ(numeric->id, QStringLiteral("231"));
+  EXPECT_EQ(alarmNumber(*numeric), QStringLiteral("AL-0231"));
+  const auto named = alarmFromJson({{"id", "9f1c"}, {"no", "AL-0007"}});
+  ASSERT_TRUE(named.has_value());
+  EXPECT_EQ(alarmNumber(*named), QStringLiteral("AL-0007"));
+  const auto other = alarmFromJson({{"id", "9f1c"}});
+  EXPECT_EQ(alarmNumber(*other), QStringLiteral("9f1c"));
+  EXPECT_EQ(alarmNumber(*alarmFromJson({{"id", "12345"}})), QStringLiteral("AL-12345"));
+}
+
+// 순환 칩(S2-06) — 꺼짐 · 미처리 심각이면 멈춤 · 심각이 닫히거나 입력 뒤 30초 동안은 재개 대기 · 그 뒤 순환 중
+TEST(AlarmLogic, RotationChipFollowsResumeRule) {
+  EXPECT_EQ(rotationChip(false, true, true, -1).state, Rotation::Off);
+  EXPECT_EQ(rotationChip(true, true, true, -1).state, Rotation::Held);
+  EXPECT_EQ(rotationChip(true, false, true, -1).state, Rotation::Running);  // 알람에 멈추지 않는 순환
+  EXPECT_EQ(rotationChip(true, true, false, -1).state, Rotation::Running);  // 심각이 닫힌 적도 입력도 없음
+  const RotationChip just = rotationChip(true, true, false, 0);
+  EXPECT_EQ(just.state, Rotation::Resuming);
+  EXPECT_EQ(just.resume_in_s, 30);
+  EXPECT_EQ(rotationText(just), QStringLiteral("순환 재개 30초"));
+  EXPECT_EQ(rotationChip(true, true, false, 29 * kSec + 1).resume_in_s, 1);
+  EXPECT_EQ(rotationChip(true, true, false, 30 * kSec).state, Rotation::Running);
+  EXPECT_EQ(rotationText(rotationChip(true, true, true, 0)), QStringLiteral("순환 멈춤"));
+  EXPECT_EQ(rotationText(rotationChip(false, true, true, 0)), QStringLiteral("순환 꺼짐"));
+  EXPECT_EQ(rotationText(rotationChip(true, true, false, 40 * kSec)), QStringLiteral("순환 중"));
 }
 
 TEST(AlarmLogic, SeverityAndNames) {
@@ -155,15 +182,20 @@ TEST(AlarmLogic, AckAllImpact) {
     a.acked = acked;
     return a;
   };
-  const QList<Alarm> q{make(3, "", false), make(3, "", false), make(2, "kim", true), make(1, "me", true), make(1, "", false)};
+  // 정보 수준(● 보통)만 한 번에 — ◆ 심각 2 · ▲ 높음 1 은 하나씩(설계 결정 "정보 이벤트만 한 번에 확인")
+  const QList<Alarm> q{make(3, "", false), make(3, "", false), make(2, "", false), make(2, "kim", true),
+                       make(1, "me", true), make(1, "", false), make(0, "", false)};
   const AckAllImpact i = ackAllImpact(q, QStringLiteral("me"));
-  EXPECT_EQ(i.targets, 3);
-  EXPECT_EQ(i.critical, 2);
+  EXPECT_EQ(i.targets, 2);
+  EXPECT_EQ(i.held, 3);
   EXPECT_EQ(i.skipped, 1);
+  EXPECT_FALSE(bulkAckable(q[0]));
+  EXPECT_FALSE(bulkAckable(q[2]));
+  EXPECT_TRUE(bulkAckable(q[5]));
   EXPECT_EQ(countMine(q, QStringLiteral("me")), 1);
   const QString text = ackAllImpactText(i);
-  EXPECT_TRUE(text.contains(QStringLiteral("3건"))) << text.toStdString();
-  EXPECT_TRUE(text.contains(QStringLiteral("심각 2건"))) << text.toStdString();
+  EXPECT_TRUE(text.contains(QStringLiteral("● 보통(정보) 알람 2건"))) << text.toStdString();
+  EXPECT_TRUE(text.contains(QStringLiteral("◆ 심각 · ▲ 높음 3건은 한 번에 확인하지 않습니다"))) << text.toStdString();
   EXPECT_TRUE(text.contains(QStringLiteral("다른 사람 담당 1건"))) << text.toStdString();
 }
 

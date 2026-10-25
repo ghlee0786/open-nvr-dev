@@ -12,6 +12,7 @@
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -34,6 +35,7 @@
 #include "net/session_manager.h"
 #include "net/sse_client.h"
 #include "screens/alarm/alarm_widgets.h"
+#include "ui/app_bar.h"
 #include "ui/help_button.h"
 #include "ui/icons.h"
 #include "ui/kit/buttons.h"
@@ -184,7 +186,6 @@ AlarmConsole::AlarmConsole(Deps deps, QWidget* parent) : QWidget(parent), deps_(
     sound_on_ = ini.value(QStringLiteral("alarm/sound"), true).toBool();
     blink_on_ = ini.value(QStringLiteral("alarm/blink"), true).toBool();
     mon_on_ = ini.value(QStringLiteral("alarm/monitor_on"), true).toBool();
-    mon_number_ = ini.value(QStringLiteral("alarm/monitor"), 0).toInt();
   }
   replay_player_ = new AlarmReplay(deps_.replay_endpoint ? AlarmReplay::EndpointFn(deps_.replay_endpoint)
                                                          : AlarmReplay::sessionEndpoint(deps_.session),
@@ -194,6 +195,20 @@ AlarmConsole::AlarmConsole(Deps deps, QWidget* parent) : QWidget(parent), deps_(
   auto* col = new QVBoxLayout(this);
   col->setContentsMargins(0, 0, 0, 0);
   col->setSpacing(0);
+  if (deps_.app_bar) {
+    // 캔버스 맨 위 AppBar(공용 부품을 쓰기만 한다) — 테마(setTheme) · 작업 공간 · 메뉴는 AppBar 가, 사용자 메뉴의
+    // 교대 인계 · 로그아웃은 이 콘솔이(담당이 남았으면 인계 먼저 — S16-06).
+    app_bar_ = new ui::AppBar(this);
+    app_bar_->setObjectName(QStringLiteral("S16-appbar"));
+    app_bar_->setUser(me());
+    QAction* ho = app_bar_->userMenu()->addAction(QStringLiteral("교대 인계"));
+    ho->setObjectName(QStringLiteral("S16-user-handover"));
+    connect(ho, &QAction::triggered, this, &AlarmConsole::focusHandover);
+    QAction* out = app_bar_->userMenu()->addAction(QStringLiteral("로그아웃"));
+    out->setObjectName(QStringLiteral("S16-user-logout"));
+    connect(out, &QAction::triggered, this, &AlarmConsole::requestLogout);
+    col->addWidget(app_bar_);
+  }
   col->addWidget(buildHead());
   col->addWidget(buildToast());
 
@@ -230,9 +245,10 @@ AlarmConsole::AlarmConsole(Deps deps, QWidget* parent) : QWidget(parent), deps_(
                 " #S16-01, #S16-side { background: {{pn}}; }"
                 " #S16-01 { border-right: 1px solid {{ln}}; }"
                 " #S16-side { border-left: 1px solid {{ln}}; }"
-                " QFrame[ph=\"true\"] { border-bottom: 1px solid {{ln}}; }"
-                " QFrame[ph=\"true\"][last=\"true\"] { border-bottom: none; }"
-                " QFrame[section=\"true\"] { border-bottom: 1px solid {{ln}}; }"
+                // 캔버스 .ph · 구역 아래 선(border-bottom ln). 테두리 네 변을 먼저 정해야 QFrame 에 아래 선만 그려진다.
+                " QFrame[ph=\"true\"] { border: none; border-bottom: 1px solid {{ln}}; }"
+                " QFrame[ph=\"true\"][last=\"true\"] { border: none; }"
+                " QFrame[section=\"true\"] { border: none; border-bottom: 1px solid {{ln}}; }"
                 " #S16-01-rows, #S16-01-empty { background: {{pn}}; }"
                 " QLabel[role=\"muted\"] { color: {{tx3}}; }"
                 " QLabel[role=\"sub\"] { color: {{tx2}}; }"
@@ -278,6 +294,11 @@ AlarmConsole::AlarmConsole(Deps deps, QWidget* parent) : QWidget(parent), deps_(
                 " #S16-05-seg QPushButton:checked { background: {{acb}}; color: {{act}}; font-weight: 600; }"
                 " #S16-05-arrange { background: transparent; border: none; color: {{ac}}; text-decoration: underline; padding: 0; text-align: left; }"
                 " #S16-06-error { color: {{rect}}; }"
+                // 캔버스 .in — bg 바탕 · ln3 테두리 · 모서리 6 · 안쪽 7/9(메모 오류면 rec 테두리)
+                " #S16-04-memo, #S16-06-memo, #S16-06-to { background: {{bg}}; color: {{tx}}; border: 1px solid {{ln3}};"
+                " border-radius: 6px; padding: 4px 6px; }"
+                " #S16-04-memo[state=\"error\"] { border-color: {{rec}}; }"
+                " #S16-06-to { padding: 4px 8px; }"
                 " #S16-06-done QLabel#symText { color: {{okt}}; font-weight: 400; }")));
 
   reload_timer_ = new QTimer(this);
@@ -306,12 +327,27 @@ AlarmConsole::AlarmConsole(Deps deps, QWidget* parent) : QWidget(parent), deps_(
     refreshBlink();
   });
   blink_timer_->start();
-  connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, this, [this] { sound_->setIcon(speakerIcon(sound_on_)); });
+  connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, this, [this] {
+    sound_->setIcon(speakerIcon(sound_on_));
+    setProperty("theme", ui::ThemeManager::instance().theme() == ui::Theme::Dark ? QStringLiteral("dark") : QStringLiteral("light"));
+  });
+  setProperty("theme", ui::ThemeManager::instance().theme() == ui::Theme::Dark ? QStringLiteral("dark") : QStringLiteral("light"));
   if (deps_.model) connect(deps_.model, &layout::LayoutModel::changed, this, &AlarmConsole::refreshHead);
+  // 순환 재개 30초(S2-06)는 마지막 입력부터 센다 — 이 앱 어디서든 키 · 마우스 입력
+  qApp->installEventFilter(this);
+  // 알람 모니터(S3-05)가 빠지거나 다시 꽂히면 표시를 바꾼다
+  connect(qApp, &QGuiApplication::screenAdded, this, &AlarmConsole::refreshSide);
+  connect(qApp, &QGuiApplication::screenRemoved, this, &AlarmConsole::refreshSide);
 
   if (deps_.session) {
     connect(deps_.session, &net::SessionManager::stateChanged, this, [this](net::SessionManager::State s) {
-      setSwitching(s == net::SessionManager::State::Reconnecting);
+      using S = net::SessionManager::State;
+      setSwitching(s == S::Reconnecting);
+      if (s == S::LoggedOut || s == S::LoggingIn) setReceiving(false);  // 실시간 수신 없음(대기열 정지)
+      if (s == S::Online && !switching_) setReceiving(true);
+    });
+    connect(deps_.session, &net::SessionManager::loggedIn, this, [this] {
+      if (app_bar_) app_bar_->setUser(me());
     });
     connect(deps_.session, &net::SessionManager::sessionRestored, this, &AlarmConsole::onSessionRestored);
     connect(deps_.session, &net::SessionManager::sseEvent, this, &AlarmConsole::handleSse);
@@ -414,7 +450,8 @@ QWidget* AlarmConsole::buildHead() {
       QStringLiteral("규칙이 알람으로 올린 건만 여기 모입니다. 담당을 잡고, 조치 메모를 남겨 닫습니다."),
       QStringLiteral("실시간 수신이 끊기면 이 줄이 '○ 수신 중단 n초' 로 바뀌고 대기열은 마지막 상태로 멈춥니다. 서버 전환 중에는 "
                      "'전환 중' 을 띄우고 담당 · 메모는 자동 재로그인 후 다시 보냅니다. 단축키: 조치 완료 F9 · 오경보 F10 · 다음 알람 F12. "
-                     "확인 안 한 알람을 한꺼번에 담당하려면 명령 팔레트의 '알람 모두 확인'(영향 범위 · 사유 · 2차 확인)."),
+                     "● 보통(정보) 알람만 명령 팔레트의 '알람 모두 확인'(영향 범위 · 사유 · 2차 확인)으로 한꺼번에 담당합니다 — "
+                     "◆ 심각 · ▲ 높음은 하나씩."),
       head));
   row->addStretch(1);
   rotation_ = chip(QStringLiteral("S16-00-rotation"), head);
@@ -481,8 +518,7 @@ QWidget* AlarmConsole::buildQueue() {
   addHelp(head, QStringLiteral("S16-01 알람 대기열"),
           QStringLiteral("심각도 → 오래된 순으로 정렬됩니다. 같은 카메라 · 같은 유형이 60초 안에 반복되면 한 줄로 묶습니다(×N)."),
           QStringLiteral("2분 안에 아무도 담당하지 않으면 상위 근무자에게 자동 상위 보고되고 ⇧ 표시가 붙습니다. ◆ 심각 · ▲ 높음 · ● 보통. "
-                         "다른 사람이 담당 중인 알람은 담당자 이름이 보이고, 가져오려면 [가져오기]로 넘겨받습니다(감사 기록). "
-                         "같은 심각도 안에서는 내 담당 → 미배정 → 다른 사람 담당 순입니다."));
+                         "다른 사람이 담당 중인 알람은 담당자 이름이 보이고, 가져오려면 [가져오기]로 넘겨받습니다(감사 기록)."));
   col->addWidget(head);
 
   queue_stack_ = new QStackedWidget(panel);
@@ -702,8 +738,7 @@ QWidget* AlarmConsole::buildVideo() {
                      {QStringLiteral("to_us"), to},
                      {QStringLiteral("event_id"), a->event_id},
                      {QStringLiteral("alarm_id"), a->id}};
-    const bool playback = !deps_.session || deps_.session->hasGlobalPermission(QStringLiteral("PLAYBACK"));
-    if (!playback) {
+    if (!hasPermission(QStringLiteral("PLAYBACK"))) {
       args.insert(QStringLiteral("limit"), QStringLiteral("alarm"));
       args.insert(QStringLiteral("within_hours"), 24);
     }
@@ -1191,11 +1226,9 @@ void AlarmConsole::loadCameras() {
         const QString id = qs(c["id"].get<std::string>());
         self->camera_names_[id] = qs(c.value("name", std::string()));
         self->camera_places_[id] = qs(c.value("location", std::string()));
-        // 녹화 상태 — recording_state("recording" …) 또는 recording(bool)이 있으면. 없으면 SSE recording_state 를 기다린다.
+        // 녹화 상태 — PRD GET /cameras 의 recording_state(recording · not_recording · gap). 그 뒤로는 SSE recording_state.
         if (auto it = c.find("recording_state"); it != c.end() && it->is_string())
           self->recording_[id] = it->get<std::string>() == "recording";
-        else if (auto rt = c.find("recording"); rt != c.end() && rt->is_boolean())
-          self->recording_[id] = rt->get<bool>();
       }
     self->rebuildRows();
     self->refreshCenter();
@@ -1238,6 +1271,7 @@ void AlarmConsole::loadQueue() {
     deps_.rest->get(QStringLiteral("/api/v1/alarms"), [self, gen](net::ApiResult r) {
       if (!self || gen != self->generation_) return;
       self->loading_ = false;
+      self->noteLoad(r);
       const ui::kit::Probe probe = ui::kit::classifyProbe(r);
       if (probe == ui::kit::Probe::ServerPending) {
         // 서버에 알람이 아직 없다 — 미확인 이벤트로 대신한다
@@ -1259,6 +1293,7 @@ void AlarmConsole::loadQueue() {
   deps_.rest->get(QStringLiteral("/api/v1/events?acked=false&from=%1&limit=1000").arg(from), [self, gen](net::ApiResult r) {
     if (!self || gen != self->generation_) return;
     self->loading_ = false;
+    self->noteLoad(r);
     if (!ui::kit::applyProbe(self->state_, ui::kit::classifyProbe(r), r, {kAlarms, kEvents}, QStringLiteral("EVENT"))) return;
     self->applyQueue(alarmsFromEvents(r.body));
     self->loadToday();
@@ -1288,11 +1323,19 @@ void AlarmConsole::loadToday() {
   });
 }
 
+void AlarmConsole::noteLoad(const net::ApiResult& r) {
+  const bool online = !deps_.session || deps_.session->state() == net::SessionManager::State::Online;
+  if (!r.ok && (r.error.http_status == 0 || r.error.code == QLatin1String("offline")))
+    setReceiving(false);  // 받지 못함 — 대기열은 마지막 값을 흐리게 둔다(ScreenState 오류 띠)
+  else if (!switching_ && online)
+    setReceiving(true);
+}
+
 void AlarmConsole::applyQueue(QList<Alarm> alarms) {
   // 이벤트 대체 모드의 담당은 이 관제석에만 있다 — 다시 받아도 잃지 않는다
   for (Alarm& a : alarms)
     if (const Alarm* old = find(a.id); old && mode_ == Mode::Events) a.acked = old->acked;
-  sortQueue(alarms, me());
+  sortQueue(alarms);
   QSet<QString> before;
   for (const Alarm& a : queue_) before.insert(a.id);
   const bool first = state_->state() != SState::Ready;
@@ -1322,7 +1365,7 @@ void AlarmConsole::upsert(const Alarm& in) {
   const bool fresh = !find(a.id);
   queue_.erase(std::remove_if(queue_.begin(), queue_.end(), [&](const Alarm& x) { return x.id == a.id; }), queue_.end());
   if (!isClosed(a)) queue_ << a;
-  sortQueue(queue_, me());
+  sortQueue(queue_);
   if (selected_.isEmpty() || !current()) {
     selected_ = queue_.isEmpty() ? QString() : queue_.first().id;
     live_index_ = 0;
@@ -1348,10 +1391,12 @@ void AlarmConsole::handleSse(const net::SseEvent& ev) {
       upsert(*a);
     }
   } else if (ev.event == QLatin1String("recording_state")) {
+    // PRD SSE recording_state {camera, state: recording · not_recording · gap, reason?, since_us}
     if (!ev.data.is_object()) return;
-    const QString camera = qs(ev.data.value("camera", ev.data.value("camera_id", std::string())));
-    if (camera.isEmpty()) return;
-    recording_[camera] = ev.data.value("state", std::string()) == "recording";
+    auto cam = ev.data.find("camera");
+    auto st = ev.data.find("state");
+    if (cam == ev.data.end() || !cam->is_string() || st == ev.data.end() || !st->is_string()) return;
+    recording_[qs(cam->get<std::string>())] = st->get<std::string>() == "recording";
     refreshRec();
   } else if (ev.event == QLatin1String("event")) {
     if (mode_ == Mode::Events) QTimer::singleShot(300, this, [this] { loadQueue(); });
@@ -1385,14 +1430,15 @@ void AlarmConsole::rebuildRows() {
     row->setAccessibleName(QStringLiteral("%1 %2 %3").arg(severityName(a.severity), typeName(a.type), cameraName(a.camera)));
     row->activated = [this, id = a.id] { select(id); };
     auto* box = new QHBoxLayout(row);
-    box->setContentsMargins(m::kSpaceLg, m::kSpaceMd + 1, m::kSpaceLg, m::kSpaceMd + 1);
+    // 캔버스 행 높이 ≈66(안쪽 9/12 · 세 줄 · 줄 사이 2). 한글 글꼴은 Qt 줄 높이가 CSS normal 보다 커서 위아래 8 · 줄 사이 0 으로 맞춘다.
+    box->setContentsMargins(m::kSpaceLg, m::kSpaceMd, m::kSpaceLg, m::kSpaceMd);
     box->setSpacing(m::kSpaceMd + m::kSpace2xs);
     auto* stripe = new QFrame(row);
     stripe->setFixedWidth(3);
     stripe->setProperty("stripe", sev);
     box->addWidget(stripe);
     auto* body = new QVBoxLayout;
-    body->setSpacing(m::kSpace2xs);
+    body->setSpacing(0);
     auto* line = new QHBoxLayout;
     line->setSpacing(m::kSpaceSm);
     auto* sym = new SymLabel(sevIcon(a.severity), sevToken(a.severity), severityName(a.severity), m::kTextXs, row, m::kIconXs - 2);
@@ -1446,33 +1492,47 @@ void AlarmConsole::refreshHead() {
   live_->textLabel()->setProperty("receiving", receiving_);
   live_->setSymbol(receiving_ ? QStringLiteral("record-fill") : QStringLiteral("circle"), receiving_ ? QStringLiteral("okt") : QStringLiteral("rect"));
   live_->setText(receiving_ ? QStringLiteral("실시간 수신")
-                            : QStringLiteral("수신 중단 %1초").arg(stalled_.isValid() ? stalled_.elapsed() / 1000 : 0));
+                            : QStringLiteral("수신 중단 %1초").arg(std::max<qint64>(0, (now() - stalled_since_us_) / 1'000'000)));
+  live_->setToolTip(receiving_ ? QString() : QStringLiteral("실시간 수신이 끊겼습니다 — 대기열은 마지막 상태로 멈춰 있습니다"));
   ui::kit::repolish(live_->textLabel());
+  setProperty("receiving", receiving_);
   switching_badge_->setVisible(switching_);
   mode_chip_->setVisible(mode_ == Mode::Events);
-  // 순환 칩 — 레이아웃의 탭 순환(TabRotation 과 같은 규칙: 켜짐 · pause_on_event · 미처리 심각 알람 → 멈춤)
+  // 순환 칩(S2-06) — 미처리 심각 알람이 있으면 멈춤, 모두 닫히고(또는 입력 뒤) 30초 동안 입력이 없어야 재개
   const bool critical = std::any_of(queue_.begin(), queue_.end(), [](const Alarm& a) { return severityOf(a.severity) == Severity::Critical; });
-  QString rot;
+  const qint64 t = now();
+  if (critical_open_ && !critical) critical_cleared_us_ = t;
+  critical_open_ = critical;
+  const qint64 since = std::max(last_input_us_, critical_cleared_us_);
+  RotationChip chip_state;
+  bool show_rotation = true;
   if (deps_.model) {
     const auto& l = deps_.model->layout();
-    rot = !l.rotation_enabled ? QStringLiteral("off") : (l.pause_on_event && critical) ? QStringLiteral("held") : QStringLiteral("running");
+    chip_state = rotationChip(l.rotation_enabled, l.pause_on_event, critical, since < 0 ? -1 : t - since);
   } else {
-    rot = critical ? QStringLiteral("held") : QString();  // 순환 상태를 모르면 멈춤 조건만
+    // 순환 상태(켜짐)를 모르면 멈춤 조건만 보인다
+    chip_state.state = critical ? Rotation::Held : Rotation::Running;
+    show_rotation = critical;
   }
-  rotation_->setVisible(!rot.isEmpty());
-  rotation_->setText(rot == QLatin1String("off")       ? QStringLiteral("순환 꺼짐")
-                     : rot == QLatin1String("running") ? QStringLiteral("순환 중")
-                                                       : QStringLiteral("순환 멈춤"));
-  rotation_->setToolTip(rot == QLatin1String("off")       ? QStringLiteral("라이브 탭 순환이 꺼져 있습니다")
-                        : rot == QLatin1String("running") ? QStringLiteral("라이브 탭이 순환 중입니다 — 심각 알람이 오면 멈춥니다")
-                                                          : QStringLiteral("미처리 심각 알람이 있어 라이브 탭 순환이 멈춰 있습니다"));
-  setProperty("rotation", rot);
+  static const char* const kRotIds[] = {"off", "held", "resuming", "running"};
+  const QString rot = QString::fromLatin1(kRotIds[static_cast<int>(chip_state.state)]);
+  rotation_->setVisible(show_rotation);
+  rotation_->setText(rotationText(chip_state));
+  switch (chip_state.state) {
+    case Rotation::Off: rotation_->setToolTip(QStringLiteral("라이브 탭 순환이 꺼져 있습니다")); break;
+    case Rotation::Held: rotation_->setToolTip(QStringLiteral("미처리 심각 알람이 있어 라이브 탭 순환이 멈춰 있습니다")); break;
+    case Rotation::Resuming:
+      rotation_->setToolTip(QStringLiteral("심각 알람이 닫혔거나 입력이 있었습니다 — %1초 동안 입력이 없으면 순환을 재개합니다").arg(chip_state.resume_in_s));
+      break;
+    case Rotation::Running: rotation_->setToolTip(QStringLiteral("라이브 탭이 순환 중입니다 — 심각 알람이 오면 멈춥니다")); break;
+  }
+  setProperty("rotation", show_rotation ? rot : QString());
   const QString aria = sound_on_ ? QStringLiteral("알람 소리 켜짐") : QStringLiteral("알람 소리 꺼짐");
   if (sound_->property("soundOn") != QVariant(sound_on_)) sound_->setIcon(speakerIcon(sound_on_));  // 바뀔 때만 다시 그린다
   sound_->setAccessibleName(aria);
   sound_->setToolTip(aria);
   sound_->setProperty("soundOn", sound_on_);
-  sound_->setProperty("icon", sound_on_ ? QStringLiteral("soundOn") : QStringLiteral("soundOff"));
+  sound_->setProperty("iconName", sound_on_ ? QStringLiteral("soundOn") : QStringLiteral("soundOff"));
   ho_pending_->setText(QStringLiteral("미처리 %1").arg(pending));
   ho_mine_->setText(QStringLiteral("내 담당 %1").arg(mine));
   setProperty("pendingCount", pending);
@@ -1498,7 +1558,7 @@ void AlarmConsole::refreshCenter() {
   ui::kit::repolish(sev_chip_);
   ui::kit::repolish(sev_chip_->textLabel());
   title_->setText(typeName(a->type) + QStringLiteral(" · ") + cameraName(a->camera));
-  alarm_id_->setText(a->id);
+  alarm_id_->setText(alarmNumber(*a));
   QStringList meta;
   if (const QString place = cameraPlace(a->camera); !place.isEmpty()) meta << place;
   meta << ui::kit::formatTime(a->opened_us, ui::kit::TimeFormat::Time);
@@ -1620,7 +1680,7 @@ void AlarmConsole::refreshProcess() {
   false_->setEnabled(process);
   escalate_->setEnabled(process && mode_ == Mode::Alarms);
   escalate_->setToolTip(mode_ == Mode::Events ? QStringLiteral("서버 준비 중 — POST /api/v1/alarms/{id}/escalate")
-                                              : QStringLiteral("상위 보고 — 상위 근무자에게 넘기고 내 담당은 유지합니다"));
+                                              : QStringLiteral("상위 보고(메모 필수) — 상위 근무자에게 넘기고 내 담당은 유지합니다"));
   next_->setEnabled(queue_.size() > 1);
   false_confirm_->setVisible(process && false_ask_);
   const QString memo = a ? QString(memos_.count(a->id) ? memos_.at(a->id) : QString()) : QString();
@@ -1652,16 +1712,21 @@ void AlarmConsole::refreshMemoError() {
 }
 
 void AlarmConsole::refreshSide() {
+  const bool assigned = alarmMonitorAssigned();
   const int n = alarmMonitorNumber();
-  mon_set_->setText(QStringLiteral("모니터 %1").arg(n));
-  mon_set_->setChecked(mon_on_);
-  mon_none_->setChecked(!mon_on_);
+  mon_set_->setText(!assigned ? QStringLiteral("지정 안 됨") : n > 0 ? QStringLiteral("모니터 %1").arg(n) : QStringLiteral("알람 모니터"));
+  mon_set_->setEnabled(assigned);
+  mon_set_->setToolTip(assigned ? QStringLiteral("모니터 배치(S3-05)에서 정한 알람 모니터에 알람 화면을 띄웁니다")
+                                : QStringLiteral("알람 모니터가 없습니다 — 모니터 배치(S3-05)에서 지정합니다"));
+  mon_set_->setChecked(mon_on_ && assigned);
+  mon_none_->setChecked(!mon_on_ || !assigned);
   const bool connected = mon_on_ && alarmMonitorConnected();
   mon_diagram_->setAlarmMonitor(connected);
   mon_label_->setText(!mon_on_   ? QStringLiteral("주 창 위 팝업")
+                      : !assigned ? QStringLiteral("알람 모니터 지정 안 됨 · 주 창 위 팝업")
                       : connected ? QStringLiteral("모니터 %1 · %2 에 임시 레이어").arg(n).arg(stationName())
-                                  : QStringLiteral("모니터 %1 연결 안 됨 · 지금은 주 창 위 팝업").arg(n));
-  setProperty("alarmMonitor", mon_on_ ? QStringLiteral("mon") : QStringLiteral("none"));
+                                  : QStringLiteral("알람 모니터 연결 안 됨 · 지금은 주 창 위 팝업"));
+  setProperty("alarmMonitor", mon_on_ && assigned ? QStringLiteral("mon") : QStringLiteral("none"));
   setProperty("alarmMonitorConnected", connected);
 
   ho_stack_->setCurrentIndex(ho_ == Handover::Idle ? 0 : ho_ == Handover::Done ? 2 : 1);
@@ -1734,27 +1799,63 @@ void AlarmConsole::setAlarmMonitorOn(bool on) {
   refreshSide();
 }
 
+std::optional<monitors::ScreenRef> AlarmConsole::assignedMonitor() const {
+  // S3-05 — 창 배치 화면이 client.ini monitors/alarm_monitor 에 ScreenRef JSON(시리얼 · 이름 · 좌표)으로 남긴다
+  if (deps_.settings_path.isEmpty()) return std::nullopt;
+  const QString text = QSettings(deps_.settings_path, QSettings::IniFormat).value(QStringLiteral("monitors/alarm_monitor")).toString();
+  if (text.isEmpty()) return std::nullopt;
+  const json j = json::parse(text.toStdString(), nullptr, false);
+  if (j.is_discarded() || !j.is_object()) return std::nullopt;
+  monitors::ScreenRef ref = monitors::screenRefFromJson(j);
+  if (ref.serial.empty() && ref.name.empty() && ref.geometry.isEmpty()) return std::nullopt;
+  return ref;
+}
+
+std::vector<monitors::ScreenRef> AlarmConsole::currentScreens() const {
+  if (deps_.screens) return deps_.screens();
+  std::vector<monitors::ScreenRef> out;
+  for (QScreen* s : QGuiApplication::screens()) out.push_back(monitors::describe(s));
+  return out;
+}
+
 namespace {
-int connectedMonitors(const std::function<int()>& count) {
-  return count ? count() : static_cast<int>(QGuiApplication::screens().size());
+// 지정한 모니터를 지금 화면 목록에서 — 주 모니터로 물러선 것(Primary)은 찾지 못한 것이다
+std::optional<int> findMonitor(const monitors::ScreenRef& want, const std::vector<monitors::ScreenRef>& screens) {
+  if (screens.empty()) return std::nullopt;
+  const monitors::ScreenResolution r = monitors::resolveScreen(want, screens, 0);
+  if (r.match == monitors::ScreenMatch::Primary || r.index < 0) return std::nullopt;
+  return r.index;
 }
 }  // namespace
 
+bool AlarmConsole::alarmMonitorAssigned() const { return assignedMonitor().has_value(); }
+
 int AlarmConsole::alarmMonitorNumber() const {
-  if (mon_number_ > 0) return mon_number_;
-  return std::max<int>(1, connectedMonitors(deps_.monitor_count));
+  const auto ref = assignedMonitor();
+  if (!ref) return 0;
+  if (const auto at = findMonitor(*ref, currentScreens())) return *at + 1;
+  return ref->index >= 0 ? ref->index + 1 : 0;  // 빠져 있으면 기억한 번호
 }
 
 bool AlarmConsole::alarmMonitorConnected() const {
-  const int n = alarmMonitorNumber();
-  return n >= 1 && n <= connectedMonitors(deps_.monitor_count);
+  const auto ref = assignedMonitor();
+  return ref && findMonitor(*ref, currentScreens()).has_value();
 }
 
 QScreen* AlarmConsole::alarmScreen() const {
-  if (!mon_on_ || !alarmMonitorConnected()) return nullptr;
+  if (!mon_on_) return nullptr;
+  const auto ref = assignedMonitor();
+  if (!ref) return nullptr;
+  std::vector<monitors::ScreenRef> now;
   const QList<QScreen*> screens = QGuiApplication::screens();
-  const int n = alarmMonitorNumber();
-  return n >= 1 && n <= screens.size() ? screens[n - 1] : nullptr;
+  for (QScreen* s : screens) now.push_back(monitors::describe(s));
+  const auto at = findMonitor(*ref, now);
+  return at && *at < screens.size() ? screens[*at] : nullptr;
+}
+
+bool AlarmConsole::hasPermission(const QString& perm) const {
+  if (deps_.has_permission) return deps_.has_permission(perm);
+  return !deps_.session || deps_.session->hasGlobalPermission(perm);
 }
 
 QString AlarmConsole::stationName() const {
@@ -1895,7 +1996,10 @@ void AlarmConsole::takeOver() {
 
 QDialog* AlarmConsole::askAckAll() {
   const AckAllImpact impact = ackAllImpact(queue_, me());
-  if (impact.targets == 0) return nullptr;
+  if (impact.targets == 0) {
+    if (impact.held > 0) showToast(QStringLiteral("모두 확인은 ● 보통 알람만 — ◆ 심각 · ▲ 높음 %1건은 하나씩 담당하세요").arg(impact.held));
+    return nullptr;
+  }
   auto* dlg = new ui::kit::DangerConfirm(QStringLiteral("알람 모두 확인"), ackAllImpactText(impact), QStringLiteral("모두 확인"),
                                          QStringLiteral("모두 확인"), this);
   dlg->setAttribute(Qt::WA_DeleteOnClose);
@@ -1907,8 +2011,8 @@ QDialog* AlarmConsole::askAckAll() {
 void AlarmConsole::ackAll(const QString& reason) {
   const QString self_user = me();
   QList<Alarm> targets;
-  for (const Alarm& a : queue_)
-    if (!a.acked && (a.owner.isEmpty() || a.owner == self_user)) targets << a;
+  for (const Alarm& a : queue_)  // 정보 수준(● 보통)만 — ◆ 심각 · ▲ 높음은 하나씩(설계 결정 "정보 이벤트만 한 번에 확인")
+    if (!a.acked && bulkAckable(a) && (a.owner.isEmpty() || a.owner == self_user)) targets << a;
   for (const Alarm& a : targets) send({Send::Kind::Claim, a, reason, {}});
 }
 
@@ -1934,11 +2038,9 @@ bool AlarmConsole::closeSelected(Close how) {
   if (!a || !canProcess(*a) || busy_ > 0) return false;
   const Send::Kind kind = how == Close::Done ? Send::Kind::Done : how == Close::FalseAlarm ? Send::Kind::FalseAlarm : Send::Kind::Escalate;
   if (kind == Send::Kind::Escalate && mode_ != Mode::Alarms) return false;
-  QString memo = memo_->toPlainText().trimmed();
-  if (kind == Send::Kind::Escalate) {
-    // 캔버스 escalate — 메모 없이도 넘긴다. 서버 계약(…/escalate {memo})의 메모 칸은 적은 것이 없으면 자동 문구로 채운다.
-    if (!memoValid(memo)) memo = QStringLiteral("상위 보고(메모 없음)");
-  } else if (!memoValid(memo)) {
+  const QString memo = memo_->toPlainText().trimmed();
+  // PRD R15 "처리(해결 · 오경보 · 상향)는 메모 필수" — 상위 보고도 메모 없이는 보내지 않는다(자동 문구로 채우지 않는다)
+  if (!memoValid(memo)) {
     memo_err_ = true;
     refreshMemoError();
     memo_->setFocus(Qt::OtherFocusReason);
@@ -2058,15 +2160,13 @@ void AlarmConsole::finish(const Send& s) {
           if (a->state != QLatin1String("escalated")) a->state = QStringLiteral("claimed");
         }
       }
-      sortQueue(queue_, self_user);  // 내 담당은 같은 심각도 안에서 위로(고른 알람은 그대로)
       setSaveState(QStringLiteral("acked"), QStringLiteral("담당함 · %1").arg(ui::kit::formatTime(now(), ui::kit::TimeFormat::Time)));
       break;
     case Send::Kind::Escalate:
       // 상위 근무자에게 넘기고 내 담당은 유지한다(⇧ 표시)
       if (Alarm* a = find(s.alarm.id)) a->state = QStringLiteral("escalated");
       setSaveState(QStringLiteral("saved"), QStringLiteral("상위 보고함 · %1").arg(ui::kit::formatTime(now(), ui::kit::TimeFormat::Time)));
-      showToast(QStringLiteral("%1 상위 보고함 · 담당 유지").arg(s.alarm.id));
-      break;
+      showToast(QStringLiteral("%1 상위 보고함 · 담당 유지").arg(alarmNumber(s.alarm)));      break;
     case Send::Kind::Done:
     case Send::Kind::FalseAlarm: {
       queue_.erase(std::remove_if(queue_.begin(), queue_.end(), [&](const Alarm& x) { return x.id == s.alarm.id; }), queue_.end());
@@ -2082,7 +2182,8 @@ void AlarmConsole::finish(const Send& s) {
       const bool done = s.kind == Send::Kind::Done;
       setSaveState(QStringLiteral("saved"), QStringLiteral("%1 · %2").arg(done ? QStringLiteral("조치 완료") : QStringLiteral("오경보"),
                                                                           ui::kit::formatTime(now(), ui::kit::TimeFormat::Time)));
-      showToast(done ? QStringLiteral("%1 조치 완료 · 기록됨").arg(s.alarm.id) : QStringLiteral("%1 오경보로 닫음 · 기록됨").arg(s.alarm.id));
+      const QString no = alarmNumber(s.alarm);
+      showToast(done ? QStringLiteral("%1 조치 완료 · 기록됨").arg(no) : QStringLiteral("%1 오경보로 닫음 · 기록됨").arg(no));
       break;
     }
   }
@@ -2127,13 +2228,34 @@ void AlarmConsole::setSaveState(const QString& state, const QString& text) {
 }
 
 void AlarmConsole::setSwitching(bool on) {
-  if (switching_ == on && receiving_ == !on) return;
+  if (switching_ == on) {
+    if (on) setReceiving(false);
+    return;
+  }
   switching_ = on;
-  receiving_ = !on;
-  if (on) stalled_.start();
+  setReceiving(!on);
   refreshHead();
   refreshProcess();
   refreshSide();
+}
+
+void AlarmConsole::setReceiving(bool on) {
+  if (receiving_ == on) return;
+  receiving_ = on;
+  if (!on) stalled_since_us_ = now();
+  refreshHead();
+}
+
+bool AlarmConsole::eventFilter(QObject* watched, QEvent* event) {
+  switch (event->type()) {
+    case QEvent::KeyPress:
+    case QEvent::MouseButtonPress:
+    case QEvent::Wheel:
+      last_input_us_ = now();  // 순환 재개 30초는 마지막 입력부터
+      break;
+    default: break;
+  }
+  return QWidget::eventFilter(watched, event);
 }
 
 void AlarmConsole::onSessionRestored() {
@@ -2209,6 +2331,7 @@ void AlarmConsole::doHandover() {
   json body = {{"memo", ss(ho_memo_->toPlainText().trimmed())}, {"alarm_ids", ids}};
   const QString to = ho_to_->currentData().toString();
   if (!to.isEmpty()) body["to_user"] = ss(to);
+  else body["station"] = ss(stationName());  // PRD — to_user 가 없으면 이 관제석에 다음으로 로그인한 사용자가 받는다
   ho_ = Handover::Sending;
   ho_error_.clear();
   refreshSide();
@@ -2269,6 +2392,7 @@ void AlarmConsole::closeLive() {
 
 void AlarmConsole::showEvent(QShowEvent* event) {
   QWidget::showEvent(event);
+  refreshSide();  // 알람 모니터 지정(S3-05)이 바뀌었을 수 있다
   openLive();
 }
 

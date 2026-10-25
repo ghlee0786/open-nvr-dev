@@ -18,6 +18,7 @@ constexpr qint64 kAutoEscalateUs = 120LL * 1'000'000;    // 서버가 미담당 
 constexpr qint64 kReplayMaxUs = 60LL * 1'000'000;        // 알람 반복 재생 구간 최대(PRD — EVENT 만 있으면 60초)
 constexpr qint64 kReplayTailUs = 30LL * 1'000'000;       // 서버가 구간을 안 주면 이벤트 뒤 30초까지(SB3 사후 30초)
 constexpr qint64 kReplayLeadUs = 5LL * 1'000'000;        // 알람 영상은 이벤트 5초 전부터(S16-02)
+constexpr qint64 kRotationResumeUs = 30LL * 1'000'000;   // 심각 알람이 모두 닫히고 입력 없이 30초면 순환 재개(S2-06)
 
 enum class Severity { Critical, High, Normal };
 
@@ -28,7 +29,8 @@ struct SopItem {
 };
 
 struct Alarm {
-  QString id;
+  QString id;       // 서버 alarms.id(문자열 또는 숫자)
+  QString number;   // 선택 필드 number · no — 사람이 읽는 알람 번호("AL-0231"). 없으면 alarmNumber() 가 만든다
   QString event_id;
   QStringList event_ids;  // 이벤트 대체 모드: 묶음에 든 이벤트 전부(종결하면 모두 확인한다)
   QString camera, type, rule;
@@ -60,9 +62,10 @@ Severity severityOf(int server_severity);
 QString severitySymbol(int server_severity);  // ◆ ▲ ●
 QString severityName(int server_severity);    // 심각 · 높음 · 보통
 bool isClosed(const Alarm& a);
-// 심각도(심각 → 보통) → 담당(내 담당 → 미배정 → 다른 사람 담당) → 오래된 순 → id.
-// 같은 심각도 안에서 내가 잡은 알람이 위에 남고, 다른 사람이 처리 중인 알람은 아래로 간다(캔버스 Alarm 의 순서).
-void sortQueue(QList<Alarm>& queue, const QString& me = {});
+// 설계 문서 S16-01 "심각도 → 오래된 순" — 심각도(심각 → 보통) → 오래된 순 → id. 담당자는 순서에 넣지 않는다.
+void sortQueue(QList<Alarm>& queue);
+// 화면에 보일 알람 번호 — 서버 number · no 가 있으면 그것, id 가 숫자면 "AL-0231"(4자리), 그 밖은 id 그대로
+QString alarmNumber(const Alarm& a);
 // 상위 보고됨(⇧) — 서버 state escalated 만 본다. 2분 미담당 자동 상위 보고는 서버가 state 를 바꿔 알린다
 // (클라이언트가 시각으로 짐작하면 서버 · 다른 관제석과 표시가 어긋난다).
 bool escalated(const Alarm& a);
@@ -76,9 +79,12 @@ QString resultName(const QString& state);
 bool memoValid(const QString& memo);
 
 int countMine(const QList<Alarm>& queue, const QString& me);
-// 모두 확인의 영향 범위 — 확인할 것(아직 확인 안 한 것) 수 · 그 가운데 심각 수 · 다른 사람 담당이라 건너뛰는 수
+// 한 번에 확인해도 되는 알람 — 정보 수준(● 보통)만(설계 결정 "정보 이벤트만 한 번에 확인").
+// ◆ 심각 · ▲ 높음은 하나씩 담당해 소리 · 깜빡임을 멈춘다.
+bool bulkAckable(const Alarm& a);
+// 모두 확인의 영향 범위 — 확인할 것(확인 안 한 ● 보통) 수 · 한 번에 확인하지 않는 ◆ ▲ 수 · 다른 사람 담당이라 건너뛰는 수
 struct AckAllImpact {
-  int targets = 0, critical = 0, skipped = 0;
+  int targets = 0, held = 0, skipped = 0;
 };
 AckAllImpact ackAllImpact(const QList<Alarm>& queue, const QString& me);
 QString ackAllImpactText(const AckAllImpact& impact);
@@ -109,5 +115,16 @@ QString handoverConfirmText(int mine);
 QString personName(const QString& display_name, const QString& username);
 // 반복 재생 구간 [from, to) — 이벤트 5초 전부터. 서버 구간 끝(server_to_us)이 있으면 거기까지, 없으면 이벤트 뒤 30초. 최대 60초.
 std::pair<qint64, qint64> replayWindow(qint64 opened_us, qint64 server_to_us = 0);
+
+// 순환 칩(S16-00) — 설계 S2-06 의 탭 순환 규칙.
+//   꺼짐 · 멈춤(pause_on_event 이고 미처리 심각 알람이 있음) · 재개 대기(심각 알람이 모두 닫히거나 입력이 있은 뒤 30초 안)
+//   · 순환 중. quiet_us = 마지막 입력 · 마지막 심각 알람이 닫힌 때 가운데 늦은 쪽부터 지금까지(없으면 음수).
+enum class Rotation { Off, Held, Resuming, Running };
+struct RotationChip {
+  Rotation state = Rotation::Running;
+  int resume_in_s = 0;  // 재개 대기면 남은 초
+};
+RotationChip rotationChip(bool enabled, bool pause_on_event, bool critical_open, qint64 quiet_us);
+QString rotationText(const RotationChip& r);  // 순환 꺼짐 · 순환 멈춤 · 순환 재개 n초 · 순환 중
 
 }  // namespace nvr::client::screens::alarm

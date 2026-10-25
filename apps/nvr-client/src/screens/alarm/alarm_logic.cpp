@@ -39,7 +39,11 @@ std::optional<Alarm> alarmFromJson(const json& j) {
   if (!j.is_object()) return std::nullopt;
   Alarm a;
   a.id = jstr(j, "id");
+  if (auto it = j.find("id"); a.id.isEmpty() && it != j.end() && it->is_number_integer())
+    a.id = QString::number(it->get<qint64>());  // alarms.id 가 정수인 서버
   if (a.id.isEmpty()) return std::nullopt;
+  a.number = jstr(j, "number");
+  if (a.number.isEmpty()) a.number = jstr(j, "no");
   a.event_id = jstr(j, "event_id");
   if (!a.event_id.isEmpty()) a.event_ids = {a.event_id};
   a.camera = jstr(j, "camera_id");
@@ -179,14 +183,20 @@ bool isClosed(const Alarm& a) {
   return a.state == QLatin1String("resolved") || a.state == QLatin1String("false_alarm") || a.state == QLatin1String("closed");
 }
 
-void sortQueue(QList<Alarm>& queue, const QString& me) {
-  auto owner_rank = [&me](const Alarm& a) { return a.owner.isEmpty() ? 1 : (!me.isEmpty() && a.owner == me) ? 0 : 2; };
-  std::stable_sort(queue.begin(), queue.end(), [&](const Alarm& a, const Alarm& b) {
+void sortQueue(QList<Alarm>& queue) {
+  std::stable_sort(queue.begin(), queue.end(), [](const Alarm& a, const Alarm& b) {
     if (rank(a.severity) != rank(b.severity)) return rank(a.severity) < rank(b.severity);
-    if (owner_rank(a) != owner_rank(b)) return owner_rank(a) < owner_rank(b);
     if (a.opened_us != b.opened_us) return a.opened_us < b.opened_us;
     return a.id < b.id;
   });
+}
+
+QString alarmNumber(const Alarm& a) {
+  if (!a.number.isEmpty()) return a.number;
+  bool numeric = false;
+  const qint64 n = a.id.toLongLong(&numeric);
+  if (numeric && n >= 0) return QStringLiteral("AL-%1").arg(n, 4, 10, QLatin1Char('0'));
+  return a.id;
 }
 
 bool escalated(const Alarm& a) { return a.state == QLatin1String("escalated"); }
@@ -232,6 +242,8 @@ int countMine(const QList<Alarm>& queue, const QString& me) {
   return static_cast<int>(std::count_if(queue.begin(), queue.end(), [&](const Alarm& a) { return a.owner == me; }));
 }
 
+bool bulkAckable(const Alarm& a) { return severityOf(a.severity) == Severity::Normal; }
+
 AckAllImpact ackAllImpact(const QList<Alarm>& queue, const QString& me) {
   AckAllImpact out;
   for (const Alarm& a : queue) {
@@ -240,16 +252,18 @@ AckAllImpact ackAllImpact(const QList<Alarm>& queue, const QString& me) {
       ++out.skipped;
       continue;
     }
+    if (!bulkAckable(a)) {
+      ++out.held;
+      continue;
+    }
     ++out.targets;
-    if (severityOf(a.severity) == Severity::Critical) ++out.critical;
   }
   return out;
 }
 
 QString ackAllImpactText(const AckAllImpact& i) {
-  QString s = QStringLiteral("확인 안 한 알람 %1건(◆ 심각 %2건)을 확인하고 내 담당으로 둡니다. 소리 · 깜빡임이 멈춥니다.")
-                  .arg(i.targets)
-                  .arg(i.critical);
+  QString s = QStringLiteral("확인 안 한 ● 보통(정보) 알람 %1건을 확인하고 내 담당으로 둡니다.").arg(i.targets);
+  if (i.held > 0) s += QStringLiteral(" ◆ 심각 · ▲ 높음 %1건은 한 번에 확인하지 않습니다 — 하나씩 담당하세요.").arg(i.held);
   if (i.skipped > 0) s += QStringLiteral(" 다른 사람 담당 %1건은 그대로 둡니다.").arg(i.skipped);
   return s;
 }
@@ -325,6 +339,26 @@ std::pair<qint64, qint64> replayWindow(qint64 opened_us, qint64 server_to_us) {
   const qint64 from = opened_us - kReplayLeadUs;
   const qint64 to = server_to_us > from ? server_to_us : opened_us + kReplayTailUs;
   return {from, std::min(to, from + kReplayMaxUs)};
+}
+
+RotationChip rotationChip(bool enabled, bool pause_on_event, bool critical_open, qint64 quiet_us) {
+  if (!enabled) return {Rotation::Off, 0};
+  if (pause_on_event && critical_open) return {Rotation::Held, 0};
+  if (quiet_us >= 0 && quiet_us < kRotationResumeUs) {
+    const qint64 left = kRotationResumeUs - quiet_us;
+    return {Rotation::Resuming, static_cast<int>((left + 999'999) / 1'000'000)};
+  }
+  return {Rotation::Running, 0};
+}
+
+QString rotationText(const RotationChip& r) {
+  switch (r.state) {
+    case Rotation::Off: return QStringLiteral("순환 꺼짐");
+    case Rotation::Held: return QStringLiteral("순환 멈춤");
+    case Rotation::Resuming: return QStringLiteral("순환 재개 %1초").arg(r.resume_in_s);
+    case Rotation::Running: return QStringLiteral("순환 중");
+  }
+  return {};
 }
 
 }  // namespace nvr::client::screens::alarm

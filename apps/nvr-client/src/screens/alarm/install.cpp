@@ -1,7 +1,9 @@
 #include <memory>
+#include <tuple>
 
 #include <QAction>
 #include <QApplication>
+#include <QMenu>
 #include <QPointer>
 #include <QScreen>
 #include <QSet>
@@ -15,6 +17,7 @@
 #include "screens/alarm/alarm_logic.h"
 #include "screens/installers.h"
 #include "screens/screen_host.h"
+#include "ui/app_bar.h"
 #include "ui/main_window.h"
 
 namespace nvr::client::screens {
@@ -22,7 +25,8 @@ namespace nvr::client::screens {
 // "창" 의 별도 창 = 알람 콘솔(S16). 의도 alarm.console {} · alarm.resolve {alarm_id?|alarm?, event?, camera?}(live 의 이벤트 패널이 부른다).
 // 동작: alarm.ack(확인) · alarm.ack_all(모두 확인)은 기본 동작에 잇고, 조치 완료 F9 · 오경보 F10 · 다음 알람 F12 를 더한다(설계 단축키 표).
 // 알람 범위(Scope::Alarm)는 이 창이 활성 창일 때만 켠다 — 작업 공간이 바뀌면 AppController 가 범위를 다시 정하므로 그 뒤에도 다시 맞춘다.
-// SSE 로 확인 안 한 ◆ 심각 알람이 오면 창을 앞으로 띄운다(알람 모니터 지정이 아직 없어 주 창 위 별도 창 — S16-05 의 "없으면 주 창 팝업").
+// SSE 로 확인 안 한 ◆ 심각 알람이 오면 창을 앞으로 띄운다 — S3-05 알람 모니터가 지정 · 연결되어 있으면 그 모니터로, 없으면 주 창 위.
+// 창 맨 위 AppBar(콘솔이 싣는다)에 주 창 메뉴 · 작업 공간을 잇고, 교대 인계 · 로그아웃을 전역 동작으로도 등록한다.
 void installAlarm(const ScreenContext& ctx) {
   using actions::Scope;
   using alarm::AlarmConsole;
@@ -62,7 +66,7 @@ void installAlarm(const ScreenContext& ctx) {
       if (QAction* a = actions->action(id)) QObject::connect(a, &QAction::triggered, host, run);
   }
 
-  window->addToolWindow(tool_id, QStringLiteral("알람 콘솔"), [ctx, host, console, alarm_actions, open] {
+  window->addToolWindow(tool_id, QStringLiteral("알람 콘솔"), [ctx, host, window, console, alarm_actions, open] {
     AlarmConsole::Deps d;
     d.rest = ctx.rest;
     d.session = ctx.session;
@@ -76,6 +80,19 @@ void installAlarm(const ScreenContext& ctx) {
     QObject::connect(c, &AlarmConsole::logoutApproved, c, [session = ctx.session] {
       if (session) session->logout();
     });
+    // 맨 위 AppBar(캔버스) — 메뉴는 주 창 메뉴와 같은 항목, 작업 공간을 누르면 주 창을 그 작업 공간으로 앞에 띄운다
+    if (ui::AppBar* bar = c->appBar()) {
+      ui::AppBar* main_bar = window->appBar();
+      if (main_bar) bar->mainMenu()->addActions(main_bar->mainMenu()->actions());
+      bar->setWorkspace(window->workspace());
+      QObject::connect(window, &ui::MainWindow::workspaceChanged, bar, &ui::AppBar::setWorkspace);
+      QObject::connect(bar, &ui::AppBar::workspaceRequested, window, [window](Workspace w) {
+        window->setWorkspace(w);
+        window->raise();
+        window->activateWindow();
+      });
+      if (main_bar) QObject::connect(bar, &ui::AppBar::paletteRequested, main_bar, &ui::AppBar::paletteRequested);
+    }
     // 동작은 주 창에 붙어 있다(WindowShortcut) — 이 별도 창에서도 단축키가 눌리게 함께 붙인다
     c->addActions(alarm_actions);
     // 숨겨 둔 창에 새 심각 알람이 오면 다시 앞으로(이미 떠 있으면 openToolWindow 는 앞으로 가져오기만 한다).
@@ -101,13 +118,21 @@ void installAlarm(const ScreenContext& ctx) {
     if (AlarmConsole* c = open()) c->focusHandover();
   });
   // 로그아웃 전 확인 — 내 담당 알람이 남았으면 인계 칸에 "인계한 뒤 로그아웃" 을 띄우고, 인계가 끝나면(또는 담당이 없으면) 로그아웃.
-  // 로그아웃 메뉴가 이 의도를 부르게 하는 것은 공용(AppBar 사용자 메뉴) 몫이다.
+  // 부르는 곳: 알람 창 AppBar 사용자 메뉴(로그아웃) · 명령 팔레트 동작 alarm.logout. 주 창 사용자 메뉴는 공용 몫(보고 요청).
   host->registerIntent(QStringLiteral("alarm.logout"), [open, session = ctx.session](const QVariantMap&) {
     if (AlarmConsole* c = open())
       c->requestLogout();  // logoutApproved → session->logout()(창을 만들 때 이었다)
     else if (session)
       session->logout();
   });
+  if (actions) {
+    // 명령 팔레트 · 단축키 도움말에서도 닿게(키 없음, 전역)
+    for (const auto& [id, name, intent] : {std::tuple{"alarm.handover", "교대 인계", "alarm.handover"},
+                                           std::tuple{"alarm.logout", "로그아웃(담당 알람은 인계 먼저)", "alarm.logout"}}) {
+      QAction* a = actions->add({QString::fromLatin1(id), QString::fromUtf8(name), QKeySequence(), Scope::Global});
+      QObject::connect(a, &QAction::triggered, host, [host, intent = QString::fromLatin1(intent)] { host->invoke(intent, {}); });
+    }
+  }
 
   auto apply_scope = [actions, console] {
     if (!actions) return;
