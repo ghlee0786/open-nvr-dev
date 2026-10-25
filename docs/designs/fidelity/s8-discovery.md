@@ -24,27 +24,27 @@
 | 머리 | 카메라 추가 · ? · 요약 · 닫기 | 있음 | 같음 | 카드 S8 1280 · S9 1320 | 같음 | pn · ln2 · tx3 | — | S8 · S9 따로 | 고침 | 닫기는 `x` 아이콘 고스트(글리프 ✕ 였음), S9 너비 1320, 단계별 도움말 제목 "S8 카메라 추가"/"S9 기능 조사" |
 | 머리 | 상태 미리보기 세그먼트 | 없음 | — | — | — | — | — | — | 남김 | 캔버스 전용 미리보기 컨트롤 |
 | S8-01 | 마법사 5단계 | 있음 | 같음 | 점 22 · 구분선 28 | 같음 | ac · inv / okb · ok · okt / ln3 · tx3 | 완료 = 그린 체크(글리프 아님) | 없음(캔버스도 없음) | 고침 | 캔버스에 없던 `?` 를 뺐다, 체크를 StepDot 이 선으로 그린다 |
-| S8-02 | 검색 방식 · 입력 · [다시 검색]/[중지] · 상태 | 있음 | 같음 | IP 120 · 포트 64(고정폭) | 같음 | 상태 okt · tx2 · ac · rect | 아이콘(check-circle-fill · circle · circle-notch · x-circle-fill) + 굵은 낱말 + 흐린 설명, 검색 중 진행 막대(rs · ac) | 있음 | 고침 | 이전엔 한 줄 글("✓ 완료 …")·색 없음, [다시 검색] 에 arrows-clockwise 아이콘 |
+| S8-02 | 검색 방식 · 입력 · [다시 검색]/[중지] · 상태 | 있음 | 같음(2차: 상태 덩어리를 오른쪽 끝에) | IP 120 · 포트 64(고정폭) | 같음 | 상태 okt · tx2 · ac · rect | 아이콘(check-circle-fill · circle · circle-notch · x-circle-fill) + 굵은 낱말 + 흐린 설명, 검색 중 진행 막대(rs · ac) | 있음 | 고침 | 이전엔 한 줄 글("✓ 완료 …")·색 없음, [다시 검색] 에 arrows-clockwise 아이콘 |
 | S8-03 | 검색 위치(서버 NIC) | 있음 | 같음 | 170 | "서버 · 기본 경로" | — | 비활성 + 툴팁 "서버 준비 중 — GET /api/v1/system/nics" | 있음 | 남김 | 4절 |
 | S8-04 | 결과 표 | 있음 | 같음 | 열 36·140·120·150·150·100·1fr·190, 머리 34 · 행 36 | 같음 | 고른 행 sel · 등록됨 tx4 · MAC tx3 · Scopes tx2 | 체크 상자(직접 그림) · 고를 수 없으면 "—" | S8-04 · S8-05 | 고침 | 체크 상자가 안 보이던 문제 · 코드로 고른 것이 표에 안 따라가던 문제 고침, 전체 선택을 머리 첫 칸으로, IP · MAC 고정폭, ONVIF 칩(ln3 테두리), 테두리 없는 표 |
 | S8-04 | 결과 머리 "n 표시 · 등록됨 숨김" · 등록됨 숨기기 | 있음 | 같음 | — | 캔버스 글 그대로("9 표시 · 등록됨 숨김" · "11 표시" · "수집 중 · n") | tx3 | — | — | 고침 | 이전 "n 표시 · 등록됨 k 숨김" |
-| S8-04 | 검색 중 줄 "응답 기다리는 중…" | 있음 | 마지막 줄 바로 밑 | — | 같음 | tx3 · ln | — | — | 고침 | 이전엔 표가 비면 불러오는 중 카드 |
+| S8-04 | 검색 중 줄 "응답 기다리는 중…" · 수집 중 줄 | 있음 | 마지막 줄 바로 밑 | — | 같음 | tx3 · ln | — | — | 고침 | 이전엔 표가 비면 불러오는 중 카드. 2차: 폴링마다 응답한 카메라를 표에 쌓는다("수집 중 · 4" · "응답 4") — 이번 검색이 모은 줄만, 끝나면 앞 결과와 합친다 |
 | S8-04 | 빈 상태(0대) | 있음 | 같음 | 점선 틀 · 아이콘 32 | "응답한 카메라가 없습니다" + 고정폭 설명 | ln3 · tx4 | magnifying-glass | "응답이 없을 때" | 고침 | [IP 범위로 검색](주) · [직접 입력](보조) 두 버튼, 결과 머리 숨김. 등록된 것만 응답했으면 [등록됨 보이기] |
 | S8-05 | 비고 | 있음 | 같음 | 190 | 기호 뺀 글 | 신규 okt · 주의 evt · 불가 rect · 정보 tx2 · 등록됨 tx4 | 주의 = triangle-fill, 불가 = x-circle-fill 아이콘(글리프 ⚠ ✕ 아님) | 있음 | 고침 | 멀티 센서 글 "멀티 센서 → n대"(캔버스) |
-| S8-05 | 기본 비밀번호 의심 | 없음 | — | — | — | — | — | — | 남김 | 4절 |
+| S8-05 | 기본 비밀번호 의심 | 있음 | 같음 | — | "기본 비밀번호 의심" | evt | triangle-fill + 글 | 있음 | 고침(2차) | 서버가 `default_password: true` 를 주면(검색 · 조사 결과). 응답 없음 · 계정 · 잠김 다음, 시각 오차보다 앞 |
 | S8-06 | 공통 계정 · 선택 n대 | 있음 | 같음 | 사용자 150 · 비밀번호 170 | 같음 | lb tx2 | — | 있음 | 고침 | 라벨을 .lb(12 · tx2)로 |
 | S8-06 | Basic 허용 스위치 | 있음 | 같음 | 34×20 · 손잡이 14 | 꺼짐 "꺼짐 · Digest"(tx3) / 켬 "허용 · 평문 자격 증명 · 감사 기록"(evt 600) | rs · ln3 · tx3 / ac · inv | 켬 = triangle-fill + 글 | 있음 | 고침 | 이전 서버 준비 중 체크 상자 → 스위치, 등록 본문 `allow_basic_auth: true`(PRD R15) |
 | S8-cancel · S8-next | 취소 · 다음: 기능 조사 · n대 | 있음 | 같음 | 28 | 같음 | 주 · 고스트 | 비활성 45% + 툴팁(고르세요 · 검색 중 · 권한) | — | 고침 | 검색 중에는 잠김(DCLogic selCount=0) |
-| S9-01 | 조사 단계 표 | 있음 | 같음 | 카메라 170 · 단계 ≥46 · 상태 110 · 행 44 | 이름 600 + 고정폭 주소 | okt · evt · rect · ac · tx4 | check-circle-fill · triangle-fill · x-circle-fill · · · — + ms(서버가 주면), 상태 칸 아이콘 + 글 | 있음 | 고침 | 표가 줄어 2.5줄만 보이던 것 → 줄 수만큼, 본문은 캔버스처럼 함께 굴림. 선택 행 sel + 왼쪽 ac 2px |
+| S9-01 | 조사 단계 표 | 있음 | 같음 | 카메라 170 · 단계 ≥46 · 상태 110 · 행 44 | 이름 600 + 고정폭 주소 | okt · evt · rect · ac · tx4 | check-circle-fill · triangle-fill · x-circle-fill · · · — + ms(서버가 주면), 상태 칸 아이콘 + 글 | 있음 | 고침 | 표가 줄어 2.5줄만 보이던 것 → 줄 수만큼, 본문은 캔버스처럼 함께 굴림. 선택 행 sel + 왼쪽 ac 2px. 2차: 이름 규칙 "<제조사> <모델>"(캔버스 "Hikvision DS-2CD2387" · "Axis P3268-LVE"), 같은 기종이 둘 이상이면 "<위치> <모델>"(캔버스 "주차 XNO-8082R"), 잘리면 툴팁. 단계 진행 중(…, circle-notch ac) · 상태 "… n/10" · 단계 ms 합 "완료 · 0.7초"(서버가 `steps[].status=running` · `steps[].ms` 를 주면) |
 | S9-01 | 재조사 | 있음 | 같음 | 작게 24 | 같음 | 고스트 | — | — | 같음 | |
-| S9-02 | 인증 실패 | 있음 | 같음(두 줄로 감김) | — | "인증 실패" · 대상 · 칩 "401 · n회 · 재시도 멈춤" | bb · bl · rect | x-circle-fill + 글 | S9-02 | 고침 | 이전 칩 "401 · 재시도 멈춤"(횟수 없음) · 한 줄에 넘쳐 잘림 |
-| S9-02 | 카메라 잠김 | 있음 | 같음 | — | "카메라 잠김" · "풀림 예상 HH:mm" · [지금 다시 조사] · [배치만] | bb · bl · rect | lock-simple + 글, 상태 칸 "잠김" | "카메라 잠김" | 고침 | 이전 없음. HTTP 423 · Locked · `locked_until` |
+| S9-02 | 인증 실패 | 있음 | 같음(두 줄로 감김) | — | "인증 실패" · 이름 + 고정폭 흐린 주소(2차) · 칩 "401 · n회 · 재시도 멈춤" | bb · bl · rect | x-circle-fill + 글 | S9-02 | 고침 | 이전 칩 "401 · 재시도 멈춤"(횟수 없음) · 한 줄에 넘쳐 잘림 |
+| S9-02 | 카메라 잠김 | 있음 | 같음(2차: 계정 칸이 없어 [지금 다시 조사] · [배치만] 을 첫 줄 끝으로 — 캔버스 한 줄) | — | "카메라 잠김" · "풀림 예상 HH:mm" · [지금 다시 조사] · [배치만] | bb · bl · rect | lock-simple + 글, 상태 칸 "잠김" | "카메라 잠김" | 고침 | 이전 없음. HTTP 423 · Locked · `locked_until` |
 | S9-03 | 프로파일 사다리 머리 · 세션 n/3 | 있음 | 같음 | — | 같음 | 세션 3 이상 evt, 아니면 tx2 | — | 있음 | 고침 | |
 | S9-03 | 사다리 카드 3장 | 있음 | 같음 | — | 역할 · 해상도(고정폭 13 500) · 코덱 fps | 켬 bg · ln3 / 끔 ln | — | — | 고침 | 3단계 카드가 서버 준비 중이었음 → 실제 선택(안 쓰면 "안 씀 · 세션 1개 절약") |
-| S9-03 | 프로파일 표 · 라디오 · 자동 칩 · 3단계 안 씀 | 있음 | 같음 | 열 130·70·100·50·130·100·1fr×3 · 행 36 | 고정폭 값 | 쓰는 행 sel · GOP 주의 evt · MJPEG tx4 | 라디오(직접 그림) + "자동" 칩, GOP 주의 triangle-fill | — | 고침 | 이전 체크 ✓ 글리프 · 3단계 칸 "—". MJPEG 행은 녹화~3단계 3칸 합침. 등록 본문 `ladder`(R20.1) |
-| S9-04 | 권고 GOP | 있음 | 같음 | — | todo "60 (3.0초) → 20 (1초)" / kept "60 (3.0초) 그대로" | todo wb · wl / kept ln2 | triangle-fill / circle | 있음 | 고침 | [그대로 두기] 가 카드를 숨기던 것 → kept + [되돌리기] |
+| S9-03 | 프로파일 표 · 라디오 · 자동 칩 · 3단계 안 씀 | 있음 | 같음 | 열 130·70·100·50·130·100·1fr×3 · 행 38(캔버스 38px, 2차) | 고정폭 값 | 쓰는 행 sel · GOP 주의 evt · MJPEG tx4 | 라디오(직접 그림) + "자동" 칩, GOP 주의 triangle-fill | — | 고침 | 이전 체크 ✓ 글리프 · 3단계 칸 "—". 2차: [3단계 안 씀] 라디오 표시가 어두운 바탕에 묻혀 안 보이던 것 → 표 라디오와 같은 모양(ln3 · bg / ac 점), 글 tx2. MJPEG 행은 녹화~3단계 3칸 합침. 등록 본문 `ladder`(R20.1) |
+| S9-04 | 권고 GOP | 있음 | 같음 | — | todo "60 (3초) → 20 (1초)"(2차: 정수 초는 소수점 없이 — 캔버스 글) / kept "60 (3.0초) 그대로" | todo wb · wl / kept ln2 | triangle-fill / circle | 있음 | 고침 | [그대로 두기] 가 카드를 숨기던 것 → kept + [되돌리기] |
 | S9-04 | GOP [카메라에 적용] | 있음 | 같음 | 작게 24 | 같음 | 주 | 비활성 + "서버 준비 중 — …" | — | 남김 | 4절 |
-| S9-04 | 권고 시각 · [NTP 를 서버로] | 있음 | 같음 | 작게 24 | "+2.4초 · NTP 확인" | wb · wl | triangle-fill | 있음 | 남김 | 적용은 서버 준비 중, 캔버스처럼 [그대로 두기] 는 없앴다 |
+| S9-04 | 권고 시각 · [NTP 를 서버 <주소> 으로] | 있음 | 같음 | 작게 24 | "+2.4초 · NTP 없음/어긋남/확인"(2차: 조사 `date_time_type` Manual · NTP · 모름) · 버튼에 접속한 서버 주소 | wb · wl | triangle-fill | 있음 | 남김 | 적용은 서버 준비 중, 캔버스처럼 [그대로 두기] 는 없앴다 |
 | S9-04 | 권고 없음 | 있음 | 같음 | — | "권고 없음" · "인증 뒤 표시" · "조사 전" | ln2 · tx3 | — | — | 고침 | 카드 모양 |
 | S9-05 | 기능 요약 | 있음 | 같음 | — | 값 그대로 | tx3 / tx · 백필 okt | 백필 = check-circle-fill + 글 | 있음 | 고침 | |
 | S9-06 | 조사 원본 JSON | 있음 | 같음 | — | 같음 | ac 밑줄 | — | 있음 | 고침 | 캔버스의 `?` 를 더했다 |
@@ -55,8 +55,9 @@
 | 상태(캔버스 '상태 보기') | 클라이언트에서 띄운 방법 | 같음/다름 | 판정 | 메모 · 이미지 |
 |---|---|---|---|---|
 | S8 결과 | 가짜 서버 scan done(10대) + 직접 입력 3대 | 같음(글 · 수는 데이터) | 고침 | Discovery-result-before/after.png |
-| S8 검색 중 | scan 이 running 만 돌려줌 | 같음 | 고침 | Discovery-scan-*.png — [중지] · 진행 막대 · "수집 중 · n" · "응답 기다리는 중…" · [다음] 잠김 |
-| S8 0대(빈 상태) | devices [] | 같음 | 고침 | Discovery-empty-*.png |
+| S8 검색 중 | scan 이 running + 지금까지 응답한 4대 | 같음 | 고침 | Discovery-scan-*.png — [중지] · 진행 막대 · 응답한 4대가 표에 쌓임 · "수집 중 · 4" · "응답 기다리는 중…" · [다음] 잠김 · "선택 0대"(고른 것은 남았다가 끝나면 다시 셈) |
+| S8 0대(빈 상태) | devices [] | 같음 | 고침 | Discovery-empty-*.png. [IP 범위로 검색] · [직접 입력] 은 방식을 바꾸고 결과 보기(빈 표)로 — DCLogic view='result'(2차) |
+| S8 오류(다시 검색 실패) | 결과가 있는 뒤 scan 500 | 직전 결과를 흐리게(표 잠금 · 툴팁) + 상태 "검색하지 못했습니다 · <원인> · 직전 결과" + [다시 검색] | 고침(2차) | 시험 RescanErrorKeepsDimmedPreviousResults — 공통 규칙 '오류: 직전 데이터 흐리게 + 원인 + 다시 시도' |
 | S8 망 다름 | — | 없음 | 남김 | 서버 NIC API 없음(4절) |
 | S8 불러오는 중 | 처음 열 때 자동 검색 중 | 검색 중과 같은 표 + 대기 줄 | 같음 | |
 | S8 오류 · 권한 없음 · 서버 준비 중 | scan 500 · 403 · 404 | ScreenState 카드(서버 준비 중은 엔드포인트를 `?` 에) | 같음 | 시험 ScanServerPendingAndNoPermission |
@@ -72,11 +73,11 @@
 |---|---|---|---|---|---|
 | Discovery | `views[].pick` | 미리보기 보기 바꿈 | 캔버스 전용 | 해당 없음 | — |
 | Discovery | `modes[].pick` | mode = ws · range · manual | `setMode` — 입력 칸 보임 · 포커스, 검색 중이면 멈춤 | 예 | ManualProbe · RangeProbesEachAddress |
-| Discovery | `startScan` | view = scan | `startSearch` — running · 진행 막대 · [중지] | 예 | ScanningShowsStopProgressAndStops |
+| Discovery | `startScan` | view = scan(행 4대 · selCount 0) | `startSearch` — running · 진행 막대 · [중지], 폴링마다 응답한 줄을 표에 쌓음 · 선택 0대 | 예 | ScanningShowsStopProgressAndStops · ScanCollectsRowsWhileRunningAndLocksNext · DiscoveryFidelity.S8Scanning |
 | Discovery | `stopScan` | view = result | `stopSearch` — "중지 · 결과 n" | 예 | ScanningShowsStopProgressAndStops |
 | Discovery | `useEth2` | view = scan | 망 다름 줄 없음 | 아니오(서버 NIC API) | — |
-| Discovery | `toRange` | mode = range, view = result | 빈 상태 [IP 범위로 검색] → `setMode(Range)` | 예 | EmptyScanOffersRange |
-| Discovery | `toManual` | mode = manual, view = result | 빈 상태 [직접 입력] → `setMode(Manual)` | 예 | EmptyScanOffersRange |
+| Discovery | `toRange` | mode = range, view = result | 빈 상태 [IP 범위로 검색] → `setMode(Range)` + 결과 보기(빈 표) | 예 | EmptyScanOffersRange |
+| Discovery | `toManual` | mode = manual, view = result | 빈 상태 [직접 입력] → `setMode(Manual)` + 결과 보기(빈 표) | 예 | EmptyScanOffersRange |
 | Discovery | `toggleHide` | hide = !hide | 등록됨 숨기기 → 표 · 머리 글 | 예 | AutoScanPollsAndHidesRegistered · EmptyWhenOnlyRegisteredShowsThem |
 | Discovery | `toggleAll` | 고를 수 있는 것 모두 켬/끔 | 머리 첫 칸 체크 상자 | 예 | AutoScanPollsAndHidesRegistered |
 | Discovery | `rows[].toggle` | sel[id] 반전 · 행 sel 바탕 | 체크 칸(어디를 눌러도) · `setSelected` · 행 바탕 | 예 | AutoScanPollsAndHidesRegistered |
@@ -85,6 +86,7 @@
 | Probe | `views[].pick` | auth = ok · fail · locked | 캔버스 전용(실제 상태는 조사 결과) | 해당 없음 | — |
 | Probe | `rows[].pick` | cam = id | 표 현재 행 → `setCurrentTarget` | 예 | ProbeAuthRetryPickAndRegister |
 | Probe | `retry` | auth = ok(다시 조사 중) | [다시 조사] · [지금 다시 조사] → `reprobe`(새 계정) | 예 | ProbeAuthRetryPickAndRegister · LockedCameraShowsUnlockTimeAndRetryNow |
+| Probe | (표시) 상태 칸 · 권고 글 | "✓ 완료 · 0.7초" · "… 4/10" · "+2.4초 · NTP 없음" | 단계 ms 합 · Running 단계 수 · `ntpState` | 예 | ProbeStatusTotalSecondsNtpAndName · ProgressNtpDisplayNameAndDefaultPassword |
 | Probe | [배치만](핸들러 없음) | — | `place_only` → 상태 "배치만", 접속 정보만 등록 | 예 | PlaceOnlyAndRegisterFailure |
 | Probe | `pickRec` · `pickLive` · `pickThird` | pick[cam][역할] = token · 세션 n | `pickProfile` · `pickThird` · 카드 · 세션 | 예 | ProbeAuthRetryPickAndRegister |
 | Probe | `pickThirdNone` | third = none | [3단계 안 씀] → "안 씀 · 세션 1개 절약" | 예 | (E2E s9-probe) |
@@ -102,9 +104,11 @@
 | 요소 ID | 차이 | 이유 |
 |---|---|---|
 | S8-03 · 망 다름 | NIC 고르기 · "⚠ 망 다름" 줄 · [eth2 로 다시 검색] 없음 | 서버 기능 — NIC 목록 API 가 PRD 계약에 없다(`GET /api/v1/system/nics` 가정). 비활성 + 툴팁으로 드러냄 |
-| S8-05 | "기본 비밀번호 의심" 비고 없음 | 서버 기능 — 조사 결과에 기본 계정 응답 표시가 없다 |
+| S8-05 | "기본 비밀번호 의심" 은 서버가 `default_password: true` 를 줄 때만 | 서버 기능 — PRD 검색 · 조사 응답에 아직 이 필드가 없다(서버 요청). 클라이언트는 계약대로 읽어 둔다 |
 | S8-04 | 자동 검색 줄의 제조사 · MAC | 서버가 주면(`vendor`·`manufacturer` · `mac`) 보인다. WS-Discovery 만으로는 비어 "—" — 서버 요청(R5.1 확장) |
-| S9-01 | 칸 아래 ms · 진행 중 칸(…) · "완료 · 0.7초" | 서버 기능 — 등록 전 조사(`POST /discovery/probe`)는 한 번에 끝나 단계별 진행 · ms 가 없다. `steps[].ms` 를 주면 보인다 |
+| S9-01 | 칸 아래 ms · 진행 중 칸(…) · "… 9/10" · "완료 · 0.7초" | 서버 기능 — 등록 전 조사(`POST /discovery/probe`)는 한 번에 끝나 단계별 진행 · ms 가 없다. `steps[].ms` · `steps[].status=running` 을 주면 보인다(클라이언트 구현 · 시험 끝, 대조 이미지의 ms 는 가짜 서버 값). 진행 중 카메라는 지금 "조사 중" |
+| S9-01 | 이름 "주차장" vs 캔버스 "주차" · 모델 전체 이름이 잘림(…) | 데이터 — 캔버스 S8 표의 위치는 "주차장", S9 는 "주차" 로 캔버스끼리 다르다. 모델 "DS-2CD2387G2-LU" 는 170 칸에 안 들어가 줄임표 + 툴팁 |
+| S9-04 | 시각 권고 버튼 주소 | 대조는 가짜 서버(127.0.0.1)라 "NTP 를 서버 127.0.0.1 으로" |
 | S9-01 | `basic_only` ⚠ · 카메라별 Basic 허용 | 서버 기능(PRD E2E-S9-01, 2단계) |
 | S9-04 | [카메라에 적용] · [NTP 를 서버로] 비활성 | 서버 기능 — SetVideoEncoderConfiguration · SetNTP REST 엔드포인트가 계약에 없다. 적용됨(✓ · 초록 카드) 상태는 그래서 아직 없다 |
 | S9-02 | 한 줄 → 두 줄 | 1320 카드의 왼쪽 칸(940)에 계정 칸까지 한 줄로 넣으면 잘린다(캔버스도 감김) |
@@ -123,5 +127,12 @@
 ## 7. 다룬 SB 흐름 · 시나리오
 - SB1(최초 설치 → 카메라 등록, S8 · S9 컷) — apps/nvr-client/e2e/scenarios/s8-sb1-camera-add.json(새로 씀, 돌리지 않음 — 데모 서버에 카메라
   하나를 등록한다)
-- apps/nvr-client/e2e/scenarios/s8-discovery.json · s9-probe.json — Basic 스위치 · 3단계 안 씀 · 새 요소 ID 로 고침(돌리지 않음)
-- 단위 시험(offscreen): `ctest -R "^Discovery"` 27개 통과(로직 9 · 마법사 14 · 대조 4).
+- apps/nvr-client/e2e/scenarios/s8-discovery.json · s9-probe.json — Basic 스위치 · 3단계 안 씀 · 새 요소 ID 로 고침(돌리지 않음).
+  2차: s8-discovery 에 [다시 검색] 중 [중지] · 선택 0대 · [다음] 잠김 · 수집 중 글, s9-probe 에 시각 권고 글 · [NTP 를 서버 …] 상태
+- 단위 시험(offscreen): `ctest -R "^Discovery"` 31개 통과(로직 10 · 마법사 17 · 대조 4).
+
+## 8. 2차 대조(재부팅 뒤 이어서)
+- 고친 것: 검색 중 줄 쌓기 · 선택 0대, 다시 검색 오류 = 직전 결과 흐리게, 빈 상태 → 결과 보기, 상태 덩어리 오른쪽 정렬, 기본 비밀번호 의심,
+  S9 이름 규칙(같은 기종만 위치로) · 진행 중 단계 · 완료 초, 인증 · 잠김 줄 배치, 프로파일 행 38, [3단계 안 씀] 라디오 모양, GOP · NTP 권고 글,
+  숨는 위젯의 포커스 옮기기(포커스 링이 엉뚱한 곳에 뜨지 않게), 굴림 틀 NoFocus.
+- 이미지: -after.png 6장을 2차 결과로 바꿨다(왼쪽 캔버스 · 오른쪽 클라이언트).

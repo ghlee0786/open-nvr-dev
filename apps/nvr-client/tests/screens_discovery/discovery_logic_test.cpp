@@ -209,7 +209,7 @@ TEST(DiscoveryLogic, ProfilesAndAdvice) {
   EXPECT_EQ(resolution(list[0]), QStringLiteral("3840×2160"));
   EXPECT_EQ(gopText(list[0]), QStringLiteral("60 (3.0초)"));
   EXPECT_FALSE(list[2].usable);  // MJPEG
-  EXPECT_EQ(gopAdvice(list[0]), QStringLiteral("60 (3.0초) → 20 (1초)"));
+  EXPECT_EQ(gopAdvice(list[0]), QStringLiteral("60 (3초) → 20 (1초)"));  // 캔버스 권고 글 — 정수 초는 소수점 없이
   EXPECT_TRUE(gopAdvice(list[1]).isEmpty());
   EXPECT_EQ(autoProfiles(probeOk()), std::make_pair(QStringLiteral("p1"), QStringLiteral("p2")));
   EXPECT_EQ(timeAdvice(probeOk()), QStringLiteral("+2.4초"));
@@ -218,6 +218,54 @@ TEST(DiscoveryLogic, ProfilesAndAdvice) {
   EXPECT_EQ(timeAdvice(late), QStringLiteral("−7분"));
   late["time_offset_ms"] = 1500;
   EXPECT_TRUE(timeAdvice(late).isEmpty());
+}
+
+// 캔버스 글을 만드는 작은 규칙들: 진행 단계 · 걸린 시간 · NTP 글 · 조사 화면 이름 · 기본 비밀번호 의심.
+TEST(DiscoveryLogic, ProgressNtpDisplayNameAndDefaultPassword) {
+  json p = probeOk();
+  EXPECT_EQ(stepsDone(p), kStepCount);
+  EXPECT_EQ(stepsTotalMs(p), 0);  // ms 를 주지 않으면 0 — 상태 칸은 "완료"
+  for (int i = 0; i < kStepCount; ++i) p["steps"][i]["ms"] = 70;
+  EXPECT_EQ(stepsTotalMs(p), 700);
+  EXPECT_EQ(stepMs(p, 3), QStringLiteral("70"));
+  EXPECT_TRUE(stepMs(p, 99).isEmpty());
+  json running = probeOk();
+  running["probe_state"] = "running";
+  for (int i = 4; i < kStepCount; ++i) running["steps"][i]["status"] = i == 4 ? "running" : "pending";
+  EXPECT_EQ(stepMarks(running)[4], StepMark::Running);
+  EXPECT_EQ(markText(StepMark::Running), QStringLiteral("…"));
+  EXPECT_EQ(stepsDone(running), 4);
+
+  EXPECT_EQ(ntpState(probeOk()), QStringLiteral("NTP 확인"));  // 알리지 않음 — 없다고 단정하지 않는다
+  json manual = probeOk();
+  manual["date_time_type"] = "Manual";
+  EXPECT_EQ(ntpState(manual), QStringLiteral("NTP 없음"));
+  manual["date_time_type"] = "NTP";
+  EXPECT_EQ(ntpState(manual), QStringLiteral("NTP 어긋남"));
+
+  // "<제조사> <모델>" — 같은 기종이 둘 이상이면 "<위치> <모델>" → Scopes name → host
+  Found f = fromProbe(QStringLiteral("10.0.0.5"), 8080, probeOk());
+  EXPECT_EQ(f.location, QStringLiteral("seoul"));
+  EXPECT_EQ(displayName(f), QStringLiteral("Hanbit Optics HB-N2310"));
+  EXPECT_EQ(displayName(f, true), QStringLiteral("seoul HB-N2310"));
+  Found twin = fromProbe(QStringLiteral("10.0.0.6"), 80, probeOk());
+  EXPECT_TRUE(sameModel(f, twin));
+  twin.model = QStringLiteral("other");
+  EXPECT_FALSE(sameModel(f, twin));
+  f.location.clear();
+  EXPECT_EQ(displayName(f, true), QStringLiteral("Hanbit Optics HB-N2310"));
+  Found bare;
+  bare.host = QStringLiteral("10.0.0.9");
+  EXPECT_EQ(displayName(bare), QStringLiteral("10.0.0.9"));
+
+  json dp = probeOk();
+  dp["time_offset_ms"] = 0;
+  dp["default_password"] = true;
+  Found weak = fromProbe(QStringLiteral("10.0.0.5"), 80, dp);
+  noteFor(weak, json::array());
+  EXPECT_EQ(weak.kind, NoteKind::Warn);
+  EXPECT_EQ(weak.note, QStringLiteral("⚠ 기본 비밀번호 의심"));
+  EXPECT_TRUE(selectable(weak));
 }
 
 TEST(DiscoveryLogic, Features) {

@@ -46,8 +46,21 @@ const json& at(const json& j, std::initializer_list<const char*> path) {
   return *cur;
 }
 
-// onvif://www.onvif.org/<kind>/<값> 들 중 name · location → "name/… · location/…", 그리고 name 값
-QString readableScopes(const QStringList& scopes, QString* name) {
+bool boolField(const json& j, const char* key) {
+  if (!j.is_object()) return false;
+  auto it = j.find(key);
+  return it != j.end() && it->is_boolean() && it->get<bool>();
+}
+
+// 초를 사람이 읽게: 정수면 "3초", 아니면 "1.3초"
+QString secText(double sec) {
+  const double r = std::round(sec);
+  if (std::abs(sec - r) < 0.05) return QStringLiteral("%1초").arg(static_cast<qint64>(r));
+  return QStringLiteral("%1초").arg(sec, 0, 'f', 1);
+}
+
+// onvif://www.onvif.org/<kind>/<값> 들 중 name · location → "name/… · location/…", 그리고 name · location 값
+QString readableScopes(const QStringList& scopes, QString* name, QString* location = nullptr) {
   QStringList out;
   for (const QString& s : scopes) {
     const QString base = QStringLiteral("onvif://www.onvif.org/");
@@ -57,6 +70,7 @@ QString readableScopes(const QStringList& scopes, QString* name) {
     if (kind != QLatin1String("name") && kind != QLatin1String("location")) continue;
     const QString value = QUrl::fromPercentEncoding(rest.section(QLatin1Char('/'), 1).toUtf8());
     if (kind == QLatin1String("name") && name && name->isEmpty()) *name = value;
+    if (kind == QLatin1String("location") && location && location->isEmpty()) *location = value;
     out << kind + QLatin1Char('/') + value;
   }
   return out.join(QStringLiteral(" · "));
@@ -115,9 +129,10 @@ std::vector<Found> parseScan(const json& body) {
     if (f.vendor.isEmpty()) f.vendor = str(d, "manufacturer");
     f.mac = str(d, "mac").toUpper();
     f.profiles = strings(at(d, {"profiles"}));
-    f.scopes = readableScopes(strings(at(d, {"scopes"})), &f.name);
+    f.scopes = readableScopes(strings(at(d, {"scopes"})), &f.name, &f.location);
     if (f.name.isEmpty()) f.name = str(d, "name");
     f.camera_id = str(d, "camera_id");
+    f.default_password = boolField(d, "default_password");
     f.key = f.endpoint_ref.isEmpty() ? hostPort(f) : f.endpoint_ref;
     if (f.onvif_url.isEmpty()) f.onvif_url = QStringLiteral("http://%1/onvif/device_service").arg(hostPort(f));
     out.push_back(std::move(f));
@@ -147,7 +162,8 @@ Found fromProbe(const QString& host, int port, const json& probe) {
   f.model = str(probe, "model");
   f.mac = str(probe, "mac").toUpper();
   f.profiles = strings(at(probe, {"onvif_profiles"}));
-  f.scopes = readableScopes(strings(at(probe, {"capabilities", "device", "scopes"})), &f.name);
+  f.scopes = readableScopes(strings(at(probe, {"capabilities", "device", "scopes"})), &f.name, &f.location);
+  f.default_password = boolField(probe, "default_password");
   f.key = hostPort(f);
   return f;
 }
@@ -189,6 +205,9 @@ void noteFor(Found& f, const json& cameras) {
     if (!reached(f.probe)) return set(NoteKind::Bad, QStringLiteral("✕ 응답 없음"));
     if (authFailed(f.probe)) return set(NoteKind::Warn, QStringLiteral("⚠ 계정 확인 필요"));
     if (authLocked(f.probe)) return set(NoteKind::Warn, QStringLiteral("⚠ 카메라 잠김"));
+  }
+  if (f.default_password) return set(NoteKind::Warn, QStringLiteral("⚠ 기본 비밀번호 의심"));
+  if (!f.probe.is_null()) {
     const json& off = at(f.probe, {"time_offset_ms"});
     if (off.is_number() && std::llabs(off.get<qint64>()) > kTimeWarnMs)
       return set(NoteKind::Warn, QStringLiteral("⚠ 시각 ") + offsetText(off.get<qint64>()));
@@ -208,6 +227,8 @@ void mergeFound(std::vector<Found>& rows, Found f) {
       if (f.camera_id.isEmpty()) f.camera_id = r.camera_id;
       if (f.scopes.isEmpty()) f.scopes = r.scopes;
       if (f.name.isEmpty()) f.name = r.name;
+      if (f.location.isEmpty()) f.location = r.location;
+      f.default_password = f.default_password || r.default_password;
       // 다시 검색해도 직접 조사한 결과(제조사 · MAC · 조사)는 남긴다
       if (f.probe.is_null()) f.probe = r.probe;
       if (f.vendor.isEmpty()) f.vendor = r.vendor;
@@ -236,6 +257,7 @@ QString markText(StepMark m) {
     case StepMark::Warn: return QStringLiteral("⚠");
     case StepMark::Fail: return QStringLiteral("✕");
     case StepMark::Skipped: return QStringLiteral("—");
+    case StepMark::Running: return QStringLiteral("…");
     case StepMark::Waiting: break;
   }
   return QStringLiteral("·");
@@ -261,6 +283,8 @@ std::vector<StepMark> stepMarks(const json& probe) {
       out.push_back(StepMark::Warn);
     else if (s == QLatin1String("skipped"))
       out.push_back(StepMark::Skipped);
+    else if (s == QLatin1String("running") || s == QLatin1String("in_progress"))
+      out.push_back(StepMark::Running);
     else
       out.push_back(StepMark::Waiting);
   }
@@ -270,6 +294,26 @@ std::vector<StepMark> stepMarks(const json& probe) {
 QString stepError(const json& probe, int index) {
   const json& s = steps(probe);
   return s.is_array() && index < static_cast<int>(s.size()) ? str(s[index], "error") : QString();
+}
+
+int stepsDone(const json& probe) {
+  int n = 0;
+  for (StepMark m : stepMarks(probe)) n += m == StepMark::Waiting || m == StepMark::Running ? 0 : 1;
+  return n;
+}
+
+QString stepMs(const json& probe, int index) {
+  const json& s = steps(probe);
+  if (!s.is_array() || index < 0 || index >= static_cast<int>(s.size()) || !s[index].is_object()) return {};
+  for (const char* k : {"ms", "elapsed_ms"})
+    if (s[index].contains(k) && s[index][k].is_number()) return QString::number(s[index][k].get<qint64>());
+  return {};
+}
+
+qint64 stepsTotalMs(const json& probe) {
+  qint64 total = 0;
+  for (int i = 0; i < kStepCount; ++i) total += stepMs(probe, i).toLongLong();
+  return total;
 }
 
 bool authFailed(const json& probe) {
@@ -319,6 +363,12 @@ QString gopText(const Profile& p) {
   return QStringLiteral("%1 (%2초)").arg(p.gov).arg(p.gov / p.fps, 0, 'f', 1);
 }
 
+QString gopShort(const Profile& p) {
+  if (p.gov <= 0) return QStringLiteral("—");
+  if (p.fps <= 0) return QString::number(p.gov);
+  return QStringLiteral("%1 (%2)").arg(p.gov).arg(secText(p.gov / p.fps));
+}
+
 std::pair<QString, QString> autoProfiles(const json& probe) { return {str(probe, "record_profile"), str(probe, "live_profile")}; }
 
 QString autoThird(const json& probe, const QString& record, const QString& live) {
@@ -348,7 +398,15 @@ json ladder(const json& probe, const QStringList& tokens) {
 QString gopAdvice(const Profile& record) {
   if (record.gov <= 0 || record.fps <= 0 || record.gov / record.fps <= kGopWarnSec) return {};
   const int target = static_cast<int>(std::lround(record.fps));
-  return QStringLiteral("%1 → %2 (1초)").arg(gopText(record)).arg(target);
+  return QStringLiteral("%1 → %2 (1초)").arg(gopShort(record)).arg(target);
+}
+
+QString ntpState(const json& probe) {
+  QString type = str(probe, "date_time_type");
+  if (type.isEmpty()) type = str(at(probe, {"capabilities", "device"}), "date_time_type");
+  if (type.compare(QLatin1String("NTP"), Qt::CaseInsensitive) == 0) return QStringLiteral("NTP 어긋남");
+  if (type.compare(QLatin1String("Manual"), Qt::CaseInsensitive) == 0) return QStringLiteral("NTP 없음");
+  return QStringLiteral("NTP 확인");  // 카메라가 알리지 않았다 — 없다고 단정하지 않는다
 }
 
 QString timeAdvice(const json& probe) {
@@ -403,6 +461,21 @@ QString cameraName(const Found& f) {
   if (!f.name.isEmpty()) return f.name;
   const QString vm = (f.vendor + QLatin1Char(' ') + f.model).trimmed();
   return vm.isEmpty() ? f.host : vm;
+}
+
+QString displayName(const Found& f, bool twin) {
+  if (!f.model.isEmpty()) {
+    if (twin && !f.location.isEmpty()) return f.location + QLatin1Char(' ') + f.model;
+    if (!f.vendor.isEmpty()) return f.vendor + QLatin1Char(' ') + f.model;
+    if (!f.location.isEmpty()) return f.location + QLatin1Char(' ') + f.model;
+  }
+  if (!f.name.isEmpty()) return f.name;
+  return f.model.isEmpty() ? f.host : f.model;
+}
+
+bool sameModel(const Found& a, const Found& b) {
+  return !a.model.isEmpty() && a.model.compare(b.model, Qt::CaseInsensitive) == 0 &&
+         a.vendor.compare(b.vendor, Qt::CaseInsensitive) == 0;
 }
 
 json cameraBody(const Found& f, const QString& user, const QString& password, const QString& record, const QString& live,

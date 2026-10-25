@@ -166,7 +166,8 @@ void CellDelegate::paint(QPainter* p, const QStyleOptionViewItem& option, const 
   if (current && index.column() == 0) p->fillRect(QRect(cell.left(), cell.top(), m::kFocusRing, cell.height()), tok(QStringLiteral("ac")));
   p->fillRect(QRect(cell.left(), cell.bottom(), cell.width(), 1), tok(QStringLiteral("ln")));
 
-  const bool enabled = index.flags() & Qt::ItemIsEnabled;
+  // 칸이 꺼졌거나 표 전체가 잠기면(오류 뒤 직전 결과) 흐리게
+  const bool enabled = (index.flags() & Qt::ItemIsEnabled) && (option.state & QStyle::State_Enabled);
   if (!enabled) p->setOpacity(ui::kDisabledOpacity);
   QRect r = cell.adjusted(m::kSpaceMd, 0, -m::kSpaceMd, 0);
   const QColor text_color = tokOr(index.data(kTokenRole), "tx");

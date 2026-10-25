@@ -24,6 +24,7 @@ class QButtonGroup;
 class QCheckBox;
 class QComboBox;
 class QFrame;
+class QHBoxLayout;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -141,6 +142,11 @@ class DiscoveryWizard : public QWidget {
   void setPhase(const QString& phase, const QString& text = {});
   void setStatus(const QString& icon, const QString& tone, const QString& word, const QString& detail);
   void loadCameras(std::function<void()> then);
+  void beginRun();
+  // 이번 검색이 모은 줄을 결과에 합친다(등록 여부 · 비고를 다시 정하고 run_keys_ 에 남긴다)
+  void mergeRun(std::vector<Found> rows);
+  // 조사 화면의 카메라 이름 — 같은 기종이 둘 이상이면 위치로 가른다(displayName twin)
+  QString targetName(const Target& t) const;
   void pollScan(const QString& scan_id, int generation, qint64 started_ms);
   void finishScan(const net::ApiResult& result, int generation);
   void probeNextRange(int generation);
@@ -178,6 +184,11 @@ class DiscoveryWizard : public QWidget {
   bool hide_registered_ = true;
   bool search_failed_ = false;  // 서버 준비 중 · 권한 없음 · 오류 카드를 표가 덮지 않게
   bool syncing_ = false;        // 표 체크를 선택에 맞추는 중(itemChanged 를 다시 받지 않는다)
+  QStringList run_keys_;        // 이번 검색이 모은 줄 — 검색 중에는 이것만 표에 쌓는다(캔버스 '수집 중 · n')
+  bool empty_dismissed_ = false;  // 빈 상태에서 [IP 범위로 검색] · [직접 입력] — 결과 보기로(DCLogic view='result')
+  bool stale_ = false;          // 다시 검색이 오류 — 직전 결과를 흐리게 남긴다(화면 상태: 오류)
+  // 숨기려는 위젯이 포커스를 갖고 있으면 to 로 옮긴다 — Qt 가 다음 위젯으로 Tab 이동시켜 포커스 링이 뜨지 않게
+  void moveFocusOff(QWidget* leaving, QWidget* to);
   QHash<QString, QString> rec_state_;  // "<key>/gop" → kept
 
   // 머리 · 단계
@@ -231,6 +242,10 @@ class DiscoveryWizard : public QWidget {
   QLabel* auth_icon_ = nullptr;
   QLabel* auth_title_ = nullptr;
   QLabel* auth_target_ = nullptr;
+  QLabel* auth_host_ = nullptr;
+  QHBoxLayout* auth_top_ = nullptr;   // 잠김이면 버튼도 이 줄에(캔버스 한 줄)
+  QHBoxLayout* auth_row_ = nullptr;   // 인증 실패: 계정 칸 + 버튼
+  QWidget* auth_buttons_ = nullptr;
   QLabel* auth_chip_ = nullptr;
   ui::HelpButton* auth_help_fail_ = nullptr;
   ui::HelpButton* auth_help_lock_ = nullptr;
@@ -261,6 +276,7 @@ class DiscoveryWizard : public QWidget {
   QPushButton* gop_reset_ = nullptr;
   QWidget* time_card_ = nullptr;
   QLabel* time_text_ = nullptr;
+  QPushButton* time_apply_ = nullptr;
   QLabel* no_rec_ = nullptr;
   QWidget* features_ = nullptr;
   QPushButton* raw_ = nullptr;

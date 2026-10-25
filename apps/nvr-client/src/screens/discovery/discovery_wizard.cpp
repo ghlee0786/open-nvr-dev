@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <utility>
 
+#include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
@@ -52,7 +53,7 @@ constexpr int kCardS8 = 1280;   // S8 카드 최대 너비
 constexpr int kCardS9 = 1320;   // S9 카드 최대 너비
 constexpr int kSideWidth = 380;  // S9 오른쪽(권고 · 기능 요약) 320~400
 constexpr int kProbeRow = 44;    // 카메라 이름 · 주소 두 줄
-constexpr int kProfileRow = m::kRow + m::kSpaceMd;  // 36
+constexpr int kProfileRow = m::kRow + m::kSpaceMd + m::kSpace2xs;  // 38(캔버스 pg height 38px)
 constexpr int kResultRow = m::kRow + m::kSpaceMd;   // 36
 constexpr int kIpInput = 120, kPortInput = 64, kUserInput = 150, kPasswordInput = 170;
 constexpr int kAuthUser = 110, kAuthPassword = 130;
@@ -165,6 +166,7 @@ QString markToken(StepMark mk) {
     case StepMark::Ok: return QStringLiteral("okt");
     case StepMark::Warn: return QStringLiteral("evt");
     case StepMark::Fail: return QStringLiteral("rect");
+    case StepMark::Running: return QStringLiteral("ac");
     case StepMark::Waiting:
     case StepMark::Skipped: break;
   }
@@ -176,6 +178,7 @@ QString markIcon(StepMark mk) {
     case StepMark::Ok: return QStringLiteral("check-circle-fill");
     case StepMark::Warn: return QStringLiteral("triangle-fill");
     case StepMark::Fail: return QStringLiteral("x-circle-fill");
+    case StepMark::Running: return QStringLiteral("circle-notch");
     case StepMark::Waiting:
     case StepMark::Skipped: break;
   }
@@ -188,6 +191,7 @@ QString markWord(StepMark mk) {
     case StepMark::Warn: return QStringLiteral("일부");
     case StepMark::Fail: return QStringLiteral("실패");
     case StepMark::Skipped: return QStringLiteral("해당 없음");
+    case StepMark::Running: return QStringLiteral("진행 중");
     case StepMark::Waiting: break;
   }
   return QStringLiteral("대기");
@@ -207,16 +211,6 @@ QStandardItem* monoCell(const QString& text, const QString& token = {}) {
 }
 
 QString profileLine(const Profile& p) { return QStringLiteral("%1 · %2fps").arg(p.codec).arg(p.fps, 0, 'g', 3); }
-
-// 단계 칸에 걸린 ms(서버가 단계마다 주면)
-QString stepMs(const json& probe, int index) {
-  if (!probe.is_object() || !probe.contains("steps") || !probe["steps"].is_array()) return {};
-  const json& s = probe["steps"];
-  if (index >= static_cast<int>(s.size()) || !s[index].is_object()) return {};
-  for (const char* k : {"ms", "elapsed_ms"})
-    if (s[index].contains(k) && s[index][k].is_number()) return QString::number(s[index][k].get<qint64>());
-  return {};
-}
 
 bool probeOk(const json& probe) {
   const QString state = field(probe, "probe_state");
@@ -279,6 +273,12 @@ DiscoveryWizard::DiscoveryWizard(Deps deps, QWidget* parent) : QWidget(parent), 
                 " QFrame[role=\"ladder\"][active=\"true\"] { background: {{bg}}; border-color: {{ln3}}; }"
                 " QFrame[role=\"ladder\"] QLabel { border: 0; background: transparent; }"
                 " QLabel[role=\"card\"] { color: {{tx3}}; border: 1px solid {{ln2}}; border-radius: {{r-lg}}; padding: 10px 12px; }"
+                // [3단계 안 씀] — 표의 라디오(CellDelegate)와 같은 모양: ln3 테두리 · bg 바탕, 고르면 ac 테두리 + ac 점
+                " #S9-03-third-none { color: {{tx2}}; spacing: 6px; }"
+                " #S9-03-third-none::indicator { width: 12px; height: 12px; border: 1px solid {{ln3}}; border-radius: 7px;"
+                " background: {{bg}}; }"
+                " #S9-03-third-none::indicator:checked { border-color: {{ac}}; background: qradialgradient(cx:0.5, cy:0.5,"
+                " radius:0.5, fx:0.5, fy:0.5, stop:0 {{ac}}, stop:0.55 {{ac}}, stop:0.6 {{bg}}, stop:1 {{bg}}); }"
                 " #S9-03-empty { color: {{tx3}}; border: 1px dashed {{ln3}}; border-radius: {{r-lg}}; padding: 28px 16px; }"
                 " QLabel[tone=\"okt\"] { color: {{okt}}; } QLabel[tone=\"evt\"] { color: {{evt}}; }"
                 " QLabel[tone=\"rect\"] { color: {{rect}}; } QLabel[tone=\"tx\"] { color: {{tx}}; }"
@@ -549,10 +549,11 @@ QWidget* DiscoveryWizard::buildEmpty(QWidget* parent) {
 
 void DiscoveryWizard::emptyAction(const QString& action) {
   // 캔버스 DCLogic: toRange / toManual = 방식을 바꾸고 결과 보기로, 등록됨 보이기 = 숨기기 끔
-  if (action == QLatin1String("range"))
-    setMode(Mode::Range);
-  else if (action == QLatin1String("manual"))
-    setMode(Mode::Manual);
+  if (action == QLatin1String("range") || action == QLatin1String("manual")) {
+    empty_dismissed_ = true;
+    moveFocusOff(empty_, nullptr);  // 빈 카드가 사라진다 — 포커스는 setMode 가 입력 칸으로
+    setMode(action == QLatin1String("range") ? Mode::Range : Mode::Manual);
+  }
   else if (action == QLatin1String("show_registered"))
     hide_->setChecked(false);
   else if (action == QLatin1String("search"))
@@ -680,12 +681,14 @@ QWidget* DiscoveryWizard::buildSearchBar(QWidget* parent) {
   status_->setFont(ui::uiFont(m::kTextSm));
   progress_ = new ProgressStrip(status);
   progress_->setObjectName(QStringLiteral("S8-02-progress"));
+  // 기호 · 낱말 · 설명을 한 덩어리로 오른쪽에 붙인다(캔버스 '○ 응답 0 3.0초') — 남는 너비는 앞 늘임이 받는다
+  for (QLabel* l : {status_word_, status_}) l->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
+  sb->addStretch(1);
   sb->addWidget(status_icon_);
   sb->addWidget(status_word_);
   sb->addWidget(status_);
   sb->addWidget(progress_);
-  status->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
-  box->addWidget(status);
+  box->addWidget(status, 1);
   return bar;
 }
 
@@ -770,15 +773,28 @@ void DiscoveryWizard::refreshBasic() {
 void DiscoveryWizard::setMode(Mode mode) {
   if (mode_ != mode && status_->property("scanPhase").toString() == QLatin1String("running")) stopSearch();
   mode_ = mode;
-  if (QAbstractButton* b = modes_->button(static_cast<int>(mode))) b->setChecked(true);
+  QAbstractButton* seg_button = modes_->button(static_cast<int>(mode));
+  if (seg_button) seg_button->setChecked(true);
+  if (mode != Mode::Range) moveFocusOff(range_box_, seg_button);
+  if (mode != Mode::Manual) moveFocusOff(manual_box_, seg_button);
   range_box_->setVisible(mode == Mode::Range);
   manual_box_->setVisible(mode == Mode::Manual);
   if (mode == Mode::Range)
     range_from_->setFocus();
   else if (mode == Mode::Manual)
     manual_host_->setFocus();
-  // 빈 결과 화면에서 방식을 바꾸면 결과 보기로(DCLogic toRange · toManual)
+  // 빈 결과 화면에서 방식을 바꾸면 결과 보기로(DCLogic toRange · toManual) — emptyAction 이 empty_dismissed_ 를 켠다
   if (result_body_ && result_body_->currentIndex() == 1) refreshResults();
+}
+
+void DiscoveryWizard::moveFocusOff(QWidget* leaving, QWidget* to) {
+  QWidget* focus = QApplication::focusWidget();
+  if (!leaving || !focus || (focus != leaving && !leaving->isAncestorOf(focus))) return;
+  if (to && to->isVisible() && to->isEnabled()) {
+    to->setFocus(Qt::OtherFocusReason);  // 키보드로 오던 중이면 링은 그대로 따라간다(focus_ring 은 직전 방식을 따른다)
+  } else {
+    focus->clearFocus();
+  }
 }
 
 void DiscoveryWizard::setPhase(const QString& phase, const QString& text) {
@@ -829,7 +845,7 @@ void DiscoveryWizard::startSearch() {
       emit notice(QStringLiteral("IP 범위를 확인하세요 — 시작 ≤ 끝, 한 번에 최대 %1개").arg(kMaxRange));
       return;
     }
-    searched_ = true;
+    beginRun();
     range_queue_ = *list;
     setPhase(QStringLiteral("running"));
     status_->setProperty("rangeTotal", range_queue_.size());
@@ -850,7 +866,7 @@ void DiscoveryWizard::startSearch() {
       manual_host_->setFocus();
       return;
     }
-    searched_ = true;
+    beginRun();
     setPhase(QStringLiteral("running"));
     setStatus(QStringLiteral("circle-notch"), QStringLiteral("ac"), QStringLiteral("조사 중"),
               QStringLiteral("%1:%2").arg(host).arg(port));
@@ -861,7 +877,7 @@ void DiscoveryWizard::startSearch() {
     return;
   }
 
-  searched_ = true;
+  beginRun();
   setPhase(QStringLiteral("running"));
   setStatus(QStringLiteral("circle-notch"), QStringLiteral("ac"), QStringLiteral("검색 중"),
             QStringLiteral("0.0 / %1초 · 응답 0").arg(kScanTimeoutMs / 1000.0, 0, 'f', 1));
@@ -883,6 +899,25 @@ void DiscoveryWizard::startSearch() {
   });
 }
 
+void DiscoveryWizard::beginRun() {
+  searched_ = true;
+  run_keys_.clear();
+  empty_dismissed_ = false;
+  stale_ = false;
+}
+
+void DiscoveryWizard::mergeRun(std::vector<Found> rows) {
+  markRegistered(rows, cameras_);
+  for (Found& f : rows) {
+    noteFor(f, cameras_);
+    if (!run_keys_.contains(f.key)) run_keys_ << f.key;
+    mergeFound(found_, std::move(f));
+  }
+  // 합친 줄은 직접 조사한 결과 · 자동 검색이 준 EPR 을 이어받으므로 합친 뒤에 등록 여부 · 비고를 다시 정한다
+  markRegistered(found_, cameras_);
+  for (Found& row : found_) noteFor(row, cameras_);
+}
+
 void DiscoveryWizard::pollScan(const QString& scan_id, int generation, qint64 started_ms) {
   poll_timer_.disconnect();
   connect(&poll_timer_, &QTimer::timeout, this, [this, scan_id, generation, started_ms] {
@@ -897,12 +932,14 @@ void DiscoveryWizard::pollScan(const QString& scan_id, int generation, qint64 st
       if (field(r.body, "state") == QLatin1String("done")) return self->finishScan(r, generation);
       const double total = kScanTimeoutMs / 1000.0;
       const double sec = std::min((QDateTime::currentMSecsSinceEpoch() - started_ms) / 1000.0, total);
-      const auto answered = r.body.is_object() && r.body.contains("devices") && r.body["devices"].is_array()
-                                ? r.body["devices"].size()
-                                : size_t{0};
+      // 응답한 카메라는 검색 중에도 표에 쌓는다(캔버스 '수집 중 · n' · '응답 n')
+      std::vector<Found> rows = parseScan(r.body);
+      const size_t answered = rows.size();
+      self->mergeRun(std::move(rows));
       self->setStatus(QStringLiteral("circle-notch"), QStringLiteral("ac"), QStringLiteral("검색 중"),
                       QStringLiteral("%1 / %2초 · 응답 %3").arg(sec, 0, 'f', 1).arg(total, 0, 'f', 1).arg(answered));
       self->progress_->setValue(sec / total);
+      self->refreshResults();
       self->pollScan(scan_id, generation, started_ms);
     });
   });
@@ -917,11 +954,8 @@ void DiscoveryWizard::finishScan(const net::ApiResult& result, int generation) {
   for (Found& f : rows) {
     noteFor(f, cameras_);
     ++(f.kind == NoteKind::Registered ? registered : fresh);
-    mergeFound(found_, std::move(f));
   }
-  // 합친 줄은 직접 조사한 결과를 이어받으므로 합친 뒤에 등록 여부 · 비고를 다시 정한다
-  markRegistered(found_, cameras_);
-  for (Found& row : found_) noteFor(row, cameras_);
+  mergeRun(std::move(rows));
   setPhase(QStringLiteral("done"));
   const QString secs = QStringLiteral("%1초").arg(kScanTimeoutMs / 1000.0, 0, 'f', 1);
   if (fresh + registered == 0)
@@ -964,10 +998,9 @@ void DiscoveryWizard::probeHost(const QString& host, int port, int generation, b
                      Found f = fromProbe(host, port, probe);
                      const bool ok = reached(probe);
                      if (keep_unreached || ok) {
-                       mergeFound(self->found_, std::move(f));
-                       // 합친 줄은 자동 검색이 준 EPR · camera_id 를 이어받으므로 합친 뒤에 등록 여부 · 비고를 다시 정한다
-                       markRegistered(self->found_, self->cameras_);
-                       for (Found& row : self->found_) noteFor(row, self->cameras_);
+                       std::vector<Found> one;
+                       one.push_back(std::move(f));
+                       self->mergeRun(std::move(one));
                      }
                      if (keep_unreached) {
                        self->setPhase(QStringLiteral("done"));
@@ -996,8 +1029,19 @@ bool DiscoveryWizard::failSearch(const net::ApiResult& result) {
   range_inflight_ = 0;
   search_failed_ = true;
   setPhase(QStringLiteral("idle"), QString());
+  const Probe kind = ui::kit::classifyProbe(result);
+  if (kind != Probe::ServerPending && kind != Probe::NoPermission && !found_.empty()) {
+    // 오류 — 직전 결과를 흐리게 남기고 원인 + [다시 검색](공통 규칙 '화면 상태: 오류')
+    stale_ = true;
+    search_failed_ = false;
+    const QString why = result.error.message.isEmpty() ? QStringLiteral("서버 오류") : result.error.message;
+    setStatus(QStringLiteral("x-circle-fill"), QStringLiteral("rect"), QStringLiteral("검색하지 못했습니다"),
+              why + QStringLiteral(" · 직전 결과"));
+    refreshResults();
+    return true;
+  }
   setStatus(QStringLiteral("x-circle-fill"), QStringLiteral("rect"), QStringLiteral("검색하지 못했습니다"), {});
-  ui::kit::applyProbe(result_state_, ui::kit::classifyProbe(result), result, {kScanEndpoint, kProbeEndpoint}, kPermission);
+  ui::kit::applyProbe(result_state_, kind, result, {kScanEndpoint, kProbeEndpoint}, kPermission);
   return true;
 }
 
@@ -1032,8 +1076,11 @@ void DiscoveryWizard::refreshResults() {
                   selected_.end());
   // 모델 신호는 막지 않는다 — 막으면 뷰가 새 줄을 모른다. 항목은 다 만든 뒤 넣으므로 itemChanged 는 나지 않는다.
   results_->removeRows(0, results_->rowCount());
+  const bool running = status_->property("scanPhase").toString() == QLatin1String("running");
   int hidden = 0;
   for (const Found& f : found_) {
+    // 검색 중에는 이번 검색이 모은 줄만 쌓는다(캔버스 '수집 중 · n' — 끝나면 앞 결과와 합친 표)
+    if (running && !run_keys_.contains(f.key)) continue;
     if (hide_registered_ && f.kind == NoteKind::Registered) {
       ++hidden;
       continue;
@@ -1065,12 +1112,15 @@ void DiscoveryWizard::refreshResults() {
                               cell(orDash(f.model), dim),
                               monoCell(orDash(f.mac), reg ? dim : QStringLiteral("tx3")),
                               onvif,
-                              cell(f.scopes.isEmpty() ? QStringLiteral("(없음)") : f.scopes, reg ? dim : QStringLiteral("tx2")),
+                              // 응답 없음은 Scopes 를 모른다("—"), 응답했는데 알린 것이 없으면 "(없음)"
+                              cell(!f.scopes.isEmpty()           ? f.scopes
+                                   : f.kind == NoteKind::Bad ? QStringLiteral("—")
+                                                             : QStringLiteral("(없음)"),
+                                   reg ? dim : QStringLiteral("tx2")),
                               note};
     results_->appendRow(row);
   }
   const int shown = results_->rowCount();
-  const bool running = status_->property("scanPhase").toString() == QLatin1String("running");
   count_->setText(running       ? QStringLiteral("수집 중 · %1").arg(shown)
                   : hidden > 0 ? QStringLiteral("%1 표시 · 등록됨 숨김").arg(shown)
                                : QStringLiteral("%1 표시").arg(shown));
@@ -1079,13 +1129,18 @@ void DiscoveryWizard::refreshResults() {
   result_table_->viewport()->update();
   result_table_->setMaximumHeight(result_table_->horizontalHeader()->height() + std::max(shown, 1) * kResultRow + 2);
   waiting_->setVisible(running);
+  // 오류 뒤 직전 결과 — 흐리게(표를 잠가 델리게이트가 kDisabledOpacity 로 그린다), [다시 검색] 으로 풀린다
+  result_table_->setEnabled(!stale_);
+  result_table_->setToolTip(stale_ ? QStringLiteral("검색하지 못해 직전 결과를 보여 줍니다 — [다시 검색]") : QString());
 
   results_head_->setVisible(true);
   if (search_failed_ && shown == 0) {
     // 서버 준비 중 · 권한 없음 · 오류 카드는 그대로 둔다
-  } else if (shown > 0 || running) {
+  } else if (shown > 0 || running || empty_dismissed_) {
+    // 빈 상태에서 [IP 범위로 검색] · [직접 입력] 을 누르면 결과 보기(빈 표)로 — DCLogic toRange · toManual view='result'
     result_body_->setCurrentIndex(0);
     result_state_->showReady();
+    if (stale_) result_state_->setProperty("screenState", QStringLiteral("error"));
   } else {
     // 빈 상태 — 원인 + 다음 행동(캔버스 '0대': [IP 범위로 검색] [직접 입력])
     const QString where = QStringLiteral("서버 · 기본 경로");
@@ -1133,10 +1188,12 @@ void DiscoveryWizard::refreshSelection() {
   result_table_->viewport()->update();
 
   const int n = static_cast<int>(selected_.size());
-  account_count_->setText(QStringLiteral("· 선택 %1대").arg(n));
   const bool can = allowed(kPermission);
-  // 검색 중에는 넘어가지 않는다(캔버스 DCLogic: 검색 중 selCount = 0) — [중지] 하거나 끝나기를 기다린다
+  // 검색 중에는 넘어가지 않는다(캔버스 DCLogic: 검색 중 selCount = 0 — 계정 머리도 "선택 0대") — [중지] 하거나 끝나기를
+  // 기다린다. 고른 것은 그대로 두었다가 검색이 끝나면 다시 센다.
   const bool scanning = status_->property("scanPhase").toString() == QLatin1String("running");
+  account_count_->setText(QStringLiteral("· 선택 %1대").arg(scanning ? 0 : n));
+  account_count_->setProperty("selCount", scanning ? 0 : n);
   next_->setEnabled(n > 0 && can && !scanning);
   next_->setText(n > 0 && !scanning ? QStringLiteral("다음: 기능 조사 · %1대").arg(n) : QStringLiteral("다음: 기능 조사"));
   next_->setToolTip(!can      ? ui::kit::permissionTooltip(kPermission)
@@ -1173,6 +1230,8 @@ QWidget* DiscoveryWizard::buildProbePage() {
   scroll->setWidgetResizable(true);
   scroll->setFrameShape(QFrame::NoFrame);
   scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  // 굴림 틀 자체는 포커스를 받지 않는다 — 받으면 바닥 줄 위에 화면 너비의 포커스 선이 생긴다(안의 표 · 버튼이 받는다)
+  scroll->setFocusPolicy(Qt::NoFocus);
   auto* body_w = new QWidget;
   body_w->setObjectName(QStringLiteral("S9-body"));
   auto* body = new QHBoxLayout(body_w);
@@ -1194,7 +1253,7 @@ QWidget* DiscoveryWizard::buildProbePage() {
   head->addWidget(new ui::HelpButton(
       QStringLiteral("S9-01 조사 단계"),
       QStringLiteral("서버가 카메라마다 ONVIF 10단계를 차례로 묻고 결과를 저장합니다. 칸 아래 숫자는 걸린 ms 입니다."),
-      QStringLiteral("성공(✓) · 일부 지원(주의) · 실패(✕) · 대기(·) · 해당 없음(—). 1 시각 · 2 장치 · 3 서비스 · 4 미디어 · "
+      QStringLiteral("성공(✓) · 일부 지원(주의) · 실패(✕) · 진행 중(…) · 대기(·) · 해당 없음(—). 1 시각 · 2 장치 · 3 서비스 · 4 미디어 · "
                      "5 인코더 옵션 · 6 PTZ · 7 영상 · 8 이벤트 · 9 IO · 10 녹화(Profile G). 칸에 마우스를 올리면 실패 원인이 "
                      "보입니다. 카메라 이름을 누르면 아래에 그 카메라의 프로파일이 나옵니다. 단계별 진행 · ms 는 서버가 주면 "
                      "보입니다. RTSP Basic 만 되는 카메라(basic_only) 표시는 서버 준비 중."),
@@ -1384,7 +1443,13 @@ QWidget* DiscoveryWizard::buildAuth(QWidget* parent) {
   auth_target_ = new QLabel(auth_);
   auth_target_->setObjectName(QStringLiteral("S9-02-target"));
   auth_target_->setTextFormat(Qt::PlainText);
-  top->addWidget(auth_target_);
+  auth_host_ = muted({}, auth_, QStringLiteral("S9-02-host"));  // 캔버스: 이름 + 고정폭 흐린 주소
+  auth_host_->setFont(ui::monoFont(m::kTextSm));
+  auto* target = new QHBoxLayout;
+  target->setSpacing(m::kSpaceXs);
+  target->addWidget(auth_target_);
+  target->addWidget(auth_host_);
+  top->addLayout(target);
   auth_chip_ = new QLabel(auth_);
   auth_chip_->setObjectName(QStringLiteral("S9-02-chip"));
   auth_chip_->setProperty("role", QStringLiteral("chip"));
@@ -1405,10 +1470,12 @@ QWidget* DiscoveryWizard::buildAuth(QWidget* parent) {
   top->addWidget(auth_help_lock_);
   top->addStretch();
   v->addLayout(top);
+  auth_top_ = top;
 
   auto* row = new QHBoxLayout;
   row->setSpacing(m::kSpaceMd + m::kSpace2xs);
   row->addStretch();
+  auth_row_ = row;
   auth_fields_ = new QWidget(auth_);
   auto* fields = new QHBoxLayout(auth_fields_);
   fields->setContentsMargins(0, 0, 0, 0);
@@ -1428,7 +1495,13 @@ QWidget* DiscoveryWizard::buildAuth(QWidget* parent) {
   auth_password_->setFixedWidth(kAuthPassword);
   fields->addWidget(auth_password_);
   row->addWidget(auth_fields_);
-  auth_retry_ = ui::kit::secondaryButton(QStringLiteral("다시 조사"), auth_);
+  // [다시 조사] · [배치만] — 인증 실패면 계정 칸 옆(둘째 줄), 잠김이면 계정 칸이 없어 첫 줄 끝(캔버스 한 줄)
+  auth_buttons_ = new QWidget(auth_);
+  auth_buttons_->setObjectName(QStringLiteral("S9-02-actions"));
+  auto* actions = new QHBoxLayout(auth_buttons_);
+  actions->setContentsMargins(0, 0, 0, 0);
+  actions->setSpacing(m::kSpaceMd + m::kSpace2xs);
+  auth_retry_ = ui::kit::secondaryButton(QStringLiteral("다시 조사"), auth_buttons_);
   auth_retry_->setObjectName(QStringLiteral("S9-02-retry"));
   connect(auth_retry_, &QPushButton::clicked, this, [this] {
     const int i = auth_->property("target").toInt();
@@ -1440,8 +1513,8 @@ QWidget* DiscoveryWizard::buildAuth(QWidget* parent) {
     auth_password_->clear();
     reprobe(i);
   });
-  row->addWidget(auth_retry_);
-  QPushButton* place = ui::kit::ghostButton(QStringLiteral("배치만"), auth_);
+  actions->addWidget(auth_retry_);
+  QPushButton* place = ui::kit::ghostButton(QStringLiteral("배치만"), auth_buttons_);
   place->setObjectName(QStringLiteral("S9-02-place"));
   place->setToolTip(QStringLiteral("접속 정보만 등록하고 계정은 나중에 카메라 설정에서 넣습니다"));
   connect(place, &QPushButton::clicked, this, [this] {
@@ -1450,7 +1523,8 @@ QWidget* DiscoveryWizard::buildAuth(QWidget* parent) {
     targets_[i].place_only = true;
     refreshProbe();
   });
-  row->addWidget(place);
+  actions->addWidget(place);
+  row->addWidget(auth_buttons_);
   v->addLayout(row);
   return auth_;
 }
@@ -1561,12 +1635,15 @@ QWidget* DiscoveryWizard::buildSide(QWidget* parent) {
                        "camera.clock_skew 경고를 냅니다(S18-04)."),
         time_card_));
     v->addLayout(top);
-    QPushButton* ntp = ui::kit::secondaryButton(QStringLiteral("NTP 를 서버로"), time_card_);
-    ntp->setObjectName(QStringLiteral("S9-04-time-apply"));
-    ui::kit::setButtonSmall(ntp);
-    markPending(ntp, QStringLiteral("ONVIF SetNTP 엔드포인트"));
+    // 캔버스 "NTP 를 서버 10.0.0.10 으로" — 서버 주소는 접속한 서버(baseUrl)의 호스트
+    const QString server = deps_.rest ? deps_.rest->baseUrl().host() : QString();
+    time_apply_ = ui::kit::secondaryButton(
+        server.isEmpty() ? QStringLiteral("NTP 를 서버로") : QStringLiteral("NTP 를 서버 %1 으로").arg(server), time_card_);
+    time_apply_->setObjectName(QStringLiteral("S9-04-time-apply"));
+    ui::kit::setButtonSmall(time_apply_);
+    markPending(time_apply_, QStringLiteral("ONVIF SetNTP 엔드포인트"));
     auto* buttons = new QHBoxLayout;
-    buttons->addWidget(ntp);
+    buttons->addWidget(time_apply_);
     buttons->addStretch();
     v->addLayout(buttons);
   }
@@ -1698,6 +1775,13 @@ void DiscoveryWizard::probeTarget(int index) {
     t.probe = r.ok && r.body.is_object() ? r.body
                                          : json{{"probe_state", "failed"}, {"steps", json::array()}, {"error", ss(r.error.message)}};
     if (authFailed(t.probe)) ++t.auth_failures;
+    // 자동 검색 줄은 제조사 · 모델 · 위치를 모를 수 있다 — 조사가 알려 주면 채워 조사 화면 이름("<위치> <모델>")에 쓴다
+    if (r.ok) {
+      const Found pf = fromProbe(t.found.host, t.found.port, t.probe);
+      if (t.found.vendor.isEmpty()) t.found.vendor = pf.vendor;
+      if (t.found.model.isEmpty()) t.found.model = pf.model;
+      if (t.found.location.isEmpty()) t.found.location = pf.location;
+    }
     const auto [rec, live] = autoProfiles(t.probe);
     t.record = rec;
     t.live = live;
@@ -1720,6 +1804,12 @@ void DiscoveryWizard::setCurrentTarget(int index) {
   refreshProbe();
 }
 
+QString DiscoveryWizard::targetName(const Target& t) const {
+  int same = 0;
+  for (const Target& o : targets_) same += sameModel(o.found, t.found) ? 1 : 0;
+  return displayName(t.found, same > 1);
+}
+
 void DiscoveryWizard::refreshProbe() {
   if (!probe_rows_) return;
   {
@@ -1727,11 +1817,14 @@ void DiscoveryWizard::refreshProbe() {
     probe_rows_->removeRows(0, probe_rows_->rowCount());
     for (const Target& t : targets_) {
       QList<QStandardItem*> row;
-      auto* name = cell(cameraName(t.found));
+      // 캔버스 "주차 XNO-8082R"(같은 기종 둘) · "Hikvision DS-2CD2387"(하나) — targetName
+      const QString display = targetName(t);
+      auto* name = cell(display);
       name->setData(t.found.host, kSubRole);
       name->setData(true, kBoldRole);
       name->setData(t.found.key, Qt::UserRole);
-      name->setAccessibleText(cameraName(t.found) + QLatin1Char(' ') + hostPort(t.found));
+      name->setAccessibleText(display + QLatin1Char(' ') + hostPort(t.found));
+      name->setToolTip(display + QLatin1Char(' ') + hostPort(t.found));  // 칸이 좁아 줄임표로 잘리면 전체 이름
       row << name;
       const auto marks = stepMarks(t.probe);
       for (int i = 0; i < kStepCount; ++i) {
@@ -1761,10 +1854,18 @@ void DiscoveryWizard::refreshProbe() {
         status = QStringLiteral("잠김"), token = QStringLiteral("rect"), icon = QStringLiteral("lock-simple");
       } else if (authFailed(t.probe)) {
         status = QStringLiteral("인증 실패"), token = QStringLiteral("rect"), icon = QStringLiteral("x-circle-fill");
+      } else if (state == QLatin1String("running") ||
+                 std::find(marks.begin(), marks.end(), StepMark::Running) != marks.end()) {
+        // 서버가 단계마다 진행을 주면 캔버스 "… 4/10"
+        status = QStringLiteral("%1/%2").arg(stepsDone(t.probe)).arg(kStepCount), token = QStringLiteral("ac"),
+        icon = QStringLiteral("circle-notch");
       } else if (!reached(t.probe)) {
         status = QStringLiteral("응답 없음"), token = QStringLiteral("rect"), icon = QStringLiteral("x-circle-fill");
       } else if (state == QLatin1String("ok")) {
-        status = QStringLiteral("완료"), token = QStringLiteral("okt"), icon = QStringLiteral("check-circle-fill");
+        // 캔버스 "✓ 완료 · 0.7초" — 단계 ms 를 주면 합, 아니면 "완료"
+        const qint64 total = stepsTotalMs(t.probe);
+        status = total > 0 ? QStringLiteral("완료 · %1초").arg(total / 1000.0, 0, 'f', 1) : QStringLiteral("완료");
+        token = QStringLiteral("okt"), icon = QStringLiteral("check-circle-fill");
       } else if (state == QLatin1String("partial")) {
         status = QStringLiteral("일부"), token = QStringLiteral("evt"), icon = QStringLiteral("triangle-fill");
       } else {
@@ -1797,7 +1898,14 @@ void DiscoveryWizard::refreshProbe() {
     setIconOf(auth_icon_, locked ? QStringLiteral("lock-simple") : QStringLiteral("x-circle-fill"), QStringLiteral("rect"),
               m::kIcon - 1);
     auth_title_->setText(locked ? QStringLiteral("카메라 잠김") : QStringLiteral("인증 실패"));
-    auth_target_->setText(cameraName(t.found) + QStringLiteral("  ") + t.found.host);
+    auth_target_->setText(targetName(t));
+    auth_host_->setText(t.found.host);
+    // 잠김은 계정 칸이 없다 — 버튼을 첫 줄 끝으로 올려 캔버스처럼 한 줄로
+    QHBoxLayout* want = locked ? auth_top_ : auth_row_;
+    if (want->indexOf(auth_buttons_) < 0) {
+      (locked ? auth_row_ : auth_top_)->removeWidget(auth_buttons_);
+      want->addWidget(auth_buttons_);
+    }
     const QString until = lockedUntil(t.probe);
     auth_chip_->setText(locked ? (until.isEmpty() ? QStringLiteral("풀림 시각 모름") : QStringLiteral("풀림 예상 ") + until)
                                : QStringLiteral("401 · %1회 · 재시도 멈춤").arg(std::max(1, t.auth_failures)));
@@ -1861,7 +1969,7 @@ void DiscoveryWizard::refreshProbe() {
 
 void DiscoveryWizard::refreshTargetDetail() {
   const Target* t = current_ >= 0 && current_ < static_cast<int>(targets_.size()) ? &targets_[current_] : nullptr;
-  const QString name = t ? cameraName(t->found) + QStringLiteral(" · ") + t->found.host : QString();
+  const QString name = t ? targetName(*t) + QStringLiteral(" · ") + t->found.host : QString();
   ladder_camera_->setText(name);
   ladder_camera_->setVisible(t != nullptr);
   rec_camera_->setText(name);
@@ -1999,7 +2107,7 @@ void DiscoveryWizard::refreshRecommendations() {
   gop_keep_->setVisible(!kept);
   gop_reset_->setVisible(kept);
   gop_card_->setVisible(!gop.isEmpty());
-  time_text_->setText(time + QStringLiteral(" · NTP 확인"));
+  time_text_->setText(time.isEmpty() ? QString() : time + QStringLiteral(" · ") + ntpState(t->probe));
   time_card_->setVisible(!time.isEmpty());
   no_rec_->setVisible(gop.isEmpty() && time.isEmpty());
   no_rec_->setText(!t || t->running || t->probe.is_null()       ? QStringLiteral("조사 전")
@@ -2088,7 +2196,12 @@ void DiscoveryWizard::registerNext(int generation) {
 
 void DiscoveryWizard::setStep(Step step) {
   step_ = step;
+  // 떠나는 쪽이 포커스를 갖고 있으면 새 쪽의 첫 요소로(S9 = 조사 단계 표, S8 = [다시 검색]) — Qt 의 Tab 이동에 맡기지 않는다
+  QWidget* leaving = pages_->widget(step == Step::Search ? 1 : 0);
+  moveFocusOff(leaving, nullptr);
   pages_->setCurrentIndex(step == Step::Search ? 0 : 1);
+  if (QWidget* focus = QApplication::focusWidget(); !focus && isVisible())
+    (step == Step::Search ? static_cast<QWidget*>(scan_) : static_cast<QWidget*>(probe_table_))->setFocus(Qt::OtherFocusReason);
   card_->setMaximumWidth(step == Step::Search ? kCardS8 : kCardS9);
   help_s8_->setVisible(step == Step::Search);
   help_s9_->setVisible(step == Step::Probe);
@@ -2110,6 +2223,9 @@ void DiscoveryWizard::reset() {
   registering_ = false;
   searched_ = false;
   search_failed_ = false;
+  run_keys_.clear();
+  empty_dismissed_ = false;
+  stale_ = false;
   password_->clear();
   auth_user_->clear();
   auth_password_->clear();

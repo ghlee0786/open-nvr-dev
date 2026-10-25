@@ -406,7 +406,7 @@ TEST_F(DiscoveryWizardTest, ProbeAuthRetryPickAndRegister) {
   find<QAbstractButton>("S9-04-gop-reset")->click();
   EXPECT_EQ(wiz_->recommendation(QStringLiteral("gop")), QStringLiteral("todo"));
   EXPECT_TRUE(find("S9-04-gop-keep")->isVisibleTo(wiz_.get()));
-  EXPECT_EQ(find<QLabel>("S9-04-gop-text")->text(), QStringLiteral("40 (4.0초) → 10 (1초)"));
+  EXPECT_EQ(find<QLabel>("S9-04-gop-text")->text(), QStringLiteral("40 (4초) → 10 (1초)"));
   find<QAbstractButton>("S9-04-gop-keep")->click();
 
   // 둘째: 계정을 다시 넣고 다시 조사
@@ -465,6 +465,72 @@ TEST_F(DiscoveryWizardTest, PlaceOnlyAndRegisterFailure) {
   find<QAbstractButton>("S9-back")->click();
   EXPECT_EQ(wiz_->step(), DiscoveryWizard::Step::Search);
   EXPECT_EQ(wiz_->found().size(), 3u);
+}
+
+// 검색 중에도 응답한 카메라는 표에 쌓인다(캔버스 '수집 중 · n'). 고른 것은 남지만 [다음] 은 잠기고 "선택 0대"(DCLogic selCount=0).
+TEST_F(DiscoveryWizardTest, ScanCollectsRowsWhileRunningAndLocksNext) {
+  http_.route("GET", "/api/v1/discovery/s1", [](const auto&) {
+    return Response::json(200, {{"state", "running"},
+                                {"devices", json::array({{{"ip", "10.0.0.5"},
+                                                          {"endpoint_ref", "urn:uuid:5"},
+                                                          {"xaddrs", {"http://10.0.0.5/onvif/device_service"}}}})}});
+  });
+  wiz_->startSearch();
+  ASSERT_TRUE(waitFor([&] { return wiz_->results()->rowCount() == 1; }));
+  EXPECT_EQ(phase(), QStringLiteral("running"));
+  EXPECT_EQ(find<QLabel>("S8-04-count")->text(), QStringLiteral("수집 중 · 1"));
+  EXPECT_TRUE(find<QLabel>("S8-02-status")->text().endsWith(QStringLiteral("응답 1")));
+  wiz_->setSelected(QStringLiteral("urn:uuid:5"), true);
+  EXPECT_FALSE(find("S8-next")->isEnabled());
+  EXPECT_EQ(find<QLabel>("S8-06-count")->text(), QStringLiteral("· 선택 0대"));
+  find<QAbstractButton>("S8-02-stop")->click();
+  EXPECT_TRUE(find("S8-next")->isEnabled());
+  EXPECT_EQ(find<QLabel>("S8-06-count")->text(), QStringLiteral("· 선택 1대"));
+  EXPECT_EQ(find<QAbstractButton>("S8-next")->text(), QStringLiteral("다음: 기능 조사 · 1대"));
+}
+
+// 다시 검색이 오류면 직전 결과를 흐리게 남기고(표 잠김) 원인 + [다시 검색], 다시 검색이 되면 풀린다.
+TEST_F(DiscoveryWizardTest, RescanErrorKeepsDimmedPreviousResults) {
+  scanAndWait();
+  ASSERT_EQ(wiz_->results()->rowCount(), 2);
+  http_.route("POST", "/api/v1/discovery/scan", [](const auto&) { return Response::error(500, "internal", "검색 실패"); });
+  scanAndWait();
+  EXPECT_EQ(wiz_->results()->rowCount(), 2);
+  EXPECT_FALSE(find("S8-04")->isEnabled());
+  EXPECT_FALSE(find("S8-04")->toolTip().isEmpty());
+  EXPECT_EQ(find<QLabel>("S8-02-status-word")->text(), QStringLiteral("검색하지 못했습니다"));
+  EXPECT_TRUE(find<QLabel>("S8-02-status")->text().endsWith(QStringLiteral("직전 결과")));
+  EXPECT_EQ(find("S8-04-state")->property("screenState").toString(), QStringLiteral("error"));
+  EXPECT_TRUE(find("S8-02-scan")->isEnabled());
+  http_.route("POST", "/api/v1/discovery/scan",
+              [](const auto&) { return Response::json(202, {{"scan_id", "s1"}, {"state", "running"}}); });
+  scanAndWait();
+  EXPECT_TRUE(find("S8-04")->isEnabled());
+  EXPECT_EQ(find("S8-04-state")->property("screenState").toString(), QStringLiteral("ready"));
+}
+
+// 조사 화면 이름은 "<제조사> <모델>"(조사가 알려 주면), 상태 칸은 단계 ms 합 "완료 · 0.7초", 시각 권고는 "+2.4초 · NTP 없음".
+TEST_F(DiscoveryWizardTest, ProbeStatusTotalSecondsNtpAndName) {
+  http_.route("POST", "/api/v1/discovery/probe", [](const auto&) {
+    json p = probeFor("admin");
+    for (auto& s : p["steps"]) s["ms"] = 70;
+    p["time_offset_ms"] = 2400;
+    p["date_time_type"] = "Manual";
+    return Response::json(200, p);
+  });
+  scanAndWait();
+  wiz_->setSelected(QStringLiteral("10.0.0.6:80"), true);
+  wiz_->goProbe();
+  ASSERT_TRUE(waitFor([&] { return !probing(); }));
+  EXPECT_EQ(wiz_->probeRows()->item(0, 0)->text(), QStringLiteral("Hanbit Optics HB-N2310"));
+  EXPECT_EQ(wiz_->probeRows()->item(0, 0)->data(kSubRole).toString(), QStringLiteral("10.0.0.6"));
+  EXPECT_EQ(wiz_->probeRows()->item(0, kStepCount + 1)->text(), QStringLiteral("완료 · 0.7초"));
+  EXPECT_EQ(wiz_->probeRows()->item(0, 1)->data(kSubRole).toString(), QStringLiteral("70"));
+  EXPECT_EQ(find<QLabel>("S9-03-camera")->text(), QStringLiteral("Hanbit Optics HB-N2310 · 10.0.0.6"));
+  EXPECT_TRUE(find("S9-04-time")->isVisibleTo(wiz_.get()));
+  EXPECT_EQ(find<QLabel>("S9-04-time-text")->text(), QStringLiteral("+2.4초 · NTP 없음"));
+  EXPECT_EQ(find<QAbstractButton>("S9-04-time-apply")->text(),
+            QStringLiteral("NTP 를 서버 %1 으로").arg(rest_.baseUrl().host()));
 }
 
 // 설치: 설정 페이지 discovery · camera.add 의도 · Ctrl+Shift+D 동작.

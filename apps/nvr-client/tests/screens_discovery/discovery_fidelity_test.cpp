@@ -42,7 +42,7 @@ json device(const char* ip, int port, const char* epr, const char* vendor, const
 }
 
 json scanDevices() {
-  return json::array(
+  json list = json::array(
       {device("10.0.30.13", 80, "urn:uuid:a", "Hanwha Vision", "XNO-8082R", "00:09:18:6A:22:41", {"S", "T", "G", "M"},
               {scope("location", "주차장"), scope("name", "XNO-8082R")}),
        device("10.0.30.14", 80, "urn:uuid:b", "Hanwha Vision", "XNO-8082R", "00:09:18:6A:22:52", {"S", "T", "G", "M"},
@@ -59,6 +59,8 @@ json scanDevices() {
        device("10.0.20.11", 80, "urn:uuid:r1", "Hanwha Vision", "XND-6080R", "00:09:18:5F:10:03", {"S", "T", "G"},
               json::array({scope("location", "1층 로비")})),
        device("10.0.10.21", 80, "urn:uuid:r2", "Axis", "Q6135-LE", "B8:A4:4F:70:2A:91", {"S", "T"}, json::array({scope("location", "정문")}))});
+  list[2]["default_password"] = true;  // 캔버스 "⚠ 기본 비밀번호 의심"(서버가 제조사 기본 계정 응답을 알리면)
+  return list;
 }
 
 json steps(const std::string& codes, const std::string& device_error = {}) {
@@ -68,6 +70,16 @@ json steps(const std::string& codes, const std::string& device_error = {}) {
     json st = {{"step", i + 1}, {"status", c == 'o' ? "ok" : c == 'x' ? "failed" : c == 'n' ? "skipped" : c == 'w' ? "partial" : "pending"}};
     if (c == 'x' && !device_error.empty()) st["error"] = device_error;
     s.push_back(st);
+  }
+  return s;
+}
+
+// 단계마다 걸린 ms(0 = 주지 않음 — 캔버스 PTZ 칸처럼 비움)
+json withMs(json s, std::initializer_list<int> ms) {
+  int i = 0;
+  for (int v : ms) {
+    if (i < static_cast<int>(s.size()) && v > 0) s[i]["ms"] = v;
+    ++i;
   }
   return s;
 }
@@ -98,8 +110,9 @@ json hanwhaProbe(const char* serial) {
           {"record_profile", "profile1"},
           {"live_profile", "profile3"},
           {"time_offset_ms", 2400},
+          {"date_time_type", "Manual"},  // 캔버스 "+2.4초 · NTP 없음"
           {"probe_state", "ok"},
-          {"steps", steps("oooooonooo")}};
+          {"steps", withMs(steps("oooooonooo"), {12, 48, 61, 233, 95, 0, 40, 88, 31, 57})}};  // 캔버스 "완료 · 0.7초"
 }
 
 json axisProbe() {
@@ -133,7 +146,12 @@ class DiscoveryFidelity : public ::testing::Test {
     http_.route("POST", "/api/v1/discovery/scan",
                 [](const auto&) { return Response::json(202, {{"scan_id", "s1"}, {"state", "running"}}); });
     http_.route("GET", "/api/v1/discovery/s1", [this](const auto&) {
-      if (hold_scan_) return Response::json(200, {{"scan_id", "s1"}, {"state", "running"}, {"devices", json::array()}});
+      if (hold_scan_) {
+        // 캔버스 '검색 중' — 지금까지 응답한 4대만(a … d)
+        json some = json::array();
+        for (size_t i = 0; i < 4 && i < scan_.size(); ++i) some.push_back(scan_[i]);
+        return Response::json(200, {{"scan_id", "s1"}, {"state", "running"}, {"devices", some}});
+      }
       return Response::json(200, {{"scan_id", "s1"}, {"state", "done"}, {"devices", scan_}});
     });
     http_.route("POST", "/api/v1/discovery/probe", [this](const FakeHttpServer::Request& r) {
@@ -261,7 +279,10 @@ TEST_F(DiscoveryFidelity, S8Scanning) {
   hold_scan_ = true;
   wiz_->startSearch();
   ASSERT_TRUE(waitFor([&] { return phase() == QLatin1String("running"); }));
-  QTest::qWait(50);  // 진행 표시가 한 번 바뀌도록(폴링 10ms)
+  // 응답한 카메라가 검색 중에도 표에 쌓인다(캔버스 '수집 중 · 4')
+  ASSERT_TRUE(waitFor([&] { return wiz_->results()->rowCount() == 4; }));
+  EXPECT_EQ(find<QLabel>("S8-04-count")->text(), QStringLiteral("수집 중 · 4"));
+  EXPECT_EQ(find<QLabel>("S8-06-count")->text(), QStringLiteral("· 선택 0대"));
   EXPECT_TRUE(find("S8-02-stop")->isVisibleTo(wiz_));
   grab("discovery-scan");
   wiz_->stopSearch();
@@ -290,6 +311,10 @@ TEST_F(DiscoveryFidelity, S9Views) {
   }));
   wiz_->setCurrentTarget(0);
   EXPECT_TRUE(find("S9-02")->isVisibleTo(wiz_));
+  // 캔버스 이름: 같은 기종 둘은 "<위치> <모델>", 하나뿐이면 "<제조사> <모델>"
+  EXPECT_EQ(wiz_->probeRows()->item(0, 0)->text(), QStringLiteral("주차장 XNO-8082R"));
+  EXPECT_EQ(wiz_->probeRows()->item(2, 0)->text(), QStringLiteral("Hikvision DS-2CD2387G2-LU"));
+  EXPECT_EQ(wiz_->probeRows()->item(3, 0)->text(), QStringLiteral("Axis P3268-LVE"));
   grab("probe-fail");
 
   // 다시 조사(올바른 계정) — 조사 중으로

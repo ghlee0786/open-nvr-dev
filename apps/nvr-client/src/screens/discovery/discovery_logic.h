@@ -34,6 +34,8 @@ struct Found {
   QStringList profiles;  // S · T · G · M
   QString scopes;        // 사람이 읽는 Scopes("name/… · location/…")
   QString name;          // Scopes 의 name — 등록 이름 제안
+  QString location;      // Scopes 의 location — 조사 화면의 카메라 이름("<위치> <모델>")
+  bool default_password = false;  // 서버가 제조사 기본 계정으로 응답했다고 알리면(default_password: true)
   QString camera_id;     // 이미 등록된 카메라면 그 id
   NoteKind kind = NoteKind::New;
   QString note;
@@ -63,11 +65,18 @@ std::optional<QStringList> expandRange(const QString& from, const QString& to);
 // ---- 조사(S9) ----
 
 // 등록 전 조사는 한 번의 요청으로 끝나 단계별 진행 · 걸린 ms 가 오지 않는다 — 결과가 오기 전 칸은 모두 Waiting.
-enum class StepMark { Ok, Warn, Fail, Waiting, Skipped };
-QString markText(StepMark m);  // ✓ ⚠ ✕ · —(글자 표기 — 화면은 아이콘으로 그린다)
+// 서버가 단계마다 진행을 주면(status "running" · "in_progress") Running(…)도 보인다.
+enum class StepMark { Ok, Warn, Fail, Waiting, Skipped, Running };
+QString markText(StepMark m);  // ✓ ⚠ ✕ · — …(글자 표기 — 화면은 아이콘으로 그린다)
 QString stepName(int index);   // 0 → "시각" … 9 → "녹화G"
 std::vector<StepMark> stepMarks(const nlohmann::json& probe);
 QString stepError(const nlohmann::json& probe, int index);
+// 끝난 단계 수(성공 · 일부 · 실패 · 해당 없음) — 진행 중 상태 "… n/10"
+int stepsDone(const nlohmann::json& probe);
+// 단계마다 걸린 ms(steps[].ms · elapsed_ms) — 없으면 빈 글자
+QString stepMs(const nlohmann::json& probe, int index);
+// 걸린 시간 합(ms) — 단계 ms 를 하나도 주지 않으면 0
+qint64 stepsTotalMs(const nlohmann::json& probe);
 
 // 장치 단계가 인증으로 실패했는가(HTTP 401 · NotAuthorized)
 bool authFailed(const nlohmann::json& probe);
@@ -86,7 +95,8 @@ struct Profile {
 };
 std::vector<Profile> profiles(const nlohmann::json& probe);
 QString resolution(const Profile& p);
-QString gopText(const Profile& p);  // "60 (3.0초)"
+QString gopText(const Profile& p);   // 표 칸 "60 (3.0초)"
+QString gopShort(const Profile& p);  // 권고 글 "60 (3초)" · "32 (1.3초)"(정수 초면 소수점 없이)
 // 녹화 · 라이브 자동 선택(서버가 고른 record_profile · live_profile)
 std::pair<QString, QString> autoProfiles(const nlohmann::json& probe);
 // 3단계 자동 선택: 녹화 · 라이브가 아닌 것 중 가장 큰 것(같으면 H.265). 없으면 빈 글자(= 안 씀).
@@ -95,14 +105,22 @@ QString autoThird(const nlohmann::json& probe, const QString& record, const QStr
 nlohmann::json ladder(const nlohmann::json& probe, const QStringList& tokens);
 
 // 권고(S9-04) — 해당 없으면 빈 글자
-QString gopAdvice(const Profile& record);         // "60 (3.0초) → 20 (1초)"
+QString gopAdvice(const Profile& record);         // "60 (3초) → 20 (1초)"
 QString timeAdvice(const nlohmann::json& probe);  // "+2.4초"
+// 시각 권고의 NTP 글 — 조사 결과 date_time_type(맨 위 또는 capabilities.device)이 "NTP" 면 "NTP 어긋남",
+// "Manual" 이면 "NTP 없음", 알리지 않으면 "NTP 확인"
+QString ntpState(const nlohmann::json& probe);
 
 // 기능 요약(S9-05) — (이름, 값)
 std::vector<std::pair<QString, QString>> features(const nlohmann::json& probe);
 
 // 등록 이름 제안: Scopes name → 제조사 모델 → host
 QString cameraName(const Found& f);
+// 조사 화면(S9)의 카메라 이름 — 캔버스 "Hikvision DS-2CD2387" · "Axis P3268-LVE" 처럼 "<제조사> <모델>", 같은 기종이 둘
+// 이상이면(twin) 캔버스 "주차 XNO-8082R" 처럼 "<위치> <모델>" 로 가른다. 없으면 Scopes name → host.
+QString displayName(const Found& f, bool twin = false);
+// 같은 제조사 · 모델(대소문자 무시)인가 — 모델을 모르면 같지 않다
+bool sameModel(const Found& a, const Found& b);
 // POST /cameras 본문. 조사가 없거나(배치만) 실패했으면 접속 정보만 싣는다(조사는 카메라 설정에서 다시 한다).
 // third = 3단계 토큰("none" · 빈 글자 = 안 씀), allow_basic = RTSP Basic 허용(allow_basic_auth, 켜면 경고 · 감사).
 nlohmann::json cameraBody(const Found& f, const QString& user, const QString& password, const QString& record,
