@@ -68,6 +68,12 @@ bool cameraOnline(const QString& state) {
          state == QLatin1String("recording");
 }
 
+bool cameraNameShowsRegion(const QString& name, const QStringList& path) {
+  const QString first = name.section(QLatin1Char(' '), 0, 0);
+  if (first.size() < 2) return false;
+  return std::any_of(path.begin(), path.end(), [&](const QString& r) { return r.startsWith(first); });
+}
+
 AccessPreview accessPreviewFromJson(const json& j) {
   AccessPreview out;
   if (!j.is_object()) return out;
@@ -120,7 +126,7 @@ QList<Group> groupsFromJson(const json& j) {
   QList<Group> out;
   if (!j.is_array()) return out;
   for (const json& g : j) {
-    Group x{jstr(g, "id"), jstr(g, "name"), jint(g, "sort"), {}, jstr(g, "description")};
+    Group x{jstr(g, "id"), jstr(g, "name"), jint(g, "sort"), {}, jstr(g, "description"), jstr(g, "parent_id")};
     if (x.id.isEmpty()) continue;
     if (g.contains("members") && g["members"].is_array())
       for (const json& m : g["members"])
@@ -224,18 +230,68 @@ QList<Op> moveRegionOps(const RegionIndex& index, const QString& id, const QStri
   return ops;
 }
 
-QList<Op> moveGroupOps(const QList<Group>& groups, const QString& id, const QString& before) {
+namespace {
+const Group* findGroup(const QList<Group>& groups, const QString& id) {
+  for (const Group& g : groups)
+    if (g.id == id) return &g;
+  return nullptr;
+}
+// 상위 표기를 따르지 않는(최상위) 그룹인가
+bool rawTop(const QList<Group>& groups, const Group& g) {
+  return g.parent.isEmpty() || g.parent == g.id || !findGroup(groups, g.parent);
+}
+QString groupPath(const QString& id) { return QStringLiteral("/api/v1/groups/") + id; }
+}  // namespace
+
+QString groupParent(const QList<Group>& groups, const QString& id) {
+  const Group* g = findGroup(groups, id);
+  if (!g || rawTop(groups, *g)) return {};
+  const Group* p = findGroup(groups, g->parent);
+  return rawTop(groups, *p) ? p->id : QString();
+}
+
+QStringList groupChildren(const QList<Group>& groups, const QString& parent) {
+  QStringList out;
+  for (const Group& g : groups)  // groupsFromJson 이 sort → 이름 순으로 둔다
+    if (groupParent(groups, g.id) == parent) out << g.id;
+  return out;
+}
+
+bool canMoveGroup(const QList<Group>& groups, const QString& id, const QString& new_parent) {
+  if (!findGroup(groups, id)) return false;
+  if (new_parent.isEmpty()) return true;
+  if (new_parent == id || !findGroup(groups, new_parent) || !groupParent(groups, new_parent).isEmpty()) return false;
+  return groupChildren(groups, id).isEmpty();
+}
+
+QList<Op> moveGroupOps(const QList<Group>& groups, const QString& id, const QString& new_parent, const QString& before) {
   QList<Op> ops;
-  QStringList order;
-  for (const Group& g : groups) order << g.id;
-  if (!order.contains(id) || before == id) return ops;
+  if (!canMoveGroup(groups, id, new_parent) || before == id) return ops;
+  const bool reparent = groupParent(groups, id) != new_parent;
+  QStringList order = groupChildren(groups, new_parent);
   order.removeAll(id);
   const int at = before.isEmpty() ? -1 : order.indexOf(before);
   order.insert(at < 0 ? order.size() : at, id);
   for (int i = 0; i < order.size(); ++i) {
-    const auto g = std::find_if(groups.begin(), groups.end(), [&](const Group& x) { return x.id == order[i]; });
-    if (g->sort != i) ops << Op{"PUT", QStringLiteral("/api/v1/groups/") + g->id, json{{"sort", i}}};
+    const Group* g = findGroup(groups, order[i]);
+    json body = json::object();
+    if (g->sort != i) body["sort"] = i;
+    if (g->id == id && reparent) body["parent_id"] = ss(new_parent);
+    if (!body.empty()) ops << Op{"PUT", groupPath(g->id), body};
   }
+  return ops;
+}
+
+QList<Op> moveGroupOps(const QList<Group>& groups, const QString& id, const QString& before) {
+  return moveGroupOps(groups, id, groupParent(groups, id), before);
+}
+
+QList<Op> deleteGroupOps(const QList<Group>& groups, const QString& id) {
+  QList<Op> ops;
+  if (!findGroup(groups, id)) return ops;
+  int sort = int(groupChildren(groups, QString()).size());
+  for (const QString& c : groupChildren(groups, id)) ops << Op{"PUT", groupPath(c), json{{"parent_id", ""}, {"sort", sort++}}};
+  ops << Op{"DELETE", groupPath(id), json()};
   return ops;
 }
 

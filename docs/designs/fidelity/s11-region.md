@@ -50,16 +50,29 @@ offscreen 은 시스템 글꼴을 찾지 않아 시험이 `%WINDIR%/Fonts` 의 �
 | (+ 하위 지역 · + 그룹) | 캔버스 핸들러 없음 | POST 후 새 항목 고르고 이름 칸 | `AddRegionUnderSelectedAndRename` · `GroupsAddAssignReorderAndDelete` | ✓ |
 | (이전 · 다음: 녹화 설정) | 링크(Probe · CameraSettings) | settings.open discovery · camera, 마법사 표시 끔 | `WizardStepShowsNavigation` · `RegionGroupInstall` | ✓ |
 
+## 2차 맞춤(2026-10-26, 재부팅 뒤 재개)
+
+| 항목 | 캔버스 | 구현 | 시험 | 구현 여부 |
+|---|---|---|---|---|
+| 끄는 중 · 여기 놓기 | 끄는 행 흐림 + "끄는 중" 태그 · 놓을 행 `--acb` 바탕 + 점선 + "여기 놓기" | DropTree `startDrag` 가 끄는 행을 두고 델리게이트가 흐림 + 태그(카드는 아랫줄 "· 끄는 중"), `dragMoveEvent` 가 놓을 행에 바탕 · 점선 · 태그, 앞 · 뒤는 2px 줄. 다시 그려도 엉뚱한 행을 가리키지 않게 `QPersistentModelIndex` | `DragTagsMarkSourceAndDropTarget` | ✓ |
+| 그룹 안 그룹(1단계) | Group 아래 하위 그룹 | 서버 그룹 JSON 에 `parent_id` 가 있으면 그룹 가운데에 놓아 넣기(PUT `parent_id`) · 2단계 금지 · 그룹 삭제 시 하위는 최상위로 | `NestedGroupsOneLevel` · `GroupNestingNeedsServerField` | ✓(서버 필드 있을 때) |
+| 미배치 제안 칩 | 칩 + [제안대로] 한 줄 | 좁은 열에서는 칩 아래 줄로 [제안대로] | `SuggestionWrapsInNarrowColumn` | ✓ |
+| 미배치 순서 | 새로 등록한 것이 위 | 서버 목록 순서(`server_order_`) | `AcceptSuggestion…` | ✓ |
+| 이 지역의 카메라 줄 | ● 이름 · 어디 · [다른 지역으로] | 좁은 열(설정 목록 · 도크 옆 약 340px)에서 이름 · 어디가 말줄임(…)으로 줄고 전체는 툴팁 — [다른 지역으로] 가 잘리지 않고 가로 막대 없음 | `DetailFitsNarrowColumn` | ✓ |
+| 마법사 3/5 진입 | 카메라 추가 마법사에서 옴 | `region_group.wizard` 의도 + 마법사 페이지의 `settings.open {page: region_group}` 을 들어 켬 | `DiscoveryWizardOpensStepThree` | ✓ |
+
+비교 이미지(2차): `build/s11shots/after2/cmp-base.png` · `cmp-savefail.png` — 머리줄 · 네 열 · 상세 · 저장 실패 띠가 캔버스와 같은 배치. 남은 차이는 아래 표(공용 설정 목록 · 도크 폭).
+
 ## 화면 상태 6종 · 권한 · 위험 동작
 
 | 항목 | 구현 | 시험 |
 |---|---|---|
 | 불러오는 중 | ScreenState Loading | (모든 시험의 처음) |
 | 빈 상태 | 지역 없음 → "지역이 없습니다" + [지역 추가] | `EmptyRegionsOffersAdd` |
-| 오류 | 카메라 목록 실패 → 원인 + 다시 시도 | — |
-| 권한 없음 | 카메라 403 → 권한 없음 카드, region/group.manage 없음 → 읽기 전용(버튼 꺼짐 + 툴팁 "권한: … 필요", 미배치 숨김) | `ReadOnlyWithoutPermission` |
+| 오류 | 카메라 목록 실패 → 원인 + 다시 시도 | `LoadingThenErrorOffersRetry` |
+| 권한 없음 | 카메라 403 → 권한 없음 카드, region/group.manage 없음 → 읽기 전용(버튼 꺼짐 + 툴팁 "권한: … 필요", 미배치 숨김) | `ReadOnlyWithoutPermission` · `CameraListForbiddenShowsNoPermission` |
 | 서버 전환 중 | 세션 Reconnecting → "⟳ 서버 전환 중 · 변경 잠김", 모든 변경 · 확인 창 막음, 응답 없음 실패는 전환 뒤 한 번 자동 재전송 | `SwitchingLocksAndResendsAfterFailover` |
-| 저장 실패 | 띠 + 변경 유지 + 다시 시도 · 버리기, 409 는 최신 다시 받기 + 알림 | `SaveFailure…` · `ConflictReloadsLatest` |
+| 저장 실패 | 띠 + 변경 유지 + 다시 시도 · 버리기, 409 는 최신 다시 받기 + 알림. 실패가 남아도 다른 편집은 계속 보낸다(캔버스 저장 실패 상태) — 실패한 변경은 묶음(Batch) 목록으로 남고, 같은 대상의 같은 칸을 다시 바꾸면 새 변경으로 갈음 | `SaveFailure…` · `SaveFailureKeepsEditingAndSupersedes` · `ConflictReloadsLatest` |
 | 서버 준비 중 | GET /regions 404 → 서버 준비 중 카드, type · map_name · access-preview 없으면 그 칸만 | `ServerPendingWhenRegionsMissing` · `LoadsTree…` |
 | 위험 동작 | 지역 삭제 = 영향 범위 칸 + 되돌릴 수 없음 체크 + 기본 버튼 취소, 그룹 삭제 = DangerConfirm(이름 입력), 카메라 이동 = 볼 수 있는 사람 변화 확인 | 위 시험들 |
 
@@ -67,7 +80,7 @@ offscreen 은 시스템 글꼴을 찾지 않아 시험이 `%WINDIR%/Fonts` 의 �
 
 - 지역 JSON `type`(site · building · floor · zone · room, null 가능) · `map_name`(문자열) — 키가 하나라도 오면 지원으로 본다. PUT `/regions/{id}` `{type}`.
 - 카메라 JSON `state`(streaming · connected · online · recording = 연결) · `suggested_region_id`(Scopes location 제안).
-- 그룹 JSON `description`.
+- 그룹 JSON `description` · `parent_id`(하위 그룹 1단계, PRD "그룹과 하위 그룹 1단계" — 키가 오면 끌어 넣기를 켠다). PUT `/groups/{id}` `{parent_id, sort}`.
 - `GET /api/v1/cameras/{id}/access-preview?region_id=` → `{lose:[{user, role, rule}], gain:[…], same, same_note}`.
 - `GET /api/v1/regions/{id}/access-preview` → `{lose:[…], gain:[…]}`(삭제 시 볼 수 있는 사람 변화).
 
@@ -79,7 +92,5 @@ offscreen 은 시스템 글꼴을 찾지 않아 시험이 `%WINDIR%/Fonts` 의 �
 | 머리줄 ? 가 원 없이 "?" 로 보인다 | 공용 Toolbar 가 addWidget 한 HelpButton 을 다르게 칠한다(Toolbar::setHelp 는 오른쪽 끝에만) — Toolbar 에 "제목 뒤 ?" 자리 요청 |
 | [지역 삭제] 앞 휴지통 아이콘 없음 | `res/icons` 에 `trash.svg`(Phosphor) 없음 — 공용 아이콘 추가 요청 |
 | 확인 창 ✕ 가 글자 "✕" 고스트 버튼 | `res/icons` 에 `x.svg` 없음 — 공용 아이콘 추가 요청 |
-| 카메라 추가 마법사가 `settings.open region_group` 으로 연다(마법사 표시 안 나옴) | discovery_wizard.cpp:1432 를 `region_group.wizard` 로 바꾸는 한 줄 요청 |
-| 캔버스 "끄는 중" · "여기 놓기" 글자 태그 | 끄는 동안 점선 테두리 · 선으로만 보인다(DropTree 힌트) |
-| 그룹 안 그룹(1단계) | 서버 계약 없음(서버 준비 중으로 안내) |
+| 카메라 추가 마법사가 `settings.open region_group` 으로 연다 | 이 화면의 install.cpp 가 discovery 페이지의 `intentRequested` 를 이름으로 들어 3/5 로 켠다(`DiscoveryWizardOpensStepThree`). 공용 정리는 discovery_wizard.cpp:1432 를 `region_group.wizard` 로 바꾸는 한 줄 — 요청으로 남김 |
 | 실행 버튼 색 | 캔버스는 주 버튼, 디자인 시스템 11절의 위험 확인 = 위험 버튼(`--rec`)을 따름 |

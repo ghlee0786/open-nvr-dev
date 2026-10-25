@@ -8,12 +8,15 @@
 //   평면도 · 권한 규칙 · 이 지역의 카메라 [다른 지역으로])
 //   카메라 이동 확인 창(− 볼 수 없게 됨 · + 새로 볼 수 있음 · = 그대로) · 지역 삭제 확인 창(안에 있는 것 · 옮길 곳 · 권한 규칙 ·
 //   볼 수 있는 사람 · 평면도 · "되돌릴 수 없음" 체크 → [옮기고 삭제]).
-// 바꾼 것은 곧바로 서버에 보낸다(요청 여러 개면 차례로). 실패하면 남은 요청을 들고 띠를 보이고, 충돌(409)이면 최신을 다시 받는다.
+// 바꾼 것은 곧바로 서버에 보낸다(요청 여러 개면 차례로). 실패하면 남은 요청을 들고 띠를 보이고(캔버스처럼 다른 편집은 계속 된다 —
+// 같은 대상의 같은 칸을 다시 바꾸면 실패한 변경은 새 변경으로 갈음), 충돌(409)이면 최신을 다시 받는다.
 // 서버 전환 중에는 변경을 잠그고, 응답 없음으로 실패한 변경은 전환이 끝나면 한 번 자동으로 다시 보낸다.
+// 그룹 안의 그룹은 1단계(PRD 권한 범위 "그룹과 하위 그룹 1단계") — 서버 그룹 JSON 에 parent_id 가 있을 때만 끌어 넣는다.
 // 서버가 아직 주지 않는 것(지역 type · map_name 필드, access-preview)은 "서버 준비 중" 으로 보인다.
 #include <functional>
 
 #include <QDateTime>
+#include <QHash>
 #include <QSet>
 #include <QString>
 #include <QVariantMap>
@@ -45,6 +48,20 @@ namespace nvr::client::screens::region_group {
 
 class DropTree;
 
+// 카메라 추가 마법사(설정 페이지 discovery)가 등록을 마치고 보내는 settings.open {page: region_group} 을 듣고
+// 지역 · 그룹을 3/5 단계로 연다(install.cpp 가 그 페이지의 intentRequested 에 이름으로 잇는다 — 다른 화면 코드를 모른 채).
+class WizardEntry : public QObject {
+  Q_OBJECT
+ public:
+  WizardEntry(std::function<void()> open, QObject* parent) : QObject(parent), open_(std::move(open)) {}
+
+ public slots:
+  void onIntent(const QString& id, const QVariantMap& args);
+
+ private:
+  std::function<void()> open_;
+};
+
 class RegionGroupPage : public QWidget {
   Q_OBJECT
  public:
@@ -67,12 +84,13 @@ class RegionGroupPage : public QWidget {
   void selectRegion(const QString& id);
   void selectGroup(const QString& id);
   bool busy() const { return busy_; }
-  bool saveFailed() const { return !pending_.isEmpty(); }
+  bool saveFailed() const { return !failed_.isEmpty(); }
+  int failedCount() const { return int(failed_.size()); }
   bool canEditRegions() const;
   bool canEditGroups() const;
   bool canMoveCameras() const;
 
-  // 동작 — 버튼 · 끌어 놓기 · 키가 이것을 부른다(바쁘거나 실패한 변경이 남았으면 무시)
+  // 동작 — 버튼 · 끌어 놓기 · 키가 이것을 부른다(보내는 중 · 서버 전환 중이면 무시)
   void addRegion();  // 고른 지역 아래(없으면 최상위)에 "새 지역"
   void renameRegion(const QString& id, const QString& name);
   void moveRegion(const QString& id, const QString& new_parent, const QString& before);
@@ -92,6 +110,9 @@ class RegionGroupPage : public QWidget {
   void addGroup();
   void renameGroup(const QString& id, const QString& name);
   void moveGroup(const QString& id, const QString& before);
+  // 그룹을 다른 그룹 안(하위 그룹 1단계)이나 최상위(빈 값)로 — before 앞(빈 값 = 끝)
+  void nestGroup(const QString& id, const QString& parent, const QString& before);
+  bool groupNestingSupported() const { return groups_nested_; }
   void addToGroup(const QString& group, const QString& camera);
   void removeFromGroup(const QString& group, const QString& camera);
   QDialog* askGroupMembers();
@@ -118,6 +139,15 @@ class RegionGroupPage : public QWidget {
   // 요청을 차례로 보낸다. 마지막 응답 본문을 done 에 준다(새로 만든 id 고르기).
   void run(QList<Op> ops, const QString& label, std::function<void(const nlohmann::json&)> done = {});
   void step();
+  // 보낼 묶음 하나(지역 삭제처럼 요청 여러 개가 한 변경). 실패하면 원인 · 시각과 함께 failed_ 에 남는다.
+  struct Batch {
+    QList<Op> ops;
+    QString label;
+    std::function<void(const nlohmann::json&)> done;
+    QString reason;
+    int status = -1;  // 실패한 요청의 HTTP 상태(0 = 응답 없음)
+    QDateTime at;
+  };
   void finishLoad();
   void rebuildRegions();
   void rebuildGroups();
@@ -153,18 +183,18 @@ class RegionGroupPage : public QWidget {
   bool filling_ = false;  // 트리 · 칸을 채우는 중 — 바뀜 신호를 사용자 편집으로 보지 않는다
   bool types_supported_ = false;  // 지역 JSON 에 type 이 있다
   bool maps_supported_ = false;   // 지역 JSON 에 map_name 이 있다
+  bool groups_nested_ = false;    // 그룹 JSON 에 parent_id 가 있다(하위 그룹 1단계)
+  QHash<QString, int> server_order_;  // 카메라의 서버 목록 순서(미배치 카드는 이 순서 — 캔버스처럼 새로 등록한 것이 위)
   bool wizard_ = false;
   bool switching_ = false;
   bool auto_retried_ = false;  // 전환 뒤 자동 다시 보내기는 실패 1건에 한 번
-  int fail_status_ = -1;       // 실패한 요청의 HTTP 상태(0 = 응답 없음)
   net::ApiResult load_regions_, load_cameras_, load_groups_, load_roles_;
-  // 보내는 중 · 실패해 남은 요청
+  // 보내는 중(queue_ 맨 앞) · 실패해 남은 변경
   bool busy_ = false;
-  QList<Op> pending_;
-  QString pending_label_;
-  std::function<void(const nlohmann::json&)> pending_done_;
-  QString fail_reason_;
-  QDateTime fail_at_, saved_at_;
+  bool reload_after_ = false;  // 이번 보내기에서 서버가 바뀐 것이 있다 — 끝나면 다시 받는다
+  QList<Batch> queue_;
+  QList<Batch> failed_;
+  QDateTime saved_at_;  // 서버와 맞춘 시각(처음 불러온 때 · 마지막 저장)
   QString select_after_region_, select_after_group_;
 
   QLabel* status_ = nullptr;
@@ -176,6 +206,8 @@ class RegionGroupPage : public QWidget {
   QFrame* fail_band_ = nullptr;
   QLabel* fail_what_ = nullptr;
   QLabel* fail_text_ = nullptr;
+  QPushButton* retry_ = nullptr;
+  QPushButton* discard_ = nullptr;
   ui::kit::ScreenState* state_ = nullptr;
   DropTree* region_tree_ = nullptr;
   DropTree* group_tree_ = nullptr;

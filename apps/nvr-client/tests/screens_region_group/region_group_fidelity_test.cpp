@@ -11,6 +11,7 @@
 #include <QPainter>
 #include <QLabel>
 #include <QPushButton>
+#include <QTreeWidgetItemIterator>
 #include <QTreeWidget>
 #include <gtest/gtest.h>
 
@@ -86,6 +87,9 @@ class RegionGroupFidelity : public ::testing::Test {
     const QString fonts = qEnvironmentVariableIsEmpty("WINDIR") ? QString() : qEnvironmentVariable("WINDIR") + QStringLiteral("/Fonts/");
     for (const char* f : {"malgun.ttf", "malgunbd.ttf", "segoeui.ttf", "segoeuib.ttf", "consola.ttf", "seguisym.ttf"})
       if (!fonts.isEmpty() && QFile::exists(fonts + QLatin1String(f))) QFontDatabase::addApplicationFont(fonts + QLatin1String(f));
+    // offscreen 은 글꼴 대체를 하지 않는다 — ✓ ✕ ⟳ 같은 기호를 Segoe UI Symbol 로 받게 대체 글꼴을 이어 둔다(실제 창은 시스템이 한다)
+    for (const char* fam : {"Malgun Gothic", "Segoe UI", "맑은 고딕"})
+      QFont::insertSubstitution(QString::fromUtf8(fam), QStringLiteral("Segoe UI Symbol"));
     ui::ThemeManager::instance().setTheme(ui::Theme::Dark);
     ASSERT_TRUE(http_.listen());
     http_.route("GET", "/api/v1/regions", [this](const auto&) { return Response::json(200, data_.regions); });
@@ -152,13 +156,33 @@ TEST_F(RegionGroupFidelity, GrabsCanvasStates) {
   auto* groups = page->findChild<DropTree*>(QStringLiteral("S11-02-tree"));
   for (const char* id : {"g3", "g4"})
     if (QTreeWidgetItem* it = groups->findItem(QLatin1Char('g'), QString::fromLatin1(id))) it->setExpanded(false);
+  // 캔버스 기본 모습은 끄는 도중이다 — 미배치 첫 카드(주차 XNO-8082R)를 Group1 위로 끄는 중
+  auto* unassigned = page->findChild<DropTree*>(QStringLiteral("S11-03-list"));
+  ASSERT_EQ(unassigned->topLevelItem(0)->data(0, kIdRole).toString(), QStringLiteral("un1"));  // 서버 순서(캔버스 순서)
+  unassigned->setDragSource(unassigned->topLevelItem(0));
+  groups->setDropHint(groups->findItem(QLatin1Char('g'), QStringLiteral("g1")), DropTree::Where::On);
   QApplication::processEvents();
+  // 이 지역의 카메라 상태 점이 실제로 --ok 로 칠해졌다(투명 규칙에 덮이지 않음)
+  QLabel* dot = nullptr;
+  for (QLabel* l : page->findChild<QWidget*>(QStringLiteral("S11-04-cams"))->findChildren<QLabel*>())
+    if (l->property("dot") == QStringLiteral("on")) dot = l;
+  ASSERT_NE(dot, nullptr);
+  ASSERT_TRUE(dot->isVisible());
+  const QImage dimg = dot->grab().toImage();
+  const QColor dc = dimg.pixelColor(dimg.width() / 2, dimg.height() / 2), ok = ui::ThemeManager::instance().color(QStringLiteral("ok"));
+  EXPECT_LT(std::abs(dc.green() - ok.green()) + std::abs(dc.red() - ok.red()) + std::abs(dc.blue() - ok.blue()), 40) << dc.name().toStdString();
+  // 저장 상태는 시각(캔버스 "✓ 저장됨 14:31")
+  EXPECT_TRUE(page->findChild<QLabel*>(QStringLiteral("S11-status"))->text().startsWith(QStringLiteral("✓ 저장됨 ")));
+  // 제안 칩은 말줄임 없이(좁으면 [제안대로] 가 다음 줄)
   save(window.grab().toImage(), QStringLiteral("s11-base.png"));
+  unassigned->setDragSource(nullptr);
+  groups->clearDropHint();
 
   // 카메라 이동 확인(BulletCam1 → 별관동)
   QDialog* move = page->askMoveCamera(QStringLiteral("bc1"), QStringLiteral("annex"));
   ASSERT_NE(move, nullptr);
-  waitFor([&] { return !move->findChildren<QWidget*>(QStringLiteral("S11-04-lose")).isEmpty(); }, 2000);
+  ASSERT_TRUE(waitFor([&] { return !move->findChildren<QWidget*>(QStringLiteral("S11-04-lose")).isEmpty(); }));
+  EXPECT_FALSE(move->findChild<QPushButton*>(QStringLiteral("S11-04-dialog-close"))->icon().isNull());  // ✕ 선 아이콘
   move->adjustSize();
   QApplication::processEvents();
   save(move->grab().toImage(), QStringLiteral("s11-move.png"));
@@ -167,7 +191,8 @@ TEST_F(RegionGroupFidelity, GrabsCanvasStates) {
   // 지역 삭제 확인(정문)
   QDialog* del = page->askDeleteRegion();
   ASSERT_NE(del, nullptr);
-  waitFor([&] { return del->findChild<QLabel*>(QStringLiteral("S11-05-gain"))->isVisibleTo(del); }, 2000);
+  ASSERT_TRUE(waitFor([&] { return del->findChild<QLabel*>(QStringLiteral("S11-05-gain"))->isVisibleTo(del); }));
+  EXPECT_EQ(del->findChild<QLabel*>(QStringLiteral("S11-05-lose"))->text(), QStringLiteral("− 2"));
   del->adjustSize();
   QApplication::processEvents();
   save(del->grab().toImage(), QStringLiteral("s11-delete.png"));
@@ -176,6 +201,8 @@ TEST_F(RegionGroupFidelity, GrabsCanvasStates) {
   // 저장 실패(PUT /cameras 가 500) — 미배치 카메라를 제안대로
   page->acceptSuggestion(QStringLiteral("un3"));  // Axis → 후문(제안대로)
   ASSERT_TRUE(waitFor([&] { return page->saveFailed() && !page->busy(); }));
+  // 캔버스 저장 실패 상태는 편집이 그대로 된다
+  EXPECT_TRUE(page->findChild<QPushButton*>(QStringLiteral("S11-01-add"))->isEnabled());
   QApplication::processEvents();
   save(window.grab().toImage(), QStringLiteral("s11-savefail.png"));
 }

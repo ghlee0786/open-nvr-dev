@@ -13,6 +13,8 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
@@ -123,8 +125,10 @@ QString s11Style() {
                         " QLabel[btone=\"pu\"] { color: {{pu}}; } QLabel[btone=\"ac\"] { color: {{ac}}; }"
                         " QLabel[btone=\"okt\"] { color: {{okt}}; } QLabel[btone=\"evt\"] { color: {{evt}}; }"
                         " QLabel[btone=\"tx2\"] { color: {{tx2}}; } QLabel[btone=\"tx3\"] { color: {{tx3}}; }"
-                        " QLabel[dot=\"on\"] { background: {{ok}}; border: none; border-radius: 3px; }"
-                        " QLabel[dot=\"off\"] { background: transparent; border: 1px solid {{tx3}}; border-radius: 3px; }"
+                        // 상태 점 — 위의 camrow QLabel(투명) 보다 구체적이어야 칠해진다
+                        " QFrame[camrow=\"true\"] QLabel[dot=\"on\"] { background: {{ok}}; border: none; border-radius: 3px; }"
+                        " QFrame[camrow=\"true\"] QLabel[dot=\"off\"] { background: transparent; border: 1px solid {{tx3}};"
+                        " border-radius: 3px; }"
                         " QFrame[impact=\"bad\"] { background: {{bb}}; border: 1px solid {{bl}}; border-radius: %2px; }"
                         " QFrame[impact=\"ok\"] { background: {{okb}}; border: 1px solid {{ok}}; border-radius: %2px; }"
                         " QFrame[impact] QLabel { background: transparent; border: none; }"
@@ -163,6 +167,65 @@ QPushButton* linkButton(const QString& text, const QString& name, QWidget* paren
   return b;
 }
 
+// 좁은 열에서 말줄임(…)으로 줄어드는 한 줄 글 — 전체 글은 툴팁 · 접근 이름. 넓으면 전체를 보인다.
+class ElideLabel : public QLabel {
+ public:
+  ElideLabel(const QString& text, QWidget* parent) : QLabel(parent), full_(text) {
+    setToolTip(text);
+    setAccessibleName(text);
+    setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+    QLabel::setText(text);
+  }
+  QString fullText() const { return full_; }
+  QSize sizeHint() const override {
+    return {fontMetrics().horizontalAdvance(full_) + contentsMargins().left() + contentsMargins().right(), QLabel::sizeHint().height()};
+  }
+  QSize minimumSizeHint() const override {
+    return {fontMetrics().horizontalAdvance(QStringLiteral("…")) * 3, QLabel::minimumSizeHint().height()};
+  }
+
+ protected:
+  void resizeEvent(QResizeEvent* event) override {
+    QLabel::resizeEvent(event);
+    QLabel::setText(fontMetrics().elidedText(full_, Qt::ElideRight, contentsRect().width()));
+  }
+
+ private:
+  QString full_;
+};
+
+// 선 아이콘(캔버스 인라인 SVG 와 같은 24 격자 경로, 두께 2) — 공용 res/icons 에 휴지통 · ✕ 가 없어 여기서 그린다.
+// 색은 토큰(고스트 버튼 글자 tx2)이고 테마가 바뀌면 다시 그린다.
+enum class Glyph { Trash, Close };
+
+QIcon lineIcon(Glyph g, int px) {
+  const qreal dpr = 2.0;
+  QPixmap pm(QSize(px, px) * dpr);
+  pm.setDevicePixelRatio(dpr);
+  pm.fill(Qt::transparent);
+  QPainter p(&pm);
+  p.setRenderHint(QPainter::Antialiasing, true);
+  p.scale(px / 24.0, px / 24.0);
+  p.setPen(QPen(ui::ThemeManager::instance().color(QStringLiteral("tx2")), 2, Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin));
+  QPainterPath path;
+  if (g == Glyph::Trash) {  // M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13
+    path.moveTo(4, 7), path.lineTo(20, 7);
+    path.moveTo(9, 7), path.lineTo(9, 4), path.lineTo(15, 4), path.lineTo(15, 7);
+    path.moveTo(6, 7), path.lineTo(7, 20), path.lineTo(17, 20), path.lineTo(18, 7);
+  } else {  // M6 6l12 12 M18 6L6 18
+    path.moveTo(6, 6), path.lineTo(18, 18);
+    path.moveTo(18, 6), path.lineTo(6, 18);
+  }
+  p.drawPath(path);
+  return QIcon(pm);
+}
+
+void setLineIcon(QPushButton* b, Glyph g, int px) {
+  b->setIcon(lineIcon(g, px));
+  b->setIconSize(QSize(px, px));
+  QObject::connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, b, [b, g, px] { b->setIcon(lineIcon(g, px)); });
+}
+
 // 확인 창 머리(아래 선): 제목 · ? · 늘림 · ✕(고스트 · 접근 이름 "닫기")
 void dialogHead(QDialog* dlg, QLabel* title, ui::HelpButton* help, const QString& close_name, QVBoxLayout* col) {
   auto* frame = new QFrame(dlg);
@@ -177,7 +240,8 @@ void dialogHead(QDialog* dlg, QLabel* title, ui::HelpButton* help, const QString
   head->addWidget(help);
   head->addStretch(1);
   col->addWidget(frame);
-  auto* close = ui::kit::ghostButton(QStringLiteral("✕"), frame);
+  auto* close = ui::kit::ghostButton(QString(), frame);
+  setLineIcon(close, Glyph::Close, 16);
   close->setObjectName(close_name);
   close->setAccessibleName(QStringLiteral("닫기"));
   close->setToolTip(QStringLiteral("닫기 (Esc)"));
@@ -238,6 +302,11 @@ QWidget* RegionGroupPage::buildToolbar() {
                      "됩니다."),
       bar);
   help->setObjectName(QStringLiteral("S11-help"));
+  // 앱 QSS 의 원 모양은 objectName helpButton 에만 맞는다 — S11-help 로 이름을 바꿨으니 같은 모양을 위젯에 직접 준다
+  ui::kit::setThemedStyle(help, QStringLiteral(
+      "QToolButton { color: {{tx3}}; background: transparent; border: 1px solid {{ln3}}; border-radius: {{r-help}}; padding: 0px;"
+      " min-width: {{h-help}}; max-width: {{h-help}}; min-height: {{h-help}}; max-height: {{h-help}}; font-size: {{t-xs}};"
+      " font-weight: 600; } QToolButton:hover { color: {{ac}}; border-color: {{ac}}; }"));
   bar->addWidget(help);
   wizard_chip_ = camera_settings::chipLabel(QStringLiteral("S11-wizard"), bar);
   camera_settings::setChip(wizard_chip_, QStringLiteral("카메라 추가 3/5"), Tone::Normal);
@@ -281,7 +350,8 @@ void RegionGroupPage::setSwitching(bool on) {
   if (switching_ == on) return;
   switching_ = on;
   // 전환이 끝났다 — 응답 없음으로 실패한 변경은 한 번 자동으로 다시 보낸다
-  if (!on && !busy_ && !pending_.isEmpty() && fail_status_ == 0 && !auto_retried_) {
+  const bool no_answer = std::any_of(failed_.begin(), failed_.end(), [](const Batch& b) { return b.status == 0; });
+  if (!on && !busy_ && no_answer && !auto_retried_) {
     auto_retried_ = true;
     retry();
     return;
@@ -317,16 +387,16 @@ QWidget* RegionGroupPage::buildFailBand() {
                      "충돌하면 알리고 최신 상태를 다시 불러옵니다."),
       fail_band_));
   row->addStretch(1);
-  auto* retry = ui::kit::secondaryButton(QStringLiteral("다시 시도"), fail_band_);
-  retry->setObjectName(QStringLiteral("S11-retry"));
-  retry->setFixedHeight(m::kControlSmall);
-  connect(retry, &QPushButton::clicked, this, &RegionGroupPage::retry);
-  row->addWidget(retry);
-  auto* discard = ui::kit::ghostButton(QStringLiteral("변경 버리기"), fail_band_);
-  discard->setObjectName(QStringLiteral("S11-discard"));
-  discard->setFixedHeight(m::kControlSmall);
-  connect(discard, &QPushButton::clicked, this, &RegionGroupPage::discard);
-  row->addWidget(discard);
+  retry_ = ui::kit::secondaryButton(QStringLiteral("다시 시도"), fail_band_);
+  retry_->setObjectName(QStringLiteral("S11-retry"));
+  retry_->setFixedHeight(m::kControlSmall);
+  connect(retry_, &QPushButton::clicked, this, &RegionGroupPage::retry);
+  row->addWidget(retry_);
+  discard_ = ui::kit::ghostButton(QStringLiteral("변경 버리기"), fail_band_);
+  discard_->setObjectName(QStringLiteral("S11-discard"));
+  discard_->setFixedHeight(m::kControlSmall);
+  connect(discard_, &QPushButton::clicked, this, &RegionGroupPage::discard);
+  row->addWidget(discard_);
   fail_band_->hide();
   return fail_band_;
 }
@@ -414,7 +484,7 @@ QWidget* RegionGroupPage::buildGroupColumn(QWidget* parent) {
                          QStringLiteral("지역과 상관없이 업무 단위로 카메라를 묶습니다. 한 카메라가 여러 그룹에 들어갈 수 있습니다."),
                          QStringLiteral("그룹은 권한 범위로도 쓸 수 있습니다(S12). 카메라를 그룹에서 빼도(Delete) 지역 배치와 녹화는 "
                                         "그대로입니다. 카메라를 지역 트리 · 미배치 · 다른 그룹에서 끌어다 놓거나 [카메라 배정…] 으로 "
-                                        "고르고, 그룹은 위 · 아래 가장자리에 놓아 순서를 바꿉니다. 그룹 안의 그룹(1단계)은 서버 준비 중입니다.")));
+                                        "고르고, 그룹은 위 · 아래 가장자리에 놓아 순서를 바꾸거나 다른 그룹 가운데에 놓아 그 안에 넣습니다(1단계까지).")));
   add_group_ = ui::kit::secondaryButton(QStringLiteral("+ 그룹"), frame);
   add_group_->setObjectName(QStringLiteral("S11-02-add"));
   connect(add_group_, &QPushButton::clicked, this, &RegionGroupPage::addGroup);
@@ -520,6 +590,7 @@ QWidget* RegionGroupPage::buildDetail(QWidget* parent) {
   auto* scroll = new QScrollArea;
   scroll->setWidgetResizable(true);
   scroll->setFrameShape(QFrame::NoFrame);
+  scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);  // 캔버스 상세는 세로로만 넘긴다
   auto* body = new QWidget(scroll);
   body->setObjectName(QStringLiteral("S11-04"));
   auto* col = new QVBoxLayout(body);
@@ -535,7 +606,9 @@ QWidget* RegionGroupPage::buildDetail(QWidget* parent) {
   head->addWidget(detail_name_);
   detail_path_ = health::mutedLabel(QString(), body);
   detail_path_->setObjectName(QStringLiteral("S11-04-path"));
-  head->addWidget(detail_path_);
+  // 좁은 열에서는 경로가 줄어든다(전체는 툴팁) — 줄지 않으면 본문이 열보다 넓어져 카메라 줄이 잘리고 가로 막대가 생긴다
+  detail_path_->setMinimumWidth(1);
+  head->addWidget(detail_path_, 0);
   head->addWidget(new ui::HelpButton(
       QStringLiteral("S11-04 지역 상세"), QStringLiteral("이름 · 유형 · 평면도를 바꾸고, 이 지역에 걸린 권한 규칙을 확인합니다."),
       QStringLiteral("이름을 바꿔도 권한 규칙은 지역 ID 로 묶여 있어 그대로 유지됩니다. 이름은 Enter 나 칸을 떠날 때 저장됩니다. "
@@ -544,6 +617,7 @@ QWidget* RegionGroupPage::buildDetail(QWidget* parent) {
       body));
   head->addStretch(1);
   delete_region_ = ui::kit::ghostButton(QStringLiteral("지역 삭제"), body);
+  setLineIcon(delete_region_, Glyph::Trash, 14);
   delete_region_->setObjectName(QStringLiteral("S11-05"));
   connect(delete_region_, &QPushButton::clicked, this, [this] { askDeleteRegion(); });
   head->addWidget(delete_region_);
@@ -559,7 +633,7 @@ QWidget* RegionGroupPage::buildDetail(QWidget* parent) {
   name_edit_ = new QLineEdit(body);
   name_edit_->setObjectName(QStringLiteral("S11-04-edit"));
   name_edit_->setAccessibleName(QStringLiteral("지역 이름"));
-  name_edit_->setMinimumWidth(240);
+  name_edit_->setMinimumWidth(160);  // 넓으면 320 까지, 좁은 열에서는 줄어 본문이 열 안에 든다
   name_edit_->setMaximumWidth(320);
   name_edit_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
   connect(name_edit_, &QLineEdit::editingFinished, this, [this] {
@@ -624,7 +698,7 @@ QWidget* RegionGroupPage::buildDetail(QWidget* parent) {
 void RegionGroupPage::showEvent(QShowEvent* event) {
   QWidget::showEvent(event);
   // 다른 관리자가 바꾼 것을 보이게 열 때마다 새로 받는다(보내는 중 · 실패해 남은 변경이 있으면 그대로 둔다)
-  if (!busy_ && pending_.isEmpty()) reload();
+  if (!busy_) reload();
 }
 
 void RegionGroupPage::reload() {
@@ -664,7 +738,10 @@ void RegionGroupPage::finishLoad() {
   region_list_ = regionsFromJson(load_regions_.body);
   index_ = RegionIndex(region_list_);
   groups_ = groupsFromJson(load_groups_.body);
+  groups_nested_ = regionsHaveField(load_groups_.body, "parent_id");
   cameras_ = camerasFromJson(load_cameras_.body);
+  server_order_.clear();
+  for (int i = 0; i < cameras_.size(); ++i) server_order_.insert(cameras_[i].id, i);
   std::stable_sort(cameras_.begin(), cameras_.end(), [](const Camera& a, const Camera& b) { return a.name < b.name; });
   if (!select_after_region_.isEmpty() && index_.find(select_after_region_)) region_ = select_after_region_;
   if (!select_after_group_.isEmpty() && group(select_after_group_)) group_ = select_after_group_;
@@ -678,6 +755,8 @@ void RegionGroupPage::finishLoad() {
   select_after_region_.clear();
   select_after_group_.clear();
   loaded_ = true;
+  // 서버와 맞춘 시각 — 아직 이 화면에서 저장한 것이 없으면 불러온 때("✓ 저장됨 14:31")
+  if (!saved_at_.isValid()) saved_at_ = QDateTime::currentDateTime();
   rebuildRegions();
   rebuildGroups();
   rebuildUnassigned();
@@ -735,7 +814,7 @@ void RegionGroupPage::rebuildGroups() {
   filling_ = true;
   group_tree_->clear();
   const bool editable = canEditGroups();
-  for (const Group& g : groups_) {
+  std::function<void(QTreeWidgetItem*, const Group&)> add = [&](QTreeWidgetItem* parent, const Group& g) {
     QTreeWidgetItem* it = DropTree::makeItem(QLatin1Char('g'), g.id, g.name);
     if (editable) it->setFlags(it->flags() | Qt::ItemIsEditable);
     QFont f = it->font(0);
@@ -744,22 +823,26 @@ void RegionGroupPage::rebuildGroups() {
     if (!g.description.isEmpty()) it->setData(0, kMetaRole, QStringLiteral("· ") + g.description);
     it->setText(1, QString::number(g.members.size()));
     it->setForeground(1, ui::ThemeManager::instance().color(QStringLiteral("tx4")));
-    group_tree_->addTopLevelItem(it);
+    parent ? parent->addChild(it) : group_tree_->addTopLevelItem(it);
+    // 하위 그룹(1단계) 먼저, 그다음 카메라
+    for (const QString& sub : groupChildren(groups_, g.id))
+      if (const Group* sg = group(sub)) add(it, *sg);
     for (const QString& cam : g.members) {
       const Camera* c = camera(cam);
       QTreeWidgetItem* ci = DropTree::makeItem(QLatin1Char('c'), cam, c ? c->name : cam);
-      // 어느 지역의 카메라인지 — 이름에 지역이 드러나지 않을 때 가르게 마지막 두 단계(정문 › 101호)
-      if (c && index_.find(c->region)) {
-        QStringList path = index_.pathNames(c->region);
-        while (path.size() > 2) path.removeFirst();
-        ci->setData(0, kMetaRole, QStringLiteral("· ") + path.join(QStringLiteral(" › ")));
+      // 어느 지역의 카메라인지 — 이름에 지역이 드러나지 않을 때만 마지막 두 단계(캔버스: "BulletCam1 · 정문 › 101호",
+      // "정문 PTZ-01" · "별관 BulletCam5" 는 덧붙임 없음)
+      if (c && index_.find(c->region) && !cameraNameShowsRegion(c->name, index_.pathNames(c->region))) {
+        ci->setData(0, kMetaRole, QStringLiteral("· ") + shortPath(c->region));
         ci->setData(0, kMetaToneRole, QStringLiteral("tx4"));
       }
       ci->setToolTip(0, c ? regionLabel(c->region) : QString());
       it->addChild(ci);
     }
     it->setExpanded(!collapsed_.contains(QStringLiteral("g") + g.id));
-  }
+  };
+  for (const QString& id : groupChildren(groups_, QString()))
+    if (const Group* g = group(id)) add(nullptr, *g);
   if (QTreeWidgetItem* cur = group_tree_->findItem(QLatin1Char('g'), group_)) group_tree_->setCurrentItem(cur);
   filling_ = false;
 }
@@ -768,7 +851,10 @@ void RegionGroupPage::rebuildUnassigned() {
   filling_ = true;
   const QString keep = unassigned_->currentItem() ? unassigned_->currentItem()->data(0, kIdRole).toString() : QString();
   unassigned_->clear();
-  const QList<Camera> list = unassignedCameras(index_, cameras_);
+  QList<Camera> list = unassignedCameras(index_, cameras_);
+  // 서버 목록 순서(이름 순이 아니라 — 캔버스처럼 마법사에서 막 등록한 카메라가 그 순서대로)
+  std::stable_sort(list.begin(), list.end(),
+                   [this](const Camera& a, const Camera& b) { return server_order_.value(a.id) < server_order_.value(b.id); });
   for (const Camera& c : list) {
     QTreeWidgetItem* it = DropTree::makeItem(QLatin1Char('c'), c.id, c.name);
     it->setData(0, kCardRole, true);
@@ -824,6 +910,7 @@ void RegionGroupPage::refreshDetail() {
   QStringList path = index_.pathNames(region_);
   path.removeLast();
   detail_path_->setText(path.join(QStringLiteral(" › ")));
+  detail_path_->setToolTip(detail_path_->text());
   detail_path_->setVisible(!path.isEmpty());
   // 같은 지역을 고치는 중이면 칸을 덮지 않는다. 지역이 바뀌면 늘 새 이름으로(포커스가 남아 있어도 앞 지역 이름이 남지 않게).
   if (name_region_ != region_ || !name_edit_->hasFocus()) {
@@ -866,9 +953,12 @@ void RegionGroupPage::refreshDetail() {
         dot->setAccessibleDescription(dot->toolTip());
         h->addWidget(dot);
       }
-      auto* name = new QLabel(c.name, row);
+      // 좁은 열(설정 목록 · 도크 옆)에서는 이름 · 어디가 말줄임으로 줄어 [다른 지역으로] 가 잘리지 않는다
+      auto* name = new ElideLabel(c.name, row);
+      name->setObjectName(QStringLiteral("S11-04-cam-name"));
       h->addWidget(name);
-      auto* where = health::mutedLabel(rid == region_ ? QStringLiteral("직접") : index_.find(rid)->name, row);
+      auto* where = new ElideLabel(rid == region_ ? QStringLiteral("직접") : index_.find(rid)->name, row);
+      where->setProperty("muted", true);
       where->setFont(ui::uiFont(m::kTextSm));
       h->addWidget(where);
       h->addStretch(1);
@@ -888,7 +978,8 @@ void RegionGroupPage::refreshDetail() {
 }
 
 void RegionGroupPage::refreshState() {
-  const bool free = !busy_ && pending_.isEmpty() && !switching_;
+  // 실패한 변경이 남아도 다른 편집은 된다(캔버스 저장 실패 상태) — 막는 것은 보내는 중 · 서버 전환 중뿐
+  const bool free = !busy_ && !switching_;
   const bool regions_ok = canEditRegions(), groups_ok = canEditGroups(), cams_ok = canMoveCameras();
   QString state, text;
   Tone tone = Tone::Normal;
@@ -897,12 +988,12 @@ void RegionGroupPage::refreshState() {
   } else if (busy_) {
     text = QStringLiteral("⟳ 저장 중…"), tone = Tone::Normal, state = QStringLiteral("saving");
   } else if (switching_) {
-    text = pending_.isEmpty() ? QStringLiteral("⟳ 서버 전환 중 · 변경 잠김") : QStringLiteral("⟳ 서버 전환 중 · 전환 뒤 다시 보냄");
+    text = failed_.isEmpty() ? QStringLiteral("⟳ 서버 전환 중 · 변경 잠김") : QStringLiteral("⟳ 서버 전환 중 · 전환 뒤 다시 보냄");
     tone = Tone::Warn, state = QStringLiteral("switching");
-  } else if (!pending_.isEmpty()) {
-    text = QStringLiteral("✕ 저장 안 됨 1건"), tone = Tone::Bad, state = QStringLiteral("failed");
+  } else if (!failed_.isEmpty()) {
+    text = QStringLiteral("✕ 저장 안 됨 %1건").arg(failed_.size()), tone = Tone::Bad, state = QStringLiteral("failed");
   } else {
-    text = saved_at_.isValid() ? QStringLiteral("✓ 저장됨 %1").arg(saved_at_.toString(QStringLiteral("HH:mm"))) : QStringLiteral("✓ 최신");
+    text = QStringLiteral("✓ 저장됨 %1").arg(saved_at_.toString(QStringLiteral("HH:mm")));
     tone = Tone::Ok, state = QStringLiteral("saved");
   }
   status_->setText(text);
@@ -910,9 +1001,14 @@ void RegionGroupPage::refreshState() {
   status_->setProperty("saveState", state);
   status_->setVisible(loaded_);
 
-  fail_band_->setVisible(!busy_ && !pending_.isEmpty());
-  fail_what_->setText(pending_label_);
-  fail_text_->setText(QStringLiteral("%1 · %2").arg(fail_reason_, fail_at_.toString(QStringLiteral("HH:mm:ss"))));
+  fail_band_->setVisible(!failed_.isEmpty());
+  if (!failed_.isEmpty()) {
+    const Batch& last = failed_.last();
+    fail_what_->setText(failed_.size() > 1 ? QStringLiteral("%1 외 %2건").arg(last.label).arg(failed_.size() - 1) : last.label);
+    fail_text_->setText(QStringLiteral("%1 · %2").arg(last.reason, last.at.toString(QStringLiteral("HH:mm:ss"))));
+  }
+  retry_->setEnabled(free);
+  discard_->setEnabled(!busy_);
 
   auto gate = [&](QWidget* w, bool perm_ok, const QString& perm, bool extra = true) {
     w->setEnabled(perm_ok && free && extra);
@@ -930,7 +1026,7 @@ void RegionGroupPage::refreshState() {
   if (types_supported_) type_->setToolTip(regions_ok ? QString() : ui::kit::permissionTooltip(kRegionManage));
   prev_->setEnabled(!busy_);
   next_->setEnabled(!busy_);
-  next_->setToolTip(pending_.isEmpty() ? QString() : QStringLiteral("저장 안 된 변경이 있습니다 — 다시 시도하거나 버린 뒤 넘어가도 됩니다"));
+  next_->setToolTip(failed_.isEmpty() ? QString() : QStringLiteral("저장 안 된 변경이 있습니다 — 다시 시도하거나 버린 뒤 넘어가도 됩니다"));
   for (QPushButton* b : cams_box_->findChildren<QPushButton*>()) gate(b, cams_ok, kCameraManage);
 }
 
@@ -980,7 +1076,7 @@ void RegionGroupPage::selectGroup(const QString& id) {
 // ---------------------------------------------------------------- 끌어 놓기
 
 bool RegionGroupPage::regionDrop(QChar kind, const QString& id, QTreeWidgetItem* target, int where_i, bool drop) {
-  if (busy_ || !pending_.isEmpty()) return false;
+  if (busy_ || switching_) return false;
   Where where = Where(where_i);
   QString tregion;
   if (target && target->data(0, kKindRole).toChar() == QLatin1Char('c')) {
@@ -1018,7 +1114,7 @@ bool RegionGroupPage::regionDrop(QChar kind, const QString& id, QTreeWidgetItem*
 }
 
 bool RegionGroupPage::groupDrop(QChar kind, const QString& id, QTreeWidgetItem* target, int where_i, bool drop) {
-  if (busy_ || !pending_.isEmpty() || !canEditGroups()) return false;
+  if (busy_ || switching_ || !canEditGroups()) return false;
   const Where where = Where(where_i);
   if (kind == QLatin1Char('c')) {
     if (!target || !camera(id)) return false;
@@ -1029,28 +1125,39 @@ bool RegionGroupPage::groupDrop(QChar kind, const QString& id, QTreeWidgetItem* 
     return true;
   }
   if (kind == QLatin1Char('g')) {
-    QString before;
+    if (!group(id)) return false;
+    QString parent, before;
     if (target) {
-      // 그룹 안의 그룹은 없다 — 가장자리에 놓아 순서만
-      if (target->data(0, kKindRole).toChar() != QLatin1Char('g') || where == Where::On) return false;
-      const int at = group_tree_->indexOfTopLevelItem(target) + (where == Where::After ? 1 : 0);
-      for (int i = at; i < group_tree_->topLevelItemCount(); ++i) {
-        const QString gid = group_tree_->topLevelItem(i)->data(0, kIdRole).toString();
-        if (gid != id) {
-          before = gid;
-          break;
-        }
+      if (target->data(0, kKindRole).toChar() != QLatin1Char('g')) return false;
+      const QString tid = target->data(0, kIdRole).toString();
+      if (where == Where::On) {
+        // 가운데 = 그 그룹 안(하위 그룹 1단계) — 서버가 parent_id 를 다룰 때만
+        if (!groups_nested_) return false;
+        parent = tid;
+      } else {
+        parent = groupParent(groups_, tid);
+        const QStringList sib = groupChildren(groups_, parent);
+        const int at = int(sib.indexOf(tid)) + (where == Where::After ? 1 : 0);
+        for (int i = at; i < sib.size(); ++i)
+          if (sib[i] != id) {
+            before = sib[i];
+            break;
+          }
       }
+    } else {
+      parent.clear();  // 빈 곳 = 최상위 끝
     }
-    if (moveGroupOps(groups_, id, before).isEmpty()) return false;
-    if (drop) moveGroup(id, before);
+    if (!parent.isEmpty() && !groups_nested_) return false;
+    if (parent != groupParent(groups_, id) && !groups_nested_) return false;
+    if (moveGroupOps(groups_, id, parent, before).isEmpty()) return false;
+    if (drop) nestGroup(id, parent, before);
     return true;
   }
   return false;
 }
 
 bool RegionGroupPage::unassignedDrop(QChar kind, const QString& id, bool drop) {
-  if (busy_ || !pending_.isEmpty() || kind != QLatin1Char('c') || !canMoveCameras()) return false;
+  if (busy_ || switching_ || kind != QLatin1Char('c') || !canMoveCameras()) return false;
   const Camera* c = camera(id);
   if (!c || !index_.find(c->region)) return false;
   if (drop) askMoveCamera(id, QString());
@@ -1059,64 +1166,88 @@ bool RegionGroupPage::unassignedDrop(QChar kind, const QString& id, bool drop) {
 
 // ---------------------------------------------------------------- 동작
 
+namespace {
+// 새 변경이 실패해 남은 변경을 갈음하는가 — 같은 대상(method · 경로)의 같은 칸을 모두 다시 쓴다
+bool supersedes(const QList<Op>& next, const QList<Op>& old) {
+  return std::any_of(old.begin(), old.end(), [&](const Op& o) {
+    return std::any_of(next.begin(), next.end(), [&](const Op& n) {
+      if (n.method != o.method || n.path != o.path) return false;
+      if (!o.body.is_object()) return true;
+      for (auto it = o.body.begin(); it != o.body.end(); ++it)
+        if (!n.body.is_object() || !n.body.contains(it.key())) return false;
+      return true;
+    });
+  });
+}
+}  // namespace
+
 void RegionGroupPage::run(QList<Op> ops, const QString& label, std::function<void(const json&)> done) {
-  if (ops.isEmpty() || busy_ || !pending_.isEmpty() || switching_ || !deps_.rest) return;
-  pending_ = std::move(ops);
-  fail_status_ = -1;
+  if (ops.isEmpty() || busy_ || switching_ || !deps_.rest) return;
+  failed_.erase(std::remove_if(failed_.begin(), failed_.end(), [&](const Batch& b) { return supersedes(ops, b.ops); }),
+                failed_.end());
   auto_retried_ = false;
-  pending_label_ = label;
-  pending_done_ = std::move(done);
-  fail_reason_.clear();
+  reload_after_ = false;
+  Batch batch;
+  batch.ops = std::move(ops);
+  batch.label = label;
+  batch.done = std::move(done);
+  queue_ << std::move(batch);
   step();
 }
 
 void RegionGroupPage::step() {
-  if (pending_.isEmpty()) {
+  if (queue_.isEmpty()) {
     busy_ = false;
-    pending_done_ = nullptr;
-    saved_at_ = QDateTime::currentDateTime();
     refreshState();
-    reload();
+    // 서버가 바뀐 것이 있으면 다시 받는다(모두 실패했으면 그대로 — 서버가 안 되면 불러오기도 실패해 화면을 덮는다)
+    if (reload_after_) reload();
+    reload_after_ = false;
     return;
   }
   busy_ = true;
   refreshState();
-  const Op op = pending_.first();
+  const Op op = queue_.first().ops.first();
   QPointer<RegionGroupPage> self(this);
   deps_.rest->request(op.method, op.path, op.body.is_null() ? std::nullopt : std::optional<json>(op.body), [self, op](net::ApiResult r) {
-    if (!self) return;
+    if (!self || self->queue_.isEmpty()) return;
+    Batch& b = self->queue_.first();
     if (r.ok) {
-      self->pending_.removeFirst();
-      if (self->pending_.isEmpty() && self->pending_done_) self->pending_done_(r.body);
+      self->reload_after_ = true;
+      b.ops.removeFirst();
+      if (b.ops.isEmpty()) {
+        if (b.done) b.done(r.body);
+        self->saved_at_ = QDateTime::currentDateTime();
+        self->queue_.removeFirst();
+      }
       return self->step();
     }
-    self->busy_ = false;
     if (r.status == 409) {
-      // 다른 곳에서 먼저 바뀌었다 — 남은 변경은 버리고 최신을 다시 받는다
-      self->pending_.clear();
-      self->pending_done_ = nullptr;
+      // 다른 곳에서 먼저 바뀌었다 — 이 변경은 버리고 최신을 다시 받는다
+      self->reload_after_ = true;
+      self->queue_.removeFirst();
       emit self->notice(QStringLiteral("다른 곳에서 먼저 바뀌어 최신 지역 · 그룹을 다시 불러왔습니다 — %1").arg(failReason(r, permOf(op))));
-      self->refreshState();
-      return self->reload();
+      return self->step();
     }
-    self->fail_reason_ = failReason(r, permOf(op));
-    self->fail_status_ = r.error.http_status;
-    self->fail_at_ = QDateTime::currentDateTime();
-    self->refreshState();
+    b.reason = failReason(r, permOf(op));
+    b.status = r.error.http_status;
+    b.at = QDateTime::currentDateTime();
+    self->failed_ << std::move(b);
+    self->queue_.removeFirst();
+    self->step();
   });
 }
 
 void RegionGroupPage::retry() {
-  if (busy_ || pending_.isEmpty() || switching_) return;
-  fail_reason_.clear();
+  if (busy_ || failed_.isEmpty() || switching_) return;
+  queue_ = std::move(failed_);
+  failed_.clear();
+  reload_after_ = false;
   step();
 }
 
 void RegionGroupPage::discard() {
   if (busy_) return;
-  pending_.clear();
-  pending_done_ = nullptr;
-  fail_reason_.clear();
+  failed_.clear();
   refreshState();
   reload();
 }
@@ -1136,7 +1267,7 @@ void RegionGroupPage::renameRegion(const QString& id, const QString& name) {
   const Region* r = index_.find(id);
   const QString n = name.trimmed();
   if (!r || n == r->name) return;
-  if (n.isEmpty() || !canEditRegions() || busy_ || !pending_.isEmpty()) {
+  if (n.isEmpty() || !canEditRegions() || busy_ || switching_) {
     // 받지 않는 이름(빈 값 등)은 원래 이름으로 되돌린다. 편집기 · 칸 신호 안에서 트리를 지우지 않게 다음 차례에.
     QTimer::singleShot(0, this, [this] {
       rebuildRegions();
@@ -1178,7 +1309,7 @@ void RegionGroupPage::fetchPreview(const QString& path, QObject* guard, std::fun
 
 QDialog* RegionGroupPage::askMoveCamera(const QString& camera_id, const QString& target) {
   const Camera* cam = camera(camera_id);
-  if (!cam || !canMoveCameras() || busy_ || !pending_.isEmpty() || switching_) return nullptr;
+  if (!cam || !canMoveCameras() || busy_ || switching_) return nullptr;
   const QString from = index_.find(cam->region) ? cam->region : QString();
   auto* dlg = new QDialog(this);
   dlg->setObjectName(QStringLiteral("S11-04-dialog"));
@@ -1362,7 +1493,7 @@ QDialog* RegionGroupPage::askMoveCamera(const QString& camera_id, const QString&
 
 QDialog* RegionGroupPage::askDeleteRegion() {
   const Region* r = index_.find(region_);
-  if (!r || !canEditRegions() || busy_ || !pending_.isEmpty() || switching_) return nullptr;
+  if (!r || !canEditRegions() || busy_ || switching_) return nullptr;
   const DeletePlan plan = deletePlan(index_, cameras_, region_);
   const bool has_inside = plan.subtree_regions > 0 || plan.subtree_cameras > 0;
   auto* dlg = new QDialog(this);
@@ -1506,7 +1637,7 @@ QDialog* RegionGroupPage::askDeleteRegion() {
 void RegionGroupPage::setRegionType(const QString& id, const QString& code) {
   const Region* r = index_.find(id);
   if (!r || !types_supported_ || !canEditRegions() || regionTypeCode(r->type) == code) return;
-  if (busy_ || !pending_.isEmpty() || switching_) return refreshDetail();
+  if (busy_ || switching_) return refreshDetail();
   run({Op{"PUT", kRegions + QLatin1Char('/') + id, json{{"type", code.isEmpty() ? json(nullptr) : json(ss(code))}}}},
       QStringLiteral("%1 → 유형 %2").arg(r->name, code.isEmpty() ? QStringLiteral("없음") : regionTypeLabel(code)));
 }
@@ -1532,7 +1663,7 @@ void RegionGroupPage::renameGroup(const QString& id, const QString& name) {
   const Group* g = group(id);
   const QString n = name.trimmed();
   if (!g || n == g->name) return;
-  if (n.isEmpty() || !canEditGroups() || busy_ || !pending_.isEmpty()) {
+  if (n.isEmpty() || !canEditGroups() || busy_ || switching_) {
     QTimer::singleShot(0, this, [this] { rebuildGroups(); });
     return;
   }
@@ -1543,6 +1674,16 @@ void RegionGroupPage::moveGroup(const QString& id, const QString& before) {
   const Group* g = group(id);
   if (!g || !canEditGroups()) return;
   run(moveGroupOps(groups_, id, before), QStringLiteral("%1 순서").arg(g->name));
+}
+
+void RegionGroupPage::nestGroup(const QString& id, const QString& parent, const QString& before) {
+  const Group* g = group(id);
+  if (!g || !canEditGroups()) return;
+  const bool reparent = groupParent(groups_, id) != parent;
+  if (reparent && !groups_nested_) return;
+  const Group* p = group(parent);
+  run(moveGroupOps(groups_, id, parent, before),
+      reparent ? QStringLiteral("%1 → %2").arg(g->name, p ? p->name : QStringLiteral("최상위")) : QStringLiteral("%1 순서").arg(g->name));
 }
 
 void RegionGroupPage::addToGroup(const QString& group_id, const QString& camera_id) {
@@ -1567,7 +1708,7 @@ void RegionGroupPage::removeFromGroup(const QString& group_id, const QString& ca
 
 QDialog* RegionGroupPage::askGroupMembers() {
   const Group* g = group(group_);
-  if (!g || !canEditGroups() || busy_ || !pending_.isEmpty()) return nullptr;
+  if (!g || !canEditGroups() || busy_ || switching_) return nullptr;
   auto* dlg = new QDialog(this);
   dlg->setObjectName(QStringLiteral("S11-02-dialog"));
   dlg->setAttribute(Qt::WA_DeleteOnClose);
@@ -1636,9 +1777,11 @@ QDialog* RegionGroupPage::askGroupMembers() {
 
 ui::kit::DangerConfirm* RegionGroupPage::askDeleteGroup() {
   const Group* g = group(group_);
-  if (!g || !canEditGroups() || busy_ || !pending_.isEmpty()) return nullptr;
+  if (!g || !canEditGroups() || busy_ || switching_) return nullptr;
   QStringList lines;
   lines << QStringLiteral("카메라 %1대의 이 그룹 배정이 풀립니다 — 지역 배치와 녹화는 그대로입니다.").arg(g->members.size());
+  const int subs = int(groupChildren(groups_, g->id).size());
+  if (subs > 0) lines << QStringLiteral("하위 그룹 %1개는 최상위로 올립니다.").arg(subs);
   if (roles_status_ == 200) {
     const int n = ruleCount(roles_, "group", g->id);
     lines << (n > 0 ? QStringLiteral("권한 규칙: ⚠ %1개가 이 그룹을 범위로 씀 — 그 규칙으로 보던 사람은 볼 수 없게 됩니다").arg(n)
@@ -1655,10 +1798,15 @@ ui::kit::DangerConfirm* RegionGroupPage::askDeleteGroup() {
   const QString id = g->id, name = g->name;
   connect(dlg, &QDialog::accepted, this, [this, id, name] {
     group_.clear();
-    run({Op{"DELETE", kGroups + QLatin1Char('/') + id, json()}}, QStringLiteral("그룹 삭제 · %1").arg(name));
+    run(deleteGroupOps(groups_, id), QStringLiteral("그룹 삭제 · %1").arg(name));
   });
   dlg->open();
   return dlg;
+}
+
+void WizardEntry::onIntent(const QString& id, const QVariantMap& args) {
+  if (id == QLatin1String("settings.open") && args.value(QStringLiteral("page")).toString() == QLatin1String("region_group") && open_)
+    open_();
 }
 
 }  // namespace nvr::client::screens::region_group

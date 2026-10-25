@@ -9,6 +9,7 @@
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QResizeEvent>
 #include <QTreeWidgetItemIterator>
 
 #include "ui/metrics.h"
@@ -40,18 +41,29 @@ QRect cardRect(const QRect& item) { return item.adjusted(kCardOuterX, kCardOuter
 
 QString suggestButtonText() { return QStringLiteral("제안대로"); }
 
-// 제안 칩 · [제안대로] 자리
+// 제안 칩 · [제안대로] 자리 — 캔버스처럼 한 줄에 놓고(flex-wrap), 칩이 다 들어가지 않으면 버튼을 다음 줄로 내린다
+bool suggestWraps(int card_width, const QString& chip) {
+  const QFontMetrics chip_fm(ui::uiFont(m::kTextXs));
+  const QFontMetrics btn_fm(ui::uiFont(m::kTextSm));
+  const int btn_w = btn_fm.horizontalAdvance(suggestButtonText()) + 2 * m::kSpaceMd;
+  const int chip_w = chip_fm.horizontalAdvance(chip) + 18;
+  return chip_w + m::kSpaceSm + btn_w > card_width - 2 * kCardPadX;
+}
+
 void suggestRects(const QRect& item, const QString& chip, QRect* chip_rect, QRect* button_rect) {
   const QRect card = cardRect(item);
   const int top = card.top() + kCardPadY + kNameLine + kSubLine + kSuggestGap;
   const QFontMetrics chip_fm(ui::uiFont(m::kTextXs));
   const QFontMetrics btn_fm(ui::uiFont(m::kTextSm));
   const int btn_w = btn_fm.horizontalAdvance(suggestButtonText()) + 2 * m::kSpaceMd;
-  // 좁은 열에서는 칩을 줄이고(글자는 말줄임) 버튼은 늘 카드 안에 둔다
-  const int room = card.width() - 2 * kCardPadX - btn_w - m::kSpaceSm;
-  const int chip_w = std::max(0, std::min(chip_fm.horizontalAdvance(chip) + 18, room));
-  *chip_rect = QRect(card.left() + kCardPadX, top + 2, chip_w, m::kBadge);
-  *button_rect = QRect(chip_rect->right() + 1 + m::kSpaceSm, top, btn_w, m::kControlSmall);
+  const int inner = card.width() - 2 * kCardPadX;
+  const int chip_w = std::max(0, std::min(chip_fm.horizontalAdvance(chip) + 18, inner));
+  const int chip_y = top + (m::kControlSmall - m::kBadge) / 2;
+  *chip_rect = QRect(card.left() + kCardPadX, chip_y, chip_w, m::kBadge);
+  if (suggestWraps(card.width(), chip))
+    *button_rect = QRect(card.left() + kCardPadX, top + m::kControlSmall + kSuggestGap, btn_w, m::kControlSmall);
+  else
+    *button_rect = QRect(chip_rect->right() + 1 + m::kSpaceSm, top, btn_w, m::kControlSmall);
 }
 
 }  // namespace
@@ -70,7 +82,14 @@ QSize RowDelegate::sizeHint(const QStyleOptionViewItem& option, const QModelInde
   QSize s = QStyledItemDelegate::sizeHint(option, index);
   if (index.data(kCardRole).toBool()) {
     int h = 2 * kCardOuterY + 2 * kCardPadY + kNameLine + kSubLine;
-    if (!index.data(kSuggestRole).toString().isEmpty()) h += kSuggestGap + m::kControlSmall;
+    const QString chip = index.data(kSuggestRole).toString();
+    if (!chip.isEmpty()) {
+      h += kSuggestGap + m::kControlSmall;
+      // 열 너비로 칩 줄이 넘치는지 본다(넘치면 [제안대로] 를 다음 줄로)
+      const auto* view = qobject_cast<const QAbstractItemView*>(option.widget);
+      const int width = view ? view->viewport()->width() : 0;
+      if (width > 0 && suggestWraps(width - 2 * kCardOuterX, chip)) h += kSuggestGap + m::kControlSmall;
+    }
     return {s.width(), h};
   }
   if (index.column() == 0) {
@@ -90,9 +109,12 @@ void RowDelegate::paint(QPainter* p, const QStyleOptionViewItem& option, const Q
   const QString text = opt.text;
   p->save();
   p->setRenderHint(QPainter::Antialiasing, true);
+  const auto* tree = qobject_cast<const DropTree*>(opt.widget);
+  const bool dragging = tree && tree->isDragSource(index);
+  const bool target = tree && tree->isDropTarget(index);
   if (index.data(kCardRole).toBool()) {
-    // 카드: 고르면 강조 테두리 + 선택 바탕(캔버스의 "끄는 중" 카드)
-    const bool sel = opt.state & QStyle::State_Selected;
+    // 카드: 고르거나 끄는 중이면 강조 테두리 + 선택 바탕(캔버스의 "끄는 중" 카드)
+    const bool sel = (opt.state & QStyle::State_Selected) || dragging;
     const QRectF card = QRectF(cardRect(opt.rect)).adjusted(0.5, 0.5, -0.5, -0.5);
     p->setPen(QPen(theme.color(sel ? QStringLiteral("ac") : QStringLiteral("ln2")), 1));
     p->setBrush(sel ? theme.color(QStringLiteral("sel")) : QColor(Qt::transparent));
@@ -103,7 +125,8 @@ void RowDelegate::paint(QPainter* p, const QStyleOptionViewItem& option, const Q
     p->setPen(theme.color(QStringLiteral("tx")));
     p->drawText(QRect(x, y, w, kNameLine), Qt::AlignLeft | Qt::AlignVCenter, p->fontMetrics().elidedText(text, Qt::ElideRight, w));
     y += kNameLine;
-    const QString sub = index.data(kSubRole).toString();
+    QString sub = index.data(kSubRole).toString();
+    if (dragging) sub += QStringLiteral(" · ") + DropTree::dragTag();
     p->setFont(index.data(kSubMonoRole).toBool() ? monoFont(m::kTextXs) : ui::uiFont(m::kTextXs));
     p->setPen(token(index.data(kSubToneRole), "tx3"));
     p->drawText(QRect(x, y, w, kSubLine), Qt::AlignLeft | Qt::AlignVCenter, p->fontMetrics().elidedText(sub, Qt::ElideRight, w));
@@ -128,7 +151,8 @@ void RowDelegate::paint(QPainter* p, const QStyleOptionViewItem& option, const Q
     p->restore();
     return;
   }
-  // 행: 바탕 · 선택은 스타일이, 글자는 여기서 [배지] 이름 · 덧붙임
+  // 행: 바탕 · 선택은 스타일이, 글자는 여기서 [배지] 이름 · 덧붙임 · (끄는 중 · 여기 놓기 태그)
+  if (dragging) p->setOpacity(0.55);
   opt.text.clear();
   const QWidget* w = opt.widget;
   QStyle* style = w ? w->style() : QApplication::style();
@@ -141,7 +165,16 @@ void RowDelegate::paint(QPainter* p, const QStyleOptionViewItem& option, const Q
     p->restore();
     return;
   }
-  const QRect r = style->subElementRect(QStyle::SE_ItemViewItemText, &opt, w);
+  QRect r = style->subElementRect(QStyle::SE_ItemViewItemText, &opt, w);
+  const QString tag = dragging ? DropTree::dragTag() : target ? DropTree::dropTag() : QString();
+  if (!tag.isEmpty()) {
+    const QFont tf = ui::uiFont(m::kTextXs);
+    const int tw = QFontMetrics(tf).horizontalAdvance(tag);
+    p->setFont(tf);
+    p->setPen(theme.color(QStringLiteral("ac")));
+    p->drawText(QRect(r.right() - tw, r.top(), tw + 1, r.height()), Qt::AlignRight | Qt::AlignVCenter, tag);
+    r.setRight(r.right() - tw - m::kSpaceSm);
+  }
   int x = r.left();
   const QString badge = index.data(kBadgeRole).toString();
   if (!badge.isEmpty()) {
@@ -224,6 +257,10 @@ void DropTree::setCardMode(bool on) {
 }
 
 void DropTree::drawRow(QPainter* painter, const QStyleOptionViewItem& options, const QModelIndex& index) const {
+  // 안에 놓을 행은 --acb 바탕(캔버스 drop 행)
+  if (isDropTarget(index) && !index.data(kCardRole).toBool())
+    painter->fillRect(QRect(0, options.rect.top(), viewport()->width(), options.rect.height()),
+                      ui::ThemeManager::instance().color(QStringLiteral("acb")));
   QTreeWidget::drawRow(painter, options, index);
   if (selection_bar_ && selectionModel() && selectionModel()->isSelected(index))
     painter->fillRect(QRect(0, options.rect.top(), 2, options.rect.height()), ui::ThemeManager::instance().color(QStringLiteral("ac")));
@@ -291,10 +328,10 @@ void DropTree::dragMoveEvent(QDragMoveEvent* event) {
   QTreeWidgetItem* target = nullptr;
   const Where where = whereAt(event->position().toPoint(), &target);
   const bool ok = decode(event->mimeData(), &d) && handler_ && handler_(d, target, where, false);
-  hint_ = ok;
-  hint_item_ = target;
-  hint_where_ = where;
-  viewport()->update();
+  if (ok)
+    setDropHint(target, where);
+  else
+    clearDropHint();
   if (ok) {
     event->setDropAction(Qt::CopyAction);
     event->accept();
@@ -304,7 +341,7 @@ void DropTree::dragMoveEvent(QDragMoveEvent* event) {
 }
 
 void DropTree::dragLeaveEvent(QDragLeaveEvent* event) {
-  clearHint();
+  clearDropHint();
   QTreeWidget::dragLeaveEvent(event);
 }
 
@@ -317,7 +354,7 @@ bool DropTree::dropAt(const Drag& d, const QPoint& pos) {
 }
 
 void DropTree::dropEvent(QDropEvent* event) {
-  clearHint();
+  clearDropHint();
   Drag d;
   if (!decode(event->mimeData(), &d)) return event->ignore();
   // 실행 전에 받아 둔다 — 처리기가 확인 창을 열어도 끌기가 끝나게
@@ -326,28 +363,63 @@ void DropTree::dropEvent(QDropEvent* event) {
   if (!dropAt(d, event->position().toPoint())) event->ignore();
 }
 
-void DropTree::clearHint() {
-  hint_ = false;
-  hint_item_ = nullptr;
+void DropTree::setDragSource(QTreeWidgetItem* item) {
+  drag_index_ = item ? QPersistentModelIndex(indexFromItem(item)) : QPersistentModelIndex();
   viewport()->update();
+}
+
+bool DropTree::isDragSource(const QModelIndex& index) const {
+  return drag_index_.isValid() && index.row() == drag_index_.row() && index.parent() == drag_index_.parent();
+}
+
+void DropTree::setDropHint(QTreeWidgetItem* item, Where where) {
+  hint_ = true;
+  hint_index_ = item ? QPersistentModelIndex(indexFromItem(item)) : QPersistentModelIndex();
+  hint_where_ = where;
+  viewport()->update();
+}
+
+void DropTree::clearDropHint() {
+  hint_ = false;
+  hint_index_ = QPersistentModelIndex();
+  viewport()->update();
+}
+
+bool DropTree::isDropTarget(const QModelIndex& index) const {
+  return hint_ && hint_where_ == Where::On && hint_index_.isValid() && index.row() == hint_index_.row() &&
+         index.parent() == hint_index_.parent();
+}
+
+void DropTree::startDrag(Qt::DropActions actions) {
+  setDragSource(currentItem());
+  QTreeWidget::startDrag(actions);  // 끌기가 끝날 때까지 돌아오지 않는다
+  setDragSource(nullptr);
+}
+
+void DropTree::resizeEvent(QResizeEvent* event) {
+  QTreeWidget::resizeEvent(event);
+  // 카드 높이는 열 너비에 따라 바뀐다(제안 줄 넘김)
+  if (property("cards").toBool() && event->size().width() != event->oldSize().width()) scheduleDelayedItemsLayout();
 }
 
 void DropTree::paintEvent(QPaintEvent* event) {
   QTreeWidget::paintEvent(event);
   if (!hint_) return;
   QPainter p(viewport());
-  p.setPen(QPen(ui::ThemeManager::instance().color(QStringLiteral("ac")), 1, Qt::DashLine));
-  if (!hint_item_) {
+  const QColor ac = ui::ThemeManager::instance().color(QStringLiteral("ac"));
+  p.setPen(QPen(ac, 1, Qt::DashLine));
+  QTreeWidgetItem* item = hint_index_.isValid() ? itemFromIndex(hint_index_) : nullptr;
+  if (!item) {
     p.drawRect(viewport()->rect().adjusted(1, 1, -2, -2));
     return;
   }
-  const QRect r = visualItemRect(hint_item_).adjusted(0, 0, -1, -1);
+  const QRect row = visualItemRect(item);
   if (hint_where_ == Where::On) {
-    p.drawRect(r.adjusted(1, 1, -1, -1));
+    p.drawRect(QRect(1, row.top() + 1, viewport()->width() - 3, row.height() - 3));
   } else {
-    p.setPen(QPen(ui::ThemeManager::instance().color(QStringLiteral("ac")), 2));
-    const int y = hint_where_ == Where::Before ? r.top() : r.bottom();
-    p.drawLine(r.left(), y, r.right(), y);
+    p.setPen(QPen(ac, 2));
+    const int y = hint_where_ == Where::Before ? row.top() : row.bottom();
+    p.drawLine(row.left(), y, viewport()->width() - 1, y);
   }
 }
 

@@ -2,8 +2,11 @@
 // 지역 · 그룹 · 미배치 목록이 함께 쓰는 끌어 놓기 트리. 항목은 종류(kind: 'r' 지역 · 'c' 카메라 · 'g' 그룹)와 id 를 갖고,
 // 끄는 것은 그 둘만 실어 보낸다. 놓을 때 트리가 직접 항목을 옮기지 않는다 — 화면이 서버에 반영한 뒤 다시 그린다.
 // 놓을 자리는 항목 위 ¼ = 앞, 아래 ¼ = 뒤, 가운데 = 안(빈 곳 = 최상위 안). 놓을 수 있는지는 화면의 판정 함수가 정한다.
+// 끄는 동안(캔버스 "끄는 중" · "여기 놓기"): 끄는 행은 흐리게 + "끄는 중" 태그(카드는 고른 모양 + 아랫줄 "· 끄는 중"),
+// 안에 놓을 행은 --acb 바탕 + 점선 + "여기 놓기" 태그, 앞 · 뒤는 2px 줄.
 #include <functional>
 
+#include <QPersistentModelIndex>
 #include <QString>
 #include <QStyledItemDelegate>
 #include <QTreeWidget>
@@ -70,6 +73,17 @@ class DropTree : public QTreeWidget {
   // 고른 행 왼쪽에 2px 강조 막대(캔버스의 inset 2px --ac)
   void setSelectionBar(bool on) { selection_bar_ = on; }
 
+  // 끄는 중인 항목(이 트리에서 끌기를 시작하면 startDrag 가 두고 끝나면 지운다). null = 없음
+  void setDragSource(QTreeWidgetItem* item);
+  bool isDragSource(const QModelIndex& index) const;
+  // 놓을 자리 표시(dragMoveEvent 가 둔다). item 이 null 이면 빈 곳(트리 전체 테두리)
+  void setDropHint(QTreeWidgetItem* item, Where where);
+  void clearDropHint();
+  // 이 행이 "안에 놓기" 자리인가
+  bool isDropTarget(const QModelIndex& index) const;
+  static QString dragTag() { return QStringLiteral("끄는 중"); }
+  static QString dropTag() { return QStringLiteral("여기 놓기"); }
+
  signals:
   void suggestClicked(QTreeWidgetItem* item);
 
@@ -83,14 +97,16 @@ class DropTree : public QTreeWidget {
   void dragLeaveEvent(QDragLeaveEvent* event) override;
   void dropEvent(QDropEvent* event) override;
   void paintEvent(QPaintEvent* event) override;
+  void startDrag(Qt::DropActions actions) override;
+  void resizeEvent(QResizeEvent* event) override;
 
  private:
   bool decode(const QMimeData* mime, Drag* out) const;
-  void clearHint();
 
   Handler handler_;
-  // 놓을 자리 표시(앞 · 뒤 = 줄, 안 = 테두리)
-  QTreeWidgetItem* hint_item_ = nullptr;
+  // 놓을 자리 표시(앞 · 뒤 = 줄, 안 = 바탕 + 테두리 + 태그). 다시 그려도 엉뚱한 행을 가리키지 않게 모델 색인으로
+  QPersistentModelIndex hint_index_;
+  QPersistentModelIndex drag_index_;
   Where hint_where_ = Where::On;
   bool hint_ = false;
   bool selection_bar_ = false;
