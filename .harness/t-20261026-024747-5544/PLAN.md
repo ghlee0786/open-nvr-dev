@@ -6,6 +6,7 @@ client-batch(클라이언트 화면 20장 와이어프레임 대조 · 동작 �
 ## 진행
 - [x] 브랜치 상태 확인: `git log --oneline main..HEAD | wc -l` → 110 커밋, `git diff --stat main...HEAD` → 539 files changed, 84617 insertions(+), 3909 deletions(-)
 - [x] 작업 기록(PLAN.md · DECISIONS.md) 작성
+- [x] 하네스의 "변경 없음" 알림에도 저장소는 그대로 둠(DECISIONS.md 3번)
 - [ ] (accept 몫) main 으로 합치기 · 충돌 해결 · `scripts/check.ps1` 검사
 
 ## 결정
