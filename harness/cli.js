@@ -48,15 +48,15 @@ usage:
   node harness/cli.js doc index | doc check [--json] | doc history <path> [--json] | doc restore <path> <version>
   node harness/cli.js doc adopt <path> [--status draft|active|done] [--with <project>] [--direction outgoing|incoming]   (bring an existing doc under management)
       documents are created only when the user asks; nothing is generated automatically
-  node harness/cli.js factory "<request>" | --request-file <path> [--jobs N] [--budget-usd N] [--card-budget-usd N] [--card-wall-min N] [--max-cards N] [--test-agents N] [--waves N] [--verify] [--check "<cmd>"]... [--mode thin|full] [--base <branch>] [--detach|--foreground]
+  node harness/cli.js factory "<request>" | --request-file <path> [--jobs N] [--budget-usd N] [--card-budget-usd N] [--card-wall-min N] [--test-budget-usd N] [--repro-budget-usd N] [--qa-wall-min N] [--no-caps] [--max-cards N] [--test-agents N] [--waves N] [--verify] [--check "<cmd>"]... [--mode thin|full] [--base <branch>] [--detach|--foreground]
       split the request into cards (planner agent) · run the cards as parallel tasks with owned paths · merge them one at a time into harness/factory/<id> · then testers (charters) test the merged result, defects reproduced by another agent become fix cards
   node harness/cli.js factory status [<id>] | factory wait <id> | factory stop <id> | factory accept <id>   (accept merges into your branch — only after the user says so)
   node harness/cli.js help
 defaults: runtime claude · model opus · budget $20 · wall 120 min · max continuations 8 (with --runtime codex and no --model: Codex's own default model)`;
 
 const VALUE = new Set(['--check', '--runtime', '--model', '--effort', '--budget-usd', '--token-budget', '--wall-min', '--max-continuations', '--root', '--into', '--base', '--target', '--check-timeout-min', '--goal-file',
-  '--jobs', '--test-agents', '--waves', '--max-cards', '--card-budget-usd', '--card-wall-min','--request-file', '--owns', '--doc', '--with', '--direction', '--from-file', '--status', '--by', '--allow', '--attach', '--sent', '--repo', '--kind', '--title', '--body', '--body-file', '--roots', '--since', '--jsonl', '--md', '--tag', '--timeout-min', '--file', '--note', '--note-file', '--transcripts', '--mode', '--verify-model', '--verify-effort']);
-const FLAGS = new Set(['--no-verify', '--auto', '--open', '--json', '--help', '-h', '--uninstall', '--dry-run', '--force', '--init', '--skip-checks', '--fresh-baseline', '--apply', '--salvage', '--track-docs', '--detach', '--foreground', '--fresh-session', '--build', '--eager-baseline', '--verify', '--post']);
+  '--jobs', '--test-agents', '--waves', '--max-cards', '--card-budget-usd', '--card-wall-min', '--test-budget-usd', '--repro-budget-usd', '--qa-wall-min', '--request-file', '--owns', '--doc', '--with', '--direction', '--from-file', '--status', '--by', '--allow', '--attach', '--sent', '--repo', '--kind', '--title', '--body', '--body-file', '--roots', '--since', '--jsonl', '--md', '--tag', '--timeout-min', '--file', '--note', '--note-file', '--transcripts', '--mode', '--verify-model', '--verify-effort']);
+const FLAGS = new Set(['--no-verify', '--auto', '--open', '--json', '--help', '-h', '--uninstall', '--dry-run', '--force', '--init', '--skip-checks', '--fresh-baseline', '--apply', '--salvage', '--track-docs', '--detach', '--foreground', '--fresh-session', '--build', '--eager-baseline', '--verify', '--post', '--no-caps']);
 
 function parse(argv) {
   const o = { _: [], checks: [], docs: [], allow: [], attach: [], owns: [] };
@@ -529,6 +529,14 @@ async function factoryCommand(rest, o, root, out, err, io, argv) {
     verifyModel: o['verify-model'] || Kc.yamlString(main, 'verify_model') || undefined, verifyEffort: o['verify-effort'] || Kc.yamlString(main, 'verify_effort') || undefined,
     runtime: o.runtime, mode: o.mode, checks: o.checks.length ? o.checks : undefined, run: io && io.run, log: m => err(m),
     verify: (!!o.verify || /^(true|yes|on)$/i.test(Kc.yamlString(main, 'factory_verify') || '')) && !o['no-verify'], testAgents: o['test-agents'] != null ? Number(o['test-agents']) : undefined, waves: o.waves != null ? Number(o.waves) : undefined };
+  const num = k => o[k] != null ? Number(o[k]) : undefined;
+  Object.assign(opts, { testBudgetUsd: num('test-budget-usd'), reproBudgetUsd: num('repro-budget-usd'), qaWallMin: num('qa-wall-min') });
+  // --no-caps: 따로 준 값을 빼고 모든 에이전트(계획 · 카드 · 전략가 · 시험 · 재현)의 비용 · 시간 · 이어 가기 상한을 사실상 없앤다(7일 · $1,000,000)
+  if (o['no-caps']) {
+    const usd = 1e6, min = 7 * 24 * 60, cont = 1000;
+    for (const [k, v] of Object.entries({ budgetUsd: usd, cardBudgetUsd: usd, cardWallMin: min, cardMaxContinuations: cont, testBudgetUsd: usd, reproBudgetUsd: usd, qaWallMin: min, qaMaxContinuations: cont,
+      planBudgetUsd: usd, planTimeoutMs: min * 60000, strategistBudgetUsd: usd, strategistTimeoutMin: min })) if (opts[k] == null) opts[k] = v;
+  }
   for (const k of ['jobs', 'budgetUsd', 'cardBudgetUsd', 'maxCards']) if (opts[k] != null && !(opts[k] > 0)) { err(`--${k} must be a number > 0`); return 2; }
   if (child || (io && io.run) || o.foreground) {
     const fid = child ? process.env.HARNESS_FACTORY_ID : undefined;

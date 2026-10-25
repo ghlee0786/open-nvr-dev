@@ -131,7 +131,7 @@ async function runCard(c, card) {
   let res;
   try {
     res = await require('./loop').go({ root, goal: cardGoal(c, card), base: c.branch, owns: card.owns, run: o.run, runtime: o.runtime, mode: o.mode, model: o.model, effort: o.effort,
-      budgetUsd: Math.min(o.cardBudgetUsd, Math.max(1, o.budgetUsd - spent(c))), wallMin: o.cardWallMin, log: o.log || (() => {}), checks: o.checks, factory: { run: run.id, card: card.id } });
+      budgetUsd: Math.min(o.cardBudgetUsd, Math.max(1, o.budgetUsd - spent(c))), wallMin: o.cardWallMin, maxContinuations: o.cardMaxContinuations, log: o.log || (() => {}), checks: o.checks, factory: { run: run.id, card: card.id } });
   } catch (e) { res = { status: 'error', reason: e.message }; }
   card.task_ids = [...(card.task_ids || []), res.id].filter(Boolean);
   if (res.status !== 'done') { card.status = 'failed'; card.reason = `task ${res.id || ''} ended ${res.status}: ${String(res.reason || '').slice(0, 300)}`; save(root, run); event(root, run.id, { event: 'card_failed', card: card.id, task: res.id, status: res.status }); return; }
