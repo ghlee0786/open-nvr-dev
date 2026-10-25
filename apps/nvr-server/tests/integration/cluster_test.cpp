@@ -1,5 +1,6 @@
-// 완료 기준 7 — 서버 프로세스 두 개(A primary · B standby): oplog 복제 · 로그인 응답의 노드 목록 ·
-// A 종료 → B 승격(증인 확인) · 증인이 없으면 승격하지 않음.
+// PRD R7.10 — 서버 프로세스 셋(A · B 는 cluster.role=member, W 는 cluster.role=witness 인 nvr-server):
+// 둘 다 standby 로 시작해 찬 시동으로 A 만 Active · oplog 복제 · 로그인 응답의 노드 목록 · A 종료 → B 가 증인 표로 승격 ·
+// 증인이 없으면 승격하지 않음. 임대 · 하트비트는 설정으로 줄인다.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -12,40 +13,53 @@ namespace {
 
 constexpr const char* kSecret = "cluster-secret-1";
 const httplib::Headers kSecretHeader{{"X-NVR-Cluster-Secret", kSecret}};
+constexpr int kLeaseMs = 3000, kGraceMs = 500;
 
-// 연결만 받는 TCP 리스너(증인). accept 하지 않아도 backlog 로 연결이 된다.
-struct Witness {
-  asio::io_context io;
-  uint16_t port = nvr::test::allocatePort();
-  asio::ip::tcp::acceptor acceptor{io, {asio::ip::make_address("127.0.0.1"), port}};
-};
-
-std::string tcpUrl(uint16_t port) { return "tcp://127.0.0.1:" + std::to_string(port); }
 std::string httpsUrl(uint16_t port) { return "https://127.0.0.1:" + std::to_string(port); }
+
+// 시험용 시간 상수(운영 기본값 5초 · 1초 · 1초 · 10초)
+json clusterTimes(json c) {
+  c["lease_ms"] = kLeaseMs;
+  c["heartbeat_ms"] = 300;
+  c["grace_ms"] = kGraceMs;
+  c["cold_start_wait_ms"] = 3000;
+  return c;
+}
 
 class Failover : public ::testing::Test {
  protected:
-  // A 를 띄우고 그 kek.bin 을 B 에 복사한 뒤 B 를 띄운다. witness_alive 가 아니면 아무도 듣지 않는 포트를 증인으로 둔다.
-  void startPair(bool witness_alive) {
-    if (witness_alive) witness_ = std::make_unique<Witness>();
-    const std::string witness = tcpUrl(witness_ ? witness_->port : nvr::test::allocatePort());
-    const uint16_t pa = nvr::test::allocatePort(), pb = nvr::test::allocatePort();
-    auto config = [&](const char* role, const char* node, uint16_t self, uint16_t peer) {
-      // 피어 REST 도 HTTPS 다 — 서로의 인증서를 시험 인증서(tls.ca)로 검증한다.
+  // 증인을 띄우고, A(priority 100)를 띄워 그 kek.bin 을 B 에 복사한 뒤 B 를 띄운다. A 가 찬 시동으로 Active 가 되어
+  // admin 을 만들 때까지 기다린다.
+  void startAll() {
+    const uint16_t pw = nvr::test::allocatePort(), pa = nvr::test::allocatePort(), pb = nvr::test::allocatePort();
+    w_ = std::make_unique<ServerProcess>(
+        tmp_.path() / "w", json{{"api_port", pw}, {"cluster", clusterTimes({{"role", "witness"}, {"secret", kSecret}})}});
+    auto config = [&](const char* node, uint16_t self, uint16_t peer, int priority) {
+      // 피어 · 증인 REST 도 HTTPS 다 — 서로의 인증서를 시험 인증서(tls.ca)로 검증한다.
       return json{{"api_port", self},
                   {"tls", {{"ca", nvr::test::utf8Path(testCert().cert)}}},
                   {"node", {{"id", node}, {"name", node}}},
-                  {"cluster", {{"role", role}, {"peers", {httpsUrl(peer)}}, {"witness", witness}, {"secret", kSecret}}}};
+                  {"cluster", clusterTimes({{"role", "member"},
+                                            {"priority", priority},
+                                            {"peers", {httpsUrl(peer)}},
+                                            {"witness", httpsUrl(pw)},
+                                            {"secret", kSecret}})}};
     };
-    a_ = std::make_unique<ServerProcess>(tmp_.path() / "a", config("primary", "node-a", pa, pb));
-    b_ = std::make_unique<ServerProcess>(tmp_.path() / "b", config("standby", "node-b", pb, pa));
+    a_ = std::make_unique<ServerProcess>(tmp_.path() / "a", config("node-a", pa, pb, 100));
+    b_ = std::make_unique<ServerProcess>(tmp_.path() / "b", config("node-b", pb, pa, 0));
+    ASSERT_NO_THROW(w_->start());
     ASSERT_NO_THROW(a_->start());
+    // 시작은 언제나 standby 다 — priority 가 높아도 임대를 얻기 전에는 Active 가 아니다(R7.1).
+    EXPECT_NE(heartbeat(*a_)["state"], "active");
     fs::create_directories(b_->dataDir() / "keys");
     fs::copy_file(a_->dataDir() / "keys" / "kek.bin", b_->dataDir() / "keys" / "kek.bin");
     ASSERT_NO_THROW(b_->start());
+    json hb;
+    ASSERT_TRUE(waitUntil([&] { return (hb = heartbeat(*a_))["state"] == "active"; }, 30s)) << hb.dump() << a_->output();
+    EXPECT_EQ(hb["epoch"], 1);
     json resp;
-    admin_a_ = a_->login("admin", kAdminPw, &resp);
-    ASSERT_FALSE(admin_a_.empty()) << resp.dump() << "\n" << a_->output();
+    ASSERT_TRUE(waitUntil([&] { return !(admin_a_ = a_->login("admin", kAdminPw, &resp)).empty(); }, 30s))
+        << resp.dump() << "\n" << a_->output();
   }
 
   json heartbeat(ServerProcess& s) { return http(s.apiPort(), "GET", "/api/v1/cluster/heartbeat", {}, nullptr, kSecretHeader).body; }
@@ -58,15 +72,14 @@ class Failover : public ::testing::Test {
   }
 
   nvr::test::TempDir tmp_;
-  std::unique_ptr<Witness> witness_;
-  std::unique_ptr<ServerProcess> a_, b_;
+  std::unique_ptr<ServerProcess> w_, a_, b_;
   std::string admin_a_;
 };
 
 }  // namespace
 
 TEST_F(Failover, ReplicatesToStandbyAndPromotesWhenWitnessIsVisible) {
-  ASSERT_NO_FATAL_FAILURE(startPair(true));
+  ASSERT_NO_FATAL_FAILURE(startAll());
   const uint16_t pa = a_->apiPort(), pb = b_->apiPort();
 
   // A 에 지역 · 카메라 · 사용자를 만든다.
@@ -92,7 +105,7 @@ TEST_F(Failover, ReplicatesToStandbyAndPromotesWhenWitnessIsVisible) {
   ASSERT_EQ(cams.size(), 1u) << cams.dump();
   EXPECT_EQ(cams[0]["id"], camera.body["id"]);
 
-  // 로그인 응답의 cluster.nodes 에 두 노드와 역할이 있다.
+  // 로그인 응답의 cluster.nodes 에 두 노드와 실행 상태가 있다.
   json resp;
   ASSERT_TRUE(waitUntil(
       [&] {
@@ -108,15 +121,15 @@ TEST_F(Failover, ReplicatesToStandbyAndPromotesWhenWitnessIsVisible) {
       },
       10s))
       << resp.dump();
-  EXPECT_EQ(heartbeat(*b_)["role"], "standby");
+  EXPECT_EQ(heartbeat(*b_)["state"], "standby");
   EXPECT_EQ(heartbeat(*b_)["epoch"], 1);
   // Standby 는 쓰기를 받지 않는다.
   EXPECT_EQ(http(pb, "POST", "/api/v1/regions", admin_b, {{"name", "별관"}}).code(), "not_active");
 
-  // A 를 죽이면 B 가 증인을 확인하고 epoch 2 로 승격한다.
+  // A 를 죽이면 A 에게 한 약속이 끝난 뒤 B 가 자기 표 + 증인 표로 epoch 2 를 얻는다.
   a_->kill();
   json hb;
-  ASSERT_TRUE(waitUntil([&] { return (hb = heartbeat(*b_))["role"] == "active"; }, 30s)) << hb.dump();
+  ASSERT_TRUE(waitUntil([&] { return (hb = heartbeat(*b_))["state"] == "active"; }, 30s)) << hb.dump();
   EXPECT_EQ(hb["epoch"], 2);
   auto health = http(pb, "GET", "/api/v1/system/health", admin_b);
   EXPECT_EQ(health.body["role"], "active");
@@ -126,20 +139,60 @@ TEST_F(Failover, ReplicatesToStandbyAndPromotesWhenWitnessIsVisible) {
 }
 
 TEST_F(Failover, StandbyDoesNotPromoteWithoutWitness) {
-  ASSERT_NO_FATAL_FAILURE(startPair(false));
+  ASSERT_NO_FATAL_FAILURE(startAll());
   const std::string admin_b = waitAdminOnB();
   ASSERT_FALSE(admin_b.empty()) << b_->output();
   ASSERT_TRUE(waitUntil([&] { return heartbeat(*b_)["epoch"] == 1; }, 10s));
 
+  w_->kill();
   a_->kill();
-  // 임대(5초) + 연속 실패(3회)를 넉넉히 넘겨도 Standby 로 남는다.
-  const auto until = std::chrono::steady_clock::now() + 12s;
+  // 임대(L + Δ)를 두 번 넘게 지켜봐도 Standby(또는 획득 시도 중)로 남는다 — 증인 표 없이는 epoch 가 오르지 않는다.
+  const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds((kLeaseMs + kGraceMs) * 2);
   while (std::chrono::steady_clock::now() < until) {
-    ASSERT_EQ(heartbeat(*b_)["role"], "standby");
-    std::this_thread::sleep_for(500ms);
+    ASSERT_NE(heartbeat(*b_)["state"], "active");
+    std::this_thread::sleep_for(200ms);
   }
   EXPECT_EQ(heartbeat(*b_)["epoch"], 1);
   auto write = http(b_->apiPort(), "POST", "/api/v1/regions", admin_b, {{"name", "별관"}});
   EXPECT_EQ(write.status, 503);
   EXPECT_EQ(write.code(), "not_active");
+}
+
+// 이중 장애 비상 수단(R7.2): 피어 · 증인이 모두 없어 standby 로 남은 노드를 `nvr-server cluster force-active` 로 강제
+// 승격한다 — 로컬 nvr.db 에 epoch + 1 을 남기고, 다시 뜬 서버가 그 epoch 의 Active 가 되며 감사를 남긴다.
+TEST_F(Failover, ForceActiveCommandPromotesLoneNode) {
+  const uint16_t dead_peer = nvr::test::allocatePort(), dead_witness = nvr::test::allocatePort();
+  ServerProcess a(tmp_.path() / "a",
+                  json{{"tls", {{"ca", nvr::test::utf8Path(testCert().cert)}}},
+                       {"node", {{"id", "node-a"}, {"name", "node-a"}}},
+                       {"cluster", clusterTimes({{"role", "member"},
+                                                 {"peers", {httpsUrl(dead_peer)}},
+                                                 {"witness", httpsUrl(dead_witness)},
+                                                 {"secret", kSecret}})}});
+  ASSERT_NO_THROW(a.start());
+  EXPECT_EQ(heartbeat(a)["state"], "standby");
+  a.kill();
+
+  const std::string config = nvr::test::utf8Path(tmp_.path() / "a" / "nvr-server.json");
+  auto run = [&](std::vector<std::string> args) {
+    args.insert(args.begin(), {"--config", config});
+    nvr::test::Process p(fs::path(NVR_SERVER_EXE), args, tmp_.path() / "force.out");
+    return p.wait(60000);
+  };
+  EXPECT_EQ(run({"cluster", "force-active"}), 2);                      // 사유 없음
+  EXPECT_EQ(run({"--reason", "사유만"}), 2);                            // force-active 없이 --reason
+  EXPECT_EQ(run({"cluster", "force-active", "--reason", "B · 증인 동시 장애"}), 0);
+
+  ASSERT_NO_THROW(a.start());
+  json hb;
+  ASSERT_TRUE(waitUntil([&] { return (hb = heartbeat(a))["state"] == "active"; }, 30s)) << hb.dump() << a.output();
+  EXPECT_EQ(hb["epoch"], 1);
+  std::string token;
+  ASSERT_TRUE(waitUntil([&] { return !(token = a.login("admin", kAdminPw)).empty(); }, 30s)) << a.output();
+  EXPECT_EQ(http(a.apiPort(), "POST", "/api/v1/regions", token, {{"name", "별관"}}).status, 201);
+  // 서버가 강제 요청을 적용하며 남긴 줄(감사 행은 프로세스 안 시험이 본다)
+  const auto lines = a.logLines();
+  EXPECT_TRUE(std::any_of(lines.begin(), lines.end(), [](const json& l) {
+    return l.value("event", "") == "cluster.force_active" && l.value("epoch", 0) == 1;
+  }));
 }
