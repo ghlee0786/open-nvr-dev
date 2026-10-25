@@ -2,6 +2,11 @@
 
 출발점은 태그 `harness/cancelled/t-20261025-123418-6d11` 의 코드다(`git diff main...<태그> -- apps libs` 를 그대로 적용 — 그 뒤 main 에서 이 경로들이 바뀌지 않아 충돌 없이 얹혔다). 그 태그의 결정 1~5(생성자 기본 인자 · 100 ms 는 표본 여럿 가운데 가장 빠른 값 · 누수는 순서로 판정 · 조인 버스트를 작게 · 소유 밖 시험은 손대지 않음)는 그대로 잇는다(pattern: reuse). 아래는 이번에 새로 갈린 곳이다.
 
+## 0. 이전 PC 의 커밋 208a256 · 17afec9 와의 관계(작업 중 더해진 지시)
+- options: ① 17afec9 를 다시 옮겨 씀 ② 이미 얹은 태그 코드를 유지
+- chosen: ② — 확인해 보니 같은 것이다. `git diff 17afec9^ 17afec9` 와 지금 작업 트리의 `git diff main` 을 소스 경로(src/live · media_server.cpp/.h · nal.cpp/.h · tests/live)에서 +/- 줄 단위로 비교하면 똑같다(`SAME`). 다른 것은 시험뿐이다: 17afec9 는 소유 밖 `media_tls_test.cpp` · `media_perf_test.cpp` · `nal_test.cpp` 를 고쳤고, 여기서는 그 대신 `media_live_control_test.cpp`(조건 대기 · 순서 판정 · 가장 빠른 표본) · `nal_reorder_test.cpp` 에 두었다. main 의 TLS · 판 분리 · 새 화면 틀과는 이 경로에서 겹치는 곳이 없어 새로 쓴 소스는 없다. (pattern: reuse)
+- effect: 되돌림 원인이던 시험만 바뀌었다. 빈 포트는 `MediaServerTest` 픽스처(`media_env.h`)가 이미 포트 0 으로 열고 `server_->port()` 를 쓰므로 고정 포트가 없다.
+
 ## 1. `spsMaxReorder()` 가 재정렬 수를 모를 때 0 을 내나, '없음'을 내나
 - options: ① 목표 문구대로 int 를 돌려주고 모르면 0, STREAM_INFO 에 늘 `reorder` ② `std::optional<int>` 로 모르면 nullopt, STREAM_INFO 에서 `reorder` 를 뺀다(앞 시도와 같음)
 - chosen: ② — H.265 는 SPS 본문에 늘 있으므로 값이 나오고, H.264 에서 VUI bitstream_restriction 이 없을 때만 빠진다.
