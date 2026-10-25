@@ -18,6 +18,7 @@
 #include "db/repos.h"
 #include "ingest/camera_session_manager.h"
 #include "ingest/routes.h"
+#include "integrity/config_mac.h"
 #include "live/ladder.h"
 #include "live/live_hub.h"
 #include "media/endpoint_routes.h"
@@ -216,6 +217,30 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
   auth::PermissionEvaluator perms(*db);
   auth::AuditLog audit(*db, loadAuditKey(*keystore, cfg.data_dir / "keys" / "audit.key"));
 
+  // 설정 MAC(PRD R21.8) — 서버 밖에서 고친 보호 테이블 · 설정 파일이면 시동을 거부한다.
+  integrity::ConfigMacGuard config_mac(*db, integrity::loadConfigMacKey(*keystore), cfg.config_file);
+  auto integrityFailed = [&](const integrity::ConfigMacResult& r) {
+    auth::AuditEvent ev;
+    ev.action = "integrity.failed";
+    ev.target = "config";
+    ev.result = "failed";
+    ev.detail = {{"mismatched", r.mismatched}};
+    audit.write(ev);
+  };
+  if (const auto r = config_mac.startupCheck(); !r.ok) {
+    nvr::log::json({{"level", "critical"},
+                    {"event", "server.config_integrity_failed"},
+                    {"mismatched", r.mismatched},
+                    {"hint", "의도한 변경이면 로컬 콘솔에서 관리자로 nvr-server --config <파일> --reseal-config"}});
+    integrityFailed(r);
+    nvr::log::get()->flush();
+    return 1;
+  }
+  config_mac.start([&](const integrity::ConfigMacResult& r) {
+    nvr::log::json({{"level", "critical"}, {"event", "integrity.failed"}, {"target", "config"}, {"mismatched", r.mismatched}});
+    integrityFailed(r);
+  });
+
   api::ApiServer api(auth, tls);
   cluster::ClusterConfig cc;
   cc.role = cfg.cluster.role;
@@ -318,6 +343,7 @@ int runServer(const Config& cfg, const std::string& passphrase, const std::atomi
     recorder.stop();
     cluster.stop();
     db->unsubscribe(sub);
+    config_mac.stop();
   };
 
   recorder.start();

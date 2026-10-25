@@ -1,5 +1,5 @@
 // nvr-server [--config <nvr-server.json>] (계약 10). Ctrl+C · SIGTERM 에 정상 종료한다.
-// --gen-cert · --import-cert 는 REST 서버 인증서를 넣고 끝난다.
+// --gen-cert · --import-cert 는 REST 서버 인증서를 넣고 끝난다. --reseal-config 는 설정 MAC 을 다시 봉인하고 끝난다.
 // 설정 파일 · 데이터 폴더 · 포트의 기본값은 판(nvr::Edition, PRD R22.14)에서 온다. 개발 판만 --data-dir · --instance ·
 // --port-base 로 덮어쓸 수 있고, 첫 실행 때 데이터 폴더에 자체 서명 인증서를 만든다.
 #include <kcrypto/kcrypto.h>
@@ -26,6 +26,7 @@
 
 #include "app/config.h"
 #include "app/server.h"
+#include "integrity/reseal_command.h"
 #include "nvrcore/edition.h"
 #include "nvrcore/log.h"
 #include "record/paths.h"
@@ -94,6 +95,7 @@ int main(int argc, char** argv) {
   std::string config_file;
   app::ConfigOverrides overrides;
   std::optional<app::CertCommand> cert;
+  bool reseal = false;
   bool bad = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -125,14 +127,17 @@ int main(int argc, char** argv) {
       certCmd().san.push_back(argv[++i]);
     else if (a == "--days" && has_value)
       certCmd().days = std::atoi(argv[++i]);
+    else if (a == "--reseal-config")
+      reseal = true;
     else
       bad = true;
   }
-  if (bad) {
+  if (bad || (reseal && cert)) {
     std::cerr << "usage: nvr-server [--config <nvr-server.json>]"
               << (ed.isDev() ? " [--data-dir <dir>] [--instance <이름>] [--port-base <n>]" : "") << "\n"
               << "       nvr-server [--config <nvr-server.json>] --gen-cert [--cn <이름>] [--san <이름>]... [--days <일>]\n"
-                 "       nvr-server [--config <nvr-server.json>] --import-cert <chain.pem> [--key <key.pem>]\n";
+                 "       nvr-server [--config <nvr-server.json>] --import-cert <chain.pem> [--key <key.pem>]\n"
+                 "       nvr-server [--config <nvr-server.json>] --reseal-config\n";
     return 2;
   }
 
@@ -163,6 +168,11 @@ int main(int argc, char** argv) {
   }
   if (cert) {
     const int rc = app::runCertCommand(cfg, passphrase, *cert);
+    nvr::log::get()->flush();
+    return rc;
+  }
+  if (reseal) {
+    const int rc = integrity::runResealConfig(cfg, passphrase);
     nvr::log::get()->flush();
     return rc;
   }
