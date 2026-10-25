@@ -55,8 +55,8 @@ verify_model: "claude-opus-5-5"
 verify_effort: "high"
 factory_verify: true
 # 검사 동시 실행 — 포트 격리(포트 슬롯 · 시험 포트 블록 · 멀티캐스트 끔)와 병렬 ctest 가 들어갔다(증명: scripts/check-parallel.ps1 3회차 · check.ps1 3회 연속 실패 0, 2026-10-26).
-# 2026-10-26 05:5x 잠시 true — 동시 검사에서 ValidateSetup.AllValidIsZero · RtspClientClose.StopGivesNoCallbacks… 가 흔들려 서버 카드 재시도가 반복됨. 고치는 작업(t-20261026-051941-fcfd)이 들어가면 false 로.
-serial_checks: true
+# 2026-10-26 06:2x 다시 false — 05:5x 잠시 직렬로 했지만 직렬에서도 같은 두 시험이 실패(원인은 하네스 검사끼리가 아니라 시험 지원의 포트 배정 — 2fe9e41 에서 고침).
+serial_checks: false
 ```
 
 ## 프로젝트 규칙 (NVR)
