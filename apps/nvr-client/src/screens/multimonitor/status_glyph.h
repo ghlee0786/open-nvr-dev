@@ -1,8 +1,8 @@
 #pragma once
 // 창 배치 화면의 상태 기호(✓ ⚠ ⚑ ● ○ ⟳)를 글꼴 글리프 대신 아이콘으로 그린다(디자인 시스템 3절 끝 · 7절).
 // 글자(text())에는 기호를 그대로 둔다 — 시험 · E2E 가 글자로 상태를 보고, 그리는 쪽만 기호를 떼어 아이콘으로 바꾼다.
-//   ✓ check-circle-fill · ⚠ warning · ⚑ flag-fill · ○ circle · ⟳ arrows-clockwise = 공용 아이콘(ui/icons)
-//   ● 점 · 메뉴 ✓ check = 공용 리소스에 아직 없어 같은 256 격자 · 16 선 규칙으로 직접 그린다
+//   ✓ · ● 연결됨 · 메뉴 ✓ = check-circle-fill(3절 "정상") · ⚠ warning · ⚑ flag-fill · ○ circle · ⟳ arrows-clockwise
+//   — 모두 공용 아이콘(ui/icons · res/icons). 화면 안에서 직접 그리는 기호는 없다.
 #include <utility>
 
 #include <QColor>

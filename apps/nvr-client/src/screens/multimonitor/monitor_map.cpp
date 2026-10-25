@@ -1,6 +1,7 @@
 #include "screens/multimonitor/monitor_map.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include <QKeyEvent>
 #include <QLabel>
@@ -19,8 +20,10 @@ namespace m = ui::metrics;
 
 namespace {
 
-constexpr int kPad = 16;          // 배치도 가장자리
-constexpr int kGap = 3;           // 붙은 모니터 사이를 띄운다
+constexpr int kPad = 16;          // 배치도 위아래 가장자리
+constexpr double kPadXRatio = 0.05;  // 왼쪽 가장자리 = 너비의 5%(캔버스 left: 5%) — 배치는 왼쪽에 붙인다
+constexpr int kGap = 8;           // 붙은 모니터 사이를 띄운다(상자마다 사방 8 → 사이 16)
+constexpr double kGhostScale = 0.75;  // 연결 안 된(기억만 하는) 모니터는 연결된 모니터 쪽 모서리를 두고 3/4 크기로
 constexpr int kBoxPadX = 10, kBoxPadY = 8;
 constexpr int kHeadH = 20, kResH = 16, kStateH = 16;
 constexpr int kChipGap = 4;
@@ -135,12 +138,28 @@ void MonitorMap::relayout() {
       next_x += kUnknownW;
     }
   }
+  // 연결 안 된 모니터는 작게(점선 · 빗금 상자) — 연결된 모니터들에 가장 가까운 모서리는 그 자리에 둔다
+  QRect live;
+  for (size_t i = 0; i < boxes_.size(); ++i)
+    if (boxes_[i].item.connected()) live = live.united(rects[i]);
+  if (!live.isNull()) {
+    const QPointF c = QRectF(live).center();
+    for (size_t i = 0; i < boxes_.size(); ++i) {
+      if (boxes_[i].item.connected()) continue;
+      const QRect r = rects[i];
+      const int w = qRound(r.width() * kGhostScale), h = qRound(r.height() * kGhostScale);
+      const bool right = std::abs(r.right() + 1 - c.x()) < std::abs(r.left() - c.x());
+      const bool bottom = std::abs(r.bottom() + 1 - c.y()) < std::abs(r.top() - c.y());
+      rects[i] = QRect(right ? r.right() + 1 - w : r.left(), bottom ? r.bottom() + 1 - h : r.top(), w, h);
+    }
+  }
   QRect all;
   for (const QRect& r : rects) all = all.united(r);
-  const double sx = (width() - 2.0 * kPad) / std::max(1, all.width());
+  const double pad_x = std::max<double>(kPad, width() * kPadXRatio);
+  const double sx = (width() - 2.0 * pad_x) / std::max(1, all.width());
   const double sy = (height() - 2.0 * kPad) / std::max(1, all.height());
   const double s = std::max(0.0, std::min(sx, sy));
-  const double ox = (width() - all.width() * s) / 2.0, oy = (height() - all.height() * s) / 2.0;
+  const double ox = pad_x, oy = (height() - all.height() * s) / 2.0;
   for (size_t i = 0; i < widgets_.size(); ++i) {
     const QRect& r = rects[i];
     const QRectF f(ox + (r.x() - all.x()) * s, oy + (r.y() - all.y()) * s, r.width() * s, r.height() * s);
@@ -181,6 +200,11 @@ MonitorBox::MonitorBox(MonitorMap* map, const BoxInfo& info) : QWidget(map), map
   setProperty("primary", it.primary);
   setProperty("windows", static_cast<int>(info_.chips.size()));
   setProperty("alarm", info_.alarm);
+  // 그리는 글자(머리 오른쪽 태그 · 아래 상태 줄) — 시험 · E2E 가 본다
+  setProperty("tag", info_.alarm ? QStringLiteral("⚑ 알람") : it.primary ? QStringLiteral("주") : QString());
+  const int n = static_cast<int>(info_.chips.size());
+  setProperty("state", it.connected() ? (n ? QStringLiteral("● 연결 · 창 %1").arg(n) : QStringLiteral("● 연결"))
+                                      : QStringLiteral("○ 연결 안 됨"));
   setFocusPolicy(Qt::StrongFocus);
   setAccessibleName(QStringLiteral("모니터 %1 %2%3%4%5")
                         .arg(it.number)
@@ -250,9 +274,8 @@ void MonitorBox::paintEvent(QPaintEvent*) {
   p.drawText(head, Qt::AlignLeft | Qt::AlignVCenter, no);
   const int no_w = p.fontMetrics().horizontalAdvance(no) + m::kSpaceMd;
   int tag_w = 0;
-  if (info_.alarm || it.primary) {
-    // 알람 모니터 표시가 주 모니터 표시보다 앞선다(캔버스 tag)
-    const QString tag = info_.alarm ? QStringLiteral("⚑ 알람") : QStringLiteral("주");
+  // 알람 모니터 표시가 주 모니터 표시보다 앞선다(캔버스 tag)
+  if (const QString tag = property("tag").toString(); !tag.isEmpty()) {
     p.setFont(ui::uiFont(m::kTextXs, QFont::DemiBold));
     drawGlyphText(p, head, Qt::AlignRight | Qt::AlignVCenter, tag, token(info_.alarm ? "evt" : "tx3"));
     tag_w = glyphTextWidth(p.fontMetrics(), tag) + m::kSpaceMd;
@@ -276,10 +299,9 @@ void MonitorBox::paintEvent(QPaintEvent*) {
     paintHatch(p, area, m::kRadiusXs);
   }
 
-  const int n = static_cast<int>(info_.chips.size());
-  const QString state = on ? (n ? QStringLiteral("● 연결 · 창 %1").arg(n) : QStringLiteral("● 연결")) : QStringLiteral("○ 연결 안 됨");
   p.setFont(ui::uiFont(m::kTextXs));
-  drawGlyphText(p, QRect(kBoxPadX, height() - kBoxPadY - kStateH, w, kStateH), Qt::AlignLeft | Qt::AlignVCenter, state,
+  drawGlyphText(p, QRect(kBoxPadX, height() - kBoxPadY - kStateH, w, kStateH), Qt::AlignLeft | Qt::AlignVCenter,
+                property("state").toString(),
                 token(on ? "okt" : "evt"));
 }
 

@@ -29,6 +29,7 @@
 #include "screens/multimonitor/status_glyph.h"
 #include "screens/multimonitor/window_actions.h"
 #include "screens/screen_host.h"
+#include "ui/app_bar.h"
 #include "ui/help_button.h"
 #include "ui/kit/buttons.h"
 #include "ui/kit/data_table.h"
@@ -319,7 +320,7 @@ ArrangeScreen::ArrangeScreen(const ScreenContext& ctx, WindowActions* actions, Q
             [this](net::SessionManager::State st) { setServerSwitching(st == net::SessionManager::State::Reconnecting); });
     switching_ = ctx_.session->state() == net::SessionManager::State::Reconnecting;
   }
-  table_->installEventFilter(this);
+  table_->viewport()->installEventFilter(this);  // 뷰포트 크기가 바뀐 뒤에 열을 맞춘다
   if (actions_) connect(actions_, &WindowActions::alarmMonitorChanged, this, &ArrangeScreen::refresh);
   connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, identify_, [this] { identify_->setIcon(monitorIcon()); });
   if (ctx_.windows) {
@@ -368,7 +369,7 @@ QWidget* ArrangeScreen::buildHeader() {
   box->addWidget(new ui::HelpButton(
       QStringLiteral("S3 분리 창 · 멀티 모니터"),
       QStringLiteral("이 PC 의 모니터와, 각 모니터에 어떤 창이 열리는지 봅니다. 탭을 모니터로 끌거나 탭 오른쪽 클릭 메뉴로 보냅니다."),
-      QStringLiteral("열기: 창 배치 (Ctrl+Shift+W). 배치는 사용자 화면 구성으로 서버에 저장되어 다른 PC 에서 로그인해도 "
+      QStringLiteral("열기: 창 메뉴 › 창 배치 (Ctrl+Shift+W). 배치는 사용자 화면 구성으로 서버에 저장되어 다른 PC 에서 로그인해도 "
                      "따라옵니다. 분리 창에서도 카메라 놓기 · 탭 순환 · 단축키가 그대로 동작하며, 단축키는 포커스가 있는 창 "
                      "기준입니다. 저장에 실패하면 이 PC 에 임시로 기억하고 다시 시도하며, 이 줄에 ⚠ 저장 안 됨 으로 표시합니다."),
       head));
@@ -396,8 +397,7 @@ QWidget* ArrangeScreen::buildHeader() {
   box->addWidget(new ui::HelpButton(
       QStringLiteral("S3-06 기억 지우기 · 저장 상태"),
       QStringLiteral("창마다 기억한 모니터는 서버에 저장됩니다. 기억 지우기는 확인을 거쳐, 다음 실행부터 모든 창을 주 모니터에 엽니다."),
-      QStringLiteral("저장에 실패하면 이 PC 에 임시로 기억해 두고 이 자리에 ⚠ 저장 안 됨 을 띄운 뒤 다시 시도합니다. "
-                     "저장 = PUT /api/v1/me/layout 의 windows."),
+      QStringLiteral("저장에 실패하면 이 PC 에 임시로 기억해 두고 이 자리에 ⚠ 저장 안 됨 을 띄운 뒤 다시 시도합니다."),
       head));
   identify_ = ui::kit::secondaryButton(QStringLiteral("식별"), head);
   identify_->setObjectName(QStringLiteral("S3-01-identify"));
@@ -435,7 +435,7 @@ QWidget* ArrangeScreen::buildLeft() {
   row->addWidget(new ui::HelpButton(
       QStringLiteral("S3-01 모니터 배치도"),
       QStringLiteral("모니터를 누르면 오른쪽에 자세한 정보가 나오고, 식별을 켜면 실제 화면마다 큰 번호가 뜹니다."),
-      QStringLiteral("Windows 디스플레이 설정의 위치 그대로 그립니다(화면 이름 · 시리얼 · 해상도 · 좌표). 점선 = 기억은 하지만 "
+      QStringLiteral("Windows 디스플레이 설정의 위치 그대로 그립니다(QScreen 이름 · 시리얼 · 해상도 · 좌표). 점선 = 기억은 하지만 "
                      "지금 연결되지 않은 모니터. 창 상자를 다른 모니터로 끌어 옮길 수 있습니다."),
       left));
   row->addStretch();
@@ -556,8 +556,7 @@ QWidget* ArrangeScreen::buildSide() {
       QStringLiteral("S3-05 모니터 역할 · 알람 모니터"),
       QStringLiteral("심각 알람이 오면 알람 화면을 이 모니터에 띄웁니다. 한 대만 지정합니다."),
       QStringLiteral("알람 화면은 그 모니터의 창(순환 창 포함)을 덮어쓰지 않고 임시 층으로 위에 뜨며, 알람을 처리하면 원래 창으로 "
-                     "돌아갑니다. 지정한 모니터가 연결되지 않았거나 지정이 없으면 주 창 위 팝업으로 띄웁니다. 관제석마다 따로 정합니다"
-                     "(이 PC 의 client.ini)."),
+                     "돌아갑니다. 지정한 모니터가 연결되지 않았거나 지정이 없으면 주 창 위 팝업으로 띄웁니다. 관제석마다 따로 정합니다."),
       side));
   role_head->addStretch();
   role->addLayout(role_head);
@@ -605,7 +604,7 @@ QWidget* ArrangeScreen::buildSide() {
   menu_title_->setObjectName(QStringLiteral("S3-03-tab"));
   box->addWidget(panelHead(QStringLiteral("S3-03-head"), QStringLiteral("탭 메뉴"), menu_title_,
                            new ui::HelpButton(QStringLiteral("S3-03 탭 오른쪽 클릭"),
-                                              QStringLiteral("탭 바에서 탭을 오른쪽 클릭하면 나오는 메뉴입니다. 여기서는 활성 탭에 씁니다."),
+                                              QStringLiteral("탭 바에서 탭을 오른쪽 클릭하면 나오는 메뉴입니다."),
                                               QStringLiteral("새 창으로 분리 Ctrl+Shift+N · 다음/이전 모니터로 보내기 Ctrl+Shift+→ / ← · 이름 "
                                                              "바꾸기 F2. 보낸 뒤 전체 화면을 켜 두면 보낸 창이 바로 전체 화면이 됩니다. "
                                                              "연결되지 않은 모니터는 흐리게 보이고 고를 수 없습니다.")),
@@ -689,6 +688,7 @@ QWidget* ArrangeScreen::buildSide() {
 }
 
 void ArrangeScreen::open() {
+  showCrumb(true);
   refresh();
   fit();
   show();
@@ -698,9 +698,24 @@ void ArrangeScreen::open() {
 
 void ArrangeScreen::close() {
   setIdentify(false);
+  showCrumb(false);
   hide();
   emit closed();
   deleteLater();
+}
+
+void ArrangeScreen::showCrumb(bool on) {
+  ui::AppBar* bar = ctx_.window ? ctx_.window->appBar() : nullptr;
+  if (!bar || (!on && !crumb_shown_)) return;
+  if (on && !crumb_shown_) {
+    // AppBar 는 위치 글자를 돌려주지 않는다 — 보이는 글자(appCrumb)를 읽어 앞부분으로 쓴다
+    const auto* label = bar->findChild<QLabel*>(QStringLiteral("appCrumb"));
+    crumb_base_ = label ? label->text() : QString();
+  }
+  crumb_shown_ = on;
+  bar->setCrumb(!on                   ? crumb_base_
+                : crumb_base_.isEmpty() ? QStringLiteral("창 배치")
+                                        : crumb_base_ + QStringLiteral(" › 창 배치"));
 }
 
 void ArrangeScreen::fit() {
@@ -714,7 +729,7 @@ void ArrangeScreen::fit() {
 
 bool ArrangeScreen::eventFilter(QObject* watched, QEvent* event) {
   if (watched == parentWidget() && event->type() == QEvent::Resize) fit();
-  if (watched == table_ && event->type() == QEvent::Resize) fitColumns();
+  if (watched == table_->viewport() && event->type() == QEvent::Resize) fitColumns();
   return QWidget::eventFilter(watched, event);
 }
 
@@ -941,7 +956,8 @@ void ArrangeScreen::refresh() {
   for (const monitors::WindowState& w : wins) {
     const layout::Tab* t = ctx_.model ? ctx_.model->tab(qs(w.spec.tab)) : nullptr;
     QString content = QStringLiteral("탭 ") + tabName(w.spec.tab);
-    if (t) content += QStringLiteral(" · %1×%2").arg(t->grid.rows).arg(t->grid.cols);
+    // 그리드 크기는 나눈 탭만(캔버스: "탭 주차장 · 3×3", 한 칸 탭 "탭 야간 순찰 · 순환")
+    if (t && t->grid.rows * t->grid.cols > 1) content += QStringLiteral(" · %1×%2").arg(t->grid.rows).arg(t->grid.cols);
     if (t && t->in_rotation && ctx_.model->layout().rotation_enabled) content += QStringLiteral(" · 순환");
     const int remembered = rememberedNumber(w.spec, now, prim, items_);
     const ResultText result = resultText(w, now, prim);

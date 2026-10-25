@@ -3,11 +3,9 @@
 #include <algorithm>
 
 #include <QPainter>
-#include <QPainterPath>
 #include <QPixmap>
 #include <QStyle>
 #include <QStyleOptionViewItem>
-#include <QtMath>
 
 #include "ui/icons.h"
 #include "ui/metrics.h"
@@ -21,32 +19,6 @@ namespace {
 constexpr int kGlyphGap = m::kSpaceXs;  // 기호와 글자 사이
 
 int iconPx(const QFontMetrics& fm) { return fm.ascent() >= 15 ? 16 : 12; }
-
-// 256 격자 · 선 16 으로 직접 그리는 기호를 (크기 × dpr) 그림으로 — 오려 낸 체크는 투명이어야 해서 그림 위에서 지운다
-QPixmap drawnPixmap(Glyph g, int px, const QColor& color, qreal dpr) {
-  QPixmap pm(QSize(qCeil(px * dpr), qCeil(px * dpr)));
-  pm.fill(Qt::transparent);
-  pm.setDevicePixelRatio(dpr);
-  QPainter p(&pm);
-  p.setRenderHint(QPainter::Antialiasing);
-  p.scale(px / 256.0, px / 256.0);
-  QPen pen(color, 16, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-  switch (g) {
-    case Glyph::Check:  // check(Regular)
-      p.setPen(pen);
-      p.drawPolyline(QPolygonF({QPointF(40, 144), QPointF(96, 200), QPointF(224, 72)}));
-      break;
-    case Glyph::Dot:  // 연결 — 가운데 점
-      p.setPen(Qt::NoPen);
-      p.setBrush(color);
-      p.drawEllipse(QPointF(128, 128), 84, 84);
-      break;
-    default:
-      break;
-  }
-  p.end();
-  return pm;
-}
 
 }  // namespace
 
@@ -77,9 +49,12 @@ void paintGlyph(QPainter& p, const QRectF& r, Glyph g, const QColor& color) {
     case Glyph::Flag: pm = ui::iconPixmap(QStringLiteral("flag-fill"), px, color, dpr); break;
     case Glyph::Ring: pm = ui::iconPixmap(QStringLiteral("circle"), px, color, dpr); break;
     case Glyph::Sync: pm = ui::iconPixmap(QStringLiteral("arrows-clockwise"), px, color, dpr); break;
-    case Glyph::CheckCircle: pm = ui::iconPixmap(QStringLiteral("check-circle-fill"), px, color, dpr); break;
+    // 정상(연결됨 ● · 메뉴 체크 ✓ 포함) = check-circle(Fill) — 디자인 시스템 3절 "정상 · 처리됨"
+    case Glyph::CheckCircle:
+    case Glyph::Check:
+    case Glyph::Dot: pm = ui::iconPixmap(QStringLiteral("check-circle-fill"), px, color, dpr); break;
     case Glyph::Warning: pm = ui::iconPixmap(QStringLiteral("warning"), px, color, dpr); break;
-    default: pm = drawnPixmap(g, px, color, dpr); break;
+    default: return;
   }
   p.drawPixmap(QRectF(r.x() + (r.width() - px) / 2.0, r.y() + (r.height() - px) / 2.0, px, px), pm, QRectF(pm.rect()));
 }
