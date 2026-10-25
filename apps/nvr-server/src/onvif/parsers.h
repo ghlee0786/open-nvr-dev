@@ -70,6 +70,27 @@ std::optional<nlohmann::json> parseImagingSettings(std::string_view xml);
 // GetEventProperties → "RuleEngine/CellMotionDetector/Motion" 꼴 토픽 경로(접두사 없이 로컬 이름을 "/" 로 잇는다)
 std::optional<std::vector<std::string>> parseEventTopics(std::string_view xml);
 
+// Events GetServiceCapabilities → {"ws_pullpoint":bool,"max_pullpoints":int}(R5.4 — capabilities.events 에 넣는다)
+std::optional<nlohmann::json> parseEventServiceCapabilities(std::string_view xml);
+
+// PullPoint 구독(R5.4). CreatePullPointSubscription · Renew 응답 둘 다 이 꼴로 읽는다(Renew 는 address 가 비어 있다).
+struct PullPointSubscription {
+  std::string address;               // SubscriptionReference/Address — 카메라가 알린 그대로(wsa:To 로 되돌려 보낸다)
+  std::string reference_parameters;  // ReferenceParameters 의 자식들(XML, 접두사 선언 포함) — 요청 헤더에 그대로 싣는다
+  std::optional<int64_t> current_us, termination_us;  // 카메라 시계
+};
+std::optional<PullPointSubscription> parseCreatePullPointSubscription(std::string_view xml);
+std::optional<PullPointSubscription> parseRenew(std::string_view xml);
+
+struct NotificationInfo {
+  std::string topic;               // "RuleEngine/CellMotionDetector/Motion" 꼴(parseEventTopics 와 같은 모양)
+  std::optional<int64_t> utc_us;   // Message@UtcTime(카메라 시계)
+  std::string property_operation;  // Initialized · Changed · Deleted(없으면 "")
+  nlohmann::json source = nlohmann::json::object(), data = nlohmann::json::object();  // SimpleItem Name → Value
+};
+// PullMessages 응답. 응답 요소가 없으면 nullopt, 알림이 없으면 빈 목록.
+std::optional<std::vector<NotificationInfo>> parsePullMessages(std::string_view xml);
+
 // DeviceIO GetVideoSources · GetAudioSources → 토큰 목록
 std::vector<std::string> parseIoTokens(std::string_view xml);
 // DeviceIO GetDigitalInputs → [{"token","idle_state"}]

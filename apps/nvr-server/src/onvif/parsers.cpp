@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstdio>
 #include <map>
 #include <set>
 #include <sstream>
@@ -451,6 +452,104 @@ std::optional<std::vector<std::string>> parseEventTopics(std::string_view text) 
     }
   };
   walk(walk, xml::child(r, "TopicSet"), "");
+  return out;
+}
+
+namespace {
+
+// xs:dateTime("2026-10-25T08:15:30Z" · 소수 초 · "+09:00" 꼴 오프셋) → UTC µs. 오프셋이 없으면 UTC 로 본다.
+std::optional<int64_t> parseXsDateTime(const std::string& s) {
+  int y = 0, mo = 0, d = 0, h = 0, mi = 0, n = 0;
+  double sec = 0;
+  if (std::sscanf(s.c_str(), "%d-%d-%dT%d:%d:%lf%n", &y, &mo, &d, &h, &mi, &sec, &n) != 6) return std::nullopt;
+  using namespace std::chrono;
+  year_month_day ymd{year(y), month(static_cast<unsigned>(mo)), day(static_cast<unsigned>(d))};
+  if (!ymd.ok()) return std::nullopt;
+  int64_t us = duration_cast<microseconds>((sys_days(ymd) + hours(h) + minutes(mi)).time_since_epoch()).count() +
+               static_cast<int64_t>(sec * 1e6);
+  std::string_view tz(s.c_str() + n);
+  int oh = 0, om = 0;
+  if (!tz.empty() && (tz[0] == '+' || tz[0] == '-') && std::sscanf(tz.data() + 1, "%d:%d", &oh, &om) == 2)
+    us -= (tz[0] == '-' ? -1 : 1) * (int64_t{oh} * 3600 + om * 60) * 1'000'000;
+  return us;
+}
+
+PullPointSubscription subscriptionTimes(xml_node r) {
+  PullPointSubscription s;
+  s.current_us = parseXsDateTime(xml::text(xml::child(r, "CurrentTime")));
+  s.termination_us = parseXsDateTime(xml::text(xml::child(r, "TerminationTime")));
+  return s;
+}
+
+// SimpleItem Name="…" Value="…" → {Name: Value}
+json simpleItems(xml_node n) {
+  json j = json::object();
+  for (auto it : xml::children(n, "SimpleItem")) j[xml::attr(it, "Name")] = xml::attr(it, "Value");
+  return j;
+}
+
+}  // namespace
+
+std::optional<json> parseEventServiceCapabilities(std::string_view text) {
+  pugi::xml_document doc;
+  if (!xml::load(doc, text)) return std::nullopt;
+  auto c = xml::child(response(doc, "GetServiceCapabilitiesResponse"), "Capabilities");
+  if (!c) return std::nullopt;
+  return json{{"ws_pullpoint", xml::attr(c, "WSPullPointSupport") == "true"},
+              {"max_pullpoints", toInt(xml::attr(c, "MaxPullPoints"))}};
+}
+
+std::optional<PullPointSubscription> parseCreatePullPointSubscription(std::string_view text) {
+  pugi::xml_document doc;
+  if (!xml::load(doc, text)) return std::nullopt;
+  auto r = response(doc, "CreatePullPointSubscriptionResponse");
+  auto ref = xml::child(r, "SubscriptionReference");
+  auto s = subscriptionTimes(r);
+  s.address = xml::text(xml::child(ref, "Address"));
+  if (s.address.empty()) return std::nullopt;
+  // 참조 매개변수는 응답 봉투에 선언된 접두사를 쓰므로 조상의 xmlns 선언을 옮겨 붙여 따로 떼어도 읽히게 한다.
+  for (auto c : xml::child(ref, "ReferenceParameters").children()) {
+    if (c.type() != pugi::node_element) continue;
+    pugi::xml_document part;
+    auto copy = part.append_copy(c);
+    for (auto p = c.parent(); p; p = p.parent())
+      for (auto a : p.attributes())
+        if (std::string_view(a.name()).starts_with("xmlns") && !copy.attribute(a.name()))
+          copy.append_attribute(a.name()) = a.value();
+    std::ostringstream os;
+    part.save(os, "", pugi::format_raw | pugi::format_no_declaration);
+    s.reference_parameters += os.str();
+  }
+  return s;
+}
+
+std::optional<PullPointSubscription> parseRenew(std::string_view text) {
+  pugi::xml_document doc;
+  if (!xml::load(doc, text)) return std::nullopt;
+  auto r = response(doc, "RenewResponse");
+  if (!r) return std::nullopt;
+  return subscriptionTimes(r);
+}
+
+std::optional<std::vector<NotificationInfo>> parsePullMessages(std::string_view text) {
+  pugi::xml_document doc;
+  if (!xml::load(doc, text)) return std::nullopt;
+  auto r = response(doc, "PullMessagesResponse");
+  if (!r) return std::nullopt;
+  std::vector<NotificationInfo> out;
+  for (auto nm : xml::children(r, "NotificationMessage")) {
+    NotificationInfo n;
+    // "tns1:RuleEngine/CellMotionDetector/Motion" — 마디마다 접두사를 뗀다.
+    std::istringstream topic(xml::text(xml::child(nm, "Topic")));
+    for (std::string part; std::getline(topic, part, '/');)
+      n.topic += (n.topic.empty() ? "" : "/") + std::string(xml::localName(part.c_str()));
+    auto m = xml::path(nm, {"Message", "Message"});
+    n.utc_us = parseXsDateTime(xml::attr(m, "UtcTime"));
+    n.property_operation = xml::attr(m, "PropertyOperation");
+    n.source = simpleItems(xml::child(m, "Source"));
+    n.data = simpleItems(xml::child(m, "Data"));
+    out.push_back(std::move(n));
+  }
   return out;
 }
 

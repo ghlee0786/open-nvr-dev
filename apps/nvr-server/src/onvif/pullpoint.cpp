@@ -1,0 +1,237 @@
+#include "onvif/pullpoint.h"
+
+#include <algorithm>
+#include <condition_variable>
+#include <cstdio>
+#include <optional>
+
+#include "nvrcore/log.h"
+#include "nvrcore/time.h"
+#include "nvrcore/uuid.h"
+#include "onvif/parsers.h"
+#include "onvif/soap.h"
+
+namespace nvr::server::onvif {
+
+using nlohmann::json;
+using std::chrono::milliseconds;
+using Clock = std::chrono::steady_clock;
+
+namespace {
+
+constexpr const char* kCreateAction = "http://www.onvif.org/ver10/events/wsdl/EventPortType/CreatePullPointSubscriptionRequest";
+constexpr const char* kPullAction = "http://www.onvif.org/ver10/events/wsdl/PullPointSubscription/PullMessagesRequest";
+constexpr const char* kSyncAction =
+    "http://www.onvif.org/ver10/events/wsdl/PullPointSubscription/SetSynchronizationPointRequest";
+constexpr const char* kRenewAction = "http://docs.oasis-open.org/wsn/bw-2/SubscriptionManager/RenewRequest";
+constexpr const char* kUnsubscribeAction = "http://docs.oasis-open.org/wsn/bw-2/SubscriptionManager/UnsubscribeRequest";
+
+// 구독 주소로 보내는 요청은 WS-Addressing Action · To 와 참조 매개변수를 싣는다 — 이것으로 구독을 가리는 카메라가 있다.
+// wsa 접두사는 봉투에 선언돼 있지 않아 요소마다 선언한다.
+std::string addressing(const char* action, const std::string& to, const std::string& reference_parameters) {
+  constexpr const char* ns = " xmlns:wsa=\"http://www.w3.org/2005/08/addressing\"";
+  return std::string("<wsa:Action") + ns + ">" + action + "</wsa:Action><wsa:To" + ns + ">" + xmlEscape(to) +
+         "</wsa:To>" + reference_parameters;
+}
+
+// 60000ms → "PT60S", 1500ms → "PT1.500S"
+std::string isoDuration(milliseconds d) {
+  const long long ms = std::max<long long>(d.count(), 1);
+  if (ms % 1000 == 0) return "PT" + std::to_string(ms / 1000) + "S";
+  char buf[48];
+  std::snprintf(buf, sizeof buf, "PT%lld.%03lldS", ms / 1000, ms % 1000);
+  return buf;
+}
+
+// 카메라는 구독 주소에 자기 쪽 IP(NAT · 다른 망)를 넣기도 한다 — host 가 events 주소와 다르면 events 주소의
+// host:port 로 보낸다(probe 의 onDevice 와 같은 생각: 우리가 실제로 닿은 HTTP 서버가 구독 관리자도 맡는다).
+std::string reachable(const std::string& address, const std::string& events_url) {
+  auto a = parseUrl(address);
+  auto e = parseUrl(events_url);
+  if (!a || !e) return address;
+  if (a->host != e->host) {
+    a->host = e->host;
+    a->port = e->port;
+  }
+  return urlString(*a);
+}
+
+// 슬롯 부족(MaxPullPoints) — 카메라마다 Fault 문구가 달라 흔한 표현을 본다.
+bool slotShortage(const SoapResult& r) {
+  if (!r.fault) return false;
+  std::string all = r.fault->subcode + " " + r.fault->reason;
+  for (const char* k : {"MaxPullPoint", "MaxNotificationProducers", "TooMany", "OutOfResources"})
+    if (all.find(k) != std::string::npos) return true;
+  return false;
+}
+
+}  // namespace
+
+PullPointSubscriber::PullPointSubscriber(PullPointTarget target, PullPointOptions opts, EventFn on_event,
+                                         PersistFn persist)
+    : target_(std::move(target)), opts_(opts), on_event_(std::move(on_event)), persist_(std::move(persist)) {
+  status_ = {{"state", "starting"}, {"since_us", nvr::nowUs()}, {"notifications", 0}, {"renewals", 0}};
+  thread_ = std::jthread([this](std::stop_token st) { run(st); });
+}
+
+PullPointSubscriber::~PullPointSubscriber() = default;  // thread_ 가 먼저 소멸하며 멈춤을 알리고 join 한다
+
+json PullPointSubscriber::status() const {
+  std::lock_guard lk(mu_);
+  return status_;
+}
+
+void PullPointSubscriber::setState(const std::string& state, const std::string& reason, const std::string& detail,
+                                   int64_t retry_at_us) {
+  std::lock_guard lk(mu_);
+  for (const char* k : {"reason", "detail", "retry_at_us", "address"}) status_.erase(k);
+  status_["state"] = state;
+  status_["since_us"] = nvr::nowUs();
+  if (!reason.empty()) status_["reason"] = reason;
+  if (!detail.empty()) status_["detail"] = detail;
+  if (retry_at_us) status_["retry_at_us"] = retry_at_us;
+}
+
+void PullPointSubscriber::unavailable(const std::string& reason, const std::string& detail) {
+  bool first;
+  {
+    std::lock_guard lk(mu_);
+    first = !unavailable_reported_;
+    unavailable_reported_ = true;
+  }
+  const int64_t retry_ms = opts_.backoff.count();
+  setState("unavailable", reason, detail, nvr::nowUs() + retry_ms * 1000);
+  json data = {{"reason", reason}, {"detail", detail}, {"retry_ms", retry_ms}, {"max_pullpoints", target_.max_pullpoints}};
+  nvr::log::json({{"level", "warn"}, {"event", "camera.event_unavailable"}, {"camera_id", target_.camera_id}, {"data", data}});
+  // 이벤트는 사용 가능 → 불가로 바뀔 때만 낸다 — 계속 실패하는 카메라가 30초마다 이벤트를 쌓지 않게(로그는 매번).
+  if (!first || !on_event_) return;
+  nvr::dto::Event ev;
+  ev.id = nvr::Uuid::generate().str();
+  ev.camera_id = target_.camera_id;
+  ev.type = "camera.event_unavailable";
+  ev.severity = 2;
+  ev.start_us = ev.end_us = nvr::nowUs();
+  ev.source = "onvif";
+  ev.data = std::move(data);
+  on_event_(ev);
+}
+
+void PullPointSubscriber::run(std::stop_token st) {
+  // PullMessages 는 Timeout 까지 붙잡혀 있으므로 HTTP 읽기 시한은 그보다 넉넉해야 한다.
+  SoapClient soap(target_.username, target_.password, target_.time_offset_ms,
+                  static_cast<int>((opts_.pull_timeout + milliseconds(10000)).count()));
+  auto wait = [&](milliseconds d) {
+    std::mutex m;
+    std::condition_variable_any cv;
+    std::unique_lock lk(m);
+    cv.wait_for(lk, st, d, [] { return false; });
+  };
+  auto unsubscribe = [&](const std::string& address, const std::string& refs) {
+    return soap.call(reachable(address, target_.events_url), "<wsnt:Unsubscribe/>", true,
+                     addressing(kUnsubscribeAction, address, refs));
+  };
+
+  // 앞 프로세스가 비정상으로 끝나 남긴 구독 — 카메라 슬롯을 비우려고 한 번 해제를 시도한다(결과와 무관하게 지운다).
+  if (target_.stale_subscription.is_object()) {
+    auto r = unsubscribe(target_.stale_subscription.value("address", ""),
+                         target_.stale_subscription.value("reference_parameters", ""));
+    nvr::log::json({{"event", "onvif.pullpoint_stale_unsubscribe"}, {"camera_id", target_.camera_id}, {"ok", r.ok},
+                    {"error", r.error}});
+    if (persist_) persist_(nullptr);
+  }
+
+  const std::string create = "<tev:CreatePullPointSubscription><tev:InitialTerminationTime>" +
+                             isoDuration(opts_.termination) +
+                             "</tev:InitialTerminationTime></tev:CreatePullPointSubscription>";
+  const std::string renew =
+      "<wsnt:Renew><wsnt:TerminationTime>" + isoDuration(opts_.termination) + "</wsnt:TerminationTime></wsnt:Renew>";
+  // 다음 Renew 시각 — 카메라가 알린 남은 시간(TerminationTime − CurrentTime, 둘 다 카메라 시계)에서 renew_before 를 뺀다.
+  auto renewAt = [&](const PullPointSubscription& s) {
+    milliseconds left = opts_.termination;
+    if (s.current_us && s.termination_us) left = milliseconds((*s.termination_us - *s.current_us) / 1000);
+    return Clock::now() + left - opts_.renew_before;
+  };
+
+  while (!st.stop_requested()) {
+    setState("starting");
+    auto r = soap.call(target_.events_url, create, true, addressing(kCreateAction, target_.events_url, ""));
+    auto sub = r.ok ? parseCreatePullPointSubscription(r.body) : std::nullopt;
+    if (!sub) {
+      unavailable(slotShortage(r) ? "no_slot" : "subscribe_failed",
+                  r.ok ? "CreatePullPointSubscription 응답을 해석하지 못했다" : r.error);
+      wait(opts_.backoff);
+      continue;
+    }
+    if (persist_) persist_({{"address", sub->address}, {"reference_parameters", sub->reference_parameters}});
+    const std::string http = reachable(sub->address, target_.events_url);
+    auto header = [&](const char* action) { return addressing(action, sub->address, sub->reference_parameters); };
+    auto renew_at = renewAt(*sub);
+
+    // 진행 중인 모션 · IO 상태를 Initialized 알림으로 다시 받는다. 못 해도 구독은 쓴다.
+    if (auto s = soap.call(http, "<tev:SetSynchronizationPoint/>", true, header(kSyncAction)); !s.ok)
+      nvr::log::json({{"level", "warn"}, {"event", "onvif.pullpoint_sync_failed"}, {"camera_id", target_.camera_id},
+                      {"error", s.error}});
+    setState("subscribed");
+    {
+      std::lock_guard lk(mu_);
+      status_["address"] = sub->address;
+      unavailable_reported_ = false;
+    }
+    nvr::log::json({{"event", "onvif.pullpoint_subscribed"}, {"camera_id", target_.camera_id}, {"address", sub->address}});
+
+    std::string fail_reason, fail_detail;
+    while (!st.stop_requested()) {
+      const auto now = Clock::now();
+      if (now >= renew_at) {
+        auto rr = soap.call(http, renew, true, header(kRenewAction));
+        auto rs = rr.ok ? parseRenew(rr.body) : std::nullopt;
+        if (!rs) {
+          fail_reason = "renew_failed";
+          fail_detail = rr.ok ? "Renew 응답을 해석하지 못했다" : rr.error;
+          break;
+        }
+        renew_at = renewAt(*rs);
+        std::lock_guard lk(mu_);
+        status_["renewals"] = status_["renewals"].get<int>() + 1;
+        continue;
+      }
+      // long-poll 이 Renew 시각을 넘기지 않게 Timeout 을 줄인다.
+      auto t = std::min(opts_.pull_timeout, std::chrono::ceil<milliseconds>(renew_at - now));
+      auto pr = soap.call(http,
+                          "<tev:PullMessages><tev:Timeout>" + isoDuration(t) + "</tev:Timeout><tev:MessageLimit>" +
+                              std::to_string(opts_.message_limit) + "</tev:MessageLimit></tev:PullMessages>",
+                          true, header(kPullAction));
+      auto msgs = pr.ok ? parsePullMessages(pr.body) : std::nullopt;
+      if (!msgs) {
+        fail_reason = "pull_failed";
+        fail_detail = pr.ok ? "PullMessages 응답을 해석하지 못했다" : pr.error;
+        break;
+      }
+      for (const auto& n : *msgs) {
+        nvr::dto::Event ev;
+        ev.id = nvr::Uuid::generate().str();
+        ev.camera_id = target_.camera_id;
+        ev.type = "onvif.notification";
+        ev.severity = 1;
+        // 이벤트 시각 = 메시지 UtcTime 을 우리 시계로 보정한 값(R5.4). 없으면 받은 시각.
+        ev.start_us = ev.end_us = n.utc_us ? *n.utc_us - target_.time_offset_ms * 1000 : nvr::nowUs();
+        ev.source = "onvif";
+        ev.data = {{"topic", n.topic}, {"property_operation", n.property_operation}, {"source", n.source}, {"data", n.data}};
+        {
+          std::lock_guard lk(mu_);
+          status_["notifications"] = status_["notifications"].get<int>() + 1;
+        }
+        if (on_event_) on_event_(ev);
+      }
+    }
+    // 멈춤이든 실패든 구독을 놓는다(실패면 카메라 슬롯을 비우려는 시도). 해제를 못 하면 주소를 남겨 다음 시작 때 다시 시도한다.
+    auto u = unsubscribe(sub->address, sub->reference_parameters);
+    if (u.ok && persist_) persist_(nullptr);
+    if (st.stop_requested()) break;
+    unavailable(fail_reason, fail_detail);
+    wait(opts_.backoff);
+  }
+  setState("stopped");
+}
+
+}  // namespace nvr::server::onvif
