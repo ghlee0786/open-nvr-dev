@@ -15,6 +15,7 @@
 
 | 2026-10-25 13:5x | 서버 c01 + c02 → main accept | 1 | t-20261025-115558-f725 | 받아들임(검사 745 통과 · 1 실패) | 실패 1건은 기준선(97ad835)에도 있던 것 — 새 실패 아님. 아마 RealServer.LoginLayoutAndLiveVideoFromServerProcess(TLS 뒤 평문 연결, 클라이언트 c1 이 고침) | main 6f83513 | |
 | 2026-10-25 14:35 | client-phase2-wip + 클라이언트 c1 → main accept | 1 | t-20261025-115344-1be4 | 거절 — main 을 작업 브랜치에 들인 뒤 검사 973 통과 · 3 실패(기준선 a696418 은 0) | RealServer.LoginLayoutAndLiveVideoFromServerProcess · RolesPageTest.LoadsUsersProfilesAndMatrix · MediaTlsTest.OneTicketConnectionOpensTwoCamerasWithPerOpenTickets — 서버 O22(판 · 경로 · 포트 공급자)와 클라이언트 TLS 의 상호작용 또는 흔들림 추정. 같은 작업을 resume 해 고침 | 브랜치 harness/t-20261025-115344-1be4(46dd042, main 포함) | |
+| 2026-10-25 15:30–16:30 | 격리 f-20261025-152126-deaa · c01 전체 검사 복구 | 1(작업 안) | t-20261025-153029-c0a3 | 작업 안 검사 두 번 무효(종료 1 · 종료 8 — 974 중 8 실패) | **운영 실수**: factory 를 띄울 때 준 환경 변수 `_CL_=/MP2` 가 Git Bash 에서 `C:\Program Files\Git\MP2` 로 바뀌어 구성이 실패하고, CMakeCache 에 CMAKE_CXX_FLAGS 가 빈 값으로 남아 `/EHsc` 없이 빌드 → 예외 쓰는 시험 8건 실패. 코드 결함 아님. check.ps1 이 스스로 막도록 c01 에 지시함 | 작업 PLAN.md 의 "발견" | |
 
 ## 이전 PC 의 실패(2026-10-23 ~ 24, git 이력에서)
 
