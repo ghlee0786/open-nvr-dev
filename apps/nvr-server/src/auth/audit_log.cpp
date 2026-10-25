@@ -73,6 +73,7 @@ constexpr CategoryRule kCategories[] = {
     {"system.clock_unsynced", "security"},
     {"integrity.", "security"},
     {"config.reseal", "security"},
+    {"config.profile", "security"},
     {"system.doctor", "security"},
     {"system.diagnostics", "security"},
     {"system.upgrade_window", "security"},

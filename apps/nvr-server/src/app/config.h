@@ -38,6 +38,11 @@ struct Config {
   uint32_t kek_iterations = 600000, password_iterations = 600000;
   std::string bootstrap_admin_password;
   int live_linger_s = 30;
+  struct {
+    // 무결성 검사 범위(PRD R21.8): standard(LGPL 라이브러리만 다르면 경고 뒤 계속) · certified(거부). 설치 때 정하고
+    // 바꾸는 것은 nvr-server --set-profile 뿐이다. 그 밖 값은 loadConfig 가 거부한다.
+    std::string profile = "standard";
+  } product;
 };
 
 // 실행 인자로 설정 파일 값을 덮어쓴다(개발 판만 — 설치판은 main 이 이 인자를 거부한다).

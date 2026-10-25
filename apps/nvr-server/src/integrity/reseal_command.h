@@ -9,6 +9,13 @@
 
 namespace nvr::server::integrity {
 
+// 로컬 관리 CLI(--reseal-config · --set-profile)가 함께 쓰는 확인.
+struct LocalAdmin {
+  bool ok = false;
+  std::string how;  // ok 면 확인 방법(elevated · root · test_assume), 아니면 거부 사유(not_admin · remote_session)
+};
+LocalAdmin checkLocalAdmin();
+
 // nvr::log::init · kc_init 이 끝난 뒤 부른다. 성공 0 · 거부 또는 실패 1.
 int runResealConfig(const app::Config& cfg, const std::string& passphrase);
 
