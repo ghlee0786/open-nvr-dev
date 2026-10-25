@@ -35,8 +35,14 @@ QString themeStyleSheet(Theme theme);
 
 // 앱 글꼴(본문 글꼴 대체 순서 + 논리 px 크기). weight 는 400 · 500 · 600 만 쓴다.
 QFont uiFont(int px, QFont::Weight weight = QFont::Normal);
+// 반 px 크기(t-help 12.5 — metrics::kTextHelp)용
+QFont uiFontF(double px, QFont::Weight weight = QFont::Normal);
+// 코드성 값(요소 ID · IP · 키 · OSD 시각) 글꼴 — IBM Plex Mono → Consolas → 맑은 고딕
+QFont monoFont(int px, QFont::Weight weight = QFont::Normal);
 // 바뀌는 숫자(시각 · 경과 초 · % · fps)의 폭을 고정한다(OpenType tnum).
 void setTabularNumbers(QFont& font);
+// 시스템 고대비 테마가 켜졌나(Windows SPI_GETHIGHCONTRAST, 다른 OS 는 false)
+bool systemHighContrast();
 
 class ThemeManager : public QObject {
   Q_OBJECT
@@ -51,6 +57,10 @@ class ThemeManager : public QObject {
   // client.ini 에서 다시 읽어 적용한다(저장 값이 없으면 다크).
   void restore();
   QColor color(QStringView token) const { return themeColor(theme_, token); }
+  // Windows 고대비(SPI_GETHIGHCONTRAST)가 켜졌으면 사용자 팔레트 · QSS 대신 시스템 팔레트를 쓴다(K11 — 영상 고정색 ·
+  // 의미 아이콘은 그대로). 처음과 시스템 테마가 바뀔 때 스스로 읽는다. setHighContrast 는 그 판단을 덮어쓴다(시험).
+  bool highContrast() const { return high_contrast_; }
+  void setHighContrast(bool on);
 
  signals:
   void themeChanged(nvr::client::ui::Theme theme);
@@ -58,8 +68,10 @@ class ThemeManager : public QObject {
  private:
   ThemeManager();
   void apply();
+  bool eventFilter(QObject* watched, QEvent* event) override;
 
   Theme theme_ = Theme::Dark;
+  bool high_contrast_ = false;
 };
 
 }  // namespace nvr::client::ui

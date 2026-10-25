@@ -3,18 +3,25 @@
 #include <algorithm>
 #include <utility>
 
+#include <QApplication>
+#include <QDateTime>
 #include <QDockWidget>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
 #include <QSignalBlocker>
+#include <QShortcut>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStatusBar>
+#include <QTimer>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include "common/product.h"
 #include "ui/app_bar.h"
+#include "ui/help_button.h"
+#include "ui/kit/format_time.h"
 #include "ui/metrics.h"
 #include "ui/theme.h"
 
@@ -61,7 +68,95 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   }
   stack_->setCurrentWidget(pages_[workspace_]);
   app_bar_->setWorkspace(workspace_);
-  statusBar();  // 상태 표시줄을 처음부터 보이게 만든다
+  buildStatusBar();
+
+  // F6 · Shift+F6: 구역 순환(디자인 시스템 10.2 — AppBar → 왼쪽 도크 → 중앙 → 오른쪽 도크 → 상태 표시줄)
+  const std::pair<QKeySequence, int> keys[] = {{QKeySequence(Qt::Key_F6), 1}, {QKeySequence(Qt::SHIFT | Qt::Key_F6), -1}};
+  for (const auto& [key, step] : keys) {
+    auto* sc = new QShortcut(key, this);
+    sc->setObjectName(step > 0 ? QStringLiteral("regionNext") : QStringLiteral("regionPrev"));
+    connect(sc, &QShortcut::activated, this, [this, step] { cycleRegion(step); });
+  }
+}
+
+QList<QWidget*> MainWindow::focusRegions() const {
+  QList<QWidget*> left, right;
+  for (QDockWidget* d : findChildren<QDockWidget*>(Qt::FindDirectChildrenOnly)) {
+    if (!d->isVisible()) continue;
+    const Qt::DockWidgetArea area = dockWidgetArea(d);
+    (area == Qt::RightDockWidgetArea ? right : left) << d;
+  }
+  auto byPos = [](QWidget* a, QWidget* b) { return std::pair(a->y(), a->x()) < std::pair(b->y(), b->x()); };
+  std::sort(left.begin(), left.end(), byPos);
+  std::sort(right.begin(), right.end(), byPos);
+  QList<QWidget*> out{app_bar_};
+  out << left << split_ << right << statusBar();
+  return out;
+}
+
+void MainWindow::cycleRegion(int step) {
+  const QList<QWidget*> regions = focusRegions();
+  QWidget* focus = QApplication::focusWidget();
+  int at = -1;
+  for (int i = 0; i < regions.size(); ++i)
+    if (focus && (regions[i] == focus || regions[i]->isAncestorOf(focus))) at = i;
+  const int n = static_cast<int>(regions.size());
+  for (int k = 1; k <= n; ++k) {
+    QWidget* region = regions[((at + step * k) % n + n) % n];
+    // 그 구역에서 탭 순서상 첫 번째로 포커스를 받을 수 있는 위젯
+    QWidget* w = region;
+    for (int guard = 0; guard < 4096; ++guard) {
+      w = w->nextInFocusChain();
+      if (w == region) break;
+      if (region->isAncestorOf(w) && w->isVisible() && w->isEnabled() && (w->focusPolicy() & Qt::TabFocus)) {
+        w->setFocus(Qt::ShortcutFocusReason);  // 키보드 이동 — 포커스 링이 보인다
+        return;
+      }
+    }
+  }
+}
+
+void MainWindow::buildStatusBar() {
+  // 상태 표시줄(S1-16 · 캔버스 Main 아래 줄): 화면 · 조립이 넣는 항목(addStatusWidget) 뒤에 ? 설명 · [시스템 상태] · 현재 시각.
+  // 높이 24 · ch 바탕 · t-sm tx3 은 앱 QSS(QStatusBar)가 준다.
+  QStatusBar* bar = statusBar();
+  bar->setSizeGripEnabled(false);
+  status_tail_ = new QWidget(bar);
+  status_tail_->setObjectName(QStringLiteral("statusTail"));
+  auto* box = new QHBoxLayout(status_tail_);
+  box->setContentsMargins(0, 0, 0, 0);
+  box->setSpacing(0);
+  auto* help = new HelpButton(
+      QStringLiteral("상태 표시줄"),
+      QStringLiteral("연결은 영상이 들어오는 카메라 수, 녹화는 최근 세그먼트를 실제로 닫은 카메라 수입니다. 둘이 다르면 연결됐지만 "
+                     "녹화가 안 되는 카메라가 있습니다."),
+      QStringLiteral("타일의 REC 도 같은 기준입니다(녹화 안 됨 = 연결만 됨). 저장 사용률 · 예상 보존 · 복제 지연은 서버 값이며, "
+                     "주의 이상이면 늘 보입니다. 시스템 상태를 누르면 S18 로 갑니다."),
+      status_tail_);
+  box->addWidget(help);
+  box->addSpacing(metrics::kSpaceMd);
+  // [시스템 상태] — 시스템 상태 창(S18, 도구 창 id "health")이 등록돼 있을 때만 보인다
+  health_link_ = new QToolButton(status_tail_);
+  health_link_->setObjectName(QStringLiteral("statusSystemHealth"));
+  health_link_->setText(QStringLiteral("시스템 상태"));
+  health_link_->setAutoRaise(true);
+  health_link_->setCursor(Qt::PointingHandCursor);  // 링크만 손 모양(디자인 시스템 11절)
+  health_link_->hide();
+  connect(health_link_, &QToolButton::clicked, this, [this] { openToolWindow(QStringLiteral("health")); });
+  box->addWidget(health_link_);
+  clock_ = new QLabel(status_tail_);
+  clock_->setObjectName(QStringLiteral("statusClock"));
+  QFont mono = monoFont(metrics::kTextSm);
+  setTabularNumbers(mono);
+  clock_->setFont(mono);
+  box->addWidget(clock_);
+  bar->addPermanentWidget(status_tail_);
+  auto tick = [this] { clock_->setText(kit::formatTime(QDateTime::currentMSecsSinceEpoch() * 1000)); };
+  tick();
+  auto* timer = new QTimer(this);
+  timer->setInterval(1000);
+  connect(timer, &QTimer::timeout, this, tick);
+  timer->start();
 }
 
 void MainWindow::setWorkspaceWidget(Workspace w, QWidget* widget) {
@@ -90,7 +185,14 @@ void MainWindow::setWorkspace(Workspace w) {
 
 void MainWindow::showNotice(const QString& text, int ms) { statusBar()->showMessage(text, ms); }
 
-void MainWindow::addStatusWidget(QWidget* widget) { statusBar()->addPermanentWidget(widget); }
+void MainWindow::addStatusWidget(QWidget* widget) {
+  // ? · [시스템 상태] · 시각은 늘 끝에 둔다 — 그 앞에 넣는다
+  QStatusBar* bar = statusBar();
+  bar->removeWidget(status_tail_);
+  bar->addPermanentWidget(widget);
+  bar->addPermanentWidget(status_tail_);
+  status_tail_->show();
+}
 
 QDockWidget* MainWindow::addDock(Qt::DockWidgetArea area, const QString& id, const QString& title, QWidget* widget) {
   if (auto* existing = findChild<QDockWidget*>(id, Qt::FindDirectChildrenOnly)) {
@@ -241,6 +343,7 @@ void MainWindow::addToolWindow(const QString& id, const QString& title, Factory 
   ToolWindow& t = tools_[id];
   delete t.window;
   t = {title, std::move(factory), nullptr};
+  if (id == QStringLiteral("health")) health_link_->show();
 }
 
 QWidget* MainWindow::openToolWindow(const QString& id) {

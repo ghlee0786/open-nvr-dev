@@ -4,7 +4,10 @@
 #   -NoBuild: 빌드를 건너뛴다(build/e2e 가 이미 있을 때) · -Reset: 데모 데이터(data/demo)를 지우고 처음부터
 #   -Keep: 끝나도 서버 · 카메라를 내리지 않는다(다음에 -NoBuild 로 다시 돌리기 전 -Stop 한 번)
 #   -Stop: 남은 서버 · 카메라만 정리하고 끝낸다
-#   -ApiPort · -MediaPort · -DriverPort: 주지 않으면 빈 포트를 고른다(-Keep 으로 남긴 서버에 -NoBuild 로 다시 붙을 때는 같은 값을 준다)
+#   -ApiPort · -MediaPort · -DriverPort: 주지 않으면 빈 포트를 고른다(scripts/e2e/ports.ps1 의 Get-FreePort —
+#     -Keep 으로 남긴 서버에 -NoBuild 로 다시 붙을 때는 같은 값을 준다)
+#   -LockTimeoutSec: 헤디드 실행은 기계 전체에서 하나만 — %LOCALAPPDATA%\nvr-dev\e2e.lock 을 배타적으로 잡는다
+#     (scripts/e2e/lock.ps1). 다른 실행이 쥐고 있으면 이만큼(기본 1800초) 기다렸다가 실패한다. 빌드는 잠금 밖에서 한다.
 # 서버가 TLS 판(서버 보안 2차)이면 서버가 만든 인증서의 SHA-256 지문(데모 스크립트가 run.json 에 남김)을 클라이언트에 --fingerprint 로 준다.
 # 시나리오 형식 · 산출물 위치는 apps/nvr-client/e2e/README.md. 산출물은 data/e2e/<시나리오>/ · data/e2e/compare/.
 param(
@@ -15,27 +18,22 @@ param(
   [switch]$Stop,
   [int]$ApiPort = 0,
   [int]$MediaPort = 0,
-  [int]$DriverPort = 0
+  [int]$DriverPort = 0,
+  [int]$LockTimeoutSec = 1800
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-# 포트를 주지 않으면(0) 127.0.0.1 의 빈 포트를 포트 0 으로 열어 받는다 — 여러 작업이 E2E 를 함께 돌려도 겹치지 않게
-function Get-FreePort {
-  $l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
-  $l.Start()
-  try { return $l.LocalEndpoint.Port } finally { $l.Stop() }
-}
-if ($ApiPort -eq 0) { $ApiPort = Get-FreePort }
-if ($MediaPort -eq 0) { do { $MediaPort = Get-FreePort } while ($MediaPort -eq $ApiPort) }
-if ($DriverPort -eq 0) { do { $DriverPort = Get-FreePort } while ($DriverPort -in @($ApiPort, $MediaPort)) }
+# 빈 포트 · 배타 잠금 도우미(다른 스크립트도 같은 것을 dot-source 한다)
+. (Join-Path $PSScriptRoot "e2e\ports.ps1")
+. (Join-Path $PSScriptRoot "e2e\lock.ps1")
 
 # 데모 스크립트의 관리자 계정(.dev/run-demo.ps1 과 같아야 한다)
 $adminUser = "admin"
 $adminPassword = "Demo!2026nvr"
 $buildDir = "build/e2e"
-$apiBase = "http://127.0.0.1:$ApiPort"  # TLS 판이면 데모 스크립트가 띄운 뒤 run.json 의 api_base(https)로 바꾼다
+$apiBase = $null  # 잠금을 잡고 포트를 고른 뒤 정한다. TLS 판이면 데모 스크립트가 띄운 뒤 run.json 의 api_base(https)로 바꾼다
 $fingerprint = $null
 $outRoot = Join-Path $root "data\e2e"
 $demo = Join-Path $root ".dev\run-demo.ps1"
@@ -53,6 +51,18 @@ function Find-CMake {
     if (Test-Path $p) { return $p }
   }
   throw "cmake 를 찾지 못했다(PATH 또는 Visual Studio 2022)"
+}
+
+# CMake 생성기: NVR_CMAKE_GENERATOR → 설치된 Visual Studio 판(scripts/check.ps1 과 같은 규칙). 프리셋은 2022 를 적어 두므로
+# 2026 만 있는 PC 에서는 -G 로 덮어쓴다.
+function Find-Generator {
+  if ($env:NVR_CMAKE_GENERATOR) { return $env:NVR_CMAKE_GENERATOR }
+  $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+  if ((Test-Path $vswhere) -and -not (& $vswhere -version "[17.0,18.0)" -products * -property installationPath) -and
+      (& $vswhere -version "[18.0,19.0)" -products * -property installationPath)) {
+    return "Visual Studio 18 2026"
+  }
+  return "Visual Studio 17 2022"
 }
 
 function Find-Deps {
@@ -85,7 +95,12 @@ $env:NVR_DEPS = $deps
 if (-not $NoBuild) {
   $cmake = Find-CMake
   Say "1/4 e2e 프리셋으로 구성 · 빌드한다($buildDir — nvr-server · nvr-client)"
-  & $cmake --preset e2e
+  $gen = Find-Generator
+  $cfgArgs = @("--preset", "e2e", "-G", $gen)
+  # 다른 생성기로 구성된 캐시가 있으면 처음부터 다시 구성한다(같은 build 폴더에 생성기를 바꿀 수 없다)
+  $cache = Join-Path $root "$buildDir\CMakeCache.txt"
+  if ((Test-Path $cache) -and -not (Select-String -Path $cache -SimpleMatch "CMAKE_GENERATOR:INTERNAL=$gen" -Quiet)) { $cfgArgs += "--fresh" }
+  & $cmake @cfgArgs
   if ($LASTEXITCODE -ne 0) { throw "cmake 구성 실패(--preset e2e)" }
   & $cmake --build --preset e2e --parallel
   if ($LASTEXITCODE -ne 0) { throw "빌드 실패(--preset e2e)" }
@@ -206,38 +221,51 @@ function Invoke-Scenario($file) {
   return [pscustomobject]$result
 }
 
-# ---------------------------------------------------------------- 2. 서버 + 더미 카메라
-$demoArgs = @("-BuildDir", $buildDir, "-NoClient", "-ApiPort", "$ApiPort", "-MediaPort", "$MediaPort")
-if ($Reset) { $demoArgs += "-Reset" }
-Say "2/4 서버 · 더미 카메라를 띄운다(.dev/run-demo.ps1 — REST $apiBase)"
-$code = Invoke-Demo $demoArgs
-if ($code -ne 0) {
-  Invoke-Demo @("-Stop") | Out-Null
-  throw "데모 서버를 띄우지 못했다(종료 코드 $code)"
-}
-# 데모 스크립트가 정한 REST 주소(TLS 판이면 https)와 클라이언트가 고정할 서버 인증서 지문
-$demoRun = Get-Content (Join-Path $root "data\demo\run.json") -Raw | ConvertFrom-Json
-if ($demoRun.api_base) { $apiBase = $demoRun.api_base }
-if ($demoRun.fingerprint) { $fingerprint = $demoRun.fingerprint; Say "  TLS 판 서버 — 클라이언트에 서버 인증서 지문(--fingerprint)을 준다" }
-
-# ---------------------------------------------------------------- 3. 시나리오
-$results = @()
+# ---------------------------------------------------------------- 잠금 → 포트
+# 여기부터 끝까지(예외 포함) 잠금을 쥔다. 포트는 잠금을 잡은 뒤 고른다 — 오래 기다리는 사이 다른 것이 쓸 수 있다.
+$e2eLock = Enter-E2ELock -TimeoutSec $LockTimeoutSec -Note "$root $Scenario"
 try {
-  foreach ($f in $scenarioFiles) {
-    Say "3/4 시나리오 $($f.Name)"
-    $r = Invoke-Scenario $f
-    if ($r.결과 -eq "통과") { Say "  통과($($r.'시간(초)')초)" } else { Warn "  실패: $($r.이유)" }
-    $results += $r
-  }
-} finally {
-  if ($Keep) { Warn "4/4 -Keep — 서버 · 카메라를 그대로 둔다(정리: scripts/e2e.ps1 -Stop)" }
-  else { Say "4/4 정리"; Invoke-Demo @("-Stop") | Out-Null }
-}
+  if ($ApiPort -eq 0) { $ApiPort = Get-FreePort }
+  if ($MediaPort -eq 0) { $MediaPort = Get-FreePort -Exclude @($ApiPort) }
+  if ($DriverPort -eq 0) { $DriverPort = Get-FreePort -Exclude @($ApiPort, $MediaPort) }
+  $apiBase = "http://127.0.0.1:$ApiPort"
+  Say "  잠금을 잡았다 — REST $ApiPort · Media $MediaPort · 드라이버 $DriverPort"
 
-$results | Format-Table -AutoSize -Wrap | Out-String -Width 200 | Write-Host
-New-Item -ItemType Directory -Force $outRoot | Out-Null
-$results | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 (Join-Path $outRoot "results.json")
-$failed = @($results | Where-Object { $_.결과 -ne "통과" }).Count
+  # ---------------------------------------------------------------- 2. 서버 + 더미 카메라
+  $demoArgs = @("-BuildDir", $buildDir, "-NoClient", "-ApiPort", "$ApiPort", "-MediaPort", "$MediaPort")
+  if ($Reset) { $demoArgs += "-Reset" }
+  Say "2/4 서버 · 더미 카메라를 띄운다(.dev/run-demo.ps1 — REST $apiBase)"
+  $code = Invoke-Demo $demoArgs
+  if ($code -ne 0) {
+    Invoke-Demo @("-Stop") | Out-Null
+    throw "데모 서버를 띄우지 못했다(종료 코드 $code)"
+  }
+  # 데모 스크립트가 정한 REST 주소(TLS 판이면 https)와 클라이언트가 고정할 서버 인증서 지문
+  $demoRun = Get-Content (Join-Path $root "data\demo\run.json") -Raw | ConvertFrom-Json
+  if ($demoRun.api_base) { $apiBase = $demoRun.api_base }
+  if ($demoRun.fingerprint) { $fingerprint = $demoRun.fingerprint; Say "  TLS 판 서버 — 클라이언트에 서버 인증서 지문(--fingerprint)을 준다" }
+
+  # ---------------------------------------------------------------- 3. 시나리오
+  $results = @()
+  try {
+    foreach ($f in $scenarioFiles) {
+      Say "3/4 시나리오 $($f.Name)"
+      $r = Invoke-Scenario $f
+      if ($r.결과 -eq "통과") { Say "  통과($($r.'시간(초)')초)" } else { Warn "  실패: $($r.이유)" }
+      $results += $r
+    }
+  } finally {
+    if ($Keep) { Warn "4/4 -Keep — 서버 · 카메라를 그대로 둔다(정리: scripts/e2e.ps1 -Stop)" }
+    else { Say "4/4 정리"; Invoke-Demo @("-Stop") | Out-Null }
+  }
+
+  $results | Format-Table -AutoSize -Wrap | Out-String -Width 200 | Write-Host
+  New-Item -ItemType Directory -Force $outRoot | Out-Null
+  $results | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 (Join-Path $outRoot "results.json")
+  $failed = @($results | Where-Object { $_.결과 -ne "통과" }).Count
+} finally {
+  Exit-E2ELock $e2eLock
+}
 if ($failed -gt 0) { Warn "실패 $failed / $($results.Count)"; exit 1 }
 Say "모두 통과 $($results.Count) / $($results.Count)"
 exit 0

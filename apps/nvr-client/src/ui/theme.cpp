@@ -3,12 +3,18 @@
 #include <utility>
 
 #include <QApplication>
+#include <QEvent>
 #include <QRegularExpression>
 #include <QSettings>
+#include <QWidget>
 
 #include "common/paths.h"
 #include "ui/focus_ring.h"
 #include "ui/metrics.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace nvr::client::ui {
 
@@ -65,13 +71,21 @@ constexpr Metric kMetrics[] = {
     {"r-sm", metrics::kRadiusSm},
     {"r-md", metrics::kRadiusMd},
     {"r-lg", metrics::kRadiusLg},
+    {"r-xl", metrics::kRadiusXl},
     {"h-ctl", metrics::kControl - 2},
     {"h-ctl-focus", metrics::kControl - 4},  // 포커스 테두리 2px — 크기가 변하지 않게 내용을 줄인다
+    {"h-ctl-sm", metrics::kControlSmall - 2},
+    {"p-btn", metrics::kButtonPadX},
+    {"p-btn-sm", metrics::kButtonPadXSmall},
     {"h-tab", metrics::kTab - 2},
     {"h-status", metrics::kStatusBar},
     {"h-help", metrics::kHelpButton - 2},
     {"r-help", metrics::kHelpButton / 2},
+    {"h-close", metrics::kHelpClose},
+    {"h-logo", metrics::kLogo},
     {"t-xs", metrics::kTextXs},
+    {"t-sm", metrics::kTextSm},
+    {"t-body", metrics::kTextBody},
 };
 
 // 앱 QSS 템플릿 — {{토큰}} 자리에 색, {{크기}} 자리에 px 가 들어간다. 여기에 색 · 크기 숫자를 직접 쓰지 않는다.
@@ -82,8 +96,12 @@ QMainWindow, QDialog { background: {{bg}}; color: {{tx}}; }
 QMainWindow::separator { background: {{ln}}; width: 1px; height: 1px; }
 QDockWidget { color: {{tx2}}; }
 QDockWidget::title { background: {{tb}}; color: {{tx2}}; padding: 5px 8px; border-bottom: 1px solid {{ln}}; text-align: left; }
-QStatusBar { background: {{tb}}; color: {{tx3}}; border-top: 1px solid {{ln}}; min-height: {{h-status}}; }
+QStatusBar { background: {{ch}}; color: {{tx3}}; border-top: 1px solid {{ln}}; min-height: {{h-status}}; font-size: {{t-sm}}; }
 QStatusBar::item { border: none; }
+QStatusBar QLabel { color: {{tx3}}; padding: 0 8px; }
+QStatusBar QLabel#statusClock { color: {{tx}}; }
+QToolButton#statusSystemHealth { color: {{ac}}; padding: 0 8px; min-height: 0; font-size: {{t-sm}}; }
+QToolButton#statusSystemHealth:hover { background: transparent; text-decoration: underline; }
 QToolTip { background: {{rs}}; color: {{tx}}; border: 1px solid {{ln3}}; padding: 4px 8px; }
 QToolButton { background: transparent; color: {{tx2}}; border: 1px solid transparent; border-radius: {{r-md}}; padding: 0 4px; min-height: {{h-ctl}}; }
 QToolButton:hover { background: {{rs}}; color: {{tx}}; }
@@ -102,6 +120,7 @@ QPushButton[kind="ghost"]:hover { background: {{rs}}; }
 QPushButton[kind="danger"] { background: {{rec}}; border-color: {{rec}}; color: {{inv}}; font-weight: 600; }
 QPushButton[kind="danger"]:hover { background: {{rech}}; border-color: {{rech}}; }
 QPushButton[kind="primary"]:disabled, QPushButton[kind="danger"]:disabled { background: {{rs}}; border-color: {{ln2}}; color: {{txd}}; }
+QPushButton[buttonSize="small"] { min-height: {{h-ctl-sm}}; padding: 0 {{p-btn-sm}}; }
 QLineEdit { background: {{bg}}; color: {{tx}}; border: 1px solid {{ln3}}; border-radius: {{r-md}}; padding: 0 8px; min-height: {{h-ctl}}; selection-background-color: {{ac}}; selection-color: {{inv}}; }
 QLineEdit:focus { border: 2px solid {{ac}}; padding: 0 7px; min-height: {{h-ctl-focus}}; }
 QLineEdit[state="error"] { border-color: {{rec}}; }
@@ -128,14 +147,37 @@ QTableView, QTreeView, QListView { background: {{pn}}; color: {{tx}}; border: 1p
 QAbstractItemView::item:selected { background: {{sel}}; color: {{tx}}; }
 QAbstractItemView::item:hover { background: {{rs}}; }
 QHeaderView::section { background: {{tb}}; color: {{tx3}}; font-weight: 600; border: none; border-right: 1px solid {{ln}}; border-bottom: 1px solid {{ln}}; padding: 3px 6px; }
-#appBar { background: {{ch}}; border-bottom: 1px solid {{ln}}; }
+#appBar { background: {{ch}}; }
+#appBarTop { background: {{ch}}; border-bottom: 1px solid {{ln}}; }
+#appMenuRow { background: {{tb}}; border-bottom: 1px solid {{ln}}; }
 #appTitle { color: {{tx}}; }
-QFrame#resourcePopup, QFrame#helpPopup { background: {{pn}}; border: 1px solid {{ln3}}; }
+#appCrumb { color: {{tx3}}; font-size: {{t-sm}}; }
+#appLogo { background: {{ac}}; border-radius: {{r-sm}}; min-width: {{h-logo}}; max-width: {{h-logo}}; min-height: {{h-logo}}; max-height: {{h-logo}}; }
+#appSeparator { background: {{ln2}}; }
+#appMenuRow QToolButton { color: {{tx}}; border-radius: {{r-sm}}; padding: 0 10px; min-height: 0; font-size: {{t-body}}; }
+#appMenuRow QToolButton:hover, #appMenuRow QToolButton:pressed { background: {{rs}}; color: {{tx}}; }
+#themeSegment { border: 1px solid {{ln2}}; border-radius: {{r-md}}; }
+#workspaceSegment { background: {{bg}}; border: 1px solid {{ln2}}; border-radius: {{r-md}}; }
+#themeSegment QToolButton, #scopeSegment QToolButton { color: {{tx3}}; border-radius: {{r-sm}}; padding: 0 8px; min-height: 0; font-size: {{t-sm}}; }
+#workspaceSegment QToolButton { color: {{tx2}}; border-radius: {{r-sm}}; padding: 0 12px; min-height: 0; }
+#themeSegment QToolButton:checked, #workspaceSegment QToolButton:checked, #scopeSegment QToolButton:checked { background: {{acb}}; color: {{act}}; }
+#workspaceSegment QToolButton:checked { font-weight: 600; }
+#scopeSegment { border: 1px solid {{ln2}}; border-radius: {{r-md}}; }
+QToolButton#scopeToggle { color: {{tx3}}; padding: 0 6px; min-height: 0; font-size: {{t-sm}}; }
+QToolButton#userMenuButton { color: {{tx2}}; padding: 0 8px; min-height: 0; }
+QFrame#resourcePopup { background: {{pn}}; border: 1px solid {{ln3}}; border-radius: {{r-xl}}; }
+QFrame#helpPopup { background: {{pn}}; border: 1px solid {{ln3}}; border-radius: {{r-lg}}; }
 #popupTitle, #helpTitle { color: {{tx}}; font-weight: 600; }
 #popupDetail, #helpBody { color: {{tx2}}; }
-#helpDetail { color: {{tx3}}; }
+#helpDetail, QLabel[note="true"] { color: {{tx3}}; }
+#appBarTop QToolButton { min-height: 0; }
+#helpDetailBox { border-top: 1px solid {{ln}}; }
+QToolButton#helpMore { color: {{tx3}}; padding: 0; min-height: 0; font-size: {{t-sm}}; }
+QToolButton#helpMore:hover { background: transparent; color: {{tx}}; }
+QToolButton#helpClose { border-radius: {{r-sm}}; padding: 0; min-width: {{h-close}}; max-width: {{h-close}}; min-height: {{h-close}}; max-height: {{h-close}}; }
 QToolButton#helpButton { color: {{tx3}}; border: 1px solid {{ln3}}; border-radius: {{r-help}}; padding: 0; min-width: {{h-help}}; max-width: {{h-help}}; min-height: {{h-help}}; max-height: {{h-help}}; font-size: {{t-xs}}; font-weight: 600; }
 QToolButton#helpButton:hover { color: {{ac}}; border-color: {{ac}}; }
+QToolButton#helpButton[open="true"] { background: {{acb}}; border-color: {{ac}}; color: {{act}}; }
 )";
 
 QString cssColor(const QColor& c) {
@@ -232,6 +274,23 @@ QString applyThemeTokens(const QString& tpl, Theme theme) {
 
 QString themeStyleSheet(Theme theme) { return applyThemeTokens(QString::fromLatin1(kStyleTemplate), theme); }
 
+QFont uiFontF(double px, QFont::Weight weight) {
+  // QFont 의 픽셀 크기는 정수뿐이라 반 px(t-help 12.5)는 포인트로 준다 — Qt 의 논리 DPI 는 96 이라 px × 0.75 pt.
+  QFont f = uiFont(qRound(px), weight);
+  f.setPointSizeF(px * 72.0 / 96.0);
+  return f;
+}
+
+QFont monoFont(int px, QFont::Weight weight) {
+  // 코드성 값(요소 ID · IP · 키 · OSD 시각) — IBM Plex Mono 는 번들하지 않아(본문 글꼴과 같은 결정) 대체 순서의 시스템 글꼴을 쓴다.
+  QFont f;
+  f.setFamilies({QStringLiteral("IBM Plex Mono"), QStringLiteral("Consolas"), QStringLiteral("Malgun Gothic")});
+  f.setStyleHint(QFont::Monospace);
+  f.setPixelSize(px);
+  f.setWeight(weight);
+  return f;
+}
+
 QFont uiFont(int px, QFont::Weight weight) {
   // 본문 글꼴은 시스템 글꼴(맑은 고딕 → Segoe UI)이다. Pretendard 를 번들하는 안을 100% 배율에서 맑은 고딕과
   // 나란히 렌더해 보니 12px 이하 한글 받침이 뭉개져("층" 이 "종" 처럼) 읽기 어려워 쓰지 않았다.
@@ -245,6 +304,15 @@ QFont uiFont(int px, QFont::Weight weight) {
 
 void setTabularNumbers(QFont& font) { font.setFeature(QFont::Tag("tnum"), 1); }
 
+bool systemHighContrast() {
+#ifdef _WIN32
+  HIGHCONTRASTW hc{};
+  hc.cbSize = sizeof(hc);
+  if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0)) return (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+#endif
+  return false;
+}
+
 ThemeManager& ThemeManager::instance() {
   static ThemeManager manager;
   return manager;
@@ -255,7 +323,25 @@ ThemeManager::ThemeManager() {
   QApplication::setStyle(new FocusRingStyle);
   installFocusRing();
   QApplication::setFont(uiFont(metrics::kTextBody));
+  high_contrast_ = systemHighContrast();
+  // 실행 중에 고대비를 켜고 끄면 창마다 ThemeChange 가 온다 — 그때 다시 읽는다
+  qApp->installEventFilter(this);
   restore();
+}
+
+bool ThemeManager::eventFilter(QObject* watched, QEvent* event) {
+  if (event->type() == QEvent::ThemeChange && watched->isWidgetType() && static_cast<QWidget*>(watched)->isWindow()) {
+    const bool hc = systemHighContrast();
+    if (hc != high_contrast_) setHighContrast(hc);
+  }
+  return QObject::eventFilter(watched, event);
+}
+
+void ThemeManager::setHighContrast(bool on) {
+  if (on == high_contrast_) return;
+  high_contrast_ = on;
+  apply();
+  emit themeChanged(theme_);
 }
 
 static QString clientIni() { return appDataDir() + QStringLiteral("/client.ini"); }
@@ -280,6 +366,12 @@ void ThemeManager::restore() {
 }
 
 void ThemeManager::apply() {
+  if (high_contrast_) {
+    // 빈 팔레트 = 플랫폼(시스템 고대비) 팔레트로 되돌림. QSS 를 비워야 위젯이 그 팔레트로 그린다.
+    QApplication::setPalette(QPalette());
+    qApp->setStyleSheet(QString());
+    return;
+  }
   QApplication::setPalette(themePalette(theme_));
   qApp->setStyleSheet(themeStyleSheet(theme_));
 }

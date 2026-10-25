@@ -1,11 +1,17 @@
 #include "ui/app_bar.h"
 
+#include <algorithm>
+#include <utility>
+
 #include <QButtonGroup>
+#include <QEnterEvent>
 #include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QMenu>
+#include <QPainter>
 #include <QTableWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -21,8 +27,11 @@ namespace {
 
 constexpr ResourceKind kKinds[] = {ResourceKind::Cpu, ResourceKind::Gpu, ResourceKind::Ram, ResourceKind::Disk,
                                    ResourceKind::Net};
+// 캔버스 · 설계 문서의 작업 공간 4개. 진단은 '보기' 메뉴(workspace.diagnostics)로 가므로 버튼은 숨긴다.
 constexpr Workspace kWorkspaces[] = {Workspace::Live, Workspace::Playback, Workspace::Events, Workspace::Settings,
                                      Workspace::Diagnostics};
+// 아랫줄 메뉴 — screens::ScreenHost::menuNames() 와 같은 순서(조립이 그 이름으로 mainMenu() 에 하위 메뉴를 단다)
+const char* const kMenuNames[] = {"파일", "보기", "카메라", "재생", "이벤트", "도구", "관리", "창", "도움말"};
 
 QString kindId(ResourceKind kind) {
   switch (kind) {
@@ -44,7 +53,8 @@ QToolButton* makeButton(QWidget* parent, const QString& name, const QString& tex
   b->setObjectName(name);
   b->setText(text);
   b->setToolTip(tip);
-  b->setFocusPolicy(Qt::NoFocus);
+  // 키보드로 닿되(F6 · Tab — 디자인 시스템 P6) 마우스로 눌러도 그리드의 포커스를 빼앗지 않는다
+  b->setFocusPolicy(Qt::TabFocus);
   b->setIconSize(QSize(metrics::kIcon, metrics::kIcon));
   return b;
 }
@@ -63,6 +73,136 @@ QToolButton* makeIconButton(QWidget* parent, const QString& name, const QString&
   b->setToolButtonStyle(Qt::ToolButtonIconOnly);
   return b;
 }
+
+// 세그먼트 틀(테두리 ln2 · 모서리 6 · 안쪽 2) — 안의 버튼은 켜지면 acb 바탕 · act 글자(QSS)
+QFrame* makeSegment(QWidget* parent, const QString& name) {
+  auto* f = new QFrame(parent);
+  f->setObjectName(name);
+  auto* box = new QHBoxLayout(f);
+  box->setContentsMargins(metrics::kSpace2xs, metrics::kSpace2xs, metrics::kSpace2xs, metrics::kSpace2xs);
+  box->setSpacing(metrics::kSpace2xs);
+  return f;
+}
+
+// 하위 메뉴 밖에 단 항목(조립의 buildMenu)이 아랫줄의 어느 메뉴에 들어갈지 — 끝내기는 파일, 창 떼기는 창, 나머지
+// (작업 공간 · 명령 검색 · 전체 화면 · 테마 · 지연 표시)는 보기.
+QString looseMenuOf(const QAction* a) {
+  const QString id = a->objectName();
+  if (id == QStringLiteral("app.quit")) return QStringLiteral("파일");
+  if (id.startsWith(QStringLiteral("window."))) return QStringLiteral("창");
+  return QStringLiteral("보기");
+}
+
+// 리소스 배지(캔버스): 테두리 알약 안에 수준 점 · 이름(tx3) · 값(고정폭 500 tx) · 주의 ▲/위험 ◆ 아이콘.
+// 주의 · 위험이면 바탕 · 테두리가 wb/wl · bb/bl. 글(text) · 아이콘(icon) · 색(styleSheet 의 color)은 AppBar 가 정한다 —
+// 그리기만 여기서 한다(색만으로 구분하지 않게 점 · 아이콘 · 글자를 함께).
+class ResourceBadge : public QToolButton {
+ public:
+  using QToolButton::QToolButton;
+  void setPercent(double percent) {
+    percent_ = percent;
+    updateGeometry();
+    update();
+  }
+  QSize sizeHint() const override {
+    const auto [key, value] = parts();
+    int w = metrics::kSpaceMd + kDot + metrics::kSpaceXs + QFontMetrics(keyFont()).horizontalAdvance(key) +
+            metrics::kSpaceXs + QFontMetrics(valueFont()).horizontalAdvance(value) + metrics::kSpaceMd;
+    if (!icon().isNull()) w += metrics::kSpaceXs + metrics::kIconXs;
+    return {w, metrics::kControlSmall};
+  }
+  QSize minimumSizeHint() const override { return sizeHint(); }
+
+ protected:
+  void paintEvent(QPaintEvent*) override {
+    const auto& tm = ThemeManager::instance();
+    const bool known = percent_ >= 0;
+    const ResourceLevel level = known ? levelOf(percent_) : ResourceLevel::Normal;
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    const QColor border = tm.color(level == ResourceLevel::Danger ? u"bl" : level == ResourceLevel::Warn ? u"wl" : u"ln2");
+    QColor fill = tm.color(level == ResourceLevel::Danger ? u"bb" : level == ResourceLevel::Warn ? u"wb" : u"rs");
+    if (level == ResourceLevel::Normal && !underMouse()) fill = Qt::transparent;
+    p.setPen(QPen(border, 1));
+    p.setBrush(fill);
+    p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), metrics::kRadiusMd, metrics::kRadiusMd);
+
+    const auto [key, value] = parts();
+    const int cy = height() / 2;
+    int x = metrics::kSpaceMd;
+    p.setPen(Qt::NoPen);
+    p.setBrush(tm.color(badgeDotToken(percent_)));
+    p.drawEllipse(QRectF(x, cy - kDot / 2.0, kDot, kDot));
+    x += kDot + metrics::kSpaceXs;
+    p.setFont(keyFont());
+    p.setPen(tm.color(u"tx3"));
+    const int kw = p.fontMetrics().horizontalAdvance(key);
+    p.drawText(QRect(x, 0, kw, height()), Qt::AlignLeft | Qt::AlignVCenter, key);
+    x += kw + metrics::kSpaceXs;
+    p.setFont(valueFont());
+    p.setPen(tm.color(known ? u"tx" : u"tx4"));
+    const int vw = p.fontMetrics().horizontalAdvance(value);
+    p.drawText(QRect(x, 0, vw, height()), Qt::AlignLeft | Qt::AlignVCenter, value);
+    x += vw + metrics::kSpaceXs;
+    if (!icon().isNull())
+      icon().paint(&p, QRect(x, cy - metrics::kIconXs / 2, metrics::kIconXs, metrics::kIconXs));
+  }
+  void enterEvent(QEnterEvent* e) override {
+    QToolButton::enterEvent(e);
+    update();
+  }
+  void leaveEvent(QEvent* e) override {
+    QToolButton::leaveEvent(e);
+    update();
+  }
+
+ private:
+  static constexpr int kDot = 6;
+  static QFont keyFont() { return uiFont(metrics::kTextSm); }
+  static QFont valueFont() {
+    QFont f = monoFont(metrics::kTextSm, QFont::Medium);
+    setTabularNumbers(f);
+    return f;
+  }
+  // "CPU 45%" → ("CPU", "45%")
+  std::pair<QString, QString> parts() const {
+    const QString t = text();
+    const qsizetype sp = t.indexOf(QLatin1Char(' '));
+    return sp < 0 ? std::pair{t, QString()} : std::pair{t.left(sp), t.mid(sp + 1)};
+  }
+
+  double percent_ = -1;
+};
+
+// 리소스 팝업의 사용률 막대(높이 8 · rs 바탕 · 정상 ac / 주의 ev / 위험 rec)
+class MeterBar : public QWidget {
+ public:
+  using QWidget::QWidget;
+  void setPercent(double percent) {
+    percent_ = percent;
+    update();
+  }
+  QSize sizeHint() const override { return {metrics::kSpace3xl * 4, metrics::kSpaceMd}; }
+
+ protected:
+  void paintEvent(QPaintEvent*) override {
+    const auto& tm = ThemeManager::instance();
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    const QRectF r(0, (height() - metrics::kSpaceMd) / 2.0, width(), metrics::kSpaceMd);
+    p.setPen(Qt::NoPen);
+    p.setBrush(tm.color(u"rs"));
+    p.drawRoundedRect(r, metrics::kRadiusSm, metrics::kRadiusSm);
+    if (percent_ <= 0) return;
+    const ResourceLevel level = levelOf(percent_);
+    p.setBrush(tm.color(level == ResourceLevel::Danger ? u"rec" : level == ResourceLevel::Warn ? u"ev" : u"ac"));
+    p.drawRoundedRect(QRectF(r.left(), r.top(), r.width() * std::min(percent_, 100.0) / 100.0, r.height()),
+                      metrics::kRadiusSm, metrics::kRadiusSm);
+  }
+
+ private:
+  double percent_ = -1;
+};
 
 }  // namespace
 
@@ -93,81 +233,171 @@ QString badgeColorToken(double percent) {
   return QStringLiteral("tx2");
 }
 
+QString badgeDotToken(double percent) {
+  if (percent < 0) return QStringLiteral("tx4");
+  switch (levelOf(percent)) {
+    case ResourceLevel::Danger: return QStringLiteral("rec");
+    case ResourceLevel::Warn: return QStringLiteral("ev");
+    case ResourceLevel::Normal: break;
+  }
+  return QStringLiteral("ok");
+}
+
 AppBar::AppBar(QWidget* parent) : QWidget(parent) {
   setObjectName(QStringLiteral("appBar"));
   // 일반 QWidget 은 QSS 배경(#appBar)을 그리지 않는다.
   setAttribute(Qt::WA_StyledBackground);
-  setFixedHeight(metrics::kAppBar);
-  auto* row = new QHBoxLayout(this);
-  row->setContentsMargins(metrics::kSpaceSm, 0, metrics::kSpaceSm, 0);
-  row->setSpacing(metrics::kSpaceXs);
+  setFixedHeight(metrics::kAppBar + metrics::kMenuBar);
+  auto* rows = new QVBoxLayout(this);
+  rows->setContentsMargins(0, 0, 0, 0);
+  rows->setSpacing(0);
+
+  // ---------------------------------------------------------------- 윗줄
+  auto* top = new QWidget(this);
+  top->setObjectName(QStringLiteral("appBarTop"));
+  top->setAttribute(Qt::WA_StyledBackground);
+  top->setFixedHeight(metrics::kAppBar);
+  rows->addWidget(top);
+  auto* row = new QHBoxLayout(top);
+  row->setContentsMargins(metrics::kSpaceLg, 0, metrics::kSpaceMd, 0);
+  row->setSpacing(metrics::kSpaceMd);
 
   menu_ = new QMenu(this);
   menu_->setObjectName(QStringLiteral("mainMenu"));
-  auto* menu_button = makeIconButton(this, QStringLiteral("mainMenuButton"), QStringLiteral("list"), QStringLiteral("메뉴"));
+  // 메뉴는 아랫줄 메뉴 막대로 보인다 — 이전 한 줄 판의 메뉴 버튼은 부르는 쪽 · 시험을 위해 남기고 숨긴다.
+  auto* menu_button = makeIconButton(top, QStringLiteral("mainMenuButton"), QStringLiteral("list"), QStringLiteral("메뉴"));
   menu_button->setMenu(menu_);
   menu_button->setPopupMode(QToolButton::InstantPopup);
-  row->addWidget(menu_button);
+  menu_button->hide();
 
-  title_ = new QLabel(this);
+  auto* logo = new QFrame(top);
+  logo->setObjectName(QStringLiteral("appLogo"));
+  logo->setFixedSize(metrics::kLogo, metrics::kLogo);
+  row->addWidget(logo);
+  title_ = new QLabel(top);
   title_->setObjectName(QStringLiteral("appTitle"));
   // 굵기는 QSS 대신 글꼴로 준다 — QSS 의 font-weight · padding 은 QLabel 크기 계산에 들어가지 않아 제목 끝이 잘린다.
   title_->setFont(uiFont(metrics::kTextBody, QFont::DemiBold));
   title_->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
-  row->addSpacing(metrics::kSpaceSm);
   row->addWidget(title_);
   setTitle(QString::fromUtf8(kProductName));
-  row->addSpacing(metrics::kSpaceLg);
-
-  // 작업 공간 세그먼트 — 누르면 요청만 내고, 실제 전환 뒤 setWorkspace 로 표시가 맞춰진다.
-  workspaces_ = new QButtonGroup(this);
-  workspaces_->setExclusive(true);
-  for (Workspace w : kWorkspaces) {
-    auto* b = makeButton(this, QStringLiteral("ws_") + workspaceId(w), workspaceName(w));
-    b->setCheckable(true);
-    workspaces_->addButton(b, static_cast<int>(w));
-    row->addWidget(b);
-  }
-  workspaces_->button(static_cast<int>(Workspace::Live))->setChecked(true);
-  connect(workspaces_, &QButtonGroup::idClicked, this,
-          [this](int id) { emit workspaceRequested(static_cast<Workspace>(id)); });
-
+  crumb_ = new QLabel(top);
+  crumb_->setObjectName(QStringLiteral("appCrumb"));
+  crumb_->setFont(uiFont(metrics::kTextSm));
+  crumb_->hide();
+  row->addWidget(crumb_);
   row->addStretch(1);
+
+  // 명령 검색은 캔버스 AppBar 에 없다(Ctrl+K · 보기 메뉴 · 라이브 화면의 검색 줄) — 부르는 쪽 · 시험을 위해 남기고 숨긴다.
   // 단축키는 버튼 글자가 아니라 툴팁에 쓴다.
-  auto* palette_button = makeButton(this, QStringLiteral("paletteButton"), QStringLiteral("명령 검색"),
+  auto* palette_button = makeButton(top, QStringLiteral("paletteButton"), QStringLiteral("명령 검색"),
                                     QStringLiteral("동작 · 카메라 · 탭 검색 (Ctrl+K)"));
   setButtonIcon(palette_button, themedIcon(QStringLiteral("magnifying-glass")));
   connect(palette_button, &QToolButton::clicked, this, &AppBar::paletteRequested);
-  row->addWidget(palette_button);
-  row->addStretch(1);
+  palette_button->hide();
+
+  // 범위 "이 PC ⇄" — 누르면 다른 범위로. 두 범위를 나란히 고르는 세그먼트는 리소스 팝업 안에 있다.
+  scope_toggle_ = makeButton(top, QStringLiteral("scopeToggle"), {}, QStringLiteral("리소스 배지 범위 바꾸기"));
+  scope_toggle_->setFixedHeight(metrics::kControlSmall);
+  scope_toggle_->setAccessibleName(scope_toggle_->toolTip());
+  connect(scope_toggle_, &QToolButton::clicked, this, [this] {
+    setScope(scope_ == ResourceScope::ThisPc ? ResourceScope::Server : ResourceScope::ThisPc);
+  });
+  row->addWidget(scope_toggle_);
 
   for (ResourceKind kind : kKinds) {
-    auto* b = makeButton(this, QStringLiteral("badge") + kindId(kind), {});
+    auto* b = new ResourceBadge(top);
+    b->setObjectName(QStringLiteral("badge") + kindId(kind));
+    b->setFocusPolicy(Qt::TabFocus);
+    b->setFixedHeight(metrics::kControlSmall);
     badges_[kind] = b;
     connect(b, &QToolButton::clicked, this, [this, kind] { showDetail(kind); });
     row->addWidget(b);
   }
 
-  scopes_ = new QButtonGroup(this);
-  scopes_->setExclusive(true);
-  for (ResourceScope scope : {ResourceScope::ThisPc, ResourceScope::Server}) {
-    auto* b = makeButton(this, scope == ResourceScope::ThisPc ? QStringLiteral("scopeThisPc") : QStringLiteral("scopeServer"),
-                         scopeName(scope), QStringLiteral("리소스 배지 범위"));
+  auto* sep = new QFrame(top);
+  sep->setObjectName(QStringLiteral("appSeparator"));
+  sep->setFixedSize(1, metrics::kBadge);
+  row->addSpacing(metrics::kSpaceXs);
+  row->addWidget(sep);
+  row->addSpacing(metrics::kSpaceXs);
+
+  // 테마 세그먼트(다크 · 라이트) — 지금 테마가 켜져 보인다
+  auto* theme_seg = makeSegment(top, QStringLiteral("themeSegment"));
+  const QSize seg_button(metrics::kIcon + 2 * metrics::kSpaceMd + metrics::kSpace2xs, metrics::kControlSmall);
+  theme_dark_ = makeIconButton(theme_seg, QStringLiteral("themeDark"), QStringLiteral("moon"), QStringLiteral("다크 테마"));
+  theme_light_ = makeIconButton(theme_seg, QStringLiteral("themeLight"), QStringLiteral("sun"), QStringLiteral("라이트 테마"));
+  for (QToolButton* b : {theme_dark_, theme_light_}) {
     b->setCheckable(true);
-    scopes_->addButton(b, static_cast<int>(scope));
-    row->addWidget(b);
+    b->setFixedSize(seg_button);
+    theme_seg->layout()->addWidget(b);
   }
-  scopes_->button(static_cast<int>(scope_))->setChecked(true);
-  connect(scopes_, &QButtonGroup::idClicked, this, [this](int id) { setScope(static_cast<ResourceScope>(id)); });
-
-  theme_button_ = makeIconButton(this, QStringLiteral("themeToggle"), QStringLiteral("sun"), {});
+  connect(theme_dark_, &QToolButton::clicked, this, [] { ThemeManager::instance().setTheme(Theme::Dark); });
+  connect(theme_light_, &QToolButton::clicked, this, [] { ThemeManager::instance().setTheme(Theme::Light); });
+  row->addWidget(theme_seg);
+  // 한 버튼으로 바꾸던 이전 판 — 부르는 쪽 · 시험을 위해 남기고 숨긴다
+  theme_button_ = makeIconButton(top, QStringLiteral("themeToggle"), QStringLiteral("sun"), {});
   connect(theme_button_, &QToolButton::clicked, this, [] { ThemeManager::instance().toggle(); });
-  row->addWidget(theme_button_);
+  theme_button_->hide();
 
+  user_menu_ = new QMenu(this);
+  user_menu_->setObjectName(QStringLiteral("userMenu"));
+  user_button_ = makeButton(top, QStringLiteral("userMenuButton"), {}, QStringLiteral("사용자 메뉴"));
+  user_button_->setIcon(themedIcon(QStringLiteral("caret-down")));
+  user_button_->setIconSize(QSize(metrics::kIconXs, metrics::kIconXs));
+  user_button_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+  user_button_->setLayoutDirection(Qt::RightToLeft);  // "이름 ▾" — 아이콘을 글자 뒤로
+  user_button_->setFixedHeight(metrics::kControlSmall);
+  user_button_->setMenu(user_menu_);
+  user_button_->setPopupMode(QToolButton::InstantPopup);
+  user_button_->hide();
+  row->addWidget(user_button_);
+
+  // ---------------------------------------------------------------- 아랫줄
+  auto* bottom = new QWidget(this);
+  bottom->setObjectName(QStringLiteral("appMenuRow"));
+  bottom->setAttribute(Qt::WA_StyledBackground);
+  bottom->setFixedHeight(metrics::kMenuBar);
+  rows->addWidget(bottom);
+  auto* mrow = new QHBoxLayout(bottom);
+  mrow->setContentsMargins(metrics::kSpaceMd, 0, metrics::kSpaceMd, 0);
+  mrow->setSpacing(metrics::kSpace2xs);
+  for (const char* raw : kMenuNames) {
+    const QString name = QString::fromUtf8(raw);
+    auto* b = makeButton(bottom, QStringLiteral("menuBar_") + name, name);
+    b->setFixedHeight(metrics::kControl);
+    auto* m = new QMenu(b);
+    m->setObjectName(QStringLiteral("menuBarMenu_") + name);
+    connect(m, &QMenu::aboutToShow, this, [this, m, name] { fillMenu(m, name); });
+    b->setMenu(m);
+    b->setPopupMode(QToolButton::InstantPopup);
+    mrow->addWidget(b);
+  }
+  mrow->addStretch(1);
+
+  // 작업 공간 세그먼트 — 누르면 요청만 내고, 실제 전환 뒤 setWorkspace 로 표시가 맞춰진다.
+  auto* ws_seg = makeSegment(bottom, QStringLiteral("workspaceSegment"));
+  workspaces_ = new QButtonGroup(this);
+  workspaces_->setExclusive(true);
+  for (Workspace w : kWorkspaces) {
+    auto* b = makeButton(ws_seg, QStringLiteral("ws_") + workspaceId(w), workspaceName(w));
+    b->setCheckable(true);
+    b->setFixedHeight(metrics::kControlSmall - metrics::kSpace2xs);
+    workspaces_->addButton(b, static_cast<int>(w));
+    ws_seg->layout()->addWidget(b);
+    if (w == Workspace::Diagnostics) b->hide();
+  }
+  workspaces_->button(static_cast<int>(Workspace::Live))->setChecked(true);
+  connect(workspaces_, &QButtonGroup::idClicked, this,
+          [this](int id) { emit workspaceRequested(static_cast<Workspace>(id)); });
+  mrow->addWidget(ws_seg);
+
+  buildPopup();
   connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [this] {
     refreshBadges();
     refreshThemeButton();
   });
+  setScope(scope_);
   refreshBadges();
   refreshThemeButton();
 }
@@ -176,6 +406,17 @@ void AppBar::setTitle(const QString& title) {
   title_->setText(title);
   // 바가 좁아도 제목(제품 이름 — 사용자)은 줄이지 않는다 — 가운데 빈 칸이 먼저 줄어든다.
   title_->setMinimumWidth(title_->fontMetrics().horizontalAdvance(title));
+}
+
+void AppBar::setCrumb(const QString& crumb) {
+  crumb_->setText(crumb);
+  crumb_->setVisible(!crumb.isEmpty());
+}
+
+void AppBar::setUser(const QString& user) {
+  user_button_->setText(user);
+  user_button_->setAccessibleName(QStringLiteral("사용자 메뉴 — ") + user);
+  user_button_->setVisible(!user.isEmpty());
 }
 
 void AppBar::setWorkspace(Workspace w) {
@@ -189,9 +430,11 @@ void AppBar::setResources(const ResourceSnapshot& snapshot) {
 }
 
 void AppBar::setScope(ResourceScope scope) {
-  if (scope == scope_) return;
+  const bool changed = scope != scope_;
   scope_ = scope;
   scopes_->button(static_cast<int>(scope))->setChecked(true);
+  scope_toggle_->setText(scopeName(scope) + QStringLiteral(" ⇄"));
+  if (!changed) return;
   refreshBadges();
   emit resourceScopeChanged(scope);
 }
@@ -214,7 +457,8 @@ void AppBar::refreshBadges() {
     // 색만으로 구분하지 않는다 — 주의(삼각형) · 위험(마름모) 아이콘과 접근 이름의 글자를 함께 바꾼다.
     const QColor color = theme.color(badgeColorToken(m.percent));
     const QString icon = badgeIconName(m.percent);
-    setButtonIcon(badge, icon.isEmpty() ? QIcon() : colorIcon(icon, color));
+    badge->setIcon(icon.isEmpty() ? QIcon() : colorIcon(icon, color));
+    static_cast<ResourceBadge*>(badge)->setPercent(m.percent);
     const ResourceLevel level = m.percent < 0 ? ResourceLevel::Normal : levelOf(m.percent);
     badge->setAccessibleName(badgeText(m) + (level == ResourceLevel::Danger ? QStringLiteral(" 위험")
                                              : level == ResourceLevel::Warn ? QStringLiteral(" 주의")
@@ -226,48 +470,144 @@ void AppBar::refreshBadges() {
 
 void AppBar::refreshThemeButton() {
   const bool dark = ThemeManager::instance().theme() == Theme::Dark;
+  theme_dark_->setChecked(dark);
+  theme_light_->setChecked(!dark);
   theme_button_->setIcon(themedIcon(dark ? QStringLiteral("sun") : QStringLiteral("moon")));
   theme_button_->setToolTip(dark ? QStringLiteral("라이트 테마로 전환") : QStringLiteral("다크 테마로 전환"));
   theme_button_->setAccessibleName(theme_button_->toolTip());
 }
 
+void AppBar::fillMenu(QMenu* menu, const QString& name) {
+  menu->clear();
+  QList<QAction*> loose, inner;
+  for (QAction* a : menu_->actions()) {
+    if (a->isSeparator()) continue;
+    if (QMenu* sub = a->menu()) {
+      if (sub->title() == name) inner = sub->actions();
+      continue;
+    }
+    if (looseMenuOf(a) == name) loose << a;
+  }
+  menu->addActions(loose);
+  if (!loose.isEmpty() && !inner.isEmpty()) menu->addSeparator();
+  menu->addActions(inner);
+  if (menu->isEmpty()) menu->addAction(QStringLiteral("항목 없음"))->setEnabled(false);
+}
+
+void AppBar::buildPopup() {
+  // 캔버스의 리소스 팝업: 머리(리소스 · 범위 세그먼트 · 닫기) · 다섯 항목 막대 · 고른 배지의 상세 표 · 기준 안내.
+  // 범위 세그먼트(scopeThisPc · scopeServer)가 여기 있으므로 처음부터 만들어 두고, 열기 전에는 resourcePopup() 이 nullptr.
+  popup_ = new QFrame(this, Qt::Popup | Qt::FramelessWindowHint);
+  popup_->setObjectName(QStringLiteral("resourcePopup"));
+  popup_->setAttribute(Qt::WA_TranslucentBackground);  // 모서리 r-xl 밖을 투명하게
+  popup_->setFixedWidth(metrics::kResourcePopupWidth);
+  auto* box = new QVBoxLayout(popup_);
+  box->setContentsMargins(metrics::kSpaceLg, metrics::kSpaceLg, metrics::kSpaceLg, metrics::kSpaceLg);
+  box->setSpacing(metrics::kSpaceMd);
+
+  auto* head = new QHBoxLayout;
+  head->setSpacing(metrics::kSpaceMd);
+  auto* name = new QLabel(QStringLiteral("리소스"), popup_);
+  name->setObjectName(QStringLiteral("popupHead"));
+  name->setFont(uiFont(metrics::kTextMd, QFont::DemiBold));
+  head->addWidget(name);
+  auto* seg = makeSegment(popup_, QStringLiteral("scopeSegment"));
+  scopes_ = new QButtonGroup(this);
+  scopes_->setExclusive(true);
+  for (ResourceScope scope : {ResourceScope::ThisPc, ResourceScope::Server}) {
+    auto* b = makeButton(seg, scope == ResourceScope::ThisPc ? QStringLiteral("scopeThisPc") : QStringLiteral("scopeServer"),
+                         scopeName(scope), QStringLiteral("리소스 배지 범위"));
+    b->setCheckable(true);
+    b->setFixedHeight(metrics::kControlSmall - metrics::kSpace2xs);
+    scopes_->addButton(b, static_cast<int>(scope));
+    seg->layout()->addWidget(b);
+  }
+  connect(scopes_, &QButtonGroup::idClicked, this, [this](int id) { setScope(static_cast<ResourceScope>(id)); });
+  head->addWidget(seg);
+  head->addStretch(1);
+  auto* close = makeIconButton(popup_, QStringLiteral("popupClose"), QStringLiteral("x"), QStringLiteral("닫기"));
+  close->setFixedSize(metrics::kHelpClose, metrics::kHelpClose);
+  connect(close, &QToolButton::clicked, popup_, &QWidget::close);
+  head->addWidget(close);
+  box->addLayout(head);
+
+  auto* grid = new QGridLayout;
+  grid->setHorizontalSpacing(metrics::kSpaceMd);
+  grid->setVerticalSpacing(metrics::kSpaceXs);
+  grid->setColumnStretch(1, 1);
+  int r = 0;
+  for (ResourceKind kind : kKinds) {
+    auto* key = new QLabel(resourceName(kind), popup_);
+    key->setFont(uiFont(metrics::kTextSm, QFont::DemiBold));
+    auto* bar = new MeterBar(popup_);
+    bar->setObjectName(QStringLiteral("popupBar") + kindId(kind));
+    QFont mono = monoFont(metrics::kTextSm);
+    setTabularNumbers(mono);
+    auto* value = new QLabel(popup_);
+    value->setObjectName(QStringLiteral("popupValue") + kindId(kind));
+    value->setFont(mono);
+    value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    auto* detail = new QLabel(popup_);
+    detail->setObjectName(QStringLiteral("popupNote") + kindId(kind));
+    detail->setProperty("note", true);
+    detail->setFont(uiFont(metrics::kTextXs));
+    detail->setWordWrap(true);
+    grid->addWidget(key, r, 0);
+    grid->addWidget(bar, r, 1);
+    grid->addWidget(value, r, 2);
+    grid->addWidget(detail, r + 1, 1, 1, 2);
+    r += 2;
+  }
+  box->addLayout(grid);
+
+  auto* title = new QLabel(popup_);
+  title->setObjectName(QStringLiteral("popupTitle"));
+  auto* detail = new QLabel(popup_);
+  detail->setObjectName(QStringLiteral("popupDetail"));
+  detail->setWordWrap(true);
+  auto* table = new QTableWidget(0, 2, popup_);
+  table->setObjectName(QStringLiteral("popupTable"));
+  table->setHorizontalHeaderLabels({QStringLiteral("항목"), QStringLiteral("값")});
+  table->verticalHeader()->hide();
+  table->horizontalHeader()->setStretchLastSection(true);
+  table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  table->setSelectionMode(QAbstractItemView::NoSelection);
+  box->addWidget(title);
+  box->addWidget(detail);
+  box->addWidget(table);
+
+  auto* note = new QLabel(QStringLiteral("70% 이상 주의(▲) · 90% 이상 위험(◆). 5초마다 갱신."), popup_);
+  note->setObjectName(QStringLiteral("popupNote"));
+  note->setProperty("note", true);
+  note->setFont(uiFont(metrics::kTextXs));
+  box->addWidget(note);
+}
+
 void AppBar::showDetail(ResourceKind kind) {
   popup_kind_ = kind;
-  if (!popup_) {
-    popup_ = new QFrame(this, Qt::Popup);
-    popup_->setObjectName(QStringLiteral("resourcePopup"));
-    auto* box = new QVBoxLayout(popup_);
-    box->setContentsMargins(10, 8, 10, 8);
-    auto* title = new QLabel(popup_);
-    title->setObjectName(QStringLiteral("popupTitle"));
-    auto* detail = new QLabel(popup_);
-    detail->setObjectName(QStringLiteral("popupDetail"));
-    detail->setWordWrap(true);
-    auto* table = new QTableWidget(0, 2, popup_);
-    table->setObjectName(QStringLiteral("popupTable"));
-    table->setHorizontalHeaderLabels({QStringLiteral("항목"), QStringLiteral("값")});
-    table->verticalHeader()->hide();
-    table->horizontalHeader()->setStretchLastSection(true);
-    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    table->setSelectionMode(QAbstractItemView::NoSelection);
-    table->setAlternatingRowColors(true);
-    table->setMinimumWidth(280);
-    box->addWidget(title);
-    box->addWidget(detail);
-    box->addWidget(table);
-  }
+  popup_shown_ = true;
   fillPopup();
-  QToolButton* badge = badges_.at(kind);
   popup_->adjustSize();
-  popup_->move(badge->mapToGlobal(QPoint(0, badge->height())));
+  // 캔버스처럼 바 오른쪽 끝에 맞춰 윗줄 바로 아래에 연다
+  const QPoint at = mapToGlobal(QPoint(width() - popup_->width() - metrics::kSpaceMd, metrics::kAppBar + metrics::kSpaceXs));
+  popup_->move(at);
   popup_->show();
 }
 
 void AppBar::fillPopup() {
+  for (ResourceKind kind : kKinds) {
+    const ResourceMetric m = metric(kind);
+    static_cast<MeterBar*>(popup_->findChild<QWidget*>(QStringLiteral("popupBar") + kindId(kind)))->setPercent(m.percent);
+    popup_->findChild<QLabel*>(QStringLiteral("popupValue") + kindId(kind))
+        ->setText(m.percent < 0 ? QStringLiteral("—") : badgeText(m).section(QLatin1Char(' '), 1));
+    auto* note = popup_->findChild<QLabel*>(QStringLiteral("popupNote") + kindId(kind));
+    note->setText(m.detail);
+    note->setVisible(!m.detail.isEmpty());
+  }
   const ResourceMetric m = metric(popup_kind_);
   popup_->findChild<QLabel*>(QStringLiteral("popupTitle"))->setText(badgeText(m) + QStringLiteral(" · ") + scopeName(scope_));
   auto* detail = popup_->findChild<QLabel*>(QStringLiteral("popupDetail"));
-  detail->setText(m.percent < 0 && m.detail.isEmpty() ? QStringLiteral("측정할 수 없음") : m.detail);
+  detail->setText(m.percent < 0 && m.detail.isEmpty() ? QStringLiteral("측정할 수 없음") : QString());
   detail->setVisible(!detail->text().isEmpty());
   auto* table = popup_->findChild<QTableWidget*>(QStringLiteral("popupTable"));
   table->setRowCount(static_cast<int>(m.items.size()));
@@ -276,6 +616,7 @@ void AppBar::fillPopup() {
     table->setItem(r, 1, new QTableWidgetItem(m.items[r].second));
   }
   table->setVisible(!m.items.isEmpty());
+  popup_->adjustSize();
 }
 
 }  // namespace nvr::client::ui

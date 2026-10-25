@@ -13,6 +13,8 @@
 #include "common/workspace.h"
 
 class QDockWidget;
+class QLabel;
+class QToolButton;
 class QListWidget;
 class QSplitter;
 class QStackedWidget;
@@ -38,6 +40,7 @@ class MainWindow : public QMainWindow {
   void setWorkspace(Workspace w);
   Workspace workspace() const { return workspace_; }
   void showNotice(const QString& text, int ms = 5000);
+  // 상태 표시줄 오른쪽에 더한다 — 늘 끝에 있는 ? 설명 · [시스템 상태](도구 창 "health" 가 있을 때) · 현재 시각(statusClock) 앞.
   void addStatusWidget(QWidget* widget);
 
   // 도크(objectName = id)를 area 에 더한다. 같은 area 의 도크끼리는 탭으로 겹친다. 이미 있는 id 면 그 도크의 내용을 바꾼다.
@@ -79,6 +82,10 @@ class MainWindow : public QMainWindow {
   void ensureSettingsWorkspace();
   void rebuildSettingsNav();
   void showBottomPanel();
+  void buildStatusBar();
+  // F6 구역(차례대로): AppBar · 왼쪽 도크들 · 중앙 · 오른쪽 도크들 · 상태 표시줄
+  QList<QWidget*> focusRegions() const;
+  void cycleRegion(int step);
 
   AppBar* app_bar_ = nullptr;
   QDockWidget* left_ = nullptr;
@@ -94,6 +101,9 @@ class MainWindow : public QMainWindow {
   QStackedWidget* settings_stack_ = nullptr;
   QString current_settings_;
   std::map<QString, ToolWindow> tools_;
+  QWidget* status_tail_ = nullptr;  // 상태 표시줄 끝: ? · [시스템 상태] · 현재 시각
+  QToolButton* health_link_ = nullptr;
+  QLabel* clock_ = nullptr;
 };
 
 }  // namespace nvr::client::ui

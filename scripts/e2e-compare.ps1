@@ -4,8 +4,13 @@
 #   -Client : 클라이언트 스크린샷(드라이버 grab 결과). 없으면 캔버스만 canvas.json 크기로 그린다.
 #   -Out    : 결과 PNG(기본 data/e2e/compare/<보드>.png). 캔버스만 그린 것은 같은 이름의 -canvas.png 로 함께 남긴다.
 #   -Scale  : 화면 배율. 0 이면 클라이언트 PNG 의 해상도(드라이버가 96 dpi × 배율로 적는다)에서 읽는다.
-#   -State  : 캔버스 처음 상태를 덮어쓸 JSON(예: '{"theme":"light"}').
-# 캔버스는 헤드리스 Chrome(없으면 Edge)으로 scripts/e2e/dc-render.js 를 써서 그린다 — 처음 상태 한 장이다.
+#   -State  : 캔버스 상태. 두 가지 —
+#             · 캔버스 '상태 보기' 버튼 이름: -State "서버 전환 중" · "저장 실패" … 또는 별칭 loading · empty · error ·
+#               denied · switching · savefail(불러오는 중 · 빈 상태 · 오류 · 권한 없음 · 서버 전환 중 · 저장 실패).
+#               보드에 그 이름이 없으면 있는 이름을 적고 실패한다(종료 코드 1).
+#             · 처음 상태를 덮어쓸 JSON: -State '{"theme":"light"}'. 상태 보기와 함께면 '{"theme":"light","@view":"오류"}'.
+# 캔버스는 헤드리스 Chrome(없으면 Edge)으로 scripts/e2e/dc-render.js 를 써서 그린다 — 상태 하나에 한 장이다.
+# 실행마다 임시 파일 · 브라우저 프로필을 따로 써서 여러 개를 동시에 돌려도 된다.
 param(
   [string]$Board = "Main",
   [string]$Client = "",
@@ -54,14 +59,19 @@ $sources = [ordered]@{}
 foreach ($f in Get-ChildItem $wf -Filter "*.dc.html") { $sources[($f.Name -replace '\.dc\.html$', '')] = [IO.File]::ReadAllText($f.FullName, [Text.Encoding]::UTF8) }
 # JSON 안의 '<' 를 < 로 — 원문의 </script> 가 실은 스크립트를 닫지 않게
 $json = ($sources | ConvertTo-Json -Compress -Depth 3) -replace '<', '<'
-$stateJson = if ($State) { $State } else { "null" }
+# -State 가 '{' 로 시작하면 상태 JSON, 아니면 캔버스 '상태 보기' 버튼 이름(또는 별칭 — dc-render.js 의 VIEW_ALIASES)
+$stateJson = "null"; $viewJson = "null"
+if ($State.Trim().StartsWith("{")) { $stateJson = $State }
+elseif ($State) { $viewJson = ConvertTo-Json $State.Trim() -Compress }
 # 런타임 안의 '</script>' 글자도 같은 까닭으로 '<\/' 로(JS 문자열 · 정규식에서 뜻은 같다)
 $runtime = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "e2e\dc-render.js"), [Text.Encoding]::UTF8) -replace '</', '<\/'
 $tmp = if ($env:TEMP) { $env:TEMP } else { [IO.Path]::GetTempPath() }
-$page = Join-Path $tmp "nvr-e2e-$stem.html"
+# 실행마다 다른 이름 — 여러 카드가 동시에 비교 이미지를 만들어도 임시 HTML · 브라우저 프로필이 겹치지 않게
+$runId = "$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
+$page = Join-Path $tmp "nvr-e2e-$stem-$runId.html"
 $html = @"
 <!doctype html><html lang="ko"><head><meta charset="utf-8"><title>$stem</title><style>html,body{margin:0}</style></head><body>
-<script>window.DC_SOURCES = $json; window.DC_BOARD = "$stem"; window.DC_STATE = $stateJson;</script>
+<script>window.DC_SOURCES = $json; window.DC_BOARD = "$stem"; window.DC_STATE = $stateJson; window.DC_VIEW = $viewJson;</script>
 <script>$runtime</script>
 </body></html>
 "@
@@ -78,15 +88,36 @@ if (-not $Browser) {
   $Browser = $cands | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
   if (-not $Browser) { throw "Chrome · Edge 를 찾지 못했다 — -Browser 로 알려 준다" }
 }
-$profileDir = Join-Path $tmp "nvr-e2e-chrome"
+$profileDir = Join-Path $tmp "nvr-e2e-chrome-$runId"
 if (Test-Path $canvasPng) { Remove-Item $canvasPng -Force }
 $pageUrl = ([Uri]$page).AbsoluteUri
 # --virtual-time-budget: 웹 글꼴(Pretendard · IBM Plex)을 받을 시간. 받지 못하면 시스템 글꼴로 그린다.
-$chromeArgs = @("--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--no-default-browser-check",
-  "--user-data-dir=`"$profileDir`"", "--force-device-scale-factor=$Scale", "--window-size=$lw,$lh",
-  "--virtual-time-budget=8000", "--screenshot=`"$canvasPng`"", $pageUrl)
-$p = Start-Process $Browser -ArgumentList $chromeArgs -PassThru -WindowStyle Hidden
-if (-not $p.WaitForExit(90000)) { $p.Kill(); throw "헤드리스 브라우저가 90초 안에 끝나지 않았다" }
+$common = @("--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--no-default-browser-check",
+  "--user-data-dir=`"$profileDir`"", "--force-device-scale-factor=$Scale", "--window-size=$lw,$lh", "--virtual-time-budget=8000")
+$argLine = ($common + @($pageUrl)) -join " "
+function Invoke-Browser([string]$extra) {
+  $p = Start-Process $Browser -ArgumentList "$extra $argLine" -PassThru -WindowStyle Hidden
+  if (-not $p.WaitForExit(90000)) { $p.Kill(); throw "헤드리스 브라우저가 90초 안에 끝나지 않았다" }
+}
+# DOM 만 받는다 — Start-Process 의 출력 돌리기는 끝난 뒤에도 파일을 쥐고 있어 표준 출력을 직접 읽는다
+function Get-BrowserDom {
+  $psi = New-Object Diagnostics.ProcessStartInfo $Browser, "--dump-dom $argLine"
+  $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+  $psi.RedirectStandardOutput = $true; $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
+  $p = [Diagnostics.Process]::Start($psi)
+  $read = $p.StandardOutput.ReadToEndAsync()
+  if (-not $p.WaitForExit(90000)) { $p.Kill(); throw "헤드리스 브라우저가 90초 안에 끝나지 않았다" }
+  if (-not $read.Wait(30000)) { return "" }
+  return $read.Result
+}
+try {
+  # 먼저 DOM 만 받아 런타임 오류(없는 부품 · 없는 상태 보기 이름)를 이미지 대신 종료 코드로 알린다
+  if ((Get-BrowserDom) -match 'id="dc-error"[^>]*>([\s\S]*?)</pre>') { throw [Net.WebUtility]::HtmlDecode($Matches[1]) }
+  Invoke-Browser "--screenshot=`"$canvasPng`""
+} finally {
+  Remove-Item $profileDir -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item $page -Force -ErrorAction SilentlyContinue
+}
 if (-not (Test-Path $canvasPng)) { throw "캔버스를 찍지 못했다($Browser)" }
 
 # ---------------------------------------------------------------- 나란히 붙이기
@@ -110,5 +141,4 @@ if ($clientImg) {
 $g.Dispose()
 $bmp.Save($Out, [System.Drawing.Imaging.ImageFormat]::Png)
 $bmp.Dispose(); $canvasImg.Dispose(); if ($clientImg) { $clientImg.Dispose() }
-Remove-Item $page -Force -ErrorAction SilentlyContinue
 Write-Host $Out

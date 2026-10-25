@@ -4,7 +4,8 @@
 namespace nvr::client::ui::metrics {
 
 // 바 · 컨트롤 높이
-constexpr int kAppBar = 40;
+constexpr int kAppBar = 40;         // AppBar 윗줄(앱 이름 · 리소스 배지 · 테마 · 사용자)
+constexpr int kMenuBar = 32;        // AppBar 아랫줄(메뉴 · 작업 공간)
 constexpr int kToolbar = 36;
 constexpr int kTab = 30;
 constexpr int kDockTitle = 28;
@@ -15,6 +16,14 @@ constexpr int kTreeRow = 24;
 constexpr int kBadge = 20;
 constexpr int kStatusBar = 24;
 constexpr int kHelpButton = 18;
+constexpr int kHelpClose = 20;      // ? 팝업 닫기(고스트 아이콘 버튼, x 16)
+constexpr int kLogo = 18;           // AppBar 앱 로고 사각형
+
+// 너비
+constexpr int kHelpPopupWidth = 300;
+constexpr int kResourcePopupWidth = 380;  // AppBar 리소스 팝업
+constexpr int kToastWidth = 360;
+constexpr int kDialogSmall = 400, kDialogMedium = 560, kDialogLarge = 720;
 
 // 모서리
 constexpr int kRadiusXs = 3;  // 영상 타일 · 영상 위 칩
@@ -24,13 +33,19 @@ constexpr int kRadiusLg = 8;  // 팝오버 · 메뉴 · 툴팁
 constexpr int kRadiusXl = 10;  // 대화 상자 · 카드
 
 // 간격(4 단위)
-constexpr int kSpace2xs = 2, kSpaceXs = 4, kSpaceSm = 6, kSpaceMd = 8, kSpaceLg = 12, kSpaceXl = 16;
+constexpr int kSpace2xs = 2, kSpaceXs = 4, kSpaceSm = 6, kSpaceMd = 8, kSpaceLg = 12, kSpaceXl = 16, kSpace2xl = 24,
+              kSpace3xl = 32;
+// 부품 안쪽 여백: 배지 좌우 7 · 버튼 좌우 12(작게 8) · 대화 상자 20
+constexpr int kBadgePadX = 7, kButtonPadX = 12, kButtonPadXSmall = 8, kDialogPad = 20;
 
 // 아이콘 — 12 는 영상 위 오버레이 · 배지 안에만
 constexpr int kIconXs = 12, kIcon = 16, kIconMd = 20, kIconLg = 24;
 
 // 글자 크기(px). 11 미만은 쓰지 않는다.
 constexpr int kTextXl = 20, kTextLg = 17, kTextMd = 15, kTextBody = 13, kTextSm = 12, kTextXs = 11;
+// ? 팝업 본문(t-help) — 12.5px · 줄 높이 1.6. 반 px 이라 uiFontF 로 만든다.
+constexpr double kTextHelp = 12.5;
+constexpr int kLineHeightHelpPercent = 160;
 
 // 포커스 링: 2px 선 + 컨트롤과 2px 간격
 constexpr int kFocusRing = 2, kFocusGap = 2;

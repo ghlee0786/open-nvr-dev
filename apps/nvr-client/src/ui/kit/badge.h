@@ -36,6 +36,10 @@ class Badge : public QWidget {
   BadgeKind kind() const { return kind_; }
   QString text() const;
 
+ protected:
+  // 다른 배율의 모니터로 옮기면 아이콘을 그 배율로 다시 만든다(K11 — 흐려지지 않게)
+  bool event(QEvent* e) override;
+
  private:
   void restyle();
 
