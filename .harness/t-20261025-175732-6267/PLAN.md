@@ -48,6 +48,10 @@ factory 계약 전문은 `.git/harness/factory/f-20261025-175149-08dd/run.json` 
 - 1판 폴더(옛 openOrCreate)는 keys.db node_id 가 nvr.db 와 다르다 → keyStoreNodeUuid.
 
 ## 검증(이 세션에서 돌린 명령과 결과)
+- 규칙(사용자 추가 지시): 시험 exe 를 ctest 없이 직접 실행하지 않는다(Qt · FFmpeg DLL 경로가 없으면 Windows 오류 창이 떠 멈춘다).
+  하나만 돌릴 때는 `ctest --test-dir build/check -C Release -R <이름>`(PATH 앞에 nvr-depsfmpegin · nvr-deps\Qt.8.3\msvc2022_64in,
+  QT_QPA_PLATFORM=offscreen). 아래 처음 두 줄은 이 지시 전에 직접 실행한 기록이고, 같은 시험을 ctest 로 다시 돌렸다:
+  `ctest --test-dir build/check -C Release -R "ConfigKeyStore|NodeKeysTest|KeysCommand|NodeKeysMigration|TestMode"` → 22/22 통과.
 - 구성: `cmake -S . -B build/check -DVCPKG_MANIFEST_INSTALL=OFF` → Generating done(cmake_language(DEFER) 동작 확인).
   (다른 작업트리가 vcpkg 공용 잠금을 오래 잡아 이미 설치된 패키지를 쓰게 했다 — 이 빌드 폴더에만 적용.)
 - `build/check/bin/Release/nvr_server_app_test.exe` → 17건 통과(config_key_store · node_keys · keys_command).

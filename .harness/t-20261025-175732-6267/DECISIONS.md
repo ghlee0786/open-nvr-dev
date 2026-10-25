@@ -53,3 +53,9 @@
 - chosen: (b)
 - why: (c) 가 맞지만 cluster_test.cpp 는 이 작업의 경로 밖이다. (a) 는 운영 데이터 폴더에 1판 파일을 되살린다(PRD R1.5 — 노드마다 KEK, 노드 사이 KEK 복사 없음). 복사된 kek.bin 은 새 서버가 읽지 않으므로(B 는 자기 KEK 를 만든다) 시험의 뜻(카메라 · 사용자 복제 · 승격)은 그대로다. 그 시험은 비밀번호 없는 카메라만 쓴다.
 - effect: **바꿔야 할 곳**: apps/nvr-server/tests/integration/cluster_test.cpp 43~44행(`fs::create_directories(b_/keys)` · `fs::copy_file(a/kek.bin, b/kek.bin)`)과 28행 주석을 지운다. 그 뒤 server_env.cpp 의 kek.bin 사본 블록을 지운다. 이중화에서 카메라 비밀번호를 쓰려면 CK(node_keys.config) 배포(노드 간 mTLS, H 카드)가 필요하다.
+
+## 10. 시험 실행 방법(사용자 추가 지시 — 시험 exe 직접 실행 금지)
+- options: (a) 시험 exe 를 직접 실행 · (b) ctest -R 로만 실행(DLL 경로 · offscreen 설정)
+- chosen: (b)
+- why: 사용자 지시 — 직접 실행하면 Qt · FFmpeg DLL 을 못 찾아 오류 창이 떠 프로세스가 멈춘다. 코드 변경은 없다(서버 시험이 띄우는 것은 nvr-server 자식 프로세스뿐).
+- effect: 앞서 직접 실행한 단위 · 통합 시험 22건을 ctest -R 로 다시 돌려 통과를 확인했다(PLAN 검증 절).
