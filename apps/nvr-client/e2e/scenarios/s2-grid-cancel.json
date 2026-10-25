@@ -16,6 +16,8 @@
     { "cmd": "wait", "objectName": "S2-08-dirty", "property": "text", "value": "바꾼 내용 2건 · 적용 전", "timeout_ms": 3000 },
     { "note": "Esc → 확인 줄", "cmd": "key", "objectName": "S2", "seq": "Escape" },
     { "cmd": "wait", "objectName": "S2-08-confirm", "timeout_ms": 3000 },
+    { "note": "상태 기호(⚠ 아이콘) + 글자", "cmd": "wait", "objectName": "S2-08-confirm-icon", "property": "icon", "value": "warning", "timeout_ms": 3000 },
+    { "cmd": "wait", "objectName": "S2-08-confirm-text", "property": "text", "value": "바꾼 내용 2건을 버릴까요?", "timeout_ms": 3000 },
     { "cmd": "click", "objectName": "S2-08-keep" },
     { "cmd": "wait", "objectName": "S2-08-confirm", "property": "visible", "value": false, "timeout_ms": 3000 },
     { "cmd": "click", "objectName": "S2-08-cancel" },

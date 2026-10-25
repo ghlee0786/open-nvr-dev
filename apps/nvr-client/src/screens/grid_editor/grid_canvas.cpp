@@ -69,9 +69,8 @@ void GridCell::paintEvent(QPaintEvent*) {
   p.drawRoundedRect(box, m::kRadiusSm + 1, m::kRadiusSm + 1);
 
   const QRect inner = rect().adjusted(m::kSpaceMd, m::kSpaceMd - 2, -m::kSpaceMd, -m::kSpaceMd + 2);
-  QFont small = ui::uiFont(m::kTextXs);
-  ui::setTabularNumbers(small);
-  p.setFont(small);
+  // 칸 자리 "R1 C1" · "2×2" 는 요소 ID 같은 코드성 값 — 고정폭(캔버스 .mono 11px)
+  p.setFont(ui::monoFont(m::kTextXs));
   p.setPen(token("tx4"));
   p.drawText(inner, Qt::AlignLeft | Qt::AlignTop, spanText(cell_));
   p.setFont(ui::uiFont(m::kTextBody));

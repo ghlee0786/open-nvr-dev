@@ -6,6 +6,9 @@
 // 저장이 확인되면(saved) 닫고, 정해진 시간 안에 올라가지 않으면 편집 내용을 그대로 둔 채 [다시 시도] 를 보인다.
 // 키: 되돌리기 Ctrl+Z · 병합 Ctrl+M · 병합 해제 Ctrl+Shift+M · 적용 Ctrl+Enter · 취소 Esc(열린 팝업이 먼저 닫힌다).
 #include <map>
+#include <optional>
+#include <utility>
+#include <vector>
 
 #include <QPointer>
 #include <QString>
@@ -47,6 +50,8 @@ class GridEditor : public QWidget {
   GridCanvas* canvas() const { return canvas_; }
   SaveState saveState() const { return save_state_; }
   void setSaveTimeoutMs(int ms) { save_timer_.setInterval(ms); }
+  // 저장 제한 시간을 재는 중인가(서버 전환 중에는 재지 않는다)
+  bool saveTimerRunning() const { return save_timer_.isActive(); }
   // 마지막 작업 토스트(닫혔으면 nullptr)
   ui::kit::Toast* lastToast() const;
 
@@ -59,8 +64,11 @@ class GridEditor : public QWidget {
   void resizeGrid(int rows, int cols);
   // [적용] — 바꾼 게 없으면 그냥 닫는다
   void apply();
-  // [취소] — 바꾼 게 있으면 확인 줄을 보이고, 없으면 닫는다
+  // [취소] — 바꾼 게 있으면 확인 줄을 보이고, 없으면 닫는다. 저장 실패 줄의 [버리기] 도 이것이다.
   void requestCancel();
+  // 서버 전환 중(SessionManager Reconnecting) — 띠를 보이고, 적용한 내용은 전환이 끝난 뒤 보낸다(저장 제한 시간도 그때부터).
+  void setServerSwitching(bool on);
+  bool serverSwitching() const { return switching_; }
 
  signals:
   void closed(bool applied);
@@ -82,6 +90,9 @@ class GridEditor : public QWidget {
   void refreshOrder();
   void refreshVersion();
   void restyleIcons();
+  // 상태 기호(아이콘 + 글자의 아이콘 쪽) — token 색으로 그리고 테마가 바뀌면 다시 그린다
+  QLabel* stateIcon(QWidget* parent, const QString& icon, const QString& token);
+  void setStateIcon(QLabel* label, const QString& icon, const QString& token);
   void fit();
   void setSaveState(SaveState s);
   void startSave();
@@ -96,7 +107,9 @@ class GridEditor : public QWidget {
   ScreenContext ctx_;
   GridDraft draft_;
   SaveState save_state_ = SaveState::Idle;
-  bool conflict_ = false, closing_ = false;
+  bool conflict_ = false, closing_ = false, switching_ = false;
+  // 처음 [적용] 직전의 모델 판 — 저장 실패 뒤 [버리기] 로 닫으면 이것으로 되돌린다
+  std::optional<layout::Layout> before_apply_;
   QString saved_at_;
   QTimer save_timer_;
   std::map<QString, QString> names_;
@@ -113,6 +126,10 @@ class GridEditor : public QWidget {
   QWidget* confirm_ = nullptr;
   QLabel* confirm_text_ = nullptr;
   QWidget* error_ = nullptr;
+  QLabel* error_text_ = nullptr;
+  QWidget* switching_strip_ = nullptr;
+  QLabel* version_icon_ = nullptr;
+  std::vector<std::pair<QLabel*, QString>> strip_icons_;  // (아이콘 자리, "아이콘 이름|토큰") — 테마가 바뀌면 다시 그린다
   std::map<QString, QPushButton*> presets_;
   QLabel* rows_ = nullptr;
   QLabel* cols_ = nullptr;
