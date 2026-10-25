@@ -9,6 +9,8 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "nvrcore/edition.h"
+
 namespace itest {
 
 namespace {
@@ -101,13 +103,19 @@ bool waitUntil(const std::function<bool()>& pred, std::chrono::milliseconds time
 // ---------------------------------------------------------------- ServerProcess
 
 ServerProcess::ServerProcess(fs::path dir, const json& extra)
-    : dir_(std::move(dir)), api_port_(nvr::test::allocatePort()), media_port_(nvr::test::allocatePort()) {
+    : dir_(std::move(dir)),
+      api_port_(nvr::test::allocatePort()),
+      media_port_(nvr::test::allocatePort()),
+      peer_port_(nvr::test::allocatePort()) {
   fs::create_directories(dir_);
-  // data_dir 는 상대 경로로 두어 "설정 파일 폴더 기준" 해석도 함께 본다.
+  // data_dir 는 상대 경로로 두어 "설정 파일 폴더 기준" 해석도 함께 본다(log.dir 도 상대 경로다). 개발 판은 실행 인자
+  // --data-dir 로 같은 폴더를 한 번 더 준다 — 설정 해석이 어떻게 바뀌어도 판의 기본 데이터 폴더로 새지 않게.
+  // 포트 셋(REST · Media · 노드 간)은 모두 슬롯 블록 포트다 — 주지 않으면 판의 기본 포트라 동시 실행이 부딪친다.
   json cfg = {{"data_dir", "data"},
               {"bind", "127.0.0.1"},
               {"api_port", api_port_},
               {"media_port", media_port_},
+              {"peer_port", peer_port_},
               {"log", {{"dir", "data/logs"}, {"level", "info"}}},
               {"kek_passphrase", "시험 패스프레이즈"},
               {"kek_iterations", 1000},
@@ -118,25 +126,30 @@ ServerProcess::ServerProcess(fs::path dir, const json& extra)
   // 이중화 시험은 서로의 주소를 미리 알아야 하므로 포트를 extra 로 줄 수 있다.
   api_port_ = cfg["api_port"].get<uint16_t>();
   media_port_ = cfg["media_port"].get<uint16_t>();
+  peer_port_ = cfg["peer_port"].get<uint16_t>();
   std::ofstream(dir_ / "nvr-server.json", std::ios::binary) << cfg.dump(2);
 }
 
 ServerProcess::~ServerProcess() { kill(); }
 
+std::vector<std::string> ServerProcess::baseArgs() const {
+  std::vector<std::string> a = {"--config", nvr::test::utf8Path(dir_ / "nvr-server.json")};
+  // 설치판은 --data-dir 를 받지 않는다(설정 파일만) — 그때는 설정 파일의 data_dir 만으로 시험 폴더를 쓴다.
+  if (nvr::Edition::current().isDev()) a.insert(a.end(), {"--data-dir", nvr::test::utf8Path(dataDir())});
+  return a;
+}
+
 void ServerProcess::start() {
   // REST 는 TLS 로만 열린다 — 첫 기동 전에 시험 서버 인증서를 운영과 같은 길(--import-cert, KEK 로 감쌈)로 넣는다.
   if (!fs::exists(dataDir() / "tls" / "active.pem")) {
     const auto& tc = testCert();
-    nvr::test::Process imp(fs::path(NVR_SERVER_EXE),
-                           {"--config", nvr::test::utf8Path(dir_ / "nvr-server.json"), "--import-cert",
-                            nvr::test::utf8Path(tc.cert), "--key", nvr::test::utf8Path(tc.key)},
-                           dir_ / "import-cert.out");
+    std::vector<std::string> args = baseArgs();
+    args.insert(args.end(), {"--import-cert", nvr::test::utf8Path(tc.cert), "--key", nvr::test::utf8Path(tc.key)});
+    nvr::test::Process imp(fs::path(NVR_SERVER_EXE), args, dir_ / "import-cert.out");
     const auto rc = imp.wait(120000);
     if (rc != 0) throw std::runtime_error("nvr-server --import-cert 실패:\n" + readAll(dir_ / "import-cert.out"));
   }
-  proc_ = std::make_unique<nvr::test::Process>(fs::path(NVR_SERVER_EXE),
-                                               std::vector<std::string>{"--config", nvr::test::utf8Path(dir_ / "nvr-server.json")},
-                                               dir_ / "server.out");
+  proc_ = std::make_unique<nvr::test::Process>(fs::path(NVR_SERVER_EXE), baseArgs(), dir_ / "server.out");
   // 토큰 없이 health 를 물어 401 이 오면 REST 가 떠 있는 것이다. 다른 빌드와 겹친 PC 에서는 기동이 늦어지므로
   // 넉넉히 기다린다 — 상한은 실패를 알리는 데만 쓰인다.
   const bool up = waitUntil(

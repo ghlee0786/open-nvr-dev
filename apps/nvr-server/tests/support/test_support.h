@@ -38,8 +38,12 @@ std::filesystem::path currentExecutable();
 // Process 인자 · 메시지에는 이것을 쓴다.
 std::string utf8Path(const std::filesystem::path& p);
 
-// 127.0.0.1:0 에 바인드해 OS 가 준 TCP 포트. 한 프로세스 안에서 같은 포트를 두 번 주지 않는다.
+// 포트 슬롯 블록(support/port_slot.h, slots::processAllocator().take(1))에서 127.0.0.1 에 TCP · UDP 둘 다 bind 되는
+// 포트 하나. 블록 잠금이 기계 전체에서 배타적이라 다른 시험 프로세스 · 다른 worktree 와 겹치지 않고, 한 프로세스 안에서도
+// 같은 포트를 두 번 주지 않는다. 받은 포트는 자식 프로세스(mediamtx · nvr-server)에 넘겨도 된다.
 uint16_t allocatePort();
+// 짝수 RTP 포트 p 와 RTCP p+1 을 함께 잡아 p 를 돌려준다(mediamtx 의 rtpAddress · rtcpAddress 는 짝수 · 연속이어야 한다).
+uint16_t allocateRtpPortPair();
 
 class TempDir {
  public:
@@ -124,7 +128,7 @@ class TestCamera {
   TempDir dir_;
   std::filesystem::path ffmpeg_;
   std::string encoder_;
-  uint16_t port_ = 0;
+  uint16_t port_ = 0, rtp_port_ = 0;
   std::unique_ptr<Process> server_;
   std::vector<std::unique_ptr<Process>> publishers_;
   int publish_round_ = 0;
