@@ -34,7 +34,11 @@ app/server.cpp · api/ · playback/ · PRD 는 고치지 않는다(카드 계약
 - `build/check/bin/Release/nvrsrv_auth_test.exe --gtest_filter="Revalidate*"` → 1/1 통과.
 - `ctest -R "MediaRevoke|MediaRevalidate|RevalidateTest" -j 12 --repeat until-fail:8` → 7/7 통과(8회 반복, 병렬).
 - `ctest -R Media -LE perf -j 8` → 84/84 통과.
-- `scripts/check.ps1` → (아래 '전체 검사' 에 결과)
+- `scripts/check.ps1` → 빌드 성공, ctest 994건 중 993 통과 · 1 실패(종료 코드 8). 실패는 `RtspClientUdp.StreamsOverUdp` 하나 —
+  "UDP 를 연 mediamtx 를 띄우지 못했다"(외부 시험 카메라 mediamtx 기동 실패, 다른 factory 와 같은 PC 에서 동시에 돌던 부하 때).
+  이 카드가 건드리지 않은 rtsp 영역이고, 곧바로 `ctest -R RtspClientUdp --repeat until-fail:3` 로 다시 돌리면 통과했다.
+  Media · auth 시험은 check.ps1 안에서도 모두 통과.
+- 앞 세션의 check.ps1 첫 실행(230/998 까지)은 세션이 끝나며 멈췄다 — 그때까지 실패 없음.
 
 ## 남은 일(이 카드 밖 — DECISIONS.md 참조)
 - app/server.cpp: `auth.setAudit(&audit)` 또는 MediaDeps `.audit` — 지금 운영 조립은 perm.revoke 행을 남기지 못한다(결정 7).
