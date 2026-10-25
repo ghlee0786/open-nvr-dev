@@ -19,6 +19,7 @@
 #include "nvrcore/nal.h"
 #include "nvrcore/time.h"
 #include "nvrcore/uuid.h"
+#include "media/revocation.h"
 #include "playback/playback_session.h"
 
 namespace nvr::server::media {
@@ -169,17 +170,19 @@ class Admission {
 
 }  // namespace
 
-class Connection : public std::enable_shared_from_this<Connection> {
+class Connection : public std::enable_shared_from_this<Connection>, public RevocableConnection {
  public:
   // tls 가 있으면 TLS 핸드셰이크부터 한다. 연결은 admission 에 미인증으로 세어진 채로 넘어온다.
   Connection(tcp::socket sock, asio::ssl::context* tls, asio::ip::address peer, MediaDeps& deps,
-             LatencyRecorder& latency, Admission& admission, std::function<void(Connection*)> on_closed)
+             LatencyRecorder& latency, Admission& admission, Revocation& revocation,
+             std::function<void(Connection*)> on_closed)
       : ex_(sock.get_executor()),
         timer_(ex_),
         peer_(std::move(peer)),
         deps_(deps),
         latency_(latency),
         admission_(admission),
+        revocation_(revocation),
         on_closed_(std::move(on_closed)) {
     if (tls)
       tls_.emplace(std::move(sock), *tls);
@@ -231,12 +234,26 @@ class Connection : public std::enable_shared_from_this<Connection> {
     // TLS close_notify 는 보내지 않는다 — 닫는 까닭이 대개 상대의 오류 · 무응답이라 기다릴 것이 없다.
     socket().shutdown(tcp::socket::shutdown_both, ec);
     socket().close(ec);
-    // 구독 · 세션을 멈춘다 — 그쪽 스레드는 send 로 post 만 하므로 여기서 기다려도 막히지 않는다.
-    for (auto& [sid, lv] : live_) deps_.live.unsubscribe(lv.sub);
-    live_.clear();
-    for (auto& [sid, pb] : playback_) pb.session->stop();
-    playback_.clear();
+    stopStreams();
+    revocation_.removeConnection(this);
     if (on_closed_) on_closed_(this);
+  }
+
+  // 권한 회수(media/revocation.h) — io 스레드에서만 불린다.
+  void refreshPrincipal(auth::Principal p) override {
+    if (principal_) principal_ = std::move(p);
+  }
+  void revokeStream(uint32_t sid, const std::string& reason, json details) override {
+    if (closed_) return;
+    closeStream(sid);
+    details["reason"] = reason;
+    error(sid, "revoked", "스트림 권한이 회수되었다", false, std::move(details));
+  }
+  void revokeConnection(const std::string& reason) override {
+    if (closed_ || close_after_write_) return;
+    // ERROR 를 다 보낼 때까지 기다리는 동안에도 프레임이 더 나가지 않게 먼저 멈춘다.
+    stopStreams();
+    error(0, "revoked", "연결 권한이 회수되었다", true, {{"reason", reason}});
   }
 
  private:
@@ -245,6 +262,7 @@ class Connection : public std::enable_shared_from_this<Connection> {
     std::unique_ptr<playback::PlaybackSession> session;
     std::vector<std::string> cameras;
     std::vector<std::optional<MediaTicket>> tickets;  // cameras 와 같은 순서. seek 때 같은 기준으로 다시 본다
+    std::shared_ptr<std::atomic<int64_t>> position;   // 마지막으로 보낸 FRAME 시각 — play · 주기 재평가가 하한과 견준다
   };
   struct Out {
     std::shared_ptr<std::vector<uint8_t>> buf;
@@ -275,6 +293,17 @@ class Connection : public std::enable_shared_from_this<Connection> {
   bool authed() const { return principal_ || hello_ticket_; }
   // 연결 사용자 — 토큰이면 세션의 사용자, HELLO 티켓이면 티켓의 u.
   const std::string& user() const { return principal_ ? principal_->user_id : hello_ticket_->user; }
+
+  // 구독 · 세션을 멈춘다 — 그쪽 스레드는 send 로 post 만 하므로 여기서 기다려도 막히지 않는다.
+  void stopStreams() {
+    for (auto& [sid, lv] : live_) deps_.live.unsubscribe(lv.sub);
+    live_.clear();
+    prefetch_.clear();
+    for (auto& [sid, pb] : playback_) pb.session->stop();
+    playback_.clear();
+  }
+
+  int64_t now() const { return deps_.now_us ? deps_.now_us() : nvr::nowUs(); }
 
   void leaveUnauth() {
     if (!unauth_counted_) return;
@@ -438,6 +467,7 @@ class Connection : public std::enable_shared_from_this<Connection> {
     if (!p && !t) return rejectHello("unauthorized", "토큰 · 티켓이 틀렸거나 만료되었다");
     principal_ = std::move(p);
     hello_ticket_ = std::move(t);
+    revocation_.addConnection(this, user(), principal_ ? principal_->token_hash : std::string());
     leaveUnauth();
     dec_.setMaxPayload(proto::kMaxC2SPayload);
     tokens_ = kC2SBurst;
@@ -556,6 +586,7 @@ class Connection : public std::enable_shared_from_this<Connection> {
     lv.sub = subscribeLive(sid, lv, prefetch);
     live_.emplace(sid, std::move(lv));
     if (prefetch) prefetch_.insert(sid);
+    revocation_.addStream(this, sid, {StreamKind::live, {camera}, nullptr});
   }
 
   // paused 면 채널 · GOP 캐시만 잡아 두고 프레임은 버린다. STREAM_INFO 는 보낸다 — play 전에 디코더를 준비하게.
@@ -618,7 +649,7 @@ class Connection : public std::enable_shared_from_this<Connection> {
         !playback::validSpeed(speed) || (tickets && !tickets->is_object()))
       return error(sid, "bad_request", "stream_id(1~0xFFFFFF) · cameras(1~16) · speed · tickets 가 틀렸다");
     if (!streamRoom(sid, false)) return;
-    const int64_t now = nvr::nowUs();
+    const int64_t now = this->now();
     std::vector<int64_t> floors, ceils;
     std::vector<std::optional<MediaTicket>> cam_tickets;
     for (const auto& cam : cameras) {
@@ -633,9 +664,11 @@ class Connection : public std::enable_shared_from_this<Connection> {
       cam_tickets.push_back(std::move(ticket));
     }
     std::weak_ptr<Connection> weak = shared_from_this();
+    auto position = std::make_shared<std::atomic<int64_t>>(start);
     auto session = std::make_unique<playback::PlaybackSession>(
         deps_.index, deps_.keys, playback::PlaybackSession::Options{sid, cameras, floors, start, speed, 0, ceils},
-        [weak](std::vector<uint8_t> msg) {
+        [weak, position](std::vector<uint8_t> msg) {
+          notePlaybackPosition(msg, *position);
           if (auto self = weak.lock()) self->send(std::move(msg));
         },
         [weak] {
@@ -643,7 +676,21 @@ class Connection : public std::enable_shared_from_this<Connection> {
           return !self || self->writable();
         });
     session->start();
-    playback_[sid] = Playback{std::move(session), cameras, std::move(cam_tickets)};
+    playback_[sid] = Playback{std::move(session), cameras, std::move(cam_tickets), position};
+    revocation_.addStream(this, sid, {StreamKind::playback, cameras, position});
+  }
+
+  // 재생할 수 있는 구간 안인가 — 아니면 ERROR{playback_limit} 를 보내고 false. 하한은 부를 때마다 다시 계산한다(R8.8).
+  bool playbackAllowedAt(uint32_t sid, const Playback& pb, int64_t ts) {
+    const int64_t now = this->now();
+    for (size_t i = 0; i < pb.cameras.size(); ++i) {
+      auto range = playbackRange(pb.cameras[i], now, pb.tickets[i]);
+      if (!range || ts < range->from || ts > range->to) {
+        error(sid, "playback_limit", "재생할 수 있는 구간 밖이다: " + pb.cameras[i]);
+        return false;
+      }
+    }
+    return true;
   }
 
   void control(uint32_t sid, const json& j) {
@@ -652,16 +699,14 @@ class Connection : public std::enable_shared_from_this<Connection> {
     auto it = playback_.find(sid);
     if (it == playback_.end()) return error(sid, "not_found", "열린 스트림이 아니다");
     auto& pb = it->second;
-    if (op == "play") return pb.session->play();
+    if (op == "play") {
+      if (!playbackAllowedAt(sid, pb, pb.position->load())) return;
+      return pb.session->play();
+    }
     if (op == "pause") return pb.session->pause();
     if (op == "seek") {
       const int64_t ts = j.at("value").get<int64_t>();
-      const int64_t now = nvr::nowUs();
-      for (size_t i = 0; i < pb.cameras.size(); ++i) {
-        auto range = playbackRange(pb.cameras[i], now, pb.tickets[i]);
-        if (!range || ts < range->from || ts > range->to)
-          return error(sid, "playback_limit", "재생할 수 있는 구간 밖이다: " + pb.cameras[i]);
-      }
+      if (!playbackAllowedAt(sid, pb, ts)) return;
       return pb.session->seek(ts);
     }
     if (op == "speed") {
@@ -678,6 +723,7 @@ class Connection : public std::enable_shared_from_this<Connection> {
   }
 
   void closeStream(uint32_t sid) {
+    revocation_.removeStream(this, sid);
     if (auto it = live_.find(sid); it != live_.end()) {
       deps_.live.unsubscribe(it->second.sub);
       live_.erase(it);
@@ -697,6 +743,7 @@ class Connection : public std::enable_shared_from_this<Connection> {
   MediaDeps& deps_;
   LatencyRecorder& latency_;
   Admission& admission_;
+  Revocation& revocation_;
   bool unauth_counted_ = true;
   std::function<void(Connection*)> on_closed_;
   std::array<uint8_t, 64 * 1024> rbuf_{};
@@ -740,7 +787,7 @@ struct MediaServer::Impl {
             break;
           }
       };
-      auto c = std::make_shared<Connection>(std::move(sock), ctx, peer.address(), deps, latency, admission,
+      auto c = std::make_shared<Connection>(std::move(sock), ctx, peer.address(), deps, latency, admission, revocation,
                                             std::move(on_closed));
       conns.insert(c);
       c->start();
@@ -752,6 +799,7 @@ struct MediaServer::Impl {
   LatencyRecorder latency;
   Admission admission;  // io 스레드에서만
   asio::io_context io;
+  Revocation revocation{deps, io};  // io 스레드에서만(알림은 io 로 넘겨 받는다)
   std::optional<tcp::acceptor> acceptor;
   std::set<std::shared_ptr<Connection>> conns;  // io 스레드에서만
   std::thread thread;
@@ -778,6 +826,7 @@ bool MediaServer::start(const std::string& host, uint16_t port) {
     return false;
   }
   impl_->accept();
+  impl_->revocation.start();
   impl_->thread = std::thread([this] { impl_->io.run(); });
   return true;
 }
@@ -787,6 +836,7 @@ void MediaServer::stop() {
   asio::post(impl_->io, [this] {
     asio::error_code ec;
     impl_->acceptor->close(ec);
+    impl_->revocation.stop();
     auto conns = impl_->conns;  // close 가 conns 를 고친다
     for (auto& c : conns) c->close();
     impl_->io.stop();

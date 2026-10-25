@@ -780,7 +780,10 @@ std::optional<std::pair<std::string, Principal>> AuthService::login(const std::s
 
 std::optional<Principal> AuthService::validate(const std::string& token, Touch touch) {
   if (token.empty()) return std::nullopt;
-  const std::string h = tokenHash(token);
+  return validateHash(tokenHash(token), touch);
+}
+
+std::optional<Principal> AuthService::validateHash(const std::string& h, Touch touch) {
   After after;
   std::optional<Principal> p;
   {
