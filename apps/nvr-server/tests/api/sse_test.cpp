@@ -1,0 +1,471 @@
+// SSE GET /api/v1/events/stream(PRD R12.4 · R8.6) — 권한 필터 · Last-Event-ID 이어 받기 · reset · 화면 잠금 요약 ·
+// keepalive · 사용자당 4 연결 · perm_changed/session 범위. 기다림은 모두 조건 대기다(수신 순서 · 수신 시각 차로 판정).
+#include <gtest/gtest.h>
+#include <kcrypto/kcrypto.h>
+
+#include <atomic>
+#include <chrono>
+#include <mutex>
+#include <thread>
+
+#include "api/api_server.h"
+#include "api/core_routes.h"
+#include "api/sse_hub.h"
+#include "nvrcore/time.h"
+#include "support/test_support.h"
+
+using namespace nvr::server;
+using namespace std::chrono_literals;
+using nlohmann::json;
+namespace perm = nvr::perm;
+
+namespace {
+
+constexpr const char* kAdminPw = "Adm1n!pass";
+constexpr const char* kUserPw = "User1!pass";
+constexpr auto kKeepalive = 100ms;
+constexpr int64_t kSecUs = 1'000'000;
+
+struct SseEvent {
+  uint64_t id = 0;
+  std::string type;  // "" 이면 주석 줄(keepalive)
+  json data;
+  std::chrono::steady_clock::time_point at;
+};
+
+// 스트림 하나를 별도 스레드에서 읽는다. stop 하면 다음 조각(keepalive 주기 안에 온다)에서 끊는다.
+class SseClient {
+ public:
+  SseClient(uint16_t port, const std::string& token, std::optional<uint64_t> last_id = std::nullopt) {
+    thread_ = std::thread([this, port, token, last_id] {
+      httplib::Client cli("127.0.0.1", port);
+      cli.set_connection_timeout(5);
+      cli.set_read_timeout(30);
+      httplib::Headers h{{"Authorization", "Bearer " + token}};
+      if (last_id) h.emplace("Last-Event-ID", std::to_string(*last_id));
+      cli.Get(
+          "/api/v1/events/stream", h,
+          [this](const httplib::Response& r) {
+            status_ = r.status;
+            return r.status == 200;
+          },
+          [this](const char* d, size_t n) {
+            feed(std::string_view(d, n));
+            return !stop_;
+          });
+      done_ = true;
+    });
+  }
+  ~SseClient() { stop(); }
+
+  void stop() {
+    stop_ = true;
+    if (thread_.joinable()) thread_.join();
+  }
+  int status() const { return status_; }
+  bool done() const { return done_; }
+  std::vector<SseEvent> events() {
+    std::lock_guard lk(mu_);
+    return events_;
+  }
+  // 주석 줄을 뺀 이벤트
+  std::vector<SseEvent> typed() {
+    std::vector<SseEvent> out;
+    for (auto& e : events())
+      if (!e.type.empty()) out.push_back(std::move(e));
+    return out;
+  }
+  bool connected() {
+    std::lock_guard lk(mu_);
+    return !events_.empty();
+  }
+  // 그 type 의 이벤트가 오면(pred 도 맞으면) 그것을 돌려준다
+  std::optional<SseEvent> waitFor(const std::string& type, std::function<bool(const SseEvent&)> pred = {}) {
+    std::optional<SseEvent> found;
+    nvr::test::waitUntil([&] {
+      for (auto& e : typed())
+        if (e.type == type && (!pred || pred(e))) {
+          found = e;
+          return true;
+        }
+      return false;
+    });
+    return found;
+  }
+  std::string raw() {
+    std::lock_guard lk(mu_);
+    return raw_;
+  }
+
+ private:
+  void feed(std::string_view chunk) {
+    std::lock_guard lk(mu_);
+    raw_ += chunk;
+    buf_ += chunk;
+    for (size_t end; (end = buf_.find("\n\n")) != std::string::npos; buf_.erase(0, end + 2)) {
+      SseEvent ev;
+      ev.at = std::chrono::steady_clock::now();
+      size_t pos = 0;
+      const std::string block = buf_.substr(0, end);
+      while (pos <= block.size()) {
+        size_t nl = block.find('\n', pos);
+        if (nl == std::string::npos) nl = block.size();
+        const std::string line = block.substr(pos, nl - pos);
+        if (line.rfind("id: ", 0) == 0) ev.id = std::stoull(line.substr(4));
+        if (line.rfind("event: ", 0) == 0) ev.type = line.substr(7);
+        if (line.rfind("data: ", 0) == 0) ev.data = json::parse(line.substr(6));
+        pos = nl + 1;
+      }
+      events_.push_back(std::move(ev));
+    }
+  }
+
+  std::mutex mu_;
+  std::string buf_, raw_;
+  std::vector<SseEvent> events_;
+  std::atomic<int> status_{0};
+  std::atomic<bool> stop_{false}, done_{false};
+  std::thread thread_;
+};
+
+struct Reply {
+  int status = 0;
+  json body;
+  std::string code() const { return body.is_object() && body.contains("error") ? body["error"].value("code", "") : ""; }
+};
+
+struct User {
+  std::string id, token;
+};
+
+class SseTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    ASSERT_EQ(kc_init(), KC_OK);
+    db_ = db::Database::open(dir_.path() / "nvr.db");
+    auth::AuthOptions opts;
+    opts.password_iterations = 1000;
+    opts.background = false;
+    opts.now_us = [this] { return clock_.load(); };
+    auth_ = std::make_unique<auth::AuthService>(*db_, opts);
+    perms_ = std::make_unique<auth::PermissionEvaluator>(*db_);
+    audit_ = std::make_unique<auth::AuditLog>(*db_, std::vector<uint8_t>(32, 0x42));
+    auth_->bootstrapAdmin(kAdminPw);
+    hub_ = std::make_unique<api::SseHub>(*db_, *auth_, *perms_,
+                                         api::SseOptions{kKeepalive, [this] { return clock_.load(); }});
+    api_ = std::make_unique<api::ApiServer>(*auth_);
+    ctx_.db = db_.get();
+    ctx_.auth = auth_.get();
+    ctx_.perms = perms_.get();
+    ctx_.audit = audit_.get();
+    ctx_.sse = hub_.get();
+    api::registerCoreRoutes(*api_, ctx_);
+    ASSERT_TRUE(api_->start("127.0.0.1", nvr::test::allocatePort()));
+    admin_ = login("admin", kAdminPw);
+    ASSERT_FALSE(admin_.empty());
+  }
+  void TearDown() override {
+    clients_.clear();
+    if (hub_) hub_->stop();
+    if (api_) api_->stop();
+  }
+
+  Reply call(const std::string& method, const std::string& path, const std::string& token = {},
+             const json& body = nullptr) {
+    httplib::Client cli("127.0.0.1", api_->port());
+    cli.set_connection_timeout(5);
+    cli.set_read_timeout(15);
+    httplib::Headers headers;
+    if (!token.empty()) headers.emplace("Authorization", "Bearer " + token);
+    const std::string payload = body.is_null() ? "" : body.dump();
+    httplib::Result r = method == "GET"    ? cli.Get(path, headers)
+                        : method == "PUT"  ? cli.Put(path, headers, payload, "application/json")
+                                           : cli.Post(path, headers, payload, "application/json");
+    Reply out;
+    if (!r) return out;
+    out.status = r->status;
+    out.body = json::parse(r->body, nullptr, false);
+    return out;
+  }
+  std::string login(const std::string& user, const std::string& pw, bool force = false) {
+    auto r = call("POST", "/api/v1/auth/login", {}, {{"user", user}, {"password", pw}, {"force", force}});
+    return r.status == 200 ? r.body.value("token", "") : "";
+  }
+  std::string createCamera(const std::string& name) {
+    auto r = call("POST", "/api/v1/cameras", admin_, {{"name", name}, {"host", "10.0.0.1"}});
+    EXPECT_EQ(r.status, 201) << r.body.dump();
+    return r.body.value("id", "");
+  }
+  // 그 카메라들에만 LIVE · EVENT 를 주는 프로파일을 가진 업무 사용자
+  User userFor(const std::string& name, const std::vector<std::string>& cameras, std::string* role_id = nullptr) {
+    json rules = json::array();
+    for (const auto& c : cameras)
+      rules.push_back({{"scope", "camera"}, {"target", c}, {"allow", perm::LIVE | perm::EVENT}, {"deny", 0}});
+    auto role = call("POST", "/api/v1/roles", admin_, {{"name", name + "-role"}, {"camera_rules", rules}});
+    EXPECT_EQ(role.status, 201) << role.body.dump();
+    if (role_id) *role_id = role.body.value("id", "");
+    auto u = call("POST", "/api/v1/users", admin_,
+                  {{"username", name}, {"password", kUserPw}, {"roles", {role.body.value("id", "")}}});
+    EXPECT_EQ(u.status, 201) << u.body.dump();
+    return {u.body.value("id", ""), login(name, kUserPw)};
+  }
+  // 연결하고 첫 조각(곧바로 오는 주석 줄)을 받을 때까지 기다린다 — 그 뒤에 낸 이벤트는 이 연결에 반드시 간다.
+  SseClient& connect(const std::string& token, std::optional<uint64_t> last_id = std::nullopt) {
+    clients_.push_back(std::make_unique<SseClient>(api_->port(), token, last_id));
+    auto& c = *clients_.back();
+    EXPECT_TRUE(nvr::test::waitUntil([&] { return c.connected() || c.done(); }));
+    EXPECT_EQ(c.status(), 200);
+    return c;
+  }
+  // 범위 없는 표지 이벤트 — 받은 쪽은 그 앞의 이벤트를 모두 받았다(순서대로 오므로).
+  uint64_t marker(const std::string& name) { return hub_->publish("config_changed", {{"table", "marker"}, {"id", name}}); }
+  static bool sawMarker(SseClient& c, uint64_t id) {
+    return c.waitFor("config_changed", [&](const SseEvent& e) { return e.id == id; }).has_value();
+  }
+  static std::vector<SseEvent> before(SseClient& c, uint64_t id) {
+    std::vector<SseEvent> out;
+    for (auto& e : c.typed())
+      if (e.id < id) out.push_back(e);
+    return out;
+  }
+  static api::SseScope cam(const std::string& id) { return {id, std::nullopt, std::nullopt}; }
+
+  std::atomic<int64_t> clock_{nvr::nowUs()};
+  nvr::test::TempDir dir_;
+  std::unique_ptr<db::Database> db_;
+  std::unique_ptr<auth::AuthService> auth_;
+  std::unique_ptr<auth::PermissionEvaluator> perms_;
+  std::unique_ptr<auth::AuditLog> audit_;
+  std::unique_ptr<api::SseHub> hub_;  // api_ 보다 먼저 — 스트림 스레드가 api_->stop 까지 허브를 쓴다
+  std::unique_ptr<api::ApiServer> api_;
+  api::RouteContext ctx_;
+  std::string admin_;
+  std::vector<std::unique_ptr<SseClient>> clients_;
+};
+
+TEST_F(SseTest, RequiresLogin) {
+  EXPECT_EQ(call("GET", "/api/v1/events/stream").status, 401);
+  EXPECT_EQ(call("GET", "/api/v1/events/stream", "bad-token").code(), "unauthorized");
+}
+
+TEST_F(SseTest, CameraEventsOnlyReachPermittedConnections) {
+  const auto cam_a = createCamera("정문");
+  const auto cam_b = createCamera("후문");
+  auto u = userFor("watcher", {cam_a});
+  auto& user = connect(u.token);
+  auto& admin = connect(admin_);
+
+  hub_->publish("event", {{"id", "e1"}, {"camera_id", cam_b}, {"type", "motion"}, {"severity", 2}}, cam(cam_b));
+  hub_->publish("camera_state", {{"camera", cam_b}, {"state", "offline"}}, cam(cam_b));
+  const auto a = hub_->publish("event", {{"id", "e2"}, {"camera_id", cam_a}, {"type", "motion"}, {"severity", 2}},
+                               cam(cam_a));
+  ASSERT_TRUE(user.waitFor("event", [&](const SseEvent& e) { return e.id == a; }));
+  for (const auto& e : user.typed()) EXPECT_NE(e.data.dump().find(cam_a), std::string::npos) << e.data.dump();
+  EXPECT_EQ(user.raw().find(cam_b), std::string::npos);
+  // 관리자(모든 카메라)는 셋 다 받는다 — 거름이 빈 판정이 아님을 확인
+  ASSERT_TRUE(admin.waitFor("event", [&](const SseEvent& e) { return e.id == a; }));
+  EXPECT_EQ(admin.typed().size(), 3u);
+}
+
+TEST_F(SseTest, ResumeWithLastEventIdDeliversMissedEventsInOrder) {
+  auto& first = connect(admin_);
+  std::vector<uint64_t> ids;
+  for (int i = 0; i < 3; ++i) ids.push_back(marker("a" + std::to_string(i)));
+  ASSERT_TRUE(sawMarker(first, ids.back()));
+  first.stop();
+  for (int i = 0; i < 3; ++i) ids.push_back(marker("b" + std::to_string(i)));
+
+  auto& again = connect(admin_, ids[2]);
+  ids.push_back(marker("live"));
+  ASSERT_TRUE(sawMarker(again, ids.back()));
+  std::vector<uint64_t> got;
+  for (const auto& e : again.typed()) {
+    EXPECT_NE(e.type, "reset");
+    got.push_back(e.id);
+  }
+  EXPECT_EQ(got, std::vector<uint64_t>(ids.begin() + 3, ids.end()));
+}
+
+TEST_F(SseTest, StaleLastEventIdGetsReset) {
+  auto& first = connect(admin_);
+  const auto id = marker("old");
+  ASSERT_TRUE(sawMarker(first, id));
+  first.stop();
+
+  // 61초 뒤 — 링(60초)에 없다
+  clock_ += 61 * kSecUs;
+  auto& late = connect(admin_, id);
+  auto r = late.waitFor("reset");
+  ASSERT_TRUE(r);
+  const auto next = marker("after");
+  ASSERT_TRUE(sawMarker(late, next));
+  EXPECT_EQ(late.typed().front().type, "reset");
+  EXPECT_EQ(late.typed().size(), 2u);  // reset 뒤에는 새 이벤트만
+
+  // 1,000건을 넘어 밀려난 경우도 reset
+  late.stop();
+  const auto keep = marker("keep");
+  for (size_t i = 0; i < api::SseHub::kRingMax; ++i) marker("fill");
+  auto& overflow = connect(admin_, keep);
+  ASSERT_TRUE(overflow.waitFor("reset"));
+  EXPECT_EQ(overflow.typed().front().type, "reset");
+
+  // 링 안의 id 는 61초가 지나기 전이면 이어 준다(시계 경계 확인)
+  overflow.stop();
+  const auto recent = marker("recent");
+  clock_ += 59 * kSecUs;
+  marker("tail");
+  auto& ok = connect(admin_, recent);
+  ASSERT_TRUE(ok.waitFor("config_changed"));
+  EXPECT_NE(ok.typed().front().type, "reset");
+}
+
+TEST_F(SseTest, ScreenLockedSessionGetsOnlyAlarmSummary) {
+  const auto cam_a = createCamera("정문카메라");
+  auto u = userFor("guard", {cam_a});
+  auto& s = connect(u.token);
+
+  ASSERT_EQ(call("POST", "/api/v1/auth/lock", u.token).status, 200);
+  ASSERT_TRUE(s.waitFor("session", [](const SseEvent& e) { return e.data["state"] == "locked"; }));
+  ASSERT_TRUE(s.waitFor("alarm_summary", [](const SseEvent& e) { return e.data["count"] == 0; }));
+
+  hub_->publish("camera_state", {{"camera", cam_a}, {"state", "offline"}}, cam(cam_a));
+  hub_->publish("event", {{"id", "e1"}, {"camera_id", cam_a}, {"camera_name", "정문카메라"}, {"severity", 3}},
+                cam(cam_a));
+  hub_->publish("event", {{"id", "e2"}, {"camera_id", cam_a}, {"camera_name", "정문카메라"}, {"severity", 1}},
+                cam(cam_a));
+  auto sum = s.waitFor("alarm_summary", [](const SseEvent& e) { return e.data["count"] == 2; });
+  ASSERT_TRUE(sum);
+  EXPECT_EQ(sum->data, json({{"count", 2}, {"max_severity", 3}}));
+  EXPECT_EQ(s.raw().find(cam_a), std::string::npos);
+  EXPECT_EQ(s.raw().find("정문카메라"), std::string::npos);
+  for (const auto& e : s.typed()) EXPECT_TRUE(e.type == "session" || e.type == "alarm_summary") << e.type;
+
+  // 잠긴 채로 새로 붙어도(REST 는 423) 요약만 받는다
+  auto& again = connect(u.token);
+  auto first = again.waitFor("alarm_summary");
+  ASSERT_TRUE(first);
+  EXPECT_EQ(first->data, json({{"count", 2}, {"max_severity", 3}}));
+
+  // 풀리면 session{unlocked} 뒤 reset(걸러 낸 것을 다시 읽게) → 다시 전체
+  ASSERT_EQ(call("POST", "/api/v1/auth/unlock", u.token, {{"password", kUserPw}}).status, 200);
+  ASSERT_TRUE(s.waitFor("reset"));
+  const auto live = hub_->publish("event", {{"id", "e3"}, {"camera_id", cam_a}, {"severity", 1}}, cam(cam_a));
+  ASSERT_TRUE(s.waitFor("event", [&](const SseEvent& e) { return e.id == live; }));
+  auto all = s.typed();
+  ASSERT_GE(all.size(), 3u);
+  EXPECT_EQ(all[all.size() - 3].type, "session");
+  EXPECT_EQ(all[all.size() - 3].data["state"], "unlocked");
+  EXPECT_EQ(all[all.size() - 2].type, "reset");
+}
+
+TEST_F(SseTest, KeepaliveCommentsArriveAtInjectedInterval) {
+  auto& s = connect(admin_);
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return s.events().size() >= 5; }));
+  auto ev = s.events();
+  for (size_t i = 0; i < ev.size(); ++i) EXPECT_TRUE(ev[i].type.empty());  // 모두 주석 줄
+  EXPECT_NE(s.raw().find(": keepalive\n\n"), std::string::npos);
+  // 첫 줄은 곧바로, 그 뒤는 주기마다 — 보낸 쪽 기한이 앞 쓰기 + 주기라 수신 간격이 주기보다 크게 짧을 수 없다.
+  for (size_t i = 2; i < ev.size(); ++i) EXPECT_GE(ev[i].at - ev[i - 1].at, kKeepalive / 2);
+}
+
+TEST_F(SseTest, FifthConnectionPerUserIsRejected) {
+  for (int i = 0; i < api::SseHub::kPerUser; ++i) connect(admin_);
+  auto r = call("GET", "/api/v1/events/stream", admin_);
+  EXPECT_EQ(r.status, 429);
+  EXPECT_EQ(r.code(), "rate_limited");
+  EXPECT_EQ(r.body["error"]["details"]["retry_after_s"], 2);
+  // 다른 사용자는 따로 센다
+  auto u = userFor("other", {});
+  connect(u.token);
+  // 하나를 닫으면 다시 붙을 수 있다(서버는 다음 keepalive 쓰기에서 빈자리를 안다)
+  clients_.front()->stop();
+  ASSERT_TRUE(nvr::test::waitUntil([&] {
+    SseClient probe(api_->port(), admin_);
+    nvr::test::waitUntil([&] { return probe.status() != 0 || probe.done(); });
+    return probe.status() == 200;
+  }));
+}
+
+TEST_F(SseTest, PermChangedAndSessionReachOnlyTheirUserAndSession) {
+  const auto cam_a = createCamera("정문");
+  std::string role;
+  auto u = userFor("watcher", {cam_a}, &role);
+  auto v = userFor("bystander", {cam_a});
+  auto& us = connect(u.token);
+  auto& vs = connect(v.token);
+  auto& admin = connect(admin_);
+
+  // 권한 쓰기(프로파일에서 cam_a 를 뺀다) → 그 사용자에게만 perm_changed, 그 뒤 cam_a 이벤트는 안 간다
+  ASSERT_EQ(call("PUT", "/api/v1/roles/" + role, admin_, {{"camera_rules", json::array()}}).status, 200);
+  auto pc = us.waitFor("perm_changed");
+  ASSERT_TRUE(pc);
+  EXPECT_EQ(pc->data["user"], u.id);
+  hub_->publish("event", {{"id", "e1"}, {"camera_id", cam_a}, {"severity", 2}}, cam(cam_a));
+  auto m1 = marker("m1");
+  for (auto* c : {&us, &vs, &admin}) ASSERT_TRUE(sawMarker(*c, m1));
+  for (const auto& e : before(us, m1)) EXPECT_NE(e.type, "event");
+  ASSERT_TRUE(vs.waitFor("event"));  // 다른 사용자는 권한이 그대로라 받는다
+  for (auto* c : {&vs, &admin})
+    for (const auto& e : before(*c, m1)) EXPECT_NE(e.type, "perm_changed");
+
+  // 잠금 · 로그아웃은 그 세션에만. 로그아웃하면 revoked 를 보내고 스트림을 닫는다.
+  ASSERT_EQ(call("POST", "/api/v1/auth/lock", v.token).status, 200);
+  ASSERT_TRUE(vs.waitFor("session", [](const SseEvent& e) { return e.data["state"] == "locked"; }));
+  ASSERT_EQ(call("POST", "/api/v1/auth/logout", u.token).status, 200);
+  auto end = us.waitFor("session");
+  ASSERT_TRUE(end);
+  EXPECT_EQ(end->data["state"], "revoked");
+  EXPECT_TRUE(nvr::test::waitUntil([&] { return us.done(); }));
+  auto m2 = marker("m2");
+  ASSERT_TRUE(sawMarker(admin, m2));
+  for (const auto& e : admin.typed()) EXPECT_NE(e.type, "session");
+  for (const auto& e : vs.typed())
+    if (e.type == "session") EXPECT_EQ(e.data["state"], "locked");
+}
+
+TEST_F(SseTest, SessionEndReasonsExpiredAndReplaced) {
+  ASSERT_EQ(call("PUT", "/api/v1/system/security-policy", admin_, {{"single_session", true}}).status, 200);
+  auto u = userFor("worker", {});
+  auto& s = connect(u.token);
+  // force 로그인이 앞 세션을 끊는다
+  clock_ += kSecUs;
+  ASSERT_FALSE(login("worker", kUserPw, true).empty());
+  auto r = s.waitFor("session");
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->data["state"], "replaced");
+  EXPECT_TRUE(nvr::test::waitUntil([&] { return s.done(); }));
+
+  // 절대 시간(12시간)이 지나면 expired
+  auto& a = connect(admin_);
+  clock_ += 43201 * kSecUs;
+  auth_->sweep();
+  auto e = a.waitFor("session");
+  ASSERT_TRUE(e);
+  EXPECT_EQ(e->data["state"], "expired");
+}
+
+TEST_F(SseTest, RecordingChannelUpDownPublishesCameraAndRecordingState) {
+  const auto cam_a = createCamera("정문");
+  auto& s = connect(admin_);
+  IFrameSink& sink = *hub_;
+  sink.onStreamInfo(cam_a, 1, {});  // 라이브 채널은 녹화 상태와 무관
+  sink.onStreamInfo(cam_a, 0, {});
+  sink.onStreamInfo(cam_a, 0, {});  // 같은 연결의 재통지는 한 번만
+  sink.onChannelDown(cam_a, 0);
+  auto m = marker("m");
+  ASSERT_TRUE(sawMarker(s, m));
+  auto ev = before(s, m);
+  ASSERT_EQ(ev.size(), 4u);
+  EXPECT_EQ(ev[0].type, "camera_state");
+  EXPECT_EQ(ev[0].data["state"], "online");
+  EXPECT_EQ(ev[1].type, "recording_state");
+  EXPECT_EQ(ev[1].data["state"], "recording");
+  EXPECT_EQ(ev[1].data["since_us"], clock_.load());
+  EXPECT_EQ(ev[2].data["state"], "offline");
+  EXPECT_EQ(ev[3].data["state"], "gap");
+  EXPECT_EQ(ev[3].data["reason"], "camera");
+  EXPECT_EQ(ev[3].data["camera"], cam_a);
+}
+
+}  // namespace

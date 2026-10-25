@@ -34,7 +34,9 @@ class LiveHub : public IFrameSink {
   };
   using DeliveryConsumer = std::function<bool(const Delivery&)>;
 
-  explicit LiveHub(ILiveChannelControl& control);
+  // gop_cache_max_ms: 캐시된 GOP(key ~ 가장 새 프레임, ts_us 기준)가 이보다 길면 새 구독에는 그 key 하나만
+  // 표시용(catch_up 아님)으로 주고 그 뒤는 다음 key 부터 준다 — 장GOP 를 다 따라잡느라 시작이 늦어지지 않게.
+  explicit LiveHub(ILiveChannelControl& control, int gop_cache_max_ms = 2000);
   ~LiveHub() override;
   LiveHub(const LiveHub&) = delete;
   LiveHub& operator=(const LiveHub&) = delete;
@@ -75,6 +77,7 @@ class LiveHub : public IFrameSink {
     uint64_t cursor = 0;    // 다음에 보낼 seq
     uint64_t catch_up_until = 0;  // 이보다 작은 seq 는 catch_up
     bool skipping = false;  // 다음 key 까지 건너뛰는 중
+    bool key_only = false;  // 캐시된 GOP 가 길다 — 첫 key 하나만 주고 다음 key 까지 건너뛴다
     uint64_t params_version = 0;
     int64_t subscribed_us = 0;  // steady_clock
     bool stop = false;
@@ -86,6 +89,7 @@ class LiveHub : public IFrameSink {
   Channel& channel(const std::pair<std::string, int>& key);
 
   ILiveChannelControl& control_;
+  const int64_t gop_cache_max_us_;
   std::mutex mu_;
   std::condition_variable cv_;
   std::map<std::pair<std::string, int>, Channel> channels_;

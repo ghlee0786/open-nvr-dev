@@ -8,6 +8,8 @@
 //   60초 거절, payload 인증 전 4 KiB · 뒤 64 KiB, C→S 초당 100건(순간 200), 열린 스트림 256(prefetch 64).
 //   라이브 FRAME 은 nvrcore encodeFrame 의 시각 확장(rx_us · tx_us, 둘 다 nvr::monotonicUs)을 싣는다
 //   (PRD R13.3.1 · R18 측정). tx_us 는 소켓에 넘기기 직전에 채운다. 재생 FRAME 은 확장이 없다.
+//   OPEN_LIVE{prefetch:true} 는 채널 · GOP 캐시만 잡고 STREAM_INFO 만 보낸다. 라이브 CONTROL 은 play · pause 다.
+//   권한 회수 · 주기 재검증(R8.8 · R13.6)은 media/revocation.h — 연결 · 스트림을 색인에 올리고 회수 명령을 받는다.
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -40,6 +42,12 @@ struct MediaDeps {
   std::string node_id;
   std::function<int64_t()> epoch;
   nlohmann::json versions = nlohmann::json::object();
+  // 권한 회수(PRD R8.8 · R13.6, media/revocation.h). revalidate_ms 가 0 이면 AuthService 정책의 revalidate_s 주기다.
+  // revalidate_ms · no_revoke_notify(알림 구독을 걸지 않는다) · now_us(재생 하한 시계, 없으면 nvr::nowUs)는 시험용 조절점.
+  int revalidate_ms = 0;
+  bool no_revoke_notify = false;
+  std::function<int64_t()> now_us;
+  auth::AuditLog* audit = nullptr;  // perm.revoke 를 쓸 곳. 없으면 AuthService 에 걸린 감사(setAudit)
 };
 
 // 라이브 프레임의 서버 내부 지연(tx_us − rx_us, catch_up 제외) 최근 표본의 분포
