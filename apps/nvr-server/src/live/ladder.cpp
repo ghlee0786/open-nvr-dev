@@ -39,16 +39,7 @@ std::string profileForStream(const nvr::dto::Camera& cam, int stream) {
   return cam.media_profiles[static_cast<size_t>(i)].token;
 }
 
-int effectiveMaxSessions(const nvr::dto::Camera& cam) {
-  if (cam.max_sessions && *cam.max_sessions >= 1) return *cam.max_sessions;
-  if (cam.rtsp_cache.is_object()) {
-    auto it = cam.rtsp_cache.find("observed_max_sessions");
-    if (it != cam.rtsp_cache.end() && it->is_number_integer() && it->get<int>() >= 1) return it->get<int>();
-  }
-  return kDefaultMaxSessions;
-}
-
-CameraLadder ladderOf(const nvr::dto::Camera& cam, int peer_sessions) {
+CameraLadder ladderOf(const nvr::dto::Camera& cam) {
   CameraLadder l;
   for (const auto& p : cam.media_profiles) {
     if (!videoCodec(p.codec)) continue;
@@ -57,11 +48,9 @@ CameraLadder ladderOf(const nvr::dto::Camera& cam, int peer_sessions) {
   std::stable_sort(l.steps.begin(), l.steps.end(), [](const LadderStep& a, const LadderStep& b) {
     return a.height != b.height ? a.height < b.height : a.width < b.width;
   });
-  l.max_sessions = effectiveMaxSessions(cam);
-  // 서브 녹화(recording.secondary_stream)는 아직 dto 에 없어 녹화 채널만 센다.
-  l.records = cam.enabled && cam.recording.mode != "off";
-  l.fixed_sessions = l.records ? 1 : 0;
-  l.peer_sessions = std::max(0, peer_sessions);
+  if (cam.capabilities.is_object() && cam.capabilities.contains("max_sessions") &&
+      cam.capabilities["max_sessions"].is_number_integer())
+    l.max_sessions = std::max(1, cam.capabilities["max_sessions"].get<int>());
   return l;
 }
 
@@ -71,13 +60,9 @@ std::optional<LadderStep> pickStep(const CameraLadder& ladder, int tile_h, const
                          [&](const LadderStep& s) { return s.height >= tile_h; });
   const LadderStep& want = it != ladder.steps.end() ? *it : ladder.steps.back();
   std::vector<int> open = open_streams;
-  // 녹화 중이 아니어도 stream 0 은 팬아웃 대상으로 둔다(시청자가 있으면 라이브처럼 연다).
-  const bool live0 = !ladder.records && std::find(open.begin(), open.end(), 0) != open.end();
-  if (std::find(open.begin(), open.end(), 0) == open.end()) open.push_back(0);
+  if (std::find(open.begin(), open.end(), 0) == open.end()) open.push_back(0);  // 녹화 채널은 언제나 열려 있다
   auto isOpen = [&](int stream) { return std::find(open.begin(), open.end(), stream) != open.end(); };
-  const int live_open = static_cast<int>(open.size()) - 1 + (live0 ? 1 : 0);
-  const int used = ladder.fixed_sessions + kTransitionReserve + ladder.peer_sessions + live_open;
-  if (isOpen(want.stream) || used + 1 <= ladder.max_sessions) return want;
+  if (isOpen(want.stream) || static_cast<int>(open.size()) < ladder.max_sessions) return want;
   const LadderStep* best = nullptr;
   for (const auto& s : ladder.steps) {
     if (!isOpen(s.stream)) continue;
@@ -92,12 +77,7 @@ std::optional<LadderStep> pickStep(const CameraLadder& ladder, int tile_h, const
 std::optional<CameraLadder> DbLadderSource::ladder(const std::string& camera_id) {
   auto cam = db::CameraRepo(db_).get(camera_id);
   if (!cam) return std::nullopt;
-  int peers = 0;
-  if (peers_) {
-    const auto counts = peers_();
-    if (auto it = counts.find(camera_id); it != counts.end()) peers = it->second;
-  }
-  return ladderOf(*cam, peers);
+  return ladderOf(*cam);
 }
 
 }  // namespace nvr::server::live

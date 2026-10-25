@@ -102,12 +102,6 @@ std::string classify(int status) {
   }
 }
 
-// DESCRIBE · SETUP 의 453(Not Enough Bandwidth) · 503 은 카메라가 세션을 더 받지 않는다는 뜻으로 본다 —
-// ingest 가 그때 열린 세션 수를 실측 한도(rtsp_cache.observed_max_sessions)로 남긴다(PRD R3.3 · R20.2).
-std::string classifySession(int status) {
-  return status == 453 || status == 503 ? "session_limit" : classify(status);
-}
-
 // 오디오 트랙의 코덱. AAC 는 RFC 3640 mpeg4-generic(AU 헤더를 벗긴다), G.711 은 페이로드 그대로(PRD R3.2).
 nvr::Codec audioCodec(const SdpMedia& m) {
   if (m.encoding == "MPEG4-GENERIC") return nvr::Codec::AAC;
@@ -421,10 +415,7 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
       self->stage(Stage::Resolve, true, results.begin()->endpoint().address().to_string());
       asio::async_connect(self->sock_, results, [self, gen](std::error_code ec2, const tcp::endpoint& ep) {
         if (gen != self->gen_ || self->finished_) return;
-        // 연결 거부는 세션 한도에 닿은 카메라가 흔히 보이는 거절이다(R20.2).
-        if (ec2)
-          return self->fail(Stage::TcpConnect,
-                            ec2 == asio::error::connection_refused ? "session_limit" : "network", ec2.message());
+        if (ec2) return self->fail(Stage::TcpConnect, "network", ec2.message());
         self->connect_timer_.cancel();
         std::error_code ignore;
         self->sock_.set_option(tcp::no_delay(true), ignore);
@@ -649,7 +640,7 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
       return;
     }
     if (m.status / 100 != 2)
-      return fail(!first && m.status == 403 ? Stage::Auth : Stage::Describe, classifySession(m.status), statusText(m));
+      return fail(!first && m.status == 403 ? Stage::Auth : Stage::Describe, classify(m.status), statusText(m));
     if (first) stage(Stage::Describe, true, sent_auth ? "preemptive" : "");
     if (sent_auth) stage(Stage::Auth, true, auth_.challenge().scheme);
     else stage(Stage::Auth, true, "인증 없음", true);
@@ -710,7 +701,7 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
 
   void onSetup(const RtspMessage& m) {
     if (m.status / 100 != 2) {
-      if (fast_start_ && m.status / 100 == 4 && m.status != 453) {
+      if (fast_start_ && m.status / 100 == 4) {
         // 캐시가 낡았다(control URL 변경 · nonce 만료 등) → 일반 경로(DESCRIBE)로 되돌아간다.
         stage(Stage::Setup, false, "fast_start " + statusText(m) + " → stale_cache, 일반 경로");
         fast_start_ = false;
@@ -720,7 +711,7 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
         }
         return reconnect([this] { sendDescribe(); });
       }
-      return fail(Stage::Setup, classifySession(m.status), statusText(m));
+      return fail(Stage::Setup, classify(m.status), statusText(m));
     }
     std::string session = m.header("Session");
     session_id_ = session.substr(0, session.find(';'));

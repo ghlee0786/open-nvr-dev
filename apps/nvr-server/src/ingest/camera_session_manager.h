@@ -2,10 +2,7 @@
 // 카메라 세션 관리자(PRD R3.1 · R3.3 · R3.4-1 · R3.4-5, 계약 7). 카메라마다 녹화 채널(main, stream 0)과
 // 라이브 채널(sub, stream 1)을 따로 두고, 재연결 · 백오프 · 단계 로그 · diagnostics 를 맡는다.
 // 스트림 사다리의 다른 단계(stream 2 이상 = media_profiles[stream-2])도 시청자가 있으면 라이브 채널처럼 연다.
-// 카메라가 세션을 거절하면(session_limit) 그때 열린 세션 수를 실측 한도로 남기고, 라이브 단계 대신 녹화 채널을
-// 팬아웃한다(R20.2 — 녹화가 라이브보다 앞선다).
 #include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -69,11 +66,6 @@ class CameraSessionManager : public ILiveChannelControl {
   // {"camera_id","channels":{"record":{…},"live":{…}}}. 카메라가 DB 에도 메모리에도 없으면 null.
   nlohmann::json diagnostics(const std::string& camera_id);
 
-  // 이 노드의 카메라별 열린 RTSP 세션 수(연결 중 · 스트리밍 채널). 하트비트 camera_sessions 의 출처다(R20.2).
-  std::map<std::string, int> sessionCounts() const;
-  // 다른 노드의 카메라별 세션 수(하트비트 camera_sessions). session_limit 때 실측 한도에 더한다. 기본은 빈 맵(단일 구성).
-  void setPeerSessionCounts(std::function<std::map<std::string, int>()> fn);
-
   void acquireLive(const std::string& camera_id, int stream) override;
   void releaseLive(const std::string& camera_id, int stream) override;
 
@@ -91,14 +83,6 @@ class CameraSessionManager : public ILiveChannelControl {
   // 떼어 낸 클라이언트를 멈추고 sink 에 onChannelDown 을 알린다(잠금 밖에서 부른다).
   void finishClosing(std::vector<Closing> list);
   void saveCache(const std::string& camera_id, const std::string& channel, const nlohmann::json& cache);
-  // rtsp_cache.observed_max_sessions — 값이 바뀔 때만, 카메라당 1분에 한 번까지 쓴다(R7.4).
-  void saveObservedMax(const std::string& camera_id, int sessions);
-  int openSessionsLocked(const std::string& camera_id, const Channel* except) const;
-  bool fanoutViewersLocked(const std::string& camera_id) const;
-  // 팬아웃 상태(Channel::fanout)를 녹화 채널의 전달 목록에 옮긴다.
-  void syncFanoutLocked(const std::string& camera_id);
-  // 녹화 채널 프레임을 팬아웃 중인 라이브 stream 번호로도 넘긴다(녹화기는 빼고).
-  void forwardFanout(Channel& ch, const std::shared_ptr<const nvr::Frame>& f);
   void onClosed(const std::shared_ptr<Channel>& ch, uint64_t gen, const std::string& failure_class,
                 const std::string& detail);
   void scheduleRetry(const std::shared_ptr<Channel>& ch, int64_t delay_ms);
@@ -119,10 +103,8 @@ class CameraSessionManager : public ILiveChannelControl {
   std::vector<IFrameSink*> record_sinks_;  // sinks_ 가운데 녹화기
   auth::AuditLog* audit_ = nullptr;
   std::mutex cache_mu_;  // cameras.rtsp_cache 읽고-고쳐-쓰기
-  std::map<std::string, std::chrono::steady_clock::time_point> observed_saved_;  // cache_mu_ — 마지막 실측 한도 쓰기
 
-  mutable std::mutex mu_;
-  std::function<std::map<std::string, int>()> peer_counts_;
+  std::mutex mu_;
   bool started_ = false;
   bool recording_allowed_ = false;
   // (camera_id, stream) → 채널

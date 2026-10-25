@@ -363,40 +363,6 @@ TEST_F(ApiTest, AudioPolicyIsLockedForPublicAndNeedsBasis) {
   EXPECT_EQ(raw[0]["recording"].get<std::string>().find("record_audio"), std::string::npos);
 }
 
-// N3(R20.2 · R12.2): 이중 녹화를 켜는 저장은 녹화(주) 1 + 이중 녹화(부) 1 + 전이 예비 1 이 max_sessions 안이어야 한다.
-// 한도는 관리자 max_sessions → rtsp_cache.observed_max_sessions → 3 이고, capabilities.max_sessions 는 믿지 않는다.
-TEST_F(ApiTest, DualRecordBeyondSessionBudgetIs409) {
-  const auto id = createCamera("한도 2");
-  ASSERT_FALSE(id.empty());
-  db::CameraRepo repo(*db_);
-  // 실측 한도 2(녹화 + 라이브 서브가 열려 있을 때 카메라가 세 번째 세션을 거절했다). 카메라가 알린 값 8 은 무시한다.
-  repo.updateFields(id, {{"rtsp_cache", {{"observed_max_sessions", 2}, {"record", json::object()}}},
-                         {"capabilities", {{"max_sessions", 8}}}});
-  auto x = call("PUT", "/api/v1/cameras/" + id + "/recording", admin_, {{"dual_record", true}});
-  EXPECT_EQ(x.status, 409) << x.body.dump();
-  EXPECT_EQ(x.code(), "session_budget");
-  EXPECT_EQ(x.body["error"]["details"]["max_sessions"], 2);
-  EXPECT_EQ(x.body["error"]["details"]["needed"], 3);
-  EXPECT_FALSE(repo.get(id)->recording.dual_record);
-  // 카메라 전체 저장으로 켜도 같다.
-  x = call("PUT", "/api/v1/cameras/" + id, admin_, {{"recording", {{"dual_record", true}}}});
-  EXPECT_EQ(x.status, 409) << x.body.dump();
-  EXPECT_EQ(x.code(), "session_budget");
-  // 이중 녹화와 상관없는 저장은 그대로 된다.
-  EXPECT_EQ(call("PUT", "/api/v1/cameras/" + id + "/recording", admin_, {{"retention_days", 7}}).status, 200);
-
-  // 관리자 값이 실측보다 앞선다 — 4 면 저장된다. 같은 저장에서 한도를 올리고 켜도 된다.
-  const auto id2 = createCamera("한도 4");
-  repo.updateFields(id2, {{"rtsp_cache", {{"observed_max_sessions", 2}}}});
-  x = call("PUT", "/api/v1/cameras/" + id2, admin_, {{"max_sessions", 4}, {"recording", {{"dual_record", true}}}});
-  EXPECT_EQ(x.status, 200) << x.body.dump();
-  EXPECT_TRUE(repo.get(id2)->recording.dual_record);
-  repo.updateFields(id, {{"max_sessions", 3}});
-  x = call("PUT", "/api/v1/cameras/" + id + "/recording", admin_, {{"dual_record", true}});
-  EXPECT_EQ(x.status, 200) << x.body.dump();
-  EXPECT_TRUE(x.body["dual_record"].get<bool>());
-}
-
 TEST_F(ApiTest, LayoutIfMatchConflictReturnsServerCopy) {
   auto g = call("GET", "/api/v1/me/layout", admin_);
   ASSERT_EQ(g.status, 200);

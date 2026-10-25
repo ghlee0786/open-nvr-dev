@@ -274,7 +274,6 @@ std::optional<std::vector<ProfileInfo>> parseMedia2Profiles(std::string_view tex
     fillEncoder(info.profile, enc);
     info.profile.gov = toInt(xml::attr(enc, "GovLength"));
     info.video_source_token = xml::text(xml::path(cfg, {"VideoSource", "SourceToken"}));
-    info.video_source_config_token = xml::attr(xml::child(cfg, "VideoSource"), "token");
     out.push_back(std::move(info));
   }
   return out;
@@ -295,7 +294,6 @@ std::optional<std::vector<ProfileInfo>> parseMedia1Profiles(std::string_view tex
     for (const char* k : {"H264", "H265", "MPEG4"})
       if (auto c = xml::child(enc, k)) info.profile.gov = toInt(xml::text(xml::child(c, "GovLength")));
     info.video_source_token = xml::text(xml::path(p, {"VideoSourceConfiguration", "SourceToken"}));
-    info.video_source_config_token = xml::attr(xml::child(p, "VideoSourceConfiguration"), "token");
     out.push_back(std::move(info));
   }
   return out;
@@ -308,19 +306,6 @@ std::optional<std::string> parseMediaUri(std::string_view text) {
   auto uri = xml::find(body, "Uri");
   if (!uri || xml::find(body, "Fault")) return std::nullopt;
   return xml::text(uri);
-}
-
-std::optional<int> parseVideoEncoderInstances(std::string_view text) {
-  pugi::xml_document doc;
-  if (!xml::load(doc, text)) return std::nullopt;
-  std::string total;
-  if (auto r = response(doc, "GetVideoEncoderInstancesResponse"))
-    total = xml::text(xml::path(r, {"Info", "Total"}));
-  else if (auto r1 = response(doc, "GetGuaranteedNumberOfVideoEncoderInstancesResponse"))
-    total = xml::text(xml::child(r1, "TotalNumber"));
-  const int n = toInt(total);
-  if (n < 1) return std::nullopt;  // 없거나 숫자가 아니다
-  return n;
 }
 
 json parseVideoEncoderOptions(std::string_view text) {
