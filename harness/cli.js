@@ -48,14 +48,14 @@ usage:
   node harness/cli.js doc index | doc check [--json] | doc history <path> [--json] | doc restore <path> <version>
   node harness/cli.js doc adopt <path> [--status draft|active|done] [--with <project>] [--direction outgoing|incoming]   (bring an existing doc under management)
       documents are created only when the user asks; nothing is generated automatically
-  node harness/cli.js factory "<request>" | --request-file <path> [--jobs N] [--budget-usd N] [--card-budget-usd N] [--max-cards N] [--test-agents N] [--waves N] [--verify] [--check "<cmd>"]... [--mode thin|full] [--base <branch>] [--detach|--foreground]
+  node harness/cli.js factory "<request>" | --request-file <path> [--jobs N] [--budget-usd N] [--card-budget-usd N] [--card-wall-min N] [--max-cards N] [--test-agents N] [--waves N] [--verify] [--check "<cmd>"]... [--mode thin|full] [--base <branch>] [--detach|--foreground]
       split the request into cards (planner agent) · run the cards as parallel tasks with owned paths · merge them one at a time into harness/factory/<id> · then testers (charters) test the merged result, defects reproduced by another agent become fix cards
   node harness/cli.js factory status [<id>] | factory wait <id> | factory stop <id> | factory accept <id>   (accept merges into your branch — only after the user says so)
   node harness/cli.js help
 defaults: runtime claude · model opus · budget $20 · wall 120 min · max continuations 8 (with --runtime codex and no --model: Codex's own default model)`;
 
 const VALUE = new Set(['--check', '--runtime', '--model', '--effort', '--budget-usd', '--token-budget', '--wall-min', '--max-continuations', '--root', '--into', '--base', '--target', '--check-timeout-min', '--goal-file',
-  '--jobs', '--test-agents', '--waves', '--max-cards', '--card-budget-usd', '--request-file', '--owns', '--doc', '--with', '--direction', '--from-file', '--status', '--by', '--allow', '--attach', '--sent', '--repo', '--kind', '--title', '--body', '--body-file', '--roots', '--since', '--jsonl', '--md', '--tag', '--timeout-min', '--file', '--note', '--note-file', '--transcripts', '--mode', '--verify-model', '--verify-effort']);
+  '--jobs', '--test-agents', '--waves', '--max-cards', '--card-budget-usd', '--card-wall-min','--request-file', '--owns', '--doc', '--with', '--direction', '--from-file', '--status', '--by', '--allow', '--attach', '--sent', '--repo', '--kind', '--title', '--body', '--body-file', '--roots', '--since', '--jsonl', '--md', '--tag', '--timeout-min', '--file', '--note', '--note-file', '--transcripts', '--mode', '--verify-model', '--verify-effort']);
 const FLAGS = new Set(['--no-verify', '--auto', '--open', '--json', '--help', '-h', '--uninstall', '--dry-run', '--force', '--init', '--skip-checks', '--fresh-baseline', '--apply', '--salvage', '--track-docs', '--detach', '--foreground', '--fresh-session', '--build', '--eager-baseline', '--verify', '--post']);
 
 function parse(argv) {
@@ -523,7 +523,7 @@ async function factoryCommand(rest, o, root, out, err, io, argv) {
   request = String(request || '').replace(/^\uFEFF/, '').trim();
   if (!request) { err(`factory needs a request\n${USAGE}`); return 2; }
   const opts = { root: main, request, jobs: o.jobs != null ? Number(o.jobs) : undefined, budgetUsd: o['budget-usd'] != null ? Number(o['budget-usd']) : undefined,
-    cardBudgetUsd: o['card-budget-usd'] != null ? Number(o['card-budget-usd']) : undefined, maxCards: o['max-cards'] != null ? Number(o['max-cards']) : undefined,
+    cardBudgetUsd: o['card-budget-usd'] != null ? Number(o['card-budget-usd']) : undefined, cardWallMin: o['card-wall-min'] != null ? Number(o['card-wall-min']) : undefined, maxCards: o['max-cards'] != null ? Number(o['max-cards']) : undefined,
     base: o.base, model: o.model || Kc.yamlString(main, 'model') || undefined, effort: o.effort || Kc.yamlString(main, 'effort') || undefined,
     // 검증(시험 에이전트 · 전략가)은 따로: --verify-model/--verify-effort > 프로젝트 블록 verify_model: · verify_effort: > 개발과 같은 값
     verifyModel: o['verify-model'] || Kc.yamlString(main, 'verify_model') || undefined, verifyEffort: o['verify-effort'] || Kc.yamlString(main, 'verify_effort') || undefined,
