@@ -7,12 +7,17 @@
 // 캔버스(MultiMonitor.dc.html) 핸들러 대응: m.pick = selectMonitor · pickMon3 = [자세히] · setNormal / setAlarm = 역할 ·
 // toggleIdentify = [식별] · toggleFull = 보낸 뒤 전체 화면 · askForget / cancelForget / doForget = 기억 지우기 확인 줄.
 // property("screenState") = ready | empty(분리 창 없음) | error(모니터 목록 없음) — E2E 드라이버가 본다.
+// 화면 상태: 오류 = 원인 줄(S3-01-error) + [다시 시도], 직전 배치도 · 창 목록을 흐리게 유지 ·
+//   서버 전환 중(SessionManager Reconnecting) = 역할 · 기억 지우기 · 보내기 · 끌어 옮기기 잠김, 전환 뒤 못 올린 변경을 다시 보냄 ·
+//   저장 실패 = "⚠ 저장 안 됨" + [다시 시도] [버리기](마지막으로 저장된 창 배치로 되돌림).
+// S3-06-save 의 property("saveKind") = saved | pending | failed | discarded | forgot | merged | switching | none.
 #include <vector>
 
 #include <QPointer>
 #include <QString>
 #include <QTimer>
 #include <QWidget>
+#include <nlohmann/json.hpp>
 
 #include "screens/multimonitor/arrange_logic.h"
 #include "screens/screen_context.h"
@@ -53,6 +58,11 @@ class ArrangeScreen : public QWidget {
   // 알람 모니터 번호(지정 없으면 0)
   int alarmNumber() const { return alarm_number_; }
   void refresh();
+  // 서버 전환 중(장애 조치) — 변경을 잠그고, 끝나면 못 올린 변경을 다시 보낸다. 세션 상태(Reconnecting)를 따른다.
+  void setServerSwitching(bool on);
+  bool serverSwitching() const { return switching_; }
+  // 저장 실패의 [버리기] — 못 올린 창 배치 변경을 버리고 마지막으로 저장된 windows[] 로 되돌린다
+  void discardChanges();
 
  signals:
   void closed();
@@ -71,6 +81,9 @@ class ArrangeScreen : public QWidget {
   void refreshSave();
   void refreshIdentifyWindows();
   void refreshRole();
+  void applyLock();
+  void setStale(bool stale);
+  void fitColumns();
   void fit();
   int mainScreen() const;
   QString tabName(const std::string& id) const;
@@ -81,8 +94,13 @@ class ArrangeScreen : public QWidget {
   std::vector<QString> box_windows_;  // items_ 순서 — 오른쪽 정보의 "창" 줄
   bool forgot_ = false, save_warn_ = false;
   bool merging_ = false, merged_ = false;  // 409 병합 뒤 다음 저장 = "다른 PC 의 변경을 합침"
+  bool switching_ = false;                 // 서버 전환 중 — 변경 잠김
+  bool discarded_ = false;                 // [버리기] 뒤 — 저장된 배치로 되돌림
+  nlohmann::json saved_windows_;           // 마지막으로 서버와 같았던 windows[](없으면 null)
   QString saved_at_;
   int alarm_number_ = 0;
+  int windows_count_ = 1;  // 머리 칩 "창 n" — 메인 창 포함
+  bool has_windows_ = false;  // 분리 창(기억 포함)이 있다 — [기억 지우기] 대상
   int menu_current_ = 0;  // 활성 탭이 지금 떠 있는 모니터 번호 — 탭 메뉴에서 뺀다
   QTimer save_timer_;
   std::vector<QPointer<QWidget>> identify_windows_;
@@ -91,7 +109,14 @@ class ArrangeScreen : public QWidget {
   QLabel* windows_chip_ = nullptr;
   QLabel* save_ = nullptr;
   QPushButton* save_retry_ = nullptr;
+  QPushButton* save_discard_ = nullptr;
   QPushButton* identify_ = nullptr;
+  QWidget* seg_ = nullptr;
+  QWidget* menu_ = nullptr;
+  QWidget* table_panel_ = nullptr;
+  QWidget* error_ = nullptr;
+  QPushButton* detach_empty_ = nullptr;
+  QPushButton* confirm_cancel_ = nullptr;
   QPushButton* role_normal_ = nullptr;
   QPushButton* role_alarm_ = nullptr;
   QLabel* role_fallback_ = nullptr;
