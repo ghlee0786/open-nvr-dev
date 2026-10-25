@@ -32,6 +32,15 @@ QString badCredentialsText(int remaining);
 // 남은 시간 "9:12"(분:초, 1시간 넘으면 "1:05:00"). 지났으면 "0:00".
 QString remainingText(qint64 until_us, qint64 now_us);
 
+// ---- 비밀번호 조합 규칙(PRD R8.5 — 서버 passwordPolicy 와 같은 판정 · 같은 코드) ----
+//   length(9–64자) · upper · lower · digit · special(공백 뺀 인쇄 가능 기호) · user_id(ID 3자 이상이 들어 있음)
+//   · repeat(같은 글자 3번 연속) · sequence(영문 · 숫자 오름 · 내림 3자, 키보드 가로 줄 3자). reuse(직전 3개)는 서버만 안다.
+QStringList passwordViolations(const QString& password, const QString& username);
+// S0-05 규칙 줄의 글(기호 없이) — 서버 violations 코드도 같은 글로 보인다
+QString violationText(const QString& code);
+// 서버 오류 본문 details.violations(없으면 빈 목록)
+QStringList violationsOf(const nlohmann::json& body);
+
 // 최근 서버 — client.ini 'login/recent_servers'(한 항목 = 쉼표로 이은 이중화 주소). 앞이 최근, 최대 kMaxRecent.
 constexpr int kMaxRecent = 5;
 QStringList recentServers();

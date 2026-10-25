@@ -43,6 +43,51 @@ QLabel* label(const QString& text, const char* tone, QWidget* parent, int px = m
   return l;
 }
 
+constexpr int kContent = kCardWidth - 2 * kCardPadding;  // 카드 안 글 너비
+constexpr int kBandText = kContent - 2 * (m::kSpaceMd + 2);  // 띠(지문 경고) 안 글 너비
+
+// 줄바꿈 글 줄. 카드 너비가 고정이라 줄은 여기서 직접 나눈다 — QLabel wordWrap(heightForWidth)을 쓰면 QStackedWidget
+// 안 상자 레이아웃이 높이를 6px 모자라게 더해 [로그인] 이 카드 아래 여백으로 밀려났다.
+QLabel* wrapped(QLabel* l) {
+  l->setWordWrap(false);
+  return l;
+}
+
+QString wrapLines(const QFontMetrics& fm, const QString& text, int width) {
+  QStringList out;
+  for (const QString& para : text.split(QLatin1Char('\n'))) {
+    QString line;
+    const auto push = [&](const QString& word) {
+      const QString next = line.isEmpty() ? word : line + QLatin1Char(' ') + word;
+      if (line.isEmpty() || fm.horizontalAdvance(next) <= width) return void(line = next);
+      out << line;
+      line = word;
+    };
+    for (const QString& word : para.split(QLatin1Char(' '))) {
+      if (fm.horizontalAdvance(word) <= width) {
+        push(word);
+        continue;
+      }
+      // 한 낱말이 한 줄보다 길면(주소 · 지문) 글자로 자른다
+      QString piece;
+      for (const QChar c : word) {
+        if (!piece.isEmpty() && fm.horizontalAdvance(piece + c) > width) {
+          push(piece);
+          out << line;
+          line.clear();
+          piece.clear();
+        }
+        piece += c;
+      }
+      push(piece);
+    }
+    out << line;
+  }
+  return out.join(QLatin1Char('\n'));
+}
+
+void setWrappedText(QLabel* l, const QString& text, int width) { l->setText(wrapLines(l->fontMetrics(), text, width)); }
+
 QLineEdit* input(const QString& object_name, QWidget* parent, bool secret) {
   auto* e = new QLineEdit(parent);
   e->setObjectName(object_name);
@@ -77,6 +122,9 @@ QPushButton* bigPrimary(const QString& text, const QString& object_name, QWidget
   QPushButton* b = ui::kit::primaryButton(text, parent);
   b->setObjectName(object_name);
   b->setProperty("big", true);
+  // 키트 버튼은 높이 28 고정(최대 28)이다 — QSS min-height 만 올리면 최소 40 > 최대 28 이 되어 레이아웃이 칸을
+  // 28 로 잡고 버튼은 40 으로 그려져, 카드 아래 여백(32)을 6px 먹었다. 위젯 높이도 고정한다(그리는 높이는 QSS big).
+  b->setFixedHeight(kBigButton);
   b->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
   return b;
 }
@@ -110,10 +158,12 @@ LoginScreen::LoginScreen(QWidget* parent)
       this, QStringLiteral("#S0 { background: {{bg}}; }"
                            " #loginCard { background: {{pn}}; border: 1px solid {{ln}}; border-radius: %1px; }"
                            " #loginCard QLineEdit, #loginCard QComboBox { min-height: %2px; }"
+                           " #S0 QLineEdit { lineedit-password-character: 8226; }"
+                           " #S0 QPushButton[big=\"true\"] { min-height: %3px; max-height: %3px; }"
+                           " QLabel[tone=\"ok\"] { color: {{okt}}; }"
                            " #loginCard QComboBox { background: {{bg}}; color: {{tx}}; border: 1px solid {{ln3}};"
                            " border-radius: {{r-md}}; padding: 0 8px; }"
                            " #loginCard QComboBox QLineEdit { border: 0; background: transparent; padding: 0; }"
-                           " #loginCard QPushButton[big=\"true\"] { min-height: %3px; }"
                            " #loginLogo { background: {{ac}}; border-radius: {{r-md}}; }"
                            " QLabel[tone=\"label\"] { color: {{tx2}}; } QLabel[tone=\"muted\"] { color: {{tx3}}; }"
                            " QLabel[tone=\"err\"] { color: {{rect}}; } QLabel[tone=\"warn\"] { color: {{evt}}; }"
@@ -127,8 +177,9 @@ LoginScreen::LoginScreen(QWidget* parent)
           .arg(kInput - 2)
           .arg(kBigButton - 2));
 
-  // 오른쪽 위 테마 전환(다크 · 라이트)
+  // 오른쪽 위 테마 전환(다크 · 라이트) — 캔버스처럼 위 14 · 오른쪽 16 에 떠 있고 카드 위치에 끼어들지 않는다(resizeEvent)
   auto* theme = band(QStringLiteral("loginTheme"), QStringLiteral("테마"), this);
+  theme_ = theme;
   auto* tbox = new QHBoxLayout(theme);
   tbox->setContentsMargins(m::kSpace2xs, m::kSpace2xs, m::kSpace2xs, m::kSpace2xs);
   tbox->setSpacing(m::kSpace2xs);
@@ -175,8 +226,10 @@ LoginScreen::LoginScreen(QWidget* parent)
   cbox->addLayout(brand);
   signin_ = buildSignIn();
   lock_ = buildLock();
+  change_ = buildChange();
   pages_->addWidget(signin_);
   pages_->addWidget(lock_);
+  pages_->addWidget(change_);
   cbox->addWidget(pages_);
   status_label_ = label({}, "muted", card);
   status_label_->setObjectName(QStringLiteral("S0-status"));
@@ -184,15 +237,15 @@ LoginScreen::LoginScreen(QWidget* parent)
   status_label_->hide();
   cbox->addWidget(status_label_);
 
+  // 캔버스: 위 48 · 아래 88 여백 안에서 카드를 가운데에
   auto* root = new QVBoxLayout(this);
-  root->setContentsMargins(m::kSpaceXl, m::kSpaceLg + 2, m::kSpaceXl, m::kSpaceXl);
-  auto* top = new QHBoxLayout;
-  top->addStretch(1);
-  top->addWidget(theme);
-  root->addLayout(top);
+  root->setContentsMargins(m::kSpaceXl, m::kSpace3xl + m::kSpaceXl, m::kSpaceXl,
+                           m::kSpace3xl * 2 + m::kSpace2xl);
   root->addStretch(1);
   root->addWidget(card, 0, Qt::AlignHCenter);
-  root->addStretch(2);
+  root->addStretch(1);
+  theme->adjustSize();
+  theme->raise();
 
   countdown_->setInterval(1000);
   connect(countdown_, &QTimer::timeout, this, &LoginScreen::refreshFailure);
@@ -220,9 +273,10 @@ QWidget* LoginScreen::buildSignIn() {
       {new ui::HelpButton(QStringLiteral("서버와 이중화"),
                           QStringLiteral("한 번 로그인하면 이중화 노드 목록을 기억합니다. 다음부터 Active 노드에 먼저 붙고, "
                                          "실패하면 다른 노드로 자동으로 넘어갑니다."),
-                          QStringLiteral("노드 정보는 로그인 응답의 cluster.nodes 에서 받습니다. 자격 증명은 메모리에만 두고"
-                                         "(디스크에 저장 안 함) 장애 조치 때 이것으로 새 Active 노드에 다시 로그인하므로, 서버가 "
-                                         "바뀌어도 이 화면으로 돌아오지 않습니다. 모든 노드에 접속할 수 없으면 다시 시도하며, "
+                          QStringLiteral("노드 정보는 로그인 응답의 cluster.nodes 에서 받습니다. 로그인하면 세션 재개 자격을 "
+                                         "메모리에만 받아 두고(디스크에 저장 안 함), 장애 조치 때 이것으로 새 Active 노드에 자동 "
+                                         "재로그인합니다. 그래서 서버가 바뀌어도 이 화면으로 돌아오지 않고 상단에 'NODE-B 로 전환 "
+                                         "중… → 전환됨' 배너만 뜹니다. 모든 노드에 접속할 수 없으면 재시도 타이머를 보여 주며, "
                                          "보안상 오프라인 모드는 없습니다."),
                           server)});
   sbox->setContentsMargins(0, 0, 0, 0);
@@ -237,7 +291,7 @@ QWidget* LoginScreen::buildSignIn() {
   fpbox->addWidget(label(QStringLiteral("▲ 서버 인증서를 믿을 수 없습니다"), "warn", fingerprint_, m::kTextSm, QFont::DemiBold));
   fingerprint_text_ = label({}, "", fingerprint_);
   fingerprint_text_->setObjectName(QStringLiteral("S0-01-fingerprint-text"));
-  fingerprint_text_->setWordWrap(true);
+  wrapped(fingerprint_text_);
   fpbox->addWidget(fingerprint_text_);
   fingerprint_->hide();
   sbox->addWidget(fingerprint_);
@@ -263,8 +317,10 @@ QWidget* LoginScreen::buildSignIn() {
       label(QStringLiteral("비밀번호"), "label", cred), password_,
       {new ui::HelpButton(QStringLiteral("계정 보안"),
                           QStringLiteral("5회 틀리면 10분 동안 잠깁니다. 비밀번호는 이 PC 에 저장하지 않습니다."),
-                          QStringLiteral("유휴 잠금은 관제석별로 정합니다. 관제석 = 조작 잠금(영상 · 알람은 계속 보임), "
-                                         "사무실 PC = 화면 잠금. 어느 쪽이든 녹화는 계속됩니다."),
+                          QStringLiteral("첫 로그인과 90일이 지난 비밀번호는 이 카드에서 바로 바꾸게 합니다(9자 이상 · 대문자 · "
+                                         "소문자 · 숫자 · 특수문자 각 1개 이상). 유휴 잠금은 관제석별로 정합니다. 관제석 = 조작 "
+                                         "잠금(영상 · 알람은 계속 보임), 사무실 PC = 화면 잠금(이 화면). 어느 쪽이든 녹화는 "
+                                         "계속됩니다."),
                           cred),
        nullptr, caps_});
   credBox->addLayout(pwCol);
@@ -274,7 +330,7 @@ QWidget* LoginScreen::buildSignIn() {
   // S0-03 실패 · 계정 잠김 안내(비밀번호 칸 바로 아래)
   bad_ = label({}, "err", cred);
   bad_->setObjectName(QStringLiteral("S0-03"));
-  bad_->setWordWrap(true);
+  wrapped(bad_);
   bad_->hide();
   pwCol->addWidget(bad_);
   locked_ = band(QStringLiteral("S0-03-locked"), QStringLiteral("계정 잠김"), cred);
@@ -287,8 +343,8 @@ QWidget* LoginScreen::buildSignIn() {
   lbox->addWidget(locked_text_);
   lbox->addStretch(1);
   lbox->addWidget(new ui::HelpButton(
-      QStringLiteral("계정 잠김"), QStringLiteral("비밀번호를 5회 틀려 10분 동안 잠겼습니다. 시간이 지나면 자동으로 풀립니다."),
-      QStringLiteral("급하면 보안관리자가 사용자 관리에서 해제합니다. 유일한 시스템관리자가 잠기면 서버 콘솔에서 복구합니다. "
+      QStringLiteral("S0-03 계정 잠김"), QStringLiteral("비밀번호를 5회 틀려 10분 동안 잠겼습니다. 시간이 지나면 자동으로 풀립니다."),
+      QStringLiteral("급하면 보안관리자가 사용자 관리(S12)에서 해제합니다. 유일한 시스템관리자가 잠기면 서버 콘솔에서 복구합니다. "
                      "잠김 · 해제는 감사 로그에 남습니다."),
       locked_));
   locked_->hide();
@@ -319,19 +375,19 @@ QWidget* LoginScreen::buildLock() {
   auto* icon = new QLabel(page);
   icon->setFixedSize(m::kIcon, m::kIcon);
   auto paintIcon = [icon] {
-    icon->setPixmap(ui::iconPixmap(QStringLiteral("lock"), m::kIcon, ui::ThemeManager::instance().color(u"tx"),
+    icon->setPixmap(ui::iconPixmap(QStringLiteral("lock-simple"), m::kIcon, ui::ThemeManager::instance().color(u"tx"),
                                    icon->devicePixelRatioF()));
-    icon->setVisible(!icon->pixmap().isNull());  // res/icons/lock.svg 가 아직 없으면 빈칸을 두지 않는다
+    icon->setVisible(!icon->pixmap().isNull());  // 아이콘이 없으면 빈칸을 두지 않는다
   };
   paintIcon();
   connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, icon, paintIcon);
   head->addWidget(icon);
   head->addWidget(label(QStringLiteral("화면 잠김"), "", page, m::kTextMd, QFont::DemiBold));
   head->addWidget(new ui::HelpButton(
-      QStringLiteral("화면 잠금"),
-      QStringLiteral("유휴 시간이 지나거나 Ctrl+Alt+L 을 누르면 이 화면으로 잠깁니다. 녹화는 계속됩니다."),
+      QStringLiteral("S0-06 화면 잠금"),
+      QStringLiteral("사무실 PC 는 유휴 시간이 지나거나 Ctrl+Alt+L 을 누르면 이 화면으로 잠깁니다. 녹화는 계속됩니다."),
       QStringLiteral("관제석은 화면 대신 조작만 잠그며(영상 · 알람 유지), 어느 방식을 쓸지는 관제석별 설정입니다. 다른 계정으로 "
-                     "로그인하면 지금 세션이 끝납니다. 잠금 해제는 서버가 비밀번호를 확인하고 감사 로그에 남깁니다."),
+                     "로그인하면 지금 세션이 끝나고 열려 있던 재생 · 내보내기도 닫힙니다. 잠금 · 해제는 감사 로그에 남습니다."),
       page));
   head->addStretch(1);
   box->addLayout(head);
@@ -343,7 +399,7 @@ QWidget* LoginScreen::buildLock() {
   auto* col = fieldColumn(label(QStringLiteral("비밀번호"), "label", page), unlock_);
   unlock_error_ = label({}, "err", page);
   unlock_error_->setObjectName(QStringLiteral("S0-06-error"));
-  unlock_error_->setWordWrap(true);
+  wrapped(unlock_error_);
   unlock_error_->hide();
   col->addWidget(unlock_error_);
   box->addLayout(col);
@@ -388,16 +444,181 @@ QWidget* LoginScreen::buildLock() {
   return page;
 }
 
+QWidget* LoginScreen::buildChange() {
+  auto* page = new QWidget(pages_);
+  page->setObjectName(QStringLiteral("S0-05"));
+  auto* box = new QVBoxLayout(page);
+  box->setContentsMargins(0, 0, 0, 0);
+  box->setSpacing(m::kSpaceXl);
+  auto* head = new QHBoxLayout;
+  head->setSpacing(m::kSpaceMd);
+  head->addWidget(label(QStringLiteral("비밀번호 변경"), "", page, m::kTextMd, QFont::DemiBold));
+  head->addWidget(new ui::HelpButton(
+      QStringLiteral("S0-05 비밀번호 변경"),
+      QStringLiteral("첫 로그인이거나 90일이 지난 비밀번호는 여기서 바꿔야 들어갈 수 있습니다."),
+      QStringLiteral("9자 이상, 대문자 · 소문자 · 숫자 · 특수문자 각 1개 이상. 사용자 ID · 같은 글자 3번 연속 · 연속 글자 3자"
+                     "(abc · 321 · qwe) · 최근 3개 비밀번호는 쓸 수 없습니다. 바꾼 뒤 레이아웃을 받아 라이브 화면(S1)으로 "
+                     "갑니다. 변경은 감사 로그에 남습니다."),
+      page));
+  head->addStretch(1);
+  box->addLayout(head);
+  change_user_ = label({}, "muted", page);
+  change_user_->setObjectName(QStringLiteral("S0-05-user"));
+  box->addWidget(change_user_);
+
+  // 현재 비밀번호 — 로그인한 비밀번호를 이 화면이 모를 때만(서버가 old_password 를 요구한다)
+  old_box_ = new QWidget(page);
+  old_ = input(QStringLiteral("S0-05-old"), old_box_, true);
+  auto* oldCol = fieldColumn(label(QStringLiteral("현재 비밀번호"), "label", old_box_), old_);
+  oldCol->setContentsMargins(0, 0, 0, 0);
+  old_box_->setLayout(oldCol);
+  old_box_->hide();
+  box->addWidget(old_box_);
+  new_ = input(QStringLiteral("S0-05-new"), page, true);
+  box->addLayout(fieldColumn(label(QStringLiteral("새 비밀번호"), "label", page), new_));
+  confirm_ = input(QStringLiteral("S0-05-confirm"), page, true);
+  box->addLayout(fieldColumn(label(QStringLiteral("새 비밀번호 확인"), "label", page), confirm_));
+
+  // 규칙 줄 — 입력하는 대로 ✓(okt) · ✕(rect). 아직 비었으면 · (tx3)
+  rules_ = new QWidget(page);
+  rules_->setObjectName(QStringLiteral("S0-05-rules"));
+  auto* rbox = new QVBoxLayout(rules_);
+  rbox->setContentsMargins(0, 0, 0, 0);
+  rbox->setSpacing(m::kSpaceXs);
+  for (const char* id : {"length", "kinds", "match", "user_id", "repeat", "sequence", "reuse"}) {
+    QLabel* l = label({}, "muted", rules_);
+    l->setObjectName(QStringLiteral("S0-05-rule-") + QString::fromLatin1(id));
+    rbox->addWidget(l);
+  }
+  box->addWidget(rules_);
+  change_error_ = label({}, "err", page);
+  change_error_->setObjectName(QStringLiteral("S0-05-error"));
+  wrapped(change_error_);
+  change_error_->hide();
+  box->addWidget(change_error_);
+
+  auto* buttons = new QHBoxLayout;
+  buttons->setSpacing(m::kSpaceMd);
+  change_cancel_ = ui::kit::ghostButton(QStringLiteral("취소"), page);
+  change_cancel_->setObjectName(QStringLiteral("S0-05-cancel"));
+  change_cancel_->setToolTip(QStringLiteral("로그인 화면으로 돌아갑니다(이 세션은 끝납니다)"));
+  change_submit_ = bigPrimary(QStringLiteral("변경하고 계속"), QStringLiteral("S0-05-submit"), page);
+  buttons->addWidget(change_cancel_, 1);
+  buttons->addWidget(change_submit_, 2);
+  box->addLayout(buttons);
+
+  for (QLineEdit* e : {old_, new_, confirm_}) {
+    connect(e, &QLineEdit::textChanged, this, &LoginScreen::refreshRules);
+    connect(e, &QLineEdit::returnPressed, this, [this] {
+      if (change_submit_->isEnabled()) emit changeRequested();
+    });
+  }
+  // 새 비밀번호를 고치면 서버가 거절했던 규칙 · 저장 실패 안내를 거둔다
+  connect(new_, &QLineEdit::textEdited, this, [this] {
+    server_violations_.clear();
+    if (change_failed_) setChangeError({});
+  });
+  connect(old_, &QLineEdit::textEdited, this, [this] {
+    if (change_failed_) setChangeError({});
+  });
+  connect(change_submit_, &QPushButton::clicked, this, [this] {
+    if (changeReady() && status_ == Status::Idle) emit changeRequested();
+  });
+  connect(change_cancel_, &QPushButton::clicked, this, &LoginScreen::changeCancelled);
+  refreshRules();
+  return page;
+}
+
+void LoginScreen::setChangeInfo(const QString& user, const QString& note, bool need_old) {
+  change_username_ = user;
+  change_user_->setText(note.isEmpty() ? user : QStringLiteral("%1 · %2").arg(user, note));
+  old_box_->setVisible(need_old);
+  old_->clear();
+  new_->clear();
+  confirm_->clear();
+  server_violations_.clear();
+  setChangeError({});
+}
+
+QString LoginScreen::oldPassword() const { return old_->text(); }
+
+QString LoginScreen::newPassword() const { return new_->text(); }
+
+bool LoginScreen::changeReady() const {
+  return passwordViolations(new_->text(), change_username_).isEmpty() && server_violations_.isEmpty() &&
+         !new_->text().isEmpty() && new_->text() == confirm_->text() && (old_box_->isHidden() || !old_->text().isEmpty());
+}
+
+void LoginScreen::setChangeError(const QString& message, const QStringList& violations, bool old_wrong) {
+  change_failed_ = !message.isEmpty() || !violations.isEmpty();
+  server_violations_.clear();
+  for (const QString& v : violations)
+    if (v == QLatin1String("reuse")) server_violations_ << v;  // 나머지는 여기서도 같은 판정으로 보인다
+  setWrappedText(change_error_, message.isEmpty() ? QString() : QStringLiteral("✕ ") + message, kContent);
+  change_error_->setVisible(!message.isEmpty());
+  if (old_wrong) {
+    old_box_->show();
+    old_->clear();
+    old_->setFocus();
+  }
+  old_->setProperty("state", old_wrong ? QVariant(QStringLiteral("error")) : QVariant());
+  ui::kit::repolish(old_);
+  refreshRules();
+  refreshState();
+}
+
+void LoginScreen::refreshRules() {
+  const QString pw = new_->text();
+  const QStringList v = passwordViolations(pw, change_username_) + server_violations_;
+  const bool empty = pw.isEmpty();
+  // id → (어겼는가, 맞을 때 글, 어겼을 때 글, 맞아도 보이는가)
+  auto show = [&](const char* id, bool bad, const QString& ok_text, const QString& bad_text, bool always) {
+    auto* l = rules_->findChild<QLabel*>(QStringLiteral("S0-05-rule-") + QString::fromLatin1(id));
+    const char* tone = empty && always ? "muted" : bad ? "err" : "ok";
+    l->setProperty("tone", QString::fromLatin1(tone));
+    l->setText((empty && always ? QStringLiteral("· ") : bad ? QStringLiteral("✕ ") : QStringLiteral("✓ ")) +
+               (bad && !empty ? bad_text : ok_text));
+    l->setVisible(always || bad);
+    ui::kit::repolish(l);
+  };
+  const bool kinds = v.contains(QStringLiteral("upper")) || v.contains(QStringLiteral("lower")) ||
+                     v.contains(QStringLiteral("digit")) || v.contains(QStringLiteral("special"));
+  show("length", v.contains(QStringLiteral("length")), violationText(QStringLiteral("length")),
+       violationText(QStringLiteral("length")), true);
+  show("kinds", kinds, violationText(QStringLiteral("kinds")), violationText(QStringLiteral("kinds")), true);
+  const bool mismatch = confirm_->text() != pw || confirm_->text().isEmpty();
+  show("match", mismatch, QStringLiteral("두 칸이 같음"), QStringLiteral("두 칸이 같지 않음"), true);
+  for (const char* id : {"user_id", "repeat", "sequence", "reuse"}) {
+    const QString code = QString::fromLatin1(id);
+    show(id, !empty && v.contains(code), violationText(code), violationText(code), false);
+  }
+  const bool ready = changeReady();
+  change_submit_->setEnabled(ready && status_ == Status::Idle);
+  change_submit_->setToolTip(ready ? QString()
+                                   : !old_box_->isHidden() && old_->text().isEmpty()
+                                         ? QStringLiteral("현재 비밀번호를 넣어 주세요")
+                                         : QStringLiteral("규칙을 모두 맞추면 바꿀 수 있습니다"));
+}
+
+void LoginScreen::resizeEvent(QResizeEvent* event) {
+  QWidget::resizeEvent(event);
+  theme_->adjustSize();
+  theme_->move(width() - theme_->width() - m::kSpaceXl, m::kSpaceLg + 2);
+}
+
 void LoginScreen::setMode(Mode mode) {
   mode_ = mode;
-  pages_->setCurrentWidget(mode == Mode::SignIn ? signin_ : lock_);
+  QWidget* current = mode == Mode::SignIn ? signin_ : mode == Mode::Lock ? lock_ : change_;
+  pages_->setCurrentWidget(current);
   // 단계마다 카드 높이가 다르다 — 보이는 쪽 크기만 따르게 한다
-  for (QWidget* p : {signin_, lock_})
-    p->setSizePolicy(QSizePolicy::Preferred, p == pages_->currentWidget() ? QSizePolicy::Preferred : QSizePolicy::Ignored);
+  for (QWidget* p : {signin_, lock_, change_})
+    p->setSizePolicy(QSizePolicy::Preferred, p == current ? QSizePolicy::Preferred : QSizePolicy::Ignored);
   pages_->adjustSize();
   confirm_box_->hide();
   switch_->show();
-  setProperty("mode", mode == Mode::SignIn ? QStringLiteral("signin") : QStringLiteral("lock"));
+  setProperty("mode", mode == Mode::SignIn ? QStringLiteral("signin")
+                      : mode == Mode::Lock ? QStringLiteral("lock")
+                                           : QStringLiteral("change"));
   refreshState();
 }
 
@@ -409,17 +630,25 @@ void LoginScreen::setStatus(Status status) {
 void LoginScreen::refreshState() {
   const bool idle = status_ == Status::Idle;
   status_label_->setText(status_ == Status::Busy
-                             ? (mode_ == Mode::SignIn ? QStringLiteral("로그인 중…") : QStringLiteral("비밀번호 확인 중…"))
+                             ? (mode_ == Mode::SignIn  ? QStringLiteral("로그인 중…")
+                                : mode_ == Mode::Lock  ? QStringLiteral("비밀번호 확인 중…")
+                                                       : QStringLiteral("비밀번호 바꾸는 중…"))
                              : QStringLiteral("서버 전환 중… 다른 노드에 연결하고 있습니다"));
   status_label_->setVisible(!idle);
-  for (QWidget* w : {static_cast<QWidget*>(servers_), static_cast<QWidget*>(user_), static_cast<QWidget*>(password_),
-                     static_cast<QWidget*>(unlock_), static_cast<QWidget*>(switch_)})
+  for (QWidget* w : {static_cast<QWidget*>(servers_), static_cast<QWidget*>(user_), static_cast<QWidget*>(unlock_),
+                     static_cast<QWidget*>(switch_), static_cast<QWidget*>(old_), static_cast<QWidget*>(new_),
+                     static_cast<QWidget*>(confirm_), static_cast<QWidget*>(change_cancel_)})
     w->setEnabled(idle);
-  // 잠긴 동안에는 서버가 비밀번호를 맞춰 보지도 않으므로 로그인 버튼을 끈다(풀리는 시각을 모르면 막지 않는다)
-  submit_->setEnabled(idle && !(failure_.kind == LoginFailure::Kind::Locked && failure_.locked_until_us > 0));
+  // 잠긴 동안에는 서버가 비밀번호를 맞춰 보지도 않으므로 비밀번호 칸 · 로그인 버튼을 끈다(풀리는 시각을 모르면 막지 않는다)
+  const bool locked = failure_.kind == LoginFailure::Kind::Locked && failure_.locked_until_us > 0;
+  password_->setEnabled(idle && !locked);
+  submit_->setEnabled(idle && !locked);
+  submit_->setToolTip(locked ? QStringLiteral("계정이 잠겨 있습니다 — 풀리는 시각이 지나면 켜집니다") : QString());
   unlock_button_->setEnabled(idle);
+  change_submit_->setEnabled(idle && changeReady());
   const char* state = status_ == Status::Busy        ? "busy"
                       : status_ == Status::Switching ? "switching"
+                      : mode_ == Mode::Change && change_failed_ ? "save_failed"
                                                      : nullptr;
   if (!state) {
     switch (failure_.kind) {
@@ -435,6 +664,7 @@ void LoginScreen::refreshState() {
 
 void LoginScreen::focusFirst() {
   if (mode_ == Mode::Lock) return unlock_->setFocus();
+  if (mode_ == Mode::Change) return (old_box_->isHidden() ? new_ : old_)->setFocus();
   if (servers().isEmpty()) return servers_->setFocus();
   if (user_->text().isEmpty()) return user_->setFocus();
   password_->setFocus();
@@ -442,6 +672,7 @@ void LoginScreen::focusFirst() {
 
 void LoginScreen::setServers(const QStringList& servers) {
   servers_->setCurrentText(servers.join(QStringLiteral(", ")));
+  servers_->lineEdit()->setCursorPosition(0);  // 긴 이중화 주소는 앞(첫 노드)부터 보인다
   refreshNodes();
 }
 
@@ -506,16 +737,19 @@ void LoginScreen::refreshFailure() {
     failure_ = {};
   const auto kind = failure_.kind;
   bad_->setVisible(kind == LoginFailure::Kind::BadCredentials || kind == LoginFailure::Kind::Other);
-  bad_->setText(kind == LoginFailure::Kind::BadCredentials ? badCredentialsText(failure_.remaining)
-                                                           : QStringLiteral("✕ ") + failure_.message);
+  setWrappedText(bad_,
+                 kind == LoginFailure::Kind::BadCredentials ? badCredentialsText(failure_.remaining)
+                                                            : QStringLiteral("✕ ") + failure_.message,
+                 kContent);
   locked_->setVisible(kind == LoginFailure::Kind::Locked);
   locked_text_->setText(failure_.locked_until_us > 0
                             ? QStringLiteral("%1 에 풀림 · 남은 %2")
                                   .arg(hhmm(failure_.locked_until_us), remainingText(failure_.locked_until_us, now))
                             : QStringLiteral("잠시 뒤 다시 시도하세요"));
   fingerprint_->setVisible(kind == LoginFailure::Kind::Fingerprint);
-  fingerprint_text_->setText(failure_.message +
-                             QStringLiteral("\n서버 관리자에게 받은 지문과 같은지 확인하기 전에는 연결하지 않습니다."));
+  setWrappedText(fingerprint_text_,
+                 failure_.message + QStringLiteral("\n서버 관리자에게 받은 지문과 같은지 확인하기 전에는 연결하지 않습니다."),
+                 kBandText);
   kind == LoginFailure::Kind::Locked && failure_.locked_until_us > 0 ? countdown_->start() : countdown_->stop();
   password_->setProperty("state", kind == LoginFailure::Kind::BadCredentials ? QVariant(QStringLiteral("error")) : QVariant());
   ui::kit::repolish(password_);
@@ -555,7 +789,7 @@ QString LoginScreen::unlockPassword() const { return unlock_->text(); }
 
 void LoginScreen::setUnlockError(const QString& message) {
   unlock_->clear();
-  unlock_error_->setText(message.isEmpty() ? QString() : QStringLiteral("✕ ") + message);
+  setWrappedText(unlock_error_, message.isEmpty() ? QString() : QStringLiteral("✕ ") + message, kContent);
   unlock_error_->setVisible(!message.isEmpty());
   unlock_->setProperty("state", message.isEmpty() ? QVariant() : QVariant(QStringLiteral("error")));
   ui::kit::repolish(unlock_);

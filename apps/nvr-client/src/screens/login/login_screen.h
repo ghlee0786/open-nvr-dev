@@ -1,12 +1,16 @@
 #pragma once
-// 로그인 화면 S0(Login.dc.html) — 바탕(bg) 가운데 카드 하나에 두 단계를 갈아 끼운다.
+// 로그인 화면 S0(Login.dc.html) — 바탕(bg) 가운데 카드 하나에 세 단계를 갈아 끼운다.
 //   로그인: S0-01 서버(최근 목록 · 주소 직접 입력 · 이중화 노드) · S0-02 사용자 ID · 비밀번호 · Caps Lock
 //           · S0-03 실패 · 계정 잠김 안내 · 인증서 지문 경고("S0-01-fingerprint") · [로그인]
+//   비밀번호 변경: S0-05 사용자 · 이유 · (현재 비밀번호 — 모를 때만) · 새 비밀번호 · 확인 · 입력하는 대로 규칙 줄
+//           · [취소](고스트 — 로그인으로) [변경하고 계속](주 — 규칙을 다 맞춰야 켜짐)
 //   화면 잠금: S0-06 사용자 · 잠긴 시각 · 비밀번호 · [잠금 해제] · [다른 계정으로 로그인](세션 끝내기 확인)
-// 진행 상태(로그인 중 · 서버 전환 중)는 두 단계 공통으로 카드 아래 줄("S0-status")에 보이고 그동안 입력을 막는다.
-// 서버 호출은 하지 않는다 — 로그인은 app::LoginDialog 를 띄운 쪽이, 잠금 해제는 LockManager 가 한다.
-// E2E: 루트 "S0" 의 속성 loginState = idle | busy | switching | bad_credentials | locked | fingerprint | other,
-//      mode = signin | lock. 입력 칸 loginServers · loginUser · loginPassword · loginSubmit 은 앞선 시나리오가 쓰는 이름 그대로.
+// 진행 상태(로그인 중 · 서버 전환 중)는 세 단계 공통으로 카드 아래 줄("S0-status")에 보이고 그동안 입력을 막는다.
+// 서버 호출은 하지 않는다 — 로그인은 app::LoginDialog 를 띄운 쪽이, 잠금 해제 · 비밀번호 변경은 LockManager 가 한다.
+// 캔버스 DCLogic 대응: setDark · setLight = 오른쪽 위 테마 버튼, switchStart · switchCancel = S0-06-switch · S0-06-cancel,
+//   toSignin = S0-05-cancel(changeCancelled) · S0-06-logout(logoutRequested). 상태 보기 줄(demos)은 검토용이라 없다.
+// E2E: 루트 "S0" 의 속성 loginState = idle | busy | switching | bad_credentials | locked | fingerprint | other | save_failed,
+//      mode = signin | change | lock. 입력 칸 loginServers · loginUser · loginPassword · loginSubmit 은 앞선 시나리오가 쓰는 이름 그대로.
 #include <functional>
 #include <optional>
 
@@ -28,7 +32,7 @@ namespace nvr::client::screens::login {
 class LoginScreen : public QWidget {
   Q_OBJECT
  public:
-  enum class Mode { SignIn, Lock };
+  enum class Mode { SignIn, Lock, Change };
   enum class Status { Idle, Busy, Switching };
 
   explicit LoginScreen(QWidget* parent = nullptr);
@@ -57,6 +61,17 @@ class LoginScreen : public QWidget {
   // 실패 안내(빈 문자열이면 숨김). 비밀번호 칸은 비운다.
   void setUnlockError(const QString& message);
 
+  // ---- 비밀번호 변경(S0-05) ----
+  // note = "마지막 변경 94일 전" · "처음 로그인" 같은 이유. need_old = 현재 비밀번호를 모를 때 그 칸을 보인다.
+  void setChangeInfo(const QString& user, const QString& note, bool need_old);
+  QString oldPassword() const;
+  QString newPassword() const;
+  // 저장 실패(빈 문자열 · 빈 목록이면 숨김). violations = 서버 weak_password 의 코드 — 규칙 줄에 ✕ 로 보인다.
+  // 입력은 그대로 둔다(다시 시도). old_wrong 이면 현재 비밀번호 칸을 비우고 보인다.
+  void setChangeError(const QString& message, const QStringList& violations = {}, bool old_wrong = false);
+  // 지금 규칙을 모두 맞췄는가([변경하고 계속] 이 켜지는 조건)
+  bool changeReady() const;
+
   // 지금 단계에서 처음 입력할 칸에 포커스
   void focusFirst();
 
@@ -65,13 +80,19 @@ class LoginScreen : public QWidget {
   void unlockRequested();
   // [다른 계정으로 로그인] → "지금 세션을 끝낼까요?" → [로그아웃]
   void logoutRequested();
+  // S0-05 [변경하고 계속] · [취소]
+  void changeRequested();
+  void changeCancelled();
 
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
+  void resizeEvent(QResizeEvent* event) override;
 
  private:
   QWidget* buildSignIn();
   QWidget* buildLock();
+  QWidget* buildChange();
+  void refreshRules();
   void refreshNodes();
   void refreshFailure();
   void refreshState();
@@ -106,6 +127,21 @@ class LoginScreen : public QWidget {
   QPushButton* unlock_button_ = nullptr;
   QWidget* confirm_box_ = nullptr;
   QPushButton* switch_ = nullptr;
+  QWidget* theme_ = nullptr;
+  // 비밀번호 변경
+  QWidget* change_ = nullptr;
+  QLabel* change_user_ = nullptr;
+  QWidget* old_box_ = nullptr;
+  QLineEdit* old_ = nullptr;
+  QLineEdit* new_ = nullptr;
+  QLineEdit* confirm_ = nullptr;
+  QWidget* rules_ = nullptr;
+  QLabel* change_error_ = nullptr;
+  QPushButton* change_submit_ = nullptr;
+  QPushButton* change_cancel_ = nullptr;
+  QString change_username_;
+  QStringList server_violations_;  // 서버가 거절한 규칙(reuse 처럼 여기서 모르는 것) — 새 비밀번호를 고치면 거둔다
+  bool change_failed_ = false;
 };
 
 }  // namespace nvr::client::screens::login

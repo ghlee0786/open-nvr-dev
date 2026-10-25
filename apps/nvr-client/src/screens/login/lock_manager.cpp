@@ -92,9 +92,16 @@ LockManager::LockManager(const ScreenContext& ctx, QObject* parent)
     }
   if (ctx_.session) {
     connect(ctx_.session, &net::SessionManager::loggedIn, this, &LockManager::applyIdlePolicy);
+    connect(ctx_.session, &net::SessionManager::loggedIn, this, &LockManager::checkPasswordChange);
+    connect(ctx_.session, &net::SessionManager::loginFailed, this, [this] {
+      known_password_.fill(QChar(0));
+      known_password_.clear();
+    });
     connect(ctx_.session, &net::SessionManager::stateChanged, this, &LockManager::refreshSwitching);
   }
   applyIdlePolicy();
+  // 첫 로그인의 loggedIn 안에서 만들어지면(installScreens) 그 신호는 이미 지나갔다 — 이벤트 루프로 한 번 미뤄 본다
+  QTimer::singleShot(0, this, &LockManager::checkPasswordChange);
 }
 
 LockManager::~LockManager() {
@@ -135,9 +142,16 @@ void LockManager::lockOnIdle() {
 }
 
 void LockManager::lockScreen() {
-  if (kind_ == Kind::Screen) return;
+  // 비밀번호를 바꾸기 전에는 바꾸는 덮개가 이미 모든 것을 막는다
+  if (kind_ == Kind::Screen || kind_ == Kind::Password) return;
   clear();  // 조작 잠금 중이면 더 강한 화면 잠금으로 바꾼다
   locked_since_us_ = nowUs();
+  // 서버 세션도 잠근다(PRD R8.6 — Ctrl+Alt+L = POST /auth/lock). 답은 기다리지 않는다 — 덮개는 바로 덮는다.
+  if (ctx_.session && ctx_.session->state() == State::Online) {
+    auth_->setBaseUrl(ctx_.session->activeUrl());
+    auth_->setToken(ctx_.session->rest()->token());
+    auth_->post(QStringLiteral("/api/v1/auth/lock"), nlohmann::json::object(), {});
+  }
   // 덮개 = 불투명 바탕 "S0-lock" 안에 S0 화면(잠금 단계). 덮개 이름과 S0 화면 이름을 따로 두려고 한 겹 감싼다.
   auto* cover = new QWidget(ctx_.host ? ctx_.host->overlayParent() : nullptr);
   cover->setObjectName(QStringLiteral("S0-lock"));
@@ -167,8 +181,8 @@ void LockManager::lockScreen() {
 
 void LockManager::setControlLock(bool on) {
   if (!on) {
-    // 해제는 재인증으로만 — 비밀번호 칸으로 데려간다
-    if (control_password_) control_password_->setFocus();
+    // 해제는 재인증으로만 — 해제 칸을 열고(openUnlock) 비밀번호 칸으로 데려간다
+    if (kind_ == Kind::Control && control_open_) control_open_();
     return;
   }
   if (isLocked()) return;  // 화면 잠금이 이미 더 많이 막는다
@@ -194,10 +208,11 @@ QWidget* LockManager::buildControlCover() {
   auto* icon = new QLabel(bar);
   icon->setFixedSize(m::kIcon, m::kIcon);
   auto paintIcon = [icon] {
-    icon->setPixmap(ui::iconPixmap(QStringLiteral("lock"), m::kIcon, ui::ThemeManager::instance().color(u"act"),
+    icon->setPixmap(ui::iconPixmap(QStringLiteral("lock-simple"), m::kIcon, ui::ThemeManager::instance().color(u"act"),
                                    icon->devicePixelRatioF()));
-    icon->setVisible(!icon->pixmap().isNull());  // res/icons/lock.svg 가 아직 없으면 빈칸을 두지 않는다
+    icon->setVisible(!icon->pixmap().isNull());  // 아이콘이 없으면 빈칸을 두지 않는다
   };
+  bar->setMinimumHeight(m::kMenuBar);
   paintIcon();
   connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, icon, paintIcon);
   box->addWidget(icon);
@@ -212,10 +227,11 @@ QWidget* LockManager::buildControlCover() {
   since->setFont(ui::uiFont(m::kTextSm));
   box->addWidget(since);
   box->addWidget(new ui::HelpButton(
-      QStringLiteral("조작 잠금"),
-      QStringLiteral("영상 · 녹화 표시 · 이벤트 · 알람은 그대로 두고 조작만 막습니다. 비밀번호를 다시 넣어야 풀립니다."),
-      QStringLiteral("선택 · PTZ · 끌어 놓기 · 확인 · 재생 조작과 단축키가 막힙니다. 관제석은 유휴 시간이 지나면 이 방식으로 "
-                     "잠깁니다(서버 정책). 잠금 해제는 서버가 비밀번호를 확인하고 감사 로그에 남깁니다."),
+      QStringLiteral("S1-18 조작 잠금"),
+      QStringLiteral("관제석은 영상 · 알람을 그대로 보여 주고 조작만 막습니다. 해제하려면 비밀번호를 다시 입력합니다."),
+      QStringLiteral("유휴 시간(관제석별 설정, 기본 30분)이나 Ctrl+Alt+L 로 잠깁니다. 사무실 PC 는 화면 잠금(S0)으로 동작합니다. "
+                     "잠긴 동안에도 심각 알람의 소리 · 요약은 그대로 나옵니다. 업무처리로 보는 입력 = 알람 확인 · PTZ · 탭 전환 · "
+                     "재생. 잠금 · 해제는 감사 로그에 남습니다."),
       bar));
   box->addStretch(1);
 
@@ -232,26 +248,37 @@ QWidget* LockManager::buildControlCover() {
   error->hide();
   box->addWidget(error);
 
-  // 해제 줄: 비밀번호 · [잠금 해제] · [다른 사용자로 로그인]
+  // 닫힌 상태: [잠금 해제](주) 하나 — 캔버스 unlockClosed
+  QPushButton* open = ui::kit::primaryButton(QStringLiteral("잠금 해제"), bar);
+  open->setObjectName(QStringLiteral("S1-18-open"));
+  box->addWidget(open);
+  // 열린 상태: 비밀번호(180) · [취소](고스트) · [해제](주) — 캔버스 unlockOpen. 그 뒤에 [다른 계정으로 로그인]
   auto* form = new QWidget(bar);
+  form->setObjectName(QStringLiteral("S1-18-form"));
   auto* fbox = new QHBoxLayout(form);
   fbox->setContentsMargins(0, 0, 0, 0);
-  fbox->setSpacing(m::kSpaceSm);
+  fbox->setSpacing(m::kSpaceMd + 2);
   auto* password = new QLineEdit(form);
   password->setObjectName(QStringLiteral("S1-18-password"));
   password->setEchoMode(QLineEdit::Password);
   password->setPlaceholderText(QStringLiteral("비밀번호"));
   password->setAccessibleName(QStringLiteral("비밀번호"));
   password->setFixedWidth(180);
-  QPushButton* unlock = ui::kit::primaryButton(QStringLiteral("잠금 해제"), form);
+  QPushButton* close = ui::kit::ghostButton(QStringLiteral("취소"), form);
+  close->setObjectName(QStringLiteral("S1-18-close"));
+  QPushButton* unlock = ui::kit::primaryButton(QStringLiteral("해제"), form);
   unlock->setObjectName(QStringLiteral("S1-18-unlock"));
-  QPushButton* other = ui::kit::ghostButton(QStringLiteral("다른 사용자로 로그인"), form);
+  QPushButton* other = ui::kit::ghostButton(QStringLiteral("다른 계정으로 로그인"), form);
   other->setObjectName(QStringLiteral("S1-18-switch"));
+  other->setToolTip(QStringLiteral("지금 세션을 끝내고 다른 계정으로 로그인합니다"));
   fbox->addWidget(password);
+  fbox->addWidget(close);
   fbox->addWidget(unlock);
+  fbox->addSpacing(m::kSpaceXl);
   fbox->addWidget(other);
+  form->hide();
   box->addWidget(form);
-  // 세션 끝내기 확인 줄
+  // 세션 끝내기 확인 줄(위험 동작 2차 확인 — 덮개 안이라 띠 안에 둔다)
   auto* confirm = new QWidget(bar);
   confirm->setObjectName(QStringLiteral("S1-18-confirm"));
   auto* cbox = new QHBoxLayout(confirm);
@@ -269,16 +296,35 @@ QWidget* LockManager::buildControlCover() {
   confirm->hide();
   box->addWidget(confirm);
 
-  connect(other, &QPushButton::clicked, bar, [form, confirm] {
-    form->hide();
-    confirm->show();
-  });
-  connect(cancel, &QPushButton::clicked, bar, [form, confirm, password] {
+  // openUnlock · closeUnlock
+  auto openForm = [this, open, form, confirm, password] {
     confirm->hide();
+    open->hide();
     form->show();
     password->setFocus();
+    placeOverlay();
+  };
+  auto closeForm = [this, open, form, password, error, status] {
+    password->clear();
+    error->hide();
+    status->hide();
+    form->hide();
+    open->show();
+    open->setFocus();
+    placeOverlay();
+  };
+  connect(open, &QPushButton::clicked, bar, openForm);
+  connect(close, &QPushButton::clicked, bar, closeForm);
+  control_open_ = openForm;
+  // switchStart · switchCancel · toSignin
+  connect(other, &QPushButton::clicked, bar, [form, confirm, error] {
+    form->hide();
+    error->hide();
+    confirm->show();
   });
+  connect(cancel, &QPushButton::clicked, bar, openForm);
   connect(logout, &QPushButton::clicked, this, &LockManager::signInAgain);
+  // doUnlock — 서버가 비밀번호를 확인해야 풀린다
   auto submit = [this, password, unlock, error, status] {
     if (password->text().isEmpty() || !unlock->isEnabled()) return;
     unlock->setEnabled(false);
@@ -331,6 +377,96 @@ void LockManager::requestUnlock(const QString& password, std::function<void(cons
               });
 }
 
+void LockManager::checkPasswordChange() {
+  if (!ctx_.session || ctx_.session->state() != State::Online) return;
+  const auto& info = ctx_.session->loginInfo();
+  if (info.must_change_password || info.password_expired) return showPasswordChange();
+  known_password_.fill(QChar(0));
+  known_password_.clear();
+}
+
+void LockManager::showPasswordChange() {
+  if (kind_ == Kind::Password) return;
+  clear();  // 화면 · 조작 잠금보다 앞선다(바꾸기 전에는 아무것도 못 한다)
+  const bool forced = !ctx_.session || ctx_.session->loginInfo().must_change_password;
+  auto* cover = new QWidget(ctx_.host ? ctx_.host->overlayParent() : nullptr);
+  cover->setObjectName(QStringLiteral("S0-change"));
+  cover->setAttribute(Qt::WA_StyledBackground);
+  auto* lay = new QVBoxLayout(cover);
+  lay->setContentsMargins(0, 0, 0, 0);
+  auto* s = new LoginScreen(cover);
+  lay->addWidget(s);
+  s->setMode(LoginScreen::Mode::Change);
+  const QString user = ctx_.session ? qs(ctx_.session->loginInfo().user.username) : QString();
+  s->setChangeInfo(user,
+                   forced ? QStringLiteral("처음 로그인 · 임시 비밀번호는 바꿔야 들어갈 수 있습니다")
+                          : QStringLiteral("비밀번호를 바꾼 지 90일이 지났습니다"),
+                   known_password_.isEmpty());
+  connect(s, &LoginScreen::changeRequested, this, &LockManager::submitPasswordChange);
+  // toSignin — 강제 변경이면 이 세션으로는 아무것도 못 하므로 로그인으로, 만료 알림이면 이번에는 넘어간다
+  connect(s, &LoginScreen::changeCancelled, this, [this, forced] {
+    known_password_.fill(QChar(0));
+    known_password_.clear();
+    if (forced) return signInAgain();
+    clear();
+  });
+  screen_ = s;
+  setOverlay(Kind::Password, cover);
+}
+
+void LockManager::submitPasswordChange() {
+  QPointer<LoginScreen> s = screen_;
+  if (!s || kind_ != Kind::Password || !ctx_.session) return;
+  if (ctx_.session->state() != State::Online)
+    return s->setChangeError(QStringLiteral("서버에 연결되어 있지 않습니다. 연결되면 다시 시도하세요"));
+  const QString old_pw = known_password_.isEmpty() ? s->oldPassword() : known_password_;
+  const QString new_pw = s->newPassword();
+  s->setStatus(LoginScreen::Status::Busy);
+  auth_->setBaseUrl(ctx_.session->activeUrl());
+  auth_->setToken(ctx_.session->rest()->token());
+  auth_->post(
+      QStringLiteral("/api/v1/auth/password"), {{"old_password", ss(old_pw)}, {"new_password", ss(new_pw)}},
+      [self = QPointer<LockManager>(this), s, new_pw](net::ApiResult r) {
+        if (!self || !s) return;
+        s->setStatus(LoginScreen::Status::Idle);
+        if (!r.ok) {
+          if (ui::kit::classifyProbe(r) == ui::kit::Probe::ServerPending)
+            return s->setChangeError(QStringLiteral("서버 준비 중 — POST /api/v1/auth/password 가 없습니다"));
+          if (r.error.http_status == 0) return s->setChangeError(QStringLiteral("서버에 연결할 수 없습니다. 다시 시도하세요"));
+          if (r.error.code == QLatin1String("weak_password"))
+            return s->setChangeError(QStringLiteral("비밀번호 규칙에 맞지 않습니다"), violationsOf(r.body));
+          const LoginFailure f = classifyFailure(r.error.http_status, r.error.code, r.error.message, r.body);
+          if (f.kind == LoginFailure::Kind::BadCredentials) {
+            // 기억한 비밀번호가 틀렸으면 더는 믿지 않고 사람에게 묻는다
+            self->known_password_.fill(QChar(0));
+            self->known_password_.clear();
+            return s->setChangeError(QStringLiteral("현재 비밀번호가 맞지 않습니다") +
+                                         badCredentialsText(f.remaining).mid(QStringLiteral("✕ 비밀번호가 맞지 않습니다").size()),
+                                     {}, true);
+          }
+          if (f.kind == LoginFailure::Kind::Locked)
+            return s->setChangeError(f.locked_until_us > 0
+                                         ? QStringLiteral("계정 잠김 · %1 에 풀림")
+                                               .arg(QDateTime::fromMSecsSinceEpoch(f.locked_until_us / 1000)
+                                                        .toString(QStringLiteral("HH:mm")))
+                                         : QStringLiteral("계정 잠김 · 잠시 뒤 다시 시도하세요"));
+          return s->setChangeError(r.error.message);
+        }
+        // 바뀌었다 — 이 세션을 끝내고(서버는 계정당 세션 하나) 새 비밀번호로 다시 로그인해 자격 증명 · 데이터를 새로 받는다
+        self->known_password_.fill(QChar(0));
+        self->known_password_.clear();
+        net::SessionManager* session = self->ctx_.session;
+        const QStringList servers{session->activeUrl().toString()};
+        const QString user = qs(session->loginInfo().user.username);
+        if (self->ctx_.window) self->ctx_.window->showNotice(QStringLiteral("✓ 비밀번호를 바꿨습니다"));
+        self->clear();
+        self->auth_->post(QStringLiteral("/api/v1/auth/logout"), nlohmann::json::object(),
+                          [self, session = QPointer<net::SessionManager>(session), servers, user, new_pw](net::ApiResult) {
+                            if (self && session) session->login(servers, user, new_pw);
+                          });
+      });
+}
+
 void LockManager::signInAgain() {
   QWidget* parent = overlay_ ? overlay_.data() : (ctx_.host ? ctx_.host->overlayParent() : nullptr);
   QStringList servers;
@@ -346,6 +482,8 @@ void LockManager::signInAgain() {
     const QString user = dialog->user(), password = dialog->password();
     // 덮개를 먼저 거둔다 — 로그인이 실패하면 주 창 위에 다시 로그인 대화 상자가 뜨는데 덮개가 그 입력을 막지 않게
     clear();
+    // 그 계정이 비밀번호를 바꿔야 하면(S0-05) old_password 로 쓴다 — loggedIn 뒤 checkPasswordChange 가 지운다
+    known_password_ = password;
     if (ctx_.session) ctx_.session->login(s, user, password);
   });
   connect(dialog, &QDialog::rejected, qApp, &QApplication::quit);
@@ -359,10 +497,10 @@ void LockManager::setOverlay(Kind kind, QWidget* overlay) {
     placeOverlay();
     overlay_->show();
     overlay_->raise();
-    if (screen_ && kind == Kind::Screen)
+    if (screen_ && (kind == Kind::Screen || kind == Kind::Password))
       screen_->focusFirst();
-    else if (control_password_)
-      control_password_->setFocus();
+    else if (auto* open = overlay_->findChild<QPushButton*>(QStringLiteral("S1-18-open")))
+      open->setFocus();
   }
   refreshSwitching();
   applyIdlePolicy();  // 잠긴 동안 멈추고, 풀리면 처음부터 센다
@@ -372,6 +510,7 @@ void LockManager::setOverlay(Kind kind, QWidget* overlay) {
 void LockManager::clear() {
   if (overlay_) overlay_->deleteLater();
   overlay_ = nullptr;
+  control_open_ = nullptr;
   if (kind_ != Kind::None) setOverlay(Kind::None, nullptr);
 }
 
@@ -391,7 +530,7 @@ void LockManager::placeOverlay() {
 void LockManager::refreshSwitching() {
   // 장애 조치 중에는 해제를 확인할 서버가 없다 — 서버 전환 중을 보이고 해제를 막는다
   const bool switching = ctx_.session && ctx_.session->state() == State::Reconnecting;
-  if (screen_ && kind_ == Kind::Screen && screen_->status() != LoginScreen::Status::Busy)
+  if (screen_ && (kind_ == Kind::Screen || kind_ == Kind::Password) && screen_->status() != LoginScreen::Status::Busy)
     screen_->setStatus(switching ? LoginScreen::Status::Switching : LoginScreen::Status::Idle);
   if (control_status_ && kind_ == Kind::Control) {
     control_status_->setText(QStringLiteral("서버 전환 중…"));

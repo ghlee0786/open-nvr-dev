@@ -2,9 +2,17 @@
 // 세션 잠금 — 로그인 뒤 주 창(ScreenHost::overlayParent) 위에 덮개를 올린다.
 //   화면 잠금("S0-lock" 안에 S0 화면의 S0-06 단계): 주 창 전체를 불투명하게 덮어 영상을 가린다.
 //     기본 동작 app.lock(Ctrl+Alt+L) · 의도 'session.lock' {} · 유휴 시간.
+//     화면 잠금을 걸면 서버에도 POST /api/v1/auth/lock 을 보낸다(PRD R8.6 — 실패해도 덮개는 그대로).
 //   조작 잠금("S1-18"): 주 창 전체를 투명하게 덮어 영상 · 알람은 보이고 조작만 막는다. AppBar 아래에 띠 하나.
 //     의도 'session.controlLock' {on:bool} · 서버 잠금 방식(lock_mode)이 operation 인 세션의 유휴 시간.
-//     {on:false} 는 잠금을 풀지 않고 해제 칸으로 포커스만 옮긴다 — 해제는 언제나 재인증이다.
+//     띠는 처음에 [잠금 해제](S1-18-open)만, 누르면 비밀번호(180) · [취소](S1-18-close) · [해제](S1-18-unlock)
+//     · [다른 계정으로 로그인](S1-18-switch). 캔버스 Main.dc.html 의 openUnlock · closeUnlock · doUnlock 과 같다.
+//     {on:false} 는 잠금을 풀지 않고 해제 칸을 열어 포커스만 옮긴다 — 해제는 언제나 재인증이다.
+//   비밀번호 변경("S0-change" 안에 S0 화면의 S0-05 단계): 로그인 응답이 must_change_password · password_expired 면
+//     주 창 전체를 덮고 새 비밀번호를 받는다. POST /api/v1/auth/password {old_password,new_password}.
+//     성공하면 지금 세션을 로그아웃하고 새 비밀번호로 다시 로그인해(자격 증명 · 403 으로 못 받은 데이터를 새로) 덮개를 거둔다.
+//     [취소] = 로그인으로(세션 끝 → 로그인 대화 상자). 현재 비밀번호는 [다른 계정으로 로그인] 으로 받은 것만 메모리에
+//     잠시 두고, 모르면 S0-05 에 현재 비밀번호 칸을 보인다.
 // 해제 = POST /api/v1/auth/unlock {password}(서버가 비밀번호를 확인하고 실패 횟수 · 감사를 남긴다). 세션 REST 의
 // 401 자동 재로그인을 타지 않도록 따로 둔 RestClient 로 보낸다(틀린 비밀번호가 재로그인 · 실패 두 번이 되지 않게).
 // 덮개가 있는 동안 덮개 밖 위젯으로 가는 입력(키 · 단축키 · 마우스 · 휠 · 끌어 놓기 · 터치)은 앱 전체에서 버린다(분리 창 포함).
@@ -38,7 +46,7 @@ class LoginScreen;
 class LockManager : public QObject {
   Q_OBJECT
  public:
-  enum class Kind { None, Screen, Control };
+  enum class Kind { None, Screen, Control, Password };
 
   // 의도 · app.lock 연결 · 유휴 타이머를 켠다. objectName "lockManager"(ScreenHost 의 자식으로 둔다).
   explicit LockManager(const ScreenContext& ctx, QObject* parent = nullptr);
@@ -47,6 +55,8 @@ class LockManager : public QObject {
   void lockScreen();
   // on = 조작 잠금. off = 해제 칸으로(재인증해야 풀린다)
   void setControlLock(bool on);
+  // 비밀번호 변경 덮개(S0-05). 로그인 응답이 요구하면 저절로 띄운다.
+  void showPasswordChange();
   Kind kind() const { return kind_; }
   bool isLocked() const { return kind_ != Kind::None; }
   // 지금 덮개(없으면 nullptr) — 화면 잠금 "S0-lock" · 조작 잠금 "S1-18"
@@ -68,6 +78,9 @@ class LockManager : public QObject {
   QWidget* buildControlCover();
   // 비밀번호를 서버에 확인받는다. done(빈 문자열) = 풀어도 된다, 아니면 사람이 읽을 실패 이유.
   void requestUnlock(const QString& password, std::function<void(const QString& error)> done);
+  // 로그인 응답이 비밀번호 변경을 요구하는가 → 변경 덮개
+  void checkPasswordChange();
+  void submitPasswordChange();
   // 세션을 끝내고 로그인 대화 상자를 띄운다 — 받으면 덮개를 거두고 그 계정으로 로그인, 닫으면 앱을 끝낸다
   void signInAgain();
   void setOverlay(Kind kind, QWidget* overlay);
@@ -80,10 +93,12 @@ class LockManager : public QObject {
   ScreenContext ctx_;
   Kind kind_ = Kind::None;
   QPointer<QWidget> overlay_;
-  QPointer<LoginScreen> screen_;   // 화면 잠금의 카드
+  QPointer<LoginScreen> screen_;   // 화면 잠금 · 비밀번호 변경의 카드
   QPointer<QPushButton> control_unlock_;
   QPointer<QLineEdit> control_password_;
   QPointer<QLabel> control_status_;
+  std::function<void()> control_open_;  // S1-18 해제 칸 열기(openUnlock)
+  QString known_password_;  // [다른 계정으로 로그인] 으로 받은 비밀번호 — 비밀번호 변경의 old_password 로만, 메모리에만
   QTimer* idle_;
   std::optional<int> injected_idle_ms_;
   net::RestClient* auth_;

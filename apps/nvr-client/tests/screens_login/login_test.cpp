@@ -3,15 +3,19 @@
 #include <QAction>
 #include <QComboBox>
 #include <QDialog>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QLabel>
+#include <QLayout>
 #include <QLineEdit>
 #include <QPointer>
 #include <QPushButton>
 #include <QSettings>
 #include <QShortcutEvent>
 #include <QSignalSpy>
+#include <QStackedWidget>
 #include <QTest>
+#include <QToolButton>
 #include <gtest/gtest.h>
 
 #include "actions/action_registry.h"
@@ -91,6 +95,23 @@ TEST_F(LoginTest, ClassifiesServerFailures) {
   EXPECT_EQ(remainingText(0, 5), QStringLiteral("0:00"));
 }
 
+TEST_F(LoginTest, PasswordRulesMatchServerPolicy) {
+  // 서버 passwordPolicy 와 같은 코드(PRD R8.5)
+  EXPECT_TRUE(passwordViolations(QStringLiteral("Xy9#kq2Lm4"), QStringLiteral("kim.operator")).isEmpty());
+  EXPECT_EQ(passwordViolations(QStringLiteral("Ab1!"), {}), (QStringList{QStringLiteral("length")}));
+  EXPECT_EQ(passwordViolations(QStringLiteral("abcdefgh9!"), {}),
+            (QStringList{QStringLiteral("upper"), QStringLiteral("sequence")}));
+  EXPECT_TRUE(passwordViolations(QStringLiteral("Xy9#kim.operatorQ"), QStringLiteral("KIM.operator")).contains(QStringLiteral("user_id")));
+  EXPECT_TRUE(passwordViolations(QStringLiteral("Xy9#kqqqLm4"), {}).contains(QStringLiteral("repeat")));
+  EXPECT_TRUE(passwordViolations(QStringLiteral("Xy9#Qwe2Lm4"), {}).contains(QStringLiteral("sequence")));   // 키보드 줄
+  EXPECT_TRUE(passwordViolations(QStringLiteral("Xy9#k321Lm"), {}).contains(QStringLiteral("sequence")));    // 내림
+  EXPECT_FALSE(passwordViolations(QStringLiteral("Xy9#kq2Lm4"), QStringLiteral("ab")).contains(QStringLiteral("user_id")));
+  EXPECT_EQ(violationText(QStringLiteral("reuse")), QStringLiteral("최근 3개 비밀번호는 다시 쓸 수 없음"));
+  EXPECT_EQ(violationsOf(json{{"error", {{"code", "weak_password"}, {"details", {{"violations", {"upper", "reuse"}}}}}}}),
+            (QStringList{QStringLiteral("upper"), QStringLiteral("reuse")}));
+  EXPECT_TRUE(violationsOf(json::object()).isEmpty());
+}
+
 TEST_F(LoginTest, RecentServersKnownNodesAndIdleOverride) {
   EXPECT_TRUE(recentServers().isEmpty());
   rememberServers({QStringLiteral("http://a:1"), QStringLiteral("http://b:1")});
@@ -159,6 +180,22 @@ TEST_F(LoginTest, SignInStates) {
   EXPECT_EQ(loginState(&s), QStringLiteral("bad_credentials"));
   EXPECT_EQ(child<QLabel>(&s, "S0-03")->text(), QStringLiteral("✕ 비밀번호가 맞지 않습니다 (3/5)"));
   EXPECT_EQ(child(&s, "loginPassword")->property("state").toString(), QStringLiteral("error"));
+  // 안내 줄이 늘어도 카드가 따라 커져 [로그인] 이 카드 안쪽 여백(32) 안에 온전히 남는다 — 긴 서버 문장(여러 줄)도
+  QWidget* card = child(&s, "loginCard");
+  QWidget* submit = child(&s, "loginSubmit");
+  const auto fits = [&] { return submit->mapTo(card, QPoint(0, submit->height())).y() + 32 <= card->height(); };
+  EXPECT_TRUE(waitUntil(fits, kWaitMs)) << submit->mapTo(card, QPoint(0, submit->height())).y() << " / " << card->height();
+  // heightForWidth 를 쓰는 위젯이 없어야 카드 높이가 맞는다(위 주석 — wrapLines)
+  for (QWidget* w : card->findChildren<QWidget*>()) EXPECT_FALSE(w->isVisible() && w->hasHeightForWidth()) << w->objectName().toStdString();
+  LoginFailure other;
+  other.kind = LoginFailure::Kind::Other;
+  other.message = QStringLiteral("등록된 관리 단말에서만 로그인할 수 있다. 관리 단말 목록은 시스템관리자가 서버 설정에서 정한다");
+  const int one_line = submit->mapTo(card, QPoint()).y();
+  s.setFailure(other);
+  EXPECT_TRUE(waitUntil([&] { return submit->mapTo(card, QPoint()).y() > one_line && fits(); }, kWaitMs)) << submit->mapTo(card, QPoint(0, submit->height())).y() << " / " << card->height();
+  EXPECT_TRUE(child<QLabel>(&s, "S0-03")->text().contains(QLatin1Char('\n')));  // 카드 너비에서 두 줄로
+  EXPECT_LE(child(&s, "S0-03")->sizeHint().width(), 400 - 2 * 32);
+  s.setFailure(bad);
   QTest::keyClicks(child(&s, "loginPassword"), QStringLiteral("x"));
   EXPECT_EQ(loginState(&s), QStringLiteral("idle"));
   EXPECT_FALSE(child(&s, "S0-03")->isVisible());
@@ -174,10 +211,13 @@ TEST_F(LoginTest, SignInStates) {
   EXPECT_TRUE(child(&s, "S0-03-locked")->isVisible());
   EXPECT_TRUE(child<QLabel>(&s, "S0-03-until")->text().endsWith(QStringLiteral("남은 9:12")));
   EXPECT_FALSE(child(&s, "loginSubmit")->isEnabled());
+  EXPECT_FALSE(child(&s, "loginSubmit")->toolTip().isEmpty());  // 비활성에는 이유 툴팁
+  EXPECT_FALSE(child(&s, "loginPassword")->isEnabled());        // 캔버스: 잠긴 동안 비밀번호 칸 흐림
   now += 600'000'000;
   s.setClock([&] { return now; });
   EXPECT_EQ(loginState(&s), QStringLiteral("idle"));
   EXPECT_TRUE(child(&s, "loginSubmit")->isEnabled());
+  EXPECT_TRUE(child(&s, "loginPassword")->isEnabled());
 
   // 인증서 지문 경고
   LoginFailure print;
@@ -188,6 +228,105 @@ TEST_F(LoginTest, SignInStates) {
   EXPECT_TRUE(child(&s, "S0-01-fingerprint")->isVisible());
   EXPECT_TRUE(child<QLabel>(&s, "S0-01-fingerprint-text")->text().startsWith(print.message));
   EXPECT_FALSE(child(&s, "S0-03")->isVisible());
+}
+
+TEST_F(LoginTest, ThemeButtonsSwitchTheme) {
+  // 캔버스 setDark · setLight
+  LoginScreen s;
+  s.show();
+  auto buttons = child(&s, "loginTheme")->findChildren<QToolButton*>();
+  ASSERT_EQ(buttons.size(), 2);
+  EXPECT_TRUE(buttons[0]->isChecked());
+  QTest::mouseClick(buttons[1], Qt::LeftButton);
+  EXPECT_EQ(ui::ThemeManager::instance().theme(), ui::Theme::Light);
+  EXPECT_TRUE(buttons[1]->isChecked());
+  EXPECT_FALSE(buttons[0]->isChecked());
+  QTest::mouseClick(buttons[0], Qt::LeftButton);
+  EXPECT_EQ(ui::ThemeManager::instance().theme(), ui::Theme::Dark);
+  EXPECT_TRUE(buttons[0]->isChecked());
+  // 오른쪽 위(위 14 · 오른쪽 16)
+  s.resize(1440, 900);
+  QWidget* theme = child(&s, "loginTheme");
+  ASSERT_TRUE(waitUntil([&] { return theme->geometry().right() == 1440 - 16 - 1; }, kWaitMs)) << theme->geometry().right();
+  EXPECT_EQ(theme->y(), 14);
+}
+
+TEST_F(LoginTest, PasswordChangeStepFollowsRules) {
+  LoginScreen s;
+  s.resize(1440, 900);
+  s.setMode(LoginScreen::Mode::Change);
+  s.setChangeInfo(QStringLiteral("kim.operator"), QStringLiteral("마지막 변경 94일 전"), true);
+  s.show();
+  EXPECT_EQ(s.property("mode").toString(), QStringLiteral("change"));
+  EXPECT_TRUE(child(&s, "S0-05")->isVisible());
+  EXPECT_FALSE(child(&s, "S0-06")->isVisible());
+  EXPECT_EQ(child<QLabel>(&s, "S0-05-user")->text(), QStringLiteral("kim.operator · 마지막 변경 94일 전"));
+  EXPECT_TRUE(child(&s, "S0-05-old")->isVisible());  // 현재 비밀번호를 모른다
+  auto* submit = child<QPushButton>(&s, "S0-05-submit");
+  auto rule = [&](const char* id) { return child<QLabel>(&s, id); };
+  // 비었을 때: 규칙 세 줄은 · 로, 버튼은 꺼짐 + 이유 툴팁
+  EXPECT_TRUE(rule("S0-05-rule-length")->text().startsWith(QStringLiteral("· ")));
+  EXPECT_FALSE(rule("S0-05-rule-repeat")->isVisible());
+  EXPECT_FALSE(submit->isEnabled());
+  EXPECT_FALSE(submit->toolTip().isEmpty());
+
+  // 입력하는 대로 ✓ · ✕(캔버스: ✓ 9자 이상 · ✓ 종류 · ✕ 두 칸이 같지 않음)
+  QTest::keyClicks(child(&s, "S0-05-new"), QStringLiteral("Xy9#kq2Lm4"));
+  QTest::keyClicks(child(&s, "S0-05-confirm"), QStringLiteral("Xy9#kq2Lm5"));
+  EXPECT_EQ(rule("S0-05-rule-length")->text(), QStringLiteral("✓ 9자 이상(64자 이하)"));
+  EXPECT_EQ(rule("S0-05-rule-length")->property("tone").toString(), QStringLiteral("ok"));
+  EXPECT_TRUE(rule("S0-05-rule-kinds")->text().startsWith(QStringLiteral("✓ ")));
+  EXPECT_EQ(rule("S0-05-rule-match")->text(), QStringLiteral("✕ 두 칸이 같지 않음"));
+  EXPECT_EQ(rule("S0-05-rule-match")->property("tone").toString(), QStringLiteral("err"));
+  EXPECT_FALSE(submit->isEnabled());
+  // 어긴 규칙만 줄이 생긴다
+  QTest::keyClicks(child(&s, "S0-05-new"), QStringLiteral("aaa"));
+  EXPECT_TRUE(rule("S0-05-rule-repeat")->isVisible());
+  child<QLineEdit>(&s, "S0-05-new")->setText(QStringLiteral("Xy9#kq2Lm4"));
+  EXPECT_FALSE(rule("S0-05-rule-repeat")->isVisible());
+  child<QLineEdit>(&s, "S0-05-confirm")->setText(QStringLiteral("Xy9#kq2Lm4"));
+  EXPECT_EQ(rule("S0-05-rule-match")->text(), QStringLiteral("✓ 두 칸이 같음"));
+  EXPECT_FALSE(submit->isEnabled());  // 현재 비밀번호가 아직 비었다
+  EXPECT_EQ(submit->toolTip(), QStringLiteral("현재 비밀번호를 넣어 주세요"));
+  QTest::keyClicks(child(&s, "S0-05-old"), QStringLiteral("Old-pass-1!"));
+  EXPECT_TRUE(submit->isEnabled());
+  EXPECT_TRUE(submit->toolTip().isEmpty());
+
+  QSignalSpy requested(&s, &LoginScreen::changeRequested);
+  QSignalSpy cancelled(&s, &LoginScreen::changeCancelled);
+  QTest::mouseClick(submit, Qt::LeftButton);
+  QTest::keyClick(child(&s, "S0-05-confirm"), Qt::Key_Return);
+  EXPECT_EQ(requested.count(), 2);
+  EXPECT_EQ(s.oldPassword(), QStringLiteral("Old-pass-1!"));
+  EXPECT_EQ(s.newPassword(), QStringLiteral("Xy9#kq2Lm4"));
+
+  // 바꾸는 중 — 입력 · 버튼을 막고 아래 줄에 알린다
+  s.setStatus(LoginScreen::Status::Busy);
+  EXPECT_EQ(child<QLabel>(&s, "S0-status")->text(), QStringLiteral("비밀번호 바꾸는 중…"));
+  EXPECT_FALSE(submit->isEnabled());
+  EXPECT_FALSE(child(&s, "S0-05-new")->isEnabled());
+  s.setStatus(LoginScreen::Status::Idle);
+
+  // 저장 실패(서버 weak_password reuse) — 입력은 그대로, 규칙 줄에 ✕, 새 비밀번호를 고치면 거둔다
+  s.setChangeError(QStringLiteral("비밀번호 규칙에 맞지 않습니다"), {QStringLiteral("reuse")});
+  EXPECT_EQ(loginState(&s), QStringLiteral("save_failed"));
+  EXPECT_EQ(child<QLabel>(&s, "S0-05-error")->text(), QStringLiteral("✕ 비밀번호 규칙에 맞지 않습니다"));
+  EXPECT_TRUE(rule("S0-05-rule-reuse")->isVisible());
+  EXPECT_FALSE(submit->isEnabled());
+  EXPECT_EQ(s.newPassword(), QStringLiteral("Xy9#kq2Lm4"));
+  QTest::keyClick(child(&s, "S0-05-new"), Qt::Key_End);
+  QTest::keyClicks(child(&s, "S0-05-new"), QStringLiteral("x"));
+  EXPECT_FALSE(rule("S0-05-rule-reuse")->isVisible());
+  EXPECT_EQ(loginState(&s), QStringLiteral("idle"));
+
+  // 현재 비밀번호 틀림 — 그 칸을 비우고 오류 표시
+  s.setChangeError(QStringLiteral("현재 비밀번호가 맞지 않습니다 (1/5)"), {}, true);
+  EXPECT_TRUE(child<QLineEdit>(&s, "S0-05-old")->text().isEmpty());
+  EXPECT_EQ(child(&s, "S0-05-old")->property("state").toString(), QStringLiteral("error"));
+
+  // toSignin
+  QTest::mouseClick(child(&s, "S0-05-cancel"), Qt::LeftButton);
+  EXPECT_EQ(cancelled.count(), 1);
 }
 
 TEST_F(LoginTest, DialogKeepsApiAndReturnSignsIn) {
@@ -256,10 +395,24 @@ class LockTest : public LoginTest {
     server.route("POST", "/api/v1/auth/login", [this](const FakeHttpServer::Request& r) {
       ++logins;
       last_user = QString::fromStdString(r.json().value("user", ""));
+      last_password = QString::fromStdString(r.json().value("password", ""));
       return Response::json(200, {{"token", "tok"},
                                   {"user", {{"id", "u1"}, {"username", r.json().value("user", "")}}},
                                   {"session", {{"kind", "work"}, {"idle_s", 600}, {"lock_mode", lock_mode}}},
+                                  {"must_change_password", must_change},
                                   {"cluster", {{"nodes", json::array()}}}});
+    });
+    server.route("POST", "/api/v1/auth/logout", [](const auto&) { return Response::json(200, json::object()); });
+    // 서버처럼 — 옛 비밀번호가 틀리면 401 invalid_credentials{remaining}, 직전 비밀번호면 400 weak_password{reuse}
+    server.route("POST", "/api/v1/auth/password", [this](const FakeHttpServer::Request& r) {
+      if (r.json().value("old_password", "") != kPassword.toStdString())
+        return Response::json(401, {{"error", {{"code", "invalid_credentials"}, {"message", "틀렸다"},
+                                               {"details", {{"remaining", 4}}}}}});
+      if (r.json().value("new_password", "") == kPassword.toStdString())
+        return Response::json(400, {{"error", {{"code", "weak_password"}, {"message", "규칙"},
+                                               {"details", {{"violations", {"reuse"}}}}}}});
+      must_change = false;
+      return Response::json(200, json::object());
     });
     server.route("GET", "/api/v1/events/stream", [](const auto&) { return Response::sseStream(); });
     // 서버처럼 — 틀리면 401 invalid_credentials{remaining}, 5회째 423 account_locked{locked_until_us}
@@ -281,7 +434,7 @@ class LockTest : public LoginTest {
     outside->setGeometry(20, 400, 200, 28);
     window.resize(1000, 700);
     window.show();
-    ASSERT_TRUE(QTest::qWaitForWindowExposed(&window));
+    ASSERT_TRUE(QTest::qWaitForWindowExposed(&window, kWaitMs));
   }
 
   void login(const QString& user) {
@@ -335,7 +488,8 @@ class LockTest : public LoginTest {
   int logins = 0;
   int failures = 0;
   std::string lock_mode = "screen";
-  QString last_user;
+  bool must_change = false;
+  QString last_user, last_password;
 };
 
 }  // namespace
@@ -353,7 +507,7 @@ TEST_F(LockTest, InstallRegistersIntentsAndUsesDefaultAction) {
 
   // Ctrl+Alt+L(기본 동작 app.lock) → 주 창 전체를 덮는 화면 잠금
   window.activateWindow();
-  ASSERT_TRUE(QTest::qWaitForWindowActive(&window));
+  ASSERT_TRUE(QTest::qWaitForWindowActive(&window, kWaitMs));
   QTest::keyClick(button, Qt::Key_L, Qt::ControlModifier | Qt::AltModifier);
   ASSERT_EQ(locks->kind(), LockManager::Kind::Screen);
   EXPECT_EQ(locks->overlay()->objectName(), QStringLiteral("S0-lock"));
@@ -479,10 +633,31 @@ TEST_F(LockTest, ControlLockKeepsVideoVisibleAndBlocksInput) {
   EXPECT_TRUE(hit == cover || cover->isAncestorOf(hit));
   expectOutsideBlocked();
 
-  // {on:false} 는 풀지 않고 해제 칸으로 데려간다
+  // 캔버스 Main 조작 잠금: 처음엔 [잠금 해제] 만(unlockClosed)
   auto* password = child<QLineEdit>(cover, "S1-18-password");
+  EXPECT_TRUE(child(cover, "S1-18-open")->isVisible());
+  EXPECT_FALSE(password->isVisible());
+  EXPECT_FALSE(child(cover, "S1-18-unlock")->isVisible());
+  // openUnlock → 비밀번호(180) · [취소] · [해제]
+  QTest::mouseClick(child(cover, "S1-18-open"), Qt::LeftButton);
+  EXPECT_FALSE(child(cover, "S1-18-open")->isVisible());
+  EXPECT_TRUE(password->isVisible());
+  EXPECT_EQ(password->width(), 180);
+  EXPECT_TRUE(child(cover, "S1-18-close")->isVisible());
+  EXPECT_EQ(child<QPushButton>(cover, "S1-18-unlock")->text(), QStringLiteral("해제"));
+  EXPECT_EQ(window.focusWidget(), password);
+  // closeUnlock → 입력을 지우고 닫힌 상태로
+  QTest::keyClicks(password, QStringLiteral("half"));
+  QTest::mouseClick(child(cover, "S1-18-close"), Qt::LeftButton);
+  EXPECT_FALSE(password->isVisible());
+  EXPECT_TRUE(password->text().isEmpty());
+  EXPECT_TRUE(child(cover, "S1-18-open")->isVisible());
+  EXPECT_TRUE(locks.isLocked());
+
+  // {on:false} 는 풀지 않고 해제 칸을 열어 데려간다
   host.invoke(QStringLiteral("session.controlLock"), {{QStringLiteral("on"), false}});
   EXPECT_EQ(locks.kind(), LockManager::Kind::Control);
+  EXPECT_TRUE(password->isVisible());
   EXPECT_EQ(window.focusWidget(), password);
 
   QTest::keyClicks(password, QStringLiteral("nope"));
@@ -494,6 +669,28 @@ TEST_F(LockTest, ControlLockKeepsVideoVisibleAndBlocksInput) {
   QTest::mouseClick(child(cover, "S1-18-unlock"), Qt::LeftButton);
   ASSERT_TRUE(waitUntil([&] { return !locks.isLocked(); }, kWaitMs));
   expectOutsideWorks();
+}
+
+TEST_F(LockTest, ControlLockSwitchAccountAsksFirst) {
+  LockManager locks(ctx());
+  locks.setControlLock(true);
+  QWidget* cover = locks.overlay();
+  QTest::mouseClick(child(cover, "S1-18-open"), Qt::LeftButton);
+  // switchStart → 확인 줄, switchCancel → 해제 칸으로 돌아온다(세션 그대로)
+  QTest::mouseClick(child(cover, "S1-18-switch"), Qt::LeftButton);
+  EXPECT_TRUE(child(cover, "S1-18-confirm")->isVisible());
+  EXPECT_FALSE(child(cover, "S1-18-password")->isVisible());
+  QTest::mouseClick(child(cover, "S1-18-cancel"), Qt::LeftButton);
+  EXPECT_FALSE(child(cover, "S1-18-confirm")->isVisible());
+  EXPECT_TRUE(child(cover, "S1-18-password")->isVisible());
+  EXPECT_EQ(session.state(), State::Online);
+  // toSignin → 로그아웃 · 로그인 대화 상자
+  QTest::mouseClick(child(cover, "S1-18-switch"), Qt::LeftButton);
+  QTest::mouseClick(child(cover, "S1-18-logout"), Qt::LeftButton);
+  EXPECT_EQ(session.state(), State::LoggedOut);
+  auto* dialog = cover->findChild<app::LoginDialog*>();
+  ASSERT_TRUE(dialog);
+  ASSERT_TRUE(waitUntil([&] { return dialog->isVisible(); }, kWaitMs));
 }
 
 TEST_F(LockTest, ScreenLockReplacesControlLock) {
@@ -554,11 +751,112 @@ TEST_F(LockTest, ShowsSwitchingWhileFailingOver) {
 
 TEST_F(LockTest, ReportsActivityAtMostEveryThirtySeconds) {
   LockManager locks(ctx());
+  QElapsedTimer since_first;
+  since_first.start();  // 첫 입력보다 앞에서 재므로 관리자가 잰 30초보다 늘 길다
   QTest::keyClicks(outside, QStringLiteral("abc"));
   ASSERT_TRUE(waitUntil([&] { return !server.requests("POST", QStringLiteral("/api/v1/auth/activity")).isEmpty(); }, kWaitMs));
   // 30초 안의 입력은 보내지 않는다 — 뒤에 보낸 확인용 요청이 도착할 때까지 activity 가 하나뿐이어야 한다
   QTest::keyClicks(outside, QStringLiteral("def"));
+  const bool within = since_first.elapsed() < 30 * 1000;
   session.rest()->get(QStringLiteral("/api/v1/marker"), {});
   ASSERT_TRUE(waitUntil([&] { return !server.requests("GET", QStringLiteral("/api/v1/marker")).isEmpty(); }, kWaitMs));
-  EXPECT_EQ(server.requests("POST", QStringLiteral("/api/v1/auth/activity")).size(), 1);
+  // 부하로 두 번째 입력이 30초 넘어 들어갔다면 두 번째 신호도 맞다 — 그때는 둘까지 본다
+  const auto sent = server.requests("POST", QStringLiteral("/api/v1/auth/activity")).size();
+  if (within)
+    EXPECT_EQ(sent, 1);
+  else
+    EXPECT_LE(sent, 2);
+}
+
+TEST_F(LockTest, ScreenLockAlsoLocksServerSession) {
+  LockManager locks(ctx());
+  // 조작 잠금은 서버 세션을 잠그지 않는다(조회 · 영상이 계속 돌아야 한다) — 뒤에 보낸 확인용 요청까지 lock 이 없어야 한다
+  locks.setControlLock(true);
+  session.rest()->get(QStringLiteral("/api/v1/marker"), {});
+  ASSERT_TRUE(waitUntil([&] { return !server.requests("GET", QStringLiteral("/api/v1/marker")).isEmpty(); }, kWaitMs));
+  EXPECT_TRUE(server.requests("POST", QStringLiteral("/api/v1/auth/lock")).isEmpty());
+  locks.lockScreen();
+  ASSERT_TRUE(waitUntil([&] { return !server.requests("POST", QStringLiteral("/api/v1/auth/lock")).isEmpty(); }, kWaitMs));
+  EXPECT_EQ(server.requests("POST", QStringLiteral("/api/v1/auth/lock"))[0].header("Authorization"), "Bearer tok");
+}
+
+TEST_F(LockTest, ForcedPasswordChangeCoversWindowAndSignsInAgain) {
+  must_change = true;
+  login(QStringLiteral("kim"));
+  const int before = logins;
+  LockManager locks(ctx());  // 첫 로그인의 loggedIn 안에서 만들어진 것처럼 — 뒤늦게라도 덮는다
+  ASSERT_TRUE(waitUntil([&] { return locks.kind() == LockManager::Kind::Password; }, kWaitMs));
+  QWidget* cover = locks.overlay();
+  EXPECT_EQ(cover->objectName(), QStringLiteral("S0-change"));
+  EXPECT_EQ(cover->geometry(), window.rect());
+  auto* screen = child<LoginScreen>(cover, "S0");
+  EXPECT_EQ(screen->property("mode").toString(), QStringLiteral("change"));
+  EXPECT_TRUE(child<QLabel>(screen, "S0-05-user")->text().startsWith(QStringLiteral("kim · ")));
+  EXPECT_TRUE(child(screen, "S0-05-old")->isVisible());  // 첫 로그인의 비밀번호는 모른다
+  expectOutsideBlocked();
+  // 잠금 단축키 · 의도는 변경 덮개를 바꾸지 않는다
+  locks.lockScreen();
+  locks.setControlLock(true);
+  EXPECT_EQ(locks.kind(), LockManager::Kind::Password);
+
+  // 옛 비밀번호 틀림 → 그 칸을 비우고 횟수 안내
+  QTest::keyClicks(child(screen, "S0-05-old"), QStringLiteral("nope"));
+  QTest::keyClicks(child(screen, "S0-05-new"), QStringLiteral("Xy9#kq2Lm4"));
+  QTest::keyClicks(child(screen, "S0-05-confirm"), QStringLiteral("Xy9#kq2Lm4"));
+  QTest::mouseClick(child(screen, "S0-05-submit"), Qt::LeftButton);
+  ASSERT_TRUE(waitUntil([&] { return child(screen, "S0-05-error")->isVisible(); }, kWaitMs));
+  EXPECT_EQ(child<QLabel>(screen, "S0-05-error")->text(), QStringLiteral("✕ 현재 비밀번호가 맞지 않습니다 (1/5)"));
+  EXPECT_TRUE(child<QLineEdit>(screen, "S0-05-old")->text().isEmpty());
+  EXPECT_EQ(locks.kind(), LockManager::Kind::Password);
+
+  // 성공 → 덮개를 거두고 이 세션을 끝낸 뒤 새 비밀번호로 다시 로그인
+  QTest::keyClicks(child(screen, "S0-05-old"), kPassword);
+  QTest::keyClick(child(screen, "S0-05-confirm"), Qt::Key_Return);
+  ASSERT_TRUE(waitUntil([&] { return !locks.isLocked(); }, kWaitMs));
+  const auto changes = server.requests("POST", QStringLiteral("/api/v1/auth/password"));
+  ASSERT_EQ(changes.size(), 2);
+  EXPECT_EQ(changes.last().json().value("old_password", ""), kPassword.toStdString());
+  EXPECT_EQ(changes.last().json().value("new_password", ""), "Xy9#kq2Lm4");
+  EXPECT_EQ(changes.last().header("Authorization"), "Bearer tok");
+  ASSERT_TRUE(waitUntil([&] { return logins == before + 1 && session.state() == State::Online; }, kWaitMs));
+  EXPECT_EQ(server.requests("POST", QStringLiteral("/api/v1/auth/logout")).size(), 1);
+  EXPECT_EQ(last_password, QStringLiteral("Xy9#kq2Lm4"));
+  EXPECT_FALSE(locks.isLocked());  // 다시 로그인한 응답은 변경을 요구하지 않는다
+  expectOutsideWorks();
+}
+
+TEST_F(LockTest, PasswordChangeKnowsPasswordFromSignInAgainAndShowsReuse) {
+  LockManager locks(ctx());
+  locks.lockScreen();
+  auto* lock_screen = child<LoginScreen>(locks.overlay(), "S0");
+  QTest::mouseClick(child(lock_screen, "S0-06-switch"), Qt::LeftButton);
+  QTest::mouseClick(child(lock_screen, "S0-06-logout"), Qt::LeftButton);
+  auto* dialog = locks.overlay()->findChild<app::LoginDialog*>();
+  ASSERT_TRUE(dialog);
+  ASSERT_TRUE(waitUntil([&] { return dialog->isVisible(); }, kWaitMs));
+  must_change = true;  // 관리자가 초기화한 계정
+  QTest::keyClicks(child(dialog, "loginUser"), QStringLiteral("park"));
+  QTest::keyClicks(child(dialog, "loginPassword"), kPassword);
+  QTest::keyClick(child(dialog, "loginPassword"), Qt::Key_Return);
+  ASSERT_TRUE(waitUntil([&] { return locks.kind() == LockManager::Kind::Password; }, kWaitMs));
+  auto* screen = child<LoginScreen>(locks.overlay(), "S0");
+  EXPECT_FALSE(child(screen, "S0-05-old")->isVisible());  // 방금 넣은 비밀번호를 쓴다(캔버스 모양 그대로)
+  // 직전 비밀번호 재사용 → 서버 400 weak_password{reuse} → 규칙 줄에 ✕, 입력 유지
+  QTest::keyClicks(child(screen, "S0-05-new"), kPassword);
+  QTest::keyClicks(child(screen, "S0-05-confirm"), kPassword);
+  ASSERT_TRUE(child(screen, "S0-05-submit")->isEnabled());
+  QTest::mouseClick(child(screen, "S0-05-submit"), Qt::LeftButton);
+  ASSERT_TRUE(waitUntil([&] { return loginState(screen) == QLatin1String("save_failed"); }, kWaitMs));
+  EXPECT_TRUE(child(screen, "S0-05-rule-reuse")->isVisible());
+  EXPECT_EQ(child<QLineEdit>(screen, "S0-05-confirm")->text(), kPassword);
+  EXPECT_FALSE(child(screen, "S0-05-submit")->isEnabled());
+  EXPECT_EQ(server.requests("POST", QStringLiteral("/api/v1/auth/password")).last().json().value("old_password", ""),
+            kPassword.toStdString());
+
+  // [취소] = toSignin — 강제 변경이라 세션을 끝내고 로그인 대화 상자로
+  QTest::mouseClick(child(screen, "S0-05-cancel"), Qt::LeftButton);
+  EXPECT_EQ(session.state(), State::LoggedOut);
+  auto* again = locks.overlay()->findChild<app::LoginDialog*>();
+  ASSERT_TRUE(again);
+  ASSERT_TRUE(waitUntil([&] { return again->isVisible(); }, kWaitMs));
 }

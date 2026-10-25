@@ -57,6 +57,76 @@ QString remainingText(qint64 until_us, qint64 now_us) {
   return QStringLiteral("%1:%2").arg(s / 60).arg(s % 60, 2, 10, QLatin1Char('0'));
 }
 
+namespace {
+
+bool sequential3(QChar a, QChar b, QChar c) {
+  const char16_t x = a.toLower().unicode(), y = b.toLower().unicode(), z = c.toLower().unicode();
+  const auto digit = [](char16_t ch) { return ch >= u'0' && ch <= u'9'; };
+  const auto alpha = [](char16_t ch) { return ch >= u'a' && ch <= u'z'; };
+  const bool same_kind = (digit(x) && digit(y) && digit(z)) || (alpha(x) && alpha(y) && alpha(z));
+  if (same_kind && ((y == x + 1 && z == y + 1) || (y + 1 == x && z + 1 == y))) return true;
+  // 키보드 가로 줄(정방향 · 역방향)
+  const QChar fwd_chars[] = {QChar(x), QChar(y), QChar(z)}, back_chars[] = {QChar(z), QChar(y), QChar(x)};
+  const QString fwd(fwd_chars, 3), back(back_chars, 3);
+  for (const char* row : {"1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"}) {
+    const QString r = QString::fromLatin1(row);
+    if (r.contains(fwd) || r.contains(back)) return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+QStringList passwordViolations(const QString& password, const QString& username) {
+  const QList<uint> cp = password.toUcs4();
+  bool upper = false, lower = false, digit = false, special = false;
+  for (uint c : cp) {
+    if (c >= 'A' && c <= 'Z')
+      upper = true;
+    else if (c >= 'a' && c <= 'z')
+      lower = true;
+    else if (c >= '0' && c <= '9')
+      digit = true;
+    else if (c > 0x20 && c < 0x7f)
+      special = true;
+  }
+  QStringList v;
+  if (cp.size() < 9 || cp.size() > 64) v << QStringLiteral("length");
+  if (!upper) v << QStringLiteral("upper");
+  if (!lower) v << QStringLiteral("lower");
+  if (!digit) v << QStringLiteral("digit");
+  if (!special) v << QStringLiteral("special");
+  if (username.size() >= 3 && password.contains(username, Qt::CaseInsensitive)) v << QStringLiteral("user_id");
+  bool repeat = false, sequence = false;
+  for (qsizetype i = 0; i + 2 < password.size(); ++i) {
+    repeat = repeat || (password[i] == password[i + 1] && password[i] == password[i + 2]);
+    sequence = sequence || sequential3(password[i], password[i + 1], password[i + 2]);
+  }
+  if (repeat) v << QStringLiteral("repeat");
+  if (sequence) v << QStringLiteral("sequence");
+  return v;
+}
+
+QString violationText(const QString& code) {
+  if (code == QLatin1String("length")) return QStringLiteral("9자 이상(64자 이하)");
+  if (code == QLatin1String("upper") || code == QLatin1String("lower") || code == QLatin1String("digit") ||
+      code == QLatin1String("special") || code == QLatin1String("kinds"))
+    return QStringLiteral("대문자 · 소문자 · 숫자 · 특수문자 각 1개 이상");
+  if (code == QLatin1String("user_id")) return QStringLiteral("사용자 ID 를 넣을 수 없음");
+  if (code == QLatin1String("repeat")) return QStringLiteral("같은 글자 3번 연속 안 됨");
+  if (code == QLatin1String("sequence")) return QStringLiteral("연속 글자 3자 안 됨(abc · 321 · qwe)");
+  if (code == QLatin1String("reuse")) return QStringLiteral("최근 3개 비밀번호는 다시 쓸 수 없음");
+  return code;
+}
+
+QStringList violationsOf(const json& body) {
+  QStringList out;
+  if (const json* v = detail(body, "violations"); v && v->is_array())
+    for (const json& c : *v)
+      if (c.is_string()) out << qs(c.get<std::string>());
+  return out;
+}
+
 QStringList recentServers() {
   return QSettings(clientIni(), QSettings::IniFormat).value(QStringLiteral("login/recent_servers")).toStringList();
 }
