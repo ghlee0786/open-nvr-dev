@@ -1,0 +1,20 @@
+{
+  "name": "s20-audit-sod",
+  "description": "S20 직무 분리(S20-04 · SB15 사후 확인 전제) — 데모 관리자(시스템관리자 = audit.view 없음)로 로그인 → audit.open(주소로 열기) → 권한 없음 카드만 · 탭 잠김 · [지금 검증] · [CSV 내려받기] 비활성 + 툴팁 → 캔버스 S20 과 비교",
+  "steps": [
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "pause": 1000, "note": "관리 › 감사(주소로 열기)", "cmd": "invoke", "intent": "audit.open" },
+    { "cmd": "wait", "objectName": "S20", "timeout_ms": 10000 },
+    { "note": "시스템관리자도 볼 수 없다 — 권한 없음 카드만", "cmd": "wait", "objectName": "S20-state", "property": "screenState", "value": "no_permission", "timeout_ms": 10000 },
+    { "cmd": "state", "objectName": "S20-badge", "expect": { "text": "조회 전용" } },
+    { "cmd": "state", "objectName": "S20-tab-view", "expect": { "enabled": false } },
+    { "cmd": "state", "objectName": "S20-02-verify", "expect": { "enabled": false } },
+    { "cmd": "state", "objectName": "S20-02-csv", "expect": { "enabled": false } },
+    { "pause": 300, "cmd": "grab", "window": true, "path": "audit-sod.png" }
+  ],
+  "compare": [{ "board": "S20", "image": "audit-sod.png" }]
+}
