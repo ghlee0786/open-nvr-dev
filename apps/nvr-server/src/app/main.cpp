@@ -1,6 +1,5 @@
 // nvr-server [--config <nvr-server.json>] (계약 10). Ctrl+C · SIGTERM 에 정상 종료한다.
-// --gen-cert · --import-cert 는 REST 서버 인증서를 넣고 끝난다. `cluster force-active --reason "…"` 은 이중 장애 비상
-// 수단(PRD R7.2)으로 로컬 nvr.db 에 강제 승격을 남기고 끝난다.
+// --gen-cert · --import-cert 는 REST 서버 인증서를 넣고 끝난다.
 // 설정 파일 · 데이터 폴더 · 포트의 기본값은 판(nvr::Edition, PRD R22.14)에서 온다. 개발 판만 --data-dir · --instance ·
 // --port-base 로 덮어쓸 수 있고, 첫 실행 때 데이터 폴더에 자체 서명 인증서를 만든다.
 #include <kcrypto/kcrypto.h>
@@ -20,8 +19,6 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-// CommandLineToArgvW
-#include <shellapi.h>
 #else
 #include <termios.h>
 #include <unistd.h>
@@ -29,7 +26,6 @@
 
 #include "app/config.h"
 #include "app/server.h"
-#include "cluster/force_active.h"
 #include "nvrcore/edition.h"
 #include "nvrcore/log.h"
 #include "record/paths.h"
@@ -78,19 +74,6 @@ std::string envPassphrase() {
 #endif
 }
 
-// 명령줄 인자 i 를 UTF-8 로(--reason 처럼 사람이 쓰는 글). Windows 의 argv 는 ANSI 코드 페이지라 넓은 문자로 다시 읽는다.
-std::string utf8Arg(char** argv, int i) {
-#ifdef _WIN32
-  int n = 0;
-  LPWSTR* w = CommandLineToArgvW(GetCommandLineW(), &n);
-  std::string out = w && i < n ? nvr::server::record::utf8Path(std::filesystem::path(w[i])) : std::string(argv[i]);
-  LocalFree(w);
-  return out;
-#else
-  return argv[i];
-#endif
-}
-
 std::optional<int> parseInt(const std::string& v) {
   size_t used = 0;
   int n = 0;
@@ -111,7 +94,6 @@ int main(int argc, char** argv) {
   std::string config_file;
   app::ConfigOverrides overrides;
   std::optional<app::CertCommand> cert;
-  std::optional<std::string> force_reason;
   bool bad = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -143,20 +125,14 @@ int main(int argc, char** argv) {
       certCmd().san.push_back(argv[++i]);
     else if (a == "--days" && has_value)
       certCmd().days = std::atoi(argv[++i]);
-    else if (a == "cluster" && has_value && std::string(argv[i + 1]) == "force-active" && !force_reason) {
-      force_reason.emplace();
-      ++i;
-    } else if (a == "--reason" && has_value && force_reason)
-      *force_reason = utf8Arg(argv, ++i);
     else
       bad = true;
   }
-  if (bad || (force_reason && cert)) {
+  if (bad) {
     std::cerr << "usage: nvr-server [--config <nvr-server.json>]"
               << (ed.isDev() ? " [--data-dir <dir>] [--instance <이름>] [--port-base <n>]" : "") << "\n"
               << "       nvr-server [--config <nvr-server.json>] --gen-cert [--cn <이름>] [--san <이름>]... [--days <일>]\n"
-                 "       nvr-server [--config <nvr-server.json>] --import-cert <chain.pem> [--key <key.pem>]\n"
-                 "       nvr-server [--config <nvr-server.json>] cluster force-active --reason <사유>\n";
+                 "       nvr-server [--config <nvr-server.json>] --import-cert <chain.pem> [--key <key.pem>]\n";
     return 2;
   }
 
@@ -167,17 +143,9 @@ int main(int argc, char** argv) {
         config_file.empty() ? ed.defaultConfigPath() : std::filesystem::path(config_file);
     cfg = app::loadConfig(file, overrides);
     nvr::log::init(cfg.log_dir, cfg.log_level);
-    for (const auto& w : cfg.cluster.warnings) nvr::log::json({{"level", "warn"}, {"event", "config.warning"}, {"msg", w}});
   } catch (const std::exception& e) {
     nvr::log::json({{"level", "error"}, {"event", "server.config_failed"}, {"error", e.what()}});
     return 1;
-  }
-
-  // KEK 가 필요 없다 — 감사는 강제 요청을 적용하는 서버가 남긴다(cluster/force_active.h).
-  if (force_reason) {
-    const int rc = cluster::forceActive(cfg.data_dir / "nvr.db", cfg.node_id, *force_reason);
-    nvr::log::get()->flush();
-    return rc;
   }
 
   if (kc_init() != KC_OK) {
