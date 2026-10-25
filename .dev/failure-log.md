@@ -34,6 +34,8 @@
 | 2026-10-26 02:51 | 클라이언트 묶음 → main accept | 1 | t-20261026-024747-5544 | 거절 — main 작업 폴더의 미커밋 변경이 합칠 파일과 겹침 | 화면 워크플로 에이전트가 자기 worktree 가 아닌 main 폴더에 파일 7개(s7-diagnostics.json 수정 · *.cpp/*.h 6개)를 잘못 씀. scratchpad\stray-main-files 로 옮기고 다시 accept → 39195e8 로 합쳐짐 | 백업 폴더 | |
 | 2026-10-26 03:5x–04:15 | 클라이언트 묶음(39195e8) 강제 accept 뒤 main | — | main | 빌드 실패 — region_group_page.cpp 소멸자 두 번 정의(C2084) | 하네스 묶음(앞 factory)과 s11 화면 에이전트(main 기준에서 시작)가 같은 소멸자를 각각 더함 — 충돌 없이 둘 다 들어감. 하나를 지워 고침(main 4ced 다음 커밋), 검사 다시 | main | |
 | 2026-10-26 04:03 | srv-camera3 f-20261026-022142-892b · c1 | 1 | — | 합류 뒤 검사 실패 → 재시도 | 시험 이름 미확인(통합 worktree LastTestsFailed.log 확인 예정) | factory run.json | |
+| 2026-10-26 04:4x | 클라이언트 묶음 뒤 main 전체 검사 | — | main | 1753 중 5 실패: AppTest.EndToEndLiveLayoutAndFailover · MediaTypes.MetaTypesThroughQVariant · S6Fidelity.GrabSearchAndEvidence · LiveGrab.States · LiveHandlersWithLogin.ControlLockDimsControlsAndRestores | 화면별로 다른 기준(main · client-batch)에서 만든 작업을 합치며 공용 부품 · API 가 어긋남(추정). 고치는 작업 t-20261026-044818-31e8 | mainchk LastTestsFailed.log | |
+| 2026-10-26 04:24 | srv-camera3 · c3 | 1 | — | 합류 뒤 검사 실패 → 재시도 | ValidateSetup.AllValidIsZero · RtspClientClose.StopGivesNoCallbacksAndConnectFailureIsNetwork | srv-camera3 통합 worktree | |
 
 ## 이전 PC 의 실패(2026-10-23 ~ 24, git 이력에서)
 
