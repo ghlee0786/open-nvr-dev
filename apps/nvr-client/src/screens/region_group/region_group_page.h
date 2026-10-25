@@ -8,8 +8,10 @@
 //   평면도 · 권한 규칙 · 이 지역의 카메라 [다른 지역으로])
 //   카메라 이동 확인 창(− 볼 수 없게 됨 · + 새로 볼 수 있음 · = 그대로) · 지역 삭제 확인 창(안에 있는 것 · 옮길 곳 · 권한 규칙 ·
 //   볼 수 있는 사람 · 평면도 · "되돌릴 수 없음" 체크 → [옮기고 삭제]).
-// 바꾼 것은 곧바로 서버에 보낸다(요청 여러 개면 차례로). 실패하면 남은 요청을 들고 띠를 보이고(캔버스처럼 다른 편집은 계속 된다 —
-// 같은 대상의 같은 칸을 다시 바꾸면 실패한 변경은 새 변경으로 갈음), 충돌(409)이면 최신을 다시 받는다.
+// 바꾼 것은 곧바로 서버에 보낸다(요청 여러 개면 차례로). 실패하면 남은 요청을 들고 띠를 보이고, 트리 · 그룹 · 미배치에는 실패한
+// 변경을 그대로 보인다(변경 유지 — 서버 값 위에 덮어 그림). 캔버스처럼 다른 편집은 계속 되고, 같은 대상의 같은 칸을 다시 바꾸면
+// 실패한 변경은 새 변경으로 갈음. [변경 버리기] 는 서버 값으로 되돌린다. 충돌(409)이면 최신을 다시 받는다.
+// 끌기의 대안(WCAG 2.5.7)은 각 열의 맥락 메뉴(오른쪽 단추 · 메뉴 키 · Shift+F10) — 캔버스에 없는 바닥 버튼을 두지 않는다.
 // 서버 전환 중에는 변경을 잠그고, 응답 없음으로 실패한 변경은 전환이 끝나면 한 번 자동으로 다시 보낸다.
 // 그룹 안의 그룹은 1단계(PRD 권한 범위 "그룹과 하위 그룹 1단계") — 서버 그룹 JSON 에 parent_id 가 있을 때만 끌어 넣는다.
 // 서버가 아직 주지 않는 것(지역 type · map_name 필드, access-preview)은 "서버 준비 중" 으로 보인다.
@@ -31,6 +33,7 @@ class QDialog;
 class QFrame;
 class QLabel;
 class QLineEdit;
+class QMenu;
 class QPushButton;
 class QTreeWidgetItem;
 class QVBoxLayout;
@@ -94,9 +97,11 @@ class RegionGroupPage : public QWidget {
   void addRegion();  // 고른 지역 아래(없으면 최상위)에 "새 지역"
   void renameRegion(const QString& id, const QString& name);
   void moveRegion(const QString& id, const QString& new_parent, const QString& before);
-  // 카메라를 다른 지역으로(빈 값 = 미배치) — 확인 창. target 이 비고 pick 이면 고른 지역을 처음 값으로.
-  QDialog* askMoveCamera(const QString& camera, const QString& target);
-  // 지역 삭제 확인 창(S11-05) — "되돌릴 수 없음을 확인했습니다" 를 체크해야 [옮기고 삭제] 가 켜진다
+  // 카메라를 다른 지역으로 — 확인 창. 옮길 곳은 굵은 이름(target, 빈 값 = 미배치).
+  // choose = true([다른 지역으로])면 target 대신 defaultMoveTarget 으로 시작하고 [바꾸기] 로 목록을 연다.
+  QDialog* askMoveCamera(const QString& camera, const QString& target, bool choose = false);
+  // 지역 삭제 확인 창(S11-05) — 사유를 적고 "되돌릴 수 없음을 확인했습니다" 를 체크해야 [옮기고 삭제] 가 켜진다(공통 규칙
+  // 위험 동작: 영향 범위 + 사유 + 2차 확인 + 감사). 사유는 DELETE 본문 {reason} 으로 보내 서버가 감사에 남긴다.
   QDialog* askDeleteRegion();
   void setRegionType(const QString& id, const QString& code);
   // 미배치 카메라를 제안된 지역으로(미배치 → 지역은 볼 수 있는 사람이 늘기만 해 확인 없이 보낸다)
@@ -119,6 +124,8 @@ class RegionGroupPage : public QWidget {
   ui::kit::DangerConfirm* askDeleteGroup();
   void retry();
   void discard();
+  // 열의 맥락 메뉴(끌기 · 바닥 버튼 대신). item 이 null 이면 빈 곳. 보일 것이 없으면 null. 부른 쪽이 띄운다.
+  QMenu* contextMenu(DropTree* tree, QTreeWidgetItem* item);
 
  signals:
   void intentRequested(const QString& id, const QVariantMap& args);
@@ -126,6 +133,9 @@ class RegionGroupPage : public QWidget {
 
  protected:
   void showEvent(QShowEvent* event) override;
+  // 세 열의 키 — Delete(지역 · 그룹 삭제 / 그룹에서 빼기) · Enter(미배치 제안대로) · Ctrl+Enter(다른 지역으로 · 고른 지역에
+  // 배치 · 카메라 배정). 맥락 메뉴의 주요 동작과 같다.
+  bool eventFilter(QObject* watched, QEvent* event) override;
 
  private:
   QWidget* buildToolbar();
@@ -137,18 +147,24 @@ class RegionGroupPage : public QWidget {
   QWidget* buildDetail(QWidget* parent);
 
   // 요청을 차례로 보낸다. 마지막 응답 본문을 done 에 준다(새로 만든 id 고르기).
-  void run(QList<Op> ops, const QString& label, std::function<void(const nlohmann::json&)> done = {});
+  // label 은 띠에 보이는 짧은 글("BulletCam1 → 별관동"), full 은 툴팁(전체 경로).
+  void run(QList<Op> ops, const QString& label, std::function<void(const nlohmann::json&)> done = {}, const QString& full = {});
   void step();
   // 보낼 묶음 하나(지역 삭제처럼 요청 여러 개가 한 변경). 실패하면 원인 · 시각과 함께 failed_ 에 남는다.
   struct Batch {
     QList<Op> ops;
     QString label;
+    QString full;
     std::function<void(const nlohmann::json&)> done;
     QString reason;
     int status = -1;  // 실패한 요청의 HTTP 상태(0 = 응답 없음)
     QDateTime at;
   };
   void finishLoad();
+  // 서버 JSON(load_*) 위에 실패해 남은 변경을 덮어 지역 · 카메라 · 그룹을 만든다
+  void applyModel();
+  // 고른 지역 · 그룹을 맞추고 세 열 · 상세를 다시 그린다
+  void redraw();
   void rebuildRegions();
   void rebuildGroups();
   void rebuildUnassigned();
@@ -161,6 +177,7 @@ class RegionGroupPage : public QWidget {
   const Group* group(const QString& id) const;
   QString regionLabel(const QString& id) const;  // "본관동 › 정문" · 빈 값 = "미배치"
   QString shortPath(const QString& id) const;    // 마지막 두 단계("정문 › 101호") · 빈 값 = "미배치"
+  QString regionName(const QString& id) const;   // 이름만("별관동") · 빈 값 = "미배치"
   // access-preview 를 받는다. guard 가 사라졌으면 부르지 않는다. 서버에 없으면(404 · 405 · 501) Pending.
   enum class PreviewState { Ready, Pending, Failed };
   void fetchPreview(const QString& path, QObject* guard,
@@ -196,6 +213,7 @@ class RegionGroupPage : public QWidget {
   QList<Batch> failed_;
   QDateTime saved_at_;  // 서버와 맞춘 시각(처음 불러온 때 · 마지막 저장)
   QString select_after_region_, select_after_group_;
+  bool focus_name_after_ = false;  // 새로 만든 지역 — 다시 받은 뒤 이름 칸에 포커스
 
   QLabel* status_ = nullptr;
   QLabel* wizard_chip_ = nullptr;
@@ -203,6 +221,7 @@ class RegionGroupPage : public QWidget {
   QPushButton* next_ = nullptr;
   QLabel* detail_type_ = nullptr;
   QLabel* map_ = nullptr;
+  QPushButton* map_link_ = nullptr;
   QFrame* fail_band_ = nullptr;
   QLabel* fail_what_ = nullptr;
   QLabel* fail_text_ = nullptr;
@@ -216,9 +235,6 @@ class RegionGroupPage : public QWidget {
   QLabel* unassigned_count_ = nullptr;
   QPushButton* add_region_ = nullptr;
   QPushButton* add_group_ = nullptr;
-  QPushButton* members_ = nullptr;
-  QPushButton* delete_group_ = nullptr;
-  QPushButton* assign_ = nullptr;
   ui::kit::ScreenState* detail_state_ = nullptr;
   QLabel* detail_name_ = nullptr;
   QLabel* detail_path_ = nullptr;

@@ -315,6 +315,66 @@ DeletePlan deletePlan(const RegionIndex& index, const QList<Camera>& cameras, co
   return plan;
 }
 
+QString defaultMoveTarget(const RegionIndex& index, const QString& from, const QString& fallback) {
+  if (!index.find(from)) return index.find(fallback) ? fallback : QString();
+  QStringList chain;  // 최상위 → from
+  QSet<QString> seen;
+  for (const Region* r = index.find(from); r && !seen.contains(r->id); r = index.find(r->parent)) {
+    seen.insert(r->id);
+    chain.prepend(r->id);
+  }
+  for (const QString& id : chain) {
+    const Region* r = index.find(id);
+    const QStringList sib = index.children(index.find(r->parent) ? r->parent : QString());
+    if (sib.size() < 2) continue;
+    const int at = int(sib.indexOf(id));
+    return at + 1 < sib.size() ? sib[at + 1] : sib[at - 1];
+  }
+  return {};
+}
+
+namespace {
+json* findById(json* arr, const std::string& id) {
+  if (!arr || !arr->is_array()) return nullptr;
+  for (json& o : *arr)
+    if (o.is_object() && o.value("id", std::string()) == id) return &o;
+  return nullptr;
+}
+void eraseById(json* arr, const std::string& id) {
+  if (!arr || !arr->is_array()) return;
+  for (auto it = arr->begin(); it != arr->end(); ++it)
+    if (it->is_object() && it->value("id", std::string()) == id) {
+      arr->erase(it);
+      return;
+    }
+}
+}  // namespace
+
+void applyOps(const QList<Op>& ops, json* regions, json* cameras, json* groups) {
+  for (const Op& op : ops) {
+    const QStringList parts = op.path.split(QLatin1Char('/'), Qt::SkipEmptyParts);  // api v1 kind id [members]
+    if (parts.size() < 4) continue;
+    const QString& kind = parts[2];
+    const std::string id = ss(parts[3]);
+    json* arr = kind == QLatin1String("regions") ? regions : kind == QLatin1String("cameras") ? cameras
+                : kind == QLatin1String("groups")                                         ? groups
+                                                                                           : nullptr;
+    if (!arr) continue;
+    if (op.method == "DELETE") {
+      eraseById(arr, id);
+      continue;
+    }
+    if (op.method != "PUT" || !op.body.is_object()) continue;
+    json* o = findById(arr, id);
+    if (!o) continue;
+    if (parts.size() == 5 && parts[4] == QLatin1String("members")) {
+      if (op.body.contains("members")) (*o)["members"] = op.body["members"];
+    } else {
+      o->update(op.body);
+    }
+  }
+}
+
 int ruleCount(const json& roles, const char* scope, const QString& target_id) {
   int n = 0;
   if (!roles.is_array()) return 0;

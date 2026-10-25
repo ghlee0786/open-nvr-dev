@@ -3,13 +3,16 @@
 #include <algorithm>
 
 #include <QApplication>
+#include <QDrag>
 #include <QDragMoveEvent>
 #include <QDropEvent>
 #include <QHeaderView>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPointer>
 #include <QResizeEvent>
+#include <QSignalBlocker>
 #include <QTreeWidgetItemIterator>
 
 #include "ui/metrics.h"
@@ -98,6 +101,10 @@ QSize RowDelegate::sizeHint(const QStyleOptionViewItem& option, const QModelInde
     const QString meta = index.data(kMetaRole).toString();
     if (!meta.isEmpty()) s.rwidth() += option.fontMetrics.horizontalAdvance(meta) + 6;
   }
+  // 수 열은 paint 가 왼쪽 4 · 오른쪽 kSpaceLg 를 비우고 오른쪽 맞춤으로 그린다 — 두 자리 수가 잘리지 않게 그만큼 넓힌다
+  if (index.column() == 1)
+    s.setWidth(QFontMetrics(index.data(Qt::FontRole).isValid() ? index.data(Qt::FontRole).value<QFont>() : option.font)
+                   .horizontalAdvance(index.data(Qt::DisplayRole).toString()) + 4 + m::kSpaceLg + 2);
   s.setHeight(std::max(s.height(), m::kRow));
   return s;
 }
@@ -147,6 +154,19 @@ void RowDelegate::paint(QPainter* p, const QStyleOptionViewItem& option, const Q
       p->setFont(ui::uiFont(m::kTextSm));
       p->setPen(theme.color(QStringLiteral("tx")));
       p->drawText(b, Qt::AlignCenter, suggestButtonText());
+    }
+    p->restore();
+    return;
+  }
+  // 자리표시 줄: --ac 글자만(점선은 트리가 그린다)
+  if (DropTree::isPlaceholder(index)) {
+    if (index.column() == 0) {
+      const QWidget* w = opt.widget;
+      QStyle* style = w ? w->style() : QApplication::style();
+      const QRect r = style->subElementRect(QStyle::SE_ItemViewItemText, &opt, w);
+      p->setFont(opt.font);
+      p->setPen(theme.color(QStringLiteral("ac")));
+      p->drawText(r, Qt::AlignLeft | Qt::AlignVCenter, opt.fontMetrics.elidedText(text, Qt::ElideRight, r.width()));
     }
     p->restore();
     return;
@@ -257,8 +277,8 @@ void DropTree::setCardMode(bool on) {
 }
 
 void DropTree::drawRow(QPainter* painter, const QStyleOptionViewItem& options, const QModelIndex& index) const {
-  // 안에 놓을 행은 --acb 바탕(캔버스 drop 행)
-  if (isDropTarget(index) && !index.data(kCardRole).toBool())
+  // 안에 놓을 행은 --acb 바탕(캔버스 drop 행). 자리표시 줄은 바탕 없이 점선 · 글자만.
+  if (isDropTarget(index) && !index.data(kCardRole).toBool() && !isPlaceholder(index))
     painter->fillRect(QRect(0, options.rect.top(), viewport()->width(), options.rect.height()),
                       ui::ThemeManager::instance().color(QStringLiteral("acb")));
   QTreeWidget::drawRow(painter, options, index);
@@ -325,11 +345,9 @@ void DropTree::dragEnterEvent(QDragEnterEvent* event) {
 
 void DropTree::dragMoveEvent(QDragMoveEvent* event) {
   Drag d;
-  QTreeWidgetItem* target = nullptr;
-  const Where where = whereAt(event->position().toPoint(), &target);
-  const bool ok = decode(event->mimeData(), &d) && handler_ && handler_(d, target, where, false);
+  bool ok = decode(event->mimeData(), &d);
   if (ok)
-    setDropHint(target, where);
+    ok = hoverAt(d, event->position().toPoint());
   else
     clearDropHint();
   if (ok) {
@@ -345,18 +363,77 @@ void DropTree::dragLeaveEvent(QDragLeaveEvent* event) {
   QTreeWidget::dragLeaveEvent(event);
 }
 
+void DropTree::resolvePlaceholder(QTreeWidgetItem** target, Where* where) const {
+  if (*target && isPlaceholder(indexFromItem(*target))) {
+    *target = (*target)->parent();
+    *where = Where::On;
+  }
+}
+
+QTreeWidgetItem* DropTree::placeholderItem() const { return findItem(QLatin1Char('p'), QString()); }
+
+void DropTree::removePlaceholder() {
+  QTreeWidgetItem* ph = placeholderItem();
+  if (!ph) return;
+  QTreeWidgetItem* parent = ph->parent();
+  delete ph;
+  // 자리표시 때문에 펼친 상위는 다시 접는다(사용자가 접어 둔 상태를 바꾸지 않게 신호 없이)
+  if (parent && placeholder_parent_was_collapsed_) {
+    const QSignalBlocker block(this);
+    parent->setExpanded(false);
+  }
+  placeholder_parent_was_collapsed_ = false;
+}
+
+bool DropTree::hoverAt(const Drag& d, const QPoint& pos) {
+  QTreeWidgetItem* target = nullptr;
+  Where where = whereAt(pos, &target);
+  resolvePlaceholder(&target, &where);
+  if (!handler_ || !handler_(d, target, where, false)) {
+    clearDropHint();
+    return false;
+  }
+  QString text;
+  QTreeWidgetItem* parent = placeholder_ ? placeholder_(d, target, &text) : nullptr;
+  if (!parent) {
+    removePlaceholder();
+    setDropHint(target, where);
+    return true;
+  }
+  QTreeWidgetItem* ph = placeholderItem();
+  if (!ph || ph->parent() != parent || ph->text(0) != text) {
+    removePlaceholder();
+    ph = makeItem(QLatin1Char('p'), QString(), text);
+    ph->setData(0, kPlaceholderRole, true);
+    ph->setFlags(Qt::ItemIsEnabled);
+    parent->addChild(ph);
+    placeholder_parent_was_collapsed_ = !parent->isExpanded();
+    const QSignalBlocker block(this);
+    parent->setExpanded(true);
+  }
+  hint_ = true;
+  hint_index_ = QPersistentModelIndex(indexFromItem(ph));
+  hint_where_ = Where::On;
+  viewport()->update();
+  return true;
+}
+
 bool DropTree::dropAt(const Drag& d, const QPoint& pos) {
   QTreeWidgetItem* target = nullptr;
-  const Where where = whereAt(pos, &target);
+  Where where = whereAt(pos, &target);
+  resolvePlaceholder(&target, &where);
+  clearDropHint();  // 자리표시 줄을 빼도 target(그 상위)은 그대로다
   if (!handler_ || !handler_(d, target, where, false)) return false;
   handler_(d, target, where, true);
   return true;
 }
 
 void DropTree::dropEvent(QDropEvent* event) {
-  clearDropHint();
   Drag d;
-  if (!decode(event->mimeData(), &d)) return event->ignore();
+  if (!decode(event->mimeData(), &d)) {
+    clearDropHint();
+    return event->ignore();
+  }
   // 실행 전에 받아 둔다 — 처리기가 확인 창을 열어도 끌기가 끝나게
   event->setDropAction(Qt::CopyAction);
   event->accept();
@@ -380,6 +457,7 @@ void DropTree::setDropHint(QTreeWidgetItem* item, Where where) {
 }
 
 void DropTree::clearDropHint() {
+  removePlaceholder();
   hint_ = false;
   hint_index_ = QPersistentModelIndex();
   viewport()->update();
@@ -390,10 +468,26 @@ bool DropTree::isDropTarget(const QModelIndex& index) const {
          index.parent() == hint_index_.parent();
 }
 
+// 고른 항목이 아니라 누른(현재) 항목을 끈다 — 고를 수 없는 행(지역 트리의 카메라)도 끌 수 있게
 void DropTree::startDrag(Qt::DropActions actions) {
-  setDragSource(currentItem());
-  QTreeWidget::startDrag(actions);  // 끌기가 끝날 때까지 돌아오지 않는다
+  QTreeWidgetItem* it = currentItem();
+  if (!it || !(it->flags() & Qt::ItemIsDragEnabled) || isPlaceholder(indexFromItem(it))) return;
+  QMimeData* mime = mimeData({it});
+  if (!mime) return;
+  QPointer<DropTree> self(this);
+  auto* drag = new QDrag(this);
+  drag->setMimeData(mime);
+  setDragSource(it);
+  drag->exec(actions, Qt::CopyAction);  // 끌기가 끝날 때까지 돌아오지 않는다
+  if (!self) return;
   setDragSource(nullptr);
+  clearDropHint();
+}
+
+QItemSelectionModel::SelectionFlags DropTree::selectionCommand(const QModelIndex& index, const QEvent* event) const {
+  if (!selectable_kinds_.isEmpty() && index.isValid() && !selectable_kinds_.contains(index.data(kKindRole).toChar()))
+    return QItemSelectionModel::NoUpdate;
+  return QTreeWidget::selectionCommand(index, event);
 }
 
 void DropTree::resizeEvent(QResizeEvent* event) {

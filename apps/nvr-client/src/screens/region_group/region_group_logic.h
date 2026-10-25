@@ -122,6 +122,15 @@ struct DeletePlan {
 };
 DeletePlan deletePlan(const RegionIndex& index, const QList<Camera>& cameras, const QString& id);
 
+// [다른 지역으로] 의 처음 옮길 곳 — 지금 지역의 가장 위 조상부터 내려가며 형제가 있는 첫 단계에서 그 다음 형제(끝이면
+// 앞 형제). 캔버스: 본관동 › 정문 › 101호 의 BulletCam1 → 별관동. 형제가 없으면 "" (미배치). 미배치 카메라면 fallback.
+QString defaultMoveTarget(const RegionIndex& index, const QString& from, const QString& fallback);
+
+// 저장에 실패해 남은 변경을 서버 JSON(GET 응답)에 덮어 화면에 보인다("변경 유지"). 다루는 것:
+// PUT /regions/{id} · DELETE /regions/{id} · PUT /cameras/{id} · PUT /groups/{id} · PUT /groups/{id}/members · DELETE /groups/{id}.
+// POST(새 지역 · 그룹)는 서버 id 가 없어 덮지 않는다.
+void applyOps(const QList<Op>& ops, nlohmann::json* regions, nlohmann::json* cameras, nlohmann::json* groups);
+
 // 역할 목록(GET /roles)에서 scope(region · group) · target 을 범위로 쓰는 카메라 규칙 수
 int ruleCount(const nlohmann::json& roles, const char* scope, const QString& target);
 
