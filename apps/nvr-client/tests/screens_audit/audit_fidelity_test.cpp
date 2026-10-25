@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include "net/rest_client.h"
+#include "net/session_manager.h"
 #include "screens/audit/audit_page.h"
 #include "screens_audit/audit_fixture.h"
 #include "support/qt_test_util.h"
@@ -33,17 +34,21 @@ void loadFonts() {
   for (const QString& f : {user + QStringLiteral("Pretendard-Regular.ttf"), user + QStringLiteral("Pretendard-Medium.ttf"),
                            user + QStringLiteral("Pretendard-SemiBold.ttf"), win + QStringLiteral("malgun.ttf"),
                            win + QStringLiteral("malgunbd.ttf"), win + QStringLiteral("consola.ttf"),
-                           win + QStringLiteral("consolab.ttf"), win + QStringLiteral("seguisym.ttf")})
+                           win + QStringLiteral("consolab.ttf"), win + QStringLiteral("segoeui.ttf"),
+                           win + QStringLiteral("seguisb.ttf"), win + QStringLiteral("seguisym.ttf")})
     if (QFile::exists(f)) QFontDatabase::addApplicationFont(f);
 }
 
 void shoot(ui::Theme theme, const QString& name) {
   ui::ThemeManager::instance().setTheme(theme);
+  // 감사자 jung.audit(audit.view) 로그인 — 머리 "jung.audit · 감사자"(캔버스)
   fx::AuditServer srv;
-  net::RestClient rest;
-  ASSERT_TRUE(srv.start(&rest));
+  net::SessionManager session;
+  ASSERT_TRUE(srv.startSession(&session));
+  ASSERT_TRUE(waitUntil([&] { return session.state() == net::SessionManager::State::Online; }, 10000));
   AuditPage::Deps d;
-  d.rest = &rest;
+  d.rest = session.rest();
+  d.session = &session;
   d.zone = fx::seoul();
   d.now_us = fx::nowUs();
   AuditPage page(std::move(d));

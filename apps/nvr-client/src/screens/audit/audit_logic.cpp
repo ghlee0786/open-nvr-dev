@@ -95,15 +95,15 @@ bool anyFail(const QStringList& cells) {
   return std::any_of(cells.begin(), cells.end(), [](const QString& c) { return c.startsWith(QStringLiteral("✕")); });
 }
 
-LedgerRow finish(Tab tab, QStringList cells, const QList<const AuditRow*>& src, const QString& extra_key = {},
-                 const QString& extra = {}) {
+// 상세 = 캔버스 DCLogic 처럼 열 이름 · 칸 값 그대로(D.cols.map((k, i) => ({k, v: selRow[i] || '—'})))
+LedgerRow finish(Tab tab, QStringList cells, const QList<const AuditRow*>& src) {
   LedgerRow out;
   const QStringList cols = tabColumns(tab);
   for (int i = 0; i < cols.size(); ++i) {
     if (i >= cells.size()) cells << QString();
     out.detail << qMakePair(cols[i], cells[i].isEmpty() ? kDash : cells[i]);
+    out.detail_tips << QString();
   }
-  if (!extra.isEmpty()) out.detail << qMakePair(extra_key, extra);
   out.cells = cells;
   for (const AuditRow* r : src) out.seqs << r->seq;
   if (!src.isEmpty()) {
@@ -120,15 +120,29 @@ LedgerRow logRow(const AuditRow& r, const QTimeZone& zone) {
   QStringList cells{shortTime(r.ts_us, zone),
                     who(r),
                     categoryLabel(r.category),
-                    actionLabel(r.action),
+                    logActionText(r),
                     r.target.isEmpty() ? kDash : r.target,
                     resultLabel(r.result),
-                    reasonLabel(r.reason)};
-  LedgerRow out = finish(Tab::Log, cells, {&r}, QStringLiteral("세부"), compactDetail(r.detail));
-  out.detail[0].second = fullTime(r.ts_us, zone);
-  out.detail[3].second = actionLabel(r.action) + QStringLiteral(" · ") + r.action;
+                    logReasonText(r)};
+  LedgerRow out = finish(Tab::Log, cells, {&r});
+  // 상세 값은 표와 같은 글(캔버스) — 전체 시각 · 행위 코드 · detail 원문은 툴팁으로만
+  out.detail_tips[0] = fullTime(r.ts_us, zone);
+  out.detail_tips[3] = r.action;
+  out.detail_tips[6] = compactDetail(r.detail);
   return out;
 }
+
+// 바뀐 필드 이름 · 단위(camera.update · retention.change 의 detail.field)
+struct FieldName {
+  const char* code;
+  const char* label;
+  const char* unit;
+};
+const FieldName kFields[] = {{"segment_seconds", "세그먼트 길이", "초"},
+                             {"retention_days", "보존 기간", "일"},
+                             {"fps", "프레임률", "fps"},
+                             {"bitrate_kbps", "비트레이트", "kbps"},
+                             {"gop", "GOP", ""}};
 
 QString viaLabel(const QString& via) {
   if (via == QLatin1String("instant_replay")) return QStringLiteral("인스턴트 리플레이(S1)");
@@ -156,7 +170,9 @@ LedgerRow viewRow(const AuditRow& r, const QTimeZone& zone) {
   QStringList cells{shortTime(r.ts_us, zone), who(r), camera, range(from, to, zone),
                     denied ? QStringLiteral("0초") : watched >= 0 ? duration(watched) : kDash,
                     viaLabel(jstr(d, "via")), result};
-  return finish(Tab::View, cells, {&r}, QStringLiteral("사유"), r.reason);
+  LedgerRow out = finish(Tab::View, cells, {&r});
+  out.detail_tips[6] = reasonLabel(r.reason);
+  return out;
 }
 
 QString exportKey(const AuditRow& r) {
@@ -262,7 +278,9 @@ LedgerRow exportRow(const QList<const AuditRow*>& group, const QTimeZone& zone, 
   QString number = first(d, {"number"});
   if (number.isEmpty()) number = exportKey(*base);
   QStringList cells{shortTime(base->ts_us, zone), number, kindLabel(d), who_text, target, state, note.join(QStringLiteral(" · "))};
-  return finish(Tab::Export, cells, group, QStringLiteral("반출 사유"), base->reason);
+  LedgerRow out = finish(Tab::Export, cells, group);
+  if (!base->reason.isEmpty()) out.detail_tips[2] = QStringLiteral("반출 사유: ") + base->reason;
+  return out;
 }
 
 LedgerRow snapshotRow(const AuditRow& r, const QTimeZone& zone) {
@@ -538,6 +556,50 @@ QString reasonLabel(const QString& reason) {
   return it != names.end() ? it->second : reason;
 }
 
+QString logActionText(const AuditRow& r) {
+  const json& d = r.detail;
+  const QString label = actionLabel(r.action);
+  const bool ok = r.result.isEmpty() || r.result == QLatin1String("ok");
+  // 바뀐 필드 하나(이전 → 이후) — 행위 대신 무엇이 어떻게 바뀌었는지
+  const QString field = jstr(d, "field");
+  if (!field.isEmpty() && d.contains("from") && d.contains("to")) {
+    QString name = field, unit;
+    for (const auto& f : kFields)
+      if (field == QLatin1String(f.code)) {
+        name = QString::fromUtf8(f.label);
+        unit = QString::fromUtf8(f.unit);
+      }
+    return QStringLiteral("%1 %2→%3%4").arg(name, jstr(d, "from"), jstr(d, "to"), unit);
+  }
+  if (r.action == QLatin1String("audio.policy")) {
+    const QString to = jstr(d, "to");
+    if (to.isEmpty()) return label;
+    const QString text = to == QLatin1String("disabled") ? QStringLiteral("오디오 녹음 잠금") : QStringLiteral("오디오 녹음 잠금 해제");
+    return ok ? text : text + QStringLiteral(" 시도");
+  }
+  if (r.action.startsWith(QStringLiteral("cluster."))) {
+    const QString a = first(d, {"from_node", "from"}), b = first(d, {"to_node", "to"});
+    if (!a.isEmpty() && !b.isEmpty()) return label + QStringLiteral(" ") + a + QStringLiteral("→") + b;
+  }
+  if (r.action == QLatin1String("export.create")) {
+    const QString fmt = formatLabel(jstr(d, "format"));
+    if (!fmt.isEmpty()) return label + QStringLiteral(" · ") + fmt;
+  }
+  return label;
+}
+
+QString logReasonText(const AuditRow& r) {
+  if (r.action == QLatin1String("rec.delete") && r.detail.is_object() && r.detail.contains("files")) {
+    QString text = QStringLiteral("파일 ") + groupNumber(jnum(r.detail, "files"));
+    if (r.detail.contains("deks")) text += QStringLiteral(" · DEK ") + groupNumber(jnum(r.detail, "deks"));
+    text += QStringLiteral(" 삭제");
+    // 행위 이름이 이미 "보존기간 경과" 다 — 다른 사유(용량 부족 등)만 앞에 붙인다
+    if (!r.reason.isEmpty() && r.reason != QLatin1String("retention")) text = reasonLabel(r.reason) + QStringLiteral(" · ") + text;
+    return text;
+  }
+  return reasonLabel(r.reason);
+}
+
 Mark markOf(const QString& text) {
   if (text.startsWith(QStringLiteral("✓"))) return Mark::Ok;
   if (text.startsWith(QStringLiteral("✕"))) return Mark::Bad;
@@ -682,12 +744,81 @@ Verify verifyFromRow(const AuditRow& row, const QTimeZone& zone) {
   return v;
 }
 
+namespace {
+// 검증 행 대상 "from-to"(to 비면 끝까지) → {from, to}. 꼴이 다르면 {-1, -1}.
+QPair<qint64, qint64> verifyRange(const QString& target) {
+  const int dash = target.indexOf(QLatin1Char('-'));
+  if (dash <= 0) return {-1, -1};
+  bool ok1 = false, ok2 = true;
+  const qint64 from = target.left(dash).toLongLong(&ok1);
+  const QString rest = target.mid(dash + 1);
+  const qint64 to = rest.isEmpty() ? 0 : rest.toLongLong(&ok2);
+  return ok1 && ok2 ? qMakePair(from, to) : qMakePair(qint64{-1}, qint64{-1});
+}
+}  // namespace
+
+Verify verifyFromRows(const QList<AuditRow>& rows, const QTimeZone& zone) {
+  if (rows.isEmpty()) return {};
+  const auto [from0, to0] = verifyRange(rows.front().target);
+  if (from0 > 0 && to0 == 0) {
+    // 나눠 한 검증의 마지막 구간 — 앞 구간들을 거슬러 "0-b" 까지 이어 붙인다
+    QList<const AuditRow*> chain{&rows.front()};
+    qint64 need = from0 - 1;
+    for (int i = 1; i < rows.size() && need >= 0; ++i) {
+      const auto [f, t] = verifyRange(rows[i].target);
+      if (t != need) break;
+      chain.prepend(&rows[i]);
+      if (f == 0) {
+        Verify acc;
+        for (const AuditRow* r : chain) acc = mergeVerify(acc, verifyFromRow(*r, zone));
+        acc.at = verifyFromRow(rows.front(), zone).at;
+        return acc;
+      }
+      need = f - 1;
+    }
+  }
+  for (const AuditRow& r : rows)
+    if (r.target == QLatin1String("0-")) return verifyFromRow(r, zone);
+  return verifyFromRow(rows.front(), zone);
+}
+
+QList<QPair<qint64, qint64>> verifyChunks(qint64 head, qint64 chunk) {
+  QList<QPair<qint64, qint64>> out;
+  if (head <= 0 || chunk <= 0) return {{0, 0}};
+  qint64 lo = 0, hi = chunk;
+  while (hi < head) {
+    out << qMakePair(lo, hi);
+    lo = hi + 1;
+    hi += chunk;
+  }
+  out << qMakePair(lo, qint64{0});
+  return out;
+}
+
+Verify mergeVerify(const Verify& acc, const Verify& next) {
+  if (acc.kind == Verify::Kind::None) return next;
+  Verify out = next;
+  out.rows = acc.rows + next.rows;
+  out.first_seq = acc.first_seq > 0 ? acc.first_seq : next.first_seq;
+  if (next.rows == 0) out.last_seq = acc.last_seq;
+  // 앞 구간이 이미 끊겼으면 그 결과가 남는다
+  if (acc.kind == Verify::Kind::Broken) {
+    out.kind = Verify::Kind::Broken;
+    out.first_bad_seq = acc.first_bad_seq;
+  } else if (acc.kind == Verify::Kind::AnchorBad && next.kind == Verify::Kind::Ok) {
+    out.kind = Verify::Kind::AnchorBad;
+  }
+  return out;
+}
+
 QPair<QString, QString> verifyTexts(const Verify& v) {
   switch (v.kind) {
     case Verify::Kind::Ok:
       return {QStringLiteral("✓ 체인 검증 통과"), QStringLiteral("%1행 · %2").arg(groupNumber(v.rows), v.at)};
     case Verify::Kind::Running:
-      return {QStringLiteral("○ 검증 중…"), v.rows > 0 ? QStringLiteral("%1행 대상").arg(groupNumber(v.rows)) : QString()};
+      return {QStringLiteral("○ 검증 중…"),
+              v.total > 0 ? QStringLiteral("%1 / %2").arg(groupNumber(v.done), groupNumber(std::max(v.total, v.done)))
+                          : QString()};
     case Verify::Kind::Broken:
       return {QStringLiteral("✕ 체인 끊김"), QStringLiteral("처음 어긋난 행 #%1 · %2").arg(groupNumber(v.first_bad_seq), v.at)};
     case Verify::Kind::AnchorBad:

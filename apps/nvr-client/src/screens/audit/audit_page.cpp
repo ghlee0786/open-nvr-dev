@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <utility>
 
+#include <QAccessible>
 #include <QApplication>
 #include <QComboBox>
 #include <QPainter>
@@ -60,15 +61,27 @@ constexpr int kDetailWidth = 300;  // 캔버스 오른쪽 판(flex 1 1 300px)
 constexpr int kKeyWidth = 76;      // 상세 이름 열
 constexpr int kGutter = 14;        // 머리 · 조건 줄 · 표 바깥 여백
 
+// 결과 · 상태 글자는 기호(✓ ✕ ○ ◔ ⟳)로 뜻을 가른다(색만으로 가르지 않음) — 본문 글꼴(맑은 고딕)에 없는 기호가
+// 상자로 그려지지 않게 기호 글꼴을 대체 목록 끝에 둔다(글자마다 앞 글꼴부터 찾는다).
+const QString kSymbolFamily = QStringLiteral("Segoe UI Symbol");
+
+QFont textFont(int px, QFont::Weight w = QFont::Normal) {
+  QFont f = ui::uiFont(px, w);
+  QStringList fams = f.families();
+  if (!fams.contains(kSymbolFamily)) fams << kSymbolFamily;
+  f.setFamilies(fams);
+  return f;
+}
+
 QFont monoFont(int px, QFont::Weight w = QFont::Normal) {
   QFont f = ui::uiFont(px, w);
-  f.setFamilies({QStringLiteral("IBM Plex Mono"), QStringLiteral("Consolas"), QStringLiteral("monospace")});
+  f.setFamilies({QStringLiteral("IBM Plex Mono"), QStringLiteral("Consolas"), kSymbolFamily, QStringLiteral("monospace")});
   return f;
 }
 
 QLabel* muted(const QString& text, QWidget* parent, int px = m::kTextSm) {
   QLabel* l = health::mutedLabel(text, parent);
-  l->setFont(ui::uiFont(px));
+  l->setFont(textFont(px));
   return l;
 }
 
@@ -132,11 +145,13 @@ QList<int> colWidths(Tab t) {
     case Tab::Destroy: return {136, 110, 80, 80, 80, 100};
     case Tab::Log: break;
   }
-  return {136, 172, 64, 140, 206, 76};  // 본문 글꼴이 맑은 고딕(캔버스 Pretendard 보다 넓다)이라 결과 · 분류 · 사용자 열을 넓힘
+  // 본문 글꼴이 맑은 고딕(캔버스 Pretendard 보다 넓다)이라 결과 · 분류 · 사용자 열을 넓힘. 행위 열은 캔버스의 가장 긴 글
+  // ("오디오 녹음 잠금 해제 시도" · "내보내기 · 암호화 원본")이 잘리지 않게.
+  return {136, 172, 64, 186, 206, 76};
 }
 
 // 고른 행에서도 결과 열의 의미 색(✓ okt · ✕ rect · ! evt)을 지킨다 — 앱 QSS 의 item:selected 글자색이 칸 색을 덮기 때문에
-// 바탕 · 선택은 스타일로 그리고 글자는 모델의 ForegroundRole 로 직접 쓴다. 선택 행 왼쪽 2px ac 막대는 DataTable 과 같다.
+// 바탕 · 선택은 스타일로 그리고 글자는 모델의 ForegroundRole 로 직접 쓴다. 고른 행은 캔버스처럼 sel 바탕만(왼쪽 막대 없음).
 class CellDelegate : public QStyledItemDelegate {
  public:
   using QStyledItemDelegate::QStyledItemDelegate;
@@ -155,9 +170,6 @@ class CellDelegate : public QStyledItemDelegate {
     painter->setPen(fg.isValid() ? fg.value<QBrush>().color() : ui::ThemeManager::instance().color(u"tx"));
     painter->drawText(r, Qt::AlignLeft | Qt::AlignVCenter, QFontMetrics(opt.font).elidedText(text, Qt::ElideRight, r.width()));
     painter->restore();
-    if (index.column() == 0 && (option.state & QStyle::State_Selected))
-      painter->fillRect(QRect(option.rect.left(), option.rect.top(), 2, option.rect.height()),
-                        ui::ThemeManager::instance().color(u"ac"));
   }
 };
 
@@ -224,10 +236,7 @@ AuditPage::AuditPage(Deps deps, QWidget* parent) : QWidget(parent), deps_(std::m
   connect(state_, &ui::kit::ScreenState::retryRequested, this, &AuditPage::reload);
   col->addWidget(state_, 1);
 
-  // 기간 기본값: 오늘까지 7일(캔버스 "2026-10-17 ~ 2026-10-23")
-  const qint64 now = deps_.now_us > 0 ? deps_.now_us : QDateTime::currentMSecsSinceEpoch() * 1000;
-  const QDate today = QDateTime::fromMSecsSinceEpoch(now / 1000, deps_.zone).date();
-  period_->setText(formatPeriod(today.addDays(-6), today));
+  period_->setText(defaultPeriod());
   parsePeriod(period_->text(), deps_.zone, &from_us_, &to_us_);
 
   if (deps_.session) {
@@ -265,7 +274,7 @@ QWidget* AuditPage::buildHead() {
   row->setSpacing(m::kSpaceMd + 2);
   auto* title = new QLabel(QStringLiteral("감사"), head);
   title->setObjectName(QStringLiteral("S20-title"));
-  title->setFont(ui::uiFont(m::kTextMd, QFont::DemiBold));
+  title->setFont(textFont(m::kTextMd, QFont::DemiBold));
   row->addWidget(title);
   QLabel* badge = camera_settings::chipLabel(QStringLiteral("S20-badge"), head);
   camera_settings::setChip(badge, QStringLiteral("조회 전용"), Tone::Normal);
@@ -296,7 +305,7 @@ QWidget* AuditPage::buildHead() {
     auto* b = new QPushButton(tabLabel(t), seg);
     b->setObjectName(QStringLiteral("S20-tab-") + tabId(t));
     b->setCheckable(true);
-    b->setFont(ui::uiFont(m::kTextSm + 1));
+    b->setFont(textFont(m::kTextSm + 1));
     b->setAccessibleName(tabLabel(t) + QStringLiteral(" 탭"));
     connect(b, &QPushButton::clicked, this, [this, t] { setTab(t); });
     srow->addWidget(b);
@@ -317,7 +326,7 @@ QFrame* AuditPage::buildFailoverBand() {
   row->setSpacing(m::kSpaceMd);
   auto* l = new QLabel(QStringLiteral("⟳ 서버 전환 중 · 조회 · 검증 · 내려받기 보류 — 전환되면 다시 불러옵니다"), failover_);
   l->setObjectName(QStringLiteral("S20-failover-text"));
-  l->setFont(ui::uiFont(m::kTextSm, QFont::DemiBold));
+  l->setFont(textFont(m::kTextSm, QFont::DemiBold));
   health::setTone(l, Tone::Warn);
   row->addWidget(l);
   row->addStretch(1);
@@ -336,7 +345,7 @@ QWidget* AuditPage::buildFilters() {
     auto* box = new QHBoxLayout;
     box->setSpacing(m::kSpaceSm);
     QLabel* l = camera_settings::fieldLabel(text, bar);
-    l->setFont(ui::uiFont(m::kTextSm));
+    l->setFont(textFont(m::kTextSm));
     l->setBuddy(field);
     box->addWidget(l);
     box->addWidget(field);
@@ -374,12 +383,12 @@ QWidget* AuditPage::buildFilters() {
 
   csv_state_ = new QLabel(bar);
   csv_state_->setObjectName(QStringLiteral("S20-02-csv-state"));
-  csv_state_->setFont(ui::uiFont(m::kTextSm, QFont::DemiBold));
+  csv_state_->setFont(textFont(m::kTextSm, QFont::DemiBold));
   csv_state_->hide();
   row->addWidget(csv_state_);
   verify_text_ = new QLabel(bar);
   verify_text_->setObjectName(QStringLiteral("S20-02-status"));
-  verify_text_->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
+  verify_text_->setFont(textFont(m::kTextBody, QFont::DemiBold));
   row->addWidget(verify_text_);
   verify_sub_ = muted(QString(), bar);
   verify_sub_->setObjectName(QStringLiteral("S20-02-sub"));
@@ -418,7 +427,7 @@ QWidget* AuditPage::buildTable(QWidget* parent) {
   head->setSpacing(m::kSpaceMd);
   tab_title_ = new QLabel(left);
   tab_title_->setObjectName(QStringLiteral("S20-01-title"));
-  tab_title_->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
+  tab_title_->setFont(textFont(m::kTextBody, QFont::DemiBold));
   head->addWidget(tab_title_);
   count_ = muted(QString(), left);
   count_->setObjectName(QStringLiteral("S20-01-count"));
@@ -460,7 +469,7 @@ QWidget* AuditPage::buildTable(QWidget* parent) {
   ecol->setSpacing(m::kSpaceMd);
   auto* etitle = new QLabel(QStringLiteral("조건에 맞는 기록이 없습니다"), empty_);
   etitle->setObjectName(QStringLiteral("S20-01-empty-title"));
-  etitle->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
+  etitle->setFont(textFont(m::kTextBody, QFont::DemiBold));
   etitle->setAlignment(Qt::AlignHCenter);
   ecol->addWidget(etitle);
   QLabel* enext = muted(QStringLiteral("기간 · 사용자 · 분류를 넓혀 보세요"), empty_);
@@ -493,7 +502,7 @@ QWidget* AuditPage::buildDetail(QWidget* parent) {
   hrow->setContentsMargins(m::kSpaceLg, m::kSpaceMd + 2, m::kSpaceLg, m::kSpaceMd + 2);
   hrow->setSpacing(m::kSpaceMd);
   auto* title = new QLabel(QStringLiteral("기록 상세"), head);
-  title->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
+  title->setFont(textFont(m::kTextBody, QFont::DemiBold));
   hrow->addWidget(title);
   hrow->addStretch(1);
   hrow->addWidget(new ui::HelpButton(
@@ -526,7 +535,7 @@ QWidget* AuditPage::buildDetail(QWidget* parent) {
   ccol->setContentsMargins(0, m::kSpaceMd + 2, 0, m::kSpaceMd + 2);
   ccol->setSpacing(m::kSpaceSm);
   auto* ctitle = new QLabel(QStringLiteral("사슬"), chain);
-  ctitle->setFont(ui::uiFont(m::kTextSm, QFont::DemiBold));
+  ctitle->setFont(textFont(m::kTextSm, QFont::DemiBold));
   ccol->addWidget(ctitle);
   auto* cgrid = new QGridLayout;
   cgrid->setHorizontalSpacing(m::kSpaceMd);
@@ -537,7 +546,7 @@ QWidget* AuditPage::buildDetail(QWidget* parent) {
     cgrid->addWidget(muted(key, chain), r, 0);
     auto* v = new QLabel(chain);
     v->setObjectName(name);
-    v->setFont(mono ? monoFont(m::kTextSm) : ui::uiFont(m::kTextSm, QFont::DemiBold));
+    v->setFont(mono ? monoFont(m::kTextSm) : textFont(m::kTextSm, QFont::DemiBold));
     v->setTextInteractionFlags(Qt::TextSelectableByMouse);
     cgrid->addWidget(v, r, 1);
     return v;
@@ -553,7 +562,7 @@ QWidget* AuditPage::buildDetail(QWidget* parent) {
   none_ = new QLabel(QStringLiteral("행을 고르면 상세가 보입니다"), panel);
   none_->setObjectName(QStringLiteral("S20-03-none"));
   none_->setProperty("muted", true);
-  none_->setFont(ui::uiFont(m::kTextSm));
+  none_->setFont(textFont(m::kTextSm));
   none_->setAlignment(Qt::AlignHCenter);
   none_->setContentsMargins(m::kSpaceXl, 32, m::kSpaceXl, 32);
   col->addWidget(none_);
@@ -566,7 +575,7 @@ QWidget* AuditPage::buildDetail(QWidget* parent) {
   fcol->setContentsMargins(m::kSpaceLg, m::kSpaceLg, m::kSpaceLg, m::kSpaceLg);
   fcol->setSpacing(m::kSpaceSm);
   auto* ftitle = new QLabel(QStringLiteral("처리는 운영 화면에서"), foot);
-  ftitle->setFont(ui::uiFont(m::kTextSm, QFont::DemiBold));
+  ftitle->setFont(textFont(m::kTextSm, QFont::DemiBold));
   fcol->addWidget(ftitle);
   QLabel* fbody = muted(QStringLiteral("반출 결재 · 열람 요구 종결 · 증거 보존은 담당자가 처리합니다"), foot);
   fbody->setWordWrap(true);
@@ -591,17 +600,24 @@ void AuditPage::showEvent(QShowEvent* event) {
 
 // ---------------------------------------------------------------- 상태 · 조회
 
+// 기간 기본값: 오늘까지 7일(캔버스 "2026-10-17 ~ 2026-10-23")
+QString AuditPage::defaultPeriod() const {
+  const qint64 now = deps_.now_us > 0 ? deps_.now_us : QDateTime::currentMSecsSinceEpoch() * 1000;
+  const QDate today = QDateTime::fromMSecsSinceEpoch(now / 1000, deps_.zone).date();
+  return formatPeriod(today.addDays(-6), today);
+}
+
 bool AuditPage::permitted() const { return !deps_.session || deps_.session->hasGlobalPermission(kPerm); }
 
 void AuditPage::refreshPermission() {
   const bool ok = permitted();
   for (QPushButton* b : tabs_) b->setEnabled(ok);
   if (deps_.session) {
-    const auto& info = deps_.session->loginInfo();
-    const QString name = qs(info.user.username);
-    const bool auditor = info.permissions.size() == 1 && info.permissions.front() == "audit.view";
-    who_->setText(name.isEmpty() ? QString() : name + QStringLiteral(" · ") + (auditor ? QStringLiteral("감사자") : kPerm));
-    who_->setVisible(!name.isEmpty());
+    // 캔버스 "jung.audit · 감사자" — audit.view 를 가진 사람이 감사자다(직무 분리: 시스템관리자는 갖지 않는다).
+    // 권한이 없으면 권한 없음 카드만 보이므로 이름도 숨긴다.
+    const QString name = qs(deps_.session->loginInfo().user.username);
+    who_->setText(ok && !name.isEmpty() ? name + QStringLiteral(" · 감사자") : QString());
+    who_->setVisible(ok && !name.isEmpty());
   } else {
     who_->hide();
   }
@@ -646,11 +662,12 @@ void AuditPage::reload() {
 void AuditPage::fetchLastVerify() {
   if (!deps_.rest || !permitted()) return;
   QPointer<AuditPage> self(this);
-  deps_.rest->get(QStringLiteral("/api/v1/audit?action=audit.verify&limit=1"), [self](net::ApiResult r) {
+  // 나눠 한 검증(구간마다 한 행)을 합쳐 보려고 최근 몇 행을 받는다
+  deps_.rest->get(QStringLiteral("/api/v1/audit?action=audit.verify&limit=20"), [self](net::ApiResult r) {
     if (!self || !r.ok || self->verify_.kind != Verify::Kind::None) return;
     const QList<AuditRow> rows = parseRows(r.body);
     if (rows.isEmpty()) return;
-    self->verify_ = verifyFromRow(rows.front(), self->deps_.zone);
+    self->verify_ = verifyFromRows(rows, self->deps_.zone);
     self->refreshVerify();
   });
 }
@@ -738,10 +755,15 @@ void AuditPage::syncSelection() {
 }
 
 void AuditPage::clearFilters() {
+  // 안내 글 "기간 · 사용자 · 분류를 넓혀 보세요" 그대로 — 기간도 기본(오늘까지 7일)으로 되돌린다
   fail_ = false;
   fail_btn_->setChecked(false);
   user_->setCurrentIndex(0);
   category_->setCurrentIndex(0);
+  period_->setText(defaultPeriod());
+  period_->setProperty("state", QString());
+  ui::kit::repolish(period_);
+  parsePeriod(period_->text(), deps_.zone, &from_us_, &to_us_);
   reload();
   refreshTable();
   refreshDetail();
@@ -749,22 +771,51 @@ void AuditPage::clearFilters() {
 
 void AuditPage::verify() {
   if (verify_.kind == Verify::Kind::Running || !deps_.rest || !permitted() || !online_) return;
-  verify_.kind = Verify::Kind::Running;
+  // 진행 "31,200 / 48,213" — 아는 마지막 행 번호까지를 구간으로 나눠 차례로 검증한다(POST {from_seq, to_seq} 계약).
+  // 마지막 구간은 끝까지(to 0)라 그사이 생긴 행도 들어간다.
+  qint64 head = verify_.last_seq;
+  for (const AuditRow& a : audit_) head = std::max(head, a.seq);
+  Verify run;
+  run.kind = Verify::Kind::Running;
+  run.total = head;
+  verify_ = run;
+  verify_acc_ = Verify{};
+  verify_chunks_ = verifyChunks(head, deps_.verify_chunk);
+  ++verify_gen_;
   refreshVerify();
+  verifyNext(0);
+}
+
+void AuditPage::verifyNext(int index) {
+  if (index >= verify_chunks_.size()) return;
+  const auto [from, to] = verify_chunks_[index];
+  json body = json::object();
+  if (from > 0) body["from_seq"] = from;
+  if (to > 0) body["to_seq"] = to;
   QPointer<AuditPage> self(this);
-  deps_.rest->post(kVerifyPath, json::object(), [self](net::ApiResult r) {
-    if (!self) return;
-    if (r.ok) {
-      self->verify_ = parseVerify(r.body);
-      self->verify_.at = QStringLiteral("방금 검증");
-    } else {
+  const int gen = verify_gen_;
+  deps_.rest->post(kVerifyPath, body, [self, gen, index](net::ApiResult r) {
+    if (!self || gen != self->verify_gen_) return;
+    if (!r.ok) {
       Verify v;
       v.kind = Verify::Kind::Failed;
       v.error = failText(r);
       if (v.error == QStringLiteral("서버 준비 중")) v.error += QStringLiteral(" — POST /api/v1/audit/verify");
       self->verify_ = v;
+      self->refreshVerify();
+      return;
     }
+    self->verify_acc_ = mergeVerify(self->verify_acc_, parseVerify(r.body));
+    const bool last = index + 1 >= self->verify_chunks_.size();
+    if (last || self->verify_acc_.kind == Verify::Kind::Broken) {
+      self->verify_ = self->verify_acc_;
+      self->verify_.at = QStringLiteral("방금 검증");
+      self->refreshVerify();
+      return;
+    }
+    self->verify_.done = self->verify_acc_.rows;
     self->refreshVerify();
+    self->verifyNext(index + 1);
   });
 }
 
@@ -906,15 +957,15 @@ void AuditPage::refreshTable() {
         it->setFont(monoFont(m::kTextSm));
         it->setForeground(theme.color(c == 0 ? u"tx" : u"tx2"));
       } else if (st == ColStyle::Dim) {
-        it->setFont(ui::uiFont(m::kTextSm + 1));
+        it->setFont(textFont(m::kTextSm + 1));
         it->setForeground(theme.color(u"tx3"));
       } else if (st == ColStyle::Result) {
-        it->setFont(ui::uiFont(m::kTextSm + 1, QFont::DemiBold));
+        it->setFont(textFont(m::kTextSm + 1, QFont::DemiBold));
         const Mark mk = markOf(it->text());
         it->setForeground(theme.color(mk == Mark::Ok ? u"okt" : mk == Mark::Bad ? u"rect" : mk == Mark::Warn ? u"evt" : u"tx"));
         it->setData(static_cast<int>(mk), Qt::UserRole + 1);
       } else {
-        it->setFont(ui::uiFont(m::kTextSm + 1));
+        it->setFont(textFont(m::kTextSm + 1));
         it->setForeground(theme.color(u"tx"));
       }
       if (c == 0) {
@@ -961,10 +1012,11 @@ void AuditPage::refreshDetail() {
     k->setAlignment(Qt::AlignLeft | Qt::AlignTop);
     auto* v = new QLabel(r.detail[i].second, host);
     v->setObjectName(QStringLiteral("S20-03-v-%1").arg(i));
-    v->setFont(ui::uiFont(m::kTextSm + 1));
+    v->setFont(textFont(m::kTextSm + 1));
     v->setWordWrap(true);
     v->setTextInteractionFlags(Qt::TextSelectableByMouse);
     v->setMinimumWidth(1);
+    v->setToolTip(r.detail_tips.value(i));
     detail_grid_->addWidget(k, i, 0);
     detail_grid_->addWidget(v, i, 1);
     k->show();  // 보이는 부모에 나중에 넣은 자식은 다음 이벤트 때 보인다 — 바로 그리게(grab · 높이 계산)
@@ -997,7 +1049,14 @@ void AuditPage::refreshVerify() {
     case Verify::Kind::Running: break;
   }
   health::setTone(verify_text_, tone);
-  verify_text_->setAccessibleName(text + QStringLiteral(" ") + sub);
+  // 캔버스 role="status" — 바뀐 상태를 화면 읽기 프로그램에 알린다(이름 바뀜 알림)
+  const QString spoken = sub.isEmpty() ? text : text + QStringLiteral(" ") + sub;
+  if (verify_text_->accessibleName() != spoken) {
+    verify_text_->setAccessibleName(spoken);
+    verify_text_->setAccessibleDescription(QStringLiteral("체인 검증 상태"));
+    QAccessibleEvent ev(verify_text_, QAccessible::NameChanged);
+    QAccessible::updateAccessibility(&ev);
+  }
   verify_btn_->setEnabled(verify_.kind != Verify::Kind::Running && permitted() && online_);
   refreshDetail();
 }

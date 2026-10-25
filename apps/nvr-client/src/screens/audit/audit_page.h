@@ -50,6 +50,8 @@ class AuditPage : public QWidget {
     // CSV 저장 위치를 고른다(빈 값 = 취소). 없으면 파일 대화 상자.
     std::function<QString(const QString& suggested)> pick_save_path;
     qint64 now_us = 0;  // 기간 기본값 · D-n 기준(시험용, 0 = 지금)
+    // [지금 검증] 한 번에 보낼 행 수 — 구간마다 진행 "n / N" 을 갱신한다(서버는 구간마다 audit.verify 행을 남김)
+    qint64 verify_chunk = 20000;
   };
 
   explicit AuditPage(Deps deps, QWidget* parent = nullptr);
@@ -59,7 +61,7 @@ class AuditPage : public QWidget {
   void toggleFail();          // toggleFail — 실패 · 반려만
   void selectRow(int index);  // r.pick — 대장 줄 번호(거르기 전)
   void verify();              // verify — 검증 중 → 통과 / 끊김(검증 중이면 무시)
-  void clearFilters();        // [필터 풀기] — 실패 · 반려만 · 사용자 · 분류를 풀고 다시 불러온다
+  void clearFilters();        // [필터 풀기] — 실패 · 반려만 · 기간(기본 7일) · 사용자 · 분류를 풀고 다시 불러온다
   // [CSV 내려받기] — 저장 위치를 고르고 받는다(.sig 함께). 빈 path 면 pick_save_path / 대화 상자.
   void downloadCsv(const QString& path = {});
 
@@ -89,6 +91,8 @@ class AuditPage : public QWidget {
   QFrame* buildFailoverBand();
 
   void fetchLastVerify();
+  void verifyNext(int index);
+  QString defaultPeriod() const;
   void applyRows();
   void refreshTabs();
   void refreshTable();
@@ -116,6 +120,9 @@ class AuditPage : public QWidget {
   QList<LedgerRow> rows_;
   QStringList users_;  // 사용자 콤보에 보인 이름(전체 제외)
   Verify verify_;
+  Verify verify_acc_;                           // 검증 중 — 끝난 구간을 합친 결과
+  QList<QPair<qint64, qint64>> verify_chunks_;  // 검증 중 — 구간 {from_seq, to_seq}
+  int verify_gen_ = 0;
   QNetworkAccessManager* nam_ = nullptr;
 
   QLabel* who_ = nullptr;

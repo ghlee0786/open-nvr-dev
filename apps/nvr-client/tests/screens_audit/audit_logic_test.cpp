@@ -31,25 +31,41 @@ TEST(AuditLogic, ParsesServerRow) {
   EXPECT_TRUE(parseRows(json::object()).isEmpty());
 }
 
+// 캔버스 Audit.dc.html defs.log.data 11행 그대로(글자 하나까지)
 TEST(AuditLogic, LogRowsMatchCanvasColumns) {
   const auto rows = buildRows(Tab::Log, parseRows(fx::canvasLog()), fx::seoul());
   ASSERT_EQ(rows.size(), 11);
   EXPECT_EQ(tabColumns(Tab::Log).size(), 7);
-  EXPECT_EQ(rows[0].cells, (QStringList{QStringLiteral("10-23 14:31:02"), QStringLiteral("park.op · 10.0.1.23"),
-                                        QStringLiteral("영상"), QStringLiteral("재생"),
-                                        QStringLiteral("BulletCam1 · 10-23 09:00–09:20"), QStringLiteral("✕ 거부"),
-                                        QStringLiteral("권한 없음 · 101호 재생 거부 규칙")}));
+  const QList<QStringList> canvas = {
+      {"10-23 14:31:02", "park.op · 10.0.1.23", "영상", "재생", "BulletCam1 · 10-23 09:00–09:20", "✕ 실패", "권한 없음 · 101호 재생 거부 규칙"},
+      {"10-23 14:28:40", "kim.operator · 10.0.1.22", "반출", "내보내기 · 암호화 원본", "정문 PTZ-01 외 1 · 14:03–14:08", "✓ 성공",
+       "수사 협조 공문 2026-1023-17호 · SHA-256 9f2c…a1"},
+      {"10-23 14:20:13", "admin · 10.0.1.10", "설정", "세그먼트 길이 4→6초", "정문 PTZ-01", "✓ 성공", ""},
+      {"10-23 14:02:55", "choi.op · 10.0.1.24", "인증", "로그인", "—", "✕ 실패", "5회째 → 계정 10분 잠금"},
+      {"10-23 13:47:10", "admin · 10.0.1.10", "권한", "프로파일 변경", "정문 관제요원", "✓ 성공", "101호 재생 거부 추가 · 세션 1개 끊김"},
+      {"10-23 11:15:31", "kim.operator · 10.0.1.22", "영상", "PTZ 제어", "정문 PTZ-01", "✓ 성공", "프리셋 2 · 우선순위 60"},
+      {"10-23 09:00:01", "system", "시스템", "암호 모듈 자가시험", "kcrypto 1.0.0", "✓ 성공", "KAT 14 · 무결성 일치"},
+      {"10-23 00:05:00", "system", "파기", "보존기간 경과 삭제", "2026-09-22 · 48대", "✓ 성공", "파일 1,152 · DEK 48 삭제"},
+      {"10-22 23:58:12", "lee.sec · 10.0.1.11", "권한", "사용자 잠금 해제", "choi.op", "✓ 성공", "본인 확인 후"},
+      {"10-22 18:02:40", "admin · 10.0.1.10", "설정", "오디오 녹음 잠금 해제 시도", "로비 DomeCam1", "✕ 실패", "사유 미입력"},
+      {"10-11 03:12:44", "system", "시스템", "장애 조치 A→B", "epoch 6", "✓ 성공", "하트비트 3회 실패 + 증인 확인"},
+  };
+  for (int i = 0; i < canvas.size(); ++i) EXPECT_EQ(rows[i].cells, canvas[i]) << "row " << i;
   EXPECT_TRUE(rows[0].fail);
   EXPECT_FALSE(rows[1].fail);
-  EXPECT_EQ(rows[3].cells[4], QStringLiteral("—"));  // 대상 없음
-  EXPECT_EQ(rows[3].cells[5], QStringLiteral("✕ 실패"));
-  EXPECT_EQ(rows[6].cells[1], QStringLiteral("system"));
-  EXPECT_EQ(rows[7].cells[6], QStringLiteral("보존기간 경과"));  // 사유 코드 → 우리말
   EXPECT_EQ(rows[0].seq, 48213);
-  // 상세는 열 전체 + 세부, 시각은 공통 규칙 꼴
-  EXPECT_EQ(rows[0].detail[0].second, QStringLiteral("2026-10-23 14:31:02"));
-  EXPECT_EQ(rows[0].detail[3].second, QStringLiteral("재생 · playback.view"));
-  EXPECT_EQ(rows[0].detail.last().first, QStringLiteral("세부"));
+  // 상세 = 캔버스처럼 열 7개 · 칸 값 그대로(빈 칸 "—"). 전체 시각 · 행위 코드 · detail 원문은 툴팁으로만.
+  ASSERT_EQ(rows[0].detail.size(), 7);
+  EXPECT_EQ(rows[0].detail[0], qMakePair(QStringLiteral("시각"), QStringLiteral("10-23 14:31:02")));
+  EXPECT_EQ(rows[0].detail[3].second, QStringLiteral("재생"));
+  EXPECT_EQ(rows[0].detail[6].first, QStringLiteral("사유 · 세부"));
+  EXPECT_EQ(rows[2].detail[6].second, QStringLiteral("—"));
+  EXPECT_EQ(rows[0].detail_tips[0], QStringLiteral("2026-10-23 14:31:02"));
+  EXPECT_EQ(rows[0].detail_tips[3], QStringLiteral("playback.view"));
+  EXPECT_TRUE(rows[0].detail_tips[6].contains(QStringLiteral("camera_name")));
+  // 대장 상세도 열 7개뿐
+  for (Tab t : {Tab::View, Tab::Export, Tab::Destroy})
+    for (const auto& r : buildRows(t, parseRows(fx::canvasLog()), fx::seoul(), fx::nowUs())) EXPECT_EQ(r.detail.size(), 7);
   int fails = 0;
   for (const auto& r : rows) fails += r.fail ? 1 : 0;
   EXPECT_EQ(fails, 3);
@@ -60,7 +76,7 @@ TEST(AuditLogic, ViewLedgerSkipsLiveViewing) {
   ASSERT_EQ(rows.size(), 2);
   EXPECT_EQ(rows[0].cells, (QStringList{QStringLiteral("10-23 14:31:02"), QStringLiteral("park.op · 10.0.1.23"),
                                         QStringLiteral("BulletCam1"), QStringLiteral("10-23 09:00–09:20"),
-                                        QStringLiteral("0초"), QStringLiteral("재생(S4)"), QStringLiteral("✕ 거부")}));
+                                        QStringLiteral("0초"), QStringLiteral("재생(S4)"), QStringLiteral("✕ 실패")}));
   EXPECT_EQ(rows[1].cells[4], QStringLiteral("6분 40초"));
   EXPECT_EQ(rows[1].cells[5], QStringLiteral("이벤트 재생(S4)"));
   EXPECT_EQ(rows[1].cells[6], QStringLiteral("✓ 완료"));
@@ -91,7 +107,7 @@ TEST(AuditLogic, DestroyLedgerGroupsByDay) {
   const auto rows = buildRows(Tab::Destroy, all(), fx::seoul());
   ASSERT_EQ(rows.size(), 2);
   EXPECT_EQ(rows[0].cells, (QStringList{QStringLiteral("10-23 00:04:58"), QStringLiteral("2026-09-22"), QStringLiteral("2대"),
-                                        QStringLiteral("48"), QStringLiteral("2"), QStringLiteral("✓ 완료"), QString()}));
+                                        QStringLiteral("1,200"), QStringLiteral("1"), QStringLiteral("✓ 완료"), QString()}));
   EXPECT_EQ(rows[1].cells[1], QStringLiteral("2026-09-21"));
   EXPECT_EQ(rows[1].cells[4], QStringLiteral("0"));
   EXPECT_EQ(rows[1].cells[5], QStringLiteral("✕ 실패 1건"));
@@ -123,7 +139,7 @@ TEST(AuditLogic, PeriodAndQuery) {
 }
 
 TEST(AuditLogic, VerifyTextsAndChainMark) {
-  Verify v = parseVerify(fx::AuditServer().verify_body);
+  Verify v = parseVerify(fx::AuditServer().verifyBody(0, 0));
   EXPECT_EQ(v.kind, Verify::Kind::Ok);
   v.at = QStringLiteral("방금 검증");
   EXPECT_EQ(verifyTexts(v).first, QStringLiteral("✓ 체인 검증 통과"));
@@ -159,6 +175,74 @@ TEST(AuditLogic, VerifyTextsAndChainMark) {
   const Verify o = verifyFromRow(old, fx::seoul());
   EXPECT_EQ(o.kind, Verify::Kind::Broken);
   EXPECT_EQ(o.first_bad_seq, 77);
+}
+
+// 나눠 검증(진행 "n / N") — 구간 · 합치기 · 검증 행에서 마지막 전체 검증 찾기
+TEST(AuditLogic, VerifyChunksMergeAndProgress) {
+  using Range = QPair<qint64, qint64>;
+  EXPECT_EQ(verifyChunks(48213, 20000), (QList<Range>{{0, 20000}, {20001, 40000}, {40001, 0}}));
+  EXPECT_EQ(verifyChunks(0, 20000), (QList<Range>{{0, 0}}));
+  EXPECT_EQ(verifyChunks(500, 20000), (QList<Range>{{0, 0}}));
+
+  fx::AuditServer srv;
+  Verify acc;
+  for (const auto& [from, to] : verifyChunks(48213, 20000)) acc = mergeVerify(acc, parseVerify(srv.verifyBody(from, to)));
+  EXPECT_EQ(acc.kind, Verify::Kind::Ok);
+  EXPECT_EQ(acc.rows, 48215);
+  EXPECT_EQ(acc.first_seq, 1);
+  EXPECT_EQ(acc.last_seq, 48215);
+
+  srv.verify_bad = 30000;
+  Verify broken;
+  broken = mergeVerify(broken, parseVerify(srv.verifyBody(0, 20000)));
+  broken = mergeVerify(broken, parseVerify(srv.verifyBody(20001, 40000)));
+  EXPECT_EQ(broken.kind, Verify::Kind::Broken);
+  EXPECT_EQ(broken.first_bad_seq, 30000);
+  EXPECT_EQ(broken.rows, 30000);
+
+  Verify running;
+  running.kind = Verify::Kind::Running;
+  running.done = 31200;
+  running.total = 48213;
+  EXPECT_EQ(verifyTexts(running).second, QStringLiteral("31,200 / 48,213"));  // 캔버스 그대로
+  running.total = 0;
+  EXPECT_EQ(verifyTexts(running).second, QString());
+
+  // 나눠 한 검증 행 3개(최근 것부터 "40001-" · "20001-40000" · "0-20000")를 합쳐 본다
+  auto vrow = [&](qint64 seq, const char* target, qint64 from, qint64 to, int minute) {
+    AuditRow r = parseRow(fx::row(seq, fx::kst(2026, 10, 23, 14, minute), "jung.audit", "10.0.1.30", "audit", "audit.verify",
+                                  target, "ok", "", srv.verifyBody(from, to)));
+    return r;
+  };
+  srv.verify_bad = 0;
+  const QList<AuditRow> split = {vrow(48300, "40001-", 40001, 0, 42), vrow(48299, "20001-40000", 20001, 40000, 41),
+                                 vrow(48298, "0-20000", 0, 20000, 40)};
+  const Verify merged = verifyFromRows(split, fx::seoul());
+  EXPECT_EQ(merged.kind, Verify::Kind::Ok);
+  EXPECT_EQ(merged.rows, 48215);
+  EXPECT_EQ(verifyTexts(merged).second, QStringLiteral("48,215행 · 14:42 검증"));
+  // 전체 검증 "0-" 이 있으면 그것, 이어지지 않으면 가장 최근 행
+  EXPECT_EQ(verifyFromRows({parseRow(fx::lastVerifyRow())}, fx::seoul()).rows, 48213);
+  EXPECT_EQ(verifyFromRows({split[0]}, fx::seoul()).rows, 8215);
+}
+
+TEST(AuditLogic, LogTextsFromDetail) {
+  AuditRow r;
+  r.action = QStringLiteral("camera.update");
+  r.result = QStringLiteral("ok");
+  r.detail = {{"field", "retention_days"}, {"from", 30}, {"to", 60}};
+  EXPECT_EQ(logActionText(r), QStringLiteral("보존 기간 30→60일"));
+  r.detail = nullptr;
+  EXPECT_EQ(logActionText(r), QStringLiteral("카메라 설정 변경"));
+  r.action = QStringLiteral("audio.policy");
+  r.detail = {{"from", "non_public"}, {"to", "disabled"}};
+  EXPECT_EQ(logActionText(r), QStringLiteral("오디오 녹음 잠금"));
+  r.action = QStringLiteral("rec.delete");
+  r.reason = QStringLiteral("capacity");
+  r.detail = {{"files", 24}};
+  EXPECT_EQ(logReasonText(r), QStringLiteral("용량 부족 선삭제 · 파일 24 삭제"));
+  r.detail = nullptr;
+  EXPECT_EQ(logReasonText(r), QStringLiteral("용량 부족 선삭제"));
 }
 
 TEST(AuditLogic, HashAndNumbers) {

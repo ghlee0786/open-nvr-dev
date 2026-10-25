@@ -1,3 +1,6 @@
+#include <memory>
+
+#include "net/session_manager.h"
 #include "screens/audit/audit_page.h"
 #include "screens/installers.h"
 #include "screens/screen_host.h"
@@ -6,24 +9,42 @@
 namespace nvr::client::screens {
 
 // 설정 페이지 "audit"(관리 › 감사, S20). settings.open {page: "audit"} 또는 의도 audit.open 으로 연다.
-// audit.view 가 없으면 페이지는 권한 없음 카드만 보인다(설정 목록에서 숨기는 것은 공용 MainWindow 의 일 — 보고에 적음).
+// 캔버스 · 스토리보드 S20-04: "audit.view 가 없으면 메뉴에 나오지 않고, 주소로 열면 권한 없음 카드만 보입니다."
+//   - 설정 목록에는 audit.view 를 가진 세션이 로그인했을 때 처음 넣는다(그 전에는 목록에 없다).
+//   - 의도 audit.open(주소로 열기)은 권한과 상관없이 페이지를 넣고 연다 — 페이지가 권한 없음 카드만 보인다.
+//   - 목록에서 다시 빼는 공용 API(MainWindow)가 없어, 감사자가 로그아웃한 뒤 다른 사용자가 같은 창에 로그인하면 항목은
+//     남는다(열면 권한 없음 카드). 보고의 공용 변경 요청.
 // "관리" 메뉴(addMenuAction)는 넣지 않는다 — tests/app 이 주 메뉴의 하위 메뉴 수를 2개로 고정해 두었다(다른 화면과 같은 결정).
 void installAudit(const ScreenContext& ctx) {
   if (!ctx.host) return;
-  ui::MainWindow* window = ctx.window;
-  ctx.host->addSettingsPage(QStringLiteral("audit"), QStringLiteral("감사"), QStringLiteral("관리"),
-                            [ctx, window]() -> QWidget* {
-                              audit::AuditPage::Deps deps;
-                              deps.rest = ctx.rest;
-                              deps.session = ctx.session;
-                              auto* page = new audit::AuditPage(std::move(deps));
-                              QObject::connect(page, &audit::AuditPage::notice, page, [window](const QString& text) {
-                                if (window) window->showNotice(text);
-                              });
-                              return page;
-                            });
   ScreenHost* host = ctx.host;
-  host->registerIntent(QStringLiteral("audit.open"), [host](const QVariantMap&) {
+  ui::MainWindow* window = ctx.window;
+  net::SessionManager* session = ctx.session;
+  auto added = std::make_shared<bool>(false);
+  auto ensure = [ctx, window, host, added] {
+    if (*added) return;
+    *added = true;
+    host->addSettingsPage(QStringLiteral("audit"), QStringLiteral("감사"), QStringLiteral("관리"),
+                          [ctx, window]() -> QWidget* {
+                            audit::AuditPage::Deps deps;
+                            deps.rest = ctx.rest;
+                            deps.session = ctx.session;
+                            auto* page = new audit::AuditPage(std::move(deps));
+                            QObject::connect(page, &audit::AuditPage::notice, page, [window](const QString& text) {
+                              if (window) window->showNotice(text);
+                            });
+                            return page;
+                          });
+  };
+  const QString perm = QStringLiteral("audit.view");
+  if (session) {
+    if (session->hasGlobalPermission(perm)) ensure();
+    QObject::connect(session, &net::SessionManager::loggedIn, host, [session, perm, ensure] {
+      if (session->hasGlobalPermission(perm)) ensure();
+    });
+  }
+  host->registerIntent(QStringLiteral("audit.open"), [host, ensure](const QVariantMap&) {
+    ensure();
     host->invoke(QStringLiteral("settings.open"), {{QStringLiteral("page"), QStringLiteral("audit")}});
   });
 }

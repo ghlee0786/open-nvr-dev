@@ -11,6 +11,7 @@
 #include <nlohmann/json.hpp>
 
 #include "net/rest_client.h"
+#include "net/session_manager.h"
 #include "support/fake_http_server.h"
 
 namespace nvr::client::test::audit {
@@ -58,11 +59,12 @@ inline json row(qint64 seq, qint64 ts, const std::string& user, const std::strin
           {"chain", hexOf(seq)}};
 }
 
-// 캔버스 감사 로그 11행(최근 것부터, seq 48213 → 48203)
+// 캔버스 감사 로그 11행(최근 것부터, seq 48213 → 48203). 표 글(분류 · 행위 · 결과 · 사유)이 캔버스와 같게 만든 시험 데이터다 —
+// 분류는 캔버스 그대로(PTZ 제어 = 영상 · 잠금 해제 = 권한 · 장애 조치 = 시스템, 실제 서버는 PRD 카탈로그 분류를 보낸다).
 inline json canvasLog() {
   return json::array({
       row(48213, kst(2026, 10, 23, 14, 31, 2), "park.op", "10.0.1.23", "view", "playback.view",
-          "BulletCam1 · 10-23 09:00–09:20", "denied", "권한 없음 · 101호 재생 거부 규칙",
+          "BulletCam1 · 10-23 09:00–09:20", "failed", "권한 없음 · 101호 재생 거부 규칙",
           {{"camera_name", "BulletCam1"}, {"from_us", kst(2026, 10, 23, 9, 0)}, {"to_us", kst(2026, 10, 23, 9, 20)}}),
       row(48212, kst(2026, 10, 23, 14, 28, 40), "kim.operator", "10.0.1.22", "export", "export.create",
           "정문 PTZ-01 외 1 · 14:03–14:08", "ok", "수사 협조 공문 2026-1023-17호 · SHA-256 9f2c…a1",
@@ -73,23 +75,23 @@ inline json canvasLog() {
            {"from_us", kst(2026, 10, 23, 14, 3)},
            {"to_us", kst(2026, 10, 23, 14, 8)}}),
       row(48211, kst(2026, 10, 23, 14, 20, 13), "admin", "10.0.1.10", "config", "camera.update", "정문 PTZ-01", "ok", "",
-          {{"segment_seconds", {4, 6}}}),
+          {{"field", "segment_seconds"}, {"from", 4}, {"to", 6}}),
       row(48210, kst(2026, 10, 23, 14, 2, 55), "choi.op", "10.0.1.24", "auth", "auth.login", "", "failed",
           "5회째 → 계정 10분 잠금"),
       row(48209, kst(2026, 10, 23, 13, 47, 10), "admin", "10.0.1.10", "perm", "role.update", "정문 관제요원", "ok",
           "101호 재생 거부 추가 · 세션 1개 끊김"),
-      row(48208, kst(2026, 10, 23, 11, 15, 31), "kim.operator", "10.0.1.22", "security", "ptz.session", "정문 PTZ-01", "ok",
+      row(48208, kst(2026, 10, 23, 11, 15, 31), "kim.operator", "10.0.1.22", "view", "ptz.session", "정문 PTZ-01", "ok",
           "프리셋 2 · 우선순위 60"),
       row(48207, kst(2026, 10, 23, 9, 0, 1), "system", "", "security", "crypto.selftest", "kcrypto 1.0.0", "ok",
           "KAT 14 · 무결성 일치"),
-      row(48206, kst(2026, 10, 23, 0, 5, 0), "system", "", "retention", "crypto.shred", "2026-09-22 · 48대", "ok",
-          "retention", {{"day", "2026-09-22"}, {"camera", "cam-01"}}),
-      row(48205, kst(2026, 10, 22, 23, 58, 12), "lee.sec", "10.0.1.11", "auth", "auth.unlock_account", "choi.op", "ok",
+      row(48206, kst(2026, 10, 23, 0, 5, 0), "system", "", "retention", "rec.delete", "2026-09-22 · 48대", "ok",
+          "retention", {{"day", "2026-09-22"}, {"files", 1152}, {"deks", 48}}),
+      row(48205, kst(2026, 10, 22, 23, 58, 12), "lee.sec", "10.0.1.11", "perm", "auth.unlock_account", "choi.op", "ok",
           "본인 확인 후"),
       row(48204, kst(2026, 10, 22, 18, 2, 40), "admin", "10.0.1.10", "config", "audio.policy", "로비 DomeCam1", "failed",
-          "사유 미입력"),
-      row(48203, kst(2026, 10, 11, 3, 12, 44), "system", "", "config", "cluster.failover", "epoch 6", "ok",
-          "하트비트 3회 실패 + 증인 확인"),
+          "사유 미입력", {{"from", "disabled"}, {"to", "non_public"}}),
+      row(48203, kst(2026, 10, 11, 3, 12, 44), "system", "", "security", "cluster.failover", "epoch 6", "ok",
+          "하트비트 3회 실패 + 증인 확인", {{"from_node", "A"}, {"to_node", "B"}, {"epoch", 6}}),
   });
 }
 
@@ -151,15 +153,60 @@ struct AuditServer {
   json extra = ledgerExtra();
   json verify_row = lastVerifyRow();
   int list_status = 200;
-  json verify_body = {{"ok", true}, {"empty", false}, {"rows", 48215}, {"first_seq", 1}, {"last_seq", 48215},
-                      {"first_bad_seq", nullptr}, {"anchor", {{"seq", 48000}, {"ok", true}, {"source", "peer"}}}};
+  // POST /audit/verify — 서버(AuditLog::verify)처럼 {from_seq, to_seq} 구간만 센다. 체인 끝 = verify_head.
+  qint64 verify_head = 48215;
+  qint64 verify_bad = 0;  // 0 이 아니면 그 행에서 끊김
+  bool anchor_ok = true;
   int verify_status = 200;
   int verify_delay_ms = 0;
   QByteArray csv = QByteArrayLiteral("seq,node_id,ts_us\r\n48213,NODE-A,1\r\n48212,NODE-A,2\r\n");
   QByteArray csv_sha;  // 비면 맞는 값
   int csv_status = 200;
+  // 로그인(세션 시험) — 감사자 jung.audit(audit.view 하나)
+  std::string login_user = "jung.audit";
+  json login_permissions = json::array({"audit.view"});
+  int login_status = 200;  // 503 이면 장애 조치 중 재로그인이 실패해 Reconnecting 에 머문다
+
+  json verifyBody(qint64 from, qint64 to) const {
+    const qint64 lo = std::max<qint64>(from, 1), hi = to > 0 ? std::min(to, verify_head) : verify_head;
+    json out = {{"ok", true}, {"empty", hi < lo}, {"rows", std::max<qint64>(hi - lo + 1, 0)}, {"first_seq", hi < lo ? 0 : lo},
+                {"last_seq", hi < lo ? 0 : hi}, {"first_bad_seq", nullptr},
+                {"anchor", {{"seq", 48000}, {"ok", anchor_ok}, {"source", "peer"}}}};
+    if (verify_bad >= lo && verify_bad <= hi) {
+      out["ok"] = false;
+      out["first_bad_seq"] = verify_bad;
+      out["rows"] = verify_bad - lo + 1;
+      out["last_seq"] = verify_bad;
+    }
+    return out;
+  }
 
   bool start(net::RestClient* rest) {
+    if (!listen()) return false;
+    rest->setBaseUrl(http.url());
+    rest->setToken(QStringLiteral("tok-aud"));
+    return true;
+  }
+
+  // 세션으로 — 로그인 · SSE 길을 더하고 로그인을 시작한다(Online 은 부른 쪽이 기다린다)
+  bool startSession(net::SessionManager* session) {
+    if (!listen()) return false;
+    http.route("POST", QStringLiteral("/api/v1/auth/login"), [this](const FakeHttpServer::Request&) {
+      if (login_status != 200) return Response::error(login_status, QStringLiteral("not_active"), QStringLiteral("전환 중"));
+      return Response::json(200, {{"token", "tok-aud"},
+                                  {"user", {{"id", "u-" + login_user}, {"username", login_user}}},
+                                  {"permissions", login_permissions},
+                                  {"cluster", {{"nodes", json::array({{{"id", "A"},
+                                                                       {"url", http.url().toString().toStdString()},
+                                                                       {"media", "nvr://127.0.0.1:1"},
+                                                                       {"role", "active"}}})}}}});
+    });
+    http.route("GET", QStringLiteral("/api/v1/events/stream"), [](const FakeHttpServer::Request&) { return Response::sseStream(); });
+    session->login({http.url().toString()}, QString::fromStdString(login_user), QStringLiteral("pw"));
+    return true;
+  }
+
+  bool listen() {
     if (!http.listen()) return false;
     http.route("GET", QStringLiteral("/api/v1/audit"), [this](const FakeHttpServer::Request& req) {
       if (list_status != 200) return Response::error(list_status, QStringLiteral("x"), QStringLiteral("목록 실패"));
@@ -180,8 +227,11 @@ struct AuditServer {
       std::sort(out.begin(), out.end(), [](const json& a, const json& b) { return a["seq"] > b["seq"]; });
       return Response::json(200, out);
     });
-    http.route("POST", QStringLiteral("/api/v1/audit/verify"), [this](const FakeHttpServer::Request&) {
-      Response r = verify_status == 200 ? Response::json(200, verify_body)
+    http.route("POST", QStringLiteral("/api/v1/audit/verify"), [this](const FakeHttpServer::Request& req) {
+      const json in = req.json();
+      const qint64 from = in.is_object() ? in.value("from_seq", qint64{0}) : 0;
+      const qint64 to = in.is_object() ? in.value("to_seq", qint64{0}) : 0;
+      Response r = verify_status == 200 ? Response::json(200, verifyBody(from, to))
                                         : Response::error(verify_status, QStringLiteral("x"), QStringLiteral("검증 실패"));
       r.delay_ms = verify_delay_ms;
       return r;
@@ -199,8 +249,6 @@ struct AuditServer {
                              QByteArrayLiteral(R"({"node_id":"NODE-A","seq":48000,"rows":48000,"chain_head":"ab"})"));
       return r;
     });
-    rest->setBaseUrl(http.url());
-    rest->setToken(QStringLiteral("tok-aud"));
     return true;
   }
 };

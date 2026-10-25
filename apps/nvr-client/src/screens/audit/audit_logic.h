@@ -46,6 +46,13 @@ QString resultLabel(const QString& result);
 // 사유 코드(카탈로그의 거부 · 실패 코드)를 우리말로 — 모르는 값(사람이 쓴 사유)은 그대로
 QString reasonLabel(const QString& reason);
 
+// 감사 로그 표의 행위 · 사유 칸 — detail 의 바뀐 필드(이전 → 이후) · 형식 · 노드를 붙여 사람이 읽는 글로
+//   camera.update {field: segment_seconds, from: 4, to: 6} → "세그먼트 길이 4→6초"
+//   export.create {format: nvb} → "내보내기 · 암호화 원본" · cluster.failover {from_node, to_node} → "장애 조치 A→B"
+//   audio.policy {to: non_public} 실패 → "오디오 녹음 잠금 해제 시도" · rec.delete {files, deks} 사유 → "파일 1,152 · DEK 48 삭제"
+QString logActionText(const AuditRow& r);
+QString logReasonText(const AuditRow& r);
+
 // 결과 글자의 색조
 enum class Mark { Plain, Ok, Bad, Warn };
 Mark markOf(const QString& text);
@@ -53,7 +60,8 @@ Mark markOf(const QString& text);
 // 표 한 줄 — cells 는 tabColumns 와 같은 수. seqs 는 이 줄을 만든 감사 행(대표 = 첫째, 가장 최근).
 struct LedgerRow {
   QStringList cells;
-  QList<QPair<QString, QString>> detail;  // 기록 상세(이름, 값) — 고른 행 전체
+  QList<QPair<QString, QString>> detail;  // 기록 상세(이름, 값) — 캔버스처럼 열 이름 · 칸 값 그대로(빈 칸은 "—")
+  QStringList detail_tips;                // 상세 값의 툴팁(전체 시각 · 행위 코드 · detail 원문) — 화면에는 덧붙이지 않는다
   QList<qint64> seqs;
   qint64 seq = 0;  // 대표 행 번호
   QString chain;   // 대표 행 HMAC(hex)
@@ -88,11 +96,20 @@ struct Verify {
   QString anchor_source;
   QString at;     // "14:30 검증" · "방금 검증"
   QString error;  // Failed(요청 실패) 원인
+  qint64 done = 0, total = 0;  // Running 진행 "31,200 / 48,213"(total 0 = 모름)
 };
 // POST /api/v1/audit/verify 응답
 Verify parseVerify(const nlohmann::json& body);
 // 마지막 audit.verify 감사 행(서버 매시 자동 검증 · 다른 감사자의 검증)에서 — 없거나 모르는 꼴이면 None
 Verify verifyFromRow(const AuditRow& row, const QTimeZone& zone);
+// audit.verify 행들(최근 것부터)에서 마지막 전체 검증. 대상 "0-" 이 전체 검증이고, 나눠 한 검증(가장 최근 "a-" 부터
+// "0-b" 까지 이어지는 행들)은 합쳐 본다. 어느 쪽도 아니면 가장 최근 행.
+Verify verifyFromRows(const QList<AuditRow>& rows, const QTimeZone& zone);
+// 나눠 검증할 구간 {from_seq, to_seq}(POST /audit/verify 계약 — to 0 = 끝까지). head = 아는 마지막 행 번호.
+// head ≤ 0 이면 한 번에 {0, 0}. 예: head 48213 · chunk 20000 → {0,20000} {20001,40000} {40001,0}
+QList<QPair<qint64, qint64>> verifyChunks(qint64 head, qint64 chunk);
+// 앞 구간들의 결과 acc 에 다음 구간 결과를 이어 붙인다(행 수 합 · 처음/끝 행 · 끊김 · 앵커는 다음 구간 것).
+Verify mergeVerify(const Verify& acc, const Verify& next);
 // 머리줄 두 칸: 상태 글자(기호 포함) · 보조 글자
 QPair<QString, QString> verifyTexts(const Verify& v);
 // 기록 상세의 "검증" 칸 — 그 행이 마지막 검증 범위 안에서 맞았는지
