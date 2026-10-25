@@ -9,6 +9,7 @@
 
 #include <asio.hpp>
 
+#include "support/port_slot.h"
 #include "support/test_support.h"
 
 #ifdef _WIN32
@@ -159,6 +160,91 @@ TEST(AllocatePort, NeverRepeatsAndIsBindable) {
   asio::io_context io;
   asio::ip::tcp::acceptor a(io, {asio::ip::make_address_v4("127.0.0.1"), allocatePort()});
   EXPECT_TRUE(a.is_open());
+}
+
+namespace {
+// 슬롯 블록 구역(슬롯 안 오프셋 [100,400))의 포트인가
+bool inBlockArea(uint16_t port) {
+  namespace slots = nvr::test::slots;
+  const int rel = int{port} - slots::kFirstPort;
+  return rel >= 0 && rel < slots::kSlotCount * slots::kSlotSize && rel % slots::kSlotSize >= slots::kScriptPorts;
+}
+}  // namespace
+
+TEST(AllocatePort, ComesFromSlotBlock) {
+  for (int i = 0; i < 10; ++i) {
+    const uint16_t p = allocatePort();
+    EXPECT_TRUE(inBlockArea(p)) << p;
+  }
+  const uint16_t rtp = allocateRtpPortPair();
+  EXPECT_EQ(rtp % 2, 0) << rtp;
+  EXPECT_TRUE(inBlockArea(rtp) && inBlockArea(static_cast<uint16_t>(rtp + 1))) << rtp;
+}
+
+// 자식(DISABLED_AllocatePorts)이 allocatePort 로 kChildPorts 개(블록 둘에 걸친다)를 받아 적고, 부모가 release 를 만들 때까지
+// 블록 잠금을 쥔 채 기다린다.
+constexpr int kChildPorts = 60;
+
+TEST(AllocatePortHelper, DISABLED_AllocatePorts) {
+  const char* out = std::getenv("NVR_TEST_OUT_DIR");
+  const char* name = std::getenv("NVR_TEST_NAME");
+  ASSERT_TRUE(out && name);
+  std::ostringstream ports;
+  for (int i = 0; i < kChildPorts; ++i) ports << allocatePort() << "\n";
+  const fs::path tmp = fs::path(out) / (std::string(name) + ".tmp");
+  std::ofstream(tmp) << ports.str();
+  fs::rename(tmp, fs::path(out) / (std::string(name) + ".txt"));  // 부모가 반쯤 쓴 파일을 읽지 않게
+  EXPECT_TRUE(waitUntil([&] { return fs::exists(fs::path(out) / "release"); }, 120s));
+}
+
+// 서로 다른 실행 파일 두 개(이 시험 exe 와 다른 이름으로 복사한 것)가 같은 NVR_PORT_BASE 를 물려받아 동시에 포트를 받아도
+// 겹치지 않고, 둘 다 그 슬롯의 블록 구역 안에서 받는다. 잠금 폴더는 시험 전용(NVR_DEV_LOCK_DIR)이라 그 슬롯 블록이 비어 있다.
+TEST(AllocatePort, ChildProcessesOfDifferentExesGetDisjointPortsInSlot) {
+  namespace slots = nvr::test::slots;
+  TempDir t;
+  const fs::path locks = t.path() / "locks", out = t.path() / "out";
+  fs::create_directories(out);
+  // 이 프로세스가 실제로 쥔 블록의 슬롯을 물려준다 — 그 포트 대역은 다른 시험이 받지 않는다.
+  const int slot = (int{allocatePort()} - slots::kFirstPort) / slots::kSlotSize;
+  const uint16_t base = slots::slotBase(slot);
+
+  const fs::path self = currentExecutable();
+  const fs::path other = t.path() / ("nvr_alloc_peer" + self.extension().string());
+  fs::copy_file(self, other);
+  std::map<std::string, std::string> env = {{"NVR_DEV_LOCK_DIR", locks.string()},
+                                            {"NVR_TEST_OUT_DIR", out.string()},
+                                            {"NVR_PORT_BASE", std::to_string(base)}};
+#ifdef _WIN32
+  // 복사본은 빌드 폴더 밖이라 옆에 둔 DLL(vcpkg 동적 라이브러리)을 PATH 로 찾게 한다.
+  const char* path = std::getenv("PATH");
+  env["PATH"] = self.parent_path().string() + ";" + (path ? path : "");
+#endif
+  const std::vector<std::string> args = {"--gtest_also_run_disabled_tests",
+                                         "--gtest_filter=AllocatePortHelper.DISABLED_AllocatePorts"};
+  std::vector<std::unique_ptr<Process>> children;
+  for (const auto& [exe, name] : {std::pair{self, std::string("a")}, std::pair{other, std::string("b")}}) {
+    auto e = env;
+    e["NVR_TEST_NAME"] = name;
+    children.push_back(std::make_unique<Process>(exe, args, out / (name + ".log"), e));
+  }
+  const bool both = waitUntil([&] { return fs::exists(out / "a.txt") && fs::exists(out / "b.txt"); }, 60s);
+  std::set<uint16_t> all;
+  for (const char* name : {"a", "b"}) {
+    std::ifstream in(out / (std::string(name) + ".txt"));
+    int n = 0;
+    for (int p; in >> p; ++n) {
+      EXPECT_GE(p, base + slots::kScriptPorts) << name;
+      EXPECT_LT(p, base + slots::kSlotSize) << name;
+      EXPECT_TRUE(all.insert(static_cast<uint16_t>(p)).second) << "겹친 포트 " << p << " (" << name << ")";
+    }
+    EXPECT_EQ(n, kChildPorts) << name << ": " << readFile(out / (std::string(name) + ".log"));
+  }
+  EXPECT_TRUE(both) << readFile(out / "a.log") << readFile(out / "b.log");
+  // 둘이 블록을 쥔 채 동시에 살아 있었다(아직 release 를 기다린다) — 따로따로 돌아 겹치지 않은 것이 아니다.
+  EXPECT_TRUE(children[0]->running() && children[1]->running());
+  std::ofstream(out / "release") << "";
+  for (auto& c : children) EXPECT_EQ(c->wait(60000), 0);
+  children.clear();
 }
 
 TEST(TempDir, RemovedOnDestruction) {

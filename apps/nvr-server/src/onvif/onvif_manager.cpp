@@ -46,7 +46,8 @@ json eventsCaps(const json& caps) {
 
 }  // namespace
 
-OnvifManager::OnvifManager(db::Database& db, ISecretBox* secrets) : db_(db), secrets_(secrets) {}
+OnvifManager::OnvifManager(db::Database& db, ISecretBox* secrets, DiscoveryOptions discovery)
+    : db_(db), secrets_(secrets), discovery_(std::move(discovery)) {}
 
 OnvifManager::~OnvifManager() {
   // 구독 맞춤을 먼저 멈춰 새 구독기가 생기지 않게 한 뒤 모두 Unsubscribe 한다.
@@ -364,7 +365,7 @@ json OnvifManager::eventStatus(const std::string& id) {
 json OnvifManager::discover(int timeout_ms) {
   auto cams = db::CameraRepo(db_).list();
   json out = json::array();
-  for (const auto& d : onvif::discover(timeout_ms)) {
+  for (const auto& d : onvif::discover(timeout_ms, discovery_)) {
     json j = d;
     std::string cam_id;
     for (const auto& c : cams)

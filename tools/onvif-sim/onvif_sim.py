@@ -2,10 +2,12 @@
 """ONVIF 더미 카메라 시뮬레이터 — 실제 카메라 없이 NVR 의 Discovery · 기능 조사 · RTSP 수집 · 이벤트 · PTZ · 장애 대응을 시험한다.
 
   python onvif_sim.py setup  [--config cameras.json]              반복 영상 · 스냅샷 생성(있으면 건너뜀)
-  python onvif_sim.py up     [--config cameras.json] [--cameras N] mediamtx · ffmpeg 송출 · ONVIF 서버 실행(Ctrl+C 로 정리)
-  python onvif_sim.py status [--config cameras.json]              실행 중인 시뮬레이터 상태
-  python onvif_sim.py down   [--config cameras.json]              실행 중인 시뮬레이터 종료
+  python onvif_sim.py up     [--config cameras.json] [--cameras N] [--port-base N] [--multicast]
+                                                                  mediamtx · ffmpeg 송출 · ONVIF 서버 실행(Ctrl+C 로 정리)
+  python onvif_sim.py status [--config cameras.json] [--port-base N]  실행 중인 시뮬레이터 상태
+  python onvif_sim.py down   [--config cameras.json] [--port-base N]  실행 중인 시뮬레이터 종료
 
+포트 = 기준 포트 + config 의 오프셋. 기준 포트는 --port-base → 환경 변수 NVR_PORT_BASE → (up 만) 빈 포트 슬롯을 스스로 잡는다.
 자세한 내용은 README.md.
 """
 import argparse
@@ -22,6 +24,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import portslot
 import simmedia
 from onvif_camera import TOPICS, CameraServer, Camera
 from wsdiscovery import Discovery
@@ -122,8 +125,9 @@ class Publisher:
 
 
 class Sim:
-    def __init__(self, cfg):
+    def __init__(self, cfg, multicast=False):
         self.cfg = cfg
+        self.multicast = multicast
         self.media_dir = simmedia.media_dir(cfg)
         self.run_dir = simmedia.run_dir(cfg)
         self.rtsp_port = cfg["rtsp_port"]
@@ -177,16 +181,17 @@ class Sim:
         threading.Thread(target=self.control.serve_forever, daemon=True).start()
         try:
             self.discovery = Discovery(self, "" if self.bind == "0.0.0.0" else self.bind,
-                                       self.cfg.get("discovery_port", 3702))
+                                       self.cfg["discovery_port"], self.multicast)
             self.discovery.start()
-            if not self.discovery.multicast:
+            if self.multicast and not self.discovery.multicast:
                 log("WS-Discovery: 멀티캐스트 가입 실패 — 유니캐스트 Probe 만 받는다")
         except OSError as e:
             log(f"WS-Discovery 를 열지 못했다({e}) — Discovery 없이 계속한다")
         self.supervisor = threading.Thread(target=self._supervise, daemon=True, name="supervisor")
         self.supervisor.start()
         log(f"시뮬레이터 시작: 카메라 {len(self.cameras)}대 · RTSP {self.advertise_host}:{self.rtsp_port} · "
-            f"제어 API http://127.0.0.1:{self.cfg['control_port']}/api/status")
+            f"제어 API http://127.0.0.1:{self.cfg['control_port']}/api/status · WS-Discovery 유니캐스트 "
+            f"UDP {self.cfg['discovery_port']}{' + 멀티캐스트 3702' if self.discovery and self.discovery.multicast else ''}")
         for cam in self.cameras.values():
             users = ", ".join(f"{u['username']}/{u['password']}" for u in cam.users.values())
             log(f"  {cam.id} http://{self.advertise_host}:{cam.port}/onvif/device_service  ({users})")
@@ -346,6 +351,8 @@ class Sim:
         return {"pid": os.getpid(), "ready": ready, "rtsp_port": self.rtsp_port,
                 "mediamtx_pid": self.mediamtx.pid if self.mediamtx else None,
                 "discovery": bool(self.discovery and self.discovery.is_alive()),
+                "discovery_port": self.cfg["discovery_port"],
+                "discovery_multicast": bool(self.discovery and self.discovery.multicast),
                 "cameras": cams}
 
     def control_action(self, cam_id, action, body):
@@ -464,19 +471,25 @@ def cmd_up(cfg, args):
         raise simmedia.SimError(f"제어 포트 {cfg['control_port']} 에서 시뮬레이터가 이미 돌고 있다(down 먼저)")
     except (OSError, ValueError):
         pass
-    kill_children_with_me()
-    sim = Sim(cfg)
-    for sig in ("SIGTERM", "SIGBREAK"):
-        if hasattr(signal, sig):
-            signal.signal(getattr(signal, sig), lambda *a: sim.stopping.set())
-    try:
-        sim.start()
-        while not sim.stopping.wait(0.5):  # 짧게 끊어 기다려야 Windows 에서 Ctrl+C 가 들어온다
-            pass
-    except KeyboardInterrupt:
-        log("Ctrl+C — 정리한다")
-    finally:
-        sim.stop()
+    # 실행 폴더를 쥔 채 돈다 — 같은 기준 포트로 두 번째 up 이 떠서 첫 것의 mediamtx.yml · state.json 을 덮어쓰거나
+    # 실패하며 지우지 않게 한다.
+    run_lock = portslot.try_lock(simmedia.run_dir(cfg) / "up.lock")
+    if run_lock is None:
+        raise simmedia.SimError(f"{simmedia.run_dir(cfg)} 를 다른 시뮬레이터가 쓰고 있다(같은 기준 포트로 이미 up)")
+    with run_lock:
+        kill_children_with_me()
+        sim = Sim(cfg, args.multicast)
+        for sig in ("SIGTERM", "SIGBREAK"):
+            if hasattr(signal, sig):
+                signal.signal(getattr(signal, sig), lambda *a: sim.stopping.set())
+        try:
+            sim.start()
+            while not sim.stopping.wait(0.5):  # 짧게 끊어 기다려야 Windows 에서 Ctrl+C 가 들어온다
+                pass
+        except KeyboardInterrupt:
+            log("Ctrl+C — 정리한다")
+        finally:
+            sim.stop()
 
 
 def cmd_status(cfg, args):
@@ -488,8 +501,9 @@ def cmd_status(cfg, args):
     if args.json:
         print(json.dumps(st, ensure_ascii=False, indent=1))
         return 0
-    print(f"pid {st['pid']} · 준비 {'됨' if st['ready'] else '안 됨'} · RTSP :{st['rtsp_port']} · "
-          f"Discovery {'켜짐' if st['discovery'] else '꺼짐'}")
+    disc = (f"켜짐(UDP :{st['discovery_port']}{' + 멀티캐스트' if st['discovery_multicast'] else ''})"
+            if st["discovery"] else "꺼짐")
+    print(f"pid {st['pid']} · 준비 {'됨' if st['ready'] else '안 됨'} · RTSP :{st['rtsp_port']} · Discovery {disc}")
     for c in st["cameras"]:
         flags = [f for f, on in (("재부팅중", c["reboot_for_s"] > 0), ("끊김", c["drop_for_s"] > 0),
                                  ("잠금", c["auth"]["locked_for_s"] > 0), ("인증실패강제", c["auth"]["force_fail"]))
@@ -527,15 +541,45 @@ def cmd_down(cfg, args):
     return 0
 
 
+_slot_lock = None  # up 이 스스로 잡은 포트 슬롯 — 프로세스가 끝날 때까지 쥔다(죽으면 OS 가 푼다)
+
+
+def port_base(args):
+    """기준 포트: --port-base → NVR_PORT_BASE(부모가 쥔 슬롯) → up 이면 빈 슬롯(1..49)을 잡아 쥔다."""
+    global _slot_lock
+    if args.port_base is not None:
+        return args.port_base
+    base = portslot.env_port_base()
+    if base is not None:
+        return base
+    if args.command != "up":
+        raise simmedia.SimError("기준 포트를 모른다 — up 이 알린 기준 포트를 --port-base 로 주거나 NVR_PORT_BASE 를 둔다")
+    try:
+        slot, _slot_lock = portslot.acquire_slot()
+    except RuntimeError as e:
+        raise simmedia.SimError(str(e))
+    base = portslot.slot_base(slot)
+    # mediamtx · ffmpeg 등 자식이 같은 슬롯을 물려받는다(계약 1)
+    os.environ["NVR_PORT_BASE"], os.environ["NVR_PORT_SLOT"] = str(base), str(slot)
+    log(f"포트 슬롯 {slot}(기준 포트 {base})을 잡았다 — status · down 에는 --port-base {base}")
+    return base
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="ONVIF 더미 카메라 시뮬레이터")
     ap.add_argument("command", choices=["setup", "up", "status", "down"])
     ap.add_argument("--config", default=str(DEFAULT_CONFIG), help="카메라 구성 JSON(기본 cameras.json)")
     ap.add_argument("--cameras", type=int, help="up: 앞에서부터 N대만 띄운다")
     ap.add_argument("--json", action="store_true", help="status: JSON 그대로 출력")
+    ap.add_argument("--port-base", type=int,
+                    help="기준 포트(config 의 포트 오프셋에 더한다). 없으면 NVR_PORT_BASE, 그것도 없으면 up 이 빈 슬롯을 잡는다")
+    ap.add_argument("--multicast", action="store_true",
+                    help="up: WS-Discovery 멀티캐스트 239.255.255.250:3702 에도 가입(기본은 유니캐스트 포트만)")
     args = ap.parse_args(argv)
     try:
         cfg = simmedia.load_config(args.config)
+        if args.command != "setup":
+            simmedia.apply_port_base(cfg, port_base(args))
         return {"setup": cmd_setup, "up": cmd_up, "status": cmd_status, "down": cmd_down}[args.command](cfg, args) or 0
     except simmedia.SimError as e:
         print(f"오류: {e}", file=sys.stderr)

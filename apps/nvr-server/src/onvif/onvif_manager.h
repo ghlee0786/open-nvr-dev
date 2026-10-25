@@ -15,14 +15,15 @@
 #include "api/api_server.h"
 #include "common/common/interfaces.h"
 #include "db/database.h"
+#include "onvif/discovery.h"
 #include "onvif/pullpoint.h"
 
 namespace nvr::server::onvif {
 
 class OnvifManager {
  public:
-  // secrets 가 없거나 비밀번호를 풀지 못하면 빈 비밀번호로 조사한다.
-  OnvifManager(db::Database& db, ISecretBox* secrets);
+  // secrets 가 없거나 비밀번호를 풀지 못하면 빈 비밀번호로 조사한다. discovery 는 discover 가 Probe 를 보낼 곳(설정 onvif.discovery).
+  OnvifManager(db::Database& db, ISecretBox* secrets, DiscoveryOptions discovery = {});
   // 돌고 있는 조사가 끝날 때까지 기다린다.
   ~OnvifManager();
   OnvifManager(const OnvifManager&) = delete;
@@ -75,6 +76,7 @@ class OnvifManager {
 
   db::Database& db_;
   ISecretBox* secrets_;
+  const DiscoveryOptions discovery_;
   std::mutex mu_;
   std::map<std::string, nlohmann::json> progress_;
   std::map<std::string, std::jthread> workers_;

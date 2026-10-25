@@ -46,6 +46,9 @@ class ExportRunner;
 namespace ingest {
 class CameraSessionManager;
 }
+namespace integrity {
+class IntegrityMonitor;
+}
 namespace live {
 class LiveHub;
 }
@@ -90,6 +93,8 @@ struct RouteContext {
   nvr::server::api::SseHub* sse = nullptr;
   nvr::server::clock::ClockMonitor* clock = nullptr;
   nvr::integrity::IntegrityService* integrity = nullptr;
+  // 시동 · 하루 1회 · 관리자 요청 무결성 상태(routes_integrity.cpp). nullptr 이면 무결성 라우트가 404 다.
+  nvr::server::integrity::IntegrityMonitor* integrity_monitor = nullptr;
   nvr::server::exports::ExportRunner* exports = nullptr;
 };
 
