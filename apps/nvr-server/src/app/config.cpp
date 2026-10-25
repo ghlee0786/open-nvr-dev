@@ -29,6 +29,7 @@ Config loadConfig(const fs::path& file, const ConfigOverrides& overrides) {
   auto path = [&](const std::string& s) { return s.empty() ? fs::path() : base / record::fromUtf8(s); };
 
   Config c;
+  if (!file.empty()) c.config_file = fs::absolute(file);
   try {
     if (!overrides.instance.empty())
       if (auto why = ed.rejectInstance(overrides.instance)) throw std::runtime_error(*why);
