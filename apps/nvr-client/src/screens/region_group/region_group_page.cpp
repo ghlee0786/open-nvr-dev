@@ -689,12 +689,6 @@ QWidget* RegionGroupPage::buildDetail(QWidget* parent) {
 
 // ---------------------------------------------------------------- 불러오기
 
-// 자식 위젯은 이 객체의 멤버가 소멸된 뒤 ~QWidget 에서 지워진다. 포커스를 쥔 이름 칸이 지워질 때 나오는
-// editingFinished(포커스 잃음) 같은 신호가 이미 소멸된 멤버를 만지는 람다로 가지 않게 먼저 끊는다.
-RegionGroupPage::~RegionGroupPage() {
-  for (QObject* child : findChildren<QObject*>()) child->disconnect(this);
-}
-
 void RegionGroupPage::showEvent(QShowEvent* event) {
   QWidget::showEvent(event);
   // 다른 관리자가 바꾼 것을 보이게 열 때마다 새로 받는다(보내는 중 · 실패해 남은 변경이 있으면 그대로 둔다)
