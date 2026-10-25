@@ -167,20 +167,24 @@ Say "2/6 더미 카메라가 모두 송출 중이다"
 $config = Join-Path $demoDir "nvr-server.json"
 $firstRun = -not (Test-Path (Join-Path $demoDir "nvr.db"))
 if (-not (Test-Path $config)) {
-  # 데이터는 이 폴더(data/demo), 포트는 설치판(7080 · 7081)과 겹치지 않게. 개발용이라 KEK 패스프레이즈를 설정에 둔다.
+  # 데이터는 이 폴더(data/demo), 포트는 설치판(7080 · 7081)과 겹치지 않게. KEK 는 플랫폼 기본 KWK 공급자(DPAPI)로
+  # 감싼다 — 서버는 패스프레이즈를 받지 않는다(PRD R1.5).
   [ordered]@{
     data_dir = "."
     bind = "127.0.0.1"
     api_port = $ApiPort
     media_port = $MediaPort
     log = @{ dir = "logs"; level = "info" }
-    kek_passphrase = "nvr-demo-passphrase"
     bootstrap_admin_password = $adminPassword
     live_linger_s = 30
   } | ConvertTo-Json | Set-Content -Encoding utf8 $config
 } else {
   # 남아 있는 설정도 이번 포트로 맞춘다 — scripts/e2e.ps1 은 실행마다 빈 포트를 골라 넘긴다.
   $cfg = Get-Content $config -Raw -Encoding utf8 | ConvertFrom-Json
+  # 패스프레이즈 KEK 로 만든 옛 데모 데이터는 새 서버(KWK 공급자)가 열지 못한다.
+  if ($cfg.PSObject.Properties.Name -contains "kek_passphrase") {
+    throw "data/demo 는 패스프레이즈 KEK(kek_passphrase)로 만든 옛 데모 데이터다 — -Reset 으로 처음부터 다시 시작한다"
+  }
   if ($cfg.api_port -ne $ApiPort -or $cfg.media_port -ne $MediaPort) {
     $cfg.api_port = $ApiPort
     $cfg.media_port = $MediaPort

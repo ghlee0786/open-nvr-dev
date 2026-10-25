@@ -30,6 +30,11 @@ using namespace std::chrono_literals;
 
 inline constexpr int64_t kSec = 1'000'000;
 inline constexpr const char* kAdminPw = "Adm1n!pass";
+inline constexpr const char* kTestPassphrase = "시험 패스프레이즈";
+
+// 시험 서버의 키 저장소 설정. 개발 빌드(NVR_INSECURE_DEV)는 시험 모드 + test-passphrase 공급자, 그 밖의 빌드(시험 모드를
+// 거부한다)는 플랫폼 기본 공급자(Windows dpapi-machine · Linux systemd-creds)라 {} 다.
+json testKeyStoreConfig();
 
 struct Reply {
   int status = 0;  // 연결 실패면 0
@@ -54,7 +59,7 @@ Reply http(uint16_t port, const std::string& method, const std::string& path, co
 bool waitUntil(const std::function<bool()>& pred, std::chrono::milliseconds timeout);
 
 // nvr-server 자식 프로세스. dir 아래에 nvr-server.json · data · logs · server.out 을 둔다.
-// 반복 수(KEK · 비밀번호)는 1000 으로 줄이고, 주소는 127.0.0.1 · 포트는 allocatePort 로 받는다.
+// 비밀번호 반복 수는 1000 으로 줄이고, 키 저장소는 testKeyStoreConfig(), 주소는 127.0.0.1 · 포트는 allocatePort 로 받는다.
 // REST 는 HTTPS 다 — 첫 start 가 testCert 의 서버 인증서를 nvr-server --import-cert 로 넣는다.
 class ServerProcess {
  public:
