@@ -2,21 +2,32 @@
 // 확인(정보 이벤트 · 알람 연결 이벤트의 조치 메모) · 다중 선택 의도 · 재생 의도 · events.search · 북마크 목록 · 잠금 해제 확인 창 ·
 // 설치(의도 · 작업 공간)를 본다.
 #include <QAbstractButton>
+#include <QBuffer>
 #include <QCheckBox>
+#include <QImage>
+#include <QListView>
+#include <QToolButton>
+#include <QUrlQuery>
 #include <QComboBox>
 #include <QLabel>
 #include <QLineEdit>
-#include <QListWidget>
 #include <QPlainTextEdit>
+#include <QPointer>
+#include <QTreeWidget>
+#include <cstdlib>
 #include <QPushButton>
+#include <QFile>
 #include <QSignalSpy>
+#include <QStackedWidget>
 #include <QStandardItemModel>
+#include <QTemporaryDir>
 #include <QTest>
 #include <gtest/gtest.h>
 
 #include "actions/action_registry.h"
 #include "net/rest_client.h"
 #include "net/session_manager.h"
+#include "screens/event_search/event_search_widgets.h"
 #include "screens/event_search/events_workspace.h"
 #include "screens/installers.h"
 #include "screens/screen_host.h"
@@ -24,6 +35,7 @@
 #include "support/qt_test_util.h"
 #include "ui/kit/danger_confirm.h"
 #include "ui/kit/data_table.h"
+#include "ui/help_button.h"
 #include "ui/kit/screen_state.h"
 #include "ui/main_window.h"
 #include "ui/theme.h"
@@ -73,6 +85,8 @@ class EventSearchPageTest : public ::testing::Test {
     s.rest = &rest_;
     s.zone = kSeoul;
     s.now = [] { return kNow; };
+    s.csv_path = [this] { return csv_file_; };
+    s.me = {QStringLiteral("u1"), QStringLiteral("관제1")};
     EvidencePage::Deps e;
     e.rest = &rest_;
     e.zone = kSeoul;
@@ -81,12 +95,38 @@ class EventSearchPageTest : public ::testing::Test {
     ws_->resize(1440, 860);
     page_ = ws_->search();
     page_->refreshCameras();
-    ASSERT_TRUE(waitFor([&] { return find<QListWidget>("S6-04-list")->count() == 2; }));
+    // 지역(GET /regions)이 없으면 평면 목록, 저장한 필터(GET /me/layout)가 없으면 서버 준비 중
+    ASSERT_TRUE(waitFor([&] {
+      return page_->cameraTree()->topLevelItemCount() == 2 &&
+             find("S6-01-state")->property("screenState").toString() != QLatin1String("loading") &&
+             http_.requests("GET", "/api/v1/regions").size() == 1;
+    }));
+  }
+
+  QTreeWidgetItem* camera(int i) const { return page_->cameraTree()->topLevelItem(i); }
+  QString alarmText() const { return find("S6-10-alarm")->property("plainText").toString(); }
+  // 처음 조건(최근 7일 · 매일 22~06 · 월~금)에서 시각대를 끈다 — 시각대와 상관없는 시험용
+  void todOff() {
+    if (find<QAbstractButton>("S6-03-toggle")->isChecked()) find<QAbstractButton>("S6-03-toggle")->click();
   }
 
   template <class T = QWidget>
   T* find(const QString& name) const {
     return ws_->findChild<T*>(name);
+  }
+  // ? 단추는 objectName 이 공용 helpButton(원 모양 QSS)이라 요소 ID 를 property("elementId") 에 둔다
+  QWidget* findId(const QString& id) const {
+    if (QWidget* w = find(id)) return w;
+    for (QWidget* w : ws_->findChildren<QWidget*>())
+      if (w->property("elementId").toString() == id) return w;
+    return nullptr;
+  }
+  // 와이어프레임 r.pick 흉내 — 표 · 카드의 그 줄을 마우스로 누른다
+  void clickRow(QAbstractItemView* view, int row) {
+    ws_->show();
+    const QModelIndex idx = view->model()->index(row, 0);
+    ASSERT_TRUE(waitFor([&] { return view->isVisible() && !view->visualRect(idx).isEmpty(); }));
+    QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, view->visualRect(idx).center());
   }
 
   QString phase() const { return find("S6-08")->property("searchPhase").toString(); }
@@ -101,6 +141,7 @@ class EventSearchPageTest : public ::testing::Test {
   json first_ = json::array({event("e1", "a", at(kToday, 14, 0), 3), event("e2", "b", at(kToday, 13, 0), 1, true),
                              event("e3", "a", at(kToday, 12, 0), 2, false, "AL-7")});
   std::string next_ = "";
+  QString csv_file_;
   std::unique_ptr<EventsWorkspace> ws_;
   EventSearchPage* page_ = nullptr;
 };
@@ -110,24 +151,71 @@ class EventSearchPageTest : public ::testing::Test {
 // 화면 요소는 와이어프레임 요소 ID 로 찾을 수 있다.
 TEST_F(EventSearchPageTest, ElementIds) {
   for (const char* id : {"S6", "S6-01", "S6-02", "S6-02-today", "S6-02-7d", "S6-02-from", "S6-02-to", "S6-03", "S6-03-toggle",
-                         "S6-04", "S6-04-list", "S6-05", "S6-05-motion", "S6-05-severity", "S6-06", "S6-06-acked",
-                         "S6-06-search", "S6-07", "S6-08", "S6-08-download", "S6-08-export", "S6-09", "S6-09-state",
-                         "S6-10", "S6-11-play", "S6-11-ack", "S6-11-export", "S6-11-bookmark", "S21", "S21-01", "S21-02",
-                         "S21-04-unlock", "S21-05-intake", "S6-tab", "S21-tab"})
-    EXPECT_NE(find(QString::fromLatin1(id)), nullptr) << id;
-  // 서버에 없는 것은 서버 준비 중
-  EXPECT_EQ(find("S6-07-state")->property("screenState").toString(), QStringLiteral("server_pending"));
-  EXPECT_EQ(find("S6-10-snapshot-state")->property("screenState").toString(), QStringLiteral("server_pending"));
+                         "S6-04", "S6-04-list", "S6-04-help", "S6-05", "S6-05-motion", "S6-05-motion-count", "S6-05-system",
+                         "S6-06", "S6-06-acked", "S6-06-search", "S6-06-save", "S6-07", "S6-07-bars", "S6-08", "S6-08-hour",
+                         "S6-08-excluded", "S6-08-thumbs", "S6-08-list", "S6-08-csv", "S6-08-searching", "S6-08-cancel",
+                         "S6-08-skeletons", "S6-09", "S6-09-cards", "S6-09-list", "S6-09-state", "S6-10", "S6-10-snapshot-state",
+                         "S6-11-memo", "S6-11-play", "S6-11-ack", "S6-11-export", "S6-11-bookmark", "S21", "S21-head",
+                         "S21-help", "S21-01", "S21-01-filter-expired", "S21-01-legend", "S21-02", "S21-02-link", "S21-02-memo",
+                         "S21-04", "S21-04-unlock", "S21-05", "S21-05-steps", "S21-05-intake", "S21-05-close", "S6-tab", "S21-tab"})
+    EXPECT_NE(findId(QString::fromLatin1(id)), nullptr) << id;
+  // ? 단추는 모두 공용 helpButton 모양(원 테두리) — objectName 을 요소 ID 로 바꾸면 공용 QSS 가 빠진다
+  for (ui::HelpButton* h : ws_->findChildren<ui::HelpButton*>()) EXPECT_EQ(h->objectName(), QStringLiteral("helpButton"));
+  for (const char* id : {"S6-01-help", "S6-04-help", "S6-05-help", "S21-help"})
+    EXPECT_NE(qobject_cast<ui::HelpButton*>(findId(QString::fromLatin1(id))), nullptr) << id;
+  // 저장한 필터는 계정 레이아웃에 칸이 없어 서버 준비 중, [필터 저장] 비활성 + 툴팁. CSV 는 검색 전이라 비활성.
   EXPECT_EQ(find("S6-01-state")->property("screenState").toString(), QStringLiteral("server_pending"));
+  EXPECT_FALSE(find("S6-06-save")->isEnabled());
+  EXPECT_TRUE(find("S6-06-save")->toolTip().startsWith(QStringLiteral("서버 준비 중")));
+  EXPECT_FALSE(find("S6-08-csv")->isEnabled());
+  EXPECT_FALSE(find("S6-08-csv")->toolTip().isEmpty());
+  EXPECT_EQ(find("S6-07-state")->property("screenState").toString(), QStringLiteral("empty"));
+  // 결과는 썸네일 보기가 처음(와이어프레임)
+  EXPECT_EQ(find("S6-09")->property("view").toString(), QStringLiteral("thumb"));
+  EXPECT_EQ(page_->view(), EventSearchPage::View::Thumb);
+  // 처음 조건 = 와이어프레임 처음 상태: 최근 7일 · 매일 22:00~06:00(+1일) · 월~금 · 침입 · 라인 · 모션
+  EXPECT_TRUE(find<QAbstractButton>("S6-02-7d")->isChecked());
+  EXPECT_TRUE(find<QAbstractButton>("S6-03-toggle")->isChecked());
+  EXPECT_TRUE(find("S6-03-nextDay")->isVisibleTo(ws_.get()));
+  EXPECT_TRUE(find<QAbstractButton>("S6-03-dow-5")->isChecked());
+  EXPECT_FALSE(find<QAbstractButton>("S6-03-dow-6")->isChecked());
+  const EventQuery q = page_->query();
+  EXPECT_EQ(q.types, (QStringList{QStringLiteral("intrusion"), QStringLiteral("line_crossing"), QStringLiteral("motion")}));
+  EXPECT_EQ(q.dow_mask, 0x1f);
+  // 시스템 이벤트 줄은 서버 유형 둘을 묶는다
+  find<QCheckBox>("S6-05-system")->setChecked(true);
+  EXPECT_TRUE(page_->query().types.contains(QStringLiteral("camera.offline")));
+  EXPECT_TRUE(page_->query().types.contains(QStringLiteral("recording.failed")));
+  // S21 머리: ? 는 세그먼트 바로 뒤(와이어프레임) — 탭을 바꾸면 세그먼트가 그 앞에 붙는다
+  ws_->showTab(EventsWorkspace::Tab::Evidence);
+  auto* bar = qobject_cast<QBoxLayout*>(find("S21-head")->layout());
+  ASSERT_NE(bar, nullptr);
+  EXPECT_EQ(bar->indexOf(find("eventsTabs")), 0);
+  EXPECT_EQ(bar->indexOf(findId("S21-help")), 1);
+}
+
+// 탭 세그먼트는 보이는 화면의 위 줄 맨 앞에 붙는다(따로 탭 줄을 두지 않는다).
+TEST_F(EventSearchPageTest, TabSegmentDocksIntoTopBar) {
+  QWidget* seg = find("eventsTabs");
+  ASSERT_NE(seg, nullptr);
+  EXPECT_EQ(seg->parentWidget(), find("S6-01"));
+  find<QAbstractButton>("S21-tab")->click();
+  EXPECT_EQ(ws_->tab(), EventsWorkspace::Tab::Evidence);
+  EXPECT_EQ(seg->parentWidget(), find("S21-head"));
+  find<QAbstractButton>("S6-tab")->click();
+  EXPECT_EQ(seg->parentWidget(), find("S6-01"));
 }
 
 // 필터 → GET /events 인자, 결과 표, 맨 위 선택 · 상세.
 TEST_F(EventSearchPageTest, SearchSendsFilterAndFillsTable) {
+  todOff();
   find<QAbstractButton>("S6-02-7d")->click();
-  find<QListWidget>("S6-04-list")->item(1)->setCheckState(Qt::Checked);
+  camera(1)->setCheckState(0, Qt::Checked);
+  find<QCheckBox>("S6-05-intrusion")->setChecked(false);
+  find<QCheckBox>("S6-05-line_crossing")->setChecked(false);
   find<QCheckBox>("S6-05-motion")->setChecked(true);
-  find<QComboBox>("S6-05-severity")->setCurrentIndex(1);
   find<QComboBox>("S6-06-acked")->setCurrentIndex(1);
+  EXPECT_EQ(find<QLabel>("S6-04-count")->text(), QStringLiteral("1 / 2대"));
   EXPECT_TRUE(find("S6-06-search")->property("dirty").toBool());
   searchAndWait();
   EXPECT_FALSE(find("S6-06-search")->property("dirty").toBool());
@@ -138,8 +226,10 @@ TEST_F(EventSearchPageTest, SearchSendsFilterAndFillsTable) {
   EXPECT_EQ(q.queryItemValue("to").toLongLong(), at(kToday.addDays(1), 0, 0));
   EXPECT_EQ(q.queryItemValue("cameras"), QStringLiteral("b"));
   EXPECT_EQ(q.queryItemValue("types"), QStringLiteral("motion"));
-  EXPECT_EQ(q.queryItemValue("severity"), QStringLiteral("2"));
+  EXPECT_FALSE(q.hasQueryItem("severity"));
   EXPECT_EQ(q.queryItemValue("acked"), QStringLiteral("false"));
+  EXPECT_EQ(q.queryItemValue("facets"), QStringLiteral("hour,type"));
+  EXPECT_FALSE(q.hasQueryItem("dow"));
 
   EXPECT_EQ(phase(), QStringLiteral("done"));
   EXPECT_EQ(page_->resultState()->state(), SState::Ready);
@@ -151,20 +241,37 @@ TEST_F(EventSearchPageTest, SearchSendsFilterAndFillsTable) {
   EXPECT_EQ(model->index(1, 3).data().toString(), QStringLiteral("✓ 확인됨"));
   EXPECT_EQ(find<QLabel>("S6-08-count")->text(), QStringLiteral("3건"));
   EXPECT_EQ(find<QLabel>("S6-10-camera")->text(), QStringLiteral("정문"));
-  EXPECT_EQ(find<QLabel>("S6-10-alarm")->text(), QStringLiteral("없음 · 정보 이벤트"));
+  EXPECT_EQ(alarmText(), QStringLiteral("없음 · 정보 이벤트"));
+  // 결과가 있으면 CSV 를 누를 수 있다
+  EXPECT_TRUE(find("S6-08-csv")->isEnabled());
+  // 서버가 facets 를 주지 않으면 분포만 서버 준비 중, 유형 건수는 비어 있다(받은 쪽으로 지어내지 않는다)
+  EXPECT_EQ(find("S6-07-state")->property("screenState").toString(), QStringLiteral("server_pending"));
+  EXPECT_TRUE(find<QLabel>("S6-05-motion-count")->text().isEmpty());
+  EXPECT_FALSE(find("S6-08-excluded")->isVisibleTo(ws_.get()));
 }
 
-// 매일 시각대 · 요일: 시각대는 서버 인자, 요일은 받은 뒤 거른다.
+// 매일 시각대 · 요일(toggleTod · dw.pick): 시각대는 서버 인자, 요일은 서버 인자 + 받은 뒤 다시 거른다.
 TEST_F(EventSearchPageTest, TimeOfDayAndWeekday) {
-  find<QAbstractButton>("S6-03-toggle")->click();
+  // 처음 = 켬(22:00~06:00 · 월~금)
+  ASSERT_TRUE(find<QAbstractButton>("S6-03-toggle")->isChecked());
   EXPECT_TRUE(find("S6-03-nextDay")->isVisibleTo(ws_.get()));  // 22:00~06:00 = 자정 넘김
   find<QAbstractButton>("S6-03-dow-5")->click();                // 금요일 끔(2026-10-23 은 금요일)
+  find<QAbstractButton>("S6-03-dow-7")->click();                // 일요일 켬
   searchAndWait();
   const QUrlQuery q = http_.requests("GET", "/api/v1/events").last().query;
   EXPECT_EQ(q.queryItemValue("tod_from", QUrl::FullyDecoded), QStringLiteral("22:00"));
   EXPECT_EQ(q.queryItemValue("tod_to", QUrl::FullyDecoded), QStringLiteral("06:00"));
+  EXPECT_EQ(q.queryItemValue("dow", QUrl::FullyDecoded), QStringLiteral("1-4,7"));
   EXPECT_EQ(page_->events().size(), 0);
   EXPECT_EQ(page_->resultState()->state(), SState::Empty);
+  // 끄면 시각대 줄이 숨고 인자도 빠진다
+  find<QAbstractButton>("S6-03-toggle")->click();
+  EXPECT_FALSE(find("S6-03-row")->isVisibleTo(ws_.get()));
+  searchAndWait();
+  const QUrlQuery q2 = http_.requests("GET", "/api/v1/events").last().query;
+  EXPECT_FALSE(q2.hasQueryItem("tod_from"));
+  EXPECT_FALSE(q2.hasQueryItem("dow"));
+  EXPECT_EQ(page_->events().size(), 3);
 }
 
 // 필터 안 어디서든 Enter = 검색(목록 · 입력 칸이 키를 먹지 않는다).
@@ -201,10 +308,76 @@ TEST_F(EventSearchPageTest, EmptyThenWidenToMonth) {
   searchAndWait();
   EXPECT_EQ(page_->resultState()->state(), SState::Empty);
   EXPECT_EQ(find<QLabel>("S6-08-count")->text(), QStringLiteral("0건"));
-  emit page_->resultState()->actionRequested();
+  // 0건 카드의 [이번 달로 넓히기] 단추를 누른다(신호를 바로 쏘지 않는다)
+  auto* widen = page_->resultState()->findChild<QPushButton*>(QStringLiteral("stateAction"));
+  ASSERT_NE(widen, nullptr);
+  ASSERT_TRUE(widen->isVisibleTo(ws_.get()));
+  EXPECT_EQ(widen->text(), QStringLiteral("이번 달로 넓히기"));
+  widen->click();
   ASSERT_TRUE(waitFor([&] { return http_.requests("GET", "/api/v1/events").size() == 2 && phase() == "done"; }));
   EXPECT_EQ(http_.requests("GET", "/api/v1/events").last().query.queryItemValue("from").toLongLong(),
             at(QDate(2026, 10, 1), 0, 0));
+  EXPECT_TRUE(find<QAbstractButton>("S6-02-month")->isChecked());
+}
+
+namespace {
+json hourFacets();  // 아래(HourBarPickAndClear 앞)에 있다
+}  // namespace
+
+// 와이어프레임 search(patch) = { phase: searching, hour: -1, memo: false } — [검색] · Enter · [이번 달로 넓히기] 는 막대로 고른
+// 시각 거름을 풀고 조치 메모 창을 닫는다. 막대(br.pick)와 [다시 시도]만 고른 시각을 그대로 싣는다.
+TEST_F(EventSearchPageTest, RunSearchClearsHourAndMemo) {
+  http_.route("GET", "/api/v1/events", [this](const FakeHttpServer::Request& r) {
+    json body = {{"events", first_}, {"next_cursor", ""}};
+    if (r.query.hasQueryItem("facets")) body["facets"] = hourFacets();
+    return Response::json(200, body);
+  });
+  todOff();
+  searchAndWait();
+  page_->pickHour(2);
+  ASSERT_TRUE(waitFor([&] { return phase() == QLatin1String("done") && page_->pickedHour() == 2; }));
+  EXPECT_EQ(http_.requests("GET", "/api/v1/events").last().query.queryItemValue("tod_from", QUrl::FullyDecoded),
+            QStringLiteral("02:00"));
+  // 알람 연결 이벤트의 조치 메모 창을 연 채로 [검색]
+  clickRow(page_->cards(), 2);  // e3 — AL-7
+  find<QPushButton>("S6-11-ack")->click();
+  ASSERT_TRUE(find("S6-11-memo")->isVisibleTo(ws_.get()));
+  const auto before = http_.requests("GET", "/api/v1/events").size();
+  find<QPushButton>("S6-06-search")->click();
+  EXPECT_FALSE(find("S6-11-memo")->isVisibleTo(ws_.get()));  // 응답을 기다리지 않고 바로 닫힌다
+  EXPECT_EQ(page_->pickedHour(), -1);
+  ASSERT_TRUE(waitFor([&] { return http_.requests("GET", "/api/v1/events").size() == before + 1 && phase() == "done"; }));
+  QUrlQuery q = http_.requests("GET", "/api/v1/events").last().query;
+  EXPECT_FALSE(q.hasQueryItem("tod_from"));
+  EXPECT_TRUE(q.hasQueryItem("facets"));
+  EXPECT_FALSE(find("S6-08-hour")->isVisibleTo(ws_.get()));
+  EXPECT_EQ(page_->hourBars()->selected(), -1);
+
+  // 막대로 고른 검색이 실패 → 띠의 [다시 시도] 는 고른 시각 그대로 다시 보낸다
+  http_.route("GET", "/api/v1/events", [](const auto&) { return Response::error(500, "internal", "고장"); });
+  page_->pickHour(4);
+  ASSERT_TRUE(waitFor([&] { return phase() == QLatin1String("error"); }));
+  http_.route("GET", "/api/v1/events", [](const auto&) {
+    return Response::json(200, {{"events", json::array()}, {"next_cursor", ""}});
+  });
+  auto* retry = page_->resultState()->findChild<QPushButton*>(QStringLiteral("stateBannerRetry"));
+  ASSERT_NE(retry, nullptr);
+  ASSERT_TRUE(retry->isVisibleTo(ws_.get()));
+  retry->click();
+  ASSERT_TRUE(waitFor([&] { return phase() == QLatin1String("done"); }));
+  EXPECT_EQ(page_->pickedHour(), 4);
+  EXPECT_EQ(http_.requests("GET", "/api/v1/events").last().query.queryItemValue("tod_from", QUrl::FullyDecoded),
+            QStringLiteral("04:00"));
+  // 0건 → [이번 달로 넓히기] 는 시각을 푼다
+  ASSERT_EQ(page_->resultState()->state(), SState::Empty);
+  auto* widen = page_->resultState()->findChild<QPushButton*>(QStringLiteral("stateAction"));
+  ASSERT_TRUE(widen && widen->isVisibleTo(ws_.get()));
+  widen->click();
+  ASSERT_TRUE(waitFor([&] { return phase() == QLatin1String("done"); }));
+  EXPECT_EQ(page_->pickedHour(), -1);
+  q = http_.requests("GET", "/api/v1/events").last().query;
+  EXPECT_FALSE(q.hasQueryItem("tod_from"));
+  EXPECT_EQ(q.queryItemValue("from").toLongLong(), at(QDate(2026, 10, 1), 0, 0));
 }
 
 // 404 → 서버 준비 중 · 403 → 권한 없음 · 연결 실패는 직전 결과를 흐리게 두고 오류.
@@ -233,11 +406,29 @@ TEST_F(EventSearchPageTest, CancelDropsLateResponse) {
   });
   page_->search();
   EXPECT_EQ(phase(), QStringLiteral("searching"));
+  // 검색 중(isSearching) = 진행 카드(스피너 · "검색 중…" · n대 · 기간 · [취소]) + 자리표시 카드 8장, 건수 "— 건"
+  auto* views = find<QStackedWidget>("S6-09");
+  EXPECT_EQ(views->currentWidget(), find("S6-08-searching"));
   EXPECT_TRUE(find("S6-08-cancel")->isVisibleTo(ws_.get()));
+  EXPECT_EQ(find<QLabel>("S6-08-progress-meta")->text(), QStringLiteral("2대 · 최근 7일 합계"));
+  EXPECT_EQ(find<SkeletonGrid>("S6-08-skeletons")->count(), EventSearchPage::kSkeletons);
+  EXPECT_EQ(find<QLabel>("S6-08-count")->text(), QStringLiteral("— 건"));
+  ASSERT_TRUE(waitFor([&] { return http_.requests("GET", "/api/v1/events").size() == 1; }));  // 첫 요청이 서버에 닿았다
   find<QPushButton>("S6-08-cancel")->click();
   EXPECT_EQ(phase(), QStringLiteral("idle"));
-  QTest::qWait(600);
-  EXPECT_EQ(page_->table()->model()->rowCount(), 0);
+  EXPECT_EQ(page_->resultState()->state(), SState::Empty);
+  EXPECT_EQ(views->currentWidget(), page_->cards());  // 썸네일 보기로 돌아온다
+  // 더 늦게 오는(600ms) 두 번째 검색이 끝날 때면 취소한 첫 응답(300ms)은 이미 왔다 — 그것이 표에 붙지 않았어야 한다
+  http_.route("GET", "/api/v1/events", [](const auto&) {
+    Response r = Response::json(200, {{"events", json::array({event("z1", "a", at(kToday, 9, 0))})}, {"next_cursor", ""}});
+    r.delay_ms = 600;
+    return r;
+  });
+  page_->search();
+  ASSERT_TRUE(waitFor([&] { return phase() == QLatin1String("done"); }));
+  ASSERT_EQ(page_->events().size(), 1);
+  EXPECT_EQ(page_->events()[0].id, QStringLiteral("z1"));
+  EXPECT_EQ(page_->table()->model()->rowCount(), 1);
 }
 
 // 정보 이벤트는 바로 확인, 알람 연결 이벤트는 조치 메모(필수) → 알람 처리 요청.
@@ -249,8 +440,9 @@ TEST_F(EventSearchPageTest, AcknowledgeInfoAndAlarmEvent) {
   EXPECT_FALSE(find("S6-11-ack")->isVisibleTo(ws_.get()));
 
   QSignalSpy notices(page_, &EventSearchPage::notice);
-  page_->table()->selectRow(2);  // e3 — 알람 AL-7
-  EXPECT_EQ(find<QLabel>("S6-10-alarm")->text(), QStringLiteral("AL-7"));
+  page_->table()->selectRow(2);  // e3 — 알람 AL-7(처리 담당 없음)
+  EXPECT_EQ(alarmText(), QStringLiteral("AL-7 · 미처리"));
+  EXPECT_TRUE(find<QLabel>("S6-10-alarm")->text().contains(QStringLiteral("href=\"alarm:AL-7\"")));
   find<QPushButton>("S6-11-ack")->click();
   EXPECT_TRUE(find("S6-11-memo")->isVisibleTo(ws_.get()));
   EXPECT_FALSE(find("S6-11-memo-ok")->isEnabled());
@@ -265,13 +457,15 @@ TEST_F(EventSearchPageTest, AcknowledgeInfoAndAlarmEvent) {
   EXPECT_EQ(page_->table()->model()->index(2, 3).data().toString(), QStringLiteral("○ 미확인"));
 }
 
-// 다중 선택 → download.open · export.open, 줄 활성화 · [이 시점 재생] → playback.open(5초 전), 북마크 → bookmark.add.
+// 다중 선택 → download.open(오른쪽 단추 메뉴) · export.open([내보내기]), 줄 활성화 · [이 시점 재생] → playback.open(5초 전),
+// 북마크 → bookmark.add, 알람 번호 링크 → alarm.open.
 TEST_F(EventSearchPageTest, IntentsFromSelection) {
   searchAndWait();
   QSignalSpy intents(page_, &EventSearchPage::intentRequested);
   page_->table()->selectAll();
-  find<QPushButton>("S6-08-download")->click();
-  find<QPushButton>("S6-08-export")->click();
+  EXPECT_EQ(find("S6-11-export")->toolTip(), QStringLiteral("고른 이벤트 3건의 구간을 내보내기(S5)"));
+  page_->downloadSelected();  // 메뉴 "내려받기 — 3건"
+  find<QPushButton>("S6-11-export")->click();
   ASSERT_EQ(intents.size(), 2);
   EXPECT_EQ(intents[0][0].toString(), QStringLiteral("download.open"));
   EXPECT_EQ(intents[1][0].toString(), QStringLiteral("export.open"));
@@ -286,10 +480,17 @@ TEST_F(EventSearchPageTest, IntentsFromSelection) {
   EXPECT_EQ(intents[2][0].toString(), QStringLiteral("playback.open"));
   EXPECT_EQ(intents[2][1].toMap().value("cameras").toStringList(), QStringList{QStringLiteral("b")});
   EXPECT_EQ(intents[2][1].toMap().value("at_us").toLongLong(), at(kToday, 13, 0) - kClipBeforeUs);
-  find<QPushButton>("S6-11-bookmark")->click();
+  find<QAbstractButton>("S6-11-bookmark")->click();
   ASSERT_EQ(intents.size(), 4);
   EXPECT_EQ(intents[3][0].toString(), QStringLiteral("bookmark.add"));
   EXPECT_EQ(intents[3][1].toMap().value("camera").toString(), QStringLiteral("b"));
+  // 알람 번호(S6-10 알람 칸 링크) → 알람 콘솔
+  page_->table()->selectRow(2);
+  emit find<QLabel>("S6-10-alarm")->linkActivated(QStringLiteral("alarm:AL-7"));
+  ASSERT_EQ(intents.size(), 5);
+  EXPECT_EQ(intents[4][0].toString(), QStringLiteral("alarm.open"));
+  EXPECT_EQ(intents[4][1].toMap().value("alarm").toString(), QStringLiteral("AL-7"));
+  EXPECT_EQ(intents[4][1].toMap().value("event").toString(), QStringLiteral("e3"));
 }
 
 // events.search — 카메라 · 기간 · 유형을 채우고 바로 찾는다(목록에 없는 유형도 싣는다).
@@ -302,9 +503,16 @@ TEST_F(EventSearchPageTest, OpenSearchFillsConditions) {
   EXPECT_EQ(q.queryItemValue("to").toLongLong(), at(kToday, 10, 1));  // 끝 분 포함
   EXPECT_EQ(q.queryItemValue("types"), QStringLiteral("camera.offline_x"));
   EXPECT_TRUE(find<QAbstractButton>("S6-02-custom")->isChecked());
+  // 다른 화면이 연 검색은 그 구간 전부 — 매일 시각대 · 요일은 끈다
+  EXPECT_FALSE(find<QAbstractButton>("S6-03-toggle")->isChecked());
+  EXPECT_FALSE(q.hasQueryItem("tod_from"));
+  // 초기화 = 와이어프레임 처음 조건(최근 7일 · 시각대 켬 · 기본 유형 · 전체 카메라)
   page_->resetFilter();
-  EXPECT_TRUE(page_->query().types.isEmpty());
+  EXPECT_EQ(page_->query().types,
+            (QStringList{QStringLiteral("intrusion"), QStringLiteral("line_crossing"), QStringLiteral("motion")}));
   EXPECT_TRUE(page_->query().cameras.isEmpty());
+  EXPECT_TRUE(find<QAbstractButton>("S6-02-7d")->isChecked());
+  EXPECT_TRUE(find<QAbstractButton>("S6-03-toggle")->isChecked());
 }
 
 // S21: 서버에 북마크가 없으면 서버 준비 중, 있으면 목록 · 거름 · 상세 · 잠금 해제 막힘 · 확인 창.
@@ -339,13 +547,38 @@ TEST_F(EventSearchPageTest, EvidencePendingThenList) {
   ASSERT_EQ(ev->visible().size(), 2);
   EXPECT_EQ(ev->visible()[0].id, QStringLiteral("b2"));
   EXPECT_FALSE(find("S21-04-unlock")->isEnabled());
-  EXPECT_EQ(find<QLabel>("S21-04-blocked")->text(), QStringLiteral("⊘ 열람 요구 #12 이 걸려 있어 해제할 수 없습니다"));
+  EXPECT_EQ(find<QLabel>("S21-04-blocked")->text(), QStringLiteral("⊘ 열린 열람 요구 #12 이 걸려 있어 해제할 수 없습니다"));
   EXPECT_TRUE(find("S21-05")->isVisibleTo(ws_.get()));
   EXPECT_EQ(ev->askUnlock(), nullptr);
 
-  ev->selectRow(1);  // b3
-  ASSERT_TRUE(find("S21-04-unlock")->isEnabled());
-  ui::kit::DangerConfirm* dlg = ev->askUnlock();
+  clickRow(ev->table(), 1);  // b3 — 줄을 마우스로 고르면 상세가 바뀐다(r.pick)
+  EXPECT_EQ(find<QLabel>("S21-02-title")->text(), QStringLiteral("출입 기록"));
+  auto* unlock = find<QPushButton>("S21-04-unlock");
+  ASSERT_TRUE(unlock->isEnabled());
+  // [잠금 해제] = 와이어프레임 class="b d"(bb 바탕 · rect 글자) — 공용 보조 버튼 모양이 아니다
+  {
+    const QImage img = unlock->grab().toImage();
+    const QColor bg = img.pixelColor(img.width() / 2, 4), want = ui::ThemeManager::instance().color(u"bb");
+    EXPECT_LE(std::abs(bg.red() - want.red()) + std::abs(bg.green() - want.green()) + std::abs(bg.blue() - want.blue()), 12)
+        << bg.name().toStdString();
+  }
+  auto openConfirm = [&] {
+    unlock->click();
+    return ev->findChild<ui::kit::DangerConfirm*>(QStringLiteral("S21-04-confirm"));
+  };
+  // cancelUnlock — [취소] · Esc 는 아무것도 보내지 않고 닫는다(기본 버튼 = 취소)
+  QPointer<ui::kit::DangerConfirm> c1 = openConfirm();
+  ASSERT_NE(c1, nullptr);
+  EXPECT_TRUE(c1->cancelButton()->isDefault());
+  c1->cancelButton()->click();
+  ASSERT_TRUE(waitFor([&] { return c1.isNull(); }));
+  QPointer<ui::kit::DangerConfirm> c2 = openConfirm();
+  ASSERT_NE(c2, nullptr);
+  QTest::keyClick(c2.data(), Qt::Key_Escape);
+  ASSERT_TRUE(waitFor([&] { return c2.isNull(); }));
+  EXPECT_TRUE(http_.requests("POST", "/api/v1/bookmarks/b3/unlock").isEmpty());
+  // doUnlock
+  ui::kit::DangerConfirm* dlg = openConfirm();
   ASSERT_NE(dlg, nullptr);
   auto* pw = dlg->findChild<QLineEdit*>(QStringLiteral("S21-04-password"));
   ASSERT_NE(pw, nullptr);
@@ -359,6 +592,791 @@ TEST_F(EventSearchPageTest, EvidencePendingThenList) {
   const json body = http_.requests("POST", "/api/v1/bookmarks/b3/unlock")[0].json();
   EXPECT_EQ(body["reason"], "사건 종결");
   EXPECT_EQ(body["password"], "secret");
+}
+
+namespace {
+
+json hourFacets() {
+  json h = json::array();
+  for (int i = 0; i < 24; ++i) h.push_back(i + 1);
+  return {{"hour", h}, {"type", {{"motion", 384}, {"intrusion", {{"count", 212}, {"severity", 3}}}}}};
+}
+
+}  // namespace
+
+// 와이어프레임 br.pick · clearHour: 막대 = 그 한 시간만(tod_from/to 로 다시 찾음 · 분포 유지), 같은 막대 · 칩 ✕ = 풀기.
+TEST_F(EventSearchPageTest, HourBarPickAndClear) {
+  http_.route("GET", "/api/v1/events", [this](const FakeHttpServer::Request& r) {
+    json body = {{"events", first_}, {"next_cursor", ""}, {"total", 1284}, {"excluded_cameras", 2}};
+    if (r.query.hasQueryItem("facets")) body["facets"] = hourFacets();
+    return Response::json(200, body);
+  });
+  todOff();
+  searchAndWait();
+  EXPECT_EQ(find("S6-07-state")->property("screenState").toString(), QStringLiteral("ready"));
+  ASSERT_EQ(page_->hourBars()->counts().size(), 24);
+  EXPECT_EQ(find<QLabel>("S6-08-count")->text(), QStringLiteral("1,284건"));
+  EXPECT_TRUE(find("S6-08-excluded")->isVisibleTo(ws_.get()));
+  EXPECT_EQ(find<QLabel>("S6-08-excluded")->text(), QStringLiteral("권한 밖 2대 제외"));
+  EXPECT_EQ(find<QLabel>("S6-05-motion-count")->text(), QStringLiteral("384"));
+  EXPECT_TRUE(find<QLabel>("S6-05-intrusion-name")->text().contains(QStringLiteral("◆")));
+  EXPECT_FALSE(find("S6-08-hour")->isVisibleTo(ws_.get()));
+
+  // 02시 막대를 누른다(마우스)
+  ws_->show();
+  HourBars* bars = page_->hourBars();
+  ASSERT_TRUE(waitFor([&] { return bars->isVisible() && bars->width() > 100; }));
+  QTest::mouseClick(bars, Qt::LeftButton, {}, bars->barRect(2).center());
+  ASSERT_TRUE(waitFor([&] { return http_.requests("GET", "/api/v1/events").size() == 2 && phase() == "done"; }));
+  QUrlQuery q = http_.requests("GET", "/api/v1/events").last().query;
+  EXPECT_EQ(q.queryItemValue("tod_from", QUrl::FullyDecoded), QStringLiteral("02:00"));
+  EXPECT_EQ(q.queryItemValue("tod_to", QUrl::FullyDecoded), QStringLiteral("03:00"));
+  EXPECT_FALSE(q.hasQueryItem("facets"));
+  EXPECT_EQ(page_->pickedHour(), 2);
+  EXPECT_EQ(bars->selected(), 2);
+  EXPECT_EQ(bars->counts().size(), 24);  // 분포는 그대로
+  EXPECT_TRUE(find("S6-08-hour")->isVisibleTo(ws_.get()));
+  EXPECT_EQ(find<QAbstractButton>("S6-08-hour")->text(), QStringLiteral("02시만 ✕"));
+  EXPECT_EQ(find<QLabel>("S6-08-count")->text(), QStringLiteral("3건"));  // 그 시각의 facets 건수
+
+  // 칩 ✕ = 풀기 → 전체 조건으로 다시(facets 포함)
+  find<QAbstractButton>("S6-08-hour")->click();
+  ASSERT_TRUE(waitFor([&] { return http_.requests("GET", "/api/v1/events").size() == 3 && phase() == "done"; }));
+  q = http_.requests("GET", "/api/v1/events").last().query;
+  EXPECT_FALSE(q.hasQueryItem("tod_from"));
+  EXPECT_TRUE(q.hasQueryItem("facets"));
+  EXPECT_EQ(page_->pickedHour(), -1);
+  EXPECT_FALSE(find("S6-08-hour")->isVisibleTo(ws_.get()));
+  // 같은 막대를 두 번 = 풀기
+  page_->pickHour(5);
+  ASSERT_TRUE(waitFor([&] { return phase() == QLatin1String("done") && page_->pickedHour() == 5; }));
+  page_->pickHour(5);
+  EXPECT_EQ(page_->pickedHour(), -1);
+}
+
+// 와이어프레임 viewThumb · viewList: 같은 결과 · 같은 선택을 카드와 표로.
+TEST_F(EventSearchPageTest, ViewToggleKeepsSelection) {
+  searchAndWait();
+  EXPECT_EQ(page_->view(), EventSearchPage::View::Thumb);
+  EXPECT_EQ(page_->cards()->model()->rowCount(), 3);
+  page_->table()->selectRow(1);
+  find<QAbstractButton>("S6-08-list")->click();
+  EXPECT_EQ(page_->view(), EventSearchPage::View::List);
+  EXPECT_EQ(find("S6-09")->property("view").toString(), QStringLiteral("list"));
+  EXPECT_TRUE(find<QAbstractButton>("S6-08-list")->isChecked());
+  EXPECT_EQ(page_->selectedEvents().size(), 1);
+  EXPECT_EQ(page_->selectedEvents()[0].id, QStringLiteral("e2"));
+  find<QAbstractButton>("S6-08-thumbs")->click();
+  EXPECT_EQ(page_->view(), EventSearchPage::View::Thumb);
+  EXPECT_EQ(page_->cards()->selectionModel()->currentIndex().row(), 1);
+  // 카드를 누르면 그 이벤트가 상세에(r.pick)
+  ws_->show();
+  const QModelIndex third = page_->cards()->model()->index(2, 0);
+  ASSERT_TRUE(waitFor([&] { return page_->cards()->isVisible() && !page_->cards()->visualRect(third).isEmpty(); }));
+  const QRect r = page_->cards()->visualRect(third);
+  QTest::mouseClick(page_->cards()->viewport(), Qt::LeftButton, {}, r.center());
+  EXPECT_TRUE(alarmText().startsWith(QStringLiteral("AL-7")));
+}
+
+// 0건(와이어프레임 widenMonth · resetFilter): 원인 + [이번 달로 넓히기](주 버튼) + [필터 초기화] → 초기화하고 다시 찾는다.
+TEST_F(EventSearchPageTest, EmptyResetFilterSearchesAgain) {
+  first_ = json::array();
+  searchAndWait();  // 처음 조건 그대로
+  ASSERT_EQ(page_->resultState()->state(), SState::Empty);
+  auto* body = page_->resultState()->findChild<QLabel*>(QStringLiteral("stateBody"));
+  ASSERT_NE(body, nullptr);
+  EXPECT_EQ(body->text(), QStringLiteral("최근 7일 · 매일 22:00~06:00 · 카메라 2대 기준"));
+  auto* widen = page_->resultState()->findChild<QPushButton*>(QStringLiteral("stateAction"));
+  EXPECT_EQ(widen->property("kind").toString(), QStringLiteral("primary"));
+  auto* reset = find<QPushButton>("S6-08-reset");
+  ASSERT_TRUE(reset->isVisibleTo(ws_.get()));
+  // 조건을 바꾼 뒤 [필터 초기화] → 처음 조건으로 되돌리고 다시 찾는다
+  find<QAbstractButton>("S6-02-today")->click();
+  todOff();
+  find<QCheckBox>("S6-05-tamper")->setChecked(true);
+  reset->click();
+  ASSERT_TRUE(waitFor([&] { return http_.requests("GET", "/api/v1/events").size() == 2 && phase() == "done"; }));
+  EXPECT_TRUE(find<QAbstractButton>("S6-02-7d")->isChecked());
+  EXPECT_TRUE(find<QAbstractButton>("S6-03-toggle")->isChecked());
+  EXPECT_FALSE(find<QCheckBox>("S6-05-tamper")->isChecked());
+  const QUrlQuery rq = http_.requests("GET", "/api/v1/events").last().query;
+  EXPECT_EQ(rq.queryItemValue("tod_from", QUrl::FullyDecoded), QStringLiteral("22:00"));
+  EXPECT_EQ(rq.queryItemValue("dow", QUrl::FullyDecoded), QStringLiteral("1-5"));
+  EXPECT_EQ(rq.queryItemValue("from").toLongLong(), at(QDate(2026, 10, 17), 0, 0));
+  // 오류 카드로 바뀌면 [필터 초기화] 는 숨고 행동 버튼은 보조 모양
+  http_.route("GET", "/api/v1/events", [](const auto&) { return Response::error(500, "internal", "고장"); });
+  searchAndWait();
+  EXPECT_FALSE(reset->isVisibleTo(ws_.get()));
+  EXPECT_EQ(widen->property("kind").toString(), QStringLiteral("secondary"));
+}
+
+// 스냅샷: 서버가 JPEG 를 주면 카드 · 상세에, 404 면 그 구역만 서버 준비 중.
+TEST_F(EventSearchPageTest, SnapshotAvailableOrPending) {
+  searchAndWait();
+  ASSERT_TRUE(waitFor([&] { return find("S6-10-snapshot-state")->property("screenState") == QStringLiteral("server_pending"); }));
+  EXPECT_EQ(find("S6-09")->property("snapshotState").toString(), QStringLiteral("server_pending"));
+  EXPECT_EQ(http_.requests("GET", "/api/v1/events/e1/snapshot").size(), 1);
+  EXPECT_TRUE(http_.requests("GET", "/api/v1/events/e2/snapshot").isEmpty());  // 없는 서버에 결과마다 묻지 않는다
+}
+
+TEST_F(EventSearchPageTest, SnapshotLoads) {
+  QImage img(32, 18, QImage::Format_RGB32);
+  img.fill(Qt::darkGray);
+  QByteArray jpeg;
+  QBuffer buf(&jpeg);
+  buf.open(QIODevice::WriteOnly);
+  img.save(&buf, "JPEG");
+  http_.route(
+      "GET", "/api/v1/events/",
+      [jpeg](const FakeHttpServer::Request& r) {
+        if (!r.path.endsWith(QLatin1String("/snapshot")) || r.path.contains(QLatin1String("/e2/")))
+          return Response::error(404, "not_found", "없음");
+        Response res;
+        res.headers << qMakePair(QByteArray("Content-Type"), QByteArray("image/jpeg"));
+        res.body = jpeg;
+        return res;
+      },
+      true);
+  searchAndWait();
+  ASSERT_TRUE(waitFor([&] { return page_->hasSnapshot("e1") && page_->hasSnapshot("e3"); }));
+  EXPECT_EQ(find("S6-10-snapshot-state")->property("screenState").toString(), QStringLiteral("ready"));
+  page_->table()->selectRow(1);  // e2 — 이 이벤트만 스냅샷이 없다
+  ASSERT_TRUE(waitFor([&] { return find("S6-10-snapshot-state")->property("screenState") == QStringLiteral("empty"); }));
+  EXPECT_FALSE(page_->hasSnapshot("e2"));
+}
+
+// 와이어프레임 pick → memo:false: 메모 창은 다른 이벤트를 고르면 닫히고, 정보 이벤트는 메모 없이 바로 확인.
+TEST_F(EventSearchPageTest, MemoClosesOnOtherSelection) {
+  searchAndWait();
+  page_->table()->selectRow(2);  // e3 — 알람 AL-7
+  find<QPushButton>("S6-11-ack")->click();
+  EXPECT_TRUE(find("S6-11-memo")->isVisibleTo(ws_.get()));
+  EXPECT_FALSE(find("S6-11-ack")->isVisibleTo(ws_.get()));
+  EXPECT_TRUE(find("S6-11-memo-ok")->toolTip().contains(QStringLiteral("조치 메모")));
+  page_->table()->selectRow(0);
+  EXPECT_FALSE(find("S6-11-memo")->isVisibleTo(ws_.get()));
+  EXPECT_TRUE(find("S6-11-ack")->isVisibleTo(ws_.get()));
+  // 취소(closeMemo)
+  page_->table()->selectRow(2);
+  find<QPushButton>("S6-11-ack")->click();
+  find<QPushButton>("S6-11-memo-cancel")->click();
+  EXPECT_FALSE(find("S6-11-memo")->isVisibleTo(ws_.get()));
+}
+
+// 북마크 아이콘 버튼 · B 키 → bookmark.add.
+TEST_F(EventSearchPageTest, BookmarkIconAndKey) {
+  searchAndWait();
+  QSignalSpy intents(page_, &EventSearchPage::intentRequested);
+  auto* b = find<QToolButton>("S6-11-bookmark");
+  EXPECT_EQ(b->accessibleName(), QStringLiteral("북마크"));
+  EXPECT_EQ(b->toolTip(), QStringLiteral("북마크 (B)"));
+  EXPECT_FALSE(b->icon().isNull());
+  b->click();
+  ASSERT_EQ(intents.size(), 1);
+  EXPECT_EQ(intents[0][0].toString(), QStringLiteral("bookmark.add"));
+  EXPECT_EQ(intents[0][1].toMap().value("camera").toString(), QStringLiteral("a"));
+}
+
+// 503(서버 전환 중) → 직전 결과를 흐리게 두고 '서버 전환 중' 띠.
+TEST_F(EventSearchPageTest, FailoverShowsSwitching) {
+  searchAndWait();
+  http_.route("GET", "/api/v1/events", [](const auto&) { return Response::error(503, "not_active", "대기 노드"); });
+  searchAndWait();
+  EXPECT_EQ(page_->resultState()->state(), SState::Error);
+  auto* text = page_->resultState()->findChild<QLabel*>(QStringLiteral("stateBannerText"));
+  ASSERT_NE(text, nullptr);
+  EXPECT_EQ(text->text(), QStringLiteral("서버 전환 중 — 전환되면 다시 검색합니다"));
+  EXPECT_EQ(page_->table()->model()->rowCount(), 3);
+}
+
+namespace {
+
+json savedLayout() {
+  return {{"version", 3},
+          {"saved_filters",
+           json::array({{{"id", "night"},
+                         {"name", "야간 주차장 침입"},
+                         {"period", "7d"},
+                         {"tod_from", "22:00"},
+                         {"tod_to", "06:00"},
+                         {"dow", "1-5"},
+                         {"cameras", json::array({"b"})},
+                         {"types", json::array({"intrusion"})}},
+                        {{"id", "unack"}, {"name", "미확인 전체"}, {"shared", true}, {"period", "today"}, {"acked", "unacked"}},
+                        {{"id", "fail"},
+                         {"name", "연결 끊김 · 녹화 실패"},
+                         {"period", "month"},
+                         {"types", json::array({"camera.offline", "recording.failed"})}}})}};
+}
+
+}  // namespace
+
+// 와이어프레임 sv.pick: 저장한 필터 칩(계정 레이아웃 saved_filters) — 누르면 그 조건으로 채우고 바로 찾는다.
+// 손으로 조건을 바꾸거나 [필터 초기화]를 누르면 칩 선택이 풀린다.
+TEST_F(EventSearchPageTest, SavedFilterChipSearches) {
+  http_.route("GET", "/api/v1/me/layout", [](const auto&) { return Response::json(200, savedLayout()); });
+  page_->refreshCameras();
+  ASSERT_TRUE(waitFor([&] { return page_->savedFilters().size() == 3; }));
+  EXPECT_EQ(find("S6-01-state")->property("screenState").toString(), QStringLiteral("ready"));
+  EXPECT_FALSE(find("S6-01-state")->isVisibleTo(ws_.get()));
+  // 저장(PUT)은 계정 레이아웃 동기화 경로가 생기기 전까지 비활성 + 이유
+  EXPECT_FALSE(find("S6-06-save")->isEnabled());
+  EXPECT_FALSE(find("S6-06-save")->toolTip().isEmpty());
+  auto* night = find<QAbstractButton>("S6-01-night");
+  auto* unack = find<QAbstractButton>("S6-01-unack");
+  auto* fail = find<QAbstractButton>("S6-01-fail");
+  ASSERT_TRUE(night && unack && fail);
+  EXPECT_EQ(night->text(), QStringLiteral("야간 주차장 침입"));
+  EXPECT_TRUE(unack->toolTip().contains(QStringLiteral("공유")));
+
+  unack->click();
+  ASSERT_TRUE(waitFor([&] { return http_.requests("GET", "/api/v1/events").size() == 1 && phase() == "done"; }));
+  EXPECT_EQ(page_->pickedSaved(), QStringLiteral("unack"));
+  EXPECT_TRUE(unack->isChecked());
+  EXPECT_FALSE(night->isChecked());
+  QUrlQuery q = http_.requests("GET", "/api/v1/events").last().query;
+  EXPECT_EQ(q.queryItemValue("acked"), QStringLiteral("false"));
+  EXPECT_EQ(q.queryItemValue("from").toLongLong(), at(kToday, 0, 0));
+  EXPECT_FALSE(q.hasQueryItem("tod_from"));
+  EXPECT_FALSE(q.hasQueryItem("types"));  // 유형이 없는 필터 = 전체 유형
+
+  night->click();
+  ASSERT_TRUE(waitFor([&] { return http_.requests("GET", "/api/v1/events").size() == 2 && phase() == "done"; }));
+  EXPECT_TRUE(night->isChecked());
+  EXPECT_FALSE(unack->isChecked());
+  q = http_.requests("GET", "/api/v1/events").last().query;
+  EXPECT_EQ(q.queryItemValue("cameras"), QStringLiteral("b"));
+  EXPECT_EQ(q.queryItemValue("types"), QStringLiteral("intrusion"));
+  EXPECT_EQ(q.queryItemValue("tod_from", QUrl::FullyDecoded), QStringLiteral("22:00"));
+  EXPECT_EQ(q.queryItemValue("dow", QUrl::FullyDecoded), QStringLiteral("1-5"));
+  EXPECT_FALSE(q.hasQueryItem("acked"));
+  EXPECT_EQ(camera(1)->checkState(0), Qt::Checked);
+
+  // 묶음 줄(연결 끊김 · 녹화 실패)은 두 유형이 다 있으면 켠다
+  fail->click();
+  ASSERT_TRUE(waitFor([&] { return http_.requests("GET", "/api/v1/events").size() == 3 && phase() == "done"; }));
+  EXPECT_TRUE(find<QCheckBox>("S6-05-system")->isChecked());
+  EXPECT_FALSE(find<QCheckBox>("S6-05-intrusion")->isChecked());
+  EXPECT_TRUE(find<QAbstractButton>("S6-02-month")->isChecked());
+  q = http_.requests("GET", "/api/v1/events").last().query;
+  EXPECT_EQ(q.queryItemValue("types", QUrl::FullyDecoded), QStringLiteral("camera.offline,recording.failed"));
+
+  // 손으로 바꾸면 칩이 풀린다
+  find<QCheckBox>("S6-05-io")->setChecked(true);
+  EXPECT_TRUE(page_->pickedSaved().isEmpty());
+  EXPECT_FALSE(fail->isChecked());
+  // 와이어프레임 resetFilter = search({ saved: 'night', period: '7d', tod: true }) — 처음 상태(첫 저장한 필터)로 되돌린다
+  fail->click();
+  ASSERT_TRUE(waitFor([&] { return http_.requests("GET", "/api/v1/events").size() == 4 && phase() == "done"; }));
+  find<QAbstractButton>("S6-02-today")->click();
+  page_->resetFilter();
+  EXPECT_EQ(page_->pickedSaved(), QStringLiteral("night"));
+  EXPECT_TRUE(night->isChecked());
+  EXPECT_FALSE(fail->isChecked());
+  EXPECT_TRUE(find<QAbstractButton>("S6-02-7d")->isChecked());
+  EXPECT_TRUE(find<QAbstractButton>("S6-03-toggle")->isChecked());
+  EXPECT_EQ(page_->query().cameras, QStringList{QStringLiteral("b")});
+  EXPECT_EQ(page_->query().types, QStringList{QStringLiteral("intrusion")});
+  // 0건 카드의 [필터 초기화] 도 같은 전환 + 다시 검색
+  first_ = json::array();
+  find<QAbstractButton>("S6-02-today")->click();
+  EXPECT_TRUE(page_->pickedSaved().isEmpty());
+  searchAndWait();
+  auto* reset = find<QPushButton>("S6-08-reset");
+  ASSERT_TRUE(reset->isVisibleTo(ws_.get()));
+  const auto before = http_.requests("GET", "/api/v1/events").size();
+  reset->click();
+  ASSERT_TRUE(waitFor([&] { return http_.requests("GET", "/api/v1/events").size() == before + 1 && phase() == "done"; }));
+  EXPECT_EQ(page_->pickedSaved(), QStringLiteral("night"));
+  EXPECT_EQ(http_.requests("GET", "/api/v1/events").last().query.queryItemValue("cameras"), QStringLiteral("b"));
+}
+
+// 저장한 필터가 빈 배열이면 "저장한 필터가 없습니다"(서버 준비 중이 아니다).
+TEST_F(EventSearchPageTest, SavedFiltersEmpty) {
+  http_.route("GET", "/api/v1/me/layout",
+              [](const auto&) { return Response::json(200, {{"version", 1}, {"saved_filters", json::array()}}); });
+  page_->refreshCameras();
+  ASSERT_TRUE(waitFor([&] { return find("S6-01-state")->property("screenState").toString() == QLatin1String("empty"); }));
+  EXPECT_EQ(find<QLabel>("S6-01-state")->text(), QStringLiteral("저장한 필터가 없습니다"));
+}
+
+// S6-04 지역 트리(GET /regions): 하위 일부만 고르면 상위에 "일부", 다 고르면 카메라 수. 카메라 없는 지역은 뺀다.
+// 상세의 카메라 칸 = 이름 · 지역 경로.
+TEST_F(EventSearchPageTest, RegionTreeMarksPartial) {
+  http_.route("GET", "/api/v1/regions", [](const auto&) {
+    return Response::json(200, json::array({{{"id", "main"}, {"name", "본관"}},
+                                            {{"id", "gate"}, {"name", "정문"}, {"parent_id", "main"}},
+                                            {{"id", "lobby"}, {"name", "로비"}, {"parent_id", "main"}},
+                                            {{"id", "void"}, {"name", "빈 지역"}}}));
+  });
+  http_.route("GET", "/api/v1/cameras", [](const auto&) {
+    return Response::json(200, json::array({{{"id", "a"}, {"name", "정문 PTZ"}, {"region_id", "gate"}},
+                                            {{"id", "b"}, {"name", "로비 Dome"}, {"region_id", "lobby"}},
+                                            {{"id", "c"}, {"name", "현관 Bullet"}, {"region_id", "lobby"}}}));
+  });
+  page_->refreshCameras();
+  QTreeWidget* tree = page_->cameraTree();
+  ASSERT_TRUE(waitFor([&] {
+    return tree->topLevelItemCount() == 1 && tree->topLevelItem(0)->childCount() == 2 &&
+           tree->topLevelItem(0)->child(1)->childCount() == 2;
+  }));
+  QTreeWidgetItem* main = tree->topLevelItem(0);
+  QTreeWidgetItem* gate = main->child(0);
+  QTreeWidgetItem* lobby = main->child(1);
+  EXPECT_EQ(main->text(0), QStringLiteral("본관"));
+  EXPECT_TRUE(main->isExpanded());    // 하위 지역이 있으면 편다
+  EXPECT_FALSE(lobby->isExpanded());  // 카메라만 있으면 접는다
+  // 높이 = 보이는 줄(본관 · 정문 · 로비)만큼 — 줄 아래에 빈 띠가 남지 않는다
+  EXPECT_EQ(tree->height(), 3 * tree->sizeHintForRow(0) + 2 * tree->frameWidth());
+  tree->expandItem(lobby);  // 두 번 누르기 · → 로 펴면 늘어난다
+  EXPECT_EQ(tree->height(), 5 * tree->sizeHintForRow(0) + 2 * tree->frameWidth());
+  tree->collapseItem(lobby);
+  EXPECT_EQ(find<QLabel>("S6-04-count")->text(), QStringLiteral("3대"));
+
+  lobby->child(0)->setCheckState(0, Qt::Checked);
+  EXPECT_EQ(lobby->checkState(0), Qt::PartiallyChecked);
+  EXPECT_EQ(lobby->text(1), QStringLiteral("일부"));
+  EXPECT_EQ(main->text(1), QStringLiteral("일부"));
+  EXPECT_TRUE(gate->text(1).isEmpty());
+  EXPECT_EQ(find<QLabel>("S6-04-count")->text(), QStringLiteral("1 / 3대"));
+  lobby->child(1)->setCheckState(0, Qt::Checked);
+  EXPECT_EQ(lobby->text(1), QStringLiteral("2"));
+  EXPECT_EQ(main->text(1), QStringLiteral("일부"));
+  EXPECT_EQ(page_->query().cameras, (QStringList{QStringLiteral("b"), QStringLiteral("c")}));
+  // 상위를 고르면 아래가 모두
+  main->setCheckState(0, Qt::Checked);
+  EXPECT_EQ(main->text(1), QStringLiteral("3"));
+  EXPECT_EQ(page_->query().cameras.size(), 3);
+  EXPECT_EQ(find<QLabel>("S6-04-count")->text(), QStringLiteral("3대"));
+
+  searchAndWait();
+  EXPECT_EQ(find<QLabel>("S6-10-camera")->text(), QStringLiteral("정문 PTZ · 본관 › 정문"));
+  EXPECT_EQ(page_->table()->model()->index(0, 2).data().toString(), QStringLiteral("정문 PTZ · 정문"));
+}
+
+// 알람 칸(S6-10): 처리 담당이 나면 "처리 중(나)", 남이면 그 이름, 끝났으면 "처리 완료".
+TEST_F(EventSearchPageTest, AlarmHandlerText) {
+  first_[0]["data"] = {{"alarm_id", "AL-1"}, {"alarm_owner", "u1"}, {"alarm_state", "claimed"}};
+  first_[1]["data"] = {{"alarm_id", "AL-2"}, {"alarm_owner", "김관제"}};
+  first_[2]["data"] = {{"alarm_id", "AL-3"}, {"alarm_state", "resolved"}};
+  searchAndWait();
+  EXPECT_EQ(alarmText(), QStringLiteral("AL-1 · 처리 중(나)"));
+  page_->table()->selectRow(1);
+  EXPECT_EQ(alarmText(), QStringLiteral("AL-2 · 처리 중(김관제)"));
+  page_->table()->selectRow(2);
+  EXPECT_EQ(alarmText(), QStringLiteral("AL-3 · 처리 완료"));
+}
+
+// CSV(S6-08): 지금 조건 전체(limit 10만 · cursor 없이 · format=csv)를 받아 파일로. 서버가 주지 않으면 비활성 + 서버 준비 중.
+TEST_F(EventSearchPageTest, CsvExportSavesFile) {
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  csv_file_ = dir.filePath(QStringLiteral("events.csv"));
+  bool csv_ready = true;
+  http_.route("GET", "/api/v1/events", [this, &csv_ready](const FakeHttpServer::Request& r) {
+    if (r.query.queryItemValue("format") == QLatin1String("csv")) {
+      if (!csv_ready) return Response::error(404, "not_found", "없음");
+      Response res;
+      res.headers << qMakePair(QByteArray("Content-Type"), QByteArray("text/csv"));
+      res.body = "id,camera\ne1,a\ne2,b\ne3,a\n";
+      return res;
+    }
+    return Response::json(200, {{"events", first_}, {"next_cursor", ""}});
+  });
+  searchAndWait();
+  auto* csv = find<QPushButton>("S6-08-csv");
+  ASSERT_TRUE(csv->isEnabled());
+  QSignalSpy notices(page_, &EventSearchPage::notice);
+  csv->click();
+  ASSERT_TRUE(waitFor([&] { return notices.size() == 1; }));
+  EXPECT_TRUE(notices[0][0].toString().startsWith(QStringLiteral("CSV 를 저장했습니다"))) << notices[0][0].toString().toStdString();
+  EXPECT_TRUE(notices[0][0].toString().contains(QStringLiteral("(3줄)")));
+  QFile f(csv_file_);
+  ASSERT_TRUE(f.open(QIODevice::ReadOnly));
+  EXPECT_EQ(f.readAll(), QByteArray("id,camera\ne1,a\ne2,b\ne3,a\n"));
+  QUrlQuery q;
+  for (const auto& r : http_.requests("GET", "/api/v1/events"))
+    if (r.query.queryItemValue("format") == QLatin1String("csv")) q = r.query;
+  EXPECT_EQ(q.queryItemValue("limit"), QStringLiteral("100000"));
+  EXPECT_FALSE(q.hasQueryItem("cursor"));
+  EXPECT_FALSE(q.hasQueryItem("facets"));
+  EXPECT_EQ(q.queryItemValue("tod_from", QUrl::FullyDecoded), QStringLiteral("22:00"));  // 지금 조건 그대로
+
+  csv_ready = false;
+  csv->click();
+  ASSERT_TRUE(waitFor([&] { return notices.size() == 2; }));
+  EXPECT_TRUE(notices[1][0].toString().startsWith(QStringLiteral("서버 준비 중")));
+  EXPECT_FALSE(csv->isEnabled());
+  EXPECT_TRUE(csv->toolTip().startsWith(QStringLiteral("서버 준비 중")));
+  EXPECT_EQ(csv->property("screenState").toString(), QStringLiteral("server_pending"));
+}
+
+namespace {
+
+json evidenceList(qint64 now) {
+  const qint64 day = 86400LL * kSec;
+  return {{"bookmarks",
+           json::array({{{"id", "b1"}, {"camera", "a"}, {"at_us", now - day}, {"name", "만료 잠금"}, {"locked", true},
+                         {"lock_until_us", now - day}},
+                        {{"id", "b2"},
+                         {"camera", "b"},
+                         {"at_us", now - 2 * day},
+                         {"name", "열람"},
+                         {"locked", true},
+                         {"lock_until_us", now + 30 * day},
+                         {"request_id", "12"},
+                         {"request_step", "provide"},
+                         {"request_export", "SR-12"},
+                         {"request_due_us", now + 2 * day},
+                         {"links", "열람 요구 #12 · 반출 SR-12"}},
+                        {{"id", "b3"}, {"camera", "a"}, {"at_us", now}, {"name", "반출 대기"}, {"locked", true},
+                         {"lock_until_us", now + 90 * day}, {"pending_export", "EX-9"}},
+                        {{"id", "b4"}, {"camera", "a"}, {"at_us", now}, {"name", "북마크만"}}})},
+          {"locked_bytes", 412'000'000'000LL},
+          {"volume_percent", 1.1}};
+}
+
+}  // namespace
+
+// S21 핸들러: 거름(기한 지남) · 합계 · 열람 요구 단계(지금 단계만) · 제공 · 종결 · 결재 대기 반출 막힘 · 접수 열고 닫기 · 증거 잠금.
+TEST_F(EventSearchPageTest, EvidenceHandlers) {
+  http_.route("GET", "/api/v1/bookmarks", [](const auto&) { return Response::json(200, evidenceList(kNow)); });
+  http_.route("POST", "/api/v1/exports/SR-12/close", [](const auto&) { return Response::json(200, {{"ok", true}}); });
+  http_.route("POST", "/api/v1/bookmarks/b4/lock", [](const auto&) { return Response::json(200, {{"ok", true}}); });
+  EvidencePage* ev = ws_->evidence();
+  ws_->showTab(EventsWorkspace::Tab::Evidence);
+  ASSERT_TRUE(waitFor([&] { return ev->state()->state() == SState::Ready; }));
+  EXPECT_EQ(find<QLabel>("S21-01-total")->text(), QStringLiteral("잠긴 구간 <b>412 GB</b> · 볼륨 1.1%"));
+  find<QAbstractButton>("S21-01-filter-expired")->click();
+  ASSERT_EQ(ev->visible().size(), 1);
+  EXPECT_EQ(ev->visible()[0].id, QStringLiteral("b1"));
+  EXPECT_TRUE(ev->table()->model()->index(0, 3).data().toString().endsWith(QStringLiteral("만료")));
+  find<QLineEdit>("S21-01-search")->setText(QStringLiteral("없는 제목"));
+  EXPECT_TRUE(find("S21-01-empty")->isVisibleTo(ws_.get()));
+  find<QLineEdit>("S21-01-search")->clear();
+
+  ev->setFilter(BookmarkFilter::Request);
+  ASSERT_EQ(ev->visible().size(), 1);
+  EXPECT_EQ(find<QLabel>("S21-02-link")->text(), QStringLiteral("열람 요구 #12 · 반출 SR-12"));
+  EXPECT_EQ(find<QLabel>("S21-05-step-approval")->property("step").toString(), QStringLiteral("done"));
+  EXPECT_EQ(find<QLabel>("S21-05-step-provide")->property("step").toString(), QStringLiteral("cur"));
+  EXPECT_TRUE(find<QLabel>("S21-05-due")->property("soon").toBool());
+  EXPECT_TRUE(find<QLabel>("S21-05-due")->text().startsWith(QStringLiteral("▲ 기한")));
+  ASSERT_TRUE(find("S21-05-close")->isEnabled());
+  QSignalSpy notices(ev, &EvidencePage::notice);
+  find<QPushButton>("S21-05-close")->click();
+  ASSERT_TRUE(waitFor([&] { return http_.requests("POST", "/api/v1/exports/SR-12/close").size() == 1; }));
+  ASSERT_TRUE(waitFor([&] { return notices.size() == 1; }));
+  EXPECT_EQ(notices[0][0].toString(), QStringLiteral("열람 요구 #12 을 제공 · 종결했습니다"));
+
+  // 결재 대기 반출 → 해제 막힘
+  ev->setFilter(BookmarkFilter::All);
+  for (int i = 0; i < ev->visible().size(); ++i)
+    if (ev->visible()[i].id == QLatin1String("b3")) ev->selectRow(i);
+  EXPECT_FALSE(find("S21-04-unlock")->isVisibleTo(ws_.get()));
+  EXPECT_EQ(find<QLabel>("S21-04-blocked")->text(), QStringLiteral("⊘ 결재 대기 반출 EX-9 이 걸려 있어 해제할 수 없습니다"));
+  EXPECT_EQ(ev->askUnlock(), nullptr);
+
+  // 북마크만 → [증거 잠금](lockNow), 잠금 해제 줄 없음
+  for (int i = 0; i < ev->visible().size(); ++i)
+    if (ev->visible()[i].id == QLatin1String("b4")) ev->selectRow(i);
+  EXPECT_TRUE(find("S21-02-lock")->isVisibleTo(ws_.get()));
+  EXPECT_FALSE(find("S21-02-extend")->isVisibleTo(ws_.get()));
+  EXPECT_FALSE(find("S21-04")->isVisibleTo(ws_.get()));
+  find<QPushButton>("S21-02-lock")->click();
+  ASSERT_TRUE(waitFor([&] { return http_.requests("POST", "/api/v1/bookmarks/b4/lock").size() == 1; }));
+  EXPECT_GT(http_.requests("POST", "/api/v1/bookmarks/b4/lock")[0].json().value("lock_until_us", qint64{0}), kNow);
+  // "증거 잠금 — …" 뒤 목록을 다시 받는다
+  ASSERT_TRUE(waitFor([&] { return notices.size() == 2 && ev->state()->state() == SState::Ready; }));
+
+  // 열람 요구 접수(openIntake · closeIntake)
+  ASSERT_TRUE(find("S21-05-intake")->isEnabled());
+  find<QPushButton>("S21-05-intake")->click();
+  EXPECT_TRUE(find("S21-05-form")->isVisibleTo(ws_.get()));
+  EXPECT_EQ(find<QLabel>("S21-05-due-date")->text(), QStringLiteral("2026-11-02"));
+  EXPECT_FALSE(find("S21-05-submit")->isEnabled());
+  find<QPushButton>("S21-05-cancel")->click();
+  EXPECT_FALSE(find("S21-05-form")->isVisibleTo(ws_.get()));
+
+  // [접수] — 저장 실패(500)면 칸을 닫지 않고 적은 것을 남긴다(변경 유지 + 다시 시도 · 버리기)
+  http_.route("POST", "/api/v1/subject-requests", [](const auto&) { return Response::error(500, "internal", "고장"); });
+  find<QPushButton>("S21-05-intake")->click();
+  find<QLineEdit>("S21-05-who")->setText(QStringLiteral("홍길동 010-0000-0000"));
+  find<QLineEdit>("S21-05-what")->setText(QStringLiteral("10-22 14시경 로비 출입"));
+  auto* submit = find<QPushButton>("S21-05-submit");
+  ASSERT_TRUE(submit->isEnabled());
+  const auto n0 = notices.size();
+  submit->click();
+  EXPECT_FALSE(submit->isEnabled());  // 보내는 중
+  ASSERT_TRUE(waitFor([&] { return notices.size() == n0 + 1; }));
+  EXPECT_TRUE(notices.last()[0].toString().endsWith(QStringLiteral("다시 시도")));
+  EXPECT_TRUE(find("S21-05-form")->isVisibleTo(ws_.get()));
+  EXPECT_EQ(find<QLineEdit>("S21-05-who")->text(), QStringLiteral("홍길동 010-0000-0000"));
+  EXPECT_TRUE(submit->isEnabled());
+  // [열람 요구 접수]를 다시 눌러도 적은 것이 지워지지 않는다
+  find<QPushButton>("S21-05-intake")->click();
+  EXPECT_EQ(find<QLineEdit>("S21-05-what")->text(), QStringLiteral("10-22 14시경 로비 출입"));
+  // 다시 시도 → 성공: POST /subject-requests(기한 = 접수일 + 10일) 뒤 칸이 닫히고 비워진다
+  http_.route("POST", "/api/v1/subject-requests", [](const auto&) { return Response::json(201, {{"id", "13"}}); });
+  submit->click();
+  ASSERT_TRUE(waitFor([&] { return notices.size() == n0 + 2; }));
+  EXPECT_EQ(notices.last()[0].toString(), QStringLiteral("열람 요구를 접수했습니다 — 기한 2026-11-02"));
+  const auto reqs = http_.requests("POST", "/api/v1/subject-requests");
+  ASSERT_EQ(reqs.size(), 2);
+  const json body = reqs.last().json();
+  EXPECT_EQ(body["requester"], "홍길동 010-0000-0000");
+  EXPECT_EQ(body["received"], "2026-10-23");
+  EXPECT_EQ(body["due"], "2026-11-02");
+  EXPECT_EQ(body["detail"], "10-22 14시경 로비 출입");
+  EXPECT_FALSE(find("S21-05-form")->isVisibleTo(ws_.get()));
+  EXPECT_TRUE(find<QLineEdit>("S21-05-who")->text().isEmpty());
+}
+
+// [기한 연장](S21-02) — 잠긴 항목의 기한을 6개월 늘린다(POST /bookmarks/{id}/lock {lock_until_us = 기한 + 6개월}).
+TEST_F(EventSearchPageTest, EvidenceExtendLock) {
+  http_.route("GET", "/api/v1/bookmarks", [](const auto&) { return Response::json(200, evidenceList(kNow)); });
+  http_.route("POST", "/api/v1/bookmarks/b3/lock", [](const auto&) { return Response::json(200, {{"ok", true}}); });
+  EvidencePage* ev = ws_->evidence();
+  ws_->showTab(EventsWorkspace::Tab::Evidence);
+  ASSERT_TRUE(waitFor([&] { return ev->state()->state() == SState::Ready; }));
+  int b3 = -1;
+  for (int i = 0; i < ev->visible().size(); ++i)
+    if (ev->visible()[i].id == QLatin1String("b3")) b3 = i;
+  ASSERT_GE(b3, 0);
+  clickRow(ev->table(), b3);
+  auto* extend = find<QPushButton>("S21-02-extend");
+  ASSERT_TRUE(extend->isVisibleTo(ws_.get()));
+  EXPECT_FALSE(find("S21-02-lock")->isVisibleTo(ws_.get()));
+  QSignalSpy notices(ev, &EvidencePage::notice);
+  extend->click();
+  ASSERT_TRUE(waitFor([&] { return http_.requests("POST", "/api/v1/bookmarks/b3/lock").size() == 1; }));
+  const qint64 day = 86400LL * kSec;
+  EXPECT_EQ(http_.requests("POST", "/api/v1/bookmarks/b3/lock")[0].json()["lock_until_us"].get<qint64>(),
+            kNow + 90 * day + EvidencePage::kLockUs);
+  ASSERT_TRUE(waitFor([&] { return notices.size() == 1; }));
+  EXPECT_EQ(notices[0][0].toString(), QStringLiteral("잠금 기한을 늘렸습니다"));
+}
+
+// 권한(공통 규칙: 숨기지 않고 비활성 + 툴팁) — 카메라 권한 비트(GET /cameras 의 effective_perms)로 미리 판정한다.
+// S6 [확인](EVENT) · 북마크(BOOKMARK) · [이 시점 재생](PLAYBACK) · [내보내기](EXPORT) · CSV(EVENT),
+// S21 [증거 잠금] · [기한 연장](BOOKMARK) · [재생] · [내보내기].
+TEST_F(EventSearchPageTest, CameraPermissionsDisableBeforeClick) {
+  using namespace nvr::perm;
+  http_.route("GET", "/api/v1/cameras", [](const auto&) {
+    return Response::json(200, json::array({{{"id", "a"}, {"name", "정문"}, {"effective_perms", LIVE}},
+                                            {{"id", "b"}, {"name", "로비"}, {"effective_perms", ALL}}}));
+  });
+  http_.route("GET", "/api/v1/bookmarks", [](const auto&) { return Response::json(200, evidenceList(kNow)); });
+  QSignalSpy perms(page_, &EventSearchPage::cameraPermsChanged);
+  page_->refreshCameras();
+  ASSERT_TRUE(waitFor([&] { return perms.size() == 1; }));
+  searchAndWait();  // e1(a) 이 맨 위
+  QSignalSpy intents(page_, &EventSearchPage::intentRequested);
+  for (const char* id : {"S6-11-ack", "S6-11-bookmark", "S6-11-play", "S6-11-export"}) {
+    EXPECT_FALSE(find(QString::fromLatin1(id))->isEnabled()) << id;
+    EXPECT_TRUE(find(QString::fromLatin1(id))->toolTip().startsWith(QStringLiteral("권한: "))) << id;
+  }
+  EXPECT_EQ(find("S6-11-ack")->toolTip(), QStringLiteral("권한: EVENT 필요"));
+  EXPECT_EQ(find("S6-11-bookmark")->toolTip(), QStringLiteral("권한: BOOKMARK 필요"));
+  // B 키 · 메뉴로도 의도가 나가지 않는다
+  page_->bookmarkCurrent();
+  page_->playSelected();
+  EXPECT_EQ(intents.size(), 0);
+  // e2(b) 는 전부 된다
+  clickRow(page_->cards(), 1);
+  for (const char* id : {"S6-11-bookmark", "S6-11-play", "S6-11-export"}) EXPECT_TRUE(find(QString::fromLatin1(id))->isEnabled()) << id;
+  // 여러 개 중 하나라도 EXPORT 가 없으면 내보내기 비활성
+  page_->table()->selectAll();
+  EXPECT_FALSE(find("S6-11-export")->isEnabled());
+  // CSV — 고른 카메라 중 EVENT 가 하나라도 있으면 된다, 전부 없으면 비활성
+  EXPECT_TRUE(find("S6-08-csv")->isEnabled());
+  camera(0)->setCheckState(0, Qt::Checked);  // a 만
+  EXPECT_FALSE(find("S6-08-csv")->isEnabled());
+  EXPECT_EQ(find("S6-08-csv")->toolTip(), QStringLiteral("권한: EVENT 필요"));
+
+  // S21 — 북마크 b4(카메라 a) 의 [증거 잠금] · [재생] · [내보내기]
+  EvidencePage* ev = ws_->evidence();
+  ws_->showTab(EventsWorkspace::Tab::Evidence);
+  ASSERT_TRUE(waitFor([&] { return ev->state()->state() == SState::Ready; }));
+  for (int i = 0; i < ev->visible().size(); ++i)
+    if (ev->visible()[i].id == QLatin1String("b4")) ev->selectRow(i);
+  auto* lock = find<QPushButton>("S21-02-lock");
+  ASSERT_TRUE(lock->isVisibleTo(ws_.get()));
+  EXPECT_FALSE(lock->isEnabled());
+  EXPECT_EQ(lock->toolTip(), QStringLiteral("권한: BOOKMARK 필요"));
+  EXPECT_FALSE(find("S21-02-play")->isEnabled());
+  EXPECT_FALSE(find("S21-02-export")->isEnabled());
+  ev->lockCurrent();
+  EXPECT_TRUE(http_.requests("POST", "/api/v1/bookmarks/b4/lock").isEmpty());
+  // b2(카메라 b) 는 잠김 — [기한 연장] 이 된다
+  for (int i = 0; i < ev->visible().size(); ++i)
+    if (ev->visible()[i].id == QLatin1String("b2")) ev->selectRow(i);
+  EXPECT_TRUE(find("S21-02-extend")->isEnabled());
+  EXPECT_TRUE(find("S21-02-play")->isEnabled());
+}
+
+// 서버 전환 중(S21): 변경 요청이 503 not_active 로 끝나면 '서버 전환 중' — 변경 버튼 · 메모 · 접수를 잠그고 그 요청을 모아
+// 두었다가 전환이 끝나면(sessionRestored) 다시 보낸다.
+TEST_F(EventSearchPageTest, EvidenceServerSwitchingQueuesAndResends) {
+  http_.route("GET", "/api/v1/bookmarks", [](const auto&) { return Response::json(200, evidenceList(kNow)); });
+  bool active = false;
+  http_.route("POST", "/api/v1/bookmarks/b4/lock", [&active](const auto&) {
+    return active ? Response::json(200, {{"ok", true}}) : Response::error(503, "not_active", "대기 노드");
+  });
+  net::SessionManager session;
+  EvidencePage::Deps d;
+  d.rest = &rest_;
+  d.session = &session;
+  d.zone = kSeoul;
+  d.now = [] { return kNow; };
+  EvidencePage ev(d);
+  ev.reload();
+  ASSERT_TRUE(waitFor([&] { return ev.state()->state() == SState::Ready; }));
+  ev.setFilter(BookmarkFilter::BookmarkOnly);  // b4
+  ASSERT_EQ(ev.visible().size(), 1);
+  auto* lock = ev.findChild<QPushButton*>(QStringLiteral("S21-02-lock"));
+  auto* memo = ev.findChild<QPlainTextEdit*>(QStringLiteral("S21-02-memo"));
+  QSignalSpy notices(&ev, &EvidencePage::notice);
+  lock->click();
+  ASSERT_TRUE(waitFor([&] { return ev.switching(); }));
+  EXPECT_EQ(notices.last()[0].toString(), QStringLiteral("서버 전환 중 — 전환되면 다시 보냅니다"));
+  EXPECT_EQ(ev.queuedRequests(), 1);
+  EXPECT_FALSE(lock->isEnabled());
+  EXPECT_EQ(lock->toolTip(), QStringLiteral("서버 전환 중 — 전환되면 다시 보냅니다"));
+  EXPECT_TRUE(memo->isReadOnly());
+  // 전환이 끝나면 모아 둔 요청을 다시 보내고 잠금을 푼다
+  active = true;
+  emit session.sessionRestored();
+  ASSERT_TRUE(waitFor([&] { return http_.requests("POST", "/api/v1/bookmarks/b4/lock").size() == 2; }));
+  ASSERT_TRUE(waitFor([&] { return notices.last()[0].toString().startsWith(QStringLiteral("증거 잠금")); }));
+  EXPECT_FALSE(ev.switching());
+  EXPECT_EQ(ev.queuedRequests(), 0);
+  EXPECT_FALSE(memo->isReadOnly());
+}
+
+// S21-01 칸 그리기 — 모든 칸이 같은 delegate(위 줄 맞춤 · 고른 줄 막대)
+TEST_F(EventSearchPageTest, EvidenceRowsShareTopLineAndSelectionBar) {
+  http_.route("GET", "/api/v1/bookmarks", [](const auto&) { return Response::json(200, evidenceList(kNow)); });
+  EvidencePage* ev = ws_->evidence();
+  ws_->showTab(EventsWorkspace::Tab::Evidence);
+  ASSERT_TRUE(waitFor([&] { return ev->state()->state() == SState::Ready; }));
+  for (int c = 0; c < ev->table()->model()->columnCount(); ++c)
+    EXPECT_NE(qobject_cast<EvidenceCellDelegate*>(ev->table()->itemDelegateForColumn(c)), nullptr) << c;
+  ws_->show();
+  ev->selectRow(1);
+  ASSERT_TRUE(waitFor([&] { return ev->table()->isVisible() && !ev->table()->visualRect(ev->table()->model()->index(1, 0)).isEmpty(); }));
+  const QRect r = ev->table()->visualRect(ev->table()->model()->index(1, 0));
+  const QImage img = ev->table()->viewport()->grab().toImage();
+  const QColor ac = ui::ThemeManager::instance().color(u"ac");
+  const QColor bar = img.pixelColor(QPoint(1, r.center().y()) * img.devicePixelRatio());
+  EXPECT_EQ(bar.rgb(), ac.rgb()) << bar.name().toStdString();
+  const QColor off = img.pixelColor(QPoint(1, ev->table()->visualRect(ev->table()->model()->index(0, 0)).center().y()) *
+                                    img.devicePixelRatio());
+  EXPECT_NE(off.rgb(), ac.rgb());
+}
+
+// 권한: 전역 권한이 없으면 잠금 해제 · 열람 요구 접수 · 제공 · 종결은 숨기지 않고 비활성 + "권한: … 필요".
+TEST_F(EventSearchPageTest, EvidencePermissionsDisableWithTooltip) {
+  http_.route("GET", "/api/v1/bookmarks", [](const auto&) { return Response::json(200, evidenceList(kNow)); });
+  net::SessionManager session;  // 로그인 전 = 전역 권한 없음
+  EvidencePage::Deps d;
+  d.rest = &rest_;
+  d.session = &session;
+  d.zone = kSeoul;
+  d.now = [] { return kNow; };
+  EvidencePage ev(d);
+  ev.reload();
+  ASSERT_TRUE(waitFor([&] { return ev.state()->state() == SState::Ready; }));
+  auto* intake = ev.findChild<QPushButton*>(QStringLiteral("S21-05-intake"));
+  EXPECT_FALSE(intake->isEnabled());
+  EXPECT_EQ(intake->toolTip(), QStringLiteral("권한: request.manage 필요"));
+  ev.setFilter(BookmarkFilter::Expired);  // b1 — 막는 것 없음
+  auto* unlock = ev.findChild<QPushButton*>(QStringLiteral("S21-04-unlock"));
+  EXPECT_TRUE(unlock->isVisibleTo(&ev));
+  EXPECT_FALSE(unlock->isEnabled());
+  EXPECT_EQ(unlock->toolTip(), QStringLiteral("권한: storage.manage 필요"));
+  EXPECT_EQ(ev.askUnlock(), nullptr);
+  ev.setFilter(BookmarkFilter::Request);
+  auto* close = ev.findChild<QPushButton*>(QStringLiteral("S21-05-close"));
+  EXPECT_FALSE(close->isEnabled());
+  EXPECT_EQ(close->toolTip(), QStringLiteral("권한: request.manage 필요"));
+}
+
+// S21-01 두 줄 칸(제목 + 다른 노드 칩 · 카메라 위 / 구간 아래) · 여러 카메라("외 n") · S21-04 영향 문장(보존기간으로 언제 지워지는지).
+TEST_F(EventSearchPageTest, EvidenceCellsAndUnlockEffect) {
+  http_.route("GET", "/api/v1/bookmarks", [](const auto&) {
+    json body = evidenceList(kNow);
+    body["bookmarks"][0]["retention_days"] = 30;              // b1 — 10-22 + 30일 = 11-21
+    body["bookmarks"][2]["cameras"] = json::array({"a", "b"});  // b3 — 정문 외 1
+    body["bookmarks"][3]["node"] = "NODE-B";                    // b4
+    return Response::json(200, body);
+  });
+  EvidencePage* ev = ws_->evidence();
+  ws_->showTab(EventsWorkspace::Tab::Evidence);
+  ASSERT_TRUE(waitFor([&] { return ev->state()->state() == SState::Ready; }));
+  auto* model = ev->table()->model();
+  EXPECT_EQ(model->headerData(1, Qt::Horizontal).toString(), QStringLiteral("카메라 · 구간"));
+  int b3 = -1, b4 = -1;
+  for (int i = 0; i < ev->visible().size(); ++i) {
+    if (ev->visible()[i].id == QLatin1String("b3")) b3 = i;
+    if (ev->visible()[i].id == QLatin1String("b4")) b4 = i;
+  }
+  ASSERT_GE(b3, 0);
+  ASSERT_GE(b4, 0);
+  EXPECT_EQ(model->index(b3, 1).data().toString(), QStringLiteral("정문 외 1"));
+  EXPECT_TRUE(model->index(b3, 1).data(EvidenceCellDelegate::kSubRole).toString().contains(QStringLiteral(" – ")));
+  EXPECT_EQ(model->index(b4, 0).data(EvidenceCellDelegate::kSubRole).toString(), QStringLiteral("NODE-B"));
+  EXPECT_TRUE(model->index(b3, 0).data(EvidenceCellDelegate::kSubRole).toString().isEmpty());
+  ev->selectRow(b3);
+  EXPECT_EQ(find<QLabel>("S21-02-camera")->text(), QStringLiteral("정문 · 로비"));
+
+  ev->setFilter(BookmarkFilter::Expired);  // b1
+  ui::kit::DangerConfirm* dlg = ev->askUnlock();
+  ASSERT_NE(dlg, nullptr);
+  bool found = false;
+  for (QLabel* l : dlg->findChildren<QLabel*>())
+    if (l->text().contains(QStringLiteral("보존기간(30일)이 11-21 에 끝나므로"))) found = true;
+  EXPECT_TRUE(found);
+  dlg->reject();
+}
+
+// S21-02 메모: 고친 뒤 잠깐 쉬면(또는 다른 항목으로 옮기면) PUT /bookmarks/{id} {memo}, 범례 끝에 "저장됨 HH:mm".
+// 서버가 주지 않으면 메모 칸은 읽기 전용 + 서버 준비 중.
+TEST_F(EventSearchPageTest, EvidenceMemoSaves) {
+  http_.route("GET", "/api/v1/bookmarks", [](const auto&) { return Response::json(200, evidenceList(kNow)); });
+  http_.route("PUT", "/api/v1/bookmarks/b4", [](const auto&) { return Response::json(200, {{"ok", true}}); });
+  EvidencePage* ev = ws_->evidence();
+  ws_->showTab(EventsWorkspace::Tab::Evidence);
+  ASSERT_TRUE(waitFor([&] { return ev->state()->state() == SState::Ready; }));
+  EXPECT_FALSE(find<QLabel>("S21-01-legend")->text().contains(QStringLiteral("저장됨")));
+  auto select = [&](const char* id) {
+    for (int i = 0; i < ev->visible().size(); ++i)
+      if (ev->visible()[i].id == QLatin1String(id)) ev->selectRow(i);
+  };
+  select("b4");
+  auto* memo = find<QPlainTextEdit>("S21-02-memo");
+  EXPECT_FALSE(memo->isReadOnly());
+  memo->setPlainText(QStringLiteral("현장 확인 완료"));
+  ASSERT_TRUE(waitFor([&] { return http_.requests("PUT", "/api/v1/bookmarks/b4").size() == 1; }));
+  EXPECT_EQ(http_.requests("PUT", "/api/v1/bookmarks/b4")[0].json()["memo"], "현장 확인 완료");
+  ASSERT_TRUE(waitFor([&] { return find<QLabel>("S21-01-legend")->text().endsWith(QStringLiteral("저장됨 15:00")); }));
+  // 다른 항목으로 옮기면 타이머를 기다리지 않고 바로 보낸다
+  memo->setPlainText(QStringLiteral("현장 확인 완료 · 사진 첨부"));
+  select("b1");
+  ASSERT_TRUE(waitFor([&] { return http_.requests("PUT", "/api/v1/bookmarks/b4").size() == 2; }));
+  EXPECT_TRUE(memo->toPlainText().isEmpty());  // b1 의 메모
+  select("b4");
+  EXPECT_EQ(memo->toPlainText(), QStringLiteral("현장 확인 완료 · 사진 첨부"));
+
+  // 서버에 메모 저장이 없다(404) → 읽기 전용 + 서버 준비 중
+  QSignalSpy notices(ev, &EvidencePage::notice);
+  http_.route("PUT", "/api/v1/bookmarks/b4", [](const auto&) { return Response::error(404, "not_found", "없음"); });
+  memo->setPlainText(QStringLiteral("세 번째"));
+  ev->saveMemo();
+  ASSERT_TRUE(waitFor([&] { return notices.size() == 1; }));
+  EXPECT_TRUE(notices[0][0].toString().startsWith(QStringLiteral("서버 준비 중")));
+  EXPECT_TRUE(memo->isReadOnly());
+  EXPECT_TRUE(memo->toolTip().startsWith(QStringLiteral("서버 준비 중")));
 }
 
 // 설치 — 이벤트 작업 공간 · 의도 events.search · bookmark.list.

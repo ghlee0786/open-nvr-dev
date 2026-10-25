@@ -7,6 +7,7 @@
 #   -Slot: 포트 슬롯(scripts/lib/NvrPortSlot.psm1). 시작할 때 주지 않으면 빈 슬롯(1..49)을 잡는다(-Stop 에는 꼭 준다).
 #     환경 변수 NVR_PORT_BASE 가 있으면 그 슬롯을 물려받는다.
 #   -ApiPort · -MediaPort · -DriverPort: 주면 슬롯의 포트(기준 + 0 · + 1 · + 3) 대신 쓴다
+#   -LockTimeoutSec: needs_focus 시나리오가 데스크톱 잠금(Enter-NvrDesktopLock)을 기다리는 상한(기본 1800초) — 넘으면 그 시나리오가 실패한다
 # 서버가 TLS 판(서버 보안 2차)이면 서버가 만든 인증서의 SHA-256 지문(데모 스크립트가 run.json 에 남김)을 클라이언트에 --fingerprint 로 준다.
 # 시나리오 형식 · 산출물 위치는 apps/nvr-client/e2e/README.md. 산출물은 실행 폴더 data/e2e/slot-NN/ 아래(<시나리오>/ · compare/ ·
 # client-<시나리오>/ · results.json), 서버 · 카메라 데이터는 data/demo/slot-NN/.
@@ -20,7 +21,8 @@ param(
   [Nullable[int]]$Slot = $null,
   [int]$ApiPort = 0,
   [int]$MediaPort = 0,
-  [int]$DriverPort = 0
+  [int]$DriverPort = 0,
+  [int]$LockTimeoutSec = 1800
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -223,7 +225,7 @@ function Invoke-Scenario($file) {
   $desktop = $null
   if ($sc.needs_focus) {
     Say "  needs_focus — 데스크톱 잠금을 기다린다"
-    $desktop = Enter-NvrDesktopLock
+    $desktop = Enter-NvrDesktopLock -TimeoutSec $LockTimeoutSec
   }
   $started = Get-Date
 

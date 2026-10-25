@@ -14,6 +14,7 @@
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
+#include "ui/icons.h"
 #include "ui/kit/format_time.h"
 #include "ui/metrics.h"
 #include "ui/theme.h"
@@ -113,16 +114,33 @@ class TimelineCanvas : public QWidget {
 };
 
 void TimelineCanvas::paintHatch(QPainter& p, const QRectF& r) {
+  // 녹화 공백(장애 공백) = 의미 색 rec 의 빗금 + rec 테두리(캔버스 Playback · 디자인 시스템 3절). 회색 빗금(스케줄 외)과
+  // 헷갈리지 않게 색과 무늬를 함께 쓰고, 자리가 되면 ⚠ 아이콘 + "장애 공백" 글자를 얹는다(색만으로 말하지 않는다).
   p.save();
   p.setClipRect(r);
   p.fillRect(r, token("hatch1"));
-  p.setPen(QPen(token("hatch2"), 3));
+  p.setPen(QPen(token("rec"), 2));
   const double h = r.height();
-  for (double x = r.left() - h; x < r.right() + h; x += 6) p.drawLine(QPointF(x, r.bottom()), QPointF(x + h, r.top()));
+  for (double x = r.left() - h; x < r.right() + h; x += 5) p.drawLine(QPointF(x, r.bottom()), QPointF(x + h, r.top()));
   p.restore();
-  p.setPen(token("ln2"));
+  p.setPen(token("rec"));
   p.setBrush(Qt::NoBrush);
   p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5));
+
+  const QString label = QStringLiteral("장애 공백");
+  QFont f = ui::uiFont(m::kTextXs, QFont::DemiBold);
+  const QFontMetrics fm(f);
+  const int need = m::kSpaceXs + m::kIconXs + m::kSpace2xs + fm.horizontalAdvance(label) + m::kSpaceXs;
+  if (r.width() < need) return;
+  // 글자가 빗금 위에서 읽히게 글자 자리만 바탕(hatch1)으로 덮는다
+  const QRectF box(r.left() + 1, r.top() + 1, need, r.height() - 2);
+  p.fillRect(box, token("hatch1"));
+  const qreal dpr = p.device()->devicePixelRatioF();
+  p.drawPixmap(QPointF(box.left() + m::kSpaceXs, box.center().y() - m::kIconXs / 2.0),
+               ui::iconPixmap(QStringLiteral("warning"), m::kIconXs, token("rect"), dpr));
+  p.setFont(f);
+  p.setPen(token("rect"));
+  p.drawText(box.adjusted(m::kSpaceXs + m::kIconXs + m::kSpace2xs, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, label);
 }
 
 void TimelineCanvas::paintLane(QPainter& p, int lane, const QRect& area) {

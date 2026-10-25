@@ -29,6 +29,7 @@
 | 2026-10-25 23:55–10-26 01:00 | 화면 워크플로 wkk05sce0 · 에이전트 19명(수정 15 · 검토 3 · 구현 2) | 1 | 워크플로 | 세션 사용 한도(01:00 초기화)로 도중에 멈춤 | 계정 한도. 01:08 같은 실행 id 로 재개 — 끝난 32명은 캐시로 다시 쓰고 멈춘 것만 다시 | journal.jsonl | |
 | 2026-10-26 01:0x(재부팅) | 서버 factory 6개 | — | 08dd · 3c17 · 8545 · 03a8 · def4 · deaa | 재부팅으로 멈춤 — 검증용 worktree 만들기 GIT_FAILED, 작업 세션이 'HEAD 를 옮김'으로 error(srv-app O13 · srv-cluster H2 · srv-record E3-나), run 상태 error/running 으로 남아 factory accept 거부 | run.json 상태를 partial 로 고쳐 accept — 격리는 main 에 들어감(c679b8a), 나머지 4개는 main 과 충돌(PRD · server.cpp · onvif_manager.h)로 거절 | 각 factory 통합 브랜치 | |
 | 2026-10-26 01:36 | 충돌 해결용 운반 작업 4개(53ce · 216f · ccc8 · 9172) | 1 | 위 id | 작업 failed → accept 거절 | 하네스는 '바뀐 파일이 없으면 실패'로 판정 — 코드를 고치지 않는 운반 작업이 막힘(하네스 개선 이슈 거리). accept --force 로 다시 | detached 로그 | |
+| 2026-10-26 02:2x | (작업자 세션 안) S19 이벤트 규칙 검토 수정(cs/s19-rules) | 작업 중 시험 3회 | 워크플로 wf_cbfcfe55-ea5-19 | 시험 실패 → 같은 작업 안에서 고침 | ① 새로 보인 체크박스(S19-03-holidays)를 레이아웃 전 0 크기에서 눌러 클릭이 빗나감 → 크기 생길 때까지 조건 대기 ② `findChild("stateAction")` 이 안쪽 ScreenState(목록 칸)의 숨은 단추를 먼저 찾음 → 보이는 것을 고름 ③ grab 시험 'S19-06 이 다 보인다' 실패 — 앱 QSS 의 버튼 최소 높이(28)가 `setFixedSize(24,24)` 를 이겨 동작 줄이 4px씩 커짐 → `setButtonSmall` 뒤 고정 크기. 또 `ctest -R "RulesLogicTest"` 는 TEST(RulesLogic, …) 이름과 맞지 않아 논리 시험이 빠졌었다 → `-R "Rules(Page\|Grab)Test\|RulesLogic"` | docs/designs/fidelity/s19-rules.md | |
 
 ## 이전 PC 의 실패(2026-10-23 ~ 24, git 이력에서)
 

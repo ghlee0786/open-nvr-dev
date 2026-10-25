@@ -60,7 +60,7 @@ std::optional<qint64> atDay(QDate day, int ms, const QTimeZone& zone) {
 }  // namespace
 
 const QList<double>& speedSteps() {
-  static const QList<double> steps{-8, -4, -1, 0.1, 0.25, 0.5, 1, 2, 4, 6, 8, 16, 32};
+  static const QList<double> steps{-8, -4, -1, 0.1, 0.5, 1, 2, 4, 6, 8, 16, 32};
   return steps;
 }
 
@@ -158,6 +158,8 @@ QMap<QDate, CalendarDay> calendarDays(const json& body) {
     CalendarDay v;
     if (auto r = it->find("rec"); r != it->end() && r->is_boolean()) v.rec = r->get<bool>();
     if (auto e = it->find("events"); e != it->end() && e->is_number_integer()) v.events = e->get<int>();
+    if (auto a = it->find("allowed"); a != it->end() && a->is_boolean()) v.allowed = a->get<bool>();
+    if (auto p = it->find("purged"); p != it->end() && p->is_boolean()) v.purged = p->get<bool>();
     out.insert(d, v);
   }
   return out;
@@ -165,9 +167,15 @@ QMap<QDate, CalendarDay> calendarDays(const json& body) {
 
 void mergeCalendar(QMap<QDate, CalendarDay>& into, const QMap<QDate, CalendarDay>& from) {
   for (auto it = from.begin(); it != from.end(); ++it) {
+    if (!into.contains(it.key())) {
+      into.insert(it.key(), *it);
+      continue;
+    }
     CalendarDay& d = into[it.key()];
     d.rec = d.rec || it->rec;
     d.events += it->events;
+    d.allowed = d.allowed || it->allowed;
+    d.purged = d.purged && it->purged;
   }
 }
 
@@ -201,6 +209,61 @@ QList<timeline::Bookmark> bookmarksFromJson(const json& body, const QStringList&
     out.push_back(m);
   }
   return out;
+}
+
+QString eventTypeLabel(const QString& type) {
+  const QString t = type.toLower();
+  if (t.contains(QLatin1String("intrusion"))) return QStringLiteral("침입 감지");
+  if (t.contains(QLatin1String("line"))) return QStringLiteral("라인 통과");
+  if (t.contains(QLatin1String("motion"))) return QStringLiteral("모션 감지");
+  if (t.startsWith(QLatin1String("io"))) return QStringLiteral("IO 입력");
+  if (t.contains(QLatin1String("tamper"))) return QStringLiteral("영상 가림");
+  if (t.contains(QLatin1String("disconnect"))) return QStringLiteral("연결 끊김");
+  return type.isEmpty() ? QStringLiteral("이벤트") : type;
+}
+
+bool passesFilter(const QString& type, EventFilter filter) {
+  const QString t = type.toLower();
+  switch (filter) {
+    case EventFilter::All: return true;
+    case EventFilter::Motion: return t.contains(QLatin1String("motion"));
+    case EventFilter::Intrusion: return t.contains(QLatin1String("intrusion"));
+    case EventFilter::Line: return t.contains(QLatin1String("line"));
+  }
+  return true;
+}
+
+QString cipherLabel(const QString& suite) {
+  if (suite.compare(QLatin1String("ARIA256-GCM"), Qt::CaseInsensitive) == 0) return QStringLiteral("ARIA-256-GCM");
+  if (suite.compare(QLatin1String("AES256-GCM"), Qt::CaseInsensitive) == 0) return QStringLiteral("AES-256-GCM");
+  return suite;
+}
+
+QString segmentInfo(const json& camera) {
+  const QString none = QStringLiteral("—");
+  QString seg = none, gop = none, cipher = none;
+  if (camera.is_object()) {
+    if (auto rec = camera.find("recording"); rec != camera.end() && rec->is_object()) {
+      if (auto s = rec->find("segment_seconds"); s != rec->end() && s->is_number() && s->get<double>() > 0)
+        seg = QStringLiteral("%1초").arg(s->get<double>());
+      if (auto c = rec->find("cipher_suite"); c != rec->end() && c->is_string() && !c->get<std::string>().empty())
+        cipher = cipherLabel(qs(c->get<std::string>()));
+    }
+    const std::string want = camera.contains("record_profile") && camera["record_profile"].is_string()
+                                 ? camera["record_profile"].get<std::string>()
+                                 : std::string();
+    if (auto ps = camera.find("media_profiles"); ps != camera.end() && ps->is_array()) {
+      for (const json& p : *ps) {
+        if (!p.is_object()) continue;
+        if (!want.empty() && p.value("token", std::string()) != want) continue;
+        const double fps = p.contains("fps") && p["fps"].is_number() ? p["fps"].get<double>() : 0;
+        const double gov = p.contains("gov") && p["gov"].is_number() ? p["gov"].get<double>() : 0;
+        if (fps > 0 && gov > 0) gop = QStringLiteral("%1초").arg(QString::number(gov / fps, 'g', 2));
+        break;
+      }
+    }
+  }
+  return QStringLiteral("세그먼트 %1 · GOP %2 · %3").arg(seg, gop, cipher);
 }
 
 }  // namespace nvr::client::screens::playback

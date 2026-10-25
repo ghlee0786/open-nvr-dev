@@ -1,0 +1,26 @@
+{
+  "name": "s18-sb16-clock",
+  "description": "SB16 시각 동기 — 시스템 상태(S18-04) 서버 시계(health clock) · 카메라 시계 차이(2초 넘게 1분 = 시각 맞춤 권고, 그 전 = 지켜보는 중) · [일괄 NTP 적용…](권고 카메라가 없으면 꺼짐 · 툴팁) → 원인 확인: 스트림 진단(S7-02 시각 동기). 일괄 NTP 확인 줄(openNtp · closeNtp)은 더미 카메라 시계를 어긋나게 할 수 없어 단위 시험(HealthClockSkewAndNtpConfirm)이 덮는다.",
+  "steps": [
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "note": "창 › 시스템 상태", "pause": 1500, "cmd": "invoke", "intent": "system.health", "args": {} },
+    { "cmd": "wait", "objectName": "S18", "timeout_ms": 10000 },
+    { "cmd": "wait", "objectName": "S18-04-state", "property": "screenState", "value": "ready", "timeout_ms": 20000 },
+    { "note": "서버 시계 줄(health 에 clock 이 없으면 '서버 응답에 없음')", "cmd": "state", "objectName": "S18-04-server-state" },
+    { "cmd": "state", "objectName": "S18-04-server-offset" },
+    { "cmd": "state", "objectName": "S18-04-ntp" },
+    { "cmd": "state", "objectName": "S18-ntp" },
+    { "pause": 1000, "cmd": "grab", "objectName": "health", "path": "health.png" },
+    { "note": "원인 확인 — 첫 카메라의 스트림 진단", "cmd": "invoke", "intent": "camera.diagnose", "args": {} },
+    { "cmd": "wait", "objectName": "S7-state", "property": "screenState", "value": "ready", "timeout_ms": 15000 },
+    { "cmd": "wait", "objectName": "S7-02-state-value", "property": "text", "value": "STREAMING", "timeout_ms": 30000 },
+    { "cmd": "state", "objectName": "S7-02-skew-value" },
+    { "cmd": "state", "objectName": "S7-02-skew-detail" },
+    { "pause": 500, "cmd": "grab", "window": true, "path": "diagnostics.png" }
+  ],
+  "compare": [{ "board": "S18", "image": "health.png" }]
+}

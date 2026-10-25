@@ -1,0 +1,38 @@
+{
+  "name": "s1-live-sb3-alarm-memo",
+  "description": "SB3 이벤트 → 알람 처리(S1 부분) — 캔버스 핸들러 e.ack(알람) · r.pick · memoCancel · memoDone: 의도 live.alarmMemo 로 알람 조치 메모 창(S1-19)을 띄움 → 메모 없이 [확인 기록] = 오류 · 보내지 않음 → 결과 오경보 · 메모 입력 → [확인 기록](서버에 그 알람 · 이벤트가 없으면 창 안에 원인, 메모 유지) → [취소] 로 닫힘",
+  "steps": [
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "note": "라이브 · 실시간 이벤트 패널", "cmd": "wait", "objectName": "S1-14", "property": "visible", "value": true, "timeout_ms": 10000 },
+    { "cmd": "state", "objectName": "S1-14-unacked" },
+
+    { "note": "e.ack(알람) — 메모 창", "cmd": "invoke", "intent": "live.alarmMemo",
+      "args": { "alarm": "al-e2e", "event": "ev-e2e", "camera": "cam-e2e", "type": "camera_offline" }, "expect": { "known": true } },
+    { "cmd": "wait", "objectName": "S1-19", "property": "visible", "value": true, "timeout_ms": 5000 },
+    { "cmd": "state", "objectName": "S1-19-result-done", "expect": { "checked": true } },
+    { "cmd": "grab", "objectName": "S1-19", "path": "memo.png" },
+
+    { "note": "memoDone — 메모 없이는 기록하지 않는다", "cmd": "click", "objectName": "S1-19-done" },
+    { "cmd": "wait", "objectName": "S1-19-error", "property": "text", "value": "조치 메모를 입력해야 기록할 수 있습니다", "timeout_ms": 5000 },
+    { "cmd": "state", "objectName": "S1-19", "expect": { "visible": true } },
+
+    { "note": "r.pick — 오경보", "cmd": "click", "objectName": "S1-19-result-false" },
+    { "cmd": "state", "objectName": "S1-19-result-false", "expect": { "checked": true } },
+    { "cmd": "type", "objectName": "S1-19-memo", "text": "E2E 확인 — 오경보" },
+    { "note": "memoDone — 없는 알람 · 이벤트라 서버가 받지 않는다 → 창 안에 원인, 메모는 그대로", "cmd": "click", "objectName": "S1-19-done" },
+    { "cmd": "wait", "objectName": "S1-19-error", "property": "visible", "value": true, "timeout_ms": 10000 },
+    { "cmd": "state", "objectName": "S1-19-memo" },
+    { "cmd": "grab", "window": true, "path": "memo-error.png" },
+
+    { "note": "memoCancel", "cmd": "click", "objectName": "S1-19-cancel" },
+    { "cmd": "wait", "objectName": "S1-19", "property": "visible", "value": false, "timeout_ms": 5000 },
+    { "pause": 2000, "cmd": "grab", "window": true, "path": "window.png" }
+  ],
+  "compare": [
+    { "board": "S1", "image": "window.png" }
+  ]
+}

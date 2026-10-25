@@ -1,5 +1,6 @@
 #include "ui/kit/badge.h"
 
+#include <QEvent>
 #include <QHBoxLayout>
 #include <QLabel>
 
@@ -63,7 +64,7 @@ Badge::Badge(BadgeKind kind, const QString& text, QWidget* parent)
   setAttribute(Qt::WA_StyledBackground);
   setFixedHeight(metrics::kBadge);
   auto* box = new QHBoxLayout(this);
-  box->setContentsMargins(7, 0, 7, 0);
+  box->setContentsMargins(metrics::kBadgePadX, 0, metrics::kBadgePadX, 0);
   box->setSpacing(metrics::kSpaceXs);
   icon_->setFixedSize(metrics::kIconXs, metrics::kIconXs);
   text_->setFont(uiFont(metrics::kTextSm, QFont::Medium));
@@ -84,6 +85,11 @@ void Badge::setText(const QString& text) {
 }
 
 QString Badge::text() const { return text_->text(); }
+
+bool Badge::event(QEvent* e) {
+  if (e->type() == QEvent::DevicePixelRatioChange) restyle();
+  return QWidget::event(e);
+}
 
 void Badge::restyle() {
   const auto& tm = ThemeManager::instance();

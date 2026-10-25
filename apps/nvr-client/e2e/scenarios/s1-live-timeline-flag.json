@@ -8,6 +8,7 @@
     { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
     { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
     { "note": "라이브", "cmd": "wait", "objectName": "livePage", "timeout_ms": 10000 },
+    { "note": "아래 타임라인은 처음에 머리 줄만 — 펴기", "cmd": "click", "objectName": "S1-timeline-toggle" },
     { "note": "레인을 받을 때까지", "cmd": "wait", "objectName": "S1-timeline", "property": "screenState", "value": "ready", "timeout_ms": 20000 },
     { "cmd": "state", "objectName": "timeline" },
     { "cmd": "grab", "objectName": "S1-timeline", "path": "timeline.png" },

@@ -3,7 +3,9 @@
 // 카메라를 고를 때마다 GET /api/v1/cameras/{id}/ptz 로 서버 기능을 확인한다: 404 · 405 · 501 → 서버 준비 중,
 // 403 → 권한 없음(PTZ). 받으면 본문의 presets[{token, name}] 을 프리셋 목록에 쓰고, 조작은
 // POST /api/v1/cameras/{id}/ptz {action: move|zoom|home|preset, …} 로 보낸다(서버 계약이 생기면 맞춘다).
-// objectName: 패널 "S1-15" · 상태 틀 "S1-15-state" · 단추 "S1-15-up|down|left|right|home|zoom-in|zoom-out" · 프리셋 "S1-15-preset".
+// "제어 중: 누구"(설계 S1-15): GET 본문의 controller{user, priority}(없으면 "없음") · locked = 다른 사용자가 더 높은
+// 우선순위로 제어 중 → "· 잠김" 과 함께 방향 · 줌 · 프리셋을 막는다.
+// objectName: 패널 "S1-15" · 상태 틀 "S1-15-state" · 단추 "S1-15-up|down|left|right|home|zoom-in|zoom-out" · 프리셋 "S1-15-preset" · 제어자 "S1-15-controller"(속성 locked).
 #include <QString>
 #include <QWidget>
 
@@ -30,6 +32,8 @@ class PtzPanel : public QWidget {
   void setCamera(const QString& camera, const QString& name);
   QString camera() const { return camera_; }
   ui::kit::ScreenState* state() const { return state_; }
+  // 제어자 표시(비면 "없음") · locked 면 조작을 막는다
+  void setController(const QString& user, bool locked);
 
  signals:
   void notice(const QString& text);
@@ -41,6 +45,7 @@ class PtzPanel : public QWidget {
   net::RestClient* rest_;
   QString camera_;
   QLabel* name_;
+  QLabel* controller_;
   ui::kit::ScreenState* state_;
   QComboBox* presets_;
 };

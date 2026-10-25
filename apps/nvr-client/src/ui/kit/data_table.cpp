@@ -55,9 +55,10 @@ DataTable::DataTable(QWidget* parent) : QTableView(parent) {
   horizontalHeader()->setHighlightSections(false);
   horizontalHeader()->setStretchLastSection(true);
   horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-  setThemedStyle(this, QStringLiteral("#dataTable::item { border-bottom: 1px solid {{ln}}; padding: 0 6px; }"
+  setThemedStyle(this, QStringLiteral("#dataTable::item { border-bottom: 1px solid {{ln}}; padding: 0 %2px; }"
                                       " #dataTable QHeaderView::section { font-size: %1px; }")
-                           .arg(metrics::kTextSm));
+                           .arg(metrics::kTextSm)
+                           .arg(metrics::kSpaceSm));
 }
 
 void DataTable::setNumericColumn(int column, bool numeric) {

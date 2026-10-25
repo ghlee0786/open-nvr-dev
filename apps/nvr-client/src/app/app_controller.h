@@ -62,6 +62,7 @@ class LivePage;
 namespace nvr::client::app {
 
 class AppLiveSource;
+class LoginDialog;
 
 class AppController : public QObject {
   Q_OBJECT
@@ -138,6 +139,7 @@ class AppController : public QObject {
   screens::live::LivePage* live_page_ = nullptr;
   screens::ScreenHost* screens_ = nullptr;
   screens::ScreenContext screen_ctx_;
+  QPointer<LoginDialog> login_progress_;  // start() 의 로그인이 끝날 때까지 '로그인 중' 으로 띄운 S0
   bool screens_installed_ = false;
   std::vector<QPointer<gridview::GridView>> grids_;  // 메인 · 분리 창의 그리드
   QLabel* conn_label_ = nullptr;

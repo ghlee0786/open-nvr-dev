@@ -3,6 +3,7 @@
 #include "screens/health/diagnostics_page.h"
 #include "screens/health/health_page.h"
 #include "screens/health/live_probe.h"
+#include "net/session_manager.h"
 #include "screens/installers.h"
 #include "screens/screen_host.h"
 #include "ui/main_window.h"
@@ -19,8 +20,13 @@ void installHealth(const ScreenContext& ctx) {
   ScreenHost* host = ctx.host;
   auto intent = [host](const QString& id, const QVariantMap& args) { host->invoke(id, args); };
 
+  // 권한 — 없는 동작은 숨기지 않고 비활성 + 툴팁(공통 규칙)
+  net::SessionManager* session = ctx.session;
+  auto can = [session](const QString& perm) { return !session || session->hasGlobalPermission(perm); };
+
   DiagnosticsPage::Deps deps;
   deps.rest = ctx.rest;
+  deps.can = can;
   auto* page = new DiagnosticsPage(std::move(deps));
   host->setWorkspacePage(Workspace::Diagnostics, page);
   page->refreshCameras();
@@ -42,9 +48,10 @@ void installHealth(const ScreenContext& ctx) {
   // 메뉴 없이 창만 등록한다(결정 기록). 메뉴 단언이 풀리면 host->addToolWindow 로 바꾼다.
   const QString tool_id = QStringLiteral("health");
   net::RestClient* rest = ctx.rest;
-  window->addToolWindow(tool_id, QStringLiteral("시스템 상태"), [rest, host, intent] {
+  window->addToolWindow(tool_id, QStringLiteral("시스템 상태"), [rest, host, intent, can] {
     HealthPage::Deps d;
     d.rest = rest;
+    d.can = can;
     auto* p = new HealthPage(std::move(d));
     QObject::connect(p, &HealthPage::intentRequested, host, intent);
     return p;

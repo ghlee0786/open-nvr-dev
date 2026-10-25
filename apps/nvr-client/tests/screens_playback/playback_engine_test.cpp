@@ -251,8 +251,14 @@ TEST_F(PlaybackEngineTest, ReverseShowsKeyframesOnly) {
   sendInfo(sub(1, 0), QStringLiteral("a"));
   sendFrames(sub(1, 0), kT, 10, -1);  // 시험 영상은 5장마다 키 프레임 — 키는 2장
   ASSERT_TRUE(test::waitFor([&] { return decoded.count() >= 2; }, 10000));
-  QTest::qWait(500);
-  EXPECT_EQ(decoded.count(), 2);
+  // 표지 I-frame 하나를 더 보낸다 — 같은 연결로 순서대로 오고 디코더도 순서대로 풀므로, 표지가 그려졌을 때 앞의 P-frame 이
+  // 디코더에 들어갔다면 이미 그려져 있다(고정 대기 없이 '더 오지 않음' 을 확인)
+  const qint64 marker = kT - 40 * kFrameUs;
+  const EncodedFrame& key = sample()[0];
+  ASSERT_TRUE(key.key);
+  server_.sendRaw(FakeMediaServer::frameMessage(sub(1, 0), proto::FrameMeta{marker, uint32_t{proto::kFrameKey}, nvr::Codec::H264}, *key.data));
+  ASSERT_TRUE(test::waitFor([&] { return engine_.status(0).position_us == marker; }, 10000));
+  EXPECT_EQ(decoded.count(), 3);  // 키 2장 + 표지 1장
   EXPECT_LE(engine_.status(0).position_us, kT);  // 요청 시각 하한을 두지 않는다(거꾸로 가므로)
 }
 

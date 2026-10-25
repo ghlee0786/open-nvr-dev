@@ -2,6 +2,7 @@
 #include <QKeySequence>
 
 #include "actions/action_registry.h"
+#include "net/session_manager.h"
 #include "screens/discovery/discovery_wizard.h"
 #include "screens/installers.h"
 #include "screens/screen_host.h"
@@ -17,12 +18,19 @@ void installDiscovery(const ScreenContext& ctx) {
   ScreenHost* host = ctx.host;
   ui::MainWindow* window = ctx.window;
   net::RestClient* rest = ctx.rest;
+  net::SessionManager* session = ctx.session;
 
   host->addSettingsPage(QStringLiteral("discovery"), QStringLiteral("카메라 추가"), QStringLiteral("카메라"),
-                        [rest, window, host]() -> QWidget* {
+                        [rest, window, host, session]() -> QWidget* {
                           DiscoveryWizard::Deps deps;
                           deps.rest = rest;
+                          // 권한 없는 버튼은 숨기지 않고 비활성 + "권한: … 필요"(검색 camera.discover · 등록 camera.manage)
+                          if (session)
+                            deps.allowed = [session](const QString& perm) { return session->hasGlobalPermission(perm); };
                           auto* wizard = new DiscoveryWizard(deps);
+                          if (session)
+                            QObject::connect(session, &net::SessionManager::loggedIn, wizard,
+                                             [wizard] { wizard->refreshPermissions(); });
                           QObject::connect(wizard, &DiscoveryWizard::intentRequested, host,
                                            [host](const QString& id, const QVariantMap& args) { host->invoke(id, args); });
                           if (window) {

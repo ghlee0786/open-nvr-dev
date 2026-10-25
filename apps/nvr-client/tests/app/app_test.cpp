@@ -17,6 +17,7 @@
 #include "actions/action_registry.h"
 #include "app/app_controller.h"
 #include "app/app_live_source.h"
+#include "app/login_dialog.h"
 #include "common/clock.h"
 #include "common/json_util.h"
 #include "gridview/grid_view.h"
@@ -374,4 +375,30 @@ TEST_F(AppTest, ScreensInstalledAfterLoginBuildMenu) {
   ASSERT_EQ(sub->actions().size(), 1);
   EXPECT_EQ(sub->actions()[0], app.actions()->action(QStringLiteral("theme.toggle")));
   EXPECT_EQ(menu->findChildren<QMenu*>(Qt::FindDirectChildrenOnly).size(), 2);  // 다시 만들어도 쌓이지 않는다
+}
+
+// 로그인하는 동안 S0 대화 상자를 '로그인 중'(입력 막음)으로 띄우고, 끝나면 닫는다. 실패하면 그 코드를 대화 상자가 기억해
+// 다음 대화 상자가 실패 종류(비밀번호 틀림)로 보인다.
+TEST_F(AppTest, LoginProgressDialogFollowsSession) {
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), QStringLiteral("틀린 비밀번호"));
+  auto* progress = app.window()->findChild<app::LoginDialog*>(QStringLiteral("loginProgress"));
+  ASSERT_NE(progress, nullptr);
+  EXPECT_TRUE(progress->isVisible());
+  EXPECT_EQ(progress->screen()->property("loginState").toString(), QStringLiteral("busy"));
+  EXPECT_EQ(progress->user(), QStringLiteral("admin"));
+  EXPECT_FALSE(progress->findChild<QWidget*>(QStringLiteral("loginPassword"))->isEnabled());
+  QSignalSpy failed(&app, &AppController::loginFailed);
+  ASSERT_TRUE(waitFor([&] { return failed.count() == 1; }, kWaitMs));
+  ASSERT_TRUE(waitFor([&] { return !app.window()->findChild<app::LoginDialog*>(QStringLiteral("loginProgress")); }, kWaitMs));
+  const auto error = failed.at(0).at(0).value<net::ApiError>();
+  app::LoginDialog next;
+  next.setError(QStringLiteral("로그인하지 못했다: %1").arg(error.message));
+  EXPECT_EQ(next.screen()->property("loginState").toString(), QStringLiteral("bad_credentials"));
+
+  // 다시 로그인 — 성공하면 닫힌다
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  EXPECT_NE(app.window()->findChild<app::LoginDialog*>(QStringLiteral("loginProgress")), nullptr);
+  ASSERT_TRUE(waitFor([&] { return app.session()->state() == State::Online; }, kWaitMs));
+  ASSERT_TRUE(waitFor([&] { return !app.window()->findChild<app::LoginDialog*>(QStringLiteral("loginProgress")); }, kWaitMs));
 }

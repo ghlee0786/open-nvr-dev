@@ -1,0 +1,45 @@
+{
+  "name": "s1-live-sb2-tabs",
+  "description": "SB2 화면 구성(S1 부분) — 캔버스 Main.dc.html 핸들러 p.pick · addTab · toggleRotation · closeTab · undoClose 를 차례로: 분할 프리셋 2×2 → 4×4 병합 → [+] '새 탭'(같은 분할의 빈 탭 · 빈 탭 안내) → 순환 켬('순환 중' · 다음 탭까지 n초) → 순환 끔 → 빈 탭 [탭 닫기] → 토스트 되돌리기 → Ctrl+W 로 정리",
+  "steps": [
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "note": "라이브", "cmd": "wait", "objectName": "livePage", "timeout_ms": 10000 },
+    { "cmd": "wait", "objectName": "S1-toolbar", "property": "enabled", "value": true, "timeout_ms": 10000 },
+
+    { "note": "p.pick — 2×2(4분할)", "cmd": "click", "objectName": "S1-03-2x2" },
+    { "cmd": "wait", "objectName": "S1-03-2x2", "property": "checked", "value": true, "timeout_ms": 5000 },
+    { "note": "p.pick — 16분할 병합", "cmd": "click", "objectName": "S1-03-4x4m" },
+    { "cmd": "wait", "objectName": "S1-03-4x4m", "property": "checked", "value": true, "timeout_ms": 5000 },
+    { "cmd": "state", "objectName": "S1-03-2x2", "expect": { "checked": false } },
+
+    { "note": "addTab — 같은 분할의 '새 탭' · 빈 탭 안내", "cmd": "click", "objectName": "S1-09-new" },
+    { "cmd": "wait", "objectName": "S1-13", "property": "visible", "value": true, "timeout_ms": 5000 },
+    { "cmd": "state", "objectName": "S1-03-4x4m", "expect": { "checked": true } },
+    { "cmd": "grab", "window": true, "path": "empty-tab.png" },
+
+    { "note": "toggleRotation — 켬", "cmd": "click", "objectName": "S1-05" },
+    { "cmd": "wait", "objectName": "S1-05", "property": "text", "value": "순환 중", "timeout_ms": 5000 },
+    { "cmd": "state", "objectName": "S1-05", "expect": { "checked": true } },
+    { "cmd": "state", "objectName": "S1-09-status" },
+    { "note": "toggleRotation — 끔", "cmd": "click", "objectName": "S1-05" },
+    { "cmd": "wait", "objectName": "S1-05", "property": "text", "value": "순환", "timeout_ms": 5000 },
+
+    { "note": "closeTab — 빈 탭 안내의 [탭 닫기] → 바로 저장 + 되돌리기 토스트", "cmd": "click", "objectName": "S1-13-close" },
+    { "cmd": "wait", "objectName": "toastUndo", "timeout_ms": 5000 },
+    { "cmd": "state", "objectName": "toastText", "expect": { "text": "'새 탭' 닫힘" } },
+    { "cmd": "grab", "window": true, "path": "toast.png" },
+    { "note": "undoClose — 같은 자리 · 활성으로", "cmd": "click", "objectName": "toastUndo" },
+    { "cmd": "wait", "objectName": "S1-13", "property": "visible", "value": true, "timeout_ms": 5000 },
+    { "note": "정리 — Ctrl+W 로 다시 닫고 토스트는 두고 지나간다", "cmd": "key", "objectName": "livePage", "seq": "Ctrl+W" },
+    { "cmd": "wait", "objectName": "S1-13", "property": "visible", "value": false, "timeout_ms": 5000 },
+    { "cmd": "wait", "objectName": "S1-10-0-0", "property": "visible", "value": true, "timeout_ms": 5000 },
+    { "pause": 3000, "cmd": "grab", "window": true, "path": "window.png" }
+  ],
+  "compare": [
+    { "board": "S1", "image": "window.png" }
+  ]
+}

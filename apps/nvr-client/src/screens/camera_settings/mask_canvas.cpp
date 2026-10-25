@@ -118,13 +118,23 @@ void MaskCanvas::paintEvent(QPaintEvent*) {
     p.setPen(QPen(pu, on ? 3 : 2));
     p.drawPolygon(poly);
     p.setPen(ui::videoColor(u"vtx"));
-    p.drawText(poly.boundingRect(), Qt::AlignCenter, mk.name);
+    // 영상 위에는 짧은 이름("마스크 1 · 인접 주택 창문" → "마스크 1") — 긴 설명은 오른쪽 목록에
+    p.drawText(poly.boundingRect(), Qt::AlignCenter, mk.name.section(QStringLiteral(" · "), 0, 0));
   }
   // 그리는 중 = 점선
   QPen dash(pu, 2, Qt::DashLine);
   p.setBrush(Qt::NoBrush);
   p.setPen(dash);
-  if (dragging_) p.drawRect(QRectF(px(drag_from_), px(drag_to_)).normalized());
+  if (dragging_) {
+    // 와이어프레임: 점선 상자 + 가운데 "그리는 중"(상자가 글자보다 클 때)
+    const QRectF r = QRectF(px(drag_from_), px(drag_to_)).normalized();
+    p.drawRect(r);
+    if (r.width() > 64 && r.height() > 24) {
+      p.setPen(pu.lighter(140));
+      p.drawText(r, Qt::AlignCenter, QStringLiteral("그리는 중"));
+      p.setPen(dash);
+    }
+  }
   if (!pending_.empty()) {
     QPolygonF line;
     for (const QPointF& pt : pending_) line << px(pt);

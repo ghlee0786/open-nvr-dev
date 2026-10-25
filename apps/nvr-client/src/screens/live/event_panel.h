@@ -3,13 +3,18 @@
 //   처음과 15초마다 GET /api/v1/events(최근 24시간) 로 채우고, SSE event 가 오면 바로 위에 더한다.
 //   [확인] = POST /api/v1/events/{id}/ack. 알람에 연결된 이벤트(data.alarm_id)는 조치 메모가 필요하므로
 //   alarmResolveRequested 로 넘긴다. 행을 누르면 playRequested(그 시점 재생). 수신이 끊기면 머리에 "수신 중단 n초".
-// objectName: 패널 "S1-14" · 미확인 칩 "S1-14-unacked" · 수신 중단 "S1-14-stall" · 닫기 "S1-14-close"
-//   · 행 "S1-14-row-<n>"(0 = 맨 위) · 그 행의 [확인] "S1-14-ack-<n>" · 내용 상태 틀 "S1-14-state".
+// 행 표기(캔버스 evDefs): 심각도 막대 · 기호 아이콘(◆ diamond-fill · ▲ triangle-fill · ● record-fill) · 유형은 심각도 색 그대로 둔다.
+//   이 화면에서 확인하면 [확인] 자리에 "확인됨"(알람이면 "조치 기록"). 서버에서 이미 확인된 채 온 알람은 ✓ 처리됨(정상 색).
+//   조작 잠금(setLocked) 동안에는 [확인] 대신 "잠김"(T13 · S1-18 — 영상 · 이벤트는 그대로, 확인만 막는다).
+// objectName: 패널 "S1-14" · 미확인 칩 "S1-14-unacked" · 수신 중단 "S1-14-stall"(닫기 단추는 캔버스에 없다 — 접기는 Ctrl+E)
+//   · 행 "S1-14-row-<n>"(0 = 맨 위) · 그 행의 [확인] "S1-14-ack-<n>" · 유형 "S1-14-type-<n>" · 표시 글(확인됨 · 조치 기록 · 잠김)
+//   "S1-14-note-<n>" · 내용 상태 틀 "S1-14-state".
 #include <functional>
 #include <optional>
 
 #include <QElapsedTimer>
 #include <QList>
+#include <QSet>
 #include <QString>
 #include <QTimer>
 #include <QWidget>
@@ -66,11 +71,17 @@ class EventPanel : public QWidget {
   void reload();
   // 행의 [확인]과 같다
   void acknowledge(const QString& id);
+  // 다른 곳(S1-19 메모 창)에서 기록이 끝난 이벤트를 이 화면에서 확인한 것으로 둔다
+  void markAcked(const QString& id);
+  // 조작 잠금 — [확인] 대신 "잠김"
+  void setLocked(bool locked);
+
+ public:
+  bool locked() const { return locked_; }
 
  signals:
   void playRequested(const QString& camera, qint64 at_us);
   void alarmResolveRequested(const nvr::client::screens::live::LiveEvent& ev);
-  void closeRequested();
   void criticalPendingChanged(bool pending);
   void notice(const QString& text);
 
@@ -92,6 +103,8 @@ class EventPanel : public QWidget {
   bool receiving_ = true;
   bool critical_pending_ = false;
   bool loading_ = false;
+  bool locked_ = false;
+  QSet<QString> acked_here_;  // 이 화면에서 확인한 이벤트(다시 받아도 "확인됨" 을 남긴다)
 };
 
 }  // namespace nvr::client::screens::live

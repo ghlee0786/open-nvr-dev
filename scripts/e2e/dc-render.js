@@ -2,8 +2,11 @@
 // 캔버스 런타임(support.js)은 저장소에 없으므로 비교 이미지에 필요한 만큼만 따라 한다:
 //   <helmet>(머리) · {{경로}} 치환 · <sc-if value> · <sc-for list as> · <dc-import name …>(다른 .dc.html 을 부품으로)
 //   · class Component extends DCLogic { renderVals() } · data-props 의 default.
-// 처음 상태 한 장만 그린다(클릭 · setState 다시 그리기는 없다). 상태는 window.DC_STATE 로 덮어쓴다.
+// 한 장만 그린다(클릭 다시 그리기는 없다). 상태는 window.DC_STATE 로 덮어쓰고, window.DC_VIEW 를 주면 보드의
+// '상태 보기' 버튼({label, pick} 목록 — 보드마다 demos · views 등 이름이 다르다) 중 이름이 맞는 것의 pick() 을 부른 뒤 그린다.
 // 입력: window.DC_SOURCES = { "<이름>": "<.dc.html 원문>" } · window.DC_BOARD = "<이름>" · window.DC_STATE = {…}
+//       · window.DC_VIEW = "<상태 보기 이름 또는 별칭>"(DC_STATE 의 "@view" 로도 준다)
+// 그리지 못하면 <pre id="dc-error"> 에 까닭을 적는다(e2e-compare.ps1 이 읽어 실패로 끝낸다).
 (function () {
   'use strict';
   const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
@@ -127,8 +130,40 @@
     return files[name];
   }
 
+  // 공통 화면 상태(계약 — 불러오는 중 · 빈 상태 · 오류 · 권한 없음 · 서버 전환 중 · 저장 실패)의 별칭 → 보드마다 다른 버튼 이름 후보
+  const VIEW_ALIASES = {
+    loading: ['불러오는 중', '검색 중', '로딩'],
+    empty: ['빈 상태', '빈 탭', '0대', '결과 없음', '비어 있음'],
+    error: ['오류', '실패', '끊김'],
+    denied: ['권한 없음', '보기 전용'],
+    switching: ['서버 전환 중', '전환 중'],
+    savefail: ['저장 실패']
+  };
+  const norm = (s) => String(s).replace(/\s+/g, ' ').trim().toLowerCase();
+
+  // renderVals 결과에서 상태 보기 버튼 목록({label, pick} 의 배열)을 모두 모은다
+  function viewButtons(vals) {
+    const out = [];
+    for (const v of Object.values(vals || {})) {
+      if (!Array.isArray(v)) continue;
+      for (const b of v) if (b && typeof b.label === 'string' && typeof b.pick === 'function') out.push(b);
+    }
+    return out;
+  }
+
+  function pickView(buttons, want) {
+    const w = norm(want);
+    const exact = buttons.find((b) => norm(b.label) === w);
+    if (exact) return exact;
+    for (const cand of VIEW_ALIASES[w] || []) {
+      const hit = buttons.find((b) => norm(b.label) === norm(cand)) || buttons.find((b) => norm(b.label).includes(norm(cand)));
+      if (hit) return hit;
+    }
+    return buttons.find((b) => norm(b.label).includes(w)) || null;
+  }
+
   const heads = [];
-  function renderComponent(name, props, state) {
+  function renderComponent(name, props, state, view) {
     const f = load(name);
     if (!heads.includes(f.helmet)) heads.push(f.helmet);
     let vals = {};
@@ -136,6 +171,18 @@
       const inst = new f.Component(Object.assign({}, f.defaults, props));
       if (state) Object.assign(inst.state, state);
       vals = inst.renderVals ? inst.renderVals() : {};
+      if (view) {
+        const buttons = viewButtons(vals);
+        const hit = pickView(buttons, view);
+        if (!hit) {
+          const have = [...new Set(buttons.map((b) => b.label))].join(' · ') || '(없음)';
+          throw new Error('상태 보기 "' + view + '" 가 ' + name + ' 에 없다 — 있는 것: ' + have);
+        }
+        hit.pick();
+        vals = inst.renderVals();
+      }
+    } else if (view) {
+      throw new Error(name + ' 에는 상태 보기가 없다');
     }
     return renderChildren(f.tree, vals);
   }
@@ -185,11 +232,14 @@
   }
 
   try {
-    const html = renderComponent(window.DC_BOARD, {}, window.DC_STATE || null);
+    const state = Object.assign({}, window.DC_STATE || {});
+    const view = window.DC_VIEW || state['@view'] || null;
+    delete state['@view'];
+    const html = renderComponent(window.DC_BOARD, {}, state, view);
     document.head.insertAdjacentHTML('beforeend', heads.join('\n'));
     document.body.innerHTML = html;
   } catch (e) {
-    document.body.innerHTML = '<pre style="color:#c00;font:14px monospace;white-space:pre-wrap">캔버스를 그리지 못했다: ' +
+    document.body.innerHTML = '<pre id="dc-error" style="color:#c00;font:14px monospace;white-space:pre-wrap">캔버스를 그리지 못했다: ' +
       escapeHtml(e && e.stack ? e.stack : e) + '</pre>';
   }
 })();

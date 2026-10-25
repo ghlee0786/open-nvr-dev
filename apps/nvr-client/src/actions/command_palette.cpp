@@ -9,12 +9,14 @@
 #include <QFrame>
 #include <QHeaderView>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QLineEdit>
 #include <QScreen>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
 #include "actions/action_registry.h"
+#include "ui/metrics.h"
 
 namespace nvr::client::actions {
 namespace {
@@ -93,9 +95,12 @@ QString kindLabel(PaletteItem::Kind kind) {
     case PaletteItem::Kind::Action: return QStringLiteral("동작");
     case PaletteItem::Kind::Camera: return QStringLiteral("카메라");
     case PaletteItem::Kind::Tab: return QStringLiteral("탭");
+    case PaletteItem::Kind::Screen: return QStringLiteral("화면");
   }
   return {};
 }
+
+namespace m = ui::metrics;
 
 }  // namespace
 
@@ -130,12 +135,12 @@ CommandPalette::CommandPalette(ActionRegistry* registry, QWidget* parent)
   frame->setFrameShape(QFrame::StyledPanel);
   outer->addWidget(frame);
   auto* box = new QVBoxLayout(frame);
-  box->setContentsMargins(8, 8, 8, 8);
-  box->setSpacing(6);
+  box->setContentsMargins(m::kSpaceMd, m::kSpaceMd, m::kSpaceMd, m::kSpaceMd);
+  box->setSpacing(m::kSpaceSm);
 
   input_ = new QLineEdit(frame);
   input_->setObjectName(QStringLiteral("paletteInput"));
-  input_->setPlaceholderText(QStringLiteral("동작 · 카메라 · 탭 검색"));
+  input_->setPlaceholderText(QStringLiteral("동작 · 카메라 · 화면 · 탭 검색"));
   input_->installEventFilter(this);
   box->addWidget(input_);
 
@@ -152,6 +157,20 @@ CommandPalette::CommandPalette(ActionRegistry* registry, QWidget* parent)
   list_->header()->setSectionResizeMode(1, QHeaderView::Stretch);
   box->addWidget(list_);
 
+  empty_ = new QLabel(QStringLiteral("결과 없음 — 이름 · IP · 시각으로 찾아 보세요\n예: 정문 · 192.168.0.21 · 전체 화면 · ㅈㅁ(초성)"),
+                      frame);
+  empty_->setObjectName(QStringLiteral("paletteEmpty"));
+  empty_->setAlignment(Qt::AlignCenter);
+  empty_->setForegroundRole(QPalette::PlaceholderText);
+  empty_->hide();
+  box->addWidget(empty_, 1);
+  hint_ = new QLabel(frame);
+  hint_->setObjectName(QStringLiteral("paletteHint"));
+  hint_->setWordWrap(true);
+  hint_->setForegroundRole(QPalette::PlaceholderText);
+  hint_->hide();
+  box->addWidget(hint_);
+
   connect(input_, &QLineEdit::textChanged, this, &CommandPalette::refresh);
   connect(list_, &QTreeWidget::itemClicked, this,
           [this](QTreeWidgetItem* item) { activate(list_->indexOfTopLevelItem(item)); });
@@ -164,6 +183,13 @@ void CommandPalette::setCameraSource(std::function<QList<PaletteItem>()> source)
 
 void CommandPalette::setTabSource(std::function<QList<PaletteItem>()> source) { tabs_ = std::move(source); }
 
+void CommandPalette::setScreenSource(std::function<QList<PaletteItem>()> source) { screens_ = std::move(source); }
+
+void CommandPalette::popupWithQuery(const QString& query) {
+  popup();
+  input_->setText(query);
+}
+
 void CommandPalette::popup() {
   items_.clear();
   if (registry_) {
@@ -172,10 +198,13 @@ void CommandPalette::popup() {
       PaletteItem item{PaletteItem::Kind::Action, d.id, d.name, scopeName(d.scope),
                        registry_->key(d.id).toString(QKeySequence::NativeText)};
       item.enabled = registry_->action(d.id)->isEnabled();
+      if (!item.enabled)
+        item.disabled_reason = QStringLiteral("지금 화면에서는 쓸 수 없음 — %1 범위 동작").arg(scopeName(d.scope));
       items_ << item;
     }
   }
   if (cameras_) items_ << cameras_();
+  if (screens_) items_ << screens_();
   if (tabs_) items_ << tabs_();
 
   const QWidget* host = parentWidget() ? parentWidget()->window() : nullptr;
@@ -214,6 +243,11 @@ void CommandPalette::refresh() {
   }
 
   list_->clear();
+  hint_->hide();
+  // 검색어가 있는데 맞는 것이 없을 때만 안내 — 빈 입력에서 후보가 없으면(로그인 전) 목록만 빈다
+  const bool none = shown_.isEmpty() && !input_->text().trimmed().isEmpty();
+  list_->setVisible(!none);
+  empty_->setVisible(none);
   // 제목만 본문 색, 나머지는 흐린 색. 비활성 동작은 모두 비활성 색.
   const QColor text = palette().color(QPalette::Text);
   const QColor dim = palette().color(QPalette::PlaceholderText);
@@ -221,7 +255,10 @@ void CommandPalette::refresh() {
   for (const PaletteItem& item : std::as_const(shown_)) {
     auto* row = new QTreeWidgetItem(list_, {kindLabel(item.kind), item.title, item.subtitle, item.key_hint});
     row->setTextAlignment(3, Qt::AlignRight | Qt::AlignVCenter);
-    for (int c = 0; c < 4; ++c) row->setForeground(c, !item.enabled ? disabled : c == 1 ? text : dim);
+    for (int c = 0; c < 4; ++c) {
+      row->setForeground(c, !item.enabled ? disabled : c == 1 ? text : dim);
+      if (!item.enabled) row->setToolTip(c, item.disabled_reason);
+    }
   }
   if (list_->topLevelItemCount() > 0) list_->setCurrentItem(list_->topLevelItem(0));
 }
@@ -229,10 +266,17 @@ void CommandPalette::refresh() {
 void CommandPalette::activate(int row) {
   if (row < 0 || row >= shown_.size()) return;
   const PaletteItem item = shown_[row];
+  if (!item.enabled) {
+    // 실행하지 않고 닫지도 않는다 — 왜 안 되는지 보이고 다른 항목을 고를 수 있게 둔다
+    hint_->setText(QStringLiteral("실행할 수 없음: %1 — %2")
+                       .arg(item.title, item.disabled_reason.isEmpty() ? QStringLiteral("비활성") : item.disabled_reason));
+    hint_->show();
+    return;
+  }
   recent_.removeAll(itemKey(item));
   recent_.prepend(itemKey(item));
   while (recent_.size() > kRecentMax) recent_.removeLast();
-  // 동작이 대화 상자를 열 수 있으므로 먼저 닫는다. 범위 밖(비활성) 동작은 trigger 가 무시한다.
+  // 동작이 대화 상자를 열 수 있으므로 먼저 닫는다.
   hide();
   switch (item.kind) {
     case PaletteItem::Kind::Action:
@@ -240,6 +284,7 @@ void CommandPalette::activate(int row) {
       break;
     case PaletteItem::Kind::Camera: emit cameraChosen(item.id); break;
     case PaletteItem::Kind::Tab: emit tabChosen(item.id); break;
+    case PaletteItem::Kind::Screen: emit screenChosen(item.id); break;
   }
 }
 

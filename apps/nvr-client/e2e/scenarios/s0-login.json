@@ -1,0 +1,24 @@
+{
+  "name": "s0-login",
+  "description": "S0 로그인 — 처음 상태 → 틀린 비밀번호(실서버 401 → S0-03 실패 상태) → 캔버스 S0(처음 상태 = 로그인 실패) 와 비교 → 맞는 비밀번호로 로그인 → 로그인 중 대화 상자가 닫히고 라이브",
+  "steps": [
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "cmd": "state", "objectName": "S0", "expect": { "mode": "signin", "loginState": "idle" } },
+    { "cmd": "state", "objectName": "S0-01", "expect": { "visible": true } },
+    { "cmd": "state", "objectName": "S0-02", "expect": { "visible": true } },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "wrong-password" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "note": "실패하면 대화 상자가 실패 상태로 다시 뜬다", "cmd": "wait", "objectName": "S0", "property": "loginState", "value": "bad_credentials", "timeout_ms": 30000 },
+    { "cmd": "wait", "objectName": "S0-03", "timeout_ms": 30000 },
+    { "cmd": "state", "objectName": "S0-03", "expect": { "text": "✕ 비밀번호가 맞지 않습니다" } },
+    { "cmd": "state", "objectName": "loginUser", "expect": { "text": "${user}" } },
+    { "cmd": "grab", "objectName": "S0", "path": "login-fail.png" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "cmd": "wait", "objectName": "loginProgress", "property": "visible", "value": false, "timeout_ms": 30000 },
+    { "cmd": "wait", "objectName": "livePage", "timeout_ms": 30000 }
+  ],
+  "compare": [{ "board": "S0", "image": "login-fail.png" }]
+}

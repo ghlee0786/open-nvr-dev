@@ -1,0 +1,20 @@
+{
+  "name": "s23-download",
+  "description": "S23 녹화 다운로드 — 파일 › 녹화 다운로드(Ctrl+Shift+X)로 별도 창 → 실서버 GET /api/v1/exports 판정(서버에 exports 가 아직 없으면 서버 준비 중) → download.open 의도 · 빈 대기열 · 캔버스 S23 과 비교. 서버가 PRD R16 exports 를 갖추면 screenState 기대값을 ready 로 바꾸고 카메라 고르기 · 다운로드 시작 · ✓ 검증 단계를 더한다(DECISIONS).",
+  "steps": [
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "note": "파일 › 녹화 다운로드 단축키", "pause": 1500, "cmd": "key", "seq": "Ctrl+Shift+X" },
+    { "cmd": "wait", "objectName": "S23", "timeout_ms": 10000 },
+    { "note": "실서버 판정(가짜 데이터 없음)", "cmd": "wait", "objectName": "S23-state", "property": "screenState", "value": "server_pending", "timeout_ms": 15000 },
+    { "cmd": "state", "objectName": "S23-07-start", "expect": { "enabled": false } },
+    { "cmd": "state", "objectName": "S23-08-empty", "expect": { "text": "대기열이 비어 있습니다" } },
+    { "pause": 800, "cmd": "grab", "objectName": "download", "path": "download.png" },
+    { "note": "다른 화면에서 여는 길 — download.open", "cmd": "invoke", "intent": "download.open", "args": {}, "expect": { "known": true } },
+    { "cmd": "wait", "objectName": "S23", "timeout_ms": 5000 }
+  ],
+  "compare": [{ "board": "S23", "image": "download.png" }]
+}
