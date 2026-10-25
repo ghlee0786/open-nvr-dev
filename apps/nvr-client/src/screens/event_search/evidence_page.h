@@ -1,9 +1,11 @@
 #pragma once
-// 북마크 · 증거 보존 · 열람 요구(S21) — 머리(잠긴 구간 합계 · [열람 요구 접수]), 목록(거름 칩 · 검색 · 표),
-// 오른쪽 상세(구간 · 카메라 · 잠금 기한 · 사건 · 담당 · 열람 요구 · 메모 · 재생 · 내보내기 · 기한 연장 · 증거 잠금 · 잠금 해제).
-// 서버: GET /api/v1/bookmarks · POST /api/v1/bookmarks/{id}/lock · …/unlock · POST /api/v1/subject-requests.
-// 서버에 없으면 목록 전체가 '서버 준비 중'(판정은 실제 호출 결과). 잠금 해제는 DangerConfirm(사유 · 이름 · 비밀번호 재확인).
-// objectName 은 와이어프레임 요소 ID(S21-01 …).
+// 북마크 · 증거 보존 · 열람 요구(S21) — 위 줄(맨 앞에 탭 세그먼트 · 잠긴 구간 합계 · [열람 요구 접수] · ?), 목록(거름 칩 ·
+// 검색 · 표 · 기호 범례), 오른쪽 상세(구간 · 카메라 · 잠금 기한 · 사건 · 담당 · 연결 · 열람 요구 단계 · 메모 · 재생 ·
+// 내보내기 · 기한 연장 / 증거 잠금 · 잠금 해제).
+// 서버: GET /api/v1/bookmarks · POST /api/v1/bookmarks/{id}/lock · …/unlock · POST /api/v1/subject-requests ·
+// POST /api/v1/exports/{id}/close(열람 요구 제공 · 종결). 서버에 없으면 목록 전체가 '서버 준비 중'(판정은 실제 호출 결과).
+// 권한: 잠금 해제 = storage.manage, 열람 요구 = request.manage — 없으면 버튼을 숨기지 않고 비활성 + 툴팁.
+// 잠금 해제는 DangerConfirm(영향 · 사유 · 대상 이름 · 비밀번호 재확인). objectName 은 와이어프레임 요소 ID(S21-01 …).
 #include <functional>
 
 #include <QList>
@@ -24,11 +26,13 @@ class QStandardItemModel;
 
 namespace nvr::client::net {
 class RestClient;
-}
+class SessionManager;
+}  // namespace nvr::client::net
 namespace nvr::client::ui::kit {
 class DangerConfirm;
 class DataTable;
 class ScreenState;
+class Toolbar;
 }  // namespace nvr::client::ui::kit
 
 namespace nvr::client::screens::event_search {
@@ -38,6 +42,7 @@ class EvidencePage : public QWidget {
  public:
   struct Deps {
     net::RestClient* rest = nullptr;
+    net::SessionManager* session = nullptr;  // 전역 권한(storage.manage · request.manage) 판정 — 없으면 막지 않는다
     QTimeZone zone = QTimeZone::systemTimeZone();
     std::function<qint64()> now;
   };
@@ -58,6 +63,7 @@ class EvidencePage : public QWidget {
   const QList<BookmarkItem>& visible() const { return shown_; }
   ui::kit::ScreenState* state() const { return state_; }
   ui::kit::DataTable* table() const { return table_; }
+  ui::kit::Toolbar* topBar() const { return top_bar_; }
   void selectRow(int row);
 
   void lockCurrent();
@@ -65,6 +71,9 @@ class EvidencePage : public QWidget {
   // 잠금 해제 확인 창을 만든다(시험이 채워 누를 수 있게 돌려준다 — 닫히면 스스로 지워진다)
   ui::kit::DangerConfirm* askUnlock();
   void showIntake();
+  void closeIntake();
+  // 열람 요구 제공 · 종결(결재 뒤 단계에서만)
+  void closeRequest();
 
  signals:
   void notice(QString text);
@@ -77,18 +86,25 @@ class EvidencePage : public QWidget {
   QWidget* buildDetail();
   void refreshList();
   void refreshDetail();
+  void refreshPermissions();
   const BookmarkItem* current() const;
   void post(const QString& path, const nlohmann::json& body, const QString& done_text);
   void submitIntake();
+  bool can(const QString& perm) const;
   qint64 now() const;
   QString cameraName(const QString& id) const;
+  QString dueText(const BookmarkItem& b, qint64 t) const;
 
   Deps deps_;
   QList<BookmarkItem> items_, shown_;
   QMap<QString, QString> names_;
   BookmarkFilter filter_ = BookmarkFilter::All;
   quint64 gen_ = 0;
+  bool server_ok_ = false;    // GET /bookmarks 가 됐다(열람 요구 접수를 열 수 있다)
+  qint64 locked_bytes_ = -1;  // 서버가 준 잠긴 구간 합계
+  double volume_percent_ = -1;
 
+  ui::kit::Toolbar* top_bar_ = nullptr;
   QPushButton* intake_btn_ = nullptr;
   QLabel* total_ = nullptr;
   ui::kit::ScreenState* state_ = nullptr;
@@ -96,6 +112,7 @@ class EvidencePage : public QWidget {
   QLineEdit* search_ = nullptr;
   ui::kit::DataTable* table_ = nullptr;
   QStandardItemModel* model_ = nullptr;
+  QLabel* list_empty_ = nullptr;
 
   QWidget* intake_ = nullptr;
   QLineEdit* intake_who_ = nullptr;
@@ -113,9 +130,15 @@ class EvidencePage : public QWidget {
   QLabel* d_due_ = nullptr;
   QLabel* d_case_ = nullptr;
   QLabel* d_owner_ = nullptr;
+  QLabel* d_link_ = nullptr;
   QLabel* d_node_ = nullptr;
+  QLabel* d_node_label_ = nullptr;
   QWidget* request_box_ = nullptr;
   QLabel* request_title_ = nullptr;
+  QLabel* request_due_ = nullptr;
+  QList<QLabel*> request_steps_;
+  QLabel* request_note_ = nullptr;
+  QPushButton* request_close_ = nullptr;
   QPlainTextEdit* memo_ = nullptr;
   QPushButton* extend_btn_ = nullptr;
   QPushButton* lock_btn_ = nullptr;

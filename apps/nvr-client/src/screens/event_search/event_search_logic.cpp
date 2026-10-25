@@ -72,8 +72,63 @@ QString eventsPath(const EventQuery& q, const QTimeZone& zone, const QString& cu
   if (q.acked != Acked::Any) path += q.acked == Acked::Acked ? QStringLiteral("&acked=true") : QStringLiteral("&acked=false");
   if (q.tod_from_s) path += QStringLiteral("&tod_from=") + hhmm(*q.tod_from_s);
   if (q.tod_to_s) path += QStringLiteral("&tod_to=") + hhmm(*q.tod_to_s);
+  if (const QString dow = dowParam(q.dow_mask); !dow.isEmpty()) path += QStringLiteral("&dow=") + dow;
+  if (q.facets && cursor.isEmpty()) path += QStringLiteral("&facets=hour,type");
   if (!cursor.isEmpty()) path += QStringLiteral("&cursor=") + encode(cursor);
   return path;
+}
+
+QString dowParam(int mask) {
+  mask &= 0x7f;
+  if (mask == 0 || mask == 0x7f) return {};
+  QStringList parts;
+  for (int i = 0; i < 7;) {
+    if (!(mask & (1 << i))) {
+      ++i;
+      continue;
+    }
+    int j = i;
+    while (j + 1 < 7 && (mask & (1 << (j + 1)))) ++j;
+    parts << (j - i >= 2 ? QStringLiteral("%1-%2").arg(i + 1).arg(j + 1)
+                         : j == i ? QString::number(i + 1) : QStringLiteral("%1,%2").arg(i + 1).arg(j + 1));
+    i = j + 1;
+  }
+  return parts.join(QLatin1Char(','));
+}
+
+EventFacets facetsFromJson(const json& body) {
+  EventFacets f;
+  if (!body.is_object()) return f;
+  f.total = body.contains("total") && body["total"].is_number_integer() ? body["total"].get<qint64>() : -1;
+  f.excluded_cameras = static_cast<int>(ji64(body, "excluded_cameras"));
+  auto fc = body.find("facets");
+  if (fc == body.end() || !fc->is_object()) return f;
+  if (auto h = fc->find("hour"); h != fc->end() && h->is_array() && h->size() == 24) {
+    for (const json& v : *h) f.hour << (v.is_number() ? v.get<int>() : 0);
+  }
+  if (auto t = fc->find("type"); t != fc->end() && t->is_object()) {
+    for (auto it = t->begin(); it != t->end(); ++it) {
+      const QString id = qs(it.key());
+      if (it->is_number()) {
+        f.type_count[id] = it->get<int>();
+      } else if (it->is_object()) {
+        f.type_count[id] = static_cast<int>(ji64(*it, "count"));
+        if (it->contains("severity") && (*it)["severity"].is_number())
+          f.type_severity[id] = (*it)["severity"].get<int>();
+      }
+    }
+  }
+  return f;
+}
+
+int defaultTypeSeverity(const QString& type) {
+  static const std::map<QString, int> sev = {
+      {QStringLiteral("intrusion"), 3},       {QStringLiteral("line_crossing"), 1},  {QStringLiteral("motion"), 2},
+      {QStringLiteral("tamper"), 2},          {QStringLiteral("io"), 1},             {QStringLiteral("camera.offline"), 3},
+      {QStringLiteral("camera.online"), 1},   {QStringLiteral("camera.auth_failed"), 2},
+      {QStringLiteral("camera.clock_skew"), 2}};
+  auto it = sev.find(type);
+  return it != sev.end() ? it->second : 1;
 }
 
 QList<EventItem> eventsFromJson(const json& body, QString* next_cursor) {
@@ -179,14 +234,48 @@ QList<BookmarkItem> bookmarksFromJson(const json& body) {
     b.node = jstr(j, "node");
     b.memo = jstr(j, "memo");
     b.request = jstr(j, "request_id");
+    b.request_step = jstr(j, "request_step");
+    b.request_note = jstr(j, "request_note");
+    b.request_export = jstr(j, "request_export");
+    b.request_due_us = ji64(j, "request_due_us");
+    b.pending_export = jstr(j, "pending_export");
+    b.links = jstr(j, "links");
     b.size_bytes = ji64(j, "size_bytes");
     out.push_back(b);
   }
   return out;
 }
 
+const QList<RequestStep>& requestSteps() {
+  static const QList<RequestStep> steps = {{"received", "접수"}, {"located", "구간 찾기"},     {"locked", "잠금"},
+                                           {"masked", "가림 내보내기"}, {"approval", "결재"}, {"provide", "제공 · 종결"}};
+  return steps;
+}
+
+int requestStepIndex(const QString& step) {
+  if (step == QLatin1String("closed")) return 6;
+  const auto& steps = requestSteps();
+  for (int i = 0; i < steps.size(); ++i)
+    if (step == QLatin1String(steps[i].id)) return i;
+  return -1;
+}
+
 bool dueSoon(const BookmarkItem& b, qint64 now_us) {
   return b.locked && b.lock_until_us > 0 && b.lock_until_us - now_us <= kDueSoonUs;
+}
+
+bool lockExpired(const BookmarkItem& b, qint64 now_us) { return b.locked && b.lock_until_us > 0 && b.lock_until_us <= now_us; }
+
+QString unlockBlocker(const BookmarkItem& b) {
+  if (!b.request.isEmpty() && requestStepIndex(b.request_step) < 6) return QStringLiteral("열린 열람 요구 #%1").arg(b.request);
+  if (!b.pending_export.isEmpty()) return QStringLiteral("결재 대기 반출 %1").arg(b.pending_export);
+  return {};
+}
+
+int daysLeft(qint64 until_us, qint64 now_us) {
+  constexpr qint64 day = 86400LL * 1'000'000;
+  const qint64 d = until_us - now_us;
+  return d <= 0 ? static_cast<int>(d / day) : static_cast<int>((d + day - 1) / day);
 }
 
 bool matches(const BookmarkItem& b, BookmarkFilter filter, const QString& text, qint64 now_us) {
@@ -202,6 +291,9 @@ bool matches(const BookmarkItem& b, BookmarkFilter filter, const QString& text, 
       break;
     case BookmarkFilter::Request:
       if (b.request.isEmpty()) return false;
+      break;
+    case BookmarkFilter::Expired:
+      if (!lockExpired(b, now_us)) return false;
       break;
     case BookmarkFilter::All:
       break;

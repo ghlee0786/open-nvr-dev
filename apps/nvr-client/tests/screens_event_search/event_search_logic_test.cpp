@@ -180,3 +180,72 @@ TEST(EventSearchLogic, BookmarksAndFilters) {
   EXPECT_EQ(count(BookmarkFilter::All, QStringLiteral("2026-114")), 1);
   EXPECT_EQ(count(BookmarkFilter::Locked, QStringLiteral("주차장")), 0);
 }
+
+// 요일 인자(1 = 월) · facets 는 첫 묶음에만.
+TEST(EventSearchLogic, DowParamAndFacetsPath) {
+  EXPECT_EQ(dowParam(0x7f), QString());
+  EXPECT_EQ(dowParam(0), QString());
+  EXPECT_EQ(dowParam(0b0011111), QStringLiteral("1-5"));
+  EXPECT_EQ(dowParam(0b1101111), QStringLiteral("1-4,6,7"));
+  EXPECT_EQ(dowParam(0b0010101), QStringLiteral("1,3,5"));
+  EventQuery q;
+  q.from_us = at(kToday, 0, 0);
+  q.to_us = at(kToday.addDays(1), 0, 0);
+  q.dow_mask = 0b0011111;
+  q.facets = true;
+  QUrlQuery u = queryOf(eventsPath(q, kSeoul));
+  EXPECT_EQ(u.queryItemValue("dow"), QStringLiteral("1-5"));
+  EXPECT_EQ(u.queryItemValue("facets"), QStringLiteral("hour,type"));
+  u = queryOf(eventsPath(q, kSeoul, QStringLiteral("c1")));
+  EXPECT_FALSE(u.hasQueryItem("facets"));
+}
+
+// facets · total · excluded_cameras — 숫자형 · {count, severity} 둘 다 받는다. 24칸이 아니면 분포 없음.
+TEST(EventSearchLogic, FacetsFromJson) {
+  json hours = json::array();
+  for (int h = 0; h < 24; ++h) hours.push_back(h * 2);
+  const json body = {{"total", 1284},
+                     {"excluded_cameras", 2},
+                     {"facets", {{"hour", hours}, {"type", {{"motion", 384}, {"intrusion", {{"count", 212}, {"severity", 3}}}}}}}};
+  const EventFacets f = facetsFromJson(body);
+  EXPECT_TRUE(f.hasHour());
+  EXPECT_EQ(f.hour[3], 6);
+  EXPECT_EQ(f.total, 1284);
+  EXPECT_EQ(f.excluded_cameras, 2);
+  EXPECT_EQ(f.type_count.value("motion"), 384);
+  EXPECT_EQ(f.type_count.value("intrusion"), 212);
+  EXPECT_EQ(f.type_severity.value("intrusion"), 3);
+  EXPECT_FALSE(f.type_severity.contains("motion"));
+  const EventFacets none = facetsFromJson({{"events", json::array()}, {"facets", {{"hour", json::array({1, 2})}}}});
+  EXPECT_FALSE(none.hasHour());
+  EXPECT_EQ(none.total, -1);
+  EXPECT_EQ(defaultTypeSeverity("intrusion"), 3);
+  EXPECT_EQ(defaultTypeSeverity("모름"), 1);
+}
+
+// 열람 요구 단계 · 잠금 해제를 막는 것 · 기한 지남 거름 · 남은 날.
+TEST(EventSearchLogic, RequestStepsAndUnlockBlocker) {
+  EXPECT_EQ(requestSteps().size(), 6);
+  EXPECT_EQ(requestStepIndex("received"), 0);
+  EXPECT_EQ(requestStepIndex("approval"), 4);
+  EXPECT_EQ(requestStepIndex("provide"), 5);
+  EXPECT_EQ(requestStepIndex("closed"), 6);
+  EXPECT_EQ(requestStepIndex(""), -1);
+  BookmarkItem b;
+  b.locked = true;
+  b.lock_until_us = kNow - 1;
+  EXPECT_TRUE(lockExpired(b, kNow));
+  EXPECT_TRUE(matches(b, BookmarkFilter::Expired, {}, kNow));
+  b.lock_until_us = kNow + 86400LL * 1'000'000 * 3 + 1;
+  EXPECT_FALSE(matches(b, BookmarkFilter::Expired, {}, kNow));
+  EXPECT_EQ(daysLeft(b.lock_until_us, kNow), 4);
+  EXPECT_EQ(unlockBlocker(b), QString());
+  b.pending_export = "EX-1";
+  EXPECT_EQ(unlockBlocker(b), QStringLiteral("결재 대기 반출 EX-1"));
+  b.request = "12";
+  b.request_step = "approval";
+  EXPECT_EQ(unlockBlocker(b), QStringLiteral("열린 열람 요구 #12"));
+  b.request_step = "closed";
+  b.pending_export.clear();
+  EXPECT_EQ(unlockBlocker(b), QString());  // 종결된 요구는 막지 않는다
+}

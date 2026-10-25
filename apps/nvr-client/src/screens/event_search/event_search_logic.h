@@ -4,6 +4,7 @@
 #include <optional>
 
 #include <QList>
+#include <QMap>
 #include <QString>
 #include <QStringList>
 #include <QTimeZone>
@@ -29,15 +30,32 @@ struct EventQuery {
   int min_severity = 0;    // 0 = 거르지 않음 · 2 = 주의 이상 · 3 = 심각만
   Acked acked = Acked::Any;
   std::optional<int> tod_from_s, tod_to_s;  // 매일 시각대(하루 중 초). 끝 < 시작이면 자정을 넘긴다.
-  int dow_mask = 0x7f;     // 요일(bit0 = 월 … bit6 = 일). 서버 인자가 없어 받은 뒤 거른다.
+  int dow_mask = 0x7f;     // 요일(bit0 = 월 … bit6 = 일). 서버 인자 dow 로 보내고, 서버가 거르지 않아도 받은 뒤 다시 거른다.
+  bool facets = false;     // 첫 묶음에 facets=hour,type(시각대별 · 유형별 건수)를 함께 달라고 한다
 };
 
 // 한 번에 받는 수(서버 한도 1000)
 inline constexpr int kPageSize = 200;
 
-// "/api/v1/events?from=…&to=…&limit=…&tz_offset_min=…[&cameras=…][&types=…][&severity=…][&acked=…][&tod_from=…][&tod_to=…][&cursor=…]"
-// tz_offset_min 은 zone 의 from 시각 기준 오프셋(서버가 매일 시각대를 현지 시각으로 본다).
+// "/api/v1/events?from=…&to=…&limit=…&tz_offset_min=…[&cameras=…][&types=…][&severity=…][&acked=…][&tod_from=…][&tod_to=…]
+//  [&dow=1-5][&facets=hour,type][&cursor=…]"
+// tz_offset_min 은 zone 의 from 시각 기준 오프셋(서버가 매일 시각대를 현지 시각으로 본다). facets 는 커서가 없을 때만.
 QString eventsPath(const EventQuery& q, const QTimeZone& zone, const QString& cursor = {}, int limit = kPageSize);
+// 요일 마스크 → 서버 인자 "1-5" · "1,3,5" · "6-7"(1 = 월). 전부(0x7f) 또는 0 이면 빈 값.
+QString dowParam(int mask);
+
+// 검색 응답의 머리 정보(계약: GET /events 의 facets · total · excluded_cameras). 서버가 주지 않으면 비어 있다.
+struct EventFacets {
+  QList<int> hour;                // 24칸(0시 … 23시) — 비면 서버가 주지 않았다
+  QMap<QString, int> type_count;  // 유형 id → 건수
+  QMap<QString, int> type_severity;  // 유형 id → 규칙 우선순위(있을 때만)
+  qint64 total = -1;              // 조건 전체 건수(-1 = 모름)
+  int excluded_cameras = 0;       // 권한 밖이라 빠진 카메라 수
+  bool hasHour() const { return hour.size() == 24; }
+};
+EventFacets facetsFromJson(const nlohmann::json& body);
+// 유형의 기본 우선순위(규칙 S19 가 정하기 전의 값) — 서버 facets 의 severity 가 있으면 그것을 쓴다
+int defaultTypeSeverity(const QString& type);
 
 struct EventItem {
   QString id, camera, type, source, acked_by;
@@ -73,18 +91,38 @@ Selection selectionOf(const QList<EventItem>& items);
 struct BookmarkItem {
   QString id, camera, name, case_no, owner, node, memo;
   QString request;  // 걸린 열람 요구 번호(없으면 빈 값) — 열려 있으면 잠금을 풀 수 없다
-  qint64 at_us = 0, end_us = 0, lock_until_us = 0, size_bytes = 0;
+  QString request_step;    // 열람 요구 단계 id(requestSteps 의 id) — 비면 모름
+  QString request_note;    // 접수 요약(접수일 · 접수자 · 가림 조건)
+  QString request_export;  // 열람 요구 반출 작업 id(제공 · 종결 = POST /exports/{id}/close)
+  QString pending_export;  // 결재 대기 반출 id — 있으면 잠금을 풀 수 없다
+  QString links;           // 연결(알람 · 반출 · 열람 요구) 요약
+  qint64 at_us = 0, end_us = 0, lock_until_us = 0, size_bytes = 0, request_due_us = 0;
   bool locked = false;
 };
 QList<BookmarkItem> bookmarksFromJson(const nlohmann::json& body);
 
+// 열람 요구 처리 단계(S21-05) — 접수 → 구간 찾기 → 잠금 → 가림 내보내기 → 결재 → 제공 · 종결
+struct RequestStep {
+  const char* id;
+  const char* label;
+};
+const QList<RequestStep>& requestSteps();
+// 단계 id → 순번(0 … 5), "closed" 는 6(모두 끝남), 모르면 -1
+int requestStepIndex(const QString& step);
+
 // 목록 거름 칩
-enum class BookmarkFilter { All, Locked, BookmarkOnly, DueSoon, Request };
+enum class BookmarkFilter { All, Locked, BookmarkOnly, DueSoon, Request, Expired };
 // 잠금 기한 7일 전부터 "기한 임박"
 inline constexpr qint64 kDueSoonUs = 7LL * 86400 * 1'000'000;
 bool dueSoon(const BookmarkItem& b, qint64 now_us);
+// 잠금 기한이 지났다(자동으로 풀지 않는다 — 연장 또는 해제 필요)
+bool lockExpired(const BookmarkItem& b, qint64 now_us);
 bool matches(const BookmarkItem& b, BookmarkFilter filter, const QString& text, qint64 now_us);
 // 상태 글 — "■ 잠금" · "□ 북마크만" (+ " ▲ 기한 임박" · " ◆ 열람 요구")
 QString bookmarkStatus(const BookmarkItem& b, qint64 now_us);
+// 잠금 해제를 막는 것 — "열린 열람 요구 #12" · "결재 대기 반출 EX-…" (없으면 빈 값)
+QString unlockBlocker(const BookmarkItem& b);
+// 남은 날(올림) — 기한이 지났으면 0 이하
+int daysLeft(qint64 until_us, qint64 now_us);
 
 }  // namespace nvr::client::screens::event_search
