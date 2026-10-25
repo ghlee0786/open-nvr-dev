@@ -33,6 +33,8 @@ class PlaybackTile : public QWidget {
   // 화면이 아는 그날 사정(예: "이 날 녹화 없음") — 비어 있지 않으면 불러오는 중 · 공백 · 끝 대신 가운데에 보인다.
   // 다음 setStatus 부터 반영된다.
   void setDayNote(const QString& note) { day_note_ = note; }
+  // 화면 전체 사정(예: "⟳ 서버 전환 중 · 정지 화면") — 비어 있지 않으면 상태와 상관없이 가운데에 보인다(다음 setStatus 부터).
+  void setBlockNote(const QString& note) { block_note_ = note; }
   // 1 · 2 · 4 — 그 밖의 값은 1
   void setZoom(int factor);
   int zoom() const { return zoom_; }
@@ -65,6 +67,7 @@ class PlaybackTile : public QWidget {
   bool paused_ = false;
   int zoom_ = 1;
   QString day_note_;
+  QString block_note_;
   video::VideoWidget* video_;
   QWidget* head_;
   QLabel* name_;

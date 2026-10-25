@@ -17,25 +17,33 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QMimeData>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPixmap>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QShortcut>
 #include <QStandardPaths>
 #include <QStyledItemDelegate>
 #include <QToolButton>
 #include <QUrl>
+#include <QUrlQuery>
 #include <QVBoxLayout>
 
 #include "common/json_util.h"
 #include "layout/mime.h"
 #include "net/rest_client.h"
+#include "net/tls_trust.h"
 #include "nvrcore/dto.h"
 #include "screens/playback/calendar_popup.h"
+#include "screens/playback/flow_row.h"
 #include "screens/playback/playback_icons.h"
 #include "screens/playback/playback_tile.h"
+#include "screens/playback/playback_timeline.h"
 #include "timeline/recording_index.h"
-#include "timeline/timeline_widget.h"
 #include "ui/help_button.h"
 #include "ui/icons.h"
 #include "ui/kit/buttons.h"
@@ -194,7 +202,7 @@ class TreeDelegate : public QStyledItemDelegate {
   }
 };
 
-// 범례 견본(14×9 · 없음은 4) — 장애 공백은 rec 빗금 + 테두리(타임라인과 같은 무늬)
+// 범례 견본(14×9 · 없음은 4) — 타임라인 막대와 같은 무늬(paintSpanFill)
 QLabel* swatch(const QString& kind, QWidget* parent) {
   auto* sw = new QLabel(parent);
   sw->setObjectName(QStringLiteral("S4-11-swatch-") + kind);
@@ -205,19 +213,12 @@ QLabel* swatch(const QString& kind, QWidget* parent) {
     pm.fill(Qt::transparent);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
-    if (kind == QLatin1String("gap")) {
-      p.fillRect(QRectF(0, 0, 14, 9), tc(u"hatch1"));
-      p.setPen(QPen(tc(u"rec"), 1.5));
-      for (int x = -9; x < 14; x += 4) p.drawLine(QPointF(x, 9), QPointF(x + 9, 0));
-      p.setPen(tc(u"rec"));
-      p.setBrush(Qt::NoBrush);
-      p.drawRect(QRectF(0.5, 0.5, 13, 8));
-    } else if (kind == QLatin1String("none")) {
+    if (kind == QLatin1String("none")) {
       p.fillRect(QRectF(0, 2.5, 14, 4), tc(u"rs"));
     } else {
-      p.setPen(Qt::NoPen);
-      p.setBrush(tc(kind == QLatin1String("event") ? u"laneev" : u"lane"));
-      p.drawRoundedRect(QRectF(0, 0, 14, 9), 2, 2);
+      for (SpanKind k : {SpanKind::Continuous, SpanKind::Event, SpanKind::Fail, SpanKind::Schedule, SpanKind::Denied,
+                         SpanKind::Elsewhere})
+        if (spanKindId(k) == kind) paintSpanFill(p, k, QRectF(0, 0, 14, 9));
     }
     p.end();
     sw->setPixmap(pm);
@@ -300,7 +301,7 @@ QWidget* eventCard(const timeline::Flag& f, const QString& time, const QString& 
 
 PlaybackPage::PlaybackPage(Deps deps, QWidget* parent)
     : QWidget(parent), deps_(std::move(deps)), engine_(new PlaybackEngine(deps_.endpoint, this)),
-      index_(new timeline::RecordingIndexClient(deps_.rest, this)) {
+      nam_(new QNetworkAccessManager(this)) {
   setObjectName(QStringLiteral("S4"));
   day_ = dayOf(now(), deps_.zone);
   // 화면 공통 모양 — 켜짐 단추 · 칩 · 세그먼트 · 축척 단추(색 · 크기는 토큰 이름만)
@@ -316,10 +317,10 @@ PlaybackPage::PlaybackPage(Deps deps, QWidget* parent)
                 "#S4-06-mode{background:{{bg}};border:1px solid {{ln2}};border-radius:{{r-md}};}"
                 "#S4-06-mode QToolButton{color:{{tx3}};border-radius:{{r-sm}};min-height:0;padding:0 12px;}"
                 "#S4-06-mode QToolButton:checked{background:{{acb}};color:{{act}};font-weight:600;}"
-                "#S4-10 QToolButton{background:{{pn}};color:{{tx}};border:1px solid {{ln2}};border-radius:{{r-md}};"
+                "#S4 QToolButton[scale=\"true\"]{background:{{pn}};color:{{tx}};border:1px solid {{ln2}};border-radius:{{r-md}};"
                 "padding:0 {{p-btn-sm}};min-height:{{h-ctl-sm}};font-size:{{t-sm}};}"
-                "#S4-10 QToolButton:hover{background:{{rs}};}"
-                "#S4-10 QToolButton:checked{background:{{acb}};border-color:{{ac}};color:{{act}};font-weight:600;}"
+                "#S4 QToolButton[scale=\"true\"]:hover{background:{{rs}};}"
+                "#S4 QToolButton[scale=\"true\"]:checked{background:{{acb}};border-color:{{ac}};color:{{act}};font-weight:600;}"
                 "#S4-06-list, #S4-14-list{background:transparent;border:none;}"));
 
   auto* col = new QVBoxLayout(this);
@@ -352,15 +353,22 @@ PlaybackPage::PlaybackPage(Deps deps, QWidget* parent)
   bcol->setContentsMargins(0, 0, 0, 0);
   bcol->setSpacing(0);
 
-  // 타임라인 위에 '불러오는 중' · '녹화 없음' 을 겹쳐 놓는다(같은 칸에 가운데 정렬)
+  // 타임라인 위에 '불러오는 중' · '녹화 없음' 을 겹쳐 놓는다 — 캔버스처럼 레인 칸(왼쪽 150 · 오른쪽 10 · 눈금 줄 24 아래 ·
+  // 바닥 6 위)의 가운데. 격자 3×3 의 가운데 칸에 놓고 타임라인은 아홉 칸 전체에 깐다.
   auto* tl_host = new QWidget(bottom);
   auto* tl_grid = new QGridLayout(tl_host);
   tl_grid->setContentsMargins(0, 0, 0, 0);
-  timeline_ = new timeline::TimelineWidget(tl_host);
-  timeline_->setObjectName(QStringLiteral("S4-11"));
+  tl_grid->setSpacing(0);
+  tl_grid->setColumnMinimumWidth(0, PlaybackTimeline::kLabelWidth);
+  tl_grid->setColumnMinimumWidth(2, PlaybackTimeline::kRightPad);
+  tl_grid->setColumnStretch(1, 1);
+  tl_grid->setRowMinimumHeight(0, PlaybackTimeline::kRulerHeight);
+  tl_grid->setRowMinimumHeight(2, PlaybackTimeline::kBottomPad);
+  tl_grid->setRowStretch(1, 1);
+  timeline_ = new PlaybackTimeline(tl_host);
   timeline_->setTimeZone(deps_.zone);
-  tl_grid->addWidget(timeline_, 0, 0);
-  bcol->addWidget(buildTransport());  // 축척 단추를 타임라인에서 옮겨 오므로 타임라인 다음에 만든다
+  tl_grid->addWidget(timeline_, 0, 0, 3, 3, Qt::AlignTop);
+  bcol->addWidget(buildTransport());
   timeline_note_ = new QWidget(tl_host);
   timeline_note_->setObjectName(QStringLiteral("S4-11-note"));
   timeline_note_->setAttribute(Qt::WA_StyledBackground);
@@ -371,7 +379,7 @@ PlaybackPage::PlaybackPage(Deps deps, QWidget* parent)
   nl->setSpacing(m::kSpaceMd);
   timeline_note_text_ = new QLabel(timeline_note_);
   timeline_note_text_->setObjectName(QStringLiteral("S4-11-note-text"));
-  timeline_note_text_->setWordWrap(true);
+  timeline_note_text_->setWordWrap(false);  // 캔버스 칩은 한 줄
   timeline_note_text_->setFont(ui::uiFont(m::kTextXs));
   ui::kit::setThemedStyle(timeline_note_text_, QStringLiteral("color:{{tx2}};background:transparent;"));
   timeline_retry_ = smallButton(QStringLiteral("S4-11-retry"), QStringLiteral("다시 시도"), QStringLiteral("타임라인 다시 불러오기"),
@@ -380,7 +388,7 @@ PlaybackPage::PlaybackPage(Deps deps, QWidget* parent)
   connect(timeline_retry_, &QPushButton::clicked, this, [this] { loadDay(); });
   nl->addWidget(timeline_note_text_);
   nl->addWidget(timeline_retry_);
-  tl_grid->addWidget(timeline_note_, 0, 0, Qt::AlignCenter);
+  tl_grid->addWidget(timeline_note_, 1, 1, Qt::AlignCenter);
   norec_ = new QWidget(tl_host);
   norec_->setObjectName(QStringLiteral("S4-11-norec"));
   norec_->setAttribute(Qt::WA_StyledBackground);
@@ -395,7 +403,7 @@ PlaybackPage::PlaybackPage(Deps deps, QWidget* parent)
   nrow->addWidget(norec_title_);
   nrow->addWidget(norec_prev_);
   nrow->addWidget(norec_next_);
-  tl_grid->addWidget(norec_, 0, 0, Qt::AlignCenter);
+  tl_grid->addWidget(norec_, 1, 1, Qt::AlignCenter);
   norec_->hide();
   connect(norec_prev_, &QPushButton::clicked, this, [this] { setDay(day_.addDays(-1)); });
   connect(norec_next_, &QPushButton::clicked, this, [this] { setDay(day_.addDays(1)); });
@@ -426,7 +434,7 @@ PlaybackPage::PlaybackPage(Deps deps, QWidget* parent)
   });
   connect(engine_, &PlaybackEngine::tileChanged, this, &PlaybackPage::refreshTile);
   connect(engine_, &PlaybackEngine::positionChanged, this, [this](qint64 at) {
-    timeline_->setPlayhead(no_recording_ ? 0 : at);
+    timeline_->setPlayhead(at);
     refreshTime();
     // 자정을 넘어 재생하면 타임라인도 다음 날로
     if (at > 0 && dayOf(at, deps_.zone) != day_) {
@@ -440,11 +448,26 @@ PlaybackPage::PlaybackPage(Deps deps, QWidget* parent)
   connect(engine_, &PlaybackEngine::speedChanged, this, &PlaybackPage::refreshTransport);
   connect(engine_, &PlaybackEngine::commandUnsupported, this, &PlaybackPage::markCommandPending);
 
-  connect(timeline_, &timeline::TimelineWidget::seekRequested, this, &PlaybackPage::seekTo);
-  connect(timeline_, &timeline::TimelineWidget::flagActivated, this,
+  connect(timeline_, &PlaybackTimeline::seekRequested, this, &PlaybackPage::seekTo);
+  connect(timeline_, &PlaybackTimeline::flagActivated, this,
           [this](const timeline::Flag& f) { seekTo(f.at_us - kEventLeadUs); });
-  connect(timeline_, &timeline::TimelineWidget::rangeSelected, this, &PlaybackPage::showRangeMenu);
-  connect(timeline_, &timeline::TimelineWidget::scaleChanged, this, [this] { refreshEventPanel(); });
+  connect(timeline_, &PlaybackTimeline::rangeSelected, this, &PlaybackPage::showRangeMenu);
+  connect(timeline_, &PlaybackTimeline::scaleChanged, this, [this] {
+    syncScaleButtons();
+    refreshEventPanel();
+  });
+
+  // S · Z · Ctrl+Z — 키맵(ActionRegistry)에 재생 동작이 없어 이 화면 안 단축키로 둔다(install.cpp: 키맵에 생기면 이것은 끈다)
+  for (const auto& [id, key] : {std::pair{"S4-key-snapshot", "S"}, std::pair{"S4-key-zoom", "Z"}, std::pair{"S4-key-undo", "Ctrl+Z"}}) {
+    auto* sc = new QShortcut(QKeySequence(QString::fromLatin1(key)), this);
+    sc->setObjectName(QString::fromLatin1(id));
+    sc->setContext(Qt::WidgetWithChildrenShortcut);
+    if (QLatin1String(id) == QLatin1String("S4-key-snapshot")) connect(sc, &QShortcut::activated, this, &PlaybackPage::takeSnapshot);
+    else if (QLatin1String(id) == QLatin1String("S4-key-zoom")) connect(sc, &QShortcut::activated, this, &PlaybackPage::cycleZoom);
+    else connect(sc, &QShortcut::activated, this, [this] {
+      if (!undoLayout()) emit notice(QStringLiteral("되돌릴 레이아웃 변경이 없습니다"));
+    });
+  }
 
   connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, this, [this] {
     refreshIcons();
@@ -455,6 +478,7 @@ PlaybackPage::PlaybackPage(Deps deps, QWidget* parent)
   });
 
   setSplit(2);
+  syncScaleButtons();
   refreshIcons();
   refreshDateLabel();
   refreshTime();
@@ -643,8 +667,13 @@ QWidget* PlaybackPage::buildCameraPanel() {
   connect(camera_list_, &QListWidget::itemClicked, this, [this](QListWidgetItem* it) {
     if (!it->data(kRoleFolder).toBool()) return;
     const QString key = it->data(kRoleKey).toString();
-    if (collapsed_.count(key)) collapsed_.erase(key);
-    else collapsed_.insert(key);
+    if (it->data(kRoleExpanded).toBool()) {
+      collapsed_.insert(key);
+      expanded_.erase(key);
+    } else {
+      collapsed_.erase(key);
+      expanded_.insert(key);
+    }
     rebuildTree();
   });
   connect(camera_list_, &QListWidget::itemActivated, this, [this](QListWidgetItem* it) {
@@ -673,13 +702,10 @@ QWidget* PlaybackPage::buildTransport() {
   row->setObjectName(QStringLiteral("S4-08"));
   row->setAttribute(Qt::WA_StyledBackground);
   ui::kit::setThemedStyle(row, QStringLiteral("#S4-08{border-bottom:1px solid {{ln}};}"));
-  // 전송 단추 · 배속 · ? 한 줄 + 축척 한 줄(캔버스가 1440 폭에서 줄바꿈하는 자리)
-  auto* rows = new QVBoxLayout(row);
-  rows->setContentsMargins(m::kSpaceMd + 2, m::kSpaceMd, m::kSpaceMd + 2, m::kSpaceMd);
-  rows->setSpacing(m::kSpaceSm);
-  auto* box = new QHBoxLayout;
-  box->setSpacing(m::kSpaceSm);
-  rows->addLayout(box);
+  // 캔버스: 한 줄 flex-wrap(gap 6 · 안쪽 8/10) — 전송 7 · │ · 배속 12 · ? · 늘이개 · 축척 9. 폭이 모자라면 뒤의 축척부터
+  // 다음 줄 왼쪽으로 내려간다(1440 폭에서 24h 는 첫 줄 끝, 12h ~ 1m 은 둘째 줄).
+  auto* box = new FlowRow(row, m::kSpaceSm, m::kSpaceSm);
+  box->setContentsMargins(m::kSpaceMd + 2, m::kSpaceMd, m::kSpaceMd + 2, m::kSpaceMd);
   struct Def {
     const char* id;
     const char* tip;
@@ -715,15 +741,18 @@ QWidget* PlaybackPage::buildTransport() {
   connect(transport_.value(QStringLiteral("framePrev")), &QAbstractButton::clicked, this, [this] { stepFrame(-1); });
   connect(transport_.value(QStringLiteral("frameNext")), &QAbstractButton::clicked, this, [this] { stepFrame(1); });
   connect(toggle_btn_, &QPushButton::clicked, this, &PlaybackPage::togglePlay);
-  box->addSpacing(m::kSpaceXs);
-  box->addWidget(vline(row));
-  box->addSpacing(m::kSpaceXs);
+  // 구분선(캔버스 margin 0 4px)
+  auto* sep = new QWidget(row);
+  auto* sepBox = new QHBoxLayout(sep);
+  sepBox->setContentsMargins(m::kSpaceXs, 0, m::kSpaceXs, 0);
+  sepBox->addWidget(vline(sep));
+  box->addWidget(sep);
 
   auto* speeds = new QWidget(row);
   speeds->setObjectName(QStringLiteral("S4-09"));
   auto* sbox = new QHBoxLayout(speeds);
   sbox->setContentsMargins(0, 0, 0, 0);
-  sbox->setSpacing(m::kSpaceXs);  // 캔버스 6 — 공용 도크 띠가 남는 1440 폭에서도 한 줄에 들게 4
+  sbox->setSpacing(m::kSpaceSm);  // 캔버스 gap 6
   speed_group_ = new QButtonGroup(this);
   speed_group_->setExclusive(true);
   const QList<double>& steps = speedSteps();
@@ -742,49 +771,62 @@ QWidget* PlaybackPage::buildTransport() {
       QStringLiteral("J · K · L = 역재생 · 정지 · 재생(반복해 누르면 빨라짐), [ ] = 배속 내림 · 올림, , . = 프레임 단위 "
                      "이동. 역재생은 I-frame 을 거꾸로 보여 줍니다. 동기 재생을 끄면 고른 타일만 제어합니다."),
       row));
-  box->addStretch(1);
+  box->addStretch();
 
-  // S4-10 축척 — 공용 타임라인의 배율 단추를 이 줄로 옮긴다(같은 단추 · 같은 신호, 이름만 요소 ID 로)
-  auto* scales = new QWidget(row);
-  scales->setObjectName(QStringLiteral("S4-10"));
-  auto* scbox = new QHBoxLayout(scales);
-  scbox->setContentsMargins(0, 0, 0, 0);
-  scbox->setSpacing(m::kSpaceSm);
-  for (const timeline::Scale s : timeline::allScales()) {
-    auto* b = timeline_->findChild<QToolButton*>(QStringLiteral("timelineScale-") + timeline::scaleName(s));
-    if (!b) continue;
-    b->setParent(scales);
-    b->setObjectName(QStringLiteral("S4-10-") + timeline::scaleName(s));
-    b->setAutoRaise(false);
+  // S4-10 축척 9단계(24h 12h 6h 4h 1h 30m 10m 5m 1m) — 단추마다 줄바꿈 항목
+  // 단추는 줄바꿈 항목이라 묶는 위젯이 없다 — 요소 ID S4-10 은 단추 묶음(QButtonGroup)이 갖는다
+  scale_group_ = new QButtonGroup(this);
+  scale_group_->setObjectName(QStringLiteral("S4-10"));
+  scale_group_->setExclusive(true);
+  for (const Scale s : allScales()) {
+    auto* b = new QToolButton(row);
+    b->setObjectName(QStringLiteral("S4-10-") + scaleName(s));
+    b->setProperty("scale", true);
+    b->setText(scaleName(s));
+    b->setCheckable(true);
     b->setFixedHeight(m::kControlSmall);
-    b->setToolTip(QStringLiteral("축척 %1 (+ − · 휠)").arg(timeline::scaleName(s)));
-    b->show();
-    scbox->addWidget(b);
+    b->setToolTip(QStringLiteral("축척 %1 (+ − · 휠)").arg(scaleName(s)));
+    b->setAccessibleName(QStringLiteral("축척 %1").arg(scaleName(s)));
+    scale_group_->addButton(b, static_cast<int>(s));
+    box->addWidget(b);
   }
-  auto* srow = new QHBoxLayout;
-  srow->addWidget(scales);
-  srow->addStretch(1);
-  rows->addLayout(srow);
+  connect(scale_group_, &QButtonGroup::idClicked, this, [this](int id) {
+    timeline_->setScale(static_cast<Scale>(id));
+    syncScaleButtons();
+    refreshEventPanel();
+  });
   return row;
+}
+
+void PlaybackPage::syncScaleButtons() {
+  if (QAbstractButton* b = scale_group_->button(static_cast<int>(timeline_->scale()))) b->setChecked(true);
 }
 
 QWidget* PlaybackPage::buildLegend() {
   auto* legend = new QWidget(this);
   legend->setObjectName(QStringLiteral("S4-11-legend"));
-  auto* lrow = new QHBoxLayout(legend);
-  lrow->setContentsMargins(timeline::TimelineWidget::kLabelWidth + m::kSpaceMd + 2, m::kSpace2xs, m::kSpaceMd + 2, m::kSpaceMd);
-  lrow->setSpacing(m::kSpaceLg);
-  // 타임라인이 그리는 것만 범례에 둔다(연속 · 이벤트 녹화 · 장애 공백 · 없음)
-  for (const auto& [kind, label] : {std::pair{"continuous", "연속"}, std::pair{"event", "이벤트"},
-                                    std::pair{"gap", "장애 공백"}, std::pair{"none", "없음"}}) {
+  // 캔버스 범례 줄은 flex-wrap(gap 12) — 폭이 모자라면 [길이 설정] 이 다음 줄로 내려간다
+  auto* lrow = new FlowRow(legend, m::kSpaceLg, m::kSpaceXs);
+  lrow->setContentsMargins(PlaybackTimeline::kLabelWidth, m::kSpace2xs, PlaybackTimeline::kRightPad, m::kSpaceMd);
+  // 캔버스 범례 7종: 연속 · 이벤트 · ⚠ 장애 공백 · 스케줄 외 · 권한 밖 · 다른 노드 · 없음
+  for (const auto& [kind, label] :
+       {std::pair{"continuous", "연속"}, std::pair{"event", "이벤트"}, std::pair{"fail", "장애 공백"},
+        std::pair{"schedule", "스케줄 외"}, std::pair{"denied", "권한 밖"}, std::pair{"elsewhere", "다른 노드"},
+        std::pair{"none", "없음"}}) {
     auto* item = new QWidget(legend);
+    item->setObjectName(QStringLiteral("S4-11-legend-") + QLatin1String(kind));
     auto* ib = new QHBoxLayout(item);
     ib->setContentsMargins(0, 0, 0, 0);
     ib->setSpacing(m::kSpaceXs);
     ib->addWidget(swatch(QString::fromLatin1(kind), item));
-    if (QLatin1String(kind) == QLatin1String("gap")) {
+    if (QLatin1String(kind) == QLatin1String("fail")) {
       auto* warn = new QLabel(item);
-      warn->setPixmap(ui::iconPixmap(QStringLiteral("warning"), m::kIconXs, tc(u"rect"), devicePixelRatioF()));
+      warn->setObjectName(QStringLiteral("S4-11-legend-warn"));
+      auto paintWarn = [warn] {
+        warn->setPixmap(ui::iconPixmap(QStringLiteral("warning"), m::kIconXs, tc(u"rect"), warn->devicePixelRatioF()));
+      };
+      paintWarn();
+      connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, warn, paintWarn);
       ib->addWidget(warn);
     }
     auto* tx = new QLabel(QString::fromUtf8(label), item);
@@ -795,12 +837,15 @@ QWidget* PlaybackPage::buildLegend() {
   }
   lrow->addWidget(new ui::HelpButton(
       QStringLiteral("S4-11 레인 · 빈 구간"),
-      QStringLiteral("막대는 녹화 구간, 깃발은 이벤트입니다(◆ 심각 · ▲ 주의 · ● 정보). 녹화해야 했는데 못 한 구간은 ⚠ 장애 "
-                     "공백으로 표시됩니다."),
-      QStringLiteral("깃발에 올리면 이벤트, 누르면 이벤트 5초 전으로 이동합니다. 레인 위를 끌어 구간을 고르면 내보내기 · "
-                     "다운로드 · 북마크를 고를 수 있습니다. 축척은 +/− 나 휠로도 바뀝니다."),
+      QStringLiteral("막대는 녹화 구간, 깃발은 이벤트입니다(◆ 심각 · ▲ 주의 · ● 정보). 빈 구간은 원인마다 무늬가 다르고, "
+                     "장애 공백만 ⚠ 와 함께 표시됩니다."),
+      QStringLiteral("장애 공백 = 녹화해야 했는데 못 한 구간(연결 끊김 · 디스크 · 서버 전환), 막대에 올리면 원인. 스케줄 외 = "
+                     "스케줄상 쉬는 구간. 권한 밖 = 내 역할의 재생 범위 밖, 영상을 요청하지 않음. 다른 노드 = 장애 조치 동안 "
+                     "다른 노드가 녹화한 구간(1단계는 그 노드에 붙어야 재생). 없음 = 그 밖에 데이터가 없는 구간. 깃발에 올리면 "
+                     "이벤트, 누르면 이벤트 5초 전으로 이동합니다. 레인 위를 끌어 구간을 고르면 내보내기 · 다운로드 · 북마크를 "
+                     "고를 수 있습니다. 축척은 +/− 나 휠로도 바뀝니다."),
       legend));
-  lrow->addStretch(1);
+  lrow->addStretch();
   // S4-13 세그먼트 정보 + 길이 설정(S10-05)
   segment_info_ = new QLabel(legend);
   segment_info_->setObjectName(QStringLiteral("S4-13"));
@@ -843,7 +888,13 @@ QWidget* PlaybackPage::buildEventPanel() {
   event_count_->setObjectName(QStringLiteral("S4-14-count"));
   event_count_->setFont(ui::uiFont(m::kTextSm));
   ui::kit::setThemedStyle(event_count_, QStringLiteral("color:{{tx3}};"));
-  head->addWidget(event_count_);
+  // 개수는 제목 바로 뒤(캔버스 .ph: 제목 · 개수 · 늘이개 · ? · ») — SectionHeader 의 addWidget 은 늘이개 뒤라 제목 다음 칸에 끼운다
+  if (auto* box = qobject_cast<QHBoxLayout*>(head->layout())) {
+    const int at = box->indexOf(head->findChild<QLabel*>(QStringLiteral("sectionTitle")));
+    box->insertWidget(at >= 0 ? at + 1 : 1, event_count_);  // 사이 8(SectionHeader 간격 = 캔버스 .ph gap)
+  } else {
+    head->addWidget(event_count_);
+  }
   head->setHelp(QStringLiteral("S4-14 이벤트 스냅샷"),
                 QStringLiteral("누르면 그 시각(이벤트 5초 전)으로 이동하고, 두 번 누르면 해당 카메라만 크게 봅니다."),
                 QStringLiteral("N 으로 패널을 접고 펼칩니다. '범위만' 을 켜면 지금 보이는 축척 안의 이벤트만 남깁니다. "
@@ -1028,8 +1079,21 @@ void PlaybackPage::rebuildTree() {
   in.states = &states;
   in.query = camera_search_->text().trimmed();
   in.collapsed = &collapsed_;
-  const std::vector<camera_tree::Row> rows = camera_tree::buildRows(in);
   const QStringList playing = engine_->cameras();
+  std::vector<camera_tree::Row> rows = camera_tree::buildRows(in);
+  // 재생 중인 카메라가 있으면 그 카메라가 없는 맨 위 폴더는 접어 둔다(캔버스: 별관동 · 외곽 ▸). 사용자가 편 폴더 · 검색 중은 그대로.
+  if (!playing.isEmpty() && in.query.isEmpty()) {
+    std::set<QString> folded = collapsed_;
+    for (const camera_tree::Row& r : rows) {
+      if (!r.folder || r.depth != 0 || expanded_.count(r.key)) continue;
+      const bool any = std::any_of(r.cameras.begin(), r.cameras.end(), [&](const QString& c) { return playing.contains(c); });
+      if (!any) folded.insert(r.key);
+    }
+    if (folded != collapsed_) {
+      in.collapsed = &folded;
+      rows = camera_tree::buildRows(in);
+    }
+  }
   camera_list_->clear();
   for (const camera_tree::Row& row : rows) {
     auto* it = new QListWidgetItem(row.label, camera_list_);
@@ -1061,6 +1125,8 @@ void PlaybackPage::setCameras(const QStringList& cameras) {
     if (it->data(kRoleFolder).toBool()) continue;
     it->setData(kRolePlaying, playing.contains(it->data(kRoleId).toString()));
   }
+  // 재생 중 카메라가 없는 폴더 접기는 트리를 다시 만든다 — 항목 신호(두 번 누르기) 안에서 항목을 지우지 않게 다음 차례에
+  QMetaObject::invokeMethod(this, [this] { rebuildTree(); }, Qt::QueuedConnection);
   refreshTiles();
   refreshPermissions();
   refreshSegmentInfo();
@@ -1110,13 +1176,13 @@ void PlaybackPage::dropOnTile(int index, const QStringList& cameras) {
     QStringList names;
     for (const QString& r : replaced) names << cameraName(r);
     QPointer<PlaybackPage> self(this);
-    ui::kit::Toast::post(deps_.overlay ? deps_.overlay : this,
-                         QStringLiteral("%1 칸을 바꿨습니다").arg(names.join(QStringLiteral(" · "))), [self, before] {
-                           if (!self) return;
-                           self->setCameras(before);
-                           self->loadDay();
-                           self->loadBookmarks();
-                         });
+    undo_toast_ = ui::kit::Toast::post(deps_.overlay ? deps_.overlay : this,
+                                       QStringLiteral("%1 칸을 바꿨습니다").arg(names.join(QStringLiteral(" · "))), [self, before] {
+                                         if (!self) return;
+                                         self->setCameras(before);
+                                         self->loadDay();
+                                         self->loadBookmarks();
+                                       });
   }
 }
 
@@ -1159,6 +1225,7 @@ void PlaybackPage::layoutTiles() {
     connect(t, &PlaybackTile::activated, this, &PlaybackPage::selectTile);
     connect(t, &PlaybackTile::maximizeRequested, this, &PlaybackPage::toggleMaximize);
     connect(t, &PlaybackTile::cameraDropped, this, &PlaybackPage::dropOnTile);
+    t->setBlockNote(switching_ ? QStringLiteral("⟳ 서버 전환 중 · 정지 화면") : QString());
     tiles_.push_back(t);
   }
   for (PlaybackTile* t : tiles_) grid_->removeWidget(t);
@@ -1273,6 +1340,12 @@ void PlaybackPage::refreshPermissions() {
     bookmark_btn_->setToolTip(canMark ? ui::kit::tooltipWithKey(QStringLiteral("북마크"), QKeySequence(QStringLiteral("B")))
                                       : ui::kit::permissionTooltip(QStringLiteral("BOOKMARK")));
   zoom_btn_->setEnabled(!t.isEmpty());
+  // 서버 전환 중 — 저장하는 동작은 잠근다(공통 규칙 '서버 전환 중': 변경 잠김 · 전환 뒤 다시)
+  if (switching_)
+    for (QWidget* b : std::initializer_list<QWidget*>{export_btn_, snapshot_btn_, bookmark_btn_}) {
+      b->setEnabled(false);
+      b->setToolTip(QStringLiteral("서버 전환 중 — 전환되면 다시 누릅니다"));
+    }
 }
 
 void PlaybackPage::refreshSegmentInfo() {
@@ -1309,6 +1382,7 @@ void PlaybackPage::loadDay() {
   const QStringList cams = engine_->cameras();
   if (cams.isEmpty()) {
     day_loading_ = false;
+    timeline_->setLoading(false);
     timeline_->setLanes({});
     timeline_->setFlags({});
     flags_.clear();
@@ -1316,22 +1390,37 @@ void PlaybackPage::loadDay() {
     setTimelineNote(QStringLiteral("empty"), QStringLiteral("카메라를 끌어다 놓으면 고른 날의 0시~24시 타임라인이 열립니다"));
     return;
   }
-  // 불러오는 동안 레인 자리(이름 + 빈 바탕)를 먼저 보인다(캔버스 '불러오는 중')
-  QList<timeline::Lane> skeleton;
-  for (const QString& c : cams) skeleton.push_back({c, {}, cameraName(c)});
+  if (switching_) {
+    // 서버 전환 중 — 지난 레인은 그대로 두고 전환 뒤 다시 부른다(setServerSwitching(false))
+    setTimelineNote(QStringLiteral("switching"), QStringLiteral("서버 전환 중 — 전환되면 타임라인을 다시 불러옵니다"));
+    return;
+  }
+  // 불러오는 동안 레인 자리(이름 + 12px 회색 막대)를 먼저 보이고 재생 위치 · 깃발은 숨긴다(캔버스 '불러오는 중')
+  QList<Lane> skeleton;
+  for (const QString& c : cams) skeleton.push_back({c, cameraName(c), QString(), {}});
   timeline_->setLanes(skeleton);
   timeline_->setFlags({});
+  timeline_->setLoading(true);
   flags_.clear();
   day_loading_ = true;
   refreshEventPanel();
   setTimelineNote(QStringLiteral("loading"), QStringLiteral("타임라인 불러오는 중…"));
+  if (!deps_.rest) return;
   // 화면 폭(약 1200 px)에 맞는 개수로 서버가 틈을 잇게 한다
   const qint64 res_ms = std::max<qint64>(1, w.span() / 1000 / 1200);
+  QUrlQuery q;
+  q.addQueryItem(QStringLiteral("cameras"), cams.join(QLatin1Char(',')));
+  q.addQueryItem(QStringLiteral("from"), QString::number(w.from_us));
+  q.addQueryItem(QStringLiteral("to"), QString::number(w.to_us));
+  q.addQueryItem(QStringLiteral("res_ms"), QString::number(res_ms));
   QPointer<PlaybackPage> self(this);
-  index_->fetch(cams, w.from_us, w.to_us, res_ms, [self, gen](const timeline::RecordingIndexClient::Result& r) {
+  const QDate day = day_;
+  deps_.rest->get(QStringLiteral("/api/v1/recordings/timeline?") + q.toString(QUrl::FullyEncoded),
+                  [self, gen, cams, w, day](net::ApiResult r) {
     if (!self || gen != self->day_gen_) return;
     self->day_loading_ = false;
-    switch (r.probe) {
+    self->timeline_->setLoading(false);
+    switch (ui::kit::classifyProbe(r)) {
       case Probe::Available: break;
       case Probe::ServerPending:
         self->setTimelineNote(QStringLiteral("server_pending"),
@@ -1341,31 +1430,26 @@ void PlaybackPage::loadDay() {
         self->setTimelineNote(QStringLiteral("no_permission"), ui::kit::permissionTooltip(QStringLiteral("PLAYBACK")));
         return self->refreshEventPanel();
       case Probe::Error:
-        self->setTimelineNote(QStringLiteral("error"), QStringLiteral("타임라인을 불러오지 못했습니다 · %1").arg(r.api.error.message),
+        self->setTimelineNote(QStringLiteral("error"), QStringLiteral("타임라인을 불러오지 못했습니다 · %1").arg(r.error.message),
                               true);
         return self->refreshEventPanel();
     }
-    // 아직 오지 않은 시각(이 화면의 '지금' 뒤)은 공백으로 그리지 않는다
-    const qint64 until = self->now();
-    QList<timeline::Lane> lanes = r.lanes;
-    bool any = false;
-    for (timeline::Lane& l : lanes) {
-      l.label = self->cameraName(l.camera);
-      QList<timeline::Span> kept;
-      for (timeline::Span s : l.spans) {
-        if (s.s >= until) continue;
-        s.e = std::min(s.e, until);
-        kept.push_back(s);
-        any = any || s.kind != timeline::SpanKind::Gap;
-      }
-      l.spans = kept;
-    }
+    // 아직 오지 않은 시각(이 화면의 '지금' 뒤)은 그리지 않는다. 빈 구간은 원인별(권한 밖 · 다른 노드 · 스케줄 외 · 장애 공백).
+    const qint64 until = std::min(w.to_us, self->now());
+    QList<Lane> lanes = lanesFromTimeline(r.body, cams, w.from_us, until, day, self->deps_.zone,
+                                          [&](const QString& id) { return self->camera_json_.value(id); });
+    for (Lane& l : lanes) l.label = self->cameraName(l.camera);
     // 녹화가 하나도 없는 날은 장애 공백이 아니다 — 레인은 바탕만, 재생 위치 없이(캔버스 '녹화 없는 날')
+    const bool any = hasRecording(lanes);
+    // 녹화 모드 부제도 평상일 때만(캔버스 lanes: mode = normal ? mode : '')
     if (!any)
-      for (timeline::Lane& l : lanes) l.spans.clear();
+      for (Lane& l : lanes) {
+        l.spans.clear();
+        l.mode.clear();
+      }
     self->timeline_->setLanes(lanes);
-    self->flags_ = r.flags;
-    self->timeline_->setFlags(r.flags);
+    self->flags_ = timeline::flagsFromTimeline(r.body);
+    self->timeline_->setFlags(self->flags_);
     self->setTimelineNote(QStringLiteral("ready"), QString());
     self->showNoRecording(!any);
     self->refreshEventPanel();
@@ -1375,15 +1459,17 @@ void PlaybackPage::loadDay() {
 void PlaybackPage::showNoRecording(bool show) {
   norec_->setVisible(show);
   no_recording_ = show;
-  timeline_->setPlayhead(show ? 0 : engine_->position());
+  timeline_->setPlayheadShown(!show);
   refreshTiles();
   if (!show) return;
   norec_title_->setText(QStringLiteral("%1 녹화 없음").arg(day_.toString(QStringLiteral("M월 d일"))));
   norec_prev_->setText(QStringLiteral("‹ %1").arg(day_.addDays(-1).toString(QStringLiteral("M월 d일"))));
   norec_next_->setText(QStringLiteral("%1 ›").arg(day_.addDays(1).toString(QStringLiteral("M월 d일"))));
-  norec_next_->setEnabled(day_.addDays(1) <= dayOf(now(), deps_.zone));
+  // 내일은 고를 수 없다 — 오늘이 녹화 없는 날이면 [다음 날] 비활성 + 툴팁
+  const bool can_next = day_.addDays(1) <= dayOf(now(), deps_.zone);
+  norec_next_->setEnabled(can_next);
+  norec_next_->setToolTip(can_next ? QStringLiteral("다음 날") : QStringLiteral("오지 않은 날은 고를 수 없습니다"));
 }
-
 void PlaybackPage::loadCalendar() {
   const QStringList cams = engine_->cameras();
   const quint64 gen = ++cal_gen_;
@@ -1452,6 +1538,16 @@ void PlaybackPage::refreshEventPanel() {
     it->setData(Qt::AccessibleTextRole, QStringLiteral("%1 %2 %3 %4").arg(timeline::severitySymbol(f.severity),
                                                                          eventTypeLabel(f.type), time, cameraName(f.camera)));
     QWidget* card = eventCard(f, time, cameraName(f.camera), i);
+    if (auto* thumb = card->findChild<QLabel*>(QStringLiteral("S4-14-thumb"))) {
+      thumb->setProperty("eventId", f.id);
+      if (thumbs_.contains(f.id)) {
+        thumb->setPixmap(thumbs_.value(f.id));
+        thumb->setProperty("loaded", true);
+      } else if (thumb_probe_ == Probe::ServerPending) {
+        thumb->setToolTip(QStringLiteral("서버 준비 중 — GET /api/v1/events/{id}/snapshot"));
+      }
+    }
+    loadThumb(f.id);
     it->setSizeHint(QSize(width - 2 * m::kSpaceXs, kThumbH + 2 * m::kSpaceSm + 2));
     event_list_->setItemWidget(it, card);
   }
@@ -1465,6 +1561,67 @@ void PlaybackPage::refreshEventPanel() {
   event_empty_->setProperty("screenState", day_loading_ ? QStringLiteral("loading") : QStringLiteral("empty"));
 }
 
+// S4-14 썸네일 — GET /api/v1/events/{id}/snapshot(복호화된 JPEG). RestClient 는 JSON 만 받으므로 같은 주소 · 토큰 · TLS 신뢰로
+// 직접 받는다(export_queue 와 같은 방식). 404 · 405 · 501 = 서버 준비 중(자리표시 + 툴팁), 403 = 권한 툴팁.
+void PlaybackPage::loadThumb(const QString& event_id) {
+  if (event_id.isEmpty() || !deps_.rest || thumbs_.contains(event_id) || thumb_asked_.count(event_id) ||
+      thumb_probe_ == Probe::ServerPending)
+    return;
+  thumb_asked_.insert(event_id);
+  const QUrl base = deps_.rest->baseUrl();
+  QNetworkRequest req(QUrl(base.toString() + QStringLiteral("/api/v1/events/%1/snapshot").arg(encode(event_id))));
+  if (base.scheme() == QLatin1String("https")) req.setSslConfiguration(net::TlsTrust::instance().configuration());
+  if (!deps_.rest->token().isEmpty()) req.setRawHeader("Authorization", "Bearer " + deps_.rest->token().toUtf8());
+  req.setRawHeader("Accept", "image/jpeg");
+  req.setTransferTimeout(deps_.rest->timeoutMs());
+  QNetworkReply* reply = nam_->get(req);
+  QPointer<PlaybackPage> self(this);
+  connect(reply, &QNetworkReply::finished, this, [self, reply, event_id] {
+    reply->deleteLater();
+    if (!self) return;
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    QString tip;
+    if (status == 404 || status == 405 || status == 501) {
+      self->thumb_probe_ = Probe::ServerPending;
+      tip = QStringLiteral("서버 준비 중 — GET /api/v1/events/{id}/snapshot");
+    } else if (status == 403) {
+      tip = ui::kit::permissionTooltip(QStringLiteral("EVENT"));
+    } else if (status == 200) {
+      QImage img;
+      if (img.loadFromData(reply->readAll())) {
+        // 104×58 에 가득 차게(가운데 기준 자르기 — 캔버스 preserveAspectRatio slice) · 모서리 3
+        const qreal dpr = self->devicePixelRatioF();
+        QPixmap pm(QSize(kThumbW, kThumbH) * dpr);
+        pm.setDevicePixelRatio(dpr);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setRenderHint(QPainter::SmoothPixmapTransform);
+        QPainterPath clip;
+        clip.addRoundedRect(QRectF(0, 0, kThumbW, kThumbH), m::kRadiusXs, m::kRadiusXs);
+        p.setClipPath(clip);
+        const QSizeF fit = QSizeF(img.size()).scaled(QSizeF(kThumbW, kThumbH), Qt::KeepAspectRatioByExpanding);
+        p.drawImage(QRectF((kThumbW - fit.width()) / 2, (kThumbH - fit.height()) / 2, fit.width(), fit.height()), img);
+        p.end();
+        self->thumbs_.insert(event_id, pm);
+      } else {
+        tip = QStringLiteral("스냅샷을 읽지 못했습니다");
+      }
+    } else {
+      tip = QStringLiteral("스냅샷을 받지 못했습니다 · %1").arg(status ? QString::number(status) : reply->errorString());
+      self->thumb_asked_.erase(event_id);  // 다음에 다시 묻는다
+    }
+    for (QLabel* thumb : self->event_list_->findChildren<QLabel*>(QStringLiteral("S4-14-thumb"))) {
+      if (thumb->property("eventId").toString() != event_id) continue;
+      if (self->thumbs_.contains(event_id)) {
+        thumb->setPixmap(self->thumbs_.value(event_id));
+        thumb->setProperty("loaded", true);
+      } else {
+        thumb->setToolTip(tip);
+      }
+    }
+  });
+}
 void PlaybackPage::setEventFilter(EventFilter filter) {
   event_filter_ = filter;
   if (QAbstractButton* b = filter_group_->button(static_cast<int>(filter))) b->setChecked(true);
@@ -1554,7 +1711,8 @@ bool PlaybackPage::gotoText(const QString& text) {
 }
 
 void PlaybackPage::zoomTimeline(bool in) {
-  timeline_->setScale(timeline::zoomed(timeline_->scale(), in));
+  timeline_->setScale(zoomed(timeline_->scale(), in));
+  syncScaleButtons();
   refreshEventPanel();
 }
 
@@ -1613,6 +1771,29 @@ void PlaybackPage::addBookmark(const QString& camera, qint64 at_us, qint64 end_u
 }
 
 void PlaybackPage::bookmarkHere() { addBookmark(targetCamera(), engine_->position()); }
+
+bool PlaybackPage::undoLayout() {
+  if (!undo_toast_ || undo_toast_->isDismissed()) return false;
+  undo_toast_->undo();  // 토스트 [되돌리기] 와 같은 길 — 되돌리고 닫는다
+  undo_toast_.clear();
+  return true;
+}
+
+void PlaybackPage::setServerSwitching(bool on) {
+  if (on == switching_) return;
+  switching_ = on;
+  for (PlaybackTile* t : tiles_) t->setBlockNote(on ? QStringLiteral("⟳ 서버 전환 중 · 정지 화면") : QString());
+  refreshTiles();
+  refreshPermissions();
+  if (on) {
+    setTimelineNote(QStringLiteral("switching"), QStringLiteral("서버 전환 중 — 전환되면 타임라인을 다시 불러옵니다"));
+    return;
+  }
+  // 전환됨 — 타임라인 · 북마크를 다시 부르고 재생을 같은 위치에서 다시 연다(새 노드의 Media)
+  loadDay();
+  loadBookmarks();
+  if (!engine_->cameras().isEmpty() && engine_->position() > 0) engine_->open(engine_->position());
+}
 
 void PlaybackPage::cycleZoom() {
   PlaybackTile* t = tile(engine_->target());

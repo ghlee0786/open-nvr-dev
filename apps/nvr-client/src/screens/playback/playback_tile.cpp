@@ -116,7 +116,9 @@ void PlaybackTile::setStatus(const TileStatus& s, const QString& name) {
   state_icon_->setAccessibleName(paused_ ? QStringLiteral("일시정지") : QStringLiteral("재생"));
   speed_->setText(speedLabel(s.speed));
   const bool waiting = s.state == State::Loading || s.state == State::Gap || s.state == State::Ended;
-  const QString center = has && waiting && !day_note_.isEmpty() ? day_note_ : centerFor(s);
+  const QString center = has && !block_note_.isEmpty()            ? block_note_
+                         : has && waiting && !day_note_.isEmpty() ? day_note_
+                                                                  : centerFor(s);
   center_->setText(center);
   center_->setVisible(!center.isEmpty());
   osd_->setVisible(has);

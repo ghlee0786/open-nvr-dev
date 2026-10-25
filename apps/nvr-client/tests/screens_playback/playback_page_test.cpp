@@ -2,6 +2,7 @@
 // 녹화 없는 날 · 시각 직접 입력 · 이벤트 이동 · 북마크(서버 준비 중 / 있음) · 내보내기 의도 · 설치(의도 · 동작 · 메뉴)를 본다.
 #include <QAbstractButton>
 #include <QAction>
+#include <QButtonGroup>
 #include <QDateTime>
 #include <QLabel>
 #include <QLineEdit>
@@ -22,7 +23,7 @@
 #include "support/fake_http_server.h"
 #include "support/fake_media_server.h"
 #include "support/qt_test_util.h"
-#include "timeline/timeline_widget.h"
+#include "screens/playback/playback_timeline.h"
 #include "ui/main_window.h"
 #include "ui/theme.h"
 
@@ -125,13 +126,23 @@ TEST_F(PlaybackPageTest, ElementIds) {
                          "S4-06-mode-group", "S4-06-mode-all", "S4-06-list", "S4-07", "S4-07-1", "S4-07-4",
                          "S4-08-eventPrev", "S4-08-reverse", "S4-08-framePrev", "S4-08-toggle", "S4-08-frameNext",
                          "S4-08-forward", "S4-08-eventNext", "S4-09-r8", "S4-09-r4", "S4-09-r1", "S4-09-0.1",
-                         "S4-09-0.5", "S4-09-1", "S4-09-6", "S4-09-32", "S4-10", "S4-10-24h", "S4-10-1m", "S4-11",
-                         "S4-11-legend", "S4-11-swatch-gap", "S4-13", "S4-13-settings", "S4-14", "S4-14-filter-all",
+                         "S4-09-0.5", "S4-09-1", "S4-09-6", "S4-09-32", "S4-10-24h", "S4-10-4h", "S4-10-5m", "S4-10-1m", "S4-11",
+                         "S4-11-legend", "S4-11-swatch-fail", "S4-13", "S4-13-settings", "S4-14", "S4-14-filter-all",
                          "S4-14-filter-motion", "S4-14-filter-intrusion", "S4-14-filter-line", "S4-14-range",
                          "S4-14-close"})
     EXPECT_NE(find(QString::fromLatin1(id)), nullptr) << id;
   EXPECT_EQ(find("S4-09-0.25"), nullptr);  // 캔버스 · 요소 표 S4-09 는 12단계(0.25 없음)
   EXPECT_EQ(speedSteps().size(), find("S4-09")->findChildren<QAbstractButton*>().size());
+  // S4-10 축척 9단계(캔버스 scales) — 단추는 줄바꿈 항목이라 요소 ID 는 단추 묶음이 갖는다
+  auto* scales = page_->findChild<QButtonGroup*>(QStringLiteral("S4-10"));
+  ASSERT_NE(scales, nullptr);
+  EXPECT_EQ(scales->buttons().size(), 9);
+  // S4-11 범례 7종(캔버스 kinds): 연속 · 이벤트 · 장애 공백(⚠) · 스케줄 외 · 권한 밖 · 다른 노드 · 없음
+  for (const char* k : {"continuous", "event", "fail", "schedule", "denied", "elsewhere", "none"}) {
+    EXPECT_NE(find(QStringLiteral("S4-11-legend-") + QLatin1String(k)), nullptr) << k;
+    EXPECT_NE(find(QStringLiteral("S4-11-swatch-") + QLatin1String(k)), nullptr) << k;
+  }
+  EXPECT_NE(find("S4-11-legend-warn"), nullptr);
   EXPECT_EQ(find<QAbstractButton>("S4-01-2")->isChecked(), true);
   EXPECT_EQ(find<QPushButton>("S4-02")->text(), QStringLiteral("2026-10-23 (금)"));
   EXPECT_EQ(find<QLabel>("S4-04")->text(), QStringLiteral("전체 프레임"));
@@ -257,8 +268,11 @@ TEST_F(PlaybackPageTest, NoRecordingDay) {
   EXPECT_EQ(find<QPushButton>("S4-11-prevDay")->text(), QStringLiteral("‹ 10월 10일"));
   EXPECT_EQ(find<QPushButton>("S4-11-nextDay")->text(), QStringLiteral("10월 12일 ›"));
   // 녹화 없는 날 = 장애 공백이 아니다 — 레인은 바탕만 · 재생 위치 없음 · 타일 "이 날 녹화 없음"(캔버스 상태 보기)
-  for (const timeline::Lane& l : page_->timeline()->lanes()) EXPECT_TRUE(l.spans.isEmpty());
-  EXPECT_EQ(page_->timeline()->playhead(), 0);
+  for (const Lane& l : page_->timeline()->lanes()) {
+    EXPECT_TRUE(l.spans.isEmpty());
+    EXPECT_TRUE(l.mode.isEmpty());  // 녹화 모드 부제는 평상일 때만(캔버스 lanes.mode)
+  }
+  EXPECT_FALSE(page_->timeline()->playheadVisible());
   EXPECT_EQ(page_->tile(0)->centerText(), QStringLiteral("이 날 녹화 없음"));
   EXPECT_EQ(find<QLabel>("S4-14-empty")->text(), QStringLiteral("이 날 이벤트 없음"));
   find<QPushButton>("S4-11-prevDay")->click();

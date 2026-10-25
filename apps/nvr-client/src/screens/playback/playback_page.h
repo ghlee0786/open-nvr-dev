@@ -18,6 +18,7 @@
 #include <QDate>
 #include <QList>
 #include <QMap>
+#include <QPixmap>
 #include <QPointer>
 #include <QStringList>
 #include <QTimeZone>
@@ -27,6 +28,7 @@
 
 #include "screens/camera_tree/tree_model.h"
 #include "screens/playback/playback_engine.h"
+#include "screens/playback/playback_lanes.h"
 #include "screens/playback/playback_logic.h"
 #include "timeline/timeline_model.h"
 #include "ui/kit/feature_probe.h"
@@ -38,21 +40,23 @@ class QLabel;
 class QLineEdit;
 class QListWidget;
 class QListWidgetItem;
+class QNetworkAccessManager;
 class QPushButton;
+class QShortcut;
 class QToolButton;
 
 namespace nvr::client::net {
 class RestClient;
 }
-namespace nvr::client::timeline {
-class TimelineWidget;
-class RecordingIndexClient;
-}  // namespace nvr::client::timeline
+namespace nvr::client::ui::kit {
+class Toast;
+}
 
 namespace nvr::client::screens::playback {
 
 class CalendarPopup;
 class PlaybackTile;
+class PlaybackTimeline;
 
 class PlaybackPage : public QWidget {
   Q_OBJECT
@@ -113,9 +117,19 @@ class PlaybackPage : public QWidget {
   void cycleZoom();
   // X — 고른 구간(없으면 보이는 타임라인 구간)을 내보내기로
   void exportSelection();
+  // Ctrl+Z — 10초 안의 레이아웃 바꾸기(채운 칸 바꾸기)를 되돌린다(토스트 [되돌리기] 와 같다). 되돌릴 것이 없으면 false.
+  bool undoLayout();
+  // 서버 전환 중(SessionManager Reconnecting) — 타일 "⟳ 서버 전환 중 · 정지 화면", 저장 동작(북마크 · 스냅샷 · 내보내기) 잠금,
+  // 타임라인 알림. 끝나면(false) 타임라인 · 북마크를 다시 부르고 재생을 그 위치에서 다시 연다(공통 규칙 '서버 전환').
+  void setServerSwitching(bool on);
+  bool serverSwitching() const { return switching_; }
+  // S4-14 카드 썸네일(GET /events/{id}/snapshot JPEG)을 받았나
+  bool hasThumb(const QString& event_id) const { return thumbs_.contains(event_id); }
+  // 고른 날 타임라인 · 이벤트를 다시 부른다(S4-11 [다시 시도] 와 같다 — 서버 전환 중이면 부르지 않는다)
+  void loadDay();
 
   PlaybackEngine* engine() const { return engine_; }
-  timeline::TimelineWidget* timeline() const { return timeline_; }
+  PlaybackTimeline* timeline() const { return timeline_; }
   CalendarPopup* calendar() const { return calendar_; }
   PlaybackTile* tile(int index) const;
   QList<timeline::Flag> flags() const { return flags_; }
@@ -152,7 +166,6 @@ class PlaybackPage : public QWidget {
   void dropOnTile(int index, const QStringList& cameras);
   void selectTile(int index);
   void toggleMaximize(int index);
-  void loadDay();
   void loadCalendar();
   void loadBookmarks();
   void showNoRecording(bool show);
@@ -161,6 +174,8 @@ class PlaybackPage : public QWidget {
   void seekTo(qint64 at_us);
   void markCommandPending(const QString& op);
   void showRangeMenu(qint64 s, qint64 e);
+  void syncScaleButtons();
+  void loadThumb(const QString& event_id);
   void placeCamera(const QString& id);
   qint64 now() const;
   QString cameraName(const QString& id) const;
@@ -170,7 +185,6 @@ class PlaybackPage : public QWidget {
 
   Deps deps_;
   PlaybackEngine* engine_;
-  timeline::RecordingIndexClient* index_;
   QDate day_;
   int split_ = 2;
   int maximized_ = -1;
@@ -183,7 +197,8 @@ class PlaybackPage : public QWidget {
   ui::kit::Probe regions_probe_ = ui::kit::Probe::Error, groups_probe_ = ui::kit::Probe::Error;
   camera_tree::Mode tree_mode_ = camera_tree::Mode::All;
   bool tree_mode_chosen_ = false;  // 사용자가 고른 뒤에는 서버 응답이 모드를 바꾸지 않는다
-  std::set<QString> collapsed_;
+  std::set<QString> collapsed_;  // 사용자가 접은 폴더
+  std::set<QString> expanded_;   // 사용자가 편 폴더(재생 중 카메라가 없어도 펼쳐 둔다)
   QList<timeline::Flag> flags_;
   bool day_loading_ = false;
   bool no_recording_ = false;  // 고른 날 녹화가 하나도 없다(타일 가운데 "이 날 녹화 없음")
@@ -193,6 +208,13 @@ class PlaybackPage : public QWidget {
   QString last_snapshot_;
   QString time_text_;
   quint64 day_gen_ = 0, cal_gen_ = 0, cam_gen_ = 0;  // 늦게 온 응답을 버린다
+  bool switching_ = false;
+  QNetworkAccessManager* nam_ = nullptr;           // 썸네일 JPEG(RestClient 는 JSON 만 받는다)
+  QMap<QString, QPixmap> thumbs_;                  // 이벤트 id → 썸네일
+  std::set<QString> thumb_asked_;
+  ui::kit::Probe thumb_probe_ = ui::kit::Probe::Available;
+  QPointer<ui::kit::Toast> undo_toast_;            // Ctrl+Z 가 누를 [되돌리기]
+  QButtonGroup* scale_group_ = nullptr;
 
   QList<PlaybackTile*> tiles_;
   QGridLayout* grid_ = nullptr;
@@ -215,7 +237,7 @@ class PlaybackPage : public QWidget {
   QPushButton* toggle_btn_ = nullptr;
   QMap<QString, QAbstractButton*> transport_;
   CalendarPopup* calendar_ = nullptr;
-  timeline::TimelineWidget* timeline_ = nullptr;
+  PlaybackTimeline* timeline_ = nullptr;
   QWidget* timeline_note_ = nullptr;
   QLabel* timeline_note_text_ = nullptr;
   QPushButton* timeline_retry_ = nullptr;

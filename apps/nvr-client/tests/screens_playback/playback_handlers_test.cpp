@@ -23,7 +23,7 @@
 #include "support/fake_http_server.h"
 #include "support/fake_media_server.h"
 #include "support/qt_test_util.h"
-#include "timeline/timeline_widget.h"
+#include "screens/playback/playback_timeline.h"
 #include "ui/kit/toast.h"
 #include "ui/theme.h"
 
@@ -200,11 +200,11 @@ TEST_F(PlaybackHandlersTest, SpeedAndScalePick) {
 
   EXPECT_EQ(page_->timeline()->window().span(), 24LL * 3600 * kSec);
   find<QAbstractButton>("S4-10-1h")->click();
-  EXPECT_EQ(page_->timeline()->scale(), timeline::Scale::H1);
+  EXPECT_EQ(page_->timeline()->scale(), Scale::H1);
   EXPECT_TRUE(find<QAbstractButton>("S4-10-1h")->isChecked());
   EXPECT_EQ(page_->timeline()->window().span(), 3600LL * kSec);
   page_->zoomTimeline(true);  // + 키
-  EXPECT_EQ(page_->timeline()->scale(), timeline::Scale::M30);
+  EXPECT_EQ(page_->timeline()->scale(), Scale::M30);
   EXPECT_TRUE(find<QAbstractButton>("S4-10-30m")->isChecked());
 }
 
@@ -235,7 +235,7 @@ TEST_F(PlaybackHandlersTest, PanelRangeAndFilters) {
   find<QAbstractButton>("S4-14-filter-all")->click();
   EXPECT_EQ(list->count(), 3);
   // 범위만: 축척 10m(재생 위치 00:29:55 가운데) → 00:30 이벤트 하나만
-  page_->timeline()->setScale(timeline::Scale::M10);
+  page_->timeline()->setScale(Scale::M10);
   find<QAbstractButton>("S4-14-range")->click();
   EXPECT_EQ(list->count(), 1);
   find<QAbstractButton>("S4-14-range")->click();
@@ -387,6 +387,6 @@ TEST_F(PlaybackHandlersTest, LoadingSkeletonAndFutureNotGap) {
   EXPECT_TRUE(page_->timeline()->lanes()[0].spans.isEmpty());
   EXPECT_EQ(find<QLabel>("S4-14-empty")->text(), QStringLiteral("불러오는 중…"));
   ASSERT_TRUE(waitFor([&] { return page_->flags().size() == 3; }));
-  for (const timeline::Lane& l : page_->timeline()->lanes())
-    for (const timeline::Span& s : l.spans) EXPECT_LE(s.e, kNow);
+  for (const Lane& l : page_->timeline()->lanes())
+    for (const Span& s : l.spans) EXPECT_LE(s.e, kNow);
 }

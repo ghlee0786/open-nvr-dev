@@ -21,7 +21,7 @@
 #include "support/fake_media_server.h"
 #include "support/qt_test_util.h"
 #include "support/sample_video.h"
-#include "timeline/timeline_widget.h"
+#include "screens/playback/playback_timeline.h"
 #include "ui/app_bar.h"
 #include "ui/main_window.h"
 #include "ui/theme.h"
@@ -69,10 +69,16 @@ class Board {
     http_.route("GET", "/api/v1/cameras", [](const auto&) {
       json arr = json::array();
       for (const Cam& c : kCams) {
+        json rec = {{"mode", "continuous"}, {"segment_seconds", 4}, {"cipher_suite", "ARIA256-GCM"}};
+        if (std::string(c.id) == "c2") {  // 캔버스 BulletCam1 — "스케줄 07:00~"(그 전은 스케줄 외)
+          rec["mode"] = "schedule";
+          rec["schedule"]["week"] = json::array();
+          for (int i = 0; i < 7; ++i) rec["schedule"]["week"].push_back("-------ccccccccccccccccc");
+        }
         arr.push_back({{"id", c.id}, {"name", c.name}, {"region_id", c.region}, {"effective_perms", c.perms},
                        {"record_profile", "main"},
                        {"media_profiles", {{{"token", "main"}, {"codec", "H265"}, {"fps", 30}, {"gov", 30}}}},
-                       {"recording", {{"mode", "continuous"}, {"segment_seconds", 4}, {"cipher_suite", "ARIA256-GCM"}}}});
+                       {"recording", rec}});
       }
       return Response::json(200, arr);
     });

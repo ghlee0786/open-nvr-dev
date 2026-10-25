@@ -2,6 +2,7 @@
 #include <utility>
 
 #include <QAction>
+#include <QShortcut>
 
 #include "actions/action_registry.h"
 #include "net/session_manager.h"
@@ -69,9 +70,21 @@ void installPlayback(const ScreenContext& ctx) {
   on("playback.snapshot_panel", [page] { page->toggleEventPanel(); });
   on("playback.bookmark", [page] { page->bookmarkHere(); });
   on("playback.export", [page] { page->exportSelection(); });
-  // S · Z — 키맵(ActionRegistry)에 동작이 생기면 바로 붙는다(공용 요청: playback.snapshot · playback.zoom)
+  // S · Z · Ctrl+Z — 키맵(ActionRegistry)에 아직 재생 동작이 없어 화면 안 단축키(QShortcut)로 둔다. 키맵에 생기면 그쪽을 쓰고
+  // 화면 안 단축키는 끈다(같은 키가 두 번 걸려 모호해지지 않게 — 공용 요청: playback.snapshot · playback.zoom · playback.undo).
+  for (const auto& [action, local] : {std::pair{"playback.snapshot", "S4-key-snapshot"}, std::pair{"playback.zoom", "S4-key-zoom"},
+                                      std::pair{"playback.undo", "S4-key-undo"}})
+    if (ctx.actions->action(QString::fromLatin1(action)))
+      if (auto* sc = page->findChild<QShortcut*>(QString::fromLatin1(local))) sc->setEnabled(false);
   on("playback.snapshot", [page] { page->takeSnapshot(); });
   on("playback.zoom", [page] { page->cycleZoom(); });
+  on("playback.undo", [page] { page->undoLayout(); });
+  // 서버 전환 중(장애 조치 재로그인) — 화면이 타일 · 저장 동작 · 타임라인에 표시하고, 끝나면 다시 부른다
+  if (session)
+    QObject::connect(session, &net::SessionManager::stateChanged, page, [page](net::SessionManager::State s) {
+      if (s == net::SessionManager::State::Reconnecting) page->setServerSwitching(true);
+      else if (s == net::SessionManager::State::Online) page->setServerSwitching(false);
+    });
   // "재생" 메뉴(addMenuAction)는 아직 넣지 않는다 — tests/app 이 하위 메뉴 수를 2개로 고정해 두었다(결정 기록 9).
 }
 
