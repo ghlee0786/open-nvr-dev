@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <optional>
 #include <set>
 #include <string_view>
 #include <system_error>
@@ -57,6 +58,14 @@ bool readFile(const fs::path& p, std::vector<uint8_t>& out) {
   return out.empty() || static_cast<bool>(in.read(reinterpret_cast<char*>(out.data()), n));
 }
 
+// kcrypto C API 는 한 번에 해시한다(이어 계산하는 API 가 없다) — 파일 전체를 읽는다.
+std::optional<std::string> sha256Hex(const fs::path& p) {
+  std::vector<uint8_t> data;
+  uint8_t h[32];
+  if (!readFile(p, data) || kc_sha256(data.data(), data.size(), h) != KC_OK) return std::nullopt;
+  return nvr::hexEncode(std::span<const uint8_t>(h, 32));
+}
+
 // 매니페스트 경로는 '/' 로 나눈 상대 경로만 받는다 — 폴더 밖(..) · 절대 경로 · 드라이브 · 역슬래시는 거부.
 bool safeRelative(const std::string& s) {
   if (s.empty() || s.front() == '/' || s.find_first_of("\\:") != std::string::npos) return false;
@@ -93,7 +102,32 @@ std::string keyId(const std::array<uint8_t, 65>& pub) {
 
 IntegrityService::IntegrityService() : IntegrityService(embeddedKeys(), modeFromModuleInfo()) {}
 
+IntegrityService::IntegrityService(Mode mode) : IntegrityService(embeddedKeys(), mode) {}
+
 IntegrityService::IntegrityService(std::vector<TrustedKey> keys, Mode mode) : keys_(std::move(keys)), mode_(mode) {}
+
+bool Report::ownIntact() const {
+  return signature_ok && std::none_of(issues.begin(), issues.end(), [](const FileIssue& i) { return i.scope == Scope::Own; });
+}
+
+bool Report::lgplModified() const {
+  return std::any_of(issues.begin(), issues.end(), [](const FileIssue& i) { return i.scope == Scope::Lgpl; });
+}
+
+std::optional<Profile> parseProfile(std::string_view s) {
+  if (s == "standard") return Profile::Standard;
+  if (s == "certified") return Profile::Certified;
+  return std::nullopt;
+}
+
+std::string_view profileName(Profile p) { return p == Profile::Certified ? "certified" : "standard"; }
+
+Verdict judge(const Report& r, Profile p) {
+  if (!r.ownIntact()) return Verdict::Refuse;
+  if (!r.lgplModified()) return Verdict::Pass;
+  // LGPL 라이브러리를 바꿔 끼울 권리(LGPL-3.0 제4조)는 일반 구성에서 지킨다 — 인증 구성은 평가 형상 그대로만 돈다(R21.8).
+  return p == Profile::Certified ? Verdict::Refuse : Verdict::Modified;
+}
 
 Report IntegrityService::verifyInstall(const fs::path& dir) const {
   Report r;
@@ -127,65 +161,78 @@ Report IntegrityService::verifyInstall(const fs::path& dir) const {
   if (signer->role == KeyRole::Dev && mode_ == Mode::Strict)
     return fail("개발 키로 서명한 매니페스트 — 출시(strict) 빌드는 받지 않는다");
 
+  struct Entry {
+    std::string path, sha256;
+    uintmax_t size;
+    Scope scope;
+  };
+  std::vector<Entry> entries;
   std::set<std::string> listed;
+  std::string channel, version;
   try {
     const auto j = nlohmann::json::parse(manifest.begin(), manifest.end());
-    if (j.at("format").get<int>() != 1) return fail("매니페스트 format 이 1 이 아니다");
-    const std::string channel = j.at("channel").get<std::string>();
+    // format 1(검사 범위 없음)은 모든 파일을 own 으로 본다 — 범위를 나누기 전에 서명한 설치본도 받는다.
+    const int format = j.at("format").get<int>();
+    if (format != 1 && format != 2) return fail("매니페스트 format(" + std::to_string(format) + ")이 1 · 2 가 아니다");
+    channel = j.at("channel").get<std::string>();
     if (channel != (signer->role == KeyRole::Release ? "release" : "dev"))
       return fail("매니페스트 channel(" + channel + ")이 서명 키의 쓰임과 다르다");
     if (j.at("key_id").get<std::string>() != keyId(signer->pub)) return fail("매니페스트 key_id 가 서명 키와 다르다");
-    const std::string version = j.at("product_version").get<std::string>();
+    version = j.at("product_version").get<std::string>();
     if (version != NVR_PRODUCT_VERSION)
       return fail("매니페스트 제품 버전(" + version + ")이 실행 파일(" NVR_PRODUCT_VERSION ")과 다르다");
 
+    // 경로 · 범위가 잘못된 항목은 서명 도구가 만들지 않는다 — 매니페스트 전체를 형식 오류로 본다.
     for (const auto& f : j.at("files")) {
-      const std::string rel = f.at("path").get<std::string>();
-      const uintmax_t size = f.at("size").get<uintmax_t>();
-      const std::string sha = f.at("sha256").get<std::string>();
-      if (!safeRelative(rel) || rel == kManifestFile || rel == kSignatureFile) {
-        r.failures.push_back(rel + ": 허용하지 않는 경로");
-        continue;
+      Entry e{f.at("path").get<std::string>(), f.at("sha256").get<std::string>(), f.at("size").get<uintmax_t>(),
+              Scope::Own};
+      if (format == 2) {
+        const std::string scope = f.at("scope").get<std::string>();
+        if (scope == "lgpl") e.scope = Scope::Lgpl;
+        else if (scope != "own") return fail(e.path + ": 모르는 검사 범위(" + scope + ")");
       }
-      if (!listed.insert(rel).second) {
-        r.failures.push_back(rel + ": 매니페스트에 두 번 있다");
-        continue;
-      }
-      const fs::path p = dir / fromUtf8(rel);
-      if (!fs::is_regular_file(p, ec)) {
-        r.failures.push_back(rel + ": 없음");
-        continue;
-      }
-      if (fs::file_size(p, ec) != size || ec) {
-        r.failures.push_back(rel + ": 크기가 다르다");
-        continue;
-      }
-      // kcrypto C API 는 한 번에 해시한다(이어 계산하는 API 가 없다) — 파일 전체를 읽는다.
-      std::vector<uint8_t> data;
-      uint8_t h[32];
-      if (!readFile(p, data) || data.size() != size) {
-        r.failures.push_back(rel + ": 읽지 못했다");
-      } else if (kc_sha256(data.data(), data.size(), h) != KC_OK) {
-        r.failures.push_back(rel + ": kc_sha256 실패");
-      } else if (nvr::hexEncode(std::span<const uint8_t>(h, 32)) != sha) {
-        r.failures.push_back(rel + ": SHA-256 이 다르다");
-      }
+      if (!safeRelative(e.path) || e.path == kManifestFile || e.path == kSignatureFile)
+        return fail(e.path + ": 허용하지 않는 경로");
+      if (!listed.insert(e.path).second) return fail(e.path + ": 매니페스트에 두 번 있다");
+      entries.push_back(std::move(e));
     }
   } catch (const nlohmann::json::exception& e) {
     return fail(std::string("매니페스트 형식 오류: ") + e.what());
   }
+  r.signature_ok = true;
+  r.product_version = version;
+  r.channel = channel;
+  r.key_id = keyId(signer->pub);
 
-  // 설치 폴더는 업데이트 패키지로만 바뀐다(R21.8) — 매니페스트에 없는 파일은 심은 코드일 수 있다.
+  auto issue = [&r](const std::string& rel, Scope scope, const char* kind, std::string expected, std::string actual,
+                    const std::string& why) {
+    r.failures.push_back(rel + ": " + why);
+    r.issues.push_back({rel, scope, kind, std::move(expected), std::move(actual)});
+  };
+  for (const auto& e : entries) {
+    const fs::path p = dir / fromUtf8(e.path);
+    if (!fs::is_regular_file(p, ec)) {
+      issue(e.path, e.scope, "missing", e.sha256, "", "없음");
+      continue;
+    }
+    const auto actual = sha256Hex(p);
+    if (!actual) issue(e.path, e.scope, "modified", e.sha256, "", "읽지 못했다");
+    else if (fs::file_size(p, ec) != e.size || ec) issue(e.path, e.scope, "modified", e.sha256, *actual, "크기가 다르다");
+    else if (*actual != e.sha256) issue(e.path, e.scope, "modified", e.sha256, *actual, "SHA-256 이 다르다");
+  }
+
+  // 설치 폴더는 업데이트 패키지로만 바뀐다(R21.8) — 매니페스트에 없는 파일은 심은 코드일 수 있어 범위와 상관없이 Own 이다.
   for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator();
        it.increment(ec)) {
     if (!it->is_regular_file(ec)) continue;
     const std::string rel = toUtf8(it->path().lexically_relative(dir));
     if (rel != kManifestFile && rel != kSignatureFile && !listed.contains(rel))
-      r.failures.push_back(rel + ": 매니페스트에 없는 파일");
+      issue(rel, Scope::Own, "unexpected", "", sha256Hex(it->path()).value_or(""), "매니페스트에 없는 파일");
   }
-  if (ec) r.failures.push_back("설치 폴더를 끝까지 훑지 못했다: " + ec.message());
+  // 끝까지 훑지 못하면 심은 파일이 없다고 말할 수 없다 — 폴더 자체(".")를 Own unexpected 로 남겨 통과시키지 않는다.
+  if (ec) issue(".", Scope::Own, "unexpected", "", "", "설치 폴더를 끝까지 훑지 못했다: " + ec.message());
 
-  r.ok = r.failures.empty();
+  r.ok = r.signature_ok && r.issues.empty();
   return r;
 }
 

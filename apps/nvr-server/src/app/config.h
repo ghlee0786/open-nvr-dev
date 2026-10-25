@@ -18,6 +18,8 @@ struct KeyStoreConfig {
 };
 
 struct Config {
+  // loadConfig 가 실제로 읽은 설정 파일(절대 경로). 설정 파일 없이 판의 기본값만 쓰면 빈 경로 — 설정 MAC(PRD R21.8)이 본다.
+  std::filesystem::path config_file;
   std::filesystem::path data_dir;
   std::string bind = "0.0.0.0";  // 계약 밖 — REST · Media 를 열 주소
   // api_port 는 REST(TLS). TLS 를 끈 개발 빌드(NVR_INSECURE_DEV)에서 api_port 를 주지 않으면 판의 평문 포트.
@@ -51,6 +53,11 @@ struct Config {
   uint32_t password_iterations = 600000;
   std::string bootstrap_admin_password;
   int live_linger_s = 30;
+  struct {
+    // 무결성 검사 범위(PRD R21.8): standard(LGPL 라이브러리만 다르면 경고 뒤 계속) · certified(거부). 설치 때 정하고
+    // 바꾸는 것은 nvr-server --set-profile 뿐이다. 그 밖 값은 loadConfig 가 거부한다.
+    std::string profile = "standard";
+  } product;
   // onvif.discovery {"multicast":true,"targets":["IPv4[:포트]"]} — 개발 판만(설치판은 키가 있으면 거부). 기본값은 멀티캐스트만.
   onvif::DiscoveryOptions discovery;
 };

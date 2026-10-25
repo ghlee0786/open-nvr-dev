@@ -24,6 +24,8 @@
 #include "db/repos.h"
 #include "ingest/camera_session_manager.h"
 #include "ingest/routes.h"
+#include "integrity/config_mac.h"
+#include "integrity/integrity_monitor.h"
 #include "live/ladder.h"
 #include "live/live_hub.h"
 #include "media/endpoint_routes.h"
@@ -209,7 +211,38 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   };
   api::SseHub sse(*db, auth, perms);  // api 보다 먼저 만든다 — 스트림 스레드가 api.stop 까지 허브를 쓴다
 
+  // 설정 MAC(PRD R21.8) — 서버 밖에서 고친 보호 테이블 · 설정 파일이면 시동을 거부한다.
+  integrity::ConfigMacGuard config_mac(*db, integrity::loadConfigMacKey(*keystore), cfg.config_file);
+  // 제품 무결성(PRD R21.7 · R21.8) — 변조된 코드로 REST 를 열지 않는다. 판정 · 로그 · 감사는 IntegrityMonitor 가 한다.
+  integrity::IntegrityMonitor::Options integrity_opts;
+  integrity_opts.profile = *nvr::integrity::parseProfile(cfg.product.profile);
+  integrity::IntegrityMonitor integrity_monitor(integrity_opts, &config_mac, &audit);
+  if (integrity_monitor.startupCheck() == nvr::integrity::Verdict::Refuse) {
+    nvr::log::get()->flush();
+    return 1;
+  }
+  auto integrityFailed = [&](const integrity::ConfigMacResult& r) {
+    auth::AuditEvent ev;
+    ev.action = "integrity.failed";
+    ev.target = "config";
+    ev.result = "failed";
+    ev.detail = {{"mismatched", r.mismatched}};
+    audit.write(ev);
+  };
+  if (const auto r = config_mac.startupCheck(); !r.ok) {
+    nvr::log::json({{"level", "critical"},
+                    {"event", "server.config_integrity_failed"},
+                    {"mismatched", r.mismatched},
+                    {"hint", "의도한 변경이면 로컬 콘솔에서 관리자로 nvr-server --config <파일> --reseal-config"}});
+    integrityFailed(r);
+    nvr::log::get()->flush();
+    return 1;
+  }
+  config_mac.start([&](const integrity::ConfigMacResult& r) { integrity_monitor.onConfigTamper(r); });
+  integrity_monitor.start();
+
   api::ApiServer api(auth, tls);
+  api.setIntegrityGuard([&] { return integrity_monitor.writesAllowed(); });
   cluster::ClusterConfig cc;
   cc.role = cfg.cluster.role;
   cc.node_id = node_id;
@@ -235,6 +268,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   routes.keys = keystore.get();
   routes.keyring = &keyring;
   routes.recindex = index.get();
+  routes.integrity_monitor = &integrity_monitor;
   routes.events = &events;
   routes.clock = &clock;
   routes.sse = &sse;
@@ -328,6 +362,8 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
     cluster.stop();
     clock.stop();
     db->unsubscribe(sub);
+    integrity_monitor.stop();
+    config_mac.stop();
   };
 
   recorder.start();

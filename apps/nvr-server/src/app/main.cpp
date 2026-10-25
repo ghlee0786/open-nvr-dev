@@ -1,5 +1,7 @@
 // nvr-server [--config <nvr-server.json>] (계약 10). Ctrl+C · SIGTERM 에 정상 종료한다.
 // --gen-cert · --import-cert 는 REST 서버 인증서를 넣고 끝나고, keys <하위 명령> 은 키 관리(PRD R1.5)를 하고 끝난다.
+// --reseal-config 는 설정 MAC 을 다시 봉인하고 끝난다. --set-profile 은 product.profile(무결성 검사 범위, PRD R21.8)을
+// 바꾸고 설정 MAC 을 다시 봉인한 뒤 끝난다.
 // --validate-setup · --install-service · --uninstall-service · --doctor 는 설치 관리자가 부르는 운영 명령이다(R22).
 // KEK 는 설정 key_store 의 KWK 공급자로 연다 — 패스프레이즈를 설정 · 환경 변수 · 명령줄 · 대화형으로 받지 않는다
 // (개발 빌드의 시험 모드만 key_store.test_passphrase).
@@ -28,8 +30,11 @@
 #include "app/config.h"
 #include "app/doctor.h"
 #include "app/server.h"
+#include "app/node_keys.h"
 #include "app/service_host.h"
 #include "app/validate_setup.h"
+#include "integrity/profile_command.h"
+#include "integrity/reseal_command.h"
 #include "nvrcore/edition.h"
 #include "nvrcore/log.h"
 #include "record/paths.h"
@@ -71,6 +76,8 @@ int main(int argc, char** argv) {
   std::string config_file;
   app::ConfigOverrides overrides;
   std::optional<app::CertCommand> cert;
+  bool reseal = false;
+  std::optional<nvr::integrity::Profile> set_profile;
   // 하위 명령(--install-service · --uninstall-service · --doctor · keys)과 그 뒤의 인자 — 인자는 그대로 넘긴다
   // (--config 등은 하위 명령 앞에 둔다).
   std::string verb;
@@ -101,18 +108,25 @@ int main(int argc, char** argv) {
       certCmd().san.push_back(argv[++i]);
     else if (a == "--days" && has_value)
       certCmd().days = std::atoi(argv[++i]);
-    else if (a == "--install-service" || a == "--uninstall-service" || a == "--doctor" || a == "keys") {
+    else if (a == "--reseal-config")
+      reseal = true;
+    else if (a == "--set-profile" && has_value) {
+      set_profile = nvr::integrity::parseProfile(argv[++i]);
+      if (!set_profile) bad = true;
+    } else if (a == "--install-service" || a == "--uninstall-service" || a == "--doctor" || a == "keys") {
       verb = a;
       verb_args.assign(argv + i + 1, argv + argc);
       break;
     } else
       bad = true;
   }
-  if (bad || (cert && !verb.empty())) {
+  if (bad || int{reseal} + int{cert.has_value()} + int{set_profile.has_value()} + int{!verb.empty()} > 1) {
     std::cerr << "usage: nvr-server [--config <nvr-server.json>]"
               << (ed.isDev() ? " [--data-dir <dir>] [--instance <이름>] [--port-base <n>]" : "") << "\n"
               << "       nvr-server [--config <nvr-server.json>] --gen-cert [--cn <이름>] [--san <이름>]... [--days <일>]\n"
                  "       nvr-server [--config <nvr-server.json>] --import-cert <chain.pem> [--key <key.pem>]\n"
+                 "       nvr-server [--config <nvr-server.json>] --reseal-config\n"
+                 "       nvr-server [--config <nvr-server.json>] --set-profile standard|certified\n"
                  "       nvr-server [--config <nvr-server.json>] keys <init|rotate-kek|rotate-kwk|escrow-export|backup|restore> …\n"
                  "       nvr-server [--config <nvr-server.json>] --doctor [--json]\n"
               << (ed.isDev() ? "" : "       nvr-server [--config <nvr-server.json>] --install-service | --uninstall-service\n")
@@ -153,6 +167,26 @@ int main(int argc, char** argv) {
   }
   if (verb == "keys") return finish(app::runKeysCommand(cfg, verb_args));
   if (cert) return finish(app::runCertCommand(cfg, *cert));
+  // 로컬 관리 CLI 는 서버와 같은 키 저장소 · nvr.db 를 연다(openKeys). integrity 영역은 nvrsrv_app 을 링크하지 않으므로
+  // 여는 일은 여기서 한다 — 1판 감사 키 파일도 서버 시동과 같이 node_keys.audit 로 옮겨 같은 감사 체인에 남긴다.
+  auto withKeys = [&](const char* fail_event, const auto& run) {
+    try {
+      auto opened = app::openKeys(cfg);
+      app::migrateAuditKeyFile(*opened.keys, cfg.data_dir);
+      return finish(run(*opened.db, *opened.keys));
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "error"}, {"event", fail_event}, {"error", e.what()}});
+      return finish(1);
+    }
+  };
+  if (reseal)
+    return withKeys("integrity.reseal_failed", [&](auto& database, auto& keys) {
+      return integrity::runResealConfig(cfg, database, keys);
+    });
+  if (set_profile)
+    return withKeys("integrity.set_profile_failed", [&](auto& database, auto& keys) {
+      return integrity::runSetProfile(cfg, database, keys, *set_profile);
+    });
   // 개발 판은 설치 마법사가 없으니 첫 실행 때 자체 서명 인증서를 만든다(active.pem 은 CertStore 의 활성 인증서 파일).
   if (ed.isDev() && cfg.tls.enabled && !std::filesystem::exists(cfg.data_dir / "tls" / "active.pem")) {
     nvr::log::json({{"event", "server.dev_self_signed"}, {"dir", record::utf8Path(cfg.data_dir / "tls")}});

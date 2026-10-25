@@ -52,6 +52,7 @@ Config loadConfig(const fs::path& file, const ConfigOverrides& overrides) {
   auto path = [&](const std::string& s) { return s.empty() ? fs::path() : base / record::fromUtf8(s); };
 
   Config c;
+  if (!file.empty()) c.config_file = fs::absolute(file);
   try {
     if (!overrides.instance.empty())
       if (auto why = ed.rejectInstance(overrides.instance)) throw std::runtime_error(*why);
@@ -124,12 +125,15 @@ Config loadConfig(const fs::path& file, const ConfigOverrides& overrides) {
     c.password_iterations = j.value("password_iterations", c.password_iterations);
     c.bootstrap_admin_password = j.value("bootstrap_admin_password", "");
     c.live_linger_s = j.value("live_linger_s", c.live_linger_s);
+    if (auto p = j.find("product"); p != j.end() && p->is_object()) c.product.profile = p->value("profile", c.product.profile);
     c.discovery = onvif::parseDiscoveryOptions(j.value("onvif", json()), ed);
   } catch (const json::exception& e) {
     throw std::runtime_error(std::string("설정 값의 형식이 틀렸다: ") + e.what());
   }
   if (c.cluster.role != "primary" && c.cluster.role != "standby" && c.cluster.role != "archive")
     throw std::runtime_error("cluster.role 은 primary|standby|archive 중 하나여야 한다");
+  if (c.product.profile != "standard" && c.product.profile != "certified")
+    throw std::runtime_error("product.profile 은 standard|certified 중 하나여야 한다");
   // 한 PC 에서 설치판과 개발 판이 함께 돌아도 서로의 데이터 · 포트를 건드리지 않게 다른 판의 이름 공간을 거부한다.
   std::vector<fs::path> dirs = {c.data_dir, c.log_dir};
   dirs.insert(dirs.end(), c.volumes.begin(), c.volumes.end());
