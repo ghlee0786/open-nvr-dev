@@ -13,7 +13,6 @@
 
 #include "actions/command_palette.h"
 #include "app/app_live_source.h"
-#include "app/login_dialog.h"
 #include "common/json_util.h"
 #include "common/paths.h"
 #include "common/product.h"
@@ -147,15 +146,7 @@ AppController::AppController(Options options, QObject* parent)
   });
   connect(session_, &net::SessionManager::failedOver, this,
           [this](const QString&, const QUrl&, const QString& notice) { window_->showNotice(notice, 10000); });
-  // 실패 뒤 대화 상자를 다시 여는 쪽은 문장만 넘긴다 — 코드(틀림 · 잠김 · 지문)는 여기서 대화 상자에 맡겨 둔다
-  connect(session_, &net::SessionManager::loginFailed, this, &LoginDialog::rememberFailure);
   connect(session_, &net::SessionManager::loginFailed, this, &AppController::loginFailed);
-  // 로그인 중 대화 상자는 로그인이 끝나면(성공 · 실패 · 로그아웃) 닫는다
-  connect(session_, &net::SessionManager::stateChanged, this, [this](State s) {
-    if (s == State::LoggingIn || !login_progress_) return;
-    login_progress_->hide();
-    login_progress_->deleteLater();
-  });
   connect(session_, &net::SessionManager::sseEvent, this, &AppController::onSse);
 
   connect(sampler_, &sysmon::LocalResourceSampler::updated, window_->appBar(), &ui::AppBar::setResources);
@@ -188,17 +179,6 @@ void AppController::start(const QStringList& servers, const QString& user, const
   window_->show();
   if (!sampler_->isRunning()) sampler_->start(1000);
   health_timer_->start();
-  // S0 로그인 대화 상자를 '로그인 중'(입력 막음)으로 주 창 위에 둔다. 주 창의 활성은 빼앗지 않는다.
-  if (!login_progress_) {
-    login_progress_ = new LoginDialog(window_);
-    login_progress_->setObjectName(QStringLiteral("loginProgress"));
-    login_progress_->setAttribute(Qt::WA_ShowWithoutActivating);
-    login_progress_->setGeometry(window_->geometry());
-    login_progress_->show();
-  }
-  login_progress_->setServers(servers);
-  login_progress_->setUser(user);
-  login_progress_->setStatus(screens::login::LoginScreen::Status::Busy);
   session_->login(servers, user, password);
 }
 
