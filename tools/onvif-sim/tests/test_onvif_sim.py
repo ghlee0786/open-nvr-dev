@@ -4,6 +4,7 @@
   python -m unittest discover -s tools/onvif-sim/tests -v
 """
 import base64
+import copy
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import re
 import secrets
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -27,14 +29,15 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SIM_DIR = HERE.parent
 sys.path.insert(0, str(SIM_DIR))
+import portslot  # noqa: E402
 import simmedia  # noqa: E402
 from onvif_sim import http_json, pid_alive  # noqa: E402
 
-# 포트는 고정하지 않는다: cameras_test.json 의 포트(0)를 실행마다 OS 가 고른 빈 포트로 채운 구성을 임시 폴더에 써서
-# up 한다 — ctest 병렬 실행 · 같은 PC 의 다른 빌드와 겹쳐도 부딪히지 않게.
-TMP = Path(tempfile.mkdtemp(prefix="onvif-sim-test-"))
-CONFIG = TMP / "cameras_test.json"
-CFG = json.loads((HERE / "cameras_test.json").read_text(encoding="utf-8"))
+# 포트는 고정하지 않는다: cameras_test.json 의 포트는 기준 포트에서의 오프셋이고, 시험은 portslot 의 빈 블록(50개)을
+# 잠가 그 첫 포트를 --port-base 로 준다 — ctest 병렬 실행 · 같은 PC 의 다른 작업 트리 시험과 겹쳐도 부딪히지 않게.
+CONFIG = HERE / "cameras_test.json"
+OFFSETS = simmedia.load_config(CONFIG)  # 포트 값이 오프셋 그대로인 구성
+CFG = copy.deepcopy(OFFSETS)  # setUpClass 가 블록 기준 포트를 더한다(T01 · T02 는 그 안의 카메라를 그대로 가리킨다)
 T01, T02 = CFG["cameras"]
 SIM = [sys.executable, str(SIM_DIR / "onvif_sim.py")]
 ENV = {**os.environ, "PYTHONIOENCODING": "utf-8"}  # 자식 출력(한국어)을 콘솔 코드 페이지와 무관하게 읽는다
@@ -124,36 +127,73 @@ def ctl(path, body=None):
     return http_json(f"http://127.0.0.1:{CFG['control_port']}{path}", body, timeout=30)
 
 
-def assign_ports():
-    """빈 포트를 OS 에 받아(0 으로 bind) CFG 에 채우고 CONFIG 에 쓴다. 다 고를 때까지 소켓을 쥐고 있어 서로 겹치지 않는다.
-    mediamtx 는 RTP · RTCP 를 rtp_port · rtp_port+1(UDP)에 여니 둘 다 빈 짝을 고른다."""
-    held = []
+def take_block():
+    """빈 포트 블록을 잠근다 → (기준 포트, 잠금). 시뮬레이터가 쓸 포트(RTCP 포함)가 모두 bind 되는 블록만 쓴다.
+    NVR_PORT_BASE(check.ps1 이 잡은 슬롯)가 있으면 그 슬롯의 블록을 먼저 쓴다(계약 1)."""
+    offs = [OFFSETS[k] for k in simmedia.PORT_KEYS] + [OFFSETS["rtp_port"] + 1] + [c["port"] for c in OFFSETS["cameras"]]
+    prefer = portslot._aligned_slot(portslot.env_port_base())
+    skip = set()
+    while True:
+        slot, block, base, lock = portslot.acquire_block(prefer, skip=skip)
+        if all(portslot._bindable(base + o) for o in offs):
+            return base, lock
+        lock.close()  # 블록 잠금 밖의 프로그램이 쓰는 포트가 있다 — 다음 블록으로
+        skip.add((slot, block))
 
-    def take(kind, port=0):
-        s = socket.socket(socket.AF_INET, kind)
-        s.bind(("127.0.0.1", port))
-        held.append(s)
-        return s.getsockname()[1]
 
-    try:
-        for key in ("control_port", "rtsp_port", "mediamtx_api_port"):
-            CFG[key] = take(socket.SOCK_STREAM)
-        for cam in CFG["cameras"]:
-            cam["port"] = take(socket.SOCK_STREAM)
-        CFG["discovery_port"] = take(socket.SOCK_DGRAM)
-        while True:
-            rtp = take(socket.SOCK_DGRAM)
-            if rtp % 2 == 0 and rtp < 65535:
-                try:
-                    take(socket.SOCK_DGRAM, rtp + 1)
-                    CFG["rtp_port"] = rtp
-                    break
-                except OSError:
-                    pass
-    finally:
-        for s in held:
-            s.close()
-    CONFIG.write_text(json.dumps(CFG, ensure_ascii=False, indent=1), encoding="utf-8")
+def sim_cmd(command, base, *extra):
+    return SIM + [command, "--config", str(CONFIG), "--port-base", str(base), *extra]
+
+
+def wait_sim(proc, control_port, timeout=90):
+    """준비 = 제어 API 가 응답하고 모든 카메라 HTTP · 스트림이 섰다. 마지막 상태(또는 None)를 돌려준다."""
+    deadline = time.time() + timeout
+    st = None
+    while time.time() < deadline and proc.poll() is None:
+        try:
+            st = http_json(f"http://127.0.0.1:{control_port}/api/status", timeout=30)
+            if st["ready"]:
+                break
+        except OSError:
+            pass
+        time.sleep(0.5)
+    return st
+
+
+def probe(port, types="dn:NetworkVideoTransmitter", scopes="", group=False):
+    """WS-Discovery Probe 를 보내고 2초 동안 받은 응답 → [(RelatesTo, ProbeMatch)]. group=True 면 멀티캐스트 3702 로."""
+    msg_id = f"uuid:{uuid.uuid4()}"
+    sc = f"<d:Scopes>{scopes}</d:Scopes>" if scopes else ""
+    body = (f'<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="{NS["s"]}" xmlns:a="{NS["a"]}" '
+            f'xmlns:d="{NS["d"]}" xmlns:dn="http://www.onvif.org/ver10/network/wsdl" xmlns:tds="{NS["tds"]}">'
+            f"<s:Header><a:MessageID>{msg_id}</a:MessageID><a:To>urn:schemas-xmlsoap-org:ws:2005:04:discovery"
+            f"</a:To><a:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</a:Action></s:Header>"
+            f"<s:Body><d:Probe><d:Types>{types}</d:Types>{sc}</d:Probe></s:Body></s:Envelope>")
+    out = []
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.settimeout(0.5)
+        if group:
+            s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, struct.pack("b", 1))
+            s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)
+        s.sendto(body.encode(), ("239.255.255.250", 3702) if group else ("127.0.0.1", port))
+        deadline = time.time() + 2
+        while time.time() < deadline:
+            try:
+                r = ET.fromstring(s.recvfrom(65536)[0])
+            except (socket.timeout, ConnectionResetError):
+                continue
+            except ET.ParseError:  # 3702 의 다른 프로그램(Function Discovery 등) 응답
+                continue
+            out.append((r.findtext(".//a:RelatesTo", namespaces=NS), r.find(".//d:ProbeMatches/d:ProbeMatch", NS)))
+    return msg_id, out
+
+
+def xaddrs(matches):
+    return sorted(m.findtext("d:XAddrs", namespaces=NS) for m in matches if m is not None)
+
+
+def device_url(port):
+    return f"http://127.0.0.1:{port}/onvif/device_service"
 
 
 def cam_status(cam_id):
@@ -197,62 +237,43 @@ def wait_ready(timeout=60):
 class OnvifSimTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        assign_ports()
         r = subprocess.run(SIM + ["setup", "--config", str(CONFIG)], capture_output=True, text=True, encoding="utf-8",
                            errors="replace", env=ENV, timeout=1200)
         if r.returncode:
-            shutil.rmtree(TMP, ignore_errors=True)
             raise AssertionError(f"setup 실패(mediamtx · ffmpeg 가 nvr-deps 에 있어야 한다):\n{r.stdout}\n{r.stderr}")
-        # 고른 포트를 닫은 뒤 시뮬레이터 · mediamtx 가 열기 전에 다른 프로세스가 가져갈 수 있다 — 그러면 새 포트로 다시 띄운다.
-        for attempt in range(3):
-            if attempt:
-                assign_ports()
-            cls.log = tempfile.TemporaryFile()
-            cls.proc = subprocess.Popen(SIM + ["up", "--config", str(CONFIG)], stdout=cls.log, stderr=subprocess.STDOUT,
-                                        env=ENV)
-            # 준비 = 제어 API 가 응답하고 모든 카메라 HTTP · 스트림이 섰다. Discovery 는 열지 못해도 시뮬레이터가 계속 돌므로
-            # 따로 본다.
-            deadline = time.time() + 90
-            st = None
-            while time.time() < deadline and cls.proc.poll() is None:
-                try:
-                    st = ctl("/api/status")
-                    if st["ready"]:
-                        break
-                except OSError:
-                    pass
-                time.sleep(0.5)
-            if st and st["ready"] and st["discovery"]:
-                return
+        cls.base, cls.block = take_block()  # 시험이 끝날 때까지 쥔다 — 그동안 이 블록의 포트는 다른 시험이 쓰지 않는다
+        simmedia.apply_port_base(CFG, cls.base)
+        cls.log = tempfile.TemporaryFile()
+        cls.proc = subprocess.Popen(sim_cmd("up", cls.base), stdout=cls.log, stderr=subprocess.STDOUT, env=ENV)
+        # Discovery 는 열지 못해도 시뮬레이터가 계속 돌므로 따로 본다.
+        st = wait_sim(cls.proc, CFG["control_port"])
+        if not (st and st["ready"] and st["discovery"]):
             out = cls.output()
-            cls._teardown()
-            cls.log.close()
-            if attempt == 2:
-                shutil.rmtree(TMP, ignore_errors=True)  # setUpClass 가 실패하면 tearDownClass 는 돌지 않는다
-                raise AssertionError(f"시뮬레이터가 준비되지 않았다:\n{out}")
+            cls.tearDownClass()  # setUpClass 가 실패하면 tearDownClass 는 돌지 않는다
+            raise AssertionError(f"시뮬레이터가 준비되지 않았다:\n{out}")
 
     @classmethod
     def output(cls):
         cls.log.seek(0)
         return cls.log.read().decode("utf-8", errors="replace")
 
-    @classmethod
-    def _teardown(cls):
-        if cls.proc.poll() is None:
-            subprocess.run(SIM + ["down", "--config", str(CONFIG)], capture_output=True, env=ENV, timeout=60)
+    @staticmethod
+    def stop_sim(proc, base, cfg):
+        if proc.poll() is None:
+            subprocess.run(sim_cmd("down", base), capture_output=True, env=ENV, timeout=60)
             try:
-                cls.proc.wait(30)
+                proc.wait(30)
             except subprocess.TimeoutExpired:
-                cls.proc.kill()
-                cls.proc.wait()
-        # 실행 폴더(sim-media/run-<제어 포트>)는 포트가 실행마다 달라 쌓이므로 지운다.
-        shutil.rmtree(simmedia.run_dir(CFG), ignore_errors=True)
+                proc.kill()
+                proc.wait()
+        # 실행 폴더(sim-media/run-<제어 포트>)는 블록마다 달라 쌓이므로 지운다.
+        shutil.rmtree(simmedia.run_dir(cfg), ignore_errors=True)
 
     @classmethod
     def tearDownClass(cls):
-        cls._teardown()
+        cls.stop_sim(cls.proc, cls.base, CFG)
         cls.log.close()
-        shutil.rmtree(TMP, ignore_errors=True)
+        cls.block.close()
 
     def setUp(self):
         wait_ready()
@@ -794,34 +815,19 @@ class OnvifSimTest(unittest.TestCase):
         self.assertEqual(code, 0, streams)
 
     # --- WS-Discovery ---------------------------------------------------------------------------------------
-    def _probe(self, types="dn:NetworkVideoTransmitter", scopes=""):
-        msg_id = f"uuid:{uuid.uuid4()}"
-        sc = f"<d:Scopes>{scopes}</d:Scopes>" if scopes else ""
-        probe = (f'<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="{NS["s"]}" xmlns:a="{NS["a"]}" '
-                 f'xmlns:d="{NS["d"]}" xmlns:dn="http://www.onvif.org/ver10/network/wsdl" xmlns:tds="{NS["tds"]}">'
-                 f"<s:Header><a:MessageID>{msg_id}</a:MessageID><a:To>urn:schemas-xmlsoap-org:ws:2005:04:discovery"
-                 f"</a:To><a:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</a:Action></s:Header>"
-                 f"<s:Body><d:Probe><d:Types>{types}</d:Types>{sc}</d:Probe></s:Body></s:Envelope>")
-        out = []
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.settimeout(0.5)
-            s.sendto(probe.encode(), ("127.0.0.1", CFG["discovery_port"]))
-            deadline = time.time() + 2
-            while time.time() < deadline:
-                try:
-                    out.append(ET.fromstring(s.recvfrom(65536)[0]))
-                except socket.timeout:
-                    pass
-        for r in out:
-            self.assertEqual(r.findtext(".//a:RelatesTo", namespaces=NS), msg_id)
-        return [r.find(".//d:ProbeMatches/d:ProbeMatch", NS) for r in out]
+    def _probe(self, types="dn:NetworkVideoTransmitter", scopes="", port=None):
+        msg_id, out = probe(port or CFG["discovery_port"], types, scopes)
+        for relates_to, _ in out:
+            self.assertEqual(relates_to, msg_id)
+        return [m for _, m in out]
 
     def test_discovery_unicast(self):
+        self.assertEqual(ctl("/api/status")["discovery_port"], self.base + OFFSETS["discovery_port"])
         matches = self._probe()
         self.assertEqual(len(matches), 2)
         by_port = {m.findtext("d:XAddrs", namespaces=NS): m for m in matches}
-        self.assertEqual(set(by_port), {f"http://127.0.0.1:{c['port']}/onvif/device_service" for c in (T01, T02)})
-        m = by_port[f"http://127.0.0.1:{T01['port']}/onvif/device_service"]
+        self.assertEqual(set(by_port), {device_url(c["port"]) for c in (T01, T02)})
+        m = by_port[device_url(T01["port"])]
         self.assertEqual(m.findtext("d:Types", namespaces=NS), "dn:NetworkVideoTransmitter tds:Device")
         scopes = m.findtext("d:Scopes", namespaces=NS).split()
         self.assertIn("onvif://www.onvif.org/name/Test%20PTZ", scopes)
@@ -830,16 +836,56 @@ class OnvifSimTest(unittest.TestCase):
 
         self.assertEqual(len(self._probe("tds:Device")), 2)
         g = self._probe(scopes="onvif://www.onvif.org/Profile/G")
-        self.assertEqual([x.findtext("d:XAddrs", namespaces=NS) for x in g],
-                         [f"http://127.0.0.1:{T01['port']}/onvif/device_service"])
+        self.assertEqual(xaddrs(g), [device_url(T01["port"])])
         self.assertEqual(self._probe("dn:Printer"), [])
+
+    def test_discovery_no_multicast_by_default(self):
+        # 기본(--multicast 없음)은 239.255.255.250:3702 에 가입하지 않는다 — 같은 PC 의 다른 시뮬레이터 · 시험이 보낸
+        # 멀티캐스트 Probe 에 답하지 않는다.
+        self.assertFalse(ctl("/api/status")["discovery_multicast"])
+        try:
+            _, out = probe(0, group=True)
+        except OSError:  # 멀티캐스트 경로가 없는 환경 — 가입하지 않았다는 상태 값만 본다
+            return
+        ours = {device_url(c["port"]) for c in (T01, T02)}
+        self.assertEqual([x for x in xaddrs(m for _, m in out) if x in ours], [])
+
+    def test_discovery_two_sims_isolated(self):
+        # 다른 블록 기준으로 두 번째 시뮬레이터(카메라 1대)를 함께 띄우면 각자 자기 Probe 에만 답한다.
+        base2, block2 = take_block()
+        cfg2 = simmedia.apply_port_base(copy.deepcopy(OFFSETS), base2)
+        cfg2["cameras"] = cfg2["cameras"][:1]
+        with tempfile.TemporaryFile() as log2:
+            proc2 = subprocess.Popen(sim_cmd("up", base2, "--cameras", "1"), stdout=log2, stderr=subprocess.STDOUT,
+                                     env=ENV)
+            try:
+                st = wait_sim(proc2, cfg2["control_port"])
+                log2.seek(0)
+                self.assertTrue(st and st["ready"] and st["discovery"], log2.read().decode("utf-8", errors="replace"))
+                self.assertEqual(xaddrs(self._probe()), sorted(device_url(c["port"]) for c in (T01, T02)))
+                self.assertEqual(xaddrs(self._probe(port=cfg2["discovery_port"])), [device_url(cfg2["cameras"][0]["port"])])
+            finally:
+                self.stop_sim(proc2, base2, cfg2)
+                block2.close()
+
+    def test_status_needs_port_base(self):
+        # 슬롯을 스스로 잡는 것은 up 뿐 — status · down 은 기준 포트를 모르면 엉뚱한 시뮬레이터를 건드리지 않고 실패한다.
+        env = {k: v for k, v in ENV.items() if k != "NVR_PORT_BASE"}
+        r = subprocess.run(SIM + ["status", "--config", str(CONFIG)], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", env=env, timeout=60)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("--port-base", r.stderr)
+        r = subprocess.run(sim_cmd("status", self.base, "--json"), capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", env=env, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout)["rtsp_port"], CFG["rtsp_port"])
 
     # --- 종료(이름 순으로 마지막) ------------------------------------------------------------------------------
     def test_zz_down_leaves_no_process(self):
         st = ctl("/api/status")
         pids = [st["mediamtx_pid"]] + [s["publisher_pid"] for c in st["cameras"] for s in c["streams"]]
         self.assertTrue(all(pids))
-        r = subprocess.run(SIM + ["down", "--config", str(CONFIG)], capture_output=True, text=True, encoding="utf-8",
+        r = subprocess.run(sim_cmd("down", self.base), capture_output=True, text=True, encoding="utf-8",
                            errors="replace", env=ENV, timeout=60)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.proc.wait(30), 0, self.output())
