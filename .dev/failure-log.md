@@ -36,6 +36,7 @@
 | 2026-10-26 04:03 | srv-camera3 f-20261026-022142-892b · c1 | 1 | — | 합류 뒤 검사 실패 → 재시도 | 시험 이름 미확인(통합 worktree LastTestsFailed.log 확인 예정) | factory run.json | |
 | 2026-10-26 04:4x | 클라이언트 묶음 뒤 main 전체 검사 | — | main | 1753 중 5 실패: AppTest.EndToEndLiveLayoutAndFailover · MediaTypes.MetaTypesThroughQVariant · S6Fidelity.GrabSearchAndEvidence · LiveGrab.States · LiveHandlersWithLogin.ControlLockDimsControlsAndRestores | 화면별로 다른 기준(main · client-batch)에서 만든 작업을 합치며 공용 부품 · API 가 어긋남(추정). 고치는 작업 t-20261026-044818-31e8 | mainchk LastTestsFailed.log | |
 | 2026-10-26 04:24 | srv-camera3 · c3 | 1 | — | 합류 뒤 검사 실패 → 재시도 | ValidateSetup.AllValidIsZero · RtspClientClose.StopGivesNoCallbacksAndConnectFailureIsNetwork | srv-camera3 통합 worktree | |
+| 2026-10-26 04:54 · 05:13 | srv-camera3 c1(두 번째) · srv-cluster3 c1 | 1–2 | — | 합류 뒤 검사 실패 → 재시도 | 두 factory 모두 ValidateSetup.AllValidIsZero · RtspClientClose.StopGivesNoCallbacksAndConnectFailureIsNetwork — main 단독 검사에서는 통과. 검사 동시 실행을 켠 뒤(03:2x) 동시 · 부하에서 흔들림. 고치는 작업을 따로 띄움 | 통합 worktree LastTestsFailed.log | |
 
 ## 이전 PC 의 실패(2026-10-23 ~ 24, git 이력에서)
 
