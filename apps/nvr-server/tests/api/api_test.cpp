@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <map>
+#include <set>
 
 #include "api/api_server.h"
 #include "api/core_routes.h"
@@ -361,6 +362,26 @@ TEST_F(ApiTest, AudioPolicyIsLockedForPublicAndNeedsBasis) {
   EXPECT_EQ(call("GET", "/api/v1/cameras/" + id + "/recording", admin_).body["mode"], "event");
   auto raw = db_->query("SELECT recording FROM cameras WHERE id=?", {id});
   EXPECT_EQ(raw[0]["recording"].get<std::string>().find("record_audio"), std::string::npos);
+}
+
+// Basic 허용은 켤 때도 끌 때도 camera.basic_auth 감사가 남는다(이전 → 이후). 바꾸지 않은 PUT 은 남기지 않는다.
+TEST_F(ApiTest, BasicAuthToggleWritesAuditBothWays) {
+  auto audits = [this] { return audit_->list(0, 0, "admin", "camera.basic_auth", 100); };
+  const auto id = createCamera("현관");
+  ASSERT_FALSE(id.empty());
+  ASSERT_EQ(call("PUT", "/api/v1/cameras/" + id, admin_, {{"allow_basic_auth", true}}).status, 200);
+  ASSERT_EQ(call("PUT", "/api/v1/cameras/" + id, admin_, {{"allow_basic_auth", true}}).status, 200);
+  ASSERT_EQ(call("PUT", "/api/v1/cameras/" + id, admin_, {{"allow_basic_auth", false}}).status, 200);
+  EXPECT_FALSE(db::CameraRepo(*db_).get(id)->allow_basic_auth);
+  auto rows = audits();
+  ASSERT_EQ(rows.size(), 2u);
+  std::multiset<std::pair<bool, bool>> seen;
+  for (const auto& r : rows) {
+    EXPECT_EQ(r["target"], id);
+    auto d = json::parse(r["detail"].get<std::string>())["detail"];
+    seen.insert({d["before"].get<bool>(), d["after"].get<bool>()});
+  }
+  EXPECT_EQ(seen, (std::multiset<std::pair<bool, bool>>{{false, true}, {true, false}}));
 }
 
 TEST_F(ApiTest, LayoutIfMatchConflictReturnsServerCopy) {

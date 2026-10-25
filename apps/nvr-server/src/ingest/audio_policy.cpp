@@ -60,11 +60,12 @@ std::vector<auth::AuditEvent> cameraSecurityAudits(const dto::Camera* before, co
     e.detail = {{"before", audioState(b)}, {"after", audioState(after)}};
     out.push_back(std::move(e));
   }
-  if (!b.allow_basic_auth && after.allow_basic_auth) {
+  // 켤 때도 끌 때도 남긴다 — 평문 인증이 허용된 기간을 감사 기록만으로 알 수 있어야 한다.
+  if (b.allow_basic_auth != after.allow_basic_auth) {
     auth::AuditEvent e;
     e.action = "camera.basic_auth";
     e.target = after.id;
-    e.detail = {{"before", false}, {"after", true}};
+    e.detail = {{"before", b.allow_basic_auth}, {"after", after.allow_basic_auth}};
     out.push_back(std::move(e));
   }
   return out;
@@ -77,7 +78,7 @@ bool changesPermissions(const std::vector<auth::AuditEvent>& audits) {
 void writeCameraSecurityAudits(auth::AuditLog& audit, std::vector<auth::AuditEvent> audits, const std::string& user_id,
                                const std::string& username, const std::string& ip) {
   for (auto& e : audits) {
-    if (e.action == "camera.basic_auth")
+    if (e.action == "camera.basic_auth" && e.detail["after"] == true)
       nvr::log::json({{"level", "warn"},
                       {"cam", e.target},
                       {"event", "camera.basic_auth"},
