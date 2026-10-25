@@ -31,15 +31,21 @@
 - [x] 조사(설계 S0 · S1-18 · 와이어프레임 · 서버 auth 라우트 · 앞 시도)
 - [x] 규칙 · 화면 · 대화 상자 · 잠금 관리자 · install · AppController
 - [x] offscreen 시험 작성
-- [ ] 빌드 · 시험 통과
-- [ ] E2E(e2e 빌드 · 실서버) · 캔버스 비교
+- [x] 빌드 · 시험 통과
+- [x] (사용자 지시 추가) 되돌려진 앞 구현 0ef2fdf · 50ad04f 를 옮겨 쓴 범위 · 새로 쓴 부분 기록 — DECISIONS 12
 - [ ] check.ps1
+- [ ] E2E(e2e 빌드 · 실서버) · 캔버스 비교
 
 ## 결정
-DECISIONS.md 1–11.
+DECISIONS.md 1–12.
 
 ## 검증 기록
-(아래에 명령 · 결과를 채운다)
+- `cmake --build build/check --config Release --target nvrcli` → 경고 없이 성공(내 파일).
+- `cmake --build build/check --config Release --target nvr_client_screens_login_test nvr_client_app_test` → 성공.
+- `build/check/bin/Release/nvr_client_screens_login_test.exe`(QT_QPA_PLATFORM=offscreen) → `[  PASSED  ] 15 tests`(LoginTest 5 · LockTest 10).
+- 흔들림 확인: 같은 실행 파일을 8개 프로세스 동시 × 3회(24회, 다른 작업자 빌드가 함께 도는 중) → 24/24 `PASSED 15 tests`.
+- `build/check/bin/Release/nvr_client_app_test.exe` → `[  PASSED  ] 4 tests`(새 LoginProgressDialogFollowsSession 포함, 기존 EndToEnd · ScreensInstalledAfterLoginBuildMenu 그대로 통과).
+- 첫 세션의 check.ps1 · e2e.ps1 는 공용 vcpkg 잠금(`vcpkg-running.lock: waiting to take filesystem lock`)에서 기다리다 세션이 끝나 결과 없음 → 다시 돌림(아래).
 
 ## 남은 일(이 카드 밖)
 - 기반: `net::ApiError` 에 응답 details(로그인 실패의 remaining · locked_until_us) — DECISIONS 5.

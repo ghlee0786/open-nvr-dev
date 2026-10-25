@@ -60,6 +60,12 @@
 - why: 이미 세션을 끝냈으므로 돌아갈 잠금이 없다. main.cpp 의 처음 대화 상자도 취소하면 앱을 끝낸다.
 - effect: `LockManager::signInAgain` 의 rejected 연결 한 줄. 덮개는 로그인 요청 직전에 거둔다(실패하면 main.cpp 가 주 창 위에 띄우는 대화 상자 입력을 덮개가 막지 않게).
 
+## 12. 되돌려진 앞 구현(0ef2fdf · 50ad04f)을 어디까지 그대로 옮기나(작업 중 더해진 사용자 지시)
+- options: (a) 앞 구현 파일을 그대로 되살린다(`git show 50ad04f:<경로>`) (b) 앞 구현을 출발점으로 옮겨 쓰되 지금 main · 이번 목표와 맞지 않는 부분만 새로 쓴다 (c) 처음부터 다시 짠다
+- chosen: (b) — 이미 이 방식으로 만들었다. 그대로 옮긴 것: LoginScreen 의 카드 · 테마 전환 · S0-01/02/03 · S0-06 구성, Caps Lock 판정(caps_lock_win/linux), 최근 서버 · knownNodes, LockManager 의 앱 이벤트 필터(ShortcutOverride 고침 포함) · 해제 흐름 · 다른 계정으로 로그인 · 덮개 배치. 새로 쓴 것: 의도 이름(`lock.screen`/`lock.console` → `session.lock`/`session.controlLock{on}`), 덮개 이름(`S0` → `S0-lock`, 띠 → 투명 덮개 `S1-18` + `S1-18-bar`), app.lock 은 새로 add 하지 않고 기본 동작에 연결(지금 registerDefaults 에 있음 — 앞 구현처럼 add 하면 같은 id 두 번), 실패 판정을 지금 서버 형식(`invalid_credentials`·`account_locked`, details.remaining·locked_until_us)으로, 해제를 전용 RestClient 로(DECISIONS 1), TLS 지문 경고 · confirmServerFingerprint(앞 구현 뒤에 main 에 들어온 TLS), 로그인 중 · 서버 전환 중 상태, 유휴 정책(서버 idle_s · lock_mode). 뺀 것: 비밀번호 변경 단계(DECISIONS 9), ScreenState 서버 준비 중 틀(문장으로 대신).
+- why: 사용자 지시 "처음부터 다시 짜지 말고 옮겨 쓰고, 맞지 않는 부분만 새로 쓴다". (a) 는 지금 main 과 맞지 않는다(의도 이름 · app.lock 중복 등록 · 지금 서버의 오류 코드 · TLS). (pattern: reuse)
+- effect: 되돌려진 원인이던 시험은 모두 조건 대기(`waitUntil`, 상한 30초) · 가짜 서버 빈 포트(`FakeHttpServer::listen()` = 포트 0)로 다시 썼다 — 앞 시험의 `waitFor(…, 3000)` 같은 짧은 상한과 고정 대기가 없다. 8개 프로세스 동시 실행 × 3회로 흔들림 없음을 확인(PLAN 검증 기록).
+
 ## 11. 잠금 아이콘
 - options: (a) res/icons/lock.svg 를 더한다 (b) `ui::iconPixmap("lock")` 을 쓰되 파일은 더하지 않는다
 - chosen: (b)
