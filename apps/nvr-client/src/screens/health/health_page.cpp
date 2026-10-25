@@ -9,6 +9,8 @@
 #include <QButtonGroup>
 #include <QDateTime>
 #include <QDialog>
+#include <QFile>
+#include <QFileDialog>
 #include <QGraphicsOpacityEffect>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -38,6 +40,7 @@
 #include "ui/kit/require_permission.h"
 #include "ui/kit/screen_state.h"
 #include "ui/kit/style.h"
+#include "ui/kit/toast.h"
 #include "ui/kit/toolbar.h"
 #include "ui/metrics.h"
 #include "ui/theme.h"
@@ -55,6 +58,14 @@ constexpr qint64 kHourUs = 3'600'000'000LL;
 constexpr qint64 kSecUs = 1'000'000LL;
 // 접힌 상태에서 보이는 줄 수(문제 카메라는 늘 모두)
 constexpr int kFoldedRows = 10;
+// S18-04 표의 줄(서버 시계 1 + 카메라 6 + 권한 안내 1)
+constexpr int kTimeRows = 8;
+constexpr int kTimeCameras = 6;
+// 예시(암호 ERROR)의 ERROR 시작 = 고른 때 − 14초. 캔버스 "③ 46초 남음"(60초 자동 강등)과 맞춘다 — 캔버스의 "녹화 중지 2분 14초" 와
+// "46초 남음" 은 60초 규칙으로 함께 성립하지 않아 남은 초를 따랐다.
+constexpr qint64 kPreviewCryptoAgeUs = 14'000'000LL;
+// 예시(서버 끊김)의 마지막 값 = 고른 때 − 18초(캔버스 "서버 응답 없음 18초")
+constexpr qint64 kPreviewStaleAgeUs = 18'000'000LL;
 // ERROR 가 이만큼 이어지면 이 노드가 임대를 내려놓는다(자동 강등)
 constexpr qint64 kDemoteUs = 60 * kSecUs;
 // 카메라 시계 차이가 이만큼 이어져야 경고(그 전은 지켜보는 중)
@@ -65,7 +76,7 @@ const QString kCluster = QStringLiteral("/api/v1/cluster/status");
 const QString kSystemConfig = QStringLiteral("system.config");
 const QString kCameraManage = QStringLiteral("camera.manage");
 const QString kClusterManage = QStringLiteral("cluster.manage");
-const QString kPreviewTip = QStringLiteral("예시 화면 — 실제 상태가 아니라 이 동작은 꺼져 있습니다");
+const QString kDiagnostics = QStringLiteral("/api/v1/system/diagnostics");
 
 QColor token(const char* name) { return ui::ThemeManager::instance().color(QString::fromLatin1(name)); }
 
@@ -408,11 +419,16 @@ QWidget* HealthPage::buildHead() {
   pv[0]->setChecked(true);
   connect(preview_group_, &QButtonGroup::idClicked, this, [this](int id) { setPreview(static_cast<Preview>(id)); });
   row->addWidget(segGroup(pv, QStringLiteral("S18-view"), head));
+  // 진단 패키지(R22.3) — POST /system/diagnostics {reason, password?}(system.config · 사유 · 감사). 비밀번호 · 키 · 토큰 제외.
   auto* exp = ui::kit::secondaryButton(QStringLiteral("진단 패키지 내보내기"), head);
   exp->setObjectName(QStringLiteral("S18-export"));
-  exp->setEnabled(false);
-  exp->setToolTip(QStringLiteral("서버 준비 중 — POST /api/v1/system/diagnostics {reason}(system.config · 비밀번호 · 키 · 토큰 제외)"));
+  const bool can_export = can(kSystemConfig);
+  exp->setEnabled(can_export);
+  exp->setToolTip(can_export ? QStringLiteral("로그 · 상태 · 설정 · 지표를 묶습니다 — 비밀번호 · 키 · 토큰 제외 · 사유는 감사 기록에")
+                             : ui::kit::permissionTooltip(kSystemConfig));
+  connect(exp, &QPushButton::clicked, this, [this] { askDiagnostics(); });
   row->addWidget(exp);
+  export_ = exp;
   return head;
 }
 
@@ -492,12 +508,14 @@ QWidget* HealthPage::buildCrypto() {
 
   auto* steps = new QHBoxLayout;
   steps->setSpacing(m::kSpaceMd + 2);
-  auto step = [band](const QString& n, const QString& t) {
+  QLabel* last_title = nullptr;
+  auto step = [band, &last_title](const QString& n, const QString& t) {
     auto* card = new Card(band);
     card->box()->setContentsMargins(m::kSpaceLg, m::kSpaceMd + 2, m::kSpaceLg, m::kSpaceMd + 2);
     card->box()->setSpacing(m::kSpaceSm);
     auto* l = new QLabel(QStringLiteral("<b>%1</b>&nbsp; %2").arg(n, t), card);
     card->box()->addWidget(l);
+    last_title = l;
     return card;
   };
   auto* s1 = step(QStringLiteral("1"), QStringLiteral("자가시험 재실행"));
@@ -514,10 +532,10 @@ QWidget* HealthPage::buildCrypto() {
   s1->box()->addWidget(reinit_time_);
   reinit_ = ui::kit::primaryButton(QStringLiteral("재초기화 실행"), s1);
   reinit_->setObjectName(QStringLiteral("S18-07-reinit"));
-  connect(reinit_, &QPushButton::clicked, this, [this] { askReinit(); });
+  connect(reinit_, &QPushButton::clicked, this, &HealthPage::runReinit);
   reinit_again_ = ui::kit::secondaryButton(QStringLiteral("다시 실행"), s1);
   reinit_again_->setObjectName(QStringLiteral("S18-07-reinit-again"));
-  connect(reinit_again_, &QPushButton::clicked, this, [this] { askReinit(); });
+  connect(reinit_again_, &QPushButton::clicked, this, &HealthPage::runReinit);
   auto* brow = new QHBoxLayout;
   brow->addWidget(reinit_);
   brow->addWidget(reinit_again_);
@@ -527,6 +545,8 @@ QWidget* HealthPage::buildCrypto() {
 
   auto* s2 = step(QStringLiteral("2"), QStringLiteral("다른 노드로 전환"));
   s2->setObjectName(QStringLiteral("S18-07-step2"));
+  step2_title_ = last_title;
+  step2_title_->setObjectName(QStringLiteral("S18-07-step2-title"));
   // 상대 노드 상태(GET /cluster/status — cluster.manage) · 예상 공백(카메라 빠른 재연결 실측으로 R7.6 식)
   auto* s2row = new QHBoxLayout;
   s2row->setSpacing(m::kSpaceSm);
@@ -555,6 +575,7 @@ QWidget* HealthPage::buildCrypto() {
   auto* s3 = step(QStringLiteral("3"), QStringLiteral("자동 강등"));
   s3->setObjectName(QStringLiteral("S18-07-step3"));
   auto* s3t = mutedLabel(QStringLiteral("ERROR 60초 지속 시 다른 노드 승격"), s3);
+  s3t->setObjectName(QStringLiteral("S18-07-step3-text"));
   s3t->setFont(ui::uiFont(m::kTextSm));
   s3->box()->addWidget(s3t);
   demote_ = new QLabel(s3);
@@ -744,6 +765,22 @@ QWidget* HealthPage::buildTime(QWidget* parent) {
   time_grid_->setHorizontalSpacing(m::kSpaceLg);
   time_grid_->setVerticalSpacing(m::kSpaceSm);
   time_grid_->setColumnStretch(0, 1);
+  // 머리(대상 · 오차 · 처리) + 서버 시계 1 + 카메라 6 + 권한 안내 1 — 칸은 여기서 한 번 만들고 applyTime 은 글 · 보이기만 바꾼다
+  int c = 0;
+  for (const QString& k : {QStringLiteral("대상"), QStringLiteral("오차"), QStringLiteral("처리")}) {
+    auto* l = mutedLabel(k, rows);
+    l->setFont(ui::uiFont(m::kTextXs, QFont::Medium));
+    time_grid_->addWidget(l, 0, c++);
+  }
+  for (int r = 0; r < kTimeRows; ++r) {
+    TimeRow tr{new QLabel(rows), new QLabel(rows), new StatusText(rows)};
+    tr.offset->setFont(ui::monoFont(m::kTextSm));
+    time_grid_->addWidget(tr.target, r + 1, 0);
+    time_grid_->addWidget(tr.offset, r + 1, 1);
+    time_grid_->addWidget(tr.state, r + 1, 2);
+    for (QWidget* w : {static_cast<QWidget*>(tr.target), static_cast<QWidget*>(tr.offset), static_cast<QWidget*>(tr.state)}) w->hide();
+    time_rows_.push_back(tr);
+  }
   ccol->addWidget(rows);
   auto* foot = new QHBoxLayout;
   ntp_ = ui::kit::secondaryButton(QStringLiteral("일괄 NTP 적용…"), content);
@@ -842,7 +879,9 @@ QWidget* HealthPage::buildSide(QWidget* parent) {
   auto* g = new QGridLayout;
   g->setHorizontalSpacing(m::kSpaceLg);
   g->setVerticalSpacing(m::kSpaceXs);
+  // 노드 이름은 GET /cluster/status 의 이름(캔버스 NODE-A · NODE-B), 모르면 "이 노드" · "상대 노드"
   node_name_ = mutedLabel(QStringLiteral("이 노드"), crypto);
+  node_name_->setObjectName(QStringLiteral("S18-05-node-name"));
   node_state_ = new StatusText(crypto);
   node_state_->setObjectName(QStringLiteral("S18-05-node"));
   node_state_->set(Mark::None, QStringLiteral("—"), Tone::Muted);
@@ -850,13 +889,22 @@ QWidget* HealthPage::buildSide(QWidget* parent) {
   g->addWidget(node_state_, 0, 1);
   int r = 1;
   for (const QString& k : {QStringLiteral("상대 노드"), QStringLiteral("자가시험"), QStringLiteral("KEK")}) {
-    g->addWidget(mutedLabel(k, crypto), r, 0);
+    auto* key = mutedLabel(k, crypto);
+    if (r == 1) {
+      key->setObjectName(QStringLiteral("S18-05-peer-name"));
+      peer_name_ = key;
+    }
+    g->addWidget(key, r, 0);
+    if (r == 2) {
+      // 자가시험 — 서버가 시각을 주지 않는다. 이 PC 가 보낸 재초기화가 KAT 에서 실패했으면 그 결과(캔버스 "✕ 14:32:20 재시험 실패")
+      selftest_ = new StatusText(crypto);
+      selftest_->setObjectName(QStringLiteral("S18-05-selftest"));
+      selftest_->set(Mark::None, QStringLiteral("서버 준비 중"), Tone::Muted);
+      g->addWidget(selftest_, r++, 1);
+      continue;
+    }
     auto* v = new QLabel(QStringLiteral("서버 준비 중"), crypto);
     setTone(v, Tone::Muted);
-    if (r == 2) {
-      v->setObjectName(QStringLiteral("S18-05-selftest"));
-      selftest_ = v;
-    }
     g->addWidget(v, r++, 1);
   }
   g->setColumnStretch(1, 1);
@@ -990,7 +1038,8 @@ void HealthPage::applyOffline() {
     refreshIssues();
     return;
   }
-  const qint64 last = real ? last_ok_us_ : preview_since_us_;
+  // 예시(서버 끊김)는 고르기 18초 전 값을 마지막 값으로 본다(캔버스 "서버 응답 없음 18초")
+  const qint64 last = real ? last_ok_us_ : preview_since_us_ - kPreviewStaleAgeUs;
   const qint64 base = last > 0 ? last : offline_since_us_;
   offline_text_->set(Mark::Warn, QStringLiteral("서버 응답 없음 %1").arg(durationText(now() - base)));
   offline_detail_->setText(last > 0 ? QStringLiteral("아래는 %1 값 · 다시 연결 중")
@@ -1012,7 +1061,15 @@ bool HealthPage::cryptoShown() const { return preview_ == Preview::Crypto || (ha
 
 qint64 HealthPage::cryptoSince() const {
   if (crypto_since_us_ > 0) return crypto_since_us_;
-  return preview_since_us_ > 0 ? preview_since_us_ : now();
+  return preview_since_us_ > 0 ? preview_since_us_ - kPreviewCryptoAgeUs : now();
+}
+
+QString HealthPage::selfNode() const {
+  return cluster_.valid && !cluster_.self_node.isEmpty() ? cluster_.self_node : QStringLiteral("이 노드");
+}
+
+QString HealthPage::peerNode() const {
+  return cluster_.valid && !cluster_.peer_node.isEmpty() ? cluster_.peer_node : QStringLiteral("다른 노드");
 }
 
 void HealthPage::setPreview(Preview p) {
@@ -1047,25 +1104,7 @@ void HealthPage::applyHealth() {
     storage_card_->set(QStringLiteral("—"), QStringLiteral("서버 준비 중 · 볼륨 사용량"), Tone::Muted);
   }
 
-  // 그리는 상태 — 예시(암호 ERROR)면 ERROR
-  const QString shown = cryptoShown() && !cryptoError(h.kcrypto_state) ? QStringLiteral("ERROR") : h.kcrypto_state;
-  if (shown.isEmpty()) {
-    crypto_card_->set(QStringLiteral("—"), QStringLiteral("서버 응답에 없음"), Tone::Muted);
-    node_state_->set(Mark::None, QStringLiteral("—"), Tone::Muted);
-  } else {
-    const Tone t = cryptoOk(shown) ? Tone::Ok : cryptoError(shown) ? Tone::Bad : Tone::Warn;
-    const QString at = ui::kit::formatTime(cryptoSince(), ui::kit::TimeFormat::Time, deps_.zone);
-    const QString since = cryptoError(shown) ? QStringLiteral("이 노드 · %1 부터").arg(at)
-                                             : QStringLiteral("이 노드 · 자가시험 시각은 서버 준비 중");
-    crypto_card_->set(shown, since, t);
-    node_state_->set(markFor(t), cryptoError(shown) ? QStringLiteral("%1 · %2").arg(shown, at) : shown, t);
-  }
   applyCrypto();
-
-  if (!h.role.isEmpty()) {
-    const bool active = h.role == QLatin1String("active");
-    node_name_->setText(active ? QStringLiteral("이 노드 · Active") : QStringLiteral("이 노드 · Standby"));
-  }
   applyCluster();
   applyTime();
   refreshIssues();
@@ -1134,6 +1173,38 @@ void HealthPage::applyCluster() {
   const QString gap = expectedSwitchGap(link_summary_);
   switch_text_->setText(gap.isEmpty() ? QStringLiteral("· 예상 공백은 이중화 화면에서") : QStringLiteral("· ") + gap);
   switch_text_->setToolTip(QStringLiteral("예상 공백 = 승격 0.3~1초 + 카메라 빠른 재연결(오늘 실측 평균 ~ 최대)"));
+  applyCryptoCard();
+}
+
+// 노드 이름(이중화 상태를 받은 뒤 바뀐다) · S18-02 암호 모듈 카드 · S18-05 이 노드 줄 · S18-07 ② ③ 글
+void HealthPage::applyCryptoCard() {
+  const QString self = selfNode();
+  const QString peer = peerNode();
+  if (cluster_.valid && !cluster_.self_node.isEmpty()) {
+    node_name_->setText(self);
+  } else if (has_info_ && !info_.role.isEmpty()) {
+    node_name_->setText(info_.role == QLatin1String("active") ? QStringLiteral("이 노드 · Active") : QStringLiteral("이 노드 · Standby"));
+  }
+  peer_name_->setText(cluster_.valid && !cluster_.peer_node.isEmpty() ? peer : QStringLiteral("상대 노드"));
+  step2_title_->setText(QStringLiteral("<b>2</b>&nbsp; %1 로 전환").arg(peer));
+  if (auto* s3 = findChild<QLabel*>(QStringLiteral("S18-07-step3-text")))
+    s3->setText(QStringLiteral("ERROR 60초 지속 시 %1 승격").arg(peer));
+  if (!has_info_ && !cryptoShown()) return;
+
+  // 그리는 상태 — 예시(암호 ERROR)면 ERROR
+  const QString state = has_info_ ? info_.kcrypto_state : QString();
+  const QString shown = cryptoShown() && !cryptoError(state) ? QStringLiteral("ERROR") : state;
+  if (shown.isEmpty()) {
+    crypto_card_->set(QStringLiteral("—"), QStringLiteral("서버 응답에 없음"), Tone::Muted);
+    node_state_->set(Mark::None, QStringLiteral("—"), Tone::Muted);
+    return;
+  }
+  const Tone t = cryptoOk(shown) ? Tone::Ok : cryptoError(shown) ? Tone::Bad : Tone::Warn;
+  const QString at = ui::kit::formatTime(cryptoSince(), ui::kit::TimeFormat::Time, deps_.zone);
+  const QString since = cryptoError(shown) ? QStringLiteral("%1 · %2 부터").arg(self, at)
+                                           : QStringLiteral("%1 · 자가시험 시각은 서버 준비 중").arg(self);
+  crypto_card_->set(shown, since, t);
+  node_state_->set(markFor(t), cryptoError(shown) ? QStringLiteral("%1 · %2").arg(shown, at) : shown, t);
 }
 
 // 녹화 카드 — 닫힌 세그먼트 기준(녹화 무결성)을 먼저, 아직이면 서버의 녹화 채널 STREAMING 수
@@ -1185,7 +1256,7 @@ void HealthPage::applyCrypto() {
     // 멈춘 카메라 수 = 녹화하던 카메라(무결성 24시간 기록이 있는 줄), 아직 모르면 서버의 카메라 수
     const int cams = has_integrity_ && !integrity_.empty() ? recordingRows(integrity_) : has_info_ ? info_.cameras : -1;
     crypto_stop_->setText(QStringLiteral("%1 녹화 중지 %2%3")
-                              .arg(info_.role == QLatin1String("standby") ? QStringLiteral("이 노드(Standby)") : QStringLiteral("이 노드"))
+                              .arg(info_.role == QLatin1String("standby") ? selfNode() + QStringLiteral("(Standby)") : selfNode())
                               .arg(durationText(elapsed))
                               .arg(cams >= 0 ? QStringLiteral(" · %1대").arg(cams) : QString()));
     crypto_since_->setText(QStringLiteral("%1 부터 · 감사 · 경보 보고")
@@ -1205,14 +1276,39 @@ void HealthPage::applyCrypto() {
     reinit_time_->setText(QStringLiteral("%1 · 감사 기록됨").arg(ui::kit::formatTime(reinit_at_us_, ui::kit::TimeFormat::Time, deps_.zone)));
   reinit_->setVisible(!fail);
   reinit_again_->setVisible(fail);
+  // 예시(암호 ERROR)에서도 단추는 켠다 — 누르면 서버에 보내지 않고 캔버스와 같은 실패 결과 모양을 예시로 보인다(runReinit)
   const bool allowed = can(kSystemConfig);
   for (QPushButton* b : {reinit_, reinit_again_}) {
-    b->setEnabled(allowed && real && reinit_state_ != QLatin1String("busy"));
+    b->setEnabled(allowed && error && reinit_state_ != QLatin1String("busy"));
     b->setToolTip(!allowed ? ui::kit::permissionTooltip(kSystemConfig)
-                  : !real  ? kPreviewTip
+                  : !real  ? QStringLiteral("예시 — 서버에 보내지 않고 재초기화가 KAT 에서 실패했을 때의 모양을 봅니다")
                            : QStringLiteral("자가시험부터 다시 합니다 — 비밀번호 재인증 · 사유"));
   }
   ui::kit::setButtonBusy(reinit_, reinit_state_ == QLatin1String("busy"));
+  // S18-05 자가시험 — 재초기화가 자가시험(KAT)에서 실패했으면 그 시각, ERROR 면 "이후 ERROR", 그 밖은 서버 준비 중
+  if (error && fail && reinit_kat_) {
+    selftest_->set(Mark::Bad,
+                   QStringLiteral("%1 재시험 실패").arg(ui::kit::formatTime(reinit_at_us_, ui::kit::TimeFormat::Time, deps_.zone)),
+                   Tone::Bad);
+  } else if (error) {
+    selftest_->set(Mark::None, QStringLiteral("이후 ERROR · 시각은 서버 준비 중"), Tone::Muted);
+  } else {
+    selftest_->set(Mark::None, QStringLiteral("서버 준비 중"), Tone::Muted);
+  }
+}
+
+void HealthPage::runReinit() {
+  if (!cryptoShown() || !can(kSystemConfig) || reinit_state_ == QLatin1String("busy")) return;
+  if (has_info_ && cryptoError(info_.kcrypto_state)) {
+    askReinit();
+    return;
+  }
+  // 예시 — 캔버스 runReinit(idle → fail). 서버에 아무것도 보내지 않는다.
+  reinit_state_ = QStringLiteral("fail");
+  reinit_message_ = QStringLiteral("KAT ARIA-256-GCM 불일치(예시)");
+  reinit_kat_ = true;
+  reinit_at_us_ = now();
+  applyCrypto();
 }
 
 QDialog* HealthPage::askReinit() {
@@ -1272,6 +1368,8 @@ QDialog* HealthPage::askReinit() {
       } else {
         self->reinit_state_ = QStringLiteral("fail");
         const int st = r.error.http_status;
+        // 서버가 재초기화를 해 보고 실패를 돌려준 것(자가시험 결과) — 인증 · 권한 · 응답 없음 · 서버 준비 중이 아니다
+        self->reinit_kat_ = st != 0 && st != 401 && st != 403 && st != 404 && st != 405 && st != 501;
         self->reinit_message_ = st == 0     ? QStringLiteral("서버 응답 없음")
                                 : st == 401 ? QStringLiteral("비밀번호가 맞지 않습니다")
                                 : st == 403 ? QStringLiteral("권한 없음 · system.config 필요")
@@ -1285,6 +1383,111 @@ QDialog* HealthPage::askReinit() {
   });
   dlg->open();
   return dlg;
+}
+
+QDialog* HealthPage::askDiagnostics() {
+  if (!deps_.rest || !can(kSystemConfig) || !export_->isEnabled()) return nullptr;
+  const QString name = QStringLiteral("S18-export-dialog");
+  auto* dlg = new QDialog(this);
+  dlg->setObjectName(name);
+  dlg->setWindowTitle(QStringLiteral("진단 패키지 내보내기"));
+  dlg->setAttribute(Qt::WA_DeleteOnClose);
+  dlg->setMinimumWidth(m::kDialogSmall);
+  auto* col = new QVBoxLayout(dlg);
+  col->setContentsMargins(m::kDialogPad, m::kDialogPad, m::kDialogPad, m::kSpaceLg);
+  col->setSpacing(m::kSpaceMd);
+  auto* head = new QLabel(QStringLiteral("진단 패키지 내보내기"), dlg);
+  head->setFont(ui::uiFont(m::kTextMd, QFont::DemiBold));
+  col->addWidget(head);
+  auto* text = new QLabel(QStringLiteral("마스킹된 로그 최근 7일 · 상태 · 비밀 필드를 지운 설정 · 지표 · 자가시험 결과를 묶습니다. 비밀번호 · 키 · "
+                                         "토큰 · 사용자 목록은 넣지 않습니다. 사유와 함께 감사 기록에 남습니다."),
+                          dlg);
+  text->setWordWrap(true);
+  col->addWidget(text);
+  auto* reason = new QLineEdit(dlg);
+  reason->setObjectName(name + QStringLiteral("-reason"));
+  reason->setPlaceholderText(QStringLiteral("예: 녹화 공백 원인 분석 — 공급사 전달"));
+  col->addWidget(new ui::kit::FormRow(QStringLiteral("사유"), reason, dlg, true));
+  auto* password = new QLineEdit(dlg);
+  password->setObjectName(name + QStringLiteral("-password"));
+  password->setEchoMode(QLineEdit::Password);
+  password->setPlaceholderText(QStringLiteral("비우면 걸지 않습니다"));
+  col->addWidget(new ui::kit::FormRow(QStringLiteral("패키지 비밀번호(선택)"), password, dlg));
+  auto* buttons = new QHBoxLayout;
+  buttons->addStretch(1);
+  auto* cancel = ui::kit::secondaryButton(QStringLiteral("취소"), dlg);
+  cancel->setObjectName(name + QStringLiteral("-cancel"));
+  cancel->setDefault(true);
+  connect(cancel, &QPushButton::clicked, dlg, &QDialog::reject);
+  buttons->addWidget(cancel);
+  auto* ok = ui::kit::primaryButton(QStringLiteral("내보내기"), dlg);
+  ok->setObjectName(name + QStringLiteral("-ok"));
+  ok->setAutoDefault(false);
+  auto check = [ok, reason] { ok->setEnabled(!reason->text().trimmed().isEmpty()); };
+  connect(reason, &QLineEdit::textChanged, dlg, check);
+  check();
+  connect(ok, &QPushButton::clicked, dlg, &QDialog::accept);
+  buttons->addWidget(ok);
+  col->addLayout(buttons);
+  QPointer<HealthPage> self(this);
+  connect(dlg, &QDialog::accepted, this, [self, password, reason] {
+    if (!self) return;
+    json body = {{"reason", ss(reason->text().trimmed())}};
+    if (!password->text().isEmpty()) body["password"] = ss(password->text());
+    password->clear();
+    self->export_->setEnabled(false);
+    ui::kit::setButtonBusy(self->export_, true);
+    self->deps_.rest->post(kDiagnostics, body, [self](net::ApiResult r) {
+      if (!self) return;
+      ui::kit::setButtonBusy(self->export_, false);
+      self->export_->setEnabled(self->can(kSystemConfig));
+      if (r.ok) {
+        self->saveDiagnostics(r.body);
+        return;
+      }
+      const int st = r.error.http_status;
+      const QString why = st == 0     ? QStringLiteral("서버 응답 없음")
+                          : st == 403 ? ui::kit::permissionTooltip(kSystemConfig)
+                          : (st == 404 || st == 405 || st == 501)
+                              ? QStringLiteral("서버 준비 중 — POST %1").arg(kDiagnostics)
+                          : r.error.message.isEmpty() ? QStringLiteral("HTTP %1").arg(st)
+                                                      : r.error.message;
+      self->export_->setProperty("result", QStringLiteral("fail"));
+      ui::kit::Toast::post(self->window(), QStringLiteral("진단 패키지를 만들지 못했습니다 · %1").arg(why));
+    });
+  });
+  dlg->open();
+  return dlg;
+}
+
+// 받은 패키지를 파일로 — 계약(PRD R22.3)은 응답 모양을 정하지 않았다. {name, content_b64}(패키지 파일)이면 그 바이트를,
+// 그 밖의 JSON 이면 받은 그대로 .json 으로 저장한다(공용 요청: 응답 모양 확정).
+void HealthPage::saveDiagnostics(const json& body) {
+  const QString stamp = QDateTime::fromMSecsSinceEpoch(now() / 1000, deps_.zone).toString(QStringLiteral("yyyyMMdd-HHmmss"));
+  QByteArray bytes;
+  QString suggested;
+  if (body.is_object() && body.contains("content_b64") && body["content_b64"].is_string()) {
+    bytes = QByteArray::fromBase64(QByteArray::fromStdString(body["content_b64"].get<std::string>()));
+    suggested = body.contains("name") && body["name"].is_string() ? qs(body["name"].get<std::string>())
+                                                                  : QStringLiteral("nvr-diagnostics-%1.zip").arg(stamp);
+  } else {
+    bytes = QByteArray::fromStdString(body.dump(2));
+    suggested = QStringLiteral("nvr-diagnostics-%1.json").arg(stamp);
+  }
+  const QString path = deps_.save_path ? deps_.save_path(suggested)
+                                       : QFileDialog::getSaveFileName(this, QStringLiteral("진단 패키지 저장"), suggested);
+  if (path.isEmpty()) return;
+  QFile f(path);
+  if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    export_->setProperty("result", QStringLiteral("fail"));
+    ui::kit::Toast::post(window(), QStringLiteral("저장하지 못했습니다 · %1").arg(f.errorString()));
+    return;
+  }
+  f.write(bytes);
+  f.close();
+  export_->setProperty("result", QStringLiteral("saved"));
+  export_->setProperty("path", path);
+  ui::kit::Toast::post(window(), QStringLiteral("진단 패키지를 저장했습니다 · %1").arg(path));
 }
 
 void HealthPage::reloadIntegrity() {
@@ -1436,40 +1639,23 @@ void HealthPage::applyLinks() {
 }
 
 void HealthPage::applyTime() {
-  // 다시 채운다
-  while (QLayoutItem* it = time_grid_->takeAt(0)) {
-    if (QWidget* w = it->widget()) {
-      w->hide();
-      w->deleteLater();
-    }
-    delete it;
-  }
   if (!has_info_ && !links_ready_) {
     time_state_->showLoading();
     return;
   }
-  auto* rows = time_grid_->parentWidget();
-  int r = 0;
-  for (const QString& h : {QStringLiteral("대상"), QStringLiteral("오차"), QStringLiteral("처리")}) {
-    auto* l = mutedLabel(h, rows);
-    l->setFont(ui::uiFont(m::kTextXs, QFont::Medium));
-    time_grid_->addWidget(l, 0, r++);
-  }
-  int row = 1;
+  // 미리 만든 줄에 글만 채운다(applyTime 은 흐림 효과가 걸린 동안에도 불린다)
+  size_t row = 0;
   auto add = [&](const QString& target, const QString& offset, Mark mark, const QString& what, Tone tone, const QString& name) {
-    auto* t = new QLabel(target, rows);
-    t->setObjectName(name);
-    auto* o = new QLabel(offset, rows);
-    o->setObjectName(name + QStringLiteral("-offset"));
-    o->setFont(ui::monoFont(m::kTextSm));
-    auto* s = new StatusText(rows);
-    s->setObjectName(name + QStringLiteral("-state"));
-    s->set(mark, what, tone);
-    s->label()->setFont(ui::uiFont(m::kTextSm, mark == Mark::Idle || mark == Mark::None ? QFont::Normal : QFont::DemiBold));
-    time_grid_->addWidget(t, row, 0);
-    time_grid_->addWidget(o, row, 1);
-    time_grid_->addWidget(s, row, 2);
-    ++row;
+    if (row >= time_rows_.size()) return;
+    const TimeRow& tr = time_rows_[row++];
+    tr.target->setObjectName(name);
+    tr.target->setText(target);
+    tr.offset->setObjectName(name + QStringLiteral("-offset"));
+    tr.offset->setText(offset);
+    tr.state->setObjectName(name + QStringLiteral("-state"));
+    tr.state->set(mark, what, tone);
+    tr.state->label()->setFont(ui::uiFont(m::kTextSm, mark == Mark::Idle || mark == Mark::None ? QFont::Normal : QFont::DemiBold));
+    for (QWidget* w : {static_cast<QWidget*>(tr.target), static_cast<QWidget*>(tr.offset), static_cast<QWidget*>(tr.state)}) w->show();
   };
   // 서버 시계
   if (has_info_ && info_.has_clock) {
@@ -1488,24 +1674,33 @@ void HealthPage::applyTime() {
   int i = 0;
   const qint64 t = now();
   for (const auto& [cam, skew] : warn) {
-    if (i >= 6) break;
+    if (i >= kTimeCameras) break;
     add(names_.value(cam, cam).isEmpty() ? cam : names_.value(cam, cam), skewText(skew), Mark::Warn, QStringLiteral("시각 맞춤 권고"), Tone::Warn,
         QStringLiteral("S18-04-row-%1").arg(i++));
   }
   for (const auto& [cam, skew] : watch) {
-    if (i >= 6) break;
+    if (i >= kTimeCameras) break;
     add(names_.value(cam, cam).isEmpty() ? cam : names_.value(cam, cam), skewText(skew), Mark::Idle,
         QStringLiteral("지켜보는 중 %1초").arg((t - skew_since_.value(cam, t)) / kSecUs), Tone::Muted, QStringLiteral("S18-04-row-%1").arg(i++));
   }
+  // 캔버스처럼 2초 넘게 어긋난 카메라만 줄로 보인다 — 나머지 수는 표의 툴팁
+  auto* rows_box = time_grid_->parentWidget();
   if (links_ready_ && !links_denied_) {
     const int rest = static_cast<int>(links_.size()) - static_cast<int>(warn.size() + watch.size());
-    if (rest > 0)
-      add(QStringLiteral("나머지 카메라 %1대").arg(rest), QStringLiteral("2초 안"), Mark::Ok, QStringLiteral("정상"), Tone::Ok,
-          QStringLiteral("S18-04-rest"));
+    rows_box->setToolTip(rest > 0 ? QStringLiteral("나머지 카메라 %1대는 서버 시계와 2초 안").arg(rest) : QString());
   } else if (links_denied_) {
+    rows_box->setToolTip(QString());
     add(QStringLiteral("카메라 시계"), QStringLiteral("—"), Mark::None, ui::kit::permissionTooltip(kCameraManage), Tone::Muted,
         QStringLiteral("S18-04-cameras"));
   }
+  for (size_t k = row; k < time_rows_.size(); ++k) {
+    const TimeRow& tr = time_rows_[k];
+    for (QWidget* w : {static_cast<QWidget*>(tr.target), static_cast<QWidget*>(tr.offset), static_cast<QWidget*>(tr.state)}) {
+      w->hide();
+      w->setObjectName(QString());
+    }
+  }
+  rows_box->setProperty("rows", static_cast<int>(row));
   time_state_->showReady();
 
   // 경고 띠 · 일괄 NTP
@@ -1606,7 +1801,8 @@ void HealthPage::refreshIssues() {
   } else if (crypto) {
     ++n;
   }
-  for (const auto& row : shown_rows_) n += row.problem() ? 1 : 0;
+  // 암호 ERROR 가 만든 녹화 중지(진행 중 공백)는 암호 문제 하나로 센다 — 카메라마다 따로 세지 않는다(캔버스 4건 → 5건)
+  for (const auto& row : integrity_) n += row.problem() ? 1 : 0;
   n += static_cast<int>(skewedCameras(true).size());
   issues_ = n;
   issue_badge_->setProperty("issues", n);

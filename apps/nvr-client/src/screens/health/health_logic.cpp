@@ -84,6 +84,7 @@ AttemptRow summarizeAttempt(const Attempt& a, bool latest) {
   AttemptRow r;
   r.number = a.number;
   r.started_us = a.started_us;
+  r.at_us = a.started_us;
   r.path = a.number == 1 ? QStringLiteral("최초 연결") : isFastPath(a) ? QStringLiteral("빠른 재연결") : QStringLiteral("재연결");
   const auto failed = std::find_if(a.stages.begin(), a.stages.end(), [](const Stage& s) { return s.name == kFailed; });
   for (const Stage& s : a.stages)
@@ -91,6 +92,8 @@ AttemptRow summarizeAttempt(const Attempt& a, bool latest) {
   if (failed != a.stages.end()) {
     r.result = a.ok ? AttemptResult::Dropped : AttemptResult::Failed;
     r.cause = failed->detail;
+    // 끊김은 연결 시도가 아니라 끊긴 사건 — 표의 시각은 끊긴 때(캔버스 "#9 14:31:49.640")
+    if (a.ok) r.at_us = a.started_us + failed->t_ms * 1000;
     // 실패한 단계는 FAILED 바로 앞에 ok=false 로 남는다. 끊김은 STREAMING 뒤라 앞 단계가 STREAMING 이다.
     r.stopped_stage = failed != a.stages.begin() ? std::prev(failed)->name : kFailed;
   } else if (a.ok) {
@@ -472,11 +475,13 @@ QString roleWord(const QString& role) {
   return role.left(1).toUpper() + role.mid(1);
 }
 
-QString nodeLabel(const json& n) {
+QString nodeName(const json& n) {
   QString name = str(n, "name");
   if (name.isEmpty()) name = str(n, "node");
-  return shortNodeName(name);
+  return name;
 }
+
+QString nodeLabel(const json& n) { return shortNodeName(nodeName(n)); }
 
 }  // namespace
 
@@ -484,11 +489,13 @@ ClusterBrief clusterBrief(const json& status, qint64 now_us) {
   ClusterBrief b;
   if (!status.is_object() || str(status, "role").isEmpty()) return b;
   b.valid = true;
+  b.self_node = nodeName(status);
   QStringList nodes{QStringLiteral("%1 %2").arg(nodeLabel(status), roleWord(str(status, "role")))};
   bool peer_late = false;
   if (status.contains("peers") && status["peers"].is_array())
     for (const json& p : status["peers"]) {
       if (!p.is_object()) continue;
+      if (b.peer_node.isEmpty()) b.peer_node = nodeName(p);
       nodes << QStringLiteral("%1 %2").arg(nodeLabel(p), roleWord(str(p, "role")));
       const qint64 ok = num<qint64>(p, "last_ok_us").value_or(0);
       const bool late = ok > 0 && now_us - ok > 3'000'000;
@@ -497,6 +504,7 @@ ClusterBrief clusterBrief(const json& status, qint64 now_us) {
       if (str(p, "role") == QLatin1String("standby") && !late && promotable && !b.standby_ready) {
         b.standby_ready = true;
         b.standby_name = nodeLabel(p);
+        b.peer_node = nodeName(p);
       }
     }
   b.value = nodes.join(QStringLiteral(" · "));
@@ -534,7 +542,7 @@ CameraLink cameraLink(const QString& camera, const CameraDiag& d, qint64 day_sta
   const auto& at = d.record.attempts;
   for (size_t i = 0; i < at.size(); ++i) {
     const AttemptRow r = summarizeAttempt(at[i], i + 1 == at.size());
-    if (r.started_us >= day_start_us && isBad(r.result)) ++l.drops_today;
+    if (r.at_us >= day_start_us && isBad(r.result)) ++l.drops_today;
     if (r.result != AttemptResult::Failed && isFastPath(at[i]) && r.first_keyframe_ms >= 0) l.fast_ms.push_back(r.first_keyframe_ms);
   }
   return l;

@@ -1,10 +1,16 @@
 // 와이어프레임 대조용 — S7 스트림 진단 · S18 시스템 상태를 캔버스와 같은 가짜 데이터로 1440×900(AppBar 72 포함)에 띄운다.
-// 늘 그려 보고(요소가 있는지), NVR_TEST_GRAB_DIR=<폴더> 가 있으면 PNG 로 남긴다 — scripts/e2e-compare.ps1 -Board S7 · S18 의 -Client.
-//   S7: diagnostics.png(연결) · diagnostics-apply.png(권고 확인 단계) · diagnostics-latency.png(지연) · diagnostics-closed.png(라이브 닫힘)
-//   S18: health.png(현재) · health-ntp.png(openNtp) · health-preview-crypto.png · health-preview-stale.png(v.pick 예시) ·
+// 늘 그려 보고(요소가 있는지 · S18-04 표 줄이 겹치지 않는지), NVR_TEST_GRAB_DIR=<폴더> 가 있으면 PNG 로 남긴다 —
+// scripts/e2e-compare.ps1 -Board Diagnostics · Health 의 -Client(캔버스 상태는 -State, 아래 괄호).
+//   S7: diagnostics.png(연결) · diagnostics-apply.png(권고 확인 단계 — {"apply":true}) · diagnostics-latency.png(지연 — {"tab":"lat"})
+//       · diagnostics-latency-empty.png(열린 타일 없음) · diagnostics-closed.png(라이브 닫힘 — {"ch":"live"})
+//   S18: health.png(현재) · health-ntp.png(openNtp — {"ntp":true}) · health-preview-crypto.png("암호 ERROR") ·
+//        health-preview-crypto-fail.png(runReinit — {"view":"crypto","reinit":"fail"}) · health-preview-stale.png("서버 끊김") ·
 //        health-crypto.png(서버가 준 암호 ERROR) · health-stale.png(실제 서버 끊김)
+#include <algorithm>
+
 #include <QAbstractButton>
 #include <QApplication>
+#include <QLabel>
 #include <QDateTime>
 #include <QTest>
 #include <QVBoxLayout>
@@ -13,6 +19,7 @@
 #include "net/rest_client.h"
 #include "screens/health/diagnostics_page.h"
 #include "screens/health/health_page.h"
+#include "screens/health/health_widgets.h"
 #include "support/fake_http_server.h"
 #include "support/qt_test_util.h"
 #include "ui/app_bar.h"
@@ -61,9 +68,9 @@ json canvasDiagnostics(const char* live_state = "idle") {
                       {"stages", json::array({st("TCP_CONNECT", 12, false), st("FAILED", 12, false, false, "연결 거부 · 카메라 재부팅 중")})}});
   attempts.push_back({{"attempt", 12}, {"started_us", at(14, 31, 57, 812)}, {"ok", true},
                       {"stages", json::array({st("RESOLVE", 0, true, true), st("TCP_CONNECT", 3), st("OPTIONS", 3, true, true),
-                                              st("DESCRIBE", 3, true, true), st("AUTH", 22, true, false, "선제 인증"),
-                                              st("SETUP", 38, true, false, "v+a 파이프"), st("PLAY", 53), st("FIRST_RTP", 81),
-                                              st("FIRST_KEYFRAME", 491), st("STREAMING", 491)})}});
+                                              st("DESCRIBE", 3, true, true, "401"), st("AUTH", 22, true, false, "선제 인증"),
+                                              st("SETUP", 38, true, false, "v+a 파이프"), st("SETUP", 38, true, true, "audio"),
+                                              st("PLAY", 53), st("FIRST_RTP", 81), st("FIRST_KEYFRAME", 491), st("STREAMING", 491)})}});
   return {{"camera_id", "ptz01"},
           {"channels",
            {{"record",
@@ -166,6 +173,28 @@ class HealthFidelity : public ::testing::Test {
     return root;
   }
 
+  // S18-04 시각 오차 표가 겹치지 않고 놓였는지(줄마다 글 높이 이상 · 위에서 아래로 차례) — 흐림 효과 아래에서 줄이 겹친 적이 있다
+  static bool timeRowsLaidOut(QWidget* page) {
+    auto* box = page->findChild<QWidget*>(QStringLiteral("S18-04-rows"));
+    if (!box) return false;
+    QList<QWidget*> rows;
+    for (QLabel* l : box->findChildren<QLabel*>(QString(), Qt::FindDirectChildrenOnly))
+      // 대상 칸만(같은 줄의 오차 칸 "…-offset" 은 빼고)
+      if (l->isVisible() && !l->objectName().endsWith(QLatin1String("-offset")) &&
+          (l->objectName() == QLatin1String("S18-04-server") || l->objectName().startsWith(QLatin1String("S18-04-row-"))))
+        rows << l;
+    if (rows.size() < 2) return false;
+    std::sort(rows.begin(), rows.end(), [](QWidget* a, QWidget* b) { return a->objectName() < b->objectName(); });
+    // 서버 줄이 맨 위, 카메라 줄은 번호 차례
+    std::rotate(rows.begin(), std::find_if(rows.begin(), rows.end(), [](QWidget* w) { return w->objectName() == QLatin1String("S18-04-server"); }),
+                rows.end());
+    for (int i = 0; i < rows.size(); ++i) {
+      if (rows[i]->height() < rows[i]->fontMetrics().height()) return false;
+      if (i > 0 && rows[i]->geometry().top() <= rows[i - 1]->geometry().bottom()) return false;
+    }
+    return true;
+  }
+
   void save(QWidget* w, const char* name) {
     QApplication::processEvents();
     const QImage img = w->grab().toImage();
@@ -176,7 +205,7 @@ class HealthFidelity : public ::testing::Test {
 
   FakeHttpServer http_;
   net::RestClient rest_;
-  bool live_open_ = false, crypto_error_ = false, ptz_late_ = false;
+  bool live_open_ = false, crypto_error_ = false, ptz_late_ = false, lat_open_ = false;
   qint64 now_ = at(14, 32, 5);
 };
 
@@ -187,7 +216,31 @@ TEST_F(HealthFidelity, Diagnostics) {
   DiagnosticsPage::Deps d;
   d.rest = &rest_;
   d.zone = kSeoul;
-  d.lives = [](const QString&) { return std::vector<LiveTap>{}; };
+  // 지연 보기 — 이 PC 에 정문 PTZ-01 라이브 타일이 열려 있다(통계는 캔버스 10분 값: 20 fps · 1초마다 표본)
+  d.lives = [this](const QString& camera) {
+    return lat_open_ && camera == QLatin1String("ptz01") ? std::vector<LiveTap>{{camera, nullptr}} : std::vector<LiveTap>{};
+  };
+  int frames = 0;
+  d.latency = [&frames](const LiveTap&) {
+    video::LatencyStats s;
+    s.samples = 300;
+    s.server_samples = 300;
+    s.displayed = static_cast<uint64_t>(frames);
+    s.server_p50_ms = 1.8;
+    s.server_p99_ms = 9.6;
+    s.queue_p50_ms = 12;
+    s.queue_p99_ms = 58;
+    s.decode_p50_ms = 6.2;
+    s.decode_p99_ms = 14.1;
+    s.present_p50_ms = 7.9;
+    s.present_p99_ms = 16.4;
+    s.client_p50_ms = 27.0;
+    s.client_p99_ms = 81.3;
+    s.decoder = QStringLiteral("D3D11VA");
+    s.hardware = true;
+    s.fps = 20;
+    return s;
+  };
   d.now = [this] { return now_; };
   auto* page = new DiagnosticsPage(d);
   std::unique_ptr<QWidget> root(frame(page, QStringLiteral("관제센터 A · 설정 › 스트림 진단")));
@@ -201,14 +254,30 @@ TEST_F(HealthFidelity, Diagnostics) {
     save(root.get(), "diagnostics-apply.png");
     if (auto* cancel = page->findChild<QAbstractButton*>(QStringLiteral("S7-04-cancel"))) cancel->click();
   }
+  // 지연 — 열린 타일이 없으면 빈 상태, 있으면 1분 동안 모은 표본(측정 프레임 1,200)
   page->setView(DiagnosticsPage::View::Latency);
+  save(root.get(), "diagnostics-latency-empty.png");
+  lat_open_ = true;
+  const qint64 start = now_;
+  for (int k = 0; k <= 60; ++k) {
+    frames = 20 * k;
+    now_ = start + k * 1'000'000LL;
+    page->refreshLatency();
+  }
+  auto* samples = page->findChild<QLabel*>(QStringLiteral("S7-06-samples"));
+  ASSERT_NE(samples, nullptr);
+  EXPECT_NE(samples->text(), QStringLiteral("측정 프레임 0"));
   save(root.get(), "diagnostics-latency.png");
+  now_ = start;
+  lat_open_ = false;
   page->setView(DiagnosticsPage::View::Connection);
   page->setChannel(DiagnosticsPage::Channel::Live);
   save(root.get(), "diagnostics-closed.png");
 }
 
 TEST_F(HealthFidelity, Health) {
+  // 61초 뒤가 캔버스 "갱신 14:32:05" 가 되도록 — 별관 두 대는 처음부터 어긋나 1분을 넘기고, 정문은 21초에 넘어 40초째
+  now_ = at(14, 31, 4);
   HealthPage::Deps d;
   d.rest = &rest_;
   d.zone = kSeoul;
@@ -221,26 +290,44 @@ TEST_F(HealthFidelity, Health) {
   auto* cards = page->findChild<ui::kit::ScreenState*>(QStringLiteral("S18-02-state"));
   auto* integrity = page->findChild<ui::kit::ScreenState*>(QStringLiteral("S18-01-state"));
   ASSERT_TRUE(waitFor([&] { return cards->state() == SState::Ready && integrity->state() == SState::Ready; }));
-  // 카메라별 진단(시계 차이 · 연결)까지 — 시각 오차 구역이 채워질 때
-  ASSERT_TRUE(waitFor([&] { return page->findChild<QWidget*>(QStringLiteral("S18-04-rest")) != nullptr; }));
-  // 캔버스처럼 별관 두 대는 1분 넘게 어긋난 상태(경고), 정문은 지켜보는 중 — 1분 뒤 다시 받되 정문은 그때 처음 넘은 것으로
-  now_ += 61'000'000;
+  // 카메라별 진단(시계 차이 · 연결)까지 — 시각 오차 구역에 별관 두 대가 지켜보는 중으로 채워질 때
+  ASSERT_TRUE(waitFor([&] { return page->findChild<QWidget*>(QStringLiteral("S18-04-row-1")) != nullptr; }));
+  // 정문 PTZ-01 은 21초 뒤에 2초를 넘는다
+  now_ += 21'000'000;
   ptz_late_ = true;
   page->reloadIntegrity();
+  ASSERT_TRUE(waitFor([&] { return page->findChild<QWidget*>(QStringLiteral("S18-04-row-2")) != nullptr; }));
+  // 다시 40초 뒤 — 별관 두 대는 1분을 넘겨 경고(시각 맞춤 권고), 정문은 지켜보는 중 40초(캔버스)
+  now_ += 40'000'000;
+  page->reloadIntegrity();
   ASSERT_TRUE(waitFor([&] { return !page->findChild<QWidget*>(QStringLiteral("S18-ntp"))->isHidden(); }));
+  ASSERT_TRUE(waitFor([&] {
+    auto* s = page->findChild<StatusText*>(QStringLiteral("S18-04-row-2-state"));
+    return s && s->text() == QStringLiteral("지켜보는 중 40초");
+  }));
+  page->reloadHealth();  // 갱신 시각 = 지금(14:32:05)
+  ASSERT_TRUE(waitFor([&] { return page->findChild<QLabel*>(QStringLiteral("S18-updated"))->text() == QStringLiteral("갱신 14:32:05"); }));
+  EXPECT_TRUE(waitFor([&] { return timeRowsLaidOut(page); }));
   save(root.get(), "health.png");
   // openNtp — 확인 줄
   page->findChild<QAbstractButton*>(QStringLiteral("S18-04-ntp"))->click();
   EXPECT_TRUE(page->ntpOpen());
+  EXPECT_TRUE(waitFor([&] { return timeRowsLaidOut(page); }));
   save(root.get(), "health-ntp.png");
   page->setNtpOpen(false);
 
-  // v.pick — 예시 상태(캔버스 view: crypto · stale 와 나란히)
+  // v.pick — 예시 상태(캔버스 -State "암호 ERROR" · {"view":"crypto","reinit":"fail"} · "서버 끊김" 과 나란히)
   page->findChild<QAbstractButton*>(QStringLiteral("S18-view-crypto"))->click();
   EXPECT_FALSE(page->findChild<QWidget*>(QStringLiteral("S18-07"))->isHidden());
+  EXPECT_TRUE(waitFor([&] { return timeRowsLaidOut(page); }));
   save(root.get(), "health-preview-crypto.png");
+  page->findChild<QAbstractButton*>(QStringLiteral("S18-07-reinit"))->click();  // runReinit(예시) — idle → fail
+  EXPECT_EQ(page->reinitState(), QStringLiteral("fail"));
+  save(root.get(), "health-preview-crypto-fail.png");
   page->findChild<QAbstractButton*>(QStringLiteral("S18-view-stale"))->click();
   EXPECT_FALSE(page->findChild<QWidget*>(QStringLiteral("S18-offline"))->isHidden());
+  page->reloadIntegrity();  // 흐린 채로 표를 다시 채운다(겹침이 났던 길)
+  EXPECT_TRUE(waitFor([&] { return timeRowsLaidOut(page); }));
   save(root.get(), "health-preview-stale.png");
   page->findChild<QAbstractButton*>(QStringLiteral("S18-view-now"))->click();
 

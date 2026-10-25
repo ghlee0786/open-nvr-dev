@@ -919,7 +919,8 @@ void DiagnosticsPage::applyDiag() {
     qint64 since = 0;
     for (auto it = rows.rbegin(); it != rows.rend(); ++it)
       if (it->result == AttemptResult::Success) {
-        since = it->started_us;
+        // STREAMING 은 첫 I-frame 부터(캔버스 #12 14:31:57.812 + 491 ms → "14:31:58 부터")
+        since = it->started_us + std::max<qint64>(0, it->first_keyframe_ms) * 1000;
         break;
       }
     stats_[0]->set(Mark::Ok, QStringLiteral("STREAMING"),
@@ -1013,7 +1014,7 @@ void DiagnosticsPage::refreshAttempts() {
     if (bad_only_ && !isBad(r.result)) continue;
     attempts_model_->appendRow(
         {cell(QString::number(r.number), Tone::Normal, Mark::None, true),
-         cell(ui::kit::formatTime(r.started_us, ui::kit::TimeFormat::TimeMillis, deps_.zone), Tone::Normal, Mark::None, true),
+         cell(ui::kit::formatTime(r.at_us, ui::kit::TimeFormat::TimeMillis, deps_.zone), Tone::Normal, Mark::None, true),
          cell(r.path), cell(resultText(r.result), resultTone(r.result), resultMark(r.result)),
          cell(r.stopped_stage, Tone::Normal, Mark::None, true), cell(r.cause.isEmpty() ? QStringLiteral("—") : r.cause),
          cell(r.first_keyframe_ms >= 0 ? QStringLiteral("%1 ms").arg(r.first_keyframe_ms) : QStringLiteral("—"), Tone::Normal,

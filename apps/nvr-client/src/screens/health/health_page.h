@@ -1,6 +1,6 @@
 #pragma once
 // 시스템 상태(S18) — "창" 의 별도 창(addToolWindow 자리)에 뜨는 화면.
-//   머리: 문제 n건 · 갱신 시각 · 진단 패키지 내보내기(서버 준비 중).
+//   머리: 문제 n건 · 갱신 시각 · 예시 상태 · 진단 패키지 내보내기(POST /system/diagnostics — system.config · 사유).
 //   띠: 서버 응답 없음(마지막 값을 흐리게 두고 1 · 2 · 4 · 8초 재시도) · 암호 모듈 ERROR 복구(S18-07 — ① 재초기화
 //       POST /system/crypto/reinit ② 이중화 화면으로 ③ 60초 자동 강등 남은 초) · 카메라 시계 어긋남.
 //   상태 카드: 녹화(닫힌 세그먼트 기준) · 카메라 연결 · 저장 · 암호 모듈 · 이중화 · 라이선스 — GET /api/v1/system/health ·
@@ -18,6 +18,7 @@
 #include <QTimeZone>
 #include <QVariantMap>
 #include <QWidget>
+#include <nlohmann/json.hpp>
 
 #include "common/resource_types.h"
 #include "screens/health/health_logic.h"
@@ -64,6 +65,8 @@ class HealthPage : public QWidget {
     std::function<std::vector<LiveTap>(const QString& camera)> lives = openLives;
     // 권한(서버 권한 id) — 비면 모두 허용
     std::function<bool(const QString& perm)> can;
+    // 진단 패키지 저장 경로를 묻는다(비면 파일 대화 상자). 빈 문자열 = 취소.
+    std::function<QString(const QString& suggested)> save_path;
     // 이 PC GPU 를 직접 잰다(시험은 끈다)
     bool sample_local = true;
     int refresh_ms = 5000, integrity_ms = 60000;
@@ -80,8 +83,14 @@ class HealthPage : public QWidget {
   void refreshClient();
   // 접힌 정상 카메라까지 모두 보인다
   void setShowAll(bool all);
-  // runReinit — 비밀번호(재인증) · 사유를 묻는 창을 열고 돌려준다(권한 · 상태가 안 맞으면 nullptr)
+  // runReinit(캔버스 핸들러, [재초기화 실행] · [다시 실행]) — 실제 ERROR 면 askReinit(), 예시(암호 ERROR)면 서버에 보내지 않고
+  // 캔버스와 같은 idle → fail 전환을 예시 값으로 보인다(재초기화 → KAT 실패 모양).
+  void runReinit();
+  // 비밀번호(재인증) · 사유를 묻는 창을 열고 돌려준다(권한 · 상태가 안 맞으면 nullptr)
   QDialog* askReinit();
+  // [진단 패키지 내보내기] — 사유 · 패키지 비밀번호(선택)를 묻는 창(system.config). 권한이 없으면 nullptr.
+  //   POST /api/v1/system/diagnostics {reason, password?} → 받은 패키지를 파일로(저장 경로는 Deps::save_path).
+  QDialog* askDiagnostics();
   QString reinitState() const { return reinit_state_; }
   // openNtp · closeNtp(S18-04 확인 줄)
   void setNtpOpen(bool open);
@@ -111,6 +120,10 @@ class HealthPage : public QWidget {
   QWidget* buildIntegrity(QWidget* parent);
   QWidget* buildSide(QWidget* parent);
   QWidget* buildTime(QWidget* parent);
+  void saveDiagnostics(const nlohmann::json& body);
+  // 노드 표기 — 서버가 알려 준 이름("NODE-A"), 모르면 "이 노드" · "다른 노드"
+  QString selfNode() const;
+  QString peerNode() const;
   void applyHealth();
   void applyIntegrity();
   void applyRecordingCard();
@@ -120,6 +133,7 @@ class HealthPage : public QWidget {
   void reloadLinks(const QStringList& ids);
   void reloadCluster();
   void applyCluster();
+  void applyCryptoCard();
   void refreshGrid();
   void refreshIssues();
   void wentOffline();
@@ -151,6 +165,7 @@ class HealthPage : public QWidget {
   ResourceSnapshot local_;
   QString reinit_state_ = QStringLiteral("idle");  // idle · busy · ok · fail
   QString reinit_message_;
+  bool reinit_kat_ = false;  // 실패가 서버의 자가시험(KAT) 결과다(인증 · 권한 · 응답 없음이 아니다)
   qint64 reinit_at_us_ = 0;
   bool ntp_open_ = false;
   Preview preview_ = Preview::Now;
@@ -208,12 +223,22 @@ class HealthPage : public QWidget {
   QWidget* time_card_;
   ui::kit::ScreenState* time_state_;
   QGridLayout* time_grid_;
+  // S18-04 표의 줄 — 미리 만든 칸에 글만 바꾼다(흐림 효과가 걸린 채 위젯을 새로 만들면 줄 높이가 잡히지 않아 겹쳤다)
+  struct TimeRow {
+    QLabel* target;
+    QLabel* offset;
+    StatusText* state;
+  };
+  std::vector<TimeRow> time_rows_;
+  QPushButton* export_;
+  QLabel* step2_title_;
+  QLabel* peer_name_;
   QPushButton* ntp_;
   QWidget* ntp_confirm_;
   QLabel* ntp_confirm_title_;
   QLabel* node_name_;
   StatusText* node_state_;
-  QLabel* selftest_;
+  StatusText* selftest_;
   QLabel* decoder_;
   QLabel* gpu_;
   QLabel* render_;

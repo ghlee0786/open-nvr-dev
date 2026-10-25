@@ -56,6 +56,7 @@ enum class AttemptResult { Success, Failed, Dropped, InProgress, Closed };
 struct AttemptRow {
   int number = 0;
   qint64 started_us = 0;
+  qint64 at_us = 0;       // 표의 시각 — 시도는 시작 시각, 끊김은 끊긴 시각(시작 + FAILED t_ms)
   QString path;           // 최초 연결 · 빠른 재연결 · 재연결
   AttemptResult result = AttemptResult::Closed;
   QString stopped_stage;  // 성공이면 STREAMING
@@ -193,6 +194,8 @@ struct ClusterBrief {
   bool warn = false;           // 복제 지연 10초 넘음 · 증인 닿지 않음 · 상대 응답 없음
   bool standby_ready = false;  // 승격할 수 있는 Standby 가 있다(응답 3초 안 · can_promote 가 거짓이 아님)
   QString standby_name;
+  // 서버가 알려 준 노드 이름 그대로("NODE-A") — 화면의 노드 표기(S18-05 · S18-07 "NODE-A 녹화 중지" · "NODE-B 로 전환")
+  QString self_node, peer_node;  // peer_node = 승격할 Standby, 없으면 첫 상대
 };
 ClusterBrief clusterBrief(const nlohmann::json& status, qint64 now_us);
 // "NODE-A" → "A", 그 밖은 그대로
