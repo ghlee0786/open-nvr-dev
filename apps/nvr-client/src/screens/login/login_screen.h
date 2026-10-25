@@ -62,8 +62,11 @@ class LoginScreen : public QWidget {
   void setUnlockError(const QString& message);
 
   // ---- 비밀번호 변경(S0-05) ----
-  // note = "마지막 변경 94일 전" · "처음 로그인" 같은 이유. need_old = 현재 비밀번호를 모를 때 그 칸을 보인다.
-  void setChangeInfo(const QString& user, const QString& note, bool need_old);
+  // note = changeNote() 의 이유("마지막 변경 94일 전" …). need_old = 현재 비밀번호를 모를 때 그 칸을 보인다.
+  // cancel_signs_out = [취소] 가 세션을 끝내고 로그인으로 가는가(강제 변경) — 아니면(만료 알림) 이번만 넘어간다. 툴팁이 따른다.
+  void setChangeInfo(const QString& user, const QString& note, bool need_old, bool cancel_signs_out = true);
+  // 이유만 바꾼다(입력은 그대로) — 서버에서 마지막 변경 시각을 뒤늦게 받았을 때
+  void setChangeNote(const QString& note);
   QString oldPassword() const;
   QString newPassword() const;
   // 저장 실패(빈 문자열 · 빈 목록이면 숨김). violations = 서버 weak_password 의 코드 — 규칙 줄에 ✕ 로 보인다.
@@ -126,6 +129,8 @@ class LoginScreen : public QWidget {
   QLabel* unlock_error_ = nullptr;
   QPushButton* unlock_button_ = nullptr;
   QWidget* confirm_box_ = nullptr;
+  QPushButton* confirm_cancel_ = nullptr;
+  QPushButton* confirm_logout_ = nullptr;
   QPushButton* switch_ = nullptr;
   QWidget* theme_ = nullptr;
   // 비밀번호 변경

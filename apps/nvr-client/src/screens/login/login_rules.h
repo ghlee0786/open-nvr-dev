@@ -36,8 +36,14 @@ QString remainingText(qint64 until_us, qint64 now_us);
 //   length(9–64자) · upper · lower · digit · special(공백 뺀 인쇄 가능 기호) · user_id(ID 3자 이상이 들어 있음)
 //   · repeat(같은 글자 3번 연속) · sequence(영문 · 숫자 오름 · 내림 3자, 키보드 가로 줄 3자). reuse(직전 3개)는 서버만 안다.
 QStringList passwordViolations(const QString& password, const QString& username);
-// S0-05 규칙 줄의 글(기호 없이) — 서버 violations 코드도 같은 글로 보인다
+// S0-05 규칙 줄의 글(기호 없이) — 서버 violations 코드도 같은 글로 보인다.
+//   length 는 캔버스 글 "9자 이상", 64자를 넘었을 때만 "too_long" 글 "64자 이하" 로 바꿔 보인다.
 QString violationText(const QString& code);
+// S0-05 사용자 줄의 이유(사용자 ID 뒤 " · " 다음 글).
+//   temporary(임시 비밀번호 — 서버 must_change_password 이고 만료는 아님) → "임시 비밀번호 · 바꿔야 들어갈 수 있습니다"
+//   그 밖(90일 만료) → changed_us(마지막 변경 시각 UTC μs, 모르면 0)가 있으면 캔버스 글 "마지막 변경 94일 전",
+//   모르면 "마지막 변경 90일 넘음".
+QString changeNote(bool temporary, qint64 changed_us, qint64 now_us);
 // 서버 오류 본문 details.violations(없으면 빈 목록)
 QStringList violationsOf(const nlohmann::json& body);
 

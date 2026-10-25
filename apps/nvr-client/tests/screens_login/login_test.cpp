@@ -2,6 +2,7 @@
 // 다른 빌드 · 시험과 함께 돌 수 있으므로 비동기 결과는 모두 조건 대기(waitUntil) + 넉넉한 상한(kWaitMs)으로 본다.
 #include <QAction>
 #include <QComboBox>
+#include <QDateTime>
 #include <QDialog>
 #include <QElapsedTimer>
 #include <QFile>
@@ -273,7 +274,7 @@ TEST_F(LoginTest, PasswordChangeStepFollowsRules) {
   // 입력하는 대로 ✓ · ✕(캔버스: ✓ 9자 이상 · ✓ 종류 · ✕ 두 칸이 같지 않음)
   QTest::keyClicks(child(&s, "S0-05-new"), QStringLiteral("Xy9#kq2Lm4"));
   QTest::keyClicks(child(&s, "S0-05-confirm"), QStringLiteral("Xy9#kq2Lm5"));
-  EXPECT_EQ(rule("S0-05-rule-length")->text(), QStringLiteral("✓ 9자 이상(64자 이하)"));
+  EXPECT_EQ(rule("S0-05-rule-length")->text(), QStringLiteral("✓ 9자 이상"));  // 캔버스 글 그대로
   EXPECT_EQ(rule("S0-05-rule-length")->property("tone").toString(), QStringLiteral("ok"));
   EXPECT_TRUE(rule("S0-05-rule-kinds")->text().startsWith(QStringLiteral("✓ ")));
   EXPECT_EQ(rule("S0-05-rule-match")->text(), QStringLiteral("✕ 두 칸이 같지 않음"));
@@ -282,6 +283,12 @@ TEST_F(LoginTest, PasswordChangeStepFollowsRules) {
   // 어긴 규칙만 줄이 생긴다
   QTest::keyClicks(child(&s, "S0-05-new"), QStringLiteral("aaa"));
   EXPECT_TRUE(rule("S0-05-rule-repeat")->isVisible());
+  // 64자를 넘으면 첫 줄이 어긴 쪽("64자 이하")을 말한다
+  child<QLineEdit>(&s, "S0-05-new")->setText(QStringLiteral("Xy9#kq2Lm4") + QString(60, QLatin1Char('z')).replace(
+                                                                                 QStringLiteral("zzz"), QStringLiteral("z1x")));
+  EXPECT_EQ(rule("S0-05-rule-length")->text(), QStringLiteral("✕ 64자 이하"));
+  child<QLineEdit>(&s, "S0-05-new")->setText(QStringLiteral("Xy9#k"));
+  EXPECT_EQ(rule("S0-05-rule-length")->text(), QStringLiteral("✕ 9자 이상"));
   child<QLineEdit>(&s, "S0-05-new")->setText(QStringLiteral("Xy9#kq2Lm4"));
   EXPECT_FALSE(rule("S0-05-rule-repeat")->isVisible());
   child<QLineEdit>(&s, "S0-05-confirm")->setText(QStringLiteral("Xy9#kq2Lm4"));
@@ -324,9 +331,51 @@ TEST_F(LoginTest, PasswordChangeStepFollowsRules) {
   EXPECT_TRUE(child<QLineEdit>(&s, "S0-05-old")->text().isEmpty());
   EXPECT_EQ(child(&s, "S0-05-old")->property("state").toString(), QStringLiteral("error"));
 
-  // toSignin
+  // toSignin — 강제 변경(기본)이면 툴팁이 세션이 끝난다고 말한다
+  EXPECT_EQ(child(&s, "S0-05-cancel")->toolTip(), QStringLiteral("로그인 화면으로 돌아갑니다(이 세션은 끝납니다)"));
   QTest::mouseClick(child(&s, "S0-05-cancel"), Qt::LeftButton);
   EXPECT_EQ(cancelled.count(), 1);
+  // 만료 알림(강제 아님)이면 [취소] 는 이번만 넘어간다 — 툴팁도 그렇게
+  s.setChangeInfo(QStringLiteral("kim.operator"), changeNote(false, 0, 0), false, false);
+  EXPECT_EQ(child(&s, "S0-05-cancel")->toolTip(), QStringLiteral("이번에는 바꾸지 않고 계속합니다(다음 로그인 때 다시 묻습니다)"));
+  EXPECT_EQ(child<QLabel>(&s, "S0-05-user")->text(), QStringLiteral("kim.operator · 마지막 변경 90일 넘음"));
+  s.setChangeNote(changeNote(false, 1, 94LL * 24 * 3600 * 1'000'000 + 1));
+  EXPECT_EQ(child<QLabel>(&s, "S0-05-user")->text(), QStringLiteral("kim.operator · 마지막 변경 94일 전"));
+}
+
+TEST_F(LoginTest, ChangeNoteFollowsServerData) {
+  constexpr qint64 kDay = 24LL * 3600 * 1'000'000;
+  const qint64 now = 1'761'230'000'000'000;
+  EXPECT_EQ(changeNote(true, now - 3 * kDay, now), QStringLiteral("임시 비밀번호 · 바꿔야 들어갈 수 있습니다"));
+  EXPECT_EQ(changeNote(false, now - 94 * kDay - 5, now), QStringLiteral("마지막 변경 94일 전"));
+  EXPECT_EQ(changeNote(false, 0, now), QStringLiteral("마지막 변경 90일 넘음"));        // 서버가 시각을 주지 않았다
+  EXPECT_EQ(changeNote(false, now + kDay, now), QStringLiteral("마지막 변경 90일 넘음"));  // 시계가 어긋난 값은 믿지 않는다
+  EXPECT_EQ(violationText(QStringLiteral("length")), QStringLiteral("9자 이상"));
+  EXPECT_EQ(violationText(QStringLiteral("too_long")), QStringLiteral("64자 이하"));
+}
+
+TEST_F(LoginTest, SwitchingAlsoBlocksEndSessionConfirm) {
+  // 확인 띠가 열린 채 장애 조치가 시작돼도 [취소] · [로그아웃] 을 누를 수 없다(서버 전환 중 = 입력 막음)
+  LoginScreen s;
+  s.setMode(LoginScreen::Mode::Lock);
+  s.setLockInfo(QStringLiteral("kim"), 0);
+  s.show();
+  QTest::mouseClick(child(&s, "S0-06-switch"), Qt::LeftButton);
+  ASSERT_TRUE(child(&s, "S0-06-confirm")->isVisible());
+  for (LoginScreen::Status st : {LoginScreen::Status::Switching, LoginScreen::Status::Busy}) {
+    s.setStatus(st);
+    EXPECT_FALSE(child(&s, "S0-06-cancel")->isEnabled());
+    EXPECT_FALSE(child(&s, "S0-06-logout")->isEnabled());
+    EXPECT_FALSE(child(&s, "S0-06-unlock")->isEnabled());
+  }
+  QSignalSpy logout(&s, &LoginScreen::logoutRequested);
+  QTest::mouseClick(child(&s, "S0-06-logout"), Qt::LeftButton);
+  EXPECT_EQ(logout.count(), 0);
+  s.setStatus(LoginScreen::Status::Idle);
+  EXPECT_TRUE(child(&s, "S0-06-cancel")->isEnabled());
+  EXPECT_TRUE(child(&s, "S0-06-logout")->isEnabled());
+  QTest::mouseClick(child(&s, "S0-06-logout"), Qt::LeftButton);
+  EXPECT_EQ(logout.count(), 1);
 }
 
 TEST_F(LoginTest, DialogKeepsApiAndReturnSignsIn) {
@@ -400,6 +449,7 @@ class LockTest : public LoginTest {
                                   {"user", {{"id", "u1"}, {"username", r.json().value("user", "")}}},
                                   {"session", {{"kind", "work"}, {"idle_s", 600}, {"lock_mode", lock_mode}}},
                                   {"must_change_password", must_change},
+                                  {"password_expired", expired},
                                   {"cluster", {{"nodes", json::array()}}}});
     });
     server.route("POST", "/api/v1/auth/logout", [](const auto&) { return Response::json(200, json::object()); });
@@ -489,6 +539,7 @@ class LockTest : public LoginTest {
   int failures = 0;
   std::string lock_mode = "screen";
   bool must_change = false;
+  bool expired = false;
   QString last_user, last_password;
 };
 
@@ -665,6 +716,15 @@ TEST_F(LockTest, ControlLockKeepsVideoVisibleAndBlocksInput) {
   ASSERT_TRUE(waitUntil([&] { return child(cover, "S1-18-error")->isVisible(); }, kWaitMs));
   EXPECT_EQ(child<QLabel>(cover, "S1-18-error")->text(), QStringLiteral("✕ 비밀번호가 맞지 않습니다 (1/5)"));
   EXPECT_TRUE(locks.isLocked());
+  // closeUnlock 은 오류 · 진행 줄도 거둔다 — 다시 열어도 깨끗하다
+  QTest::keyClicks(password, QStringLiteral("half"));
+  QTest::mouseClick(child(cover, "S1-18-close"), Qt::LeftButton);
+  EXPECT_TRUE(child(cover, "S1-18-error")->isHidden());
+  EXPECT_TRUE(child(cover, "S1-18-status")->isHidden());
+  EXPECT_TRUE(password->text().isEmpty());
+  QTest::mouseClick(child(cover, "S1-18-open"), Qt::LeftButton);
+  EXPECT_TRUE(child(cover, "S1-18-error")->isHidden());
+  EXPECT_TRUE(password->isVisible());
   QTest::keyClicks(password, kPassword);
   QTest::mouseClick(child(cover, "S1-18-unlock"), Qt::LeftButton);
   ASSERT_TRUE(waitUntil([&] { return !locks.isLocked(); }, kWaitMs));
@@ -715,6 +775,7 @@ TEST_F(LockTest, SignInAsAnotherUser) {
   ASSERT_TRUE(child(screen, "S0-06-confirm")->isVisible());
   QTest::mouseClick(child(screen, "S0-06-cancel"), Qt::LeftButton);
   EXPECT_FALSE(child(screen, "S0-06-confirm")->isVisible());
+  EXPECT_TRUE(child(screen, "S0-06-switch")->isVisible());  // switchCancel 의 나머지 반 — 버튼이 돌아온다
   EXPECT_EQ(session.state(), State::Online);
   QTest::mouseClick(child(screen, "S0-06-switch"), Qt::LeftButton);
   QTest::mouseClick(child(screen, "S0-06-logout"), Qt::LeftButton);
@@ -822,6 +883,33 @@ TEST_F(LockTest, ForcedPasswordChangeCoversWindowAndSignsInAgain) {
   EXPECT_EQ(server.requests("POST", QStringLiteral("/api/v1/auth/logout")).size(), 1);
   EXPECT_EQ(last_password, QStringLiteral("Xy9#kq2Lm4"));
   EXPECT_FALSE(locks.isLocked());  // 다시 로그인한 응답은 변경을 요구하지 않는다
+  expectOutsideWorks();
+}
+
+TEST_F(LockTest, ExpiredPasswordCancelOnlyClosesCoverAndKeepsSession) {
+  // 90일 만료 알림(password_expired · 강제 아님) — 마지막 변경 시각은 GET /me 의 password_changed_us
+  constexpr qint64 kDay = 24LL * 3600 * 1'000'000;
+  const qint64 changed = QDateTime::currentMSecsSinceEpoch() * 1000 - 94 * kDay - 60'000'000;
+  server.route("GET", "/api/v1/me", [changed](const auto&) {
+    return Response::json(200, {{"user", {{"id", "u1"}, {"username", "kim"}}}, {"password_changed_us", changed}});
+  });
+  expired = true;
+  login(QStringLiteral("kim"));
+  LockManager locks(ctx());
+  ASSERT_TRUE(waitUntil([&] { return locks.kind() == LockManager::Kind::Password; }, kWaitMs));
+  auto* screen = child<LoginScreen>(locks.overlay(), "S0");
+  ASSERT_TRUE(waitUntil([&] { return child<QLabel>(screen, "S0-05-user")->text() == QStringLiteral("kim · 마지막 변경 94일 전"); },
+                        kWaitMs))
+      << child<QLabel>(screen, "S0-05-user")->text().toStdString();
+  EXPECT_EQ(server.requests("GET", QStringLiteral("/api/v1/me"))[0].header("Authorization"), "Bearer tok");
+  EXPECT_EQ(child(screen, "S0-05-cancel")->toolTip(), QStringLiteral("이번에는 바꾸지 않고 계속합니다(다음 로그인 때 다시 묻습니다)"));
+  expectOutsideBlocked();
+  // [취소] — 덮개만 거두고 세션은 그대로(로그아웃 · 로그인 대화 상자 없음)
+  QTest::mouseClick(child(screen, "S0-05-cancel"), Qt::LeftButton);
+  ASSERT_TRUE(waitUntil([&] { return !locks.isLocked(); }, kWaitMs));
+  EXPECT_EQ(session.state(), State::Online);
+  EXPECT_TRUE(server.requests("POST", QStringLiteral("/api/v1/auth/logout")).isEmpty());
+  EXPECT_TRUE(window.findChildren<app::LoginDialog*>().isEmpty());
   expectOutsideWorks();
 }
 

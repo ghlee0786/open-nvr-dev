@@ -389,6 +389,7 @@ void LockManager::showPasswordChange() {
   if (kind_ == Kind::Password) return;
   clear();  // 화면 · 조작 잠금보다 앞선다(바꾸기 전에는 아무것도 못 한다)
   const bool forced = !ctx_.session || ctx_.session->loginInfo().must_change_password;
+  const bool expired = ctx_.session && ctx_.session->loginInfo().password_expired;
   auto* cover = new QWidget(ctx_.host ? ctx_.host->overlayParent() : nullptr);
   cover->setObjectName(QStringLiteral("S0-change"));
   cover->setAttribute(Qt::WA_StyledBackground);
@@ -398,10 +399,22 @@ void LockManager::showPasswordChange() {
   lay->addWidget(s);
   s->setMode(LoginScreen::Mode::Change);
   const QString user = ctx_.session ? qs(ctx_.session->loginInfo().user.username) : QString();
-  s->setChangeInfo(user,
-                   forced ? QStringLiteral("처음 로그인 · 임시 비밀번호는 바꿔야 들어갈 수 있습니다")
-                          : QStringLiteral("비밀번호를 바꾼 지 90일이 지났습니다"),
-                   known_password_.isEmpty());
+  // 사용자 줄(캔버스 "kim.operator · 마지막 변경 94일 전") — 마지막 변경 시각은 GET /me 의 password_changed_us 로 받는다.
+  // 로그인 응답에는 없고(PRD R12.2) /me 는 변경 전에도 열려 있다(R8.5). 못 받으면 "마지막 변경 90일 넘음".
+  const bool temporary = forced && !expired;
+  s->setChangeInfo(user, changeNote(temporary, 0, nowUs()), known_password_.isEmpty(), forced);
+  if (!temporary && ctx_.session && ctx_.session->state() == State::Online) {
+    auth_->setBaseUrl(ctx_.session->activeUrl());
+    auth_->setToken(ctx_.session->rest()->token());
+    auth_->get(QStringLiteral("/api/v1/me"), [s = QPointer<LoginScreen>(s)](net::ApiResult r) {
+      if (!s || !r.ok || !r.body.is_object()) return;
+      const nlohmann::json* at = nullptr;
+      if (auto it = r.body.find("password_changed_us"); it != r.body.end()) at = &*it;
+      if (auto u = r.body.find("user"); !at && u != r.body.end() && u->is_object())
+        if (auto it = u->find("password_changed_us"); it != u->end()) at = &*it;
+      if (at && at->is_number_integer()) s->setChangeNote(changeNote(false, at->get<qint64>(), nowUs()));
+    });
+  }
   connect(s, &LoginScreen::changeRequested, this, &LockManager::submitPasswordChange);
   // toSignin — 강제 변경이면 이 세션으로는 아무것도 못 하므로 로그인으로, 만료 알림이면 이번에는 넘어간다
   connect(s, &LoginScreen::changeCancelled, this, [this, forced] {
@@ -536,6 +549,10 @@ void LockManager::refreshSwitching() {
     control_status_->setText(QStringLiteral("서버 전환 중…"));
     control_status_->setVisible(switching);
     control_unlock_->setEnabled(!switching);
+    // 세션 끝내기 길도 함께 막는다(S0-06 과 같은 규칙 — 서버 전환 중에는 입력을 받지 않는다)
+    if (overlay_)
+      for (const char* name : {"S1-18-switch", "S1-18-cancel", "S1-18-logout"})
+        if (auto* b = overlay_->findChild<QPushButton*>(QString::fromLatin1(name))) b->setEnabled(!switching);
   }
 }
 

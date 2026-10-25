@@ -108,7 +108,8 @@ QStringList passwordViolations(const QString& password, const QString& username)
 }
 
 QString violationText(const QString& code) {
-  if (code == QLatin1String("length")) return QStringLiteral("9자 이상(64자 이하)");
+  if (code == QLatin1String("length")) return QStringLiteral("9자 이상");
+  if (code == QLatin1String("too_long")) return QStringLiteral("64자 이하");
   if (code == QLatin1String("upper") || code == QLatin1String("lower") || code == QLatin1String("digit") ||
       code == QLatin1String("special") || code == QLatin1String("kinds"))
     return QStringLiteral("대문자 · 소문자 · 숫자 · 특수문자 각 1개 이상");
@@ -117,6 +118,13 @@ QString violationText(const QString& code) {
   if (code == QLatin1String("sequence")) return QStringLiteral("연속 글자 3자 안 됨(abc · 321 · qwe)");
   if (code == QLatin1String("reuse")) return QStringLiteral("최근 3개 비밀번호는 다시 쓸 수 없음");
   return code;
+}
+
+QString changeNote(bool temporary, qint64 changed_us, qint64 now_us) {
+  if (temporary) return QStringLiteral("임시 비밀번호 · 바꿔야 들어갈 수 있습니다");
+  if (changed_us <= 0 || changed_us > now_us) return QStringLiteral("마지막 변경 90일 넘음");
+  constexpr qint64 kDayUs = 24LL * 3600 * 1'000'000;
+  return QStringLiteral("마지막 변경 %1일 전").arg((now_us - changed_us) / kDayUs);
 }
 
 QStringList violationsOf(const json& body) {

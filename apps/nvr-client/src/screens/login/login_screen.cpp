@@ -276,7 +276,8 @@ QWidget* LoginScreen::buildSignIn() {
                           QStringLiteral("노드 정보는 로그인 응답의 cluster.nodes 에서 받습니다. 로그인하면 세션 재개 자격을 "
                                          "메모리에만 받아 두고(디스크에 저장 안 함), 장애 조치 때 이것으로 새 Active 노드에 자동 "
                                          "재로그인합니다. 그래서 서버가 바뀌어도 이 화면으로 돌아오지 않고 상단에 'NODE-B 로 전환 "
-                                         "중… → 전환됨' 배너만 뜹니다. 모든 노드에 접속할 수 없으면 재시도 타이머를 보여 주며, "
+                                         "중… → 전환됨' 배너만 뜹니다. 재개가 거부되면 지금 화면 위에 재인증 카드만 "
+                                         "뜹니다(레이아웃 유지). 모든 노드에 접속할 수 없으면 재시도 타이머를 보여 주며, "
                                          "보안상 오프라인 모드는 없습니다."),
                           server)});
   sbox->setContentsMargins(0, 0, 0, 0);
@@ -420,9 +421,9 @@ QWidget* LoginScreen::buildLock() {
   auto* cbuttons = new QHBoxLayout;
   cbuttons->setSpacing(m::kSpaceSm);
   cbuttons->addStretch(1);
-  QPushButton* cancel = ui::kit::ghostButton(QStringLiteral("취소"), confirm_box_);
+  QPushButton* cancel = confirm_cancel_ = ui::kit::ghostButton(QStringLiteral("취소"), confirm_box_);
   cancel->setObjectName(QStringLiteral("S0-06-cancel"));
-  QPushButton* logout = ui::kit::secondaryButton(QStringLiteral("로그아웃"), confirm_box_);
+  QPushButton* logout = confirm_logout_ = ui::kit::secondaryButton(QStringLiteral("로그아웃"), confirm_box_);
   logout->setObjectName(QStringLiteral("S0-06-logout"));
   cbuttons->addWidget(cancel);
   cbuttons->addWidget(logout);
@@ -501,7 +502,6 @@ QWidget* LoginScreen::buildChange() {
   buttons->setSpacing(m::kSpaceMd);
   change_cancel_ = ui::kit::ghostButton(QStringLiteral("취소"), page);
   change_cancel_->setObjectName(QStringLiteral("S0-05-cancel"));
-  change_cancel_->setToolTip(QStringLiteral("로그인 화면으로 돌아갑니다(이 세션은 끝납니다)"));
   change_submit_ = bigPrimary(QStringLiteral("변경하고 계속"), QStringLiteral("S0-05-submit"), page);
   buttons->addWidget(change_cancel_, 1);
   buttons->addWidget(change_submit_, 2);
@@ -525,19 +525,26 @@ QWidget* LoginScreen::buildChange() {
     if (changeReady() && status_ == Status::Idle) emit changeRequested();
   });
   connect(change_cancel_, &QPushButton::clicked, this, &LoginScreen::changeCancelled);
+  change_cancel_->setToolTip(QStringLiteral("로그인 화면으로 돌아갑니다(이 세션은 끝납니다)"));  // setChangeInfo 가 바꾼다
   refreshRules();
   return page;
 }
 
-void LoginScreen::setChangeInfo(const QString& user, const QString& note, bool need_old) {
+void LoginScreen::setChangeInfo(const QString& user, const QString& note, bool need_old, bool cancel_signs_out) {
   change_username_ = user;
-  change_user_->setText(note.isEmpty() ? user : QStringLiteral("%1 · %2").arg(user, note));
+  setChangeNote(note);
+  change_cancel_->setToolTip(cancel_signs_out ? QStringLiteral("로그인 화면으로 돌아갑니다(이 세션은 끝납니다)")
+                                              : QStringLiteral("이번에는 바꾸지 않고 계속합니다(다음 로그인 때 다시 묻습니다)"));
   old_box_->setVisible(need_old);
   old_->clear();
   new_->clear();
   confirm_->clear();
   server_violations_.clear();
   setChangeError({});
+}
+
+void LoginScreen::setChangeNote(const QString& note) {
+  change_user_->setText(note.isEmpty() ? change_username_ : QStringLiteral("%1 · %2").arg(change_username_, note));
 }
 
 QString LoginScreen::oldPassword() const { return old_->text(); }
@@ -583,8 +590,9 @@ void LoginScreen::refreshRules() {
   };
   const bool kinds = v.contains(QStringLiteral("upper")) || v.contains(QStringLiteral("lower")) ||
                      v.contains(QStringLiteral("digit")) || v.contains(QStringLiteral("special"));
+  // 캔버스 "9자 이상" — 64자를 넘었을 때만 "64자 이하" 로 어긴 쪽을 말한다
   show("length", v.contains(QStringLiteral("length")), violationText(QStringLiteral("length")),
-       violationText(QStringLiteral("length")), true);
+       violationText(pw.toUcs4().size() > 64 ? QStringLiteral("too_long") : QStringLiteral("length")), true);
   show("kinds", kinds, violationText(QStringLiteral("kinds")), violationText(QStringLiteral("kinds")), true);
   const bool mismatch = confirm_->text() != pw || confirm_->text().isEmpty();
   show("match", mismatch, QStringLiteral("두 칸이 같음"), QStringLiteral("두 칸이 같지 않음"), true);
@@ -636,7 +644,8 @@ void LoginScreen::refreshState() {
                              : QStringLiteral("서버 전환 중… 다른 노드에 연결하고 있습니다"));
   status_label_->setVisible(!idle);
   for (QWidget* w : {static_cast<QWidget*>(servers_), static_cast<QWidget*>(user_), static_cast<QWidget*>(unlock_),
-                     static_cast<QWidget*>(switch_), static_cast<QWidget*>(old_), static_cast<QWidget*>(new_),
+                     static_cast<QWidget*>(switch_), static_cast<QWidget*>(confirm_cancel_),
+                     static_cast<QWidget*>(confirm_logout_), static_cast<QWidget*>(old_), static_cast<QWidget*>(new_),
                      static_cast<QWidget*>(confirm_), static_cast<QWidget*>(change_cancel_)})
     w->setEnabled(idle);
   // 잠긴 동안에는 서버가 비밀번호를 맞춰 보지도 않으므로 비밀번호 칸 · 로그인 버튼을 끈다(풀리는 시각을 모르면 막지 않는다)
