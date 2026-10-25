@@ -61,8 +61,10 @@ c1(증인 `WitnessService` · `WitnessClient`)은 이미 들어와 있다. 완�
   `RtspClientUdp.StreamsOverUdp`(mediamtx UDP 기동 실패) · `EditionServer.DevServerUsesArgumentsAndMakesSelfSignedCertificate`
   (`--port-base` 대역에서 뜨지 않음 — 본 체크아웃의 서비스가 같은 대역을 쓰는 듯). 내 변경과 무관.
 - `cmake --build build/check --config Release --target nvr-server nvrsrv_cluster_test nvr_server_integration_test`
-- `build/check/bin/Release/nvrsrv_cluster_test.exe` → ClusterConfig 4 · ClusterTest 19 · WitnessTest 9 모두 통과.
-- `build/check/bin/Release/nvr_server_integration_test.exe --gtest_filter=Failover.*` → 3 개 통과.
+- (개발 중) `nvrsrv_cluster_test.exe` · `nvr_server_integration_test.exe --gtest_filter=Failover.*` 를 직접 돌려 모두 통과했다.
+  작업 중 더해진 지시로 이후로는 시험 exe 를 직접 돌리지 않는다 — Qt · FFmpeg DLL 경로가 없으면 Windows 오류 창이 떠 멈춘다.
+  하나만 돌릴 때는 `ctest --test-dir build/check -C Release -R <이름>`, 전체는 `scripts/check.ps1`(PATH · QT_QPA_PLATFORM 을 맞춘다).
+- 첫 `check.ps1` 실행(바뀐 뒤)은 세션이 끊겨 337/1004 에서 멈췄다(그때까지 실패 없음). 다시 돌렸다.
 - 바뀐 뒤 `scripts/check.ps1` → (아래에 결과를 적는다)
 
 ## 알게 된 것

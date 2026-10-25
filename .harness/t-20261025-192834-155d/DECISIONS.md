@@ -63,3 +63,9 @@
 - chosen: ②
 - why: 연결만 보던 옛 증인은 임대 표를 줄 수 없다 — 받으면 자동 승격이 조용히 안 되는 구성이 된다. 설치기는 role · witness 를 쓰지 않는다(확인함). (pattern: follow-recommended)
 - effect: `parseClusterConfig` 가 http(s):// 가 아니면 runtime_error.
+
+## 11. (작업 중 더해진 지시) 시험 exe 를 직접 돌리지 않는다 — 이미 직접 돌린 시험은 어떻게 다시 확인할까
+- options: ① 직접 돌린 결과를 그대로 근거로 둔다 ② 이후 확인은 모두 `scripts/check.ps1`(PATH · QT_QPA_PLATFORM 을 맞춘다) 또는 `ctest --test-dir build/check -C Release -R <이름>` 으로만 한다
+- chosen: ②
+- why: 지시가 그렇게 정했다. 앞서 직접 돌린 `nvrsrv_cluster_test.exe` · `nvr_server_integration_test.exe` 는 Qt 를 링크하지 않아 창이 뜨지 않았지만, 근거는 ctest 를 거친 실행으로 바꾼다. (pattern: verify)
+- effect: PLAN.md 의 "검증" 에 ctest 경로의 결과를 적는다.
