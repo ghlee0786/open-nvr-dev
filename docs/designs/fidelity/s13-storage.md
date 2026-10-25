@@ -34,7 +34,7 @@
 | 보관 노드 줄 | archive-01 · 업로드 대기 | 있음 | 같음 | — | 이름 · 주소 · ▲ 업로드 대기 n | evt | ▲ | — | 고침(새) | status.archive(4절) |
 | S14-05 | 전환 이력 | 있음 | 같음 | 머리 아래 선 · 줄 선 | 시각(mono · YYYY-MM-DD) · 종류 · epoch · 감지 → 재개(겹침 n초) · 녹화 공백 · 원인 | okt · evt | ✓ 0초 · ▲ n대 · 평균 | 머리 오른쪽 끝 | 고침 | 시각은 공통 규칙 형식(4절) |
 | S14-04 | 녹화 배치 | 있음 | 같음(오른쪽 340) | 값 오른쪽 맞춤 mono | 장애 조치 · 이중 녹화 · 이름 · 엣지 백필 · 세션 한도 초과 | okt | ✓ 0 · ▲ n | 머리 오른쪽 끝 | 고침 | |
-| S14-08 | 이 PC 연결 | 있음 | 같음 | — | 연결 · 재개 자격 · 노드 목록(mono) | okt | ✓ 유효 | 머리 오른쪽 끝 | 고침 | 남은 시간은 4절 |
+| S14-08 | 이 PC 연결 | 있음 | 같음 | — | 연결 "NODE-A · TLS"(세션 노드 id → 상태의 이름) · 재개 자격 · 노드 목록(mono) | okt | ✓ 유효 | 머리 오른쪽 끝 | 고침 | 남은 시간은 4절. 시험 GrabTest.Cluster 가 글을 확인 |
 | S14-06 | 수동 전환 대화 상자 | 있음 | 같음 | 520 | 제목 "수동 전환 A → B" · 방식 seg · 예상 표 · 안내 · 사유(필수) · 확인 체크 · [취소](고스트) [전환 시작] | pn · seg acb/act · okt · evt | ✓ 0초 · ▲ 1.5~2.5초 · ▲ 최대 3초 | 버튼 줄 왼쪽 | 고침 | 전에는 DangerConfirm(이름 입력) |
 | 예시 상태 seg | 정상 · 독립 운영 · 보기 전용 | 없음 | — | — | — | — | — | — | 남김 | 캔버스만의 시연 장치 — 클라이언트는 서버 상태로 띠를 보인다 |
 
@@ -119,6 +119,13 @@
 | 6 | toggleAck | ack = !ack | `S14-06-ack` | 됨 | 같음 |
 | 7 | closeDlg(취소) | dlg = false | `S14-06-cancel` | 됨 | 같음 |
 | 8 | startRun | run = true(띠 · epoch 7 → 8) | `S14-06-start` → POST switchover · requested → ↻ 띠 · epoch 7 → 8 · 실패면 띠 걷고 글 | 됨 | StartRunShowsSwitchingBannerUntilAnswer · SwitchoverDialogHandlers |
+
+### 대화 상자 공통(PanelDialog)
+- 열리면 첫 입력 칸(사유 · 경로 · 비밀번호)에 초점 — 닫기(✕)가 먼저 초점을 가져가지 않는다(와이어프레임 사유 칸 강조와 같음). 시험 RemoveVolumeDialogNeedsReasonAndPath.
+
+### 다시 확인(2026-10-26 재개)
+- ctest `-R "GrabTest|StoragePage|ClusterPage|StorageCluster"` 39/39 통과. 대조 그림(GrabTest)은 이제 로그인한 세션(권한 storage.manage · system.config · cluster.manage)으로 띄운다.
+- 후 이미지 10장 다시 만듦. Storage-vol-dialog-after.png 캔버스 쪽 영향 칩 글은 `-State` 인자에 한글을 넘기지 못해 "x"(모양만 대조).
 
 ## 7. 다룬 SB 흐름 · 시나리오
 - S13 — apps/nvr-client/e2e/scenarios/s13-storage.json(고침 · 돌리지 않음)

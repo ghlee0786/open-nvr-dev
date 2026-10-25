@@ -287,6 +287,8 @@ TEST_F(StoragePageTest, RemoveVolumeDialogNeedsReasonAndPath) {
   EXPECT_TRUE(text(dlg, QStringLiteral("S13-01-remove-title")).contains(QStringLiteral(">F:\\spare</span>")));
   EXPECT_TRUE(text(dlg, QStringLiteral("S13-01-remove-impact")).startsWith(QStringLiteral("▲ ")));
   EXPECT_TRUE(find<QRadioButton>(dlg, QStringLiteral("S13-01-mode-drain"))->isChecked());
+  // 열리면 첫 입력 칸(사유)에 초점 — 닫기(✕)가 아니다
+  EXPECT_EQ(dlg->focusWidget(), find<QLineEdit>(dlg, QStringLiteral("S13-01-remove-reason")));
   // ✕ 로 닫힌다(아무것도 보내지 않는다)
   find<QToolButton>(dlg, QStringLiteral("S13-01-remove-close"))->click();
   ASSERT_TRUE(waitUntil([&] { return dlg.isNull(); }, kWait));

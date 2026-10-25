@@ -67,6 +67,10 @@ class PanelDialog : public QDialog {
   QLabel* titleLabel() const { return title_; }
   QToolButton* closeButton() const { return close_; }
 
+ protected:
+  // 열릴 때 첫 입력 칸에 초점(사유 · 경로 · 비밀번호) — 닫기(✕)가 초점을 먼저 가져가지 않게
+  void showEvent(QShowEvent* event) override;
+
  private:
   QLabel* title_;
   QToolButton* close_;

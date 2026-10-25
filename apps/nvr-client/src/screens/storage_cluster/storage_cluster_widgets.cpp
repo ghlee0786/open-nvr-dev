@@ -7,6 +7,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLayout>
+#include <QLineEdit>
 #include <QPainter>
 #include <QPainterPath>
 #include <QToolButton>
@@ -202,6 +203,16 @@ PanelDialog::PanelDialog(const QString& title, const QString& object_name, int w
   body_ = new QVBoxLayout;
   body_->setSpacing(m::kSpaceLg);
   col->addLayout(body_);
+}
+
+void PanelDialog::showEvent(QShowEvent* event) {
+  QDialog::showEvent(event);
+  for (QLineEdit* e : findChildren<QLineEdit*>()) {
+    if (e->isVisibleTo(this) && e->isEnabled() && !e->isReadOnly()) {
+      e->setFocus(Qt::OtherFocusReason);
+      return;
+    }
+  }
 }
 
 // ---------------------------------------------------------------- 분할 버튼

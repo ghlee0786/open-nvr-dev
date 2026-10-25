@@ -601,7 +601,10 @@ void ClusterPage::fill() {
   // 이 PC 연결
   if (deps_.session) {
     const QUrl url = deps_.session->activeUrl();
-    const QString node = deps_.session->activeNodeId();
+    QString node = deps_.session->activeNodeId();
+    // 노드 id(A) → 상태가 알려 준 이름(NODE-A) — 와이어프레임 "NODE-A · TLS"
+    for (const NodeView& n : nodes_)
+      if (!node.isEmpty() && n.id == node && !n.name.isEmpty()) node = n.name;
     conn_node_->setText(QStringLiteral("%1 · %2").arg(node.isEmpty() ? url.host() : node,
                                                      url.scheme() == QLatin1String("https") ? QStringLiteral("TLS") : QStringLiteral("평문(개발)")));
     const bool online = deps_.session->state() == net::SessionManager::State::Online;

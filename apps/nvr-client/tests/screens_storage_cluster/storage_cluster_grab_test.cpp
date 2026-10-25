@@ -5,6 +5,7 @@
 #include <QDateTime>
 #include <QEvent>
 #include <QDialog>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPainter>
 #include <QPushButton>
@@ -12,6 +13,7 @@
 
 #include "actions/action_registry.h"
 #include "net/rest_client.h"
+#include "net/session_manager.h"
 #include "screens/installers.h"
 #include "screens/screen_host.h"
 #include "screens/storage_cluster/cluster_page.h"
@@ -140,8 +142,19 @@ class GrabTest : public ::testing::Test {
                                   {"sha256", "3f9a00112233445566778899aabbccddeeff00112233445566778899aabbc21e"}});
     });
     rest_.setBaseUrl(http_.url());
+    // 이 PC 연결(S14-08) — 두 노드를 알리는 로그인. NODE-B 주소는 전환 때만 쓰므로 닿지 않는 이름(.invalid)이다.
+    http_.route("POST", "/api/v1/auth/login", [this](const auto&) {
+      return Response::json(200, {{"token", "tok"},
+                                  {"user", {{"id", "u1"}, {"username", "admin"}}},
+                                  {"permissions", json::array({"storage.manage", "system.config", "cluster.manage"})},
+                                  {"cluster", {{"nodes", json::array({{{"id", "A"}, {"url", http_.url().toString().toStdString()}, {"role", "active"}},
+                                                                      {{"id", "B"}, {"url", "http://nvr-b.invalid"}, {"role", "standby"}}})}}}});
+    });
+    http_.route("GET", "/api/v1/events/stream", [](const auto&) { return Response::sseStream(); });
+    session_.login({http_.url().toString()}, QStringLiteral("admin"), QStringLiteral("pw"));
+    ASSERT_TRUE(waitUntil([&] { return session_.state() == net::SessionManager::State::Online; }, kWait));
     window_.resize(1440, 900);
-    screens::installStorageCluster({nullptr, &rest_, nullptr, nullptr, &registry_, &window_, nullptr, nullptr, &host_});
+    screens::installStorageCluster({&session_, &rest_, nullptr, nullptr, &registry_, &window_, nullptr, nullptr, &host_});
     window_.show();
   }
 
@@ -171,6 +184,7 @@ class GrabTest : public ::testing::Test {
   net::RestClient rest_;
   json status_;
   bool peer_up_ = true;
+  net::SessionManager session_;
   ui::MainWindow window_;
   actions::ActionRegistry registry_;
   screens::ScreenHost host_{&window_, &registry_};
@@ -231,6 +245,11 @@ TEST_F(GrabTest, Cluster) {
   auto* p = qobject_cast<ClusterPage*>(window_.settingsPage(QStringLiteral("cluster")));
   ASSERT_NE(p, nullptr);
   ASSERT_TRUE(waitUntil([&] { return ready(p, "S14-state") && p->switchTarget() == QStringLiteral("NODE-B"); }, kWait));
+  // 이 PC 연결 — 노드 id(A)를 상태의 이름(NODE-A)으로 · 노드 목록은 로그인 응답 순서
+  auto label = [&](const char* name) { return p->findChild<QLabel*>(QString::fromLatin1(name))->text(); };
+  EXPECT_EQ(label("S14-08-node"), QStringLiteral("NODE-A · 평문(개발)"));
+  EXPECT_EQ(label("S14-08-resume"), QStringLiteral("✓ 유효 · 메모리에만"));
+  EXPECT_EQ(label("S14-08-order"), QStringLiteral("A → B"));
   save(QStringLiteral("s14-cluster"), nullptr, p->findChild<QWidget*>(QStringLiteral("S14-05-row-1")));
   QDialog* dlg = p->askSwitchover();
   ASSERT_NE(dlg, nullptr);
