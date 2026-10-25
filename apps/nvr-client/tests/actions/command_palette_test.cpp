@@ -1,5 +1,7 @@
-// src/actions 명령 팔레트 시험 — search 점수 순서 · 초성 · 입력 → Enter 실행 · 카메라/탭 신호 · Esc · 최근 항목
+// src/actions 명령 팔레트 시험 — search 점수 순서 · 초성 · 입력 → Enter 실행 · 카메라/탭/화면 신호 · Esc · 최근 항목
+// · 비활성 항목(이유 툴팁 · 실행 안 됨) · 결과 없음 안내 · 검색어로 열기
 #include <QAction>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMainWindow>
 #include <QSignalSpy>
@@ -180,4 +182,74 @@ TEST_F(PaletteTest, CtrlKActionOpensPalette) {
   auto* rows = own.findChild<QTreeWidget*>("paletteList");
   in->setText("명령 팔레트");
   for (int i = 0; i < rows->topLevelItemCount(); ++i) EXPECT_NE(rows->topLevelItem(i)->text(1), "명령 팔레트");
+}
+
+TEST_F(PaletteTest, DisabledItemShowsReasonAndDoesNotRun) {
+  // 재생 범위가 꺼져 있으면 '내보내기'(재생 X)는 보이되 흐리게 · 이유 툴팁 · Enter 로 실행되지 않는다
+  QSignalSpy exported(reg.action("playback.export"), &QAction::triggered);
+  palette.popup();
+  input()->setText("내보내기");
+  ASSERT_GT(list()->topLevelItemCount(), 0);
+  EXPECT_EQ(row(0), "내보내기");
+  EXPECT_EQ(list()->topLevelItem(0)->toolTip(1), "지금 화면에서는 쓸 수 없음 — 재생 범위 동작");
+  auto* hint = palette.findChild<QLabel*>("paletteHint");
+  ASSERT_NE(hint, nullptr);
+  EXPECT_FALSE(hint->isVisible());
+  QTest::keyClick(input(), Qt::Key_Return);
+  EXPECT_EQ(exported.size(), 0);
+  EXPECT_TRUE(palette.isVisible());  // 닫지 않고 이유를 보인다
+  EXPECT_TRUE(hint->isVisible());
+  EXPECT_TRUE(hint->text().contains("재생 범위"));
+  // 실행되지 않았으니 최근 항목에도 오르지 않는다
+  palette.popup();
+  EXPECT_NE(row(0), "내보내기");
+
+  // 켜진 동작에는 툴팁이 없다
+  reg.setActiveScopes({Scope::Playback});
+  palette.popup();
+  input()->setText("내보내기");
+  EXPECT_TRUE(list()->topLevelItem(0)->toolTip(1).isEmpty());
+  QTest::keyClick(input(), Qt::Key_Return);
+  EXPECT_EQ(exported.size(), 1);
+}
+
+TEST_F(PaletteTest, ScreenItemsChosenAndDisabledReason) {
+  palette.setScreenSource([] {
+    PaletteItem off{Kind::Screen, "emap.open", "E-map", "화면"};
+    off.enabled = false;
+    off.disabled_reason = "준비 중";
+    return QList<PaletteItem>{{Kind::Screen, "settings.shortcuts", "단축키 설정", "설정"}, off};
+  });
+  QSignalSpy screens(&palette, &CommandPalette::screenChosen);
+  palette.popup();
+  input()->setText("단축키 설정");
+  ASSERT_GT(list()->topLevelItemCount(), 0);
+  EXPECT_EQ(list()->topLevelItem(0)->text(0), "화면");
+  QTest::keyClick(input(), Qt::Key_Return);
+  ASSERT_EQ(screens.size(), 1);
+  EXPECT_EQ(screens[0][0].toString(), "settings.shortcuts");
+
+  palette.popup();
+  input()->setText("E-map");
+  ASSERT_GT(list()->topLevelItemCount(), 0);
+  EXPECT_EQ(list()->topLevelItem(0)->toolTip(0), "준비 중");
+  QTest::keyClick(input(), Qt::Key_Return);
+  EXPECT_EQ(screens.size(), 1);
+}
+
+TEST_F(PaletteTest, NoResultsHintAndQueryOpen) {
+  auto* empty = palette.findChild<QLabel*>("paletteEmpty");
+  ASSERT_NE(empty, nullptr);
+  palette.popupWithQuery("전체 화면");
+  EXPECT_TRUE(palette.isVisible());
+  EXPECT_EQ(input()->text(), "전체 화면");
+  EXPECT_EQ(row(0), "전체 화면");
+  EXPECT_FALSE(empty->isVisible());
+  input()->setText("zzqqxx");
+  EXPECT_TRUE(empty->isVisible());
+  EXPECT_FALSE(list()->isVisible());
+  EXPECT_TRUE(empty->text().contains("이름 · IP · 시각"));
+  input()->clear();  // 빈 입력은 자주 쓰는 동작 — 안내는 숨는다
+  EXPECT_FALSE(empty->isVisible());
+  EXPECT_TRUE(list()->isVisible());
 }

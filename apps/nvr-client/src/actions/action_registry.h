@@ -48,7 +48,14 @@ class ActionRegistry : public QObject {
 
   // 빈 키 = 키 없음. 모르는 id · 충돌이면 false(충돌이면 *conflict_with = 상대 id). 기본 키와 같으면 덮어쓰기를 지운다.
   bool setUserKey(const QString& id, const QKeySequence& key, QString* conflict_with = nullptr);
+  // 덮어쓰기(S15 키 바꾸기에서 충돌을 확인한 뒤) — key 와 충돌하는 동작들의 키를 비우고 id 에 key 를 준다.
+  // keysChanged 는 한 번만 낸다. 키를 잃은 동작 id 목록을 돌려준다(모르는 id 면 빈 목록 · 아무것도 바꾸지 않는다).
+  QStringList forceUserKey(const QString& id, const QKeySequence& key);
   void resetUserKey(const QString& id);
+  // 사용자 키(기본 키와 다른 덮어쓰기)가 있나
+  bool isCustomized(const QString& id) const;
+  // 모르는 id 면 빈 ActionDef
+  ActionDef def(const QString& id) const;
   // → layout.shortcuts. id → QKeySequence::PortableText("Ctrl+Shift+L"), 키 없음은 "".
   std::map<std::string, std::string> userOverrides() const;
   // 지금 덮어쓰기를 모두 버리고 overrides 로 바꾼다. 모르는 id · 잘못된 키 · 충돌은 건너뛰고 그 id 목록을 돌려준다.
