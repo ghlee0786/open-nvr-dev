@@ -18,20 +18,47 @@ namespace nvr::client::screens::multimonitor {
 namespace {
 
 const QString kFullscreenKey = QStringLiteral("monitors/send_fullscreen");
+const QString kAlarmKey = QStringLiteral("monitors/alarm_monitor");
 
 QSettings clientIni() { return QSettings(appDataDir() + QStringLiteral("/client.ini"), QSettings::IniFormat); }
 
 std::vector<MonitorItem> currentItems(monitors::WindowManager* windows) {
   if (!windows || !windows->screenSource()) return {};
   const monitors::ScreenSource* src = windows->screenSource();
-  return monitorItems(src->screens(), src->primary(), windows->windows());
+  std::vector<monitors::ScreenRef> extra;
+  if (auto alarm = loadAlarmMonitor()) extra.push_back(*alarm);
+  return monitorItems(src->screens(), src->primary(), windows->windows(), extra);
 }
 
 }  // namespace
 
+std::optional<monitors::ScreenRef> loadAlarmMonitor() {
+  const QString text = clientIni().value(kAlarmKey).toString();
+  if (text.isEmpty()) return std::nullopt;
+  const auto j = nlohmann::json::parse(text.toStdString(), nullptr, false);
+  if (j.is_discarded() || !j.is_object()) return std::nullopt;
+  const monitors::ScreenRef ref = portableRef(monitors::screenRefFromJson(j));
+  if (isEmptyRef(ref)) return std::nullopt;
+  return ref;
+}
+
+void WindowActions::setAlarmMonitor(const std::optional<monitors::ScreenRef>& ref) {
+  std::optional<monitors::ScreenRef> next;
+  if (ref && !isEmptyRef(*ref)) next = portableRef(*ref);
+  if (next == alarm_) return;
+  alarm_ = next;
+  QSettings ini = clientIni();
+  if (alarm_)
+    ini.setValue(kAlarmKey, QString::fromStdString(monitors::toJson(*alarm_).dump()));
+  else
+    ini.remove(kAlarmKey);
+  emit alarmMonitorChanged();
+}
+
 QString sendActionId(int number) { return QStringLiteral("window.send.%1").arg(number); }
 
 WindowActions::WindowActions(const ScreenContext& ctx, QObject* parent) : QObject(parent), ctx_(ctx) {
+  alarm_ = loadAlarmMonitor();
   if (!ctx_.actions) return;
   const auto add = [this](const QString& id, const QString& name, const char* key, actions::Scope scope) {
     return ctx_.actions->add({id, name, QKeySequence::fromString(QLatin1StringView(key)), scope});
@@ -62,6 +89,7 @@ WindowActions::WindowActions(const ScreenContext& ctx, QObject* parent) : QObjec
     if (ctx_.windows->screenSource())
       connect(ctx_.windows->screenSource(), &monitors::ScreenSource::changed, this, &WindowActions::refresh);
   }
+  connect(this, &WindowActions::alarmMonitorChanged, this, &WindowActions::refresh);  // 기억만 하는 알람 모니터가 번호를 받는다
   refresh();
 }
 

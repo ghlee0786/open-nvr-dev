@@ -80,6 +80,7 @@ void MonitorMap::setBoxes(const std::vector<BoxInfo>& boxes) {
   }
   setProperty("monitorCount", static_cast<int>(boxes_.size()));
   relayout();
+  update();
 }
 
 void MonitorMap::setSelected(int number) {
@@ -107,6 +108,12 @@ void MonitorMap::paintEvent(QPaintEvent*) {
   p.setPen(token("ln"));
   p.setBrush(token("rs"));
   p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), m::kRadiusLg, m::kRadiusLg);
+  if (boxes_.empty()) {
+    // 오류 상태 — 화면 목록을 못 읽었다(원인 + 다음 행동은 글자로: 디스플레이 설정 확인 뒤 다시 연다)
+    p.setFont(ui::uiFont(m::kTextBody));
+    p.setPen(token("tx3"));
+    p.drawText(rect(), Qt::AlignCenter, QStringLiteral("모니터 정보를 읽지 못했습니다 · 디스플레이 연결을 확인한 뒤 창 배치를 다시 여세요"));
+  }
 }
 
 void MonitorMap::resizeEvent(QResizeEvent*) { relayout(); }
@@ -172,12 +179,13 @@ MonitorBox::MonitorBox(MonitorMap* map, const BoxInfo& info) : QWidget(map), map
   setProperty("connected", it.connected());
   setProperty("primary", it.primary);
   setProperty("windows", static_cast<int>(info_.chips.size()));
+  setProperty("alarm", info_.alarm);
   setFocusPolicy(Qt::StrongFocus);
-  setCursor(Qt::PointingHandCursor);
-  setAccessibleName(QStringLiteral("모니터 %1 %2%3%4")
+  setAccessibleName(QStringLiteral("모니터 %1 %2%3%4%5")
                         .arg(it.number)
                         .arg(info_.name, it.connected() ? QString() : QStringLiteral(" 연결 안 됨"),
-                             it.primary ? QStringLiteral(" 주 모니터") : QString()));
+                             it.primary ? QStringLiteral(" 주 모니터") : QString(),
+                             info_.alarm ? QStringLiteral(" 알람 모니터") : QString()));
   for (const ChipInfo& c : info_.chips) chips_.push_back(new WindowChip(map, c, this));
   number_ = new QLabel(QString::number(it.number), this);
   number_->setObjectName(QStringLiteral("S3-01-%1-no").arg(it.number));
@@ -241,11 +249,13 @@ void MonitorBox::paintEvent(QPaintEvent*) {
   p.drawText(head, Qt::AlignLeft | Qt::AlignVCenter, no);
   const int no_w = p.fontMetrics().horizontalAdvance(no) + m::kSpaceMd;
   int tag_w = 0;
-  if (it.primary) {
+  if (info_.alarm || it.primary) {
+    // 알람 모니터 표시가 주 모니터 표시보다 앞선다(캔버스 tag)
+    const QString tag = info_.alarm ? QStringLiteral("⚑ 알람") : QStringLiteral("주");
     p.setFont(ui::uiFont(m::kTextXs, QFont::DemiBold));
-    p.setPen(token("tx3"));
-    p.drawText(head, Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("주"));
-    tag_w = p.fontMetrics().horizontalAdvance(QStringLiteral("주")) + m::kSpaceMd;
+    p.setPen(token(info_.alarm ? "evt" : "tx3"));
+    p.drawText(head, Qt::AlignRight | Qt::AlignVCenter, tag);
+    tag_w = p.fontMetrics().horizontalAdvance(tag) + m::kSpaceMd;
   }
   p.setFont(ui::uiFont(m::kTextBody));
   p.setPen(token("tx"));

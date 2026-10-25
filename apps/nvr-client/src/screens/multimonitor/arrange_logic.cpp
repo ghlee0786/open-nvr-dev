@@ -19,7 +19,7 @@ bool sameMonitor(const ScreenRef& a, const ScreenRef& b) {
 bool isEmptyRef(const ScreenRef& ref) { return ref.serial.empty() && ref.name.empty() && ref.geometry.isNull(); }
 
 std::vector<MonitorItem> monitorItems(const std::vector<ScreenRef>& now, int primary,
-                                      const std::vector<monitors::WindowState>& windows) {
+                                      const std::vector<monitors::WindowState>& windows, const std::vector<ScreenRef>& extra) {
   std::vector<MonitorItem> out;
   for (size_t i = 0; i < now.size(); ++i) {
     MonitorItem m;
@@ -29,32 +29,45 @@ std::vector<MonitorItem> monitorItems(const std::vector<ScreenRef>& now, int pri
     m.primary = m.screen == primary;
     out.push_back(m);
   }
-  for (const monitors::WindowState& w : windows) {
-    const ScreenRef& want = w.spec.screen;
+  const auto addRemembered = [&](const ScreenRef& want) {
     if (isEmptyRef(want) || (!now.empty() && monitors::resolveScreen(want, now, primary).match != ScreenMatch::Primary))
-      continue;
+      return;
     if (std::any_of(out.begin(), out.end(), [&](const MonitorItem& m) { return !m.connected() && sameMonitor(m.ref, want); }))
-      continue;
+      return;
     MonitorItem m;
     m.number = static_cast<int>(out.size()) + 1;
     m.ref = want;
     out.push_back(m);
-  }
+  };
+  for (const monitors::WindowState& w : windows) addRemembered(w.spec.screen);
+  for (const ScreenRef& r : extra) addRemembered(r);
   return out;
 }
 
-int rememberedNumber(const monitors::WindowSpec& spec, const std::vector<ScreenRef>& now, int primary,
-                     const std::vector<MonitorItem>& items) {
-  if (isEmptyRef(spec.screen)) return 0;
+int monitorNumber(const ScreenRef& want, const std::vector<ScreenRef>& now, int primary, const std::vector<MonitorItem>& items) {
+  if (isEmptyRef(want)) return 0;
   if (!now.empty()) {
-    const monitors::ScreenResolution r = monitors::resolveScreen(spec.screen, now, primary);
+    const monitors::ScreenResolution r = monitors::resolveScreen(want, now, primary);
     if (r.match != ScreenMatch::Primary)
       for (const MonitorItem& m : items)
         if (m.screen == r.index) return m.number;
   }
   for (const MonitorItem& m : items)
-    if (!m.connected() && sameMonitor(m.ref, spec.screen)) return m.number;
+    if (!m.connected() && sameMonitor(m.ref, want)) return m.number;
   return 0;
+}
+
+int rememberedNumber(const monitors::WindowSpec& spec, const std::vector<ScreenRef>& now, int primary,
+                     const std::vector<MonitorItem>& items) {
+  return monitorNumber(spec.screen, now, primary, items);
+}
+
+ScreenRef portableRef(const ScreenRef& ref) {
+  ScreenRef out;
+  out.serial = ref.serial;
+  out.name = ref.name;
+  out.geometry = ref.geometry;
+  return out;
 }
 
 QString resolutionText(const MonitorItem& item) {
