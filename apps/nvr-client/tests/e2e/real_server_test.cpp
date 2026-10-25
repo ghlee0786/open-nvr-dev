@@ -61,7 +61,9 @@ TEST(RealServer, LoginLayoutAndLiveVideoFromServerProcess) {
   h265.codec = nvr::Codec::H265;
   nvr::test::TestCamera cam264(h264), cam265(h265);
   nvr::test::TempDir tmp;
-  itest::ServerProcess srv(tmp.path() / "srv");
+  // REST · Media 는 ServerProcess 가 nvr::test::allocatePort 로 고른다. peer_port 도 판의 고정 기본값 대신 슬롯 블록 포트로
+  // 주어 같은 PC 에서 함께 도는 서버(데모 · 다른 시험)와 겹치지 않게 한다. 데이터 · 로그는 tmp 아래(--config 의 data_dir).
+  itest::ServerProcess srv(tmp.path() / "srv", {{"peer_port", nvr::test::allocatePort()}});
   ASSERT_NO_THROW(srv.start());
   const std::string token = srv.login("admin", itest::kAdminPw);
   ASSERT_FALSE(token.empty()) << srv.output();

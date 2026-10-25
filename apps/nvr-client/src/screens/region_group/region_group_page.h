@@ -49,6 +49,7 @@ class RegionGroupPage : public QWidget {
   };
 
   explicit RegionGroupPage(Deps deps, QWidget* parent = nullptr);
+  ~RegionGroupPage() override;
 
   // 지역 · 그룹 · 카메라 · 역할을 다시 받는다(고른 지역 · 그룹은 그대로)
   void reload();

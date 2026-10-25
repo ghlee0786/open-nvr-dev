@@ -135,9 +135,12 @@ class Client {
     cv_.wait_for(lk, t, [&] {
       while (!q_.empty()) {
         auto m = std::move(q_.front());
+        const auto at = rx_at_.front();
         q_.pop_front();
+        rx_at_.pop_front();
         if (pred(m)) {
           out = std::move(m);
+          taken_rx_at_ = at;
           return true;
         }
       }
@@ -147,6 +150,11 @@ class Client {
   }
   std::optional<proto::Message> next(proto::MsgType type, std::chrono::milliseconds t = 5s) {
     return next([type](const proto::Message& m) { return m.header.type == type; }, t);
+  }
+  // 마지막으로 next 가 돌려준 메시지를 소켓에서 받은 때 — 시간 판정을 시험 스레드의 지연과 떼어 놓는다.
+  std::chrono::steady_clock::time_point lastRxAt() {
+    std::lock_guard lk(mu_);
+    return taken_rx_at_;
   }
   bool waitClosed(std::chrono::milliseconds t = 5s) {
     std::unique_lock lk(mu_);
@@ -203,9 +211,11 @@ class Client {
             return;
           }
           dec_.feed(rbuf_.data(), n);
+          const auto at = std::chrono::steady_clock::now();
           while (auto m = dec_.next()) {
             ping = ping || m->header.type == proto::MsgType::Ping;
             q_.push_back(std::move(*m));
+            rx_at_.push_back(at);
           }
           cv_.notify_all();
         }
@@ -228,6 +238,8 @@ class Client {
   std::mutex mu_;
   std::condition_variable cv_;
   std::deque<proto::Message> q_;
+  std::deque<std::chrono::steady_clock::time_point> rx_at_;  // q_ 와 같은 순서의 수신 시각
+  std::chrono::steady_clock::time_point taken_rx_at_{};
   bool eof_ = false;
   std::chrono::steady_clock::time_point last_ping_{};
 };
@@ -283,12 +295,15 @@ class MediaServerTest : public ::testing::Test {
     deps.tls = tlsProvider();
     deps.node_id = "node-1";
     deps.epoch = [] { return int64_t{7}; };
+    configure(deps);
     server_ = std::make_unique<media::MediaServer>(deps);
     // 0 으로 bind 해 OS 가 고른 포트를 쓴다(server_->port()). 미리 고른 포트는 닫았다 다시 여는 틈에 동시 실행이 가져갈 수 있다.
     ASSERT_TRUE(server_->start("127.0.0.1", 0));
   }
   // TLS 시험 fixture 가 공급자를 준다. nullptr 이면 평문.
   virtual std::shared_ptr<nvr::tls::TlsProvider> tlsProvider() { return nullptr; }
+  // 서버를 만들기 직전에 deps 를 고친다(권한 회수 시험의 재검증 주기 · 가짜 시계 · 감사).
+  virtual void configure(media::MediaDeps&) {}
   void TearDown() override {
     if (server_) server_->stop();
   }

@@ -12,6 +12,7 @@
 
 #include "api/api_server.h"
 #include "api/core_routes.h"
+#include "api/sse_hub.h"
 #include "app/diagnostics.h"
 #include "app/doctor.h"
 #include "app/node_keys.h"
@@ -206,6 +207,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
       nvr::log::json({{"level", "error"}, {"event", "clock.unsynced_record_failed"}, {"error", e.what()}});
     }
   };
+  api::SseHub sse(*db, auth, perms);  // api 보다 먼저 만든다 — 스트림 스레드가 api.stop 까지 허브를 쓴다
 
   api::ApiServer api(auth, tls);
   cluster::ClusterConfig cc;
@@ -235,11 +237,12 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   routes.recindex = index.get();
   routes.events = &events;
   routes.clock = &clock;
+  routes.sse = &sse;
   api::registerCoreRoutes(api, routes);
   registerDoctorRoutes(api, routes);
   registerDiagnosticsRoutes(api, routes);
 
-  onvif::OnvifManager onvif(*db, &secrets);
+  onvif::OnvifManager onvif(*db, &secrets, cfg.discovery);
   onvif::registerRoutes(api, onvif);
 
   ingest::IngestOptions ingest_opts;
@@ -252,12 +255,13 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
 
   record::Recorder recorder(*db, *index, keyring, record::RecorderOptions{cfg.volumes, *nvr::Uuid::parse(node_uuid)});
   record::StorageManager storage(*index, keyring, *db);
-  live::LiveHub hub(sessions);
+  live::LiveHub hub(sessions, cfg.live.gop_cache_max_ms);
   routes.recorder = &recorder;
   routes.storage = &storage;
   routes.live = &hub;
   sessions.addSink(&recorder);
   sessions.addSink(&hub);
+  sessions.addSink(&sse);
 
   NodeTicketKeys tickets(*keystore, node_id);
   live::DbLadderSource ladder(*db);
@@ -316,6 +320,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   };
 
   auto shutdown = [&] {
+    sse.stop();
     api.stop();
     media.stop();
     sessions.stop();

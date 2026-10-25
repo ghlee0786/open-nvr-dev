@@ -6,8 +6,11 @@
 #include <chrono>
 #include <functional>
 #include <map>
+#include <optional>
 #include <sstream>
+#include <stdexcept>
 
+#include "nvrcore/edition.h"
 #include "nvrcore/uuid.h"
 #include "onvif/parsers.h"
 #include "onvif/soap.h"
@@ -41,6 +44,22 @@ std::string urlDecode(std::string_view s) {
 void appendScope(std::string& field, std::string value) {
   if (!field.empty()) field += " ";
   field += value;
+}
+
+// "IPv4[:포트]" → 끝점. 틀리면 nullopt.
+std::optional<asio::ip::udp::endpoint> parseTarget(const std::string& s) {
+  auto colon = s.find(':');
+  std::error_code ec;
+  auto addr = asio::ip::make_address_v4(s.substr(0, colon), ec);
+  if (ec) return std::nullopt;
+  int port = 3702;
+  if (colon != std::string::npos) {
+    std::string p = s.substr(colon + 1);
+    if (p.empty() || p.size() > 5 || p.find_first_not_of("0123456789") != std::string::npos) return std::nullopt;
+    port = std::stoi(p);
+    if (port < 1 || port > 65535) return std::nullopt;
+  }
+  return asio::ip::udp::endpoint(addr, static_cast<unsigned short>(port));
 }
 
 }  // namespace
@@ -118,7 +137,31 @@ void addDiscovered(std::map<std::string, DiscoveredDevice>& found, DiscoveredDev
   if (found.size() < kMaxDiscoveredDevices || found.count(key)) found.try_emplace(key, std::move(d));
 }
 
-std::vector<DiscoveredDevice> discover(int timeout_ms) {
+DiscoveryOptions parseDiscoveryOptions(const nlohmann::json& onvif, const nvr::Edition& ed) {
+  DiscoveryOptions o;
+  if (onvif.is_null()) return o;
+  if (!onvif.is_object()) throw std::runtime_error("설정 onvif 는 객체여야 한다");
+  auto it = onvif.find("discovery");
+  if (it == onvif.end()) return o;
+  if (!ed.isDev()) throw std::runtime_error("설정 onvif.discovery 는 개발 판에서만 받는다(설치판은 늘 멀티캐스트로 찾는다)");
+  const auto& d = *it;
+  if (!d.is_object()) throw std::runtime_error("설정 onvif.discovery 는 객체여야 한다");
+  if (auto m = d.find("multicast"); m != d.end()) {
+    if (!m->is_boolean()) throw std::runtime_error("설정 onvif.discovery.multicast 는 true|false 여야 한다");
+    o.multicast = m->get<bool>();
+  }
+  if (auto t = d.find("targets"); t != d.end()) {
+    if (!t->is_array()) throw std::runtime_error("설정 onvif.discovery.targets 는 문자열 배열이어야 한다");
+    for (const auto& v : *t) {
+      if (!v.is_string() || !parseTarget(v.get<std::string>()))
+        throw std::runtime_error("설정 onvif.discovery.targets 의 값은 \"IPv4[:포트]\" 여야 한다: " + v.dump());
+      o.targets.push_back(v.get<std::string>());
+    }
+  }
+  return o;
+}
+
+std::vector<DiscoveredDevice> discover(int timeout_ms, const DiscoveryOptions& opts) {
   using asio::ip::udp;
   asio::io_context io;
   udp::socket sock(io);
@@ -126,15 +169,19 @@ std::vector<DiscoveredDevice> discover(int timeout_ms) {
   sock.open(udp::v4(), ec);
   if (!ec) sock.bind(udp::endpoint(udp::v4(), 0), ec);
   if (ec) return {};
-  const udp::endpoint group(asio::ip::make_address_v4("239.255.255.250"), 3702);
+  std::vector<udp::endpoint> dests;
+  if (opts.multicast) dests.emplace_back(asio::ip::make_address_v4("239.255.255.250"), 3702);
+  for (const auto& t : opts.targets)
+    if (auto ep = parseTarget(t)) dests.push_back(*ep);
 
   std::vector<std::string> probes;
   for (const char* t : kProbeTypes) probes.push_back(buildProbe(t, "uuid:" + nvr::Uuid::generate().str()));
   auto sendAll = [&] {
-    for (const auto& p : probes) {
-      std::error_code e;  // 보낼 경로가 없는 망이면 실패한다 — 결과가 없을 뿐이다.
-      sock.send_to(asio::buffer(p), group, 0, e);
-    }
+    for (const auto& to : dests)
+      for (const auto& p : probes) {
+        std::error_code e;  // 보낼 경로가 없는 망이면 실패한다 — 결과가 없을 뿐이다.
+        sock.send_to(asio::buffer(p), to, 0, e);
+      }
   };
 
   std::map<std::string, DiscoveredDevice> found;

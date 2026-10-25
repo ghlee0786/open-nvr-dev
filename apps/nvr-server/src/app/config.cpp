@@ -124,6 +124,7 @@ Config loadConfig(const fs::path& file, const ConfigOverrides& overrides) {
     c.password_iterations = j.value("password_iterations", c.password_iterations);
     c.bootstrap_admin_password = j.value("bootstrap_admin_password", "");
     c.live_linger_s = j.value("live_linger_s", c.live_linger_s);
+    c.discovery = onvif::parseDiscoveryOptions(j.value("onvif", json()), ed);
   } catch (const json::exception& e) {
     throw std::runtime_error(std::string("설정 값의 형식이 틀렸다: ") + e.what());
   }

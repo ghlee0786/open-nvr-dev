@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include "onvif/discovery.h"
+
 namespace nvr::server::app {
 
 // 키 저장소(PRD R1.5). provider 는 KWK 공급자 이름 — "dpapi-machine"(Windows 기본) · "systemd-creds"(Linux 기본) ·
@@ -49,6 +51,8 @@ struct Config {
   uint32_t password_iterations = 600000;
   std::string bootstrap_admin_password;
   int live_linger_s = 30;
+  // onvif.discovery {"multicast":true,"targets":["IPv4[:포트]"]} — 개발 판만(설치판은 키가 있으면 거부). 기본값은 멀티캐스트만.
+  onvif::DiscoveryOptions discovery;
 };
 
 // 실행 인자로 설정 파일 값을 덮어쓴다(개발 판만 — 설치판은 main 이 이 인자를 거부한다).

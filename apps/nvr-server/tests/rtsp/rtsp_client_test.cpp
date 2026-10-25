@@ -334,7 +334,7 @@ TEST(RtspClientUdp, StreamsOverUdp) {
     publisher.reset();
     server.reset();
     const uint16_t port = t::allocatePort();
-    const uint16_t rtp = static_cast<uint16_t>(t::allocatePort() & ~1u);  // RTP 짝수 · RTCP 그다음
+    const uint16_t rtp = t::allocateRtpPortPair();  // RTP 짝수 · RTCP 그다음(둘 다 슬롯 블록 포트)
     url = "rtsp://127.0.0.1:" + std::to_string(port) + "/main";
     const auto log = dir.path() / ("mediamtx-" + std::to_string(port) + ".log");
     auto yml = dir.path() / ("mediamtx-" + std::to_string(port) + ".yml");
