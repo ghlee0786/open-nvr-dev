@@ -120,6 +120,9 @@ class PrivacyPage : public QWidget {
   void closeLive();
   void pickNav(const QString& id);
   void loadUnmaskAudit();
+  // UNMASK 보유자 수(S22-03 "UNMASK · n명") — GET /users 의 사용자마다 GET /users/{id}/effective?camera= 의 effective_perms 에
+  // UNMASK(256) 비트가 있는 수. user.manage · role.manage 가 없거나 하나라도 실패하면 수 대신 "역할 · 권한" 링크 글.
+  void loadUnmaskHolders();
 
   Deps deps_;
   nlohmann::json cameras_ = nlohmann::json::array();
@@ -136,6 +139,7 @@ class PrivacyPage : public QWidget {
   PtzLimits base_ptz_, ptz_;
   QPointer<gridview::LiveHandle> live_;
 
+  int unmask_holders_ = -1;        // UNMASK 보유자 수(모르면 -1)
   bool review_confirmed_ = false;  // 이번에 [위치 확인 완료] 를 눌렀다 — 영상 판 표시 "· 확인됨"
   bool switching_ = false;         // 서버 전환 중
   bool resend_pending_ = false;    // 전환 중에 누른 저장 — 전환 뒤 다시 보낸다

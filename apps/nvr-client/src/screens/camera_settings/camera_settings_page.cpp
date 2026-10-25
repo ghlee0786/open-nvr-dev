@@ -7,7 +7,9 @@
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDateTime>
 #include <QDialog>
+#include <QEvent>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -23,6 +25,7 @@
 #include <QScrollArea>
 #include <QShortcut>
 #include <QSpinBox>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -122,6 +125,22 @@ QFrame* strip(const QString& name, const char* tone, QWidget* parent) {
   return f;
 }
 
+// 칸의 포커스 들어옴(true) · 나감(false)을 알린다
+class FocusHook : public QObject {
+ public:
+  FocusHook(QWidget* w, std::function<void(bool)> fn) : QObject(w), fn_(std::move(fn)) { w->installEventFilter(this); }
+
+ protected:
+  bool eventFilter(QObject*, QEvent* e) override {
+    if (e->type() == QEvent::FocusIn) fn_(true);
+    else if (e->type() == QEvent::FocusOut) fn_(false);
+    return false;
+  }
+
+ private:
+  std::function<void(bool)> fn_;
+};
+
 QHBoxLayout* hbox(QWidget* parent = nullptr) {
   auto* row = new QHBoxLayout(parent);
   row->setSpacing(m::kSpaceMd);
@@ -161,7 +180,18 @@ CameraSettingsPage::CameraSettingsPage(Deps deps, QWidget* parent) : QWidget(par
     switching_ = deps_.session->state() == net::SessionManager::State::Reconnecting;
     connect(deps_.session, &net::SessionManager::stateChanged, this,
             [this](net::SessionManager::State s) { setServerSwitching(s == net::SessionManager::State::Reconnecting); });
+    // 대기 노드 이름(이중 녹화 라벨)은 로그인 · 장애 조치 뒤 클러스터 노드에서
+    connect(deps_.session, &net::SessionManager::loggedIn, this, [this] { refreshUsage(); });
+    connect(deps_.session, &net::SessionManager::sessionRestored, this, [this] { refreshUsage(); });
   }
+  // REC 글의 "n초 전" 을 1초마다 다시 쓰고, 보이는 동안 5초마다 진단을 다시 받는다
+  auto* rec_timer = new QTimer(this);
+  rec_timer->setInterval(1000);
+  connect(rec_timer, &QTimer::timeout, this, [this] {
+    refreshRec();
+    if (++rec_ticks_ % 5 == 0 && isVisible() && base_.contains("id") && deps_.rest) loadStats();
+  });
+  rec_timer->start();
   refreshState();
 }
 
@@ -195,7 +225,6 @@ QWidget* CameraSettingsPage::buildToolbar() {
   camera_box_->setProperty("flat", true);  // 와이어프레임은 굵은 글자 — 누르면 카메라 목록
   camera_box_->setCursor(Qt::PointingHandCursor);
   camera_box_->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
-  camera_box_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
   bar->addWidget(camera_box_);
   connect(camera_box_, &QComboBox::activated, this, [this] { setCamera(camera_box_->currentData().toString()); });
   bar->addWidget(new ui::HelpButton(
@@ -424,18 +453,17 @@ QWidget* CameraSettingsPage::buildChannels(QWidget* parent) {
   transport_ = new QButtonGroup(card);
   transport_->addButton(health::segButton(QStringLiteral("TCP"), QStringLiteral("S10-03-tcp"), card), 0);
   transport_->addButton(health::segButton(QStringLiteral("UDP"), QStringLiteral("S10-03-udp"), card), 1);
+  // 멀티캐스트(와이어프레임 t.pick('mc')) — rtsp_transport "multicast" 로 보낸다(PRD 는 2단계 이후 선택 가능 · 계약 요청).
+  // 서버가 아직 모르면 저장이 400 으로 실패하고 실패 띠에 원인이 남는다.
+  multicast_ = health::segButton(QStringLiteral("멀티캐스트"), QStringLiteral("S10-03-multicast"), card);
+  multicast_->setToolTip(QStringLiteral("멀티캐스트 — 카메라 · 망(IGMP)이 지원할 때, 관제실 LAN 의 여러 수신자"));
+  transport_->addButton(multicast_, 2);
   for (QAbstractButton* b : transport_->buttons()) editors_ << b;
-  QFrame* segs = segFrame(transport_, card, QStringLiteral("전송 방식"));
-  // 멀티캐스트는 계약(rtsp_transport = tcp · udp) 밖 — 같은 묶음 안에 비활성 + 툴팁
-  multicast_ = health::segButton(QStringLiteral("멀티캐스트"), QStringLiteral("S10-03-multicast"), segs);
-  multicast_->setFixedHeight(m::kControlSmall);
-  multicast_->setEnabled(false);
-  multicast_->setToolTip(QStringLiteral("서버 준비 중 — rtsp_transport 는 tcp · udp 만 받습니다"));
-  qobject_cast<QHBoxLayout*>(segs->layout())->addWidget(multicast_);
-  row->addWidget(segs);
+  row->addWidget(segFrame(transport_, card, QStringLiteral("전송 방식")));
   card->box()->addLayout(row);
-  connect(transport_, &QButtonGroup::idClicked, this,
-          [this](int id) { setDraft(QStringLiteral("rtsp_transport"), id == 1 ? "udp" : "tcp"); });
+  connect(transport_, &QButtonGroup::idClicked, this, [this](int id) {
+    setDraft(QStringLiteral("rtsp_transport"), id == 2 ? "multicast" : id == 1 ? "udp" : "tcp");
+  });
   card->box()->addStretch(1);
   return card;
 }
@@ -476,22 +504,27 @@ QWidget* CameraSettingsPage::buildSegment(QWidget* parent) {
   row->addWidget(segment_value_);
   row->addWidget(up);
   row->addStretch(1);
-  auto* stats = new QGridLayout;
-  stats->setHorizontalSpacing(m::kSpaceMd + 2);
-  stats->setVerticalSpacing(m::kSpace2xs);
+  // 실제 · 하루 · 인덱스 — 와이어프레임처럼 −/값/+ 오른쪽의 촘촘한 3줄 격자(gap 2px 10px · 12px), 크기는 내용만큼
+  auto* stats_box = new QWidget(card);
+  stats_box->setObjectName(QStringLiteral("S10-05-stats"));
+  stats_box->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+  auto* stats = new QGridLayout(stats_box);
+  stats->setContentsMargins(0, 0, 0, 0);
+  stats->setHorizontalSpacing(m::kSpaceMd);
+  stats->setVerticalSpacing(2);
   auto stat = [&](int r, const QString& key, const QString& name, QLabel** out) {
-    auto* k = health::mutedLabel(key, card);
+    auto* k = health::mutedLabel(key, stats_box);
     k->setFont(ui::uiFont(m::kTextSm));
     stats->addWidget(k, r, 0);
-    *out = new QLabel(card);
+    *out = new QLabel(stats_box);
     (*out)->setObjectName(name);
     (*out)->setFont(monoFont(m::kTextSm));
-    stats->addWidget(*out, r, 1);
+    stats->addWidget(*out, r, 1, Qt::AlignLeft);
   };
   stat(0, QStringLiteral("실제"), QStringLiteral("S10-05-actual"), &segment_actual_);
   stat(1, QStringLiteral("하루"), QStringLiteral("S10-05-perday"), &segment_per_day_);
   stat(2, QStringLiteral("인덱스"), QStringLiteral("S10-05-index"), &segment_index_);
-  row->addLayout(stats);
+  row->addWidget(stats_box, 0, Qt::AlignVCenter);
   card->box()->addLayout(row);
 
   segment_presets_ = new QButtonGroup(card);
@@ -537,6 +570,8 @@ QWidget* CameraSettingsPage::buildSegment(QWidget* parent) {
   group_pending_box_->hide();
   grow->addWidget(group_pending_box_);
   card->box()->addLayout(grow);
+  // 옆 채널 카드가 더 높으면 남는 자리는 아래로(내용은 위로 붙인다)
+  card->box()->addStretch(1);
   return card;
 }
 
@@ -647,16 +682,16 @@ QWidget* CameraSettingsPage::buildBuffer(QWidget* parent) {
   seconds(0, QStringLiteral("사전 버퍼"), QStringLiteral("S10-06-pre"), {0, 3, 5, 10, 15, 30}, &pre_, "pre_event_s");
   seconds(1, QStringLiteral("사후 시간"), QStringLiteral("S10-06-post"), {5, 10, 20, 30, 60}, &post_, "post_event_s");
   grid->addWidget(fieldLabel(QStringLiteral("보존 일수"), card), 2, 0);
-  retention_ = new QSpinBox(card);
+  // 보존 일수 = 고르기(와이어프레임 "30일 · 운영 방침"). 운영 방침의 보존 기간(카메라 retention_policy_days)보다 긴 값은
+  // 목록에 없다 — 방침 값은 "· 운영 방침" 이 붙는다(fillRetention).
+  retention_ = new QComboBox(card);
   retention_->setObjectName(QStringLiteral("S10-06-retention"));
   retention_->setAccessibleName(QStringLiteral("보존 일수"));
-  retention_->setRange(1, 3650);
-  retention_->setSuffix(QStringLiteral("일"));
   editors_ << retention_;
   grid->addWidget(retention_, 2, 1);
   grid->setColumnStretch(1, 1);
-  connect(retention_, &QSpinBox::valueChanged, this, [this](int v) {
-    if (!filling_) setRecording("retention_days", v);
+  connect(retention_, &QComboBox::currentIndexChanged, this, [this] {
+    if (!filling_ && retention_->currentData().isValid()) setRecording("retention_days", retention_->currentData().toInt());
   });
   card->box()->addLayout(grid);
 
@@ -837,6 +872,13 @@ QWidget* CameraSettingsPage::buildSecurity(QWidget* parent) {
   password_->setPlaceholderText(QStringLiteral("바꿀 때만 입력"));
   grid->addWidget(password_, 1, 1);
   connect(password_, &QLineEdit::textEdited, this, [this](const QString& t) { setDraft(QStringLiteral("password"), ss(t)); });
+  // 와이어프레임처럼 저장된 비밀번호는 ●●● 로 보인다(서버는 돌려주지 않으므로 자리 표시). 누르면 비워 새로 넣고,
+  // 아무것도 넣지 않고 나가면 다시 ●●● — 이 표시는 초안에 들어가지 않는다.
+  new FocusHook(password_, [this](bool in) {
+    if (in && password_mask_) return showPasswordMask(false);
+    if (!in && password_->text().isEmpty() && !draft_.contains("password") && !jstr(base_, "username").isEmpty())
+      showPasswordMask(true);
+  });
   editors_ << user_ << password_;
   grid->addWidget(fieldLabel(QStringLiteral("인증 방식"), card), 2, 0);
   auth_label_ = new QLabel(QStringLiteral("Digest"), card);
@@ -1029,6 +1071,7 @@ void CameraSettingsPage::loadCamera(const QString& id) {
   off_reason_.clear();
   record_kbps_ = 0;
   record_state_.clear();
+  last_segment_us_ = 0;
   group_name_.clear();
   group_members_.clear();
   state_->showLoading();
@@ -1078,6 +1121,8 @@ void CameraSettingsPage::loadStats() {
     const json kbps = field(field(rec, "stats"), "bitrate_kbps");
     self->record_kbps_ = kbps.is_number() ? kbps.get<double>() : 0;
     self->record_state_ = jstr(rec, "state");
+    const json last = field(rec, "last_segment_us");
+    self->last_segment_us_ = last.is_number() ? last.get<qint64>() : 0;
     self->refreshState();
   });
 }
@@ -1090,7 +1135,7 @@ void CameraSettingsPage::fillFields() {
   host_->setText(jstr(draft_, "host"));
   port_->setValue(jint(draft_, "http_port", 80));
   user_->setText(jstr(draft_, "username"));
-  password_->clear();
+  showPasswordMask(!jstr(draft_, "username").isEmpty());
   auto profiles = [this](QComboBox* c, const char* key) {
     c->clear();
     const QString cur = jstr(draft_, key);
@@ -1101,7 +1146,10 @@ void CameraSettingsPage::fillFields() {
   };
   profiles(record_profile_, "record_profile");
   profiles(live_profile_, "live_profile");
-  transport_->button(jstr(draft_, "rtsp_transport") == QLatin1String("udp") ? 1 : 0)->setChecked(true);
+  {
+    const QString t = jstr(draft_, "rtsp_transport");
+    transport_->button(t == QLatin1String("multicast") ? 2 : t == QLatin1String("udp") ? 1 : 0)->setChecked(true);
+  }
   const json rec = field(draft_, "recording");
   auto pickData = [](QComboBox* c, int v) {
     if (c->findData(v) < 0) c->addItem(QStringLiteral("%1초").arg(v), v);
@@ -1109,7 +1157,7 @@ void CameraSettingsPage::fillFields() {
   };
   pickData(pre_, jint(rec, "pre_event_s", 5));
   pickData(post_, jint(rec, "post_event_s", 10));
-  retention_->setValue(jint(rec, "retention_days", 30));
+  fillRetention(jint(rec, "retention_days", 30));
   const QString suite = jstr(rec, "cipher_suite");
   if (!suite.isEmpty() && cipher_->findData(suite) < 0) cipher_->addItem(suite, suite);
   cipher_->setCurrentIndex(std::max(0, cipher_->findData(suite)));
@@ -1131,6 +1179,35 @@ void CameraSettingsPage::fillFields() {
   audio_lock_->setAccessibleName(QStringLiteral("녹음 %1").arg(audio_lock_->text()));
   filling_ = false;
   refreshMode();
+}
+
+void CameraSettingsPage::showPasswordMask(bool on) {
+  password_mask_ = on;
+  const QSignalBlocker block(password_);
+  password_->setText(on ? QString(10, QLatin1Char('*')) : QString());
+  password_->setAccessibleDescription(on ? QStringLiteral("저장된 비밀번호 — 바꿀 때만 새로 입력") : QString());
+}
+
+void CameraSettingsPage::fillRetention(int days) {
+  const bool was = filling_;
+  filling_ = true;
+  retention_->clear();
+  // 운영 방침의 보존 기간(일) — 카메라 retention_policy_days(이 화면이 정한 이름 · 계약 요청). 없으면 상한 없이 고른다.
+  const int policy = jint(base_, "retention_policy_days", 0);
+  QList<int> values = {7, 14, 30, 60, 90, 180, 365};
+  if (policy > 0) {
+    values.erase(std::remove_if(values.begin(), values.end(), [policy](int v) { return v > policy; }), values.end());
+    if (!values.contains(policy)) values << policy;
+  }
+  if (days > 0 && !values.contains(days)) values << days;
+  std::sort(values.begin(), values.end());
+  for (int v : values)
+    retention_->addItem(v == policy ? QStringLiteral("%1일 · 운영 방침").arg(v) : QStringLiteral("%1일").arg(v), v);
+  retention_->setCurrentIndex(std::max(0, retention_->findData(days)));
+  // 칸 툴팁은 refreshState 가 baseTip 으로 되살린다
+  retention_->setProperty("baseTip", policy > 0 ? QStringLiteral("운영 방침의 보존 기간 %1일보다 길게 둘 수 없습니다").arg(policy)
+                                                : QStringLiteral("보존 일수"));
+  filling_ = was;
 }
 
 void CameraSettingsPage::fillSwitch(SwitchButton* sw, const char* key, bool def) {
@@ -1212,13 +1289,51 @@ void CameraSettingsPage::refreshSegment() {
   group_pending_label_->setText(QStringLiteral("● %1대에 적용 예정").arg(group_members_.size()));
 }
 
+// 와이어프레임 recLabel: 초안 모드가 끄기면 "○ 녹화 꺼짐"(확인 즉시 — 저장 전에도), 아니면 "● REC · 세그먼트 n초 전 닫힘".
+// 마지막 세그먼트 시각은 진단(channels.record.last_segment_us)에서 받는다 — 없으면 녹화 채널 상태만.
+void CameraSettingsPage::refreshRec() {
+  if (!base_.contains("id")) {
+    head_rec_->clear();
+  } else if (jstr(field(draft_, "recording"), "mode") == QLatin1String("off")) {
+    head_rec_->setText(QStringLiteral("○ 녹화 꺼짐"));
+    health::setTone(head_rec_, Tone::Muted);
+  } else if (record_state_ == QLatin1String("streaming")) {
+    if (last_segment_us_ > 0) {
+      const qint64 age = std::max<qint64>(0, (QDateTime::currentMSecsSinceEpoch() * 1000 - last_segment_us_) / 1000000);
+      head_rec_->setText(age < 60 ? QStringLiteral("● REC · 세그먼트 %1초 전 닫힘").arg(age)
+                                  : QStringLiteral("● REC · 세그먼트 %1분 전 닫힘").arg(age / 60));
+    } else {
+      head_rec_->setText(QStringLiteral("● REC · 녹화 채널 수신 중"));
+    }
+    health::setTone(head_rec_, Tone::Bad);
+  } else {
+    head_rec_->setText(record_state_.isEmpty() ? QString() : QStringLiteral("○ 녹화 채널 %1").arg(record_state_));
+    health::setTone(head_rec_, Tone::Warn);
+  }
+}
+
+QString CameraSettingsPage::standbyNode() const {
+  if (!deps_.session) return {};
+  const QString active = deps_.session->activeNodeId();
+  const QList<nvr::dto::ClusterNode> nodes = deps_.session->nodes();
+  for (const auto& n : nodes)
+    if (n.role == "standby" && qs(n.id) != active) return qs(n.id);
+  for (const auto& n : nodes)
+    if (!n.id.empty() && qs(n.id) != active) return qs(n.id);
+  return {};
+}
+
 void CameraSettingsPage::refreshUsage() {
   const json rec = field(draft_, "recording");
   const int days = jint(rec, "retention_days", 30);
   const bool dual = field(rec, "dual_record").is_boolean() && rec.at("dual_record").get<bool>();
   usage_node_->setText(usagePerNode(record_kbps_, days));
   usage_total_->setText(usageTotal(record_kbps_, days, dual));
-  dual_label_->setText(dual ? QStringLiteral("대기 노드도 녹화 · 세션 +1") : QStringLiteral("꺼짐 · 전환 시 공백 가능"));
+  // 와이어프레임 "NODE-B 도 녹화 · 세션 +1" — 노드 이름은 로그인 응답의 클러스터 노드(대기 노드)
+  const QString node = standbyNode();
+  dual_label_->setText(!dual           ? QStringLiteral("꺼짐 · 전환 시 공백 가능")
+                       : node.isEmpty() ? QStringLiteral("대기 노드도 녹화 · 세션 +1")
+                                        : QStringLiteral("%1 도 녹화 · 세션 +1").arg(node));
 }
 
 void CameraSettingsPage::refreshState() {
@@ -1332,24 +1447,14 @@ void CameraSettingsPage::refreshState() {
     crumb << chain;
   }
   path_name_->setText(crumb.join(QStringLiteral(" › ")) + QStringLiteral(" ›"));
+  fitFlatCombo(camera_box_);
   head_name_->setText(name);
   QStringList meta = {camera_.left(8)};
   if (!jstr(draft_, "model").isEmpty()) meta << jstr(draft_, "model");
   if (!jstr(draft_, "host").isEmpty()) meta << jstr(draft_, "host");
   head_meta_->setText(have ? meta.join(QStringLiteral(" · ")) : QString());
   head_meta_->setToolTip(camera_);
-  if (!have) {
-    head_rec_->clear();
-  } else if (jstr(field(base_, "recording"), "mode") == QLatin1String("off")) {
-    head_rec_->setText(QStringLiteral("○ 녹화 꺼짐"));
-    health::setTone(head_rec_, Tone::Muted);
-  } else if (record_state_ == QLatin1String("streaming")) {
-    head_rec_->setText(QStringLiteral("● REC · 녹화 채널 수신 중"));
-    health::setTone(head_rec_, Tone::Bad);
-  } else {
-    head_rec_->setText(record_state_.isEmpty() ? QString() : QStringLiteral("○ 녹화 채널 %1").arg(record_state_));
-    health::setTone(head_rec_, Tone::Warn);
-  }
+  refreshRec();
   const json* rec_p = findProfile(draft_, jstr(draft_, "record_profile"));
   const json* live_p = findProfile(draft_, jstr(draft_, "live_profile"));
   ladder_small_->setText(QStringLiteral("라이브 · %1").arg(sizeOf(live_p ? live_p : rec_p)));

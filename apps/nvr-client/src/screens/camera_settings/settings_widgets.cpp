@@ -1,8 +1,11 @@
 #include "screens/camera_settings/settings_widgets.h"
 
+#include <algorithm>
 #include <iterator>
 
+#include <QAbstractItemView>
 #include <QButtonGroup>
+#include <QComboBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPainter>
@@ -95,6 +98,16 @@ QFrame* segFrame(QButtonGroup* group, QWidget* parent, const QString& accessible
   }
   box->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
   return box;
+}
+
+void fitFlatCombo(QComboBox* combo) {
+  combo->ensurePolished();
+  const QFontMetrics fm = combo->fontMetrics();
+  // QSS: padding 0 2px · 테두리 · 화살표 없음 — 글자 폭 + 좌우 여백
+  combo->setFixedWidth(std::max(24, fm.horizontalAdvance(combo->currentText()) + 8));
+  int widest = 0;
+  for (int i = 0; i < combo->count(); ++i) widest = std::max(widest, fm.horizontalAdvance(combo->itemText(i)));
+  combo->view()->setMinimumWidth(widest + 32);
 }
 
 // ---------------------------------------------------------------- 아이콘 칩 · 각도 칸

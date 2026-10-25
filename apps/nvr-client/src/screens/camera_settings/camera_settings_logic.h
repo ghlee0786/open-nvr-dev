@@ -75,7 +75,8 @@ Mask rectMask(const QString& id, const QString& name, QPointF a, QPointF b);
 int nextMaskNumber(const std::vector<Mask>& masks);
 
 // 마스크 · 적용 범위 — 서버 필드 privacy_masks 의 모양
-//   {masks:[{id,name,kind,points}], scopes:{live,playback,export}, burn_in, live_unmask, resolution_review:{from,to}|null}
+//   {masks:[{id,name,kind,points}], scopes:{live,playback,export}, burn_in, live_unmask, resolution_review:{from,to}|null,
+//    preset?}
 //   live_unmask · resolution_review 는 PRD R15 에 이름이 없어 이 화면이 정한 모양이다(fidelity/s10-camera.md 의 계약 요청).
 struct PrivacyDraft {
   std::vector<Mask> masks;
@@ -86,6 +87,9 @@ struct PrivacyDraft {
   // 비어 있지 않으면 마스크 위치를 확인할 때까지 마스크 내보내기가 막힌다. [위치 확인 완료] 는 둘 다 비운다.
   QString review_from, review_to;
   bool reviewPending() const { return !review_from.isEmpty() || !review_to.isEmpty(); }
+  // 마스크를 그린 PTZ 프리셋 token(privacy_masks.preset) — PTZ 카메라의 마스크 좌표는 이 화각 기준이다. 영상 판에
+  // "· 프리셋 1 정문 전경" 으로 보인다. 비면 표시하지 않는다(이 화면이 정한 이름 — 계약 요청).
+  QString preset;
   friend bool operator==(const PrivacyDraft&, const PrivacyDraft&) = default;
 };
 nlohmann::json privacyToJson(const PrivacyDraft& d);
@@ -95,6 +99,7 @@ PrivacyDraft privacyFromJson(const nlohmann::json& j);
 struct PtzLimits {
   int pan_min = -180, pan_max = 180, tilt_min = -90, tilt_max = 90;
   int home_return_s = 0;  // 0 = 안 함
+  QString home_preset;    // 홈 복귀 프리셋 token(ptz_limits.home_preset) — "2분 뒤 · 프리셋 1". 비면 카메라 홈 위치
   // 허용 프리셋 token. restrict_presets 가 거짓이면 모든 프리셋 허용(JSON null), 참이면 이 목록만(빈 목록 = 프리셋 이동 금지)
   bool restrict_presets = false;
   QStringList presets;

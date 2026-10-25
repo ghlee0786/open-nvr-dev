@@ -227,6 +227,8 @@ TEST_F(CameraSettingsTest, RecordingOffNeedsDangerConfirm) {
   EXPECT_EQ(p->draft()["recording"]["mode"], "off");
   EXPECT_TRUE(find<QAbstractButton>(p.get(), QStringLiteral("S10-04-off"))->isChecked());
   EXPECT_EQ(cams_["a"]["recording"]["mode"], "continuous");  // 저장 전에는 서버에 안 감
+  // 와이어프레임 confirmOff: 머리 REC 글은 확인 즉시(저장 전) 초안 mode 로 바뀐다
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S10-head-rec"))->text(), QStringLiteral("○ 녹화 꺼짐"));
   p->save();
   ASSERT_TRUE(waitFor([&] { return status(p.get()) == QStringLiteral("saved"); }));
   const json body = http_.requests("PUT", QStringLiteral("/api/v1/cameras/a")).front().json();

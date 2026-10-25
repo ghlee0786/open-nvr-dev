@@ -17,6 +17,7 @@ class QFrame;
 class QHBoxLayout;
 class QLabel;
 class QSpinBox;
+class QComboBox;
 class QToolButton;
 class QWidget;
 
@@ -44,6 +45,10 @@ QHBoxLayout* cardHead(Card* card, const QString& title, QLabel* changed, const Q
 
 // 세그먼트 묶음(와이어프레임 .seg) — 단추들을 bg 바탕 · ln2 테두리 틀 하나에 담는다(단추의 부모가 틀로 바뀐다)
 QFrame* segFrame(QButtonGroup* group, QWidget* parent, const QString& accessible_name = {});
+
+// 경로 줄의 평평한 카메라 칸(QComboBox[flat=true]) — 너비를 지금 고른 이름에 맞춘다(가장 긴 항목만큼 벌어지지 않게).
+// 펼친 목록은 가장 긴 이름이 보이게 넓힌다. 항목 · 고른 것이 바뀐 뒤 부른다.
+void fitFlatCombo(QComboBox* combo);
 
 // 각도 칸(팬 · 틸트) — 화살표 없는 64px 글자 칸, 양수는 "+75". ° 는 칸 밖에 둔다.
 QSpinBox* degreeBox(const QString& object_name, int limit, QWidget* parent);

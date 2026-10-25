@@ -1,3 +1,5 @@
+#include <QListWidget>
+
 #include "app/app_live_source.h"
 #include "screens/camera_settings/camera_settings_page.h"
 #include "screens/camera_settings/privacy_page.h"
@@ -55,6 +57,15 @@ void installCameraSettings(const ScreenContext& ctx) {
                                            });
                           return page;
                         });
+  // 와이어프레임의 설정 메뉴는 하나(카메라 7 · 시스템 4)다 — 카메라 묶음 페이지(camera · privacy)는 자기 설정 메뉴(CameraNav)를
+  // 가지므로, 그 페이지가 열려 있는 동안 설정 작업 공간의 공용 목록(settingsNav)을 숨겨 본문 폭을 와이어프레임과 맞춘다.
+  // 다른 설정 페이지를 열면 다시 보인다. (공용 MainWindow 는 고치지 않는다 — 페이지별 "자기 메뉴" 표시 API 는 공용 요청.)
+  if (window) {
+    QObject::connect(window, &ui::MainWindow::settingsPageOpened, window, [window](const QString& page_id) {
+      if (auto* nav = window->findChild<QListWidget*>(QStringLiteral("settingsNav")))
+        nav->setVisible(page_id != QLatin1String("camera") && page_id != QLatin1String("privacy"));
+    });
+  }
 }
 
 }  // namespace nvr::client::screens

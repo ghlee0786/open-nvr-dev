@@ -2,6 +2,7 @@
 // 캔버스(CameraSettings.dc.html · Privacy.dc.html)의 처음 상태와 같게 맞춘 뒤 PNG 로 남긴다.
 // NVR_FIDELITY_DIR 가 있을 때만 파일을 쓴다(없으면 그리기만 확인). 비교는 scripts/e2e-compare.ps1 -Board S10 -Client <png>.
 #include <QAbstractButton>
+#include <QDateTime>
 #include <QDir>
 #include <QImage>
 #include <QLabel>
@@ -10,7 +11,9 @@
 #include <gtest/gtest.h>
 
 #include "actions/action_registry.h"
+#include "gridview/live_source.h"
 #include "net/rest_client.h"
+#include "net/session_manager.h"
 #include "screens/camera_settings/camera_settings_page.h"
 #include "screens/camera_settings/mask_canvas.h"
 #include "screens/camera_settings/privacy_page.h"
@@ -19,6 +22,8 @@
 #include "screens/screen_host.h"
 #include "support/fake_http_server.h"
 #include "support/qt_test_util.h"
+#include "support/sample_video.h"
+#include "video/video_widget.h"
 #include "ui/kit/screen_state.h"
 #include "ui/main_window.h"
 #include "ui/theme.h"
@@ -64,6 +69,7 @@ json gateCamera(const char* id, const char* name) {
           {"record_profile", "profile1"},
           {"live_profile", "profile3"},
           {"allow_basic_auth", false},
+          {"retention_policy_days", 30},
           {"site_type", "public"},
           {"audio_policy", "disabled"},
           {"region_id", "r-gate"},
@@ -83,8 +89,11 @@ json gateCamera(const char* id, const char* name) {
             {"scopes", {{"live", true}, {"playback", true}, {"export", true}}},
             {"burn_in", false},
             {"live_unmask", false},
-            {"resolution_review", {{"from", "2560×1440"}, {"to", "1920×1080"}}}}},
-          {"ptz_limits", {{"pan", {-60, 75}}, {"tilt", {-60, -5}}, {"home_return_s", 120}, {"presets", nullptr}}},
+            {"resolution_review", {{"from", "2560×1440"}, {"to", "1920×1080"}}},
+            {"preset", "1"}}},
+          // 틸트: 와이어프레임 입력 칸은 "-5 ~ -60"(최소 > 최대)이지만 계약은 [최소, 최대] — 같은 범위를 [-60, -5] 로 둔다
+          // (docs/designs/fidelity/s10-camera.md "틸트 값 순서")
+          {"ptz_limits", {{"pan", {-60, 75}}, {"tilt", {-60, -5}}, {"home_return_s", 120}, {"home_preset", "1"}, {"presets", nullptr}}},
           {"recording",
            {{"mode", "schedule"},
             {"schedule", {{"tz", "Asia/Seoul"}, {"week", baseWeek()}}},
@@ -96,6 +105,25 @@ json gateCamera(const char* id, const char* name) {
             {"dual_record", true},
             {"event_storage", "archive-01"}}}};
 }
+
+// 영상 판 밑 라이브 — sample_video(ffmpeg testsrc) 프레임을 파이프라인에 넣는다(offscreen 은 소프트웨어 경로로 그린다)
+class FeedSource : public gridview::ILiveSource {
+ public:
+  gridview::LiveHandle* open(const QString&, QSize, QObject* owner) override {
+    auto* h = new gridview::LiveHandle(owner);
+    gridview::LiveStatus st;
+    st.conn = gridview::LiveStatus::Conn::Live;
+    h->setStatus(st);
+    StreamInfo info;
+    info.codec = nvr::Codec::H264;
+    info.width = 640, info.height = 360;
+    h->pipeline()->setStreamInfo(info);
+    for (const auto& f : test::makeSampleStream(nvr::Codec::H264, 640, 360, 15, 15)) h->pipeline()->pushFrame(f);
+    return h;
+  }
+  void resize(gridview::LiveHandle*, QSize) override {}
+  void close(gridview::LiveHandle*) override {}
+};
 
 class CameraSettingsFidelity : public ::testing::Test {
  protected:
@@ -117,9 +145,35 @@ class CameraSettingsFidelity : public ::testing::Test {
     http_.route("GET", "/api/v1/groups/g1", [](const auto&) {
       return Response::json(200, {{"id", "g1"}, {"name", "Group1"}, {"members", {"cam-0007", "cam-0011", "cam-0012"}}});
     });
+    // 마지막 세그먼트는 3초 전에 닫혔다(REC · 세그먼트 3초 전 닫힘)
     http_.route("GET", "/api/v1/cameras/cam-0007/diagnostics", [](const auto&) {
-      return Response::json(200, {{"channels", {{"record", {{"state", "streaming"}, {"stats", {{"bitrate_kbps", 4000.0}}}}}}}});
+      return Response::json(200, {{"channels",
+                                   {{"record",
+                                     {{"state", "streaming"},
+                                      {"stats", {{"bitrate_kbps", 4000.0}}},
+                                      {"last_segment_us", QDateTime::currentMSecsSinceEpoch() * 1000 - 3'000'000}}}}}});
     });
+    // UNMASK 보유자 2명(사용자별 실효 권한)
+    http_.route("GET", "/api/v1/users", [](const auto&) {
+      return Response::json(200, json::array({{{"id", "u1"}}, {{"id", "u2"}}, {{"id", "u3"}}}));
+    });
+    const std::pair<const char*, int> holders[] = {{"u1", 256 | 7}, {"u2", 256}, {"u3", 3}};
+    for (const auto& [id, bits] : holders) {
+      const int v = bits;
+      http_.route("GET", QStringLiteral("/api/v1/users/%1/effective").arg(QLatin1String(id)),
+                  [v](const auto&) { return Response::json(200, {{"effective_perms", v}}); });
+    }
+    // 로그인 세션 — camera.manage · 클러스터 노드 NODE-A(active) · NODE-B(standby)
+    http_.route("POST", "/api/v1/auth/login", [this](const auto&) {
+      return Response::json(
+          200, {{"token", "tok"},
+                {"user", {{"id", "u1"}, {"username", "admin"}}},
+                {"permissions", json::array({"camera.manage", "audit.view"})},
+                {"cluster",
+                 {{"nodes", json::array({{{"id", "NODE-A"}, {"url", http_.url().toString().toStdString()}, {"role", "active"}},
+                                         {{"id", "NODE-B"}, {"url", "https://127.0.0.1:1"}, {"role", "standby"}}})}}}});
+    });
+    http_.route("GET", "/api/v1/events/stream", [](const auto&) { return Response::sseStream(); });
     http_.route("GET", "/api/v1/storage/event-targets", [](const auto&) {
       return Response::json(200, json::array({{{"id", "archive-01"}, {"kind", "remote"}, {"name", "archive-01"}, {"address", "10.0.0.30"},
                                                {"pending", 37}, {"state", "retrying"}},
@@ -137,8 +191,10 @@ class CameraSettingsFidelity : public ::testing::Test {
         },
         true);
     rest_.setBaseUrl(http_.url());
+    session_.login({http_.url().toString()}, QStringLiteral("admin"), QStringLiteral("pw"));
+    ASSERT_TRUE(waitFor([&] { return session_.state() == net::SessionManager::State::Online; }));
     window_.resize(1440, 900);
-    screens::installCameraSettings({nullptr, &rest_, nullptr, nullptr, &registry_, &window_, nullptr, nullptr, &host_});
+    screens::installCameraSettings({&session_, &rest_, nullptr, nullptr, &registry_, &window_, nullptr, nullptr, &host_});
     window_.show();
   }
 
@@ -161,6 +217,8 @@ class CameraSettingsFidelity : public ::testing::Test {
 
   FakeHttpServer http_;
   net::RestClient rest_;
+  net::SessionManager session_;
+  FeedSource live_;
   std::map<std::string, json> cams_;
   ui::MainWindow window_;
   actions::ActionRegistry registry_;
@@ -181,6 +239,10 @@ TEST_F(CameraSettingsFidelity, GrabS10) {
   for (int h = 9; h < 18; ++h) QTest::mouseClick(grid, Qt::LeftButton, {}, grid->cellCenter(5, h));
   EXPECT_EQ(page->dirtyCount(), 2);
   ASSERT_TRUE(waitFor([&] { return page->findChild<QLabel*>(QStringLiteral("S10-path"))->text().contains(QStringLiteral("정문")); }));
+  ASSERT_TRUE(waitFor([&] { return page->findChild<QLabel*>(QStringLiteral("S10-head-rec"))->text().contains(QStringLiteral("세그먼트")); }));
+  // 공용 설정 목록은 숨고(카메라 묶음 페이지는 자기 설정 메뉴), 이중 녹화 라벨은 대기 노드 이름
+  EXPECT_FALSE(window_.findChild<QWidget*>(QStringLiteral("settingsNav"))->isVisible());
+  EXPECT_EQ(page->findChild<QLabel*>(QStringLiteral("S10-07-dual-label"))->text(), QStringLiteral("NODE-B 도 녹화 · 세션 +1"));
   save("s10-camera.png");
   // 보안 · 계정 묶음(Basic 허용 켬)
   QTest::mouseClick(find<QAbstractButton>(page, QStringLiteral("S10-nav-sec")), Qt::LeftButton);
@@ -189,6 +251,9 @@ TEST_F(CameraSettingsFidelity, GrabS10) {
 }
 
 TEST_F(CameraSettingsFidelity, GrabS22) {
+  // 조립의 ctx.live(AppLiveSource)는 Media 연결이 있어야 해서, 이 grab 은 같은 페이지를 가짜 라이브 소스로 다시 등록한다
+  host_.addSettingsPage(QStringLiteral("privacy"), QStringLiteral("PTZ · 마스킹"), QStringLiteral("카메라"),
+                        [this]() -> QWidget* { return new PrivacyPage({&rest_, &live_, &session_, {}}); });
   host_.invoke(QStringLiteral("settings.open"), {{QStringLiteral("page"), QStringLiteral("privacy")}});
   auto* page = qobject_cast<PrivacyPage*>(window_.settingsPage(QStringLiteral("privacy")));
   ASSERT_NE(page, nullptr);
@@ -196,5 +261,15 @@ TEST_F(CameraSettingsFidelity, GrabS22) {
   QTest::mouseClick(find<QAbstractButton>(page, QStringLiteral("S22-01-rect")), Qt::LeftButton);
   page->canvas()->select(QStringLiteral("m1"));
   ASSERT_TRUE(waitFor([&] { return page->findChild<QLabel*>(QStringLiteral("S22-03-recent"))->text().endsWith(QStringLiteral("lee.security")); }));
+  ASSERT_TRUE(waitFor([&] { return find<QAbstractButton>(page, QStringLiteral("S22-03-roles"))->text() == QStringLiteral("UNMASK · 2명"); }));
+  EXPECT_FALSE(window_.findChild<QWidget*>(QStringLiteral("settingsNav"))->isVisible());
+  auto* video = find<video::VideoWidget>(page, QStringLiteral("S22-01-video"));
+  ASSERT_TRUE(waitFor([&] { return !video->lastFrameImage().isNull(); }));
+  // 캔버스 처음 상태의 "그리는 중" 상자 — 사각형 도구로 (40%, 74%) → (60%, 92%) 를 끄는 중(놓지 않음)
+  MaskCanvas* c = page->canvas();
+  QTest::mousePress(c, Qt::LeftButton, {}, QPoint(int(c->width() * 0.40), int(c->height() * 0.74)));
+  QTest::mouseMove(c, QPoint(int(c->width() * 0.60), int(c->height() * 0.92)));
+  page->canvas()->select(QStringLiteral("m1"));
   save("s22-privacy.png");
+  QTest::mouseRelease(c, Qt::LeftButton, {}, QPoint(int(c->width() * 0.60), int(c->height() * 0.92)));
 }

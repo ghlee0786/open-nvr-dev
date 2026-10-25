@@ -125,7 +125,16 @@ void MaskCanvas::paintEvent(QPaintEvent*) {
   QPen dash(pu, 2, Qt::DashLine);
   p.setBrush(Qt::NoBrush);
   p.setPen(dash);
-  if (dragging_) p.drawRect(QRectF(px(drag_from_), px(drag_to_)).normalized());
+  if (dragging_) {
+    // 와이어프레임: 점선 상자 + 가운데 "그리는 중"(상자가 글자보다 클 때)
+    const QRectF r = QRectF(px(drag_from_), px(drag_to_)).normalized();
+    p.drawRect(r);
+    if (r.width() > 64 && r.height() > 24) {
+      p.setPen(pu.lighter(140));
+      p.drawText(r, Qt::AlignCenter, QStringLiteral("그리는 중"));
+      p.setPen(dash);
+    }
+  }
   if (!pending_.empty()) {
     QPolygonF line;
     for (const QPointF& pt : pending_) line << px(pt);

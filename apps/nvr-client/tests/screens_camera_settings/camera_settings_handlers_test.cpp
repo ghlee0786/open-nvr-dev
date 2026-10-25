@@ -2,13 +2,20 @@
 // 화면에서 같은 상태 전환을 하는지 본다. 핸들러 이름은 docs/designs/fidelity/s10-camera.md 의 대조표와 같다.
 // 서버에 아직 없는 계약 필드(allow_basic_auth · fast_start · ladder_large_record · audio_policy · privacy_masks.live_unmask
 // · resolution_review · GET /storage/event-targets)는 가짜 서버(listen(0))가 계약 모양으로 돌려준다.
+#include <memory>
+#include <utility>
+
 #include <QAbstractButton>
+#include <QApplication>
 #include <QComboBox>
+#include <QDateTime>
 #include <QDialog>
+#include <QFocusEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTest>
 #include <QToolButton>
@@ -159,6 +166,36 @@ class Handlers : public ::testing::Test {
     QTest::mouseClick(b, Qt::LeftButton);
   }
   static QString text(QWidget* root, const QString& name) { return find<QLabel>(root, name)->text(); }
+  // 같은 이름의 대화 상자가 여럿(앞의 것이 아직 지워지지 않음)일 때 지금 보이는 것
+  template <class T = QDialog>
+  static T* visibleDialog(QWidget* root, const QString& name) {
+    for (T* d : root->findChildren<T*>(name))
+      if (d->isVisible()) return d;
+    return nullptr;
+  }
+  // 로그인한 세션(가짜 서버) — 클러스터 노드 NODE-A(active) · NODE-B(standby), 권한 camera.manage
+  void login(net::SessionManager& session) {
+    http_.route("POST", "/api/v1/auth/login", [this](const auto&) {
+      return Response::json(
+          200, {{"token", "tok"},
+                {"user", {{"id", "u1"}, {"username", "admin"}}},
+                {"permissions", json::array({"camera.manage"})},
+                {"cluster",
+                 {{"nodes", json::array({{{"id", "NODE-A"}, {"url", http_.url().toString().toStdString()}, {"role", "active"}},
+                                         {{"id", "NODE-B"}, {"url", "https://127.0.0.1:1"}, {"role", "standby"}}})}}}});
+    });
+    http_.route("GET", "/api/v1/events/stream", [](const auto&) { return Response::sseStream(); });
+    session.login({http_.url().toString()}, QStringLiteral("admin"), QStringLiteral("pw"));
+    ASSERT_TRUE(waitFor([&] { return session.state() == net::SessionManager::State::Online; }));
+  }
+  // 스트림 진단 — 녹화 채널 수신 중 · 4,000 kbps(· 마지막 세그먼트 닫힌 시각)
+  void diagnostics(qint64 last_segment_us = 0) {
+    http_.route("GET", "/api/v1/cameras/a/diagnostics", [last_segment_us](const auto&) {
+      json rec = {{"state", "streaming"}, {"stats", {{"bitrate_kbps", 4000.0}}}};
+      if (last_segment_us > 0) rec["last_segment_us"] = last_segment_us;
+      return Response::json(200, {{"channels", {{"record", rec}}}});
+    });
+  }
   static QString saveState(QWidget* root, const QString& name) { return find<QLabel>(root, name)->property("saveState").toString(); }
 
   FakeHttpServer http_;
@@ -240,18 +277,33 @@ TEST_F(Handlers, S10ChannelSwitchesTransportAndSegmentSteps) {
   click(p.get(), QStringLiteral("S10-03-udp"));
   EXPECT_EQ(p->draft()["rtsp_transport"], "udp");
   EXPECT_TRUE(find(p.get(), QStringLiteral("S10-02-changed"))->isVisible());
-  EXPECT_FALSE(find<QAbstractButton>(p.get(), QStringLiteral("S10-03-multicast"))->isEnabled());  // 계약은 tcp · udp 만
+  // t.pick('mc') — 멀티캐스트도 고를 수 있다(rtsp_transport "multicast")
+  click(p.get(), QStringLiteral("S10-03-multicast"));
+  EXPECT_EQ(p->draft()["rtsp_transport"], "multicast");
+  EXPECT_TRUE(find<QAbstractButton>(p.get(), QStringLiteral("S10-03-multicast"))->isChecked());
+  EXPECT_FALSE(find<QAbstractButton>(p.get(), QStringLiteral("S10-03-udp"))->isChecked());
   click(p.get(), QStringLiteral("S10-03-tcp"));
   EXPECT_EQ(p->draft()["rtsp_transport"], "tcp");
 
+  // segActual · segPerDay · segIndex(S10-05-actual/perday/index)가 길이를 따라 바뀐다(GOP = 20/20fps = 1초)
+  auto stats = [&] {
+    return QStringList{text(p.get(), QStringLiteral("S10-05-actual")), text(p.get(), QStringLiteral("S10-05-perday")),
+                       text(p.get(), QStringLiteral("S10-05-index"))};
+  };
+  EXPECT_EQ(stats(), (QStringList{QStringLiteral("4.0~5.0초"), QStringLiteral("약 19,200개"), QStringLiteral("1.3 MB/일")}));
+  click(p.get(), QStringLiteral("S10-05-p6"));  // p.pick
+  EXPECT_EQ(stats(), (QStringList{QStringLiteral("6.0~7.0초"), QStringLiteral("약 13,300개"), QStringLiteral("0.9 MB/일")}));
   click(p.get(), QStringLiteral("S10-05-p1"));
   click(p.get(), QStringLiteral("S10-05-down"));
   EXPECT_EQ(text(p.get(), QStringLiteral("S10-05-value")), QStringLiteral("1초"));
+  EXPECT_EQ(stats(), (QStringList{QStringLiteral("1.0~2.0초"), QStringLiteral("약 57,600개"), QStringLiteral("4.0 MB/일")}));
   click(p.get(), QStringLiteral("S10-05-p60"));
   click(p.get(), QStringLiteral("S10-05-up"));
   EXPECT_EQ(text(p.get(), QStringLiteral("S10-05-value")), QStringLiteral("60초"));
+  EXPECT_EQ(stats(), (QStringList{QStringLiteral("60.0~61.0초"), QStringLiteral("약 1,400개"), QStringLiteral("0.1 MB/일")}));
   click(p.get(), QStringLiteral("S10-05-down"));
   EXPECT_EQ(text(p.get(), QStringLiteral("S10-05-value")), QStringLiteral("59초"));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S10-05-actual")), QStringLiteral("59.0~60.0초"));
   EXPECT_TRUE(find<QAbstractButton>(p.get(), QStringLiteral("S10-05-p60"))->isEnabled());
   EXPECT_FALSE(find<QAbstractButton>(p.get(), QStringLiteral("S10-05-p60"))->isChecked());
   // revert = 모두 기준으로
@@ -269,9 +321,19 @@ TEST_F(Handlers, S10GroupDialogCancelConfirmAndCancelPending) {
   click(p.get(), QStringLiteral("S10-05-group"));
   auto* dlg = p->findChild<QDialog*>(QStringLiteral("S10-05-dialog"));
   ASSERT_NE(dlg, nullptr);
-  click(dlg, QStringLiteral("S10-05-dialog-cancel"));  // closeDlg
+  click(dlg, QStringLiteral("S10-05-dialog-cancel"));  // closeDlg(취소)
   EXPECT_FALSE(p->groupPending());
-  dlg = p->askGroupApply();  // [그룹에 적용…] 과 같은 동작
+  EXPECT_FALSE(dlg->isVisible());
+  // closeDlg(✕) — 창 닫기는 취소와 같다
+  click(p.get(), QStringLiteral("S10-05-group"));
+  dlg = visibleDialog(p.get(), QStringLiteral("S10-05-dialog"));
+  ASSERT_NE(dlg, nullptr);
+  dlg->close();
+  EXPECT_FALSE(dlg->isVisible());
+  EXPECT_FALSE(p->groupPending());
+  // openGroup 다시(단추로) → confirmGroup
+  click(p.get(), QStringLiteral("S10-05-group"));
+  dlg = visibleDialog(p.get(), QStringLiteral("S10-05-dialog"));
   ASSERT_NE(dlg, nullptr);
   click(dlg, QStringLiteral("S10-05-dialog-apply"));  // confirmGroup
   EXPECT_TRUE(p->groupPending());
@@ -300,21 +362,126 @@ TEST_F(Handlers, S10ModesBrushesAndOffDialogCancel) {
   click(p.get(), QStringLiteral("S10-04-off"));
   auto* off = p->findChild<ui::kit::DangerConfirm*>(QStringLiteral("S10-04-off"));
   ASSERT_NE(off, nullptr);
-  QTest::mouseClick(off->cancelButton(), Qt::LeftButton);  // closeDlg
+  QTest::mouseClick(off->cancelButton(), Qt::LeftButton);  // closeDlg(취소)
   EXPECT_EQ(p->draft()["recording"]["mode"], "continuous");
   EXPECT_TRUE(find<QAbstractButton>(p.get(), QStringLiteral("S10-04-continuous"))->isChecked());
   EXPECT_FALSE(text(p.get(), QStringLiteral("S10-head-rec")).startsWith(QStringLiteral("○ 녹화 꺼짐")));
+  // closeDlg(✕) — 창을 닫아도 모드는 그대로
+  click(p.get(), QStringLiteral("S10-04-off"));
+  auto* off2 = visibleDialog<ui::kit::DangerConfirm>(p.get(), QStringLiteral("S10-04-off"));
+  ASSERT_NE(off2, nullptr);
+  off2->close();
+  EXPECT_FALSE(off2->isVisible());
+  EXPECT_EQ(p->draft()["recording"]["mode"], "continuous");
+  EXPECT_TRUE(find<QAbstractButton>(p.get(), QStringLiteral("S10-04-continuous"))->isChecked());
 }
 
-// toggleDual — 라벨 · 합계 사용량(실측 비트레이트 없으면 —)
-TEST_F(Handlers, S10ToggleDualChangesLabel) {
+// confirmOff — 확인하면 저장 전이라도 머리 REC 글이 바로 "○ 녹화 꺼짐"(와이어프레임 recLabel 은 초안 mode), 되돌리면 REC
+TEST_F(Handlers, S10ConfirmOffSwitchesRecLabelBeforeSave) {
+  diagnostics(QDateTime::currentMSecsSinceEpoch() * 1000 - 3'000'000);
   auto p = settings();
+  // ● REC · 세그먼트 n초 전 닫힘(진단 last_segment_us)
+  ASSERT_TRUE(waitFor([&] {
+    return text(p.get(), QStringLiteral("S10-head-rec")).contains(QRegularExpression(QStringLiteral("^● REC · 세그먼트 \\d+초 전 닫힘$")));
+  }));
+  click(p.get(), QStringLiteral("S10-04-off"));
+  auto* off = visibleDialog<ui::kit::DangerConfirm>(p.get(), QStringLiteral("S10-04-off"));
+  ASSERT_NE(off, nullptr);
+  off->reasonEdit()->setText(QStringLiteral("정문 공사"));
+  off->nameEdit()->setText(QStringLiteral("정문 PTZ-01"));
+  QTest::mouseClick(off->executeButton(), Qt::LeftButton);  // confirmOff
+  EXPECT_EQ(p->draft()["recording"]["mode"], "off");
+  EXPECT_EQ(text(p.get(), QStringLiteral("S10-head-rec")), QStringLiteral("○ 녹화 꺼짐"));
+  EXPECT_TRUE(http_.requests("PUT", QStringLiteral("/api/v1/cameras/a")).isEmpty());  // 저장 전
+  EXPECT_EQ(text(p.get(), QStringLiteral("S10-status")), QStringLiteral("● 저장 안 됨 · 1"));
+  click(p.get(), QStringLiteral("S10-revert"));
+  EXPECT_TRUE(text(p.get(), QStringLiteral("S10-head-rec")).startsWith(QStringLiteral("● REC · 세그먼트")));
+}
+
+// toggleDual — 라벨(대기 노드 이름) · 합계 사용량(usageTotal ×2 ↔ 1.30 TB, S10-09-total)
+TEST_F(Handlers, S10ToggleDualChangesLabel) {
+  diagnostics();
+  net::SessionManager session;
+  login(session);
+  auto p = settings(&session);
+  EXPECT_FALSE(p->readOnly());
   EXPECT_TRUE(find<QAbstractButton>(p.get(), QStringLiteral("S10-07-dual"))->isChecked());
-  EXPECT_EQ(text(p.get(), QStringLiteral("S10-07-dual-label")), QStringLiteral("대기 노드도 녹화 · 세션 +1"));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S10-07-dual-label")), QStringLiteral("NODE-B 도 녹화 · 세션 +1"));
+  ASSERT_TRUE(waitFor([&] { return text(p.get(), QStringLiteral("S10-09-total")) == QStringLiteral("2.59 TB · 이중 녹화 ×2"); }));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S10-09-node")), QStringLiteral("43.2 GB/일 · 30일 1.30 TB"));
   click(p.get(), QStringLiteral("S10-07-dual"));
   EXPECT_EQ(text(p.get(), QStringLiteral("S10-07-dual-label")), QStringLiteral("꺼짐 · 전환 시 공백 가능"));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S10-09-total")), QStringLiteral("1.30 TB"));
   EXPECT_TRUE(find(p.get(), QStringLiteral("S10-07-changed"))->isVisible());
   EXPECT_EQ(p->draft()["recording"]["dual_record"], false);
+  click(p.get(), QStringLiteral("S10-07-dual"));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S10-09-total")), QStringLiteral("2.59 TB · 이중 녹화 ×2"));
+  EXPECT_EQ(p->dirtyCount(), 0);
+}
+
+// 세션이 없으면(노드 이름 모름) "대기 노드도 녹화"
+TEST_F(Handlers, S10DualLabelWithoutClusterInfo) {
+  auto p = settings();
+  EXPECT_EQ(text(p.get(), QStringLiteral("S10-07-dual-label")), QStringLiteral("대기 노드도 녹화 · 세션 +1"));
+}
+
+// 보존 일수 = 고르기("30일 · 운영 방침", 방침보다 긴 값 없음) · 비밀번호 칸 ●●● 표시(누르면 비움, 초안에 안 들어감)
+TEST_F(Handlers, S10RetentionPolicyPickAndPasswordMask) {
+  cams_["a"]["retention_policy_days"] = 30;
+  auto p = settings();
+  auto* ret = find<QComboBox>(p.get(), QStringLiteral("S10-06-retention"));
+  EXPECT_EQ(ret->currentText(), QStringLiteral("30일 · 운영 방침"));
+  for (int i = 0; i < ret->count(); ++i) EXPECT_LE(ret->itemData(i).toInt(), 30);
+  ret->setCurrentIndex(ret->findData(14));
+  EXPECT_EQ(p->draft()["recording"]["retention_days"], 14);
+  EXPECT_TRUE(find(p.get(), QStringLiteral("S10-06-changed"))->isVisible());
+  click(p.get(), QStringLiteral("S10-revert"));
+  EXPECT_EQ(ret->currentText(), QStringLiteral("30일 · 운영 방침"));
+
+  p->setSection(QStringLiteral("sec"));
+  auto* pw = find<QLineEdit>(p.get(), QStringLiteral("S10-sec-password"));
+  EXPECT_EQ(pw->text().size(), 10);  // 저장된 비밀번호 ●●●
+  EXPECT_EQ(pw->echoMode(), QLineEdit::Password);
+  EXPECT_EQ(p->dirtyCount(), 0);
+  QFocusEvent in(QEvent::FocusIn, Qt::MouseFocusReason);
+  QApplication::sendEvent(pw, &in);
+  EXPECT_TRUE(pw->text().isEmpty());  // 누르면 비워 새로 입력
+  QFocusEvent out(QEvent::FocusOut, Qt::TabFocusReason);
+  QApplication::sendEvent(pw, &out);
+  EXPECT_EQ(pw->text().size(), 10);  // 아무것도 넣지 않고 나가면 다시 ●●●
+  EXPECT_EQ(p->dirtyCount(), 0);
+  QApplication::sendEvent(pw, &in);
+  QTest::keyClicks(pw, QStringLiteral("newpw"));
+  EXPECT_EQ(p->draft()["password"], "newpw");
+  EXPECT_TRUE(find(p.get(), QStringLiteral("S10-sec-changed"))->isVisible());
+  click(p.get(), QStringLiteral("S10-revert"));
+  EXPECT_EQ(pw->text().size(), 10);
+  EXPECT_FALSE(p->draft().contains("password"));
+}
+
+// 화면 상태: 불러오는 중(회색 자리표시) → 준비, 오류(원인 + 다시 시도)
+TEST_F(Handlers, S10LoadingThenErrorAndRetry) {
+  http_.route("GET", "/api/v1/cameras/a", [this](const auto&) {
+    Response r = Response::json(200, cams_["a"]);
+    r.delay_ms = 400;
+    return r;
+  });
+  auto p = std::make_unique<CameraSettingsPage>(CameraSettingsPage::Deps{&rest_, nullptr, {}});
+  p->resize(1440, 860);
+  p->show();
+  auto* state = find<ui::kit::ScreenState>(p.get(), QStringLiteral("S10-state"));
+  ASSERT_TRUE(waitFor([&] { return state->state() == SState::Loading && !p->camera().isEmpty(); }));
+  EXPECT_FALSE(p->base().contains("id"));
+  ASSERT_TRUE(waitFor([&] { return state->state() == SState::Ready; }));
+  // 오류 → 다시 시도
+  http_.route("GET", "/api/v1/cameras/b",
+              [](const auto&) { return Response::error(500, QStringLiteral("internal"), QStringLiteral("DB 잠김")); });
+  p->setCamera(QStringLiteral("b"));
+  ASSERT_TRUE(waitFor([&] { return state->state() == SState::Error; }));
+  EXPECT_EQ(state->property("screenState").toString(), QStringLiteral("error"));
+  http_.route("GET", "/api/v1/cameras/b", [this](const auto&) { return Response::json(200, cams_["b"]); });
+  emit state->retryRequested();
+  ASSERT_TRUE(waitFor([&] { return state->state() == SState::Ready && p->base().value("id", "") == "b"; }));
 }
 
 // openAudio · 요청 보내기(근거 · 사유 · 비밀번호 재확인) · closeDlg
@@ -343,12 +510,20 @@ TEST_F(Handlers, S10AudioUnlockRequestSendsBasis) {
   ASSERT_TRUE(waitFor([&] { return text(p.get(), QStringLiteral("S10-06-audio-lock")) == QStringLiteral("▲ 녹음 · 청취 허용"); }));
   EXPECT_FALSE(find(p.get(), QStringLiteral("S10-06-audio-lock"))->property("glyph").toBool());
 
-  // closeDlg: 취소하면 아무것도 보내지 않는다
+  // closeDlg(취소): 단추로 다시 열고 취소하면 아무것도 보내지 않는다
   http_.clearRequests();
   ASSERT_TRUE(waitFor([&] { return find<QPushButton>(p.get(), QStringLiteral("S10-06-audio"))->isEnabled(); }));
-  dlg = p->askAudioUnlock();  // [해제 요청…] 과 같은 동작
+  click(p.get(), QStringLiteral("S10-06-audio"));
+  dlg = visibleDialog(p.get(), QStringLiteral("S10-06-dialog"));
   ASSERT_NE(dlg, nullptr);
   click(dlg, QStringLiteral("S10-06-cancel"));
+  EXPECT_FALSE(dlg->isVisible());
+  // closeDlg(✕)
+  click(p.get(), QStringLiteral("S10-06-audio"));
+  dlg = visibleDialog(p.get(), QStringLiteral("S10-06-dialog"));
+  ASSERT_NE(dlg, nullptr);
+  dlg->close();
+  EXPECT_FALSE(dlg->isVisible());
   EXPECT_TRUE(http_.requests("PUT", QStringLiteral("/api/v1/cameras/a")).isEmpty());
 }
 
@@ -378,6 +553,12 @@ TEST_F(Handlers, S10ReplaceDialogCancel) {
   ASSERT_NE(dlg, nullptr);
   EXPECT_TRUE(dlg->isVisible());
   click(dlg, QStringLiteral("S10-10-cancel"));
+  EXPECT_FALSE(dlg->isVisible());
+  // closeDlg(✕)
+  click(p.get(), QStringLiteral("S10-10"));
+  dlg = visibleDialog(p.get(), QStringLiteral("S10-10-dialog"));
+  ASSERT_NE(dlg, nullptr);
+  dlg->close();
   EXPECT_FALSE(dlg->isVisible());
   EXPECT_TRUE(http_.requests("POST", QStringLiteral("/api/v1/cameras/a/replace")).isEmpty());
 }
@@ -497,9 +678,10 @@ TEST_F(Handlers, S22ToolsSelectDeleteAndRevert) {
   EXPECT_EQ(c->selected(), QStringLiteral("m2"));
   auto* list = find<QListWidget>(p.get(), QStringLiteral("S22-01-list"));
   EXPECT_EQ(list->currentItem()->data(Qt::UserRole).toString(), QStringLiteral("m2"));
-  // r.pick: 목록에서 마스크 1
-  list->setCurrentRow(0);
+  // r.pick: 목록 행(마스크 1)을 누른다
+  QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(0)).center());
   EXPECT_EQ(c->selected(), QStringLiteral("m1"));
+  EXPECT_EQ(list->currentRow(), 0);
   // delMask
   click(p.get(), QStringLiteral("S22-01-delete"));
   ASSERT_EQ(p->draft().masks.size(), 1u);
@@ -531,9 +713,19 @@ TEST_F(Handlers, S22BurnInDialogFlow) {
   click(p.get(), QStringLiteral("S22-02-burn"));
   auto* dlg = p->findChild<ui::kit::DangerConfirm*>(QStringLiteral("S22-02-burn-confirm"));
   ASSERT_NE(dlg, nullptr);
-  QTest::mouseClick(dlg->cancelButton(), Qt::LeftButton);  // closeDlg
+  QTest::mouseClick(dlg->cancelButton(), Qt::LeftButton);  // closeDlg(취소)
   EXPECT_FALSE(p->draft().burn_in);
-  dlg = p->askBurnIn();
+  // closeDlg(✕)
+  click(p.get(), QStringLiteral("S22-02-burn"));
+  dlg = visibleDialog<ui::kit::DangerConfirm>(p.get(), QStringLiteral("S22-02-burn-confirm"));
+  ASSERT_NE(dlg, nullptr);
+  dlg->close();
+  EXPECT_FALSE(p->draft().burn_in);
+  EXPECT_TRUE(find(p.get(), QStringLiteral("S22-02-burn"))->isVisible());
+  // openBurn(단추) → confirmBurn
+  click(p.get(), QStringLiteral("S22-02-burn"));
+  dlg = visibleDialog<ui::kit::DangerConfirm>(p.get(), QStringLiteral("S22-02-burn-confirm"));
+  ASSERT_NE(dlg, nullptr);
   dlg->reasonEdit()->setText(QStringLiteral("민원"));
   dlg->nameEdit()->setText(QStringLiteral("정문 PTZ-01"));
   QTest::mouseClick(dlg->executeButton(), Qt::LeftButton);  // confirmBurn
@@ -587,4 +779,129 @@ TEST_F(Handlers, S22NavAndPresetChips) {
   click(p.get(), QStringLiteral("S22-04-preset-2"));
   EXPECT_FALSE(p->ptz().restrict_presets);
   EXPECT_EQ(p->dirtyCount(), 0);
+}
+
+// S22-03 "UNMASK · n명"(사용자별 실효 권한의 UNMASK 비트) · S22-04 홈 복귀 "2분 뒤 · 프리셋 1" · 조작 기록 "✓ 켜짐"
+// · 영상 판 "· 프리셋 1 정문 전경" · 저장됨에서도 저장 단추는 기본 모양(눌러도 보내지 않음)
+TEST_F(Handlers, S22UnmaskHoldersHomePresetAndSavedButton) {
+  cams_["a"]["privacy_masks"]["preset"] = "1";
+  cams_["a"]["ptz_limits"]["home_preset"] = "1";
+  http_.route("GET", "/api/v1/users", [](const auto&) {
+    return Response::json(200, json::array({{{"id", "u1"}}, {{"id", "u2"}}, {{"id", "u3"}}, {{"id", "u4"}, {"enabled", false}}}));
+  });
+  const std::pair<const char*, int> perms[] = {{"u1", 256 | 3}, {"u2", 1}, {"u3", 256}, {"u4", 256}};
+  for (const auto& [id, bits] : perms) {
+    const int v = bits;
+    http_.route("GET", QStringLiteral("/api/v1/users/%1/effective").arg(QLatin1String(id)),
+                [v](const auto&) { return Response::json(200, {{"effective_perms", v}}); });
+  }
+  auto p = privacy();
+  ASSERT_TRUE(waitFor([&] { return find<QPushButton>(p.get(), QStringLiteral("S22-03-roles"))->text() == QStringLiteral("UNMASK · 2명"); }));
+  EXPECT_TRUE(http_.requests("GET", QStringLiteral("/api/v1/users/u4/effective")).isEmpty());  // 비활성 계정은 세지 않는다
+  EXPECT_EQ(http_.requests("GET", QStringLiteral("/api/v1/users/u1/effective")).front().query.queryItemValue(QStringLiteral("camera")),
+            QStringLiteral("a"));
+  EXPECT_EQ(find<QComboBox>(p.get(), QStringLiteral("S22-04-home"))->currentText(), QStringLiteral("2분 뒤 · 프리셋 1"));
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S22-04-audit"))->text(), QStringLiteral("✓ 켜짐"));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S22-01-resolution")), QStringLiteral("1920×1080 · 프리셋 1 정문 전경"));
+  // 위치 확인 → 저장(홈 프리셋은 그대로 돌려보낸다)
+  click(p.get(), QStringLiteral("S22-06-confirm"));
+  click(p.get(), QStringLiteral("S22-save"));
+  ASSERT_TRUE(waitFor([&] { return saveState(p.get(), QStringLiteral("S22-status")) == QStringLiteral("saved"); }));
+  ASSERT_EQ(http_.requests("PUT", QStringLiteral("/api/v1/cameras/a")).size(), 1);
+  EXPECT_EQ(http_.requests("PUT", QStringLiteral("/api/v1/cameras/a")).front().json()["ptz_limits"]["home_preset"], "1");
+  EXPECT_EQ(http_.requests("PUT", QStringLiteral("/api/v1/cameras/a")).front().json()["privacy_masks"]["preset"], "1");
+  // 저장됨 — 단추는 켜져 있지만(와이어프레임 b p) 바꾼 것이 없어 보내지 않는다
+  auto* save = find<QPushButton>(p.get(), QStringLiteral("S22-save"));
+  EXPECT_TRUE(save->isEnabled());
+  QTest::mouseClick(save, Qt::LeftButton);
+  EXPECT_EQ(saveState(p.get(), QStringLiteral("S22-status")), QStringLiteral("saved"));
+  EXPECT_EQ(http_.requests("PUT", QStringLiteral("/api/v1/cameras/a")).size(), 1);
+}
+
+// 사용자 목록을 못 보면(403) 수 대신 "역할 · 권한" 링크 글
+TEST_F(Handlers, S22UnmaskHoldersFallBackToRolesLink) {
+  http_.route("GET", "/api/v1/users",
+              [](const auto&) { return Response::error(403, QStringLiteral("forbidden"), QStringLiteral("user.manage")); });
+  auto p = privacy();
+  ASSERT_TRUE(waitFor([&] { return !http_.requests("GET", QStringLiteral("/api/v1/users")).isEmpty(); }));
+  QApplication::processEvents();
+  EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S22-03-roles"))->text(), QStringLiteral("UNMASK · 역할 · 권한"));
+}
+
+// 화면 상태 — 저장 실패 띠(✕ 저장 실패 · 변경 n개 유지 + [다시 시도] [버리기])
+TEST_F(Handlers, S22SaveFailureBandRetryAndDiscard) {
+  auto fails = std::make_shared<int>(1);
+  http_.route("PUT", "/api/v1/cameras/a", [this, fails](const FakeHttpServer::Request& req) {
+    if ((*fails)-- > 0) return Response::error(500, QStringLiteral("internal"), QStringLiteral("디스크 쓰기 실패"));
+    json patch = req.json();
+    patch.erase("reason");
+    cams_["a"].update(patch);
+    return Response::json(200, cams_["a"]);
+  });
+  auto p = privacy();
+  click(p.get(), QStringLiteral("S22-02-export"));
+  click(p.get(), QStringLiteral("S22-save"));
+  ASSERT_TRUE(waitFor([&] { return saveState(p.get(), QStringLiteral("S22-status")) == QStringLiteral("failed"); }));
+  auto* band = find(p.get(), QStringLiteral("S22-failed"));
+  EXPECT_TRUE(band->isVisible());
+  EXPECT_EQ(text(p.get(), QStringLiteral("S22-failed-text")), QStringLiteral("디스크 쓰기 실패 · 변경 1개 유지"));
+  EXPECT_FALSE(p->draft().exporting);  // 변경은 화면에 남는다
+  click(p.get(), QStringLiteral("S22-retry"));
+  ASSERT_TRUE(waitFor([&] { return saveState(p.get(), QStringLiteral("S22-status")) == QStringLiteral("saved"); }));
+  EXPECT_FALSE(band->isVisible());
+  EXPECT_EQ(cams_["a"]["privacy_masks"]["scopes"]["export"], false);
+  // 버리기 = 되돌리기
+  *fails = 1;
+  click(p.get(), QStringLiteral("S22-02-live"));
+  click(p.get(), QStringLiteral("S22-save"));
+  ASSERT_TRUE(waitFor([&] { return band->isVisible(); }));
+  click(p.get(), QStringLiteral("S22-discard"));
+  EXPECT_FALSE(band->isVisible());
+  EXPECT_TRUE(p->draft().live);
+  EXPECT_EQ(p->dirtyCount(), 0);
+}
+
+// 화면 상태 — 권한 없음(camera.manage 없는 세션) = 읽기 전용(칸 · 스위치 · 캔버스 · 칩 잠김 + 권한 툴팁)
+TEST_F(Handlers, S22ReadOnlyWithoutPermission) {
+  net::SessionManager session;  // 로그인 전 = 권한 없음
+  auto p = std::make_unique<PrivacyPage>(PrivacyPage::Deps{&rest_, nullptr, &session, {}});
+  p->resize(1440, 860);
+  p->show();
+  ASSERT_TRUE(waitFor([&] { return find<ui::kit::ScreenState>(p.get(), QStringLiteral("S22-state"))->state() == SState::Ready; }));
+  EXPECT_TRUE(p->readOnly());
+  EXPECT_EQ(saveState(p.get(), QStringLiteral("S22-status")), QStringLiteral("readonly"));
+  auto* live = find<QAbstractButton>(p.get(), QStringLiteral("S22-02-live"));
+  EXPECT_FALSE(live->isEnabled());
+  EXPECT_TRUE(live->toolTip().contains(QStringLiteral("camera.manage")));
+  EXPECT_FALSE(find<QAbstractButton>(p.get(), QStringLiteral("S22-01-rect"))->isEnabled());
+  EXPECT_FALSE(find<QAbstractButton>(p.get(), QStringLiteral("S22-04-preset-1"))->isEnabled());
+  EXPECT_FALSE(find<QPushButton>(p.get(), QStringLiteral("S22-save"))->isEnabled());
+  EXPECT_EQ(p->askBurnIn(), nullptr);
+  // 캔버스도 읽기 전용 — 끌어도 마스크가 늘지 않는다
+  MaskCanvas* c = p->canvas();
+  QTest::mousePress(c, Qt::LeftButton, {}, QPoint(c->width() / 2, c->height() / 2));
+  QTest::mouseRelease(c, Qt::LeftButton, {}, QPoint(c->width() / 2 + 40, c->height() / 2 + 40));
+  EXPECT_EQ(p->draft().masks.size(), 2u);
+}
+
+// 화면 상태 — 오류(원인 + 다시 시도) → 불러오는 중 → 준비
+TEST_F(Handlers, S22LoadingThenErrorAndRetry) {
+  http_.route("GET", "/api/v1/cameras/a",
+              [](const auto&) { return Response::error(500, QStringLiteral("internal"), QStringLiteral("DB 잠김")); });
+  auto p = std::make_unique<PrivacyPage>(PrivacyPage::Deps{&rest_, nullptr, nullptr, {}});
+  p->resize(1440, 860);
+  p->show();
+  auto* state = find<ui::kit::ScreenState>(p.get(), QStringLiteral("S22-state"));
+  EXPECT_EQ(state->state(), SState::Loading);
+  ASSERT_TRUE(waitFor([&] { return state->state() == SState::Error; }));
+  EXPECT_EQ(state->property("screenState").toString(), QStringLiteral("error"));
+  http_.route("GET", "/api/v1/cameras/a", [this](const auto&) {
+    Response r = Response::json(200, cams_["a"]);
+    r.delay_ms = 400;
+    return r;
+  });
+  emit state->retryRequested();
+  EXPECT_EQ(state->state(), SState::Loading);
+  ASSERT_TRUE(waitFor([&] { return state->state() == SState::Ready; }));
+  EXPECT_EQ(p->draft().masks.size(), 2u);
 }

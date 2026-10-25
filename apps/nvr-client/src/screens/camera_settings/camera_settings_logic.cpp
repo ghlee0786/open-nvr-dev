@@ -196,6 +196,7 @@ json privacyToJson(const PrivacyDraft& d) {
               {"resolution_review", nullptr}};
   if (!d.review_from.isEmpty() || !d.review_to.isEmpty())
     out["resolution_review"] = {{"from", ss(d.review_from)}, {"to", ss(d.review_to)}};
+  if (!d.preset.isEmpty()) out["preset"] = ss(d.preset);
   return out;
 }
 
@@ -231,14 +232,17 @@ PrivacyDraft privacyFromJson(const json& j) {
   const json review = valueOf(j, "resolution_review");
   d.review_from = str(review, "from");
   d.review_to = str(review, "to");
+  d.preset = str(j, "preset");
   return d;
 }
 
 json ptzToJson(const PtzLimits& p) {
   json presets = json::array();
   for (const QString& t : p.presets) presets.push_back(ss(t));
-  return {{"pan", {p.pan_min, p.pan_max}}, {"tilt", {p.tilt_min, p.tilt_max}}, {"home_return_s", p.home_return_s},
-          {"presets", p.restrict_presets ? presets : json()}};
+  json out = {{"pan", {p.pan_min, p.pan_max}}, {"tilt", {p.tilt_min, p.tilt_max}}, {"home_return_s", p.home_return_s},
+              {"presets", p.restrict_presets ? presets : json()}};
+  if (!p.home_preset.isEmpty()) out["home_preset"] = ss(p.home_preset);
+  return out;
 }
 
 PtzLimits ptzFromJson(const json& j) {
@@ -254,6 +258,7 @@ PtzLimits ptzFromJson(const json& j) {
   range("pan", &p.pan_min, &p.pan_max);
   range("tilt", &p.tilt_min, &p.tilt_max);
   p.home_return_s = static_cast<int>(num(j, "home_return_s"));
+  p.home_preset = str(j, "home_preset");
   const json presets = valueOf(j, "presets");
   p.restrict_presets = presets.is_array();
   if (presets.is_array())

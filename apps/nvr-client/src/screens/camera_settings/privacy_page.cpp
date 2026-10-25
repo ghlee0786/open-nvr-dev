@@ -1,6 +1,7 @@
 #include "screens/camera_settings/privacy_page.h"
 
 #include <algorithm>
+#include <memory>
 #include <tuple>
 #include <utility>
 
@@ -60,6 +61,14 @@ QString failReason(const net::ApiResult& r) {
   if (r.error.http_status == 0) return QStringLiteral("서버 응답 없음");
   if (r.error.http_status == 403) return QStringLiteral("권한 없음 · camera.manage 필요");
   return r.error.message.isEmpty() ? QStringLiteral("HTTP %1").arg(r.error.http_status) : r.error.message;
+}
+
+// "프리셋 1 정문 전경" — 기능 조사의 프리셋 이름(없으면 token 만)
+QString presetText(const json& camera, const QString& token) {
+  const json presets = field(field(field(camera, "capabilities"), "ptz"), "presets");
+  for (const json& p : presets.is_array() ? presets : json::array())
+    if (jstr(p, "token") == token) return QStringLiteral("프리셋 %1 %2").arg(token, jstr(p, "name")).trimmed();
+  return QStringLiteral("프리셋 %1").arg(token);
 }
 
 QFrame* sideSection(const QString& name, QWidget* parent) {
@@ -263,7 +272,6 @@ QWidget* PrivacyPage::buildToolbar() {
   camera_box_->setProperty("flat", true);
   camera_box_->setProperty("muted", true);
   camera_box_->setCursor(Qt::PointingHandCursor);
-  camera_box_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
   bar->addWidget(camera_box_);
   connect(camera_box_, &QComboBox::activated, this, [this] { setCamera(camera_box_->currentData().toString()); });
   auto* sep = new QLabel(QStringLiteral("›"), bar);
@@ -500,11 +508,7 @@ QWidget* PrivacyPage::buildMain(QWidget* parent) {
   setChip(export_warn_, QStringLiteral("▲ 재인코딩 · 시간 · 화질 영향"), Tone::Warn);
   row->addWidget(export_warn_);
   row->addStretch(1);
-  scope->box()->addLayout(row);
-  // 원본에 입히기는 둘째 줄 오른쪽(와이어프레임은 flex-wrap — 좁은 폭에서 줄을 바꾼다)
-  row = new QHBoxLayout;
-  row->setSpacing(m::kSpaceMd);
-  row->addStretch(1);
+  // 원본에 입히기는 스위치 줄 오른쪽 끝(와이어프레임 .row 의 flex-grow 뒤)
   burn_ = ui::kit::secondaryButton(QStringLiteral("원본 녹화에 입히기…"), scope);
   burn_->setObjectName(QStringLiteral("S22-02-burn"));
   editors_ << burn_;
@@ -554,7 +558,9 @@ QWidget* PrivacyPage::buildSide(QWidget* parent) {
   mask_list_ = new QListWidget(list);
   mask_list_->setObjectName(QStringLiteral("S22-01-list"));
   mask_list_->setAccessibleName(QStringLiteral("마스크 목록"));
-  mask_list_->setMaximumHeight(m::kRow * 5 + 4);
+  // 높이는 행 수만큼(refreshList) — 목록 아래에 빈 자리가 생기지 않게
+  mask_list_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  mask_list_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
   list->layout()->addWidget(mask_list_);
   no_masks_ = health::mutedLabel(QStringLiteral("마스크 없음 · 도구로 그리기"), list);
   no_masks_->setObjectName(QStringLiteral("S22-01-empty"));
@@ -686,9 +692,6 @@ QWidget* PrivacyPage::buildPtz(QWidget* parent) {
   home_ = new QComboBox(content);
   home_->setObjectName(QStringLiteral("S22-04-home"));
   home_->setAccessibleName(QStringLiteral("홈 복귀"));
-  home_->addItem(QStringLiteral("2분 뒤"), 120);
-  home_->addItem(QStringLiteral("5분 뒤"), 300);
-  home_->addItem(QStringLiteral("안 함"), 0);
   editors_ << home_;
   connect(home_, &QComboBox::currentIndexChanged, this, [this] {
     if (filling_) return;
@@ -704,7 +707,9 @@ QWidget* PrivacyPage::buildPtz(QWidget* parent) {
   presets_box_->setSpacing(m::kSpaceXs);
   grid->addWidget(presets_, 3, 1);
   grid->addWidget(fieldLabel(QStringLiteral("조작 기록"), content), 4, 0);
-  auto* audit = new QLabel(QStringLiteral("✓ 켜짐 · 늘 기록"), content);
+  auto* audit = new QLabel(QStringLiteral("✓ 켜짐"), content);
+  audit->setObjectName(QStringLiteral("S22-04-audit"));
+  audit->setToolTip(QStringLiteral("모든 PTZ 명령(누가 · 어디로)은 늘 감사 로그에 남습니다"));
   health::setTone(audit, Tone::Ok);
   grid->addWidget(audit, 4, 1);
   grid->setColumnStretch(1, 1);
@@ -803,6 +808,7 @@ void PrivacyPage::loadCamera(const QString& id) {
     self->state_->showReady();
     self->refreshState();
     self->loadUnmaskAudit();
+    self->loadUnmaskHolders();
     if (self->isVisible()) self->openLive();
   });
 }
@@ -817,8 +823,20 @@ void PrivacyPage::fillFields() {
   pan_max_->setValue(ptz_.pan_max);
   tilt_min_->setValue(ptz_.tilt_min);
   tilt_max_->setValue(ptz_.tilt_max);
-  if (home_->findData(ptz_.home_return_s) < 0) home_->addItem(QStringLiteral("%1초 뒤").arg(ptz_.home_return_s), ptz_.home_return_s);
-  home_->setCurrentIndex(home_->findData(ptz_.home_return_s));
+  {
+    // 홈 복귀 — "2분 뒤 · 프리셋 1"(홈 프리셋 ptz_limits.home_preset 이 있을 때) · "5분 뒤 · …" · "안 함"
+    home_->clear();
+    QList<int> values = {120, 300, 0};
+    if (!values.contains(ptz_.home_return_s)) values.insert(values.size() - 1, ptz_.home_return_s);
+    const QString home = ptz_.home_preset.isEmpty() ? QString() : QStringLiteral(" · 프리셋 %1").arg(ptz_.home_preset);
+    for (int v : values) {
+      const QString when = v == 0 ? QStringLiteral("안 함")
+                         : v % 60 == 0 ? QStringLiteral("%1분 뒤").arg(v / 60)
+                                       : QStringLiteral("%1초 뒤").arg(v);
+      home_->addItem(v == 0 ? when : when + home, v);
+    }
+    home_->setCurrentIndex(home_->findData(ptz_.home_return_s));
+  }
   fillPresets();
   // 영상 판 비율 · 해상도 = 녹화 프로파일
   const json* rec = findProfile(camera_json_, jstr(camera_json_, "record_profile"));
@@ -938,6 +956,11 @@ void PrivacyPage::refreshList() {
     mask_list_->setItemWidget(it, row);
     if (mk.id == canvas_->selected()) mask_list_->setCurrentItem(it);
   }
+  {
+    // 다섯 줄까지는 행 수만큼, 넘으면 다섯 줄 높이에서 스크롤
+    const int rows = std::clamp(static_cast<int>(draft_.masks.size()), 1, 5);
+    mask_list_->setFixedHeight(rows * (m::kRow + 4) + 2 * mask_list_->frameWidth());
+  }
   mask_count_->setText(QString::number(draft_.masks.size()));
   no_masks_->setVisible(draft_.masks.empty());
   mask_list_->setVisible(!draft_.masks.empty());
@@ -968,13 +991,15 @@ void PrivacyPage::refreshState() {
   pending_->setVisible(have && pending);
   fail_band_->setVisible(!fail_reason_.isEmpty());
   fail_text_->setText(QStringLiteral("%1 · 변경 %2개 유지").arg(fail_reason_).arg(dirty));
-  save_->setEnabled(have && dirty > 0 && !ro && !saving_ && !pending && !(locked && resend_pending_));
+  // 와이어프레임처럼 "✓ 저장됨" 에서도 저장 단추는 기본(파란) 모양 — 바꾼 것이 없으면 눌러도 아무 일 없다(save 가 무시)
+  save_->setEnabled(have && !ro && !saving_ && !pending && !(locked && resend_pending_));
   save_->setToolTip(pending  ? QStringLiteral("서버 준비 중 — privacy_masks · ptz_limits")
                     : locked ? QStringLiteral("서버 전환 중 — 누르면 전환이 끝난 뒤 보냅니다")
                     : ro     ? ui::kit::permissionTooltip(kManage)
                              : ui::kit::tooltipWithKey(QStringLiteral("저장"), QKeySequence::Save));
   revert_->setEnabled(have && dirty > 0 && !saving_);
   camera_box_->setEnabled(dirty == 0 && !saving_ && !locked);
+  fitFlatCombo(camera_box_);
   const bool editable = have && !ro && !saving_ && !locked;
   const QString lock_tip = locked ? QStringLiteral("서버 전환 중 · 변경 잠김") : ro ? ui::kit::permissionTooltip(kManage) : QString();
   for (QWidget* w : editors_) {
@@ -991,8 +1016,12 @@ void PrivacyPage::refreshState() {
     const QVariantMap roles{{QStringLiteral("page"), QStringLiteral("roles")}};
     const bool can = !deps_.can_open || deps_.can_open(QStringLiteral("settings.open"), roles);
     roles_link_->setEnabled(can);
-    roles_link_->setToolTip(can ? QStringLiteral("역할 · 권한에서 UNMASK 권한을 줍니다")
-                                : CameraNav::unavailableTip(QStringLiteral("settings.open"), roles));
+    roles_link_->setText(unmask_holders_ >= 0 ? QStringLiteral("UNMASK · %1명").arg(unmask_holders_)
+                                              : QStringLiteral("UNMASK · 역할 · 권한"));
+    roles_link_->setToolTip(!can ? CameraNav::unavailableTip(QStringLiteral("settings.open"), roles)
+                            : unmask_holders_ >= 0
+                                ? QStringLiteral("이 카메라에 UNMASK 권한이 있는 사용자 %1명 — 역할 · 권한에서 줍니다").arg(unmask_holders_)
+                                : QStringLiteral("역할 · 권한에서 UNMASK 권한을 줍니다"));
   }
   export_warn_->setVisible(draft_.exporting);
   burn_->setVisible(!draft_.burn_in);
@@ -1008,6 +1037,8 @@ void PrivacyPage::refreshState() {
     if (draft_.reviewPending() && !draft_.review_to.isEmpty()) label = draft_.review_to;
     if (review_confirmed_ && !draft_.reviewPending()) label += QStringLiteral(" · 확인됨");
     else if (!draft_.reviewPending() && w > 0) label += QStringLiteral(" · 녹화 채널");
+    // PTZ 카메라: 마스크를 그린 프리셋(privacy_masks.preset) — "· 프리셋 1 정문 전경"
+    if (has_ptz_ && !draft_.preset.isEmpty()) label += QStringLiteral(" · %1").arg(presetText(camera_json_, draft_.preset));
     stage_->setLabel(label);
   }
   live_unmask_label_->setText(draft_.live_unmask ? QStringLiteral("허용") : QStringLiteral("허용 안 함"));
@@ -1042,6 +1073,45 @@ void PrivacyPage::loadUnmaskAudit() {
     if (!last) return self->unmask_recent_->setText(QStringLiteral("기록 없음"));
     const QDateTime at = QDateTime::fromMSecsSinceEpoch(last->at("ts_us").get<qint64>() / 1000);
     self->unmask_recent_->setText(QStringLiteral("%1 · %2").arg(at.toString(QStringLiteral("MM-dd HH:mm")), jstr(*last, "username")));
+  });
+}
+
+void PrivacyPage::loadUnmaskHolders() {
+  unmask_holders_ = -1;
+  if (!deps_.rest || camera_.isEmpty()) return;
+  const int gen = generation_;
+  const QString cam = camera_;
+  QPointer<PrivacyPage> self(this);
+  deps_.rest->get(QStringLiteral("/api/v1/users"), [self, gen, cam](net::ApiResult r) {
+    if (!self || gen != self->generation_ || !r.ok || !r.body.is_array()) return;
+    QStringList ids;
+    for (const json& u : r.body) {
+      const json enabled = field(u, "enabled");
+      if (enabled.is_boolean() && !enabled.get<bool>()) continue;  // 비활성 계정은 세지 않는다
+      if (!jstr(u, "id").isEmpty()) ids << jstr(u, "id");
+    }
+    if (ids.isEmpty()) {
+      self->unmask_holders_ = 0;
+      return self->refreshState();
+    }
+    struct Tally {
+      int left = 0, count = 0;
+      bool failed = false;
+    };
+    auto tally = std::make_shared<Tally>();
+    tally->left = static_cast<int>(ids.size());
+    constexpr qint64 kUnmask = 256;  // PRD R8.2 카메라 권한 비트
+    for (const QString& id : ids) {
+      self->deps_.rest->get(QStringLiteral("/api/v1/users/%1/effective?camera=%2").arg(id, cam), [self, gen, tally](net::ApiResult e) {
+        if (!self || gen != self->generation_) return;
+        const json perms = e.ok ? field(e.body, "effective_perms") : json();
+        if (!perms.is_number_integer()) tally->failed = true;
+        else if (perms.get<qint64>() & kUnmask) ++tally->count;
+        if (--tally->left > 0 || tally->failed) return;
+        self->unmask_holders_ = tally->count;
+        self->refreshState();
+      });
+    }
   });
 }
 

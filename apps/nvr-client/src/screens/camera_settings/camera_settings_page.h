@@ -117,6 +117,14 @@ class CameraSettingsPage : public QWidget {
   void fillTargets();
   // 계약 필드가 서버 JSON 에 있으면 스위치를 켜 두고 값을 넣는다(없으면 비활성 + 서버 준비 중)
   void fillSwitch(class SwitchButton* sw, const char* key, bool def);
+  // 보존 일수 고르기(운영 방침 상한 · 방침 값 표시)
+  void fillRetention(int days);
+  // 비밀번호 칸 — 저장된 비밀번호가 있으면 ●●● 로 채워 두고(서버는 돌려주지 않는다) 누르면 비운다
+  void showPasswordMask(bool on);
+  // 머리 카드 REC 글(초안 모드 · 마지막 세그먼트 닫힌 시각) — 1초마다 다시 쓴다
+  void refreshRec();
+  // 이중 녹화 대기 노드 id(세션의 클러스터 노드 중 지금 노드가 아닌 것). 모르면 빈 글자.
+  QString standbyNode() const;
   QWidget* buildDetail();
   QWidget* buildHead(QWidget* parent);
   QWidget* buildGeneral(QWidget* parent);
@@ -159,6 +167,9 @@ class CameraSettingsPage : public QWidget {
   int generation_ = 0;  // 카메라를 바꾸면 올린다 — 앞 카메라의 늦은 응답을 버린다
   double record_kbps_ = 0;
   QString record_state_;
+  qint64 last_segment_us_ = 0;  // 진단 channels.record.last_segment_us(마지막 세그먼트를 닫은 시각, epoch µs)
+  int rec_ticks_ = 0;           // 1초 틱 — 5번마다 진단을 다시 받는다
+  bool password_mask_ = false;  // 비밀번호 칸이 저장된 비밀번호 표시(●●●)다
   // 같은 그룹(첫 그룹) · 적용 예정
   QString group_name_;
   QStringList group_members_;
@@ -222,7 +233,7 @@ class CameraSettingsPage : public QWidget {
   QLabel* tz_ = nullptr;
   QComboBox* pre_ = nullptr;
   QComboBox* post_ = nullptr;
-  QSpinBox* retention_ = nullptr;
+  QComboBox* retention_ = nullptr;
   QLabel* buffer_changed_ = nullptr;
   QLabel* audio_lock_ = nullptr;
   QPushButton* audio_request_ = nullptr;
