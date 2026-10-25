@@ -1,7 +1,7 @@
 // 카메라 트리(S1-08) 와이어프레임 대조용 화면 — Main.dc.html 왼쪽 트리와 같은 데이터(본관동 › 정문 · 101호 · 102호 ·
 // 1층 로비 · 2층 복도 / 별관동 / 주차장 / 외곽 › 후문)를 가짜 서버(listen(0))로 띄워 1440×900 주 창에 꽂는다.
-// NVR_GRAB_DIR 이 있으면 지역 · 그룹 · 전체 · 서버 전환 중 · 조작 잠금 장면을 PNG 로 남긴다(scripts/e2e-compare.ps1 로
-// 캔버스와 나란히 본다). 없으면 그림은 남기지 않고 장면마다 모양 단언만 한다. 비동기는 모두 조건 대기.
+// NVR_GRAB_DIR 이 있으면 지역 · 그룹 · 전체 · 서버 전환 중 · 조작 잠금(실제 LockManager) · 일시 오류 장면을 PNG 로
+// 남긴다(scripts/e2e-compare.ps1 로 캔버스와 나란히 본다). 그림이 없어도 장면마다 모양 단언은 늘 한다. 비동기는 조건 대기.
 #include <QApplication>
 #include <QDockWidget>
 #include <QDir>
@@ -16,6 +16,7 @@
 #include "net/rest_client.h"
 #include "screens/camera_tree/camera_tree.h"
 #include "screens/installers.h"
+#include "screens/login/lock_manager.h"
 #include "screens/screen_host.h"
 #include "support/fake_http_server.h"
 #include "support/qt_test_util.h"
@@ -96,6 +97,11 @@ class CameraTreeFidelity : public ::testing::Test {
   }
   void TearDown() override { ui::ThemeManager::instance().setTheme(ui::Theme::Dark); }
 
+  static QStringList labels(const CameraTree& t) {
+    QStringList out;
+    for (const Row& r : t.rows()) out << QString(r.depth, QLatin1Char(' ')) + r.label;
+    return out;
+  }
   static QString status(const CameraTree& t, const char* key) {
     QWidget* w = t.rowWidget(t.rowOf(QLatin1String(key)));
     return w ? w->property("status").toString() : QString();
@@ -145,28 +151,79 @@ TEST_F(CameraTreeFidelity, MainBoardScenes) {
     EXPECT_EQ(status(*tree, "d4"), QStringLiteral("online"));  // 연결됐지만 녹화 안 됨
     EXPECT_EQ(status(*tree, "ptz1"), QStringLiteral("recording"));
     save(&window, QStringLiteral("main-region-%1.png").arg(th));
+    const size_t region_rows = tree->rows().size();
 
+    // 지역 장면 모양: 칩 수 = 끊김 1(후문) · 녹화 안 됨 1(복도) · 이벤트 1(로비 DomeCam1), 머리 개수 10/11
+    auto chip = [&](const char* id) { return tree->findChild<QToolButton*>(QStringLiteral("S1-08-filter-") + QLatin1String(id)); };
+    EXPECT_EQ(tree->findChild<QLabel*>(QStringLiteral("S1-08-count"))->text(), QStringLiteral("10/11"));
+    EXPECT_EQ(chip("offline")->text(), QStringLiteral("끊김 1"));
+    EXPECT_EQ(chip("not_recording")->text(), QStringLiteral("녹화 안 됨 1"));
+    EXPECT_EQ(chip("event")->text(), QStringLiteral("이벤트 1"));
+    EXPECT_EQ(tree->rows().front().label, QStringLiteral("본관동"));
+    const QStringList region_labels = labels(*tree);
+    EXPECT_TRUE(region_labels.contains(QStringLiteral("  102호")));
+    EXPECT_FALSE(region_labels.contains(QStringLiteral("   DomeCam3")));  // 102호는 접힘
+
+    // 그룹 장면: 캔버스 Group1 = 정문 PTZ-01 · BulletCam1 · 별관 BulletCam5(그룹 순서), Group2, 야간 순찰(접힘)
     tree->findChild<QPushButton*>(QStringLiteral("S1-08-mode-group"))->click();
     tree->setExpanded(QStringLiteral("g:g3"), false);
+    EXPECT_EQ(tree->mode(), Mode::Group);
+    EXPECT_EQ(labels(*tree), (QStringList{QStringLiteral("Group1 · 정문 감시"), QStringLiteral(" 정문 PTZ-01"),
+                                          QStringLiteral(" BulletCam1"), QStringLiteral(" 별관 BulletCam5"),
+                                          QStringLiteral("Group2 · 주차 관제"), QStringLiteral(" 주차 BulletCam6"),
+                                          QStringLiteral(" 주차 BulletCam7"), QStringLiteral(" 지하 DomeCam8"),
+                                          QStringLiteral("야간 순찰"), QStringLiteral("그룹 없음"), QStringLiteral(" DomeCam3"),
+                                          QStringLiteral(" 로비 DomeCam2")}));
     save(&window, QStringLiteral("main-group-%1.png").arg(th));
+
+    // 전체 장면: 폴더 없이 11대
     tree->findChild<QPushButton*>(QStringLiteral("S1-08-mode-all"))->click();
+    EXPECT_EQ(tree->rows().size(), 11u);
+    for (const Row& r : tree->rows()) EXPECT_FALSE(r.folder);
     save(&window, QStringLiteral("main-all-%1.png").arg(th));
     tree->findChild<QPushButton*>(QStringLiteral("S1-08-mode-region"))->click();
 
+    // 서버 전환 중 장면: 띠 · 개수 –/11 · 칩 수 – (0 이 아니라 모름) · 상태 칩 꺼짐 · 점은 모름
     tree->setSwitching(true);
+    ASSERT_TRUE(waitUntil([&] { return status(*tree, "ptz1") == QLatin1String("unknown"); }, kWait));
+    EXPECT_TRUE(tree->findChild<QWidget*>(QStringLiteral("S1-08-switching"))->isVisible());
+    EXPECT_EQ(tree->findChild<QLabel*>(QStringLiteral("S1-08-count"))->text(), QStringLiteral("–/11"));
+    EXPECT_EQ(chip("offline")->text(), QStringLiteral("끊김 –"));
+    EXPECT_EQ(chip("not_recording")->text(), QStringLiteral("녹화 안 됨 –"));
+    EXPECT_EQ(chip("event")->text(), QStringLiteral("이벤트 –"));
+    EXPECT_FALSE(chip("event")->isEnabled());
     save(&window, QStringLiteral("main-switching-%1.png").arg(th));
     tree->setSwitching(false);
     tree->reload();  // 전환이 끝나면 호출자(설치)가 다시 읽는다
     ASSERT_TRUE(waitUntil([&] { return status(*tree, "d1") == QLatin1String("alarm") && status(*tree, "b9") == QLatin1String("offline"); },
                           kWait));
+    ASSERT_TRUE(waitUntil([&] { return !tree->busy(); }, kWait));
+    tree->selectRow(tree->rowOf(QStringLiteral("ptz1")));
 
-    // 조작 잠금 덮개(S1-18 — 잠금 모듈이 띄우는 것과 같은 이름)가 뜨면 흐리게
-    auto* cover = new QWidget(host.overlayParent());
-    cover->setObjectName(QStringLiteral("S1-18"));
-    cover->show();
-    ASSERT_TRUE(waitUntil([&] { return tree->controlLocked(); }, kWait));
-    save(&window, QStringLiteral("main-lock-%1.png").arg(th));
-    delete cover;
-    EXPECT_FALSE(tree->controlLocked());
+    // 조작 잠금 장면: 실제 잠금 모듈(S1-18 덮개 + 띠)이 뜨면 트리는 흐리고(0.45) 입력이 막힌다
+    {
+      screens::login::LockManager locks(ctx);
+      locks.setIdleIntervalMs(0);
+      locks.setControlLock(true);
+      ASSERT_TRUE(waitUntil([&] { return tree->controlLocked(); }, kWait));
+      EXPECT_TRUE(window.findChild<QWidget*>(QStringLiteral("S1-18-bar")));
+      EXPECT_TRUE(tree->graphicsEffect());
+      QTest::mouseClick(tree->rowWidget(tree->rowOf(QStringLiteral("b1"))), Qt::LeftButton);
+      EXPECT_EQ(tree->selectedKeys(), QStringList{QStringLiteral("ptz1")});
+      save(&window, QStringLiteral("main-lock-%1.png").arg(th));
+    }
+    ASSERT_TRUE(waitUntil([&] { return !tree->controlLocked(); }, kWait));
+
+    // 일시 오류 장면: 한 번 받은 뒤 목록을 새로 받지 못하면 직전 값은 흐리게 · 띠에 원인 + [다시 시도]
+    server.route("GET", "/api/v1/cameras", [](const FakeHttpServer::Request&) {
+      return Response::error(503, QStringLiteral("unavailable"), QStringLiteral("잠시 안 됨"));
+    });
+    tree->reload();
+    ASSERT_TRUE(waitUntil([&] { return !tree->busy() && tree->body()->state() == ui::kit::ScreenState::State::Error; }, kWait));
+    EXPECT_EQ(tree->rows().size(), region_rows);
+    EXPECT_FALSE(tree->rowWidget(0)->isEnabled());
+    EXPECT_TRUE(tree->findChild<QWidget*>(QStringLiteral("stateBanner"))->isVisible());
+    save(&window, QStringLiteral("main-error-%1.png").arg(th));
+    server.route("GET", "/api/v1/cameras", [](const FakeHttpServer::Request&) { return Response::json(200, json::parse(kCameras)); });
   }
 }

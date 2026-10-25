@@ -14,15 +14,15 @@
 | 요소 ID | 이름 | 있음/없음 | 위치 | 크기 | 글 | 색 토큰 | 상태 표시(기호+글자) | `?` 도움말 | 판정 | 메모 |
 |---|---|---|---|---|---|---|---|---|---|---|
 | S1-08 | 트리 패널(도크 `cameraTree`) | 있음 | 왼쪽 도크 | 폭 260(최소 240) | — | 바탕 pn | — | — | 고침 | `sizeHint` 260 = 캔버스 flex-basis(전 240) |
-| S1-08-head | 머리 "카메라 · n/m · ?" | 있음 | 맨 위 | 여백 10 · 12 · 아래 선 | 카메라 · 연결/전체 | tx · 개수 tx3 · 선 ln | — | 있음(오른쪽 끝) | 고침 | 아래 선 · tx3 개수 · tabular 숫자. 제목 크기는 4절 |
-| S1-08-modes | 지역 · 그룹 · 전체 세그먼트 | 있음 | 머리 아래 8 · 12 | 높이 24 · 균등 | 지역 그룹 전체 | 틀 bg/ln2 · 켜짐 acb/act 600 · 꺼짐 tx3 | — | — | 같음 | |
-| S1-08-search | 검색 칸 | 있음 | 8 · 12 | 폭 100% | "이름 · IP 검색" | 입력 QSS(bg · ln3) | — | 툴팁(검색 범위 · Ctrl+Shift+F) | 고침 | 자리 글 · 앞 돋보기 아이콘 뺌(캔버스에 없음) |
-| S1-08-filters | 상태 필터 칩 | 있음 | 검색 아래 · 줄 넘김 | 높이 20 · 간격 6 | 전체 · 끊김 n · 녹화 안 됨 n · 이벤트 n | 칩 ln2 · 끊김 rect · 녹화 안 됨 tx3 · 이벤트 evt · 켜짐 acb/ac/act | ✕(x-circle-fill) · ○(circle) · ⚑(flag-fill) SVG + 글자 | 칩마다 툴팁 | 고침 | 전: 6칩(온라인 · 오프라인 · 녹화 중 · 알람 · 권한 없음) 3줄 → 캔버스 4칩, 폭 260 에서 3 + 1 줄(flex-wrap). '전체'는 켜져도 강조 없음(캔버스) |
+| S1-08-head | 머리 "카메라 · n/m · ?" | 있음 | 맨 위 | 여백 10 · 12 · 아래 선 | 카메라 · 연결/전체 | tx · 개수 tx3 · 선 ln | — | 있음(오른쪽 끝) | 고침(2차) | 1차: 아래 선 · tx3 개수 · tabular 숫자. 2차: 개수가 ? 옆(오른쪽 끝)에 있던 것을 캔버스 .ph 대로 제목 바로 뒤(간격 8)로 — SectionHeader 줄의 제목 다음 자리에 끼움. 시험 `CanvasMetrics…`(간격 6~10 · 머리 왼쪽 절반). 제목 크기는 4절 |
+| S1-08-modes | 지역 · 그룹 · 전체 세그먼트 | 있음 | 머리 아래 8 · 12 | 높이 31(선 1 + 안쪽 2 + 단추 25) · 균등 | 지역 그룹 전체 12.5px | 틀 bg/ln2 · 모서리 7/5 · 켜짐 acb/act 600 · 꺼짐 tx3 | — | — | 고침(2차) | 전: 높이 28 · 13px · 모서리 6/4 → 캔버스 .seg 31 · 12.5px · 7/5. 높이는 QSS(min/max-height)로 — 앱 QSS 가 polish 때 setFixedHeight 를 덮는다. 시험 높이 31 · 단추 25 |
+| S1-08-search | 검색 칸 | 있음 | 8 · 12 | 폭 100% · 높이 31 | "이름 · IP 검색" | 입력 QSS(bg · ln3) | — | 툴팁(검색 범위 · Ctrl+Shift+F) | 고침(2차) | 1차: 자리 글 · 앞 돋보기 아이콘 뺌(캔버스에 없음). 2차: 높이 28 → 31(캔버스 .in 13px · 위아래 7, 초점 2px 선에서도 31). 시험 높이 31 |
+| S1-08-filters | 상태 필터 칩 | 있음 | 검색 아래 · 줄 넘김 | 높이 21 · 좌우 9 · 간격 6 · 11.5px | 전체 · 끊김 n · 녹화 안 됨 n · 이벤트 n(전환 중 n = –) | 칩 ln2 · 끊김 rect · 녹화 안 됨 tx3 · 이벤트 evt · 켜짐 acb/ac/act · 꺼짐 45% | ✕(x-circle-fill) · ○(circle) · ⚑(flag-fill) SVG 12 + 글자 | 칩마다 툴팁(전환 중 = 이유) | 고침(2차) | 1차: 6칩 3줄 → 캔버스 4칩, 폭 260 에서 3 + 1 줄(flex-wrap), '전체'는 켜져도 강조 없음. 2차: 앱 QToolButton 모양이 25 높이 · 넓은 아이콘 간격이라 칩(FilterChip)을 직접 그려 높이 21 · 전체 폭 40 언저리(전 47). 서버 전환 중에는 수 = –, 상태 칩 꺼짐 + 필터 풀림(거짓 '0' · 거짓 빈 상태 없앰). 시험 `CanvasMetrics…`(높이 21 · 전체 폭 36~46) · `ServerSwitching…`(– · 꺼짐 · 툴팁) |
 | S1-08-switching | 서버 전환 중 띠 | 있음(상태 때만) | 칩 아래 | 한 줄(줄바꿈) | 서버 전환 중 · 상태는 전환 뒤 다시 받습니다 | wb · wl · evt | ⟳(arrows-clockwise SVG) + 글자 | — | 고침 | 전: ⟳ 글리프 글자 → SVG 아이콘 |
-| S1-08-list | 행 목록 | 있음 | 나머지 · 위 선 ln | 행 28 | — | pn · ln | — | — | 같음 | 디자인 시스템 '트리 행 24' 와 캔버스 28 중 캔버스 |
-| S1-08-row(폴더) | 폴더 행 | 있음 | 들여쓰기 12 + 16×깊이 | 28 | 이름 · 개수 | 이름 tx 400 · 삼각형 · 개수 tx4 | ▾ ▸ 그림 삼각형 | 툴팁(대수 · 가장 급한 상태) | 고침 | 전: 상태 점 · 500 굵기 → 캔버스대로 점 없음 · 400 |
-| S1-08-row(카메라) | 카메라 행 | 있음 | 들여쓰기 12 + 16×깊이 | 28 | 이름 · 태그(PTZ · 녹화 안 됨 · 끊김) | 점 ok/ev/rec · 빈 점 tx4 · 끊김 글 tx3 · 태그 tx4/rect | 점 + 태그 글자, 이벤트 = ⚑(flag-fill evt) | 툴팁(상태 · 경로) | 고침 | 전: 태그 '알람' 글자 → 캔버스 ⚑. 권한 없음 = 빗금 빈 점 + '권한 없음' |
-| S1-08-row 선택 · 초점 | 선택 행 | 있음 | — | — | — | sel · 초점 1px ac | — | — | 고침 | 초점 테두리 새로(디자인 시스템 '선택과 포커스를 따로') |
+| S1-08-list | 행 목록 | 있음 | 나머지 · 위 선 ln | 행 28 | — | 바탕 pn · 위 선 ln | — | — | 고침(2차) | 1차 대조표의 '같음'은 틀렸다 — 스크롤 영역 viewport · 행 묶음(S1-08-rows)이 앱 바탕 bg 였다(다크 #0B0E12 · 라이트 #EDF0F4 ↔ 캔버스 pn). viewport(`S1-08-viewport`) · 행 묶음에 pn. 시험 `CanvasMetrics…` 가 행 아래 빈 곳 픽셀 = pn(다크 · 라이트) |
+| S1-08-row(폴더) | 폴더 행 | 있음 | 들여쓰기 12 + 16×깊이 · 간격 7 | 28 | 이름 12.5px · 개수 | 이름 tx 400 · 삼각형 · 개수 tx4 | ▾ ▸ 그림 삼각형 | 툴팁(대수 · 가장 급한 상태) | 고침(3차) | 전: 상태 점 · 500 굵기 → 캔버스대로 점 없음 · 400. 2차: 13px → 12.5px · 간격 6 → 7(캔버스 행 gap). 3차: 펼침 삼각형이 캔버스 작은 글리프보다 컸다(▾ 8×5 · ▸ 5×8) → 픽셀 대조로 ▾ 5×3 · ▸ 4×5, 12px 칸 왼쪽 3 |
+| S1-08-row(카메라) | 카메라 행 | 있음 | 들여쓰기 12 + 16×깊이 · 간격 7 | 28 | 이름 12.5px · 태그(PTZ · 녹화 안 됨 · 끊김) | 점 ok/ev/rec · 빈 점 tx4 · 끊김 글 tx3 · 태그 tx4/rect | 점 + 태그 글자, 이벤트 = ⚑(flag-fill evt) | 툴팁(상태 · 경로) | 고침 | 전: 태그 '알람' 글자 → 캔버스 ⚑. 권한 없음 = 빗금 빈 점 + '권한 없음'. 2차: 그룹 모드의 그룹 안 순서 = 그룹 members 순서(캔버스 Group1 = 정문 PTZ-01 · BulletCam1 · 별관 BulletCam5 — 전에는 이름순) |
+| S1-08-row 선택 · 초점 | 선택 행 | 있음 | — | — | — | sel · 초점 1px ac | — | — | 고침 | 초점 테두리 새로(디자인 시스템 '선택과 포커스를 따로'). 시험 `FocusedRowHasAccentRing…`(초점 있으면 왼쪽 끝 픽셀 = ac, 없으면 sel) |
 | S1-08-menu | 오른쪽 클릭 메뉴 | 있음(캔버스 밖) | — | — | 재생 · 녹화 다운로드… · 설정 · 진단 · 지도에서 보기 | 앱 메뉴 QSS | — | 꺼진 항목 툴팁 | 같음 | 권한 없으면 비활성 + "권한: X 필요" |
 
 ## 2-1. DCLogic 처리기 대조(Main.dc.html 중 트리)
@@ -31,7 +31,7 @@
 |---|---|---|---|---|
 | `treeModes[].pick` → `setState({tree: 'region'\|'group'\|'all'})` | 누른 칸만 `.on`, 행 = `trees[tree]` | `S1-08-mode-*` 클릭 → `setMode` → 세그먼트 · 행 다시 만들기 | 됨 | `CanvasTreeModeHandlersSwitchSegmentAndRows` |
 | 처음 상태 `tree: 'region'` | 지역 칸 켜짐 | `Mode::Region` · `S1-08-mode-region` checked | 됨 | 같은 시험 |
-| `lock: true`(상태 보기 '조작 잠금') → `treeStyle + dim` | 트리 opacity 0.45 · 누름 막힘 | 덮개 `S1-18` 이 뜨면 `setControlLocked(true)`(불투명도 0.45 · 속성 controlLocked), 덮개가 지워지면 되돌림. 입력은 잠금 덮개가 막는다 | 됨 | `ControlLockCoverDimsTreeUntilRemoved` · 그림 Main-lock-after |
+| `lock: true`(상태 보기 '조작 잠금') → `treeStyle + dim` | 트리 opacity 0.45 · 누름 막힘(pointer-events:none) | 덮개 `S1-18` 이 뜨면 `setControlLocked(true)`(불투명도 0.45 · 속성 controlLocked), 덮개가 지워지면 되돌림. 잠긴 동안 트리 스스로 앱 이벤트 필터로 누름 · 끌기 · 휠 · 키 · 메뉴 · 툴팁을 버린다 — 떼어 낸(떠 있는) 도크 창에는 주 창 덮개가 없기 때문 | 됨 | `ControlLockCoverDimsTreeUntilRemoved` · `RealControlLockBlocksFloatingDockTree`(실제 LockManager) · 그림 Main-lock-after |
 | `fo: 'switching'`(상태 보기 '서버 전환 중') | 트리 그대로(전역 배너 S1-17) | 트리 위 전환 띠 + 상태 '모름' · 개수 –/n · 목록 · 끌기 유지 | 됨(4절 차이) | `ServerSwitchingBandClearsStatesUntilReload` |
 | 상태 필터 칩(캔버스는 처리기 없음 · 장식) | — | 화면 표대로 누르면 거르기, 같은 칩 다시 = 전체, [전체] = 풀기 | 됨 | `SearchFilterChipsAndSse` |
 | 행(캔버스는 처리기 없음) | — | 클릭 · Ctrl · Shift 선택 · 끌기(폴더 = 빈 칸부터) · 더블클릭 · Enter · 오른쪽 클릭 | 됨 | `MultiSelectAndFolderDrag…` · `DoubleClickAndContextMenu…` · `Keyboard…` |
@@ -43,8 +43,8 @@
 |---|---|---|---|---|
 | 평상 | 가짜 REST(지역 10 · 카메라 11 · 그룹 3 · 진단 · 이벤트) | 같음 | 고침 | img/camera_tree/Main-region-before.png → Main-region-after.png · Main-region-light-after.png · Main-group-after.png |
 | 불러오는 중 | 첫 reload 응답 전(`ScreenState::showLoading`) | 같음(공용 자리표시) | 같음 | 시험 `loaded()` 가 Loading → 다른 상태를 기다림 |
-| 빈 상태 | 카메라 0대 = "등록된 카메라가 없습니다" + [카메라 추가](camera.add) · 검색/필터 0건 = "맞는 카메라가 없습니다" | — | 같음 | `CameraListErrorsEmptyAndTransientFailure` · `SearchFilterChipsAndSse` |
-| 오류 | 5xx = 오류 카드 + [다시 시도], 한 번 받은 뒤의 일시 오류는 목록 유지 | — | 같음 | 같은 시험 |
+| 빈 상태 | 카메라 0대 = "등록된 카메라가 없습니다" + [카메라 추가](camera.add) · 검색/필터 0건 = "맞는 카메라가 없습니다" | — | 고침 | `CameraListErrorsEmptyAndTransientFailure` · `SearchFilterChipsAndSse`. [카메라 추가]는 camera.manage 가 없으면 숨기지 않고 꺼짐 + 툴팁 "권한: 카메라 관리 필요" — `EmptyStateAddCameraNeedsCameraManage` |
+| 오류 | 5xx · 연결 실패 = 오류 카드 + [다시 시도]. 한 번 받은 뒤의 일시 오류(목록 · 그룹 · 지역 · 이벤트 상태)는 직전 값을 흐리게(0.45) 남기고 띠에 "… 새로 받지 못했습니다 — 원인. 흐린 값은 이전 값입니다." + [다시 시도]. 진단을 못 받은 카메라 = '모름' | — | 고침 | `CameraListErrorsEmptyAndTransientFailure` · `FailedStateRefreshIsShownNotSilentlyStale` · 그림 Main-error-after.png(캔버스에 오류 상태 보기가 없어 평상과 나란히) |
 | 권한 없음 | 403 = 권한 없음 카드 · 카메라별 LIVE 없음 = 빗금 점 · 끌기 제외 · 메뉴 비활성 + 툴팁 | — | 같음 | `GlobalPermissionGatesSettingsAndDiagnostics` 등 |
 | 서버 전환 중 | `setSwitching(true)` | 다름(4절) | 남김 | Main-switching-after.png |
 | 저장 실패 | 트리는 저장하지 않는다(배치 저장은 그리드 · LayoutSync) | 해당 없음 | — | |
@@ -65,7 +65,9 @@
 
 ## 5. 전후 이미지
 - img/camera_tree/Main-region-before.png(고치기 전) · Main-region-after.png · Main-region-light-after.png · Main-group-after.png ·
-  Main-switching-after.png · Main-lock-after.png
+  Main-switching-after.png · Main-lock-after.png · Main-error-after.png(3차에 모두 다시 만듦)
+- 라이트 비교는 `-State '{\"theme\":\"light\"}'` 처럼 따옴표를 이스케이프해야 한다 — powershell -File 이 큰따옴표를 지워
+  캔버스가 다크로 그려진다(2차 Main-region-light-after.png 의 왼쪽은 다크였다).
 
 ## 6. 스토리보드 SB 흐름 · 시나리오
 - SB1 컷 1 "폴더 끌어 놓기"(S1-08 · S1-13) → apps/nvr-client/e2e/scenarios/s1-camera-tree-drag.json(그대로 — 카메라 하나 · 여럿 · 그룹 폴더 → 빈 칸부터)

@@ -10,6 +10,7 @@
 //   더블클릭 · Enter = 'live.focusCamera {camera}', 오른쪽 클릭 = 재생 · 녹화 다운로드 · 설정 · 진단 · 지도에서 보기
 //   (권한이 없으면 숨기지 않고 비활성 + 툴팁). locate() = 'camera.locate' 의도(펼치고 고른다).
 //   화면 상태: 불러오는 중 · 빈 상태 · 오류 · 권한 없음 · 서버 준비 중(S1-08-body 의 screenState) + 서버 전환 중 띠.
+//   한 번 받은 뒤의 일시 오류(목록 · 이벤트 상태)는 직전 값을 흐리게 남기고 띠에 원인 + [다시 시도]. 전환 중 칩 수 = –.
 //   루트 속성 treeState = loading|ready|empty|error|no_permission|server_pending|switching(E2E 용).
 // 행은 위젯 하나씩(objectName "S1-08-row-<표시 순서>", 속성 kind · key · label · tag · status · count · selected) —
 // E2E 드라이버가 objectName 으로 찾은 위젯만 누르고 끌 수 있어 항목 뷰 대신 행 위젯을 쓴다(수백 대까지).
@@ -79,7 +80,8 @@ class CameraTree : public QWidget {
   // 서버 전환 중이면 띠를 보이고 상태를 '모름' 으로 둔다(전환이 끝나면 호출자가 reload).
   void setSwitching(bool on);
   bool switching() const { return switching_; }
-  // 조작 잠금(S1-18) 동안 캔버스처럼 흐리게(불투명도 0.45) 둔다 — 입력은 잠금 덮개가 막는다. 루트 속성 controlLocked.
+  // 조작 잠금(S1-18) 동안 캔버스처럼 흐리게(불투명도 0.45) 두고 트리로 가는 입력(누름 · 끌기 · 휠 · 키 · 메뉴 ·
+  // 툴팁)을 트리 스스로도 버린다(캔버스 pointer-events:none — 떼어 낸 도크 창에서도). 루트 속성 controlLocked.
   void setControlLocked(bool on);
   bool controlLocked() const { return control_locked_; }
   void focusSearch();
@@ -124,6 +126,8 @@ class CameraTree : public QWidget {
   // 초점 행의 1px 강조 테두리(선택과 따로)는 트리에 초점이 있을 때만
   void focusInEvent(QFocusEvent* event) override;
   void focusOutEvent(QFocusEvent* event) override;
+  // 조작 잠금 동안만 앱에 걸어 트리(자손 포함)로 가는 입력을 버린다
+  bool eventFilter(QObject* watched, QEvent* event) override;
 
  private:
   friend class TreeRow;
@@ -143,6 +147,10 @@ class CameraTree : public QWidget {
   uint32_t permsOf(const QString& camera) const;
   bool hasGlobal(const QString& perm) const;
   void paintSelection();
+  // 한 번 받은 뒤 새로 받지 못한 것(이 모드가 쓰는 목록 · 이벤트 상태)의 원인 — 비었으면 모두 새것
+  QString staleReason() const;
+  // 빈 상태의 [카메라 추가]는 camera.manage 가 있어야 — 없으면 끄고 툴팁에 이유
+  void gateEmptyAction();
 
   Deps deps_;
   IntentHandler intent_;
@@ -167,6 +175,8 @@ class CameraTree : public QWidget {
   int state_pending_ = 0;  // 아직 답이 오지 않은 상태 요청 수
   bool loaded_ = false;
   bool cameras_seen_ = false, regions_seen_ = false, groups_seen_ = false;  // 한 번이라도 받았다
+  // 한 번 받은 뒤의 일시 오류(연결 실패 · 5xx) 원인 — 비어 있지 않으면 직전 값을 흐리게 두고 띠에 원인 + [다시 시도]
+  QString cameras_err_, regions_err_, groups_err_, events_err_;
   bool switching_ = false;
   bool control_locked_ = false;
   int refresh_ms_ = kRefreshMs;

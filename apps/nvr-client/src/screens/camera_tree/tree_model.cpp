@@ -182,7 +182,7 @@ std::vector<Row> buildRows(const BuildInput& in) {
         if (g.members.contains(c.id)) words << g.name;
       search_path[c.id] = words.join(QLatin1Char(' '));
     }
-  // 검색 · 필터에 맞는 카메라를 이름순으로
+  // 검색 · 필터에 맞는 카메라를 이름순으로(그룹 모드의 그룹 안만 그룹 순서)
   std::vector<const Camera*> visible;
   if (in.cameras)
     for (const Camera& c : *in.cameras)
@@ -257,9 +257,17 @@ std::vector<Row> buildRows(const BuildInput& in) {
       std::stable_sort(groups.begin(), groups.end(), [](const Group& a, const Group& b) {
         return a.sort != b.sort ? a.sort < b.sort : byName(a.name, b.name);
       });
+      // 그룹 안은 그룹이 정한 순서(members) 그대로 — 캔버스 Group1 = 정문 PTZ-01 · BulletCam1 · 별관 BulletCam5
       for (const Group& g : groups)
         addFolder(rows, QStringLiteral("g:") + g.id, g.name, g.name, 0, [&](std::vector<Row>& sub, QStringList& cams) {
-          addCameras(sub, cams, 1, [&](const Camera& c) { return g.members.contains(c.id); });
+          std::set<QString> placed;
+          for (const QString& id : g.members) {
+            if (!placed.insert(id).second) continue;
+            auto it = std::find_if(visible.begin(), visible.end(), [&](const Camera* c) { return c->id == id; });
+            if (it == visible.end()) continue;
+            sub.push_back(cameraRow(**it, 1));
+            cams << id;
+          }
         });
       const auto loose = [&](const Camera& c) {
         return std::none_of(groups.begin(), groups.end(), [&](const Group& g) { return g.members.contains(c.id); });
