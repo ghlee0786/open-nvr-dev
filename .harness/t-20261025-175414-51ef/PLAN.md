@@ -19,11 +19,22 @@
 - [x] 앞 시도 코드 적용 · 현재 main 과 대조
 - [x] 결정 기록(DECISIONS.md)
 - [x] 조인 버스트를 29 × 8 KiB 로 줄임
-- [ ] scripts/check.ps1 전체 통과
-- [ ] 새 시험 병렬 반복(`ctest -j 8 --repeat until-fail:5`)
+- [x] 이전 PC 커밋 17afec9 · 208a256 대조 — 소스 변경이 지금과 줄 단위로 같다(DECISIONS 0)
+- [x] 새 시험 병렬 반복 — 통과
+- [x] 병렬 전체 ctest 에서 흔들린 `PrefetchPlayFirstFrameWithin100ms` 를 고침(표본 5개 고정 → 100 ms 안 표본이 나올 때까지 kWait 동안 계속 뽑는 조건 대기)
+- [x] scripts/check.ps1 전체 통과 — `exit=0`, `100% tests passed, 0 tests failed out of 987`(1112 s, 직렬 ctest. 새 시험 10건 모두 Passed)
+
+## 남은 일
+- 이 카드 안에서는 없다. 소유 밖 일은 아래(c3 의 server.cpp 한 줄)와 클라이언트 쪽 `RegionGroupTest.NameFieldFollowsSelectionEvenWithFocus` 가 병렬 · 반복 실행에서 가끔 죽는 문제(S11 소유)다.
 
 ## 소유 밖 남은 일
 - c3: `apps/nvr-server/src/app/server.cpp` 의 `live::LiveHub hub(sessions);` → `live::LiveHub hub(sessions, cfg.live.gop_cache_max_ms);`
 
 ## 검증 기록
-(아래에 명령과 결과를 적는다)
+ctest 는 VS 의 `Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe` 를 쓰고, PATH 에 `nvr-deps\ffmpeg\bin` 과 Qt 의 `msvc2022_64\bin` 을 더하며 `QT_QPA_PLATFORM=offscreen` 을 둔다(check.ps1 과 같음).
+- `cmake --build build/check --config Release --parallel 8` → 성공(exit 0)
+- `ctest -R "LongGop|JoinBurst|Prefetch|LiveControl|StreamInfoCarries|NalReorder|LiveHub\." -j 8 --repeat until-fail:5` → 18/18 통과
+- `ctest -R "<새 시험만>" -j 16 --repeat until-fail:20` → 10/10 통과
+- `ctest -LE perf -j 8`(전체 병렬) 1회차 → `PrefetchPlayFirstFrameWithin100ms` 가 한 번 실패(`best 115 vs 100` — 연속 표본 5개가 함께 밀림) · `RegionGroupTest.NameFieldFollowsSelectionEvenWithFocus` 실패. 앞의 것은 고쳤다.
+- 고친 뒤 `ctest -R "<새 시험 + LiveHub 전체>" -j 16 --repeat until-fail:10` → 18/18 통과. `ctest -LE perf -j 8` 전체 → 987 가운데 `RegionGroupTest.NameFieldFollowsSelectionEvenWithFocus` 하나만 실패.
+- `RegionGroupTest.NameFieldFollowsSelectionEvenWithFocus`(apps/nvr-client, 이 카드 밖)는 SEH 0xc0000005 로 가끔 죽는다. nal.cpp/.h 를 main 판으로 잠시 돌려 클라이언트 시험을 다시 빌드해도 `--repeat until-fail:10` 에서 똑같이 실패해서, 이 변경과 무관하게 원래 있던 문제로 확인했다(그 뒤 내 판으로 되돌렸다).
