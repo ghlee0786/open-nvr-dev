@@ -1,6 +1,6 @@
 {
   "name": "s17-emap",
-  "description": "S17 E-map — 데모에는 지역이 없어 S11 에서 지역 하나를 만들고 카메라를 넣는다 → emap.open → 실서버 GET /regions · /cameras · /maps(없음 = 평면도 서버 준비 중 칩) → 평면도 없음 빈 상태 → [편집] → 목록 행을 평면도로 끌어 놓기(카메라 MIME) → [저장](PUT /cameras/{id} map_id · map_x · map_y) → 아이콘 · 미리보기 → 캔버스 S17 과 비교 → 지역 삭제로 데모 데이터 되돌림",
+  "description": "S17 E-map(창 › E-map — SB3 알람 처리의 '어디서' 확인 · S16-02 인접 카메라) — 데모에는 지역이 없어 S11 에서 지역 하나를 만들고 카메라를 넣는다 → emap.open → 실서버 GET /regions · /cameras · /maps(없음 = 평면도 서버 준비 중 칩) → 판 안 '평면도 없음' 카드(S17-01-state) → 카드의 [카메라 배치하기](startEdit) → 목록 행을 판으로 끌어 놓기(카메라 MIME) → [편집 중] 끄기 = 버림 + 10초 되돌리기 토스트 → 되돌리기 → [저장](PUT /cameras/{id} map_id · map_x · map_y) → 시야각 · 깜박임 토글 · 확대 + − 맞춤 → 목록 행 = 미리보기 → ✕ 닫기 → 캔버스 S17 과 비교 → 지역 삭제로 데모 데이터 되돌림",
   "steps": [
     { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
     { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
@@ -22,30 +22,54 @@
 
     { "note": "창 › E-map", "pause": 800, "cmd": "invoke", "intent": "emap.open", "args": {} },
     { "cmd": "wait", "objectName": "S17", "timeout_ms": 10000 },
-    { "note": "평면도 · 놓인 카메라 · 하위 지역이 없다 = 평면도 없음", "cmd": "wait", "objectName": "S17-state", "property": "screenState", "value": "empty", "timeout_ms": 15000 },
+    { "cmd": "wait", "objectName": "S17-state", "property": "screenState", "value": "ready", "timeout_ms": 15000 },
+    { "note": "평면도 · 놓인 카메라 · 하위 지역이 없다 = 판 안 '평면도 없음' 카드", "cmd": "wait", "objectName": "S17-01-state", "property": "screenState", "value": "empty", "timeout_ms": 15000 },
+    { "cmd": "state", "objectName": "S17-01-state-title", "expect": { "text": "평면도 없음 · E2E 1층" } },
     { "cmd": "state", "objectName": "S17-01-path", "expect": { "text": "E2E 1층" } },
-    { "note": "실서버에는 지도 API 가 없다", "cmd": "state", "objectName": "S17-01-plan", "expect": { "visible": true } },
+    { "note": "실서버에는 지도 API 가 없다 — 칩 · 시야각 꺼짐", "cmd": "state", "objectName": "S17-01-plan", "expect": { "visible": true } },
+    { "cmd": "state", "objectName": "S17-01-cones", "expect": { "enabled": false } },
     { "cmd": "state", "objectName": "S17-02-count", "expect": { "text": "1" } },
     { "cmd": "state", "objectName": "S17-04", "expect": { "visible": false } },
+    { "cmd": "state", "objectName": "S17-legend", "expect": { "visible": false } },
+    { "pause": 800, "cmd": "grab", "objectName": "emap", "path": "emap-empty.png" },
 
-    { "note": "편집 — 평면도 올리기는 서버 준비 중이라 꺼짐", "cmd": "click", "objectName": "S17-05-edit" },
+    { "note": "카드의 [카메라 배치하기] = startEdit — 평면도 올리기는 서버 준비 중이라 꺼짐", "cmd": "click", "objectName": "S17-01-state-action" },
     { "cmd": "wait", "objectName": "S17-05", "timeout_ms": 5000 },
+    { "cmd": "state", "objectName": "S17-05-edit", "expect": { "text": "편집 중" } },
     { "cmd": "state", "objectName": "S17-05-image", "expect": { "enabled": false } },
-    { "cmd": "wait", "objectName": "S17-state", "property": "screenState", "value": "ready", "timeout_ms": 5000 },
-    { "note": "목록 행을 평면도로 끌어 놓기", "cmd": "drag", "from": "S17-02-list-row-0", "to": "S17-01" },
+    { "cmd": "state", "objectName": "S17-05-draw", "expect": { "enabled": false } },
+    { "cmd": "wait", "objectName": "S17-01-state", "property": "screenState", "value": "ready", "timeout_ms": 5000 },
+    { "note": "목록 행을 판으로 끌어 놓기", "cmd": "drag", "from": "S17-02-list-row-0", "to": "S17-01" },
     { "cmd": "wait", "objectName": "S17-05-status", "property": "saveState", "value": "dirty", "timeout_ms": 5000 },
+    { "note": "[편집 중] 끄기 = 바꾼 것 버림 + 10초 되돌리기 토스트", "cmd": "click", "objectName": "S17-05-edit" },
+    { "cmd": "state", "objectName": "S17-05", "expect": { "visible": false } },
+    { "cmd": "wait", "objectName": "toast", "timeout_ms": 3000 },
+    { "cmd": "click", "objectName": "toastUndo" },
+    { "note": "되돌리면 편집 · 초안이 다시", "cmd": "wait", "objectName": "S17-05-status", "property": "saveState", "value": "dirty", "timeout_ms": 5000 },
     { "note": "저장 — PUT /cameras/{id}", "cmd": "click", "objectName": "S17-05-save" },
     { "cmd": "wait", "objectName": "S17-05-status", "property": "saveState", "value": "saved", "timeout_ms": 10000 },
-    { "cmd": "wait", "objectName": "S17-state", "property": "screenState", "value": "ready", "timeout_ms": 10000 },
+    { "cmd": "wait", "objectName": "S17-01-state", "property": "screenState", "value": "ready", "timeout_ms": 10000 },
     { "cmd": "state", "objectName": "S17-05", "expect": { "visible": false } },
-    { "cmd": "state", "objectName": "S17-01" },
+    { "cmd": "state", "objectName": "S17-legend", "expect": { "visible": true } },
 
-    { "note": "목록 행 = 미리보기", "cmd": "click", "objectName": "S17-02-list-row-0" },
+    { "note": "toggleBlink · 확대(zoomIn ×2 = 1.5) · 맞춤", "cmd": "click", "objectName": "S17-01-blink" },
+    { "cmd": "state", "objectName": "S17-01", "expect": { "property": { "blinking": false } } },
+    { "cmd": "click", "objectName": "S17-01-blink" },
+    { "cmd": "click", "objectName": "S17-01-zoom-in" },
+    { "cmd": "click", "objectName": "S17-01-zoom-in" },
+    { "cmd": "wait", "objectName": "S17-01", "property": "zoom", "value": "1.5", "timeout_ms": 3000 },
+    { "cmd": "click", "objectName": "S17-01-zoom-fit" },
+    { "cmd": "wait", "objectName": "S17-01", "property": "zoom", "value": "1", "timeout_ms": 3000 },
+
+    { "note": "목록 행 = 미리보기(c.pick)", "cmd": "click", "objectName": "S17-02-list-row-0" },
     { "cmd": "wait", "objectName": "S17-04", "timeout_ms": 5000 },
     { "cmd": "state", "objectName": "S17-04-name" },
+    { "cmd": "state", "objectName": "S17-04-clock" },
     { "cmd": "state", "objectName": "S17-04-live", "expect": { "enabled": true } },
     { "cmd": "state", "objectName": "S17-04-playback", "expect": { "enabled": true } },
     { "pause": 1500, "cmd": "grab", "objectName": "emap", "path": "emap.png" },
+    { "note": "closeSel(✕)", "cmd": "click", "objectName": "S17-04-close" },
+    { "cmd": "state", "objectName": "S17-04", "expect": { "visible": false } },
     { "note": "같은 의도를 다시 부르면 같은 창", "cmd": "invoke", "intent": "emap.open", "args": {} },
     { "cmd": "wait", "objectName": "S17", "timeout_ms": 3000 },
 
@@ -58,5 +82,8 @@
     { "cmd": "wait", "objectName": "S11-04-state", "property": "screenState", "value": "empty", "timeout_ms": 10000 },
     { "cmd": "wait", "objectName": "S11-status", "property": "saveState", "value": "saved", "timeout_ms": 10000 }
   ],
-  "compare": [{ "board": "S17", "image": "emap.png" }]
+  "compare": [
+    { "board": "S17", "image": "emap.png" },
+    { "board": "S17", "image": "emap-empty.png", "state": "{\"view\":\"f2\",\"sel\":\"\"}" }
+  ]
 }

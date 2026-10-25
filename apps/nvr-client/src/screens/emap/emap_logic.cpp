@@ -229,15 +229,26 @@ QStringList siblingMaps(const RegionIndex& index, const QString& map) {
   return out;
 }
 
-QList<Hotspot> autoHotspots(const QStringList& children) {
+QList<Hotspot> autoHotspots(const QStringList& children, bool full) {
   QList<Hotspot> out;
   const int n = int(children.size());
   if (n == 0) return out;
-  const int cols = std::min(n, 3), rows = (n + cols - 1) / cols;
-  // 위쪽 절반 안에 상자를 두어 아래에는 놓인 카메라 아이콘이 보이게 한다
-  const double gap = 0.04, w = (1.0 - gap * (cols + 1)) / cols, h = std::min(0.3, (0.6 - gap * (rows + 1)) / rows);
-  for (int i = 0; i < n; ++i)
-    out << Hotspot{children[i], QRectF(gap + (i % cols) * (w + gap), gap + (i / cols) * (h + gap), w, h)};
+  if (!full) {
+    // 위쪽 절반 안에 상자를 두어 아래에는 놓인 카메라 아이콘이 보이게 한다
+    const int cols = std::min(n, 3), rows = (n + cols - 1) / cols;
+    const double gap = 0.04, w = (1.0 - gap * (cols + 1)) / cols, h = std::min(0.3, (0.6 - gap * (rows + 1)) / rows);
+    for (int i = 0; i < n; ++i)
+      out << Hotspot{children[i], QRectF(gap + (i % cols) * (w + gap), gap + (i / cols) * (h + gap), w, h)};
+    return out;
+  }
+  // 판 전체(캔버스 캠퍼스 보기: 위 줄 2개 · 아래 줄 넓은 1개) — 마지막 줄은 남은 상자가 줄을 채운다
+  const int cols = n == 1 ? 1 : n <= 4 ? 2 : 3, rows = (n + cols - 1) / cols;
+  const double gap = 0.08, h = (1.0 - gap * (rows + 1)) / rows;
+  for (int i = 0; i < n; ++i) {
+    const int row = i / cols, in_row = std::min(cols, n - row * cols), col = i % cols;
+    const double w = (1.0 - gap * (in_row + 1)) / in_row;
+    out << Hotspot{children[i], QRectF(gap + col * (w + gap), gap + row * (h + gap), w, h)};
+  }
   return out;
 }
 
@@ -252,18 +263,26 @@ QList<Op> saveOps(const QString& map, const Draft& draft, const Plan* plan) {
   for (auto it = draft.moved.cbegin(); it != draft.moved.cend(); ++it)
     ops << Op{"PUT", QStringLiteral("/api/v1/cameras/") + it.key(),
               {{"map_id", ss(map)}, {"map_x", it.value().x()}, {"map_y", it.value().y()}}};
-  if (!draft.cones.isEmpty()) {
+  if (!draft.cones.isEmpty() || !draft.hotspots.isEmpty()) {
     QMap<QString, Cone> cones = plan ? plan->cones : QMap<QString, Cone>();
     for (auto it = draft.cones.cbegin(); it != draft.cones.cend(); ++it) cones.insert(it.key(), it.value());
     json cams = json::array(), spots = json::array();
     for (auto it = cones.cbegin(); it != cones.cend(); ++it) cams.push_back(coneToJson(it.key(), it.value()));
-    if (plan)
-      for (const Hotspot& h : plan->hotspots)
-        spots.push_back({{"region_id", ss(h.region)}, {"x", h.rect.x()}, {"y", h.rect.y()}, {"w", h.rect.width()},
-                         {"h", h.rect.height()}});
+    for (const Hotspot& h : mergedHotspots(plan, draft))
+      spots.push_back({{"region_id", ss(h.region)}, {"x", h.rect.x()}, {"y", h.rect.y()}, {"w", h.rect.width()},
+                       {"h", h.rect.height()}});
     ops << Op{"PUT", base, {{"cameras", cams}, {"hotspots", spots}}};
   }
   return ops;
+}
+
+QList<Hotspot> mergedHotspots(const Plan* plan, const Draft& draft) {
+  QList<Hotspot> out;
+  if (plan)
+    for (const Hotspot& h : plan->hotspots)
+      if (!draft.hotspots.contains(h.region)) out << h;
+  for (auto it = draft.hotspots.cbegin(); it != draft.hotspots.cend(); ++it) out << Hotspot{it.key(), it.value()};
+  return out;
 }
 
 QString planType(const QString& file_name, const QByteArray& head) {

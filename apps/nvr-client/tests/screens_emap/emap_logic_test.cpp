@@ -110,6 +110,37 @@ TEST(EmapLogic, HierarchySummaryAndSiblings) {
   ASSERT_EQ(boxes.size(), 4);
   for (const auto& b : boxes) EXPECT_TRUE(QRectF(0, 0, 1, 1).contains(b.rect));
   EXPECT_FALSE(boxes[0].rect.intersects(boxes[1].rect));
+  // 놓인 카메라가 없는 캠퍼스 보기: 판 전체 — 위 줄 2개 · 아래 줄 넓은 1개(캔버스 본관동 · 별관동 / 주차장)
+  const auto full = autoHotspots({QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("c")}, true);
+  ASSERT_EQ(full.size(), 3);
+  for (const auto& b : full) EXPECT_TRUE(QRectF(0, 0, 1, 1).contains(b.rect));
+  EXPECT_DOUBLE_EQ(full[0].rect.top(), full[1].rect.top());
+  EXPECT_GT(full[2].rect.top(), full[0].rect.bottom());
+  EXPECT_GT(full[2].rect.width(), full[0].rect.width());
+  EXPECT_FALSE(full[0].rect.intersects(full[1].rect));
+  EXPECT_FALSE(full[1].rect.intersects(full[2].rect));
+}
+
+TEST(EmapLogic, DrawnHotspotsOverrideServerOnes) {
+  Plan plan;
+  plan.id = QStringLiteral("f1");
+  plan.hotspots = {Hotspot{QStringLiteral("gate"), QRectF(0.1, 0.1, 0.2, 0.2)},
+                   Hotspot{QStringLiteral("dock"), QRectF(0.5, 0.5, 0.2, 0.2)}};
+  Draft d;
+  d.hotspots.insert(QStringLiteral("gate"), QRectF(0.3, 0.3, 0.1, 0.1));
+  d.hotspots.insert(QStringLiteral("yard"), QRectF(0.7, 0.1, 0.1, 0.1));
+  EXPECT_EQ(d.count(), 2);
+  const auto merged = mergedHotspots(&plan, d);
+  ASSERT_EQ(merged.size(), 3);
+  EXPECT_EQ(merged[0].region, QStringLiteral("dock"));  // 서버 것(초안에 없는 것) 먼저
+  EXPECT_EQ(merged[1].rect, QRectF(0.3, 0.3, 0.1, 0.1));
+  // 핫스팟만 바꿔도 PUT /maps/{id} 하나 — 부채꼴은 서버 값 그대로 함께 보낸다
+  plan.cones.insert(QStringLiteral("c1"), Cone{90, 60, 0.2});
+  const auto ops = saveOps(QStringLiteral("f1"), d, &plan);
+  ASSERT_EQ(ops.size(), 1);
+  EXPECT_EQ(ops[0].path, QStringLiteral("/api/v1/maps/f1"));
+  EXPECT_EQ(ops[0].body["hotspots"].size(), 3u);
+  EXPECT_EQ(ops[0].body["cameras"].size(), 1u);
 }
 
 TEST(EmapLogic, SaveOpsOrderAndBodies) {

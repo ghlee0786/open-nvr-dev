@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include <QApplication>
+#include <QDateTime>
 #include <QDrag>
 #include <QDragEnterEvent>
 #include <QFontMetrics>
@@ -27,8 +28,6 @@ namespace {
 
 constexpr int kDot = 14;          // 원 반지름(캔버스 28px 원)
 constexpr int kBlinkMs = 500;     // 1초 주기(캔버스 emblink 1s steps)
-constexpr double kMinZoom = 0.5, kMaxZoom = 4.0;
-constexpr double kBlankAspect = 16.0 / 10.0;  // 평면도가 없을 때 판 비율
 
 QColor tok(const char* name) { return ui::ThemeManager::instance().color(QString::fromLatin1(name)); }
 
@@ -66,6 +65,7 @@ EmapCanvas::EmapCanvas(QWidget* parent) : QWidget(parent), blink_timer_(new QTim
   blink_timer_->setInterval(kBlinkMs);
   connect(blink_timer_, &QTimer::timeout, this, [this] {
     phase_ = !phase_;
+    refreshTimer();  // 10초가 지난 카메라는 멈춘다(고리는 남는다)
     update();
   });
   connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, this, qOverload<>(&QWidget::update));
@@ -80,6 +80,11 @@ void EmapCanvas::setPlanImage(const QImage& image) {
 
 void EmapCanvas::setPins(const QList<Pin>& pins) {
   pins_ = pins;
+  // 이벤트 · 알람을 처음 본 시각 — 깜박임은 그때부터 10초
+  QMap<QString, qint64> since;
+  for (const Pin& p : pins_)
+    if (attention(p.status)) since.insert(p.id, attention_since_.value(p.id, nowMs()));
+  attention_since_ = since;
   refreshProps();
   refreshTimer();
   update();
@@ -100,11 +105,21 @@ void EmapCanvas::setSelected(const QString& camera) {
 void EmapCanvas::setEditing(bool on) {
   editing_ = on;
   setProperty("editing", on);
+  if (!on) setDrawMode(false);
+  update();
+}
+
+void EmapCanvas::setDrawMode(bool on) {
+  draw_ = on && editing_;
+  draw_rect_.reset();
+  setProperty("drawMode", draw_);
+  setCursor(draw_ ? Qt::CrossCursor : Qt::ArrowCursor);
   update();
 }
 
 void EmapCanvas::setShowCones(bool on) {
   cones_ = on;
+  setProperty("showCones", on);
   update();
 }
 
@@ -120,9 +135,15 @@ void EmapCanvas::setReducedMotion(bool on) {
   update();
 }
 
+qint64 EmapCanvas::nowMs() const { return clock_ ? clock_() : QDateTime::currentMSecsSinceEpoch(); }
+
+bool EmapCanvas::pinBlinks(const Pin& pin) const {
+  if (!blink_ || reduced_ || !attention(pin.status)) return false;
+  return nowMs() - attention_since_.value(pin.id, nowMs()) < kBlinkLimitMs;
+}
+
 bool EmapCanvas::blinking() const {
-  if (!blink_ || reduced_) return false;
-  return std::any_of(pins_.begin(), pins_.end(), [](const Pin& p) { return attention(p.status); });
+  return std::any_of(pins_.begin(), pins_.end(), [this](const Pin& p) { return pinBlinks(p); });
 }
 
 void EmapCanvas::setZoom(double zoom) {
@@ -150,14 +171,17 @@ void EmapCanvas::refreshProps() {
   setProperty("cameraStates", states);
   setProperty("hasPlanImage", !image_.isNull());
   setProperty("hotspotCount", int(spots_.size()));
+  setProperty("buildingView", std::any_of(spots_.begin(), spots_.end(), [](const Spot& s) { return s.building; }));
   setProperty("zoom", zoom_);
 }
 
 // ---------------------------------------------------------------- 좌표
 
 QRectF EmapCanvas::planRect() const {
-  const QRectF area = QRectF(rect()).adjusted(m::kSpaceXl, m::kSpaceXl, -m::kSpaceXl, -m::kSpaceXl);
-  const double aspect = image_.isNull() ? kBlankAspect : double(image_.width()) / std::max(1, image_.height());
+  // 지도 틀 안쪽 전체(1px 테두리 안). 평면도가 있으면 그 비율로 가운데 맞춤 — 없으면 틀 전체가 판이다.
+  const QRectF area = QRectF(rect()).adjusted(1, 1, -1, -1);
+  const double aspect = image_.isNull() ? area.width() / std::max(1.0, area.height())
+                                        : double(image_.width()) / std::max(1, image_.height());
   QSizeF size(area.width(), area.width() / aspect);
   if (size.height() > area.height()) size = QSizeF(area.height() * aspect, area.height());
   size *= zoom_;
@@ -212,37 +236,38 @@ const EmapCanvas::Spot* EmapCanvas::spotAt(QPointF p) const {
 void EmapCanvas::paintEvent(QPaintEvent*) {
   QPainter p(this);
   p.setRenderHint(QPainter::Antialiasing);
-  p.fillRect(rect(), tok("ch"));
+  // 지도 틀: 바깥은 앱 바탕, 안은 ch · ln 테두리 · 둥근 모서리(캔버스 border-radius 8)
+  p.fillRect(rect(), tok("bg"));
+  const QRectF frame = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+  QPainterPath clip;
+  clip.addRoundedRect(frame, m::kRadiusLg, m::kRadiusLg);
+  p.setPen(Qt::NoPen);
+  p.setBrush(tok("ch"));
+  p.drawPath(clip);
+  p.save();
+  p.setClipPath(clip);
   const QRectF plan = planRect();
 
   if (image_.isNull()) {
-    p.setPen(QPen(tok("ln3"), 3));
-    p.setBrush(tok("tb"));
-    p.drawRect(plan);
+    // 평면도 없는 지도에 그릴 것(건물 상자 · 위치만 있는 카메라)이 있으면 판 전체가 도구줄 바탕(캔버스 캠퍼스 보기),
+    // 없으면(판 안 상태 카드 — 불러오는 중 · 오류) 틀 바탕(ch) 그대로
+    if (!pins_.isEmpty() || !spots_.isEmpty()) p.fillRect(plan, tok("tb"));
   } else {
     p.setRenderHint(QPainter::SmoothPixmapTransform);
     p.drawImage(plan, image_);
   }
 
-  // 하위 지역 핫스팟(S17-03)
-  for (const Spot& s : spots_) {
-    const QRectF r = *spotRect(s.hotspot.region);
-    const bool ev = s.summary.events > 0;
-    QPen pen(ev ? tok("ev") : tok("ac"), 2, Qt::DashLine);
-    p.setPen(pen);
-    p.setBrush(image_.isNull() ? tok("pn") : Qt::transparent);
-    p.drawRoundedRect(r, m::kRadiusMd, m::kRadiusMd);
-    QFont title = ui::uiFont(m::kTextBody, QFont::DemiBold);
-    QFont meta = ui::uiFont(m::kTextSm);
-    const int th = QFontMetrics(title).height(), mh = QFontMetrics(meta).height();
-    QRectF tr(r.left(), r.center().y() - (th + mh) / 2.0, r.width(), th);
-    p.setFont(title);
-    p.setPen(tok("ac"));
-    p.drawText(tr, Qt::AlignCenter, s.name + QStringLiteral(" ›"));
-    p.setFont(meta);
-    p.setPen(ev ? tok("evt") : tok("tx3"));
-    p.drawText(tr.translated(0, th), Qt::AlignCenter,
-               QStringLiteral("카메라 %1 · 이벤트 %2").arg(s.summary.cameras).arg(s.summary.events));
+  // 하위 지역(S17-03): 평면도 위 점선 핫스팟 · 평면도 없는 지도의 건물 상자
+  for (const Spot& s : spots_) paintSpot(p, s);
+
+  // 그리는 중인 하위 지역(편집)
+  if (draw_rect_) {
+    const QRectF r(toWidget(draw_rect_->topLeft()), toWidget(draw_rect_->bottomRight()));
+    p.setPen(QPen(tok("ac"), 2, Qt::DashLine));
+    QColor fill = tok("acb");
+    fill.setAlphaF(0.4f);
+    p.setBrush(fill);
+    p.drawRoundedRect(r.normalized(), m::kRadiusMd, m::kRadiusMd);
   }
 
   // 부채꼴(방향 · 시야각) — 끊긴 카메라는 그리지 않는다. 평면도 밖으로는 그리지 않는다.
@@ -277,8 +302,8 @@ void EmapCanvas::paintEvent(QPaintEvent*) {
       p.setBrush(tok("acb"));
       p.drawEllipse(c, kDot + 5, kDot + 5);
     }
-    // 깜박이는 고리: 깜박이지 않으면(끔 · 동작 줄이기) 늘 보인다
-    if (attention(pin.status) && (!blinking() || phase_)) {
+    // 깜박이는 고리: 깜박이지 않으면(끔 · 동작 줄이기 · 10초 지남) 늘 보인다
+    if (attention(pin.status) && (!pinBlinks(pin) || phase_)) {
       p.setPen(QPen(pin.status == Status::Alarm ? tok("rec") : tok("ev"), 3));
       p.setBrush(Qt::NoBrush);
       p.drawEllipse(c, kDot + 4, kDot + 4);
@@ -328,6 +353,56 @@ void EmapCanvas::paintEvent(QPaintEvent*) {
     p.setBrush(Qt::NoBrush);
     p.drawEllipse(c, kDot, kDot);
   }
+  p.restore();
+  p.setPen(QPen(tok("ln"), 1));
+  p.setBrush(Qt::NoBrush);
+  p.drawPath(clip);
+}
+
+void EmapCanvas::paintSpot(QPainter& p, const Spot& s) {
+  const QRectF r = *spotRect(s.hotspot.region);
+  const bool ev = s.summary.events > 0;
+  const QFont title = ui::uiFont(s.building ? m::kTextBody + 1 : m::kTextBody, QFont::DemiBold);
+  const QFont meta = ui::uiFont(s.building ? m::kTextSm : m::kTextXs);
+  const int th = QFontMetrics(title).height(), mh = QFontMetrics(meta).height(), gap = m::kSpaceXs;
+  if (s.building) {
+    // 건물 상자(캔버스 캠퍼스 보기): 실선 2px(이벤트면 ev) · pn 바탕 · 이름 / 카메라 n / ! 이벤트 n
+    p.setPen(QPen(ev ? tok("ev") : tok("ln3"), 2));
+    p.setBrush(tok("pn"));
+    p.drawRoundedRect(r, m::kRadiusMd, m::kRadiusMd);
+    const int lines = ev ? 3 : 2;
+    const double h = th + mh * (lines - 1) + gap * (lines - 1);
+    QRectF line(r.left(), r.center().y() - h / 2, r.width(), th);
+    p.setFont(title);
+    p.setPen(tok("tx"));
+    p.drawText(line, Qt::AlignCenter, s.name);
+    line = QRectF(r.left(), line.bottom() + gap, r.width(), mh);
+    p.setFont(meta);
+    p.setPen(tok("tx3"));
+    const QString camText = QStringLiteral("카메라 %1").arg(s.summary.cameras);
+    p.drawText(line, Qt::AlignCenter,
+               QFontMetrics(meta).elidedText(s.detail.isEmpty() ? camText : camText + QStringLiteral(" · ") + s.detail,
+                                             Qt::ElideRight, int(r.width()) - 2 * m::kSpaceMd));
+    if (ev) {
+      line.translate(0, mh + gap);
+      p.setFont(ui::uiFont(m::kTextSm, QFont::DemiBold));
+      p.setPen(tok("evt"));
+      p.drawText(line, Qt::AlignCenter, QStringLiteral("! 이벤트 %1").arg(s.summary.events));
+    }
+    return;
+  }
+  // 핫스팟: 점선 2px ac(이벤트면 ev) · 투명 · "이름 ›" ac / "카메라 n · 이벤트 n" tx3
+  p.setPen(QPen(ev ? tok("ev") : tok("ac"), 2, Qt::DashLine));
+  p.setBrush(Qt::NoBrush);
+  p.drawRoundedRect(r, m::kRadiusMd, m::kRadiusMd);
+  const QRectF tr(r.left(), r.center().y() - (th + mh + gap) / 2.0, r.width(), th);
+  p.setFont(title);
+  p.setPen(tok("ac"));
+  p.drawText(tr, Qt::AlignCenter, s.name + QStringLiteral(" ›"));
+  p.setFont(meta);
+  p.setPen(ev ? tok("evt") : tok("tx3"));
+  p.drawText(tr.translated(0, th + gap), Qt::AlignCenter,
+             QStringLiteral("카메라 %1 · 이벤트 %2").arg(s.summary.cameras).arg(s.summary.events));
 }
 
 // ---------------------------------------------------------------- 마우스 · 끌어 놓기
@@ -335,6 +410,14 @@ void EmapCanvas::paintEvent(QPaintEvent*) {
 void EmapCanvas::mousePressEvent(QMouseEvent* e) {
   if (e->button() != Qt::LeftButton) return QWidget::mousePressEvent(e);
   setFocus(Qt::MouseFocusReason);
+  if (draw_) {  // 하위 지역 그리기 — 누른 자리부터
+    const QPointF n = toNorm(e->position());
+    draw_rect_ = QRectF(n, n);
+    press_camera_.clear();
+    e->accept();
+    update();
+    return;
+  }
   const Pin* pin = pinAt(e->position());
   press_camera_ = pin ? pin->id : QString();
   press_pos_ = e->position();
@@ -344,6 +427,11 @@ void EmapCanvas::mousePressEvent(QMouseEvent* e) {
 }
 
 void EmapCanvas::mouseMoveEvent(QMouseEvent* e) {
+  if (draw_ && draw_rect_ && (e->buttons() & Qt::LeftButton)) {
+    draw_rect_->setBottomRight(toNorm(e->position()));
+    update();
+    return;
+  }
   if (!(e->buttons() & Qt::LeftButton) || press_camera_.isEmpty()) return QWidget::mouseMoveEvent(e);
   if (!dragging_ && QLineF(press_pos_, e->position()).length() < QApplication::startDragDistance()) return;
   if (editing_) {
@@ -362,6 +450,15 @@ void EmapCanvas::mouseMoveEvent(QMouseEvent* e) {
 
 void EmapCanvas::mouseReleaseEvent(QMouseEvent* e) {
   if (e->button() != Qt::LeftButton) return QWidget::mouseReleaseEvent(e);
+  if (draw_ && draw_rect_) {
+    draw_rect_->setBottomRight(toNorm(e->position()));
+    const QRectF r = draw_rect_->normalized();
+    draw_rect_.reset();
+    update();
+    // 너무 작은 영역(클릭)은 버린다 — 판의 2% 미만
+    if (r.width() >= 0.02 && r.height() >= 0.02) emit hotspotDrawn(r);
+    return;
+  }
   const QString camera = press_camera_;
   const bool moved = dragging_;
   const std::optional<QPointF> pos = drag_pos_;
@@ -385,7 +482,7 @@ void EmapCanvas::mouseReleaseEvent(QMouseEvent* e) {
 void EmapCanvas::wheelEvent(QWheelEvent* e) {
   const int steps = e->angleDelta().y() / 120;
   if (steps == 0) return QWidget::wheelEvent(e);
-  setZoom(zoom_ * std::pow(1.25, steps));
+  setZoom(zoom_ + kZoomStep * steps);
   e->accept();
 }
 

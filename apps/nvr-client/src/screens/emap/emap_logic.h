@@ -109,22 +109,27 @@ MapSummary summarize(const RegionIndex& index, const QList<MapCamera>& cameras, 
 QList<MapCamera> camerasOf(const QList<MapCamera>& cameras, const QString& map);
 // 도구줄 층 단추: 부모(있으면) + 부모의 하위(자기 포함). 최상위면 최상위 전체.
 QStringList siblingMaps(const RegionIndex& index, const QString& map);
-// 평면도 · 서버 핫스팟이 없는 지도의 하위 지역 상자(캠퍼스 보기) — 줄마다 최대 3개, 위에서부터
-QList<Hotspot> autoHotspots(const QStringList& children);
+// 평면도 · 서버 핫스팟이 없는 지도의 하위 지역 상자(캠퍼스 보기).
+//   full = 판에 놓인 카메라가 없음 → 판 전체를 줄마다 2개(5개부터 3개)로, 마지막 줄은 남은 상자가 채운다.
+//   아니면 위쪽 60% 안에 줄마다 최대 3개(아래에 놓인 카메라 아이콘이 보이게).
+QList<Hotspot> autoHotspots(const QStringList& children, bool full = false);
 
 // 편집 초안 — 저장 전까지 화면에만 있다
 struct Draft {
   QMap<QString, QPointF> moved;  // 카메라 → 이 지도의 새 위치
   QMap<QString, Cone> cones;     // 카메라 → 새 부채꼴(지도 API 가 있을 때만)
+  QMap<QString, QRectF> hotspots;  // 하위 지역 → 새 영역(S17-05 하위 지역 그리기, 지도 API 가 있을 때만)
   QByteArray image;              // 새 평면도 파일(비면 그대로)
   QString image_type;            // image/png · image/svg+xml
-  bool empty() const { return moved.isEmpty() && cones.isEmpty() && image.isEmpty(); }
-  int count() const { return int(moved.size() + cones.size() + (image.isEmpty() ? 0 : 1)); }
+  bool empty() const { return moved.isEmpty() && cones.isEmpty() && hotspots.isEmpty() && image.isEmpty(); }
+  int count() const { return int(moved.size() + cones.size() + hotspots.size() + (image.isEmpty() ? 0 : 1)); }
 };
 
 // 저장 순서: 평면도 → 카메라 위치(PUT /cameras/{id} {map_id, map_x, map_y}) → 부채꼴 · 핫스팟(PUT /maps/{id}).
-// 부채꼴은 이 지도의 기존 값에 초안을 덮은 전체를 보낸다(서버가 지도 단위로 바꾼다).
+// 부채꼴 · 핫스팟은 이 지도의 기존 값에 초안을 덮은 전체를 보낸다(서버가 지도 단위로 바꾼다).
 QList<Op> saveOps(const QString& map, const Draft& draft, const Plan* plan);
+// 지도의 핫스팟 + 초안(같은 지역은 초안이 이긴다) — 서버 것 먼저, 그다음 새로 그린 것
+QList<Hotspot> mergedHotspots(const Plan* plan, const Draft& draft);
 
 // 평면도 파일 형식 — 이름 · 머리 바이트로 본다. 모르면 빈 값.
 QString planType(const QString& file_name, const QByteArray& head);
