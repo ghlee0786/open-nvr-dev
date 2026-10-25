@@ -65,10 +65,11 @@ QWidget* recentRow(const ExportJob& j, const QString& id, const QString& first_n
   col->setContentsMargins(0, 0, 0, 0);
   col->setSpacing(m::kSpaceXs);
   auto* head = new QHBoxLayout;
-  auto* title = new QLabel(jobTitle(j, first_name, zone), w);
+  auto* title = new ElidedLabel(Qt::ElideRight, w);  // 좁으면 "…"(전체는 툴팁)
+  title->setText(jobTitle(j, first_name, zone));
+  title->setObjectName(id + QStringLiteral("-title"));
   title->setFont(ui::uiFont(m::kTextSm));
   title->setToolTip(title->text());
-  title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);  // 좁으면 잘림(전체는 툴팁)
   auto* st = new StatusLabel(w);
   st->setObjectName(id + QStringLiteral("-state"));
   st->setText(stateLabel(j.state, j.progress), j.state == QLatin1String("awaiting_approval") ? QStringLiteral("warn") : QString());
@@ -407,10 +408,12 @@ QWidget* ExportPage::buildSide() {
   grid->setHorizontalSpacing(m::kSpaceLg);
   grid->setVerticalSpacing(m::kSpaceSm);
   int row = 0;
-  auto field = [&](const QString& name, const QString& id) {
-    auto* v = new QLabel(side);
+  auto field = [&](const QString& name, const QString& id, QLabel* v = nullptr) {
+    if (!v) {
+      v = new QLabel(side);
+      v->setWordWrap(true);
+    }
     v->setObjectName(id);
-    v->setWordWrap(true);
     v->setFont(ui::uiFont(m::kTextSm));
     grid->addWidget(mutedLabel(name, side, m::kTextSm), row, 0, Qt::AlignTop);
     grid->addWidget(v, row++, 1);
@@ -421,7 +424,8 @@ QWidget* ExportPage::buildSide() {
   sum_size_ = field(QStringLiteral("예상 크기"), QStringLiteral("S5-06-size"));
   sum_path_ = field(QStringLiteral("처리"), QStringLiteral("S5-06-path"));
   sum_integrity_ = field(QStringLiteral("무결성"), QStringLiteral("S5-06-integrity"));
-  sum_folder_ = field(QStringLiteral("저장 위치"), QStringLiteral("S5-06-folder"));
+  // 저장 위치는 한 줄 mono(캔버스) — 길면 가운데를 줄이고 원문은 툴팁
+  sum_folder_ = field(QStringLiteral("저장 위치"), QStringLiteral("S5-06-folder"), new ElidedLabel(Qt::ElideMiddle, side));
   sum_folder_->setFont(ui::monoFont(m::kTextXs));
   sum_approval_ = field(QStringLiteral("결재"), QStringLiteral("S5-06-approval"));
   grid->setColumnStretch(1, 1);
@@ -703,6 +707,7 @@ void ExportPage::refresh() {
   ui::kit::repolish(sum_path_);
   sum_integrity_->setText(r.format == Format::NvbPlayer ? QStringLiteral("SHA-256 목록 + 패키지 서명") : QStringLiteral("SHA-256 목록"));
   sum_folder_->setText(QDir::toNativeSeparators(taskFolder(r)));
+  sum_folder_->setToolTip(sum_folder_->text());
   const bool approval = needsApproval();
   sum_approval_->setText(approval ? QStringLiteral("필요 — 결재자 승인 뒤 만듭니다") : QStringLiteral("불필요"));
   sum_approval_->setProperty("tone", approval ? QStringLiteral("warn") : QStringLiteral("ok"));

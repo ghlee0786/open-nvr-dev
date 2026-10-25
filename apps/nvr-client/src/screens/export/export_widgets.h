@@ -5,6 +5,7 @@
 // 체크 단추(CheckChip — 캔버스의 ☐ 단추), 안내 상자(NoticeBox — 재인코딩 · 경고), 단계 알약(StepRow).
 #include <functional>
 
+#include <QLabel>
 #include <QMap>
 #include <QPointer>
 #include <QToolButton>
@@ -14,7 +15,6 @@
 
 class QDateTimeEdit;
 class QHBoxLayout;
-class QLabel;
 class QLineEdit;
 class QPushButton;
 class QTimer;
@@ -51,6 +51,21 @@ class StatusLabel : public QWidget {
   QString text_, tone_;
   QLabel* icon_;
   QLabel* label_;
+};
+
+// 한 줄 글 — 칸보다 길면 줄임표(…)로 그린다(text() 는 원문 그대로, 툴팁도 원문). 저장 위치(가운데 줄임) · 작업 제목.
+class ElidedLabel : public QLabel {
+  Q_OBJECT
+ public:
+  explicit ElidedLabel(Qt::TextElideMode mode, QWidget* parent = nullptr);
+  QSize minimumSizeHint() const override;
+  bool elided() const;
+
+ protected:
+  void paintEvent(QPaintEvent* e) override;
+
+ private:
+  Qt::TextElideMode mode_;
 };
 
 // 체크 단추(캔버스 .b + 14px 상자) — 켜면 바탕 acb · 테두리 ac · 상자에 체크. 카메라 고르기 · 워터마크 · 옵션.

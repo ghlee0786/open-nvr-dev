@@ -157,6 +157,23 @@ void StatusLabel::repaintIcon() {
 
 // ── CheckChip ──
 
+ElidedLabel::ElidedLabel(Qt::TextElideMode mode, QWidget* parent) : QLabel(parent), mode_(mode) {
+  setWordWrap(false);
+  setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+}
+
+QSize ElidedLabel::minimumSizeHint() const { return {0, QLabel::minimumSizeHint().height()}; }
+
+bool ElidedLabel::elided() const { return fontMetrics().horizontalAdvance(text()) > contentsRect().width(); }
+
+void ElidedLabel::paintEvent(QPaintEvent*) {
+  QPainter p(this);
+  p.setFont(font());
+  p.setPen(palette().color(isEnabled() ? QPalette::Active : QPalette::Disabled, foregroundRole()));
+  const QRect r = contentsRect();
+  p.drawText(r, int(alignment()) | Qt::TextSingleLine, fontMetrics().elidedText(text(), mode_, r.width()));
+}
+
 CheckChip::CheckChip(const QString& text, QWidget* parent) : QToolButton(parent) {
   setText(text);
   setCheckable(true);
@@ -701,10 +718,9 @@ TaskRow::TaskRow(ExportTask* task, const QString& id, const QTimeZone& zone, QWi
 
   auto* head = new QHBoxLayout;
   head->setSpacing(m::kSpaceSm);
-  title_ = new QLabel(frame);
+  title_ = new ElidedLabel(Qt::ElideRight, frame);  // 칸보다 길면 "…"(원문은 툴팁)
   title_->setObjectName(id + QStringLiteral("-title"));
   title_->setFont(ui::uiFont(m::kTextSm, style_ == Style::Card ? QFont::DemiBold : QFont::Normal));
-  title_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   state_ = new StatusLabel(frame);
   state_->setObjectName(id + QStringLiteral("-state"));
   head->addWidget(title_, 1);

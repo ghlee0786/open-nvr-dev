@@ -106,6 +106,8 @@
 | S23-01 트리 | 체크 표시 모양이 앱 Fusion 체크(캔버스는 브라우저 체크박스) | 공용 QSS |
 
 ## 7. 전후 이미지
+- 10-26 다시 찍음: S5-06 저장 위치는 한 줄 mono(길면 가운데 "…", 원문 툴팁) · 최근 작업 · 대기열 제목은 끝 "…"(ElidedLabel) ·
+  S23 찍기에 "⇄ 노드 전환" 카드(받는 중 노드 바뀜 → 다시 계산 상자 + [확인 · 이어받기])를 더해 캔버스 "로비 10/09 점심" 카드와 맞댐
 - img/export/Export-new-before.png · Export-new-after.png
 - img/export/Export-requests-before.png · Export-requests-after.png(캔버스 쪽은 새 내보내기 탭 — 비교 스크립트 -State 가 탭 전환을 그리지 못함)
 - img/export/Download-before.png · Download-after.png

@@ -164,7 +164,7 @@ TEST_F(ExportGrab, Download) {
   d.queue = &queue_;
   d.zone = kSeoul;
   d.now = [] { return at(23, 14, 32); };
-  d.folder = dir_.path();
+  d.folder = QStringLiteral("D:/Download/NVR");  // 칸에 보이는 글만(찍기는 [다운로드 시작]을 누르지 않는다)
   d.estimate_debounce_ms = 0;
   auto page = std::make_unique<DownloadPage>(std::move(d));
   page->open(openArgsFromVariant({{QStringLiteral("cameras"), QStringList{QStringLiteral("gate"), QStringLiteral("park6"), QStringLiteral("park7")}},
@@ -182,8 +182,17 @@ TEST_F(ExportGrab, Download) {
   ASSERT_TRUE(waitUntil([&] { return done->phase() == ExportTask::Phase::Done; }, kWait));
   queue_.add(r, dir_.path());
   ASSERT_TRUE(waitUntil([&] { return fx_.jobs.contains(QStringLiteral("ex2")); }, kWait));
+  ExportTask* preparing = queue_.tasks().first();
   fx_.setState(QStringLiteral("ex2"), "preparing", 0.38);
-  ASSERT_TRUE(waitUntil([&] { return queue_.tasks().first()->job().progress > 0.3; }, kWait));
+  ASSERT_TRUE(waitUntil([&] { return preparing->job().progress > 0.3; }, kWait));
+  // 받는 중에 노드가 바뀐 작업(캔버스 "⇄ 노드 전환" 카드) — 첫 파일 응답을 늦춰 받는 중에 둔다
+  fx_.file_delay_ms = 10000;
+  r.cameras = {QStringLiteral("park7")};
+  ExportTask* moving = queue_.add(r, dir_.path());
+  ASSERT_TRUE(waitUntil([&] { return fx_.jobs.contains(QStringLiteral("ex3")); }, kWait));
+  fx_.makeReady(QStringLiteral("ex3"), 2);
+  ASSERT_TRUE(waitUntil([&] { return moving->phase() == ExportTask::Phase::Downloading; }, kWait));
   queue_.nodeSwitched(QStringLiteral("NODE-B"));
+  ASSERT_TRUE(waitUntil([&] { return !moving->recalcBusy(); }, kWait));
   save(board(page.get(), QRect(0, kAppBar, kBoardW, kBoardH - kAppBar), u"bg"), QStringLiteral("s23.png"));
 }
