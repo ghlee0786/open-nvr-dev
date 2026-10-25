@@ -4,6 +4,7 @@
 #include <functional>
 
 #include <QIcon>
+#include <QLayout>
 #include <QList>
 #include <QPixmap>
 #include <QStyledItemDelegate>
@@ -92,6 +93,75 @@ class SnapshotView : public QWidget {
 
  private:
   QPixmap pm_;
+};
+
+// 16px 돌아가는 원호(검색 중 진행 카드) — 보일 때만 돈다. 색 ac.
+class Spinner : public QWidget {
+  Q_OBJECT
+ public:
+  explicit Spinner(QWidget* parent = nullptr);
+  QSize sizeHint() const override { return {16, 16}; }
+
+ protected:
+  void paintEvent(QPaintEvent* e) override;
+  void showEvent(QShowEvent* e) override;
+  void hideEvent(QHideEvent* e) override;
+
+ private:
+  int timer_ = 0;
+  int angle_ = 0;
+  void timerEvent(QTimerEvent* e) override;
+};
+
+// 결과 자리표시 카드(검색 중) — 썸네일 카드와 같은 격자(최소 180 · 간격 10)에 count 장. 색 pn · ln · rs.
+class SkeletonGrid : public QWidget {
+  Q_OBJECT
+ public:
+  explicit SkeletonGrid(int count, QWidget* parent = nullptr);
+  int count() const { return count_; }
+  int columns() const;
+
+ protected:
+  void paintEvent(QPaintEvent* e) override;
+
+ private:
+  int count_;
+};
+
+// 줄을 넘기는 흐름 배치(열람 요구 단계 알약) — 넘칠 때 다음 줄로.
+class FlowLayout : public QLayout {
+ public:
+  explicit FlowLayout(QWidget* parent = nullptr, int hspacing = 4, int vspacing = 4);
+  ~FlowLayout() override;
+  void addItem(QLayoutItem* item) override;
+  int count() const override { return static_cast<int>(items_.size()); }
+  QLayoutItem* itemAt(int index) const override { return items_.value(index); }
+  QLayoutItem* takeAt(int index) override;
+  Qt::Orientations expandingDirections() const override { return {}; }
+  bool hasHeightForWidth() const override { return true; }
+  int heightForWidth(int width) const override { return doLayout(QRect(0, 0, width, 0), true); }
+  QSize minimumSize() const override;
+  QSize sizeHint() const override { return minimumSize(); }
+  void setGeometry(const QRect& rect) override;
+
+ private:
+  int doLayout(const QRect& rect, bool test) const;
+  QList<QLayoutItem*> items_;
+  int hspace_, vspace_;
+};
+
+// 북마크 표(S21-01)의 두 줄 칸 — 제목(굵게 + 다른 노드면 NODE 칩) · 카메라 · 구간(아래 줄 mono 흐림).
+// 아래 줄 · 칩 글은 kSubRole 에 둔다.
+class EvidenceCellDelegate : public QStyledItemDelegate {
+  Q_OBJECT
+ public:
+  static constexpr int kSubRole = Qt::UserRole + 20;
+  enum class Kind { Title, TwoLine };
+  EvidenceCellDelegate(Kind kind, QObject* parent = nullptr);
+  void paint(QPainter* p, const QStyleOptionViewItem& opt, const QModelIndex& index) const override;
+
+ private:
+  Kind kind_;
 };
 
 // 칩 모양 토글(기간 · 요일 · 시각대 · 거름) — 테두리 ln2 · 켜짐 acb/ac/act. 모양은 화면 QSS 의 QToolButton[chip="true"].

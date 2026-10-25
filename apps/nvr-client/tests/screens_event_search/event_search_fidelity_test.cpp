@@ -7,6 +7,7 @@
 #include <QImage>
 #include <QPainter>
 #include <QTest>
+#include <QTreeWidget>
 #include <gtest/gtest.h>
 
 #include "actions/action_registry.h"
@@ -70,7 +71,7 @@ json canvasEvents() {
               {"source", std::string(r.type) == "motion" ? "tns1:VideoSource/MotionAlarm"
                                                          : "tns1:RuleEngine/FieldDetector/ObjectsInside"}};
     if (r.acked) e["acked_us"] = t + 60 * kSec;
-    if (r.alarm) e["data"] = {{"alarm_id", r.alarm}};
+    if (r.alarm) e["data"] = {{"alarm_id", r.alarm}, {"alarm_state", r.acked ? "resolved" : "claimed"}, {"alarm_owner", "u1"}};
     out.push_back(e);
   }
   return out;
@@ -122,13 +123,41 @@ TEST(S6Fidelity, GrabSearchAndEvidence) {
   ui::ThemeManager::instance().setTheme(ui::Theme::Dark);
   FakeHttpServer http;
   ASSERT_TRUE(http.listen());
+  // 캔버스 S6-04 트리: 본관(일부) › 정문 · 로비, 주차장, 별관 · 외곽
+  http.route("GET", "/api/v1/regions", [](const auto&) {
+    return Response::json(200, json::array({{{"id", "main"}, {"name", "본관"}},
+                                            {{"id", "gate"}, {"name", "정문"}, {"parent_id", "main"}},
+                                            {{"id", "lobby"}, {"name", "로비"}, {"parent_id", "main"}},
+                                            {{"id", "park"}, {"name", "주차장"}},
+                                            {{"id", "out"}, {"name", "별관 · 외곽"}}}));
+  });
   http.route("GET", "/api/v1/cameras", [](const auto&) {
-    return Response::json(200, json::array({{{"id", "c7"}, {"name", "주차 BulletCam7 · 지상 A"}},
-                                            {{"id", "c6"}, {"name", "주차 BulletCam6 · 지상 A"}},
-                                            {{"id", "c8"}, {"name", "지하 DomeCam8 · 지하 B1"}},
-                                            {{"id", "p1"}, {"name", "정문 PTZ-01 · 정문"}},
-                                            {{"id", "c1"}, {"name", "BulletCam1 · 101호"}},
-                                            {{"id", "c3"}, {"name", "DomeCam3 · 102호"}}}));
+    return Response::json(200, json::array({{{"id", "c7"}, {"name", "주차 BulletCam7"}, {"region_id", "park"}},
+                                            {{"id", "c6"}, {"name", "주차 BulletCam6"}, {"region_id", "park"}},
+                                            {{"id", "c8"}, {"name", "지하 DomeCam8"}, {"region_id", "park"}},
+                                            {{"id", "p1"}, {"name", "정문 PTZ-01"}, {"region_id", "gate"}},
+                                            {{"id", "c1"}, {"name", "BulletCam1"}, {"region_id", "lobby"}},
+                                            {{"id", "c3"}, {"name", "DomeCam3"}, {"region_id", "lobby"}},
+                                            {{"id", "o1"}, {"name", "외곽 BulletCam2"}, {"region_id", "out"}}}));
+  });
+  // 캔버스 S6-01 저장한 필터 3개(처음 상태 = 야간 주차장 침입)
+  http.route("GET", "/api/v1/me/layout", [](const auto&) {
+    return Response::json(
+        200, {{"version", 1},
+              {"saved_filters",
+               json::array({{{"id", "night"},
+                             {"name", "야간 주차장 침입"},
+                             {"period", "7d"},
+                             {"tod_from", "22:00"},
+                             {"tod_to", "06:00"},
+                             {"dow", "1-5"},
+                             {"cameras", json::array({"p1", "c7", "c6", "c8"})},
+                             {"types", json::array({"intrusion", "line_crossing", "motion"})}},
+                            {{"id", "unack"}, {"name", "미확인 전체"}, {"shared", true}, {"period", "7d"}, {"acked", "unacked"}},
+                            {{"id", "fail"},
+                             {"name", "연결 끊김 · 녹화 실패"},
+                             {"period", "7d"},
+                             {"types", json::array({"camera.offline", "recording.failed"})}}})}});
   });
   http.route("GET", "/api/v1/events", [](const auto&) {
     return Response::json(200, {{"events", canvasEvents()},
@@ -175,6 +204,8 @@ TEST(S6Fidelity, GrabSearchAndEvidence) {
     list.back()["request_note"] = "접수 10-14 · 박관제 · 본인 외 얼굴 가림 필요";
     list.back()["links"] = "열람 요구 #12 · 반출 SR-12(결재 대기)";
     list.back()["memo"] = "본인 가방 분실 시각 확인 요청. 본인 외 3명 얼굴 가림 필요.";
+    list.back()["updated_us"] = at(10, 23, 14, 31);  // 범례 "저장됨 14:31"
+    list.back()["retention_days"] = 30;
     list.push_back(b("fence", "외곽 펜스 훼손", "c8", at(9, 30, 1, 10), at(9, 30, 1, 40), true, at(10, 23, 0, 0) + 159 * kDay,
                      "내부 2026-104", "김관제", 1'800'000'000LL));
     list.back()["node"] = "NODE-B";
@@ -204,13 +235,11 @@ TEST(S6Fidelity, GrabSearchAndEvidence) {
   EventSearchPage* page = ws->search();
   ASSERT_TRUE(waitFor([&] { return page->query().cameras.isEmpty() && window.findChild<QWidget*>("S6-04-list"); }));
   ASSERT_TRUE(waitFor([&] { return !http.requests("GET", "/api/v1/cameras").isEmpty(); }));
+  page->refreshCameras();
+  ASSERT_TRUE(waitFor([&] { return page->savedFilters().size() == 3 && page->cameraTree()->topLevelItemCount() == 3; }));
 
-  // 캔버스 처음 상태: 최근 7일 · 매일 이 시각대만(22:00~06:00) · 토 · 일 끔
-  page->setPeriod(Period::Last7Days);
-  if (auto* tod = window.findChild<QAbstractButton*>("S6-03-toggle")) tod->click();
-  for (const char* d : {"S6-03-dow-6", "S6-03-dow-7"})
-    if (auto* b = window.findChild<QAbstractButton*>(d)) b->click();
-  page->search();
+  // 캔버스 처음 상태: 저장한 필터 '야간 주차장 침입' = 최근 7일 · 매일 22:00~06:00 · 월~금 · 정문 · 주차장 · 침입 · 라인 · 모션
+  page->pickSaved(QStringLiteral("night"));
   ASSERT_TRUE(waitFor([&] { return window.findChild<QWidget*>("S6-08")->property("searchPhase").toString() == "done"; }));
   ASSERT_TRUE(waitFor([&] { return page->events().size() == 12; }));
   // 스냅샷이 다 오면 카드 · 상세가 다시 그려진다
@@ -220,6 +249,12 @@ TEST(S6Fidelity, GrabSearchAndEvidence) {
     return true;
   }));
   QCoreApplication::processEvents();
+  // 칩 줄이 칩 높이만큼 잡혔다(공용 QToolButton min-height 로 칩 아래 테두리가 잘리던 문제)
+  for (const char* n : {"S6-02-custom", "S6-03-dow-1"}) {
+    auto* chip = window.findChild<QWidget*>(n);
+    ASSERT_NE(chip, nullptr);
+    EXPECT_LE(chip->geometry().bottom(), chip->parentWidget()->rect().bottom()) << n;
+  }
   save(&window, QStringLiteral("S6.png"));
 
   ws->showTab(EventsWorkspace::Tab::Evidence);
@@ -228,5 +263,10 @@ TEST(S6Fidelity, GrabSearchAndEvidence) {
   for (int i = 0; i < ev->visible().size(); ++i)
     if (ev->visible()[i].id == QLatin1String("lobby")) ev->selectRow(i);
   QCoreApplication::processEvents();
+  // 범례는 표 바로 아래(와이어프레임) — 남는 높이는 범례 밑으로
+  auto* table = window.findChild<QWidget*>(QStringLiteral("S21-01"));
+  auto* legend = window.findChild<QWidget*>(QStringLiteral("S21-01-legend"));
+  ASSERT_TRUE(table && legend);
+  EXPECT_LT(legend->y() - table->geometry().bottom(), 24);
   save(&window, QStringLiteral("S21.png"));
 }

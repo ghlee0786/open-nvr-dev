@@ -10,6 +10,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QStyle>
 #include <QToolButton>
 #include <QToolTip>
 
@@ -289,6 +290,181 @@ void SnapshotView::paintEvent(QPaintEvent*) {
   p.drawText(r, Qt::AlignCenter, chip);
 }
 
+// ---------------------------------------------------------------- Spinner
+
+Spinner::Spinner(QWidget* parent) : QWidget(parent) {
+  setObjectName(QStringLiteral("S6-08-spinner"));
+  setFixedSize(16, 16);
+  setAttribute(Qt::WA_TransparentForMouseEvents);
+}
+
+void Spinner::showEvent(QShowEvent* e) {
+  if (!timer_) timer_ = startTimer(60);
+  QWidget::showEvent(e);
+}
+
+void Spinner::hideEvent(QHideEvent* e) {
+  if (timer_) killTimer(timer_);
+  timer_ = 0;
+  QWidget::hideEvent(e);
+}
+
+void Spinner::timerEvent(QTimerEvent*) {
+  angle_ = (angle_ + 30) % 360;
+  update();
+}
+
+void Spinner::paintEvent(QPaintEvent*) {
+  QPainter p(this);
+  p.setRenderHint(QPainter::Antialiasing);
+  p.setPen(QPen(tok(u"ac"), 2.5, Qt::SolidLine, Qt::RoundCap));
+  // 와이어프레임: 원의 3/4 원호(M12 3a9 9 0 1 1-9 9)
+  p.drawArc(QRectF(2, 2, 12, 12), -angle_ * 16, 270 * 16);
+}
+
+// ---------------------------------------------------------------- SkeletonGrid
+
+SkeletonGrid::SkeletonGrid(int count, QWidget* parent) : QWidget(parent), count_(count) {
+  setObjectName(QStringLiteral("S6-08-skeletons"));
+  setAccessibleName(QStringLiteral("결과 불러오는 중"));
+}
+
+int SkeletonGrid::columns() const {
+  constexpr int kMin = 180, kGap = EventCardDelegate::kGap;
+  return std::max(1, (width() + kGap) / (kMin + kGap));
+}
+
+void SkeletonGrid::paintEvent(QPaintEvent*) {
+  QPainter p(this);
+  p.setRenderHint(QPainter::Antialiasing);
+  constexpr int kGap = EventCardDelegate::kGap;
+  const int cols = columns();
+  const double cw = (width() - kGap * (cols - 1)) / double(cols);
+  const int ch = 6 + EventCardDelegate::kThumb + 6 + 10 + 6 + 10 + 6;
+  for (int i = 0; i < count_; ++i) {
+    const QRectF card((i % cols) * (cw + kGap), (i / cols) * (ch + kGap), cw, ch);
+    if (card.top() > height()) break;
+    p.setPen(QPen(tok(u"ln"), 1));
+    p.setBrush(tok(u"pn"));
+    p.drawRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), m::kRadiusMd, m::kRadiusMd);
+    p.setPen(Qt::NoPen);
+    p.setBrush(tok(u"rs"));
+    const QRectF in = card.adjusted(6, 6, -6, -6);
+    p.drawRoundedRect(QRectF(in.left(), in.top(), in.width(), EventCardDelegate::kThumb), m::kRadiusSm, m::kRadiusSm);
+    const double y1 = in.top() + EventCardDelegate::kThumb + 6;
+    p.drawRoundedRect(QRectF(in.left(), y1, in.width() * 0.6, 10), 3, 3);
+    p.drawRoundedRect(QRectF(in.left(), y1 + 16, in.width() * 0.8, 10), 3, 3);
+  }
+}
+
+// ---------------------------------------------------------------- FlowLayout
+
+FlowLayout::FlowLayout(QWidget* parent, int hspacing, int vspacing) : QLayout(parent), hspace_(hspacing), vspace_(vspacing) {
+  setContentsMargins(0, 0, 0, 0);
+}
+
+FlowLayout::~FlowLayout() {
+  while (QLayoutItem* item = takeAt(0)) delete item;
+}
+
+void FlowLayout::addItem(QLayoutItem* item) { items_.append(item); }
+
+QLayoutItem* FlowLayout::takeAt(int index) {
+  if (index < 0 || index >= items_.size()) return nullptr;
+  return items_.takeAt(index);
+}
+
+QSize FlowLayout::minimumSize() const {
+  QSize s;
+  for (const QLayoutItem* item : items_) s = s.expandedTo(item->minimumSize());
+  const QMargins mg = contentsMargins();
+  return s + QSize(mg.left() + mg.right(), mg.top() + mg.bottom());
+}
+
+void FlowLayout::setGeometry(const QRect& rect) {
+  QLayout::setGeometry(rect);
+  doLayout(rect, false);
+}
+
+int FlowLayout::doLayout(const QRect& rect, bool test) const {
+  const QMargins mg = contentsMargins();
+  const QRect r = rect.adjusted(mg.left(), mg.top(), -mg.right(), -mg.bottom());
+  int x = r.x(), y = r.y(), line = 0;
+  for (QLayoutItem* item : items_) {
+    if (item->widget() && item->widget()->isHidden()) continue;
+    // 고정 크기(setFixedHeight · QSS max-height)를 넘지 않게 — 넘으면 줄 높이를 크게 잡고 칩은 가운데에 놓인다
+    const QSize sh = item->sizeHint().boundedTo(item->maximumSize()).expandedTo(item->minimumSize());
+    if (x + sh.width() > r.right() + 1 && line > 0) {
+      x = r.x();
+      y += line + vspace_;
+      line = 0;
+    }
+    if (!test) item->setGeometry(QRect(QPoint(x, y), sh));
+    x += sh.width() + hspace_;
+    line = std::max(line, sh.height());
+  }
+  return y + line - rect.y() + mg.bottom();
+}
+
+// ---------------------------------------------------------------- EvidenceCellDelegate
+
+EvidenceCellDelegate::EvidenceCellDelegate(Kind kind, QObject* parent) : QStyledItemDelegate(parent), kind_(kind) {}
+
+void EvidenceCellDelegate::paint(QPainter* p, const QStyleOptionViewItem& opt, const QModelIndex& index) const {
+  // 바탕(선택 · 마우스 오버)은 기본 그리기에 맡기고 글만 지운다
+  QStyleOptionViewItem base(opt);
+  initStyleOption(&base, index);
+  const QString text = base.text;
+  const QFont font = base.font;
+  base.text.clear();
+  const QWidget* w = opt.widget;
+  QStyle* style = w ? w->style() : nullptr;
+  if (style) style->drawControl(QStyle::CE_ItemViewItem, &base, p, w);
+  const QString sub = index.data(kSubRole).toString();
+  const QRect r = opt.rect.adjusted(m::kSpaceMd, m::kSpaceSm, -m::kSpaceMd, -m::kSpaceSm);
+  p->save();
+  p->setRenderHint(QPainter::Antialiasing);
+  const QColor fg = index.data(Qt::ForegroundRole).canConvert<QColor>() ? index.data(Qt::ForegroundRole).value<QColor>()
+                                                                        : tok(u"tx");
+  if (kind_ == Kind::Title) {
+    QFont f = font;
+    f.setWeight(QFont::DemiBold);
+    p->setFont(f);
+    const QFontMetrics fm(f);
+    int chip_w = 0;
+    QFont cf = ui::uiFont(m::kTextXs);
+    if (!sub.isEmpty()) chip_w = QFontMetrics(cf).horizontalAdvance(sub) + 2 * m::kSpaceMd + m::kSpaceSm;
+    const QRect line(r.left(), r.top(), r.width(), fm.height());
+    const QString t = fm.elidedText(text, Qt::ElideRight, std::max(0, r.width() - chip_w));
+    p->setPen(fg);
+    p->drawText(line, Qt::AlignLeft | Qt::AlignVCenter, t);
+    if (!sub.isEmpty()) {
+      p->setFont(cf);
+      const int x = r.left() + fm.horizontalAdvance(t) + m::kSpaceSm;
+      const QRect chip(x, line.center().y() - 9, chip_w - m::kSpaceSm, 18);
+      p->setPen(QPen(tok(u"ln2"), 1));
+      p->setBrush(Qt::NoBrush);
+      p->drawRoundedRect(QRectF(chip).adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+      p->setPen(tok(u"tx2"));
+      p->drawText(chip, Qt::AlignCenter, sub);
+    }
+  } else {
+    p->setFont(font);
+    const QFontMetrics fm(font);
+    const QRect l1(r.left(), r.top(), r.width(), fm.height());
+    p->setPen(fg);
+    p->drawText(l1, Qt::AlignLeft | Qt::AlignVCenter, fm.elidedText(text, Qt::ElideRight, r.width()));
+    if (!sub.isEmpty()) {
+      const QFont mf = monoFont(m::kTextXs);
+      p->setFont(mf);
+      p->setPen(tok(u"tx3"));
+      const QRect l2(r.left(), l1.bottom() + 2, r.width(), QFontMetrics(mf).height());
+      p->drawText(l2, Qt::AlignLeft | Qt::AlignVCenter, QFontMetrics(mf).elidedText(sub, Qt::ElideRight, r.width()));
+    }
+  }
+  p->restore();
+}
+
 // ---------------------------------------------------------------- 칩 · 세그먼트 · 아이콘
 
 QToolButton* chipButton(const QString& id, const QString& text, QWidget* parent) {
@@ -303,8 +479,10 @@ QToolButton* chipButton(const QString& id, const QString& text, QWidget* parent)
 
 QString chipStyleTemplate() {
   return QStringLiteral(
+             // 높이 = kControlSmall(공용 QToolButton 의 min-height 28 을 덮는다 — 안 덮으면 배치가 24 로 잡은 줄 밖으로
+             // 칩 아래 테두리가 잘린다). QSS min-height 는 내용 높이라 테두리 2px 를 뺀다.
              " QToolButton[chip=\"true\"] { background: {{pn}}; color: {{tx}}; border: 1px solid {{ln2}}; padding: 0 %1px; "
-             "font-size: %2px; }"
+             "font-size: %2px; min-height: %4px; max-height: %4px; }"
              " QToolButton[chip=\"true\"]:hover { background: {{rs}}; }"
              " QToolButton[chip=\"true\"]:checked { background: {{acb}}; border-color: {{ac}}; color: {{act}}; font-weight: 600; }"
              " QToolButton[chip=\"true\"]:disabled { color: {{txd}}; }"
@@ -313,7 +491,8 @@ QString chipStyleTemplate() {
              " QLabel[muted=\"true\"] { color: {{tx3}}; }")
       .arg(m::kSpaceMd)
       .arg(m::kTextSm)
-      .arg(m::kTextXs);
+      .arg(m::kTextXs)
+      .arg(m::kControlSmall - 2);
 }
 
 QIcon bookmarkIcon() {

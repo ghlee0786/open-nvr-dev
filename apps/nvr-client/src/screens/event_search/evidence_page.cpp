@@ -18,6 +18,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QStandardItemModel>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -54,7 +55,9 @@ const QString kRequests = QStringLiteral("/api/v1/subject-requests");
 const QString kStorageManage = QStringLiteral("storage.manage");
 const QString kRequestManage = QStringLiteral("request.manage");
 
-enum Column { ColTitle, ColCamera, ColRange, ColStatus, ColDue, ColCase, ColSize, ColCount };
+// 와이어프레임 6열 — 제목(+ 다른 노드 칩) · 카메라 · 구간(두 줄) · 상태 · 기한 · 사건 · 담당 · 크기
+enum Column { ColTitle, ColCamRange, ColStatus, ColDue, ColCase, ColSize, ColCount };
+constexpr int kSub = EvidenceCellDelegate::kSubRole;
 
 // 저장 크기 — 10진(디스크 관례). 1억 바이트부터 GB(0.4 GB · 3.1 GB · 412 GB)
 QString sizeText(qint64 bytes) {
@@ -117,6 +120,18 @@ EvidencePage::EvidencePage(Deps deps, QWidget* parent) : QWidget(parent), deps_(
 QWidget* EvidencePage::buildHead() {
   top_bar_ = new ui::kit::Toolbar(this);
   top_bar_->setObjectName(QStringLiteral("S21-head"));
+  // 와이어프레임: [세그먼트](작업 공간이 맨 앞에 붙인다) · ? · ⟷ · 잠긴 구간 합계 · [열람 요구 접수]
+  auto* help = new ui::HelpButton(
+      QStringLiteral("S21 북마크 · 증거 보존"),
+      QStringLiteral("잠근 구간은 보존기간이 지나도 지워지지 않습니다. 정보주체 열람 요구도 여기서 접수하고 이어서 처리합니다."),
+      QStringLiteral("필요 권한: 북마크 · 잠금 = BOOKMARK, 잠금 해제 = storage.manage + 사유 + 비밀번호 재확인, 열람 요구 = "
+                     "request.manage. 잠금은 그 구간의 녹화 파일과 그 날짜의 암호 키(DEK)를 함께 지킵니다. 기한 7일 전에 "
+                     "알림이 와서 연장하거나 해제합니다. 감사자는 감사 화면(S20)에서 조회만 합니다. 서버: GET %1 · PUT %1/{id} · "
+                     "POST %1/{id}/lock · POST %1/{id}/unlock · POST %2")
+          .arg(kBookmarks, kRequests),
+      top_bar_);
+  help->setObjectName(QStringLiteral("S21-help"));
+  top_bar_->addWidget(help);
   top_bar_->addStretch();
   // 잠긴 구간 합계(n GB · 볼륨 n%)는 서버가 줄 때만 — 목록 크기를 더해 볼륨 비율처럼 보이게 하지 않는다
   total_ = new QLabel(QStringLiteral("잠긴 구간 —"), top_bar_);
@@ -128,13 +143,6 @@ QWidget* EvidencePage::buildHead() {
   intake_btn_->setObjectName(QStringLiteral("S21-05-intake"));
   connect(intake_btn_, &QPushButton::clicked, this, &EvidencePage::showIntake);
   top_bar_->addWidget(intake_btn_);
-  top_bar_->setHelp(QStringLiteral("S21 북마크 · 증거 보존"),
-                    QStringLiteral("잠근 구간은 보존기간이 지나도 지워지지 않습니다. 정보주체 열람 요구도 여기서 접수하고 이어서 처리합니다."),
-                    QStringLiteral("필요 권한: 북마크 · 잠금 = BOOKMARK, 잠금 해제 = storage.manage + 사유 + 비밀번호 재확인, 열람 요구 = "
-                                   "request.manage. 잠금은 그 구간의 녹화 파일과 그 날짜의 암호 키(DEK)를 함께 지킵니다. 기한 7일 전에 "
-                                   "알림이 와서 연장하거나 해제합니다. 감사자는 감사 화면(S20)에서 조회만 합니다. 서버: GET %1 · POST "
-                                   "%1/{id}/lock · POST %1/{id}/unlock · POST %2")
-                        .arg(kBookmarks, kRequests));
   return top_bar_;
 }
 
@@ -175,9 +183,8 @@ QWidget* EvidencePage::buildList() {
   col->addLayout(filters);
 
   model_ = new QStandardItemModel(0, ColCount, this);
-  model_->setHorizontalHeaderLabels({QStringLiteral("제목"), QStringLiteral("카메라"), QStringLiteral("구간"),
-                                     QStringLiteral("상태"), QStringLiteral("기한"), QStringLiteral("사건 · 담당"),
-                                     QStringLiteral("크기")});
+  model_->setHorizontalHeaderLabels({QStringLiteral("제목"), QStringLiteral("카메라 · 구간"), QStringLiteral("상태"),
+                                     QStringLiteral("기한"), QStringLiteral("사건 · 담당"), QStringLiteral("크기")});
   table_ = new ui::kit::DataTable(list);
   table_->setObjectName(QStringLiteral("S21-01"));
   table_->setModel(model_);
@@ -185,22 +192,29 @@ QWidget* EvidencePage::buildList() {
   table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
   table_->setNumericColumn(ColSize);
   table_->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-  table_->horizontalHeader()->resizeSection(ColTitle, 150);
-  table_->horizontalHeader()->resizeSection(ColCamera, 140);
-  table_->horizontalHeader()->resizeSection(ColRange, 140);
-  table_->horizontalHeader()->resizeSection(ColStatus, 70);
-  table_->horizontalHeader()->resizeSection(ColDue, 110);
-  table_->horizontalHeader()->resizeSection(ColCase, 180);
-  connect(table_->selectionModel(), &QItemSelectionModel::currentChanged, this, &EvidencePage::refreshDetail);
+  table_->setWordWrap(false);
+  // 두 줄 칸(카메라 위 · 구간 아래 mono 흐림) — 이 표만 줄을 높인다
+  table_->verticalHeader()->setDefaultSectionSize(kRowHeight);
+  table_->verticalHeader()->setMinimumSectionSize(kRowHeight);
+  table_->setItemDelegateForColumn(ColTitle, new EvidenceCellDelegate(EvidenceCellDelegate::Kind::Title, table_));
+  table_->setItemDelegateForColumn(ColCamRange, new EvidenceCellDelegate(EvidenceCellDelegate::Kind::TwoLine, table_));
+  fitTable();
+  connect(table_->selectionModel(), &QItemSelectionModel::currentChanged, this, [this] {
+    saveMemo();  // 다른 항목으로 옮기기 전에 고친 메모를 저장한다
+    refreshDetail();
+  });
   col->addWidget(table_, 1);
   list_empty_ = muted(QStringLiteral("해당하는 항목이 없습니다"), list);
   list_empty_->setObjectName(QStringLiteral("S21-01-empty"));
   list_empty_->setAlignment(Qt::AlignCenter);
   list_empty_->hide();
   col->addWidget(list_empty_);
-  auto* legend = muted(QStringLiteral("■ 잠금 · □ 북마크만 · ▲ 기한 임박 · ◆ 열람 요구"), list);
-  legend->setFont(ui::uiFont(m::kTextXs));
-  col->addWidget(legend);
+  legend_ = muted(QString(), list);
+  legend_->setObjectName(QStringLiteral("S21-01-legend"));
+  legend_->setFont(ui::uiFont(m::kTextXs));
+  col->addWidget(legend_);
+  col->addStretch(0);  // 표가 최대 높이(줄 수)에 닿으면 남는 높이는 범례 아래로
+  refreshLegend();
   return list;
 }
 
@@ -338,25 +352,27 @@ QWidget* EvidencePage::buildDetail() {
                      "동안 이 구간의 잠금은 해제할 수 없습니다."),
       request_box_));
   rcol->addLayout(rhead);
+  // 단계 알약 — 한 줄로 흐르고 넘치면 다음 줄(와이어프레임 flex-wrap), 사이에 ›
   const auto& steps = requestSteps();
-  for (int line = 0; line < 2; ++line) {
-    auto* srow = new QHBoxLayout;
-    srow->setSpacing(m::kSpaceXs);
-    for (int i = line * 3; i < line * 3 + 3 && i < steps.size(); ++i) {
-      if (i > 0) {
-        auto* sep = new QLabel(QStringLiteral("›"), request_box_);
-        sep->setProperty("stepSep", true);
-        srow->addWidget(sep);
-      }
-      auto* pill = new QLabel(request_box_);
-      pill->setObjectName(QStringLiteral("S21-05-step-%1").arg(QLatin1String(steps[i].id)));
-      pill->setFont(ui::uiFont(m::kTextXs));
-      request_steps_ << pill;
-      srow->addWidget(pill);
+  auto* steps_w = new QWidget(request_box_);
+  steps_w->setObjectName(QStringLiteral("S21-05-steps"));
+  auto* flow = new FlowLayout(steps_w, m::kSpaceXs, m::kSpaceXs);
+  for (int i = 0; i < steps.size(); ++i) {
+    if (i > 0) {
+      auto* sep = new QLabel(QStringLiteral("›"), steps_w);
+      sep->setProperty("stepSep", true);
+      sep->setFont(ui::uiFont(m::kTextXs));
+      sep->setFixedHeight(20);
+      flow->addWidget(sep);
     }
-    srow->addStretch();
-    rcol->addLayout(srow);
+    auto* pill = new QLabel(steps_w);
+    pill->setObjectName(QStringLiteral("S21-05-step-%1").arg(QLatin1String(steps[i].id)));
+    pill->setFont(ui::uiFont(m::kTextXs));
+    pill->setFixedHeight(20);
+    request_steps_ << pill;
+    flow->addWidget(pill);
   }
+  rcol->addWidget(steps_w);
   request_note_ = muted(QString(), request_box_);
   request_note_->setObjectName(QStringLiteral("S21-05-note"));
   request_note_->setFont(ui::uiFont(m::kTextSm));
@@ -386,9 +402,20 @@ QWidget* EvidencePage::buildDetail() {
 
   memo_ = new QPlainTextEdit(detail_);
   memo_->setObjectName(QStringLiteral("S21-02-memo"));
-  memo_->setReadOnly(true);
+  memo_->setAccessibleName(QStringLiteral("메모"));
   memo_->setFixedHeight(m::kRow * 3);
+  memo_->setToolTip(QStringLiteral("고치면 잠시 뒤 저장됩니다(PUT %1/{id})").arg(kBookmarks));
   dcol->addWidget(new ui::kit::FormRow(QStringLiteral("메모"), memo_, detail_));
+  // 고친 뒤 잠깐 쉬면 저장 — 다른 항목으로 옮길 때도 저장(currentChanged)
+  memo_timer_ = new QTimer(this);
+  memo_timer_->setSingleShot(true);
+  memo_timer_->setInterval(kMemoSaveMs);
+  connect(memo_timer_, &QTimer::timeout, this, &EvidencePage::saveMemo);
+  connect(memo_, &QPlainTextEdit::textChanged, this, [this] {
+    if (memo_loading_ || memo_pending_ || shown_id_.isEmpty()) return;
+    memo_id_ = shown_id_;
+    memo_timer_->start();
+  });
 
   auto* acts = new QHBoxLayout;
   acts->setSpacing(m::kSpaceSm);
@@ -458,6 +485,7 @@ QWidget* EvidencePage::buildDetail() {
 
 void EvidencePage::reload() {
   if (!deps_.rest) return;
+  saveMemo();  // 고치던 메모가 새 목록에 덮이지 않게 먼저 보낸다
   state_->showLoading();
   const quint64 gen = ++gen_;
   QPointer<EvidencePage> self(this);
@@ -478,6 +506,7 @@ void EvidencePage::reload() {
     self->volume_percent_ = r.body.is_object() && r.body.contains("volume_percent") && r.body["volume_percent"].is_number()
                                 ? r.body["volume_percent"].get<double>()
                                 : -1;
+    for (const BookmarkItem& b : self->items_) self->saved_us_ = std::max(self->saved_us_, b.updated_us);
     self->refreshList();
   });
 }
@@ -517,21 +546,28 @@ void EvidencePage::refreshList() {
   int select = -1;
   for (const BookmarkItem& b : shown_) {
     QList<QStandardItem*> row;
-    const QString title = (b.name.isEmpty() ? QStringLiteral("(제목 없음)") : b.name) +
-                          (b.node.isEmpty() ? QString() : QStringLiteral(" · ") + b.node);
     QStringList case_parts;
     if (!b.case_no.isEmpty()) case_parts << b.case_no;
     if (!b.owner.isEmpty()) case_parts << b.owner;
-    row << new QStandardItem(title) << new QStandardItem(cameraName(b.camera))
-        << new QStandardItem(ui::kit::formatTime(b.at_us, ui::kit::TimeFormat::DateTime, deps_.zone).mid(5, 11) +
-                             QStringLiteral(" – ") + ui::kit::formatTime(b.end_us, ui::kit::TimeFormat::Time, deps_.zone).left(5))
+    const QString range = ui::kit::formatTime(b.at_us, ui::kit::TimeFormat::DateTime, deps_.zone).mid(5, 11) +
+                          QStringLiteral(" – ") + ui::kit::formatTime(b.end_us, ui::kit::TimeFormat::Time, deps_.zone).left(5);
+    const QStringList cams = cameraNames(b);
+    row << new QStandardItem(b.name.isEmpty() ? QStringLiteral("(제목 없음)") : b.name) << new QStandardItem(camerasShort(cams))
         << new QStandardItem(b.locked ? QStringLiteral("■ 잠금") : QStringLiteral("□ 북마크"))
         << new QStandardItem(dueText(b, t))
         << new QStandardItem((b.request.isEmpty() ? QString() : QStringLiteral("◆ ")) +
                              (case_parts.isEmpty() ? QStringLiteral("—") : case_parts.join(QStringLiteral(" · "))))
         << new QStandardItem(sizeText(b.size_bytes));
+    // 제목 칸의 칩 = 다른 노드(NODE-B), 카메라 칸의 아래 줄 = 구간
+    row[ColTitle]->setData(b.node, kSub);
+    row[ColCamRange]->setData(range, kSub);
+    row[ColCamRange]->setToolTip(cams.join(QStringLiteral(" · ")) + QStringLiteral("\n") + range);
     row[ColTitle]->setFont(bold);
     if (!b.node.isEmpty()) row[ColTitle]->setToolTip(QStringLiteral("다른 노드(%1)에서 만든 항목").arg(b.node));
+    // 한 줄 칸은 두 줄 칸의 위 줄에 맞춘다(와이어프레임) — 크기는 오른쪽 맞춤
+    for (int c : {ColStatus, ColDue, ColCase})
+      row[c]->setData(QVariant::fromValue(Qt::Alignment(Qt::AlignLeft | Qt::AlignTop)), Qt::TextAlignmentRole);
+    row[ColSize]->setData(QVariant::fromValue(Qt::Alignment(Qt::AlignRight | Qt::AlignTop)), Qt::TextAlignmentRole);
     if (!b.locked) row[ColStatus]->setForeground(theme.color(u"tx3"));
     if (dueSoon(b, t) || lockExpired(b, t)) {
       row[ColDue]->setForeground(theme.color(u"evt"));
@@ -557,8 +593,32 @@ void EvidencePage::refreshList() {
   else
     state_->showReady();
   list_empty_->setVisible(!items_.isEmpty() && shown_.isEmpty());
+  // 표는 줄만큼만 높이고(넘치면 남은 높이 안에서 스크롤) 범례가 바로 아래에 붙는다(와이어프레임)
+  const int head_h = table_->horizontalHeader()->sizeHint().height();
+  const int rows = std::max(1, static_cast<int>(model_->rowCount()));
+  table_->setMaximumHeight(head_h + rows * kRowHeight + 2 * table_->frameWidth());
   selectRow(select >= 0 ? select : 0);
   refreshDetail();
+  refreshLegend();
+}
+
+void EvidencePage::refreshLegend() {
+  // 범례 + 마지막 저장 시각(와이어프레임 "… · 저장됨 14:31")
+  QString text = QStringLiteral("■ 잠금 · □ 북마크만 · ▲ 기한 임박 · ◆ 열람 요구");
+  if (saved_us_ > 0) text += QStringLiteral(" · 저장됨 ") + QDateTime::fromMSecsSinceEpoch(saved_us_ / 1000, deps_.zone).toString(QStringLiteral("HH:mm"));
+  legend_->setText(text);
+}
+
+void EvidencePage::fitTable() {
+  // 와이어프레임 비율(1040 폭 표): 제목 · 카메라 · 구간 · 상태 · 기한 · 사건 · 담당(남는 폭) · 크기
+  QHeaderView* h = table_->horizontalHeader();
+  h->setStretchLastSection(false);
+  h->resizeSection(ColTitle, 180);
+  h->resizeSection(ColCamRange, 190);
+  h->resizeSection(ColStatus, 80);
+  h->resizeSection(ColDue, 120);
+  h->resizeSection(ColSize, 72);
+  h->setSectionResizeMode(ColCase, QHeaderView::Stretch);
 }
 
 void EvidencePage::selectRow(int row) {
@@ -589,14 +649,17 @@ void EvidencePage::refreshDetail() {
   const BookmarkItem* b = current();
   detail_empty_->setVisible(!b);
   detail_->setVisible(b);
-  if (!b) return;
+  if (!b) {
+    shown_id_.clear();
+    return;
+  }
   const qint64 t = now();
   d_title_->setText(b->name.isEmpty() ? QStringLiteral("(제목 없음)") : b->name);
   d_lock_->setText(b->locked ? QStringLiteral("■ 잠금") : QStringLiteral("□ 북마크만"));
   d_lock_->setStyleSheet(QStringLiteral("color: %1;").arg(ui::ThemeManager::instance().color(b->locked ? u"tx" : u"tx3").name()));
   d_range_->setText(ui::kit::formatTime(b->at_us, ui::kit::TimeFormat::DateTime, deps_.zone) + QStringLiteral(" – ") +
                     ui::kit::formatTime(b->end_us, ui::kit::TimeFormat::Time, deps_.zone));
-  d_camera_->setText(cameraName(b->camera));
+  d_camera_->setText(cameraNames(*b).join(QStringLiteral(" · ")));
   QString due = QStringLiteral("—");
   if (b->locked && b->lock_until_us > 0) {
     due = ui::kit::formatTime(b->lock_until_us, ui::kit::TimeFormat::Date, deps_.zone);
@@ -650,7 +713,15 @@ void EvidencePage::refreshDetail() {
                              : b->request_export.isEmpty() ? QStringLiteral("열람 요구 반출 작업이 없습니다")
                                                            : QStringLiteral("제공 기록 · 대장 종결"));
 
-  memo_->setPlainText(b->memo);
+  // 메모 — 다른 항목이 오면(또는 고치는 중이 아니면) 서버 값으로. 고치는 중인 항목이면 글을 덮지 않는다.
+  if (b->id != shown_id_ || (memo_id_ != b->id && memo_->toPlainText() != b->memo)) {
+    memo_loading_ = true;
+    memo_->setPlainText(b->memo);
+    memo_loading_ = false;
+  }
+  shown_id_ = b->id;
+  memo_->setReadOnly(memo_pending_);
+  if (memo_pending_) memo_->setToolTip(QStringLiteral("서버 준비 중 — PUT %1/{id} {memo}").arg(kBookmarks));
   extend_btn_->setVisible(b->locked);
   lock_btn_->setVisible(!b->locked);
   unlock_row_->setVisible(b->locked);
@@ -685,9 +756,10 @@ ui::kit::DangerConfirm* EvidencePage::askUnlock() {
   const QString id = b->id;
   auto* dlg = new ui::kit::DangerConfirm(
       QStringLiteral("잠금을 해제할까요?"),
-      QStringLiteral("▲ %1 · %2 — 해제하면 보존기간에 따라 지워질 수 있습니다. 보존기간이 이미 지난 구간은 다음 정리 때 바로 "
-                     "삭제되고 그 날짜의 키(DEK)도 파기됩니다(24시간 유예). 되돌릴 수 없습니다.")
-          .arg(cameraName(b->camera), ui::kit::formatTime(b->at_us, ui::kit::TimeFormat::DateTime, deps_.zone)),
+      // 영향(S21-04 d.unlockEffect) — 그 카메라의 보존기간으로 언제 지워지는지
+      QStringLiteral("▲ %1 · %2 — %3 되돌릴 수 없습니다.")
+          .arg(camerasShort(cameraNames(*b)), ui::kit::formatTime(b->at_us, ui::kit::TimeFormat::DateTime, deps_.zone),
+               unlockEffect(*b, now(), deps_.zone)),
       b->name.isEmpty() ? b->id : b->name, QStringLiteral("해제"), this);
   dlg->setObjectName(QStringLiteral("S21-04-confirm"));
   dlg->setAttribute(Qt::WA_DeleteOnClose);
@@ -772,6 +844,55 @@ qint64 EvidencePage::now() const { return deps_.now ? deps_.now() : QDateTime::c
 QString EvidencePage::cameraName(const QString& id) const {
   const QString n = names_.value(id);
   return n.isEmpty() ? id : n;
+}
+
+QStringList EvidencePage::cameraNames(const BookmarkItem& b) const {
+  QStringList out;
+  for (const QString& id : b.cameras) out << cameraName(id);
+  if (out.isEmpty() && !b.camera.isEmpty()) out << cameraName(b.camera);
+  return out;
+}
+
+void EvidencePage::saveMemo() {
+  if (memo_timer_) memo_timer_->stop();
+  const QString id = memo_id_;
+  memo_id_.clear();
+  if (id.isEmpty() || memo_pending_ || !deps_.rest) return;
+  const QString text = memo_->toPlainText();
+  auto it = std::find_if(items_.begin(), items_.end(), [&](const BookmarkItem& b) { return b.id == id; });
+  if (it == items_.end() || it->memo == text) return;
+  // 화면의 값은 바로 바꾼다(다시 받기 전까지) — 실패하면 알리고, 그 항목을 '고치는 중' 으로 되돌려 다음에 다시 보낸다
+  const QString old = it->memo;
+  auto setLocal = [this](const QString& bid, const QString& memo) {
+    for (QList<BookmarkItem>* list : {&items_, &shown_})
+      for (BookmarkItem& s : *list)
+        if (s.id == bid) s.memo = memo;
+  };
+  setLocal(id, text);
+  QPointer<EvidencePage> self(this);
+  const QString path = QStringLiteral("%1/%2").arg(kBookmarks, id);
+  deps_.rest->put(path, {{"memo", ss(text)}}, [self, path, id, old, setLocal](net::ApiResult r) {
+    if (!self) return;
+    const Probe probe = ui::kit::classifyProbe(r);
+    if (probe == Probe::Error || probe == Probe::NoPermission) {
+      setLocal(id, old);
+      if (self->shown_id_ == id && self->memo_id_.isEmpty()) self->memo_id_ = id;
+    }
+    switch (probe) {
+      case Probe::Available:
+        self->saved_us_ = self->now();
+        self->refreshLegend();
+        return;
+      case Probe::ServerPending:
+        self->memo_pending_ = true;
+        self->refreshDetail();
+        return emit self->notice(QStringLiteral("서버 준비 중 — PUT %1 {memo}").arg(path));
+      case Probe::NoPermission:
+        return emit self->notice(ui::kit::permissionTooltip(QStringLiteral("BOOKMARK")));
+      case Probe::Error:
+        return emit self->notice(QStringLiteral("메모를 저장하지 못했습니다 — %1 · 다시 시도").arg(r.error.message));
+    }
+  });
 }
 
 }  // namespace nvr::client::screens::event_search

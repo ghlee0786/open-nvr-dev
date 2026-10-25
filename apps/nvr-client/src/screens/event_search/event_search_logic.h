@@ -60,10 +60,47 @@ int defaultTypeSeverity(const QString& type);
 struct EventItem {
   QString id, camera, type, source, acked_by;
   QString alarm;  // 연결된 알람 id(data.alarm_id). 있으면 확인에 조치 메모가 필요하다.
+  QString alarm_state;  // data.alarm_state — open · claimed · resolved · false_alarm · escalated(없으면 모름)
+  QString alarm_owner;  // data.alarm_owner — 처리 중인 담당자(사용자 id 또는 이름)
   int severity = 0;
   qint64 start_us = 0, end_us = 0, acked_us = 0;
   bool acked() const { return acked_us > 0; }
 };
+
+// 알람 칸의 뒤 글(S6-10) — "처리 중(나)" · "처리 중(김관제)" · "처리 완료" · "미처리". me 는 지금 로그인한 사용자 id · 이름.
+QString alarmHandlerText(const EventItem& ev, const QStringList& me);
+
+// 유형 거름 칸(S6-05) — 와이어프레임 6줄. 한 줄이 서버 유형 여러 개를 묶을 수 있다(연결 끊김 · 녹화 실패 = 시스템 이벤트).
+struct TypeRow {
+  QString id;     // 칸 id(objectName S6-05-<id>)
+  QString label;  // 화면 이름
+  QStringList types;  // 서버 유형 id
+};
+const QList<TypeRow>& typeRows();
+// 그 줄의 건수(facets type 의 합) — 서버가 그 줄의 유형을 하나도 주지 않으면 -1
+int typeRowCount(const TypeRow& row, const EventFacets& f);
+// 그 줄의 심각도(facets severity 또는 기본 우선순위 중 가장 높은 것)
+int typeRowSeverity(const TypeRow& row, const EventFacets& f);
+
+// 저장한 필터(S6-01) — 계정 레이아웃(GET /api/v1/me/layout)의 saved_filters 한 칸
+//   {"id","name","shared":bool,"period":"today|yesterday|7d|month","tod_from":"22:00","tod_to":"06:00","dow":"1-5",
+//    "cameras":[…],"types":[…],"acked":"any|unacked|acked"}
+struct SavedFilter {
+  QString id, name;
+  bool shared = false;
+  std::optional<Period> period;
+  std::optional<int> tod_from_s, tod_to_s;
+  int dow_mask = 0x7f;
+  QStringList cameras, types;
+  Acked acked = Acked::Any;
+};
+// layout 에 saved_filters 배열이 없으면 nullopt(서버 준비 중), 있으면 그 목록(빈 배열이면 빈 목록)
+std::optional<QList<SavedFilter>> savedFiltersFromLayout(const nlohmann::json& layout);
+// "1-5" · "1,3,5" · "6-7" → 요일 마스크(bit0 = 월). 비거나 잘못되면 0x7f.
+int dowMaskFromParam(const QString& param);
+
+// 지역 경로 — GET /api/v1/regions [{id, parent_id, name}] → id → "주차장 › 지상 A구역"
+QMap<QString, QString> regionPaths(const nlohmann::json& regions);
 
 // {"events":[…], "next_cursor":"…"} → 항목 · 다음 커서. id · camera_id 가 없는 항목은 뺀다.
 QList<EventItem> eventsFromJson(const nlohmann::json& body, QString* next_cursor = nullptr);
@@ -90,6 +127,9 @@ Selection selectionOf(const QList<EventItem>& items);
 // 북마크 · 증거 보존 항목 — GET /api/v1/bookmarks 응답 {"bookmarks":[…]} 의 한 줄
 struct BookmarkItem {
   QString id, camera, name, case_no, owner, node, memo;
+  QStringList cameras;  // 그 구간의 카메라 전부(cameras 배열, 없으면 camera 하나). camera = 첫 카메라.
+  int retention_days = 0;  // 그 카메라의 보존기간(일) — 잠금 해제 영향 문장에 쓴다(0 = 모름)
+  qint64 updated_us = 0;   // 메모 등을 마지막으로 저장한 시각
   QString request;  // 걸린 열람 요구 번호(없으면 빈 값) — 열려 있으면 잠금을 풀 수 없다
   QString request_step;    // 열람 요구 단계 id(requestSteps 의 id) — 비면 모름
   QString request_note;    // 접수 요약(접수일 · 접수자 · 가림 조건)
@@ -124,5 +164,11 @@ QString bookmarkStatus(const BookmarkItem& b, qint64 now_us);
 QString unlockBlocker(const BookmarkItem& b);
 // 남은 날(올림) — 기한이 지났으면 0 이하
 int daysLeft(qint64 until_us, qint64 now_us);
+// 잠금 해제의 영향(S21-04) — 보존기간으로 언제 지워지는지. 보존기간을 모르면 일반 문장.
+//   "보존기간(30일)이 11-14 에 끝나므로, 해제하면 11-14 정리 때 지워지고 그날의 키도 파기됩니다."
+//   "보존기간(30일)이 이미 지났으므로, 해제하면 다음 정리 때 바로 지워지고 그날의 키도 파기됩니다."
+QString unlockEffect(const BookmarkItem& b, qint64 now_us, const QTimeZone& zone);
+// 표의 카메라 짧은 글 — "주차 BulletCam7 외 2"
+QString camerasShort(const QStringList& names);
 
 }  // namespace nvr::client::screens::event_search

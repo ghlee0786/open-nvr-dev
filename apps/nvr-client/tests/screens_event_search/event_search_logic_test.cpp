@@ -249,3 +249,114 @@ TEST(EventSearchLogic, RequestStepsAndUnlockBlocker) {
   b.pending_export.clear();
   EXPECT_EQ(unlockBlocker(b), QString());  // 종결된 요구는 막지 않는다
 }
+
+// 유형 칸 6줄(와이어프레임) — 시스템 줄은 서버 유형 둘을 묶고, 건수는 합 · 심각도는 가장 높은 것.
+TEST(EventSearchLogic, TypeRowsGroupSystemEvents) {
+  const auto& rows = typeRows();
+  ASSERT_EQ(rows.size(), 6);
+  EXPECT_EQ(rows[0].label, QStringLiteral("침입 감지"));
+  EXPECT_EQ(rows[5].id, QStringLiteral("system"));
+  EXPECT_EQ(rows[5].types, (QStringList{QStringLiteral("camera.offline"), QStringLiteral("recording.failed")}));
+  EventFacets f;
+  EXPECT_EQ(typeRowCount(rows[5], f), -1);  // 서버가 주지 않으면 모름
+  f.type_count[QStringLiteral("camera.offline")] = 7;
+  f.type_count[QStringLiteral("recording.failed")] = 2;
+  EXPECT_EQ(typeRowCount(rows[5], f), 9);
+  f.type_severity[QStringLiteral("recording.failed")] = 3;
+  EXPECT_EQ(typeRowSeverity(rows[5], f), 3);
+  EXPECT_EQ(eventTypeName(QStringLiteral("recording.failed")), QStringLiteral("녹화 실패"));
+}
+
+// 저장한 필터 — 계정 레이아웃의 saved_filters. 칸이 없으면 nullopt(서버 준비 중), 빈 배열이면 빈 목록.
+TEST(EventSearchLogic, SavedFiltersFromLayout) {
+  EXPECT_FALSE(savedFiltersFromLayout(json::object()).has_value());
+  EXPECT_FALSE(savedFiltersFromLayout(json{{"saved_filters", "x"}}).has_value());
+  auto empty = savedFiltersFromLayout(json{{"saved_filters", json::array()}});
+  ASSERT_TRUE(empty.has_value());
+  EXPECT_TRUE(empty->isEmpty());
+  auto list = savedFiltersFromLayout(json{
+      {"saved_filters",
+       json::array({{{"id", "night"}, {"name", "야간"}, {"period", "7d"}, {"tod_from", "22:00"}, {"tod_to", "06:00"},
+                     {"dow", "1-5"}, {"cameras", json::array({"a", 3})}, {"types", json::array({"intrusion"})},
+                     {"acked", "unacked"}, {"shared", true}},
+                    {{"id", "bad"}},                                          // 이름이 없으면 뺀다
+                    {{"id", "half"}, {"name", "반쪽"}, {"tod_from", "22:00"}}})}});  // 시각대 한쪽만 = 끔
+  ASSERT_TRUE(list.has_value());
+  ASSERT_EQ(list->size(), 2);
+  const SavedFilter& n = (*list)[0];
+  EXPECT_EQ(n.period, Period::Last7Days);
+  EXPECT_EQ(n.tod_from_s, 22 * 3600);
+  EXPECT_EQ(n.tod_to_s, 6 * 3600);
+  EXPECT_EQ(n.dow_mask, 0x1f);
+  EXPECT_EQ(n.cameras, QStringList{QStringLiteral("a")});
+  EXPECT_EQ(n.acked, Acked::Unacked);
+  EXPECT_TRUE(n.shared);
+  EXPECT_FALSE((*list)[1].period.has_value());
+  EXPECT_FALSE((*list)[1].tod_from_s.has_value());
+  EXPECT_EQ((*list)[1].dow_mask, 0x7f);
+}
+
+TEST(EventSearchLogic, DowMaskFromParam) {
+  EXPECT_EQ(dowMaskFromParam(QStringLiteral("1-5")), 0x1f);
+  EXPECT_EQ(dowMaskFromParam(QStringLiteral("1,3,5")), 0x15);
+  EXPECT_EQ(dowMaskFromParam(QStringLiteral("6-7")), 0x60);
+  EXPECT_EQ(dowMaskFromParam(QString()), 0x7f);
+  EXPECT_EQ(dowMaskFromParam(QStringLiteral("0-9")), 0x7f);
+  // dowParam 과 왕복
+  for (int mask : {0x1f, 0x15, 0x60, 0x4f}) EXPECT_EQ(dowMaskFromParam(dowParam(mask)), mask) << mask;
+}
+
+TEST(EventSearchLogic, RegionPathsAndAlarmHandler) {
+  const auto paths = regionPaths(json::array({{{"id", "park"}, {"name", "주차장"}},
+                                              {{"id", "a"}, {"name", "지상 A구역"}, {"parent_id", "park"}},
+                                              {{"id", "loop1"}, {"name", "x"}, {"parent_id", "loop2"}},
+                                              {{"id", "loop2"}, {"name", "y"}, {"parent_id", "loop1"}}}));
+  EXPECT_EQ(paths.value(QStringLiteral("a")), QStringLiteral("주차장 › 지상 A구역"));
+  EXPECT_EQ(paths.value(QStringLiteral("park")), QStringLiteral("주차장"));
+  EXPECT_FALSE(paths.value(QStringLiteral("loop1")).isEmpty());  // 고리가 있어도 멈춘다
+  EXPECT_TRUE(regionPaths(json::object()).isEmpty());
+
+  EventItem ev;
+  EXPECT_TRUE(alarmHandlerText(ev, {}).isEmpty());
+  ev.alarm = QStringLiteral("AL-1");
+  EXPECT_EQ(alarmHandlerText(ev, {}), QStringLiteral("미처리"));
+  ev.alarm_owner = QStringLiteral("u1");
+  EXPECT_EQ(alarmHandlerText(ev, {QStringLiteral("u1")}), QStringLiteral("처리 중(나)"));
+  EXPECT_EQ(alarmHandlerText(ev, {QStringLiteral("u2")}), QStringLiteral("처리 중(u1)"));
+  ev.alarm_state = QStringLiteral("escalated");
+  EXPECT_EQ(alarmHandlerText(ev, {}), QStringLiteral("상향됨"));
+  ev.alarm_state = QStringLiteral("false_alarm");
+  EXPECT_EQ(alarmHandlerText(ev, {}), QStringLiteral("처리 완료"));
+  const auto items = eventsFromJson(json{{"events", json::array({{{"id", "e1"}, {"camera_id", "a"}, {"start_us", 1},
+                                                                  {"data", {{"alarm_id", "AL-9"}, {"alarm_state", "claimed"},
+                                                                            {"alarm_owner", "kim"}}}}})}});
+  ASSERT_EQ(items.size(), 1);
+  EXPECT_EQ(items[0].alarm_state, QStringLiteral("claimed"));
+  EXPECT_EQ(items[0].alarm_owner, QStringLiteral("kim"));
+}
+
+// 잠금 해제 영향 문장 · 여러 카메라 짧은 글 · cameras 배열.
+TEST(EventSearchLogic, UnlockEffectAndCameras) {
+  BookmarkItem b;
+  b.at_us = at(QDate(2026, 10, 15), 18, 21);
+  b.end_us = at(QDate(2026, 10, 15), 18, 40);
+  EXPECT_TRUE(unlockEffect(b, kNow, kSeoul).startsWith(QStringLiteral("해제하면 보존기간에 따라")));
+  b.retention_days = 30;
+  EXPECT_EQ(unlockEffect(b, kNow, kSeoul),
+            QStringLiteral("보존기간(30일)이 11-14 에 끝나므로, 해제하면 11-14 정리 때 지워지고 그날의 키도 파기됩니다."));
+  b.retention_days = 7;
+  EXPECT_EQ(unlockEffect(b, kNow, kSeoul),
+            QStringLiteral("보존기간(7일)이 이미 지났으므로, 해제하면 다음 정리 때 바로 지워지고 그날의 키도 파기됩니다."));
+  EXPECT_EQ(camerasShort({}), QStringLiteral("—"));
+  EXPECT_EQ(camerasShort({QStringLiteral("정문")}), QStringLiteral("정문"));
+  EXPECT_EQ(camerasShort({QStringLiteral("정문"), QStringLiteral("로비"), QStringLiteral("현관")}), QStringLiteral("정문 외 2"));
+  const auto list = bookmarksFromJson(json{{"bookmarks", json::array({{{"id", "x"}, {"at_us", 5}, {"cameras", json::array({"a", "b"})},
+                                                                       {"retention_days", 30}, {"updated_us", 9}},
+                                                                      {{"id", "y"}, {"at_us", 5}, {"camera", "c"}}})}});
+  ASSERT_EQ(list.size(), 2);
+  EXPECT_EQ(list[0].camera, QStringLiteral("a"));
+  EXPECT_EQ(list[0].cameras.size(), 2);
+  EXPECT_EQ(list[0].retention_days, 30);
+  EXPECT_EQ(list[0].updated_us, 9);
+  EXPECT_EQ(list[1].cameras, QStringList{QStringLiteral("c")});
+}

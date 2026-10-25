@@ -151,8 +151,14 @@ QList<EventItem> eventsFromJson(const json& body, QString* next_cursor) {
     ev.end_us = std::max(ji64(j, "end_us"), ev.start_us);
     ev.acked_us = ji64(j, "acked_us");
     ev.acked_by = jstr(j, "acked_by");
-    if (auto d = j.find("data"); d != j.end() && d->is_object()) ev.alarm = jstr(*d, "alarm_id");
+    if (auto d = j.find("data"); d != j.end() && d->is_object()) {
+      ev.alarm = jstr(*d, "alarm_id");
+      ev.alarm_state = jstr(*d, "alarm_state");
+      ev.alarm_owner = jstr(*d, "alarm_owner");
+    }
     if (ev.alarm.isEmpty()) ev.alarm = jstr(j, "alarm_id");
+    if (ev.alarm_state.isEmpty()) ev.alarm_state = jstr(j, "alarm_state");
+    if (ev.alarm_owner.isEmpty()) ev.alarm_owner = jstr(j, "alarm_owner");
     out.push_back(ev);
   }
   return out;
@@ -179,9 +185,134 @@ QString eventTypeName(const QString& type) {
       {QStringLiteral("camera.online"), QStringLiteral("연결 복구")},
       {QStringLiteral("camera.auth_failed"), QStringLiteral("카메라 인증 실패")},
       {QStringLiteral("camera.clock_skew"), QStringLiteral("카메라 시각 어긋남")},
+      {QStringLiteral("recording.failed"), QStringLiteral("녹화 실패")},
   };
   auto it = names.find(type);
   return it != names.end() ? it->second : type;
+}
+
+QString alarmHandlerText(const EventItem& ev, const QStringList& me) {
+  if (ev.alarm.isEmpty()) return {};
+  const QString st = ev.alarm_state;
+  if (st == QLatin1String("resolved") || st == QLatin1String("false_alarm")) return QStringLiteral("처리 완료");
+  if (st == QLatin1String("escalated")) return QStringLiteral("상향됨");
+  if (!ev.alarm_owner.isEmpty())
+    return QStringLiteral("처리 중(%1)").arg(me.contains(ev.alarm_owner) ? QStringLiteral("나") : ev.alarm_owner);
+  return QStringLiteral("미처리");
+}
+
+const QList<TypeRow>& typeRows() {
+  // 앞 다섯은 카메라 분석 이벤트, 마지막 줄은 시스템 이벤트(서버 수집기 · 녹화기가 낸다)
+  static const QList<TypeRow> rows = {
+      {QStringLiteral("intrusion"), QStringLiteral("침입 감지"), {QStringLiteral("intrusion")}},
+      {QStringLiteral("line_crossing"), QStringLiteral("라인 통과"), {QStringLiteral("line_crossing")}},
+      {QStringLiteral("motion"), QStringLiteral("모션 감지"), {QStringLiteral("motion")}},
+      {QStringLiteral("tamper"), QStringLiteral("탬퍼링"), {QStringLiteral("tamper")}},
+      {QStringLiteral("io"), QStringLiteral("IO 입력"), {QStringLiteral("io")}},
+      {QStringLiteral("system"), QStringLiteral("연결 끊김 · 녹화 실패"),
+       {QStringLiteral("camera.offline"), QStringLiteral("recording.failed")}}};
+  return rows;
+}
+
+int typeRowCount(const TypeRow& row, const EventFacets& f) {
+  int sum = 0;
+  bool any = false;
+  for (const QString& t : row.types) {
+    if (!f.type_count.contains(t)) continue;
+    any = true;
+    sum += f.type_count.value(t);
+  }
+  return any ? sum : -1;
+}
+
+int typeRowSeverity(const TypeRow& row, const EventFacets& f) {
+  int sev = 0;
+  for (const QString& t : row.types) sev = std::max(sev, f.type_severity.value(t, defaultTypeSeverity(t)));
+  return sev;
+}
+
+int dowMaskFromParam(const QString& param) {
+  int mask = 0;
+  for (const QString& part : param.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+    const QStringList ab = part.trimmed().split(QLatin1Char('-'));
+    bool ok1 = false, ok2 = true;
+    const int a = ab.value(0).toInt(&ok1);
+    const int b = ab.size() > 1 ? ab.value(1).toInt(&ok2) : a;
+    if (!ok1 || !ok2 || a < 1 || b > 7 || a > b) return 0x7f;
+    for (int d = a; d <= b; ++d) mask |= 1 << (d - 1);
+  }
+  return mask == 0 ? 0x7f : mask;
+}
+
+namespace {
+
+std::optional<int> todSeconds(const json& j, const char* key) {
+  const QString s = jstr(j, key);
+  const QTime t = QTime::fromString(s, QStringLiteral("HH:mm"));
+  if (!t.isValid()) return std::nullopt;
+  return t.msecsSinceStartOfDay() / 1000;
+}
+
+QStringList jstrList(const json& j, const char* key) {
+  QStringList out;
+  auto it = j.find(key);
+  if (it == j.end() || !it->is_array()) return out;
+  for (const json& v : *it)
+    if (v.is_string()) out << qs(v.get<std::string>());
+  return out;
+}
+
+}  // namespace
+
+std::optional<QList<SavedFilter>> savedFiltersFromLayout(const json& layout) {
+  if (!layout.is_object()) return std::nullopt;
+  auto it = layout.find("saved_filters");
+  if (it == layout.end() || !it->is_array()) return std::nullopt;
+  QList<SavedFilter> out;
+  for (const json& j : *it) {
+    if (!j.is_object()) continue;
+    SavedFilter f;
+    f.id = jstr(j, "id");
+    f.name = jstr(j, "name");
+    if (f.id.isEmpty() || f.name.isEmpty()) continue;
+    f.shared = j.contains("shared") && j["shared"].is_boolean() && j["shared"].get<bool>();
+    const QString p = jstr(j, "period");
+    if (p == QLatin1String("today")) f.period = Period::Today;
+    else if (p == QLatin1String("yesterday")) f.period = Period::Yesterday;
+    else if (p == QLatin1String("7d")) f.period = Period::Last7Days;
+    else if (p == QLatin1String("month")) f.period = Period::ThisMonth;
+    f.tod_from_s = todSeconds(j, "tod_from");
+    f.tod_to_s = todSeconds(j, "tod_to");
+    if (!f.tod_from_s || !f.tod_to_s) f.tod_from_s = f.tod_to_s = std::nullopt;
+    f.dow_mask = dowMaskFromParam(jstr(j, "dow"));
+    f.cameras = jstrList(j, "cameras");
+    f.types = jstrList(j, "types");
+    const QString a = jstr(j, "acked");
+    f.acked = a == QLatin1String("acked") ? Acked::Acked : a == QLatin1String("unacked") ? Acked::Unacked : Acked::Any;
+    out << f;
+  }
+  return out;
+}
+
+QMap<QString, QString> regionPaths(const json& regions) {
+  QMap<QString, QString> out;
+  if (!regions.is_array()) return out;
+  QMap<QString, std::pair<QString, QString>> byId;  // id → (parent, name)
+  for (const json& r : regions) {
+    if (!r.is_object()) continue;
+    const QString id = jstr(r, "id");
+    if (!id.isEmpty()) byId[id] = {jstr(r, "parent_id"), jstr(r, "name")};
+  }
+  for (auto it = byId.begin(); it != byId.end(); ++it) {
+    QStringList parts;
+    QString cur = it.key();
+    for (int depth = 0; !cur.isEmpty() && byId.contains(cur) && depth < 16; ++depth) {
+      parts.prepend(byId[cur].second);
+      cur = byId[cur].first;
+    }
+    out[it.key()] = parts.join(QStringLiteral(" › "));
+  }
+  return out;
 }
 
 const QStringList& knownEventTypes() {
@@ -224,7 +355,12 @@ QList<BookmarkItem> bookmarksFromJson(const json& body) {
     b.id = jstr(j, "id");
     b.at_us = ji64(j, "at_us");
     if (b.id.isEmpty() || b.at_us <= 0) continue;
+    b.cameras = jstrList(j, "cameras");
     b.camera = jstr(j, "camera");
+    if (b.camera.isEmpty() && !b.cameras.isEmpty()) b.camera = b.cameras.first();
+    if (b.cameras.isEmpty() && !b.camera.isEmpty()) b.cameras << b.camera;
+    b.retention_days = static_cast<int>(ji64(j, "retention_days"));
+    b.updated_us = ji64(j, "updated_us");
     b.name = jstr(j, "name");
     b.end_us = std::max(ji64(j, "end_us"), b.at_us);
     b.lock_until_us = ji64(j, "lock_until_us");
@@ -276,6 +412,28 @@ int daysLeft(qint64 until_us, qint64 now_us) {
   constexpr qint64 day = 86400LL * 1'000'000;
   const qint64 d = until_us - now_us;
   return d <= 0 ? static_cast<int>(d / day) : static_cast<int>((d + day - 1) / day);
+}
+
+QString unlockEffect(const BookmarkItem& b, qint64 now_us, const QTimeZone& zone) {
+  if (b.retention_days <= 0)
+    return QStringLiteral("해제하면 보존기간에 따라 지워질 수 있습니다. 보존기간이 이미 지난 구간은 다음 정리 때 바로 삭제되고 "
+                          "그 날짜의 키(DEK)도 파기됩니다.");
+  // 구간의 마지막 날 + 보존기간 = 정리 날
+  const QDate last = local(std::max(b.end_us, b.at_us), zone).date();
+  const QDate purge = last.addDays(b.retention_days);
+  if (startOfDay(purge, zone) <= now_us)
+    return QStringLiteral("보존기간(%1일)이 이미 지났으므로, 해제하면 다음 정리 때 바로 지워지고 그날의 키도 파기됩니다.")
+        .arg(b.retention_days);
+  const QString d = purge.toString(QStringLiteral("MM-dd"));
+  return QStringLiteral("보존기간(%1일)이 %2 에 끝나므로, 해제하면 %2 정리 때 지워지고 그날의 키도 파기됩니다.")
+      .arg(b.retention_days)
+      .arg(d);
+}
+
+QString camerasShort(const QStringList& names) {
+  if (names.isEmpty()) return QStringLiteral("—");
+  if (names.size() == 1) return names.first();
+  return QStringLiteral("%1 외 %2").arg(names.first()).arg(names.size() - 1);
 }
 
 bool matches(const BookmarkItem& b, BookmarkFilter filter, const QString& text, qint64 now_us) {
