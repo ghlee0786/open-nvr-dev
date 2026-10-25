@@ -39,6 +39,8 @@
 | 2026-10-26 04:54 · 05:13 | srv-camera3 c1(두 번째) · srv-cluster3 c1 | 1–2 | — | 합류 뒤 검사 실패 → 재시도 | 두 factory 모두 ValidateSetup.AllValidIsZero · RtspClientClose.StopGivesNoCallbacksAndConnectFailureIsNetwork — main 단독 검사에서는 통과. 검사 동시 실행을 켠 뒤(03:2x) 동시 · 부하에서 흔들림. 고치는 작업을 따로 띄움 | 통합 worktree LastTestsFailed.log | |
 | 2026-10-26 05:18–05:47 | srv-camera3 c3 · c1(세 번째) · srv-app3 fix-f1 · fix-f2 | 각 1–3 | — | 합류 뒤 검사 실패 → 재시도 | 모두 같은 두 시험(ValidateSetup.AllValidIsZero · RtspClientClose.StopGivesNoCallbacksAndConnectFailureIsNetwork). 조각별 재시도 4회 한도를 다 쓰기 전에 05:5x 검사를 다시 직렬로(serial_checks: true) — 고치는 작업이 들어가면 되돌린다 | 통합 worktree LastTestsFailed.log | |
 | 2026-10-26 05:53–06:11 | srv-record2 c6 · srv-app3 fix-f1 · srv-camera3 c3 | 1–2 | — | 합류 뒤 검사 실패 → 재시도(직렬로 바꾼 뒤에도) | 같은 두 시험 — 직렬 검사에서도 실패해 '하네스 검사끼리 겹침'이 원인이 아님을 확인. 시험 지원 포트 배정 수정(2fe9e41)은 main 에만 있고 이미 갈라진 factory 통합 브랜치에는 없다 → 이 factory 들이 끝날 때까지 재시도가 더 날 수 있음. 직렬은 효과가 없어 06:2x 동시 실행으로 되돌림 | 통합 worktree LastTestsFailed.log | |
+| 2026-10-26 06:37 | srv-camera3 f-20261026-022142-892b · c1 N3 세션 예산 재적용 + media 옛 시험 보정 + f2 | 4(한도) | t-…-022527-6c3e · 040325-3c17 · 045434-d815 · 053536-6bee | **카드 failed** — 의존 4장(N5-가 · N5-나 두 장 · 카메라 라우트 f1) 건너뜀 | 네 번 모두 흔들리는 두 시험(ValidateSetup.AllValidIsZero · RtspClientClose.StopGivesNoCallbacks…)으로 합류 실패. 그 수정(2fe9e41)이 통합 브랜치에 없었음. 남은 5장을 수정이 든 main 에서 새 factory f-20261026-064937-99cc 로 다시 | 앞 시도 브랜치 harness/t-20261026-053536-6bee | |
+| 2026-10-26 06:23–06:25 | srv-app3 fix-f2 · srv-record2 c6 | 추가 | — | 합류 뒤 검사 실패 → 재시도 | 같은 흔들리는 시험으로 추정(통합 브랜치에 2fe9e41 없음) | — | |
 
 ## 이전 PC 의 실패(2026-10-23 ~ 24, git 이력에서)
 
