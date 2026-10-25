@@ -11,6 +11,7 @@ PRD 처럼 **[확인 필요]** 로 적고, 시험기관 답(Q6)이 오면 [consu
 | [security-paths.txt](security-paths.txt) | 보안기능 경로 목록 — 이 경로가 바뀌면 S1 후보(R21.6) |
 | [evaluation-config.md](evaluation-config.md) | 평가 구성도(R21.4 구성 A · B) · 인터페이스 목록 |
 | [requirements-map.md](requirements-map.md) | 54개 항목(관리 · 저장제품) ↔ PRD R 절 대응표 |
+| [tta-map.md](tta-map.md) | TTA Verified 인증기준(공공기관용 NVR 보안 · NVR 성능품질 · 상호연동) ↔ PRD R 절 대조 |
 | [consulting/](consulting/README.md) | 시험기관 사전 컨설팅 — 부록 A 질의서 · 답 · 반영 기록(Q6) |
 | [changes/](changes/README.md) | 제품 버전별 변경 기록 · 분류(S1~S5) |
 | `../kcmvp/` | 암호 모듈 `kcrypto` 의 KCMVP 준비 산출물(R17.2) — 이 폴더와 따로 관리한다 |
