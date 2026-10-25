@@ -179,3 +179,41 @@ TEST_F(Defaults, ActiveScopesEnableAndDisambiguate) {
   EXPECT_TRUE(reg.action("playback.toggle")->isEnabled());
   EXPECT_EQ(reg.activeScopes(), QSet<Scope>{Scope::Playback});
 }
+
+// S15 덮어쓰기 — 충돌 상대의 키를 비우고 한 번만 keysChanged. 모르는 id 는 아무것도 바꾸지 않는다.
+TEST_F(Defaults, ForceUserKeyClearsConflicts) {
+  QSignalSpy changed(&reg, &ActionRegistry::keysChanged);
+  EXPECT_TRUE(reg.forceUserKey("nope", k("Ctrl+K")).isEmpty());
+  EXPECT_EQ(changed.size(), 0);
+
+  // 전역 Ctrl+K(명령 팔레트)를 그리드 동작에 덮어쓴다
+  EXPECT_EQ(reg.forceUserKey("tab.rename", k("Ctrl+K")), QStringList{"app.palette"});
+  EXPECT_EQ(changed.size(), 1);
+  EXPECT_EQ(portable(reg.key("tab.rename")), "Ctrl+K");
+  EXPECT_TRUE(reg.key("app.palette").isEmpty());
+  EXPECT_TRUE(reg.isCustomized("app.palette"));  // 기본 키가 있으므로 '키 없음' 덮어쓰기로 남는다
+  EXPECT_TRUE(reg.conflicts().isEmpty());
+  EXPECT_EQ(reg.userOverrides().at("app.palette"), "");
+
+  // 충돌이 없으면 setUserKey 와 같다 · 기본 키로 덮어쓰면 덮어쓰기를 지운다
+  EXPECT_TRUE(reg.forceUserKey("tab.rename", k("F2")).isEmpty());
+  EXPECT_FALSE(reg.isCustomized("tab.rename"));
+  // 기본 키가 없는 동작이 키를 잃으면 덮어쓰기 없이 기본(키 없음)으로 돌아간다
+  ASSERT_TRUE(reg.setUserKey("alarm.ack", k("F9")));
+  EXPECT_EQ(reg.forceUserKey("help.shortcuts", k("F9")), QStringList{"alarm.ack"});
+  EXPECT_FALSE(reg.isCustomized("alarm.ack"));
+  EXPECT_TRUE(reg.key("alarm.ack").isEmpty());
+}
+
+TEST_F(Defaults, DefAndIsCustomized) {
+  EXPECT_EQ(reg.def("app.fullscreen").name, "전체 화면");
+  EXPECT_EQ(portable(reg.def("app.fullscreen").default_key), "F11");
+  EXPECT_TRUE(reg.def("nope").id.isEmpty());
+  EXPECT_FALSE(reg.isCustomized("app.fullscreen"));
+  ASSERT_TRUE(reg.setUserKey("app.fullscreen", k("Ctrl+F11")));
+  EXPECT_TRUE(reg.isCustomized("app.fullscreen"));
+  EXPECT_EQ(portable(reg.def("app.fullscreen").default_key), "F11");  // def 는 등록한 기본 키 그대로
+  reg.resetUserKey("app.fullscreen");
+  EXPECT_FALSE(reg.isCustomized("app.fullscreen"));
+  EXPECT_FALSE(reg.isCustomized("nope"));
+}

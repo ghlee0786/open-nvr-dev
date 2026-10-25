@@ -105,6 +105,41 @@ bool ActionRegistry::setUserKey(const QString& id, const QKeySequence& key, QStr
   return true;
 }
 
+QStringList ActionRegistry::forceUserKey(const QString& id, const QKeySequence& key) {
+  QStringList cleared;
+  const auto it = index_.find(id);
+  if (it == index_.end()) return cleared;
+  const int i = *it;
+  const std::vector<QKeySequence> before = effectiveKeys();
+  std::vector<QKeySequence> keys = before;
+  for (int j; (j = findConflict(i, key, keys)) >= 0;) {
+    Entry& other = entries_[size_t(j)];
+    other.user = other.def.default_key.isEmpty() ? std::nullopt : std::optional<QKeySequence>(QKeySequence());
+    keys[size_t(j)] = QKeySequence();
+    cleared << other.def.id;
+  }
+  Entry& e = entries_[size_t(i)];
+  if (key == e.def.default_key)
+    e.user.reset();
+  else
+    e.user = key;
+  if (effectiveKeys() != before) {
+    applyState();
+    emit keysChanged();
+  }
+  return cleared;
+}
+
+bool ActionRegistry::isCustomized(const QString& id) const {
+  const auto it = index_.find(id);
+  return it != index_.end() && entries_[size_t(*it)].user.has_value();
+}
+
+ActionDef ActionRegistry::def(const QString& id) const {
+  const auto it = index_.find(id);
+  return it == index_.end() ? ActionDef{} : entries_[size_t(*it)].def;
+}
+
 void ActionRegistry::resetUserKey(const QString& id) {
   const auto it = index_.find(id);
   if (it == index_.end() || !entries_[size_t(*it)].user) return;
