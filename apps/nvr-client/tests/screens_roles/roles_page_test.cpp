@@ -17,6 +17,7 @@
 #include "net/session_manager.h"
 #include "screens/installers.h"
 #include "screens/roles/roles_page.h"
+#include "screens/roles/roles_widgets.h"
 #include "screens/screen_host.h"
 #include "support/fake_http_server.h"
 #include "support/qt_test_util.h"
@@ -69,11 +70,7 @@ class RolesPageTest : public ::testing::Test {
       return Response::json(200, roles_["op"]);
     });
     http_.route("GET", "/api/v1/users", [this](const auto&) { return Response::json(200, users_); });
-    http_.route("PUT", "/api/v1/users/u1", [this](const FakeHttpServer::Request& req) {
-      json u = users_[0];
-      u["must_change_password"] = req.json().value("must_change_password", false);
-      return Response::json(200, u);
-    });
+    http_.route("POST", "/api/v1/users/u1/password-reset", [](const auto&) { return Response::json(200, {{"ok", true}}); });
     http_.route("GET", "/api/v1/regions", [](const auto&) {
       return Response::json(200, json::array({{{"id", "r1"}, {"parent_id", ""}, {"name", "본관동"}}}));
     });
@@ -103,10 +100,22 @@ class RolesPageTest : public ::testing::Test {
     EXPECT_NE(w, nullptr) << name.toStdString();
     return w;
   }
-  static QPushButton* cell(QWidget* root, int row, int bit) {
-    return find<QPushButton>(root, QStringLiteral("S12-04-cell-%1-%2").arg(row).arg(bit));
+  static PermCell* cell(QWidget* root, int row, int bit) {
+    return find<PermCell>(root, QStringLiteral("S12-04-cell-%1-%2").arg(row).arg(bit));
   }
-  static QString status(QWidget* root) { return find<QLabel>(root, QStringLiteral("S12-status"))->property("saveState").toString(); }
+  static QString status(QWidget* root) { return find<QWidget>(root, QStringLiteral("S12-status"))->property("saveState").toString(); }
+  static QString mark(QWidget* root, const QString& name) { return find<StatusMark>(root, name)->text(); }
+  // S12-07 의 [적용] → 권한 축소면 위험 확인(2단계)
+  static ui::kit::DangerConfirm* applyToDanger(RolesPage* p) {
+    QDialog* dlg = p->askSave();
+    EXPECT_NE(dlg, nullptr);
+    if (!dlg) return nullptr;
+    EXPECT_EQ(dlg->objectName(), QStringLiteral("S12-07"));
+    QTest::mouseClick(find<QPushButton>(dlg, QStringLiteral("S12-07-apply")), Qt::LeftButton);
+    auto* danger = p->findChild<ui::kit::DangerConfirm*>(QStringLiteral("S12-07-danger"));
+    EXPECT_NE(danger, nullptr);
+    return danger;
+  }
 
   FakeHttpServer http_;
   net::RestClient rest_;
@@ -147,35 +156,40 @@ TEST_F(RolesPageTest, LoadsUsersProfilesAndMatrix) {
 
 TEST_F(RolesPageTest, PreviewFollowsDraft) {
   auto p = page();
-  auto* camera = find<QComboBox>(p.get(), QStringLiteral("S12-06-camera"));
-  ASSERT_EQ(camera->count(), 2);
+  // 카메라 2대 → 구획(목록 상자는 숨김). 처음 = 첫 카메라(행 2)
+  EXPECT_FALSE(find<QComboBox>(p.get(), QStringLiteral("S12-06-camera"))->isVisible());
+  EXPECT_EQ(p->previewCamera(), 2);
   EXPECT_EQ(find<QComboBox>(p.get(), QStringLiteral("S12-06-user"))->currentData().toString(), QStringLiteral("u1"));
-  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S12-06-mark-0"))->text(), QStringLiteral("✓ 허용"));
+  EXPECT_EQ(mark(p.get(), QStringLiteral("S12-06-mark-0")), QStringLiteral("허용"));
+  EXPECT_EQ(find<StatusMark>(p.get(), QStringLiteral("S12-06-mark-0"))->sym(), StatusMark::Sym::Ok);
   EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S12-06-src-0"))->text(), QStringLiteral("전체 카메라 상속"));
   // 그룹 거부 → 그룹 안의 카메라만 거부
   QTest::mouseClick(cell(p.get(), 4, 0), Qt::LeftButton);
   QTest::mouseClick(cell(p.get(), 4, 0), Qt::LeftButton);
-  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S12-06-mark-0"))->text(), QStringLiteral("✕ 거부"));
+  EXPECT_EQ(mark(p.get(), QStringLiteral("S12-06-mark-0")), QStringLiteral("거부"));
   EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S12-06-src-0"))->text(), QStringLiteral("그룹 · 정문 감시 상속 · 거부 우선 · 변경됨"));
   EXPECT_EQ(cell(p.get(), 2, 0)->property("cell").toString(), QStringLiteral("inherit"));
   EXPECT_EQ(cell(p.get(), 2, 0)->text(), QStringLiteral("✕"));
   EXPECT_TRUE(cell(p.get(), 4, 0)->property("changed").toBool());
-  camera->setCurrentIndex(1);
-  emit camera->activated(1);
-  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S12-06-mark-0"))->text(), QStringLiteral("✓ 허용"));
+  QTest::mouseClick(find<QAbstractButton>(p.get(), QStringLiteral("S12-06-cam-3")), Qt::LeftButton);  // 로비(그룹 밖)
+  EXPECT_EQ(p->previewCamera(), 3);
+  EXPECT_EQ(mark(p.get(), QStringLiteral("S12-06-mark-0")), QStringLiteral("허용"));
 }
 
 TEST_F(RolesPageTest, GrowingSaveUsesPlainConfirm) {
   auto p = page();
   QTest::mouseClick(cell(p.get(), 2, 2), Qt::LeftButton);  // 정문 PTZ-01 내보내기 허용
   EXPECT_EQ(status(p.get()), QStringLiteral("dirty"));
-  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S12-status"))->text(), QStringLiteral("저장 안 됨 · 1건"));
-  EXPECT_FALSE(find<QListWidget>(p.get(), QStringLiteral("S12-02-list"))->isEnabled());  // 바꾼 동안 다른 프로파일로 못 간다
+  EXPECT_EQ(mark(p.get(), QStringLiteral("S12-status")), QStringLiteral("저장 안 됨 · 1건"));
+  p->selectRole(QStringLiteral("aud"));  // 바꾼 동안 다른 프로파일로 못 간다(목록은 흐리게 하지 않는다)
+  EXPECT_EQ(p->role(), QStringLiteral("op"));
+  EXPECT_EQ(find<QListWidget>(p.get(), QStringLiteral("S12-02-list"))->currentItem()->data(Qt::UserRole).toString(), QStringLiteral("op"));
   QDialog* dlg = p->askSave();
   ASSERT_NE(dlg, nullptr);
   EXPECT_EQ(dlg->objectName(), QStringLiteral("S12-07"));
   EXPECT_EQ(qobject_cast<ui::kit::DangerConfirm*>(dlg), nullptr);
-  EXPECT_TRUE(find<QLabel>(dlg, QStringLiteral("S12-07-diff"))->text().contains(QStringLiteral("정문 PTZ-01 · 내보내기 : 없음 → 허용")));
+  EXPECT_TRUE(find<QWidget>(dlg, QStringLiteral("S12-07-diff"))->property("text").toString().contains(QStringLiteral("정문 PTZ-01 · 내보내기 : 없음 → 허용")));
+  EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S12-07-cut"))->text(), QStringLiteral("끊기는 영상 세션 없음"));
   QTest::mouseClick(find<QPushButton>(dlg, QStringLiteral("S12-07-apply")), Qt::LeftButton);
   ASSERT_TRUE(waitFor([&] { return status(p.get()) == QStringLiteral("saved"); }));
   const json body = http_.requests("PUT", QStringLiteral("/api/v1/roles/op")).front().json();
@@ -186,17 +200,17 @@ TEST_F(RolesPageTest, GrowingSaveUsesPlainConfirm) {
   EXPECT_EQ(body["camera_rules"][1]["target"], "a");
   EXPECT_EQ(body["camera_rules"][1]["allow"], 4);
   EXPECT_EQ(p->dirtyCount(), 0);
-  EXPECT_TRUE(find<QLabel>(p.get(), QStringLiteral("S12-notice"))->isVisible());
+  EXPECT_TRUE(find<QWidget>(p.get(), QStringLiteral("S12-notice"))->isVisible());
+  EXPECT_EQ(p->noticeText(), QStringLiteral("적용됨 · 끊긴 세션 없음 · 감사 기록"));
 }
 
 TEST_F(RolesPageTest, ReductionNeedsDangerConfirm) {
   auto p = page();
   QTest::mouseClick(cell(p.get(), 0, 0), Qt::LeftButton);  // 전체 · 라이브 허용 → 거부
   EXPECT_EQ(cell(p.get(), 0, 0)->property("cell").toString(), QStringLiteral("deny"));
-  EXPECT_TRUE(find<QLabel>(p.get(), QStringLiteral("S12-06-cut"))->text().contains(QStringLiteral("권한 축소")));
-  auto* dlg = qobject_cast<ui::kit::DangerConfirm*>(p->askSave());
+  EXPECT_TRUE(find<QLabel>(p.get(), QStringLiteral("S12-06-cut"))->text().contains(QStringLiteral("권한이 줄어듭니다")));
+  auto* dlg = applyToDanger(p.get());
   ASSERT_NE(dlg, nullptr);
-  EXPECT_EQ(dlg->objectName(), QStringLiteral("S12-07-danger"));
   EXPECT_FALSE(dlg->executeButton()->isEnabled());
   dlg->reasonEdit()->setText(QStringLiteral("퇴사자 정리"));
   dlg->nameEdit()->setText(QStringLiteral("정문 관제요원"));
@@ -219,7 +233,7 @@ TEST_F(RolesPageTest, PolicyEditsAndSaveFailureKeepsChanges) {
   auto* sessions = find<QSpinBox>(p.get(), QStringLiteral("S12-05-sessions"));
   sessions->setValue(0);
   EXPECT_EQ(p->dirtyCount(), 2);
-  auto* dlg = qobject_cast<ui::kit::DangerConfirm*>(p->askSave());  // 허용 IP 제한 = 축소
+  auto* dlg = applyToDanger(p.get());  // 허용 IP 제한 = 축소
   ASSERT_NE(dlg, nullptr);
   dlg->reasonEdit()->setText(QStringLiteral("x"));
   dlg->nameEdit()->setText(QStringLiteral("정문 관제요원"));
@@ -279,7 +293,7 @@ TEST_F(RolesPageTest, UnlockLockedUserNeedsAckAndReason) {
   users_[1]["locked_until_us"] = 0;
   auto p = page();
   EXPECT_FALSE(p->lockStatePending());
-  EXPECT_TRUE(find<QLabel>(p.get(), QStringLiteral("S12-01-status-u1"))->text().startsWith(QStringLiteral("✕ 잠김")));
+  EXPECT_TRUE(mark(p.get(), QStringLiteral("S12-01-status-u1")).startsWith(QStringLiteral("잠김")));
   p->selectUser(QStringLiteral("u1"));
   ASSERT_TRUE(find<QPushButton>(p.get(), QStringLiteral("S12-01-unlock"))->isVisible());
   QDialog* dlg = p->askUnlock();
@@ -308,11 +322,12 @@ TEST_F(RolesPageTest, ResetPasswordShowsTemporaryPasswordOnce) {
   QDialog* temp = nullptr;
   ASSERT_TRUE(waitFor([&] { return (temp = p->findChild<QDialog*>(QStringLiteral("S12-01-temp"))) != nullptr; }));
   const QString shown = find<QLineEdit>(temp, QStringLiteral("S12-01-temp-password"))->text();
-  const json body = http_.requests("PUT", QStringLiteral("/api/v1/users/u1")).front().json();
-  EXPECT_EQ(body["must_change_password"], true);
+  const json body = http_.requests("POST", QStringLiteral("/api/v1/users/u1/password-reset")).front().json();
+  EXPECT_EQ(body["reason"], "분실");
   EXPECT_EQ(QString::fromStdString(body["password"].get<std::string>()), shown);
   EXPECT_GE(shown.size(), 12);
-  EXPECT_TRUE(find<QLabel>(p.get(), QStringLiteral("S12-01-status-u1"))->text().contains(QStringLiteral("비밀번호 변경")));
+  EXPECT_TRUE(mark(p.get(), QStringLiteral("S12-01-status-u1")).contains(QStringLiteral("비밀번호 변경")));
+  EXPECT_EQ(p->noticeText(), QStringLiteral("park.op 비밀번호 초기화 · 감사 기록"));
 }
 
 TEST_F(RolesPageTest, AuditorProfileIsLocked) {
