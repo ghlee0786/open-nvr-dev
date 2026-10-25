@@ -24,6 +24,9 @@
 | 2026-10-25 23:00–23:04 | srv-camera f-20261025-175151-03a8 · c3 N3 카메라 세션 예산 | 2(재시도 뒤 실패) | t-20261025-210628-2206 · t-20261025-230048-69a3 | 1회 합류 실패 → 재시도 작업 BLOCKED → 카드 failed | 소유 경로 밖 시험 apps/nvr-server/tests/media/media_server_test.cpp 두 개가 옛 규칙을 직접 검사 — 그 파일은 srv-media 영역이라 고칠 수 없음(영역 나누기의 빈틈). srv-media 가 main 에 들어간 뒤 두 경로를 함께 맡는 작업으로 다시 한다 | 작업 브랜치 harness/t-20261025-230048-69a3 · BLOCKED.md | |
 | 2026-10-25 22:1x | 화면 워크플로 · s0-login(S0 로그인) | 1 | 워크플로 wkk05sce0 | 에이전트가 시작되지 못하고 failed(agentId 없음) | 원인 미상(워크플로 런타임). 통합 단계에서 다시 돌린다 | journal.jsonl | |
 | 2026-10-25 23:3x | 런타임 DLL 복사 → main accept | 1 | t-20261025-193405-0572 | 거절 — main 을 들인 뒤 검사 실패(RegionGroupTest.NameFieldFollowsSelectionEvenWithFocus · EditionServer.DevServerUsesArgumentsAndMakesSelfSignedCertificate, 기준선 0) | CPU 100% 부하 중 포커스 · 서버 기동 시간 의존 시험으로 추정. 3시간 가까이 하네스 검사 줄에서 기다린 끝의 결과. 하네스 accept 를 버리고 그 커밋을 client-batch 에 직접 가져와 묶음 검사로 판정하기로 함(작업은 cancel — 태그에 남음) | 태그 harness/cancelled/t-20261025-193405-0572 · client-batch 763587f | |
+| 2026-10-25 23:44 · 10-26 01:10 | 화면 워크플로 에이전트가 시험 exe 직접 실행(event_search · multimonitor) | — | 워크플로 | DLL 없음 시스템 오류 창 6개 — 감시 스크립트가 2초 안에 자동으로 닫음 | 지시(직접 실행 금지)를 어긴 실행. 런타임 DLL 복사가 main 에 들어가면 사라진다 | close-dll-popups.log | |
+| 2026-10-26 00:45 | srv-record f-20261025-175154-def4 · c4 | 1 | — | 합류 뒤 1건 실패 → 재시도 | RtspClientUdp.StreamsOverUdp — 오늘 네 번째. 부하 · UDP 에 흔들리는 시험으로 확정에 가깝다 — 따로 고칠 작업 필요(격리 factory c03 · c09 범위) | srv-record 통합 worktree LastTestsFailed.log | |
+| 2026-10-25 23:55–10-26 01:00 | 화면 워크플로 wkk05sce0 · 에이전트 19명(수정 15 · 검토 3 · 구현 2) | 1 | 워크플로 | 세션 사용 한도(01:00 초기화)로 도중에 멈춤 | 계정 한도. 01:08 같은 실행 id 로 재개 — 끝난 32명은 캐시로 다시 쓰고 멈춘 것만 다시 | journal.jsonl | |
 
 ## 이전 PC 의 실패(2026-10-23 ~ 24, git 이력에서)
 
