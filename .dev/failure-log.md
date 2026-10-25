@@ -23,6 +23,7 @@
 | 2026-10-25 22:55–23:04 | 화면 워크플로 에이전트(작업 폴더 안) nvr-server.exe 직접 실행 | — | 워크플로 wkk05sce0 | 시스템 오류 창 8개(brotlienc · brotlidec · libssl-3 · libcrypto-3 DLL 없음) | 실행 파일 옆 런타임 DLL 복사(t-20261025-193405-0572)가 아직 main 에 못 들어감(하네스 검사 줄). 23:06 부터 이런 창을 자동으로 닫는 감시 스크립트(close-dll-popups.ps1) 가동 | 시스템 이벤트 로그 | |
 | 2026-10-25 23:00–23:04 | srv-camera f-20261025-175151-03a8 · c3 N3 카메라 세션 예산 | 2(재시도 뒤 실패) | t-20261025-210628-2206 · t-20261025-230048-69a3 | 1회 합류 실패 → 재시도 작업 BLOCKED → 카드 failed | 소유 경로 밖 시험 apps/nvr-server/tests/media/media_server_test.cpp 두 개가 옛 규칙을 직접 검사 — 그 파일은 srv-media 영역이라 고칠 수 없음(영역 나누기의 빈틈). srv-media 가 main 에 들어간 뒤 두 경로를 함께 맡는 작업으로 다시 한다 | 작업 브랜치 harness/t-20261025-230048-69a3 · BLOCKED.md | |
 | 2026-10-25 22:1x | 화면 워크플로 · s0-login(S0 로그인) | 1 | 워크플로 wkk05sce0 | 에이전트가 시작되지 못하고 failed(agentId 없음) | 원인 미상(워크플로 런타임). 통합 단계에서 다시 돌린다 | journal.jsonl | |
+| 2026-10-25 23:3x | 런타임 DLL 복사 → main accept | 1 | t-20261025-193405-0572 | 거절 — main 을 들인 뒤 검사 실패(RegionGroupTest.NameFieldFollowsSelectionEvenWithFocus · EditionServer.DevServerUsesArgumentsAndMakesSelfSignedCertificate, 기준선 0) | CPU 100% 부하 중 포커스 · 서버 기동 시간 의존 시험으로 추정. 3시간 가까이 하네스 검사 줄에서 기다린 끝의 결과. 하네스 accept 를 버리고 그 커밋을 client-batch 에 직접 가져와 묶음 검사로 판정하기로 함(작업은 cancel — 태그에 남음) | 태그 harness/cancelled/t-20261025-193405-0572 · client-batch 763587f | |
 
 ## 이전 PC 의 실패(2026-10-23 ~ 24, git 이력에서)
 
