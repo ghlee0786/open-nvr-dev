@@ -6,6 +6,9 @@
 2. 명령 팔레트(src/actions/command_palette.*): 퍼지 검색 · 최근 사용 · 카메라 · 화면 · 동작 결과 · 비활성 항목은 이유 툴팁과 함께 보이되 실행 안 됨. 의도 `palette.open {query?}` 등록 · app.palette(Ctrl+K) 연결.
 3. 시험 tests/actions · tests/screens_shortcuts(offscreen), E2E e2e/scenarios/s15-*.json.
 
+## 기반(추가 지시)
+ActionRegistry · 단축키 덮어쓰기 · 충돌 검사 · Ctrl+K 명령 팔레트의 기반은 main 의 407d171(factory f-20261024-002920-8040 c8)이다. 이 카드는 그것을 새로 만들지 않고 위에 얹었다. 407d171 은 HEAD 의 조상이고 `src/actions` · `tests/actions` 의 차이는 더하기 위주(+219/−11, 지운 것은 주석 · 여백 상수뿐)다 — DECISIONS 12.
+
 ## 바꿀 수 있는 경로
 `apps/nvr-client/src/screens/shortcuts/**`, `src/actions/**`, `tests/actions/**`, `tests/screens_shortcuts/**`, `e2e/scenarios/s15-*.json`, 이 폴더.
 
@@ -34,7 +37,7 @@
 - [ ] 헤디드 E2E s15-*.json 실행 — 이 세션에서는 돌리지 않았다(아래 '남은 일')
 
 ## 결정
-DECISIONS.md 참고(11건). 요약: palette.open 은 주 창 자식 팔레트를 findChild · popupWithQuery 별도 이름 · 화면 결과 Kind::Screen · 비활성은 닫지 않고 이유 · 충돌 규칙 기존 유지 · 덮어쓰기 = 충돌 문장 + [덮어쓰기] · 전체 되돌리기 = 확인 띠 · 도움말 덮개 = F1 + 버튼 · 메뉴 안 넣음(tests/app 고정) · 바로 적용 · S15-04 입력 장치 범위 밖.
+DECISIONS.md 참고(12건, 12 = 추가 지시: 407d171 기반 위에 얹기). 요약: palette.open 은 주 창 자식 팔레트를 findChild · popupWithQuery 별도 이름 · 화면 결과 Kind::Screen · 비활성은 닫지 않고 이유 · 충돌 규칙 기존 유지 · 덮어쓰기 = 충돌 문장 + [덮어쓰기] · 전체 되돌리기 = 확인 띠 · 도움말 덮개 = F1 + 버튼 · 메뉴 안 넣음(tests/app 고정) · 바로 적용 · S15-04 입력 장치 범위 밖.
 
 ## 검증
 빌드 폴더 build/check(Release, scripts/check.ps1 과 같은 구성). Qt/FFmpeg DLL 은 C:\workspace_cpp

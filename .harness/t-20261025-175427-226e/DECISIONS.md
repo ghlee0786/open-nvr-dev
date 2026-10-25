@@ -65,3 +65,11 @@
 - chosen: 빼기
 - why: 목표 (1)(2) 목록에 없고 장치 입력 계층이 클라이언트에 없다 — 가짜 데이터로 채우지 않는다는 공통 규칙.
 - effect: 나중 카드에서 S15 페이지 아래에 구역을 더한다.
+
+## 12. 추가 지시 — 기존 기반(main 407d171, factory f-20261024-002920-8040 c8) 위에 얹기
+- options: (a) 레지스트리 · 팔레트를 새로 만들거나 갈아엎기 (b) 407d171 의 ActionRegistry · CommandPalette 를 그대로 두고 S15 에 필요한 것만 더하기
+- chosen: (b). 확인: `git merge-base --is-ancestor 407d171 HEAD` → 조상. `git diff 407d171 HEAD --stat -- apps/nvr-client/src/actions apps/nvr-client/tests/actions` → 6파일 +219/−11. 지운 11줄은 팔레트 주석 · 여백 상수(8 · 6 → ui/metrics) · 비활성 동작 trigger 주석뿐이고, 기존 API · 동작 id · 기본 키 · 검색 점수 · 최근 항목 · Ctrl+K 연결(c8 결정 7)은 그대로다.
+  더한 것: 레지스트리 `forceUserKey` · `isCustomized` · `def`(기존 `findConflict` · `applyState` · keysChanged 위에서 동작), 팔레트 `Kind::Screen` · `setScreenSource` · `screenChosen` · `popupWithQuery` · `disabled_reason` · 결과 없음 · 안내 줄. c8 의 기존 시험은 하나도 고치지 않고 시험만 더했다.
+- why: 추가 지시가 '새로 만들지 말고 그것 위에' 를 요구하고, 이 카드는 처음부터 그 코드를 읽고 확장했다. (pattern: reuse)
+- 남은 갈림: `forceUserKey` 는 `setUserKey(상대, {})` + `setUserKey(id, key)` 두 번으로도 같은 결과를 낼 수 있다. 한 번에 적용해 keysChanged · 서버 저장을 한 번만 내려고 작은 도우미로 더했다(기존 충돌 판정 `findConflict` 를 그대로 쓴다).
+- effect: 기반 동작은 바뀌지 않는다. forceUserKey 를 빼려면 shortcuts_page.cpp 의 overwrite() 를 setUserKey 두 번으로 바꾸고 시험 ForceUserKeyClearsConflicts 를 지운다.
