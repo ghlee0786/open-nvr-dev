@@ -85,6 +85,39 @@ TEST(Dto, CameraDefaultsMissingNullAndUnknownKeys) {
   EXPECT_TRUE(c.services.is_null());
   EXPECT_FALSE(c.map_x.has_value());
   EXPECT_EQ(c.time_offset_ms, 0);
+  // 카메라 보안 필드의 기본값(R8.10 · R15 · R20.2)
+  EXPECT_EQ(c.site_type, "public");
+  EXPECT_EQ(c.audio_policy, "disabled");
+  EXPECT_TRUE(c.audio_basis.is_null());
+  EXPECT_FALSE(c.max_sessions.has_value());
+  EXPECT_FALSE(c.allow_basic_auth);
+  EXPECT_EQ(c.identity_state, "ok");
+}
+
+// 카메라 보안 필드는 오가고, 녹화 설정의 옛 record_audio 는 읽지도 쓰지도 않는다(R6 · R8.10).
+TEST(Dto, CameraSecurityFieldsAndRecordAudioDropped) {
+  json j = {{"id", "c1"},
+            {"site_type", "non_public"},
+            {"audio_policy", "live_only"},
+            {"audio_basis", {{"ground", "consent"}, {"doc_ref", "D-1"}, {"reason", "상담실"}}},
+            {"max_sessions", 2},
+            {"allow_basic_auth", true},
+            {"identity_state", "mismatch"},
+            {"recording", {{"mode", "event"}, {"record_audio", true}}}};
+  auto c = j.get<dto::Camera>();
+  EXPECT_EQ(c.site_type, "non_public");
+  EXPECT_EQ(c.audio_policy, "live_only");
+  EXPECT_EQ(c.audio_basis["doc_ref"], "D-1");
+  EXPECT_EQ(c.max_sessions, 2);
+  EXPECT_TRUE(c.allow_basic_auth);
+  EXPECT_EQ(c.identity_state, "mismatch");
+  EXPECT_EQ(c.recording.mode, "event");
+  const json out = c;
+  EXPECT_FALSE(out["recording"].contains("record_audio"));
+  EXPECT_EQ(out["max_sessions"], 2);
+  EXPECT_EQ(out["audio_basis"], j["audio_basis"]);
+  EXPECT_EQ(out.get<dto::Camera>().allow_basic_auth, true);
+  EXPECT_TRUE(json(dto::Camera{})["max_sessions"].is_null());
 }
 
 TEST(Dto, RoleProfileRoundTrip) {

@@ -154,6 +154,10 @@ void Prober::stepServices() {
   }
   services_["device"] = t_.device_url;
   out_["services"] = services_;
+  // PullPoint 지원 · 슬롯 수(R5.4). 못 얻으면 키를 두지 않는다 — 구독기는 ws_pullpoint 가 true 인 카메라만 구독한다.
+  if (!url("events").empty())
+    if (auto e = call(url("events"), "<tev:GetServiceCapabilities/>"); e.ok)
+      if (auto ec = parseEventServiceCapabilities(e.body)) caps_["events"] = *ec;
 
   std::vector<std::string> found = profilesFromScopes(scopes_), est = estimateProfiles(services_), profiles;
   for (const char* p : {"S", "T", "G", "M"})
@@ -294,11 +298,12 @@ void Prober::stepEvents() {
         if (t.find(k) != std::string::npos) return true;
     return false;
   };
-  caps_["events"] = {{"topics", *topics},
-                     {"motion", any({"Motion"})},
-                     {"tamper", any({"Tamper"})},
-                     {"io", any({"DigitalInput", "Relay", "IO/"})},
-                     {"analytics", any({"RuleEngine/", "Analytics"})}};
+  // 3단계가 넣은 ws_pullpoint · max_pullpoints 는 둔다.
+  caps_["events"].update({{"topics", *topics},
+                          {"motion", any({"Motion"})},
+                          {"tamper", any({"Tamper"})},
+                          {"io", any({"DigitalInput", "Relay", "IO/"})},
+                          {"analytics", any({"RuleEngine/", "Analytics"})}});
   mark(8, "ok");
 }
 

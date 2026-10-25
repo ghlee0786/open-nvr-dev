@@ -23,6 +23,7 @@
 #include "cluster/witness_node.h"
 #include "db/database.h"
 #include "db/repos.h"
+#include "ingest/audio_policy.h"
 #include "ingest/camera_session_manager.h"
 #include "ingest/routes.h"
 #include "integrity/config_mac.h"
@@ -293,6 +294,8 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   ingest_opts.secrets = &secrets;
   ingest_opts.live_linger_s = cfg.live_linger_s;
   ingest::CameraSessionManager sessions(*db, &events, ingest_opts);
+  sessions.setAudit(&audit);
+  ingest::retireRecordAudio(*db, &audit);
   ingest::registerRoutes(api, sessions);
   routes.sessions = &sessions;
   routes.onvif = &onvif;
@@ -303,7 +306,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   routes.recorder = &recorder;
   routes.storage = &storage;
   routes.live = &hub;
-  sessions.addSink(&recorder);
+  sessions.addSink(&recorder, /*records=*/true);
   sessions.addSink(&hub);
   sessions.addSink(&sse);
 

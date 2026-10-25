@@ -18,6 +18,7 @@
 namespace nvr::server::onvif {
 
 using nlohmann::json;
+using std::chrono::milliseconds;
 
 namespace {
 
@@ -36,12 +37,28 @@ bool dropSdp(json& cache) {
   return changed;
 }
 
+// capabilities.events(없거나 객체가 아니면 빈 객체)
+json eventsCaps(const json& caps) {
+  if (caps.is_object())
+    if (auto it = caps.find("events"); it != caps.end() && it->is_object()) return *it;
+  return json::object();
+}
+
 }  // namespace
 
 OnvifManager::OnvifManager(db::Database& db, ISecretBox* secrets, DiscoveryOptions discovery)
     : db_(db), secrets_(secrets), discovery_(std::move(discovery)) {}
 
 OnvifManager::~OnvifManager() {
+  // 구독 맞춤을 먼저 멈춰 새 구독기가 생기지 않게 한 뒤 모두 Unsubscribe 한다.
+  reconciler_.request_stop();
+  if (reconciler_.joinable()) reconciler_.join();
+  std::map<std::string, std::unique_ptr<PullPointSubscriber>> subs;
+  {
+    std::lock_guard lk(pp_mu_);
+    subs.swap(subscribers_);
+  }
+  stopSubscribers(std::move(subs));
   std::map<std::string, std::jthread> workers;
   {
     std::lock_guard lk(mu_);
@@ -54,16 +71,7 @@ json OnvifManager::probeCamera(const std::string& id) {
   db::CameraRepo repo(db_);
   auto cam = repo.get(id);
   if (!cam) throw std::out_of_range("카메라가 없다: " + id);
-
-  std::string password;
-  if (auto enc = repo.passwordEnc(id); enc && !enc->empty()) {
-    auto plain = secrets_ ? secrets_->open("nvr-cred|" + id, *enc) : std::nullopt;
-    if (plain)
-      password.assign(plain->begin(), plain->end());
-    else
-      nvr::log::json({{"event", "onvif.password_unavailable"}, {"camera_id", id}});
-  }
-  ProbeTarget target{deviceUrl(*cam), cam->username, password};
+  ProbeTarget target{deviceUrl(*cam), cam->username, password(id)};
 
   auto result = probeDevice(target, [&](const json& prog) {
     std::lock_guard lk(mu_);
@@ -77,11 +85,17 @@ json OnvifManager::probeCamera(const std::string& id) {
   cols.erase("steps");
   // 재조사로 프로파일 · 펌웨어가 바뀌었을 수 있다 — 캐시 SDP 를 지워 다음 연결이 DESCRIBE 부터 하게 한다(R3.4-1 ②).
   // 조사하는 동안 수집이 캐시를 새로 썼을 수 있어 지금 값을 다시 읽는다.
-  if (auto now = repo.get(id)) {
-    json cache = now->rtsp_cache;
-    if (dropSdp(cache)) cols["rtsp_cache"] = cache;
+  {
+    std::lock_guard lk(caps_mu_);
+    if (auto now = repo.get(id)) {
+      json cache = now->rtsp_cache;
+      if (dropSdp(cache)) cols["rtsp_cache"] = cache;
+      // 조사 결과는 capabilities 를 통째로 바꾸므로 구독기가 남긴 구독 주소를 옮겨 둔다.
+      if (auto old = eventsCaps(now->capabilities); old.contains("last_subscription"))
+        cols["capabilities"]["events"]["last_subscription"] = old["last_subscription"];
+    }
+    repo.updateFields(id, cols);
   }
-  repo.updateFields(id, cols);
   nvr::log::json({{"event", "onvif.probe"},
                   {"camera_id", id},
                   {"probe_state", result["probe_state"]},
@@ -191,8 +205,161 @@ void OnvifManager::startupCheck() {
         while (!cv.wait_for(lk2, st, kTimeOffsetInterval, [&] { return st.stop_requested(); })) refreshTimeOffsets();
       });
   }
+  {
+    std::lock_guard lk(mu_);
+    if (!reconciler_.joinable())
+      reconciler_ = std::jthread([this](std::stop_token st) {
+        milliseconds interval;
+        {
+          std::lock_guard lk2(pp_mu_);
+          interval = pp_opts_.reconcile_interval;
+        }
+        std::mutex m;
+        std::condition_variable_any cv;
+        std::unique_lock lk2(m);
+        do {
+          try {
+            reconcileSubscriptions();
+          } catch (const std::exception& e) {
+            nvr::log::json({{"level", "warn"}, {"event", "onvif.pullpoint_reconcile_failed"}, {"error", e.what()}});
+          }
+        } while (!cv.wait_for(lk2, st, interval, [&] { return st.stop_requested(); }));
+      });
+  }
   for (const auto& c : db::CameraRepo(db_).list())
     if (!c.onvif_url.empty() && c.probe_state.empty()) probeAsync(c.id);
+}
+
+std::string OnvifManager::password(const std::string& id) {
+  std::string out;
+  if (auto enc = db::CameraRepo(db_).passwordEnc(id); enc && !enc->empty()) {
+    auto plain = secrets_ ? secrets_->open("nvr-cred|" + id, *enc) : std::nullopt;
+    if (plain)
+      out.assign(plain->begin(), plain->end());
+    else
+      nvr::log::json({{"event", "onvif.password_unavailable"}, {"camera_id", id}});
+  }
+  return out;
+}
+
+// ---- PullPoint ----
+
+void OnvifManager::setLeaseHolder(std::function<bool()> holds) {
+  std::lock_guard lk(pp_mu_);
+  lease_holder_ = std::move(holds);
+}
+
+void OnvifManager::setRecordingFilter(std::function<bool(const std::string&)> records) {
+  std::lock_guard lk(pp_mu_);
+  recording_filter_ = std::move(records);
+}
+
+void OnvifManager::setEventSink(PullPointSubscriber::EventFn sink) {
+  std::lock_guard lk(pp_mu_);
+  event_sink_ = std::move(sink);
+}
+
+void OnvifManager::setPullPointOptions(PullPointOptions opts) {
+  std::lock_guard lk(pp_mu_);
+  pp_opts_ = opts;
+}
+
+void OnvifManager::saveSubscription(const std::string& id, const json& sub) {
+  std::lock_guard lk(caps_mu_);
+  db::CameraRepo repo(db_);
+  auto cam = repo.get(id);
+  if (!cam) return;
+  json caps = cam->capabilities.is_object() ? cam->capabilities : json::object();
+  json events = eventsCaps(caps);
+  if (sub.is_null()) {
+    if (!events.erase("last_subscription")) return;
+  } else {
+    events["last_subscription"] = sub;
+  }
+  caps["events"] = std::move(events);
+  repo.updateFields(id, {{"capabilities", caps}});
+}
+
+void OnvifManager::stopSubscribers(std::map<std::string, std::unique_ptr<PullPointSubscriber>> subs) {
+  // 모두에게 먼저 알려 Unsubscribe 가 동시에 나가게 한 뒤 하나씩 거둔다.
+  for (auto& [id, s] : subs) s->requestStop();
+  subs.clear();
+}
+
+void OnvifManager::reconcileSubscriptions() {
+  std::lock_guard rl(reconcile_mu_);
+  std::function<bool()> lease;
+  std::function<bool(const std::string&)> filter;
+  PullPointOptions opts;
+  {
+    std::lock_guard lk(pp_mu_);
+    lease = lease_holder_;
+    filter = recording_filter_;
+    opts = pp_opts_;
+  }
+  // 담당 노드(녹화 위치 표의 현재 노드 · 이중화면 임대를 가진 Active)만 구독한다(R5.4). Standby 는 하나도 두지 않는다.
+  const bool holds = !lease || lease();
+  std::map<std::string, std::pair<PullPointTarget, std::string>> want;  // id → (대상, 바뀜 판단 키)
+  if (holds) {
+    for (const auto& c : db::CameraRepo(db_).list()) {
+      if (!c.enabled || (filter && !filter(c.id))) continue;
+      json ev = eventsCaps(c.capabilities);
+      if (!ev.value("ws_pullpoint", false)) continue;
+      std::string url = c.services.is_object() ? c.services.value("events", "") : "";
+      if (url.empty()) continue;
+      PullPointTarget t{c.id, url, c.username, password(c.id), c.time_offset_ms, ev.value("max_pullpoints", 0)};
+      std::string key = url + "\n" + c.username + "\n" + t.password;
+      want.emplace(c.id, std::make_pair(std::move(t), std::move(key)));
+    }
+  }
+
+  std::map<std::string, std::unique_ptr<PullPointSubscriber>> drop;
+  {
+    std::lock_guard lk(pp_mu_);
+    for (auto it = subscribers_.begin(); it != subscribers_.end();) {
+      auto w = want.find(it->first);
+      if (w == want.end() || w->second.second != subscriber_keys_[it->first]) {
+        drop.emplace(it->first, std::move(it->second));
+        subscriber_keys_.erase(it->first);
+        it = subscribers_.erase(it);
+      } else {
+        want.erase(w);  // 그대로 둔다
+        ++it;
+      }
+    }
+  }
+  stopSubscribers(std::move(drop));  // Unsubscribe 하고 구독 주소를 지운 뒤에
+
+  for (auto& [cam_id, tk] : want) {
+    const std::string id = cam_id;  // 람다가 잡는다(구조화 바인딩을 잡지 못하는 컴파일러가 있다)
+    auto& t = tk.first;
+    const auto& key = tk.second;
+    // 남은 구독 주소는 앞 구독기를 멈춘 뒤에 읽는다 — 앞 프로세스가 비정상으로 끝나 남긴 것만 남아 있다.
+    if (auto cam = db::CameraRepo(db_).get(id)) t.stale_subscription = eventsCaps(cam->capabilities).value("last_subscription", json());
+    auto sub = std::make_unique<PullPointSubscriber>(
+        std::move(t), opts,
+        [this](const nvr::dto::Event& e) {
+          PullPointSubscriber::EventFn sink;
+          {
+            std::lock_guard lk(pp_mu_);
+            sink = event_sink_;
+          }
+          if (sink)
+            sink(e);
+          else if (e.type != "camera.event_unavailable")  // 이것은 구독기가 이미 로그로 남겼다
+            nvr::log::json({{"event", e.type}, {"camera_id", e.camera_id}, {"start_us", e.start_us}, {"data", e.data}});
+        },
+        [this, id](const json& s) { saveSubscription(id, s); });
+    std::lock_guard lk(pp_mu_);
+    subscriber_keys_[id] = key;
+    subscribers_[id] = std::move(sub);
+  }
+}
+
+json OnvifManager::eventStatus(const std::string& id) {
+  std::lock_guard lk(pp_mu_);
+  auto it = subscribers_.find(id);
+  return it == subscribers_.end() ? json{{"state", "idle"}} : it->second->status();
 }
 
 json OnvifManager::discover(int timeout_ms) {

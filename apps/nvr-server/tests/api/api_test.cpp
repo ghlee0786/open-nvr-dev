@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <map>
+#include <set>
 
 #include "api/api_server.h"
 #include "api/core_routes.h"
@@ -251,7 +252,8 @@ TEST_F(ApiTest, CameraCrudSealsPasswordAndValidatesRecording) {
   auto id = r.body["id"].get<std::string>();
   EXPECT_TRUE(nvr::Uuid::parse(id));
   EXPECT_FALSE(r.body.contains("password"));
-  EXPECT_EQ(r.body["effective_perms"], perm::ALL);
+  // 새 카메라는 녹음 · 청취가 잠겨 있어(audio_policy=disabled) AUDIO 는 효력이 없다(R8.10).
+  EXPECT_EQ(r.body["effective_perms"], perm::ALL & ~perm::AUDIO);
   auto enc = db::CameraRepo(*db_).passwordEnc(id);
   ASSERT_TRUE(enc);
   EXPECT_EQ(secrets_.open("nvr-cred|" + id, *enc), (std::vector<uint8_t>{'c', 'a', 'm', '-', 's', 'e', 'c', 'r', 'e', 't'}));
@@ -281,6 +283,105 @@ TEST_F(ApiTest, CameraCrudSealsPasswordAndValidatesRecording) {
 
   EXPECT_EQ(call("DELETE", "/api/v1/cameras/" + id, admin_).status, 200);
   EXPECT_EQ(call("GET", "/api/v1/cameras/" + id, admin_).status, 404);
+}
+
+// N6(R8.10 · R15 녹음 · 청취 기본 잠금): public 카메라의 오디오는 400 audio_forbidden_public, non_public 은 근거가
+// 있어야 켜진다. 바꾸면 감사 audio.policy 와 perm_epoch 증가. 녹화 설정의 record_audio 는 무시한다.
+TEST_F(ApiTest, AudioPolicyIsLockedForPublicAndNeedsBasis) {
+  auto audits = [this](const std::string& action) { return audit_->list(0, 0, "admin", action, 100); };
+  const json basis = {{"ground", "consent"}, {"doc_ref", "동의서-2026-17"}, {"reason", "상담실 녹취"}};
+
+  auto pub = call("POST", "/api/v1/cameras", admin_, {{"name", "로비"}, {"host", "10.0.0.7"}, {"audio_policy", "live_only"}});
+  EXPECT_EQ(pub.status, 400);
+  EXPECT_EQ(pub.code(), "audio_forbidden_public");
+  for (json bad : {json{{"site_type", "outdoor"}}, json{{"audio_policy", "always"}}, json{{"identity_state", "x"}},
+                   json{{"max_sessions", 0}}, json{{"audio_basis", "문자열"}}}) {
+    bad["name"] = "x";
+    bad["host"] = "10.0.0.8";
+    auto x = call("POST", "/api/v1/cameras", admin_, bad);
+    EXPECT_EQ(x.status, 400) << bad.dump();
+    EXPECT_EQ(x.code(), "bad_request") << bad.dump();
+  }
+
+  const auto id = createCamera("상담실");
+  ASSERT_FALSE(id.empty());
+  EXPECT_TRUE(audits("audio.policy").empty());  // 기본값 그대로 만들면 남기지 않는다
+  EXPECT_EQ(call("GET", "/api/v1/cameras/" + id, admin_).body["audio_policy"], "disabled");
+  // public 에서 켜기 → 400 audio_forbidden_public
+  auto x = call("PUT", "/api/v1/cameras/" + id, admin_, {{"audio_policy", "live_only"}});
+  EXPECT_EQ(x.status, 400);
+  EXPECT_EQ(x.code(), "audio_forbidden_public");
+  // non_public 이라도 근거가 없거나 모자라면 400 bad_request
+  x = call("PUT", "/api/v1/cameras/" + id, admin_, {{"site_type", "non_public"}, {"audio_policy", "live_only"}});
+  EXPECT_EQ(x.status, 400);
+  EXPECT_EQ(x.code(), "bad_request");
+  x = call("PUT", "/api/v1/cameras/" + id, admin_,
+           {{"site_type", "non_public"}, {"audio_policy", "live_only"}, {"audio_basis", {{"ground", "consent"}}}});
+  EXPECT_EQ(x.status, 400);
+  EXPECT_EQ(db::CameraRepo(*db_).get(id)->audio_policy, "disabled");
+  EXPECT_TRUE(audits("audio.policy").empty());
+
+  // 근거가 있으면 200 · 감사 audio.policy(이전 → 이후 · 근거) · perm_epoch 증가 · AUDIO 비트가 생긴다.
+  const int64_t epoch = auth_->permEpoch();
+  auto ok = call("PUT", "/api/v1/cameras/" + id, admin_,
+                 {{"site_type", "non_public"}, {"audio_policy", "live_only"}, {"audio_basis", basis}});
+  ASSERT_EQ(ok.status, 200) << ok.body.dump();
+  EXPECT_EQ(ok.body["audio_policy"], "live_only");
+  EXPECT_EQ(ok.body["audio_basis"], basis);
+  EXPECT_EQ(ok.body["effective_perms"], perm::ALL);
+  EXPECT_GT(auth_->permEpoch(), epoch);
+  auto rows = audits("audio.policy");
+  ASSERT_EQ(rows.size(), 1u);
+  EXPECT_EQ(rows[0]["target"], id);
+  auto detail = json::parse(rows[0]["detail"].get<std::string>());
+  EXPECT_EQ(detail["reason"], "상담실 녹취");
+  EXPECT_EQ(detail["detail"]["before"]["audio_policy"], "disabled");
+  EXPECT_EQ(detail["detail"]["before"]["site_type"], "public");
+  EXPECT_EQ(detail["detail"]["after"]["audio_policy"], "live_only");
+  EXPECT_EQ(detail["detail"]["after"]["audio_basis"], basis);
+  // 근거가 남아 있으니 다시 public 으로 돌리려면 오디오를 먼저 꺼야 한다.
+  EXPECT_EQ(call("PUT", "/api/v1/cameras/" + id, admin_, {{"site_type", "public"}}).code(), "audio_forbidden_public");
+
+  // 정책과 무관한 변경은 audio.policy 도 perm_epoch 도 건드리지 않는다.
+  const int64_t epoch2 = auth_->permEpoch();
+  ASSERT_EQ(call("PUT", "/api/v1/cameras/" + id, admin_, {{"name", "상담실2"}}).status, 200);
+  EXPECT_EQ(auth_->permEpoch(), epoch2);
+  EXPECT_EQ(audits("audio.policy").size(), 1u);
+
+  // Basic 인증을 켜면 camera.basic_auth 감사
+  ASSERT_EQ(call("PUT", "/api/v1/cameras/" + id, admin_, {{"allow_basic_auth", true}}).status, 200);
+  EXPECT_EQ(audits("camera.basic_auth").size(), 1u);
+  EXPECT_TRUE(db::CameraRepo(*db_).get(id)->allow_basic_auth);
+  ASSERT_EQ(call("PUT", "/api/v1/cameras/" + id, admin_, {{"description", "d"}}).status, 200);
+  EXPECT_EQ(audits("camera.basic_auth").size(), 1u);
+
+  // 녹화 설정의 record_audio 는 받아도 버린다(옛 클라이언트 호환).
+  auto rec = call("PUT", "/api/v1/cameras/" + id + "/recording", admin_, {{"record_audio", true}, {"mode", "event"}});
+  ASSERT_EQ(rec.status, 200) << rec.body.dump();
+  EXPECT_FALSE(rec.body.contains("record_audio"));
+  EXPECT_EQ(call("GET", "/api/v1/cameras/" + id + "/recording", admin_).body["mode"], "event");
+  auto raw = db_->query("SELECT recording FROM cameras WHERE id=?", {id});
+  EXPECT_EQ(raw[0]["recording"].get<std::string>().find("record_audio"), std::string::npos);
+}
+
+// Basic 허용은 켤 때도 끌 때도 camera.basic_auth 감사가 남는다(이전 → 이후). 바꾸지 않은 PUT 은 남기지 않는다.
+TEST_F(ApiTest, BasicAuthToggleWritesAuditBothWays) {
+  auto audits = [this] { return audit_->list(0, 0, "admin", "camera.basic_auth", 100); };
+  const auto id = createCamera("현관");
+  ASSERT_FALSE(id.empty());
+  ASSERT_EQ(call("PUT", "/api/v1/cameras/" + id, admin_, {{"allow_basic_auth", true}}).status, 200);
+  ASSERT_EQ(call("PUT", "/api/v1/cameras/" + id, admin_, {{"allow_basic_auth", true}}).status, 200);
+  ASSERT_EQ(call("PUT", "/api/v1/cameras/" + id, admin_, {{"allow_basic_auth", false}}).status, 200);
+  EXPECT_FALSE(db::CameraRepo(*db_).get(id)->allow_basic_auth);
+  auto rows = audits();
+  ASSERT_EQ(rows.size(), 2u);
+  std::multiset<std::pair<bool, bool>> seen;
+  for (const auto& r : rows) {
+    EXPECT_EQ(r["target"], id);
+    auto d = json::parse(r["detail"].get<std::string>())["detail"];
+    seen.insert({d["before"].get<bool>(), d["after"].get<bool>()});
+  }
+  EXPECT_EQ(seen, (std::multiset<std::pair<bool, bool>>{{false, true}, {true, false}}));
 }
 
 TEST_F(ApiTest, LayoutIfMatchConflictReturnsServerCopy) {

@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <sqlite3.h>
 
+#include <algorithm>
 #include <memory>
 #include <span>
 #include <string>
@@ -139,6 +140,39 @@ TEST_F(MigrateTest, FailedMigrationIsRolledBackAndNotRecorded) {
 
   const Migration dup[] = {{4, "0004_x", "SELECT 1;"}, {4, "0004_y", "SELECT 1;"}};
   EXPECT_THROW(applyMigrations(db.get(), dup), std::runtime_error);
+}
+
+// 0301_camera_security: 이미 있는 카메라 행에 보안 열이 기본값(public · disabled · Basic 끔 · ok)으로 붙는다(R5.3 · R8.10).
+TEST_F(MigrateTest, CameraSecurityColumnsGetDefaultsOnExistingRows) {
+  std::vector<Migration> before, all;
+  for (const auto& m : builtinMigrations()) {
+    all.push_back(m);
+    if (m.id < 301) before.push_back(m);
+  }
+  ASSERT_LT(before.size(), all.size()) << "0301_camera_security 가 내장되지 않았다";
+  auto db = raw("nvr.db");
+  applyMigrations(db.get(), before);
+  ASSERT_EQ(sqlite3_exec(db.get(),
+                         "INSERT INTO cameras(id, name, host, recording) "
+                         "VALUES('c1', '정문', '10.0.0.1', '{\"mode\":\"continuous\",\"record_audio\":true}')",
+                         nullptr, nullptr, nullptr),
+            SQLITE_OK);
+  const auto done = applyMigrations(db.get(), all);
+  EXPECT_NE(std::find(done.begin(), done.end(), 301), done.end());
+  db.reset();
+
+  auto opened = Database::open(dir_.path() / "nvr.db");
+  const auto row = opened->query(
+      "SELECT site_type, audio_policy, audio_basis, max_sessions, allow_basic_auth, identity_state, recording "
+      "FROM cameras WHERE id='c1'")[0];
+  EXPECT_EQ(row["site_type"], "public");
+  EXPECT_EQ(row["audio_policy"], "disabled");
+  EXPECT_TRUE(row["audio_basis"].is_null());
+  EXPECT_TRUE(row["max_sessions"].is_null());
+  EXPECT_EQ(row["allow_basic_auth"], 0);
+  EXPECT_EQ(row["identity_state"], "ok");
+  // record_audio 는 JSON 안이라 마이그레이션이 건드리지 않는다(시작 때 ingest::retireRecordAudio 가 지운다).
+  EXPECT_NE(row["recording"].get<std::string>().find("record_audio"), std::string::npos);
 }
 
 }  // namespace

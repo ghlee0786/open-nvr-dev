@@ -62,6 +62,10 @@ uint32_t PermissionEvaluator::cameraPerms(const Principal& p, const std::string&
     allow |= a;
     deny |= d;
   }
+  // 녹음 · 청취가 잠긴(disabled · 알 수 없는 값) 카메라에는 AUDIO 가 효력이 없다(R8.10).
+  auto audio = db_.query("SELECT audio_policy FROM cameras WHERE id=?", {camera_id});
+  if (audio.empty() || (audio[0]["audio_policy"] != "live_only" && audio[0]["audio_policy"] != "live_and_record"))
+    deny |= nvr::perm::AUDIO;
   return allow & ~deny & nvr::perm::ALL;
 }
 
