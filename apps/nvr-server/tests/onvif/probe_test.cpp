@@ -188,6 +188,38 @@ TEST(OnvifSelectProfiles, Rules) {
   EXPECT_EQ(onvif::selectProfiles({}), std::make_pair(std::string(), std::string()));
 }
 
+// 실 카메라 TRUEN TX-P5236N20R 의 GetProfiles(2026-10-26 현장 시험에서 받은 그대로) — 1024×768 은 5fps 프로파일뿐이라
+// 해상도만 보면 라이브가 5fps 가 됐다. 라이브는 10fps 이상 중 최대(720×480 30fps), 녹화는 1920×1080 30fps.
+TEST(OnvifSelectProfiles, TruenLowFpsProfileIsNotLive) {
+  auto profiles = onvif::parseMedia1Profiles(onvif_test::sample("truen/trt_GetProfiles.xml"));
+  ASSERT_TRUE(profiles);
+  ASSERT_EQ(profiles->size(), 8u);
+  EXPECT_EQ((*profiles)[4].profile.token, "4_PROFILE_WITH_AUDIO");
+  EXPECT_EQ((*profiles)[4].profile.width, 1024);
+  EXPECT_EQ((*profiles)[4].profile.fps, 5);
+  std::vector<dto::MediaProfile> plain;
+  for (const auto& pi : *profiles) plain.push_back(pi.profile);
+  EXPECT_EQ(onvif::selectProfiles(plain), std::make_pair(std::string("0_PROFILE_WITH_AUDIO"), std::string("1_PROFILE_WITH_AUDIO")));
+}
+
+TEST(OnvifSelectProfiles, LiveFpsFloor) {
+  auto p = [](std::string tok, int w, int h, double fps) {
+    dto::MediaProfile m;
+    m.token = std::move(tok);
+    m.codec = "h264";
+    m.width = w;
+    m.height = h;
+    m.fps = fps;
+    return m;
+  };
+  // 10fps 미만 프로파일만 있으면 그중 최대를 쓴다(라이브가 없는 것보다 낫다)
+  EXPECT_EQ(onvif::selectProfiles({p("m", 1920, 1080, 25), p("a", 1280, 720, 5), p("b", 640, 360, 6)}).second, "a");
+  // fps 를 모르는(0) 프로파일은 하한을 넘는 것으로 본다
+  EXPECT_EQ(onvif::selectProfiles({p("m", 1920, 1080, 25), p("a", 1280, 720, 5), p("u", 640, 360, 0)}).second, "u");
+  // 해상도 · 코덱이 같으면 fps 높은 것(녹화도)
+  EXPECT_EQ(onvif::selectProfiles({p("lo", 1920, 1080, 15), p("hi", 1920, 1080, 30)}).first, "hi");
+}
+
 TEST_F(OnvifProbeTest, ProbeCameraStoresResultsAndSelectsProfiles) {
   FakeDevice dev("hikvision");
   auto id = addCamera("lobby", dev.url());

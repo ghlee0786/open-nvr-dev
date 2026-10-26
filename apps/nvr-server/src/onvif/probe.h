@@ -26,8 +26,10 @@ using ProgressFn = std::function<void(const nlohmann::json& progress)>;
 // probe_state: media 단계가 실패하면 failed, 그 밖에 실패한 단계가 있으면 partial, 아니면 ok.
 nlohmann::json probeDevice(const ProbeTarget& target, const ProgressFn& progress = {});
 
-// {녹화 토큰, 라이브 토큰}. 녹화 = 해상도(가로×세로) 최대 · 같으면 h265 > h264, 라이브 = 너비 ≤ 1280 중 같은 기준 최대 ·
-// 없으면 녹화와 같은 것. 프로파일이 없으면 둘 다 "".
+// {녹화 토큰, 라이브 토큰}. 녹화 = 해상도(가로×세로) 최대 · 같으면 h265 > h264 · 그다음 fps 높은 것, 라이브 = 너비 ≤ 1280 중
+// fps 가 kMinLiveFps 이상(모르면 이상으로 본다)인 것을 먼저, 그 안에서 같은 기준 최대 · 너비 ≤ 1280 이 없으면 녹화와 같은 것.
+// 프로파일이 없으면 둘 다 "".
+inline constexpr double kMinLiveFps = 10;
 std::pair<std::string, std::string> selectProfiles(const std::vector<nvr::dto::MediaProfile>& profiles);
 
 std::string deviceServiceUrl(const std::string& host, int port);

@@ -276,7 +276,11 @@ SoapResult SoapClient::call(const std::string& url, const std::string& body_xml,
   cli.set_write_timeout(sec);
   // 받는 중에 끊는다(Content-Length 가 크면 읽기 전에) — 다 받은 뒤에 재면 카메라가 보내는 만큼 메모리를 쓴다.
   cli.set_payload_max_length(kMaxSoapBytes);
-  auto post = [&](const std::string& envelope, const httplib::Headers& headers) {
+  auto post = [&](const std::string& envelope, httplib::Headers headers) {
+    // httplib 는 1 KiB 넘는 본문에 Expect: 100-continue 를 스스로 붙이고 100 Continue 를 1초 기다린 뒤에야 본문을 보낸다.
+    // 실 카메라(Dahua · TRUEN)는 100 을 보내지 않아 WS-Security 가 붙은 호출마다 1초씩 늦었다(조사 한 번 24~35초).
+    // 빈 Expect 를 미리 넣으면 자동으로 붙이지 않는다(빈 목록은 RFC 9110 상 유효하고 세 카메라 모두 받아들였다).
+    headers.emplace("Expect", "");
     return cli.Post(u->path, headers, envelope, "application/soap+xml; charset=utf-8");
   };
 
