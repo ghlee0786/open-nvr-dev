@@ -41,6 +41,7 @@ add_library(nvrcli STATIC ${_nvrcli_sources})
 target_include_directories(nvrcli PUBLIC ${NVR_CLIENT_DIR}/src)
 target_link_libraries(nvrcli PUBLIC
   nvrcore
+  nvr_buildinfo  # 도움말 › 정보의 제품 버전 · 빌드 번호
   Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::OpenGLWidgets Qt6::Svg
   FFmpeg::avcodec FFmpeg::avformat FFmpeg::avutil FFmpeg::swscale)
 if(WIN32)

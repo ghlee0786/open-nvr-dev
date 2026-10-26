@@ -48,7 +48,7 @@ void installEventSearch(const ScreenContext& ctx) {
     window->setWorkspace(Workspace::Events);
     page->showTab(EventsWorkspace::Tab::Evidence);
   });
-  // "이벤트" 메뉴(addMenuAction)는 넣지 않는다 — tests/app 이 주 메뉴의 하위 메뉴 수를 2개로 고정해 두었다.
+  // "이벤트" 메뉴의 진입(workspace.events)은 app/menu_catalog.cpp 의 구성표에 있다 — 여기서는 addMenuAction 을 부르지 않는다.
 }
 
 }  // namespace nvr::client::screens

@@ -44,8 +44,6 @@ void installAlarm(const ScreenContext& ctx) {
     return w->findChild<AlarmConsole*>(QStringLiteral("S16"));
   };
 
-  // host->addToolWindow 는 "창" 하위 메뉴를 만든다 — tests/app 이 주 메뉴의 하위 메뉴 수를 2개로 고정해 두어
-  // 메뉴 없이 창만 등록한다(시스템 상태 S18 과 같은 결정). 메뉴 단언이 풀리면 host->addToolWindow 로 바꾼다.
   QList<QAction*> alarm_actions;
   if (actions) {
     for (const char* id : {"alarm.ack", "alarm.ack_all"})
@@ -66,7 +64,8 @@ void installAlarm(const ScreenContext& ctx) {
       if (QAction* a = actions->action(id)) QObject::connect(a, &QAction::triggered, host, run);
   }
 
-  window->addToolWindow(tool_id, QStringLiteral("알람 콘솔"), [ctx, host, window, console, alarm_actions, open] {
+  // "창 › 알람 콘솔"(window.tool.alarm)
+  host->addToolWindow(tool_id, QStringLiteral("알람 콘솔"), [ctx, host, window, console, alarm_actions, open] {
     AlarmConsole::Deps d;
     d.rest = ctx.rest;
     d.session = ctx.session;

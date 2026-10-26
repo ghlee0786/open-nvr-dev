@@ -1,6 +1,7 @@
 #include "app/app_controller.h"
 
 #include <algorithm>
+#include <functional>
 #include <utility>
 
 #include <QAction>
@@ -8,12 +9,14 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMessageBox>
 #include <QTabBar>
 #include <QTimer>
 
 #include "actions/command_palette.h"
 #include "app/app_live_source.h"
 #include "app/login_dialog.h"
+#include "app/menu_catalog.h"
 #include "common/json_util.h"
 #include "common/paths.h"
 #include "common/product.h"
@@ -30,8 +33,11 @@
 #include "sysmon/local_resource_sampler.h"
 #include "sysmon/server_health.h"
 #include "ui/app_bar.h"
+#include "ui/icons.h"
 #include "ui/main_window.h"
 #include "ui/theme.h"
+
+#include <nvr_buildinfo.h>
 
 namespace nvr::client::app {
 
@@ -166,6 +172,19 @@ AppController::AppController(Options options, QObject* parent)
   });
 
   connectActions();
+  // 레지스트리 밖의 메뉴 항목 — 단축키 · 명령 팔레트 대상이 아니라 메뉴에만 있다
+  quit_ = new QAction(QStringLiteral("종료"), this);
+  quit_->setObjectName(QStringLiteral("app.quit"));
+  connect(quit_, &QAction::triggered, window_, &QWidget::close);
+  about_ = new QAction(QStringLiteral("정보…"), this);
+  about_->setObjectName(QStringLiteral("help.about"));
+  connect(about_, &QAction::triggered, this, [this] {
+    QMessageBox::about(window_, QStringLiteral("정보"),
+                       QStringLiteral("<b>%1</b><br>버전 %2 · 빌드 b%3<br>커밋 %4")
+                           .arg(QLatin1StringView(kProductName), QStringLiteral(NVR_PRODUCT_VERSION))
+                           .arg(NVR_BUILD_NUMBER, 4, 10, QLatin1Char('0'))
+                           .arg(QLatin1StringView(NVR_GIT_COMMIT).left(12)));
+  });
   buildMenu();
   connect(screens_, &screens::ScreenHost::menuChanged, this, &AppController::buildMenu);
   buildStatusBar();
@@ -293,36 +312,89 @@ void AppController::installScreens() {
 
 void AppController::buildMenu() {
   QMenu* m = window_->appBar()->mainMenu();
-  // 다시 만들 때: 하위 메뉴는 지우고(레지스트리의 동작은 레지스트리가 소유하므로 떼기만 한다)
-  for (QMenu* sub : m->findChildren<QMenu*>(Qt::FindDirectChildrenOnly)) delete sub;
-  m->clear();
-  auto add = [&](const char* id) {
-    if (QAction* a = actions_->action(QString::fromLatin1(id))) m->addAction(a);
+  // 메뉴 이름의 하위 메뉴 9개는 한 번만 만들고, 다시 만들 때는 비우고 채운다 — 알람 창 AppBar 가 mainMenu() 의 항목(하위 메뉴)을
+  // 복사해 두므로(screens/alarm/install.cpp) 하위 메뉴 자체는 그대로 둔다.
+  if (!m->findChild<QMenu*>(QStringLiteral("menu_파일"), Qt::FindDirectChildrenOnly))
+    for (const QString& name : screens::ScreenHost::menuNames())
+      m->addMenu(name)->setObjectName(QStringLiteral("menu_") + name);
+
+  auto actionOf = [this](const QString& id) -> QAction* {
+    if (QAction* a = actions_->action(id)) return a;
+    if (id == quit_->objectName()) return quit_;
+    if (id == about_->objectName()) return about_;
+    return nullptr;
   };
-  for (const char* id : {"workspace.live", "workspace.playback", "workspace.events", "workspace.settings",
-                         "workspace.diagnostics"})
-    add(id);
-  m->addSeparator();
-  for (const char* id : {"app.palette", "app.fullscreen", "theme.toggle", "live.latency_overlay", "window.detach.next",
-                         "window.detach.prev"})
-    add(id);
-  // 화면 모듈이 ScreenHost::addMenuAction 으로 쌓은 항목 — 메뉴 순서대로, 항목이 있는 메뉴만
-  bool any = false;
-  for (const QString& name : screens::ScreenHost::menuNames()) {
-    QList<QAction*> items;
-    for (const QString& id : screens_->menuActions(name))
-      if (QAction* a = actions_->action(id)) items << a;
-    if (items.isEmpty()) continue;
-    if (!any) m->addSeparator();
-    any = true;
-    QMenu* sub = m->addMenu(name);
-    sub->setObjectName(QStringLiteral("menu_") + name);
-    sub->addActions(items);
+  auto withIcon = [](QAction* a, const QString& icon) {
+    if (!icon.isEmpty()) a->setIcon(ui::themedIcon(icon));
+    return a;
+  };
+  // 묶음 사이에만 구분선 — 앞에 항목이 있고 이 묶음에서 첫 항목을 넣을 때 하나
+  struct Filler {
+    QMenu* menu;
+    bool any = false, need_separator = false;
+    void beginGroup() { need_separator = any; }
+    void place(QAction* a) {
+      if (need_separator) menu->addSeparator();
+      need_separator = false;
+      any = true;
+      menu->addAction(a);
+    }
+  };
+  // 표에 있는 id(하위 메뉴 안 포함) — 화면 모듈 항목에서 겹치는 것을 뺀다
+  QSet<QString> listed;
+  std::function<void(const MenuGroups&)> collect = [&](const MenuGroups& groups) {
+    for (const auto& group : groups)
+      for (const MenuItem& it : group) {
+        listed.insert(it.id);
+        collect(it.groups);
+      }
+  };
+  std::function<void(QMenu*, const QString&, const MenuGroups&)> fill = [&](QMenu* menu, const QString& name,
+                                                                          const MenuGroups& groups) {
+    Filler f{menu};
+    for (const auto& group : groups) {
+      f.beginGroup();
+      for (const MenuItem& it : group) {
+        if (!it.submenu.isEmpty()) {
+          auto* sub = new QMenu(it.submenu, menu);
+          sub->setObjectName(QStringLiteral("menu_") + name + QLatin1Char('_') + it.submenu);
+          fill(sub, name, it.groups);
+          if (sub->isEmpty())
+            delete sub;
+          else
+            f.place(withIcon(sub->menuAction(), it.icon));
+        } else if (it.id == kScreenItems) {
+          // 화면 모듈이 넣은 것(표에 이미 있는 id 는 빼고) — menuGroup 이 같은 것끼리 처음 나온 차례로 한 묶음
+          QStringList order;
+          std::map<QString, QList<QAction*>> by_group;
+          for (const QString& id : screens_->menuActions(name)) {
+            QAction* a = listed.contains(id) ? nullptr : actionOf(id);
+            if (!a) continue;
+            const QString g = screens_->menuGroup(id);
+            if (!order.contains(g)) order << g;
+            by_group[g] << withIcon(a, menuIcon(id));
+          }
+          for (const QString& g : order) {
+            f.beginGroup();
+            for (QAction* a : by_group[g]) f.place(a);
+          }
+          f.beginGroup();
+        } else if (QAction* a = actionOf(it.id)) {
+          f.place(withIcon(a, it.icon));
+        }
+      }
+    }
+  };
+  for (const MenuSpec& spec : menuCatalog()) {
+    QMenu* sub = m->findChild<QMenu*>(QStringLiteral("menu_") + spec.name, Qt::FindDirectChildrenOnly);
+    if (!sub) continue;
+    // 안의 하위 메뉴(그리드 · 탭 · PTZ)는 지우고, 동작은 떼기만 한다(레지스트리 · 조립이 소유)
+    qDeleteAll(sub->findChildren<QMenu*>(Qt::FindDirectChildrenOnly));
+    sub->clear();
+    listed.clear();
+    collect(spec.groups);
+    fill(sub, spec.name, spec.groups);
   }
-  m->addSeparator();
-  QAction* quit = m->addAction(QStringLiteral("종료"));
-  quit->setObjectName(QStringLiteral("app.quit"));
-  connect(quit, &QAction::triggered, window_, &QWidget::close);
 }
 
 void AppController::buildStatusBar() {

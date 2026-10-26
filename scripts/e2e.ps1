@@ -28,6 +28,8 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 Import-Module (Join-Path $root "scripts/lib/NvrPortSlot.psm1")
+# 단계의 "overlay" 글을 화면 위 안내 창(늘 위 · 클릭 통과)으로 띄운다 — 사람이 지금 무엇을 확인하는지 보게
+. (Join-Path $PSScriptRoot "e2e\overlay.ps1")
 
 # 데모 스크립트의 관리자 계정(.dev/run-demo.ps1 과 같아야 한다)
 $adminUser = "admin"
@@ -209,7 +211,7 @@ function Test-Expect($expect, $reply) {
   return $null
 }
 
-$runnerKeys = @("note", "pause", "expect")
+$runnerKeys = @("note", "pause", "expect", "overlay")
 
 function Invoke-Scenario($file) {
   $raw = [IO.File]::ReadAllText($file.FullName, [Text.Encoding]::UTF8)
@@ -238,6 +240,7 @@ function Invoke-Scenario($file) {
   if ($sc.client_args) { $clientArgs += @($sc.client_args) }
   $proc = $null
   $conn = $null
+  $overlay = $null
   $stepNo = 0
   try {
     $proc = Start-Process $clientExe -ArgumentList $clientArgs -PassThru
@@ -246,6 +249,9 @@ function Invoke-Scenario($file) {
       $stepNo++
       $label = "#$stepNo $(if ($step.cmd) { $step.cmd } else { 'pause' }) $(if ($step.objectName) { $step.objectName })$(if ($step.note) { " — $($step.note)" })"
       Write-Host "  $label"
+      if ($step.overlay) {
+        if ($overlay) { Set-E2EOverlay $overlay $step.overlay } else { $overlay = Start-E2EOverlay $step.overlay }
+      }
       if ($step.pause) { Start-Sleep -Milliseconds ([int]$step.pause) }
       if (-not $step.cmd) { continue }
       $cmd = [ordered]@{ id = $stepNo }
@@ -278,6 +284,7 @@ function Invoke-Scenario($file) {
     }
   } finally {
     if ($conn) { $conn.Tcp.Close() }
+    Stop-E2EOverlay $overlay
     if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue; $proc.WaitForExit(10000) | Out-Null }
     Remove-Item Env:NVR_CLIENT_DATA_DIR -ErrorAction SilentlyContinue
     if ($desktop) { Exit-NvrDesktopLock $desktop }

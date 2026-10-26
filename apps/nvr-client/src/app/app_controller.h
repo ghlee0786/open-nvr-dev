@@ -27,6 +27,7 @@
 #include "net/rest_client.h"
 #include "screens/screen_context.h"
 
+class QAction;
 class QLabel;
 class QTabBar;
 class QTimer;
@@ -104,6 +105,7 @@ class AppController : public QObject {
 
  private:
   void connectActions();
+  // app/menu_catalog 의 구성표 + 화면 모듈 항목으로 mainMenu() 의 하위 메뉴 9개를 채운다(menuChanged 마다 다시)
   void buildMenu();
   void installScreens();
   void buildStatusBar();
@@ -142,6 +144,8 @@ class AppController : public QObject {
   QPointer<LoginDialog> login_progress_;  // start() 의 로그인이 끝날 때까지 '로그인 중' 으로 띄운 S0
   bool screens_installed_ = false;
   std::vector<QPointer<gridview::GridView>> grids_;  // 메인 · 분리 창의 그리드
+  QAction* quit_ = nullptr;   // 파일 › 종료(app.quit)
+  QAction* about_ = nullptr;  // 도움말 › 정보(help.about)
   QLabel* conn_label_ = nullptr;
   QLabel* node_label_ = nullptr;
   QLabel* pending_label_ = nullptr;

@@ -10,6 +10,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSettings>
+#include <QSignalSpy>
 #include <QStatusBar>
 #include <QTest>
 #include <QToolButton>
@@ -138,15 +139,19 @@ TEST_F(FidelityTest, AppBarTwoRowsLikeCanvas) {
   EXPECT_EQ(child<QLabel>(bar, QStringLiteral("appCrumb"))->text(), QStringLiteral("관제센터 A"));
   EXPECT_TRUE(child<QLabel>(bar, QStringLiteral("appCrumb"))->isVisible());
 
-  // 아랫줄: 메뉴 9개(캔버스 순서) · 작업 공간 4개
-  const QStringList menus = {QStringLiteral("파일"), QStringLiteral("보기"), QStringLiteral("카메라"),
-                             QStringLiteral("재생"), QStringLiteral("이벤트"), QStringLiteral("도구"),
-                             QStringLiteral("관리"), QStringLiteral("창"), QStringLiteral("도움말")};
+  // 아랫줄: 메뉴 9개(캔버스 순서, 글자 "파일(&F)" — F 밑줄 · Alt+F) · 작업 공간 4개
+  const QList<QPair<QString, QChar>> menus = {
+      {QStringLiteral("파일"), u'F'}, {QStringLiteral("보기"), u'V'}, {QStringLiteral("카메라"), u'C'},
+      {QStringLiteral("재생"), u'P'}, {QStringLiteral("이벤트"), u'E'}, {QStringLiteral("도구"), u'T'},
+      {QStringLiteral("관리"), u'A'}, {QStringLiteral("창"), u'W'}, {QStringLiteral("도움말"), u'H'}};
   last_x = -1;
-  for (const QString& m : menus) {
-    auto* b = child(bar, QStringLiteral("menuBar_") + m);
+  for (const auto& [m, letter] : menus) {
+    auto* b = child(bar, QStringLiteral("menuBar_") + m);  // objectName 은 괄호 없는 이름
     ASSERT_NE(b, nullptr) << m.toStdString();
-    EXPECT_EQ(b->text(), m);
+    EXPECT_EQ(b->text(), QStringLiteral("%1(&%2)").arg(m, letter));
+    EXPECT_EQ(b->shortcut(), QKeySequence(Qt::ALT | Qt::Key(letter.unicode())));
+    // 폭은 '&' 까지 넣은 글자로 잰다 — 그려지는 "파일(F)" 보다 좁으면 QToolButton 이 글자를 줄여 그린다
+    EXPECT_GE(b->width(), QFontMetrics(uiFont(metrics::kTextBody)).horizontalAdvance(b->text()) + 2 * metrics::kMenuItemPadX);
     EXPECT_GT(b->x(), last_x);
     last_x = b->x();
   }
@@ -184,38 +189,85 @@ TEST_F(FidelityTest, AppBarTwoRowsLikeCanvas) {
   EXPECT_EQ(ThemeManager::instance().theme(), Theme::Dark);
 }
 
-// 아랫줄 메뉴는 mainMenu() 의 같은 이름 하위 메뉴 + 하위 메뉴 밖 항목(끝내기 → 파일, 창 떼기 → 창, 나머지 → 보기)을 보인다.
+// 아랫줄 메뉴는 mainMenu() 의 같은 이름 하위 메뉴를 대리 항목으로 보인다 — [아이콘] 이름 …… 단축키(글자의 탭 뒤).
+// 단축키 칸은 동작의 registryKey 속성(레지스트리의 지금 키)을 먼저, 없으면 QAction::shortcut. 하위 메뉴 밖 항목은 보이지 않는다.
 TEST_F(FidelityTest, MenuBarMirrorsMainMenu) {
   AppBar bar;
   QMenu* m = bar.mainMenu();
-  auto* live = m->addAction(QStringLiteral("라이브"));
-  live->setObjectName(QStringLiteral("workspace.live"));
-  auto* detach = m->addAction(QStringLiteral("다음 모니터로"));
-  detach->setObjectName(QStringLiteral("window.detach.next"));
-  QMenu* cams = m->addMenu(QStringLiteral("카메라"));
-  auto* add = cams->addAction(QStringLiteral("카메라 추가"));
-  m->addSeparator();
-  auto* quit = m->addAction(QStringLiteral("종료"));
+  auto* loose = m->addAction(QStringLiteral("하위 메뉴 밖"));
+  loose->setObjectName(QStringLiteral("loose"));
+  QMenu* file = m->addMenu(QStringLiteral("파일"));
+  auto* exp = file->addAction(themedIcon(QStringLiteral("export")), QStringLiteral("내보내기…"));
+  exp->setObjectName(QStringLiteral("export.open"));
+  exp->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+X")));
+  file->addSeparator();
+  auto* quit = file->addAction(QStringLiteral("종료"));
   quit->setObjectName(QStringLiteral("app.quit"));
+  QMenu* view = m->addMenu(QStringLiteral("보기"));
+  QMenu* grid = view->addMenu(QStringLiteral("그리드"));
+  auto* g1 = grid->addAction(QStringLiteral("그리드 1×1"));
+  g1->setObjectName(QStringLiteral("grid.layout.1x1"));
+  g1->setProperty("registryKey", QKeySequence(Qt::CTRL | Qt::Key_1));  // 단축키는 떼어졌지만 지금 키는 Ctrl+1
+  auto* play = view->addAction(QStringLiteral("재생/정지"));
+  play->setObjectName(QStringLiteral("playback.toggle"));
+  play->setShortcut(QKeySequence(Qt::Key_Space));
+  play->setEnabled(false);
+  auto* full = view->addAction(QStringLiteral("보낸 뒤 전체 화면"));
+  full->setObjectName(QStringLiteral("window.send.fullscreen"));
+  full->setCheckable(true);
+  full->setChecked(true);
 
-  auto menuOf = [&](const QString& name) {
+  auto open = [&](const QString& name) {
     QMenu* menu = child(bar, QStringLiteral("menuBar_") + name)->menu();
     emit menu->aboutToShow();
+    return menu;
+  };
+  auto items = [](QMenu* menu) {
     QList<QAction*> out;
     for (QAction* a : menu->actions())
       if (!a->isSeparator()) out << a;
     return out;
   };
-  EXPECT_EQ(menuOf(QStringLiteral("파일")), QList<QAction*>{quit});
-  EXPECT_EQ(menuOf(QStringLiteral("보기")), QList<QAction*>{live});
-  EXPECT_EQ(menuOf(QStringLiteral("창")), QList<QAction*>{detach});
-  EXPECT_EQ(menuOf(QStringLiteral("카메라")), QList<QAction*>{add});
-  // 다시 열어도 쌓이지 않는다
-  EXPECT_EQ(menuOf(QStringLiteral("카메라")).size(), 1);
-  // 빈 메뉴는 고를 수 없는 '항목 없음' 하나
-  const auto empty = menuOf(QStringLiteral("도움말"));
+  const QString native_x = QKeySequence(QStringLiteral("Ctrl+Shift+X")).toString(QKeySequence::NativeText);
+  QMenu* shown_file = open(QStringLiteral("파일"));
+  ASSERT_EQ(shown_file->actions().size(), 3);  // 내보내기 · 구분선 · 종료
+  EXPECT_TRUE(shown_file->actions()[1]->isSeparator());
+  const auto f = items(shown_file);
+  EXPECT_EQ(f[0]->objectName(), QStringLiteral("export.open"));
+  EXPECT_EQ(f[0]->text(), QStringLiteral("내보내기…	") + native_x);
+  EXPECT_FALSE(f[0]->icon().isNull());
+  EXPECT_TRUE(f[0]->shortcut().isEmpty());  // 대리 항목은 단축키를 갖지 않는다(공용 동작과 겹치지 않게)
+  EXPECT_EQ(f[1]->text(), QStringLiteral("종료"));
+  QSignalSpy exported(exp, &QAction::triggered);
+  f[0]->trigger();
+  EXPECT_EQ(exported.count(), 1);
+
+  QMenu* shown_view = open(QStringLiteral("보기"));
+  const auto v = items(shown_view);
+  ASSERT_EQ(v.size(), 3);
+  ASSERT_NE(v[0]->menu(), nullptr);  // 하위 메뉴 "그리드"
+  EXPECT_EQ(v[0]->menu()->title(), QStringLiteral("그리드"));
+  ASSERT_EQ(v[0]->menu()->actions().size(), 1);
+  EXPECT_EQ(v[0]->menu()->actions()[0]->text(),
+            QStringLiteral("그리드 1×1	") + QKeySequence(Qt::CTRL | Qt::Key_1).toString(QKeySequence::NativeText));
+  EXPECT_FALSE(v[1]->isEnabled());  // 범위 밖 — 흐리게, 키 글자는 남는다
+  EXPECT_TRUE(v[1]->text().endsWith(QStringLiteral("	") + QKeySequence(Qt::Key_Space).toString(QKeySequence::NativeText)));
+  EXPECT_TRUE(v[2]->isCheckable());
+  EXPECT_TRUE(v[2]->isChecked());
+  v[2]->trigger();  // 대리를 누르면 원래 동작이 바뀐다
+  EXPECT_FALSE(full->isChecked());
+
+  // 다시 열어도 쌓이지 않는다(대리 하위 메뉴 포함)
+  open(QStringLiteral("보기"));
+  EXPECT_EQ(items(shown_view).size(), 3);
+  EXPECT_EQ(shown_view->findChildren<QMenu*>(Qt::FindDirectChildrenOnly).size(), 1);
+  // 하위 메뉴 밖 항목은 어느 메뉴에도 없다 · 빈 메뉴는 고를 수 없는 '항목 없음' 하나
+  for (const char* name : {"파일", "보기", "카메라", "재생", "이벤트", "도구", "관리", "창", "도움말"})
+    for (QAction* a : items(open(QString::fromUtf8(name)))) EXPECT_NE(a->objectName(), QStringLiteral("loose")) << name;
+  const auto empty = items(open(QStringLiteral("도움말")));
   ASSERT_EQ(empty.size(), 1);
   EXPECT_FALSE(empty[0]->isEnabled());
+  EXPECT_EQ(empty[0]->text(), QStringLiteral("항목 없음"));
 }
 
 // 리소스 배지 점(캔버스): 정상 ok · 주의 ev · 위험 rec · 측정 불가 tx4. 범위 토글은 누를 때마다 다른 범위.

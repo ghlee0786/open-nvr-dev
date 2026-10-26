@@ -16,6 +16,7 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 
+#include "actions/action_registry.h"
 #include "common/product.h"
 #include "ui/icons.h"
 #include "ui/metrics.h"
@@ -31,8 +32,13 @@ constexpr ResourceKind kKinds[] = {ResourceKind::Cpu, ResourceKind::Gpu, Resourc
 // 캔버스 · 설계 문서의 작업 공간 4개. 진단은 '보기' 메뉴(workspace.diagnostics)로 가므로 버튼은 숨긴다.
 constexpr Workspace kWorkspaces[] = {Workspace::Live, Workspace::Playback, Workspace::Events, Workspace::Settings,
                                      Workspace::Diagnostics};
-// 아랫줄 메뉴 — screens::ScreenHost::menuNames() 와 같은 순서(조립이 그 이름으로 mainMenu() 에 하위 메뉴를 단다)
-const char* const kMenuNames[] = {"파일", "보기", "카메라", "재생", "이벤트", "도구", "관리", "창", "도움말"};
+// 아랫줄 메뉴 — screens::ScreenHost::menuNames() 와 같은 순서(조립이 그 이름으로 mainMenu() 에 하위 메뉴를 단다).
+// 두 번째 칸은 Alt 니모닉 글자 — 버튼 글자 "파일(&F)" 로 F 에 밑줄이 보이고 Alt+F 로 연다.
+const struct {
+  const char* name;
+  char mnemonic;
+} kMenuNames[] = {{"파일", 'F'}, {"보기", 'V'}, {"카메라", 'C'}, {"재생", 'P'}, {"이벤트", 'E'},
+                  {"도구", 'T'}, {"관리", 'A'}, {"창", 'W'}, {"도움말", 'H'}};
 
 QString kindId(ResourceKind kind) {
   switch (kind) {
@@ -78,7 +84,8 @@ QToolButton* makeIconButton(QWidget* parent, const QString& name, const QString&
 // 글자 버튼의 폭을 캔버스처럼 '글자 + 좌우 안쪽 여백' 으로 고정한다. QToolButton 의 sizeHint 는 글자 양옆에 빈칸 폭을
 // 더하고 스타일 여백을 또 더해 캔버스보다 20px 쯤 넓어진다. font 는 가장 굵은 상태(켜짐 600)로 재서 눌러도 폭이 같다.
 void fitTextWidth(QToolButton* b, const QFont& font, int pad_x) {
-  // + 테두리 1px × 2 + 반올림 여유
+  // 니모닉 '&' 도 넣고 잰다 — '&' 는 그려지지 않지만 QToolButton 이 글자를 줄일지(ElideMiddle) 볼 때 '&' 까지 재므로, 빼고 재면
+  // "파…)" 로 줄어 그려진다(헤디드 확인). + 테두리 1px × 2 + 반올림 여유
   b->setFixedWidth(QFontMetrics(font).horizontalAdvance(b->text()) + 2 * pad_x + 2 + metrics::kSpace2xs);
 }
 
@@ -92,13 +99,36 @@ QFrame* makeSegment(QWidget* parent, const QString& name) {
   return f;
 }
 
-// 하위 메뉴 밖에 단 항목(조립의 buildMenu)이 아랫줄의 어느 메뉴에 들어갈지 — 끝내기는 파일, 창 떼기는 창, 나머지
-// (작업 공간 · 명령 검색 · 전체 화면 · 테마 · 지연 표시)는 보기.
-QString looseMenuOf(const QAction* a) {
-  const QString id = a->objectName();
-  if (id == QStringLiteral("app.quit")) return QStringLiteral("파일");
-  if (id.startsWith(QStringLiteral("window."))) return QStringLiteral("창");
-  return QStringLiteral("보기");
+// 펼친 메뉴의 한 줄 = [아이콘] [이름] …… [단축키] — mainMenu() 의 하위 메뉴를 대리 항목으로 옮겨 QMenu 기본 그리기에 맡긴다.
+// 대리를 쓰는 까닭: 두 범위가 같은 키를 써서 레지스트리가 단축키를 떼어도(ActionRegistry::setActiveScopes) 메뉴에는 지금 키를
+// 보여야 하는데, QMenu 는 QAction::shortcut 만 읽는다. 공용 QAction 의 글자에 탭 + 키를 붙이면 명령 팔레트 · 툴팁에도 번지므로
+// 대리 항목의 글자에만 붙인다(QMenu 는 글자의 탭 뒤를 단축키 칸에 오른쪽 맞춰 그리고 그 폭도 잰다). 펼칠 때마다 다시 만들어
+// 사용자 키 변경(keysChanged) · 범위 밖 흐림(enabled) · 체크 상태가 바로 보인다.
+void mirrorMenu(QMenu* to, const QMenu* from) {
+  for (QAction* src : from->actions()) {
+    if (src->isSeparator()) {
+      to->addSeparator();  // 앞뒤가 비면 QMenu 가 접는다(separatorsCollapsible)
+      continue;
+    }
+    if (!src->isVisible()) continue;
+    if (QMenu* sub = src->menu()) {
+      QMenu* copy = to->addMenu(src->icon(), sub->title());
+      copy->setObjectName(sub->objectName());
+      mirrorMenu(copy, sub);
+      continue;
+    }
+    const QVariant key_v = src->property(actions::kMenuKeyProperty);
+    const QKeySequence key = key_v.isValid() ? key_v.value<QKeySequence>() : src->shortcut();
+    auto* a = new QAction(src->icon(), src->text(), to);
+    if (!key.isEmpty()) a->setText(src->text() + QLatin1Char('	') + key.toString(QKeySequence::NativeText));
+    a->setObjectName(src->objectName());
+    a->setEnabled(src->isEnabled());
+    a->setCheckable(src->isCheckable());
+    a->setChecked(src->isChecked());
+    a->setToolTip(src->toolTip());
+    QObject::connect(a, &QAction::triggered, src, [src] { src->trigger(); });
+    to->addAction(a);
+  }
 }
 
 // 리소스 배지(캔버스): 테두리 알약 안에 수준 점 · 이름(tx3) · 값(고정폭 500 tx) · 주의 ▲/위험 ◆ 아이콘.
@@ -375,9 +405,9 @@ AppBar::AppBar(QWidget* parent) : QWidget(parent) {
   auto* mrow = new QHBoxLayout(bottom);
   mrow->setContentsMargins(metrics::kSpaceMd, 0, metrics::kSpaceMd, 0);
   mrow->setSpacing(metrics::kSpace2xs);
-  for (const char* raw : kMenuNames) {
+  for (const auto& [raw, mnemonic] : kMenuNames) {
     const QString name = QString::fromUtf8(raw);
-    auto* b = makeButton(bottom, QStringLiteral("menuBar_") + name, name);
+    auto* b = makeButton(bottom, QStringLiteral("menuBar_") + name, QStringLiteral("%1(&%2)").arg(name, QChar::fromLatin1(mnemonic)));
     b->setFixedHeight(metrics::kControl);
     fitTextWidth(b, uiFont(metrics::kTextBody), metrics::kMenuItemPadX);
     auto* m = new QMenu(b);
@@ -502,19 +532,11 @@ void AppBar::refreshThemeButton() {
 }
 
 void AppBar::fillMenu(QMenu* menu, const QString& name) {
+  // 지난번 대리 항목 · 대리 하위 메뉴를 지운다(clear 는 하위 메뉴 위젯을 지우지 않는다)
+  qDeleteAll(menu->findChildren<QMenu*>(Qt::FindDirectChildrenOnly));
   menu->clear();
-  QList<QAction*> loose, inner;
-  for (QAction* a : menu_->actions()) {
-    if (a->isSeparator()) continue;
-    if (QMenu* sub = a->menu()) {
-      if (sub->title() == name) inner = sub->actions();
-      continue;
-    }
-    if (looseMenuOf(a) == name) loose << a;
-  }
-  menu->addActions(loose);
-  if (!loose.isEmpty() && !inner.isEmpty()) menu->addSeparator();
-  menu->addActions(inner);
+  for (QAction* a : menu_->actions())
+    if (QMenu* sub = a->menu(); sub && sub->title() == name) mirrorMenu(menu, sub);
   if (menu->isEmpty()) menu->addAction(QStringLiteral("항목 없음"))->setEnabled(false);
 }
 
