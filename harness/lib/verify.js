@@ -9,7 +9,7 @@
 const crypto = require('node:crypto');
 const S = require('./state'), G = require('./git'), W = require('./worklog');
 
-const DEFAULTS = { testAgents: 4, waves: 2, continueYield: 0.2, testBudgetUsd: 6, reproBudgetUsd: 3, maxFixes: 6, strategistBudgetUsd: 3, strategistTimeoutMin: 20, qaWallMin: null, qaMaxContinuations: null };
+const DEFAULTS = { testAgents: 4, waves: 2, continueYield: 0.2, testBudgetUsd: 6, reproBudgetUsd: 3, maxFixes: 6 };
 const QA_OWNS = ['.harness-qa/**'];   // 시험 · 재현 작업이 쓸 수 있는 유일한 곳(제품 코드는 읽기만)
 const REL = 'your task folder (.harness/<your task id>/, next to your PLAN.md)';
 
@@ -62,10 +62,10 @@ function readTaskJson(root, taskId, name) {
   return null;
 }
 
-async function qaTask(c, h, goal, label, budgetUsd, v0) {
+async function qaTask(c, h, goal, label, budgetUsd) {
   const { root, run, o } = c;
   let res;
-  try { res = await require('./loop').go({ root, goal, base: c.branch, owns: QA_OWNS, run: o.run, runtime: o.runtime, model: o.verifyModel || o.model, effort: o.verifyEffort || o.effort, budgetUsd, wallMin: v0.qaWallMin, maxContinuations: v0.qaMaxContinuations, log: () => {}, factory: { run: run.id, card: label } }); }
+  try { res = await require('./loop').go({ root, goal, base: c.branch, owns: QA_OWNS, run: o.run, runtime: o.runtime, model: o.model, budgetUsd, log: () => {}, factory: { run: run.id, card: label } }); }
   catch (e) { res = { status: 'error', reason: e.message }; }
   if (res.id) { run.verify.task_ids.push(res.id); h.save(); }
   return res;
@@ -73,8 +73,7 @@ async function qaTask(c, h, goal, label, budgetUsd, v0) {
 
 async function run(c, h) {
   const { root, run: fr, o } = c;
-  const v0 = { ...DEFAULTS, ...Object.fromEntries(Object.entries({ testAgents: o.testAgents, waves: o.waves, continueYield: o.continueYield, testBudgetUsd: o.testBudgetUsd, reproBudgetUsd: o.reproBudgetUsd, maxFixes: o.maxFixes,
-    strategistBudgetUsd: o.strategistBudgetUsd, strategistTimeoutMin: o.strategistTimeoutMin, qaWallMin: o.qaWallMin, qaMaxContinuations: o.qaMaxContinuations }).filter(([, x]) => x != null)) };
+  const v0 = { ...DEFAULTS, ...Object.fromEntries(Object.entries({ testAgents: o.testAgents, waves: o.waves, continueYield: o.continueYield, testBudgetUsd: o.testBudgetUsd, reproBudgetUsd: o.reproBudgetUsd, maxFixes: o.maxFixes }).filter(([, x]) => x != null)) };
   fr.verify = fr.verify || { waves: [], findings: [], task_ids: [], cost_usd: 0 };
   const V = fr.verify;
   const focus = [];
@@ -86,8 +85,8 @@ async function run(c, h) {
     let charters = [];
     try {
       const diff = G.diffNames(root, fr.base_commit, c.branch).filter(f => !f.startsWith('.harness/'));
-      const r = await o.run({ runtime: o.runtime || 'claude', cwd: wt, prompt: strategistPrompt(fr, diff, v0.testAgents, focus), newSessionId: crypto.randomUUID(), model: o.verifyModel || o.model || ((o.runtime || 'claude') === 'claude' ? 'opus' : null), effort: o.verifyEffort || o.effort,
-        budgetUsd: v0.strategistBudgetUsd, timeoutMs: v0.strategistTimeoutMin * 60 * 1000, allowCommands: [], allowRules: [], workerPermissions: 'strict', systemAppend: '' });
+      const r = await o.run({ runtime: o.runtime || 'claude', cwd: wt, prompt: strategistPrompt(fr, diff, v0.testAgents, focus), newSessionId: crypto.randomUUID(), model: o.model || ((o.runtime || 'claude') === 'claude' ? 'opus' : null),
+        budgetUsd: 3, timeoutMs: 20 * 60 * 1000, allowCommands: [], allowRules: [], workerPermissions: 'strict', systemAppend: '' });
       V.cost_usd += Number(r && r.cost_usd) || 0;
       const p = parseJson(r && r.final_text);
       charters = (p && Array.isArray(p.charters) ? p.charters : []).filter(x => x && typeof x.mission === 'string' && x.mission.trim()).slice(0, v0.testAgents)
@@ -100,7 +99,7 @@ async function run(c, h) {
     if (!charters.length) break;
     // 2) 시험 — 차터마다 시험 작업(동시 상한 = 공장의 jobs)
     const results = await pool(charters, o.jobs, async ch => {
-      const res = await qaTask(c, h, testerGoal(fr, ch, REL), ch.id, v0.testBudgetUsd, v0);
+      const res = await qaTask(c, h, testerGoal(fr, ch, REL), ch.id, v0.testBudgetUsd);
       const items = res && res.id ? readTaskJson(root, res.id, 'FINDINGS.json') : null;
       return { ch, task: res && res.id, findings: Array.isArray(items) ? items.filter(x => x && x.title) : [] };
     });
@@ -117,7 +116,7 @@ async function run(c, h) {
     W1.unique_new = fresh.length;
     // 4) 독립 재현 — 다른 에이전트가 처음부터
     await pool(fresh, o.jobs, async f => {
-      const res = await qaTask(c, h, reproGoal(fr, f, REL), `repro-${f.id}`, v0.reproBudgetUsd, v0);
+      const res = await qaTask(c, h, reproGoal(fr, f, REL), `repro-${f.id}`, v0.reproBudgetUsd);
       const rp = res && res.id ? readTaskJson(root, res.id, 'REPRO.json') : null;
       f.repro_task = res && res.id; f.status = rp && rp.reproduced === true ? 'confirmed' : 'not_reproduced'; f.observed = rp ? String(rp.observed || '').slice(0, 500) : null;
     });

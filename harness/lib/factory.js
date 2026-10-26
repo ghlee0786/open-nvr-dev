@@ -9,7 +9,7 @@ const fs = require('node:fs'), path = require('node:path'), crypto = require('no
 const S = require('./state'), G = require('./git'), K = require('./checks');
 
 const FID_RE = /^f-\d{8}-\d{6}-[0-9a-f]{4}$/;
-const DEFAULTS = { jobs: 3, maxCards: 12, budgetUsd: 60, cardBudgetUsd: 15, planBudgetUsd: 3, maxAttempts: 4, planTimeoutMs: 20 * 60 * 1000 };
+const DEFAULTS = { jobs: 3, maxCards: 12, budgetUsd: 60, cardBudgetUsd: 15, planBudgetUsd: 3, maxAttempts: 2, planTimeoutMs: 20 * 60 * 1000 };
 
 const newFid = () => S.newId().replace(/^t-/, 'f-');
 function dirs(root, fid) {
@@ -88,11 +88,12 @@ function validatePlan(plan, o) {
 }
 
 // ── 합류(통합 브랜치에 하나씩) ────────────────────────────────────────────────
+// [2026-10-25 사용 분석 · C++ 저장소] 실패한 검사는 go · accept 처럼 한 번 더 돌린다 — 불안정한 시험 하나(1 failing)로 카드를 되돌리고
+//   처음부터 다시 돌렸다(재시도 10번 중 8번 · 카드 한 번에 수십 분 · 수 달러). 프로젝트 블록 rerun_failed: off 면 다시 돌리지 않는다.
 async function runChecks(c) {
   if (!c.commands.length) return null;
-  // 프로젝트 블록 serial_checks: true 면 다른 작업 · factory 의 검사와 겹치지 않게 하나씩(작업 검사와 같은 잠금)
-  const serial = /^(on|true|yes)$/i.test(K.yamlString(c.root, 'serial_checks') || '');
-  return K.runAll(c.intWt, c.commands, { timeoutMs: c.checkTimeoutMs, serialRoot: serial ? c.root : null });
+  const rerun = !/^(off|false|no)$/i.test(K.yamlString(c.root, 'rerun_failed') || '');
+  return (await K.runJudged(c.intWt, c.commands, { timeoutMs: c.checkTimeoutMs, rerun })).judged;
 }
 async function mergeCard(c, card, task) {
   if (c.baselineP) await c.baselineP;   // 통합 worktree 에서 기준선 검사가 끝난 뒤에만 합친다
@@ -130,8 +131,8 @@ async function runCard(c, card) {
   event(root, run.id, { event: 'card_start', card: card.id, attempt: card.attempts });
   let res;
   try {
-    res = await require('./loop').go({ root, goal: cardGoal(c, card), base: c.branch, owns: card.owns, run: o.run, runtime: o.runtime, mode: o.mode, model: o.model, effort: o.effort,
-      budgetUsd: Math.min(o.cardBudgetUsd, Math.max(1, o.budgetUsd - spent(c))), wallMin: o.cardWallMin, maxContinuations: o.cardMaxContinuations, log: o.log || (() => {}), checks: o.checks, factory: { run: run.id, card: card.id } });
+    res = await require('./loop').go({ root, goal: cardGoal(c, card), base: c.branch, owns: card.owns, run: o.run, runtime: o.runtime, mode: o.mode, model: o.model,
+      budgetUsd: Math.min(o.cardBudgetUsd, Math.max(1, o.budgetUsd - spent(c))), wallMin: o.cardWallMin, log: o.log || (() => {}), checks: o.checks, factory: { run: run.id, card: card.id } });
   } catch (e) { res = { status: 'error', reason: e.message }; }
   card.task_ids = [...(card.task_ids || []), res.id].filter(Boolean);
   if (res.status !== 'done') { card.status = 'failed'; card.reason = `task ${res.id || ''} ended ${res.status}: ${String(res.reason || '').slice(0, 300)}`; save(root, run); event(root, run.id, { event: 'card_failed', card: card.id, task: res.id, status: res.status }); return; }
@@ -202,7 +203,7 @@ async function start(o0) {
     try {
       for (let attempt = 1; attempt <= 2 && !plan; attempt++) {
         const prompt = plannerPrompt(run.request, o) + (problems.length ? `\n\nYour previous plan was rejected:\n- ${problems.join('\n- ')}\nFix these and reply with the whole JSON again.` : '');
-        const r = await o.run({ runtime: o.runtime || 'claude', cwd: D.planWt, prompt, newSessionId: crypto.randomUUID(), model: o.model || ((o.runtime || 'claude') === 'claude' ? 'opus' : null), effort: o.effort, budgetUsd: o.planBudgetUsd, timeoutMs: o.planTimeoutMs,
+        const r = await o.run({ runtime: o.runtime || 'claude', cwd: D.planWt, prompt, newSessionId: crypto.randomUUID(), model: o.model || ((o.runtime || 'claude') === 'claude' ? 'opus' : null), budgetUsd: o.planBudgetUsd, timeoutMs: o.planTimeoutMs,
           allowCommands: [], allowRules: [], workerPermissions: 'strict', systemAppend: '' });
         run.plan_cost_usd += Number(r && r.cost_usd) || 0;
         const p = parsePlan(r && r.final_text), v = validatePlan(p, o);
@@ -252,7 +253,7 @@ function finish(c, log) {
 // ── 보고 · 상태 · 멈춤 ───────────────────────────────────────────────────────
 function report(root, run) {
   const ko = run.language === 'Korean', cli = 'node harness/cli.js';
-  const L = [`pilot factory ${run.id} — ${String(run.status).toUpperCase()}`, `${ko ? '이유' : 'why'}: ${run.reason || ''}`,
+  const L = [`pilot factory ${run.id} — ${String(run.status).toUpperCase()}${deadMark(run)}`, `${ko ? '이유' : 'why'}: ${run.reason || ''}`,
     `${ko ? '요구' : 'request'}: ${String(run.request).replace(/\s+/g, ' ').slice(0, 200)}`,
     `${ko ? '통합 브랜치' : 'integration branch'}: ${run.branch}${run.head ? ` @ ${run.head.slice(0, 10)}` : ''} (${ko ? '기준' : 'from'} ${run.base_branch} @ ${String(run.base_commit).slice(0, 10)}) — ${ko ? '사용자 브랜치는 그대로다' : 'your branch is unchanged'}`,
     `${ko ? '비용' : 'cost'}: $${run.spent_usd != null ? run.spent_usd : '?'} / ${ko ? '상한' : 'budget'} $${run.budget_usd} · ${ko ? '동시' : 'jobs'} ${run.jobs}`,
@@ -267,8 +268,10 @@ function report(root, run) {
   if (run.status === 'done' || run.status === 'partial') L.push(`${ko ? '다음' : 'next'}: ${ko ? '통합 브랜치를 확인한 뒤 받아들이기(사용자가 말한 뒤)' : 'review the integration branch, then accept it (only after the user says so)'}: git log ${run.branch} · ${cli} factory accept ${run.id}`);
   return L.join('\n');
 }
+// [2026-10-25 사용 분석 · C++ 저장소] 프로세스가 죽은 실행이 RUNNING 으로 남아(20개 중 11개) 무엇이 실제로 도는지 알 수 없었다 — go 의 status 처럼 OWNER DEAD 를 붙인다.
+const deadMark = r => r.status === 'running' && r.owner && !S.ownerAlive(r.owner) ? ' · OWNER DEAD' : '';
 function status(root) {
-  return listRuns(root).map(r => `${r.id} ${String(r.status).toUpperCase()} stage ${r.stage} · ${r.cards.filter(x => x.status === 'merged').length}/${r.cards.length} merged · $${r.spent_usd != null ? r.spent_usd : '?'} — ${String(r.request).replace(/\s+/g, ' ').slice(0, 80)}`).join('\n') || 'no factory runs';
+  return listRuns(root).map(r => `${r.id} ${String(r.status).toUpperCase()}${deadMark(r)} stage ${r.stage} · ${r.cards.filter(x => x.status === 'merged').length}/${r.cards.length} merged · $${r.spent_usd != null ? r.spent_usd : '?'} — ${String(r.request).replace(/\s+/g, ' ').slice(0, 80)}`).join('\n') || 'no factory runs';
 }
 function requestStop(root, fid) {
   const r = readRun(root, fid);
