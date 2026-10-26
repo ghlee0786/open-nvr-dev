@@ -245,6 +245,20 @@ TEST_F(ApiTest, MonitorSeesOnlyPermittedCamerasWithEffectivePerms) {
   EXPECT_EQ(call("GET", "/api/v1/cameras", admin_).body.size(), 3u);
 }
 
+// GET /cameras 의 recording_state — 녹화를 끈 카메라는 not_recording, 판정할 수집 상태가 없으면(이 시험 구성엔 수집 관리자가 없다)
+// 싣지 않아 클라이언트가 SSE 를 기다린다. 받는 중(recording)은 실 카메라 시험(scripts/real-camera-smoke.ps1 -Client)이 본다.
+TEST_F(ApiTest, CameraListCarriesRecordingState) {
+  auto r = call("POST", "/api/v1/cameras", admin_, {{"name", "후문"}, {"host", "10.0.0.6"}});
+  ASSERT_EQ(r.status, 201) << r.body.dump();
+  auto id = r.body["id"].get<std::string>();
+  EXPECT_FALSE(call("GET", "/api/v1/cameras/" + id, admin_).body.contains("recording_state"));
+  ASSERT_EQ(call("PUT", "/api/v1/cameras/" + id + "/recording", admin_, {{"mode", "off"}}).status, 200);
+  EXPECT_EQ(call("GET", "/api/v1/cameras/" + id, admin_).body["recording_state"], "not_recording");
+  auto list = call("GET", "/api/v1/cameras", admin_).body;
+  ASSERT_EQ(list.size(), 1u);
+  EXPECT_EQ(list[0]["recording_state"], "not_recording");
+}
+
 TEST_F(ApiTest, CameraCrudSealsPasswordAndValidatesRecording) {
   auto r = call("POST", "/api/v1/cameras", admin_,
                 {{"name", "정문"}, {"host", "10.0.0.5"}, {"username", "root"}, {"password", "cam-secret"}});

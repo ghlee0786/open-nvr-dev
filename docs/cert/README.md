@@ -14,6 +14,7 @@ PRD 처럼 **[확인 필요]** 로 적고, 시험기관 답(Q6)이 오면 [consu
 | [tta-map.md](tta-map.md) | TTA Verified 인증기준(공공기관용 NVR 보안 · NVR 성능품질 · 상호연동) ↔ PRD R 절 대조 |
 | [consulting/](consulting/README.md) | 시험기관 사전 컨설팅 — 부록 A 질의서 · 답 · 반영 기록(Q6) |
 | [changes/](changes/README.md) | 제품 버전별 변경 기록 · 분류(S1~S5) |
+| [real-camera-smoke-2026-10-26.md](real-camera-smoke-2026-10-26.md) | 실 ONVIF 카메라 현장 시험 결과(`scripts/real-camera-smoke.ps1` — 조사 · 등록 · 라이브 · 녹화 · 재생 · 이벤트 · PTZ · 클라이언트 2×2) |
 | `../kcmvp/` | 암호 모듈 `kcrypto` 의 KCMVP 준비 산출물(R17.2) — 이 폴더와 따로 관리한다 |
 
 ## 1. 형상 식별

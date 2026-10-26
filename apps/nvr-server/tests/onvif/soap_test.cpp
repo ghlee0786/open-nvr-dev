@@ -167,6 +167,34 @@ TEST(OnvifSoap, FallsBackToHttpDigestWhenWsSecurityRejected) {
   EXPECT_EQ(wsse_seen.load(), 1);  // Digest 로 다시 보낼 때는 보안 헤더를 뺀다
 }
 
+// 실 카메라(Dahua IPC-HFW1230S · TRUEN TX-P5236N20R)는 100 Continue 를 보내지 않는다 — httplib 가 1 KiB 넘는 본문(WS-Security 가
+// 붙으면 늘 넘는다)에 Expect: 100-continue 를 붙이면 본문을 1초 늦게 보내 조사 한 번이 24~35초 걸렸다(2026-10-26 현장 시험).
+TEST(OnvifSoap, LargeBodyIsNotSentWithExpectContinue) {
+  ASSERT_EQ(kc_init(), KC_OK);
+  std::atomic<int> requests{0}, continue_seen{0};
+  std::atomic<size_t> body_size{0};
+  httplib::Server svr;
+  svr.Post("/onvif/device_service", [&](const httplib::Request& req, httplib::Response& res) {
+    ++requests;
+    body_size = req.body.size();
+    if (req.get_header_value("Expect").find("100-continue") != std::string::npos) ++continue_seen;
+    res.set_content(onvif_test::sample("dahua/tds_GetDeviceInformation.xml"), "application/soap+xml");
+  });
+  uint16_t port = nvr::test::allocatePort();
+  std::thread th([&] { svr.listen("127.0.0.1", port); });
+  svr.wait_until_ready();
+
+  SoapClient soap("admin", "Adm1n!pass");
+  auto r = soap.call("http://127.0.0.1:" + std::to_string(port) + "/onvif/device_service", "<tds:GetDeviceInformation/>");
+  svr.stop();
+  th.join();
+
+  EXPECT_TRUE(r.ok) << r.error;
+  EXPECT_EQ(requests.load(), 1);
+  EXPECT_GT(body_size.load(), 1024u);  // httplib 가 Expect 를 스스로 붙이는 크기(CPPHTTPLIB_EXPECT_100_THRESHOLD)
+  EXPECT_EQ(continue_seen.load(), 0);
+}
+
 TEST(OnvifSoap, ConnectionFailureReportsStatusZero) {
   ASSERT_EQ(kc_init(), KC_OK);
   SoapClient soap("u", "p", 0, 1000);
