@@ -8,6 +8,7 @@
 
 #include "db/repos.h"
 #include "ingest/audio_policy.h"
+#include "ingest/camera_session_manager.h"
 
 namespace nvr::server::api {
 
@@ -39,7 +40,17 @@ json cameraOut(const RouteContext& d, dto::Camera c, uint32_t perms) {
   c.password.clear();
   c.effective_perms = perms;
   c.groups = db::GroupRepo(*d.db).groupsOf(c.id);
-  return c;
+  json out = c;
+  // recording_state(PRD R12 GET /cameras) — SSE recording_state 는 오르내릴 때만 나오므로, 녹화가 시작된 뒤 접속한 클라이언트는
+  // 이것이 없으면 타일이 계속 "녹화 상태 모름"이었다(2026-10-26 실 카메라 헤디드 시험). 녹화 채널이 받는 중이면 recording,
+  // 녹화를 끈 카메라는 not_recording. 그 밖(연결 중 · 끊김)은 판정을 SSE(gap) 에 맡기고 싣지 않는다.
+  if (!c.enabled || c.recording.mode == "off") {
+    out["recording_state"] = "not_recording";
+  } else if (d.sessions) {
+    json diag = d.sessions->diagnostics(c.id);  // const 가 아니어야 없는 키에 [] 가 안전하다
+    if (diag.is_object() && diag["channels"]["record"].value("state", "") == "streaming") out["recording_state"] = "recording";
+  }
+  return out;
 }
 
 // 입력 비밀번호를 감싼다. 비어 있으면 저장된 값을 그대로 둔다(nullopt).

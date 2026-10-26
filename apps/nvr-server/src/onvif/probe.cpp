@@ -380,12 +380,15 @@ json probeDevice(const ProbeTarget& target, const ProgressFn& progress) { return
 std::pair<std::string, std::string> selectProfiles(const std::vector<nvr::dto::MediaProfile>& profiles) {
   auto key = [](const nvr::dto::MediaProfile& p) {
     int codec = p.codec == "h265" ? 2 : p.codec == "h264" ? 1 : 0;
-    return std::tuple(int64_t{p.width} * p.height, codec);
+    return std::tuple(int64_t{p.width} * p.height, codec, p.fps);
   };
+  // 라이브는 프레임 수 하한을 먼저 본다 — 실 카메라(TRUEN TX-P5236N20R)는 1024×768 5fps 프로파일을 함께 알려
+  // 해상도만 보면 그것이 라이브로 뽑혔다. FrameRateLimit 을 모르면(0) 하한을 넘는 것으로 본다.
+  auto liveKey = [&](const nvr::dto::MediaProfile& p) { return std::tuple(p.fps <= 0 || p.fps >= kMinLiveFps, key(p)); };
   const nvr::dto::MediaProfile *rec = nullptr, *live = nullptr;
   for (const auto& p : profiles) {
     if (!rec || key(p) > key(*rec)) rec = &p;
-    if (p.width <= 1280 && (!live || key(p) > key(*live))) live = &p;
+    if (p.width <= 1280 && (!live || liveKey(p) > liveKey(*live))) live = &p;
   }
   if (!rec) return {};
   return {rec->token, (live ? live : rec)->token};
