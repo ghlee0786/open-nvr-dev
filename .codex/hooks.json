@@ -7,7 +7,7 @@
           {
             "type": "command",
             "command": "node \"$(git rev-parse --show-toplevel)/harness/hooks/guard.js\" --codex",
-            "commandWindows": "node \"D:/workspace_cpp/nvr/harness/hooks/guard.js\" --codex",
+            "commandWindows": "node \"C:/workspace_cpp/open-nvr-dev/harness/hooks/guard.js\" --codex",
             "timeout": 10
           }
         ]
@@ -20,7 +20,7 @@
           {
             "type": "command",
             "command": "node \"$(git rev-parse --show-toplevel)/harness/hooks/track.js\" --codex",
-            "commandWindows": "node \"D:/workspace_cpp/nvr/harness/hooks/track.js\" --codex",
+            "commandWindows": "node \"C:/workspace_cpp/open-nvr-dev/harness/hooks/track.js\" --codex",
             "timeout": 10
           }
         ]
@@ -32,7 +32,7 @@
           {
             "type": "command",
             "command": "node \"$(git rev-parse --show-toplevel)/harness/hooks/lang.js\" --codex",
-            "commandWindows": "node \"D:/workspace_cpp/nvr/harness/hooks/lang.js\" --codex",
+            "commandWindows": "node \"C:/workspace_cpp/open-nvr-dev/harness/hooks/lang.js\" --codex",
             "timeout": 10
           }
         ]
@@ -44,13 +44,13 @@
           {
             "type": "command",
             "command": "node \"$(git rev-parse --show-toplevel)/harness/hooks/stop.js\" --codex",
-            "commandWindows": "node \"D:/workspace_cpp/nvr/harness/hooks/stop.js\" --codex",
+            "commandWindows": "node \"C:/workspace_cpp/open-nvr-dev/harness/hooks/stop.js\" --codex",
             "timeout": 30
           },
           {
             "type": "command",
             "command": "node \"$(git rev-parse --show-toplevel)/harness/hooks/lang.js\" --codex",
-            "commandWindows": "node \"D:/workspace_cpp/nvr/harness/hooks/lang.js\" --codex",
+            "commandWindows": "node \"C:/workspace_cpp/open-nvr-dev/harness/hooks/lang.js\" --codex",
             "timeout": 10
           }
         ]
@@ -62,7 +62,7 @@
           {
             "type": "command",
             "command": "node \"$(git rev-parse --show-toplevel)/harness/hooks/session-end.js\" --codex",
-            "commandWindows": "node \"D:/workspace_cpp/nvr/harness/hooks/session-end.js\" --codex",
+            "commandWindows": "node \"C:/workspace_cpp/open-nvr-dev/harness/hooks/session-end.js\" --codex",
             "timeout": 3
           }
         ]
