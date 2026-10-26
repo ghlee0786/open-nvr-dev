@@ -42,6 +42,7 @@
 | 2026-10-26 06:37 | srv-camera3 f-20261026-022142-892b · c1 N3 세션 예산 재적용 + media 옛 시험 보정 + f2 | 4(한도) | t-…-022527-6c3e · 040325-3c17 · 045434-d815 · 053536-6bee | **카드 failed** — 의존 4장(N5-가 · N5-나 두 장 · 카메라 라우트 f1) 건너뜀 | 네 번 모두 흔들리는 두 시험(ValidateSetup.AllValidIsZero · RtspClientClose.StopGivesNoCallbacks…)으로 합류 실패. 그 수정(2fe9e41)이 통합 브랜치에 없었음. 남은 5장을 수정이 든 main 에서 새 factory f-20261026-064937-99cc 로 다시 | 앞 시도 브랜치 harness/t-20261026-053536-6bee | |
 | 2026-10-26 06:23–06:25 | srv-app3 fix-f2 · srv-record2 c6 | 추가 | — | 합류 뒤 검사 실패 → 재시도 | 같은 흔들리는 시험으로 추정(통합 브랜치에 2fe9e41 없음) | — | |
 | 2026-10-26 07:34 · 07:43 | srv-camera4 f-20261026-064937-99cc · c0 PullPoint f4–f6(srv-camera3 c3 과 중복) · c1 N3 | 각 1 | — | 합류 뒤 검사 1건 실패 → 재시도 | 실패 시험 이름을 찾지 못함 — 통합 worktree 의 LastTestsFailed.log 가 없고 LastTest.log 에도 실패 줄이 없음(ctest 밖 단계 실패 추정). c0 은 srv-camera3 이 main 에 들어가기 전에 계획해 같은 조각을 다시 함 | factory run.json retry_note | |
+| 2026-10-26 09:04 · 09:14 | srv-app3 fix-f5 · srv-camera3 fix-f3 | 1 | — | 합류 뒤 검사 실패 → 재시도 | 이름 미확인(같은 흔들리는 시험 2개 추정 — 두 factory 모두 2fe9e41 이전 main 기준) | — | |
 
 ## 이전 PC 의 실패(2026-10-23 ~ 24, git 이력에서)
 
