@@ -936,6 +936,7 @@ TEST(HealthInstall, RegistersWorkspaceToolWindowAndIntents) {
   QWidget* tool = window.toolWindow(QStringLiteral("health"));
   ASSERT_NE(tool, nullptr);
   EXPECT_NE(tool->findChild<HealthPage*>(QStringLiteral("S18")), nullptr);
-  EXPECT_TRUE(host.menuActions(QStringLiteral("창")).isEmpty());  // 메뉴 단언 때문에 미룬 자리(결정 기록)
+  // "창 › 시스템 상태"(host->addToolWindow)
+  EXPECT_EQ(host.menuActions(QStringLiteral("창")), QStringList{screens::ScreenHost::toolWindowActionId(QStringLiteral("health"))});
   tool->close();
 }

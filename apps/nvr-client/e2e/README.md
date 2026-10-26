@@ -55,6 +55,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Stop -Slot 
 | `steps[].expect` | 응답의 필드와 글자로 비교한다(`true` 와 `"true"` 는 같다). 예: `{ "tileState": "T1", "enabled": true }` |
 | `steps[].pause` | 그 단계 앞에서 기다릴 ms. `cmd` 없이 `pause` 만 있어도 된다. |
 | `steps[].note` | 진행 표시에 붙는 설명(드라이버로 보내지 않는다). |
+| `steps[].overlay` | 그 단계부터 화면 위쪽 가운데에 띄울 안내 글(`scripts/e2e/overlay.ps1` — 늘 위 · 클릭 통과 · 포커스를 빼앗지 않음, 드라이버로 보내지 않는다). 시나리오가 끝나면 닫는다. `grab` 은 위젯을 그리므로 안내 창은 찍히지 않는다. |
 | `compare[]` | 모든 단계가 통과하면 `scripts/e2e-compare.ps1 -Board <board> -Client data/e2e/slot-NN/<이름>/<image>` 로 `data/e2e/slot-NN/compare/<이름>-<board>.png` 를 만든다. |
 | `client_args` | 클라이언트에 더 줄 인자(선택). |
 | `needs_focus` | `true` 면 진짜 OS 포커스 · 활성 창이 있어야 하는 시나리오(창 단축키) — 데스크톱 잠금 안에서 하나씩 돈다(선택, 기본 `false`). |

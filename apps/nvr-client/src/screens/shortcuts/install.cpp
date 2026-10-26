@@ -11,7 +11,7 @@
 namespace nvr::client::screens {
 
 // 설정 페이지 "shortcuts"(도구 › 단축키). settings.open {page: "shortcuts"} · 의도 shortcuts.open · F1(help.shortcuts)로 연다.
-// "도구" 메뉴(addMenuAction)는 넣지 않는다 — tests/app 이 도구 하위 메뉴의 항목 수를 1개로 고정해 두었다.
+// "도구 › 단축키…"(settings.page.shortcuts — addSettingsPage 가 등록)의 자리는 app/menu_catalog.cpp 의 구성표가 정한다.
 // 명령 팔레트 자체(Ctrl+K)는 공용 actions::CommandPalette 이고, 이 페이지의 S15-01 은 같은 검색의 미리보기다.
 void installShortcuts(const ScreenContext& ctx) {
   if (!ctx.host || !ctx.window) return;

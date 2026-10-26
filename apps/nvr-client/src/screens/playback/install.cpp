@@ -85,7 +85,7 @@ void installPlayback(const ScreenContext& ctx) {
       if (s == net::SessionManager::State::Reconnecting) page->setServerSwitching(true);
       else if (s == net::SessionManager::State::Online) page->setServerSwitching(false);
     });
-  // "재생" 메뉴(addMenuAction)는 아직 넣지 않는다 — tests/app 이 하위 메뉴 수를 2개로 고정해 두었다(결정 기록 9).
+  // "재생" 메뉴의 항목 · 차례는 app/menu_catalog.cpp 의 구성표가 정한다(위 playback.* 동작) — 여기서는 addMenuAction 을 부르지 않는다.
 }
 
 }  // namespace nvr::client::screens

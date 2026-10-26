@@ -47,8 +47,9 @@ mediamtx                       MIT            시험 도구(통합 시험 · ONV
 
 Phosphor Icons 2.1 (아이콘 SVG 일부)
   라이선스 : MIT
-  쓰는 곳  : 관제 클라이언트(nvr-client)의 상태 · 도구 아이콘 — apps/nvr-client/res/icons/ 에 쓰는 SVG 만 넣었다
+  쓰는 곳  : 관제 클라이언트(nvr-client)의 상태 · 도구 · 메뉴 막대 아이콘 — apps/nvr-client/res/icons/ 에 쓰는 SVG 만 넣었다
   출처     : https://phosphoricons.com · https://github.com/phosphor-icons/core
+             (메뉴 막대 아이콘은 npm @phosphor-icons/core 2.1.1 의 assets/regular/*.svg 를 고치지 않고 넣었다)
 
   MIT License
 

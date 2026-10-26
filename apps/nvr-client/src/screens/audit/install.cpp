@@ -14,7 +14,7 @@ namespace nvr::client::screens {
 //   - 의도 audit.open(주소로 열기)은 권한과 상관없이 페이지를 넣고 연다 — 페이지가 권한 없음 카드만 보인다.
 //   - 목록에서 다시 빼는 공용 API(MainWindow)가 없어, 감사자가 로그아웃한 뒤 다른 사용자가 같은 창에 로그인하면 항목은
 //     남는다(열면 권한 없음 카드). 보고의 공용 변경 요청.
-// "관리" 메뉴(addMenuAction)는 넣지 않는다 — tests/app 이 주 메뉴의 하위 메뉴 수를 2개로 고정해 두었다(다른 화면과 같은 결정).
+// "관리 › 감사…" 메뉴 항목은 addSettingsPage 가 넣으므로 설정 목록과 같이 audit.view 가 있을 때만 생긴다.
 void installAudit(const ScreenContext& ctx) {
   if (!ctx.host) return;
   ScreenHost* host = ctx.host;

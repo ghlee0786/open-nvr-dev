@@ -44,11 +44,10 @@ void installHealth(const ScreenContext& ctx) {
       [host](const QString& camera) { host->invoke(QStringLiteral("camera.diagnose"), {{QStringLiteral("camera"), camera}}); },
       page));
 
-  // host->addToolWindow 는 "창" 하위 메뉴를 만든다 — tests/app 이 주 메뉴의 하위 메뉴 수를 2개로 고정해 두어
-  // 메뉴 없이 창만 등록한다(결정 기록). 메뉴 단언이 풀리면 host->addToolWindow 로 바꾼다.
+  // "창 › 시스템 상태"(window.tool.health) — 도구 메뉴에도 같은 동작이 있다(app/menu_catalog.cpp)
   const QString tool_id = QStringLiteral("health");
   net::RestClient* rest = ctx.rest;
-  window->addToolWindow(tool_id, QStringLiteral("시스템 상태"), [rest, host, intent, can] {
+  host->addToolWindow(tool_id, QStringLiteral("시스템 상태"), [rest, host, intent, can] {
     HealthPage::Deps d;
     d.rest = rest;
     d.can = can;

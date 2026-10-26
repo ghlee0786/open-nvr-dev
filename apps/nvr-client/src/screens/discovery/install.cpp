@@ -11,7 +11,7 @@
 namespace nvr::client::screens {
 
 // 카메라 추가 마법사 — 설정 페이지 "discovery". camera.add {} · Ctrl+Shift+D 가 그 페이지를 연다.
-// "카메라" 메뉴(addMenuAction)는 넣지 않는다 — tests/app 이 주 메뉴의 하위 메뉴 수를 2개로 고정해 두었다.
+// "카메라" 메뉴의 카메라 추가(camera.add)는 app/menu_catalog.cpp 의 구성표가 자리를 정하고, "관리" 메뉴 항목은 addSettingsPage 가 넣는다.
 void installDiscovery(const ScreenContext& ctx) {
   if (!ctx.host) return;
   using discovery::DiscoveryWizard;

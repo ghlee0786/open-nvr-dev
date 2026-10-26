@@ -13,9 +13,8 @@ void installEmap(const ScreenContext& ctx) {
   ui::MainWindow* window = ctx.window;
   ScreenHost* host = ctx.host;
   const QString tool_id = QStringLiteral("emap");
-  // host->addToolWindow 는 "창" 하위 메뉴를 만든다 — tests/app 이 주 메뉴의 하위 메뉴 수를 2개로 고정해 두어
-  // 시스템 상태(S18)처럼 메뉴 없이 창만 등록한다(결정 기록 3). 메뉴 단언이 풀리면 host->addToolWindow 로 바꾼다.
-  window->addToolWindow(tool_id, QStringLiteral("E-map"), [ctx, host, window]() -> QWidget* {
+  // "창 › E-map"(window.tool.emap)
+  host->addToolWindow(tool_id, QStringLiteral("E-map"), [ctx, host, window]() -> QWidget* {
     EmapPage::Deps d;
     d.rest = ctx.rest;
     d.session = ctx.session;

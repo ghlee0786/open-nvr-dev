@@ -20,6 +20,9 @@ class QAction;
 
 namespace nvr::client::actions {
 
+// QAction 의 동적 속성 — 지금 키(key(id), QKeySequence). 범위가 겹쳐 단축키를 떼어도(setActiveScopes) 남아 메뉴가 글자로 보인다.
+inline constexpr char kMenuKeyProperty[] = "registryKey";
+
 // 순서가 우선순위다: 비전역 범위 여럿이 함께 켜져 같은 키를 쓰면 뒤쪽(더 좁은 상황) 범위가 키를 갖는다.
 enum class Scope { Global, Grid, Live, Playback, Ptz, Alarm };
 

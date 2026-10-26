@@ -5,6 +5,7 @@
 //   상태: record-fill(녹화) · circle(녹화 안 됨) · question(모름) · flag-fill(이벤트) · triangle-fill(주의)
 //         x-circle-fill(오류) · diamond-fill(위험) · arrows-clockwise(전환 중)
 //   도구: list(메뉴) · magnifying-glass(검색) · sun · moon(테마)
+//   메뉴 막대 항목: app/menu_catalog.cpp 의 구성표가 이름을 정한다(Phosphor Regular)
 #include <QColor>
 #include <QIcon>
 #include <QPixmap>

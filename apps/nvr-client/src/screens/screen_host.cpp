@@ -33,7 +33,19 @@ void ScreenHost::addBottomPanel(Workspace w, QWidget* panel) { window_->setBotto
 void ScreenHost::addSettingsPage(const QString& page_id, const QString& title, const QString& group,
                                  Factory factory) {
   window_->addSettingsPage(page_id, title, group, std::move(factory));
+  // "관리" 메뉴의 "<페이지 이름>…" — 설정 목록에 넣은 페이지만 메뉴에도 생긴다(권한이 있어야 넣는 페이지는 메뉴도 같이 따른다)
+  const QString action_id = settingsPageActionId(page_id);
+  const bool fresh = !actions_->action(action_id);
+  QAction* a = actions_->add({action_id, title + QStringLiteral("…"), {}, actions::Scope::Global});
+  if (fresh) {
+    window_->addAction(a);  // 사용자가 키를 붙이면 눌리게
+    connect(a, &QAction::triggered, this,
+            [this, page_id] { invoke(QStringLiteral("settings.open"), {{QStringLiteral("page"), page_id}}); });
+  }
+  addMenuAction(QStringLiteral("관리"), action_id, group);
 }
+
+QString ScreenHost::settingsPageActionId(const QString& page_id) { return QStringLiteral("settings.page.") + page_id; }
 
 QString ScreenHost::toolWindowActionId(const QString& id) { return QStringLiteral("window.tool.") + id; }
 
@@ -55,12 +67,18 @@ QStringList ScreenHost::menuNames() {
           QStringLiteral("도움말")};
 }
 
-void ScreenHost::addMenuAction(const QString& menu, const QString& action_id) {
+void ScreenHost::addMenuAction(const QString& menu, const QString& action_id, const QString& group) {
   Q_ASSERT_X(menuNames().contains(menu), "ScreenHost::addMenuAction", "모르는 메뉴");
   QStringList& items = menus_[menu];
   if (items.contains(action_id)) return;
   items << action_id;
+  if (!group.isEmpty()) groups_[action_id] = group;
   emit menuChanged();
+}
+
+QString ScreenHost::menuGroup(const QString& action_id) const {
+  auto it = groups_.find(action_id);
+  return it != groups_.end() ? it->second : QString();
 }
 
 QStringList ScreenHost::menuActions(const QString& menu) const {

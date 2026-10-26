@@ -233,6 +233,8 @@ void ActionRegistry::applyState() {
     }
     e.action->setEnabled(active);
     e.action->setShortcut(k);
+    // 메뉴는 떼어진 단축키 대신 이 값(지금 키)을 글자로 보인다(ui::AppBar)
+    e.action->setProperty(kMenuKeyProperty, keys[size_t(i)]);
   }
 }
 

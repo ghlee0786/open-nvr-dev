@@ -6,7 +6,7 @@
 namespace nvr::client::screens {
 
 // 설정 페이지 "rules"(S19 이벤트 규칙) · 의도 'rules.open {rule_id?, camera?}' — 그 규칙을 고르고, 카메라가 있으면 그 카메라가
-// 범위에 드는 규칙만 보인다. 메뉴(addMenuAction)는 넣지 않는다 — tests/app 이 주 메뉴의 하위 메뉴 수를 고정해 두었다(다른 화면과 같은 이유).
+// 범위에 드는 규칙만 보인다. "관리" 메뉴 항목(설정 페이지)은 ScreenHost::addSettingsPage 가 넣는다.
 void installRules(const ScreenContext& ctx) {
   if (!ctx.host) return;
   ScreenHost* host = ctx.host;

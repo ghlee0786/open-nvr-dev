@@ -1,6 +1,7 @@
 // src/app 종단 시험 — 가짜 노드 A · B(HTTP + Media)와 시험 영상(H.264 · H.265)으로
 // 로그인 → 서버 레이아웃 → 라이브(tile_px) → 디코딩 · 표시 → Ctrl+4 저장 → 장애 조치 → 409 병합 → 단축키 저장.
 // 다른 빌드 · 시험과 함께 돌 수 있으므로 모든 대기는 조건 대기 + 넉넉한 상한(kWaitMs)이다.
+#include <functional>
 #include <set>
 
 #include <QApplication>
@@ -12,12 +13,14 @@
 #include <QStatusBar>
 #include <QTabBar>
 #include <QTest>
+#include <QToolButton>
 #include <gtest/gtest.h>
 
 #include "actions/action_registry.h"
 #include "app/app_controller.h"
 #include "app/app_live_source.h"
 #include "app/login_dialog.h"
+#include "app/menu_catalog.h"
 #include "common/clock.h"
 #include "common/json_util.h"
 #include "gridview/grid_view.h"
@@ -340,7 +343,48 @@ TEST_F(AppTest, LiveSourceFailureStates) {
   EXPECT_EQ(source.liveCount(), 1);
 }
 
-// 로그인 뒤 화면 모듈을 한 번 설치하고, ScreenHost 에 쌓인 메뉴 항목으로 메뉴를 다시 만든다(기존 항목 유지)
+namespace {
+
+// 아랫줄 메뉴를 펼친 모양(aboutToShow) — 구분선은 빼고, 하위 메뉴는 그 안 항목까지
+QList<QAction*> shownItems(ui::AppBar* bar, const QString& name) {
+  QMenu* menu = bar->findChild<QToolButton*>(QStringLiteral("menuBar_") + name)->menu();
+  emit menu->aboutToShow();
+  QList<QAction*> out;
+  std::function<void(QMenu*)> walk = [&](QMenu* m) {
+    for (QAction* a : m->actions()) {
+      if (a->isSeparator()) continue;
+      if (a->menu())
+        walk(a->menu());
+      else
+        out << a;
+    }
+  };
+  walk(menu);
+  return out;
+}
+
+QAction* shownItem(ui::AppBar* bar, const QString& name, const QString& id) {
+  for (QAction* a : shownItems(bar, name))
+    if (a->objectName() == id) return a;
+  return nullptr;
+}
+
+QStringList shownIds(ui::AppBar* bar, const QString& name) {
+  QStringList out;
+  for (QAction* a : shownItems(bar, name)) out << a->objectName();
+  return out;
+}
+
+// 메뉴 한 줄의 단축키 칸(글자의 탭 뒤)
+QString keyText(const QAction* a) {
+  const qsizetype tab = a->text().indexOf(QLatin1Char('\t'));
+  return tab < 0 ? QString() : a->text().mid(tab + 1);
+}
+
+}  // namespace
+
+// 로그인 뒤 화면 모듈을 한 번 설치하고, 구성표(app/menu_catalog) + ScreenHost 에 쌓인 항목으로 메뉴 9개를 채운다.
+// 하위 메뉴 9개는 다시 만들어도 같은 객체다(알람 창 AppBar 가 mainMenu() 의 항목을 복사해 둔다).
 TEST_F(AppTest, ScreensInstalledAfterLoginBuildMenu) {
   AppController app(AppController::Options{});
   ASSERT_NE(app.screenHost(), nullptr);
@@ -351,33 +395,131 @@ TEST_F(AppTest, ScreensInstalledAfterLoginBuildMenu) {
   EXPECT_EQ(app.window()->findChild<QWidget*>(QStringLiteral("livePage")),
             app.tabBar()->parentWidget());  // 라이브 화면은 screens/live 의 LivePage
 
-  QMenu* menu = app.window()->appBar()->mainMenu();
-  auto names = [&] {
-    QStringList out;
-    for (QAction* a : menu->actions())
-      if (!a->isSeparator()) out << (a->menu() ? a->menu()->objectName() : a->objectName());
+  ui::AppBar* bar = app.window()->appBar();
+  QMenu* menu = bar->mainMenu();
+  auto subs = [&] {
+    QList<QMenu*> out;
+    for (QAction* a : menu->actions()) {
+      EXPECT_NE(a->menu(), nullptr) << a->objectName().toStdString();  // 하위 메뉴 밖 항목은 없다
+      if (a->menu()) out << a->menu();
+    }
     return out;
   };
-  const QStringList before = names();
-  EXPECT_TRUE(before.contains(QStringLiteral("workspace.live")));
-  EXPECT_TRUE(before.contains(QStringLiteral("app.palette")));
-  EXPECT_EQ(before.back(), QStringLiteral("app.quit"));
+  const QList<QMenu*> before = subs();
+  ASSERT_EQ(before.size(), 9);
+  for (int i = 0; i < 9; ++i) {
+    const QString name = screens::ScreenHost::menuNames()[i];
+    EXPECT_EQ(before[i]->title(), name);
+    EXPECT_EQ(before[i]->objectName(), QStringLiteral("menu_") + name);
+    // 묶음 사이에만 구분선 — 맨 앞 · 맨 뒤 · 연달아 두 개는 없다
+    const QList<QAction*> items = before[i]->actions();
+    ASSERT_FALSE(items.isEmpty()) << name.toStdString();
+    EXPECT_FALSE(items.front()->isSeparator()) << name.toStdString();
+    EXPECT_FALSE(items.back()->isSeparator()) << name.toStdString();
+    for (qsizetype k = 1; k < items.size(); ++k)
+      EXPECT_FALSE(items[k - 1]->isSeparator() && items[k]->isSeparator()) << name.toStdString();
+    // 아랫줄 메뉴 9개 모두 항목이 1개 이상('항목 없음' 이 아니다)
+    const QList<QAction*> shown = shownItems(bar, name);
+    ASSERT_FALSE(shown.isEmpty()) << name.toStdString();
+    EXPECT_FALSE(shown.front()->objectName().isEmpty()) << name.toStdString();
+  }
 
+  // 구성표의 자리 + 화면 모듈이 넣은 것
+  const QStringList file = shownIds(bar, QStringLiteral("파일"));
+  EXPECT_EQ(file.mid(0, 3), (QStringList{QStringLiteral("export.open"), QStringLiteral("download.open"),
+                                         QStringLiteral("export.requests")}));
+  EXPECT_EQ(file.count(QStringLiteral("app.lock")), 1);  // 화면 모듈도 넣었지만 표의 자리 하나에만
+  EXPECT_EQ(file.back(), QStringLiteral("app.quit"));
+  EXPECT_TRUE(shownIds(bar, QStringLiteral("보기")).contains(QStringLiteral("live.events.toggle")));
+  EXPECT_TRUE(shownIds(bar, QStringLiteral("보기")).contains(QStringLiteral("grid.layout.8x8")));  // 하위 메뉴 "그리드"
+  EXPECT_TRUE(shownIds(bar, QStringLiteral("카메라")).contains(QStringLiteral("camera.add")));
+  EXPECT_TRUE(shownIds(bar, QStringLiteral("카메라")).contains(QStringLiteral("ptz.preset.9")));  // 하위 메뉴 "PTZ"
+  EXPECT_TRUE(shownIds(bar, QStringLiteral("재생")).contains(QStringLiteral("playback.export")));
+  EXPECT_TRUE(shownIds(bar, QStringLiteral("이벤트")).contains(QStringLiteral("alarm.done")));
+  EXPECT_TRUE(shownIds(bar, QStringLiteral("도구")).contains(QStringLiteral("settings.page.shortcuts")));
+  const QStringList windows = shownIds(bar, QStringLiteral("창"));
+  for (const char* id : {"window.detach.new", "window.send.1", "window.send.fullscreen", "monitors.arrange",
+                         "window.tool.alarm", "window.tool.emap", "window.tool.health"})
+    EXPECT_TRUE(windows.contains(QLatin1StringView(id))) << id;
+  EXPECT_EQ(shownIds(bar, QStringLiteral("도움말")),
+            (QStringList{QStringLiteral("help.shortcuts"), QStringLiteral("help.about")}));
+  // 관리 = MainWindow 에 등록된 설정 페이지마다 "<페이지 이름>…"
+  const QStringList admin = shownIds(bar, QStringLiteral("관리"));
+  for (const QString& page : app.window()->settingsPageIds())
+    EXPECT_TRUE(admin.contains(screens::ScreenHost::settingsPageActionId(page))) << page.toStdString();
+  EXPECT_EQ(admin.size(), app.window()->settingsPageIds().size());
+  QAction* roles = shownItem(bar, QStringLiteral("관리"), QStringLiteral("settings.page.roles"));
+  ASSERT_NE(roles, nullptr);
+  EXPECT_EQ(roles->text(), QStringLiteral("사용자 · 권한…"));
+  roles->trigger();
+  EXPECT_EQ(app.window()->workspace(), Workspace::Settings);
+  EXPECT_EQ(app.window()->currentSettingsPage(), QStringLiteral("roles"));
+
+  // 화면 모듈이 더 넣으면 다시 만든다 — 표에 없는 것은 그 메뉴의 화면 모듈 자리에, 끝내기는 맨 끝 그대로
   app.screenHost()->addMenuAction(QStringLiteral("도구"), QStringLiteral("theme.toggle"));
   app.screenHost()->addMenuAction(QStringLiteral("파일"), QStringLiteral("app.fullscreen"));
-  const QStringList after = names();
-  for (const QString& n : before) EXPECT_TRUE(after.contains(n)) << n.toStdString();
-  // 메뉴 순서(파일 → 도구)대로, 종료는 맨 끝
-  const qsizetype file = after.indexOf(QStringLiteral("menu_파일")), tools = after.indexOf(QStringLiteral("menu_도구"));
-  ASSERT_GE(file, 0);
-  ASSERT_GE(tools, 0);
-  EXPECT_LT(file, tools);
-  EXPECT_EQ(after.back(), QStringLiteral("app.quit"));
-  auto* sub = menu->findChild<QMenu*>(QStringLiteral("menu_도구"));
-  ASSERT_NE(sub, nullptr);
-  ASSERT_EQ(sub->actions().size(), 1);
-  EXPECT_EQ(sub->actions()[0], app.actions()->action(QStringLiteral("theme.toggle")));
-  EXPECT_EQ(menu->findChildren<QMenu*>(Qt::FindDirectChildrenOnly).size(), 2);  // 다시 만들어도 쌓이지 않는다
+  EXPECT_EQ(shownIds(bar, QStringLiteral("도구")).back(), QStringLiteral("theme.toggle"));
+  EXPECT_TRUE(shownIds(bar, QStringLiteral("파일")).contains(QStringLiteral("app.fullscreen")));
+  EXPECT_EQ(shownIds(bar, QStringLiteral("파일")).back(), QStringLiteral("app.quit"));
+  EXPECT_EQ(subs(), before);  // 하위 메뉴는 그대로(쌓이지 않는다)
+  // 메뉴 항목을 누르면 그 동작이 실행된다
+  QSignalSpy fullscreen(app.actions()->action(QStringLiteral("app.fullscreen")), &QAction::triggered);
+  shownItem(bar, QStringLiteral("파일"), QStringLiteral("app.fullscreen"))->trigger();
+  EXPECT_EQ(fullscreen.count(), 1);
+}
+
+// 펼친 메뉴의 단축키 칸 = 레지스트리의 지금 키(사용자 키 · S15 에서 바꾼 키 포함), 범위 밖 동작은 흐리게 · 키는 그대로,
+// 같은 키를 두 범위가 써서 단축키가 떼어져도 키 글자는 남는다. 아이콘을 정한 항목은 아이콘이 있다.
+TEST_F(AppTest, MenuBarShowsRegistryKeysAndIcons) {
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.screensInstalled(); }, kWaitMs));
+  actions::ActionRegistry* reg = app.actions();
+  ui::AppBar* bar = app.window()->appBar();
+  const auto native = [](const QKeySequence& k) { return k.toString(QKeySequence::NativeText); };
+
+  int checked = 0, with_icon = 0;
+  for (const QString& name : screens::ScreenHost::menuNames())
+    for (QAction* a : shownItems(bar, name)) {
+      const QString id = a->objectName();
+      if (reg->action(id)) {
+        EXPECT_EQ(keyText(a), native(reg->key(id))) << id.toStdString();
+        EXPECT_EQ(a->isEnabled(), reg->action(id)->isEnabled()) << id.toStdString();
+        ++checked;
+      }
+      if (!app::menuIcon(id).isEmpty()) {
+        EXPECT_FALSE(a->icon().isNull()) << id.toStdString();
+        ++with_icon;
+      }
+    }
+  EXPECT_GT(checked, 100);
+  EXPECT_GT(with_icon, 50);
+  EXPECT_EQ(keyText(shownItem(bar, QStringLiteral("파일"), QStringLiteral("download.open"))),
+            native(QKeySequence(QStringLiteral("Ctrl+Shift+X"))));
+  EXPECT_EQ(keyText(shownItem(bar, QStringLiteral("이벤트"), QStringLiteral("alarm.done"))), QStringLiteral("F9"));
+
+  // 서버 레이아웃의 사용자 키(tab.new = Ctrl+Alt+T)
+  ASSERT_TRUE(waitFor([&] { return reg->key(QStringLiteral("tab.new")) == QKeySequence(QStringLiteral("Ctrl+Alt+T")); }, kWaitMs));
+  EXPECT_EQ(keyText(shownItem(bar, QStringLiteral("보기"), QStringLiteral("tab.new"))),
+            native(QKeySequence(QStringLiteral("Ctrl+Alt+T"))));
+  // S15 에서 키를 바꾸면(setUserKey → keysChanged) 다음에 펼칠 때 바로 그 키
+  const QKeySequence theme_key(QStringLiteral("Ctrl+Alt+Y"));
+  ASSERT_TRUE(reg->setUserKey(QStringLiteral("theme.toggle"), theme_key));
+  EXPECT_EQ(keyText(shownItem(bar, QStringLiteral("보기"), QStringLiteral("theme.toggle"))), native(theme_key));
+  reg->resetUserKey(QStringLiteral("theme.toggle"));
+  EXPECT_EQ(keyText(shownItem(bar, QStringLiteral("보기"), QStringLiteral("theme.toggle"))), QString());
+
+  // 라이브 작업 공간: 재생 동작은 범위 밖 — 흐리게, 키 글자는 남는다
+  QAction* play = shownItem(bar, QStringLiteral("재생"), QStringLiteral("playback.toggle"));
+  ASSERT_NE(play, nullptr);
+  EXPECT_FALSE(play->isEnabled());
+  EXPECT_EQ(keyText(play), native(QKeySequence(Qt::Key_Space)));
+  // PTZ 범위를 함께 켜면 Ctrl+1 은 PTZ 프리셋이 갖고 그리드 1×1 의 단축키는 떼어진다 — 메뉴에는 둘 다 Ctrl+1
+  reg->setActiveScopes({actions::Scope::Grid, actions::Scope::Live, actions::Scope::Ptz});
+  ASSERT_TRUE(reg->action(QStringLiteral("grid.layout.1x1"))->shortcut().isEmpty());
+  const QString ctrl1 = native(QKeySequence(Qt::CTRL | Qt::Key_1));
+  EXPECT_EQ(keyText(shownItem(bar, QStringLiteral("보기"), QStringLiteral("grid.layout.1x1"))), ctrl1);
+  EXPECT_EQ(keyText(shownItem(bar, QStringLiteral("카메라"), QStringLiteral("ptz.preset.1"))), ctrl1);
 }
 
 // 로그인하는 동안 S0 대화 상자를 '로그인 중'(입력 막음)으로 띄우고, 끝나면 닫는다. 실패하면 그 코드를 대화 상자가 기억해

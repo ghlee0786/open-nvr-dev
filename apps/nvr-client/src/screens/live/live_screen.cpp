@@ -268,7 +268,7 @@ LiveScreen::LiveScreen(const ScreenContext& ctx, LivePage* page, QObject* parent
       });
     if (QAction* toggle = add("live.events.toggle", "실시간 이벤트 패널", "Ctrl+E", actions::Scope::Live))
       connect(toggle, &QAction::triggered, this, [this] { setEventsOpen(!events_open_); });
-    // 보기 메뉴에는 아직 넣지 않는다 — 조립 시험이 화면 모듈의 메뉴 항목이 없다고 가정한다(DECISIONS 14). 키 · 명령 팔레트로 연다.
+    // "보기" 메뉴(live.events.toggle) · "보기 › 탭"(live.undo)의 자리는 app/menu_catalog.cpp 의 구성표가 정한다(DECISIONS 14 를 바꿈).
   }
 
   // 조작 잠금 — login 모듈이 먼저 설치된다(installAll 순서와 상관없게 이름으로 찾는다. 없으면 잠금 반응 없음)
