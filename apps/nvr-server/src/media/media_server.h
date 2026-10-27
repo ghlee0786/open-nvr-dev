@@ -48,6 +48,8 @@ struct MediaDeps {
   bool no_revoke_notify = false;
   std::function<int64_t()> now_us;
   auth::AuditLog* audit = nullptr;  // perm.revoke 를 쓸 곳. 없으면 AuthService 에 걸린 감사(setAudit)
+  // 접속 허용 · 차단 목록(netfilter, V6) — TCP 를 받은 직후 · TLS 전에 출발지 IP 로 부른다. false 면 바로 닫는다.
+  std::function<bool(const std::string& ip)> accept_filter;
 };
 
 // 라이브 프레임의 서버 내부 지연(tx_us − rx_us, catch_up 제외) 최근 표본의 분포

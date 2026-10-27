@@ -80,6 +80,26 @@ int limitPerIp(SSL* ssl, int* alert, void* arg) {
   return SSL_CLIENT_HELLO_SUCCESS;
 }
 
+// ---- 접속 허용 · 차단 목록(V6). httplib 에는 accept 훅이 없어, SSL_accept 가 첫 바이트를 읽기 전에 오는 info 콜백
+// (SSL_CB_HANDSHAKE_START)에서 출발지를 본다. 막을 출발지면 SSL 의 읽기 · 쓰기 BIO 를 null BIO 로 바꾼다 — 핸드셰이크는
+// EOF 로 실패하고 경고(alert)도 버려져, 상대는 아무 바이트도 받지 못한 채 httplib 이 소켓을 닫는 것을 본다.
+int filterIndex() {
+  static const int idx = SSL_CTX_get_ex_new_index(0, nullptr, nullptr, nullptr, nullptr);
+  return idx;
+}
+
+void filterOnHandshakeStart(const SSL* ssl, int where, int) {
+  if (!(where & SSL_CB_HANDSHAKE_START)) return;
+  auto* filter = static_cast<ApiServer::AcceptFilter*>(SSL_CTX_get_ex_data(SSL_get_SSL_CTX(ssl), filterIndex()));
+  if (!filter) return;
+  std::string ip;
+  int port = 0;
+  httplib::detail::get_remote_ip_and_port(static_cast<socket_t>(SSL_get_fd(ssl)), ip, port);
+  if (filter->allows(ip)) return;
+  auto* s = const_cast<SSL*>(ssl);
+  SSL_set_bio(s, BIO_new(BIO_s_null()), BIO_new(BIO_s_null()));
+}
+
 // 잠긴 세션도 받는 요청(PRD R8.6 — 로그아웃 · 잠금 해제 · 활동 신호 · 비밀번호 변경). 조작 잠금(operation)은 조회를
 // 받고 쓰기만 막는다.
 bool blockedWhileLocked(const Request& req, const auth::Principal& p) {
@@ -123,6 +143,15 @@ bool ApiServer::ConnLimiter::acquire(const std::string& ip) {
   return true;
 }
 
+bool ApiServer::AcceptFilter::allows(const std::string& ip) {
+  std::function<bool(const std::string&)> fn;
+  {
+    std::lock_guard lk(mu);
+    fn = admit;
+  }
+  return !fn || fn(ip);
+}
+
 void ApiServer::ConnLimiter::release(const std::string& ip) {
   std::lock_guard lk(mu);
   auto it = count.find(ip);
@@ -142,6 +171,8 @@ ApiServer::ApiServer(auth::AuthService& auth, std::shared_ptr<nvr::tls::TlsProvi
     svr_ = std::make_unique<httplib::SSLServer>([this](httplib::tls::ctx_t ctx) {
       if (!tls_->configureServer(ctx)) return false;
       SSL_CTX_set_client_hello_cb(static_cast<SSL_CTX*>(ctx), &limitPerIp, &conns_);
+      SSL_CTX_set_ex_data(static_cast<SSL_CTX*>(ctx), filterIndex(), &accept_filter_);
+      SSL_CTX_set_info_callback(static_cast<SSL_CTX*>(ctx), &filterOnHandshakeStart);
       return true;
     });
     // 기본 풀(최대 CPPHTTPLIB_THREAD_POOL_MAX_COUNT)로는 IP 하나가 64 연결에 닿기 전에 풀이 먼저 찬다.
@@ -303,6 +334,11 @@ void ApiServer::setIntegrityGuard(std::function<bool()> writes_allowed) {
 }
 
 void ApiServer::setAudit(auth::AuditLog* audit) { audit_ = audit; }
+
+void ApiServer::setAcceptFilter(std::function<bool(const std::string& ip)> admit) {
+  std::lock_guard lk(accept_filter_.mu);
+  accept_filter_.admit = std::move(admit);
+}
 
 bool ApiServer::start(const std::string& host, uint16_t port) {
   if (thread_.joinable() || !svr_->is_valid()) return false;

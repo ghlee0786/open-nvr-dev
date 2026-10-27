@@ -773,7 +773,8 @@ struct MediaServer::Impl {
       if (ec) return;  // 닫혔다
       asio::error_code ep_ec;
       const auto peer = sock.remote_endpoint(ep_ec);
-      if (ep_ec || !admission.admit(peer.address())) {
+      if (ep_ec || (deps.accept_filter && !deps.accept_filter(peer.address().to_string())) ||
+          !admission.admit(peer.address())) {
         sock.close(ep_ec);  // 미인증 상한 · HELLO 실패 차단 — 핸드셰이크 전에 닫는다
         return accept();
       }

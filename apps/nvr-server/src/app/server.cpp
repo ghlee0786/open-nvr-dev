@@ -21,6 +21,7 @@
 #include "clock/clock_monitor.h"
 #include "cluster/cluster_service.h"
 #include "cluster/witness_node.h"
+#include "config_backup/config_backup.h"
 #include "db/database.h"
 #include "db/repos.h"
 #include "ingest/audio_policy.h"
@@ -33,6 +34,7 @@
 #include "media/endpoint_routes.h"
 #include "media/media_server.h"
 #include "media/ticket.h"
+#include "net/netfilter.h"
 #include "nvrcore/encoding.h"
 #include "nvrcore/log.h"
 #include "nvrcore/time.h"
@@ -243,8 +245,13 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   config_mac.start([&](const integrity::ConfigMacResult& r) { integrity_monitor.onConfigTamper(r); });
   integrity_monitor.start();
 
+  // 접속 허용 · 차단 목록(V6) — REST · Media 의 TCP 수락 직후 · TLS 전. 노드 간 리스너(peer_port)에는 걸지 않는다.
+  // api 가 수락 훅으로 부르므로 api 보다 먼저 만든다(나중에 사라진다).
+  net::NetFilter netfilter(*db);
+  netfilter.setAudit(&audit);
   api::ApiServer api(auth, tls);
   api.setIntegrityGuard([&] { return integrity_monitor.writesAllowed(); });
+  api.setAcceptFilter([&netfilter](const std::string& ip) { return netfilter.admit(ip, "rest"); });
   if (cfg.cluster.role == "witness")
     return cluster::runWitness(
         api, {cfg.data_dir / "witness.db", cfg.cluster.secret, cfg.cluster.lease_ms, cfg.cluster.grace_ms}, cfg.bind,
@@ -283,6 +290,11 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   routes.events = &events;
   routes.clock = &clock;
   routes.sse = &sse;
+  routes.netfilter = &netfilter;
+  config_backup::ConfigBackup cfg_backup(*db, &secrets,
+                                         {node_id, cfg.config_file, config_backup::kIterations,
+                                          [&config_mac] { config_mac.resealAll(); }});
+  routes.config_backup = &cfg_backup;
   api::registerCoreRoutes(api, routes);
   registerDoctorRoutes(api, routes);
   registerDiagnosticsRoutes(api, routes);
@@ -312,7 +324,9 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
 
   NodeTicketKeys tickets(*keystore, node_id);
   live::DbLadderSource ladder(*db);
-  media::MediaServer media(media::MediaDeps{auth, perms, hub, *index, keyring, &tickets, &ladder});
+  media::MediaDeps media_deps{auth, perms, hub, *index, keyring, &tickets, &ladder};
+  media_deps.accept_filter = [&netfilter](const std::string& ip) { return netfilter.admit(ip, "media"); };
+  media::MediaServer media(media_deps);
   routes.media = &media;
   media::registerEndpointRoutes(api, perms, tickets, {media_url, node_id});
   playback::registerRoutes(api, *index, perms);

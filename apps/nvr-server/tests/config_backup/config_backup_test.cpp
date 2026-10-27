@@ -1,0 +1,325 @@
+// 설정 백업 · 복원(V7): 백업 → 설정 바꿈 → 복원 = 원래 설정 · 틀린 비밀번호 · 1바이트 변조 · 판 불일치 거부 ·
+// 카메라 자격 증명 재봉인 · nvr-server.json(같은 노드 replace 만) · REST(재인증 · 감사 · perm_epoch).
+#include <gtest/gtest.h>
+#include <kcrypto/kcrypto.h>
+
+#include <fstream>
+
+#include "api/api_server.h"
+#include "api/core_routes.h"
+#include "config_backup/config_backup.h"
+#include "db/repos.h"
+#include "support/test_support.h"
+
+using namespace nvr::server;
+using nlohmann::json;
+namespace dto = nvr::dto;
+
+namespace {
+
+constexpr const char* kAdminPw = "Adm1n!pass";
+constexpr const char* kBackupPw = "Backup#2026xy";
+constexpr uint32_t kIter = 1000;  // 시험은 반복 수를 줄인다(형식은 같다)
+
+// 시험용 ISecretBox — 노드 KEK 대신 aad 를 앞에 붙인 평문(감쌌는지 · aad 가 맞는지만 본다). salt 로 노드를 가른다.
+struct FakeSecretBox : ISecretBox {
+  explicit FakeSecretBox(std::string node) : node(std::move(node)) {}
+  std::vector<uint8_t> seal(std::string_view aad, std::span<const uint8_t> plain) override {
+    std::string head = node + "|" + std::string(aad) + "#";
+    std::vector<uint8_t> out(head.begin(), head.end());
+    out.insert(out.end(), plain.begin(), plain.end());
+    return out;
+  }
+  std::optional<std::vector<uint8_t>> open(std::string_view aad, std::span<const uint8_t> sealed) override {
+    const std::string head = node + "|" + std::string(aad) + "#";
+    if (sealed.size() < head.size() || !std::equal(head.begin(), head.end(), sealed.begin())) return std::nullopt;
+    return std::vector<uint8_t>(sealed.begin() + head.size(), sealed.end());
+  }
+  std::string node;
+};
+
+std::string readFile(const std::filesystem::path& p) {
+  std::ifstream in(p, std::ios::binary);
+  return {std::istreambuf_iterator<char>(in), {}};
+}
+void writeFile(const std::filesystem::path& p, const std::string& s) {
+  std::ofstream out(p, std::ios::binary | std::ios::trunc);
+  out << s;
+}
+
+class ConfigBackupTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    ASSERT_EQ(kc_init(), KC_OK);
+    db_ = db::Database::open(dir_.path() / "nvr.db");
+    auth::AuthOptions ao;
+    ao.password_iterations = 1000;
+    ao.background = false;
+    auth_ = std::make_unique<auth::AuthService>(*db_, ao);
+    auth_->bootstrapAdmin(kAdminPw);
+    config_file_ = dir_.path() / "nvr-server.json";
+    writeFile(config_file_, R"({"node":{"id":"node-1"},"log_level":"info"})");
+
+    db::RegionRepo(*db_).put({"R1", "", "본관", 0});
+    for (const char* id : {"cam-1", "cam-2"}) {
+      dto::Camera c;
+      c.id = id;
+      c.name = id;
+      c.host = "10.0.0.1";
+      c.region_id = "R1";
+      const std::string pw = std::string("pw-") + id;
+      db::CameraRepo(*db_).put(c, secrets_.seal("nvr-cred|" + c.id, {reinterpret_cast<const uint8_t*>(pw.data()), pw.size()}));
+    }
+    db::SettingsRepo(*db_).put("netfilter", {{"mode", "off"}, {"entries", json::array()}});
+  }
+
+  config_backup::ConfigBackup backup(ISecretBox* secrets = nullptr, std::string node = "node-1") {
+    config_backup::Options o;
+    o.node_id = std::move(node);
+    o.config_file = config_file_;
+    o.iterations = kIter;
+    o.reseal_config = [this] { ++resealed_; };
+    return config_backup::ConfigBackup(*db_, secrets ? secrets : &secrets_, o);
+  }
+
+  // 설정 테이블 전체(perm_epoch 는 노드 상태라 뺀다)
+  json configTables() {
+    json out = json::object();
+    for (const auto& t : db::Database::replicatedTables()) {
+      auto rows = db_->query("SELECT * FROM \"" + t + "\" ORDER BY 1, 2");
+      json kept = json::array();
+      for (auto& r : rows)
+        if (!(t == "settings" && r.value("key", "") == "perm_epoch")) kept.push_back(r);
+      out[t] = kept;
+    }
+    return out;
+  }
+
+  std::string cameraPassword(const std::string& id, ISecretBox& box) {
+    auto enc = db::CameraRepo(*db_).passwordEnc(id);
+    if (!enc) return "";
+    auto plain = box.open("nvr-cred|" + id, *enc);
+    return plain ? std::string(plain->begin(), plain->end()) : "<열리지 않음>";
+  }
+
+  void mutateConfig() {
+    dto::Camera c = *db::CameraRepo(*db_).get("cam-1");
+    c.name = "바뀐 이름";
+    const std::string pw = "changed";
+    db::CameraRepo(*db_).put(c, secrets_.seal("nvr-cred|cam-1", {reinterpret_cast<const uint8_t*>(pw.data()), pw.size()}));
+    db::CameraRepo(*db_).remove("cam-2");
+    dto::Camera n;
+    n.id = "cam-new";
+    n.name = "새 카메라";
+    n.host = "10.0.0.9";
+    db::CameraRepo(*db_).put(n, std::nullopt);
+    db::RegionRepo(*db_).put({"R2", "", "별관", 0});
+    db::SettingsRepo(*db_).put("netfilter", {{"mode", "deny"}, {"entries", {{{"cidr", "10.9.0.0/16"}, {"label", ""}}}}});
+    auto pol = auth_->policy();
+    pol.mgmt_idle_s = 120;
+    auth_->setPolicy(pol);
+    writeFile(config_file_, R"({"node":{"id":"node-1"},"log_level":"debug"})");
+  }
+
+  nvr::test::TempDir dir_;
+  std::unique_ptr<db::Database> db_;
+  std::unique_ptr<auth::AuthService> auth_;
+  FakeSecretBox secrets_{"node-1"};
+  std::filesystem::path config_file_;
+  int resealed_ = 0;
+};
+
+TEST_F(ConfigBackupTest, BackupChangeRestoreGivesOriginalConfig) {
+  const json original = configTables();
+  const std::string original_file = readFile(config_file_);
+  auto b = backup();
+  const auto created = b.create(kBackupPw);
+  EXPECT_EQ(created.filename.rfind("nvr-config-node-1-", 0), 0u) << created.filename;
+  EXPECT_EQ(created.filename.substr(created.filename.size() - 4), ".ncb");
+  EXPECT_EQ(created.sha256.size(), 64u);
+  // 자격 증명은 평문으로 들어가지 않는다(암호문 전체가 봉해지고, 안에서도 봉투다).
+  const std::string bytes(created.bytes.begin(), created.bytes.end());
+  EXPECT_EQ(bytes.find("pw-cam-1"), std::string::npos);
+  EXPECT_EQ(bytes.rfind("NVRCFGB", 0), 0u);
+
+  mutateConfig();
+  ASSERT_NE(configTables(), original);
+
+  const auto r = b.restore(created.bytes, kBackupPw, "replace");
+  EXPECT_EQ(r.sha256, created.sha256);
+  EXPECT_EQ(r.source_node, "node-1");
+  EXPECT_TRUE(r.config_file_restored);
+  EXPECT_EQ(resealed_, 1);
+  EXPECT_EQ(configTables(), original);
+  EXPECT_EQ(readFile(config_file_), original_file);
+  EXPECT_EQ(cameraPassword("cam-1", secrets_), "pw-cam-1");
+  EXPECT_EQ(cameraPassword("cam-2", secrets_), "pw-cam-2");
+}
+
+TEST_F(ConfigBackupTest, MergeKeepsRowsNotInBackupAndConfigFile) {
+  auto b = backup();
+  const auto created = b.create(kBackupPw);
+  mutateConfig();
+  const auto r = b.restore(created.bytes, kBackupPw, "merge");
+  EXPECT_FALSE(r.config_file_restored);
+  EXPECT_TRUE(db::CameraRepo(*db_).get("cam-new"));  // 백업에 없는 행은 남는다
+  EXPECT_EQ(db::CameraRepo(*db_).get("cam-1")->name, "cam-1");
+  EXPECT_TRUE(db::CameraRepo(*db_).get("cam-2"));
+  EXPECT_EQ(db::SettingsRepo(*db_).get("netfilter")->at("mode"), "off");
+  EXPECT_NE(readFile(config_file_).find("debug"), std::string::npos);
+}
+
+TEST_F(ConfigBackupTest, OtherNodeRewrapsCredentialsWithItsKekAndKeepsItsConfigFile) {
+  const auto created = backup().create(kBackupPw);
+  // 다른 노드(다른 KEK) — 자격 증명은 그 노드의 봉투로 다시 감싼다. nvr-server.json 은 노드마다 달라 두지 않는다.
+  FakeSecretBox other("node-2");
+  auto b2 = backup(&other, "node-2");
+  mutateConfig();
+  const auto r = b2.restore(created.bytes, kBackupPw, "replace");
+  EXPECT_FALSE(r.config_file_restored);
+  EXPECT_EQ(cameraPassword("cam-1", other), "pw-cam-1");
+  EXPECT_EQ(cameraPassword("cam-1", secrets_), "<열리지 않음>");
+}
+
+TEST_F(ConfigBackupTest, RejectsWrongPasswordTamperAndVersion) {
+  auto b = backup();
+  const auto created = b.create(kBackupPw);
+  mutateConfig();
+  const json changed = configTables();
+  auto reason = [&](std::vector<uint8_t> file, std::string_view pw) -> std::string {
+    try {
+      b.restore(file, pw, "replace");
+    } catch (const config_backup::BackupError& e) {
+      return e.reason();
+    }
+    return "restored";
+  };
+  EXPECT_EQ(reason(created.bytes, "Wrong#2026pass"), "auth_failed");
+  // 머리(시각) · 암호문 가운데 · 태그 마지막 바이트 — 어느 1바이트든 바뀌면 거부
+  for (size_t at : {size_t{30}, created.bytes.size() / 2, created.bytes.size() - 1}) {
+    auto t = created.bytes;
+    t[at] ^= 0x01;
+    EXPECT_EQ(reason(t, kBackupPw), "auth_failed") << "offset " << at;
+  }
+  auto v = created.bytes;
+  v[9] = 2;  // 형식 판
+  EXPECT_EQ(reason(v, kBackupPw), "unsupported_version");
+  EXPECT_EQ(reason({created.bytes.begin(), created.bytes.begin() + 20}, kBackupPw), "bad_format");
+  EXPECT_EQ(configTables(), changed);  // 실패한 복원은 아무것도 바꾸지 않는다
+  EXPECT_THROW(b.restore(created.bytes, kBackupPw, "overwrite"), std::invalid_argument);
+}
+
+// ---- REST
+class ConfigBackupRestTest : public ConfigBackupTest {
+ protected:
+  void SetUp() override {
+    ConfigBackupTest::SetUp();
+    perms_ = std::make_unique<auth::PermissionEvaluator>(*db_);
+    auth::AuditOptions o;
+    o.node_id = "node-1";
+    o.background = false;
+    audit_ = auth::AuditLog::open(dir_.path() / "audit.db", std::vector<uint8_t>(32, 0x42), o);
+    service_ = std::make_unique<config_backup::ConfigBackup>(backup());
+    api_ = std::make_unique<api::ApiServer>(*auth_);
+    ctx_.db = db_.get();
+    ctx_.auth = auth_.get();
+    ctx_.perms = perms_.get();
+    ctx_.audit = audit_.get();
+    ctx_.secrets = &secrets_;
+    ctx_.config_backup = service_.get();
+    api::registerCoreRoutes(*api_, ctx_);
+    ASSERT_TRUE(api_->start("127.0.0.1", nvr::test::allocatePort()));
+    std::string err;
+    auto r = auth_->login("admin", kAdminPw, "127.0.0.1", &err);
+    ASSERT_TRUE(r) << err;
+    token_ = r->first;
+  }
+  void TearDown() override {
+    if (api_) api_->stop();
+  }
+  httplib::Headers auth() const { return {{"Authorization", "Bearer " + token_}}; }
+  httplib::Result restore(const std::string& file, const std::string& pw, const std::string& current) {
+    httplib::Client cli("127.0.0.1", api_->port());
+    cli.set_read_timeout(30);
+    httplib::UploadFormDataItems items = {{"file", file, "x.ncb", "application/octet-stream"},
+                                          {"password", pw, "", ""},
+                                          {"mode", "replace", "", ""},
+                                          {"current_password", current, "", ""}};
+    return cli.Post("/api/v1/system/config-restore", auth(), items);
+  }
+  json rows(const std::string& action) {
+    auth::AuditQuery q;
+    q.action = action;
+    return audit_->list(q);
+  }
+
+  std::unique_ptr<auth::PermissionEvaluator> perms_;
+  std::unique_ptr<auth::AuditLog> audit_;
+  std::unique_ptr<config_backup::ConfigBackup> service_;
+  std::unique_ptr<api::ApiServer> api_;
+  api::RouteContext ctx_;
+  std::string token_;
+};
+
+TEST_F(ConfigBackupRestTest, BackupAndRestoreOverRest) {
+  httplib::Client cli("127.0.0.1", api_->port());
+  cli.set_read_timeout(30);
+  // 백업 비밀번호는 R8.5 조합 규칙
+  auto weak = cli.Post("/api/v1/system/config-backup", auth(), json{{"password", "short"}}.dump(), "application/json");
+  ASSERT_TRUE(weak);
+  EXPECT_EQ(weak->status, 400);
+  EXPECT_EQ(json::parse(weak->body)["error"]["code"], "weak_password");
+
+  const json original = configTables();
+  auto b = cli.Post("/api/v1/system/config-backup", auth(), json{{"password", kBackupPw}}.dump(), "application/json");
+  ASSERT_TRUE(b);
+  ASSERT_EQ(b->status, 200) << b->body;
+  EXPECT_NE(b->get_header_value("Content-Disposition").find("nvr-config-node-1-"), std::string::npos);
+  const std::string file = b->body;
+  mutateConfig();
+
+  auto r = restore(file, "Wrong#2026pass", kAdminPw);
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 400);
+  EXPECT_EQ(json::parse(r->body)["error"]["details"]["reason"], "auth_failed");
+  std::string tampered = file;
+  tampered[tampered.size() / 2] ^= 0x01;
+  r = restore(tampered, kBackupPw, kAdminPw);
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 400);
+  r = restore(file, kBackupPw, "Not#theAdmin1");  // 재인증 실패
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 401);
+  EXPECT_EQ(json::parse(r->body)["error"]["code"], "reauth_required");
+
+  const int64_t epoch = auth_->permEpoch();
+  r = restore(file, kBackupPw, kAdminPw);
+  ASSERT_TRUE(r);
+  ASSERT_EQ(r->status, 200) << r->body;
+  EXPECT_EQ(configTables(), original);
+  EXPECT_EQ(auth_->permEpoch(), epoch + 1);
+
+  const auto backups = rows("config.backup");
+  ASSERT_EQ(backups.size(), 2u);  // 거부 1 · 성공 1
+  std::string backup_sha;
+  for (const auto& row : backups)
+    if (row["result"] == "ok") backup_sha = row["detail"]["sha256"];
+  EXPECT_EQ(backup_sha.size(), 64u);
+  int ok = 0, failed = 0, denied = 0;
+  for (const auto& row : rows("config.restore")) {
+    if (row["result"] == "ok") {
+      ++ok;
+      EXPECT_EQ(row["detail"]["sha256"], backup_sha);
+    }
+    if (row["result"] == "failed") {
+      ++failed;
+      EXPECT_EQ(row["detail"]["sha256"].get<std::string>().size(), 64u);
+    }
+    if (row["result"] == "denied") ++denied;
+  }
+  EXPECT_EQ(ok, 1);
+  EXPECT_EQ(failed, 2);
+  EXPECT_EQ(denied, 1);
+}
+
+}  // namespace

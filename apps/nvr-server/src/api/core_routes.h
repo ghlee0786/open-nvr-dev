@@ -22,6 +22,8 @@ void registerDiagRoutes(ApiServer& api, RouteContext& ctx);
 void registerSnapshotRoutes(ApiServer& api, RouteContext& ctx);
 void registerExportRoutes(ApiServer& api, RouteContext& ctx);
 void registerIntegrityRoutes(ApiServer& api, RouteContext& ctx);
+void registerNetfilterRoutes(ApiServer& api, RouteContext& ctx);     // system/netfilter
+void registerConfigBackupRoutes(ApiServer& api, RouteContext& ctx);  // system/config-backup · config-restore
 
 // 위 등록 함수를 모두 부른다. ctx 는 api 가 멈출 때까지 살아 있어야 한다.
 void registerCoreRoutes(ApiServer& api, RouteContext& ctx);

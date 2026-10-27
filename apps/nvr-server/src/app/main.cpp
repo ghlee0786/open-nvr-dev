@@ -3,6 +3,7 @@
 // `cluster force-active --reason "…"` 은 이중 장애 비상 수단(PRD R7.2)으로 로컬 nvr.db 에 강제 승격을 남기고 끝난다.
 // --reseal-config 는 설정 MAC 을 다시 봉인하고 끝난다. --set-profile 은 product.profile(무결성 검사 범위, PRD R21.8)을
 // 바꾸고 설정 MAC 을 다시 봉인한 뒤 끝난다.
+// `admin netfilter off` 는 접속 허용 · 차단 목록을 끄는 로컬 복구 명령(OS 관리자 · 감사)이다.
 // --validate-setup · --install-service · --uninstall-service · --doctor 는 설치 관리자가 부르는 운영 명령이다(R22).
 // KEK 는 설정 key_store 의 KWK 공급자로 연다 — 패스프레이즈를 설정 · 환경 변수 · 명령줄 · 대화형으로 받지 않는다
 // (개발 빌드의 시험 모드만 key_store.test_passphrase).
@@ -39,6 +40,7 @@
 #include "cluster/force_active.h"
 #include "integrity/profile_command.h"
 #include "integrity/reseal_command.h"
+#include "net/netfilter_command.h"
 #include "nvrcore/edition.h"
 #include "nvrcore/log.h"
 #include "record/paths.h"
@@ -136,7 +138,8 @@ int main(int argc, char** argv) {
       ++i;
     } else if (a == "--reason" && has_value && force_reason)
       *force_reason = utf8Arg(argv, ++i);
-    else if (a == "--install-service" || a == "--uninstall-service" || a == "--doctor" || a == "keys") {
+    else if (a == "--install-service" || a == "--uninstall-service" || a == "--doctor" || a == "keys" ||
+               a == "admin") {
       verb = a;
       verb_args.assign(argv + i + 1, argv + argc);
       break;
@@ -154,6 +157,7 @@ int main(int argc, char** argv) {
                  "       nvr-server [--config <nvr-server.json>] --set-profile standard|certified\n"
                  "       nvr-server [--config <nvr-server.json>] keys <init|rotate-kek|rotate-kwk|escrow-export|backup|restore> …\n"
                  "       nvr-server [--config <nvr-server.json>] --doctor [--json]\n"
+                 "       nvr-server [--config <nvr-server.json>] admin netfilter off\n"
                  "       nvr-server [--config <nvr-server.json>] cluster force-active --reason <사유>\n"
               << (ed.isDev() ? "" : "       nvr-server [--config <nvr-server.json>] --install-service | --uninstall-service\n")
               << "       nvr-server --validate-setup <값 JSON> --out <결과 JSON>\n";
@@ -220,6 +224,10 @@ int main(int argc, char** argv) {
   if (set_profile)
     return withKeys("integrity.set_profile_failed", [&](auto& database, auto& keys) {
       return integrity::runSetProfile(cfg, database, keys, *set_profile);
+    });
+  if (verb == "admin")
+    return withKeys("netfilter.admin_failed", [&](auto& database, auto& keys) {
+      return net::runAdminCommand(cfg, database, keys, verb_args);
     });
   // 개발 판은 설치 마법사가 없으니 첫 실행 때 자체 서명 인증서를 만든다(active.pem 은 CertStore 의 활성 인증서 파일).
   if (ed.isDev() && cfg.tls.enabled && !std::filesystem::exists(cfg.data_dir / "tls" / "active.pem")) {

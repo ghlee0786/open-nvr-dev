@@ -19,6 +19,8 @@ void registerCoreRoutes(ApiServer& api, RouteContext& ctx) {
   registerSnapshotRoutes(api, ctx);
   registerExportRoutes(api, ctx);
   registerIntegrityRoutes(api, ctx);
+  registerNetfilterRoutes(api, ctx);
+  registerConfigBackupRoutes(api, ctx);
 }
 
 void registerCoreRoutes(ApiServer& api, const CoreDeps& deps) {

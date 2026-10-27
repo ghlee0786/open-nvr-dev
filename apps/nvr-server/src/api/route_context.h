@@ -37,6 +37,9 @@ struct Config;
 namespace clock {
 class ClockMonitor;
 }
+namespace config_backup {
+class ConfigBackup;
+}
 namespace cluster {
 class ClusterService;
 }
@@ -54,6 +57,9 @@ class LiveHub;
 }
 namespace media {
 class MediaServer;
+}
+namespace net {
+class NetFilter;
 }
 namespace onvif {
 class OnvifManager;
@@ -96,6 +102,9 @@ struct RouteContext {
   // 시동 · 하루 1회 · 관리자 요청 무결성 상태(routes_integrity.cpp). nullptr 이면 무결성 라우트가 404 다.
   nvr::server::integrity::IntegrityMonitor* integrity_monitor = nullptr;
   nvr::server::exports::ExportRunner* exports = nullptr;
+  // 접속 허용 · 차단 목록(V6, routes_netfilter.cpp) · 설정 백업 · 복원(V7, routes_config_backup.cpp). nullptr 이면 그 라우트가 404 다.
+  nvr::server::net::NetFilter* netfilter = nullptr;
+  nvr::server::config_backup::ConfigBackup* config_backup = nullptr;
 };
 
 // ---- 라우트 파일이 함께 쓰는 도우미 ----
