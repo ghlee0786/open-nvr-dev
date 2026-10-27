@@ -1,8 +1,11 @@
 // nvr-export 시험: ffmpeg lavfi testsrc 90프레임 · GOP 30 → Annex-B → AU → keys.db(이 플랫폼의 KWK 공급자) DEK 로
 // ARIA256-GCM .nvb v2 → nvr-export 실행 → avformat 으로 mp4 검사(코덱 · 해상도 · 패킷 · 키프레임 · NAL 바이트) · 보고 JSON ·
 // 검증 판정별 종료 코드(변조 · 평문 다운그레이드 · 가운데 삭제 · 끝 절단 · 앵커 · 복구 · DEK 파기).
+// 반출 형식 정책(인증 구성 MP4 거부 · 일반 구성 사유 · 경고)과 반출 패키지(nvb_player) 생성 · verify-package ·
+// 원본 프레임과 복호화 결과 대조 · 틀린 비밀번호 · 1바이트 변조 · 약한 비밀번호.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -24,6 +27,22 @@
 #include "nvrstore/keys.h"
 #include "nvrstore/recovery.h"
 #include "support/test_support.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <cstdlib>
+
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 #ifdef _MSC_VER
 #pragma warning(push, 0)
@@ -284,6 +303,71 @@ int runExport(const std::vector<std::string>& args, const fs::path& log, const s
   return *rc;
 }
 
+// 표준 입력에 input 을 넣어 nvr-export 를 돌린다(시험 지원의 Process 는 표준 입력을 비운다). 표준 출력 · 오류는 log 로.
+int runExportStdin(const std::vector<std::string>& args, const std::string& input, const fs::path& log,
+                   const std::map<std::string, std::string>& env) {
+  const fs::path in_path = fs::path(log).concat(".stdin");
+  writeBytes(in_path, Bytes(input.begin(), input.end()));
+#ifdef _WIN32
+  auto widen = [](const std::string& s) {
+    std::wstring w(s.size(), L'\0');
+    w.resize(static_cast<size_t>(
+        MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), static_cast<int>(w.size()))));
+    return w;
+  };
+  const fs::path exe(NVR_EXPORT_EXE);
+  std::wstring cmd = L"\"" + exe.wstring() + L"\"";
+  for (const auto& a : args) cmd += L" \"" + widen(a) + L"\"";  // 시험 인자에는 따옴표 · 끝 역슬래시가 없다
+  SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+  HANDLE in = CreateFileW(in_path.c_str(), GENERIC_READ, FILE_SHARE_READ, &sa, OPEN_EXISTING, 0, nullptr);
+  HANDLE out = CreateFileW(log.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa,
+                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (in == INVALID_HANDLE_VALUE || out == INVALID_HANDLE_VALUE) throw std::runtime_error("표준 입출력 파일을 열 수 없다");
+  STARTUPINFOW si{};
+  si.cb = sizeof si;
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdInput = in;
+  si.hStdOutput = out;
+  si.hStdError = out;
+  PROCESS_INFORMATION pi{};
+  const BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr,
+                                 &si, &pi);
+  CloseHandle(in);
+  CloseHandle(out);
+  if (!ok) throw std::runtime_error("nvr-export 를 띄울 수 없다");
+  CloseHandle(pi.hThread);
+  const DWORD w = WaitForSingleObject(pi.hProcess, 120000);
+  DWORD code = 1;
+  if (w == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &code);
+  else TerminateProcess(pi.hProcess, 1);
+  CloseHandle(pi.hProcess);
+  if (w != WAIT_OBJECT_0) throw std::runtime_error("nvr-export 가 120초 안에 끝나지 않았다");
+  return static_cast<int>(code);
+#else
+  std::vector<std::string> argv_s = {NVR_EXPORT_EXE};
+  argv_s.insert(argv_s.end(), args.begin(), args.end());
+  std::vector<char*> argv;
+  for (auto& a : argv_s) argv.push_back(a.data());
+  argv.push_back(nullptr);
+  const pid_t pid = fork();
+  if (pid < 0) throw std::runtime_error("fork 실패");
+  if (pid == 0) {
+    const int in = open(in_path.c_str(), O_RDONLY);
+    const int out = open(log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (in < 0 || out < 0) _exit(127);
+    dup2(in, 0);
+    dup2(out, 1);
+    dup2(out, 2);
+    for (const auto& [k, v] : env) setenv(k.c_str(), v.c_str(), 1);
+    execv(argv[0], argv.data());
+    _exit(127);
+  }
+  int st = 0;
+  if (waitpid(pid, &st, 0) != pid) throw std::runtime_error("waitpid 실패");
+  return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+#endif
+}
+
 struct Mp4 {
   AVCodecID codec = AV_CODEC_ID_NONE;
   int width = 0, height = 0;
@@ -346,8 +430,9 @@ class ExportTest : public ::testing::Test {
 
   std::vector<std::string> args(const Recording& r) const { return args(r, {utf8Path(r.nvb.path)}); }
   std::vector<std::string> args(const Recording& r, const std::vector<std::string>& inputs) const {
+    // 일반 구성의 MP4 반출은 사유가 필요하다(인증 구성은 거부).
     std::vector<std::string> a = {"--data-dir", utf8Path(r.node->data_dir), "-o", utf8Path(out()),
-                                  "--report",   utf8Path(report())};
+                                  "--report",   utf8Path(report()),          "--reason", "시험 반출"};
     a.insert(a.end(), inputs.begin(), inputs.end());
     return a;
   }
@@ -587,12 +672,19 @@ TEST_F(ExportTest, UsageHasNoPasswordOptions) {
   ASSERT_EQ(runExport({}, log(), {}), 1);
   const std::string usage = readText(log());
   EXPECT_NE(usage.find("사용법"), std::string::npos) << usage;
-  for (const char* banned : {"passphrase", "password", "--kek", "비밀번호", "패스프레이즈"})
+  for (const char* banned : {"passphrase", "--kek", "패스프레이즈"})
     EXPECT_EQ(usage.find(banned), std::string::npos) << banned << "\n" << usage;
+  // 반출 비밀번호(nvb_player)는 표준 입력으로만 받는다 — 값을 받는 비밀번호 옵션은 없다.
+  for (size_t at = usage.find("--password"); at != std::string::npos; at = usage.find("--password", at + 1))
+    EXPECT_EQ(usage.compare(at, 16, "--password-stdin"), 0) << usage;
 
   // 없앤 옵션 · 환경 변수로는 키를 얻지 못한다.
   auto a = args(r);
   a.insert(a.begin(), {"--passphrase", "x"});
+  EXPECT_EQ(run(r, a), 1);
+  EXPECT_NE(readText(log()).find("모르는 옵션"), std::string::npos);
+  a = args(r);
+  a.insert(a.begin(), {"--format", "nvb_player", "--password", "Kx7#mP2$vQ9w"});
   EXPECT_EQ(run(r, a), 1);
   EXPECT_NE(readText(log()).find("모르는 옵션"), std::string::npos);
   auto env = r.node->env();
@@ -624,6 +716,266 @@ TEST_F(ExportTest, DataDirComesFromEditionAndOtherEditionIsRejected) {
   }
   EXPECT_EQ(runExport({"verify", "--data-dir", utf8Path(other.defaultDataDir("a")), nvb}, log(), env), 1);
   EXPECT_NE(readText(log()).find(ed.isDev() ? "설치판 폴더" : "개발 판 데이터"), std::string::npos) << readText(log());
+}
+
+// ---- 반출 형식 정책 · 반출 패키지(nvb_player)
+
+const std::string kExportPassword = "Kx7#mP2$vQ9w";
+
+void writeProfile(const fs::path& file, const std::string& profile) {
+  const std::string j = nlohmann::json{{"product", {{"profile", profile}}}}.dump();
+  writeBytes(file, Bytes(j.begin(), j.end()));
+}
+
+TEST_F(ExportTest, CertifiedProfileRejectsMp4) {
+  const Recording r = record(Codec::H264, tmp_.path());
+  // 데이터 폴더의 서버 설정 → 거부(사유가 있어도)
+  writeProfile(r.node->data_dir / "nvr-server.json", "certified");
+  EXPECT_EQ(run(r, args(r)), 4) << readText(log());
+  EXPECT_NE(readText(log()).find("format_not_allowed"), std::string::npos) << readText(log());
+  EXPECT_FALSE(fs::exists(out()));
+  EXPECT_EQ(reportJson()["error"], "format_not_allowed");
+
+  // --config 로 준 설정이 데이터 폴더의 것보다 앞선다.
+  const fs::path cfg = tmp_.path() / "other.json";
+  writeProfile(cfg, "standard");
+  auto a = args(r);
+  a.insert(a.begin(), {"--config", utf8Path(cfg)});
+  EXPECT_EQ(run(r, a), 0) << readText(log());
+  writeProfile(cfg, "certified");
+  writeProfile(r.node->data_dir / "nvr-server.json", "standard");
+  EXPECT_EQ(run(r, a), 4) << readText(log());
+  // 모르는 프로파일 값은 일반 구성으로 보지 않고 실패한다.
+  writeProfile(cfg, "Certified ");
+  EXPECT_EQ(run(r, a), 1) << readText(log());
+}
+
+TEST_F(ExportTest, StandardMp4NeedsReasonAndWarns) {
+  const Recording r = record(Codec::H264, tmp_.path());
+  auto a = args(r);
+  a.erase(a.end() - 3, a.end() - 1);  // "--reason" "시험 반출" 를 뺀다(마지막은 입력 파일)
+  ASSERT_EQ(a.back(), utf8Path(r.nvb.path));
+  EXPECT_EQ(run(r, a), 1) << readText(log());
+  EXPECT_NE(readText(log()).find("--reason"), std::string::npos) << readText(log());
+  EXPECT_FALSE(fs::exists(out()));
+
+  ASSERT_EQ(run(r, args(r)), 0) << readText(log());
+  EXPECT_NE(readText(log()).find("경고"), std::string::npos);
+  const auto j = reportJson();
+  EXPECT_NE(j["format_warning"].get<std::string>().find("시험 반출"), std::string::npos);
+  EXPECT_EQ(j["audit"]["action"], "export.complete");
+  EXPECT_EQ(j["audit"]["recorded"], false);
+  EXPECT_EQ(j["audit"]["detail"]["reason"], "시험 반출");
+  EXPECT_EQ(j["audit"]["detail"]["cameras"], nlohmann::json::array({kCam}));
+  EXPECT_EQ(j["audit"]["detail"]["files"][0]["sha256"], j["output_sha256"]);
+}
+
+class PackageTest : public ExportTest {
+ protected:
+  // [프레임 10, 프레임 70) 을 반출 패키지로 만든다. 돌려준 값은 nvr-export 종료 코드.
+  int makePackage(const Recording& r, const std::string& password) {
+    std::vector<std::string> a = {"--data-dir", utf8Path(r.node->data_dir), "--format", "nvb_player", "--password-stdin",
+                                  "--from", std::to_string(r.frames[10].ts_us), "--to", std::to_string(r.frames[70].ts_us),
+                                  "-o", utf8Path(parent()), "--report", utf8Path(report()), utf8Path(r.nvb.path)};
+    return runExportStdin(a, password + "\n", log(), r.node->env());
+  }
+  int verifyPackage(const fs::path& dir, const std::string& password) {
+    return runExportStdin({"verify-package", utf8Path(dir), "--password-stdin", "--report", utf8Path(vreport())},
+                          password + "\n", log(), {});
+  }
+  fs::path packageDir() const { return parent() / reportJson()["export_id"].get<std::string>(); }
+  // 패키지 사본(변조 시험용)
+  fs::path copyPackage(const fs::path& dir) const {
+    const fs::path c = tmp_.path() / "copy" / dir.filename();
+    fs::remove_all(c.parent_path());
+    fs::create_directories(c.parent_path());
+    fs::copy(dir, c, fs::copy_options::recursive);
+    return c;
+  }
+  fs::path parent() const { return tmp_.path() / "exports"; }
+  fs::path vreport() const { return tmp_.path() / "verify.json"; }
+};
+
+// 시험이 PRD R2.2 계약대로 직접 푼다: PBKDF2(비밀번호, salt, iter) → ARIA-256-GCM(AAD "nvr-export-key/2/<id>") → 반출 키.
+std::shared_ptr<const DataKey> unwrapExportKey(const fs::path& dir, const std::string& password) {
+  const auto k = nlohmann::json::parse(readText(dir / "export.key"));
+  const std::string id = nlohmann::json::parse(readText(dir / "export.json"))["export_id"];
+  const auto salt = *nvr::base64Decode(k["kdf"]["salt"].get<std::string>());
+  const auto nonce = *nvr::base64Decode(k["nonce"].get<std::string>());
+  const auto wrapped = *nvr::base64Decode(k["wrapped"].get<std::string>());
+  EXPECT_EQ(salt.size(), 16u);
+  EXPECT_EQ(nonce.size(), 12u);
+  EXPECT_EQ(wrapped.size(), 48u);
+  uint8_t pk[32];
+  EXPECT_EQ(kc_pbkdf2_sha256(reinterpret_cast<const uint8_t*>(password.data()), password.size(), salt.data(), salt.size(),
+                             k["kdf"]["iter"].get<uint32_t>(), pk, sizeof pk),
+            KC_OK);
+  auto key = std::make_shared<DataKey>();
+  key->suite = KC_SUITE_ARIA256_GCM;
+  key->dek = kcrypto::SecretBytes(32);
+  const std::string aad = "nvr-export-key/2/" + id;
+  if (kc_aead_decrypt(KC_SUITE_ARIA256_GCM, pk, nonce.data(), reinterpret_cast<const uint8_t*>(aad.data()), aad.size(),
+                      wrapped.data(), 32, key->dek.data(), wrapped.data() + 32) != KC_OK)
+    return nullptr;
+  return key;
+}
+
+TEST_F(PackageTest, CreatesPackageThatDecryptsToOriginalFrames) {
+  const Recording r = record(Codec::H264, tmp_.path());
+  // 인증 구성에서도 nvb_player 는 허용된다.
+  writeProfile(r.node->data_dir / "nvr-server.json", "certified");
+  ASSERT_EQ(makePackage(r, kExportPassword), 0) << readText(log());
+  const auto rep = reportJson();
+  EXPECT_EQ(rep["ok"], true);
+  const fs::path dir = packageDir();
+  ASSERT_TRUE(fs::is_regular_file(dir / "export.json"));
+  ASSERT_TRUE(fs::is_regular_file(dir / "export.key"));
+  ASSERT_TRUE(fs::is_regular_file(dir / "files" / "1.nvb"));
+  EXPECT_EQ(rep["package"], utf8Path(dir));
+
+  const auto m = nlohmann::json::parse(readText(dir / "export.json"));
+  EXPECT_EQ(m["v"], 2);
+  EXPECT_EQ(m["export_id"], rep["export_id"]);
+  EXPECT_EQ(m["cameras"], nlohmann::json::array({kCam}));
+  EXPECT_EQ(m["from_us"], r.frames[10].ts_us);
+  EXPECT_EQ(m["to_us"], r.frames[70].ts_us);
+  ASSERT_EQ(m["files"].size(), 1u);
+  EXPECT_EQ(m["files"][0]["name"], "files/1.nvb");
+  EXPECT_EQ(m["files"][0]["camera"], kCam);
+  EXPECT_EQ(m["files"][0]["from_us"], r.frames[30].ts_us);
+  EXPECT_EQ(m["files"][0]["to_us"], r.frames[69].ts_us);
+  EXPECT_EQ(m["files"][0]["sha256"], sha256Hex(readBytes(dir / "files" / "1.nvb")));
+  EXPECT_EQ(m["integrity"]["verdict"], "ok");
+  const auto k = nlohmann::json::parse(readText(dir / "export.key"));
+  EXPECT_EQ(k["v"], 2);
+  EXPECT_EQ(k["suite"], 1);
+  EXPECT_EQ(k["kdf"]["alg"], "pbkdf2-sha256");
+  EXPECT_EQ(k["kdf"]["iter"], 600000);
+
+  // 반출 감사(보고에만)
+  EXPECT_EQ(rep["audit"]["action"], "export.complete");
+  EXPECT_EQ(rep["audit"]["detail"]["export_id"], m["export_id"]);
+  EXPECT_EQ(rep["audit"]["detail"]["files"][0]["sha256"], m["files"][0]["sha256"]);
+  EXPECT_EQ(rep["audit"]["detail"]["from_us"], m["from_us"]);
+
+  // 헤더: kind=3 · key_id=0 · key_day=0 · ref_uuid=export_id
+  const auto h = BlockReader::peekHeader(dir / "files" / "1.nvb");
+  ASSERT_TRUE(h);
+  EXPECT_EQ(h->kind, FileKind::Export);
+  EXPECT_EQ(h->key_id, 0u);
+  EXPECT_EQ(h->key_day, 0u);
+  EXPECT_EQ(h->file_id, 0u);
+  EXPECT_EQ(h->ref.str(), m["export_id"].get<std::string>());
+  EXPECT_EQ(h->camera.str(), kCam);
+
+  // 반출 키로 푼 프레임 = 원본 프레임 30 ~ 69(범위 안 첫 키프레임부터)
+  const auto key = unwrapExportKey(dir, kExportPassword);
+  ASSERT_TRUE(key);
+  auto reader = BlockReader::open(dir / "files" / "1.nvb",
+                                  [&](uint64_t id) { return id == 0 ? key : std::shared_ptr<const DataKey>(); });
+  Record rec;
+  size_t i = 30;
+  ReadStatus st;
+  while ((st = reader->nextRecord(rec)) == ReadStatus::Ok) {
+    if (rec.type != RecordType::Frame) continue;
+    ASSERT_LT(i, 70u);
+    EXPECT_EQ(rec.ts_us, r.frames[i].ts_us) << i;
+    EXPECT_EQ((rec.flags & kFlagKey) != 0, r.frames[i].key) << i;
+    ASSERT_EQ(rec.payload, r.frames[i].data) << i;
+    ++i;
+  }
+  EXPECT_EQ(st, ReadStatus::End);
+  EXPECT_EQ(i, 70u);
+
+  // 저장 DEK 는 패키지 어디에도 없다.
+  const auto dek = r.node->dek(nvr::dayOf(kBaseUs));
+  const Bytes dek_bytes(dek->dek.data(), dek->dek.data() + dek->dek.size());
+  for (const auto& e : fs::recursive_directory_iterator(dir)) {
+    if (!e.is_regular_file()) continue;
+    const Bytes b = readBytes(e.path());
+    EXPECT_EQ(std::search(b.begin(), b.end(), dek_bytes.begin(), dek_bytes.end()), b.end()) << utf8Path(e.path());
+  }
+
+  // verify-package 는 같은 패키지를 비밀번호만으로 검증한다(키 저장소 없음).
+  ASSERT_EQ(verifyPackage(dir, kExportPassword), 0) << readText(log());
+  const auto v = nlohmann::json::parse(readText(vreport()));
+  EXPECT_EQ(v["ok"], true);
+  EXPECT_EQ(v["files"][0]["verdict"], "ok");
+  EXPECT_EQ(v["files"][0]["records"].get<int>(), 40 + 3);  // 프레임 40 + SEG_BEGIN · SEG_END · FILE_END
+}
+
+TEST_F(PackageTest, WrongPasswordAndTamperingAreRejected) {
+  const Recording r = record(Codec::H264, tmp_.path());
+  ASSERT_EQ(makePackage(r, kExportPassword), 0) << readText(log());
+  const fs::path dir = packageDir();
+
+  EXPECT_EQ(verifyPackage(dir, "Zt8&nR4!wL6y"), 1) << readText(log());
+  EXPECT_NE(readText(log()).find("bad_password"), std::string::npos) << readText(log());
+  EXPECT_EQ(nlohmann::json::parse(readText(vreport()))["error"], "bad_password");
+
+  // 반출 파일 가운데 1바이트
+  {
+    const fs::path c = copyPackage(dir);
+    Bytes b = readBytes(c / "files" / "1.nvb");
+    b[b.size() / 2] ^= 0x01;
+    writeBytes(c / "files" / "1.nvb", b);
+    EXPECT_EQ(verifyPackage(c, kExportPassword), 3) << readText(log());
+    const auto v = nlohmann::json::parse(readText(vreport()));
+    EXPECT_EQ(v["ok"], false);
+    EXPECT_EQ(v["files"][0]["ok"], false);
+  }
+  // 반출 파일 헤더 1바이트(헤더 태그가 틀린다)
+  {
+    const fs::path c = copyPackage(dir);
+    Bytes b = readBytes(c / "files" / "1.nvb");
+    b[50] ^= 0x01;  // created_us
+    writeBytes(c / "files" / "1.nvb", b);
+    EXPECT_EQ(verifyPackage(c, kExportPassword), 3) << readText(log());
+  }
+  // export.json 의 구간 1바이트 — manifest_tag 가 틀린다
+  {
+    const fs::path c = copyPackage(dir);
+    std::string t = readText(c / "export.json");
+    const auto at = t.find(std::to_string(r.frames[70].ts_us));
+    ASSERT_NE(at, std::string::npos);
+    t[at + 10] = t[at + 10] == '9' ? '8' : static_cast<char>(t[at + 10] + 1);
+    writeBytes(c / "export.json", Bytes(t.begin(), t.end()));
+    EXPECT_EQ(verifyPackage(c, kExportPassword), 3) << readText(log());
+    EXPECT_NE(readText(log()).find("tampered"), std::string::npos) << readText(log());
+  }
+  // export.key 의 wrapped 1바이트 — 반출 키를 풀 수 없다
+  {
+    const fs::path c = copyPackage(dir);
+    auto k = nlohmann::json::parse(readText(c / "export.key"));
+    auto w = *nvr::base64Decode(k["wrapped"].get<std::string>());
+    w[0] ^= 0x01;
+    k["wrapped"] = nvr::base64Encode(w);
+    const std::string t = k.dump();
+    writeBytes(c / "export.key", Bytes(t.begin(), t.end()));
+    EXPECT_EQ(verifyPackage(c, kExportPassword), 1) << readText(log());
+  }
+  // 목록에 없는 파일을 끼워 넣음
+  {
+    const fs::path c = copyPackage(dir);
+    fs::copy_file(c / "files" / "1.nvb", c / "files" / "2.nvb");
+    EXPECT_EQ(verifyPackage(c, kExportPassword), 3) << readText(log());
+  }
+  // 원본은 그대로 통과
+  EXPECT_EQ(verifyPackage(dir, kExportPassword), 0) << readText(log());
+}
+
+TEST_F(PackageTest, WeakPasswordIsRejected) {
+  const Recording r = record(Codec::H264, tmp_.path());
+  // 길이 · 대문자 없음 · 순차(abc) · 반복(aaa) · 키보드 줄(qwe)
+  for (const std::string& weak : {std::string("Sh0rt!x"), std::string("alllower9!x"), std::string("Abc94!kZpq"),
+                                  std::string("Kaaa9!kZpq"), std::string("Qwe94!kZpx")}) {
+    EXPECT_EQ(makePackage(r, weak), 1) << weak << "\n" << readText(log());
+    EXPECT_NE(readText(log()).find("weak_password"), std::string::npos) << weak << "\n" << readText(log());
+    EXPECT_TRUE(!fs::exists(parent()) || fs::is_empty(parent())) << weak;  // 패키지를 남기지 않는다
+  }
+  // 표준 입력이 비면 실패
+  EXPECT_EQ(makePackage(r, ""), 1) << readText(log());
+  EXPECT_TRUE(!fs::exists(parent()) || fs::is_empty(parent()));
 }
 
 }  // namespace
