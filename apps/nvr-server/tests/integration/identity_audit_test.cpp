@@ -69,7 +69,7 @@ TEST(ServerIdentity, StartAuditSelftestAndAbnormalRestart) {
   EXPECT_TRUE(st.body["ok"].get<bool>()) << st.body.dump();
   std::vector<std::string> names;
   for (const auto& i : st.body["items"]) names.push_back(i["name"]);
-  EXPECT_EQ(names, (std::vector<std::string>{"kcrypto", "auth", "audit", "record", "media", "integrity", "tls"}));
+  EXPECT_EQ(names, (std::vector<std::string>{"kcrypto", "auth", "audit", "netfilter", "record", "media", "integrity", "tls"}));
 
   srv.kill();  // 정상 종료 표지가 남는다
   ASSERT_NO_THROW(srv.start());
