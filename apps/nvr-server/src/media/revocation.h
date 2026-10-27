@@ -5,8 +5,8 @@
 //   뒤 연결을 닫는다. 살아 있으면 스트림마다 지금 권한으로 다시 평가해 잃은 것을 ERROR{revoked, stream_id, fatal:false}
 //   로 닫는다(티켓으로 연 스트림도 사용자의 지금 권한을 본다). 재생은 재생 하한을 다시 계산해 마지막으로 보낸 FRAME 이
 //   창 밖이면 닫는다. 회수마다 감사 perm.revoke(대상 = 사용자, detail = 카메라 · stream_id · 닫은 스트림 수).
-//   부르는 곳: AuthService 알림(subscribePrincipalChanged · subscribeSessionState 의 ended — io 스레드로 넘긴다)과
-//   revalidate_s 주기 타이머(모든 연결).
+//   부르는 곳: AuthService 알림(subscribePrincipalChanged · subscribeSessionState — io 스레드로 넘긴다)과
+//   revalidate_s 주기 타이머(모든 연결). 세션 잠김 · 풀림(R8.6)은 refreshPrincipal 로 넘긴 Principal::locked 로 연결이 따른다.
 #include <asio.hpp>
 
 #include <atomic>
@@ -41,6 +41,7 @@ void notePlaybackPosition(const std::vector<uint8_t>& msg, std::atomic<int64_t>&
 class RevocableConnection {
  public:
   // 다시 읽은 권한(roles 스냅숏)으로 바꾼다 — 그 뒤의 OPEN 도 이것으로 판정한다. 토큰 연결만 불린다.
+  // 세션이 잠겼으면(locked) ERROR{session_locked} 뒤 FRAME 을 멈추고(조작 잠금은 라이브 유지), 풀리면 다시 보낸다.
   virtual void refreshPrincipal(auth::Principal p) = 0;
   // 스트림을 닫고 ERROR{revoked, stream_id, fatal:false, details{reason, …}} 를 보낸다.
   virtual void revokeStream(uint32_t sid, const std::string& reason, nlohmann::json details) = 0;

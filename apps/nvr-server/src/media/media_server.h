@@ -10,6 +10,9 @@
 //   (PRD R13.3.1 · R18 측정). tx_us 는 소켓에 넘기기 직전에 채운다. 재생 FRAME 은 확장이 없다.
 //   OPEN_LIVE{prefetch:true} 는 채널 · GOP 캐시만 잡고 STREAM_INFO 만 보낸다. 라이브 CONTROL 은 play · pause 다.
 //   권한 회수 · 주기 재검증(R8.8 · R13.6)은 media/revocation.h — 연결 · 스트림을 색인에 올리고 회수 명령을 받는다.
+//   세션 상태 가드(R8.5 · R8.6): 잠긴 세션 · 비밀번호 변경 대기 · 금지 이름 변경 대기 토큰의 HELLO 는 ERROR{session_locked ·
+//   password_change_required · rename_required, fatal:true} 로 닫는다. 열린 연결의 세션이 잠기면 ERROR{session_locked}
+//   뒤 FRAME 을 멈추고(조작 잠금은 열린 라이브만 유지 · 재생 OPEN · CONTROL 거부) 풀리면 다시 보낸다.
 #include <cstdint>
 #include <functional>
 #include <memory>

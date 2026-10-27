@@ -244,7 +244,15 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
 
   // 권한 회수(media/revocation.h) — io 스레드에서만 불린다.
   void refreshPrincipal(auth::Principal p) override {
-    if (principal_) principal_ = std::move(p);
+    if (!principal_) return;
+    principal_ = std::move(p);
+    // 세션 잠금(R8.6 · R13.6): 화면 잠금은 FRAME 을 모두 멈추고, 조작 잠금은 열린 라이브만 이어 보낸다. 풀리면 다시 보낸다
+    // (라이브는 다음 IDR 부터, 재생은 멈춘 자리부터).
+    const int lock = !principal_->locked                   ? kUnlocked
+                     : principal_->lock_mode == "operation" ? kOperationLock
+                                                            : kScreenLock;
+    if (lock_.exchange(lock) != lock && lock != kUnlocked)
+      error(0, "session_locked", "세션이 잠겼다. 잠금을 풀어야 한다", false, {{"lock_mode", principal_->lock_mode}});
   }
   void revokeStream(uint32_t sid, const std::string& reason, json details) override {
     if (closed_) return;
@@ -277,6 +285,8 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
   struct Range {
     int64_t from, to;
   };
+  // 세션 잠금 상태(lock_)
+  static constexpr int kUnlocked = 0, kOperationLock = 1, kScreenLock = 2;
   struct Live {
     uint64_t sub;  // LiveHub 구독
     std::string camera;
@@ -517,6 +527,12 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
       }
     }
     if (!p && !t) return rejectHello("unauthorized", "토큰 · 티켓이 틀렸거나 만료되었다");
+    // 살아 있지만 상태 가드에 걸린 세션(R8.5 · R8.6 — REST 라우트 가드와 같은 차례)은 거절하고 닫는다. 토큰은
+    // 맞았으므로 HELLO 실패 차단에 세지 않는다 — 잠긴 클라이언트가 다시 붙어 보다가 60초 차단에 걸리지 않게.
+    if (p && p->locked) return error(0, "session_locked", "세션이 잠겼다. 잠금을 풀어야 한다", true);
+    if (p && p->must_change_password)
+      return error(0, "password_change_required", "비밀번호를 먼저 바꿔야 한다", true);
+    if (p && p->must_rename) return error(0, "rename_required", "계정 이름을 먼저 바꿔야 한다", true);
     principal_ = std::move(p);
     hello_ticket_ = std::move(t);
     revocation_.addConnection(this, user(), principal_ ? principal_->token_hash : std::string());
@@ -543,6 +559,7 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
         obj && j.contains("stream_id") && j["stream_id"].is_number_unsigned() ? j["stream_id"].get<uint32_t>() : 0;
     if (!authed()) return hello(m, j);
     if (!takeToken()) return error(0, "rate_limited", "메시지가 너무 잦다", true, {{"retry_after_s", 1}});
+    if (lockRefuses(m.header.type, sid)) return error(sid, "session_locked", "세션이 잠겼다. 잠금을 풀어야 한다");
     try {
       switch (m.header.type) {
         case proto::MsgType::OpenLive: return openLive(sid, j);
@@ -558,6 +575,19 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     } catch (const std::exception& e) {
       nvr::log::json({{"level", "error"}, {"msg", "Media 요청 처리 실패"}, {"error", e.what()}});
       error(sid, "internal", "서버 오류");
+    }
+  }
+
+  // 잠긴 세션이 하지 못하는 요청인가(R8.6) — 화면 잠금은 OPEN · CONTROL 모두, 조작 잠금은 재생(OPEN_PLAYBACK · 재생
+  // 스트림 CONTROL). CLOSE · PING 은 언제나 받는다.
+  bool lockRefuses(proto::MsgType type, uint32_t sid) const {
+    const int lock = lock_.load();
+    if (lock == kUnlocked) return false;
+    switch (type) {
+      case proto::MsgType::OpenLive: return lock == kScreenLock;
+      case proto::MsgType::OpenPlayback: return true;
+      case proto::MsgType::Control: return lock == kScreenLock || playback_.count(sid) > 0;
+      default: return false;
     }
   }
 
@@ -652,6 +682,8 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
         [weak, sid, camera = lv.camera, info_sent, step = lv.step, paused](const live::LiveHub::Delivery& d) {
           auto self = weak.lock();
           if (!self) return true;
+          // 화면 잠금 동안은 보내지 않는다 — false 로 버려 풀린 뒤 다음 IDR 부터 받게 한다.
+          if (self->lock_.load() == kScreenLock) return false;
           // 송신 큐가 2MB 또는 300 ms 분량을 넘으면 이 프레임을 버리고 LiveHub 가 다음 IDR 까지 건너뛰게 한다.
           if (!paused && (!self->writable() || self->liveBacklogged())) return false;
           const nvr::Frame& f = *d.frame;
@@ -726,8 +758,9 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
           if (auto self = weak.lock()) self->send(std::move(msg));
         },
         [weak] {
+          // 세션이 잠긴 동안은 송신 큐가 찬 것처럼 시계를 멈춘다(풀리면 그 자리부터 이어 간다, R8.6).
           auto self = weak.lock();
-          return !self || self->writable();
+          return !self || (self->writable() && self->lock_.load() == kUnlocked);
         });
     session->start();
     playback_[sid] = Playback{std::move(session), cameras, std::move(cam_tickets), position};
@@ -813,6 +846,7 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
   double tokens_ = 0;
   Clock::time_point bucket_at_;
   std::optional<auth::Principal> principal_;
+  std::atomic<int> lock_{kUnlocked};  // 세션 잠금(R8.6) — io 스레드가 쓰고 구독 · 재생 스레드가 읽는다
   std::optional<MediaTicket> hello_ticket_;
   std::string session_id_;  // HELLO_OK 의 세션(비면 인증 전)
   std::string end_reason_;  // client.disconnect 의 사유

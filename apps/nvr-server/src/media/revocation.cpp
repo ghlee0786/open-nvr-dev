@@ -38,9 +38,9 @@ void Revocation::start() {
       });
     });
     session_sub_ = deps_.auth.subscribeSessionState(
-        [this, gate](const std::string&, const std::string& user_id, auth::SessionState s) {
-          // 잠김 · 풀림(R13.6 의 session_locked)은 이 판의 몫이 아니다 — 끝난 세션만 연결을 끊는다.
-          if (s != auth::SessionState::ended) return;
+        [this, gate](const std::string&, const std::string& user_id, auth::SessionState) {
+          // 끝난 세션은 연결을 끊고, 잠김 · 풀림은 다시 읽은 세션(Principal::locked)으로 연결이 FRAME 을 멈추거나
+          // 다시 보낸다(R8.6 · R13.6 — refreshPrincipal).
           gate->post([this, user_id] { revokeUser(user_id); });
         });
   }
