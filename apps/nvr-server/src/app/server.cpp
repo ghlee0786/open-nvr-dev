@@ -393,6 +393,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   media::MediaDeps media_deps{auth, perms, hub, *index, keyring, &tickets, &ladder};
   media_deps.accept_filter = [&netfilter](const std::string& ip) { return netfilter.admit(ip, "media"); };
   media_deps.audit = &audit;
+  media_deps.token_reject_reason = [&auth](const std::string& token_hash) { return auth.tokenRejectReason(token_hash); };
   media::MediaServer media(media_deps);
   routes.media = &media;
   media::registerEndpointRoutes(api, perms, tickets, {media_url, node_id});

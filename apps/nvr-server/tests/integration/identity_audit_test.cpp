@@ -37,7 +37,7 @@ TEST(ServerIdentity, StartAuditSelftestAndAbnormalRestart) {
   nvr::test::TempDir tmp;
   ServerProcess srv(tmp.path() / "srv");
   ASSERT_NO_THROW(srv.start());
-  auto admin = srv.login("admin", kAdminPw);
+  auto admin = srv.login(kAdminUser, kAdminPw);
   ASSERT_FALSE(admin.empty()) << srv.output();
   auto u = http(srv.apiPort(), "POST", "/api/v1/users", admin,
                 {{"username", "auditor1"}, {"password", kUserPw}, {"roles", {"role-auditor"}}});
