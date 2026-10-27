@@ -34,6 +34,7 @@
 
 #include "app/config.h"
 #include "app/doctor.h"
+#include "app/install_audit.h"
 #include "app/server.h"
 #include "app/node_keys.h"
 #include "app/service_host.h"
@@ -147,7 +148,7 @@ int main(int argc, char** argv) {
     } else if (a == "--reason" && has_value && force_reason)
       *force_reason = utf8Arg(argv, ++i);
     else if (a == "--install-service" || a == "--uninstall-service" || a == "--doctor" || a == "keys" ||
-               a == "admin") {
+               a == "admin" || a == "--audit-event") {
       verb = a;
       verb_args.assign(argv + i + 1, argv + argc);
       break;
@@ -167,6 +168,7 @@ int main(int argc, char** argv) {
                  "       nvr-server [--config <nvr-server.json>] --doctor [--json]\n"
                  "       nvr-server [--config <nvr-server.json>] admin netfilter off\n"
                  "       nvr-server [--config <nvr-server.json>] cluster force-active --reason <사유>\n"
+                 "       nvr-server [--config <nvr-server.json>] --audit-event system.uninstall|system.reinstall [--reason <글>]\n"
               << (ed.isDev() ? "" : "       nvr-server [--config <nvr-server.json>] --install-service | --uninstall-service\n")
               << "       nvr-server --validate-setup <값 JSON> --out <결과 JSON>\n"
                  "       nvr-server --version\n";
@@ -238,6 +240,16 @@ int main(int argc, char** argv) {
     return withKeys("netfilter.admin_failed", [&](auto& database, auto& keys) {
       return net::runAdminCommand(cfg, database, keys, verb_args);
     });
+  // 설치 관리자의 제거 · 재설치 감사(V4 · R22.12) — 인자 오류는 키를 열기 전에 2.
+  if (verb == "--audit-event") {
+    const auto install_audit = app::parseInstallAuditArgs(verb_args);
+    if (!install_audit) {
+      std::cerr << "usage: nvr-server --audit-event system.uninstall|system.reinstall [--reason <글>]\n";
+      return finish(2);
+    }
+    return withKeys("system.install_audit_failed",
+                    [&](auto& database, auto& keys) { return app::runInstallAudit(database, keys, *install_audit); });
+  }
   // 개발 판은 설치 마법사가 없으니 첫 실행 때 자체 서명 인증서를 만든다(active.pem 은 CertStore 의 활성 인증서 파일).
   if (ed.isDev() && cfg.tls.enabled && !std::filesystem::exists(cfg.data_dir / "tls" / "active.pem")) {
     nvr::log::json({{"event", "server.dev_self_signed"}, {"dir", record::utf8Path(cfg.data_dir / "tls")}});

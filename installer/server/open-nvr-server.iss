@@ -135,8 +135,10 @@ korean.P12Sub=설치 뒤 확인 결과입니다. 실패한 항목이 있으면 �
 english.P12Sub=Results of the post-install checks. If anything failed, fix it and re-run Diagnostics from the Start menu.
 korean.JoinTokenOut=이중화 조인 토큰(1시간 · 한 번만 쓸 수 있음):
 english.JoinTokenOut=Redundancy join token (valid 1 hour, single use):
-korean.PurgeWarnServer=녹화 · 설정 · 감사 기록을 지우고 암호 키를 파기합니다 — 이 노드의 녹화는 다시 복호화할 수 없습니다(노드 밖에 둔 에스크로 · 키 백업으로만 복원).%n%n계속하려면 노드 이름 "%1" 을 그대로 입력하세요.
-english.PurgeWarnServer=This deletes recordings, settings and audit records and DESTROYS the encryption keys — recordings of this node can never be decrypted again (only an escrow or key backup kept off this node can restore them).%n%nType the node name "%1" to continue.
+korean.PurgeWarnServer=녹화 · 설정을 지우고 암호 키를 파기합니다 — 이 노드의 녹화는 다시 복호화할 수 없습니다(노드 밖에 둔 에스크로 · 키 백업으로만 복원). 감사 기록은 지우지 않고 ProgramData\OpenNVR\Server-audit 폴더에 남깁니다.%n%n계속하려면 노드 이름 "%1" 을 그대로 입력하세요.
+english.PurgeWarnServer=This deletes recordings and settings and DESTROYS the encryption keys — recordings of this node can never be decrypted again (only an escrow or key backup kept off this node can restore them). Audit records are not deleted; they are kept in the ProgramData\OpenNVR\Server-audit folder.%n%nType the node name "%1" to continue.
+korean.PurgeAuditKeepFailed=감사 기록을 옮겨 두지 못해 데이터는 지우지 않았습니다(설치 로그 참고). 프로그램만 제거했습니다.
+english.PurgeAuditKeepFailed=The audit records could not be kept aside, so the data was not deleted (see the setup log). Only the program was removed.
 
 ; ---- 항목 이름(검사 사유 · 요약에 쓴다) ----
 korean.F_InstallType=설치 유형
@@ -1350,13 +1352,20 @@ begin
     PostFail(FmtMessage(CustomMessage('RollbackFailed'), [BackupDir]));
 end;
 
+// 재설치: 제거 뒤 남은 설정 위에 다시 설치(업그레이드 아님)하거나 같은 판을 다시 설치(/ALLOWDOWNGRADE=1)한다.
+function IsReinstall: Boolean;
+begin
+  Result := (ExistingConfig and not IsUpgrade) or (IsUpgrade and (CompareVer('{#AppVersion}', InstalledVersion) = 0));
+end;
+
 // 설치 뒤: 무결성 → 설정 적용 → 스키마 이전 → 서비스 등록 → 시작 → 상태 확인 → 자가 진단. 하나라도 실패하면 멈추고
-// 업그레이드면 되돌린다.
+// 업그레이드면 되돌린다. 재설치는 서비스 등록 뒤(서비스 시작 전) 감사 system.reinstall 을 남긴다 — 남기지 못해도 계속하고
+// 설치 로그에 남긴다.
 procedure PostInstall;
 var
   Exe, Txt, AnswersF, Why: String;
   Ok: Boolean;
-  EscrowCode: Integer;
+  EscrowCode, AuditCode: Integer;
 begin
   Exe := ExpandConstant('{app}\{#ExeName}');
   Ok := RunStep(Exe, '--verify-install', 'nvr-server --verify-install', Txt);
@@ -1374,6 +1383,10 @@ begin
   end;
   if Ok and IsUpgrade then Ok := RunStep(Exe, '--migrate', 'nvr-server --migrate', Txt);
   if Ok then Ok := RunStep(Exe, '--install-service', 'nvr-server --install-service', Txt);
+  if Ok and IsReinstall then begin
+    RunTool(Exe, '--audit-event system.reinstall', AuditCode, Txt);
+    if AuditCode <> 0 then Note('reinstall audit failed: ' + Txt);
+  end;
   if Ok then begin
     Ok := StartServerService(Why);
     if not Ok then PostFail(FmtMessage(CustomMessage('StartFailed'), [Why]));
@@ -1510,17 +1523,40 @@ begin
   Log(Format('[open-nvr] uninstall purge=%d', [Ord(PurgeData)]));
 end;
 
-// 서비스 해제 · 데이터 삭제는 실행 파일이 한다. 프로그램 파일은 그 뒤 Inno 가 지운다.
+// 감사 기록(audit.db)은 데이터 삭제를 골라도 남긴다(인증 기준 V4 · R22.12) — 데이터 폴더 밖
+// {commonappdata}\OpenNVR\Server-audit\<UTC 시각>\ 으로 복사해 둔 뒤 --purge-data 를 부른다. 서비스가 멈춘 뒤라 그대로 복사해도
+// 일관된다. 복사하지 못하면 데이터를 지우지 않는다.
+function KeepAuditFiles(const Data: String): Boolean;
+var
+  Dst: String;
+begin
+  Result := True;
+  if not FileExists(Data + '\audit.db') then Exit;
+  Dst := ExpandConstant('{commonappdata}\OpenNVR\Server-audit\') + UtcStamp;
+  Result := CopyTree(Data, Dst, 'audit.db audit.db-wal audit.db-shm') and FileExists(Dst + '\audit.db');
+  Note(Format('uninstall keep audit ok=%d dir=%s', [Ord(Result), Dst]));
+end;
+
+// 서비스 해제 · 데이터 삭제는 실행 파일이 한다. 프로그램 파일은 그 뒤 Inno 가 지운다. 제거 감사(system.uninstall)는 서비스를
+// 멈춘 뒤 · 데이터(키)를 지우기 전에 남긴다 — 남기지 못해도 제거는 계속하고 설치 로그에 남긴다.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  Exe, Txt: String;
+  Exe, Txt, Reason: String;
+  Code: Integer;
 begin
   if CurUninstallStep <> usUninstall then Exit;
   EnsureStores;
   Exe := ExpandConstant('{app}\{#ExeName}');
   if not RunStep(Exe, '--uninstall-service', 'nvr-server --uninstall-service', Txt) and not UninstallSilent then
     MsgBox(PostFailures.Text, mbError, MB_OK);
-  if PurgeData then
-    if not RunStep(Exe, '--purge-data', 'nvr-server --purge-data', Txt) and not UninstallSilent then
+  if PurgeData then Reason := 'purge-data' else Reason := 'keep-data';
+  RunTool(Exe, '--audit-event system.uninstall --reason ' + Reason, Code, Txt);
+  if Code <> 0 then Note('uninstall audit failed: ' + Txt);
+  if PurgeData then begin
+    if not KeepAuditFiles(RemoveBackslash(UninstallPrev('DataDir', DefaultDataDir))) then begin
+      Note('purge skipped: audit records could not be kept');
+      if not UninstallSilent then MsgBox(CustomMessage('PurgeAuditKeepFailed'), mbError, MB_OK);
+    end else if not RunStep(Exe, '--purge-data', 'nvr-server --purge-data', Txt) and not UninstallSilent then
       MsgBox(PostFailures.Text, mbError, MB_OK);
+  end;
 end;
