@@ -21,6 +21,13 @@ void registerCoreRoutes(ApiServer& api, RouteContext& ctx) {
   registerIntegrityRoutes(api, ctx);
   registerNetfilterRoutes(api, ctx);
   registerConfigBackupRoutes(api, ctx);
+  registerCryptoRoutes(api, ctx);
+  registerKeyRoutes(api, ctx);
+  registerTlsRoutes(api, ctx);
+  registerStorageRoutes(api, ctx);
+  registerMediaEndpointRoutes(api, ctx);
+  registerEventGetRoutes(api, ctx);
+  registerEffectiveRoutes(api, ctx);
 }
 
 void registerCoreRoutes(ApiServer& api, const CoreDeps& deps) {

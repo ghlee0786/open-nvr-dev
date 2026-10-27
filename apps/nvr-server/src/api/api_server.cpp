@@ -6,6 +6,7 @@
 #include <optional>
 #include <stdexcept>
 
+#include <kcrypto/kcrypto.h>
 #include <openssl/ssl.h>
 
 #include "nvrcore/dto.h"
@@ -242,6 +243,10 @@ ApiServer::ApiServer(auth::AuthService& auth, std::shared_ptr<nvr::tls::TlsProvi
       // std::stoll 의 invalid_argument · out_of_range, DB 의 모르는 열 등 — 요청 값이 틀렸다.
       sendError(res, 400, "bad_request", e.what());
     } catch (const std::exception& e) {
+      // 암호 모듈이 APPROVED 가 아니면 토큰 해시 · 감사 HMAC 부터 거부된다 — 그 상태를 알린다(R12.3 crypto_error).
+      if (const kc_state st = kc_get_state(); st != KC_STATE_APPROVED)
+        return sendError(res, 503, "crypto_error", e.what(),
+                         {{"state", st == KC_STATE_ERROR ? "ERROR" : st == KC_STATE_SELF_TEST ? "SELF_TEST" : "POWER_OFF"}});
       sendError(res, 500, "internal", e.what());
     } catch (...) {
       sendError(res, 500, "internal", "알 수 없는 오류");

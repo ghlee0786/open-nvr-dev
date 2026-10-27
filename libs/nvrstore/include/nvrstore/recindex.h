@@ -117,6 +117,8 @@ class RecIndex {
   int64_t ensureVolume(const std::filesystem::path& path, const std::string& role);
   std::vector<VolumeRow> volumes();
   void setVolumeState(int64_t id, const std::string& state, int64_t now_us);
+  // 용량 보호 값(PUT /storage/volumes/{id}). 없는 id 면 false.
+  bool setVolumeLimits(int64_t id, int max_use_pct, int reserve_gb);
   // 파일이 디스크에 있다고 믿을 수 있는 상태(active · draining · drained)
   static bool isOnline(const std::string& volume_state);
 

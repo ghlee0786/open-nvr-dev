@@ -24,6 +24,13 @@ void registerExportRoutes(ApiServer& api, RouteContext& ctx);
 void registerIntegrityRoutes(ApiServer& api, RouteContext& ctx);
 void registerNetfilterRoutes(ApiServer& api, RouteContext& ctx);     // system/netfilter
 void registerConfigBackupRoutes(ApiServer& api, RouteContext& ctx);  // system/config-backup · config-restore
+void registerCryptoRoutes(ApiServer& api, RouteContext& ctx);        // system/crypto · selftest · reinit
+void registerKeyRoutes(ApiServer& api, RouteContext& ctx);           // keys · keys/kek · keys/backup
+void registerTlsRoutes(ApiServer& api, RouteContext& ctx);           // system/tls · csr · certificate · activate · self-signed
+void registerStorageRoutes(ApiServer& api, RouteContext& ctx);       // storage/volumes · storage/event-targets
+void registerMediaEndpointRoutes(ApiServer& api, RouteContext& ctx); // media-endpoints(묶음)
+void registerEventGetRoutes(ApiServer& api, RouteContext& ctx);      // events/:id(events/stream 뒤)
+void registerEffectiveRoutes(ApiServer& api, RouteContext& ctx);     // users/:id/effective
 
 // 위 등록 함수를 모두 부른다. ctx 는 api 가 멈출 때까지 살아 있어야 한다.
 void registerCoreRoutes(ApiServer& api, RouteContext& ctx);

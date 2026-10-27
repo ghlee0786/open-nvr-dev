@@ -57,6 +57,7 @@ class LiveHub;
 }
 namespace media {
 class MediaServer;
+struct ITicketKeys;
 }
 namespace net {
 class NetFilter;
@@ -110,6 +111,11 @@ struct RouteContext {
   nvr::server::config_backup::ConfigBackup* config_backup = nullptr;
   // 자체시험 모음(V8, routes_system.cpp). nullptr 이면 POST /system/selftest 가 404 다.
   nvr::server::selftest::SelfTestRegistry* selftest = nullptr;
+  // 묶음 미디어 주소(POST /media-endpoints, routes_media_endpoints.cpp) — 티켓 키 · 자기 Media 주소 · 노드 id.
+  // tickets 가 nullptr 이면 그 라우트가 404 다. node_id 는 TLS 상태(routes_tls.cpp)도 쓴다.
+  nvr::server::media::ITicketKeys* tickets = nullptr;
+  std::string media_url;
+  std::string node_id;
 };
 
 // ---- 라우트 파일이 함께 쓰는 도우미 ----

@@ -194,10 +194,11 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   nvr::store::KeyRing keyring(*index, *keystore);
 
   // REST 는 TLS 로만 연다. tls.enabled=false 는 loadConfig 가 NVR_INSECURE_DEV 빌드에서만 받는다.
+  // 인증서 저장소는 /system/tls/* 라우트도 쓰므로 서버가 끝날 때까지 둔다.
+  KekTlsKeyWrap tls_wrap(*keystore, node_id);
+  nvr::tls::CertStore certs(cfg.data_dir / "tls", tls_wrap);
   std::shared_ptr<nvr::tls::TlsProvider> tls;
   if (cfg.tls.enabled) {
-    KekTlsKeyWrap wrap(*keystore, node_id);
-    nvr::tls::CertStore certs(cfg.data_dir / "tls", wrap);
     if (!certs.active()) {
       nvr::log::json({{"level", "error"},
                       {"event", "server.tls_no_certificate"},
@@ -356,6 +357,9 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   routes.clock = &clock;
   routes.sse = &sse;
   routes.netfilter = &netfilter;
+  routes.certs = &certs;
+  routes.node_id = node_id;
+  routes.media_url = media_url;
   config_backup::ConfigBackup cfg_backup(*db, &secrets,
                                          {node_id, cfg.config_file, config_backup::kIterations,
                                           [&config_mac] { config_mac.resealAll(); }});
@@ -391,6 +395,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   sessions.addSink(&sse);
 
   NodeTicketKeys tickets(*keystore, node_id);
+  routes.tickets = &tickets;
   live::DbLadderSource ladder(*db);
   media::MediaDeps media_deps{auth, perms, hub, *index, keyring, &tickets, &ladder};
   media_deps.accept_filter = [&netfilter](const std::string& ip) { return netfilter.admit(ip, "media"); };

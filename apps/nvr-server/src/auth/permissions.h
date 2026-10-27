@@ -21,6 +21,12 @@ class PermissionEvaluator {
   // PLAYBACK 을 허용한 프로파일 가운데 하나라도 제한 0 이면 INT64_MIN(무제한), 아니면 가장 긴 제한.
   // 재생 권한이 아예 없으면 INT64_MAX.
   int64_t playbackFloorUs(const Principal& p, const std::string& camera_id, int64_t now_us);
+  // 카메라에 맞는 규칙(GET /users/{id}/effective 의 "적용된 규칙") — 프로파일 차례. 없는 카메라는 빈 목록.
+  struct AppliedRule {
+    std::string role;  // 프로파일 id
+    nvr::dto::CameraRule rule;
+  };
+  std::vector<AppliedRule> matchingRules(const Principal& p, const std::string& camera_id);
 
  private:
   struct Scope {

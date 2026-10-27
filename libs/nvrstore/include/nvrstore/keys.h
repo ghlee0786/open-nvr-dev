@@ -93,6 +93,18 @@ struct KeyBackup {
   int64_t created_us = 0, expires_us = 0;
 };
 
+// 키 상태(GET /keys 응답 R12.5) — 키 값은 담지 않는다.
+struct KeyStoreStatus {
+  struct Kek {
+    std::string id, state;  // state: active · retiring · retired
+    int64_t created_us = 0;
+    std::optional<int64_t> escrowed_us;
+  };
+  std::string kwk_provider;
+  std::vector<Kek> keks;  // created_us 차례
+  int64_t dek_active = 0, dek_shredded = 0;
+};
+
 class KeyRing;
 
 class KeyStore {
@@ -154,6 +166,9 @@ class KeyStore {
   KeyBackup backup(int retention_days, const std::filesystem::path& dir = {});
   // 이름의 시각 + B 가 now_us 이전인 .nkb 를 지운다. 지운 개수.
   size_t pruneBackups(int retention_days, int64_t now_us, const std::filesystem::path& dir = {});
+  // 폴더의 .nkb 목록(이름의 시각 차례, expires_us = 시각 + B). dir 이 비면 <keys>/backup.
+  std::vector<KeyBackup> backups(int retention_days, const std::filesystem::path& dir = {});
+  KeyStoreStatus status();
 
  private:
   friend class KeyRing;

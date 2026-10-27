@@ -1138,6 +1138,41 @@ size_t KeyStore::pruneBackups(int retention_days, int64_t now_us, const fs::path
   return n;
 }
 
+std::vector<KeyBackup> KeyStore::backups(int retention_days, const fs::path& dir) {
+  const fs::path d = dir.empty() ? impl_->keys_dir / "backup" : dir;
+  const int64_t keep = std::clamp(retention_days, 0, kMaxBackupDays) * kDayUs;
+  std::vector<KeyBackup> out;
+  std::error_code ec;
+  for (const auto& e : fs::directory_iterator(d, ec)) {
+    const auto name = u8(e.path().filename());
+    if (!name.starts_with("keys-") || !name.ends_with(".nkb") || name.size() < 20) continue;
+    if (const auto t = stampUs(std::string_view(name).substr(name.size() - 4 - 15, 15)))
+      out.push_back(KeyBackup{e.path(), *t, *t + keep});
+  }
+  std::sort(out.begin(), out.end(), [](const KeyBackup& a, const KeyBackup& b) { return a.created_us < b.created_us; });
+  return out;
+}
+
+KeyStoreStatus KeyStore::status() {
+  std::lock_guard lk(impl_->mu);
+  auto& I = *impl_;
+  KeyStoreStatus st;
+  st.kwk_provider = I.provider->name();
+  Stmt q(I.db, "SELECT id,state,created_us,escrowed_us FROM kek ORDER BY created_us");
+  while (q.step()) {
+    KeyStoreStatus::Kek k{q.text(0), q.text(1), q.i64(2), std::nullopt};
+    if (!q.isNull(3)) k.escrowed_us = q.i64(3);
+    st.keks.push_back(std::move(k));
+  }
+  Stmt a(I.db, "SELECT COUNT(*) FROM dek");
+  a.step();
+  st.dek_active = a.i64(0);
+  Stmt s(I.db, "SELECT COUNT(*) FROM dek_shredded");
+  s.step();
+  st.dek_shredded = s.i64(0);
+  return st;
+}
+
 // ---------------------------------------------------------------- KeyRing
 
 KeyRing::KeyRing(KeyStore& store, KeyRingOptions opts) : store_(store), opts_(opts) {

@@ -639,6 +639,16 @@ void RecIndex::setVolumeState(int64_t id, const std::string& state, int64_t now_
   Stmt(w_, "UPDATE volumes SET state=?, state_us=? WHERE id=?").bindText(1, state).bind(2, now_us).bind(3, id).run();
 }
 
+bool RecIndex::setVolumeLimits(int64_t id, int max_use_pct, int reserve_gb) {
+  WriteLock lk(*this);
+  Stmt(w_, "UPDATE volumes SET max_use_pct=?, reserve_gb=? WHERE id=?")
+      .bind(1, int64_t{max_use_pct})
+      .bind(2, int64_t{reserve_gb})
+      .bind(3, id)
+      .run();
+  return sqlite3_changes(w_) > 0;
+}
+
 bool RecIndex::isOnline(const std::string& s) { return s == "active" || s == "draining" || s == "drained"; }
 
 // ---------------------------------------------------------------- keys(옛 표)

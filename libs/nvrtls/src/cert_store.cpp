@@ -200,6 +200,12 @@ CertInfo CertStore::stage(const CertBundle& bundle) {
   return infoOf(chain[0].get());
 }
 
+CertInfo CertStore::describe(std::string_view chain_pem) {
+  const auto chain = readCerts(chain_pem);
+  if (chain.empty()) throw std::runtime_error("nvrtls: 인증서가 없다");
+  return infoOf(chain[0].get());
+}
+
 CertInfo CertStore::activate() {
   const auto staged_info = staged();
   if (!staged_info) throw std::runtime_error("nvrtls: staged 인증서가 없다");

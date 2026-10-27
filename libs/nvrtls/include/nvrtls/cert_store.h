@@ -66,6 +66,8 @@ class CertStore {
   CertBundle importPkcs12(std::span<const uint8_t> pkcs12, std::string_view password);
   // 키 쌍 일치 · 유효기간 · 서명 SHA-256 이상 · 키 종류(P-256 또는 RSA 3072 이상)를 검사하고 staged 로 둔다.
   CertInfo stage(const CertBundle& bundle);
+  // 체인 PEM 의 끝 인증서 정보(검사 · 저장 없이). 인증서가 없으면 던진다.
+  static CertInfo describe(std::string_view chain_pem);
   // staged 를 active 로 바꾼다(새 연결부터). staged 가 없으면 던진다.
   CertInfo activate();
   // active 인증서의 만료 시각(UTC epoch µs). active 가 없으면 nullopt.
