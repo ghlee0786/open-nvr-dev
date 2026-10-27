@@ -446,6 +446,10 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   selftests.add(selftest::kcryptoSelfTest());
   selftests.add(selftest::authSelfTest(*db, auth));
   selftests.add(selftest::auditSelfTest(audit));
+  selftests.add(selftest::makeSelfTest("netfilter", [&netfilter] {
+    auto n = netfilter.selfTest();
+    return selftest::SelfTestResult{n.ok, n.detail};
+  }));
   selftests.add(record::makeSelfTestProvider(recorder));
   selftests.add(media::makeSelfTestProvider(media));
   selftests.add(integrity::makeSelfTestProvider(integrity_monitor));
