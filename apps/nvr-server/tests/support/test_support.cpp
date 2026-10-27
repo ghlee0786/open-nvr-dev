@@ -137,6 +137,22 @@ TempDir::TempDir() : path_(fs::temp_directory_path() / ("nvr-test-" + nvr::Uuid:
 }
 
 TempDir::~TempDir() {
+#ifndef _WIN32
+  // systemd-creds KWK 는 노드마다 /etc/credstore.encrypted/nvr-kwk-<node_id> 에 남는다(R1.5) — 이 폴더의 노드가 만든
+  // 자격(keys/kek-*.bin 의 kdf.cred)도 함께 지운다. 옛 공용 nvr-kwk 는 지우지 않는다.
+  std::error_code it_ec;
+  for (fs::recursive_directory_iterator it(path_, it_ec), end; !it_ec && it != end; it.increment(it_ec)) {
+    const auto name = it->path().filename().string();
+    if (name.rfind("kek-", 0) != 0 || it->path().extension() != ".bin") continue;
+    std::ifstream f(it->path(), std::ios::binary);
+    const auto j = nlohmann::json::parse(f, nullptr, false);
+    if (!j.is_object() || !j.contains("kdf") || !j["kdf"].is_object() || !j["kdf"].contains("cred")) continue;
+    const auto cred = j["kdf"]["cred"].get<std::string>();
+    if (cred.rfind("nvr-kwk-", 0) != 0 || cred.find('/') != std::string::npos) continue;
+    std::error_code rm_ec;
+    fs::remove(fs::path("/etc/credstore.encrypted") / cred, rm_ec);
+  }
+#endif
   // 방금 끝낸 자식 프로세스가 파일을 잠깐 쥐고 있을 수 있어(Windows) 몇 번 다시 시도한다.
   for (int i = 0; i < 50; ++i) {
     std::error_code ec;
