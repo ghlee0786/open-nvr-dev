@@ -50,7 +50,8 @@ class IKwkProvider {
 // DPAPI 머신 범위 블롭 <keys_dir>/kwk.dpapi(보조 엔트로피 "nvr-kwk/2/<node_id>", ACL 은 SYSTEM 과 현재 계정만).
 std::unique_ptr<IKwkProvider> makeDpapiKwkProvider();
 #else
-// systemd-creds 자격 nvr-kwk(/etc/credstore.encrypted/nvr-kwk). 읽기는 $CREDENTIALS_DIRECTORY/nvr-kwk 가 먼저다.
+// systemd-creds 자격 nvr-kwk-<node_id>(/etc/credstore.encrypted/nvr-kwk-<node_id>, 노드마다 따로). 이름은 kdf
+// {"cred":"<이름>"} 로 남고, kdf 에 cred 가 없으면(옛 설치) nvr-kwk 다. 읽기는 $CREDENTIALS_DIRECTORY/<이름> 이 먼저다.
 std::unique_ptr<IKwkProvider> makeSystemdKwkProvider();
 #endif
 #ifdef NVR_INSECURE_DEV
