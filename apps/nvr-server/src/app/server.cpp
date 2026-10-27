@@ -383,6 +383,9 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   ingest::registerRoutes(api, sessions);
   routes.sessions = &sessions;
   routes.onvif = &onvif;
+  // PullPoint 이벤트 구독(R5.4) — 임대를 가진 Active 만 · 녹화 대상 카메라만 구독하고, 받은 알림과
+  // camera.event_unavailable 은 events.db 에 둔다(GET /events).
+  onvif::wirePullPoint(onvif, *db, events, [&cluster] { return cluster.isActive(); });
 
   record::Recorder recorder(*db, *index, keyring, record::RecorderOptions{cfg.volumes, *nvr::Uuid::parse(node_uuid)});
   record::StorageManager storage(*index, keyring, *db);
@@ -424,6 +427,17 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   auto bootstrap = [&] {
     if (cfg.bootstrap_admin_password.empty()) return;
     try {
+      // 첫 시동(users 0행)이면 설치 때 받은 첫 관리 단말 IP 를 함께 넣는다(R8.7 · R22.13). 그 뒤에는 관리자가 고친
+      // 목록을 되살리지 않게 다시 넣지 않는다.
+      if (db::UserRepo(*db).empty()) {
+        for (const auto& ip : cfg.bootstrap.mgmt_ips)
+          if (auto err = auth.addMgmtTerminal(ip, "설치"); !err.empty())
+            nvr::log::json({{"level", "error"}, {"event", "server.bootstrap_mgmt_ip_failed"}, {"ip", ip}, {"error", err}});
+        if (cfg.bootstrap.mgmt_ips.empty())
+          nvr::log::json({{"level", "warn"},
+                          {"event", "server.bootstrap_mgmt_ip_missing"},
+                          {"hint", "설정 bootstrap.mgmt_ips 에 첫 관리 단말 IP 를 둔다(로컬 복구: nvr-server admin mgmt-ip add <ip>)"}});
+      }
       auth.bootstrapAdmin(cfg.bootstrap.admin_username, cfg.bootstrap_admin_password);
     } catch (const std::exception& e) {
       nvr::log::json({{"level", "error"}, {"event", "server.bootstrap_admin_failed"}, {"error", e.what()}});

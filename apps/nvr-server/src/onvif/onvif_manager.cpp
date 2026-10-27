@@ -409,6 +409,21 @@ json OnvifManager::discover(int timeout_ms) {
   return out;
 }
 
+void wirePullPoint(OnvifManager& mgr, db::Database& db, nvr::store::EventIndex& events, std::function<bool()> holds) {
+  mgr.setLeaseHolder(std::move(holds));
+  mgr.setRecordingFilter([&db](const std::string& id) {
+    auto c = db::CameraRepo(db).get(id);
+    return c && c->enabled && c->recording.mode != "off";
+  });
+  mgr.setEventSink([&events](const nvr::dto::Event& e) {
+    try {
+      events.insert(e);
+    } catch (const std::exception& ex) {
+      nvr::log::json({{"level", "warn"}, {"cam", e.camera_id}, {"msg", "이벤트 저장 실패"}, {"detail", ex.what()}});
+    }
+  });
+}
+
 // ---- 라우트 ----
 
 namespace {

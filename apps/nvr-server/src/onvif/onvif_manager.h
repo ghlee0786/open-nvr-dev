@@ -15,6 +15,7 @@
 #include "api/api_server.h"
 #include "common/common/interfaces.h"
 #include "db/database.h"
+#include "nvrstore/event_index.h"
 #include "onvif/discovery.h"
 #include "onvif/pullpoint.h"
 
@@ -107,6 +108,11 @@ class OnvifManager {
   std::jthread reconciler_;
   std::jthread refresher_;  // 마지막에 선언 — 먼저 멈춘다
 };
+
+// 서버 조립의 PullPoint 배선(R5.4): holds(이 노드가 임대를 가진 Active 인가)가 참일 때만 · 녹화 대상(사용 ·
+// recording.mode 가 off 아님) 카메라만 구독하고, 받은 알림과 camera.event_unavailable 을 events 에 넣는다(GET /events).
+// startupCheck 전에 부른다.
+void wirePullPoint(OnvifManager& mgr, db::Database& db, nvr::store::EventIndex& events, std::function<bool()> holds);
 
 // POST /api/v1/discovery/scan · GET /api/v1/discovery/:scan_id · POST /api/v1/discovery/probe(camera.discover),
 // POST · GET /api/v1/cameras/:id/probe(camera.manage)

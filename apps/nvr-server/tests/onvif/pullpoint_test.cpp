@@ -458,3 +458,42 @@ TEST_F(PullPointManagerTest, OnlyLeaseHolderSubscribesRecordedPullPointCameras) 
   EXPECT_EQ(mgr.eventStatus(id)["state"], "idle");
   EXPECT_TRUE(lastSubscription(id).is_null());
 }
+
+// 서버 조립 배선(wirePullPoint, 작업 목록 N4): Standby(임대 없음)는 구독하지 않고, Active 는 녹화 대상 카메라만 구독해
+// 받은 알림을 events.db(GET /events 가 읽는 EventIndex)에 둔다.
+TEST_F(PullPointManagerTest, ServerWiringStoresEventsOnlyOnActiveForRecordedCameras) {
+  FakeEventDevice dev;
+  auto id = addCamera(dev.eventsUrl(), true);
+  auto not_recorded = addCamera(dev.eventsUrl(), true);
+  {
+    auto c = db::CameraRepo(*db_).get(not_recorded).value();
+    c.recording.mode = "off";
+    db::CameraRepo(*db_).put(c, std::nullopt);
+  }
+  auto events = nvr::store::EventIndex::open(dir_.path() / "events.db");
+  std::atomic<bool> active{false};
+  onvif::OnvifManager mgr(*db_, nullptr);
+  auto opts = shortOptions();
+  opts.reconcile_interval = 1h;  // 맞춤은 시험이 직접 부른다
+  mgr.setPullPointOptions(opts);
+  onvif::wirePullPoint(mgr, *db_, *events, [&] { return active.load(); });
+  mgr.startupCheck();
+  mgr.reconcileSubscriptions();
+  EXPECT_EQ(mgr.eventStatus(id)["state"], "idle");
+  EXPECT_TRUE(dev.requests().empty());  // Standby
+
+  active = true;
+  mgr.reconcileSubscriptions();
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return mgr.eventStatus(id)["state"] == "subscribed"; }, 30s));
+  EXPECT_EQ(mgr.eventStatus(not_recorded)["state"], "idle");  // recording.mode off
+  EXPECT_EQ(dev.count("CreatePullPointSubscription"), 1);
+
+  dev.pushMotion();
+  nvr::store::EventIndex::Query q;
+  q.cameras = {id};
+  q.types = {"motion"};
+  std::vector<dto::Event> found;
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return !(found = events->search(q).first).empty(); }, 30s));
+  EXPECT_EQ(found[0].source, "onvif");
+  EXPECT_EQ(found[0].data["state"], "on");
+}
