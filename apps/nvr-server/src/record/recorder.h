@@ -44,6 +44,10 @@ class Recorder : public IFrameSink {
   void onFrame(const std::string& camera_id, int stream, std::shared_ptr<const nvr::Frame> frame) override;
   void onChannelDown(const std::string& camera_id, int stream) override;
 
+  // 자체시험(V8 record 항목): 시작했고 볼륨마다 쓰기 스레드가 있으며 볼륨에 시험 파일을 쓰고 지울 수 있는가.
+  // detail 에 사람이 읽는 요약(실패면 사유)을 둔다.
+  bool selfTest(std::string* detail);
+
  private:
   struct Item;
   struct Camera;

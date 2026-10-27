@@ -47,9 +47,12 @@ struct MediaDeps {
   int revalidate_ms = 0;
   bool no_revoke_notify = false;
   std::function<int64_t()> now_us;
-  auth::AuditLog* audit = nullptr;  // perm.revoke 를 쓸 곳. 없으면 AuthService 에 걸린 감사(setAudit)
+  auth::AuditLog* audit = nullptr;  // perm.revoke · client.* · auth.token_reuse 를 쓸 곳. 없으면 AuthService 에 걸린 감사
   // 접속 허용 · 차단 목록(netfilter, V6) — TCP 를 받은 직후 · TLS 전에 출발지 IP 로 부른다. false 면 바로 닫는다.
   std::function<bool(const std::string& ip)> accept_filter;
+  // HELLO 토큰이 받아들여지지 않은 까닭(auth.token_reuse 의 reason: revoked · expired · unknown)을 토큰 해시로 묻는다.
+  // 없거나 빈 값을 돌려주면 unknown.
+  std::function<std::string(const std::string& token_hash)> token_reject_reason;
 };
 
 // 라이브 프레임의 서버 내부 지연(tx_us − rx_us, catch_up 제외) 최근 표본의 분포
@@ -70,6 +73,8 @@ class MediaServer {
   void stop();
   uint16_t port() const;
   LatencyStats liveLatency() const;
+  // 자체시험(V8 media 항목): 수신 소켓이 열려 있고 io 스레드가 도는가. detail = 포트 · 연결(세션) 수.
+  bool selfTest(std::string* detail) const;
 
  private:
   struct Impl;

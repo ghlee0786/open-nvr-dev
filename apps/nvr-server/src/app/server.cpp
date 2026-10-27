@@ -28,11 +28,14 @@
 #include "ingest/camera_session_manager.h"
 #include "ingest/routes.h"
 #include "integrity/config_mac.h"
+#include "integrity/identity.h"
 #include "integrity/integrity_monitor.h"
+#include "integrity/selftest.h"
 #include "live/ladder.h"
 #include "live/live_hub.h"
 #include "media/endpoint_routes.h"
 #include "media/media_server.h"
+#include "media/selftest.h"
 #include "media/ticket.h"
 #include "net/netfilter.h"
 #include "nvrcore/encoding.h"
@@ -45,8 +48,13 @@
 #include "nvrtls/tls_provider.h"
 #include "onvif/onvif_manager.h"
 #include "playback/routes.h"
+#include "record/paths.h"
 #include "record/recorder.h"
+#include "record/selftest.h"
 #include "record/storage_manager.h"
+#include "record/volume_watch.h"
+#include "selftest/builtin.h"
+#include "selftest/registry.h"
 
 namespace nvr::server::app {
 
@@ -88,6 +96,34 @@ std::string readFile(const fs::path& p) {
 }
 
 std::string hostFor(const std::string& bind) { return bind == "0.0.0.0" ? "127.0.0.1" : bind; }
+
+// audit.start 의 구성 — 다음 시동이 time.* 변경(time.config)을 이것과 견준다.
+json startConfig(const Config& cfg, const std::string& node_id) {
+  json vols = json::array();
+  for (const auto& v : cfg.volumes) vols.push_back(record::utf8Path(v));
+  return {{"node", node_id},
+          {"profile", cfg.product.profile},
+          {"bind", cfg.bind},
+          {"api_port", cfg.api_port},
+          {"media_port", cfg.media_port},
+          {"tls", cfg.tls.enabled},
+          {"cluster_role", cfg.cluster.role},
+          {"volumes", vols},
+          {"time", {{"ntp_servers", cfg.time.ntp_servers}}}};
+}
+
+// 마지막 audit.start 행의 detail(없으면 null). 옛 nvr.db 표는 detail 을 {result, reason, detail} 문자열로 싣는다.
+json lastStartDetail(auth::AuditLog& audit) {
+  auth::AuditQuery q;
+  q.action = "audit.start";
+  q.limit = 1;
+  const json rows = audit.list(q);
+  if (rows.empty()) return nullptr;
+  json d = rows[0].value("detail", json(nullptr));
+  if (d.is_string()) d = json::parse(d.get<std::string>(), nullptr, false);
+  if (d.is_object() && d.contains("result") && d.contains("detail")) d = d["detail"];
+  return d.is_object() ? d : json(nullptr);
+}
 
 // 구독 콜백(쓰기 스레드 · 복제 스레드)과 역할 콜백(클러스터 스레드)은 표시만 하고, 실제 처리는 주 루프가 한다 —
 // 콜백 안에서 수집 관리자나 DB 잠금을 잡아 서로 기다리는 일을 피하려는 것이다.
@@ -191,6 +227,13 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
     audit_key.assign(k.key.data(), k.key.data() + k.key.size());
   }
   auth::AuditLog audit(*db, std::move(audit_key));
+  // kcrypto 호출 실패(crypto.op_failed · keygen_failed)를 이 감사 로그에 모은다 — 감사 로그보다 먼저 뗀다.
+  auth::setCryptoFailureAudit(&audit);
+  struct CryptoAuditDetach {
+    ~CryptoAuditDetach() { auth::setCryptoFailureAudit(nullptr); }
+  } crypto_audit_detach;
+  // 식별 정보(V5)는 시동 때 한 번 계산한다 — /system/version 은 이 값을 그대로 낸다.
+  integrity::productIdentity();
 
   clock::ClockMonitorOptions clock_opts;
   clock_opts.ntp_servers = cfg.time.ntp_servers;
@@ -211,6 +254,18 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
       audit.write(ae);
     } catch (const std::exception& e) {
       nvr::log::json({{"level", "error"}, {"event", "clock.unsynced_record_failed"}, {"error", e.what()}});
+    }
+  };
+  clock.on_step = [&](const json& data) {
+    nvr::log::json({{"level", "warn"}, {"event", "clock.step"}, {"data", data}});
+    try {
+      auth::AuditEvent ae;
+      ae.action = "clock.step";
+      ae.target = "server";
+      ae.detail = data;
+      audit.write(ae);
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "error"}, {"event", "clock.step_record_failed"}, {"error", e.what()}});
     }
   };
   api::SseHub sse(*db, auth, perms);  // api 보다 먼저 만든다 — 스트림 스레드가 api.stop 까지 허브를 쓴다
@@ -326,6 +381,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   live::DbLadderSource ladder(*db);
   media::MediaDeps media_deps{auth, perms, hub, *index, keyring, &tickets, &ladder};
   media_deps.accept_filter = [&netfilter](const std::string& ip) { return netfilter.admit(ip, "media"); };
+  media_deps.audit = &audit;
   media::MediaServer media(media_deps);
   routes.media = &media;
   media::registerEndpointRoutes(api, perms, tickets, {media_url, node_id});
@@ -383,7 +439,42 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
     }
   };
 
+  record::VolumeWatch volume_watch(cfg.volumes, &audit);
+
+  // 자체시험(V8) — 시동 때 · 하루 1회(무결성 검사와 같은 주기) · POST /system/selftest. 항목을 더할 때는 add 한 줄.
+  selftest::SelfTestRegistry selftests(&audit);
+  selftests.add(selftest::kcryptoSelfTest());
+  selftests.add(selftest::authSelfTest(*db, auth));
+  selftests.add(selftest::auditSelfTest(audit));
+  selftests.add(record::makeSelfTestProvider(recorder));
+  selftests.add(media::makeSelfTestProvider(media));
+  selftests.add(integrity::makeSelfTestProvider(integrity_monitor));
+  selftests.add(selftest::tlsSelfTest(tls));
+  // 암호(kcrypto) · 무결성 실패는 모듈의 기존 대응(ERROR · 관리 쓰기 제한)이 이미 돈다. 그 밖의 항목 실패는 경보(심각) —
+  // 관리 쓰기는 막지 않는다(R21.7).
+  selftests.on_failure = [&](const json& report) {
+    json failed = json::array();
+    for (const auto& i : report["items"])
+      if (!i["ok"].get<bool>() && i["name"] != "kcrypto" && i["name"] != "integrity") failed.push_back(i);
+    if (failed.empty()) return;
+    nvr::log::json({{"level", "critical"}, {"event", "system.selftest_failed"}, {"items", failed}});
+    try {
+      nvr::dto::Event ev;
+      ev.id = nvr::Uuid::generate().str();
+      ev.type = "system.selftest_failed";
+      ev.severity = 3;
+      ev.start_us = nvr::nowUs();
+      ev.source = "server";
+      ev.data = {{"items", failed}, {"trigger", report["trigger"]}};
+      events.insert(ev);
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "error"}, {"event", "system.selftest_event_failed"}, {"error", e.what()}});
+    }
+  };
+  routes.selftest = &selftests;
+
   auto shutdown = [&] {
+    selftests.stop();
     sse.stop();
     api.stop();
     media.stop();
@@ -397,6 +488,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   };
 
   recorder.start();
+  volume_watch.poll();
   clock.start();
   // 역할을 정하고 admin 을 만든 뒤에 REST 를 연다 — 첫 하트비트가 닿지 않는 피어를 기다리는 동안 들어온 로그인이
   // 아직 없는 admin 때문에 실패하지 않게.
@@ -425,8 +517,37 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
                   {"epoch", cluster.epoch()},
                   {"api", self_url},
                   {"media", media_url}});
+  // audit.start(V4) — 정상 종료 표지가 남아 있으면 앞 실행이 비정상 종료다(serviceStarted 가 표지를 새로 쓰기 전에 본다).
+  // time.* 가 앞 시동과 다르면 time.config(이전 → 이후)를 먼저 남긴다 — time.* 는 서버 밖(설치 관리자 · 설정 파일)에서 바뀐다.
+  try {
+    std::error_code ec;
+    const bool abnormal = fs::exists(cfg.data_dir / kRunMarkerFile, ec);
+    const json config = startConfig(cfg, node_id);
+    const json prev = lastStartDetail(audit);
+    if (prev.is_object() && prev.contains("config") && prev["config"].value("time", json(nullptr)) != config["time"]) {
+      auth::AuditEvent tc;
+      tc.action = "time.config";
+      tc.target = "time";
+      tc.detail = {{"before", prev["config"].value("time", json(nullptr))}, {"after", config["time"]}};
+      audit.write(tc);
+    }
+    const json& id = integrity::productIdentity();
+    auth::AuditEvent as;
+    as.action = "audit.start";
+    as.target = node_id;
+    as.detail = {{"version", id["version"]},
+                 {"build", id["build"]},
+                 {"commit", id["commit"]},
+                 {"previous", abnormal ? "abnormal" : "normal"},
+                 {"config", config}};
+    audit.write(as);
+  } catch (const std::exception& e) {
+    nvr::log::json({{"level", "error"}, {"event", "audit.start_record_failed"}, {"error", e.what()}});
+  }
   serviceStarted(routes);
   doctorStartup(routes);
+  selftests.run("startup");
+  selftests.start(std::chrono::hours(24));
 
   auto next_storage = std::chrono::steady_clock::now();
   while (!stop) {
@@ -462,6 +583,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
     }
     if (std::chrono::steady_clock::now() >= next_storage) {
       next_storage = std::chrono::steady_clock::now() + kStorageInterval;
+      volume_watch.poll();
       try {
         storage.enforce(nvr::nowUs());
       } catch (const std::exception& e) {
@@ -475,6 +597,15 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
 
   serviceStopping();
   nvr::log::json({{"event", "server.stop"}, {"node", node_id}});
+  try {
+    auth::AuditEvent ae;
+    ae.action = "audit.stop";
+    ae.target = node_id;
+    ae.reason = "normal";
+    audit.write(ae);
+  } catch (const std::exception& e) {
+    nvr::log::json({{"level", "error"}, {"event", "audit.stop_record_failed"}, {"error", e.what()}});
+  }
   shutdown();
   nvr::log::get()->flush();
   return 0;

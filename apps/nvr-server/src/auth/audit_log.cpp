@@ -8,6 +8,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <string_view>
+#include <variant>
 
 #include "nvrcore/encoding.h"
 #include "nvrcore/log.h"
@@ -46,6 +47,8 @@ struct CategoryRule {
 constexpr CategoryRule kCategories[] = {
     {"auth.", "auth"},
     {"session.", "auth"},
+    {"client.connect", "auth"},
+    {"client.disconnect", "auth"},
     {"perm.", "perm"},
     {"user.", "perm"},
     {"role.", "perm"},
@@ -67,10 +70,14 @@ constexpr CategoryRule kCategories[] = {
     {"rec.", "retention"},
     {"crypto.shred", "retention"},
     {"storage.volume_failed", "retention"},
+    {"storage.volume_attach", "retention"},
+    {"storage.volume_detach", "retention"},
     {"storage.retention_shortfall", "retention"},
     {"crypto.", "security"},
     {"tls.", "security"},
     {"system.clock_unsynced", "security"},
+    {"clock.step", "security"},
+    {"system.selftest", "security"},
     {"system.unclean_shutdown", "security"},
     {"integrity.", "security"},
     {"config.reseal", "security"},
@@ -253,6 +260,124 @@ std::string csvValue(const json& v) {
   return csvField(v.dump());
 }
 
+// ---- 조회 조건(AuditQuery) → SQL ----
+
+// 조회가 쓰는 열 식 — audit.db 는 열 그대로, 옛 nvr.db 표는 detail 에 실은 result · reason 과 카탈로그 분류 식이다.
+struct QueryCols {
+  std::string seq, ts, user_id, username, action, target, result, reason, category;
+};
+
+using SqlArg = std::variant<int64_t, std::string>;
+
+struct QuerySql {
+  std::string where;  // "WHERE …"
+  std::string order;  // "ORDER BY …"
+  std::vector<SqlArg> args;
+};
+
+// "a, b,,c" → {a, b, c}
+std::vector<std::string> splitValues(const std::string& s) {
+  std::vector<std::string> out;
+  size_t i = 0;
+  while (i <= s.size()) {
+    const size_t j = std::min(s.find(',', i), s.size());
+    std::string v = s.substr(i, j - i);
+    v.erase(0, v.find_first_not_of(' '));
+    v.erase(v.find_last_not_of(' ') + 1);
+    if (!v.empty()) out.push_back(std::move(v));
+    i = j + 1;
+  }
+  return out;
+}
+
+QuerySql buildQuery(const AuditQuery& q, const QueryCols& c) {
+  QuerySql out;
+  std::vector<std::string> conds;
+  std::vector<SqlArg> filter_args;
+  auto anyOf = [&](std::initializer_list<const std::string*> cols, const std::string& raw) {
+    const auto vals = splitValues(raw);
+    if (vals.empty()) return;
+    std::string marks;
+    for (size_t i = 0; i < vals.size(); ++i) marks += i ? ",?" : "?";
+    std::string cond;
+    for (const std::string* col : cols) {
+      cond += (cond.empty() ? "" : " OR ") + *col + " IN (" + marks + ")";
+      filter_args.insert(filter_args.end(), vals.begin(), vals.end());
+    }
+    conds.push_back("(" + cond + ")");
+  };
+  anyOf({&c.username, &c.user_id}, q.user);
+  anyOf({&c.action}, q.action);
+  anyOf({&c.result}, q.result);
+  anyOf({&c.category}, q.category);
+  if (!q.target.empty()) {
+    conds.push_back("(" + c.target + "=?)");
+    filter_args.emplace_back(q.target);
+  }
+  if (!q.q.empty()) {
+    conds.push_back("(instr(lower(COALESCE(" + c.target + ",'')), lower(?))>0 OR instr(lower(COALESCE(" + c.reason +
+                    ",'')), lower(?))>0)");
+    filter_args.emplace_back(q.q);
+    filter_args.emplace_back(q.q);
+  }
+  out.where = "WHERE 1=1";
+  if (q.from_us) {
+    out.where += " AND " + c.ts + ">=?";
+    out.args.emplace_back(q.from_us);
+  }
+  if (q.to_us) {
+    out.where += " AND " + c.ts + "<?";
+    out.args.emplace_back(q.to_us);
+  }
+  if (!conds.empty()) {
+    std::string joined;
+    for (const auto& cond : conds) joined += (joined.empty() ? "" : (q.match_any ? " OR " : " AND ")) + cond;
+    out.where += " AND (" + joined + ")";
+  }
+  out.args.insert(out.args.end(), filter_args.begin(), filter_args.end());
+  const std::string dir = q.order == "asc" ? " ASC" : " DESC";
+  const std::string* key = &c.ts;
+  if (q.sort == "seq") key = &c.seq;
+  else if (q.sort == "user") key = &c.username;
+  else if (q.sort == "action") key = &c.action;
+  else if (q.sort == "result") key = &c.result;
+  else if (q.sort == "category") key = &c.category;
+  out.order = "ORDER BY " + *key + dir + (key == &c.seq ? "" : ", " + c.seq + dir);
+  return out;
+}
+
+// 카탈로그 표(kCategories)를 SQL CASE 식으로 — 옛 표에는 category 열이 없다.
+std::string categorySql(const std::string& action) {
+  std::string out = "CASE";
+  for (const auto& r : kCategories) {
+    const std::string code(r.code);
+    out += r.code.back() == '.'
+               ? " WHEN substr(" + action + ",1," + std::to_string(code.size()) + ")='" + code + "'"
+               : " WHEN " + action + "='" + code + "'";
+    out += " THEN '" + std::string(r.category) + "'";
+  }
+  return out + " ELSE 'config' END";
+}
+
+const QueryCols& auditDbCols() {
+  static const QueryCols c{"seq", "ts_us", "user_id", "username", "action", "target", "result", "reason", "category"};
+  return c;
+}
+
+// 옛 표의 detail 은 legacyWrite 의 {result, reason, detail} JSON 이거나 옛 호출부의 문자열(거부 코드)이다.
+const QueryCols& legacyCols() {
+  static const QueryCols c{"id",
+                           "ts_us",
+                           "user_id",
+                           "username",
+                           "action",
+                           "target",
+                           "COALESCE(NULLIF(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.result') END,''),'ok')",
+                           "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.reason') ELSE detail END)",
+                           categorySql("action")};
+  return c;
+}
+
 // ---- 옛 nvr.db audit 표(옛 생성자) ----
 
 std::vector<uint8_t> legacyBlob(const json& v) {
@@ -286,6 +411,12 @@ void legacyInsert(db::Database& db, const std::vector<uint8_t>& key, const std::
 }
 
 }  // namespace
+
+bool auditSortValid(const std::string& sort) {
+  for (const char* v : {"ts", "seq", "user", "action", "result", "category"})
+    if (sort == v) return true;
+  return false;
+}
 
 std::string auditCategoryOf(const std::string& action) {
   for (const auto& r : kCategories) {
@@ -547,9 +678,7 @@ void AuditLog::denied(const std::string& user_id, const std::string& username, c
     }
     if (it != denied_.end() && it->second.suppressed > 0) {
       flush = it->second.ev;
-      flush->detail = {{"count", it->second.suppressed},
-                       {"from_us", it->second.start_us},
-                       {"to_us", it->second.start_us + kDeniedWindowUs}};
+      flush->detail = bundleDetail(it->second, it->second.suppressed);
     }
     ev.action = "access.denied";
     ev.category = "view";
@@ -566,6 +695,40 @@ void AuditLog::denied(const std::string& user_id, const std::string& username, c
   write(ev);
 }
 
+json AuditLog::bundleDetail(const Bundle& b, int64_t count) {
+  json d = b.ev.detail.is_object() ? b.ev.detail : json::object();
+  d["count"] = count;
+  d["from_us"] = b.start_us;
+  d["to_us"] = b.start_us + kDeniedWindowUs;
+  return d;
+}
+
+void AuditLog::writeBundled(const std::string& key, const AuditEvent& ev) {
+  const int64_t t = now();
+  // access.denied 의 키(user \x1f username \x1f target)와 겹치지 않게 앞에 \x1e 를 붙인다.
+  const std::string k = '\x1e' + key;
+  std::optional<AuditEvent> flush;
+  {
+    std::lock_guard lk(denied_mu_);
+    auto it = denied_.find(k);
+    if (it != denied_.end() && t - it->second.start_us < kDeniedWindowUs) {
+      ++it->second.suppressed;
+      return;
+    }
+    if (it != denied_.end() && it->second.suppressed > 0) {
+      flush = it->second.ev;
+      flush->detail = bundleDetail(it->second, it->second.suppressed);
+    }
+    denied_[k] = Bundle{t, 0, ev};
+  }
+  if (flush) write(*flush);
+  AuditEvent first = ev;
+  json d = ev.detail.is_object() ? ev.detail : json::object();
+  d["count"] = 1;
+  first.detail = std::move(d);
+  write(first);
+}
+
 void AuditLog::flushDenied(bool all) {
   const int64_t t = now();
   std::vector<AuditEvent> out;
@@ -578,9 +741,7 @@ void AuditLog::flushDenied(bool all) {
       }
       if (it->second.suppressed > 0) {
         AuditEvent ev = it->second.ev;
-        ev.detail = {{"count", it->second.suppressed},
-                     {"from_us", it->second.start_us},
-                     {"to_us", it->second.start_us + kDeniedWindowUs}};
+        ev.detail = bundleDetail(it->second, it->second.suppressed);
         out.push_back(std::move(ev));
       }
       it = denied_.erase(it);
@@ -824,6 +985,39 @@ bool AuditLog::verifyChain() {
   return verify()["ok"].get<bool>();
 }
 
+bool AuditLog::selfTest(std::string* detail) {
+  AuditEvent probe;
+  probe.action = "audit.selftest";
+  probe.category = "audit";
+  probe.target = "audit.db";
+  if (!write(probe)) {
+    *detail = "감사 행을 쓸 수 없다(저장소가 가득 찼다)";
+    return false;
+  }
+  bool chain_ok = false;
+  if (legacy_) {
+    chain_ok = verifyChain();
+  } else {
+    int64_t last = 0;
+    {
+      std::lock_guard lk(mu_);
+      last = last_seq_;
+    }
+    chain_ok = verify(std::max<int64_t>(last - 999, 1))["ok"].get<bool>();
+  }
+  const auto cap = capacity();
+  if (!chain_ok) {
+    *detail = "감사 체인 확인 실패";
+    return false;
+  }
+  if (!legacy_ && cap.level == "full") {
+    *detail = "감사 저장소가 가득 찼다";
+    return false;
+  }
+  *detail = legacy_ ? "쓰기 · 체인 확인" : "쓰기 · 체인 확인 · 용량 " + std::to_string(cap.used_pct) + "% (" + cap.level + ")";
+  return true;
+}
+
 json AuditLog::rowJson(const json& r) const {
   json out = r;
   out["chain"] = nvr::hexEncode(legacyBlob(r["chain"]));
@@ -834,23 +1028,25 @@ json AuditLog::list(const AuditQuery& q) {
   json out = json::array();
   const int limit = std::max(q.limit, 1);
   if (legacy_) {
-    for (auto& r : legacy_->query("SELECT * FROM audit WHERE (?=0 OR ts_us>=?) AND (?=0 OR ts_us<?) "
-                                  "AND (?='' OR username=? OR user_id=?) AND (?='' OR action=?) "
-                                  "AND (?='' OR target=?) ORDER BY id DESC LIMIT ?",
-                                  {q.from_us, q.from_us, q.to_us, q.to_us, q.user, q.user, q.user, q.action, q.action,
-                                   q.target, q.target, limit}))
+    const auto sql = buildQuery(q, legacyCols());
+    std::vector<json> args;
+    for (const auto& a : sql.args) std::visit([&](const auto& v) { args.emplace_back(v); }, a);
+    args.emplace_back(limit);
+    for (auto& r : legacy_->query("SELECT * FROM audit " + sql.where + " " + sql.order + " LIMIT ?", args))
       out.push_back(rowJson(r));
     return out;
   }
+  const auto sql = buildQuery(q, auditDbCols());
   std::lock_guard lk(mu_);
-  Stmt s(db_, std::string("SELECT ") + kCols +
-                  " FROM audit WHERE (?=0 OR ts_us>=?) AND (?=0 OR ts_us<?) AND (?='' OR username=? OR user_id=?) "
-                  "AND (?='' OR action=?) AND (?='' OR result=?) AND (?='' OR category=?) AND (?='' OR target=?) "
-                  "ORDER BY seq DESC LIMIT ?");
-  s.bind(1, q.from_us).bind(2, q.from_us).bind(3, q.to_us).bind(4, q.to_us);
-  s.bindText(5, q.user).bindText(6, q.user).bindText(7, q.user).bindText(8, q.action).bindText(9, q.action);
-  s.bindText(10, q.result).bindText(11, q.result).bindText(12, q.category).bindText(13, q.category);
-  s.bindText(14, q.target).bindText(15, q.target).bind(16, int64_t{limit});
+  Stmt s(db_, std::string("SELECT ") + kCols + " FROM audit " + sql.where + " " + sql.order + " LIMIT ?");
+  int i = 1;
+  for (const auto& a : sql.args) {
+    if (const auto* n = std::get_if<int64_t>(&a))
+      s.bind(i++, *n);
+    else
+      s.bindText(i++, std::get<std::string>(a));
+  }
+  s.bind(i, int64_t{limit});
   while (s.step()) {
     Row r = readRow(s);
     json detail = r.detail.empty() ? json(nullptr) : json::parse(r.detail, nullptr, false);
@@ -943,6 +1139,72 @@ json AuditLog::inspections(int limit) {
                    {"action", nullable(s.text(6))},
                    {"ts_us", s.i64(7)}});
   return out;
+}
+
+// ---- kcrypto 실패 감사 ----
+
+namespace {
+std::atomic<AuditLog*> g_crypto_audit{nullptr};
+
+void recordCryptoFailure(const char* action, const char* what_key, const char* what, int rc, bool bundled) {
+  const std::string code = kcRcName(rc);
+  const char* state = "UNKNOWN";
+  switch (kc_get_state()) {
+    case KC_STATE_POWER_OFF: state = "POWER_OFF"; break;
+    case KC_STATE_SELF_TEST: state = "SELF_TEST"; break;
+    case KC_STATE_APPROVED: state = "APPROVED"; break;
+    case KC_STATE_ERROR: state = "ERROR"; break;
+  }
+  const std::string why = kc_last_error();
+  nvr::log::json({{"level", kc_get_state() == KC_STATE_ERROR ? "critical" : "error"},
+                  {"event", action},
+                  {what_key, what},
+                  {"code", code},
+                  {"module_state", state},
+                  {"error", why}});
+  AuditLog* audit = g_crypto_audit.load();
+  if (!audit) return;
+  AuditEvent ev;
+  ev.action = action;
+  ev.target = what;
+  ev.result = "failed";
+  ev.reason = code;
+  ev.detail = {{what_key, what}, {"code", code}, {"rc", rc}, {"module_state", state}};
+  try {
+    if (bundled)
+      audit->writeBundled(std::string(action) + "|" + what, ev);
+    else
+      audit->write(ev);
+  } catch (const std::exception& e) {
+    // 모듈이 ERROR 면 감사 체인(HMAC)도 계산할 수 없다 — 위의 로그가 남는다.
+    nvr::log::json({{"level", "critical"}, {"event", "audit.crypto_failure_unrecorded"}, {"action", action},
+                    {"error", e.what()}});
+  }
+}
+}  // namespace
+
+std::string kcRcName(int rc) {
+  switch (rc) {
+    case KC_OK: return "KC_OK";
+    case KC_ERR_STATE: return "KC_ERR_STATE";
+    case KC_ERR_PARAM: return "KC_ERR_PARAM";
+    case KC_ERR_AUTH: return "KC_ERR_AUTH";
+    case KC_ERR_SELFTEST: return "KC_ERR_SELFTEST";
+    case KC_ERR_ENTROPY: return "KC_ERR_ENTROPY";
+  }
+  return "rc=" + std::to_string(rc);
+}
+
+void setCryptoFailureAudit(AuditLog* audit) { g_crypto_audit = audit; }
+
+int cryptoCheck(const char* op, int rc) {
+  if (rc != KC_OK) recordCryptoFailure("crypto.op_failed", "op", op, rc, true);
+  return rc;
+}
+
+int keygenCheck(const char* kind, int rc) {
+  if (rc != KC_OK) recordCryptoFailure("crypto.keygen_failed", "kind", kind, rc, false);
+  return rc;
 }
 
 }  // namespace nvr::server::auth

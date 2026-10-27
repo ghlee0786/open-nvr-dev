@@ -4,6 +4,7 @@
 // --reseal-config 는 설정 MAC 을 다시 봉인하고 끝난다. --set-profile 은 product.profile(무결성 검사 범위, PRD R21.8)을
 // 바꾸고 설정 MAC 을 다시 봉인한 뒤 끝난다.
 // `admin netfilter off` 는 접속 허용 · 차단 목록을 끄는 로컬 복구 명령(OS 관리자 · 감사)이다.
+// --version 은 제품 · 구성요소 식별 정보(V5 — 실행 파일 · kcrypto 해시 · 매니페스트 해시 · OpenSSL 버전)를 JSON 으로 내고 끝난다.
 // --validate-setup · --install-service · --uninstall-service · --doctor 는 설치 관리자가 부르는 운영 명령이다(R22).
 // KEK 는 설정 key_store 의 KWK 공급자로 연다 — 패스프레이즈를 설정 · 환경 변수 · 명령줄 · 대화형으로 받지 않는다
 // (개발 빌드의 시험 모드만 key_store.test_passphrase).
@@ -38,6 +39,7 @@
 #include "app/service_host.h"
 #include "app/validate_setup.h"
 #include "cluster/force_active.h"
+#include "integrity/identity.h"
 #include "integrity/profile_command.h"
 #include "integrity/reseal_command.h"
 #include "net/netfilter_command.h"
@@ -83,6 +85,12 @@ int main(int argc, char** argv) {
   // 설치 관리자의 즉시 검사는 설정 파일 · 키 저장소 없이 돈다(임시 폴더에 풀어 부른다) — 설정 · kc_init 보다 먼저.
   if (argc >= 2 && std::string(argv[1]) == "--validate-setup")
     return app::runValidateSetup(std::vector<std::string>(argv + 2, argv + argc));
+  // 식별 정보는 설정 · 키 없이 낸다. 해시는 kcrypto 로 계산한다 — 자가시험이 실패하면 해시는 null 이고 종료 코드는 1.
+  if (argc == 2 && std::string(argv[1]) == "--version") {
+    const bool kc_ok = kc_init() == KC_OK;
+    std::cout << integrity::productIdentity().dump(2) << "\n";
+    return kc_ok ? 0 : 1;
+  }
 
   const nvr::Edition& ed = nvr::Edition::current();
   // 다른 판의 인자(설치판의 --data-dir 등 · 개발 판의 --install-service)는 다른 인자보다 먼저 거부한다.
@@ -160,7 +168,8 @@ int main(int argc, char** argv) {
                  "       nvr-server [--config <nvr-server.json>] admin netfilter off\n"
                  "       nvr-server [--config <nvr-server.json>] cluster force-active --reason <사유>\n"
               << (ed.isDev() ? "" : "       nvr-server [--config <nvr-server.json>] --install-service | --uninstall-service\n")
-              << "       nvr-server --validate-setup <값 JSON> --out <결과 JSON>\n";
+              << "       nvr-server --validate-setup <값 JSON> --out <결과 JSON>\n"
+                 "       nvr-server --version\n";
     return 2;
   }
 

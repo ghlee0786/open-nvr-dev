@@ -7,6 +7,9 @@
 #include "cluster/cluster_service.h"
 #include "db/repos.h"
 #include "ingest/camera_session_manager.h"
+#include "integrity/identity.h"
+#include "integrity/integrity_monitor.h"
+#include "selftest/registry.h"
 
 namespace nvr::server::api {
 
@@ -49,6 +52,24 @@ void registerSystemRoutes(ApiServer& api, RouteContext& d) {
               {"recording", recording},
               {"role", !d.cluster || d.cluster->isActive() ? "active" : "standby"},
               {"epoch", d.cluster ? d.cluster->epoch() : int64_t{0}}});
+  });
+
+  // 형상(V5 · PRD R21.3) — 로그인 전에는 제품명 · 제품 버전만, 로그인 뒤에는 실행 파일 · kcrypto 해시 · 매니페스트 해시 ·
+  // OpenSSL 버전과 무결성 구성(configuration — 무결성 감시가 없으면 빠진다)까지. 값은 읽기 전용이다.
+  api.publicRoute("GET", "/api/v1/system/version", [&d](const Request& req, Response& res) {
+    const auto token = ApiServer::bearerToken(req);
+    if (token.empty() || !d.auth || !d.auth->validate(token)) return sendJson(res, 200, integrity::publicIdentity());
+    json out = integrity::productIdentity();
+    if (d.integrity_monitor) out["configuration"] = d.integrity_monitor->status().configuration;
+    sendJson(res, 200, out);
+  });
+
+  // 자체시험(V8 · PRD R21.7) — 등록된 항목을 지금 돌린다. 감사 system.selftest 는 SelfTestRegistry 가 남긴다.
+  api.route("POST", "/api/v1/system/selftest", "", [&d](const Request& req, Response& res, const auth::Principal& p) {
+    const bool allowed = contains(p.global, "system.config") || contains(p.global, "audit.view");
+    if (!allowed) return sendError(res, 403, "forbidden", "권한이 없다: system.config 또는 audit.view", {{"need", "system.config"}});
+    if (!d.selftest) return sendError(res, 404, "not_found", "자체시험을 쓸 수 없는 구성이다");
+    sendJson(res, 200, d.selftest->run("manual", {p.user_id, p.username, req.remote_addr}));
   });
 }
 

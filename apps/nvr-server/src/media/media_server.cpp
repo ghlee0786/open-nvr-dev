@@ -14,6 +14,7 @@
 #include <set>
 #include <thread>
 
+#include "auth/auth_service.h"
 #include "nvrcore/encoding.h"
 #include "nvrcore/log.h"
 #include "nvrcore/nal.h"
@@ -224,9 +225,10 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     return since != 0 && steadyUs() - since > kMaxLiveBacklogUs;
   }
 
-  // io 스레드에서만
-  void close() {
+  // io 스레드에서만. reason 은 client.disconnect 의 사유(먼저 정해진 것이 이긴다).
+  void close(const char* reason = nullptr) {
     if (closed_) return;
+    if (reason && end_reason_.empty()) end_reason_ = reason;
     closed_ = true;
     asio::error_code ec;
     timer_.cancel();
@@ -236,6 +238,7 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     socket().close(ec);
     stopStreams();
     revocation_.removeConnection(this);
+    if (!session_id_.empty()) auditClient("client.disconnect", end_reason_.empty() ? "closed" : end_reason_);
     if (on_closed_) on_closed_(this);
   }
 
@@ -330,7 +333,8 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
   }
 
   void onRead(asio::error_code ec, size_t n) {
-    if (ec || closed_) return close();
+    if (ec || closed_) return close(ec == asio::error::eof || ec == asio::ssl::error::stream_truncated ? "peer_closed"
+                                                                                                         : "io_error");
     last_rx_ = Clock::now();
     dec_.feed(rbuf_.data(), n);
     while (!closed_ && !close_after_write_) {
@@ -398,7 +402,7 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     timer_.expires_after(kPingInterval);
     timer_.async_wait([self = shared_from_this()](asio::error_code ec) {
       if (ec || self->closed_) return;
-      if (Clock::now() - self->last_rx_ > kIdleTimeout) return self->close();
+      if (Clock::now() - self->last_rx_ > kIdleTimeout) return self->close("idle_timeout");
       self->send(proto::encode(proto::MsgType::Ping, 0, {}));
       self->tick();
     });
@@ -411,6 +415,7 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     if (!details.is_null()) j["details"] = std::move(details);
     auto msg = proto::encodeJson(proto::MsgType::Error, 0, j);
     if (!fatal) return send(std::move(msg));
+    if (end_reason_.empty()) end_reason_ = code;
     // 큐에 바로 넣는다 — send() 처럼 post 하면 그 전에 다른 쓰기가 끝나 finish() 가 먼저 돌고 ERROR 가 버려진다.
     queued_ += msg.size();
     enqueue(Out{std::make_shared<std::vector<uint8_t>>(std::move(msg)), false, 0, steadyUs()});
@@ -441,6 +446,50 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     return std::nullopt;
   }
 
+  auth::AuditLog* auditLog() const { return deps_.audit ? deps_.audit : deps_.auth.audit(); }
+
+  // client.connect · client.disconnect(V4) — 관리프로그램 Media 연결 상태 변화. 대상 = HELLO_OK 의 세션.
+  void auditClient(const char* action, const std::string& reason) {
+    auto* audit = auditLog();
+    if (!audit) return;
+    auth::AuditEvent ev;
+    ev.action = action;
+    ev.user_id = user();
+    if (principal_) ev.username = principal_->username;
+    ev.ip = peer_.to_string();
+    ev.target = session_id_;
+    ev.reason = reason;
+    ev.detail = {{"session", session_id_}, {"auth", principal_ ? "token" : "ticket"}};
+    try {
+      audit->write(ev);
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "error"}, {"msg", "Media: 연결 감사 실패"}, {"error", e.what()}});
+    }
+  }
+
+  // auth.token_reuse(V2 · 34장 2.4.1 ④) — 받아들이지 않은 세션 토큰의 HELLO. REST 와 같은 action · 필드이고, 같은 IP ·
+  // 토큰은 60초에 한 행으로 묶는다(access.denied 와 같은 방식).
+  void tokenReuse(const std::string& token_hash) {
+    auto* audit = auditLog();
+    if (!audit) return;
+    std::string reason = deps_.token_reject_reason ? deps_.token_reject_reason(token_hash) : std::string();
+    if (reason.empty()) reason = "unknown";
+    const std::string prefix = token_hash.substr(0, 8);
+    const std::string ip = peer_.to_string();
+    auth::AuditEvent ev;
+    ev.action = "auth.token_reuse";
+    ev.ip = ip;
+    ev.target = prefix;
+    ev.result = "denied";
+    ev.reason = reason;
+    ev.detail = {{"token_hash", prefix}, {"ip", ip}, {"reason", reason}, {"channel", "media"}};
+    try {
+      audit->writeBundled("auth.token_reuse|" + ip + "|" + prefix, ev);
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "error"}, {"msg", "Media: 토큰 재사용 감사 실패"}, {"error", e.what()}});
+    }
+  }
+
   void rejectHello(const std::string& code, const std::string& message, json details = nullptr) {
     admission_.helloFailed(peer_);
     error(0, code, message, true, std::move(details));
@@ -462,7 +511,10 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
       if (!t) nvr::log::json({{"level", "warn"}, {"msg", "Media: 미디어 티켓 거절"}, {"reason", why}});
     } else if (j.contains("token") && j["token"].is_string()) {
       const auto& token = j["token"].get_ref<const std::string&>();
-      if (token.size() <= kMaxTokenLen) p = deps_.auth.validate(token);
+      if (token.size() <= kMaxTokenLen) {
+        p = deps_.auth.validate(token);
+        if (!p) tokenReuse(auth::AuthService::tokenHash(token));
+      }
     }
     if (!p && !t) return rejectHello("unauthorized", "토큰 · 티켓이 틀렸거나 만료되었다");
     principal_ = std::move(p);
@@ -472,8 +524,10 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     dec_.setMaxPayload(proto::kMaxC2SPayload);
     tokens_ = kC2SBurst;
     bucket_at_ = Clock::now();
+    session_id_ = nvr::Uuid::generate().str();
+    auditClient("client.connect", "");
     send(proto::encodeJson(proto::MsgType::HelloOk, 0,
-                           {{"session", nvr::Uuid::generate().str()},
+                           {{"session", session_id_},
                             {"proto", kProtoVersion},
                             {"node_id", deps_.node_id},
                             {"epoch", deps_.epoch ? deps_.epoch() : 0},
@@ -760,6 +814,8 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
   Clock::time_point bucket_at_;
   std::optional<auth::Principal> principal_;
   std::optional<MediaTicket> hello_ticket_;
+  std::string session_id_;  // HELLO_OK 의 세션(비면 인증 전)
+  std::string end_reason_;  // client.disconnect 의 사유
   std::map<uint32_t, Live> live_;
   std::set<uint32_t> prefetch_;  // live_ 가운데 프레임을 보내지 않는 것(prefetch 로 열었거나 pause)
   std::map<uint32_t, Playback> playback_;
@@ -785,12 +841,14 @@ struct MediaServer::Impl {
             // 지금 그 연결의 처리기 안일 수 있으므로 놓아 주는 것은 다음 차례로 미룬다.
             asio::post(io, [keep = *it] {});
             conns.erase(it);
+            conn_count = conns.size();
             break;
           }
       };
       auto c = std::make_shared<Connection>(std::move(sock), ctx, peer.address(), deps, latency, admission, revocation,
                                             std::move(on_closed));
       conns.insert(c);
+      conn_count = conns.size();
       c->start();
       accept();
     });
@@ -803,6 +861,8 @@ struct MediaServer::Impl {
   Revocation revocation{deps, io};  // io 스레드에서만(알림은 io 로 넘겨 받는다)
   std::optional<tcp::acceptor> acceptor;
   std::set<std::shared_ptr<Connection>> conns;  // io 스레드에서만
+  std::atomic<size_t> conn_count{0};             // conns.size() — 자체시험이 다른 스레드에서 읽는다
+  std::atomic<bool> listening{false};
   std::thread thread;
   std::atomic<uint16_t> port{0};
 };
@@ -828,6 +888,7 @@ bool MediaServer::start(const std::string& host, uint16_t port) {
   }
   impl_->accept();
   impl_->revocation.start();
+  impl_->listening = true;
   impl_->thread = std::thread([this] { impl_->io.run(); });
   return true;
 }
@@ -839,10 +900,20 @@ void MediaServer::stop() {
     impl_->acceptor->close(ec);
     impl_->revocation.stop();
     auto conns = impl_->conns;  // close 가 conns 를 고친다
-    for (auto& c : conns) c->close();
+    for (auto& c : conns) c->close("server_stop");
     impl_->io.stop();
   });
   impl_->thread.join();
+  impl_->listening = false;
+}
+
+bool MediaServer::selfTest(std::string* detail) const {
+  if (!impl_->listening || !impl_->thread.joinable()) {
+    *detail = "Media 수신 소켓이 열려 있지 않다";
+    return false;
+  }
+  *detail = "포트 " + std::to_string(impl_->port.load()) + " 수신 · 연결 " + std::to_string(impl_->conn_count.load()) + "개";
+  return true;
 }
 
 uint16_t MediaServer::port() const { return impl_->port; }

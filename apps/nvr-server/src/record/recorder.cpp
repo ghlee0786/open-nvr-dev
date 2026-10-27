@@ -1,13 +1,16 @@
 #include "record/recorder.h"
 
 #include <algorithm>
+#include <fstream>
 #include <optional>
 #include <stdexcept>
 #include <tuple>
 
+#include <kcrypto/aead_context.hpp>
 #include <kcrypto/kcrypto.h>
 #include <sqlite3.h>
 
+#include "auth/audit_log.h"
 #include "db/repos.h"
 #include "nvrcore/log.h"
 #include "nvrcore/nal.h"
@@ -410,6 +413,11 @@ void Recorder::closeFile(Camera& cam, const char* state) {
 void Recorder::fail(Camera& cam, const std::exception& ex) {
   nvr::log::json({{"level", "error"}, {"cam", cam.id}, {"msg", "녹화 쓰기 실패"}, {"file_id", cam.file_id},
                   {"detail", ex.what()}});
+  // 암호 모듈이 거부한 쓰기(파일 키 · 봉인 실패 또는 모듈 ERROR)는 crypto.op_failed 로 모은다(V4).
+  if (const auto* ke = dynamic_cast<const kcrypto::Error*>(&ex))
+    auth::cryptoCheck("encrypt", ke->rc());
+  else if (kc_get_state() == KC_STATE_ERROR)
+    auth::cryptoCheck("encrypt", KC_ERR_STATE);
   try {
     if (cam.file_id)
       index_.updateFile(cam.file_id, cam.file_end_us, cam.writer ? static_cast<int64_t>(cam.writer->size()) : 0,
@@ -421,6 +429,40 @@ void Recorder::fail(Camera& cam, const std::exception& ex) {
   cam.aead.reset();
   cam.file_id = 0;
   cam.wait_idr = true;
+}
+
+bool Recorder::selfTest(std::string* detail) {
+  std::vector<std::pair<fs::path, bool>> vols;  // 경로 · 쓰기 스레드가 있는가
+  {
+    std::lock_guard lk(mu_);
+    if (!running_) {
+      *detail = "녹화기가 시작되지 않았다";
+      return false;
+    }
+    for (const auto& v : volumes_) vols.emplace_back(v->path, v->th.joinable());
+  }
+  std::string problems;
+  for (const auto& [path, alive] : vols) {
+    if (!alive) {
+      problems += (problems.empty() ? "" : "; ") + utf8Path(path) + ": 쓰기 스레드 없음";
+      continue;
+    }
+    const fs::path probe = path / ".nvr-selftest.tmp";
+    bool ok = false;
+    {
+      std::ofstream f(probe, std::ios::binary | std::ios::trunc);
+      ok = static_cast<bool>(f << "nvr-selftest") && static_cast<bool>(f.flush());
+    }
+    std::error_code ec;
+    fs::remove(probe, ec);
+    if (!ok) problems += (problems.empty() ? "" : "; ") + utf8Path(path) + ": 쓸 수 없다";
+  }
+  if (!problems.empty()) {
+    *detail = problems;
+    return false;
+  }
+  *detail = "볼륨 " + std::to_string(vols.size()) + "개 쓰기 가능";
+  return true;
 }
 
 }  // namespace nvr::server::record

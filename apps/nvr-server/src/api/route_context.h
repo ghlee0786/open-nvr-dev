@@ -64,6 +64,9 @@ class NetFilter;
 namespace onvif {
 class OnvifManager;
 }
+namespace selftest {
+class SelfTestRegistry;
+}
 namespace record {
 class Recorder;
 class StorageManager;
@@ -105,6 +108,8 @@ struct RouteContext {
   // 접속 허용 · 차단 목록(V6, routes_netfilter.cpp) · 설정 백업 · 복원(V7, routes_config_backup.cpp). nullptr 이면 그 라우트가 404 다.
   nvr::server::net::NetFilter* netfilter = nullptr;
   nvr::server::config_backup::ConfigBackup* config_backup = nullptr;
+  // 자체시험 모음(V8, routes_system.cpp). nullptr 이면 POST /system/selftest 가 404 다.
+  nvr::server::selftest::SelfTestRegistry* selftest = nullptr;
 };
 
 // ---- 라우트 파일이 함께 쓰는 도우미 ----
