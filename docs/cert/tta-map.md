@@ -33,7 +33,7 @@ TTA 에만 있는 차이는 **Tn** 으로 적는다.
 | 8 | 입력 비밀번호 마스킹 | 필 | R9 | 맞음 |
 | 9 | 비밀번호 암호화 저장 | 필 | R8.5 | 맞음(PBKDF2) |
 | 10 | 저장된 비밀정보를 읽거나 유추할 수 없음(평문 · Base64 금지) | 필 | R1.5 · R15 · R17.2 | 맞음 |
-| 11 | HTTP · RTSP Digest 는 RFC 7616 **SHA-2**, WSSE PasswordDigest 는 SHA-1 이상 | 필 | R5 · R15 · R3 | **차이 D1** — RTSP Digest MD5 를 받는다(WSSE SHA-1 은 TTA 기준에서는 허용) |
+| 11 | HTTP · RTSP Digest 는 RFC 7616 **SHA-2**, WSSE PasswordDigest 는 SHA-1 이상 | 필 | R3.2 · R5.2 · R15 | **맞음**(D1, `b91da57`) — RTSP · HTTP Digest RFC 7616 SHA-256 우선, 인증 구성은 SHA-256 만(MD5 거부). 일반 구성은 MD5 를 경고 · 감사(`camera.weak_auth`)와 함께 받는다(WSSE SHA-1 은 TTA 기준에서는 허용) |
 | 12 | 112bit 이상 알고리즘 | 필 | R1 · R17 | 맞음 |
 | 13 | 국가용 암호 알고리즘 사용 | 선 | R1 | 맞음(ARIA · LEA) |
 | 14 | VLAN(802.1q) | 선 | — | 해당 없음(OS · 망 장비) |
@@ -63,7 +63,7 @@ TTA 에만 있는 차이는 **Tn** 으로 적는다.
 | 38 | TLS 1.2 이상 | 필 | R17.4 | 맞음 |
 | 39 | SSH v2 | 조 | — | 해당 없음(SSH 없음) |
 | 40 | **OpenSSL 버전 확인 기능** | 필 | R21.3 · R22.4 | **맞음(서버)**(T10, `1599cee`) — `/system/version`(로그인 뒤) · `--version` 의 `openssl`. 정보 창은 남음 |
-| 41 | 감사데이터 생성(붙임 목록) | 필 | R8.11 | D8 **맞음**(`1599cee`). **T9 일부 남음** — 백업 완료 + 해시 · 장비 초기화 · 삭제 · 재설치(아래 붙임) |
+| 41 | 감사데이터 생성(붙임 목록) | 필 | R8.11 | D8 **맞음**(`1599cee`). 삭제 · 재설치 **맞음**(`e4c2872`). **T9 일부 남음** — 백업 완료 + 해시의 체인 행(서버 `/exports`) · 장비 초기화(아래 붙임) |
 | 42 | 감사데이터 최소 정보(일시 · 유형 · ID · IP · 결과) | 필 | R8.11 | 맞음 |
 | 43 | 감사 용량 기준(예 90%) 초과 시 관리자 확인 | 필 | R8.11 | 맞음(70 · 90%) |
 | 44 | 초과 시 대처 — "외부 로그 백업 또는 오래된 내용 덮어쓰기" 등 | 필 | R8.11 | **차이 T12** |
@@ -75,13 +75,13 @@ TTA 에만 있는 차이는 **Tn** 으로 적는다.
 | 50 | 하드코딩 방지 이행각서 공문(백도어 · 디버그 모드 · 열화 행위 없음 선언) | 필 | — | **차이 T16**(제출물) |
 | 51 | 구동 소프트웨어 해시 값 · 설치 파일 제출 | 필 | R21.3 · R21.8 | 맞음(매니페스트 · 형상 표) |
 | 52~56 | RTSP 기본 흐름 — OPTIONS · DESCRIBE · SETUP · PLAY · TEARDOWN | 필 | R3 | 맞음 — 다만 빠른 재연결 캐시가 OPTIONS · DESCRIBE 를 건너뛰는 경로는 **확인 필요(T14)** |
-| 57 | 영상 전송 TLS 기본 흐름 | 필 | R13 · R17.4 | 서버 → 클라이언트는 맞음. 카메라 구간은 **차이 D1** |
+| 57 | 영상 전송 TLS 기본 흐름 | 필 | R13 · R17.4 · R3.2 | 서버 → 클라이언트는 맞음. 카메라 구간 **맞음**(D1, `b91da57`) — RTSPS(TLS 1.2+) · 인증 구성은 평문 RTSP 거부 |
 | 58 | TLS 서버 인증서 전달(요청 시 클라이언트 인증서) | 필 | R17.4 · R7.9 | 맞음 |
 | 59 | Certificate Verify 전송 | 선 | R17.4 | 맞음(mTLS 경로) |
 | 60 | 암호 알고리즘 협상 · ECC 는 RFC 4492 | 필 | R17.4 | 맞음 |
-| 61 | **RTP 암호화 · 복호화** — 캡처한 영상이 재생되지 않고, 클라이언트만 복호화 | 필 | R13 · R5 | 서버 → 클라이언트(Media over TLS)는 맞음. 카메라 → 서버 RTP 평문은 **차이 D1** |
+| 61 | **RTP 암호화 · 복호화** — 캡처한 영상이 재생되지 않고, 클라이언트만 복호화 | 필 | R13 · R5 | 서버 → 클라이언트(Media over TLS)는 맞음. 카메라 → 서버 **맞음**(D1, `b91da57`) — RTSPS 는 RTP 를 TLS 연결 안 interleaved 로만 받는다(일반 구성의 평문 RTSP 는 경고 · 감사) |
 | 62 | 영상 저장 암호화 — **음성 데이터는 저장하지 않아야 함** | 선 | R2 · R8.10 | 영상은 맞음. **차이 T11** — `audio_policy=live_and_record` |
-| 63 | **영상 백업 · 다운로드 암호화 + 무결성 검증 값** | 필 | R16 | **차이 D2** |
+| 63 | **영상 백업 · 다운로드 암호화 + 무결성 검증 값** | 필 | R2.2 · R16 | **맞음(`nvr-export` 쪽)**(D2, `def94bf`) — `nvb_player` 패키지(파일별 sha256 · `manifest_tag`) · `verify-package`. 서버 `/exports` 다운로드 · 재생기는 남음 |
 | 64 | NVR 기능 및 상호연동(TCP-2007 · 2015 · 2005) | 선 | R3~R6 · R18 | 2 · 3절 |
 
 **붙임(감사데이터)** 과 R8.11 카탈로그:
@@ -89,7 +89,7 @@ TTA 에만 있는 차이는 **Tn** 으로 적는다.
 | 로그 종류(구분) | 대응 action | 대조 |
 |---|---|---|
 | 로그인 · 로그인 실패 · 로그인 잠금 · 로그아웃(필) | `auth.login` · `auth.lockout` · `auth.logout` | 맞음 |
-| 영상 백업 시작(필) · 종료 및 해시(필) | `export.create` · `export.download`(sha256) | 대체로 맞음 — 작업 **완료** 행(`export.complete`)은 서버 `/exports` 와 함께 넣는다(아직 없음, T9) |
+| 영상 백업 시작(필) · 종료 및 해시(필) | `export.create` · `export.download`(sha256) · `export.complete` | 대체로 맞음 — 작업 **완료** 체인 행(`export.complete`)은 서버 `/exports` 와 함께 넣는다(아직 없음, T9). `nvr-export` 는 같은 내용(파일별 sha256)을 보고 JSON `audit` 에만 싣는다(`def94bf`) |
 | 계정 추가 · 삭제 · 정보 변경(필) | `user.*` · `auth.password*` · `user.roles` | 맞음 |
 | PTZ 제어 시작 · 종료(필) | `ptz.session` | 맞음(PTZ 와 같은 릴리스) |
 | IP Filtering 설정(필) · ACL(선) | `netfilter.change` | **맞음**(`85192c7`). ACL 은 선택 |
@@ -99,7 +99,7 @@ TTA 에만 있는 차이는 **Tn** 으로 적는다.
 | 네트워크 설정(필) · 녹화 설정(필) | `system.config` · `camera.recording` | 맞음 |
 | **시간 설정**(필) — 수동: 변경 전 · 후 시각, 자동: NTP 설정 · 동기화 전 · 후 시각 | `time.config`(설정 이전 → 이후) · `clock.step`(전 · 후 시각) · `system.clock_unsynced` | **맞음**(`1599cee`) |
 | **시스템 부팅**(필) · 재부팅(조) | `audit.start` · `audit.stop`(비정상 종료는 `previous:"abnormal"`) | **맞음**(`1599cee`) |
-| **장비 초기화**(필, 로그 유지) · **응용프로그램 삭제 · 재설치**(조 — Embedded 가 아니면 적용, 로그 유지) | `system.upgrade` 만 | **T9** — 설치 관리자의 제거 · 재설치 때 감사 이력 유지와 행 남기기 |
+| **장비 초기화**(필, 로그 유지) · **응용프로그램 삭제 · 재설치**(조 — Embedded 가 아니면 적용, 로그 유지) | `system.uninstall` · `system.reinstall` · `system.upgrade` | 삭제 · 재설치 **맞음**(`e4c2872`) — 설치 관리자가 `nvr-server --audit-event` 로 행을 남기고, "데이터까지 삭제" 때도 `audit.db` 를 데이터 폴더 밖 `%ProgramData%\OpenNVR\Server-audit\<UTC>` 로 복사해 남긴다(복사하지 못하면 데이터를 지우지 않음, R22.12). **장비 초기화는 T9 로 남음** |
 | 시스템 업그레이드(조) | `system.upgrade` | 맞음 |
 | **저장매체 탈부착**(필) · **포맷**(필) | `storage.volume_attach` · `storage.volume_detach` · `storage.volume_failed` | 탈부착 **맞음**(`1599cee`). 포맷은 기능이 없어 해당 없음 |
 
@@ -116,12 +116,12 @@ S/W NVR 은 권장 사양 PC 에 설치해 시험하고 파생 모델이 없다.
 | 화면 지연 | FHD **0.2초** · UHD **0.3초** 이내(카메라 인코딩 · 네트워크 제외) | R18 | 맞음(추가 지연 p95 < 60 ms 목표) |
 | PTZ 지연 | 0.2초 이내 | R15 · R18 | 목표 없음 — 측정 항목으로 R18 에 더할 것 |
 | 화면 분할 | 최대 분할 끊김 없이 · 선택 분할 · **다중분할 시퀀스** | R9 · R20 · 디자인 S2(탭 순환) | 맞음 |
-| 발생 이벤트 저장 | 모션 · 센서 이벤트 저장, pre · post 시간 준수 | R6 · R5.4 | 맞음(센서 = IO 입력 — 토픽은 T7) |
+| 발생 이벤트 저장 | 모션 · 센서 이벤트 저장, pre · post 시간 준수 | R6 · R5.4 | 맞음(센서 = IO 입력 — 토픽 대응은 R5.4, T7 맞음) |
 | 영상 보관 | 설정 기간 보관 · 덮어쓰기를 켜면 공간 부족 시 덮어쓰기 | R2(정리 순서) · R6 | 맞음(오래된 파일부터). "덮어쓰기 켜고 끄기" 설정이 따로 있어야 하는지 확인 필요 |
 | 재생 속도 | 배속 정확 · 1배속 1분 재생이 타이머와 ±1초 | R4 | 맞음 — E2E 측정 항목으로 |
 | 저장 프레임율 | 설정 fps = 저장 fps | R3 | 맞음(서버는 재인코딩하지 않는다) |
 | 영상 검색 | 날짜 · 시간 · 이벤트 검색, 다채널 동시 재생 | R4 · R9 | 맞음 |
-| **영상 내보내기** | 암호를 넣어 재생하거나 전용 플레이어로만 재생 | R16 | **차이 D2** |
+| **영상 내보내기** | 암호를 넣어 재생하거나 전용 플레이어로만 재생 | R16 | **D2 일부**(`def94bf`) — 비밀번호로 여는 `nvb_player` 패키지는 `nvr-export` 에 있다. 전용 플레이어(`nvr-player`) · 서버 `/exports` 는 남음 |
 | 다중 접속 | 단말 3대(라이브 2 · 검색 1) 동시 | R13 · R19 | 맞음 |
 | 자동 포트 포워딩 · DDNS | 조건부 | — | 해당 없음 |
 | NTP/SNTP 동기화 | NTP 서버 시간으로 동기화 | R2.4 · R22.1 | **T13** — 제품은 OS NTP 에 맡기고 오차만 잰다 |
@@ -136,11 +136,11 @@ S/W NVR 은 권장 사양 PC 에 설치해 시험하고 파생 모델이 없다.
 | ONVIF Profile S 적합성 | 클라이언트 적합성(H.264 필수 · MJPEG 조건부) · **ONVIF 회원(Observer 이상)** · 1년 이내 Conformance Tool | R5 | **T5** — 회원 가입 · 클라이언트 적합성 시험이 계획에 없다 |
 | 사용자 인증 | WSSE PasswordDigest · RTSP Digest · HTTP Digest 지원 | R5 · R15 | 맞음(Basic 은 기본 끔) |
 | **HTTP 터널링** | RTP over RTSP over HTTP 지원(필수) | R3 | **T4** |
-| **HTTPS 터널링** | RTP over RTSP over HTTPS 지원, WS-Discovery 가 준 HTTPS 서비스 URI 로 연동 | R3 · R5 | **T4** — D1 의 암호 전송을 이것으로 풀 수도 있다(34장 1.2.1 ④ 도 HTTPS 터널링 허용) |
+| **HTTPS 터널링** | RTP over RTSP over HTTPS 지원, WS-Discovery 가 준 HTTPS 서비스 URI 로 연동 | R3 · R5 | **T4** — 터널링은 아직 없다. D1 의 암호 전송은 RTSPS 로 풀었다(`b91da57`). GetServices 가 준 HTTPS 서비스 URI 로 연동하는 부분은 맞음(R5.2 — https XAddr 를 받으면 그 주소를 쓴다) |
 | 양방향 오디오 | RTSP 정방향 · backchannel 역방향(G.711 μ-law) | R8.2 `TALK` | 조건부 — `TALK` 를 내보내면 적용 |
 | PTZ 방향 · 프리셋 | Continuous · Relative · Absolute 중 지원 모드로 명령, 프리셋 토큰 · 이름 | R15 | 맞음(모드 목록을 R15 에 명시할 것) |
 | Pull-Point · Metadata · Basic Notification | 지원하면 올바르게 처리(Timeout · MessageLimit) | R5.4 | 맞음(PullPoint) · 나머지는 지원 안 함 |
-| **이벤트 토픽** | 모션 `VideoAnalytics/MotionDetection` · `VideoSource/MotionAlarm`(Media2: `RuleEngine/MotionRegionDetector/Motion`), 센서 `Device/Trigger/DigitalInput`, 릴레이 `Device/Trigger/Relay`, OFF 이벤트 | R5.4 · R6 | **T7** — 토픽 대응표가 PRD 에 없다 |
+| **이벤트 토픽** | 모션 `VideoAnalytics/MotionDetection` · `VideoSource/MotionAlarm`(Media2: `RuleEngine/MotionRegionDetector/Motion`), 센서 `Device/Trigger/DigitalInput`, 릴레이 `Device/Trigger/Relay`, OFF 이벤트 | R5.4 · R6 | **맞음**(T7, `b91da57`) — R5.4 토픽 대응표(motion · input · relay · other, `RuleEngine/CellMotionDetector/Motion` 포함), 값 false = 켜짐의 끝(OFF), 모르는 토픽은 진단 `unknown_topics` |
 | 에러 메시지 | SOAP fault 에 따라 예외 처리 | R5 · R23 | 맞음 |
 | **Media2**(H.265 장비면 필수) | CreateProfile · GetProfiles · AddConfiguration · Get/Set\<entity\>Configuration(Options) · GetStreamUri · GetSnapshotUri · **Privacy Masks**(Create · Delete · Get · Set · GetMaskOptions) · GetServiceCapabilities · Auxiliary(지원 시) | R5 | **T6** — PRD 는 조사(GetProfiles · GetStreamUri · 옵션) 위주이고 마스크는 서버 쪽 2단계 |
 
@@ -155,12 +155,12 @@ S/W NVR 은 권장 사양 PC 에 설치해 시험하고 파생 모델이 없다.
 | T1 | 2013 #15 필수 | 특정 IP 접속 허용 · 차단(화이트 · 블랙리스트) | 관리 단말 IP(R8.7) · 프로파일 `allowed_ips`(R8.3)뿐 — 업무 계정 전체 · Media 포트에 걸리는 시스템 목록이 없다 | **맞음(서버)**(`85192c7`) — R8.7 접속 허용 · 차단 목록 · 감사 `netfilter.change` · `access.denied{netfilter}` |
 | T2 | 2013 #17 필수 | 원격 관리 IP 제한 대상 = 설정 변경 **과 PTZ 제어** 세션 | PTZ 비트만 가진 업무 계정은 관리 단말 제한을 받지 않는다 | PTZ 를 쓰는 세션도 등록 단말에서만(또는 `ptz_terminals` 목록) — 34장 3.3.1 과 함께 정한다 |
 | T3 | 2013 #18 필수 | 원격 관리 서비스는 **공장 초기화 상태에서 비활성**, 가상화 장비가 아니면 HTTPS 도 금지 | 7443 · 7081 이 설치 직후부터 열린다 | S/W NVR 에서 "공장 초기화 상태" 와 "원격 관리 서비스" 를 무엇으로 볼지 TTA 에 확인. 설치 직후에는 로컬(설치 PC) 관리만 열고 원격 관리를 켜는 단계를 두는 안 |
-| T4 | 2005 6.8 · 6.9 C 필수 | HTTP · HTTPS 터널링 클라이언트 | RTSP over TCP · UDP 만 | RTSP over HTTP(S) 터널링 수신을 R3 에 더한다 — HTTPS 쪽은 D1 해법 후보 |
+| T4 | 2005 6.8 · 6.9 C 필수 | HTTP · HTTPS 터널링 클라이언트 | RTSP over TCP · UDP 만 | **남음** — RTSP over HTTP(S) 터널링 수신은 아직 없다(PRD 범위 밖 목록). D1 은 RTSPS(`b91da57`)로 풀어 해법 후보에서 빠졌다 |
 | T5 | 2005 6.1 | ONVIF Profile S 클라이언트 적합성 · ONVIF 회원 | 계획 없음(놓치기 쉬운 기능에 "ONVIF 적합성" 만) | 사업 결정 — 회원 가입 · Conformance Tool 시험을 3단계에 |
 | T6 | 2005 6.19~6.29 | Media2 클라이언트 함수 · Privacy Masks | 조사 중심 · 마스크는 서버 2단계 | Media2 프로파일 · 설정 · 마스크 함수를 R5 에 더한다(H.265 카메라를 받으므로 적용) |
-| T7 | 2005 6.17 | 모션 · 센서 · 릴레이 토픽 · OFF 이벤트 처리 | 토픽 대응 미정 | R5.4 에 토픽 → 이벤트 유형 대응표 |
+| T7 | 2005 6.17 | 모션 · 센서 · 릴레이 토픽 · OFF 이벤트 처리 | 토픽 대응 미정 | **맞음**(`b91da57`) — R5.4 토픽 → 이벤트 유형 대응표 · OFF 처리 · `unknown_topics` 진단 |
 | T8 | 2007 · 2015 8.3 필수 · 2013 #31 · 붙임 | 설정 상태 백업 · 복원(무결성 · 감사) | [권장] | **맞음(서버)**(`85192c7`) — R21.8 설정 백업 · 복원, 감사 `config.backup` · `config.restore` |
-| T9 | 2013 붙임 | 시스템 부팅 · 시간 설정(전 · 후) · 장비 초기화 · 응용프로그램 삭제 · 재설치(로그 유지) · 저장매체 탈부착 · 포맷 · 백업 완료 + 해시 · IP Filtering 설정 | 해당 행위가 카탈로그에 없다 | 부팅 · 시간 설정 · 저장매체 탈부착 · IP Filtering 설정은 **맞음**(`1599cee` · `85192c7`). 남음: 백업 완료 + 해시(`export.complete` — `/exports` 와 함께) · 장비 초기화 · 제거 · 재설치(V12 설치 관리자) |
+| T9 | 2013 붙임 | 시스템 부팅 · 시간 설정(전 · 후) · 장비 초기화 · 응용프로그램 삭제 · 재설치(로그 유지) · 저장매체 탈부착 · 포맷 · 백업 완료 + 해시 · IP Filtering 설정 | 해당 행위가 카탈로그에 없다 | 부팅 · 시간 설정 · 저장매체 탈부착 · IP Filtering 설정은 **맞음**(`1599cee` · `85192c7`). 제거 · 재설치 **맞음**(`e4c2872` — `system.uninstall` · `system.reinstall`, `audit.db` 보존). 남음: 백업 완료 + 해시의 체인 행(`export.complete` — 서버 `/exports` 와 함께, `nvr-export` 는 보고 JSON 에만) · 장비 초기화 |
 | T10 | 2013 #40 필수 | OpenSSL 버전 확인 기능 | SBOM 에만 | **맞음(서버)**(`1599cee`) — `/system/version`(로그인 뒤) · `--version`. 정보 창은 남음 |
 | T11 | 2013 #62 ※ | 음성 데이터는 저장하지 않아야 함 | 비공개 장소는 `live_and_record` 허용(R8.10) | TTA 구성에서는 녹음 금지(`live_only` 이하) — 34장 1.4.1 은 on/off 허용이라 기준이 다르다. 인증 구성 정책으로 나눈다 |
 | T12 | 2013 #44 필수 | 감사 초과 시 외부 백업 또는 오래된 기록 덮어쓰기 등 대처 | 덮어쓰지 않고 감사 대상 행위를 503 으로 거부(R8.11) | 거부 방식이 "대처 조치" 로 인정되는지 확인(질의 16 과 함께). 안 되면 외부 전송(syslog) 확인 뒤 오래된 행 정리를 대처로 둔다 — 개인정보 고시의 보관 기간과 부딪히지 않게 |
