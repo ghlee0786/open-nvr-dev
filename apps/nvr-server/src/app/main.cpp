@@ -4,6 +4,7 @@
 // --reseal-config 는 설정 MAC 을 다시 봉인하고 끝난다. --set-profile 은 product.profile(무결성 검사 범위, PRD R21.8)을
 // 바꾸고 설정 MAC 을 다시 봉인한 뒤 끝난다.
 // `admin netfilter off` 는 접속 허용 · 차단 목록을 끄는 로컬 복구 명령(OS 관리자 · 감사)이다.
+// `admin mgmt-ip list|add|remove` 는 관리 단말 IP 목록의 로컬 복구 명령(OS 관리자 · 감사 mgmt_ip.recover, PRD R8.7)이다.
 // --version 은 제품 · 구성요소 식별 정보(V5 — 실행 파일 · kcrypto 해시 · 매니페스트 해시 · OpenSSL 버전)를 JSON 으로 내고 끝난다.
 // --validate-setup · --install-service · --uninstall-service · --doctor 는 설치 관리자가 부르는 운영 명령이다(R22).
 // KEK 는 설정 key_store 의 KWK 공급자로 연다 — 패스프레이즈를 설정 · 환경 변수 · 명령줄 · 대화형으로 받지 않는다
@@ -35,6 +36,7 @@
 #include "app/config.h"
 #include "app/doctor.h"
 #include "app/install_audit.h"
+#include "app/mgmt_ip_command.h"
 #include "app/server.h"
 #include "app/node_keys.h"
 #include "app/service_host.h"
@@ -167,6 +169,7 @@ int main(int argc, char** argv) {
                  "       nvr-server [--config <nvr-server.json>] keys <init|rotate-kek|rotate-kwk|escrow-export|backup|restore> …\n"
                  "       nvr-server [--config <nvr-server.json>] --doctor [--json]\n"
                  "       nvr-server [--config <nvr-server.json>] admin netfilter off\n"
+                 "       nvr-server [--config <nvr-server.json>] admin mgmt-ip list | add <ip> [--label <이름>] [--kind admin|readonly] | remove <ip>\n"
                  "       nvr-server [--config <nvr-server.json>] cluster force-active --reason <사유>\n"
                  "       nvr-server [--config <nvr-server.json>] --audit-event system.uninstall|system.reinstall [--reason <글>]\n"
               << (ed.isDev() ? "" : "       nvr-server [--config <nvr-server.json>] --install-service | --uninstall-service\n")
@@ -235,6 +238,10 @@ int main(int argc, char** argv) {
   if (set_profile)
     return withKeys("integrity.set_profile_failed", [&](auto& database, auto& keys) {
       return integrity::runSetProfile(cfg, database, keys, *set_profile);
+    });
+  if (verb == "admin" && !verb_args.empty() && verb_args[0] == "mgmt-ip")
+    return withKeys("mgmt_ip.admin_failed", [&](auto& database, auto& keys) {
+      return app::runMgmtIpCommand(cfg, database, keys, std::vector<std::string>(verb_args.begin() + 1, verb_args.end()));
     });
   if (verb == "admin")
     return withKeys("netfilter.admin_failed", [&](auto& database, auto& keys) {

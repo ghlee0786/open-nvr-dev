@@ -53,6 +53,9 @@ struct Config {
     // 첫 관리자 계정 이름(설치 마법사 5단계, 34장 3.4.1 ④). 계정 이름 규칙(auth::usernameViolation)을 어기면 loadConfig 가
     // 거부하고, users 가 빈 채 bootstrap_admin_password 만 있고 이 값이 없으면 서버가 시작을 거부한다.
     std::string admin_username;
+    // 첫 관리 단말 IP(설치 마법사 9단계 MgmtIps, PRD R8.7 · R22.13). 단일 호스트만(아니면 loadConfig 가 거부). users 가
+    // 빈 첫 시동에 첫 관리자와 함께 관리 단말 목록에 더한다.
+    std::vector<std::string> mgmt_ips;
   } bootstrap;
   struct {
     std::vector<std::string> reserved_names;  // 기본 금지 이름에 더할 이름(제품 · 업체 · 카메라 모델명)
