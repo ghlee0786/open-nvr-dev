@@ -191,7 +191,8 @@ inline constexpr std::string_view kErrorCodes[] = {
     "builtin",          "last_holder",          "self_lockout",        "oplog_truncated",
     "payload_too_large", "rate_limited",        "stream_limit",        "camera_offline",
     "crypto_error",     "not_active",           "audit_full",          "mgmt_readonly",
-    "node_fenced",      "replication_pending",  "timeout",             "internal"};
+    "node_fenced",      "replication_pending",  "timeout",             "internal",
+    "login_failed",     "reserved_username",    "rename_required"};
 bool isErrorCode(std::string_view code);
 
 }  // namespace nvr::dto

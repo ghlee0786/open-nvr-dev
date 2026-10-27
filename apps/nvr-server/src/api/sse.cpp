@@ -25,8 +25,12 @@ void registerSseRoutes(ApiServer& api, RouteContext& d) {
   api.publicRoute("GET", "/api/v1/events/stream", [&d](const httplib::Request& req, httplib::Response& res) {
     auto* hub = d.sse;
     if (!hub) return sendError(res, 404, "not_found", "이 서버에는 이벤트 스트림이 없다");
-    auto p = d.auth->validate(ApiServer::bearerToken(req), auth::Touch::None);
-    if (!p) return sendError(res, 401, "unauthorized", "로그인이 필요하다(토큰이 없거나 만료됐다)");
+    const auto token = ApiServer::bearerToken(req);
+    auto p = d.auth->validate(token, auth::Touch::None);
+    if (!p) {
+      if (!token.empty()) d.auth->auditTokenReuse(auth::AuthService::tokenHash(token), req.remote_addr);
+      return sendError(res, 401, "unauthorized", "로그인이 필요하다(토큰이 없거나 만료됐다)");
+    }
     if (p->must_change_password) return sendError(res, 403, "password_change_required", "비밀번호를 먼저 바꿔야 한다");
     auto s = hub->open(*p, lastEventId(req));
     if (!s) {

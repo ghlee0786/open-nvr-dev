@@ -200,5 +200,5 @@ TEST(Dto, ErrorJsonDetailsAndCodeTable) {
     EXPECT_TRUE(dto::isErrorCode(c)) << c;
   for (const char* c : {"", "forbidden_range", "mask_not_supported", "unsupported_format", "Bad_Request"})
     EXPECT_FALSE(dto::isErrorCode(c)) << c;
-  EXPECT_EQ(std::size(dto::kErrorCodes), 44u);  // 오류 코드 표의 이름 수
+  EXPECT_EQ(std::size(dto::kErrorCodes), 47u);  // 오류 코드 표의 이름 수
 }

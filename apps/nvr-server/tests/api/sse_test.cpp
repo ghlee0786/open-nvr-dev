@@ -246,6 +246,41 @@ class SseTest : public ::testing::Test {
 TEST_F(SseTest, RequiresLogin) {
   EXPECT_EQ(call("GET", "/api/v1/events/stream").status, 401);
   EXPECT_EQ(call("GET", "/api/v1/events/stream", "bad-token").code(), "unauthorized");
+  // 모르는 토큰은 재사용 시도로 남는다(토큰 없음은 아니다).
+  EXPECT_EQ(audit_->list(0, 0, "", "auth.token_reuse", 10).size(), 1u);
+}
+
+// 계정 잠금 즉시 통보(34장 2.2.2): security_alert 는 user.manage · system.config 를 가진 관리 세션에만, 잠긴 계정이 관리
+// 권한 계정이면 critical.
+TEST_F(SseTest, AccountLockoutAlertsOnlyManagementSessions) {
+  auto u = userFor("watcher", {});
+  ASSERT_FALSE(u.token.empty());
+  auto other = userFor("bystander", {});
+  ASSERT_FALSE(other.token.empty());
+  ASSERT_EQ(call("POST", "/api/v1/users", admin_, {{"username", "mgr1"}, {"password", kUserPw}, {"roles", {"role-sysadmin"}}})
+                .status,
+            201);
+  auto& admin = connect(admin_);
+  auto& user = connect(other.token);
+
+  for (int i = 0; i < 5; ++i) EXPECT_EQ(call("POST", "/api/v1/auth/login", {}, {{"user", "watcher"}, {"password", "wrong"}}).status, 401);
+  auto alert = admin.waitFor("security_alert");
+  ASSERT_TRUE(alert) << admin.raw();
+  EXPECT_EQ(alert->data["kind"], "account_locked");
+  EXPECT_EQ(alert->data["user"], "watcher");
+  EXPECT_EQ(alert->data["ip"], "127.0.0.1");
+  EXPECT_GT(alert->data["ts_us"].get<int64_t>(), 0);
+  EXPECT_EQ(alert->data["severity"], "warning");
+
+  for (int i = 0; i < 5; ++i) call("POST", "/api/v1/auth/login", {}, {{"user", "mgr1"}, {"password", "wrong"}});
+  auto critical = admin.waitFor("security_alert", [](const SseEvent& e) { return e.data["user"] == "mgr1"; });
+  ASSERT_TRUE(critical) << admin.raw();
+  EXPECT_EQ(critical->data["severity"], "critical");
+
+  // 관리 권한이 없는 세션은 받지 못한다.
+  const auto m = marker("after-lock");
+  ASSERT_TRUE(sawMarker(user, m));
+  for (const auto& e : before(user, m)) EXPECT_NE(e.type, "security_alert") << e.data.dump();
 }
 
 TEST_F(SseTest, CameraEventsOnlyReachPermittedConnections) {

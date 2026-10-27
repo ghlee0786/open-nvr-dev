@@ -49,6 +49,14 @@ struct Config {
   } time;
   uint32_t password_iterations = 600000;
   std::string bootstrap_admin_password;
+  struct {
+    // 첫 관리자 계정 이름(설치 마법사 5단계, 34장 3.4.1 ④). 계정 이름 규칙(auth::usernameViolation)을 어기면 loadConfig 가
+    // 거부하고, users 가 빈 채 bootstrap_admin_password 만 있고 이 값이 없으면 서버가 시작을 거부한다.
+    std::string admin_username;
+  } bootstrap;
+  struct {
+    std::vector<std::string> reserved_names;  // 기본 금지 이름에 더할 이름(제품 · 업체 · 카메라 모델명)
+  } account;
   int live_linger_s = 30;
   struct {
     // 무결성 검사 범위(PRD R21.8): standard(LGPL 라이브러리만 다르면 경고 뒤 계속) · certified(거부). 설치 때 정하고

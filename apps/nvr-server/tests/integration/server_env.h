@@ -29,6 +29,7 @@ using nlohmann::json;
 using namespace std::chrono_literals;
 
 inline constexpr int64_t kSec = 1'000'000;
+inline constexpr const char* kAdminUser = "ops.admin";  // 설정 bootstrap.admin_username(고정 admin 은 없다)
 inline constexpr const char* kAdminPw = "Adm1n!pass";
 inline constexpr const char* kTestPassphrase = "시험 패스프레이즈";
 

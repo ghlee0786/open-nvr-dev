@@ -51,7 +51,7 @@ class Diagnostics : public ::testing::Test {
     ASSERT_EQ(kc_init(), KC_OK);
     srv_ =std::make_unique<ServerProcess>(tmp_.path() / "srv");
     ASSERT_NO_THROW(srv_->start());
-    admin_ = srv_->login("admin", kAdminPw);
+    admin_ = srv_->login(kAdminUser, kAdminPw);
     ASSERT_FALSE(admin_.empty()) << srv_->output();
     const uint16_t port = srv_->apiPort();
 
@@ -178,7 +178,7 @@ TEST_F(Diagnostics, PackageHasNoExcludedPathsOrSecretsAndIsAuditedOnce) {
   // 감사 1건 — 사유 · 파일 수 · 패키지 해시
   const auto rows = auditRows("system.diagnostics");
   ASSERT_EQ(rows.size(), 1u);
-  EXPECT_EQ(rows[0]["username"], "admin");
+  EXPECT_EQ(rows[0]["username"], kAdminUser);
   const json f = auditFields(rows[0]);
   EXPECT_EQ(f["reason"], "장애 분석 #42") << rows[0].dump();
   EXPECT_EQ(f["result"], "ok");

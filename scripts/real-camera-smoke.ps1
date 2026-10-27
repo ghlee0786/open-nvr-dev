@@ -88,7 +88,7 @@ $apiPort = Get-NvrPort -Base $slot.Base -Name api
 $mediaPort = Get-NvrPort -Base $slot.Base -Name media
 $apiBase = "http://127.0.0.1:$apiPort"
 # 이 실행 폴더의 시험 서버에만 쓰는 관리자 계정(.dev/run-demo.ps1 과 같은 방식 — 무작위 값은 연속 문자 규칙에 걸릴 수 있다)
-$adminUser = "admin"
+$adminUser = "ops.admin"  # 고정 admin 은 없다 — 설정 bootstrap.admin_username
 $adminPassword = "RealCam!2026nvr"
 $fingerprint = $null
 $server = $null
@@ -138,6 +138,7 @@ try {
     api_port = $apiPort; media_port = $mediaPort; peer_port = (Get-NvrPort -Base $slot.Base -Name peer)
     log = @{ dir = "logs"; level = "info" }
     bootstrap_admin_password = $adminPassword
+    bootstrap = @{ admin_username = $adminUser }
     live_linger_s = 30
     onvif = [ordered]@{ discovery = [ordered]@{ multicast = $true; targets = @($camList | ForEach-Object { "$($_.host):3702" }) } }
   } | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8 $config

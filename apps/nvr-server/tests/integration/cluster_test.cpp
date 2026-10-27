@@ -58,7 +58,7 @@ class Failover : public ::testing::Test {
     ASSERT_TRUE(waitUntil([&] { return (hb = heartbeat(*a_))["state"] == "active"; }, 30s)) << hb.dump() << a_->output();
     EXPECT_EQ(hb["epoch"], 1);
     json resp;
-    ASSERT_TRUE(waitUntil([&] { return !(admin_a_ = a_->login("admin", kAdminPw, &resp)).empty(); }, 30s))
+    ASSERT_TRUE(waitUntil([&] { return !(admin_a_ = a_->login(kAdminUser, kAdminPw, &resp)).empty(); }, 30s))
         << resp.dump() << "\n" << a_->output();
   }
 
@@ -67,7 +67,7 @@ class Failover : public ::testing::Test {
   // admin 이 B 로 복제되어 B 에서 로그인할 수 있을 때까지(B 는 admin 을 따로 만들지 않는다)
   std::string waitAdminOnB() {
     std::string t;
-    waitUntil([&] { return !(t = b_->login("admin", kAdminPw)).empty(); }, 20s);
+    waitUntil([&] { return !(t = b_->login(kAdminUser, kAdminPw)).empty(); }, 20s);
     return t;
   }
 
@@ -109,7 +109,7 @@ TEST_F(Failover, ReplicatesToStandbyAndPromotesWhenWitnessIsVisible) {
   json resp;
   ASSERT_TRUE(waitUntil(
       [&] {
-        a_->login("admin", kAdminPw, &resp);
+        a_->login(kAdminUser, kAdminPw, &resp);
         const json& nodes = resp["cluster"]["nodes"];
         if (!nodes.is_array() || nodes.size() != 2) return false;
         bool a = false, b = false;
@@ -188,7 +188,7 @@ TEST_F(Failover, ForceActiveCommandPromotesLoneNode) {
   ASSERT_TRUE(waitUntil([&] { return (hb = heartbeat(a))["state"] == "active"; }, 30s)) << hb.dump() << a.output();
   EXPECT_EQ(hb["epoch"], 1);
   std::string token;
-  ASSERT_TRUE(waitUntil([&] { return !(token = a.login("admin", kAdminPw)).empty(); }, 30s)) << a.output();
+  ASSERT_TRUE(waitUntil([&] { return !(token = a.login(kAdminUser, kAdminPw)).empty(); }, 30s)) << a.output();
   EXPECT_EQ(http(a.apiPort(), "POST", "/api/v1/regions", token, {{"name", "별관"}}).status, 201);
   // 서버가 강제 요청을 적용하며 남긴 줄(감사 행은 프로세스 안 시험이 본다)
   const auto lines = a.logLines();

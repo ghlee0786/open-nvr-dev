@@ -16,7 +16,7 @@ TEST(Permissions, RegionInheritanceDenyAndPlaybackLimitOnRestAndMedia) {
   ServerProcess srv(tmp.path() / "srv");
   ASSERT_NO_THROW(srv.start());
   const uint16_t port = srv.apiPort();
-  const std::string admin = srv.login("admin", kAdminPw);
+  const std::string admin = srv.login(kAdminUser, kAdminPw);
   ASSERT_FALSE(admin.empty()) << srv.output();
   auto post = [&](const std::string& path, const json& body) {
     auto r = http(port, "POST", path, admin, body);

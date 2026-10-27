@@ -127,6 +127,7 @@ ServerProcess::ServerProcess(fs::path dir, const json& extra)
               {"log", {{"dir", "data/logs"}, {"level", "info"}}},
               {"password_iterations", 1000},
               {"bootstrap_admin_password", kAdminPw},
+              {"bootstrap", {{"admin_username", kAdminUser}}},
               {"live_linger_s", 2}};
   cfg.update(testKeyStoreConfig());
   cfg.update(extra);

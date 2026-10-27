@@ -15,6 +15,9 @@
 #include <utility>
 #include <vector>
 
+#include <initializer_list>
+
+#include <kcrypto/secret_bytes.hpp>
 #include <nlohmann/json.hpp>
 
 #include "db/database.h"
@@ -34,6 +37,7 @@ struct Principal {
   bool locked = false;       // 유휴 · 수동 잠금(REST 423)
   std::string lock_mode;     // 잠긴 세션의 방식: screen · operation
   bool must_change_password = false;  // 비밀번호를 바꾸기 전에는 정해진 요청만(REST 403)
+  bool must_rename = false;  // 인증 구성에서 금지 이름 계정 — 이름을 바꾸기 전에는 정해진 요청만(REST 403 rename_required)
 };
 
 // 보안 정책(settings.security_policy, GET/PUT /system/security-policy). JSON 키는 필드 이름과 같다.
@@ -71,6 +75,32 @@ struct AuthOptions {
   int hash_concurrency = 0;     // 동시 비밀번호 해시 상한. 0 이면 max(2, 코어 수 / 4)
   bool background = true;       // 1초마다 sweep() 을 부르는 스레드(시험은 끄고 직접 부른다)
   std::function<int64_t()> now_us;  // 시험용 가짜 시계. 없으면 nvr::nowUs
+  std::vector<std::string> reserved_names;  // 설정 account.reserved_names — 기본 금지 이름에 더한다
+  bool certified = false;  // product.profile=certified — 금지 이름 계정에 must_rename 가드를 건다
+};
+
+// 계정 이름 규칙(34장 3.4.1 ④): 3~32자 · [A-Za-z0-9._-] 만, 금지 이름(대소문자 무시 — 기본 목록 + extra)이 아니다.
+// 어긴 규칙의 오류 코드(bad_request · reserved_username), 지키면 "".
+std::string usernameViolation(std::string_view name, const std::vector<std::string>& extra_reserved = {});
+bool isReservedUsername(std::string_view name, const std::vector<std::string>& extra_reserved = {});
+
+// 요청 본문의 비밀번호(34장 2.5.1 ③). raw(JSON 본문)를 파싱해 keys 의 문자열 값을 잠금 메모리(SecretBytes)로 옮기고,
+// 파싱된 값과 원본 버퍼 raw 를 kc_secure_zero 로 지운다(키는 rest 에서 뺀다). 파싱 실패여도 raw 는 지우고 예외를 다시 던진다.
+// 빈 본문은 빈 객체다. 파서가 자라며 놓아 준 중간 버퍼는 지우지 못한다(표준 할당자의 한계).
+struct BodySecrets {
+  nlohmann::json rest;
+  std::map<std::string, kcrypto::SecretBytes> secrets;
+  // 없거나 문자열이 아니었으면 ""
+  std::string_view view(const std::string& key) const;
+  bool has(const std::string& key) const { return secrets.count(key) > 0; }
+};
+BodySecrets takeSecrets(std::string& raw, std::initializer_list<std::string_view> keys);
+
+// 계정 잠금 통보(auth.lockout 과 함께) — admin 은 잠긴 계정이 관리 권한을 가졌는가.
+struct AccountLocked {
+  std::string user_id, username, ip;
+  int64_t ts_us = 0, locked_until_us = 0;
+  bool admin = false;
 };
 
 // 비밀번호 조합 규칙(PRD R8.5) — 어긴 규칙: length · upper · lower · digit · special · user_id · repeat · sequence.
@@ -85,7 +115,9 @@ enum class Touch { None, Activity };  // Activity 일 때만 유휴 시간(last_
 enum class SessionState { active, locked, ended };
 
 struct LoginAttempt {
-  std::string user, password, ip;
+  std::string user;
+  std::string_view password;  // 호출자의 버퍼(SecretBytes 등)를 본다 — login 이 끝날 때까지 살아 있어야 한다
+  std::string ip;
   bool force = false;
 };
 
@@ -93,10 +125,12 @@ struct LoginResult {
   std::string token;  // 성공하면 비지 않는다
   Principal principal;
   // 실패 코드: invalid_credentials · account_locked · account_disabled · mgmt_ip_not_registered · ip_not_allowed ·
-  // session_exists · rate_limited. details 는 오류 코드 표의 필드(remaining · locked_until_us · since_us/ip ·
-  // retry_after_s).
+  // session_exists · rate_limited. details 는 내부 판정 값(remaining · locked_until_us · since_us/ip · retry_after_s).
+  // REST 는 rate_limited · session_exists 밖의 실패를 401 login_failed 하나로 돌려준다(isPreAuthFailure, 34장 2.5.2).
   std::string error;
   nlohmann::json details;
+  // 감사 auth.login 의 사유(진짜 사유). 없는 계정은 unknown_user, 그 밖은 비어 있다(오류 코드에서 정한다).
+  std::string reason;
   bool password_expired = false;
   std::vector<std::string> replaced;  // force 로 끊은 세션 id
   explicit operator bool() const { return !token.empty(); }
@@ -104,6 +138,9 @@ struct LoginResult {
 
 // 잠금 해제 · 비밀번호 변경 결과. error: invalid_credentials{remaining} · account_locked{locked_until_us} ·
 // weak_password{violations} · rate_limited{retry_after_s}
+// 로그인 전 단계의 실패(사유를 드러내지 않고 login_failed 로 돌려줄 것)인가 — rate_limited · session_exists 가 아니다.
+bool isPreAuthFailure(const std::string& error);
+
 struct AuthCheck {
   std::string error;
   nlohmann::json details;
@@ -134,23 +171,31 @@ class AuthService {
   // 세션을 잠근다(수동). 없는 세션이면 false.
   bool lock(const std::string& token);
   // 같은 사용자의 비밀번호로 잠금을 푼다. 실패는 로그인과 같은 계수에 센다(잠기면 그 계정의 세션을 모두 끊는다).
-  AuthCheck unlock(const std::string& token, const std::string& password);
+  AuthCheck unlock(const std::string& token, std::string_view password);
   // 옛 비밀번호 확인 실패는 로그인과 같은 계수에 센다. 성공하면 except_session 을 뺀 그 계정의 세션을 끊는다.
-  AuthCheck changePassword(const std::string& user_id, const std::string& old_pw, const std::string& new_pw,
+  AuthCheck changePassword(const std::string& user_id, std::string_view old_pw, std::string_view new_pw,
                            const std::string& except_session = {});
   // 옛 API — changePassword 결과의 error 를 error_code 에 둔다.
-  bool changePassword(const std::string& user_id, const std::string& old_pw, const std::string& new_pw,
+  bool changePassword(const std::string& user_id, std::string_view old_pw, std::string_view new_pw,
                       std::string* error_code);
   // 조합 규칙 + 최근 3개 재사용(reuse). username 이 비면 ID 포함 규칙을 보지 않는다.
   std::vector<std::string> passwordViolations(const std::string& user_id, const std::string& username,
-                                              const std::string& pw);
+                                              std::string_view pw);
   // 비밀번호를 바꾸고 이력에 남긴다(검사는 하지 않는다).
-  void setPassword(const std::string& user_id, const std::string& pw, bool must_change);
-  // users 가 비었을 때만 admin(role-sysadmin) 을 만든다. 비밀번호가 조합 규칙을 어기면 std::invalid_argument.
-  void bootstrapAdmin(const std::string& password);
+  void setPassword(const std::string& user_id, std::string_view pw, bool must_change);
+  // users 가 비었을 때만 첫 관리자(role-sysadmin)를 username 으로 만든다(설정 bootstrap.admin_username). 이름이 계정
+  // 이름 규칙(usernameViolation)을 어기거나 비밀번호가 조합 규칙을 어기면 std::invalid_argument.
+  void bootstrapAdmin(const std::string& username, std::string_view password);
+  // 옛 API — 프로세스 안 시험의 고정 이름 admin. 이름 규칙을 보지 않는다(서버 시작 경로는 쓰지 않는다).
+  void bootstrapAdmin(std::string_view password);
+  // 이 서버 설정의 계정 이름 규칙(usernameViolation + AuthOptions::reserved_names)
+  std::string usernameViolation(std::string_view name) const;
+  // 금지 이름을 쓰는 계정(옛 고정 admin 등)마다 경고 로그 · 감사 account.reserved_name_in_use 를 남기고 그 이름들을
+  // 돌려준다(서버 시작 때 한 번).
+  std::vector<std::string> reportReservedNames();
   // "pbkdf2-sha256$<iter>$<b64 salt16>$<b64 hash32>"
-  std::string hashPassword(const std::string& pw);
-  bool verifyPassword(const std::string& pw, const std::string& stored);
+  std::string hashPassword(std::string_view pw);
+  bool verifyPassword(std::string_view pw, const std::string& stored);
 
   // 계정 잠금(user_lockout)을 푼다.
   void unlockAccount(const std::string& user_id);
@@ -177,9 +222,19 @@ class AuthService {
   void notifyPrincipalChanged(const std::vector<std::string>& user_ids);
   // 세션이 잠기거나 · 풀리거나(active) · 끝날 때(ended). 부르는 스레드는 요청 스레드 또는 sweep 스레드다.
   int subscribeSessionState(std::function<void(const std::string& session_id, const std::string& user_id, SessionState)> fn);
+  // 계정이 잠길 때(auth.lockout 을 남긴 뒤, 잠금 밖에서). SSE security_alert 가 구독한다.
+  int subscribeAccountLocked(std::function<void(const AccountLocked&)> fn);
   void unsubscribe(int id);
 
-  // 모든 세션의 유휴 잠금 · 만료를 지금 시각으로 판정한다(background 스레드가 1초마다 부른다).
+  // 재사용 시도(34장 2.4.1 ④) — 살아 있는 세션이 아닌 토큰으로 온 요청. tokenRejectReason 은 이 노드가 끝낸 세션이면
+  // revoked(로그아웃 · 폐기 · 교체 · 잠금 · 비활성) · expired(절대 시간 · 유휴), 모르면 unknown(재시작 전에 끝난 세션 포함).
+  // auditTokenReuse 는 그 사유로 감사 auth.token_reuse{target·detail.token_hash = 해시 앞 8자, ip, reason} 를 남긴다 —
+  // 같은 IP · 토큰은 60초에 한 행으로 묶는다(첫 시도는 바로, 나머지는 창이 끝날 때 횟수로 — access.denied 와 같은 방식).
+  // REST(ApiServer · SSE) 와 Media HELLO 가 401 을 낼 때 부른다. 빈 토큰(토큰 없음)은 부르지 않는다.
+  std::string tokenRejectReason(const std::string& token_hash);
+  void auditTokenReuse(const std::string& token_hash, const std::string& ip);
+
+  // 모든 세션의 유휴 잠금 · 만료를 지금 시각으로 판정하고 끝난 재사용 묶음을 감사에 쓴다(background 스레드가 1초마다 부른다).
   void sweep();
   // 세션이 있는 사용자 id
   std::vector<std::string> activeUsers();
@@ -213,7 +268,9 @@ class AuthService {
   // last_seen_us 를 새로 쓴다. db 잠금을 쥐고 부른다.
   std::optional<Principal> evaluate(const nlohmann::json& row, const SecurityPolicy& pol, int64_t now, Touch touch,
                                     bool seen, After& after);
-  void endLocked(const std::string& session_id, const std::string& user_id, After& after);
+  // why: 재사용 판정용 끝난 사유(revoked · expired)
+  void endLocked(const std::string& session_id, const std::string& user_id, After& after, const char* why = "revoked");
+  void flushTokenReuse(bool all);
   void emit(const std::string& session_id, const std::string& user_id, SessionState s);
   void auditSystem(const std::string& action, const std::string& user_id, const std::string& username,
                    const std::string& ip, const std::string& target, const std::string& reason,
@@ -236,6 +293,17 @@ class AuthService {
   int next_sub_ = 1;
   std::map<int, std::function<void(const std::vector<std::string>&)>> principal_subs_;
   std::map<int, std::function<void(const std::string&, const std::string&, SessionState)>> session_subs_;
+  std::map<int, std::function<void(const AccountLocked&)>> locked_subs_;
+
+  // 끝난 세션의 token_hash → (revoked · expired, 끝난 시각). 재시작하면 비어 unknown 이 된다.
+  struct ReuseBundle {
+    int64_t start_us = 0;
+    int suppressed = 0;
+    std::string reason;
+  };
+  std::mutex reuse_mu_;
+  std::map<std::string, std::pair<std::string, int64_t>> ended_;
+  std::map<std::string, ReuseBundle> reuse_;  // key = ip \x1f token_hash
 
   std::mutex stop_mu_;
   std::condition_variable stop_cv_;

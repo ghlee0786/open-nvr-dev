@@ -291,12 +291,20 @@ void ApiServer::route(const std::string& method, const std::string& pattern, con
                       Handler h) {
   add(method, pattern, [this, global_perm, h = std::move(h)](const Request& req, Response& res) {
     // 사용자 행위(쓰기)만 유휴 시간을 다시 센다 — 백그라운드 폴링(GET) · SSE 는 세지 않는다. 사람 입력은 /auth/activity 로 온다.
-    auto p = auth_.validate(bearerToken(req), req.method == "GET" ? auth::Touch::None : auth::Touch::Activity);
-    if (!p) return sendError(res, 401, "unauthorized", "로그인이 필요하다(토큰이 없거나 만료됐다)");
+    const auto token = bearerToken(req);
+    auto p = auth_.validate(token, req.method == "GET" ? auth::Touch::None : auth::Touch::Activity);
+    if (!p) {
+      // 폐기 · 만료 · 모르는 토큰 — 재사용 시도 감사(34장 2.4.1 ④)
+      if (!token.empty()) auth_.auditTokenReuse(auth::AuthService::tokenHash(token), req.remote_addr);
+      return sendError(res, 401, "unauthorized", "로그인이 필요하다(토큰이 없거나 만료됐다)");
+    }
     if (p->locked && blockedWhileLocked(req, *p)) {
       sendError(res, 423, "session_locked", "세션이 잠겼다. 잠금을 풀어야 한다");
     } else if (p->must_change_password && !allowedBeforePasswordChange(req)) {
       sendError(res, 403, "password_change_required", "비밀번호를 먼저 바꿔야 한다");
+    } else if (p->must_rename && !allowedBeforePasswordChange(req) && req.path != "/api/v1/users/" + p->user_id) {
+      // 인증 구성의 금지 이름 계정 — 비밀번호 변경 대기와 같은 요청에 자기 계정 이름 바꾸기(PUT /users/{자기 id})만
+      sendError(res, 403, "rename_required", "계정 이름을 먼저 바꿔야 한다");
     } else if (!global_perm.empty() &&
                std::find(p->global.begin(), p->global.end(), global_perm) == p->global.end()) {
       sendError(res, 403, "forbidden", "권한이 없다: " + global_perm, {{"need", global_perm}});

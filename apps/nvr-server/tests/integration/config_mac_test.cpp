@@ -68,7 +68,7 @@ class ConfigMacServer : public ::testing::Test {
   void SetUp() override {
     srv_ = std::make_unique<ServerProcess>(tmp_.path() / "srv");
     ASSERT_NO_THROW(srv_->start());
-    const auto admin = srv_->login("admin", kAdminPw);
+    const auto admin = srv_->login(kAdminUser, kAdminPw);
     ASSERT_FALSE(admin.empty()) << srv_->output();
     // 감사 조회는 감사자만 한다(직무 분리).
     auto r = http(srv_->apiPort(), "POST", "/api/v1/users", admin,
@@ -102,7 +102,7 @@ class ConfigMacServer : public ::testing::Test {
 
 TEST_F(ConfigMacServer, OfflineEditRefusesStartUntilReseal) {
   srv_->kill();
-  tamper(srv_->dataDir() / "nvr.db", "UPDATE users SET display_name='고친 이름' WHERE username='admin'");
+  tamper(srv_->dataDir() / "nvr.db", "UPDATE users SET display_name='고친 이름' WHERE username='ops.admin'");
 
   // 재시작 거부 — 종료 코드 ≠ 0 · 로그 server.config_integrity_failed(바뀐 대상에 table:users)
   EXPECT_NE(runOnce({}, {}, "restart-refused.out"), 0);
@@ -129,14 +129,14 @@ TEST_F(ConfigMacServer, OfflineEditRefusesStartUntilReseal) {
 }
 
 TEST_F(ConfigMacServer, OnlineEditIsReported) {
-  tamper(srv_->dataDir() / "nvr.db", "UPDATE users SET display_name='고친 이름' WHERE username='admin'");
+  tamper(srv_->dataDir() / "nvr.db", "UPDATE users SET display_name='고친 이름' WHERE username='ops.admin'");
   EXPECT_TRUE(nvr::test::waitUntil([&] { return hasEvent(srv_->logLines(), "integrity.failed"); }));
   EXPECT_TRUE(nvr::test::waitUntil([&] { return !auditRows("integrity.failed").empty(); }));
 }
 
 TEST_F(ConfigMacServer, NormalWritesSurviveRestart) {
   // 서버 자신의 쓰기(사용자 · 카메라)는 기록에 반영돼 재시작이 통과한다 — 강제 종료여도.
-  const auto admin = srv_->login("admin", kAdminPw);
+  const auto admin = srv_->login(kAdminUser, kAdminPw);
   auto cam = http(srv_->apiPort(), "POST", "/api/v1/cameras", admin, {{"name", "cam1"}, {"host", "10.0.0.1"}});
   EXPECT_EQ(cam.status, 201) << cam.body.dump();
   srv_->kill();

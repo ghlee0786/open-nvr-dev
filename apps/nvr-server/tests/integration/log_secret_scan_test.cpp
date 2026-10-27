@@ -53,9 +53,9 @@ TEST(LogSecretScan, SeededSecretsNeverReachServerLogs) {
   const uint16_t port = srv.apiPort();
 
   // ---- 로그인 · 사용자: 관리자 로그인, 틀린 비밀번호 시도, 새 사용자 로그인
-  const std::string admin = srv.login("admin", kAdminPw);
+  const std::string admin = srv.login(kAdminUser, kAdminPw);
   ASSERT_FALSE(admin.empty()) << srv.output();
-  EXPECT_TRUE(srv.login("admin", kWrongPw).empty());
+  EXPECT_TRUE(srv.login(kAdminUser, kWrongPw).empty());
   ASSERT_EQ(http(port, "POST", "/api/v1/users", admin,
                  {{"username", "op-scan"}, {"password", kUserPw}, {"roles", {"role-monitor"}}})
                 .status,

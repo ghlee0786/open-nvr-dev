@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 
 #include "app/keys_platform.h"
+#include "auth/auth_service.h"
 #include "nvrcore/edition.h"
 #include "record/paths.h"
 
@@ -117,12 +118,20 @@ Config loadConfig(const fs::path& file, const ConfigOverrides& overrides) {
       c.time.ntp_servers = t->value("ntp_servers", std::vector<std::string>{});
     c.password_iterations = j.value("password_iterations", c.password_iterations);
     c.bootstrap_admin_password = j.value("bootstrap_admin_password", "");
+    if (auto a = j.find("account"); a != j.end() && a->is_object())
+      c.account.reserved_names = a->value("reserved_names", std::vector<std::string>{});
+    if (auto b = j.find("bootstrap"); b != j.end() && b->is_object())
+      c.bootstrap.admin_username = b->value("admin_username", "");
     c.live_linger_s = j.value("live_linger_s", c.live_linger_s);
     if (auto p = j.find("product"); p != j.end() && p->is_object()) c.product.profile = p->value("profile", c.product.profile);
     c.discovery = onvif::parseDiscoveryOptions(j.value("onvif", json()), ed);
   } catch (const json::exception& e) {
     throw std::runtime_error(std::string("설정 값의 형식이 틀렸다: ") + e.what());
   }
+  if (!c.bootstrap.admin_username.empty())
+    if (auto why = auth::usernameViolation(c.bootstrap.admin_username, c.account.reserved_names); !why.empty())
+      throw std::runtime_error("bootstrap.admin_username 이 계정 이름 규칙을 어긴다(" + why +
+                               ") — 3~32자 영문 · 숫자 · . _ - 이고 금지 이름이 아니어야 한다");
   // cluster.role 검사는 cluster::parseClusterConfig 가 한다.
   if (c.product.profile != "standard" && c.product.profile != "certified")
     throw std::runtime_error("product.profile 은 standard|certified 중 하나여야 한다");

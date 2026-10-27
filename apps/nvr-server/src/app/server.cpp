@@ -219,7 +219,17 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
 
   auth::AuthOptions auth_opts;
   auth_opts.password_iterations = cfg.password_iterations;
+  auth_opts.reserved_names = cfg.account.reserved_names;
+  auth_opts.certified = cfg.product.profile == "certified";
   auth::AuthService auth(*db, auth_opts);
+  // 고정 admin 은 없다 — 첫 관리자를 만들어야 하는데 이름이 없으면 시작을 거부한다(이름 규칙은 loadConfig 가 봤다).
+  if (cfg.cluster.role != "witness" && !cfg.bootstrap_admin_password.empty() && cfg.bootstrap.admin_username.empty() &&
+      db::UserRepo(*db).empty()) {
+    nvr::log::json({{"level", "error"},
+                    {"event", "server.bootstrap_admin_username_missing"},
+                    {"hint", "설정 bootstrap.admin_username 에 첫 관리자 계정 이름을 둔다"}});
+    return 1;
+  }
   auth::PermissionEvaluator perms(*db);
   std::vector<uint8_t> audit_key;
   {
@@ -351,6 +361,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
                                           [&config_mac] { config_mac.resealAll(); }});
   routes.config_backup = &cfg_backup;
   api::registerCoreRoutes(api, routes);
+  auth.reportReservedNames();  // 감사는 registerCoreRoutes 가 붙였다
   registerDoctorRoutes(api, routes);
   registerDiagnosticsRoutes(api, routes);
 
@@ -405,7 +416,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   auto bootstrap = [&] {
     if (cfg.bootstrap_admin_password.empty()) return;
     try {
-      auth.bootstrapAdmin(cfg.bootstrap_admin_password);
+      auth.bootstrapAdmin(cfg.bootstrap.admin_username, cfg.bootstrap_admin_password);
     } catch (const std::exception& e) {
       nvr::log::json({{"level", "error"}, {"event", "server.bootstrap_admin_failed"}, {"error", e.what()}});
     }

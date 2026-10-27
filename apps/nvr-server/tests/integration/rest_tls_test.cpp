@@ -63,7 +63,7 @@ TEST_F(RestTls, PlainHttpIsRefusedAndHttpsLoginWorks) {
   EXPECT_FALSE(r && r->status > 0) << (r ? r->body : "");
 
   json resp;
-  const std::string token = srv_->login("admin", kAdminPw, &resp);
+  const std::string token = srv_->login(kAdminUser, kAdminPw, &resp);
   ASSERT_FALSE(token.empty()) << resp.dump() << "\n" << srv_->output();
   EXPECT_EQ(http(srv_->apiPort(), "GET", "/api/v1/system/health", token).status, 200);
   // 노드 목록 · 로그의 자기 주소도 https 다.
@@ -94,7 +94,7 @@ TEST_F(RestTls, BodyOver1MiBIs413PayloadTooLarge) {
 
   // 상한 안(1 MiB 바로 아래)은 받는다 — 로그인 본문이 틀렸다는 400/401 이지 413 이 아니다.
   const std::string big(1000 * 1000, ' ');
-  auto ok = http(srv_->apiPort(), "POST", "/api/v1/auth/login", {}, {{"user", "admin"}, {"password", big}});
+  auto ok = http(srv_->apiPort(), "POST", "/api/v1/auth/login", {}, {{"user", kAdminUser}, {"password", big}});
   EXPECT_NE(ok.status, 413);
   EXPECT_GT(ok.status, 0);
 }
@@ -112,12 +112,12 @@ TEST_F(RestTls, Headers20KiBAre431) {
 
 TEST_F(RestTls, ErrorCodesAreFromTheErrorTable) {
   const uint16_t port = srv_->apiPort();
-  const std::string admin = srv_->login("admin", kAdminPw);
+  const std::string admin = srv_->login(kAdminUser, kAdminPw);
   ASSERT_FALSE(admin.empty()) << srv_->output();
   const std::vector<Reply> errors = {
       http(port, "GET", "/api/v1/system/health"),                               // 토큰 없음
       http(port, "GET", "/api/v1/no-such-route", admin),                        // 등록되지 않은 경로
-      http(port, "POST", "/api/v1/auth/login", {}, {{"user", "admin"}, {"password", "틀림"}}),
+      http(port, "POST", "/api/v1/auth/login", {}, {{"user", kAdminUser}, {"password", "틀림"}}),
       http(port, "GET", "/api/v1/cameras/00000000-0000-4000-8000-000000000000", admin),
       http(port, "POST", "/api/v1/regions", admin, json::array({1, 2})),         // 필드 형식이 틀린 본문
       http(port, "PUT", "/api/v1/system/health", admin),                         // 없는 메서드
