@@ -11,11 +11,14 @@
 #include <nlohmann/json.hpp>
 
 #include "nvrcore/types.h"
+#include "rtsp/auth.h"
+#include "rtsp/camera_tls.h"
 
 namespace nvr::server::rtsp {
 
-enum class Stage { Resolve, TcpConnect, Options, Describe, Auth, Setup, Play, FirstRtp, FirstKeyframe, Streaming, Failed };
-// "RESOLVE" … "FAILED"(PRD R3.3 의 플래그 이름)
+// Tls 는 rtsps:// 일 때만 나온다(TCP 연결 뒤 핸드셰이크 · 서버 지문 판정, V10).
+enum class Stage { Resolve, TcpConnect, Tls, Options, Describe, Auth, Setup, Play, FirstRtp, FirstKeyframe, Streaming, Failed };
+// "RESOLVE" … "FAILED"(PRD R3.3 의 플래그 이름, Tls 는 "TLS")
 const char* stageName(Stage s);
 
 // 서버 내부 지연을 재는 단조 시계(steady_clock, μs). rx_us 와 같은 시계로 송신 시각을 재야 한다(PRD R18).
@@ -28,12 +31,16 @@ struct StageEvent {
   bool skipped = false;
   std::string detail;
   // network | auth | not_found | unsupported | timeout | server_error | stale_cache(fast_start 캐시가 스트림과 다르다)
+  // | identity(RTSPS 서버 인증서가 신뢰 규칙에 맞지 않는다 — 지문 바뀜 · CA 검증 실패)
   std::string failure_class;
 };
 
 struct RtspOptions {
-  std::string url, username, password;
-  bool tcp = true;          // false 면 RTP over UDP
+  std::string url, username, password;  // url 은 rtsp:// 또는 rtsps://(RTSP over TLS, 기본 포트 322)
+  bool tcp = true;          // false 면 RTP over UDP. rtsps:// 는 늘 interleaved(TCP)
+  CameraTls tls;            // rtsps:// 의 서버 신뢰 규칙
+  bool require_tls = false;  // 인증 구성: rtsp://(평문)는 연결하지 않고 실패(unsupported)한다
+  AuthPolicy auth_policy;    // 받을 인증 방식(인증 구성은 Digest SHA-256 만)
   bool fast_start = false;  // 캐시 SDP 로 DESCRIBE 를 건너뛴다(라이브 채널만 — 정하는 것은 ingest, PRD R3.4-1)
   nlohmann::json cache;     // 앞 연결의 cache() — cameras.rtsp_cache
   // SDP 에 오디오 트랙(AAC · G.711)이 있으면 비디오 SETUP 의 Session 으로 SETUP(audio) + PLAY 를 연달아 보낸다(R3.4-2).
@@ -68,6 +75,10 @@ class RtspClient {
   std::function<void(const nlohmann::json& cache)> on_cache;
   // camera.clock_skew_ms(SR 로 잰 카메라 시계 − 녹화 시각)의 절댓값이 2초를 넘게 될 때마다 한 번(R2.4 진단).
   std::function<void(int64_t skew_ms)> on_clock_skew;
+  // 인증이 통했을 때(DESCRIBE 성공) 쓴 방식 — scheme "basic" | "digest", algorithm "MD5" | "SHA-256"(basic 은 "").
+  std::function<void(const std::string& scheme, const std::string& algorithm)> on_auth;
+  // RTSPS 서버 인증서가 신뢰 규칙에 맞지 않을 때(failure_class identity 로 끝나기 직전) 받은 지문(소문자 hex).
+  std::function<void(const std::string& peer_fingerprint)> on_identity_mismatch;
   // 시도가 실패했거나 스트림이 끊겼을 때 한 번(FAILED 단계 뒤). stop 으로 끝낼 때는 부르지 않는다.
   std::function<void(const std::string& failure_class, const std::string& detail)> on_closed;
 

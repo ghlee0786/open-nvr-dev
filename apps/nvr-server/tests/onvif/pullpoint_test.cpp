@@ -266,6 +266,31 @@ TEST(OnvifPullPointParsers, FixedSamples) {
   EXPECT_TRUE(empty->empty());
 }
 
+// 토픽 → 이벤트 종류(R5.4 대응표 · TTA T7). 세그먼트 단위 앞부분이 맞으면 같은 종류, 모르는 토픽은 other.
+TEST(OnvifPullPoint, TopicKindMapping) {
+  for (const char* t : {"VideoAnalytics/MotionDetection", "VideoSource/MotionAlarm", "RuleEngine/MotionRegionDetector/Motion",
+                        "RuleEngine/CellMotionDetector/Motion", "VideoSource/MotionAlarm/Extra"})
+    EXPECT_EQ(onvif::eventKind(t), "motion") << t;
+  EXPECT_EQ(onvif::eventKind("Device/Trigger/DigitalInput"), "input");
+  EXPECT_EQ(onvif::eventKind("Device/Trigger/Relay"), "relay");
+  for (const char* t : {"VideoSource/GlobalSceneChange/ImagingService", "VideoSource/MotionAlarmX", "Device/Trigger",
+                        "RuleEngine/TamperDetector/Tamper", ""})
+    EXPECT_EQ(onvif::eventKind(t), "other") << t;
+
+  auto active = [](json data) {
+    onvif::NotificationInfo n;
+    n.data = std::move(data);
+    return onvif::notificationActive(n);
+  };
+  EXPECT_EQ(active({{"State", "true"}}), true);
+  EXPECT_EQ(active({{"IsMotion", "false"}}), false);
+  EXPECT_EQ(active({{"LogicalState", "active"}}), true);
+  EXPECT_EQ(active({{"LogicalState", "inactive"}}), false);
+  EXPECT_EQ(active({{"Other", "1"}}), true);
+  EXPECT_EQ(active({{"State", "x"}}), std::nullopt);
+  EXPECT_EQ(active(json::object()), std::nullopt);
+}
+
 TEST(OnvifPullPoint, DefaultsArePrdValues) {
   onvif::PullPointOptions o;
   EXPECT_EQ(o.termination, 60s);
@@ -312,11 +337,13 @@ TEST(OnvifPullPoint, SubscribeSyncPullRenewAndUnsubscribe) {
   EXPECT_LT(since_create, 6s);
 
   dev.pushMotion();
-  ASSERT_TRUE(nvr::test::waitUntil([&] { return !sink.ofType("onvif.notification").empty(); }, 30s));
-  auto ev = sink.ofType("onvif.notification")[0];
+  // 토픽 대응(R5.4 · T7): CellMotionDetector → motion, 값 true → state on
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return !sink.ofType("motion").empty(); }, 30s));
+  auto ev = sink.ofType("motion")[0];
   EXPECT_EQ(ev.camera_id, "cam-1");
   EXPECT_EQ(ev.data["topic"], "RuleEngine/CellMotionDetector/Motion");
   EXPECT_EQ(ev.data["data"]["IsMotion"], "true");
+  EXPECT_EQ(ev.data["state"], "on");
   // 메시지 UtcTime(01:02:03) 에서 카메라 시계 오차를 뺀 값
   EXPECT_EQ(nvr::isoUtc(ev.start_us + offset_ms * 1000), "2026-10-25T01:02:03.000000Z");
   EXPECT_EQ(sub->status()["state"], "subscribed");

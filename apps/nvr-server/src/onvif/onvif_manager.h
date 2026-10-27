@@ -18,6 +18,10 @@
 #include "onvif/discovery.h"
 #include "onvif/pullpoint.h"
 
+namespace nvr::server::auth {
+class AuditLog;
+}
+
 namespace nvr::server::onvif {
 
 class OnvifManager {
@@ -60,6 +64,10 @@ class OnvifManager {
   void setRecordingFilter(std::function<bool(const std::string& camera_id)> records);
   // 받은 알림(type "onvif.notification")과 camera.event_unavailable. 기본(빈 함수)은 로그만 남긴다.
   void setEventSink(PullPointSubscriber::EventFn sink);
+  // 카메라 구간 보안(V10): certified(product.profile=certified)면 WS-Security 는 https 에서만 · HTTP Digest 는 SHA-256 만.
+  // https 서버 인증서가 신뢰 규칙에 맞지 않으면 identity_state=mismatch · 감사 camera.identity_mismatch(audit 이 있으면).
+  // startupCheck 전에 부른다.
+  void setSecurity(bool certified, auth::AuditLog* audit);
   // 시험이 주기를 줄인다. startupCheck 전에 부른다.
   void setPullPointOptions(PullPointOptions opts);
   // lease 를 가졌으면 enabled · 녹화 대상 · capabilities.events.ws_pullpoint · services.events 가 있는 카메라를 구독하고
@@ -70,12 +78,16 @@ class OnvifManager {
 
  private:
   std::string password(const std::string& id);  // 풀지 못하면 ""
+  // 카메라의 tls_* 로 SoapSecurity 를 만든다(tofu 학습 · 지문 거부를 cameras 에 남긴다).
+  SoapSecurity securityFor(const nvr::dto::Camera& c);
   // cameras.capabilities.events.last_subscription 을 바꾼다(null 이면 지운다).
   void saveSubscription(const std::string& id, const nlohmann::json& sub);
   void stopSubscribers(std::map<std::string, std::unique_ptr<PullPointSubscriber>> subs);
 
   db::Database& db_;
   ISecretBox* secrets_;
+  bool certified_ = false;
+  auth::AuditLog* audit_ = nullptr;
   const DiscoveryOptions discovery_;
   std::mutex mu_;
   std::map<std::string, nlohmann::json> progress_;

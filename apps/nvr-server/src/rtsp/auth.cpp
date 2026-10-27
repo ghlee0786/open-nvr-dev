@@ -109,10 +109,17 @@ std::vector<Challenge> parseChallenges(const std::vector<std::string>& values) {
   return out;
 }
 
-std::optional<Challenge> chooseChallenge(const std::vector<Challenge>& offered, bool sha256_available) {
+bool allowedChallenge(const Challenge& c, const AuthPolicy& policy) {
+  if (c.scheme == "basic") return policy.basic;
+  return c.algorithm == "SHA-256" || (c.algorithm == "MD5" && policy.md5);
+}
+
+std::optional<Challenge> chooseChallenge(const std::vector<Challenge>& offered, bool sha256_available,
+                                         const AuthPolicy& policy) {
   const Challenge* best = nullptr;
   int best_rank = 0;
   for (const auto& c : offered) {
+    if (!allowedChallenge(c, policy)) continue;
     int rank = 0;
     if (c.scheme == "basic") rank = 3;
     else if (c.algorithm == "SHA-256" && sha256_available) rank = 2;

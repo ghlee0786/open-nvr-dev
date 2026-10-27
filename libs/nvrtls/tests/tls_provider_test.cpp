@@ -239,6 +239,20 @@ TEST_F(TlsProviderTest, ClientRejectsServerFromOtherCa) {
   EXPECT_FALSE(handshake(sctx.get(), cctx.get()).ok);
 }
 
+// verify_peer=false(카메라 지문 고정 · TOFU): 모르는 CA 의 서버와도 핸드셰이크하고, 판정용 지문이 남는다.
+TEST_F(TlsProviderTest, ClientWithoutPeerVerificationExposesFingerprint) {
+  auto srv = server();
+  auto sctx = serverCtx(*srv);
+  TlsConfig cfg;
+  cfg.ca_pem = tpki::loadConfig(pki_->server, other_->ca_cert).ca_pem;
+  cfg.verify_peer = false;
+  auto cli = TlsProvider::create(cfg);
+  auto cctx = clientCtx(*cli);
+  auto h = handshake(sctx.get(), cctx.get());
+  ASSERT_TRUE(h.ok);
+  EXPECT_NE(TlsProvider::sessionInfo(h.client.get()).peer_cert_sha256, (std::array<uint8_t, 32>{}));
+}
+
 TEST_F(TlsProviderTest, CreateRejectsMismatchedKey) {
   auto cfg = tpki::loadConfig(pki_->server);
   cfg.key_pem = tpki::loadConfig(pki_->nodes.at("node-a")).key_pem;

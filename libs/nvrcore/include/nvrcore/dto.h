@@ -50,7 +50,11 @@ struct Camera {
   nlohmann::json audio_basis;             // 기본 null — {ground, doc_ref, reason}
   std::optional<int> max_sessions;        // 관리자 값. null 이면 실측(rtsp_cache.observed_max_sessions) → 3
   bool allow_basic_auth = false;          // RTSP Basic 허용
-  std::string identity_state = "ok";      // ok | mismatch(장치 지문이 저장값과 다르다)
+  std::string identity_state = "ok";      // ok | mismatch(장치 지문 · TLS 인증서 지문이 저장값과 다르다)
+  // 카메라 구간 TLS(RTSPS · HTTPS ONVIF, V10): pinned(tls_fingerprint 고정) | ca(tls_ca_pem 또는 OS 저장소) | tofu(첫 연결 지문 저장)
+  std::string tls_trust = "tofu";
+  std::string tls_fingerprint;  // 소문자 hex SHA-256(인증서 DER). tofu 는 서버가 첫 연결에서 채운다
+  std::string tls_ca_pem;
   std::vector<std::string> onvif_profiles;
   nlohmann::json services, capabilities;
   std::vector<MediaProfile> media_profiles;
@@ -192,7 +196,8 @@ inline constexpr std::string_view kErrorCodes[] = {
     "payload_too_large", "rate_limited",        "stream_limit",        "camera_offline",
     "crypto_error",     "not_active",           "audit_full",          "mgmt_readonly",
     "node_fenced",      "replication_pending",  "timeout",             "internal",
-    "login_failed",     "reserved_username",    "rename_required"};
+    "login_failed",     "reserved_username",    "rename_required",
+    "camera_transport_insecure"};
 bool isErrorCode(std::string_view code);
 
 }  // namespace nvr::dto

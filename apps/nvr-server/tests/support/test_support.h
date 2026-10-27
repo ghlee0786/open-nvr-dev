@@ -100,6 +100,8 @@ struct TestCameraOptions {
   int main_w = 1280, main_h = 720, sub_w = 640, sub_h = 360, fps = 30, gop = 30;
   std::string user, password;
   bool udp = false;  // RTP/RTCP UDP 전송도 받는다(rtspTransports [udp, tcp]). 기본은 TCP 전용
+  // 둘 다 있으면 RTSPS(RTSP over TLS, V10)도 연다 — 평문 RTSP 와 함께(rtspEncryption "optional"). udp 와 함께 쓰지 않는다.
+  std::filesystem::path tls_cert, tls_key;
 };
 
 // mediamtx(RTSP 서버) + ffmpeg 게시자 두 개(/main · /sub). 생성자는 두 경로가 준비될 때까지(단계마다 최대 60초)
@@ -114,6 +116,9 @@ class TestCamera {
   // rtsp://127.0.0.1:<port>/main · /sub (자격 증명은 넣지 않는다)
   std::string mainUrl() const;
   std::string subUrl() const;
+  // rtsps://127.0.0.1:<tls 포트>/main · /sub(tls_cert · tls_key 를 준 경우만)
+  std::string mainUrlTls() const;
+  std::string subUrlTls() const;
   uint16_t rtspPort() const { return port_; }
   void stopPublishers();
   // 게시자를 다시 띄우고 두 경로가 준비될 때까지(최대 60초) 기다린다. 준비되지 않으면 같은 포트로 3번까지 다시 띄운다.
@@ -129,7 +134,7 @@ class TestCamera {
   TempDir dir_;
   std::filesystem::path ffmpeg_;
   std::string encoder_;
-  uint16_t port_ = 0, rtp_port_ = 0;
+  uint16_t port_ = 0, rtp_port_ = 0, tls_port_ = 0;
   std::unique_ptr<Process> server_;
   std::vector<std::unique_ptr<Process>> publishers_;
   int publish_round_ = 0;

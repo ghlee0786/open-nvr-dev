@@ -7,6 +7,7 @@
 #include <condition_variable>
 
 #include "db/repos.h"
+#include "ingest/audio_policy.h"
 #include "nvrcore/log.h"
 #include "nvrcore/time.h"
 #include "nvrcore/uuid.h"
@@ -71,7 +72,7 @@ json OnvifManager::probeCamera(const std::string& id) {
   db::CameraRepo repo(db_);
   auto cam = repo.get(id);
   if (!cam) throw std::out_of_range("카메라가 없다: " + id);
-  ProbeTarget target{deviceUrl(*cam), cam->username, password(id)};
+  ProbeTarget target{deviceUrl(*cam), cam->username, password(id), securityFor(*cam)};
 
   auto result = probeDevice(target, [&](const json& prog) {
     std::lock_guard lk(mu_);
@@ -116,6 +117,7 @@ std::optional<int64_t> OnvifManager::measureTimeOffset(const std::string& id) {
   auto cam = repo.get(id);
   if (!cam) throw std::out_of_range("카메라가 없다: " + id);
   SoapClient soap("", "");
+  soap.setSecurity(securityFor(*cam));
   const int64_t t0 = nvr::nowUs();
   auto r = soap.call(deviceUrl(*cam), "<tds:GetSystemDateAndTime/>", false);
   const int64_t t1 = nvr::nowUs();
@@ -242,6 +244,34 @@ std::string OnvifManager::password(const std::string& id) {
   return out;
 }
 
+void OnvifManager::setSecurity(bool certified, auth::AuditLog* audit) {
+  certified_ = certified;
+  audit_ = audit;
+}
+
+SoapSecurity OnvifManager::securityFor(const nvr::dto::Camera& c) {
+  SoapSecurity s;
+  s.certified = certified_;
+  s.tls.trust = c.tls_trust;
+  s.tls.fingerprint = c.tls_fingerprint;
+  s.tls.ca_pem = c.tls_ca_pem;
+  s.tls.on_learn = [this, id = c.id](const std::string& fp) {
+    try {
+      ingest::storeLearnedFingerprint(db_, id, fp);
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "warn"}, {"event", "onvif.tls_tofu_failed"}, {"camera_id", id}, {"error", e.what()}});
+    }
+  };
+  s.on_identity_mismatch = [this, id = c.id](const std::string& fp) {
+    try {
+      ingest::recordIdentityMismatch(db_, audit_, id, "onvif", fp);
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "warn"}, {"event", "onvif.identity_mismatch_failed"}, {"camera_id", id}, {"error", e.what()}});
+    }
+  };
+  return s;
+}
+
 // ---- PullPoint ----
 
 void OnvifManager::setLeaseHolder(std::function<bool()> holds) {
@@ -307,8 +337,11 @@ void OnvifManager::reconcileSubscriptions() {
       if (!ev.value("ws_pullpoint", false)) continue;
       std::string url = c.services.is_object() ? c.services.value("events", "") : "";
       if (url.empty()) continue;
-      PullPointTarget t{c.id, url, c.username, password(c.id), c.time_offset_ms, ev.value("max_pullpoints", 0)};
-      std::string key = url + "\n" + c.username + "\n" + t.password;
+      PullPointTarget t{c.id,    url, c.username, password(c.id), c.time_offset_ms, ev.value("max_pullpoints", 0),
+                        nullptr, securityFor(c)};
+      // 신뢰 규칙 · 지문이 바뀌면(관리자 · tofu 학습) 새 규칙으로 다시 구독한다.
+      std::string key = url + "\n" + c.username + "\n" + t.password + "\n" + c.tls_trust + "\n" + c.tls_fingerprint +
+                        "\n" + c.tls_ca_pem;
       want.emplace(c.id, std::make_pair(std::move(t), std::move(key)));
     }
   }
@@ -440,7 +473,7 @@ void registerRoutes(api::ApiServer& api, OnvifManager& mgr) {
               std::string url = in.value("onvif_url", "");
               if (host.empty() && url.empty()) return api::sendError(res, 400, "bad_request", "host 가 필요하다");
               if (url.empty()) url = deviceServiceUrl(host, in.value("port", 80));
-              api::sendJson(res, 200, probeDevice({url, in.value("username", ""), in.value("password", "")}));
+              api::sendJson(res, 200, probeDevice({url, in.value("username", ""), in.value("password", ""), {}}));
             });
 
   api.route("POST", "/api/v1/cameras/:id/probe", "camera.manage",

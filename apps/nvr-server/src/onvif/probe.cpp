@@ -20,11 +20,11 @@ constexpr const char* kStepNames[] = {"time", "device",  "services", "media", "e
 
 // 카메라가 알려 주는 주소에는 카메라 쪽 IP(NAT · 다른 망 주소)가 들어 있을 수 있다. host 는 우리가 실제로 닿은
 // device_service 의 host 로 바꾸고, 카메라가 스스로 알린 device 주소와 host:port 가 같은 주소(같은 HTTP 서버의 서비스 ·
-// 스냅샷)는 포트도 우리가 닿은 포트로 바꾼다. RTSP 처럼 다른 포트는 그대로 둔다.
+// 스냅샷)는 포트도 우리가 닿은 포트로 바꾼다. RTSP 처럼 다른 포트 · https 처럼 다른 scheme 은 그대로 둔다.
 std::string onDevice(const std::string& url, const Url& dev, const std::optional<Url>& self) {
   auto u = parseUrl(url);
   if (!u) return url;
-  if (self && u->host == self->host && u->port == self->port) u->port = dev.port;
+  if (self && u->host == self->host && u->port == self->port && u->scheme == dev.scheme) u->port = dev.port;
   u->host = dev.host;
   return urlString(*u);
 }
@@ -34,7 +34,8 @@ std::string esc(const std::string& s) { return xmlEscape(s); }
 class Prober {
  public:
   Prober(const ProbeTarget& t, const ProgressFn& progress)
-      : t_(t), progress_(progress), soap_(t.username, t.password) {
+      : t_(t), progress_(progress), soap_(t.username, t.password), device_url_(t.device_url) {
+    soap_.setSecurity(t.security);
     json steps = json::array();
     for (int i = 0; i < 10; ++i) steps.push_back({{"step", i + 1}, {"name", kStepNames[i]}, {"status", "pending"}});
     prog_ = {{"state", "running"}, {"steps", steps}};
@@ -69,6 +70,7 @@ class Prober {
   const ProbeTarget& t_;
   const ProgressFn& progress_;
   SoapClient soap_;
+  std::string device_url_;  // 처음엔 t_.device_url, 카메라가 https device 주소를 알리면 그것(V10)
   Url dev_;
   std::optional<Url> self_;  // 카메라가 GetServices · GetCapabilities 로 알린 자기 device 주소
   json prog_;
@@ -151,8 +153,13 @@ void Prober::stepServices() {
     if (info->urls.contains("device")) self_ = parseUrl(info->urls["device"].get<std::string>());
     for (auto& [k, v] : info->urls.items()) services_[k] = onDevice(v.get<std::string>(), dev_, self_);
     caps_["services"] = {{"versions", info->versions}, {"capabilities", info->capabilities}};
+    // 평문으로 닿았는데 카메라가 https device 주소를 알렸다 — 그 뒤로는 https 로 부른다(카메라 구간 암호화, V10).
+    if (self_ && self_->scheme == "https" && dev_.scheme != "https" && services_.contains("device")) {
+      device_url_ = services_["device"].get<std::string>();
+      out_["onvif_url"] = device_url_;
+    }
   }
-  services_["device"] = t_.device_url;
+  services_["device"] = device_url_;
   out_["services"] = services_;
   // PullPoint 지원 · 슬롯 수(R5.4). 못 얻으면 키를 두지 않는다 — 구독기는 ws_pullpoint 가 true 인 카메라만 구독한다.
   if (!url("events").empty())
@@ -183,7 +190,7 @@ void Prober::stepMedia() {
       error = r.ok ? "Media2 프로파일이 없다" : r.error;
     }
   }
-  std::string media = media2_ ? url("media2") : !url("media").empty() ? url("media") : t_.device_url;
+  std::string media = media2_ ? url("media2") : !url("media").empty() ? url("media") : device_url_;
   if (!media2_) {
     auto r = call(media, "<trt:GetProfiles/>");
     auto p = r.ok ? parseMedia1Profiles(r.body) : std::nullopt;
@@ -235,7 +242,7 @@ void Prober::stepEncoderOptions() {
   std::string tok = esc(record_token_);
   auto r = media2_ ? call(url("media2"), "<tr2:GetVideoEncoderConfigurationOptions><tr2:ProfileToken>" + tok +
                                              "</tr2:ProfileToken></tr2:GetVideoEncoderConfigurationOptions>")
-                   : call(url("media").empty() ? t_.device_url : url("media"),
+                   : call(url("media").empty() ? device_url_ : url("media"),
                           "<trt:GetVideoEncoderConfigurationOptions><trt:ProfileToken>" + tok +
                               "</trt:ProfileToken></trt:GetVideoEncoderConfigurationOptions>");
   caps_["encoder_options"] = r.ok ? parseVideoEncoderOptions(r.body) : json::array();

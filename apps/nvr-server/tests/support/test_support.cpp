@@ -285,6 +285,7 @@ TestCamera::TestCamera(TestCameraOptions opts) : opts_(std::move(opts)) {
     server_.reset();
     port_ = allocatePort();
     rtp_port_ = allocateRtpPortPair();
+    if (!opts_.tls_cert.empty()) tls_port_ = allocatePort();
     why += "\n[시도 " + std::to_string(attempt) + " · 포트 " + std::to_string(port_) + "] ";
     if (!startServer()) {
       why += "mediamtx 를 띄우지 못했다: " + tail(readFile(dir_.path() / ("mediamtx-" + std::to_string(port_) + ".log")));
@@ -305,6 +306,8 @@ TestCamera::~TestCamera() {
 
 std::string TestCamera::mainUrl() const { return "rtsp://127.0.0.1:" + std::to_string(port_) + "/main"; }
 std::string TestCamera::subUrl() const { return "rtsp://127.0.0.1:" + std::to_string(port_) + "/sub"; }
+std::string TestCamera::mainUrlTls() const { return "rtsps://127.0.0.1:" + std::to_string(tls_port_) + "/main"; }
+std::string TestCamera::subUrlTls() const { return "rtsps://127.0.0.1:" + std::to_string(tls_port_) + "/sub"; }
 
 bool TestCamera::startServer() {
   // 설치된 mediamtx(v1.21) 기본 yml 의 키만 쓴다. 다른 시험 · 다른 mediamtx 와 부딪치지 않게
@@ -326,11 +329,13 @@ bool TestCamera::startServer() {
        "rtspTransports: "
     << (opts_.udp ? "[udp, tcp]" : "[tcp]")
     << "\n"
-       "rtspEncryption: \"no\"\n"
-       "rtspAddress: 127.0.0.1:"
-    << port_ << "\nrtpAddress: 127.0.0.1:" << rtp_port_ << "\nrtcpAddress: 127.0.0.1:" << rtp_port_ + 1
-    << "\n"
-       "rtspAuthMethods: [basic, digest]\n"
+       "rtspEncryption: "
+    << (opts_.tls_cert.empty() ? "\"no\"" : "\"optional\"") << "\nrtspAddress: 127.0.0.1:" << port_
+    << "\nrtpAddress: 127.0.0.1:" << rtp_port_ << "\nrtcpAddress: 127.0.0.1:" << rtp_port_ + 1 << "\n";
+  if (!opts_.tls_cert.empty())
+    y << "rtspsAddress: 127.0.0.1:" << tls_port_ << "\nrtspServerKey: " << yamlQuote(utf8Path(opts_.tls_key))
+      << "\nrtspServerCert: " << yamlQuote(utf8Path(opts_.tls_cert)) << "\n";
+  y << "rtspAuthMethods: [basic, digest]\n"
        "authMethod: internal\n"
        "authInternalUsers:\n"
        "  - user: any\n"

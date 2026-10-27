@@ -11,7 +11,9 @@
 #include <random>
 
 #include <asio.hpp>
+#include <asio/ssl.hpp>
 
+#include "nvrcore/encoding.h"
 #include "nvrcore/nal.h"
 #include "nvrcore/time.h"
 #include "rtsp/auth.h"
@@ -41,6 +43,7 @@ constexpr uint32_t kAacFrameSamples = 1024;
 
 struct ParsedUrl {
   std::string host, port, user, password, url;  // url 은 자격 증명을 뺀 것
+  bool tls = false;                             // rtsps://
 };
 
 std::string percentDecode(std::string_view s) {
@@ -58,10 +61,13 @@ std::string percentDecode(std::string_view s) {
 }
 
 std::optional<ParsedUrl> parseUrl(const std::string& url) {
-  const std::string scheme = "rtsp://";
-  if (url.size() <= scheme.size() || !iequals(std::string_view(url).substr(0, scheme.size()), scheme))
-    return std::nullopt;
   ParsedUrl u;
+  auto hasScheme = [&](std::string_view sc) {
+    return url.size() > sc.size() && iequals(std::string_view(url).substr(0, sc.size()), sc);
+  };
+  u.tls = hasScheme("rtsps://");
+  if (!u.tls && !hasScheme("rtsp://")) return std::nullopt;
+  const std::string scheme = u.tls ? "rtsps://" : "rtsp://";
   std::string rest = url.substr(scheme.size());
   size_t slash = rest.find('/');
   std::string authority = rest.substr(0, slash), path = slash == std::string::npos ? "" : rest.substr(slash);
@@ -72,7 +78,7 @@ std::optional<ParsedUrl> parseUrl(const std::string& url) {
     u.user = percentDecode(cred.substr(0, colon));
     if (colon != std::string::npos) u.password = percentDecode(cred.substr(colon + 1));
   }
-  u.port = "554";
+  u.port = u.tls ? "322" : "554";
   if (!authority.empty() && authority.front() == '[') {  // IPv6 리터럴
     size_t close = authority.find(']');
     if (close == std::string::npos) return std::nullopt;
@@ -218,6 +224,7 @@ const char* stageName(Stage s) {
   switch (s) {
     case Stage::Resolve: return "RESOLVE";
     case Stage::TcpConnect: return "TCP_CONNECT";
+    case Stage::Tls: return "TLS";
     case Stage::Options: return "OPTIONS";
     case Stage::Describe: return "DESCRIBE";
     case Stage::Auth: return "AUTH";
@@ -246,6 +253,8 @@ struct Callbacks {
   std::function<void(std::shared_ptr<const nvr::Frame>, int64_t)> on_shared_frame;
   std::function<void(const nlohmann::json&)> on_cache;
   std::function<void(int64_t)> on_clock_skew;
+  std::function<void(const std::string&, const std::string&)> on_auth;
+  std::function<void(const std::string&)> on_identity_mismatch;
 };
 
 // 시도 한 번. 모든 핸들러는 strand 에서 돈다.
@@ -348,8 +357,9 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
 
   // 정상 종료 때 TEARDOWN 을 한 번 보낸다. 닫기 직전이라 기다리지 않고 보낼 수 있는 만큼만 쓴다.
   // 다른 쓰기가 진행 중이면 그 프레임 한가운데에 끼어들게 되므로 보내지 않는다(서버는 연결 종료로 세션을 정리한다).
+  // RTSPS 는 보내지 않는다 — 평문 바이트를 TLS 연결에 쓸 수 없다(서버는 연결 종료로 세션을 정리한다).
   void teardown() {
-    if (session_id_.empty() || !sock_.is_open() || writing_) return;
+    if (tls_stream_ || session_id_.empty() || !sock_.is_open() || writing_) return;
     std::string r = buildRequest("TEARDOWN", aggregate_url_, {}, nullptr);
     std::error_code ec;
     sock_.non_blocking(true, ec);
@@ -362,7 +372,11 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
     if (stopped_) return;
     t0_ = Clock::now();
     auto u = parseUrl(opts_.url);
-    if (!u) return fail(Stage::Resolve, "unsupported", "rtsp:// URL 이 아니다: " + opts_.url);
+    if (!u) return fail(Stage::Resolve, "unsupported", "rtsp:// · rtsps:// URL 이 아니다");
+    if (!u->tls && opts_.require_tls)
+      return fail(Stage::Resolve, "unsupported", "인증 구성: 평문 RTSP(rtsp://)는 받지 않는다 — rtsps:// 가 필요하다");
+    if (u->tls) opts_.tcp = true;  // RTSPS 의 RTP 는 interleaved(TCP)만
+    tls_ = u->tls;
     url_ = u->url;
     host_ = u->host;
     port_ = u->port;
@@ -393,7 +407,7 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
       ch.opaque = a.value("opaque", "");
       ch.algorithm = a.value("algorithm", "");
       if (ch.scheme == "digest") ch.qop = a.value("qop", "");
-      preemptive_ = auth_.setChallenge(ch);
+      preemptive_ = allowedChallenge(ch, opts_.auth_policy) && auth_.setChallenge(ch);
     }
     if (opts_.fast_start && c.contains("controls") && c["controls"].is_object()) fast_start_ = applyCachedSdp();
   }
@@ -421,16 +435,63 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
         self->sock_.set_option(tcp::no_delay(true), ignore);
         self->sock_.set_option(asio::socket_base::receive_buffer_size(kSocketRcvBuf), ignore);
         self->stage(Stage::TcpConnect, true, ep.address().to_string() + ":" + std::to_string(ep.port()));
-        self->startRead(gen);
-        if (self->after_connect_) {
-          auto next = std::move(self->after_connect_);
-          self->after_connect_ = nullptr;
-          next();
-        } else {
-          self->beginHandshake();
-        }
+        if (self->tls_) return self->startTls(gen);
+        self->onTransportReady(gen);
       });
     });
+  }
+
+  void onTransportReady(uint64_t gen) {
+    startRead(gen);
+    if (after_connect_) {
+      auto next = std::move(after_connect_);
+      after_connect_ = nullptr;
+      next();
+    } else {
+      beginHandshake();
+    }
+  }
+
+  // RTSPS: TLS 핸드셰이크 → 서버 지문 판정(V10). 판정을 통과하기 전에는 요청(자격 증명)을 보내지 않는다.
+  void startTls(uint64_t gen) {
+    try {
+      if (!tls_provider_) tls_provider_ = cameraTlsProvider(opts_.tls);
+    } catch (const std::exception& e) {
+      return fail(Stage::Tls, "unsupported", std::string("TLS 문맥을 만들지 못했다: ") + e.what());
+    }
+    tls_stream_ = std::make_shared<TlsStream>(sock_, tls_provider_->asioClientContext());
+    if (!isIpLiteral(host_)) SSL_set_tlsext_host_name(tls_stream_->native_handle(), host_.c_str());
+    if (opts_.tls.trust == "ca") tls_stream_->set_verify_callback(asio::ssl::host_name_verification(host_));
+    connect_timer_.expires_after(std::chrono::milliseconds(opts_.connect_timeout_ms));
+    connect_timer_.async_wait([self = shared_from_this(), gen](std::error_code ec) {
+      if (ec || gen != self->gen_ || self->finished_) return;
+      self->fail(Stage::Tls, "timeout",
+                 std::to_string(self->opts_.connect_timeout_ms) + " ms 안에 TLS 핸드셰이크를 마치지 못했다");
+    });
+    tls_stream_->async_handshake(
+        asio::ssl::stream_base::client, [self = shared_from_this(), gen, s = tls_stream_](std::error_code ec) {
+          if (gen != self->gen_ || self->finished_) return;
+          self->connect_timer_.cancel();
+          SSL* ssl = s->native_handle();
+          if (ec) {
+            // ca 의 체인 · 호스트 이름 검증 실패는 서버 신원 문제다(identity), 그 밖은 연결 문제.
+            const bool unverified = self->opts_.tls.trust == "ca" && SSL_get_verify_result(ssl) != X509_V_OK;
+            if (unverified && self->cb_.on_identity_mismatch) {
+              const auto info = nvr::tls::TlsProvider::sessionInfo(ssl);
+              self->emit([&] { self->cb_.on_identity_mismatch(nvr::hexEncode(info.peer_cert_sha256)); });
+            }
+            return self->fail(Stage::Tls, unverified ? "identity" : "network", "TLS 핸드셰이크 실패: " + ec.message());
+          }
+          const auto info = nvr::tls::TlsProvider::sessionInfo(ssl);
+          const std::string fp = nvr::hexEncode(info.peer_cert_sha256);
+          if (auto why = judgePeer(self->opts_.tls, fp)) {
+            if (self->cb_.on_identity_mismatch) self->emit([&] { self->cb_.on_identity_mismatch(fp); });
+            return self->fail(Stage::Tls, "identity", *why);
+          }
+          self->stage(Stage::Tls, true,
+                      info.version + " " + info.suite + " " + self->opts_.tls.trust + " " + fp.substr(0, 16));
+          self->onTransportReady(gen);
+        });
   }
 
   // 같은 시도 안에서 새 연결로 이어 간다(빠른 경로가 4xx 이거나 nonce 재시도 중 서버가 연결을 닫았을 때).
@@ -444,21 +505,25 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
     parser_.reset();
     resume_ = nullptr;
     after_connect_ = std::move(then);
+    tls_stream_.reset();  // 진행 중인 TLS 핸들러는 자기 스트림을 쥐고 있다
     sock_ = tcp::socket(strand_);
     connect();
   }
 
   void startRead(uint64_t gen) {
     auto buf = parser_.prepare(kReadChunk);
-    sock_.async_read_some(asio::buffer(buf.data(), buf.size()),
-                          [self = shared_from_this(), gen](std::error_code ec, size_t n) {
-                            if (gen != self->gen_ || self->finished_) return;
-                            if (ec) return self->onSocketError(ec);
-                            self->parser_.commit(n);
-                            self->rx_us_ = monotonicUs();  // 이번 읽기로 받은 RTP 패킷들의 수신 시각
-                            if (!self->drain()) return;
-                            self->startRead(gen);
-                          });
+    auto handler = [self = shared_from_this(), gen, s = tls_stream_](std::error_code ec, size_t n) {
+      if (gen != self->gen_ || self->finished_) return;
+      if (ec) return self->onSocketError(ec);
+      self->parser_.commit(n);
+      self->rx_us_ = monotonicUs();  // 이번 읽기로 받은 RTP 패킷들의 수신 시각
+      if (!self->drain()) return;
+      self->startRead(gen);
+    };
+    if (tls_stream_)
+      tls_stream_->async_read_some(asio::buffer(buf.data(), buf.size()), std::move(handler));
+    else
+      sock_.async_read_some(asio::buffer(buf.data(), buf.size()), std::move(handler));
   }
 
   // 받은 바이트를 메시지 · 인터리브 프레임으로 나눠 처리한다. 계속 읽을지 돌려준다.
@@ -562,13 +627,17 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
     writing_ = true;
     const uint64_t gen = gen_;
     auto buf = wq_.front();
-    asio::async_write(sock_, asio::buffer(*buf), [self = shared_from_this(), gen, buf](std::error_code ec, size_t) {
+    auto handler = [self = shared_from_this(), gen, buf, s = tls_stream_](std::error_code ec, size_t) {
       if (gen != self->gen_ || self->finished_) return;
       if (ec) return self->onSocketError(ec);
       self->wq_.pop_front();
       if (self->wq_.empty()) self->writing_ = false;
       else self->doWrite();
-    });
+    };
+    if (tls_stream_)
+      asio::async_write(*tls_stream_, asio::buffer(*buf), std::move(handler));
+    else
+      asio::async_write(sock_, asio::buffer(*buf), std::move(handler));
   }
 
   // ------------------------------------------------------------ 핸드셰이크
@@ -601,7 +670,12 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
   }
 
   bool takeChallenge(const RtspMessage& m) {
-    auto c = chooseChallenge(parseChallenges(m.headerAll("WWW-Authenticate")), static_cast<bool>(opts_.sha256_hex));
+    const auto offered = parseChallenges(m.headerAll("WWW-Authenticate"));
+    auto c = chooseChallenge(offered, static_cast<bool>(opts_.sha256_hex), opts_.auth_policy);
+    // 서버가 준 방식이 모두 정책(인증 구성: Digest SHA-256 만)에 막혔다 — 실패 문구에 남긴다.
+    policy_rejected_ = !c && std::any_of(offered.begin(), offered.end(), [&](const Challenge& x) {
+      return !allowedChallenge(x, opts_.auth_policy);
+    });
     return c && auth_.hasCredentials() && auth_.setChallenge(*c);
   }
 
@@ -627,7 +701,10 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
       preemptive_ = false;
       if (!takeChallenge(m)) {
         // mediamtx 는 거절한 401 에 새 challenge 를 싣지 않는다 — 선제 인증이었으면 인증 없이 다시 물어 challenge 부터 받는다.
-        if (!retry_preemptive) return fail(Stage::Auth, "unsupported", "지원하는 인증 방식이 없다");
+        if (!retry_preemptive)
+          return fail(Stage::Auth, "unsupported",
+                      policy_rejected_ ? "인증 구성: Digest SHA-256 만 받는다 — 카메라가 준 방식(Basic · Digest MD5)을 거부했다"
+                                       : "지원하는 인증 방식이 없다");
         auth_.clear();
       }
       sendDescribe();
@@ -642,8 +719,14 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
     if (m.status / 100 != 2)
       return fail(!first && m.status == 403 ? Stage::Auth : Stage::Describe, classify(m.status), statusText(m));
     if (first) stage(Stage::Describe, true, sent_auth ? "preemptive" : "");
-    if (sent_auth) stage(Stage::Auth, true, auth_.challenge().scheme);
-    else stage(Stage::Auth, true, "인증 없음", true);
+    if (sent_auth) {
+      const Challenge& used = auth_.challenge();
+      const std::string algorithm = used.scheme == "digest" ? used.algorithm : "";
+      stage(Stage::Auth, true, used.scheme + (algorithm.empty() ? "" : " " + algorithm));
+      if (cb_.on_auth) emit([&] { cb_.on_auth(used.scheme, algorithm); });
+    } else {
+      stage(Stage::Auth, true, "인증 없음", true);
+    }
 
     base_ = m.header("Content-Base");
     if (base_.empty()) base_ = m.header("Content-Location");
@@ -1147,6 +1230,12 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
   std::string url_, host_, port_;
   tcp::resolver resolver_;
   tcp::socket sock_;
+  // RTSPS(rtsps://): sock_ 위의 TLS. 핸들러가 자기 스트림을 함께 쥔다(reconnect 가 새 스트림으로 바꿔도 안전하게).
+  using TlsStream = asio::ssl::stream<tcp::socket&>;
+  bool tls_ = false;
+  std::shared_ptr<nvr::tls::TlsProvider> tls_provider_;
+  std::shared_ptr<TlsStream> tls_stream_;
+  bool policy_rejected_ = false;  // 마지막 challenge 가 인증 방식 정책에 모두 막혔다
   asio::steady_timer connect_timer_, response_timer_, keepalive_timer_, rtp_timer_, rr_timer_, key_timer_;
   udp::socket rtp_sock_, rtcp_sock_;
   udp::endpoint server_rtp_, server_rtcp_, udp_from_[2];
@@ -1203,7 +1292,8 @@ RtspClient::~RtspClient() { stop(); }
 
 void RtspClient::start() {
   stop();
-  auto s = std::make_shared<Session>(io_, opts_, Callbacks{on_stage, on_stream_info, on_frame, on_closed, on_shared_frame, on_cache, on_clock_skew}, shared_);
+  auto s = std::make_shared<Session>(io_, opts_, Callbacks{on_stage, on_stream_info, on_frame, on_closed, on_shared_frame, on_cache,
+                                                         on_clock_skew, on_auth, on_identity_mismatch}, shared_);
   {
     std::lock_guard lk(shared_->mu);
     shared_->stats = {};

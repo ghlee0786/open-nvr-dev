@@ -5,13 +5,18 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include <nlohmann/json.hpp>
 
 #include "nvrcore/dto.h"
+#include "onvif/parsers.h"
+#include "onvif/soap.h"
 
 namespace nvr::server::onvif {
 
@@ -32,11 +37,21 @@ struct PullPointTarget {
   int64_t time_offset_ms = 0;
   int max_pullpoints = 0;                         // capabilities.events.max_pullpoints(알림 data 에 싣는다)
   nlohmann::json stale_subscription = nullptr;    // 앞 프로세스가 남긴 {address, reference_parameters} — 먼저 Unsubscribe
+  SoapSecurity security;                          // https 신뢰 규칙 · 인증 구성(V10)
 };
+
+// 알림 토픽 → 이벤트 종류(PRD R5.4 대응표, TTA T7). VideoAnalytics/MotionDetection · VideoSource/MotionAlarm ·
+// RuleEngine/MotionRegionDetector/Motion(Media2) · RuleEngine/CellMotionDetector/Motion(Profile S) → "motion",
+// Device/Trigger/DigitalInput → "input", Device/Trigger/Relay → "relay", 그 밖은 "other".
+std::string eventKind(std::string_view topic);
+// 알림 값(State · IsMotion · LogicalState …)이 켜짐이면 true, 꺼짐이면 false, 알 수 없으면 nullopt.
+std::optional<bool> notificationActive(const NotificationInfo& n);
 
 class PullPointSubscriber {
  public:
-  // 받은 알림(type "onvif.notification")과 camera.event_unavailable 을 넘긴다.
+  // 받은 알림과 camera.event_unavailable 을 넘긴다. 알림의 type 은 eventKind(motion · input · relay · other)이고
+  // data 는 {topic, property_operation, source, data, state:"on"|"off"(값을 알 때)}. 값이 false 로 바뀐 알림은 그 켜짐의
+  // 끝(start_us = 켜진 시각, end_us = 꺼진 시각)으로 낸다 — 켜짐 없이 온 꺼짐(동기화 초기값 등)은 내지 않는다.
   using EventFn = std::function<void(const nvr::dto::Event&)>;
   // 구독을 만들면 {address, reference_parameters}, 해제하면 null 로 부른다(cameras.capabilities.events.last_subscription).
   using PersistFn = std::function<void(const nlohmann::json& subscription)>;
@@ -51,7 +66,7 @@ class PullPointSubscriber {
   void requestStop() { thread_.request_stop(); }
   const PullPointTarget& target() const { return target_; }
   // {"state":"starting|subscribed|unavailable|stopped","reason"?,"detail"?,"since_us","retry_at_us"?,
-  //  "address"?,"notifications","renewals"}
+  //  "address"?,"notifications","renewals","unknown_topics"?(other 로 낸 토픽, 최대 20개 — 진단)}
   nlohmann::json status() const;
 
  private:
@@ -59,6 +74,8 @@ class PullPointSubscriber {
   void setState(const std::string& state, const std::string& reason = {}, const std::string& detail = {},
                 int64_t retry_at_us = 0);
   void unavailable(const std::string& reason, const std::string& detail);
+  // 알림 하나를 이벤트로 바꿔 넘긴다(켜짐 · 꺼짐 짝 맞춤).
+  void deliver(const NotificationInfo& n);
 
   PullPointTarget target_;
   PullPointOptions opts_;
@@ -67,6 +84,7 @@ class PullPointSubscriber {
   mutable std::mutex mu_;
   nlohmann::json status_;
   bool unavailable_reported_ = false;  // 마지막 구독 성공 뒤 camera.event_unavailable 을 이미 냈다
+  std::map<std::string, int64_t> active_;  // 켜진 (종류 · source) → 켜진 시각(구독 스레드만 쓴다)
   std::jthread thread_;  // 마지막에 선언 — 다른 멤버가 준비된 뒤 돈다
 };
 

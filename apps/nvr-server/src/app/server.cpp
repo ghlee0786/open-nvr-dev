@@ -366,11 +366,13 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   registerDiagnosticsRoutes(api, routes);
 
   onvif::OnvifManager onvif(*db, &secrets, cfg.discovery);
+  onvif.setSecurity(cfg.product.profile == "certified", &audit);  // V10 — 카메라 구간 인증 방식 · TLS 신뢰
   onvif::registerRoutes(api, onvif);
 
   ingest::IngestOptions ingest_opts;
   ingest_opts.secrets = &secrets;
   ingest_opts.live_linger_s = cfg.live_linger_s;
+  ingest_opts.certified = cfg.product.profile == "certified";  // V10 — 평문 RTSP · MD5 Digest 거부
   ingest::CameraSessionManager sessions(*db, &events, ingest_opts);
   sessions.setAudit(&audit);
   ingest::retireRecordAudio(*db, &audit);

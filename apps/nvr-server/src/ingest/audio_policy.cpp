@@ -1,11 +1,13 @@
 #include "ingest/audio_policy.h"
 
 #include <algorithm>
+#include <cctype>
 #include <initializer_list>
 #include <string_view>
 
 #include "db/repos.h"
 #include "nvrcore/log.h"
+#include "rtsp/camera_tls.h"
 
 namespace nvr::server::ingest {
 
@@ -47,6 +49,51 @@ std::optional<CameraFieldError> checkCameraSecurity(const dto::Camera& c) {
   return std::nullopt;
 }
 
+std::vector<std::string> insecureTransports(const dto::Camera& c) {
+  auto starts = [](const std::string& s, std::string_view p) {
+    if (s.size() < p.size()) return false;
+    for (size_t i = 0; i < p.size(); ++i)
+      if (std::tolower(static_cast<unsigned char>(s[i])) != p[i]) return false;
+    return true;
+  };
+  std::vector<std::string> out;
+  if (starts(c.onvif_url, "http://")) out.push_back("onvif_http");
+  if (std::any_of(c.media_profiles.begin(), c.media_profiles.end(),
+                  [&](const dto::MediaProfile& p) { return starts(p.rtsp_uri, "rtsp://"); }))
+    out.push_back("rtsp");
+  return out;
+}
+
+std::optional<CameraFieldError> checkCameraTransport(dto::Camera& c, bool certified) {
+  auto bad = [](std::string m) { return CameraFieldError{"bad_request", std::move(m)}; };
+  if (!rtsp::validTrust(c.tls_trust)) return bad("tls_trust 는 pinned|ca|tofu 중 하나여야 한다");
+  if (!c.tls_fingerprint.empty()) {
+    c.tls_fingerprint = rtsp::normalizeFingerprint(c.tls_fingerprint);
+    if (c.tls_fingerprint.empty()) return bad("tls_fingerprint 는 SHA-256 지문(hex 64자)이어야 한다");
+  }
+  if (c.tls_trust == "pinned" && c.tls_fingerprint.empty()) return bad("tls_trust 가 pinned 면 tls_fingerprint 가 필요하다");
+  if (c.tls_trust == "ca" && !c.tls_ca_pem.empty()) {
+    // PEM 이 아닌 글은 읽을 인증서가 없을 뿐 오류가 아니므로(OS 저장소로 넘어간다) 인증서 블록이 있는지 먼저 본다.
+    if (c.tls_ca_pem.find("-----BEGIN CERTIFICATE-----") == std::string::npos)
+      return bad("tls_ca_pem 은 CA 인증서 PEM 이어야 한다");
+    try {
+      rtsp::cameraTlsProvider({"ca", "", c.tls_ca_pem, {}});
+    } catch (const std::exception&) {
+      return bad("tls_ca_pem 은 CA 인증서 PEM 이어야 한다");
+    }
+  }
+  if (certified) {
+    auto insecure = insecureTransports(c);
+    if (!insecure.empty()) {
+      std::string what;
+      for (const auto& i : insecure) what += (what.empty() ? "" : " · ") + i;
+      return CameraFieldError{"camera_transport_insecure",
+                              "인증 구성에서는 평문 전송(" + what + ") 카메라를 등록할 수 없다 — rtsps:// · https:// 가 필요하다"};
+    }
+  }
+  return std::nullopt;
+}
+
 std::vector<auth::AuditEvent> cameraSecurityAudits(const dto::Camera* before, const dto::Camera& after) {
   const dto::Camera defaults;
   const dto::Camera& b = before ? *before : defaults;
@@ -68,6 +115,27 @@ std::vector<auth::AuditEvent> cameraSecurityAudits(const dto::Camera* before, co
     e.detail = {{"before", b.allow_basic_auth}, {"after", after.allow_basic_auth}};
     out.push_back(std::move(e));
   }
+  // 신뢰 규칙 · 고정 지문 · CA 를 바꾼 것(V10). 지문을 지우면 다음 연결이 tofu 로 다시 배운다.
+  if (b.tls_trust != after.tls_trust || b.tls_fingerprint != after.tls_fingerprint || b.tls_ca_pem != after.tls_ca_pem) {
+    auth::AuditEvent e;
+    e.action = "camera.tls_trust";
+    e.category = "security";
+    e.target = after.id;
+    e.detail = {{"before", {{"trust", b.tls_trust}, {"fingerprint", b.tls_fingerprint}}},
+                {"after", {{"trust", after.tls_trust}, {"fingerprint", after.tls_fingerprint}}},
+                {"ca_changed", b.tls_ca_pem != after.tls_ca_pem}};
+    out.push_back(std::move(e));
+  }
+  // 일반 구성의 평문 전송(인증 구성은 checkCameraTransport 가 막는다) — 새로 생긴 평문 전송이 있을 때 남긴다.
+  const auto was = insecureTransports(b), now = insecureTransports(after);
+  if (!now.empty() && was != now) {
+    auth::AuditEvent e;
+    e.action = "camera.insecure_transport";
+    e.category = "security";
+    e.target = after.id;
+    e.detail = {{"transports", now}};
+    out.push_back(std::move(e));
+  }
   return out;
 }
 
@@ -83,11 +151,47 @@ void writeCameraSecurityAudits(auth::AuditLog& audit, std::vector<auth::AuditEve
                       {"cam", e.target},
                       {"event", "camera.basic_auth"},
                       {"msg", "RTSP Basic 인증을 허용했다 — 비밀번호가 평문(base64)으로 오간다"}});
+    if (e.action == "camera.insecure_transport")
+      nvr::log::json({{"level", "warn"},
+                      {"cam", e.target},
+                      {"event", "camera.insecure_transport"},
+                      {"transports", e.detail["transports"]},
+                      {"msg", "카메라 구간이 평문이다 — 인증 구성에서는 등록이 거부된다(rtsps:// · https:// 권장)"}});
     e.user_id = user_id;
     e.username = username;
     e.ip = ip;
     audit.write(e);
   }
+}
+
+void storeLearnedFingerprint(db::Database& db, const std::string& camera_id, const std::string& fingerprint) {
+  db::CameraRepo repo(db);
+  // 다른 채널 · 다른 연결이 먼저 배웠으면 그 값을 둔다(같은 카메라 인증서다 — 다르면 다음 연결이 거부한다).
+  if (auto cam = repo.get(camera_id); cam && cam->tls_trust == "tofu" && cam->tls_fingerprint.empty())
+    repo.updateFields(camera_id, {{"tls_fingerprint", fingerprint}});
+  nvr::log::json({{"event", "camera.tls_tofu"}, {"cam", camera_id}, {"fingerprint", fingerprint}});
+}
+
+bool recordIdentityMismatch(db::Database& db, auth::AuditLog* audit, const std::string& camera_id,
+                            const std::string& channel, const std::string& peer_fingerprint) {
+  db::CameraRepo repo(db);
+  auto cam = repo.get(camera_id);
+  if (!cam) return false;
+  nvr::log::json({{"level", "warn"}, {"event", "camera.identity_mismatch"}, {"cam", camera_id}, {"ch", channel},
+                  {"trust", cam->tls_trust}, {"expected", cam->tls_fingerprint}, {"got", peer_fingerprint}});
+  if (cam->identity_state == "mismatch") return false;  // 이미 관리자 확인을 기다린다
+  repo.updateFields(camera_id, {{"identity_state", "mismatch"}});
+  if (audit) {
+    auth::AuditEvent e;
+    e.action = "camera.identity_mismatch";
+    e.category = "security";
+    e.target = camera_id;
+    e.result = "denied";
+    e.reason = "tls_" + cam->tls_trust;
+    e.detail = {{"channel", channel}, {"trust", cam->tls_trust}, {"expected", cam->tls_fingerprint}, {"got", peer_fingerprint}};
+    audit->write(e);
+  }
+  return true;
 }
 
 void retireRecordAudio(db::Database& db, auth::AuditLog* audit) {

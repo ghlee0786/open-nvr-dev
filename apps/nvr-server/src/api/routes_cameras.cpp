@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "app/config.h"
 #include "db/repos.h"
 #include "ingest/audio_policy.h"
 #include "ingest/camera_session_manager.h"
@@ -28,12 +29,15 @@ std::optional<std::string> checkRecording(const dto::RecordingSettings& r) {
   return std::nullopt;
 }
 
-std::optional<ingest::CameraFieldError> checkCamera(const dto::Camera& c) {
+// tls_fingerprint 의 표기를 고친다(checkCameraTransport). 인증 구성(product.profile=certified)은 평문 전송 카메라를
+// 400 camera_transport_insecure 로 거부한다(V10).
+std::optional<ingest::CameraFieldError> checkCamera(const RouteContext& d, dto::Camera& c) {
   if (c.name.empty() || c.host.empty()) return ingest::CameraFieldError{"bad_request", "name 과 host 가 필요하다"};
   if (c.rtsp_transport != "tcp" && c.rtsp_transport != "udp")
     return ingest::CameraFieldError{"bad_request", "rtsp_transport 는 tcp 또는 udp 여야 한다"};
   if (auto e = checkRecording(c.recording)) return ingest::CameraFieldError{"bad_request", *e};
-  return ingest::checkCameraSecurity(c);
+  if (auto e = ingest::checkCameraSecurity(c)) return e;
+  return ingest::checkCameraTransport(c, d.config && d.config->product.profile == "certified");
 }
 
 json cameraOut(const RouteContext& d, dto::Camera c, uint32_t perms) {
@@ -103,7 +107,7 @@ void registerCameraRoutes(ApiServer& api, RouteContext& d) {
               } else {
                 return sendError(res, 400, "bad_request", "id 는 UUID 여야 한다");
               }
-              if (auto e = checkCamera(c)) return sendError(res, 400, e->code, e->message);
+              if (auto e = checkCamera(d, c)) return sendError(res, 400, e->code, e->message);
               db::CameraRepo repo(*d.db);
               if (repo.get(c.id)) return sendError(res, 409, "conflict", "이미 있는 카메라 id 다");
               saveCamera(d, p, req, nullptr, c);
@@ -118,7 +122,7 @@ void registerCameraRoutes(ApiServer& api, RouteContext& d) {
               if (!old) return sendError(res, 404, "not_found", "카메라가 없다");
               auto c = merged(*old, body(req));
               c.id = old->id;
-              if (auto e = checkCamera(c)) return sendError(res, 400, e->code, e->message);
+              if (auto e = checkCamera(d, c)) return sendError(res, 400, e->code, e->message);
               saveCamera(d, p, req, &*old, c);
               auditWrite(d, p, req, "camera.update", c.id, c.password.empty() ? "" : "password");
               sendJson(res, 200, cameraOut(d, *repo.get(c.id), d.perms->cameraPerms(p, c.id)));
