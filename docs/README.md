@@ -19,7 +19,7 @@ _(없음)_
 | --- | --- | --- | --- | --- |
 | [NVR 클라이언트 디자인 컨셉](designs/2026-10-26-nvr-클라이언트-디자인-컨셉.md) | draft | 2026-10-26 |  |  |
 | [S10 카메라 설정 · S22 프라이버시 마스킹 — 와이어프레임 대조표](designs/fidelity/s10-camera.md) |  |  |  |  |
-| [NVR 디자인 시스템](designs/2026-10-24-nvr-디자인-시스템.md) | draft | 2026-10-24 |  |  |
+| [NVR 디자인 시스템](designs/2026-10-24-nvr-디자인-시스템.md) | draft | 2026-10-26 |  |  |
 | [NVR 클라이언트 와이어프레임 및 스토리보드](designs/2026-10-23-nvr-클라이언트-와이어프레임-및-스토리보드.md) | draft | 2026-10-24 | [nvr-architecture.html](designs/nvr-architecture.html) |  |
 
 <!-- harness:docs:end -->
