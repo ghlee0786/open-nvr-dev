@@ -19,7 +19,6 @@ using nlohmann::json;
 
 namespace {
 
-constexpr const char* kSecretHeader = "X-NVR-Cluster-Secret";
 constexpr int kHoldsMaxLimit = 10000;
 
 // lease 는 id=1 한 줄. expires_us 는 증인 단조 시계 기준이라 다시 띄우면 뜻이 없다(정보용 — 생성자 주석).
@@ -35,14 +34,6 @@ CREATE INDEX IF NOT EXISTS holds_seq ON holds(seq);
 )SQL";
 
 constexpr std::string_view kReasons[] = {"bootstrap", "failover", "switchover", "failback", "reacquire", "force"};
-
-// 길이가 같으면 끝까지 비교한다(비밀 값을 시간 차로 알아내지 못하게).
-bool sameSecret(const std::string& a, const std::string& b) {
-  if (a.size() != b.size()) return false;
-  unsigned char diff = 0;
-  for (size_t i = 0; i < a.size(); ++i) diff |= static_cast<unsigned char>(a[i] ^ b[i]);
-  return diff == 0;
-}
 
 std::string utf8(const std::filesystem::path& p) {
   auto u = p.u8string();
@@ -234,16 +225,20 @@ json WitnessService::lease(const json& body) {
 }
 
 void WitnessService::registerRoutes() {
-  // 비밀을 정하지 않은 증인은 노드 사이 요청을 아무것도 받지 않는다.
-  auto authorized = [this](const Request& req, Response& res) {
-    if (!cfg_.secret.empty() && sameSecret(req.get_header_value(kSecretHeader), cfg_.secret)) return true;
-    api::sendError(res, 401, "unauthorized", "클러스터 비밀(X-NVR-Cluster-Secret)이 맞지 않다");
+  // 핸드셰이크가 클러스터 CA · members 를 이미 봤지만 처리 앞에서 한 번 더 본다. 본문 node 는 인증서의 node_id 여야 한다.
+  auto authorized = [this](const Request& req, Response& res) { return requirePeer(req, res, cfg_.members); };
+  auto sameNode = [](Response& res, const std::string& from, const json& body) {
+    if (body.is_object() && body.value("node", std::string{}) == from) return true;
+    api::sendError(res, 403, "forbidden", "본문 node 가 노드 인증서의 node_id 와 다르다");
     return false;
   };
-  api_.publicRoute("POST", "/api/v1/witness/lease", [this, authorized](const Request& req, Response& res) {
-    if (!authorized(req, res)) return;
+  api_.publicRoute("POST", "/api/v1/witness/lease", [this, authorized, sameNode](const Request& req, Response& res) {
+    const auto from = authorized(req, res);
+    if (!from) return;
     try {
-      api::sendJson(res, 200, lease(json::parse(req.body)));
+      const json body = json::parse(req.body);
+      if (!sameNode(res, *from, body)) return;
+      api::sendJson(res, 200, lease(body));
     } catch (const BadRequest& e) {
       api::sendError(res, 400, "bad_request", e.what());
     } catch (const json::exception& e) {
@@ -252,11 +247,13 @@ void WitnessService::registerRoutes() {
   });
   // 보관함: 현재 holder 가 자기 epoch 로 맡길 때만 받는다. 이미 밀려난 옛 Active 의 늦은 항목을 받아 "맡겼다" 고
   // 답하면 새 Active 가 그 항목을 가져가지 못한 채 성공으로 끝날 수 있다(R7.4 RPO 0).
-  api_.publicRoute("POST", "/api/v1/witness/hold", [this, authorized](const Request& req, Response& res) {
-    if (!authorized(req, res)) return;
+  api_.publicRoute("POST", "/api/v1/witness/hold", [this, authorized, sameNode](const Request& req, Response& res) {
+    const auto from = authorized(req, res);
+    if (!from) return;
     json body = json::parse(req.body, nullptr, false);
     if (!body.is_object() || !body.contains("seq") || !body.contains("epoch") || !body.contains("blob"))
       return api::sendError(res, 400, "bad_request", "본문은 {node, epoch, seq, blob(base64)} 이다");
+    if (!sameNode(res, *from, body)) return;
     std::string node, b64;
     int64_t epoch = 0, seq = 0;
     try {
@@ -312,8 +309,8 @@ void WitnessService::registerRoutes() {
 
 // ---- WitnessClient ----
 
-WitnessClient::WitnessClient(std::string base_url, std::string secret, int timeout_ms, std::string ca_pem)
-    : base_(std::move(base_url)), secret_(std::move(secret)), ca_pem_(std::move(ca_pem)), timeout_ms_(timeout_ms) {}
+WitnessClient::WitnessClient(std::string base_url, std::string witness_node, PeerTls tls, int timeout_ms)
+    : base_(std::move(base_url)), node_(std::move(witness_node)), tls_(std::move(tls)), timeout_ms_(timeout_ms) {}
 
 namespace {
 
@@ -322,19 +319,13 @@ struct Raw {
   json body;
 };
 
-Raw request(const std::string& base, const std::string& secret, int timeout_ms, const std::string& ca_pem,
-            const char* method, const std::string& path, const std::string& body = {}) {
-  httplib::Client cli(base);
-  if (!ca_pem.empty()) cli.load_ca_cert_store(ca_pem.data(), ca_pem.size());
-  cli.set_connection_timeout(std::chrono::milliseconds(timeout_ms));
-  cli.set_read_timeout(std::chrono::milliseconds(timeout_ms));
-  cli.set_write_timeout(std::chrono::milliseconds(timeout_ms));
-  httplib::Headers h{{kSecretHeader, secret}};
-  auto r = std::string_view(method) == "GET" ? cli.Get(path, h) : cli.Post(path, h, body, "application/json");
+Raw request(const PeerTls& tls, const std::string& base, const std::string& node, int timeout_ms, const char* method,
+            const std::string& path, const std::string& body = {}) {
+  const auto r = peerRequest(tls, base, node, method, path, body, timeout_ms, timeout_ms);
   Raw out;
-  if (!r) return out;
-  out.status = r->status;
-  out.body = json::parse(r->body, nullptr, false);
+  if (r.status == 0) return out;
+  out.status = r.status;
+  out.body = json::parse(r.body, nullptr, false);
   if (!out.body.is_object()) out.body = json::object();
   return out;
 }
@@ -342,7 +333,7 @@ Raw request(const std::string& base, const std::string& secret, int timeout_ms, 
 }  // namespace
 
 WitnessLease WitnessClient::lease(const json& body) {
-  auto r = request(base_, secret_, timeout_ms_, ca_pem_, "POST", "/api/v1/witness/lease", body.dump());
+  auto r = request(tls_, base_, node_, timeout_ms_, "POST", "/api/v1/witness/lease", body.dump());
   WitnessLease out;
   out.reachable = r.status != 0;
   out.status = r.status;
@@ -380,7 +371,7 @@ WitnessLease WitnessClient::release(const std::string& node, int64_t epoch) {
 WitnessHoldReply WitnessClient::hold(const std::string& node, int64_t epoch, int64_t seq,
                                      const std::vector<uint8_t>& blob) {
   json body = {{"node", node}, {"epoch", epoch}, {"seq", seq}, {"blob", nvr::base64Encode(blob)}};
-  auto r = request(base_, secret_, timeout_ms_, ca_pem_, "POST", "/api/v1/witness/hold", body.dump());
+  auto r = request(tls_, base_, node_, timeout_ms_, "POST", "/api/v1/witness/hold", body.dump());
   WitnessHoldReply out;
   out.reachable = r.status != 0;
   out.status = r.status;
@@ -392,7 +383,7 @@ WitnessHoldReply WitnessClient::hold(const std::string& node, int64_t epoch, int
 }
 
 WitnessHolds WitnessClient::holds(int64_t after_seq, int limit) {
-  auto r = request(base_, secret_, timeout_ms_, ca_pem_, "GET",
+  auto r = request(tls_, base_, node_, timeout_ms_, "GET",
                    "/api/v1/witness/holds?after=" + std::to_string(after_seq) + "&limit=" + std::to_string(limit));
   WitnessHolds out;
   out.reachable = r.status != 0;

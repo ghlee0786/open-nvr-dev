@@ -6,8 +6,13 @@ find_package(unofficial-sqlite3 CONFIG REQUIRED)
 
 nvr_server_test(nvr_server_integration_test
   SOURCES server_env.cpp
-  DEPS nvrcore httplib::httplib asio::asio unofficial::sqlite3::sqlite3)
-target_compile_definitions(nvr_server_integration_test PRIVATE NVR_SERVER_EXE="$<TARGET_FILE:nvr-server>")
+  DEPS nvrcore httplib::httplib asio::asio unofficial::sqlite3::sqlite3 nvrtls_testing
+  # SERIAL: 서버 여러 개를 차례로 띄우고(키 생성 → 기동) 다시 띄우는 시험. Linux 의 systemd-creds KWK 는 기계에 하나라
+  # 다른 시험이 그 사이에 새 데이터 폴더의 키를 만들면 이 서버들의 KEK 를 다시 열 수 없다 — 혼자 돈다.
+  SERIAL "Failover.*:Routes.*")
+# NVR_CERT_DIR — 인증 구성 기대 목록(routes-<구성>.txt, PRD R21.5)
+target_compile_definitions(nvr_server_integration_test PRIVATE NVR_SERVER_EXE="$<TARGET_FILE:nvr-server>"
+  NVR_CERT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../certification")
 add_dependencies(nvr_server_integration_test nvr-server)
 # 네트워크 시험 묶음(라벨 net) — scripts/check-parallel.ps1 이 슬롯 여러 개로 동시에 돌려 포트 격리를 증명한다.
 set_property(DIRECTORY PROPERTY LABELS net)

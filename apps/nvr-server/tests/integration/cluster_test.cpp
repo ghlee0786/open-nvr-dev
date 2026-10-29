@@ -1,21 +1,26 @@
-// PRD R7.10 — 서버 프로세스 셋(A · B 는 cluster.role=member, W 는 cluster.role=witness 인 nvr-server):
+// PRD R7.10 · R7.9 — 서버 프로세스 셋(A · B 는 cluster.role=member, W 는 cluster.role=witness 인 nvr-server):
 // 둘 다 standby 로 시작해 찬 시동으로 A 만 Active · oplog 복제 · 로그인 응답의 노드 목록 · A 종료 → B 가 증인 표로 승격 ·
-// 증인이 없으면 승격하지 않음. 임대 · 하트비트는 설정으로 줄인다.
+// 증인이 없으면 승격하지 않음. 노드 사이는 노드 간 포트(peer_port)의 mTLS 다 — 노드 인증서는 시험 PKI 를
+// nvr-server --import-node-cert 로 넣는다. 다른 CA · 피어 목록 밖 node_id · 옛 공유 비밀 헤더는 어디서도 통하지 않는다.
+// 임대 · 하트비트는 설정으로 줄인다.
 #include <gtest/gtest.h>
 
 #include <sqlite3.h>
 
 #include <algorithm>
+#include <fstream>
+#include <sstream>
 
+#include "nvrtls/test_pki.h"
 #include "server_env.h"
 
 using namespace itest;
+namespace tpki = nvr::tls::testing;
 
 namespace {
 
-constexpr const char* kSecret = "cluster-secret-1";
-const httplib::Headers kSecretHeader{{"X-NVR-Cluster-Secret", kSecret}};
 constexpr int kLeaseMs = 3000, kGraceMs = 500;
+const httplib::Headers kOldSecretHeader{{"X-NVR-Cluster-Secret", "cluster-secret-1"}};
 
 std::string httpsUrl(uint16_t port) { return "https://127.0.0.1:" + std::to_string(port); }
 
@@ -28,33 +33,70 @@ json clusterTimes(json c) {
   return c;
 }
 
+json endpoint(const std::string& node, uint16_t peer_port) { return {{"node_id", node}, {"url", httpsUrl(peer_port)}}; }
+
+// as 의 노드 인증서(시험 PKI 파일)로 노드 간 포트에 요청한다. TLS 가 끊기면 status 0.
+Reply peerHttp(uint16_t port, const tpki::PemPair& as, const fs::path& ca, const std::string& path,
+               const httplib::Headers& headers = {}) {
+  httplib::SSLClient cli("127.0.0.1", port, nvr::test::utf8Path(as.cert), nvr::test::utf8Path(as.key));
+  std::ifstream in(ca, std::ios::binary);
+  const std::string pem((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  cli.load_ca_cert_store(pem.data(), pem.size());
+  cli.set_connection_timeout(5);
+  cli.set_read_timeout(15);
+  auto r = cli.Get(path, headers);
+  Reply out;
+  if (!r) return out;
+  out.status = r->status;
+  out.body = json::parse(r->body, nullptr, false);
+  return out;
+}
+
 class Failover : public ::testing::Test {
  protected:
+  // 노드 인증서를 넣는다 — 서버를 처음 띄우기 전에(데이터 폴더 · 키도 이때 만든다).
+  void importNodeCert(ServerProcess& s, const std::string& node) {
+    const auto& pair = pki_.nodes.at(node);
+    ASSERT_EQ(s.command({"--import-node-cert", nvr::test::utf8Path(pair.cert), "--key", nvr::test::utf8Path(pair.key),
+                         "--cluster-ca", nvr::test::utf8Path(pki_.ca_cert)},
+                        "import-node-cert.out"),
+              0);
+  }
+
   // 증인을 띄우고, A(priority 100)를 띄워 그 kek.bin 을 B 에 복사한 뒤 B 를 띄운다. A 가 찬 시동으로 Active 가 되어
   // admin 을 만들 때까지 기다린다.
   void startAll() {
     const uint16_t pw = nvr::test::allocatePort(), pa = nvr::test::allocatePort(), pb = nvr::test::allocatePort();
+    const uint16_t qa = nvr::test::allocatePort(), qb = nvr::test::allocatePort();  // 노드 간 포트
     w_ = std::make_unique<ServerProcess>(
-        tmp_.path() / "w", json{{"api_port", pw}, {"cluster", clusterTimes({{"role", "witness"}, {"secret", kSecret}})}});
-    auto config = [&](const char* node, uint16_t self, uint16_t peer, int priority) {
-      // 피어 · 증인 REST 도 HTTPS 다 — 서로의 인증서를 시험 인증서(tls.ca)로 검증한다.
+        tmp_.path() / "w",
+        json{{"peer_port", pw},
+             {"node", {{"id", "witness"}, {"name", "witness"}}},
+             {"cluster", clusterTimes({{"role", "witness"}, {"peers", {endpoint("node-a", qa), endpoint("node-b", qb)}}})}});
+    auto config = [&](const char* node, uint16_t self, uint16_t self_peer, const char* peer, uint16_t peer_port,
+                      int priority) {
       return json{{"api_port", self},
-                  {"tls", {{"ca", nvr::test::utf8Path(testCert().cert)}}},
+                  {"peer_port", self_peer},
                   {"node", {{"id", node}, {"name", node}}},
                   {"cluster", clusterTimes({{"role", "member"},
                                             {"priority", priority},
-                                            {"peers", {httpsUrl(peer)}},
-                                            {"witness", httpsUrl(pw)},
-                                            {"secret", kSecret}})}};
+                                            {"peers", {endpoint(peer, peer_port)}},
+                                            {"witness", endpoint("witness", pw)}})}};
     };
-    a_ = std::make_unique<ServerProcess>(tmp_.path() / "a", config("node-a", pa, pb, 100));
-    b_ = std::make_unique<ServerProcess>(tmp_.path() / "b", config("node-b", pb, pa, 0));
+    a_ = std::make_unique<ServerProcess>(tmp_.path() / "a", config("node-a", pa, qa, "node-b", qb, 100));
+    b_ = std::make_unique<ServerProcess>(tmp_.path() / "b", config("node-b", pb, qb, "node-a", qa, 0));
+    // 노드마다 키를 만든 직후에 띄운다 — 이 환경의 KWK(systemd-creds 자격)는 기계에 하나라서 다음 노드의 키를 만들면
+    // 앞 노드는 다시 열 수 없다(떠 있는 프로세스는 KEK 를 이미 열었다).
+    ASSERT_NO_FATAL_FAILURE(importNodeCert(*w_, "witness"));
     ASSERT_NO_THROW(w_->start());
+    ASSERT_NO_FATAL_FAILURE(importNodeCert(*a_, "node-a"));
     ASSERT_NO_THROW(a_->start());
     // 시작은 언제나 standby 다 — priority 가 높아도 임대를 얻기 전에는 Active 가 아니다(R7.1).
     EXPECT_NE(heartbeat(*a_)["state"], "active");
     fs::create_directories(b_->dataDir() / "keys");
-    fs::copy_file(a_->dataDir() / "keys" / "kek.bin", b_->dataDir() / "keys" / "kek.bin");
+    fs::copy_file(a_->dataDir() / "keys" / "kek.bin", b_->dataDir() / "keys" / "kek.bin",
+                  fs::copy_options::skip_existing);
+    ASSERT_NO_FATAL_FAILURE(importNodeCert(*b_, "node-b"));
     ASSERT_NO_THROW(b_->start());
     json hb;
     ASSERT_TRUE(waitUntil([&] { return (hb = heartbeat(*a_))["state"] == "active"; }, 30s)) << hb.dump() << a_->output();
@@ -64,7 +106,11 @@ class Failover : public ::testing::Test {
         << resp.dump() << "\n" << a_->output();
   }
 
-  json heartbeat(ServerProcess& s) { return http(s.apiPort(), "GET", "/api/v1/cluster/heartbeat", {}, nullptr, kSecretHeader).body; }
+  // 하트비트는 노드 간 포트에서 상대 노드의 인증서로만 읽힌다(A 는 node-b, 나머지는 node-a 로 묻는다).
+  json heartbeat(ServerProcess& s) {
+    const auto& as = pki_.nodes.at(&s == a_.get() || !b_ ? "node-b" : "node-a");
+    return peerHttp(s.peerPort(), as, pki_.ca_cert, "/api/v1/cluster/heartbeat").body;
+  }
 
   // admin 이 B 로 복제되어 B 에서 로그인할 수 있을 때까지(B 는 admin 을 따로 만들지 않는다)
   std::string waitAdminOnB() {
@@ -74,6 +120,7 @@ class Failover : public ::testing::Test {
   }
 
   nvr::test::TempDir tmp_;
+  tpki::Pki pki_ = tpki::makePki(tmp_.path() / "pki", {"node-a", "node-b", "node-x", "witness"});
   std::unique_ptr<ServerProcess> w_, a_, b_;
   std::string admin_a_;
 };
@@ -109,7 +156,7 @@ TEST_F(Failover, ReplicatesToStandbyAndPromotesWhenWitnessIsVisible) {
   ASSERT_EQ(cams.size(), 1u) << cams.dump();
   EXPECT_EQ(cams[0]["id"], camera.body["id"]);
 
-  // 로그인 응답의 cluster.nodes 에 두 노드와 실행 상태가 있다.
+  // 로그인 응답의 cluster.nodes 에 두 노드와 실행 상태가 있다(주소는 클라이언트가 쓰는 REST 주소).
   json resp;
   ASSERT_TRUE(waitUntil(
       [&] {
@@ -162,17 +209,46 @@ TEST_F(Failover, StandbyDoesNotPromoteWithoutWitness) {
   EXPECT_EQ(write.code(), "not_active");
 }
 
+// 노드 간 포트(R7.9 · R17.4): 피어 목록의 노드 인증서만 받는다 — 다른 CA · 목록 밖 node_id · 인증서 없는 옛 공유 비밀
+// 요청은 TLS 에서 끊기고, REST(7443)에는 노드 간 경로가 없다(404). 증인은 노드 간 포트 하나만 연다.
+TEST_F(Failover, NodeLinkAcceptsOnlyListedNodeCertificates) {
+  ASSERT_NO_FATAL_FAILURE(startAll());
+  const auto other = tpki::makePki(tmp_.path() / "other-pki", {"node-b"});  // 다른 사이트 CA, 같은 node_id
+  const uint16_t qa = a_->peerPort();
+  EXPECT_EQ(peerHttp(qa, pki_.nodes.at("node-b"), pki_.ca_cert, "/api/v1/cluster/oplog?after=0").status, 200);
+  EXPECT_EQ(peerHttp(qa, other.nodes.at("node-b"), pki_.ca_cert, "/api/v1/cluster/oplog?after=0").status, 0);
+  EXPECT_EQ(peerHttp(qa, pki_.nodes.at("node-x"), pki_.ca_cert, "/api/v1/cluster/oplog?after=0").status, 0);
+  {
+    httplib::SSLClient raw("127.0.0.1", qa);  // 클라이언트 인증서 없이 옛 공유 비밀 헤더만
+    raw.enable_server_certificate_verification(false);
+    raw.set_connection_timeout(5);
+    EXPECT_FALSE(raw.Get("/api/v1/cluster/oplog?after=0", kOldSecretHeader));
+  }
+  for (const char* path : {"/api/v1/cluster/oplog?after=0", "/api/v1/cluster/heartbeat", "/api/v1/cluster/snapshot"}) {
+    auto r = http(a_->apiPort(), "GET", path, {}, nullptr, kOldSecretHeader);
+    EXPECT_EQ(r.status, 404) << path;
+    EXPECT_EQ(r.code(), "not_found") << path;
+  }
+  // 사용자 경로(status)는 REST 에 있다.
+  EXPECT_EQ(http(a_->apiPort(), "GET", "/api/v1/cluster/status", admin_a_).status, 200);
+
+  // 증인: REST · Media 없이 노드 간 포트만, member 의 인증서로만.
+  EXPECT_FALSE(listening(w_->apiPort()));
+  EXPECT_FALSE(listening(w_->mediaPort()));
+  EXPECT_EQ(peerHttp(w_->peerPort(), pki_.nodes.at("node-a"), pki_.ca_cert, "/api/v1/system/health").status, 200);
+  EXPECT_EQ(peerHttp(w_->peerPort(), pki_.nodes.at("node-x"), pki_.ca_cert, "/api/v1/system/health").status, 0);
+}
+
 // 이중 장애 비상 수단(R7.2): 피어 · 증인이 모두 없어 standby 로 남은 노드를 `nvr-server cluster force-active` 로 강제
 // 승격한다 — 로컬 nvr.db 에 epoch + 1 을 남기고, 다시 뜬 서버가 그 epoch 의 Active 가 되며 감사를 남긴다.
 TEST_F(Failover, ForceActiveCommandPromotesLoneNode) {
   const uint16_t dead_peer = nvr::test::allocatePort(), dead_witness = nvr::test::allocatePort();
   ServerProcess a(tmp_.path() / "a",
-                  json{{"tls", {{"ca", nvr::test::utf8Path(testCert().cert)}}},
-                       {"node", {{"id", "node-a"}, {"name", "node-a"}}},
+                  json{{"node", {{"id", "node-a"}, {"name", "node-a"}}},
                        {"cluster", clusterTimes({{"role", "member"},
-                                                 {"peers", {httpsUrl(dead_peer)}},
-                                                 {"witness", httpsUrl(dead_witness)},
-                                                 {"secret", kSecret}})}});
+                                                 {"peers", {endpoint("node-b", dead_peer)}},
+                                                 {"witness", endpoint("witness", dead_witness)}})}});
+  ASSERT_NO_FATAL_FAILURE(importNodeCert(a, "node-a"));
   ASSERT_NO_THROW(a.start());
   EXPECT_EQ(heartbeat(a)["state"], "standby");
   a.kill();
@@ -205,14 +281,14 @@ TEST_F(Failover, ForceActiveCommandPromotesLoneNode) {
 // 정확성 재리뷰 N2: 업그레이드 대역 채움(결정 P(2))은 settings(복제 테이블)를 쓰므로 Active 만 한다 — Standby 는 표시를 남겨
 // 두고, Active 가 된 뒤에 한 번 한다.
 TEST_F(Failover, UpgradeSubnetSeedRunsOnlyWhenActive) {
+  // 카드 H 뒤 이중화 구성은 노드 인증서(mTLS)로만 뜬다 — 외톨이 노드도 ForceActiveCommandPromotesLoneNode 와 같은 방식.
   const uint16_t dead_peer = nvr::test::allocatePort(), dead_witness = nvr::test::allocatePort();
   ServerProcess a(tmp_.path() / "a",
-                  json{{"tls", {{"ca", nvr::test::utf8Path(testCert().cert)}}},
-                       {"node", {{"id", "node-a"}, {"name", "node-a"}}},
+                  json{{"node", {{"id", "node-a"}, {"name", "node-a"}}},
                        {"cluster", clusterTimes({{"role", "member"},
-                                                 {"peers", {httpsUrl(dead_peer)}},
-                                                 {"witness", httpsUrl(dead_witness)},
-                                                 {"secret", kSecret}})}});
+                                                 {"peers", {endpoint("node-b", dead_peer)}},
+                                                 {"witness", endpoint("witness", dead_witness)}})}});
+  ASSERT_NO_FATAL_FAILURE(importNodeCert(a, "node-a"));
   ASSERT_NO_THROW(a.start());
   a.kill();
   // 업그레이드 표시(마이그레이션 0303 이 남기는 것)를 서버 밖에서 넣는다 — upgrade_tasks 는 설정 MAC 보호 대상이 아니다.
@@ -252,4 +328,18 @@ TEST_F(Failover, UpgradeSubnetSeedRunsOnlyWhenActive) {
   ASSERT_TRUE(waitUntil(seeded, 10s)) << a.output();
   a.kill();
   EXPECT_EQ(sql("SELECT name FROM upgrade_tasks WHERE name = 'camera_subnets_seed'"), 0);
+}
+
+// 노드 인증서가 없는 이중화 구성은 뜨지 않는다 — 공유 비밀로 돌아가는 길이 없다.
+TEST_F(Failover, ClusterConfigWithoutNodeCertificateRefusesToStart) {
+  ServerProcess a(tmp_.path() / "a",
+                  json{{"node", {{"id", "node-a"}, {"name", "node-a"}}},
+                       {"cluster", clusterTimes({{"role", "member"},
+                                                 {"secret", "cluster-secret-1"},
+                                                 {"peers", {endpoint("node-b", nvr::test::allocatePort())}}})}});
+  EXPECT_THROW(a.start(), std::runtime_error);
+  const auto lines = a.logLines();
+  EXPECT_TRUE(std::any_of(lines.begin(), lines.end(),
+                          [](const json& l) { return l.value("event", "") == "server.node_cert_missing"; }))
+      << a.output();
 }
