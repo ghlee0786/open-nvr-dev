@@ -124,7 +124,7 @@ class AuditLog {
   AuditLog(const AuditLog&) = delete;
   AuditLog& operator=(const AuditLog&) = delete;
 
-  // 남기지 못하면 false — 가득 찼는데(auditFull) 예약 영역 대상(로그인 · 라이브 시청 · 보안 · 감사 분류)이 아니거나
+  // 남기지 못하면 false — 가득 찼는데(auditFull) 예약 영역 대상(로그인 · 라이브 시청 · 녹화 파기 · 보안 · 감사 분류)이 아니거나
   // 예약 영역까지 다 찼다. 쓰기 실패(DB 오류)는 std::runtime_error.
   bool write(const AuditEvent& e);
   [[deprecated("write(AuditEvent) 를 쓴다")]] void write(const std::string& user_id, const std::string& username,
@@ -137,6 +137,13 @@ class AuditLog {
   // 나머지는 창이 끝날 때(tick · 다음 같은 key · 소멸) 한 행으로(detail.count · from_us · to_us). ev.detail 이 객체면
   // 그 필드를 그대로 두고 위 필드를 더한다. crypto.op_failed · auth.token_reuse 가 쓴다.
   void writeBundled(const std::string& key, const AuditEvent& ev);
+
+  // 옛 nvr.db audit 표(1판 · 옛 생성자 · 서버가 멈춘 동안 콘솔 명령이 쓴 행)에서 아직 옮기지 않은 행을 이 체인 뒤에
+  // 옮겨 적는다(서버 시동 때). 각 행은 원래 시각 · 계정 · 행위 · 대상을 그대로, detail.legacy 에 옛 {id, chain}(hex)을 싣고,
+  // 옛 체인은 옮기며 검증한다. 끝에 audit.migrate{rows, from_id, to_id, from_seq, to_seq, legacy_chain_ok, first_bad_id,
+  // legacy_chain_head} 한 행(옛 체인이 틀렸으면 failed)을 남긴다 — 모두 한 트랜잭션이고 용량과 무관하게 쓴다. 옛 표는
+  // 지우지 않는다. 옮긴 곳까지는 audit_import 에 둬 다시 옮기지 않는다. 옮길 행이 없으면 null, 있으면 audit.migrate 의 detail.
+  nlohmann::json importLegacy(db::Database& legacy);
 
   // 일반 영역이 가득 찼다 — 예약 영역 밖의 감사 대상 행위는 503 audit_full 로 거절한다.
   bool auditFull() const { return full_; }

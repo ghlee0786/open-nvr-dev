@@ -118,7 +118,7 @@ TEST(NodeKeysMigration, LegacyDataDirMovesNodeKeysAndCameraStillConnects) {
   EXPECT_TRUE(std::equal(audit_key.begin(), audit_key.end(), a.key.data()));
   const auto t = opened.keys->nodeKey(NodeKeyKind::Ticket, opened.node_uuid);
   EXPECT_TRUE(std::equal(ticket_key.begin(), ticket_key.end(), t.key.data()));
-  // 1판에서 쓴 감사 행과 서버가 이어 쓴 행(로그인 등)이 한 체인으로 검증된다.
+  // 1판에서 쓴 감사 행(옛 nvr.db 표)은 그대로 검증된다 — 서버는 그 행을 audit.db 체인 뒤로 옮겨 적고 거기에 이어 쓴다.
   EXPECT_TRUE(nvr::server::auth::AuditLog(*opened.db, std::vector<uint8_t>(a.key.data(), a.key.data() + a.key.size()))
                   .verifyChain());
   const auto enc = db::CameraRepo(*opened.db).passwordEnc(cam_id);

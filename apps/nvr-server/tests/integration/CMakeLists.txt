@@ -6,7 +6,10 @@ find_package(unofficial-sqlite3 CONFIG REQUIRED)
 
 nvr_server_test(nvr_server_integration_test
   SOURCES server_env.cpp
-  DEPS nvrcore httplib::httplib asio::asio unofficial::sqlite3::sqlite3)
+  DEPS nvrcore httplib::httplib asio::asio unofficial::sqlite3::sqlite3
+  # 감사 저장소 시험은 같은 데이터 폴더로 서버를 다시 띄운다 — Linux 의 systemd-creds KWK 는 기계에 하나(/etc/credstore.encrypted)라
+  # 함께 도는 다른 시험 서버가 새 KWK 를 만들면 다시 띄울 때 KEK 를 풀지 못한다. 그래서 따로 돈다.
+  SERIAL "AuditStore.*")
 target_compile_definitions(nvr_server_integration_test PRIVATE NVR_SERVER_EXE="$<TARGET_FILE:nvr-server>")
 add_dependencies(nvr_server_integration_test nvr-server)
 # 네트워크 시험 묶음(라벨 net) — scripts/check-parallel.ps1 이 슬롯 여러 개로 동시에 돌려 포트 격리를 증명한다.

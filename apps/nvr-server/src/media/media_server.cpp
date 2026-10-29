@@ -266,6 +266,9 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     std::vector<std::string> cameras;
     std::vector<std::optional<MediaTicket>> tickets;  // cameras 와 같은 순서. seek 때 같은 기준으로 다시 본다
     std::shared_ptr<std::atomic<int64_t>> position;   // 마지막으로 보낸 FRAME 시각 — play · 주기 재평가가 하한과 견준다
+    int64_t opened_us = 0;                            // playback.view 의 시작(벽시계)
+    int64_t from_us = 0;                              // 연 시각(start_us)
+    double speed = 1.0;
   };
   struct Out {
     std::shared_ptr<std::vector<uint8_t>> buf;
@@ -302,8 +305,13 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     for (auto& [sid, lv] : live_) deps_.live.unsubscribe(lv.sub);
     live_.clear();
     prefetch_.clear();
-    for (auto& [sid, pb] : playback_) pb.session->stop();
+    for (auto& [sid, pb] : playback_) {
+      pb.session->stop();
+      auditPlaybackEnd(pb);
+    }
     playback_.clear();
+    const auto watching = live_view_;
+    for (const auto& [camera, since] : watching) syncLiveView(camera);
   }
 
   int64_t now() const { return deps_.now_us ? deps_.now_us() : nvr::nowUs(); }
@@ -465,6 +473,60 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     } catch (const std::exception& e) {
       nvr::log::json({{"level", "error"}, {"msg", "Media: 연결 감사 실패"}, {"error", e.what()}});
     }
+  }
+
+  // live.view · playback.view(R8.11 · R8.3 표). 남기지 못하면(감사 저장소가 가득 참 · 오류) false.
+  bool auditView(const char* action, const std::string& camera, json detail) {
+    auto* audit = auditLog();
+    if (!audit) return true;
+    auth::AuditEvent ev;
+    ev.action = action;
+    ev.user_id = user();
+    if (principal_) ev.username = principal_->username;
+    ev.ip = peer_.to_string();
+    ev.target = camera;
+    detail["session"] = session_id_;
+    ev.detail = std::move(detail);
+    try {
+      return audit->write(ev);
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "error"}, {"msg", "Media: 시청 감사 실패"}, {"action", action}, {"error", e.what()}});
+      return false;
+    }
+  }
+
+  // live.view 는 카메라별 세션 단위다: 이 연결에서 그 카메라의 라이브(prefetch · pause 가 아닌 것)가 하나라도 보이기
+  // 시작하면 phase=start, 모두 멈추면 phase=end{start_us, end_us} 한 행씩. 스트림을 열고 닫거나 play · pause 한 뒤 부른다.
+  // 라이브 시청 기록은 예약 영역에 쓰므로 감사 저장소가 가득 차도 막지 않는다(R8.11).
+  void syncLiveView(const std::string& camera) {
+    const Live* watching = nullptr;
+    for (const auto& [sid, lv] : live_)
+      if (lv.camera == camera && !prefetch_.count(sid)) {
+        watching = &lv;
+        break;
+      }
+    auto it = live_view_.find(camera);
+    if (watching && it == live_view_.end()) {
+      const int64_t t = nvr::nowUs();
+      live_view_.emplace(camera, t);
+      auditView("live.view", camera, {{"phase", "start"}, {"start_us", t}, {"stream", watching->channel == 0 ? "main" : "sub"}});
+    } else if (!watching && it != live_view_.end()) {
+      const int64_t start = it->second;
+      live_view_.erase(it);
+      auditView("live.view", camera, {{"phase", "end"}, {"start_us", start}, {"end_us", nvr::nowUs()}});
+    }
+  }
+
+  // playback.view 의 끝 — 카메라마다 {구간(연 시각 ~ 마지막으로 보낸 시각) · 배속 · 시작 · 끝}.
+  void auditPlaybackEnd(const Playback& pb) {
+    for (const auto& cam : pb.cameras)
+      auditView("playback.view", cam,
+                {{"phase", "end"},
+                 {"from_us", pb.from_us},
+                 {"to_us", pb.position->load()},
+                 {"speed", pb.speed},
+                 {"start_us", pb.opened_us},
+                 {"end_us", nvr::nowUs()}});
   }
 
   // auth.token_reuse(V2 · 34장 2.4.1 ④) — 받아들이지 않은 세션 토큰의 HELLO. REST 와 같은 action · 필드이고, 같은 IP ·
@@ -641,6 +703,7 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     live_.emplace(sid, std::move(lv));
     if (prefetch) prefetch_.insert(sid);
     revocation_.addStream(this, sid, {StreamKind::live, {camera}, nullptr});
+    syncLiveView(camera);
   }
 
   // paused 면 채널 · GOP 캐시만 잡아 두고 프레임은 버린다. STREAM_INFO 는 보낸다 — play 전에 디코더를 준비하게.
@@ -692,6 +755,7 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
       prefetch_.insert(sid);
     else
       prefetch_.erase(sid);
+    syncLiveView(lv.camera);
   }
 
   void openPlayback(uint32_t sid, const json& j) {
@@ -717,6 +781,11 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
       ceils.push_back(range->to);
       cam_tickets.push_back(std::move(ticket));
     }
+    // 재생은 감사 대상 행위다 — 시작 행을 남기지 못하면(감사 저장소가 가득 참) 열지 않는다(R8.11 audit_full).
+    const int64_t opened = nvr::nowUs();
+    for (const auto& cam : cameras)
+      if (!auditView("playback.view", cam, {{"phase", "start"}, {"from_us", start}, {"speed", speed}, {"start_us", opened}}))
+        return error(sid, "audit_full", "감사 저장소가 가득 차 재생을 열 수 없다");
     std::weak_ptr<Connection> weak = shared_from_this();
     auto position = std::make_shared<std::atomic<int64_t>>(start);
     auto session = std::make_unique<playback::PlaybackSession>(
@@ -730,7 +799,7 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
           return !self || self->writable();
         });
     session->start();
-    playback_[sid] = Playback{std::move(session), cameras, std::move(cam_tickets), position};
+    playback_[sid] = Playback{std::move(session), cameras, std::move(cam_tickets), position, opened, start, speed};
     revocation_.addStream(this, sid, {StreamKind::playback, cameras, position});
   }
 
@@ -780,11 +849,14 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     revocation_.removeStream(this, sid);
     if (auto it = live_.find(sid); it != live_.end()) {
       deps_.live.unsubscribe(it->second.sub);
+      const std::string camera = it->second.camera;
       live_.erase(it);
       prefetch_.erase(sid);
+      syncLiveView(camera);
     }
     if (auto it = playback_.find(sid); it != playback_.end()) {
       it->second.session->stop();
+      auditPlaybackEnd(it->second);
       playback_.erase(it);
     }
   }
@@ -819,6 +891,7 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
   std::map<uint32_t, Live> live_;
   std::set<uint32_t> prefetch_;  // live_ 가운데 프레임을 보내지 않는 것(prefetch 로 열었거나 pause)
   std::map<uint32_t, Playback> playback_;
+  std::map<std::string, int64_t> live_view_;  // live.view 를 연 카메라 → 시작 시각(syncLiveView)
 };
 
 struct MediaServer::Impl {

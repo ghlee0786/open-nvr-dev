@@ -35,6 +35,8 @@ CREATE INDEX IF NOT EXISTS audit_ts ON audit(ts_us);
 CREATE TABLE IF NOT EXISTS audit_checkpoints (seq INTEGER PRIMARY KEY, ts_us INTEGER, rows INTEGER, chain_head BLOB, sent_to TEXT);
 CREATE TABLE IF NOT EXISTS audit_inspections (id TEXT PRIMARY KEY, inspector TEXT, from_us INTEGER, to_us INTEGER, scope TEXT,
   result TEXT, action TEXT, ts_us INTEGER);
+-- 옛 nvr.db audit 표에서 옮겨 적은 곳까지(importLegacy) — 마지막 id 와 그 행의 옛 chain.
+CREATE TABLE IF NOT EXISTS audit_import (source TEXT PRIMARY KEY, last_id INTEGER NOT NULL, chain BLOB);
 )SQL";
 
 constexpr const char* kCols =
@@ -95,9 +97,11 @@ constexpr CategoryRule kCategories[] = {
 };
 
 // 가득 찬 뒤에도 예약 영역에 쓰는 행 — 로그인 · 라이브 시청 기록 · 보안 기능 이벤트, 그리고 감사자가 내보내기 · 정리로
-// 공간을 되찾는 동안의 감사 분류 행.
+// 공간을 되찾는 동안의 감사 분류 행. 녹화의 보존 · 용량 파기(rec.delete · crypto.shred)도 — 녹화는 가득 찬 뒤에도 계속하므로
+// 그 정리를 기록 없이 하지 않게.
 bool reserved(const std::string& action, const std::string& category) {
-  return category == "auth" || category == "security" || category == "audit" || action == "live.view";
+  return category == "auth" || category == "security" || category == "audit" || action == "live.view" ||
+         action == "rec.delete" || action == "crypto.shred";
 }
 
 int levelRank(const std::string& level) {
@@ -229,6 +233,19 @@ std::vector<uint8_t> hmac(const std::vector<uint8_t>& key, const std::vector<uin
 }
 
 json nullable(const std::string& s) { return s.empty() ? json(nullptr) : json(s); }
+
+// r 에 다음 seq 와 chain 을 달아 넣고 last_seq · last_chain 을 옮긴다(잠금은 부르는 쪽이).
+void appendRow(sqlite3* db, const std::vector<uint8_t>& key, int64_t& last_seq, std::vector<uint8_t>& last_chain,
+               Row& r) {
+  r.seq = last_seq + 1;
+  r.chain = hmac(key, last_chain, canonical(r));
+  Stmt s(db, std::string("INSERT INTO audit(") + kCols + ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+  s.bind(1, r.seq).bindText(2, r.node_id).bind(3, r.epoch).bind(4, r.ts_us).bind(5, r.user_id).bind(6, r.username);
+  s.bind(7, r.ip).bindText(8, r.action).bind(9, r.target).bindText(10, r.result).bind(11, r.reason);
+  s.bind(12, r.detail).bindText(13, r.category).bind(14, r.chain).run();
+  last_seq = r.seq;
+  last_chain = r.chain;
+}
 
 std::optional<AuditCheckpoint> readCheckpoint(sqlite3* db, const std::string& node_id, const char* where,
                                               int64_t seq) {
@@ -558,7 +575,6 @@ bool AuditLog::insertLocked(const AuditEvent& e, const std::string& category, in
   // 덮어쓰지 않는다 — 일반 영역이 차면 예약 대상만, 예약 영역까지 차면 아무것도 받지 않는다.
   if (cap_.used_bytes >= opt_.max_bytes || (full_ && !reserved(e.action, category))) return false;
   Row r;
-  r.seq = last_seq_ + 1;
   r.node_id = opt_.node_id;
   r.epoch = opt_.epoch ? opt_.epoch() : 0;
   r.ts_us = now();
@@ -571,15 +587,105 @@ bool AuditLog::insertLocked(const AuditEvent& e, const std::string& category, in
   r.reason = e.reason;
   r.detail = e.detail.is_null() ? "" : e.detail.dump();
   r.category = category;
-  r.chain = hmac(key_, last_chain_, canonical(r));
-  Stmt s(db_, std::string("INSERT INTO audit(") + kCols + ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
-  s.bind(1, r.seq).bindText(2, r.node_id).bind(3, r.epoch).bind(4, r.ts_us).bind(5, r.user_id).bind(6, r.username);
-  s.bind(7, r.ip).bindText(8, r.action).bind(9, r.target).bindText(10, r.result).bind(11, r.reason);
-  s.bind(12, r.detail).bindText(13, r.category).bind(14, r.chain).run();
-  last_seq_ = r.seq;
-  last_chain_ = std::move(r.chain);
+  appendRow(db_, key_, last_seq_, last_chain_, r);
   *seq = r.seq;
   return true;
+}
+
+json AuditLog::importLegacy(db::Database& legacy) {
+  if (legacy_) return nullptr;
+  json rows;
+  std::lock_guard lk(mu_);
+  int64_t after = 0;
+  std::vector<uint8_t> prev;  // 옛 체인에서 마지막으로 옮긴 행의 chain(첫 행의 prev 는 빈 값)
+  {
+    Stmt s(db_, "SELECT last_id, chain FROM audit_import WHERE source='nvr.db'");
+    if (s.step()) {
+      after = s.i64(0);
+      prev = s.blob(1);
+    }
+  }
+  try {
+    rows = legacy.query("SELECT * FROM audit WHERE id>? ORDER BY id", {after});
+  } catch (const std::exception&) {
+    return nullptr;  // 옛 표가 없다
+  }
+  if (rows.empty()) return nullptr;
+
+  const int64_t saved_seq = last_seq_;
+  const std::vector<uint8_t> saved_chain = last_chain_;
+  const int64_t first_seq = last_seq_ + 1;
+  int64_t bad = 0;
+  json out;
+  execSql(db_, "BEGIN IMMEDIATE");
+  try {
+    for (const auto& lr : rows) {
+      const int64_t id = lr["id"].get<int64_t>();
+      const auto got = legacyBlob(lr["chain"]);
+      if (!bad && got != legacyChain(key_, prev, lr)) bad = id;
+      prev = got;
+      // 옛 표는 result · reason 을 detail 의 {result, reason, detail} 로 싣거나(옛 생성자) detail 에 거부 코드 문자열을 넣었다.
+      Row r;
+      r.node_id = opt_.node_id;
+      r.ts_us = lr["ts_us"].is_number() ? lr["ts_us"].get<int64_t>() : 0;
+      r.user_id = legacyStr(lr["user_id"]);
+      r.username = legacyStr(lr["username"]);
+      if (r.username.empty()) r.username = "system";
+      r.ip = legacyStr(lr["ip"]);
+      r.action = legacyStr(lr["action"]);
+      r.target = legacyStr(lr["target"]);
+      r.result = "ok";
+      json inner;
+      const std::string d = legacyStr(lr["detail"]);
+      const json p = d.empty() ? json() : json::parse(d, nullptr, false);
+      if (p.is_object() && p.contains("result") && p.contains("detail") && p.size() <= 3) {
+        if (p["result"].is_string() && !p["result"].get<std::string>().empty()) r.result = p["result"].get<std::string>();
+        if (p.contains("reason") && p["reason"].is_string()) r.reason = p["reason"].get<std::string>();
+        inner = p["detail"];
+      } else if (!d.empty() && !p.is_discarded() && p.is_structured()) {
+        inner = p;
+      } else {
+        r.reason = d;
+      }
+      json detail = inner.is_object() ? inner : inner.is_null() ? json::object() : json{{"value", inner}};
+      detail["legacy"] = {{"id", id}, {"chain", nvr::hexEncode(got)}};
+      r.detail = detail.dump();
+      r.category = auditCategoryOf(r.action);
+      appendRow(db_, key_, last_seq_, last_chain_, r);
+    }
+    const int64_t from_id = rows.front()["id"].get<int64_t>(), to_id = rows.back()["id"].get<int64_t>();
+    out = {{"rows", rows.size()},
+           {"from_id", from_id},
+           {"to_id", to_id},
+           {"from_seq", first_seq},
+           {"to_seq", last_seq_},
+           {"legacy_chain_ok", bad == 0},
+           {"first_bad_id", bad ? json(bad) : json(nullptr)},
+           {"legacy_chain_head", nvr::hexEncode(prev)}};
+    // 옮겨 적은 범위와 옛 체인의 머리 · 검증 결과를 새 체인에 남긴다(용량과 무관하게 — 옮긴 행과 한 트랜잭션).
+    Row m;
+    m.node_id = opt_.node_id;
+    m.epoch = opt_.epoch ? opt_.epoch() : 0;
+    m.ts_us = now();
+    m.username = "system";
+    m.action = "audit.migrate";
+    m.target = "nvr.db";
+    m.result = bad ? "failed" : "ok";
+    if (bad) m.reason = "first_bad_id=" + std::to_string(bad);
+    m.detail = out.dump();
+    m.category = "audit";
+    appendRow(db_, key_, last_seq_, last_chain_, m);
+    Stmt s(db_, "INSERT OR REPLACE INTO audit_import(source, last_id, chain) VALUES('nvr.db',?,?)");
+    s.bind(1, to_id).bind(2, prev).run();
+    execSql(db_, "COMMIT");
+  } catch (...) {
+    sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
+    last_seq_ = saved_seq;
+    last_chain_ = saved_chain;
+    throw;
+  }
+  refreshCapacityLocked();
+  return out;
 }
 
 bool AuditLog::write(const AuditEvent& e) {

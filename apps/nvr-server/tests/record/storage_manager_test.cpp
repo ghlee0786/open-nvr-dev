@@ -1,6 +1,7 @@
 // StorageManager 시험 — 가짜 시각으로 보존 기간 · 볼륨 사용률 정리와 crypto-shredding 을 본다.
 #include <gtest/gtest.h>
 
+#include "auth/audit_log.h"
 #include "nvrcore/time.h"
 #include "record/recorder.h"
 #include "record/storage_manager.h"
@@ -98,4 +99,68 @@ TEST(StorageManager, VolumeUsageDeletesOldestUnlockedFiles) {
   EXPECT_TRUE(fs::exists(fromUtf8(left[0].path)));
   EXPECT_FALSE(fs::exists(fromUtf8(files[0].path)));
   EXPECT_TRUE(env.index->keyFor(cam, nvr::dayOf(t)));  // 같은 날 파일이 남아 DEK 도 남는다
+}
+
+// 파기는 감사 체인에 남는다(PRD R8.11 · U5): 파일마다 rec.delete{카메라, 파일 · 구간, retention · capacity}, 그날의 DEK 를
+// 지우면 crypto.shred{카메라, 날짜 · key_id}. 시스템 행이고 체인이 검증된다.
+TEST(StorageManager, DeletionAndShreddingAreAuditRows) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub", [](auto& c) { c.recording.retention_days = 30; });
+  const int64_t now = nvr::dayStartUs("20261023") + 12 * 3600 * kSec;
+  const int64_t old_day = nvr::dayStartUs("20260910") + 3600 * kSec;
+  const int64_t new_day = nvr::dayStartUs("20261022") + 3600 * kSec;
+  {
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+    rec.start();
+    recordFile(rec, cam, old_day);
+    recordFile(rec, cam, new_day);
+    rec.stop();
+  }
+  const auto files = env.index->files();
+  ASSERT_EQ(files.size(), 2u);
+  const auto old_key = env.index->keyFor(cam, "20260910");
+  ASSERT_TRUE(old_key);
+  env.sql("UPDATE volumes SET max_use_pct=100, reserve_gb=0");
+
+  namespace auth = nvr::server::auth;
+  auth::AuditOptions o;
+  o.background = false;
+  auto audit = auth::AuditLog::open(env.tmp.path() / "audit.db", std::vector<uint8_t>(32, 0x42), o);
+  StorageManager(*env.index, *env.keys, *env.nvrdb, audit.get()).enforce(now);
+  ASSERT_FALSE(env.index->fileById(files[0].id));
+
+  auth::AuditQuery q;
+  q.action = "rec.delete";
+  auto del = audit->list(q);
+  ASSERT_EQ(del.size(), 1u);
+  EXPECT_EQ(del[0]["target"], cam);
+  EXPECT_EQ(del[0]["reason"], "retention");
+  EXPECT_EQ(del[0]["username"], "system");
+  EXPECT_EQ(del[0]["category"], "retention");
+  EXPECT_EQ(del[0]["detail"]["file_id"], files[0].id);
+  EXPECT_EQ(del[0]["detail"]["start_us"], files[0].start_us);
+  EXPECT_EQ(del[0]["detail"]["end_us"], files[0].end_us);
+  q.action = "crypto.shred";
+  auto shred = audit->list(q);
+  ASSERT_EQ(shred.size(), 1u);
+  EXPECT_EQ(shred[0]["target"], cam);
+  EXPECT_EQ(shred[0]["reason"], "retention");
+  EXPECT_EQ(shred[0]["detail"]["day"], "20260910");
+  EXPECT_EQ(shred[0]["detail"]["key_id"], old_key->id);
+  EXPECT_LT(del[0]["seq"].get<int64_t>(), shred[0]["seq"].get<int64_t>());
+
+  // 볼륨 용량 정리 — rec.delete 의 사유는 capacity, crypto.shred 는 volume_full
+  env.sql("UPDATE volumes SET max_use_pct=0, reserve_gb=0");
+  StorageManager(*env.index, *env.keys, *env.nvrdb, audit.get()).enforce(now);
+  EXPECT_TRUE(env.index->files().empty());
+  q.action = "rec.delete";
+  del = audit->list(q);
+  ASSERT_EQ(del.size(), 2u);
+  EXPECT_EQ(del[0]["reason"], "capacity");
+  EXPECT_EQ(del[0]["detail"]["file_id"], files[1].id);
+  q.action = "crypto.shred";
+  shred = audit->list(q);
+  ASSERT_EQ(shred.size(), 2u);
+  EXPECT_EQ(shred[0]["reason"], "volume_full");
+  EXPECT_TRUE(audit->verifyChain());
 }

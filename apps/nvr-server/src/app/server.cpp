@@ -2,6 +2,7 @@
 
 #include <kcrypto/kcrypto.h>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <fstream>
@@ -13,6 +14,7 @@
 #include "api/api_server.h"
 #include "api/core_routes.h"
 #include "api/sse_hub.h"
+#include "app/audit_syslog.h"
 #include "app/diagnostics.h"
 #include "app/doctor.h"
 #include "app/node_keys.h"
@@ -236,7 +238,37 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
     const auto k = keystore->nodeKey(nvr::store::NodeKeyKind::Audit);
     audit_key.assign(k.key.data(), k.key.data() + k.key.size());
   }
-  auth::AuditLog audit(*db, std::move(audit_key));
+  // 감사는 노드 로컬 audit.db(PRD R8.11)에 쓴다. epoch 는 클러스터가 정한 값을 주 루프 · 역할 콜백이 옮겨 둔 것이다 —
+  // 감사 잠금 안에서 불리므로 다른 잠금(nvr.db · 클러스터)을 잡지 않는다.
+  std::atomic<int64_t> audit_epoch{db->epoch()};
+  auth::AuditOptions audit_opts;
+  audit_opts.node_id = node_id;
+  audit_opts.max_bytes = static_cast<int64_t>(cfg.audit.max_mb * 1024 * 1024);
+  audit_opts.retention_days = cfg.audit.retention_days;
+  audit_opts.perm_retention_days = cfg.audit.perm_retention_days;
+  audit_opts.checkpoint_rows = cfg.audit.checkpoint_rows;
+  audit_opts.checkpoint_interval_us = int64_t{cfg.audit.checkpoint_interval_s} * 1'000'000;
+  audit_opts.epoch = [&audit_epoch] { return audit_epoch.load(); };
+  const auto audit_log = auth::AuditLog::open(cfg.data_dir / "audit.db", std::move(audit_key), std::move(audit_opts));
+  auth::AuditLog& audit = *audit_log;
+  // 체크포인트 싱크 — 이름마다 하나(syslog · 노드 간 피어는 cluster 가 "peer" 로 붙인다).
+  if (!cfg.audit.syslog.host.empty()) {
+    auto transport = std::make_shared<SyslogTlsTransport>(cfg.audit.syslog.host, cfg.audit.syslog.port,
+                                                          readFile(cfg.audit.syslog.ca));
+    audit.setCheckpointSink(
+        "syslog", std::make_shared<auth::SyslogCheckpointSink>(
+                      cfg.node_name.empty() ? node_id : cfg.node_name,
+                      [transport](const std::string& frame, std::string* error) { return transport->send(frame, error); }));
+  }
+  // 옛 nvr.db audit 표(1판 · 서버가 멈춘 동안 콘솔 명령이 쓴 행)를 audit.db 체인 뒤로 옮겨 적는다.
+  try {
+    if (auto moved = audit.importLegacy(*db); !moved.is_null())
+      nvr::log::json({{"level", moved["legacy_chain_ok"].get<bool>() ? "info" : "critical"},
+                      {"event", "audit.legacy_imported"},
+                      {"detail", moved}});
+  } catch (const std::exception& e) {
+    nvr::log::json({{"level", "error"}, {"event", "audit.legacy_import_failed"}, {"error", e.what()}});
+  }
   // kcrypto 호출 실패(crypto.op_failed · keygen_failed)를 이 감사 로그에 모은다 — 감사 로그보다 먼저 뗀다.
   auth::setCryptoFailureAudit(&audit);
   struct CryptoAuditDetach {
@@ -279,6 +311,17 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
     }
   };
   api::SseHub sse(*db, auth, perms);  // api 보다 먼저 만든다 — 스트림 스레드가 api.stop 까지 허브를 쓴다
+  // 감사 저장소 용량 단계(70 · 90 · 100%)가 바뀌면 감사 조회 · 시스템 설정 권한의 연결에 알린다(R8.11 · R12.4).
+  // 감사 행(audit.capacity · audit.full)은 AuditLog 가 남긴다. 허브보다 감사 로그가 오래 살므로 허브가 사라지기 전에 뗀다.
+  audit.setCapacityListener([&sse](const auth::AuditCapacity& c) {
+    api::SseScope scope;
+    scope.perms_any = {"audit.view", "system.config"};
+    sse.publish("audit_capacity", {{"used_pct", c.used_pct}, {"level", c.level}}, scope);
+  });
+  struct CapacityListenerDetach {
+    auth::AuditLog& audit;
+    ~CapacityListenerDetach() { audit.setCapacityListener(nullptr); }
+  } capacity_listener_detach{audit};
 
   // 설정 MAC(PRD R21.8) — 서버 밖에서 고친 보호 테이블 · 설정 파일이면 시동을 거부한다.
   integrity::ConfigMacGuard config_mac(*db, integrity::loadConfigMacKey(*keystore), cfg.config_file);
@@ -381,7 +424,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   routes.onvif = &onvif;
 
   record::Recorder recorder(*db, *index, keyring, record::RecorderOptions{cfg.volumes, *nvr::Uuid::parse(node_uuid)});
-  record::StorageManager storage(*index, keyring, *db);
+  record::StorageManager storage(*index, keyring, *db, &audit);
   live::LiveHub hub(sessions, cfg.live.gop_cache_max_ms);
   routes.recorder = &recorder;
   routes.storage = &storage;
@@ -437,7 +480,8 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
     pending.cv.notify_all();
   });
   // fenced 면 isActive()(임대) 가 false 라 아래 처리가 ONVIF 조사를 멈추고 녹화는 이어 간다(PRD R7.3).
-  cluster.on_state_change = [&pending](cluster::State) {
+  cluster.on_state_change = [&pending, &audit_epoch, &cluster](cluster::State) {
+    audit_epoch = cluster.epoch();
     std::lock_guard lk(pending.mu);
     pending.role = true;
     pending.cv.notify_all();
@@ -608,6 +652,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
         nvr::log::json({{"level", "error"}, {"event", "storage.enforce_failed"}, {"error", e.what()}});
       }
     }
+    audit_epoch = cluster.epoch();
     serviceTick();
     // 단계 플래그 로그(info)를 곧바로 파일에서 볼 수 있게 자주 내보낸다.
     nvr::log::get()->flush();

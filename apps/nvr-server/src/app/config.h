@@ -58,6 +58,20 @@ struct Config {
     std::vector<std::string> reserved_names;  // 기본 금지 이름에 더할 이름(제품 · 업체 · 카메라 모델명)
   } account;
   int live_linger_s = 30;
+  // 감사 로그 audit.db(PRD R8.11). 보관 기간의 하한(365 · 권한 1,095일)은 AuditLog 가 올린다. 체크포인트 주기는 PRD 값
+  // (1,000행 · 10분)보다 짧게만 줄 수 있다. syslog.host 가 있으면 체크포인트를 그 syslog(TLS, RFC 5425)로도 보낸다.
+  struct {
+    double max_mb = 1024;  // 할당량(MB, 소수 가능). 그중 5% 는 예약 영역
+    int retention_days = 730;
+    int perm_retention_days = 1095;
+    int64_t checkpoint_rows = 1000;   // 1 ~ 1000
+    int checkpoint_interval_s = 600;  // 1 ~ 600
+    struct {
+      std::string host;
+      uint16_t port = 6514;
+      std::filesystem::path ca;  // syslog 서버 인증서를 검증할 CA PEM(필수)
+    } syslog;
+  } audit;
   struct {
     // 무결성 검사 범위(PRD R21.8): standard(LGPL 라이브러리만 다르면 경고 뒤 계속) · certified(거부). 설치 때 정하고
     // 바꾸는 것은 nvr-server --set-profile 뿐이다. 그 밖 값은 loadConfig 가 거부한다.

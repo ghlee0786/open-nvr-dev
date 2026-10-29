@@ -7,11 +7,18 @@
 #include "nvrstore/keys.h"
 #include "nvrstore/recindex.h"
 
+namespace nvr::server::auth {
+class AuditLog;
+}
+
 namespace nvr::server::record {
 
 class StorageManager {
  public:
-  StorageManager(nvr::store::RecIndex& index, nvr::store::KeyRing& keys, db::Database& db);
+  // audit 가 있으면 파기를 감사 행 rec.delete{카메라, 파일 · 구간, retention · capacity} · crypto.shred{카메라, 날짜 · key_id,
+  // retention · volume_full}(시스템, PRD R8.11)로 남긴다.
+  StorageManager(nvr::store::RecIndex& index, nvr::store::KeyRing& keys, db::Database& db,
+                 auth::AuditLog* audit = nullptr);
 
   // ① 카메라별 retention_days 를 넘긴 파일 ② 볼륨 사용률 > max_use_pct 또는 여유 < reserve_gb 이면 오래된 파일부터.
   // 열린(open) 파일과 잠긴(locked) 파일은 지우지 않는다.
@@ -21,6 +28,7 @@ class StorageManager {
   nvr::store::RecIndex& index_;
   nvr::store::KeyRing& keys_;
   db::Database& db_;
+  auth::AuditLog* audit_;
 };
 
 }  // namespace nvr::server::record

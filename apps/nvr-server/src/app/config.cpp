@@ -123,6 +123,18 @@ Config loadConfig(const fs::path& file, const ConfigOverrides& overrides) {
     if (auto b = j.find("bootstrap"); b != j.end() && b->is_object())
       c.bootstrap.admin_username = b->value("admin_username", "");
     c.live_linger_s = j.value("live_linger_s", c.live_linger_s);
+    if (auto a = j.find("audit"); a != j.end() && a->is_object()) {
+      c.audit.max_mb = a->value("max_mb", c.audit.max_mb);
+      c.audit.retention_days = a->value("retention_days", c.audit.retention_days);
+      c.audit.perm_retention_days = a->value("perm_retention_days", c.audit.perm_retention_days);
+      c.audit.checkpoint_rows = a->value("checkpoint_rows", c.audit.checkpoint_rows);
+      c.audit.checkpoint_interval_s = a->value("checkpoint_interval_s", c.audit.checkpoint_interval_s);
+      if (auto sl = a->find("syslog"); sl != a->end() && sl->is_object()) {
+        c.audit.syslog.host = sl->value("host", "");
+        c.audit.syslog.port = sl->value("port", c.audit.syslog.port);
+        c.audit.syslog.ca = path(sl->value("ca", ""));
+      }
+    }
     if (auto p = j.find("product"); p != j.end() && p->is_object()) c.product.profile = p->value("profile", c.product.profile);
     c.discovery = onvif::parseDiscoveryOptions(j.value("onvif", json()), ed);
   } catch (const json::exception& e) {
@@ -132,6 +144,12 @@ Config loadConfig(const fs::path& file, const ConfigOverrides& overrides) {
     if (auto why = auth::usernameViolation(c.bootstrap.admin_username, c.account.reserved_names); !why.empty())
       throw std::runtime_error("bootstrap.admin_username 이 계정 이름 규칙을 어긴다(" + why +
                                ") — 3~32자 영문 · 숫자 · . _ - 이고 금지 이름이 아니어야 한다");
+  if (!(c.audit.max_mb > 0)) throw std::runtime_error("audit.max_mb 는 0 보다 커야 한다");
+  if (c.audit.checkpoint_rows < 1 || c.audit.checkpoint_rows > 1000 || c.audit.checkpoint_interval_s < 1 ||
+      c.audit.checkpoint_interval_s > 600)
+    throw std::runtime_error("audit.checkpoint_rows 는 1~1000, audit.checkpoint_interval_s 는 1~600 이다(PRD R8.11 보다 길게 둘 수 없다)");
+  if (!c.audit.syslog.host.empty() && (c.audit.syslog.port == 0 || c.audit.syslog.ca.empty()))
+    throw std::runtime_error("audit.syslog 는 host · port · ca(서버 인증서를 검증할 CA PEM)가 필요하다");
   // cluster.role 검사는 cluster::parseClusterConfig 가 한다.
   if (c.product.profile != "standard" && c.product.profile != "certified")
     throw std::runtime_error("product.profile 은 standard|certified 중 하나여야 한다");

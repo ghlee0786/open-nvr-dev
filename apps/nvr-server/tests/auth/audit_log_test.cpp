@@ -301,6 +301,9 @@ TEST_F(AuditLogTest, CapacityListenerAt70And90AndFullUsesReservedArea) {
   EXPECT_TRUE(log->write(ev("auth.login")));
   EXPECT_TRUE(log->write(ev("live.view")));
   EXPECT_TRUE(log->write(ev("tls.renew")));
+  EXPECT_TRUE(log->write(ev("rec.delete")));  // 녹화는 계속하므로 그 파기도 예약 영역에
+  EXPECT_TRUE(log->write(ev("crypto.shred")));
+  EXPECT_FALSE(log->write(ev("playback.view")));
   // 예약 영역까지 차면 그것도 받지 않는다(덮어쓰지 않는다).
   auto big_login = ev("auth.login");
   big_login.detail = big.detail;

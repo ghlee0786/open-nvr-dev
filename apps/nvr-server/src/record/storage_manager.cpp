@@ -4,8 +4,10 @@
 #include <filesystem>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
+#include "auth/audit_log.h"
 #include "db/repos.h"
 #include "nvrcore/log.h"
 #include "record/paths.h"
@@ -29,8 +31,8 @@ bool overLimit(const store::VolumeRow& v) {
 
 }  // namespace
 
-StorageManager::StorageManager(store::RecIndex& index, store::KeyRing& keys, db::Database& db)
-    : index_(index), keys_(keys), db_(db) {}
+StorageManager::StorageManager(store::RecIndex& index, store::KeyRing& keys, db::Database& db, auth::AuditLog* audit)
+    : index_(index), keys_(keys), db_(db), audit_(audit) {}
 
 void StorageManager::enforce(int64_t now_us) {
   auto files = index_.files();
@@ -38,6 +40,22 @@ void StorageManager::enforce(int64_t now_us) {
   std::map<int64_t, int> key_users;
   for (const auto& f : files) ++key_users[f.key_id];
 
+  // 감사 행(시스템). 남기지 못해도 파기는 한다 — 보존 기간 · 볼륨 용량 정리는 녹화를 이어 가는 데 필요하다.
+  auto record = [&](const char* action, const std::string& target, const char* reason, nlohmann::json detail) {
+    if (!audit_) return;
+    auth::AuditEvent ev;
+    ev.action = action;
+    ev.target = target;
+    ev.reason = reason;
+    ev.detail = std::move(detail);
+    try {
+      if (!audit_->write(ev))
+        nvr::log::json({{"level", "critical"}, {"event", "storage.audit_unrecorded"}, {"action", action}, {"target", target}});
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "error"}, {"event", "storage.audit_failed"}, {"action", action}, {"error", e.what()}});
+    }
+  };
+  // reason: retention(보존 기간) · volume_full(볼륨 용량 — rec.delete 의 사유는 capacity)
   auto erase = [&](const store::FileRow& f, const char* reason) {
     // 파일을 지우는 도중에 죽어도 다음 시작의 reconcile 이 deleting 행을 마저 지운다.
     index_.markDeleting(f.id);
@@ -46,11 +64,14 @@ void StorageManager::enforce(int64_t now_us) {
     index_.deleteFile(f.id);
     nvr::log::json({{"audit", "rec.delete"}, {"cam", f.camera_id}, {"file_id", f.id}, {"start_us", f.start_us},
                     {"end_us", f.end_us}, {"reason", reason}});
+    record("rec.delete", f.camera_id, std::string_view(reason) == "retention" ? "retention" : "capacity",
+           {{"file_id", f.id}, {"path", f.path}, {"volume_id", f.volume_id}, {"start_us", f.start_us}, {"end_us", f.end_us}});
     if (--key_users[f.key_id] > 0) return;
     if (auto key = index_.keyById(f.key_id)) {
       keys_.shred(key->camera_id, key->day);
       nvr::log::json({{"level", "warn"}, {"audit", "crypto.shred"}, {"cam", key->camera_id}, {"day", key->day},
                       {"key_id", key->id}, {"reason", reason}});
+      record("crypto.shred", key->camera_id, reason, {{"day", key->day}, {"key_id", key->id}});
     }
   };
   auto deletable = [](const store::FileRow& f) { return f.state != "open" && f.locked == 0; };
