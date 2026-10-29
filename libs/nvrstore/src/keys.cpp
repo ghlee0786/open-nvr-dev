@@ -439,6 +439,8 @@ struct KeyStore::Impl {
   bool allow_test_passphrase = false;
   sqlite3* db = nullptr;
   std::mutex mu;
+  std::mutex rotate_mu;  // rotateKek 를 줄 세운다(외부 훅을 부르는 동안 mu 를 놓으므로)
+  std::function<void(KeyStore&)> external_rewrap;
   std::map<std::string, kcrypto::AeadContext> keks;  // active · retiring(키 스케줄은 kcrypto 안에만)
   std::string active;
 
@@ -986,9 +988,15 @@ void KeyStore::retireNodeKey(NodeKeyKind kind, const std::string& aud, int versi
       .run();
 }
 
+void KeyStore::setExternalRewrap(std::function<void(KeyStore&)> rewrap) {
+  std::lock_guard rk(impl_->rotate_mu);
+  impl_->external_rewrap = std::move(rewrap);
+}
+
 KekRotation KeyStore::rotateKek(const std::function<void(const KekRotation&)>& progress, size_t batch_rows) {
   if (batch_rows == 0) batch_rows = 1;
-  std::lock_guard lk(impl_->mu);
+  std::lock_guard rk(impl_->rotate_mu);
+  std::unique_lock lk(impl_->mu);
   auto& I = *impl_;
   auto old = I.kekIds("retiring");
   if (old.empty()) {
@@ -1004,6 +1012,11 @@ KekRotation KeyStore::rotateKek(const std::function<void(const KekRotation&)>& p
   while (const int64_t n = I.rewrapBatch(old, batch_rows)) {  // 3단계
     st.done_rows += n;
     if (progress) progress(st);
+  }
+  if (I.external_rewrap) {  // 3단계(keys.db 밖) — 훅이 wrap · unwrap 으로 잠금을 다시 잡으므로 놓고 부른다
+    lk.unlock();
+    I.external_rewrap(*this);
+    lk.lock();
   }
   if (!I.escrowed(I.active)) {  // 5단계
     st.state = "escrow_required";

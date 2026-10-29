@@ -10,6 +10,11 @@
 #include <openssl/pkcs12.h>
 #include <openssl/x509v3.h>
 
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 #include "ossl.h"
 
 namespace nvr::tls {
@@ -108,6 +113,38 @@ void validate(X509* cert, EVP_PKEY* key) {
 
 CertStore::CertStore(std::filesystem::path dir, IKeyWrap& wrap) : dir_(std::move(dir)), wrap_(wrap) {
   std::filesystem::create_directories(dir_);
+}
+
+namespace {
+
+// rewrapKeys 가 고쳐 쓴 파일과 폴더를 디스크에 내린다 — 이 뒤에 옛 KEK 를 retired 로 두므로 정전 뒤 옛 내용이 돌아오면
+// 키를 풀 수 없다. Windows 는 NTFS 의 이름 바꾸기 기록(저널)에 맡긴다.
+void syncToDisk([[maybe_unused]] const std::filesystem::path& p) {
+#ifndef _WIN32
+  const int fd = ::open(p.c_str(), O_RDONLY);
+  if (fd < 0 || ::fsync(fd) != 0) {
+    if (fd >= 0) ::close(fd);
+    throw std::runtime_error("nvrtls: fsync 실패: " + p.string());
+  }
+  ::close(fd);
+#endif
+}
+
+}  // namespace
+
+int CertStore::rewrapKeys() {
+  int n = 0;
+  for (const char* name : {"pending.pem", "staged.pem", "active.pem", "ca.pem"}) {
+    const auto path = dir_ / name;
+    auto slot = readSlot(path);
+    if (!slot || slot->wrapped_key.empty()) continue;
+    const auto pem = wrap_.unwrap(slot->wrapped_key);
+    writeSlot(path, slot->chain, wrap_.wrap(pem.span()));
+    syncToDisk(path);
+    ++n;
+  }
+  if (n > 0) syncToDisk(dir_);
+  return n;
 }
 
 void CertStore::generateKey() {
