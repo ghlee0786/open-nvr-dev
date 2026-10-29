@@ -2,6 +2,7 @@
 
 #include <kcrypto/kcrypto.h>
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <fstream>
@@ -19,6 +20,7 @@
 #include "app/service_host.h"
 #include "auth/auth.h"
 #include "clock/clock_monitor.h"
+#include "cluster/checkpoint_sink.h"
 #include "cluster/cluster_service.h"
 #include "cluster/witness_node.h"
 #include "config_backup/config_backup.h"
@@ -67,11 +69,12 @@ namespace {
 constexpr auto kStorageInterval = 60s;
 
 // TLS 개인 키(CertStore)를 서버의 현재 KEK 로 감싼다.
-// AAD 는 "nvr-tls-key/2/<node_id>/<용도>" — 노드 id 가 바뀌면 키를 풀 수 없다.
+// AAD 는 "nvr-tls-key/2/<node_id>/<용도>"(server = REST 서버 인증서, node = 노드 간 mTLS 노드 인증서) — 노드 id 가 바뀌면
+// 키를 풀 수 없다.
 class KekTlsKeyWrap : public nvr::tls::IKeyWrap {
  public:
-  KekTlsKeyWrap(nvr::store::KeyStore& ks, const std::string& node_id)
-      : ks_(ks), aad_("nvr-tls-key/2/" + node_id + "/server") {}
+  KekTlsKeyWrap(nvr::store::KeyStore& ks, const std::string& node_id, const std::string& purpose = "server")
+      : ks_(ks), aad_("nvr-tls-key/2/" + node_id + "/" + purpose) {}
   std::vector<uint8_t> wrap(std::span<const uint8_t> plain) override { return ks_.wrap(aad_, plain); }
   kcrypto::SecretBytes unwrap(std::span<const uint8_t> wrapped) override {
     auto plain = ks_.unwrap(aad_, wrapped);
@@ -96,6 +99,27 @@ std::string readFile(const fs::path& p) {
 }
 
 std::string hostFor(const std::string& bind) { return bind == "0.0.0.0" ? "127.0.0.1" : bind; }
+
+// 노드 인증서 저장소(노드 간 mTLS) — REST 서버 인증서(<data>/tls)와 따로 둔다.
+fs::path nodeCertDir(const Config& cfg) { return cfg.data_dir / "tls" / "node"; }
+
+// --print-routes(PRD R21.5): 수신 포트(설정 키 이름 · 전송)와 리스너별 라우트를 정렬해 쓴다. 포트 번호는 쓰지 않는다 —
+// 구성이 같으면 판 · 포트가 달라도 같은 목록이다.
+void printRoutes(std::ostream& out, const api::ApiServer* rest, const char* media_transport,
+                 const api::ApiServer* peer) {
+  if (rest) out << "listen api_port " << (rest->tls() ? "tls" : "plain") << "\n";
+  if (media_transport) out << "listen media_port " << media_transport << "\n";
+  if (peer) out << "listen peer_port mtls\n";
+  auto list = [&](const char* name, const api::ApiServer* s) {
+    if (!s) return;
+    auto r = s->routes();
+    std::sort(r.begin(), r.end());
+    for (const auto& line : r) out << name << " " << line << "\n";
+  };
+  list("api", rest);
+  list("peer", peer);
+  out.flush();
+}
 
 // audit.start 의 구성 — 다음 시동이 time.* 변경(time.config)을 이것과 견준다.
 json startConfig(const Config& cfg, const std::string& node_id) {
@@ -142,9 +166,11 @@ int runCertCommand(const Config& cfg, const CertCommand& cmd) {
   try {
     const auto opened = openKeys(cfg);
     const std::string node_id = nodeIdOf(cfg, opened);
-    KekTlsKeyWrap wrap(*opened.keys, node_id);
-    nvr::tls::CertStore store(cfg.data_dir / "tls", wrap);
+    KekTlsKeyWrap wrap(*opened.keys, node_id, cmd.node ? "node" : "server");
+    nvr::tls::CertStore store(cmd.node ? nodeCertDir(cfg) : cfg.data_dir / "tls", wrap);
     nvr::tls::CertBundle bundle;
+    if (cmd.node && (cmd.import_chain.empty() || cmd.cluster_ca.empty()))
+      throw std::runtime_error("--import-node-cert 에는 인증서 체인과 --cluster-ca 가 있어야 한다");
     if (cmd.import_chain.empty()) {
       nvr::tls::CertRequest req{cmd.common_name.empty() ? node_id : cmd.common_name, cmd.san};
       if (req.san.empty()) {
@@ -157,7 +183,16 @@ int runCertCommand(const Config& cfg, const CertCommand& cmd) {
       bundle = store.importPem(readFile(cmd.import_chain),
                                std::span(reinterpret_cast<const uint8_t*>(key.data()), key.size()));
     }
-    store.stage(bundle);
+    if (cmd.node) {
+      // 받는 쪽은 인증서의 node_id 로 노드를 가린다 — 이 노드의 id 가 아닌 인증서는 넣지 않는다.
+      const auto staged = store.stage(bundle);
+      const std::string want = "URI:urn:nvr:node:" + node_id;
+      if (std::find(staged.san.begin(), staged.san.end(), want) == staged.san.end())
+        throw std::runtime_error("노드 인증서의 URI SAN 에 " + want + " 가 없다");
+      store.trustClusterCa(readFile(cmd.cluster_ca));
+    } else {
+      store.stage(bundle);
+    }
     const auto info = store.activate();
     nvr::log::json({{"event", "tls.certificate_activated"},
                     {"subject", info.subject},
@@ -172,7 +207,7 @@ int runCertCommand(const Config& cfg, const CertCommand& cmd) {
   }
 }
 
-int runServer(const Config& cfg, const std::atomic<bool>& stop) {
+int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* print_routes) {
   if (const int rc = servicePreflight(cfg); rc != 0) return rc;
   auto opened = openKeys(cfg);
   auto& db = opened.db;
@@ -317,10 +352,36 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   api::ApiServer api(auth, tls);
   api.setIntegrityGuard([&] { return integrity_monitor.writesAllowed(); });
   api.setAcceptFilter([&netfilter](const std::string& ip) { return netfilter.admit(ip, "rest"); });
-  if (cfg.cluster.role == "witness")
+
+  // 노드 간 리스너(peer_port, mTLS — PRD R7.9 · R17.4): 클러스터 CA 가 서명하고 node_id 가 피어 목록(증인은 member 목록)에
+  // 있는 노드 인증서만 받는다. 거는 쪽도 같은 노드 인증서를 낸다. 단일 구성은 만들지 않는다(R21.5).
+  const bool clustered = cfg.cluster.role == "witness" || cfg.cluster.role == "archive" || !cfg.cluster.peers.empty() ||
+                         !cfg.cluster.witness.empty();
+  std::unique_ptr<api::ApiServer> peer_api;
+  cluster::PeerTls peer_tls;
+  if (clustered) {
+    KekTlsKeyWrap wrap(*keystore, node_id, "node");
+    nvr::tls::CertStore node_certs(nodeCertDir(cfg), wrap);
+    if (!node_certs.active() || !node_certs.clusterCa()) {
+      nvr::log::json({{"level", "error"},
+                      {"event", "server.node_cert_missing"},
+                      {"hint", "nvr-server --config <파일> --import-node-cert <chain.pem> --key <key.pem> --cluster-ca <ca.pem>"}});
+      return 1;
+    }
+    auto tc = node_certs.loadActive();
+    tc.mtls = true;
+    tc.allow_tls13 = cfg.tls.allow_tls13;
+    tc.allowed_node_ids = cfg.cluster.peer_ids;
+    peer_tls = {nvr::tls::TlsProvider::create(tc), tc.ca_pem};
+    peer_api = std::make_unique<api::ApiServer>(auth, peer_tls.provider);
+  }
+  if (cfg.cluster.role == "witness") {
+    std::function<void(const api::ApiServer&)> print;
+    if (print_routes) print = [&](const api::ApiServer& p) { printRoutes(*print_routes, nullptr, nullptr, &p); };
     return cluster::runWitness(
-        api, {cfg.data_dir / "witness.db", cfg.cluster.secret, cfg.cluster.lease_ms, cfg.cluster.grace_ms}, cfg.bind,
-        cfg.api_port, stop);
+        *peer_api, {cfg.data_dir / "witness.db", cfg.cluster.peer_ids, cfg.cluster.lease_ms, cfg.cluster.grace_ms},
+        cfg.bind, cfg.peer_port, stop, print);
+  }
   cluster::ClusterConfig cc;
   cc.role = cfg.cluster.role;
   cc.priority = cfg.cluster.priority;
@@ -332,13 +393,12 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   cc.node_name = cfg.node_name.empty() ? node_id : cfg.node_name;
   cc.self_url = self_url;
   cc.media_url = media_url;
-  cc.peers = cfg.cluster.peers;
-  cc.witness = cfg.cluster.witness;
-  cc.secret = cfg.cluster.secret;
-  // 피어 REST 인증서를 tls.ca 로 검증한다. 노드 간 통신이 전용 포트(peer_port)의 상호 인증 TLS 로 옮겨 가면
-  // 없어질 임시 경로다.
-  if (!cfg.tls.ca.empty()) cc.ca_pem = readFile(cfg.tls.ca);
-  cluster::ClusterService cluster(*db, api, cc);
+  for (size_t i = 0; i < cfg.cluster.peers.size(); ++i) cc.peers.push_back({cfg.cluster.peer_ids[i], cfg.cluster.peers[i]});
+  cc.witness = {cfg.cluster.witness_id, cfg.cluster.witness};
+  cc.tls = peer_tls;
+  cluster::ClusterService cluster(*db, api, peer_api.get(), cc);
+  // 감사 체크포인트를 피어에 맡긴다(R8.11 노드 밖 앵커).
+  if (!cc.peers.empty()) audit.setCheckpointSink("peer", std::make_shared<cluster::PeerCheckpointSink>(cc.peers, peer_tls));
   // 라우트는 요청 때 포인터를 읽는다 — 뒤에서 만드는 서비스는 만든 자리에서 채운다.
   api::RouteContext routes;
   routes.db = db.get();
@@ -495,6 +555,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
     selftests.stop();
     sse.stop();
     api.stop();
+    if (peer_api) peer_api->stop();
     media.stop();
     sessions.stop();
     recorder.stop();
@@ -505,6 +566,11 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
     config_mac.stop();
   };
 
+  if (print_routes) {
+    printRoutes(*print_routes, &api, media_deps.tls ? "tls" : "plain", peer_api.get());
+    shutdown();
+    return 0;
+  }
   recorder.start();
   volume_watch.poll();
   clock.start();
@@ -518,6 +584,13 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   }
   if (!api.start(cfg.bind, cfg.api_port)) {
     nvr::log::json({{"level", "error"}, {"event", "server.api_listen_failed"}, {"bind", cfg.bind}, {"port", cfg.api_port}});
+    shutdown();
+    return 1;
+  }
+  // 노드 간 리스너는 역할 · 표(cluster.start)를 읽은 뒤에 연다 — 저장된 표를 읽기 전의 임대 요청에 답하지 않게.
+  if (peer_api && !peer_api->start(cfg.bind, cfg.peer_port)) {
+    nvr::log::json(
+        {{"level", "error"}, {"event", "server.peer_listen_failed"}, {"bind", cfg.bind}, {"port", cfg.peer_port}});
     shutdown();
     return 1;
   }

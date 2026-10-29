@@ -59,6 +59,9 @@ Reply http(uint16_t port, const std::string& method, const std::string& path, co
 
 bool waitUntil(const std::function<bool()>& pred, std::chrono::milliseconds timeout);
 
+// 127.0.0.1:port 가 TCP 연결을 받는가(수신 소켓이 있는가)
+bool listening(uint16_t port);
+
 // nvr-server 자식 프로세스. dir 아래에 nvr-server.json · data · logs · server.out 을 둔다.
 // 비밀번호 반복 수는 1000 으로 줄이고, 키 저장소는 testKeyStoreConfig(), 주소는 127.0.0.1 · 포트(api_port · media_port ·
 // peer_port)는 allocatePort 로 받는다. 개발 판은 --data-dir <dir>/data 로도 데이터 폴더를 준다(판의 기본 데이터 폴더를 쓰지 않는다).
@@ -69,7 +72,8 @@ class ServerProcess {
   explicit ServerProcess(fs::path dir, const json& extra = json::object());
   ~ServerProcess();
 
-  // 띄우고 REST 가 답할 때까지(60초) 기다린다. 못 뜨면 server.out 을 담아 std::runtime_error.
+  // 띄우고 REST 가 답할 때까지(60초) 기다린다(증인 — cluster.role=witness — 은 REST 가 없어 노드 간 포트가 열릴 때까지).
+  // 못 뜨면 server.out 을 담아 std::runtime_error.
   void start();
   void kill();
   bool running();
@@ -84,6 +88,9 @@ class ServerProcess {
   // <log.dir>/nvr-server.jsonl 의 JSON 줄
   std::vector<json> logLines() const;
   std::string output() const;
+  // 같은 설정 · 데이터 폴더로 nvr-server 를 한 번 돌린다(--import-node-cert · --print-routes 등). 출력은 <dir>/<out_name>.
+  // 종료 코드(시간 초과면 -1).
+  int command(const std::vector<std::string>& args, const std::string& out_name);
 
  private:
   // --config(· 개발 판의 --data-dir) — start 와 --import-cert 가 같은 데이터 폴더를 보게 한곳에서 만든다.
@@ -91,6 +98,7 @@ class ServerProcess {
 
   fs::path dir_;
   uint16_t api_port_, media_port_, peer_port_;
+  bool witness_ = false;  // cluster.role=witness — 노드 간 포트 하나만 연다
   std::unique_ptr<nvr::test::Process> proc_;
 };
 

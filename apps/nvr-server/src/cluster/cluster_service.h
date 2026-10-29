@@ -1,7 +1,8 @@
 #pragma once
 // 관리(설정) 이중화(PRD R7.1 · R7.2 · R7.3): 하트비트 · 임대(lease) · 증인 · 자기 펜싱 · 승격 · 수동 전환 · oplog 복제 ·
-// 스냅숏 재동기. 노드 사이 요청은 X-NVR-Cluster-Secret 헤더로 확인한다(노드 인증서 mTLS 는 T3 가 덧씌운다).
-// 라우트는 생성자에서 ApiServer 에 등록하므로 ApiServer::start 전에 만든다.
+// 스냅숏 재동기 · 감사 체크포인트 보관(R8.11). 노드 사이 요청은 노드 간 리스너(peer_port 7444, mTLS)에만 등록하고
+// 클라이언트 인증서의 node_id 가 피어 목록에 있을 때만 받는다(R7.9 · R17.4). 사용자 경로(status · switchover)는 REST(7443).
+// 단일 구성은 /cluster/* 를 하나도 등록하지 않는다(R21.5). 라우트는 생성자에서 등록하므로 ApiServer::start 전에 만든다.
 //
 // 임대: 자기 표 + 투표자(피어 · 증인) 1곳 이상. Active 는 heartbeat_ms 마다 투표자 모두에 병렬로 갱신하고, 받아 준
 // 마지막 갱신을 "보낸" 시각(단조 시계) + lease_ms 가 지나면 곧바로 fenced 가 된다. 획득은 증인의 CAS 로만 한다(epoch 가
@@ -21,6 +22,7 @@
 
 #include "api/api_server.h"
 #include "auth/audit_log.h"
+#include "cluster/peer_link.h"
 #include "cluster/witness_service.h"
 #include "db/database.h"
 #include "nvrcore/dto.h"
@@ -34,6 +36,8 @@ const char* stateName(State s);
 // 노드 로컬(cluster_state) 키 — Standby 의 표(임대 기록). 다시 띄우면 기록된 holder 는 시작부터 L + Δ 동안 유효로 본다.
 inline constexpr const char* kVoteHolderKey = "lease.holder";
 inline constexpr const char* kVoteEpochKey = "lease.epoch";
+// 노드 로컬(cluster_state) 키 접두 — 피어가 보낸 감사 체크포인트(R8.11 노드 밖 앵커). 뒤에 보낸 노드 id 를 붙인다.
+inline constexpr const char* kPeerCheckpointKey = "audit.checkpoint.";
 
 // epoch_history(0031) 한 행. 같은 epoch 가 있으면 덮어쓴다(증인과 같은 값을 다시 적는 경우).
 void recordEpoch(db::Database& db, int64_t epoch, const std::string& node, int64_t start_seq, const std::string& reason,
@@ -42,14 +46,15 @@ void recordEpoch(db::Database& db, int64_t epoch, const std::string& node, int64
 struct ClusterConfig {
   std::string role = "member";  // member | archive(임대에 참여하지 않는다)
   std::string node_id, node_name;
-  std::string self_url;   // https://h:p
+  std::string self_url;   // https://h:p — 클라이언트에 알리는 REST 주소(하트비트 url)
   std::string media_url;  // tls://h:p
-  std::vector<std::string> peers;
-  // 피어 · 증인 REST(https://) 인증서를 검증할 CA PEM. 비면 시스템 신뢰 저장소만 쓴다.
-  // 노드 간 통신이 전용 포트의 상호 인증 TLS(노드 인증서 · 클러스터 CA)로 옮겨 가면 없어질 임시 경로다.
-  std::string ca_pem;
-  std::string witness;  // 증인 REST 주소 http(s)://h:p(role=witness 인 nvr-server)
-  std::string secret;
+  // 노드 간 상대(노드 간 리스너 https://h:7444 와 그 노드 인증서의 node_id). 받는 쪽도 이 목록의 node_id 만 받는다.
+  struct Endpoint {
+    std::string node_id, url;
+  };
+  std::vector<Endpoint> peers;
+  Endpoint witness;  // url 이 비면 증인 없음(role=witness 인 nvr-server)
+  PeerTls tls;       // 거는 쪽 노드 인증서 · 클러스터 CA
   int priority = 0;
   // 시간 상수(PRD R7.2). 시험은 줄여서 쓴다.
   int heartbeat_ms = 1000, lease_ms = 5000, grace_ms = 1000, fail_threshold = 3, acquire_retry_ms = 500,
@@ -60,7 +65,9 @@ struct ClusterConfig {
 
 class ClusterService {
  public:
-  ClusterService(db::Database& db, api::ApiServer& api, ClusterConfig cfg);
+  // api 는 REST(7443 — status · switchover), peer_api 는 노드 간 리스너(7444 mTLS — heartbeat · lease · oplog · snapshot ·
+  // audit-checkpoint). 단일 구성이면 아무것도 등록하지 않고 peer_api 는 nullptr 이어도 된다(아니면 std::invalid_argument).
+  ClusterService(db::Database& db, api::ApiServer& api, api::ApiServer* peer_api, ClusterConfig cfg);
   // stop 하고 쓰기 가드를 "거절"로 바꾼다. 라우트가 this 를 쓰므로 ApiServer 를 먼저 멈춘다.
   ~ClusterService();
   ClusterService(const ClusterService&) = delete;
@@ -91,7 +98,7 @@ class ClusterService {
 
  private:
   struct Peer {
-    std::string url, node, media, state = "unknown";
+    std::string url, node, api, media, state = "unknown";  // url = 노드 간 주소, api = 하트비트가 알린 REST 주소
     int64_t epoch = 0, oplog_seq = 0, last_ok_us = 0;
     int priority = 0;
   };
@@ -106,8 +113,9 @@ class ClusterService {
     int64_t deadline_us = 0;  // nvr::monotonicUs 기준(L + Δ 포함)
   };
 
-  void registerRoutes();
-  bool secretOk(const httplib::Request& req) const;
+  void registerRoutes(api::ApiServer* peer_api);
+  std::vector<std::string> peerIds() const;
+  nlohmann::json receiveCheckpoint(const std::string& from, const nlohmann::json& body);
   nlohmann::json heartbeatJson();
   nlohmann::json leaseVote(const nlohmann::json& body);
   void run();
@@ -120,7 +128,7 @@ class ClusterService {
   void promote(int64_t epoch, const std::string& reason, const std::string& prev_node, int64_t lease_from_us);
   void applyForce();
   bool cryptoHealthy();
-  void replicateFrom(const std::string& url, int64_t active_seq);
+  void replicateFrom(const ClusterConfig::Endpoint& from, int64_t active_seq);
   // to 로 바꾼다. expect 가 있으면 지금 상태가 그것일 때만, Active 로는 epoch 가 지금보다 작지 않을 때만 바꾼다
   // (다른 스레드가 먼저 더 큰 epoch 로 내려 보낸 뒤의 늦은 결정을 버린다). 바꿨으면 true.
   bool setState(State to, int64_t epoch, const std::string& reason, std::optional<State> expect = std::nullopt);

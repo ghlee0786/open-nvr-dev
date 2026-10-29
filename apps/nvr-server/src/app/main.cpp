@@ -1,5 +1,7 @@
 // nvr-server [--config <nvr-server.json>] (계약 10). Ctrl+C · SIGTERM 에 정상 종료한다.
-// --gen-cert · --import-cert 는 REST 서버 인증서를 넣고 끝나고, keys <하위 명령> 은 키 관리(PRD R1.5)를 하고 끝난다.
+// --gen-cert · --import-cert 는 REST 서버 인증서를, --import-node-cert 는 노드 간 mTLS 노드 인증서 · 클러스터 CA 를 넣고
+// 끝나고, keys <하위 명령> 은 키 관리(PRD R1.5)를 하고 끝난다. --print-routes 는 구성별 수신 포트 · 라우트 목록(R21.5)을
+// 내고 끝난다.
 // `cluster force-active --reason "…"` 은 이중 장애 비상 수단(PRD R7.2)으로 로컬 nvr.db 에 강제 승격을 남기고 끝난다.
 // --reseal-config 는 설정 MAC 을 다시 봉인하고 끝난다. --set-profile 은 product.profile(무결성 검사 범위, PRD R21.8)을
 // 바꾸고 설정 MAC 을 다시 봉인한 뒤 끝난다.
@@ -105,6 +107,7 @@ int main(int argc, char** argv) {
   std::optional<app::CertCommand> cert;
   std::optional<std::string> force_reason;
   bool reseal = false;
+  bool print_routes = false;
   std::optional<nvr::integrity::Profile> set_profile;
   // 하위 명령(--install-service · --uninstall-service · --doctor · keys)과 그 뒤의 인자 — 인자는 그대로 넘긴다
   // (--config 등은 하위 명령 앞에 둔다).
@@ -128,6 +131,11 @@ int main(int argc, char** argv) {
       certCmd();
     else if (a == "--import-cert" && has_value)
       certCmd().import_chain = std::filesystem::path(argv[++i]);
+    else if (a == "--import-node-cert" && has_value) {
+      certCmd().import_chain = std::filesystem::path(argv[++i]);
+      certCmd().node = true;
+    } else if (a == "--cluster-ca" && has_value)
+      certCmd().cluster_ca = std::filesystem::path(argv[++i]);
     else if (a == "--key" && has_value)
       certCmd().import_key = std::filesystem::path(argv[++i]);
     else if (a == "--cn" && has_value)
@@ -138,6 +146,8 @@ int main(int argc, char** argv) {
       certCmd().days = std::atoi(argv[++i]);
     else if (a == "--reseal-config")
       reseal = true;
+    else if (a == "--print-routes")
+      print_routes = true;
     else if (a == "--set-profile" && has_value) {
       set_profile = nvr::integrity::parseProfile(argv[++i]);
       if (!set_profile) bad = true;
@@ -155,12 +165,14 @@ int main(int argc, char** argv) {
       bad = true;
   }
   if (bad || int{reseal} + int{cert.has_value()} + int{set_profile.has_value()} + int{!verb.empty()} +
-                 int{force_reason.has_value()} >
+                 int{force_reason.has_value()} + int{print_routes} >
                  1) {
     std::cerr << "usage: nvr-server [--config <nvr-server.json>]"
               << (ed.isDev() ? " [--data-dir <dir>] [--instance <이름>] [--port-base <n>]" : "") << "\n"
               << "       nvr-server [--config <nvr-server.json>] --gen-cert [--cn <이름>] [--san <이름>]... [--days <일>]\n"
                  "       nvr-server [--config <nvr-server.json>] --import-cert <chain.pem> [--key <key.pem>]\n"
+                 "       nvr-server [--config <nvr-server.json>] --import-node-cert <chain.pem> --key <key.pem> --cluster-ca <ca.pem>\n"
+                 "       nvr-server [--config <nvr-server.json>] --print-routes\n"
                  "       nvr-server [--config <nvr-server.json>] --reseal-config\n"
                  "       nvr-server [--config <nvr-server.json>] --set-profile standard|certified\n"
                  "       nvr-server [--config <nvr-server.json>] keys <init|rotate-kek|rotate-kwk|escrow-export|backup|restore> …\n"
@@ -250,8 +262,13 @@ int main(int argc, char** argv) {
 #endif
   std::signal(SIGINT, onSignal);
   std::signal(SIGTERM, onSignal);
+#ifndef _WIN32
+  // 상대가 끊은 TLS 연결에 close_notify 를 쓰면(OpenSSL 은 MSG_NOSIGNAL 없이 write) SIGPIPE 로 프로세스가 죽는다 — 끊김은
+  // 쓰기 오류로만 받는다(노드 간 · 증인 연결).
+  std::signal(SIGPIPE, SIG_IGN);
+#endif
   try {
-    return app::runServer(cfg, g_stop);
+    return app::runServer(cfg, g_stop, print_routes ? &std::cout : nullptr);
   } catch (const std::exception& e) {
     nvr::log::json({{"level", "critical"}, {"event", "server.failed"}, {"error", e.what()}});
     return finish(1);
