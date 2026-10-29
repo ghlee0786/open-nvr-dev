@@ -16,11 +16,14 @@
 #include "common/common/interfaces.h"
 #include "db/database.h"
 #include "nvrstore/event_index.h"
+#include "onvif/camera_scope.h"
 #include "onvif/discovery.h"
+#include "onvif/probe.h"
 #include "onvif/pullpoint.h"
 
 namespace nvr::server::auth {
 class AuditLog;
+struct AuditEvent;
 }
 
 namespace nvr::server::onvif {
@@ -35,6 +38,9 @@ class OnvifManager {
   OnvifManager& operator=(const OnvifManager&) = delete;
 
   // 조사하고 CameraRepo::updateFields 로 저장한다. 결과는 probeDevice 와 같다. 카메라가 없으면 std::out_of_range.
+  // 장치 지문(R15): 저장된 EPR · 시리얼 · HW ID · MAC 과 다르면 결과를 저장하지 않고 identity_state=mismatch ·
+  // 감사 camera.identity_mismatch. identity_state 가 mismatch 인 카메라에는 관리자가 확인할 때까지 자격 증명을 보내지 않는다.
+  // 카메라가 알린 주소의 호스트가 다르면(uri_rejected) 감사 camera.uri_rejected.
   nlohmann::json probeCamera(const std::string& id);
   // 별도 스레드에서 probeCamera. 이미 그 카메라를 조사 중이면 아무것도 하지 않는다.
   void probeAsync(const std::string& id);
@@ -56,7 +62,19 @@ class OnvifManager {
   void invalidateSdp(const std::string& id);
 
   // 계약 밖 — WS-Discovery 결과(DiscoveredDevice JSON)에 같은 EPR 또는 host 로 등록된 카메라 id 를 "camera_id" 로 붙인다.
+  // 응답을 보낸 주소와 호스트가 다른 XAddrs 는 버리고 "xaddrs_rejected" 에 남긴다(R15 — 조용히 고쳐 쓰지 않는다).
   nlohmann::json discover(int timeout_ms);
+
+  // 카메라 검색 범위(R15). 정해 두면 POST /discovery/probe 의 대상이 범위 밖일 때 400 out_of_camera_subnet.
+  // nullptr(기본)이면 검사하지 않는다. registerRoutes 전에 부른다.
+  void setCameraScope(const CameraScope* scope) { scope_ = scope; }
+  const CameraScope* cameraScope() const { return scope_; }
+  // 등록된 카메라의 인증 없는 EPR 조회(조사 전 장치 지문 대조). 기본은 카메라 host:3702 로 유니캐스트 WS-Discovery Probe
+  // (IPv4 만). 계약 밖(시험용) — 시험이 바꾼다.
+  using EprLookup = std::function<std::optional<std::string>(const nvr::dto::Camera&)>;
+  void setEprLookup(EprLookup f) { epr_lookup_ = std::move(f); }
+  // 감사 · 거부 기록(discovery.scan · discovery.probe 등). audit 이 없으면 남기지 않는다.
+  void audit(auth::AuditEvent e);
 
   // ---- PullPoint 이벤트 구독(R5.4) — startupCheck 가 띄우고 소멸자가 모두 Unsubscribe 한다 ----
   // 이 노드가 녹화 임대를 가졌는지(Active). 기본은 항상 true(단일 구성). H1 이 holdsLease 를 잇는다.
@@ -91,6 +109,8 @@ class OnvifManager {
   ISecretBox* secrets_;
   bool certified_ = false;
   auth::AuditLog* audit_ = nullptr;
+  const CameraScope* scope_ = nullptr;
+  EprLookup epr_lookup_;
   const DiscoveryOptions discovery_;
   std::mutex mu_;
   std::map<std::string, nlohmann::json> progress_;
@@ -116,7 +136,8 @@ class OnvifManager {
 // startupCheck 전에 부른다.
 void wirePullPoint(OnvifManager& mgr, db::Database& db, nvr::store::EventIndex& events, std::function<bool()> holds);
 
-// POST /api/v1/discovery/scan · GET /api/v1/discovery/:scan_id · POST /api/v1/discovery/probe(camera.discover),
+// POST /api/v1/discovery/scan · GET /api/v1/discovery/:scan_id · POST /api/v1/discovery/probe(camera.discover — 대상은
+// 카메라 검색 범위 안 · 사용자당 동시 2, 감사 discovery.scan · discovery.probe),
 // POST · GET /api/v1/cameras/:id/probe(camera.manage)
 void registerRoutes(api::ApiServer& api, OnvifManager& mgr);
 

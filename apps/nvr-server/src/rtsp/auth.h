@@ -24,16 +24,18 @@ struct Challenge {
 // WWW-Authenticate 헤더 값들. 모르는 방식은 버린다.
 std::vector<Challenge> parseChallenges(const std::vector<std::string>& values);
 
-// 받을 인증 방식(PRD V10). 인증 구성(product.profile=certified)은 Digest SHA-256 만 — Basic · MD5 를 끈다.
+// 받을 인증 방식(PRD V10 · R15). Basic 은 카메라별 allow_basic_auth 를 켠 때만(기본 끔 — 비밀번호가 평문으로 오간다).
+// 인증 구성(product.profile=certified)은 Digest SHA-256 만 — Basic · MD5 를 끈다.
 struct AuthPolicy {
-  bool basic = true;
+  bool basic = false;
   bool md5 = true;
 };
 bool allowedChallenge(const Challenge& c, const AuthPolicy& policy);
+// 제시한 방식이 Basic 뿐이고 policy 가 Basic 을 막았다 — 자격 증명을 보내지 않고 실패 분류 basic_only 로 알린다.
+bool basicOnly(const std::vector<Challenge>& offered, const AuthPolicy& policy);
 
-// policy 가 허용하는 것 가운데 Basic 이 있으면 Basic, 없으면 Digest SHA-256(sha256 이 있을 때) → Digest MD5.
-// Basic 을 먼저 고르는 까닭: 빠른 재연결의 선제 Authorization 은 서버 상태(nonce)가 없는 Basic 만 확실히 통한다
-// (mediamtx 등은 연결마다 nonce 를 새로 만든다). DECISIONS.md 참고.
+// policy 가 허용하는 것 가운데 Digest SHA-256(sha256 이 있을 때) → Digest MD5 → Basic 순(R15 카메라 자격 증명 보호).
+// 빠른 재연결의 선제 Authorization 은 캐시한 Digest nonce 로 하고, 서버가 거절하면 새 challenge 로 한 번 더 한다.
 std::optional<Challenge> chooseChallenge(const std::vector<Challenge>& offered, bool sha256_available,
                                          const AuthPolicy& policy = {});
 

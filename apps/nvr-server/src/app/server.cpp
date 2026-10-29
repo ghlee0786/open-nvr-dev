@@ -394,6 +394,10 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
 
   onvif::OnvifManager onvif(*db, &secrets, cfg.discovery);
   onvif.setSecurity(cfg.product.profile == "certified", &audit);  // V10 — 카메라 구간 인증 방식 · TLS 신뢰
+  // 카메라 검색 범위(R15) — 조사 · 등록 대상은 settings.camera_subnets 안이어야 한다(루프백은 개발 판 시험 설정만).
+  onvif::CameraScope camera_scope(*db, {cfg.discovery.allow_loopback, {cfg.bind}});
+  onvif.setCameraScope(&camera_scope);
+  routes.camera_scope = &camera_scope;
   onvif::registerRoutes(api, onvif);
 
   ingest::IngestOptions ingest_opts;

@@ -10,6 +10,7 @@
 #include "db/repos.h"
 #include "ingest/audio_policy.h"
 #include "ingest/camera_session_manager.h"
+#include "onvif/camera_scope.h"
 
 namespace nvr::server::api {
 
@@ -40,6 +41,20 @@ std::optional<ingest::CameraFieldError> checkCamera(const RouteContext& d, dto::
   return ingest::checkCameraTransport(c, d.config && d.config->product.profile == "certified");
 }
 
+// 카메라 검색 범위(R15): host 와 ONVIF 장치 주소(onvif_url, 없으면 host:http_port)가 settings.camera_subnets 안이어야 한다.
+// 범위 밖 · 루프백 · 링크 로컬 · 허용 밖 포트면 까닭.
+std::optional<std::string> checkCameraScope(const RouteContext& d, const dto::Camera& c) {
+  if (!d.camera_scope) return std::nullopt;
+  if (auto why = d.camera_scope->check(c.host, c.onvif_url.empty() ? c.http_port : 0)) return why;
+  if (!c.onvif_url.empty()) return d.camera_scope->checkUrl(c.onvif_url);
+  return std::nullopt;
+}
+
+// 자격 증명을 보낼 곳(host · onvif_url · http_port)이 바뀌었다 — 저장된 비밀번호를 폐기한다(R15).
+bool addressChanged(const dto::Camera& a, const dto::Camera& b) {
+  return a.host != b.host || a.onvif_url != b.onvif_url || a.http_port != b.http_port;
+}
+
 json cameraOut(const RouteContext& d, dto::Camera c, uint32_t perms) {
   c.password.clear();
   c.effective_perms = perms;
@@ -67,12 +82,28 @@ std::optional<std::vector<uint8_t>> sealPassword(const RouteContext& d, const dt
 
 // 카메라를 저장하고 보안 필드 변경을 감사한다. 오디오 정책이 바뀌면 AUDIO 실효 권한이 바뀌므로 같은 트랜잭션에서
 // perm_epoch 를 올리고 커밋 뒤 접속 중인 사용자를 다시 평가하게 한다(R8.8 · R8.10).
+// 주소가 바뀌었는데 새 비밀번호가 없으면 저장된 password_enc 를 지우고 camera.credential 을 남긴다(R15 — 새 호스트로
+// 옛 자격 증명이 나가지 않게).
 void saveCamera(const RouteContext& d, const auth::Principal& p, const Request& req, const dto::Camera* old,
                 const dto::Camera& c) {
   auto audits = ingest::cameraSecurityAudits(old, c);
   const bool perms_changed = ingest::changesPermissions(audits);
+  const bool drop_password = old && c.password.empty() && addressChanged(*old, c);
+  if (drop_password) {
+    auth::AuditEvent e;
+    e.action = "camera.credential";
+    e.category = "security";
+    e.target = c.id;
+    e.reason = "address_changed";
+    e.detail = {{"before", {{"host", old->host}, {"onvif_url", old->onvif_url}, {"http_port", old->http_port}}},
+                {"after", {{"host", c.host}, {"onvif_url", c.onvif_url}, {"http_port", c.http_port}}},
+                {"password", "cleared"}};
+    audits.push_back(std::move(e));
+  }
   d.db->transaction([&](db::Database&) {
-    db::CameraRepo(*d.db).put(c, sealPassword(d, c));
+    db::CameraRepo repo(*d.db);
+    repo.put(c, sealPassword(d, c));
+    if (drop_password) repo.updateFields(c.id, {{"password_enc", nullptr}});
     if (perms_changed) d.auth->bumpPermEpoch();
   });
   ingest::writeCameraSecurityAudits(*d.audit, std::move(audits), p.user_id, p.username, req.remote_addr);
@@ -108,6 +139,8 @@ void registerCameraRoutes(ApiServer& api, RouteContext& d) {
                 return sendError(res, 400, "bad_request", "id 는 UUID 여야 한다");
               }
               if (auto e = checkCamera(d, c)) return sendError(res, 400, e->code, e->message);
+              if (auto why = checkCameraScope(d, c))
+                return sendError(res, 400, "out_of_camera_subnet", *why, {{"host", c.host}});
               db::CameraRepo repo(*d.db);
               if (repo.get(c.id)) return sendError(res, 409, "conflict", "이미 있는 카메라 id 다");
               saveCamera(d, p, req, nullptr, c);
@@ -120,9 +153,23 @@ void registerCameraRoutes(ApiServer& api, RouteContext& d) {
               db::CameraRepo repo(*d.db);
               auto old = repo.get(req.path_params.at("id"));
               if (!old) return sendError(res, 404, "not_found", "카메라가 없다");
-              auto c = merged(*old, body(req));
+              const json patch = body(req);
+              auto c = merged(*old, patch);
               c.id = old->id;
               if (auto e = checkCamera(d, c)) return sendError(res, 400, e->code, e->message);
+              if (addressChanged(*old, c))
+                if (auto why = checkCameraScope(d, c))
+                  return sendError(res, 400, "out_of_camera_subnet", *why, {{"host", c.host}});
+              // 관리자가 지문 불일치를 확인했다(교체로 처리) — 저장된 장치 지문을 비워 다음 조사가 새 장치의 값을 배운다.
+              if (old->identity_state == "mismatch" && c.identity_state == "ok") {
+                const std::pair<const char*, std::string dto::Camera::*> fingerprint[] = {
+                    {"endpoint_ref", &dto::Camera::endpoint_ref},
+                    {"mac", &dto::Camera::mac},
+                    {"serial", &dto::Camera::serial},
+                    {"hardware_id", &dto::Camera::hardware_id}};
+                for (const auto& [key, field] : fingerprint)
+                  if (!patch.contains(key)) c.*field = "";
+              }
               saveCamera(d, p, req, &*old, c);
               auditWrite(d, p, req, "camera.update", c.id, c.password.empty() ? "" : "password");
               sendJson(res, 200, cameraOut(d, *repo.get(c.id), d.perms->cameraPerms(p, c.id)));

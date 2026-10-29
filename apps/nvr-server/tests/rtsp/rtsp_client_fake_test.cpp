@@ -602,3 +602,61 @@ TEST(RtspClientFake, FastStartWithoutKeyframeHitsDeadline) {
   EXPECT_EQ(c.closed->first, "stale_cache");
   EXPECT_NE(c.closed->second.find("3000 ms"), std::string::npos) << c.closed->second;
 }
+
+// R15 카메라 자격 증명 보호: Basic 과 Digest 를 함께 제시하면 Basic 을 허용해도 Digest 로 붙는다.
+// Basic 만 제시하는 카메라는 allow_basic_auth 가 꺼져 있으면(기본) Authorization 을 하나도 보내지 않고 basic_only 로 끝난다.
+TEST(RtspClientFake, DigestPreferredAndBasicOnlyNeedsAllowBasic) {
+  auto script = [](bool offer_digest, std::shared_ptr<std::vector<std::string>> auths) {
+    return [offer_digest, auths](const RtspMessage& m, int) -> Reply {
+      if (m.method == "TEARDOWN") return {response(m, "200 OK")};
+      const std::string auth = m.header("Authorization");
+      if (!auth.empty()) auths->push_back(auth);
+      if (auth.empty() && m.method != "OPTIONS")
+        return {response(m, "401 Unauthorized",
+                         "WWW-Authenticate: Basic realm=\"fake\"\r\n" +
+                             std::string(offer_digest ? "WWW-Authenticate: Digest realm=\"fake\", nonce=\"n\"\r\n" : ""))};
+      return basicScript(m, "60");
+    };
+  };
+  for (bool allow_basic : {false, true}) {
+    auto auths = std::make_shared<std::vector<std::string>>();
+    FakeServer server(script(true, auths));
+    RtspOptions o;
+    o.url = server.url();
+    o.username = "u";
+    o.password = "p";
+    o.rtp_timeout_ms = 20000;
+    o.auth_policy.basic = allow_basic;
+    Client c(o);
+    ASSERT_TRUE(c.waitStage(Stage::Play, 10s)) << allow_basic;
+    ASSERT_FALSE(auths->empty());
+    for (const auto& a : *auths) EXPECT_EQ(a.rfind("Digest ", 0), 0u) << a;
+  }
+  {
+    auto auths = std::make_shared<std::vector<std::string>>();
+    FakeServer server(script(false, auths));
+    RtspOptions o;
+    o.url = server.url();
+    o.username = "u";
+    o.password = "p";
+    Client c(o);
+    ASSERT_TRUE(c.waitClosed(10s));
+    std::lock_guard lk(c.mu);
+    EXPECT_EQ(c.closed->first, "basic_only") << c.closed->second;
+    EXPECT_TRUE(auths->empty());  // 비밀번호(base64)가 나가지 않았다
+  }
+  {
+    auto auths = std::make_shared<std::vector<std::string>>();
+    FakeServer server(script(false, auths));
+    RtspOptions o;
+    o.url = server.url();
+    o.username = "u";
+    o.password = "p";
+    o.rtp_timeout_ms = 20000;
+    o.auth_policy.basic = true;  // 관리자가 allow_basic_auth 를 켰다
+    Client c(o);
+    ASSERT_TRUE(c.waitStage(Stage::Play, 10s));
+    ASSERT_FALSE(auths->empty());
+    EXPECT_EQ(auths->front(), "Basic " + nvr::base64Encode("u:p"));
+  }
+}

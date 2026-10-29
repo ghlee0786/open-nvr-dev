@@ -32,6 +32,7 @@ struct StageEvent {
   std::string detail;
   // network | auth | not_found | unsupported | timeout | server_error | stale_cache(fast_start 캐시가 스트림과 다르다)
   // | identity(RTSPS 서버 인증서가 신뢰 규칙에 맞지 않는다 — 지문 바뀜 · CA 검증 실패)
+  // | basic_only(카메라가 Basic 만 제시하는데 allow_basic_auth 가 꺼져 있다 — 자격 증명을 보내지 않았다, R15)
   std::string failure_class;
 };
 
@@ -40,7 +41,7 @@ struct RtspOptions {
   bool tcp = true;          // false 면 RTP over UDP. rtsps:// 는 늘 interleaved(TCP)
   CameraTls tls;            // rtsps:// 의 서버 신뢰 규칙
   bool require_tls = false;  // 인증 구성: rtsp://(평문)는 연결하지 않고 실패(unsupported)한다
-  AuthPolicy auth_policy;    // 받을 인증 방식(인증 구성은 Digest SHA-256 만)
+  AuthPolicy auth_policy;    // 받을 인증 방식(Basic 은 기본 끔 · 인증 구성은 Digest SHA-256 만)
   bool fast_start = false;  // 캐시 SDP 로 DESCRIBE 를 건너뛴다(라이브 채널만 — 정하는 것은 ingest, PRD R3.4-1)
   nlohmann::json cache;     // 앞 연결의 cache() — cameras.rtsp_cache
   // SDP 에 오디오 트랙(AAC · G.711)이 있으면 비디오 SETUP 의 Session 으로 SETUP(audio) + PLAY 를 연달아 보낸다(R3.4-2).

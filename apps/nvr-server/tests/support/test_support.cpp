@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
@@ -14,6 +15,7 @@
 #include <nlohmann/json.hpp>
 
 #include "nvrcore/encoding.h"
+#include "nvrcore/legacy_hash.h"
 #include "nvrcore/uuid.h"
 #include "support/port_slot.h"
 
@@ -164,6 +166,41 @@ TempDir::~TempDir() {
 
 // ---------------------------------------------------------------- RTSP DESCRIBE
 
+namespace {
+
+// WWW-Authenticate 헤더들(소문자로 바꾼 head 에서 찾고 값은 원문에서 뽑는다)에서 Authorization 값을 만든다.
+// Digest(MD5)를 먼저, 없으면 Basic. 둘 다 없으면 "".
+std::string describeAuthorization(const std::string& head, const std::string& url, const std::string& user,
+                                  const std::string& password) {
+  std::string lower = head;
+  for (auto& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  auto param = [](const std::string& line, const std::string& key) {
+    auto p = line.find(key + "=\"");
+    if (p == std::string::npos) return std::string();
+    p += key.size() + 2;
+    return line.substr(p, line.find('"', p) - p);
+  };
+  bool basic = false;
+  for (size_t p = 0; (p = lower.find("\r\nwww-authenticate:", p)) != std::string::npos;) {
+    p += 2;
+    const size_t eol = lower.find("\r\n", p);
+    const std::string low = lower.substr(p, eol - p), line = head.substr(p, eol - p);
+    if (low.find("digest") != std::string::npos &&
+        (low.find("algorithm") == std::string::npos || low.find("algorithm=md5") != std::string::npos ||
+         low.find("algorithm=\"md5\"") != std::string::npos)) {
+      const std::string realm = param(line, "realm"), nonce = param(line, "nonce");
+      const std::string resp = nvr::md5Hex(nvr::md5Hex(user + ":" + realm + ":" + password) + ":" + nonce + ":" +
+                                           nvr::md5Hex("DESCRIBE:" + url));
+      return "Digest username=\"" + user + "\", realm=\"" + realm + "\", nonce=\"" + nonce + "\", uri=\"" + url +
+             "\", response=\"" + resp + "\"";
+    }
+    basic = basic || low.find("basic") != std::string::npos;
+  }
+  return basic ? "Basic " + nvr::base64Encode(user + ":" + password) : std::string();
+}
+
+}  // namespace
+
 RtspReply rtspDescribe(const std::string& url, const std::string& user, const std::string& password,
                        int timeout_ms) {
   RtspReply reply;
@@ -175,10 +212,6 @@ RtspReply rtspDescribe(const std::string& url, const std::string& user, const st
   std::string host = hostport.substr(0, colon);
   std::string port = colon == std::string::npos ? "554" : hostport.substr(colon + 1);
 
-  std::string req = "DESCRIBE " + url + " RTSP/1.0\r\nCSeq: 1\r\nAccept: application/sdp\r\nUser-Agent: nvr-test\r\n";
-  if (!user.empty()) req += "Authorization: Basic " + nvr::base64Encode(user + ":" + password) + "\r\n";
-  req += "\r\n";
-
   asio::io_context io;
   asio::ip::tcp::resolver resolver(io);
   asio::ip::tcp::socket sock(io);
@@ -187,13 +220,26 @@ RtspReply rtspDescribe(const std::string& url, const std::string& user, const st
   auto endpoints = resolver.resolve(host, port, ec);
   if (ec) return reply;
 
-  auto finish = [&](size_t header_len) {
-    std::string all(asio::buffers_begin(buf.data()), asio::buffers_end(buf.data()));
-    reply.headers = all.substr(0, header_len);
+  // 첫 DESCRIBE 는 인증 없이 보내고, 계정이 있는데 401 이면 같은 연결에서 challenge 로 한 번 더 보낸다
+  // (mediamtx 는 nonce 를 연결마다 새로 만든다).
+  std::string req;
+  std::function<void(int cseq, const std::string& authorization)> send;
+  auto done = [&](int status, size_t header_len, size_t total) {
+    std::string all(asio::buffers_begin(buf.data()), asio::buffers_begin(buf.data()) + total);
+    std::string head = all.substr(0, header_len);
+    if (status == 401 && !user.empty() && send && req.find("Authorization:") == std::string::npos) {
+      buf.consume(total);
+      if (auto a = describeAuthorization(head, url, user, password); !a.empty()) return send(2, a);
+    }
+    reply.status = status;
+    reply.headers = head;
     reply.body = all.substr(header_len);
   };
-  asio::async_connect(sock, endpoints, [&](std::error_code e, const asio::ip::tcp::endpoint&) {
-    if (e) return;
+  send = [&](int cseq, const std::string& authorization) {
+    req = "DESCRIBE " + url + " RTSP/1.0\r\nCSeq: " + std::to_string(cseq) +
+          "\r\nAccept: application/sdp\r\nUser-Agent: nvr-test\r\n";
+    if (!authorization.empty()) req += "Authorization: " + authorization + "\r\n";
+    req += "\r\n";
     asio::async_write(sock, asio::buffer(req), [&](std::error_code e2, size_t) {
       if (e2) return;
       asio::async_read_until(sock, buf, "\r\n\r\n", [&](std::error_code e3, size_t header_len) {
@@ -207,19 +253,17 @@ RtspReply rtspDescribe(const std::string& url, const std::string& user, const st
         if (auto p = lower.find("\r\ncontent-length:"); p != std::string::npos)
           content_length = std::strtoul(lower.c_str() + p + 17, nullptr, 10);
         size_t have = buf.size() - header_len;
-        if (have >= content_length) {
-          reply.status = status;
-          finish(header_len);
-          return;
-        }
+        if (have >= content_length) return done(status, header_len, header_len + content_length);
         asio::async_read(sock, buf, asio::transfer_exactly(content_length - have),
-                         [&, status, header_len](std::error_code e4, size_t) {
+                         [&, status, header_len, content_length](std::error_code e4, size_t) {
                            if (e4) return;
-                           reply.status = status;
-                           finish(header_len);
+                           done(status, header_len, header_len + content_length);
                          });
       });
     });
+  };
+  asio::async_connect(sock, endpoints, [&](std::error_code e, const asio::ip::tcp::endpoint&) {
+    if (!e) send(1, {});
   });
   io.run_for(std::chrono::milliseconds(timeout_ms));
   sock.close(ec);
@@ -351,7 +395,8 @@ bool TestCamera::startServer() {
   if (!opts_.tls_cert.empty())
     y << "rtspsAddress: 127.0.0.1:" << tls_port_ << "\nrtspServerKey: " << yamlQuote(utf8Path(opts_.tls_key))
       << "\nrtspServerCert: " << yamlQuote(utf8Path(opts_.tls_cert)) << "\n";
-  y << "rtspAuthMethods: [basic, digest]\n"
+  // 카메라 쪽 인증은 Digest 만(R15 — Basic 은 allow_basic_auth 를 켠 카메라만, 기본 끔)
+  y << "rtspAuthMethods: [digest]\n"
        "authMethod: internal\n"
        "authInternalUsers:\n"
        "  - user: any\n"

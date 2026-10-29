@@ -6,6 +6,7 @@
 
 #include <condition_variable>
 
+#include "auth/audit_log.h"
 #include "db/repos.h"
 #include "ingest/audio_policy.h"
 #include "nvrcore/log.h"
@@ -24,6 +25,18 @@ using std::chrono::milliseconds;
 namespace {
 
 constexpr auto kTimeOffsetInterval = std::chrono::hours(1);
+constexpr int kEprLookupMs = 1500;
+
+// 카메라 host:3702 로 유니캐스트 WS-Discovery Probe(인증 없음). IPv4 만 — 답이 없으면 nullopt.
+std::optional<std::string> defaultEprLookup(const nvr::dto::Camera& c) {
+  if (c.host.empty() || c.host.find_first_not_of("0123456789.") != std::string::npos) return std::nullopt;
+  DiscoveryOptions o;
+  o.multicast = false;
+  o.targets = {c.host};
+  for (const auto& d : discover(kEprLookupMs, o))
+    if (d.ip == c.host && !d.endpoint_ref.empty()) return d.endpoint_ref;
+  return std::nullopt;
+}
 
 std::string deviceUrl(const nvr::dto::Camera& c) {
   return c.onvif_url.empty() ? deviceServiceUrl(c.host, c.http_port) : c.onvif_url;
@@ -72,7 +85,14 @@ json OnvifManager::probeCamera(const std::string& id) {
   db::CameraRepo repo(db_);
   auto cam = repo.get(id);
   if (!cam) throw std::out_of_range("카메라가 없다: " + id);
-  ProbeTarget target{deviceUrl(*cam), cam->username, password(id), securityFor(*cam)};
+  // 장치 지문이 저장값과 다르다고 확인을 기다리는 카메라에는 자격 증명을 보내지 않는다(R15).
+  const bool trusted = cam->identity_state != "mismatch";
+  ProbeTarget target{deviceUrl(*cam), trusted ? cam->username : "", trusted ? password(id) : "", securityFor(*cam)};
+  target.expected = {cam->endpoint_ref, cam->mac, cam->serial, cam->hardware_id};
+  if (!cam->endpoint_ref.empty()) {
+    auto lookup = epr_lookup_ ? epr_lookup_ : EprLookup(defaultEprLookup);
+    target.lookup_epr = [lookup, c = *cam] { return lookup(c); };
+  }
 
   auto result = probeDevice(target, [&](const json& prog) {
     std::lock_guard lk(mu_);
@@ -82,8 +102,42 @@ json OnvifManager::probeCamera(const std::string& id) {
     progress_[id] = std::move(p);
   });
 
+  if (result.contains("uri_rejected")) {
+    nvr::log::json({{"level", "warn"}, {"event", "camera.uri_rejected"}, {"camera_id", id}, {"uris", result["uri_rejected"]}});
+    auth::AuditEvent e;
+    e.action = "camera.uri_rejected";
+    e.category = "security";
+    e.target = id;
+    e.result = "denied";
+    e.reason = "host_mismatch";
+    e.detail = {{"host", cam->host}, {"uris", result["uri_rejected"]}};
+    audit(std::move(e));
+  }
+  if (result.contains("identity_mismatch")) {
+    // 바뀐 장치의 조사 결과는 저장하지 않는다 — 관리자가 확인(교체로 처리 · 다시 등록)할 때까지 자격 증명을 보내지 않는다.
+    const json& m = result["identity_mismatch"];
+    nvr::log::json({{"level", "warn"}, {"event", "camera.identity_mismatch"}, {"camera_id", id}, {"mismatch", m}});
+    if (cam->identity_state != "mismatch") {
+      repo.updateFields(id, {{"identity_state", "mismatch"}});
+      auth::AuditEvent e;
+      e.action = "camera.identity_mismatch";
+      e.category = "security";
+      e.target = id;
+      e.result = "denied";
+      e.reason = "device_" + m.value("field", "");
+      e.detail = m;
+      audit(std::move(e));
+    }
+    std::lock_guard lk(mu_);
+    auto& p = progress_[id];
+    p["state"] = "done";
+    p["probe_state"] = "failed";
+    p["error"] = "identity_mismatch";
+    return result;
+  }
   json cols = result;
   cols.erase("steps");
+  cols.erase("uri_rejected");
   // 재조사로 프로파일 · 펌웨어가 바뀌었을 수 있다 — 캐시 SDP 를 지워 다음 연결이 DESCRIBE 부터 하게 한다(R3.4-1 ②).
   // 조사하는 동안 수집이 캐시를 새로 썼을 수 있어 지금 값을 다시 읽는다.
   {
@@ -110,6 +164,10 @@ json OnvifManager::probeCamera(const std::string& id) {
     offset_checked_[id] = std::chrono::steady_clock::now();  // 조사 1단계가 시각을 쟀다
   }
   return result;
+}
+
+void OnvifManager::audit(auth::AuditEvent e) {
+  if (audit_) audit_->write(e);
 }
 
 std::optional<int64_t> OnvifManager::measureTimeOffset(const std::string& id) {
@@ -406,6 +464,13 @@ json OnvifManager::discover(int timeout_ms) {
   json out = json::array();
   for (const auto& d : onvif::discover(timeout_ms, discovery_)) {
     json j = d;
+    json kept = json::array(), rejected = json::array();
+    for (const auto& x : d.xaddrs) {
+      auto u = parseUrl(x);
+      (u && u->host == d.ip ? kept : rejected).push_back(x);
+    }
+    j["xaddrs"] = kept;
+    if (!rejected.empty()) j["xaddrs_rejected"] = rejected;
     std::string cam_id;
     for (const auto& c : cams)
       if ((!d.endpoint_ref.empty() && c.endpoint_ref == d.endpoint_ref) || c.host == d.ip) cam_id = c.id;
@@ -439,6 +504,28 @@ using httplib::Response;
 
 json body(const Request& req) { return req.body.empty() ? json::object() : json::parse(req.body); }
 
+// 조사(POST /discovery/probe)의 사용자당 동시 상한(R15)
+constexpr int kProbesPerUser = 2;
+
+struct ProbeSlots {
+  std::mutex mu;
+  std::map<std::string, int> running;  // user_id → 도는 조사 수
+};
+
+auth::AuditEvent discoveryEvent(const Request& req, const auth::Principal& p, const std::string& action,
+                                const std::string& target, const std::string& result, const std::string& reason) {
+  auth::AuditEvent e;
+  e.action = action;
+  e.category = "config";
+  e.user_id = p.user_id;
+  e.username = p.username;
+  e.ip = req.remote_addr;
+  e.target = target;
+  e.result = result;
+  e.reason = reason;
+  return e;
+}
+
 // 검색 작업(scan_id → 결과). 최근 kKeep 개만 둔다.
 struct ScanStore {
   static constexpr size_t kKeep = 16;
@@ -453,9 +540,11 @@ void registerRoutes(api::ApiServer& api, OnvifManager& mgr) {
   auto store = std::make_shared<ScanStore>();
   OnvifManager* m = &mgr;
 
+  // 멀티캐스트 검색은 카메라 대역이 비어도 허용한다(R15).
   api.route("POST", "/api/v1/discovery/scan", "camera.discover",
-            [store, m](const Request& req, Response& res, const auth::Principal&) {
+            [store, m](const Request& req, Response& res, const auth::Principal& p) {
               int timeout_ms = std::clamp(body(req).value("timeout_ms", 3000), 500, 30000);
+              m->audit(discoveryEvent(req, p, "discovery.scan", "multicast", "ok", {}));
               std::string id = nvr::Uuid::generate().str();
               std::jthread old;
               {
@@ -486,15 +575,39 @@ void registerRoutes(api::ApiServer& api, OnvifManager& mgr) {
               api::sendJson(res, 200, s->second);
             });
 
-  // 등록 전 조사 — 저장하지 않는다.
+  // 등록 전 조사 — 저장하지 않는다. 대상(onvif_url 이 있으면 그 host:port)은 카메라 검색 범위 안이어야 한다(R15 — SSRF).
+  auto slots = std::make_shared<ProbeSlots>();
   api.route("POST", "/api/v1/discovery/probe", "camera.discover",
-            [m](const Request& req, Response& res, const auth::Principal&) {
+            [m, slots](const Request& req, Response& res, const auth::Principal& p) {
               auto in = body(req);
               std::string host = in.value("host", "");
               std::string url = in.value("onvif_url", "");
               if (host.empty() && url.empty()) return api::sendError(res, 400, "bad_request", "host 가 필요하다");
               if (url.empty()) url = deviceServiceUrl(host, in.value("port", 80));
-              api::sendJson(res, 200, probeDevice({url, in.value("username", ""), in.value("password", ""), m->probeSecurity()}));
+              if (const CameraScope* scope = m->cameraScope()) {
+                if (auto why = scope->checkUrl(url)) {
+                  m->audit(discoveryEvent(req, p, "discovery.probe", url, "denied", "out_of_camera_subnet"));
+                  return api::sendError(res, 400, "out_of_camera_subnet", *why, {{"host", host.empty() ? url : host}});
+                }
+              }
+              {
+                std::lock_guard lk(slots->mu);
+                if (slots->running[p.user_id] >= kProbesPerUser)
+                  return api::sendError(res, 429, "rate_limited", "사용자당 동시 조사는 2개까지다");
+                ++slots->running[p.user_id];
+              }
+              struct Release {
+                ProbeSlots& s;
+                std::string user;
+                ~Release() {
+                  std::lock_guard lk(s.mu);
+                  if (--s.running[user] <= 0) s.running.erase(user);
+                }
+              } release{*slots, p.user_id};
+              auto result = probeDevice({url, in.value("username", ""), in.value("password", ""), m->probeSecurity()});
+              m->audit(discoveryEvent(req, p, "discovery.probe", url, result.value("probe_state", "") == "failed" ? "failed" : "ok",
+                                      result.contains("uri_rejected") ? "host_mismatch" : ""));
+              api::sendJson(res, 200, result);
             });
 
   api.route("POST", "/api/v1/cameras/:id/probe", "camera.manage",

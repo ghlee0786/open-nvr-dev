@@ -65,6 +65,7 @@ class NetFilter;
 }
 namespace onvif {
 class OnvifManager;
+class CameraScope;
 }
 namespace selftest {
 class SelfTestRegistry;
@@ -92,6 +93,8 @@ struct RouteContext {
   nvr::server::ingest::CameraSessionManager* sessions = nullptr;
   nvr::server::live::LiveHub* live = nullptr;
   nvr::server::onvif::OnvifManager* onvif = nullptr;
+  // 카메라 검색 범위(R15, onvif/camera_scope.h). nullptr 이면 카메라 등록 · 주소 변경의 대역 검사를 하지 않는다.
+  const nvr::server::onvif::CameraScope* camera_scope = nullptr;
   const nvr::server::app::Config* config = nullptr;
 
   nvr::store::KeyStore* keys = nullptr;

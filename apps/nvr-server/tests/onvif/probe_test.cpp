@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <regex>
 #include <thread>
 
 #include <pugixml.hpp>
@@ -50,12 +51,15 @@ int64_t parseCreated(const std::string& s) {
   return duration_cast<microseconds>(tp.time_since_epoch()).count();
 }
 
-// 가짜 ONVIF 장치: data/<vendor>/<접두사>_<동작>.xml 로 답하고 요청 수를 센다. GetSystemDateAndTime 말고는
+// 가짜 ONVIF 장치: data/<vendor>/<접두사>_<동작>.xml 로 답하고 요청 수를 센다. 샘플에 든 카메라 쪽 주소(192.168.x.x)는
+// 이 장치의 주소(http://127.0.0.1:<포트> · rtsp://<rtsp_host>)로 바꿔 답한다 — 카메라가 닿은 주소와 다른 호스트를 알리면
+// 조사가 그 URI 를 거부하므로(R15). rewrite 가 false 면 샘플 그대로(다른 호스트를 알리는 장치)다. GetSystemDateAndTime 말고는
 // WS-Security PasswordDigest 를 검사하고(틀리면 Hikvision 처럼 400 NotAuthorized), Created 가 장치 시각(샘플 시각부터
 // 흐르는 시계)과 1분 넘게 다르면 거절한다 — time_offset_ms 가 Created 에 반영됐는지 본다.
 class FakeDevice {
  public:
-  explicit FakeDevice(std::string vendor) : vendor_(std::move(vendor)) {
+  explicit FakeDevice(std::string vendor, std::string rtsp_host = "127.0.0.1", bool rewrite = true)
+      : vendor_(std::move(vendor)), rtsp_host_(std::move(rtsp_host)), rewrite_(rewrite) {
     clock_base_us_ = onvif::parseSystemDateAndTime(onvif_test::sample(vendor_ + "/tds_GetSystemDateAndTime.xml")).value();
     started_us_ = nvr::nowUs();
     svr_.Post(".*", [this](const httplib::Request& req, httplib::Response& res) { handle(req, res); });
@@ -71,6 +75,8 @@ class FakeDevice {
   uint16_t port() const { return port_; }
   int requests() const { return requests_.load(); }
   int wssHeaders() const { return wss_.load(); }  // WS-Security UsernameToken 이 실린 요청 수
+  // 카메라 계정(kUser)이 실린 요청 수 — 자격 증명이 장치로 나갔는지
+  int credentialRequests() const { return credential_requests_.load(); }
 
  private:
   void handle(const httplib::Request& req, httplib::Response& res) {
@@ -87,6 +93,9 @@ class FakeDevice {
     std::string name = op.name();  // 예 "tr2:GetProfiles"
     auto colon = name.find(':');
     std::string file = vendor_ + "/" + name.substr(0, colon) + "_" + name.substr(colon + 1) + ".xml";
+    if (std::string(env.child("s:Header").child("wsse:Security").child("wsse:UsernameToken").child_value("wsse:Username")) ==
+        kUser)
+      ++credential_requests_;
     if (name != "tds:GetSystemDateAndTime") {
       auto tok = env.child("s:Header").child("wsse:Security").child("wsse:UsernameToken");
       auto nonce = nvr::base64Decode(tok.child_value("wsse:Nonce"));
@@ -103,15 +112,21 @@ class FakeDevice {
       res.set_content(fault("ter:ActionNotSupported", "Optional Action Not Implemented"), "application/soap+xml");
       return;
     }
+    if (rewrite_) {
+      static const std::regex http_host(R"(http://192\.168\.\d+\.\d+(:\d+)?)"), rtsp_host(R"(rtsp://192\.168\.\d+\.\d+)");
+      body = std::regex_replace(body, http_host, "http://127.0.0.1:" + std::to_string(port_));
+      body = std::regex_replace(body, rtsp_host, "rtsp://" + rtsp_host_);
+    }
     res.set_content(body, "application/soap+xml; charset=utf-8");
   }
 
-  std::string vendor_;
+  std::string vendor_, rtsp_host_;
+  bool rewrite_ = true;
   int64_t clock_base_us_ = 0, started_us_ = 0;
   httplib::Server svr_;
   std::thread th_;
   uint16_t port_ = 0;
-  std::atomic<int> requests_{0}, wss_{0};
+  std::atomic<int> requests_{0}, wss_{0}, credential_requests_{0};
 };
 
 // 시험용 ISecretBox — aad 를 앞에 붙인 평문
@@ -241,7 +256,7 @@ TEST_F(OnvifProbeTest, ProbeCameraStoresResultsAndSelectsProfiles) {
   EXPECT_EQ(c.onvif_profiles, (std::vector<std::string>{"S", "T", "G", "M"}));
   std::string base = "http://127.0.0.1:" + std::to_string(dev.port());
   EXPECT_EQ(c.services["device"], dev.url());
-  EXPECT_EQ(c.services["media2"], base + "/onvif/Media2");  // 카메라가 알린 192.168.1.64 대신 닿은 주소
+  EXPECT_EQ(c.services["media2"], base + "/onvif/Media2");
   EXPECT_EQ(c.services["ptz"], base + "/onvif/PTZ");
   EXPECT_EQ(c.probe_state, "ok");
   EXPECT_GT(c.probed_us, 0);
@@ -439,4 +454,87 @@ TEST_F(OnvifProbeTest, RestRoutes) {
     EXPECT_EQ(cli.Get("/api/v1/cameras/" + id + "/probe")->status, 401);
     api.stop();
   }
+}
+
+// R15: GetStreamUri 가 등록한 카메라와 다른 호스트를 알리면(고정 XML) 그 URI 를 거부한다 — 조용히 고쳐 쓰지 않고,
+// 저장하지 않으므로 RTSP 자격 증명이 그 호스트로 나가지 않는다. 같은 호스트의 서비스 주소는 받는다.
+TEST_F(OnvifProbeTest, StreamUriOnOtherHostIsRejected) {
+  FakeDevice dev("hikvision", "10.9.9.9");
+  auto id = addCamera("lobby", dev.url());
+  onvif::OnvifManager mgr(*db_, &secrets_);
+  auto r = mgr.probeCamera(id);
+  EXPECT_EQ(r["probe_state"], "failed");
+  ASSERT_TRUE(r.contains("uri_rejected")) << r.dump();
+  ASSERT_FALSE(r["uri_rejected"].empty());
+  for (const auto& u : r["uri_rejected"]) {
+    EXPECT_EQ(u["kind"], "stream_uri");
+    EXPECT_EQ(u["uri"].get<std::string>().rfind("rtsp://10.9.9.9", 0), 0u) << u.dump();
+  }
+  EXPECT_EQ(r["steps"][3]["status"], "failed");
+  EXPECT_EQ(r["steps"][3]["error"].get<std::string>().rfind("host_mismatch", 0), 0u) << r["steps"][3].dump();
+
+  auto c = camera(id);
+  ASSERT_FALSE(c.media_profiles.empty());
+  for (const auto& p : c.media_profiles) EXPECT_TRUE(p.rtsp_uri.empty()) << p.rtsp_uri;
+  EXPECT_EQ(c.services["media2"], "http://127.0.0.1:" + std::to_string(dev.port()) + "/onvif/Media2");
+}
+
+// 서비스 주소(GetServices XAddr)가 다른 호스트면 그 주소도 쓰지 않는다(샘플 그대로 — 192.168.1.64 를 알린다).
+TEST_F(OnvifProbeTest, XAddrOnOtherHostIsRejected) {
+  FakeDevice dev("hikvision", "", false);
+  auto r = onvif::probeDevice({dev.url(), kUser, kPass, {}});
+  ASSERT_TRUE(r.contains("uri_rejected")) << r.dump();
+  bool media2 = false;
+  for (const auto& u : r["uri_rejected"]) media2 = media2 || u["kind"] == "xaddr.media2";
+  EXPECT_TRUE(media2) << r["uri_rejected"].dump();
+  EXPECT_FALSE(r["services"].contains("media2"));
+  EXPECT_EQ(r["services"]["device"], dev.url());  // 우리가 닿은 주소는 그대로
+  EXPECT_EQ(r["steps"][2]["status"], "failed");
+  EXPECT_EQ(r["steps"][2]["error"].get<std::string>().rfind("host_mismatch", 0), 0u);
+  for (const auto& p : r["media_profiles"]) EXPECT_EQ(p.value("rtsp_uri", "").find("192.168."), std::string::npos);
+}
+
+// R15 장치 지문: 인증 없이 얻은 EPR 이 저장값과 다르면 자격 증명을 하나도 보내지 않고 identity_mismatch 로 멈춘다.
+// identity_state=mismatch 가 되면 관리자가 확인할 때까지 다시 조사해도 자격 증명을 보내지 않는다.
+TEST_F(OnvifProbeTest, ChangedEprGetsNoCredentials) {
+  FakeDevice dev("hikvision");
+  auto id = addCamera("lobby", dev.url());
+  db::CameraRepo(*db_).updateFields(id, {{"endpoint_ref", "urn:uuid:old"}});
+  onvif::OnvifManager mgr(*db_, &secrets_);
+  mgr.setEprLookup([](const dto::Camera&) { return std::optional<std::string>("urn:uuid:new"); });
+  auto r = mgr.probeCamera(id);
+  ASSERT_TRUE(r.contains("identity_mismatch")) << r.dump();
+  EXPECT_EQ(r["identity_mismatch"]["field"], "endpoint_ref");
+  EXPECT_EQ(r["identity_mismatch"]["got"], "urn:uuid:new");
+  EXPECT_EQ(dev.credentialRequests(), 0);
+  EXPECT_EQ(r["steps"][1]["status"], "failed");
+  auto c = camera(id);
+  EXPECT_EQ(c.identity_state, "mismatch");
+  EXPECT_TRUE(c.vendor.empty());  // 바뀐 장치의 결과는 저장하지 않는다
+  EXPECT_EQ(c.endpoint_ref, "urn:uuid:old");
+  EXPECT_EQ(mgr.probeProgress(id)["error"], "identity_mismatch");
+
+  // EPR 이 다시 맞아도 identity_state 가 mismatch 인 동안은 계정 없이만 부른다.
+  mgr.setEprLookup([](const dto::Camera&) { return std::optional<std::string>("urn:uuid:old"); });
+  mgr.probeCamera(id);
+  EXPECT_EQ(dev.credentialRequests(), 0);
+  EXPECT_GT(dev.requests(), 1);
+}
+
+// 인증 뒤 대조: 시리얼이 저장값과 다르면 거기서 멈추고 결과를 저장하지 않는다. 답이 없는 EPR 조회(nullopt)는 대조하지 않는다.
+TEST_F(OnvifProbeTest, ChangedSerialStopsProbe) {
+  FakeDevice dev("hikvision");
+  auto id = addCamera("lobby", dev.url());
+  db::CameraRepo(*db_).updateFields(id, {{"endpoint_ref", "urn:uuid:x"}, {"serial", "OTHER-SERIAL"}});
+  onvif::OnvifManager mgr(*db_, &secrets_);
+  mgr.setEprLookup([](const dto::Camera&) { return std::optional<std::string>(); });
+  auto r = mgr.probeCamera(id);
+  ASSERT_TRUE(r.contains("identity_mismatch")) << r.dump();
+  EXPECT_EQ(r["identity_mismatch"]["field"], "serial");
+  EXPECT_EQ(r["steps"][1]["status"], "ok");
+  EXPECT_EQ(r["steps"][3]["status"], "failed");  // 미디어 단계는 부르지 않았다
+  auto c = camera(id);
+  EXPECT_EQ(c.identity_state, "mismatch");
+  EXPECT_EQ(c.serial, "OTHER-SERIAL");
+  EXPECT_TRUE(c.media_profiles.empty());
 }
