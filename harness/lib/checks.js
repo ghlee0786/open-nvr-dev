@@ -3,9 +3,8 @@
 const fs = require('node:fs'), path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 
-const CHECK_TIMEOUT_MS = 15 * 60 * 1000, CAP = 256 * 1024;
+const CHECK_TIMEOUT_MS = 15 * 60 * 1000, CAP = 256 * 1024, MAX_TIMER_MS = 2 ** 31 - 1;
 const IS_WIN = process.platform === 'win32';
-const DEFAULT_ALLOW = ['node', 'npm', 'npx', 'pnpm', 'yarn', 'python', 'py', 'pytest', 'pip', 'dotnet', 'go', 'cargo', 'make', 'tsc', 'jest', 'vitest'];
 
 // ── 명령 문자열 → argv ────────────────────────────────────────────────
 // 셸 연산자(&& || | ; > <)가 있으면 셸 문자열 하나로 둔다(argv 길이 1 · 실행은 셸로).
@@ -37,8 +36,13 @@ function yamlTestCommandOf(text) {
   if (text == null) return null;
   const m = /^\s*test_command:\s*(.+?)\s*$/m.exec(text);
   if (!m) return null;
-  let v = m[1].replace(/\s+#.*$/, '').trim();
-  if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+  let v = m[1].trim();
+  // [2026-10-29 감사 G2 #22] 따옴표 바깥만 떼어 "node -e \"x\"" 의 \" 가 그대로 남아 명령이 깨졌다 — YAML 문자열로 푼다(yamlString 처럼).
+  //   큰따옴표: JSON 이스케이프(\" · \\) · 작은따옴표: '' → '. 따옴표 밖의 # 은 주석.
+  const dq = /^"((?:[^"\\]|\\.)*)"(?:\s+#.*)?$/.exec(v), sq = /^'((?:[^']|'')*)'(?:\s+#.*)?$/.exec(v);
+  if (dq) { try { v = JSON.parse(`"${dq[1]}"`); } catch { v = dq[1]; } }
+  else if (sq) v = sq[1].replace(/''/g, "'");
+  else v = v.replace(/\s+#.*$/, '').trim();
   return v && !/^(none|null|~|없음)$/i.test(v) ? v : null;
 }
 // 프로젝트 블록(AGENTS.md · CLAUDE.md 의 yaml)의 숫자 값 — 예: check_timeout_min: 45
@@ -50,7 +54,7 @@ function yamlNumber(root, name) {
   }
   return null;
 }
-// 프로젝트 블록의 문자열 값 — 예: reply_language: "Korean" · transcribe_command: "whisper \"{in}\" …". 없으면 null.
+// 프로젝트 블록의 문자열 값 — 예: reply_language: "Korean". 없으면 null.
 function yamlString(root, name) {
   const esc = String(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   for (const f of ['AGENTS.md', 'CLAUDE.md']) {
@@ -66,7 +70,7 @@ function yamlString(root, name) {
   return null;
 }
 // 프로젝트 블록의 문자열 목록 — 흐름형 `name: ["a", 'b', c]` 또는 블록형 `name:` 다음 줄들의 `- a`. 없으면 null.
-//   예: worker_allow: ["Bash(docker build:*)"]. 따옴표 안의 쉼표·괄호는 값의 일부다.
+//   예: owns: ["src/a, b/*", 'docs/(x)']. 따옴표 안의 쉼표·괄호는 값의 일부다.
 function yamlListOf(text, name) {
   if (text == null) return null;
   const esc = String(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -125,31 +129,12 @@ function discover(root, userChecks, projectRoot) {
   return { source: 'none', commands: [] };
 }
 
-// 워커가 실행해도 되는 프로그램: 검사 명령의 argv[0] + 저장소 종류.
-const KIND_ALLOW = new Proxy({}, { get: (_, k) => require('./langs').allowFor([String(k)]) });   // 언어 팩의 허용 프로그램
+// 검사 명령의 프로그램 이름(argv[0] · 셸 문자열이면 첫 단어) — 경로와 확장자(.exe · .cmd · .bat)를 뗀다.
 function programName(argv) {
   const first = isShellString(argv) ? splitCommand(argv[0].split(SHELL_OPS)[0])[0] : argv[0];
   if (!first) return null;
   const base = String(first).split(/[\\/]/).pop().replace(/\.(exe|cmd|bat)$/i, '');   // Windows 경로는 POSIX 에서도 \ 로 자른다
   return /^[A-Za-z0-9_.+-]+$/.test(base) ? base : null;
-}
-// 임의 실행기(M8): `Bash(bash:*)` 를 허용하면 워커가 무엇이든 돌린다(git push 포함). 사용자 검사가 `bash x.sh` 여도 넣지 않는다 —
-//   검사는 하네스가 돌리고, 워커는 직접 그 스크립트를 부르지 못할 뿐이다. git 은 policy 가 따로 다룬다(읽기 전용만).
-const NEVER_ALLOW = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish', 'cmd', 'powershell', 'pwsh', 'env', 'git', 'sudo', 'xargs', 'wsl', 'busybox', 'start', 'call']);
-function allowCommands(root, checks) {
-  const set = new Set();
-  const lint = checks && checks.lint && checks.lint.command ? [splitCommand(String(checks.lint.command).replace(/{files}/g, ''))] : [];   // 작업자가 린트도 직접 돌릴 수 있게
-  for (const argv of [...((checks && checks.commands) || []), ...lint]) {
-    const p = programName(argv);
-    if (p && NEVER_ALLOW.has(p.toLowerCase())) continue;
-    if (p && (DEFAULT_ALLOW.includes(p) || (checks.source === 'user'))) set.add(p);
-  }
-  const kinds = repoKinds(root);
-  for (const k of kinds) for (const p of KIND_ALLOW[k] || []) set.add(p);
-  // [평가 2026-10-02] 빈 저장소(그린필드)는 종류를 모른다 — 허용이 비면 작업자가 만든 코드를 한 번도 못 돌린다. 기본 프로그램을 준다.
-  //   (node 저장소에서 이미 주는 것과 같은 종류의 능력이다. git 은 여전히 deny · ref 보호가 막는다.)
-  if (!kinds.length && !((checks && checks.commands) || []).length) for (const p of DEFAULT_ALLOW) set.add(p);
-  return [...set];
 }
 
 // ── 린트(프로젝트 블록 lint_command) ───────────────────────────────────
@@ -163,7 +148,7 @@ function lintArgv(cmd, files) {
   if (!(files || []).length) return null;
   return [c.replace(/{files}/g, files.map(shq).join(' '))];
 }
-// [자동 이슈 #38] 작업에 기록된 린트를 프로젝트 블록의 지금 lint_command 에 맞춘다(resume · accept) — 작업 뒤 {files} 로 바꿔도
+// [자동 이슈 #38] 작업에 기록된 린트를 프로젝트 블록의 지금 lint_command 에 맞춘다(accept) — 작업 뒤 {files} 로 바꿔도
 //   시작 때 값으로 계속 거절했다. dirs 순서대로 처음 찾은 값을 쓴다. 바뀌었으면 { from, to }, 그대로면 null.
 function syncLint(task, dirs) {
   let now = null;
@@ -197,41 +182,14 @@ function commandsForJudge(root, checks) {
     return { argv: [defs.npm_test], shell: true, bin: path.join(root, 'node_modules', '.bin'), label: `${display(argv)} (judged with scripts.test from the base commit: ${defs.npm_test})` };
   });
 }
-function iniSection(text, re) {
-  if (text == null) return null;
-  const lines = String(text).split(/\r?\n/), out = []; let on = false;
-  for (const l of lines) { if (/^\s*\[/.test(l)) on = re.test(l); if (on) out.push(l.trimEnd()); }
-  return out.join('\n');
-}
-// 바뀐 검사 정의 파일 목록. o = { changed: [저장소 상대], commands, source, from, readBase(rel), readHead(rel) } (읽을 수 없으면 null).
-function checksModified(o) {
-  const changed = new Set((o.changed || []).map(f => f.replace(/\\/g, '/')));
-  const out = new Set();
-  const differs = (rel, pick) => changed.has(rel) && pick(o.readBase(rel)) !== pick(o.readHead(rel));
-  const cmds = (o.commands || []).map(argvOf);
-  const programs = new Set(cmds.map(a => programName(a)).filter(Boolean));
-  const tokens = cmds.flat().map(t => String(t).replace(/\\/g, '/').replace(/^\.\//, ''));
-  if ([...programs].some(p => ['npm', 'pnpm', 'yarn'].includes(p))) {
-    const pick = t => { const s = t == null ? null : scriptsOf(t); return s ? JSON.stringify([s.pretest, s.test, s.posttest]) : null; };
-    if (differs('package.json', pick)) out.add('package.json');
-  }
-  if (tokens.some(t => /(^|\/)pytest(\.exe)?$/i.test(t)) || programs.has('pytest')) {
-    for (const rel of changed) if (rel === 'pytest.ini' || /(^|\/)conftest\.py$/.test(rel)) out.add(rel);
-    if (differs('pyproject.toml', t => iniSection(t, /^\s*\[tool\.pytest/))) out.add('pyproject.toml');
-    if (differs('setup.cfg', t => iniSection(t, /^\s*\[tool:pytest\]/))) out.add('setup.cfg');
-    if (differs('tox.ini', t => iniSection(t, /^\s*\[pytest\]/))) out.add('tox.ini');
-  }
-  for (const f of ['CLAUDE.md', 'AGENTS.md']) if (o.from === f && differs(f, yamlTestCommandOf)) out.add(f);
-  // 명령이 가리키는 파일(node check.js · node tests/run.js · python -m pytest tests/x.py …) — 기준에 있던 것만.
-  for (const t of tokens) if (t && !t.startsWith('-') && changed.has(t) && o.readBase(t) != null) out.add(t);
-  return [...out].sort();
-}
 
 // ── 요약 파싱 ─────────────────────────────────────────────────────────
+const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
 function lastNum(s, re) { let m, v = null; const g = new RegExp(re.source, 'gim'); while ((m = g.exec(s))) v = Number(m[1]); return v; }
-// node:test(tap `# pass` · spec `ℹ pass`) · `결과: N PASS / M FAIL` · pytest `== 2 failed, 3 passed in 0.1s ==` · dotnet `Failed: 1, Passed: 3` · jest/vitest `Tests: 1 failed, 3 passed`.
+// node:test(tap `# pass` · spec `ℹ pass`) · `결과: N PASS / M FAIL` · pytest `== 2 failed, 3 passed in 0.1s ==` · dotnet `Failed: 1, Passed: 3` · jest `Tests: 1 failed, 3 passed` · vitest `Tests  1 failed | 3 passed (4)`.
+//   [2026-10-29 감사 G2 #16] FORCE_COLOR · pytest --color=yes 의 색 코드 때문에 요약을 못 읽어 원래 빨간 저장소의 accept 가 모두 "나빠짐" 이 됐다 — 색을 먼저 벗긴다.
 function parseSummary(text) {
-  const s = String(text || '');
+  const s = String(text || '').replace(ANSI, '');
   const p = lastNum(s, /^[ \t]*(?:#|ℹ)[ \t]*pass[ \t]+(\d+)[ \t]*\r?$/), f = lastNum(s, /^[ \t]*(?:#|ℹ)[ \t]*fail[ \t]+(\d+)[ \t]*\r?$/);
   if (p != null || f != null) return { found: true, pass: p || 0, fail: f || 0 };
   const kr = [...s.matchAll(/결과:\s*(\d+)\s*PASS\s*\/\s*(\d+)\s*FAIL/g)].pop();
@@ -246,7 +204,7 @@ function parseSummary(text) {
   if (dn.length) return { found: true, pass: dn.reduce((a, m) => a + Number(m[2]), 0), fail: dn.reduce((a, m) => a + Number(m[1]), 0) };
   const mtp = [...s.matchAll(/^\s*Test summary: total: \d+, failed: (\d+), succeeded: (\d+)/gm)].pop();   // dotnet 10 Microsoft.Testing.Platform
   if (mtp) return { found: true, pass: Number(mtp[2]), fail: Number(mtp[1]) };
-  const js = [...s.matchAll(/^\s*Tests:\s+(.*)$/gm)].pop();
+  const js = [...s.matchAll(/^\s*Tests(?::\s+|\s{2,})(.*)$/gm)].pop();   // vitest 는 콜론 없이 "      Tests  1 failed | 1 passed (2)"(G2 #18) — "Test Files" 줄은 아니다
   if (js && /\b(passed|failed)\b/.test(js[1])) { const n = w => { const m = new RegExp(`(\\d+) ${w}`).exec(js[1]); return m ? Number(m[1]) : 0; }; return { found: true, pass: n('passed'), fail: n('failed') }; }
   const lg = require('./langs').parseSummary(s);   // cargo · go · ctest · maven(언어 팩)
   if (lg) return lg;
@@ -302,7 +260,8 @@ function runCheck(cwd, argv, o) {
     };
     try { child = spawn(spec.cmd, spec.args, { cwd, env: { ...childEnv(opt.bin), ...require('./proc').isolationEnv(cwd) }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, shell: spec.shell, detached: !IS_WIN }); }
     catch (e) { return finish(null, e.message); }
-    timer = setTimeout(() => stop('timeout'), timeoutMs);
+    // [2026-10-29 다른 세션 실측] Node 타이머는 2^31-1ms(약 24.8일)를 넘으면 1ms 로 바뀐다 — 상한을 크게 풀면(check_timeout_min 100000) 검사가 곧바로 "시간 초과" 로 끝났다. 한도로 자른다.
+    timer = setTimeout(() => stop('timeout'), Math.min(timeoutMs, MAX_TIMER_MS));
     arm();
     child.stdout.on('data', push); child.stderr.on('data', push);
     child.on('error', e => finish(null, e.message));
@@ -310,28 +269,35 @@ function runCheck(cwd, argv, o) {
   });
 }
 
-// o.serialRoot 가 있으면 그 프로젝트의 검사를 하나씩 돌린다(잠금 "checks" · 프로젝트 블록 serial_checks: true).
+// o.serialRoot 가 있으면 그 프로젝트의 검사를 하나씩 돌린다(줄 선 잠금 "checks" · 기본 켬 · 프로젝트 블록 serial_checks: off 로 끈다).
 //   [2026-10-15 자동 이슈 #4] 같은 시험 DB 를 쓰는 작업 둘이 동시에 검사하다 서로 멈췄다. 기다리는 동안 이벤트 루프를 막지 않는다(stop 을 받는다).
+//   차례는 먼저 온 순서 · o.priority 0(사용자의 accept)이 1(나머지)을 앞지른다. o.label 은 줄에 보일 이름(검사 이름이 아니다).
+function inQueue(o, fn) {
+  const S = require('./state');
+  return S.acquireQueued(o.serialRoot, 'checks', { priority: o.priority ?? 1, label: o.label || null }).then(async h => {
+    try { return await fn({ ...o, serialRoot: null, label: undefined }); } finally { h.release(); }
+  });
+}
+// 프로젝트 블록 serial_checks — 기본 켬, off|false|no 일 때만 끈다. 여러 곳을 주면 값이 있는 첫 곳이 정한다(부른 체크아웃 → worktree).
+function serialChecksOn(...roots) {
+  for (const r of roots.filter(Boolean)) { const v = yamlString(r, 'serial_checks'); if (v) return !/^(off|false|no)$/i.test(v); }
+  return true;
+}
 async function runAll(cwd, commands, o) {
-  if (o && o.serialRoot) {
-    const S = require("./state"); let h;
-    for (;;) {
-      try { h = S.acquire(o.serialRoot, "checks"); break; }
-      catch (e) { if (e.code !== "LOCK_HELD") throw e; await new Promise(r => setTimeout(r, 1000)); }
-    }
-    try { return await runAll(cwd, commands, { ...o, serialRoot: null }); } finally { h.release(); }
-  }
+  if (o && o.serialRoot) return inQueue(o, q => runAll(cwd, commands, q));
   const results = [];
-  // 항목은 argv 배열, 또는 { argv, shell, bin, label }(commandsForJudge 가 만든 대체 명령).
+  // 항목은 argv 배열, 또는 { argv, shell, bin, label }(commandsForJudge 가 만든 대체 명령). o.label 은 줄 이름이라 검사 이름으로 넘기지 않는다.
   for (const c of commands || []) {
-    if (Array.isArray(c)) results.push(await runCheck(cwd, c, o));
+    if (Array.isArray(c)) results.push(await runCheck(cwd, c, { ...(o || {}), label: undefined }));
     else results.push(await runCheck(cwd, c.argv, { ...(o || {}), shell: c.shell, bin: c.bin, label: c.label }));
   }
   return summarize(results);
 }
 // 실패한 검사는 한 번 더 돌린다 — 다시 돌려 통과하면 불안정(flaky)이다. 그 결과로 판정하고 불안정한 명령 이름을 돌려준다.
 //   [2026-10-03 실측] 코드 변경 없이 1 · 2 · 16 건 실패 후 통과 — 작업자가 없는 버그를 고치느라 이어 가기를 썼다. 모델 판정이 아니라 재실행이다.
+//   직렬이면 다시 돌리기까지 한 차례 안에서 한다(줄 뒤로 다시 서지 않는다).
 async function runJudged(cwd, commands, o) {
+  if (o && o.serialRoot) return inQueue(o, q => runJudged(cwd, commands, q));
   const first = await runAll(cwd, commands, o);
   if (first.ok || (o && o.rerun === false)) return { judged: first, flaky: [] };
   const idx = first.results.map((r, i) => (r.ok || r.timed_out ? -1 : i)).filter(i => i >= 0);
@@ -345,7 +311,9 @@ async function runJudged(cwd, commands, o) {
 //   [2026-10-20 실측 · 음성 비서 Python 저장소] 오디오 장치를 기다리는 테스트 하나가 2% 지점에서 영원히 멈춰, 전체 pytest 가 매번 15분 상한에 걸렸다 —
 //   찾은 검사는 버려져 검사 없이 돌았고, 사용자가 준 검사였다면 작업이 끝날 수 없었다. 뺀 테스트는 보고서에 남긴다(조용히 빼지 않는다).
 //   → { argv, excluded: [테스트], result } · 떼어 낼 수 없으면 null
+//   o.serialRoot: 검사 줄(checks)을 서서 돈다(G2 #9 — 기준선의 떼어 내기가 다른 검사와 겹쳤다).
 async function isolateHangs(cwd, argv, o) {
+  if (o && o.serialRoot) return inQueue(o, q => isolateHangs(cwd, argv, q));
   const hang = (o && o.hang) || require('./langs').hangFor(argv);   // o.hang: 테스트가 끼우는 가짜 러너
   if (!hang) return null;
   let cur = argv.slice();
@@ -360,11 +328,41 @@ async function isolateHangs(cwd, argv, o) {
   }
   return null;
 }
+// ── 실패한 테스트 이름 ────────────────────────────────────────────────
+// [2026-10-25 C++ 저장소 실측] 실패 출력의 앞 1,500자가 vcpkg 잡음뿐이라 어느 테스트가 실패했는지 보고에 없었다 — 러너별 실패 줄에서 이름만 뽑는다.
+//   ctest(FAILED 목록 · ***Failed 줄) · GoogleTest · pytest · dotnet test · node(tap · spec ✖) · 이 저장소의 ❌ · jest ✕(Windows 는 ×) · vitest × · go. 중복 제거 · 최대 50개.
+//   [2026-10-29 감사 G2 #19] pytest 파라미터 id 에 공백이 있으면(test_p[a b]) 이름이 잘렸다 — 요약 줄의 " - 메시지" · 결과 단어 앞까지를 이름으로.
+const FAILED_MAX = 50;
+const dropMs = s => s.replace(/\s*\(\d+(?:\.\d+)?\s*m?s\)\s*$/, '').replace(/\s+\d+(?:\.\d+)?\s*m?s$/, '').trim();   // jest "(3 ms)" · vitest "3ms"
+function failedTests(text) {
+  const out = [], seen = new Set();
+  const add = n => { n = String(n || '').trim().slice(0, 200); if (n && !seen.has(n) && out.length < FAILED_MAX) { seen.add(n); out.push(n); } };
+  let ctestList = false, m;
+  for (const line of String(text || '').replace(ANSI, '').split(/\r?\n/)) {
+    if (out.length >= FAILED_MAX) break;
+    if (/^\s*The following tests FAILED:\s*$/.test(line)) { ctestList = true; continue; }
+    if (ctestList) { if ((m = /^\s*\d+\s+-\s+(.+?)\s+\([^()]*\)\s*$/.exec(line))) { add(m[1]); continue; } ctestList = false; }
+    if ((m = /\bTest\s+#\d+:\s+(\S+?)\s*\.*\s*\*{3}(?:Failed|Timeout|Exception|Not Run)/.exec(line))) add(m[1]);
+    else if ((m = /^\s*\[\s+FAILED\s+\]\s+(\S+)/.exec(line))) { const n = m[1].replace(/,$/, ''); if (/^[A-Za-z_]/.test(n) && n.includes('.')) add(n); }
+    else if ((m = /^(?:FAILED|ERROR)\s+(\S+::.+?)(?:\s+-\s.*)?\s*$/.exec(line)) || (m = /^(\S+::.+?)\s+(?:FAILED|ERROR)\b/.exec(line))) add(m[1]);
+    else if ((m = /^\s*(?:Failed|실패)\s+(\S.*?)\s+\[[^\]]*\]\s*$/.exec(line))) add(m[1]);
+    else if ((m = /^\s*not ok \d+\s*-?\s*(.+?)\s*$/.exec(line))) { if (!/#\s*(TODO|SKIP)\b/i.test(m[1])) add(m[1].replace(/\s+#.*$/, '')); }
+    else if ((m = /^\s*✖\s+(.+?)\s*$/.exec(line))) { if (!/^failing tests:?$/i.test(m[1])) add(dropMs(m[1])); }
+    else if ((m = /^\s*❌\s+(.+?)\s*$/.exec(line))) add(m[1].split(' — ')[0].split(/\s{2,}/)[0]);
+    else if ((m = /^\s*[✕×]\s+(.+?)\s*$/.exec(line))) add(dropMs(m[1]));
+    else if ((m = /^\s*--- FAIL:\s+(\S+)/.exec(line))) add(m[1]);
+  }
+  return out;
+}
+// failed_tests: 실패한 검사들의 실패 테스트 이름(합집합) · indeterminate: 실패한 검사가 모두 시간 초과로만 실패했다(판정할 수 없음 — 코드 탓인지 모른다).
+//   [2026-10-25 C++ 저장소 실측] 느린 시험 하나의 시간 초과가 일반 실패로 세어져 좋은 카드 10장이 되돌려졌다. judge 는 그대로 — 쓰는 쪽이 본다.
 function summarize(results) {
-  return { ok: results.every(r => r.ok), pass: results.reduce((a, r) => a + r.pass, 0), fail: results.reduce((a, r) => a + r.fail, 0), results };
+  const bad = results.filter(r => !r.ok), names = [];
+  for (const r of bad) for (const n of failedTests(r.output)) if (!names.includes(n) && names.length < FAILED_MAX) names.push(n);
+  return { ok: results.every(r => r.ok), pass: results.reduce((a, r) => a + r.pass, 0), fail: results.reduce((a, r) => a + r.fail, 0), failed_tests: names, indeterminate: bad.length > 0 && bad.every(r => !!r.timed_out && !r.stalled), results };   // 출력이 멈춘 시험(stalled)은 판정 불가가 아니다
 }
 // 기록용(출력 제외).
-const brief = j => j && { ok: j.ok, pass: j.pass, fail: j.fail, results: j.results.map(r => ({ command: r.command, ok: r.ok, pass: r.pass, fail: r.fail, exit_code: r.exit_code, timed_out: r.timed_out, found: r.found })) };
+const brief = j => j && { ok: j.ok, pass: j.pass, fail: j.fail, failed_tests: j.failed_tests || [], indeterminate: !!j.indeterminate, results: j.results.map(r => ({ command: r.command, ok: r.ok, pass: r.pass, fail: r.fail, exit_code: r.exit_code, timed_out: r.timed_out, found: r.found })) };
 
 // 통과, 또는 기준선이 빨갔고 나빠지지 않음: 기준선에서 통과하던 명령은 여전히 통과 · 실패하던 명령의 실패 수는 늘지 않음.
 //   "나빠지지 않음" 은 저장소에 원래 있던(발견된) 검사에만 쓴다 — 사용자가 준 검사는 새 동작을 묘사하므로 기준선이 빨간 게
@@ -382,11 +380,21 @@ function worseThan(r, b) {
   if (exitBad(r) && !exitBad(b)) return true;
   return r.fail > b.fail || r.pass < b.pass || (r.pass + r.fail) < (b.pass + b.fail);
 }
+// [2026-10-29 감사 G2 #3] 실패 수만 비교해 레인이 Y 를 고치고 X 를 깨뜨리면(수는 같다) not_worse 로 합쳐졌다 — 양쪽에 실패한 시험 이름이 있으면
+//   기준선에 없던 이름이 새로 실패했는지도 본다. 한쪽에 이름이 없거나 목록이 상한(50)에 닿아 잘렸으면 이름으로 판정하지 않는다(수로만).
+function newlyFailing(current, baseline) {
+  const c = current.failed_tests || [], b = (baseline && baseline.failed_tests) || [];
+  if (!c.length || !b.length || c.length >= FAILED_MAX || b.length >= FAILED_MAX) return [];
+  const had = new Set(b);
+  return c.filter(n => !had.has(n));
+}
 function judge(current, baseline, opts) {
   if (current.ok) return { verdict: 'pass', why: 'all checks pass' };
   const allow = !opts || opts.notWorse !== false;
   if (allow && baseline && !baseline.ok && baseline.results && baseline.results.length === current.results.length) {
     const worse = current.results.some((r, i) => worseThan(r, baseline.results[i]));
+    const fresh = worse ? [] : newlyFailing(current, baseline);
+    if (fresh.length) return { verdict: 'fail', why: `${current.fail} failing — newly failing since before the task: ${fresh.slice(0, 10).join(', ')}`, newly_failing: fresh };
     if (!worse) return { verdict: 'not_worse', why: `baseline was red — the checks were already failing before the task (baseline ${baseline.pass} pass / ${baseline.fail} fail); now ${current.pass} pass / ${current.fail} fail — not worse, but the checks do not prove this work` };
   }
   return { verdict: 'fail', why: `${current.fail} failing` };
@@ -421,11 +429,14 @@ function clip(text, head, tail) {
   if (s.length <= head + tail) return s;
   return s.slice(0, head) + `\n…[${s.length - head - tail} chars omitted]…\n` + s.slice(s.length - tail);
 }
+// 실패한 테스트 이름이 있으면 맨 앞에 — 출력 앞부분이 빌드 잡음이어도 무엇이 실패했는지 보인다.
 function failureExcerpt(judged) {
-  return judged.results.filter(r => !r.ok).map(r =>
+  const bad = judged.results.filter(r => !r.ok);
+  const names = Array.isArray(judged.failed_tests) ? judged.failed_tests : [...new Set(bad.flatMap(r => failedTests(r.output)))].slice(0, FAILED_MAX);
+  return (names.length ? `failed tests: ${names.join(', ')}\n\n` : '') + bad.map(r =>
     `### \`${r.command}\` — exit ${r.exit_code == null ? 'none' : r.exit_code}${r.timed_out ? ' (timed out)' : ''}${r.found ? ` · ${r.pass} pass / ${r.fail} fail` : ''}\n\`\`\`\n${clip(r.output, 1500, 2500).trim()}\n\`\`\``).join('\n\n');
 }
 
-module.exports = { lintArgv, syncLint, yamlNumber, yamlString, yamlList, yamlListOf, spawnSpec, DEFAULT_ALLOW, NEVER_ALLOW, CHECK_TIMEOUT_MS, splitCommand, display, isShellString, discover, repoKinds, allowCommands, programName, parseSummary,
-  runCheck, runAll, runJudged, isolateHangs, STALL_MS, summarize, brief, judge, worseThan, signature, firstAssertion, failureExcerpt, clip, killTree, childEnv,
-  definitions, commandsForJudge, checksModified, isNpmTest, npmTestScript, yamlTestCommandOf };
+module.exports = { lintArgv, syncLint, yamlNumber, yamlString, yamlList, yamlListOf, spawnSpec, CHECK_TIMEOUT_MS, splitCommand, display, isShellString, discover, repoKinds, programName, parseSummary,
+  runCheck, runAll, runJudged, inQueue, serialChecksOn, failedTests, isolateHangs, STALL_MS, summarize, brief, judge, worseThan, signature, firstAssertion, failureExcerpt, clip, killTree, childEnv,
+  definitions, commandsForJudge, isNpmTest, npmTestScript, yamlTestCommandOf };

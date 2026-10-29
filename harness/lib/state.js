@@ -141,7 +141,8 @@ function newTask(fields) {
 function pidAlive(pid) {
   const n = Number(pid);
   if (!Number.isInteger(n) || n <= 0) return false;
-  try { process.kill(n, 0); } catch (e) { return e.code === 'EPERM'; }
+  // [2026-10-29 감사] Windows 는 끝났지만 누가 핸들을 쥔 프로세스에도 EPERM 을 낸다 — 3일 묵은 작업이 '실행 중' 으로 보였다. 목록에 없으면 끝난 것이다.
+  try { process.kill(n, 0); } catch (e) { return e.code === 'EPERM' && !(IS_WIN && procStartMs(n) === 'none'); }
   // Linux: 끝났지만 부모가 거두지 않은 프로세스(좀비)도 kill(0) 에는 살아 있다 — /proc 의 상태가 Z 면 끝난 것이다.
   if (process.platform === 'linux') { try { if (/^\d+ \(.*\) Z /s.test(fs.readFileSync(`/proc/${n}/stat`, 'utf8'))) return false; } catch { /* /proc 없음 — kill(0) 을 믿는다 */ } }
   // macOS 등(/proc 없음) — ps 의 상태가 Z(좀비)면 끝난 것이다. [2026-10-13 CI 실측] stop 이 "could not stop" 으로 실패했다.
@@ -150,16 +151,62 @@ function pidAlive(pid) {
   }
   return true;
 }
+// 프로세스 시작 시각(ms) · 'none'(그 pid 의 프로세스가 없다) · null(알 수 없다). 같은 pid 는 잠깐 기억한다(폴링 루프가 매번 셸을 띄우지 않게).
+//   Windows 는 PowerShell(약 0.5초) · Linux 는 /proc · macOS 등은 ps 의 경과 시간.
+const START_CACHE = new Map(), START_TTL_MS = 60000;
+function procStartMs(pid) {
+  const hit = START_CACHE.get(pid);
+  if (hit && Date.now() - hit.at < START_TTL_MS) return hit.v;
+  let v = null;
+  try {
+    if (IS_WIN) {
+      const ps = `$p=Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if(-not $p){'none'} else { try { [DateTimeOffset]::new($p.StartTime).ToUnixTimeMilliseconds() } catch { '?' } }`;
+      const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+      const out = String(r.stdout || '').trim();
+      v = r.status !== 0 ? null : out === 'none' ? 'none' : /^\d+$/.test(out) ? Number(out) : null;
+    } else if (process.platform === 'linux') {
+      let stat; try { stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); } catch { stat = null; }
+      if (stat === null) v = 'none';
+      else {
+        const ticks = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]);   // 22번째 칸(starttime) — 이름의 공백 · 괄호를 건너뛴다
+        const btime = Number((/^btime (\d+)$/m.exec(fs.readFileSync('/proc/stat', 'utf8')) || [])[1]);
+        if (ticks >= 0 && btime) v = btime * 1000 + ticks * 10;   // CLK_TCK 100
+      }
+    } else {
+      const r = spawnSync('ps', ['-o', 'etime=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 });
+      const m = /^\s*(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s*$/.exec(String(r.stdout || ''));
+      if (r.status === 1 && !String(r.stdout || '').trim()) v = 'none';
+      else if (m) v = Date.now() - ((Number(m[1] || 0) * 86400) + (Number(m[2] || 0) * 3600) + (Number(m[3]) * 60) + Number(m[4])) * 1000;
+    }
+  } catch { v = null; }
+  START_CACHE.set(pid, { v, at: Date.now() });
+  return v;
+}
+// 이 프로세스의 시작 시각 — 주인 기록(잠금 · 번호표)에 함께 적어 pid 재사용을 알아본다.
+const PROC_STARTED_AT = new Date(Date.now() - Math.round(process.uptime() * 1000)).toISOString();
 // 주인이 살아 있는가 — 같은 호스트면 pid 로, 다른 호스트면 판단할 수 없으니 살아 있다고 본다(오래된 at 은 예외).
-const FOREIGN_STALE_MS = 24 * 3600 * 1000;
+//   [2026-10-29 감사] 같은 호스트에서도 pid 만 보면, 강제 종료된 accept 의 pid 를 다른 프로세스가 다시 받았을 때 checks 줄이 영영 막혔다.
+//   기록에 시작 시각(started_at)이 있으면 그 pid 의 지금 프로세스 시작 시각과 맞춰 본다(다르면 다른 프로세스 — 죽은 주인).
+//   시작 시각이 없는 옛 기록은 신호(heartbeat_at · at)가 24시간 넘게 멈췄으면 죽은 것으로 본다.
+const FOREIGN_STALE_MS = 24 * 3600 * 1000, START_SLACK_MS = 10000;
 const isSelf = owner => !!owner && owner.pid === process.pid && (!owner.host || owner.host === HOST);
 function ownerAlive(owner) {
   if (!owner || owner.pid == null) return false;
-  if (owner.host && owner.host !== HOST) {
-    const at = Date.parse(owner.heartbeat_at || owner.at || '');
-    return !(at && Date.now() - at > FOREIGN_STALE_MS);
+  const at = Date.parse(owner.heartbeat_at || owner.at || '');
+  if (owner.host && owner.host !== HOST) return !(at && Date.now() - at > FOREIGN_STALE_MS);
+  if (isSelf(owner)) return true;
+  if (!pidAlive(owner.pid)) return false;
+  const started = Date.parse(owner.started_at || '');
+  if (started) {
+    const now = procStartMs(Number(owner.pid));
+    if (now === 'none') return false;
+    if (typeof now === 'number') return Math.abs(now - started) <= START_SLACK_MS;
+    return !(at && Date.now() - at > FOREIGN_STALE_MS);   // 시작 시각을 알 수 없다 — 신호 나이로
   }
-  return pidAlive(owner.pid);
+  // [2026-10-29 설치 전 점검] 시작 시각이 없는 옛 기록 — 주인은 마지막 신호 때 살아 있었다. 지금 그 pid 의 프로세스가 그 뒤에 시작됐으면
+  //   다른 프로세스다(재부팅 뒤 svchost 가 같은 pid 를 받아 끝난 작업이 '일하는 중' 으로 보였다).
+  if (at) { const now = procStartMs(Number(owner.pid)); if (now === 'none' || (typeof now === 'number' && now > at + START_SLACK_MS)) return false; }
+  return !(at && Date.now() - at > FOREIGN_STALE_MS);
 }
 
 // ── 잠금 ───────────────────────────────────────────────────────────────
@@ -223,7 +270,7 @@ function acquire(root, name, opts) {
     try { fs.mkdirSync(dir); made = true; }
     catch (e) { if (e.code !== 'EEXIST' && e.code !== 'EPERM') throw e; }
     if (made) {
-      const owner = { pid: process.pid, host: HOST, at: nowIso(), token: crypto.randomBytes(6).toString('hex'), name, ...(o.meta || {}) };
+      const owner = { pid: process.pid, host: HOST, at: nowIso(), started_at: PROC_STARTED_AT, token: crypto.randomBytes(6).toString('hex'), name, ...(o.meta || {}) };
       try { writeJsonAtomic(path.join(dir, 'owner.json'), owner, { noMkdir: true }); }
       catch (e) {
         if (e.code === 'ENOENT') continue;   // owner.json 을 쓰기 전에 폴더가 사라졌다(빼앗김) — 처음부터 다시
@@ -281,6 +328,79 @@ async function withLock(root, name, fn, opts) {
   const h = acquire(root, name, opts);
   try { return await fn(h); } finally { h.release(); }
 }
+// ── 줄 선 잠금 ────────────────────────────────────────────────────────
+// 같은 mkdir 잠금(acquire)을 쓰되 차례를 정한다 — 번호표 <locks>/<name>.queue/<우선순위>-<시각>-<pid>-<순번>.json {pid, host, at, priority, label}.
+//   가장 앞(우선순위 → 시각 → pid → 순번)의 산 번호표 주인만 잠금을 잡으러 간다. 0 = 사용자의 accept · 1 = 나머지.
+//   [2026-10-25 C++ 저장소 실측] 사용자의 accept 가 1초 폴링 잠금 뒤에서 무인 검사들을 2.5시간 기다렸다(그동안 merge 잠금을 쥔 채).
+//   옛 프로세스의 acquire 와도 서로 배제된다(같은 잠금). 죽은 pid 의 번호표는 지운다. 기다리는 동안 이벤트 루프를 막지 않는다.
+const TICKET_BEAT_MS = 10 * 60 * 1000;
+let TICKET_SEQ = 0;
+const TICKETS = new Map();   // 이 프로세스의 번호표 → 잡은 잠금(없으면 null) — 끝날 때 치운다
+let exitHooked = false;
+function hookExit() {
+  if (exitHooked) return; exitHooked = true;
+  process.on('exit', () => { for (const [file, h] of TICKETS) { try { if (h) h.release(); } catch { /* 무시 */ } try { fs.unlinkSync(file); } catch { /* 없음 */ } } TICKETS.clear(); });
+}
+function dropTicket(file) {
+  const h = TICKETS.get(file);
+  TICKETS.delete(file);
+  if (h) h.release();
+  try { fs.unlinkSync(file); } catch { /* 없음 */ }
+}
+const queueDir = (root, name) => path.join(paths(root).locksDir, `${name}.queue`);
+const pad = (n, w) => String(n).padStart(w, '0');
+// 차례대로의 산 번호표 [{file, pid, host, at, priority, label}]. prune: 죽은 주인 · 오래 못 읽는 번호표를 지운다.
+function liveTickets(dir, prune) {
+  let names = []; try { names = fs.readdirSync(dir); } catch { return []; }
+  const out = [];
+  for (const n of names.filter(x => x.endsWith('.json')).sort()) {
+    const file = path.join(dir, n), t = readJson(file, null);
+    if (!t) {   // 쓰는 중 · 잠깐 못 읽음 — 오래 그러면 버려진 것
+      let st = null; try { st = fs.statSync(file); } catch { continue; }
+      if (Date.now() - st.mtimeMs > ORPHAN_MS) { if (prune) try { fs.unlinkSync(file); } catch { /* 없음 */ } continue; }
+      out.push({ file, pid: null, host: null, at: null, priority: null, label: null });
+      continue;
+    }
+    if (!TICKETS.has(file) && !ownerAlive(t)) { if (prune) try { fs.unlinkSync(file); } catch { /* 없음 */ } continue; }
+    out.push({ file, ...t });
+  }
+  return out;
+}
+async function acquireQueued(root, name, opts) {
+  const o = opts || {}, pollMs = o.pollMs || 500;
+  const p = Number(o.priority == null ? 1 : o.priority), priority = Number.isFinite(p) ? Math.max(0, Math.min(9, Math.floor(p))) : 1;
+  const dir = queueDir(root, name);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${priority}-${pad(Date.now(), 15)}-${pad(process.pid, 10)}-${pad(++TICKET_SEQ, 6)}.json`);
+  const ticket = { pid: process.pid, host: HOST, at: nowIso(), started_at: PROC_STARTED_AT, priority, label: o.label == null ? null : String(o.label) };
+  hookExit();
+  TICKETS.set(file, null);
+  writeJsonAtomic(file, ticket);
+  let beat = Date.now();
+  try {
+    for (;;) {
+      if (!fs.existsSync(file)) writeJsonAtomic(file, ticket);   // 남이 지웠다(폴더 정리) — 같은 자리로 다시
+      const head = liveTickets(dir, true)[0];
+      if (head && head.file === file) {
+        let h = null;
+        try { h = acquire(root, name, { pollMs: 25, meta: { priority, ...(ticket.label ? { label: ticket.label } : {}) } }); }
+        catch (e) { if (e.code !== 'LOCK_HELD') throw e; }   // 줄 밖의 옛 acquire 주인이 쥐고 있다 — 다음 차례에
+        if (h) {
+          TICKETS.set(file, h);
+          let released = false;
+          return { ...h, ticket: file, touch: () => h.touch(), release() { if (released) return; released = true; dropTicket(file); } };
+        }
+      }
+      if (Date.now() - beat > TICKET_BEAT_MS) { beat = Date.now(); try { writeJsonAtomic(file, { ...ticket, heartbeat_at: nowIso() }); } catch { /* 다음에 */ } }
+      await new Promise(r => setTimeout(r, pollMs));
+    }
+  } catch (e) { dropTicket(file); throw e; }
+}
+// 기다리는 줄(차례대로 · 맨 앞은 잡은 이일 수 있다) — 현황 표시용. 읽기만 한다.
+function queueOf(root, name) {
+  return liveTickets(queueDir(root, name), false).map(t => ({ pid: t.pid, priority: t.priority, label: t.label, at: t.at }));
+}
+
 function listLocks(root) {
   const { locksDir } = paths(root);
   let names = []; try { names = fs.readdirSync(locksDir); } catch { return []; }
@@ -307,22 +427,6 @@ function removeDeadLocks(root) {
   return removed;
 }
 
-// ── heartbeat ─────────────────────────────────────────────────────────
-// 작업 소유 잠금과 task.owner 를 주기적으로 갱신한다. 타이머는 프로세스를 붙잡지 않는다.
-//   task 객체를 주면 그 객체(루프가 들고 있는 것)를 갱신해 쓴다 — 파일을 읽고 덮어 루프의 최신 값을 지우지 않는다.
-function startHeartbeat(root, id, handle, everyMs, task) {
-  const beat = () => {
-    try {
-      const t = task || readTask(root, id);
-      if (t && t.owner && t.owner.pid === process.pid) { t.owner.heartbeat_at = nowIso(); writeTask(root, t); }
-      if (handle) handle.touch();
-    } catch { /* heartbeat 실패는 작업을 멈추지 않는다 */ }
-  };
-  const timer = setInterval(beat, everyMs || 30000);
-  if (timer.unref) timer.unref();
-  return { beat, stop() { clearInterval(timer); } };
-}
-const ownerRecord = () => ({ pid: process.pid, host: HOST, heartbeat_at: nowIso() });
 
 // ── 세션 기록 (A3 의 track 훅이 쓴다; 여기서는 읽기만) ────────────────────
 function readSessions(root) {
@@ -338,6 +442,6 @@ function readSessions(root) {
 module.exports = { retargetWorktree, taskPathsFor, listBrokenTasks,
   HOST, IS_WIN, sleepSync, nowIso, repoRoot, mainRoot, commonDir, paths, taskPaths, newId, validId, ID_RE,
   readJson, writeJsonAtomic, appendJsonl, readTask, writeTask, log, readLog, listTasks, newTask,
-  pidAlive, ownerAlive, isSelf, lockDir, lockOwner, takeOver, acquire, withLock, withLockSync, listLocks, removeDeadLocks, lockStale, staleInfo, lockLive,
-  startHeartbeat, ownerRecord, readSessions,
+  pidAlive, procStartMs, ownerAlive, isSelf, PROC_STARTED_AT, lockDir, lockOwner, takeOver, acquire, acquireQueued, queueOf, withLock, withLockSync, listLocks, removeDeadLocks, lockStale, staleInfo, lockLive,
+  readSessions,
 };
