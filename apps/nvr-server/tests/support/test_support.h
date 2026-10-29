@@ -84,7 +84,7 @@ struct RtspReply {
   int status = 0;  // 연결 · 응답 실패면 0
   std::string headers, body;
 };
-// DESCRIBE 한 번. user 가 있으면 Basic 인증을 미리 싣는다. 기본 timeout 은 한 번 묻고 바로 단언하는 시험이
+// DESCRIBE 한 번. user 가 있고 401 이면 같은 연결에서 challenge(Digest MD5 → Basic)로 한 번 더 묻는다. 기본 timeout 은 한 번 묻고 바로 단언하는 시험이
 // 부하로 늦은 응답에 깨지지 않도록 넉넉히 둔다(준비를 되풀이해 묻는 곳은 짧은 값을 따로 준다).
 RtspReply rtspDescribe(const std::string& url, const std::string& user = {}, const std::string& password = {},
                        int timeout_ms = 10000);

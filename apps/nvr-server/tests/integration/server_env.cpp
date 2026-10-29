@@ -130,6 +130,8 @@ ServerProcess::ServerProcess(fs::path dir, const json& extra)
               {"bootstrap", {{"admin_username", kAdminUser}}},
               {"live_linger_s", 2}};
   cfg.update(testKeyStoreConfig());
+  // 시험 카메라(mediamtx · 가짜 ONVIF)는 루프백에 뜬다 — 카메라 검색 범위(R15)는 루프백을 늘 거부하므로 개발 판의 시험 설정으로 연다.
+  if (nvr::Edition::current().isDev()) cfg["onvif"] = {{"discovery", {{"allow_loopback", true}}}};
   cfg.update(extra);
   // 이중화 시험은 서로의 주소를 미리 알아야 하므로 포트를 extra 로 줄 수 있다.
   api_port_ = cfg["api_port"].get<uint16_t>();

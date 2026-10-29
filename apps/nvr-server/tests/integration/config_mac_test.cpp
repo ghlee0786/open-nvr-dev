@@ -137,6 +137,8 @@ TEST_F(ConfigMacServer, OnlineEditIsReported) {
 TEST_F(ConfigMacServer, NormalWritesSurviveRestart) {
   // 서버 자신의 쓰기(사용자 · 카메라)는 기록에 반영돼 재시작이 통과한다 — 강제 종료여도.
   const auto admin = srv_->login(kAdminUser, kAdminPw);
+  // 카메라 등록 대상은 카메라 대역 안이어야 한다(R15)
+  ASSERT_EQ(http(srv_->apiPort(), "PUT", "/api/v1/system/camera-subnets", admin, {{"subnets", nlohmann::json::array({"10.0.0.0/8"})}}).status, 200);
   auto cam = http(srv_->apiPort(), "POST", "/api/v1/cameras", admin, {{"name", "cam1"}, {"host", "10.0.0.1"}});
   EXPECT_EQ(cam.status, 201) << cam.body.dump();
   srv_->kill();

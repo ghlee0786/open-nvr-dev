@@ -467,7 +467,7 @@ TEST_F(Rtsps, CertifiedDigestPolicy) {
 TEST(RtspAuthPolicy, ChooseChallengeHonoursPolicy) {
   auto offered = parseChallenges({"Basic realm=\"r\"", "Digest realm=\"r\", nonce=\"n\", algorithm=MD5",
                                   "Digest realm=\"r\", nonce=\"n\", algorithm=SHA-256"});
-  EXPECT_EQ(chooseChallenge(offered, true)->scheme, "basic");
+  EXPECT_EQ(chooseChallenge(offered, true)->algorithm, "SHA-256");  // 일반 구성도 Digest 먼저(R15)
   AuthPolicy certified{false, false};
   auto c = chooseChallenge(offered, true, certified);
   ASSERT_TRUE(c);

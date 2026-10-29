@@ -85,6 +85,8 @@ TEST_F(Failover, ReplicatesToStandbyAndPromotesWhenWitnessIsVisible) {
   // A 에 지역 · 카메라 · 사용자를 만든다.
   auto region = http(pa, "POST", "/api/v1/regions", admin_a_, {{"name", "본관동"}});
   ASSERT_EQ(region.status, 201) << region.body.dump();
+  // 카메라 등록 대상은 카메라 대역 안이어야 한다(R15)
+  ASSERT_EQ(http(pa, "PUT", "/api/v1/system/camera-subnets", admin_a_, {{"subnets", nlohmann::json::array({"10.0.0.0/8"})}}).status, 200);
   auto camera = http(pa, "POST", "/api/v1/cameras", admin_a_,
                      {{"name", "정문"}, {"host", "10.0.0.1"}, {"region_id", region.body["id"]}, {"recording", {{"mode", "off"}}}});
   ASSERT_EQ(camera.status, 201) << camera.body.dump();

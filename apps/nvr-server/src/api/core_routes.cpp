@@ -12,6 +12,7 @@ void registerCoreRoutes(ApiServer& api, RouteContext& ctx) {
   registerCameraRoutes(api, ctx);
   registerSystemRoutes(api, ctx);
   registerSecurityRoutes(api, ctx);
+  registerCameraSubnetRoutes(api, ctx);
   registerAuditRoutes(api, ctx);
   registerAdminRoutes(api, ctx);
   registerSseRoutes(api, ctx);

@@ -676,6 +676,7 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
     policy_rejected_ = !c && std::any_of(offered.begin(), offered.end(), [&](const Challenge& x) {
       return !allowedChallenge(x, opts_.auth_policy);
     });
+    basic_only_ = !c && basicOnly(offered, opts_.auth_policy);
     return c && auth_.hasCredentials() && auth_.setChallenge(*c);
   }
 
@@ -701,6 +702,9 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
       preemptive_ = false;
       if (!takeChallenge(m)) {
         // mediamtx 는 거절한 401 에 새 challenge 를 싣지 않는다 — 선제 인증이었으면 인증 없이 다시 물어 challenge 부터 받는다.
+        if (!retry_preemptive && basic_only_)
+          return fail(Stage::Auth, "basic_only",
+                      "카메라가 Basic 인증만 제시한다 — allow_basic_auth 가 꺼져 있어 자격 증명을 보내지 않았다");
         if (!retry_preemptive)
           return fail(Stage::Auth, "unsupported",
                       policy_rejected_ ? "인증 구성: Digest SHA-256 만 받는다 — 카메라가 준 방식(Basic · Digest MD5)을 거부했다"
@@ -1236,6 +1240,7 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
   std::shared_ptr<nvr::tls::TlsProvider> tls_provider_;
   std::shared_ptr<TlsStream> tls_stream_;
   bool policy_rejected_ = false;  // 마지막 challenge 가 인증 방식 정책에 모두 막혔다
+  bool basic_only_ = false;       // 마지막 challenge 가 Basic 뿐인데 Basic 이 막혔다(allow_basic_auth 끔)
   asio::steady_timer connect_timer_, response_timer_, keepalive_timer_, rtp_timer_, rr_timer_, key_timer_;
   udp::socket rtp_sock_, rtcp_sock_;
   udp::endpoint server_rtp_, server_rtcp_, udp_from_[2];

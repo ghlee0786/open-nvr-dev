@@ -67,6 +67,7 @@ struct CameraSessionManager::Target {
   json cache;  // cameras.rtsp_cache = {"record":{…},"live":{…}}
   std::string audio_policy = "disabled";
   rtsp::CameraTls tls;  // rtsps:// 의 신뢰 규칙(on_learn 은 openLocked 가 붙인다)
+  bool allow_basic = false;  // cameras.allow_basic_auth(R15)
 };
 
 struct CameraSessionManager::Channel {
@@ -81,6 +82,7 @@ struct CameraSessionManager::Channel {
   std::string url, username, password;
   bool tcp = true;
   rtsp::CameraTls tls;
+  bool allow_basic = false;
   json cache;
   bool want_audio = false;               // audio_policy ≠ disabled — 오디오 트랙을 SETUP 한다(R8.10)
   std::atomic<bool> record_audio{false};  // live_and_record — 오디오 프레임을 녹화기에도 넘긴다
@@ -166,8 +168,10 @@ std::vector<std::pair<std::string, CameraSessionManager::Target>> CameraSessionM
     t.live_url = uri(c.live_profile);
     if (t.live_url.empty()) t.live_url = t.record_url;
     for (const auto& p : c.media_profiles) t.profile_urls.push_back(p.rtsp_uri);
-    t.username = c.username;
-    if (opts_.secrets) {
+    // 장치 지문이 저장값과 다른 카메라(identity_state=mismatch)에는 관리자가 확인할 때까지 자격 증명을 보내지 않는다(R15).
+    const bool send_credentials = c.identity_state != "mismatch";
+    if (send_credentials) t.username = c.username;
+    if (opts_.secrets && send_credentials) {
       if (auto enc = repo.passwordEnc(c.id)) {
         if (auto pw = opts_.secrets->open("nvr-cred|" + c.id, *enc))
           t.password.assign(pw->begin(), pw->end());
@@ -181,6 +185,7 @@ std::vector<std::pair<std::string, CameraSessionManager::Target>> CameraSessionM
     t.tls.trust = c.tls_trust;
     t.tls.fingerprint = c.tls_fingerprint;
     t.tls.ca_pem = c.tls_ca_pem;
+    t.allow_basic = c.allow_basic_auth;
     out.emplace_back(c.id, std::move(t));
   }
   return out;
@@ -210,7 +215,7 @@ void CameraSessionManager::configureLocked(Channel& ch, const Target& t) {
   const bool tls_changed = ch.tls.trust != t.tls.trust || ch.tls.ca_pem != t.tls.ca_pem ||
                            (ch.tls.fingerprint != t.tls.fingerprint && !ch.tls.fingerprint.empty());
   const bool changed = ch.configured && (ch.url != url || ch.username != t.username || ch.password != t.password ||
-                                         ch.tcp != t.tcp || tls_changed);
+                                         ch.tcp != t.tcp || tls_changed || ch.allow_basic != t.allow_basic);
   if (!ch.configured || changed) {
     // 처음이면 DB 의 캐시로 빠른 재연결을 하고, 주소 · 계정이 바뀌었으면 앞 캐시는 쓸 수 없다.
     ch.cache = changed ? json() : t.cache.value(ch.name(), json());
@@ -227,6 +232,7 @@ void CameraSessionManager::configureLocked(Channel& ch, const Target& t) {
   ch.password = t.password;
   ch.tcp = t.tcp;
   ch.tls = t.tls;
+  ch.allow_basic = t.allow_basic;
   // 오디오 정책이 바뀌면 SETUP 할 트랙이 달라지므로 다시 연다. SDP 는 그대로라 캐시는 둔다.
   const bool want_audio = t.audio_policy != "disabled";
   ch.reopen = ch.reopen || changed || ch.want_audio != want_audio;
@@ -290,7 +296,8 @@ void CameraSessionManager::openLocked(const std::shared_ptr<Channel>& ch) {
   o.tls = ch->tls;
   o.tls.on_learn = [this, cam = ch->camera_id](const std::string& fp) { learnFingerprint(cam, fp); };
   o.require_tls = opts_.certified;
-  o.auth_policy.basic = o.auth_policy.md5 = !opts_.certified;
+  o.auth_policy.md5 = !opts_.certified;
+  o.auth_policy.basic = !opts_.certified && ch->allow_basic;  // Basic 은 카메라별 allow_basic_auth 를 켠 때만(R15)
   auto c = std::make_unique<rtsp::RtspClient>(io_, std::move(o));
   // 채널이 클라이언트를 가지므로 콜백은 약한 참조로 잡는다.
   std::weak_ptr<Channel> w = ch;
@@ -398,9 +405,9 @@ void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t
       if (ch->cache.is_object()) ch->cache.erase("sdp");
       stale = ch->cache;
       delay_ms = 0;
-    } else if (failure_class == "identity") {
-      // 서버 인증서가 신뢰 규칙에 맞지 않는다 — 관리자가 지문 · 신뢰 규칙을 고칠 때까지(그러면 reconcile 이 다시 연다)
-      // 짧게 되풀이하지 않는다.
+    } else if (failure_class == "identity" || failure_class == "basic_only") {
+      // 서버 인증서가 신뢰 규칙에 맞지 않는다 · Basic 만 받는 카메라인데 Basic 이 꺼져 있다 — 관리자가 지문 · 신뢰 규칙 ·
+      // allow_basic_auth 를 고칠 때까지(그러면 reconcile 이 다시 연다) 짧게 되풀이하지 않는다.
       delay_ms = kAuthLockMs;
     } else if (ch->auth_failures >= kAuthFailLimit) {
       auth_locked = true;
