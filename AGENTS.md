@@ -1,4 +1,9 @@
+<!-- orchestration:begin -->
+이 프로젝트의 세션 운영은 사용자 2026-11-05 지시에 따라 Herdr Core(`hc`)가 맡고 Orca는 화면·작업공간을 제공한다. herdr-pilot 스킬(사용자 홈의 `.codex/skills/herdr-pilot/SKILL.md` 또는 `.claude/skills/herdr-pilot/SKILL.md`)과 `.claude/orchestration/policy.json`을 읽는다. 분석·리뷰는 Opus 5.5 high, 구현·테스트는 medium이며, 이전 모델/검증 강도 지침을 이 범위에서 대체한다. 기존 프로젝트별 승인·검사·실패 상한·데이터 보호 규칙은 유지한다.
+<!-- orchestration:end -->
+
 <!-- harness:begin -->
+
 ## Pilot(하네스) — 에이전트 공통 규칙 (이 블록은 `node harness/cli.js install` 이 관리한다)
 
 ### 자율
@@ -43,12 +48,7 @@ reply_language: "Korean"
 bug_report: off
 insights: off
 outside_git_ok: ["build/*", "data/*"]
-# 작업자 모델 — 개발은 Opus 5.5 medium, 검증(factory 시험 에이전트 · 전략가)은 Opus 5.5 high (2026-10-24 사용자 지시)
-model: "claude-opus-5-5"
-effort: "medium"
-verify_model: "claude-opus-5-5"
-verify_effort: "high"
-factory_verify: true
+# 모델·effort는 위 Herdr Core 역할 정책으로 정한다. Pilot v7은 이전 model/verify_effort/factory_verify 키를 실행 설정으로 읽지 않는다.
 # 검사 동시 실행 — 포트 격리(포트 슬롯 · 시험 포트 블록 · 멀티캐스트 끔)와 병렬 ctest 가 들어갔다(증명: scripts/check-parallel.ps1 3회차 · check.ps1 3회 연속 실패 0, 2026-10-26).
 # 2026-10-26 06:2x 다시 false — 05:5x 잠시 직렬로 했지만 직렬에서도 같은 두 시험이 실패(원인은 하네스 검사끼리가 아니라 시험 지원의 포트 배정 — 2fe9e41 에서 고침).
 serial_checks: false
