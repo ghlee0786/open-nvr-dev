@@ -425,7 +425,7 @@ function procsIn(dir) {
 const USER_APPS = /^(code|code - insiders|cursor|windsurf|devenv|rider64|rider|idea64|idea|pycharm64|webstorm64|clion64|goland64|explorer|finder|windowsterminal|wt|openconsole|conhost|powershell|pwsh|cmd|bash|zsh|sh|claude|codex)(\.exe)?$/i;
 function killProcsIn(dir) {
   const found = procsIn(dir).filter(p => !USER_APPS.test(p.name || ''));
-  for (const p of found) require('./proc').killTree(p.pid);
+  for (const p of found) p.kill = require('./proc').killTree(p.pid);   // 끝내기 결과도 함께 — 실패가 보이게
   return found;
 }
 // 남은 폴더의 파일 중 브랜치 내용과 다른 것(캐시 제외)을 dest 로 복사 → { copied: [상대 경로], unreadable: [...] }

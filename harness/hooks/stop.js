@@ -34,6 +34,27 @@ const CONTINUES = new Set(['ScheduleWakeup', 'Monitor', 'CronCreate', 'Workflow'
 // v7 의 이어 가는 길 — 백그라운드 세션(claude --bg) · 레인(start) · 묶어 합치기(batch). [2026-10-29 감사] 뺀 명령(go · resume · factory · --detach)만 쳐서
 //   안내대로 claude --bg 를 띄운 차례를 "아무것도 띄우지 않았다" 로 되돌려 보냈다.
 const LAUNCH = /(?:^\s*|[;&|(]\s*)(?:\S*[\\/])?claude(?:\.exe)?\s+(?:[^\n|;&]*\s)?--bg\b|\bcli\.js\s+(?:start|batch)\b/m;
+function launchesHc(command, tool) {
+  const { lex, parseHc } = require('./guard');
+  return lex(command, tool === 'PowerShell' ? 'ps' : 'bash').some(tokens => {
+    let words = tokens.slice();
+    while (words.length) {
+      if (/^[A-Za-z_]\w*=/.test(words[0]) || words[0] === '&') { words.shift(); continue; }
+      const wrapper = words[0].split(/[\\/]/).pop().replace(/\.exe$/i, '').toLowerCase();
+      if (wrapper !== 'env' && wrapper !== 'nohup') break;
+      words.shift();
+      while (words[0] && words[0].startsWith('-')) {
+        const flag = words.shift();
+        if (flag === '--') break;
+        if (wrapper === 'env' && ['-u', '--unset', '-C', '--chdir'].includes(flag)) words.shift();
+        else if (!(wrapper === 'env' && (['-i', '--ignore-environment'].includes(flag) || /^--(?:unset|chdir)=/.test(flag)))) return false;
+      }
+    }
+    if (!/(?:^|[\\/])hc(?:\.(?:exe|cmd|bat|com|ps1))?$/i.test(words[0] || '')) return false;
+    const hc = parseHc(words.slice(1));
+    return !!hc && hc.sub === 'run' && hc.bg;
+  });
+}
 function lastTurn(transcriptPath) {
   const fs = require('node:fs');
   let text = ''; try { const st = fs.statSync(transcriptPath); const fd = fs.openSync(transcriptPath, 'r'); const n = Math.min(st.size, 400000); const b = Buffer.alloc(n); fs.readSync(fd, b, 0, n, st.size - n); fs.closeSync(fd); text = b.toString('utf8'); } catch { return null; }
@@ -48,7 +69,8 @@ function lastTurn(transcriptPath) {
       if (x.type === 'text' && x.text) finalText = x.text;
       if (x.type === 'tool_use') {
         const inp = x.input || {};
-        if (CONTINUES.has(x.name) || inp.run_in_background === true || LAUNCH.test(String(inp.command || ''))) launched = true;
+        const command = String(inp.command || inp.cmd || '');
+        if (CONTINUES.has(x.name) || inp.run_in_background === true || LAUNCH.test(command) || launchesHc(command, x.name)) launched = true;
       }
     }
   }
