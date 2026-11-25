@@ -11,6 +11,7 @@
 
 #include "media/endpoint_routes.h"
 #include "media_env.h"
+#include "nvrcore/encoding.h"
 
 using namespace mediatest;
 
@@ -205,7 +206,7 @@ TEST(MediaTicket, IssueVerifyRoundTripAndErrors) {
   ASSERT_EQ(kc_init(), KC_OK);
   const std::vector<uint8_t> key(32, 0x11), other_key(32, 0x22);
   const int64_t now = nvr::nowUs();
-  media::MediaTicket t{"u1", kCamA, perm::LIVE | perm::PLAYBACK, now - kHour, now, now + 60 * kSec};
+  media::MediaTicket t{"u1", kCamA, perm::LIVE | perm::PLAYBACK, now - kHour, now, now + 60 * kSec, "s1"};
   const auto s = media::issueTicket(t, key);
   EXPECT_EQ(s.find_first_of("+/="), std::string::npos);  // base64url, 채움 없음
   std::string err;
@@ -216,6 +217,7 @@ TEST(MediaTicket, IssueVerifyRoundTripAndErrors) {
   EXPECT_EQ(v->ops, perm::LIVE | perm::PLAYBACK);
   EXPECT_EQ(v->from_us, now - kHour);
   EXPECT_EQ(v->to_us, now);
+  EXPECT_EQ(v->session, "s1");
 
   EXPECT_FALSE(media::verifyTicket(tamperLastChar(s), key, now, &err));
   EXPECT_TRUE(err == "bad_signature" || err == "malformed") << err;
@@ -230,10 +232,34 @@ TEST(MediaTicket, IssueVerifyRoundTripAndErrors) {
   EXPECT_EQ(err, "malformed");
 }
 
+// sid 가 없는 옛 형식 티켓은 서명이 맞아도 받지 않는다(R19.6).
+TEST(MediaTicket, TicketWithoutSessionIsRejected) {
+  ASSERT_EQ(kc_init(), KC_OK);
+  const std::vector<uint8_t> key(32, 0x11);
+  const int64_t now = nvr::nowUs();
+  auto b64url = [](std::span<const uint8_t> d) {
+    std::string s = nvr::base64Encode(d);
+    while (!s.empty() && s.back() == '=') s.pop_back();
+    for (char& c : s) c = c == '+' ? '-' : c == '/' ? '_' : c;
+    return s;
+  };
+  for (json extra : {json::object(), json{{"sid", ""}}, json{{"sid", 7}}}) {
+    json body{{"u", "u1"}, {"cam", kCamA}, {"ops", perm::LIVE}, {"from", 0}, {"to", 0}, {"exp", now + 60 * kSec}};
+    body.update(extra);
+    const std::string text = body.dump();
+    const std::string head = b64url({reinterpret_cast<const uint8_t*>(text.data()), text.size()});
+    uint8_t sig[32];
+    ASSERT_EQ(kc_hmac_sha256(key.data(), key.size(), reinterpret_cast<const uint8_t*>(head.data()), head.size(), sig), KC_OK);
+    std::string err;
+    EXPECT_FALSE(media::verifyTicket(head + "." + b64url(sig), key, now, &err)) << text;
+    EXPECT_EQ(err, "no_session") << text;
+  }
+}
+
 TEST_F(MediaServerTest, TicketHelloRejectsForgedExpiredAndOtherCamera) {
   const int64_t now = nvr::nowUs();
   const auto key = tickets_.current();
-  media::MediaTicket live{"u-watch", kCamA, perm::LIVE, 0, 0, now + 60 * kSec};
+  media::MediaTicket live{"u-watch", kCamA, perm::LIVE, 0, 0, now + 60 * kSec, sessionOf(watcher_)};
   const auto good = media::issueTicket(live, key);
 
   auto expectRejected = [&](const std::string& ticket) {
@@ -276,7 +302,7 @@ TEST_F(MediaServerTest, TicketHelloRejectsForgedExpiredAndOtherCamera) {
 TEST_F(MediaServerTest, TicketPlaybackRangeIsEnforced) {
   const int64_t t0 = nvr::dayStartUs("20261020") + 9 * kHour;
   synth_->write(kCamA, t0, 40);
-  media::MediaTicket pb{"u-watch", kCamA, perm::PLAYBACK, t0 + 10 * kSec, t0 + 20 * kSec, nvr::nowUs() + 60 * kSec};
+  media::MediaTicket pb{"u-watch", kCamA, perm::PLAYBACK, t0 + 10 * kSec, t0 + 20 * kSec, nvr::nowUs() + 60 * kSec, sessionOf(watcher_)};
   Client c(server_->port());
   c.send(proto::MsgType::Hello, {{"ticket", media::issueTicket(pb, tickets_.current())}});
   ASSERT_TRUE(c.next(proto::MsgType::HelloOk));
@@ -318,6 +344,7 @@ TEST_F(MediaServerTest, MediaEndpointIssuesTicketReflectingPermissions) {
   ASSERT_TRUE(lt);
   EXPECT_EQ(lt->user, "u-watch");
   EXPECT_EQ(lt->camera, kCamA);
+  EXPECT_EQ(lt->session, sessionOf(watcher_));
   EXPECT_EQ(lt->ops, perm::LIVE);
   EXPECT_LE(lt->exp_us, nvr::nowUs() + 60 * kSec);
 

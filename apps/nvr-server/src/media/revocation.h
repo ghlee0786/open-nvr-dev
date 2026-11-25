@@ -1,7 +1,7 @@
 #pragma once
 // Media 권한 회수 · 주기 재검증(PRD R8.8 · R13.6). 색인과 판정은 MediaServer 의 io 스레드에서만 돈다.
 //   색인: user_id → 연결 → 열린 스트림(stream_id · 카메라 · live/playback · 재생 위치).
-//   revokeUser: 연결마다 세션(토큰 연결) 또는 계정 상태(HELLO 티켓 연결)를 다시 보고, 잃었으면 ERROR{revoked, fatal:true}
+//   revokeUser: 연결마다 세션(HELLO 티켓 연결은 티켓의 sid 세션)을 다시 보고, 잃었으면 ERROR{revoked, fatal:true}
 //   뒤 연결을 닫는다. 살아 있으면 스트림마다 지금 권한으로 다시 평가해 잃은 것을 ERROR{revoked, stream_id, fatal:false}
 //   로 닫는다(티켓으로 연 스트림도 사용자의 지금 권한을 본다). 재생은 재생 하한을 다시 계산해 마지막으로 보낸 FRAME 이
 //   창 밖이면 닫는다. 회수마다 감사 perm.revoke(대상 = 사용자, detail = 카메라 · stream_id · 닫은 스트림 수).
@@ -40,7 +40,7 @@ void notePlaybackPosition(const std::vector<uint8_t>& msg, std::atomic<int64_t>&
 // 회수기가 연결에 시키는 일. Connection(media_server.cpp)이 구현하고, io 스레드에서만 불린다.
 class RevocableConnection {
  public:
-  // 다시 읽은 권한(roles 스냅숏)으로 바꾼다 — 그 뒤의 OPEN 도 이것으로 판정한다. 토큰 연결만 불린다.
+  // 다시 읽은 권한(roles 스냅숏)으로 바꾼다 — 그 뒤의 OPEN 도 이것으로 판정한다.
   // 세션이 잠겼으면(locked) ERROR{session_locked} 뒤 FRAME 을 멈추고(조작 잠금은 라이브 유지), 풀리면 다시 보낸다.
   virtual void refreshPrincipal(auth::Principal p) = 0;
   // 스트림을 닫고 ERROR{revoked, stream_id, fatal:false, details{reason, …}} 를 보낸다.
@@ -63,7 +63,7 @@ class Revocation {
   void start();
   void stop();
 
-  // 색인 — io 스레드에서만. token_hash 가 비면 HELLO 티켓 연결이다.
+  // 색인 — io 스레드에서만.
   void addConnection(RevocableConnection* c, const std::string& user_id, const std::string& token_hash);
   void addStream(RevocableConnection* c, uint32_t sid, RevocableStream s);
   void removeStream(RevocableConnection* c, uint32_t sid);

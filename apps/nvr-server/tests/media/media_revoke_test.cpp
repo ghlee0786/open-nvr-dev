@@ -135,8 +135,8 @@ TEST_F(MediaRevokeTest, DisabledAccountClosesTokenAndTicketConnections) {
   ASSERT_TRUE(tok.hello(watcher_));
   openLive(tok, 1, kCamA);
 
-  // HELLO 티켓으로 붙은 연결도 티켓 사용자의 계정 상태로 끊는다.
-  media::MediaTicket t{"u-watch", kCamA, perm::LIVE, 0, 0, nvr::nowUs() + 60 * kSec};
+  // HELLO 티켓으로 붙은 연결도 그 세션의 계정 상태로 끊는다.
+  media::MediaTicket t{"u-watch", kCamA, perm::LIVE, 0, 0, nvr::nowUs() + 60 * kSec, sessionOf(watcher_)};
   Client tkt(server_->port());
   tkt.send(proto::MsgType::Hello, {{"proto", 1}, {"ticket", media::issueTicket(t, std::vector<uint8_t>(32, 0x11))}});
   ASSERT_TRUE(tkt.next(proto::MsgType::HelloOk));

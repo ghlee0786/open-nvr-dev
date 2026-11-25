@@ -48,7 +48,7 @@ class MediaTlsTest : public MediaServerTest {
   asio::ssl::context* tls() { return &client_->asioClientContext(); }
 
   std::string ticket(const std::string& user, const std::string& cam, uint32_t ops, int64_t from = 0, int64_t to = 0) {
-    return media::issueTicket({user, cam, ops, from, to, nvr::nowUs() + 60 * kSec}, tickets_.current());
+    return media::issueTicket({user, cam, ops, from, to, nvr::nowUs() + 60 * kSec, sessionOf(watcher_)}, tickets_.current());
   }
   static bool isError(const proto::Message& m, uint32_t sid) {
     return m.header.type == proto::MsgType::Error && m.json()["stream_id"] == sid;

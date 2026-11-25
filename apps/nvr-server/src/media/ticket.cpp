@@ -53,8 +53,8 @@ void setError(std::string* error, const char* code) {
 }  // namespace
 
 std::string issueTicket(const MediaTicket& t, std::span<const uint8_t> key) {
-  const std::string body = nlohmann::json{{"u", t.user},       {"cam", t.camera}, {"ops", t.ops},
-                                          {"from", t.from_us}, {"to", t.to_us},   {"exp", t.exp_us}}
+  const std::string body = nlohmann::json{{"u", t.user},       {"sid", t.session}, {"cam", t.camera},  {"ops", t.ops},
+                                          {"from", t.from_us}, {"to", t.to_us},    {"exp", t.exp_us}}
                                .dump();
   const std::string head = b64url({reinterpret_cast<const uint8_t*>(body.data()), body.size()});
   const auto sig = mac(key, head);
@@ -86,6 +86,8 @@ std::optional<MediaTicket> verifyTicket(std::string_view ticket, std::span<const
   } catch (const nlohmann::json::exception&) {
     return setError(error, "malformed"), std::nullopt;
   }
+  if (const auto sid = j.find("sid"); sid != j.end() && sid->is_string()) t.session = sid->get<std::string>();
+  if (t.session.empty()) return setError(error, "no_session"), std::nullopt;
   if (now_us >= t.exp_us) return setError(error, "expired"), std::nullopt;
   return t;
 }

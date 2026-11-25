@@ -123,12 +123,8 @@ void Revocation::check(RevocableConnection* c, const std::optional<std::vector<s
   if (it == conns_.end()) return;
   const std::string user = it->second.user_id;
   try {
-    // 토큰 연결은 세션(존재 · 만료 · 사용자 활성)을, HELLO 티켓 연결은 티켓 사용자의 계정 상태(활성 · 잠금)를 본다.
-    std::optional<auth::Principal> p;
-    if (!it->second.token_hash.empty())
-      p = deps_.auth.validateHash(it->second.token_hash);
-    else if (!deps_.auth.lockedUntil(user))
-      p = deps_.auth.principalFor(user);
+    // 세션(존재 · 만료 · 사용자 활성)을 본다.
+    auto p = deps_.auth.validateHash(it->second.token_hash);
     if (!p) {
       const size_t n = it->second.streams.size();
       const std::string reason = fatalReason(user);
@@ -137,7 +133,7 @@ void Revocation::check(RevocableConnection* c, const std::optional<std::vector<s
       audit(user, nullptr, 0, reason, n);
       return;
     }
-    if (!it->second.token_hash.empty()) c->refreshPrincipal(*p);
+    c->refreshPrincipal(*p);
 
     struct Lost {
       uint32_t sid;

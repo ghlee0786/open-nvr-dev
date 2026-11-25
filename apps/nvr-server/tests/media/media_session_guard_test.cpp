@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 
+#include "media/endpoint_routes.h"
 #include "media_env.h"
 
 using namespace mediatest;
@@ -60,6 +61,44 @@ class MediaSessionGuardTest : public MediaServerTest {
 
   std::atomic<int64_t> skew_us_{0};
   bool certified_ = false;
+};
+
+// 미디어 티켓(R19.6 의 sid)도 그 티켓을 받은 세션의 잠금 · 종료를 따른다. 티켓은 REST 로 받는다.
+class MediaTicketGuardTest : public MediaSessionGuardTest {
+ protected:
+  void SetUp() override {
+    MediaSessionGuardTest::SetUp();
+    api_ = std::make_unique<api::ApiServer>(*auth_);
+    media::registerEndpointRoutes(*api_, *perms_, tickets_,
+                                  {"tcp://127.0.0.1:" + std::to_string(server_->port()), "node-1"});
+    ASSERT_TRUE(api_->start("127.0.0.1", nvr::test::allocatePort()));
+  }
+  void TearDown() override {
+    if (api_) api_->stop();
+    MediaSessionGuardTest::TearDown();
+  }
+  std::string ticketFor(const std::string& token, const std::string& mode) {
+    httplib::Client http("127.0.0.1", api_->port());
+    auto r = http.Get("/api/v1/cameras/" + kCamA + "/media-endpoint?mode=" + mode,
+                      httplib::Headers{{"Authorization", "Bearer " + token}});
+    EXPECT_TRUE(r && r->status == 200) << (r ? r->body : "연결 실패");
+    return r && r->status == 200 ? json::parse(r->body)["ticket"].get<std::string>() : "";
+  }
+  static json ticketHello(Client& c, const std::string& ticket) {
+    c.send(proto::MsgType::Hello, {{"proto", 1}, {"ticket", ticket}, {"client", "nvr-test/0.1"}});
+    auto m = c.next([](const proto::Message& m) {
+      return m.header.type == proto::MsgType::HelloOk || m.header.type == proto::MsgType::Error;
+    });
+    if (!m) return {{"code", "no_reply"}};
+    return m->header.type == proto::MsgType::Error ? m->json() : json();
+  }
+  void setLockMode(const std::string& mode) {
+    auto pol = auth_->policy();
+    pol.lock_mode = mode;
+    auth_->setPolicy(pol);
+  }
+
+  std::unique_ptr<api::ApiServer> api_;
 };
 
 class MediaRenameGuardTest : public MediaSessionGuardTest {
@@ -156,4 +195,66 @@ TEST_F(MediaSessionGuardTest, OperationLockKeepsLiveAndRefusesPlayback) {
   auto pb = errorFor(c, 3);
   ASSERT_TRUE(pb);
   EXPECT_EQ(pb->json()["code"], "session_locked");
+}
+
+// 잠그기 전에 받은 티켓은 잠근 뒤 HELLO 에서 막히고, 풀면 그 티켓으로 붙는다.
+TEST_F(MediaTicketGuardTest, TicketIssuedBeforeLockIsRefusedWhileLocked) {
+  const auto live = ticketFor(watcher_, "live");
+  ASSERT_TRUE(auth_->lock(watcher_));
+  {
+    Client c(server_->port());
+    auto e = ticketHello(c, live);
+    EXPECT_EQ(e["code"], "session_locked") << e.dump();
+    EXPECT_EQ(e["fatal"], true);
+    EXPECT_TRUE(c.waitClosed());
+  }
+  ASSERT_TRUE(auth_->unlock(watcher_, kPw));
+  Client c(server_->port());
+  EXPECT_TRUE(ticketHello(c, live).is_null());
+}
+
+// 조작 잠금은 media-endpoint 를 막지 않는다 — 잠긴 채 새로 받은 재생 티켓으로도 붙지 못한다.
+TEST_F(MediaTicketGuardTest, PlaybackTicketTakenDuringOperationLockIsRefused) {
+  setLockMode("operation");
+  ASSERT_TRUE(auth_->lock(watcher_));
+  const auto pb = ticketFor(watcher_, "playback");
+  Client c(server_->port());
+  auto e = ticketHello(c, pb);
+  EXPECT_EQ(e["code"], "session_locked") << e.dump();
+  EXPECT_TRUE(c.waitClosed());
+}
+
+// 티켓으로 붙은 연결도 그 세션이 잠기면 알림을 받고 재생 OPEN 이 거부되며, 세션이 끝나면 닫힌다.
+TEST_F(MediaTicketGuardTest, TicketConnectionFollowsItsSession) {
+  Client c(server_->port());
+  ASSERT_TRUE(ticketHello(c, ticketFor(watcher_, "live")).is_null());
+  openLive(c, 1);
+  ASSERT_TRUE(auth_->lock(watcher_));
+  auto e = sessionLocked(c);
+  ASSERT_TRUE(e);
+  EXPECT_EQ(e->json()["fatal"], false);
+  c.send(proto::MsgType::OpenPlayback, {{"stream_id", 3}, {"cameras", {kCamA}}, {"start_us", nvr::nowUs()}});
+  auto pb = errorFor(c, 3);
+  ASSERT_TRUE(pb);
+  EXPECT_EQ(pb->json()["code"], "session_locked");
+  ASSERT_TRUE(auth_->unlock(watcher_, kPw));
+  EXPECT_TRUE(framesResume(c, 1));
+
+  auth_->logout(watcher_);
+  auto gone = c.next([](const proto::Message& m) {
+    return m.header.type == proto::MsgType::Error && m.json()["code"] == "revoked";
+  });
+  ASSERT_TRUE(gone);
+  EXPECT_EQ(gone->json()["fatal"], true);
+  EXPECT_TRUE(c.waitClosed(10s));
+}
+
+// 끝난 세션이 받아 둔 티켓은 서명 · 만료가 맞아도 쓸 수 없다.
+TEST_F(MediaTicketGuardTest, TicketOfEndedSessionIsRefused) {
+  const auto live = ticketFor(watcher_, "live");
+  auth_->logout(watcher_);
+  Client c(server_->port());
+  auto e = ticketHello(c, live);
+  EXPECT_EQ(e["code"], "unauthorized") << e.dump();
+  EXPECT_TRUE(c.waitClosed());
 }

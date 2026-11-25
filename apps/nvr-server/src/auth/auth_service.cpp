@@ -881,6 +881,18 @@ std::optional<Principal> AuthService::validateHash(const std::string& h, Touch t
   return p;
 }
 
+std::optional<Principal> AuthService::validateSession(const std::string& session_id) {
+  After after;
+  std::optional<Principal> p;
+  {
+    std::lock_guard lk(db_.mutex());
+    auto rows = db_.query(std::string(kSessionSelect) + "WHERE s.session_id=?", {session_id});
+    if (!rows.empty()) p = evaluate(rows[0], policy(), now(), Touch::None, true, after);
+  }
+  run(after);
+  return p;
+}
+
 void AuthService::sweep() {
   After after;
   {

@@ -317,6 +317,13 @@ class MediaServerTest : public ::testing::Test {
     return r ? r->first : "";
   }
 
+  // 그 토큰의 세션 id(티켓의 sid)
+  std::string sessionOf(const std::string& token) {
+    auto p = auth_->validate(token);
+    EXPECT_TRUE(p);
+    return p ? p->session_id : "";
+  }
+
   // 구독 전에 GOP 하나를 넣어 GOP 캐시로 바로 받게 한다.
   void feedGop(const std::string& cam, int stream, int from = 0) {
     for (int i = from; i < from + 30; ++i) hub_->onFrame(cam, stream, liveFrame(i));

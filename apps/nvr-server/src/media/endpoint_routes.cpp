@@ -36,7 +36,7 @@ void registerEndpointRoutes(api::ApiServer& api, auth::PermissionEvaluator& perm
               if (!(perms.cameraPerms(p, cam) & need))
                 return api::sendError(res, 403, "forbidden", "이 카메라의 " + mode + " 권한이 없다");
               const int64_t now = nvr::nowUs();
-              MediaTicket t{p.user_id, cam, need, 0, 0, now + kTicketLifetimeUs};
+              MediaTicket t{p.user_id, cam, need, 0, 0, now + kTicketLifetimeUs, p.session_id};
               json range_from = nullptr, range_to = nullptr;
               if (need == perm::PLAYBACK) {
                 const auto from = param(req, "from", 0);

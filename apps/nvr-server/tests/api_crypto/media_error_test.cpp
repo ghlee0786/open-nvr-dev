@@ -39,7 +39,7 @@ TEST_F(MediaCryptoErrorTest, HelloInErrorIsRefusedAndServerSurvives) {
   Client open(server_->port());
   ASSERT_TRUE(open.hello(watcher_));  // 이미 붙은 연결도 함께 산다
   const std::string ticket =
-      media::issueTicket({"u-watch", kCamA, perm::LIVE, 0, 0, nvr::nowUs() + 60 * kSec}, tickets_.current());
+      media::issueTicket({"u-watch", kCamA, perm::LIVE, 0, 0, nvr::nowUs() + 60 * kSec, sessionOf(watcher_)}, tickets_.current());
 
   kc_test_inject_failure(KC_INJECT_SELFTEST_KAT);
   EXPECT_NE(kc_selftest(), KC_OK);

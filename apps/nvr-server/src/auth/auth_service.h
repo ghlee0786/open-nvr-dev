@@ -167,6 +167,8 @@ class AuthService {
   std::optional<Principal> validate(const std::string& token, Touch touch = Touch::None);
   // validate 와 같되 토큰 대신 tokenHash(token) 로 — Media 주기 재검증이 원본 토큰을 쥐고 있지 않게(PRD R8.8).
   std::optional<Principal> validateHash(const std::string& token_hash, Touch touch = Touch::None);
+  // validate 와 같되 세션 id 로 — 미디어 티켓의 sid(PRD R19.6).
+  std::optional<Principal> validateSession(const std::string& session_id);
   void logout(const std::string& token);
   // 세션을 잠근다(수동). 없는 세션이면 false.
   bool lock(const std::string& token);

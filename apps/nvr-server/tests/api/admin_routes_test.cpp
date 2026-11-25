@@ -496,6 +496,7 @@ TEST_F(AdminRoutesTest, MediaEndpointsBatchChecksEachCamera) {
     ASSERT_TRUE(t);
     EXPECT_EQ(t->camera, r["items"][i]["camera"].get<std::string>());
     EXPECT_EQ(t->ops, nvr::perm::LIVE);
+    EXPECT_FALSE(t->session.empty());
   }
   EXPECT_EQ(r["items"][2]["error"]["code"], "forbidden");  // 없는 카메라
 
