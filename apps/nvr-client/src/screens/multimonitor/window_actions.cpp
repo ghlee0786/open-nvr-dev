@@ -1,7 +1,6 @@
 #include "screens/multimonitor/window_actions.h"
 
 #include <QAction>
-#include <QEvent>
 #include <QKeySequence>
 #include <QSettings>
 
@@ -23,62 +22,22 @@ const QString kAlarmKey = QStringLiteral("monitors/alarm_monitor");
 
 QSettings clientIni() { return QSettings(appDataDir() + QStringLiteral("/client.ini"), QSettings::IniFormat); }
 
-const QString kMainKey = QStringLiteral("monitors/main_monitor");
-
 std::vector<MonitorItem> currentItems(monitors::WindowManager* windows) {
   if (!windows || !windows->screenSource()) return {};
   const monitors::ScreenSource* src = windows->screenSource();
-  return monitorItems(src->screens(), src->primary(), windows->windows(), rememberedScreens());
+  return monitorItems(src->screens(), src->primary(), windows->windows(), loadAlarmMonitor());
 }
 
-std::optional<monitors::ScreenRef> loadRef(const QString& key) {
-  const QString text = clientIni().value(key).toString();
+}  // namespace
+
+std::optional<monitors::ScreenRef> loadAlarmMonitor() {
+  const QString text = clientIni().value(kAlarmKey).toString();
   if (text.isEmpty()) return std::nullopt;
   const auto j = nlohmann::json::parse(text.toStdString(), nullptr, false);
   if (j.is_discarded() || !j.is_object()) return std::nullopt;
   const monitors::ScreenRef ref = portableRef(monitors::screenRefFromJson(j));
   if (isEmptyRef(ref)) return std::nullopt;
   return ref;
-}
-
-}  // namespace
-
-std::optional<monitors::ScreenRef> loadAlarmMonitor() { return loadRef(kAlarmKey); }
-
-std::optional<monitors::ScreenRef> loadMainMonitor() { return loadRef(kMainKey); }
-
-void saveMainMonitor(const std::optional<monitors::ScreenRef>& ref) {
-  QSettings ini = clientIni();
-  if (ref && !isEmptyRef(*ref))
-    ini.setValue(kMainKey, QString::fromStdString(monitors::toJson(portableRef(*ref)).dump()));
-  else
-    ini.remove(kMainKey);
-}
-
-std::vector<monitors::ScreenRef> rememberedScreens() {
-  std::vector<monitors::ScreenRef> out;
-  if (auto alarm = loadAlarmMonitor()) out.push_back(*alarm);
-  if (auto main = loadMainMonitor()) out.push_back(*main);
-  return out;
-}
-
-void WindowActions::forgetMainMonitor() {
-  main_forgot_ = true;
-  saveMainMonitor(std::nullopt);
-}
-
-bool WindowActions::eventFilter(QObject* watched, QEvent* event) {
-  if (watched == ctx_.window && event->type() == QEvent::Close && !main_forgot_ && ctx_.windows &&
-      ctx_.windows->screenSource()) {
-    const auto now = ctx_.windows->screenSource()->screens();
-    const QPoint c = ctx_.window->frameGeometry().center();
-    for (const monitors::ScreenRef& s : now)
-      if (s.geometry.contains(c)) {
-        saveMainMonitor(s);
-        break;
-      }
-  }
-  return QObject::eventFilter(watched, event);
 }
 
 void WindowActions::setAlarmMonitor(const std::optional<monitors::ScreenRef>& ref) {
@@ -98,7 +57,6 @@ QString sendActionId(int number) { return QStringLiteral("window.send.%1").arg(n
 
 WindowActions::WindowActions(const ScreenContext& ctx, QObject* parent) : QObject(parent), ctx_(ctx) {
   alarm_ = loadAlarmMonitor();
-  if (ctx_.window) ctx_.window->installEventFilter(this);
   if (!ctx_.actions) return;
   const auto add = [this](const QString& id, const QString& name, const char* key, actions::Scope scope) {
     return ctx_.actions->add({id, name, QKeySequence::fromString(QLatin1StringView(key)), scope});

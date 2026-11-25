@@ -1,6 +1,7 @@
 {
   "name": "s3-sb7-multimonitor",
   "description": "SB7 멀티 모니터의 창 배치(S3) 쪽: Ctrl+Shift+W 로 열기 → 모니터 칩 · 창 칩 · 저장 상태(✓ 서버에 저장됨) → 분리 창이 없으면 빈 상태 + [기억 지우기] 꺼짐(이유 툴팁) → 모니터 1 고르기 · 역할 기본 = 일반 → 탭 메뉴(탭이 있는 모니터 1 은 없음 · 보낸 뒤 전체 화면 켬) → [식별] 켜고 끄기 → 비교 이미지 → Esc 로 닫기. 실제로 분리하지 않는다 — 드라이버가 분리 창을 닫을 수 없어(분리 창 objectName · 닫기 명령 없음) 서버 레이아웃에 창이 남아 다음 시나리오에 섞인다",
+  "needs_focus": true,
   "steps": [
     { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
     { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
@@ -24,7 +25,7 @@
     { "note": "닫기 링크 — [닫기] 버튼(Esc 와 같은 동작)은 s3-alarm-role · s3-tab-menu 에서 누르고, 오프스크린 단위 시험 CloseButtonClosesAndRestoresCrumb 이 확인", "cmd": "state", "objectName": "S3-close", "expect": { "enabled": true } },
     { "note": "S3-05 — 지정이 없으면 일반", "cmd": "state", "objectName": "S3-05-normal", "expect": { "checked": true } },
     { "cmd": "state", "objectName": "S3-05-fallback", "expect": { "visible": false } },
-    { "note": "S3-03 탭 메뉴 — 탭이 있는 모니터 1 은 없음", "cmd": "state", "objectName": "S3-03-send-1", "expect": { "visible": false } },
+    { "note": "S3-03 탭 메뉴 — 탭이 있는 모니터 1 은 없음(단추를 만들지 않는다)", "cmd": "wait", "objectName": "S3-03-send-1", "property": "visible", "value": false, "timeout_ms": 3000 },
     { "cmd": "state", "objectName": "S3-03-detach", "expect": { "enabled": true } },
     { "cmd": "state", "objectName": "S3-03-fullscreen", "expect": { "checked": true } },
     { "note": "toggleIdentify", "cmd": "click", "objectName": "S3-01-identify" },

@@ -5,7 +5,6 @@
 #include <QAccessible>
 #include <QAction>
 #include <QApplication>
-#include <QCloseEvent>
 #include <QDir>
 #include <QHeaderView>
 #include <QTableView>
@@ -16,6 +15,7 @@
 #include <QLabel>
 #include <QPainter>
 #include <QPushButton>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QStandardItemModel>
 #include <QTest>
@@ -32,9 +32,13 @@
 #include "actions/action_registry.h"
 #include "common/json_util.h"
 #include "common/layout_remote.h"
+#include "common/paths.h"
 #include "layout/layout_model.h"
 #include "layout/layout_sync.h"
 #include "monitors/window_manager.h"
+#include "net/rest_client.h"
+#include "net/session_manager.h"
+#include "screens/alarm/alarm_console.h"
 #include "screens/installers.h"
 #include "screens/multimonitor/arrange_logic.h"
 #include "screens/multimonitor/arrange_screen.h"
@@ -43,6 +47,7 @@
 #include "screens/multimonitor/window_actions.h"
 #include "ui/metrics.h"
 #include "screens/screen_host.h"
+#include "support/fake_http_server.h"
 #include "support/qt_test_util.h"
 #include "ui/app_bar.h"
 #include "ui/main_window.h"
@@ -83,6 +88,7 @@ class FakeRemote : public ILayoutRemote {
  public:
   json server = json{{"version", 0}};
   bool is_online = true;
+  json conflict;  // 있으면 다음 put 은 409 와 함께 이 판을 준다
   void fetch(std::function<void(LayoutRemoteResult)> done) override {
     QTimer::singleShot(0, this, [this, done] {
       LayoutRemoteResult r;
@@ -96,6 +102,9 @@ class FakeRemote : public ILayoutRemote {
       LayoutRemoteResult r;
       if (!is_online) {
         r.status = LayoutRemoteResult::Status::Offline;
+      } else if (!conflict.is_null()) {
+        r.status = LayoutRemoteResult::Status::Conflict;
+        r.layout = server = std::exchange(conflict, json());
       } else {
         const int64_t next = server.value("version", int64_t{0}) + 1;
         server = layout;
@@ -261,7 +270,6 @@ class MultiMonitorFidelity : public ::testing::Test {
 };
 
 TEST_F(MultiMonitorFidelity, GrabsCanvasInitialState) {
-  saveMainMonitor(kDell);  // 지난 실행을 모니터 1 에서 끝냈다 → 메인 줄 "✓ 시리얼 일치"
   // 메인 창 = 최대화(캔버스 모드 열 "최대화") — 작업 영역 1440×900 으로 본다
   window.showMaximized();
   ASSERT_TRUE(test::waitUntil([&] { return window.isMaximized() && window.size() == QSize(1440, 900); }, 10000))
@@ -307,9 +315,9 @@ TEST_F(MultiMonitorFidelity, GrabsCanvasInitialState) {
   }
   // AppBar 위치 표시 — 캔버스 crumb "관제센터 A › 창 배치"
   EXPECT_EQ(window.appBar()->findChild<QLabel*>(QStringLiteral("appCrumb"))->text(), QStringLiteral("관제센터 A › 창 배치"));
-  // 결과 칸 — 캔버스: 메인 · w2 시리얼 일치, w3 못 찾음
+  // 결과 칸 — 캔버스: w2 시리얼 일치, w3 못 찾음. 메인 창은 복원하지 않으므로 결과가 없다
   EXPECT_EQ(s->rows()->item(0, 2)->text(), QStringLiteral("#1 DELL U2723QE · 5CD2341KX"));
-  EXPECT_EQ(s->rows()->item(0, 4)->text(), QStringLiteral("✓ 시리얼 일치"));
+  EXPECT_EQ(s->rows()->item(0, 4)->text(), QStringLiteral("—"));
   EXPECT_EQ(s->rows()->item(1, 4)->text(), QStringLiteral("✓ 시리얼 일치"));
   EXPECT_EQ(s->rows()->item(2, 4)->text(), QStringLiteral("⚠ 못 찾음 → 주 모니터 · 창 모드"));
   EXPECT_EQ(find<QLabel>(s, "S3-head-windows")->text(), QStringLiteral("창 3"));
@@ -612,9 +620,8 @@ TEST_F(MultiMonitorFidelity, Sb7DetachRestartMissingMonitorAndReturn) {
 }
 
 // askForget · cancelForget · doForget — 확인 줄(alertdialog · 영향 = 머리 칩과 같은 "창 3") · 취소 · Esc 는 아무것도 바꾸지 않음 ·
-// 지우면 저장 상태 글자 · 메인 창 기억도 지움
+// 지우면 저장 상태 글자
 TEST_F(MultiMonitorFidelity, ForgetConfirmCancelAndDo) {
-  saveMainMonitor(kDell);
   ArrangeScreen* s = open();
   auto* confirm = find(s, "S3-06-confirm");
   EXPECT_FALSE(confirm->isVisible());
@@ -647,25 +654,169 @@ TEST_F(MultiMonitorFidelity, ForgetConfirmCancelAndDo) {
   ASSERT_TRUE(test::waitUntil([&] { return find<QLabel>(s, "S3-06-save")->text() == QStringLiteral("✓ 기억 지움 · 다음 실행부터"); },
                               10000))
       << find<QLabel>(s, "S3-06-save")->text().toStdString();
-  EXPECT_FALSE(loadMainMonitor().has_value());
-  EXPECT_EQ(s->rows()->item(0, 2)->text(), QStringLiteral("기억 없음"));
-  EXPECT_EQ(s->rows()->item(0, 4)->text(), QStringLiteral("✓ 기억 지움 · 다음 실행부터 주 모니터"));
+  EXPECT_EQ(s->rows()->item(1, 2)->text(), QStringLiteral("기억 없음"));
 }
 
-// 메인 줄 — 기억한 모니터(지난 실행을 끝낼 때) · 결과. 기억이 없으면 처음 실행, 다른 모니터면 ⚠
-TEST_F(MultiMonitorFidelity, MainRowComparesRememberedMonitor) {
+// 메인 줄 — 메인 창의 모니터는 기억하지도 복원하지도 않는다: 지금 모니터와 "—", 경고 없음, ini 에 아무것도 남기지 않는다
+TEST_F(MultiMonitorFidelity, MainRowShowsCurrentMonitorWithoutMemory) {
+  QSettings ini(appDataDir() + QStringLiteral("/client.ini"), QSettings::IniFormat);
+  ini.setValue(QStringLiteral("monitors/main_monitor"), QString::fromStdString(monitors::toJson(kLg).dump()));  // 앞 판이 남긴 값
+  ini.sync();
   ArrangeScreen* s = open();
-  EXPECT_EQ(s->rows()->item(0, 4)->text(), QStringLiteral("✓ 처음 실행 · 끝낼 때 기억"));
-  saveMainMonitor(kLg);  // 지난 실행은 모니터 2 에서 끝냈는데 지금은 모니터 1
-  s->refresh();
-  EXPECT_EQ(s->rows()->item(0, 2)->text(), QStringLiteral("#2 LG 27UL850 · 106NTKF4A"));
-  EXPECT_EQ(s->rows()->item(0, 4)->text(), QStringLiteral("⚠ 다른 모니터에 열림"));
-  EXPECT_EQ(s->rows()->item(0, 4)->foreground().color(), ui::ThemeManager::instance().color(u"evt"));
-  // 메인 창을 닫으면(앱 끝) 지금 모니터를 기억한다 — 닫기 이벤트만 보낸다(창을 실제로 닫으면 앱 끝 처리가 돈다)
-  QCloseEvent close_event;
-  QCoreApplication::sendEvent(&window, &close_event);
-  ASSERT_TRUE(loadMainMonitor().has_value());
-  EXPECT_EQ(loadMainMonitor()->serial, "5CD2341KX");
+  EXPECT_EQ(s->rows()->item(0, 2)->text(), QStringLiteral("#1 DELL U2723QE · 5CD2341KX"));
+  EXPECT_EQ(s->rows()->item(0, 4)->text(), QStringLiteral("—"));
+  EXPECT_EQ(s->rows()->item(0, 4)->foreground().color(), ui::ThemeManager::instance().color(u"tx3"));
+  EXPECT_EQ(find<QLabel>(s, "S3-head-monitors")->text(), QStringLiteral("모니터 2/3 연결"));
+}
+
+// S3-05 지정은 client.ini 의 monitors/alarm_monitor 에 남고, 다시 시작한 창 배치와 알람 콘솔(S16)이 같은 지정을 읽는다
+TEST_F(MultiMonitorFidelity, AlarmMonitorSurvivesRestartAndReachesConsole) {
+  ArrangeScreen* s = open();
+  s->selectMonitor(2);
+  find<QPushButton>(s, "S3-05-alarm")->click();
+  const QString path = appDataDir() + QStringLiteral("/client.ini");
+  // 두 화면이 나눠 쓰는 계약 — 파일 · 키 · 값 모양을 글자 그대로 확인한다
+  const json saved = json::parse(QSettings(path, QSettings::IniFormat).value(QStringLiteral("monitors/alarm_monitor")).toString().toStdString(), nullptr, false);
+  ASSERT_TRUE(saved.is_object());
+  EXPECT_EQ(saved.value("serial", ""), "106NTKF4A");
+  EXPECT_EQ(saved.value("name", ""), "LG 27UL850");
+  EXPECT_EQ(saved["geometry"], json::array({2560, 180, 1920, 1080}));
+
+  // 다시 시작 — 새 동작 객체 · 새 화면
+  WindowActions again({nullptr, nullptr, &model, nullptr, nullptr, &window, windows.get(), nullptr, &host});
+  ASSERT_TRUE(again.alarmMonitor().has_value());
+  EXPECT_EQ(again.alarmMonitor()->serial, "106NTKF4A");
+  ArrangeScreen fresh({nullptr, nullptr, &model, nullptr, nullptr, &window, windows.get(), nullptr, &host}, &again, &window);
+  fresh.refresh();
+  EXPECT_EQ(fresh.alarmNumber(), 2);
+
+  // 알람 콘솔 — 같은 ini 로
+  net::RestClient rest;
+  const auto console = [&] {
+    screens::alarm::AlarmConsole::Deps d;
+    d.rest = &rest;
+    d.user = QStringLiteral("me");
+    d.settings_path = path;
+    d.screens = [this] { return screens.screens(); };
+    d.reload_ms = 600000;
+    d.app_bar = false;
+    return std::make_unique<screens::alarm::AlarmConsole>(std::move(d));
+  };
+  auto c1 = console();
+  EXPECT_TRUE(c1->alarmMonitorAssigned());
+  EXPECT_TRUE(c1->alarmMonitorConnected());
+  EXPECT_EQ(c1->alarmMonitorNumber(), 2);
+  // 앞서 S3 가 쓴 값이 아니라 다른 쪽에서 쓴 값도 S3 가 같은 키로 읽는다
+  QSettings(path, QSettings::IniFormat).setValue(QStringLiteral("monitors/alarm_monitor"), QString::fromStdString(monitors::toJson(kDell).dump()));
+  ASSERT_TRUE(loadAlarmMonitor().has_value());
+  EXPECT_EQ(loadAlarmMonitor()->serial, "5CD2341KX");
+  // 풀면 키가 사라진다
+  s->selectMonitor(2);
+  find<QPushButton>(s, "S3-05-normal")->click();
+  EXPECT_FALSE(QSettings(path, QSettings::IniFormat).contains(QStringLiteral("monitors/alarm_monitor")));
+  EXPECT_FALSE(console()->alarmMonitorAssigned());
+}
+
+// 같은 모델이지만 시리얼이 다른 모니터는 알람 모니터가 아니다 — 연결 안 됨 + 주 창 팝업 안내(콘솔도 같은 판정).
+// 분리 창 복원(S3-04)은 그대로 이름으로 찾는다.
+TEST_F(MultiMonitorFidelity, AlarmMonitorSameModelOtherSerialIsNotConnected) {
+  ArrangeScreen* s = open();
+  s->selectMonitor(2);
+  find<QPushButton>(s, "S3-05-alarm")->click();
+  ASSERT_EQ(s->alarmNumber(), 2);
+  const ScreenRef twin = ref("OTHER-SERIAL", "LG 27UL850", kLg.geometry);
+  screens.set({kDell, twin});
+  ASSERT_TRUE(test::waitUntil([&] { return s->alarmNumber() > 2; }, 10000)) << s->alarmNumber();
+  const int alarm = s->alarmNumber();
+  EXPECT_TRUE(s->map()->box(2)->property("connected").toBool());
+  EXPECT_FALSE(s->map()->box(2)->property("alarm").toBool());
+  ASSERT_NE(s->map()->box(alarm), nullptr);
+  EXPECT_FALSE(s->map()->box(alarm)->property("connected").toBool());
+  EXPECT_TRUE(s->map()->box(alarm)->property("alarm").toBool());
+  s->selectMonitor(alarm);
+  EXPECT_TRUE(find(s, "S3-05-fallback")->isVisible());
+  EXPECT_EQ(find<QLabel>(s, "S3-01-detail-serial")->text(), QStringLiteral("106NTKF4A"));
+  s->selectMonitor(2);
+  EXPECT_TRUE(find<QPushButton>(s, "S3-05-normal")->isChecked());
+  EXPECT_FALSE(find(s, "S3-05-fallback")->isVisible());
+  EXPECT_EQ(s->rows()->item(1, 4)->text(), QStringLiteral("✓ 이름 일치"));  // w2 는 S3-04 순서대로 그 모니터에
+
+  net::RestClient rest;
+  screens::alarm::AlarmConsole::Deps d;
+  d.rest = &rest;
+  d.settings_path = appDataDir() + QStringLiteral("/client.ini");
+  d.screens = [this] { return screens.screens(); };
+  d.app_bar = false;
+  screens::alarm::AlarmConsole console(std::move(d));
+  EXPECT_TRUE(console.alarmMonitorAssigned());
+  EXPECT_FALSE(console.alarmMonitorConnected());
+}
+
+// 주 창 팝업 안내는 빠진 알람 모니터에만 — 빠졌어도 알람 모니터가 아니면 없다
+TEST_F(MultiMonitorFidelity, FallbackOnlyForMissingAlarmMonitor) {
+  ArrangeScreen* s = open();
+  s->selectMonitor(3);  // Samsung — 기억만 하는 모니터, 알람 아님
+  ASSERT_EQ(find<QLabel>(s, "S3-01-detail-state")->text(), QStringLiteral("○ 연결 안 됨"));
+  EXPECT_FALSE(find(s, "S3-05-fallback")->isVisible());
+  find<QPushButton>(s, "S3-05-alarm")->click();  // 빠진 모니터도 지정할 수 있다
+  EXPECT_TRUE(find(s, "S3-05-fallback")->isVisible());
+  s->selectMonitor(1);
+  EXPECT_FALSE(find(s, "S3-05-fallback")->isVisible());
+}
+
+// 서버 전환 중에는 잠긴 단추를 지나쳐 온 요청(끌어 놓기 · 확인 줄 · 새 창)도 아무것도 하지 않는다
+TEST_F(MultiMonitorFidelity, ServerSwitchIgnoresRequestsThatSlipThrough) {
+  ArrangeScreen* s = open();
+  s->setServerSwitching(true);
+  emit s->map()->windowDropped(b, 1);
+  emit find<QPushButton>(s, "S3-06-yes")->clicked();
+  emit find<QPushButton>(s, "S3-02-detach")->clicked();
+  QApplication::processEvents();
+  EXPECT_EQ(windows->toJson()[0]["screen"]["serial"], "106NTKF4A");
+  EXPECT_EQ(windows->windowForTab(a), nullptr);
+  s->setServerSwitching(false);
+  emit s->map()->windowDropped(b, 1);  // 풀리면 옮긴다
+  ASSERT_TRUE(test::waitUntil([&] { return windows->toJson()[0]["screen"]["serial"] == "5CD2341KX"; }, 10000)) << windows->toJson().dump();
+}
+
+// 세션이 장애 조치에 들어가면 스스로 잠그고, Online 으로 돌아오면 푼다
+TEST_F(MultiMonitorFidelity, SessionFailoverLocksScreen) {
+  test::FakeHttpServer http;
+  ASSERT_TRUE(http.listen());
+  http.route("POST", "/api/v1/auth/login", [&](const test::FakeHttpServer::Request&) {
+    return test::FakeHttpServer::Response::json(
+        200, {{"token", "t"}, {"user", {{"id", "u1"}, {"username", "u"}}}, {"permissions", json::array()},
+              {"cluster", {{"nodes", json::array({{{"id", "A"}, {"url", ss(http.url().toString())}, {"role", "active"}}})}}}});
+  });
+  http.route("GET", "/api/v1/events/stream", [](const auto&) { return test::FakeHttpServer::Response::sseStream(); });
+  net::SessionManager session;
+  session.login({http.url().toString()}, QStringLiteral("u"), QStringLiteral("비밀번호-1234"));
+  ASSERT_TRUE(test::waitUntil([&] { return session.state() == net::SessionManager::State::Online; }, 10000));
+  WindowActions acts({&session, nullptr, &model, nullptr, nullptr, &window, windows.get(), nullptr, &host});
+  ArrangeScreen s({&session, nullptr, &model, nullptr, nullptr, &window, windows.get(), nullptr, &host}, &acts, &window);
+  EXPECT_FALSE(s.serverSwitching());
+  session.reportConnectionLost(QStringLiteral("시험"));
+  EXPECT_EQ(session.state(), net::SessionManager::State::Reconnecting);
+  EXPECT_TRUE(s.serverSwitching());
+  ASSERT_TRUE(test::waitUntil([&] { return session.state() == net::SessionManager::State::Online; }, 15000));
+  EXPECT_FALSE(s.serverSwitching());
+}
+
+// 409 — 다른 PC 의 변경과 합쳐 저장되면 그렇게 알린다
+TEST_F(MultiMonitorFidelity, ConflictMergeIsShown) {
+  ArrangeScreen* s = open();
+  auto* save = find<QLabel>(s, "S3-06-save");
+  ASSERT_TRUE(test::waitUntil([&] { return save->property("saveKind").toString() == QStringLiteral("saved"); }, 10000));
+  layout::Layout other = layout::fromJson(remote.server);
+  for (layout::Tab& t : other.tabs)
+    if (qs(t.id) == c) t.name = "다른 PC 이름";
+  remote.conflict = layout::toJson(other);
+  remote.conflict["version"] = remote.server.value("version", 0) + 1;
+  model.setTabInRotation(b, false);
+  ASSERT_TRUE(test::waitUntil([&] { return save->property("saveKind").toString() == QStringLiteral("merged"); }, 15000))
+      << save->text().toStdString();
+  EXPECT_TRUE(save->text().startsWith(QStringLiteral("✓ 다른 PC 의 변경을 합침")));
+  EXPECT_EQ(model.tab(c)->name, "다른 PC 이름");
 }
 
 // 오류 상태 — 모니터 목록이 비면 원인 줄 + [다시 시도], 직전 배치도 · 창 목록은 흐리게 그대로. 다시 읽으면 돌아온다
@@ -760,6 +911,41 @@ TEST_F(MultiMonitorFidelity, SaveFailureDiscardRestoresSavedArrangement) {
   ASSERT_TRUE(test::waitUntil([&] { return save->property("saveKind").toString() == QStringLiteral("discarded"); }, 10000))
       << save->text().toStdString();
   EXPECT_FALSE(discard->isVisible());
+}
+
+// [버리기] 는 창 배치만 되돌린다 — 배치가 그대로면 내밀지 않고, 다른 저장 실패가 남으면 ⚠ 를 덮지 않는다
+TEST_F(MultiMonitorFidelity, DiscardKeepsOtherUnsavedChangesWarning) {
+  QObject::connect(windows.get(), &monitors::WindowManager::windowsChanged, &model,
+                   [this] { model.setWindows(windows->toJson()); });
+  model.setWindows(windows->toJson());
+  ArrangeScreen* s = open();
+  auto* save = find<QLabel>(s, "S3-06-save");
+  const auto kind = [&] { return save->property("saveKind").toString(); };
+  ASSERT_TRUE(test::waitUntil([&] { return kind() == QStringLiteral("saved"); }, 10000)) << save->text().toStdString();
+  auto* discard = find<QPushButton>(s, "S3-06-discard");
+  auto* retry = find<QPushButton>(s, "S3-06-retry");
+
+  // 순환만 바꿔 저장하지 못했다 — 되돌릴 배치가 없다
+  remote.is_online = false;
+  model.setTabInRotation(b, false);
+  ASSERT_TRUE(test::waitUntil([&] { return kind() == QStringLiteral("failed"); }, 15000)) << save->text().toStdString();
+  EXPECT_FALSE(discard->isVisible());
+  EXPECT_TRUE(retry->isVisible());
+
+  // 배치도 바꿨다 — 버리면 배치만 돌아가고 순환은 여전히 저장 안 됨
+  windows->sendTab(b, 0, false);
+  ASSERT_TRUE(test::waitUntil([&] { return discard->isVisible(); }, 10000));
+  discard->click();
+  ASSERT_TRUE(test::waitUntil([&] { return windows->toJson()[0]["screen"]["serial"] == "106NTKF4A"; }, 10000));
+  ASSERT_TRUE(test::waitUntil([&] { return !discard->isVisible(); }, 10000));
+  EXPECT_EQ(kind(), QStringLiteral("failed")) << save->text().toStdString();
+  EXPECT_TRUE(save->property("warn").toBool());
+  EXPECT_TRUE(retry->isVisible());
+
+  // 다시 올라가면 저장됨
+  remote.is_online = true;
+  retry->click();
+  ASSERT_TRUE(test::waitUntil([&] { return kind() == QStringLiteral("saved"); }, 10000)) << save->text().toStdString();
 }
 
 // 상태 기호는 글자에서 떼어 아이콘으로 그린다(글자는 그대로 · 앞 기호만)

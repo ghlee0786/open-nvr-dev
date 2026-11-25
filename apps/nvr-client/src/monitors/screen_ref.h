@@ -44,6 +44,10 @@ struct ScreenResolution {
 // 같은 serial · name 이 여럿이면 want.index 와 같은 위치, 없으면 geometry 중심이 가장 가까운 것. 빈 문자열은 맞추지 않는다.
 ScreenResolution resolveScreen(const ScreenRef& want, const std::vector<ScreenRef>& screens, int primary);
 
+// 역할(알람 모니터, S3-05)로 지정한 모니터를 screens 에서 찾는다. 못 찾으면 nullopt(연결 안 됨 — 주 모니터로 물러서지 않는다).
+// 순서는 resolveScreen 과 같되, 양쪽에 시리얼이 있고 다르면 같은 모델 · 같은 좌표여도 그 모니터가 아니다.
+std::optional<int> findAssignedScreen(const ScreenRef& want, const std::vector<ScreenRef>& screens);
+
 nlohmann::json toJson(const ScreenRef& s);
 ScreenRef screenRefFromJson(const nlohmann::json& j);
 nlohmann::json toJson(const WindowSpec& w);

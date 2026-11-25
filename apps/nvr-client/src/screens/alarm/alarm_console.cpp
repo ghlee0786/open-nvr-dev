@@ -1818,28 +1818,18 @@ std::vector<monitors::ScreenRef> AlarmConsole::currentScreens() const {
   return out;
 }
 
-namespace {
-// 지정한 모니터를 지금 화면 목록에서 — 주 모니터로 물러선 것(Primary)은 찾지 못한 것이다
-std::optional<int> findMonitor(const monitors::ScreenRef& want, const std::vector<monitors::ScreenRef>& screens) {
-  if (screens.empty()) return std::nullopt;
-  const monitors::ScreenResolution r = monitors::resolveScreen(want, screens, 0);
-  if (r.match == monitors::ScreenMatch::Primary || r.index < 0) return std::nullopt;
-  return r.index;
-}
-}  // namespace
-
 bool AlarmConsole::alarmMonitorAssigned() const { return assignedMonitor().has_value(); }
 
 int AlarmConsole::alarmMonitorNumber() const {
   const auto ref = assignedMonitor();
   if (!ref) return 0;
-  if (const auto at = findMonitor(*ref, currentScreens())) return *at + 1;
+  if (const auto at = monitors::findAssignedScreen(*ref, currentScreens())) return *at + 1;
   return ref->index >= 0 ? ref->index + 1 : 0;  // 빠져 있으면 기억한 번호
 }
 
 bool AlarmConsole::alarmMonitorConnected() const {
   const auto ref = assignedMonitor();
-  return ref && findMonitor(*ref, currentScreens()).has_value();
+  return ref && monitors::findAssignedScreen(*ref, currentScreens()).has_value();
 }
 
 QScreen* AlarmConsole::alarmScreen() const {
@@ -1849,7 +1839,7 @@ QScreen* AlarmConsole::alarmScreen() const {
   std::vector<monitors::ScreenRef> now;
   const QList<QScreen*> screens = QGuiApplication::screens();
   for (QScreen* s : screens) now.push_back(monitors::describe(s));
-  const auto at = findMonitor(*ref, now);
+  const auto at = monitors::findAssignedScreen(*ref, now);
   return at && *at < screens.size() ? screens[*at] : nullptr;
 }
 
