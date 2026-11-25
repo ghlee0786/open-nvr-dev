@@ -47,18 +47,22 @@ std::optional<Authority> authorityOf(const std::string& url) {
   a.begin = sep + 3;
   a.end = std::min(url.find('/', a.begin), url.size());
   const std::string_view auth(url.data() + a.begin, a.end - a.begin);
-  a.userinfo = auth.find('@') != std::string_view::npos;
-  if (!auth.empty() && auth.front() == '[') {
-    const size_t close = auth.find(']');
+  // 호스트는 마지막 @ 뒤 — RTSP 수집(rtsp_client parseUrl)과 같이 자른다. 계정 부분의 ':' 를 포트로 세지 않는다.
+  const size_t at = auth.rfind('@');
+  a.userinfo = at != std::string_view::npos;
+  const size_t off = a.userinfo ? at + 1 : 0;
+  const std::string_view hp = auth.substr(off);
+  if (!hp.empty() && hp.front() == '[') {
+    const size_t close = hp.find(']');
     if (close == std::string_view::npos) return std::nullopt;
-    a.host_begin = a.begin + 1;
-    a.host_end = a.begin + close;
+    a.host_begin = a.begin + off + 1;
+    a.host_end = a.begin + off + close;
   } else {
-    const size_t colon = auth.find(':');
+    const size_t colon = hp.find(':');
     // 괄호 없는 IPv6 는 자르는 곳마다 호스트가 달라진다 — 받지 않는다.
-    if (colon != std::string_view::npos && auth.find(':', colon + 1) != std::string_view::npos) return std::nullopt;
-    a.host_begin = a.begin;
-    a.host_end = a.begin + std::min(colon, auth.size());
+    if (colon != std::string_view::npos && hp.find(':', colon + 1) != std::string_view::npos) return std::nullopt;
+    a.host_begin = a.begin + off;
+    a.host_end = a.begin + off + std::min(colon, hp.size());
   }
   if (a.host_begin == a.host_end) return std::nullopt;
   return a;
@@ -89,7 +93,7 @@ std::string replaceCameraHost(const std::string& url, const std::string& from, c
   std::string h(bare(to));
   // 괄호는 새 값이 IPv6 일 때만 — 옛 값의 괄호(IPv6 → IPv4 변경)를 남기지 않는다(정확성 재리뷰 n1).
   if (h.find(':') != std::string::npos) h = "[" + h + "]";
-  const bool bracketed = a->host_begin > a->begin;
+  const bool bracketed = a->host_begin > a->begin && url[a->host_begin - 1] == '[';
   const size_t from_pos = bracketed ? a->host_begin - 1 : a->host_begin;
   const size_t to_pos = bracketed ? a->host_end + 1 : a->host_end;
   return url.substr(0, from_pos) + h + url.substr(to_pos);
@@ -97,8 +101,14 @@ std::string replaceCameraHost(const std::string& url, const std::string& from, c
 
 std::optional<CameraFieldError> checkCameraUriHosts(const dto::Camera& c) {
   auto bad = [&](const std::string& what, const std::string& url) {
+    // 거절한 주소를 되돌려 줄 때 계정 부분(user:password@)은 가린다 — 응답 · 로그로 비밀이 나가지 않게.
+    std::string shown = url;
+    if (auto a = authorityOf(url); a && a->userinfo) {
+      const size_t at = url.rfind('@', a->end);
+      shown = url.substr(0, a->begin) + "***" + url.substr(at);
+    }
     return CameraFieldError{"bad_request", "host_mismatch: " + what + " 의 호스트가 카메라 host(" + c.host +
-                                               ")와 다르거나 계정이 들어 있다: " + url};
+                                               ")와 다르거나 계정이 들어 있다: " + shown};
   };
   if (!c.onvif_url.empty() && !sameCameraHost(c.onvif_url, c.host)) return bad("onvif_url", c.onvif_url);
   for (const auto& p : c.media_profiles) {

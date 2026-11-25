@@ -56,8 +56,15 @@ class Diagnostics : public ::testing::Test {
     const uint16_t port = srv_->apiPort();
 
     // 비밀 심기: 비밀번호가 든 RTSP · ONVIF 주소와 카메라 비밀번호, 발급된 미디어 티켓.
-    const std::string rtsp = "rtsp://cam:" + std::string(kCamPw) + "@127.0.0.1:" +
-                             std::to_string(nvr::test::allocatePort()) + "/main";
+    // 카드 I(R15): 계정이 든 주소는 400 으로 거절하고 응답에 비밀을 싣지 않는다 — 비밀은 요청으로 서버를 지나간다.
+    const std::string port_part = "127.0.0.1:" + std::to_string(nvr::test::allocatePort()) + "/main";
+    auto rejected = http(port, "POST", "/api/v1/cameras", admin_,
+                         {{"name", "진단 카메라"},
+                          {"host", "127.0.0.1"},
+                          {"media_profiles", {{{"token", "main"}, {"rtsp_uri", "rtsp://cam:" + std::string(kCamPw) + "@" + port_part}}}}});
+    ASSERT_EQ(rejected.status, 400) << rejected.body.dump();
+    EXPECT_EQ(rejected.body.dump().find(kCamPw), std::string::npos) << rejected.body.dump();
+    const std::string rtsp = "rtsp://" + port_part;
     auto cam = http(port, "POST", "/api/v1/cameras", admin_,
                     {{"name", "진단 카메라"},
                      {"host", "127.0.0.1"},

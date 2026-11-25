@@ -270,3 +270,16 @@ TEST(CameraUriHosts, ReplaceAndCompareHosts) {
   EXPECT_FALSE(sameCameraHost("rtsp://u:p@10.0.0.1/s1", "10.0.0.1"));
   EXPECT_FALSE(sameCameraHost("rtsp://fd00::5/s1", "fd00::5"));
 }
+
+// 통합에서 드러남: 계정이 든 주소를 거절하는 400 문구가 비밀번호를 되돌려 주지 않는다.
+TEST(CameraUriHosts, RejectionMessageMasksUserinfo) {
+  nvr::dto::Camera c;
+  c.host = "10.0.0.1";
+  nvr::dto::MediaProfile m;
+  m.rtsp_uri = "rtsp://cam:S3cret-pw@10.0.0.1:554/s1";
+  c.media_profiles = {m};
+  auto e = nvr::server::ingest::checkCameraUriHosts(c);
+  ASSERT_TRUE(e);
+  EXPECT_EQ(e->message.find("S3cret-pw"), std::string::npos) << e->message;
+  EXPECT_NE(e->message.find("rtsp://***@10.0.0.1:554/s1"), std::string::npos) << e->message;
+}
