@@ -130,4 +130,6 @@ TEST(RealServer, LoginLayoutAndLiveVideoFromServerProcess) {
     const QString overlay = video::formatLatencyOverlay(t->handle()->pipeline()->latency());
     EXPECT_TRUE(overlay.contains(QStringLiteral("서버 내부(tx−rx)  p50"))) << overlay.toStdString();
   }
+  // 영상은 TLS 로 받았다 — TLS 로 못 붙어 평문으로 내려가면(개발 판) 이 주소가 평문으로 바뀌어 있다(PRD R17.4).
+  EXPECT_TRUE(net::TlsTrust::instance().mediaTls(QStringLiteral("127.0.0.1"), srv.mediaPort()));
 }

@@ -3,6 +3,7 @@
 #include <httplib.h>
 
 #include <asio.hpp>
+#include <asio/ssl.hpp>
 
 #include <chrono>
 #include <condition_variable>
@@ -94,7 +95,8 @@ class ServerProcess {
   std::unique_ptr<nvr::test::Process> proc_;
 };
 
-// Media 프로토콜 클라이언트 — 받은 메시지를 Decoder 로 잘라 쌓는다.
+// Media 프로토콜 클라이언트(TLS — testCert 를 믿는다) — 받은 메시지를 Decoder 로 잘라 쌓는다. 스트림은 io 스레드에서만 만진다
+// (ssl::stream 은 읽기 · 쓰기를 두 스레드에서 동시에 부를 수 없다).
 class MediaClient {
  public:
   explicit MediaClient(uint16_t port);
@@ -110,11 +112,15 @@ class MediaClient {
   std::string errorCode(uint32_t stream_id, std::chrono::milliseconds timeout = 10s);
 
  private:
-  void loop();
+  void read();
 
   asio::io_context io_;
-  asio::ip::tcp::socket sock_;
-  std::thread reader_;
+  asio::ssl::context ctx_;
+  asio::ssl::stream<asio::ip::tcp::socket> s_;
+  std::vector<uint8_t> buf_ = std::vector<uint8_t>(64 * 1024);
+  proto::Decoder dec_;
+  asio::executor_work_guard<asio::io_context::executor_type> work_ = asio::make_work_guard(io_);
+  std::thread io_thread_;
   std::mutex mu_;
   std::condition_variable cv_;
   std::deque<proto::Message> q_;

@@ -233,7 +233,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   const std::string self_url = cfg.cluster.self_url.empty()
                                    ? (tls ? "https://" : "http://") + host + ":" + std::to_string(cfg.api_port)
                                    : cfg.cluster.self_url;
-  // 클라이언트에 알리는 Media 주소는 TLS 방식(tls://)이다 — Media 리스너 자체의 TLS 는 따로 붙는다.
+  // 클라이언트에 알리는 Media 주소는 TLS 방식(tls://)이다 — 리스너는 REST 와 같은 공급자(tls)로 연다(PRD R17.4).
   const std::string media_url =
       cfg.cluster.media_url.empty() ? "tls://" + host + ":" + std::to_string(cfg.media_port) : cfg.cluster.media_url;
 
@@ -420,6 +420,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   routes.tickets = &tickets;
   live::DbLadderSource ladder(*db);
   media::MediaDeps media_deps{auth, perms, hub, *index, keyring, &tickets, &ladder};
+  media_deps.tls = tls;
   media_deps.accept_filter = [&netfilter](const std::string& ip) { return netfilter.admit(ip, "media"); };
   media_deps.audit = &audit;
   media_deps.token_reject_reason = [&auth](const std::string& token_hash) { return auth.tokenRejectReason(token_hash); };

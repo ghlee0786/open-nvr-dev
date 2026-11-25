@@ -6,6 +6,7 @@
 
 #include <ctime>
 #include <fstream>
+#include <future>
 #include <sstream>
 #include <stdexcept>
 
@@ -204,21 +205,40 @@ std::string ServerProcess::output() const { return readAll(dir_ / "server.out");
 
 // ---------------------------------------------------------------- MediaClient
 
-MediaClient::MediaClient(uint16_t port) : sock_(io_) {
-  sock_.connect({asio::ip::make_address("127.0.0.1"), port});
-  reader_ = std::thread([this] { loop(); });
+namespace {
+asio::ssl::context trustTestCert() {
+  asio::ssl::context c(asio::ssl::context::tls_client);
+  c.set_verify_mode(asio::ssl::verify_peer);
+  c.load_verify_file(nvr::test::utf8Path(testCert().cert));
+  return c;
+}
+}  // namespace
+
+MediaClient::MediaClient(uint16_t port) : ctx_(trustTestCert()), s_(io_, ctx_) {
+  s_.set_verify_callback(asio::ssl::host_name_verification("127.0.0.1"));
+  s_.next_layer().connect({asio::ip::make_address("127.0.0.1"), port});
+  s_.handshake(asio::ssl::stream_base::client);
+  read();
+  io_thread_ = std::thread([this] { io_.run(); });
 }
 
 MediaClient::~MediaClient() {
-  asio::error_code ec;
-  sock_.shutdown(asio::ip::tcp::socket::shutdown_both, ec);
-  sock_.close(ec);
-  if (reader_.joinable()) reader_.join();
+  asio::post(io_, [this] {
+    asio::error_code ec;
+    s_.next_layer().shutdown(asio::ip::tcp::socket::shutdown_both, ec);
+    s_.next_layer().close(ec);
+    work_.reset();
+  });
+  if (io_thread_.joinable()) io_thread_.join();
 }
 
 void MediaClient::send(proto::MsgType t, const json& j) {
-  auto b = j.is_null() ? proto::encode(t, 0, {}) : proto::encodeJson(t, 0, j);
-  asio::write(sock_, asio::buffer(b));
+  auto b = std::make_shared<std::vector<uint8_t>>(j.is_null() ? proto::encode(t, 0, {}) : proto::encodeJson(t, 0, j));
+  std::promise<asio::error_code> done;
+  asio::post(io_, [&] {
+    asio::async_write(s_, asio::buffer(*b), [b, &done](asio::error_code ec, size_t) { done.set_value(ec); });
+  });
+  if (auto ec = done.get_future().get()) throw asio::system_error(ec);
 }
 
 std::optional<proto::Message> MediaClient::next(const std::function<bool(const proto::Message&)>& pred,
@@ -256,22 +276,19 @@ std::string MediaClient::errorCode(uint32_t stream_id, std::chrono::milliseconds
   return m ? m->json().value("code", "") : "";
 }
 
-void MediaClient::loop() {
-  std::vector<uint8_t> buf(64 * 1024);
-  proto::Decoder dec;
-  for (;;) {
-    asio::error_code ec;
-    const size_t n = sock_.read_some(asio::buffer(buf), ec);
+void MediaClient::read() {
+  s_.async_read_some(asio::buffer(buf_), [this](asio::error_code ec, size_t n) {
     std::lock_guard lk(mu_);
     if (ec) {
       eof_ = true;
       cv_.notify_all();
       return;
     }
-    dec.feed(buf.data(), n);
-    while (auto m = dec.next()) q_.push_back(std::move(*m));
+    dec_.feed(buf_.data(), n);
+    while (auto m = dec_.next()) q_.push_back(std::move(*m));
     cv_.notify_all();
-  }
+    read();
+  });
 }
 
 std::optional<FrameInfo> frameOf(const proto::Message& m) {
