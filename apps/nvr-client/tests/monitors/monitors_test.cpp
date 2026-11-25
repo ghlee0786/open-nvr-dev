@@ -98,6 +98,23 @@ TEST(ResolveScreen, GeometryOnly) {
   EXPECT_EQ(r.match, ScreenMatch::Geometry);
 }
 
+// 알람 모니터(S3-05) — 동형 모니터가 흔한 관제석에서 엉뚱한 화면으로 가지 않게, 양쪽 시리얼이 다르면 연결 안 됨
+TEST(FindAssignedScreen, DifferentSerialIsNotTheAssignedMonitor) {
+  const QRect g(1920, 0, 1920, 1080);
+  const ScreenRef main = ref("M", "MAIN", 0, {0, 0, 1920, 1080});
+  const ScreenRef want = ref("A", "DELL", -1, g);
+  EXPECT_EQ(findAssignedScreen(want, {main, ref("A", "DELL", 1, {-1920, 0, 1920, 1080})}), 1);  // 시리얼이 같으면 자리가 바뀌어도
+  EXPECT_EQ(findAssignedScreen(want, {main, ref("B", "DELL", 1, {5000, 0, 800, 600})}), std::nullopt);  // 같은 모델, 다른 시리얼
+  EXPECT_EQ(findAssignedScreen(want, {main, ref("B", "LG", 1, g)}), std::nullopt);                      // 같은 좌표, 다른 시리얼
+  EXPECT_EQ(findAssignedScreen(want, {main, ref("B", "DELL", 1, g), ref("", "DELL", 2, {3840, 0, 1920, 1080})}), 2);  // 시리얼 모르는 같은 모델
+  EXPECT_EQ(findAssignedScreen(want, {main, ref("", "LG", 1, g)}), 1);       // 시리얼을 모르면 좌표
+  EXPECT_EQ(findAssignedScreen(ref("", "DELL", -1, {}), {main, ref("B", "DELL", 1, g)}), 1);  // 기억에 시리얼이 없으면 이름
+  EXPECT_EQ(findAssignedScreen(want, {main}), std::nullopt);  // 주 모니터로 물러서지 않는다
+  EXPECT_EQ(findAssignedScreen(want, {}), std::nullopt);
+  // S3-04 창 복원의 순서는 그대로 — 시리얼이 달라도 이름으로 찾는다
+  EXPECT_EQ(resolveScreen(want, {main, ref("B", "DELL", 1, g)}, 0).match, ScreenMatch::Name);
+}
+
 TEST(ResolveScreen, NothingMatchesFallsBackToPrimary) {
   const std::vector<ScreenRef> now = {ref("A", "X", 0, {0, 0, 1920, 1080}), ref("B", "Y", 1, {-1920, 0, 1920, 1080})};
   auto r = resolveScreen(ref("C", "Z", 0, {5000, 0, 800, 600}), now, 1);
