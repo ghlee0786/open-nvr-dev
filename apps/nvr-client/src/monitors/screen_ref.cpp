@@ -92,6 +92,19 @@ ScreenResolution resolveScreen(const ScreenRef& want, const std::vector<ScreenRe
   return {primary >= 0 && primary < n ? primary : 0, ScreenMatch::Primary};
 }
 
+std::optional<int> findAssignedScreen(const ScreenRef& want, const std::vector<ScreenRef>& screens) {
+  std::vector<ScreenRef> cand;
+  std::vector<int> at;
+  for (size_t i = 0; i < screens.size(); ++i) {
+    if (!want.serial.empty() && !screens[i].serial.empty() && want.serial != screens[i].serial) continue;
+    cand.push_back(screens[i]);
+    at.push_back(static_cast<int>(i));
+  }
+  const ScreenResolution r = resolveScreen(want, cand, 0);
+  if (r.match == ScreenMatch::Primary || r.index < 0) return std::nullopt;
+  return at[static_cast<size_t>(r.index)];
+}
+
 json toJson(const ScreenRef& s) {
   json j = s.extra.is_object() ? s.extra : json::object();
   if (!s.serial.empty()) j["serial"] = s.serial;

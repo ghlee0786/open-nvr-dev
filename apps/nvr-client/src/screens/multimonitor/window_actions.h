@@ -10,7 +10,6 @@
 // 알람 모니터(S3-05) — 관제석(이 PC)마다 한 대. client.ini 의 monitors/alarm_monitor 에 ScreenRef JSON(시리얼 · 이름 · 좌표)으로
 // 기억한다 — 연결 순서가 바뀌어도 같은 모니터를 찾는다. 지정한 모니터가 연결되지 않았거나 지정이 없으면 알람은 주 창 팝업(S16).
 #include <optional>
-#include <vector>
 
 #include <QObject>
 #include <QString>
@@ -31,21 +30,10 @@ inline const QString kArrangeId = QStringLiteral("monitors.arrange");
 // 이 PC 의 알람 모니터(없으면 nullopt) — 알람 콘솔이 알람 화면을 띄울 모니터를 고를 때 읽는다
 std::optional<monitors::ScreenRef> loadAlarmMonitor();
 
-// 메인 창이 지난 실행을 끝낼 때 있던 모니터(client.ini monitors/main_monitor, 없으면 nullopt).
-// 창 배치 화면의 창 목록 "메인" 줄이 기억한 모니터 · 결과(이번 실행에 같은 모니터인가)로 보인다.
-std::optional<monitors::ScreenRef> loadMainMonitor();
-void saveMainMonitor(const std::optional<monitors::ScreenRef>& ref);
-// 창 말고도 기억하는 화면(알람 모니터 · 메인 창 모니터) — 지금 없으면 "기억만 하는 모니터" 번호를 받는다
-std::vector<monitors::ScreenRef> rememberedScreens();
-
 class WindowActions : public QObject {
   Q_OBJECT
  public:
   WindowActions(const ScreenContext& ctx, QObject* parent = nullptr);
-
-  // 기억 지우기 — 메인 창 모니터 기억도 지우고, 이번 실행이 끝날 때 다시 적지 않는다
-  void forgetMainMonitor();
-  bool mainMonitorForgotten() const { return main_forgot_; }
 
   bool sendFullscreen() const;
   void setSendFullscreen(bool on);
@@ -63,16 +51,11 @@ class WindowActions : public QObject {
   void sendFullscreenChanged(bool on);
   void alarmMonitorChanged();
 
- protected:
-  // 메인 창을 닫을 때 그 모니터를 기억한다(다음 실행의 "메인" 줄 결과)
-  bool eventFilter(QObject* watched, QEvent* event) override;
-
  private:
   QString targetTab(QAction* action) const;
 
   ScreenContext ctx_;
   QAction* fullscreen_ = nullptr;
-  bool main_forgot_ = false;
   std::optional<monitors::ScreenRef> alarm_;
 };
 

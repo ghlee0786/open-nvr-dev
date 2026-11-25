@@ -86,6 +86,10 @@ class ArrangeScreen : public QWidget {
   void refreshRole();
   void applyLock();
   void setStale(bool stale);
+  // 레이아웃에서 창 배치(windows) · version 을 뺀 나머지
+  nlohmann::json layoutRest() const;
+  // 서버와 같은 판을 적어 둔다(못 올린 변경이 있으면 아무것도 하지 않는다)
+  void rememberSaved();
   void fitColumns();
   void fit();
   int mainScreen() const;
@@ -100,6 +104,7 @@ class ArrangeScreen : public QWidget {
   bool switching_ = false;                 // 서버 전환 중 — 변경 잠김
   bool discarded_ = false;                 // [버리기] 뒤 — 저장된 배치로 되돌림
   nlohmann::json saved_windows_;           // 마지막으로 서버와 같았던 windows[](없으면 null)
+  nlohmann::json saved_rest_;              // 그때 레이아웃의 나머지(탭 · 순환 …)
   QString saved_at_;
   QString crumb_base_;      // 열기 전 AppBar 위치 표시(사이트 이름 등)
   bool crumb_shown_ = false;

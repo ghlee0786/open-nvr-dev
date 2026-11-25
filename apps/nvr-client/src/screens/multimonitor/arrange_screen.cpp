@@ -235,7 +235,6 @@ ArrangeScreen::ArrangeScreen(const ScreenContext& ctx, WindowActions* actions, Q
     confirm_->hide();
     if (!ctx_.windows || switching_) return;
     ctx_.windows->forgetScreens();
-    if (actions_) actions_->forgetMainMonitor();  // 메인 창도 다음 실행부터 주 모니터
     forgot_ = true;
     refresh();
     setFocus();
@@ -303,6 +302,7 @@ ArrangeScreen::ArrangeScreen(const ScreenContext& ctx, WindowActions* actions, Q
         save_timer_.stop();
         save_warn_ = false;
         discarded_ = false;
+        rememberSaved();
       }
       refreshSave();
     });
@@ -761,7 +761,7 @@ void ArrangeScreen::keyPressEvent(QKeyEvent* event) {
 
 void ArrangeScreen::requestForget() {
   if (!forget_->isEnabled()) return;  // 분리 창이 없거나 서버 전환 중
-  // 영향 = 머리 칩 "창 n" 과 같은 수(메인 창 포함 — 메인 창의 모니터 기억도 지운다)
+  // 영향 = 머리 칩 "창 n" 과 같은 수(캔버스 "창 3개")
   confirm_text_->setText(QStringLiteral("⚠ 창 %1개의 기억한 모니터를 지울까요?").arg(windows_count_));
   confirm_->show();
   // alertdialog — 나타나면 알리고, 안전한 쪽([취소])으로 포커스를 옮긴다(Esc = 취소)
@@ -856,13 +856,8 @@ void ArrangeScreen::refresh() {
   wins.erase(std::remove_if(wins.begin(), wins.end(), [](const monitors::WindowState& w) { return w.spec.kind != "tab"; }),
              wins.end());
   const std::optional<monitors::ScreenRef> alarm = actions_ ? actions_->alarmMonitor() : std::nullopt;
-  const bool main_forgot = actions_ && actions_->mainMonitorForgotten();
-  const std::optional<monitors::ScreenRef> main_mem = main_forgot ? std::nullopt : loadMainMonitor();
-  std::vector<monitors::ScreenRef> extra;
-  if (alarm) extra.push_back(*alarm);
-  if (main_mem) extra.push_back(*main_mem);
-  items_ = monitorItems(now, prim, wins, extra);
-  alarm_number_ = alarm ? monitorNumber(*alarm, now, prim, items_) : 0;
+  items_ = monitorItems(now, prim, wins, alarm);
+  alarm_number_ = alarm ? alarmMonitorNumber(*alarm, now, items_) : 0;
   const auto itemOfScreen = [&](int screen) -> int {
     for (size_t i = 0; i < items_.size(); ++i)
       if (items_[i].screen == screen) return static_cast<int>(i);
@@ -930,7 +925,7 @@ void ArrangeScreen::refresh() {
       f.setFamilies({QStringLiteral("IBM Plex Mono"), QStringLiteral("Consolas"), QStringLiteral("monospace")});
       return f;
     }());
-    row[ColResult]->setForeground(token(result.ok ? "okt" : "evt"));
+    row[ColResult]->setForeground(token(cells[ColResult] == QStringLiteral("—") ? "tx3" : result.ok ? "okt" : "evt"));
     if (!result.ok) {
       row[ColResult]->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
       for (QStandardItem* item : row) item->setBackground(token("wb"));
@@ -939,19 +934,15 @@ void ArrangeScreen::refresh() {
   };
   QStringList results;
   {
-    // 메인 줄: 기억한 모니터 = 지난 실행을 끝낼 때 모니터(없으면 지금 모니터), 결과 = 이번 실행에 같은 모니터인가
+    // 메인 줄: 지금 모니터. 메인 창의 모니터는 기억 · 복원하지 않으므로 결과가 없다
     const int i = itemOfScreen(mainScreen());
     const QString mode = !ctx_.window ? QString()
                          : ctx_.window->isFullScreen() ? QStringLiteral("전체 화면")
                          : ctx_.window->isMaximized()  ? QStringLiteral("최대화")
                                                        : QStringLiteral("창 모드");
-    const int remembered = main_mem ? monitorNumber(*main_mem, now, prim, items_) : 0;
-    const QString mon = main_forgot      ? QStringLiteral("기억 없음")
-                        : remembered > 0 ? monitorLabel(items_[remembered - 1])
-                        : i >= 0         ? monitorLabel(items_[i])
-                                         : QString();
-    const ResultText result = mainResultText(main_mem, main_forgot, now, prim, mainScreen());
-    addRow({QStringLiteral("메인"), QStringLiteral("작업 공간 전체"), mon, mode, result.text}, result);
+    addRow({QStringLiteral("메인"), QStringLiteral("작업 공간 전체"), i >= 0 ? monitorLabel(items_[i]) : QString(), mode,
+            QStringLiteral("—")},
+           {QStringLiteral("—"), true});
   }
   for (const monitors::WindowState& w : wins) {
     const layout::Tab* t = ctx_.model ? ctx_.model->tab(qs(w.spec.tab)) : nullptr;
@@ -1139,12 +1130,27 @@ void ArrangeScreen::refreshMenu() {
   if (auto* mark = fullscreen_->findChild<QLabel*>()) mark->setVisible(on);
 }
 
+nlohmann::json ArrangeScreen::layoutRest() const {
+  nlohmann::json j = layout::toJson(ctx_.model->layout());
+  j.erase("windows");
+  j.erase("version");
+  return j;
+}
+
+void ArrangeScreen::rememberSaved() {
+  if (!ctx_.model || ctx_.sync->dirty()) return;
+  // 서버와 같은 판 — [버리기] 가 되돌릴 곳
+  saved_windows_ = ctx_.model->layout().windows;
+  saved_rest_ = layoutRest();
+}
+
 void ArrangeScreen::refreshSave() {
   const bool pending = ctx_.sync && ctx_.sync->dirty();
-  // 서버와 같은 판일 때의 windows[] — [버리기] 가 되돌릴 곳
-  if (!pending && ctx_.sync && ctx_.model) saved_windows_ = ctx_.model->layout().windows;
-  const bool reverted = discarded_ && ctx_.windows && saved_windows_.is_array() &&
+  // 바뀐 직후에는 dirty 가 아직 서지 않았을 수 있다(모델 신호 순서) — 한 바퀴 뒤에도 같은 판이면 그때 적는다
+  if (!pending && ctx_.sync) QTimer::singleShot(0, this, &ArrangeScreen::rememberSaved);
+  const bool arranged = ctx_.model && ctx_.windows && saved_windows_.is_array() &&
                         sameArrangement(ctx_.windows->toJson(), saved_windows_);
+  const bool reverted = discarded_ && arranged && layoutRest() == saved_rest_;  // 못 올린 것이 남아 있지 않다
   QString text, kind;
   bool warn = false;
   if (switching_) {
@@ -1177,7 +1183,7 @@ void ArrangeScreen::refreshSave() {
   save_->setProperty("saveKind", kind);
   save_retry_->setVisible(warn);
   // 버리기 = 저장된 판을 알 때만(모르면 되돌릴 곳이 없다)
-  save_discard_->setVisible(warn && saved_windows_.is_array() && ctx_.model);
+  save_discard_->setVisible(warn && saved_windows_.is_array() && ctx_.model && !arranged);
   ui::kit::setThemedStyle(save_, warn ? QStringLiteral("QLabel { color: {{evt}}; font-weight: 600; }")
                                       : QStringLiteral("QLabel { color: {{tx3}}; }"));
 }

@@ -515,6 +515,16 @@ TEST_F(AlarmConsoleTest, AlarmMonitorFromS3Assignment) {
     EXPECT_EQ(c->alarmScreen(), nullptr);  // 연결 안 됨 → 주 창 위 팝업
     EXPECT_EQ(find<QLabel>(c.get(), QStringLiteral("S16-05-label"))->text(), QStringLiteral("알람 모니터 연결 안 됨 · 지금은 주 창 위 팝업"));
   }
+  {
+    // 같은 모델이지만 시리얼이 다른 모니터 — 연결 안 됨(엉뚱한 화면에 띄우지 않는다)
+    QSettings(ini, QSettings::IniFormat)
+        .setValue(QStringLiteral("monitors/alarm_monitor"),
+                  QStringLiteral(R"({"serial":"GONE","name":"DELL 3","geometry":[3840,0,1920,1080]})"));
+    auto c = ready(60000, ini);
+    EXPECT_TRUE(c->alarmMonitorAssigned());
+    EXPECT_FALSE(c->alarmMonitorConnected());
+    EXPECT_EQ(find<QLabel>(c.get(), QStringLiteral("S16-05-label"))->text(), QStringLiteral("알람 모니터 연결 안 됨 · 지금은 주 창 위 팝업"));
+  }
   // 연결 순서가 바뀌어도 시리얼로 같은 모니터를 찾는다(SN3 이 이제 첫째)
   assignAlarmMonitor(ini, "SN3", 2);
   screens_ = [] {
