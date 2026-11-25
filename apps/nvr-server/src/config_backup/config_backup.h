@@ -63,7 +63,9 @@ struct Restored {
   nlohmann::json counts = nlohmann::json::object();  // 테이블별 {upserted, removed}
   bool config_file_restored = false;
   // 테이블은 되돌렸는데 nvr-server.json 을 바꾸지 못했다(비면 그런 일이 없다). 부르는 쪽은 권한을 다시 평가하고 실패로 남긴다.
-  std::string config_file_error;
+  // reason: config_file(바꾸지 못함) · config_reseal(바꿨으나 다시 봉인하지 못함 — 옛 파일로 되돌렸으면 config_file_restored 가
+  // false, 되돌리지도 못했으면 true 이고 다음 시동 전에 --reseal-config 가 필요하다).
+  std::string config_file_error, config_file_reason;
 };
 
 class ConfigBackup {

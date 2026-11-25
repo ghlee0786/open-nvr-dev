@@ -110,10 +110,15 @@ void registerConfigBackupRoutes(ApiServer& api, RouteContext& d) {
                                 {"counts", r.counts},
                                 {"config_file_restored", r.config_file_restored}};
               if (!r.config_file_error.empty()) {
-                nvr::log::json({{"level", "error"}, {"event", "config.restore_file_failed"}, {"error", r.config_file_error}});
-                auditConfig(d, req, p, "config.restore", "failed", "config_file", out);
+                // 바뀐 파일이 봉인되지 않은 채 남았으면 다음 시동이 거부된다.
+                nvr::log::json({{"level", r.config_file_restored ? "critical" : "error"},
+                                {"event", "config.restore_file_failed"},
+                                {"reason", r.config_file_reason},
+                                {"error", r.config_file_error},
+                                {"hint", r.config_file_restored ? "로컬 콘솔에서 관리자로 nvr-server --reseal-config" : ""}});
+                auditConfig(d, req, p, "config.restore", "failed", r.config_file_reason, out);
                 return sendError(res, 500, "internal", "설정은 되돌렸으나 설정 파일을 바꾸지 못했다",
-                                 {{"reason", "config_file"}, {"tables_restored", true}});
+                                 {{"reason", r.config_file_reason}, {"tables_restored", true}});
               }
               auditConfig(d, req, p, "config.restore", "ok", {}, out);
               sendJson(res, 200, out);

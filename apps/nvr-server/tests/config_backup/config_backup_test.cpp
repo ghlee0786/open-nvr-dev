@@ -78,7 +78,10 @@ class ConfigBackupTest : public ::testing::Test {
     o.node_id = std::move(node);
     o.config_file = config_file_;
     o.iterations = kIter;
-    o.reseal_config = [this] { ++resealed_; };
+    o.reseal_config = [this] {
+      ++resealed_;
+      if (reseal_fails_) throw std::runtime_error("봉인 실패");
+    };
     return config_backup::ConfigBackup(*db_, secrets ? secrets : &secrets_, o);
   }
 
@@ -127,6 +130,7 @@ class ConfigBackupTest : public ::testing::Test {
   FakeSecretBox secrets_{"node-1"};
   std::filesystem::path config_file_;
   int resealed_ = 0;
+  bool reseal_fails_ = false;
 };
 
 TEST_F(ConfigBackupTest, BackupChangeRestoreGivesOriginalConfig) {
@@ -371,6 +375,47 @@ TEST_F(ConfigBackupRestTest, ConfigFileFailureAfterCommitStillReevaluatesAndIsAu
   auto tmp = config_file_;
   tmp += ".restore.tmp";
   EXPECT_FALSE(std::filesystem::exists(tmp));  // 남의 설정이 든 임시 파일을 두지 않는다
+}
+
+// 설정 파일은 바꿨는데 재봉인(설정 MAC)만 실패하면 옛 파일로 되돌린다 — 봉인과 다른 파일이 남으면 다음 시동이 거부된다.
+// 기록 · 응답도 파일의 실제 상태와 같다.
+TEST_F(ConfigBackupRestTest, ResealFailureRollsConfigFileBack) {
+  httplib::Client cli("127.0.0.1", api_->port());
+  cli.set_read_timeout(30);
+  const json original = configTables();
+  auto b = cli.Post("/api/v1/system/config-backup", auth(), json{{"password", kBackupPw}}.dump(), "application/json");
+  ASSERT_TRUE(b && b->status == 200);
+  mutateConfig();
+  const std::string file_before = readFile(config_file_);
+  const int64_t epoch = auth_->permEpoch();
+  reseal_fails_ = true;
+  auto r = restore(b->body, kBackupPw, kAdminPw);
+  ASSERT_TRUE(r);
+  EXPECT_EQ(resealed_, 1);
+  EXPECT_EQ(r->status, 500) << r->body;
+  const auto err = json::parse(r->body)["error"]["details"];
+  EXPECT_EQ(err["reason"], "config_reseal");
+  EXPECT_EQ(err["tables_restored"], true);
+  EXPECT_EQ(configTables(), original);
+  EXPECT_EQ(readFile(config_file_), file_before);  // 봉인과 같은 옛 파일
+  EXPECT_EQ(auth_->permEpoch(), epoch + 1);
+  const auto rs = rows("config.restore");
+  ASSERT_EQ(rs.size(), 1u);
+  EXPECT_EQ(rs[0]["result"], "failed");
+  EXPECT_EQ(rs[0]["reason"], "config_reseal");
+  EXPECT_EQ(rs[0]["detail"]["config_file_restored"], false);
+  for (const char* left : {".restore.tmp", ".restore.old"}) {
+    auto p = config_file_;
+    p += left;
+    EXPECT_FALSE(std::filesystem::exists(p)) << left;
+  }
+
+  // 원인이 없어지면 다시 복원해 끝까지 간다.
+  reseal_fails_ = false;
+  r = restore(b->body, kBackupPw, kAdminPw);
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 200) << r->body;
+  EXPECT_NE(readFile(config_file_), file_before);
 }
 
 }  // namespace

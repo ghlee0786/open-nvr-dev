@@ -366,13 +366,34 @@ Restored ConfigBackup::restore(std::span<const uint8_t> file, std::string_view p
   if (!config_tmp.path.empty()) {
     // 설정 MAC 감시 스레드가 파일만 바뀐 틈을 보지 않게 DB 잠금을 쥔 채 바꾸고 다시 봉인한다(감시는 같은 잠금을 잡는다).
     std::lock_guard lk(db_.mutex());
+    TempFile old;  // 바꾸기 전의 파일 — 다시 봉인하지 못하면 되돌린다
     try {
+      r.config_file_reason = "config_file";
+      fs::path keep = opts_.config_file;
+      keep += ".restore.old";
+      if (fs::exists(opts_.config_file)) {
+        old.path = keep;
+        fs::copy_file(opts_.config_file, keep, fs::copy_options::overwrite_existing);
+      }
       fs::rename(config_tmp.path, opts_.config_file);
       config_tmp.path.clear();
-      if (opts_.reseal_config) opts_.reseal_config();
       r.config_file_restored = true;
+      r.config_file_reason = "config_reseal";
+      if (opts_.reseal_config) opts_.reseal_config();
+      r.config_file_reason.clear();
     } catch (const std::exception& e) {
       r.config_file_error = e.what();
+      if (r.config_file_restored) {
+        std::error_code ec;
+        if (old.path.empty())
+          fs::remove(opts_.config_file, ec);
+        else
+          fs::rename(old.path, opts_.config_file, ec);
+        if (!ec) {
+          old.path.clear();
+          r.config_file_restored = false;
+        }
+      }
     }
   }
   return r;
