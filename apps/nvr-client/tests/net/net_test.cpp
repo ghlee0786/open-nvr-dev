@@ -361,6 +361,7 @@ TEST(Session, LockedFailoverWhereNoNodeKnowsTheSession) {
   SessionManager sm;
   loginTo(sm, {c.a.url().toString()});
   sm.setLocked(true);
+  sm.setPromotionGraceMs(1500);  // B 는 standby 로 알던 노드 — A 에 닿지 못한 채 유예가 지나야 그 401 을 센다
   c.b.route("GET", "/api/v1/me", [](const auto&) { return Response::error(401, "unauthorized", QStringLiteral("모르는 토큰")); });
   c.a.close();
   ASSERT_TRUE(waitFor([&] { return sm.sessionEnded(); }, 20000));
@@ -385,6 +386,7 @@ TEST(Session, LockedSessionEndNeedsEveryReachedNodeToSay401) {
     SessionManager sm;
     loginTo(sm, {c.a.url().toString(), extra.url().toString()});
     sm.setLocked(true);
+    sm.setPromotionGraceMs(1000);
     if (other_untrusted)
       TlsTrust::instance().trust(TlsTrust::hostPort(QStringLiteral("127.0.0.1"), c.b.port()), QString(QStringLiteral("00:")).repeated(31) + QStringLiteral("00"));
     else
@@ -400,6 +402,48 @@ TEST(Session, LockedSessionEndNeedsEveryReachedNodeToSay401) {
     }
     TlsTrust::instance().reset();
   }
+}
+
+// 실제 서버의 Standby 는 GET /me 에 503 이 아니라 401 로 답한다(세션이 복제되지 않음). 잠긴 채 Active 에 잠깐 못 닿아도 그 401 만으로
+// 세션이 끝났다고 보지 않는다 — Active 가 돌아오면 같은 세션으로 잇는다(리뷰 M1).
+TEST(Session, StandbyUnauthorizedDoesNotEndLockedSession) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  sm.setLocked(true);
+  c.b.route("GET", "/api/v1/me", [](const auto&) { return Response::error(401, "unauthorized", QStringLiteral("모르는 토큰")); });
+  c.a.close();
+  ASSERT_TRUE(waitFor([&] { return sm.state() == State::Reconnecting; }, 15000));
+  ASSERT_TRUE(waitFor([&] { return c.b.requests("GET", "/api/v1/me").size() >= 2; }, 20000));  // 두 바퀴
+  EXPECT_FALSE(sm.sessionEnded());
+  ASSERT_TRUE(c.a.restart());
+  ASSERT_TRUE(waitFor([&] { return sm.state() == State::Online; }, 20000));
+  EXPECT_EQ(sm.rest()->token(), "tok-A-1");
+  EXPECT_EQ(c.logins_a + c.logins_b, 1);
+}
+
+// 그래도 세션이 끝났다고 본 뒤 해제 로그인이 409 session_exists 를 받으면(옛 세션이 살아 있다) 확인을 다시 켜 같은 세션으로 잇는다
+TEST(Session, UnlockLoginSessionExistsResumesSameSession) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  sm.setLocked(true);
+  sm.setPromotionGraceMs(500);
+  c.b.route("GET", "/api/v1/me", [](const auto&) { return Response::error(401, "unauthorized", QStringLiteral("모르는 토큰")); });
+  c.a.close();
+  ASSERT_TRUE(waitFor([&] { return sm.sessionEnded(); }, 20000));
+  ASSERT_TRUE(c.a.restart());
+  c.a.route("POST", "/api/v1/auth/login", [](const auto&) {
+    return Response::error(409, "session_exists", QStringLiteral("이미 로그인한 세션이 있다"));
+  });
+  std::optional<ApiError> out;
+  sm.unlockWithLogin(kPassword, [&](ApiError e) { out = e; });
+  ASSERT_TRUE(waitFor([&] { return out.has_value(); }, 15000));
+  EXPECT_EQ(out->code, "session_exists");
+  EXPECT_FALSE(sm.sessionEnded());
+  ASSERT_TRUE(waitFor([&] { return sm.state() == State::Online; }, 20000));
+  EXPECT_EQ(sm.rest()->token(), "tok-A-1");
+  EXPECT_TRUE(sm.isLocked());  // 잠긴 채로 이어졌다 — 다시 풀어야 한다
 }
 
 // 아무 노드에도 닿지 않으면(모두 끊김) 세션이 끝났다고 보지 않고 계속 확인한다

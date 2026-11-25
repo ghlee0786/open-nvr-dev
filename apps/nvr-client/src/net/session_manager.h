@@ -94,6 +94,8 @@ class SessionManager : public QObject {
   bool isLocked() const { return locked_; }
   // 잠긴 동안 세션이 끝난 것을 알았다(서버가 토큰을 401 로 거절) — 풀 때 입력한 비밀번호로 새로 로그인해야 한다
   bool sessionEnded() const { return session_ended_; }
+  // 잠긴 동안 세션이 있던 노드에 닿지 못한 채 이만큼 지나면(새 Active 승격) 다른 노드의 401 도 세션 끝의 증거로 센다(시험이 줄인다)
+  void setPromotionGraceMs(int ms) { promotion_grace_ms_ = ms; }
   // 잠금 풀기 + 새 로그인. done 의 code 가 비면 성공(Online).
   void unlockWithLogin(const QString& password, std::function<void(ApiError)> done);
   // 서버가 이 세션을 잠근 것 같다(REST 423 · SSE session · Media session_locked) → lockHinted()
@@ -126,6 +128,7 @@ class SessionManager : public QObject {
   void probe(std::vector<QUrl> candidates, size_t index);
   void resumeOn(const QUrl& url);
   void setSessionEnded(bool ended);
+  bool knownActive(const QUrl& url) const;
   void unlockAttempt(std::vector<QUrl> candidates, size_t index, const QString& password, std::function<void(ApiError)> done, ApiError last);
   std::vector<QUrl> failoverCandidates() const;
   void releaseHeld(std::optional<ApiError> err);
@@ -147,6 +150,8 @@ class SessionManager : public QObject {
   QStringList last_servers_;
   QString last_user_;
   quint64 login_serial_ = 0;
+  int promotion_grace_ms_ = 15000;
+  qint64 home_lost_ms_ = 0;  // 잠긴 동안 세션이 있던 노드(url_)에 처음 닿지 못한 때(steady), 0 = 닿음
   int probe_401_ = 0, probe_reached_ = 0;  // 잠긴 동안 확인 한 바퀴에서 401 · 닿은(답한) 노드 수
   int round_trust_ = 0, round_other_ = 0;  // 장애 조치 한 바퀴의 신뢰 실패 · 그 밖의 실패 수
   std::optional<TrustFailure> login_trust_failure_;

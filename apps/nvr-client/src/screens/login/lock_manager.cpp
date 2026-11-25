@@ -390,6 +390,7 @@ void LockManager::requestUnlock(const QString& password, std::function<void(cons
       if (!self) return;
       if (e.code.isEmpty()) return done({});
       if (e.http_status == 0) return done(QStringLiteral("서버에 연결할 수 없습니다. 다시 시도하세요"));
+      if (e.code == QLatin1String("session_exists")) return done(QStringLiteral("이전 세션이 아직 살아 있어 다시 잇는 중입니다. 잠시 뒤 다시 푸세요"));
       const LoginFailure f = classifyFailure(e.http_status, e.code, e.message, nlohmann::json::object());
       done(f.kind == LoginFailure::Kind::BadCredentials ? badCredentialsText(f.remaining).mid(2) : e.message);
     });

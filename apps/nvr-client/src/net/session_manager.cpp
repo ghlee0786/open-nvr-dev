@@ -320,9 +320,16 @@ void SessionManager::probe(std::vector<QUrl> candidates, size_t index) {
     if (r.error.code.startsWith(QLatin1String("tls_"))) {
       recordTrustFailure(url, r.error.code);  // 장애 조치와 같은 경고(토큰은 가지 않았다)
       if (g != gen_) return;
+    } else if (url == url_) {
+      if (r.status == 0 && !home_lost_ms_) home_lost_ms_ = monoUs() / 1000;
     } else if (r.status != 0) {
-      ++probe_reached_;
-      if (r.status == 401) ++probe_401_;
+      // 401 은 세션을 알아야 할 노드의 것만 센다 — Standby 는 세션이 복제되지 않아 늘 401 이다(리뷰 M1). 로그인 응답에서 Active 였던 노드,
+      // 또는 세션이 있던 노드에 승격 유예만큼 닿지 못한 뒤(새 Active 일 수 있음)의 다른 노드.
+      const bool promoted = home_lost_ms_ && monoUs() / 1000 - home_lost_ms_ >= promotion_grace_ms_;
+      if (r.status != 401 || promoted || knownActive(url)) {
+        ++probe_reached_;
+        if (r.status == 401) ++probe_401_;
+      }
     }
     probe(std::move(candidates), index + 1);
   });
@@ -330,6 +337,7 @@ void SessionManager::probe(std::vector<QUrl> candidates, size_t index) {
 }
 
 void SessionManager::resumeOn(const QUrl& url) {
+  home_lost_ms_ = 0;
   const bool moved = url != url_;
   url_ = url;
   rest_->setBaseUrl(url);
@@ -340,6 +348,12 @@ void SessionManager::resumeOn(const QUrl& url) {
   setState(State::Online);
   if (moved) emit failedOver(activeNodeId(), url, QStringLiteral("노드 %1 로 전환됨").arg(url.authority()));
   emit sessionRestored();
+}
+
+bool SessionManager::knownActive(const QUrl& url) const {
+  for (const auto& n : info_.cluster.nodes)
+    if (n.role == "active" && normalizeUrl(qs(n.url)) == url) return true;
+  return false;
 }
 
 void SessionManager::setSessionEnded(bool ended) {
@@ -374,6 +388,13 @@ void SessionManager::unlockAttempt(std::vector<QUrl> candidates, size_t index, c
                   r.error = {r.status, QStringLiteral("bad_json"), QStringLiteral("로그인 응답 형식이 틀렸다")};
                 }
                 if (r.error.code.startsWith(QLatin1String("tls_"))) recordTrustFailure(url, r.error.code);
+                // 같은 사용자의 세션이 아직 살아 있다(세션 끝으로 잘못 봤다) — 확인을 다시 켜 같은 세션으로 잇는다(리뷰 M1)
+                if (r.status == 409 && r.error.code == QLatin1String("session_exists")) {
+                  setSessionEnded(false);
+                  home_lost_ms_ = 0;
+                  backoff_->start(kBackoffMs[0]);
+                  return done(r.error);
+                }
                 // 서버가 자격을 거절했으면 다른 노드도 같다. 연결 · 신뢰 실패 · 503 만 다음 노드로.
                 if (r.status != 0 && r.status != 503) return done(r.error);
                 unlockAttempt(std::move(candidates), index + 1, password, std::move(done), r.error);
@@ -383,6 +404,7 @@ void SessionManager::unlockAttempt(std::vector<QUrl> candidates, size_t index, c
 void SessionManager::setLocked(bool locked) {
   if (locked_ == locked) return;
   locked_ = locked;
+  home_lost_ms_ = 0;
   if (!locked) return setSessionEnded(false);
   // 잠그기 전에 시작한 조용한 재로그인 · 장애 조치 로그인의 답은 버린다
   if (refreshing_) {
