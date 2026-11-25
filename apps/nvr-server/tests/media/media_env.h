@@ -293,6 +293,7 @@ class MediaServerTest : public ::testing::Test {
     ladder_ = std::make_unique<live::DbLadderSource>(*db_);
     media::MediaDeps deps{*auth_, *perms_, *hub_, synth_->index(), synth_->keys(), &tickets_, ladder_.get()};
     deps.tls = tlsProvider();
+    deps.allow_plain = !deps.tls;  // 평문 fixture
     deps.node_id = "node-1";
     deps.epoch = [] { return int64_t{7}; };
     configure(deps);

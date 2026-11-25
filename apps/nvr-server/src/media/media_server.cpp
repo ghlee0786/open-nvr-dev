@@ -935,6 +935,12 @@ MediaServer::~MediaServer() { stop(); }
 
 bool MediaServer::start(const std::string& host, uint16_t port) {
   if (impl_->thread.joinable()) return false;
+#ifndef NVR_INSECURE_DEV
+  if (!impl_->deps.tls && !impl_->deps.allow_plain) {
+    nvr::log::json({{"level", "error"}, {"msg", "Media: TLS 공급자 없이는 열지 않는다"}});
+    return false;
+  }
+#endif
   try {
     tcp::endpoint ep(asio::ip::make_address(host), port);
     impl_->acceptor.emplace(impl_->io);

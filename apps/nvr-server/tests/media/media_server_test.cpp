@@ -634,3 +634,17 @@ TEST_F(MediaServerTest, LiveSid1001AndPlaybackSid1DoNotMix) {
   EXPECT_TRUE(live_info);
   EXPECT_TRUE(pb_info);
 }
+
+// TLS 공급자 없이는 열지 않는다(PRD R13.1 · R17.4 "운영 빌드에는 평문 Media 가 없다") — 조립에서 공급자가 빠져도 조용히 평문으로
+// 뜨지 않게. 시험만 allow_plain 으로 연다.
+TEST_F(MediaServerTest, RefusesToListenWithoutTlsProvider) {
+#ifdef NVR_INSECURE_DEV
+  GTEST_SKIP() << "평문을 받는 개발 빌드";
+#endif
+  media::MediaDeps deps{*auth_, *perms_, *hub_, synth_->index(), synth_->keys(), &tickets_, ladder_.get()};
+  media::MediaServer plain(deps);
+  EXPECT_FALSE(plain.start("127.0.0.1", 0));
+  EXPECT_EQ(plain.port(), 0);
+  std::string detail;
+  EXPECT_FALSE(plain.selfTest(&detail));
+}
