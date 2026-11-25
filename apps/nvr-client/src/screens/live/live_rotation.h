@@ -1,7 +1,8 @@
 #pragma once
 // 탭 순환 — 레이아웃의 rotation_enabled 가 켜져 있으면 활성 탭의 dwell_s 마다 순환에 든(in_rotation) 다음 탭으로 넘긴다.
 // 멈춤(S2-06): pause_on_event 이고 처리 안 된 심각 알람이 있으면(setAlarmPending) 멈춘 채 다시 시작하지 않는다.
-//   pause_on_input(layout 의 live.pause_on_input, 없으면 켬)이면 마지막 키 · 마우스 누름 · 휠 뒤 30초 동안 멈춘다. 순환을 켜는 입력은 세지 않는다.
+//   심각 알람이 모두 닫히면 그때부터 30초 동안 입력이 없어야 재개한다(디자인 Alarm.dc.html:48, 입력이 있으면 다시 30초).
+//   pause_on_input(layout 의 live.pause_on_input, 없으면 켬)이면 마지막 키(창 단축키 포함) · 마우스 누름 · 휠 뒤 30초 동안 멈춘다. 순환을 켜는 입력은 세지 않는다.
 // 미리 연결(SB8): 넘기기 2초 전에 prefetchRequested(다음 탭), 멈추거나 다음 탭이 바뀌거나 넘어간 뒤에 prefetchEnded.
 // 1초마다 tick — 시험은 tick() · noteInput() 을 직접 부른다.
 #include <QObject>
@@ -25,7 +26,7 @@ class TabRotation : public QObject {
   bool enabled() const;
   // 켜져 있지만 심각 알람 때문에 멈춤
   bool held() const;
-  // 켜져 있지만 사람 입력 때문에 멈춤
+  // 켜져 있지만 사람 입력 때문에, 또는 심각 알람이 닫힌 뒤 30초를 기다리느라 멈춤
   bool inputHeld() const;
   int remainingSeconds() const { return remaining_; }
   // 꺼져 있으면 빈 문자열. "다음 탭까지 12초" · "순환 멈춤 · 심각 알람 처리 대기" · "순환 멈춤 · 입력 없으면 30초 뒤 재개"
@@ -47,6 +48,8 @@ class TabRotation : public QObject {
 
  private:
   void restart();
+  // 보이는 글 · 경고가 바뀌었을 때만 statusChanged
+  void emitStatus();
   // 순환에 든 다음 탭(없으면 빈 문자열)
   QString nextTab() const;
   void maybePrefetch();
@@ -56,10 +59,13 @@ class TabRotation : public QObject {
   layout::LayoutModel* model_;
   QTimer timer_;
   int remaining_ = 0;
-  int input_hold_ = 0;  // 입력 멈춤이 풀릴 때까지 남은 초
+  int input_hold_ = 0;  // 입력 · 알람 닫힘 뒤의 멈춤이 풀릴 때까지 남은 초
+  bool after_alarm_ = false;  // 알람이 닫힌 뒤의 30초 — pause_on_input 을 꺼도 기다린다
   bool alarm_pending_ = false;
   bool was_enabled_ = false;
   QString prefetch_tab_;
+  QString shown_;
+  bool shown_held_ = false;
 };
 
 }  // namespace nvr::client::screens::live
