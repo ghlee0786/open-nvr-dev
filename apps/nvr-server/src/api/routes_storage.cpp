@@ -122,8 +122,9 @@ void registerStorageRoutes(ApiServer& api, RouteContext& d) {
     sendJson(res, 200, out);
   });
 
-  // {password, reason} → 교체 · 포맷한 디스크를 그 볼륨으로 받아들인다(PRD R2.6 · R12.2): 재인증, 디스크에 파일이 없는 행은
-  // damaged(증거 잠금 행은 그대로), 표식을 쓰고 active 로 돌려 녹화를 시작한다. 감사 storage.volume_accept.
+  // {password, reason} → 교체 · 포맷한 디스크를 그 볼륨으로 받아들인다(PRD R2.6 · R12.5): 재인증, 표식을 쓰고, 디스크에 파일이
+  // 없는 행은 타임라인 · 재생에서 뺀다(행은 남김 — 감사 reason missing_after_volume_replace, 증거 잠금 행은 그대로), active 로
+  // 돌려 녹화를 시작한다. 감사 storage.volume_accept(ok · denied · failed).
   api.route("POST", "/api/v1/storage/volumes/:id/accept", "storage.manage", [&d](const Request& req, Response& res,
                                                                                 const auth::Principal& p) {
     if (!d.recindex || !d.recorder) return sendError(res, 404, "not_found", "녹화기가 없는 구성이다");
@@ -145,11 +146,19 @@ void registerStorageRoutes(ApiServer& api, RouteContext& d) {
     } catch (const std::logic_error& e) {
       auditAdmin(d, req, p, "storage.volume_accept", before->path, "denied", e.what(), {{"reason", reason}});
       return sendError(res, 409, "conflict", e.what(), {{"current", before->state}});
+    } catch (const std::exception& e) {
+      // 표식을 쓰지 못했다 — 행은 바꾸지 않았다.
+      auditAdmin(d, req, p, "storage.volume_accept", before->path, "failed", e.what(), {{"reason", reason}});
+      return sendError(res, 500, "internal", "볼륨 표식을 쓸 수 없다", {{"reason", "marker_write_failed"}});
     }
-    const json detail = {{"reason", reason}, {"lost", r.lost}, {"kept_locked", r.kept_locked}, {"before", before->state}};
+    const json detail = {{"reason", reason},
+                         {"lost", {{"files", r.lost_files}, {"reason", "missing_after_volume_replace"}}},
+                         {"kept_locked", r.kept_locked},
+                         {"before", before->state}};
     auditAdmin(d, req, p, "storage.volume_accept", before->path, "ok", "", detail);
     json out = volumeJson(*findVolume(*d.recindex, id));
     out["lost"] = r.lost;
+    out["lost_files"] = r.lost_files;
     out["kept_locked"] = r.kept_locked;
     sendJson(res, 200, out);
   });

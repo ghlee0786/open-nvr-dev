@@ -167,7 +167,7 @@ TEST_F(CryptoFailureTest, RecordingStopsInErrorAndResumesAfterAutomaticReinit) {
   constexpr int64_t kSec = 1'000'000;
   Env env;
   const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
-  record::Recorder rec(*env.nvrdb, *env.index, *env.keys, record::RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+  record::Recorder rec(*env.nvrdb, *env.index, *env.keys, record::RecorderOptions{{env.vol}, env.node});
   rec.start();
   rec.onStreamInfo(cam, 0, h264Params());
   // 큐에 넣은 프레임 — 쓰기 스레드가 처리하고 놓으면 풀린다(녹화기는 비동기다).
@@ -229,7 +229,7 @@ TEST_F(CryptoFailureTest, RecordingQueueDuringErrorIsCappedForAllCamerasTogether
   Env env;
   std::vector<std::string> cams;
   for (int i = 0; i < 4; ++i) cams.push_back(env.addCamera("rtsp://x/main", "rtsp://x/sub"));
-  record::Recorder rec(*env.nvrdb, *env.index, *env.keys, record::RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+  record::Recorder rec(*env.nvrdb, *env.index, *env.keys, record::RecorderOptions{{env.vol}, env.node});
   rec.start();
   // 1 MiB 프레임 · GOP 5
   auto bigFrame = [&](int64_t ts, bool key) {

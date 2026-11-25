@@ -35,8 +35,9 @@ struct RecorderOptions {
 
 // 교체한 디스크를 그 볼륨으로 받아들인 결과
 struct VolumeAcceptResult {
-  int lost = 0;         // 파일이 없어 damaged 로 표시한 행
-  int kept_locked = 0;  // 파일이 없지만 증거 잠금이라 그대로 둔 행
+  int lost = 0;                     // 파일이 없어 타임라인 · 재생에서 뺀(세그먼트를 지운) 행 — 행 자체는 남긴다
+  std::vector<int64_t> lost_files;  // 그 행의 file_id
+  int kept_locked = 0;              // 파일이 없지만 증거 잠금이라 그대로 둔 행
 };
 
 class Recorder : public IFrameSink {
@@ -67,9 +68,10 @@ class Recorder : public IFrameSink {
   // detail 에 사람이 읽는 요약(실패면 사유)을 둔다.
   bool selfTest(std::string* detail);
 
-  // offline 볼륨(교체 · 포맷한 디스크)을 그 볼륨으로 받아들인다: 디스크에 파일이 없는 행은 damaged(잠긴 행은 그대로),
-  // 표식을 쓰고 active 로 돌려 쓰기 시작한다. 없는 볼륨은 std::out_of_range, 이미 쓰는 볼륨 · 다른 볼륨의 표식이
-  // 있는 디스크는 std::logic_error.
+  // offline 볼륨(교체 · 포맷한 디스크)을 그 볼륨으로 받아들인다: 표식을 먼저 쓰고(실패하면 std::runtime_error · 행은 그대로),
+  // 디스크에 파일이 없는 행은 세그먼트 · span 을 지워 타임라인에서 뺀다(행 · 상태는 남김, 잠긴 행은 그대로), active 로 돌려
+  // 쓰기 시작한다. 없는 볼륨은 std::out_of_range, 이미 쓰는 볼륨 · 다른 볼륨/노드의 표식이 있는 디스크 · 경로가 없는
+  // 볼륨(마운트 빠짐)은 std::logic_error.
   VolumeAcceptResult acceptVolume(int64_t volume_id);
   // 녹화 큐에 들어 있는 바이트 합계(모든 카메라)
   size_t queuedBytes();

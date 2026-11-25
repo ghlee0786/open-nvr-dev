@@ -57,8 +57,9 @@ PurgeEstimate estimatePurge(store::RecIndex& index, const store::VolumeRow& v, u
   return out;
 }
 
-StorageManager::StorageManager(store::RecIndex& index, store::KeyRing& keys, db::Database& db, auth::AuditLog* audit)
-    : index_(index), keys_(keys), db_(db), audit_(audit) {}
+StorageManager::StorageManager(store::RecIndex& index, store::KeyRing& keys, db::Database& db, auth::AuditLog* audit,
+                               std::string node)
+    : index_(index), keys_(keys), db_(db), audit_(audit), node_(std::move(node)) {}
 
 void StorageManager::enforce(int64_t now_us) {
   auto files = index_.files();
@@ -87,7 +88,7 @@ void StorageManager::enforce(int64_t now_us) {
   std::set<int64_t> attached;
   for (const auto& v : index_.volumes()) {
     if (v.state == "offline" || v.state == "drained") continue;
-    if (volumeMarkerMatches(fromUtf8(v.path), v.id)) {
+    if (volumeMarkerMatches(fromUtf8(v.path), v.id, node_)) {
       attached.insert(v.id);
       continue;
     }

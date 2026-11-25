@@ -18,24 +18,30 @@ namespace nvr::server::record {
 
 namespace fs = std::filesystem;
 
-std::optional<int64_t> readVolumeMarker(const fs::path& volume) {
+std::optional<VolumeMarker> readVolumeMarker(const fs::path& volume) {
   std::error_code ec;
   if (!fs::is_regular_file(volume / kVolumeMarker, ec)) return std::nullopt;
   std::ifstream f(volume / kVolumeMarker, std::ios::binary);
   const std::string s{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
   const auto j = nlohmann::json::parse(s, nullptr, false);
-  if (!j.is_object() || !j.contains("volume_id") || !j["volume_id"].is_number_integer()) return -1;
-  return j["volume_id"].get<int64_t>();
+  VolumeMarker m;
+  if (!j.is_object()) return m;
+  if (j.contains("volume_id") && j["volume_id"].is_number_integer()) m.volume_id = j["volume_id"].get<int64_t>();
+  if (j.contains("node") && j["node"].is_string()) m.node = j["node"].get<std::string>();
+  return m;
 }
 
-void writeVolumeMarker(const fs::path& volume, int64_t volume_id) {
+void writeVolumeMarker(const fs::path& volume, int64_t volume_id, const std::string& node) {
   fs::create_directories(volume);
-  const nlohmann::json j = {{"v", 1}, {"volume_id", volume_id}, {"created_us", nvr::nowUs()}};
+  const nlohmann::json j = {{"v", 1}, {"volume_id", volume_id}, {"node", node}, {"created_us", nvr::nowUs()}};
   std::ofstream f(volume / kVolumeMarker, std::ios::binary | std::ios::trunc);
   if (!(f << j.dump() << '\n') || !f.flush()) throw std::runtime_error("볼륨 표식을 쓸 수 없다: " + utf8Path(volume));
 }
 
-bool volumeMarkerMatches(const fs::path& volume, int64_t id) { return readVolumeMarker(volume) == id; }
+bool volumeMarkerMatches(const fs::path& volume, int64_t id, const std::string& node) {
+  const auto m = readVolumeMarker(volume);
+  return m && m->volume_id == id && (node.empty() || m->node == node);
+}
 
 void reportVolumeOffline(nvr::store::EventIndex& events, auth::AuditLog* audit, const fs::path& volume,
                          int64_t volume_id, const std::string& reason, bool recording_stopped) {

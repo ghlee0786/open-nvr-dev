@@ -147,13 +147,15 @@ void Recorder::start() {
 bool Recorder::attachVolume(Volume& v, const std::vector<store::FileRow>& files, std::string& reason) {
   const bool used = std::any_of(files.begin(), files.end(), [&](const auto& f) { return f.volume_id == v.id; });
   const auto marker = readVolumeMarker(v.path);
+  const std::string node = opts_.node.str();
   bool online = false;
   const char* mark = nullptr;  // 표식을 새로 쓰는 까닭
-  if (marker == v.id) {
+  if (marker && marker->volume_id == v.id && marker->node == node) {
     online = true;
   } else if (marker) {
-    // 다른 볼륨의 표식: 이 녹화기의 다른 볼륨 것이면 같은 디스크를 두 경로로 붙였다.
-    const bool other = std::any_of(volumes_.begin(), volumes_.end(), [&](const auto& o) { return o->id == *marker; });
+    // 다른 볼륨의 표식: 이 녹화기의 다른 볼륨 것이면 같은 디스크를 두 경로로 붙였다. 다른 노드(PC)의 표식은 번호가 같아도 남의 것이다.
+    const bool other = marker->node == node && std::any_of(volumes_.begin(), volumes_.end(),
+                                                            [&](const auto& o) { return o->id == marker->volume_id; });
     if (other) {
       reason = "duplicate";
     } else if (!used) {
@@ -174,7 +176,7 @@ bool Recorder::attachVolume(Volume& v, const std::vector<store::FileRow>& files,
   }
   if (online && mark) {
     try {
-      writeVolumeMarker(v.path, v.id);
+      writeVolumeMarker(v.path, v.id, node);
       nvr::log::json({{"level", "info"}, {"event", "storage.volume_marked"}, {"volume", utf8Path(v.path)},
                       {"reason", mark}});
     } catch (const std::exception& e) {
@@ -199,7 +201,7 @@ bool Recorder::volumeUsable(Volume& v) {
   const int64_t now = nvr::nowUs();
   if (now - v.marker_checked_us < 1'000'000) return v.marker_ok;
   v.marker_checked_us = now;
-  const bool ok = volumeMarkerMatches(v.path, v.id);
+  const bool ok = volumeMarkerMatches(v.path, v.id, opts_.node.str());
   if (ok == v.marker_ok) return ok;
   v.marker_ok = ok;
   if (ok) {
@@ -224,22 +226,29 @@ VolumeAcceptResult Recorder::acceptVolume(int64_t volume_id) {
   for (auto& o : volumes_)
     if (o->id == volume_id) v = o.get();
   if (!v) throw std::out_of_range("녹화기의 볼륨이 아니다");
+  const std::string node = opts_.node.str();
   const auto marker = readVolumeMarker(v->path);
-  if (v->online && marker == v->id) throw std::logic_error("이미 쓰고 있는 볼륨이다");
-  if (marker && *marker != v->id)
-    throw std::logic_error("다른 볼륨의 표식이 있는 디스크다 — 그 디스크를 이 볼륨으로 받아들이지 않는다");
+  const VolumeMarker mine{v->id, node};
+  if (v->online && marker == mine) throw std::logic_error("이미 쓰고 있는 볼륨이다");
+  if (marker && !(marker == mine))
+    throw std::logic_error("다른 볼륨 · 다른 노드의 표식이 있는 디스크다 — 그 디스크를 이 볼륨으로 받아들이지 않는다");
+  std::error_code ec;
+  if (!fs::is_directory(v->path, ec))
+    throw std::logic_error("볼륨 경로가 없다(마운트가 빠졌다) — 디스크를 붙인 뒤 받아들인다");
+  // 표식을 먼저 쓴다 — 쓰지 못하면(std::runtime_error) 행을 바꾸지 않는다.
+  writeVolumeMarker(v->path, v->id, node);
   VolumeAcceptResult out;
   for (const auto& f : index_.files()) {
-    std::error_code ec;
     if (f.volume_id != volume_id || fs::exists(fromUtf8(f.path), ec)) continue;
     if (f.locked) {
       ++out.kept_locked;
       continue;
     }
-    index_.updateFile(f.id, f.end_us, f.size, "damaged");
+    // 파일이 없는 녹화는 타임라인 · 재생에서 뺀다(세그먼트 · span). 행은 감사 흔적으로 남기고 보존이 나중에 지운다.
+    index_.dropSegments(f.id);
+    out.lost_files.push_back(f.id);
     ++out.lost;
   }
-  writeVolumeMarker(v->path, v->id);
   index_.setVolumeState(v->id, "active", nvr::nowUs());
   v->marker_ok = true;
   v->marker_checked_us = 0;

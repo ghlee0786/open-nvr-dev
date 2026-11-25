@@ -41,7 +41,7 @@ struct Recorded {
 Recorded recordTwo(Env& env, const std::string& cam) {
   Recorded r;
   r.t = pastStartUs(3600 * kSec, 63 * kSec);
-  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
   rec.start();
   recordFile(rec, cam, r.t);
   recordFile(rec, cam, r.t + 60 * kSec);
@@ -72,7 +72,7 @@ TEST(VolumePresence, MissingVolumeStaysOfflineAndKeepsRowsLocksAndKeys) {
   fs::rename(env.vol, away);
 
   {
-    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
     rec.start();
     EXPECT_FALSE(fs::exists(env.vol));  // 마운트 지점에 빈 폴더를 만들지 않는다
     EXPECT_EQ(volumeState(env), "offline");
@@ -95,7 +95,7 @@ TEST(VolumePresence, MissingVolumeStaysOfflineAndKeepsRowsLocksAndKeys) {
 
   // 다시 붙는다.
   fs::rename(away, env.vol);
-  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
   rec.start();
   EXPECT_EQ(volumeState(env), "active");
   recordFile(rec, cam, r.t + 180 * kSec);
@@ -114,7 +114,7 @@ TEST(VolumePresence, EmptyMountPointWithoutMarkerIsOffline) {
   fs::rename(env.vol, env.tmp.path() / "vol0-detached");
   fs::create_directories(env.vol);
 
-  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
   rec.start();
   EXPECT_EQ(volumeState(env), "offline");
   EXPECT_FALSE(fs::exists(env.vol / kVolumeMarker));
@@ -130,7 +130,7 @@ TEST(VolumePresence, VolumeOfEarlierReleaseGetsMarkerOnFirstStart) {
   const auto r = recordTwo(env, cam);
   ASSERT_TRUE(fs::remove(env.vol / kVolumeMarker));
 
-  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
   rec.start();
   EXPECT_TRUE(fs::is_regular_file(env.vol / kVolumeMarker));
   EXPECT_EQ(volumeState(env), "active");
@@ -164,9 +164,9 @@ std::vector<nvr::dto::Event> volumeEvents(Env& env, const std::string& type = "s
   return env.index->events().search(q).first;
 }
 
-void writeMarker(const fs::path& dir, int64_t id) {
+void writeMarker(const fs::path& dir, int64_t id, const std::string& node = "00000000-0000-4000-8000-000000000000") {
   fs::create_directories(dir);
-  std::ofstream(dir / kVolumeMarker) << "{\"v\":1,\"volume_id\":" << id << "}\n";
+  std::ofstream(dir / kVolumeMarker) << "{\"v\":1,\"volume_id\":" << id << ",\"node\":\"" << node << "\"}\n";
 }
 
 }  // namespace
@@ -193,13 +193,13 @@ TEST(VolumePresence, ForeignMarkerIsOfflineAndRetentionKeepsRowsAndKeys) {
   ASSERT_EQ(volumeEvents(env).size(), 1u);
   EXPECT_EQ(volumeEvents(env)[0].data["reason"], "marker_removed");
 
-  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
   rec.start();
   EXPECT_EQ(volumeState(env), "offline");
   recordFile(rec, cam, r.t + 120 * kSec);
   rec.stop();
   EXPECT_EQ(env.index->files().size(), 2u);
-  EXPECT_EQ(readVolumeMarker(env.vol), 999);  // 남의 표식을 덮어쓰지 않는다
+  EXPECT_EQ(readVolumeMarker(env.vol)->volume_id, 999);  // 남의 표식을 덮어쓰지 않는다
   const auto evs = volumeEvents(env);
   ASSERT_EQ(evs.size(), 2u);
   EXPECT_TRUE(std::any_of(evs.begin(), evs.end(), [](const auto& e) { return e.data["reason"] == "foreign"; }));
@@ -212,8 +212,8 @@ TEST(VolumePresence, SameDiskOnTwoPathsUsesOnlyOne) {
   const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
   const auto cam2 = env.addCamera("rtsp://y/main", "rtsp://y/sub");
   const int64_t vol_id = env.index->ensureVolume(env.vol, "record");
-  writeMarker(vol2, vol_id);
-  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol, vol2}, nvr::Uuid::generate()});
+  writeMarker(vol2, vol_id, env.node.str());
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol, vol2}, env.node});
   rec.start();
   const auto vols = env.index->volumes();
   ASSERT_EQ(vols.size(), 2u);
@@ -231,7 +231,8 @@ TEST(VolumePresence, SameDiskOnTwoPathsUsesOnlyOne) {
 }
 
 // 같은 경로에 새 디스크로 바꿨다: offline · 경보(볼륨이 하나뿐이라 녹화가 멈춤 — 심각 4) → 받아들이면 파일이 없는 행은
-// damaged, 증거 잠금 행은 그대로, 표식을 쓰고 바로 녹화한다(리뷰 M1).
+// 타임라인 · 재생에서 빠지고(세그먼트 · span 삭제, 행 · 상태는 그대로 — damaged 아님), 증거 잠금 행은 그대로, 표식을 쓰고
+// 바로 녹화한다(리뷰 M1 · M5).
 TEST(VolumePresence, ReplacedDiskAlertsAndCanBeAccepted) {
   Env env;
   const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
@@ -239,7 +240,7 @@ TEST(VolumePresence, ReplacedDiskAlertsAndCanBeAccepted) {
   fs::rename(env.vol, env.tmp.path() / "vol0-old-disk");
   fs::create_directories(env.vol);
 
-  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
   rec.start();
   EXPECT_EQ(volumeState(env), "offline");
   const auto evs = volumeEvents(env);
@@ -250,12 +251,19 @@ TEST(VolumePresence, ReplacedDiskAlertsAndCanBeAccepted) {
 
   const int64_t id = env.index->volumes()[0].id;
   EXPECT_THROW(rec.acceptVolume(id + 100), std::out_of_range);
+  ASSERT_EQ(env.index->segmentsOfFile(r.files[1].id).size(), 1u);
   const auto res = rec.acceptVolume(id);
   EXPECT_EQ(res.lost, 1);
+  EXPECT_EQ(res.lost_files, std::vector<int64_t>{r.files[1].id});
   EXPECT_EQ(res.kept_locked, 1);
   EXPECT_THROW(rec.acceptVolume(id), std::logic_error);  // 이미 쓴다
   EXPECT_EQ(volumeState(env), "active");
-  EXPECT_EQ(readVolumeMarker(env.vol), id);
+  EXPECT_EQ(readVolumeMarker(env.vol)->volume_id, id);
+  EXPECT_EQ(readVolumeMarker(env.vol)->node, env.node.str());
+  EXPECT_TRUE(env.index->segmentsOfFile(r.files[1].id).empty());  // 없는 녹화는 타임라인에서 빠진다
+  EXPECT_FALSE(env.index->segmentsOfFile(r.files[0].id).empty());  // 잠긴 행은 그대로
+  for (const auto& s : env.index->spans(cam, 0, 0, INT64_MAX))
+    EXPECT_FALSE(s.start_us <= r.t + 60 * kSec + kSec && r.t + 60 * kSec + kSec < s.end_us) << "없는 녹화가 span 에 남았다";
   recordFile(rec, cam, r.t + 120 * kSec);
   rec.stop();
 
@@ -263,7 +271,7 @@ TEST(VolumePresence, ReplacedDiskAlertsAndCanBeAccepted) {
   ASSERT_EQ(files.size(), 3u);
   EXPECT_EQ(files[0].locked, 1);
   EXPECT_EQ(files[0].state, "closed");  // 잠긴 행은 그대로
-  EXPECT_EQ(files[1].state, "damaged");
+  EXPECT_EQ(files[1].state, "closed");  // 행은 감사 흔적으로 남고 상태도 그대로(damaged 아님)
   EXPECT_EQ(files[2].state, "closed");
   verifyFile(env, files[2]);
 }
@@ -275,7 +283,7 @@ TEST(VolumePresence, AcceptRefusesDiskWithAnotherVolumesMarker) {
   recordTwo(env, cam);
   fs::rename(env.vol, env.tmp.path() / "vol0-old-disk");
   writeMarker(env.vol, 999);
-  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
   rec.start();
   EXPECT_THROW(rec.acceptVolume(env.index->volumes()[0].id), std::logic_error);
   EXPECT_EQ(volumeState(env), "offline");
@@ -287,7 +295,7 @@ TEST(VolumePresence, AcceptRefusesDiskWithAnotherVolumesMarker) {
 TEST(VolumePresence, MarkerRemovedWhileRecordingStopsWritingAndAlertsOnce) {
   Env env;
   const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub", [](auto& c) { c.recording.segment_seconds = 1; });
-  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
   rec.start();
   rec.onStreamInfo(cam, 0, h264Params());
   const int64_t t = pastStartUs(1800 * kSec, 1200 * kSec);
@@ -315,7 +323,7 @@ TEST(VolumePresence, MarkerRemovedWhileRecordingStopsWritingAndAlertsOnce) {
   EXPECT_FALSE(fs::exists(env.vol / kVolumeMarker));  // 녹화기가 표식을 다시 만들지 않는다
   EXPECT_EQ(env.index->files().size(), 1u);
 
-  writeMarker(env.vol, env.index->volumes()[0].id);
+  writeMarker(env.vol, env.index->volumes()[0].id, env.node.str());
   ASSERT_TRUE(waitUntil(
       [&] {
         gop();
@@ -326,4 +334,47 @@ TEST(VolumePresence, MarkerRemovedWhileRecordingStopsWritingAndAlertsOnce) {
   EXPECT_EQ(volumeState(env), "active");
   EXPECT_EQ(env.index->fileById(first)->size, size);  // 사라진 동안 그 파일에 더 쓰지 않았다
   for (const auto& f : env.index->files()) verifyFile(env, f);
+}
+
+// 다른 노드(PC)의 디스크가 같은 번호의 표식을 가지고 붙었다: 번호만 같아서는 그 볼륨으로 보지 않는다(재리뷰 M2 잔여).
+TEST(VolumePresence, SameVolumeIdFromAnotherNodeIsForeign) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  const auto r = recordTwo(env, cam);
+  const int64_t id = env.index->volumes()[0].id;
+  fs::rename(env.vol, env.tmp.path() / "vol0-detached");
+  writeMarker(env.vol, id, nvr::Uuid::generate().str());
+  fs::create_directories(env.vol / "rec" / "other");
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+  rec.start();
+  EXPECT_EQ(volumeState(env), "offline");
+  ASSERT_EQ(volumeEvents(env).size(), 1u);
+  EXPECT_EQ(volumeEvents(env)[0].data["reason"], "foreign");
+  EXPECT_THROW(rec.acceptVolume(id), std::logic_error);
+  recordFile(rec, cam, r.t + 120 * kSec);
+  rec.stop();
+  EXPECT_EQ(env.index->files().size(), 2u);
+  // 보존도 그 볼륨을 이 노드의 것으로 보지 않는다.
+  env.sql("UPDATE volumes SET state='active', max_use_pct=0, reserve_gb=0");
+  StorageManager(*env.index, *env.keys, *env.nvrdb, nullptr, env.node.str()).enforce(nvr::nowUs() + 40 * 86'400 * kSec);
+  EXPECT_EQ(env.index->files().size(), 2u);
+}
+
+// 경로가 없는 볼륨(마운트가 빠짐)은 받아들이지 않는다 — 시스템 디스크에 폴더 · 표식을 만들지 않고 행도 그대로(재리뷰 n1).
+// 표식을 쓸 수 없으면 행을 바꾸지 않는다(재리뷰 n2).
+TEST(VolumePresence, AcceptRefusesMissingPathAndKeepsRowsWhenMarkerCannotBeWritten) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  const auto r = recordTwo(env, cam);
+  fs::rename(env.vol, env.tmp.path() / "vol0-detached");
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+  rec.start();
+  const int64_t id = env.index->volumes()[0].id;
+  EXPECT_THROW(rec.acceptVolume(id), std::logic_error);
+  EXPECT_FALSE(fs::exists(env.vol));
+  fs::create_directories(env.vol / kVolumeMarker);  // 표식 자리에 폴더 — 파일을 쓸 수 없다
+  EXPECT_THROW(rec.acceptVolume(id), std::runtime_error);
+  EXPECT_EQ(volumeState(env), "offline");
+  for (const auto& f : r.files) EXPECT_FALSE(env.index->segmentsOfFile(f.id).empty()) << f.id;
+  rec.stop();
 }

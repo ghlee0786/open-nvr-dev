@@ -15,6 +15,8 @@
 #include "nvrcore/time.h"
 #include "nvrstore/keys.h"
 #include "nvrstore/recindex.h"
+#include "record/paths.h"
+#include "record/recorder.h"
 #include "nvrtls/cert_store.h"
 #include "nvrtls/test_pki.h"
 #include "support/test_support.h"
@@ -590,4 +592,71 @@ TEST_F(AdminRoutesTest, EffectivePermissionsShowBitsAndRules) {
   EXPECT_EQ(e["items"].size(), 2u);
   EXPECT_EQ(call("GET", "/api/v1/users/nobody/effective", admin_).first, 404);
   EXPECT_EQ(call("GET", "/api/v1/users/u-mon/effective?camera=nope", admin_).first, 404);
+}
+
+// 교체한 디스크 받아들이기(PRD R2.6 · R12.5): 권한 · 사유 · 재인증 · 감사 ok/denied · 응답의 lost/lost_files ·
+// 이미 쓰는 볼륨 409. 녹화가 있었던 볼륨인데 표식 · 파일이 없다 = 교체한 디스크.
+TEST_F(AdminRoutesTest, StorageVolumeAcceptOverRest) {
+  nvr::store::FileRow f;
+  f.camera_id = "cam-1";
+  f.volume_id = vol_id_;
+  f.path = record::utf8Path(dir_.path() / "vol1" / "rec" / "cam-1" / "20261001" / "0000000000000001.nvb");
+  f.key_id = 1;
+  f.day = "20261001";
+  f.start_us = 1'000'000;
+  f.end_us = 5'000'000;
+  f.state = "closed";
+  const int64_t fid = index_->createFile(f);
+  nvr::store::SegmentRow seg;
+  seg.camera_id = "cam-1";
+  seg.file_id = fid;
+  seg.start_us = 1'000'000;
+  seg.end_us = 5'000'000;
+  seg.offset = 4096;
+  seg.length = 100;
+  seg.frames = 120;
+  seg.kind = 1;
+  index_->addSegment(seg);
+#pragma warning(suppress : 4996)
+  nvr::store::KeyRing ring(*index_, *keys_);
+  record::Recorder rec(*db_, *index_, ring, record::RecorderOptions{{dir_.path() / "vol1"}, nvr::Uuid::generate()});
+  rec.start();
+  ASSERT_EQ(index_->volumes()[0].state, "offline");
+  ctx_.recorder = &rec;
+
+  const std::string path = "/api/v1/storage/volumes/" + std::to_string(vol_id_) + "/accept";
+  EXPECT_EQ(call("POST", path, login("monitor1", kPw), {{"password", kPw}, {"reason", "디스크 교체"}}).first, 403);
+  auto [st, v] = call("POST", path, admin_, {{"password", kAdminPw}});
+  EXPECT_EQ(st, 400) << v.dump();
+  std::tie(st, v) = call("POST", path, admin_, {{"password", "Wrong#2026pass"}, {"reason", "디스크 교체"}});
+  EXPECT_EQ(st, 401) << v.dump();
+  EXPECT_EQ(index_->volumes()[0].state, "offline");
+  EXPECT_EQ(index_->segmentsOfFile(fid).size(), 1u);
+
+  std::tie(st, v) = call("POST", path, admin_, {{"password", kAdminPw}, {"reason", "디스크 교체"}});
+  ASSERT_EQ(st, 200) << v.dump();
+  EXPECT_EQ(v["state"], "active");
+  EXPECT_EQ(v["lost"], 1);
+  EXPECT_EQ(v["lost_files"], json::array({fid}));
+  EXPECT_EQ(v["kept_locked"], 0);
+  EXPECT_TRUE(index_->segmentsOfFile(fid).empty());
+  EXPECT_TRUE(index_->fileById(fid));  // 행은 남긴다
+
+  std::tie(st, v) = call("POST", path, admin_, {{"password", kAdminPw}, {"reason", "다시"}});
+  EXPECT_EQ(st, 409) << v.dump();
+  rec.stop();
+  ctx_.recorder = nullptr;
+
+  int ok = 0, denied = 0;
+  for (const auto& row : audits("storage.volume_accept")) {
+    if (row["result"] == "ok") {
+      ++ok;
+      EXPECT_EQ(row["detail"]["reason"], "디스크 교체");
+      EXPECT_EQ(row["detail"]["lost"]["reason"], "missing_after_volume_replace");
+      EXPECT_EQ(row["detail"]["lost"]["files"], json::array({fid}));
+    }
+    if (row["result"] == "denied") ++denied;
+  }
+  EXPECT_EQ(ok, 1);
+  EXPECT_EQ(denied, 2);  // 재인증 실패 · 이미 쓰는 볼륨
 }

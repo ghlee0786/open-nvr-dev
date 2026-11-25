@@ -62,7 +62,7 @@ TEST(IngestRtsps, RecordsOverTlsLearnsFingerprintAndRejectsChangedCertificate) {
   auto audit = auth::AuditLog::open(env.tmp.path() / "audit.db", std::vector<uint8_t>(32, 0x42), ao);
 
   {
-    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
     CameraSessionManager mgr(*env.nvrdb, env.index.get(), IngestOptions{nullptr, 1, {}});
     SpanSink sink;
     mgr.addSink(&rec, true);
