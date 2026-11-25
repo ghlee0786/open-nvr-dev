@@ -169,6 +169,37 @@ TEST_F(NetFilterStoreTest, StartsLoopbackOnlyAndAlarmsWhenListUnreadable) {
   EXPECT_TRUE(reg.run("manual")["ok"].get<bool>());
 }
 
+// 행은 있는데 해석할 수 없는 값(깨진 JSON · null · 객체 아님 · SQL NULL)도 읽기 실패다 — 목록이 없는 것(off)으로 보지 않는다.
+TEST_F(NetFilterStoreTest, UnparsableStoredValueIsReadFailureNotOff) {
+  net::NetFilter(*db_).set({"deny", {{"203.0.113.0/24", ""}}});
+  for (const json& bad : {json("{\"mode\":\"deny\""), json("null"), json("[]"), json("\"off\""), json("")}) {
+    SCOPED_TRACE(bad.dump());
+    db_->exec("UPDATE settings SET value=? WHERE key='netfilter'", {bad});  // 알림 없이(서버 밖에서 바뀐 것처럼)
+    net::NetFilter f(*db_);
+    EXPECT_FALSE(f.admit("198.51.100.1", "rest"));
+    EXPECT_TRUE(f.admit("127.0.0.1", "rest"));
+    EXPECT_FALSE(f.selfTest().ok);
+    EXPECT_FALSE(f.selfTest().ok);  // 다시 읽어도 깨져 있으면 계속 실패
+  }
+  // 행이 없으면 목록이 없는 것이다.
+  db_->exec("DELETE FROM settings WHERE key='netfilter'");
+  net::NetFilter none(*db_);
+  EXPECT_TRUE(none.admit("198.51.100.1", "rest"));
+  EXPECT_TRUE(none.selfTest().ok);
+}
+
+// 자체시험은 저장값만이 아니라 실제로 쓰고 있는 목록과 견준다.
+TEST_F(NetFilterStoreTest, SelfTestComparesStoredListWithTheOneInUse) {
+  net::NetFilter f(*db_);
+  f.set({"deny", {{"203.0.113.0/24", ""}}});
+  EXPECT_TRUE(f.selfTest().ok);
+  db_->exec("UPDATE settings SET value=? WHERE key='netfilter'", {R"({"mode":"deny","entries":[{"cidr":"198.51.100.0/24","label":""}]})"});
+  EXPECT_TRUE(f.admit("198.51.100.1", "rest"));  // 알림이 없어 옛 목록
+  EXPECT_FALSE(f.selfTest().ok);
+  EXPECT_FALSE(f.admit("198.51.100.1", "rest"));  // 자체시험이 다시 읽었다
+  EXPECT_TRUE(f.selfTest().ok);
+}
+
 // 읽기가 잠깐 실패했으면 저장 값이 멀쩡해도 자체시험이 한 번 실패로 알리고, 그때 다시 읽는다.
 TEST_F(NetFilterStoreTest, TransientReadFailureIsReportedOnceAndRetried) {
   net::NetFilter(*db_).set({"deny", {{"203.0.113.0/24", ""}}});

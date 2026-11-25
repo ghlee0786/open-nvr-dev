@@ -99,6 +99,16 @@ bool judge(const std::string& mode, const std::vector<Net>& nets, std::string_vi
   return mode == "allow" ? listed : !listed;
 }
 
+// 저장된 목록. 행이 없으면 기본(off). 행이 있는데 해석할 수 없으면 던진다 — SettingsRepo::get 은 깨진 JSON · null 을 "없음" 으로
+// 돌려주므로 쓰지 않는다(없음 = off 라 열린다).
+NetFilterConfig loadStored(db::Database& db) {
+  const auto rows = db.query("SELECT value FROM settings WHERE key=?", {kKey});
+  if (rows.empty()) return {};
+  const auto& v = rows[0]["value"];
+  if (!v.is_string()) throw std::invalid_argument("settings.netfilter 가 문자열이 아니다");
+  return parseNetFilter(json::parse(v.get<std::string>()));
+}
+
 std::vector<Net> compile(const NetFilterConfig& c) {
   std::vector<Net> out;
   for (const auto& e : c.entries)
@@ -180,7 +190,7 @@ std::shared_ptr<const NetFilter::State> NetFilter::state() const {
 void NetFilter::reload() {
   auto s = std::make_shared<State>();
   try {
-    if (auto j = db::SettingsRepo(db_).get(kKey)) s->cfg = parseNetFilter(*j);
+    s->cfg = loadStored(db_);
   } catch (const std::exception& e) {
     // 읽지 못했다고 열지 않는다 — 마지막 목록을 쓰고, 없으면 루프백만 받는다(로컬에서 다시 넣거나 admin netfilter off).
     // 자체시험이 실패로 알린다(시동 · 매일).
@@ -229,8 +239,12 @@ NetFilter::SelfTestResult NetFilter::selfTest() {
     return {false, "목록을 읽지 못했다: " + s->load_error};
   }
   try {
-    NetFilterConfig stored;
-    if (auto j = db::SettingsRepo(db_).get(kKey)) stored = parseNetFilter(*j);
+    NetFilterConfig stored = loadStored(db_);
+    // 저장값과 실제로 쓰는 목록이 같은가. 바꾸는 중일 수 있어 한 번 더 읽어 보고, 그래도 다르면 다시 읽고 실패로 알린다.
+    if (json(stored) != json(state()->cfg) && json(stored = loadStored(db_)) != json(state()->cfg)) {
+      reload();
+      return {false, "쓰고 있는 목록이 저장값과 다르다 — 다시 읽었다"};
+    }
     // 판정 1회 — 문서용 주소(RFC 5737)를 넣은 allow 목록이 그 주소는 받고 다른 주소는 막는가.
     NetFilterConfig probe{"allow", {{"192.0.2.0/24", "selftest"}}};
     if (!netfilterAllows(probe, "192.0.2.10") || netfilterAllows(probe, "198.51.100.1"))
