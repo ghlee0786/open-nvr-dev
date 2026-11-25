@@ -158,7 +158,9 @@ TEST_F(CryptoFailureTest, InjectedSelftestFailureStopsUntilAutomaticReinit) {
   EXPECT_EQ(st, 200) << c.dump();
 }
 
-// 녹화: ERROR 동안 새 프레임을 쓰지 않고(평문 0), 자동 재초기화 뒤 다음 IDR 부터 새 파일로 이어 간다(PRD R1.2 · R15).
+// 녹화: ERROR 동안 아무것도 쓰지 않고(평문 0 · 새 파일 · 행 0), 받은 프레임은 큐(64 MiB 상한)에 두었다가 자동 재초기화 뒤
+// 다음 IDR 부터 새 파일에 쓴다. ERROR 때 열려 있던 파일은 버렸다가 복귀 뒤 recoverFile 로 닫는다(PRD R1.2 · R15 · R2.6,
+// 결정 R 3 · 4 추천안 U-004 — 전에는 IDR 마다 damaged 행이 하나씩 쌓였다).
 TEST_F(CryptoFailureTest, RecordingStopsInErrorAndResumesAfterAutomaticReinit) {
   using namespace rectest;
   constexpr int64_t kSec = 1'000'000;
@@ -176,25 +178,20 @@ TEST_F(CryptoFailureTest, RecordingStopsInErrorAndResumesAfterAutomaticReinit) {
       rec.onFrame(cam, 0, std::move(f));
     }
   };
-  auto processed = [&] {
-    return waitUntil([&] { return std::all_of(fed.begin(), fed.end(), [](const auto& w) { return w.expired(); }); },
-                     std::chrono::seconds(10));
-  };
   auto segments = [&] { return env.index->segments(cam, 0, 0, INT64_MAX); };
   const int64_t t0 = pastStartUs(120 * kSec, 60 * kSec);
   feed(t0, 6);
-  ASSERT_TRUE(waitUntil([&] { return segments().size() >= 1; }, std::chrono::seconds(10)));
+  // ERROR 전의 프레임을 모두 처리한 뒤에 주입한다(그래야 ERROR 동안 받은 프레임만 큐에 남는다).
+  ASSERT_TRUE(waitUntil([&] { return std::all_of(fed.begin(), fed.end(), [](const auto& w) { return w.expired(); }); },
+                        std::chrono::seconds(10)));
+  ASSERT_EQ(segments().size(), 1u);
+  const auto first = env.index->files().at(0);
 
   kc_test_inject_failure(KC_INJECT_SELFTEST_KAT);
   EXPECT_NE(kc_selftest(), KC_OK);
   ASSERT_EQ(kc_get_state(), KC_STATE_ERROR);
   feed(t0 + 10 * kSec, 6);
-  // 쓰던 파일은 손상으로 닫히고, 그 뒤의 프레임은 어디에도 쓰이지 않는다(머리만 남은 파일은 있을 수 있다 — 프레임은 없다).
-  ASSERT_TRUE(waitUntil([&] { return env.index->files().at(0).state == "damaged"; }, std::chrono::seconds(10)));
-  const size_t before_segments = segments().size();
-  const auto first_size = fs::file_size(fromUtf8(env.index->files().at(0).path));
   feed(t0 + 20 * kSec, 6);
-  ASSERT_TRUE(processed());  // ERROR 동안의 프레임을 모두 처리한 뒤에 복귀시킨다
 
   kc_test_inject_failure(KC_INJECT_NONE);
   app::CryptoRecovery::Options ro;
@@ -206,17 +203,18 @@ TEST_F(CryptoFailureTest, RecordingStopsInErrorAndResumesAfterAutomaticReinit) {
   feed(t0 + 30 * kSec, 10);
   rec.stop();
 
+  // 파일은 둘뿐이다: ERROR 전의 파일(버렸다가 복구) · 복귀 뒤의 새 파일. damaged 행이 쌓이지 않는다.
   const auto files = env.index->files();
-  const auto& last = files.back();
-  EXPECT_EQ(last.state, "closed");
-  EXPECT_GE(last.start_us, t0 + 30 * kSec);
-  verifyFile(env, last);
-  EXPECT_GT(segments().size(), before_segments);
-  // ERROR 동안의 프레임은 어느 파일에도 없다 — 첫 파일은 그대로이고, 사이에 생긴 파일은 머리뿐이다.
-  EXPECT_EQ(fs::file_size(fromUtf8(files.front().path)), first_size);
-  for (size_t i = 1; i + 1 < files.size(); ++i) {
-    const auto path = fromUtf8(files[i].path);
-    if (fs::exists(path)) EXPECT_LE(fs::file_size(path), store::kFileHeaderSize) << path;
-  }
-  for (const auto& s : segments()) EXPECT_TRUE(s.start_us < t0 + 10 * kSec || s.start_us >= t0 + 30 * kSec) << s.start_us;
+  ASSERT_EQ(files.size(), 2u);
+  EXPECT_EQ(files[0].id, first.id);
+  EXPECT_EQ(files[0].state, "closed");  // 복구가 닫았다
+  EXPECT_LT(files[0].end_us, t0 + 10 * kSec);
+  EXPECT_EQ(files[1].state, "closed");
+  EXPECT_EQ(files[1].start_us, t0 + 10 * kSec);  // ERROR 동안 큐에 둔 첫 IDR
+  for (const auto& f : files) verifyFile(env, f);  // 모든 레코드가 인증된다(평문 0)
+  // ERROR 동안 받은 프레임이 빠짐없이 복귀 뒤에 쓰였다.
+  int64_t frames = 0;
+  for (const auto& s : segments())
+    if (s.file_id == files[1].id) frames += s.frames;
+  EXPECT_EQ(frames, (6 + 6 + 10) * 30);
 }

@@ -3,12 +3,14 @@
 #include <algorithm>
 #include <filesystem>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "db/repos.h"
 #include "nvrcore/log.h"
 #include "record/paths.h"
+#include "record/volume_marker.h"
 
 namespace nvr::server::record {
 
@@ -80,6 +82,11 @@ void StorageManager::enforce(int64_t now_us) {
     }
   };
 
+  // offline · 표식이 없는(마운트가 빠진) 볼륨의 파일은 지우지 않는다 — 파일이 없어 보여도 행 · DEK 를 남긴다(PRD R2.6).
+  std::set<int64_t> attached;
+  for (const auto& v : index_.volumes())
+    if (v.state != "offline" && v.state != "drained" && hasVolumeMarker(fromUtf8(v.path))) attached.insert(v.id);
+
   // ① 보존 기간
   std::map<std::string, int> retention;
   db::CameraRepo cams(db_);
@@ -92,7 +99,7 @@ void StorageManager::enforce(int64_t now_us) {
       it = retention.emplace(f.camera_id, c ? c->recording.retention_days : nvr::dto::RecordingSettings{}.retention_days)
                .first;
     }
-    if (deletable(f) && it->second > 0 && f.end_us < now_us - it->second * kDayUs)
+    if (attached.count(f.volume_id) && deletable(f) && it->second > 0 && f.end_us < now_us - it->second * kDayUs)
       erase(f, "retention");
     else
       kept.push_back(f);
@@ -100,6 +107,7 @@ void StorageManager::enforce(int64_t now_us) {
 
   // ② 볼륨 사용률 — 가장 오래된 파일부터 하나씩 지우며 다시 잰다.
   for (const auto& v : index_.volumes()) {
+    if (!attached.count(v.id)) continue;
     for (const auto& f : purgeCandidates(kept, v.id)) {
       if (!overLimit(v)) break;
       erase(f, "volume_full");

@@ -34,7 +34,11 @@ class Recorder : public IFrameSink {
   Recorder(const Recorder&) = delete;
   Recorder& operator=(const Recorder&) = delete;
 
-  // 볼륨을 등록하고 state=open 파일을 복구 스캔한 뒤 쓰기 스레드(볼륨마다 1개)를 띄운다.
+  // 볼륨을 등록하고 state=open 파일을 복구 스캔한 뒤 쓰기 스레드(볼륨마다 1개)를 띄운다. 볼륨 표식(volume_marker.h)이 없고
+  // 그 볼륨에 녹화 행이 있으면(마운트가 빠졌다) 폴더를 만들지 않고 offline 으로 두며 쓰지 않는다 — 행은 그대로 둔다.
+  // 행이 없는 새 볼륨 · 녹화가 있는 표식 전 판의 볼륨에는 표식을 만든다. 표식이 다시 보이면 active 로 돌린다.
+  // 암호 모듈이 APPROVED 가 아니면 쓰기를 멈추고 큐(카메라마다 64 MiB 상한)를 두었다가 복귀 뒤 쓴다. 그때 열려 있던
+  // 파일과 쓰기 오류로 버린 파일은 state open 으로 남기고 쓰기가 다시 되면 recoverFile 로 닫는다.
   void start();
   // 큐에 남은 프레임을 다 쓰고 열린 세그먼트 · 파일을 닫는다.
   void stop();
@@ -54,6 +58,11 @@ class Recorder : public IFrameSink {
   struct Volume;
 
   void recover();
+  void recoverFile(const nvr::store::FileRow& f);
+  bool attachVolume(Volume& v, const std::vector<nvr::store::FileRow>& files);
+  void suspend(Volume& vol);
+  void abandon(Camera& cam);
+  void recoverAbandoned(Volume& vol);
   void enqueue(const std::string& camera_id, Item item);
   void run(Volume& vol);
   void process(Camera& cam, const Item& item);
@@ -73,6 +82,7 @@ class Recorder : public IFrameSink {
   std::mutex mu_;  // cams_ · 쓰기 스레드 시작/정지
   bool running_ = false;
   std::vector<std::unique_ptr<Volume>> volumes_;
+  std::vector<Volume*> online_;  // 카메라를 붙일 볼륨(offline 제외)
   std::map<std::string, std::unique_ptr<Camera>> cams_;
 };
 

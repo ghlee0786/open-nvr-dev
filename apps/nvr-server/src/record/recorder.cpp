@@ -17,6 +17,7 @@
 #include "nvrcore/time.h"
 #include "nvrstore/recovery.h"
 #include "record/paths.h"
+#include "record/volume_marker.h"
 
 namespace nvr::server::record {
 
@@ -29,6 +30,8 @@ constexpr uint64_t kMaxFileBytes = 256ull << 20;
 constexpr int64_t kMaxFileUs = 3600LL * 1'000'000;
 // 카메라 하나의 큐가 이만큼 밀리면(8 Mbps 로 1분) 디스크가 따라오지 못하는 것이다 — 메모리를 지키려고 다음 IDR 까지 버린다.
 constexpr size_t kMaxQueueBytes = 64u << 20;
+
+bool cryptoApproved() { return kc_get_state() == KC_STATE_APPROVED; }
 
 // RecIndex 에는 경로를 고치는 메서드가 없고, 경로에는 createFile 이 주는 file_id 가 들어간다(DECISIONS 3).
 void setFilePath(store::RecIndex& index, int64_t id, const fs::path& path) {
@@ -89,6 +92,8 @@ struct Recorder::Camera {
 struct Recorder::Volume {
   fs::path path;
   int64_t id = 0;
+  bool online = true;
+  std::vector<int64_t> abandoned;  // 쓰다 버린 파일(state open) — 쓰기 스레드만 만진다
   std::mutex mu;
   std::condition_variable cv;
   std::vector<Camera*> ready;  // 큐에 일이 있는 카메라
@@ -106,11 +111,13 @@ void Recorder::start() {
     std::lock_guard lk(mu_);
     if (running_) return;
     if (volumes_.empty()) {
+      const auto files = index_.files();
       for (const auto& p : opts_.volumes) {
-        fs::create_directories(p);
         auto v = std::make_unique<Volume>();
         v->path = p;
         v->id = index_.ensureVolume(p, "record");
+        v->online = attachVolume(*v, files);
+        if (v->online) online_.push_back(v.get());
         volumes_.push_back(std::move(v));
       }
     }
@@ -118,10 +125,39 @@ void Recorder::start() {
   recover();
   std::lock_guard lk(mu_);
   for (auto& v : volumes_) {
+    if (!v->online) continue;
     v->stop = false;
     v->th = std::thread([this, vol = v.get()] { run(*vol); });
   }
   running_ = true;
+}
+
+bool Recorder::attachVolume(Volume& v, const std::vector<store::FileRow>& files) {
+  bool online = hasVolumeMarker(v.path);
+  if (!online) {
+    const bool used = std::any_of(files.begin(), files.end(), [&](const auto& f) { return f.volume_id == v.id; });
+    std::error_code ec;
+    // 녹화가 있었던 볼륨인데 rec 폴더가 없거나 비었으면 마운트가 빠진 것이다.
+    const bool has_recordings = fs::is_directory(v.path / "rec", ec) && !fs::is_empty(v.path / "rec", ec) && !ec;
+    online = !used || has_recordings;
+    if (online) {
+      writeVolumeMarker(v.path, v.id);
+      nvr::log::json({{"level", "info"}, {"event", "storage.volume_marked"}, {"volume", utf8Path(v.path)},
+                      {"reason", used ? "표식 전 판의 볼륨" : "새 볼륨"}});
+    }
+  }
+  std::string state = "active";
+  for (const auto& row : index_.volumes())
+    if (row.id == v.id) state = row.state;
+  if (online && state == "offline") {
+    index_.setVolumeState(v.id, "active", nvr::nowUs());
+  } else if (!online) {
+    if (state != "offline") index_.setVolumeState(v.id, "offline", nvr::nowUs());
+    nvr::log::json({{"level", "error"}, {"event", "storage.volume_offline"}, {"volume", utf8Path(v.path)},
+                    {"detail", std::string("볼륨 표식(") + kVolumeMarker +
+                                   ")이 없고 녹화가 있던 볼륨이다 — 마운트를 확인한다. 이 볼륨에는 쓰지 않고 행은 남긴다"}});
+  }
+  return online;
 }
 
 void Recorder::stop() {
@@ -131,6 +167,7 @@ void Recorder::stop() {
     running_ = false;
   }
   for (auto& v : volumes_) {
+    if (!v->th.joinable()) continue;
     {
       std::lock_guard lk(v->mu);
       v->stop = true;
@@ -142,7 +179,15 @@ void Recorder::stop() {
 
 // 비정상 종료로 state=open 으로 남은 파일: 마지막으로 인덱스된 세그먼트 뒤부터 훑어 남은 세그먼트를 넣고 닫는다.
 void Recorder::recover() {
-  for (const auto& f : index_.files("open")) {
+  std::vector<int64_t> offline;  // offline 볼륨의 열린 파일은 볼륨이 붙을 때 복구한다(PRD R2.3)
+  for (const auto& v : volumes_)
+    if (!v->online) offline.push_back(v->id);
+  for (const auto& f : index_.files("open"))
+    if (std::find(offline.begin(), offline.end(), f.volume_id) == offline.end()) recoverFile(f);
+}
+
+void Recorder::recoverFile(const store::FileRow& f) {
+  {
     std::string state = "closed";
     int64_t end_us = f.end_us, size = f.size;
     size_t added = 0;
@@ -203,14 +248,14 @@ void Recorder::enqueue(const std::string& camera_id, Item item) {
   Camera* cam;
   {
     std::lock_guard lk(mu_);
-    if (!running_ || volumes_.empty()) return;
+    if (!running_ || online_.empty()) return;
     auto& c = cams_[camera_id];
     if (!c) {
       c = std::make_unique<Camera>();
       c->id = camera_id;
       c->uuid = nvr::Uuid::parse(camera_id);
       // 카메라는 처음 본 순서로 볼륨에 나눠 붙인다(볼륨마다 쓰기 스레드 1개).
-      c->vol = volumes_[(cams_.size() - 1) % volumes_.size()].get();
+      c->vol = online_[(cams_.size() - 1) % online_.size()];
     }
     cam = c.get();
   }
@@ -242,7 +287,21 @@ void Recorder::run(Volume& vol) {
   std::unique_lock lk(vol.mu);
   for (;;) {
     vol.cv.wait(lk, [&] { return vol.stop || !vol.ready.empty(); });
+    if (!cryptoApproved()) {
+      // 평문으로 쓸 수 없다(PRD R15): 큐는 그대로 두고(64 MiB 상한은 enqueue) 1초마다 다시 본다. stop 이면 큐를 버린다.
+      if (vol.stop) break;
+      lk.unlock();
+      suspend(vol);
+      lk.lock();
+      vol.cv.wait_for(lk, std::chrono::seconds(1), [&] { return vol.stop; });
+      continue;
+    }
     if (vol.ready.empty()) break;  // stop 이고 남은 일이 없다
+    if (!vol.abandoned.empty()) {
+      lk.unlock();
+      recoverAbandoned(vol);
+      lk.lock();
+    }
     auto ready = std::move(vol.ready);
     vol.ready.clear();
     for (Camera* c : ready) {
@@ -251,8 +310,20 @@ void Recorder::run(Volume& vol) {
       c->queued_bytes = 0;
       c->ready = false;
       lk.unlock();
-      for (const auto& it : items) process(*c, it);
+      size_t done = 0;
+      // 도중에 모듈이 ERROR 가 되면 남은 항목을 큐 앞으로 되돌린다(파일 · 행을 새로 만들지 않게).
+      while (done < items.size() && cryptoApproved()) process(*c, items[done++]);
       lk.lock();
+      if (done < items.size()) {
+        for (size_t i = done; i < items.size(); ++i)
+          if (items[i].frame) c->queued_bytes += items[i].frame->data.size();
+        c->queue.insert(c->queue.begin(), std::make_move_iterator(items.begin() + static_cast<std::ptrdiff_t>(done)),
+                        std::make_move_iterator(items.end()));
+        if (!c->ready) {
+          c->ready = true;
+          vol.ready.push_back(c);
+        }
+      }
     }
   }
   lk.unlock();
@@ -410,6 +481,38 @@ void Recorder::closeFile(Camera& cam, const char* state) {
   cam.last_ts = 0;  // 다음 연결의 첫 프레임까지의 틈을 프레임 간격으로 잘못 재지 않게
 }
 
+void Recorder::suspend(Volume& vol) {
+  std::vector<Camera*> mine;
+  {
+    std::lock_guard g(mu_);
+    for (auto& [id, c] : cams_)
+      if (c->vol == &vol && c->writer) mine.push_back(c.get());
+  }
+  for (Camera* c : mine) {
+    nvr::log::json({{"level", "warn"}, {"cam", c->id}, {"file_id", c->file_id},
+                    {"msg", "암호 모듈이 APPROVED 가 아니라 녹화를 멈춘다 — 열린 파일은 복귀 뒤 복구한다"}});
+    abandon(*c);
+  }
+}
+
+// 쓰던 파일을 닫지 않고 놓는다. 행은 open 으로 남아(보존이 지우지 않는다) 쓰기가 다시 되면 recoverFile 로 닫는다.
+void Recorder::abandon(Camera& cam) {
+  if (cam.file_id) cam.vol->abandoned.push_back(cam.file_id);
+  // 소멸자가 닫기를 한 번 더 시도하고 실패는 삼킨다.
+  cam.writer.reset();
+  cam.aead.reset();
+  cam.file_id = 0;
+  cam.last_ts = 0;
+  cam.wait_idr = true;
+}
+
+void Recorder::recoverAbandoned(Volume& vol) {
+  auto ids = std::move(vol.abandoned);
+  vol.abandoned.clear();
+  for (const int64_t id : ids)
+    if (auto f = index_.fileById(id); f && f->state == "open") recoverFile(*f);
+}
+
 void Recorder::fail(Camera& cam, const std::exception& ex) {
   nvr::log::json({{"level", "error"}, {"cam", cam.id}, {"msg", "녹화 쓰기 실패"}, {"file_id", cam.file_id},
                   {"detail", ex.what()}});
@@ -418,30 +521,26 @@ void Recorder::fail(Camera& cam, const std::exception& ex) {
     auth::cryptoCheck("encrypt", ke->rc());
   else if (kc_get_state() == KC_STATE_ERROR)
     auth::cryptoCheck("encrypt", KC_ERR_STATE);
-  try {
-    if (cam.file_id)
-      index_.updateFile(cam.file_id, cam.file_end_us, cam.writer ? static_cast<int64_t>(cam.writer->size()) : 0,
-                        "damaged");
-  } catch (...) {
-  }
-  // 소멸자가 닫기를 한 번 더 시도하고 실패는 삼킨다.
-  cam.writer.reset();
-  cam.aead.reset();
-  cam.file_id = 0;
-  cam.wait_idr = true;
+  abandon(cam);
 }
 
 bool Recorder::selfTest(std::string* detail) {
   std::vector<std::pair<fs::path, bool>> vols;  // 경로 · 쓰기 스레드가 있는가
+  std::string offline;
   {
     std::lock_guard lk(mu_);
     if (!running_) {
       *detail = "녹화기가 시작되지 않았다";
       return false;
     }
-    for (const auto& v : volumes_) vols.emplace_back(v->path, v->th.joinable());
+    for (const auto& v : volumes_) {
+      if (v->online)
+        vols.emplace_back(v->path, v->th.joinable());
+      else
+        offline += (offline.empty() ? "" : "; ") + utf8Path(v->path) + ": offline(볼륨 표식 없음)";
+    }
   }
-  std::string problems;
+  std::string problems = offline;
   for (const auto& [path, alive] : vols) {
     if (!alive) {
       problems += (problems.empty() ? "" : "; ") + utf8Path(path) + ": 쓰기 스레드 없음";
