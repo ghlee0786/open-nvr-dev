@@ -12,6 +12,22 @@ namespace {
 
 bool clashes(Scope a, Scope b) { return a == b || a == Scope::Global || b == Scope::Global; }
 
+// 라이브 ⊃ 그리드 ⊃ PTZ 는 한 위계(S15-03) — 물러날 때는 이 위계 안에서도 겹치지 않게 한다
+bool related(Scope a, Scope b) {
+  const auto nested = [](Scope s) { return s == Scope::Live || s == Scope::Grid || s == Scope::Ptz; };
+  return clashes(a, b) || (nested(a) && nested(b));
+}
+
+// 기본 키가 바뀐 동작의 옛 기본 키(2026-11-26 설계표 S15 에 맞춤). 저장된 사용자 키가 새 기본 키와 겹치면 사용자 키를 지키고
+// 이 동작이 옛 기본 키로 물러난다(applyUserOverrides).
+std::optional<QKeySequence> formerDefault(const QString& id) {
+  if (id == u"live.latency_overlay") return QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_O);
+  static const QString preset = QStringLiteral("ptz.preset.");
+  if (id.startsWith(preset) && id.size() == preset.size() + 1)
+    return QKeySequence(Qt::CTRL | Qt::Key(Qt::Key_0 + id.back().digitValue()));
+  return std::nullopt;
+}
+
 // "" = 키 없음. 읽지 못한 키(모르는 이름은 Qt::Key_unknown 으로 남는다)면 nullopt.
 std::optional<QKeySequence> parseKey(const QString& text) {
   if (text.isEmpty()) return QKeySequence();
@@ -23,6 +39,10 @@ std::optional<QKeySequence> parseKey(const QString& text) {
 }
 
 }  // namespace
+
+bool keysOverlap(const QKeySequence& a, const QKeySequence& b) {
+  return !a.isEmpty() && !b.isEmpty() && (a.matches(b) != QKeySequence::NoMatch || b.matches(a) != QKeySequence::NoMatch);
+}
 
 QString scopeName(Scope scope) {
   switch (scope) {
@@ -76,11 +96,13 @@ QKeySequence ActionRegistry::key(const QString& id) const {
   return it == index_.end() ? QKeySequence() : effective(*it);
 }
 
-int ActionRegistry::findConflict(int index, const QKeySequence& key, const std::vector<QKeySequence>& keys) const {
+int ActionRegistry::findConflict(int index, const QKeySequence& key, const std::vector<QKeySequence>& keys, bool exact) const {
   if (key.isEmpty()) return -1;
   const Scope scope = entries_[size_t(index)].def.scope;
   for (int j = 0; j < int(entries_.size()); ++j)
-    if (j != index && keys[size_t(j)] == key && clashes(scope, entries_[size_t(j)].def.scope)) return j;
+    if (j != index && (exact ? keys[size_t(j)] == key : keysOverlap(keys[size_t(j)], key)) &&
+        clashes(scope, entries_[size_t(j)].def.scope))
+      return j;
   return -1;
 }
 
@@ -172,17 +194,46 @@ QStringList ActionRegistry::applyUserOverrides(const std::map<std::string, std::
     keys[size_t(*it)] = *key;
     order.push_back(*it);
   }
+  // 기본 키가 바뀐 동작은 사용자 키에 자리를 내준다 — 아래 검사가 사용자 키를 버리지 않게 먼저 비운다
+  const auto contested = [&](int i, const QKeySequence& key) {
+    for (const int j : order)
+      if (j != i && user[size_t(j)] && keysOverlap(*user[size_t(j)], key) &&
+          related(entries_[size_t(i)].def.scope, entries_[size_t(j)].def.scope))
+        return true;
+    return false;
+  };
+  std::vector<int> yielded;
+  for (int i = 0; i < n; ++i) {
+    const ActionDef& d = entries_[size_t(i)].def;
+    if (user[size_t(i)] || !formerDefault(d.id) || !contested(i, d.default_key)) continue;
+    keys[size_t(i)] = QKeySequence();
+    yielded.push_back(i);
+  }
   // 모두 넣은 최종 키로 충돌을 본다 — 하나씩 넣으면 두 동작의 키 맞바꾸기가 중간 상태에서 충돌로 걸린다.
+  // 같은 키만 본다 — 전에 저장된 앞부분 겹침은 버리지 않고 conflicts() · 단축키 화면이 보인다.
   // 충돌한 덮어쓰기를 기본 키로 되돌리면 그 기본 키가 또 충돌할 수 있어 바뀌지 않을 때까지 되풀이한다.
   for (bool again = true; again;) {
     again = false;
     for (const int i : order) {
-      if (!user[size_t(i)] || findConflict(i, keys[size_t(i)], keys) < 0) continue;
+      if (!user[size_t(i)] || findConflict(i, keys[size_t(i)], keys, true) < 0) continue;
       user[size_t(i)].reset();
       keys[size_t(i)] = entries_[size_t(i)].def.default_key;
       ignored << entries_[size_t(i)].def.id;
       again = true;
     }
+  }
+
+  // 물러난 동작은 옛 기본 키로, 그것도 쓰이고 있으면 키 없음. 사용자 키가 다른 까닭으로 버려졌으면 새 기본 키 그대로.
+  for (const int i : yielded) {
+    const ActionDef& d = entries_[size_t(i)].def;
+    const auto free = [&](const QKeySequence& key) {
+      for (int j = 0; j < n; ++j)
+        if (j != i && keysOverlap(keys[size_t(j)], key) && related(d.scope, entries_[size_t(j)].def.scope)) return false;
+      return true;
+    };
+    const QKeySequence key = free(d.default_key) ? d.default_key : free(*formerDefault(d.id)) ? *formerDefault(d.id) : QKeySequence();
+    keys[size_t(i)] = key;
+    user[size_t(i)] = key;
   }
 
   const std::vector<QKeySequence> before = effectiveKeys();
@@ -203,7 +254,7 @@ QList<QPair<QString, QString>> ActionRegistry::conflicts() const {
   const std::vector<QKeySequence> keys = effectiveKeys();
   for (int i = 0; i < int(entries_.size()); ++i)
     for (int j = i + 1; j < int(entries_.size()); ++j)
-      if (!keys[size_t(i)].isEmpty() && keys[size_t(i)] == keys[size_t(j)] &&
+      if (keysOverlap(keys[size_t(i)], keys[size_t(j)]) &&
           clashes(entries_[size_t(i)].def.scope, entries_[size_t(j)].def.scope))
         out.append({entries_[size_t(i)].def.id, entries_[size_t(j)].def.id});
   return out;
@@ -299,7 +350,7 @@ void registerDefaults(ActionRegistry& r) {
   add("live.snapshot", "스냅샷", ks("S"), Scope::Live);
   add("live.audio", "오디오 켜기/끄기", ks("A"), Scope::Live);
   add("live.zoom", "디지털 줌", ks("Z"), Scope::Live);
-  add("live.latency_overlay", "지연 측정 오버레이(끔 · 요약 · 자세히)", ks("Ctrl+Shift+O"), Scope::Live);
+  add("live.latency_overlay", "지연 측정 오버레이(끔 · 요약 · 자세히)", ks("Ctrl+Shift+I"), Scope::Live);
 
   // 재생
   add("playback.toggle", "재생/정지", ks("Space"), Scope::Playback);
@@ -322,7 +373,7 @@ void registerDefaults(ActionRegistry& r) {
   add("playback.bookmark", "북마크", ks("B"), Scope::Playback);
   add("playback.export", "내보내기", ks("X"), Scope::Playback);
 
-  // PTZ — 방향은 숫자패드에서만(KeypadModifier), 줌은 +/-
+  // PTZ — 방향은 숫자패드에서만(KeypadModifier), 줌은 +/-, 프리셋은 P 다음 숫자
   add("ptz.up", "PTZ 위로", QKeySequence(Qt::KeypadModifier | Qt::Key_8), Scope::Ptz);
   add("ptz.down", "PTZ 아래로", QKeySequence(Qt::KeypadModifier | Qt::Key_2), Scope::Ptz);
   add("ptz.left", "PTZ 왼쪽으로", QKeySequence(Qt::KeypadModifier | Qt::Key_4), Scope::Ptz);
@@ -331,7 +382,7 @@ void registerDefaults(ActionRegistry& r) {
   add("ptz.zoom_out", "PTZ 줌 아웃", QKeySequence(Qt::Key_Minus), Scope::Ptz);
   for (int n = 1; n <= 9; ++n)
     add(QStringLiteral("ptz.preset.%1").arg(n), QStringLiteral("PTZ 프리셋 %1").arg(n),
-        QKeySequence(Qt::CTRL | Qt::Key(Qt::Key_0 + n)), Scope::Ptz);
+        QKeySequence(Qt::Key_P, Qt::Key(Qt::Key_0 + n)), Scope::Ptz);
 
   // 알람(기본 키 없음)
   add("alarm.ack", "알람 확인", {}, Scope::Alarm);

@@ -93,10 +93,11 @@ void MediaConnection::setKeepAliveMs(int ping_ms, int timeout_ms) {
   });
 }
 
-uint32_t MediaConnection::openLive(const QString& camera, const QString& stream, QSize tile_px) {
+uint32_t MediaConnection::openLive(const QString& camera, const QString& stream, QSize tile_px, bool prefetch) {
   const uint32_t sid = next_id_++;
   json j{{"stream_id", sid}, {"camera", ss(camera)}, {"stream", ss(stream)}};
   if (!tile_px.isEmpty()) j["tile_px"] = {{"w", tile_px.width()}, {"h", tile_px.height()}};
+  if (prefetch) j["prefetch"] = true;
   auto bytes = proto::encodeJson(proto::MsgType::OpenLive, sid, j);
   inOwnThread([this, sid, bytes = std::move(bytes)]() mutable { sendOrQueue(sid, std::move(bytes)); });
   return sid;

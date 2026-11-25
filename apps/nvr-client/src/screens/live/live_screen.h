@@ -102,6 +102,8 @@ class LiveScreen : public QObject {
   void pollHealth();
   void refreshStatus();
   void refreshTabStatus();
+  // 순환이 곧 넘길 탭의 타일들을 지금 그리드 크기로 미리 연결한다(SB8)
+  void prefetchTab(const QString& tab);
   void applyWorkspace();
   void trigger(const char* action_id);
 

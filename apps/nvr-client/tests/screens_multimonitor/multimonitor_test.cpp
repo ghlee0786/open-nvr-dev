@@ -248,14 +248,15 @@ TEST_F(MultiMonitorTest, OpensByIntentAndShortcutShowsMapAndRows) {
   EXPECT_FALSE(find(s, "S3-06-forget")->isEnabled());  // 지울 기억이 없다
 
   // 탭 메뉴(활성 탭)로 모니터 2 에 보내기
-  EXPECT_EQ(find<QLabel>(s, "S3-03-tab")->text(), QStringLiteral("탭 오른쪽 클릭 · 정문 감시"));
+  EXPECT_EQ(find<QLabel>(s, "S3-03-tab")->text(), QStringLiteral("탭 오른쪽 클릭"));
+  EXPECT_EQ(find(s, "S3-03")->accessibleName(), QStringLiteral("탭 메뉴 · 정문 감시"));
   find<QPushButton>(s, "S3-03-fullscreen")->click();  // 끔
   EXPECT_FALSE(registry.action(kSendFullscreenId)->isChecked());
   find<QPushButton>(s, "S3-03-send-2")->click();
   EXPECT_EQ(windowScreen(a), 1);
   ASSERT_TRUE(test::waitFor([&] { return find<QLabel>(s, "S3-head-windows")->text() == QStringLiteral("창 2"); }));
   ASSERT_EQ(s->rows()->rowCount(), 2);
-  EXPECT_EQ(s->rows()->item(1, 1)->text(), QStringLiteral("탭 정문 감시 · 1×1"));
+  EXPECT_EQ(s->rows()->item(1, 1)->text(), QStringLiteral("탭 정문 감시"));
   EXPECT_EQ(s->rows()->item(1, 2)->text(), QStringLiteral("#2 LG 27UL850 · 106NTKF4A"));
   EXPECT_EQ(s->rows()->item(1, 3)->text(), QStringLiteral("창 모드"));
   EXPECT_EQ(s->rows()->item(1, 4)->text(), QStringLiteral("✓ 이번 실행에 분리"));

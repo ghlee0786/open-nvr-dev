@@ -29,6 +29,7 @@ struct BoxInfo {
   MonitorItem item;
   QString name;  // 모니터 이름(비면 "모니터 N")
   std::vector<ChipInfo> chips;
+  bool alarm = false;  // 알람 모니터(S3-05) — 머리 오른쪽 "⚑ 알람"(주 모니터 표시 대신)
 };
 
 class MonitorMap : public QWidget {

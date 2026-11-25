@@ -87,6 +87,7 @@ class LivePage : public QWidget {
   QTabBar* tab_bar_;
   QToolButton* new_tab_;
   QLabel* status_;
+  int status_warn_ = -1;  // 입힌 경고 색(-1 = 아직)
   QVBoxLayout* layout_;
   QWidget* content_ = nullptr;  // 그리드 또는 안내
   QPointer<gridview::GridView> grid_;
