@@ -302,7 +302,10 @@ TEST_F(MediaServerTest, TicketHelloRejectsForgedExpiredAndOtherCamera) {
 TEST_F(MediaServerTest, TicketPlaybackRangeIsEnforced) {
   const int64_t t0 = nvr::dayStartUs("20261020") + 9 * kHour;
   synth_->write(kCamA, t0, 40);
-  media::MediaTicket pb{"u-watch", kCamA, perm::PLAYBACK, t0 + 10 * kSec, t0 + 20 * kSec, nvr::nowUs() + 60 * kSec, sessionOf(watcher_)};
+  // 재생 제한이 없는 사용자 — 지금 권한보다 좁은 티켓의 구간이 걸리는지 본다(HELLO 티켓은 좁히기만 한다).
+  const auto admin = auth_->validate(admin_);
+  ASSERT_TRUE(admin);
+  media::MediaTicket pb{admin->user_id, kCamA, perm::PLAYBACK, t0 + 10 * kSec, t0 + 20 * kSec, nvr::nowUs() + 60 * kSec, admin->session_id};
   Client c(server_->port());
   c.send(proto::MsgType::Hello, {{"ticket", media::issueTicket(pb, tickets_.current())}});
   ASSERT_TRUE(c.next(proto::MsgType::HelloOk));

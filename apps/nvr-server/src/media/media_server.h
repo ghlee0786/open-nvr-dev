@@ -3,8 +3,8 @@
 //   HELLO 토큰 검증 → OPEN_LIVE(LiveHub 구독) · OPEN_PLAYBACK(재생 세션) · CONTROL · CLOSE · PING/PONG.
 //   권한은 OPEN 마다 카메라별로 본다: OPEN 에 티켓(ticket · tickets{cam})이 있으면 티켓(서명 · 만료 · 티켓의
 //   사용자 = 연결 사용자 · cam · ops · from/to), 없으면 연결 사용자의 지금 권한(LIVE · PLAYBACK · 재생 시간 제한).
-//   HELLO 가 티켓이면 티켓의 세션(sid)이 연결 사용자를 정하고, 티켓 없는 OPEN 은 그 HELLO 티켓으로 판정한다. 세션이
-//   끝났으면 unauthorized, 잠김 등은 아래 상태 가드를 토큰 연결과 같이 탄다.
+//   HELLO 가 티켓이면 티켓의 세션(sid)이 연결 사용자를 정하고, 티켓 없는 OPEN 은 그 HELLO 티켓의 범위와 지금 권한을
+//   함께 본다. 세션이 끝났으면 unauthorized, 잠김 등은 아래 상태 가드를 토큰 연결과 같이 탄다.
 //   연결 상한: 수락 → 핸드셰이크 → HELLO 5초, 미인증 연결 IP 별 8 · 전체 256, HELLO 실패 IP 별 1분 10회면
 //   60초 거절, payload 인증 전 4 KiB · 뒤 64 KiB, C→S 초당 100건(순간 200), 열린 스트림 256(prefetch 64).
 //   라이브 FRAME 은 nvrcore encodeFrame 의 시각 확장(rx_us · tx_us, 둘 다 nvr::monotonicUs)을 싣는다

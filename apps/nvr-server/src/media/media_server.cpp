@@ -268,10 +268,16 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
 
  private:
   using Clock = std::chrono::steady_clock;
+  // OPEN 의 판정 기준: OPEN 이 실은 티켓(티켓으로만 본다), HELLO 티켓(hello — 티켓의 범위와 지금 권한을 함께 본다),
+  // 둘 다 없음(지금 권한).
+  struct Grant {
+    std::optional<MediaTicket> ticket;
+    bool hello = false;
+  };
   struct Playback {
     std::unique_ptr<playback::PlaybackSession> session;
     std::vector<std::string> cameras;
-    std::vector<std::optional<MediaTicket>> tickets;  // cameras 와 같은 순서. seek 때 같은 기준으로 다시 본다
+    std::vector<Grant> grants;  // cameras 와 같은 순서. seek 때 같은 기준으로 다시 본다
     std::shared_ptr<std::atomic<int64_t>> position;   // 마지막으로 보낸 FRAME 시각 — play · 주기 재평가가 하한과 견준다
   };
   struct Out {
@@ -609,10 +615,13 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
 
   // OPEN 의 티켓을 정한다. v 가 있으면 서명 · 만료 · 티켓의 사용자 = 연결 사용자를 보고, 없으면 HELLO 티켓
   // (티켓으로 붙은 연결)을 쓴다 — 둘 다 없으면 out 은 비고 연결 사용자의 지금 권한으로 판정한다.
+  // HELLO 티켓은 연결 수명 동안 남으므로 권한을 주지 않고 좁히기만 한다(회수 · 만료 뒤에도 지금 권한이 있어야 열린다).
   // 거절하면 그 스트림에 ERROR 를 보내고 false. 티켓 하나가 틀렸다고 다른 스트림까지 끊지는 않는다(fatal:false).
-  bool openTicket(uint32_t sid, const json* v, std::optional<MediaTicket>& out) {
+  bool openTicket(uint32_t sid, const json* v, Grant& grant) {
+    auto& out = grant.ticket;
     if (!v) {
       out = hello_ticket_;
+      grant.hello = out.has_value();
       return true;
     }
     std::string why = "malformed";
@@ -628,19 +637,22 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     return true;
   }
 
-  bool allowLive(const std::string& camera, const std::optional<MediaTicket>& t) {
-    if (t) return t->camera == camera && (t->ops & nvr::perm::LIVE);
+  bool allowLive(const std::string& camera, const Grant& g) {
+    if (g.ticket && !(g.ticket->camera == camera && (g.ticket->ops & nvr::perm::LIVE))) return false;
+    if (g.ticket && !g.hello) return true;
     return (deps_.perms.cameraPerms(*principal_, camera) & nvr::perm::LIVE) != 0;
   }
 
-  // 재생할 수 있는 구간. 권한이 없으면 nullopt. 티켓이면 티켓의 from/to, 아니면 [재생 하한, 끝 없음).
-  std::optional<Range> playbackRange(const std::string& camera, int64_t now, const std::optional<MediaTicket>& t) {
-    if (t) {
-      if (t->camera != camera || !(t->ops & nvr::perm::PLAYBACK)) return std::nullopt;
-      return Range{t->from_us, t->to_us};
-    }
+  // 재생할 수 있는 구간. 권한이 없으면 nullopt. OPEN 티켓이면 티켓의 from/to, 없으면 [재생 하한, 끝 없음), HELLO 티켓이면 둘의
+  // 겹침.
+  std::optional<Range> playbackRange(const std::string& camera, int64_t now, const Grant& g) {
+    const auto& t = g.ticket;
+    if (t && (t->camera != camera || !(t->ops & nvr::perm::PLAYBACK))) return std::nullopt;
+    if (t && !g.hello) return Range{t->from_us, t->to_us};
     if (!(deps_.perms.cameraPerms(*principal_, camera) & nvr::perm::PLAYBACK)) return std::nullopt;
-    return Range{deps_.perms.playbackFloorUs(*principal_, camera, now), std::numeric_limits<int64_t>::max()};
+    Range r{deps_.perms.playbackFloorUs(*principal_, camera, now), std::numeric_limits<int64_t>::max()};
+    if (t) r = {std::max(r.from, t->from_us), std::min(r.to, t->to_us)};
+    return r;
   }
 
   bool streamIdFree(uint32_t sid) {
@@ -671,9 +683,9 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     if (!streamIdFree(sid) || camera.empty() || (stream != "auto" && stream != "sub" && stream != "main"))
       return error(sid, "bad_request", "stream_id(1~0xFFFFFF) · camera · stream(auto|main|sub) 가 틀렸다");
     if (!streamRoom(sid, prefetch)) return;
-    std::optional<MediaTicket> ticket;
-    if (!openTicket(sid, field(j, "ticket"), ticket)) return;
-    if (!allowLive(camera, ticket)) return error(sid, "forbidden", "이 카메라의 라이브 권한이 없다");
+    Grant grant;
+    if (!openTicket(sid, field(j, "ticket"), grant)) return;
+    if (!allowLive(camera, grant)) return error(sid, "forbidden", "이 카메라의 라이브 권한이 없다");
     // auto 는 sub(라이브 채널)로 처리한다(계약 2). tile_px 가 있으면 스트림 사다리로 단계를 고른다(PRD R20).
     int ch = stream == "main" ? 0 : 1;
     std::optional<live::LadderStep> step;
@@ -753,17 +765,17 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     if (!streamRoom(sid, false)) return;
     const int64_t now = this->now();
     std::vector<int64_t> floors, ceils;
-    std::vector<std::optional<MediaTicket>> cam_tickets;
+    std::vector<Grant> grants;
     for (const auto& cam : cameras) {
-      std::optional<MediaTicket> ticket;
-      if (!openTicket(sid, tickets ? field(*tickets, cam.c_str()) : nullptr, ticket)) return;
-      auto range = playbackRange(cam, now, ticket);
+      Grant grant;
+      if (!openTicket(sid, tickets ? field(*tickets, cam.c_str()) : nullptr, grant)) return;
+      auto range = playbackRange(cam, now, grant);
       if (!range) return error(sid, "forbidden", "재생 권한이 없는 카메라가 있다: " + cam);
       if (start < range->from || start > range->to)
         return error(sid, "playback_limit", "재생할 수 있는 구간 밖이다: " + cam);
       floors.push_back(range->from);
       ceils.push_back(range->to);
-      cam_tickets.push_back(std::move(ticket));
+      grants.push_back(std::move(grant));
     }
     std::weak_ptr<Connection> weak = shared_from_this();
     auto position = std::make_shared<std::atomic<int64_t>>(start);
@@ -779,7 +791,7 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
           return !self || (self->writable() && self->lock_.load() == kUnlocked);
         });
     session->start();
-    playback_[sid] = Playback{std::move(session), cameras, std::move(cam_tickets), position};
+    playback_[sid] = Playback{std::move(session), cameras, std::move(grants), position};
     revocation_.addStream(this, sid, {StreamKind::playback, cameras, position});
   }
 
@@ -787,7 +799,7 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
   bool playbackAllowedAt(uint32_t sid, const Playback& pb, int64_t ts) {
     const int64_t now = this->now();
     for (size_t i = 0; i < pb.cameras.size(); ++i) {
-      auto range = playbackRange(pb.cameras[i], now, pb.tickets[i]);
+      auto range = playbackRange(pb.cameras[i], now, pb.grants[i]);
       if (!range || ts < range->from || ts > range->to) {
         error(sid, "playback_limit", "재생할 수 있는 구간 밖이다: " + pb.cameras[i]);
         return false;

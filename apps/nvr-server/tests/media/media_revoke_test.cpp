@@ -164,6 +164,46 @@ TEST_F(MediaRevokeTest, DisabledAccountClosesTokenAndTicketConnections) {
   }
 }
 
+// HELLO 티켓 연결도 권한을 잃은 뒤에는 (티켓이 살아 있어도) 티켓 없는 OPEN 이 지금 권한으로 거부된다.
+TEST_F(MediaRevokeTest, TicketConnectionCannotReopenAfterRevocation) {
+  auto ticketHello = [&](Client& c, uint32_t ops, int64_t from, int64_t to) {
+    media::MediaTicket t{"u-watch", kCamA, ops, from, to, nvr::nowUs() + 60 * kSec, sessionOf(watcher_)};
+    c.send(proto::MsgType::Hello, {{"proto", 1}, {"ticket", media::issueTicket(t, std::vector<uint8_t>(32, 0x11))}});
+    return c.next(proto::MsgType::HelloOk).has_value();
+  };
+  Client live(server_->port()), pb(server_->port());
+  ASSERT_TRUE(ticketHello(live, perm::LIVE, 0, 0));
+  ASSERT_TRUE(ticketHello(pb, perm::PLAYBACK, nvr::nowUs() - kHour, nvr::nowUs()));
+  openLive(live, 1, kCamA);
+  setWatchRules({{"region", "A", perm::LIVE | perm::PLAYBACK, 0}, {"camera", kCamA, 0, perm::LIVE | perm::PLAYBACK}});
+  auth_->notifyPrincipalChanged({"u-watch"});
+  auto e = revoked(live);
+  ASSERT_TRUE(e);
+  EXPECT_EQ(e->json()["details"]["reason"], "perm_changed");
+
+  live.send(proto::MsgType::OpenLive, {{"stream_id", 2}, {"camera", kCamA}, {"stream", "sub"}});
+  auto again = errorFor(live, 2);
+  ASSERT_TRUE(again);
+  EXPECT_EQ(again->json()["code"], "forbidden");
+  pb.send(proto::MsgType::OpenPlayback, {{"stream_id", 3}, {"cameras", {kCamA}}, {"start_us", nvr::nowUs() - 60 * kSec}});
+  auto p = errorFor(pb, 3);
+  ASSERT_TRUE(p);
+  EXPECT_EQ(p->json()["code"], "forbidden");
+}
+
+// 티켓의 구간보다 지금 재생 하한이 늦어졌으면 티켓 없는 OPEN 은 하한으로 본다.
+TEST_F(MediaRevokeTest, TicketConnectionPlaybackFollowsCurrentFloor) {
+  media::MediaTicket t{"u-watch", kCamA, perm::PLAYBACK, nvr::nowUs() - 5 * kHour, nvr::nowUs(),
+                       nvr::nowUs() + 60 * kSec, sessionOf(watcher_)};
+  Client c(server_->port());
+  c.send(proto::MsgType::Hello, {{"proto", 1}, {"ticket", media::issueTicket(t, std::vector<uint8_t>(32, 0x11))}});
+  ASSERT_TRUE(c.next(proto::MsgType::HelloOk));
+  c.send(proto::MsgType::OpenPlayback, {{"stream_id", 3}, {"cameras", {kCamA}}, {"start_us", nvr::nowUs() - 4 * kHour}});
+  auto p = errorFor(c, 3);
+  ASSERT_TRUE(p);
+  EXPECT_EQ(p->json()["code"], "playback_limit");  // 프로파일의 재생 제한은 2시간
+}
+
 TEST_F(MediaRevokeTest, EndedSessionClosesConnection) {
   Client c(server_->port());
   ASSERT_TRUE(c.hello(watcher_));
