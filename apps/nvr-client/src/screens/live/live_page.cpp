@@ -122,6 +122,9 @@ gridview::GridView* LivePage::activeGrid() const { return grid_; }
 QString LivePage::activeTab() const { return qs(model_->layout().active_tab); }
 
 void LivePage::setStatusText(const QString& text, bool warn) {
+  // 스타일은 #livePage 전체(타일까지)에 입히므로 같은 값이면 바로 돌아간다
+  if (status_warn_ == int(warn) && status_->text() == text) return;
+  status_warn_ = warn;
   status_->setText(text);
   ui::kit::setThemedStyle(this, QStringLiteral("#livePage { background: {{bg}}; }"
                                                " #liveTabs { background: transparent; }"

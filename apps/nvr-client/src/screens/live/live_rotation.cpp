@@ -32,12 +32,15 @@ TabRotation::TabRotation(layout::LayoutModel* model, QObject* parent) : QObject(
     restart();
   });
   connect(model_, &layout::LayoutModel::changed, this, [this] {
-    if (enabled() && !was_enabled_) input_hold_ = 0;  // 순환을 켜는 클릭이 곧바로 멈추지 않게
+    if (enabled() && !was_enabled_) {  // 순환을 켜는 입력이 곧바로 멈추지 않게
+      input_hold_ = 0;
+      after_alarm_ = false;
+    }
     was_enabled_ = enabled();
     if (!enabled()) remaining_ = 0;
     else if (remaining_ <= 0) restart();
     if (!enabled() || prefetch_tab_ != nextTab()) cancelPrefetch();
-    emit statusChanged();
+    emitStatus();
   });
   if (qApp) qApp->installEventFilter(this);
   restart();
@@ -47,7 +50,9 @@ bool TabRotation::enabled() const { return model_->layout().rotation_enabled; }
 
 bool TabRotation::held() const { return enabled() && alarm_pending_ && model_->layout().pause_on_event; }
 
-bool TabRotation::inputHeld() const { return enabled() && input_hold_ > 0 && pauseOnInput(model_->layout()); }
+bool TabRotation::inputHeld() const {
+  return enabled() && input_hold_ > 0 && (after_alarm_ || pauseOnInput(model_->layout()));
+}
 
 QString TabRotation::statusText() const {
   if (!enabled()) return {};
@@ -58,23 +63,38 @@ QString TabRotation::statusText() const {
 
 void TabRotation::setAlarmPending(bool pending) {
   if (alarm_pending_ == pending) return;
+  const bool was_held = held();
   alarm_pending_ = pending;
   if (held()) cancelPrefetch();
-  emit statusChanged();
+  if (was_held && !pending) {
+    input_hold_ = kInputHoldS;
+    after_alarm_ = true;
+  }
+  emitStatus();
 }
 
 void TabRotation::noteInput() {
   input_hold_ = kInputHoldS;
   if (!inputHeld()) return;
   cancelPrefetch();
+  emitStatus();
+}
+
+void TabRotation::emitStatus() {
+  const QString text = statusText();
+  const bool held_now = held();
+  if (text == shown_ && held_now == shown_held_) return;
+  shown_ = text;
+  shown_held_ = held_now;
   emit statusChanged();
 }
 
 bool TabRotation::eventFilter(QObject* watched, QEvent* event) {
   switch (event->type()) {
     case QEvent::KeyPress:
+    case QEvent::Shortcut:  // 창 단축키로 잡힌 키에는 KeyPress 가 오지 않는다
     case QEvent::MouseButtonPress:
-    case QEvent::Wheel: noteInput(); break;  // 알람 콘솔의 "순환 재개"(S16-00)와 같은 입력
+    case QEvent::Wheel: noteInput(); break;
     default: break;
   }
   return QObject::eventFilter(watched, event);
@@ -84,7 +104,7 @@ void TabRotation::restart() {
   const layout::Tab* t = model_->tab(qs(model_->layout().active_tab));
   remaining_ = enabled() && t ? std::max(1, t->dwell_s) : 0;
   maybePrefetch();
-  emit statusChanged();
+  emitStatus();
 }
 
 QString TabRotation::nextTab() const {
@@ -120,14 +140,11 @@ void TabRotation::tick() {
   }
   if (!enabled()) return;
   const bool input_held = inputHeld();
-  if (input_hold_ > 0) --input_hold_;
-  if (held() || input_held) {
-    if (input_held) emit statusChanged();
-    return;
-  }
+  if (input_hold_ > 0 && --input_hold_ == 0) after_alarm_ = false;
+  if (held() || input_held) return emitStatus();
   if (--remaining_ > 0) {
     maybePrefetch();
-    emit statusChanged();
+    emitStatus();
     return;
   }
   const QString next = nextTab();
