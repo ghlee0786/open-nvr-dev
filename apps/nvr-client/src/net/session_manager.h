@@ -67,6 +67,8 @@ class SessionManager : public QObject {
                           std::function<void(std::optional<MediaEndpoint>, ApiError)> done);
   // Media 쪽이 끊김을 알린다 → 장애 조치. reason 은 지금은 쓰지 않는다(화면은 원래 오류로 이유를 보인다).
   void reportConnectionLost(const QString& reason);
+  // 잠긴 세션을 풀었다(LockManager 가 POST /auth/unlock 성공 뒤 부른다) → unlocked()
+  void notifyUnlocked() { emit unlocked(); }
 
  signals:
   void stateChanged(nvr::client::net::SessionManager::State state);
@@ -74,6 +76,7 @@ class SessionManager : public QObject {
   void loginFailed(const nvr::client::net::ApiError& error);
   void failedOver(const QString& node_id, const QUrl& url, const QString& notice);
   void sessionRestored();
+  void unlocked();
   void sseEvent(const nvr::client::net::SseEvent& ev);
 
  private:

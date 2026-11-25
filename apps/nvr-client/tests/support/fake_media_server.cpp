@@ -63,6 +63,14 @@ void FakeMediaServer::setStream(const Stream& stream, const QString& camera) {
   streams_[camera] = std::make_shared<const Stream>(stream);
 }
 
+void FakeMediaServer::setSessionLock(const QString& mode) {
+  if (lock_ == mode) return;
+  lock_ = mode;
+  if (!mode.isEmpty())
+    sendJson(proto::MsgType::Error, 0, {{"code", "session_locked"}, {"message", "세션이 잠겼다. 잠금을 풀어야 한다"}, {"stream_id", 0},
+                                        {"fatal", false}, {"details", {{"lock_mode", ss(mode)}}}});
+}
+
 std::vector<FakeMediaServer::Received> FakeMediaServer::receivedOf(proto::MsgType type) const {
   std::vector<Received> out;
   std::copy_if(received_.begin(), received_.end(), std::back_inserter(out),
@@ -160,10 +168,20 @@ void FakeMediaServer::handle(Conn& c, const proto::Message& m) {
       c.sock->disconnectFromHost();  // 쓴 것을 다 보낸 뒤 끊는다
       return;
     }
+    if (!lock_.isEmpty()) {
+      writeAll(c.sock, proto::encodeJson(proto::MsgType::Error, 0,
+                                         {{"code", "session_locked"}, {"message", "세션이 잠겼다. 잠금을 풀어야 한다"}, {"stream_id", 0}, {"fatal", true}}));
+      c.sock->disconnectFromHost();
+      return;
+    }
     c.authed = true;
     writeAll(c.sock, proto::encodeJson(proto::MsgType::HelloOk, 0, {{"session", "fake-" + std::to_string(++sessions_)}}));
     return;
   }
+  if ((m.header.type == proto::MsgType::OpenLive && lock_ == QLatin1String("screen")) ||
+      (m.header.type == proto::MsgType::OpenPlayback && !lock_.isEmpty()))
+    return writeAll(c.sock, proto::encodeJson(proto::MsgType::Error, sid,
+                                              {{"code", "session_locked"}, {"message", "세션이 잠겼다. 잠금을 풀어야 한다"}, {"stream_id", sid}, {"fatal", false}}));
   switch (m.header.type) {
     case proto::MsgType::OpenLive: return openLive(c, sid, qs(j.value("camera", "")));
     case proto::MsgType::Close:
@@ -214,6 +232,7 @@ void FakeMediaServer::openLive(Conn& c, uint32_t sid, const QString& camera) {
 }
 
 void FakeMediaServer::sendFrame(QTcpSocket* sock, uint32_t sid, const Stream& s, size_t index, int64_t base_ts) {
+  if (lock_ == QLatin1String("screen")) return;
   const auto& au = s.aus[index % s.aus.size()];
   proto::FrameMeta meta;
   meta.ts_us = base_ts + static_cast<int64_t>(std::llround(static_cast<double>(index) * 1e6 / s.fps));

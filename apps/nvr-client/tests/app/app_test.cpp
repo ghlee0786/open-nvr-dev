@@ -652,6 +652,90 @@ TEST_F(AppTest, EscRestoresTileThenLeavesFullScreen) {
   EXPECT_TRUE(w->isVisible());
 }
 
+// 세션이 잠겨도(PRD R8.6 · R13.6) 열린 라이브 연결은 그대로다 — 끊고 다시 붙으면 HELLO 가 거절되어 해제 때까지 꺼진다.
+// 조작 잠금은 영상이 계속 나오고, 화면 잠금은 FRAME 만 멈췄다가 해제되면 같은 연결에서 바로 이어진다.
+TEST_F(AppTest, SessionLockKeepsOpenLive) {
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return displayed(app, 0, 0) > 0 && displayed(app, 0, 1) > 0; }, kWaitMs));
+  const auto hellos = [&] { return media_a.receivedOf(MsgType::Hello).size(); };
+  const auto opens = [&] { return media_a.receivedOf(MsgType::OpenLive).size(); };
+  const auto h = hellos(), o = opens();
+
+  media_a.setSessionLock(QStringLiteral("operation"));
+  QTest::qWait(1500);  // 끊고 다시 붙는다면 첫 백오프(1초)까지
+  for (int c : {0, 1}) EXPECT_EQ(conn(app, 0, c), Conn::Live) << c;
+  uint64_t shown = displayed(app, 0, 0);
+  EXPECT_TRUE(waitFor([&] { return displayed(app, 0, 0) > shown + 5; }, kWaitMs));
+  media_a.setSessionLock({});
+
+  media_a.setSessionLock(QStringLiteral("screen"));
+  QTest::qWait(1500);
+  for (int c : {0, 1}) EXPECT_EQ(conn(app, 0, c), Conn::Live) << c;
+  shown = displayed(app, 0, 0);
+  QTest::qWait(500);
+  EXPECT_LE(displayed(app, 0, 0), shown + 1);  // 서버가 보내지 않는다
+  media_a.setSessionLock({});
+  EXPECT_TRUE(waitFor([&] { return displayed(app, 0, 0) > shown + 5; }, 3000));
+
+  EXPECT_EQ(hellos(), h);
+  EXPECT_EQ(opens(), o);
+  EXPECT_EQ(app.session()->state(), State::Online);
+  EXPECT_EQ(http_a.requests("POST", QStringLiteral("/api/v1/auth/login")).size(), 1);
+}
+
+// 잠긴 동안 새로 열거나(HELLO 거절 · REST 423) 크기가 바뀐(OPEN 거절) 라이브는 '잠김' 으로 기다리다가 해제되면 바로 이어진다 —
+// 백오프 차례(5초)를 기다리지 않고, 장애 조치 · 다시 로그인도 하지 않는다.
+TEST_F(AppTest, LiveRefusedByLockResumesOnUnlock) {
+  net::SessionManager session;
+  session.login({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return session.state() == State::Online; }, kWaitMs));
+  app::AppLiveSource source(&session);
+  QObject owner;
+  gridview::LiveHandle* resized = source.open(QStringLiteral("cam2"), QSize(320, 240), &owner);
+  ASSERT_TRUE(waitFor([&] { return resized->status().conn == Conn::Live; }, kWaitMs));
+
+  bool rest_locked = false;
+  http_a.route("GET", "/api/v1/cameras/cam1/media-endpoint", [&](const auto&) {
+    if (rest_locked) return Response::error(423, "session_locked", QStringLiteral("세션이 잠겼다. 잠금을 풀어야 한다"));
+    return Response::json(200, {{"endpoints", {{{"url", ss(media_a.url())}, {"node_id", "A"}}}}, {"ticket", "tk-cam1"}});
+  });
+  for (const char* mode : {"operation", "screen", "rest"}) {
+    rest_locked = QLatin1String(mode) == QLatin1String("rest");
+    media_a.setSessionLock(rest_locked ? QStringLiteral("screen") : QString::fromLatin1(mode));
+    gridview::LiveHandle* h = source.open(QStringLiteral("cam1"), QSize(320, 240), &owner);
+    if (!media_a.receivedOf(MsgType::OpenLive).empty() && QLatin1String(mode) == QLatin1String("screen"))
+      source.resize(resized, QSize(1280, 720));
+    ASSERT_TRUE(waitFor([&] { return h->status().reason.contains(QStringLiteral("잠")); }, kWaitMs)) << mode;
+    EXPECT_EQ(h->status().conn, Conn::Reconnecting) << mode;
+    QTest::qWait(3600);  // 1 · 2초 다시 시도가 지나 다음은 5초 뒤
+    EXPECT_NE(h->status().conn, Conn::Live) << mode;
+    if (QLatin1String(mode) == QLatin1String("screen")) EXPECT_NE(resized->status().conn, Conn::Live);
+    rest_locked = false;
+    media_a.setSessionLock({});
+    session.notifyUnlocked();
+    EXPECT_TRUE(waitFor([&] { return h->status().conn == Conn::Live && resized->status().conn == Conn::Live; }, 1200)) << mode;
+    source.close(h);
+    delete h;
+  }
+  EXPECT_EQ(session.state(), State::Online);
+  EXPECT_EQ(http_a.requests("POST", QStringLiteral("/api/v1/auth/login")).size(), 1);
+}
+
+// 클라이언트가 해제를 모르는 잠금(서버만 잠갔다 푼 경우)도 다시 시도로 이어진다
+TEST_F(AppTest, LiveRefusedByLockRetriesWithoutUnlockSignal) {
+  net::SessionManager session;
+  session.login({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return session.state() == State::Online; }, kWaitMs));
+  app::AppLiveSource source(&session);
+  QObject owner;
+  media_a.setSessionLock(QStringLiteral("screen"));
+  gridview::LiveHandle* h = source.open(QStringLiteral("cam1"), QSize(320, 240), &owner);
+  ASSERT_TRUE(waitFor([&] { return h->status().reason.contains(QStringLiteral("잠")); }, kWaitMs));
+  media_a.setSessionLock({});
+  EXPECT_TRUE(waitFor([&] { return h->status().conn == Conn::Live; }, 8000));
+}
+
 // Media 서버의 인증서를 믿지 못하거나 평문 주소를 알리면 타일에 알리고 멈춘다 — 다시 로그인 · 다시 연결하지 않는다(PRD R17.4).
 // 재시도로 풀리지 않는데 로그인을 되풀이하면 감사 · 세션 행만 쌓인다.
 TEST_F(AppTest, MediaTrustFailureStopsWithoutRelogin) {

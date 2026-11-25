@@ -4,6 +4,7 @@
 // · 엔드포인트 403 = 권한 없음 · 404 = 서버 준비 중 · 프레임 없이 EOS = 녹화 없음 · 서버 ERROR 를 본다. 모두 조건 대기.
 #include <optional>
 
+#include <QTest>
 #include <gtest/gtest.h>
 
 #include "screens/alarm/alarm_logic.h"
@@ -104,6 +105,28 @@ TEST_F(AlarmReplayTest, OpensFiveSecondsBeforeWithTicketAndPlays) {
   r.start(QStringLiteral("c1"), QStringLiteral("e1"), kEvent);
   EXPECT_EQ(asked_.size(), 1u);
   EXPECT_EQ(r.state(), State::Playing);
+}
+
+// 세션 잠금 알림(연결 유지, PRD R8.6) — 오류가 아니다. 해제되어 프레임이 다시 오면 이어진다. 잠긴 동안 새로 열면 까닭을 보인다.
+TEST_F(AlarmReplayTest, SessionLockNoticeIsNotAnError) {
+  AlarmReplay r(endpoint());
+  r.start(QStringLiteral("c1"), QStringLiteral("e1"), kEvent);
+  ASSERT_TRUE(waitReceived(proto::MsgType::OpenPlayback, 1));
+  const uint32_t sid = lastSid();
+  sendInfo(sid);
+  sendFrames(sid, kEvent - 5 * kSec, 3);
+  ASSERT_TRUE(waitUntil([&] { return r.state() == State::Playing; }, kWaitMs));
+  server_.setSessionLock(QStringLiteral("operation"));
+  QTest::qWait(500);
+  EXPECT_NE(r.state(), State::Error);
+  server_.setSessionLock({});
+  sendFrames(sid, kEvent - 4 * kSec, 3);
+  EXPECT_TRUE(waitUntil([&] { return r.state() == State::Playing; }, kWaitMs));
+  EXPECT_EQ(server_.receivedOf(proto::MsgType::Hello).size(), 1u);
+  r.stop();
+  server_.setSessionLock(QStringLiteral("operation"));
+  r.start(QStringLiteral("c1"), QStringLiteral("e2"), kEvent);
+  ASSERT_TRUE(waitUntil([&] { return r.state() == State::Error; }, kWaitMs));
 }
 
 // −5초 반복 — 구간 끝을 넘은 프레임이면 seek(시작), EOS 면 같은 연결에서 다시 OPEN_PLAYBACK

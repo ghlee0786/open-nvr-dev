@@ -64,6 +64,10 @@ class FakeMediaServer : public QObject {
   void setAllowedTickets(const QStringList& tickets) { tickets_ = tickets; }
   // camera 가 비면 목록에 없는 모든 카메라에 쓴다. 맞는 스트림이 없으면 OPEN_LIVE 에 ERROR not_found.
   void setStream(const Stream& stream, const QString& camera = {});
+  // 세션 잠금(PRD R8.6 · R13.6) — "screen" · "operation", 빈 값이면 해제. 서버(media_server.cpp)처럼: 열린 연결에
+  // ERROR{session_locked, fatal:false} 를 보내고 화면 잠금이면 FRAME 을 멈춘다. 잠긴 동안 HELLO 는 ERROR 뒤 닫고,
+  // OPEN 은 그 스트림만 거절한다(OPEN_LIVE 는 화면 잠금만).
+  void setSessionLock(const QString& mode);
   // 켜면 PING 에 PONG 하지 않는다(무응답 시험).
   void setIgnorePing(bool ignore) { ignore_ping_ = ignore; }
 
@@ -99,6 +103,7 @@ class FakeMediaServer : public QObject {
   std::map<QString, std::shared_ptr<const Stream>> streams_;
   QStringList tokens_, tickets_;
   bool ignore_ping_ = false;
+  QString lock_;
   std::vector<Received> received_;
   int frames_sent_ = 0;
   int sessions_ = 0;

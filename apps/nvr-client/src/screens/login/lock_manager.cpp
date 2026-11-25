@@ -360,7 +360,10 @@ void LockManager::requestUnlock(const QString& password, std::function<void(cons
   auth_->post(QStringLiteral("/api/v1/auth/unlock"), {{"password", ss(password)}},
               [self = QPointer<LockManager>(this), done](net::ApiResult r) {
                 if (!self) return;
-                if (r.ok) return done({});
+                if (r.ok) {
+                  if (self->ctx_.session) self->ctx_.session->notifyUnlocked();
+                  return done({});
+                }
                 if (ui::kit::classifyProbe(r) == ui::kit::Probe::ServerPending)
                   return done(QStringLiteral("서버 준비 중 — POST /api/v1/auth/unlock 이 없습니다. 다른 계정으로 로그인하세요"));
                 if (r.error.http_status == 0) return done(QStringLiteral("서버에 연결할 수 없습니다. 다시 시도하세요"));

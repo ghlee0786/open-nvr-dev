@@ -592,6 +592,7 @@ TEST_F(LockTest, ScreenLockCoversWindowAndUnlocksOnlyWithPassword) {
   enter.setShortcutContext(Qt::ApplicationShortcut);
   window.addAction(&enter);
   QSignalSpy entered(&enter, &QAction::triggered);
+  QSignalSpy unlocked(&session, &net::SessionManager::unlocked);
 
   // 틀리면 서버의 남은 횟수로 안내하고 잠금은 그대로. 세션 REST 의 401 재로그인을 타지 않는다.
   auto* password = child<QLineEdit>(screen, "S0-06-password");
@@ -603,6 +604,7 @@ TEST_F(LockTest, ScreenLockCoversWindowAndUnlocksOnlyWithPassword) {
   EXPECT_EQ(server.requests("POST", QStringLiteral("/api/v1/auth/unlock"))[0].header("Authorization"), "Bearer tok");
   EXPECT_EQ(logins, 1);
   EXPECT_EQ(entered.count(), 0);
+  EXPECT_EQ(unlocked.count(), 0);
   EXPECT_EQ(locks.kind(), LockManager::Kind::Screen);
   EXPECT_TRUE(password->text().isEmpty());
 
@@ -613,6 +615,7 @@ TEST_F(LockTest, ScreenLockCoversWindowAndUnlocksOnlyWithPassword) {
   QTest::keyClicks(password, kPassword);
   QTest::mouseClick(child(screen, "S0-06-unlock"), Qt::LeftButton);
   ASSERT_TRUE(waitUntil([&] { return !locks.isLocked(); }, kWaitMs));
+  EXPECT_EQ(unlocked.count(), 1);  // 라이브가 바로 이어지게 알린다
   EXPECT_EQ(server.requests("POST", QStringLiteral("/api/v1/auth/unlock")).last().json().value("password", ""),
             kPassword.toStdString());
   EXPECT_EQ(changed.count(), 2);
