@@ -2,6 +2,7 @@
 // 카메라 하나의 ONVIF PullPoint 구독기(PRD R5.4). 자기 스레드에서 Create → SetSynchronizationPoint →
 // PullMessages 반복(종료 renew_before 전에 Renew) 을 돌고, 멈출 때 Unsubscribe 한다. 실패 · 슬롯 부족은
 // camera.event_unavailable 을 내고 backoff 뒤 처음부터 다시 한다.
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -62,6 +63,8 @@ class PullPointSubscriber {
   PullPointSubscriber(const PullPointSubscriber&) = delete;
   PullPointSubscriber& operator=(const PullPointSubscriber&) = delete;
 
+  // 멈출 때 Unsubscribe 를 보내지 않는다(R15 — 장치 지문이 달라 자격 증명을 보내면 안 되는 카메라). requestStop 전에 부른다.
+  void abandon() { abandoned_ = true; }
   // 기다리지 않고 멈춤만 알린다 — 여러 구독기를 한꺼번에 멈출 때 먼저 모두 부르고 소멸시킨다.
   void requestStop() { thread_.request_stop(); }
   const PullPointTarget& target() const { return target_; }
@@ -83,6 +86,7 @@ class PullPointSubscriber {
   PersistFn persist_;
   mutable std::mutex mu_;
   nlohmann::json status_;
+  std::atomic<bool> abandoned_{false};
   bool unavailable_reported_ = false;  // 마지막 구독 성공 뒤 camera.event_unavailable 을 이미 냈다
   std::map<std::string, int64_t> active_;  // 켜진 (종류 · source) → 켜진 시각(구독 스레드만 쓴다)
   std::jthread thread_;  // 마지막에 선언 — 다른 멤버가 준비된 뒤 돈다

@@ -39,7 +39,7 @@ class OnvifManager {
 
   // 조사하고 CameraRepo::updateFields 로 저장한다. 결과는 probeDevice 와 같다. 카메라가 없으면 std::out_of_range.
   // 장치 지문(R15): 저장된 EPR · 시리얼 · HW ID · MAC 과 다르면 결과를 저장하지 않고 identity_state=mismatch ·
-  // 감사 camera.identity_mismatch. identity_state 가 mismatch 인 카메라에는 관리자가 확인할 때까지 자격 증명을 보내지 않는다.
+  // 감사 · 이벤트 camera.identity_mismatch(걸린 구독도 놓는다). identity_state 가 mismatch 인 카메라에는 관리자가 확인할 때까지 자격 증명을 보내지 않는다.
   // 카메라가 알린 주소의 호스트가 다르면(uri_rejected) 감사 camera.uri_rejected.
   nlohmann::json probeCamera(const std::string& id);
   // 별도 스레드에서 probeCamera. 이미 그 카메라를 조사 중이면 아무것도 하지 않는다.
@@ -75,6 +75,8 @@ class OnvifManager {
   void setEprLookup(EprLookup f) { epr_lookup_ = std::move(f); }
   // 감사 · 거부 기록(discovery.scan · discovery.probe 등). audit 이 없으면 남기지 않는다.
   void audit(auth::AuditEvent e);
+  // 걸려 있는 PullPoint 구독을 Unsubscribe 없이 놓는다(장치 지문 불일치 — 자격 증명을 보내지 않는다, R15).
+  void abandonSubscriber(const std::string& id);
 
   // ---- PullPoint 이벤트 구독(R5.4) — startupCheck 가 띄우고 소멸자가 모두 Unsubscribe 한다 ----
   // 이 노드가 녹화 임대를 가졌는지(Active). 기본은 항상 true(단일 구성). H1 이 holdsLease 를 잇는다.

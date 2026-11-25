@@ -13,6 +13,7 @@
 
 #include "api/api_server.h"
 #include "auth/auth.h"
+#include "auth/audit_log.h"
 #include "db/repos.h"
 #include "nvrcore/encoding.h"
 #include "nvrcore/time.h"
@@ -173,6 +174,13 @@ class OnvifProbeTest : public ::testing::Test {
     std::span<const uint8_t> plain(reinterpret_cast<const uint8_t*>(password.data()), password.size());
     db::CameraRepo(*db_).put(c, secrets_.seal("nvr-cred|" + c.id, plain));
     return c.id;
+  }
+
+  static auth::AuditOptions auditOptions() {
+    auth::AuditOptions o;
+    o.node_id = "node-1";
+    o.background = false;
+    return o;
   }
 
   dto::Camera camera(const std::string& id) { return db::CameraRepo(*db_).get(id).value(); }
@@ -462,7 +470,12 @@ TEST_F(OnvifProbeTest, StreamUriOnOtherHostIsRejected) {
   FakeDevice dev("hikvision", "10.9.9.9");
   auto id = addCamera("lobby", dev.url());
   onvif::OnvifManager mgr(*db_, &secrets_);
+  auto audit = auth::AuditLog::open(dir_.path() / "audit.db", std::vector<uint8_t>(32, 0x42), auditOptions());
+  mgr.setSecurity(false, audit.get());
   auto r = mgr.probeCamera(id);
+  const json rows = audit->list([] { auth::AuditQuery q; q.action = "camera.uri_rejected"; return q; }());
+  ASSERT_EQ(rows.size(), 1u);
+  EXPECT_EQ(rows[0]["category"], "config") << rows[0].dump();  // R8.11 표
   EXPECT_EQ(r["probe_state"], "failed");
   ASSERT_TRUE(r.contains("uri_rejected")) << r.dump();
   ASSERT_FALSE(r["uri_rejected"].empty());
@@ -502,7 +515,16 @@ TEST_F(OnvifProbeTest, ChangedEprGetsNoCredentials) {
   db::CameraRepo(*db_).updateFields(id, {{"endpoint_ref", "urn:uuid:old"}});
   onvif::OnvifManager mgr(*db_, &secrets_);
   mgr.setEprLookup([](const dto::Camera&) { return std::optional<std::string>("urn:uuid:new"); });
+  std::vector<dto::Event> events;
+  mgr.setEventSink([&](const dto::Event& e) { events.push_back(e); });
+  auto audit = auth::AuditLog::open(dir_.path() / "audit.db", std::vector<uint8_t>(32, 0x42), auditOptions());
+  mgr.setSecurity(false, audit.get());
   auto r = mgr.probeCamera(id);
+  ASSERT_EQ(events.size(), 1u);  // R15 ③: 관리자가 볼 이벤트
+  EXPECT_EQ(events[0].type, "camera.identity_mismatch");
+  EXPECT_EQ(events[0].camera_id, id);
+  EXPECT_EQ(events[0].severity, 3);
+  EXPECT_EQ(events[0].data["field"], "endpoint_ref");
   ASSERT_TRUE(r.contains("identity_mismatch")) << r.dump();
   EXPECT_EQ(r["identity_mismatch"]["field"], "endpoint_ref");
   EXPECT_EQ(r["identity_mismatch"]["got"], "urn:uuid:new");
@@ -513,6 +535,8 @@ TEST_F(OnvifProbeTest, ChangedEprGetsNoCredentials) {
   EXPECT_TRUE(c.vendor.empty());  // 바뀐 장치의 결과는 저장하지 않는다
   EXPECT_EQ(c.endpoint_ref, "urn:uuid:old");
   EXPECT_EQ(mgr.probeProgress(id)["error"], "identity_mismatch");
+  mgr.probeCamera(id);
+  EXPECT_EQ(events.size(), 1u);  // ok 에서 바뀔 때만
 
   // EPR 이 다시 맞아도 identity_state 가 mismatch 인 동안은 계정 없이만 부른다.
   mgr.setEprLookup([](const dto::Camera&) { return std::optional<std::string>("urn:uuid:old"); });

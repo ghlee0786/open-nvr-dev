@@ -44,7 +44,7 @@ std::string isoDuration(milliseconds d) {
 }
 
 // 카메라는 구독 주소에 자기 쪽 IP(NAT · 다른 망)를 넣기도 한다 — host 가 events 주소와 다르면 events 주소의
-// host:port 로 보낸다(probe 의 onDevice 와 같은 생각: 우리가 실제로 닿은 HTTP 서버가 구독 관리자도 맡는다).
+// host:port 로 보낸다(우리가 실제로 닿은 HTTP 서버가 구독 관리자도 맡는다 — 자격 증명은 카메라가 알린 다른 호스트로 나가지 않는다, R15).
 std::string reachable(const std::string& address, const std::string& events_url) {
   auto a = parseUrl(address);
   auto e = parseUrl(events_url);
@@ -242,6 +242,7 @@ void PullPointSubscriber::run(std::stop_token st) {
       for (const auto& n : *msgs) deliver(n);
     }
     // 멈춤이든 실패든 구독을 놓는다(실패면 카메라 슬롯을 비우려는 시도). 해제를 못 하면 주소를 남겨 다음 시작 때 다시 시도한다.
+    if (abandoned_) break;
     auto u = unsubscribe(sub->address, sub->reference_parameters);
     if (u.ok && persist_) persist_(nullptr);
     if (st.stop_requested()) break;

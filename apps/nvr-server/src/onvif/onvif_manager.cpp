@@ -5,6 +5,7 @@
 #include <stdexcept>
 
 #include <condition_variable>
+#include <set>
 
 #include "auth/audit_log.h"
 #include "db/repos.h"
@@ -106,7 +107,7 @@ json OnvifManager::probeCamera(const std::string& id) {
     nvr::log::json({{"level", "warn"}, {"event", "camera.uri_rejected"}, {"camera_id", id}, {"uris", result["uri_rejected"]}});
     auth::AuditEvent e;
     e.action = "camera.uri_rejected";
-    e.category = "security";
+    e.category = "config";
     e.target = id;
     e.result = "denied";
     e.reason = "host_mismatch";
@@ -127,6 +128,23 @@ json OnvifManager::probeCamera(const std::string& id) {
       e.reason = "device_" + m.value("field", "");
       e.detail = m;
       audit(std::move(e));
+      PullPointSubscriber::EventFn sink;
+      {
+        std::lock_guard lk(pp_mu_);
+        sink = event_sink_;
+      }
+      if (sink) {
+        nvr::dto::Event ev;
+        ev.id = nvr::Uuid::generate().str();
+        ev.camera_id = id;
+        ev.type = "camera.identity_mismatch";
+        ev.severity = 3;
+        ev.start_us = ev.end_us = nvr::nowUs();
+        ev.source = "onvif";
+        ev.data = m;
+        sink(ev);
+      }
+      abandonSubscriber(id);
     }
     std::lock_guard lk(mu_);
     auto& p = progress_[id];
@@ -164,6 +182,20 @@ json OnvifManager::probeCamera(const std::string& id) {
     offset_checked_[id] = std::chrono::steady_clock::now();  // 조사 1단계가 시각을 쟀다
   }
   return result;
+}
+
+void OnvifManager::abandonSubscriber(const std::string& id) {
+  std::lock_guard rl(reconcile_mu_);
+  std::unique_ptr<PullPointSubscriber> sub;
+  {
+    std::lock_guard lk(pp_mu_);
+    if (auto it = subscribers_.find(id); it != subscribers_.end()) {
+      sub = std::move(it->second);
+      subscribers_.erase(it);
+      subscriber_keys_.erase(id);
+    }
+  }
+  if (sub) sub->abandon();
 }
 
 void OnvifManager::audit(auth::AuditEvent e) {
@@ -394,13 +426,21 @@ void OnvifManager::reconcileSubscriptions() {
   // 담당 노드(녹화 위치 표의 현재 노드 · 이중화면 임대를 가진 Active)만 구독한다(R5.4). Standby 는 하나도 두지 않는다.
   const bool holds = !lease || lease();
   std::map<std::string, std::pair<PullPointTarget, std::string>> want;  // id → (대상, 바뀜 판단 키)
+  std::set<std::string> mismatched;
   if (holds) {
     for (const auto& c : db::CameraRepo(db_).list()) {
       if (!c.enabled || (filter && !filter(c.id))) continue;
+      if (c.identity_state == "mismatch") {  // 관리자가 확인할 때까지 자격 증명을 보내지 않는다(R15)
+        mismatched.insert(c.id);
+        continue;
+      }
       json ev = eventsCaps(c.capabilities);
       if (!ev.value("ws_pullpoint", false)) continue;
       std::string url = c.services.is_object() ? c.services.value("events", "") : "";
       if (url.empty()) continue;
+      // 카메라 주소를 바꾼 뒤 남은 옛 서비스 주소로는 보내지 않는다 — 다음 조사가 새 주소를 채운다(R15).
+      const auto events = parseUrl(url), device = parseUrl(deviceUrl(c));
+      if (!events || !device || events->host != device->host) continue;
       PullPointTarget t{c.id,    url, c.username, password(c.id), c.time_offset_ms, ev.value("max_pullpoints", 0),
                         nullptr, securityFor(c)};
       // 신뢰 규칙 · 지문이 바뀌면(관리자 · tofu 학습) 새 규칙으로 다시 구독한다.
@@ -425,6 +465,8 @@ void OnvifManager::reconcileSubscriptions() {
       }
     }
   }
+  for (auto& [id, s] : drop)
+    if (mismatched.count(id)) s->abandon();
   stopSubscribers(std::move(drop));  // Unsubscribe 하고 구독 주소를 지운 뒤에
 
   for (auto& [cam_id, tk] : want) {
@@ -590,11 +632,17 @@ void registerRoutes(api::ApiServer& api, OnvifManager& mgr) {
                   return api::sendError(res, 400, "out_of_camera_subnet", *why, {{"host", host.empty() ? url : host}});
                 }
               }
+              bool limited = false;
               {
                 std::lock_guard lk(slots->mu);
                 if (slots->running[p.user_id] >= kProbesPerUser)
-                  return api::sendError(res, 429, "rate_limited", "사용자당 동시 조사는 2개까지다");
-                ++slots->running[p.user_id];
+                  limited = true;
+                else
+                  ++slots->running[p.user_id];
+              }
+              if (limited) {
+                m->audit(discoveryEvent(req, p, "discovery.probe", url, "denied", "rate_limited"));
+                return api::sendError(res, 429, "rate_limited", "사용자당 동시 조사는 2개까지다", {{"retry_after_s", 5}});
               }
               struct Release {
                 ProbeSlots& s;

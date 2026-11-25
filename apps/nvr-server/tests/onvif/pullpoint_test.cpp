@@ -497,3 +497,42 @@ TEST_F(PullPointManagerTest, ServerWiringStoresEventsOnlyOnActiveForRecordedCame
   EXPECT_EQ(found[0].source, "onvif");
   EXPECT_EQ(found[0].data["state"], "on");
 }
+
+// R15 ③: identity_state=mismatch 카메라에는 관리자가 확인할 때까지 구독(자격 증명이 실린다)을 하지 않는다 — 걸려 있던 구독도
+// Unsubscribe 없이 놓는다(바뀐 장치로 자격 증명이 나가지 않게). 확인하면 다시 구독한다.
+TEST_F(PullPointManagerTest, IdentityMismatchStopsSubscriptionWithoutContactingDevice) {
+  FakeEventDevice dev;
+  auto id = addCamera(dev.eventsUrl(), true);
+  onvif::OnvifManager mgr(*db_, nullptr);
+  auto opts = shortOptions();
+  opts.reconcile_interval = 1h;
+  mgr.setPullPointOptions(opts);
+  mgr.startupCheck();
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return mgr.eventStatus(id)["state"] == "subscribed"; }, 30s));
+  db::CameraRepo(*db_).updateFields(id, {{"identity_state", "mismatch"}});
+  mgr.reconcileSubscriptions();
+  EXPECT_EQ(mgr.eventStatus(id)["state"], "idle");
+  EXPECT_EQ(dev.count("Unsubscribe"), 0);
+  const auto n = dev.requests().size();
+  mgr.reconcileSubscriptions();
+  EXPECT_EQ(dev.requests().size(), n);
+
+  db::CameraRepo(*db_).updateFields(id, {{"identity_state", "ok"}});
+  mgr.reconcileSubscriptions();
+  EXPECT_TRUE(nvr::test::waitUntil([&] { return mgr.eventStatus(id)["state"] == "subscribed"; }, 30s));
+}
+
+// R15 ② ④: 저장된 events 주소의 호스트가 지금 카메라 호스트와 다르면(주소를 바꾼 뒤 남은 옛 주소) 구독하지 않는다.
+TEST_F(PullPointManagerTest, EventsAddressOnOtherHostIsNotUsed) {
+  FakeEventDevice dev;
+  auto id = addCamera(dev.eventsUrl(), true);
+  db::CameraRepo(*db_).updateFields(id, {{"host", "192.0.2.10"}});
+  onvif::OnvifManager mgr(*db_, nullptr);
+  auto opts = shortOptions();
+  opts.reconcile_interval = 1h;
+  mgr.setPullPointOptions(opts);
+  mgr.startupCheck();
+  mgr.reconcileSubscriptions();
+  EXPECT_EQ(mgr.eventStatus(id)["state"], "idle");
+  EXPECT_TRUE(dev.requests().empty());
+}
