@@ -7,6 +7,7 @@
 #include <QSaveFile>
 #include <QTimer>
 
+#include "common/clock.h"
 #include "common/json_util.h"
 #include "common/paths.h"
 #include "net/tls_trust.h"
@@ -115,6 +116,10 @@ SessionManager::~SessionManager() {
 
 void SessionManager::login(const QStringList& server_urls, const QString& user, const QString& password) {
   clearSession();
+  ++login_serial_;
+  last_servers_ = server_urls;
+  last_user_ = user;
+  login_trust_failure_.reset();
   user_ = user;
   password_ = password;
   for (const QString& s : server_urls) appendUnique(login_urls_, normalizeUrl(s));
@@ -160,6 +165,16 @@ void SessionManager::failLogin(const ApiError& error) {
   emit loginFailed(error);
 }
 
+void SessionManager::addTrustFailure(const TrustFailure& failure) {
+  for (TrustFailure& f : trust_failures_)
+    if (f.host_port == failure.host_port && f.code == failure.code) {
+      f = failure;
+      return emit trustFailuresChanged();
+    }
+  trust_failures_.push_back(failure);
+  emit trustFailuresChanged();
+}
+
 void SessionManager::setState(State s) {
   if (state_ == s) return;
   state_ = s;
@@ -167,12 +182,16 @@ void SessionManager::setState(State s) {
 }
 
 void SessionManager::attempt(Purpose purpose, std::vector<QUrl> candidates, size_t index, ApiError last) {
+  if (index == 0) round_trust_ = round_other_ = 0;
   if (index >= candidates.size()) {
     if (purpose == Purpose::Login) {
       failLogin(last);
     } else if (purpose == Purpose::Refresh) {
       refreshing_ = false;
       startFailover();
+    } else if (round_trust_ > 0 && round_other_ == 0) {
+      failLogin({0, QStringLiteral("failover_untrusted"),
+                 QStringLiteral("모든 노드의 인증서를 믿을 수 없어 다시 연결하지 않았다 — 관리자에게 확인한 뒤 다시 로그인한다")});
     } else {
       backoff_->start(kBackoffMs[std::min<int>(rounds_++, static_cast<int>(std::size(kBackoffMs)) - 1)]);
     }
@@ -186,7 +205,7 @@ void SessionManager::attempt(Purpose purpose, std::vector<QUrl> candidates, size
   auth_->setTimeoutMs(rest_->timeoutMs());
   json body = nvr::dto::LoginRequest{ss(user_), ss(password_)};
   auth_->post(QStringLiteral("/api/v1/auth/login"), body,
-              [this, g, purpose, candidates = std::move(candidates), index, url](ApiResult r) mutable {
+              [this, g, purpose, candidates = std::move(candidates), index, url, last = std::move(last)](ApiResult r) mutable {
                 if (g != gen_) return;
                 if (r.ok) {
                   try {
@@ -198,10 +217,25 @@ void SessionManager::attempt(Purpose purpose, std::vector<QUrl> candidates, size
                 }
                 // 처음 로그인은 401 · 403 이면 바로 실패(다른 노드도 같은 답을 한다). 장애 조치 · 재로그인 중에는
                 // 401(자격 증명이 더는 맞지 않음)만 로그아웃으로 보고, 나머지는 다음 노드로 넘어간다.
-                // TLS 신뢰 실패(tls_*)는 다른 후보에 같은 비밀번호로 이어 가지 않고 그 오류를 보인다(R17.4).
                 const int st = r.error.http_status;
-                if (st == 401 || (purpose == Purpose::Login && st == 403) || r.error.code.startsWith(QLatin1String("tls_")))
-                  return failLogin(r.error);
+                if (st == 401 || (purpose == Purpose::Login && st == 403)) return failLogin(r.error);
+                // TLS 신뢰 실패(tls_*, R17.4): 사용자가 적은 주소면 거기서 멈추고 그 오류를 보인다. 장애 조치 · 재로그인 · 기억한
+                // 노드면 그 노드만 건너뛴다(비밀번호는 가지 않았다).
+                if (r.error.code.startsWith(QLatin1String("tls_"))) {
+                  const QString hp = TlsTrust::hostPort(url.host(), static_cast<quint16>(url.port(443)));
+                  const TrustFailure failure{hp, r.error.code,
+                                             r.error.code == QLatin1String("tls_untrusted") ? TlsTrust::instance().untrustedFingerprint(hp) : QString(),
+                                             wallUs()};
+                  if (purpose == Purpose::Login && index < login_urls_.size()) {
+                    login_trust_failure_ = failure;
+                    return failLogin(r.error);
+                  }
+                  ++round_trust_;
+                  addTrustFailure(failure);
+                  if (g != gen_) return;  // 신호를 받은 쪽이 로그아웃 · 다시 로그인했다
+                  return attempt(purpose, std::move(candidates), index + 1, std::move(last));
+                }
+                ++round_other_;
                 attempt(purpose, std::move(candidates), index + 1, r.error);
               });
 }

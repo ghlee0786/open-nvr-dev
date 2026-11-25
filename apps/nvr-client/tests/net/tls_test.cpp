@@ -106,7 +106,8 @@ CertKey selfSigned(long from_s, long to_s) {
 class TlsServer {
  public:
   using OnRead = std::function<void(QSslSocket*)>;
-  explicit TlsServer(OnRead on_read, const QHostAddress& address = QHostAddress::LocalHost, const std::optional<CertKey>& own = {}) {
+  explicit TlsServer(OnRead on_read, const QHostAddress& address = QHostAddress::LocalHost, const std::optional<CertKey>& own = {},
+                     quint16 port = 0) {
     QSslConfiguration c = QSslConfiguration::defaultConfiguration();
     c.setLocalCertificateChain(own ? QList<QSslCertificate>{own->cert} : QSslCertificate::fromPath(dataPath("server.pem")));
     QFile key(dataPath("server.key"));
@@ -120,8 +121,9 @@ class TlsServer {
         QObject::connect(s, &QSslSocket::disconnected, s, &QObject::deleteLater);
       }
     });
-    EXPECT_TRUE(address == QHostAddress::LocalHost ? test::listenLocal(server_) : server_.listen(address));
+    EXPECT_TRUE(address == QHostAddress::LocalHost ? test::listenLocal(server_, port) : server_.listen(address));
   }
+  void close() { server_.close(); }
   quint16 port() const { return server_.serverPort(); }
   QUrl url() const { return QUrl(QStringLiteral("https://127.0.0.1:%1").arg(port())); }
   QString hostPort() const { return TlsTrust::hostPort(QStringLiteral("127.0.0.1"), port()); }
@@ -479,17 +481,21 @@ class RawServer {
 // 로그인 · media-endpoint · SSE 에 답하는 TLS REST 서버. nodes 는 로그인 응답의 cluster.nodes.
 class LoginServer {
  public:
-  explicit LoginServer(json nodes = json::array())
-      : nodes_(std::move(nodes)), tls([this](QSslSocket* s) { answer(s); }) {}
+  explicit LoginServer(json nodes = json::array(), const std::optional<CertKey>& own = {}, quint16 port = 0)
+      : nodes_(std::move(nodes)), tls([this](QSslSocket* s) { answer(s); }, QHostAddress::LocalHost, own, port) {}
   json nodes_;
   int logins = 0;
+  QByteArray got;  // 복호화된 요청 바이트 전부
+  std::function<void()> on_ping;  // GET /ping 을 받으면 부르고 401 로 답한다
   int media_status = 200;
   QString media_url;
   TlsServer tls;
 
  private:
   void answer(QSslSocket* s) {
-    const QByteArray buf = s->property("buf").toByteArray() + s->readAll();
+    const QByteArray in = s->readAll();
+    got += in;
+    const QByteArray buf = s->property("buf").toByteArray() + in;
     s->setProperty("buf", buf);
     const qsizetype head = buf.indexOf("\r\n\r\n");
     if (head < 0) return;
@@ -506,6 +512,9 @@ class LoginServer {
     if (buf.contains("auth/login")) {
       ++logins;
       body = {{"token", "tok"}, {"user", {{"id", "u1"}, {"username", "admin"}}}, {"cluster", {{"nodes", nodes_}}}};
+    } else if (buf.contains("/ping")) {
+      status = 401;
+      if (on_ping) on_ping();
     } else if (buf.contains("media-endpoint")) {
       status = media_status;
       body = {{"endpoints", {{{"url", media_url.toStdString()}}}}, {"ticket", "t"}};
@@ -610,7 +619,7 @@ TEST_F(TlsTest, TrustFailureStopsLogin) {
   EXPECT_EQ(good.logins, 1);
 }
 
-// 장애 조치도 같다 — 서버가 알린 http 노드로는 가지 않고, 인증서가 바뀌었으면 다른 노드로 이어 가지 않고 알린다
+// 장애 조치도 같다 — 서버가 알린 http 노드로는 가지 않는다. 인증서가 바뀐 노드는 건너뛰고 믿는 노드로 이어 간다.
 TEST_F(TlsTest, FailoverNeverSendsPasswordInPlain) {
   RawServer raw;
   LoginServer a(json::array({{{"id", "x"}, {"url", "http://" + raw.address().toStdString()}, {"role", "active"}}})), b;
@@ -627,12 +636,187 @@ TEST_F(TlsTest, FailoverNeverSendsPasswordInPlain) {
   TlsTrust::instance().trust(a.tls.hostPort(), kWrongFingerprint);
   session.reportConnectionLost(QStringLiteral("시험"));
   ASSERT_TRUE(waitUntil([&] { return failed.count() == 1 || b.logins > 0; }, kWaitMs));
-  ASSERT_EQ(failed.count(), 1);
-  EXPECT_EQ(failed.at(0).at(0).value<ApiError>().code, QStringLiteral("tls_mismatch"));
-  EXPECT_EQ(session.state(), SessionManager::State::LoggedOut);
+  ASSERT_TRUE(waitUntil([&] { return session.state() == SessionManager::State::Online; }, kWaitMs));
+  EXPECT_EQ(failed.count(), 0);
   EXPECT_EQ(a.logins, 2);
-  EXPECT_EQ(b.logins, 0);
+  EXPECT_EQ(b.logins, 1);
   EXPECT_EQ(raw.connections, 0);
+}
+
+json nodeAt(const QString& url, const char* role = "active") { return {{"id", url.toStdString()}, {"url", url.toStdString()}, {"role", role}}; }
+
+// 장애 조치 중 믿지 못하는 노드(처음 봄 · 지문 불일치 · CA 로는 검증되지만 지문 불일치 · TLS 아님)는 건너뛰고 믿는 노드로 이어 간다.
+// 비밀번호는 믿는 노드에만 간다(소켓 바이트). 건너뛴 노드는 성공해도 없어지지 않는 경고로 남는다.
+TEST_F(TlsTest, FailoverSkipsUntrustedNodes) {
+  LoginServer unknown(json::array(), selfSigned(-3600, 86400)), changed(json::array(), selfSigned(-3600, 86400)), ca_ok, good;
+  QTcpServer http;
+  QObject::connect(&http, &QTcpServer::newConnection, &http, [&http] {
+    QTcpSocket* s = http.nextPendingConnection();
+    QObject::connect(s, &QTcpSocket::readyRead, s, [s] { s->write("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n"); });
+  });
+  ASSERT_TRUE(test::listenLocal(http));
+  const QString http_url = QStringLiteral("https://127.0.0.1:%1").arg(http.serverPort());
+  LoginServer a(json::array({nodeAt(unknown.tls.url().toString()), nodeAt(changed.tls.url().toString()), nodeAt(ca_ok.tls.url().toString()),
+                             nodeAt(http_url), nodeAt(good.tls.url().toString())}));
+  TlsTrust& trust = TlsTrust::instance();
+  good.nodes_ = a.nodes_;
+  ASSERT_TRUE(trust.setCaFile(dataPath("ca.pem")));  // ca_ok · good · a 는 CA 로 검증된다
+  trust.trust(changed.tls.hostPort(), kWrongFingerprint);
+  trust.trust(ca_ok.tls.hostPort(), kWrongFingerprint);
+  SessionManager session;
+  QSignalSpy failed(&session, &SessionManager::loginFailed);
+  QSignalSpy warned(&session, &SessionManager::trustFailuresChanged);
+  session.login({a.tls.url().toString()}, QStringLiteral("admin"), QString::fromLatin1(kSecret));
+  ASSERT_TRUE(waitUntil([&] { return session.state() == SessionManager::State::Online; }, kWaitMs));
+  session.reportConnectionLost(QStringLiteral("시험"));
+  ASSERT_TRUE(waitUntil([&] { return good.logins == 1 && session.state() == SessionManager::State::Online; }, kWaitMs))
+      << "failed=" << failed.count();
+  EXPECT_EQ(failed.count(), 0);
+  for (const LoginServer* s : {&unknown, &changed, &ca_ok}) {
+    EXPECT_EQ(s->logins, 0);
+    EXPECT_FALSE(s->got.contains(kSecret));
+  }
+  QStringList seen;
+  for (const TrustFailure& f : session.trustFailures()) {
+    seen << f.host_port + QLatin1Char(' ') + f.code;
+    EXPECT_GT(f.at_us, 0);
+  }
+  EXPECT_EQ(seen, (QStringList{unknown.tls.hostPort() + QStringLiteral(" tls_untrusted"), changed.tls.hostPort() + QStringLiteral(" tls_mismatch"),
+                               ca_ok.tls.hostPort() + QStringLiteral(" tls_mismatch"),
+                               QUrl(http_url).authority() + QStringLiteral(" tls_failed")}));
+  EXPECT_GE(warned.count(), 4);
+  // 다시 장애 조치해도 같은 노드 · 코드는 하나로 남는다(로그인 응답마다 노드 목록이 온다 — good 도 같은 목록을 알린다)
+  session.reportConnectionLost(QStringLiteral("시험"));
+  ASSERT_TRUE(waitUntil([&] { return good.logins == 2; }, kWaitMs));
+  EXPECT_EQ(session.trustFailures().size(), 4);
+  EXPECT_FALSE(unknown.got.contains(kSecret));
+}
+
+// 조용한 재로그인(401)도 같다 — 지금 노드의 인증서가 바뀌었으면 다른 믿는 노드로
+TEST_F(TlsTest, RefreshSkipsUntrustedNode) {
+  LoginServer b;
+  LoginServer a(json::array({nodeAt(b.tls.url().toString(), "standby")}));
+  TlsTrust::instance().trust(a.tls.hostPort(), serverFingerprint());
+  TlsTrust::instance().trust(b.tls.hostPort(), serverFingerprint());
+  SessionManager session;
+  QSignalSpy failed(&session, &SessionManager::loginFailed);
+  session.login({a.tls.url().toString()}, QStringLiteral("admin"), QString::fromLatin1(kSecret));
+  ASSERT_TRUE(waitUntil([&] { return session.state() == SessionManager::State::Online; }, kWaitMs));
+  a.on_ping = [&] { TlsTrust::instance().trust(a.tls.hostPort(), kWrongFingerprint); };
+  session.rest()->get(QStringLiteral("/api/v1/ping"), [](ApiResult) {});
+  ASSERT_TRUE(waitUntil([&] { return b.logins == 1 && session.state() == SessionManager::State::Online; }, kWaitMs)) << failed.count();
+  EXPECT_EQ(failed.count(), 0);
+  EXPECT_EQ(a.logins, 1);
+}
+
+// 모두 신뢰 실패일 때만, 한 번 알리고 멈춘다. 끊긴 노드가 섞였으면 계속 다시 시도한다(공격자가 창을 강제하지 못하게).
+TEST_F(TlsTest, FailoverStopsOnlyWhenEveryNodeIsUntrusted) {
+  LoginServer unknown(json::array(), selfSigned(-3600, 86400));
+  LoginServer a(json::array({nodeAt(unknown.tls.url().toString())}));
+  TlsTrust::instance().trust(a.tls.hostPort(), serverFingerprint());
+  {
+    SessionManager session;
+    QSignalSpy failed(&session, &SessionManager::loginFailed);
+    session.login({a.tls.url().toString()}, QStringLiteral("admin"), QString::fromLatin1(kSecret));
+    ASSERT_TRUE(waitUntil([&] { return session.state() == SessionManager::State::Online; }, kWaitMs));
+    TlsTrust::instance().trust(a.tls.hostPort(), kWrongFingerprint);
+    session.reportConnectionLost(QStringLiteral("시험"));
+    ASSERT_TRUE(waitUntil([&] { return failed.count() >= 1; }, kWaitMs));
+    QTest::qWait(1500);
+    ASSERT_EQ(failed.count(), 1);
+    EXPECT_EQ(failed.at(0).at(0).value<ApiError>().code, QStringLiteral("failover_untrusted"));  // 지문 확인 창의 대상(tls_untrusted)이 아니다
+    EXPECT_EQ(session.state(), SessionManager::State::LoggedOut);
+    EXPECT_EQ(session.trustFailures().size(), 2);
+    EXPECT_EQ(session.lastUser(), QStringLiteral("admin"));
+    EXPECT_FALSE(unknown.got.contains(kSecret));
+  }
+  TlsTrust::instance().trust(a.tls.hostPort(), serverFingerprint());
+  SessionManager session;
+  QSignalSpy failed(&session, &SessionManager::loginFailed);
+  session.login({a.tls.url().toString()}, QStringLiteral("admin"), QString::fromLatin1(kSecret));
+  ASSERT_TRUE(waitUntil([&] { return session.state() == SessionManager::State::Online; }, kWaitMs));
+  a.tls.close();  // 끊긴 노드 + 믿지 못하는 노드
+  session.reportConnectionLost(QStringLiteral("시험"));
+  QTest::qWait(6000);
+  EXPECT_EQ(failed.count(), 0);
+  EXPECT_EQ(session.state(), SessionManager::State::Reconnecting);
+}
+
+// 위조된 노드가 나중에 풀려도 신뢰 기준은 낮아지지 않는다 — 고정 지문 파일은 그대로, 경고는 남고, 다시 위조되면 다시 거절한다.
+TEST_F(TlsTest, ForgedNodeNeverLowersTrust) {
+  const CertKey forged = selfSigned(-3600, 86400);
+  auto node = std::make_unique<LoginServer>();
+  const quint16 port = node->tls.port();
+  const QString node_url = node->tls.url().toString(), node_hp = node->tls.hostPort();
+  LoginServer a(json::array({nodeAt(node_url)}));
+  TlsTrust::instance().trust(a.tls.hostPort(), serverFingerprint());
+  TlsTrust::instance().trust(node_hp, serverFingerprint());
+  const auto known = [] {
+    QFile f(appDataDir() + QStringLiteral("/known_servers.json"));
+    EXPECT_TRUE(f.open(QIODevice::ReadOnly));
+    return f.readAll();
+  };
+  const QByteArray before = known();
+  SessionManager session;
+  QSignalSpy failed(&session, &SessionManager::loginFailed);
+  session.login({a.tls.url().toString()}, QStringLiteral("admin"), QString::fromLatin1(kSecret));
+  ASSERT_TRUE(waitUntil([&] { return session.state() == SessionManager::State::Online; }, kWaitMs));
+  int logins_a = a.logins;
+  const auto failover = [&](const std::optional<CertKey>& cert, bool expect_node) {
+    node.reset();
+    node = std::make_unique<LoginServer>(json::array({nodeAt(node_url)}), cert, port);
+    const int at = a.logins;
+    session.reportConnectionLost(QStringLiteral("시험"));
+    EXPECT_TRUE(waitUntil([&] { return session.state() == SessionManager::State::Online && (expect_node ? node->logins == 1 : a.logins == at + 1); }, kWaitMs));
+    EXPECT_EQ(node->logins, expect_node ? 1 : 0);
+    EXPECT_EQ(node->got.contains(kSecret), expect_node);
+    EXPECT_EQ(known(), before);
+  };
+  failover(forged, false);
+  EXPECT_EQ(a.logins, logins_a + 1);
+  ASSERT_EQ(session.trustFailures().size(), 1);
+  failover(std::nullopt, true);  // 진짜 노드가 돌아옴
+  EXPECT_EQ(session.trustFailures().size(), 1);
+  failover(forged, false);  // 다시 위조
+  ASSERT_EQ(session.trustFailures().size(), 1);
+  EXPECT_EQ(session.trustFailures()[0].code, QStringLiteral("tls_mismatch"));
+  EXPECT_EQ(failed.count(), 0);
+}
+
+// CA 로는 검증되지만 고정 지문과 다른 서버 — 로그인 요청 바이트(비밀번호)가 나가지 않는다
+TEST_F(TlsTest, PinnedMismatchGetsNoPasswordEvenIfCaTrusted) {
+  LoginServer s;
+  ASSERT_TRUE(TlsTrust::instance().setCaFile(dataPath("ca.pem")));
+  TlsTrust::instance().trust(s.tls.hostPort(), kWrongFingerprint);
+  EXPECT_EQ(loginError({s.tls.url().toString()}).code, QStringLiteral("tls_mismatch"));
+  QTest::qWait(300);
+  EXPECT_TRUE(s.got.isEmpty()) << s.got.left(60).toStdString();
+}
+
+// 사용자가 누른 로그인: 적은 주소의 신뢰 실패에서 멈춘다. 기억한 노드(nodes.json)의 신뢰 실패는 건너뛰고 적은 주소의 오류를 보인다.
+TEST_F(TlsTest, LoginSkipsUntrustedRememberedNodes) {
+  LoginServer unknown(json::array(), selfSigned(-3600, 86400)), good;
+  QTcpServer closed;
+  ASSERT_TRUE(test::listenLocal(closed));
+  const QString dead = QStringLiteral("https://127.0.0.1:%1").arg(closed.serverPort());
+  closed.close();
+  writeNodes({unknown.tls.url().toString()});
+  EXPECT_EQ(loginError({dead}).code, QStringLiteral("network"));
+  TlsTrust::instance().trust(good.tls.hostPort(), serverFingerprint());
+  writeNodes({unknown.tls.url().toString(), good.tls.url().toString()});
+  EXPECT_EQ(loginError({dead}).code, QString());
+  EXPECT_EQ(good.logins, 1);
+  EXPECT_FALSE(unknown.got.contains(kSecret));
+
+  SessionManager session;
+  QSignalSpy failed(&session, &SessionManager::loginFailed);
+  session.login({unknown.tls.url().toString(), good.tls.url().toString()}, QStringLiteral("admin"), QString::fromLatin1(kSecret));
+  ASSERT_TRUE(waitUntil([&] { return failed.count() == 1; }, kWaitMs));
+  EXPECT_EQ(failed.at(0).at(0).value<ApiError>().code, QStringLiteral("tls_untrusted"));
+  ASSERT_TRUE(session.loginTrustFailure());
+  EXPECT_EQ(session.loginTrustFailure()->host_port, unknown.tls.hostPort());
+  EXPECT_EQ(session.loginTrustFailure()->fingerprint.size(), 95);  // SHA-256 "AB:CD:…"
+  EXPECT_EQ(good.logins, 1);
 }
 
 // Media 는 아무도 알리지 않은 주소라도 TLS 로만 붙는다 — 첫 바이트가 ClientHello

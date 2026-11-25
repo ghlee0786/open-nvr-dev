@@ -84,12 +84,18 @@ void TlsTrust::trust(const QString& host_port, const QString& fingerprint) {
     f.write(toBytes(j));
     f.commit();
   }
+  untrusted_.remove(host_port.toLower());
   if (last_untrusted_ && last_untrusted_->host_port == host_port.toLower()) last_untrusted_.reset();
 }
 
 std::optional<TlsTrust::Untrusted> TlsTrust::lastUntrusted() const {
   QMutexLocker lock(&mu_);
   return last_untrusted_;
+}
+
+QString TlsTrust::untrustedFingerprint(const QString& host_port) const {
+  QMutexLocker lock(&mu_);
+  return untrusted_.value(host_port.toLower());
 }
 
 void TlsTrust::reset() {
@@ -100,6 +106,7 @@ void TlsTrust::reset() {
   known_.clear();
   media_rest_.clear();
   last_untrusted_.reset();
+  untrusted_.clear();
 }
 
 bool TlsTrust::onlyUntrustedIssuer(const QList<QSslError>& errors) {
@@ -148,6 +155,7 @@ bool TlsTrust::acceptErrors(const QSslCertificate& peer, const QString& host_por
   // 고정된 지문이 없는 서버 — 사용자가 확인할 수 있도록 남긴다(TOFU).
   QMutexLocker lock(&mu_);
   last_untrusted_ = Untrusted{host_port, fp};
+  untrusted_.insert(host_port, fp);
   return false;
 }
 

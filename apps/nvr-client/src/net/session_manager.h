@@ -4,8 +4,11 @@
 // 장애 조치: REST 연결 실패 · SSE 끊김 · reportConnectionLost · 503 not_active 이면 Reconnecting 으로 가서
 // 노드를 차례로(role active 먼저, 그다음 목록 순, 처음 로그인 후보는 그 뒤) 같은 자격 증명으로 다시 로그인한다.
 // 한 바퀴가 다 실패하면 1→2→5초(그 뒤 5초) 쉬고 다시 돈다. 로그인 화면으로 떨어지지 않는다 —
-// LoggedOut 으로 가는 것은 logout() · 서버가 자격 증명 자체를 거절했을 때(401 · 403) · 서버 인증서를 믿지 못할 때
-// (tls_* — 다른 노드에 같은 비밀번호로 이어 가지 않고 loginFailed 로 알린다)뿐이다.
+// LoggedOut 으로 가는 것은 logout() · 서버가 자격 증명 자체를 거절했을 때(401 · 403) · 서버 인증서를 믿지 못할 때뿐이다:
+//   사용자가 누른 로그인은 적은 주소의 tls_* 에서 바로 멈춘다(다른 주소에 같은 비밀번호로 이어 가지 않는다).
+//   장애 조치 · 재로그인 · 기억한 노드(nodes.json)는 믿지 못하는 노드만 건너뛰고 trustFailures() 에 남긴다 — 비밀번호는 믿는
+//   노드(고정 지문 일치, 또는 고정이 없고 CA · 이름 검증 통과)에만 간다. 한 바퀴가 모두 신뢰 실패면 failover_untrusted 로
+//   멈추고, 끊긴 노드가 섞였으면 계속 다시 시도한다.
 // 비밀번호는 https 주소로만 보낸다: scheme 없는 입력은 https, 적은 주소에 평문이 있으면 plain_address 로 거절,
 // 서버가 알렸거나 nodes.json 에 남은 평문 노드는 건너뛴다. 평문 Media 주소는 media_plain 으로 거절한다(PRD 140 · R17.4).
 //
@@ -42,6 +45,14 @@ struct MediaEndpoint {
   QString token;
 };
 
+// 로그인하려다 서버 인증서를 믿지 못한 노드 하나(R17.4)
+struct TrustFailure {
+  QString host_port;    // "host:port"
+  QString code;         // tls_untrusted · tls_mismatch · tls_failed
+  QString fingerprint;  // tls_untrusted 면 처음 본 지문(표시용)
+  int64_t at_us = 0;    // 마지막으로 본 시각(벽시계)
+};
+
 class SessionManager : public QObject {
   Q_OBJECT
  public:
@@ -60,6 +71,14 @@ class SessionManager : public QObject {
   QList<nvr::dto::ClusterNode> nodes() const;
   QString activeNodeId() const;
   QUrl activeUrl() const { return url_; }
+  // 마지막 login() 의 주소 · 사용자(비밀번호는 없다)와 차례 — 실패를 보이는 쪽이 "지금" 계정을 알게(로그아웃 뒤에도 남는다).
+  QStringList lastServers() const { return last_servers_; }
+  QString lastUser() const { return last_user_; }
+  quint64 loginSerial() const { return login_serial_; }
+  // 사용자가 누른 로그인이 신뢰 실패로 멈춘 노드(아니면 없음)
+  std::optional<TrustFailure> loginTrustFailure() const { return login_trust_failure_; }
+  // 장애 조치 · 재로그인 · 기억한 노드에서 믿지 못해 건너뛴 노드들(노드 · 코드마다 하나). 나중에 성공해도 지우지 않는다.
+  const QList<TrustFailure>& trustFailures() const { return trust_failures_; }
   bool hasGlobalPermission(const QString& perm) const;
   // GET /api/v1/cameras/{id}/media-endpoint. 서버가 모르면(404 · 405 · 501) 로그인 노드의 media 주소
   // (ClusterNode.media, 없으면 REST 호스트:7081) + token 으로 대신한다.
@@ -89,12 +108,14 @@ class SessionManager : public QObject {
   void unlocked();
   void lockHinted();
   void sessionEndedChanged();
+  void trustFailuresChanged();
   void sseEvent(const nvr::client::net::SseEvent& ev);
 
  private:
   enum class Purpose { Login, Failover, Refresh };
   void setState(State s);
   void failLogin(const ApiError& error);
+  void addTrustFailure(const TrustFailure& failure);
   void attempt(Purpose purpose, std::vector<QUrl> candidates, size_t index, ApiError last);
   void onLoginOk(Purpose purpose, const QUrl& url, const nvr::dto::LoginResponse& r);
   void startFailover();
@@ -122,6 +143,12 @@ class SessionManager : public QObject {
   QUrl url_;
   quint64 gen_ = 0;  // login · logout 마다 올려 늦게 도착한 응답을 버린다
   int rounds_ = 0;
+  QStringList last_servers_;
+  QString last_user_;
+  quint64 login_serial_ = 0;
+  int round_trust_ = 0, round_other_ = 0;  // 장애 조치 한 바퀴의 신뢰 실패 · 그 밖의 실패 수
+  std::optional<TrustFailure> login_trust_failure_;
+  QList<TrustFailure> trust_failures_;
   bool refreshing_ = false;
   bool locked_ = false, session_ended_ = false;
   std::vector<RestClient::Resume> held_;

@@ -76,6 +76,9 @@ class MediaConnection : public QObject {
   void serverError(QString code, QString message, uint32_t stream_id);
   // 서버 인증서를 믿지 못했거나 TLS 핸드셰이크가 깨졌다 — 다시 붙어도 풀리지 않는다. 바로 뒤에 disconnected(reason)도 낸다.
   void trustFailed(QString reason);
+  // HELLO_OK 를 받기 전에 끊겼다(거부 · 인증서 전에 끊김 · 무응답) — 서버 ERROR 로 거절된 것은 serverError 다. 바로 뒤에
+  // disconnected(reason)도 낸다. 로그인한 세션과는 상관없는 실패라 장애 조치 · 재로그인의 까닭이 되지 않는다.
+  void connectFailed(QString reason);
   void disconnected(QString reason);
 
  private:

@@ -158,7 +158,10 @@ void MediaConnection::startConnect(const QString& host, quint16 port, const Medi
   // 서버가 TLS 를 말하지 않거나 인증서 전에 끊어도 평문으로 물러서지 않는다(PRD R17.4).
   connect(socket_, &QTcpSocket::errorOccurred, this,
           [this](QAbstractSocket::SocketError e) {
-            const QString reason = socketReason(e, socket_->errorString());
+            // TLS 를 맺기 전에 끊긴 것은 인증서를 보지도 못한 것이다 — 신뢰 실패와 구별해 적는다
+            const QString reason = e == QAbstractSocket::RemoteHostClosedError && !static_cast<QSslSocket*>(socket_)->isEncrypted()
+                                       ? QStringLiteral("영상 서버가 TLS 연결을 맺기 전에 끊었다")
+                                       : socketReason(e, socket_->errorString());
             e == QAbstractSocket::SslHandshakeFailedError ? failTrust(reason) : teardown(reason);
           });
   connect(socket_, &QTcpSocket::disconnected, this, [this] { teardown(QStringLiteral("서버가 연결을 끊었다")); });
@@ -280,6 +283,7 @@ void MediaConnection::write(const std::vector<uint8_t>& bytes) {
 }
 
 void MediaConnection::teardown(const QString& reason) {
+  const bool failed_early = !ready_ && !reason.isEmpty();
   ++gen_;
   if (socket_) {
     socket_->disconnect(this);
@@ -294,6 +298,7 @@ void MediaConnection::teardown(const QString& reason) {
   pending_.clear();
   ready_ = false;
   next_id_ = 1;
+  if (failed_early) emit connectFailed(reason);
   if (!reason.isEmpty()) emit disconnected(reason);
 }
 

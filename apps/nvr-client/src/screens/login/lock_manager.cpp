@@ -382,6 +382,8 @@ QWidget* LockManager::buildControlCover() {
 }
 
 void LockManager::requestUnlock(const QString& password, std::function<void(const QString&)> done) {
+  if (ctx_.session && ctx_.session->state() == State::LoggedOut)
+    return done(QStringLiteral("세션이 끝났습니다. 다른 계정으로 로그인하세요"));
   if (ctx_.session && ctx_.session->sessionEnded()) {
     // 잠긴 동안 세션이 끝났다 — 입력한 비밀번호로 새로 로그인한다
     ctx_.session->unlockWithLogin(password, [self = QPointer<LockManager>(this), done](net::ApiError e) {

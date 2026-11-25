@@ -275,6 +275,10 @@ void AppLiveSource::connectMedia(Live& l, const QString& host, quint16 port, con
   connect(c, &MediaConnection::trustFailed, this, [this, id, gen](const QString& reason) {
     if (Live* l = find(id, gen)) fail(*l, Conn::Error, reason);
   });
+  // HELLO_OK 전에 끊긴 것은 로그인 세션 문제가 아니다 — 다시 로그인하면 쉼 없이 되풀이된다. 백오프로만 다시 붙는다.
+  connect(c, &MediaConnection::connectFailed, this, [this, id, gen](const QString& reason) {
+    if (Live* l = find(id, gen)) retryLater(*l, Conn::Reconnecting, reason);
+  });
   connect(c, &MediaConnection::disconnected, this, [this, id, gen](const QString& reason) {
     Live* l = find(id, gen);
     if (!l) return;

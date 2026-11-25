@@ -14,6 +14,8 @@
 #include <QTabBar>
 #include <QTest>
 #include <QToolButton>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <gtest/gtest.h>
 
 #include "actions/action_registry.h"
@@ -761,6 +763,56 @@ TEST_F(AppTest, MediaTrustFailureStopsWithoutRelogin) {
   EXPECT_EQ(app.session()->state(), State::Online);
   EXPECT_EQ(states.count(), 2);  // LoggingIn → Online
   EXPECT_TRUE(media_a.receivedOf(MsgType::Hello).empty());
+}
+
+// Media 가 인증서 전에 끊거나(포트 차단 · 미인증 상한) 거부하면 다시 로그인하지 않고 백오프로만 다시 붙는다 — 이유는 인증서 문제와
+// 구별해 적는다.
+TEST_F(AppTest, MediaClosedBeforeTlsRetriesWithoutRelogin) {
+  QTcpServer closing;
+  int connections = 0;
+  QObject::connect(&closing, &QTcpServer::newConnection, &closing, [&] {
+    while (QTcpSocket* s = closing.nextPendingConnection()) {
+      ++connections;
+      QObject::connect(s, &QTcpSocket::readyRead, s, [s] { s->abort(); });
+      QObject::connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+    }
+  });
+  ASSERT_TRUE(test::listenLocal(closing));
+  http_a.route("GET", "/api/v1/cameras/", [&](const auto&) {
+    return Response::json(200, {{"endpoints", {{{"url", "tls://127.0.0.1:" + std::to_string(closing.serverPort())}}}}, {"ticket", "tk-cam1"}});
+  }, true);
+  AppController app(AppController::Options{});
+  QSignalSpy states(app.session(), &net::SessionManager::stateChanged);
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return connections >= 2; }, kWaitMs));
+  QTest::qWait(4000);  // 1 · 2초 백오프
+  EXPECT_EQ(http_a.requests("POST", QStringLiteral("/api/v1/auth/login")).size(), 1);
+  EXPECT_EQ(states.count(), 2);  // LoggingIn → Online
+  EXPECT_GE(connections, 4);     // 타일 둘이 다시 붙어 본다
+  EXPECT_LE(connections, 8);
+  closing.close();
+  ASSERT_TRUE(waitFor([&] { return conn(app, 0, 0) == Conn::Reconnecting && !tile(app, 0, 0)->handle()->status().reason.isEmpty(); }, kWaitMs));
+  const QString reason = tile(app, 0, 0)->handle()->status().reason;
+  EXPECT_FALSE(reason.contains(QStringLiteral("믿을 수 없다"))) << reason.toStdString();
+}
+
+// 장애 조치에서 건너뛴 노드의 경고는 상태 줄에 남는다
+TEST_F(AppTest, TrustWarningStaysInStatusBar) {
+  net::TlsTrust::instance().trust(net::TlsTrust::hostPort(QStringLiteral("127.0.0.1"), http_b.port()),
+                                  QString(QStringLiteral("00:")).repeated(31) + QStringLiteral("00"));
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.session()->state() == State::Online; }, kWaitMs));
+  auto* label = app.window()->findChild<QLabel*>(QStringLiteral("statusTrust"));
+  ASSERT_NE(label, nullptr);
+  EXPECT_TRUE(label->isHidden());
+  http_a.close();
+  ASSERT_TRUE(waitFor([&] { return !label->isHidden(); }, kWaitMs));
+  ASSERT_TRUE(http_a.restart());
+  ASSERT_TRUE(waitFor([&] { return app.session()->state() == State::Online; }, kWaitMs));
+  EXPECT_FALSE(label->isHidden());
+  EXPECT_TRUE(label->toolTip().contains(QStringLiteral("127.0.0.1:%1").arg(http_b.port()))) << label->toolTip().toStdString();
+  EXPECT_EQ(http_b.requests("POST", QStringLiteral("/api/v1/auth/login")).size(), 0);
 }
 
 TEST_F(AppTest, PlainMediaAddressStopsWithReason) {

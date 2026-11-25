@@ -41,6 +41,8 @@ class TlsTrust {
   // 사용자가 확인한 지문을 기억한다(known_servers.json 에 쓴다).
   void trust(const QString& host_port, const QString& fingerprint);
   std::optional<Untrusted> lastUntrusted() const;
+  // 그 서버(host:port)에서 마지막으로 본 믿지 못한 지문(없으면 빈 값) — 다른 서버 · Media 의 실패와 섞이지 않는다.
+  QString untrustedFingerprint(const QString& host_port) const;
   // 시험용 — CA · 전역 지문 · 마지막 불신 기록 · Media 표를 지운다(기억한 지문 파일은 그대로).
   void reset();
 
@@ -85,6 +87,7 @@ class TlsTrust {
   QHash<QString, QString> known_;
   QHash<QString, QString> media_rest_;  // Media host:port → 알린 REST host:port(같은 호스트만)
   std::optional<Untrusted> last_untrusted_;
+  QHash<QString, QString> untrusted_;  // host:port → 표시용 지문
 };
 
 }  // namespace nvr::client::net
