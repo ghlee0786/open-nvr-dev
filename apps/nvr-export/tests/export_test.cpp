@@ -15,6 +15,7 @@
 #include <tuple>
 #include <vector>
 
+#include <kcrypto/aead_context.hpp>
 #include <kcrypto/kcrypto.h>
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
@@ -261,9 +262,10 @@ struct NvbFile {
   FileSummary summary;
 };
 
-// frames[from, to) 를 .nvb 하나(세그먼트 하나)로 쓰고 닫는다.
+// frames[from, to) 를 .nvb 하나(세그먼트 하나)로 쓰고 닫는다. legacy 면 옛 BlockWriter(AeadContext*) 생성자로
+// 쓴다(헤더 kdf 0x80 — 이미 배포된 판의 녹화 파일).
 NvbFile writeNvb(Node& node, uint64_t file_id, int64_t created_us, const std::vector<nvr::Frame>& frames, size_t from,
-                 size_t to) {
+                 size_t to, bool legacy = false) {
   const Codec codec = frames.front().codec;
   nvr::nal::ParamSets ps;
   nvr::nal::collectParamSets(codec, frames.front().data, ps);
@@ -275,7 +277,17 @@ NvbFile writeNvb(Node& node, uint64_t file_id, int64_t created_us, const std::ve
   h.created_us = created_us;
   NvbFile f;
   f.path = recFilePath(node.data_dir / "vol", kCam, day, file_id);
-  auto w = BlockWriter::create(f.path, h, node.dek(day));
+  std::unique_ptr<BlockWriter> w;
+  if (legacy) {
+    const auto dek = node.dek(day);
+    kcrypto::AeadContext ctx(dek->suite, dek->dek.data());
+    h.key_id = dek->key_id;
+    h.cipher_suite = static_cast<uint16_t>(dek->suite);
+#pragma warning(suppress : 4996)
+    w = std::make_unique<BlockWriter>(f.path, h, &ctx);
+  } else {
+    w = BlockWriter::create(f.path, h, node.dek(day));
+  }
   w->beginSegment(SegmentInfo{frames[from].ts_us, codec, kWidth, kHeight, 30, nvr::nal::toAnnexB(ps, codec)});
   for (size_t i = from; i < to; ++i) f.locations.push_back(w->writeFrame(frames[i]));
   f.summary = w->close(CloseReason::Stop);
@@ -493,6 +505,29 @@ void expectAllBut(const Mp4& m, const Recording& r, size_t victim) {
     if (src == victim) ++src;
     ASSERT_EQ(nalsOfLengthPrefixed(m.packets[i]), nalsOfAnnexB(r.frames[src].data)) << "패킷 " << i;
   }
+}
+
+// 이미 배포된 판이 쓴 녹화(헤더 kdf 0x80)도 keys.db 의 DEK 로 내보내고(바이트 그대로) 검증한다.
+TEST_F(ExportTest, LegacyKdfRecordingExportsAndVerifies) {
+  Recording r;
+  r.node = std::make_shared<Node>(tmp_.path());
+  r.frames = toFrames(Codec::H264, encodeRaw(Codec::H264));
+  r.nvb = writeNvb(*r.node, 1, kBaseUs, r.frames, 0, r.frames.size(), true);
+  ASSERT_EQ(int{readBytes(r.nvb.path)[58]}, 0x80);
+
+  ASSERT_EQ(run(r, args(r)), 0) << readText(log());
+  const Mp4 m = readMp4(out());
+  ASSERT_EQ(m.packets.size(), size_t(kFrames));
+  EXPECT_EQ(m.keyframes, kFrames / kGop);
+  for (size_t i = 0; i < m.packets.size(); ++i)
+    ASSERT_EQ(nalsOfLengthPrefixed(m.packets[i]), nalsOfAnnexB(r.frames[i].data)) << "패킷 " << i;
+  EXPECT_EQ(reportJson()["integrity"]["verdict"], "ok");
+
+  ASSERT_EQ(run(r, {"verify", "--data-dir", utf8Path(r.node->data_dir), "--report", utf8Path(report()),
+                    utf8Path(r.nvb.path)}),
+            0)
+      << readText(log());
+  EXPECT_EQ(reportJson()["files"][0]["verdict"], "ok");
 }
 
 TEST_F(ExportTest, TamperedRecordIsReportedAndRestIsExported) {
