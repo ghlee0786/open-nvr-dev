@@ -178,6 +178,30 @@ TEST(ShortcutsKeys, RegistryDefaultKeymapHasNoConflicts) {
     }
 }
 
+// 한 글자 키와 그 키로 시작하는 묶음(P ↔ P 다음 숫자)도 충돌로 보인다
+TEST(ShortcutsKeys, PrefixOverlapIsConflict) {
+  actions::ActionRegistry registry;
+  actions::registerDefaults(registry);
+  const QList<ActionDef> defs = registry.all();
+  const QList<KeymapEntry> entries = keymapEntries(defs);
+  QHash<QString, QKeySequence> keys = defaults(defs);
+  keys[QStringLiteral("live.snapshot")] = ks("P");
+  const QList<EntryConflict> ec = findEntryConflicts(entries, keys);
+  ASSERT_EQ(ec.size(), 1);
+  EXPECT_EQ(ec[0].a, QStringLiteral("live.snapshot"));
+  EXPECT_EQ(ec[0].b, QStringLiteral("ptz.preset"));
+  EXPECT_EQ(conflictKeyLabel(ec[0].keys), QStringLiteral("P"));
+  EXPECT_EQ(deeperEntry(entries, ec[0]), QStringLiteral("ptz.preset"));
+  EXPECT_EQ(findConflicts(defs, keys).size(), 9);
+  EXPECT_EQ(conflictsFor(defs, defaults(defs), QStringLiteral("live.snapshot"), ks("P")).size(), 9);
+  EXPECT_EQ(entryConflictsFor(entries, defaults(defs), QStringLiteral("live.snapshot"), {ks("P")}), QStringList{QStringLiteral("ptz.preset")});
+  // 나란한 범위는 그대로 허용
+  EXPECT_TRUE(entryConflictsFor(entries, defaults(defs), QStringLiteral("playback.export"), {ks("P")}).isEmpty());
+  const QList<DesignConflict> dc = findDesignConflicts(designKeymap(), {{QStringLiteral("live.snapshot"), {ks("P")}}});
+  ASSERT_EQ(dc.size(), 1);
+  EXPECT_EQ(dc[0].b, QStringLiteral("ptz.preset"));
+}
+
 // 설계와 레지스트리의 차이 — 없는 동작 · 다른 기본 키 · 다른 범위
 TEST(ShortcutsKeys, DesignGaps) {
   QList<ActionDef> defs;

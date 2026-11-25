@@ -40,6 +40,10 @@ std::optional<QKeySequence> parseKey(const QString& text) {
 
 }  // namespace
 
+bool keysOverlap(const QKeySequence& a, const QKeySequence& b) {
+  return !a.isEmpty() && !b.isEmpty() && (a.matches(b) != QKeySequence::NoMatch || b.matches(a) != QKeySequence::NoMatch);
+}
+
 QString scopeName(Scope scope) {
   switch (scope) {
     case Scope::Global: return QStringLiteral("전역");
@@ -92,11 +96,13 @@ QKeySequence ActionRegistry::key(const QString& id) const {
   return it == index_.end() ? QKeySequence() : effective(*it);
 }
 
-int ActionRegistry::findConflict(int index, const QKeySequence& key, const std::vector<QKeySequence>& keys) const {
+int ActionRegistry::findConflict(int index, const QKeySequence& key, const std::vector<QKeySequence>& keys, bool exact) const {
   if (key.isEmpty()) return -1;
   const Scope scope = entries_[size_t(index)].def.scope;
   for (int j = 0; j < int(entries_.size()); ++j)
-    if (j != index && keys[size_t(j)] == key && clashes(scope, entries_[size_t(j)].def.scope)) return j;
+    if (j != index && (exact ? keys[size_t(j)] == key : keysOverlap(keys[size_t(j)], key)) &&
+        clashes(scope, entries_[size_t(j)].def.scope))
+      return j;
   return -1;
 }
 
@@ -191,7 +197,8 @@ QStringList ActionRegistry::applyUserOverrides(const std::map<std::string, std::
   // 기본 키가 바뀐 동작은 사용자 키에 자리를 내준다 — 아래 검사가 사용자 키를 버리지 않게 먼저 비운다
   const auto contested = [&](int i, const QKeySequence& key) {
     for (const int j : order)
-      if (j != i && user[size_t(j)] && *user[size_t(j)] == key && related(entries_[size_t(i)].def.scope, entries_[size_t(j)].def.scope))
+      if (j != i && user[size_t(j)] && keysOverlap(*user[size_t(j)], key) &&
+          related(entries_[size_t(i)].def.scope, entries_[size_t(j)].def.scope))
         return true;
     return false;
   };
@@ -203,11 +210,12 @@ QStringList ActionRegistry::applyUserOverrides(const std::map<std::string, std::
     yielded.push_back(i);
   }
   // 모두 넣은 최종 키로 충돌을 본다 — 하나씩 넣으면 두 동작의 키 맞바꾸기가 중간 상태에서 충돌로 걸린다.
+  // 같은 키만 본다 — 전에 저장된 앞부분 겹침은 버리지 않고 conflicts() · 단축키 화면이 보인다.
   // 충돌한 덮어쓰기를 기본 키로 되돌리면 그 기본 키가 또 충돌할 수 있어 바뀌지 않을 때까지 되풀이한다.
   for (bool again = true; again;) {
     again = false;
     for (const int i : order) {
-      if (!user[size_t(i)] || findConflict(i, keys[size_t(i)], keys) < 0) continue;
+      if (!user[size_t(i)] || findConflict(i, keys[size_t(i)], keys, true) < 0) continue;
       user[size_t(i)].reset();
       keys[size_t(i)] = entries_[size_t(i)].def.default_key;
       ignored << entries_[size_t(i)].def.id;
@@ -220,7 +228,7 @@ QStringList ActionRegistry::applyUserOverrides(const std::map<std::string, std::
     const ActionDef& d = entries_[size_t(i)].def;
     const auto free = [&](const QKeySequence& key) {
       for (int j = 0; j < n; ++j)
-        if (j != i && keys[size_t(j)] == key && related(d.scope, entries_[size_t(j)].def.scope)) return false;
+        if (j != i && keysOverlap(keys[size_t(j)], key) && related(d.scope, entries_[size_t(j)].def.scope)) return false;
       return true;
     };
     const QKeySequence key = free(d.default_key) ? d.default_key : free(*formerDefault(d.id)) ? *formerDefault(d.id) : QKeySequence();
@@ -246,7 +254,7 @@ QList<QPair<QString, QString>> ActionRegistry::conflicts() const {
   const std::vector<QKeySequence> keys = effectiveKeys();
   for (int i = 0; i < int(entries_.size()); ++i)
     for (int j = i + 1; j < int(entries_.size()); ++j)
-      if (!keys[size_t(i)].isEmpty() && keys[size_t(i)] == keys[size_t(j)] &&
+      if (keysOverlap(keys[size_t(i)], keys[size_t(j)]) &&
           clashes(entries_[size_t(i)].def.scope, entries_[size_t(j)].def.scope))
         out.append({entries_[size_t(i)].def.id, entries_[size_t(j)].def.id});
   return out;

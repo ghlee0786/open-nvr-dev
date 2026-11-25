@@ -595,6 +595,37 @@ TEST_F(AppTest, MenuBarShowsRegistryKeysAndIcons) {
   EXPECT_EQ(keyText(shownItem(bar, QStringLiteral("카메라"), QStringLiteral("ptz.preset.1"))), ctrl1);
 }
 
+// 저장된 키맵(서버 레이아웃 JSON)이 기본 키가 바뀐 판으로 올라와도 사용자 키가 남는다 — 받기 → 적용 → 다른 키 저장(PUT) → 다시 로그인.
+// 물러난 옛 기본 키도 사용자 키로 함께 저장되므로, 겹친 사용자 키를 서버에서 지운 뒤에는 새 기본 키로 돌아오지 않는다(지금 동작 — 결정 전).
+TEST_F(AppTest, SavedShortcutsSurviveChangedDefaultsThroughServerLayout) {
+  store["shortcuts"] = {{"tree.search", "Ctrl+Shift+I"}, {"app.palette", "P, 3"}};
+  const auto key = [](AppController& app, const char* id) { return app.actions()->key(QLatin1StringView(id)).toString(QKeySequence::PortableText); };
+  {
+    AppController app(AppController::Options{});
+    app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+    ASSERT_TRUE(waitFor([&] { return key(app, "tree.search") == "Ctrl+Shift+I"; }, kWaitMs));
+    EXPECT_EQ(key(app, "app.palette"), "P, 3");
+    EXPECT_EQ(key(app, "live.latency_overlay"), "Ctrl+Shift+O");
+    EXPECT_EQ(key(app, "ptz.preset.3"), "");
+    EXPECT_EQ(store["shortcuts"].size(), 2u);  // 읽기만으로는 서버 판을 바꾸지 않는다
+    ASSERT_TRUE(app.actions()->setUserKey(QStringLiteral("theme.toggle"), QKeySequence(QStringLiteral("Ctrl+Alt+Y"))));
+    ASSERT_TRUE(waitFor([&] { return store["shortcuts"].value("theme.toggle", "") == "Ctrl+Alt+Y" && !app.layoutSync()->dirty(); }, kWaitMs));
+    EXPECT_EQ(store["shortcuts"].value("tree.search", ""), "Ctrl+Shift+I");
+    EXPECT_EQ(store["shortcuts"].value("app.palette", ""), "P, 3");
+    EXPECT_EQ(store["shortcuts"].value("live.latency_overlay", ""), "Ctrl+Shift+O");
+  }
+  // 다른 PC 에서 tree.search 만 되돌린 판
+  store["shortcuts"].erase("tree.search");
+  store["version"] = store.value("version", 0) + 1;
+  test::tempDataDir();
+  AppController again(AppController::Options{});
+  again.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return key(again, "theme.toggle") == "Ctrl+Alt+Y"; }, kWaitMs));
+  EXPECT_EQ(key(again, "tree.search"), "Ctrl+Shift+F");
+  EXPECT_EQ(key(again, "app.palette"), "P, 3");
+  EXPECT_EQ(key(again, "live.latency_overlay"), "Ctrl+Shift+O");  // 새 기본(Ctrl+Shift+I)으로 돌아오지 않는다 — 결정 전
+}
+
 // Esc 는 한 단계씩(S15-03) — 타일 최대화를 먼저 되돌리고, 없으면 전체 화면을 푼다
 TEST_F(AppTest, EscRestoresTileThenLeavesFullScreen) {
   AppController app(AppController::Options{});
