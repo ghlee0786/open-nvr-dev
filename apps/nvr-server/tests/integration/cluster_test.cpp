@@ -244,7 +244,8 @@ TEST_F(Failover, UpgradeSubnetSeedRunsOnlyWhenActive) {
 
   const std::string config = nvr::test::utf8Path(tmp_.path() / "a" / "nvr-server.json");
   nvr::test::Process p(fs::path(NVR_SERVER_EXE),
-                       {"--config", config, "cluster", "force-active", "--reason", "시험"}, tmp_.path() / "force.out");
+                       {"--config", config, "cluster", "force-active", "--reason", "시험"}, tmp_.path() / "force.out",
+                       {{"NVR_TEST_ASSUME_LOCAL_ADMIN", "1"}});  // 로컬 관리 명령(개발 판만 따른다, 배정 8 R3)
   ASSERT_EQ(p.wait(60000), 0);
   ASSERT_NO_THROW(a.start());
   ASSERT_TRUE(waitUntil([&] { return heartbeat(a)["state"] == "active"; }, 30s)) << a.output();
