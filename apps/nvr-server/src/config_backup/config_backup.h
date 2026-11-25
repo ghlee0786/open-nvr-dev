@@ -66,6 +66,7 @@ struct Restored {
   // reason: config_file(바꾸지 못함) · config_reseal(바꿨으나 다시 봉인하지 못함 — 옛 파일로 되돌렸으면 config_file_restored 가
   // false, 되돌리지도 못했으면 true 이고 다음 시동 전에 --reseal-config 가 필요하다).
   std::string config_file_error, config_file_reason;
+  std::filesystem::path config_file_kept;  // 되돌리지 못해 남긴 옛 설정 파일의 사본(봉인과 맞는 원본)
 };
 
 class ConfigBackup {

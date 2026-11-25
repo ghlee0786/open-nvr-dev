@@ -389,10 +389,10 @@ Restored ConfigBackup::restore(std::span<const uint8_t> file, std::string_view p
           fs::remove(opts_.config_file, ec);
         else
           fs::rename(old.path, opts_.config_file, ec);
-        if (!ec) {
-          old.path.clear();
-          r.config_file_restored = false;
-        }
+        if (!ec) r.config_file_restored = false;
+        // 되돌리지 못했으면 사본을 남긴다 — 봉인과 맞는 유일한 원본이다.
+        if (ec && !old.path.empty()) r.config_file_kept = old.path;
+        old.path.clear();
       }
     }
   }

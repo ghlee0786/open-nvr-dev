@@ -80,6 +80,10 @@ class ConfigBackupTest : public ::testing::Test {
     o.iterations = kIter;
     o.reseal_config = [this] {
       ++resealed_;
+      if (block_rollback_) {  // 되돌릴 자리를 막는다(다른 프로그램이 파일을 쥔 것처럼)
+        std::filesystem::remove(config_file_);
+        std::filesystem::create_directories(config_file_ / "x");
+      }
       if (reseal_fails_) throw std::runtime_error("봉인 실패");
     };
     return config_backup::ConfigBackup(*db_, secrets ? secrets : &secrets_, o);
@@ -131,6 +135,7 @@ class ConfigBackupTest : public ::testing::Test {
   std::filesystem::path config_file_;
   int resealed_ = 0;
   bool reseal_fails_ = false;
+  bool block_rollback_ = false;
 };
 
 TEST_F(ConfigBackupTest, BackupChangeRestoreGivesOriginalConfig) {
@@ -416,6 +421,32 @@ TEST_F(ConfigBackupRestTest, ResealFailureRollsConfigFileBack) {
   ASSERT_TRUE(r);
   EXPECT_EQ(r->status, 200) << r->body;
   EXPECT_NE(readFile(config_file_), file_before);
+}
+
+// 되돌리기까지 실패하면 봉인과 맞는 옛 파일의 사본(.restore.old)을 지우지 않는다 — 관리자가 되돌릴 수 있는 유일한 원본이다.
+// 응답 · 감사는 파일이 봉인되지 않은 채 바뀌어 있음을 알린다.
+TEST_F(ConfigBackupRestTest, FailedRollbackKeepsSealedCopyOfOldFile) {
+  httplib::Client cli("127.0.0.1", api_->port());
+  cli.set_read_timeout(30);
+  auto b = cli.Post("/api/v1/system/config-backup", auth(), json{{"password", kBackupPw}}.dump(), "application/json");
+  ASSERT_TRUE(b && b->status == 200);
+  mutateConfig();
+  const std::string sealed = readFile(config_file_);
+  reseal_fails_ = block_rollback_ = true;
+  auto r = restore(b->body, kBackupPw, kAdminPw);
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 500) << r->body;
+  const auto err = json::parse(r->body)["error"];
+  EXPECT_EQ(err["details"]["reason"], "config_reseal");
+  EXPECT_EQ(err["details"]["config_file_restored"], true);
+  auto keep = config_file_;
+  keep += ".restore.old";
+  ASSERT_TRUE(std::filesystem::exists(keep));
+  EXPECT_EQ(readFile(keep), sealed);
+  const auto rs = rows("config.restore");
+  ASSERT_EQ(rs.size(), 1u);
+  EXPECT_EQ(rs[0]["detail"]["config_file_restored"], true);
+  EXPECT_EQ(rs[0]["result"], "failed");
 }
 
 }  // namespace

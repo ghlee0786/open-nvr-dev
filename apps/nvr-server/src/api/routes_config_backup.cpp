@@ -7,6 +7,7 @@
 #include "config_backup/config_backup.h"
 #include "nvrcore/encoding.h"
 #include "nvrcore/log.h"
+#include "record/paths.h"
 
 namespace nvr::server::api {
 
@@ -115,10 +116,17 @@ void registerConfigBackupRoutes(ApiServer& api, RouteContext& d) {
                                 {"event", "config.restore_file_failed"},
                                 {"reason", r.config_file_reason},
                                 {"error", r.config_file_error},
-                                {"hint", r.config_file_restored ? "로컬 콘솔에서 관리자로 nvr-server --reseal-config" : ""}});
+                                {"kept", r.config_file_kept.empty() ? "" : record::utf8Path(r.config_file_kept)},
+                                {"hint", r.config_file_restored
+                                             ? "kept 의 옛 설정 파일로 되돌리거나, 바뀐 설정이 맞으면 로컬 콘솔에서 관리자로 nvr-server --reseal-config"
+                                             : ""}});
                 auditConfig(d, req, p, "config.restore", "failed", r.config_file_reason, out);
-                return sendError(res, 500, "internal", "설정은 되돌렸으나 설정 파일을 바꾸지 못했다",
-                                 {{"reason", r.config_file_reason}, {"tables_restored", true}});
+                return sendError(res, 500, "internal",
+                                 r.config_file_restored ? "설정은 되돌렸으나 바뀐 설정 파일을 다시 봉인하지 못했다 — 다음 시동이 거부될 수 있다"
+                                                        : "설정은 되돌렸으나 설정 파일을 바꾸지 못했다",
+                                 {{"reason", r.config_file_reason},
+                                  {"tables_restored", true},
+                                  {"config_file_restored", r.config_file_restored}});
               }
               auditConfig(d, req, p, "config.restore", "ok", {}, out);
               sendJson(res, 200, out);
