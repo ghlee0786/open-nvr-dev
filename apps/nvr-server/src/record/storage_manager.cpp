@@ -19,15 +19,41 @@ namespace {
 
 constexpr int64_t kDayUs = 86'400LL * 1'000'000;
 
+bool overLimit(const store::VolumeRow& v, uint64_t capacity, uint64_t available) {
+  const double used_pct = 100.0 * (static_cast<double>(capacity) - static_cast<double>(available)) / static_cast<double>(capacity);
+  return used_pct > v.max_use_pct || available < static_cast<uint64_t>(v.reserve_gb) * (1ull << 30);
+}
+
 bool overLimit(const store::VolumeRow& v) {
   std::error_code ec;
   const auto sp = fs::space(fromUtf8(v.path), ec);
   if (ec || sp.capacity == 0) return false;
-  const double used_pct = 100.0 * static_cast<double>(sp.capacity - sp.available) / static_cast<double>(sp.capacity);
-  return used_pct > v.max_use_pct || sp.available < static_cast<uintmax_t>(v.reserve_gb) * (1ull << 30);
+  return overLimit(v, sp.capacity, sp.available);
+}
+
+bool deletable(const store::FileRow& f) { return f.state != "open" && f.locked == 0; }
+
+// 그 볼륨에서 지울 수 있는 파일, 오래된 것부터
+std::vector<store::FileRow> purgeCandidates(const std::vector<store::FileRow>& files, int64_t volume_id) {
+  std::vector<store::FileRow> cand;
+  for (const auto& f : files)
+    if (f.volume_id == volume_id && deletable(f)) cand.push_back(f);
+  std::sort(cand.begin(), cand.end(), [](const auto& a, const auto& b) { return a.start_us < b.start_us; });
+  return cand;
 }
 
 }  // namespace
+
+PurgeEstimate estimatePurge(store::RecIndex& index, const store::VolumeRow& v, uint64_t capacity, uint64_t available) {
+  PurgeEstimate out;
+  if (!overLimit(v, capacity, available)) return out;
+  for (const auto& f : purgeCandidates(index.files(), v.id)) {
+    ++out.files;
+    out.bytes += f.size;
+    if (!overLimit(v, capacity, available + static_cast<uint64_t>(out.bytes))) break;
+  }
+  return out;
+}
 
 StorageManager::StorageManager(store::RecIndex& index, store::KeyRing& keys, db::Database& db)
     : index_(index), keys_(keys), db_(db) {}
@@ -53,7 +79,6 @@ void StorageManager::enforce(int64_t now_us) {
                       {"key_id", key->id}, {"reason", reason}});
     }
   };
-  auto deletable = [](const store::FileRow& f) { return f.state != "open" && f.locked == 0; };
 
   // ① 보존 기간
   std::map<std::string, int> retention;
@@ -75,11 +100,7 @@ void StorageManager::enforce(int64_t now_us) {
 
   // ② 볼륨 사용률 — 가장 오래된 파일부터 하나씩 지우며 다시 잰다.
   for (const auto& v : index_.volumes()) {
-    std::vector<store::FileRow> cand;
-    for (const auto& f : kept)
-      if (f.volume_id == v.id && deletable(f)) cand.push_back(f);
-    std::sort(cand.begin(), cand.end(), [](const auto& a, const auto& b) { return a.start_us < b.start_us; });
-    for (const auto& f : cand) {
+    for (const auto& f : purgeCandidates(kept, v.id)) {
       if (!overLimit(v)) break;
       erase(f, "volume_full");
     }

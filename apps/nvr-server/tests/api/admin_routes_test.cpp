@@ -456,7 +456,17 @@ TEST_F(AdminRoutesTest, StorageVolumesAndEventTargets) {
   EXPECT_EQ(v["max_use_pct"], 90);
   EXPECT_EQ(v["reserve_gb"], 5);
   EXPECT_EQ(index_->volumes()[0].max_use_pct, 90);
+  // 이 설정 때문에 지워질 녹화를 알려 준다(녹화가 없으니 0)
+  EXPECT_EQ(v["will_delete"], (json{{"files", 0}, {"bytes", 0}})) << v.dump();
   EXPECT_EQ(call("PUT", path, admin_, {{"max_use_pct", 120}}).first, 400);
+  // 여유 공간은 용량의 절반까지 — 오입력 한 번으로 보존 기간 안의 녹화를 지우지 못하게 한다.
+  const auto half_gb = static_cast<int64_t>(std::filesystem::space(dir_.path()).capacity / 2 / (1ull << 30));
+  for (int64_t bad : {half_gb + 1, int64_t{4294967296} + 5}) {
+    std::tie(st, v) = call("PUT", path, admin_, {{"reserve_gb", bad}});
+    EXPECT_EQ(st, 400) << v.dump();
+    EXPECT_EQ(v["error"]["details"]["field"], "reserve_gb");
+  }
+  EXPECT_EQ(index_->volumes()[0].reserve_gb, 5);
   std::tie(st, v) = call("PUT", path, admin_, {{"role", "spare"}});
   EXPECT_EQ(st, 400);
   EXPECT_EQ(v["error"]["code"], "unsupported");
@@ -464,6 +474,15 @@ TEST_F(AdminRoutesTest, StorageVolumesAndEventTargets) {
   auto rows = audits("storage.volume_update");
   ASSERT_EQ(rows.size(), 1u);
   EXPECT_EQ(rows[0]["detail"]["after"]["max_use_pct"], 90);
+  EXPECT_EQ(rows[0]["detail"]["will_delete"], (json{{"files", 0}, {"bytes", 0}}));
+
+  // 용량을 읽지 못하는 볼륨은 얼마나 지울지 알 수 없으므로 바꾸지 않는다.
+  const auto gone = index_->ensureVolume(dir_.path() / "gone", "spare");
+  std::filesystem::remove_all(dir_.path() / "gone");
+  std::tie(st, v) = call("PUT", "/api/v1/storage/volumes/" + std::to_string(gone), admin_, {{"reserve_gb", 1}});
+  EXPECT_EQ(st, 409) << v.dump();
+  EXPECT_EQ(v["error"]["code"], "conflict");
+  EXPECT_EQ(audits("storage.volume_update").size(), 1u);
 
   json t;
   std::tie(st, t) = call("PUT", "/api/v1/storage/event-targets", admin_,
