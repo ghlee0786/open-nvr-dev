@@ -65,7 +65,7 @@ TEST(RealServer, LoginLayoutAndLiveVideoFromServerProcess) {
   // 주어 같은 PC 에서 함께 도는 서버(데모 · 다른 시험)와 겹치지 않게 한다. 데이터 · 로그는 tmp 아래(--config 의 data_dir).
   itest::ServerProcess srv(tmp.path() / "srv", {{"peer_port", nvr::test::allocatePort()}});
   ASSERT_NO_THROW(srv.start());
-  const std::string token = srv.login("admin", itest::kAdminPw);
+  const std::string token = srv.login(itest::kAdminUser, itest::kAdminPw);
   ASSERT_FALSE(token.empty()) << srv.output();
 
   // 조사 결과처럼 프로파일 해상도 · 코덱을 싣는다. 라이브 프로파일이 녹화와 같은 카메라(main)라 작은 타일은
@@ -108,7 +108,7 @@ TEST(RealServer, LoginLayoutAndLiveVideoFromServerProcess) {
   QString login_error;  // 실패하면 원인(TLS · 자격 증명 · 연결)을 함께 보인다
   QObject::connect(&app, &AppController::loginFailed, &app,
                    [&](const net::ApiError& e) { login_error = e.code + QStringLiteral(": ") + e.message; });
-  app.start({QString::fromStdString(srv.url())}, QStringLiteral("admin"), QString::fromUtf8(itest::kAdminPw));
+  app.start({QString::fromStdString(srv.url())}, QString::fromUtf8(itest::kAdminUser), QString::fromUtf8(itest::kAdminPw));
 
   // 1. 로그인 → 서버 레이아웃
   ASSERT_TRUE(waitFor([&] { return app.activeGrid() && app.activeGrid()->tabId() == QLatin1String("t4"); }, kWaitMs))
