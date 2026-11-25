@@ -33,7 +33,8 @@ CameraSubnets parseCameraSubnets(const nlohmann::json& j);
 CameraSubnets loadCameraSubnets(db::Database& db);
 void saveCameraSubnets(db::Database& db, const CameraSubnets& s);
 
-// 업그레이드 때 한 번(마이그레이션 0303 이 남긴 upgrade_tasks 'camera_subnets_seed' 가 있을 때만): 대역이 비어 있으면 등록된
+// 업그레이드 때 한 번(마이그레이션 0303 이 남긴 upgrade_tasks 'camera_subnets_seed' 가 있을 때만): settings.camera_subnets 가
+// 없으면(있으면 — 비운 목록 포함 — 표시만 지운다) 등록된
 // 카메라 host 중 IP 리터럴(루프백 · 링크 로컬 등 늘 거부하는 주소 제외)을 /32 · /128 로 넣고 감사 camera_subnets.change
 // (reason upgrade_seed) · 로그를 남긴 뒤 표시를 지운다(결정 P(2) — 기존 설치가 멈추지 않게). 이름 host 는 넣지 않고 로그에 남긴다.
 // 넣은 대역을 돌려준다(할 일이 없으면 빈 목록). audit 이 nullptr 이면 감사 없이.

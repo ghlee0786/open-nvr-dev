@@ -20,6 +20,7 @@
 #include "nvrcore/encoding.h"
 #include "nvrcore/time.h"
 #include "nvrcore/uuid.h"
+#include "onvif/camera_scope.h"
 #include "onvif/onvif_manager.h"
 #include "onvif/parsers.h"
 #include "onvif/probe.h"
@@ -603,4 +604,19 @@ TEST_F(OnvifProbeTest, SoapNameHostResolvedAddressesAreChecked) {
   r = allow.call(url, "<tds:GetSystemDateAndTime/>", false);
   EXPECT_TRUE(r.ok) << r.error;
   EXPECT_EQ(dev.requests(), 1);
+}
+
+// 보안 재리뷰 R1: 등록 전 조사(POST /discovery/probe)의 SOAP 호출도 이름을 연결 때 다시 풀어 검사한다 — 라우트의 한 번 검사
+// 뒤 이름이 루프백(· 169.254.169.254)으로 바뀐 재바인딩을 흉내: localhost 는 지금 127.0.0.1 로 풀리고 대역 검사는
+// 루프백을 늘 거부한다(개발 판 allow_loopback 없음). 장치에 요청이 하나도 가지 않아야 한다.
+TEST_F(OnvifProbeTest, RegistrationProbeRechecksNameHostAtConnect) {
+  FakeDevice dev("hikvision");
+  onvif::CameraScope scope(*db_);
+  onvif::OnvifManager mgr(*db_, &secrets_);
+  mgr.setCameraScope(&scope);
+  const std::string url = "http://localhost:" + std::to_string(dev.port()) + "/onvif/device_service";
+  auto r = onvif::probeDevice({url, kUser, kPass, mgr.probeSecurity()});
+  EXPECT_EQ(dev.requests(), 0) << r.dump();
+  EXPECT_EQ(dev.credentialRequests(), 0);
+  EXPECT_NE(r.dump().find("address_rejected"), std::string::npos) << r.dump();
 }

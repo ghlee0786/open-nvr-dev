@@ -444,3 +444,21 @@ TEST_F(CameraScopeTest, OldNatRowCanMoveHostWithFixedRtspUri) {
   EXPECT_TRUE(got->onvif_url.empty());
   EXPECT_FALSE(got->services.contains("events"));
 }
+
+// 정확성 재리뷰 n4: camera_subnets 가 이미 있으면(관리자가 비운 빈 목록 포함 · 다른 노드가 채워 복제) 남은 표시로 다시 채우지
+// 않고 표시만 지운다 — Standby 의 표시가 나중 첫 승격 때 관리자의 설정을 되돌리지 않게.
+TEST(CameraScopeUpgrade, ExistingSubnetsSettingIsNotReseeded) {
+  ASSERT_EQ(kc_init(), KC_OK);
+  nvr::test::TempDir dir;
+  auto db = db::Database::open(dir.path() / "nvr.db");
+  nvr::dto::Camera c;
+  c.id = nvr::Uuid::generate().str();
+  c.name = "cam";
+  c.host = "10.20.0.2";
+  db::CameraRepo(*db).put(c, std::nullopt);
+  onvif::saveCameraSubnets(*db, onvif::parseCameraSubnets({{"subnets", json::array()}}));  // 관리자가 비웠다
+  db->exec("INSERT INTO upgrade_tasks(name) VALUES('camera_subnets_seed')");             // Standby 에 남은 표시
+  EXPECT_TRUE(onvif::seedCameraSubnets(*db, nullptr).empty());
+  EXPECT_TRUE(onvif::loadCameraSubnets(*db).subnets.empty());
+  EXPECT_TRUE(db->query("SELECT name FROM upgrade_tasks").empty());
+}

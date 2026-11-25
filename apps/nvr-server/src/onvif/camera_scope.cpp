@@ -102,7 +102,9 @@ std::vector<std::string> seedCameraSubnets(db::Database& db, auth::AuditLog* aud
   if (db.query("SELECT name FROM upgrade_tasks WHERE name = 'camera_subnets_seed'").empty()) return {};
   std::vector<std::string> added, skipped;
   const CameraSubnets before = loadCameraSubnets(db);
-  if (before.subnets.empty()) {
+  // 이미 camera_subnets 가 있으면(관리자가 둔 값 — 비운 목록 포함, 또는 다른 노드가 채워 복제된 값) 채우지 않고 표시만 지운다
+  // (정확성 재리뷰 n4 — Standby 에 남은 표시가 나중 첫 승격 때 관리자가 비운 대역을 되돌리지 않게).
+  if (!db::SettingsRepo(db).get(kKey)) {
     CameraSubnets after = before;
     for (const auto& c : db::CameraRepo(db).list()) {
       asio::error_code ec;
@@ -121,8 +123,8 @@ std::vector<std::string> seedCameraSubnets(db::Database& db, auth::AuditLog* aud
       after.subnets.push_back(*n);
       added.push_back(*n);
     }
+    saveCameraSubnets(db, after);  // 채울 것이 없어도 남긴다 — 「한 번 끝」 을 복제 테이블에 적는다
     if (!added.empty()) {
-      saveCameraSubnets(db, after);
       if (audit) {
         auth::AuditEvent e;
         e.action = "camera_subnets.change";

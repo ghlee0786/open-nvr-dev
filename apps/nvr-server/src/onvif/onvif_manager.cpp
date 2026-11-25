@@ -347,6 +347,9 @@ void OnvifManager::setSecurity(bool certified, auth::AuditLog* audit) {
 SoapSecurity OnvifManager::probeSecurity() const {
   SoapSecurity s;
   s.certified = certified_;
+  // 등록 전 조사(POST /discovery/probe)도 SOAP 호출마다 이름을 다시 풀어 검사하고 그 주소로 고정한다 — 라우트의 한 번 검사
+  // 뒤 TTL 0 이름이 루프백 · 메타데이터 주소로 바뀌는 SSRF(보안 재리뷰 R1)를 막는다.
+  if (scope_) s.check_address = [scope = scope_](const std::string& ip) { return scope->check(ip, 0); };
   return s;
 }
 
