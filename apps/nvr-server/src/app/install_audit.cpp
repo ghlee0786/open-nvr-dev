@@ -32,7 +32,7 @@ int runInstallAudit(db::Database& db, nvr::store::KeyStore& keys, const InstallA
     ev.category = "security";  // 카탈로그(V4 표) — 분류 표에 없는 system.* 는 config 로 떨어지므로 정해 준다
     ev.target = "nvr-server";
     ev.reason = args.reason;
-    const integrity::LocalAdmin who = integrity::checkLocalAdmin();
+    const integrity::LocalAdmin who = integrity::checkInstallerAdmin();
     if (!who.ok) {
       ev.result = "denied";
       ev.reason = who.how;

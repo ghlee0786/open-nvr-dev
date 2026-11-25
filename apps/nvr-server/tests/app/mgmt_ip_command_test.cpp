@@ -12,6 +12,7 @@
 #include "db/database.h"
 #include "integrity/audit_key.h"
 #include "integrity/config_mac.h"
+#include "integrity/reseal_command.h"
 #include "nvrcore/edition.h"
 #include "nvrstore/keys.h"
 #include "support/test_support.h"
@@ -95,22 +96,23 @@ TEST_F(MgmtIpCommandTest, BadArgumentsAreUsageErrors) {
   EXPECT_EQ(run({"add", kTerminal, "--passphrase", "p"}), 2);  // KEK 패스프레이즈를 받지 않는다
 }
 
-// 로컬 콘솔의 OS 관리자가 아니면(원격 세션) 바꾸지 않고 거부를 감사에 남긴다.
+// 로컬 콘솔의 OS 관리자가 아니면 바꾸지 않고 거부를 감사에 남긴다. Windows 는 승격되지 않은(또는 콘솔 세션이 아닌) 시험 프로세스
+// 자신으로 본다.
 TEST_F(MgmtIpCommandTest, NonLocalAdminIsRefusedAndAudited) {
-#ifdef _WIN32
-  GTEST_SKIP() << "Windows 는 원격 세션을 환경 변수로 흉내 낼 수 없다";
-#else
   setEnv("NVR_TEST_ASSUME_LOCAL_ADMIN", nullptr);
+#ifdef _WIN32
+  if (integrity::checkLocalAdmin().ok) GTEST_SKIP() << "시험이 로컬 콘솔의 관리자로 돈다 — 거부 경로를 볼 수 없다";
+#else
   setEnv("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22");  // root 여도 원격 세션이면 거부(아니면 not_admin)
+#endif
   EXPECT_EQ(run({"add", kTerminal}), 1);
   EXPECT_FALSE(auth::AuthService::mgmtTerminalAllows(auth_->mgmtTerminals(), kTerminal, false));
   auto rows = auditRows("mgmt_ip.recover");
   ASSERT_EQ(rows.size(), 1u);
   EXPECT_EQ(rows[0]["result"], "denied");
-  EXPECT_TRUE(rows[0]["reason"] == "remote_session" || rows[0]["reason"] == "not_admin") << rows[0].dump();
+  EXPECT_EQ(rows[0]["reason"], integrity::checkLocalAdmin().how) << rows[0].dump();
   EXPECT_EQ(rows[0]["target"], kTerminal);
   EXPECT_FALSE(rows[0]["username"].get<std::string>().empty());  // OS 사용자
-#endif
 }
 
 // 관리 단말 밖에서 거부되던 관리자가 로컬 복구로 IP 를 더한 뒤 그 IP 에서 로그인한다. 감사 mgmt_ip.recover · 재봉인.
