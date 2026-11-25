@@ -42,7 +42,9 @@ class MediaConnection : public QObject {
   bool isReady() const { return ready_; }
 
   // stream_id 는 연결마다 1부터. tile_px 가 비면 tile_px 키를 넣지 않는다.
-  uint32_t openLive(const QString& camera, const QString& stream = QStringLiteral("auto"), QSize tile_px = {});
+  // prefetch 면 서버가 채널 · GOP 캐시만 준비하고 play(stream_id) 까지 프레임을 보내지 않는다.
+  uint32_t openLive(const QString& camera, const QString& stream = QStringLiteral("auto"), QSize tile_px = {},
+                    bool prefetch = false);
   uint32_t openPlayback(const QStringList& cameras, int64_t start_us, double speed);
   // value 가 null 이면 value 키를 넣지 않는다(play · pause).
   void control(uint32_t stream_id, const QString& op, const nlohmann::json& value = nullptr);

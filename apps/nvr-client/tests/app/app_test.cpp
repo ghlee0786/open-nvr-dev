@@ -343,6 +343,76 @@ TEST_F(AppTest, LiveSourceFailureStates) {
   EXPECT_EQ(source.liveCount(), 1);
 }
 
+// 미리 연결 — OPEN_LIVE{prefetch:true} 하나로 열어 두고 open 이 이어받아 play. 안 쓴 것은 버린다
+TEST_F(AppTest, LiveSourcePrefetchIsAdoptedByOpen) {
+  net::SessionManager session;
+  session.login({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return session.state() == State::Online; }, kWaitMs));
+  app::AppLiveSource source(&session);
+  QObject owner;
+
+  source.prefetch({{QStringLiteral("cam1"), QSize(320, 240)}, {QStringLiteral("cam2"), QSize(320, 240)}});
+  EXPECT_EQ(source.liveCount(), 2);
+  ASSERT_TRUE(waitFor([&] { return media_a.receivedOf(MsgType::OpenLive).size() == 2; }, kWaitMs));
+  for (const auto& r : media_a.receivedOf(MsgType::OpenLive)) EXPECT_EQ(r.json.value("prefetch", false), true) << r.json.dump();
+  EXPECT_TRUE(media_a.receivedOf(MsgType::Control).empty());
+
+  // 같은 카메라의 open 이 이어받는다 — 새 OPEN_LIVE 없이 play
+  gridview::LiveHandle* h = source.open(QStringLiteral("cam1"), QSize(320, 240), &owner);
+  ASSERT_NE(h, nullptr);
+  EXPECT_EQ(h->parent(), &owner);
+  ASSERT_TRUE(waitFor([&] { return media_a.receivedOf(MsgType::Control).size() == 1; }, kWaitMs));
+  EXPECT_EQ(media_a.receivedOf(MsgType::Control)[0].json.value("op", ""), "play");
+  EXPECT_EQ(media_a.receivedOf(MsgType::OpenLive).size(), 2u);
+  ASSERT_TRUE(waitFor([&] { return h->status().conn == Conn::Live && h->pipeline()->latency().decoded > 0; }, kWaitMs));
+
+  // 이어받지 않은 cam2 만 버린다
+  source.cancelPrefetch();
+  EXPECT_EQ(source.liveCount(), 1);
+  ASSERT_TRUE(waitFor([&] { return media_a.connectionCount() == 1; }, kWaitMs));
+  EXPECT_EQ(h->status().conn, Conn::Live);
+
+  // 크기가 많이 다르면 같은 연결에서 새 단계로 다시 연다(prefetch 아님)
+  media_a.clearReceived();
+  source.prefetch({{QStringLiteral("cam2"), QSize(160, 120)}});
+  ASSERT_TRUE(waitFor([&] { return media_a.receivedOf(MsgType::OpenLive).size() == 1; }, kWaitMs));
+  ASSERT_NE(source.open(QStringLiteral("cam2"), QSize(640, 480), &owner), nullptr);
+  ASSERT_TRUE(waitFor([&] { return media_a.receivedOf(MsgType::OpenLive).size() == 2; }, kWaitMs));
+  EXPECT_FALSE(media_a.receivedOf(MsgType::OpenLive)[1].json.contains("prefetch"));
+  EXPECT_EQ(media_a.receivedOf(MsgType::Hello).size(), 1u);
+}
+
+// SB8 — 순환이 넘기기 2초 전에 다음 탭을 미리 연결하고, 넘어가면 그 연결을 이어받는다(조립 종단)
+TEST_F(AppTest, RotationPrefetchesNextTabAndAdopts) {
+  store["live"]["rotation"]["enabled"] = true;
+  store["live"]["tabs"] = json::parse(R"([
+    {"id": "t1", "name": "A", "dwell_s": 4, "in_rotation": true, "grid": {"rows": 1, "cols": 1, "cells": [{"r":0,"c":0,"camera":"cam1"}]}},
+    {"id": "t2", "name": "B", "dwell_s": 60, "in_rotation": true, "grid": {"rows": 1, "cols": 1, "cells": [{"r":0,"c":0,"camera":"cam2"}]}}])");
+  AppController app{AppController::Options{}};
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  const auto opens = [&](const char* camera) {
+    std::vector<json> out;
+    for (const auto& r : media_a.receivedOf(MsgType::OpenLive))
+      if (r.json.value("camera", "") == camera) out.push_back(r.json);
+    return out;
+  };
+  ASSERT_TRUE(waitFor([&] { return !opens("cam1").empty(); }, kWaitMs));
+  EXPECT_FALSE(opens("cam1")[0].contains("prefetch"));
+  ASSERT_TRUE(waitFor([&] { return !opens("cam2").empty(); }, kWaitMs));
+  EXPECT_EQ(app.model()->layout().active_tab, "t1");  // 아직 넘어가지 않았다
+  EXPECT_EQ(opens("cam2")[0].value("prefetch", false), true) << opens("cam2")[0].dump();
+  EXPECT_TRUE(media_a.receivedOf(MsgType::Control).empty());
+
+  ASSERT_TRUE(waitFor([&] { return app.model()->layout().active_tab == "t2"; }, kWaitMs));
+  ASSERT_TRUE(waitFor([&] { return displayed(app, 0, 0) > 0; }, kWaitMs));
+  ASSERT_EQ(media_a.receivedOf(MsgType::Control).size(), 1u);
+  EXPECT_EQ(media_a.receivedOf(MsgType::Control)[0].json.value("op", ""), "play");
+  QTest::qWait(1500);  // 크기 재조정(디바운스)과 미리 연결 정리가 지나도
+  EXPECT_EQ(opens("cam2").size(), 1u);  // 다시 열지 않는다
+  EXPECT_EQ(app.liveSource()->liveCount(), 1);
+  EXPECT_EQ(conn(app, 0, 0), Conn::Live);
+}
+
 namespace {
 
 // 아랫줄 메뉴를 펼친 모양(aboutToShow) — 구분선은 빼고, 하위 메뉴는 그 안 항목까지

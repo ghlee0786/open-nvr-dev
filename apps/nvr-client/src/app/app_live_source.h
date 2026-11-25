@@ -9,10 +9,12 @@
 //   unauthorized → AuthFailed · forbidden → Forbidden(둘 다 재시도 멈춤) · 그 밖 → Error/Reconnecting + 백오프 1→2→5초.
 // Media 끊김 → SessionManager::reportConnectionLost(장애 조치) 뒤 sessionRestored 에 열려 있던 라이브를 모두 다시 연다.
 // 새 연결은 늘 새 엔드포인트(새 티켓)를 받아 연다 — 티켓 만료를 따로 따지지 않는다.
+// prefetch(순환의 다음 탭) → OPEN_LIVE{prefetch:true} 로 서버 채널 · GOP 캐시만 준비해 두고, 같은 카메라의 open 이 이어받아 CONTROL{play}.
 // resize → 같은 연결에서 CLOSE + OPEN_LIVE(새 tile_px). 새 단계 첫 화면까지 이전 화면을 유지한다(switching).
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <vector>
 
 #include <QObject>
 #include <QPointer>
@@ -44,12 +46,23 @@ class AppLiveSource : public QObject, public gridview::ILiveSource {
   void resize(gridview::LiveHandle* handle, QSize tile_px) override;
   void close(gridview::LiveHandle* handle) override;
 
-  // 열려 있는 라이브 수(시험용)
+  struct PrefetchTile {
+    QString camera;
+    QSize tile_px;
+  };
+  // 곧 열 타일들을 미리 연결한다(앞서 미리 연결해 두고 쓰지 않은 것은 버린다).
+  void prefetch(const std::vector<PrefetchTile>& tiles);
+  // 아직 open 이 이어받지 않은 것을 버린다.
+  void cancelPrefetch();
+
+  // 열려 있는 라이브 수(시험용 — 미리 연결한 것 포함)
   int liveCount() const { return static_cast<int>(lives_.size()); }
 
  private:
   struct Sink;
   struct Live;
+
+  gridview::LiveHandle* start(const QString& camera, QSize tile_px, QObject* owner, bool prefetch);
 
   Live* find(gridview::LiveHandle* handle) const;
   Live* find(quint64 id, quint64 gen) const;
