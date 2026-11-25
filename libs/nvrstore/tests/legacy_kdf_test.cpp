@@ -2,6 +2,7 @@
 // 열기 · 검증 · 복구 · 재구축 · 시작 때 맞추기 · 같은 DEK 아래 kdf 1 파일과 섞인 날. 이미 배포된 판이 쓴 파일이
 // 보존 기간 동안 남으므로, 읽기 갈래(BlockReader::open 의 0x80)를 지우면 이 시험이 모두 실패해야 한다.
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <random>
@@ -178,6 +179,53 @@ class LegacyKdf : public StoreTest, public ::testing::WithParamInterface<kc_suit
 
 INSTANTIATE_TEST_SUITE_P(Suites, LegacyKdf, ::testing::Values(KC_SUITE_ARIA256_GCM, KC_SUITE_LEA256_GCM),
                          [](const auto& i) { return i.param == KC_SUITE_ARIA256_GCM ? "ARIA256" : "LEA256"; });
+
+// 저장소에 넣어 둔 표본(옛 생성자가 쓴 파일, data/legacy-kdf/README.md): 쓰기 생성자를 지운 뒤에도 그대로 남아
+// 읽기 갈래를 지킨다. 프레임은 같은 시드로 다시 만들어 바이트까지 대조한다(file_salt 는 파일마다 달라 파일 자체는 대조하지 않는다).
+constexpr uint64_t kSampleId = 7;
+constexpr int kSampleSegments = 2;
+
+std::string sampleName(kc_suite s) { return s == KC_SUITE_ARIA256_GCM ? "aria256.nvb" : "lea256.nvb"; }
+
+TEST_P(LegacyKdf, CommittedSampleIsReadVerifiedRecoveredAndIndexed) {
+  const fs::path sample = fs::path(NVRSTORE_TEST_DATA) / "legacy-kdf" / sampleName(GetParam());
+  ASSERT_TRUE(fs::is_regular_file(sample)) << nvr::test::utf8Path(sample);
+  // 같은 입력(같은 id · 시드 · 시각)으로 다시 써서 기대값을 얻고(파일 키는 다르다) 볼륨 밖으로 옮긴 뒤 표본을 놓는다.
+  const auto want = writeLegacy(kSampleId, start_, kSampleSegments);
+  fs::rename(want.path, tmp_.path() / "want.nvb");
+  fs::copy_file(sample, pathOf(kSampleId));
+  expectKdf(pathOf(kSampleId), kLegacyKdf);
+  const Legacy& f = want;
+
+  expectFrames(f, want.frames.size());
+  const VerifyReport v = verifyFile(f.path, resolverOf(key_), nullptr);
+  EXPECT_EQ(v.verdict, Verdict::Ok) << (v.issues.empty() ? "" : v.issues.front());
+  // 잘린 사본의 복구
+  const fs::path cut = tmp_.path() / "cut.nvb";
+  fs::copy_file(f.path, cut);
+  fs::resize_file(cut, want.locations[45].offset + 9);
+  const RecoveryResult rr = recoverFile(cut, resolverOf(key_));
+  EXPECT_EQ(rr.auth_failed, 0u);
+  ASSERT_EQ(rr.segments.size(), 2u);
+  EXPECT_EQ(rr.segments[1].frames, 15u);
+  // 재구축
+  auto idx = RecIndex::open(tmp_.path() / "db" / "recindex.db");
+  idx->ensureVolume(vol_, "record");
+  const auto st = idx->rebuild(resolverOf(key_));
+  EXPECT_EQ(st.indexed, 1);
+  EXPECT_EQ(st.damaged, 0);
+  expectSegments(idx->segmentsOfFile(static_cast<int64_t>(kSampleId)), want, kSampleSegments);
+}
+
+// 표본을 다시 만든다(평소에는 돌지 않는다): NVR_WRITE_LEGACY_SAMPLES=<폴더> 로
+//   nvrstore_test --gtest_also_run_disabled_tests --gtest_filter=*DISABLED_WriteCommittedSample*
+TEST_P(LegacyKdf, DISABLED_WriteCommittedSample) {
+  const char* dir = std::getenv("NVR_WRITE_LEGACY_SAMPLES");
+  ASSERT_TRUE(dir && *dir) << "NVR_WRITE_LEGACY_SAMPLES 에 쓸 폴더를 준다";
+  const auto f = writeLegacy(kSampleId, start_, kSampleSegments);
+  fs::create_directories(dir);
+  fs::copy_file(f.path, fs::path(dir) / sampleName(GetParam()), fs::copy_options::overwrite_existing);
+}
 
 TEST_P(LegacyKdf, OpenReadsEveryFrameWithDek) {
   const auto f = writeLegacy(1, start_, 3);
