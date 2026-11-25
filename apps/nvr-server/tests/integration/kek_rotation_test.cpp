@@ -10,6 +10,7 @@
 #include "app/config.h"
 #include "app/node_keys.h"
 #include "nvrstore/keys.h"
+#include "nvrtls/cert_store.h"
 #include "server_env.h"
 
 using namespace itest;
@@ -133,6 +134,74 @@ TEST(KekRotationServer, RotationDoesNotDeadlockWithCameraSaves) {
   EXPECT_TRUE(alive) << "교체 뒤 카메라 저장이 멈췄다";
   EXPECT_EQ(failed, 0);
   srv.kill();
+}
+
+// TLS 재감싸기는 tls · tls/node 의 대기 · staged · active · 클러스터 CA 전부다. 하나라도 풀 수 없으면 교체는 옛 KEK 를 둔 채
+// 멈추고(retired 로 가지 않는다), 고친 뒤 이어서 하면 나머지까지 옮긴 다음에만 옛 KEK 를 지운다(PRD R1.5 교체 3 · 4단계).
+TEST(KekRotationServer, RewrapCoversEveryTlsSlotAndStopsBeforeRetiringOldKek) {
+  ASSERT_EQ(kc_init(), KC_OK);
+  nvr::test::TempDir tmp;
+  ServerProcess srv(tmp.path() / "srv");
+  ASSERT_NO_THROW(srv.start());  // 데이터 폴더 · tls/active.pem 을 만든다
+  srv.kill();
+  const app::Config cfg = app::loadConfig(tmp.path() / "srv" / "nvr-server.json");
+  const fs::path tls = cfg.data_dir / "tls", node = tls / "node";
+
+  std::string old_kek;
+  {
+    auto o = app::openKeys(cfg);
+    old_kek = o.keys->kekId();
+    const auto node_id = app::nodeIdOf(cfg, o);
+    for (const auto& [dir, purpose] : {std::pair{tls, "server"}, std::pair{node, "node"}}) {
+      app::KekTlsKeyWrap wrap(*o.keys, node_id, purpose);
+      nvr::tls::CertStore s(dir, wrap);
+      if (dir == node) {
+        s.stage(s.selfSign({"node", {"localhost"}}, 30));
+        s.activate();
+      }
+      s.stage(s.selfSign({"staged", {"localhost"}}, 30));
+      s.generateKey();
+      s.createClusterCa("NVR Cluster CA");
+    }
+    // tls/node/staged.pem 은 이 노드의 키가 아닌 것(용도가 다른 감싸기)으로 바꿔 둔다 — 풀리지 않는다.
+    app::KekTlsKeyWrap wrong(*o.keys, node_id, "other");
+    nvr::tls::CertStore s(tmp.path() / "other", wrong);
+    s.stage(s.selfSign({"broken", {"localhost"}}, 30));
+    fs::copy_file(tmp.path() / "other" / "staged.pem", node / "staged.pem", fs::copy_options::overwrite_existing);
+    EXPECT_THROW(o.keys->rotateKek(), std::runtime_error);
+    EXPECT_EQ(o.keys->kekRotation().old_kek_id, old_kek);
+  }
+  EXPECT_TRUE(fs::exists(cfg.data_dir / "keys" / (old_kek + ".bin")));
+
+  // 다시 시작해도 옮긴 것 · 아직인 것이 모두 풀린다. 깨진 것을 고치고 잇는다.
+  {
+    auto o = app::openKeys(cfg);
+    const auto node_id = app::nodeIdOf(cfg, o);
+    app::KekTlsKeyWrap sw(*o.keys, node_id, "server"), nw(*o.keys, node_id, "node");
+    nvr::tls::CertStore ss(tls, sw), ns(node, nw);
+    EXPECT_NO_THROW(ss.loadActive());
+    EXPECT_NO_THROW(ns.loadActive());
+    EXPECT_NO_THROW(ns.issueNodeCert(ns.makeCsr({"n", {}}), "node-x"));
+    ns.stage(ns.selfSign({"fixed", {"localhost"}}, 30));
+    EXPECT_EQ(o.keys->rotateKek().state, "escrow_required");
+    o.keys->exportEscrow(tmp.path(), kRecovery, 1000);
+    EXPECT_EQ(o.keys->rotateKek().state, "done");
+  }
+  EXPECT_FALSE(fs::exists(cfg.data_dir / "keys" / (old_kek + ".bin")));
+
+  auto o = app::openKeys(cfg);
+  const auto node_id = app::nodeIdOf(cfg, o);
+  for (const auto& [dir, purpose] : {std::pair{tls, "server"}, std::pair{node, "node"}}) {
+    SCOPED_TRACE(purpose);
+    app::KekTlsKeyWrap wrap(*o.keys, node_id, purpose);
+    nvr::tls::CertStore s(dir, wrap);
+    EXPECT_NO_THROW(s.loadActive());
+    std::string csr;
+    EXPECT_NO_THROW(csr = s.makeCsr({"n", {}}));
+    EXPECT_NO_THROW(s.issueNodeCert(csr, "node-x"));
+    EXPECT_NO_THROW(s.activate());
+    EXPECT_NO_THROW(s.loadActive());
+  }
 }
 
 }  // namespace

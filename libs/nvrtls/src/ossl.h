@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -57,7 +58,10 @@ X509Ptr makeCert(EVP_PKEY* subject_key, const std::string& common_name, const st
 std::string sanConfig(const std::vector<std::string>& san);
 
 std::string readFile(const std::filesystem::path& path);
-// 임시 파일에 쓰고 이름을 바꾼다(같은 이름 파일을 원자적으로 바꾼다).
-void writeFileAtomic(const std::filesystem::path& path, std::string_view data);
+// 임시 파일(<path>.tmp)에 쓰고 디스크에 내린 뒤 이름을 바꾼다(같은 이름 파일을 원자적으로 바꾼다 — 정전으로 중간에 끊겨도
+// 옛 내용이나 새 내용 중 하나가 온전히 남는다). step 은 단계마다 부른다(시험이 순서 · 끊김을 본다).
+enum class WriteStep { TempDurable, Renamed };
+void writeFileAtomic(const std::filesystem::path& path, std::string_view data,
+                     const std::function<void(WriteStep)>& step = {});
 
 }  // namespace nvr::tls::detail

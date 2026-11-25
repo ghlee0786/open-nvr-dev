@@ -11,16 +11,6 @@
 #include <openssl/pkcs12.h>
 #include <openssl/x509v3.h>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
-#include <fcntl.h>
-#include <unistd.h>
-#endif
-
 #include "ossl.h"
 
 namespace nvr::tls {
@@ -130,21 +120,6 @@ std::mutex& writeMutex() {
   return m;
 }
 
-// rewrapKeys 가 고쳐 쓴 파일(Linux 는 폴더까지)을 디스크에 내린다 — 이 뒤에 옛 KEK 를 지우므로 정전 뒤 옛 내용이 돌아오면
-// 키를 풀 수 없다.
-void syncToDisk(const std::filesystem::path& p) {
-#ifdef _WIN32
-  HANDLE h = ::CreateFileW(p.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-  const bool ok = h != INVALID_HANDLE_VALUE && ::FlushFileBuffers(h);
-  if (h != INVALID_HANDLE_VALUE) ::CloseHandle(h);
-#else
-  const int fd = ::open(p.c_str(), O_RDONLY);
-  const bool ok = fd >= 0 && ::fsync(fd) == 0;
-  if (fd >= 0) ::close(fd);
-#endif
-  if (!ok) throw std::runtime_error("nvrtls: 디스크에 쓰지 못했다: " + p.string());
-}
-
 }  // namespace
 
 int CertStore::rewrapKeys() {
@@ -155,13 +130,10 @@ int CertStore::rewrapKeys() {
     const auto slot = readSlot(path);
     if (!slot || slot->wrapped_key.empty()) continue;
     const auto pem = wrap_.unwrap(slot->wrapped_key);
+    // 이 뒤에 옛 KEK 를 지운다 — writeFileAtomic 이 새 내용을 디스크에 내린 뒤 이름을 바꾼다.
     writeSlot(path, slot->chain, wrap_.wrap(pem.span()));
-    syncToDisk(path);
     ++n;
   }
-#ifndef _WIN32
-  if (n > 0) syncToDisk(dir_);
-#endif
   return n;
 }
 

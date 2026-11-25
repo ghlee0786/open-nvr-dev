@@ -210,4 +210,135 @@ TEST(CertStore, CorruptWrappedKeyIsRejected) {
   EXPECT_THROW(store.loadActive(), std::runtime_error);
 }
 
+// ---- 다시 감싸기(KEK 교체, PRD R1.5 교체 3단계)
+
+// 감싸기 표식에 세대를 둔다: 쓸 때는 gen, 풀 때는 accept 에 든 세대만.
+struct GenWrap : IKeyWrap {
+  char gen = '1';
+  std::string accept = "1";
+  int wraps_left = -1;  // 0 이 되면 wrap 이 던진다(중간에 끊긴 교체)
+  std::vector<uint8_t> wrap(std::span<const uint8_t> plain) override {
+    if (wraps_left == 0) throw std::runtime_error("끊김");
+    if (wraps_left > 0) --wraps_left;
+    std::vector<uint8_t> out{'G', static_cast<uint8_t>(gen)};
+    for (uint8_t b : plain) out.push_back(b ^ 0x5A);
+    return out;
+  }
+  kcrypto::SecretBytes unwrap(std::span<const uint8_t> wrapped) override {
+    if (wrapped.size() < 2 || wrapped[0] != 'G' || accept.find(static_cast<char>(wrapped[1])) == std::string::npos)
+      throw std::runtime_error("unwrap 실패");
+    kcrypto::SecretBytes out(wrapped.size() - 2);
+    for (size_t i = 2; i < wrapped.size(); ++i) out.data()[i - 2] = wrapped[i] ^ 0x5A;
+    return out;
+  }
+};
+
+// pending · staged · active · ca 네 파일에 감싼 키를 둔다.
+void fillSlots(CertStore& s) {
+  s.stage(s.selfSign({"active", {"localhost"}}, 30));
+  s.activate();
+  s.stage(s.selfSign({"staged", {"localhost"}}, 30));
+  s.generateKey();
+  s.createClusterCa("NVR Cluster CA");
+}
+
+// 네 파일의 키를 모두 쓸 수 있어야 던지지 않는다(staged 는 active 로 올려 본다 — 마지막에).
+void useEverySlot(CertStore& s) {
+  EXPECT_NO_THROW(s.loadActive());
+  std::string csr;
+  EXPECT_NO_THROW(csr = s.makeCsr({"node", {}}));
+  EXPECT_NO_THROW(s.issueNodeCert(csr, "node-x"));
+  EXPECT_NO_THROW(s.activate());
+  EXPECT_NO_THROW(s.loadActive());
+}
+
+TEST(CertStore, RewrapMovesEverySlotToTheNewKey) {
+  TempDir dir;
+  GenWrap wrap;
+  CertStore store(dir.path(), wrap);
+  fillSlots(store);
+  wrap.gen = '2';
+  wrap.accept = "12";
+  EXPECT_EQ(store.rewrapKeys(), 4);
+  wrap.accept = "2";  // 옛 키가 사라진 뒤
+  useEverySlot(store);
+}
+
+TEST(CertStore, RewrapLeavesTrustOnlyCaAlone) {
+  TempDir dir;
+  GenWrap wrap;
+  CertStore ca(dir.path() / "ca", wrap), node(dir.path() / "node", wrap);
+  ca.createClusterCa("NVR Cluster CA");
+  node.trustClusterCa(ca.clusterCaPem());
+  EXPECT_EQ(node.rewrapKeys(), 0);
+  EXPECT_EQ(node.clusterCaPem(), ca.clusterCaPem());
+}
+
+// 어느 파일에서 끊겨도 두 키가 있는 동안은 모두 쓸 수 있고, 다시 하면 전부 새 키로 간다.
+TEST(CertStore, InterruptedRewrapStaysUsableAndCanBeResumed) {
+  for (int done = 0; done < 4; ++done) {
+    SCOPED_TRACE(done);
+    TempDir dir;
+    GenWrap wrap;
+    CertStore store(dir.path(), wrap);
+    fillSlots(store);
+    wrap.gen = '2';
+    wrap.accept = "12";
+    wrap.wraps_left = done;
+    EXPECT_THROW(store.rewrapKeys(), std::runtime_error);
+    wrap.wraps_left = -1;
+    // 다시 시작한 것처럼 새 객체로
+    CertStore again(dir.path(), wrap);
+    EXPECT_NO_THROW(again.loadActive());
+    EXPECT_NO_THROW(again.makeCsr({"node", {}}));
+    EXPECT_EQ(again.rewrapKeys(), 4);
+    wrap.accept = "2";
+    useEverySlot(again);
+  }
+}
+
+// 새 내용을 디스크에 내린 뒤에만 이름을 바꾼다 — 쓰다가 · 내린 뒤 이름 바꾸기 전에 끊기면 옛 내용이 남고, 남은 임시 파일은
+// 다음 쓰기를 막지 않는다.
+TEST(CertStore, FileIsReplacedOnlyAfterNewContentIsDurable) {
+  TempDir dir;
+  const auto p = dir.path() / "active.pem";
+  auto tmp = p;
+  tmp += ".tmp";
+  detail::writeFileAtomic(p, "old");
+  struct Cut {};
+  EXPECT_THROW(detail::writeFileAtomic(p, "new-1",
+                                       [&](detail::WriteStep s) {
+                                         ASSERT_EQ(s, detail::WriteStep::TempDurable);
+                                         EXPECT_EQ(detail::readFile(p), "old");
+                                         EXPECT_EQ(detail::readFile(tmp), "new-1");
+                                         throw Cut{};
+                                       }),
+               Cut);
+  EXPECT_EQ(detail::readFile(p), "old");
+  std::vector<detail::WriteStep> steps;
+  detail::writeFileAtomic(p, "new-2", [&](detail::WriteStep s) {
+    steps.push_back(s);
+    EXPECT_EQ(detail::readFile(p), s == detail::WriteStep::Renamed ? "new-2" : "old");
+  });
+  EXPECT_EQ(steps, (std::vector{detail::WriteStep::TempDurable, detail::WriteStep::Renamed}));
+  EXPECT_FALSE(fs::exists(tmp));
+}
+
+// 쓰다 만 임시 파일이 있어도 저장소는 열리고 다시 감싸기가 된다.
+TEST(CertStore, HalfWrittenTempFileDoesNotBlockStartOrRewrap) {
+  TempDir dir;
+  GenWrap wrap;
+  CertStore store(dir.path(), wrap);
+  fillSlots(store);
+  for (const char* name : {"pending.pem.tmp", "staged.pem.tmp", "active.pem.tmp", "ca.pem.tmp"})
+    detail::writeFileAtomic(dir.path() / name, "-----BEGIN NVR WRAPPED");
+  CertStore again(dir.path(), wrap);
+  EXPECT_NO_THROW(again.loadActive());
+  wrap.gen = '2';
+  wrap.accept = "12";
+  EXPECT_EQ(again.rewrapKeys(), 4);
+  wrap.accept = "2";
+  useEverySlot(again);
+}
+
 }  // namespace

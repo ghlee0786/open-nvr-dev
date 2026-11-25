@@ -87,7 +87,7 @@ class CertStore {
   std::string issueNodeCert(std::string_view csr_pem, std::string_view node_id, int days = 365);
 
   // 감싼 키가 있는 모든 파일(pending · staged · active · ca)의 키를 풀어 IKeyWrap 으로 다시 감싸 쓴다(KEK 교체 — 파일마다
-  // 임시 이름 → 이름 바꾸기라 중간에 끊겨도 다시 하면 된다). 다시 감싼 파일 수. 풀 수 없는 키가 있으면 던진다.
+  // 임시 이름 → fsync → 이름 바꾸기라 중간에 끊겨도 다시 하면 된다). 다시 감싼 파일 수. 풀 수 없는 키가 있으면 던진다.
   int rewrapKeys();
 
   // active 인증서 · 키 · 클러스터 CA(있으면 ca_pem)로 TlsConfig 를 만든다. mtls 등 정책 값은 호출자가 채운다.
