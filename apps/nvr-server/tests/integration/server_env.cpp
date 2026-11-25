@@ -153,7 +153,8 @@ void ServerProcess::start() {
     const auto& tc = testCert();
     std::vector<std::string> args = baseArgs();
     args.insert(args.end(), {"--import-cert", nvr::test::utf8Path(tc.cert), "--key", nvr::test::utf8Path(tc.key)});
-    nvr::test::Process imp(fs::path(NVR_SERVER_EXE), args, dir_ / "import-cert.out");
+    nvr::test::Process imp(fs::path(NVR_SERVER_EXE), args, dir_ / "import-cert.out",
+                           {{"NVR_TEST_ASSUME_LOCAL_ADMIN", "1"}});  // 로컬 관리 명령(개발 판만 따른다)
     const auto rc = imp.wait(120000);
     if (rc != 0) throw std::runtime_error("nvr-server --import-cert 실패:\n" + readAll(dir_ / "import-cert.out"));
   }

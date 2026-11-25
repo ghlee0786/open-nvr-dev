@@ -16,6 +16,7 @@
 #include "app/crypto_recovery.h"
 #include "app/diagnostics.h"
 #include "app/doctor.h"
+#include "app/mgmt_ip_command.h"
 #include "app/node_keys.h"
 #include "app/service_host.h"
 #include "auth/auth.h"
@@ -28,9 +29,11 @@
 #include "ingest/audio_policy.h"
 #include "ingest/camera_session_manager.h"
 #include "ingest/routes.h"
+#include "integrity/audit_key.h"
 #include "integrity/config_mac.h"
 #include "integrity/identity.h"
 #include "integrity/integrity_monitor.h"
+#include "integrity/reseal_command.h"
 #include "integrity/selftest.h"
 #include "live/ladder.h"
 #include "live/live_hub.h"
@@ -120,29 +123,67 @@ int runCertCommand(const Config& cfg, const CertCommand& cmd) {
   try {
     const auto opened = openKeys(cfg);
     const std::string node_id = nodeIdOf(cfg, opened);
-    KekTlsKeyWrap wrap(*opened.keys, node_id);
-    nvr::tls::CertStore store(cfg.data_dir / "tls", wrap);
-    nvr::tls::CertBundle bundle;
-    if (cmd.import_chain.empty()) {
-      nvr::tls::CertRequest req{cmd.common_name.empty() ? node_id : cmd.common_name, cmd.san};
-      if (req.san.empty()) {
-        req.san = {"localhost", "127.0.0.1"};
-        if (cfg.bind != "0.0.0.0" && cfg.bind != "127.0.0.1") req.san.push_back(cfg.bind);
-      }
-      bundle = store.selfSign(req, cmd.days);
-    } else {
-      const std::string key = cmd.import_key.empty() ? std::string() : readFile(cmd.import_key);
-      bundle = store.importPem(readFile(cmd.import_chain),
-                               std::span(reinterpret_cast<const uint8_t*>(key.data()), key.size()));
+    // 서버 인증서는 클라이언트가 확인하는 신뢰의 뿌리다 — 로컬 콘솔의 OS 관리자만 바꾸고 성공 · 실패 · 거부를 감사에 남긴다(지문만).
+    migrateAuditKeyFile(*opened.keys, cfg.data_dir);
+    auth::AuditLog audit(*opened.db, integrity::loadAuditKey(*opened.keys));
+    const std::string action = cmd.import_chain.empty() ? "tls.self_signed" : "tls.import";
+    const integrity::LocalAdmin who = cmd.automatic ? integrity::LocalAdmin{true, ""} : integrity::checkLocalAdmin();
+    auto record = [&](const std::string& act, const std::string& result, json detail, const std::string& reason) {
+      auth::AuditEvent ev;
+      ev.action = act;
+      if (!cmd.automatic) ev.username = osUserName();
+      ev.target = node_id;
+      ev.result = result;
+      ev.reason = reason;
+      detail["kind"] = "server";
+      detail["local"] = true;
+      if (cmd.automatic)
+        detail["automatic"] = true;
+      else
+        detail["local_admin"] = who.ok ? json(who.how) : json(nullptr);
+      ev.detail = std::move(detail);
+      audit.write(ev);
+    };
+    if (!who.ok) {
+      record(action, "denied", json::object(), who.how);
+      nvr::log::json({{"level", "error"},
+                      {"event", "tls.import_denied"},
+                      {"reason", who.how},
+                      {"hint", "로컬 콘솔에서 관리자 권한(Windows: 관리자 권한으로 실행 · Linux: root)으로 실행한다"}});
+      return 1;
     }
-    store.stage(bundle);
-    const auto info = store.activate();
-    nvr::log::json({{"event", "tls.certificate_activated"},
-                    {"subject", info.subject},
-                    {"issuer", info.issuer},
-                    {"san", info.san},
-                    {"not_after_us", info.not_after_us},
-                    {"sha256", nvr::hexEncode(info.sha256)}});
+    try {
+      KekTlsKeyWrap wrap(*opened.keys, node_id);
+      nvr::tls::CertStore store(cfg.data_dir / "tls", wrap);
+      nvr::tls::CertBundle bundle;
+      if (cmd.import_chain.empty()) {
+        nvr::tls::CertRequest req{cmd.common_name.empty() ? node_id : cmd.common_name, cmd.san};
+        if (req.san.empty()) {
+          req.san = {"localhost", "127.0.0.1"};
+          if (cfg.bind != "0.0.0.0" && cfg.bind != "127.0.0.1") req.san.push_back(cfg.bind);
+        }
+        bundle = store.selfSign(req, cmd.days);
+      } else {
+        const std::string key = cmd.import_key.empty() ? std::string() : readFile(cmd.import_key);
+        bundle = store.importPem(readFile(cmd.import_chain),
+                                 std::span(reinterpret_cast<const uint8_t*>(key.data()), key.size()));
+      }
+      const auto staged = store.stage(bundle);
+      const json fingerprint{{"subject", staged.subject}, {"sha256", nvr::hexEncode(staged.sha256)},
+                             {"not_after_us", staged.not_after_us}};
+      record(action, "ok", fingerprint, "");
+      const auto info = store.activate();
+      record("tls.activate", "ok", fingerprint, "");
+      nvr::log::json({{"event", "tls.certificate_activated"},
+                      {"subject", info.subject},
+                      {"issuer", info.issuer},
+                      {"san", info.san},
+                      {"not_after_us", info.not_after_us},
+                      {"sha256", nvr::hexEncode(info.sha256)}});
+    } catch (const std::exception& e) {
+      record(action, "failed", {{"error", e.what()}}, "");
+      throw;
+    }
     return 0;
   } catch (const std::exception& e) {
     nvr::log::json({{"level", "error"}, {"event", "tls.certificate_failed"}, {"error", e.what()}});

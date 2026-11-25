@@ -260,7 +260,9 @@ int main(int argc, char** argv) {
   // 개발 판은 설치 마법사가 없으니 첫 실행 때 자체 서명 인증서를 만든다(active.pem 은 CertStore 의 활성 인증서 파일).
   if (ed.isDev() && cfg.tls.enabled && !std::filesystem::exists(cfg.data_dir / "tls" / "active.pem")) {
     nvr::log::json({{"event", "server.dev_self_signed"}, {"dir", record::utf8Path(cfg.data_dir / "tls")}});
-    if (app::runCertCommand(cfg, app::CertCommand{}) != 0) return finish(1);
+    app::CertCommand first;
+    first.automatic = true;
+    if (app::runCertCommand(cfg, first) != 0) return finish(1);
   }
 
 #ifdef _WIN32

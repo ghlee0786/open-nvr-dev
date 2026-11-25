@@ -19,6 +19,9 @@ class Database;
 
 namespace nvr::server::app {
 
+// 감사 행의 행위자 — 서비스 계정이 아닌 명령을 친 OS 사용자(R8.7). Linux 에서 sudo 로 올렸으면 원래 사용자다.
+std::string osUserName();
+
 // nvr::log::init · kc_init · 1판 감사 키 이전이 끝난 뒤에 부른다. args 는 "admin mgmt-ip" 뒤의 인자.
 // 성공 0 · 거부 또는 실패 1 · 인자가 틀리면 2. list 는 목록 JSON 을 표준 출력에 낸다.
 int runMgmtIpCommand(const Config& cfg, db::Database& db, nvr::store::KeyStore& keys,

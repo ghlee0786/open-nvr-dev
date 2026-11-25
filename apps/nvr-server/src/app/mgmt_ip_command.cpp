@@ -40,7 +40,8 @@ int usage() {
   return 2;
 }
 
-// 감사 행의 행위자 — 서비스 계정이 아닌 명령을 친 OS 사용자(R8.7). Linux 에서 sudo 로 올렸으면 원래 사용자다.
+}  // namespace
+
 std::string osUserName() {
 #ifdef _WIN32
   wchar_t buf[257];
@@ -53,8 +54,6 @@ std::string osUserName() {
   return "uid:" + std::to_string(geteuid());
 #endif
 }
-
-}  // namespace
 
 int runMgmtIpCommand(const Config& cfg, db::Database& db, nvr::store::KeyStore& keys,
                      const std::vector<std::string>& args) {

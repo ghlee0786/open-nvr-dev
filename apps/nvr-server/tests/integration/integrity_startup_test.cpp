@@ -85,7 +85,8 @@ class IntegrityStartup : public ::testing::Test {
     std::ofstream(configFile(), std::ios::binary) << cfg.dump(2);
     // REST 는 TLS 로만 열린다 — ServerProcess 와 같은 길로 시험 인증서를 넣는다.
     const auto& tc = testCert();
-    ASSERT_EQ(runOnce({"--import-cert", nvr::test::utf8Path(tc.cert), "--key", nvr::test::utf8Path(tc.key)}, {},
+    ASSERT_EQ(runOnce({"--import-cert", nvr::test::utf8Path(tc.cert), "--key", nvr::test::utf8Path(tc.key)},
+                      {{"NVR_TEST_ASSUME_LOCAL_ADMIN", "1"}},
                       "import-cert.out"),
               0);
   }
