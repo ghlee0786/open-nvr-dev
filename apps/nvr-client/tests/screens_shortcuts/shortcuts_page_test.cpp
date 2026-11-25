@@ -107,16 +107,14 @@ void registerSmall(actions::ActionRegistry& r) {
 }
 
 // 조립된 앱의 레지스트리 — registerDefaults + 다른 화면 모듈이 설치 때 등록하는 동작(client-batch 의 discovery · export ·
-// multimonitor · live · alarm install 과 같은 id · 이름 · 키 · 범위). shared_fix = 공용 기본값 변경 요청(PTZ 프리셋
-// "P 다음 숫자" · 지연 표시 Ctrl+Shift+I)을 먼저 등록해 둔 것(add 는 이미 있는 id 를 덮지 않는다).
-void registerApp(actions::ActionRegistry& r, bool shared_fix = false) {
+// multimonitor · live · alarm install 과 같은 id · 이름 · 키 · 범위). old_ptz = PTZ 프리셋을 옛 기본 키(Ctrl+1…9)로 먼저 등록해
+// 위계 충돌이 있는 키맵을 만든다(add 는 이미 있는 id 를 덮지 않는다).
+void registerApp(actions::ActionRegistry& r, bool old_ptz = false) {
   using actions::Scope;
-  if (shared_fix) {
+  if (old_ptz)
     for (int n = 1; n <= 9; ++n)
-      r.add({QStringLiteral("ptz.preset.%1").arg(n), QStringLiteral("PTZ 프리셋 %1").arg(n), QKeySequence(Qt::Key_P, Qt::Key(Qt::Key_0 + n)),
+      r.add({QStringLiteral("ptz.preset.%1").arg(n), QStringLiteral("PTZ 프리셋 %1").arg(n), QKeySequence(Qt::CTRL | Qt::Key(Qt::Key_0 + n)),
              Scope::Ptz});
-    r.add({QStringLiteral("live.latency_overlay"), QStringLiteral("지연 측정 오버레이(끔 · 요약 · 자세히)"), ks("Ctrl+Shift+I"), Scope::Live});
-  }
   actions::registerDefaults(r);
   r.add({QStringLiteral("camera.add"), QStringLiteral("카메라 추가"), ks("Ctrl+Shift+D"), Scope::Global});
   r.add({QStringLiteral("export.open"), QStringLiteral("내보내기…"), {}, Scope::Global});
@@ -175,12 +173,12 @@ class ShortcutsPageTest : public ::testing::Test {
     model_.setTabInRotation(t1, false);
   }
 
-  enum class Reg { Small, App, AppSharedFix };
+  enum class Reg { Small, App, AppOldPtz };
   std::unique_ptr<ShortcutsPage> page(Reg reg = Reg::Small, layout::LayoutSync* sync = nullptr) {
     if (reg == Reg::Small)
       registerSmall(registry_);
     else
-      registerApp(registry_, reg == Reg::AppSharedFix);
+      registerApp(registry_, reg == Reg::AppOldPtz);
     auto p = std::make_unique<ShortcutsPage>(ShortcutsPage::Deps{&registry_, &model_, sync, &rest_, nullptr, &probe_});
     p->setNow(QDateTime(QDate(2026, 10, 23), QTime(14, 33)));
     p->resize(1440, 860);
@@ -234,9 +232,9 @@ class ShortcutsPageTest : public ::testing::Test {
 
 }  // namespace
 
-// 조립된 앱의 동작(공용 기본값 변경 요청 반영)으로 — 와이어프레임처럼 기본 키맵은 충돌 없음, 처음 상태(스냅샷 = Ctrl+Shift+S)는 1건
+// 조립된 앱의 동작으로 — 와이어프레임처럼 기본 키맵은 충돌 없음, 처음 상태(스냅샷 = Ctrl+Shift+S)는 1건
 TEST_F(ShortcutsPageTest, TableListsEveryActionWithScopePath) {
-  auto p = page(Reg::AppSharedFix);
+  auto p = page(Reg::App);
   EXPECT_EQ(p->objectName(), QStringLiteral("S15"));
   EXPECT_EQ(find<ui::kit::ScreenState>(p.get(), QStringLiteral("S15-state"))->state(), ui::kit::ScreenState::State::Ready);
   auto* table = find<QTableWidget>(p.get(), QStringLiteral("S15-02-table"));
@@ -301,11 +299,9 @@ TEST_F(ShortcutsPageTest, TableListsEveryActionWithScopePath) {
   EXPECT_TRUE(save->isEnabled());
 }
 
-// 지금 공용 기본값(registerDefaults: PTZ 프리셋 Ctrl+1…9) 그대로의 앱 — 위계 충돌 1건을 사실대로 보이고 [바꾸기] 로 푼다.
-// 공용 기본값이 설계대로 바뀌면 이 시험은 건너뛴다(그때는 위 시험이 기본 키맵 충돌 0 을 본다).
+// PTZ 프리셋이 옛 기본 키(Ctrl+1…9)인 키맵 — 위계 충돌 1건을 사실대로 보이고 [바꾸기] 로 푼다.
 TEST_F(ShortcutsPageTest, RegistryPtzPresetConflictCanBeFixed) {
-  auto p = page(Reg::App);
-  if (registry_.key(QStringLiteral("ptz.preset.1")) != ks("Ctrl+1")) GTEST_SKIP() << "공용 PTZ 프리셋 기본값이 이미 설계대로";
+  auto p = page(Reg::AppOldPtz);
   auto* table = find<QTableWidget>(p.get(), QStringLiteral("S15-02-table"));
   const qsizetype n = p->entries().size();
   ASSERT_EQ(p->conflicts().size(), 1);
@@ -831,7 +827,7 @@ TEST_F(ShortcutsPageTest, FourthExampleShowsNoResults) {
 
 // setTheme — 공용 AppBar 의 테마 단추가 이 화면까지 닿는다(충돌 행 바탕 bb 가 라이트 값으로)
 TEST_F(ShortcutsPageTest, AppBarThemeToggleRepaintsScreen) {
-  registerApp(registry_, true);
+  registerApp(registry_);
   ui::MainWindow window;
   screens::ScreenHost host(&window, &registry_);
   ShortcutsPage* p = openInWindow(window, host);
@@ -872,7 +868,7 @@ TEST_F(ShortcutsPageTest, EscClosesOneStepAndIsStepwise) {
 
 // S15-04 조이스틱 → 같은 동작 목록(PTZ). 버튼 = 프리셋, 스틱 = 팬 · 틸트, 비틀기 = 줌 — 눌리는 순간 한 번, 범위 밖이면 무시.
 TEST_F(ShortcutsPageTest, JoystickTriggersPtzActions) {
-  registerApp(registry_, true);
+  registerApp(registry_);
   auto owned = std::make_unique<FakeProbe>();
   FakeProbe* fake = owned.get();
   JoystickInput joy(&registry_, std::move(owned));
@@ -946,10 +942,10 @@ void grabCanvasState(ShortcutsPage* page, ui::MainWindow& window, const QString&
 
 }  // namespace
 
-// 와이어프레임 대조용 — 공용 기본값 변경 요청(PTZ 프리셋 P 다음 숫자 · 지연 Ctrl+Shift+I)을 반영한 레지스트리.
+// 와이어프레임 대조용 — 지금 기본 키맵.
 // 캔버스와 같은 "충돌 1건"(Ctrl+Shift+S) 이어야 한다.
 TEST_F(ShortcutsPageTest, GrabForWireframeCompare) {
-  registerApp(registry_, true);
+  registerApp(registry_);
   probe_.joy.connected = true;
   ui::MainWindow window;
   screens::ScreenHost host(&window, &registry_);
@@ -974,16 +970,15 @@ TEST_F(ShortcutsPageTest, GrabForWireframeCompare) {
     EXPECT_GE(table->columnWidth(3), fm.horizontalAdvance(table->item(r, 3)->text())) << table->item(r, 3)->text().toStdString();
 }
 
-// 같은 그림을 지금 공용 기본값 그대로(PTZ 프리셋 Ctrl+1…9)로 — 충돌 2건(Ctrl+Shift+S · Ctrl+1…8)
-TEST_F(ShortcutsPageTest, GrabForWireframeCompareCurrentRegistry) {
-  registerApp(registry_, false);
+// 같은 그림을 PTZ 프리셋이 옛 기본 키(Ctrl+1…9)인 키맵으로 — 충돌 2건(Ctrl+Shift+S · Ctrl+1…8)
+TEST_F(ShortcutsPageTest, GrabForWireframeCompareOldPtzKeys) {
+  registerApp(registry_, true);
   probe_.joy.connected = true;
   ui::MainWindow window;
   screens::ScreenHost host(&window, &registry_);
   ShortcutsPage* page = openInWindow(window, host);
   ASSERT_NE(page, nullptr);
   page->setInputProbe(&probe_);
-  grabCanvasState(page, window, QStringLiteral("shortcuts-current-registry.png"));
-  const bool pending = registry_.key(QStringLiteral("ptz.preset.1")) == ks("Ctrl+1");
-  EXPECT_EQ(page->conflicts().size(), pending ? 2 : 1);
+  grabCanvasState(page, window, QStringLiteral("shortcuts-old-ptz-keys.png"));
+  EXPECT_EQ(page->conflicts().size(), 2);
 }

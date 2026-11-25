@@ -1,8 +1,8 @@
 #pragma once
 // S15 단축키 · 명령 팔레트의 화면 없는 규칙 — 시험이 위젯 없이 본다.
 //   범위 위계(S15-03): 전역 ⊃ 라이브 ⊃ 그리드 ⊃ PTZ, 재생 · 알람(· 그리드 편집 · 설정)은 전역 바로 아래.
-//   같은 범위이거나 한쪽이 다른 쪽 안이면 같은 키 금지, 나란한 범위(라이브 · 재생)는 허용. Esc 는 단계별 처리라 예외.
-//   ActionRegistry 의 충돌 규칙(같은 범위 · 한쪽 전역)보다 넓다 — 이 검사를 통과한 키맵은 레지스트리도 받아들인다.
+//   같은 범위이거나 한쪽이 다른 쪽 안이면 같은 키(앞부분이 겹치는 키도 — P 와 P 다음 숫자) 금지, 나란한 범위(라이브 · 재생)는 허용. Esc 는 단계별 처리라 예외.
+//   ActionRegistry 의 충돌 규칙(같은 범위 · 한쪽 전역)보다 범위가 넓다 — 이 검사를 통과한 키맵은 레지스트리도 받아들인다.
 //   명령 팔레트 미리보기(S15-01): 동작 · 카메라 · 그룹 · 지역 · 탭 · 북마크 · 시각 표현을 한 검색으로 묶어 무리(group)로 낸다.
 #include <map>
 #include <optional>
@@ -114,7 +114,7 @@ int changedEntryCount(const QList<KeymapEntry>& entries, const QList<actions::Ac
                       const QHash<QString, QKeySequence>& keys);
 
 // 키 바꾸기 띠의 고르기 — 기본 키 다음에 설계한 대안 키(와이어프레임 defs[].opts). 예: 스냅샷 S / Ctrl+Shift+S,
-// 탭 순환 Ctrl+R / Ctrl+Shift+R, 탭 닫기 Ctrl+W / Ctrl+F4, PTZ 프리셋 Ctrl+숫자 / P 다음 숫자.
+// 탭 순환 Ctrl+R / Ctrl+Shift+R, 탭 닫기 Ctrl+W / Ctrl+F4.
 struct KeyChoice {
   QList<QKeySequence> keys;
   bool is_default = false;
@@ -155,7 +155,7 @@ struct DesignGap {
   enum class Kind { Missing, Key, Scope } kind = Kind::Missing;
   QString row;    // 설계 id
   QString entry;  // 표 줄 id(Missing 이면 빈 문자열)
-  QString detail; // "설계 P 다음 숫자 · 등록 Ctrl+1…9" 처럼
+  QString detail; // "설계 숫자패드 + − · 등록 + −" 처럼
 };
 QList<DesignGap> designGaps(const QList<KeymapEntry>& entries, const QList<actions::ActionDef>& defs);
 
