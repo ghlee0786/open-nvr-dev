@@ -62,6 +62,8 @@ struct Restored {
   int64_t created_us = 0;
   nlohmann::json counts = nlohmann::json::object();  // 테이블별 {upserted, removed}
   bool config_file_restored = false;
+  // 테이블은 되돌렸는데 nvr-server.json 을 바꾸지 못했다(비면 그런 일이 없다). 부르는 쪽은 권한을 다시 평가하고 실패로 남긴다.
+  std::string config_file_error;
 };
 
 class ConfigBackup {
@@ -72,7 +74,8 @@ class ConfigBackup {
   // 비밀번호 규칙(R8.5)은 부르는 쪽이 본다.
   Created create(std::string_view password);
   // mode: merge(백업의 행을 덮어쓰고 나머지는 둔다) · replace(백업에 없는 행은 지운다). 한 트랜잭션으로 쓴다.
-  // nvr-server.json 은 replace 이고 같은 노드의 백업일 때만 되돌린다(다음 시동에 반영). 실패하면 BackupError,
+  // nvr-server.json 은 replace 이고 같은 노드의 백업일 때만 되돌린다(다음 시동에 반영). 새 내용은 테이블을 바꾸기 전에 임시
+  // 파일로 써 두므로 쓸 수 없으면 아무것도 바꾸지 않고 std::runtime_error 다. 파일을 열 수 없으면 BackupError,
   // 모르는 mode 는 std::invalid_argument.
   Restored restore(std::span<const uint8_t> file, std::string_view password, const std::string& mode);
 

@@ -169,16 +169,29 @@ std::optional<std::string> readText(const fs::path& p) {
   return std::string(std::istreambuf_iterator<char>(in), {});
 }
 
-void writeTextAtomic(const fs::path& p, const std::string& text) {
+// p 옆의 임시 파일에 쓰고 그 경로를 돌려준다. 쓰지 못하면 임시 파일을 지우고 던진다.
+fs::path writeTemp(const fs::path& p, const std::string& text) {
   fs::path tmp = p;
   tmp += ".restore.tmp";
-  {
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    out.write(text.data(), static_cast<std::streamsize>(text.size()));
-    if (!out.flush()) throw std::runtime_error("설정 파일을 쓰지 못했다");
+  std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+  out.write(text.data(), static_cast<std::streamsize>(text.size()));
+  if (!out.flush()) {
+    out.close();
+    std::error_code ec;
+    fs::remove(tmp, ec);
+    throw std::runtime_error("설정 파일을 쓰지 못했다");
   }
-  fs::rename(tmp, p);
+  return tmp;
 }
+
+// 옮기지 않고 나가면 임시 파일(다른 시점의 설정 원문)을 지운다.
+struct TempFile {
+  fs::path path;
+  ~TempFile() {
+    std::error_code ec;
+    if (!path.empty()) fs::remove(path, ec);
+  }
+};
 
 }  // namespace
 
@@ -300,6 +313,13 @@ Restored ConfigBackup::restore(std::span<const uint8_t> file, std::string_view p
   const json& tables = payload["tables"];
   const json creds = payload.value("credentials", json::object());
 
+  // nvr-server.json 은 노드마다 다르다(node_id · 포트 · 이중화) — 같은 노드의 백업을 통째로 되돌릴 때만 쓴다. 쓸 수 없는 것을
+  // 테이블을 바꾼 뒤에 알면 되돌릴 수 없으므로 먼저 임시 파일에 써 둔다.
+  TempFile config_tmp;
+  if (mode == "replace" && r.source_node == opts_.node_id && !opts_.config_file.empty() &&
+      payload.contains("config_file") && payload["config_file"].is_string())
+    config_tmp.path = writeTemp(opts_.config_file, payload["config_file"].get<std::string>());
+
   db_.transaction([&](db::Database& db) {
     for (const auto& t : db::Database::replicatedTables()) {
       const auto it = tables.find(t);
@@ -343,14 +363,17 @@ Restored ConfigBackup::restore(std::span<const uint8_t> file, std::string_view p
     }
   });
 
-  // nvr-server.json 은 노드마다 다르다(node_id · 포트 · 이중화) — 같은 노드의 백업을 통째로 되돌릴 때만 쓴다.
-  if (mode == "replace" && r.source_node == opts_.node_id && !opts_.config_file.empty() &&
-      payload.contains("config_file") && payload["config_file"].is_string()) {
-    // 설정 MAC 감시 스레드가 파일만 바뀐 틈을 보지 않게 DB 잠금을 쥔 채 쓰고 다시 봉인한다(감시는 같은 잠금을 잡는다).
+  if (!config_tmp.path.empty()) {
+    // 설정 MAC 감시 스레드가 파일만 바뀐 틈을 보지 않게 DB 잠금을 쥔 채 바꾸고 다시 봉인한다(감시는 같은 잠금을 잡는다).
     std::lock_guard lk(db_.mutex());
-    writeTextAtomic(opts_.config_file, payload["config_file"].get<std::string>());
-    if (opts_.reseal_config) opts_.reseal_config();
-    r.config_file_restored = true;
+    try {
+      fs::rename(config_tmp.path, opts_.config_file);
+      config_tmp.path.clear();
+      if (opts_.reseal_config) opts_.reseal_config();
+      r.config_file_restored = true;
+    } catch (const std::exception& e) {
+      r.config_file_error = e.what();
+    }
   }
   return r;
 }

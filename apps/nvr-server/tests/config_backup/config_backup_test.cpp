@@ -322,4 +322,55 @@ TEST_F(ConfigBackupRestTest, BackupAndRestoreOverRest) {
   EXPECT_EQ(denied, 1);
 }
 
+// 설정 파일을 쓸 수 없으면 DB 를 바꾸기 전에 멈춘다 — 설정은 그대로이고 실패가 감사에 남는다.
+TEST_F(ConfigBackupRestTest, UnwritableConfigFileChangesNothingAndIsAudited) {
+  httplib::Client cli("127.0.0.1", api_->port());
+  cli.set_read_timeout(30);
+  auto b = cli.Post("/api/v1/system/config-backup", auth(), json{{"password", kBackupPw}}.dump(), "application/json");
+  ASSERT_TRUE(b && b->status == 200);
+  mutateConfig();
+  const json changed = configTables();
+  const int64_t epoch = auth_->permEpoch();
+  auto tmp = config_file_;
+  tmp += ".restore.tmp";
+  std::filesystem::create_directories(tmp / "x");  // 임시 파일 자리를 막는다
+  auto r = restore(b->body, kBackupPw, kAdminPw);
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 500) << r->body;
+  EXPECT_EQ(configTables(), changed);
+  EXPECT_EQ(auth_->permEpoch(), epoch);
+  const auto rs = rows("config.restore");
+  ASSERT_EQ(rs.size(), 1u);
+  EXPECT_EQ(rs[0]["result"], "failed");
+  EXPECT_EQ(rs[0]["detail"]["sha256"].get<std::string>().size(), 64u);
+}
+
+// DB 는 되돌렸는데 설정 파일만 바꾸지 못했으면: 권한은 이미 바뀌었으므로 perm_epoch 를 올려 세션을 다시 평가하고, 부분 실패를
+// 응답과 감사에 남긴다.
+TEST_F(ConfigBackupRestTest, ConfigFileFailureAfterCommitStillReevaluatesAndIsAudited) {
+  httplib::Client cli("127.0.0.1", api_->port());
+  cli.set_read_timeout(30);
+  const json original = configTables();
+  auto b = cli.Post("/api/v1/system/config-backup", auth(), json{{"password", kBackupPw}}.dump(), "application/json");
+  ASSERT_TRUE(b && b->status == 200);
+  mutateConfig();
+  const int64_t epoch = auth_->permEpoch();
+  std::filesystem::remove(config_file_);
+  std::filesystem::create_directories(config_file_ / "x");  // 이름 바꾸기가 실패하게
+  auto r = restore(b->body, kBackupPw, kAdminPw);
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 500) << r->body;
+  EXPECT_EQ(json::parse(r->body)["error"]["details"]["tables_restored"], true) << r->body;
+  EXPECT_EQ(configTables(), original);
+  EXPECT_EQ(auth_->permEpoch(), epoch + 1);
+  const auto rs = rows("config.restore");
+  ASSERT_EQ(rs.size(), 1u);
+  EXPECT_EQ(rs[0]["result"], "failed");
+  EXPECT_EQ(rs[0]["reason"], "config_file");
+  EXPECT_EQ(rs[0]["detail"]["sha256"].get<std::string>().size(), 64u);
+  auto tmp = config_file_;
+  tmp += ".restore.tmp";
+  EXPECT_FALSE(std::filesystem::exists(tmp));  // 남의 설정이 든 임시 파일을 두지 않는다
+}
+
 }  // namespace

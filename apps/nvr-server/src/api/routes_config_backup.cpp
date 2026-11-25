@@ -6,6 +6,7 @@
 #include "cluster/cluster_service.h"
 #include "config_backup/config_backup.h"
 #include "nvrcore/encoding.h"
+#include "nvrcore/log.h"
 
 namespace nvr::server::api {
 
@@ -82,14 +83,22 @@ void registerConfigBackupRoutes(ApiServer& api, RouteContext& d) {
               const std::string& content = upload.content;
               const std::span<const uint8_t> file(reinterpret_cast<const uint8_t*>(content.data()), content.size());
               config_backup::Restored r;
+              // 실패도 받은 파일의 sha256 으로 남긴다.
+              auto auditFailed = [&](const std::string& reason) {
+                uint8_t h[32];
+                const std::string sha = kc_sha256(file.data(), file.size(), h) == KC_OK ? nvr::hexEncode(h) : "";
+                auditConfig(d, req, p, "config.restore", "failed", reason, {{"sha256", sha}, {"mode", mode}});
+              };
               try {
                 r = d.config_backup->restore(file, formValue(req, "password"), mode);
               } catch (const config_backup::BackupError& e) {
-                // 실패도 받은 파일의 sha256 으로 남긴다.
-                uint8_t h[32];
-                const std::string sha = kc_sha256(file.data(), file.size(), h) == KC_OK ? nvr::hexEncode(h) : "";
-                auditConfig(d, req, p, "config.restore", "failed", e.reason(), {{"sha256", sha}, {"mode", mode}});
+                auditFailed(e.reason());
                 return sendError(res, 400, "bad_request", "백업 파일을 열 수 없다", {{"reason", e.reason()}});
+              } catch (const std::exception& e) {
+                // 트랜잭션은 되돌려졌고 설정 파일도 그대로다.
+                nvr::log::json({{"level", "error"}, {"event", "config.restore_failed"}, {"error", e.what()}});
+                auditFailed("internal");
+                return sendError(res, 500, "internal", "설정 복원이 실패했다");
               }
               d.auth->bumpPermEpoch();
               d.auth->notifyPrincipalChanged(d.auth->activeUsers());
@@ -100,6 +109,12 @@ void registerConfigBackupRoutes(ApiServer& api, RouteContext& d) {
                                 {"created_us", r.created_us},
                                 {"counts", r.counts},
                                 {"config_file_restored", r.config_file_restored}};
+              if (!r.config_file_error.empty()) {
+                nvr::log::json({{"level", "error"}, {"event", "config.restore_file_failed"}, {"error", r.config_file_error}});
+                auditConfig(d, req, p, "config.restore", "failed", "config_file", out);
+                return sendError(res, 500, "internal", "설정은 되돌렸으나 설정 파일을 바꾸지 못했다",
+                                 {{"reason", "config_file"}, {"tables_restored", true}});
+              }
               auditConfig(d, req, p, "config.restore", "ok", {}, out);
               sendJson(res, 200, out);
             });
