@@ -45,17 +45,20 @@ QString describe(AppController& app, int r, int c) {
 // 서버가 TLS 를 켜는 판(ServerProcess::url() 이 https — 서버 보안 2차)이면 그 서버가 쓰는 인증서(<data>/tls/active.pem 의
 // 첫 인증서 — 시험 서버 인증서)의 지문을 고정해 믿는다. 클라이언트가 이 인증서를 모르면 로그인이 TLS 에서 막혀
 // LoggedOut 으로 끝난다(탭 t4 대기 시간 초과로 보이던 실패). 평문 판에서는 아무것도 하지 않는다.
-void trustServer(const itest::ServerProcess& srv) {
+// rest_only = 로그인 창에서 지문을 확인한 사용자처럼 REST 주소의 지문만 기억한다(전역 지문 없이 — Media 도 그것으로 믿어야 한다).
+void trustServer(const itest::ServerProcess& srv, bool rest_only) {
   if (srv.url().rfind("https://", 0) != 0) return;
   const auto certs = QSslCertificate::fromPath(
       QString::fromUtf8(nvr::test::utf8Path(srv.dataDir() / "tls" / "active.pem")), QSsl::Pem);
   ASSERT_FALSE(certs.isEmpty()) << "서버 인증서(<data>/tls/active.pem)를 읽지 못했다";
-  net::TlsTrust::instance().setPinnedFingerprint(net::TlsTrust::fingerprintOf(certs.first()));
+  const QString fp = net::TlsTrust::fingerprintOf(certs.first());
+  if (rest_only)
+    net::TlsTrust::instance().trust(net::TlsTrust::hostPort(QStringLiteral("127.0.0.1"), quint16(srv.apiPort())), fp);
+  else
+    net::TlsTrust::instance().setPinnedFingerprint(fp);
 }
 
-}  // namespace
-
-TEST(RealServer, LoginLayoutAndLiveVideoFromServerProcess) {
+void loginLayoutAndLiveVideo(bool rest_only) {
   test::tempDataDir();  // 새 layout-cache.json · nodes.json — 처음 실행하는 클라이언트
   nvr::test::TestCameraOptions h264, h265;
   h265.codec = nvr::Codec::H265;
@@ -101,7 +104,7 @@ TEST(RealServer, LoginLayoutAndLiveVideoFromServerProcess) {
   auto put = itest::http(srv.apiPort(), "PUT", "/api/v1/me/layout", token, layout, {{"If-Match", "0"}});
   ASSERT_EQ(put.status, 200) << put.body.dump();
 
-  ASSERT_NO_FATAL_FAILURE(trustServer(srv));
+  ASSERT_NO_FATAL_FAILURE(trustServer(srv, rest_only));
   AppController::Options opt;
   opt.latency_overlay = true;
   AppController app(opt);
@@ -130,6 +133,13 @@ TEST(RealServer, LoginLayoutAndLiveVideoFromServerProcess) {
     const QString overlay = video::formatLatencyOverlay(t->handle()->pipeline()->latency());
     EXPECT_TRUE(overlay.contains(QStringLiteral("서버 내부(tx−rx)  p50"))) << overlay.toStdString();
   }
-  // 영상은 TLS 로 받았다 — TLS 로 못 붙어 평문으로 내려가면(개발 판) 이 주소가 평문으로 바뀌어 있다(PRD R17.4).
+  // 영상은 TLS 로 받았다(PRD R17.4).
   EXPECT_TRUE(net::TlsTrust::instance().mediaTls(QStringLiteral("127.0.0.1"), srv.mediaPort()));
 }
+
+}  // namespace
+
+TEST(RealServer, LoginLayoutAndLiveVideoFromServerProcess) { loginLayoutAndLiveVideo(false); }
+
+// 로그인 창에서 자체 서명 지문을 확인한 사용자 — REST 주소의 지문만 기억했는데 영상도 나온다(PRD 1997행)
+TEST(RealServer, LiveVideoAfterConfirmingRestFingerprintOnly) { loginLayoutAndLiveVideo(true); }

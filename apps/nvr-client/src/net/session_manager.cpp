@@ -49,7 +49,11 @@ std::optional<std::pair<QString, quint16>> parseMediaUrl(const QString& s, const
   const QString scheme = u.scheme().toLower();
   const bool tls = has_scheme ? scheme == QLatin1String("tls") || scheme == QLatin1String("ssl") || scheme == QLatin1String("tcps")
                               : rest.scheme() == QLatin1String("https");
-  TlsTrust::instance().setMediaTls(host, port, tls);
+  // 이 주소를 알린 REST 서버 — 로그인 때 확인한 지문을 같은 호스트의 Media 에도 쓴다(R17.4)
+  TlsTrust::instance().setMediaTls(host, port, tls,
+                                   rest.scheme() == QLatin1String("https")
+                                       ? TlsTrust::hostPort(rest.host(), static_cast<quint16>(rest.port(443)))
+                                       : QString());
   return std::make_pair(host, port);
 }
 
