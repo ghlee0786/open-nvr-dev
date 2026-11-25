@@ -50,7 +50,7 @@ void registerEndpointRoutes(api::ApiServer& api, auth::PermissionEvaluator& perm
                 range_from = t.from_us;
                 range_to = t.to_us;
               }
-              json ep{{"url", opts.media_url}, {"node_id", opts.node_id}, {"from_us", range_from}, {"to_us", range_to}};
+              json ep{{"url", opts.media_url_for ? opts.media_url_for(req) : opts.media_url}, {"node_id", opts.node_id}, {"from_us", range_from}, {"to_us", range_to}};
               api::sendJson(res, 200, {{"endpoints", json::array({ep})}, {"ticket", issueTicket(t, keys.current())}});
             });
 }

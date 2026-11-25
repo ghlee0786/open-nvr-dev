@@ -111,6 +111,28 @@ TEST_F(MediaTlsServer, Tls11ClientIsRefusedByTheServer) {
   EXPECT_EQ(ERR_GET_REASON(static_cast<unsigned long>(ec.value())), SSL_R_TLSV1_ALERT_PROTOCOL_VERSION) << ec.message();
 }
 
+// 알리는 Media 주소의 호스트는 클라이언트가 쓴 이름이다 — 인증서 SAN 에 있는 이름일 때만(아니면 요청이 닿은 서버 주소).
+// 클라이언트는 이 이름이 로그인한 호스트와 같아야 확인한 지문을 Media 에 물려준다.
+TEST_F(MediaTlsServer, MediaUrlFollowsTheHostTheClientUsedWhenCertificateCoversIt) {
+  auto cam = http(srv_->apiPort(), "POST", "/api/v1/cameras", token_, {{"name", "주소"}, {"host", "127.0.0.1"}});
+  ASSERT_EQ(cam.status, 201) << cam.body.dump();
+  const std::string id = cam.body["id"];
+  auto urls = [&](const httplib::Headers& h) {
+    auto one = http(srv_->apiPort(), "GET", "/api/v1/cameras/" + id + "/media-endpoint?mode=live", token_, nullptr, h);
+    auto many = http(srv_->apiPort(), "POST", "/api/v1/media-endpoints", token_, {{"mode", "live"}, {"cameras", {id}}}, h);
+    EXPECT_EQ(one.status, 200) << one.body.dump();
+    EXPECT_EQ(many.status, 200) << many.body.dump();
+    const std::string a = one.body["endpoints"][0]["url"], b = many.body["items"][0]["endpoints"][0]["url"];
+    EXPECT_EQ(a, b);
+    return a;
+  };
+  const std::string port = ":" + std::to_string(srv_->mediaPort());
+  EXPECT_EQ(urls({}), "tls://127.0.0.1" + port);
+  EXPECT_EQ(urls({{"Host", "localhost:" + std::to_string(srv_->apiPort())}}), "tls://localhost" + port);
+  for (const char* bad : {"evil.example", "evil.example:443", "127.0.0.9", "[::1]"})
+    EXPECT_EQ(urls({{"Host", bad}}), "tls://127.0.0.1" + port) << bad;
+}
+
 TEST(MediaTlsServerStart, WithoutCertificateNeverFallsBackToPlain) {
   nvr::test::TempDir tmp;
   const fs::path dir = tmp.path() / "srv";

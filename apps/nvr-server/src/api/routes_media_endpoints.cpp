@@ -66,7 +66,7 @@ void registerMediaEndpointRoutes(ApiServer& api, RouteContext& d) {
         range_from = t.from_us;
         range_to = t.to_us;
       }
-      json ep{{"url", d.media_url}, {"node_id", d.node_id}, {"from_us", range_from}, {"to_us", range_to}};
+      json ep{{"url", d.media_url_for ? d.media_url_for(req) : d.media_url}, {"node_id", d.node_id}, {"from_us", range_from}, {"to_us", range_to}};
       items.push_back({{"camera", cam}, {"endpoints", json::array({ep})}, {"ticket", media::issueTicket(t, key)}});
     }
     sendJson(res, 200, {{"items", items}});

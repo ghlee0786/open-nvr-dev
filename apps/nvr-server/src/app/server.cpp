@@ -16,6 +16,7 @@
 #include "app/crypto_recovery.h"
 #include "app/diagnostics.h"
 #include "app/doctor.h"
+#include "app/media_address.h"
 #include "app/mgmt_ip_command.h"
 #include "app/node_keys.h"
 #include "app/service_host.h"
@@ -379,6 +380,9 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   routes.certs = &certs;
   routes.node_id = node_id;
   routes.media_url = media_url;
+  // 클라이언트에는 로그인한 이름 · 닿은 주소로 알린다 — 모든 주소로 열었을 때 다른 PC 에 자기 루프백을 알리지 않게.
+  routes.media_url_for = [&cfg, san = certs.active() ? certs.active()->san : std::vector<std::string>{}](
+                             const httplib::Request& req) { return advertisedMediaUrl(cfg, san, req); };
   config_backup::ConfigBackup cfg_backup(*db, &secrets,
                                          {node_id, cfg.config_file, config_backup::kIterations,
                                           [&config_mac] { config_mac.resealAll(); }});
@@ -426,7 +430,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   media_deps.token_reject_reason = [&auth](const std::string& token_hash) { return auth.tokenRejectReason(token_hash); };
   media::MediaServer media(media_deps);
   routes.media = &media;
-  media::registerEndpointRoutes(api, perms, tickets, {media_url, node_id});
+  media::registerEndpointRoutes(api, perms, tickets, {media_url, node_id, routes.media_url_for});
   playback::registerRoutes(api, *index, perms);
 
   // Standby 는 녹화 채널을 열지 않는다. dual_record 카메라가 있으면 두 노드가 함께 녹화한다(PRD R7.3).
