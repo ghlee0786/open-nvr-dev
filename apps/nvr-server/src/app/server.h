@@ -31,7 +31,8 @@ struct CertCommand {
   int days = 825;
   bool automatic = false;  // 개발 판 첫 실행의 자동 생성 — 사람이 친 명령이 아니라 관리자 확인 없이 하고 감사는 시스템으로 남긴다
   // --import-node-cert: 노드 인증서(URI SAN urn:nvr:node:<node_id>)를 <data_dir>/tls/node 에 넣고 cluster_ca 를 클러스터
-  // CA 로 믿는다(노드 간 mTLS, PRD R7.9 · R17.4). import_chain · cluster_ca 가 있어야 한다.
+  // CA 로 믿는다(노드 간 mTLS, PRD R7.9 · R17.4). import_chain · cluster_ca 가 있어야 한다. 로컬 콘솔의 OS 관리자만 하고
+  // (integrity::checkLocalAdmin) 성공 · 실패 · 거부를 감사 tls.import 에 지문으로 남긴다.
   bool node = false;
   std::filesystem::path cluster_ca;
 };

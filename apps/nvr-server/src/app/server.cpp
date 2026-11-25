@@ -6,6 +6,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <mutex>
 #include <set>
@@ -211,8 +212,9 @@ int runCertCommand(const Config& cfg, const CertCommand& cmd) {
           throw std::runtime_error("노드 인증서의 URI SAN 에 " + want + " 가 없다");
         store.trustClusterCa(readFile(cmd.cluster_ca));
       }
-      const json fingerprint{{"subject", staged.subject}, {"sha256", nvr::hexEncode(staged.sha256)},
-                             {"not_after_us", staged.not_after_us}};
+      json fingerprint{{"subject", staged.subject}, {"sha256", nvr::hexEncode(staged.sha256)},
+                       {"not_after_us", staged.not_after_us}};
+      if (cmd.node) fingerprint["ca_sha256"] = nvr::hexEncode(store.clusterCa()->sha256);  // 카드 H 리뷰 H3
       record(action, "ok", fingerprint, "");
       const auto info = store.activate();
       record("tls.activate", "ok", fingerprint, "");

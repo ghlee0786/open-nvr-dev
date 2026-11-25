@@ -288,7 +288,8 @@ std::string ServerProcess::output() const { return readAll(dir_ / "server.out");
 int ServerProcess::command(const std::vector<std::string>& args, const std::string& out_name) {
   std::vector<std::string> a = baseArgs();
   a.insert(a.end(), args.begin(), args.end());
-  nvr::test::Process p(fs::path(NVR_SERVER_EXE), a, dir_ / out_name);
+  // 로컬 관리 명령(--import-node-cert 등)의 OS 관리자 확인을 시험에서만 통과시킨다(개발 판만 따른다).
+  nvr::test::Process p(fs::path(NVR_SERVER_EXE), a, dir_ / out_name, {{"NVR_TEST_ASSUME_LOCAL_ADMIN", "1"}});
   return p.wait(120000).value_or(-1);
 }
 
