@@ -135,27 +135,43 @@ TEST_F(OnvifSoapTls, HttpsTofuLearnsAndRejectsChangedFingerprint) {
   EXPECT_EQ(dev.requests.load(), before);
 }
 
-// 인증 구성: 평문에서는 WS-Security 를 싣지 않고, MD5 만 주는 장치는 거부, SHA-256 이면 성공.
+// 인증 구성은 평문 http 카메라에 아무것도 보내지 않는다(PRD R5.2 · R17.4) — 인증 없는 호출도, https 로 잘 붙던 장치가 알린 http
+// 주소(XAddr)도 같다.
+TEST_F(OnvifSoapTls, CertifiedNeverCallsPlainHttp) {
+  SoapSecurity certified;
+  certified.certified = true;
+  DigestDevice plain({"SHA-256"}, nullptr), tls({"SHA-256"}, &pki_->server);
+  SoapClient soap(kUser, kPass);
+  soap.setSecurity(certified);
+  EXPECT_TRUE(soap.call(tls.url, "<tds:GetDeviceInformation/>").ok);
+  for (bool auth : {true, false}) {
+    auto r = soap.call(plain.url, "<tds:GetDeviceInformation/>", auth);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.http_status, 0);
+    EXPECT_NE(r.error.find("평문"), std::string::npos) << r.error;
+  }
+  EXPECT_EQ(plain.requests.load(), 0);
+}
+
+// 인증 구성(TLS 위): MD5 만 주는 장치는 거부, SHA-256 이면 성공.
 TEST_F(OnvifSoapTls, CertifiedUsesOnlyDigestSha256) {
   SoapSecurity certified;
   certified.certified = true;
   {
-    DigestDevice dev({"MD5"}, nullptr);
+    DigestDevice dev({"MD5"}, &pki_->server);
     SoapClient soap(kUser, kPass);
     soap.setSecurity(certified);
     auto r = soap.call(dev.url, "<tds:GetDeviceInformation/>");
     EXPECT_FALSE(r.ok);
     EXPECT_NE(r.error.find("SHA-256"), std::string::npos) << r.error;
-    EXPECT_EQ(dev.wsse.load(), 0);
   }
   {
-    DigestDevice dev({"MD5", "SHA-256"}, nullptr);
+    DigestDevice dev({"MD5", "SHA-256"}, &pki_->server);
     SoapClient soap(kUser, kPass);
     soap.setSecurity(certified);
     auto r = soap.call(dev.url, "<tds:GetDeviceInformation/>");
     EXPECT_TRUE(r.ok) << r.error;
     EXPECT_EQ(dev.used, "SHA-256");
-    EXPECT_EQ(dev.wsse.load(), 0);
   }
   // TLS 위에서는 WS-Security 를 먼저 싣는다(거절되면 Digest SHA-256).
   {

@@ -61,7 +61,7 @@ struct SoapResult {
 
 // 카메라 구간 보안(V10).
 struct SoapSecurity {
-  // 인증 구성(product.profile=certified): WS-Security PasswordDigest(SHA-1)는 https 에서만 싣고, HTTP Digest 는
+  // 인증 구성(product.profile=certified): https 로만 부르고(http 는 연결하지 않고 실패), HTTP Digest 는
   // SHA-256 만 쓴다(MD5 challenge 만 오면 실패). 일반 구성은 MD5 를 쓰되 경고 로그를 남긴다.
   bool certified = false;
   rtsp::CameraTls tls;  // https:// 서버 신뢰 규칙(pinned · ca · tofu)

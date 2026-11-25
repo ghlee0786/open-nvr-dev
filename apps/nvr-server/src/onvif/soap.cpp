@@ -310,6 +310,13 @@ SoapResult SoapClient::call(const std::string& url, const std::string& body_xml,
     return out;
   }
   const bool https = u->scheme == "https";
+  // 인증 구성은 평문 카메라에 연결하지 않는다(PRD R17.4) — 모든 ONVIF 호출이 지나는 이 한 곳에서 막는다(빈 onvif_url 이 만든
+  // http 주소, 장치가 알린 http XAddr 도).
+  if (security_.certified && !https) {
+    SoapResult out;
+    out.error = "인증 구성: 평문(http) 카메라 주소에는 연결하지 않는다";
+    return out;
+  }
   std::unique_ptr<httplib::ClientImpl> client;
   // https: 신뢰 규칙(V10). TLS 정책(1.2 이상 · 스위트)은 nvrtls, 판정은 핸드셰이크 직후 · 요청 전에 한다.
   std::shared_ptr<nvr::tls::TlsProvider> provider;
@@ -365,8 +372,7 @@ SoapResult SoapClient::call(const std::string& url, const std::string& body_xml,
     return cli.Post(u->path, headers, envelope, "application/soap+xml; charset=utf-8");
   };
 
-  // 인증 구성은 WS-Security PasswordDigest(SHA-1)를 TLS 위에서만 싣는다 — 평문에서는 HTTP Digest SHA-256 으로 간다.
-  bool wss = auth && !username_.empty() && (https || !security_.certified);
+  const bool wss = auth && !username_.empty();
   std::string header;
   if (wss) {
     uint8_t nonce[16];
@@ -380,15 +386,13 @@ SoapResult SoapClient::call(const std::string& url, const std::string& body_xml,
   auto r = post(buildEnvelope(body_xml, header + header_xml), {});
   if (auto f = identityFailure(r)) return *f;
   auto out = toResult(r);
-  // 인증 구성의 평문은 WS-Security 를 싣지 않았다 — 거절(401)되면 곧바로 HTTP Digest(SHA-256)로 간다.
-  const bool digest_only = auth && !username_.empty() && !wss;
-  if (out.ok || !authRejected(out) || !(wss || digest_only)) return out;
+  if (out.ok || !authRejected(out) || !wss) return out;
 
   // WS-Security 가 거절됐다 → 보안 헤더 없이 HTTP Digest 로 다시 보낸다.
   const bool allow_md5 = !security_.certified;
   std::string plain = buildEnvelope(body_xml, header_xml);
   std::string challenge = r ? digestChallenge(*r, allow_md5) : "";
-  if (challenge.empty() && wss) {
+  if (challenge.empty()) {
     r = post(plain, {});
     out = toResult(r);
     if (out.http_status != 401) return out;

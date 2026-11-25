@@ -347,8 +347,9 @@ TEST_F(OnvifProbeTest, RestartDoesNotProbeAgainAndStartupProbesOnlyUnprobed) {
   EXPECT_EQ(dahua.requests(), dahua_before);
 }
 
-// 인증 구성(PRD R5.2): 등록 전 조사도 평문 http 에는 WS-Security PasswordDigest(SHA-1)를 싣지 않는다.
-TEST_F(OnvifProbeTest, CertifiedProbeBeforeRegistrationSendsNoWsSecurityOverHttp) {
+// 인증 구성(PRD R5.2 · R17.4): 등록 전 조사도, onvif_url 이 비어 http://host:port 가 되는 등록된 카메라도 평문으로는 아무것도
+// 보내지 않는다.
+TEST_F(OnvifProbeTest, CertifiedSendsNothingToPlainHttpDevices) {
   constexpr const char* kAdminPw = "Adm1n!pass";
   auth::AuthService auth(*db_, auth::AuthOptions{1000});
   auth.bootstrapAdmin(kAdminPw);
@@ -369,9 +370,12 @@ TEST_F(OnvifProbeTest, CertifiedProbeBeforeRegistrationSendsNoWsSecurityOverHttp
   EXPECT_EQ(probe(standard), 200);
   EXPECT_GT(standard.wssHeaders(), 0);  // 일반 구성은 싣는다(시험 장치가 세는 것을 확인)
   mgr.setSecurity(true, nullptr);
-  EXPECT_EQ(probe(certified), 200);
-  EXPECT_GT(certified.requests(), 0);
+  probe(certified);
+  EXPECT_EQ(certified.requests(), 0);
   EXPECT_EQ(certified.wssHeaders(), 0);
+  const auto id = addCamera("빈 주소", "", certified.port());
+  EXPECT_FALSE(mgr.measureTimeOffset(id));
+  EXPECT_EQ(certified.requests(), 0);
   api.stop();
 }
 
