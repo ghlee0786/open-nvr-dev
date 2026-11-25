@@ -557,7 +557,20 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     const bool obj = j.is_object();
     const uint32_t sid =
         obj && j.contains("stream_id") && j["stream_id"].is_number_unsigned() ? j["stream_id"].get<uint32_t>() : 0;
-    if (!authed()) return hello(m, j);
+    if (!authed()) {
+      // 암호 모듈 ERROR 에서는 토큰 해시 · 티켓 서명을 계산할 수 없어 예외가 난다 — 인증 전 메시지 하나로 프로세스가 끝나지
+      // 않게 여기서 받는다. 클라이언트 잘못이 아니므로 HELLO 실패 차단에 세지 않는다.
+      try {
+        return hello(m, j);
+      } catch (const std::exception& e) {
+        const kc_state st = kc_get_state();
+        nvr::log::json({{"level", "error"}, {"msg", "Media HELLO 처리 실패"}, {"error", e.what()}});
+        if (st != KC_STATE_APPROVED)
+          return error(0, "crypto_error", "암호 모듈이 승인 상태가 아니다", true,
+                       {{"state", st == KC_STATE_ERROR ? "ERROR" : "SELF_TEST"}});
+        return error(0, "internal", "서버 오류", true);
+      }
+    }
     if (!takeToken()) return error(0, "rate_limited", "메시지가 너무 잦다", true, {{"retry_after_s", 1}});
     if (lockRefuses(m.header.type, sid)) return error(sid, "session_locked", "세션이 잠겼다. 잠금을 풀어야 한다");
     try {
@@ -923,7 +936,17 @@ bool MediaServer::start(const std::string& host, uint16_t port) {
   impl_->accept();
   impl_->revocation.start();
   impl_->listening = true;
-  impl_->thread = std::thread([this] { impl_->io.run(); });
+  // 처리기 하나에서 나온 예외로 프로세스가 끝나지 않게 한다 — 남기고 나머지 연결을 이어 처리한다.
+  impl_->thread = std::thread([this] {
+    for (;;) {
+      try {
+        impl_->io.run();
+        return;
+      } catch (const std::exception& e) {
+        nvr::log::json({{"level", "critical"}, {"event", "media.handler_failed"}, {"error", e.what()}});
+      }
+    }
+  });
   return true;
 }
 
