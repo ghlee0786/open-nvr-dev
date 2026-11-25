@@ -86,11 +86,15 @@ class ActionRegistry : public QObject {
     ActionDef def;
     QAction* action = nullptr;
     std::optional<QKeySequence> user;
+    // 기본 키가 바뀐 동작이 사용자 키에 자리를 내준 키(옛 기본 키 · 없음) — 저장하지 않는 파생 상태(결정 K), deriveYields 가 정한다
+    std::optional<QKeySequence> yielded;
   };
   QKeySequence effective(int index) const;
   // keys[i] 를 각 동작의 키로 볼 때 index 의 key 와 충돌하는 첫 동작, 없으면 -1. exact 면 앞부분 겹침은 보지 않는다.
   int findConflict(int index, const QKeySequence& key, const std::vector<QKeySequence>& keys, bool exact = false) const;
   std::vector<QKeySequence> effectiveKeys() const;
+  // 사용자 키가 바뀐 뒤 물러난 동작을 다시 정한다
+  void deriveYields();
   // 활성 상태 · 단축키를 QAction 에 다시 반영한다
   void applyState();
 
