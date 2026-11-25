@@ -381,7 +381,8 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   routes.media_url = media_url;
   config_backup::ConfigBackup cfg_backup(*db, &secrets,
                                          {node_id, cfg.config_file, config_backup::kIterations,
-                                          [&config_mac] { config_mac.resealAll(); }});
+                                          [&config_mac] { config_mac.resealAll(); },
+                                          integrity::loadConfigMacKey(*keystore)});
   routes.config_backup = &cfg_backup;
   api::registerCoreRoutes(api, routes);
   auth.reportReservedNames();  // 감사는 registerCoreRoutes 가 붙였다

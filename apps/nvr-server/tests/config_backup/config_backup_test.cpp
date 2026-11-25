@@ -4,9 +4,11 @@
 #include <kcrypto/kcrypto.h>
 
 #include <fstream>
+#include <functional>
 
 #include "api/api_server.h"
 #include "api/core_routes.h"
+#include "auth/grant.h"
 #include "config_backup/config_backup.h"
 #include "db/repos.h"
 #include "support/test_support.h"
@@ -73,9 +75,11 @@ class ConfigBackupTest : public ::testing::Test {
     db::SettingsRepo(*db_).put("netfilter", {{"mode", "off"}, {"entries", json::array()}});
   }
 
-  config_backup::ConfigBackup backup(ISecretBox* secrets = nullptr, std::string node = "node-1") {
+  config_backup::ConfigBackup backup(ISecretBox* secrets = nullptr, std::string node = "node-1",
+                                     std::vector<uint8_t> node_key = std::vector<uint8_t>(32, 0x5a)) {
     config_backup::Options o;
     o.node_id = std::move(node);
+    o.node_mac_key = std::move(node_key);
     o.config_file = config_file_;
     o.iterations = kIter;
     o.reseal_config = [this] {
@@ -205,13 +209,19 @@ TEST_F(ConfigBackupTest, RejectsWrongPasswordTamperAndVersion) {
   };
   EXPECT_EQ(reason(created.bytes, "Wrong#2026pass"), "auth_failed");
   // 머리(시각) · 암호문 가운데 · 태그 마지막 바이트 — 어느 1바이트든 바뀌면 거부
-  for (size_t at : {size_t{30}, created.bytes.size() / 2, created.bytes.size() - 1}) {
+  for (size_t at : {size_t{30}, created.bytes.size() / 2, created.bytes.size() - 33}) {
     auto t = created.bytes;
     t[at] ^= 0x01;
     EXPECT_EQ(reason(t, kBackupPw), "auth_failed") << "offset " << at;
   }
+  // 끝 32바이트(노드 키 MAC)가 바뀌거나, 비밀번호는 맞지만 다른 노드 키로 만든 파일이면 node_mac(결정 E)
+  auto m = created.bytes;
+  m.back() ^= 0x01;
+  EXPECT_EQ(reason(m, kBackupPw), "node_mac");
+  EXPECT_EQ(reason(backup(nullptr, "node-1", std::vector<uint8_t>(32, 0x77)).create(kBackupPw).bytes, kBackupPw),
+            "node_mac");
   auto v = created.bytes;
-  v[9] = 2;  // 형식 판
+  v[9] = 3;  // 형식 판(지금은 2)
   EXPECT_EQ(reason(v, kBackupPw), "unsupported_version");
   EXPECT_EQ(reason({created.bytes.begin(), created.bytes.begin() + 20}, kBackupPw), "bad_format");
   EXPECT_EQ(configTables(), changed);  // 실패한 복원은 아무것도 바꾸지 않는다
@@ -450,3 +460,103 @@ TEST_F(ConfigBackupRestTest, FailedRollbackKeepsSealedCopyOfOldFile) {
 }
 
 }  // namespace
+
+// ---- 복원의 직무 분리 · 부여 상한 · 자기 변경 · 마지막 보유자(PRD R8.4 · R21.8, 결정 E) — 어기면 아무것도 바꾸지 않고
+// 거절하며 config.restore denied · perm.denied 를 남긴다. 성공하면 바뀐 계정 · 프로파일을 감사와 응답에 싣는다.
+class ConfigRestorePolicyTest : public ConfigBackupRestTest {
+ protected:
+  // 지금 DB 로 백업을 만들고(서버 API 로는 만들 수 없는 상태도 시험이 DB 에 직접 넣는다) undo 로 되돌린 뒤 복원한다.
+  std::pair<int, json> restoreAfter(const std::function<void()>& before_backup, const std::function<void()>& undo,
+                                    const std::string& current = kAdminPw) {
+    before_backup();
+    const auto file = backup().create(kBackupPw).bytes;
+    undo();
+    changed_ = configTables();
+    auto r = restore(std::string(file.begin(), file.end()), kBackupPw, current);
+    EXPECT_TRUE(r);
+    return {r ? r->status : 0, r ? json::parse(r->body, nullptr, false) : json()};
+  }
+  void putUser(const std::string& id, const std::vector<std::string>& roles) {
+    dto::User u;
+    u.id = id;
+    u.username = id;
+    u.roles = roles;
+    db::UserRepo(*db_).put(u, auth_->hashPassword("Some#pass2026"));
+  }
+  void expectDenied(const std::pair<int, json>& r, int status, const std::string& code) {
+    EXPECT_EQ(r.first, status) << r.second.dump();
+    EXPECT_EQ(r.second["error"]["code"], code) << r.second.dump();
+    EXPECT_EQ(configTables(), changed_);  // 되돌렸다
+    bool restore_denied = false, perm_denied = false;
+    for (const auto& row : rows("config.restore"))
+      if (row["result"] == "denied" && row["reason"] == code) restore_denied = true;
+    for (const auto& row : rows("perm.denied"))
+      if (row["reason"] == code) perm_denied = true;
+    EXPECT_TRUE(restore_denied);
+    EXPECT_TRUE(perm_denied);
+  }
+  json changed_;
+};
+
+TEST_F(ConfigRestorePolicyTest, AuditorWithOtherPermissionsIsSodConflict) {
+  const auto r = restoreAfter([&] { putUser("mixed", {auth::kAuditorRole, "role-monitor"}); },
+                              [&] { db::UserRepo(*db_).remove("mixed"); });
+  expectDenied(r, 409, "sod_conflict");
+}
+
+TEST_F(ConfigRestorePolicyTest, ProfileBeyondActorsPermissionsIsRefused) {
+  dto::RoleProfile extra;
+  extra.id = "role-audit-copy";
+  extra.name = "감사 복제";
+  extra.global = {"audit.view"};  // 관리자(시스템관리자)는 audit.view 가 없다
+  const auto r = restoreAfter([&] { db::RoleRepo(*db_).put(extra); }, [&] { db::RoleRepo(*db_).remove(extra.id); });
+  expectDenied(r, 403, "grant_exceeds_actor");
+}
+
+TEST_F(ConfigRestorePolicyTest, ChangingOwnAccountIsSelfChange) {
+  const auto admin = *db::UserRepo(*db_).findByUsername("admin");
+  // 백업 뒤 자기 비밀번호를 바꿨다 — 복원이 옛 비밀번호(해시)로 되돌리면 자기 변경이다.
+  const auto r = restoreAfter([] {}, [&] { auth_->setPassword(admin.id, "Newer#pass2026", false); }, "Newer#pass2026");
+  expectDenied(r, 403, "self_change");
+}
+
+TEST_F(ConfigRestorePolicyTest, RemovingLastAuditorIsLastHolder) {
+  // 백업에는 감사자가 없고, 그 뒤 감사자를 만들었다 — replace 복원이 마지막 감사자를 지우게 된다.
+  const auto r = restoreAfter([] {}, [&] { putUser("auditor1", {auth::kAuditorRole}); });
+  expectDenied(r, 409, "last_holder");
+}
+
+TEST_F(ConfigRestorePolicyTest, SuccessfulRestoreAuditsChangedAccountsAndProfiles) {
+  dto::RoleProfile watch;
+  watch.id = "role-watch";
+  watch.name = "관제 보조";
+  watch.global = {"system.config"};
+  const auto r = restoreAfter([] {}, [&] {
+    putUser("newcomer", {"role-monitor"});
+    db::RoleRepo(*db_).put(watch);
+  });
+  ASSERT_EQ(r.first, 200) << r.second.dump();
+  const auto& users = r.second["changes"]["users"];
+  ASSERT_EQ(users.size(), 1u);
+  EXPECT_EQ(users[0]["id"], "newcomer");
+  EXPECT_EQ(users[0]["change"], "removed");
+  const auto& roles = r.second["changes"]["roles"];
+  ASSERT_EQ(roles.size(), 1u);
+  EXPECT_EQ(roles[0]["id"], "role-watch");
+  EXPECT_EQ(roles[0]["change"], "removed");
+  bool audited = false;
+  for (const auto& row : rows("config.restore"))
+    if (row["result"] == "ok") audited = row["detail"]["changes"] == r.second["changes"];
+  EXPECT_TRUE(audited);
+}
+
+// 비밀번호는 맞지만 이 노드 키로 만들지 않은 파일(관리자가 직접 만든 파일)은 400 node_mac
+TEST_F(ConfigRestorePolicyTest, BackupMadeWithAnotherNodeKeyIsRefused) {
+  const auto file = backup(nullptr, "node-1", std::vector<uint8_t>(32, 0x77)).create(kBackupPw).bytes;
+  const auto before = configTables();
+  auto r = restore(std::string(file.begin(), file.end()), kBackupPw, kAdminPw);
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 400);
+  EXPECT_EQ(json::parse(r->body)["error"]["details"]["reason"], "node_mac");
+  EXPECT_EQ(configTables(), before);
+}
