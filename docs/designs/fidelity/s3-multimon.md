@@ -4,7 +4,7 @@
 
 - 보드: `MultiMonitor.dc.html`(canvas.json "S3 분리 창 · 멀티 모니터", 메모 `n_s3`) · 캔버스 1440×900 · 배율 1(클라이언트 PNG 해상도에서 읽음)
 - 문서: 설계 문서 S3 표(S3-01 ~ S3-06) · 공통 규칙 · 화면 상태 6종 · SB7 / 디자인 시스템 토큰 · 버튼 3종 · 상태 기호(3절 · 7절)
-- 카드: `s3-multimon` · 화면 폴더 `apps/nvr-client/src/screens/multimonitor` · 브랜치 `cs/s3-multimon`(client-batch 위)
+- 카드: `s3-multimon` · 화면 폴더 `apps/nvr-client/src/screens/multimonitor` · 브랜치 `cs/s3-multimon`(client-batch 위)에서 만들어 2026-11-26 main 위로 옮김
 - 클라이언트 그림: `QT_QPA_PLATFORM=offscreen` 시험 `MultiMonitorFidelity.GrabsCanvasInitialState` 가 캔버스 처음 상태(모니터 2/3 연결 ·
   메인 창 최대화 · w2 주차장 모니터 2 전체 화면 · w3 야간 순찰(전체 화면으로 기억) 못 찾음 · 알람 모니터 2 · 고른 모니터 1 · 메인 창 기억 =
   모니터 1 · AppBar 위치 "관제센터 A")를 가짜 화면 목록 · 가짜 레이아웃 저장소로 1440×900 에 띄워 `data/e2e/fidelity/s3-multimon.png`(라이트 `-light.png`)로 남긴다(`data/` 는 저장소 밖).
@@ -69,8 +69,7 @@
 | S3-01 | 상자가 캔버스보다 조금 아래(약 50px) · 모니터 1 이 조금 작다(폭 약 −10%) | 캔버스는 손으로 둔 도식(연결 안 된 모니터 3 을 가로 0.79 · 세로 0.52 로 따로 줄임). 구현은 Windows 좌표 비율 + 규칙(사이 16 · 기억만 하는 모니터 3/4 · 왼쪽 5%)이라 위아래 여백만 남는다. 좌우 위치 · 상하 순서 · 모니터 3 이 2 보다 작음은 같다(시험이 확인) |
 | AppBar | 앱 이름 "Open NVR" (캔버스 "NVR Client") · 리소스 배지 값 "–" | 공용 부품(AppBar) — 이 화면 몫이 아니다 |
 | AppBar 위치 | 실제 앱에서는 "창 배치" 만 보인다 | 공용 부품 — 앱이 AppBar 위치에 사이트 이름(캔버스 "관제센터 A")을 아직 넣지 않는다. 이 화면은 있는 위치 뒤에 " › 창 배치" 를 붙인다(대조 그림은 시험이 "관제센터 A" 를 넣은 상태) |
-| S3(머리) 도움말 | 글은 캔버스대로 "열기: 창 메뉴 › 창 배치" 인데 "창" 메뉴에 항목이 아직 없다 | 공용 부품 — `monitors.arrange` 를 "창" 메뉴에 넣는 일(조립 · AppBar)은 공용 요청으로 보냄. 단축키 Ctrl+Shift+W · 명령 팔레트로는 열린다 |
-| S3-05 | 알람 화면을 지정 모니터에 띄우는 쪽 | S16 카드 몫 — 이 화면은 지정을 client.ini 에 쓰고(`loadAlarmMonitor()`), S16 이 읽는다 |
+| S3-05 | 알람 화면을 지정 모니터에 띄우는 쪽 | S16 몫 — 이 화면은 지정을 client.ini `monitors/alarm_monitor` 에 쓰고, 알람 콘솔(`AlarmConsole::assignedMonitor`)이 같은 키를 읽는다 |
 | SB7 헤디드 E2E | 분리 → 재시작 복원 → 모니터 없음 단계 | 헤디드 드라이버가 분리 창을 닫지 못하고(분리 창 objectName · 닫기 명령 없음 — 공용) E2E PC 는 모니터 한 대다. 이 흐름은 오프스크린 시험 `Sb7DetachRestartMissingMonitorAndReturn`(분리 · 전체 화면 → 재시작 복원에서 모니터 2 · 3 없음 → 주 모니터 창 모드 + 알림 3개 → 모니터 2 가 돌아오면 제자리 · 전체 화면)으로 확인한다. 헤디드 시나리오는 이 카드에서 돌리지 않았다(같은 PC 에서 여러 에이전트 동시 작업 — 규칙) |
 
 ## 5. 전후 이미지
