@@ -431,7 +431,8 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   cc.witness = {cfg.cluster.witness_id, cfg.cluster.witness};
   cc.tls = peer_tls;
   cluster::ClusterService cluster(*db, api, peer_api.get(), cc);
-  // 감사 체크포인트를 피어에 맡긴다(R8.11 노드 밖 앵커).
+  // 감사 체크포인트를 피어로 보낼 곳을 걸어 둔다(R8.11 노드 밖 앵커). 미완: 서버가 아직 옛 nvr.db 감사 표(AuditLog 의 legacy
+  // 생성자)를 쓰는 동안은 체크포인트를 만들지 않아 실제로는 아무것도 보내지 않는다 — AuditLog::open(audit.db)으로 옮겨야 돈다.
   if (!cc.peers.empty()) audit.setCheckpointSink("peer", std::make_shared<cluster::PeerCheckpointSink>(cc.peers, peer_tls));
   // 라우트는 요청 때 포인터를 읽는다 — 뒤에서 만드는 서비스는 만든 자리에서 채운다.
   api::RouteContext routes;
