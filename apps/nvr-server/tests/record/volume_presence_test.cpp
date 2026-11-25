@@ -2,14 +2,19 @@
 // 그 볼륨의 행과 증거 잠금 · DEK 를 지우지 않으며, 다시 붙으면 이어 쓴다.
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <fstream>
+
 #include "nvrcore/time.h"
 #include "record/recorder.h"
 #include "record/storage_manager.h"
 #include "record/volume_marker.h"
 #include "record_env.h"
+#include "nvrstore/event_index.h"
 
 using namespace rectest;
 using nvr::server::record::kVolumeMarker;
+using nvr::server::record::readVolumeMarker;
 using nvr::server::record::Recorder;
 using nvr::server::record::RecorderOptions;
 using nvr::server::record::StorageManager;
@@ -149,4 +154,176 @@ TEST(VolumePresence, StorageManagerSkipsVolumeWhoseMarkerIsGone) {
   StorageManager(*env.index, *env.keys, *env.nvrdb).enforce(nvr::nowUs() + 10 * 86'400 * kSec);
   EXPECT_EQ(env.index->files().size(), 2u);
   EXPECT_TRUE(env.index->keyFor(cam, nvr::dayOf(r.t)));
+}
+
+namespace {
+
+std::vector<nvr::dto::Event> volumeEvents(Env& env, const std::string& type = "storage.volume_offline") {
+  store::EventIndex::Query q;
+  q.types = {type};
+  return env.index->events().search(q).first;
+}
+
+void writeMarker(const fs::path& dir, int64_t id) {
+  fs::create_directories(dir);
+  std::ofstream(dir / kVolumeMarker) << "{\"v\":1,\"volume_id\":" << id << "}\n";
+}
+
+}  // namespace
+
+// 다른 볼륨 · 다른 PC 의 디스크(표식의 volume_id 가 다르다)가 그 경로에 붙었다: 녹화가 남아 있어도 쓰지 않고,
+// 보존이 그 디스크의 용량으로 이 볼륨의 행을 지우거나 DEK 를 파기하지 않는다(리뷰 M2).
+TEST(VolumePresence, ForeignMarkerIsOfflineAndRetentionKeepsRowsAndKeys) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub", [](auto& c) { c.recording.retention_days = 1; });
+  const auto r = recordTwo(env, cam);
+  env.sql("UPDATE rec_files SET locked=0");
+  fs::rename(env.vol, env.tmp.path() / "vol0-detached");
+  writeMarker(env.vol, 999);
+  fs::create_directories(env.vol / "rec" / "other");  // 그 디스크에도 녹화가 있다
+
+  // 실행 중에 바뀌었다(DB 는 아직 active): 보존이 건너뛰고 offline 으로 두며 한 번 경보한다.
+  env.sql("UPDATE volumes SET max_use_pct=0, reserve_gb=0");
+  StorageManager sm(*env.index, *env.keys, *env.nvrdb);
+  sm.enforce(nvr::nowUs() + 10 * 86'400 * kSec);
+  sm.enforce(nvr::nowUs() + 10 * 86'400 * kSec);
+  EXPECT_EQ(env.index->files().size(), 2u);
+  EXPECT_TRUE(env.index->keyFor(cam, nvr::dayOf(r.t)));
+  EXPECT_EQ(volumeState(env), "offline");
+  ASSERT_EQ(volumeEvents(env).size(), 1u);
+  EXPECT_EQ(volumeEvents(env)[0].data["reason"], "marker_removed");
+
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+  rec.start();
+  EXPECT_EQ(volumeState(env), "offline");
+  recordFile(rec, cam, r.t + 120 * kSec);
+  rec.stop();
+  EXPECT_EQ(env.index->files().size(), 2u);
+  EXPECT_EQ(readVolumeMarker(env.vol), 999);  // 남의 표식을 덮어쓰지 않는다
+  const auto evs = volumeEvents(env);
+  ASSERT_EQ(evs.size(), 2u);
+  EXPECT_TRUE(std::any_of(evs.begin(), evs.end(), [](const auto& e) { return e.data["reason"] == "foreign"; }));
+}
+
+// 같은 디스크를 두 경로로 붙였다(둘째 경로에 첫째 볼륨의 표식): 둘째는 offline 이고 둘 다에 쓰지 않는다.
+TEST(VolumePresence, SameDiskOnTwoPathsUsesOnlyOne) {
+  Env env;
+  const fs::path vol2 = env.tmp.path() / "vol1";
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  const auto cam2 = env.addCamera("rtsp://y/main", "rtsp://y/sub");
+  const int64_t vol_id = env.index->ensureVolume(env.vol, "record");
+  writeMarker(vol2, vol_id);
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol, vol2}, nvr::Uuid::generate()});
+  rec.start();
+  const auto vols = env.index->volumes();
+  ASSERT_EQ(vols.size(), 2u);
+  EXPECT_EQ(vols[0].state, "active");
+  EXPECT_EQ(vols[1].state, "offline");
+  const int64_t t = pastStartUs(600 * kSec, 10 * kSec);
+  recordFile(rec, cam, t);
+  recordFile(rec, cam2, t);
+  rec.stop();
+  EXPECT_EQ(env.index->files().size(), 2u);
+  for (const auto& f : env.index->files()) EXPECT_EQ(f.volume_id, vol_id);
+  ASSERT_EQ(volumeEvents(env).size(), 1u);
+  EXPECT_EQ(volumeEvents(env)[0].data["reason"], "duplicate");
+  EXPECT_EQ(volumeEvents(env)[0].severity, 3);  // 쓸 볼륨이 남아 있다
+}
+
+// 같은 경로에 새 디스크로 바꿨다: offline · 경보(볼륨이 하나뿐이라 녹화가 멈춤 — 심각 4) → 받아들이면 파일이 없는 행은
+// damaged, 증거 잠금 행은 그대로, 표식을 쓰고 바로 녹화한다(리뷰 M1).
+TEST(VolumePresence, ReplacedDiskAlertsAndCanBeAccepted) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  const auto r = recordTwo(env, cam);  // files[0] 잠김
+  fs::rename(env.vol, env.tmp.path() / "vol0-old-disk");
+  fs::create_directories(env.vol);
+
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+  rec.start();
+  EXPECT_EQ(volumeState(env), "offline");
+  const auto evs = volumeEvents(env);
+  ASSERT_EQ(evs.size(), 1u);
+  EXPECT_EQ(evs[0].severity, 4);
+  EXPECT_EQ(evs[0].data["reason"], "replaced");
+  EXPECT_EQ(evs[0].data["recording_stopped"], true);
+
+  const int64_t id = env.index->volumes()[0].id;
+  EXPECT_THROW(rec.acceptVolume(id + 100), std::out_of_range);
+  const auto res = rec.acceptVolume(id);
+  EXPECT_EQ(res.lost, 1);
+  EXPECT_EQ(res.kept_locked, 1);
+  EXPECT_THROW(rec.acceptVolume(id), std::logic_error);  // 이미 쓴다
+  EXPECT_EQ(volumeState(env), "active");
+  EXPECT_EQ(readVolumeMarker(env.vol), id);
+  recordFile(rec, cam, r.t + 120 * kSec);
+  rec.stop();
+
+  const auto files = env.index->files();
+  ASSERT_EQ(files.size(), 3u);
+  EXPECT_EQ(files[0].locked, 1);
+  EXPECT_EQ(files[0].state, "closed");  // 잠긴 행은 그대로
+  EXPECT_EQ(files[1].state, "damaged");
+  EXPECT_EQ(files[2].state, "closed");
+  verifyFile(env, files[2]);
+}
+
+// 다른 볼륨의 표식이 있는 디스크는 받아들이지 않는다.
+TEST(VolumePresence, AcceptRefusesDiskWithAnotherVolumesMarker) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  recordTwo(env, cam);
+  fs::rename(env.vol, env.tmp.path() / "vol0-old-disk");
+  writeMarker(env.vol, 999);
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+  rec.start();
+  EXPECT_THROW(rec.acceptVolume(env.index->volumes()[0].id), std::logic_error);
+  EXPECT_EQ(volumeState(env), "offline");
+  rec.stop();
+}
+
+// 실행 중 표식이 사라졌다: 그 볼륨에 새 세그먼트를 쓰지 않고 offline · 경보 한 번(보존도 다시 경보하지 않는다).
+// 표식이 돌아오면 다시 쓴다(리뷰 M3).
+TEST(VolumePresence, MarkerRemovedWhileRecordingStopsWritingAndAlertsOnce) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub", [](auto& c) { c.recording.segment_seconds = 1; });
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+  rec.start();
+  rec.onStreamInfo(cam, 0, h264Params());
+  const int64_t t = pastStartUs(1800 * kSec, 1200 * kSec);
+  int frame = 0;
+  auto gop = [&] {  // 1초 · IDR 하나
+    for (int i = 0; i < 30; ++i, ++frame) rec.onFrame(cam, 0, h264Frame(t + int64_t{frame} * kSec / 30, i == 0));
+  };
+  gop();
+  gop();
+  ASSERT_TRUE(waitUntil([&] { return env.index->files().size() == 1; }, std::chrono::seconds(10)));
+  const int64_t first = env.index->files()[0].id;
+  ASSERT_TRUE(fs::remove(env.vol / kVolumeMarker));
+  ASSERT_TRUE(waitUntil(
+      [&] {
+        gop();
+        return volumeState(env) == "offline";
+      },
+      std::chrono::seconds(20)));
+  ASSERT_TRUE(waitUntil([&] { return env.index->fileById(first)->state == "closed"; }, std::chrono::seconds(10)));
+  const auto size = env.index->fileById(first)->size;
+  for (int i = 0; i < 5; ++i) gop();
+  StorageManager(*env.index, *env.keys, *env.nvrdb).enforce(nvr::nowUs());
+  ASSERT_EQ(volumeEvents(env).size(), 1u);
+  EXPECT_EQ(volumeEvents(env)[0].data["reason"], "marker_removed");
+  EXPECT_FALSE(fs::exists(env.vol / kVolumeMarker));  // 녹화기가 표식을 다시 만들지 않는다
+  EXPECT_EQ(env.index->files().size(), 1u);
+
+  writeMarker(env.vol, env.index->volumes()[0].id);
+  ASSERT_TRUE(waitUntil(
+      [&] {
+        gop();
+        return env.index->files().size() == 2;
+      },
+      std::chrono::seconds(20)));
+  rec.stop();
+  EXPECT_EQ(volumeState(env), "active");
+  EXPECT_EQ(env.index->fileById(first)->size, size);  // 사라진 동안 그 파일에 더 쓰지 않았다
+  for (const auto& f : env.index->files()) verifyFile(env, f);
 }

@@ -15,6 +15,7 @@
 #include "app/crypto_recovery.h"
 #include "db/repos.h"
 #include "nvrcore/uuid.h"
+#include "nvrstore/event_index.h"
 #include "nvrstore/keys.h"
 #include "record/recorder.h"
 #include "support/test_support.h"
@@ -217,4 +218,58 @@ TEST_F(CryptoFailureTest, RecordingStopsInErrorAndResumesAfterAutomaticReinit) {
   for (const auto& s : segments())
     if (s.file_id == files[1].id) frames += s.frames;
   EXPECT_EQ(frames, (6 + 6 + 10) * 30);
+}
+
+// 녹화: ERROR 동안 큐는 모든 카메라를 합쳐 64 MiB 를 넘지 않는다(카메라마다 가장 오래된 GOP 부터 버림). 복귀하면 남은
+// 큐를 쓰고 버린 양을 recording.gap{reason:crypto} 로 알린다(PRD R15, 리뷰 M4 — 전에는 카메라마다 64 MiB 였다).
+TEST_F(CryptoFailureTest, RecordingQueueDuringErrorIsCappedForAllCamerasTogether) {
+  using namespace rectest;
+  constexpr int64_t kSec = 1'000'000;
+  constexpr size_t kMiB = 1u << 20, kCap = 64 * kMiB;
+  Env env;
+  std::vector<std::string> cams;
+  for (int i = 0; i < 4; ++i) cams.push_back(env.addCamera("rtsp://x/main", "rtsp://x/sub"));
+  record::Recorder rec(*env.nvrdb, *env.index, *env.keys, record::RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+  rec.start();
+  // 1 MiB 프레임 · GOP 5
+  auto bigFrame = [&](int64_t ts, bool key) {
+    auto f = h264Frame(ts, key);
+    f->data.resize(f->data.size() + kMiB, 0x11);
+    return f;
+  };
+  const int64_t t0 = pastStartUs(120 * kSec, 60 * kSec);
+  for (const auto& c : cams) rec.onStreamInfo(c, 0, h264Params());
+
+  kc_test_inject_failure(KC_INJECT_SELFTEST_KAT);
+  EXPECT_NE(kc_selftest(), KC_OK);
+  ASSERT_EQ(kc_get_state(), KC_STATE_ERROR);
+  size_t peak = 0;
+  for (int i = 0; i < 40; ++i) {
+    for (const auto& c : cams) rec.onFrame(c, 0, bigFrame(t0 + i * kSec / 30, i % 5 == 0));
+    peak = std::max(peak, rec.queuedBytes());
+  }
+  EXPECT_LE(peak, kCap);
+  EXPECT_GT(rec.queuedBytes(), kCap / 2);  // 버리기만 하지 않고 상한 가까이 둔다
+  EXPECT_TRUE(env.index->files().empty());  // ERROR 동안 파일 · 행 0
+
+  kc_test_inject_failure(KC_INJECT_NONE);
+  app::CryptoRecovery::Options ro;
+  ro.delay = std::chrono::milliseconds(100);
+  ro.poll = std::chrono::milliseconds(10);
+  app::CryptoRecovery recovery(ro, {});
+  recovery.start();
+  ASSERT_TRUE(waitUntil([] { return kc_get_state() == KC_STATE_APPROVED; }, std::chrono::seconds(30)));
+  ASSERT_TRUE(waitUntil([&] { return rec.queuedBytes() == 0; }, std::chrono::seconds(30)));
+  rec.stop();
+
+  const auto files = env.index->files();
+  ASSERT_EQ(files.size(), cams.size());
+  for (const auto& f : files) verifyFile(env, f);
+  nvr::store::EventIndex::Query q;
+  q.types = {"recording.gap"};
+  const auto gaps = env.index->events().search(q).first;
+  ASSERT_EQ(gaps.size(), 1u);
+  EXPECT_EQ(gaps[0].data["reason"], "crypto");
+  EXPECT_GE(gaps[0].data["dropped_bytes"].get<int64_t>(), static_cast<int64_t>(4 * 40 * kMiB - kCap));
+  EXPECT_GT(gaps[0].data["dropped_gops"].get<int64_t>(), 0);
 }

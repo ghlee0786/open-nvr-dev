@@ -57,8 +57,8 @@ PurgeEstimate estimatePurge(store::RecIndex& index, const store::VolumeRow& v, u
   return out;
 }
 
-StorageManager::StorageManager(store::RecIndex& index, store::KeyRing& keys, db::Database& db)
-    : index_(index), keys_(keys), db_(db) {}
+StorageManager::StorageManager(store::RecIndex& index, store::KeyRing& keys, db::Database& db, auth::AuditLog* audit)
+    : index_(index), keys_(keys), db_(db), audit_(audit) {}
 
 void StorageManager::enforce(int64_t now_us) {
   auto files = index_.files();
@@ -82,10 +82,18 @@ void StorageManager::enforce(int64_t now_us) {
     }
   };
 
-  // offline · 표식이 없는(마운트가 빠진) 볼륨의 파일은 지우지 않는다 — 파일이 없어 보여도 행 · DEK 를 남긴다(PRD R2.6).
+  // offline · drained 볼륨과 표식이 없거나 다른 볼륨 것인(마운트가 빠진 · 바뀐) 볼륨의 파일은 지우지 않는다 — 파일이 없어
+  // 보여도 행 · DEK 를 남긴다(PRD R2.6). 쓰던 볼륨의 표식이 사라지면 offline 으로 두고 한 번 경보한다.
   std::set<int64_t> attached;
-  for (const auto& v : index_.volumes())
-    if (v.state != "offline" && v.state != "drained" && hasVolumeMarker(fromUtf8(v.path))) attached.insert(v.id);
+  for (const auto& v : index_.volumes()) {
+    if (v.state == "offline" || v.state == "drained") continue;
+    if (volumeMarkerMatches(fromUtf8(v.path), v.id)) {
+      attached.insert(v.id);
+      continue;
+    }
+    index_.setVolumeState(v.id, "offline", now_us);
+    reportVolumeOffline(index_.events(), audit_, fromUtf8(v.path), v.id, "marker_removed", false);
+  }
 
   // ① 보존 기간
   std::map<std::string, int> retention;

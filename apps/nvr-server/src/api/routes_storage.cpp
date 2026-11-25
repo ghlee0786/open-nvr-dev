@@ -7,6 +7,7 @@
 #include "api/core_routes.h"
 #include "nvrstore/recindex.h"
 #include "record/paths.h"
+#include "record/recorder.h"
 #include "record/storage_manager.h"
 
 namespace nvr::server::api {
@@ -118,6 +119,38 @@ void registerStorageRoutes(ApiServer& api, RouteContext& d) {
     json out = volumeJson(*after);
     out["will_delete"] = will_delete;
     out["reserve_over_limit"] = over_limit;
+    sendJson(res, 200, out);
+  });
+
+  // {password, reason} → 교체 · 포맷한 디스크를 그 볼륨으로 받아들인다(PRD R2.6 · R12.2): 재인증, 디스크에 파일이 없는 행은
+  // damaged(증거 잠금 행은 그대로), 표식을 쓰고 active 로 돌려 녹화를 시작한다. 감사 storage.volume_accept.
+  api.route("POST", "/api/v1/storage/volumes/:id/accept", "storage.manage", [&d](const Request& req, Response& res,
+                                                                                const auth::Principal& p) {
+    if (!d.recindex || !d.recorder) return sendError(res, 404, "not_found", "녹화기가 없는 구성이다");
+    const std::string sid = req.path_params.at("id");
+    int64_t id = 0;
+    if (std::from_chars(sid.data(), sid.data() + sid.size(), id).ptr != sid.data() + sid.size())
+      return sendError(res, 404, "not_found", "볼륨이 없다");
+    const auto before = findVolume(*d.recindex, id);
+    if (!before) return sendError(res, 404, "not_found", "볼륨이 없다");
+    const json b = body(req);
+    const std::string reason = b.value("reason", "");
+    if (reason.empty()) return sendError(res, 400, "bad_request", "reason 이 필요하다", {{"field", "reason"}});
+    if (!reauthenticate(d, req, res, p, b.value("password", ""), "storage.volume_accept", before->path)) return;
+    record::VolumeAcceptResult r;
+    try {
+      r = d.recorder->acceptVolume(id);
+    } catch (const std::out_of_range& e) {
+      return sendError(res, 404, "not_found", e.what());
+    } catch (const std::logic_error& e) {
+      auditAdmin(d, req, p, "storage.volume_accept", before->path, "denied", e.what(), {{"reason", reason}});
+      return sendError(res, 409, "conflict", e.what(), {{"current", before->state}});
+    }
+    const json detail = {{"reason", reason}, {"lost", r.lost}, {"kept_locked", r.kept_locked}, {"before", before->state}};
+    auditAdmin(d, req, p, "storage.volume_accept", before->path, "ok", "", detail);
+    json out = volumeJson(*findVolume(*d.recindex, id));
+    out["lost"] = r.lost;
+    out["kept_locked"] = r.kept_locked;
     sendJson(res, 200, out);
   });
 

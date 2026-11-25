@@ -406,8 +406,10 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   // camera.event_unavailable 은 events.db 에 둔다(GET /events).
   onvif::wirePullPoint(onvif, *db, events, [&cluster] { return cluster.isActive(); });
 
-  record::Recorder recorder(*db, *index, keyring, record::RecorderOptions{cfg.volumes, *nvr::Uuid::parse(node_uuid)});
-  record::StorageManager storage(*index, keyring, *db);
+  record::RecorderOptions rec_opts{cfg.volumes, *nvr::Uuid::parse(node_uuid)};
+  rec_opts.audit = &audit;
+  record::Recorder recorder(*db, *index, keyring, rec_opts);
+  record::StorageManager storage(*index, keyring, *db, &audit);
   live::LiveHub hub(sessions, cfg.live.gop_cache_max_ms);
   routes.recorder = &recorder;
   routes.storage = &storage;

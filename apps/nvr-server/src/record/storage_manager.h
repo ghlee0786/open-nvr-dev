@@ -17,9 +17,17 @@ struct PurgeEstimate {
 PurgeEstimate estimatePurge(nvr::store::RecIndex& index, const nvr::store::VolumeRow& v, uint64_t capacity,
                             uint64_t available);
 
+}  // namespace nvr::server::record
+namespace nvr::server::auth {
+class AuditLog;
+}
+namespace nvr::server::record {
+
 class StorageManager {
  public:
-  StorageManager(nvr::store::RecIndex& index, nvr::store::KeyRing& keys, db::Database& db);
+  // audit: 볼륨 offline 경보의 감사(없으면 이벤트 · 로그만)
+  StorageManager(nvr::store::RecIndex& index, nvr::store::KeyRing& keys, db::Database& db,
+                 auth::AuditLog* audit = nullptr);
 
   // ① 카메라별 retention_days 를 넘긴 파일 ② 볼륨 사용률 > max_use_pct 또는 여유 < reserve_gb 이면 오래된 파일부터.
   // 열린(open) 파일과 잠긴(locked) 파일은 지우지 않는다.
@@ -29,6 +37,7 @@ class StorageManager {
   nvr::store::RecIndex& index_;
   nvr::store::KeyRing& keys_;
   db::Database& db_;
+  auth::AuditLog* audit_;
 };
 
 }  // namespace nvr::server::record
