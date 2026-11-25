@@ -33,6 +33,8 @@ const QString kPassword = QStringLiteral("비밀번호-Secret#1");
 struct Cluster {
   FakeHttpServer a, b;
   int logins_a = 0, logins_b = 0;
+  QList<QByteArray> dead_tokens;  // "Bearer …" — 서버가 끝낸 세션
+  bool server_locked = false;
 
   Cluster() {
     test::tempDataDir();  // 시험마다 새 nodes.json
@@ -61,6 +63,12 @@ struct Cluster {
                                   {"cluster", {{"nodes", nodes(name)}}}});
     });
     s.route("GET", "/api/v1/events/stream", [](const auto&) { return Response::sseStream(); });
+    // 서버처럼 — 토큰이 살아 있으면 200(잠겼으면 423), 아니면 401
+    s.route("GET", "/api/v1/me", [this](const FakeHttpServer::Request& r) {
+      if (dead_tokens.contains(r.header("Authorization"))) return Response::error(401, "unauthorized", QStringLiteral("끝난 세션"));
+      if (server_locked) return Response::error(423, "session_locked", QStringLiteral("세션이 잠겼다"));
+      return Response::json(200, {{"user", {{"id", "u1"}}}});
+    });
     s.route("GET", "/api/v1/ping", [](const auto&) { return Response::json(200, {{"pong", true}}); });
   }
 };
@@ -306,6 +314,119 @@ TEST(Session, FailoverRetriesWithBackoffUntilANodeReturns) {
   ASSERT_TRUE(waitFor([&] { return restored.count() == 1; }, 30000));
   EXPECT_EQ(sm.activeUrl(), c.b.url());
   EXPECT_FALSE(states(st).contains(State::LoggedOut));
+}
+
+// 잠긴 동안(PRD R7.7 · R8.6): 끊겨도 저장한 비밀번호로 새 세션을 만들지 않는다 — 같은 토큰이 살아 있으면(잠긴 채 423 포함) 그대로 잇는다
+TEST(Session, LockedReconnectKeepsSameSessionWithoutPassword) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  QSignalSpy restored(&sm, &SessionManager::sessionRestored);
+  sm.setLocked(true);
+  c.server_locked = true;
+  ASSERT_TRUE(waitFor([&] { return c.a.sseClientCount() == 1; }));
+  c.a.close();
+  ASSERT_TRUE(waitFor([&] { return sm.state() == State::Reconnecting; }, 15000));
+  QTest::qWait(3000);  // B 는 살아 있다 — 전에는 여기서 B 에 새 로그인했다
+  EXPECT_EQ(c.logins_b, 0);
+  ASSERT_TRUE(c.a.restart());
+  ASSERT_TRUE(waitFor([&] { return sm.state() == State::Online; }, 20000));
+  EXPECT_EQ(restored.count(), 1);
+  EXPECT_EQ(sm.rest()->token(), "tok-A-1");
+  EXPECT_FALSE(sm.sessionEnded());
+  EXPECT_EQ(c.logins_a + c.logins_b, 1);
+  ASSERT_TRUE(waitFor([&] { return c.a.sseClientCount() == 1; }, 15000));  // 알람(SSE)이 다시 온다
+  for (const FakeHttpServer* s : {&c.a, &c.b})
+    for (const auto& r : s->requests("GET", "/api/v1/me")) EXPECT_TRUE(r.body.isEmpty());
+}
+
+// 다른 노드가 같은 세션을 알면(복제) 그 노드로 잇는다
+TEST(Session, LockedFailoverToNodeThatKnowsTheSession) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  sm.setLocked(true);
+  c.b.route("GET", "/api/v1/me", [](const auto&) { return Response::error(423, "session_locked", QStringLiteral("세션이 잠겼다")); });
+  c.a.close();
+  ASSERT_TRUE(waitFor([&] { return sm.state() == State::Online && sm.activeUrl() == c.b.url(); }, 20000));
+  EXPECT_EQ(sm.rest()->token(), "tok-A-1");
+  EXPECT_EQ(c.logins_a + c.logins_b, 1);
+}
+
+// 잠긴 동안 세션이 끝나면(관리 세션의 유휴 종료 · 강제 로그아웃) 되살리지 않고, 풀 때 입력한 비밀번호로만 새로 로그인한다
+TEST(Session, LockedSessionEndWaitsForPassword) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  QSignalSpy failed(&sm, &SessionManager::loginFailed);
+  sm.setLocked(true);
+  c.dead_tokens << "Bearer tok-A-1";
+  c.a.route("GET", "/api/v1/ping", [&](const FakeHttpServer::Request& r) {
+    return c.dead_tokens.contains(r.header("Authorization")) ? Response::error(401, "unauthorized", QStringLiteral("끝난 세션"))
+                                                             : Response::json(200, {{"pong", true}});
+  });
+  const auto r = call(sm.rest(), "GET", "/api/v1/ping");  // 401 — 조용한 재로그인을 하지 않는다
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 401);
+  ASSERT_TRUE(waitFor([&] { return sm.sessionEnded(); }));
+  EXPECT_EQ(sm.state(), State::Reconnecting);
+  const auto probes = c.a.requests().size() + c.b.requests().size();
+  QTest::qWait(2500);
+  EXPECT_EQ(c.a.requests().size() + c.b.requests().size(), probes);  // 끝난 토큰을 되풀이해 보내지 않는다
+  EXPECT_EQ(c.logins_a + c.logins_b, 1);
+  EXPECT_EQ(failed.count(), 0);
+
+  // 틀린 비밀번호 — 잠긴 채 그대로
+  std::optional<ApiError> out;
+  sm.unlockWithLogin("틀림", [&](ApiError e) { out = e; });
+  ASSERT_TRUE(waitFor([&] { return out.has_value(); }, 15000));
+  EXPECT_EQ(out->http_status, 401);
+  EXPECT_EQ(sm.state(), State::Reconnecting);
+  EXPECT_TRUE(sm.sessionEnded());
+  EXPECT_TRUE(sm.isLocked());
+  EXPECT_EQ(failed.count(), 0);
+  // 맞는 비밀번호 — 새 세션
+  QSignalSpy restored(&sm, &SessionManager::sessionRestored);
+  out.reset();
+  sm.unlockWithLogin(kPassword, [&](ApiError e) { out = e; });
+  ASSERT_TRUE(waitFor([&] { return out.has_value(); }, 15000));
+  EXPECT_TRUE(out->code.isEmpty()) << out->code.toStdString();
+  EXPECT_EQ(sm.state(), State::Online);
+  EXPECT_FALSE(sm.sessionEnded());
+  EXPECT_FALSE(sm.isLocked());
+  EXPECT_EQ(restored.count(), 1);
+  EXPECT_EQ(c.logins_a, 2);
+  EXPECT_EQ(sm.rest()->token(), "tok-A-2");
+}
+
+// 잠금이 아니면 전과 같다 — 저장한 자격으로 다른 노드에 다시 로그인한다(위 FailoverToNodeBWithoutLoggingOut 과 같은 길)
+TEST(Session, UnlockedAgainFailsOverNormally) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  sm.setLocked(true);
+  sm.setLocked(false);
+  c.a.close();
+  ASSERT_TRUE(waitFor([&] { return sm.state() == State::Online && sm.activeUrl() == c.b.url(); }, 20000));
+  EXPECT_EQ(c.logins_b, 1);
+}
+
+// REST 423 · SSE session locked 는 "서버가 잠근 것 같다" 로 알린다
+TEST(Session, LockHintsFromRestAndSse) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  QSignalSpy hint(&sm, &SessionManager::lockHinted);
+  c.a.route("GET", "/api/v1/locked", [](const auto&) { return Response::error(423, "session_locked", QStringLiteral("세션이 잠겼다")); });
+  c.a.route("POST", "/api/v1/other", [](const auto&) { return Response::error(423, "account_locked", QStringLiteral("계정 잠김")); });
+  call(sm.rest(), "POST", "/api/v1/other", std::make_optional<json>(json::object()));
+  EXPECT_EQ(hint.count(), 0);
+  call(sm.rest(), "GET", "/api/v1/locked");
+  EXPECT_EQ(hint.count(), 1);
+  ASSERT_TRUE(waitFor([&] { return c.a.sseClientCount() == 1; }));
+  c.a.pushSse("session", {{"state", "unlocked"}});
+  c.a.pushSse("session", {{"state", "locked"}});
+  ASSERT_TRUE(waitFor([&] { return hint.count() == 2; }));
 }
 
 TEST(Session, NotActive503StartsFailover) {

@@ -127,6 +127,8 @@ void RestClient::send(std::shared_ptr<Call> call) {
       if (sent_base == base_) emit connectionLost(r.error);
     } else if (status == 503 && r.error.code == QLatin1String("not_active")) {
       emit notActive(r.error);
+    } else if (status == 423 && r.error.code == QLatin1String("session_locked")) {
+      emit sessionLocked();
     } else if (status == 401) {
       emit unauthorized();
       if (self && call->attempt == 0 && recovery_) {

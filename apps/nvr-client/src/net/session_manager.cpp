@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include <QFile>
+#include <QPointer>
 #include <QSaveFile>
 #include <QTimer>
 
@@ -76,7 +77,11 @@ SessionManager::SessionManager(QObject* parent)
       backoff_(new QTimer(this)) {
   backoff_->setSingleShot(true);
   connect(backoff_, &QTimer::timeout, this, [this] {
-    if (state_ == State::Reconnecting) attempt(Purpose::Failover, failoverCandidates(), 0, {});
+    if (state_ == State::Reconnecting) runFailover();
+  });
+  connect(rest_, &RestClient::sessionLocked, this, &SessionManager::lockHinted);
+  connect(sse_, &SseClient::event, this, [this](const SseEvent& ev) {
+    if (ev.event == QLatin1String("session") && ev.data.is_object() && ev.data.value("state", json()) == json("locked")) emit lockHinted();
   });
   connect(rest_, &RestClient::connectionLost, this, [this] { startFailover(); });
   connect(rest_, &RestClient::notActive, this, [this] { startFailover(); });
@@ -85,6 +90,14 @@ SessionManager::SessionManager(QObject* parent)
   // 401(토큰 만료) — 같은 자격 증명으로 조용히 다시 로그인하고 원래 요청을 한 번 다시 보낸다.
   rest_->setAuthRecovery([this](RestClient::Resume resume) {
     if (state_ != State::Online) return false;
+    // 잠긴 동안 세션이 끝났다 — 저장한 비밀번호로 되살리지 않는다. 풀 때 비밀번호를 받아 로그인한다.
+    if (locked_) {
+      ++gen_;
+      sse_->stop();
+      setState(State::Reconnecting);
+      setSessionEnded(true);
+      return false;
+    }
     held_.push_back(std::move(resume));
     if (!refreshing_) {
       refreshing_ = true;
@@ -137,6 +150,8 @@ void SessionManager::clearSession() {
   url_ = QUrl();
   rest_->setToken({});
   rounds_ = 0;
+  locked_ = false;
+  session_ended_ = false;
 }
 
 void SessionManager::failLogin(const ApiError& error) {
@@ -233,7 +248,113 @@ void SessionManager::startFailover() {
   sse_->stop();
   rounds_ = 0;
   setState(State::Reconnecting);
-  if (state_ == State::Reconnecting) attempt(Purpose::Failover, failoverCandidates(), 0, {});
+  if (state_ == State::Reconnecting) runFailover();
+}
+
+void SessionManager::runFailover() {
+  if (locked_)
+    probe(failoverCandidates(), 0);
+  else
+    attempt(Purpose::Failover, failoverCandidates(), 0, {});
+}
+
+void SessionManager::probe(std::vector<QUrl> candidates, size_t index) {
+  if (session_ended_) return;
+  if (index >= candidates.size()) {
+    backoff_->start(kBackoffMs[std::min<int>(rounds_++, static_cast<int>(std::size(kBackoffMs)) - 1)]);
+    return;
+  }
+  const QUrl url = candidates[index];
+  if (!isSecure(url)) return probe(std::move(candidates), index + 1);
+  const quint64 g = gen_;
+  auth_->setBaseUrl(url);
+  auth_->setTimeoutMs(rest_->timeoutMs());
+  auth_->setToken(rest_->token());
+  auth_->get(QStringLiteral("/api/v1/me"), [this, g, candidates = std::move(candidates), index, url](ApiResult r) mutable {
+    if (g != gen_) return;
+    if (r.ok || r.status == 403 || (r.status == 423 && r.error.code == QLatin1String("session_locked"))) return resumeOn(url);
+    // 로그인한 노드가 토큰을 모른다고 하면 세션이 끝난 것이다 — 끝난 토큰을 되풀이해 보내지 않는다
+    if (r.status == 401 && url == url_) return setSessionEnded(true);
+    probe(std::move(candidates), index + 1);
+  });
+  auth_->setToken({});
+}
+
+void SessionManager::resumeOn(const QUrl& url) {
+  const bool moved = url != url_;
+  url_ = url;
+  rest_->setBaseUrl(url);
+  sse_->setBaseUrl(url);
+  rounds_ = 0;
+  backoff_->stop();
+  sse_->start();
+  setState(State::Online);
+  if (moved) emit failedOver(activeNodeId(), url, QStringLiteral("노드 %1 로 전환됨").arg(url.authority()));
+  emit sessionRestored();
+}
+
+void SessionManager::setSessionEnded(bool ended) {
+  if (session_ended_ == ended) return;
+  session_ended_ = ended;
+  emit sessionEndedChanged();
+}
+
+void SessionManager::unlockAttempt(std::vector<QUrl> candidates, size_t index, const QString& password,
+                                   std::function<void(ApiError)> done, ApiError last) {
+  if (index >= candidates.size()) return done(last);
+  const QUrl url = candidates[index];
+  if (!isSecure(url)) return unlockAttempt(std::move(candidates), index + 1, password, std::move(done), std::move(last));
+  const quint64 g = gen_;
+  auth_->setBaseUrl(url);
+  auth_->setTimeoutMs(rest_->timeoutMs());
+  auth_->post(QStringLiteral("/api/v1/auth/login"), json(nvr::dto::LoginRequest{ss(user_), ss(password)}),
+              [this, g, candidates = std::move(candidates), index, url, password, done = std::move(done)](ApiResult r) mutable {
+                if (g != gen_) return done(offlineError());
+                if (r.ok) {
+                  try {
+                    auto resp = r.body.get<nvr::dto::LoginResponse>();
+                    if (!resp.token.empty()) {
+                      password_ = password;
+                      locked_ = false;
+                      setSessionEnded(false);
+                      onLoginOk(Purpose::Failover, url, resp);
+                      return done({});
+                    }
+                  } catch (const json::exception&) {
+                  }
+                  r.error = {r.status, QStringLiteral("bad_json"), QStringLiteral("로그인 응답 형식이 틀렸다")};
+                }
+                // 서버가 자격을 거절했으면 다른 노드도 같다. 연결 · 신뢰 실패 · 503 만 다음 노드로.
+                if (r.status != 0 && r.status != 503) return done(r.error);
+                unlockAttempt(std::move(candidates), index + 1, password, std::move(done), r.error);
+              });
+}
+
+void SessionManager::setLocked(bool locked) {
+  if (locked_ == locked) return;
+  locked_ = locked;
+  if (!locked) return setSessionEnded(false);
+  // 잠그기 전에 시작한 조용한 재로그인 · 장애 조치 로그인의 답은 버린다
+  if (refreshing_) {
+    ++gen_;
+    refreshing_ = false;
+    releaseHeld(offlineError());
+  } else if (state_ == State::Reconnecting) {
+    ++gen_;
+    backoff_->stop();
+    runFailover();
+  }
+}
+
+void SessionManager::unlockWithLogin(const QString& password, std::function<void(ApiError)> done) {
+  if (!locked_ || state_ != State::Reconnecting) return done(offlineError());
+  ++gen_;  // 진행 중이던 확인(probe)의 답을 버린다
+  backoff_->stop();
+  // 실패하면 하던 대로 — 세션이 끝났으면 기다리고, 아니면 다시 확인한다
+  unlockAttempt(failoverCandidates(), 0, password, [self = QPointer<SessionManager>(this), done = std::move(done)](ApiError e) {
+    if (self && !e.code.isEmpty() && self->locked_ && self->state_ == State::Reconnecting && !self->session_ended_) self->backoff_->start(kBackoffMs[0]);
+    done(e);
+  }, offlineError());
 }
 
 void SessionManager::reportConnectionLost(const QString&) { startFailover(); }

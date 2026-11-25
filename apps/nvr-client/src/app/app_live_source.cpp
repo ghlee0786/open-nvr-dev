@@ -261,7 +261,10 @@ void AppLiveSource::connectMedia(Live& l, const QString& host, quint16 port, con
             if (!l || (stream_id != 0 && stream_id != l->stream_id)) return;  // 앞 단계 스트림의 늦은 오류
             if (code == QLatin1String("session_locked")) {
               // 열린 연결의 알림(stream_id 0) — 연결은 그대로다. 서버가 잠금 방식대로 멈추고 풀리면 이어 보낸다.
-              if (stream_id == 0 && l->ready) return;
+              // 클라이언트가 모르는 잠금이면 덮개를 띄우게 알린다.
+              session_->notifyLockHint();
+              l = find(id, gen);  // 신호를 받은 쪽이 라이브를 닫았을 수 있다
+              if (!l || (stream_id == 0 && l->ready)) return;
               return waitUnlock(*l, message);
             }
             if (code == QLatin1String("unauthorized")) return fail(*l, Conn::AuthFailed, message);

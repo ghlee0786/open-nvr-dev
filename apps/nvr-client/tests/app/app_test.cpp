@@ -662,7 +662,9 @@ TEST_F(AppTest, SessionLockKeepsOpenLive) {
   const auto opens = [&] { return media_a.receivedOf(MsgType::OpenLive).size(); };
   const auto h = hellos(), o = opens();
 
+  QSignalSpy hint(app.session(), &net::SessionManager::lockHinted);
   media_a.setSessionLock(QStringLiteral("operation"));
+  EXPECT_TRUE(waitFor([&] { return hint.count() >= 1; }, kWaitMs));  // 잠금 덮개를 띄울지 확인하게
   QTest::qWait(1500);  // 끊고 다시 붙는다면 첫 백오프(1초)까지
   for (int c : {0, 1}) EXPECT_EQ(conn(app, 0, c), Conn::Live) << c;
   uint64_t shown = displayed(app, 0, 0);

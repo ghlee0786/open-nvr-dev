@@ -69,6 +69,16 @@ class SessionManager : public QObject {
   void reportConnectionLost(const QString& reason);
   // 잠긴 세션을 풀었다(LockManager 가 POST /auth/unlock 성공 뒤 부른다) → unlocked()
   void notifyUnlocked() { emit unlocked(); }
+  // 잠금 덮개가 있는 동안(LockManager 가 알린다)은 저장한 비밀번호로 다시 로그인하지 않는다 — 새 세션은 잠겨 있지 않다(PRD R7.7 ·
+  // R8.6 「잠긴 세션은 잠긴 채로 이어진다」). 끊기면 지금 토큰이 살아 있는지만 확인해 같은 세션을 잇는다.
+  void setLocked(bool locked);
+  bool isLocked() const { return locked_; }
+  // 잠긴 동안 세션이 끝난 것을 알았다(서버가 토큰을 401 로 거절) — 풀 때 입력한 비밀번호로 새로 로그인해야 한다
+  bool sessionEnded() const { return session_ended_; }
+  // 잠금 풀기 + 새 로그인. done 의 code 가 비면 성공(Online).
+  void unlockWithLogin(const QString& password, std::function<void(ApiError)> done);
+  // 서버가 이 세션을 잠근 것 같다(REST 423 · SSE session · Media session_locked) → lockHinted()
+  void notifyLockHint() { emit lockHinted(); }
 
  signals:
   void stateChanged(nvr::client::net::SessionManager::State state);
@@ -77,6 +87,8 @@ class SessionManager : public QObject {
   void failedOver(const QString& node_id, const QUrl& url, const QString& notice);
   void sessionRestored();
   void unlocked();
+  void lockHinted();
+  void sessionEndedChanged();
   void sseEvent(const nvr::client::net::SseEvent& ev);
 
  private:
@@ -86,6 +98,13 @@ class SessionManager : public QObject {
   void attempt(Purpose purpose, std::vector<QUrl> candidates, size_t index, ApiError last);
   void onLoginOk(Purpose purpose, const QUrl& url, const nvr::dto::LoginResponse& r);
   void startFailover();
+  // 장애 조치 한 바퀴 — 잠긴 동안이면 로그인 대신 probe
+  void runFailover();
+  // 지금 토큰으로 GET /me — 살아 있는 노드(200 · 423 · 403)면 같은 세션을 잇는다
+  void probe(std::vector<QUrl> candidates, size_t index);
+  void resumeOn(const QUrl& url);
+  void setSessionEnded(bool ended);
+  void unlockAttempt(std::vector<QUrl> candidates, size_t index, const QString& password, std::function<void(ApiError)> done, ApiError last);
   std::vector<QUrl> failoverCandidates() const;
   void releaseHeld(std::optional<ApiError> err);
   void clearSession();
@@ -104,6 +123,7 @@ class SessionManager : public QObject {
   quint64 gen_ = 0;  // login · logout 마다 올려 늦게 도착한 응답을 버린다
   int rounds_ = 0;
   bool refreshing_ = false;
+  bool locked_ = false, session_ended_ = false;
   std::vector<RestClient::Resume> held_;
 };
 
