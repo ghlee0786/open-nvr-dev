@@ -4,6 +4,8 @@
 // nvr-server --import-node-cert 로 넣는다. 다른 CA · 피어 목록 밖 node_id · 옛 공유 비밀 헤더는 어디서도 통하지 않는다.
 // 임대 · 하트비트는 설정으로 줄인다.
 #include <gtest/gtest.h>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
 
 #include <sqlite3.h>
 
@@ -49,6 +51,26 @@ Reply peerHttp(uint16_t port, const tpki::PemPair& as, const fs::path& ca, const
   if (!r) return out;
   out.status = r->status;
   out.body = json::parse(r->body, nullptr, false);
+  return out;
+}
+
+// pair 의 인증서를 같은 CA 가 서명한 "한 시간 전에 끝난" 인증서로 바꿔 <이름>.expired.crt 에 쓴다(키는 그대로).
+tpki::PemPair expiredCopy(const tpki::PemPair& pair, const tpki::Pki& pki) {
+  auto open = [](const fs::path& p, const char* mode) { return BIO_new_file(nvr::test::utf8Path(p).c_str(), mode); };
+  BIO* c = open(pair.cert, "rb");
+  BIO* k = open(pki.ca_key, "rb");
+  X509* x = c ? PEM_read_bio_X509(c, nullptr, nullptr, nullptr) : nullptr;
+  EVP_PKEY* ca = k ? PEM_read_bio_PrivateKey(k, nullptr, nullptr, nullptr) : nullptr;
+  tpki::PemPair out{fs::path(pair.cert).replace_extension(".expired.crt"), pair.key};
+  bool ok = x && ca && X509_gmtime_adj(X509_getm_notAfter(x), -3600) && X509_sign(x, ca, EVP_sha256()) > 0;
+  BIO* w = ok ? open(out.cert, "wb") : nullptr;
+  ok = w && PEM_write_bio_X509(w, x) == 1;
+  BIO_free(w);
+  BIO_free(k);
+  BIO_free(c);
+  X509_free(x);
+  EVP_PKEY_free(ca);
+  if (!ok) throw std::runtime_error("만료 인증서를 만들지 못했다");
   return out;
 }
 
@@ -218,6 +240,8 @@ TEST_F(Failover, NodeLinkAcceptsOnlyListedNodeCertificates) {
   EXPECT_EQ(peerHttp(qa, pki_.nodes.at("node-b"), pki_.ca_cert, "/api/v1/cluster/oplog?after=0").status, 200);
   EXPECT_EQ(peerHttp(qa, other.nodes.at("node-b"), pki_.ca_cert, "/api/v1/cluster/oplog?after=0").status, 0);
   EXPECT_EQ(peerHttp(qa, pki_.nodes.at("node-x"), pki_.ca_cert, "/api/v1/cluster/oplog?after=0").status, 0);
+  // 만료된 노드 인증서 — 같은 CA · 같은 node_id 여도 끊긴다.
+  EXPECT_EQ(peerHttp(qa, expiredCopy(pki_.nodes.at("node-b"), pki_), pki_.ca_cert, "/api/v1/cluster/oplog?after=0").status, 0);
   {
     httplib::SSLClient raw("127.0.0.1", qa);  // 클라이언트 인증서 없이 옛 공유 비밀 헤더만
     raw.enable_server_certificate_verification(false);
@@ -235,6 +259,7 @@ TEST_F(Failover, NodeLinkAcceptsOnlyListedNodeCertificates) {
   // 증인: REST · Media 없이 노드 간 포트만, member 의 인증서로만.
   EXPECT_FALSE(listening(w_->apiPort()));
   EXPECT_FALSE(listening(w_->mediaPort()));
+  EXPECT_EQ(listeningPorts(w_->pid()), std::vector<uint16_t>{w_->peerPort()});
   EXPECT_EQ(peerHttp(w_->peerPort(), pki_.nodes.at("node-a"), pki_.ca_cert, "/api/v1/system/health").status, 200);
   EXPECT_EQ(peerHttp(w_->peerPort(), pki_.nodes.at("node-x"), pki_.ca_cert, "/api/v1/system/health").status, 0);
 }

@@ -40,6 +40,11 @@ std::string expected(const char* name) {
   return s;
 }
 
+std::vector<uint16_t> sorted(std::vector<uint16_t> v) {
+  std::sort(v.begin(), v.end());
+  return v;
+}
+
 class Routes : public ::testing::Test {
  protected:
   // 떠 있던 서버를 내린 뒤 같은 설정으로 --print-routes 를 돌린다.
@@ -61,6 +66,8 @@ TEST_F(Routes, SingleConfigOpensRestAndMediaOnlyAndHasNoClusterRoutes) {
   EXPECT_TRUE(listening(s.apiPort()));
   EXPECT_TRUE(listening(s.mediaPort()));
   EXPECT_FALSE(listening(s.peerPort()));
+  // 프로세스의 수신 소켓 전체가 기대 목록과 같다 — 모르는 포트를 열지 않는다(R21.5 포트).
+  EXPECT_EQ(listeningPorts(s.pid()), sorted({s.apiPort(), s.mediaPort()}));
   std::string token;
   ASSERT_TRUE(waitUntil([&] { return !(token = s.login(kAdminUser, kAdminPw)).empty(); }, 30s)) << s.output();
   // 등록되지 않은 경로는 인증과 상관없이 404 다.
@@ -96,6 +103,7 @@ TEST_F(Routes, HaConfigAddsMutualTlsPeerPort) {
   EXPECT_TRUE(listening(s.apiPort()));
   EXPECT_TRUE(listening(s.mediaPort()));
   EXPECT_TRUE(waitUntil([&] { return listening(s.peerPort()); }, 10s));
+  EXPECT_EQ(listeningPorts(s.pid()), sorted({s.apiPort(), s.mediaPort(), s.peerPort()}));
 
   const std::string got = printRoutes(s);
   EXPECT_NE(got.find("listen peer_port mtls"), std::string::npos);

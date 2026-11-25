@@ -4,6 +4,12 @@
 #include <openssl/pem.h>
 #include <openssl/x509v3.h>
 
+#ifdef _WIN32
+// httplib(winsock2) 뒤에 온다 — server_env.h 가 먼저 넣는다.
+#include <iphlpapi.h>
+#endif
+
+#include <algorithm>
 #include <csignal>
 #include <ctime>
 #include <fstream>
@@ -105,6 +111,61 @@ bool listening(uint16_t port) {
   s.connect({asio::ip::make_address("127.0.0.1"), port}, ec);
   return !ec;
 }
+
+#ifdef _WIN32
+namespace {
+template <typename Table>
+void addListeners(ULONG family, int pid, std::vector<uint16_t>& out) {
+  ULONG size = 0;
+  std::vector<uint8_t> buf;
+  DWORD rc = ERROR_INSUFFICIENT_BUFFER;
+  while (rc == ERROR_INSUFFICIENT_BUFFER) {  // 그 사이에 표가 커질 수 있다
+    buf.resize(size);
+    rc = GetExtendedTcpTable(buf.empty() ? nullptr : buf.data(), &size, FALSE, family, TCP_TABLE_OWNER_PID_LISTENER, 0);
+  }
+  if (rc != NO_ERROR) throw std::runtime_error("GetExtendedTcpTable 실패: " + std::to_string(rc));
+  const auto* t = reinterpret_cast<const Table*>(buf.data());
+  for (DWORD i = 0; i < t->dwNumEntries; ++i)
+    if (t->table[i].dwOwningPid == static_cast<DWORD>(pid)) out.push_back(ntohs(static_cast<u_short>(t->table[i].dwLocalPort)));
+}
+}  // namespace
+
+std::vector<uint16_t> listeningPorts(int pid) {
+  std::vector<uint16_t> out;
+  addListeners<MIB_TCPTABLE_OWNER_PID>(AF_INET, pid, out);
+  addListeners<MIB_TCP6TABLE_OWNER_PID>(AF_INET6, pid, out);
+  std::sort(out.begin(), out.end());
+  out.erase(std::unique(out.begin(), out.end()), out.end());
+  return out;
+}
+#else
+std::vector<uint16_t> listeningPorts(int pid) {
+  const fs::path proc = fs::path("/proc") / std::to_string(pid);
+  std::vector<std::string> inodes;  // 이 프로세스가 연 소켓
+  for (const auto& e : fs::directory_iterator(proc / "fd")) {
+    std::error_code ec;
+    const std::string to = fs::read_symlink(e.path(), ec).string();
+    if (!ec && to.rfind("socket:[", 0) == 0) inodes.push_back(to.substr(8, to.size() - 9));
+  }
+  std::vector<uint16_t> out;
+  for (const char* table : {"tcp", "tcp6"}) {
+    std::istringstream in(readAll(proc / "net" / table));
+    std::string line;
+    std::getline(in, line);  // 머리줄
+    while (std::getline(in, line)) {
+      // sl local remote st tx:rx tr:when retrnsmt uid timeout inode — 상태 0A 가 LISTEN
+      std::istringstream f(line);
+      std::string sl, local, remote, st, txrx, tr, retr, uid, timeout, inode;
+      if (!(f >> sl >> local >> remote >> st >> txrx >> tr >> retr >> uid >> timeout >> inode) || st != "0A") continue;
+      if (std::find(inodes.begin(), inodes.end(), inode) == inodes.end()) continue;
+      out.push_back(static_cast<uint16_t>(std::stoul(local.substr(local.rfind(':') + 1), nullptr, 16)));
+    }
+  }
+  std::sort(out.begin(), out.end());
+  out.erase(std::unique(out.begin(), out.end()), out.end());
+  return out;
+}
+#endif
 
 bool waitUntil(const std::function<bool()>& pred, std::chrono::milliseconds timeout) {
   const auto end = std::chrono::steady_clock::now() + timeout;

@@ -62,6 +62,8 @@ bool waitUntil(const std::function<bool()>& pred, std::chrono::milliseconds time
 
 // 127.0.0.1:port 가 TCP 연결을 받는가(수신 소켓이 있는가)
 bool listening(uint16_t port);
+// 프로세스 pid 가 연 TCP 수신 소켓의 포트(IPv4 · IPv6, 정렬 · 중복 없음)
+std::vector<uint16_t> listeningPorts(int pid);
 
 // nvr-server 자식 프로세스. dir 아래에 nvr-server.json · data · logs · server.out 을 둔다.
 // 비밀번호 반복 수는 1000 으로 줄이고, 키 저장소는 testKeyStoreConfig(), 주소는 127.0.0.1 · 포트(api_port · media_port ·
@@ -78,6 +80,7 @@ class ServerProcess {
   void start();
   void kill();
   bool running();
+  int pid() const { return proc_->pid(); }
 
   uint16_t apiPort() const { return api_port_; }
   uint16_t mediaPort() const { return media_port_; }

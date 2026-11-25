@@ -13,6 +13,9 @@ nvr_server_test(nvr_server_integration_test
 # NVR_CERT_DIR — 인증 구성 기대 목록(routes-<구성>.txt, PRD R21.5)
 target_compile_definitions(nvr_server_integration_test PRIVATE NVR_SERVER_EXE="$<TARGET_FILE:nvr-server>"
   NVR_CERT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../certification")
+if(WIN32)
+  target_link_libraries(nvr_server_integration_test PRIVATE iphlpapi)  # listeningPorts(GetExtendedTcpTable)
+endif()
 add_dependencies(nvr_server_integration_test nvr-server)
 # 네트워크 시험 묶음(라벨 net) — scripts/check-parallel.ps1 이 슬롯 여러 개로 동시에 돌려 포트 격리를 증명한다.
 set_property(DIRECTORY PROPERTY LABELS net)
