@@ -26,6 +26,7 @@ constexpr const char* kHashScheme = "pbkdf2-sha256";
 constexpr int64_t kUsPerSec = 1000000;
 constexpr size_t kHistoryKeep = 3;  // 재사용을 막는 최근 비밀번호 수(지금 것 포함)
 constexpr int64_t kReuseWindowUs = 60 * kUsPerSec;  // auth.token_reuse 묶음 창
+constexpr int kUnknownRowsPerIp = 10;               // 모르는 토큰: IP 하나가 묶음 창마다 만드는 감사 행의 상한
 constexpr size_t kEndedMax = 10000;                 // 재사용 판정용으로 기억하는 끝난 세션 수 상한
 
 // 기본 금지 계정 이름(34장 3.4.1 ④) — 대소문자 무시. 제품 이름(붙여 쓴 것 · 하이픈으로 이은 것)은 판 정보에서 더한다.
@@ -1232,6 +1233,11 @@ AuditEvent reuseEvent(const std::string& ip, const std::string& token_hash, cons
   return e;
 }
 
+// 상한을 넘겨 행을 만들지 않은 모르는 토큰 요청의 묶음(토큰 해시 없음 — 여러 토큰이다).
+AuditEvent unknownSummary(const std::string& ip, int count, int64_t from_us) {
+  return reuseEvent(ip, "", "unknown", {{"count", count}, {"from_us", from_us}, {"to_us", from_us + kReuseWindowUs}});
+}
+
 }  // namespace
 
 void AuthService::auditTokenReuse(const std::string& token_hash, const std::string& ip) {
@@ -1251,6 +1257,20 @@ void AuthService::auditTokenReuse(const std::string& token_hash, const std::stri
                                {{"count", it->second.suppressed},
                                 {"from_us", it->second.start_us},
                                 {"to_us", it->second.start_us + kReuseWindowUs}}));
+    // 끝난 세션의 토큰(revoked · expired)은 실제 재사용 시도라 상한을 두지 않는다 — 모르는 토큰만 IP 당 센다.
+    if (reason == "unknown") {
+      if (unknown_ips_.size() > 4096) unknown_ips_.clear();
+      auto& w = unknown_ips_[ip];
+      if (t - w.start_us >= kReuseWindowUs) {
+        if (w.suppressed > 0) out.push_back(unknownSummary(ip, w.suppressed, w.start_us));
+        w = UnknownWindow{t, 0, 0};
+      }
+      if (w.rows >= kUnknownRowsPerIp) {
+        ++w.suppressed;
+        return;
+      }
+      ++w.rows;
+    }
     if (reuse_.size() > 4096) reuse_.clear();  // 흩뿌린 토큰으로 표를 키우지 못하게(묶음 횟수만 잃는다)
     reuse_[key] = ReuseBundle{t, 0, reason};
   }
@@ -1277,6 +1297,14 @@ void AuthService::flushTokenReuse(bool all) {
                                   {"to_us", it->second.start_us + kReuseWindowUs}}));
       }
       it = reuse_.erase(it);
+    }
+    for (auto it = unknown_ips_.begin(); it != unknown_ips_.end();) {
+      if (!all && t - it->second.start_us < kReuseWindowUs) {
+        ++it;
+        continue;
+      }
+      if (it->second.suppressed > 0) out.push_back(unknownSummary(it->first, it->second.suppressed, it->second.start_us));
+      it = unknown_ips_.erase(it);
     }
   }
   if (auto* audit = audit_.load())

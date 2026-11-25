@@ -304,6 +304,13 @@ class AuthService {
   std::mutex reuse_mu_;
   std::map<std::string, std::pair<std::string, int64_t>> ended_;
   std::map<std::string, ReuseBundle> reuse_;  // key = ip \x1f token_hash
+  // 모르는 토큰(unknown)의 IP 당 60초 창 — 토큰을 바꿔 가며 보내 감사 행을 요청마다 늘리지 못하게 한다.
+  struct UnknownWindow {
+    int64_t start_us = 0;
+    int rows = 0;        // 이 창에서 만든 행
+    int suppressed = 0;  // 상한을 넘겨 행을 만들지 않은 요청
+  };
+  std::map<std::string, UnknownWindow> unknown_ips_;
 
   std::mutex stop_mu_;
   std::condition_variable stop_cv_;
