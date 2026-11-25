@@ -3,12 +3,23 @@
 
 #include <algorithm>
 #include <ctime>
+#include <mutex>
 #include <stdexcept>
 
 #include <openssl/err.h>
 #include <openssl/pem.h>
 #include <openssl/pkcs12.h>
 #include <openssl/x509v3.h>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include "ossl.h"
 
@@ -110,7 +121,52 @@ CertStore::CertStore(std::filesystem::path dir, IKeyWrap& wrap) : dir_(std::move
   std::filesystem::create_directories(dir_);
 }
 
+namespace {
+
+// 저장소 파일을 고치는 함수를 줄 세운다 — KEK 교체의 rewrapKeys 는 다른 CertStore 객체로 같은 폴더를 고친다(감싸기와 쓰기
+// 사이에 끼면 옛 KEK 로 감싼 키가 남거나 방금 올린 인증서를 옛 내용으로 덮는다).
+std::mutex& writeMutex() {
+  static std::mutex m;
+  return m;
+}
+
+// rewrapKeys 가 고쳐 쓴 파일(Linux 는 폴더까지)을 디스크에 내린다 — 이 뒤에 옛 KEK 를 지우므로 정전 뒤 옛 내용이 돌아오면
+// 키를 풀 수 없다.
+void syncToDisk(const std::filesystem::path& p) {
+#ifdef _WIN32
+  HANDLE h = ::CreateFileW(p.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+  const bool ok = h != INVALID_HANDLE_VALUE && ::FlushFileBuffers(h);
+  if (h != INVALID_HANDLE_VALUE) ::CloseHandle(h);
+#else
+  const int fd = ::open(p.c_str(), O_RDONLY);
+  const bool ok = fd >= 0 && ::fsync(fd) == 0;
+  if (fd >= 0) ::close(fd);
+#endif
+  if (!ok) throw std::runtime_error("nvrtls: 디스크에 쓰지 못했다: " + p.string());
+}
+
+}  // namespace
+
+int CertStore::rewrapKeys() {
+  std::lock_guard lk(writeMutex());
+  int n = 0;
+  for (const char* name : {"pending.pem", "staged.pem", "active.pem", "ca.pem"}) {
+    const auto path = dir_ / name;
+    const auto slot = readSlot(path);
+    if (!slot || slot->wrapped_key.empty()) continue;
+    const auto pem = wrap_.unwrap(slot->wrapped_key);
+    writeSlot(path, slot->chain, wrap_.wrap(pem.span()));
+    syncToDisk(path);
+    ++n;
+  }
+#ifndef _WIN32
+  if (n > 0) syncToDisk(dir_);
+#endif
+  return n;
+}
+
 void CertStore::generateKey() {
+  std::lock_guard lk(writeMutex());
   const auto pem = keyToPem(generateP256().get());
   writeSlot(dir_ / "pending.pem", {}, wrap_.wrap(pem.span()));
 }
@@ -187,6 +243,7 @@ CertBundle CertStore::importPkcs12(std::span<const uint8_t> pkcs12, std::string_
 }
 
 CertInfo CertStore::stage(const CertBundle& bundle) {
+  std::lock_guard lk(writeMutex());
   const auto chain = readCerts(bundle.chain_pem);
   if (chain.empty()) throw std::runtime_error("nvrtls: 인증서가 없다");
   const auto key = readKey(bundle.key_pem.span());
@@ -207,6 +264,7 @@ CertInfo CertStore::describe(std::string_view chain_pem) {
 }
 
 CertInfo CertStore::activate() {
+  std::lock_guard lk(writeMutex());
   const auto staged_info = staged();
   if (!staged_info) throw std::runtime_error("nvrtls: staged 인증서가 없다");
   std::filesystem::rename(dir_ / "staged.pem", dir_ / "active.pem");
@@ -234,6 +292,7 @@ std::optional<CertInfo> CertStore::staged() const { return slotInfo(dir_ / "stag
 std::optional<CertInfo> CertStore::clusterCa() const { return slotInfo(dir_ / "ca.pem"); }
 
 CertInfo CertStore::createClusterCa(std::string_view name, int days) {
+  std::lock_guard lk(writeMutex());
   const auto key = generateP256();
   std::vector<X509Ptr> chain;
   chain.push_back(makeCert(key.get(), std::string(name), {}, nullptr, key.get(), days, CertKind::Ca));
@@ -247,6 +306,7 @@ std::string CertStore::clusterCaPem() const {
 }
 
 void CertStore::trustClusterCa(std::string_view ca_pem) {
+  std::lock_guard lk(writeMutex());
   auto chain = readCerts(ca_pem);
   if (chain.size() != 1 || X509_check_ca(chain[0].get()) < 1)
     throw std::runtime_error("nvrtls: CA 인증서 하나를 준다");

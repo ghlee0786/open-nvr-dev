@@ -66,29 +66,6 @@ namespace {
 
 constexpr auto kStorageInterval = 60s;
 
-// TLS 개인 키(CertStore)를 서버의 현재 KEK 로 감싼다.
-// AAD 는 "nvr-tls-key/2/<node_id>/<용도>" — 노드 id 가 바뀌면 키를 풀 수 없다.
-class KekTlsKeyWrap : public nvr::tls::IKeyWrap {
- public:
-  KekTlsKeyWrap(nvr::store::KeyStore& ks, const std::string& node_id)
-      : ks_(ks), aad_("nvr-tls-key/2/" + node_id + "/server") {}
-  std::vector<uint8_t> wrap(std::span<const uint8_t> plain) override { return ks_.wrap(aad_, plain); }
-  kcrypto::SecretBytes unwrap(std::span<const uint8_t> wrapped) override {
-    auto plain = ks_.unwrap(aad_, wrapped);
-    if (!plain) throw std::runtime_error("TLS 개인 키를 풀 수 없다(KEK 나 노드 id 가 다르다)");
-    kcrypto::SecretBytes out(plain->data(), plain->size());
-    kc_secure_zero(plain->data(), plain->size());
-    return out;
-  }
-
- private:
-  nvr::store::KeyStore& ks_;
-  std::string aad_;
-};
-
-// 노드 UUID 는 .nvb 헤더의 node 로 쓰고, node.id 를 정하지 않았으면 노드 이름으로도 쓴다.
-std::string nodeIdOf(const Config& cfg, const OpenedKeys& o) { return cfg.node_id.empty() ? o.node_uuid : cfg.node_id; }
-
 std::string readFile(const fs::path& p) {
   std::ifstream in(p, std::ios::binary);
   if (!in) throw std::runtime_error("파일을 열 수 없다: " + p.string());

@@ -153,7 +153,13 @@ class KeyStore {
   // KEK 교체(R1.5 1~6단계). retiring KEK 가 있으면(중단된 교체) 새 KEK 를 만들지 않고 3단계부터 잇는다.
   // batch_rows 행마다 FULL 커밋하고 progress 를 부른다. 새 KEK 의 에스크로가 없으면 escrow_required 에서 멈춘다 —
   // exportEscrow 뒤 다시 부르면 마무리한다(옛 KEK retired · kek-<옛 id>.bin 지움 · 옛 컨텍스트 해제).
+  // progress 는 키 잠금 밖에서 부른다(콜백이 다른 잠금을 기다려도 다른 스레드의 wrap · nodeKey 가 막히지 않는다).
   KekRotation rotateKek(const std::function<void(const KekRotation&)>& progress = {}, size_t batch_rows = 500);
+  // keys.db 밖에서 wrap() 으로 감싼 비밀(TLS 개인 키 등)을 활성 KEK 로 다시 감싸는 훅(R1.5 교체 3단계). rotateKek 가
+  // dek · node_keys 를 옮긴 뒤 · 옛 KEK 를 retired 로 두기 전에 매번 부른다(키 잠금 밖 — 훅 안에서 wrap · unwrap 을 쓴다).
+  // 다시 불러도 같은 결과여야 한다(중단된 교체를 이을 때 처음부터 다시 한다). 던지면 교체는 retiring 에서 멈추고 그
+  // 예외를 그대로 던진다 — 옛 KEK 는 그 비밀들이 모두 옮겨진 뒤에만 retired 로 간다.
+  void setExternalRewrap(std::function<void(KeyStore&)> rewrap);
   KekRotation kekRotation();
   // 새 KWK 를 next 에 만들고 모든 kek-*.bin · kek 행을 다시 감싼다. 공급자 이름이 바뀌면 옛 공급자의 KWK 를 지운다.
   // next 는 이후 이 KeyStore 의 공급자가 되므로 KeyStore 보다 오래 살아야 한다.
