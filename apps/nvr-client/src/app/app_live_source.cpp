@@ -10,6 +10,7 @@
 #include <QTimer>
 
 #include "common/clock.h"
+#include "gridview/grid_view.h"
 #include "media/media_connection.h"
 #include "net/session_manager.h"
 
@@ -54,6 +55,7 @@ struct AppLiveSource::Live {
   std::shared_ptr<Sink> sink = std::make_shared<Sink>();
   MediaConnection* conn = nullptr;  // 미디어 스레드의 객체 — 지우기는 deleteLater 로만
   uint32_t stream_id = 0;
+  bool prefetch = false;   // 미리 연결만 — open 이 이어받으면 거짓
   bool streaming = false;  // 지금 스트림의 STREAM_INFO 를 받았다
   int attempt = 0;         // 연달아 실패한 횟수(STREAM_INFO 를 받으면 0)
   std::unique_ptr<QTimer> retry;
@@ -68,6 +70,7 @@ AppLiveSource::AppLiveSource(net::SessionManager* session, QObject* parent)
 }
 
 AppLiveSource::~AppLiveSource() {
+  cancelPrefetch();
   for (auto& [id, l] : lives_) {
     {
       std::lock_guard lk(l->sink->mu);
@@ -82,6 +85,32 @@ AppLiveSource::~AppLiveSource() {
 }
 
 LiveHandle* AppLiveSource::open(const QString& camera, QSize tile_px, QObject* owner) {
+  for (auto& [id, l] : lives_) {
+    if (!l->prefetch || !l->handle || l->camera != camera) continue;
+    l->prefetch = false;
+    l->handle->setParent(owner);
+    if (gridview::needsRestep(l->tile_px, tile_px))
+      resize(l->handle, tile_px);
+    else if (l->conn)
+      l->conn->play(l->stream_id);  // 아직 연결 중이면 OPEN_LIVE 뒤에 나간다
+    return l->handle;
+  }
+  return start(camera, tile_px, owner, false);
+}
+
+void AppLiveSource::prefetch(const std::vector<PrefetchTile>& tiles) {
+  cancelPrefetch();
+  for (const PrefetchTile& t : tiles) start(t.camera, t.tile_px, this, true);
+}
+
+void AppLiveSource::cancelPrefetch() {
+  std::vector<LiveHandle*> unused;
+  for (const auto& [id, l] : lives_)
+    if (l->prefetch && l->handle) unused.push_back(l->handle);
+  for (LiveHandle* h : unused) delete h;  // destroyed → remove
+}
+
+LiveHandle* AppLiveSource::start(const QString& camera, QSize tile_px, QObject* owner, bool prefetch) {
   auto* h = new LiveHandle(owner);
   auto l = std::make_unique<Live>();
   const quint64 id = next_id_++;
@@ -89,6 +118,7 @@ LiveHandle* AppLiveSource::open(const QString& camera, QSize tile_px, QObject* o
   l->handle = h;
   l->camera = camera;
   l->tile_px = tile_px;
+  l->prefetch = prefetch;
   l->sink->pipeline = h->pipeline();
   l->retry = std::make_unique<QTimer>();
   l->retry->setSingleShot(true);
@@ -229,7 +259,7 @@ void AppLiveSource::connectMedia(Live& l, const QString& host, quint16 port, con
   });
   c->connectTo(host, port, media::MediaAuth{ticket, token});
   std::lock_guard lk(sink->mu);
-  l.stream_id = c->openLive(l.camera, QStringLiteral("auto"), l.tile_px);  // HELLO_OK 뒤에 나간다
+  l.stream_id = c->openLive(l.camera, QStringLiteral("auto"), l.tile_px, l.prefetch);  // HELLO_OK 뒤에 나간다
   sink->stream_id = l.stream_id;
   sink->restep = false;
 }

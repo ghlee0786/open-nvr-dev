@@ -1,5 +1,7 @@
 // 라이브 작업 공간(S1) 시험 — 분할 프리셋 · 탭 순환 · 탭 바(닫기 · 되돌리기 · 메뉴) · 도구줄 · 이벤트 패널(가짜 서버)
 // · PTZ(서버 준비 중) · 아래 타임라인 · 전환 배너 · 상태 표시줄 · 화면 모듈 조립(도크 · 하단 패널 · 의도 · 동작).
+#include <functional>
+
 #include <QAction>
 #include <QComboBox>
 #include <QLabel>
@@ -14,6 +16,7 @@
 #include <QTest>
 #include <QToolBar>
 #include <QToolButton>
+#include <QWheelEvent>
 #include <gtest/gtest.h>
 
 #include "actions/action_registry.h"
@@ -149,6 +152,141 @@ TEST_F(LiveTest, RotationAdvancesAfterDwellAndHoldsOnCriticalAlarm) {
   rot.setAlarmPending(false);
   for (int i = 0; i < 15; ++i) rot.tick();
   EXPECT_EQ(qs(m.layout().active_tab), a);
+}
+
+// S2-06 "입력 30초 동안 멈춤" — 마지막 입력부터 30초 동안 세지 않고, 순환을 켜는 입력은 세지 않는다
+TEST_F(LiveTest, RotationPausesThirtySecondsAfterInput) {
+  layout::LayoutModel m;
+  const QString a = m.addTab(QStringLiteral("A")), b = m.addTab(QStringLiteral("B"));
+  m.setTabDwell(a, 15);
+  m.setTabDwell(b, 15);
+  m.setActiveTab(a);
+  TabRotation rot(&m);
+  rot.noteInput();          // 순환을 켜는 클릭
+  m.setRotation(true, true);
+  EXPECT_FALSE(rot.inputHeld());
+  for (int i = 0; i < 5; ++i) rot.tick();
+  EXPECT_EQ(rot.remainingSeconds(), 10);
+
+  rot.noteInput();
+  EXPECT_TRUE(rot.inputHeld());
+  EXPECT_FALSE(rot.held());  // 심각 알람 멈춤과 따로
+  EXPECT_EQ(rot.statusText(), QStringLiteral("순환 멈춤 · 입력 없으면 30초 뒤 재개"));
+  for (int i = 0; i < 20; ++i) rot.tick();
+  EXPECT_EQ(rot.statusText(), QStringLiteral("순환 멈춤 · 입력 없으면 10초 뒤 재개"));
+  rot.noteInput();  // 다시 입력하면 처음부터 30초
+  for (int i = 0; i < 30; ++i) {
+    EXPECT_TRUE(rot.inputHeld()) << i;
+    rot.tick();
+  }
+  EXPECT_FALSE(rot.inputHeld());
+  EXPECT_EQ(rot.remainingSeconds(), 10);  // 멈춘 동안 줄지 않았다
+  EXPECT_EQ(qs(m.layout().active_tab), a);
+  for (int i = 0; i < 10; ++i) rot.tick();
+  EXPECT_EQ(qs(m.layout().active_tab), b);
+
+  // 재개 조건 = 미처리 심각 알람 0 그리고 입력 없음 30초
+  rot.noteInput();
+  rot.setAlarmPending(true);
+  for (int i = 0; i < 40; ++i) rot.tick();
+  EXPECT_TRUE(rot.held());
+  rot.setAlarmPending(false);
+  EXPECT_FALSE(rot.inputHeld());  // 알람 동안에도 입력 30초는 흘렀다
+  for (int i = 0; i < 15; ++i) rot.tick();
+  EXPECT_EQ(qs(m.layout().active_tab), a);
+
+  // 그리드 편집에서 "입력 30초 동안 멈춤" 을 끄면 멈추지 않는다
+  layout::Layout l = m.layout();
+  l.extra["live"]["pause_on_input"] = false;
+  m.replace(l);
+  rot.noteInput();
+  EXPECT_FALSE(rot.inputHeld());
+  for (int i = 0; i < 15; ++i) rot.tick();
+  EXPECT_EQ(qs(m.layout().active_tab), b);
+}
+
+TEST_F(LiveTest, RotationCountsKeyMouseAndWheelAsInput) {
+  layout::LayoutModel m;
+  m.addTab(QStringLiteral("A"));
+  m.addTab(QStringLiteral("B"));
+  m.setRotation(true, true);
+  QWidget w;
+  w.resize(50, 50);
+  w.show();
+  const auto heldAfter = [&](const std::function<void()>& act) {
+    TabRotation rot(&m);
+    EXPECT_FALSE(rot.inputHeld());
+    act();
+    return rot.inputHeld();
+  };
+  EXPECT_TRUE(heldAfter([&] { QTest::keyClick(&w, Qt::Key_Down); }));
+  EXPECT_TRUE(heldAfter([&] { QTest::mouseClick(&w, Qt::LeftButton); }));
+  EXPECT_TRUE(heldAfter([&] {
+    QWheelEvent e(QPointF(5, 5), w.mapToGlobal(QPointF(5, 5)), {}, QPoint(0, 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(&w, &e);
+  }));
+  EXPECT_FALSE(heldAfter([&] { m.setTabInRotation(qs(m.layout().tabs[1].id), true); }));  // 프로그램이 바꾼 것은 입력이 아니다
+}
+
+// SB8 — 다음 탭 2초 전 미리 연결. 멈추면 버리고, 다시 셀 때 2초를 남긴다
+TEST_F(LiveTest, RotationPrefetchesNextTabTwoSecondsBefore) {
+  layout::LayoutModel m;
+  const QString a = m.addTab(QStringLiteral("A")), b = m.addTab(QStringLiteral("B")), c = m.addTab(QStringLiteral("C"));
+  for (const QString& t : {a, b, c}) m.setTabDwell(t, 15);
+  m.setTabInRotation(b, false);
+  m.setActiveTab(a);
+  TabRotation rot(&m);
+  QSignalSpy want(&rot, &TabRotation::prefetchRequested), end(&rot, &TabRotation::prefetchEnded);
+  m.setRotation(true, true);
+  for (int i = 0; i < 12; ++i) rot.tick();
+  EXPECT_EQ(rot.remainingSeconds(), 3);
+  EXPECT_EQ(want.count(), 0);
+  rot.tick();
+  ASSERT_EQ(want.count(), 1);  // 2초 전, 순환에서 뺀 B 는 건너뛴다
+  EXPECT_EQ(want[0][0].toString(), c);
+  rot.tick();
+  EXPECT_EQ(want.count(), 1);
+  EXPECT_EQ(end.count(), 0);
+  rot.tick();
+  EXPECT_EQ(qs(m.layout().active_tab), c);
+  EXPECT_EQ(end.count(), 0);  // 새 그리드가 이어받을 때까지 둔다
+  rot.tick();
+  EXPECT_EQ(end.count(), 1);
+
+  // 미리 연결한 뒤 입력 → 버린다. 재개하면 2초 전에 다시
+  for (int i = 0; i < 12; ++i) rot.tick();
+  ASSERT_EQ(want.count(), 2);
+  EXPECT_EQ(want[1][0].toString(), a);
+  rot.noteInput();
+  EXPECT_EQ(end.count(), 2);
+  for (int i = 0; i < 30; ++i) rot.tick();
+  EXPECT_EQ(want.count(), 2);
+  rot.tick();
+  ASSERT_EQ(want.count(), 3);
+  EXPECT_EQ(rot.remainingSeconds(), 2);
+  EXPECT_EQ(qs(m.layout().active_tab), c);
+
+  // 심각 알람 · 순환 끔 · 다음 탭이 빠짐 → 버린다
+  rot.setAlarmPending(true);
+  EXPECT_EQ(end.count(), 3);
+  rot.setAlarmPending(false);
+  rot.tick();
+  ASSERT_EQ(want.count(), 4);
+  m.setTabInRotation(a, false);
+  EXPECT_EQ(end.count(), 4);
+  m.setTabInRotation(a, true);
+  rot.tick();
+  ASSERT_EQ(want.count(), 5);
+  m.setRotation(false, true);
+  EXPECT_EQ(end.count(), 5);
+
+  // 사람이 다른 탭으로 옮기면 버린다
+  m.setRotation(true, true);
+  for (int i = 0; i < 13; ++i) rot.tick();
+  ASSERT_EQ(want.count(), 6);
+  m.setActiveTab(b);
+  EXPECT_EQ(end.count(), 6);
+  EXPECT_EQ(rot.remainingSeconds(), 15);
 }
 
 // ---------------------------------------------------------------- 탭 바

@@ -17,8 +17,10 @@
 #include <QVBoxLayout>
 
 #include "actions/action_registry.h"
+#include "app/app_live_source.h"
 #include "common/json_util.h"
 #include "gridview/grid_view.h"
+#include "layout/grid_engine.h"
 #include "layout/layout_model.h"
 #include "layout/layout_sync.h"
 #include "monitors/window_manager.h"
@@ -246,6 +248,10 @@ LiveScreen::LiveScreen(const ScreenContext& ctx, LivePage* page, QObject* parent
   tiles_timer_.start();
 
   connect(rotation_, &TabRotation::statusChanged, this, &LiveScreen::refreshTabStatus);
+  if (ctx_.live) {
+    connect(rotation_, &TabRotation::prefetchRequested, this, &LiveScreen::prefetchTab);
+    connect(rotation_, &TabRotation::prefetchEnded, ctx_.live, &app::AppLiveSource::cancelPrefetch);
+  }
   if (ctx_.sync) {
     // 지금 레이아웃이 서버 판과 같으면 그때 저장된 것으로 본다(캔버스 "자동 저장됨 14:31")
     if (!ctx_.sync->dirty()) saved_us_ = QDateTime::currentMSecsSinceEpoch() * 1000;
@@ -566,6 +572,22 @@ void LiveScreen::refreshStatus() {
       (h->pipeline()->hardwareActive() ? hw : sw)++;
     }
   status_->setTiles(placed, live, hw, sw);
+}
+
+void LiveScreen::prefetchTab(const QString& tab) {
+  const layout::Tab* t = ctx_.model->tab(tab);
+  const gridview::GridView* grid = page_->activeGrid();
+  // 안 보이거나 크기를 모르거나 분리 창에 이미 떠 있으면 하지 않는다
+  if (!t || !grid || !grid->isVisible() || (ctx_.windows && ctx_.windows->windowForTab(tab))) return;
+  const std::vector<QRect> rects = layout::cellRects(t->grid, grid->size(), gridview::GridView::kGapPx);
+  const qreal dpr = grid->devicePixelRatioF();
+  std::vector<app::AppLiveSource::PrefetchTile> tiles;
+  for (size_t i = 0; i < rects.size() && i < t->grid.cells.size(); ++i) {
+    const auto& camera = t->grid.cells[i].camera;
+    if (!camera) continue;
+    tiles.push_back({qs(*camera), QSize(qRound(rects[i].width() * dpr), qRound(rects[i].height() * dpr))});
+  }
+  ctx_.live->prefetch(tiles);
 }
 
 void LiveScreen::refreshTabStatus() {
