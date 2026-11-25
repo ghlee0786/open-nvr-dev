@@ -33,7 +33,7 @@ const ActionDef* findDef(const QList<ActionDef>& defs, const QString& id) {
 QKeySequence keyOf(const QHash<QString, QKeySequence>& keys, const QString& id) { return keys.value(id); }
 
 bool clash(const ActionDef& a, const QKeySequence& ka, const ActionDef& b, const QKeySequence& kb) {
-  return a.id != b.id && !ka.isEmpty() && ka == kb && !isStepwise(ka) && scopesRelated(a.scope, b.scope);
+  return a.id != b.id && actions::keysOverlap(ka, kb) && !isStepwise(ka) && scopesRelated(a.scope, b.scope);
 }
 
 qint64 toUs(const QDateTime& t) { return t.toMSecsSinceEpoch() * kUsPerMs; }
@@ -80,6 +80,11 @@ const PaletteSources::Action* findAction(const PaletteSources& src, const QStrin
   for (const auto& a : src.actions)
     if (a.id == id) return &a;
   return nullptr;
+}
+
+// keys 가운데 k 와 같거나 앞부분이 겹치는 것이 있나
+bool overlapsAny(const QKeySequence& k, const QList<QKeySequence>& keys) {
+  return std::any_of(keys.begin(), keys.end(), [&](const QKeySequence& o) { return actions::keysOverlap(k, o); });
 }
 
 // 검색어로 동작을 찾아 out 에 더한다(이미 있는 id 는 건너뛴다)
@@ -448,7 +453,7 @@ QList<EntryConflict> findEntryConflicts(const QList<KeymapEntry>& entries, const
       if (!scopesRelated(entries[i].scope, entries[j].scope)) continue;
       QList<QKeySequence> shared;
       for (const QKeySequence& k : all[i])
-        if (!k.isEmpty() && !isStepwise(k) && all[j].contains(k) && !shared.contains(k)) shared << k;
+        if (!isStepwise(k) && overlapsAny(k, all[j]) && !shared.contains(k)) shared << k;
       if (!shared.isEmpty()) out.append({entries[i].id, entries[j].id, shared});
     }
   return out;
@@ -463,7 +468,7 @@ QStringList entryConflictsFor(const QList<KeymapEntry>& entries, const QHash<QSt
     if (e.id == entry_id || !scopesRelated(self->scope, e.scope)) continue;
     const QList<QKeySequence> other = entryKeys(e, keys);
     if (std::any_of(candidate.begin(), candidate.end(),
-                    [&](const QKeySequence& k) { return !k.isEmpty() && !isStepwise(k) && other.contains(k); }))
+                    [&](const QKeySequence& k) { return !isStepwise(k) && overlapsAny(k, other); }))
       out << e.id;
   }
   return out;
@@ -637,7 +642,7 @@ QList<DesignConflict> findDesignConflicts(const QList<DesignRow>& rows, const QH
       const QList<QKeySequence> other = keysOf(rows[j]);
       QList<QKeySequence> shared;
       for (const QKeySequence& k : keysOf(rows[i]))
-        if (!k.isEmpty() && !isStepwise(k) && other.contains(k) && !shared.contains(k)) shared << k;
+        if (!isStepwise(k) && overlapsAny(k, other) && !shared.contains(k)) shared << k;
       if (!shared.isEmpty()) out.append({rows[i].id, rows[j].id, shared});
     }
   return out;

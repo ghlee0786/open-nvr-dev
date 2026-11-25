@@ -186,6 +186,41 @@ TEST_F(Defaults, SavedKeysSurviveChangedDefaults) {
   EXPECT_TRUE(reg.userOverrides().empty());
 }
 
+// 앞부분이 겹치는 키(P ↔ P 다음 숫자)도 충돌 — P 가 먼저 눌려 프리셋이 죽는다. 예전에 저장한 한 글자 P 는 지키고 프리셋이 물러난다
+TEST_F(Defaults, SingleKeyOverlapsPThenDigit) {
+  for (const char* id : {"live.snapshot", "app.palette", "ptz.zoom_in", "tab.new"}) {
+    EXPECT_TRUE(reg.applyUserOverrides({{id, "P"}}).isEmpty()) << id;
+    EXPECT_EQ(reg.key(id), k("P")) << id;
+    for (int n = 1; n <= 8; ++n) EXPECT_TRUE(reg.key(QStringLiteral("ptz.preset.%1").arg(n)).isEmpty()) << id << n;
+    EXPECT_EQ(reg.key("ptz.preset.9"), k("Ctrl+9")) << id;  // 옛 기본 키 가운데 겹치지 않는 것
+    EXPECT_TRUE(reg.conflicts().isEmpty()) << id;
+  }
+  // 나란한 범위(재생)의 P 는 겹치지 않는다
+  EXPECT_TRUE(reg.applyUserOverrides({{"playback.export", "P"}}).isEmpty());
+  EXPECT_EQ(reg.key("ptz.preset.3"), k("P, 3"));
+  reg.applyUserOverrides({});
+
+  // 새로 바꿀 때는 충돌로 막는다(양쪽 방향)
+  QString other;
+  EXPECT_FALSE(reg.setUserKey("theme.toggle", k("P"), &other));
+  EXPECT_EQ(other, "ptz.preset.1");
+  ASSERT_TRUE(reg.setUserKey("theme.toggle", k("Q")));
+  EXPECT_FALSE(reg.setUserKey("ptz.preset.1", k("Q, 1"), &other));
+  EXPECT_EQ(other, "theme.toggle");
+  EXPECT_TRUE(reg.setUserKey("ptz.preset.1", k("W, 1")));
+  // 덮어쓰기는 앞부분이 겹치는 쪽을 비운다
+  EXPECT_EQ(reg.forceUserKey("theme.toggle", k("P")).size(), 8);
+  EXPECT_TRUE(reg.conflicts().isEmpty());
+  reg.applyUserOverrides({});
+
+  // 전에 저장된 앞부분 겹침(사용자 키끼리)은 버리지 않고 충돌로 보인다
+  EXPECT_TRUE(reg.applyUserOverrides({{"ptz.preset.1", "Ctrl+K, 1"}}).isEmpty());
+  EXPECT_EQ(reg.key("ptz.preset.1"), k("Ctrl+K, 1"));
+  const auto conflicts = reg.conflicts();
+  ASSERT_EQ(conflicts.size(), 1);
+  EXPECT_EQ(conflicts[0], (QPair<QString, QString>{"app.palette", "ptz.preset.1"}));
+}
+
 // P 다음 숫자가 실제로 눌린다 — P 만으로는 아무 일도 없고, PTZ 범위가 꺼져 있으면 눌리지 않는다
 TEST_F(Defaults, PtzPresetFiresOnPThenDigit) {
   QWidget w;

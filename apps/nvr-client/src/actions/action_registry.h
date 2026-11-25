@@ -1,7 +1,7 @@
 #pragma once
 // 동작 · 단축키(계약 11, PRD R10). 동작마다 QAction 하나(objectName = id)를 만들어 보관한다.
 // 단축키가 실제로 눌리려면 조립(c11)이 창에 addAction 해야 한다 — 레지스트리는 위젯을 모른다.
-// 충돌 = 같은 키가 같은 범위에 있거나 한쪽이 Global. 비전역 범위끼리는 같은 키를 써도 된다.
+// 충돌 = 같은 키(또는 앞부분이 겹치는 키)가 같은 범위에 있거나 한쪽이 Global. 비전역 범위끼리는 같은 키를 써도 된다.
 #include <map>
 #include <optional>
 #include <string>
@@ -34,6 +34,9 @@ struct ActionDef {
   QKeySequence default_key;
   Scope scope = Scope::Global;
 };
+
+// 같은 키이거나 한쪽이 다른 쪽의 앞부분("P" 와 "P, 1") — 짧은 쪽이 먼저 눌려 긴 쪽을 쓸 수 없다. 빈 키는 겹치지 않는다.
+bool keysOverlap(const QKeySequence& a, const QKeySequence& b);
 
 class ActionRegistry : public QObject {
   Q_OBJECT
@@ -85,8 +88,8 @@ class ActionRegistry : public QObject {
     std::optional<QKeySequence> user;
   };
   QKeySequence effective(int index) const;
-  // keys[i] 를 각 동작의 키로 볼 때 index 의 key 와 충돌하는 첫 동작, 없으면 -1
-  int findConflict(int index, const QKeySequence& key, const std::vector<QKeySequence>& keys) const;
+  // keys[i] 를 각 동작의 키로 볼 때 index 의 key 와 충돌하는 첫 동작, 없으면 -1. exact 면 앞부분 겹침은 보지 않는다.
+  int findConflict(int index, const QKeySequence& key, const std::vector<QKeySequence>& keys, bool exact = false) const;
   std::vector<QKeySequence> effectiveKeys() const;
   // 활성 상태 · 단축키를 QAction 에 다시 반영한다
   void applyState();
