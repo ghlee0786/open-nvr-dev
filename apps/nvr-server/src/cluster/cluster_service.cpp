@@ -575,7 +575,10 @@ void ClusterService::applyForce() {
   }
   nvr::log::json({{"level", "warn"}, {"event", "cluster.force_active"}, {"epoch", e}, {"reason", reason},
                   {"msg", "강제 단독 운영"}});
-  audit("cluster.force_active", "ok", reason, {{"epoch", e}});
+  // 행위자는 명령을 친 OS 사용자다(R8.11). 옛 명령이 남긴 요청에는 없다.
+  audit("cluster.force_active", "ok", reason,
+        {{"epoch", e}, {"local", true}, {"local_admin", f.value("local_admin", std::string{})}},
+        f.value("os_user", std::string{}));
 }
 
 bool ClusterService::cryptoHealthy() {
@@ -680,9 +683,10 @@ bool ClusterService::setState(State to, int64_t epoch, const std::string& reason
 }
 
 void ClusterService::audit(const std::string& action, const std::string& result, const std::string& reason,
-                           json detail) {
+                           json detail, const std::string& username) {
   if (!on_audit) return;
   auth::AuditEvent ev;
+  ev.username = username;
   ev.action = action;
   ev.target = cfg_.node_id;
   ev.result = result;

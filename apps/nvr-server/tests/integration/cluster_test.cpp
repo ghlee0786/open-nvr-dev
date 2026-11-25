@@ -176,7 +176,8 @@ TEST_F(Failover, ForceActiveCommandPromotesLoneNode) {
   const std::string config = nvr::test::utf8Path(tmp_.path() / "a" / "nvr-server.json");
   auto run = [&](std::vector<std::string> args) {
     args.insert(args.begin(), {"--config", config});
-    nvr::test::Process p(fs::path(NVR_SERVER_EXE), args, tmp_.path() / "force.out");
+    // 로컬 관리 명령의 OS 관리자 확인을 시험에서만 통과시킨다(개발 판만 따른다).
+    nvr::test::Process p(fs::path(NVR_SERVER_EXE), args, tmp_.path() / "force.out", {{"NVR_TEST_ASSUME_LOCAL_ADMIN", "1"}});
     return p.wait(60000);
   };
   EXPECT_EQ(run({"cluster", "force-active"}), 2);                      // 사유 없음

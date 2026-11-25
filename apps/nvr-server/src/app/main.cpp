@@ -35,13 +35,13 @@
 
 #include "app/config.h"
 #include "app/doctor.h"
+#include "app/force_active_command.h"
 #include "app/install_audit.h"
 #include "app/mgmt_ip_command.h"
 #include "app/server.h"
 #include "app/node_keys.h"
 #include "app/service_host.h"
 #include "app/validate_setup.h"
-#include "cluster/force_active.h"
 #include "integrity/identity.h"
 #include "integrity/profile_command.h"
 #include "integrity/reseal_command.h"
@@ -191,9 +191,9 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  // KEK 가 필요 없다 — 감사는 강제 요청을 적용하는 서버가 남긴다(cluster/force_active.h).
+  // 성공 경로는 KEK 가 필요 없다 — 감사는 강제 요청을 적용하는 서버가 남긴다(cluster/force_active.h).
   if (force_reason) {
-    const int rc = cluster::forceActive(cfg.data_dir / "nvr.db", cfg.node_id, *force_reason);
+    const int rc = app::runForceActiveCommand(cfg, *force_reason);
     nvr::log::get()->flush();
     return rc;
   }
