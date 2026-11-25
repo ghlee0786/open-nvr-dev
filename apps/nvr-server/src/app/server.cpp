@@ -13,6 +13,7 @@
 #include "api/api_server.h"
 #include "api/core_routes.h"
 #include "api/sse_hub.h"
+#include "app/crypto_recovery.h"
 #include "app/diagnostics.h"
 #include "app/doctor.h"
 #include "app/node_keys.h"
@@ -487,7 +488,33 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   };
   routes.selftest = &selftests;
 
+  // 암호 모듈 ERROR 30초 뒤 kc_init() 자동 1회(PRD R1.2 · R15). 녹화기는 APPROVED 로 돌아오면 다음 IDR 부터 새 파일을 연다.
+  // ERROR 동안은 감사 체인(HMAC)을 쓸 수 없어 로그 · SSE 로만 알리고, 돌아온 뒤 감사에 남긴다.
+  auto publishCrypto = [&sse](const char* state) {
+    json data{{"state", state}};
+    if (std::string(state) != "APPROVED") data["last_error"] = kc_last_error();
+    sse.publish("crypto", data);
+  };
+  CryptoRecovery crypto_recovery({}, {[&] {
+                                        nvr::log::json({{"level", "critical"}, {"event", "crypto.error"}, {"error", kc_last_error()}});
+                                        publishCrypto("ERROR");
+                                      },
+                                      [&](bool ok) {
+                                        nvr::log::json({{"level", ok ? "warn" : "critical"},
+                                                        {"event", "crypto.auto_reinit"},
+                                                        {"ok", ok},
+                                                        {"error", ok ? "" : kc_last_error()}});
+                                        publishCrypto(ok ? "APPROVED" : "ERROR");
+                                        if (!ok) return;
+                                        auth::AuditEvent ev;
+                                        ev.action = "crypto.reinit";
+                                        ev.target = "kcrypto";
+                                        ev.detail = {{"trigger", "auto"}, {"before", "ERROR"}, {"after", "APPROVED"}};
+                                        audit.write(ev);
+                                      }});
+
   auto shutdown = [&] {
+    crypto_recovery.stop();
     selftests.stop();
     sse.stop();
     api.stop();
@@ -561,6 +588,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   serviceStarted(routes);
   doctorStartup(routes);
   selftests.run("startup");
+  crypto_recovery.start();
   selftests.start(std::chrono::hours(24));
 
   auto next_storage = std::chrono::steady_clock::now();
