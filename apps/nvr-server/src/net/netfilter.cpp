@@ -111,6 +111,7 @@ std::vector<Net> compile(const NetFilterConfig& c) {
 struct NetFilter::State {
   NetFilterConfig cfg;
   std::vector<Net> nets;
+  std::string load_error;  // 비지 않으면 저장 값을 읽지 못해 앞의 목록(또는 루프백만)을 쓰는 중이다
 };
 
 void to_json(json& j, const NetFilterEntry& e) { j = {{"cidr", e.cidr}, {"label", e.label}}; }
@@ -181,9 +182,15 @@ void NetFilter::reload() {
   try {
     if (auto j = db::SettingsRepo(db_).get(kKey)) s->cfg = parseNetFilter(*j);
   } catch (const std::exception& e) {
-    // 저장 값이 깨졌으면 막지 않는다(off) — 관리자가 다시 넣을 수 있게. 자체시험이 실패로 알린다.
-    nvr::log::json({{"level", "error"}, {"event", "netfilter.load_failed"}, {"error", e.what()}});
-    s->cfg = NetFilterConfig{};
+    // 읽지 못했다고 열지 않는다 — 마지막 목록을 쓰고, 없으면 루프백만 받는다(로컬에서 다시 넣거나 admin netfilter off).
+    // 자체시험이 실패로 알린다(시동 · 매일).
+    const auto last = state();
+    s->cfg = last ? last->cfg : NetFilterConfig{"allow", {{"127.0.0.0/8", ""}, {"::1/128", ""}}};
+    s->load_error = e.what();
+    nvr::log::json({{"level", "critical"},
+                    {"event", "netfilter.load_failed"},
+                    {"error", e.what()},
+                    {"using", last ? "last" : "loopback_only"}});
   }
   s->nets = compile(s->cfg);
   std::lock_guard lk(mu_);
@@ -217,6 +224,10 @@ bool NetFilter::admit(const std::string& ip, std::string_view service) {
 }
 
 NetFilter::SelfTestResult NetFilter::selfTest() {
+  if (const auto s = state(); !s->load_error.empty()) {
+    reload();
+    return {false, "목록을 읽지 못했다: " + s->load_error};
+  }
   try {
     NetFilterConfig stored;
     if (auto j = db::SettingsRepo(db_).get(kKey)) stored = parseNetFilter(*j);

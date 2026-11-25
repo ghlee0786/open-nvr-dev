@@ -13,6 +13,7 @@
 #include "net/netfilter.h"
 #include "nvrtls/cert_store.h"
 #include "nvrtls/tls_provider.h"
+#include "selftest/registry.h"
 #include "support/test_support.h"
 
 using namespace nvr::server;
@@ -120,6 +121,65 @@ TEST_F(NetFilterStoreTest, PersistsInReplicatedSettingsAndBundlesDenials) {
 
   const auto st = f.selfTest();
   EXPECT_TRUE(st.ok) << st.detail;
+}
+
+// 도는 중에 목록을 읽지 못하면 마지막으로 읽은 목록을 그대로 쓴다 — 실패했다고 열리지 않는다.
+TEST_F(NetFilterStoreTest, KeepsLastListWhenReloadFails) {
+  net::NetFilter f(*db_);
+  f.set({"deny", {{"203.0.113.0/24", ""}}});
+  db::SettingsRepo(*db_).put("netfilter", {{"mode", "block"}});  // 알림은 put 안에서 온다
+  EXPECT_FALSE(f.admit("203.0.113.5", "rest"));
+  EXPECT_TRUE(f.admit("198.51.100.1", "rest"));
+  EXPECT_FALSE(f.selfTest().ok);
+
+  db::SettingsRepo(*db_).put("netfilter", {{"mode", "deny"}, {"entries", {{{"cidr", "198.51.100.0/24"}, {"label", ""}}}}});
+  EXPECT_TRUE(f.admit("203.0.113.5", "rest"));
+  EXPECT_FALSE(f.admit("198.51.100.1", "rest"));
+  EXPECT_TRUE(f.selfTest().ok);
+}
+
+// 시동 때부터 읽지 못하면 루프백만 받고, 시동 자체시험이 감사 · 경보로 알린다. 다시 읽히면 그 목록을 쓴다.
+TEST_F(NetFilterStoreTest, StartsLoopbackOnlyAndAlarmsWhenListUnreadable) {
+  db::SettingsRepo(*db_).put("netfilter", {{"mode", "block"}});
+  net::NetFilter f(*db_);
+  EXPECT_TRUE(f.admit("127.0.0.1", "rest"));
+  EXPECT_TRUE(f.admit("::1", "media"));
+  EXPECT_FALSE(f.admit("203.0.113.5", "rest"));
+  EXPECT_FALSE(f.admit("10.0.0.5", "media"));
+
+  selftest::SelfTestRegistry reg(audit_.get());
+  reg.add(selftest::makeSelfTest("netfilter", [&f] {
+    auto n = f.selfTest();
+    return selftest::SelfTestResult{n.ok, n.detail};
+  }));
+  int alarms = 0;
+  reg.on_failure = [&](const json& report) {
+    ++alarms;
+    EXPECT_EQ(report["items"][0]["name"], "netfilter");
+  };
+  EXPECT_FALSE(reg.run("startup")["ok"].get<bool>());
+  EXPECT_EQ(alarms, 1);
+  const auto failed = rows("system.selftest");
+  ASSERT_EQ(failed.size(), 1u);
+  EXPECT_EQ(failed[0]["target"], "netfilter");
+  EXPECT_EQ(failed[0]["result"], "failed");
+
+  db::SettingsRepo(*db_).put("netfilter", {{"mode", "off"}, {"entries", json::array()}});
+  EXPECT_TRUE(f.admit("203.0.113.5", "rest"));
+  EXPECT_TRUE(reg.run("manual")["ok"].get<bool>());
+}
+
+// 읽기가 잠깐 실패했으면 저장 값이 멀쩡해도 자체시험이 한 번 실패로 알리고, 그때 다시 읽는다.
+TEST_F(NetFilterStoreTest, TransientReadFailureIsReportedOnceAndRetried) {
+  net::NetFilter(*db_).set({"deny", {{"203.0.113.0/24", ""}}});
+  db_->exec("ALTER TABLE settings RENAME TO settings_x");
+  net::NetFilter f(*db_);
+  db_->exec("ALTER TABLE settings_x RENAME TO settings");
+  EXPECT_FALSE(f.admit("198.51.100.1", "rest"));  // 루프백만
+  EXPECT_FALSE(f.selfTest().ok);
+  EXPECT_TRUE(f.admit("198.51.100.1", "rest"));
+  EXPECT_FALSE(f.admit("203.0.113.5", "rest"));
+  EXPECT_TRUE(f.selfTest().ok);
 }
 
 // ---- REST: TLS ApiServer 에 수락 훅을 걸고 PUT · 끊김을 본다.

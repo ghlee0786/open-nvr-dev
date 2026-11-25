@@ -50,7 +50,8 @@ bool netfilterAllows(const NetFilterConfig& c, std::string_view ip);
 
 class NetFilter {
  public:
-  // settings.netfilter 를 읽고, 그 키가 바뀌면(자기 쓰기 · 복제 적용 · 스냅숏) 다시 읽는다.
+  // settings.netfilter 를 읽고, 그 키가 바뀌면(자기 쓰기 · 복제 적용 · 스냅숏) 다시 읽는다. 읽지 못하면 마지막으로 읽은 목록을
+  // 그대로 쓰고, 처음부터 읽지 못했으면 루프백만 받는다(열지 않는다).
   explicit NetFilter(db::Database& db);
   ~NetFilter();
   NetFilter(const NetFilter&) = delete;
@@ -66,7 +67,8 @@ class NetFilter {
   // 수락 지점이 부른다(여러 스레드). service 는 감사 대상 이름(rest · media). false 면 끊는다.
   bool admit(const std::string& ip, std::string_view service);
 
-  // 자체시험 항목 netfilter(V8): 저장된 목록 읽기 · 판정 1회. ok 가 아니면 detail 에 까닭.
+  // 자체시험 항목 netfilter(V8): 저장된 목록 읽기 · 판정 1회. ok 가 아니면 detail 에 까닭. 앞선 읽기가 실패해 있으면 실패로
+  // 알리고 다시 읽는다.
   struct SelfTestResult {
     bool ok = true;
     std::string detail;
