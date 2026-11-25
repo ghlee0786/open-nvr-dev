@@ -172,7 +172,8 @@ TEST_F(NetFilterStoreTest, StartsLoopbackOnlyAndAlarmsWhenListUnreadable) {
 // 행은 있는데 해석할 수 없는 값(깨진 JSON · null · 객체 아님 · SQL NULL)도 읽기 실패다 — 목록이 없는 것(off)으로 보지 않는다.
 TEST_F(NetFilterStoreTest, UnparsableStoredValueIsReadFailureNotOff) {
   net::NetFilter(*db_).set({"deny", {{"203.0.113.0/24", ""}}});
-  for (const json& bad : {json("{\"mode\":\"deny\""), json("null"), json("[]"), json("\"off\""), json("")}) {
+  for (const json& bad : {json("{\"mode\":\"deny\""), json("null"), json("[]"), json("\"off\""), json(""), json("{}"),
+                          json("{\"entries\":[]}"), json("{\"mode\":\"off\"}"), json(nullptr)}) {
     SCOPED_TRACE(bad.dump());
     db_->exec("UPDATE settings SET value=? WHERE key='netfilter'", {bad});  // 알림 없이(서버 밖에서 바뀐 것처럼)
     net::NetFilter f(*db_);

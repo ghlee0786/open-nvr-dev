@@ -106,7 +106,11 @@ NetFilterConfig loadStored(db::Database& db) {
   if (rows.empty()) return {};
   const auto& v = rows[0]["value"];
   if (!v.is_string()) throw std::invalid_argument("settings.netfilter 가 문자열이 아니다");
-  return parseNetFilter(json::parse(v.get<std::string>()));
+  const json j = json::parse(v.get<std::string>());
+  // 서버는 늘 두 키를 함께 쓴다 — 빠진 값을 기본(off · 빈 목록)으로 보면 열린다.
+  if (!j.is_object() || !j.contains("mode") || !j.contains("entries"))
+    throw std::invalid_argument("settings.netfilter 에 mode · entries 가 없다");
+  return parseNetFilter(j);
 }
 
 std::vector<Net> compile(const NetFilterConfig& c) {
