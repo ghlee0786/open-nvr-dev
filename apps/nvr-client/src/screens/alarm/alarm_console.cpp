@@ -1836,10 +1836,8 @@ QScreen* AlarmConsole::alarmScreen() const {
   if (!mon_on_) return nullptr;
   const auto ref = assignedMonitor();
   if (!ref) return nullptr;
-  std::vector<monitors::ScreenRef> now;
   const QList<QScreen*> screens = QGuiApplication::screens();
-  for (QScreen* s : screens) now.push_back(monitors::describe(s));
-  const auto at = monitors::findAssignedScreen(*ref, now);
+  const auto at = monitors::findAssignedScreen(*ref, currentScreens());
   return at && *at < screens.size() ? screens[*at] : nullptr;
 }
 

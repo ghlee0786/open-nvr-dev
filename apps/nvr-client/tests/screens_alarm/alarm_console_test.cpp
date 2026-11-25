@@ -492,6 +492,28 @@ TEST_F(AlarmConsoleTest, HandlerSoundAndAlarmMonitor) {
 }
 
 // 알람 모니터는 S3-05 지정(client.ini monitors/alarm_monitor 의 ScreenRef)을 지금 화면 목록에서 찾는다 — 지정 없음 · 빠짐 · 순서 바뀜
+// 알람 화면을 실제로 옮길 화면(alarmScreen)도 같은 판정 — 같은 모델이지만 시리얼이 다르면 옮기지 않는다
+TEST_F(AlarmConsoleTest, AlarmScreenRejectsSameModelWithOtherSerial) {
+  const QString ini = data_dir_ + QStringLiteral("/client-twin.ini");
+  screens_ = [] {
+    monitors::ScreenRef r;
+    r.serial = "REAL";
+    r.name = "TWIN";
+    r.index = 0;
+    r.geometry = QRect(0, 0, 1920, 1080);
+    return std::vector<monitors::ScreenRef>{r};
+  };
+  const auto assign = [&](const char* serial) {
+    QSettings(ini, QSettings::IniFormat)
+        .setValue(QStringLiteral("monitors/alarm_monitor"),
+                  QStringLiteral(R"({"serial":"%1","name":"TWIN","geometry":[0,0,1920,1080]})").arg(QLatin1StringView(serial)));
+  };
+  assign("REAL");
+  EXPECT_EQ(ready(60000, ini)->alarmScreen(), QGuiApplication::screens().first());
+  assign("GONE");
+  EXPECT_EQ(ready(60000, ini)->alarmScreen(), nullptr);
+}
+
 TEST_F(AlarmConsoleTest, AlarmMonitorFromS3Assignment) {
   const QString ini = data_dir_ + QStringLiteral("/client-mon.ini");
   screens_ = threeScreens;
