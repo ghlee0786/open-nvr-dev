@@ -86,8 +86,9 @@ json OnvifManager::probeCamera(const std::string& id) {
   db::CameraRepo repo(db_);
   auto cam = repo.get(id);
   if (!cam) throw std::out_of_range("카메라가 없다: " + id);
-  // 장치 지문이 저장값과 다르다고 확인을 기다리는 카메라에는 자격 증명을 보내지 않는다(R15).
-  const bool trusted = cam->identity_state != "mismatch";
+  // 장치 지문이 저장값과 다르다고 확인을 기다리는 카메라(device_mismatch)와 카메라 host 와 다른 호스트의 장치 주소에는
+  // 자격 증명을 보내지 않는다(R15 ② ③ · 결정 P(1)). TLS 불일치(mismatch)는 연결마다 자격 증명 전에 판정한다.
+  const bool trusted = cam->identity_state != "device_mismatch" && ingest::sameCameraHost(deviceUrl(*cam), cam->host);
   ProbeTarget target{deviceUrl(*cam), trusted ? cam->username : "", trusted ? password(id) : "", securityFor(*cam)};
   target.expected = {cam->endpoint_ref, cam->mac, cam->serial, cam->hardware_id};
   if (!cam->endpoint_ref.empty()) {
@@ -118,8 +119,8 @@ json OnvifManager::probeCamera(const std::string& id) {
     // 바뀐 장치의 조사 결과는 저장하지 않는다 — 관리자가 확인(교체로 처리 · 다시 등록)할 때까지 자격 증명을 보내지 않는다.
     const json& m = result["identity_mismatch"];
     nvr::log::json({{"level", "warn"}, {"event", "camera.identity_mismatch"}, {"camera_id", id}, {"mismatch", m}});
-    if (cam->identity_state != "mismatch") {
-      repo.updateFields(id, {{"identity_state", "mismatch"}});
+    if (cam->identity_state != "device_mismatch") {
+      repo.updateFields(id, {{"identity_state", "device_mismatch"}});
       auth::AuditEvent e;
       e.action = "camera.identity_mismatch";
       e.category = "security";
@@ -156,6 +157,10 @@ json OnvifManager::probeCamera(const std::string& id) {
   json cols = result;
   cols.erase("steps");
   cols.erase("uri_rejected");
+  // 장치 지문은 받은 값이 비면 저장된 값을 지우지 않는다(정확성 리뷰 J2) — GetNetworkInterfaces 를 막은 사용자 등급 · 일시 오류
+  // 한 번으로 지문이 지워지면 그 뒤로 R15 ③ 대조가 조용히 꺼진다.
+  for (const char* k : {"mac", "serial", "hardware_id", "endpoint_ref"})
+    if (cols.contains(k) && cols[k].is_string() && cols[k].get_ref<const std::string&>().empty()) cols.erase(k);
   // 재조사로 프로파일 · 펌웨어가 바뀌었을 수 있다 — 캐시 SDP 를 지워 다음 연결이 DESCRIBE 부터 하게 한다(R3.4-1 ②).
   // 조사하는 동안 수집이 캐시를 새로 썼을 수 있어 지금 값을 다시 읽는다.
   {
@@ -430,7 +435,7 @@ void OnvifManager::reconcileSubscriptions() {
   if (holds) {
     for (const auto& c : db::CameraRepo(db_).list()) {
       if (!c.enabled || (filter && !filter(c.id))) continue;
-      if (c.identity_state == "mismatch") {  // 관리자가 확인할 때까지 자격 증명을 보내지 않는다(R15)
+      if (c.identity_state == "device_mismatch") {  // 관리자가 확인할 때까지 자격 증명을 보내지 않는다(R15 ③)
         mismatched.insert(c.id);
         continue;
       }
@@ -438,9 +443,8 @@ void OnvifManager::reconcileSubscriptions() {
       if (!ev.value("ws_pullpoint", false)) continue;
       std::string url = c.services.is_object() ? c.services.value("events", "") : "";
       if (url.empty()) continue;
-      // 카메라 주소를 바꾼 뒤 남은 옛 서비스 주소로는 보내지 않는다 — 다음 조사가 새 주소를 채운다(R15).
-      const auto events = parseUrl(url), device = parseUrl(deviceUrl(c));
-      if (!events || !device || events->host != device->host) continue;
+      // 카메라 host 와 다른 호스트(주소를 바꾼 뒤 남은 옛 서비스 주소 포함)로는 보내지 않는다(R15 ② · 결정 P(1)).
+      if (!ingest::sameCameraHost(url, c.host)) continue;
       PullPointTarget t{c.id,    url, c.username, password(c.id), c.time_offset_ms, ev.value("max_pullpoints", 0),
                         nullptr, securityFor(c)};
       // 신뢰 규칙 · 지문이 바뀌면(관리자 · tofu 학습) 새 규칙으로 다시 구독한다.

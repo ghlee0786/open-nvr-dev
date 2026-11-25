@@ -11,6 +11,7 @@
 
 #include "db/repos.h"
 #include "net/netfilter.h"
+#include "nvrcore/log.h"
 #include "onvif/soap.h"
 
 namespace nvr::server::onvif {
@@ -96,6 +97,51 @@ CameraSubnets loadCameraSubnets(db::Database& db) {
 }
 
 void saveCameraSubnets(db::Database& db, const CameraSubnets& s) { db::SettingsRepo(db).put(kKey, json(s)); }
+
+std::vector<std::string> seedCameraSubnets(db::Database& db, auth::AuditLog* audit) {
+  if (db.query("SELECT name FROM upgrade_tasks WHERE name = 'camera_subnets_seed'").empty()) return {};
+  std::vector<std::string> added, skipped;
+  const CameraSubnets before = loadCameraSubnets(db);
+  if (before.subnets.empty()) {
+    CameraSubnets after = before;
+    for (const auto& c : db::CameraRepo(db).list()) {
+      asio::error_code ec;
+      auto a = asio::ip::make_address(c.host, ec);
+      if (ec || reservedReason(a)) {
+        skipped.push_back(c.host);
+        continue;
+      }
+      if (a.is_v6() && a.to_v6().is_v4_mapped()) a = asio::ip::make_address_v4(asio::ip::v4_mapped, a.to_v6());
+      auto n = net::normalizeCidr(a.to_string() + (a.is_v4() ? "/32" : "/128"));
+      if (!n || std::find(after.subnets.begin(), after.subnets.end(), *n) != after.subnets.end()) continue;
+      if (after.subnets.size() >= kMaxCameraSubnets) {
+        skipped.push_back(c.host);
+        continue;
+      }
+      after.subnets.push_back(*n);
+      added.push_back(*n);
+    }
+    if (!added.empty()) {
+      saveCameraSubnets(db, after);
+      if (audit) {
+        auth::AuditEvent e;
+        e.action = "camera_subnets.change";
+        e.category = "config";
+        e.target = "camera_subnets";
+        e.reason = "upgrade_seed";
+        e.detail = {{"before", before}, {"after", after}};
+        audit->write(e);
+      }
+    }
+    nvr::log::json({{"level", "warn"},
+                    {"event", "camera_subnets.upgrade_seed"},
+                    {"added", added},
+                    {"skipped_hosts", skipped},
+                    {"hint", "기존 카메라 호스트로 카메라 대역을 채웠다 — PUT /api/v1/system/camera-subnets 로 실제 대역을 넣는다"}});
+  }
+  db.exec("DELETE FROM upgrade_tasks WHERE name = 'camera_subnets_seed'");
+  return added;
+}
 
 CameraScope::CameraScope(db::Database& db, CameraScopeOptions opts) : db_(db), opts_(std::move(opts)) {}
 

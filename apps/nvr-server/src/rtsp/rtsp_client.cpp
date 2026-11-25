@@ -407,9 +407,13 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
       ch.opaque = a.value("opaque", "");
       ch.algorithm = a.value("algorithm", "");
       if (ch.scheme == "digest") ch.qop = a.value("qop", "");
-      preemptive_ = allowedChallenge(ch, opts_.auth_policy) && auth_.setChallenge(ch);
+      // 캐시 nonce 를 거절한 적 있는 서버(nonce 를 연결마다 새로 만든다 — mediamtx 등)는 선제 인증 · fast_start 를 건너뛰고
+      // 같은 연결에서 DESCRIBE 401 한 번으로 challenge 를 받는다(R3.4-1 — 추가 연결 0, 정확성 리뷰 J1).
+      nonce_reusable_ = a.value("reuse", true);
+      preemptive_ = nonce_reusable_ && allowedChallenge(ch, opts_.auth_policy) && auth_.setChallenge(ch);
     }
-    if (opts_.fast_start && c.contains("controls") && c["controls"].is_object()) fast_start_ = applyCachedSdp();
+    if (opts_.fast_start && nonce_reusable_ && c.contains("controls") && c["controls"].is_object())
+      fast_start_ = applyCachedSdp();
   }
 
   void connect() {
@@ -699,6 +703,7 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
       if (sent_auth && !retry_preemptive && !retry_stale)
         return fail(Stage::Auth, "auth", statusText(m) + " — 자격 증명이 거절되었다");
       if (retry_stale) stale_retried_ = true;
+      if (retry_preemptive) nonce_reusable_ = false;
       preemptive_ = false;
       if (!takeChallenge(m)) {
         // mediamtx 는 거절한 401 에 새 challenge 를 싣지 않는다 — 선제 인증이었으면 인증 없이 다시 물어 challenge 부터 받는다.
@@ -794,6 +799,7 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
         fast_start_ = false;
         if (m.status == 401) {  // 캐시 challenge 가 거절되었다 — 새 연결의 DESCRIBE 에서 다시 받는다
           preemptive_ = false;
+          nonce_reusable_ = false;
           auth_.clear();
         }
         return reconnect([this] { sendDescribe(); });
@@ -1134,6 +1140,7 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
       c["auth"] = {{"scheme", ch.scheme}, {"realm", ch.realm}, {"nonce", ch.nonce}, {"opaque", ch.opaque},
                    {"algorithm", ch.algorithm}};
       if (!ch.qop.empty()) c["auth"]["qop"] = ch.qop;
+      if (!nonce_reusable_) c["auth"]["reuse"] = false;
     } else {
       c["auth"] = nullptr;
     }
@@ -1256,6 +1263,7 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
 
   Authenticator auth_;
   bool use_cache_ = false, fast_start_ = false, preemptive_ = false, stale_retried_ = false;
+  bool nonce_reusable_ = true;  // 캐시 auth.reuse — 캐시 nonce 를 선제 인증에 다시 쓸 수 있는 서버인가
   int describe_count_ = 0;
   bool get_parameter_ok_ = true;
   std::string base_, aggregate_url_, track_url_, audio_url_, sdp_text_, session_id_;

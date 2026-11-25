@@ -61,6 +61,7 @@ json statsJson(const rtsp::RtspClient::Stats& s) {
 // DB 에서 읽은 카메라 하나의 연결 설정
 struct CameraSessionManager::Target {
   bool enabled = false, record = false;
+  std::string host;  // cameras.host — 자격 증명은 이 호스트의 주소로만 보낸다(R15 ② · 결정 P(1))
   std::string record_url, live_url, username, password;
   std::vector<std::string> profile_urls;  // media_profiles 순서 — stream 2 이상(스트림 사다리의 다른 단계)
   bool tcp = true;
@@ -168,8 +169,11 @@ std::vector<std::pair<std::string, CameraSessionManager::Target>> CameraSessionM
     t.live_url = uri(c.live_profile);
     if (t.live_url.empty()) t.live_url = t.record_url;
     for (const auto& p : c.media_profiles) t.profile_urls.push_back(p.rtsp_uri);
-    // 장치 지문이 저장값과 다른 카메라(identity_state=mismatch)에는 관리자가 확인할 때까지 자격 증명을 보내지 않는다(R15).
-    const bool send_credentials = c.identity_state != "mismatch";
+    // 장치 지문이 저장값과 다른 카메라(identity_state=device_mismatch)에는 관리자가 확인할 때까지 자격 증명을 보내지 않는다(R15 ③).
+    // TLS 불일치(mismatch)는 막지 않는다 — 연결마다 핸드셰이크 직후 · 자격 증명 전에 판정하므로(R3.2) 맞는 인증서가 돌아오면
+    // 관리자 조치 없이도 녹화가 이어진다. 업그레이드 전 행의 mismatch 도 이 뜻이라 업그레이드로 끊기지 않는다.
+    const bool send_credentials = c.identity_state != "device_mismatch";
+    t.host = c.host;
     if (send_credentials) t.username = c.username;
     if (opts_.secrets && send_credentials) {
       if (auto enc = repo.passwordEnc(c.id)) {
@@ -210,11 +214,15 @@ void CameraSessionManager::configureLocked(Channel& ch, const Target& t) {
                           : ch.stream == 1 ? t.live_url
                           : extra < t.profile_urls.size() ? t.profile_urls[extra]
                                                           : std::string();
+  // 카메라 host 와 다른 호스트의 주소(NAT 가 알린 주소 · 옛 행 · 손으로 넣은 주소)에는 자격 증명을 보내지 않는다(R15 · 결정 P(1)).
+  const bool creds = ingest::sameCameraHost(url, t.host);
+  const std::string& username = creds ? t.username : std::string();
+  const std::string& password = creds ? t.password : std::string();
   // tofu 가 다른 채널에서 배워 DB 에 넣은 지문(빈 값 → 지문)은 받아들이기만 하고 다시 열지 않는다. 관리자가 지문을
   // 바꾸거나 지워(다시 tofu) 바뀐 것은 다시 연다.
   const bool tls_changed = ch.tls.trust != t.tls.trust || ch.tls.ca_pem != t.tls.ca_pem ||
                            (ch.tls.fingerprint != t.tls.fingerprint && !ch.tls.fingerprint.empty());
-  const bool changed = ch.configured && (ch.url != url || ch.username != t.username || ch.password != t.password ||
+  const bool changed = ch.configured && (ch.url != url || ch.username != username || ch.password != password ||
                                          ch.tcp != t.tcp || tls_changed || ch.allow_basic != t.allow_basic);
   if (!ch.configured || changed) {
     // 처음이면 DB 의 캐시로 빠른 재연결을 하고, 주소 · 계정이 바뀌었으면 앞 캐시는 쓸 수 없다.
@@ -228,8 +236,8 @@ void CameraSessionManager::configureLocked(Channel& ch, const Target& t) {
   ch.enabled = t.enabled;
   ch.record_wanted = ch.stream == 0 && t.record && recording_allowed_;
   ch.url = url;
-  ch.username = t.username;
-  ch.password = t.password;
+  ch.username = username;
+  ch.password = password;
   ch.tcp = t.tcp;
   ch.tls = t.tls;
   ch.allow_basic = t.allow_basic;

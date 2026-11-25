@@ -31,12 +31,93 @@ json audioState(const dto::Camera& c) {
 
 }  // namespace
 
+namespace {
+
+// "scheme://authority/…" 의 authority 와 그 안의 호스트 위치. RTSP 수집(rtsp_client parseUrl)과 같이 자른다.
+struct Authority {
+  size_t begin = 0, end = 0;          // url 안의 authority
+  size_t host_begin = 0, host_end = 0;  // url 안의 호스트(IPv6 괄호 안쪽)
+  bool userinfo = false;
+};
+
+std::optional<Authority> authorityOf(const std::string& url) {
+  const size_t sep = url.find("://");
+  if (sep == std::string::npos || sep == 0) return std::nullopt;
+  Authority a;
+  a.begin = sep + 3;
+  a.end = std::min(url.find('/', a.begin), url.size());
+  const std::string_view auth(url.data() + a.begin, a.end - a.begin);
+  a.userinfo = auth.find('@') != std::string_view::npos;
+  if (!auth.empty() && auth.front() == '[') {
+    const size_t close = auth.find(']');
+    if (close == std::string_view::npos) return std::nullopt;
+    a.host_begin = a.begin + 1;
+    a.host_end = a.begin + close;
+  } else {
+    const size_t colon = auth.find(':');
+    // 괄호 없는 IPv6 는 자르는 곳마다 호스트가 달라진다 — 받지 않는다.
+    if (colon != std::string_view::npos && auth.find(':', colon + 1) != std::string_view::npos) return std::nullopt;
+    a.host_begin = a.begin;
+    a.host_end = a.begin + std::min(colon, auth.size());
+  }
+  if (a.host_begin == a.host_end) return std::nullopt;
+  return a;
+}
+
+bool iequal(std::string_view a, std::string_view b) {
+  return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+           return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
+         });
+}
+
+std::string_view bare(std::string_view host) {
+  if (host.size() >= 2 && host.front() == '[' && host.back() == ']') return host.substr(1, host.size() - 2);
+  return host;
+}
+
+}  // namespace
+
+bool sameCameraHost(const std::string& url, const std::string& host) {
+  auto a = authorityOf(url);
+  if (!a || a->userinfo || host.empty()) return false;
+  return iequal(std::string_view(url).substr(a->host_begin, a->host_end - a->host_begin), bare(host));
+}
+
+std::string replaceCameraHost(const std::string& url, const std::string& from, const std::string& to) {
+  if (!sameCameraHost(url, from) || to.empty()) return url;
+  auto a = authorityOf(url);
+  std::string h(bare(to));
+  // 괄호 안(IPv6 리터럴)이면 괄호는 url 에 남아 있다. 괄호 없던 자리에 IPv6 를 넣으면 괄호를 씌운다.
+  const bool bracketed = a->host_begin > a->begin;
+  if (!bracketed && h.find(':') != std::string::npos) h = "[" + h + "]";
+  return url.substr(0, a->host_begin) + h + url.substr(a->host_end);
+}
+
+std::optional<CameraFieldError> checkCameraUriHosts(const dto::Camera& c) {
+  auto bad = [&](const std::string& what, const std::string& url) {
+    return CameraFieldError{"bad_request", "host_mismatch: " + what + " 의 호스트가 카메라 host(" + c.host +
+                                               ")와 다르거나 계정이 들어 있다: " + url};
+  };
+  if (!c.onvif_url.empty() && !sameCameraHost(c.onvif_url, c.host)) return bad("onvif_url", c.onvif_url);
+  for (const auto& p : c.media_profiles) {
+    if (!p.rtsp_uri.empty() && !sameCameraHost(p.rtsp_uri, c.host)) return bad("media_profiles[].rtsp_uri", p.rtsp_uri);
+    if (!p.snapshot_uri.empty() && !sameCameraHost(p.snapshot_uri, c.host))
+      return bad("media_profiles[].snapshot_uri", p.snapshot_uri);
+  }
+  if (c.services.is_object())
+    for (const auto& [k, v] : c.services.items())
+      if (v.is_string() && !v.get_ref<const std::string&>().empty() && !sameCameraHost(v.get<std::string>(), c.host))
+        return bad("services." + k, v.get<std::string>());
+  return std::nullopt;
+}
+
 std::optional<CameraFieldError> checkCameraSecurity(const dto::Camera& c) {
   auto bad = [](std::string m) { return CameraFieldError{"bad_request", std::move(m)}; };
   if (!oneOf({"public", "non_public"}, c.site_type)) return bad("site_type 은 public 또는 non_public 이어야 한다");
   if (!oneOf({"disabled", "live_only", "live_and_record"}, c.audio_policy))
     return bad("audio_policy 는 disabled|live_only|live_and_record 중 하나여야 한다");
-  if (!oneOf({"ok", "mismatch"}, c.identity_state)) return bad("identity_state 는 ok 또는 mismatch 여야 한다");
+  if (!oneOf({"ok", "mismatch", "device_mismatch"}, c.identity_state))
+    return bad("identity_state 는 ok · mismatch · device_mismatch 중 하나여야 한다");
   if (c.max_sessions && *c.max_sessions < 1) return bad("max_sessions 는 1 이상이어야 한다");
   if (!c.audio_basis.is_null() && !c.audio_basis.is_object()) return bad("audio_basis 는 객체여야 한다");
   if (c.audio_policy == "disabled") return std::nullopt;
@@ -179,7 +260,8 @@ bool recordIdentityMismatch(db::Database& db, auth::AuditLog* audit, const std::
   if (!cam) return false;
   nvr::log::json({{"level", "warn"}, {"event", "camera.identity_mismatch"}, {"cam", camera_id}, {"ch", channel},
                   {"trust", cam->tls_trust}, {"expected", cam->tls_fingerprint}, {"got", peer_fingerprint}});
-  if (cam->identity_state == "mismatch") return false;  // 이미 관리자 확인을 기다린다
+  // 이미 관리자 확인을 기다린다. 장치 지문 불일치(device_mismatch)를 TLS 불일치로 덮어 자격 증명 중지가 풀리지 않게 한다.
+  if (cam->identity_state != "ok") return false;
   repo.updateFields(camera_id, {{"identity_state", "mismatch"}});
   if (audit) {
     auth::AuditEvent e;

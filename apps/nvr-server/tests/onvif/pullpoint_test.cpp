@@ -498,7 +498,7 @@ TEST_F(PullPointManagerTest, ServerWiringStoresEventsOnlyOnActiveForRecordedCame
   EXPECT_EQ(found[0].data["state"], "on");
 }
 
-// R15 ③: identity_state=mismatch 카메라에는 관리자가 확인할 때까지 구독(자격 증명이 실린다)을 하지 않는다 — 걸려 있던 구독도
+// R15 ③: identity_state=device_mismatch(장치 지문) 카메라에는 관리자가 확인할 때까지 구독(자격 증명이 실린다)을 하지 않는다 — 걸려 있던 구독도
 // Unsubscribe 없이 놓는다(바뀐 장치로 자격 증명이 나가지 않게). 확인하면 다시 구독한다.
 TEST_F(PullPointManagerTest, IdentityMismatchStopsSubscriptionWithoutContactingDevice) {
   FakeEventDevice dev;
@@ -509,7 +509,7 @@ TEST_F(PullPointManagerTest, IdentityMismatchStopsSubscriptionWithoutContactingD
   mgr.setPullPointOptions(opts);
   mgr.startupCheck();
   ASSERT_TRUE(nvr::test::waitUntil([&] { return mgr.eventStatus(id)["state"] == "subscribed"; }, 30s));
-  db::CameraRepo(*db_).updateFields(id, {{"identity_state", "mismatch"}});
+  db::CameraRepo(*db_).updateFields(id, {{"identity_state", "device_mismatch"}});
   mgr.reconcileSubscriptions();
   EXPECT_EQ(mgr.eventStatus(id)["state"], "idle");
   EXPECT_EQ(dev.count("Unsubscribe"), 0);
@@ -527,6 +527,22 @@ TEST_F(PullPointManagerTest, EventsAddressOnOtherHostIsNotUsed) {
   FakeEventDevice dev;
   auto id = addCamera(dev.eventsUrl(), true);
   db::CameraRepo(*db_).updateFields(id, {{"host", "192.0.2.10"}});
+  onvif::OnvifManager mgr(*db_, nullptr);
+  auto opts = shortOptions();
+  opts.reconcile_interval = 1h;
+  mgr.setPullPointOptions(opts);
+  mgr.startupCheck();
+  mgr.reconcileSubscriptions();
+  EXPECT_EQ(mgr.eventStatus(id)["state"], "idle");
+  EXPECT_TRUE(dev.requests().empty());
+}
+
+// 리뷰 B1: onvif_url 이 옛 호스트로 남아 있어도(클라이언트는 host 만 바꾼다) events 주소는 카메라 host 와 견준다 — 옛 onvif_url 과
+// 견주면 새 비밀번호가 옛 호스트로 간다.
+TEST_F(PullPointManagerTest, EventsAddressIsComparedWithCameraHostNotOldOnvifUrl) {
+  FakeEventDevice dev;
+  auto id = addCamera(dev.eventsUrl(), true);
+  db::CameraRepo(*db_).updateFields(id, {{"host", "192.0.2.10"}, {"onvif_url", dev.eventsUrl()}});
   onvif::OnvifManager mgr(*db_, nullptr);
   auto opts = shortOptions();
   opts.reconcile_interval = 1h;

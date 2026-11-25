@@ -20,6 +20,16 @@ struct CameraFieldError {
 // public 카메라의 오디오는 audio_forbidden_public, non_public 에서 근거(audio_basis) 없이 켜면 bad_request.
 std::optional<CameraFieldError> checkCameraSecurity(const dto::Camera& c);
 
+// 자격 증명이 가는 카메라 주소(R15 ② · 결정 P(1)) — media_profiles[].rtsp_uri · snapshot_uri · onvif_url · services 의
+// 호스트는 카메라 host 와 같아야 한다. 다르면 그 주소로 자격 증명을 보내지 않고(수집 · 조사 · PullPoint) 저장도 거절한다.
+// url 의 호스트(userinfo 앞부분을 떼지 않는다 — userinfo 가 있으면 false, IPv6 괄호는 벗긴다)가 host 와 대소문자 무시로
+// 같으면 true. 꼴이 틀리면 false.
+bool sameCameraHost(const std::string& url, const std::string& host);
+// url 의 호스트가 from 이면 to 로 바꾼 url(스킴 · 포트 · 경로는 그대로). 아니면 url 그대로.
+std::string replaceCameraHost(const std::string& url, const std::string& from, const std::string& to);
+// 위 주소 중 비지 않은 것이 하나라도 host 와 다르면 bad_request("host_mismatch: …").
+std::optional<CameraFieldError> checkCameraUriHosts(const dto::Camera& c);
+
 // 카메라 구간 전송(V10): tls_trust(pinned|ca|tofu) · tls_fingerprint(pinned 는 필수) · tls_ca_pem 을 검사한다.
 // certified(product.profile=certified)면 평문 전송(insecureTransports 가 비지 않음)을 camera_transport_insecure 로 거부한다.
 // tls_fingerprint 는 "AB:CD:…" 꼴도 받아 소문자 hex 로 고친다.

@@ -149,6 +149,7 @@ void registerCameraRoutes(ApiServer& api, RouteContext& d) {
               if (auto e = checkCamera(d, c)) return sendError(res, 400, e->code, e->message);
               if (auto why = checkCameraScope(d, c))
                 return sendError(res, 400, "out_of_camera_subnet", *why, {{"host", c.host}});
+              if (auto e = ingest::checkCameraUriHosts(c)) return sendError(res, 400, e->code, e->message);
               db::CameraRepo repo(*d.db);
               if (repo.get(c.id)) return sendError(res, 409, "conflict", "이미 있는 카메라 id 다");
               saveCamera(d, p, req, nullptr, c);
@@ -164,12 +165,30 @@ void registerCameraRoutes(ApiServer& api, RouteContext& d) {
               const json patch = body(req);
               auto c = merged(*old, patch);
               c.id = old->id;
+              // host 만 바꾸면(클라이언트는 host 만 보낸다) 옛 host 를 가리키던 주소가 남아 새 비밀번호가 옛 호스트로 간다(R15 ④) —
+              // 본문에 없는 onvif_url · services · media_profiles 의 옛 host 를 새 host 로 바꾸고 RTSP 캐시를 비운다.
+              if (c.host != old->host) {
+                if (!patch.contains("onvif_url")) c.onvif_url = ingest::replaceCameraHost(c.onvif_url, old->host, c.host);
+                if (!patch.contains("services") && c.services.is_object())
+                  for (auto& [k, v] : c.services.items())
+                    if (v.is_string()) v = ingest::replaceCameraHost(v.get<std::string>(), old->host, c.host);
+                if (!patch.contains("media_profiles"))
+                  for (auto& m : c.media_profiles) {
+                    m.rtsp_uri = ingest::replaceCameraHost(m.rtsp_uri, old->host, c.host);
+                    m.snapshot_uri = ingest::replaceCameraHost(m.snapshot_uri, old->host, c.host);
+                  }
+                if (!patch.contains("rtsp_cache")) c.rtsp_cache = json::object();
+              }
               if (auto e = checkCamera(d, c)) return sendError(res, 400, e->code, e->message);
+              // 자격 증명이 갈 주소는 카메라 host 와 같아야 한다(결정 P(1)). 바꾸지 않은 옛 행(NAT 카메라 등)은 이름 변경 같은 다른
+              // 고침을 막지 않는다 — 그 주소로는 수집 · 조사가 자격 증명을 보내지 않는다.
               if (addressChanged(*old, c))
                 if (auto why = checkCameraScope(d, c))
                   return sendError(res, 400, "out_of_camera_subnet", *why, {{"host", c.host}});
-              // 관리자가 지문 불일치를 확인했다(교체로 처리) — 저장된 장치 지문을 비워 다음 조사가 새 장치의 값을 배운다.
-              if (old->identity_state == "mismatch" && c.identity_state == "ok") {
+              if (addressChanged(*old, c) || json(old->media_profiles) != json(c.media_profiles) || old->services != c.services)
+                if (auto e = ingest::checkCameraUriHosts(c)) return sendError(res, 400, e->code, e->message);
+              // 관리자가 장치 지문 불일치를 확인했다(교체로 처리) — 저장된 장치 지문을 비워 다음 조사가 새 장치의 값을 배운다.
+              if (old->identity_state == "device_mismatch" && c.identity_state == "ok") {
                 const std::pair<const char*, std::string dto::Camera::*> fingerprint[] = {
                     {"endpoint_ref", &dto::Camera::endpoint_ref},
                     {"mac", &dto::Camera::mac},

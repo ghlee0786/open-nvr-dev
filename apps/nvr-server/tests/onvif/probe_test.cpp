@@ -1,4 +1,6 @@
 #include <gtest/gtest.h>
+
+#include <set>
 #include <httplib.h>
 #include <kcrypto/kcrypto.h>
 
@@ -78,6 +80,8 @@ class FakeDevice {
   int wssHeaders() const { return wss_.load(); }  // WS-Security UsernameToken 이 실린 요청 수
   // 카메라 계정(kUser)이 실린 요청 수 — 자격 증명이 장치로 나갔는지
   int credentialRequests() const { return credential_requests_.load(); }
+  // 이 동작(예 "tds:GetNetworkInterfaces")은 권한 오류로 답한다 — 사용자 등급 계정처럼. 시작 전에만 부른다.
+  void deny(std::string op) { denied_.insert(std::move(op)); }
 
  private:
   void handle(const httplib::Request& req, httplib::Response& res) {
@@ -107,6 +111,7 @@ class FakeDevice {
       int64_t device_now = clock_base_us_ + (nvr::nowUs() - started_us_);
       if (std::llabs(parseCreated(created) - device_now) > 60'000'000) return bad();
     }
+    if (denied_.count(name)) return bad();
     std::string body = onvif_test::sample(file);
     if (body.empty()) {
       res.status = 500;
@@ -122,6 +127,7 @@ class FakeDevice {
   }
 
   std::string vendor_, rtsp_host_;
+  std::set<std::string> denied_;
   bool rewrite_ = true;
   int64_t clock_base_us_ = 0, started_us_ = 0;
   httplib::Server svr_;
@@ -508,7 +514,7 @@ TEST_F(OnvifProbeTest, XAddrOnOtherHostIsRejected) {
 }
 
 // R15 장치 지문: 인증 없이 얻은 EPR 이 저장값과 다르면 자격 증명을 하나도 보내지 않고 identity_mismatch 로 멈춘다.
-// identity_state=mismatch 가 되면 관리자가 확인할 때까지 다시 조사해도 자격 증명을 보내지 않는다.
+// identity_state=device_mismatch 가 되면 관리자가 확인할 때까지 다시 조사해도 자격 증명을 보내지 않는다.
 TEST_F(OnvifProbeTest, ChangedEprGetsNoCredentials) {
   FakeDevice dev("hikvision");
   auto id = addCamera("lobby", dev.url());
@@ -531,14 +537,14 @@ TEST_F(OnvifProbeTest, ChangedEprGetsNoCredentials) {
   EXPECT_EQ(dev.credentialRequests(), 0);
   EXPECT_EQ(r["steps"][1]["status"], "failed");
   auto c = camera(id);
-  EXPECT_EQ(c.identity_state, "mismatch");
+  EXPECT_EQ(c.identity_state, "device_mismatch");
   EXPECT_TRUE(c.vendor.empty());  // 바뀐 장치의 결과는 저장하지 않는다
   EXPECT_EQ(c.endpoint_ref, "urn:uuid:old");
   EXPECT_EQ(mgr.probeProgress(id)["error"], "identity_mismatch");
   mgr.probeCamera(id);
   EXPECT_EQ(events.size(), 1u);  // ok 에서 바뀔 때만
 
-  // EPR 이 다시 맞아도 identity_state 가 mismatch 인 동안은 계정 없이만 부른다.
+  // EPR 이 다시 맞아도 identity_state 가 device_mismatch 인 동안은 계정 없이만 부른다.
   mgr.setEprLookup([](const dto::Camera&) { return std::optional<std::string>("urn:uuid:old"); });
   mgr.probeCamera(id);
   EXPECT_EQ(dev.credentialRequests(), 0);
@@ -558,7 +564,22 @@ TEST_F(OnvifProbeTest, ChangedSerialStopsProbe) {
   EXPECT_EQ(r["steps"][1]["status"], "ok");
   EXPECT_EQ(r["steps"][3]["status"], "failed");  // 미디어 단계는 부르지 않았다
   auto c = camera(id);
-  EXPECT_EQ(c.identity_state, "mismatch");
+  EXPECT_EQ(c.identity_state, "device_mismatch");
   EXPECT_EQ(c.serial, "OTHER-SERIAL");
   EXPECT_TRUE(c.media_profiles.empty());
+}
+
+// 정확성 리뷰 J2: GetNetworkInterfaces 가 막혀(사용자 등급 · 일시 오류) MAC 을 못 받아도 저장된 장치 지문을 지우지 않는다 —
+// 지우면 그 뒤로 R15 ③ 대조가 조용히 꺼진다.
+TEST_F(OnvifProbeTest, EmptyProbeValueKeepsStoredFingerprint) {
+  FakeDevice dev("hikvision");
+  dev.deny("tds:GetNetworkInterfaces");
+  auto id = addCamera("lobby", dev.url());
+  db::CameraRepo(*db_).updateFields(id, {{"mac", "00:11:22:33:44:55"}});
+  onvif::OnvifManager mgr(*db_, &secrets_);
+  auto r = mgr.probeCamera(id);
+  ASSERT_FALSE(r.contains("identity_mismatch")) << r.dump();
+  auto c = camera(id);
+  EXPECT_EQ(c.mac, "00:11:22:33:44:55");
+  EXPECT_EQ(c.identity_state, "ok");
 }

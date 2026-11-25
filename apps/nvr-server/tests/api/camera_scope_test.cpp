@@ -10,6 +10,7 @@
 #include "api/api_server.h"
 #include "api/core_routes.h"
 #include "db/repos.h"
+#include "nvrcore/uuid.h"
 #include "onvif/camera_scope.h"
 #include "onvif/onvif_manager.h"
 #include "support/test_support.h"
@@ -289,18 +290,128 @@ TEST_F(CameraScopeTest, ConcurrentProbesPerUserAreLimited) {
   EXPECT_NE(call("POST", "/api/v1/discovery/probe", body).status, 429);  // 자리가 풀렸다
 }
 
-// 관리자가 지문 불일치를 확인(identity_state mismatch → ok)하면 저장된 장치 지문을 비워 다음 조사가 새로 배운다.
+// 관리자가 장치 지문 불일치를 확인(identity_state device_mismatch → ok)하면 저장된 장치 지문을 비워 다음 조사가 새로 배운다.
 TEST_F(CameraScopeTest, ConfirmingIdentityClearsFingerprint) {
   ASSERT_EQ(call("PUT", "/api/v1/system/camera-subnets", {{"subnets", json::array({"10.20.0.0/16"})}}).status, 200);
   auto c = call("POST", "/api/v1/cameras", {{"name", "cam"}, {"host", "10.20.0.2"}});
   ASSERT_EQ(c.status, 201);
   const std::string id = c.body["id"];
   db::CameraRepo repo(*db_);
-  repo.updateFields(id, {{"identity_state", "mismatch"}, {"endpoint_ref", "urn:uuid:old"}, {"serial", "S1"}, {"mac", "aa"}});
+  repo.updateFields(id, {{"identity_state", "device_mismatch"}, {"endpoint_ref", "urn:uuid:old"}, {"serial", "S1"}, {"mac", "aa"}});
   ASSERT_EQ(call("PUT", "/api/v1/cameras/" + id, {{"identity_state", "ok"}}).status, 200);
   auto got = repo.get(id);
   EXPECT_EQ(got->identity_state, "ok");
   EXPECT_TRUE(got->endpoint_ref.empty());
   EXPECT_TRUE(got->serial.empty());
   EXPECT_TRUE(got->mac.empty());
+}
+
+// B2: TLS 불일치(mismatch)를 ok 로 풀어도 장치 지문은 지우지 않고, 장치 지문 불일치(device_mismatch)는 TLS 필드를 고쳐도 풀리지
+// 않는다(관리자의 명시 확인만).
+TEST_F(CameraScopeTest, TlsAndDeviceMismatchAreReleasedSeparately) {
+  ASSERT_EQ(call("PUT", "/api/v1/system/camera-subnets", {{"subnets", json::array({"10.20.0.0/16"})}}).status, 200);
+  auto c = call("POST", "/api/v1/cameras", {{"name", "cam"}, {"host", "10.20.0.2"}});
+  ASSERT_EQ(c.status, 201);
+  const std::string id = c.body["id"];
+  db::CameraRepo repo(*db_);
+  repo.updateFields(id, {{"identity_state", "mismatch"}, {"serial", "S1"}});
+  ASSERT_EQ(call("PUT", "/api/v1/cameras/" + id, {{"identity_state", "ok"}}).status, 200);
+  EXPECT_EQ(repo.get(id)->serial, "S1");
+  repo.updateFields(id, {{"identity_state", "device_mismatch"}});
+  ASSERT_EQ(call("PUT", "/api/v1/cameras/" + id, {{"tls_fingerprint", std::string(64, 'b')}}).status, 200);
+  EXPECT_EQ(repo.get(id)->identity_state, "device_mismatch");
+}
+
+// B1 · 결정 P(1): 자격 증명이 갈 주소(rtsp_uri · snapshot_uri · onvif_url · services)의 호스트가 카메라 host 와 다르거나 계정이
+// 들어 있으면 저장을 거절한다 — 등록 · 수정 모두.
+TEST_F(CameraScopeTest, CredentialUrisMustBeOnCameraHost) {
+  ASSERT_EQ(call("PUT", "/api/v1/system/camera-subnets", {{"subnets", json::array({"10.20.0.0/16"})}}).status, 200);
+  auto profiles = [](const std::string& uri) { return json::array({{{"token", "main"}, {"rtsp_uri", uri}}}); };
+  for (const std::string bad : {"rtsp://10.20.0.9/s1", "rtsp://127.0.0.1/s1", "rtsp://169.254.169.254/s1",
+                                "rtsp://u:p@10.20.0.2/s1", "rtsp://10.20.0.2@10.20.0.9/s1"}) {
+    auto r = call("POST", "/api/v1/cameras", {{"name", "cam"}, {"host", "10.20.0.2"}, {"media_profiles", profiles(bad)}});
+    EXPECT_EQ(r.status, 400) << bad << " " << r.body.dump();
+    EXPECT_NE(r.body.dump().find("host_mismatch"), std::string::npos) << bad;
+  }
+  auto ok = call("POST", "/api/v1/cameras", {{"name", "cam"}, {"host", "10.20.0.2"}, {"media_profiles", profiles("rtsp://10.20.0.2:554/s1")}});
+  ASSERT_EQ(ok.status, 201) << ok.body.dump();
+  const std::string id = ok.body["id"];
+  auto r = call("PUT", "/api/v1/cameras/" + id, {{"media_profiles", profiles("rtsp://10.20.0.9/s1")}});
+  EXPECT_EQ(r.status, 400) << r.body.dump();
+  r = call("PUT", "/api/v1/cameras/" + id, {{"services", {{"events", "http://10.20.0.9/onvif/events"}}}});
+  EXPECT_EQ(r.status, 400) << r.body.dump();
+  r = call("PUT", "/api/v1/cameras/" + id, {{"onvif_url", "http://10.20.0.9/onvif/device_service"}});
+  EXPECT_EQ(r.status, 400) << r.body.dump();
+  EXPECT_EQ(db::CameraRepo(*db_).get(id)->media_profiles.at(0).rtsp_uri, "rtsp://10.20.0.2:554/s1");
+}
+
+// B1 반대 방향: 클라이언트는 host(와 새 비밀번호)만 보낸다 — 옛 host 를 가리키던 주소를 새 host 로 옮겨 새 비밀번호가 옛 호스트로
+// 가지 않게 한다. 다른 호스트를 가리키던 옛 행(NAT 카메라)은 이름 변경 같은 다른 고침을 막지 않는다.
+TEST_F(CameraScopeTest, HostChangeMovesOldHostUrisToNewHost) {
+  ASSERT_EQ(call("PUT", "/api/v1/system/camera-subnets", {{"subnets", json::array({"10.20.0.0/16"})}}).status, 200);
+  auto c = call("POST", "/api/v1/cameras",
+                {{"name", "cam"},
+                 {"host", "10.20.0.2"},
+                 {"password", "Cam!pw1"},
+                 {"onvif_url", "http://10.20.0.2/onvif/device_service"},
+                 {"services", {{"events", "http://10.20.0.2:80/onvif/events"}}},
+                 {"media_profiles", json::array({{{"token", "main"}, {"rtsp_uri", "rtsp://10.20.0.2:554/s1"},
+                                                  {"snapshot_uri", "http://10.20.0.2/snap.jpg"}}})}});
+  ASSERT_EQ(c.status, 201) << c.body.dump();
+  const std::string id = c.body["id"];
+  db::CameraRepo repo(*db_);
+  repo.updateFields(id, {{"rtsp_cache", {{"record", {{"sdp", "v=0"}}}}}});
+  auto r = call("PUT", "/api/v1/cameras/" + id, {{"host", "10.20.0.3"}, {"password", "New!pw22"}});
+  ASSERT_EQ(r.status, 200) << r.body.dump();
+  auto got = repo.get(id);
+  EXPECT_EQ(got->onvif_url, "http://10.20.0.3/onvif/device_service");
+  EXPECT_EQ(got->services["events"], "http://10.20.0.3:80/onvif/events");
+  EXPECT_EQ(got->media_profiles.at(0).rtsp_uri, "rtsp://10.20.0.3:554/s1");
+  EXPECT_EQ(got->media_profiles.at(0).snapshot_uri, "http://10.20.0.3/snap.jpg");
+  EXPECT_FALSE(got->rtsp_cache.contains("record"));
+
+  // 옛 행: 다른 호스트를 알린 NAT 카메라(이 고침 전에 저장됨)
+  nvr::dto::MediaProfile nat;
+  nat.token = "main";
+  nat.rtsp_uri = "rtsp://203.0.113.7/s1";
+  got->media_profiles = {nat};
+  repo.put(*got, std::nullopt);
+  EXPECT_EQ(call("PUT", "/api/v1/cameras/" + id, {{"name", "새 이름"}}).status, 200);
+}
+
+// 결정 P(2): camera_subnets 가 없던 판에서 올라온 설치는 업그레이드 때 한 번 기존 카메라 host 로 대역을 채운다(감사 · 로그).
+// 새 설치(카메라 없음)는 비어 있다(Q35).
+TEST(CameraScopeUpgrade, SeedsSubnetsFromExistingCamerasOnce) {
+  ASSERT_EQ(kc_init(), KC_OK);
+  nvr::test::TempDir dir;
+  auth::AuditOptions ao;
+  ao.node_id = "node-1";
+  ao.background = false;
+  auto audit = auth::AuditLog::open(dir.path() / "audit.db", std::vector<uint8_t>(32, 0x42), ao);
+  {
+    auto db = db::Database::open(dir.path() / "nvr.db");  // 새 설치
+    EXPECT_TRUE(onvif::seedCameraSubnets(*db, audit.get()).empty());
+    EXPECT_TRUE(onvif::loadCameraSubnets(*db).subnets.empty());
+    // 0303 이전 판으로 되돌린다: 카메라가 있고 camera_subnets 가 없다.
+    for (const std::string host : {"10.20.0.2", "10.20.0.2", "fd00::5", "cam.local", "127.0.0.1"}) {
+      nvr::dto::Camera c;
+      c.id = nvr::Uuid::generate().str();
+      c.name = host;
+      c.host = host;
+      db::CameraRepo(*db).put(c, std::nullopt);
+    }
+    db->exec("DROP TABLE upgrade_tasks");
+    db->exec("DELETE FROM schema_migrations WHERE id = 303");
+  }
+  auto db = db::Database::open(dir.path() / "nvr.db");  // 업그레이드
+  const auto added = onvif::seedCameraSubnets(*db, audit.get());
+  EXPECT_EQ(added, (std::vector<std::string>{"10.20.0.2/32", "fd00::5/128"}));
+  EXPECT_EQ(onvif::loadCameraSubnets(*db).subnets, added);
+  auth::AuditQuery q;
+  q.action = "camera_subnets.change";
+  const auto rows = audit->list(q);
+  ASSERT_EQ(rows.size(), 1u);
+  EXPECT_NE(rows[0].dump().find("upgrade_seed"), std::string::npos) << rows[0].dump();
+  EXPECT_TRUE(onvif::seedCameraSubnets(*db, audit.get()).empty());  // 한 번만
+  EXPECT_EQ(audit->list(q).size(), 1u);
 }
