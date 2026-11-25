@@ -1,6 +1,8 @@
 // src/actions ActionRegistry 시험 — 기본 등록 · R10 키 · 충돌 규칙 · 덮어쓰기 왕복 · 범위 전환
 #include <QAction>
 #include <QSignalSpy>
+#include <QTest>
+#include <QWidget>
 #include <gtest/gtest.h>
 
 #include "actions/action_registry.h"
@@ -33,7 +35,8 @@ TEST_F(Defaults, AllContractIdsWithR10Keys) {
   EXPECT_EQ(portable(reg.key("playback.toggle")), "Space");
   EXPECT_EQ(reg.key("ptz.up"), QKeySequence(Qt::KeypadModifier | Qt::Key_8));
   EXPECT_EQ(portable(reg.key("ptz.up")), "Num+8");
-  EXPECT_EQ(portable(reg.key("ptz.preset.9")), "Ctrl+9");
+  EXPECT_EQ(portable(reg.key("ptz.preset.9")), "P, 9");  // 디자인 S15 — P 다음 숫자
+  EXPECT_EQ(portable(reg.key("live.latency_overlay")), "Ctrl+Shift+I");
   EXPECT_EQ(portable(reg.key("window.detach.next")), "Ctrl+Shift+Right");
   EXPECT_TRUE(reg.key("alarm.ack_all").isEmpty());
   EXPECT_TRUE(reg.key("없는.동작").isEmpty());
@@ -83,7 +86,7 @@ TEST_F(Defaults, GlobalClashesWithEveryScope) {
 
 TEST_F(Defaults, DifferentNonGlobalScopesMayShareKey) {
   QSignalSpy spy(&reg, &ActionRegistry::keysChanged);
-  EXPECT_TRUE(reg.setUserKey("live.snapshot", k("Ctrl+1")));  // 그리드 · PTZ 의 Ctrl+1 과 범위가 다르다
+  EXPECT_TRUE(reg.setUserKey("live.snapshot", k("Ctrl+1")));  // 그리드의 Ctrl+1 과 범위가 다르다
   EXPECT_EQ(reg.key("live.snapshot"), k("Ctrl+1"));
   EXPECT_EQ(spy.size(), 1);
   EXPECT_TRUE(reg.conflicts().isEmpty());
@@ -138,6 +141,73 @@ TEST_F(Defaults, InvalidOverridesIgnored) {
   EXPECT_TRUE(reg.conflicts().isEmpty());
 }
 
+// 이번에 기본 키가 바뀐 동작(지연 표시 Ctrl+Shift+I · PTZ 프리셋 P 다음 숫자)과 겹치게 저장해 둔 사용자 키는 버리지 않는다 —
+// 사용자 키가 이기고 그 동작이 옛 기본 키(그것도 안 되면 키 없음)로 물러난다.
+TEST_F(Defaults, SavedKeysSurviveChangedDefaults) {
+  const std::map<std::string, std::string> saved{{"tree.search", "Ctrl+Shift+I"},  // 전역 ↔ 라이브
+                                                 {"app.palette", "P, 3"}};         // 전역 ↔ PTZ
+  EXPECT_TRUE(reg.applyUserOverrides(saved).isEmpty());
+  EXPECT_EQ(reg.key("tree.search"), k("Ctrl+Shift+I"));
+  EXPECT_EQ(reg.key("app.palette"), k("P, 3"));
+  EXPECT_EQ(reg.key("live.latency_overlay"), k("Ctrl+Shift+O"));  // 옛 기본 키
+  EXPECT_TRUE(reg.key("ptz.preset.3").isEmpty());                 // 옛 Ctrl+3 은 그리드 분할과 위계 충돌 → 키 없음
+  EXPECT_EQ(reg.key("ptz.preset.4"), k("P, 4"));
+  EXPECT_TRUE(reg.conflicts().isEmpty());
+  // 뒤에 다른 키를 바꿔 저장해도 사용자 키가 남는다
+  ASSERT_TRUE(reg.setUserKey("tab.rename", k("Ctrl+F2")));
+  const auto out = reg.userOverrides();
+  EXPECT_EQ(out.at("tree.search"), "Ctrl+Shift+I");
+  EXPECT_EQ(out.at("app.palette"), "P, 3");
+  // 다시 시작해 그대로 읽어도 같다
+  ActionRegistry again;
+  registerDefaults(again);
+  EXPECT_TRUE(again.applyUserOverrides(out).isEmpty());
+  EXPECT_EQ(again.userOverrides(), out);
+
+  // 같은 라이브 위계(그리드 안)의 사용자 키도 — 단축키 화면이 충돌로 막지 않게 물러난다
+  EXPECT_TRUE(reg.applyUserOverrides({{"tab.new", "Ctrl+Shift+I"}}).isEmpty());
+  EXPECT_EQ(reg.key("tab.new"), k("Ctrl+Shift+I"));
+  EXPECT_EQ(reg.key("live.latency_overlay"), k("Ctrl+Shift+O"));
+  // 나란한 범위(재생)는 같은 키를 써도 되므로 그대로
+  EXPECT_TRUE(reg.applyUserOverrides({{"playback.export", "Ctrl+Shift+I"}}).isEmpty());
+  EXPECT_EQ(reg.key("live.latency_overlay"), k("Ctrl+Shift+I"));
+  // 옛 기본 키도 사용자가 쓰고 있으면 키 없음
+  EXPECT_TRUE(reg.applyUserOverrides({{"tree.search", "Ctrl+Shift+I"}, {"live.zoom", "Ctrl+Shift+O"}}).isEmpty());
+  EXPECT_EQ(reg.key("tree.search"), k("Ctrl+Shift+I"));
+  EXPECT_EQ(reg.key("live.zoom"), k("Ctrl+Shift+O"));
+  EXPECT_TRUE(reg.key("live.latency_overlay").isEmpty());
+  EXPECT_TRUE(reg.conflicts().isEmpty());
+  // 그 동작도 사용자가 정해 두었으면 평소 규칙대로 — 다른 충돌 규칙은 그대로다
+  EXPECT_FALSE(reg.applyUserOverrides({{"tree.search", "Ctrl+Alt+Q"}, {"live.latency_overlay", "Ctrl+Alt+Q"}}).isEmpty());
+  // 물러난 것은 사용자 키를 지우면 새 기본 키로 돌아온다
+  EXPECT_TRUE(reg.applyUserOverrides({}).isEmpty());
+  EXPECT_EQ(reg.key("live.latency_overlay"), k("Ctrl+Shift+I"));
+  EXPECT_EQ(reg.key("ptz.preset.3"), k("P, 3"));
+  EXPECT_TRUE(reg.userOverrides().empty());
+}
+
+// P 다음 숫자가 실제로 눌린다 — P 만으로는 아무 일도 없고, PTZ 범위가 꺼져 있으면 눌리지 않는다
+TEST_F(Defaults, PtzPresetFiresOnPThenDigit) {
+  QWidget w;
+  for (const ActionDef& d : reg.all()) w.addAction(reg.action(d.id));
+  w.show();
+  w.activateWindow();
+  ASSERT_TRUE(QTest::qWaitForWindowActive(&w));
+  QSignalSpy p3(reg.action("ptz.preset.3"), &QAction::triggered), g3(reg.action("grid.layout.3x3"), &QAction::triggered);
+  reg.setActiveScopes({Scope::Grid, Scope::Live, Scope::Ptz});
+  QTest::keyClick(&w, Qt::Key_P);
+  EXPECT_EQ(p3.count(), 0);
+  QTest::keyClick(&w, Qt::Key_3);
+  EXPECT_EQ(p3.count(), 1);
+  QTest::keyClick(&w, Qt::Key_3, Qt::ControlModifier);  // Ctrl+3 은 그리드 분할
+  EXPECT_EQ(g3.count(), 1);
+  EXPECT_EQ(p3.count(), 1);
+  reg.setActiveScopes({Scope::Grid, Scope::Live});
+  QTest::keyClick(&w, Qt::Key_P);
+  QTest::keyClick(&w, Qt::Key_3);
+  EXPECT_EQ(p3.count(), 1);
+}
+
 TEST_F(Defaults, ResetUserKey) {
   ASSERT_TRUE(reg.setUserKey("tab.rename", k("Ctrl+F2")));
   QSignalSpy spy(&reg, &ActionRegistry::keysChanged);
@@ -151,6 +221,8 @@ TEST_F(Defaults, ResetUserKey) {
 }
 
 TEST_F(Defaults, ActiveScopesEnableAndDisambiguate) {
+  // 기본 키끼리는 겹치지 않는다(PTZ 프리셋 = P 다음 숫자) — 겹치는 범위는 사용자 키로 만든다
+  ASSERT_TRUE(reg.setUserKey("ptz.preset.1", k("Ctrl+1")));
   // 처음엔 전역만 켜져 있다
   EXPECT_TRUE(reg.action("app.palette")->isEnabled());
   EXPECT_FALSE(reg.action("grid.layout.1x1")->isEnabled());

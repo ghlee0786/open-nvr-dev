@@ -298,12 +298,14 @@ QKeySequence chord(QKeyCombination a) { return QKeySequence(a); }
 
 bool isDigitKey(Qt::Key k) { return k >= Qt::Key_0 && k <= Qt::Key_9; }
 
-// 기본 키가 수식 키 + 1, 2, … n 인 묶음(Ctrl+1…8 · Alt+1…9 · Ctrl+1…9)
+// 기본 키가 수식 키 + 1, 2, … n 인 묶음(Ctrl+1…8 · Alt+1…9) 또는 "한 키 다음 1, 2, … n"(P 다음 숫자)
 bool isDigitSeries(const QList<QKeySequence>& keys) {
   if (keys.size() < 2) return false;
   for (qsizetype i = 0; i < keys.size(); ++i)
-    if (keys[i].count() != 1 || keys[i][0].key() != Qt::Key(Qt::Key_1 + i) ||
-        keys[i][0].keyboardModifiers() != keys[0][0].keyboardModifiers())
+    if (const int last = keys[i].count() - 1; last < 0 || last > 1 || last != keys[0].count() - 1 ||
+                                              keys[i][uint(last)].key() != Qt::Key(Qt::Key_1 + i) ||
+                                              keys[i][uint(last)].keyboardModifiers() != keys[0][uint(last)].keyboardModifiers() ||
+                                              (last == 1 && keys[i][0] != keys[0][0]))
       return false;
   return true;
 }
@@ -500,15 +502,11 @@ QList<KeyChoice> keyChoices(const KeymapEntry& e, const QList<ActionDef>& defs) 
       {QStringLiteral("tab.rotation.toggle"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_R)},
       {QStringLiteral("tab.close"), QKeySequence(Qt::CTRL | Qt::Key_F4)},
   };
-  // 설계 기본 키가 등록 기본 키와 다르면 그것도 고를 수 있게(지연 표시 Ctrl+Shift+I · PTZ 프리셋 P 다음 숫자)
+  // 설계 기본 키가 등록 기본 키와 다르면 그것도 고를 수 있게
   for (const DesignRow& r : designKeymap())
     if (r.entry == e.id && r.keys.size() == e.members.size()) add(r.keys);
   if (!e.isGroup()) {
     if (const auto it = single.constFind(e.id); it != single.constEnd()) add({*it});
-  } else if (e.id == u"ptz.preset") {
-    QList<QKeySequence> p;
-    for (qsizetype i = 0; i < e.members.size(); ++i) p << QKeySequence(Qt::Key_P, Qt::Key(Qt::Key_1 + i));
-    add(p);
   }
   return out;
 }

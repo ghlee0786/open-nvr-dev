@@ -243,9 +243,9 @@ TEST_F(AppTest, EndToEndLiveLayoutAndFailover) {
   ASSERT_TRUE(waitFor([&] { return store.value("version", 0) == 2 && !app.layoutSync()->dirty(); }, kWaitMs));
   EXPECT_FALSE(app.window()->findChild<QLabel*>(QStringLiteral("statusPending"))->isVisibleTo(app.window()));
 
-  // 지연 오버레이 단축키(Ctrl+Shift+O): 요약 → 자세히 → 끔 → 요약
+  // 지연 오버레이 단축키(Ctrl+Shift+I): 요약 → 자세히 → 끔 → 요약
   for (auto want : {video::OverlayMode::Detail, video::OverlayMode::Off, video::OverlayMode::Summary}) {
-    QTest::keyClick(app.window(), Qt::Key_O, Qt::ControlModifier | Qt::ShiftModifier);
+    QTest::keyClick(app.window(), Qt::Key_I, Qt::ControlModifier | Qt::ShiftModifier);
     EXPECT_EQ(app.overlayMode(), want);
     EXPECT_EQ(app.activeGrid()->overlayMode(), want);
   }
@@ -514,12 +514,40 @@ TEST_F(AppTest, MenuBarShowsRegistryKeysAndIcons) {
   ASSERT_NE(play, nullptr);
   EXPECT_FALSE(play->isEnabled());
   EXPECT_EQ(keyText(play), native(QKeySequence(Qt::Key_Space)));
-  // PTZ 범위를 함께 켜면 Ctrl+1 은 PTZ 프리셋이 갖고 그리드 1×1 의 단축키는 떼어진다 — 메뉴에는 둘 다 Ctrl+1
+  // PTZ 프리셋 기본 키 = P 다음 숫자
+  EXPECT_EQ(keyText(shownItem(bar, QStringLiteral("카메라"), QStringLiteral("ptz.preset.1"))), native(QKeySequence(Qt::Key_P, Qt::Key_1)));
+  // 사용자가 프리셋을 Ctrl+1 로 바꾸고 PTZ 범위를 함께 켜면 Ctrl+1 은 PTZ 프리셋이 갖고 그리드 1×1 의 단축키는 떼어진다 — 메뉴에는 둘 다 Ctrl+1
+  ASSERT_TRUE(reg->setUserKey(QStringLiteral("ptz.preset.1"), QKeySequence(Qt::CTRL | Qt::Key_1)));
   reg->setActiveScopes({actions::Scope::Grid, actions::Scope::Live, actions::Scope::Ptz});
   ASSERT_TRUE(reg->action(QStringLiteral("grid.layout.1x1"))->shortcut().isEmpty());
   const QString ctrl1 = native(QKeySequence(Qt::CTRL | Qt::Key_1));
   EXPECT_EQ(keyText(shownItem(bar, QStringLiteral("보기"), QStringLiteral("grid.layout.1x1"))), ctrl1);
   EXPECT_EQ(keyText(shownItem(bar, QStringLiteral("카메라"), QStringLiteral("ptz.preset.1"))), ctrl1);
+}
+
+// Esc 는 한 단계씩(S15-03) — 타일 최대화를 먼저 되돌리고, 없으면 전체 화면을 푼다
+TEST_F(AppTest, EscRestoresTileThenLeavesFullScreen) {
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.activeGrid() && app.activeGrid()->tabId() == QLatin1String("t1") && tile(app, 0, 1); }, kWaitMs));
+  ui::MainWindow* w = app.window();
+  app.actions()->action(QStringLiteral("app.fullscreen"))->trigger();
+  ASSERT_TRUE(waitFor([&] { return w->isFullScreen(); }, kWaitMs));
+  w->activateWindow();
+  ASSERT_TRUE(QTest::qWaitForWindowActive(w));
+  app.activeGrid()->selectCell(0, 0, false);
+  app.activeGrid()->maximizeSelected();
+  ASSERT_TRUE(app.activeGrid()->maximizedCell().has_value());
+
+  QTest::keyClick(w, Qt::Key_Escape);
+  EXPECT_FALSE(app.activeGrid()->maximizedCell().has_value());
+  EXPECT_TRUE(w->isFullScreen());
+  QTest::keyClick(w, Qt::Key_Escape);
+  EXPECT_FALSE(w->isFullScreen());
+  EXPECT_TRUE(w->isVisible());
+  QTest::keyClick(w, Qt::Key_Escape);  // 더 풀 것이 없으면 아무 일도 없다
+  EXPECT_FALSE(w->isFullScreen());
+  EXPECT_TRUE(w->isVisible());
 }
 
 // 로그인하는 동안 S0 대화 상자를 '로그인 중'(입력 막음)으로 띄우고, 끝나면 닫는다. 실패하면 그 코드를 대화 상자가 기억해

@@ -279,7 +279,14 @@ void AppController::connectActions() {
   onGrid(QStringLiteral("tile.select.left"), [](gridview::GridView* g) { g->moveSelection(0, -1); });
   onGrid(QStringLiteral("tile.select.right"), [](gridview::GridView* g) { g->moveSelection(0, 1); });
   onGrid(QStringLiteral("tile.maximize"), [](gridview::GridView* g) { g->maximizeSelected(); });
-  onGrid(QStringLiteral("tile.restore"), [](gridview::GridView* g) { g->restoreMaximized(); });
+  // Esc 는 한 단계씩(S15-03) — 타일 최대화 복원, 없으면 전체 화면 해제
+  on(QStringLiteral("tile.restore"), [this] {
+    gridview::GridView* g = activeGrid();
+    if (g && g->maximizedCell())
+      g->restoreMaximized();
+    else if (window_->isFullScreen())
+      window_->showNormal();
+  });
   onGrid(QStringLiteral("tile.clear"), [](gridview::GridView* g) { g->clearSelected(); });
   onGrid(QStringLiteral("grid.merge"), [](gridview::GridView* g) { g->mergeSelection(); });
   onGrid(QStringLiteral("grid.unmerge"), [](gridview::GridView* g) { g->unmergeSelected(); });

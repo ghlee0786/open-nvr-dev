@@ -1,7 +1,7 @@
 #pragma once
 // 동작 · 단축키(계약 11, PRD R10). 동작마다 QAction 하나(objectName = id)를 만들어 보관한다.
 // 단축키가 실제로 눌리려면 조립(c11)이 창에 addAction 해야 한다 — 레지스트리는 위젯을 모른다.
-// 충돌 = 같은 키가 같은 범위에 있거나 한쪽이 Global. 비전역 범위끼리는 같은 키를 써도 된다(Ctrl+1 그리드 · PTZ 프리셋).
+// 충돌 = 같은 키가 같은 범위에 있거나 한쪽이 Global. 비전역 범위끼리는 같은 키를 써도 된다.
 #include <map>
 #include <optional>
 #include <string>
@@ -62,6 +62,7 @@ class ActionRegistry : public QObject {
   // → layout.shortcuts. id → QKeySequence::PortableText("Ctrl+Shift+L"), 키 없음은 "".
   std::map<std::string, std::string> userOverrides() const;
   // 지금 덮어쓰기를 모두 버리고 overrides 로 바꾼다. 모르는 id · 잘못된 키 · 충돌은 건너뛰고 그 id 목록을 돌려준다.
+  // 단, 기본 키가 바뀐 동작(지연 표시 · PTZ 프리셋)의 새 기본 키와 겹치는 덮어쓰기는 지키고 그 동작이 옛 기본 키로 물러난다.
   QStringList applyUserOverrides(const std::map<std::string, std::string>& overrides);
   // 지금 키로 충돌하는 쌍(등록 순서). add 는 충돌을 막지 않으므로 기본 키끼리의 충돌도 여기 나온다.
   QList<QPair<QString, QString>> conflicts() const;
