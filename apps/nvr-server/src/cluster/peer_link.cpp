@@ -55,6 +55,8 @@ PeerReply peerRequest(const PeerTls& tls, const std::string& base_url, const std
   cli.enable_server_hostname_verification(false);
   cli.set_session_verifier([&expect_node](httplib::tls::session_t s) {
     const auto info = nvr::tls::TlsProvider::sessionInfo(s);
+    // session_verifier 를 걸면 httplib 은 핸드셰이크 중 체인 검증을 끄고 이 뒤에 결과만 본다 — 그 검사에만 기대지 않고 여기서도 본다.
+    if (!info.verify_error.empty()) return httplib::SSLVerifierResponse::CertificateRejected;
     return info.peer_node_id == expect_node ? httplib::SSLVerifierResponse::NoDecisionMade
                                             : httplib::SSLVerifierResponse::CertificateRejected;
   });

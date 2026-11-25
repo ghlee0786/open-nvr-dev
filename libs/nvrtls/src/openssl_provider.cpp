@@ -152,6 +152,7 @@ TlsSessionInfo TlsProvider::sessionInfo(void* ssl) {
     info.peer_cert_sha256 = certSha256(peer);
     info.peer_node_id = nodeIdOf(peer);
   }
+  if (const long v = SSL_get_verify_result(s); v != X509_V_OK) info.verify_error = X509_verify_cert_error_string(v);
   return info;
 }
 

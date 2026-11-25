@@ -36,6 +36,7 @@ struct TlsSessionInfo {
   std::string suite;                        // OpenSSL 이름(예: "ECDHE-ECDSA-ARIA256-GCM-SHA384")
   std::array<uint8_t, 32> peer_cert_sha256{};  // 피어 인증서(DER) SHA-256. 피어 인증서가 없으면 0
   std::optional<std::string> peer_node_id;  // 피어 인증서의 URI SAN "urn:nvr:node:<id>"
+  std::string verify_error;                 // 피어 인증서 체인 검증의 실패 까닭(OpenSSL). 통과면 ""
 };
 
 class TlsProvider {
