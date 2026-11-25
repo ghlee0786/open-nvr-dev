@@ -161,25 +161,21 @@ TEST(ShortcutsKeys, DesignDefaultKeymapHasNoConflicts) {
   EXPECT_EQ(ptz[0].a, QStringLiteral("grid.layout"));
 }
 
-// 같은 검사를 지금 레지스트리 기본값(registerDefaults)에. 설계와 다른 기본값(PTZ 프리셋 Ctrl+1…9)이 남아 있으면
-// 그 한 건만 허용하고 건너뛴다 — 공용 ActionRegistry 기본값이 "P 다음 숫자" 로 바뀌면 이 시험이 그대로 충돌 0 을 요구한다.
+// 같은 검사를 지금 레지스트리 기본값(registerDefaults)에 — 위계 충돌 0
 TEST(ShortcutsKeys, RegistryDefaultKeymapHasNoConflicts) {
   actions::ActionRegistry registry;
   actions::registerDefaults(registry);
   const QList<ActionDef> defs = registry.all();
   EXPECT_TRUE(registry.conflicts().isEmpty());  // 레지스트리 자체의 (좁은) 규칙
   const QList<KeymapEntry> entries = keymapEntries(defs);
-  const QList<EntryConflict> ec = findEntryConflicts(entries, defaults(defs));
-  bool pending_shared = false;
-  for (const EntryConflict& c : ec) {
-    const bool known = c.a == u"grid.layout" && c.b == u"ptz.preset" && registry.key(QStringLiteral("ptz.preset.1")) == ks("Ctrl+1");
-    if (known)
-      pending_shared = true;
-    else
-      ADD_FAILURE() << c.a.toStdString() << " <-> " << c.b.toStdString() << " " << conflictKeyLabel(c.keys).toStdString();
-  }
-  if (pending_shared)
-    GTEST_SKIP() << "공용 registerDefaults 가 PTZ 프리셋을 Ctrl+1…9 로 둠(설계: P 다음 숫자) — 공용 변경 대기";
+  for (const EntryConflict& c : findEntryConflicts(entries, defaults(defs)))
+    ADD_FAILURE() << c.a.toStdString() << " <-> " << c.b.toStdString() << " " << conflictKeyLabel(c.keys).toStdString();
+  // 이번에 맞춘 두 줄은 설계와 키가 같다
+  for (const DesignGap& g : designGaps(entries, defs))
+    if (g.kind == DesignGap::Kind::Key) {
+      EXPECT_NE(g.row, QStringLiteral("ptz.preset")) << g.detail.toStdString();
+      EXPECT_NE(g.row, QStringLiteral("live.latency")) << g.detail.toStdString();
+    }
 }
 
 // 설계와 레지스트리의 차이 — 없는 동작 · 다른 기본 키 · 다른 범위
@@ -265,17 +261,20 @@ TEST(ShortcutsKeymap, ChoicesAndKeyPress) {
   EXPECT_EQ(sc[0].keys, QList<QKeySequence>{ks("S")});
   EXPECT_EQ(sc[1].keys, QList<QKeySequence>{ks("Ctrl+Shift+S")});
   const QList<KeyChoice> pc = keyChoices(*preset, defs);
-  ASSERT_EQ(pc.size(), 2);
-  EXPECT_EQ(entryKeyLabel(pc[1].keys), QStringLiteral("P 다음 숫자"));
-  // P 다음 숫자로 바꾸면 분할 프리셋과 부딪히지 않는다
+  ASSERT_EQ(pc.size(), 1);  // 와이어프레임 opts — P 다음 숫자 하나
+  EXPECT_TRUE(pc[0].is_default);
+  EXPECT_EQ(entryKeyLabel(pc[0].keys), QStringLiteral("P 다음 숫자"));
+  // 분할 프리셋과 부딪히지 않는다
   QHash<QString, QKeySequence> keys = defaults(defs);
-  for (qsizetype i = 0; i < preset->members.size(); ++i) keys[preset->members[i]] = pc[1].keys[i];
+  for (qsizetype i = 0; i < preset->members.size(); ++i) keys[preset->members[i]] = pc[0].keys[i];
   EXPECT_TRUE(findEntryConflicts(entries, keys).isEmpty());
   EXPECT_EQ(entryConflictsFor(entries, keys, QStringLiteral("live.snapshot"), {ks("Ctrl+Shift+S")}),
             QStringList{QStringLiteral("workspace.settings")});
 
   // 하나짜리 줄 = 누른 키, 숫자 묶음 = 같은 수식 키 + 1…n 또는 "그 키 다음 숫자", 방향 묶음 = 고르기만
   EXPECT_TRUE(acceptsKeyPress(*snap, defs));
+  EXPECT_TRUE(acceptsKeyPress(*preset, defs));  // P 다음 숫자도 눌러서 바꾼다
+  EXPECT_EQ(entryKeyLabel(*keysFromPress(*preset, defs, QKeyCombination(Qt::ControlModifier, Qt::Key_5))), QStringLiteral("Ctrl+1…9"));
   EXPECT_EQ(keysFromPress(*snap, defs, QKeyCombination(Qt::ShiftModifier, Qt::Key_I)), QList<QKeySequence>{ks("Shift+I")});
   const auto alt = keysFromPress(*layout, defs, QKeyCombination(Qt::AltModifier, Qt::Key_1));
   ASSERT_TRUE(alt.has_value());

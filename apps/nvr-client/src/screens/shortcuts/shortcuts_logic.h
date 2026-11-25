@@ -114,7 +114,7 @@ int changedEntryCount(const QList<KeymapEntry>& entries, const QList<actions::Ac
                       const QHash<QString, QKeySequence>& keys);
 
 // 키 바꾸기 띠의 고르기 — 기본 키 다음에 설계한 대안 키(와이어프레임 defs[].opts). 예: 스냅샷 S / Ctrl+Shift+S,
-// 탭 순환 Ctrl+R / Ctrl+Shift+R, 탭 닫기 Ctrl+W / Ctrl+F4, PTZ 프리셋 Ctrl+숫자 / P 다음 숫자.
+// 탭 순환 Ctrl+R / Ctrl+Shift+R, 탭 닫기 Ctrl+W / Ctrl+F4.
 struct KeyChoice {
   QList<QKeySequence> keys;
   bool is_default = false;
@@ -155,7 +155,7 @@ struct DesignGap {
   enum class Kind { Missing, Key, Scope } kind = Kind::Missing;
   QString row;    // 설계 id
   QString entry;  // 표 줄 id(Missing 이면 빈 문자열)
-  QString detail; // "설계 P 다음 숫자 · 등록 Ctrl+1…9" 처럼
+  QString detail; // "설계 숫자패드 + − · 등록 + −" 처럼
 };
 QList<DesignGap> designGaps(const QList<KeymapEntry>& entries, const QList<actions::ActionDef>& defs);
 
