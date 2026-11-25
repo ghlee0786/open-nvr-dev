@@ -14,6 +14,7 @@
 #include "net/rest_layout_remote.h"
 #include "net/session_manager.h"
 #include "net/sse_client.h"
+#include "net/tls_trust.h"
 #include "support/fake_http_server.h"
 #include "support/qt_test_util.h"
 
@@ -351,6 +352,85 @@ TEST(Session, LockedFailoverToNodeThatKnowsTheSession) {
   ASSERT_TRUE(waitFor([&] { return sm.state() == State::Online && sm.activeUrl() == c.b.url(); }, 20000));
   EXPECT_EQ(sm.rest()->token(), "tok-A-1");
   EXPECT_EQ(c.logins_a + c.logins_b, 1);
+}
+
+// 세션이 복제되지 않는 이중화(K1): 잠긴 채 Active 가 죽고 다른 노드는 토큰을 모른다(401) — 닿은 노드가 모두 401 이면 세션이 끝난 것으로
+// 보고 해제 칸에서 입력한 비밀번호로 그 노드에 새로 로그인한다. 저장한 비밀번호로는 로그인하지 않는다.
+TEST(Session, LockedFailoverWhereNoNodeKnowsTheSession) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  sm.setLocked(true);
+  c.b.route("GET", "/api/v1/me", [](const auto&) { return Response::error(401, "unauthorized", QStringLiteral("모르는 토큰")); });
+  c.a.close();
+  ASSERT_TRUE(waitFor([&] { return sm.sessionEnded(); }, 20000));
+  EXPECT_EQ(sm.state(), State::Reconnecting);
+  EXPECT_EQ(c.logins_b, 0);
+  std::optional<ApiError> out;
+  sm.unlockWithLogin(kPassword, [&](ApiError e) { out = e; });
+  ASSERT_TRUE(waitFor([&] { return out.has_value(); }, 15000));
+  EXPECT_TRUE(out->code.isEmpty()) << out->code.toStdString();
+  EXPECT_EQ(sm.state(), State::Online);
+  EXPECT_EQ(sm.activeUrl(), c.b.url());
+  EXPECT_EQ(c.logins_b, 1);
+}
+
+// 닿은 노드 가운데 하나라도 401 이 아니면(503 · 500 등) 세션이 끝났다고 보지 않는다. 믿지 못한 노드는 닿은 것으로 세지 않는다.
+TEST(Session, LockedSessionEndNeedsEveryReachedNodeToSay401) {
+  for (const bool other_untrusted : {false, true}) {
+    Cluster c;
+    FakeHttpServer extra;  // 로그인 주소로만 아는 세 번째 노드
+    ASSERT_TRUE(extra.listen());
+    extra.route("GET", "/api/v1/me", [](const auto&) { return Response::error(401, "unauthorized", QStringLiteral("모르는 토큰")); });
+    SessionManager sm;
+    loginTo(sm, {c.a.url().toString(), extra.url().toString()});
+    sm.setLocked(true);
+    if (other_untrusted)
+      TlsTrust::instance().trust(TlsTrust::hostPort(QStringLiteral("127.0.0.1"), c.b.port()), QString(QStringLiteral("00:")).repeated(31) + QStringLiteral("00"));
+    else
+      c.b.route("GET", "/api/v1/me", [](const auto&) { return Response::error(503, "not_active", QStringLiteral("활성 아님")); });
+    c.a.close();
+    ASSERT_TRUE(waitFor([&] { return sm.state() == State::Reconnecting; }, 15000));
+    if (other_untrusted) {
+      EXPECT_TRUE(waitFor([&] { return sm.sessionEnded(); }, 15000));  // 믿을 수 있는 닿은 노드(extra)가 모두 401
+    } else {
+      // 한 바퀴를 두 번 다 돌 때까지(끊긴 a 는 Windows 에서 거부까지 몇 초 걸린다)
+      ASSERT_TRUE(waitFor([&] { return extra.requests("GET", "/api/v1/me").size() >= 2; }, 30000));
+      EXPECT_FALSE(sm.sessionEnded());
+    }
+    TlsTrust::instance().reset();
+  }
+}
+
+// 아무 노드에도 닿지 않으면(모두 끊김) 세션이 끝났다고 보지 않고 계속 확인한다
+TEST(Session, LockedFailoverKeepsProbingWhenNothingAnswers) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  sm.setLocked(true);
+  c.b.close();  // 먼저 — a 가 끊기는 순간 b 가 답하지 않게
+  c.a.close();
+  ASSERT_TRUE(waitFor([&] { return sm.state() == State::Reconnecting; }, 15000));
+  QTest::qWait(4000);  // 몇 바퀴(1 · 2초 백오프)
+  EXPECT_FALSE(sm.sessionEnded());
+  EXPECT_EQ(sm.state(), State::Reconnecting);
+}
+
+// 잠긴 동안의 확인(probe)에서 믿지 못한 노드는 장애 조치처럼 경고로 남는다 — 토큰 · 비밀번호는 가지 않는다
+TEST(Session, LockedProbeRecordsTrustFailures) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  sm.setLocked(true);
+  const QString b = TlsTrust::hostPort(QStringLiteral("127.0.0.1"), c.b.port());
+  TlsTrust::instance().trust(b, QString(QStringLiteral("00:")).repeated(31) + QStringLiteral("00"));
+  c.a.close();
+  ASSERT_TRUE(waitFor([&] { return !sm.trustFailures().isEmpty(); }, 20000));
+  EXPECT_EQ(sm.trustFailures()[0].host_port, b);
+  EXPECT_EQ(sm.trustFailures()[0].code, QStringLiteral("tls_mismatch"));
+  EXPECT_FALSE(sm.sessionEnded());  // 믿지 못한 노드의 답은 세션이 끝났다는 증거가 아니다
+  EXPECT_TRUE(c.b.requests().isEmpty());
+  TlsTrust::instance().reset();
 }
 
 // 잠긴 동안 세션이 끝나면(관리 세션의 유휴 종료 · 강제 로그아웃) 되살리지 않고, 풀 때 입력한 비밀번호로만 새로 로그인한다

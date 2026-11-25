@@ -165,6 +165,11 @@ void SessionManager::failLogin(const ApiError& error) {
   emit loginFailed(error);
 }
 
+void SessionManager::recordTrustFailure(const QUrl& url, const QString& code) {
+  const QString hp = TlsTrust::hostPort(url.host(), static_cast<quint16>(url.port(443)));
+  addTrustFailure({hp, code, code == QLatin1String("tls_untrusted") ? TlsTrust::instance().untrustedFingerprint(hp) : QString(), wallUs()});
+}
+
 void SessionManager::addTrustFailure(const TrustFailure& failure) {
   for (TrustFailure& f : trust_failures_)
     if (f.host_port == failure.host_port && f.code == failure.code) {
@@ -294,7 +299,10 @@ void SessionManager::runFailover() {
 
 void SessionManager::probe(std::vector<QUrl> candidates, size_t index) {
   if (session_ended_) return;
+  if (index == 0) probe_401_ = probe_reached_ = 0;
   if (index >= candidates.size()) {
+    // 닿은 노드가 모두 토큰을 모르면 세션이 끝난 것이다(세션이 복제되지 않는 이중화에서 Active 가 죽은 경우, K1)
+    if (probe_reached_ > 0 && probe_401_ == probe_reached_) return setSessionEnded(true);
     backoff_->start(kBackoffMs[std::min<int>(rounds_++, static_cast<int>(std::size(kBackoffMs)) - 1)]);
     return;
   }
@@ -309,6 +317,13 @@ void SessionManager::probe(std::vector<QUrl> candidates, size_t index) {
     if (r.ok || r.status == 403 || (r.status == 423 && r.error.code == QLatin1String("session_locked"))) return resumeOn(url);
     // 로그인한 노드가 토큰을 모른다고 하면 세션이 끝난 것이다 — 끝난 토큰을 되풀이해 보내지 않는다
     if (r.status == 401 && url == url_) return setSessionEnded(true);
+    if (r.error.code.startsWith(QLatin1String("tls_"))) {
+      recordTrustFailure(url, r.error.code);  // 장애 조치와 같은 경고(토큰은 가지 않았다)
+      if (g != gen_) return;
+    } else if (r.status != 0) {
+      ++probe_reached_;
+      if (r.status == 401) ++probe_401_;
+    }
     probe(std::move(candidates), index + 1);
   });
   auth_->setToken({});
@@ -358,6 +373,7 @@ void SessionManager::unlockAttempt(std::vector<QUrl> candidates, size_t index, c
                   }
                   r.error = {r.status, QStringLiteral("bad_json"), QStringLiteral("로그인 응답 형식이 틀렸다")};
                 }
+                if (r.error.code.startsWith(QLatin1String("tls_"))) recordTrustFailure(url, r.error.code);
                 // 서버가 자격을 거절했으면 다른 노드도 같다. 연결 · 신뢰 실패 · 503 만 다음 노드로.
                 if (r.status != 0 && r.status != 503) return done(r.error);
                 unlockAttempt(std::move(candidates), index + 1, password, std::move(done), r.error);

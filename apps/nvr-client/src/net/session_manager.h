@@ -116,6 +116,7 @@ class SessionManager : public QObject {
   void setState(State s);
   void failLogin(const ApiError& error);
   void addTrustFailure(const TrustFailure& failure);
+  void recordTrustFailure(const QUrl& url, const QString& code);
   void attempt(Purpose purpose, std::vector<QUrl> candidates, size_t index, ApiError last);
   void onLoginOk(Purpose purpose, const QUrl& url, const nvr::dto::LoginResponse& r);
   void startFailover();
@@ -146,6 +147,7 @@ class SessionManager : public QObject {
   QStringList last_servers_;
   QString last_user_;
   quint64 login_serial_ = 0;
+  int probe_401_ = 0, probe_reached_ = 0;  // 잠긴 동안 확인 한 바퀴에서 401 · 닿은(답한) 노드 수
   int round_trust_ = 0, round_other_ = 0;  // 장애 조치 한 바퀴의 신뢰 실패 · 그 밖의 실패 수
   std::optional<TrustFailure> login_trust_failure_;
   QList<TrustFailure> trust_failures_;
