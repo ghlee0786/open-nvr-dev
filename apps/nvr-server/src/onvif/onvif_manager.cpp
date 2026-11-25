@@ -370,6 +370,7 @@ SoapSecurity OnvifManager::securityFor(const nvr::dto::Camera& c) {
       nvr::log::json({{"level", "warn"}, {"event", "onvif.identity_mismatch_failed"}, {"camera_id", id}, {"error", e.what()}});
     }
   };
+  if (scope_) s.check_address = [scope = scope_](const std::string& ip) { return scope->check(ip, 0); };
   return s;
 }
 

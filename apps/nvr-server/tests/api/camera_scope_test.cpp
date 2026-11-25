@@ -415,3 +415,32 @@ TEST(CameraScopeUpgrade, SeedsSubnetsFromExistingCamerasOnce) {
   EXPECT_TRUE(onvif::seedCameraSubnets(*db, audit.get()).empty());  // 한 번만
   EXPECT_EQ(audit->list(q).size(), 1u);
 }
+
+// 보안 재리뷰 ③: 다른 호스트를 알린 옛 NAT 행 — host 만 바꾸면 rtsp_uri 를 고치라는 400, 같은 요청에서 rtsp_uri 도 고치면 받는다.
+// 쓸 수 없는 옛 ONVIF 주소(onvif_url · services)는 비워 다음 조사가 채운다.
+TEST_F(CameraScopeTest, OldNatRowCanMoveHostWithFixedRtspUri) {
+  ASSERT_EQ(call("PUT", "/api/v1/system/camera-subnets", {{"subnets", json::array({"10.20.0.0/16"})}}).status, 200);
+  auto c = call("POST", "/api/v1/cameras", {{"name", "nat"}, {"host", "10.20.0.2"}});
+  ASSERT_EQ(c.status, 201) << c.body.dump();
+  const std::string id = c.body["id"];
+  db::CameraRepo repo(*db_);
+  auto row = repo.get(id);
+  nvr::dto::MediaProfile nat;
+  nat.token = "main";
+  nat.rtsp_uri = "rtsp://203.0.113.7/s1";
+  row->media_profiles = {nat};
+  row->onvif_url = "http://203.0.113.7/onvif/device_service";
+  row->services = {{"events", "http://203.0.113.7/onvif/events"}};
+  repo.put(*row, std::nullopt);  // 이 고침 전에 저장된 행
+
+  auto r = call("PUT", "/api/v1/cameras/" + id, {{"host", "10.20.0.5"}});
+  EXPECT_EQ(r.status, 400) << r.body.dump();
+  EXPECT_NE(r.body.dump().find("rtsp_uri"), std::string::npos) << r.body.dump();
+  r = call("PUT", "/api/v1/cameras/" + id,
+           {{"host", "10.20.0.5"}, {"media_profiles", json::array({{{"token", "main"}, {"rtsp_uri", "rtsp://10.20.0.5/s1"}}})}});
+  ASSERT_EQ(r.status, 200) << r.body.dump();
+  auto got = repo.get(id);
+  EXPECT_EQ(got->media_profiles.at(0).rtsp_uri, "rtsp://10.20.0.5/s1");
+  EXPECT_TRUE(got->onvif_url.empty());
+  EXPECT_FALSE(got->services.contains("events"));
+}

@@ -67,6 +67,9 @@ struct SoapSecurity {
   rtsp::CameraTls tls;  // https:// 서버 신뢰 규칙(pinned · ca · tofu)
   // https 서버 인증서가 규칙에 맞지 않아 끊었을 때(받은 지문, ca 검증 실패는 빈 문자열)
   std::function<void(const std::string& peer_fingerprint)> on_identity_mismatch;
+  // host 가 이름이면 미리 풀어 주소마다 부르고(까닭이면 연결하지 않음), 그 연결을 검사한 주소에 고정한다
+  // (DNS 재바인딩 방지 — PRD R15 카메라 검색 범위).
+  std::function<std::optional<std::string>(const std::string& ip)> check_address;
 };
 
 class SoapClient {

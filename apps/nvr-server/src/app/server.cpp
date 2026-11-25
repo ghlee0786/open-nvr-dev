@@ -395,7 +395,6 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   onvif::OnvifManager onvif(*db, &secrets, cfg.discovery);
   onvif.setSecurity(cfg.product.profile == "certified", &audit);  // V10 — 카메라 구간 인증 방식 · TLS 신뢰
   // 카메라 검색 범위(R15) — 조사 · 등록 대상은 settings.camera_subnets 안이어야 한다(루프백은 개발 판 시험 설정만).
-  onvif::seedCameraSubnets(*db, &audit);  // 업그레이드 때 한 번 — 기존 카메라 호스트로 빈 대역을 채운다(결정 P(2))
   onvif::CameraScope camera_scope(*db, {cfg.discovery.allow_loopback, {cfg.bind}});
   onvif.setCameraScope(&camera_scope);
   routes.camera_scope = &camera_scope;
@@ -404,7 +403,9 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   ingest::IngestOptions ingest_opts;
   ingest_opts.secrets = &secrets;
   ingest_opts.live_linger_s = cfg.live_linger_s;
-  ingest_opts.certified = cfg.product.profile == "certified";  // V10 — 평문 RTSP · MD5 Digest 거부
+  ingest_opts.certified = cfg.product.profile == "certified";
+  // 이름 host 는 연결 때 풀린 주소가 카메라 대역 · 자기 주소 규칙을 다시 지나야 한다(DNS 재바인딩, R15).
+  ingest_opts.check_address = [&camera_scope](const std::string& ip) { return camera_scope.check(ip, 0); };  // V10 — 평문 RTSP · MD5 Digest 거부
   ingest::CameraSessionManager sessions(*db, &events, ingest_opts);
   sessions.setAudit(&audit);
   ingest::retireRecordAudio(*db, &audit);
@@ -501,6 +502,16 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
     }
   };
 
+  // 업그레이드 때 한 번 — 기존 카메라 호스트로 빈 카메라 대역을 채운다(결정 P(2)). settings 는 복제 테이블이라 Active 만 쓴다
+  // (정확성 재리뷰 N2). Standby 의 표시는 남아 있다가, Active 가 되었을 때 대역이 이미 복제되어 있으면 채우지 않고 지운다.
+  auto seedSubnets = [&] {
+    try {
+      onvif::seedCameraSubnets(*db, &audit);
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "error"}, {"event", "camera_subnets.upgrade_seed_failed"}, {"error", e.what()}});
+    }
+  };
+
   record::VolumeWatch volume_watch(cfg.volumes, &audit);
 
   // 자체시험(V8) — 시동 때 · 하루 1회(무결성 검사와 같은 주기) · POST /system/selftest. 항목을 더할 때는 add 한 줄.
@@ -587,6 +598,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   cluster.start();
   if (cluster.isActive()) {
     rewrapSecrets();
+    seedSubnets();
     bootstrap();
     onvif.startupCheck();
   }
@@ -660,6 +672,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
       nvr::log::json({{"event", "server.role"}, {"state", cluster::stateName(cluster.state())}, {"epoch", cluster.epoch()}});
       if (active) {
         rewrapSecrets();
+        seedSubnets();
         bootstrap();
         onvif.startupCheck();
       }

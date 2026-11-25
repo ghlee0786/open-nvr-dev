@@ -84,6 +84,9 @@ struct CameraSessionManager::Channel {
   bool tcp = true;
   rtsp::CameraTls tls;
   bool allow_basic = false;
+  // 카메라에 계정이 있는데 이 채널 주소의 호스트가 카메라 host 와 달라 싣지 않았다(R15 · 결정 P(1) — NAT 가 알린 주소 등).
+  // 인증 실패를 camera.auth_failed 가 아니라 credential_host_mismatch 로 알린다(설정마다 한 번).
+  bool creds_withheld = false, withheld_reported = false;
   json cache;
   bool want_audio = false;               // audio_policy ≠ disabled — 오디오 트랙을 SETUP 한다(R8.10)
   std::atomic<bool> record_audio{false};  // live_and_record — 오디오 프레임을 녹화기에도 넘긴다
@@ -238,6 +241,9 @@ void CameraSessionManager::configureLocked(Channel& ch, const Target& t) {
   ch.url = url;
   ch.username = username;
   ch.password = password;
+  const bool withheld = !creds && (!t.username.empty() || !t.password.empty());
+  if (withheld != ch.creds_withheld || changed) ch.withheld_reported = false;
+  ch.creds_withheld = withheld;
   ch.tcp = t.tcp;
   ch.tls = t.tls;
   ch.allow_basic = t.allow_basic;
@@ -304,6 +310,7 @@ void CameraSessionManager::openLocked(const std::shared_ptr<Channel>& ch) {
   o.tls = ch->tls;
   o.tls.on_learn = [this, cam = ch->camera_id](const std::string& fp) { learnFingerprint(cam, fp); };
   o.require_tls = opts_.certified;
+  o.check_address = opts_.check_address;
   o.auth_policy.md5 = !opts_.certified;
   o.auth_policy.basic = !opts_.certified && ch->allow_basic;  // Basic 은 카메라별 allow_basic_auth 를 켠 때만(R15)
   auto c = std::make_unique<rtsp::RtspClient>(io_, std::move(o));
@@ -393,10 +400,10 @@ void CameraSessionManager::openLocked(const std::shared_ptr<Channel>& ch) {
   ch->client->start();
 }
 
-void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t gen, const std::string& failure_class,
+void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t gen, std::string failure_class,
                                     const std::string& detail) {
   std::unique_ptr<rtsp::RtspClient> old;
-  bool went_offline = false, auth_locked = false;
+  bool went_offline = false, auth_locked = false, withheld_event = false;
   int64_t delay_ms = 0;
   std::optional<json> stale;  // stale_cache 로 SDP 를 지운 캐시
   {
@@ -406,6 +413,12 @@ void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t
     if (old) ch->last_stats = old->stats();
     went_offline = ch->online && ch->stream == 0;
     ch->online = false;
+    // 계정을 싣지 않은 채널(카메라 host 와 다른 호스트)의 인증 실패는 자격 증명 오류가 아니라 주소 문제다 — 원인을 따로 알린다.
+    if (failure_class == "auth" && ch->creds_withheld) {
+      failure_class = "credential_host_mismatch";
+      withheld_event = !ch->withheld_reported;
+      ch->withheld_reported = true;
+    }
     // 인증 실패가 이어지면 카메라 계정이 잠기지 않게 오래 쉰다(R3.4-5).
     ch->auth_failures = failure_class == "auth" ? ch->auth_failures + 1 : 0;
     if (failure_class == "stale_cache") {
@@ -413,7 +426,7 @@ void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t
       if (ch->cache.is_object()) ch->cache.erase("sdp");
       stale = ch->cache;
       delay_ms = 0;
-    } else if (failure_class == "identity" || failure_class == "basic_only") {
+    } else if (failure_class == "identity" || failure_class == "basic_only" || failure_class == "credential_host_mismatch") {
       // 서버 인증서가 신뢰 규칙에 맞지 않는다 · Basic 만 받는 카메라인데 Basic 이 꺼져 있다 — 관리자가 지문 · 신뢰 규칙 ·
       // allow_basic_auth 를 고칠 때까지(그러면 reconcile 이 다시 연다) 짧게 되풀이하지 않는다.
       delay_ms = kAuthLockMs;
@@ -441,6 +454,12 @@ void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t
   }
   if (went_offline)
     event(ch->camera_id, "camera.offline", 2, {{"ch", ch->name()}, {"failure_class", failure_class}, {"detail", detail}});
+  if (withheld_event) {
+    nvr::log::json({{"level", "warn"}, {"cam", ch->camera_id}, {"ch", ch->name()}, {"event", "camera.credential_host_mismatch"},
+                    {"msg", "채널 주소의 호스트가 카메라 host 와 달라 자격 증명을 보내지 않았다 — rtsp_uri 또는 host 를 고친다"}});
+    event(ch->camera_id, "camera.credential_host_mismatch", 3,
+          {{"ch", ch->name()}, {"failure_class", failure_class}, {"detail", detail}, {"wait_ms", delay_ms}});
+  }
   if (auth_locked) {
     nvr::log::json({{"level", "warn"}, {"cam", ch->camera_id}, {"ch", ch->name()}, {"msg", "인증 실패 3회 — 재연결 보류"},
                     {"wait_ms", delay_ms}});

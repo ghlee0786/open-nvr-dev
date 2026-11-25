@@ -1,5 +1,7 @@
 #include "onvif/soap.h"
 
+#include <asio/io_context.hpp>
+#include <asio/ip/tcp.hpp>
 #include <httplib.h>
 #include <kcrypto/kcrypto.h>
 
@@ -317,6 +319,30 @@ SoapResult SoapClient::call(const std::string& url, const std::string& body_xml,
     out.error = "인증 구성: 평문(http) 카메라 주소에는 연결하지 않는다";
     return out;
   }
+  // 이름 host: 여기서 한 번 풀어 모든 주소를 검사하고, 연결은 고른 주소로만(httplib 가 다시 풀지 않게).
+  std::string pinned;
+  if (security_.check_address) {
+    asio::error_code ec;
+    asio::ip::make_address(u->host, ec);
+    if (ec) {
+      asio::io_context io;
+      asio::ip::tcp::resolver r(io);
+      auto res = r.resolve(u->host, "", ec);
+      SoapResult out;
+      if (ec || res.empty()) {
+        out.error = "주소를 풀 수 없다: " + u->host;
+        return out;
+      }
+      for (const auto& e : res) {
+        const std::string ip = e.endpoint().address().to_string();
+        if (auto why = security_.check_address(ip)) {
+          out.error = "address_rejected: " + u->host + " → " + *why;
+          return out;
+        }
+        if (pinned.empty() || (e.endpoint().address().is_v4() && pinned.find(':') != std::string::npos)) pinned = ip;
+      }
+    }
+  }
   std::unique_ptr<httplib::ClientImpl> client;
   // https: 신뢰 규칙(V10). TLS 정책(1.2 이상 · 스위트)은 nvrtls, 판정은 핸드셰이크 직후 · 요청 전에 한다.
   std::shared_ptr<nvr::tls::TlsProvider> provider;
@@ -349,6 +375,7 @@ SoapResult SoapClient::call(const std::string& url, const std::string& body_xml,
     client = std::make_unique<httplib::ClientImpl>(u->host, u->port);
   }
   httplib::ClientImpl& cli = *client;
+  if (!pinned.empty()) cli.set_hostname_addr_map({{u->host, pinned}});
   auto sec = std::chrono::milliseconds(timeout_ms_);
   cli.set_connection_timeout(sec);
   cli.set_read_timeout(sec);

@@ -395,11 +395,15 @@ TEST(Ingest, CredentialsGoOnlyToCameraHostAndNotToDeviceMismatch) {
   mgr.start();
   ASSERT_TRUE(waitUntil([&] { return channel(mgr, tls_mismatch, "record")["state"] == "streaming"; }, 40s))
       << channel(mgr, tls_mismatch, "record").dump(1);
-  for (const auto& cam : {device_mismatch, other_host})
-    ASSERT_TRUE(waitUntil([&] { return events(env, cam, "camera.auth_failed") == 1; }, 40s))
-        << channel(mgr, cam, "record").dump(1);
+  ASSERT_TRUE(waitUntil([&] { return events(env, device_mismatch, "camera.auth_failed") == 1; }, 40s))
+      << channel(mgr, device_mismatch, "record").dump(1);
+  // 보안 재리뷰 ②: 다른 호스트라 계정을 뺀 채널은 원인을 credential_host_mismatch 로 알린다(auth_failed 가 아니라).
+  ASSERT_TRUE(waitUntil([&] { return events(env, other_host, "camera.credential_host_mismatch") == 1; }, 40s))
+      << channel(mgr, other_host, "record").dump(1);
   for (const auto& cam : {device_mismatch, other_host}) EXPECT_NE(channel(mgr, cam, "record")["state"], "streaming");
   mgr.stop();
+  EXPECT_EQ(events(env, other_host, "camera.auth_failed"), 0u);
+  EXPECT_EQ(events(env, other_host, "camera.credential_host_mismatch"), 1u);  // 되풀이해 쌓지 않는다
 }
 
 // N2(R3.4-1): fast_start 는 라이브 채널 · inband_ps 카메라에만 쓴다. 캐시(H.264)가 카메라(H.265)와 다르면 stale_cache →

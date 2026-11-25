@@ -38,7 +38,9 @@ constexpr int kResponseTimeoutMs = 10000;
 constexpr int kRrIntervalMs = 5000;
 constexpr int kRtpCheckMs = 250;
 constexpr int64_t kSkewWarnMs = 2000;        // |camera.clock_skew_ms| 가 이보다 크면 camera.clock_skew(R2.4)
-constexpr int64_t kKeyDeadlineMinMs = 2000;  // fast_start 첫 키프레임 마감의 하한(R3.4-1)
+constexpr int64_t kKeyDeadlineMinMs = 2000;
+// auth.reuse=false(캐시 nonce 를 거절한 서버)를 다시 시험해 보는 간격 — 펌웨어 · 설정이 바뀐 카메라가 R3.4-1 선제 인증을 되찾게.
+constexpr int64_t kNonceRetryUs = 24LL * 3600 * 1'000'000;  // fast_start 첫 키프레임 마감의 하한(R3.4-1)
 constexpr uint32_t kAacFrameSamples = 1024;
 
 struct ParsedUrl {
@@ -409,7 +411,9 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
       if (ch.scheme == "digest") ch.qop = a.value("qop", "");
       // 캐시 nonce 를 거절한 적 있는 서버(nonce 를 연결마다 새로 만든다 — mediamtx 등)는 선제 인증 · fast_start 를 건너뛰고
       // 같은 연결에서 DESCRIBE 401 한 번으로 challenge 를 받는다(R3.4-1 — 추가 연결 0, 정확성 리뷰 J1).
-      nonce_reusable_ = a.value("reuse", true);
+      // 끈 지 kNonceRetryUs 가 지나면 한 번 다시 써 본다(정확성 재리뷰 N1 — 한 번의 거절로 영구히 끄지 않는다).
+      nonce_off_us_ = a.value("reuse_off_us", int64_t{0});
+      nonce_reusable_ = a.value("reuse", true) || nvr::nowUs() - nonce_off_us_ >= kNonceRetryUs;
       preemptive_ = nonce_reusable_ && allowedChallenge(ch, opts_.auth_policy) && auth_.setChallenge(ch);
     }
     if (opts_.fast_start && nonce_reusable_ && c.contains("controls") && c["controls"].is_object())
@@ -429,6 +433,12 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
                                                                            tcp::resolver::results_type results) {
       if (gen != self->gen_ || self->finished_) return;
       if (ec) return self->fail(Stage::Resolve, "network", self->host_ + ": " + ec.message());
+      std::error_code literal;
+      asio::ip::make_address(self->host_, literal);
+      if (literal && self->opts_.check_address)  // 이름 — 풀린 주소가 모두 범위 안이어야 한다
+        for (const auto& r : results)
+          if (auto why = self->opts_.check_address(r.endpoint().address().to_string()))
+            return self->fail(Stage::Resolve, "address_rejected", self->host_ + " → " + *why);
       self->resolved_ = true;
       self->stage(Stage::Resolve, true, results.begin()->endpoint().address().to_string());
       asio::async_connect(self->sock_, results, [self, gen](std::error_code ec2, const tcp::endpoint& ep) {
@@ -703,7 +713,8 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
       if (sent_auth && !retry_preemptive && !retry_stale)
         return fail(Stage::Auth, "auth", statusText(m) + " — 자격 증명이 거절되었다");
       if (retry_stale) stale_retried_ = true;
-      if (retry_preemptive) nonce_reusable_ = false;
+      // stale=true 는 「nonce 만 낡았다」 — 다시 쓸 수 있는 서버라 끄지 않는다(N1).
+      if (retry_preemptive && !stale) disableNonceReuse();
       preemptive_ = false;
       if (!takeChallenge(m)) {
         // mediamtx 는 거절한 401 에 새 challenge 를 싣지 않는다 — 선제 인증이었으면 인증 없이 다시 물어 challenge 부터 받는다.
@@ -799,7 +810,9 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
         fast_start_ = false;
         if (m.status == 401) {  // 캐시 challenge 가 거절되었다 — 새 연결의 DESCRIBE 에서 다시 받는다
           preemptive_ = false;
-          nonce_reusable_ = false;
+          bool stale = false;
+          for (const auto& c : parseChallenges(m.headerAll("WWW-Authenticate"))) stale = stale || c.stale;
+          if (!stale) disableNonceReuse();
           auth_.clear();
         }
         return reconnect([this] { sendDescribe(); });
@@ -1140,7 +1153,10 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
       c["auth"] = {{"scheme", ch.scheme}, {"realm", ch.realm}, {"nonce", ch.nonce}, {"opaque", ch.opaque},
                    {"algorithm", ch.algorithm}};
       if (!ch.qop.empty()) c["auth"]["qop"] = ch.qop;
-      if (!nonce_reusable_) c["auth"]["reuse"] = false;
+      if (!nonce_reusable_) {
+        c["auth"]["reuse"] = false;
+        c["auth"]["reuse_off_us"] = nonce_off_us_;
+      }
     } else {
       c["auth"] = nullptr;
     }
@@ -1264,6 +1280,11 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
   Authenticator auth_;
   bool use_cache_ = false, fast_start_ = false, preemptive_ = false, stale_retried_ = false;
   bool nonce_reusable_ = true;  // 캐시 auth.reuse — 캐시 nonce 를 선제 인증에 다시 쓸 수 있는 서버인가
+  int64_t nonce_off_us_ = 0;    // 캐시 auth.reuse_off_us — 마지막으로 끈 때(UTC µs)
+  void disableNonceReuse() {
+    nonce_reusable_ = false;
+    nonce_off_us_ = nvr::nowUs();
+  }
   int describe_count_ = 0;
   bool get_parameter_ok_ = true;
   std::string base_, aggregate_url_, track_url_, audio_url_, sdp_text_, session_id_;

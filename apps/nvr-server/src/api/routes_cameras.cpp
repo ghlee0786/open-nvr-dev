@@ -178,6 +178,14 @@ void registerCameraRoutes(ApiServer& api, RouteContext& d) {
                     m.snapshot_uri = ingest::replaceCameraHost(m.snapshot_uri, old->host, c.host);
                   }
                 if (!patch.contains("rtsp_cache")) c.rtsp_cache = json::object();
+                // 옛 host 도 새 host 도 아닌 곳(옛 NAT 행)을 가리키던 ONVIF 주소는 쓸 수 없다 — 비워 다음 조사가 채운다. 녹화 주소
+                // (rtsp_uri)는 같은 요청에서 고쳐야 받는다(보안 재리뷰 ③ — host 만 바꾸는 고칠 길이 400 으로 막히지 않게).
+                if (!patch.contains("onvif_url") && !c.onvif_url.empty() && !ingest::sameCameraHost(c.onvif_url, c.host))
+                  c.onvif_url.clear();
+                if (!patch.contains("services") && c.services.is_object())
+                  for (auto it = c.services.begin(); it != c.services.end();)
+                    it = it->is_string() && !ingest::sameCameraHost(it->get<std::string>(), c.host) ? c.services.erase(it)
+                                                                                                    : std::next(it);
               }
               if (auto e = checkCamera(d, c)) return sendError(res, 400, e->code, e->message);
               // 자격 증명이 갈 주소는 카메라 host 와 같아야 한다(결정 P(1)). 바꾸지 않은 옛 행(NAT 카메라 등)은 이름 변경 같은 다른

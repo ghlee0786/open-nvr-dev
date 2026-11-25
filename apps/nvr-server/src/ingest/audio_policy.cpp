@@ -87,10 +87,12 @@ std::string replaceCameraHost(const std::string& url, const std::string& from, c
   if (!sameCameraHost(url, from) || to.empty()) return url;
   auto a = authorityOf(url);
   std::string h(bare(to));
-  // 괄호 안(IPv6 리터럴)이면 괄호는 url 에 남아 있다. 괄호 없던 자리에 IPv6 를 넣으면 괄호를 씌운다.
+  // 괄호는 새 값이 IPv6 일 때만 — 옛 값의 괄호(IPv6 → IPv4 변경)를 남기지 않는다(정확성 재리뷰 n1).
+  if (h.find(':') != std::string::npos) h = "[" + h + "]";
   const bool bracketed = a->host_begin > a->begin;
-  if (!bracketed && h.find(':') != std::string::npos) h = "[" + h + "]";
-  return url.substr(0, a->host_begin) + h + url.substr(a->host_end);
+  const size_t from_pos = bracketed ? a->host_begin - 1 : a->host_begin;
+  const size_t to_pos = bracketed ? a->host_end + 1 : a->host_end;
+  return url.substr(0, from_pos) + h + url.substr(to_pos);
 }
 
 std::optional<CameraFieldError> checkCameraUriHosts(const dto::Camera& c) {
@@ -100,7 +102,8 @@ std::optional<CameraFieldError> checkCameraUriHosts(const dto::Camera& c) {
   };
   if (!c.onvif_url.empty() && !sameCameraHost(c.onvif_url, c.host)) return bad("onvif_url", c.onvif_url);
   for (const auto& p : c.media_profiles) {
-    if (!p.rtsp_uri.empty() && !sameCameraHost(p.rtsp_uri, c.host)) return bad("media_profiles[].rtsp_uri", p.rtsp_uri);
+    if (!p.rtsp_uri.empty() && !sameCameraHost(p.rtsp_uri, c.host))
+      return bad("media_profiles[].rtsp_uri", p.rtsp_uri + " — host 를 바꾸면 rtsp_uri(media_profiles)도 같은 요청에서 고친다");
     if (!p.snapshot_uri.empty() && !sameCameraHost(p.snapshot_uri, c.host))
       return bad("media_profiles[].snapshot_uri", p.snapshot_uri);
   }

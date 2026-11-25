@@ -583,3 +583,24 @@ TEST_F(OnvifProbeTest, EmptyProbeValueKeepsStoredFingerprint) {
   EXPECT_EQ(c.mac, "00:11:22:33:44:55");
   EXPECT_EQ(c.identity_state, "ok");
 }
+
+// 보안 재리뷰 ①(DNS 재바인딩): ONVIF 호출도 이름 host 는 미리 풀어 모든 주소를 검사하고, 그 주소로만 붙는다.
+TEST_F(OnvifProbeTest, SoapNameHostResolvedAddressesAreChecked) {
+  FakeDevice dev("hikvision");
+  const std::string url = "http://localhost:" + std::to_string(dev.port()) + "/onvif/device_service";
+  onvif::SoapClient deny(kUser, kPass);
+  onvif::SoapSecurity s;
+  s.check_address = [](const std::string& ip) -> std::optional<std::string> { return "대역 밖이다: " + ip; };
+  deny.setSecurity(s);
+  auto r = deny.call(url, "<tds:GetSystemDateAndTime/>", false);
+  EXPECT_FALSE(r.ok);
+  EXPECT_EQ(r.error.rfind("address_rejected", 0), 0u) << r.error;
+  EXPECT_EQ(dev.requests(), 0);
+
+  onvif::SoapClient allow(kUser, kPass);
+  s.check_address = [](const std::string&) -> std::optional<std::string> { return std::nullopt; };
+  allow.setSecurity(s);
+  r = allow.call(url, "<tds:GetSystemDateAndTime/>", false);
+  EXPECT_TRUE(r.ok) << r.error;
+  EXPECT_EQ(dev.requests(), 1);
+}

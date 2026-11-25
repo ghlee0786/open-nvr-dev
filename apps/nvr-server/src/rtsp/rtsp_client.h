@@ -53,6 +53,9 @@ struct RtspOptions {
   int connect_timeout_ms = 5000;
   // SHA-256 소문자 hex(kcrypto). 비면 Digest 는 MD5 만 쓴다.
   std::function<std::string(std::string_view)> sha256_hex;
+  // host 가 이름이면 풀린 주소마다 부른다 — 까닭을 돌려주면 연결하지 않고 실패한다(Stage::Resolve, "address_rejected").
+  // 연결은 이 풀이 결과로만 하므로 검사한 주소와 붙는 주소가 같다(DNS 재바인딩 방지 — PRD R15 카메라 검색 범위).
+  std::function<std::optional<std::string>(const std::string& ip)> check_address;
 };
 
 class RtspClient {

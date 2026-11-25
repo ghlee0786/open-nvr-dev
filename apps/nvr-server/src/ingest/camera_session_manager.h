@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -41,6 +42,8 @@ struct IngestOptions {
   // product.profile=certified(V10): 평문 rtsp:// 는 연결하지 않고, RTSP 인증은 Digest SHA-256 만 받는다.
   // 일반 구성은 Digest MD5 를 받되 경고 로그 · 감사 camera.weak_auth 를 남긴다(카메라마다 프로세스에서 한 번).
   bool certified = false;
+  // 이름 host 의 풀린 주소 검사(카메라 검색 범위 · 서버 자신의 주소, R15) — rtsp::RtspOptions::check_address 로 넘긴다.
+  std::function<std::optional<std::string>(const std::string& ip)> check_address;
 };
 
 class CameraSessionManager : public ILiveChannelControl {
@@ -88,7 +91,7 @@ class CameraSessionManager : public ILiveChannelControl {
   // 떼어 낸 클라이언트를 멈추고 sink 에 onChannelDown 을 알린다(잠금 밖에서 부른다).
   void finishClosing(std::vector<Closing> list);
   void saveCache(const std::string& camera_id, const std::string& channel, const nlohmann::json& cache);
-  void onClosed(const std::shared_ptr<Channel>& ch, uint64_t gen, const std::string& failure_class,
+  void onClosed(const std::shared_ptr<Channel>& ch, uint64_t gen, std::string failure_class,
                 const std::string& detail);
   void scheduleRetry(const std::shared_ptr<Channel>& ch, int64_t delay_ms);
   void lingerExpired(const std::shared_ptr<Channel>& ch, uint64_t linger_gen);
