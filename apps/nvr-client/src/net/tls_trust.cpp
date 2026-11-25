@@ -98,7 +98,6 @@ void TlsTrust::reset() {
   global_pin_.clear();
   known_path_.clear();
   known_.clear();
-  media_tls_.clear();
   media_rest_.clear();
   last_untrusted_.reset();
 }
@@ -116,19 +115,13 @@ bool TlsTrust::onlyUntrustedIssuer(const QList<QSslError>& errors) {
   return true;
 }
 
-void TlsTrust::setMediaTls(const QString& host, quint16 port, bool tls, const QString& rest_host_port) {
+void TlsTrust::setMediaRest(const QString& host, quint16 port, const QString& rest_host_port) {
   const QString hp = hostPort(host, port), rest = rest_host_port.toLower();
   QMutexLocker lock(&mu_);
-  media_tls_.insert(hp, tls);
-  if (tls && rest.section(QLatin1Char(':'), 0, -2) == host.toLower())
+  if (rest.section(QLatin1Char(':'), 0, -2) == host.toLower())
     media_rest_.insert(hp, rest);
   else
     media_rest_.remove(hp);
-}
-
-bool TlsTrust::mediaTls(const QString& host, quint16 port) const {
-  QMutexLocker lock(&mu_);
-  return media_tls_.value(hostPort(host, port), false);
 }
 
 QSslConfiguration TlsTrust::configuration() const {

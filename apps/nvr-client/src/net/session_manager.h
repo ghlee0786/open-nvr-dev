@@ -4,7 +4,10 @@
 // 장애 조치: REST 연결 실패 · SSE 끊김 · reportConnectionLost · 503 not_active 이면 Reconnecting 으로 가서
 // 노드를 차례로(role active 먼저, 그다음 목록 순, 처음 로그인 후보는 그 뒤) 같은 자격 증명으로 다시 로그인한다.
 // 한 바퀴가 다 실패하면 1→2→5초(그 뒤 5초) 쉬고 다시 돈다. 로그인 화면으로 떨어지지 않는다 —
-// LoggedOut 으로 가는 것은 logout() 과 서버가 자격 증명 자체를 거절했을 때(401 · 403)뿐이다.
+// LoggedOut 으로 가는 것은 logout() · 서버가 자격 증명 자체를 거절했을 때(401 · 403) · 서버 인증서를 믿지 못할 때
+// (tls_* — 다른 노드에 같은 비밀번호로 이어 가지 않고 loginFailed 로 알린다)뿐이다.
+// 비밀번호는 https 주소로만 보낸다: scheme 없는 입력은 https, 적은 주소에 평문이 있으면 plain_address 로 거절,
+// 서버가 알렸거나 nodes.json 에 남은 평문 노드는 건너뛴다. 평문 Media 주소는 media_plain 으로 거절한다(PRD 140 · R17.4).
 //
 // 진행 중이던 요청: 연결 실패 · 503 으로 끝난 요청은 그 오류 그대로 바로 끝난다(재시도하지 않는다 —
 // 호출자는 Offline 으로 보고 sessionRestored/onlineChanged 뒤 다시 한다). 401 을 받은 요청은 조용히 다시
@@ -76,6 +79,7 @@ class SessionManager : public QObject {
  private:
   enum class Purpose { Login, Failover, Refresh };
   void setState(State s);
+  void failLogin(const ApiError& error);
   void attempt(Purpose purpose, std::vector<QUrl> candidates, size_t index, ApiError last);
   void onLoginOk(Purpose purpose, const QUrl& url, const nvr::dto::LoginResponse& r);
   void startFailover();

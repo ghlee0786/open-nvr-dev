@@ -112,6 +112,8 @@ void RestClient::send(std::shared_ptr<Call> call) {
                  tls_error == QLatin1String("tls_mismatch")
                      ? QStringLiteral("서버 인증서 지문이 기억한 것과 다르다 — 인증서가 바뀌었거나 다른 서버다")
                      : QStringLiteral("서버 인증서를 믿을 수 없다(설정한 CA 로 검증되지 않고 지문도 확인하지 않았다)")};
+    } else if (status == 0 && reply->error() == QNetworkReply::SslHandshakeFailedError) {
+      r.error = {0, QStringLiteral("tls_failed"), QStringLiteral("서버와 TLS 연결을 맺지 못했다: %1").arg(reply->errorString())};
     } else if (status == 0) {
       r.error = *timed_out ? ApiError{0, QStringLiteral("timeout"), QStringLiteral("서버 응답 시간이 지났다")}
                            : ApiError{0, QStringLiteral("network"),

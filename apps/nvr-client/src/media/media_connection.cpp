@@ -146,31 +146,30 @@ void MediaConnection::startConnect(const QString& host, quint16 port, const Medi
   ping_timer_->setInterval(ping_ms_);
   idle_timer_->setInterval(timeout_ms_);
 
-  // TLS 여부는 주소를 읽은 SessionManager 가 TlsTrust 에 적어 두었다(tls:// · https 서버) — 부르는 쪽은 신경 쓰지 않는다.
-  const bool tls = net::TlsTrust::instance().mediaTls(host, port);
-  if (tls) {
-    auto* s = new QSslSocket(this);
-    net::TlsTrust::instance().attach(s, net::TlsTrust::hostPort(host, port), [this, s](bool trusted) {
-      if (socket_ != s) return;  // 이미 끊고 버린 소켓(teardown 은 this 로 맺은 연결만 끊는다)
-      if (!trusted) return teardown(QStringLiteral("서버 인증서 지문이 기억한 것과 다르다"));
-      onConnected();
-    });
-    socket_ = s;
-  } else {
-    socket_ = new QTcpSocket(this);
-    connect(socket_, &QTcpSocket::connected, this, &MediaConnection::onConnected);
-  }
+  // Media 는 TLS 로만 붙는다 — 평문 길이 없다(PRD 140 · 1743). HELLO 는 인증서를 확인한 뒤에만 나간다.
+  auto* s = new QSslSocket(this);
+  net::TlsTrust::instance().attach(s, net::TlsTrust::hostPort(host, port), [this, s](bool trusted) {
+    if (socket_ != s) return;  // 이미 끊고 버린 소켓(teardown 은 this 로 맺은 연결만 끊는다)
+    if (!trusted) return failTrust(QStringLiteral("서버 인증서 지문이 기억한 것과 다르다"));
+    onConnected();
+  });
+  socket_ = s;
   connect(socket_, &QTcpSocket::readyRead, this, &MediaConnection::onReadyRead);
-  // TLS 로 알린 주소는 TLS 로만 붙는다 — 서버가 TLS 를 말하지 않거나 인증서 전에 끊어도 평문으로 물러서지 않는다(PRD R17.4).
+  // 서버가 TLS 를 말하지 않거나 인증서 전에 끊어도 평문으로 물러서지 않는다(PRD R17.4).
   connect(socket_, &QTcpSocket::errorOccurred, this,
-          [this](QAbstractSocket::SocketError e) { teardown(socketReason(e, socket_->errorString())); });
+          [this](QAbstractSocket::SocketError e) {
+            const QString reason = socketReason(e, socket_->errorString());
+            e == QAbstractSocket::SslHandshakeFailedError ? failTrust(reason) : teardown(reason);
+          });
   connect(socket_, &QTcpSocket::disconnected, this, [this] { teardown(QStringLiteral("서버가 연결을 끊었다")); });
   // 연결 · HELLO 응답 대기도 무응답 한도에 든다.
   idle_timer_->start();
-  if (tls)
-    static_cast<QSslSocket*>(socket_)->connectToHostEncrypted(host, port);
-  else
-    socket_->connectToHost(host, port);
+  s->connectToHostEncrypted(host, port);
+}
+
+void MediaConnection::failTrust(const QString& reason) {
+  emit trustFailed(reason);
+  teardown(reason);
 }
 
 void MediaConnection::onConnected() {

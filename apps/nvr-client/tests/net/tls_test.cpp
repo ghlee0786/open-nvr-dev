@@ -229,7 +229,7 @@ TEST_F(TlsTest, RestRejectsWrongFingerprintEvenWhenCaVerifies) {
 TEST_F(TlsTest, MediaConnectsOverTlsWhenAddressSaysTls) {
   TlsServer srv(answerHello);
   ASSERT_TRUE(TlsTrust::instance().setCaFile(dataPath("ca.pem")));
-  TlsTrust::instance().setMediaTls(QStringLiteral("127.0.0.1"), srv.port(), true);
+  TlsTrust::instance().setMediaRest(QStringLiteral("127.0.0.1"), srv.port());
   media::MediaConnection c;
   QSignalSpy ready(&c, &media::MediaConnection::ready);
   c.connectTo(QStringLiteral("127.0.0.1"), srv.port(), {QString(), QStringLiteral("tok")});
@@ -240,7 +240,7 @@ TEST_F(TlsTest, MediaConnectsOverTlsWhenAddressSaysTls) {
 TEST_F(TlsTest, MediaRejectsWrongFingerprint) {
   TlsServer srv(answerHello);
   TlsTrust::instance().setPinnedFingerprint(kWrongFingerprint);
-  TlsTrust::instance().setMediaTls(QStringLiteral("127.0.0.1"), srv.port(), true);
+  TlsTrust::instance().setMediaRest(QStringLiteral("127.0.0.1"), srv.port());
   media::MediaConnection c;
   QSignalSpy ready(&c, &media::MediaConnection::ready);
   QSignalSpy disc(&c, &media::MediaConnection::disconnected);
@@ -254,9 +254,10 @@ TEST_F(TlsTest, MediaRejectsWrongFingerprint) {
 // 다시 붙지 않고, 토큰 · 티켓은 한 바이트도 평문으로 나가지 않는다.
 TEST_F(TlsTest, MediaNeverFallsBackToPlain) {
   test::FakeMediaServer plain;
+  plain.setPlain();
   ASSERT_TRUE(plain.listen());
   plain.setAllowedTokens({QStringLiteral("tok")});
-  TlsTrust::instance().setMediaTls(QStringLiteral("127.0.0.1"), plain.port(), true);
+  TlsTrust::instance().setMediaRest(QStringLiteral("127.0.0.1"), plain.port());
   media::MediaConnection c;
   QSignalSpy ready(&c, &media::MediaConnection::ready);
   QSignalSpy disc(&c, &media::MediaConnection::disconnected);
@@ -268,7 +269,6 @@ TEST_F(TlsTest, MediaNeverFallsBackToPlain) {
   EXPECT_EQ(disc.count(), 1);
   EXPECT_TRUE(plain.receivedOf(proto::MsgType::Hello).empty());
   EXPECT_TRUE(plain.receivedOf(proto::MsgType::OpenLive).empty());
-  EXPECT_TRUE(TlsTrust::instance().mediaTls(QStringLiteral("127.0.0.1"), plain.port()));  // 주소는 여전히 TLS
 }
 
 // 인증서를 보내기 전에 끊는 서버(미인증 상한 · 접속 차단 · 공격자) — 연결은 한 번뿐이고 받은 바이트에 토큰 · 티켓이 없다
@@ -289,7 +289,7 @@ TEST_F(TlsTest, MediaSendsNoCredentialsWhenServerClosesBeforeCertificate) {
       }
     });
     ASSERT_TRUE(test::listenLocal(server));
-    TlsTrust::instance().setMediaTls(QStringLiteral("127.0.0.1"), server.serverPort(), true);
+    TlsTrust::instance().setMediaRest(QStringLiteral("127.0.0.1"), server.serverPort());
     media::MediaConnection c;
     QSignalSpy disc(&c, &media::MediaConnection::disconnected);
     c.connectTo(QStringLiteral("127.0.0.1"), server.serverPort(), {QStringLiteral("SECRET-TICKET"), QStringLiteral("SECRET-TOKEN")});
@@ -315,13 +315,13 @@ TEST_F(TlsTest, MediaUsesFingerprintConfirmedForItsRestServer) {
     return ready.count() == 1;
   };
   TlsTrust& trust = TlsTrust::instance();
-  trust.setMediaTls(host, srv.port(), true, rest);
+  trust.setMediaRest(host, srv.port(), rest);
   EXPECT_FALSE(connects());  // 아직 확인하지 않았다
 
   trust.trust(rest, serverFingerprint());
   EXPECT_TRUE(connects());
   trust.reset();  // 파일에서 다시 읽어도(다음 실행) 같다
-  trust.setMediaTls(host, srv.port(), true, rest);
+  trust.setMediaRest(host, srv.port(), rest);
   EXPECT_TRUE(connects());
 
   // 지문이 다르면 거절 — CA 로 검증되는 인증서라도(고정한 지문이 바뀐 것)
@@ -348,26 +348,25 @@ TEST_F(TlsTest, ConfirmedFingerprintDoesNotSpreadFurther) {
   };
   TlsTrust& trust = TlsTrust::instance();
   trust.trust(rest, serverFingerprint());
-  trust.setMediaTls(host, media.port(), true, rest);
+  trust.setMediaRest(host, media.port(), rest);
   EXPECT_TRUE(connects(media.port()));
 
   // 그 REST 서버가 알리지 않은 포트(같은 인증서라도)
-  trust.setMediaTls(host, other_media.port(), true);
+  trust.setMediaRest(host, other_media.port());
   EXPECT_FALSE(connects(other_media.port()));
   // 다른 호스트의 REST 서버가 알린 주소
   trust.trust(QStringLiteral("10.0.0.9:7443"), serverFingerprint());
-  trust.setMediaTls(host, other_media.port(), true, QStringLiteral("10.0.0.9:7443"));
+  trust.setMediaRest(host, other_media.port(), QStringLiteral("10.0.0.9:7443"));
   EXPECT_FALSE(connects(other_media.port()));
   // 같은 호스트의 다른 REST 포트(확인하지 않은 서버)가 알린 주소
-  trust.setMediaTls(host, other_media.port(), true, host + QStringLiteral(":9443"));
+  trust.setMediaRest(host, other_media.port(), host + QStringLiteral(":9443"));
   EXPECT_FALSE(connects(other_media.port()));
   // REST 는 그대로 — 다른 포트의 REST 서버는 따로 확인해야 한다(Media 로 알린 포트여도)
   EXPECT_EQ(get(other_rest.url()).error.code, QStringLiteral("tls_untrusted"));
-  trust.setMediaTls(host, other_rest.port(), true, rest);
+  trust.setMediaRest(host, other_rest.port(), rest);
   EXPECT_EQ(get(other_rest.url()).error.code, QStringLiteral("tls_untrusted"));
-  // 평문으로 다시 알리면 물려받은 것도 지워진다
-  trust.setMediaTls(host, media.port(), false, rest);
-  trust.setMediaTls(host, media.port(), true);
+  // REST 없이 다시 알리면 물려받은 것도 지워진다
+  trust.setMediaRest(host, media.port());
   EXPECT_FALSE(connects(media.port()));
 }
 
@@ -377,7 +376,7 @@ TEST_F(TlsTest, InheritedFingerprintStillRequiresNameAndValidity) {
   TlsServer srv(answerHello, address);
   const QString host = address.toString(), rest = host + QStringLiteral(":7443");
   TlsTrust::instance().trust(rest, serverFingerprint());
-  TlsTrust::instance().setMediaTls(host, srv.port(), true, rest);
+  TlsTrust::instance().setMediaRest(host, srv.port(), rest);
   media::MediaConnection c;
   QSignalSpy ready(&c, &media::MediaConnection::ready);
   QSignalSpy disc(&c, &media::MediaConnection::disconnected);
@@ -391,7 +390,7 @@ TEST_F(TlsTest, InheritedFingerprintStillRequiresNameAndValidity) {
     TlsServer server(answerHello, QHostAddress::LocalHost, own);
     const QString local = QStringLiteral("127.0.0.1"), rest_addr = local + QStringLiteral(":7443");
     TlsTrust::instance().trust(rest_addr, TlsTrust::fingerprintOf(own.cert));
-    TlsTrust::instance().setMediaTls(local, server.port(), true, rest_addr);
+    TlsTrust::instance().setMediaRest(local, server.port(), rest_addr);
     media::MediaConnection conn;
     QSignalSpy ok(&conn, &media::MediaConnection::ready);
     QSignalSpy bad(&conn, &media::MediaConnection::disconnected);
@@ -446,40 +445,234 @@ TEST_F(TlsTest, SessionMediaEndpointCarriesRestServer) {
   EXPECT_EQ(ready.count(), 1);
 }
 
-// media-endpoint 주소의 scheme 이 TLS 여부를 정한다(없으면 REST 를 따른다).
-TEST_F(TlsTest, MediaEndpointSchemeDecidesTls) {
-  FakeHttpServer http;
-  ASSERT_TRUE(http.listen());
-  QString media_url;
-  http.route("POST", "/api/v1/auth/login", [](const auto&) {
-    return FakeHttpServer::Response::json(200, {{"token", "tok"}, {"user", {{"id", "u1"}, {"username", "admin"}}}});
-  });
-  http.route("GET", "/api/v1/events/stream", [](const auto&) { return FakeHttpServer::Response::sseStream(); });
-  http.route("GET", "/api/v1/cameras/c1/media-endpoint", [&](const auto&) {
-    return FakeHttpServer::Response::json(200, {{"endpoints", {{{"url", media_url.toStdString()}}}}, {"ticket", "t"}});
-  });
-  SessionManager s;
-  s.login({http.url().toString()}, QStringLiteral("admin"), QStringLiteral("pw"));
-  ASSERT_TRUE(waitUntil([&] { return s.state() == SessionManager::State::Online; }, kWaitMs));
+// ---- 비밀번호 · 토큰은 평문으로 나가지 않는다(PRD 140 · 1743 · 1998 · 3039) ----
 
-  auto fetch = [&](const QString& url) {
-    media_url = url;
+constexpr char kSecret[] = "pw-SECRET-3039";
+
+// 받은 바이트를 그대로 모으는 평문 TCP 서버 — 처음 받은 뒤 끊는다(TLS 를 말하지 않는 서버 · 도청자).
+class RawServer {
+ public:
+  RawServer() {
+    QObject::connect(&server_, &QTcpServer::newConnection, &server_, [this] {
+      while (QTcpSocket* s = server_.nextPendingConnection()) {
+        ++connections;
+        QObject::connect(s, &QTcpSocket::readyRead, s, [this, s] {
+          got += s->readAll();
+          s->disconnectFromHost();
+        });
+        QObject::connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+      }
+    });
+    EXPECT_TRUE(test::listenLocal(server_));
+  }
+  quint16 port() const { return server_.serverPort(); }
+  QString address() const { return QStringLiteral("127.0.0.1:%1").arg(port()); }
+  // 첫 바이트가 TLS 핸드셰이크 레코드(ClientHello)
+  bool startsWithClientHello() const { return !got.isEmpty() && got[0] == char(0x16); }
+  QByteArray got;
+  int connections = 0;
+
+ private:
+  QTcpServer server_;
+};
+
+// 로그인 · media-endpoint · SSE 에 답하는 TLS REST 서버. nodes 는 로그인 응답의 cluster.nodes.
+class LoginServer {
+ public:
+  explicit LoginServer(json nodes = json::array())
+      : nodes_(std::move(nodes)), tls([this](QSslSocket* s) { answer(s); }) {}
+  json nodes_;
+  int logins = 0;
+  int media_status = 200;
+  QString media_url;
+  TlsServer tls;
+
+ private:
+  void answer(QSslSocket* s) {
+    const QByteArray buf = s->property("buf").toByteArray() + s->readAll();
+    s->setProperty("buf", buf);
+    const qsizetype head = buf.indexOf("\r\n\r\n");
+    if (head < 0) return;
+    const qsizetype at = buf.toLower().indexOf("content-length:");
+    const qsizetype want = at >= 0 && at < head ? buf.mid(at + 15, buf.indexOf("\r\n", at) - at - 15).trimmed().toLongLong() : 0;
+    if (buf.size() < head + 4 + want) return;
+    s->setProperty("buf", QByteArray());
+    if (buf.contains("events/stream")) {
+      s->write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n");
+      return;
+    }
+    json body = json::object();
+    int status = 200;
+    if (buf.contains("auth/login")) {
+      ++logins;
+      body = {{"token", "tok"}, {"user", {{"id", "u1"}, {"username", "admin"}}}, {"cluster", {{"nodes", nodes_}}}};
+    } else if (buf.contains("media-endpoint")) {
+      status = media_status;
+      body = {{"endpoints", {{{"url", media_url.toStdString()}}}}, {"ticket", "t"}};
+    }
+    const QByteArray out = QByteArray::fromStdString(body.dump());
+    s->write("HTTP/1.1 " + QByteArray::number(status) + " X\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " +
+             QByteArray::number(out.size()) + "\r\n\r\n" + out);
+    s->disconnectFromHost();
+  }
+};
+
+void writeNodes(const QStringList& urls) {
+  json nodes = json::array();
+  for (const QString& u : urls) nodes.push_back({{"id", "n"}, {"url", u.toStdString()}, {"role", "active"}});
+  QFile f(appDataDir() + QStringLiteral("/nodes.json"));
+  ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+  f.write(QByteArray::fromStdString(json{{"nodes", nodes}}.dump()));
+}
+
+// 로그인해 보고 실패 오류를 돌려준다(성공이면 code 가 빈다).
+ApiError loginError(const QStringList& urls) {
+  SessionManager session;
+  QSignalSpy failed(&session, &SessionManager::loginFailed);
+  session.login(urls, QStringLiteral("admin"), QString::fromLatin1(kSecret));
+  EXPECT_TRUE(waitUntil([&] { return failed.count() >= 1 || session.state() == SessionManager::State::Online; }, 30000));
+  return failed.isEmpty() ? ApiError{} : failed.at(0).at(0).value<ApiError>();
+}
+
+// scheme 이 없으면 https — 첫 바이트가 ClientHello 이고 비밀번호가 없다
+TEST_F(TlsTest, AddressWithoutSchemeIsHttps) {
+  RawServer raw;
+  EXPECT_FALSE(loginError({raw.address()}).code.isEmpty());
+  EXPECT_GE(raw.connections, 1);
+  EXPECT_TRUE(raw.startsWithClientHello()) << raw.got.left(40).toStdString();
+  EXPECT_FALSE(raw.got.contains(kSecret));
+}
+
+// 명시한 평문 주소는 거절 — 연결조차 하지 않는다. 다른 https 주소와 함께 적어도 같다.
+TEST_F(TlsTest, PlainAddressIsRefused) {
+  RawServer raw;
+  LoginServer good;
+  TlsTrust::instance().trust(good.tls.hostPort(), serverFingerprint());
+  for (const char* scheme : {"http", "HTTP", "tcp", "ftp"}) {
+    const QString plain = QString::fromLatin1(scheme) + QStringLiteral("://") + raw.address();
+    EXPECT_EQ(loginError({plain}).code, QStringLiteral("plain_address")) << scheme;
+    EXPECT_EQ(loginError({good.tls.url().toString(), plain}).code, QStringLiteral("plain_address")) << scheme;
+  }
+  EXPECT_EQ(raw.connections, 0);
+  EXPECT_EQ(good.logins, 0);
+  EXPECT_FALSE(raw.got.contains(kSecret));
+}
+
+// 전에 기억한 노드(nodes.json)의 http 주소에는 비밀번호를 보내지 않는다. https 노드는 그대로 쓴다.
+TEST_F(TlsTest, RememberedPlainNodesGetNoPassword) {
+  RawServer raw;
+  QTcpServer closed;
+  ASSERT_TRUE(test::listenLocal(closed));
+  const QString dead = QStringLiteral("https://127.0.0.1:%1").arg(closed.serverPort());
+  closed.close();
+  writeNodes({QStringLiteral("http://") + raw.address()});
+  EXPECT_EQ(loginError({dead}).code, QStringLiteral("network"));
+  EXPECT_EQ(raw.connections, 0);
+
+  LoginServer good;
+  TlsTrust::instance().trust(good.tls.hostPort(), serverFingerprint());
+  writeNodes({QStringLiteral("http://") + raw.address(), good.tls.url().toString()});
+  EXPECT_EQ(loginError({dead}).code, QString());
+  EXPECT_EQ(good.logins, 1);
+  EXPECT_EQ(raw.connections, 0);
+}
+
+// 인증서를 믿지 못하면 거기서 멈춘다 — 다른 후보에 같은 비밀번호를 보내지 않고 그 오류를 보인다
+TEST_F(TlsTest, TrustFailureStopsLogin) {
+  LoginServer bad, good;
+  RawServer raw;
+  TlsTrust::instance().trust(good.tls.hostPort(), serverFingerprint());
+  writeNodes({QStringLiteral("http://") + raw.address()});
+  const QStringList urls{bad.tls.url().toString(), good.tls.url().toString()};
+  EXPECT_EQ(loginError(urls).code, QStringLiteral("tls_untrusted"));
+  ASSERT_TRUE(TlsTrust::instance().lastUntrusted());
+  EXPECT_EQ(TlsTrust::instance().lastUntrusted()->host_port, bad.tls.hostPort());
+  TlsTrust::instance().trust(bad.tls.hostPort(), kWrongFingerprint);
+  EXPECT_EQ(loginError(urls).code, QStringLiteral("tls_mismatch"));
+  // TLS 를 말하지 않는 서버(핸드셰이크가 깨짐)도
+  QTcpServer http;
+  QObject::connect(&http, &QTcpServer::newConnection, &http, [&http] {
+    QTcpSocket* s = http.nextPendingConnection();
+    QObject::connect(s, &QTcpSocket::readyRead, s, [s] { s->write("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n"); });
+  });
+  ASSERT_TRUE(test::listenLocal(http));
+  EXPECT_EQ(loginError({QStringLiteral("https://127.0.0.1:%1").arg(http.serverPort()), good.tls.url().toString()}).code,
+            QStringLiteral("tls_failed"));
+  EXPECT_EQ(bad.logins, 0);
+  EXPECT_EQ(good.logins, 0);
+  EXPECT_EQ(raw.connections, 0);
+  // 끊긴 노드(연결 실패)는 전처럼 다음 후보로 넘어간다
+  QTcpServer closed;
+  ASSERT_TRUE(test::listenLocal(closed));
+  const QString dead = QStringLiteral("https://127.0.0.1:%1").arg(closed.serverPort());
+  closed.close();
+  EXPECT_EQ(loginError({dead, good.tls.url().toString()}).code, QString());
+  EXPECT_EQ(good.logins, 1);
+}
+
+// 장애 조치도 같다 — 서버가 알린 http 노드로는 가지 않고, 인증서가 바뀌었으면 다른 노드로 이어 가지 않고 알린다
+TEST_F(TlsTest, FailoverNeverSendsPasswordInPlain) {
+  RawServer raw;
+  LoginServer a(json::array({{{"id", "x"}, {"url", "http://" + raw.address().toStdString()}, {"role", "active"}}})), b;
+  TlsTrust::instance().trust(a.tls.hostPort(), serverFingerprint());
+  TlsTrust::instance().trust(b.tls.hostPort(), serverFingerprint());
+  SessionManager session;
+  QSignalSpy failed(&session, &SessionManager::loginFailed);
+  session.login({a.tls.url().toString(), b.tls.url().toString()}, QStringLiteral("admin"), QString::fromLatin1(kSecret));
+  ASSERT_TRUE(waitUntil([&] { return session.state() == SessionManager::State::Online; }, kWaitMs));
+  session.reportConnectionLost(QStringLiteral("시험"));
+  ASSERT_TRUE(waitUntil([&] { return session.state() == SessionManager::State::Online && a.logins == 2; }, kWaitMs));
+  EXPECT_EQ(raw.connections, 0);
+
+  TlsTrust::instance().trust(a.tls.hostPort(), kWrongFingerprint);
+  session.reportConnectionLost(QStringLiteral("시험"));
+  ASSERT_TRUE(waitUntil([&] { return failed.count() == 1 || b.logins > 0; }, kWaitMs));
+  ASSERT_EQ(failed.count(), 1);
+  EXPECT_EQ(failed.at(0).at(0).value<ApiError>().code, QStringLiteral("tls_mismatch"));
+  EXPECT_EQ(session.state(), SessionManager::State::LoggedOut);
+  EXPECT_EQ(a.logins, 2);
+  EXPECT_EQ(b.logins, 0);
+  EXPECT_EQ(raw.connections, 0);
+}
+
+// Media 는 아무도 알리지 않은 주소라도 TLS 로만 붙는다 — 첫 바이트가 ClientHello
+TEST_F(TlsTest, MediaIsTlsByDefault) {
+  RawServer raw;
+  media::MediaConnection c;
+  QSignalSpy disc(&c, &media::MediaConnection::disconnected);
+  c.connectTo(QStringLiteral("127.0.0.1"), raw.port(), {QStringLiteral("SECRET-TICKET"), QStringLiteral("SECRET-TOKEN")});
+  ASSERT_TRUE(waitUntil([&] { return disc.count() >= 1; }, kWaitMs));
+  EXPECT_TRUE(raw.startsWithClientHello());
+  EXPECT_FALSE(raw.got.contains("SECRET"));
+  EXPECT_FALSE(raw.got.contains("nvr-client"));
+}
+
+// 서버가 평문(tcp · http · 모르는 scheme) Media 를 알리면 거절한다 — media-endpoint 와 노드의 media 주소 모두
+TEST_F(TlsTest, PlainMediaAddressIsRefused) {
+  LoginServer rest(json::array({{{"id", "n1"}, {"url", "https://127.0.0.1:1"}, {"role", "active"}, {"media", "tcp://127.0.0.1:7602"}}}));
+  TlsTrust::instance().trust(rest.tls.hostPort(), serverFingerprint());
+  SessionManager session;
+  session.login({rest.tls.url().toString()}, QStringLiteral("admin"), QString::fromLatin1(kSecret));
+  ASSERT_TRUE(waitUntil([&] { return session.state() == SessionManager::State::Online; }, kWaitMs));
+  const auto fetch = [&](const QString& url) {
+    rest.media_url = url;
     std::optional<MediaEndpoint> ep;
+    ApiError error;
     bool done = false;
-    s.fetchMediaEndpoint(QStringLiteral("c1"), QStringLiteral("live"), 0, 0, [&](auto e, auto) {
+    session.fetchMediaEndpoint(QStringLiteral("c1"), QStringLiteral("live"), 0, 0, [&](auto e, ApiError err) {
       ep = e;
+      error = err;
       done = true;
     });
     EXPECT_TRUE(waitUntil([&] { return done; }, kWaitMs));
-    return ep;
+    EXPECT_NE(ep.has_value(), !error.code.isEmpty());
+    return ep ? QStringLiteral("%1:%2").arg(ep->host).arg(ep->port) : error.code;
   };
-  auto ep = fetch(QStringLiteral("tls://127.0.0.1:7601"));
-  ASSERT_TRUE(ep);
-  EXPECT_TRUE(TlsTrust::instance().mediaTls(ep->host, ep->port));
-  ep = fetch(QStringLiteral("tcp://127.0.0.1:7602"));
-  ASSERT_TRUE(ep);
-  EXPECT_FALSE(TlsTrust::instance().mediaTls(ep->host, ep->port));
-  ep = fetch(QStringLiteral("127.0.0.1:7603"));  // scheme 없음 + http 서버 → 평문
-  ASSERT_TRUE(ep);
-  EXPECT_FALSE(TlsTrust::instance().mediaTls(ep->host, ep->port));
+  for (const char* scheme : {"tcp", "TCP", "http", "https", "ws", "rtsp"})
+    EXPECT_EQ(fetch(QString::fromLatin1(scheme) + QStringLiteral("://127.0.0.1:7602")), QStringLiteral("media_plain")) << scheme;
+  for (const char* scheme : {"tls", "TLS", "ssl", "tcps"})
+    EXPECT_EQ(fetch(QString::fromLatin1(scheme) + QStringLiteral("://127.0.0.1:7601")), QStringLiteral("127.0.0.1:7601")) << scheme;
+  EXPECT_EQ(fetch(QStringLiteral("127.0.0.1:7603")), QStringLiteral("127.0.0.1:7603"));  // scheme 없음 = TLS
+  rest.media_status = 404;  // media-endpoint 를 모르는 서버 — 노드의 media 주소도 같은 기준
+  EXPECT_EQ(fetch({}), QStringLiteral("media_plain"));
 }

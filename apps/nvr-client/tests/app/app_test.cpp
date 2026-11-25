@@ -27,6 +27,7 @@
 #include "layout/layout_model.h"
 #include "layout/layout_sync.h"
 #include "net/session_manager.h"
+#include "net/tls_trust.h"
 #include "screens/screen_host.h"
 #include "support/fake_http_server.h"
 #include "support/fake_media_server.h"
@@ -649,6 +650,48 @@ TEST_F(AppTest, EscRestoresTileThenLeavesFullScreen) {
   QTest::keyClick(w, Qt::Key_Escape);  // 더 풀 것이 없으면 아무 일도 없다
   EXPECT_FALSE(w->isFullScreen());
   EXPECT_TRUE(w->isVisible());
+}
+
+// Media 서버의 인증서를 믿지 못하거나 평문 주소를 알리면 타일에 알리고 멈춘다 — 다시 로그인 · 다시 연결하지 않는다(PRD R17.4).
+// 재시도로 풀리지 않는데 로그인을 되풀이하면 감사 · 세션 행만 쌓인다.
+TEST_F(AppTest, MediaTrustFailureStopsWithoutRelogin) {
+  net::TlsTrust::instance().trust(net::TlsTrust::hostPort(QStringLiteral("127.0.0.1"), media_a.port()),
+                                  QString(QStringLiteral("00:")).repeated(31) + QStringLiteral("00"));
+  AppController app(AppController::Options{});
+  QSignalSpy states(app.session(), &net::SessionManager::stateChanged);
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return conn(app, 0, 0) == Conn::Error && conn(app, 0, 1) == Conn::Error; }, kWaitMs));
+  EXPECT_TRUE(tile(app, 0, 0)->handle()->status().reason.contains(QStringLiteral("인증서")));
+  const auto endpoints = [&] {
+    int n = 0;
+    for (const auto& r : http_a.requests()) n += r.path.endsWith(QLatin1String("/media-endpoint")) ? 1 : 0;
+    return n;
+  };
+  const int before = endpoints();
+  QTest::qWait(3500);  // 재시도 · 장애 조치가 있다면 나타날 시간(백오프 1 · 2초)
+  EXPECT_EQ(conn(app, 0, 0), Conn::Error);
+  EXPECT_EQ(http_a.requests("POST", QStringLiteral("/api/v1/auth/login")).size(), 1);
+  EXPECT_EQ(endpoints(), before);
+  EXPECT_EQ(app.session()->state(), State::Online);
+  EXPECT_EQ(states.count(), 2);  // LoggingIn → Online
+  EXPECT_TRUE(media_a.receivedOf(MsgType::Hello).empty());
+}
+
+TEST_F(AppTest, PlainMediaAddressStopsWithReason) {
+  http_a.route("GET", "/api/v1/cameras/", [this](const auto&) {
+    return Response::json(200, {{"endpoints", {{{"url", "tcp://127.0.0.1:" + std::to_string(media_a.port())}}}}, {"ticket", "tk-cam1"}});
+  }, true);
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return conn(app, 0, 0) == Conn::Error && conn(app, 0, 1) == Conn::Error; }, kWaitMs));
+  EXPECT_TRUE(tile(app, 0, 0)->handle()->status().reason.contains(QStringLiteral("평문")));
+  const auto before = http_a.requests().size();
+  EXPECT_EQ(tile(app, 0, 0)->handle()->status().next_retry_us, 0);
+  QTest::qWait(2500);
+  int again = 0;
+  for (const auto& r : http_a.requests().mid(before)) again += r.path.endsWith(QLatin1String("/media-endpoint")) ? 1 : 0;
+  EXPECT_EQ(again, 0);
+  EXPECT_EQ(media_a.connectionCount(), 0);
 }
 
 // 로그인하는 동안 S0 대화 상자를 '로그인 중'(입력 막음)으로 띄우고, 끝나면 닫는다. 실패하면 그 코드를 대화 상자가 기억해

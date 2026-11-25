@@ -307,7 +307,7 @@ TEST_F(GrabTest, Cluster) {
   ASSERT_TRUE(waitUntil([&] { return ready(p, "S14-state") && p->switchTarget() == QStringLiteral("NODE-B"); }, kWait));
   // 이 PC 연결 — 노드 id(A)를 상태의 이름(NODE-A)으로 · 노드 목록은 로그인 응답 순서
   auto label = [&](const char* name) { return p->findChild<QLabel*>(QString::fromLatin1(name))->text(); };
-  EXPECT_EQ(label("S14-08-node"), QStringLiteral("NODE-A · 평문(개발)"));
+  EXPECT_EQ(label("S14-08-node"), QStringLiteral("NODE-A · TLS"));
   EXPECT_EQ(label("S14-08-resume"), QStringLiteral("✓ 유효 · 메모리에만"));
   EXPECT_EQ(label("S14-08-order"), QStringLiteral("A → B"));
   save(QStringLiteral("s14-cluster"), nullptr, p->findChild<QWidget*>(QStringLiteral("S14-05-row-1")));

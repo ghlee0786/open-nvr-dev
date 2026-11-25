@@ -193,6 +193,7 @@ void AppLiveSource::attempt(Live& l) {
         if (ep) return self->connectMedia(*l, ep->host, ep->port, ep->ticket, ep->token);
         if (err.http_status == 401) return self->fail(*l, Conn::AuthFailed, err.message);
         if (err.http_status == 403) return self->fail(*l, Conn::Forbidden, err.message);
+        if (err.code == QLatin1String("media_plain")) return self->fail(*l, Conn::Error, err.message);
         // 연결 실패로 장애 조치가 시작됐으면 sessionRestored 를 기다린다.
         if (err.http_status == 0 && self->session_->state() != State::Online) return self->waitSession(*l, err.message);
         self->retryLater(*l, err.http_status == 0 ? Conn::Reconnecting : Conn::Error, err.message);
@@ -248,6 +249,10 @@ void AppLiveSource::connectMedia(Live& l, const QString& host, quint16 port, con
             if (code == QLatin1String("forbidden")) return fail(*l, Conn::Forbidden, message);
             retryLater(*l, Conn::Error, message);
           });
+  // 인증서를 믿지 못하는 것은 다시 로그인해도 풀리지 않는다 — 장애 조치 · 재시도 없이 멈추고 타일에 알린다(PRD R17.4).
+  connect(c, &MediaConnection::trustFailed, this, [this, id, gen](const QString& reason) {
+    if (Live* l = find(id, gen)) fail(*l, Conn::Error, reason);
+  });
   connect(c, &MediaConnection::disconnected, this, [this, id, gen](const QString& reason) {
     Live* l = find(id, gen);
     if (!l) return;

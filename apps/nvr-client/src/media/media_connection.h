@@ -74,6 +74,8 @@ class MediaConnection : public QObject {
   void gap(uint32_t stream_id, qint64 from_us, qint64 next_us /* -1 = null */);
   void eos(uint32_t stream_id);
   void serverError(QString code, QString message, uint32_t stream_id);
+  // 서버 인증서를 믿지 못했거나 TLS 핸드셰이크가 깨졌다 — 다시 붙어도 풀리지 않는다. 바로 뒤에 disconnected(reason)도 낸다.
+  void trustFailed(QString reason);
   void disconnected(QString reason);
 
  private:
@@ -86,6 +88,7 @@ class MediaConnection : public QObject {
   void inOwnThread(F&& f);
   void startConnect(const QString& host, quint16 port, const MediaAuth& auth);
   void onConnected();
+  void failTrust(const QString& reason);
   void onReadyRead();
   void handle(nvr::media::Message m);
   void handleFrame(nvr::media::Message m);

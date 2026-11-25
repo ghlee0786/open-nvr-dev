@@ -133,8 +133,6 @@ void loginLayoutAndLiveVideo(bool rest_only) {
     const QString overlay = video::formatLatencyOverlay(t->handle()->pipeline()->latency());
     EXPECT_TRUE(overlay.contains(QStringLiteral("서버 내부(tx−rx)  p50"))) << overlay.toStdString();
   }
-  // 영상은 TLS 로 받았다(PRD R17.4).
-  EXPECT_TRUE(net::TlsTrust::instance().mediaTls(QStringLiteral("127.0.0.1"), srv.mediaPort()));
 }
 
 }  // namespace

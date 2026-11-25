@@ -20,40 +20,48 @@ constexpr int kBackoffMs[] = {1000, 2000, 5000};
 
 QString nodesPath() { return appDataDir() + QStringLiteral("/nodes.json"); }
 
-// "host:port" 처럼 scheme 이 없으면 http 로 본다.
+// "host:port" 처럼 scheme 이 없으면 https 로 본다.
 QUrl normalizeUrl(const QString& s) {
   QString t = s.trimmed();
   if (t.isEmpty()) return {};
-  if (!t.contains(QLatin1String("://"))) t.prepend(QLatin1String("http://"));
+  if (!t.contains(QLatin1String("://"))) t.prepend(QLatin1String("https://"));
   QUrl u(t);
   return u.isValid() && !u.host().isEmpty() ? normalizedBaseUrl(u) : QUrl();
+}
+
+// 비밀번호를 보내도 되는 주소인가 — https 뿐이다(PRD 140 · R17.4).
+bool isSecure(const QUrl& u) { return u.scheme() == QLatin1String("https"); }
+
+ApiError plainMediaError(int http_status) {
+  return {http_status, QStringLiteral("media_plain"),
+          QStringLiteral("서버가 암호화하지 않은 영상 주소를 알렸다 — 평문으로는 연결하지 않는다")};
 }
 
 void appendUnique(std::vector<QUrl>& out, const QUrl& u) {
   if (u.isValid() && !u.isEmpty() && std::find(out.begin(), out.end(), u) == out.end()) out.push_back(u);
 }
 
-// "tls://host:port" · "tcp://host:port" · "host:port" · "host" → (host, port). 0.0.0.0 · :: 같은 '모든 주소' 는 REST 호스트로
-// 바꾼다. TLS 여부는 scheme 이 정하고(tls · ssl · tcps = TLS, tcp = 평문), 없으면 REST 를 따른다(https 면 TLS).
-// MediaConnection 이 주소만 받고도 TLS 로 붙도록 TlsTrust 에 적어 둔다.
+// TLS 가 아닌 scheme(tcp · http · 모르는 것)을 적은 Media 주소인가. scheme 이 없으면 TLS 로 본다(PRD 140 · 1743).
+bool plainMediaUrl(const QString& s) {
+  const QString t = s.trimmed();
+  if (!t.contains(QLatin1String("://"))) return false;
+  const QString scheme = t.section(QLatin1String("://"), 0, 0).toLower();
+  return scheme != QLatin1String("tls") && scheme != QLatin1String("ssl") && scheme != QLatin1String("tcps");
+}
+
+// "tls://host:port" · "host:port" · "host" → (host, port). 0.0.0.0 · :: 같은 '모든 주소' 는 REST 호스트로 바꾼다.
+// 평문 주소(plainMediaUrl)는 없는 것으로 본다. 알린 REST 서버를 TlsTrust 에 적어 둔다(지문).
 std::optional<std::pair<QString, quint16>> parseMediaUrl(const QString& s, const QUrl& rest) {
   QString t = s.trimmed();
-  if (t.isEmpty()) return std::nullopt;
-  const bool has_scheme = t.contains(QLatin1String("://"));
-  if (!has_scheme) t.prepend(QLatin1String("tcp://"));
+  if (t.isEmpty() || plainMediaUrl(t)) return std::nullopt;
+  if (!t.contains(QLatin1String("://"))) t.prepend(QLatin1String("tls://"));
   const QUrl u(t);
   QString host = u.host();
   if (!u.isValid() || host.isEmpty()) return std::nullopt;
   if (host == QLatin1String("0.0.0.0") || host == QLatin1String("::")) host = rest.host();
   const quint16 port = static_cast<quint16>(u.port(7081));
-  const QString scheme = u.scheme().toLower();
-  const bool tls = has_scheme ? scheme == QLatin1String("tls") || scheme == QLatin1String("ssl") || scheme == QLatin1String("tcps")
-                              : rest.scheme() == QLatin1String("https");
   // 이 주소를 알린 REST 서버 — 로그인 때 확인한 지문을 같은 호스트의 Media 에도 쓴다(R17.4)
-  TlsTrust::instance().setMediaTls(host, port, tls,
-                                   rest.scheme() == QLatin1String("https")
-                                       ? TlsTrust::hostPort(rest.host(), static_cast<quint16>(rest.port(443)))
-                                       : QString());
+  TlsTrust::instance().setMediaRest(host, port, TlsTrust::hostPort(rest.host(), static_cast<quint16>(rest.port(443))));
   return std::make_pair(host, port);
 }
 
@@ -100,6 +108,11 @@ void SessionManager::login(const QStringList& server_urls, const QString& user, 
   std::vector<QUrl> candidates = login_urls_;
   for (const QUrl& u : loadNodes()) appendUnique(candidates, u);
   setState(State::LoggingIn);
+  // 평문 주소를 적었으면 보내지 않고 알린다(PRD 3039 「평문 주소 입력 거부」)
+  for (const QUrl& u : login_urls_)
+    if (!isSecure(u))
+      return failLogin({0, QStringLiteral("plain_address"),
+                        QStringLiteral("암호화하지 않은 주소로는 로그인하지 않는다(%1) — https 주소를 적는다").arg(u.toString())});
   attempt(Purpose::Login, std::move(candidates), 0,
           {0, QStringLiteral("no_server"), QStringLiteral("서버 주소가 없다")});
 }
@@ -126,6 +139,12 @@ void SessionManager::clearSession() {
   rounds_ = 0;
 }
 
+void SessionManager::failLogin(const ApiError& error) {
+  clearSession();
+  setState(State::LoggedOut);
+  emit loginFailed(error);
+}
+
 void SessionManager::setState(State s) {
   if (state_ == s) return;
   state_ = s;
@@ -135,9 +154,7 @@ void SessionManager::setState(State s) {
 void SessionManager::attempt(Purpose purpose, std::vector<QUrl> candidates, size_t index, ApiError last) {
   if (index >= candidates.size()) {
     if (purpose == Purpose::Login) {
-      clearSession();
-      setState(State::LoggedOut);
-      emit loginFailed(last);
+      failLogin(last);
     } else if (purpose == Purpose::Refresh) {
       refreshing_ = false;
       startFailover();
@@ -147,6 +164,8 @@ void SessionManager::attempt(Purpose purpose, std::vector<QUrl> candidates, size
     return;
   }
   const QUrl url = candidates[index];
+  // 서버가 알렸거나 전에 기억한 평문 노드에는 비밀번호를 보내지 않는다
+  if (!isSecure(url)) return attempt(purpose, std::move(candidates), index + 1, std::move(last));
   const quint64 g = gen_;
   auth_->setBaseUrl(url);
   auth_->setTimeoutMs(rest_->timeoutMs());
@@ -164,13 +183,10 @@ void SessionManager::attempt(Purpose purpose, std::vector<QUrl> candidates, size
                 }
                 // 처음 로그인은 401 · 403 이면 바로 실패(다른 노드도 같은 답을 한다). 장애 조치 · 재로그인 중에는
                 // 401(자격 증명이 더는 맞지 않음)만 로그아웃으로 보고, 나머지는 다음 노드로 넘어간다.
+                // TLS 신뢰 실패(tls_*)는 다른 후보에 같은 비밀번호로 이어 가지 않고 그 오류를 보인다(R17.4).
                 const int st = r.error.http_status;
-                if (st == 401 || (purpose == Purpose::Login && st == 403)) {
-                  clearSession();
-                  setState(State::LoggedOut);
-                  emit loginFailed(r.error);
-                  return;
-                }
+                if (st == 401 || (purpose == Purpose::Login && st == 403) || r.error.code.startsWith(QLatin1String("tls_")))
+                  return failLogin(r.error);
                 attempt(purpose, std::move(candidates), index + 1, r.error);
               });
 }
@@ -267,7 +283,9 @@ void SessionManager::fetchMediaEndpoint(const QString& camera, const QString& mo
       const json eps = r.body.value("endpoints", json::array());
       if (eps.is_array() && !eps.empty() && eps[0].is_object()) {
         const json& e = eps[0];
-        auto hp = parseMediaUrl(qs(e.value("url", std::string())), url_);
+        const QString media = qs(e.value("url", std::string()));
+        if (plainMediaUrl(media)) return done(std::nullopt, plainMediaError(r.status));
+        auto hp = parseMediaUrl(media, url_);
         if (hp) {
           std::tie(ep.host, ep.port) = *hp;
           ep.node_id = qs(e.value("node_id", std::string()));
@@ -284,8 +302,11 @@ void SessionManager::fetchMediaEndpoint(const QString& camera, const QString& mo
     ep.node_id = activeNodeId();
     std::optional<std::pair<QString, quint16>> hp;
     for (const auto& n : info_.cluster.nodes)
-      if (qs(n.id) == ep.node_id) hp = parseMediaUrl(qs(n.media), url_);
-    if (!hp) hp = parseMediaUrl(url_.host(), url_);  // REST 호스트:7081 — TLS 여부는 REST 를 따른다
+      if (qs(n.id) == ep.node_id) {
+        if (plainMediaUrl(qs(n.media))) return done(std::nullopt, plainMediaError(r.status));
+        hp = parseMediaUrl(qs(n.media), url_);
+      }
+    if (!hp) hp = parseMediaUrl(url_.host(), url_);  // REST 호스트:7081
     std::tie(ep.host, ep.port) = hp.value_or(std::make_pair(url_.host(), quint16(7081)));
     done(ep, {});
   });

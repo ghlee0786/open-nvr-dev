@@ -46,7 +46,7 @@ struct Cluster {
       return json{{"id", id}, {"url", s.url().toString().toStdString()}, {"media", media},
                   {"role", active == id ? "active" : "standby"}};
     };
-    return json::array({node(a, "A", "tcp://127.0.0.1:7555"), node(b, "B", "")});
+    return json::array({node(a, "A", "tls://127.0.0.1:7555"), node(b, "B", "")});
   }
   void setup(FakeHttpServer& s, const char* id, int& logins) {
     const QString name = QString::fromLatin1(id);
@@ -217,7 +217,7 @@ TEST(Session, LoginSkipsDeadServerAndRemembersNodes) {
   ASSERT_TRUE(j);
   ASSERT_EQ((*j)["nodes"].size(), 2u);
   EXPECT_EQ((*j)["nodes"][1]["url"], c.b.url().toString().toStdString());
-  EXPECT_EQ((*j)["nodes"][0]["media"], "tcp://127.0.0.1:7555");
+  EXPECT_EQ((*j)["nodes"][0]["media"], "tls://127.0.0.1:7555");
   EXPECT_EQ((*j)["nodes"][0]["role"], "active");
   EXPECT_FALSE(bytes.contains(kPassword.toUtf8()));
   EXPECT_FALSE(bytes.contains("tok-A"));
@@ -471,7 +471,7 @@ TEST(Session, ForwardsSseEvents) {
 TEST(MediaEndpointTest, TicketFromServer) {
   Cluster c;
   c.a.route("GET", "/api/v1/cameras/", [](const FakeHttpServer::Request& r) {
-    return Response::json(200, {{"endpoints", json::array({{{"url", "tcp://127.0.0.1:7999"},
+    return Response::json(200, {{"endpoints", json::array({{{"url", "tls://127.0.0.1:7999"},
                                                              {"node_id", "A"},
                                                              {"from_us", r.query.queryItemValue("from").toLongLong()},
                                                              {"to_us", r.query.queryItemValue("to").toLongLong()}}})},

@@ -4,7 +4,6 @@
 #include <cmath>
 
 #include <QHostAddress>
-#include <QTcpServer>
 #include <QTcpSocket>
 #include <QTimer>
 
@@ -14,6 +13,7 @@
 #include "nvrcore/encoding.h"
 #include "nvrcore/nal.h"
 #include "support/qt_test_util.h"
+#include "support/test_tls.h"
 
 namespace nvr::client::test {
 
@@ -42,17 +42,22 @@ struct FakeMediaServer::Conn {
   std::map<uint32_t, QTimer*> streams;  // 타이머는 소켓의 자식 — 소켓과 함께 지워진다
 };
 
-FakeMediaServer::FakeMediaServer(QObject* parent) : QObject(parent), server_(new QTcpServer(this)) {
+FakeMediaServer::FakeMediaServer(QObject* parent) : QObject(parent), server_(new TlsTcpServer(this)) {
   connect(server_, &QTcpServer::newConnection, this, &FakeMediaServer::onNewConnection);
 }
 
 FakeMediaServer::~FakeMediaServer() { close(); }
 
-bool FakeMediaServer::listen(quint16 port) { return listenLocal(*server_, port); }
+bool FakeMediaServer::listen(quint16 port) {
+  if (!server_->plain()) trustTestServers();
+  return listenLocal(*server_, port);
+}
+
+void FakeMediaServer::setPlain() { server_->setPlain(true); }
 
 quint16 FakeMediaServer::port() const { return server_->serverPort(); }
 
-QString FakeMediaServer::url() const { return QStringLiteral("tcp://127.0.0.1:%1").arg(port()); }
+QString FakeMediaServer::url() const { return QStringLiteral("%1://127.0.0.1:%2").arg(server_->plain() ? QStringLiteral("tcp") : QStringLiteral("tls")).arg(port()); }
 
 void FakeMediaServer::setStream(const Stream& stream, const QString& camera) {
   streams_[camera] = std::make_shared<const Stream>(stream);
