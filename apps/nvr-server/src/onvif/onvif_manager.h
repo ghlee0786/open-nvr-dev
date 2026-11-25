@@ -69,6 +69,8 @@ class OnvifManager {
   // https 서버 인증서가 신뢰 규칙에 맞지 않으면 identity_state=mismatch · 감사 camera.identity_mismatch(audit 이 있으면).
   // startupCheck 전에 부른다.
   void setSecurity(bool certified, auth::AuditLog* audit);
+  // 등록 전 조사(POST /discovery/probe)의 카메라 구간 보안 — 저장된 신뢰 규칙이 없으므로 인증 구성 여부만 싣는다.
+  SoapSecurity probeSecurity() const;
   // 시험이 주기를 줄인다. startupCheck 전에 부른다.
   void setPullPointOptions(PullPointOptions opts);
   // lease 를 가졌으면 enabled · 녹화 대상 · capabilities.events.ws_pullpoint · services.events 가 있는 카메라를 구독하고

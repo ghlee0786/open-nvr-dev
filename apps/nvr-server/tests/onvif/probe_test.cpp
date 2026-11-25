@@ -70,6 +70,7 @@ class FakeDevice {
   std::string url() const { return "http://127.0.0.1:" + std::to_string(port_) + "/onvif/device_service"; }
   uint16_t port() const { return port_; }
   int requests() const { return requests_.load(); }
+  int wssHeaders() const { return wss_.load(); }  // WS-Security UsernameToken 이 실린 요청 수
 
  private:
   void handle(const httplib::Request& req, httplib::Response& res) {
@@ -81,6 +82,7 @@ class FakeDevice {
     };
     if (!doc.load_string(req.body.c_str())) return bad();
     auto env = doc.document_element();
+    if (env.child("s:Header").child("wsse:Security").child("wsse:UsernameToken")) ++wss_;
     auto op = env.child("s:Body").first_child();
     std::string name = op.name();  // 예 "tr2:GetProfiles"
     auto colon = name.find(':');
@@ -109,7 +111,7 @@ class FakeDevice {
   httplib::Server svr_;
   std::thread th_;
   uint16_t port_ = 0;
-  std::atomic<int> requests_{0};
+  std::atomic<int> requests_{0}, wss_{0};
 };
 
 // 시험용 ISecretBox — aad 를 앞에 붙인 평문
@@ -343,6 +345,34 @@ TEST_F(OnvifProbeTest, RestartDoesNotProbeAgainAndStartupProbesOnlyUnprobed) {
   }
   EXPECT_EQ(hik.requests(), hik_before);
   EXPECT_EQ(dahua.requests(), dahua_before);
+}
+
+// 인증 구성(PRD R5.2): 등록 전 조사도 평문 http 에는 WS-Security PasswordDigest(SHA-1)를 싣지 않는다.
+TEST_F(OnvifProbeTest, CertifiedProbeBeforeRegistrationSendsNoWsSecurityOverHttp) {
+  constexpr const char* kAdminPw = "Adm1n!pass";
+  auth::AuthService auth(*db_, auth::AuthOptions{1000});
+  auth.bootstrapAdmin(kAdminPw);
+  onvif::OnvifManager mgr(*db_, &secrets_);
+  FakeDevice standard("axis"), certified("axis");
+  api::ApiServer api(auth);
+  onvif::registerRoutes(api, mgr);
+  ASSERT_TRUE(api.start("127.0.0.1", nvr::test::allocatePort()));
+  auto login = auth.login("admin", kAdminPw, "127.0.0.1", nullptr);
+  ASSERT_TRUE(login);
+  auto probe = [&](const FakeDevice& d) {
+    httplib::Client cli("127.0.0.1", api.port());
+    cli.set_read_timeout(60);
+    const json body{{"host", "127.0.0.1"}, {"port", d.port()}, {"username", kUser}, {"password", kPass}};
+    auto r = cli.Post("/api/v1/discovery/probe", {{"Authorization", "Bearer " + login->first}}, body.dump(), "application/json");
+    return r ? r->status : 0;
+  };
+  EXPECT_EQ(probe(standard), 200);
+  EXPECT_GT(standard.wssHeaders(), 0);  // 일반 구성은 싣는다(시험 장치가 세는 것을 확인)
+  mgr.setSecurity(true, nullptr);
+  EXPECT_EQ(probe(certified), 200);
+  EXPECT_GT(certified.requests(), 0);
+  EXPECT_EQ(certified.wssHeaders(), 0);
+  api.stop();
 }
 
 TEST_F(OnvifProbeTest, RestRoutes) {

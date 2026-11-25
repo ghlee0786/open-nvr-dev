@@ -249,6 +249,12 @@ void OnvifManager::setSecurity(bool certified, auth::AuditLog* audit) {
   audit_ = audit;
 }
 
+SoapSecurity OnvifManager::probeSecurity() const {
+  SoapSecurity s;
+  s.certified = certified_;
+  return s;
+}
+
 SoapSecurity OnvifManager::securityFor(const nvr::dto::Camera& c) {
   SoapSecurity s;
   s.certified = certified_;
@@ -482,13 +488,13 @@ void registerRoutes(api::ApiServer& api, OnvifManager& mgr) {
 
   // 등록 전 조사 — 저장하지 않는다.
   api.route("POST", "/api/v1/discovery/probe", "camera.discover",
-            [](const Request& req, Response& res, const auth::Principal&) {
+            [m](const Request& req, Response& res, const auth::Principal&) {
               auto in = body(req);
               std::string host = in.value("host", "");
               std::string url = in.value("onvif_url", "");
               if (host.empty() && url.empty()) return api::sendError(res, 400, "bad_request", "host 가 필요하다");
               if (url.empty()) url = deviceServiceUrl(host, in.value("port", 80));
-              api::sendJson(res, 200, probeDevice({url, in.value("username", ""), in.value("password", ""), {}}));
+              api::sendJson(res, 200, probeDevice({url, in.value("username", ""), in.value("password", ""), m->probeSecurity()}));
             });
 
   api.route("POST", "/api/v1/cameras/:id/probe", "camera.manage",
