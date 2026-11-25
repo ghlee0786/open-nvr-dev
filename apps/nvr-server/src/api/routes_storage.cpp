@@ -67,7 +67,8 @@ void registerStorageRoutes(ApiServer& api, RouteContext& d) {
     sendJson(res, 200, {{"items", items}});
   });
 
-  // {max_use_pct?(50~99), reserve_gb?(0 ~ 용량의 절반)} → 볼륨 + will_delete{files, bytes}(이 한도 때문에 지워질 녹화). role 바꾸기는 녹화기가 볼륨을 다시 고르지 못해 받지 않는다.
+  // {max_use_pct?(50~99), reserve_gb?(0 ~ 용량의 절반)} → 볼륨 + will_delete{files, bytes}(이 한도 때문에 지워질
+  // 녹화) + reserve_over_limit(저장된 reserve_gb 가 절반을 넘는가). 상한은 reserve_gb 를 바꿀 때만 본다. role 바꾸기는 녹화기가 볼륨을 다시 고르지 못해 받지 않는다.
   api.route("PUT", "/api/v1/storage/volumes/:id", "storage.manage", [&d](const Request& req, Response& res,
                                                                         const auth::Principal& p) {
     if (!d.recindex) return sendError(res, 404, "not_found", "녹화 인덱스가 없는 구성이다");
@@ -84,28 +85,39 @@ void registerStorageRoutes(ApiServer& api, RouteContext& d) {
     const int64_t reserve = b.value("reserve_gb", int64_t{before->reserve_gb});
     if (pct < 50 || pct > 99) return sendError(res, 400, "bad_request", "max_use_pct 는 50~99 다", {{"field", "max_use_pct"}});
     if (reserve < 0) return sendError(res, 400, "bad_request", "reserve_gb 는 0 이상이다", {{"field", "reserve_gb"}});
-    // 한도를 조이면 오래된 녹화가 바로 지워진다 — 여유는 용량의 절반까지만 받고, 용량을 모르면 바꾸지 않는다(R2).
+    // 여유를 늘리면 오래된 녹화가 바로 지워진다 — 바꿀 때는 용량의 절반까지만 받고, 용량을 모르면 바꾸지 않는다(R2).
     std::error_code ec;
     const auto sp = std::filesystem::space(record::fromUtf8(before->path), ec);
-    if (ec || sp.capacity == 0)
-      return sendError(res, 409, "conflict", "볼륨의 용량을 읽을 수 없어 한도를 바꾸지 않는다", {{"current", before->state}});
-    if (static_cast<uint64_t>(reserve) > sp.capacity / 2 / (1ull << 30))
-      return sendError(res, 400, "bad_request",
-                       "reserve_gb 는 용량의 절반(" + std::to_string(sp.capacity / 2 / (1ull << 30)) + ") 이하다",
-                       {{"field", "reserve_gb"}});
+    const bool known = !ec && sp.capacity > 0;
+    const uint64_t max_reserve = known ? sp.capacity / 2 / (1ull << 30) : 0;
+    const bool over = static_cast<uint64_t>(reserve) > max_reserve;
+    if (reserve != before->reserve_gb) {
+      if (!known)
+        return sendError(res, 409, "conflict", "볼륨의 용량을 읽을 수 없어 reserve_gb 를 바꾸지 않는다",
+                         {{"current", before->state}});
+      if (over)
+        return sendError(res, 400, "bad_request",
+                         "reserve_gb 는 용량의 절반(" + std::to_string(max_reserve) + ") 이하다", {{"field", "reserve_gb"}});
+    }
     auto limits = *before;
     limits.max_use_pct = pct;
     limits.reserve_gb = static_cast<int>(reserve);
-    const auto purge = record::estimatePurge(*d.recindex, limits, sp.capacity, sp.available);
-    const json will_delete{{"files", purge.files}, {"bytes", purge.bytes}};
+    json will_delete = nullptr, over_limit = nullptr;  // 용량을 모르면 null
+    if (known) {
+      const auto purge = record::estimatePurge(*d.recindex, limits, sp.capacity, sp.available);
+      will_delete = {{"files", purge.files}, {"bytes", purge.bytes}};
+      over_limit = over;
+    }
     d.recindex->setVolumeLimits(id, pct, limits.reserve_gb);
     const auto after = findVolume(*d.recindex, id);
     auditAdmin(d, req, p, "storage.volume_update", before->path, "ok", "",
                {{"before", {{"max_use_pct", before->max_use_pct}, {"reserve_gb", before->reserve_gb}}},
                 {"after", {{"max_use_pct", pct}, {"reserve_gb", reserve}}},
-                {"will_delete", will_delete}});
+                {"will_delete", will_delete},
+                {"reserve_over_limit", over_limit}});
     json out = volumeJson(*after);
     out["will_delete"] = will_delete;
+    out["reserve_over_limit"] = over_limit;
     sendJson(res, 200, out);
   });
 

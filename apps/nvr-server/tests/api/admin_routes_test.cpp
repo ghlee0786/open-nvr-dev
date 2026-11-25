@@ -484,6 +484,28 @@ TEST_F(AdminRoutesTest, StorageVolumesAndEventTargets) {
   EXPECT_EQ(v["error"]["code"], "conflict");
   EXPECT_EQ(audits("storage.volume_update").size(), 1u);
 
+  // 저장된 값이 이미 상한을 넘는 작은 디스크: reserve_gb 를 바꾸지 않는 요청은 막지 않고 넘은 상태를 알린다.
+  EXPECT_EQ(rows[0]["detail"]["reserve_over_limit"], false);
+  const int over = static_cast<int>(half_gb + 10);
+  ASSERT_TRUE(index_->setVolumeLimits(vol_id_, 90, over));
+  for (const json& req : {json{{"max_use_pct", 91}}, json{{"max_use_pct", 92}, {"reserve_gb", over}}}) {
+    std::tie(st, v) = call("PUT", path, admin_, req);
+    EXPECT_EQ(st, 200) << v.dump();
+    EXPECT_EQ(v["reserve_gb"], over);
+    EXPECT_EQ(v["reserve_over_limit"], true) << v.dump();
+  }
+  EXPECT_EQ(audits("storage.volume_update").size(), 3u);
+  EXPECT_EQ(audits("storage.volume_update")[0]["detail"]["reserve_over_limit"], true);
+  EXPECT_EQ(call("PUT", path, admin_, {{"reserve_gb", over + 1}}).first, 400);
+  std::tie(st, v) = call("PUT", path, admin_, {{"reserve_gb", 1}});
+  EXPECT_EQ(st, 200) << v.dump();
+  EXPECT_EQ(v["reserve_over_limit"], false);
+  // 용량을 모르는 볼륨도 reserve_gb 를 바꾸지 않는 요청은 받는다(지워질 양은 알 수 없음).
+  std::tie(st, v) = call("PUT", "/api/v1/storage/volumes/" + std::to_string(gone), admin_, {{"max_use_pct", 80}});
+  EXPECT_EQ(st, 200) << v.dump();
+  EXPECT_TRUE(v["will_delete"].is_null());
+  EXPECT_TRUE(v["reserve_over_limit"].is_null());
+
   json t;
   std::tie(st, t) = call("PUT", "/api/v1/storage/event-targets", admin_,
                          {{"items", {{{"id", "evt-local-1"}, {"kind", "local"}, {"config", {{"volume", vol_id_}}}},
