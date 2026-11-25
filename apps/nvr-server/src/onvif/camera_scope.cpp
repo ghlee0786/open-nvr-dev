@@ -3,6 +3,7 @@
 #include <asio/io_context.hpp>
 #include <asio/ip/address.hpp>
 #include <asio/ip/tcp.hpp>
+#include <asio/ip/udp.hpp>
 
 #include <algorithm>
 #include <set>
@@ -34,6 +35,20 @@ std::optional<std::string> reservedReason(asio::ip::address a) {
     return "링크 로컬 주소다";
   }
   return std::nullopt;
+}
+
+// 이 PC 의 주소인가 — 그 주소로 가는 경로가 고른 출발 주소가 그 주소 자신이면 그렇다. UDP connect 는 아무것도 보내지 않는다.
+// bind 가 0.0.0.0 이어도, 주소가 실행 중에 바뀌어도 맞다.
+bool ownAddress(const asio::ip::address& a) {
+  asio::io_context io;
+  asio::ip::udp::socket s(io);
+  const asio::ip::udp::endpoint to(a, 9);
+  asio::error_code ec;
+  s.open(to.protocol(), ec);
+  if (!ec) s.connect(to, ec);
+  if (ec) return false;
+  const auto from = s.local_endpoint(ec);
+  return !ec && from.address() == a;
 }
 
 }  // namespace
@@ -112,6 +127,7 @@ std::optional<std::string> CameraScope::check(const std::string& host, int port)
       return "서버 자신의 주소다: " + ip;
     all_loopback = false;
     if (auto why = reservedReason(a)) return *why + ": " + ip;
+    if (ownAddress(a)) return "서버 자신의 주소다: " + ip;
     if (cfg.subnets.empty()) return "카메라 대역(camera_subnets)이 비어 있다 — 멀티캐스트 검색만 허용한다";
     if (!net::netfilterAllows(allow, ip)) return "카메라 대역 밖이다: " + ip;
   }

@@ -35,7 +35,8 @@ void saveCameraSubnets(db::Database& db, const CameraSubnets& s);
 struct CameraScopeOptions {
   // 개발 판 시험용(설정 onvif.discovery.allow_loopback) — 루프백 주소를 대역 · 포트 검사 없이 받는다. 설치판은 늘 false.
   bool allow_loopback = false;
-  // 서버 자신의 관리 주소(설정 bind 등) — 늘 거부한다. 미지정 주소(0.0.0.0 · ::)는 넣지 않아도 늘 거부한다.
+  // 서버 자신의 관리 주소(설정 bind 등) — 늘 거부한다. 이 PC 의 인터페이스 주소와 미지정 주소(0.0.0.0 · ::)는 넣지 않아도 늘
+  // 거부한다.
   std::vector<std::string> self_addresses;
 };
 

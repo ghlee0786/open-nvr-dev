@@ -82,7 +82,7 @@ std::optional<std::vector<uint8_t>> sealPassword(const RouteContext& d, const dt
 
 // 카메라를 저장하고 보안 필드 변경을 감사한다. 오디오 정책이 바뀌면 AUDIO 실효 권한이 바뀌므로 같은 트랜잭션에서
 // perm_epoch 를 올리고 커밋 뒤 접속 중인 사용자를 다시 평가하게 한다(R8.8 · R8.10).
-// 주소가 바뀌었는데 새 비밀번호가 없으면 저장된 password_enc 를 지우고 camera.credential 을 남긴다(R15 — 새 호스트로
+// 비밀번호를 바꾸거나, 주소가 바뀌었는데 새 비밀번호가 없어 저장된 password_enc 를 지우면 camera.credential 을 남긴다(R15 — 새 호스트로
 // 옛 자격 증명이 나가지 않게).
 void saveCamera(const RouteContext& d, const auth::Principal& p, const Request& req, const dto::Camera* old,
                 const dto::Camera& c) {
@@ -92,12 +92,20 @@ void saveCamera(const RouteContext& d, const auth::Principal& p, const Request& 
   if (drop_password) {
     auth::AuditEvent e;
     e.action = "camera.credential";
-    e.category = "security";
+    e.category = "config";
     e.target = c.id;
     e.reason = "address_changed";
     e.detail = {{"before", {{"host", old->host}, {"onvif_url", old->onvif_url}, {"http_port", old->http_port}}},
                 {"after", {{"host", c.host}, {"onvif_url", c.onvif_url}, {"http_port", c.http_port}}},
                 {"password", "cleared"}};
+    audits.push_back(std::move(e));
+  } else if (old && !c.password.empty()) {
+    auth::AuditEvent e;
+    e.action = "camera.credential";
+    e.category = "config";
+    e.target = c.id;
+    e.reason = "password_changed";
+    e.detail = {{"password", "changed"}};
     audits.push_back(std::move(e));
   }
   d.db->transaction([&](db::Database&) {
@@ -170,6 +178,11 @@ void registerCameraRoutes(ApiServer& api, RouteContext& d) {
                 for (const auto& [key, field] : fingerprint)
                   if (!patch.contains(key)) c.*field = "";
               }
+              // TLS 지문 · 신뢰 규칙을 고치면 지문 불일치가 풀린다(R3.3 — 풀지 않으면 자격 증명을 보내지 못해 다시 붙지 못한다).
+              // 장치 지문은 남겨 다음 조사가 다시 대조한다.
+              if (old->identity_state == "mismatch" && !patch.contains("identity_state") &&
+                  (old->tls_trust != c.tls_trust || old->tls_fingerprint != c.tls_fingerprint || old->tls_ca_pem != c.tls_ca_pem))
+                c.identity_state = "ok";
               saveCamera(d, p, req, &*old, c);
               auditWrite(d, p, req, "camera.update", c.id, c.password.empty() ? "" : "password");
               sendJson(res, 200, cameraOut(d, *repo.get(c.id), d.perms->cameraPerms(p, c.id)));
