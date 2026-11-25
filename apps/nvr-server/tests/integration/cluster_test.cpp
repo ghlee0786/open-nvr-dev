@@ -242,6 +242,15 @@ TEST_F(Failover, NodeLinkAcceptsOnlyListedNodeCertificates) {
   EXPECT_EQ(peerHttp(qa, pki_.nodes.at("node-x"), pki_.ca_cert, "/api/v1/cluster/oplog?after=0").status, 0);
   // 만료된 노드 인증서 — 같은 CA · 같은 node_id 여도 끊긴다.
   EXPECT_EQ(peerHttp(qa, expiredCopy(pki_.nodes.at("node-b"), pki_), pki_.ca_cert, "/api/v1/cluster/oplog?after=0").status, 0);
+  // 거절한 까닭이 로그에 남는다(노드 · 사유만 — 목록 밖 node-x · 검증에 실패한 상대는 "-").
+  auto logged = [&](const std::string& node, const std::string& reason) {
+    for (const auto& l : a_->logLines())
+      if (l.value("event", "") == "cluster.peer_fault" && l.value("dir", "") == "in" && l.value("node", "") == node &&
+          l.value("reason", "") == reason)
+        return true;
+    return false;
+  };
+  EXPECT_TRUE(waitUntil([&] { return logged("node-x", "not_listed") && logged("-", "cert_untrusted"); }, 10s)) << a_->output();
   {
     httplib::SSLClient raw("127.0.0.1", qa);  // 클라이언트 인증서 없이 옛 공유 비밀 헤더만
     raw.enable_server_certificate_verification(false);

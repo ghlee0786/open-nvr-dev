@@ -26,6 +26,7 @@
 #include "clock/clock_monitor.h"
 #include "cluster/checkpoint_sink.h"
 #include "cluster/cluster_service.h"
+#include "cluster/peer_fault_log.h"
 #include "cluster/witness_node.h"
 #include "config_backup/config_backup.h"
 #include "db/database.h"
@@ -398,6 +399,11 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     tc.mtls = true;
     tc.allow_tls13 = cfg.tls.allow_tls13;
     tc.allowed_node_ids = cfg.cluster.peer_ids;
+    tc.on_peer_rejected = [](const std::string& reason, const std::optional<std::string>& node) {
+      const auto colon = reason.find(": ");  // "cert_untrusted: <사유>"
+      cluster::PeerFaultLog::instance().fault("in", node.value_or("-"), reason.substr(0, colon),
+                                              colon == std::string::npos ? "" : reason.substr(colon + 2));
+    };
     peer_tls = {nvr::tls::TlsProvider::create(tc), tc.ca_pem};
     peer_api = std::make_unique<api::ApiServer>(auth, peer_tls.provider);
   }

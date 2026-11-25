@@ -1,5 +1,7 @@
 #include "cluster/cluster_service.h"
 
+#include "cluster/peer_fault_log.h"
+
 #include <kcrypto/kcrypto.h>
 
 #include <algorithm>
@@ -147,8 +149,10 @@ void ClusterService::registerRoutes(api::ApiServer* peer_api) {
   peer_api->publicRoute("POST", "/api/v1/cluster/lease",
                         peer([this](const Request& req, Response& res, const std::string& from) {
                           const json body = json::parse(req.body);
-                          if (body.is_object() && body.value("node", std::string{}) != from)
+                          if (body.is_object() && body.value("node", std::string{}) != from) {
+                            PeerFaultLog::instance().fault("in", from, "body_node_mismatch");
                             return api::sendError(res, 403, "forbidden", "본문 node 가 노드 인증서의 node_id 와 다르다");
+                          }
                           api::sendJson(res, 200, leaseVote(body));
                         }));
   peer_api->publicRoute("GET", "/api/v1/cluster/oplog", peer([this](const Request& req, Response& res, const std::string&) {

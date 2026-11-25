@@ -1,5 +1,7 @@
 #include "cluster/witness_service.h"
 
+#include "cluster/peer_fault_log.h"
+
 #include <sqlite3.h>
 
 #include <algorithm>
@@ -229,6 +231,7 @@ void WitnessService::registerRoutes() {
   auto authorized = [this](const Request& req, Response& res) { return requirePeer(req, res, cfg_.members); };
   auto sameNode = [](Response& res, const std::string& from, const json& body) {
     if (body.is_object() && body.value("node", std::string{}) == from) return true;
+    PeerFaultLog::instance().fault("in", from, "body_node_mismatch");
     api::sendError(res, 403, "forbidden", "본문 node 가 노드 인증서의 node_id 와 다르다");
     return false;
   };

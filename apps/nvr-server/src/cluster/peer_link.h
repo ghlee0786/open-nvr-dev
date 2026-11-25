@@ -23,6 +23,7 @@ struct PeerTls {
 
 struct PeerReply {
   int status = 0;  // 0 = 닿지 않았다(연결 · TLS · 상대 node_id 불일치 · 시간 초과)
+  std::string error;  // status 0 의 까닭(peer_fault_log.h 의 reason). 닿았으면 ""
   std::string body;
 };
 

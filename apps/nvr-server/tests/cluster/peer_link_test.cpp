@@ -8,6 +8,7 @@
 
 #include <openssl/x509v3.h>
 
+#include "cluster/peer_fault_log.h"
 #include "cluster/peer_link.h"
 #include "ossl.h"
 #include "peer_test_util.h"
@@ -96,6 +97,7 @@ TEST_F(PeerLinkTest, ReachesServerWithGoodNodeCertificate) {
   const auto r = call(s);
   EXPECT_EQ(r.status, 200);
   EXPECT_EQ(r.body, "pong");
+  EXPECT_EQ(r.error, "");
 }
 
 TEST_F(PeerLinkTest, RejectsServerWhoseCertificateIsNotValidForThisCluster) {
@@ -110,13 +112,79 @@ TEST_F(PeerLinkTest, RejectsServerWhoseCertificateIsNotValidForThisCluster) {
   for (const auto& [name, cfg] : bad) {
     SCOPED_TRACE(name);
     Server s(cfg);
-    EXPECT_EQ(call(s).status, 0);
+    const auto r = call(s);
+    EXPECT_EQ(r.status, 0);
+    EXPECT_EQ(r.error, "cert_untrusted");
     EXPECT_EQ(s.hits, 0);  // 요청을 보내기 전에 끊는다
   }
 }
 
 TEST_F(PeerLinkTest, RejectsServerWithOtherNodeId) {
   Server s(leaf(30, kDay));
-  EXPECT_EQ(call(s, "node-c").status, 0);
+  const auto r = call(s, "node-c");
+  EXPECT_EQ(r.status, 0);
+  EXPECT_EQ(r.error, "node_id_mismatch");
   EXPECT_EQ(s.hits, 0);
+}
+
+// 닿지 않은 까닭을 가른다: 아무도 듣지 않음 · 상대가 내 인증서를 거절(TLS) · 설정 없음.
+TEST_F(PeerLinkTest, TellsWhyItDidNotReach) {
+  uint16_t closed = 0;
+  { closed = Server(leaf(30, kDay)).port; }
+  auto at = [&](uint16_t port, const cluster::PeerTls& tls) {
+    return cluster::peerRequest(tls, "https://127.0.0.1:" + std::to_string(port), "node-a", "GET", "/ping", {}, 5000, 5000);
+  };
+  EXPECT_EQ(at(closed, pki_.tls("node-b")).error, "unreachable");
+
+  auto mutual = leaf(30, kDay);
+  mutual.ca_pem = det::certToPem(ca_.get());
+  mutual.mtls = true;
+  mutual.allowed_node_ids = {"node-z"};
+  std::mutex mu;
+  std::vector<std::pair<std::string, std::string>> rejected;
+  mutual.on_peer_rejected = [&](const std::string& reason, const std::optional<std::string>& node) {
+    std::lock_guard lk(mu);
+    rejected.emplace_back(reason, node.value_or("-"));
+  };
+  {
+    Server s(mutual);
+    EXPECT_EQ(at(s.port, pki_.tls("node-b")).error, "tls");
+    const peertest::Pki other(dir_.path() / "other", {"node-z"});
+    auto tls = other.tls("node-z");  // 다른 CA 의 인증서를 내되 서버는 이 클러스터 CA 로 확인한다
+    auto c = nvr::tls::testing::loadConfig(other.pki.nodes.at("node-z"), pki_.pki.ca_cert);
+    EXPECT_EQ(at(s.port, {nvr::tls::TlsProvider::create(c), c.ca_pem}).error, "tls");
+    EXPECT_EQ(s.hits, 0);
+  }
+  // 받는 쪽도 까닭을 안다 — 체인을 지난 상대만 node_id 를 적고, 못 지난 상대의 주장은 적지 않는다.
+  std::lock_guard lk(mu);
+  ASSERT_EQ(rejected.size(), 2u);
+  EXPECT_EQ(rejected[0], std::pair(std::string("not_listed"), std::string("node-b")));
+  EXPECT_EQ(rejected[1].second, "-");
+  EXPECT_EQ(rejected[1].first.rfind("cert_untrusted", 0), 0u) << rejected[1].first;
+
+  EXPECT_EQ(at(1, {}).error, "config");
+}
+
+TEST(PeerFaultLog, BundlesSameFaultForAMinute) {
+  int64_t now = 1'000'000;
+  std::vector<nlohmann::json> out;
+  cluster::PeerFaultLog log([&](const nlohmann::json& j) { out.push_back(j); }, [&] { return now; });
+  for (int i = 0; i < 30; ++i) log.fault("out", "node-b", "unreachable");
+  ASSERT_EQ(out.size(), 1u);
+  EXPECT_EQ(out[0]["event"], "cluster.peer_fault");
+  EXPECT_EQ(out[0]["dir"], "out");
+  EXPECT_EQ(out[0]["node"], "node-b");
+  EXPECT_EQ(out[0]["reason"], "unreachable");
+  EXPECT_EQ(out[0]["count"], 1);
+  log.fault("out", "node-c", "unreachable");                              // 노드가 다르면 따로
+  log.fault("out", "node-b", "cert_untrusted", "certificate has expired");  // 까닭이 달라도 따로
+  ASSERT_EQ(out.size(), 3u);
+  EXPECT_EQ(out[2]["detail"], "certificate has expired");
+  now += 61'000'000;
+  log.fault("out", "node-b", "unreachable");
+  ASSERT_EQ(out.size(), 4u);
+  EXPECT_EQ(out[3]["count"], 30);  // 묶은 29번 + 이번
+  // 노드 이름을 흩뿌려도 표가 끝없이 크지 않다(넘치면 비운다) — 로그는 계속 나온다.
+  for (int i = 0; i < 1000; ++i) log.fault("in", "n" + std::to_string(i), "not_listed");
+  EXPECT_EQ(out.size(), 1004u);
 }

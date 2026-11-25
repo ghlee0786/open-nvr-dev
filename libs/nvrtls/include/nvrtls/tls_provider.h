@@ -5,6 +5,7 @@
 // <asio/ssl.hpp> 를 직접 include 한다(nvrtls 가 OpenSSL 을 PUBLIC 으로 링크한다).
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -28,6 +29,9 @@ struct TlsConfig {
   // 클라이언트: false 면 체인 검증 없이 핸드셰이크한다 — 카메라 지문 고정 · TOFU(PRD R15 · V10)처럼 호출자가
   // 핸드셰이크 직후 sessionInfo 의 peer_cert_sha256 으로 판정하고, 맞지 않으면 아무것도 보내지 않고 끊는 경우만 쓴다.
   bool verify_peer = true;
+  // 핸드셰이크에서 피어 인증서를 거절할 때 부른다(핸드셰이크 스레드). 까닭: not_listed(allowed_node_ids 밖 — node_id 를 준다) ·
+  // "cert_untrusted: <OpenSSL 사유>"(체인 · 기간 · 용도 — 상대의 주장이므로 node_id 를 주지 않는다).
+  std::function<void(const std::string& reason, const std::optional<std::string>& node_id)> on_peer_rejected;
 };
 
 // 세션마다의 협상 결과.
