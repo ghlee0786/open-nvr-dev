@@ -69,14 +69,15 @@ void StorageManager::enforce(int64_t now_us) {
   std::map<int64_t, int> key_users;
   for (const auto& f : files) ++key_users[f.key_id];
 
-  // 「파일 없음」(표식은 맞는데 사람이 rec 하위 폴더를 지운 등)이면 행을 지우지 않는다 — 지워도 공간이 늘지 않아 사용률
-  // 반복이 그 볼륨의 행을 모두 지우고 DEK 를 파기하게 된다. 파일마다 한 번 경보한다(리뷰 n6).
+  // 「파일 없음」(표식은 맞는데 사람이 rec 하위 폴더를 지운 · 교체 디스크를 받아들여 남은 행): 사용률 정리는 그 행을 건너뛴다
+  // (지워도 공간이 늘지 않아 그 볼륨의 행을 모두 지우고 DEK 를 파기하게 되므로 — 리뷰 n6). 보존 기간이 지난 행은 공간과 무관하므로
+  // 파일이 없어도 지우고 DEK 계수를 줄인다(그날의 DEK 가 남지 않게 — 리뷰 M7). 파일마다 한 번 경보한다.
   std::vector<int64_t> missing;
-  auto erase = [&](const store::FileRow& f, const char* reason) {
+  auto erase = [&](const store::FileRow& f, const char* reason, bool need_file) {
     std::error_code ex;
     if (!fs::exists(fromUtf8(f.path), ex)) {
       if (reported_missing_.insert(f.id).second) missing.push_back(f.id);
-      return false;
+      if (need_file) return false;
     }
     // 파일을 지우는 도중에 죽어도 다음 시작의 reconcile 이 deleting 행을 마저 지운다.
     index_.markDeleting(f.id);
@@ -120,17 +121,37 @@ void StorageManager::enforce(int64_t now_us) {
                .first;
     }
     if (attached.count(f.volume_id) && deletable(f) && it->second > 0 && f.end_us < now_us - it->second * kDayUs &&
-        erase(f, "retention"))
+        erase(f, "retention", false))
       continue;
     kept.push_back(f);
   }
 
-  // ② 볼륨 사용률 — 가장 오래된 파일부터 하나씩 지우며 다시 잰다.
+  // ② 볼륨 사용률 — 가장 오래된 파일부터 하나씩 지우며 다시 잰다. 파일이 없는 행은 건너뛴다. 상한을 넘었는데 지울 실제 파일이
+  // 없으면(녹화가 곧 멈춘다) 그 상태에 들어갈 때 한 번 경보한다.
   for (const auto& v : index_.volumes()) {
     if (!attached.count(v.id)) continue;
     for (const auto& f : purgeCandidates(kept, v.id)) {
       if (!overLimit(v)) break;
-      if (!erase(f, "volume_full")) break;  // 파일이 없으면 공간이 늘지 않는다 — 이 볼륨은 더 지우지 않는다
+      erase(f, "volume_full", true);
+    }
+    const bool stuck = overLimit(v);
+    if (!stuck) {
+      stuck_volumes_.erase(v.id);
+    } else if (stuck_volumes_.insert(v.id).second) {
+      const nlohmann::json data = {{"volume_id", v.id}, {"path", v.path}, {"reason", "no_deletable_files"}};
+      nvr::log::json({{"level", "critical"}, {"event", "storage.volume_full"}, {"detail", data}});
+      try {
+        nvr::dto::Event ev;
+        ev.id = nvr::Uuid::generate().str();
+        ev.type = "storage.volume_full";
+        ev.severity = 4;
+        ev.start_us = ev.end_us = now_us;
+        ev.source = "storage";
+        ev.data = data;
+        index_.events().insert(ev);
+      } catch (const std::exception& e) {
+        nvr::log::json({{"level", "error"}, {"event", "storage.volume_full_report_failed"}, {"error", e.what()}});
+      }
     }
   }
 

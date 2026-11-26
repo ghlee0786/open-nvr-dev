@@ -43,6 +43,7 @@ class StorageManager {
   auth::AuditLog* audit_;
   std::string node_;
   std::set<int64_t> reported_missing_;  // 「파일 없음」 경보를 이미 낸 파일
+  std::set<int64_t> stuck_volumes_;     // 상한을 넘었는데 지울 실제 파일이 없다고 경보한 볼륨(풀리면 뺀다)
 };
 
 }  // namespace nvr::server::record

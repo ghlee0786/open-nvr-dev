@@ -428,9 +428,10 @@ TEST(VolumePresence, AcceptDoesNotBlockRecordingOnOtherVolumes) {
   EXPECT_EQ(env.index->volumes()[1].state, "active");
 }
 
-// 보존은 「파일 없음」(표식은 맞는데 파일이 사라짐)이면 행을 지우지 않고 그 볼륨 정리를 멈추며 파일마다 한 번 경보한다
-// — 공간이 늘지 않아 그 볼륨의 행을 모두 지우고 DEK 를 파기하지 않게(리뷰 n6).
-TEST(VolumePresence, RetentionKeepsRowsWhoseFileIsMissingAndAlertsOnce) {
+// 사용률 정리는 「파일 없음」 행을 건너뛰고 다음 실제 파일을 지운다 — 가장 오래된 행의 파일이 사라졌다고 그 볼륨 정리가 멈추면
+// 디스크가 차 녹화가 멈춘다(리뷰 M7). 파일 없는 행은 사용률로는 지우지 않고(공간이 늘지 않으므로) 파일마다 한 번 경보한다.
+// 지울 실제 파일이 없는데 상한을 넘으면 storage.volume_full(심각 4)을 그 상태에 들어갈 때 한 번.
+TEST(VolumePresence, UsageCleanupSkipsMissingFilesAndAlertsWhenNothingIsLeft) {
   Env env;
   const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
   const auto r = recordTwo(env, cam);
@@ -439,12 +440,31 @@ TEST(VolumePresence, RetentionKeepsRowsWhoseFileIsMissingAndAlertsOnce) {
   env.sql("UPDATE volumes SET max_use_pct=0, reserve_gb=0");
   StorageManager sm(*env.index, *env.keys, *env.nvrdb, nullptr, env.node.str());
   sm.enforce(nvr::nowUs());
+  const auto left = env.index->files();
+  ASSERT_EQ(left.size(), 1u);  // 파일이 있는 둘째는 지웠다
+  EXPECT_EQ(left[0].id, r.files[0].id);
+  EXPECT_FALSE(fs::exists(fromUtf8(r.files[1].path)));
+  EXPECT_TRUE(env.index->keyFor(cam, nvr::dayOf(r.t)));  // 파일 없는 행이 남아 그날 DEK 도 남는다
   sm.enforce(nvr::nowUs());
-  EXPECT_EQ(env.index->files().size(), 2u);
-  EXPECT_TRUE(fs::exists(fromUtf8(r.files[1].path)));
-  EXPECT_TRUE(env.index->keyFor(cam, nvr::dayOf(r.t)));
-  const auto evs = volumeEvents(env, "storage.file_missing");
-  ASSERT_EQ(evs.size(), 1u);
-  EXPECT_EQ(evs[0].data["count"], 1);
-  EXPECT_EQ(evs[0].data["files"], nlohmann::json::array({r.files[0].id}));
+  const auto missing = volumeEvents(env, "storage.file_missing");
+  ASSERT_EQ(missing.size(), 1u);
+  EXPECT_EQ(missing[0].data["files"], nlohmann::json::array({r.files[0].id}));
+  const auto full = volumeEvents(env, "storage.volume_full");
+  ASSERT_EQ(full.size(), 1u);  // 두 번 돌려도 한 번
+  EXPECT_EQ(full[0].severity, 4);
+  EXPECT_EQ(full[0].data["reason"], "no_deletable_files");
+}
+
+// 보존 기간이 지난 행은 파일이 없어도 지우고, 마지막 행이면 그날 DEK 를 파기한다 — 교체로 빠진 옛 디스크의 사본도 기간 뒤에는
+// 복호화할 수 없게(리뷰 M7).
+TEST(VolumePresence, RetentionDeletesExpiredRowsEvenWhenTheFileIsMissing) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub", [](auto& c) { c.recording.retention_days = 1; });
+  const auto r = recordTwo(env, cam);
+  env.sql("UPDATE rec_files SET locked=0");
+  env.sql("UPDATE volumes SET max_use_pct=100, reserve_gb=0");
+  ASSERT_TRUE(fs::remove(fromUtf8(r.files[0].path)));
+  StorageManager(*env.index, *env.keys, *env.nvrdb, nullptr, env.node.str()).enforce(nvr::nowUs() + 10 * 86'400 * kSec);
+  EXPECT_TRUE(env.index->files().empty());
+  EXPECT_FALSE(env.index->keyFor(cam, nvr::dayOf(r.t)));  // crypto-shredding
 }
