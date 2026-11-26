@@ -125,6 +125,30 @@ TEST_F(SelfTestTest, SameNameReplacesProviderAndPeriodicRunIsDaily) {
   EXPECT_EQ(reg.last()["items"][0]["detail"], "새");
 }
 
+// 화면이 열릴 때 읽는 결과(spare 10): 계기(startup · daily · manual)마다 마지막 결과와 전체의 마지막. 아직 없으면 null.
+TEST_F(SelfTestTest, ResultsKeepLastPerTrigger) {
+  selftest::SelfTestRegistry reg(audit_.get());
+  bool ok = true;
+  reg.add(selftest::makeSelfTest("record", [&ok] { return selftest::SelfTestResult{ok, ok ? "통과" : "실패"}; }));
+  json r = reg.results();
+  EXPECT_TRUE(r["last"].is_null());
+  EXPECT_TRUE(r["startup"].is_null());
+  EXPECT_TRUE(r["daily"].is_null());
+  EXPECT_TRUE(r["manual"].is_null());
+
+  const json startup = reg.run("startup");
+  ok = false;
+  const json manual = reg.run("manual");
+  r = reg.results();
+  EXPECT_EQ(r["startup"], startup);
+  EXPECT_EQ(r["manual"], manual);
+  EXPECT_TRUE(r["daily"].is_null());
+  EXPECT_EQ(r["last"], manual);
+  EXPECT_FALSE(r["last"]["ok"].get<bool>());
+  EXPECT_TRUE(r["startup"]["ok"].get<bool>());  // 뒤 실행이 시동 결과를 덮지 않는다
+  EXPECT_EQ(rows("system.selftest").size(), 2u);  // 읽기는 감사를 남기지 않는다(실행 둘만)
+}
+
 TEST_F(SelfTestTest, TlsProviderChecksCertificateKeyPair) {
   const auto pki = nvr::tls::testing::makePki(dir_.path() / "pki");
   auto r = selftest::tlsSelfTest(nvr::tls::TlsProvider::create(nvr::tls::testing::loadConfig(pki.server)))->run();
