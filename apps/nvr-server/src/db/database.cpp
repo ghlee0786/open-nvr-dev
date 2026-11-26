@@ -568,13 +568,17 @@ int64_t Database::oplogBaseSeq() {
   return v.empty() ? 0 : std::stoll(v);
 }
 
-int Database::pruneOplog(int64_t min_age_us, int64_t min_keep) {
+int Database::pruneOplog(int64_t min_age_us, int64_t min_keep, int64_t max_rows) {
   int removed = 0;
   transaction([&](Database&) {
     const int64_t last = lastSeq();
     const auto old = query("SELECT MAX(seq) AS s FROM oplog WHERE ts_us < ?", {nvr::nowUs() - min_age_us});
     if (old.empty() || old[0]["s"].is_null()) return;
-    const int64_t cut = std::min(old[0]["s"].get<int64_t>(), last - std::max<int64_t>(min_keep, 0));
+    int64_t cut = std::min(old[0]["s"].get<int64_t>(), last - std::max<int64_t>(min_keep, 0));
+    if (max_rows > 0) {
+      const auto low = query("SELECT MIN(seq) AS s FROM oplog");
+      if (!low.empty() && !low[0]["s"].is_null()) cut = std::min(cut, low[0]["s"].get<int64_t>() - 1 + max_rows);
+    }
     if (cut <= oplogBaseSeq()) return;
     removed = exec("DELETE FROM oplog WHERE seq <= ?", {cut});
     localSet(kBaseSeqKey, std::to_string(cut));

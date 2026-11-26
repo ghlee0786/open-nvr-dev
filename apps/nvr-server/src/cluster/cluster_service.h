@@ -76,6 +76,8 @@ struct ClusterConfig {
   int64_t oplog_retention_ms = int64_t{7} * 24 * 3600 * 1000;
   int64_t oplog_min_keep = 100000;
   int oplog_prune_interval_ms = 600000;
+  int64_t oplog_prune_batch = 5000;  // 한 트랜잭션에 지우는 상한 — 쪽 사이에 쓰기 · 복제가 지나간다
+  int discarded_tail_max = 10;       // 버린 꼬리 로컬 보관 개수 상한(넘으면 오래된 것부터 지우고 감사)
   // CK 합류 배포(R1.5): ck_export 는 이 노드의 CK 버전들 {keys:[{version, state, key(base64)}]}(Active 가 노드 간 API 로
   // 내준다), ck_import 는 Active 에서 받은 묶음을 같은 버전으로 자기 KEK 에 감싼다. 비면 배포하지 않는다.
   std::function<nlohmann::json()> ck_export;

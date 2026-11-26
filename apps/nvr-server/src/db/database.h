@@ -107,8 +107,8 @@ class Database {
   // 잘라 낸 끝(이 seq 까지는 oplog 에 없다). 없으면 0.
   int64_t oplogBaseSeq();
   // ts_us 가 now − min_age_us 보다 오래됐고 최근 min_keep 건 밖인 항목만 앞에서부터 지운다(R7.4 보존). 지운 끝을
-  // oplogBaseSeq 로 남기고 지운 수를 돌려준다.
-  int pruneOplog(int64_t min_age_us, int64_t min_keep);
+  // oplogBaseSeq 로 남기고 지운 수를 돌려준다. max_rows > 0 이면 한 번(한 트랜잭션)에 그만큼까지만 — 되풀이해 부른다.
+  int pruneOplog(int64_t min_age_us, int64_t min_keep, int64_t max_rows = 0);
   // 설정 표 — 복제 대상 가운데 설정 백업(R21.8)에 넣는 것(세션 · 잠금 · 비밀번호 이력 · epoch 이력 · conflict 대장 제외).
   static const std::vector<std::string>& configTables();
   // 이 실행 파일의 nvr.db 마이그레이션 판(가장 큰 번호).

@@ -725,6 +725,17 @@ void ClusterService::uploadTail(const ClusterConfig::Endpoint& from, const json&
     // 운영자가 재인증하고 골랐다(POST /cluster/resync) — 이 노드의 로컬 보관(cluster_state, 복제 안 됨)에 남기고 버린다
     const std::string key = "discarded_tail." + std::to_string(nvr::nowUs());
     if (!tail.empty()) db_.localSet(key, tail.dump());
+    // 보관 개수 상한 — 넘으면 오래된 것부터 지우고 감사(리뷰 MINOR)
+    const auto all = db_.query(
+        "SELECT key FROM cluster_state WHERE key LIKE 'discarded_tail.%' ORDER BY CAST(substr(key, 16) AS INTEGER) DESC");
+    json dropped = json::array();
+    for (size_t i = static_cast<size_t>(std::max(cfg_.discarded_tail_max, 0)); i < all.size(); ++i) {
+      db_.exec("DELETE FROM cluster_state WHERE key = ?", {all[i]["key"]});
+      dropped.push_back(all[i]["key"]);
+    }
+    if (!dropped.empty())
+      audit("cluster.resync_tail_pruned", "ok", "버린 꼬리 보관 상한을 넘어 오래된 것을 지웠다",
+            {{"removed", dropped}, {"max", cfg_.discarded_tail_max}});
     nvr::log::json({{"level", "warn"}, {"event", "cluster.resync_tail_discarded"}, {"from", from.node_id}, {"entries", tail.size()}, {"key", key}});
     audit("cluster.resync_tail_discarded", "ok", "꼬리를 로컬 보관에 남기고 스냅숏을 받는다",
           {{"from", from.node_id}, {"entries", tail.size()}, {"key", tail.empty() ? json(nullptr) : json(key)}});
@@ -1025,7 +1036,18 @@ void ClusterService::runPrune() {
     // Active 만 자른다 — Standby 는 받은 그대로 둔다(승격하면 그때부터 자른다)
     if (state_ != State::Active || !holdsLease()) continue;
     try {
-      const int removed = db_.pruneOplog(cfg_.oplog_retention_ms * 1000, cfg_.oplog_min_keep);
+      // 쪽 단위로 — 한 쪽이 끝나면 잠금을 놓고 양보해 쓰기 · 복제가 지나가게(업그레이드 뒤 첫 정리가 크다)
+      int64_t removed = 0;
+      for (;;) {
+        const int n = db_.pruneOplog(cfg_.oplog_retention_ms * 1000, cfg_.oplog_min_keep, cfg_.oplog_prune_batch);
+        removed += n;
+        if (n <= 0 || n < cfg_.oplog_prune_batch || state_ != State::Active || !holdsLease()) break;
+        {
+          std::lock_guard lk(run_mu_);
+          if (stopping_) break;
+        }
+        std::this_thread::yield();
+      }
       if (removed > 0)
         nvr::log::json({{"event", "cluster.oplog_pruned"}, {"removed", removed}, {"base_seq", db_.oplogBaseSeq()}});
     } catch (const std::exception& e) {
