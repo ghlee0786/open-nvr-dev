@@ -308,6 +308,13 @@ void OnvifManager::invalidateSdp(const std::string& id) {
   if (dropSdp(cache)) repo.updateFields(id, {{"rtsp_cache", cache}});
 }
 
+void OnvifManager::invalidateSdpForDevice(const std::string& device_url) {
+  const auto u = parseUrl(device_url);
+  if (!u) return;
+  for (const auto& c : db::CameraRepo(db_).list())
+    if (auto cu = parseUrl(deviceUrl(c)); cu && cu->host == u->host && cu->port == u->port) invalidateSdp(c.id);
+}
+
 void OnvifManager::probeAsync(const std::string& id) {
   std::jthread old;
   {
@@ -829,6 +836,7 @@ void registerRoutes(api::ApiServer& api, OnvifManager& mgr) {
                                                  : "카메라가 인코더 설정을 받지 않았다";
       return api::sendError(res, 502, "camera_failed", msg, {{"reason", error}});
     }
+    m->invalidateSdpForDevice(url);  // R3.4-1 ① — 다음 RTSP 연결은 DESCRIBE 로 새 SDP 를 받는다
     api::sendJson(res, 200, {{"profile", profile}, {"gov", gov}});
   });
 
