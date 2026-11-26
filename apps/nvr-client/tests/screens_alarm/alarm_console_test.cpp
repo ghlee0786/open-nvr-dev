@@ -725,6 +725,8 @@ TEST_F(AlarmConsoleTest, ActionNotFoundOrConflictReloadsWithoutRetry) {
   EXPECT_TRUE(closeWith(conflict({{"state", "resolved"}})).contains(QStringLiteral("이미 닫힌 알람")));
   EXPECT_TRUE(closeWith(conflict(nullptr)).contains(QStringLiteral("그새 바뀌었습니다")));
   EXPECT_EQ(posts(QStringLiteral("/api/v1/alarms/a1/resolve")).size(), 4);  // 저절로 다시 보내지 않는다
+  // 담당자 이름(서버 값)이 든 알림은 서식 없이
+  EXPECT_EQ(find<SymLabel>(c.get(), QStringLiteral("S16-toast-text"))->textLabel()->textFormat(), Qt::PlainText);
 }
 
 // S16 클라이언트 맞춤: 메모는 서버 상한(1000자)까지만 · 서버 400 memo_required 는 메모 오류로(다시 시도 띠 아님)
