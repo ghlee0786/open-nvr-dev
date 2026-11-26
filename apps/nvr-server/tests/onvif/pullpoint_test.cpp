@@ -613,3 +613,25 @@ TEST_F(PullPointManagerTest, MismatchRecordingFailureStillWithholdsCredentials) 
   EXPECT_EQ(db::CameraRepo(*db_).get(id)->identity_state, "device_mismatch");
   EXPECT_TRUE(dev.requests().empty());
 }
+
+// 리뷰 ed99-b(MINOR, 총괄 예외로 같이): 대조를 하지 못하면(예외 · DB 읽기 실패) 멈추지 않고 camera.event_unavailable
+// (identity_check_failed) 뒤 backoff 만큼 물러났다 다시 묻는다 — 알람이 프로세스 재시작까지 끊기지 않게. 그동안 요청 0.
+TEST(OnvifPullPoint, IdentityCheckFailureBacksOffAndRetries) {
+  ASSERT_EQ(kc_init(), KC_OK);
+  FakeEventDevice dev;
+  Sink sink;
+  std::atomic<int> calls{0};
+  onvif::PullPointTarget t{"cam-r", dev.eventsUrl(), "", "", 0, 10};
+  t.pre_check = [&]() -> onvif::PreCheck {
+    if (++calls <= 2) throw std::runtime_error("nvr.db 읽기 실패");
+    return onvif::PreCheck::Ok;
+  };
+  auto opts = shortOptions();
+  onvif::PullPointSubscriber sub(std::move(t), opts, sink.eventFn(), sink.persistFn());
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return sub.status()["reason"] == "identity_check_failed"; }, 10s));
+  EXPECT_TRUE(dev.requests().empty());
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return sub.status()["state"] == "subscribed"; }, 30s));
+  EXPECT_GE(calls.load(), 3);
+  ASSERT_EQ(sink.ofType("camera.event_unavailable").size(), 1u);
+  EXPECT_EQ(sink.ofType("camera.event_unavailable")[0].data["reason"], "identity_check_failed");
+}

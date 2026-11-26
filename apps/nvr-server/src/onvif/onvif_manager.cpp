@@ -196,18 +196,18 @@ void OnvifManager::emitEvent(const nvr::dto::Event& in) {
   sink(ev);
 }
 
-bool OnvifManager::preConnectCheck(const std::string& id) {
+PreCheck OnvifManager::preConnectVerdict(const std::string& id) {
   // 수집 · 구독기 스레드의 진입점이다 — 예외로 프로세스를 끝내지 않는다. 판정 · 기록이 실패하면 자격 증명을 보내지 않는 쪽
   // (false + 경고)으로 끝낸다(리뷰 ed99 A2). 조회(네트워크) 실패는 대조 쪽이 「얻지 못함」(Unverified)으로 다룬다.
   IdentityVerdict v;
   std::optional<nvr::dto::Camera> cam;
   try {
     cam = db::CameraRepo(db_).get(id);
-    if (!cam || cam->identity_state == "device_mismatch") return false;
+    if (!cam || cam->identity_state == "device_mismatch") return PreCheck::Mismatch;
     v = gate_->check(id, cam->host, {cam->endpoint_ref, cam->mac});
   } catch (const std::exception& e) {
     nvr::log::json({{"level", "warn"}, {"event", "camera.identity_check_failed"}, {"camera_id", id}, {"error", e.what()}});
-    return false;
+    return PreCheck::Retry;
   }
   if (v.kind == IdentityVerdict::Kind::Mismatch) {
     // 수집 스레드 · 구독기 스레드에서 오므로 구독기는 여기서 소멸시키지 않는다 — device_mismatch 를 본 reconcile 이 놓는다.
@@ -217,7 +217,7 @@ bool OnvifManager::preConnectCheck(const std::string& id) {
     } catch (const std::exception& e) {
       nvr::log::json({{"level", "warn"}, {"event", "camera.identity_check_failed"}, {"camera_id", id}, {"error", e.what()}});
     }
-    return false;
+    return PreCheck::Mismatch;
   }
   if (v.kind == IdentityVerdict::Kind::Unverified && v.report) {
     nvr::log::json({{"level", "info"}, {"event", "camera.identity_unverified"}, {"camera_id", id}});
@@ -232,7 +232,7 @@ bool OnvifManager::preConnectCheck(const std::string& id) {
       nvr::log::json({{"level", "warn"}, {"event", "camera.identity_check_failed"}, {"camera_id", id}, {"error", e.what()}});
     }
   }
-  return true;
+  return PreCheck::Ok;
 }
 
 void OnvifManager::abandonSubscriber(const std::string& id) {
@@ -497,7 +497,7 @@ void OnvifManager::reconcileSubscriptions() {
       if (!ingest::credentialHostAllowed(url, c.host, c.credential_hosts)) continue;
       PullPointTarget t{c.id,    url, c.username, password(c.id), c.time_offset_ms, ev.value("max_pullpoints", 0),
                         nullptr, securityFor(c)};
-      t.pre_check = [this, id = c.id] { return preConnectCheck(id); };
+      t.pre_check = [this, id = c.id] { return preConnectVerdict(id); };
       // 신뢰 규칙 · 지문이 바뀌면(관리자 · tofu 학습) 새 규칙으로 다시 구독한다.
       std::string key = url + "\n" + c.username + "\n" + t.password + "\n" + c.tls_trust + "\n" + c.tls_fingerprint +
                         "\n" + c.tls_ca_pem;

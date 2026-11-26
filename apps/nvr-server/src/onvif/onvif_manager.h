@@ -80,7 +80,9 @@ class OnvifManager {
   // 다르면 identity_state=device_mismatch · 이벤트 · 감사 camera.identity_mismatch(조사 경로와 같은 처리)를 남기고 false.
   // 얻지 못하면 true 이고 카메라마다 1시간에 한 번 이벤트 camera.identity_unverified. 성공한 대조는 5분 캐시. 조회는 네트워크라
   // 호출 스레드를 길어야 1.5초 막는다 — 수집 io 스레드에서 부르지 않는다.
-  bool preConnectCheck(const std::string& id);
+  bool preConnectCheck(const std::string& id) { return preConnectVerdict(id) == PreCheck::Ok; }
+  // 위와 같되 대조를 하지 못한 경우(DB 읽기 · 판정 예외)를 Retry 로 나눈다(PullPoint 는 물러났다 다시 묻는다).
+  PreCheck preConnectVerdict(const std::string& id);
   // 계약 밖(시험용) — 대조의 조회 · 시계를 바꾼다.
   void setIdentityGateOptions(IdentityGate::Options o) { gate_ = std::make_unique<IdentityGate>(std::move(o)); }
   // 걸려 있는 PullPoint 구독을 Unsubscribe 없이 놓는다(장치 지문 불일치 — 자격 증명을 보내지 않는다, R15).
