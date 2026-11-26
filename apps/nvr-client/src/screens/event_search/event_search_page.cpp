@@ -1,5 +1,9 @@
 #include "screens/event_search/event_search_page.h"
 
+#include <QInputDialog>
+
+#include "layout/layout_model.h"
+
 #include <algorithm>
 #include <utility>
 
@@ -515,6 +519,12 @@ QWidget* EventSearchPage::buildFilterPanel() {
   save_btn_->setToolTip(QStringLiteral("서버 준비 중 — 계정 레이아웃 saved_filters"));
   foot->addWidget(search_btn_, 1);
   foot->addWidget(save_btn_);
+  connect(save_btn_, &QPushButton::clicked, this, &EventSearchPage::saveFilter);
+  if (deps_.model) {
+    // 다른 PC · 이 PC 의 저장으로 모델이 바뀌면 칩을 다시 채운다
+    connect(deps_.model, &layout::LayoutModel::replaced, this, &EventSearchPage::loadSavedFilters);
+    connect(deps_.model, &layout::LayoutModel::changed, this, &EventSearchPage::loadSavedFilters);
+  }
   col->addWidget(foot_w);
 
   for (auto key : {Qt::Key_Return, Qt::Key_Enter}) {
@@ -1135,11 +1145,19 @@ int EventSearchPage::cameraTotal() const {
 }
 
 void EventSearchPage::loadSavedFilters() {
+  // 공용 계정 레이아웃 모델이 있으면 그것이 정본이다(저장도 그리로)
+  if (deps_.model) return showSavedFilters(savedFiltersFromLayout(nlohmann::json{{"saved_filters", deps_.model->savedFilters()}}));
   if (!deps_.rest) return;
   QPointer<EventSearchPage> self(this);
   deps_.rest->get(kLayoutPath, [self](net::ApiResult r) {
     if (!self) return;
-    const auto list = r.ok ? savedFiltersFromLayout(r.body) : std::nullopt;
+    self->showSavedFilters(r.ok ? savedFiltersFromLayout(r.body) : std::nullopt);
+  });
+}
+
+void EventSearchPage::showSavedFilters(const std::optional<QList<SavedFilter>>& list) {
+  EventSearchPage* self = this;
+  {
     if (!list) {
       // 계정 레이아웃에 saved_filters 칸이 없다(또는 레이아웃 API 가 없다) — 가짜 칩을 두지 않는다
       self->saved_.clear();
@@ -1156,10 +1174,13 @@ void EventSearchPage::loadSavedFilters() {
     self->saved_state_->setText(QStringLiteral("저장한 필터가 없습니다"));
     self->saved_state_->setProperty("screenState", self->saved_.isEmpty() ? QStringLiteral("empty") : QStringLiteral("ready"));
     self->saved_state_->setVisible(self->saved_.isEmpty());
-    // 저장은 계정 레이아웃 동기화(LayoutSync · If-Match 버전)를 거쳐야 한다 — 그 경로가 생기기 전까지 비활성
-    self->save_btn_->setProperty("screenState", QStringLiteral("server_pending"));
-    self->save_btn_->setToolTip(QStringLiteral("준비 중 — 계정 레이아웃 동기화(PUT /api/v1/me/layout, If-Match)에 저장 경로가 필요합니다"));
-  });
+    // 저장은 공용 계정 레이아웃 모델(→ LayoutSync · If-Match)로만 — 모델이 없으면 비활성
+    const bool can_save = self->deps_.model != nullptr;
+    self->save_btn_->setEnabled(can_save);
+    self->save_btn_->setProperty("screenState", can_save ? QStringLiteral("ready") : QStringLiteral("server_pending"));
+    self->save_btn_->setToolTip(can_save ? QStringLiteral("지금 조건을 이름으로 저장 — 계정 레이아웃에 저장되어 다른 PC 에서도 같습니다")
+                                         : QStringLiteral("준비 중 — 계정 레이아웃 동기화(PUT /api/v1/me/layout, If-Match)에 저장 경로가 필요합니다"));
+  }
 }
 
 void EventSearchPage::rebuildSavedChips() {
@@ -1184,6 +1205,30 @@ void EventSearchPage::pickSaved(const QString& id) {
   if (it == saved_.end()) return;
   applySaved(*it);
   search();
+}
+
+void EventSearchPage::saveFilter() {
+  if (!deps_.model) return;
+  const QString name = (deps_.ask_name ? deps_.ask_name()
+                                       : QInputDialog::getText(this, QStringLiteral("필터 저장"), QStringLiteral("이름")))
+                           .trimmed();
+  if (name.isEmpty()) return;
+  const EventQuery q = query();
+  SavedFilter f;
+  f.id = QStringLiteral("f%1").arg(QDateTime::currentMSecsSinceEpoch(), 0, 36);
+  f.name = name;
+  if (period_ != Period::Custom) f.period = period_;
+  f.tod_from_s = q.tod_from_s;
+  f.tod_to_s = q.tod_to_s;
+  f.dow_mask = q.dow_mask;
+  f.cameras = q.cameras;
+  f.types = q.types;
+  f.acked = q.acked;
+  nlohmann::json list = deps_.model->savedFilters();
+  if (!list.is_array()) list = nlohmann::json::array();
+  list.push_back(savedFilterToJson(f));
+  deps_.model->setSavedFilters(list);  // changed → loadSavedFilters 가 칩을 다시 채운다
+  saved_id_ = f.id;
 }
 
 void EventSearchPage::applySaved(const SavedFilter& f) {

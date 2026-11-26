@@ -172,6 +172,9 @@ class EventSearchPage : public QWidget {
   void loadSnapshots();
   void refreshSnapshot();
   void loadSavedFilters();
+  void showSavedFilters(const std::optional<QList<SavedFilter>>& list);
+  // [필터 저장] — 지금 조건을 이름으로 저장(공용 모델 → LayoutSync)
+  void saveFilter();
   void rebuildSavedChips();
   void rebuildCameraTree(const QStringList& checked);
   void refreshTreeMarks();

@@ -206,9 +206,17 @@ void LayoutModel::setShortcuts(const std::map<std::string, std::string>& shortcu
   emit changed();
 }
 
-nlohmann::json LayoutModel::savedFilters() const { return nullptr; }
+nlohmann::json LayoutModel::savedFilters() const {
+  const auto it = layout_.extra.find("saved_filters");
+  return it != layout_.extra.end() ? *it : nlohmann::json();
+}
 
-void LayoutModel::setSavedFilters(const nlohmann::json&) {}
+void LayoutModel::setSavedFilters(const nlohmann::json& filters) {
+  // 모르는 최상위 키(extra)로 보존되던 칸이다 — 그대로 그 자리에 두어 병합(키 단위)이 같은 규칙을 쓴다
+  if (!filters.is_array() || savedFilters() == filters) return;
+  layout_.extra["saved_filters"] = filters;
+  emit changed();
+}
 
 void LayoutModel::setTree(const nlohmann::json& tree) {
   if (!tree.is_object() || layout_.tree == tree) return;
