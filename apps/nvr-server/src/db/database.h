@@ -95,6 +95,9 @@ class Database {
   // 로컬 seq, has_security = 그중 보안 분류가 있는가). applyReplicated · loadSnapshot · applyAsLocal 은 부르지 않는다.
   // 훅의 예외(예: ReplicationPending)는 쓰기를 부른 쪽으로 그대로 간다.
   void setCommitHook(std::function<void(int64_t last_seq, bool has_security)> hook);
+  // 로컬 upsert · remove 가 oplog 를 남겨도 되는가(이중화의 Active 만 — H2 C4). false 면 행만 바꾸고 항목을 남기지
+  // 않는다(Standby 수집이 쓰는 rtsp_cache · hold_status 같은 노드별 값이 Active 와 seq 를 갈라 놓지 않게). 비면 언제나 된다.
+  void setOplogWriter(std::function<bool()> is_writer);
   // 다른 노드의 항목을 지금 epoch · 새 seq 의 로컬 쓰기로 다시 적고 oplog.origin 에 원래 자리("node:epoch:seq")를 남긴다
   // (보관함 재기록 · conflict 재적용). 판이 더 크면 SchemaBehind.
   void applyAsLocal(const OplogEntry& e, const std::string& origin);
@@ -134,6 +137,7 @@ class Database {
   int64_t hook_seq_ = 0;         // 이 트랜잭션의 마지막 로컬 seq(커밋 훅 대상, 없으면 0)
   bool hook_security_ = false;
   std::function<void(int64_t, bool)> commit_hook_;
+  std::function<bool()> oplog_writer_;
 
   std::mutex subs_mu_;
   int next_sub_ = 1;

@@ -89,6 +89,12 @@ ClusterService::ClusterService(db::Database& db, api::ApiServer& api, api::ApiSe
     witness_ = std::make_unique<WitnessClient>(cfg_.witness.url, cfg_.witness.node_id, cfg_.tls,
                                                std::max(cfg_.lease_ms / 2, 1000));
   api_.setWriteGuard([this] { return holdsLease() && !writes_paused_; });
+  // 복제 표의 로컬 쓰기는 Active 만 oplog 에 남긴다(H2 C4) — Standby 수집의 노드별 값이 seq 를 갈라 놓지 않게.
+  if (!single_) db_.setOplogWriter([this] { return state_ == State::Active; });
+  oplog_sub_ = db_.subscribe([this](const db::Change&) {
+    std::lock_guard lk(oplog_mu_);
+    oplog_cv_.notify_all();
+  });
   if (!single_) registerRoutes(peer_api);
 }
 
@@ -96,6 +102,8 @@ ClusterService::~ClusterService() {
   stop();
   // 가드가 사라질 this 를 붙잡지 않게 하고, 이중화가 없어진 노드는 쓰기를 받지 않는다.
   api_.setWriteGuard([] { return false; });
+  db_.unsubscribe(oplog_sub_);
+  if (!single_) db_.setOplogWriter([] { return false; });
 }
 
 bool ClusterService::holdsLease() const {
@@ -140,7 +148,7 @@ json ClusterService::heartbeatJson() {
     remaining = forced_ ? cfg_.lease_ms : std::max<int64_t>(0, (lease_deadline_us_ - mono()) / 1000);
     // Active 의 acked_seq 는 피어가 마지막으로 알린 적용 seq 다(피어가 여럿이면 가장 늦은 것).
     std::lock_guard lk(mu_);
-    for (const auto& p : peers_) acked = std::min(acked, p.oplog_seq);
+    for (const auto& p : peers_) acked = std::min(acked, p.acked_seq >= 0 ? p.acked_seq : p.oplog_seq);
   }
   // recording_digest 는 녹화 이중화(R7.5)가 채운다 — 지금은 빈 값이다. camera_sessions 는 수집(R20.2)이 알린다.
   json sessions = camera_sessions ? camera_sessions() : json::object();
@@ -188,10 +196,25 @@ void ClusterService::registerRoutes(api::ApiServer* peer_api) {
                           }
                           api::sendJson(res, 200, leaseVote(body));
                         }));
-  peer_api->publicRoute("GET", "/api/v1/cluster/oplog", peer([this](const Request& req, Response& res, const std::string&) {
+  // 롱 폴링(R7.4 · R7.9): 보존 밖이면 410 oplog_truncated(→ 스냅숏). 새 항목이 없으면 wait_ms(≤ 5초) 동안 기다린다.
+  // after 는 부른 피어(인증서의 node_id)의 확인이다 — 하트비트 acked_seq.
+  peer_api->publicRoute("GET", "/api/v1/cluster/oplog", peer([this](const Request& req, Response& res, const std::string& from) {
     int64_t after = req.has_param("after") ? std::stoll(req.get_param_value("after")) : 0;
     int limit = req.has_param("limit") ? std::stoi(req.get_param_value("limit")) : kOplogPage;
     limit = std::clamp(limit, 1, kOplogMaxLimit);
+    const int wait_ms = std::clamp(req.has_param("wait_ms") ? std::stoi(req.get_param_value("wait_ms")) : 0, 0, 5000);
+    if (const int64_t base = db_.oplogBaseSeq(); after < base)
+      return api::sendError(res, 410, "oplog_truncated", "요청한 위치가 oplog 보존 구간 밖이다 — 스냅숏을 받는다",
+                            {{"base_seq", base}});
+    {
+      std::lock_guard lk(mu_);
+      for (size_t i = 0; i < cfg_.peers.size() && i < peers_.size(); ++i)
+        if (cfg_.peers[i].node_id == from) peers_[i].acked_seq = std::max(peers_[i].acked_seq, after);
+    }
+    if (wait_ms > 0 && db_.lastSeq() <= after) {
+      std::unique_lock lk(oplog_mu_);
+      oplog_cv_.wait_for(lk, std::chrono::milliseconds(wait_ms), [&] { return db_.lastSeq() > after; });
+    }
     // last_seq 를 먼저 읽는다 — 항목이 비었는데 last_seq 가 after 보다 크면 받는 쪽이 "구멍"으로 볼 수 있게.
     int64_t last = db_.lastSeq();
     api::sendJson(res, 200, {{"entries", db_.oplogAfter(after, limit)}, {"last_seq", last}});
@@ -793,10 +816,7 @@ void ClusterService::replicateFrom(const ClusterConfig::Endpoint& from, int64_t 
   const std::string& url = from.url;
   int64_t seq = db_.lastSeq();
   const char* resync = nullptr;
-  if (active_seq < seq)
-    resync = "ahead";  // 내가 active 에 없는 쓰기를 가졌다
-  else if (active_seq - seq > cfg_.resync_threshold)
-    resync = "lag";
+  if (active_seq < seq) resync = "ahead";  // 내가 active 에 없는 쓰기를 가졌다
 
   if (!resync) {
     // 내 마지막 항목이 남아 있으면 active 의 같은 seq 와 epoch 를 맞춰 본다(갈라짐 확인). 스냅숏 직후처럼
@@ -805,9 +825,17 @@ void ClusterService::replicateFrom(const ClusterConfig::Endpoint& from, int64_t 
     bool check = !mine.empty() && mine[0].seq == seq;
     int64_t after = check ? seq - 1 : seq;
     for (;;) {
-      auto r = getJson(cfg_.tls, from,
-                       "/api/v1/cluster/oplog?after=" + std::to_string(after) + "&limit=" + std::to_string(kOplogPage),
-                       cfg_.heartbeat_ms, kBulkTimeoutMs);
+      // 짧은 롱 폴링 — 작업 스레드의 한 바퀴(하트비트 주기) 안에서 기다린다. 보존 밖(410)이면 스냅숏.
+      const auto reply = peerRequest(cfg_.tls, from.url, from.node_id, "GET",
+                                     "/api/v1/cluster/oplog?after=" + std::to_string(after) +
+                                         "&limit=" + std::to_string(kOplogPage) +
+                                         "&wait_ms=" + std::to_string(std::min(cfg_.heartbeat_ms / 2, 1000)),
+                                     {}, cfg_.heartbeat_ms, kBulkTimeoutMs);
+      if (reply.status == 410) {
+        resync = "truncated";
+        break;
+      }
+      const auto r = parsed(reply);
       if (!r) throw std::runtime_error("oplog 를 받지 못했다: " + url);
       auto entries = r->at("entries").get<std::vector<db::OplogEntry>>();
       size_t i = 0;
@@ -1039,7 +1067,8 @@ json ClusterService::status() const {
                      {"epoch", p.epoch},
                      {"oplog_seq", p.oplog_seq},
                      {"last_ok_us", p.last_ok_us},
-                     {"heartbeat_failures", p.failures}});
+                     {"heartbeat_failures", p.failures},
+                     {"acked_seq", p.acked_seq}});
   for (size_t i = 0; i < peers_.size(); ++i) {
     if (peers_[i].rtt_ms >= 0) peers[i]["heartbeat_rtt_ms"] = peers_[i].rtt_ms;
     if (peers_[i].can_promote) peers[i]["can_promote"] = *peers_[i].can_promote;

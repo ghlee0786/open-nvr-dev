@@ -440,11 +440,20 @@ OplogEntry localEntry(int64_t seq, int64_t epoch, const std::string& table, cons
 
 }  // namespace
 
+void Database::setOplogWriter(std::function<bool()> is_writer) {
+  std::lock_guard lk(mu_);
+  oplog_writer_ = std::move(is_writer);
+}
+
 void Database::upsert(const std::string& table, const json& row) {
   transaction([&](Database&) {
     writeRow(table, row);
     json pk = json::object();
     for (const auto& k : info(table).pk) pk[k] = row[k];
+    if (oplog_writer_ && !oplog_writer_()) {
+      pending_.push_back({table, "upsert", pk});  // 비 Active — 행만(다음 복제 항목이 덮는다)
+      return;
+    }
     // 일부 열만 고친 경우에도 복제 쪽이 같은 행을 갖도록 oplog 에는 쓴 뒤의 행 전체를 남긴다.
     const auto e = localEntry(lastSeq() + 1, epoch(), table, "upsert", pk, readRow(table, pk));
     appendOplog(e);
@@ -459,6 +468,10 @@ void Database::remove(const std::string& table, const json& pk) {
     json key = json::object();
     for (const auto& k : info(table).pk) key[k] = pkValues(table, {k}, pk)[0];
     deleteRow(table, key);
+    if (oplog_writer_ && !oplog_writer_()) {
+      pending_.push_back({table, "delete", key});
+      return;
+    }
     const auto e = localEntry(lastSeq() + 1, epoch(), table, "delete", key, nullptr);
     appendOplog(e);
     hook_seq_ = e.seq;

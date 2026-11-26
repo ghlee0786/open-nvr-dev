@@ -59,7 +59,7 @@ struct ClusterConfig {
   int priority = 0;
   // 시간 상수(PRD R7.2). 시험은 줄여서 쓴다.
   int heartbeat_ms = 1000, lease_ms = 5000, grace_ms = 1000, fail_threshold = 3, acquire_retry_ms = 500,
-      cold_start_wait_ms = 10000, switchover_catchup_ms = 10000, crypto_fail_ms = 60000, resync_threshold = 10000;
+      cold_start_wait_ms = 10000, switchover_catchup_ms = 10000, crypto_fail_ms = 60000;
   // 암호 모듈 상태. 비면 kc_get_state() == KC_STATE_APPROVED(시험이 바꿔 넣는다).
   std::function<bool()> crypto_ok;
 };
@@ -116,6 +116,7 @@ class ClusterService {
     double rtt_ms = -1;                               // 마지막으로 받은 하트비트의 왕복(못 받았으면 앞 값)
     std::optional<bool> can_promote;                  // 마지막 하트비트의 can_promote(S14c)
     int failures = 0;                                 // 연속으로 못 받은 하트비트 수
+    int64_t acked_seq = -1;                           // 롱 폴링 oplog 요청의 after(그 피어의 확인, R7.4) — 없으면 -1
   };
   struct Seen {
     size_t idx;
@@ -190,6 +191,10 @@ class ClusterService {
   int64_t crypto_bad_since_us_ = 0;
   int64_t repl_lag_ = 0, repl_ok_us_ = 0, snapshots_ = 0;
   std::string repl_error_;
+  // 롱 폴링(GET /cluster/oplog?wait_ms=) — oplog 가 늘면 깨운다(db 구독).
+  std::mutex oplog_mu_;
+  std::condition_variable oplog_cv_;
+  int oplog_sub_ = 0;
   nlohmann::json maintenance_;  // {node, reason, by, since_us} 또는 null — 로컬 저장(cluster.maintenance)
 
   std::mutex run_mu_;
