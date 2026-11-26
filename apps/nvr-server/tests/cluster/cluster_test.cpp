@@ -460,8 +460,11 @@ TEST_F(ClusterTest, ClusterRoutesNeedPeerCertificate) {
   EXPECT_EQ(log["entries"][0]["seq"], 1);
   EXPECT_EQ(log["last_seq"], a_.db->lastSeq());
 
-  // 노드 간 경로는 노드 간 리스너에만 있다(REST 에는 status · switchover 만).
-  for (const auto& r : a_.api->routes()) EXPECT_TRUE(r == "GET /api/v1/cluster/status" || r == "POST /api/v1/cluster/switchover") << r;
+  // 노드 간 경로는 노드 간 리스너에만 있다(REST 에는 status · switchover · maintenance 만).
+  for (const auto& r : a_.api->routes())
+    EXPECT_TRUE(r == "GET /api/v1/cluster/status" || r == "POST /api/v1/cluster/switchover" ||
+                r == "POST /api/v1/cluster/maintenance")
+        << r;
   auto peer_routes = a_.peer_api->routes();
   EXPECT_NE(std::find(peer_routes.begin(), peer_routes.end(), "GET /api/v1/cluster/oplog"), peer_routes.end());
 }
