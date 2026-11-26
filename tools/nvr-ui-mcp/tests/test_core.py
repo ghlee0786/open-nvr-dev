@@ -580,6 +580,41 @@ class UiaInputGuardTest(unittest.TestCase):
         self.assertFalse([e for e in backend.log if e[0] == "act"], "사람 입력 뒤에는 UIA 조작도 하지 않는다")
 
 
+class SlowActGuardTest(unittest.TestCase):
+    """리뷰 835f F1: 오래 걸린 UIA 조작(확인 대화가 뜬 Invoke 등) 동안의 사람 입력을 own() 으로 지우지 않는다."""
+    def slow_session(self, ms):
+        c = FakeClock(last_input=0)
+        s, backend = session()
+        s.guard = c.guard()
+        s.guard.start()
+        c.now += 3_000
+        act = backend.act
+
+        def slow_act(el, pattern, *args):
+            r = act(el, pattern, *args)
+            c.now += ms // 2
+            c.input()  # 그 사이 사람이 마우스를 움직였다
+            c.now += ms - ms // 2
+            return r
+        backend.act = slow_act
+        return s, c
+
+    def test_slow_value_with_human_input_is_caught(self):
+        s, _ = self.slow_session(5_000)
+        with self.assertRaises(core.UserActive):
+            s.type("hi", "memo")
+
+    def test_slow_invoke_with_human_input_is_caught(self):
+        s, _ = self.slow_session(5_000)
+        with self.assertRaises(core.UserActive):
+            s.click("ws_playback")  # toggle 패턴 — value 가 아니면 짧아도 자기 입력으로 세지 않는다
+
+    def test_quick_non_value_input_is_not_forgiven(self):
+        s, _ = self.slow_session(200)
+        with self.assertRaises(core.UserActive):
+            s.click("ws_playback")
+
+
 class AttachGuardTest(unittest.TestCase):
     """리뷰 F1: attach 로 붙는 길도 사람 입력 감시를 지나야 한다(도중 입력이면 앱은 닫지 않고 떼기만)."""
     def setUp(self):

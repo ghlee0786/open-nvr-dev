@@ -31,6 +31,7 @@ REF_RE = re.compile(r"^e\d+$")
 # 사람 입력 감시(U-014 — 이 개발 PC 를 사용자가 쓰지 않을 때만 창을 띄우고 조작한다)
 IDLE_NEED_S = 120      # 시작 전 이만큼 무입력
 IDLE_SLACK_MS = 300    # GetTickCount 해상도 · 처리 시간 여유
+OWN_ACT_MAX_MS = 1000  # 이보다 오래 걸린 UIA 값 넣기는 자기 입력으로 세지 않는다(리뷰 835f F1)
 
 
 class UiError(Exception):
@@ -434,9 +435,20 @@ class Session:
         return result
 
     def _act(self, element, pattern, *args):
-        """UIA 조작(값 넣기 · 누르기 · 고르기 · 펼치기 · 포커스). Qt 는 UIA 값 넣기를 키 입력으로 바꿔 넣어 마지막 입력 시각이
-        바뀐다(U-014 진단: type loginUser 에서만 바뀜) — 실제 입력과 같이 직전에 사람 입력을 보고, 뒤에 기준점을 옮긴다."""
-        return self._own_input(lambda: self.backend.act(element, pattern, *args))
+        """UIA 조작(값 넣기 · 누르기 · 고르기 · 펼치기 · 포커스). 직전에 사람 입력을 본다.
+        Qt 는 UIA 값 넣기를 키 입력으로 넣어 마지막 입력 시각이 바뀐다(U-014 진단 — value 만 그랬다) — 그래서 짧게(OWN_ACT_MAX_MS)
+        끝난 value 만 자기 입력으로 세고(own), 나머지와 오래 걸린 조작(확인 대화 등)은 뒤에서 다시 본다 — 그 사이 사람 입력을 지우지 않게."""
+        g = self.guard
+        if g:
+            g.check()
+        t0 = g.now_ms() if g else 0
+        result = self.backend.act(element, pattern, *args)
+        if g:
+            if pattern == "value" and g.now_ms() - t0 <= OWN_ACT_MAX_MS:
+                g.own()
+            else:
+                g.check()
+        return result
 
     def _mouse(self, node: Node, action: str, to: Node | None = None):
         with self.lock:
