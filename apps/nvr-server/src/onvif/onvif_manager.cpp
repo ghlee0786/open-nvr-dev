@@ -781,9 +781,10 @@ void registerRoutes(api::ApiServer& api, OnvifManager& mgr) {
     const int kind = ntpServerKind(server);
     if (kind < 0) return api::sendError(res, 400, "bad_request", "ntp_server 는 IPv4 주소나 호스트 이름이어야 한다");
     if (url.empty()) url = deviceServiceUrl(host, in.value("port", 80));
+    json detail{{"ntp_server", server}};
     auto event = [&](const std::string& result, const std::string& reason) {
       auto e = discoveryEvent(req, p, "discovery.ntp", url, result, reason);
-      e.detail = {{"ntp_server", server}};
+      e.detail = detail;
       m->audit(std::move(e));
     };
     if (const CameraScope* scope = m->cameraScope()) {
@@ -793,6 +794,7 @@ void registerRoutes(api::ApiServer& api, OnvifManager& mgr) {
       }
     }
     auto r = setCameraNtp({url, in.value("username", ""), in.value("password", ""), m->probeSecurity()}, server, kind == 1);
+    if (r.error.empty()) detail["verified"] = r.verified;
     event(r.error.empty() ? "ok" : "failed", r.error);
     if (!r.error.empty()) {
       const char* msg = r.error == "auth"          ? "카메라가 계정을 거부했다"
@@ -801,7 +803,10 @@ void registerRoutes(api::ApiServer& api, OnvifManager& mgr) {
                                                    : "카메라가 NTP 설정을 받지 않았다";
       return api::sendError(res, 502, "camera_failed", msg, {{"reason", r.error}});
     }
-    api::sendJson(res, 200, {{"ntp_server", server}, {"offset_ms", r.offset_ms}, {"date_time_type", r.date_time_type}});
+    api::sendJson(res, 200, {{"ntp_server", server},
+                             {"offset_ms", r.offset_ms},
+                             {"date_time_type", r.date_time_type},
+                             {"verified", r.verified}});
   });
 
   // 조사 화면의 GOP 권고 적용 · 되돌리기(S9-04) — /discovery/ntp 와 같은 규칙(camera.manage · 검색 범위 · 감사 · 사유 코드만).

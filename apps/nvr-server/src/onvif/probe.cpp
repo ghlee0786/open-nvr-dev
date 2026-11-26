@@ -572,6 +572,10 @@ NtpResult setCameraNtp(const ProbeTarget& t, const std::string& ntp_server, bool
     // SetNTP 를 Fault 없이 받고 무시하는 기종이 있다(real-66 의 DNS 항목) — 다시 읽어 그 서버가 없으면 not_applied 이고
     // 시각 방식은 바꾸지 않는다. 값 끝 공백 · 줄바꿈은 무시한다(xml::text).
     auto g = soap.call(t.device_url, "<tds:GetNTP/>");
+    if (!g.ok && g.fault && g.fault->subcode.find("ActionNotSupported") != std::string::npos) {
+      out.verified = false;  // GetNTP 미구현 — 확인 못 함(실패로 보지 않는다)
+      continue;
+    }
     if (!g.ok) {
       out.error = failureKind(g);
       return out;

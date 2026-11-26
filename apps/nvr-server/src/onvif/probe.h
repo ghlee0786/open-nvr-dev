@@ -53,6 +53,7 @@ struct NtpResult {
   std::string error;
   int64_t offset_ms = 0;       // 바꾼 뒤 잰 카메라 시각 − 서버 시각(못 재면 0)
   std::string date_time_type;  // 바꾼 뒤 카메라가 알린 방식(못 읽으면 "NTP")
+  bool verified = true;        // SetNTP 를 GetNTP 로 확인했나 — GetNTP 미구현(ActionNotSupported) 카메라는 false
 };
 NtpResult setCameraNtp(const ProbeTarget& target, const std::string& ntp_server, bool ipv4);
 
