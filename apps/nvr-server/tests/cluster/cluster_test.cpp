@@ -325,6 +325,7 @@ class ClusterTest : public ::testing::Test {
       c.cold_start_wait_ms = kColdStartMs;
       c.ack_wait_ms = 1000;
       c.hold_page = 10;  // 보관함 페이지 — 시험은 작게(끝까지 읽는지 본다)
+      if (tweak_) tweak_(c);
       // CK(시험 값 — 노드 id 의 첫 글자로 채운 32바이트)를 내보내고, 받은 것은 시험이 모은다
       c.ck_export = [nid = std::string(id)] {
         return json{{"keys", json::array({{{"version", 1}, {"state", "active"},
@@ -383,6 +384,7 @@ class ClusterTest : public ::testing::Test {
   std::mutex ck_mu_;
   std::map<std::string, std::vector<json>> ck_imports_;  // 노드 id → 받은 CK 묶음들
   WitnessNode witness_;
+  std::function<void(cluster::ClusterConfig&)> tweak_;  // 시험마다 두 노드 설정을 바꾼다(makeNodes 전에)
   std::unique_ptr<Gate> to_a_, to_b_, wa_, wb_;  // B→A · A→B · A→증인 · B→증인
   Node a_, b_;  // 중계보다 먼저 내린다(뒤에 선언)
 };
@@ -553,7 +555,7 @@ TEST_F(ClusterTest, ClusterRoutesNeedPeerCertificate) {
   for (const auto& r : a_.api->routes())
     EXPECT_TRUE(r == "GET /api/v1/cluster/status" || r == "POST /api/v1/cluster/switchover" ||
                 r == "POST /api/v1/cluster/maintenance" || r == "GET /api/v1/cluster/conflicts" ||
-                r == "POST /api/v1/cluster/conflicts/:id")
+                r == "POST /api/v1/cluster/conflicts/:id" || r == "POST /api/v1/cluster/resync")
         << r;
   auto peer_routes = a_.peer_api->routes();
   EXPECT_NE(std::find(peer_routes.begin(), peer_routes.end(), "GET /api/v1/cluster/oplog"), peer_routes.end());
@@ -1630,6 +1632,81 @@ TEST_F(ClusterTest, AuditCheckpointReachesPeer) {
   EXPECT_EQ(peertest::peerCall(pki_.tls("node-x"), b_.peer_port, "node-b", "GET", "/api/v1/cluster/audit-checkpoint").status,
             0);
   EXPECT_EQ(json::parse(b_.db->localGet(std::string(cluster::kPeerCheckpointKey) + "node-a"))["seq"], cp->seq);
+}
+
+// oplog 보존 정리(PRD R7.4 · H2 C9): Active 만 oplog_prune_interval_ms 마다 최근 oplog_retention_ms 와 최소 oplog_min_keep 건을
+// 남기고 앞을 잘라 낸다(oplog_base_seq). Standby 는 자르지 않는다. 기본값은 7일 · 10만 건.
+TEST_F(ClusterTest, ActivePrunesOplogByRetention) {
+  const cluster::ClusterConfig defaults;
+  EXPECT_EQ(defaults.oplog_retention_ms, int64_t{7} * 24 * 3600 * 1000);
+  EXPECT_EQ(defaults.oplog_min_keep, 100000);
+  EXPECT_GT(defaults.oplog_prune_interval_ms, 0);
+  tweak_ = [](cluster::ClusterConfig& c) {
+    c.oplog_retention_ms = 0;  // 나이는 다 지났다 — 건수만 남긴다
+    c.oplog_min_keep = 5;
+    c.oplog_prune_interval_ms = kHeartbeatMs;
+  };
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  for (int i = 0; i < 20; ++i) a_.db->upsert("cameras", camera("cam-p" + std::to_string(i), "보존"));
+  ASSERT_TRUE(waitSynced());
+  ASSERT_TRUE(waitFor([&] {
+    return a_.count("oplog") == 5 && a_.db->oplogBaseSeq() == a_.db->lastSeq() - 5;
+  })) << a_.count("oplog") << " base " << a_.db->oplogBaseSeq() << " last " << a_.db->lastSeq();
+  // Standby 는 자르지 않는다
+  EXPECT_TRUE(holdsFor([&] { return b_.count("oplog") >= 20 && b_.db->oplogBaseSeq() == 0; },
+                       std::chrono::milliseconds(kHeartbeatMs * 4)));
+  // 잘린 뒤에도 복제는 이어진다
+  a_.db->upsert("cameras", camera("cam-after", "뒤"));
+  ASSERT_TRUE(waitFor([&] { return b_.has("cameras", "cam-after"); }));
+}
+
+// 스냅숏을 미룬 노드(3e11 리뷰2 MINOR ④): 갈래점이 없어 꼬리를 올리지 못하면 status resync_blocked{reason, since_us, from}
+// 로 드러내고(다음 바퀴에도 since_us 그대로), cluster.manage 가 재인증(password)한 뒤 POST /cluster/resync
+// {action: discard_tail} 로 꼬리를 이 노드의 로컬 보관(cluster_state discarded_tail.*)에 남기고 버린 뒤 스냅숏을 받는다.
+TEST_F(ClusterTest, BlockedResyncShowsAndDiscardsTailWithReauth) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitSynced());
+  to_b_->cut = true;
+  wa_->cut = true;
+  a_.db->upsert("cameras", camera("cam-lost", "격리 중 쓴 것"));
+  ASSERT_TRUE(waitFor([&] { return b_.active(); }));
+  b_.db->exec("DELETE FROM epoch_history WHERE epoch >= 2");  // 갈래점을 잃었다(oplog 없이 — 드문 손상 장면)
+  to_b_->cut = false;
+  wa_->cut = false;
+  ASSERT_TRUE(waitFor([&] { return a_.cluster->status()["resync_blocked"].is_object(); })) << a_.cluster->status().dump();
+  const json blocked = a_.cluster->status()["resync_blocked"];
+  EXPECT_EQ(blocked["reason"], "branch_missing");
+  EXPECT_EQ(blocked["from"], "node-b");
+  EXPECT_GT(blocked["since_us"].get<int64_t>(), 0);
+  EXPECT_TRUE(holdsFor([&] { return a_.cluster->status()["resync_blocked"] == blocked; },
+                       std::chrono::milliseconds(kHeartbeatMs * 3)));
+  EXPECT_TRUE(a_.has("cameras", "cam-lost"));  // 덮지 않았다
+  EXPECT_TRUE(b_.cluster->status()["resync_blocked"].is_null());
+  const std::string token = login(a_);
+  ASSERT_FALSE(token.empty());
+  const httplib::Headers bearer{{"Authorization", "Bearer " + token}};
+  auto resync = [&](Node& n, const httplib::Headers& h, const json& body) {
+    return call(n.port, "POST", "/api/v1/cluster/resync", h, body.dump());
+  };
+  // 재인증 없이 · 틀린 비밀번호 · 모르는 action 은 버리지 않는다
+  EXPECT_EQ(resync(a_, bearer, {{"action", "discard_tail"}}).status, 401);
+  EXPECT_EQ(resync(a_, bearer, {{"action", "discard_tail"}, {"password", "wrong-pass"}}).status, 401);
+  EXPECT_EQ(resync(a_, bearer, {{"action", "keep"}, {"password", kAdminPw}}).status, 400);
+  EXPECT_TRUE(holdsFor([&] { return a_.has("cameras", "cam-lost"); }, std::chrono::milliseconds(kHeartbeatMs * 2)));
+  // 막히지 않은 노드는 409
+  const httplib::Headers bb{{"Authorization", "Bearer " + login(b_)}};
+  auto not_blocked = resync(b_, bb, {{"action", "discard_tail"}, {"password", kAdminPw}});
+  EXPECT_EQ(not_blocked.status, 409) << not_blocked.body.dump();
+  // 재인증하고 버린다 → 꼬리는 로컬 보관 · 스냅숏 · 막힘 풀림
+  auto done = resync(a_, bearer, {{"action", "discard_tail"}, {"password", kAdminPw}, {"note", "점검 뒤 버림"}});
+  ASSERT_EQ(done.status, 202) << done.body.dump();
+  ASSERT_TRUE(waitFor([&] { return !a_.has("cameras", "cam-lost"); }));
+  ASSERT_TRUE(waitFor([&] { return a_.cluster->status()["resync_blocked"].is_null(); }));
+  const auto kept = a_.db->query("SELECT value FROM cluster_state WHERE key LIKE 'discarded_tail.%'");
+  ASSERT_EQ(kept.size(), 1u);
+  EXPECT_NE(kept[0]["value"].get<std::string>().find("cam-lost"), std::string::npos);
+  EXPECT_TRUE(a_.audited("cluster.resync_discard"));
+  EXPECT_TRUE(a_.audited("cluster.resync_tail_discarded"));
 }
 
 }  // namespace
