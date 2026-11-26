@@ -209,8 +209,8 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   auto index = nvr::store::RecIndex::open(cfg.data_dir / "recindex.db");
   // 이벤트 저장소(events.db)는 RecIndex 가 연 것을 함께 쓴다 — 재생 라우트가 index.events() 로 같은 연결을 본다.
   nvr::store::EventIndex& events = index->events();
-  // 옛 생성자: 녹화기가 아직 DataKey::aead(옛 BlockWriter)를 쓴다 — 녹화기 v2(S5)가 KeyRing(KeyStore&) 로 바꾼다.
-  nvr::store::KeyRing keyring(*index, *keystore);
+  // 녹화기 · 재생 · 보존이 함께 쓰는 DEK 캐시(PRD R1.5). 녹화기는 BlockWriter::create(kdf 1)로 쓴다(S5 R3).
+  nvr::store::KeyRing keyring(*keystore);
 
   // REST 는 TLS 로만 연다. tls.enabled=false 는 loadConfig 가 NVR_INSECURE_DEV 빌드에서만 받는다.
   // 인증서 저장소는 /system/tls/* 라우트도 쓰므로 서버가 끝날 때까지 둔다.

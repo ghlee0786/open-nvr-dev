@@ -187,9 +187,9 @@ TEST_P(IngestRecord, RecordsIdrAlignedEncryptedSegmentsAndLogsStages) {
   EXPECT_EQ(files[0].state, "closed");
   verifyFile(env, files[0]);
   // 첫 FRAME 은 파라미터셋을 담은 IDR 이다.
-  store::BlockReader r(fromUtf8(files[0].path), env.keys->byId(files[0].key_id)->aead.get());
+  auto r = store::BlockReader::open(fromUtf8(files[0].path), resolverOf(env));
   store::Record recd;
-  ASSERT_EQ(r.readRecordAt(static_cast<uint64_t>(segs[0].keyframes.at(0).second), recd), store::ReadStatus::Ok);
+  ASSERT_EQ(r->readRecordAt(static_cast<uint64_t>(segs[0].keyframes.at(0).second), recd), store::ReadStatus::Ok);
   EXPECT_EQ(recd.codec, co.codec);
   EXPECT_TRUE(recd.flags & store::kFlagConfig);
 }

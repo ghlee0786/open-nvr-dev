@@ -208,7 +208,7 @@ TEST_F(CryptoFailureTest, RecordingStopsInErrorAndResumesAfterAutomaticReinit) {
   const auto files = env.index->files();
   ASSERT_EQ(files.size(), 2u);
   EXPECT_EQ(files[0].id, first.id);
-  EXPECT_EQ(files[0].state, "closed");  // 복구가 닫았다
+  EXPECT_EQ(files[0].state, "recovered");  // 복구가 닫았다(PRD R2.3)
   EXPECT_LT(files[0].end_us, t0 + 10 * kSec);
   EXPECT_EQ(files[1].state, "closed");
   EXPECT_EQ(files[1].start_us, t0 + 10 * kSec);  // ERROR 동안 큐에 둔 첫 IDR

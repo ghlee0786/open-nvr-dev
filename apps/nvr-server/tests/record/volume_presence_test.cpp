@@ -95,7 +95,7 @@ TEST(VolumePresence, MissingVolumeStaysOfflineAndKeepsRowsLocksAndKeys) {
   const auto left = env.index->files();
   ASSERT_EQ(left.size(), 2u);
   EXPECT_EQ(left[0].locked, 1);
-  EXPECT_TRUE(env.index->keyFor(cam, nvr::dayOf(r.t)));
+  EXPECT_TRUE(env.keys->byId(r.files[0].key_id));
 
   // 다시 붙는다.
   fs::rename(away, env.vol);
@@ -157,7 +157,7 @@ TEST(VolumePresence, StorageManagerSkipsVolumeWhoseMarkerIsGone) {
   env.sql("UPDATE volumes SET max_use_pct=0, reserve_gb=0");
   StorageManager(*env.index, *env.keys, *env.nvrdb).enforce(nvr::nowUs() + 10 * 86'400 * kSec);
   EXPECT_EQ(env.index->files().size(), 2u);
-  EXPECT_TRUE(env.index->keyFor(cam, nvr::dayOf(r.t)));
+  EXPECT_TRUE(env.keys->byId(r.files[0].key_id));
 }
 
 namespace {
@@ -192,7 +192,7 @@ TEST(VolumePresence, ForeignMarkerIsOfflineAndRetentionKeepsRowsAndKeys) {
   sm.enforce(nvr::nowUs() + 10 * 86'400 * kSec);
   sm.enforce(nvr::nowUs() + 10 * 86'400 * kSec);
   EXPECT_EQ(env.index->files().size(), 2u);
-  EXPECT_TRUE(env.index->keyFor(cam, nvr::dayOf(r.t)));
+  EXPECT_TRUE(env.keys->byId(r.files[0].key_id));
   EXPECT_EQ(volumeState(env), "offline");
   ASSERT_EQ(volumeEvents(env).size(), 1u);
   EXPECT_EQ(volumeEvents(env)[0].data["reason"], "marker_removed");
@@ -444,7 +444,7 @@ TEST(VolumePresence, UsageCleanupSkipsMissingFilesAndAlertsWhenNothingIsLeft) {
   ASSERT_EQ(left.size(), 1u);  // 파일이 있는 둘째는 지웠다
   EXPECT_EQ(left[0].id, r.files[0].id);
   EXPECT_FALSE(fs::exists(fromUtf8(r.files[1].path)));
-  EXPECT_TRUE(env.index->keyFor(cam, nvr::dayOf(r.t)));  // 파일 없는 행이 남아 그날 DEK 도 남는다
+  EXPECT_TRUE(env.keys->byId(r.files[0].key_id));  // 파일 없는 행이 남아 그날 DEK 도 남는다
   sm.enforce(nvr::nowUs());
   const auto missing = volumeEvents(env, "storage.file_missing");
   ASSERT_EQ(missing.size(), 1u);
@@ -466,5 +466,5 @@ TEST(VolumePresence, RetentionDeletesExpiredRowsEvenWhenTheFileIsMissing) {
   ASSERT_TRUE(fs::remove(fromUtf8(r.files[0].path)));
   StorageManager(*env.index, *env.keys, *env.nvrdb, nullptr, env.node.str()).enforce(nvr::nowUs() + 10 * 86'400 * kSec);
   EXPECT_TRUE(env.index->files().empty());
-  EXPECT_FALSE(env.index->keyFor(cam, nvr::dayOf(r.t)));  // crypto-shredding
+  EXPECT_FALSE(env.keys->byId(r.files[0].key_id));  // crypto-shredding
 }

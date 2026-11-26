@@ -44,7 +44,7 @@ struct Env {
     index = store::RecIndex::open(tmp.path() / "recindex.db");
     fs::create_directories(tmp.path() / "keys");
     ks = store::KeyStore::openOrCreate(tmp.path() / "keys" / "kek.bin", "시험 패스프레이즈", 1000);
-    keys = std::make_unique<store::KeyRing>(*index, *ks);
+    keys = std::make_unique<store::KeyRing>(*ks);  // 서버와 같은 생성자(keys.db 만 — recindex keys 거울 표 없음)
     vol = tmp.path() / "vol0";
   }
 
@@ -145,14 +145,27 @@ bool waitUntil(P pred, std::chrono::milliseconds timeout) {
   return pred();
 }
 
+// keys.db 의 DEK 로 파일을 여는 resolver(0x80 · kdf 1 파일 모두 — 옛 리더를 쓰지 않는다)
+inline store::KeyResolver resolverOf(Env& env) {
+  return [&env](uint64_t id) -> std::shared_ptr<const store::DataKey> {
+    auto k = env.keys->byId(static_cast<int64_t>(id));
+    if (!k) return nullptr;
+    auto d = std::make_shared<store::DataKey>();
+    d->key_id = id;
+    d->suite = static_cast<kc_suite>(k->suite);
+    d->day = static_cast<uint32_t>(std::stoul(k->day));
+    d->dek = std::move(k->dek);
+    return d;
+  };
+}
+
 // 파일의 세그먼트(인덱스)를 BlockReader 로 확인한다: SEG_BEGIN 다음 첫 FRAME 이 key, keyframes 오프셋이 key FRAME,
 // 처음부터 끝까지 모든 레코드가 인증된다.
 inline void verifyFile(Env& env, const store::FileRow& f) {
   SCOPED_TRACE("file " + std::to_string(f.id));
-  auto dk = env.keys->byId(f.key_id);
-  ASSERT_TRUE(dk);
-  store::BlockReader r(fromUtf8(f.path), dk->aead.get());
-  EXPECT_TRUE(r.headerMacOk());
+  std::unique_ptr<store::BlockReader> reader;
+  ASSERT_NO_THROW(reader = store::BlockReader::open(fromUtf8(f.path), resolverOf(env)));
+  auto& r = *reader;
   EXPECT_EQ(r.header().file_id, static_cast<uint64_t>(f.id));
   for (const auto& s : env.index->segments(f.camera_id, f.stream, f.start_us, INT64_MAX)) {
     if (s.file_id != f.id) continue;
@@ -175,7 +188,7 @@ inline void verifyFile(Env& env, const store::FileRow& f) {
   size_t n = 0;
   store::ReadStatus st;
   while ((st = r.nextRecord(rec)) == store::ReadStatus::Ok) ++n;
-  EXPECT_EQ(st, store::ReadStatus::Eof);
+  EXPECT_EQ(st, store::ReadStatus::End);
   EXPECT_GT(n, 0u);
 }
 

@@ -1,6 +1,9 @@
 // Recorder 시험 — 합성 H.264 프레임으로 세그먼트 경계 · 파일 경계 · 암호화 · 인덱스 · span · 복구를 본다.
 #include <gtest/gtest.h>
 
+#include <fstream>
+#include <map>
+#include <iterator>
 #include <mutex>
 
 #include "nvrcore/media_protocol.h"
@@ -73,10 +76,11 @@ TEST(Recorder, SegmentsCloseAtIdrAfterTargetAndNewValueAppliesToNextSegment) {
   EXPECT_EQ(files[0].end_us, s.back().end_us);
   EXPECT_EQ(fromUtf8(files[0].path), store::recFilePath(env.vol, cam, nvr::dayOf(t0), files[0].id));
   EXPECT_EQ(static_cast<uintmax_t>(files[0].size), fs::file_size(fromUtf8(files[0].path)));
-  auto key = env.index->keyFor(cam, nvr::dayOf(t0));
+  auto key = env.keys->byId(files[0].key_id);
   ASSERT_TRUE(key);
   EXPECT_EQ(key->suite, 1);  // ARIA256-GCM
-  EXPECT_EQ(files[0].key_id, key->id);
+  EXPECT_EQ(key->camera_id, cam);
+  EXPECT_EQ(key->day, nvr::dayOf(t0));
   auto hdr = store::BlockReader::peekHeader(fromUtf8(files[0].path));
   ASSERT_TRUE(hdr);
   EXPECT_EQ(hdr->cipher_suite, 1);
@@ -109,7 +113,7 @@ TEST(Recorder, FileClosesAtUtcDayAndHourBoundariesAndUsesCipherSuite) {
     EXPECT_EQ(f.state, "closed");
     EXPECT_EQ(nvr::dayOf(f.start_us), nvr::dayOf(f.end_us - 1));
     EXPECT_EQ(fromUtf8(f.path), store::recFilePath(env.vol, cam, nvr::dayOf(f.start_us), f.id));
-    EXPECT_EQ(env.index->keyById(f.key_id)->suite, 2);  // LEA256-GCM
+    EXPECT_EQ(env.keys->byId(f.key_id)->suite, 2);  // LEA256-GCM
     verifyFile(env, f);
   }
   EXPECT_EQ(files[0].key_id, files[1].key_id);  // 같은 날 = 같은 DEK
@@ -229,9 +233,9 @@ TEST(Recorder, StartRecoversTruncatedOpenFile) {
   // 마지막 프레임 중간까지 자른다(SEG_END 와 마지막 프레임이 사라진다).
   uint64_t last_frame = 0;
   {
-    store::BlockReader r(path, env.keys->byId(f.key_id)->aead.get());
+    auto r = store::BlockReader::open(path, resolverOf(env));
     store::Record rec;
-    while (r.nextRecord(rec) == store::ReadStatus::Ok)
+    while (r->nextRecord(rec) == store::ReadStatus::Ok)
       if (rec.type == store::RecordType::Frame) last_frame = rec.offset;
   }
   ASSERT_GT(last_frame, 0u);
@@ -240,7 +244,7 @@ TEST(Recorder, StartRecoversTruncatedOpenFile) {
           std::to_string(f2.id) + ")");
   env.sql("DELETE FROM segments WHERE file_id=" + std::to_string(f.id) + " AND seg_no>0");
   // 둘째 파일은 DEK 가 없어 복구할 수 없다 → damaged
-  env.keys->shred(cam2, nvr::dayOf(t0));
+  env.keys->shred(store::DekScope::Rec, cam2, nvr::dayOf(t0), "", store::ShredReason::Manual);
 
   Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
   rec.start();
@@ -255,9 +259,190 @@ TEST(Recorder, StartRecoversTruncatedOpenFile) {
   EXPECT_EQ(after[2].frames, before[2].frames - 1);  // 잘린 마지막 프레임만 잃는다
   auto row = env.index->fileById(f.id);
   ASSERT_TRUE(row);
-  EXPECT_EQ(row->state, "closed");
+  EXPECT_EQ(row->state, "recovered");  // PRD R2.3 — recoverFile 이 닫은 파일
   EXPECT_EQ(static_cast<uintmax_t>(row->size), fs::file_size(path));
   EXPECT_EQ(row->end_us, after[2].end_us);
   verifyFile(env, *row);
   EXPECT_EQ(env.index->fileById(f2.id)->state, "damaged");
+  // 시작 복구 결과(감사 rec.recover): 두 open 행 모두 recoverFile 목록에, DEK 가 없는 쪽은 key_missing 으로도 센다.
+  const auto st = rec.startupRecovery();
+  EXPECT_EQ(st.recovered, 1);
+  EXPECT_EQ(st.key_missing, 1);
+  std::map<int64_t, std::string> listed;
+  for (const auto& x : st.files) listed[x.file_id] = x.state;
+  EXPECT_EQ(listed, (std::map<int64_t, std::string>{{f.id, "recovered"}, {f2.id, "damaged"}}));
+}
+
+namespace {
+
+// 헤더 바이트 58(kdf)
+int kdfOf(const fs::path& p) {
+  std::ifstream in(p, std::ios::binary);
+  std::vector<char> h(store::kFileHeaderSize);
+  in.read(h.data(), static_cast<std::streamsize>(h.size()));
+  return static_cast<uint8_t>(h[58]);
+}
+
+}  // namespace
+
+// 녹화기는 정식 파일 키(kdf 1 = KBKDF(DEK))로 쓴다 — 옛 생성자 · compatKdk(0x80)가 아니다(감사 S1, S5 R3).
+TEST(Recorder, NewFilesUseKbkdfFileKeys) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+  rec.start();
+  rec.onStreamInfo(cam, 0, h264Params());
+  feed(rec, cam, pastStartUs(120 * kSec, 6 * kSec), 6);
+  rec.stop();
+  const auto files = env.index->files();
+  ASSERT_EQ(files.size(), 1u);
+  EXPECT_EQ(kdfOf(fromUtf8(files[0].path)), 1);
+  EXPECT_EQ(files[0].day, nvr::dayOf(files[0].start_us));
+  EXPECT_TRUE(files[0].last_seq);  // 닫을 때 FILE_END seq 를 적는다
+  verifyFile(env, files[0]);
+}
+
+// 같은 번호의 파일이 이미 있으면(이전 판 사본 DB · 지운 행) 덮어쓰지 않고 다음 번호로 연다.
+TEST(Recorder, ExistingFileWithTheNextNumberIsNeverOverwritten) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  const int64_t t0 = pastStartUs(120 * kSec, 6 * kSec);
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+  rec.start();  // 번호 고수위는 여기서 정해진다(볼륨이 비어 1 부터)
+  const auto taken = store::recFilePath(env.vol, cam, nvr::dayOf(t0), 1);
+  fs::create_directories(taken.parent_path());
+  std::ofstream(taken, std::ios::binary) << "다른 녹화";
+  rec.onStreamInfo(cam, 0, h264Params());
+  feed(rec, cam, t0, 6);
+  rec.stop();
+  std::ifstream in(taken, std::ios::binary);
+  EXPECT_EQ(std::string(std::istreambuf_iterator<char>(in), {}), "다른 녹화");  // 덮어쓴 바이트 0
+  const auto files = env.index->files();
+  ASSERT_EQ(files.size(), 1u);
+  EXPECT_EQ(files[0].id, 2);
+  verifyFile(env, files[0]);
+}
+
+// 정전 흉내 ① 파일을 만들고 행을 커밋하기 전에 꺼졌다(행 없는 .nvb) ② 열린 파일의 행만 남았다 — 다음 시작의 reconcile 이
+// ① 을 고아로 색인하고 ② 를 recoverFile 로 닫는다. 그 뒤 녹화는 그 번호들을 다시 쓰지 않는다.
+TEST(Recorder, StartAfterPowerLossIndexesOrphansAndNeverReusesTheirNumbers) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  const int64_t t0 = pastStartUs(600 * kSec, 30 * kSec);
+  {
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+    rec.start();
+    rec.onStreamInfo(cam, 0, h264Params());
+    feed(rec, cam, t0, 6);
+    rec.onChannelDown(cam, 0);
+    feed(rec, cam, t0 + 10 * kSec, 6);
+    rec.stop();
+  }
+  auto files = env.index->files();
+  ASSERT_EQ(files.size(), 2u);
+  // ① 첫 파일의 행 · 세그먼트가 커밋되지 않은 것처럼 지운다. ② 둘째 파일은 열린 채 꺼진 것처럼.
+  env.sql("DELETE FROM segments WHERE file_id=" + std::to_string(files[0].id));
+  env.sql("DELETE FROM rec_files WHERE id=" + std::to_string(files[0].id));
+  env.sql("UPDATE rec_files SET state='open' WHERE id=" + std::to_string(files[1].id));
+  const auto orphan_bytes = fs::file_size(fromUtf8(files[0].path));
+  {
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+    rec.start();
+    rec.onStreamInfo(cam, 0, h264Params());
+    feed(rec, cam, t0 + 20 * kSec, 6);
+    rec.stop();
+  }
+  const auto after = env.index->files();
+  ASSERT_EQ(after.size(), 3u);
+  EXPECT_EQ(after[0].id, files[0].id);
+  EXPECT_EQ(after[0].state, "closed");  // 고아 — FILE_END 가 정상이라 그대로 색인
+  EXPECT_EQ(fs::file_size(fromUtf8(after[0].path)), orphan_bytes);
+  EXPECT_EQ(after[1].state, "closed");  // 열린 행이었지만 파일은 닫혀 있었다(recoverFile 이 고치지 않음)
+  EXPECT_GT(after[2].id, files[1].id);
+  EXPECT_FALSE(env.index->segmentsOfFile(after[0].id).empty());
+  for (const auto& f : after) verifyFile(env, f);
+}
+
+// 옛 recindex.db 사본으로 바뀌어도(사본은 뒤 파일들을 모른다) 다음 녹화는 디스크의 파일을 덮어쓰지 않는다.
+TEST(Recorder, OldCopyOfTheIndexNeverOverwritesFiles) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  const int64_t t0 = pastStartUs(600 * kSec, 30 * kSec);
+  auto session = [&](int64_t from) {
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+    rec.start();
+    rec.onStreamInfo(cam, 0, h264Params());
+    feed(rec, cam, from, 6);
+    rec.stop();
+  };
+  session(t0);
+  const fs::path db = env.tmp.path() / "recindex.db", copy = env.tmp.path() / "recindex-old.db";
+  env.index.reset();
+  fs::copy_file(db, copy);
+  env.index = store::RecIndex::open(db);
+  session(t0 + 10 * kSec);
+  const auto later = env.index->files();
+  ASSERT_EQ(later.size(), 2u);
+  std::ifstream in(fromUtf8(later[1].path), std::ios::binary);
+  const std::string bytes(std::istreambuf_iterator<char>(in), {});
+  env.index.reset();
+  fs::copy_file(copy, db, fs::copy_options::overwrite_existing);
+  fs::remove(db.string() + "-wal");
+  fs::remove(db.string() + "-shm");
+  env.index = store::RecIndex::open(db);
+  session(t0 + 20 * kSec);
+  const auto files = env.index->files();
+  ASSERT_EQ(files.size(), 3u);  // 사본이 모르던 파일은 고아로 다시 색인
+  std::ifstream again(fromUtf8(later[1].path), std::ios::binary);
+  EXPECT_EQ(std::string(std::istreambuf_iterator<char>(again), {}), bytes);
+  EXPECT_GT(files[2].id, later[1].id);
+  for (const auto& f : files) verifyFile(env, f);
+}
+
+// DEK 가 파기된 고아 .nvb(행 없음)는 읽을 수 없어 recoverFile 목록 밖 — key_missing 으로 따로 센다(리뷰 54bc).
+TEST(Recorder, OrphanWithShreddedKeyIsCountedAsKeyMissing) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  const int64_t t0 = pastStartUs(600 * kSec, 10 * kSec);
+  {
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+    rec.start();
+    rec.onStreamInfo(cam, 0, h264Params());
+    feed(rec, cam, t0, 5);
+    rec.stop();
+  }
+  const auto files = env.index->files();
+  ASSERT_EQ(files.size(), 1u);
+  env.sql("DELETE FROM segments WHERE file_id=" + std::to_string(files[0].id));
+  env.sql("DELETE FROM rec_files WHERE id=" + std::to_string(files[0].id));
+  env.keys->shred(store::DekScope::Rec, cam, nvr::dayOf(t0), "", store::ShredReason::Manual);
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+  rec.start();
+  rec.stop();
+  const auto st = rec.startupRecovery();
+  EXPECT_EQ(st.key_missing, 1);
+  EXPECT_TRUE(st.files.empty());
+  ASSERT_TRUE(env.index->fileById(files[0].id));
+  EXPECT_EQ(env.index->fileById(files[0].id)->state, "damaged");  // 지우지 않고 damaged 로 색인
+}
+
+// 암호 모듈이 정상인데 쓰다 실패하면(인덱스 오류 등) 버리지 않고 정상으로 닫는다 — 버리기(FILE_END 없이)는 모듈 ERROR ·
+// 볼륨 장애에만(리뷰 54bc).
+TEST(Recorder, WriteFailureWithApprovedModuleClosesTheFileNormally) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+  rec.start();
+  rec.onStreamInfo(cam, 0, h264Params());
+  const int64_t t0 = pastStartUs(600 * kSec, 10 * kSec);
+  feed(rec, cam, t0, 2);
+  ASSERT_TRUE(waitUntil([&] { return env.index->files().size() == 1; }, std::chrono::seconds(10)));
+  env.sql("DROP TABLE segments");  // 다음 세그먼트 닫기(addSegment)가 실패한다
+  feed(rec, cam, t0 + 2 * kSec, 6);
+  rec.stop();
+  const auto files = env.index->files();
+  ASSERT_GE(files.size(), 1u);
+  auto r = store::BlockReader::open(fromUtf8(files[0].path), resolverOf(env));
+  EXPECT_TRUE(r->readFileEnd()) << "FILE_END 없이 버렸다";
+  EXPECT_EQ(files[0].state, "closed");
 }

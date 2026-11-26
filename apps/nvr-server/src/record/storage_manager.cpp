@@ -87,11 +87,10 @@ void StorageManager::enforce(int64_t now_us) {
     nvr::log::json({{"audit", "rec.delete"}, {"cam", f.camera_id}, {"file_id", f.id}, {"start_us", f.start_us},
                     {"end_us", f.end_us}, {"reason", reason}});
     if (--key_users[f.key_id] > 0) return true;
-    if (auto key = index_.keyById(f.key_id)) {
-      keys_.shred(key->camera_id, key->day);
-      nvr::log::json({{"level", "warn"}, {"audit", "crypto.shred"}, {"cam", key->camera_id}, {"day", key->day},
-                      {"key_id", key->id}, {"reason", reason}});
-    }
+    const auto why = std::string(reason) == "retention" ? store::ShredReason::Retention : store::ShredReason::VolumeFull;
+    if (auto shredded = keys_.shred(store::DekScope::Rec, f.camera_id, f.day, "", why))
+      nvr::log::json({{"level", "warn"}, {"audit", "crypto.shred"}, {"cam", f.camera_id}, {"day", f.day},
+                      {"key_id", *shredded}, {"reason", reason}});
     return true;
   };
 

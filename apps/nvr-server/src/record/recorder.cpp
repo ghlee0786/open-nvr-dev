@@ -6,9 +6,7 @@
 #include <stdexcept>
 #include <tuple>
 
-#include <kcrypto/aead_context.hpp>
 #include <kcrypto/kcrypto.h>
-#include <sqlite3.h>
 
 #include "auth/audit_log.h"
 #include "db/repos.h"
@@ -32,19 +30,6 @@ constexpr int64_t kMaxFileUs = 3600LL * 1'000'000;
 constexpr size_t kMaxQueueBytes = 64u << 20;
 
 bool cryptoApproved() { return kc_get_state() == KC_STATE_APPROVED; }
-
-// RecIndex 에는 경로를 고치는 메서드가 없고, 경로에는 createFile 이 주는 file_id 가 들어간다(DECISIONS 3).
-void setFilePath(store::RecIndex& index, int64_t id, const fs::path& path) {
-  const std::string p = utf8Path(path);
-  sqlite3_stmt* st = nullptr;
-  if (sqlite3_prepare_v2(index.handle(), "UPDATE rec_files SET path=? WHERE id=?", -1, &st, nullptr) != SQLITE_OK)
-    throw std::runtime_error("rec_files 경로 갱신 준비 실패");
-  sqlite3_bind_text(st, 1, p.c_str(), static_cast<int>(p.size()), SQLITE_TRANSIENT);
-  sqlite3_bind_int64(st, 2, id);
-  const int rc = sqlite3_step(st);
-  sqlite3_finalize(st);
-  if (rc != SQLITE_DONE) throw std::runtime_error("rec_files 경로 갱신 실패");
-}
 
 store::SegmentRow segmentRow(const std::string& camera_id, int64_t file_id, const store::SegmentSummary& s) {
   store::SegmentRow r;
@@ -82,7 +67,6 @@ struct Recorder::Camera {
   nvr::StreamParams params;
   bool wait_idr = true;
   std::unique_ptr<store::BlockWriter> writer;
-  std::shared_ptr<kcrypto::AeadContext> aead;
   int64_t file_id = 0, file_start_us = 0, file_end_us = 0;
   std::string file_day;
   int64_t seg_start_us = 0, seg_target_us = 4'000'000;
@@ -136,6 +120,8 @@ void Recorder::start() {
     }
   }
   recover();
+  // 번호는 볼륨의 .nvb 이름까지 본 고수위 다음부터 — 시작 복구(고아 색인) 뒤에 만든다(PRD R2.3).
+  ids_ = std::make_unique<store::FileIdAllocator>(index_);
   std::lock_guard lk(mu_);
   for (auto& v : volumes_) {
     if (!v->online) continue;
@@ -325,29 +311,56 @@ void Recorder::stop() {
 }
 
 // 비정상 종료로 state=open 으로 남은 파일: 마지막으로 인덱스된 세그먼트 뒤부터 훑어 남은 세그먼트를 넣고 닫는다.
+store::KeyResolver Recorder::resolver() {
+  return [this](uint64_t id) -> std::shared_ptr<const store::DataKey> {
+    auto k = keys_.byId(static_cast<int64_t>(id));
+    if (!k) return nullptr;
+    auto d = std::make_shared<store::DataKey>();
+    d->key_id = id;
+    d->suite = static_cast<kc_suite>(k->suite);
+    d->day = static_cast<uint32_t>(std::stoul(k->day));
+    d->dek = std::move(k->dek);
+    return d;
+  };
+}
+
+// 시작 때 맞추기(PRD R2.3): 고아 .nvb 색인 · 파일이 없는 행 정리 · open 행 recoverFile · deleting 마저 지우기. offline 볼륨
+// (attachVolume 이 state 를 offline 으로 둔 볼륨)은 recindex 가 건너뛴다 — 볼륨이 붙을 때 다시 한다.
 void Recorder::recover() {
-  std::vector<int64_t> offline;  // offline 볼륨의 열린 파일은 볼륨이 붙을 때 복구한다(PRD R2.3)
-  for (const auto& v : volumes_)
-    if (!v->online) offline.push_back(v->id);
-  for (const auto& f : index_.files("open"))
-    if (std::find(offline.begin(), offline.end(), f.volume_id) == offline.end()) recoverFile(f);
+  const auto st = index_.reconcile(resolver());
+  {
+    std::lock_guard g(recovery_mu_);
+    recovery_ = st;
+  }
+  nlohmann::json files = nlohmann::json::array();
+  for (const auto& f : st.files)
+    files.push_back({{"file_id", f.file_id}, {"cam", f.camera_id}, {"state", f.state},
+                     {"truncated_bytes", f.truncated_bytes}, {"auth_failed", f.auth_failed}});
+  nvr::log::json({{"level", st.damaged || st.missing_rows ? "warn" : "info"},
+                  {"event", "rec.recover"},
+                  {"indexed", st.indexed},
+                  {"recovered", st.recovered},
+                  {"damaged", st.damaged},
+                  {"key_missing", st.key_missing},
+                  {"missing_rows", st.missing_rows},
+                  {"deletes_finished", st.deletes_finished},
+                  {"files", files}});
 }
 
 void Recorder::recoverFile(const store::FileRow& f) {
   {
-    std::string state = "closed";
+    std::string state = "recovered";
     int64_t end_us = f.end_us, size = f.size;
+    std::optional<int64_t> last_seq;
     size_t added = 0;
     try {
-      auto dk = keys_.byId(f.key_id);
-      if (!dk) throw std::runtime_error("DEK 가 없다(파기됨?)");
       uint64_t from = store::kFileHeaderSize;
       for (const auto& s : index_.segments(f.camera_id, f.stream, f.start_us, INT64_MAX)) {
         if (s.file_id != f.id) continue;
         from = std::max<uint64_t>(from, static_cast<uint64_t>(s.offset + s.length));
         end_us = std::max(end_us, s.end_us);
       }
-      auto r = store::recoverFile(fromUtf8(f.path), dk->aead.get(), from);
+      auto r = store::recoverFile(fromUtf8(f.path), resolver(), from);
       for (const auto& s : r.segments) {
         auto row = segmentRow(f.camera_id, f.id, s);
         row.stream = f.stream;
@@ -356,8 +369,10 @@ void Recorder::recoverFile(const store::FileRow& f) {
       }
       added = r.segments.size();
       size = static_cast<int64_t>(r.valid_end);
-      // 꼬리 잘림은 비정상 종료의 정상 결과이다. 가운데 레코드의 인증 실패는 손상이다.
-      if (r.auth_failed > 0) state = "damaged";
+      last_seq = r.last_seq;
+      // 꼬리 잘림은 비정상 종료의 정상 결과이다. 가운데 레코드의 인증 실패 · seq 틈은 손상이다.
+      if (r.auth_failed > 0 || r.seq_gaps > 0) state = "damaged";
+      else if (r.closed) state = "closed";
       nvr::log::json({{"msg", "녹화 파일 복구"}, {"cam", f.camera_id}, {"file_id", f.id}, {"segments", added},
                       {"truncated", r.truncated}, {"auth_failed", r.auth_failed}, {"state", state}});
     } catch (const std::exception& ex) {
@@ -365,7 +380,7 @@ void Recorder::recoverFile(const store::FileRow& f) {
       nvr::log::json({{"level", "error"}, {"msg", "녹화 파일 복구 실패"}, {"cam", f.camera_id}, {"file_id", f.id},
                       {"detail", ex.what()}});
     }
-    index_.updateFile(f.id, end_us, size, state);
+    index_.updateFile(f.id, end_us, size, state, last_seq);
   }
 }
 
@@ -610,34 +625,58 @@ bool Recorder::openSegment(Camera& cam, const nvr::Frame& f) {
   return true;
 }
 
+// 파일 열기 순서(PRD R2.3): ① DEK(keys.db FULL 커밋) ② file_id(FileIdAllocator — 볼륨 이름까지 본 고수위 다음) ③ 배타 생성 ·
+// 헤더(kdf 1 = KBKDF(DEK)) · fdatasync — 같은 이름이 있으면 덮어쓰지 않고 다음 번호(1,000번까지) ④ rec_files 행(open) 커밋.
+// ③ 뒤 ④ 전에 꺼지면 행 없는 파일이 남고 다음 시작의 reconcile 이 고아로 색인한다.
 void Recorder::openFile(Camera& cam, int64_t ts_us, uint16_t suite) {
   const std::string day = nvr::dayOf(ts_us);
-  auto dk = keys_.getOrCreate(cam.id, day, suite);
-  store::FileRow row;
-  row.camera_id = cam.id;
-  row.stream = 0;
-  row.volume_id = cam.vol->id;
-  row.key_id = dk.key_id;
-  row.start_us = row.end_us = ts_us;
-  row.size = store::kFileHeaderSize;
-  row.state = "open";
-  const int64_t id = index_.createFile(row);
-  cam.file_id = id;
-  cam.file_start_us = cam.file_end_us = ts_us;
-  cam.file_day = day;
-  const fs::path path = store::recFilePath(cam.vol->path, cam.id, day, static_cast<uint64_t>(id));
-  setFilePath(index_, id, path);
-  fs::create_directories(path.parent_path());
+  auto k = keys_.getOrCreate(store::DekScope::Rec, cam.id, day, suite);
+  auto dk = std::make_shared<store::DataKey>();
+  dk->key_id = static_cast<uint64_t>(k.key_id);
+  dk->suite = static_cast<kc_suite>(k.suite);
+  dk->day = static_cast<uint32_t>(std::stoul(day));
+  dk->dek = std::move(k.dek);
   store::FileHeaderInfo h;
   h.camera = *cam.uuid;
-  h.file_id = static_cast<uint64_t>(id);
-  h.key_id = static_cast<uint64_t>(dk.key_id);
+  h.key_id = dk->key_id;
   h.created_us = ts_us;
   h.stream = 0;
   h.node = opts_.node;
-  h.cipher_suite = dk.suite;
-  cam.writer = std::make_unique<store::BlockWriter>(path, h, dk.aead.get(), opts_.fsync);
-  cam.aead = dk.aead;
+  uint64_t id = 0;
+  fs::path path;
+  for (int attempt = 0;; ++attempt) {
+    id = ids_->next();
+    path = store::recFilePath(cam.vol->path, cam.id, day, id);
+    h.file_id = id;
+    try {
+      cam.writer = store::BlockWriter::create(path, h, dk, opts_.fsync);
+      break;
+    } catch (const store::FileExists&) {
+      // 이전 판 사본 DB · 지운 행 — 그 번호의 파일이 디스크에 있다. 덮어쓰지 않고 다음 번호로.
+      nvr::log::json({{"level", "warn"}, {"event", "rec.file_exists"}, {"cam", cam.id}, {"file_id", id}});
+      if (attempt >= 1000) throw;
+    }
+  }
+  store::FileRow row;
+  row.id = static_cast<int64_t>(id);
+  row.camera_id = cam.id;
+  row.stream = 0;
+  row.volume_id = cam.vol->id;
+  row.path = utf8Path(path);
+  row.key_id = k.key_id;
+  row.day = day;
+  row.start_us = row.end_us = ts_us;
+  row.size = static_cast<int64_t>(cam.writer->size());
+  row.state = "open";
+  try {
+    index_.createFile(row);
+  } catch (...) {
+    cam.writer.reset();  // 정상으로 닫힌 행 없는 파일 — 다음 시작의 reconcile 이 고아로 색인한다
+    throw;
+  }
+  cam.file_id = row.id;
+  cam.file_start_us = cam.file_end_us = ts_us;
+  cam.file_day = day;
 }
 
 void Recorder::closeSegment(Camera& cam, int64_t end_us) {
@@ -653,10 +692,9 @@ void Recorder::closeSegment(Camera& cam, int64_t end_us) {
 void Recorder::closeFile(Camera& cam, const char* state) {
   if (!cam.writer) return;
   if (cam.writer->inSegment()) closeSegment(cam, cam.last_ts + cam.last_dt);
-  cam.writer->close();
-  index_.updateFile(cam.file_id, cam.file_end_us, static_cast<int64_t>(cam.writer->size()), state);
+  const auto sum = cam.writer->close(store::CloseReason::Stop);
+  index_.updateFile(cam.file_id, cam.file_end_us, static_cast<int64_t>(sum.size), state, sum.last_seq);
   cam.writer.reset();
-  cam.aead.reset();
   cam.file_id = 0;
   cam.last_ts = 0;  // 다음 연결의 첫 프레임까지의 틈을 프레임 간격으로 잘못 재지 않게
 }
@@ -678,9 +716,9 @@ void Recorder::suspend(Volume& vol) {
 // 쓰던 파일을 닫지 않고 놓는다. 행은 open 으로 남아(보존이 지우지 않는다) 쓰기가 다시 되면 recoverFile 로 닫는다.
 void Recorder::abandon(Camera& cam) {
   if (cam.file_id) cam.vol->abandoned.push_back(cam.file_id);
-  // 소멸자가 닫기를 한 번 더 시도하고 실패는 삼킨다.
+  // 닫기를 시도하지 않는다(FILE_END 없이) — 복귀 뒤 recoverFile 이 닫는다.
+  if (cam.writer) cam.writer->abandon();
   cam.writer.reset();
-  cam.aead.reset();
   cam.file_id = 0;
   cam.last_ts = 0;
   cam.wait_idr = true;
@@ -701,7 +739,22 @@ void Recorder::fail(Camera& cam, const std::exception& ex) {
     auth::cryptoCheck("encrypt", ke->rc());
   else if (kc_get_state() == KC_STATE_ERROR)
     auth::cryptoCheck("encrypt", KC_ERR_STATE);
+  // 버리기(abandon — FILE_END 없이)는 암호 모듈 ERROR · 볼륨 장애(닫기조차 실패)에만. 그 밖의 실패는 정상으로 닫아 본다.
+  if (cam.writer && cryptoApproved()) {
+    try {
+      closeFile(cam);
+      cam.wait_idr = true;
+      return;
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "error"}, {"cam", cam.id}, {"msg", "녹화 파일을 닫지 못해 버린다"}, {"detail", e.what()}});
+    }
+  }
   abandon(cam);
+}
+
+store::ScanStats Recorder::startupRecovery() {
+  std::lock_guard g(recovery_mu_);
+  return recovery_;
 }
 
 bool Recorder::selfTest(std::string* detail) {
