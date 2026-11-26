@@ -548,6 +548,38 @@ class IdleGuardTest(unittest.TestCase):
         self.assertEqual(started, [], "사용자 사용 중이면 클라이언트를 띄우지 않는다")
 
 
+class UiaInputGuardTest(unittest.TestCase):
+    """U-014 진단: Qt 는 UIA 값 넣기를 키 입력으로 바꿔 마지막 입력 시각을 바꾼다 — 도구 자신의 입력으로 세야 한다."""
+    def test_uia_value_is_own_input(self):
+        c = FakeClock(last_input=0)
+        s, backend = session()
+        s.guard = c.guard()
+        s.guard.start()
+        c.now += 3_000
+        act = backend.act
+
+        def act_as_input(el, pattern, *args):
+            r = act(el, pattern, *args)
+            c.input()  # UIA SetValue 가 키 입력으로 들어가 GetLastInputInfo 가 바뀐다
+            return r
+        backend.act = act_as_input
+        self.assertEqual(s.type("hi", "memo")["method"], "uia:value")
+        c.now += 2_000
+        s.guard.check()  # 도구 자신의 UIA 조작은 사람 입력이 아니다
+
+    def test_human_input_blocks_uia_action(self):
+        c = FakeClock(last_input=0)
+        s, backend = session()
+        s.guard = c.guard()
+        s.guard.start()
+        c.now += 3_000
+        c.input()
+        c.now += 1_000
+        with self.assertRaises(core.UserActive):
+            s.type("hi", "memo")
+        self.assertFalse([e for e in backend.log if e[0] == "act"], "사람 입력 뒤에는 UIA 조작도 하지 않는다")
+
+
 class AttachGuardTest(unittest.TestCase):
     """리뷰 F1: attach 로 붙는 길도 사람 입력 감시를 지나야 한다(도중 입력이면 앱은 닫지 않고 떼기만)."""
     def setUp(self):

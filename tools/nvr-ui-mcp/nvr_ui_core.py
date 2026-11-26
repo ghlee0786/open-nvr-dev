@@ -428,9 +428,15 @@ class Session:
         """실제 마우스 · 키보드 입력. 보내기 직전에 사람 입력이 없었는지 보고, 보낸 뒤 기준점을 옮긴다(자기 입력은 세지 않음)."""
         if self.guard:
             self.guard.check()
-        send()
+        result = send()
         if self.guard:
             self.guard.own()
+        return result
+
+    def _act(self, element, pattern, *args):
+        """UIA 조작(값 넣기 · 누르기 · 고르기 · 펼치기 · 포커스). Qt 는 UIA 값 넣기를 키 입력으로 바꿔 넣어 마지막 입력 시각이
+        바뀐다(U-014 진단: type loginUser 에서만 바뀜) — 실제 입력과 같이 직전에 사람 입력을 보고, 뒤에 기준점을 옮긴다."""
+        return self._own_input(lambda: self.backend.act(element, pattern, *args))
 
     def _mouse(self, node: Node, action: str, to: Node | None = None):
         with self.lock:
@@ -449,7 +455,7 @@ class Session:
         for pattern in ("invoke", "toggle", "select"):
             if pattern in i.patterns:
                 try:
-                    self.backend.act(node.element, pattern)
+                    self._act(node.element, pattern)
                     return {"method": f"uia:{pattern}", "ref": node.ref}
                 except Unsupported:
                     pass
@@ -469,14 +475,14 @@ class Session:
         # UIA Value 는 칸의 글을 통째로 바꾼다(드라이버 type 은 이어 친다 — 빈 칸에 칠 때는 같다)
         if node and "value" in node.info.patterns and not node.info.readonly:
             try:
-                self.backend.act(node.element, "value", text)
+                self._act(node.element, "value", text)
                 return {"method": "uia:value", "ref": node.ref}
             except Unsupported:
                 pass
         with self.lock:
             self.backend.foreground(self._top_window(node).hwnd)
             if node:
-                self.backend.act(node.element, "focus")
+                self._act(node.element, "focus")
             self._own_input(lambda: self.backend.type_text(text))
         return {"method": "keyboard"}
 
@@ -490,7 +496,7 @@ class Session:
         with self.lock:
             self.backend.foreground(self._top_window(node).hwnd)
             if node:
-                self.backend.act(node.element, "focus")
+                self._act(node.element, "focus")
             for vks in chords:
                 self._own_input(lambda vks=vks: self.backend.press_keys(vks))
         return {"method": "keyboard"}
@@ -503,7 +509,7 @@ class Session:
         else:
             if "expand" in node.info.patterns:
                 try:
-                    self.backend.act(node.element, "expand")
+                    self._act(node.element, "expand")
                 except Unsupported:
                     pass
             nodes = walk(self.backend, self.pid)
@@ -516,7 +522,7 @@ class Session:
         for pattern in ("select", "invoke"):
             if pattern in item.info.patterns:
                 try:
-                    self.backend.act(item.element, pattern)
+                    self._act(item.element, pattern)
                     return {"method": f"uia:{pattern}", "ref": item.ref}
                 except Unsupported:
                     pass
