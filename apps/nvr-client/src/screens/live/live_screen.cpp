@@ -248,6 +248,16 @@ LiveScreen::LiveScreen(const ScreenContext& ctx, LivePage* page, QObject* parent
   tiles_timer_.start();
 
   connect(rotation_, &TabRotation::statusChanged, this, &LiveScreen::refreshTabStatus);
+  if (ctx_.windows) {  // 분리 창도 각자 순환(S2-06)
+    monitors::WindowManager* w = ctx_.windows;
+    rotation_->setWindows({[w] {
+                             QStringList out;
+                             for (const monitors::WindowState& s : w->windows())
+                               if (s.open) out << qs(s.spec.tab);
+                             return out;
+                           },
+                           [w](const QString& from, const QString& to) { return w->retarget(from, to); }});
+  }
   if (ctx_.live) {
     connect(rotation_, &TabRotation::prefetchRequested, this, &LiveScreen::prefetchTab);
     connect(rotation_, &TabRotation::prefetchEnded, ctx_.live, &app::AppLiveSource::cancelPrefetch);
@@ -523,6 +533,7 @@ void LiveScreen::onSessionState() {
 void LiveScreen::onSse(const net::SseEvent& ev) {
   if (ev.event != QLatin1String("event")) return;
   if (auto e = liveEventFromJson(ev.data)) events_->addEvent(*e);
+  rotation_->noteEvent();  // S2-06 「이벤트가 오면 멈춤」
 }
 
 void LiveScreen::fetchCameras() {

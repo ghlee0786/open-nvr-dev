@@ -19,6 +19,14 @@ bool pauseOnInput(const layout::Layout& l) {
   return v == live->end() || !v->is_boolean() || v->get<bool>();
 }
 
+// 그리드 편집의 「분리 창도 각자 순환」(grid_draft.cpp 와 같은 키 · 기본값 끔)
+bool rotateWindowsOf(const layout::Layout& l) {
+  const auto live = l.extra.find("live");
+  if (live == l.extra.end() || !live->is_object()) return false;
+  const auto v = live->find("rotate_windows");
+  return v != live->end() && v->is_boolean() && v->get<bool>();
+}
+
 }  // namespace
 
 TabRotation::TabRotation(layout::LayoutModel* model, QObject* parent) : QObject(parent), model_(model) {
@@ -34,6 +42,7 @@ TabRotation::TabRotation(layout::LayoutModel* model, QObject* parent) : QObject(
   connect(model_, &layout::LayoutModel::changed, this, [this] {
     if (enabled() && !was_enabled_) {  // 순환을 켜는 입력이 곧바로 멈추지 않게
       input_hold_ = 0;
+      event_hold_ = 0;
       after_alarm_ = false;
     }
     was_enabled_ = enabled();
@@ -54,9 +63,16 @@ bool TabRotation::inputHeld() const {
   return enabled() && input_hold_ > 0 && (after_alarm_ || pauseOnInput(model_->layout()));
 }
 
+bool TabRotation::eventHeld() const { return enabled() && event_hold_ > 0 && model_->layout().pause_on_event; }
+
+bool TabRotation::rotateWindows() const { return rotateWindowsOf(model_->layout()) && windows_.tabs && windows_.retarget; }
+
+QStringList TabRotation::windowTabs() const { return rotateWindows() ? windows_.tabs() : QStringList{}; }
+
 QString TabRotation::statusText() const {
   if (!enabled()) return {};
   if (held()) return QStringLiteral("순환 멈춤 · 심각 알람 처리 대기");
+  if (eventHeld()) return QStringLiteral("순환 멈춤 · 이벤트 · %1초 뒤 재개").arg(event_hold_);
   if (inputHeld()) return QStringLiteral("순환 멈춤 · 입력 없으면 %1초 뒤 재개").arg(input_hold_);
   return QStringLiteral("다음 탭까지 %1초").arg(std::max(0, remaining_));
 }
@@ -76,6 +92,13 @@ void TabRotation::setAlarmPending(bool pending) {
 void TabRotation::noteInput() {
   input_hold_ = kInputHoldS;
   if (!inputHeld()) return;
+  cancelPrefetch();
+  emitStatus();
+}
+
+void TabRotation::noteEvent() {
+  if (!enabled() || !model_->layout().pause_on_event) return;
+  event_hold_ = kEventHoldS;
   cancelPrefetch();
   emitStatus();
 }
@@ -107,20 +130,51 @@ void TabRotation::restart() {
   emitStatus();
 }
 
-QString TabRotation::nextTab() const {
+QString TabRotation::nextTab() const { return nextFreeTab(qs(model_->layout().active_tab), windowTabs()); }
+
+QString TabRotation::nextFreeTab(const QString& from, const QStringList& used) const {
   const auto& tabs = model_->layout().tabs;
   const int n = static_cast<int>(tabs.size());
   int at = 0;
-  while (at < n && tabs[static_cast<size_t>(at)].id != model_->layout().active_tab) ++at;
+  while (at < n && qs(tabs[static_cast<size_t>(at)].id) != from) ++at;
   for (int step = 1; step < n; ++step) {
     const layout::Tab& next = tabs[static_cast<size_t>((at + step) % n)];
-    if (next.in_rotation) return qs(next.id);
+    if (next.in_rotation && !used.contains(qs(next.id))) return qs(next.id);
   }
   return {};
 }
 
+void TabRotation::tickWindows() {
+  if (!rotateWindows()) {
+    window_remaining_.clear();
+    return;
+  }
+  QStringList used = windows_.tabs();
+  const QStringList open = used;
+  used << qs(model_->layout().active_tab);
+  QHash<QString, int> left;
+  for (const QString& from : open) {
+    const layout::Tab* t = model_->tab(from);
+    if (!t || !t->in_rotation) continue;  // 순환에서 뺀 탭을 띄운 창은 그대로
+    const int now = window_remaining_.value(from, std::max(1, t->dwell_s)) - 1;
+    if (now > 0) {
+      left[from] = now;
+      continue;
+    }
+    const QString to = nextFreeTab(from, used);
+    if (to.isEmpty() || !windows_.retarget(from, to)) {
+      left[from] = std::max(1, t->dwell_s);
+      continue;
+    }
+    used.removeOne(from);
+    used << to;
+    left[to] = std::max(1, model_->tab(to)->dwell_s);
+  }
+  window_remaining_ = left;
+}
+
 void TabRotation::maybePrefetch() {
-  if (!enabled() || held() || inputHeld() || !prefetch_tab_.isEmpty() || remaining_ > kPrefetchLeadS) return;
+  if (!enabled() || held() || inputHeld() || eventHeld() || !prefetch_tab_.isEmpty() || remaining_ > kPrefetchLeadS) return;
   prefetch_tab_ = nextTab();
   if (!prefetch_tab_.isEmpty()) emit prefetchRequested(prefetch_tab_);
 }
@@ -139,9 +193,11 @@ void TabRotation::tick() {
     emit prefetchEnded();
   }
   if (!enabled()) return;
-  const bool input_held = inputHeld();
+  const bool input_held = inputHeld(), event_held = eventHeld();
   if (input_hold_ > 0 && --input_hold_ == 0) after_alarm_ = false;
-  if (held() || input_held) return emitStatus();
+  if (event_hold_ > 0) --event_hold_;
+  if (held() || input_held || event_held) return emitStatus();
+  tickWindows();  // 창이 먼저 — 메인은 그 뒤 창에 떠 있는 탭을 건너뛴다
   if (--remaining_ > 0) {
     maybePrefetch();
     emitStatus();
