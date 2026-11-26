@@ -17,11 +17,33 @@ namespace {
 
 constexpr std::array<uint8_t, 4> kMagic = {'N', 'V', 'S', 'N'};
 constexpr uint8_t kVersion = 1;
-// magic 4 · ver 1 · suite 1 · key_id 8 · nonce 12 · tag 16 · content_type 길이 1
-constexpr size_t kHeadFixed = 4 + 1 + 1 + 8 + 12 + 16 + 1;
+// magic 4 · ver 1 · suite 1 · key_id 8 · salt 32 · nonce 12 · tag 16 · content_type 길이 1
+constexpr size_t kSaltAt = 14, kNonceAt = 46, kTagAt = 58, kCtLenAt = 74;
+constexpr size_t kHeadFixed = 75;
+constexpr char kLabel[] = "nvr-snap/1";
 
 std::string aadOf(const nvr::dto::Event& ev, const std::string& content_type) {
   return "nvr-snap/1/" + ev.camera_id + "/" + ev.id + "/" + content_type;
+}
+
+// 파일 키 = KBKDF-HMAC-SHA256(DEK, label "nvr-snap/1", context = 카메라 ‖ 이벤트 ‖ content_type(각 u8 길이 + 바이트) ‖ salt32)
+// — DEK 는 키 유도 키로만 쓰고(PRD R2 · .nvb 와 같은 규칙) 파일 키는 kcrypto 밖으로 꺼내지 않는다.
+struct FileKey {
+  kc_aead_ctx* ctx = nullptr;
+  ~FileKey() { kc_aead_free(ctx); }
+};
+
+bool deriveFileKey(FileKey& k, uint16_t suite, const kcrypto::SecretBytes& dek, const nvr::dto::Event& ev,
+                   const std::string& content_type, const uint8_t* salt) {
+  std::vector<uint8_t> ctx;
+  for (const std::string* f : {&ev.camera_id, &ev.id, &content_type}) {
+    if (f->size() > 255) return false;
+    ctx.push_back(static_cast<uint8_t>(f->size()));
+    ctx.insert(ctx.end(), f->begin(), f->end());
+  }
+  ctx.insert(ctx.end(), salt, salt + 32);
+  return kc_aead_new_derived(static_cast<kc_suite>(suite), dek.data(), dek.size(), reinterpret_cast<const uint8_t*>(kLabel),
+                             sizeof(kLabel) - 1, ctx.data(), ctx.size(), &k.ctx) == KC_OK;
 }
 
 bool validSuite(uint16_t s) { return s == KC_SUITE_ARIA256_GCM || s == KC_SUITE_LEA256_GCM; }
@@ -37,20 +59,25 @@ std::optional<fs::path> writeEventSnapshot(nvr::store::KeyRing& keys, const fs::
     throw std::invalid_argument("이벤트 스냅샷: 카메라 · 이벤트 · 바이트 · content_type · suite 가 틀렸다");
   const std::string day = nvr::dayOf(ev.start_us);
   const auto key = keys.getOrCreate(nvr::store::DekScope::Clip, ev.camera_id, day, suite, ev.id);
+  std::array<uint8_t, 32> salt{};
   std::array<uint8_t, 12> nonce{};
-  if (kc_random(nonce.data(), nonce.size()) != KC_OK) throw std::runtime_error("이벤트 스냅샷: kc_random 실패");
+  if (kc_random(salt.data(), salt.size()) != KC_OK || kc_random(nonce.data(), nonce.size()) != KC_OK)
+    throw std::runtime_error("이벤트 스냅샷: kc_random 실패");
+  FileKey fk;
+  if (!deriveFileKey(fk, key.suite, key.dek, ev, content_type, salt.data()))
+    throw std::runtime_error("이벤트 스냅샷: 파일 키 유도 실패(암호 모듈 상태 확인)");
   const std::string aad = aadOf(ev, content_type);
   std::vector<uint8_t> ct(data.size());
   std::array<uint8_t, 16> tag{};
-  if (kc_aead_encrypt(static_cast<kc_suite>(key.suite), key.dek.data(), nonce.data(),
-                      reinterpret_cast<const uint8_t*>(aad.data()), aad.size(), data.data(), data.size(), ct.data(),
-                      tag.data()) != KC_OK)
+  if (kc_aead_seal(fk.ctx, nonce.data(), reinterpret_cast<const uint8_t*>(aad.data()), aad.size(), data.data(), data.size(),
+                   ct.data(), tag.data()) != KC_OK)
     throw std::runtime_error("이벤트 스냅샷: 암호화 실패(암호 모듈 상태 확인)");
 
   std::vector<uint8_t> out(kMagic.begin(), kMagic.end());
   out.push_back(kVersion);
   out.push_back(static_cast<uint8_t>(key.suite));
   for (int i = 0; i < 8; ++i) out.push_back(static_cast<uint8_t>(static_cast<uint64_t>(key.key_id) >> (8 * i)));
+  out.insert(out.end(), salt.begin(), salt.end());
   out.insert(out.end(), nonce.begin(), nonce.end());
   out.insert(out.end(), tag.begin(), tag.end());
   out.push_back(static_cast<uint8_t>(content_type.size()));
@@ -80,9 +107,10 @@ std::optional<EventSnapshotData> readEventSnapshot(nvr::store::KeyRing& keys, co
   const uint16_t suite = b[5];
   uint64_t key_id = 0;
   for (int i = 0; i < 8; ++i) key_id |= static_cast<uint64_t>(b[6 + i]) << (8 * i);
-  const uint8_t* nonce = b.data() + 14;
-  const uint8_t* tag = b.data() + 26;
-  const size_t ct_len = b[42];
+  const uint8_t* salt = b.data() + kSaltAt;
+  const uint8_t* nonce = b.data() + kNonceAt;
+  const uint8_t* tag = b.data() + kTagAt;
+  const size_t ct_len = b[kCtLenAt];
   if (b.size() < kHeadFixed + ct_len) return std::nullopt;
   EventSnapshotData out;
   out.content_type.assign(reinterpret_cast<const char*>(b.data() + kHeadFixed), ct_len);
@@ -92,10 +120,12 @@ std::optional<EventSnapshotData> readEventSnapshot(nvr::store::KeyRing& keys, co
   if (!key || key->scope != nvr::store::DekScope::Clip || key->ref != ev.id || key->camera_id != ev.camera_id ||
       key->suite != suite)
     return std::nullopt;
+  FileKey fk;
+  if (!deriveFileKey(fk, suite, key->dek, ev, out.content_type, salt)) return std::nullopt;
   const std::string aad = aadOf(ev, out.content_type);
   out.data.resize(b.size() - body);
-  if (kc_aead_decrypt(static_cast<kc_suite>(suite), key->dek.data(), nonce, reinterpret_cast<const uint8_t*>(aad.data()),
-                      aad.size(), b.data() + body, out.data.size(), out.data.data(), tag) != KC_OK)
+  if (kc_aead_open(fk.ctx, nonce, reinterpret_cast<const uint8_t*>(aad.data()), aad.size(), b.data() + body,
+                   out.data.size(), out.data.data(), tag) != KC_OK)
     return std::nullopt;
   return out;
 }

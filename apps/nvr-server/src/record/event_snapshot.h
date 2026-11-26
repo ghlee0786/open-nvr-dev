@@ -1,6 +1,7 @@
 #pragma once
 // 이벤트 스냅샷 저장소(PRD R6 — 카메라 JPEG, 없으면 IDR 원본을 이벤트 클립과 같은 DEK(scope clip)로 암호화한다).
-// 파일 <root>/events/<yyyymmdd>/<event_id>.snap — 머리(형식 · suite · key_id · nonce · tag · content_type) + 암호문.
+// 파일 <root>/events/<yyyymmdd>/<event_id>.snap — 머리(형식 · suite · key_id · salt32 · nonce · tag · content_type) + 암호문.
+// DEK 는 키 유도 키로만 쓴다: 파일 키 = KBKDF(DEK, "nvr-snap/1", 카메라 ‖ 이벤트 ‖ content_type ‖ salt32)(kc_aead_new_derived).
 // AAD 는 "nvr-snap/1/<camera>/<event>/<content_type>" 라 다른 이벤트 · 카메라 자리로 옮긴 파일은 열리지 않는다.
 // 암호 연산은 kcrypto C API 로만 한다. 날짜는 서버 시계 기준 이벤트 시각(start_us)의 UTC 날짜다.
 #include <cstdint>

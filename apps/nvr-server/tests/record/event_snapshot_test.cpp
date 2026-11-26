@@ -70,6 +70,23 @@ TEST(EventSnapshot, TamperMoveShredAndMissingAreNotReadable) {
   ev.snapshot_path = u8(*path);
   ASSERT_TRUE(readEventSnapshot(*env.keys, ev));
 
+  // DEK 를 kc_aead 키로 직접 써서는 풀리지 않는다 — 파일 키는 KBKDF 로 유도한다(리뷰 ed5d M1 · PRD R2 키 분리)
+  {
+    const std::string b = readAll(*path);
+    const size_t ct_len = static_cast<uint8_t>(b[74]), body = 75 + ct_len;
+    uint64_t key_id = 0;
+    for (int i = 0; i < 8; ++i) key_id |= static_cast<uint64_t>(static_cast<uint8_t>(b[6 + i])) << (8 * i);
+    const auto key = env.keys->byId(static_cast<int64_t>(key_id));
+    ASSERT_TRUE(key);
+    const std::string aad = "nvr-snap/1/" + ev.camera_id + "/" + ev.id + "/image/jpeg";
+    std::vector<uint8_t> pt(b.size() - body);
+    EXPECT_NE(kc_aead_decrypt(KC_SUITE_ARIA256_GCM, key->dek.data(), reinterpret_cast<const uint8_t*>(b.data() + 46),
+                              reinterpret_cast<const uint8_t*>(aad.data()), aad.size(),
+                              reinterpret_cast<const uint8_t*>(b.data() + body), pt.size(), pt.data(),
+                              reinterpret_cast<const uint8_t*>(b.data() + 58)),
+              KC_OK);
+  }
+
   // 다른 이벤트(같은 카메라)의 자리로 파일을 옮겨도 열리지 않는다 — DEK ref · AAD 가 이벤트에 묶여 있다
   auto other = event("cam-1", ev.start_us);
   other.snapshot_path = ev.snapshot_path;
