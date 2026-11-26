@@ -444,6 +444,18 @@ TEST_F(ClusterTest, LongPollWaitsForNewEntryAndRecordsAck) {
   auto hb = peertest::peerCall(as_b, a_.peer_port, "node-a", "GET", "/api/v1/cluster/heartbeat").body;
   EXPECT_EQ(hb["acked_seq"], last);
   EXPECT_EQ(a_.cluster->status()["peers"][0]["heartbeat_failures"], 0);  // oplog 당기기는 peer_down 근거가 아님
+
+  // 종료(stop)는 기다리는 롱 폴링을 바로 깨운다 — 서버 종료가 노드 간 API 를 멈출 때 wait_ms 만큼 묶이지 않게(리뷰2 MINOR 2)
+  const int64_t now_seq = a_.db->lastSeq();
+  auto parked = std::async(std::launch::async, [&] {
+    return peertest::peerCall(as_b, a_.peer_port, "node-a", "GET",
+                              "/api/v1/cluster/oplog?after=" + std::to_string(now_seq) + "&wait_ms=5000");
+  });
+  ASSERT_TRUE(waitFor([&] { return a_.cluster->status()["peers"][0].value("acked_seq", int64_t{-1}) == now_seq; }));
+  a_.cluster->stop();
+  EXPECT_TRUE(waitFor([&] { return parked.wait_for(std::chrono::seconds(0)) == std::future_status::ready; },
+                      std::chrono::seconds(2)));
+  EXPECT_EQ(parked.get().status, 200);
 }
 
 TEST_F(ClusterTest, StandbyRejectsWrites) {
