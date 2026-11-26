@@ -1849,4 +1849,33 @@ TEST_F(ClusterTest, GatePassesRemainingTimeToWitnessHold) {
   to_a_->cut = false;
 }
 
+// 첫 빌드에서 찾은 가용성 결함(C7): 보관함 항목 하나를 다시 적다 실패해도(지금 행과 UNIQUE 충돌 등) 승격은 끝난다 —
+// 그 항목은 건너뛰고(skipped) 감사 cluster.holds_incomplete · status holds_warning 으로 드러낸다. 나머지 항목은 다시 적는다.
+// 고치기 전에는 예외가 승격 바퀴를 끝내(round_failed) 임대만 다시 잡으며 Active 가 되지 못했다.
+TEST_F(ClusterTest, HoldRewriteFailureSkipsEntryAndPromotionContinues) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitSynced());
+  const auto as_a = pki_.tls("node-a");
+  auto post = [&](int64_t seq, const json& row) {
+    const json entry = {{"seq", seq}, {"epoch", 1}, {"ts_us", 1}, {"table", "users"}, {"op", "upsert"},
+                        {"pk", {{"id", row["id"]}}}, {"json", row}, {"class", "security"}};
+    const std::string text = "nvr-hold/1/" + std::to_string(seq) + "|" + json::array({entry}).dump();
+    const json body = {{"node", "node-a"}, {"epoch", 1}, {"seq", seq},
+                       {"blob", nvr::base64Encode(std::vector<uint8_t>(text.begin(), text.end()))}};
+    return peertest::peerCall(as_a, witness_.port, kWitnessId, "POST", "/api/v1/witness/hold", body.dump()).status;
+  };
+  ASSERT_EQ(post(100000, {{"id", "u-clash"}, {"username", "admin"}}), 200);  // 다른 id · 같은 username — 다시 적으면 UNIQUE
+  ASSERT_EQ(post(100001, {{"id", "u-fine"}, {"username", "fine"}}), 200);
+  a_.down();
+  ASSERT_TRUE(waitFor([&] { return b_.active(); }));
+  EXPECT_TRUE(b_.has("users", "u-fine"));
+  EXPECT_FALSE(b_.has("users", "u-clash"));
+  EXPECT_TRUE(b_.audited("cluster.holds_incomplete"));
+  const json w = b_.cluster->status()["holds_warning"];
+  ASSERT_TRUE(w.is_object()) << b_.cluster->status().dump();
+  EXPECT_EQ(w["skipped"], 1);
+  EXPECT_EQ(w["rewritten"], 1);
+  EXPECT_TRUE(holdsFor([&] { return b_.active() && b_.cluster->epoch() == 2; }, std::chrono::milliseconds(kHeartbeatMs * 5)));
+}
+
 }  // namespace
