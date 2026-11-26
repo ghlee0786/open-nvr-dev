@@ -741,3 +741,95 @@ TEST_F(OnvifProbeTest, NtpRouteSetsCameraNtpWithManagePermissionAndAudit) {
   EXPECT_EQ(results, (std::multiset<std::string>{"ok/", "ok/", "failed/auth", "failed/rejected"})) << rows.dump();
   api.stop();
 }
+
+// S9-2: POST /discovery/encoder — 조사 화면의 GOP 권고 적용 · 되돌리기(camera.manage). 카메라의 인코더 설정을 읽어 GovLength 만
+// 바꿔 그대로 돌려보낸다 — Media2(GetVideoEncoderConfigurations → SetVideoEncoderConfiguration, GovLength 속성) ·
+// Media1(GetProfile → SetVideoEncoderConfiguration ForcePersistence, 코덱 하위 GovLength). 응답의 스키마 접두사가 달라도(sch)
+// 네임스페이스로 옮긴다. 실패는 502 camera_failed{reason} 만, 성공 · 실패 모두 감사.
+TEST_F(OnvifProbeTest, EncoderRouteSetsGovLengthOnMedia2AndMedia1) {
+  constexpr const char* kAdminPw = "Adm1n!pass";
+  constexpr const char* kMonPw = "Mon1tor!pass";
+  auth::AuthService auth(*db_, auth::AuthOptions{1000});
+  auth.bootstrapAdmin(kAdminPw);
+  dto::User mon;
+  mon.id = "u-mon";
+  mon.username = "monitor1";
+  mon.roles = {"role-monitor"};
+  db::UserRepo(*db_).put(mon, auth.hashPassword(kMonPw));
+  auto audit = auth::AuditLog::open(dir_.path() / "audit.db", std::vector<uint8_t>(32, 0x42), auditOptions());
+  onvif::OnvifManager mgr(*db_, &secrets_);
+  mgr.setSecurity(false, audit.get());
+  FakeDevice hik("hikvision"), dahua("dahua");
+  api::ApiServer api(auth);
+  onvif::registerRoutes(api, mgr);
+  ASSERT_TRUE(api.start("127.0.0.1", nvr::test::allocatePort()));
+  auto admin = auth.login("admin", kAdminPw, "127.0.0.1", nullptr);
+  auto monitor = auth.login("monitor1", kMonPw, "127.0.0.1", nullptr);
+  ASSERT_TRUE(admin && monitor);
+  auto post = [&](const std::string& token, const json& body) {
+    httplib::Client cli("127.0.0.1", api.port());
+    cli.set_read_timeout(60);
+    auto r = cli.Post("/api/v1/discovery/encoder", {{"Authorization", "Bearer " + token}}, body.dump(), "application/json");
+    return std::make_pair(r ? r->status : 0, r ? json::parse(r->body, nullptr, false) : json());
+  };
+  const json in{{"host", "127.0.0.1"}, {"port", hik.port()}, {"username", kUser}, {"password", kPass},
+                {"profile", "Profile_1"}, {"gov", 25}};
+
+  EXPECT_EQ(post(monitor->first, in).first, 403);
+  EXPECT_TRUE(hik.lastBody("tr2:SetVideoEncoderConfiguration").empty());
+
+  // Media2 — 프로파일의 인코더 설정을 읽어 GovLength 속성만 바꿔 보낸다
+  auto [st, out] = post(admin->first, in);
+  ASSERT_EQ(st, 200) << out.dump();
+  EXPECT_EQ(out["profile"], "Profile_1");
+  EXPECT_EQ(out["gov"], 25);
+  EXPECT_NE(hik.lastBody("tr2:GetVideoEncoderConfigurations").find("<tr2:ProfileToken>Profile_1</tr2:ProfileToken>"),
+            std::string::npos);
+  const std::string set2 = hik.lastBody("tr2:SetVideoEncoderConfiguration");
+  EXPECT_NE(set2.find("<tr2:Configuration "), std::string::npos) << set2;
+  EXPECT_NE(set2.find("GovLength=\"25\""), std::string::npos) << set2;
+  EXPECT_NE(set2.find("token=\"VideoEncoderToken_1\""), std::string::npos) << set2;
+  EXPECT_NE(set2.find("<tt:Encoding>H265</tt:Encoding>"), std::string::npos) << set2;  // 나머지는 그대로
+  EXPECT_NE(set2.find("<tt:BitrateLimit>4096</tt:BitrateLimit>"), std::string::npos) << set2;
+
+  // Media1(GetServices 에 media2 없음) — 코덱 하위 GovLength 를 바꾸고 ForcePersistence. sch: 접두사는 tt: 로
+  json m1 = in;
+  m1["port"] = dahua.port();
+  m1["profile"] = "MediaProfile00000";
+  m1["gov"] = 20;
+  auto [s1, o1] = post(admin->first, m1);
+  ASSERT_EQ(s1, 200) << o1.dump();
+  EXPECT_EQ(o1["gov"], 20);
+  const std::string set1 = dahua.lastBody("trt:SetVideoEncoderConfiguration");
+  EXPECT_NE(set1.find("<trt:Configuration token=\"00000\">"), std::string::npos) << set1;
+  EXPECT_NE(set1.find("<tt:H264><tt:GovLength>20</tt:GovLength><tt:H264Profile>High</tt:H264Profile></tt:H264>"),
+            std::string::npos)
+      << set1;
+  EXPECT_NE(set1.find("<trt:ForcePersistence>true</trt:ForcePersistence>"), std::string::npos) << set1;
+  EXPECT_EQ(set1.find("sch:"), std::string::npos) << set1;
+
+  // 값 검사 — 카메라에 보내지 않고 400
+  for (const json& bad : {json{{"gov", 0}}, json{{"gov", 1001}}, json{{"gov", "25"}}, json{{"profile", ""}}}) {
+    json b = in;
+    b.update(bad);
+    EXPECT_EQ(post(admin->first, b).first, 400) << bad.dump();
+  }
+
+  // 카메라 인증 실패 — 사유 코드만
+  json wrong = in;
+  wrong["password"] = "wrong";
+  auto [ws, wout] = post(admin->first, wrong);
+  EXPECT_EQ(ws, 502);
+  EXPECT_EQ(wout["error"]["code"], "camera_failed") << wout.dump();
+  EXPECT_EQ(wout["error"]["details"]["reason"], "auth");
+  EXPECT_EQ(wout.dump().find("Sender not Authorized"), std::string::npos) << wout.dump();
+
+  auth::AuditQuery q;
+  q.action = "discovery.encoder";
+  auto rows = audit->list(q);
+  std::multiset<std::string> results;
+  for (const auto& r : rows)
+    results.insert(r["result"].get<std::string>() + "/" + (r["reason"].is_string() ? r["reason"].get<std::string>() : ""));
+  EXPECT_EQ(results, (std::multiset<std::string>{"ok/", "ok/", "failed/auth"})) << rows.dump();
+  api.stop();
+}
