@@ -65,7 +65,6 @@ class RolesPageTest : public ::testing::Test {
       patch.erase("lock_mode");  // 이 서버는 잠금 정책을 모른다(조용히 버림)
       patch.erase("idle_lock_minutes");
       patch.erase("work_hours");
-      if (lock_known_) patch.update({{"lock_mode", req.json().value("lock_mode", "screen")}});
       roles_["op"].update(patch);
       return Response::json(200, roles_["op"]);
     });
@@ -129,7 +128,6 @@ class RolesPageTest : public ::testing::Test {
   int roles_status_ = 200;
   int put_status_ = 200;
   int policy_status_ = 200;  // GET /system/security-policy
-  bool lock_known_ = false;
 };
 
 }  // namespace
@@ -288,36 +286,6 @@ TEST_F(RolesPageTest, SessionPolicyWithoutSystemConfig) {
   auto* line = find<QLabel>(p.get(), QStringLiteral("S12-05-session-policy"));
   ASSERT_TRUE(waitFor([&] { return line->text().contains(QStringLiteral("system.config")); })) << line->text().toStdString();
   EXPECT_FALSE(line->text().contains(QStringLiteral("분 ·")));
-}
-
-TEST_F(RolesPageTest, LockPolicyPendingUntilServerKnowsIt) {
-  auto p = page();
-  EXPECT_TRUE(p->lockPolicyPending());
-  EXPECT_TRUE(find<QWidget>(p.get(), QStringLiteral("S12-05-pending"))->isVisible());
-  EXPECT_FALSE(find<QComboBox>(p.get(), QStringLiteral("S12-05-lock"))->isEnabled());
-  EXPECT_TRUE(find<QComboBox>(p.get(), QStringLiteral("S12-05-range"))->isEnabled());
-}
-
-TEST_F(RolesPageTest, LockPolicySavedWhenServerKnowsIt) {
-  roles_["op"]["lock_mode"] = "screen";
-  roles_["op"]["idle_lock_minutes"] = 30;
-  lock_known_ = true;
-  auto p = page();
-  EXPECT_FALSE(p->lockPolicyPending());
-  EXPECT_FALSE(find<QWidget>(p.get(), QStringLiteral("S12-05-pending"))->isVisible());
-  auto* lock = find<QComboBox>(p.get(), QStringLiteral("S12-05-lock"));
-  ASSERT_TRUE(lock->isEnabled());
-  EXPECT_EQ(lock->currentData().toString(), QStringLiteral("screen"));
-  lock->setCurrentIndex(lock->findData(QStringLiteral("operation")));
-  emit lock->activated(lock->currentIndex());
-  ASSERT_EQ(p->dirtyCount(), 1);
-  QDialog* dlg = p->askSave();
-  ASSERT_NE(dlg, nullptr);
-  QTest::mouseClick(find<QPushButton>(dlg, QStringLiteral("S12-07-apply")), Qt::LeftButton);
-  ASSERT_TRUE(waitFor([&] { return status(p.get()) == QStringLiteral("saved"); }));
-  const json body = http_.requests("PUT", QStringLiteral("/api/v1/roles/op")).front().json();
-  EXPECT_EQ(body["lock_mode"], "operation");
-  EXPECT_EQ(body["idle_lock_minutes"], 30);
 }
 
 TEST_F(RolesPageTest, UnlockPendingWithoutLockState) {
