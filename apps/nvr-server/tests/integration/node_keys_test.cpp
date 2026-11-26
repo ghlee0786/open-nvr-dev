@@ -1,6 +1,7 @@
 // 1판 데이터 폴더의 첫 시작(PRD R1.5 · R8.11, 작업 목록 A1): 1판 서버가 KEK 로 직접 감싸 두던 감사 키(keys/audit.key) ·
 // 미디어 티켓 키(cluster_state "media.ticket_key") · 카메라 비밀번호(AAD "nvr-cred|<id>")를 nvr-server 가 node_keys · CK
 // 봉투로 옮기고 옛 파일 · 행을 지운다. 1판 체인은 그대로 검증되고, 다시 감싼 비밀번호로 카메라(RTSP 인증)가 붙는다.
+// 1판 nvr.db 의 옛 감사 행은 audit.db 로 옮겨져 PRD 형식(seq · result · category)으로 조회된다(U-015 ⓐ1).
 // 1판 폴더는 시험 프로세스가 1판 서버와 같은 방법으로 만든다 — 개발 빌드는 1판 그대로(옛 어댑터 openOrCreate 의
 // 패스프레이즈 KEK · keys/kek.bin), 시험 모드가 없는 빌드는 서버가 쓸 플랫폼 KWK 공급자로 KEK 를 만든다.
 #if defined(_MSC_VER)
@@ -108,6 +109,40 @@ TEST(NodeKeysMigration, LegacyDataDirMovesNodeKeysAndCameraStillConnects) {
   EXPECT_TRUE(hasEvent(lines, "keys.audit_key_migrated"));
   EXPECT_TRUE(hasEvent(lines, "keys.ticket_key_migrated"));
   EXPECT_TRUE(hasEvent(lines, "keys.camera_secrets_rewrapped"));
+  EXPECT_TRUE(hasEvent(lines, "audit.legacy_migrated"));
+
+  // ---- 옛 감사 행이 audit.db 로 옮겨졌다: 감사자 조회 · 검증 · 용량
+  ASSERT_EQ(http(srv.apiPort(), "POST", "/api/v1/users", token,
+                 {{"username", "aud-legacy"}, {"password", "Aud!passw0rd-1"}, {"roles", {"role-auditor"}}})
+                .status,
+            201);
+  const std::string auditor = srv.login("aud-legacy", "Aud!passw0rd-1");
+  ASSERT_FALSE(auditor.empty()) << srv.output();
+  auto moved = http(srv.apiPort(), "GET", "/api/v1/audit?action=camera.update&sort=seq&order=asc", auditor);
+  ASSERT_EQ(moved.status, 200) << moved.body.dump();
+  ASSERT_EQ(moved.body.size(), 3u) << moved.body.dump(1);
+  for (size_t i = 0; i < 3; ++i) {
+    SCOPED_TRACE(i);
+    const json& r = moved.body[i];
+    EXPECT_EQ(r["seq"], i + 1);  // 옛 행이 새 체인의 맨 앞
+    EXPECT_EQ(r["result"], "ok");
+    EXPECT_EQ(r["category"], "config");
+    EXPECT_EQ(r["target"], "cam-" + std::to_string(i));
+    EXPECT_EQ(r["detail"]["legacy_id"], i + 1);
+  }
+  auto mark = http(srv.apiPort(), "GET", "/api/v1/audit?action=audit.migrate", auditor);
+  ASSERT_EQ(mark.status, 200);
+  ASSERT_EQ(mark.body.size(), 1u) << mark.body.dump(1);
+  EXPECT_EQ(mark.body[0]["seq"], 4);
+  EXPECT_EQ(mark.body[0]["detail"]["legacy_rows"], 3);
+  EXPECT_EQ(mark.body[0]["detail"]["legacy_chain_ok"], true);
+  auto verify = http(srv.apiPort(), "POST", "/api/v1/audit/verify", auditor, json::object());
+  ASSERT_EQ(verify.status, 200);
+  EXPECT_EQ(verify.body["ok"], true) << verify.body.dump();
+  auto cap = http(srv.apiPort(), "GET", "/api/v1/audit/capacity", auditor);
+  ASSERT_EQ(cap.status, 200);
+  EXPECT_GT(cap.body.value("max_bytes", int64_t{0}), 0) << cap.body.dump();  // 옛 표 경로는 용량이 비어 있다
+  EXPECT_GT(cap.body.value("used_bytes", int64_t{0}), 0);
   srv.kill();
 
   // ---- 서버와 같은 설정으로 다시 열어 옮긴 값을 본다.
@@ -118,7 +153,7 @@ TEST(NodeKeysMigration, LegacyDataDirMovesNodeKeysAndCameraStillConnects) {
   EXPECT_TRUE(std::equal(audit_key.begin(), audit_key.end(), a.key.data()));
   const auto t = opened.keys->nodeKey(NodeKeyKind::Ticket, opened.node_uuid);
   EXPECT_TRUE(std::equal(ticket_key.begin(), ticket_key.end(), t.key.data()));
-  // 1판에서 쓴 감사 행과 서버가 이어 쓴 행(로그인 등)이 한 체인으로 검증된다.
+  // 1판 옛 표는 지우지 않고 더 쓰지도 않는다 — 1판 체인 그대로 검증된다(서버는 audit.db 에 쓴다).
   EXPECT_TRUE(nvr::server::auth::AuditLog(*opened.db, std::vector<uint8_t>(a.key.data(), a.key.data() + a.key.size()))
                   .verifyChain());
   const auto enc = db::CameraRepo(*opened.db).passwordEnc(cam_id);
