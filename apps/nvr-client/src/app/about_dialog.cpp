@@ -94,11 +94,13 @@ Identity compute() {
   return id;
 }
 
-// work 를 작업 스레드에서 돌리고 결과를 owner 의 스레드(GUI)에서 done 으로 넘긴다. owner 가 먼저 사라지면 결과는 버린다.
+// work 를 작업 스레드에서 돌리고 결과를 owner 의 스레드(GUI)에서 done 으로 넘긴다. 스레드는 owner 의 자식 —
+// owner 가 소멸자에서 끝을 기다리고(~AboutDialog), 그 뒤 온 결과는 버린다.
 template <class T>
 void runInWorker(QObject* owner, std::function<T()> work, std::function<void(const T&)> done) {
   auto result = std::make_shared<T>();
   QThread* t = QThread::create([work = std::move(work), result] { *result = work(); });
+  t->setParent(owner);
   QObject::connect(t, &QThread::finished, owner, [result, done = std::move(done)] { done(*result); });
   QObject::connect(t, &QThread::finished, t, &QObject::deleteLater);
   t->start();
@@ -139,6 +141,7 @@ AboutDialog::AboutDialog(Deps deps, QWidget* parent) : QDialog(parent), deps_(st
   verify_->setObjectName(QStringLiteral("about-verify"));
   verify_->setToolTip(QStringLiteral("암호 모듈 자체시험과 설치 파일 무결성을 다시 검사합니다"));
   connect(verify_, &QPushButton::clicked, this, &AboutDialog::verifyNow);
+  verify_->setVisible(deps_.can_verify);
   row->addWidget(verify_);
   row->addStretch(1);
   auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
@@ -152,6 +155,10 @@ AboutDialog::AboutDialog(Deps deps, QWidget* parent) : QDialog(parent), deps_(st
     have_identity_ = true;
     render();
   });
+}
+
+AboutDialog::~AboutDialog() {
+  for (QThread* t : findChildren<QThread*>(Qt::FindDirectChildrenOnly)) t->wait();
 }
 
 void AboutDialog::render() {
@@ -177,6 +184,7 @@ void AboutDialog::render() {
 }
 
 void AboutDialog::verifyNow() {
+  if (!deps_.can_verify) return;
   verify_->setEnabled(false);
   ui::kit::setButtonBusy(verify_, true);
   runInWorker<StartupCheck>(this, deps_.verify, [this](const StartupCheck& c) {

@@ -42,8 +42,11 @@ class AboutDialog : public QDialog {
     std::function<StartupCheck()> verify = [] { return runStartupCheck(StartupRun::Manual); };
     std::optional<StartupCheck> last = lastStartupCheck();  // 없으면 「검사하지 않음」
     bool dev = nvr::Edition::current().isDev();
+    bool can_verify = false;  // [지금 검증] 은 로그인 사용자가 system.config 일 때만(PRD 2459 「관리자가」) — 결과 보기는 누구나
   };
   AboutDialog(Deps deps, QWidget* parent = nullptr);
+  // 아직 도는 작업 스레드가 끝날 때까지 기다린다 — 앱 종료 중에 스레드를 남기지 않는다(리뷰 184c MINOR)
+  ~AboutDialog() override;
 
  private:
   void render();

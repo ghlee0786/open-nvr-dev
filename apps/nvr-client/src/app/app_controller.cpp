@@ -219,7 +219,9 @@ AppController::AppController(Options options, QObject* parent)
   about_->setObjectName(QStringLiteral("help.about"));
   connect(about_, &QAction::triggered, this, [this] {
     // 형상 출력(R21.3 · V5) — 실행 파일 해시 · 매니페스트 · 무결성 구성 · [지금 검증]
-    auto* dlg = new AboutDialog(AboutDialog::Deps{}, window_);
+    AboutDialog::Deps d;
+    d.can_verify = session_->hasGlobalPermission(QStringLiteral("system.config"));  // PRD 2459 「관리자가 지금 검증」
+    auto* dlg = new AboutDialog(std::move(d), window_);
     dlg->setAttribute(Qt::WA_DeleteOnClose);
     dlg->open();
   });

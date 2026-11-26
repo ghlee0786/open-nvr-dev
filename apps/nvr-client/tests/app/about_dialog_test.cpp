@@ -1,5 +1,7 @@
 // 정보 창 형상 출력(PRD R21.3 · R21.8 · 3401, U-019 V5) — 실행 파일 해시 · 매니페스트 · 무결성 구성 · [지금 검증].
 #include <atomic>
+#include <memory>
+#include <thread>
 
 #include <QCoreApplication>
 #include <QFileInfo>
@@ -61,6 +63,8 @@ TEST(AboutDialog, ShowsIdentityAndConfiguration) {
         QStringLiteral("무결성 구성 ⚠ 비평가 구성 — 바뀐 제3자 라이브러리: modified: Qt6Core.dll")})
     EXPECT_TRUE(t.contains(want)) << want.toStdString() << "\n" << t.toStdString();
   EXPECT_FALSE(t.contains(QStringLiteral("개발 판")));
+  // [지금 검증] 은 system.config 일 때만(PRD 2459) — 기본은 숨김, 결과 보기는 누구나
+  EXPECT_TRUE(dlg.findChild<QPushButton*>(QStringLiteral("about-verify"))->isHidden());
   EXPECT_TRUE(dlg.findChild<QPlainTextEdit*>(QStringLiteral("about-identity"))->isReadOnly());
 }
 
@@ -96,6 +100,7 @@ TEST(AboutDialog, VerifyNowRunsOffGuiThread) {
   };
   d.last = StartupCheck{R::Pass, {}};
   d.dev = false;
+  d.can_verify = true;
   AboutDialog dlg(d);
   ASSERT_TRUE(waitFor([&] { return textOf(dlg).contains(QStringLiteral("빌드 b0042")); }));
   EXPECT_TRUE(textOf(dlg).contains(QStringLiteral("무결성 구성 평가 구성 — 설치 파일 무결성 확인"))) << textOf(dlg).toStdString();
@@ -124,4 +129,31 @@ TEST(AboutDialog, ClientIdentityFromThisProcess) {
   for (const auto& b : id.binaries)
     EXPECT_TRUE(QRegularExpression(QStringLiteral("^[0-9a-f]{64}$")).match(b.sha256).hasMatch())
         << b.name.toStdString() << " " << b.sha256.toStdString();
+}
+
+// 창이 사라질 때 아직 도는 검증 스레드가 끝날 때까지 기다린다 — 앱 종료 중에 부모 없는 스레드를 남기지 않는다(리뷰 184c MINOR)
+TEST(AboutDialog, DestroyWaitsForWorker) {
+  std::atomic<bool> release{false};
+  std::atomic<bool> finished{false};
+  AboutDialog::Deps d;
+  d.identity = fakeIdentity;
+  d.verify = [&] {
+    while (!release) QThread::msleep(5);
+    QThread::msleep(50);
+    finished = true;
+    return StartupCheck{};
+  };
+  d.last = std::nullopt;
+  d.dev = false;
+  d.can_verify = true;
+  auto dlg = std::make_unique<AboutDialog>(d);
+  ASSERT_TRUE(waitFor([&] { return textOf(*dlg).contains(QStringLiteral("빌드 b0042")); }));
+  dlg->findChild<QPushButton*>(QStringLiteral("about-verify"))->click();
+  std::thread releaser([&] {
+    QThread::msleep(100);
+    release = true;
+  });
+  dlg.reset();
+  EXPECT_TRUE(finished.load());
+  releaser.join();
 }
