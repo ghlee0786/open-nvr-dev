@@ -315,8 +315,15 @@ WebhookOutcome WebhookSender::attempt(const WebhookJob& job, const std::string& 
   httplib::Headers headers;
   if (!token.empty()) headers.emplace("Authorization", "Bearer " + token);
   out.attempts = 1;
+  const auto sent_at = std::chrono::steady_clock::now();
   auto r = cli.Post(t->path, headers, job.body, "application/json");
   if (!r) {
+    // TLS 에서 httplib 은 응답 읽기 시간 초과를 Error::Read 로 알린다 — 읽기 상한만큼 기다린 뒤의 Read 는 timeout 이다
+    const bool waited = std::chrono::steady_clock::now() - sent_at >= std::chrono::milliseconds(opts_.read_ms);
+    if (r.error() == httplib::Error::Read && waited) {
+      out.reason = "timeout";
+      return out;
+    }
     switch (r.error()) {
       case httplib::Error::Timeout:
       case httplib::Error::ConnectionTimeout: out.reason = "timeout"; break;
