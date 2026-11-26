@@ -8,6 +8,8 @@
 
 namespace nvr::server::api {
 
+using httplib::Request;
+using httplib::Response;
 using nlohmann::json;
 
 namespace {
