@@ -769,6 +769,15 @@ TEST_F(ClusterTest, MaintenanceStopsAutoPromotionUntilEndedOnThatNode) {
   EXPECT_EQ(call(a_.port, "POST", "/api/v1/cluster/switchover", bearer).status, 409);  // 먼저 끝낸다
   EXPECT_EQ(a_.state(), State::Active);
 
+  // Active 가 살아 있으면 B 자신은 끄지 못한다 — B 에서 끄면 다음 하트비트가 다시 켜 200 · 감사가 거짓이 된다(리뷰2 ②)
+  const std::string tb = login(b_);
+  ASSERT_FALSE(tb.empty());
+  httplib::Headers bearer_b{{"Authorization", "Bearer " + tb}};
+  const auto early = maint(b_.port, bearer_b, {{"enable", false}, {"node", "node-b"}, {"reason", "B 에서"}});
+  EXPECT_EQ(early.status, 409) << early.body.dump();
+  EXPECT_FALSE(b_.audited("cluster.maintenance"));
+  EXPECT_EQ(b_.cluster->status()["maintenance"]["node"], "node-b");
+
   // Active 가 죽어도 B 는 오르지 않는다(임대 L + Δ 가 끝나고 실패가 쌓인 뒤에도)
   a_.down();
   ASSERT_TRUE(waitFor([&] { return b_.cluster->status()["fail_count"].get<int>() >= 3; }));
@@ -776,9 +785,6 @@ TEST_F(ClusterTest, MaintenanceStopsAutoPromotionUntilEndedOnThatNode) {
   EXPECT_EQ(b_.promoted, 0);
 
   // 남은 노드 자신이 끝낸다(Active 가 없을 때 자동 승격을 되살리는 길) — 그 뒤 정상 획득으로 오른다
-  const std::string tb = login(b_);
-  ASSERT_FALSE(tb.empty());
-  httplib::Headers bearer_b{{"Authorization", "Bearer " + tb}};
   EXPECT_EQ(maint(b_.port, bearer_b, {{"enable", true}, {"node", "node-a"}, {"reason", "x"}}).status, 409);  // 켜기는 Active 만
   auto off = maint(b_.port, bearer_b, {{"enable", false}, {"node", "node-b"}, {"reason", "교체 끝"}});
   ASSERT_EQ(off.status, 200) << off.body.dump();
@@ -786,6 +792,28 @@ TEST_F(ClusterTest, MaintenanceStopsAutoPromotionUntilEndedOnThatNode) {
   EXPECT_TRUE(b_.audited("cluster.maintenance"));
   ASSERT_TRUE(waitFor([&] { return b_.active(); }));
   EXPECT_EQ(b_.cluster->epoch(), 2);
+}
+
+// 리뷰2 ① — 유지보수 중인 노드가 Active 가 되면(여기서는 force-active) 자기 이름 기록을 지운다. 남겨 두면 그 노드가 뒤에
+// Fenced · Standby 로 내려왔을 때 스스로 재획득하지 못한다.
+TEST_F(ClusterTest, BecomingActiveClearsOwnMaintenance) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  const std::string token = login(a_);
+  httplib::Headers bearer{{"Authorization", "Bearer " + token}};
+  ASSERT_TRUE(waitFor([&] { return a_.cluster->status()["peers"][0]["state"] == "standby"; }));
+  ASSERT_EQ(call(a_.port, "POST", "/api/v1/cluster/maintenance", bearer,
+                 json{{"enable", true}, {"node", "node-b"}, {"reason", "점검"}}.dump())
+                .status,
+            200);
+  ASSERT_TRUE(waitFor([&] { return b_.cluster->status().contains("maintenance"); }));
+  ASSERT_FALSE(b_.db->localGet("cluster.maintenance").empty());
+
+  witness_.down();
+  a_.down();
+  ASSERT_EQ(cluster::forceActive(b_.db_path, "", "A · 증인 동시 장애", {"DOMAIN-op", "elevated"}), 0);
+  ASSERT_TRUE(waitFor([&] { return b_.active(); }));
+  EXPECT_FALSE(b_.cluster->status().contains("maintenance"));
+  EXPECT_EQ(b_.db->localGet("cluster.maintenance"), "");
 }
 
 TEST_F(ClusterTest, FailedSwitchoverLeavesStandbyAndNeverReturnsToSameEpoch) {
