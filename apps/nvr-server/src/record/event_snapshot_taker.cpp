@@ -63,6 +63,10 @@ void EventSnapshotTaker::onEvent(const nvr::dto::Event& ev) {
 
 std::optional<std::filesystem::path> EventSnapshotTaker::take(const nvr::dto::Event& ev) {
   if (!wanted(ev) || !d_.keys || !d_.events || !d_.camera) return std::nullopt;
+  const auto cam = d_.camera(ev.camera_id);
+  if (!cam) return std::nullopt;
+  // 마스크 카메라는 받지도 않는다 — 마스크 전 원본이 남거나 제공되지 않게(R8.9). 받지 않은 이벤트는 빈도 상한에 세지 않는다.
+  if (d_.masked && d_.masked(*cam)) return std::nullopt;
   const int64_t now = nvr::nowUs();
   {
     std::lock_guard lk(mu_);
@@ -70,10 +74,6 @@ std::optional<std::filesystem::path> EventSnapshotTaker::take(const nvr::dto::Ev
     if (last && now - last < d_.min_interval_us) return std::nullopt;  // 같은 카메라의 잦은 이벤트
     last = now;
   }
-  const auto cam = d_.camera(ev.camera_id);
-  if (!cam) return std::nullopt;
-  // 마스크 카메라는 받지도 않는다 — 마스크 전 원본이 남거나 제공되지 않게(R8.9)
-  if (d_.masked && d_.masked(*cam)) return std::nullopt;
   std::optional<EventSnapshotData> snap = d_.fetch_jpeg ? d_.fetch_jpeg(*cam) : std::nullopt;
   if (!snap && d_.latest_idr) snap = d_.latest_idr(ev.camera_id);
   if (!snap || snap->data.empty()) return std::nullopt;

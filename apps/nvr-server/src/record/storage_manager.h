@@ -2,6 +2,7 @@
 // 보존 · 파기(PRD R2.3 "보존", 계약 7). 파일 단위로 지우고(O(1)), 그날의 파일이 다 지워지면 DEK 를 지워
 // 남은 사본(백업 등)까지 복호화할 수 없게 한다(crypto-shredding).
 #include <cstdint>
+#include <map>
 #include <set>
 #include <string>
 
@@ -34,9 +35,14 @@ class StorageManager {
 
   // ① 카메라별 retention_days 를 넘긴 파일 ② 볼륨 사용률 > max_use_pct 또는 여유 < reserve_gb 이면 오래된 파일부터.
   // 열린(open) 파일과 잠긴(locked) 파일은 지우지 않는다.
+  // ③ 이벤트 스냅샷(R6 · R2.6): 카메라별 retention_days 를 넘긴 이벤트의 .snap 을 지우고 그 clip DEK 를 파기한 뒤
+  // snapshot_path 를 비운다. 볼륨 사용률로 그 카메라 · 날짜의 녹화 DEK 를 파기할 때도 그날의 스냅샷을 같이 지운다.
   void enforce(int64_t now_us);
 
  private:
+  // 그 카메라의 [from_us, to_us) 스냅샷을 지우고 clip DEK 를 파기한다. 지운 수.
+  int dropSnapshots(const std::string& camera_id, int64_t from_us, int64_t to_us, const char* reason);
+
   nvr::store::RecIndex& index_;
   nvr::store::KeyRing& keys_;
   db::Database& db_;
@@ -44,6 +50,9 @@ class StorageManager {
   std::string node_;
   std::set<int64_t> reported_missing_;  // 「파일 없음」 경보를 이미 낸 파일
   std::set<int64_t> stuck_volumes_;     // 상한을 넘었는데 지울 실제 파일이 없다고 경보한 볼륨(풀리면 뺀다)
+  // 증거 보존 잠금(locked=1) 녹화 파일의 카메라별 구간 [start_us, end_us] — 그 구간의 이벤트 스냅샷은 지우지 않는다
+  // (PRD 664 · 681 · 1909, 리뷰2 1016 M1). enforce 첫머리에 다시 센다.
+  std::map<std::string, std::vector<std::pair<int64_t, int64_t>>> locked_spans_;
 };
 
 }  // namespace nvr::server::record
