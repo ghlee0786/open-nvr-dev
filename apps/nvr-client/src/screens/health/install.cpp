@@ -47,12 +47,19 @@ void installHealth(const ScreenContext& ctx) {
   // "창 › 시스템 상태"(window.tool.health) — 도구 메뉴에도 같은 동작이 있다(app/menu_catalog.cpp)
   const QString tool_id = QStringLiteral("health");
   net::RestClient* rest = ctx.rest;
-  host->addToolWindow(tool_id, QStringLiteral("시스템 상태"), [rest, host, intent, can] {
+  host->addToolWindow(tool_id, QStringLiteral("시스템 상태"), [rest, host, intent, can, session] {
     HealthPage::Deps d;
     d.rest = rest;
     d.can = can;
     auto* p = new HealthPage(std::move(d));
     QObject::connect(p, &HealthPage::intentRequested, host, intent);
+    // 페이지는 앱 동안 하나 — 세션이 바뀌면 자체시험 줄의 보임을 다시 정하고 앞 사용자의 결과를 비운다(리뷰2 20ba M1)
+    if (session) {
+      QObject::connect(session, &net::SessionManager::stateChanged, p, [p](net::SessionManager::State s) {
+        if (s == net::SessionManager::State::LoggedOut) p->resetServerSelftest();
+      });
+      QObject::connect(session, &net::SessionManager::loggedIn, p, [p] { p->resetServerSelftest(); });
+    }
     return p;
   });
   host->registerIntent(QStringLiteral("system.health"), [window, tool_id](const QVariantMap&) {

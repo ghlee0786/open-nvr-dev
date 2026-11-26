@@ -872,6 +872,71 @@ TEST_F(HealthScreensTest, HealthDiagnosticsPackage) {
   EXPECT_EQ(denied.askDiagnostics(), nullptr);
 }
 
+// V8 · R21.7: S18-05 「서버 자체시험」 — system.config 또는 audit.view 가 있으면 [지금 실행](POST /system/selftest) · 결과(통과 ·
+// 실패 항목 수 · 시각), 실패 항목은 이름과 사유를 툴팁에. 둘 다 없으면 줄 · 단추가 보이지 않는다(서버 403 에 기대지 않는다).
+TEST_F(HealthScreensTest, HealthServerSelftest) {
+  http_.route("GET", "/api/v1/system/health", [](const auto&) {
+    return Response::json(200, {{"kcrypto_state", "APPROVED"}, {"cameras", 0}, {"recording", 0}, {"role", "active"}});
+  });
+  int status = 200;
+  bool all_ok = false;
+  const qint64 ts = 1'761'200'000'000'000LL;
+  const QString at = ui::kit::formatTime(ts, ui::kit::TimeFormat::Time, kSeoul);
+  http_.route("POST", "/api/v1/system/selftest", [&](const auto&) {
+    if (status != 200) return Response::error(status, QStringLiteral("not_found"), QStringLiteral("자체시험을 쓸 수 없는 구성이다"));
+    return Response::json(200, {{"ok", all_ok},
+                                {"items", json::array({{{"name", "kcrypto"}, {"ok", true}, {"detail", "KAT 12/12"}},
+                                                       {{"name", "audit"}, {"ok", all_ok}, {"detail", all_ok ? "" : "체인 끊김 seq 42"}},
+                                                       {{"name", "auth"}, {"ok", true}, {"detail", ""}}})},
+                                {"trigger", "manual"},
+                                {"ts_us", ts}});
+  });
+  HealthPage::Deps d;
+  d.rest = &rest_;
+  d.zone = kSeoul;
+  d.now = [this] { return now_; };
+  d.lives = [](const QString&) { return std::vector<LiveTap>{}; };
+  d.sample_local = false;
+  d.can = [this](const QString& perm) { return !denied_.contains(perm); };
+  HealthPage page(d);
+  auto* run = find<QAbstractButton>(&page, QStringLiteral("S18-05-server-selftest-run"));
+  auto* st = find<StatusText>(&page, QStringLiteral("S18-05-server-selftest"));
+  ASSERT_NE(run, nullptr);
+  ASSERT_NE(st, nullptr);
+  EXPECT_FALSE(run->isHidden());
+  EXPECT_FALSE(st->isHidden());
+  ASSERT_TRUE(run->isEnabled());
+
+  run->click();  // 실패 1건
+  ASSERT_TRUE(waitFor([&] { return st->mark() == Mark::Bad; }));
+  EXPECT_EQ(st->text(), QStringLiteral("실패 1/3 · %1").arg(at));
+  EXPECT_TRUE(st->toolTip().contains(QStringLiteral("audit"))) << st->toolTip().toStdString();
+  EXPECT_TRUE(st->toolTip().contains(QStringLiteral("체인 끊김 seq 42"))) << st->toolTip().toStdString();
+  EXPECT_EQ(http_.requests("POST", QStringLiteral("/api/v1/system/selftest")).size(), 1);
+  EXPECT_TRUE(run->isEnabled());
+
+  all_ok = true;  // 모두 통과
+  run->click();
+  ASSERT_TRUE(waitFor([&] { return st->mark() == Mark::Ok; }));
+  EXPECT_EQ(st->text(), QStringLiteral("통과 3/3 · %1").arg(at));
+
+  status = 404;  // 이 구성에는 자체시험이 없다
+  run->click();
+  ASSERT_TRUE(waitFor([&] { return st->text().startsWith(QStringLiteral("이 구성에서는")); }));
+  EXPECT_EQ(st->mark(), Mark::None);
+
+  // audit.view 만 있어도 보인다
+  denied_ << QStringLiteral("system.config");
+  HealthPage auditor(d);
+  EXPECT_FALSE(find<QAbstractButton>(&auditor, QStringLiteral("S18-05-server-selftest-run"))->isHidden());
+  // 둘 다 없으면 줄 · 단추가 보이지 않는다
+  denied_ << QStringLiteral("audit.view");
+  HealthPage none(d);
+  EXPECT_TRUE(find<QAbstractButton>(&none, QStringLiteral("S18-05-server-selftest-run"))->isHidden());
+  EXPECT_TRUE(find<StatusText>(&none, QStringLiteral("S18-05-server-selftest"))->isHidden());
+  EXPECT_TRUE(find<QLabel>(&none, QStringLiteral("S18-05-server-selftest-name"))->isHidden());
+}
+
 // S18-04 시각 오차 표 — 서버 끊김(흐림 효과)을 고른 뒤에도 줄이 겹치지 않는다(줄마다 아래로 차례, 글 높이만큼).
 TEST_F(HealthScreensTest, HealthTimeRowsStayLaidOutWhenDimmed) {
   http_.route("GET", "/api/v1/system/health", [](const auto&) {
@@ -939,4 +1004,76 @@ TEST(HealthInstall, RegistersWorkspaceToolWindowAndIntents) {
   // "창 › 시스템 상태"(host->addToolWindow)
   EXPECT_EQ(host.menuActions(QStringLiteral("창")), QStringList{screens::ScreenHost::toolWindowActionId(QStringLiteral("health"))});
   tool->close();
+}
+
+// 리뷰2 20ba M1: 시스템 상태 페이지는 앱 동안 하나 — 세션이 바뀌면 서버 자체시험 줄의 보임을 그 사용자 권한으로 다시 정하고,
+// 앞 사용자의 결과(실패 사유 툴팁)를 남기지 않는다. 결과 글은 서식으로 해석하지 않는다(PlainText).
+TEST(HealthInstall, ServerSelftestFollowsSession) {
+  test::tempDataDir();
+  FakeHttpServer http;
+  ASSERT_TRUE(http.listen());
+  json permissions = json::array({"system.config"});
+  std::string user = "admin1";
+  http.route("POST", QStringLiteral("/api/v1/auth/login"), [&](const FakeHttpServer::Request&) {
+    return Response::json(200, {{"token", "tok"},
+                                {"user", {{"id", "u-" + user}, {"username", user}}},
+                                {"permissions", permissions},
+                                {"cluster", {{"nodes", json::array({{{"id", "A"},
+                                                                     {"url", http.url().toString().toStdString()},
+                                                                     {"media", "tls://127.0.0.1:1"},
+                                                                     {"role", "active"}}})}}}});
+  });
+  http.route("GET", QStringLiteral("/api/v1/events/stream"), [](const FakeHttpServer::Request&) { return Response::sseStream(); });
+  http.route("POST", QStringLiteral("/api/v1/system/selftest"), [](const auto&) {
+    return Response::json(200, {{"ok", false},
+                                {"items", json::array({{{"name", "audit"}, {"ok", false}, {"detail", "체인 끊김 seq 42"}}})},
+                                {"trigger", "manual"},
+                                {"ts_us", 1'761'200'000'000'000LL}});
+  });
+  net::SessionManager session;
+  ui::MainWindow window;
+  actions::ActionRegistry registry;
+  actions::registerDefaults(registry);
+  screens::ScreenHost host(&window, &registry);
+  screens::ScreenContext ctx{&session, session.rest(), nullptr, nullptr, &registry, &window, nullptr, nullptr, &host};
+  screens::installHealth(ctx);
+  const auto login = [&] {
+    session.login({http.url().toString()}, QString::fromStdString(user), QStringLiteral("pw"));
+    return waitFor([&] { return session.state() == net::SessionManager::State::Online; });
+  };
+  ASSERT_TRUE(login());
+  host.invoke(QStringLiteral("system.health"));
+  auto* page = window.toolWindow(QStringLiteral("health"))->findChild<HealthPage*>(QStringLiteral("S18"));
+  ASSERT_NE(page, nullptr);
+  auto* run = page->findChild<QAbstractButton*>(QStringLiteral("S18-05-server-selftest-run"));
+  auto* st = page->findChild<StatusText*>(QStringLiteral("S18-05-server-selftest"));
+  ASSERT_TRUE(run && st);
+  EXPECT_EQ(st->label()->textFormat(), Qt::PlainText);
+  ASSERT_FALSE(run->isHidden());
+  run->click();
+  ASSERT_TRUE(waitFor([&] { return st->mark() == Mark::Bad; }));
+  ASSERT_TRUE(st->toolTip().contains(QStringLiteral("체인 끊김")));
+
+  // 로그아웃 → 권한 없는 사용자: 줄이 숨고 앞 결과가 남지 않는다
+  session.logout();
+  EXPECT_TRUE(run->isHidden());
+  EXPECT_TRUE(st->toolTip().isEmpty());
+  EXPECT_FALSE(st->text().contains(QStringLiteral("실패")));
+  permissions = json::array({"live.view"});
+  user = "operator1";
+  ASSERT_TRUE(login());
+  EXPECT_TRUE(run->isHidden());
+  EXPECT_TRUE(st->isHidden());
+  EXPECT_TRUE(st->toolTip().isEmpty());
+
+  // 다음 관리자(audit.view): 줄이 다시 보이고 결과는 비어 있다
+  session.logout();
+  permissions = json::array({"audit.view"});
+  user = "auditor1";
+  ASSERT_TRUE(login());
+  EXPECT_FALSE(run->isHidden());
+  EXPECT_FALSE(st->isHidden());
+  EXPECT_EQ(st->mark(), Mark::None);
+  EXPECT_TRUE(st->toolTip().isEmpty());
+  window.toolWindow(QStringLiteral("health"))->close();
 }

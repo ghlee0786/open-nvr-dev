@@ -77,6 +77,8 @@ const QString kSystemConfig = QStringLiteral("system.config");
 const QString kCameraManage = QStringLiteral("camera.manage");
 const QString kClusterManage = QStringLiteral("cluster.manage");
 const QString kDiagnostics = QStringLiteral("/api/v1/system/diagnostics");
+const QString kSelftest = QStringLiteral("/api/v1/system/selftest");
+const QString kAuditView = QStringLiteral("audit.view");
 
 QColor token(const char* name) { return ui::ThemeManager::instance().color(QString::fromLatin1(name)); }
 
@@ -907,6 +909,20 @@ QWidget* HealthPage::buildSide(QWidget* parent) {
     setTone(v, Tone::Muted);
     g->addWidget(v, r++, 1);
   }
+  // V8 · R21.7 서버 자체시험(보안기능 전 항목) — system.config 또는 audit.view 일 때만 줄이 보인다(서버 403 에 기대지 않는다)
+  server_selftest_name_ = mutedLabel(QStringLiteral("서버 자체시험"), crypto);
+  server_selftest_name_->setObjectName(QStringLiteral("S18-05-server-selftest-name"));
+  auto* srow = new QHBoxLayout;
+  server_selftest_ = new StatusText(crypto);
+  server_selftest_->setObjectName(QStringLiteral("S18-05-server-selftest"));
+  server_selftest_->label()->setTextFormat(Qt::PlainText);  // 서버 글(오류 문장)을 서식으로 해석하지 않는다
+  srow->addWidget(server_selftest_, 1);
+  server_selftest_run_ = linkButton(QStringLiteral("지금 실행"), QStringLiteral("S18-05-server-selftest-run"), crypto);
+  connect(server_selftest_run_, &QPushButton::clicked, this, &HealthPage::runServerSelftest);
+  srow->addWidget(server_selftest_run_);
+  g->addWidget(server_selftest_name_, r, 0);
+  g->addLayout(srow, r++, 1);
+  resetServerSelftest();
   g->setColumnStretch(1, 1);
   crypto->box()->addLayout(g);
   col->addWidget(crypto);
@@ -1383,6 +1399,69 @@ QDialog* HealthPage::askReinit() {
   });
   dlg->open();
   return dlg;
+}
+
+void HealthPage::resetServerSelftest() {
+  ++selftest_gen_;  // 앞 세션에서 보낸 요청의 응답은 버린다
+  const bool allowed = can(kSystemConfig) || can(kAuditView);
+  for (QWidget* w : {static_cast<QWidget*>(server_selftest_name_), static_cast<QWidget*>(server_selftest_),
+                     static_cast<QWidget*>(server_selftest_run_)})
+    w->setVisible(allowed);
+  server_selftest_->set(Mark::None, QStringLiteral("지금 실행해 결과를 봅니다"), Tone::Muted);
+  server_selftest_->setToolTip({});
+  ui::kit::setButtonBusy(server_selftest_run_, false);
+  server_selftest_run_->setEnabled(true);
+}
+
+void HealthPage::runServerSelftest() {
+  if (!deps_.rest || !(can(kSystemConfig) || can(kAuditView))) return;
+  server_selftest_run_->setEnabled(false);
+  ui::kit::setButtonBusy(server_selftest_run_, true);
+  QPointer<HealthPage> self(this);
+  const quint64 gen = selftest_gen_;
+  deps_.rest->post(kSelftest, json::object(), [self, gen](net::ApiResult r) {
+    if (!self || gen != self->selftest_gen_) return;
+    ui::kit::setButtonBusy(self->server_selftest_run_, false);
+    self->server_selftest_run_->setEnabled(true);
+    StatusText* st = self->server_selftest_;
+    if (!r.ok) {
+      const int code = r.error.http_status;
+      st->setToolTip({});
+      st->set(Mark::None,
+              code == 404   ? QStringLiteral("이 구성에서는 서버 자체시험을 쓸 수 없습니다")
+              : code == 403 ? ui::kit::permissionTooltip(kSystemConfig)
+              : code == 0   ? QStringLiteral("서버 응답 없음")
+                            : QStringLiteral("실행하지 못했습니다 · %1")
+                                .arg(r.error.message.isEmpty() ? QStringLiteral("HTTP %1").arg(code) : r.error.message),
+              Tone::Muted);
+      return;
+    }
+    // 항목마다 통과 · 실패와 사유(서버 SelfTestRegistry 의 {name, ok, detail})
+    int total = 0, failed = 0;
+    QStringList lines;
+    if (r.body.is_object() && r.body.contains("items") && r.body["items"].is_array())
+      for (const json& i : r.body["items"]) {
+        if (!i.is_object()) continue;
+        ++total;
+        const bool ok = i.value("ok", false);
+        failed += !ok;
+        const QString detail = qs(i.value("detail", std::string()));
+        lines << QStringLiteral("%1 %2%3").arg(ok ? QStringLiteral("✓") : QStringLiteral("✕"), qs(i.value("name", std::string())),
+                                              detail.isEmpty() ? QString() : QStringLiteral(" — ") + detail);
+      }
+    const bool all = r.body.is_object() && r.body.value("ok", false) && failed == 0;
+    const qint64 ts = r.body.is_object() ? r.body.value("ts_us", qint64{0}) : 0;
+    st->set(all ? Mark::Ok : Mark::Bad,
+            QStringLiteral("%1 %2/%3 · %4")
+                .arg(all ? QStringLiteral("통과") : QStringLiteral("실패"))
+                .arg(all ? total : failed)
+                .arg(total)
+                .arg(ui::kit::formatTime(ts, ui::kit::TimeFormat::Time, self->deps_.zone)),
+            all ? Tone::Ok : Tone::Bad);
+    // 사유는 서버 글 — 서식으로 해석하지 않게 이스케이프한다
+    st->setToolTip(QStringLiteral("<qt>") + lines.join(QLatin1Char('\n')).toHtmlEscaped().replace(QLatin1Char('\n'), QStringLiteral("<br>")) +
+                   QStringLiteral("</qt>"));
+  });
 }
 
 QDialog* HealthPage::askDiagnostics() {
