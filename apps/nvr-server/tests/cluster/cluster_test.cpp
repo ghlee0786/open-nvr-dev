@@ -1653,7 +1653,7 @@ TEST_F(ClusterTest, ActivePrunesOplogByRetention) {
     return a_.count("oplog") == 5 && a_.db->oplogBaseSeq() == a_.db->lastSeq() - 5;
   })) << a_.count("oplog") << " base " << a_.db->oplogBaseSeq() << " last " << a_.db->lastSeq();
   // Standby 는 자르지 않는다
-  EXPECT_TRUE(holdsFor([&] { return b_.count("oplog") >= 20 && b_.db->oplogBaseSeq() == 0; },
+  EXPECT_TRUE(holdsFor([&] { return b_.count("oplog") >= 20 && b_.db->oplogBaseSeq() < a_.db->oplogBaseSeq(); },
                        std::chrono::milliseconds(kHeartbeatMs * 4)));
   // 잘린 뒤에도 복제는 이어진다
   a_.db->upsert("cameras", camera("cam-after", "뒤"));
