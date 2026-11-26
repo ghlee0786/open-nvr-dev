@@ -186,6 +186,23 @@ TEST_F(ConfigBackupTest, MapsSurviveBackupAndRestore) {
   EXPECT_EQ(json::parse(rows[0]["cameras"].get<std::string>())[0]["dir_deg"], 90);
 }
 
+// S19 — 이벤트 규칙(event_rules)도 설정이라 설정 백업 · 복원에 남는다(PRD R21.8 "이벤트 규칙").
+TEST_F(ConfigBackupTest, EventRulesSurviveBackupAndRestore) {
+  db_->upsert("event_rules", {{"id", "rule-1"},
+                              {"name", "끊김"},
+                              {"triggers_json", R"([{"type":"camera.offline","source":"server"}])"},
+                              {"actions_json", R"([{"type":"audit"}])"},
+                              {"updated_us", 1}});
+  auto b = backup();
+  const auto created = b.create(kBackupPw);
+  db_->remove("event_rules", {{"id", "rule-1"}});
+  ASSERT_TRUE(db_->query("SELECT 1 AS x FROM event_rules").empty());
+  b.restore(created.bytes, kBackupPw, "replace");
+  const auto rows = db_->query("SELECT * FROM event_rules");
+  ASSERT_EQ(rows.size(), 1u);
+  EXPECT_EQ(rows[0]["name"], "끊김");
+}
+
 // 설정 백업(R21.8)은 설정 표만 — 복제 대상(R7.4)이어도 세션 · 비밀번호 이력은 백업 · 복원하지 않는다(H2 C1).
 // 복원(replace) 뒤에도 그 사이 생긴 세션은 남고, 백업 때 있던 세션이 되살아나지 않는다.
 TEST_F(ConfigBackupTest, SessionsAndPasswordHistoryStayOutOfBackup) {
