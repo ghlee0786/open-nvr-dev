@@ -20,6 +20,13 @@ namespace nvr::server::sandbox::detail {
 namespace {
 
 std::atomic<bool> g_force_restricted{false};
+// 대체 경로(같은 계정 제한 토큰)를 쓸지. 그 자식은 서버 계정이 읽는 data_dir · 키 파일을 읽을 수 있어 격리 의미가 없으므로
+// 설치판은 쓰지 않는다(AppContainer 가 안 뜨면 시작을 거절 — fail-closed). 개발 빌드는 경고(요약)와 함께 허용.
+#ifdef NVR_INSECURE_DEV
+std::atomic<bool> g_allow_restricted{true};
+#else
+std::atomic<bool> g_allow_restricted{false};
+#endif
 // 마지막으로 띄운 자식이 AppContainer 대신 제한 토큰으로 떴다 — isolationSummary 가 네트워크 미차단을 적는다.
 std::atomic<bool> g_last_restricted{false};
 // 그때 AppContainer 가 실패한 단계(1 프로필 · 2 work_dir ACL · 3 CreateProcess)와 오류 코드 — 요약에 적어 원인을 남긴다.
@@ -407,6 +414,14 @@ void WinChild::launch(const Spec& spec) {
       g_ac_error = rc;
     }
   }
+  if (rc != ERROR_SUCCESS && !g_allow_restricted) {
+    static const char* stages[] = {"forced", "profile", "work_dir acl", "CreateProcess"};
+    char why[96];
+    std::snprintf(why, sizeof why, "%s 0x%08X", stages[g_force_restricted ? 0 : g_ac_stage.load()],
+                  static_cast<unsigned>(g_force_restricted ? 0 : g_ac_error.load()));
+    throw std::runtime_error(std::string("sandbox: AppContainer 를 쓸 수 없어(") + why +
+                             ") 격리하지 못한다 — 설치판은 같은 계정 제한 토큰으로 대신 띄우지 않는다");
+  }
   if (rc != ERROR_SUCCESS) {
     labelLow(work_dir);
     Handle token(restrictedLowToken());
@@ -435,7 +450,8 @@ std::string platformIsolation() {
     std::snprintf(why, sizeof why, "%s 0x%08X", stages[g_force_restricted ? 0 : g_ac_stage.load()],
                   static_cast<unsigned>(g_force_restricted ? 0 : g_ac_error.load()));
     // 같은 계정 토큰을 줄인 것이라 막는 것은 높은 무결성 쪽 쓰기 · 자식 생성뿐이다 — 못 막는 것을 그대로 적는다(리뷰 2af6 A1)
-    return std::string("windows: restricted_token(admin deny-only, no privileges) + low integrity "
+    return std::string("WARNING(dev build only — installed builds refuse): windows: restricted_token(admin deny-only, "
+                       "no privileges) + low integrity "
                        "(appcontainer unavailable: ") +
            why +
            "), reads NOT restricted (same account: data_dir and key files readable), "
@@ -449,5 +465,6 @@ std::string platformIsolation() {
 }
 
 void forceRestrictedTokenForTest(bool on) { g_force_restricted = on; }
+void allowRestrictedFallbackForTest(bool on) { g_allow_restricted = on; }
 
 }  // namespace nvr::server::sandbox::detail

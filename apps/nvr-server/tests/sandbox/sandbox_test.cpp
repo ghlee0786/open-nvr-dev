@@ -205,8 +205,14 @@ TEST_F(SandboxTest, IsolationSummaryNamesPlatform) {
 // (읽기 · 낮은 무결성 위치 쓰기 · 네트워크)은 요약에 사실대로 적는다 — 감사 detail 이 격리를 부풀리지 않게.
 TEST_F(SandboxTest, RestrictedTokenFallback) {
   sb::detail::forceRestrictedTokenForTest(true);
+  sb::detail::allowRestrictedFallbackForTest(true);  // 개발 빌드의 동작
   struct Reset {
-    ~Reset() { sb::detail::forceRestrictedTokenForTest(false); }
+    ~Reset() {
+      sb::detail::forceRestrictedTokenForTest(false);
+#ifndef NVR_INSECURE_DEV
+      sb::detail::allowRestrictedFallbackForTest(false);
+#endif
+    }
   } reset;
   EXPECT_EQ(runSandboxed({"--write", nvr::test::utf8Path(work_ / "inside.txt")}).code, 0);
   EXPECT_EQ(runSandboxed({"--write", nvr::test::utf8Path(outside_ / "x.txt")}).code, 10);
@@ -216,6 +222,27 @@ TEST_F(SandboxTest, RestrictedTokenFallback) {
   EXPECT_NE(s.find("reads NOT restricted"), std::string::npos) << s;
   EXPECT_NE(s.find("other children's work_dir"), std::string::npos) << s;
   EXPECT_EQ(s.find("write: work_dir only"), std::string::npos) << s;
+}
+
+// 설치판(대체 경로 허용 안 함)은 AppContainer 가 안 뜨면 시작을 거절한다 — 이유(단계 · 오류)가 예외에 있다(총괄 판단, 리뷰 2af6 A1)
+TEST_F(SandboxTest, InstalledBuildRefusesWithoutAppContainer) {
+  sb::detail::forceRestrictedTokenForTest(true);  // AppContainer 실패 흉내
+  sb::detail::allowRestrictedFallbackForTest(false);
+  struct Reset {
+    ~Reset() {
+      sb::detail::forceRestrictedTokenForTest(false);
+#ifdef NVR_INSECURE_DEV
+      sb::detail::allowRestrictedFallbackForTest(true);
+#endif
+    }
+  } reset;
+  try {
+    sb::Process::start(spec({"--write", nvr::test::utf8Path(work_ / "x.txt")}));
+    FAIL() << "시작이 거절되지 않았다";
+  } catch (const std::runtime_error& e) {
+    EXPECT_NE(std::string(e.what()).find("AppContainer"), std::string::npos) << e.what();
+  }
+  EXPECT_FALSE(fs::exists(work_ / "x.txt"));
 }
 
 }  // namespace
