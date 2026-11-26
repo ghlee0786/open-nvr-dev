@@ -1,0 +1,44 @@
+// V7a: REST 응답이 application/octet-stream 이면 바이트 그대로와 Content-Disposition 의 파일 이름을 돌려준다(설정 백업 파일).
+// 오류는 지금처럼 {"error":{code,message}} 를 읽는다.
+#include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
+
+#include "net/rest_client.h"
+#include "support/fake_http_server.h"
+#include "support/qt_test_util.h"
+
+using namespace nvr::client;
+using nvr::client::test::FakeHttpServer;
+using nvr::client::test::waitFor;
+using Response = FakeHttpServer::Response;
+
+TEST(RestBinary, OctetStreamKeepsBytesAndFilename) {
+  FakeHttpServer http;
+  ASSERT_TRUE(http.listen());
+  const QByteArray file("NCB\x00\x01\xff binary", 14);
+  http.route("POST", QStringLiteral("/api/v1/system/config-backup"), [&](const FakeHttpServer::Request& req) {
+    if (req.json().value("password", "") != "Backup#Pass12") return Response::error(400, QStringLiteral("weak_password"), QStringLiteral("약한 비밀번호"));
+    Response r;
+    r.status = 200;
+    r.headers = {{"Content-Type", "application/octet-stream"},
+                 {"Content-Disposition", "attachment; filename=\"nvr-config-A-20261126T000000Z.ncb\""}};
+    r.body = file;
+    return r;
+  });
+  net::RestClient rest;
+  rest.setBaseUrl(http.url());
+  std::optional<net::ApiResult> got;
+  rest.post(QStringLiteral("/api/v1/system/config-backup"), {{"password", "Backup#Pass12"}}, [&](net::ApiResult r) { got = r; });
+  ASSERT_TRUE(waitFor([&] { return got.has_value(); }));
+  EXPECT_TRUE(got->ok);
+  EXPECT_EQ(got->bytes, file);
+  EXPECT_EQ(got->filename, QStringLiteral("nvr-config-A-20261126T000000Z.ncb"));
+  EXPECT_TRUE(got->error.code.isEmpty());
+
+  got.reset();
+  rest.post(QStringLiteral("/api/v1/system/config-backup"), {{"password", "x"}}, [&](net::ApiResult r) { got = r; });
+  ASSERT_TRUE(waitFor([&] { return got.has_value(); }));
+  EXPECT_FALSE(got->ok);
+  EXPECT_EQ(got->error.code, QStringLiteral("weak_password"));
+  EXPECT_TRUE(got->bytes.isEmpty());
+}
