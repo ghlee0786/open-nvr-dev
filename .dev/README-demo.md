@@ -42,7 +42,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .dev/run-demo.ps1 -Stop -Slo
    `POST /api/v1/discovery/probe`(127.0.0.1:<기준+20+k>, cameras.json 의 첫 계정) → 조사 결과 그대로 `POST /api/v1/cameras` →
    `PUT /cameras/{id}/recording`(continuous, 4초 세그먼트) → `PUT /api/v1/me/layout`(탭 `2×2` = 앞 4대 · `4×4` = 10대).
 5. `GET /api/v1/system/health` 로 녹화 채널 수신 대수를 기다린다(최대 60초).
-6. `nvr-client --server https://127.0.0.1:20000 --user admin --overlay --settings-dir data/demo/slot-NN/client`
+6. `nvr-client --server https://127.0.0.1:20000 --user ops.admin --overlay --settings-dir data/demo/slot-NN/client`
    (비밀번호는 `NVR_PASSWORD`, 지연 오버레이 켬, TLS 판이면 `--fingerprint`). 클라이언트 캐시(레이아웃 · 노드 목록)는
    설치판 · 다른 슬롯과 섞이지 않게 실행 폴더 안(`NVR_CLIENT_DATA_DIR` 도 같은 값).
 
@@ -56,7 +56,7 @@ PID 는 `data/demo/slot-NN/run.json` 에 남고 `-Stop` 이 그것으로 클라�
 
 | 항목 | 값 |
 |---|---|
-| 관리자 | `admin` / `Demo!2026nvr` (설정의 `bootstrap_admin_password` 로 첫 기동 때 만든다) |
+| 관리자 | `ops.admin` / `Demo!2026nvr` (설정의 `bootstrap.admin_username` · `bootstrap_admin_password` 로 첫 기동 때 만든다) |
 | REST | B+0 — `https://127.0.0.1:20000`(평문 판이면 http) |
 | Media | B+1 — `tls://127.0.0.1:20001` · 이중화 peer B+2 |
 | KEK 패스프레이즈 | `nvr-demo-passphrase`(개발용이라 설정 파일에 둔다) |

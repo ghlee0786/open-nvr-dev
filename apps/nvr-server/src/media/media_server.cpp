@@ -14,6 +14,7 @@
 #include <set>
 #include <thread>
 
+#include "auth/auth_service.h"
 #include "nvrcore/encoding.h"
 #include "nvrcore/log.h"
 #include "nvrcore/nal.h"
@@ -224,9 +225,10 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     return since != 0 && steadyUs() - since > kMaxLiveBacklogUs;
   }
 
-  // io 스레드에서만
-  void close() {
+  // io 스레드에서만. reason 은 client.disconnect 의 사유(먼저 정해진 것이 이긴다).
+  void close(const char* reason = nullptr) {
     if (closed_) return;
+    if (reason && end_reason_.empty()) end_reason_ = reason;
     closed_ = true;
     asio::error_code ec;
     timer_.cancel();
@@ -236,12 +238,20 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     socket().close(ec);
     stopStreams();
     revocation_.removeConnection(this);
+    if (!session_id_.empty()) auditClient("client.disconnect", end_reason_.empty() ? "closed" : end_reason_);
     if (on_closed_) on_closed_(this);
   }
 
   // 권한 회수(media/revocation.h) — io 스레드에서만 불린다.
   void refreshPrincipal(auth::Principal p) override {
-    if (principal_) principal_ = std::move(p);
+    principal_ = std::move(p);
+    // 세션 잠금(R8.6 · R13.6): 화면 잠금은 FRAME 을 모두 멈추고, 조작 잠금은 열린 라이브만 이어 보낸다. 풀리면 다시 보낸다
+    // (라이브는 다음 IDR 부터, 재생은 멈춘 자리부터).
+    const int lock = !principal_->locked                   ? kUnlocked
+                     : principal_->lock_mode == "operation" ? kOperationLock
+                                                            : kScreenLock;
+    if (lock_.exchange(lock) != lock && lock != kUnlocked)
+      error(0, "session_locked", "세션이 잠겼다. 잠금을 풀어야 한다", false, {{"lock_mode", principal_->lock_mode}});
   }
   void revokeStream(uint32_t sid, const std::string& reason, json details) override {
     if (closed_) return;
@@ -258,10 +268,16 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
 
  private:
   using Clock = std::chrono::steady_clock;
+  // OPEN 의 판정 기준: OPEN 이 실은 티켓(티켓으로만 본다), HELLO 티켓(hello — 티켓의 범위와 지금 권한을 함께 본다),
+  // 둘 다 없음(지금 권한).
+  struct Grant {
+    std::optional<MediaTicket> ticket;
+    bool hello = false;
+  };
   struct Playback {
     std::unique_ptr<playback::PlaybackSession> session;
     std::vector<std::string> cameras;
-    std::vector<std::optional<MediaTicket>> tickets;  // cameras 와 같은 순서. seek 때 같은 기준으로 다시 본다
+    std::vector<Grant> grants;  // cameras 와 같은 순서. seek 때 같은 기준으로 다시 본다
     std::shared_ptr<std::atomic<int64_t>> position;   // 마지막으로 보낸 FRAME 시각 — play · 주기 재평가가 하한과 견준다
   };
   struct Out {
@@ -274,6 +290,8 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
   struct Range {
     int64_t from, to;
   };
+  // 세션 잠금 상태(lock_)
+  static constexpr int kUnlocked = 0, kOperationLock = 1, kScreenLock = 2;
   struct Live {
     uint64_t sub;  // LiveHub 구독
     std::string camera;
@@ -290,9 +308,8 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
       f(*plain_);
   }
 
-  bool authed() const { return principal_ || hello_ticket_; }
-  // 연결 사용자 — 토큰이면 세션의 사용자, HELLO 티켓이면 티켓의 u.
-  const std::string& user() const { return principal_ ? principal_->user_id : hello_ticket_->user; }
+  bool authed() const { return principal_.has_value(); }
+  const std::string& user() const { return principal_->user_id; }  // 연결 사용자
 
   // 구독 · 세션을 멈춘다 — 그쪽 스레드는 send 로 post 만 하므로 여기서 기다려도 막히지 않는다.
   void stopStreams() {
@@ -330,7 +347,8 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
   }
 
   void onRead(asio::error_code ec, size_t n) {
-    if (ec || closed_) return close();
+    if (ec || closed_) return close(ec == asio::error::eof || ec == asio::ssl::error::stream_truncated ? "peer_closed"
+                                                                                                         : "io_error");
     last_rx_ = Clock::now();
     dec_.feed(rbuf_.data(), n);
     while (!closed_ && !close_after_write_) {
@@ -398,7 +416,7 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     timer_.expires_after(kPingInterval);
     timer_.async_wait([self = shared_from_this()](asio::error_code ec) {
       if (ec || self->closed_) return;
-      if (Clock::now() - self->last_rx_ > kIdleTimeout) return self->close();
+      if (Clock::now() - self->last_rx_ > kIdleTimeout) return self->close("idle_timeout");
       self->send(proto::encode(proto::MsgType::Ping, 0, {}));
       self->tick();
     });
@@ -411,6 +429,7 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     if (!details.is_null()) j["details"] = std::move(details);
     auto msg = proto::encodeJson(proto::MsgType::Error, 0, j);
     if (!fatal) return send(std::move(msg));
+    if (end_reason_.empty()) end_reason_ = code;
     // 큐에 바로 넣는다 — send() 처럼 post 하면 그 전에 다른 쓰기가 끝나 finish() 가 먼저 돌고 ERROR 가 버려진다.
     queued_ += msg.size();
     enqueue(Out{std::make_shared<std::vector<uint8_t>>(std::move(msg)), false, 0, steadyUs()});
@@ -441,6 +460,50 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     return std::nullopt;
   }
 
+  auth::AuditLog* auditLog() const { return deps_.audit ? deps_.audit : deps_.auth.audit(); }
+
+  // client.connect · client.disconnect(V4) — 관리프로그램 Media 연결 상태 변화. 대상 = HELLO_OK 의 세션.
+  void auditClient(const char* action, const std::string& reason) {
+    auto* audit = auditLog();
+    if (!audit) return;
+    auth::AuditEvent ev;
+    ev.action = action;
+    ev.user_id = user();
+    ev.username = principal_->username;
+    ev.ip = peer_.to_string();
+    ev.target = session_id_;
+    ev.reason = reason;
+    ev.detail = {{"session", session_id_}, {"auth", hello_ticket_ ? "ticket" : "token"}};
+    try {
+      audit->write(ev);
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "error"}, {"msg", "Media: 연결 감사 실패"}, {"error", e.what()}});
+    }
+  }
+
+  // auth.token_reuse(V2 · 34장 2.4.1 ④) — 받아들이지 않은 세션 토큰의 HELLO. REST 와 같은 action · 필드이고, 같은 IP ·
+  // 토큰은 60초에 한 행으로 묶는다(access.denied 와 같은 방식).
+  void tokenReuse(const std::string& token_hash) {
+    auto* audit = auditLog();
+    if (!audit) return;
+    std::string reason = deps_.token_reject_reason ? deps_.token_reject_reason(token_hash) : std::string();
+    if (reason.empty()) reason = "unknown";
+    const std::string prefix = token_hash.substr(0, 8);
+    const std::string ip = peer_.to_string();
+    auth::AuditEvent ev;
+    ev.action = "auth.token_reuse";
+    ev.ip = ip;
+    ev.target = prefix;
+    ev.result = "denied";
+    ev.reason = reason;
+    ev.detail = {{"token_hash", prefix}, {"ip", ip}, {"reason", reason}, {"channel", "media"}};
+    try {
+      audit->writeBundled("auth.token_reuse|" + ip + "|" + prefix, ev);
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "error"}, {"msg", "Media: 토큰 재사용 감사 실패"}, {"error", e.what()}});
+    }
+  }
+
   void rejectHello(const std::string& code, const std::string& message, json details = nullptr) {
     admission_.helloFailed(peer_);
     error(0, code, message, true, std::move(details));
@@ -456,24 +519,40 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     std::optional<auth::Principal> p;
     std::optional<MediaTicket> t;
     if (j.contains("ticket") && j["ticket"].is_string()) {
-      // 티켓은 서명 · 만료만 본다(관리 서버에 묻지 않는다, PRD R19.5).
+      // 티켓의 서명 · 만료를 보고, 티켓을 받은 세션(sid)으로 붙는다 — 잠금 · 종료가 토큰 연결과 같게 걸린다(PRD R13.1).
       std::string why;
       t = checkTicket(j["ticket"].get<std::string>(), &why);
-      if (!t) nvr::log::json({{"level", "warn"}, {"msg", "Media: 미디어 티켓 거절"}, {"reason", why}});
+      if (t) {
+        p = deps_.auth.validateSession(t->session);
+        if (p && p->user_id != t->user) p.reset();
+        if (!p) why = "session_ended";
+      }
+      if (!p) nvr::log::json({{"level", "warn"}, {"msg", "Media: 미디어 티켓 거절"}, {"reason", why}});
     } else if (j.contains("token") && j["token"].is_string()) {
       const auto& token = j["token"].get_ref<const std::string&>();
-      if (token.size() <= kMaxTokenLen) p = deps_.auth.validate(token);
+      if (token.size() <= kMaxTokenLen) {
+        p = deps_.auth.validate(token);
+        if (!p) tokenReuse(auth::AuthService::tokenHash(token));
+      }
     }
-    if (!p && !t) return rejectHello("unauthorized", "토큰 · 티켓이 틀렸거나 만료되었다");
+    if (!p) return rejectHello("unauthorized", "토큰 · 티켓이 틀렸거나 만료되었다");
+    // 살아 있지만 상태 가드에 걸린 세션(R8.5 · R8.6 — REST 라우트 가드와 같은 차례)은 거절하고 닫는다. 토큰은
+    // 맞았으므로 HELLO 실패 차단에 세지 않는다 — 잠긴 클라이언트가 다시 붙어 보다가 60초 차단에 걸리지 않게.
+    if (p->locked) return error(0, "session_locked", "세션이 잠겼다. 잠금을 풀어야 한다", true);
+    if (p->must_change_password)
+      return error(0, "password_change_required", "비밀번호를 먼저 바꿔야 한다", true);
+    if (p->must_rename) return error(0, "rename_required", "계정 이름을 먼저 바꿔야 한다", true);
     principal_ = std::move(p);
     hello_ticket_ = std::move(t);
-    revocation_.addConnection(this, user(), principal_ ? principal_->token_hash : std::string());
+    revocation_.addConnection(this, user(), principal_->token_hash);
     leaveUnauth();
     dec_.setMaxPayload(proto::kMaxC2SPayload);
     tokens_ = kC2SBurst;
     bucket_at_ = Clock::now();
+    session_id_ = nvr::Uuid::generate().str();
+    auditClient("client.connect", "");
     send(proto::encodeJson(proto::MsgType::HelloOk, 0,
-                           {{"session", nvr::Uuid::generate().str()},
+                           {{"session", session_id_},
                             {"proto", kProtoVersion},
                             {"node_id", deps_.node_id},
                             {"epoch", deps_.epoch ? deps_.epoch() : 0},
@@ -487,8 +566,22 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     const bool obj = j.is_object();
     const uint32_t sid =
         obj && j.contains("stream_id") && j["stream_id"].is_number_unsigned() ? j["stream_id"].get<uint32_t>() : 0;
-    if (!authed()) return hello(m, j);
+    if (!authed()) {
+      // 암호 모듈 ERROR 에서는 토큰 해시 · 티켓 서명을 계산할 수 없어 예외가 난다 — 인증 전 메시지 하나로 프로세스가 끝나지
+      // 않게 여기서 받는다. 클라이언트 잘못이 아니므로 HELLO 실패 차단에 세지 않는다.
+      try {
+        return hello(m, j);
+      } catch (const std::exception& e) {
+        const kc_state st = kc_get_state();
+        nvr::log::json({{"level", "error"}, {"msg", "Media HELLO 처리 실패"}, {"error", e.what()}});
+        if (st != KC_STATE_APPROVED)
+          return error(0, "crypto_error", "암호 모듈이 승인 상태가 아니다", true,
+                       {{"state", st == KC_STATE_ERROR ? "ERROR" : "SELF_TEST"}});
+        return error(0, "internal", "서버 오류", true);
+      }
+    }
     if (!takeToken()) return error(0, "rate_limited", "메시지가 너무 잦다", true, {{"retry_after_s", 1}});
+    if (lockRefuses(m.header.type, sid)) return error(sid, "session_locked", "세션이 잠겼다. 잠금을 풀어야 한다");
     try {
       switch (m.header.type) {
         case proto::MsgType::OpenLive: return openLive(sid, j);
@@ -507,12 +600,28 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     }
   }
 
+  // 잠긴 세션이 하지 못하는 요청인가(R8.6) — 화면 잠금은 OPEN · CONTROL 모두, 조작 잠금은 재생(OPEN_PLAYBACK · 재생
+  // 스트림 CONTROL). CLOSE · PING 은 언제나 받는다.
+  bool lockRefuses(proto::MsgType type, uint32_t sid) const {
+    const int lock = lock_.load();
+    if (lock == kUnlocked) return false;
+    switch (type) {
+      case proto::MsgType::OpenLive: return lock == kScreenLock;
+      case proto::MsgType::OpenPlayback: return true;
+      case proto::MsgType::Control: return lock == kScreenLock || playback_.count(sid) > 0;
+      default: return false;
+    }
+  }
+
   // OPEN 의 티켓을 정한다. v 가 있으면 서명 · 만료 · 티켓의 사용자 = 연결 사용자를 보고, 없으면 HELLO 티켓
   // (티켓으로 붙은 연결)을 쓴다 — 둘 다 없으면 out 은 비고 연결 사용자의 지금 권한으로 판정한다.
+  // HELLO 티켓은 연결 수명 동안 남으므로 권한을 주지 않고 좁히기만 한다(회수 · 만료 뒤에도 지금 권한이 있어야 열린다).
   // 거절하면 그 스트림에 ERROR 를 보내고 false. 티켓 하나가 틀렸다고 다른 스트림까지 끊지는 않는다(fatal:false).
-  bool openTicket(uint32_t sid, const json* v, std::optional<MediaTicket>& out) {
+  bool openTicket(uint32_t sid, const json* v, Grant& grant) {
+    auto& out = grant.ticket;
     if (!v) {
       out = hello_ticket_;
+      grant.hello = out.has_value();
       return true;
     }
     std::string why = "malformed";
@@ -528,19 +637,22 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     return true;
   }
 
-  bool allowLive(const std::string& camera, const std::optional<MediaTicket>& t) {
-    if (t) return t->camera == camera && (t->ops & nvr::perm::LIVE);
-    return principal_ && (deps_.perms.cameraPerms(*principal_, camera) & nvr::perm::LIVE);
+  bool allowLive(const std::string& camera, const Grant& g) {
+    if (g.ticket && !(g.ticket->camera == camera && (g.ticket->ops & nvr::perm::LIVE))) return false;
+    if (g.ticket && !g.hello) return true;
+    return (deps_.perms.cameraPerms(*principal_, camera) & nvr::perm::LIVE) != 0;
   }
 
-  // 재생할 수 있는 구간. 권한이 없으면 nullopt. 티켓이면 티켓의 from/to, 아니면 [재생 하한, 끝 없음).
-  std::optional<Range> playbackRange(const std::string& camera, int64_t now, const std::optional<MediaTicket>& t) {
-    if (t) {
-      if (t->camera != camera || !(t->ops & nvr::perm::PLAYBACK)) return std::nullopt;
-      return Range{t->from_us, t->to_us};
-    }
-    if (!principal_ || !(deps_.perms.cameraPerms(*principal_, camera) & nvr::perm::PLAYBACK)) return std::nullopt;
-    return Range{deps_.perms.playbackFloorUs(*principal_, camera, now), std::numeric_limits<int64_t>::max()};
+  // 재생할 수 있는 구간. 권한이 없으면 nullopt. OPEN 티켓이면 티켓의 from/to, 없으면 [재생 하한, 끝 없음), HELLO 티켓이면 둘의
+  // 겹침.
+  std::optional<Range> playbackRange(const std::string& camera, int64_t now, const Grant& g) {
+    const auto& t = g.ticket;
+    if (t && (t->camera != camera || !(t->ops & nvr::perm::PLAYBACK))) return std::nullopt;
+    if (t && !g.hello) return Range{t->from_us, t->to_us};
+    if (!(deps_.perms.cameraPerms(*principal_, camera) & nvr::perm::PLAYBACK)) return std::nullopt;
+    Range r{deps_.perms.playbackFloorUs(*principal_, camera, now), std::numeric_limits<int64_t>::max()};
+    if (t) r = {std::max(r.from, t->from_us), std::min(r.to, t->to_us)};
+    return r;
   }
 
   bool streamIdFree(uint32_t sid) {
@@ -571,9 +683,9 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     if (!streamIdFree(sid) || camera.empty() || (stream != "auto" && stream != "sub" && stream != "main"))
       return error(sid, "bad_request", "stream_id(1~0xFFFFFF) · camera · stream(auto|main|sub) 가 틀렸다");
     if (!streamRoom(sid, prefetch)) return;
-    std::optional<MediaTicket> ticket;
-    if (!openTicket(sid, field(j, "ticket"), ticket)) return;
-    if (!allowLive(camera, ticket)) return error(sid, "forbidden", "이 카메라의 라이브 권한이 없다");
+    Grant grant;
+    if (!openTicket(sid, field(j, "ticket"), grant)) return;
+    if (!allowLive(camera, grant)) return error(sid, "forbidden", "이 카메라의 라이브 권한이 없다");
     // auto 는 sub(라이브 채널)로 처리한다(계약 2). tile_px 가 있으면 스트림 사다리로 단계를 고른다(PRD R20).
     int ch = stream == "main" ? 0 : 1;
     std::optional<live::LadderStep> step;
@@ -598,6 +710,8 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
         [weak, sid, camera = lv.camera, info_sent, step = lv.step, paused](const live::LiveHub::Delivery& d) {
           auto self = weak.lock();
           if (!self) return true;
+          // 화면 잠금 동안은 보내지 않는다 — false 로 버려 풀린 뒤 다음 IDR 부터 받게 한다.
+          if (self->lock_.load() == kScreenLock) return false;
           // 송신 큐가 2MB 또는 300 ms 분량을 넘으면 이 프레임을 버리고 LiveHub 가 다음 IDR 까지 건너뛰게 한다.
           if (!paused && (!self->writable() || self->liveBacklogged())) return false;
           const nvr::Frame& f = *d.frame;
@@ -651,17 +765,17 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     if (!streamRoom(sid, false)) return;
     const int64_t now = this->now();
     std::vector<int64_t> floors, ceils;
-    std::vector<std::optional<MediaTicket>> cam_tickets;
+    std::vector<Grant> grants;
     for (const auto& cam : cameras) {
-      std::optional<MediaTicket> ticket;
-      if (!openTicket(sid, tickets ? field(*tickets, cam.c_str()) : nullptr, ticket)) return;
-      auto range = playbackRange(cam, now, ticket);
+      Grant grant;
+      if (!openTicket(sid, tickets ? field(*tickets, cam.c_str()) : nullptr, grant)) return;
+      auto range = playbackRange(cam, now, grant);
       if (!range) return error(sid, "forbidden", "재생 권한이 없는 카메라가 있다: " + cam);
       if (start < range->from || start > range->to)
         return error(sid, "playback_limit", "재생할 수 있는 구간 밖이다: " + cam);
       floors.push_back(range->from);
       ceils.push_back(range->to);
-      cam_tickets.push_back(std::move(ticket));
+      grants.push_back(std::move(grant));
     }
     std::weak_ptr<Connection> weak = shared_from_this();
     auto position = std::make_shared<std::atomic<int64_t>>(start);
@@ -672,11 +786,12 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
           if (auto self = weak.lock()) self->send(std::move(msg));
         },
         [weak] {
+          // 세션이 잠긴 동안은 송신 큐가 찬 것처럼 시계를 멈춘다(풀리면 그 자리부터 이어 간다, R8.6).
           auto self = weak.lock();
-          return !self || self->writable();
+          return !self || (self->writable() && self->lock_.load() == kUnlocked);
         });
     session->start();
-    playback_[sid] = Playback{std::move(session), cameras, std::move(cam_tickets), position};
+    playback_[sid] = Playback{std::move(session), cameras, std::move(grants), position};
     revocation_.addStream(this, sid, {StreamKind::playback, cameras, position});
   }
 
@@ -684,7 +799,7 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
   bool playbackAllowedAt(uint32_t sid, const Playback& pb, int64_t ts) {
     const int64_t now = this->now();
     for (size_t i = 0; i < pb.cameras.size(); ++i) {
-      auto range = playbackRange(pb.cameras[i], now, pb.tickets[i]);
+      auto range = playbackRange(pb.cameras[i], now, pb.grants[i]);
       if (!range || ts < range->from || ts > range->to) {
         error(sid, "playback_limit", "재생할 수 있는 구간 밖이다: " + pb.cameras[i]);
         return false;
@@ -759,7 +874,10 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
   double tokens_ = 0;
   Clock::time_point bucket_at_;
   std::optional<auth::Principal> principal_;
+  std::atomic<int> lock_{kUnlocked};  // 세션 잠금(R8.6) — io 스레드가 쓰고 구독 · 재생 스레드가 읽는다
   std::optional<MediaTicket> hello_ticket_;
+  std::string session_id_;  // HELLO_OK 의 세션(비면 인증 전)
+  std::string end_reason_;  // client.disconnect 의 사유
   std::map<uint32_t, Live> live_;
   std::set<uint32_t> prefetch_;  // live_ 가운데 프레임을 보내지 않는 것(prefetch 로 열었거나 pause)
   std::map<uint32_t, Playback> playback_;
@@ -773,7 +891,8 @@ struct MediaServer::Impl {
       if (ec) return;  // 닫혔다
       asio::error_code ep_ec;
       const auto peer = sock.remote_endpoint(ep_ec);
-      if (ep_ec || !admission.admit(peer.address())) {
+      if (ep_ec || (deps.accept_filter && !deps.accept_filter(peer.address().to_string())) ||
+          !admission.admit(peer.address())) {
         sock.close(ep_ec);  // 미인증 상한 · HELLO 실패 차단 — 핸드셰이크 전에 닫는다
         return accept();
       }
@@ -784,12 +903,14 @@ struct MediaServer::Impl {
             // 지금 그 연결의 처리기 안일 수 있으므로 놓아 주는 것은 다음 차례로 미룬다.
             asio::post(io, [keep = *it] {});
             conns.erase(it);
+            conn_count = conns.size();
             break;
           }
       };
       auto c = std::make_shared<Connection>(std::move(sock), ctx, peer.address(), deps, latency, admission, revocation,
                                             std::move(on_closed));
       conns.insert(c);
+      conn_count = conns.size();
       c->start();
       accept();
     });
@@ -802,6 +923,8 @@ struct MediaServer::Impl {
   Revocation revocation{deps, io};  // io 스레드에서만(알림은 io 로 넘겨 받는다)
   std::optional<tcp::acceptor> acceptor;
   std::set<std::shared_ptr<Connection>> conns;  // io 스레드에서만
+  std::atomic<size_t> conn_count{0};             // conns.size() — 자체시험이 다른 스레드에서 읽는다
+  std::atomic<bool> listening{false};
   std::thread thread;
   std::atomic<uint16_t> port{0};
 };
@@ -812,6 +935,12 @@ MediaServer::~MediaServer() { stop(); }
 
 bool MediaServer::start(const std::string& host, uint16_t port) {
   if (impl_->thread.joinable()) return false;
+#ifndef NVR_INSECURE_DEV
+  if (!impl_->deps.tls && !impl_->deps.allow_plain) {
+    nvr::log::json({{"level", "error"}, {"msg", "Media: TLS 공급자 없이는 열지 않는다"}});
+    return false;
+  }
+#endif
   try {
     tcp::endpoint ep(asio::ip::make_address(host), port);
     impl_->acceptor.emplace(impl_->io);
@@ -827,7 +956,18 @@ bool MediaServer::start(const std::string& host, uint16_t port) {
   }
   impl_->accept();
   impl_->revocation.start();
-  impl_->thread = std::thread([this] { impl_->io.run(); });
+  impl_->listening = true;
+  // 처리기 하나에서 나온 예외로 프로세스가 끝나지 않게 한다 — 남기고 나머지 연결을 이어 처리한다.
+  impl_->thread = std::thread([this] {
+    for (;;) {
+      try {
+        impl_->io.run();
+        return;
+      } catch (const std::exception& e) {
+        nvr::log::json({{"level", "critical"}, {"event", "media.handler_failed"}, {"error", e.what()}});
+      }
+    }
+  });
   return true;
 }
 
@@ -838,10 +978,20 @@ void MediaServer::stop() {
     impl_->acceptor->close(ec);
     impl_->revocation.stop();
     auto conns = impl_->conns;  // close 가 conns 를 고친다
-    for (auto& c : conns) c->close();
+    for (auto& c : conns) c->close("server_stop");
     impl_->io.stop();
   });
   impl_->thread.join();
+  impl_->listening = false;
+}
+
+bool MediaServer::selfTest(std::string* detail) const {
+  if (!impl_->listening || !impl_->thread.joinable()) {
+    *detail = "Media 수신 소켓이 열려 있지 않다";
+    return false;
+  }
+  *detail = "포트 " + std::to_string(impl_->port.load()) + " 수신 · 연결 " + std::to_string(impl_->conn_count.load()) + "개";
+  return true;
 }
 
 uint16_t MediaServer::port() const { return impl_->port; }

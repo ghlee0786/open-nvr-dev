@@ -7,6 +7,7 @@
 #include "record_env.h"
 
 using namespace rectest;
+using nvr::server::record::estimatePurge;
 using nvr::server::record::Recorder;
 using nvr::server::record::RecorderOptions;
 using nvr::server::record::StorageManager;
@@ -98,4 +99,35 @@ TEST(StorageManager, VolumeUsageDeletesOldestUnlockedFiles) {
   EXPECT_TRUE(fs::exists(fromUtf8(left[0].path)));
   EXPECT_FALSE(fs::exists(fromUtf8(files[0].path)));
   EXPECT_TRUE(env.index->keyFor(cam, nvr::dayOf(t)));  // 같은 날 파일이 남아 DEK 도 남는다
+}
+
+// 한도를 바꾸면 지워질 양은 enforce 와 같은 기준(오래된 것부터 · 열린 것과 잠긴 것은 빼고 · 한도를 벗어날 때까지)으로 센다.
+TEST(StorageManager, EstimatePurgeCountsOldestDeletableFilesUntilUnderLimit) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  const int64_t t = pastStartUs(3600 * kSec, 123 * kSec);
+  {
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+    rec.start();
+    for (int i = 0; i < 4; ++i) recordFile(rec, cam, t + i * 30 * kSec);
+    rec.stop();
+  }
+  auto files = env.index->files();
+  ASSERT_EQ(files.size(), 4u);
+  constexpr int64_t kGb = int64_t{1} << 30;
+  env.sql("UPDATE rec_files SET size=" + std::to_string(2 * kGb));
+  env.sql("UPDATE rec_files SET locked=1 WHERE id=" + std::to_string(files[0].id));
+  auto v = env.index->volumes()[0];
+  v.max_use_pct = 99;
+  auto purge = [&](int reserve, int64_t avail_gb) {
+    v.reserve_gb = reserve;
+    return estimatePurge(*env.index, v, 1000 * static_cast<uint64_t>(kGb), static_cast<uint64_t>(avail_gb * kGb));
+  };
+  EXPECT_EQ(purge(100, 100).files, 0);
+  EXPECT_EQ(purge(100, 99).files, 1);
+  EXPECT_EQ(purge(100, 97).files, 2);
+  EXPECT_EQ(purge(100, 97).bytes, 4 * kGb);
+  EXPECT_EQ(purge(500, 97).files, 3);  // 모자라도 잠긴 파일은 세지 않는다
+  v.max_use_pct = 90;  // 사용률: 여유 100 GB 아래면 넘친다
+  EXPECT_EQ(purge(0, 99).files, 1);
 }

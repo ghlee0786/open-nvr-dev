@@ -5,9 +5,11 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <shared_mutex>
 #include <string>
 #include <string_view>
@@ -25,6 +27,7 @@
 
 namespace nvr::server::auth {
 class AuditLog;
+struct AuditEvent;
 }
 
 namespace nvr::server::ingest {
@@ -36,6 +39,11 @@ struct IngestOptions {
   std::function<std::string(std::string_view)> sha256_hex;
   // 계약 밖(시험용) — 재연결 백오프 · 인증 실패 대기에 곱한다. 1 이면 PRD 값(1·2·4·8·16·30초, 5분).
   double backoff_scale = 1.0;
+  // product.profile=certified(V10): 평문 rtsp:// 는 연결하지 않고, RTSP 인증은 Digest SHA-256 만 받는다.
+  // 일반 구성은 Digest MD5 를 받되 경고 로그 · 감사 camera.weak_auth 를 남긴다(카메라마다 프로세스에서 한 번).
+  bool certified = false;
+  // 이름 host 의 풀린 주소 검사(카메라 검색 범위 · 서버 자신의 주소, R15) — rtsp::RtspOptions::check_address 로 넘긴다.
+  std::function<std::optional<std::string>(const std::string& ip)> check_address;
 };
 
 class CameraSessionManager : public ILiveChannelControl {
@@ -83,11 +91,18 @@ class CameraSessionManager : public ILiveChannelControl {
   // 떼어 낸 클라이언트를 멈추고 sink 에 onChannelDown 을 알린다(잠금 밖에서 부른다).
   void finishClosing(std::vector<Closing> list);
   void saveCache(const std::string& camera_id, const std::string& channel, const nlohmann::json& cache);
-  void onClosed(const std::shared_ptr<Channel>& ch, uint64_t gen, const std::string& failure_class,
+  void onClosed(const std::shared_ptr<Channel>& ch, uint64_t gen, std::string failure_class,
                 const std::string& detail);
   void scheduleRetry(const std::shared_ptr<Channel>& ch, int64_t delay_ms);
   void lingerExpired(const std::shared_ptr<Channel>& ch, uint64_t linger_gen);
   void event(const std::string& camera_id, const std::string& type, int severity, nlohmann::json data);
+  // RTSPS tofu: 첫 연결의 인증서 지문을 메모리 채널 · cameras.tls_fingerprint 에 둔다.
+  void learnFingerprint(const std::string& camera_id, const std::string& fingerprint);
+  // RTSPS 서버 지문이 신뢰 규칙에 맞지 않는다 — identity_state=mismatch · 감사 camera.identity_mismatch(바뀔 때 한 번).
+  void identityMismatch(const std::string& camera_id, const std::string& channel, const std::string& peer_fingerprint);
+  // 일반 구성에서 Digest MD5 로 붙었다 — 경고 · 감사 camera.weak_auth(카메라마다 한 번).
+  void weakAuth(const std::string& camera_id, const std::string& channel, const std::string& algorithm);
+  void audit(auth::AuditEvent e);
   std::vector<std::pair<std::string, Target>> loadTargets(const std::string* only_id);
 
   db::Database& db_;
@@ -102,6 +117,7 @@ class CameraSessionManager : public ILiveChannelControl {
   std::vector<IFrameSink*> sinks_;
   std::vector<IFrameSink*> record_sinks_;  // sinks_ 가운데 녹화기
   auth::AuditLog* audit_ = nullptr;
+  std::set<std::string> weak_auth_audited_;  // mu_ — camera.weak_auth 를 남긴 카메라
   std::mutex cache_mu_;  // cameras.rtsp_cache 읽고-고쳐-쓰기
 
   std::mutex mu_;

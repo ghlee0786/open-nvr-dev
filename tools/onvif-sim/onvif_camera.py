@@ -210,8 +210,9 @@ class Ctx:
 
     def __init__(self, cam, host, path):
         self.host, self.path = host, path
-        self.base = f"http://{host}:{cam.port}"
-        self.rtsp = f"rtsp://{host}:{cam.sim.rtsp_port}"
+        # https · rtsps 카메라(카메라 구간 암호화 V10)는 자기 주소를 그 scheme 으로 알린다.
+        self.base = f"{'https' if cam.https else 'http'}://{host}:{cam.port}"
+        self.rtsp = f"rtsps://{host}:{cam.sim.rtsps_port}" if cam.rtsps else f"rtsp://{host}:{cam.sim.rtsp_port}"
 
     def url(self, service):
         return self.base + SERVICES[service][1]
@@ -260,6 +261,11 @@ class Camera:
         self.streams = [Stream(self, s) for s in cfg["streams"]]
         self.users = {u["username"]: u for u in cfg["users"]}
         self.realm = f"{cfg.get('manufacturer', 'ONVIF')} {self.id}"
+        # 카메라 구간 암호화(V10): https(ONVIF HTTP 를 TLS 로) · rtsps(스트림 주소를 rtsps:// 로 — 시뮬레이터 tls 필요) ·
+        # HTTP Digest 알고리즘(RFC 7616, 기본 MD5 만 — 여럿이면 challenge 를 알고리즘마다 하나씩 준다)
+        self.https = bool(cfg.get("https")) and sim.tls is not None
+        self.rtsps = bool(cfg.get("rtsps")) and sim.tls is not None
+        self.digest_algorithms = list(cfg.get("digest", ["MD5"]))
         self.uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"onvif-sim/{cfg.get('serial', self.id)}"))
         # 시계 · 시간 설정
         self.clock_offset = float(cfg.get("clock_offset_s", 0))
@@ -339,8 +345,9 @@ class Camera:
         with self.lock:
             self.nonces = {n: t for n, t in self.nonces.items() if now - t < 300}
             self.nonces[nonce] = now
-        return (f'Digest realm="{self.realm}", qop="auth", nonce="{nonce}", algorithm=MD5'
-                + (", stale=TRUE" if stale else ""))
+        out = [f'Digest realm="{self.realm}", qop="auth", nonce="{nonce}", algorithm={a}' + (", stale=TRUE" if stale else "")
+               for a in self.digest_algorithms]
+        return out[0] if len(out) == 1 else out  # 여럿이면 WWW-Authenticate 헤더를 그만큼 보낸다
 
     def check_auth(self, headers, token, method, uri):
         """token = UsernameToken 요소(없으면 HTTP Digest). 성공하면 사용자 이름, 실패하면 AuthFailed."""
@@ -406,7 +413,11 @@ class Camera:
             raise AuthFailed(False, "stale nonce", count=False, stale=True)
         if user is None:
             raise AuthFailed(False, "unknown user")
-        md5 = lambda s: hashlib.md5(s.encode()).hexdigest()  # noqa: E731
+        algorithm = p.get("algorithm", "MD5").upper()
+        if algorithm not in self.digest_algorithms:
+            raise AuthFailed(False, f"digest algorithm {algorithm} not offered")
+        h = {"MD5": hashlib.md5, "SHA-256": hashlib.sha256}[algorithm]
+        md5 = lambda s: h(s.encode()).hexdigest()  # noqa: E731
         ha1 = md5(f"{user['username']}:{self.realm}:{user['password']}")
         ha2 = md5(f"{method}:{p.get('uri', uri)}")
         if p.get("qop"):
@@ -1438,7 +1449,8 @@ class Camera:
             self._ptz_settle()
             return {
                 "id": self.id, "name": self.name, "port": self.port, "up": self.up,
-                "device_url": f"http://{self.sim.advertise_host}:{self.port}/onvif/device_service",
+                "device_url": f"{'https' if self.https else 'http'}://{self.sim.advertise_host}:{self.port}"
+                              "/onvif/device_service",
                 "manufacturer": self.cfg.get("manufacturer"), "model": self.cfg.get("model"),
                 "profiles": self.cfg.get("profiles", ["S"]), "services": self.services,
                 "users": [u["username"] for u in self.users.values()],
@@ -1475,7 +1487,8 @@ class OnvifHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", headers.pop("Content-Type", ctype))
         for k, v in headers.items():
-            self.send_header(k, v)
+            for one in (v if isinstance(v, list) else [v]):  # 같은 이름 헤더 여러 개(WWW-Authenticate)
+                self.send_header(k, one)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -1497,10 +1510,19 @@ class CameraServer(ThreadingHTTPServer):
     # Windows 의 SO_REUSEADDR 는 이미 쓰는 포트에도 bind 를 허락해 두 시뮬레이터가 같은 포트를 나눠 갖게 된다.
     allow_reuse_address = not hasattr(socket, "SO_EXCLUSIVEADDRUSE")
 
-    def __init__(self, addr, camera):
+    def __init__(self, addr, camera, tls_context=None):
         self.camera = camera
         self.conns = set()
+        self.tls_context = tls_context  # https 카메라 — 받은 연결마다 TLS 핸드셰이크(요청 스레드에서)
         super().__init__(addr, OnvifHandler)
+
+    def finish_request(self, request, client_address):
+        if self.tls_context is not None:
+            try:
+                request = self.tls_context.wrap_socket(request, server_side=True)
+            except (OSError, ValueError):
+                return
+        super().finish_request(request, client_address)
 
     def process_request(self, request, client_address):
         self.conns.add(request)

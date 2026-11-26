@@ -2,5 +2,5 @@
 find_package(unofficial-sqlite3 CONFIG REQUIRED)
 
 nvr_server_module(record
-  DEPS nvrsrv_db nvrsrv_common nvrstore unofficial::sqlite3::sqlite3
+  DEPS nvrsrv_db nvrsrv_common nvrsrv_auth nvrstore unofficial::sqlite3::sqlite3
 )

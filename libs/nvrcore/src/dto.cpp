@@ -105,6 +105,9 @@ void fields(Camera& v, F&& f) {
   f("max_sessions", v.max_sessions);
   f("allow_basic_auth", v.allow_basic_auth);
   f("identity_state", v.identity_state);
+  f("tls_trust", v.tls_trust);
+  f("tls_fingerprint", v.tls_fingerprint);
+  f("tls_ca_pem", v.tls_ca_pem);
   f("onvif_profiles", v.onvif_profiles);
   f("services", v.services);
   f("capabilities", v.capabilities);

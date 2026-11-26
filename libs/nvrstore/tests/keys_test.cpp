@@ -10,8 +10,10 @@
 #include <sqlite3.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <sstream>
 
@@ -431,6 +433,27 @@ TEST_F(StoreTest, NewDekSurvivesHardKillRightAfterGetOrCreate) {
   ASSERT_TRUE(k);
   EXPECT_EQ(nvr::hexEncode(k->dek.span()), hex);
   EXPECT_EQ(ring.getOrCreate(DekScope::Rec, kCam, "20261005", 2).key_id, id);
+}
+
+// 진행 콜백은 키 잠금 밖에서 부른다 — 콜백이 다른 잠금(서버는 감사의 nvr.db)을 기다리는 동안 그 잠금을 쥔 스레드가 키를
+// 물으면 맞물린다.
+TEST_F(StoreTest, KekRotationCallsProgressOutsideTheKeyLock) {
+  FileKwk kwk;
+  auto ks = KeyStore::open(tmp_.path(), kwk, kNode);
+  KeyRing ring(*ks);
+  for (int d = 1; d <= 3; ++d) ring.getOrCreate(DekScope::Rec, kCam, "2026100" + std::to_string(d), 1);
+  int calls = 0, blocked = 0;
+  std::vector<std::future<void>> asks;
+  ks->rotateKek(
+      [&](const KekRotation&) {
+        ++calls;
+        asks.push_back(std::async(std::launch::async, [&] { ks->nodeKey(NodeKeyKind::Config); }));
+        if (asks.back().wait_for(std::chrono::seconds(5)) != std::future_status::ready) ++blocked;
+      },
+      2);
+  asks.clear();
+  EXPECT_GE(calls, 3);
+  EXPECT_EQ(blocked, 0);
 }
 
 TEST(KeysChild, DISABLED_RotateKekKilledInSecondBatch) {

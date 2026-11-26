@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <ctime>
+#include <mutex>
 #include <stdexcept>
 
 #include <openssl/err.h>
@@ -110,7 +111,34 @@ CertStore::CertStore(std::filesystem::path dir, IKeyWrap& wrap) : dir_(std::move
   std::filesystem::create_directories(dir_);
 }
 
+namespace {
+
+// 저장소 파일을 고치는 함수를 줄 세운다 — KEK 교체의 rewrapKeys 는 다른 CertStore 객체로 같은 폴더를 고친다(감싸기와 쓰기
+// 사이에 끼면 옛 KEK 로 감싼 키가 남거나 방금 올린 인증서를 옛 내용으로 덮는다).
+std::mutex& writeMutex() {
+  static std::mutex m;
+  return m;
+}
+
+}  // namespace
+
+int CertStore::rewrapKeys() {
+  std::lock_guard lk(writeMutex());
+  int n = 0;
+  for (const char* name : {"pending.pem", "staged.pem", "active.pem", "ca.pem"}) {
+    const auto path = dir_ / name;
+    const auto slot = readSlot(path);
+    if (!slot || slot->wrapped_key.empty()) continue;
+    const auto pem = wrap_.unwrap(slot->wrapped_key);
+    // 이 뒤에 옛 KEK 를 지운다 — writeFileAtomic 이 새 내용을 디스크에 내린 뒤 이름을 바꾼다.
+    writeSlot(path, slot->chain, wrap_.wrap(pem.span()));
+    ++n;
+  }
+  return n;
+}
+
 void CertStore::generateKey() {
+  std::lock_guard lk(writeMutex());
   const auto pem = keyToPem(generateP256().get());
   writeSlot(dir_ / "pending.pem", {}, wrap_.wrap(pem.span()));
 }
@@ -187,6 +215,7 @@ CertBundle CertStore::importPkcs12(std::span<const uint8_t> pkcs12, std::string_
 }
 
 CertInfo CertStore::stage(const CertBundle& bundle) {
+  std::lock_guard lk(writeMutex());
   const auto chain = readCerts(bundle.chain_pem);
   if (chain.empty()) throw std::runtime_error("nvrtls: 인증서가 없다");
   const auto key = readKey(bundle.key_pem.span());
@@ -200,7 +229,14 @@ CertInfo CertStore::stage(const CertBundle& bundle) {
   return infoOf(chain[0].get());
 }
 
+CertInfo CertStore::describe(std::string_view chain_pem) {
+  const auto chain = readCerts(chain_pem);
+  if (chain.empty()) throw std::runtime_error("nvrtls: 인증서가 없다");
+  return infoOf(chain[0].get());
+}
+
 CertInfo CertStore::activate() {
+  std::lock_guard lk(writeMutex());
   const auto staged_info = staged();
   if (!staged_info) throw std::runtime_error("nvrtls: staged 인증서가 없다");
   std::filesystem::rename(dir_ / "staged.pem", dir_ / "active.pem");
@@ -228,6 +264,7 @@ std::optional<CertInfo> CertStore::staged() const { return slotInfo(dir_ / "stag
 std::optional<CertInfo> CertStore::clusterCa() const { return slotInfo(dir_ / "ca.pem"); }
 
 CertInfo CertStore::createClusterCa(std::string_view name, int days) {
+  std::lock_guard lk(writeMutex());
   const auto key = generateP256();
   std::vector<X509Ptr> chain;
   chain.push_back(makeCert(key.get(), std::string(name), {}, nullptr, key.get(), days, CertKind::Ca));
@@ -241,6 +278,7 @@ std::string CertStore::clusterCaPem() const {
 }
 
 void CertStore::trustClusterCa(std::string_view ca_pem) {
+  std::lock_guard lk(writeMutex());
   auto chain = readCerts(ca_pem);
   if (chain.size() != 1 || X509_check_ca(chain[0].get()) < 1)
     throw std::runtime_error("nvrtls: CA 인증서 하나를 준다");

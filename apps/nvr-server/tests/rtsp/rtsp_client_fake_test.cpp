@@ -13,6 +13,8 @@
 #include <thread>
 #include <vector>
 
+#include "nvrcore/time.h"
+
 #include <asio.hpp>
 
 #include "nvrcore/encoding.h"
@@ -601,4 +603,171 @@ TEST(RtspClientFake, FastStartWithoutKeyframeHitsDeadline) {
   EXPECT_GE(std::chrono::steady_clock::now() - play_at, 2900ms);
   EXPECT_EQ(c.closed->first, "stale_cache");
   EXPECT_NE(c.closed->second.find("3000 ms"), std::string::npos) << c.closed->second;
+}
+
+// R15 카메라 자격 증명 보호: Basic 과 Digest 를 함께 제시하면 Basic 을 허용해도 Digest 로 붙는다.
+// Basic 만 제시하는 카메라는 allow_basic_auth 가 꺼져 있으면(기본) Authorization 을 하나도 보내지 않고 basic_only 로 끝난다.
+TEST(RtspClientFake, DigestPreferredAndBasicOnlyNeedsAllowBasic) {
+  auto script = [](bool offer_digest, std::shared_ptr<std::vector<std::string>> auths) {
+    return [offer_digest, auths](const RtspMessage& m, int) -> Reply {
+      if (m.method == "TEARDOWN") return {response(m, "200 OK")};
+      const std::string auth = m.header("Authorization");
+      if (!auth.empty()) auths->push_back(auth);
+      if (auth.empty() && m.method != "OPTIONS")
+        return {response(m, "401 Unauthorized",
+                         "WWW-Authenticate: Basic realm=\"fake\"\r\n" +
+                             std::string(offer_digest ? "WWW-Authenticate: Digest realm=\"fake\", nonce=\"n\"\r\n" : ""))};
+      return basicScript(m, "60");
+    };
+  };
+  for (bool allow_basic : {false, true}) {
+    auto auths = std::make_shared<std::vector<std::string>>();
+    FakeServer server(script(true, auths));
+    RtspOptions o;
+    o.url = server.url();
+    o.username = "u";
+    o.password = "p";
+    o.rtp_timeout_ms = 20000;
+    o.auth_policy.basic = allow_basic;
+    Client c(o);
+    ASSERT_TRUE(c.waitStage(Stage::Play, 10s)) << allow_basic;
+    ASSERT_FALSE(auths->empty());
+    for (const auto& a : *auths) EXPECT_EQ(a.rfind("Digest ", 0), 0u) << a;
+  }
+  {
+    auto auths = std::make_shared<std::vector<std::string>>();
+    FakeServer server(script(false, auths));
+    RtspOptions o;
+    o.url = server.url();
+    o.username = "u";
+    o.password = "p";
+    Client c(o);
+    ASSERT_TRUE(c.waitClosed(10s));
+    std::lock_guard lk(c.mu);
+    EXPECT_EQ(c.closed->first, "basic_only") << c.closed->second;
+    EXPECT_TRUE(auths->empty());  // 비밀번호(base64)가 나가지 않았다
+  }
+  {
+    auto auths = std::make_shared<std::vector<std::string>>();
+    FakeServer server(script(false, auths));
+    RtspOptions o;
+    o.url = server.url();
+    o.username = "u";
+    o.password = "p";
+    o.rtp_timeout_ms = 20000;
+    o.auth_policy.basic = true;  // 관리자가 allow_basic_auth 를 켰다
+    Client c(o);
+    ASSERT_TRUE(c.waitStage(Stage::Play, 10s));
+    ASSERT_FALSE(auths->empty());
+    EXPECT_EQ(auths->front(), "Basic " + nvr::base64Encode("u:p"));
+  }
+}
+
+// 정확성 재리뷰 N1: 캐시 nonce 가 stale=true(만료)로 거절되면 다시 쓸 수 있는 서버라 auth.reuse 를 끄지 않는다.
+// STREAMING 을 알린 뒤에 캐시를 저장한다 — 이번 연결이 쓴 캐시(controls 가 있다)를 기다려 읽는다.
+nlohmann::json savedCache(RtspClient& client) {
+  nlohmann::json c;
+  const auto until = std::chrono::steady_clock::now() + 5s;
+  while (!(c = client.cache()).contains("controls") && std::chrono::steady_clock::now() < until)
+    std::this_thread::sleep_for(10ms);
+  return c;
+}
+
+TEST(RtspClientFake, StalePreemptiveKeepsNonceReuse) {
+  FakeServer server([](const RtspMessage& m, int conn) -> Reply {
+    if (m.method == "TEARDOWN") return {response(m, "200 OK")};
+    const std::string auth = m.header("Authorization");
+    if (auth.find("nonce=\"n\"") == std::string::npos)
+      return {response(m, "401 Unauthorized",
+                       std::string("WWW-Authenticate: Digest realm=\"fake\", nonce=\"n\"") +
+                           (auth.empty() ? "" : ", stale=true") + "\r\n")};
+    return avScript(m, conn, 0, [](int) { return std::string("200 OK"); });
+  });
+  RtspOptions o;
+  o.url = server.url();
+  o.username = "u";
+  o.password = "p";
+  o.rtp_timeout_ms = 20000;
+  o.cache = {{"auth", {{"scheme", "digest"}, {"realm", "fake"}, {"nonce", "old"}, {"opaque", ""}, {"algorithm", "MD5"}}},
+             {"sdp", kSdp}};
+  Client c(o);
+  ASSERT_TRUE(c.waitStage(Stage::Streaming, 10s));
+  EXPECT_EQ(server.log().front(), "0 DESCRIBE nonce=old");
+  const auto cache = savedCache(*c.client);
+  ASSERT_TRUE(cache.contains("controls")) << cache.dump();
+  EXPECT_TRUE(cache["auth"].value("reuse", true)) << cache.dump();
+}
+
+// N1: auth.reuse=false 는 끈 지 오래면(하루) 선제 인증을 한 번 다시 시도한다 — 최근에 끈 것은 건너뛴다.
+TEST(RtspClientFake, DisabledNonceReuseIsRetriedLater) {
+  for (const bool old : {false, true}) {
+    FakeServer server([](const RtspMessage& m, int conn) -> Reply {
+      if (m.method == "TEARDOWN") return {response(m, "200 OK")};
+      if (m.header("Authorization").find("nonce=\"old\"") == std::string::npos &&
+          m.header("Authorization").find("nonce=\"n\"") == std::string::npos)
+        return {response(m, "401 Unauthorized", "WWW-Authenticate: Digest realm=\"fake\", nonce=\"n\"\r\n")};
+      return avScript(m, conn, 0, [](int) { return std::string("200 OK"); });
+    });
+    RtspOptions o;
+    o.url = server.url();
+    o.username = "u";
+    o.password = "p";
+    o.rtp_timeout_ms = 20000;
+    const int64_t off = old ? nvr::nowUs() - 25LL * 3600 * 1'000'000 : nvr::nowUs();
+    o.cache = {{"auth", {{"scheme", "digest"}, {"realm", "fake"}, {"nonce", "old"}, {"opaque", ""}, {"algorithm", "MD5"},
+                         {"reuse", false}, {"reuse_off_us", off}}},
+               {"sdp", kSdp}};
+    Client c(o);
+    ASSERT_TRUE(c.waitStage(Stage::Streaming, 10s)) << old;
+    EXPECT_EQ(server.log().front(), old ? "0 DESCRIBE nonce=old" : "0 DESCRIBE") << old;
+    // 다시 시도해 받아들여졌으면 reuse 가 돌아오고, 건너뛴 것은 끈 때를 그대로 둔다.
+    const auto saved = savedCache(*c.client);
+    ASSERT_TRUE(saved.contains("controls")) << saved.dump();
+    const auto a = saved["auth"];
+    if (old) {
+      EXPECT_TRUE(a.value("reuse", true)) << a.dump();
+    } else {
+      EXPECT_FALSE(a.value("reuse", true)) << a.dump();
+      EXPECT_EQ(a.value("reuse_off_us", int64_t{0}), off);
+    }
+  }
+}
+
+// 보안 재리뷰 ①(DNS 재바인딩): host 가 이름이면 풀린 주소마다 check_address 를 지나야 연결한다 — 거부면 요청을 하나도 보내지
+// 않고 address_rejected 로 끝나고, 허용이면 그 풀이 결과로 붙는다.
+TEST(RtspClientFake, NameHostResolvedAddressesAreChecked) {
+  FakeServer server([](const RtspMessage& m, int) { return basicScript(m, "60"); });
+  const std::string url = "rtsp://localhost" + server.url().substr(server.url().find(':', 7));
+  {
+    RtspOptions o;
+    o.url = url;
+    o.rtp_timeout_ms = 20000;
+    o.check_address = [](const std::string& ip) -> std::optional<std::string> { return "대역 밖이다: " + ip; };
+    Client c(o);
+    ASSERT_TRUE(c.waitClosed(10s));
+    std::lock_guard lk(c.mu);
+    EXPECT_EQ(c.closed->first, "address_rejected") << c.closed->second;
+    EXPECT_TRUE(server.log().empty());
+  }
+  {
+    RtspOptions o;
+    o.url = url;
+    o.rtp_timeout_ms = 20000;
+    int checked = 0;
+    o.check_address = [&checked](const std::string&) -> std::optional<std::string> {
+      ++checked;
+      return std::nullopt;
+    };
+    Client c(o);
+    ASSERT_TRUE(c.waitStage(Stage::Play, 10s));
+    EXPECT_GE(checked, 1);
+  }
+  {  // IP 리터럴은 다시 풀지 않으므로 묻지 않는다(등록 때 대역 검사를 지났다)
+    RtspOptions o;
+    o.url = server.url();
+    o.rtp_timeout_ms = 20000;
+    o.check_address = [](const std::string&) -> std::optional<std::string> { return "부르지 않아야 한다"; };
+    Client c(o);
+    ASSERT_TRUE(c.waitStage(Stage::Play, 10s));
+  }
 }

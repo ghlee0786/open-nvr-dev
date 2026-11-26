@@ -38,9 +38,9 @@ void Revocation::start() {
       });
     });
     session_sub_ = deps_.auth.subscribeSessionState(
-        [this, gate](const std::string&, const std::string& user_id, auth::SessionState s) {
-          // 잠김 · 풀림(R13.6 의 session_locked)은 이 판의 몫이 아니다 — 끝난 세션만 연결을 끊는다.
-          if (s != auth::SessionState::ended) return;
+        [this, gate](const std::string&, const std::string& user_id, auth::SessionState) {
+          // 끝난 세션은 연결을 끊고, 잠김 · 풀림은 다시 읽은 세션(Principal::locked)으로 연결이 FRAME 을 멈추거나
+          // 다시 보낸다(R8.6 · R13.6 — refreshPrincipal).
           gate->post([this, user_id] { revokeUser(user_id); });
         });
   }
@@ -123,12 +123,8 @@ void Revocation::check(RevocableConnection* c, const std::optional<std::vector<s
   if (it == conns_.end()) return;
   const std::string user = it->second.user_id;
   try {
-    // 토큰 연결은 세션(존재 · 만료 · 사용자 활성)을, HELLO 티켓 연결은 티켓 사용자의 계정 상태(활성 · 잠금)를 본다.
-    std::optional<auth::Principal> p;
-    if (!it->second.token_hash.empty())
-      p = deps_.auth.validateHash(it->second.token_hash);
-    else if (!deps_.auth.lockedUntil(user))
-      p = deps_.auth.principalFor(user);
+    // 세션(존재 · 만료 · 사용자 활성)을 본다.
+    auto p = deps_.auth.validateHash(it->second.token_hash);
     if (!p) {
       const size_t n = it->second.streams.size();
       const std::string reason = fatalReason(user);
@@ -137,7 +133,7 @@ void Revocation::check(RevocableConnection* c, const std::optional<std::vector<s
       audit(user, nullptr, 0, reason, n);
       return;
     }
-    if (!it->second.token_hash.empty()) c->refreshPrincipal(*p);
+    c->refreshPrincipal(*p);
 
     struct Lost {
       uint32_t sid;

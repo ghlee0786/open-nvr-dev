@@ -79,12 +79,14 @@ class IntegrityStartup : public ::testing::Test {
                 {"peer_port", nvr::test::allocatePort()},
                 {"log", {{"dir", "data/logs"}, {"level", "info"}}},
                 {"password_iterations", 1000},
-                {"bootstrap_admin_password", kAdminPw}};
+                {"bootstrap_admin_password", kAdminPw},
+                {"bootstrap", {{"admin_username", kAdminUser}}}};
     cfg.update(testKeyStoreConfig());
     std::ofstream(configFile(), std::ios::binary) << cfg.dump(2);
     // REST 는 TLS 로만 열린다 — ServerProcess 와 같은 길로 시험 인증서를 넣는다.
     const auto& tc = testCert();
-    ASSERT_EQ(runOnce({"--import-cert", nvr::test::utf8Path(tc.cert), "--key", nvr::test::utf8Path(tc.key)}, {},
+    ASSERT_EQ(runOnce({"--import-cert", nvr::test::utf8Path(tc.cert), "--key", nvr::test::utf8Path(tc.key)},
+                      {{"NVR_TEST_ASSUME_LOCAL_ADMIN", "1"}},
                       "import-cert.out"),
               0);
   }
@@ -170,7 +172,7 @@ class IntegrityStartup : public ::testing::Test {
 TEST_F(IntegrityStartup, OwnFileTamperRefusesStart) {
   sign();
   ASSERT_NO_FATAL_FAILURE(start());
-  const auto admin = login("admin", kAdminPw);
+  const auto admin = login(kAdminUser, kAdminPw);
   ASSERT_FALSE(admin.empty());
   auto st = http(api_port_, "GET", "/api/v1/integrity/status", admin);
   ASSERT_EQ(st.status, 200) << st.body.dump();
@@ -188,7 +190,7 @@ TEST_F(IntegrityStartup, LgplTamperProfilesVerifyAndRuntimeRestriction) {
   sign();
   ASSERT_NO_FATAL_FAILURE(start());
   {
-    const auto admin = login("admin", kAdminPw);
+    const auto admin = login(kAdminUser, kAdminPw);
     ASSERT_FALSE(admin.empty());
     // 감사 조회는 감사자만 한다(직무 분리).
     auto r = http(api_port_, "POST", "/api/v1/users", admin,
@@ -212,7 +214,7 @@ TEST_F(IntegrityStartup, LgplTamperProfilesVerifyAndRuntimeRestriction) {
   EXPECT_NE(modified[0].dump().find(kFakeLgpl), std::string::npos) << modified[0].dump();
   EXPECT_FALSE(auditRows("config.profile").empty());
 
-  const auto admin = login("admin", kAdminPw);
+  const auto admin = login(kAdminUser, kAdminPw);
   ASSERT_FALSE(admin.empty());
   auto st = http(api_port_, "GET", "/api/v1/integrity/status", admin);
   ASSERT_EQ(st.status, 200) << st.body.dump();

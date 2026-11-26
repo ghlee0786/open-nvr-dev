@@ -63,9 +63,12 @@ TEST(RtspAuth, ChooseChallenge) {
   // SHA-256 함수가 없으면 MD5, 있으면 SHA-256
   EXPECT_EQ(chooseChallenge(offered, false)->nonce, "2");
   EXPECT_EQ(chooseChallenge(offered, true)->nonce, "1");
-  // Basic 을 제안하면 Basic(선제 인증이 늘 통하는 방식 — DECISIONS.md)
+  // Basic 과 Digest 를 함께 제안하면 Basic 을 허용해도 Digest(R15 — SHA-256 → MD5 → Basic)
   offered.push_back(parseChallenges({"Basic realm=\"r\""})[0]);
-  EXPECT_EQ(chooseChallenge(offered, true)->scheme, "basic");
+  EXPECT_EQ(chooseChallenge(offered, true)->nonce, "1");
+  AuthPolicy allow_basic{true, true};
+  EXPECT_EQ(chooseChallenge(offered, true, allow_basic)->nonce, "1");
+  EXPECT_EQ(chooseChallenge(offered, false, allow_basic)->nonce, "2");
   // SHA-256 만 제안했는데 함수가 없으면 고를 수 없다.
   EXPECT_FALSE(chooseChallenge(parseChallenges({"Digest realm=\"r\", nonce=\"1\", algorithm=SHA-256"}), false));
 }
@@ -82,4 +85,18 @@ TEST(RtspAuth, Sha256UsesGivenFunction) {
   // 함수가 없으면 SHA-256 challenge 를 받지 않는다.
   Authenticator b("u", "p", nullptr);
   EXPECT_FALSE(b.setChallenge(parseChallenges({"Digest realm=\"r\", nonce=\"n\", algorithm=SHA-256"})[0]));
+}
+
+// allow_basic_auth 가 꺼져 있으면(기본) Basic 만 제시한 challenge 는 고르지 않고 basic_only 로 알린다(R15).
+TEST(RtspAuth, BasicOnlyNeedsAllowBasic) {
+  auto basic = parseChallenges({"Basic realm=\"r\""});
+  EXPECT_FALSE(chooseChallenge(basic, true));
+  EXPECT_TRUE(basicOnly(basic, AuthPolicy{}));
+  AuthPolicy allow_basic{true, true};
+  ASSERT_TRUE(chooseChallenge(basic, true, allow_basic));
+  EXPECT_EQ(chooseChallenge(basic, true, allow_basic)->scheme, "basic");
+  EXPECT_FALSE(basicOnly(basic, allow_basic));
+  // Digest 가 함께 있으면 basic_only 가 아니다
+  EXPECT_FALSE(basicOnly(parseChallenges({"Basic realm=\"r\"", "Digest realm=\"r\", nonce=\"n\""}), AuthPolicy{}));
+  EXPECT_FALSE(basicOnly({}, AuthPolicy{}));
 }

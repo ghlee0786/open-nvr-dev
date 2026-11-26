@@ -9,6 +9,14 @@
 
 namespace nvr::server::record {
 
+// v 의 한도(max_use_pct · reserve_gb) 때문에 지워질 파일 — enforce ②와 같은 차례(오래된 것부터, 열린 것 · 잠긴 것은 빼고)로
+// capacity · available 바이트에서 한도를 벗어날 때까지 센다. 보존 기간이 지나 어차피 지워질 파일도 구별하지 않고 센다.
+struct PurgeEstimate {
+  int64_t files = 0, bytes = 0;
+};
+PurgeEstimate estimatePurge(nvr::store::RecIndex& index, const nvr::store::VolumeRow& v, uint64_t capacity,
+                            uint64_t available);
+
 class StorageManager {
  public:
   StorageManager(nvr::store::RecIndex& index, nvr::store::KeyRing& keys, db::Database& db);

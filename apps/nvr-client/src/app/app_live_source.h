@@ -6,6 +6,8 @@
 // 프레임은 그 스레드에서 바로 파이프라인에 넣고(GUI 스레드를 거치지 않는다), 상태 신호만 GUI 스레드로 넘긴다.
 //
 // 상태(LiveStatus): Connecting → Live. 실패는
+//   session_locked(세션 잠금, PRD R8.6) → 열린 연결의 알림이면 그대로 둔다(서버가 조작 잠금이면 계속, 화면 잠금이면 해제 뒤 이어 보낸다).
+//   잠긴 동안의 HELLO · OPEN · media-endpoint 거절이면 Reconnecting + 이유 — SessionManager::unlocked 에 바로 다시 연다.
 //   unauthorized → AuthFailed · forbidden → Forbidden(둘 다 재시도 멈춤) · 그 밖 → Error/Reconnecting + 백오프 1→2→5초.
 // Media 끊김 → SessionManager::reportConnectionLost(장애 조치) 뒤 sessionRestored 에 열려 있던 라이브를 모두 다시 연다.
 // 새 연결은 늘 새 엔드포인트(새 티켓)를 받아 연다 — 티켓 만료를 따로 따지지 않는다.
@@ -74,6 +76,8 @@ class AppLiveSource : public QObject, public gridview::ILiveSource {
   void retryLater(Live& l, gridview::LiveStatus::Conn conn, const QString& reason);
   // 장애 조치 중 — sessionRestored 가 다시 연다
   void waitSession(Live& l, const QString& reason);
+  // 세션이 잠겨 열지 못했다 — unlocked 에 바로, 그 신호가 없으면 백오프로 다시 연다
+  void waitUnlock(Live& l, const QString& reason);
   void fail(Live& l, gridview::LiveStatus::Conn conn, const QString& reason);
   void resumeAll();
   void remove(quint64 id);

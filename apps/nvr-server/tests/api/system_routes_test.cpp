@@ -1,0 +1,202 @@
+// V4 감사 조회(정렬 · 여러 값 · match · q · 잘못된 값 400) · V5 GET /system/version(로그인 전 · 뒤) ·
+// V8 POST /system/selftest(권한 · 한 항목 실패 → ok:false · 감사 · 나머지 통과).
+#include <gtest/gtest.h>
+#include <kcrypto/kcrypto.h>
+
+#include "api/api_server.h"
+#include "api/core_routes.h"
+#include "db/repos.h"
+#include "selftest/builtin.h"
+#include "selftest/registry.h"
+#include "support/test_support.h"
+
+using namespace nvr::server;
+using nlohmann::json;
+
+namespace {
+
+constexpr const char* kAdminPw = "Adm1n!pass";
+constexpr const char* kPw = "Audit1!pass";
+
+class SystemRoutesTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    ASSERT_EQ(kc_init(), KC_OK);
+    db_ = db::Database::open(dir_.path() / "nvr.db");
+    auth::AuthOptions opts;
+    opts.password_iterations = 1000;
+    opts.background = false;
+    auth_ = std::make_unique<auth::AuthService>(*db_, opts);
+    perms_ = std::make_unique<auth::PermissionEvaluator>(*db_);
+    auth::AuditOptions ao;
+    ao.node_id = "node-a";
+    ao.background = false;
+    audit_ = auth::AuditLog::open(dir_.path() / "audit.db", std::vector<uint8_t>(32, 0x42), ao);
+    auth_->bootstrapAdmin(kAdminPw);
+    addUser("u-aud", "auditor1", "role-auditor");
+    addUser("u-mon", "monitor1", "role-monitor");
+
+    selftests_ = std::make_unique<selftest::SelfTestRegistry>(audit_.get());
+    selftests_->add(selftest::kcryptoSelfTest());
+    selftests_->add(selftest::auditSelfTest(*audit_));
+    selftests_->add(selftest::makeSelfTest("record", [this] {
+      return selftest::SelfTestResult{record_ok_, record_ok_ ? "볼륨 1개 쓰기 가능" : "볼륨에 쓸 수 없다(시험)"};
+    }));
+    ctx_.db = db_.get();
+    ctx_.auth = auth_.get();
+    ctx_.perms = perms_.get();
+    ctx_.audit = audit_.get();
+    ctx_.selftest = selftests_.get();
+    api_ = std::make_unique<api::ApiServer>(*auth_);
+    api::registerCoreRoutes(*api_, ctx_);
+    ASSERT_TRUE(api_->start("127.0.0.1", nvr::test::allocatePort()));
+    admin_ = login("admin", kAdminPw);
+    ASSERT_FALSE(admin_.empty());
+  }
+  void TearDown() override {
+    if (api_) api_->stop();
+  }
+
+  void addUser(const std::string& id, const std::string& name, const std::string& role) {
+    nvr::dto::User u;
+    u.id = id;
+    u.username = name;
+    u.roles = {role};
+    db::UserRepo(*db_).put(u, auth_->hashPassword(kPw));
+  }
+  std::string login(const std::string& user, const std::string& pw) {
+    std::string err;
+    auto r = auth_->login(user, pw, "127.0.0.1", &err);
+    EXPECT_TRUE(r) << err;
+    return r ? r->first : "";
+  }
+
+  std::pair<int, json> call(const std::string& method, const std::string& path, const std::string& token = {}) {
+    httplib::Client cli("127.0.0.1", api_->port());
+    cli.set_read_timeout(30);
+    httplib::Headers h;
+    if (!token.empty()) h.emplace("Authorization", "Bearer " + token);
+    auto r = method == "GET" ? cli.Get(path, h) : cli.Post(path, h, "", "application/json");
+    if (!r) return {0, nullptr};
+    return {r->status, json::parse(r->body, nullptr, false)};
+  }
+
+  void put(const std::string& action, const std::string& user, const std::string& result, const std::string& target,
+           const std::string& reason = {}) {
+    auth::AuditEvent e;
+    e.action = action;
+    e.username = user;
+    e.user_id = "id-" + user;
+    e.result = result;
+    e.target = target;
+    e.reason = reason;
+    ASSERT_TRUE(audit_->write(e));
+  }
+  // 응답 행 가운데 감사 조회 자신(audit.view)을 뺀 action · username 차례
+  static std::vector<std::string> seen(const json& rows, const char* key) {
+    std::vector<std::string> out;
+    for (const auto& r : rows)
+      if (r["action"] != "audit.view") out.push_back(r[key].get<std::string>());
+    return out;
+  }
+
+  nvr::test::TempDir dir_;
+  std::unique_ptr<db::Database> db_;
+  std::unique_ptr<auth::AuthService> auth_;
+  std::unique_ptr<auth::PermissionEvaluator> perms_;
+  std::unique_ptr<auth::AuditLog> audit_;
+  std::unique_ptr<selftest::SelfTestRegistry> selftests_;
+  std::atomic<bool> record_ok_{true};
+  api::RouteContext ctx_;
+  std::unique_ptr<api::ApiServer> api_;
+  std::string admin_;
+};
+
+}  // namespace
+
+TEST_F(SystemRoutesTest, AuditQuerySortsOrsAndRejectsBadValues) {
+  put("auth.login", "kim", "ok", "u-kim");
+  put("camera.update", "lee", "ok", "Cam-North", "이름 변경");
+  put("auth.lockout", "park", "failed", "u-park", "bad_password");
+  put("export.create", "kim", "ok", "cam-2");
+  const auto aud = login("auditor1", kPw);
+
+  auto [st, rows] = call("GET", "/api/v1/audit?action=auth.login,auth.lockout,export.create&sort=user&order=asc", aud);
+  ASSERT_EQ(st, 200) << rows.dump();
+  EXPECT_EQ(seen(rows, "username"), (std::vector<std::string>{"kim", "kim", "park"}));
+  EXPECT_EQ(seen(rows, "action"), (std::vector<std::string>{"auth.login", "export.create", "auth.lockout"}));
+
+  std::tie(st, rows) = call("GET", "/api/v1/audit?user=lee&result=failed&match=any&sort=seq&order=asc", aud);
+  ASSERT_EQ(st, 200);
+  EXPECT_EQ(seen(rows, "action"), (std::vector<std::string>{"camera.update", "auth.lockout"}));
+  std::tie(st, rows) = call("GET", "/api/v1/audit?user=lee&result=failed", aud);  // 기본 match=all
+  EXPECT_TRUE(seen(rows, "action").empty());
+
+  std::tie(st, rows) = call("GET", "/api/v1/audit?q=cam-&sort=action&order=desc", aud);
+  ASSERT_EQ(st, 200);
+  EXPECT_EQ(seen(rows, "action"), (std::vector<std::string>{"export.create", "camera.update"}));
+
+  for (const char* bad : {"sort=ip", "order=up", "match=some", "sort="}) {
+    std::tie(st, rows) = call("GET", std::string("/api/v1/audit?") + bad, aud);
+    EXPECT_EQ(st, 400) << bad;
+    EXPECT_EQ(rows["error"]["code"], "bad_request") << bad;
+    std::tie(st, rows) = call("GET", std::string("/api/v1/audit/export?") + bad, aud);
+    EXPECT_EQ(st, 400) << bad;
+  }
+  // 조회 감사의 대상에 정렬 · 조건이 남는다
+  auth::AuditQuery q;
+  q.action = "audit.view";
+  q.q = "\"match\":\"any\"";
+  EXPECT_EQ(audit_->list(q).size(), 1u);
+}
+
+TEST_F(SystemRoutesTest, VersionIsPublicBeforeLoginAndDetailedAfter) {
+  auto [st, pub] = call("GET", "/api/v1/system/version");
+  ASSERT_EQ(st, 200);
+  EXPECT_EQ(pub.size(), 2u) << pub.dump();
+  EXPECT_TRUE(pub.contains("product"));
+  EXPECT_TRUE(pub.contains("version"));
+  std::tie(st, pub) = call("GET", "/api/v1/system/version", "not-a-token");
+  EXPECT_EQ(pub.size(), 2u);
+
+  auto [st2, full] = call("GET", "/api/v1/system/version", login("monitor1", kPw));  // 로그인만 요구
+  ASSERT_EQ(st2, 200);
+  EXPECT_EQ(full["version"], pub["version"]);
+  ASSERT_TRUE(full["binaries"].is_array());
+  ASSERT_GE(full["binaries"].size(), 1u);
+  EXPECT_EQ(full["binaries"][0]["sha256"].get<std::string>().size(), 64u);
+  EXPECT_FALSE(full["openssl"]["version_text"].get<std::string>().empty());
+  EXPECT_TRUE(full["openssl"]["version_num"].is_number());
+  EXPECT_TRUE(full.contains("manifest_sha256"));
+}
+
+TEST_F(SystemRoutesTest, SelfTestNeedsPermissionAndReportsFailingItem) {
+  auto [st, body] = call("POST", "/api/v1/system/selftest", login("monitor1", kPw));
+  EXPECT_EQ(st, 403);
+  EXPECT_EQ(body["error"]["code"], "forbidden");
+
+  std::tie(st, body) = call("POST", "/api/v1/system/selftest", login("auditor1", kPw));  // audit.view 로 된다
+  ASSERT_EQ(st, 200) << body.dump();
+  EXPECT_TRUE(body["ok"].get<bool>()) << body.dump();
+  EXPECT_EQ(body["trigger"], "manual");
+
+  record_ok_ = false;  // 시험 훅 — 한 항목만 실패
+  std::tie(st, body) = call("POST", "/api/v1/system/selftest", admin_);
+  ASSERT_EQ(st, 200);
+  EXPECT_FALSE(body["ok"].get<bool>());
+  ASSERT_EQ(body["items"].size(), 3u);
+  for (const auto& i : body["items"]) EXPECT_EQ(i["ok"].get<bool>(), i["name"] != "record") << i.dump();
+
+  auth::AuditQuery q;
+  q.action = "system.selftest";
+  q.sort = "seq";
+  q.order = "asc";
+  const auto rows = audit_->list(q);
+  ASSERT_EQ(rows.size(), 2u);
+  EXPECT_EQ(rows[0]["target"], "all");
+  EXPECT_EQ(rows[0]["username"], "auditor1");
+  EXPECT_EQ(rows[1]["target"], "record");
+  EXPECT_EQ(rows[1]["result"], "failed");
+  EXPECT_EQ(rows[1]["username"], "admin");
+  EXPECT_EQ(rows[1]["reason"], "볼륨에 쓸 수 없다(시험)");
+}

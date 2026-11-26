@@ -63,6 +63,9 @@ class ApiServer {
   // 감사 로그를 붙이면 403 · 423 응답을 access.denied 로 남기고, 감사 저장소가 가득 찬 동안(auditFull)
   // /api/v1/auth/* · /api/v1/audit* · /api/v1/cluster/* 를 뺀 GET 외 요청을 503 audit_full 로 거절한다.
   void setAudit(auth::AuditLog* audit);
+  // 접속 허용 · 차단 목록(netfilter, V6) — TCP 를 받은 직후 · TLS 핸드셰이크가 바이트를 읽기 전에 출발지 IP 로 부른다.
+  // false 면 아무것도 보내지 않고 끊는다. TLS 서버에만 걸린다(평문 개발 서버는 보지 않는다). nullptr 이면 모두 받는다.
+  void setAcceptFilter(std::function<bool(const std::string& ip)> admit);
   // 별도 스레드에서 연다. port 0 이면 OS 가 고른다. TLS 문맥을 만들지 못했거나 열지 못하면 false.
   bool start(const std::string& host, uint16_t port);
   void stop();
@@ -80,6 +83,12 @@ class ApiServer {
     bool acquire(const std::string& ip);
     void release(const std::string& ip);
   };
+  // setAcceptFilter 의 판정(TLS 문맥의 info 콜백이 핸드셰이크 시작 때 부른다)
+  struct AcceptFilter {
+    std::mutex mu;
+    std::function<bool(const std::string&)> admit;
+    bool allows(const std::string& ip);
+  };
 
  private:
   ApiServer(auth::AuthService& auth, std::shared_ptr<nvr::tls::TlsProvider> tls, ApiLimits limits, bool allow_plain);
@@ -90,6 +99,7 @@ class ApiServer {
   ApiLimits limits_;
   // SSL 세션이 해제될 때(ex_data 해제 콜백) 줄인다 — svr_ 보다 먼저 선언해 나중에 사라지게 한다.
   ConnLimiter conns_;
+  AcceptFilter accept_filter_;
   std::unique_ptr<httplib::Server> svr_;
   std::mutex guard_mu_;
   std::function<bool()> guard_;

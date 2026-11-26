@@ -23,7 +23,7 @@ Import-Module (Join-Path $root "scripts/lib/NvrPortSlot.psm1")
 
 $simConfig = Join-Path $root "tools\onvif-sim\cameras.json"
 $simScript = Join-Path $root "tools\onvif-sim\onvif_sim.py"
-$adminUser = "admin"
+$adminUser = "ops.admin"  # 고정 admin 은 없다 — 설정 bootstrap.admin_username
 $adminPassword = "Demo!2026nvr"
 
 function Say([string]$msg) { Write-Host "[데모] $msg" -ForegroundColor Cyan }
@@ -228,6 +228,7 @@ if (-not (Test-Path $config)) {
     bind = "127.0.0.1"
     log = @{ dir = "logs"; level = "info" }
     bootstrap_admin_password = $adminPassword
+    bootstrap = @{ admin_username = $adminUser }
     live_linger_s = 30
   } | ConvertTo-Json | Set-Content -Encoding utf8 $config
 } else {

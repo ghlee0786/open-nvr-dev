@@ -1,7 +1,7 @@
 #pragma once
 // 서버 이벤트 스트림(SSE) 허브(PRD R12.4 · R7.7 · R8.6). 발행 지점은 publish 만 부르고, 연결마다 권한 · 범위로 걸러
 // GET /events/stream(api/sse.cpp)이 내보낸다. 각 이벤트는 노드 안 단조 번호(id:)를 달고 최근 60초 · 1,000건을 링에
-// 둬 Last-Event-ID 로 이어 준다. perm_changed · session 은 AuthService 구독으로 스스로 낸다. 수집 sink 로 붙이면
+// 둬 Last-Event-ID 로 이어 준다. perm_changed · session · security_alert(계정 잠금)는 AuthService 구독으로 스스로 낸다. 수집 sink 로 붙이면
 // 녹화 채널(stream 0)의 오르내림을 camera_state · recording_state 로 낸다.
 #include <httplib.h>
 
@@ -16,6 +16,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -27,11 +28,12 @@
 namespace nvr::server::api {
 
 // camera_id 가 있으면 그 카메라에 권한(cameraPerms ≠ 0)이 있는 연결에만, user_id · session_id 가 있으면 그 사용자 ·
-// 세션의 연결에만 간다. 여럿이면 모두 맞아야 한다.
+// 세션의 연결에만, perms_any 가 비지 않으면 그 전역 권한 가운데 하나를 가진 연결에만 간다. 여럿이면 모두 맞아야 한다.
 struct SseScope {
   std::optional<std::string> camera_id;
   std::optional<std::string> user_id;
   std::optional<std::string> session_id;
+  std::vector<std::string> perms_any;
 };
 
 struct SseOptions {
@@ -92,6 +94,7 @@ class SseHub : public IFrameSink {
   void trimLocked(int64_t now_us);
   void onPrincipalChanged(const std::vector<std::string>& user_ids);
   void onSessionState(const std::string& session_id, const std::string& user_id, auth::SessionState st);
+  void onAccountLocked(const auth::AccountLocked& ev);
   std::string endReason(const std::string& session_id, const std::string& user_id);
   bool cameraAllowed(Stream& s, const std::string& camera_id);
 
@@ -99,7 +102,7 @@ class SseHub : public IFrameSink {
   auth::AuthService& auth_;
   auth::PermissionEvaluator& perms_;
   SseOptions opts_;
-  int principal_sub_ = 0, session_sub_ = 0;
+  int principal_sub_ = 0, session_sub_ = 0, locked_sub_ = 0;
 
   std::mutex mu_;
   std::condition_variable cv_;

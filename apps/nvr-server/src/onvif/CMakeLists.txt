@@ -4,4 +4,4 @@ find_package(httplib CONFIG REQUIRED)
 find_package(pugixml CONFIG REQUIRED)
 
 nvr_server_module(onvif
-  DEPS nvrsrv_db nvrsrv_api kcrypto pugixml::pugixml httplib::httplib asio::asio)
+  DEPS nvrsrv_db nvrsrv_api nvrsrv_rtsp nvrsrv_ingest nvrsrv_net kcrypto pugixml::pugixml httplib::httplib asio::asio)

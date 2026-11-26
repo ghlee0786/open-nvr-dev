@@ -81,7 +81,8 @@ if(NVR_BUILD_TESTS)
   list(REMOVE_ITEM _support_sources ${NVR_CLIENT_DIR}/tests/support/qt_gtest_main.cpp)
   add_library(nvrcli_test_support STATIC ${_support_sources})
   target_include_directories(nvrcli_test_support PUBLIC ${NVR_CLIENT_DIR}/tests)
-  target_link_libraries(nvrcli_test_support PUBLIC nvrcli Qt6::Test GTest::gtest nvr_test_support)
+  # 가짜 서버는 TLS 로 듣는다(tests/support/test_tls.cpp) — 인증서는 libs/nvrtls 의 시험용 PKI 로 실행 때 만든다.
+  target_link_libraries(nvrcli_test_support PUBLIC nvrcli Qt6::Test GTest::gtest nvr_test_support PRIVATE nvrtls_testing)
   target_compile_definitions(nvrcli_test_support PUBLIC NVR_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
   # tests/<dir>(support 제외)마다 *.cpp 가 있으면 nvr_client_<dir>_test.

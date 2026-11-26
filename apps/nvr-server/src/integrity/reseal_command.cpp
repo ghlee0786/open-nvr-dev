@@ -37,8 +37,50 @@ bool envIs(const char* name, const char* value) {
 
 }  // namespace
 
-LocalAdmin checkLocalAdmin() {
-  if (nvr::Edition::current().isDev() && envIs("NVR_TEST_ASSUME_LOCAL_ADMIN", "1")) return {true, "test_assume"};
+LocalAdmin judgeConsole(bool admin, uint32_t session, uint32_t console, bool remote_desktop) {
+  if (!admin) return {false, "not_admin"};
+  if (remote_desktop) return {false, "remote_session"};
+  // WinRM · PsExec · 서비스 · 예약 작업은 세션 0 이다 — 원격 데스크톱 표시가 없어도 로컬 콘솔이 아니다.
+  if (console == 0xFFFFFFFFu || session != console) return {false, "not_console"};
+  return {true, "elevated"};
+}
+
+namespace {
+
+bool testAssume() { return nvr::Edition::current().isDev() && envIs("NVR_TEST_ASSUME_LOCAL_ADMIN", "1"); }
+
+#ifdef _WIN32
+// 승격된 Administrators 인가 — 승격되지 않은 토큰은 Administrators 가 "거부 전용" 이라 FALSE 다.
+bool administratorsToken() {
+  BOOL admin = FALSE;
+  SID_IDENTIFIER_AUTHORITY nt = SECURITY_NT_AUTHORITY;
+  PSID admins = nullptr;
+  if (AllocateAndInitializeSid(&nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &admins)) {
+    if (!CheckTokenMembership(nullptr, admins, &admin)) admin = FALSE;
+    FreeSid(admins);
+  }
+  return admin != FALSE;
+}
+#endif
+
+}  // namespace
+
+LocalAdmin osLocalAdmin() {
+#ifdef _WIN32
+  DWORD session = 0;
+  if (!ProcessIdToSessionId(GetCurrentProcessId(), &session)) session = 0;
+  return judgeConsole(administratorsToken(), session, WTSGetActiveConsoleSessionId(), GetSystemMetrics(SM_REMOTESESSION) != 0);
+#else
+  if (geteuid() != 0) return {false, "not_admin"};
+  if (std::getenv("SSH_CONNECTION") || std::getenv("SSH_TTY")) return {false, "remote_session"};
+  return {true, "root"};
+#endif
+}
+
+LocalAdmin checkLocalAdmin() { return testAssume() ? LocalAdmin{true, "test_assume"} : osLocalAdmin(); }
+
+LocalAdmin checkInstallerAdmin() {
+  if (testAssume()) return {true, "test_assume"};
 #ifdef _WIN32
   bool elevated = false;
   HANDLE token = nullptr;
@@ -52,9 +94,7 @@ LocalAdmin checkLocalAdmin() {
   if (GetSystemMetrics(SM_REMOTESESSION) != 0) return {false, "remote_session"};
   return {true, "elevated"};
 #else
-  if (geteuid() != 0) return {false, "not_admin"};
-  if (std::getenv("SSH_CONNECTION") || std::getenv("SSH_TTY")) return {false, "remote_session"};
-  return {true, "root"};
+  return osLocalAdmin();
 #endif
 }
 

@@ -67,6 +67,11 @@ void deny(const RouteContext& d, const Request& req, Response& res, const auth::
   sendError(res, status, code, message);
 }
 
+// 비밀번호가 든 요청 본문 — routes_auth.cpp 의 secretBody 와 같다(34장 2.5.1 ③).
+auth::BodySecrets secretBody(const Request& req) {
+  return auth::takeSecrets(const_cast<std::string&>(req.body), {"password"});
+}
+
 std::vector<dto::RoleProfile> profilesOf(db::Database& db, const std::vector<std::string>& ids) {
   std::vector<dto::RoleProfile> out;
   db::RoleRepo roles(db);
@@ -287,13 +292,23 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
       if (!roles.get(r)) return "없는 프로파일: " + r;
     return std::nullopt;
   };
+  // 계정 이름 규칙(34장 3.4.1 ④) — 만들 때와 이름을 바꿀 때만 본다.
+  auto badUsername = [&d](const std::string& name, Response& res) {
+    const auto why = d.auth->usernameViolation(name);
+    if (why.empty()) return false;
+    if (why == "reserved_username")
+      sendError(res, 400, why, "쓸 수 없는 계정 이름이다(금지 이름)");
+    else
+      sendError(res, 400, why, "계정 이름은 3~32자의 영문 · 숫자 · . _ - 만 쓴다", {{"field", "username"}});
+    return true;
+  };
   auto usernameTaken = [&d](const dto::User& u) {
     auto other = db::UserRepo(*d.db).findByUsername(u.username);
     return other && other->id != u.id;
   };
   // 관리자가 정한 비밀번호의 조합 규칙. 임시 비밀번호 정책이면 ID 포함 금지까지 본다.
-  auto weakAdminPassword = [&d](const dto::User& u, Response& res) {
-    const auto v = auth::passwordPolicy(u.password, d.auth->policy().admin_password_temporary ? u.username : "");
+  auto weakAdminPassword = [&d](const dto::User& u, std::string_view pw, Response& res) {
+    const auto v = auth::passwordPolicy(pw, d.auth->policy().admin_password_temporary ? u.username : "");
     if (v.empty()) return false;
     sendError(res, 400, "weak_password", "비밀번호가 조합 규칙을 어긴다", {{"violations", v}});
     return true;
@@ -314,13 +329,16 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
   };
 
   api.route("POST", "/api/v1/users", "user.manage",
-            [&d, checkUser, usernameTaken, weakAdminPassword, checkAssign](const Request& req, Response& res,
-                                                                           const auth::Principal& p) {
-              auto u = body(req).get<dto::User>();
+            [&d, checkUser, badUsername, usernameTaken, weakAdminPassword, checkAssign](
+                const Request& req, Response& res, const auth::Principal& p) {
+              auto secret = secretBody(req);
+              const auto pw = secret.view("password");
+              auto u = secret.rest.get<dto::User>();
               u.id = newId();
-              if (u.password.empty()) return sendError(res, 400, "bad_request", "password 가 필요하다");
+              if (pw.empty()) return sendError(res, 400, "bad_request", "password 가 필요하다");
               if (auto e = checkUser(u)) return sendError(res, 400, "bad_request", *e);
-              if (weakAdminPassword(u, res)) return;
+              if (badUsername(u.username, res)) return;
+              if (weakAdminPassword(u, pw, res)) return;
               if (usernameTaken(u)) return sendError(res, 409, "conflict", "이미 있는 username 이다");
               if (!checkAssign(req, res, p, u.username, {}, u.roles)) return;
               // 강제 변경 여부는 서버가 정한다(요청 본문 값을 믿지 않는다).
@@ -328,36 +346,40 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
               u.must_change_password = temporary;
               db::UserRepo repo(*d.db);
               repo.put(u, std::nullopt);
-              d.auth->setPassword(u.id, u.password, temporary);
+              d.auth->setPassword(u.id, pw, temporary);
               record(d, req, p, "user.create", u.id, {}, {{"username", u.username}, {"roles", u.roles}});
               sendJson(res, 201, *repo.get(u.id));
             });
 
   api.route("PUT", "/api/v1/users/:id", "user.manage",
-            [&d, checkUser, usernameTaken, weakAdminPassword, checkAssign](const Request& req, Response& res,
-                                                                           const auth::Principal& p) {
+            [&d, checkUser, badUsername, usernameTaken, weakAdminPassword, checkAssign](
+                const Request& req, Response& res, const auth::Principal& p) {
               db::UserRepo repo(*d.db);
               auto old = repo.get(req.path_params.at("id"));
               if (!old) return sendError(res, 404, "not_found", "사용자가 없다");
-              auto u = merged(*old, body(req));
+              auto secret = secretBody(req);
+              const auto pw = secret.view("password");
+              auto u = merged(*old, secret.rest);
               u.id = old->id;
               u.must_change_password = old->must_change_password;
               const bool roles_changed = u.roles != old->roles;
-              if (u.id == p.user_id && (roles_changed || u.enabled != old->enabled || !u.password.empty()))
+              if (u.id == p.user_id && (roles_changed || u.enabled != old->enabled || !pw.empty()))
                 return deny(d, req, res, p, 403, "self_change", u.id,
                             "자기 계정의 프로파일 · 활성 · 비밀번호는 바꿀 수 없다(비밀번호는 /auth/password)");
               if (auto e = checkUser(u)) return sendError(res, 400, "bad_request", *e);
-              if (!u.password.empty() && weakAdminPassword(u, res)) return;
+              if (u.username != old->username && badUsername(u.username, res)) return;
+              if (!pw.empty() && weakAdminPassword(u, pw, res)) return;
               if (usernameTaken(u)) return sendError(res, 409, "conflict", "이미 있는 username 이다");
               if (!checkAssign(req, res, p, u.id, old->roles, u.roles)) return;
               if (auto role = lastHolderLost(*d.db, *old, &u))
                 return deny(d, req, res, p, 409, "last_holder", u.id,
                             "마지막 " + *role + " 보유자는 비활성 · 해제할 수 없다");
               permWrite(d, {u.id}, [&] { repo.put(u, std::nullopt); });
-              if (!u.password.empty()) d.auth->setPassword(u.id, u.password, d.auth->policy().admin_password_temporary);
+              if (!pw.empty()) d.auth->setPassword(u.id, pw, d.auth->policy().admin_password_temporary);
               if (!u.enabled) d.auth->dropSessions(u.id);
-              record(d, req, p, "user.update", u.id, {},
-                     {{"username", u.username}, {"enabled", {old->enabled, u.enabled}}, {"password", !u.password.empty()}});
+              json detail = {{"username", u.username}, {"enabled", {old->enabled, u.enabled}}, {"password", !pw.empty()}};
+              if (u.username != old->username) detail["username"] = {old->username, u.username};
+              record(d, req, p, "user.update", u.id, {}, detail);
               if (roles_changed) record(d, req, p, "user.roles", u.id, {}, {{"roles", {old->roles, u.roles}}});
               sendJson(res, 200, *repo.get(u.id));
             });
@@ -399,10 +421,10 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
               if (!u) return sendError(res, 404, "not_found", "사용자가 없다");
               if (id == p.user_id)
                 return deny(d, req, res, p, 403, "self_change", id, "자기 비밀번호는 /auth/password 로 바꾼다");
-              auto j = body(req);
-              const auto reason = j.value("reason", "");
+              auto secret = secretBody(req);
+              const auto reason = secret.rest.value("reason", "");
               if (reason.empty()) return sendError(res, 400, "bad_request", "reason 이 필요하다", {{"field", "reason"}});
-              const auto pw = j.value("password", "");
+              const auto pw = secret.view("password");
               if (auto v = d.auth->passwordViolations(id, u->username, pw); !v.empty())
                 return sendError(res, 400, "weak_password", "비밀번호가 조합 규칙을 어긴다", {{"violations", v}});
               d.auth->setPassword(id, pw, true);

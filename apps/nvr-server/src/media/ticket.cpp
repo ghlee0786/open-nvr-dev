@@ -7,6 +7,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "auth/audit_log.h"
 #include "nvrcore/encoding.h"
 
 namespace nvr::server::media {
@@ -39,8 +40,8 @@ std::optional<std::vector<uint8_t>> unb64url(std::string_view in) {
 
 std::array<uint8_t, 32> mac(std::span<const uint8_t> key, std::string_view msg) {
   std::array<uint8_t, 32> out{};
-  if (kc_hmac_sha256(key.data(), key.size(), reinterpret_cast<const uint8_t*>(msg.data()), msg.size(), out.data()) !=
-      KC_OK)
+  if (auth::cryptoCheck("mac", kc_hmac_sha256(key.data(), key.size(), reinterpret_cast<const uint8_t*>(msg.data()),
+                                               msg.size(), out.data())) != KC_OK)
     throw std::runtime_error("미디어 티켓: HMAC 계산 실패(암호 모듈 상태 확인)");
   return out;
 }
@@ -52,8 +53,8 @@ void setError(std::string* error, const char* code) {
 }  // namespace
 
 std::string issueTicket(const MediaTicket& t, std::span<const uint8_t> key) {
-  const std::string body = nlohmann::json{{"u", t.user},       {"cam", t.camera}, {"ops", t.ops},
-                                          {"from", t.from_us}, {"to", t.to_us},   {"exp", t.exp_us}}
+  const std::string body = nlohmann::json{{"u", t.user},       {"sid", t.session}, {"cam", t.camera},  {"ops", t.ops},
+                                          {"from", t.from_us}, {"to", t.to_us},    {"exp", t.exp_us}}
                                .dump();
   const std::string head = b64url({reinterpret_cast<const uint8_t*>(body.data()), body.size()});
   const auto sig = mac(key, head);
@@ -85,6 +86,8 @@ std::optional<MediaTicket> verifyTicket(std::string_view ticket, std::span<const
   } catch (const nlohmann::json::exception&) {
     return setError(error, "malformed"), std::nullopt;
   }
+  if (const auto sid = j.find("sid"); sid != j.end() && sid->is_string()) t.session = sid->get<std::string>();
+  if (t.session.empty()) return setError(error, "no_session"), std::nullopt;
   if (now_us >= t.exp_us) return setError(error, "expired"), std::nullopt;
   return t;
 }
@@ -101,7 +104,7 @@ std::vector<uint8_t> DbTicketKeys::current() {
     return cached_;
   }
   std::vector<uint8_t> key(32);
-  if (kc_random(key.data(), key.size()) != KC_OK) throw std::runtime_error("미디어 티켓 키를 만들지 못했다");
+  if (auth::keygenCheck("media_ticket", kc_random(key.data(), key.size())) != KC_OK) throw std::runtime_error("미디어 티켓 키를 만들지 못했다");
   db_.localSet(kKeyName, nvr::base64Encode(secrets_.seal(kKeyAad, key)));
   cached_ = std::move(key);
   return cached_;

@@ -266,6 +266,31 @@ TEST(OnvifPullPointParsers, FixedSamples) {
   EXPECT_TRUE(empty->empty());
 }
 
+// 토픽 → 이벤트 종류(R5.4 대응표 · TTA T7). 세그먼트 단위 앞부분이 맞으면 같은 종류, 모르는 토픽은 other.
+TEST(OnvifPullPoint, TopicKindMapping) {
+  for (const char* t : {"VideoAnalytics/MotionDetection", "VideoSource/MotionAlarm", "RuleEngine/MotionRegionDetector/Motion",
+                        "RuleEngine/CellMotionDetector/Motion", "VideoSource/MotionAlarm/Extra"})
+    EXPECT_EQ(onvif::eventKind(t), "motion") << t;
+  EXPECT_EQ(onvif::eventKind("Device/Trigger/DigitalInput"), "input");
+  EXPECT_EQ(onvif::eventKind("Device/Trigger/Relay"), "relay");
+  for (const char* t : {"VideoSource/GlobalSceneChange/ImagingService", "VideoSource/MotionAlarmX", "Device/Trigger",
+                        "RuleEngine/TamperDetector/Tamper", ""})
+    EXPECT_EQ(onvif::eventKind(t), "other") << t;
+
+  auto active = [](json data) {
+    onvif::NotificationInfo n;
+    n.data = std::move(data);
+    return onvif::notificationActive(n);
+  };
+  EXPECT_EQ(active({{"State", "true"}}), true);
+  EXPECT_EQ(active({{"IsMotion", "false"}}), false);
+  EXPECT_EQ(active({{"LogicalState", "active"}}), true);
+  EXPECT_EQ(active({{"LogicalState", "inactive"}}), false);
+  EXPECT_EQ(active({{"Other", "1"}}), true);
+  EXPECT_EQ(active({{"State", "x"}}), std::nullopt);
+  EXPECT_EQ(active(json::object()), std::nullopt);
+}
+
 TEST(OnvifPullPoint, DefaultsArePrdValues) {
   onvif::PullPointOptions o;
   EXPECT_EQ(o.termination, 60s);
@@ -312,11 +337,13 @@ TEST(OnvifPullPoint, SubscribeSyncPullRenewAndUnsubscribe) {
   EXPECT_LT(since_create, 6s);
 
   dev.pushMotion();
-  ASSERT_TRUE(nvr::test::waitUntil([&] { return !sink.ofType("onvif.notification").empty(); }, 30s));
-  auto ev = sink.ofType("onvif.notification")[0];
+  // 토픽 대응(R5.4 · T7): CellMotionDetector → motion, 값 true → state on
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return !sink.ofType("motion").empty(); }, 30s));
+  auto ev = sink.ofType("motion")[0];
   EXPECT_EQ(ev.camera_id, "cam-1");
   EXPECT_EQ(ev.data["topic"], "RuleEngine/CellMotionDetector/Motion");
   EXPECT_EQ(ev.data["data"]["IsMotion"], "true");
+  EXPECT_EQ(ev.data["state"], "on");
   // 메시지 UtcTime(01:02:03) 에서 카메라 시계 오차를 뺀 값
   EXPECT_EQ(nvr::isoUtc(ev.start_us + offset_ms * 1000), "2026-10-25T01:02:03.000000Z");
   EXPECT_EQ(sub->status()["state"], "subscribed");
@@ -430,4 +457,98 @@ TEST_F(PullPointManagerTest, OnlyLeaseHolderSubscribesRecordedPullPointCameras) 
   EXPECT_EQ(dev.count("Unsubscribe"), 1);
   EXPECT_EQ(mgr.eventStatus(id)["state"], "idle");
   EXPECT_TRUE(lastSubscription(id).is_null());
+}
+
+// 서버 조립 배선(wirePullPoint, 작업 목록 N4): Standby(임대 없음)는 구독하지 않고, Active 는 녹화 대상 카메라만 구독해
+// 받은 알림을 events.db(GET /events 가 읽는 EventIndex)에 둔다.
+TEST_F(PullPointManagerTest, ServerWiringStoresEventsOnlyOnActiveForRecordedCameras) {
+  FakeEventDevice dev;
+  auto id = addCamera(dev.eventsUrl(), true);
+  auto not_recorded = addCamera(dev.eventsUrl(), true);
+  {
+    auto c = db::CameraRepo(*db_).get(not_recorded).value();
+    c.recording.mode = "off";
+    db::CameraRepo(*db_).put(c, std::nullopt);
+  }
+  auto events = nvr::store::EventIndex::open(dir_.path() / "events.db");
+  std::atomic<bool> active{false};
+  onvif::OnvifManager mgr(*db_, nullptr);
+  auto opts = shortOptions();
+  opts.reconcile_interval = 1h;  // 맞춤은 시험이 직접 부른다
+  mgr.setPullPointOptions(opts);
+  onvif::wirePullPoint(mgr, *db_, *events, [&] { return active.load(); });
+  mgr.startupCheck();
+  mgr.reconcileSubscriptions();
+  EXPECT_EQ(mgr.eventStatus(id)["state"], "idle");
+  EXPECT_TRUE(dev.requests().empty());  // Standby
+
+  active = true;
+  mgr.reconcileSubscriptions();
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return mgr.eventStatus(id)["state"] == "subscribed"; }, 30s));
+  EXPECT_EQ(mgr.eventStatus(not_recorded)["state"], "idle");  // recording.mode off
+  EXPECT_EQ(dev.count("CreatePullPointSubscription"), 1);
+
+  dev.pushMotion();
+  nvr::store::EventIndex::Query q;
+  q.cameras = {id};
+  q.types = {"motion"};
+  std::vector<dto::Event> found;
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return !(found = events->search(q).first).empty(); }, 30s));
+  EXPECT_EQ(found[0].source, "onvif");
+  EXPECT_EQ(found[0].data["state"], "on");
+}
+
+// R15 ③: identity_state=device_mismatch(장치 지문) 카메라에는 관리자가 확인할 때까지 구독(자격 증명이 실린다)을 하지 않는다 — 걸려 있던 구독도
+// Unsubscribe 없이 놓는다(바뀐 장치로 자격 증명이 나가지 않게). 확인하면 다시 구독한다.
+TEST_F(PullPointManagerTest, IdentityMismatchStopsSubscriptionWithoutContactingDevice) {
+  FakeEventDevice dev;
+  auto id = addCamera(dev.eventsUrl(), true);
+  onvif::OnvifManager mgr(*db_, nullptr);
+  auto opts = shortOptions();
+  opts.reconcile_interval = 1h;
+  mgr.setPullPointOptions(opts);
+  mgr.startupCheck();
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return mgr.eventStatus(id)["state"] == "subscribed"; }, 30s));
+  db::CameraRepo(*db_).updateFields(id, {{"identity_state", "device_mismatch"}});
+  mgr.reconcileSubscriptions();
+  EXPECT_EQ(mgr.eventStatus(id)["state"], "idle");
+  EXPECT_EQ(dev.count("Unsubscribe"), 0);
+  const auto n = dev.requests().size();
+  mgr.reconcileSubscriptions();
+  EXPECT_EQ(dev.requests().size(), n);
+
+  db::CameraRepo(*db_).updateFields(id, {{"identity_state", "ok"}});
+  mgr.reconcileSubscriptions();
+  EXPECT_TRUE(nvr::test::waitUntil([&] { return mgr.eventStatus(id)["state"] == "subscribed"; }, 30s));
+}
+
+// R15 ② ④: 저장된 events 주소의 호스트가 지금 카메라 호스트와 다르면(주소를 바꾼 뒤 남은 옛 주소) 구독하지 않는다.
+TEST_F(PullPointManagerTest, EventsAddressOnOtherHostIsNotUsed) {
+  FakeEventDevice dev;
+  auto id = addCamera(dev.eventsUrl(), true);
+  db::CameraRepo(*db_).updateFields(id, {{"host", "192.0.2.10"}});
+  onvif::OnvifManager mgr(*db_, nullptr);
+  auto opts = shortOptions();
+  opts.reconcile_interval = 1h;
+  mgr.setPullPointOptions(opts);
+  mgr.startupCheck();
+  mgr.reconcileSubscriptions();
+  EXPECT_EQ(mgr.eventStatus(id)["state"], "idle");
+  EXPECT_TRUE(dev.requests().empty());
+}
+
+// 리뷰 B1: onvif_url 이 옛 호스트로 남아 있어도(클라이언트는 host 만 바꾼다) events 주소는 카메라 host 와 견준다 — 옛 onvif_url 과
+// 견주면 새 비밀번호가 옛 호스트로 간다.
+TEST_F(PullPointManagerTest, EventsAddressIsComparedWithCameraHostNotOldOnvifUrl) {
+  FakeEventDevice dev;
+  auto id = addCamera(dev.eventsUrl(), true);
+  db::CameraRepo(*db_).updateFields(id, {{"host", "192.0.2.10"}, {"onvif_url", dev.eventsUrl()}});
+  onvif::OnvifManager mgr(*db_, nullptr);
+  auto opts = shortOptions();
+  opts.reconcile_interval = 1h;
+  mgr.setPullPointOptions(opts);
+  mgr.startupCheck();
+  mgr.reconcileSubscriptions();
+  EXPECT_EQ(mgr.eventStatus(id)["state"], "idle");
+  EXPECT_TRUE(dev.requests().empty());
 }

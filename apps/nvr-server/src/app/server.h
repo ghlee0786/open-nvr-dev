@@ -16,13 +16,15 @@ namespace nvr::server::app {
 int runServer(const Config& cfg, const std::atomic<bool>& stop);
 
 // nvr-server --gen-cert · --import-cert: REST 서버 인증서를 <data_dir>/tls 의 CertStore 에 넣고 활성으로 한다.
-// 개인 키는 서버의 KEK 로 감싼다. import_chain 이 비면 자체 서명(P-256)을 만든다.
+// 개인 키는 서버의 KEK 로 감싼다. import_chain 이 비면 자체 서명(P-256)을 만든다. 로컬 콘솔의 OS 관리자만 하고
+// (integrity::checkLocalAdmin) 성공 · 실패 · 거부를 감사 tls.import · tls.self_signed · tls.activate 에 지문으로 남긴다.
 struct CertCommand {
   std::filesystem::path import_chain;  // 인증서 체인 PEM(끝 인증서 먼저)
   std::filesystem::path import_key;    // 개인 키 PEM. 비면 CSR 로 서명받은 대기 키와 짝을 맞춘다
   std::string common_name;             // 자체 서명 CN(비면 노드 id)
   std::vector<std::string> san;        // 자체 서명 SAN(비면 localhost · 127.0.0.1 · bind 주소)
   int days = 825;
+  bool automatic = false;  // 개발 판 첫 실행의 자동 생성 — 사람이 친 명령이 아니라 관리자 확인 없이 하고 감사는 시스템으로 남긴다
 };
 // 성공하면 0, 실패하면 오류를 로그에 남기고 1.
 int runCertCommand(const Config& cfg, const CertCommand& cmd);

@@ -12,7 +12,9 @@
 #include <asio/steady_timer.hpp>
 #include <kcrypto/kcrypto.h>
 
+#include "auth/audit_log.h"
 #include "db/repos.h"
+#include "ingest/audio_policy.h"
 #include "nvrcore/encoding.h"
 #include "nvrcore/log.h"
 #include "nvrcore/time.h"
@@ -59,11 +61,14 @@ json statsJson(const rtsp::RtspClient::Stats& s) {
 // DB 에서 읽은 카메라 하나의 연결 설정
 struct CameraSessionManager::Target {
   bool enabled = false, record = false;
+  std::string host;  // cameras.host — 자격 증명은 이 호스트의 주소로만 보낸다(R15 ② · 결정 P(1))
   std::string record_url, live_url, username, password;
   std::vector<std::string> profile_urls;  // media_profiles 순서 — stream 2 이상(스트림 사다리의 다른 단계)
   bool tcp = true;
   json cache;  // cameras.rtsp_cache = {"record":{…},"live":{…}}
   std::string audio_policy = "disabled";
+  rtsp::CameraTls tls;  // rtsps:// 의 신뢰 규칙(on_learn 은 openLocked 가 붙인다)
+  bool allow_basic = false;  // cameras.allow_basic_auth(R15)
 };
 
 struct CameraSessionManager::Channel {
@@ -77,6 +82,11 @@ struct CameraSessionManager::Channel {
   bool configured = false, enabled = false, record_wanted = false;
   std::string url, username, password;
   bool tcp = true;
+  rtsp::CameraTls tls;
+  bool allow_basic = false;
+  // 카메라에 계정이 있는데 이 채널 주소의 호스트가 카메라 host 와 달라 싣지 않았다(R15 · 결정 P(1) — NAT 가 알린 주소 등).
+  // 인증 실패를 camera.auth_failed 가 아니라 credential_host_mismatch 로 알린다(설정마다 한 번).
+  bool creds_withheld = false, withheld_reported = false;
   json cache;
   bool want_audio = false;               // audio_policy ≠ disabled — 오디오 트랙을 SETUP 한다(R8.10)
   std::atomic<bool> record_audio{false};  // live_and_record — 오디오 프레임을 녹화기에도 넘긴다
@@ -162,8 +172,13 @@ std::vector<std::pair<std::string, CameraSessionManager::Target>> CameraSessionM
     t.live_url = uri(c.live_profile);
     if (t.live_url.empty()) t.live_url = t.record_url;
     for (const auto& p : c.media_profiles) t.profile_urls.push_back(p.rtsp_uri);
-    t.username = c.username;
-    if (opts_.secrets) {
+    // 장치 지문이 저장값과 다른 카메라(identity_state=device_mismatch)에는 관리자가 확인할 때까지 자격 증명을 보내지 않는다(R15 ③).
+    // TLS 불일치(mismatch)는 막지 않는다 — 연결마다 핸드셰이크 직후 · 자격 증명 전에 판정하므로(R3.2) 맞는 인증서가 돌아오면
+    // 관리자 조치 없이도 녹화가 이어진다. 업그레이드 전 행의 mismatch 도 이 뜻이라 업그레이드로 끊기지 않는다.
+    const bool send_credentials = c.identity_state != "device_mismatch";
+    t.host = c.host;
+    if (send_credentials) t.username = c.username;
+    if (opts_.secrets && send_credentials) {
       if (auto enc = repo.passwordEnc(c.id)) {
         if (auto pw = opts_.secrets->open("nvr-cred|" + c.id, *enc))
           t.password.assign(pw->begin(), pw->end());
@@ -174,6 +189,10 @@ std::vector<std::pair<std::string, CameraSessionManager::Target>> CameraSessionM
     t.tcp = c.rtsp_transport != "udp";
     t.cache = c.rtsp_cache.is_object() ? c.rtsp_cache : json::object();
     t.audio_policy = c.audio_policy;
+    t.tls.trust = c.tls_trust;
+    t.tls.fingerprint = c.tls_fingerprint;
+    t.tls.ca_pem = c.tls_ca_pem;
+    t.allow_basic = c.allow_basic_auth;
     out.emplace_back(c.id, std::move(t));
   }
   return out;
@@ -198,8 +217,16 @@ void CameraSessionManager::configureLocked(Channel& ch, const Target& t) {
                           : ch.stream == 1 ? t.live_url
                           : extra < t.profile_urls.size() ? t.profile_urls[extra]
                                                           : std::string();
-  const bool changed = ch.configured && (ch.url != url || ch.username != t.username || ch.password != t.password ||
-                                         ch.tcp != t.tcp);
+  // 카메라 host 와 다른 호스트의 주소(NAT 가 알린 주소 · 옛 행 · 손으로 넣은 주소)에는 자격 증명을 보내지 않는다(R15 · 결정 P(1)).
+  const bool creds = ingest::sameCameraHost(url, t.host);
+  const std::string& username = creds ? t.username : std::string();
+  const std::string& password = creds ? t.password : std::string();
+  // tofu 가 다른 채널에서 배워 DB 에 넣은 지문(빈 값 → 지문)은 받아들이기만 하고 다시 열지 않는다. 관리자가 지문을
+  // 바꾸거나 지워(다시 tofu) 바뀐 것은 다시 연다.
+  const bool tls_changed = ch.tls.trust != t.tls.trust || ch.tls.ca_pem != t.tls.ca_pem ||
+                           (ch.tls.fingerprint != t.tls.fingerprint && !ch.tls.fingerprint.empty());
+  const bool changed = ch.configured && (ch.url != url || ch.username != username || ch.password != password ||
+                                         ch.tcp != t.tcp || tls_changed || ch.allow_basic != t.allow_basic);
   if (!ch.configured || changed) {
     // 처음이면 DB 의 캐시로 빠른 재연결을 하고, 주소 · 계정이 바뀌었으면 앞 캐시는 쓸 수 없다.
     ch.cache = changed ? json() : t.cache.value(ch.name(), json());
@@ -212,9 +239,14 @@ void CameraSessionManager::configureLocked(Channel& ch, const Target& t) {
   ch.enabled = t.enabled;
   ch.record_wanted = ch.stream == 0 && t.record && recording_allowed_;
   ch.url = url;
-  ch.username = t.username;
-  ch.password = t.password;
+  ch.username = username;
+  ch.password = password;
+  const bool withheld = !creds && (!t.username.empty() || !t.password.empty());
+  if (withheld != ch.creds_withheld || changed) ch.withheld_reported = false;
+  ch.creds_withheld = withheld;
   ch.tcp = t.tcp;
+  ch.tls = t.tls;
+  ch.allow_basic = t.allow_basic;
   // 오디오 정책이 바뀌면 SETUP 할 트랙이 달라지므로 다시 연다. SDP 는 그대로라 캐시는 둔다.
   const bool want_audio = t.audio_policy != "disabled";
   ch.reopen = ch.reopen || changed || ch.want_audio != want_audio;
@@ -275,9 +307,22 @@ void CameraSessionManager::openLocked(const std::shared_ptr<Channel>& ch) {
                  ch->cache["inband_ps"] == true;
   o.last_ts_us = ch->last_ts;
   o.sha256_hex = opts_.sha256_hex;
+  o.tls = ch->tls;
+  o.tls.on_learn = [this, cam = ch->camera_id](const std::string& fp) { learnFingerprint(cam, fp); };
+  o.require_tls = opts_.certified;
+  o.check_address = opts_.check_address;
+  o.auth_policy.md5 = !opts_.certified;
+  o.auth_policy.basic = !opts_.certified && ch->allow_basic;  // Basic 은 카메라별 allow_basic_auth 를 켠 때만(R15)
   auto c = std::make_unique<rtsp::RtspClient>(io_, std::move(o));
   // 채널이 클라이언트를 가지므로 콜백은 약한 참조로 잡는다.
   std::weak_ptr<Channel> w = ch;
+  c->on_auth = [this, cam = ch->camera_id, name = ch->name()](const std::string& scheme, const std::string& algorithm) {
+    if (scheme == "digest" && algorithm == "MD5")
+      asio::post(io_, [this, cam, name, algorithm] { weakAuth(cam, name, algorithm); });
+  };
+  c->on_identity_mismatch = [this, cam = ch->camera_id, name = ch->name()](const std::string& fp) {
+    asio::post(io_, [this, cam, name, fp] { identityMismatch(cam, name, fp); });
+  };
   c->on_stage = [this, w, gen](const rtsp::StageEvent& e) {
     auto ch = w.lock();
     if (!ch) return;
@@ -355,10 +400,10 @@ void CameraSessionManager::openLocked(const std::shared_ptr<Channel>& ch) {
   ch->client->start();
 }
 
-void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t gen, const std::string& failure_class,
+void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t gen, std::string failure_class,
                                     const std::string& detail) {
   std::unique_ptr<rtsp::RtspClient> old;
-  bool went_offline = false, auth_locked = false;
+  bool went_offline = false, auth_locked = false, withheld_event = false;
   int64_t delay_ms = 0;
   std::optional<json> stale;  // stale_cache 로 SDP 를 지운 캐시
   {
@@ -368,6 +413,12 @@ void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t
     if (old) ch->last_stats = old->stats();
     went_offline = ch->online && ch->stream == 0;
     ch->online = false;
+    // 계정을 싣지 않은 채널(카메라 host 와 다른 호스트)의 인증 실패는 자격 증명 오류가 아니라 주소 문제다 — 원인을 따로 알린다.
+    if (failure_class == "auth" && ch->creds_withheld) {
+      failure_class = "credential_host_mismatch";
+      withheld_event = !ch->withheld_reported;
+      ch->withheld_reported = true;
+    }
     // 인증 실패가 이어지면 카메라 계정이 잠기지 않게 오래 쉰다(R3.4-5).
     ch->auth_failures = failure_class == "auth" ? ch->auth_failures + 1 : 0;
     if (failure_class == "stale_cache") {
@@ -375,6 +426,10 @@ void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t
       if (ch->cache.is_object()) ch->cache.erase("sdp");
       stale = ch->cache;
       delay_ms = 0;
+    } else if (failure_class == "identity" || failure_class == "basic_only" || failure_class == "credential_host_mismatch") {
+      // 서버 인증서가 신뢰 규칙에 맞지 않는다 · Basic 만 받는 카메라인데 Basic 이 꺼져 있다 — 관리자가 지문 · 신뢰 규칙 ·
+      // allow_basic_auth 를 고칠 때까지(그러면 reconcile 이 다시 연다) 짧게 되풀이하지 않는다.
+      delay_ms = kAuthLockMs;
     } else if (ch->auth_failures >= kAuthFailLimit) {
       auth_locked = true;
       ch->auth_failures = 0;
@@ -399,6 +454,12 @@ void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t
   }
   if (went_offline)
     event(ch->camera_id, "camera.offline", 2, {{"ch", ch->name()}, {"failure_class", failure_class}, {"detail", detail}});
+  if (withheld_event) {
+    nvr::log::json({{"level", "warn"}, {"cam", ch->camera_id}, {"ch", ch->name()}, {"event", "camera.credential_host_mismatch"},
+                    {"msg", "채널 주소의 호스트가 카메라 host 와 달라 자격 증명을 보내지 않았다 — rtsp_uri 또는 host 를 고친다"}});
+    event(ch->camera_id, "camera.credential_host_mismatch", 3,
+          {{"ch", ch->name()}, {"failure_class", failure_class}, {"detail", detail}, {"wait_ms", delay_ms}});
+  }
   if (auth_locked) {
     nvr::log::json({{"level", "warn"}, {"cam", ch->camera_id}, {"ch", ch->name()}, {"msg", "인증 실패 3회 — 재연결 보류"},
                     {"wait_ms", delay_ms}});
@@ -583,6 +644,65 @@ json CameraSessionManager::diagnostics(const std::string& camera_id) {
   }
   if (!known && !any) return nullptr;
   return {{"camera_id", camera_id}, {"channels", std::move(chans)}};
+}
+
+void CameraSessionManager::audit(auth::AuditEvent e) {
+  auth::AuditLog* a;
+  {
+    std::lock_guard lk(mu_);
+    a = audit_;
+  }
+  if (!a) return;
+  try {
+    a->write(e);
+  } catch (const std::exception& ex) {
+    nvr::log::json({{"level", "warn"}, {"cam", e.target}, {"msg", "감사 기록 실패"}, {"action", e.action}, {"detail", ex.what()}});
+  }
+}
+
+// DB 를 먼저 쓴다 — 그사이 reconcile 이 읽어도 "빈 값 → 지문" 은 다시 열지 않는다(configureLocked).
+void CameraSessionManager::learnFingerprint(const std::string& camera_id, const std::string& fingerprint) {
+  try {
+    storeLearnedFingerprint(db_, camera_id, fingerprint);
+  } catch (const std::exception& ex) {
+    nvr::log::json({{"level", "warn"}, {"cam", camera_id}, {"msg", "tls_fingerprint 저장 실패"}, {"detail", ex.what()}});
+  }
+  {
+    std::lock_guard lk(mu_);
+    for (auto& [key, ch] : channels_)
+      if (key.first == camera_id && ch->tls.trust == "tofu" && ch->tls.fingerprint.empty()) ch->tls.fingerprint = fingerprint;
+  }
+}
+
+void CameraSessionManager::identityMismatch(const std::string& camera_id, const std::string& channel,
+                                            const std::string& peer_fingerprint) {
+  auth::AuditLog* a;
+  {
+    std::lock_guard lk(mu_);
+    a = audit_;
+  }
+  try {
+    if (recordIdentityMismatch(db_, a, camera_id, channel, peer_fingerprint))
+      event(camera_id, "camera.identity_mismatch", 3, {{"ch", channel}});
+  } catch (const std::exception& ex) {
+    nvr::log::json({{"level", "warn"}, {"cam", camera_id}, {"msg", "identity_mismatch 기록 실패"}, {"detail", ex.what()}});
+  }
+}
+
+void CameraSessionManager::weakAuth(const std::string& camera_id, const std::string& channel, const std::string& algorithm) {
+  {
+    std::lock_guard lk(mu_);
+    if (!weak_auth_audited_.insert(camera_id).second) return;
+  }
+  nvr::log::json({{"level", "warn"}, {"event", "camera.weak_auth"}, {"cam", camera_id}, {"ch", channel},
+                  {"msg", "RTSP Digest " + algorithm + " 로 붙었다 — 인증 구성에서는 거부된다(SHA-256 필요)"}});
+  auth::AuditEvent e;
+  e.action = "camera.weak_auth";
+  e.category = "security";
+  e.target = camera_id;
+  e.reason = "digest_" + algorithm;
+  e.detail = {{"channel", channel}, {"scheme", "digest"}, {"algorithm", algorithm}};
+  audit(std::move(e));
 }
 
 void CameraSessionManager::event(const std::string& camera_id, const std::string& type, int severity, json data) {

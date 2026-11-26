@@ -18,15 +18,10 @@ namespace {
 constexpr const char* kStepNames[] = {"time", "device",  "services", "media", "encoder_options",
                                       "ptz",  "imaging", "events",   "io",    "recording"};
 
-// 카메라가 알려 주는 주소에는 카메라 쪽 IP(NAT · 다른 망 주소)가 들어 있을 수 있다. host 는 우리가 실제로 닿은
-// device_service 의 host 로 바꾸고, 카메라가 스스로 알린 device 주소와 host:port 가 같은 주소(같은 HTTP 서버의 서비스 ·
-// 스냅샷)는 포트도 우리가 닿은 포트로 바꾼다. RTSP 처럼 다른 포트는 그대로 둔다.
-std::string onDevice(const std::string& url, const Url& dev, const std::optional<Url>& self) {
-  auto u = parseUrl(url);
-  if (!u) return url;
-  if (self && u->host == self->host && u->port == self->port) u->port = dev.port;
-  u->host = dev.host;
-  return urlString(*u);
+bool iequal(const std::string& a, const std::string& b) {
+  return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](unsigned char x, unsigned char y) {
+           return std::tolower(x) == std::tolower(y);
+         });
 }
 
 std::string esc(const std::string& s) { return xmlEscape(s); }
@@ -34,7 +29,8 @@ std::string esc(const std::string& s) { return xmlEscape(s); }
 class Prober {
  public:
   Prober(const ProbeTarget& t, const ProgressFn& progress)
-      : t_(t), progress_(progress), soap_(t.username, t.password) {
+      : t_(t), progress_(progress), soap_(t.username, t.password), device_url_(t.device_url) {
+    soap_.setSecurity(t.security);
     json steps = json::array();
     for (int i = 0; i < 10; ++i) steps.push_back({{"step", i + 1}, {"name", kStepNames[i]}, {"status", "pending"}});
     prog_ = {{"state", "running"}, {"steps", steps}};
@@ -55,6 +51,24 @@ class Prober {
   }
   SoapResult call(const std::string& u, const std::string& body) { return soap_.call(u, body); }
 
+  // 카메라가 알린 주소를 검사한다(R15). 호스트가 우리가 닿은 device_service 의 호스트와 다르면(NAT · 다른 망 주소 ·
+  // 가로챈 응답) 조용히 고쳐 쓰지 않고 거부한다 — uri_rejected 에 남기고 nullopt. 호스트가 같고 카메라가 스스로 알린
+  // device 주소와 host:port 가 같은 주소(같은 HTTP 서버의 서비스 · 스냅샷)는 포트를 우리가 닿은 포트로 바꾼다.
+  std::optional<std::string> checkOnDevice(const std::string& url, const std::string& kind) {
+    auto u = parseUrl(url);
+    if (!u || !iequal(u->host, dev_.host)) {
+      out_["uri_rejected"].push_back({{"kind", kind}, {"uri", url}});
+      return std::nullopt;
+    }
+    if (self_ && u->port == self_->port && u->scheme == dev_.scheme) u->port = dev_.port;
+    return urlString(*u);
+  }
+  bool identityBeforeAuth();
+  bool identityAfterAuth();
+  void identityMismatch(const std::string& field, const std::string& expected, const std::string& got) {
+    out_["identity_mismatch"] = {{"field", field}, {"expected", expected}, {"got", got}};
+  }
+
   void stepTime();
   bool stepDevice();
   void stepServices();
@@ -69,6 +83,7 @@ class Prober {
   const ProbeTarget& t_;
   const ProgressFn& progress_;
   SoapClient soap_;
+  std::string device_url_;  // 처음엔 t_.device_url, 카메라가 https device 주소를 알리면 그것(V10)
   Url dev_;
   std::optional<Url> self_;  // 카메라가 GetServices · GetCapabilities 로 알린 자기 device 주소
   json prog_;
@@ -148,11 +163,20 @@ void Prober::stepServices() {
     if (!info && !c.error.empty()) error = c.error;
   }
   if (info) {
-    if (info->urls.contains("device")) self_ = parseUrl(info->urls["device"].get<std::string>());
-    for (auto& [k, v] : info->urls.items()) services_[k] = onDevice(v.get<std::string>(), dev_, self_);
+    if (info->urls.contains("device"))
+      if (auto s = parseUrl(info->urls["device"].get<std::string>()); s && iequal(s->host, dev_.host)) self_ = s;
+    for (auto& [k, v] : info->urls.items())
+      if (auto u = checkOnDevice(v.get<std::string>(), "xaddr." + k)) services_[k] = *u;
+    if (out_.contains("uri_rejected"))
+      error = "host_mismatch: 카메라가 알린 서비스 주소의 호스트가 등록한 카메라 호스트와 달라 쓰지 않았다";
     caps_["services"] = {{"versions", info->versions}, {"capabilities", info->capabilities}};
+    // 평문으로 닿았는데 카메라가 https device 주소를 알렸다 — 그 뒤로는 https 로 부른다(카메라 구간 암호화, V10).
+    if (self_ && self_->scheme == "https" && dev_.scheme != "https" && services_.contains("device")) {
+      device_url_ = services_["device"].get<std::string>();
+      out_["onvif_url"] = device_url_;
+    }
   }
-  services_["device"] = t_.device_url;
+  services_["device"] = device_url_;
   out_["services"] = services_;
   // PullPoint 지원 · 슬롯 수(R5.4). 못 얻으면 키를 두지 않는다 — 구독기는 ws_pullpoint 가 true 인 카메라만 구독한다.
   if (!url("events").empty())
@@ -163,7 +187,7 @@ void Prober::stepServices() {
   for (const char* p : {"S", "T", "G", "M"})
     if (std::count(found.begin(), found.end(), p) || std::count(est.begin(), est.end(), p)) profiles.push_back(p);
   out_["onvif_profiles"] = profiles;
-  if (info)
+  if (info && !out_.contains("uri_rejected"))
     mark(3, "ok");
   else
     mark(3, "failed", error.empty() ? "서비스 목록을 해석하지 못했다" : error);
@@ -183,7 +207,7 @@ void Prober::stepMedia() {
       error = r.ok ? "Media2 프로파일이 없다" : r.error;
     }
   }
-  std::string media = media2_ ? url("media2") : !url("media").empty() ? url("media") : t_.device_url;
+  std::string media = media2_ ? url("media2") : !url("media").empty() ? url("media") : device_url_;
   if (!media2_) {
     auto r = call(media, "<trt:GetProfiles/>");
     auto p = r.ok ? parseMedia1Profiles(r.body) : std::nullopt;
@@ -203,14 +227,19 @@ void Prober::stepMedia() {
                             "<tt:Protocol>RTSP</tt:Protocol></tt:Transport></trt:StreamSetup><trt:ProfileToken>" +
                                 tok + "</trt:ProfileToken></trt:GetStreamUri>");
     if (auto u = s.ok ? parseMediaUri(s.body) : std::nullopt; u && !u->empty()) {
-      m.rtsp_uri = onDevice(*u, dev_, self_);
-      ++with_uri;
+      if (auto ok = checkOnDevice(*u, "stream_uri")) {
+        m.rtsp_uri = *ok;
+        ++with_uri;
+      } else if (error.empty()) {
+        error = "host_mismatch: GetStreamUri(" + m.token + ") 의 호스트가 등록한 카메라 호스트와 다르다";
+      }
     } else if (error.empty()) {
       error = "GetStreamUri(" + m.token + "): " + s.error;
     }
     auto snap = call(media, media2_ ? "<tr2:GetSnapshotUri><tr2:ProfileToken>" + tok + "</tr2:ProfileToken></tr2:GetSnapshotUri>"
                                     : "<trt:GetSnapshotUri><trt:ProfileToken>" + tok + "</trt:ProfileToken></trt:GetSnapshotUri>");
-    if (auto u = snap.ok ? parseMediaUri(snap.body) : std::nullopt; u && !u->empty()) m.snapshot_uri = onDevice(*u, dev_, self_);
+    if (auto u = snap.ok ? parseMediaUri(snap.body) : std::nullopt; u && !u->empty())
+      if (auto ok = checkOnDevice(*u, "snapshot_uri")) m.snapshot_uri = *ok;
     list.push_back(m);
   }
   std::vector<nvr::dto::MediaProfile> plain;
@@ -235,7 +264,7 @@ void Prober::stepEncoderOptions() {
   std::string tok = esc(record_token_);
   auto r = media2_ ? call(url("media2"), "<tr2:GetVideoEncoderConfigurationOptions><tr2:ProfileToken>" + tok +
                                              "</tr2:ProfileToken></tr2:GetVideoEncoderConfigurationOptions>")
-                   : call(url("media").empty() ? t_.device_url : url("media"),
+                   : call(url("media").empty() ? device_url_ : url("media"),
                           "<trt:GetVideoEncoderConfigurationOptions><trt:ProfileToken>" + tok +
                               "</trt:ProfileToken></trt:GetVideoEncoderConfigurationOptions>");
   caps_["encoder_options"] = r.ok ? parseVideoEncoderOptions(r.body) : json::array();
@@ -343,13 +372,44 @@ void Prober::stepRecording() {
   mark(10, failed(3) ? "skipped" : "ok");  // 서비스 목록을 못 얻었으면 유무를 알 수 없다
 }
 
+// 인증 없는 EPR(유니캐스트 WS-Discovery)을 저장값과 대조한다. 답이 없으면 대조하지 않는다.
+bool Prober::identityBeforeAuth() {
+  if (t_.expected.endpoint_ref.empty() || !t_.lookup_epr) return true;
+  auto epr = t_.lookup_epr();
+  if (!epr || *epr == t_.expected.endpoint_ref) return true;
+  identityMismatch("endpoint_ref", t_.expected.endpoint_ref, *epr);
+  return false;
+}
+
+// 인증 뒤(GetDeviceInformation · GetNetworkInterfaces) 시리얼 · HW ID · MAC 을 저장값과 대조한다.
+bool Prober::identityAfterAuth() {
+  const std::pair<const char*, const std::string*> fields[] = {
+      {"serial", &t_.expected.serial}, {"hardware_id", &t_.expected.hardware_id}, {"mac", &t_.expected.mac}};
+  for (const auto& [key, want] : fields) {
+    const std::string got = out_.value(key, "");
+    if (want->empty() || got.empty() || iequal(*want, got)) continue;  // 대소문자는 같다고 본다(MAC)
+    identityMismatch(key, *want, got);
+    return false;
+  }
+  return true;
+}
+
 json Prober::run() {
   auto d = parseUrl(t_.device_url);
   if (d) dev_ = *d;
   stepTime();
-  if (!d || !stepDevice()) {
+  std::string stop;  // 나머지 단계를 부르지 않는 까닭
+  if (!d)
+    stop = "device_url 이 잘못됐다";
+  else if (!identityBeforeAuth())
+    stop = "identity_mismatch: 장치 EPR 이 저장값과 달라 자격 증명을 보내지 않았다";
+  else if (!stepDevice())
+    stop = "장치에 연결하지 못했다";
+  else if (!identityAfterAuth())
+    stop = "identity_mismatch: 장치 지문(시리얼 · HW ID · MAC)이 저장값과 달라 조사를 멈췄다";
+  if (!stop.empty()) {
     for (int i = 2; i <= 10; ++i)
-      if (prog_["steps"][i - 1]["status"] == "pending") mark(i, "failed", d ? "장치에 연결하지 못했다" : "device_url 이 잘못됐다");
+      if (prog_["steps"][i - 1]["status"] == "pending") mark(i, "failed", stop);
   } else {
     stepServices();
     stepMedia();

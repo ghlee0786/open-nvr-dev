@@ -68,6 +68,8 @@ class RestClient : public QObject {
   void connectionLost(const nvr::client::net::ApiError& error);
   // 503 not_active — 이 노드가 활성이 아니다(장애 조치 신호).
   void notActive(const nvr::client::net::ApiError& error);
+  // 423 session_locked — 서버가 이 세션을 잠갔다(R8.6).
+  void sessionLocked();
 
  private:
   struct Call;

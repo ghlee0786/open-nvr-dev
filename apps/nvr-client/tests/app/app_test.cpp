@@ -14,6 +14,8 @@
 #include <QTabBar>
 #include <QTest>
 #include <QToolButton>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <gtest/gtest.h>
 
 #include "actions/action_registry.h"
@@ -27,6 +29,7 @@
 #include "layout/layout_model.h"
 #include "layout/layout_sync.h"
 #include "net/session_manager.h"
+#include "net/tls_trust.h"
 #include "screens/screen_host.h"
 #include "support/fake_http_server.h"
 #include "support/fake_media_server.h"
@@ -405,6 +408,8 @@ TEST_F(AppTest, RotationPrefetchesNextTabAndAdopts) {
 
   ASSERT_TRUE(waitFor([&] { return app.model()->layout().active_tab == "t2"; }, kWaitMs));
   ASSERT_TRUE(waitFor([&] { return displayed(app, 0, 0) > 0; }, kWaitMs));
+  // 가짜 서버는 미리 연결 중에도 프레임을 보내 표시가 먼저 참이 될 수 있다 — play 가 닿을 때까지 기다린다(TLS 라 조금 늦다)
+  ASSERT_TRUE(waitFor([&] { return !media_a.receivedOf(MsgType::Control).empty(); }, kWaitMs));
   ASSERT_EQ(media_a.receivedOf(MsgType::Control).size(), 1u);
   EXPECT_EQ(media_a.receivedOf(MsgType::Control)[0].json.value("op", ""), "play");
   QTest::qWait(1500);  // 크기 재조정(디바운스)과 미리 연결 정리가 지나도
@@ -649,6 +654,184 @@ TEST_F(AppTest, EscRestoresTileThenLeavesFullScreen) {
   QTest::keyClick(w, Qt::Key_Escape);  // 더 풀 것이 없으면 아무 일도 없다
   EXPECT_FALSE(w->isFullScreen());
   EXPECT_TRUE(w->isVisible());
+}
+
+// 세션이 잠겨도(PRD R8.6 · R13.6) 열린 라이브 연결은 그대로다 — 끊고 다시 붙으면 HELLO 가 거절되어 해제 때까지 꺼진다.
+// 조작 잠금은 영상이 계속 나오고, 화면 잠금은 FRAME 만 멈췄다가 해제되면 같은 연결에서 바로 이어진다.
+TEST_F(AppTest, SessionLockKeepsOpenLive) {
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return displayed(app, 0, 0) > 0 && displayed(app, 0, 1) > 0; }, kWaitMs));
+  const auto hellos = [&] { return media_a.receivedOf(MsgType::Hello).size(); };
+  const auto opens = [&] { return media_a.receivedOf(MsgType::OpenLive).size(); };
+  const auto h = hellos(), o = opens();
+
+  QSignalSpy hint(app.session(), &net::SessionManager::lockHinted);
+  media_a.setSessionLock(QStringLiteral("operation"));
+  EXPECT_TRUE(waitFor([&] { return hint.count() >= 1; }, kWaitMs));  // 잠금 덮개를 띄울지 확인하게
+  QTest::qWait(1500);  // 끊고 다시 붙는다면 첫 백오프(1초)까지
+  for (int c : {0, 1}) EXPECT_EQ(conn(app, 0, c), Conn::Live) << c;
+  uint64_t shown = displayed(app, 0, 0);
+  EXPECT_TRUE(waitFor([&] { return displayed(app, 0, 0) > shown + 5; }, kWaitMs));
+  media_a.setSessionLock({});
+
+  media_a.setSessionLock(QStringLiteral("screen"));
+  QTest::qWait(1500);
+  for (int c : {0, 1}) EXPECT_EQ(conn(app, 0, c), Conn::Live) << c;
+  shown = displayed(app, 0, 0);
+  QTest::qWait(500);
+  EXPECT_LE(displayed(app, 0, 0), shown + 1);  // 서버가 보내지 않는다
+  media_a.setSessionLock({});
+  EXPECT_TRUE(waitFor([&] { return displayed(app, 0, 0) > shown + 5; }, 3000));
+
+  EXPECT_EQ(hellos(), h);
+  EXPECT_EQ(opens(), o);
+  EXPECT_EQ(app.session()->state(), State::Online);
+  EXPECT_EQ(http_a.requests("POST", QStringLiteral("/api/v1/auth/login")).size(), 1);
+}
+
+// 잠긴 동안 새로 열거나(HELLO 거절 · REST 423) 크기가 바뀐(OPEN 거절) 라이브는 '잠김' 으로 기다리다가 해제되면 바로 이어진다 —
+// 백오프 차례(5초)를 기다리지 않고, 장애 조치 · 다시 로그인도 하지 않는다.
+TEST_F(AppTest, LiveRefusedByLockResumesOnUnlock) {
+  net::SessionManager session;
+  session.login({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return session.state() == State::Online; }, kWaitMs));
+  app::AppLiveSource source(&session);
+  QObject owner;
+  gridview::LiveHandle* resized = source.open(QStringLiteral("cam2"), QSize(320, 240), &owner);
+  ASSERT_TRUE(waitFor([&] { return resized->status().conn == Conn::Live; }, kWaitMs));
+
+  bool rest_locked = false;
+  http_a.route("GET", "/api/v1/cameras/cam1/media-endpoint", [&](const auto&) {
+    if (rest_locked) return Response::error(423, "session_locked", QStringLiteral("세션이 잠겼다. 잠금을 풀어야 한다"));
+    return Response::json(200, {{"endpoints", {{{"url", ss(media_a.url())}, {"node_id", "A"}}}}, {"ticket", "tk-cam1"}});
+  });
+  for (const char* mode : {"operation", "screen", "rest"}) {
+    rest_locked = QLatin1String(mode) == QLatin1String("rest");
+    media_a.setSessionLock(rest_locked ? QStringLiteral("screen") : QString::fromLatin1(mode));
+    gridview::LiveHandle* h = source.open(QStringLiteral("cam1"), QSize(320, 240), &owner);
+    if (!media_a.receivedOf(MsgType::OpenLive).empty() && QLatin1String(mode) == QLatin1String("screen"))
+      source.resize(resized, QSize(1280, 720));
+    ASSERT_TRUE(waitFor([&] { return h->status().reason.contains(QStringLiteral("잠")); }, kWaitMs)) << mode;
+    EXPECT_EQ(h->status().conn, Conn::Reconnecting) << mode;
+    QTest::qWait(3600);  // 1 · 2초 다시 시도가 지나 다음은 5초 뒤
+    EXPECT_NE(h->status().conn, Conn::Live) << mode;
+    if (QLatin1String(mode) == QLatin1String("screen")) EXPECT_NE(resized->status().conn, Conn::Live);
+    rest_locked = false;
+    media_a.setSessionLock({});
+    session.notifyUnlocked();
+    EXPECT_TRUE(waitFor([&] { return h->status().conn == Conn::Live && resized->status().conn == Conn::Live; }, 1200)) << mode;
+    source.close(h);
+    delete h;
+  }
+  EXPECT_EQ(session.state(), State::Online);
+  EXPECT_EQ(http_a.requests("POST", QStringLiteral("/api/v1/auth/login")).size(), 1);
+}
+
+// 클라이언트가 해제를 모르는 잠금(서버만 잠갔다 푼 경우)도 다시 시도로 이어진다
+TEST_F(AppTest, LiveRefusedByLockRetriesWithoutUnlockSignal) {
+  net::SessionManager session;
+  session.login({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return session.state() == State::Online; }, kWaitMs));
+  app::AppLiveSource source(&session);
+  QObject owner;
+  media_a.setSessionLock(QStringLiteral("screen"));
+  gridview::LiveHandle* h = source.open(QStringLiteral("cam1"), QSize(320, 240), &owner);
+  ASSERT_TRUE(waitFor([&] { return h->status().reason.contains(QStringLiteral("잠")); }, kWaitMs));
+  media_a.setSessionLock({});
+  EXPECT_TRUE(waitFor([&] { return h->status().conn == Conn::Live; }, 8000));
+}
+
+// Media 서버의 인증서를 믿지 못하거나 평문 주소를 알리면 타일에 알리고 멈춘다 — 다시 로그인 · 다시 연결하지 않는다(PRD R17.4).
+// 재시도로 풀리지 않는데 로그인을 되풀이하면 감사 · 세션 행만 쌓인다.
+TEST_F(AppTest, MediaTrustFailureStopsWithoutRelogin) {
+  net::TlsTrust::instance().trust(net::TlsTrust::hostPort(QStringLiteral("127.0.0.1"), media_a.port()),
+                                  QString(QStringLiteral("00:")).repeated(31) + QStringLiteral("00"));
+  AppController app(AppController::Options{});
+  QSignalSpy states(app.session(), &net::SessionManager::stateChanged);
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return conn(app, 0, 0) == Conn::Error && conn(app, 0, 1) == Conn::Error; }, kWaitMs));
+  EXPECT_TRUE(tile(app, 0, 0)->handle()->status().reason.contains(QStringLiteral("인증서")));
+  const auto endpoints = [&] {
+    int n = 0;
+    for (const auto& r : http_a.requests()) n += r.path.endsWith(QLatin1String("/media-endpoint")) ? 1 : 0;
+    return n;
+  };
+  const int before = endpoints();
+  QTest::qWait(3500);  // 재시도 · 장애 조치가 있다면 나타날 시간(백오프 1 · 2초)
+  EXPECT_EQ(conn(app, 0, 0), Conn::Error);
+  EXPECT_EQ(http_a.requests("POST", QStringLiteral("/api/v1/auth/login")).size(), 1);
+  EXPECT_EQ(endpoints(), before);
+  EXPECT_EQ(app.session()->state(), State::Online);
+  EXPECT_EQ(states.count(), 2);  // LoggingIn → Online
+  EXPECT_TRUE(media_a.receivedOf(MsgType::Hello).empty());
+}
+
+// Media 가 인증서 전에 끊거나(포트 차단 · 미인증 상한) 거부하면 다시 로그인하지 않고 백오프로만 다시 붙는다 — 이유는 인증서 문제와
+// 구별해 적는다.
+TEST_F(AppTest, MediaClosedBeforeTlsRetriesWithoutRelogin) {
+  QTcpServer closing;
+  int connections = 0;
+  QObject::connect(&closing, &QTcpServer::newConnection, &closing, [&] {
+    while (QTcpSocket* s = closing.nextPendingConnection()) {
+      ++connections;
+      QObject::connect(s, &QTcpSocket::readyRead, s, [s] { s->abort(); });
+      QObject::connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+    }
+  });
+  ASSERT_TRUE(test::listenLocal(closing));
+  http_a.route("GET", "/api/v1/cameras/", [&](const auto&) {
+    return Response::json(200, {{"endpoints", {{{"url", "tls://127.0.0.1:" + std::to_string(closing.serverPort())}}}}, {"ticket", "tk-cam1"}});
+  }, true);
+  AppController app(AppController::Options{});
+  QSignalSpy states(app.session(), &net::SessionManager::stateChanged);
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return connections >= 2; }, kWaitMs));
+  QTest::qWait(4000);  // 1 · 2초 백오프
+  EXPECT_EQ(http_a.requests("POST", QStringLiteral("/api/v1/auth/login")).size(), 1);
+  EXPECT_EQ(states.count(), 2);  // LoggingIn → Online
+  EXPECT_GE(connections, 4);     // 타일 둘이 다시 붙어 본다
+  EXPECT_LE(connections, 8);
+  closing.close();
+  ASSERT_TRUE(waitFor([&] { return conn(app, 0, 0) == Conn::Reconnecting && !tile(app, 0, 0)->handle()->status().reason.isEmpty(); }, kWaitMs));
+  const QString reason = tile(app, 0, 0)->handle()->status().reason;
+  EXPECT_FALSE(reason.contains(QStringLiteral("믿을 수 없다"))) << reason.toStdString();
+}
+
+// 장애 조치에서 건너뛴 노드의 경고는 상태 줄에 남는다
+TEST_F(AppTest, TrustWarningStaysInStatusBar) {
+  net::TlsTrust::instance().trust(net::TlsTrust::hostPort(QStringLiteral("127.0.0.1"), http_b.port()),
+                                  QString(QStringLiteral("00:")).repeated(31) + QStringLiteral("00"));
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.session()->state() == State::Online; }, kWaitMs));
+  auto* label = app.window()->findChild<QLabel*>(QStringLiteral("statusTrust"));
+  ASSERT_NE(label, nullptr);
+  EXPECT_TRUE(label->isHidden());
+  http_a.close();
+  ASSERT_TRUE(waitFor([&] { return !label->isHidden(); }, kWaitMs));
+  ASSERT_TRUE(http_a.restart());
+  ASSERT_TRUE(waitFor([&] { return app.session()->state() == State::Online; }, kWaitMs));
+  EXPECT_FALSE(label->isHidden());
+  EXPECT_TRUE(label->toolTip().contains(QStringLiteral("127.0.0.1:%1").arg(http_b.port()))) << label->toolTip().toStdString();
+  EXPECT_EQ(http_b.requests("POST", QStringLiteral("/api/v1/auth/login")).size(), 0);
+}
+
+TEST_F(AppTest, PlainMediaAddressStopsWithReason) {
+  http_a.route("GET", "/api/v1/cameras/", [this](const auto&) {
+    return Response::json(200, {{"endpoints", {{{"url", "tcp://127.0.0.1:" + std::to_string(media_a.port())}}}}, {"ticket", "tk-cam1"}});
+  }, true);
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return conn(app, 0, 0) == Conn::Error && conn(app, 0, 1) == Conn::Error; }, kWaitMs));
+  EXPECT_TRUE(tile(app, 0, 0)->handle()->status().reason.contains(QStringLiteral("평문")));
+  const auto before = http_a.requests().size();
+  EXPECT_EQ(tile(app, 0, 0)->handle()->status().next_retry_us, 0);
+  QTest::qWait(2500);
+  int again = 0;
+  for (const auto& r : http_a.requests().mid(before)) again += r.path.endsWith(QLatin1String("/media-endpoint")) ? 1 : 0;
+  EXPECT_EQ(again, 0);
+  EXPECT_EQ(media_a.connectionCount(), 0);
 }
 
 // 로그인하는 동안 S0 대화 상자를 '로그인 중'(입력 막음)으로 띄우고, 끝나면 닫는다. 실패하면 그 코드를 대화 상자가 기억해

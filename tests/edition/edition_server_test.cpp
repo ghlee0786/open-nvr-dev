@@ -37,7 +37,8 @@ std::string readAll(const fs::path& p) {
 fs::path writeConfig(const fs::path& dir, const json& extra = json::object()) {
   json cfg = {{"bind", "127.0.0.1"},
               {"password_iterations", 1000},
-              {"bootstrap_admin_password", "Edition-Test-Pw-2026!"}};
+              {"bootstrap_admin_password", "Edition-Test-Pw-2026!"},
+              {"bootstrap", {{"admin_username", "edition.admin"}}}};
 #ifdef NVR_INSECURE_DEV
   // 개발 빌드는 시험 모드의 패스프레이즈 KWK, 그 밖은 플랫폼 기본 공급자(시험 모드를 거부한다, PRD R1.5).
   cfg.update({{"test_mode", true}, {"key_store", {{"provider", "test-passphrase"}, {"test_passphrase", "시험 패스프레이즈"}}}});

@@ -98,7 +98,7 @@ TEST(NodeKeysMigration, LegacyDataDirMovesNodeKeysAndCameraStillConnects) {
 
   // ---- 첫 시작: 옮기고 지운 뒤, 다시 감싼 비밀번호로 RTSP 인증이 통한다.
   ASSERT_NO_THROW(srv.start());
-  const std::string token = srv.login("admin", kAdminPw);
+  const std::string token = srv.login(kAdminUser, kAdminPw);
   ASSERT_FALSE(token.empty()) << srv.output();
   auto diag = [&] { return http(srv.apiPort(), "GET", "/api/v1/cameras/" + cam_id + "/diagnostics", token).body; };
   ASSERT_TRUE(waitUntil([&] { return diag()["channels"]["record"]["state"] == "streaming"; }, 30s))

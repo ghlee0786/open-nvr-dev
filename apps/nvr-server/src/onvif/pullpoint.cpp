@@ -44,7 +44,7 @@ std::string isoDuration(milliseconds d) {
 }
 
 // 카메라는 구독 주소에 자기 쪽 IP(NAT · 다른 망)를 넣기도 한다 — host 가 events 주소와 다르면 events 주소의
-// host:port 로 보낸다(probe 의 onDevice 와 같은 생각: 우리가 실제로 닿은 HTTP 서버가 구독 관리자도 맡는다).
+// host:port 로 보낸다(우리가 실제로 닿은 HTTP 서버가 구독 관리자도 맡는다 — 자격 증명은 카메라가 알린 다른 호스트로 나가지 않는다, R15).
 std::string reachable(const std::string& address, const std::string& events_url) {
   auto a = parseUrl(address);
   auto e = parseUrl(events_url);
@@ -66,6 +66,37 @@ bool slotShortage(const SoapResult& r) {
 }
 
 }  // namespace
+
+std::string eventKind(std::string_view topic) {
+  // 토픽은 세그먼트 단위로 앞부분이 맞으면 같다고 본다(뒤에 규칙 이름 등을 붙이는 카메라).
+  auto under = [&](std::string_view prefix) {
+    return topic.substr(0, prefix.size()) == prefix && (topic.size() == prefix.size() || topic[prefix.size()] == '/');
+  };
+  for (const char* t : {"VideoAnalytics/MotionDetection", "VideoSource/MotionAlarm", "RuleEngine/MotionRegionDetector/Motion",
+                        "RuleEngine/CellMotionDetector/Motion"})
+    if (under(t)) return "motion";
+  if (under("Device/Trigger/DigitalInput")) return "input";
+  if (under("Device/Trigger/Relay")) return "relay";
+  return "other";
+}
+
+std::optional<bool> notificationActive(const NotificationInfo& n) {
+  auto parse = [](const json& v) -> std::optional<bool> {
+    if (v.is_boolean()) return v.get<bool>();
+    if (!v.is_string()) return std::nullopt;
+    std::string s = v.get<std::string>();
+    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (s == "true" || s == "1" || s == "active" || s == "on") return true;
+    if (s == "false" || s == "0" || s == "inactive" || s == "off") return false;
+    return std::nullopt;
+  };
+  if (!n.data.is_object()) return std::nullopt;
+  for (const char* k : {"State", "IsMotion", "LogicalState", "Value"})
+    if (auto it = n.data.find(k); it != n.data.end()) return parse(*it);
+  for (const auto& [k, v] : n.data.items())
+    if (auto b = parse(v)) return b;
+  return std::nullopt;
+}
 
 PullPointSubscriber::PullPointSubscriber(PullPointTarget target, PullPointOptions opts, EventFn on_event,
                                          PersistFn persist)
@@ -120,6 +151,7 @@ void PullPointSubscriber::run(std::stop_token st) {
   // PullMessages 는 Timeout 까지 붙잡혀 있으므로 HTTP 읽기 시한은 그보다 넉넉해야 한다.
   SoapClient soap(target_.username, target_.password, target_.time_offset_ms,
                   static_cast<int>((opts_.pull_timeout + milliseconds(10000)).count()));
+  soap.setSecurity(target_.security);
   auto wait = [&](milliseconds d) {
     std::mutex m;
     std::condition_variable_any cv;
@@ -207,24 +239,10 @@ void PullPointSubscriber::run(std::stop_token st) {
         fail_detail = pr.ok ? "PullMessages 응답을 해석하지 못했다" : pr.error;
         break;
       }
-      for (const auto& n : *msgs) {
-        nvr::dto::Event ev;
-        ev.id = nvr::Uuid::generate().str();
-        ev.camera_id = target_.camera_id;
-        ev.type = "onvif.notification";
-        ev.severity = 1;
-        // 이벤트 시각 = 메시지 UtcTime 을 우리 시계로 보정한 값(R5.4). 없으면 받은 시각.
-        ev.start_us = ev.end_us = n.utc_us ? *n.utc_us - target_.time_offset_ms * 1000 : nvr::nowUs();
-        ev.source = "onvif";
-        ev.data = {{"topic", n.topic}, {"property_operation", n.property_operation}, {"source", n.source}, {"data", n.data}};
-        {
-          std::lock_guard lk(mu_);
-          status_["notifications"] = status_["notifications"].get<int>() + 1;
-        }
-        if (on_event_) on_event_(ev);
-      }
+      for (const auto& n : *msgs) deliver(n);
     }
     // 멈춤이든 실패든 구독을 놓는다(실패면 카메라 슬롯을 비우려는 시도). 해제를 못 하면 주소를 남겨 다음 시작 때 다시 시도한다.
+    if (abandoned_) break;
     auto u = unsubscribe(sub->address, sub->reference_parameters);
     if (u.ok && persist_) persist_(nullptr);
     if (st.stop_requested()) break;
@@ -232,6 +250,43 @@ void PullPointSubscriber::run(std::stop_token st) {
     wait(opts_.backoff);
   }
   setState("stopped");
+}
+
+void PullPointSubscriber::deliver(const NotificationInfo& n) {
+  nvr::dto::Event ev;
+  ev.id = nvr::Uuid::generate().str();
+  ev.camera_id = target_.camera_id;
+  ev.type = eventKind(n.topic);
+  ev.severity = 1;
+  // 이벤트 시각 = 메시지 UtcTime 을 우리 시계로 보정한 값(R5.4). 없으면 받은 시각.
+  ev.start_us = ev.end_us = n.utc_us ? *n.utc_us - target_.time_offset_ms * 1000 : nvr::nowUs();
+  ev.source = "onvif";
+  ev.data = {{"topic", n.topic}, {"property_operation", n.property_operation}, {"source", n.source}, {"data", n.data}};
+  {
+    std::lock_guard lk(mu_);
+    status_["notifications"] = status_["notifications"].get<int>() + 1;
+    if (ev.type == "other") {
+      auto& unknown = status_["unknown_topics"];
+      if (!unknown.is_array()) unknown = json::array();
+      if (unknown.size() < 20 && std::find(unknown.begin(), unknown.end(), n.topic) == unknown.end())
+        unknown.push_back(n.topic);
+    }
+  }
+  if (ev.type != "other") {
+    if (auto on = notificationActive(n)) {
+      ev.data["state"] = *on ? "on" : "off";
+      const std::string key = ev.type + "|" + n.source.dump();
+      if (*on) {
+        active_.try_emplace(key, ev.start_us);  // 이미 켜져 있으면(동기화 재전송) 처음 켜진 시각을 둔다
+      } else {
+        auto it = active_.find(key);
+        if (it == active_.end()) return;  // 켜짐 없이 온 꺼짐 — 끝낼 이벤트가 없다
+        ev.start_us = std::min(it->second, ev.end_us);
+        active_.erase(it);
+      }
+    }
+  }
+  if (on_event_) on_event_(ev);
 }
 
 }  // namespace nvr::server::onvif

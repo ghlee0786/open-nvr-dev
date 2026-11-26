@@ -53,9 +53,9 @@ TEST(LogSecretScan, SeededSecretsNeverReachServerLogs) {
   const uint16_t port = srv.apiPort();
 
   // ---- 로그인 · 사용자: 관리자 로그인, 틀린 비밀번호 시도, 새 사용자 로그인
-  const std::string admin = srv.login("admin", kAdminPw);
+  const std::string admin = srv.login(kAdminUser, kAdminPw);
   ASSERT_FALSE(admin.empty()) << srv.output();
-  EXPECT_TRUE(srv.login("admin", kWrongPw).empty());
+  EXPECT_TRUE(srv.login(kAdminUser, kWrongPw).empty());
   ASSERT_EQ(http(port, "POST", "/api/v1/users", admin,
                  {{"username", "op-scan"}, {"password", kUserPw}, {"roles", {"role-monitor"}}})
                 .status,
@@ -64,8 +64,15 @@ TEST(LogSecretScan, SeededSecretsNeverReachServerLogs) {
   ASSERT_FALSE(user.empty());
 
   // ---- 비밀번호가 든 RTSP 주소로 카메라 등록 — 닿지 않는 포트라 수집기가 연결 단계 로그를 되풀이해 남긴다
-  const std::string rtsp = "rtsp://cam:" + std::string(kCamPw) + "@127.0.0.1:" +
-                           std::to_string(nvr::test::allocatePort()) + "/main";
+  // 카드 I(R15): 계정이 든 주소는 400 으로 거절하고 응답에 비밀을 싣지 않는다 — 비밀은 요청으로 서버를 지나간다.
+  const std::string port_part = "127.0.0.1:" + std::to_string(nvr::test::allocatePort()) + "/main";
+  auto rejected = http(port, "POST", "/api/v1/cameras", admin,
+                       {{"name", "스캔 카메라"},
+                        {"host", "127.0.0.1"},
+                        {"media_profiles", {{{"token", "main"}, {"rtsp_uri", "rtsp://cam:" + std::string(kCamPw) + "@" + port_part}}}}});
+  ASSERT_EQ(rejected.status, 400) << rejected.body.dump();
+  EXPECT_EQ(rejected.body.dump().find(kCamPw), std::string::npos) << rejected.body.dump();
+  const std::string rtsp = "rtsp://" + port_part;
   auto cam = http(port, "POST", "/api/v1/cameras", admin,
                   {{"name", "스캔 카메라"},
                    {"host", "127.0.0.1"},
@@ -90,8 +97,14 @@ TEST(LogSecretScan, SeededSecretsNeverReachServerLogs) {
             200);
 
   // ---- 마지막으로 비밀번호가 든 ONVIF 주소의 카메라 — 조사(onvif.probe) 줄이 파일에 보이면 그 앞의 줄도 모두 쓰인 것이다
-  const std::string onvif = "http://onvif:" + std::string(kOnvifPw) + "@127.0.0.1:" +
-                            std::to_string(nvr::test::allocatePort()) + "/onvif/device_service";
+  const std::string onvif_part = "127.0.0.1:" + std::to_string(nvr::test::allocatePort()) + "/onvif/device_service";
+  auto rejected2 = http(port, "POST", "/api/v1/cameras", admin,
+                        {{"name", "스캔 ONVIF 카메라"},
+                         {"host", "127.0.0.1"},
+                         {"onvif_url", "http://onvif:" + std::string(kOnvifPw) + "@" + onvif_part}});
+  ASSERT_EQ(rejected2.status, 400) << rejected2.body.dump();
+  EXPECT_EQ(rejected2.body.dump().find(kOnvifPw), std::string::npos) << rejected2.body.dump();
+  const std::string onvif = "http://" + onvif_part;
   auto cam2 = http(port, "POST", "/api/v1/cameras", admin,
                    {{"name", "스캔 ONVIF 카메라"},
                     {"host", "127.0.0.1"},
