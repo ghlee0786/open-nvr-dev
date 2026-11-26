@@ -446,6 +446,76 @@ TEST(Session, UnlockLoginSessionExistsResumesSameSession) {
   EXPECT_TRUE(sm.isLocked());  // 잠긴 채로 이어졌다 — 다시 풀어야 한다
 }
 
+// 세션 노드가 내 토큰을 401 로 거절해 끝난 경우(다른 단말이 같은 계정으로 force 로그인) — 해제 로그인의 409 는 내 옛 세션이 아니다.
+// 다시 잇기를 되풀이하지 않고 세션 끝 그대로 409 를 돌려준다(화면은 force 안내, 재리뷰 N1).
+TEST(Session, ReplacedSessionUnlockConflictIsNotResumed) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  sm.setLocked(true);
+  c.a.route("GET", "/api/v1/me", [](const auto&) { return Response::error(401, "unauthorized", QStringLiteral("다른 곳에서 로그인해 끝난 세션")); });
+  c.a.route("POST", "/api/v1/auth/login", [](const auto&) { return Response::error(409, "session_exists", QStringLiteral("이미 로그인돼 있다")); });
+  sm.reportConnectionLost(QStringLiteral("시험"));
+  ASSERT_TRUE(waitFor([&] { return sm.sessionEnded(); }, 15000));
+  std::optional<ApiError> out;
+  sm.unlockWithLogin(kPassword, [&](ApiError e) { out = e; });
+  ASSERT_TRUE(waitFor([&] { return out.has_value(); }, 15000));
+  EXPECT_EQ(out->code, "session_exists");
+  EXPECT_TRUE(sm.sessionEnded());  // 다시 잇기로 바꾸지 않는다
+  const auto probes = c.a.requests("GET", "/api/v1/me").size();
+  QTest::qWait(2500);
+  EXPECT_EQ(c.a.requests("GET", "/api/v1/me").size(), probes);  // 확인을 다시 켜지 않았다
+}
+
+// 세는 401(로그인 응답에서 Active 였던 노드) 하나와 503 하나가 같은 바퀴에 섞이면 세션 끝이 아니다(재리뷰 n1)
+TEST(Session, CountedUnauthorizedMixedWith503IsNotEnd) {
+  Cluster c;
+  FakeHttpServer x;
+  ASSERT_TRUE(x.listen());
+  x.route("GET", "/api/v1/me", [](const auto&) { return Response::error(503, "not_active", QStringLiteral("활성 아님")); });
+  // 로그인 응답이 B · X 를 모두 active 로 알린다(낡은 역할 정보)
+  c.a.route("POST", "/api/v1/auth/login", [&](const auto&) {
+    ++c.logins_a;
+    return Response::json(200, {{"token", "tok-A-1"}, {"user", {{"id", "u1"}, {"username", "admin"}}},
+                                {"cluster", {{"nodes", json::array({{{"id", "A"}, {"url", c.a.url().toString().toStdString()}, {"role", "standby"}},
+                                                                    {{"id", "B"}, {"url", c.b.url().toString().toStdString()}, {"role", "active"}},
+                                                                    {{"id", "X"}, {"url", x.url().toString().toStdString()}, {"role", "active"}}})}}}});
+  });
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  sm.setLocked(true);
+  c.b.route("GET", "/api/v1/me", [](const auto&) { return Response::error(401, "unauthorized", QStringLiteral("모르는 토큰")); });
+  c.a.close();
+  ASSERT_TRUE(waitFor([&] { return sm.state() == State::Reconnecting; }, 15000));
+  ASSERT_TRUE(waitFor([&] { return x.requests("GET", "/api/v1/me").size() >= 2; }, 30000));
+  EXPECT_FALSE(sm.sessionEnded());
+}
+
+// 세션 노드가 다시 답하면(5xx 라도) 단절로 보지 않는다 — 유예가 지나도 다른 노드의 401 을 세지 않는다(재리뷰 n2)
+TEST(Session, HomeAnswering5xxKeepsOtherUnauthorizedUncounted) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  sm.setLocked(true);
+  sm.setPromotionGraceMs(300);
+  c.b.route("GET", "/api/v1/me", [](const auto&) { return Response::error(401, "unauthorized", QStringLiteral("모르는 토큰")); });
+  bool home_down = true;
+  c.a.route("GET", "/api/v1/me", [&](const auto&) {
+    return home_down ? Response::error(503, "audit_full", QStringLiteral("감사 저장소가 가득 참")) : Response::json(200, {{"user", {{"id", "u1"}}}});
+  });
+  c.a.close();  // 먼저 끊겼다가(단절 시각이 켜짐)
+  ASSERT_TRUE(waitFor([&] { return sm.state() == State::Reconnecting; }, 15000));
+  // a 확인이 끊김으로 실패한 뒤(후보 차례상 b 를 확인했으면 a 는 이미 실패) 다시 켠다 — 단절 시각이 켜진 상태
+  ASSERT_TRUE(waitFor([&] { return !c.b.requests("GET", "/api/v1/me").isEmpty(); }, 20000));
+  QTest::qWait(400);  // 유예(300ms)가 지나게
+  ASSERT_TRUE(c.a.restart());  // 다시 닿지만 GET /me 가 503
+  const auto before = c.b.requests("GET", "/api/v1/me").size();
+  ASSERT_TRUE(waitFor([&] { return c.b.requests("GET", "/api/v1/me").size() >= before + 2; }, 30000));
+  EXPECT_FALSE(sm.sessionEnded());
+  home_down = false;
+  ASSERT_TRUE(waitFor([&] { return sm.state() == State::Online; }, 20000));
+}
+
 // 아무 노드에도 닿지 않으면(모두 끊김) 세션이 끝났다고 보지 않고 계속 확인한다
 TEST(Session, LockedFailoverKeepsProbingWhenNothingAnswers) {
   Cluster c;

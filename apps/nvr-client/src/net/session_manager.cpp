@@ -302,7 +302,10 @@ void SessionManager::probe(std::vector<QUrl> candidates, size_t index) {
   if (index == 0) probe_401_ = probe_reached_ = 0;
   if (index >= candidates.size()) {
     // 닿은 노드가 모두 토큰을 모르면 세션이 끝난 것이다(세션이 복제되지 않는 이중화에서 Active 가 죽은 경우, K1)
-    if (probe_reached_ > 0 && probe_401_ == probe_reached_) return setSessionEnded(true);
+    if (probe_reached_ > 0 && probe_401_ == probe_reached_) {
+      ended_by_home_ = false;
+      return setSessionEnded(true);
+    }
     backoff_->start(kBackoffMs[std::min<int>(rounds_++, static_cast<int>(std::size(kBackoffMs)) - 1)]);
     return;
   }
@@ -316,12 +319,20 @@ void SessionManager::probe(std::vector<QUrl> candidates, size_t index) {
     if (g != gen_) return;
     if (r.ok || r.status == 403 || (r.status == 423 && r.error.code == QLatin1String("session_locked"))) return resumeOn(url);
     // 로그인한 노드가 토큰을 모른다고 하면 세션이 끝난 것이다 — 끝난 토큰을 되풀이해 보내지 않는다
-    if (r.status == 401 && url == url_) return setSessionEnded(true);
+    if (r.status == 401 && url == url_) {
+      ended_by_home_ = true;
+      return setSessionEnded(true);
+    }
     if (r.error.code.startsWith(QLatin1String("tls_"))) {
       recordTrustFailure(url, r.error.code);  // 장애 조치와 같은 경고(토큰은 가지 않았다)
       if (g != gen_) return;
     } else if (url == url_) {
-      if (r.status == 0 && !home_lost_ms_) home_lost_ms_ = monoUs() / 1000;
+      // 끊겼으면 단절 시각을 켜고, 다시 답하면(5xx 라도) 끈다 — 살아 있는 세션 노드 옆의 401 을 세지 않게(재리뷰 n2)
+      if (r.status == 0) {
+        if (!home_lost_ms_) home_lost_ms_ = monoUs() / 1000;
+      } else {
+        home_lost_ms_ = 0;
+      }
     } else if (r.status != 0) {
       // 401 은 세션을 알아야 할 노드의 것만 센다 — Standby 는 세션이 복제되지 않아 늘 401 이다(리뷰 M1). 로그인 응답에서 Active 였던 노드,
       // 또는 세션이 있던 노드에 승격 유예만큼 닿지 못한 뒤(새 Active 일 수 있음)의 다른 노드.
@@ -389,7 +400,8 @@ void SessionManager::unlockAttempt(std::vector<QUrl> candidates, size_t index, c
                 }
                 if (r.error.code.startsWith(QLatin1String("tls_"))) recordTrustFailure(url, r.error.code);
                 // 같은 사용자의 세션이 아직 살아 있다(세션 끝으로 잘못 봤다) — 확인을 다시 켜 같은 세션으로 잇는다(리뷰 M1)
-                if (r.status == 409 && r.error.code == QLatin1String("session_exists")) {
+                // 세션 노드가 내 토큰을 거절해 끝났으면(다른 단말의 force) 409 는 내 세션이 아니다 — 다시 잇지 않는다(재리뷰 N1)
+                if (r.status == 409 && r.error.code == QLatin1String("session_exists") && !ended_by_home_) {
                   setSessionEnded(false);
                   home_lost_ms_ = 0;
                   backoff_->start(kBackoffMs[0]);

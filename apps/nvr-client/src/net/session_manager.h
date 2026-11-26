@@ -151,6 +151,7 @@ class SessionManager : public QObject {
   QString last_user_;
   quint64 login_serial_ = 0;
   int promotion_grace_ms_ = 15000;
+  bool ended_by_home_ = false;  // 세션이 끝난 근거가 세션 노드의 401 이다(내 토큰을 서버가 거절함)
   qint64 home_lost_ms_ = 0;  // 잠긴 동안 세션이 있던 노드(url_)에 처음 닿지 못한 때(steady), 0 = 닿음
   int probe_401_ = 0, probe_reached_ = 0;  // 잠긴 동안 확인 한 바퀴에서 401 · 닿은(답한) 노드 수
   int round_trust_ = 0, round_other_ = 0;  // 장애 조치 한 바퀴의 신뢰 실패 · 그 밖의 실패 수
