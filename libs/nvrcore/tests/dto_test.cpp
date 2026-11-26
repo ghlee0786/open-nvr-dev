@@ -205,9 +205,9 @@ TEST(Dto, ErrorJsonDetailsAndCodeTable) {
             json::parse(R"({"error":{"code":"payload_too_large","message":"큼","details":{"limit":1048576}}})"));
   EXPECT_FALSE(dto::errorJson("internal", "x", json::object())["error"].contains("details"));
   for (const char* c : {"bad_request", "payload_too_large", "rate_limited", "session_locked", "account_locked",
-                        "replication_pending", "not_active", "internal", "stream_limit", "timeout"})
+                        "replication_pending", "not_active", "internal", "stream_limit", "timeout", "camera_failed"})
     EXPECT_TRUE(dto::isErrorCode(c)) << c;
   for (const char* c : {"", "forbidden_range", "mask_not_supported", "unsupported_format", "Bad_Request"})
     EXPECT_FALSE(dto::isErrorCode(c)) << c;
-  EXPECT_EQ(std::size(dto::kErrorCodes), 48u);  // 오류 코드 표의 이름 수
+  EXPECT_EQ(std::size(dto::kErrorCodes), 49u);  // 오류 코드 표의 이름 수
 }

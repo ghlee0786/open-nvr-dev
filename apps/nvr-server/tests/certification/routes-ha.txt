@@ -61,6 +61,8 @@ api POST /api/v1/cameras
 api POST /api/v1/cameras/:id/probe
 api POST /api/v1/cluster/maintenance
 api POST /api/v1/cluster/switchover
+api POST /api/v1/discovery/encoder
+api POST /api/v1/discovery/ntp
 api POST /api/v1/discovery/probe
 api POST /api/v1/discovery/scan
 api POST /api/v1/events/:id/ack

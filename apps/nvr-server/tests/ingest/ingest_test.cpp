@@ -557,6 +557,47 @@ TEST(Ingest, DiagnosticsRouteRequiresCameraManage) {
   api.stop();
 }
 
+// PRD R18.4 · S7-06 — 진단 응답에 그 카메라의 서버 내부 지연 분포(server_latency)를 싣는다. 값은 Media 가 준다(훅).
+TEST(Ingest, DiagnosticsRouteCarriesServerLatency) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://127.0.0.1:1/main", "rtsp://127.0.0.1:1/sub");
+  nvr::server::auth::AuthService auth(*env.nvrdb, nvr::server::auth::AuthOptions{1000});
+  auth.bootstrapAdmin("Adm1n!pass");
+  nvr::server::api::ApiServer api(auth);
+  CameraSessionManager mgr(*env.nvrdb, env.index.get(), IngestOptions{});
+  std::string asked;
+  nvr::server::ingest::registerRoutes(
+      api, mgr,
+      [&asked](const std::string& id) {
+        asked = id;
+        return json{{"count", 3}, {"p50_us", 1000}, {"p95_us", 2000}, {"p99_us", 3000}, {"max_us", 4000}};
+      },
+      [](const std::string&) { return json{{"warm", {{"count", 5}}}, {"cold", {{"count", 1}}}}; });
+  ASSERT_TRUE(api.start("127.0.0.1", nvr::test::allocatePort()));
+  auto token = auth.login("admin", "Adm1n!pass", "127.0.0.1", nullptr);
+  ASSERT_TRUE(token);
+  httplib::Client cli("127.0.0.1", api.port());
+  httplib::Headers h{{"Authorization", "Bearer " + token->first}};
+  auto r = cli.Get("/api/v1/cameras/" + cam + "/diagnostics", h);
+  ASSERT_TRUE(r);
+  ASSERT_EQ(r->status, 200);
+  auto j = json::parse(r->body);
+  EXPECT_EQ(asked, cam);
+  EXPECT_EQ(j["server_latency"]["count"], 3);
+  EXPECT_EQ(j["server_latency"]["p95_us"], 2000);
+  EXPECT_EQ(j["server_latency"]["max_us"], 4000);
+  EXPECT_EQ(j["server_live_start"]["warm"]["count"], 5);  // 라이브 시작 표본(S7 둘째 장)
+  EXPECT_EQ(j["server_live_start"]["cold"]["count"], 1);
+  EXPECT_EQ(j["channels"]["record"]["state"], "idle");
+  // 없는 카메라는 여전히 404(지연 훅을 부르지 않는다)
+  asked.clear();
+  auto nf = cli.Get("/api/v1/cameras/" + nvr::Uuid::generate().str() + "/diagnostics", h);
+  ASSERT_TRUE(nf);
+  EXPECT_EQ(nf->status, 404);
+  EXPECT_TRUE(asked.empty());
+  api.stop();
+}
+
 namespace {
 // 요청마다 Digest 401 로 답하고 받은 요청이 Authorization 을 실었는지 센다(자격 증명이 나갔는지 보는 가짜 RTSP 서버).
 class AuthCountingRtsp {

@@ -21,6 +21,8 @@
 #include <optional>
 #include <string>
 
+#include <nlohmann/json.hpp>
+
 #include "auth/auth.h"
 #include "live/ladder.h"
 #include "live/live_hub.h"
@@ -64,8 +66,18 @@ struct MediaDeps {
 // 라이브 프레임의 서버 내부 지연(tx_us − rx_us, catch_up 제외) 최근 표본의 분포
 struct LatencyStats {
   size_t count = 0;
-  int64_t p50_us = 0, p99_us = 0, max_us = 0;
+  int64_t p50_us = 0, p95_us = 0, p99_us = 0, max_us = 0;
 };
+// 진단 응답의 server_latency(PRD R18.4): {count, p50_us, p95_us, p99_us, max_us}
+nlohmann::json latencyJson(const LatencyStats& s);
+
+// 라이브 시작의 서버 구간(OPEN_LIVE 수신 → 첫 표시용 FRAME 을 TLS 에 넘김, 서버 단조 시계, PRD R18.4). 첫 표시 프레임이
+// OPEN_LIVE 전에 허브에 와 있었으면(GOP 캐시) warm, 뒤에 왔으면(채널을 새로 열거나 다음 IDR 을 기다림) cold.
+struct LiveStartStats {
+  LatencyStats warm, cold;
+};
+// 진단 응답의 server_live_start: {warm:{…}, cold:{…}}(각각 latencyJson 모양)
+nlohmann::json liveStartJson(const LiveStartStats& s);
 
 class MediaServer {
  public:
@@ -79,6 +91,10 @@ class MediaServer {
   void stop();
   uint16_t port() const;
   LatencyStats liveLatency() const;
+  // 그 카메라 라이브 프레임만의 분포(진단 화면 S7-06). 보낸 적이 없으면 count 0.
+  LatencyStats liveLatency(const std::string& camera) const;
+  // 그 카메라의 라이브 시작 표본. prefetch 로 열었다가 play 한 것은 세지 않는다.
+  LiveStartStats liveStart(const std::string& camera) const;
   // 자체시험(V8 media 항목): 수신 소켓이 열려 있고 io 스레드가 도는가. detail = 포트 · 연결(세션) 수.
   bool selfTest(std::string* detail) const;
 
