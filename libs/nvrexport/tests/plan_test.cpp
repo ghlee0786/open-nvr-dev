@@ -152,7 +152,7 @@ TEST(PlanTest, EmptyRange) {
 
 // 나눔이 만든 이름은 그대로 NVMX/1 BEGIN_FILE 의 name 이 된다 — nvr-export 가 거부하지 않게 늘 safeFileName 이어야 한다.
 TEST(PlanTest, PartNamesPassNvmxSafeFileName) {
-  for (const std::string cam : {"Cam 1", "..", "a..b", "../etc", "C:\x", "a/b", "tab	name", "dot.", "", "정문 PTZ-01"}) {
+  for (const std::string cam : {"Cam 1", "..", "a..b", "../etc", "C:\\x", "a/b", "tab\tname", "dot.", "", "정문 PTZ-01"}) {
     auto in = input({{1, kT, kT + 60 * kSec, "a.nvb", 100}}, kT, kT + 60 * kSec);
     in.camera_name = cam;
     const auto parts = planParts(in);
