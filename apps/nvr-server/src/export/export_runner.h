@@ -1,7 +1,7 @@
 #pragma once
 // 내보내기 작업(PRD R16 · R8.9) — exports 표(0510_exports.sql)의 요청 검사 · 계획 · 상태 기계.
-// 상태: queued → preparing → ready · partial · failed · cancelled · expired(PRD R16). 필드 이름은 state 하나다(status 아님).
-// 이 판은 검사 · 계획 · 작업 만들기 · 조회(E3-5a)까지 — 목록 · 취소 · 정리 · 재시작 처리는 E3-5b.
+// 상태: queued → preparing → ready · partial · failed, 끝나지 않은 작업 · 받을 수 있는 작업을 지우면 cancelled,
+// ready · partial 은 끝난 뒤 24시간에 expired(파일 삭제, 행은 대장으로 남김). 필드 이름은 state 하나다(status 아님).
 // 실행(서버 안 복호화 → 격리 하위 프로세스 nvr-export --mux-stdio)은 E3-6 — 그 전에는 작업이 queued 에 머문다.
 #include <cstdint>
 #include <filesystem>
@@ -55,7 +55,8 @@ struct ExportOptions {
 
 class ExportRunner {
  public:
-  // audit 은 nullptr 이면 로그로만(감사를 쓰는 취소 · 정리는 E3-5b).
+  // 시작 때 끝나지 않은 채 남은 작업(앞 프로세스가 죽음)은 failed(server_restarted)로 두고 폴더를 지운다.
+  // audit 은 nullptr 이면 로그로만.
   ExportRunner(db::Database& db, nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, auth::AuditLog* audit,
                ExportOptions opts);
 
@@ -65,11 +66,27 @@ class ExportRunner {
   std::string create(const auth::Principal& p, const nlohmann::json& body);
   // GET /exports/{id} 의 본문. 없거나 남의 작업이면 nullopt.
   std::optional<nlohmann::json> get(const auth::Principal& p, const std::string& id);
+  // GET /exports — 자기 작업(created_us 내림차순). 거르는 값이 비면 거르지 않는다.
+  struct ListQuery {
+    std::string kind, state;
+    int64_t from_us = 0, to_us = 0;
+    std::string cursor;  // 앞 쪽의 마지막 created_us
+    int limit = 50;
+  };
+  nlohmann::json list(const auth::Principal& p, const ListQuery& q);
+  // DELETE /exports/{id} → 결과 상태. 끝나지 않았거나 받을 수 있는 작업은 파일을 지우고 cancelled(감사 export.cancel).
+  std::optional<std::string> cancel(const auth::Principal& p, const std::string& id, const std::string& ip);
+  // ready · partial 이 expires_us 를 넘으면 expired 로 두고 폴더를 지운다(감사 export.expire).
+  void sweep(int64_t now_us);
+
+  std::filesystem::path jobDir(const std::string& id) const;  // <data_dir>/exports/<id>
 
  private:
   struct Plan;
   int64_t now() const;
   Plan plan(const auth::Principal& p, const nlohmann::json& body, bool for_create);
+  void audit(const std::string& user_id, const std::string& username, const std::string& ip, const std::string& action,
+             const std::string& target, const nlohmann::json& detail);
 
   db::Database& db_;
   nvr::store::RecIndex& index_;

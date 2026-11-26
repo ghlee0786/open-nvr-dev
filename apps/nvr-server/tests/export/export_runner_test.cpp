@@ -98,6 +98,11 @@ class ExportRunnerTest : public ::testing::Test {
     }
     return nullptr;
   }
+  size_t audits(const std::string& action) {
+    auth::AuditQuery q;
+    q.action = action;
+    return audit_->list(q).size();
+  }
 
   nvr::test::TempDir dir_;
   std::unique_ptr<db::Database> db_;
@@ -201,6 +206,45 @@ TEST_F(ExportRunnerTest, ConcurrencyLimitsAre429) {
   EXPECT_EQ(mine["code"], "rate_limited");
   runner().create(user("u2"), b);
   EXPECT_EQ(fail([&] { runner().create(user("u3"), b); })["status"], 429);  // 전체 3
-  db_->exec("UPDATE exports SET state='ready' WHERE created_by='u1'");
+  runner().cancel(user("u1"), runner().list(user("u1"), {})["exports"][0]["id"].get<std::string>(), "10.0.0.9");
   EXPECT_TRUE(fail([&] { runner().create(user("u3"), b); }).is_null());  // 끝난 작업은 세지 않는다
+}
+
+TEST_F(ExportRunnerTest, ListCancelSweepAndRestart) {
+  const auto p = user("u1");
+  const int64_t t0 = now_ - kHour;
+  const std::string a = runner().create(p, body(t0, t0 + 60 * kSec));
+  now_ += kSec;
+  const std::string b = runner().create(p, body(t0, t0 + 60 * kSec));
+  ExportRunner::ListQuery first;
+  first.limit = 1;
+  const auto page = runner().list(p, first);
+  EXPECT_EQ(page["exports"][0]["id"], b);  // 최근 것부터
+  ExportRunner::ListQuery next;
+  next.cursor = page["next_cursor"].get<std::string>();
+  EXPECT_EQ(runner().list(p, next)["exports"][0]["id"], a);
+
+  // 받을 수 있는 작업(ready)을 취소하면 폴더를 지운다.
+  db_->exec("UPDATE exports SET state='ready' WHERE id=?", {a});
+  fs::create_directories(runner().jobDir(a) / "files");
+  EXPECT_EQ(runner().cancel(p, a, "10.0.0.9"), "cancelled");
+  EXPECT_FALSE(fs::exists(runner().jobDir(a)));
+  EXPECT_EQ(audits("export.cancel"), 1u);
+  EXPECT_FALSE(runner().cancel(user("u2"), b, "10.0.0.9"));  // 남의 작업
+
+  // ready 는 expires_us(24시간) 뒤 expired — 행은 대장으로 남는다.
+  db_->exec("UPDATE exports SET state='ready' WHERE id=?", {b});
+  fs::create_directories(runner().jobDir(b));
+  runner().sweep(now_ + 23 * kHour);
+  EXPECT_EQ((*runner().get(p, b))["state"], "ready");
+  runner().sweep(now_ + 25 * kHour);
+  EXPECT_EQ((*runner().get(p, b))["state"], "expired");
+  EXPECT_FALSE(fs::exists(runner().jobDir(b)));
+  EXPECT_EQ(audits("export.expire"), 1u);
+
+  // 다시 시작하면 끝나지 않은 작업은 failed(server_restarted).
+  const std::string c = runner().create(p, body(t0, t0 + 60 * kSec));
+  runner_.reset();
+  EXPECT_EQ((*runner().get(p, c))["state"], "failed");
+  EXPECT_EQ((*runner().get(p, c))["error"], "server_restarted");
 }
