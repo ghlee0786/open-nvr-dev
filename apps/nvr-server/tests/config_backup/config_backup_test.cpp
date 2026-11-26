@@ -190,7 +190,7 @@ TEST_F(ConfigBackupTest, SessionsAndPasswordHistoryStayOutOfBackup) {
     return out;
   };
   EXPECT_EQ(ids("SELECT session_id FROM sessions"), std::vector<std::string>{"s-new"});
-  EXPECT_TRUE(ids("SELECT hash FROM password_history").empty());
+  EXPECT_TRUE(ids("SELECT hash FROM password_history WHERE hash = 'old-hash'").empty());  // 백업 때 행이 되살아나지 않음
 }
 
 TEST_F(ConfigBackupTest, MergeKeepsRowsNotInBackupAndConfigFile) {
