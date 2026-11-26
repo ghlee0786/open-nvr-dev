@@ -6,6 +6,7 @@
 
 #include "auth/grant.h"
 #include "db/repos.h"
+#include "nvrcore/time.h"
 
 namespace nvr::server::api {
 
@@ -27,6 +28,32 @@ std::optional<std::string> checkRole(const dto::RoleProfile& r) {
     return "session_limit 은 업무 프로파일 0~4, 관리 프로파일 0~1 이다";
   if (r.event_media_hours < 0) return "event_media_hours 는 0(무제한) 이상이다";
   return std::nullopt;
+}
+
+// 사용자 목록 · 한 건(S12): 계정 + 잠금(failed_count · locked_until_us · locked_at_us, 잠기지 않았으면 0) · 마지막 로그인 ·
+// 마지막 실패(시각 · IP) · 열린 세션 수. 비밀번호 해시는 UserRepo 가 싣지 않는다.
+json userOut(const RouteContext& d, const dto::User& u) {
+  json j = u;
+  const int64_t now = nvr::nowUs();
+  j["failed_count"] = 0;
+  j["locked_until_us"] = 0;
+  j["locked_at_us"] = 0;
+  for (const auto& r : d.db->query("SELECT failed_count, locked_until_us, locked_at_us FROM user_lockout WHERE user_id=?", {u.id})) {
+    const int64_t until = r.value("locked_until_us", json()).is_number() ? r["locked_until_us"].get<int64_t>() : 0;
+    j["failed_count"] = r.value("failed_count", json()).is_number() ? r["failed_count"].get<int>() : 0;
+    if (until > now) {
+      j["locked_until_us"] = until;
+      j["locked_at_us"] = r.value("locked_at_us", json()).is_number() ? r["locked_at_us"].get<int64_t>() : 0;
+    }
+  }
+  for (const char* k : {"last_login_us", "last_login_ip", "last_failed_us", "last_failed_ip"}) j[k] = nullptr;
+  for (const auto& r : d.db->query(
+           "SELECT last_login_us, last_login_ip, last_failed_us, last_failed_ip FROM user_login WHERE user_id=?", {u.id}))
+    for (const char* k : {"last_login_us", "last_login_ip", "last_failed_us", "last_failed_ip"}) j[k] = r.value(k, json());
+  const auto n = d.db->query("SELECT COUNT(*) AS n FROM sessions WHERE user_id=? AND revoked_us IS NULL AND absolute_until_us>?",
+                             {u.id, now});
+  j["open_sessions"] = n.empty() ? 0 : n[0].value("n", 0);
+  return j;
 }
 
 // 그룹 구성원 가운데 볼 수 있는 카메라만 남긴다(PRD R8.3 — 트리도 권한으로 거른다).
@@ -276,14 +303,32 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
   // ---- users ----
 
   api.route("GET", "/api/v1/users", "user.manage", [&d](const Request&, Response& res, const auth::Principal&) {
-    sendJson(res, 200, db::UserRepo(*d.db).list());
+    json out = json::array();
+    for (const auto& u : db::UserRepo(*d.db).list()) out.push_back(userOut(d, u));
+    sendJson(res, 200, out);
   });
 
   api.route("GET", "/api/v1/users/:id", "user.manage",
             [&d](const Request& req, Response& res, const auth::Principal&) {
               auto u = db::UserRepo(*d.db).get(req.path_params.at("id"));
               if (!u) return sendError(res, 404, "not_found", "사용자가 없다");
-              sendJson(res, 200, *u);
+              sendJson(res, 200, userOut(d, *u));
+            });
+
+  // 그 사용자의 열린 세션(S12 — 폐기 · 만료 안 된 것). 토큰 · 재개 해시는 싣지 않는다.
+  api.route("GET", "/api/v1/users/:id/sessions", "user.manage",
+            [&d](const Request& req, Response& res, const auth::Principal&) {
+              const std::string id = req.path_params.at("id");
+              if (!db::UserRepo(*d.db).get(id)) return sendError(res, 404, "not_found", "사용자가 없다");
+              json out = json::array();
+              for (const auto& r : d.db->query(
+                       "SELECT s.session_id, s.kind, s.created_us, s.absolute_until_us, s.ip, s.origin_node, s.locked_us, "
+                       "a.state, a.last_activity_us, a.last_seen_us FROM sessions s LEFT JOIN session_activity a "
+                       "ON a.session_id = s.session_id WHERE s.user_id=? AND s.revoked_us IS NULL AND s.absolute_until_us>? "
+                       "ORDER BY s.created_us",
+                       {id, nvr::nowUs()}))
+                out.push_back(r);
+              sendJson(res, 200, {{"user_id", id}, {"sessions", out}});
             });
 
   auto checkUser = [&d](const dto::User& u) -> std::optional<std::string> {
@@ -397,6 +442,8 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
               permWrite(d, {id}, [&] { repo.remove(id); });
               d.auth->dropSessions(id);
               d.db->exec("DELETE FROM user_lockout WHERE user_id=?", {id});
+              // 지운 사용자의 로그인 시각 · IP(개인정보)를 남기지 않는다(노드 로컬 표 — 이 노드 것)
+              d.db->exec("DELETE FROM user_login WHERE user_id=?", {id});
               record(d, req, p, "user.delete", id, {}, {{"username", old->username}});
               ok(res);
             });
