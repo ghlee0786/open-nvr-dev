@@ -1,5 +1,7 @@
 #include "onvif/onvif_manager.h"
 
+#include "onvif/nics.h"
+
 #include <algorithm>
 #include <list>
 #include <stdexcept>
@@ -556,10 +558,16 @@ json OnvifManager::eventStatus(const std::string& id) {
   return it == subscribers_.end() ? json{{"state", "idle"}} : it->second->status();
 }
 
-json OnvifManager::discover(int timeout_ms) {
+json OnvifManager::discover(int timeout_ms, const std::string& nic) {
+  DiscoveryOptions opts = discovery_;
+  if (!nic.empty()) {
+    for (const auto& n : listNics())
+      if (n.name == nic) opts.interface_ipv4 = n.address;
+    if (opts.interface_ipv4.empty()) throw std::invalid_argument("서버에 없는 NIC: " + nic);
+  }
   auto cams = db::CameraRepo(db_).list();
   json out = json::array();
-  for (const auto& d : onvif::discover(timeout_ms, discovery_)) {
+  for (const auto& d : onvif::discover(timeout_ms, opts)) {
     json j = d;
     json kept = json::array(), rejected = json::array();
     for (const auto& x : d.xaddrs) {
@@ -575,6 +583,17 @@ json OnvifManager::discover(int timeout_ms) {
     out.push_back(std::move(j));
   }
   return out;
+}
+
+bool isVendorDefaultCredential(const std::string& username, const std::string& password) {
+  // 제조사 출하 계정(Hikvision · Dahua · Axis · Hanwha · Uniview · Bosch · Panasonic 등에서 흔한 것)
+  static const std::pair<const char*, const char*> kDefaults[] = {
+      {"admin", "12345"}, {"admin", "admin"}, {"admin", ""},        {"admin", "1234"}, {"admin", "123456"},
+      {"admin", "password"}, {"admin", "4321"}, {"admin", "9999"}, {"admin", "888888"}, {"root", "pass"},
+      {"root", "root"},  {"root", ""},       {"service", "service"}, {"Admin", "1234"}, {"admin", "meinsm"}};
+  for (const auto& [u, p] : kDefaults)
+    if (username == u && password == p) return true;
+  return false;
 }
 
 void wirePullPoint(OnvifManager& mgr, db::Database& db, nvr::store::EventIndex& events, std::function<bool()> holds) {
@@ -640,8 +659,16 @@ void registerRoutes(api::ApiServer& api, OnvifManager& mgr) {
   // 멀티캐스트 검색은 카메라 대역이 비어도 허용한다(R15).
   api.route("POST", "/api/v1/discovery/scan", "camera.discover",
             [store, m](const Request& req, Response& res, const auth::Principal& p) {
-              int timeout_ms = std::clamp(body(req).value("timeout_ms", 3000), 500, 30000);
-              m->audit(discoveryEvent(req, p, "discovery.scan", "multicast", "ok", {}));
+              const json in = body(req);
+              int timeout_ms = std::clamp(in.value("timeout_ms", 3000), 500, 30000);
+              // 검색 위치(S8-03): 서버 NIC 이름 — 없는 이름은 400(조용히 기본 경로로 보내지 않는다)
+              const std::string nic = in.value("nic", "");
+              if (!nic.empty()) {
+                const auto nics = listNics();
+                if (std::none_of(nics.begin(), nics.end(), [&](const Nic& n) { return n.name == nic; }))
+                  return api::sendError(res, 400, "bad_request", "서버에 없는 NIC 이다: " + nic);
+              }
+              m->audit(discoveryEvent(req, p, "discovery.scan", nic.empty() ? "multicast" : "multicast " + nic, "ok", {}));
               std::string id = nvr::Uuid::generate().str();
               std::jthread old;
               {
@@ -652,8 +679,12 @@ void registerRoutes(api::ApiServer& api, OnvifManager& mgr) {
                   store->jobs.pop_front();
                 }
                 store->scans[id] = {{"scan_id", id}, {"state", "running"}, {"devices", json::array()}};
-                store->jobs.emplace_back(id, std::jthread([store_raw = store.get(), m, id, timeout_ms] {
-                                           json devices = m->discover(timeout_ms);
+                store->jobs.emplace_back(id, std::jthread([store_raw = store.get(), m, id, timeout_ms, nic] {
+                                           json devices = json::array();
+                                           try {
+                                             devices = m->discover(timeout_ms, nic);
+                                           } catch (const std::invalid_argument&) {  // 그사이 NIC 이 사라졌다
+                                           }
                                            std::lock_guard lk2(store_raw->mu);
                                            if (auto s = store_raw->scans.find(id); s != store_raw->scans.end()) {
                                              s->second["state"] = "done";
@@ -662,6 +693,14 @@ void registerRoutes(api::ApiServer& api, OnvifManager& mgr) {
                                          }));
               }
               api::sendJson(res, 202, {{"scan_id", id}, {"state", "running"}});
+            });
+
+  // 서버 NIC · 카메라 대역(S8-03 검색 위치) — {nics:[{name, address, cidr}], camera_subnets:[CIDR…]}
+  api.route("GET", "/api/v1/system/nics", "camera.discover",
+            [m](const Request&, Response& res, const auth::Principal&) {
+              json nics = json::array();
+              for (const auto& n : listNics()) nics.push_back({{"name", n.name}, {"address", n.address}, {"cidr", n.cidr}});
+              api::sendJson(res, 200, {{"nics", nics}, {"camera_subnets", loadCameraSubnets(m->database()).subnets}});
             });
 
   api.route("GET", "/api/v1/discovery/:scan_id", "camera.discover",
@@ -708,6 +747,11 @@ void registerRoutes(api::ApiServer& api, OnvifManager& mgr) {
                 }
               } release{*slots, p.user_id};
               auto result = probeDevice({url, in.value("username", ""), in.value("password", ""), m->probeSecurity()});
+              // 기본 비밀번호 의심(S8-05) — 넣은 계정이 제조사 기본 계정이고 카메라가 받았으면 플래그만 싣는다(비밀번호는 싣지 않는다).
+              // 카메라가 그 계정을 받았는지는 인증이 드는 device 단계(GetDeviceInformation)가 ok 인지로 본다.
+              const bool accepted = result.contains("steps") && result["steps"].size() > 1 &&
+                                    result["steps"][1].value("status", "") == "ok";
+              result["default_password"] = accepted && isVendorDefaultCredential(in.value("username", ""), in.value("password", ""));
               m->audit(discoveryEvent(req, p, "discovery.probe", url, result.value("probe_state", "") == "failed" ? "failed" : "ok",
                                       result.contains("uri_rejected") ? "host_mismatch" : ""));
               api::sendJson(res, 200, result);
