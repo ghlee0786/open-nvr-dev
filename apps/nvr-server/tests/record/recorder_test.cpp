@@ -336,6 +336,7 @@ TEST(Recorder, ExistingFileWithTheNextNumberIsNeverOverwritten) {
   const auto files = env.index->files();
   ASSERT_EQ(files.size(), 1u);
   EXPECT_EQ(files[0].id, 2);
+  EXPECT_EQ(files[0].start_us, t0);  // 그 자리에서 다음 번호로 열어 첫 GOP 를 잃지 않는다
   verifyFile(env, files[0]);
 }
 
