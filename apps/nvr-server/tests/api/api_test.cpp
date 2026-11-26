@@ -534,6 +534,111 @@ TEST_F(ApiTest, MapsPutKeepsConesOfCamerasTheCallerCannotSee) {
   ASSERT_EQ(left.size(), 1u) << left.dump();
   EXPECT_EQ(left[0]["camera"], cam_d);
   EXPECT_EQ(left[0]["dir_deg"], 20);
+// PRD R12.2 · R15 · S19 첫 장 — 이벤트 규칙 저장(CRUD). 모양은 클라이언트 ruleToJson 과 같다. 권한 event.rule.manage,
+// 값 검사 400(저장하지 않음) · 없는 규칙 404 · 감사 event_rule.create · update · delete. 실행(평가 · 동작)은 둘째 장.
+TEST_F(ApiTest, EventRulesCrudWithValidationAndAudit) {
+  ASSERT_EQ(call("POST", "/api/v1/regions", admin_, {{"id", "A"}, {"name", "본관동"}}).status, 201);
+  const auto cam = createCamera("gate", "A");
+  const auto monitor = userWithRoles("watcher", {"role-monitor"});
+  ASSERT_FALSE(monitor.empty());
+
+  const json rule = {
+      {"name", "야간 정문 침입"},
+      {"enabled", true},
+      {"priority", 3},
+      {"triggers",
+       {{{"type", "camera.intrusion"}, {"source", "camera"}, {"topic", "tns1:RuleEngine/FieldDetector/ObjectsInside"}},
+        {{"type", "camera.line"}, {"source", "camera"}, {"topic", "tns1:RuleEngine/LineDetector/Crossed"}, {"direction", "a_to_b"}},
+        {{"type", "camera.offline"}, {"source", "server"}}}},
+      {"conditions",
+       {{"cameras", {{"all", false}, {"regions", {"A"}}, {"groups", json::array()}, {"cameras", {cam}}, {"include_children", true}}},
+        {"schedule", {{"days", {1, 2, 3, 4, 5}}, {"from", "22:00"}, {"to", "06:00"}}},
+        {"object", "person"},
+        {"min_duration_s", 3},
+        {"suppress_s", 60},
+        {"armed", "야간 경계"}}},
+      {"actions",
+       {{{"type", "alarm"}},
+        {{"type", "record"}, {"pre_s", 5}, {"post_s", 30}, {"clip", true}},
+        {{"type", "preset"}, {"camera", cam}, {"preset", "2"}, {"home_s", 30}, {"preset_name", "경비실"}},
+        {{"type", "relay"}, {"camera", cam}, {"output", "1"}, {"seconds", 10}, {"output_name", "경광등"}},
+        {{"type", "webhook"}, {"url", "https://vms.example/hook"}, {"retries", 3}, {"name", "통합관제"}},
+        {{"type", "notify"}, {"channel", "mail_sms"}, {"to", "당직자"}, {"delay_min", 5}},
+        {{"type", "layout"}},
+        {{"type", "audit"}}}},
+      {"sop", {"현장 확인", "경비실 연락"}}};
+
+  EXPECT_EQ(call("GET", "/api/v1/event-rules", monitor).status, 403);
+  EXPECT_EQ(call("POST", "/api/v1/event-rules", monitor, rule).status, 403);
+  auto empty = call("GET", "/api/v1/event-rules", admin_);
+  ASSERT_EQ(empty.status, 200);
+  EXPECT_TRUE(empty.body.is_array() && empty.body.empty()) << empty.body.dump();
+
+  auto created = call("POST", "/api/v1/event-rules", admin_, rule);
+  ASSERT_EQ(created.status, 201) << created.body.dump();
+  const std::string id = created.body.value("id", "");
+  ASSERT_FALSE(id.empty());
+  EXPECT_TRUE(created.body["updated_us"].is_number());
+
+  auto list = call("GET", "/api/v1/event-rules", admin_);
+  ASSERT_EQ(list.body.size(), 1u);
+  const json& got = list.body[0];
+  EXPECT_EQ(got["id"], id);
+  EXPECT_EQ(got["name"], "야간 정문 침입");
+  EXPECT_EQ(got["priority"], 3);
+  EXPECT_EQ(got["triggers"], rule["triggers"]);      // 받은 모양 그대로 돌려준다
+  EXPECT_EQ(got["conditions"], rule["conditions"]);
+  EXPECT_EQ(got["actions"], rule["actions"]);
+  EXPECT_EQ(got["sop"], rule["sop"]);
+  EXPECT_EQ(call("GET", "/api/v1/event-rules/" + id, admin_).body["name"], "야간 정문 침입");
+  EXPECT_EQ(call("GET", "/api/v1/event-rules/nope", admin_).status, 404);
+
+  json off = rule;
+  off["enabled"] = false;
+  off["name"] = "야간 정문 침입(끔)";
+  auto upd = call("PUT", "/api/v1/event-rules/" + id, admin_, off);
+  ASSERT_EQ(upd.status, 200) << upd.body.dump();
+  EXPECT_EQ(call("GET", "/api/v1/event-rules/" + id, admin_).body["enabled"], false);
+  EXPECT_EQ(call("PUT", "/api/v1/event-rules/nope", admin_, off).status, 404);
+
+  // 값 검사 — 저장하지 않고 400
+  auto bad = [&](const json& patch) {
+    json b = rule;
+    b.merge_patch(patch);
+    return call("POST", "/api/v1/event-rules", admin_, b).status;
+  };
+  EXPECT_EQ(bad({{"name", ""}}), 400);
+  EXPECT_EQ(bad({{"priority", 4}}), 400);
+  EXPECT_EQ(bad({{"triggers", json::array()}}), 400);
+  EXPECT_EQ(bad({{"triggers", {{{"type", "no.such"}, {"source", "server"}}}}}), 400);
+  EXPECT_EQ(bad({{"triggers", {{{"type", "camera.line"}, {"source", "camera"}, {"direction", "up"}}}}}), 400);
+  EXPECT_EQ(bad({{"conditions", {{"cameras", {{"all", false}, {"regions", {"ZZ"}}}}}}}), 400);   // 없는 지역
+  EXPECT_EQ(bad({{"conditions", {{"cameras", {{"all", false}, {"regions", json::array()}, {"cameras", json::array()}}}}}}),
+            400);  // 범위가 비었다
+  EXPECT_EQ(bad({{"conditions", {{"schedule", {{"days", {8}}, {"from", "22:00"}, {"to", "06:00"}}}}}}), 400);
+  EXPECT_EQ(bad({{"conditions", {{"schedule", {{"days", {1}}, {"from", "25:00"}, {"to", "06:00"}}}}}}), 400);
+  EXPECT_EQ(bad({{"conditions", {{"object", "cat"}}}}), 400);
+  EXPECT_EQ(bad({{"actions", json::array()}}), 400);
+  EXPECT_EQ(bad({{"actions", {{{"type", "launch"}}}}}), 400);
+  EXPECT_EQ(bad({{"actions", {{{"type", "preset"}, {"camera", "nope"}, {"preset", "1"}}}}}), 400);
+  EXPECT_EQ(bad({{"actions", {{{"type", "webhook"}, {"url", "ftp://x"}}}}}), 400);
+  EXPECT_EQ(bad({{"actions", {{{"type", "notify"}, {"channel", "fax"}}}}}), 400);
+  EXPECT_EQ(call("GET", "/api/v1/event-rules", admin_).body.size(), 1u);  // 하나도 저장되지 않았다
+
+  ASSERT_EQ(call("DELETE", "/api/v1/event-rules/" + id, admin_).status, 200);
+  EXPECT_EQ(call("DELETE", "/api/v1/event-rules/" + id, admin_).status, 404);
+  EXPECT_TRUE(call("GET", "/api/v1/event-rules", admin_).body.empty());
+
+  std::multiset<std::string> actions;
+  for (const char* a : {"event_rule.create", "event_rule.update", "event_rule.delete"}) {
+    auth::AuditQuery q;
+    q.action = a;
+    for (const auto& r : audit_->list(q)) {
+      EXPECT_EQ(r["target"], id);
+      actions.insert(a);
+    }
+  }
+  EXPECT_EQ(actions, (std::multiset<std::string>{"event_rule.create", "event_rule.update", "event_rule.delete"}));
 }
 
 TEST_F(ApiTest, MonitorSeesOnlyPermittedCamerasWithEffectivePerms) {
