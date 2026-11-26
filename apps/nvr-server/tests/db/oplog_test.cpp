@@ -69,6 +69,8 @@ TEST_F(OplogTest, ReplicatedTablesFollowPrdList) {
     EXPECT_TRUE(has(c, n)) << n;
   for (const char* n : {"password_history", "sessions", "user_lockout", "epoch_history", "repl_conflicts"})
     EXPECT_FALSE(has(c, n)) << n;
+  // S21: 북마크 · 잠금 의도는 복제하지만 증거라 설정 백업 밖(R21.8)
+  for (const char* n : {"bookmarks", "retention_holds", "hold_status"}) EXPECT_TRUE(has(t, n) && !has(c, n)) << n;
   for (const auto& n : c) EXPECT_TRUE(has(t, n)) << n;  // 설정 표는 모두 복제 대상
 }
 
