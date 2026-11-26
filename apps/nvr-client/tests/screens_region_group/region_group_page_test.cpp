@@ -710,6 +710,7 @@ TEST_F(RegionGroupTest, MoveDialogShowsAccessChangeAndClosesWithoutWrite) {
   QWidget* lose = nullptr;
   ASSERT_TRUE(waitFor([&] { return (lose = dlg->findChild<QWidget*>(QStringLiteral("S11-04-lose"))) != nullptr; }));
   EXPECT_EQ(lose->findChildren<QLabel*>().first()->text(), QStringLiteral("− 볼 수 없게 됨 2"));
+  EXPECT_EQ(lose->findChildren<QLabel*>().at(1)->textFormat(), Qt::PlainText);  // 이름은 서버 글 — 서식 해석 안 함
   auto* gain = find<QWidget>(dlg, QStringLiteral("S11-04-gain"));
   EXPECT_EQ(gain->findChildren<QLabel*>().first()->text(), QStringLiteral("+ 새로 볼 수 있음 1"));
   EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S11-04-same"))->text(), QStringLiteral("= 그대로 5명 (관리자 · 감사자 · Group1 규칙)"));

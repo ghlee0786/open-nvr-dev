@@ -1462,8 +1462,12 @@ QDialog* RegionGroupPage::askMoveCamera(const QString& camera_id, const QString&
     for (const AccessPreview::Person& p : people) {
       auto* row = new QHBoxLayout;
       row->setSpacing(m::kSpaceSm);
-      row->addWidget(new QLabel(p.user, f));
+      // 이름 · 역할 · 규칙은 서버 글 — 서식으로 해석하지 않는다(리뷰 ca9b MINOR)
+      auto* name = new QLabel(p.user, f);
+      name->setTextFormat(Qt::PlainText);
+      row->addWidget(name);
       auto* d = health::mutedLabel(p.detail, f);
+      d->setTextFormat(Qt::PlainText);
       d->setFont(ui::uiFont(m::kTextSm));
       row->addWidget(d);
       row->addStretch(1);
