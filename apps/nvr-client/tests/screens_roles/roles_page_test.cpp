@@ -423,6 +423,7 @@ TEST(RolesInstall, LogoutDropsPreviousUsersPage) {
   screens::ScreenContext ctx{&session, session.rest(), nullptr, nullptr, &registry, &window, nullptr, nullptr, &host};
   screens::installLogin(ctx);  // 로그아웃 때 만든 설정 페이지 · 도구 창을 버리는 곳(공용)
   screens::installRoles(ctx);
+  window.show();  // 페이지는 보일 때(showEvent) 목록을 읽는다
   const auto login = [&] {
     session.login({http.url().toString()}, QStringLiteral("x"), QStringLiteral("pw"));
     return waitFor([&] { return session.state() == net::SessionManager::State::Online; });
@@ -430,14 +431,14 @@ TEST(RolesInstall, LogoutDropsPreviousUsersPage) {
   const auto listed = [](QWidget* page) {
     auto* list = page->findChild<QListWidget*>(QStringLiteral("S12-01-list"));
     QStringList out;
-    for (int i = 0; list && i < list->count(); ++i) out << list->item(i)->text();
+    for (int i = 0; list && i < list->count(); ++i) out << list->item(i)->data(Qt::UserRole).toString();  // 행은 위젯 — 사용자 id 로 센다
     return out.join(QLatin1Char('|'));
   };
   ASSERT_TRUE(login());
   host.invoke(QStringLiteral("settings.open"), {{QStringLiteral("page"), QStringLiteral("roles")}});
   QPointer<QWidget> first = window.settingsPage(QStringLiteral("roles"));
   ASSERT_NE(first, nullptr);
-  ASSERT_TRUE(waitFor([&] { return listed(first).contains(QStringLiteral("park.op")); })) << listed(first).toStdString();
+  ASSERT_TRUE(waitFor([&] { return listed(first).contains(QStringLiteral("u1")); })) << listed(first).toStdString();
 
   session.logout();
   EXPECT_EQ(window.settingsPage(QStringLiteral("roles")), nullptr);  // 다음에 열 때 새로 만든다
@@ -453,5 +454,5 @@ TEST(RolesInstall, LogoutDropsPreviousUsersPage) {
   ASSERT_NE(second, nullptr);
   ASSERT_TRUE(waitFor([&] { return http.requests("GET", QStringLiteral("/api/v1/users")).size() >= 2; }));
   QTest::qWait(100);
-  EXPECT_FALSE(listed(second).contains(QStringLiteral("park.op"))) << listed(second).toStdString();
+  EXPECT_FALSE(listed(second).contains(QStringLiteral("u1"))) << listed(second).toStdString();
 }
