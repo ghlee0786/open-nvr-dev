@@ -512,6 +512,7 @@ void ClusterService::round() {
 
 std::vector<ClusterService::Seen> ClusterService::pollPeers() {
   std::vector<Seen> seen;
+  std::vector<std::pair<std::string, std::string>> changes;  // (event, peer) — 잠금 밖에서 알린다
   for (size_t i = 0; i < cfg_.peers.size(); ++i) {
     const int64_t sent = mono();
     auto hb = getJson(cfg_.tls, cfg_.peers[i], "/api/v1/cluster/heartbeat", cfg_.heartbeat_ms,
@@ -519,11 +520,14 @@ std::vector<ClusterService::Seen> ClusterService::pollPeers() {
     const int64_t took_us = mono() - sent;
     std::lock_guard lk(mu_);
     Peer& p = peers_[i];
+    const bool was_up = p.state != "unknown";
     if (!hb) {
       p.state = "unknown";
+      if (was_up) changes.push_back({"peer_down", p.node.empty() ? cfg_.peers[i] : p.node});  // 하트비트 실패만(oplog 당기기 실패는 아님)
       ++p.failures;
       continue;
     }
+    if (!was_up) changes.push_back({"peer_up", hb->value("node", p.node.empty() ? cfg_.peers[i] : p.node)});
     p.failures = 0;
     p.rtt_ms = static_cast<double>(took_us) / 1000.0;
     p.load = json::object();
@@ -546,6 +550,12 @@ std::vector<ClusterService::Seen> ClusterService::pollPeers() {
     peer_seen_ = true;
     seen.push_back({i, std::move(*hb)});
   }
+  if (on_event)
+    for (const auto& [ev, peer] : changes) {
+      auto j = clusterEvent(ev);
+      j["peer"] = peer;
+      on_event(j);
+    }
   return seen;
 }
 
@@ -875,6 +885,12 @@ bool ClusterService::setState(State to, int64_t epoch, const std::string& reason
                   {"reason", reason}});
   if (to == State::Fenced) audit("cluster.fenced", "ok", reason, {{"epoch", e}});
   if (on_state_change) on_state_change(to);
+  // SSE cluster — 분할 뇌로 격리되면 conflict, 그 밖의 격리는 fenced, 수동 전환은 switchover, 나머지 역할 변화는 failover
+  if (on_event)
+    on_event(clusterEvent(reason == "split_brain"    ? "conflict"
+                          : to == State::Fenced      ? "fenced"
+                          : reason == "switchover"   ? "switchover"
+                                                     : "failover"));
   return true;
 }
 
@@ -990,6 +1006,16 @@ std::vector<nvr::dto::ClusterNode> ClusterService::nodes() const {
   std::lock_guard lk(mu_);
   for (const auto& p : peers_) out.push_back({p.node, p.api, p.media, p.state});
   return out;
+}
+
+json ClusterService::clusterEvent(const std::string& event) const {
+  json nodes_j = json::array();
+  std::string active = state_ == State::Active ? cfg_.node_id : "";
+  for (const auto& n : nodes()) {
+    nodes_j.push_back({{"id", n.id}, {"state", n.role}});
+    if (active.empty() && n.role == "active") active = n.id;
+  }
+  return {{"state", stateName(state_)}, {"epoch", epoch_.load()}, {"active_node", active}, {"nodes", nodes_j}, {"event", event}};
 }
 
 json ClusterService::status() const {
