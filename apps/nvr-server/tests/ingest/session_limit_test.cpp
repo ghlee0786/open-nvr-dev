@@ -56,6 +56,18 @@ class LimitedCamera {
   }
   std::string url() const { return "rtsp://127.0.0.1:" + std::to_string(acc_.local_endpoint().port()) + "/s"; }
   int refused() const { return refused_; }
+  // 멈춤 흉내: 열린 연결은 그대로(FIN 없음) 두고 프레임만 끊으며, 그동안 새 요청에는 453
+  void freeze(bool on) { frozen_ = on; }
+  // 마지막으로 받은 연결 하나만 끊는다(그 채널이 다시 붙으며 거절을 받게)
+  void kickLast() {
+    std::lock_guard lk(socks_mu_);
+    for (auto it = socks_.rbegin(); it != socks_.rend(); ++it)
+      if (auto sp = it->lock()) {
+        std::error_code ec;
+        sp->shutdown(tcp::socket::shutdown_both, ec);
+        return;
+      }
+  }
   // 재부팅 흉내: 열린 연결을 모두 끊고 boot 동안 모든 요청에 503
   void reboot(std::chrono::milliseconds boot) {
     booting_until_ = std::chrono::steady_clock::now() + boot;
@@ -100,6 +112,9 @@ class LimitedCamera {
         std::string status = "200 OK", h, body;
         if (std::chrono::steady_clock::now() < booting_until_.load()) {
           status = "503 Service Unavailable";
+        } else if (frozen_) {
+          status = "453 Not Enough Bandwidth";
+          ++refused_;
         } else if (m.method == "DESCRIBE") {
           body = "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=x\r\nt=0 0\r\nm=video 0 RTP/AVP 96\r\na=control:trackID=0\r\n"
                  "a=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1\r\n";
@@ -140,6 +155,7 @@ class LimitedCamera {
     uint16_t seq = 0;
     for (uint32_t i = 0; !done && !stopping_; ++i) {
       std::this_thread::sleep_until(start + i * 33'333us);
+      if (frozen_) continue;  // 연결은 살아 있고 프레임만 오지 않는다
       std::string out;
       if (i % 30 == 0) {
         for (const auto& nal : nals) out += rtpPacket(seq++, i * 3000, false, nal);
@@ -158,6 +174,7 @@ class LimitedCamera {
   const std::string refuse_;
   std::atomic<int> active_{0}, refused_{0};
   std::atomic<std::chrono::steady_clock::time_point> booting_until_{};
+  std::atomic<bool> frozen_{false};
   std::mutex socks_mu_;
   std::vector<std::weak_ptr<tcp::socket>> socks_;
   asio::io_context io_;
@@ -287,4 +304,32 @@ TEST(SessionLimitRefused, ConcurrentSessionsRaiseObservedLimit) {
   ASSERT_TRUE(waitUntil([&] { return observed(env, cam) == 2; }, 30s)) << observed(env, cam) << channel(mgr, cam, "live").dump(1);
   mgr.releaseLive(cam, 1);
   mgr.stop();
+}
+
+// FIN 없는 멈춤(카메라가 얼어 프레임만 끊김): 녹화 채널은 RTP 무수신 5초 전이라 아직 online 이지만 프레임이 1.5초 넘게
+// 오지 않는다. 그동안 다시 붙는 라이브 채널이 453 을 받아도 살아 있는 세션이 아니므로 실측하지 않는다(리뷰 dc0b MINOR 1 —
+// 모든 연결을 끊는 재부팅 시험은 고치기 전 판도 통과했다).
+TEST(SessionLimitRefused, FrozenStreamsWithoutFinDoNotLowerLimit) {
+  LimitedCamera camera(4, "453 Not Enough Bandwidth");
+  Env env;
+  const auto cam = env.addCamera(camera.url(), camera.url());
+  CameraSessionManager mgr(*env.nvrdb, env.index.get(), fastOpts());
+  mgr.setRecordingAllowed(true);
+  mgr.start();
+  ASSERT_TRUE(waitUntil([&] { return channel(mgr, cam, "record")["state"] == "streaming"; }, 30s));
+  mgr.acquireLive(cam, 1);  // 녹화 다음에 붙으므로 마지막 연결이 라이브다
+  ASSERT_TRUE(waitUntil([&] { return channel(mgr, cam, "live")["state"] == "streaming"; }, 30s));
+  std::this_thread::sleep_for(6s);  // 둘 다 자리 잡음
+  camera.freeze(true);
+  std::this_thread::sleep_for(2500ms);  // 녹화 채널: 프레임 끊긴 지 1.5초 넘음 · RTP 무수신 5초 전(아직 online)
+  ASSERT_EQ(channel(mgr, cam, "record")["state"], "streaming");
+  const int before = camera.refused();
+  camera.kickLast();
+  ASSERT_TRUE(waitUntil([&] { return camera.refused() > before; }, 10s)) << channel(mgr, cam, "live").dump(1);
+  std::this_thread::sleep_for(500ms);  // onClosed → 저장까지
+  EXPECT_TRUE(observed(env, cam).is_null()) << observed(env, cam);
+  camera.freeze(false);
+  mgr.releaseLive(cam, 1);
+  mgr.stop();
+  EXPECT_TRUE(observed(env, cam).is_null()) << observed(env, cam);
 }
