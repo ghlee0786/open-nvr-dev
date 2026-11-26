@@ -1,6 +1,8 @@
 // 북마크 REST(PRD R12 「GET/POST/DELETE /bookmarks」 · R7.5 · S21) — nvr.db bookmarks(복제). 권한은 그 카메라의 BOOKMARK.
 // 이름은 PRD 열(camera_id · start_us · title · note)이 기준이고, 클라이언트 S4 · S21 이 쓰는 별칭(camera · at_us · name · memo)도
 // 받고 같이 낸다. 잠금 · 해제(/lock · /unlock — retention_holds)는 2단계(U7)라 여기 없다. 잠긴 북마크 삭제는 storage.manage + 사유.
+#include <map>
+
 #include "api/core_routes.h"
 #include "nvrcore/time.h"
 
@@ -60,22 +62,51 @@ void registerBookmarkRoutes(ApiServer& api, RouteContext& d) {
     } catch (...) {
       return sendError(res, 400, "bad_request", "from · to 는 μs 정수다");
     }
-    std::string sql = "SELECT * FROM bookmarks WHERE 1=1";
+    std::string where = " WHERE 1=1";
     std::vector<json> args;
+    if (!cams.empty()) {
+      where += " AND camera_id IN (";
+      for (size_t i = 0; i < cams.size(); ++i) {
+        where += i ? ",?" : "?";
+        args.push_back(cams[i]);
+      }
+      where += ")";
+    }
     if (from > 0) {
-      sql += " AND end_us>=?";
+      where += " AND end_us>=?";
       args.push_back(from);
     }
     if (to > 0) {
-      sql += " AND start_us<=?";
+      where += " AND start_us<=?";
       args.push_back(to);
     }
-    sql += " ORDER BY start_us LIMIT 5000";
+    // 상한(kMax)은 권한으로 거른 뒤에 센다 — 권한이 좁은 사용자가 남의 카메라 행에 잘려 빈 목록을 받지 않게. (start_us, id) 순서로
+    // 잘라 읽는다(키셋).
+    constexpr size_t kMax = 5000;
+    constexpr int kBatch = 1000;
     json items = json::array();
-    for (auto& r : d.db->query(sql, args)) {
-      const std::string cam = r["camera_id"];
-      if (!cams.empty() && std::find(cams.begin(), cams.end(), cam) == cams.end()) continue;
-      if (allowed(d, p, cam)) items.push_back(out(std::move(r)));
+    json after_start, after_id;
+    std::map<std::string, bool> seen_cam;  // 카메라별 권한(한 요청 안에서 한 번만 평가)
+    for (;;) {
+      std::string sql = "SELECT * FROM bookmarks" + where;
+      auto a = args;
+      if (!after_id.is_null()) {
+        sql += " AND (start_us>? OR (start_us=? AND id>?))";
+        a.insert(a.end(), {after_start, after_start, after_id});
+      }
+      sql += " ORDER BY start_us, id LIMIT ?";
+      a.push_back(kBatch);
+      const auto rows = d.db->query(sql, a);
+      for (const auto& r : rows) {
+        const std::string cam = r["camera_id"];
+        auto it = seen_cam.find(cam);
+        if (it == seen_cam.end()) it = seen_cam.emplace(cam, allowed(d, p, cam)).first;
+        if (it->second) items.push_back(out(r));
+        if (items.size() >= kMax) break;
+      }
+      if (items.size() >= kMax || rows.size() < static_cast<size_t>(kBatch)) break;
+      after_start = rows.back()["start_us"];
+      after_id = rows.back()["id"];
     }
     sendJson(res, 200, {{"bookmarks", items}});
   });

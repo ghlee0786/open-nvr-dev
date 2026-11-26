@@ -869,6 +869,19 @@ TEST_F(ApiTest, BookmarksCrudByBookmarkPermission) {
   EXPECT_EQ(call("GET", "/api/v1/bookmarks?from=6000&to=9000", admin_).body["bookmarks"].size(), 0u);
   EXPECT_EQ(call("GET", "/api/v1/bookmarks?from=4000&to=4500", admin_).body["bookmarks"].size(), 1u);  // 겹침
 
+  // 리뷰2 MINOR ①: 상한(5000)은 권한으로 거른 뒤 — 앞쪽에 볼 수 없는 카메라 행이 5000 개 넘게 있어도 자기 것이 보인다
+  db_->transaction([&](db::Database& db) {
+    for (int i = 0; i < 5001; ++i)
+      db.exec("INSERT INTO bookmarks(id, camera_id, start_us, end_us, locked) VALUES(?,?,?,?,0)",
+              {"bulk-" + std::to_string(i), cb, 10 + i % 500, 20 + i % 500});
+  });
+  const auto narrow = call("GET", "/api/v1/bookmarks", op);
+  ASSERT_EQ(narrow.status, 200);
+  ASSERT_EQ(narrow.body["bookmarks"].size(), 1u);
+  EXPECT_EQ(narrow.body["bookmarks"][0]["id"], id);
+  EXPECT_EQ(call("GET", "/api/v1/bookmarks", admin_).body["bookmarks"].size(), 5000u);  // 상한
+  db_->exec("DELETE FROM bookmarks WHERE id LIKE 'bulk-%'");
+
   auto put = call("PUT", "/api/v1/bookmarks/" + id, op, {{"memo", "경찰 요청"}});
   ASSERT_EQ(put.status, 200);
   EXPECT_EQ(put.body["note"], "경찰 요청");
