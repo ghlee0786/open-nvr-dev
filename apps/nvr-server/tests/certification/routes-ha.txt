@@ -102,6 +102,7 @@ api PUT /api/v1/system/security-policy
 api PUT /api/v1/system/tls/certificate
 api PUT /api/v1/users/:id
 peer GET /api/v1/cluster/audit-checkpoint
+peer GET /api/v1/cluster/config-key
 peer GET /api/v1/cluster/heartbeat
 peer GET /api/v1/cluster/oplog
 peer GET /api/v1/cluster/snapshot

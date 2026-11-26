@@ -324,6 +324,15 @@ class ClusterTest : public ::testing::Test {
       c.cold_start_wait_ms = kColdStartMs;
       c.ack_wait_ms = 1000;
       c.hold_page = 10;  // 보관함 페이지 — 시험은 작게(끝까지 읽는지 본다)
+      // CK(시험 값 — 노드 id 의 첫 글자로 채운 32바이트)를 내보내고, 받은 것은 시험이 모은다
+      c.ck_export = [nid = std::string(id)] {
+        return json{{"keys", json::array({{{"version", 1}, {"state", "active"},
+                                           {"key", nvr::base64Encode(std::vector<uint8_t>(32, static_cast<uint8_t>(nid.back())))}}})}};
+      };
+      c.ck_import = [this, nid = std::string(id)](const json& keys) {
+        std::lock_guard lk(ck_mu_);
+        ck_imports_[nid].push_back(keys);
+      };
       c.replication_timeout_ms = 2000;
       c.hold_seal = [](std::string_view aad, const std::vector<uint8_t>& plain) {
         std::vector<uint8_t> out(aad.begin(), aad.end());
@@ -369,6 +378,8 @@ class ClusterTest : public ::testing::Test {
   nvr::test::TempDir dir_;
   peertest::Pki pki_{dir_.path() / "pki", {"node-a", "node-b", "node-x", kWitnessId}};
   peertest::Pki other_{dir_.path() / "other-pki", {"node-a", "node-b"}};  // 다른 사이트 CA(같은 node_id)
+  std::mutex ck_mu_;
+  std::map<std::string, std::vector<json>> ck_imports_;  // 노드 id → 받은 CK 묶음들
   WitnessNode witness_;
   std::unique_ptr<Gate> to_a_, to_b_, wa_, wb_;  // B→A · A→B · A→증인 · B→증인
   Node a_, b_;  // 중계보다 먼저 내린다(뒤에 선언)
@@ -491,7 +502,8 @@ TEST_F(ClusterTest, StandbyRejectsWrites) {
 TEST_F(ClusterTest, ClusterRoutesNeedPeerCertificate) {
   ASSERT_NO_FATAL_FAILURE(makeNodes());
   const auto as_b = pki_.tls("node-b");
-  for (const char* path : {"/api/v1/cluster/heartbeat", "/api/v1/cluster/oplog?after=0", "/api/v1/cluster/snapshot"}) {
+  for (const char* path : {"/api/v1/cluster/heartbeat", "/api/v1/cluster/oplog?after=0", "/api/v1/cluster/snapshot",
+                           "/api/v1/cluster/config-key"}) {
     EXPECT_EQ(peertest::peerCall(as_b, a_.peer_port, "node-a", "GET", path).status, 200) << path;
     EXPECT_EQ(peertest::peerCall(pki_.tls("node-x"), a_.peer_port, "node-a", "GET", path).status, 0) << path;
     EXPECT_EQ(peertest::peerCall(other_.tls("node-b"), a_.peer_port, "node-a", "GET", path).status, 0) << path;
@@ -757,6 +769,32 @@ TEST_F(ClusterTest, RewriteReadsEveryHoldPageAndReportsUnreadable) {
   ASSERT_TRUE(w.is_object()) << b_.cluster->status().dump();
   EXPECT_EQ(w["unreadable"], 1);
   EXPECT_EQ(w["rewritten"], 25);
+}
+
+// CK 합류 배포(PRD R1.5 · H2 C10): Standby 는 따르는 Active 에서 CK 를 노드 간 mTLS 로 한 번 받아 같은 버전으로 자기
+// KEK 에 감싼다(ck_import) · 감사 cluster.ck_received(키 값은 싣지 않음). Active 만 내준다 — Standby 에 물으면 409.
+TEST_F(ClusterTest, StandbyReceivesClusterConfigKeyFromActive) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitFor([&] {
+    std::lock_guard lk(ck_mu_);
+    return !ck_imports_["node-b"].empty();
+  }));
+  EXPECT_TRUE(holdsFor([&] {
+    std::lock_guard lk(ck_mu_);
+    return ck_imports_["node-b"].size() == 1;  // 같은 Active 에서는 한 번
+  }, std::chrono::milliseconds(kHeartbeatMs * 5)));
+  {
+    std::lock_guard lk(ck_mu_);
+    const json got = ck_imports_["node-b"][0]["keys"];
+    ASSERT_EQ(got.size(), 1u);
+    EXPECT_EQ(got[0]["version"], 1);
+    EXPECT_EQ(nvr::base64Decode(got[0]["key"].get<std::string>()), std::vector<uint8_t>(32, 'a'));  // A 의 CK
+    EXPECT_TRUE(ck_imports_["node-a"].empty());  // Active 는 받지 않는다
+  }
+  EXPECT_TRUE(b_.audited("cluster.ck_received"));
+  const auto asked_standby =
+      peertest::peerCall(pki_.tls("node-a"), b_.peer_port, "node-b", "GET", "/api/v1/cluster/config-key");
+  EXPECT_EQ(asked_standby.status, 409);
 }
 
 TEST_F(ClusterTest, LeaseVoteRejectsBadRequests) {

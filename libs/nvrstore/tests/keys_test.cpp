@@ -252,6 +252,31 @@ TEST_F(StoreTest, RotateKwkRewrapsKekFilesAndDestroysOldProvider) {
   EXPECT_EQ(KeyStore::open(tmp_.path(), b, kNode)->unwrap("x", sealed), bytes("secret"));
 }
 
+// 다른 노드에서 받은 노드 키(CK — PRD R1.5 합류 배포)는 보낸 쪽의 버전 번호 그대로 둔다 — CK 봉투가 버전을 싣기 때문
+// (H2 C10). 같은 버전이 있으면 바꾸고, active 로 넣으면 이전 active 는 verify_only.
+TEST_F(StoreTest, PutNodeKeyVersionKeepsTheSenderVersion) {
+  FileKwk kwk;
+  const std::vector<uint8_t> v1(32, 0x11), v2(32, 0x22);
+  {
+    auto ks = KeyStore::open(tmp_.path(), kwk, kNode);
+    EXPECT_NE(vec(ks->nodeKey(NodeKeyKind::Config).key), v1);  // 이 노드가 만든 자기 CK
+    ks->putNodeKeyVersion(NodeKeyKind::Config, "", 1, v1, "active");
+    EXPECT_EQ(ks->nodeKey(NodeKeyKind::Config).version, 1);
+    EXPECT_EQ(vec(ks->nodeKey(NodeKeyKind::Config).key), v1);  // 받은 값으로 바뀜
+    ks->putNodeKeyVersion(NodeKeyKind::Config, "", 2, v2, "active");
+    EXPECT_EQ(ks->nodeKey(NodeKeyKind::Config).version, 2);
+    const auto old = ks->nodeKey(NodeKeyKind::Config, "", 1);
+    ASSERT_TRUE(old);
+    EXPECT_EQ(old->state, "verify_only");
+    EXPECT_EQ(vec(old->key), v1);
+    EXPECT_THROW(ks->putNodeKeyVersion(NodeKeyKind::Config, "", 3, std::vector<uint8_t>(16, 1), "active"), std::invalid_argument);
+    EXPECT_THROW(ks->putNodeKeyVersion(NodeKeyKind::Config, "", 0, v1, "active"), std::invalid_argument);
+    EXPECT_THROW(ks->putNodeKeyVersion(NodeKeyKind::Config, "", 3, v1, "retired"), std::invalid_argument);
+  }
+  auto ks = KeyStore::open(tmp_.path(), kwk, kNode);  // 다시 열어도(자기 KEK 로 감싸 둠)
+  EXPECT_EQ(vec(ks->nodeKey(NodeKeyKind::Config).key), v2);
+}
+
 TEST_F(StoreTest, NodeKeysVersionsAndAud) {
   FileKwk kwk;
   std::vector<uint8_t> audit, ticket_a1, ck;
