@@ -66,6 +66,7 @@ api POST /api/v1/discovery/ntp
 api POST /api/v1/discovery/probe
 api POST /api/v1/discovery/scan
 api POST /api/v1/event-rules
+api POST /api/v1/event-rules/test
 api POST /api/v1/events/:id/ack
 api POST /api/v1/groups
 api POST /api/v1/integrity/verify
