@@ -107,6 +107,16 @@ std::vector<std::string> ClusterService::peerIds() const {
   return ids;
 }
 
+int ClusterService::peerCameraSessions(const std::string& camera_id, int64_t max_age_us) const {
+  const int64_t now = nvr::nowUs();
+  int n = 0;
+  std::lock_guard lk(mu_);
+  for (const auto& p : peers_)
+    if (p.last_ok_us > 0 && now - p.last_ok_us <= max_age_us)
+      if (const auto it = p.camera_sessions.find(camera_id); it != p.camera_sessions.end()) n += it->second;
+  return n;
+}
+
 json ClusterService::heartbeatJson() {
   const State s = state_;
   const int64_t seq = db_.lastSeq();
@@ -117,7 +127,8 @@ json ClusterService::heartbeatJson() {
     std::lock_guard lk(mu_);
     for (const auto& p : peers_) acked = std::min(acked, p.oplog_seq);
   }
-  // recording_digest · camera_sessions 는 녹화 이중화(R7.5) · 세션 예산(R20.2)이 채운다 — 지금은 빈 값이다.
+  // recording_digest 는 녹화 이중화(R7.5)가 채운다 — 지금은 빈 값이다. camera_sessions 는 수집(R20.2)이 알린다.
+  json sessions = camera_sessions ? camera_sessions() : json::object();
   return {{"node", cfg_.node_id},
           {"state", stateName(s)},
           {"epoch", epoch_.load()},
@@ -127,7 +138,7 @@ json ClusterService::heartbeatJson() {
           {"split_brain_epoch", split_epoch_.load()},
           {"versions", versions(db_)},
           {"recording_digest", json::array()},
-          {"camera_sessions", json::object()},
+          {"camera_sessions", sessions.is_object() ? sessions : json::object()},
           {"priority", cfg_.priority},
           {"url", cfg_.self_url},
           {"media", cfg_.media_url}};
@@ -377,6 +388,10 @@ std::vector<ClusterService::Seen> ClusterService::pollPeers() {
     p.epoch = hb->value("epoch", int64_t{0});
     p.oplog_seq = hb->value("oplog_seq", int64_t{0});
     p.priority = hb->value("priority", 0);
+    p.camera_sessions.clear();
+    if (const auto cs = hb->find("camera_sessions"); cs != hb->end() && cs->is_object())
+      for (const auto& [cam, n] : cs->items())
+        if (n.is_number_integer() && n.get<int64_t>() > 0 && n.get<int64_t>() <= 64) p.camera_sessions[cam] = n.get<int>();
     p.last_ok_us = nvr::nowUs();
     peer_seen_ = true;
     seen.push_back({i, std::move(*hb)});

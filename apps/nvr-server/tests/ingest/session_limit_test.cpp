@@ -333,3 +333,40 @@ TEST(SessionLimitRefused, FrozenStreamsWithoutFinDoNotLowerLimit) {
   mgr.stop();
   EXPECT_TRUE(observed(env, cam).is_null()) << observed(env, cam);
 }
+
+// 피어 노드 세션(R20.2 모든 노드의 합, 리뷰 dc0b MINOR 2): 장애 조치 겹침으로 옛 노드가 한 세션을 쥔 채 이 노드의 첫 세션이
+// 453 이면, 이 노드에 열린 세션은 없어도 피어 1 로 실측 1 을 남긴다. 피어 세션은 sessionCounts 의 상대편 값이다.
+TEST(SessionLimitPeers, PeerSessionsCountWhenLocalFirstSessionIsRejected) {
+  LimitedCamera camera(0, "453 Not Enough Bandwidth");
+  Env env;
+  const auto cam = env.addCamera(camera.url(), camera.url());
+  CameraSessionManager mgr(*env.nvrdb, env.index.get(), fastOpts());
+  std::atomic<int64_t> asked_age{0};  // 수집 io 스레드가 쓴다
+  mgr.setPeerSessions([&](const std::string& id, int64_t max_age_us) {
+    asked_age = max_age_us;
+    return id == cam ? 1 : 0;
+  });
+  mgr.setRecordingAllowed(true);
+  mgr.start();
+  ASSERT_TRUE(waitUntil([&] { return observed(env, cam) == 1; }, 30s)) << channel(mgr, cam, "record").dump(1);
+  EXPECT_EQ(asked_age, 60'000'000);  // 끊긴 노드의 세션도 Session timeout 동안 센다
+  mgr.stop();
+}
+
+// 이 노드 1 + 살아 있는 피어 2 가 동시에 받으면 한도는 3 이상 — 실측 1 을 3 으로 올린다. sessionCounts 는 받는 채널 수.
+TEST(SessionLimitPeers, PeerSessionsRaiseObservedLimitAndSessionCounts) {
+  LimitedCamera camera(4, "453 Not Enough Bandwidth");
+  Env env;
+  const auto cam = env.addCamera(camera.url(), camera.url());
+  db::CameraRepo(*env.nvrdb).updateFields(cam, {{"rtsp_cache", {{"observed_max_sessions", 1}}}});
+  CameraSessionManager mgr(*env.nvrdb, env.index.get(), fastOpts());
+  mgr.setPeerSessions([&](const std::string& id, int64_t max_age_us) {
+    return id == cam && max_age_us <= 3'000'000 ? 2 : 0;  // 올리기는 살아 있는 피어(3초 안)만 묻는다
+  });
+  EXPECT_EQ(mgr.sessionCounts(), json::object());
+  mgr.setRecordingAllowed(true);
+  mgr.start();
+  ASSERT_TRUE(waitUntil([&] { return observed(env, cam) == 3; }, 30s)) << observed(env, cam);
+  EXPECT_EQ(mgr.sessionCounts(), json({{cam, 1}}));
+  mgr.stop();
+}
