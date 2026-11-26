@@ -1,22 +1,29 @@
-// 이중화(PRD R7.1 · R7.2 · R7.3 · R7.10 1~5) — 한 프로세스 안에 노드 둘(A · B)과 증인(WitnessService)을 띄운다.
-// 노드 사이 · 노드→증인 요청은 끊었다 이을 수 있는 중계(Gate)를 지난다. 시간 상수는 줄여서 쓴다(임대 2초 · 하트비트 0.2초).
+// 이중화(PRD R7.1 · R7.2 · R7.3 · R7.9 · R7.10 1~5) — 한 프로세스 안에 노드 둘(A · B)과 증인(WitnessService)을 띄운다.
+// 노드 사이 · 노드→증인 요청은 노드 간 리스너(mTLS, 시험 PKI 의 노드 인증서)로 가고, 끊었다 이을 수 있는 TCP 중계(Gate)를
+// 지난다. 시간 상수는 줄여서 쓴다(임대 2초 · 하트비트 0.2초).
 #include <gtest/gtest.h>
 #include <kcrypto/kcrypto.h>
 
 #include <algorithm>
+#include <array>
+#include <asio.hpp>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <functional>
 #include <mutex>
 #include <thread>
 
 #include "api/api_server.h"
+#include "auth/audit_log.h"
 #include "auth/auth.h"
+#include "cluster/checkpoint_sink.h"
 #include "cluster/cluster_service.h"
 #include "cluster/force_active.h"
 #include "cluster/witness_service.h"
 #include "db/database.h"
 #include "nvrcore/time.h"
+#include "peer_test_util.h"
 #include "support/test_support.h"
 
 using namespace nvr::server;
@@ -26,8 +33,8 @@ using namespace std::chrono_literals;
 
 namespace {
 
-constexpr const char* kSecret = "cluster-secret-1";
 constexpr const char* kAdminPw = "Adm1n!pass";
+constexpr const char* kWitnessId = "witness";
 constexpr int kLeaseMs = 2000, kHeartbeatMs = 200, kGraceMs = 500, kColdStartMs = 2000;
 
 bool waitFor(const std::function<bool()>& cond, std::chrono::milliseconds timeout = 15s) {
@@ -45,54 +52,101 @@ bool holdsFor(const std::function<bool()>& cond, std::chrono::milliseconds windo
 }
 
 std::string httpUrl(uint16_t port) { return "http://127.0.0.1:" + std::to_string(port); }
+std::string httpsUrl(uint16_t port) { return "https://127.0.0.1:" + std::to_string(port); }
 
-// 노드 사이 연결을 끊었다 이었다 하는 HTTP 중계. 끊긴 동안은 502 로 답한다(요청 실패와 같다).
+// 노드 사이 연결을 끊었다 이었다 하는 TCP 중계. TLS 는 끝과 끝(노드 ↔ 노드)이 그대로 맺는다. 끊긴 동안은 받자마자 닫고,
+// 이어진 연결도 다음 바이트에서 끊는다(요청 실패와 같다).
 class Gate {
  public:
-  explicit Gate(uint16_t target) : target_(target) {
-    auto forward = [this](const httplib::Request& req, httplib::Response& res) {
-      if (cut) {
-        res.status = 502;
-        return;
-      }
-      httplib::Client cli("127.0.0.1", target_);
-      cli.set_connection_timeout(5s);
-      cli.set_read_timeout(15s);
-      httplib::Headers h;
-      if (req.has_header("X-NVR-Cluster-Secret"))
-        h.emplace("X-NVR-Cluster-Secret", req.get_header_value("X-NVR-Cluster-Secret"));
-      auto r = req.method == "GET" ? cli.Get(req.target, h) : cli.Post(req.target, h, req.body, "application/json");
-      if (!r) {
-        res.status = 502;
-        return;
-      }
-      res.status = r->status;
-      res.set_content(r->body, "application/json");
-    };
-    svr_.Get(".*", forward);
-    svr_.Post(".*", forward);
-    thread_ = std::thread([this] { svr_.listen("127.0.0.1", port_); });
-    svr_.wait_until_ready();
+  explicit Gate(uint16_t target) : target_(target), acceptor_(io_) {
+    const asio::ip::tcp::endpoint ep(asio::ip::make_address("127.0.0.1"), port_);
+    acceptor_.open(ep.protocol());
+    acceptor_.set_option(asio::ip::tcp::acceptor::reuse_address(true));
+    acceptor_.bind(ep);
+    acceptor_.listen();
+    thread_ = std::thread([this] { acceptLoop(); });
   }
   ~Gate() {
-    svr_.stop();
+    stopping_ = true;
+    {
+      asio::io_context io;
+      asio::ip::tcp::socket wake(io);
+      asio::error_code ec;
+      wake.connect({asio::ip::make_address("127.0.0.1"), port_}, ec);  // 막힌 accept 를 깨운다
+    }
     thread_.join();
+    std::unique_lock lk(mu_);
+    for (auto& w : socks_)
+      if (auto sp = w.lock()) {
+        asio::error_code ec;
+        sp->shutdown(asio::ip::tcp::socket::shutdown_both, ec);
+      }
+    cv_.wait(lk, [this] { return live_ == 0; });
   }
   void retarget(uint16_t target) { target_ = target; }
-  std::string url() const { return httpUrl(port_); }
+  std::string url() const { return httpsUrl(port_); }
 
   std::atomic<bool> cut{false};
 
  private:
+  using Sock = std::shared_ptr<asio::ip::tcp::socket>;
+
+  void acceptLoop() {
+    for (;;) {
+      auto client = std::make_shared<asio::ip::tcp::socket>(io_);
+      asio::error_code ec;
+      acceptor_.accept(*client, ec);
+      if (stopping_) return;
+      if (ec) continue;
+      if (cut) continue;  // client 가 사라지며 닫힌다
+      auto server = std::make_shared<asio::ip::tcp::socket>(io_);
+      server->connect({asio::ip::make_address("127.0.0.1"), target_.load()}, ec);
+      if (ec) continue;
+      {
+        std::lock_guard lk(mu_);
+        live_ += 2;
+        socks_.push_back(client);
+        socks_.push_back(server);
+        socks_.erase(std::remove_if(socks_.begin(), socks_.end(), [](const auto& w) { return w.expired(); }),
+                     socks_.end());
+      }
+      std::thread([this, client, server] { pump(client, server); }).detach();
+      std::thread([this, client, server] { pump(server, client); }).detach();
+    }
+  }
+  void pump(const Sock& from, const Sock& to) {
+    std::array<char, 16384> buf;
+    asio::error_code ec;
+    for (;;) {
+      const size_t n = from->read_some(asio::buffer(buf), ec);
+      if (ec || cut || stopping_) break;
+      asio::write(*to, asio::buffer(buf.data(), n), ec);
+      if (ec) break;
+    }
+    // 반대 방향 pump 도 깨운다. close 는 두 pump 가 다 끝나 마지막 shared_ptr 가 사라질 때 한다.
+    from->shutdown(asio::ip::tcp::socket::shutdown_both, ec);
+    to->shutdown(asio::ip::tcp::socket::shutdown_both, ec);
+    std::lock_guard lk(mu_);
+    --live_;
+    cv_.notify_all();
+  }
+
   std::atomic<uint16_t> target_;
   uint16_t port_ = nvr::test::allocatePort();
-  httplib::Server svr_;
+  std::atomic<bool> stopping_{false};
+  asio::io_context io_;
+  asio::ip::tcp::acceptor acceptor_;
   std::thread thread_;
+  std::mutex mu_;
+  std::condition_variable cv_;
+  int live_ = 0;
+  std::vector<std::weak_ptr<asio::ip::tcp::socket>> socks_;
 };
 
-// 증인 — 같은 witness.db · 포트로 다시 띄우면 재시작이다.
+// 증인 — 같은 witness.db · 포트로 다시 띄우면 재시작이다. 노드 간 리스너(mTLS)만 연다.
 struct WitnessNode {
   std::filesystem::path dir;
+  const peertest::Pki* pki = nullptr;
   uint16_t port = nvr::test::allocatePort();
   std::unique_ptr<db::Database> db;
   std::unique_ptr<auth::AuthService> auth;
@@ -103,8 +157,9 @@ struct WitnessNode {
     std::filesystem::create_directories(dir);
     db = db::Database::open(dir / "nvr.db");
     auth = std::make_unique<auth::AuthService>(*db, auth::AuthOptions{1000});
-    api = std::make_unique<api::ApiServer>(*auth);
-    svc = std::make_unique<cluster::WitnessService>(*api, cluster::WitnessConfig{dir / "witness.db", kSecret, kLeaseMs, kGraceMs});
+    const std::vector<std::string> members{"node-a", "node-b"};
+    api = std::make_unique<api::ApiServer>(*auth, pki->provider(kWitnessId, members));
+    svc = std::make_unique<cluster::WitnessService>(*api, cluster::WitnessConfig{dir / "witness.db", members, kLeaseMs, kGraceMs});
     ASSERT_TRUE(api->start("127.0.0.1", port));
   }
   void down() {
@@ -116,23 +171,23 @@ struct WitnessNode {
   }
   ~WitnessNode() { down(); }
 
-  // 증인이 아는 임대(op=status) — 약속 만료까지 남은 시간을 본다.
+  // 증인이 아는 임대(op=status, node-a 의 인증서로) — 약속 만료까지 남은 시간을 본다.
   json lease() {
-    httplib::Client cli("127.0.0.1", port);
-    auto r = cli.Post("/api/v1/witness/lease", httplib::Headers{{"X-NVR-Cluster-Secret", kSecret}},
-                      json{{"op", "status"}, {"node", "probe"}}.dump(), "application/json");
-    return r && r->status == 200 ? json::parse(r->body) : json::object();
+    auto r = peertest::peerCall(pki->tls("node-a"), port, kWitnessId, "POST", "/api/v1/witness/lease",
+                                json{{"op", "status"}, {"node", "node-a"}}.dump());
+    return r.status == 200 ? r.body : json::object();
   }
 };
 
-// 노드 하나 — 각자 nvr.db(임시) · AuthService · ApiServer · ClusterService
+// 노드 하나 — 각자 nvr.db(임시) · AuthService · REST ApiServer(평문, 시험용) · 노드 간 리스너(mTLS) · ClusterService
 struct Node {
   std::filesystem::path db_path;
   cluster::ClusterConfig cfg;
-  uint16_t port = 0;
+  std::shared_ptr<nvr::tls::TlsProvider> peer_tls;  // 받는 쪽(자기 노드 인증서 · 피어 목록)
+  uint16_t port = 0, peer_port = 0;
   std::unique_ptr<db::Database> db;
   std::unique_ptr<auth::AuthService> auth;
-  std::unique_ptr<api::ApiServer> api;
+  std::unique_ptr<api::ApiServer> api, peer_api;
   std::unique_ptr<cluster::ClusterService> cluster;
   std::atomic<int> promoted{0}, demoted{0}, fenced{0};
   std::mutex mu;
@@ -146,7 +201,8 @@ struct Node {
     db = db::Database::open(db_path);
     auth = std::make_unique<auth::AuthService>(*db, auth::AuthOptions{1000});
     api = std::make_unique<api::ApiServer>(*auth);
-    cluster = std::make_unique<cluster::ClusterService>(*db, *api, cfg);
+    peer_api = std::make_unique<api::ApiServer>(*auth, peer_tls);
+    cluster = std::make_unique<cluster::ClusterService>(*db, *api, peer_api.get(), cfg);
     cluster->on_state_change = [this](State s) {
       if (s == State::Active) ++promoted;
       if (s == State::Standby) ++demoted;
@@ -159,11 +215,14 @@ struct Node {
     };
     ASSERT_TRUE(api->start("127.0.0.1", port));
     cluster->start();
+    ASSERT_TRUE(peer_api->start("127.0.0.1", peer_port));
   }
   // 프로세스가 죽은 것처럼 — 라우트가 this 를 쓰므로 ApiServer 를 먼저 멈춘다.
   void down() {
     if (api) api->stop();
+    if (peer_api) peer_api->stop();
     cluster.reset();
+    peer_api.reset();
     api.reset();
     auth.reset();
     db.reset();
@@ -213,29 +272,38 @@ int writeStatus(Node& n) { return call(n.port, "POST", "/api/v1/cameras", {}, ca
 
 class ClusterTest : public ::testing::Test {
  protected:
-  void SetUp() override { ASSERT_EQ(kc_init(), KC_OK); }
+  void SetUp() override {
+    peertest::ignoreSigpipe();
+    ASSERT_EQ(kc_init(), KC_OK);
+  }
 
   // A(priority 100) · B(priority 0) — 둘 다 member, 둘 다 standby 로 시작한다. 각 노드의 피어 · 증인 요청은 Gate 를
   // 지난다. start 면 띄운 뒤 A 가 찬 시동으로 Active 가 되기를 기다리고 admin 을 만들어 B 까지 복제한다.
   void makeNodes(int resync_threshold = 10000, bool start = true) {
     witness_.dir = dir_.path() / "w";
+    witness_.pki = &pki_;
     ASSERT_NO_FATAL_FAILURE(witness_.up());
     a_.port = nvr::test::allocatePort();
     b_.port = nvr::test::allocatePort();
-    to_a_ = std::make_unique<Gate>(a_.port);
-    to_b_ = std::make_unique<Gate>(b_.port);
+    a_.peer_port = nvr::test::allocatePort();
+    b_.peer_port = nvr::test::allocatePort();
+    a_.peer_tls = pki_.provider("node-a", {"node-b"});
+    b_.peer_tls = pki_.provider("node-b", {"node-a"});
+    to_a_ = std::make_unique<Gate>(a_.peer_port);
+    to_b_ = std::make_unique<Gate>(b_.peer_port);
     wa_ = std::make_unique<Gate>(witness_.port);
     wb_ = std::make_unique<Gate>(witness_.port);
-    auto config = [&](const char* id, uint16_t self, const Gate& peer, const Gate& witness, int priority) {
+    auto config = [&](const char* id, uint16_t self, const char* peer_id, const Gate& peer, const Gate& witness,
+                      int priority) {
       cluster::ClusterConfig c;
       c.role = "member";
       c.node_id = id;
       c.node_name = id;
       c.self_url = httpUrl(self);
       c.media_url = "tcp://127.0.0.1:" + std::to_string(nvr::test::allocatePort());
-      c.peers = {peer.url()};
-      c.witness = witness.url();
-      c.secret = kSecret;
+      c.peers = {{peer_id, peer.url()}};
+      c.witness = {kWitnessId, witness.url()};
+      c.tls = pki_.tls(id);
       c.priority = priority;
       c.heartbeat_ms = kHeartbeatMs;
       c.lease_ms = kLeaseMs;
@@ -249,8 +317,8 @@ class ClusterTest : public ::testing::Test {
     b_.db_path = dir_.path() / "b" / "nvr.db";
     std::filesystem::create_directories(a_.db_path.parent_path());
     std::filesystem::create_directories(b_.db_path.parent_path());
-    a_.cfg = config("node-a", a_.port, *to_b_, *wa_, 100);
-    b_.cfg = config("node-b", b_.port, *to_a_, *wb_, 0);
+    a_.cfg = config("node-a", a_.port, "node-b", *to_b_, *wa_, 100);
+    b_.cfg = config("node-b", b_.port, "node-a", *to_a_, *wb_, 0);
     if (!start) return;
     ASSERT_NO_FATAL_FAILURE(a_.up());
     ASSERT_NO_FATAL_FAILURE(b_.up());
@@ -274,6 +342,8 @@ class ClusterTest : public ::testing::Test {
   }
 
   nvr::test::TempDir dir_;
+  peertest::Pki pki_{dir_.path() / "pki", {"node-a", "node-b", "node-x", kWitnessId}};
+  peertest::Pki other_{dir_.path() / "other-pki", {"node-a", "node-b"}};  // 다른 사이트 CA(같은 node_id)
   WitnessNode witness_;
   std::unique_ptr<Gate> to_a_, to_b_, wa_, wb_;  // B→A · A→B · A→증인 · B→증인
   Node a_, b_;  // 중계보다 먼저 내린다(뒤에 선언)
@@ -309,7 +379,7 @@ TEST_F(ClusterTest, ReplicatesUpsertAndDelete) {
   ASSERT_TRUE(waitFor([&] { return b_.cluster->status()["replication"]["lag_seq"] == 0; }));
   auto st = b_.cluster->status();
   EXPECT_GT(st["replication"]["last_ok_us"].get<int64_t>(), 0);
-  EXPECT_EQ(st["replication"]["source"], b_.cfg.peers[0]);
+  EXPECT_EQ(st["replication"]["source"], b_.cfg.peers[0].url);
   EXPECT_EQ(st["replication"]["snapshots"], 0);
 }
 
@@ -337,22 +407,34 @@ TEST_F(ClusterTest, StandbyRejectsWrites) {
   EXPECT_EQ(writeStatus(a_), 404);
 }
 
-TEST_F(ClusterTest, ClusterRoutesNeedSecret) {
+// 노드 간 경로는 7444(mTLS)에만 있다: 피어 목록의 노드 인증서만 받고, 다른 CA · 목록 밖 node_id · 인증서 없음(옛 공유 비밀
+// 헤더)은 TLS 에서 끊긴다. REST(7443)에서는 404 다(R7.9 · R17.4).
+TEST_F(ClusterTest, ClusterRoutesNeedPeerCertificate) {
   ASSERT_NO_FATAL_FAILURE(makeNodes());
+  const auto as_b = pki_.tls("node-b");
   for (const char* path : {"/api/v1/cluster/heartbeat", "/api/v1/cluster/oplog?after=0", "/api/v1/cluster/snapshot"}) {
-    auto wrong = call(a_.port, "GET", path, {{"X-NVR-Cluster-Secret", "wrong"}});
-    EXPECT_EQ(wrong.status, 401) << path;
-    EXPECT_EQ(wrong.code(), "unauthorized") << path;
-    EXPECT_EQ(call(a_.port, "GET", path).status, 401) << path;
-    EXPECT_EQ(call(a_.port, "GET", path, {{"X-NVR-Cluster-Secret", kSecret}}).status, 200) << path;
+    EXPECT_EQ(peertest::peerCall(as_b, a_.peer_port, "node-a", "GET", path).status, 200) << path;
+    EXPECT_EQ(peertest::peerCall(pki_.tls("node-x"), a_.peer_port, "node-a", "GET", path).status, 0) << path;
+    EXPECT_EQ(peertest::peerCall(other_.tls("node-b"), a_.peer_port, "node-a", "GET", path).status, 0) << path;
+    // 옛 공유 비밀 헤더는 어디서도 통하지 않는다 — 7443 에는 경로가 없고, 7444 는 클라이언트 인증서 없이 끊긴다.
+    const httplib::Headers secret{{"X-NVR-Cluster-Secret", "cluster-secret-1"}};
+    auto rest = call(a_.port, "GET", path, secret);
+    EXPECT_EQ(rest.status, 404) << path;
+    EXPECT_EQ(rest.code(), "not_found") << path;
+    httplib::SSLClient raw("127.0.0.1", a_.peer_port);
+    raw.enable_server_certificate_verification(false);
+    EXPECT_FALSE(raw.Get(path, secret)) << path;
   }
-  const json renew = {{"op", "renew"}, {"node", "node-x"}, {"epoch_seen", 99}};
-  EXPECT_EQ(call(b_.port, "POST", "/api/v1/cluster/lease", {{"X-NVR-Cluster-Secret", "wrong"}}, renew.dump()).status, 401);
+  EXPECT_EQ(call(a_.port, "GET", "/api/v1/cluster/oplog?after=0").status, 404);
+  EXPECT_EQ(call(b_.port, "POST", "/api/v1/cluster/lease", {}, json{{"op", "renew"}, {"node", "node-a"}}.dump()).status,
+            404);
+  // 거는 쪽도 상대를 인증서로 본다 — 기대한 node_id 가 아니면 닿지 않은 것과 같다.
+  EXPECT_EQ(peertest::peerCall(as_b, a_.peer_port, "node-b", "GET", "/api/v1/cluster/heartbeat").status, 0);
   // 계약 밖이던 승격 요청 라우트는 없앴다 — 임대는 증인 CAS 와 표(lease)로만 옮겨 간다.
-  EXPECT_EQ(call(b_.port, "POST", "/api/v1/cluster/promote", {{"X-NVR-Cluster-Secret", kSecret}}).status, 404);
+  EXPECT_EQ(peertest::peerCall(pki_.tls("node-a"), b_.peer_port, "node-b", "POST", "/api/v1/cluster/promote").status, 404);
   EXPECT_EQ(b_.state(), State::Standby);
 
-  auto hb = call(a_.port, "GET", "/api/v1/cluster/heartbeat", {{"X-NVR-Cluster-Secret", kSecret}}).body;
+  auto hb = peertest::peerCall(as_b, a_.peer_port, "node-a", "GET", "/api/v1/cluster/heartbeat").body;
   EXPECT_EQ(hb["node"], "node-a");
   EXPECT_EQ(hb["epoch"], 1);
   EXPECT_EQ(hb["state"], "active");
@@ -369,22 +451,29 @@ TEST_F(ClusterTest, ClusterRoutesNeedSecret) {
   EXPECT_EQ(hb["url"], a_.cfg.self_url);
   EXPECT_EQ(hb["media"], a_.cfg.media_url);
 
-  auto log = call(a_.port, "GET", "/api/v1/cluster/oplog?after=0&limit=1", {{"X-NVR-Cluster-Secret", kSecret}}).body;
+  auto log = peertest::peerCall(as_b, a_.peer_port, "node-a", "GET", "/api/v1/cluster/oplog?after=0&limit=1").body;
   ASSERT_EQ(log["entries"].size(), 1u);
   EXPECT_EQ(log["entries"][0]["seq"], 1);
   EXPECT_EQ(log["last_seq"], a_.db->lastSeq());
+
+  // 노드 간 경로는 노드 간 리스너에만 있다(REST 에는 status · switchover 만).
+  for (const auto& r : a_.api->routes()) EXPECT_TRUE(r == "GET /api/v1/cluster/status" || r == "POST /api/v1/cluster/switchover") << r;
+  auto peer_routes = a_.peer_api->routes();
+  EXPECT_NE(std::find(peer_routes.begin(), peer_routes.end(), "GET /api/v1/cluster/oplog"), peer_routes.end());
 }
 
 TEST_F(ClusterTest, LeaseVoteRejectsBadRequests) {
   ASSERT_NO_FATAL_FAILURE(makeNodes());
-  httplib::Headers h{{"X-NVR-Cluster-Secret", kSecret}};
-  EXPECT_EQ(call(b_.port, "POST", "/api/v1/cluster/lease", h, json{{"op", "steal"}, {"node", "node-a"}}.dump()).status,
-            400);
-  EXPECT_EQ(call(b_.port, "POST", "/api/v1/cluster/lease", h, json{{"op", "renew"}, {"node", "node-b"}}.dump()).status,
-            400);  // 자기 자신에게 표를 달라는 요청
-  // 지금 기록({node-a, 1})이 아닌 노드의 갱신은 거절하고 기록을 그대로 돌려준다.
-  auto r = call(b_.port, "POST", "/api/v1/cluster/lease", h,
-                json{{"op", "renew"}, {"node", "node-x"}, {"epoch_seen", 1}}.dump());
+  const auto as_a = pki_.tls("node-a");
+  auto lease = [&](const json& body) {
+    return peertest::peerCall(as_a, b_.peer_port, "node-b", "POST", "/api/v1/cluster/lease", body.dump());
+  };
+  EXPECT_EQ(lease({{"op", "steal"}, {"node", "node-a"}}).status, 400);
+  // 다른 노드(여기서는 B 자신)의 이름으로 표를 달라는 요청 — 본문 node 는 인증서의 node_id 여야 한다.
+  EXPECT_EQ(lease({{"op", "renew"}, {"node", "node-b"}}).status, 403);
+  EXPECT_EQ(lease({{"op", "renew"}, {"node", "node-x"}, {"epoch_seen", 1}}).code(), "forbidden");
+  // 지금 기록({node-a, 1})과 epoch 가 다른 갱신은 거절하고 기록을 그대로 돌려준다.
+  auto r = lease({{"op", "renew"}, {"node", "node-a"}, {"epoch_seen", 0}});
   ASSERT_EQ(r.status, 200);
   EXPECT_FALSE(r.body["granted"].get<bool>());
   EXPECT_EQ(r.body["holder"], "node-a");
@@ -402,7 +491,7 @@ TEST_F(ClusterTest, NodesReportRoles) {
   EXPECT_EQ(na[0].media, a_.cfg.media_url);
   EXPECT_EQ(na[0].role, "active");
   EXPECT_EQ(na[1].id, "node-b");
-  EXPECT_EQ(na[1].url, a_.cfg.peers[0]);
+  EXPECT_EQ(na[1].url, b_.cfg.self_url);  // 클라이언트에 알리는 주소는 피어 하트비트의 REST 주소다
   EXPECT_EQ(na[1].media, b_.cfg.media_url);
   auto nb = b_.cluster->nodes();
   EXPECT_EQ(nb[0].id, "node-b");
@@ -514,6 +603,7 @@ TEST_F(ClusterTest, OldActiveStepsDownOnHigherEpoch) {
 
   // 옛 active 를 다시 띄운다(priority 100 그대로). B 가 A 를 못 봐도 A 가 B 를 폴링해 따라야 하므로 새 포트를 쓴다.
   a_.port = nvr::test::allocatePort();
+  a_.peer_port = nvr::test::allocatePort();
   a_.cfg.self_url = httpUrl(a_.port);
   ASSERT_NO_FATAL_FAILURE(a_.up());
   // 언제나 standby 로 시작하고, start 는 첫 하트비트를 돌고 나서 돌아오므로 이미 새 epoch 를 따른다.
@@ -726,6 +816,86 @@ TEST_F(ClusterTest, CryptoFailureReleasesLease) {
   ASSERT_TRUE(waitFor([&] { return b_.active(); }));
   EXPECT_EQ(b_.cluster->epoch(), 2);
   EXPECT_FALSE(a_.active());
+}
+
+// 단일 구성(피어 · 증인 없음)은 /cluster/* 를 하나도 등록하지 않는다 — 인증과 상관없이 404(R21.5 · O4).
+TEST_F(ClusterTest, SingleConfigRegistersNoClusterRoutes) {
+  Node n;
+  n.db_path = dir_.path() / "single" / "nvr.db";
+  std::filesystem::create_directories(n.db_path.parent_path());
+  n.port = nvr::test::allocatePort();
+  n.cfg.node_id = "solo";
+  n.db = db::Database::open(n.db_path);
+  n.auth = std::make_unique<auth::AuthService>(*n.db, auth::AuthOptions{1000});
+  n.api = std::make_unique<api::ApiServer>(*n.auth);
+  n.cluster = std::make_unique<cluster::ClusterService>(*n.db, *n.api, nullptr, n.cfg);
+  ASSERT_TRUE(n.api->start("127.0.0.1", n.port));
+  n.cluster->start();
+  EXPECT_TRUE(n.active());
+  for (const auto& r : n.api->routes()) EXPECT_EQ(r.find("/cluster/"), std::string::npos) << r;
+  n.auth->bootstrapAdmin(kAdminPw);
+  std::string err;
+  const auto token = n.auth->login("admin", kAdminPw, "127.0.0.1", &err);
+  ASSERT_TRUE(token) << err;
+  for (const auto& h : {httplib::Headers{}, httplib::Headers{{"Authorization", "Bearer " + token->first}}}) {
+    EXPECT_EQ(call(n.port, "GET", "/api/v1/cluster/status", h).status, 404);
+    EXPECT_EQ(call(n.port, "POST", "/api/v1/cluster/switchover", h).status, 404);
+    EXPECT_EQ(call(n.port, "GET", "/api/v1/cluster/heartbeat", h).status, 404);
+  }
+  // 이중화 구성인데 노드 간 리스너가 없으면 만들지 않는다.
+  auto ha = n.cfg;
+  ha.peers = {{"node-b", httpsUrl(nvr::test::allocatePort())}};
+  EXPECT_THROW(cluster::ClusterService(*n.db, *n.api, nullptr, ha), std::invalid_argument);
+}
+
+// 감사 체크포인트(R8.11 노드 밖 앵커)가 mTLS 로 피어에 닿고, 되읽기 · 검증의 앵커가 된다. 피어는 앞으로만 받는다.
+TEST_F(ClusterTest, AuditCheckpointReachesPeer) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  auth::AuditOptions opt;
+  opt.node_id = "node-a";
+  opt.background = false;
+  auto audit = auth::AuditLog::open(dir_.path() / "a" / "audit.db", std::vector<uint8_t>(32, 7), opt);
+  auto sink = std::make_shared<cluster::PeerCheckpointSink>(a_.cfg.peers, a_.cfg.tls);
+  audit->setCheckpointSink("peer", sink);
+  for (int i = 0; i < 3; ++i) {
+    auth::AuditEvent e;
+    e.action = "camera.update";
+    e.target = "cam-" + std::to_string(i);
+    ASSERT_TRUE(audit->write(e));
+  }
+  const auto cp = audit->checkpoint();
+  ASSERT_TRUE(cp);
+
+  // B 가 A 몫으로 받아 두었다.
+  const std::string raw = b_.db->localGet(std::string(cluster::kPeerCheckpointKey) + "node-a");
+  ASSERT_FALSE(raw.empty());
+  const auto held = json::parse(raw).get<auth::AuditCheckpoint>();
+  EXPECT_EQ(held.seq, cp->seq);
+  EXPECT_EQ(held.chain_head, cp->chain_head);
+  // 싱크가 되읽고, 검증이 그것을 앵커로 쓴다.
+  const auto back = sink->latest();
+  ASSERT_TRUE(back);
+  EXPECT_EQ(back->seq, cp->seq);
+  const json v = audit->verify();
+  EXPECT_TRUE(v["ok"].get<bool>()) << v.dump();
+  EXPECT_EQ(v["anchor"]["source"], "peer") << v.dump();
+  EXPECT_TRUE(v["anchor"]["ok"].get<bool>()) << v.dump();
+
+  // 피어는 뒤로 가는 체크포인트 · 다른 노드 이름의 체크포인트를 받지 않는다.
+  const auto as_a = pki_.tls("node-a");
+  json older = *cp;
+  older["seq"] = cp->seq - 1;
+  EXPECT_EQ(peertest::peerCall(as_a, b_.peer_port, "node-b", "POST", "/api/v1/cluster/audit-checkpoint", older.dump()).status,
+            409);
+  json forged = *cp;
+  forged["node_id"] = "node-x";
+  forged["seq"] = cp->seq + 100;
+  EXPECT_EQ(peertest::peerCall(as_a, b_.peer_port, "node-b", "POST", "/api/v1/cluster/audit-checkpoint", forged.dump()).status,
+            400);
+  // 피어가 아닌 노드는 맡기지도 되읽지도 못한다.
+  EXPECT_EQ(peertest::peerCall(pki_.tls("node-x"), b_.peer_port, "node-b", "GET", "/api/v1/cluster/audit-checkpoint").status,
+            0);
+  EXPECT_EQ(json::parse(b_.db->localGet(std::string(cluster::kPeerCheckpointKey) + "node-a"))["seq"], cp->seq);
 }
 
 }  // namespace

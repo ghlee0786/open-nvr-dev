@@ -1,15 +1,18 @@
-// 증인(WitnessService · WitnessClient, PRD R7.2 · R7.4 · R7.9) — 임대 CAS · epoch 이력 · 재시작 영속 · 보관함 · 인증.
+// 증인(WitnessService · WitnessClient, PRD R7.2 · R7.4 · R7.9) — 임대 CAS · epoch 이력 · 재시작 영속 · 보관함 ·
+// 노드 인증서 인증(mTLS: members 의 node_id 만 · 본문 node 는 인증서의 node_id).
 #include <gtest/gtest.h>
 #include <kcrypto/kcrypto.h>
 #include <sqlite3.h>
 
 #include <chrono>
+#include <map>
 #include <memory>
 
 #include "api/api_server.h"
 #include "auth/auth.h"
 #include "cluster/witness_service.h"
 #include "db/database.h"
+#include "peer_test_util.h"
 #include "support/test_support.h"
 
 using namespace nvr::server;
@@ -17,19 +20,37 @@ using nlohmann::json;
 
 namespace {
 
-constexpr const char* kSecret = "witness-secret-1";
+constexpr const char* kWitnessId = "w";
 
 struct History {
   int64_t epoch = 0, start_seq = 0;
   std::string node, reason, prev;
 };
 
+// 노드마다 자기 노드 인증서로 거는 WitnessClient — 시험 본문은 노드 이름으로 부른다(본문 node = 인증서 node_id).
+struct Clients {
+  std::map<std::string, cluster::WitnessClient> by;
+  cluster::WitnessClient& as(const std::string& n) { return by.at(n); }
+  cluster::WitnessLease acquire(const std::string& n, int64_t e, int prio, int64_t seq) {
+    return as(n).acquire(n, e, prio, seq);
+  }
+  cluster::WitnessLease renew(const std::string& n, int64_t e) { return as(n).renew(n, e); }
+  cluster::WitnessLease transfer(const std::string& n, int64_t e, const std::string& to, int64_t seq) {
+    return as(n).transfer(n, e, to, seq);
+  }
+  cluster::WitnessHoldReply hold(const std::string& n, int64_t e, int64_t seq, const std::vector<uint8_t>& blob) {
+    return as(n).hold(n, e, seq, blob);
+  }
+  cluster::WitnessHolds holds(int64_t after) { return as("a").holds(after); }
+};
+
 class WitnessTest : public ::testing::Test {
  protected:
   void SetUp() override {
+    peertest::ignoreSigpipe();
     ASSERT_EQ(kc_init(), KC_OK);
     cfg_.db_path = dir_.path() / "witness.db";
-    cfg_.secret = kSecret;
+    cfg_.members = {"a", "b"};
     port_ = nvr::test::allocatePort();
   }
   void TearDown() override { down(); }
@@ -38,7 +59,7 @@ class WitnessTest : public ::testing::Test {
   void up() {
     db_ = db::Database::open(dir_.path() / "nvr.db");
     auth_ = std::make_unique<auth::AuthService>(*db_, auth::AuthOptions{1000});
-    api_ = std::make_unique<api::ApiServer>(*auth_);
+    api_ = std::make_unique<api::ApiServer>(*auth_, pki_.provider(kWitnessId, cfg_.members));
     witness_ = std::make_unique<cluster::WitnessService>(*api_, cfg_);
     ASSERT_TRUE(api_->start("127.0.0.1", port_));
   }
@@ -51,9 +72,13 @@ class WitnessTest : public ::testing::Test {
     db_.reset();
   }
 
-  std::string url() const { return "http://127.0.0.1:" + std::to_string(port_); }
+  std::string url() const { return "https://127.0.0.1:" + std::to_string(port_); }
   // 시험에서는 부하로 늦은 응답에 흔들리지 않게 시간 초과를 넉넉히 준다(운영 기본값은 짧다).
-  cluster::WitnessClient client(const std::string& secret = kSecret) { return {url(), secret, 10000}; }
+  Clients client() {
+    Clients c;
+    for (const char* n : {"a", "b", "x"}) c.by.emplace(n, cluster::WitnessClient(url(), kWitnessId, pki_.tls(n), 10000));
+    return c;
+  }
 
   std::vector<History> history() {
     sqlite3* db = nullptr;
@@ -73,6 +98,8 @@ class WitnessTest : public ::testing::Test {
   }
 
   nvr::test::TempDir dir_;
+  peertest::Pki pki_{dir_.path() / "pki", {"a", "b", "x", kWitnessId}};
+  peertest::Pki other_{dir_.path() / "other-pki", {"a"}};  // 다른 사이트 CA
   cluster::WitnessConfig cfg_;
   uint16_t port_ = 0;
   std::unique_ptr<db::Database> db_;
@@ -241,32 +268,56 @@ TEST_F(WitnessTest, HoldStoreAndList) {
   EXPECT_EQ(after.holds[0].seq, 11);
 }
 
-TEST_F(WitnessTest, WrongSecretIs401) {
+// 공유 비밀은 없다 — members 밖 노드 · 다른 CA 의 인증서 · 인증서 없는 요청(옛 비밀 헤더 포함)은 TLS 에서 끊기고,
+// 다른 노드의 이름으로 한 요청은 403 이다.
+TEST_F(WitnessTest, OnlyMemberNodeCertificatesAreAccepted) {
   up();
-  auto bad = client("wrong-secret").acquire("a", 0, 100, 0);
-  EXPECT_TRUE(bad.reachable);
-  EXPECT_EQ(bad.status, 401);
-  EXPECT_FALSE(bad.granted);
-  EXPECT_EQ(client("wrong-secret").hold("a", 1, 1, {1}).status, 401);
-  EXPECT_EQ(client("").holds(0).status, 401);
+  auto outsider = client().as("x").acquire("x", 0, 100, 0);  // 같은 CA, 피어 목록 밖
+  EXPECT_FALSE(outsider.reachable);
+  EXPECT_FALSE(outsider.granted);
+  cluster::WitnessClient foreign(url(), kWitnessId, other_.tls("a"), 10000);  // node_id 는 같고 CA 가 다르다
+  EXPECT_FALSE(foreign.acquire("a", 0, 100, 0).reachable);
+  EXPECT_FALSE(foreign.holds(0).reachable);
 
-  httplib::Client raw("127.0.0.1", port_);
-  auto r = raw.Get("/api/v1/witness/holds");
-  ASSERT_TRUE(r);
-  EXPECT_EQ(r->status, 401);
-  EXPECT_EQ(json::parse(r->body)["error"]["code"], "unauthorized");
-  // 비밀이 맞아도 본문이 틀리면 400
-  r = raw.Post("/api/v1/witness/lease", httplib::Headers{{"X-NVR-Cluster-Secret", kSecret}},
-               R"({"op":"steal","node":"a","epoch_seen":0})", "application/json");
-  ASSERT_TRUE(r);
-  EXPECT_EQ(r->status, 400);
+  // 클라이언트 인증서 없이(옛 공유 비밀 헤더만) — 핸드셰이크에서 끊긴다.
+  {
+    httplib::SSLClient raw("127.0.0.1", port_);
+    raw.enable_server_certificate_verification(false);
+    auto r = raw.Post("/api/v1/witness/lease", httplib::Headers{{"X-NVR-Cluster-Secret", "witness-secret-1"}},
+                      R"({"op":"acquire","node":"a","epoch_seen":0})", "application/json");
+    EXPECT_FALSE(r);
+  }
+
+  // 본문 node 가 인증서의 node_id 와 다르면 403(b 가 a 의 이름으로 획득 · 보관하지 못한다).
+  auto as_b = pki_.tls("b");
+  auto r = peertest::peerCall(as_b, port_, kWitnessId, "POST", "/api/v1/witness/lease",
+                              R"({"op":"acquire","node":"a","epoch_seen":0})");
+  EXPECT_EQ(r.status, 403);
+  EXPECT_EQ(r.code(), "forbidden");
+  r = peertest::peerCall(as_b, port_, kWitnessId, "POST", "/api/v1/witness/hold",
+                         R"({"node":"a","epoch":1,"seq":1,"blob":"AQ=="})");
+  EXPECT_EQ(r.status, 403);
+  // 본문이 틀리면 400
+  r = peertest::peerCall(as_b, port_, kWitnessId, "POST", "/api/v1/witness/lease",
+                         R"({"op":"steal","node":"b","epoch_seen":0})");
+  EXPECT_EQ(r.status, 400);
+  EXPECT_EQ(r.code(), "bad_request");
   // 앞의 거절은 임대를 바꾸지 않았다.
   EXPECT_TRUE(client().acquire("a", 0, 100, 0).granted);
+  EXPECT_TRUE(history().size() == 1u);
+}
+
+// 거는 쪽도 증인을 인증서로 확인한다 — 기대한 증인 node_id 가 아니면 닿지 않은 것으로 본다.
+TEST_F(WitnessTest, ClientRefusesUnexpectedWitnessIdentity) {
+  up();
+  cluster::WitnessClient wrong(url(), "b", pki_.tls("a"), 10000);  // 증인 인증서는 w 다
+  EXPECT_FALSE(wrong.acquire("a", 0, 100, 0).reachable);
+  EXPECT_TRUE(history().empty());
 }
 
 TEST_F(WitnessTest, ClientReportsUnreachableWhenWitnessDown) {
   // 아무도 듣지 않는 포트
-  cluster::WitnessClient none(url(), kSecret, 500);
+  cluster::WitnessClient none(url(), kWitnessId, pki_.tls("a"), 500);
   auto r = none.acquire("a", 0, 100, 0);
   EXPECT_FALSE(r.reachable);
   EXPECT_EQ(r.status, 0);

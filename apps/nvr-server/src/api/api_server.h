@@ -12,6 +12,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -71,6 +72,8 @@ class ApiServer {
   void stop();
   uint16_t port() const { return port_; }
   bool tls() const { return tls_ != nullptr; }
+  // 등록한 라우트 "METHOD pattern"(등록 순서) — nvr-server --print-routes(PRD R21.5 구성별 라우트 목록)가 쓴다.
+  std::vector<std::string> routes() const { return routes_; }
 
   // 계약 밖 — "Authorization: Bearer <token>" 의 토큰(없으면 "")
   static std::string bearerToken(const httplib::Request& req);
@@ -107,6 +110,7 @@ class ApiServer {
   std::atomic<auth::AuditLog*> audit_{nullptr};
   std::thread thread_;
   std::atomic<uint16_t> port_{0};
+  std::vector<std::string> routes_;  // start 전에만 바뀐다
 };
 
 }  // namespace nvr::server::api

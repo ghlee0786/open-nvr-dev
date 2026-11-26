@@ -4,6 +4,13 @@
 #include <openssl/pem.h>
 #include <openssl/x509v3.h>
 
+#ifdef _WIN32
+// httplib(winsock2) 뒤에 온다 — server_env.h 가 먼저 넣는다.
+#include <iphlpapi.h>
+#endif
+
+#include <algorithm>
+#include <csignal>
 #include <ctime>
 #include <fstream>
 #include <future>
@@ -68,6 +75,11 @@ const TestCert& testCert() {
 
 Reply http(uint16_t port, const std::string& method, const std::string& path, const std::string& token,
            const json& body, const httplib::Headers& extra) {
+#ifndef _WIN32
+  // 서버가 먼저 끊은 TLS 연결에 close_notify 를 쓰면(OpenSSL 은 MSG_NOSIGNAL 없이 write) 시험 프로세스가 SIGPIPE 로 죽는다.
+  static const bool sigpipe_ignored = (std::signal(SIGPIPE, SIG_IGN), true);
+  (void)sigpipe_ignored;
+#endif
   static const std::string ca = readAll(testCert().cert);
   httplib::SSLClient cli("127.0.0.1", port);
   cli.load_ca_cert_store(ca.data(), ca.size());
@@ -91,6 +103,69 @@ Reply http(uint16_t port, const std::string& method, const std::string& path, co
   out.body = json::parse(r->body, nullptr, false);
   return out;
 }
+
+bool listening(uint16_t port) {
+  asio::io_context io;
+  asio::ip::tcp::socket s(io);
+  asio::error_code ec;
+  s.connect({asio::ip::make_address("127.0.0.1"), port}, ec);
+  return !ec;
+}
+
+#ifdef _WIN32
+namespace {
+template <typename Table>
+void addListeners(ULONG family, int pid, std::vector<uint16_t>& out) {
+  ULONG size = 0;
+  std::vector<uint8_t> buf;
+  DWORD rc = ERROR_INSUFFICIENT_BUFFER;
+  while (rc == ERROR_INSUFFICIENT_BUFFER) {  // 그 사이에 표가 커질 수 있다
+    buf.resize(size);
+    rc = GetExtendedTcpTable(buf.empty() ? nullptr : buf.data(), &size, FALSE, family, TCP_TABLE_OWNER_PID_LISTENER, 0);
+  }
+  if (rc != NO_ERROR) throw std::runtime_error("GetExtendedTcpTable 실패: " + std::to_string(rc));
+  const auto* t = reinterpret_cast<const Table*>(buf.data());
+  for (DWORD i = 0; i < t->dwNumEntries; ++i)
+    if (t->table[i].dwOwningPid == static_cast<DWORD>(pid)) out.push_back(ntohs(static_cast<u_short>(t->table[i].dwLocalPort)));
+}
+}  // namespace
+
+std::vector<uint16_t> listeningPorts(int pid) {
+  std::vector<uint16_t> out;
+  addListeners<MIB_TCPTABLE_OWNER_PID>(AF_INET, pid, out);
+  addListeners<MIB_TCP6TABLE_OWNER_PID>(AF_INET6, pid, out);
+  std::sort(out.begin(), out.end());
+  out.erase(std::unique(out.begin(), out.end()), out.end());
+  return out;
+}
+#else
+std::vector<uint16_t> listeningPorts(int pid) {
+  const fs::path proc = fs::path("/proc") / std::to_string(pid);
+  std::vector<std::string> inodes;  // 이 프로세스가 연 소켓
+  for (const auto& e : fs::directory_iterator(proc / "fd")) {
+    std::error_code ec;
+    const std::string to = fs::read_symlink(e.path(), ec).string();
+    if (!ec && to.rfind("socket:[", 0) == 0) inodes.push_back(to.substr(8, to.size() - 9));
+  }
+  std::vector<uint16_t> out;
+  for (const char* table : {"tcp", "tcp6"}) {
+    std::istringstream in(readAll(proc / "net" / table));
+    std::string line;
+    std::getline(in, line);  // 머리줄
+    while (std::getline(in, line)) {
+      // sl local remote st tx:rx tr:when retrnsmt uid timeout inode — 상태 0A 가 LISTEN
+      std::istringstream f(line);
+      std::string sl, local, remote, st, txrx, tr, retr, uid, timeout, inode;
+      if (!(f >> sl >> local >> remote >> st >> txrx >> tr >> retr >> uid >> timeout >> inode) || st != "0A") continue;
+      if (std::find(inodes.begin(), inodes.end(), inode) == inodes.end()) continue;
+      out.push_back(static_cast<uint16_t>(std::stoul(local.substr(local.rfind(':') + 1), nullptr, 16)));
+    }
+  }
+  std::sort(out.begin(), out.end());
+  out.erase(std::unique(out.begin(), out.end()), out.end());
+  return out;
+}
+#endif
 
 bool waitUntil(const std::function<bool()>& pred, std::chrono::milliseconds timeout) {
   const auto end = std::chrono::steady_clock::now() + timeout;
@@ -138,6 +213,7 @@ ServerProcess::ServerProcess(fs::path dir, const json& extra)
   api_port_ = cfg["api_port"].get<uint16_t>();
   media_port_ = cfg["media_port"].get<uint16_t>();
   peer_port_ = cfg["peer_port"].get<uint16_t>();
+  witness_ = cfg.contains("cluster") && cfg["cluster"].value("role", "") == "witness";
   std::ofstream(dir_ / "nvr-server.json", std::ios::binary) << cfg.dump(2);
 }
 
@@ -165,7 +241,11 @@ void ServerProcess::start() {
   // 토큰 없이 health 를 물어 401 이 오면 REST 가 떠 있는 것이다. 다른 빌드와 겹친 PC 에서는 기동이 늦어지므로
   // 넉넉히 기다린다 — 상한은 실패를 알리는 데만 쓰인다.
   const bool up = waitUntil(
-      [&] { return !proc_->running() || http(api_port_, "GET", "/api/v1/system/health").status == 401; }, 60s);
+      [&] {
+        return !proc_->running() ||
+               (witness_ ? listening(peer_port_) : http(api_port_, "GET", "/api/v1/system/health").status == 401);
+      },
+      60s);
   if (!up || !proc_->running()) throw std::runtime_error("nvr-server 가 뜨지 않았다:\n" + output());
   // 1판 방식으로 keys/kek.bin 을 다른 노드에 복사하는 시험(cluster_test 의 startPair)이 아직 있다. 서버는 이제 노드마다
   // 자기 KEK(kek-<id>.bin)를 만들고 kek.bin 은 쓰지도 읽지도 않으므로(PRD R1.5), 복사가 실패하지 않게 활성 KEK 파일
@@ -204,6 +284,14 @@ std::vector<json> ServerProcess::logLines() const {
 }
 
 std::string ServerProcess::output() const { return readAll(dir_ / "server.out"); }
+
+int ServerProcess::command(const std::vector<std::string>& args, const std::string& out_name) {
+  std::vector<std::string> a = baseArgs();
+  a.insert(a.end(), args.begin(), args.end());
+  // 로컬 관리 명령(--import-node-cert 등)의 OS 관리자 확인을 시험에서만 통과시킨다(개발 판만 따른다).
+  nvr::test::Process p(fs::path(NVR_SERVER_EXE), a, dir_ / out_name, {{"NVR_TEST_ASSUME_LOCAL_ADMIN", "1"}});
+  return p.wait(120000).value_or(-1);
+}
 
 // ---------------------------------------------------------------- MediaClient
 
