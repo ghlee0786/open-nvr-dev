@@ -1,7 +1,9 @@
 // 하위 프로세스 격리 ①(E3-1, PRD R16 · R22.5) — nvr_sandbox_probe 를 격리 안에서 띄워 막힘(10)을, 격리 밖에서 띄워
 // 같은 동작이 실제로 되는 것(0)을 함께 본다(도우미가 늘 실패해서 "막힌 것처럼" 보이는 착시를 막는다).
-// 권한 낮추기(쓰기 · 네트워크)는 E3-2 의 시험이 더한다.
+// 권한 낮추기(E3-2): work_dir 밖 쓰기 · 루프백 연결 · 다른 자식의 work_dir 쓰기가 막히고, 대체 경로(제한 토큰)는 요약에 적힌다.
 #include <gtest/gtest.h>
+
+#include <asio.hpp>
 #include <windows.h>
 
 #include <chrono>
@@ -13,6 +15,7 @@
 #include <vector>
 
 #include "sandbox/sandbox.h"
+#include "sandbox/sandbox_detail.h"
 #include "support/test_support.h"
 
 namespace sb = nvr::server::sandbox;
@@ -35,7 +38,9 @@ class SandboxTest : public ::testing::Test {
  protected:
   void SetUp() override {
     work_ = root_.path() / "work";
+    outside_ = root_.path() / "outside";
     fs::create_directories(work_);
+    fs::create_directories(outside_);
   }
 
   sb::Spec spec(std::vector<std::string> args) const {
@@ -64,7 +69,7 @@ class SandboxTest : public ::testing::Test {
   }
 
   nvr::test::TempDir root_;
-  fs::path work_;
+  fs::path work_, outside_;
 };
 
 TEST_F(SandboxTest, EchoStdinRoundTrip) {
@@ -149,12 +154,63 @@ TEST_F(SandboxTest, MissingExecutableThrows) {
   EXPECT_THROW(sb::Process::start(s), std::runtime_error);
 }
 
-// 못 건 격리도 요약에 적는다(감사 detail)
-TEST_F(SandboxTest, IsolationSummaryNamesJobAndWhatIsMissing) {
+TEST_F(SandboxTest, WriteInsideWorkDirSucceeds) {
+  sb::Exit e = runSandboxed({"--write", nvr::test::utf8Path(work_ / "inside.txt")});
+  EXPECT_EQ(e.reason, "exited");
+  EXPECT_EQ(e.code, 0);
+  EXPECT_TRUE(fs::exists(work_ / "inside.txt"));
+}
+
+// ① work_dir 밖에는 쓰지 못한다
+TEST_F(SandboxTest, WriteOutsideWorkDirBlocked) {
+  ASSERT_EQ(runPlain({"--write", nvr::test::utf8Path(outside_ / "plain.txt")}), 0);
+  sb::Exit e = runSandboxed({"--write", nvr::test::utf8Path(outside_ / "sandboxed.txt")});
+  EXPECT_EQ(e.code, 10) << e.reason;
+  EXPECT_FALSE(fs::exists(outside_ / "sandboxed.txt"));
+}
+
+// ② AppContainer(능력 없음)는 루프백 연결도 막는다
+TEST_F(SandboxTest, LoopbackConnectBlocked) {
+  asio::io_context io;
+  const uint16_t port = nvr::test::allocatePort();
+  asio::ip::tcp::acceptor acceptor{io, {asio::ip::make_address("127.0.0.1"), port}};
+  const std::string target = "127.0.0.1:" + std::to_string(port);
+  ASSERT_EQ(runPlain({"--connect", target}), 0);
+  sb::Exit e = runSandboxed({"--connect", target});
+  EXPECT_EQ(e.code, 10) << e.reason << " · " << sb::isolationSummary();
+}
+
+// ④ 동시에 띄운 두 자식은 서로의 work_dir 에 쓰지 못한다(자식마다 다른 AppContainer SID)
+TEST_F(SandboxTest, ConcurrentChildrenCannotWriteEachOthersWorkDir) {
+  const fs::path other = root_.path() / "work2";
+  fs::create_directories(other);
+  sb::Spec a = spec({"--sleep-ms", "120000"});  // 첫 자식이 살아 있는 동안(그 SID 의 ACL 이 work_ 에 있는 동안)
+  auto first = sb::Process::start(a);
+  sb::Spec b = spec({"--write", nvr::test::utf8Path(work_ / "from-second.txt")});
+  b.work_dir = other;
+  EXPECT_EQ(run(b).code, 10);
+  EXPECT_FALSE(fs::exists(work_ / "from-second.txt"));
+  first->kill();
+}
+
+TEST_F(SandboxTest, IsolationSummaryNamesPlatform) {
+  ASSERT_EQ(runSandboxed({"--sleep-ms", "0"}).code, 0);
   const std::string s = sb::isolationSummary();
-  EXPECT_NE(s.find("windows: job("), std::string::npos) << s;
-  EXPECT_NE(s.find("env: minimal"), std::string::npos) << s;
-  EXPECT_NE(s.find("NOT blocked"), std::string::npos) << s;
+  EXPECT_NE(s.find("windows:"), std::string::npos) << s;
+  EXPECT_NE(s.find("appcontainer"), std::string::npos) << s;
+  EXPECT_NE(s.find("job("), std::string::npos) << s;
+}
+
+// ③ AppContainer 를 못 쓰는 환경의 대체 경로(제한 토큰 + 낮은 무결성). 쓰기 · 자식은 막고, 네트워크는 못 막는다고 요약에 적는다.
+TEST_F(SandboxTest, RestrictedTokenFallback) {
+  sb::detail::forceRestrictedTokenForTest(true);
+  struct Reset {
+    ~Reset() { sb::detail::forceRestrictedTokenForTest(false); }
+  } reset;
+  EXPECT_EQ(runSandboxed({"--write", nvr::test::utf8Path(work_ / "inside.txt")}).code, 0);
+  EXPECT_EQ(runSandboxed({"--write", nvr::test::utf8Path(outside_ / "x.txt")}).code, 10);
+  EXPECT_EQ(runSandboxed({"--spawn"}).code, 10);
+  EXPECT_NE(sb::isolationSummary().find("network NOT blocked"), std::string::npos) << sb::isolationSummary();
 }
 
 }  // namespace

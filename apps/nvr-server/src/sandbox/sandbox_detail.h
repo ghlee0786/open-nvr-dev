@@ -30,4 +30,9 @@ class Child {
 std::unique_ptr<Child> launch(const Spec& spec);
 std::string platformIsolation();
 
+#ifdef _WIN32
+// 시험용: AppContainer 를 건너뛰고 제한 토큰 + 낮은 무결성 경로로 띄운다(대체 경로 검증).
+void forceRestrictedTokenForTest(bool on);
+#endif
+
 }  // namespace nvr::server::sandbox::detail
