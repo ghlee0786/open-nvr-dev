@@ -795,6 +795,37 @@ TEST_F(ClusterTest, StandbyReceivesClusterConfigKeyFromActive) {
   const auto asked_standby =
       peertest::peerCall(pki_.tls("node-a"), b_.peer_port, "node-b", "GET", "/api/v1/cluster/config-key");
   EXPECT_EQ(asked_standby.status, 409);
+// 리뷰 F2(C7) — 보존 나이(hold_max_age_ms)보다 오래된 보관 항목은 세지도 다시 적지도 않는다: 그 나이면 정상 복제나 앞
+// 승격이 이미 처리했고, 그 seq · origin 은 oplog 보존 정리로 지워져 「건너뜀」 거짓 경고만 낸다. 보존 안의 못 여는 항목은
+// 여전히 감사한다.
+TEST_F(ClusterTest, HoldsOlderThanRetentionAreIgnored) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes(false));
+  b_.cfg.hold_max_age_ms = 300;
+  ASSERT_NO_FATAL_FAILURE(a_.up());
+  ASSERT_NO_FATAL_FAILURE(b_.up());
+  ASSERT_TRUE(waitFor([&] { return a_.active() && a_.cluster->status()["peers"][0]["state"] == "standby"; }));
+  const auto as_a = pki_.tls("node-a");
+  auto post = [&](int64_t seq, const std::string& text) {
+    const json body = {{"node", "node-a"}, {"epoch", a_.cluster->epoch()}, {"seq", seq},
+                       {"blob", nvr::base64Encode(std::vector<uint8_t>(text.begin(), text.end()))}};
+    return peertest::peerCall(as_a, witness_.port, kWitnessId, "POST", "/api/v1/witness/hold", body.dump()).status;
+  };
+  const json old_entry = {{"seq", 1}, {"epoch", 1}, {"ts_us", 1}, {"table", "users"}, {"op", "upsert"},
+                          {"pk", {{"id", "u-old"}}}, {"json", {{"id", "u-old"}, {"username", "old"}}}, {"class", "security"}};
+  ASSERT_EQ(post(1, "nvr-hold/1/1|" + json::array({old_entry}).dump()), 200);  // seq 1 — 보존 정리로 지워진 자리처럼
+  ASSERT_EQ(post(2, "깨진 옛 항목"), 200);
+  const auto posted = std::chrono::steady_clock::now();
+  ASSERT_TRUE(waitFor([&] { return std::chrono::steady_clock::now() - posted > std::chrono::milliseconds(600); }));
+  ASSERT_EQ(post(100000, "보존 안의 깨진 항목"), 200);  // 이것만 센다
+
+  a_.down();
+  ASSERT_TRUE(waitFor([&] { return b_.active(); }));
+  const json w = b_.cluster->status()["holds_warning"];
+  ASSERT_TRUE(w.is_object()) << b_.cluster->status().dump();
+  EXPECT_EQ(w["unreadable"], 1);  // 보존 안의 것만
+  EXPECT_EQ(w["skipped"], 0);     // 옛 항목은 건너뜀으로 세지 않는다
+  EXPECT_EQ(w["rewritten"], 0);
+  EXPECT_FALSE(b_.has("users", "u-old"));
 }
 
 TEST_F(ClusterTest, LeaseVoteRejectsBadRequests) {
