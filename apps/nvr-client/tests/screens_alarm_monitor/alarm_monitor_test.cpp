@@ -34,7 +34,8 @@ const bool kTwoScreens = [] {
     f.write(R"({"screens":[{"name":"MAIN","x":0,"y":0,"width":1920,"height":1080,"logicalDpi":96,"logicalBaseDpi":96,"dpr":1},
                            {"name":"ALARM","x":1920,"y":0,"width":1920,"height":1080,"logicalDpi":96,"logicalBaseDpi":96,"dpr":1}]})");
   f.close();
-  qputenv("QT_QPA_PLATFORM", ("offscreen:configfile=" + QDir::toNativeSeparators(path)).toLocal8Bit());
+  // 플랫폼 인자는 ':' 로 나뉘므로 드라이브 문자(C:)가 든 절대 경로를 넘기지 못한다 — 현재 폴더 기준 상대 경로로
+  qputenv("QT_QPA_PLATFORM", ("offscreen:configfile=" + QDir::current().relativeFilePath(path)).toLocal8Bit());
   return true;
 }();
 
@@ -44,13 +45,16 @@ TEST(AlarmMonitorInstall, FirstCriticalAlarmOpensConsoleOnAlarmMonitor) {
   ASSERT_TRUE(kTwoScreens);
   const QList<QScreen*> screens = QGuiApplication::screens();
   ASSERT_EQ(screens.size(), 2) << "offscreen configfile 이 적용되지 않았다";
-  QScreen* alarm_screen = screens[1];
-  ASSERT_EQ(alarm_screen->name(), QStringLiteral("ALARM"));
+  // 목록 순서는 플랫폼이 정한다 — 이름으로 찾는다
+  QScreen *alarm_screen = nullptr, *main_screen = nullptr;
+  for (QScreen* s : screens) (s->name() == QLatin1String("ALARM") ? alarm_screen : main_screen) = s;
+  ASSERT_NE(alarm_screen, nullptr);
+  ASSERT_NE(main_screen, nullptr);
 
   test::tempDataDir();
   QSettings(appDataDir() + QStringLiteral("/client.ini"), QSettings::IniFormat)
       .setValue(QStringLiteral("monitors/alarm_monitor"),
-                QStringLiteral(R"({"name":"ALARM","index":1,"geometry":[1920,0,1920,1080]})"));
+                QStringLiteral(R"({"name":"ALARM","geometry":[1920,0,1920,1080]})"));
 
   ui::MainWindow window;
   actions::ActionRegistry registry;
@@ -63,7 +67,7 @@ TEST(AlarmMonitorInstall, FirstCriticalAlarmOpensConsoleOnAlarmMonitor) {
   ctx.window = &window;
   ctx.host = &host;
   screens::installAlarm(ctx);
-  window.setGeometry(screens[0]->availableGeometry().adjusted(50, 50, -50, -50));
+  window.setGeometry(main_screen->availableGeometry().adjusted(50, 50, -50, -50));
   window.show();
   ASSERT_EQ(window.toolWindow(QStringLiteral("alarm")), nullptr);  // 콘솔을 한 번도 열지 않았다
 
