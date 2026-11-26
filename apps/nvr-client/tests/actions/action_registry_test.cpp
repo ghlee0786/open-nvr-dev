@@ -23,8 +23,8 @@ struct Defaults : ::testing::Test {
 }  // namespace
 
 TEST_F(Defaults, AllContractIdsWithR10Keys) {
-  // 전역 12 · 그리드 34 · 라이브 5 · 재생 19 · PTZ 15 · 알람 2 · 설정 1(S15 — app.back · settings.save)
-  EXPECT_EQ(reg.all().size(), 88);
+  // 전역 12 · 그리드 34 · 라이브 5 · 재생 22 · PTZ 15 · 알람 2 · 설정 1(S15 — app.back · settings.save · S4 — 재생 스냅샷 · 줌 · 되돌리기)
+  EXPECT_EQ(reg.all().size(), 91);
   EXPECT_TRUE(reg.conflicts().isEmpty());
 
   EXPECT_EQ(portable(reg.key("app.palette")), "Ctrl+K");
@@ -96,6 +96,49 @@ TEST_F(Defaults, SettingsScopeSaveAndStepBack) {
   ASSERT_TRUE(reg.setUserKey("app.back", k("Backspace")));
   EXPECT_EQ(reg.unhandledAction(QKeyCombination(Qt::Key_Backspace)), back);
   EXPECT_EQ(reg.unhandledAction(QKeyCombination(Qt::Key_Escape)), nullptr);
+}
+
+// S4: 재생 화면의 스냅샷(S) · 디지털 줌(Z) · 레이아웃 되돌리기(Ctrl+Z)도 키맵 동작이다 — 재생 범위 · 사용자 재정의 · 충돌 검사.
+TEST_F(Defaults, PlaybackSnapshotZoomUndoInKeymap) {
+  for (const auto& [id, key] : {std::pair{"playback.snapshot", "S"}, std::pair{"playback.zoom", "Z"}, std::pair{"playback.undo", "Ctrl+Z"}}) {
+    ASSERT_NE(reg.action(QString::fromLatin1(id)), nullptr) << id;
+    EXPECT_EQ(reg.def(QString::fromLatin1(id)).scope, Scope::Playback) << id;
+    EXPECT_EQ(portable(reg.key(QString::fromLatin1(id))), key) << id;
+    EXPECT_EQ(reg.action(QString::fromLatin1(id))->shortcut(), k(key)) << id;  // 보통 단축키(처리 안 된 키 동작이 아니다)
+  }
+  EXPECT_TRUE(reg.conflicts().isEmpty());  // 라이브 S · Z · 그리드 Ctrl+Z 와는 범위가 달라 겹치지 않는다
+  EXPECT_EQ(portable(reg.key("live.snapshot")), "S");
+
+  // 같은 재생 범위 안에서는 충돌 — 거절하고 상대를 알려 준다
+  QString other;
+  EXPECT_FALSE(reg.setUserKey("playback.zoom", k("S"), &other));
+  EXPECT_EQ(other, "playback.snapshot");
+  EXPECT_FALSE(reg.setUserKey("playback.undo", k("Space"), &other));
+  EXPECT_EQ(other, "playback.toggle");
+
+  // 사용자 재정의는 layout.shortcuts 로 저장되고 다시 읽힌다
+  ASSERT_TRUE(reg.setUserKey("playback.snapshot", k("Shift+S")));
+  EXPECT_EQ(portable(reg.key("playback.snapshot")), "Shift+S");
+  const auto saved = reg.userOverrides();
+  ASSERT_EQ(saved.count("playback.snapshot"), 1u);
+  EXPECT_EQ(saved.at("playback.snapshot"), "Shift+S");
+  ActionRegistry again;
+  registerDefaults(again);
+  EXPECT_TRUE(again.applyUserOverrides(saved).isEmpty());
+  EXPECT_EQ(portable(again.key("playback.snapshot")), "Shift+S");
+  EXPECT_TRUE(again.isCustomized("playback.snapshot"));
+}
+
+// S4 의 새 기본 키(S · Z · Ctrl+Z)를 전에 다른 재생 동작에 저장해 둔 사용자는 그 키를 지킨다 — 새 동작이 키 없음으로(결정 K)
+TEST_F(Defaults, UserKeyOnPlaybackNewDefaultIsKept) {
+  ASSERT_NE(reg.action("playback.snapshot"), nullptr);
+  EXPECT_TRUE(reg.applyUserOverrides({{"playback.bookmark", "S"}, {"playback.export", "Ctrl+Z"}}).isEmpty());
+  EXPECT_EQ(portable(reg.key("playback.bookmark")), "S");
+  EXPECT_EQ(portable(reg.key("playback.export")), "Ctrl+Z");
+  EXPECT_TRUE(reg.key("playback.snapshot").isEmpty());
+  EXPECT_TRUE(reg.key("playback.undo").isEmpty());
+  EXPECT_EQ(portable(reg.key("playback.zoom")), "Z");
+  EXPECT_TRUE(reg.conflicts().isEmpty());
 }
 
 // 새 기본 키(Esc · Ctrl+S)를 전에 다른 동작에 저장해 둔 사용자는 그 키를 지킨다 — 새 동작이 키 없음으로 물러난다(결정 K)

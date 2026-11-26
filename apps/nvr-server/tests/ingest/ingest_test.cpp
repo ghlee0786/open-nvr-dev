@@ -1,10 +1,15 @@
 // CameraSessionManager 시험 — 시험 카메라(mediamtx + ffmpeg)에 녹화 · 라이브 채널로 붙어 Recorder 와 함께 녹화한다.
 #include <gtest/gtest.h>
 
+#include <asio.hpp>
+
+#include <atomic>
 #include <condition_variable>
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <stdexcept>
+#include <thread>
 
 #include "../record/record_env.h"
 #include "api/api_server.h"
@@ -550,4 +555,104 @@ TEST(Ingest, DiagnosticsRouteRequiresCameraManage) {
   ASSERT_TRUE(unauth);
   EXPECT_EQ(unauth->status, 401);
   api.stop();
+}
+
+namespace {
+// 요청마다 Digest 401 로 답하고 받은 요청이 Authorization 을 실었는지 센다(자격 증명이 나갔는지 보는 가짜 RTSP 서버).
+class AuthCountingRtsp {
+ public:
+  AuthCountingRtsp() : acc_(io_, {asio::ip::make_address_v4("127.0.0.1"), 0}) {
+    accept();
+    thread_ = std::thread([this] { io_.run(); });
+  }
+  ~AuthCountingRtsp() {
+    io_.stop();
+    thread_.join();
+  }
+  std::string url() const { return "rtsp://127.0.0.1:" + std::to_string(acc_.local_endpoint().port()) + "/main"; }
+  int requests() const { return requests_; }
+  int withAuth() const { return with_auth_; }
+
+ private:
+  struct Conn {
+    explicit Conn(asio::io_context& io) : sock(io) {}
+    asio::ip::tcp::socket sock;
+    asio::streambuf buf;
+  };
+  void accept() {
+    auto c = std::make_shared<Conn>(io_);
+    acc_.async_accept(c->sock, [this, c](std::error_code e) {
+      if (e) return;
+      read(c);
+      accept();
+    });
+  }
+  void read(std::shared_ptr<Conn> c) {
+    asio::async_read_until(c->sock, c->buf, "\r\n\r\n", [this, c](std::error_code e, size_t n) {
+      if (e) return;
+      std::string req(asio::buffers_begin(c->buf.data()), asio::buffers_begin(c->buf.data()) + n);
+      c->buf.consume(n);
+      ++requests_;
+      if (req.find("\nAuthorization:") != std::string::npos) ++with_auth_;
+      std::string cseq = "1";
+      if (auto p = req.find("CSeq:"); p != std::string::npos) cseq = req.substr(p + 5, req.find('\r', p) - p - 5);
+      auto reply = std::make_shared<std::string>("RTSP/1.0 401 Unauthorized\r\nCSeq:" + cseq +
+                                                 "\r\nWWW-Authenticate: Digest realm=\"t\", nonce=\"n1\"\r\n\r\n");
+      asio::async_write(c->sock, asio::buffer(*reply), [this, c, reply](std::error_code e, size_t) {
+        if (!e) read(c);
+      });
+    });
+  }
+  asio::io_context io_;
+  asio::ip::tcp::acceptor acc_;
+  std::atomic<int> requests_{0}, with_auth_{0};
+  std::thread thread_;
+};
+}  // namespace
+
+// P3a(R15 ③): 자격 증명을 보내는 연결 시도 앞마다 장치 대조(pre_connect_check)를 io 스레드 밖에서 부르고, 거부하면 그 시도는
+// 카메라에 아무것도 보내지 않는다. 통과하면 자격 증명을 실어 붙는다.
+TEST(Ingest, PreConnectCheckGatesEveryCredentialedAttempt) {
+  AuthCountingRtsp cam_srv;
+  Env env;
+  const auto cam = env.addCamera(cam_srv.url(), cam_srv.url(), [](nvr::dto::Camera& c) { c.username = "viewer"; });
+  std::atomic<bool> allow{false};
+  std::atomic<int> checks{0};
+  IngestOptions o{nullptr, 1, {}};
+  o.backoff_scale = 0.01;
+  o.pre_connect_check = [&](const std::string& id) {
+    EXPECT_EQ(id, cam);
+    ++checks;
+    return allow.load();
+  };
+  CameraSessionManager mgr(*env.nvrdb, env.index.get(), o);
+  mgr.setRecordingAllowed(true);
+  mgr.start();
+  ASSERT_TRUE(waitUntil([&] { return checks >= 2; }, 20s));  // 거부 뒤에도 다음 시도에서 다시 묻는다
+  EXPECT_EQ(cam_srv.requests(), 0);  // 거부한 시도는 연결조차 하지 않는다 — 자격 증명 0 바이트
+
+  allow = true;
+  ASSERT_TRUE(waitUntil([&] { return cam_srv.withAuth() >= 1; }, 30s)) << channel(mgr, cam, "record").dump(1);
+  mgr.stop();
+}
+
+// 리뷰 ed99 A2: 대조가 던져도(감사 · sqlite 오류) 수집 스레드가 프로세스를 끝내지 않고 그 시도는 자격 증명 없이 멈춘다.
+TEST(Ingest, PreConnectCheckExceptionWithholdsCredentials) {
+  AuthCountingRtsp cam_srv;
+  Env env;
+  env.addCamera(cam_srv.url(), cam_srv.url(), [](nvr::dto::Camera& c) { c.username = "viewer"; });
+  std::atomic<int> checks{0};
+  IngestOptions o{nullptr, 1, {}};
+  o.backoff_scale = 0.01;
+  o.pre_connect_check = [&](const std::string&) -> bool {
+    ++checks;
+    throw std::runtime_error("audit.db: 쓰기 실패");
+  };
+  CameraSessionManager mgr(*env.nvrdb, env.index.get(), o);
+  mgr.setRecordingAllowed(true);
+  mgr.start();
+  ASSERT_TRUE(waitUntil([&] { return checks >= 2; }, 20s));
+  EXPECT_EQ(cam_srv.withAuth(), 0);
+  EXPECT_EQ(cam_srv.requests(), 0);
+  mgr.stop();
 }

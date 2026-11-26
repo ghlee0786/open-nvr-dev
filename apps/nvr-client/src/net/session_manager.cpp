@@ -124,7 +124,7 @@ void SessionManager::login(const QStringList& server_urls, const QString& user, 
   password_ = password;
   for (const QString& s : server_urls) appendUnique(login_urls_, normalizeUrl(s));
   std::vector<QUrl> candidates = login_urls_;
-  for (const QUrl& u : loadNodes()) appendUnique(candidates, u);
+  for (const QUrl& u : loadNodes(login_urls_)) appendUnique(candidates, u);
   setState(State::LoggingIn);
   // 평문 주소를 적었으면 보내지 않고 알린다(PRD 3039 「평문 주소 입력 거부」)
   for (const QUrl& u : login_urls_)
@@ -520,18 +520,23 @@ void SessionManager::fetchMediaEndpoint(const QString& camera, const QString& mo
 void SessionManager::saveNodes() const {
   QSaveFile f(nodesPath());
   if (!f.open(QIODevice::WriteOnly)) return;
-  f.write(toBytes(json{{"nodes", info_.cluster.nodes}}));
+  f.write(toBytes(json{{"version", 2}, {"nodes", info_.cluster.nodes}}));
   f.commit();
 }
 
-std::vector<QUrl> SessionManager::loadNodes() {
+std::vector<QUrl> SessionManager::loadNodes(const std::vector<QUrl>& site) {
   std::vector<QUrl> out;
   QFile f(nodesPath());
   if (!f.open(QIODevice::ReadOnly)) return out;
   auto j = parseJson(f.readAll());
   if (!j || !j->is_object() || !(*j)["nodes"].is_array()) return out;
+  // 판 표시 없는 옛 파일 — 평문 시절 응답에 끼워 넣어진 노드가 있을 수 있어 쓰지 않는다(다음 로그인이 새로 쓴다)
+  if (!(*j)["version"].is_number_integer() || (*j)["version"].get<int>() != 2) return out;
   for (const json& n : (*j)["nodes"])
     if (n.is_object()) appendUnique(out, normalizeUrl(qs(n.value("url", std::string()))));
+  // 다른 사이트의 노드 — 적은 주소가 하나도 이 목록에 없으면 이 로그인의 후보가 아니다
+  const bool same_site = std::any_of(site.begin(), site.end(), [&](const QUrl& u) { return std::find(out.begin(), out.end(), u) != out.end(); });
+  if (!same_site) out.clear();
   return out;
 }
 

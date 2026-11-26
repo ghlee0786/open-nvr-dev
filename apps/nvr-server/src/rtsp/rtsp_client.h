@@ -99,6 +99,8 @@ class RtspClient {
     uint64_t lost = 0;                 // 누적 RTP 손실 패킷
     double jitter_ms = 0;              // RFC 3550 도착 간격 지터
     std::optional<int64_t> clock_skew_ms;  // camera.clock_skew_ms — SR 이 없으면 비었다
+    // 이 시도의 TCP 연결을 카메라가 거부했다(failure_class 는 network 그대로). 수집이 세션 한도 실측(R20.2)에 쓴다.
+    bool connection_refused = false;
   };
   Stats stats() const;
 

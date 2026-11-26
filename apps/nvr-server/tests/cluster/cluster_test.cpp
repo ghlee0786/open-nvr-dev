@@ -193,6 +193,7 @@ struct Node {
   std::mutex mu;
   std::vector<std::string> audits;
   auth::AuditEvent force_audit;
+  std::function<json()> camera_sessions;  // 하트비트 camera_sessions(정하면 up 이 클러스터에 건다)
 
   // 띄울 때마다 상태 변화 횟수 · 감사를 새로 센다(다시 띄운 노드의 시험).
   void up() {
@@ -213,6 +214,7 @@ struct Node {
       audits.push_back(e.action);
       if (e.action == "cluster.force_active") force_audit = e;
     };
+    if (camera_sessions) cluster->camera_sessions = camera_sessions;
     ASSERT_TRUE(api->start("127.0.0.1", port));
     cluster->start();
     ASSERT_TRUE(peer_api->start("127.0.0.1", peer_port));
@@ -479,6 +481,20 @@ TEST_F(ClusterTest, LeaseVoteRejectsBadRequests) {
   EXPECT_EQ(r.body["holder"], "node-a");
   EXPECT_EQ(r.body["epoch"], 1);
   EXPECT_GT(r.body["remaining_ms"].get<int>(), 0);
+}
+
+// R20.2 세션 예산 — 노드는 하트비트 camera_sessions 로 카메라별 세션 수를 알리고, 피어는 그 합을 센다. 하트비트가 끊긴
+// 노드의 마지막 값은 부르는 쪽이 준 나이(카메라 Session timeout) 안에서만 센다.
+TEST_F(ClusterTest, HeartbeatCarriesCameraSessionsAndPeersSumThem) {
+  a_.camera_sessions = [] { return json{{"cam-1", 2}, {"cam-2", 1}}; };
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitFor([&] { return b_.cluster->peerCameraSessions("cam-1", 3'000'000) == 2; }));
+  EXPECT_EQ(b_.cluster->peerCameraSessions("cam-2", 3'000'000), 1);
+  EXPECT_EQ(b_.cluster->peerCameraSessions("cam-x", 3'000'000), 0);
+  EXPECT_EQ(a_.cluster->peerCameraSessions("cam-1", 3'000'000), 0);  // B 는 세션이 없다(빈 값)
+  to_a_->cut = true;  // B 가 A 의 하트비트를 못 받는다
+  ASSERT_TRUE(waitFor([&] { return b_.cluster->peerCameraSessions("cam-1", 1'000'000) == 0; }));
+  EXPECT_EQ(b_.cluster->peerCameraSessions("cam-1", 600'000'000), 2);  // 끊긴 노드의 남은 세션으로는 아직 센다
 }
 
 TEST_F(ClusterTest, NodesReportRoles) {

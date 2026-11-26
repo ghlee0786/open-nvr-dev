@@ -17,6 +17,7 @@
 #include <QPushButton>
 #include <QTemporaryDir>
 #include <QToolButton>
+#include <QSignalSpy>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -194,8 +195,17 @@ TEST_F(ExportGrab, ExportNewAndRequests) {
   EXPECT_EQ(page->findChild<StepRow*>(QStringLiteral("S5-07-steps"))->text(), QStringLiteral("● 요청 › 결재 › 만들기 › 받기 · 종결"));
   save(img, QStringLiteral("s5-new.png"));
 
+  // 탭을 열면 옛 목록으로 카드를 한 번 다시 만들고(clearAsk) 목록을 다시 받아 또 만든다 — 그 응답(waitingCountChanged)이 온 뒤
+  // 네 장이 모두 보일 때까지 기다린 뒤 그리고 센다(옛 카드가 보이는 사이에 세면 곧 지워진다)
+  QSignalSpy reloaded(page->requests(), &RequestsPanel::waitingCountChanged);
   page->showTab(ExportPage::Tab::Requests);
-  ASSERT_TRUE(waitUntil([&] { return page->requests()->findChild<QFrame*>(QStringLiteral("S5-08-card-SR-12")) != nullptr; }, kWait));
+  auto shownCards = [&] {
+    int n = 0;
+    for (QFrame* f : page->requests()->findChildren<QFrame*>())
+      n += f->objectName().startsWith(QStringLiteral("S5-08-card-")) && f->property("card").isValid() && f->isVisibleTo(page.get());
+    return n;
+  };
+  ASSERT_TRUE(waitUntil([&] { return !reloaded.isEmpty() && page->requests()->findChild<QFrame*>(QStringLiteral("S5-08-card-SR-12")) != nullptr && shownCards() == 4; }, kWait));
   img = board(page.get(), dialog, u"ch");
   // 탭 숫자 = 내가 결재할 대기(본인 요청 빼고) — 캔버스 waitCount 2
   EXPECT_EQ(page->findChild<QToolButton*>(QStringLiteral("S5-tab-requests"))->text(), QStringLiteral("반출 요청 2"));

@@ -105,6 +105,8 @@ std::string classify(int status) {
     case 400: case 405: case 406: case 415: case 451: case 455: case 457: case 458: case 459: case 461: case 501:
     case 505: case 551:
       return "unsupported";
+    case 453: case 503:  // 세션 · 대역 한도(R20.2 실측 한도)
+      return "session_limit";
     default:
       return "server_error";
   }
@@ -443,7 +445,13 @@ class RtspClient::Session : public std::enable_shared_from_this<RtspClient::Sess
       self->stage(Stage::Resolve, true, results.begin()->endpoint().address().to_string());
       asio::async_connect(self->sock_, results, [self, gen](std::error_code ec2, const tcp::endpoint& ep) {
         if (gen != self->gen_ || self->finished_) return;
-        if (ec2) return self->fail(Stage::TcpConnect, "network", ec2.message());
+        if (ec2) {
+          if (ec2 == asio::error::connection_refused) {
+            std::lock_guard lk(self->shared_->mu);
+            self->shared_->stats.connection_refused = true;
+          }
+          return self->fail(Stage::TcpConnect, "network", ec2.message());
+        }
         self->connect_timer_.cancel();
         std::error_code ignore;
         self->sock_.set_option(tcp::no_delay(true), ignore);
