@@ -1,6 +1,9 @@
 // S0-01 「모든 노드 불가 → 재시도 타이머, 오프라인 모드 없음」 — 연결 불가(응답 없는 network · timeout)는 카운트다운을 보이고,
 // 시각이 되면 같은 입력으로 다시 로그인한다. 비밀번호가 비었으면 안내만 거둔다.
+#include <QComboBox>
 #include <QLabel>
+#include <QLineEdit>
+#include <QTest>
 #include <QSignalSpy>
 #include <QWidget>
 #include <gtest/gtest.h>
@@ -61,4 +64,30 @@ TEST(LoginRetry, CountdownThenSignsInAgainWithSameInput) {
   s.setClock([&] { return now; });
   EXPECT_EQ(again.count(), 1);
   EXPECT_EQ(state(&s), QStringLiteral("idle"));
+}
+
+// 카운트다운 중 사람이 칸을 고치면(한 글자라도) 재시도를 거둔다 — 시각이 지나도 저절로 로그인하지 않는다(리뷰 83e1 B1)
+TEST(LoginRetry, EditingAnyFieldCancelsRetry) {
+  test::tempDataDir();
+  ui::ThemeManager::instance().setTheme(ui::Theme::Dark);
+  for (const char* field : {"loginPassword", "loginUser", "servers"}) {
+    LoginScreen s;
+    qint64 now = 1'000'000'000'000;
+    s.setClock([&] { return now; });
+    s.setServers({QStringLiteral("https://nvr-a:7443")});
+    s.setUser(QStringLiteral("kim"));
+    s.setPassword(QStringLiteral("pw-kim"));
+    s.show();
+    QSignalSpy again(&s, &LoginScreen::signInRequested);
+    s.setFailure(classifyFailure(0, QStringLiteral("network"), QStringLiteral("연결할 수 없다")));
+    QLineEdit* edit = QLatin1String(field) == QLatin1String("servers") ? s.findChild<QComboBox*>()->lineEdit()
+                                                                       : s.findChild<QLineEdit*>(QLatin1String(field));
+    ASSERT_NE(edit, nullptr) << field;
+    edit->setFocus();
+    QTest::keyClick(edit, Qt::Key_X);
+    EXPECT_EQ(state(&s), QStringLiteral("idle")) << field;
+    now += 20'000'000;
+    s.setClock([&] { return now; });
+    EXPECT_EQ(again.count(), 0) << field;
+  }
 }
