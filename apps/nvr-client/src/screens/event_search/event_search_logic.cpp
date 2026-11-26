@@ -294,6 +294,8 @@ std::optional<QList<SavedFilter>> savedFiltersFromLayout(const json& layout) {
   return out;
 }
 
+json savedFilterToJson(const SavedFilter&) { return json::object(); }
+
 QMap<QString, QString> regionPaths(const json& regions) {
   QMap<QString, QString> out;
   if (!regions.is_array()) return out;

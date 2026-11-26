@@ -206,6 +206,10 @@ void LayoutModel::setShortcuts(const std::map<std::string, std::string>& shortcu
   emit changed();
 }
 
+nlohmann::json LayoutModel::savedFilters() const { return nullptr; }
+
+void LayoutModel::setSavedFilters(const nlohmann::json&) {}
+
 void LayoutModel::setTree(const nlohmann::json& tree) {
   if (!tree.is_object() || layout_.tree == tree) return;
   layout_.tree = tree;

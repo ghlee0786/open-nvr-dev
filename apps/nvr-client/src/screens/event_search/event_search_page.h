@@ -26,6 +26,10 @@
 
 #include "screens/event_search/event_search_logic.h"
 
+namespace nvr::client::layout {
+class LayoutModel;
+}
+
 class QAbstractButton;
 class QButtonGroup;
 class QCheckBox;
@@ -71,6 +75,9 @@ class EventSearchPage : public QWidget {
     std::function<qint64()> now;  // 비면 시스템 시각(시험이 고정한다)
     std::function<QString()> csv_path;  // CSV 저장 경로(비면 저장 대화 상자 — 시험이 고정한다)
     QStringList me;  // 지금 사용자 id · 이름(알람 "처리 중(나)") — 비면 session 의 로그인 정보
+    // 계정 레이아웃(공용 모델) — 있으면 저장한 필터를 이 모델에서 읽고 [필터 저장] 도 이 모델로(LayoutSync 가 If-Match 로 올린다)
+    layout::LayoutModel* model = nullptr;
+    std::function<QString()> ask_name;  // 저장할 이름(비면 입력 대화 상자 — 시험이 고정한다). 빈 값이면 취소.
   };
   enum class View { Thumb, List };
   // 결과 영역의 진행 카드 아래 자리표시 카드 수(와이어프레임)
