@@ -26,6 +26,7 @@
 #include "db/database.h"
 #include "nvrcore/time.h"
 #include "peer_test_util.h"
+#include "nvrcore/encoding.h"
 #include "support/test_support.h"
 
 using namespace nvr::server;
@@ -322,6 +323,7 @@ class ClusterTest : public ::testing::Test {
       c.acquire_retry_ms = kHeartbeatMs;
       c.cold_start_wait_ms = kColdStartMs;
       c.ack_wait_ms = 1000;
+      c.hold_page = 10;  // 보관함 페이지 — 시험은 작게(끝까지 읽는지 본다)
       c.replication_timeout_ms = 2000;
       c.hold_seal = [](std::string_view aad, const std::vector<uint8_t>& plain) {
         std::vector<uint8_t> out(aad.begin(), aad.end());
@@ -721,6 +723,40 @@ TEST_F(ClusterTest, RevocationHeldByWitnessSurvivesFailover) {
   EXPECT_EQ(again[0]["n"], 1);
   // 다시 승격해도(같은 보관함) 같은 원본은 두 번 적지 않는다 — 내려갔다 오르는 경우는 다음 epoch 에서
   EXPECT_EQ(b_.cluster->epoch(), 2);
+}
+
+// 리뷰 F1(C7) — 승격 노드는 보관함을 끝까지(페이지마다) 읽어 가장 최근 보안 변경까지 다시 적는다. 열 수 없는 항목은
+// 감사 cluster.holds_incomplete 와 status holds_warning 으로 드러내고 승격은 계속한다.
+TEST_F(ClusterTest, RewriteReadsEveryHoldPageAndReportsUnreadable) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitSynced());
+  const auto as_a = pki_.tls("node-a");
+  auto post = [&](int64_t seq, const std::vector<uint8_t>& blob) {
+    const json body = {{"node", "node-a"}, {"epoch", 1}, {"seq", seq}, {"blob", nvr::base64Encode(blob)}};
+    return peertest::peerCall(as_a, witness_.port, kWitnessId, "POST", "/api/v1/witness/hold", body.dump()).status;
+  };
+  // 페이지(10)를 두 번 넘는 25건 — 각 항목은 users 한 행(시험 봉인 「aad|평문」)
+  const int64_t base = 100000;
+  for (int i = 0; i < 25; ++i) {
+    const int64_t seq = base + i;
+    const json entry = {{"seq", seq}, {"epoch", 1}, {"ts_us", 1}, {"table", "users"}, {"op", "upsert"},
+                        {"pk", {{"id", "u-h" + std::to_string(i)}}},
+                        {"json", {{"id", "u-h" + std::to_string(i)}, {"username", "held"}}}, {"class", "security"}};
+    const std::string text = "nvr-hold/1/" + std::to_string(seq) + "|" + json::array({entry}).dump();
+    ASSERT_EQ(post(seq, std::vector<uint8_t>(text.begin(), text.end())), 200);
+  }
+  const std::string junk = "열 수 없는 암호문";
+  ASSERT_EQ(post(base + 99, std::vector<uint8_t>(junk.begin(), junk.end())), 200);  // CK 가 다른 노드의 것처럼
+
+  a_.down();
+  ASSERT_TRUE(waitFor([&] { return b_.active(); }));
+  EXPECT_TRUE(b_.has("users", "u-h0"));
+  EXPECT_TRUE(b_.has("users", "u-h24"));  // 마지막 페이지의 가장 최근 항목까지
+  EXPECT_TRUE(b_.audited("cluster.holds_incomplete"));
+  const json w = b_.cluster->status()["holds_warning"];
+  ASSERT_TRUE(w.is_object()) << b_.cluster->status().dump();
+  EXPECT_EQ(w["unreadable"], 1);
+  EXPECT_EQ(w["rewritten"], 25);
 }
 
 TEST_F(ClusterTest, LeaseVoteRejectsBadRequests) {
