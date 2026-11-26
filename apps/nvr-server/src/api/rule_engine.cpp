@@ -141,10 +141,61 @@ json runRuleActions(const json& actions) {
 }
 
 RuleEngine::RuleEngine(db::Database& db, auth::AuditLog* audit, std::function<bool()> active,
-                       std::function<LocalTime(int64_t)> local)
-    : db_(db), audit_(audit), active_(std::move(active)), local_(std::move(local)) {}
+                       std::function<LocalTime(int64_t)> local, size_t cap)
+    : db_(db), audit_(audit), active_(std::move(active)), local_(std::move(local)), cap_(cap), worker_([this] { run(); }) {}
 
-void RuleEngine::onEvent(const nvr::dto::Event& ev) {
+RuleEngine::~RuleEngine() {
+  {
+    std::lock_guard lk(mu_);
+    stop_ = true;
+  }
+  cv_.notify_all();
+  worker_.join();
+}
+
+void RuleEngine::push(const nvr::dto::Event& ev) {
+  {
+    std::lock_guard lk(mu_);
+    if (stop_) return;
+    if (q_.size() >= cap_) {
+      q_.pop_front();  // 가장 오래된 것을 버린다
+      if (dropped_++ % 100 == 0)
+        nvr::log::json({{"level", "warn"}, {"event", "event_rule.queue_full"}, {"dropped", dropped_.load()}, {"cap", cap_}});
+    }
+    q_.push_back(ev);
+  }
+  cv_.notify_one();
+}
+
+void RuleEngine::waitIdle() {
+  std::unique_lock lk(mu_);
+  idle_cv_.wait(lk, [this] { return stop_ || (q_.empty() && !busy_); });
+}
+
+void RuleEngine::run() {
+  for (;;) {
+    nvr::dto::Event ev;
+    {
+      std::unique_lock lk(mu_);
+      cv_.wait(lk, [this] { return stop_ || !q_.empty(); });
+      if (stop_) {
+        idle_cv_.notify_all();
+        return;
+      }
+      ev = std::move(q_.front());
+      q_.pop_front();
+      busy_ = true;
+    }
+    process(ev);
+    {
+      std::lock_guard lk(mu_);
+      busy_ = false;
+    }
+    idle_cv_.notify_all();
+  }
+}
+
+void RuleEngine::process(const nvr::dto::Event& ev) {
   if (!active_ || !active_()) return;  // Standby · 관리 연결 없는 노드는 평가하지 않는다(PRD 표 1002)
   try {
     const int64_t at = ev.start_us ? ev.start_us : nvr::nowUs();
@@ -153,12 +204,9 @@ void RuleEngine::onEvent(const nvr::dto::Event& ev) {
       const json rule = ruleFromRow(row);
       if (!evaluateRule(db_, rule, ev, lt).matched) continue;
       const int64_t suppress_us = rule["conditions"].value("suppress_s", int64_t{0}) * 1'000'000;
-      {
-        std::lock_guard lk(mu_);
-        auto& last = last_fire_us_[rule["id"].get<std::string>() + "|" + ev.camera_id];
-        if (last && suppress_us > 0 && at - last < suppress_us && at >= last) continue;
-        last = std::max(last, at);
-      }
+      auto& last = last_fire_us_[rule["id"].get<std::string>() + "|" + ev.camera_id];
+      if (last && suppress_us > 0 && at - last < suppress_us && at >= last) continue;
+      last = std::max(last, at);
       const json results = runRuleActions(rule["actions"]);
       if (!audit_) continue;
       auth::AuditEvent e;

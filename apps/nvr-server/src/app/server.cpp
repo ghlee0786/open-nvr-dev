@@ -364,7 +364,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   });
   events.setInsertListener([&sse, &rules](const nvr::dto::Event& ev) {
     sse.publishEvent(ev);
-    rules.onEvent(ev);
+    rules.push(ev);  // 넣기만 한다 — 평가는 엔진 작업 스레드
   });
   struct EventFeedGuard {
     nvr::store::EventIndex& e;
