@@ -179,6 +179,8 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
   // 부모가 있어야 하고, 자기 하위를 부모로 삼아 순환을 만들면 안 된다.
   auto checkRegion = [&d](const dto::Region& r) -> std::optional<std::string> {
     if (r.name.empty()) return "name 이 필요하다";
+    static const std::vector<std::string> kTypes = {"site", "building", "floor", "zone", "room"};
+    if (!r.type.empty() && !contains(kTypes, r.type)) return "type 은 site · building · floor · zone · room 중 하나다";
     if (r.parent_id.empty()) return std::nullopt;
     db::RegionRepo repo(*d.db);
     if (!repo.get(r.parent_id)) return "parent_id 지역이 없다";
@@ -213,7 +215,7 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
               else
                 repo.put(r);
               record(d, req, p, moved ? "region.move" : "region.update", r.id, {},
-                     {{"name", r.name}, {"parent_id", {old->parent_id, r.parent_id}}});
+                     {{"name", r.name}, {"type", r.type}, {"parent_id", {old->parent_id, r.parent_id}}});
               sendJson(res, 200, r);
             });
 
@@ -245,15 +247,30 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
     sendJson(res, 200, visibleGroup(d, p, std::move(*g)));
   });
 
+  // 중첩은 1단계(S11-02 · R8.3): 상위는 있는 최상위 그룹이어야 하고, 하위 그룹이 있는 그룹은 남의 하위가 될 수 없다(자기 자신도 안 됨).
+  auto checkGroup = [&d](const dto::Group& g) -> std::optional<std::string> {
+    if (g.name.empty()) return "name 이 필요하다";
+    if (g.parent_id.empty()) return std::nullopt;
+    if (g.parent_id == g.id) return "자기 자신을 상위 그룹으로 둘 수 없다";
+    db::GroupRepo repo(*d.db);
+    const auto parent = repo.get(g.parent_id);
+    if (!parent) return "parent_id 그룹이 없다";
+    if (!parent->parent_id.empty()) return "그룹 중첩은 1단계까지다(상위 그룹이 이미 하위 그룹이다)";
+    if (!d.db->query("SELECT 1 AS x FROM \"groups\" WHERE parent_id=? LIMIT 1", {g.id}).empty())
+      return "그룹 중첩은 1단계까지다(하위 그룹이 있는 그룹)";
+    return std::nullopt;
+  };
+
   api.route("POST", "/api/v1/groups", "group.manage",
-            [&d](const Request& req, Response& res, const auth::Principal& p) {
+            [&d, checkGroup](const Request& req, Response& res, const auth::Principal& p) {
               auto j = body(req);
               auto g = j.get<dto::Group>();
               if (g.id.empty()) g.id = newId();
-              if (g.name.empty()) return sendError(res, 400, "bad_request", "name 이 필요하다");
               db::GroupRepo repo(*d.db);
               if (repo.get(g.id)) return sendError(res, 409, "conflict", "이미 있는 그룹 id 다");
-              d.db->transaction([&](db::Database&) {
+              if (auto e = checkGroup(g)) return sendError(res, 400, "bad_request", *e);
+              // 하위 그룹으로 만들면 상위 그룹 규칙이 이 구성원에도 닿는다.
+              permWrite(d, d.auth->activeUsers(), [&] {
                 repo.put(g);
                 repo.setMembers(g.id, g.members);
               });
@@ -262,14 +279,14 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
             });
 
   api.route("PUT", "/api/v1/groups/:id", "group.manage",
-            [&d](const Request& req, Response& res, const auth::Principal& p) {
+            [&d, checkGroup](const Request& req, Response& res, const auth::Principal& p) {
               db::GroupRepo repo(*d.db);
               auto old = repo.get(req.path_params.at("id"));
               if (!old) return sendError(res, 404, "not_found", "그룹이 없다");
               auto j = body(req);
               auto g = merged(*old, j);
               g.id = old->id;
-              if (g.name.empty()) return sendError(res, 400, "bad_request", "name 이 필요하다");
+              if (auto e = checkGroup(g)) return sendError(res, 400, "bad_request", *e);
               permWrite(d, d.auth->activeUsers(), [&] {
                 repo.put(g);
                 if (j.contains("members")) repo.setMembers(g.id, g.members);
@@ -283,6 +300,9 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
               db::GroupRepo repo(*d.db);
               auto id = req.path_params.at("id");
               if (!repo.get(id)) return sendError(res, 404, "not_found", "그룹이 없다");
+              // 하위 그룹이 고아가 되지 않도록 — 먼저 하위 그룹을 최상위로 옮긴다(클라이언트 S11 이 그렇게 보낸다).
+              if (!d.db->query("SELECT 1 AS x FROM \"groups\" WHERE parent_id=? LIMIT 1", {id}).empty())
+                return sendError(res, 409, "conflict", "하위 그룹이 있는 그룹은 지울 수 없다");
               permWrite(d, d.auth->activeUsers(), [&] { repo.remove(id); });
               auditWrite(d, p, req, "group.delete", id);
               ok(res);

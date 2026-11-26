@@ -79,12 +79,14 @@ struct Camera {
 struct Region {
   std::string id, parent_id, name;
   int sort = 0;
+  std::string type;  // site · building · floor · zone · room · 빈 값(유형 없음) — S11-01
 };
 
 struct Group {
   std::string id, name;
   int sort = 0;
   std::vector<std::string> members;  // camera id
+  std::string parent_id;             // 상위 그룹(중첩 1단계) · 빈 값 = 최상위 — S11-02
 };
 
 // PRD R8.3

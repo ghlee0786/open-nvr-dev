@@ -100,6 +100,25 @@ TEST_F(PermissionTest, GroupRuleAppliesToMembers) {
   EXPECT_EQ(eval_.cameraPerms(p, "cam_c"), 0u);
 }
 
+// 그룹 범위는 그 그룹과 하위 그룹 1단계(R8.3): gp ⊃ g(cam_d) ⊃ gg(cam_c — 저장소로 억지로 만든 둘째 단계).
+// gp 규칙은 g 의 구성원에 닿고 gg 에는 닿지 않는다. g 규칙은 자기 하위 gg 에 닿는다. 상위 그룹 거부도 하위 그룹 구성원에 닿는다.
+TEST_F(PermissionTest, GroupRuleCoversOneLevelOfSubgroups) {
+  db::GroupRepo groups(*db_);
+  groups.put({"gp", "상위", 0, {}});
+  groups.put({"g", "그룹", 0, {}, "gp"});
+  groups.put({"gg", "손자", 0, {}, "g"});
+  groups.setMembers("gg", {"cam_c"});
+  auto top = principal({profile({{"group", "gp", perm::LIVE, 0}})});
+  EXPECT_EQ(eval_.cameraPerms(top, "cam_d"), perm::LIVE);  // 하위 그룹 g 의 구성원
+  EXPECT_EQ(eval_.cameraPerms(top, "cam_c"), 0u);          // 두 단계 아래
+  auto child = principal({profile({{"group", "g", perm::LIVE, 0}})});
+  EXPECT_EQ(eval_.cameraPerms(child, "cam_d"), perm::LIVE);
+  EXPECT_EQ(eval_.cameraPerms(child, "cam_c"), perm::LIVE);  // 자기 하위 1단계
+  auto deny = principal({profile({{"all", "", perm::LIVE, 0}, {"group", "gp", 0, perm::LIVE}})});
+  EXPECT_EQ(eval_.cameraPerms(deny, "cam_d"), 0u);
+  EXPECT_EQ(eval_.cameraPerms(deny, "cam_c"), perm::LIVE);
+}
+
 TEST_F(PermissionTest, PlaybackLimitHours) {
   int64_t now = nvr::nowUs();
   auto limited = principal({profile({{"all", "", perm::LIVE | perm::PLAYBACK, 0}}, 72)});

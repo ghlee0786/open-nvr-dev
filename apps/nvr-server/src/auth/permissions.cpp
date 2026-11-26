@@ -29,8 +29,14 @@ PermissionEvaluator::Scope PermissionEvaluator::scopeOf(const std::string& camer
     auto parent = db_.query("SELECT parent_id FROM regions WHERE id=?", {region});
     region = parent.empty() ? nlohmann::json(nullptr) : parent[0]["parent_id"];
   }
-  for (const auto& g : db_.query("SELECT group_id FROM group_members WHERE camera_id=?", {camera_id}))
+  // 그룹 규칙은 그 그룹과 하위 그룹 1단계(R8.3) — 카메라 쪽에서 보면 자기 그룹과 그 바로 위 그룹이 맞는 대상이다.
+  for (const auto& g : db_.query("SELECT m.group_id, g.parent_id FROM group_members m LEFT JOIN \"groups\" g ON g.id=m.group_id "
+                                 "WHERE m.camera_id=?",
+                                 {camera_id})) {
     s.groups.push_back(g["group_id"].get<std::string>());
+    if (g["parent_id"].is_string() && !g["parent_id"].get<std::string>().empty())
+      s.groups.push_back(g["parent_id"].get<std::string>());
+  }
   return s;
 }
 

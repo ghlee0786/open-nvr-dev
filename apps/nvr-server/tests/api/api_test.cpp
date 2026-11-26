@@ -697,6 +697,45 @@ TEST_F(ApiTest, WriteGuardRejectsWritesWith503) {
   EXPECT_EQ(call("POST", "/api/v1/regions", admin_, {{"name", "본관동"}}).status, 201);
 }
 
+// S11: 지역 유형(정해진 다섯 값 · 빈 값) · 그룹 중첩 1단계(없는 상위 · 자기 자신 · 하위의 하위 · 하위 있는 그룹을 하위로 → 400,
+// 하위 있는 그룹 삭제 → 409, 최상위로 옮긴 뒤 삭제 200). 하위 그룹으로 옮기면 상위 그룹 규칙이 그 구성원에 닿는다.
+TEST_F(ApiTest, RegionTypeAndOneLevelGroupNesting) {
+  auto a = call("POST", "/api/v1/regions", admin_, {{"name", "본관"}, {"type", "building"}});
+  ASSERT_EQ(a.status, 201) << a.body.dump();
+  const std::string a_id = a.body["id"];
+  EXPECT_EQ(call("GET", "/api/v1/regions/" + a_id, admin_).body["type"], "building");
+  EXPECT_EQ(call("POST", "/api/v1/regions", admin_, {{"name", "x"}, {"type", "planet"}}).status, 400);
+  EXPECT_EQ(call("PUT", "/api/v1/regions/" + a_id, admin_, {{"type", "floor"}}).body["type"], "floor");
+  EXPECT_EQ(call("PUT", "/api/v1/regions/" + a_id, admin_, {{"type", ""}}).body["type"], "");
+
+  const std::string cam = createCamera("cam_grp", a_id);
+  const std::string top = call("POST", "/api/v1/groups", admin_, {{"name", "상위"}}).body["id"];
+  const std::string mid = call("POST", "/api/v1/groups", admin_, {{"name", "하위"}, {"parent_id", top}}).body["id"];
+  ASSERT_FALSE(mid.empty());
+  EXPECT_EQ(call("GET", "/api/v1/groups/" + mid, admin_).body["parent_id"], top);
+  EXPECT_EQ(call("POST", "/api/v1/groups", admin_, {{"name", "n"}, {"parent_id", "no-such"}}).status, 400);
+  EXPECT_EQ(call("POST", "/api/v1/groups", admin_, {{"name", "n"}, {"parent_id", mid}}).status, 400);  // 둘째 단계
+  EXPECT_EQ(call("PUT", "/api/v1/groups/" + top, admin_, {{"parent_id", top}}).status, 400);           // 자기 자신
+  const std::string other = call("POST", "/api/v1/groups", admin_, {{"name", "다른"}}).body["id"];
+  EXPECT_EQ(call("PUT", "/api/v1/groups/" + top, admin_, {{"parent_id", other}}).status, 400);  // 하위가 있는 그룹
+  EXPECT_EQ(call("DELETE", "/api/v1/groups/" + top, admin_).status, 409);
+
+  // 상위 그룹 규칙 → 하위 그룹 구성원
+  ASSERT_EQ(call("PUT", "/api/v1/groups/" + mid + "/members", admin_, json::array({cam})).status, 200);
+  const auto role = call("POST", "/api/v1/roles", admin_,
+                         {{"name", "그룹 보기"},
+                          {"camera_rules", {{{"scope", "group"}, {"target", top}, {"allow", perm::LIVE}, {"deny", 0}}}}});
+  ASSERT_EQ(role.status, 201) << role.body.dump();
+  const std::string viewer = userWithRoles("grpview", {role.body["id"].get<std::string>()});
+  ASSERT_FALSE(viewer.empty());
+  EXPECT_EQ(call("GET", "/api/v1/cameras/" + cam, viewer).status, 200);
+  // 최상위로 옮기면 닿지 않는다 · 그 뒤 상위 그룹 삭제 가능
+  ASSERT_EQ(call("PUT", "/api/v1/groups/" + mid, admin_, {{"parent_id", ""}}).status, 200);
+  EXPECT_EQ(call("GET", "/api/v1/groups/" + mid, admin_).body["parent_id"], "");
+  EXPECT_NE(call("GET", "/api/v1/cameras/" + cam, viewer).status, 200);
+  EXPECT_EQ(call("DELETE", "/api/v1/groups/" + top, admin_).status, 200);
+}
+
 TEST_F(ApiTest, RegionsGroupsUsersRolesCrud) {
   auto a = call("POST", "/api/v1/regions", admin_, {{"name", "본관동"}});
   ASSERT_EQ(a.status, 201);
