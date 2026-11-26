@@ -9,6 +9,8 @@
 
 #include "db/repos.h"
 #include "nvrcore/log.h"
+#include "nvrcore/time.h"
+#include "nvrcore/uuid.h"
 #include "record/paths.h"
 #include "record/volume_marker.h"
 
@@ -67,7 +69,15 @@ void StorageManager::enforce(int64_t now_us) {
   std::map<int64_t, int> key_users;
   for (const auto& f : files) ++key_users[f.key_id];
 
+  // 「파일 없음」(표식은 맞는데 사람이 rec 하위 폴더를 지운 등)이면 행을 지우지 않는다 — 지워도 공간이 늘지 않아 사용률
+  // 반복이 그 볼륨의 행을 모두 지우고 DEK 를 파기하게 된다. 파일마다 한 번 경보한다(리뷰 n6).
+  std::vector<int64_t> missing;
   auto erase = [&](const store::FileRow& f, const char* reason) {
+    std::error_code ex;
+    if (!fs::exists(fromUtf8(f.path), ex)) {
+      if (reported_missing_.insert(f.id).second) missing.push_back(f.id);
+      return false;
+    }
     // 파일을 지우는 도중에 죽어도 다음 시작의 reconcile 이 deleting 행을 마저 지운다.
     index_.markDeleting(f.id);
     std::error_code ec;
@@ -75,12 +85,13 @@ void StorageManager::enforce(int64_t now_us) {
     index_.deleteFile(f.id);
     nvr::log::json({{"audit", "rec.delete"}, {"cam", f.camera_id}, {"file_id", f.id}, {"start_us", f.start_us},
                     {"end_us", f.end_us}, {"reason", reason}});
-    if (--key_users[f.key_id] > 0) return;
+    if (--key_users[f.key_id] > 0) return true;
     if (auto key = index_.keyById(f.key_id)) {
       keys_.shred(key->camera_id, key->day);
       nvr::log::json({{"level", "warn"}, {"audit", "crypto.shred"}, {"cam", key->camera_id}, {"day", key->day},
                       {"key_id", key->id}, {"reason", reason}});
     }
+    return true;
   };
 
   // offline · drained 볼륨과 표식이 없거나 다른 볼륨 것인(마운트가 빠진 · 바뀐) 볼륨의 파일은 지우지 않는다 — 파일이 없어
@@ -108,10 +119,10 @@ void StorageManager::enforce(int64_t now_us) {
       it = retention.emplace(f.camera_id, c ? c->recording.retention_days : nvr::dto::RecordingSettings{}.retention_days)
                .first;
     }
-    if (attached.count(f.volume_id) && deletable(f) && it->second > 0 && f.end_us < now_us - it->second * kDayUs)
-      erase(f, "retention");
-    else
-      kept.push_back(f);
+    if (attached.count(f.volume_id) && deletable(f) && it->second > 0 && f.end_us < now_us - it->second * kDayUs &&
+        erase(f, "retention"))
+      continue;
+    kept.push_back(f);
   }
 
   // ② 볼륨 사용률 — 가장 오래된 파일부터 하나씩 지우며 다시 잰다.
@@ -119,8 +130,26 @@ void StorageManager::enforce(int64_t now_us) {
     if (!attached.count(v.id)) continue;
     for (const auto& f : purgeCandidates(kept, v.id)) {
       if (!overLimit(v)) break;
-      erase(f, "volume_full");
+      if (!erase(f, "volume_full")) break;  // 파일이 없으면 공간이 늘지 않는다 — 이 볼륨은 더 지우지 않는다
     }
+  }
+
+  if (missing.empty()) return;
+  nlohmann::json listed = nlohmann::json::array();
+  for (size_t i = 0; i < missing.size() && i < 20; ++i) listed.push_back(missing[i]);
+  const nlohmann::json data = {{"count", missing.size()}, {"files", listed}, {"reason", "file_missing"}};
+  nvr::log::json({{"level", "error"}, {"event", "storage.file_missing"}, {"detail", data}});
+  try {
+    nvr::dto::Event ev;
+    ev.id = nvr::Uuid::generate().str();
+    ev.type = "storage.file_missing";
+    ev.severity = 3;
+    ev.start_us = ev.end_us = now_us;
+    ev.source = "storage";
+    ev.data = data;
+    index_.events().insert(ev);
+  } catch (const std::exception& e) {
+    nvr::log::json({{"level", "error"}, {"event", "storage.file_missing_report_failed"}, {"error", e.what()}});
   }
 }
 

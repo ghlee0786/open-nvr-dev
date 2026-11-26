@@ -2,6 +2,7 @@
 // 보존 · 파기(PRD R2.3 "보존", 계약 7). 파일 단위로 지우고(O(1)), 그날의 파일이 다 지워지면 DEK 를 지워
 // 남은 사본(백업 등)까지 복호화할 수 없게 한다(crypto-shredding).
 #include <cstdint>
+#include <set>
 #include <string>
 
 #include "db/database.h"
@@ -41,6 +42,7 @@ class StorageManager {
   db::Database& db_;
   auth::AuditLog* audit_;
   std::string node_;
+  std::set<int64_t> reported_missing_;  // 「파일 없음」 경보를 이미 낸 파일
 };
 
 }  // namespace nvr::server::record

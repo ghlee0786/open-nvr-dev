@@ -3,9 +3,13 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <fstream>
+#include <thread>
 
 #include "nvrcore/time.h"
+#include "record/paths.h"
 #include "record/recorder.h"
 #include "record/storage_manager.h"
 #include "record/volume_marker.h"
@@ -377,4 +381,70 @@ TEST(VolumePresence, AcceptRefusesMissingPathAndKeepsRowsWhenMarkerCannotBeWritt
   EXPECT_EQ(volumeState(env), "offline");
   for (const auto& f : r.files) EXPECT_FALSE(env.index->segmentsOfFile(f.id).empty()) << f.id;
   rec.stop();
+}
+
+// 받아들이기는 행이 많아도 녹화기 잠금을 쥐고 정리하지 않는다 — 그동안 다른 볼륨 카메라의 프레임 넣기가 막히지 않는다(리뷰 M6).
+TEST(VolumePresence, AcceptDoesNotBlockRecordingOnOtherVolumes) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  const fs::path vol2 = env.tmp.path() / "vol1";
+  env.index->ensureVolume(env.vol, "record");
+  const int64_t id2 = env.index->ensureVolume(vol2, "record");
+  fs::create_directories(vol2);  // 교체한 빈 디스크
+  constexpr int kRows = 2000;
+  env.sql("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<" + std::to_string(kRows) +
+          ") INSERT INTO rec_files(id,camera_id,stream,volume_id,path,key_id,day,start_us,end_us,size,state,locked) "
+          "SELECT 100000+i,'cam-gone',0," + std::to_string(id2) + ",'" + nvr::server::record::utf8Path(vol2) +
+          "/rec/x/'||i||'.nvb',1,'20261001',i,i+1,4096,'closed',0 FROM n");
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol, vol2}, env.node});
+  rec.start();
+  ASSERT_EQ(env.index->volumes()[1].state, "offline");
+  rec.onStreamInfo(cam, 0, h264Params());
+
+  std::atomic<bool> done{false};
+  nvr::server::record::VolumeAcceptResult res;
+  std::chrono::steady_clock::duration accept_took{};
+  std::thread t([&] {
+    const auto t0 = std::chrono::steady_clock::now();
+    res = rec.acceptVolume(id2);
+    accept_took = std::chrono::steady_clock::now() - t0;
+    done = true;
+  });
+  const int64_t base = pastStartUs(3600 * kSec, 600 * kSec);
+  std::chrono::steady_clock::duration worst{};
+  for (int i = 0; !done; ++i) {
+    const auto t0 = std::chrono::steady_clock::now();
+    rec.onFrame(cam, 0, h264Frame(base + int64_t{i} * kSec / 30, i % 30 == 0));
+    worst = std::max(worst, std::chrono::steady_clock::now() - t0);
+    std::this_thread::yield();
+  }
+  t.join();
+  rec.stop();
+  EXPECT_EQ(res.lost, kRows);
+  EXPECT_EQ(res.lost_files.size(), nvr::server::record::VolumeAcceptResult::kListedFiles);
+  // 프레임 넣기가 받아들이기 시간 내내 막혔다면 worst ≈ accept_took 이다.
+  EXPECT_LT(worst * 4, accept_took) << "worst " << std::chrono::duration_cast<std::chrono::milliseconds>(worst).count()
+                                     << " ms · accept " << std::chrono::duration_cast<std::chrono::milliseconds>(accept_took).count() << " ms";
+  EXPECT_EQ(env.index->volumes()[1].state, "active");
+}
+
+// 보존은 「파일 없음」(표식은 맞는데 파일이 사라짐)이면 행을 지우지 않고 그 볼륨 정리를 멈추며 파일마다 한 번 경보한다
+// — 공간이 늘지 않아 그 볼륨의 행을 모두 지우고 DEK 를 파기하지 않게(리뷰 n6).
+TEST(VolumePresence, RetentionKeepsRowsWhoseFileIsMissingAndAlertsOnce) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  const auto r = recordTwo(env, cam);
+  env.sql("UPDATE rec_files SET locked=0");
+  ASSERT_TRUE(fs::remove(fromUtf8(r.files[0].path)));
+  env.sql("UPDATE volumes SET max_use_pct=0, reserve_gb=0");
+  StorageManager sm(*env.index, *env.keys, *env.nvrdb, nullptr, env.node.str());
+  sm.enforce(nvr::nowUs());
+  sm.enforce(nvr::nowUs());
+  EXPECT_EQ(env.index->files().size(), 2u);
+  EXPECT_TRUE(fs::exists(fromUtf8(r.files[1].path)));
+  EXPECT_TRUE(env.index->keyFor(cam, nvr::dayOf(r.t)));
+  const auto evs = volumeEvents(env, "storage.file_missing");
+  ASSERT_EQ(evs.size(), 1u);
+  EXPECT_EQ(evs[0].data["count"], 1);
+  EXPECT_EQ(evs[0].data["files"], nlohmann::json::array({r.files[0].id}));
 }

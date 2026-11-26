@@ -35,8 +35,9 @@ struct RecorderOptions {
 
 // 교체한 디스크를 그 볼륨으로 받아들인 결과
 struct VolumeAcceptResult {
+  static constexpr size_t kListedFiles = 20;
   int lost = 0;                     // 파일이 없어 타임라인 · 재생에서 뺀(세그먼트를 지운) 행 — 행 자체는 남긴다
-  std::vector<int64_t> lost_files;  // 그 행의 file_id
+  std::vector<int64_t> lost_files;  // 그 행의 file_id(앞 kListedFiles 개만)
   int kept_locked = 0;              // 파일이 없지만 증거 잠금이라 그대로 둔 행
 };
 

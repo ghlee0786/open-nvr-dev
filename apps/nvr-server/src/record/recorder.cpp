@@ -93,8 +93,9 @@ struct Recorder::Volume {
   fs::path path;
   int64_t id = 0;
   bool online = true;
-  // 쓰기 스레드만 만진다: 실행 중 표식 확인 결과와 그 시각
-  bool marker_ok = true;
+  bool accepting = false;  // acceptVolume 이 잠금 밖에서 정리하는 중(mu_ 로 지킨다)
+  // 실행 중 표식 확인 결과(다른 쓰기 스레드도 읽는다)와 그 시각(쓰기 스레드만)
+  std::atomic<bool> marker_ok{true};
   int64_t marker_checked_us = 0;
   std::vector<int64_t> abandoned;  // 쓰다 버린 파일(state open) — 쓰기 스레드만 만진다
   std::mutex mu;
@@ -221,35 +222,52 @@ bool Recorder::volumeUsable(Volume& v) {
 }
 
 VolumeAcceptResult Recorder::acceptVolume(int64_t volume_id) {
-  std::lock_guard lk(mu_);
-  Volume* v = nullptr;
-  for (auto& o : volumes_)
-    if (o->id == volume_id) v = o.get();
-  if (!v) throw std::out_of_range("녹화기의 볼륨이 아니다");
   const std::string node = opts_.node.str();
-  const auto marker = readVolumeMarker(v->path);
-  const VolumeMarker mine{v->id, node};
-  if (v->online && marker == mine) throw std::logic_error("이미 쓰고 있는 볼륨이다");
-  if (marker && !(marker == mine))
-    throw std::logic_error("다른 볼륨 · 다른 노드의 표식이 있는 디스크다 — 그 디스크를 이 볼륨으로 받아들이지 않는다");
-  std::error_code ec;
-  if (!fs::is_directory(v->path, ec))
-    throw std::logic_error("볼륨 경로가 없다(마운트가 빠졌다) — 디스크를 붙인 뒤 받아들인다");
+  const VolumeMarker mine{volume_id, node};
+  Volume* v = nullptr;
+  {
+    // 확인과 「받아들이는 중」 표시만 잠금 안에서 — 파일 확인 · 세그먼트 정리는 오래 걸릴 수 있어 잠금 밖에서 한다(그동안
+    // 다른 카메라의 녹화 큐 · 같은 수집 콜백의 라이브가 멈추지 않게, 리뷰 M6).
+    std::lock_guard lk(mu_);
+    for (auto& o : volumes_)
+      if (o->id == volume_id) v = o.get();
+    if (!v) throw std::out_of_range("녹화기의 볼륨이 아니다");
+    const auto marker = readVolumeMarker(v->path);
+    if (v->online && marker == mine) throw std::logic_error("이미 쓰고 있는 볼륨이다");
+    if (v->accepting) throw std::logic_error("이미 받아들이는 중이다");
+    if (marker && !(marker == mine))
+      throw std::logic_error("다른 볼륨 · 다른 노드의 표식이 있는 디스크다 — 그 디스크를 이 볼륨으로 받아들이지 않는다");
+    std::error_code ec;
+    if (!fs::is_directory(v->path, ec))
+      throw std::logic_error("볼륨 경로가 없다(마운트가 빠졌다) — 디스크를 붙인 뒤 받아들인다");
+    v->accepting = true;
+  }
+  struct Done {
+    Recorder* r;
+    Volume* v;
+    ~Done() {
+      std::lock_guard lk(r->mu_);
+      v->accepting = false;
+    }
+  } done{this, v};
   // 표식을 먼저 쓴다 — 쓰지 못하면(std::runtime_error) 행을 바꾸지 않는다.
   writeVolumeMarker(v->path, v->id, node);
   VolumeAcceptResult out;
+  std::error_code ec;
   for (const auto& f : index_.files()) {
     if (f.volume_id != volume_id || fs::exists(fromUtf8(f.path), ec)) continue;
     if (f.locked) {
       ++out.kept_locked;
       continue;
     }
-    // 파일이 없는 녹화는 타임라인 · 재생에서 뺀다(세그먼트 · span). 행은 감사 흔적으로 남기고 보존이 나중에 지운다.
+    // 파일이 없는 녹화는 타임라인 · 재생에서 뺀다(세그먼트 · span — 파일마다 따로 커밋해 녹화 커밋이 사이에 낀다). 행은 감사
+    // 흔적으로 남기고 보존이 나중에 지운다.
     index_.dropSegments(f.id);
-    out.lost_files.push_back(f.id);
+    if (out.lost_files.size() < VolumeAcceptResult::kListedFiles) out.lost_files.push_back(f.id);
     ++out.lost;
   }
   index_.setVolumeState(v->id, "active", nvr::nowUs());
+  std::lock_guard lk(mu_);
   v->marker_ok = true;
   v->marker_checked_us = 0;
   if (!v->online) {

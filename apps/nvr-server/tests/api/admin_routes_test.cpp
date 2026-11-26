@@ -654,6 +654,7 @@ TEST_F(AdminRoutesTest, StorageVolumeAcceptOverRest) {
       EXPECT_EQ(row["detail"]["reason"], "디스크 교체");
       EXPECT_EQ(row["detail"]["lost"]["reason"], "missing_after_volume_replace");
       EXPECT_EQ(row["detail"]["lost"]["files"], json::array({fid}));
+      EXPECT_EQ(row["detail"]["lost"]["count"], 1);
     }
     if (row["result"] == "denied") ++denied;
   }

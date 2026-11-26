@@ -152,7 +152,7 @@ void registerStorageRoutes(ApiServer& api, RouteContext& d) {
       return sendError(res, 500, "internal", "볼륨 표식을 쓸 수 없다", {{"reason", "marker_write_failed"}});
     }
     const json detail = {{"reason", reason},
-                         {"lost", {{"files", r.lost_files}, {"reason", "missing_after_volume_replace"}}},
+                         {"lost", {{"count", r.lost}, {"files", r.lost_files}, {"reason", "missing_after_volume_replace"}}},
                          {"kept_locked", r.kept_locked},
                          {"before", before->state}};
     auditAdmin(d, req, p, "storage.volume_accept", before->path, "ok", "", detail);
