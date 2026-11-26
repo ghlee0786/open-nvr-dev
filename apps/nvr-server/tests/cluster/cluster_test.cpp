@@ -1901,4 +1901,34 @@ TEST(ClusterGate, HoldRewriteErrorIsClassified) {
   EXPECT_EQ(ClusterService::classifyHoldRewriteError(std::runtime_error("nvr.db step: database is locked")), E::Retry);
 }
 
+// 재리뷰2 MINOR: 지나가는 오류로 분류된 재기록 실패(여기서는 datatype mismatch — 제약 위반이 아니다)가 계속되면 승격이 조용히
+// 되풀이된다 — 연속 promote_blocked_rounds 바퀴면 감사 cluster.promote_blocked 한 번 · status promote_blocked{reason, since_us}.
+TEST_F(ClusterTest, RepeatedPromoteFailureIsShownAsPromoteBlocked) {
+  tweak_ = [](cluster::ClusterConfig& c) { c.promote_blocked_rounds = 2; };
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitSynced());
+  EXPECT_EQ(cluster::ClusterConfig{}.promote_blocked_rounds, 5);
+  const json entry = {{"seq", 100000}, {"epoch", 1}, {"ts_us", 1}, {"table", "epoch_history"}, {"op", "upsert"},
+                      {"pk", {{"epoch", "x"}}}, {"json", {{"epoch", "x"}, {"node_id", "n"}, {"start_seq", 0}, {"started_us", 1}, {"reason", "r"}}},
+                      {"class", "security"}};
+  const std::string text = "nvr-hold/1/100000|" + json::array({entry}).dump();
+  const json body = {{"node", "node-a"}, {"epoch", 1}, {"seq", 100000},
+                     {"blob", nvr::base64Encode(std::vector<uint8_t>(text.begin(), text.end()))}};
+  ASSERT_EQ(peertest::peerCall(pki_.tls("node-a"), witness_.port, kWitnessId, "POST", "/api/v1/witness/hold", body.dump()).status, 200);
+  EXPECT_TRUE(b_.cluster->status()["promote_blocked"].is_null());
+  a_.down();
+  ASSERT_TRUE(waitFor([&] { return b_.cluster->status()["promote_blocked"].is_object(); }, std::chrono::milliseconds(30000)))
+      << b_.cluster->status().dump();
+  const json blocked = b_.cluster->status()["promote_blocked"];
+  EXPECT_NE(blocked["reason"].get<std::string>().find("mismatch"), std::string::npos) << blocked.dump();
+  EXPECT_GT(blocked["since_us"].get<int64_t>(), 0);
+  EXPECT_FALSE(b_.active());
+  // 다음 실패 바퀴에도 since_us 그대로 · 감사는 한 번
+  const int64_t epoch_now = b_.cluster->epoch();
+  ASSERT_TRUE(waitFor([&] { return b_.cluster->epoch() > epoch_now; }, std::chrono::milliseconds(30000)));
+  EXPECT_EQ(b_.cluster->status()["promote_blocked"]["since_us"], blocked["since_us"]);
+  std::lock_guard lk(b_.mu);
+  EXPECT_EQ(std::count(b_.audits.begin(), b_.audits.end(), std::string("cluster.promote_blocked")), 1);
+}
+
 }  // namespace
