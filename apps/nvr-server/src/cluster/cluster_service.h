@@ -179,6 +179,8 @@ class ClusterService {
  public:
   // 반동기 증인 보관함 요청의 시간 초과 = 마감까지 남은 시간(ms, 올림). 남은 시간이 없으면 0(요청하지 않는다).
   static int holdTimeoutMs(std::chrono::steady_clock::duration remaining);
+  // 증인 클라이언트(없으면 null) — 진단 · 시험
+  const WitnessClient* witnessClient() const { return witness_.get(); }
 
  private:
   // 돌아온 노드: 새 Active 의 epoch_history 갈래점 뒤 · 내 옛 epoch 의 로컬 항목(꼬리)을 conflict 대장에 올린다. 못 올리면 던진다

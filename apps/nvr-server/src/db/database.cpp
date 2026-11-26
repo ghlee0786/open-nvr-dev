@@ -244,6 +244,10 @@ std::string Database::classify(const std::string& table, const std::string& op, 
   auto set = [&](const char* col) { return row_or_pk.is_object() && row_or_pk.contains(col) && !row_or_pk[col].is_null(); };
   bool security = kSecurityTables.count(table) > 0;
   if (table == "sessions") security = op == "delete" || set("revoked_us") || set("locked_us");
+  // 실패 계수만 올리는 쓰기 · 잠금 해제는 접근을 줄이지 않는다 — 잠그는 쓰기만(계정 존재가 응답으로 드러나지 않게, 카드 A)
+  if (table == "user_lockout")
+    security = op != "delete" && set("locked_until_us") && row_or_pk["locked_until_us"].is_number() &&
+               row_or_pk["locked_until_us"].get<int64_t>() > 0;
   if (table == "settings")
     security = set("key") && row_or_pk["key"].is_string() && kSecuritySettings.count(row_or_pk["key"].get<std::string>()) > 0;
   return security ? "security" : "normal";

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -98,6 +99,8 @@ class WitnessClient {
   WitnessHoldReply hold(const std::string& node, int64_t epoch, int64_t seq, const std::vector<uint8_t>& blob,
                         int timeout_ms = 0);
   WitnessHolds holds(int64_t after_seq, int limit = 1000);
+  // 마지막 hold 요청이 기다린 시간 초과(ms) — 진단 · 시험
+  int lastHoldTimeoutMs() const { return last_hold_timeout_ms_; }
 
  private:
   WitnessLease lease(const nlohmann::json& body);
@@ -105,6 +108,7 @@ class WitnessClient {
   std::string base_, node_;
   PeerTls tls_;
   int timeout_ms_;
+  std::atomic<int> last_hold_timeout_ms_{0};
 };
 
 }  // namespace nvr::server::cluster

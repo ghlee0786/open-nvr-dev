@@ -774,6 +774,7 @@ LoginResult AuthService::login(const LoginAttempt& a) {
   } run_after{this, after};
   // 잠금을 쥔 채 쓰지 않고 바깥 트랜잭션 하나로 — 보안 쓰기의 커밋 훅(반동기)이 잠금 밖에서 돈다(카드 A)
   LoginResult result;
+  try {
   db_.transaction([&](db::Database&) { result = [&]() -> LoginResult {
   const int64_t t = now();
   if (!u) {
@@ -870,6 +871,17 @@ LoginResult AuthService::login(const LoginAttempt& a) {
   out.password_expired = changed_us > 0 && t - changed_us > int64_t{pol.password_max_age_days} * 86400 * kUsPerSec;
   return out;
   }(); });
+  } catch (const db::ReplicationPending&) {
+    // 로컬엔 이미 커밋됐다. 실패 길(계수 · 잠금)은 원래 결과 그대로 — 504 가 계정 존재를 드러내지 않게(리뷰2 M1).
+    if (!result) return result;
+    // 성공 길: 토큰을 건네지 못하므로 그 세션을 지운다 — 고아 세션이 session_limit 에 세어지지 않게(리뷰2 MINOR ①)
+    try {
+      for (const auto& r : db_.query("SELECT session_id FROM sessions WHERE token_hash=?", {tokenHash(result.token)}))
+        db_.remove("sessions", {{"session_id", r["session_id"]}});
+    } catch (const db::ReplicationPending&) {
+    }
+    throw;
+  }
   return result;
 }
 
