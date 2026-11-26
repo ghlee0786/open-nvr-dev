@@ -490,6 +490,7 @@ QWidget* AlarmConsole::buildToast() {
   row->setContentsMargins(m::kSpaceLg, m::kSpaceSm, m::kSpaceLg, m::kSpaceSm);
   toast_label_ = new SymLabel(QStringLiteral("check-circle-fill"), QStringLiteral("okt"), QString(), m::kTextSm, toast_band_);
   toast_label_->setObjectName(QStringLiteral("S16-toast-text"));
+  toast_label_->textLabel()->setTextFormat(Qt::PlainText);  // 담당자 이름 등 서버 값이 든다
   toast_label_->textLabel()->setFont(ui::uiFontF(m::kTextHelp));
   row->addWidget(toast_label_);
   row->addStretch(1);
