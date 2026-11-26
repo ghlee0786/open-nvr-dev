@@ -531,6 +531,19 @@ TEST_F(ClusterTest, StandbyLocalWritesStayOutOfOplog) {
   EXPECT_EQ(b_.cluster->status()["replication"]["snapshots"].get<int>(), snaps);
 }
 
+// 리뷰2 M1 — 쓰기 가드를 지난 요청의 트랜잭션이 Fenced 로 바뀐 뒤 돌아도 oplog 에 남는다(행만 바뀌고 흔적이 사라지지
+// 않게 — 반동기 확인(C6)이 그 seq 로 504 를 낸다). 기록을 빼는 것은 따르는 상태(Standby · Syncing · Candidate)뿐.
+TEST_F(ClusterTest, FencedNodeStillRecordsLocalWrites) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  witness_.down();
+  b_.down();
+  ASSERT_TRUE(waitFor([&] { return a_.state() == State::Fenced; }));
+  const int64_t n = a_.db->lastSeq();
+  a_.db->upsert("cameras", camera("cam-f", "격리 중 쓰기"));
+  EXPECT_EQ(a_.db->lastSeq(), n + 1);  // 항목이 남는다
+  EXPECT_EQ(a_.db->oplogAfter(n, 1).at(0).table, "cameras");
+}
+
 TEST_F(ClusterTest, LeaseVoteRejectsBadRequests) {
   ASSERT_NO_FATAL_FAILURE(makeNodes());
   const auto as_a = pki_.tls("node-a");
