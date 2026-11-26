@@ -44,6 +44,7 @@ api GET /api/v1/system/version
 api GET /api/v1/users
 api GET /api/v1/users/:id
 api GET /api/v1/users/:id/effective
+api GET /api/v1/users/:id/sessions
 api POST /api/v1/audit/inspections
 api POST /api/v1/audit/verify
 api POST /api/v1/auth/activity
