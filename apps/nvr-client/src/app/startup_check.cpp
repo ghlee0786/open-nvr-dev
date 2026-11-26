@@ -25,23 +25,24 @@ QString joinFailures(const integrity::Report& r) {
   return out.join(QStringLiteral(" · "));
 }
 
-// 기계 설정의 프로파일(없거나 읽지 못하면 standard, 모르는 값은 설정 오류 — 거부)
-std::optional<Profile> machineProfile() {
+QString machineConfigPath() {
 #ifdef _WIN32
-  const QString path = qEnvironmentVariable("ProgramData") + QStringLiteral("/OpenNVR/Client/client-machine.json");
+  return qEnvironmentVariable("ProgramData") + QStringLiteral("/OpenNVR/Client/client-machine.json");
 #else
-  const QString path = QStringLiteral("/etc/opennvr/client-machine.json");
+  return QStringLiteral("/etc/opennvr/client-machine.json");
 #endif
-  QFile f(path);
-  if (!f.open(QIODevice::ReadOnly)) return Profile::Standard;
-  const nlohmann::json j = nlohmann::json::parse(f.readAll().toStdString(), nullptr, false);
-  if (!j.is_object() || !j.contains("product") || !j["product"].is_object() || !j["product"].contains("profile"))
-    return Profile::Standard;
-  const auto& v = j["product"]["profile"];
-  return v.is_string() ? integrity::parseProfile(v.get<std::string>()) : std::nullopt;
 }
 
 }  // namespace
+
+std::optional<Profile> machineProfileFrom(const QString& path) {
+  QFile f(path);
+  if (!f.open(QIODevice::ReadOnly)) return Profile::Standard;
+  const nlohmann::json j = nlohmann::json::parse(f.readAll().toStdString(), nullptr, false);
+  if (!j.is_object() || !j.contains("profile")) return Profile::Standard;
+  const auto& v = j["profile"];
+  return v.is_string() ? integrity::parseProfile(v.get<std::string>()) : std::nullopt;
+}
 
 StartupCheck judgeStartup(bool kc_ok, bool manifest_found, bool require_manifest, const integrity::Report& report,
                           Profile profile) {
@@ -61,9 +62,9 @@ StartupCheck judgeStartup(bool kc_ok, bool manifest_found, bool require_manifest
 
 StartupCheck runStartupCheck() {
   const bool kc_ok = kc_init() == KC_OK;
-  const std::optional<Profile> profile = machineProfile();
+  const std::optional<Profile> profile = machineProfileFrom(machineConfigPath());
   if (!profile)
-    return {StartupCheck::Result::Refuse, QStringLiteral("기계 설정(client-machine.json)의 product.profile 값을 모릅니다")};
+    return {StartupCheck::Result::Refuse, QStringLiteral("기계 설정(client-machine.json)의 profile 값을 모릅니다")};
   fs::path dir = QCoreApplication::applicationDirPath().toStdWString();
   if (!fs::exists(dir / integrity::kManifestFile) && fs::exists(dir.parent_path() / integrity::kManifestFile))
     dir = dir.parent_path();

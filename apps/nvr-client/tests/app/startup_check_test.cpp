@@ -1,4 +1,5 @@
 // 시동 자체시험(R21.7 · R21.8) — 판정표와 「거부면 로그인 화면에서 멈춤」.
+#include <QFile>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QTest>
@@ -76,4 +77,25 @@ TEST(StartupCheck, RefusedStartupBlocksSignIn) {
   EXPECT_TRUE(submit->isEnabled());
   submit->click();
   EXPECT_EQ(sign.count(), 1);
+}
+
+// 기계 설정 파일의 최상위 profile(PRD 2913 · 설치 관리자) — 인증 구성 설치는 LGPL 만 바뀌어도 거부(리뷰 df9c F1)
+TEST(StartupCheck, MachineProfileFileDrivesJudgement) {
+  const QString dir = test::tempDataDir();
+  const auto write = [&](const QByteArray& body) {
+    const QString path = dir + QStringLiteral("/client-machine.json");
+    QFile f(path);
+    EXPECT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    f.write(body);
+    return path;
+  };
+  const Report lgpl = report(true, {{"Qt6Core.dll", Scope::Lgpl, "modified", "a", "b"}});
+  const auto certified = app::machineProfileFrom(write(R"({"profile":"certified","update":{"mode":"off"}})"));
+  ASSERT_EQ(certified, Profile::Certified);
+  EXPECT_EQ(judgeStartup(true, true, true, lgpl, *certified).result, R::Refuse);
+  EXPECT_EQ(app::machineProfileFrom(write(R"({"profile":"standard"})")), Profile::Standard);
+  EXPECT_EQ(app::machineProfileFrom(write(R"({"update":{"mode":"github"}})")), Profile::Standard);  // 없으면 standard
+  EXPECT_EQ(app::machineProfileFrom(dir + QStringLiteral("/none.json")), Profile::Standard);
+  EXPECT_EQ(app::machineProfileFrom(write(R"({"profile":"strict"})")), std::nullopt);  // 모르는 값 → 설정 오류
+  EXPECT_EQ(app::machineProfileFrom(write(R"({"product":{"profile":"certified"}})")), Profile::Standard);  // 중첩 키는 보지 않는다
 }

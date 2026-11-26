@@ -5,7 +5,7 @@
 //   Modified = LGPL 라이브러리(Qt · FFmpeg)만 바뀌었고 일반 구성 — 경고 · 「비평가 구성」 을 보이고 계속
 //   Unverified = 개발 판이라 매니페스트가 없다(빌드 폴더에서 바로 돈다) — 그대로 계속
 //   Pass
-// 프로파일은 기계 설정 client-machine.json 의 product.profile(서버 nvr-server.json 과 같은 키, 없으면 standard).
+// 프로파일은 기계 설정 client-machine.json 의 최상위 profile(PRD 2913 · 설치 관리자 MachineJson, 없으면 standard).
 #include <QString>
 #include <QStringList>
 
@@ -18,6 +18,9 @@ struct StartupCheck {
   Result result = Result::Pass;
   QString message;  // 로그인 화면에 보일 한 줄(Pass · Unverified 는 비어 있다)
 };
+
+// 기계 설정 파일의 프로파일 — 파일이 없거나 profile 이 없으면 standard, 모르는 값 · 문자열이 아니면 nullopt(설정 오류 → 거부).
+std::optional<integrity::Profile> machineProfileFrom(const QString& path);
 
 // 순수 판정(시험용). manifest_found 가 false 면 report 는 보지 않는다.
 StartupCheck judgeStartup(bool kc_ok, bool manifest_found, bool require_manifest, const integrity::Report& report,
