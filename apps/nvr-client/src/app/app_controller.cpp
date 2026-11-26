@@ -419,6 +419,7 @@ void AppController::buildStatusBar() {
   window_->addStatusWidget(trust_label_);
   security_label_ = new QLabel(window_);
   security_label_->setObjectName(QStringLiteral("statusSecurity"));
+  security_label_->setTextFormat(Qt::PlainText);  // 계정 이름은 로그인 시도자가 정한 값 — 서식 · 링크로 해석하지 않는다
   security_label_->hide();
   window_->addStatusWidget(security_label_);
   window_->addStatusWidget(pending_label_);
@@ -564,7 +565,10 @@ void AppController::onSse(const net::SseEvent& ev) {
                                  .arg(security_critical_ ? QStringLiteral("◆") : QStringLiteral("▲"))
                                  .arg(security_lines_.size())
                                  .arg(user));
-    security_label_->setToolTip(QStringLiteral("계정 잠김 통보(시각 · 계정 · 접속 IP)\n") + security_lines_.join(QLatin1Char('\n')));
+    // 툴팁은 늘 리치 텍스트로 그려지므로(<qt>) 글은 이스케이프해 글자 그대로 보인다
+    security_label_->setToolTip(QStringLiteral("<qt>계정 잠김 통보(시각 · 계정 · 접속 IP)<br>") +
+                                security_lines_.join(QLatin1Char('\n')).toHtmlEscaped().replace(QLatin1Char('\n'), QStringLiteral("<br>")) +
+                                QStringLiteral("</qt>"));
     security_label_->setProperty("severity", security_critical_ ? QStringLiteral("critical") : QStringLiteral("warning"));
     security_label_->show();
   }
