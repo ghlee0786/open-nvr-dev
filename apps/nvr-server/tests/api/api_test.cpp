@@ -642,6 +642,44 @@ TEST_F(ApiTest, EventRulesCrudWithValidationAndAudit) {
   EXPECT_EQ(actions, (std::multiset<std::string>{"event_rule.create", "event_rule.update", "event_rule.delete"}));
 }
 
+// 리뷰 b08f F2 — 저장은 검사한 키만(type 별 허용 키로 새 객체를 만든다). 모르는 키는 사라지고, 본문 64 KiB 초과는 400,
+// 규칙 1,000개 상한을 넘는 POST 는 409 다. SOP 항목은 글자 또는 {label} 만.
+TEST_F(ApiTest, EventRulesStoreOnlyCheckedKeysWithSizeAndCountLimits) {
+  const json rule = {{"name", "규칙"},
+                     {"x_top", "버림"},
+                     {"triggers", {{{"type", "camera.offline"}, {"source", "server"}, {"x_trig", 1}}}},
+                     {"conditions", {{"cameras", {{"all", true}, {"x_scope", 2}}}, {"x_cond", 3}}},
+                     {"actions", {{{"type", "alarm"}, {"x_act", std::string(1000, 'a')}},
+                                  {{"type", "record"}, {"pre_s", 5}, {"post_s", 30}, {"clip", true}, {"x_rec", 4}}}},
+                     {"sop", {"현장 확인", {{"label", "경비실 연락"}, {"done", true}, {"x_sop", 5}}}}};
+  auto created = call("POST", "/api/v1/event-rules", admin_, rule);
+  ASSERT_EQ(created.status, 201) << created.body.dump();
+  const auto got = call("GET", "/api/v1/event-rules/" + created.body["id"].get<std::string>(), admin_).body;
+  const std::string dump = got.dump();
+  for (const char* k : {"x_top", "x_trig", "x_scope", "x_cond", "x_act", "x_rec", "x_sop", "done"})
+    EXPECT_EQ(dump.find(k), std::string::npos) << k << " " << dump;
+  EXPECT_EQ(got["actions"][1]["post_s"], 30);  // 아는 키는 남는다
+  EXPECT_EQ(got["sop"], json({"현장 확인", {{"label", "경비실 연락"}}}));
+  EXPECT_EQ(created.body, got);                // 응답도 저장한 모양
+
+  json big = rule;
+  big["x_pad"] = std::string(70 * 1024, 'p');  // 본문 64 KiB 초과
+  EXPECT_EQ(call("POST", "/api/v1/event-rules", admin_, big).status, 400);
+  json bad_sop = rule;
+  bad_sop["sop"] = {{{"done", true}}};  // label 없는 항목
+  EXPECT_EQ(call("POST", "/api/v1/event-rules", admin_, bad_sop).status, 400);
+
+  // 규칙 수 상한 1,000 — 999개를 더 넣어 1,000개를 채운 뒤 POST 는 409(저장하지 않음)
+  db_->transaction([&](db::Database& db) {
+    for (int i = 0; i < 999; ++i)
+      db.upsert("event_rules", {{"id", "fill-" + std::to_string(i)}, {"name", "채움"}, {"triggers_json", "[]"},
+                                {"actions_json", "[]"}, {"updated_us", 1}});
+  });
+  auto over = call("POST", "/api/v1/event-rules", admin_, rule);
+  EXPECT_EQ(over.status, 409) << over.body.dump();
+  EXPECT_EQ(db_->query("SELECT COUNT(*) AS n FROM event_rules")[0]["n"], 1000);
+}
+
 TEST_F(ApiTest, MonitorSeesOnlyPermittedCamerasWithEffectivePerms) {
   // 지역 A > B, D. 카메라 cam_b(B) · cam_d(D) · cam_x(D)
   ASSERT_EQ(call("POST", "/api/v1/regions", admin_, {{"id", "A"}, {"name", "본관동"}}).status, 201);
