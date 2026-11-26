@@ -93,11 +93,11 @@ if ($Keep) {
   $runDir = if ($DataDir) { [IO.Path]::GetFullPath((Join-Path $root $DataDir)) } else { Join-Path $root "data\realcam\keep" }
   New-Item -ItemType Directory -Force (Join-Path $runDir "logs") | Out-Null
   $runFile = Join-Path $runDir "run.json"; $pidFile = Join-Path $runDir "pids.txt"
-  if (Test-Path $runFile) {
-    $prev = Get-Content $runFile -Raw | ConvertFrom-Json
-    $alive = @(@($prev.server_pid, $prev.client_pid) | Where-Object { $_ -and (Get-Process -Id $_ -ErrorAction SilentlyContinue) })
-    if ($alive) { throw "앞 -Keep 실행이 아직 떠 있다 — 먼저 끈다: Stop-Process -Id $($alive -join ',')" }
-  }
+  # 앞 실행의 서버 · 클라이언트는 명령줄에 이 폴더가 든 프로세스로 찾는다 — 스크립트가 중간에 죽어 run.json 이 없어도 보이고,
+  # 낡은 PID 가 남의 프로세스로 다시 쓰였어도 헷갈리지 않는다(리뷰 91a7 K1). 살아 있는 open 파일을 둘째 서버의 복구가 자르지 않게.
+  $alive = @(Get-CimInstance Win32_Process -Filter "Name='nvr-server.exe' OR Name='nvr-client.exe'" |
+    Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($runDir, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object ProcessId)
+  if ($alive) { throw "앞 -Keep 실행이 아직 떠 있다($runDir) — 먼저 끈다: Stop-Process -Id $($alive -join ',')" }
   $PID | Set-Content -Encoding ascii $pidFile  # 보관 프로세스가 감시할 PID(끝에 서버 · 클라이언트로 바꾼다)
   $probe = Enter-NvrPortSlot; $n = $probe.Slot; Exit-NvrPortSlot $probe
   $slot = Enter-NvrPortSlot -Slot $n -Keeper -WatchPidFile $pidFile
@@ -216,6 +216,10 @@ public static class RealCamTlsPin {
     }
   } until ($up -or (Get-Date) -gt $deadline)
   if (-not $up) { throw "nvr-server 가 뜨지 않았다 — data/realcam/slot-NN/logs 를 본다" }
+  if ($Keep) {  # 스크립트가 중간에 죽어도 무엇이 떠 있는지 남게 바로 쓴다
+    [ordered]@{ slot = $slot.Slot; api = $apiBase; fingerprint = $fingerprint; server_pid = $server.Id } | ConvertTo-Json | Set-Content -Encoding utf8 $runFile
+    "$PID $($server.Id)" | Set-Content -Encoding ascii $pidFile
+  }
   $script:token = $null
   $script:token = (Invoke-Api POST "/api/v1/auth/login" @{ user = $adminUser; password = $adminPassword }).token
   $env:NVR_TOKEN = $script:token
