@@ -564,9 +564,27 @@ NtpResult setCameraNtp(const ProbeTarget& t, const std::string& ntp_server, bool
           (now.daylight_savings ? "true" : "false") + "</tds:DaylightSavings>" + tz + "</tds:SetSystemDateAndTime>"};
   for (const auto& body : calls) {
     auto r = soap.call(t.device_url, body);
-    if (r.ok) continue;
-    out.error = failureKind(r);
-    return out;
+    if (!r.ok) {
+      out.error = failureKind(r);
+      return out;
+    }
+    if (&body != &calls[0]) continue;
+    // SetNTP 를 Fault 없이 받고 무시하는 기종이 있다(real-66 의 DNS 항목) — 다시 읽어 그 서버가 없으면 not_applied 이고
+    // 시각 방식은 바꾸지 않는다. 값 끝 공백 · 줄바꿈은 무시한다(xml::text).
+    auto g = soap.call(t.device_url, "<tds:GetNTP/>");
+    if (!g.ok) {
+      out.error = failureKind(g);
+      return out;
+    }
+    pugi::xml_document doc;
+    bool applied = false;
+    if (xml::load(doc, g.body))
+      for (auto m : xml::findAll(doc, "NTPManual"))
+        applied = applied || xml::text(xml::child(m, ipv4 ? "IPv4Address" : "DNSname")) == ntp_server;
+    if (!applied) {
+      out.error = "not_applied";
+      return out;
+    }
   }
   DateTimeSettings after;
   out.offset_ms = measure(&after).value_or(0);

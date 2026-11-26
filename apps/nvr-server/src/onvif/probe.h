@@ -48,7 +48,7 @@ nlohmann::json probeDevice(const ProbeTarget& target, const ProgressFn& progress
 
 // 카메라 시각을 NTP 로(S9-04 권고 적용, POST /discovery/ntp): SetNTP(DHCP 끔 · 수동 서버 하나, ipv4 면 IPv4 아니면 DNS) →
 // SetSystemDateAndTime(DateTimeType=NTP — DaylightSavings · TimeZone 은 카메라 값 그대로) → 시각을 다시 잰다.
-// error: 빈 문자열(성공) · "auth"(카메라가 계정을 거부) · "rejected"(그 밖의 거부 · 미지원) · "unreachable"(연결 실패).
+// error: 빈 문자열(성공) · "auth"(카메라가 계정을 거부) · "rejected"(그 밖의 거부 · 미지원) · "unreachable"(연결 실패) · "not_applied"(SetNTP 를 받고도 GetNTP 에 그 서버가 없음 — NTP 만).
 struct NtpResult {
   std::string error;
   int64_t offset_ms = 0;       // 바꾼 뒤 잰 카메라 시각 − 서버 시각(못 재면 0)

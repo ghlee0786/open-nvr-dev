@@ -797,6 +797,7 @@ void registerRoutes(api::ApiServer& api, OnvifManager& mgr) {
     if (!r.error.empty()) {
       const char* msg = r.error == "auth"          ? "카메라가 계정을 거부했다"
                         : r.error == "unreachable" ? "카메라에 연결하지 못했다"
+                        : r.error == "not_applied" ? "카메라가 NTP 설정을 받고도 반영하지 않았다"
                                                    : "카메라가 NTP 설정을 받지 않았다";
       return api::sendError(res, 502, "camera_failed", msg, {{"reason", r.error}});
     }
