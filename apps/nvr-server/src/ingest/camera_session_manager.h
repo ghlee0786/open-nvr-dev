@@ -96,6 +96,9 @@ class CameraSessionManager : public ILiveChannelControl {
   // 떼어 낸 클라이언트를 멈추고 sink 에 onChannelDown 을 알린다(잠금 밖에서 부른다).
   void finishClosing(std::vector<Closing> list);
   void saveCache(const std::string& camera_id, const std::string& channel, const nlohmann::json& cache);
+  // 세션 한도 실측(R20.2): 카메라가 세션을 거절했을 때 살아 있던 수로 rtsp_cache.observed_max_sessions 를 낮추고(raise false),
+  // 동시에 그보다 많이 받으면 그 수로 올린다(raise true). 값이 바뀔 때만 쓴다.
+  void saveObservedMaxSessions(const std::string& camera_id, int open_sessions, bool raise);
   void onClosed(const std::shared_ptr<Channel>& ch, uint64_t gen, std::string failure_class,
                 const std::string& detail);
   void scheduleRetry(const std::shared_ptr<Channel>& ch, int64_t delay_ms);

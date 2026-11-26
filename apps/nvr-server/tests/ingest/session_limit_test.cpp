@@ -1,0 +1,335 @@
+// 카메라 세션 한도 실측(PRD R20.2 ②): 카메라가 SETUP 을 453 · 503 으로 거절하거나 TCP 연결을 거부하면, 그때 같은 카메라에
+// 열려 있던 세션 수로 rtsp_cache.observed_max_sessions 를 남긴다. 열린 세션이 없으면(첫 세션부터 거절) 남기지 않는다.
+// 가짜 카메라는 동시에 limit 개까지만 PLAY 를 받고 그 뒤 SETUP 에 거절 상태를 준다. 살아 있는(자리 잡은 뒤 프레임을 받는)
+// 세션만 세고, 503 · 연결 거부는 연속될 때만 반영하며, 동시에 더 많이 받으면 올린다(리뷰 dc0b F1).
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <asio.hpp>
+
+#include "../record/record_env.h"
+#include "ingest/camera_session_manager.h"
+#include "rtsp/rtsp_message.h"
+
+using namespace rectest;
+using namespace std::chrono_literals;
+using asio::ip::tcp;
+using nlohmann::json;
+using nvr::server::ingest::CameraSessionManager;
+using nvr::server::ingest::IngestOptions;
+using nvr::server::rtsp::RtspMessage;
+using nvr::server::rtsp::StreamParser;
+
+namespace {
+
+std::string rtpPacket(uint16_t seq, uint32_t ts, bool marker, const std::vector<uint8_t>& nal) {
+  std::string p = {static_cast<char>(0x80), static_cast<char>((marker ? 0x80 : 0) | 96), static_cast<char>(seq >> 8),
+                   static_cast<char>(seq & 0xFF), static_cast<char>(ts >> 24), static_cast<char>(ts >> 16),
+                   static_cast<char>(ts >> 8), static_cast<char>(ts), 0, 0, 0, 1};
+  p.append(nal.begin(), nal.end());
+  return std::string{'$', 0, static_cast<char>(p.size() >> 8), static_cast<char>(p.size() & 0xFF)} + p;
+}
+
+class LimitedCamera {
+ public:
+  LimitedCamera(int limit, std::string refuse_status) : limit_(limit), refuse_(std::move(refuse_status)) {
+    acc_.open(tcp::v4());
+    acc_.bind({asio::ip::make_address_v4("127.0.0.1"), 0});
+    acc_.listen();
+    th_ = std::thread([this] { acceptLoop(); });
+  }
+  ~LimitedCamera() {
+    stopping_ = true;
+    {
+      asio::io_context io;
+      tcp::socket s(io);
+      std::error_code ec;
+      s.connect(acc_.local_endpoint(), ec);  // 막힌 accept 를 깨운다
+    }
+    th_.join();
+    for (auto& t : conns_) t.join();
+  }
+  std::string url() const { return "rtsp://127.0.0.1:" + std::to_string(acc_.local_endpoint().port()) + "/s"; }
+  int refused() const { return refused_; }
+  // 멈춤 흉내: 열린 연결은 그대로(FIN 없음) 두고 프레임만 끊으며, 그동안 새 요청에는 453
+  void freeze(bool on) { frozen_ = on; }
+  // 마지막으로 받은 연결 하나만 끊는다(그 채널이 다시 붙으며 거절을 받게)
+  void kickLast() {
+    std::lock_guard lk(socks_mu_);
+    for (auto it = socks_.rbegin(); it != socks_.rend(); ++it)
+      if (auto sp = it->lock()) {
+        std::error_code ec;
+        sp->shutdown(tcp::socket::shutdown_both, ec);
+        return;
+      }
+  }
+  // 재부팅 흉내: 열린 연결을 모두 끊고 boot 동안 모든 요청에 503
+  void reboot(std::chrono::milliseconds boot) {
+    booting_until_ = std::chrono::steady_clock::now() + boot;
+    std::lock_guard lk(socks_mu_);
+    for (auto& w : socks_)
+      if (auto s = w.lock()) {
+        std::error_code ec;
+        s->shutdown(tcp::socket::shutdown_both, ec);
+      }
+  }
+
+ private:
+  void acceptLoop() {
+    while (!stopping_) {
+      std::error_code ec;
+      auto s = std::make_shared<tcp::socket>(io_);
+      acc_.accept(*s, ec);
+      if (ec || stopping_) return;
+      {
+        std::lock_guard lk(socks_mu_);
+        socks_.push_back(s);
+      }
+      conns_.emplace_back([this, s] { session(*s); });
+    }
+  }
+
+  void session(tcp::socket& s) {
+    std::mutex wmu;
+    std::atomic<bool> done{false};
+    std::thread streamer;
+    bool playing = false;
+    StreamParser parser;
+    for (;;) {
+      auto buf = parser.prepare(4096);
+      std::error_code ec;
+      const size_t n = s.read_some(asio::buffer(buf.data(), buf.size()), ec);
+      if (ec || stopping_) break;
+      parser.commit(n);
+      for (auto item = parser.next(); item != StreamParser::Item::NeedMore; item = parser.next()) {
+        if (item != StreamParser::Item::Message) continue;
+        const RtspMessage& m = parser.message();
+        std::string status = "200 OK", h, body;
+        if (std::chrono::steady_clock::now() < booting_until_.load()) {
+          status = "503 Service Unavailable";
+        } else if (frozen_) {
+          status = "453 Not Enough Bandwidth";
+          ++refused_;
+        } else if (m.method == "DESCRIBE") {
+          body = "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=x\r\nt=0 0\r\nm=video 0 RTP/AVP 96\r\na=control:trackID=0\r\n"
+                 "a=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1\r\n";
+          h = "Content-Type: application/sdp\r\nContent-Length: " + std::to_string(body.size()) + "\r\n";
+        } else if (m.method == "SETUP") {
+          if (active_ >= limit_) {
+            status = refuse_;
+            ++refused_;
+          } else {
+            h = "Session: s" + std::to_string(n) + ";timeout=60\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n";
+          }
+        } else if (m.method != "OPTIONS") {
+          h = "Session: s\r\n";
+        }
+        if (m.method == "PLAY" && !playing && status == "200 OK") {
+          playing = true;
+          ++active_;
+        }
+        std::lock_guard lk(wmu);
+        asio::write(s, asio::buffer("RTSP/1.0 " + status + "\r\nCSeq: " + std::to_string(m.cseq()) + "\r\n" + h + "\r\n" + body), ec);
+      }
+      if (playing && !streamer.joinable()) streamer = std::thread([&] { stream(s, wmu, done); });
+    }
+    done = true;
+    if (streamer.joinable()) streamer.join();
+    if (playing) --active_;
+  }
+
+  void stream(tcp::socket& s, std::mutex& wmu, std::atomic<bool>& done) {
+    const auto ps = h264ParamSets();  // 00 00 00 01 SPS 00 00 00 01 PPS
+    std::vector<std::vector<uint8_t>> nals;
+    for (size_t i = 4, j; i < ps.size(); i = j + 4) {
+      for (j = i; j + 4 <= ps.size() && !(ps[j] == 0 && ps[j + 1] == 0 && ps[j + 2] == 0 && ps[j + 3] == 1); ++j) {}
+      if (j + 4 > ps.size()) j = ps.size();
+      nals.emplace_back(ps.begin() + i, ps.begin() + j);
+    }
+    const auto start = std::chrono::steady_clock::now();
+    uint16_t seq = 0;
+    for (uint32_t i = 0; !done && !stopping_; ++i) {
+      std::this_thread::sleep_until(start + i * 33'333us);
+      if (frozen_) continue;  // 연결은 살아 있고 프레임만 오지 않는다
+      std::string out;
+      if (i % 30 == 0) {
+        for (const auto& nal : nals) out += rtpPacket(seq++, i * 3000, false, nal);
+        out += rtpPacket(seq++, i * 3000, true, {0x65, 0x88, 0x84, 0x00, static_cast<uint8_t>(i)});
+      } else {
+        out += rtpPacket(seq++, i * 3000, true, {0x41, 0x9A, 0x02, static_cast<uint8_t>(i)});
+      }
+      std::error_code ec;
+      std::lock_guard lk(wmu);
+      asio::write(s, asio::buffer(out), ec);
+      if (ec) return;
+    }
+  }
+
+  const int limit_;
+  const std::string refuse_;
+  std::atomic<int> active_{0}, refused_{0};
+  std::atomic<std::chrono::steady_clock::time_point> booting_until_{};
+  std::atomic<bool> frozen_{false};
+  std::mutex socks_mu_;
+  std::vector<std::weak_ptr<tcp::socket>> socks_;
+  asio::io_context io_;
+  tcp::acceptor acc_{io_};
+  std::atomic<bool> stopping_{false};
+  std::thread th_;
+  std::vector<std::thread> conns_;
+};
+
+json channel(CameraSessionManager& m, const std::string& cam, const char* ch) {
+  return m.diagnostics(cam)["channels"][ch];
+}
+
+json observed(Env& env, const std::string& cam) {
+  const auto c = db::CameraRepo(*env.nvrdb).get(cam);
+  return c && c->rtsp_cache.is_object() ? c->rtsp_cache.value("observed_max_sessions", json()) : json();
+}
+
+// 재연결 백오프를 1/4 로(PRD 1·2·4·8 초 → 0.25·0.5·1·2 초)
+IngestOptions fastOpts() {
+  IngestOptions o{nullptr, 1, {}};
+  o.backoff_scale = 0.25;
+  return o;
+}
+
+// 닫힌 포트(연결 거부)
+std::string closedPortUrl() {
+  asio::io_context io;
+  tcp::acceptor a(io, {asio::ip::make_address_v4("127.0.0.1"), 0});
+  const auto port = a.local_endpoint().port();
+  a.close();
+  return "rtsp://127.0.0.1:" + std::to_string(port) + "/s";
+}
+
+}  // namespace
+
+// 녹화 채널(세션 1)이 받는 중에 라이브 서브(세션 2)의 SETUP 이 453 · 503 → 실측 한도 1. 녹화는 그대로 받는다.
+class SessionLimit : public ::testing::TestWithParam<const char*> {};
+
+TEST_P(SessionLimit, RejectedSecondSessionRecordsObservedLimit) {
+  LimitedCamera camera(1, GetParam());
+  Env env;
+  const auto cam = env.addCamera(camera.url(), camera.url());
+  CameraSessionManager mgr(*env.nvrdb, env.index.get(), fastOpts());
+  mgr.setRecordingAllowed(true);
+  mgr.start();
+  ASSERT_TRUE(waitUntil([&] { return channel(mgr, cam, "record")["state"] == "streaming"; }, 30s))
+      << channel(mgr, cam, "record").dump(1);
+  EXPECT_TRUE(observed(env, cam).is_null());
+  mgr.acquireLive(cam, 1);
+  ASSERT_TRUE(waitUntil([&] { return observed(env, cam) == 1; }, 60s)) << observed(env, cam) << channel(mgr, cam, "live").dump(1);
+  EXPECT_GE(camera.refused(), 1);
+  EXPECT_EQ(channel(mgr, cam, "record")["state"], "streaming");
+  mgr.releaseLive(cam, 1);
+  mgr.stop();
+}
+
+INSTANTIATE_TEST_SUITE_P(Statuses, SessionLimit, ::testing::Values("453 Not Enough Bandwidth", "503 Service Unavailable"),
+                         [](const auto& info) { return std::string(info.param).substr(0, 3) == "453" ? "S453" : "S503"; });
+
+// 같은 카메라의 다른 주소(라이브 서브)가 TCP 연결을 거부해도 열린 세션 수로 남긴다.
+TEST(SessionLimitRefused, RefusedConnectionWithOpenSessionRecordsObservedLimit) {
+  LimitedCamera camera(4, "453 Not Enough Bandwidth");
+  Env env;
+  const auto cam = env.addCamera(camera.url(), closedPortUrl());
+  CameraSessionManager mgr(*env.nvrdb, env.index.get(), fastOpts());
+  mgr.setRecordingAllowed(true);
+  mgr.start();
+  ASSERT_TRUE(waitUntil([&] { return channel(mgr, cam, "record")["state"] == "streaming"; }, 30s));
+  mgr.acquireLive(cam, 1);
+  ASSERT_TRUE(waitUntil([&] { return observed(env, cam) == 1; }, 60s)) << channel(mgr, cam, "live").dump(1);
+  mgr.releaseLive(cam, 1);
+  mgr.stop();
+}
+
+// 열린 세션이 없을 때의 거절(첫 세션부터 453 · 카메라가 꺼져 연결 거부)은 한도를 0 으로 남기지 않는다.
+TEST(SessionLimitRefused, FirstSessionRejectedRecordsNothing) {
+  LimitedCamera camera(0, "453 Not Enough Bandwidth");
+  Env env;
+  const auto cam = env.addCamera(camera.url(), camera.url());
+  const auto off = env.addCamera(closedPortUrl(), closedPortUrl());
+  CameraSessionManager mgr(*env.nvrdb, env.index.get(), fastOpts());
+  mgr.setRecordingAllowed(true);
+  mgr.start();
+  auto failed = [&](const std::string& id) { return channel(mgr, id, "record")["state"] == "backoff"; };  // 한 번 실패해 쉰다
+  ASSERT_TRUE(waitUntil([&] { return camera.refused() >= 1 && failed(cam) && failed(off); }, 30s))
+      << channel(mgr, cam, "record").dump(1) << channel(mgr, off, "record").dump(1);
+  mgr.stop();
+  EXPECT_TRUE(observed(env, cam).is_null());
+  EXPECT_TRUE(observed(env, off).is_null());
+}
+
+// 재부팅 흉내: 두 채널이 받다가 카메라가 모든 연결을 끊고 잠깐 503 → 다시 붙는다. 그동안의 거절은 살아 있는 세션이 없어
+// 실측하지 않는다(정상 카메라의 한도가 1 로 굳지 않는다).
+TEST(SessionLimitRefused, RebootDoesNotLowerLimit) {
+  LimitedCamera camera(4, "453 Not Enough Bandwidth");
+  Env env;
+  const auto cam = env.addCamera(camera.url(), camera.url());
+  CameraSessionManager mgr(*env.nvrdb, env.index.get(), fastOpts());
+  mgr.setRecordingAllowed(true);
+  mgr.start();
+  mgr.acquireLive(cam, 1);
+  auto both = [&] {
+    return channel(mgr, cam, "record")["state"] == "streaming" && channel(mgr, cam, "live")["state"] == "streaming";
+  };
+  ASSERT_TRUE(waitUntil(both, 30s));
+  std::this_thread::sleep_for(6s);  // 둘 다 자리 잡음
+  camera.reboot(3s);
+  ASSERT_TRUE(waitUntil([&] { return channel(mgr, cam, "record")["state"] != "streaming"; }, 10s));
+  ASSERT_TRUE(waitUntil(both, 60s)) << channel(mgr, cam, "record").dump(1);
+  EXPECT_TRUE(observed(env, cam).is_null()) << observed(env, cam);
+  mgr.releaseLive(cam, 1);
+  mgr.stop();
+}
+
+// 낮아진 실측 한도(1)라도 같은 카메라에서 동시에 2 세션을 받으면 2 로 올린다.
+TEST(SessionLimitRefused, ConcurrentSessionsRaiseObservedLimit) {
+  LimitedCamera camera(4, "453 Not Enough Bandwidth");
+  Env env;
+  const auto cam = env.addCamera(camera.url(), camera.url());
+  db::CameraRepo(*env.nvrdb).updateFields(cam, {{"rtsp_cache", {{"observed_max_sessions", 1}}}});
+  CameraSessionManager mgr(*env.nvrdb, env.index.get(), fastOpts());
+  mgr.setRecordingAllowed(true);
+  mgr.start();
+  ASSERT_TRUE(waitUntil([&] { return channel(mgr, cam, "record")["state"] == "streaming"; }, 30s));
+  mgr.acquireLive(cam, 1);
+  ASSERT_TRUE(waitUntil([&] { return observed(env, cam) == 2; }, 30s)) << observed(env, cam) << channel(mgr, cam, "live").dump(1);
+  mgr.releaseLive(cam, 1);
+  mgr.stop();
+}
+
+// FIN 없는 멈춤(카메라가 얼어 프레임만 끊김): 녹화 채널은 RTP 무수신 5초 전이라 아직 online 이지만 프레임이 1.5초 넘게
+// 오지 않는다. 그동안 다시 붙는 라이브 채널이 453 을 받아도 살아 있는 세션이 아니므로 실측하지 않는다(리뷰 dc0b MINOR 1 —
+// 모든 연결을 끊는 재부팅 시험은 고치기 전 판도 통과했다).
+TEST(SessionLimitRefused, FrozenStreamsWithoutFinDoNotLowerLimit) {
+  LimitedCamera camera(4, "453 Not Enough Bandwidth");
+  Env env;
+  const auto cam = env.addCamera(camera.url(), camera.url());
+  CameraSessionManager mgr(*env.nvrdb, env.index.get(), fastOpts());
+  mgr.setRecordingAllowed(true);
+  mgr.start();
+  ASSERT_TRUE(waitUntil([&] { return channel(mgr, cam, "record")["state"] == "streaming"; }, 30s));
+  mgr.acquireLive(cam, 1);  // 녹화 다음에 붙으므로 마지막 연결이 라이브다
+  ASSERT_TRUE(waitUntil([&] { return channel(mgr, cam, "live")["state"] == "streaming"; }, 30s));
+  std::this_thread::sleep_for(6s);  // 둘 다 자리 잡음
+  camera.freeze(true);
+  std::this_thread::sleep_for(2500ms);  // 녹화 채널: 프레임 끊긴 지 1.5초 넘음 · RTP 무수신 5초 전(아직 online)
+  ASSERT_EQ(channel(mgr, cam, "record")["state"], "streaming");
+  const int before = camera.refused();
+  camera.kickLast();
+  ASSERT_TRUE(waitUntil([&] { return camera.refused() > before; }, 10s)) << channel(mgr, cam, "live").dump(1);
+  std::this_thread::sleep_for(500ms);  // onClosed → 저장까지
+  EXPECT_TRUE(observed(env, cam).is_null()) << observed(env, cam);
+  camera.freeze(false);
+  mgr.releaseLive(cam, 1);
+  mgr.stop();
+  EXPECT_TRUE(observed(env, cam).is_null()) << observed(env, cam);
+}

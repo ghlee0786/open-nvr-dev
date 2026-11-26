@@ -103,12 +103,22 @@ struct CameraSessionManager::Channel {
   std::atomic<int64_t> last_ts{0};  // 마지막 비디오 프레임 ts — 다음 세션의 ts 도 그 뒤에 둔다(R2.4 단조)
   int attempt = 0, backoff_idx = 0, auth_failures = 0;
   bool online = false;
+  // 세션 한도 실측(R20.2)용: 마지막 비디오 프레임 · STREAMING 이 된 단조 시각, 연속된 503 · 연결 거부 관찰 수
+  std::atomic<int64_t> last_rx_mono{0};
+  int64_t online_since_mono = 0;
+  int limit_rejects = 0;
   std::deque<json> attempts;
   bool reopen = false;  // 설정이 바뀌어 다시 열어야 한다
   bool identity_checked = false;  // 이번 시도의 장치 대조를 마쳤다(다음 시도는 다시 — 5분 캐시는 대조 쪽이 한다)
   rtsp::RtspClient::Stats last_stats;
   asio::steady_timer retry_timer, linger_timer;
 };
+
+namespace {
+constexpr int64_t kAliveRxUs = 1'500'000;   // 이 안에 프레임을 받은 채널만 「살아 있는 세션」 으로 센다
+constexpr int64_t kSettledUs = 5'000'000;   // STREAMING 이 된 지 이만큼 지난 채널만 센다(재부팅 · 재연결 직후 제외)
+constexpr int kSoftRejectRepeats = 3;       // 503 · 연결 거부는 연속 이만큼 관찰될 때만 반영(453 은 1번)
+}  // namespace
 
 struct CameraSessionManager::Closing {
   std::shared_ptr<Channel> ch;
@@ -372,6 +382,7 @@ void CameraSessionManager::openLocked(const std::shared_ptr<Channel>& ch) {
     auto ch = w.lock();
     if (!ch) return;
     bool came_online = false;
+    int concurrent = 0;
     {
       std::lock_guard lk(mu_);
       if (ch->gen != gen) return;
@@ -394,9 +405,19 @@ void CameraSessionManager::openLocked(const std::shared_ptr<Channel>& ch) {
         ch->backoff_idx = ch->auth_failures = 0;
         came_online = !ch->online && ch->stream == 0;
         ch->online = true;
+        ch->online_since_mono = nvr::monotonicUs();
+        ch->limit_rejects = 0;
+        // 동시에 n 개가 받고 있으면 한도는 n 이상이다 — 실측 값이 그보다 낮으면 올린다(R20.2, 리뷰 dc0b F1)
+        const int64_t now = nvr::monotonicUs();
+        concurrent = 1;
+        for (const auto& [key, other] : channels_)
+          if (key.first == ch->camera_id && other != ch && other->online && now - other->last_rx_mono <= kAliveRxUs)
+            ++concurrent;
       }
     }
     if (came_online) event(ch->camera_id, "camera.online", 1, {{"ch", ch->name()}});
+    if (concurrent > 1)
+      asio::post(io_, [this, cam = ch->camera_id, n = concurrent] { saveObservedMaxSessions(cam, n, true); });
   };
   c->on_stream_info = [this, w, gen](const nvr::StreamParams& p) {
     auto ch = w.lock();
@@ -408,7 +429,10 @@ void CameraSessionManager::openLocked(const std::shared_ptr<Channel>& ch) {
   c->on_shared_frame = [this, w, gen](std::shared_ptr<const nvr::Frame> f, int64_t) {
     auto ch = w.lock();
     if (!ch || ch->gen != gen) return;
-    if (f->track == nvr::Track::Video) ch->last_ts = f->ts_us;
+    if (f->track == nvr::Track::Video) {
+      ch->last_ts = f->ts_us;
+      ch->last_rx_mono = nvr::monotonicUs();
+    }
     // live_only 의 오디오는 청취(LiveHub)에만 가고 녹화기에는 가지 않는다(R8.10).
     const bool no_record = f->track == nvr::Track::Audio && !ch->record_audio;
     std::shared_lock lk(sinks_mu_);
@@ -451,11 +475,33 @@ void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t
   bool went_offline = false, auth_locked = false, withheld_event = false;
   int64_t delay_ms = 0;
   std::optional<json> stale;  // stale_cache 로 SDP 를 지운 캐시
+  int observed = 0;           // 세션 한도 실측 — 거절될 때 이 카메라에 열려 있던 세션 수(R20.2)
   {
     std::lock_guard lk(mu_);
     if (ch->gen != gen) return;
     old = std::move(ch->client);
     if (old) ch->last_stats = old->stats();
+    // 카메라가 453 · 503 · 연결 거부로 거절했을 때 같은 카메라에 살아 있는 세션(자리 잡은 뒤 최근 프레임을 받는 채널)이
+    // 있으면 그 수가 카메라의 세션 한도다. 없으면(카메라가 꺼졌거나 재부팅 중 · 다른 곳이 다 쓰는 중) 실측하지 않는다.
+    // 453(대역 · 세션 한도의 명시)은 한 번으로, 503 · 연결 거부(바쁨 · 재시작일 수도 있다)는 연속으로 되풀이될 때만 반영한다.
+    const bool refused = old && ch->last_stats.connection_refused;
+    if (failure_class == "session_limit" || refused) {
+      const int64_t now = nvr::monotonicUs();
+      int alive = 0;
+      for (const auto& [key, other] : channels_)
+        if (key.first == ch->camera_id && other != ch && other->online && now - other->online_since_mono >= kSettledUs &&
+            now - other->last_rx_mono <= kAliveRxUs)
+          ++alive;
+      if (alive > 0) {
+        failure_class = "session_limit";
+        const bool explicit_limit = detail.rfind("453 ", 0) == 0;
+        if (explicit_limit || ++ch->limit_rejects >= kSoftRejectRepeats) observed = alive;
+      } else {
+        ch->limit_rejects = 0;
+      }
+    } else {
+      ch->limit_rejects = 0;
+    }
     went_offline = ch->online && ch->stream == 0;
     ch->online = false;
     // 계정을 싣지 않은 채널(카메라 host 와 다른 호스트)의 인증 실패는 자격 증명 오류가 아니라 주소 문제다 — 원인을 따로 알린다.
@@ -493,6 +539,11 @@ void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t
   }
   old.reset();
   if (stale) saveCache(ch->camera_id, ch->name(), *stale);
+  if (observed > 0) {
+    nvr::log::json({{"level", "warn"}, {"cam", ch->camera_id}, {"ch", ch->name()}, {"event", "camera.session_limit"},
+                    {"open_sessions", observed}, {"detail", detail}});
+    saveObservedMaxSessions(ch->camera_id, observed, false);
+  }
   {
     std::shared_lock lk(sinks_mu_);
     for (auto* s : sinks_) s->onChannelDown(ch->camera_id, ch->stream);
@@ -553,6 +604,24 @@ void CameraSessionManager::saveCache(const std::string& camera_id, const std::st
     }
   } catch (const std::exception& ex) {
     nvr::log::json({{"level", "warn"}, {"cam", camera_id}, {"msg", "rtsp_cache 저장 실패"}, {"detail", ex.what()}});
+  }
+}
+
+void CameraSessionManager::saveObservedMaxSessions(const std::string& camera_id, int open_sessions, bool raise) {
+  std::lock_guard lk(cache_mu_);
+  try {
+    db::CameraRepo repo(db_);
+    if (auto cam = repo.get(camera_id)) {
+      json all = cam->rtsp_cache.is_object() ? cam->rtsp_cache : json::object();
+      const auto it = all.find("observed_max_sessions");
+      const bool has = it != all.end() && it->is_number_integer() && it->get<int64_t>() >= 1;
+      // 내리기: 없거나 더 클 때만. 올리기: 이미 있고 더 작을 때만(실측이 없으면 기본 3 을 쓰므로 새로 만들지 않는다).
+      if (raise ? !has || it->get<int64_t>() >= open_sessions : has && it->get<int64_t>() <= open_sessions) return;
+      all["observed_max_sessions"] = open_sessions;
+      repo.updateFields(camera_id, {{"rtsp_cache", all}});
+    }
+  } catch (const std::exception& ex) {
+    nvr::log::json({{"level", "warn"}, {"cam", camera_id}, {"msg", "observed_max_sessions 저장 실패"}, {"detail", ex.what()}});
   }
 }
 
