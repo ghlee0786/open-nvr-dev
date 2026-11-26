@@ -436,8 +436,7 @@ int runMuxStdio(const std::vector<std::string>& args) {
   }
 #ifdef _WIN32
   _setmode(_fileno(stdin), _O_BINARY);
-  _setmode(_fileno(stdout), _O_BINARY);  // file_done 줄은 
- 으로 끝난다
+  _setmode(_fileno(stdout), _O_BINARY);  // file_done 줄은 LF 로 끝난다(CRLF 로 바뀌지 않게)
 #endif
   namespace nvmx = nvr::exports::nvmx;
   std::vector<fs::path> made;
