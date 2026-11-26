@@ -34,7 +34,9 @@ constexpr const char* kEpochKey = "epoch";
 std::string quoteId(const std::string& id) { return "\"" + id + "\""; }
 
 [[noreturn]] void fail(sqlite3* db, const std::string& what) {
-  throw std::runtime_error("nvr.db " + what + ": " + (db ? sqlite3_errmsg(db) : "열리지 않음"));
+  const std::string msg = "nvr.db " + what + ": " + (db ? sqlite3_errmsg(db) : "열리지 않음");
+  if (db && (sqlite3_errcode(db) & 0xff) == SQLITE_CONSTRAINT) throw ConstraintViolation(msg);
+  throw std::runtime_error(msg);
 }
 
 class Stmt {

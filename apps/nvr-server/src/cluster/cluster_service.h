@@ -179,6 +179,10 @@ class ClusterService {
  public:
   // 반동기 증인 보관함 요청의 시간 초과 = 마감까지 남은 시간(ms, 올림). 남은 시간이 없으면 0(요청하지 않는다).
   static int holdTimeoutMs(std::chrono::steady_clock::duration remaining);
+  // 보관함 재기록 예외의 처리: 제약 위반(지금 행과 부딪침) → conflict 대장, 깨진 항목 → 못 엶으로 셈, 그 밖(BUSY · 디스크) →
+  // 이번 승격을 실패시켜 다음 바퀴에 다시(건너뛰면 그 보안 변경을 잃는다)
+  enum class HoldRewriteError { Conflict, Unreadable, Retry };
+  static HoldRewriteError classifyHoldRewriteError(const std::exception& e);
   // 증인 클라이언트(없으면 null) — 진단 · 시험
   const WitnessClient* witnessClient() const { return witness_.get(); }
 

@@ -570,9 +570,16 @@ bool ClusterService::holdAtWitness(int64_t seq, int timeout_ms) {
   return true;
 }
 
+ClusterService::HoldRewriteError ClusterService::classifyHoldRewriteError(const std::exception& e) {
+  if (dynamic_cast<const db::ConstraintViolation*>(&e)) return HoldRewriteError::Conflict;
+  if (dynamic_cast<const std::invalid_argument*>(&e) || dynamic_cast<const json::exception*>(&e))
+    return HoldRewriteError::Unreadable;
+  return HoldRewriteError::Retry;
+}
+
 void ClusterService::rewriteHolds() {
   if (!witness_ || !cfg_.hold_open) return;
-  int rewritten = 0, skipped = 0, unreadable = 0;
+  int rewritten = 0, skipped = 0, unreadable = 0, conflicted = 0;
   bool unavailable = false;
   const int64_t base = db_.oplogBaseSeq();
   // 보관함은 쌓이므로 끝까지 페이지로 읽는다(리뷰 F1 — 가장 최근 보안 변경을 놓치지 않게).
@@ -618,9 +625,29 @@ void ClusterService::rewriteHolds() {
       } catch (const db::SchemaBehind&) {
         ++skipped;  // 새 판 항목 — conflict 대장(C8)
       } catch (const std::exception& ex) {
-        // 지금 행과 부딪침(UNIQUE 등) — 이 항목만 건너뛰고 승격은 계속한다(한 건이 승격 바퀴를 끝내 Active 가 못 되던 것)
-        ++skipped;
+        const auto kind = classifyHoldRewriteError(ex);
+        // 지나가는 오류(BUSY · 디스크) — 이번 승격을 실패시켜 다음 바퀴에 다시 적는다(건너뛰면 그 보안 변경을 잃는다)
+        if (kind == HoldRewriteError::Retry) throw;
         nvr::log::json({{"level", "error"}, {"event", "cluster.hold_rewrite_failed"}, {"origin", origin}, {"error", ex.what()}});
+        if (kind == HoldRewriteError::Unreadable) {
+          ++unreadable;
+          continue;
+        }
+        // 지금 행과 부딪침(UNIQUE 등) — 그 보안 변경을 말없이 버리지 않고 conflict 대장 pending 으로(관리자가 재적용 · 폐기,
+        // 리뷰2 MINOR ②). 아직 Active 가 아니라 로컬 재기록 경로로 적는다(복제 대상). 다시 승격해도 한 번만.
+        ++conflicted;
+        if (!db_.query("SELECT 1 AS x FROM repl_conflicts WHERE origin_node = ? AND epoch = ? AND seq = ?", {h.node, e.epoch, e.seq})
+                 .empty())
+          continue;
+        db::OplogEntry c;
+        c.table = "repl_conflicts";
+        c.op = "upsert";
+        const std::string id = nvr::Uuid::generate().str();
+        c.pk = {{"id", id}};
+        c.row = {{"id", id},          {"origin_node", h.node},   {"epoch", e.epoch},           {"seq", e.seq},
+                 {"table", e.table},  {"op", e.op},              {"pk", e.pk.dump()},          {"json", e.row.dump()},
+                 {"detected_us", nvr::nowUs()}, {"state", "pending"}};
+        db_.applyAsLocal(c, {});
       }
     }
   }
@@ -628,11 +655,14 @@ void ClusterService::rewriteHolds() {
     // 같은 seq 를 다른 epoch 로 가진 항목이 쪽 경계에 걸쳐도 놓치지 않게 한 칸 앞에서 다시 읽는다(MINOR 1)
     after = last - 1;
   }
-  const json d = {{"rewritten", rewritten}, {"skipped", skipped}, {"unreadable", unreadable}, {"unavailable", unavailable}};
-  if (rewritten || skipped || unreadable || unavailable)
-    nvr::log::json({{"level", unreadable || unavailable || skipped ? "error" : "warn"}, {"event", "cluster.holds_rewritten"}, {"detail", d}});
+  const json d = {{"rewritten", rewritten},   {"skipped", skipped},         {"unreadable", unreadable},
+                  {"conflicted", conflicted}, {"unavailable", unavailable}};
+  if (rewritten || skipped || unreadable || conflicted || unavailable)
+    nvr::log::json({{"level", unreadable || unavailable || skipped || conflicted ? "error" : "warn"}, {"event", "cluster.holds_rewritten"}, {"detail", d}});
+  if (conflicted)
+    audit("cluster.conflict", "ok", "보관함 항목이 지금 행과 부딪쳐 conflict 대장에 남김", {{"source", "holds"}, {"added", conflicted}});
   json warning;
-  if (skipped || unreadable || unavailable) {
+  if (skipped || unreadable || conflicted || unavailable) {
     // 승격은 계속한다 — 다만 잃었을 수 있는 보안 변경을 감사와 상태로 드러낸다(R7.4)
     warning = d;
     warning["at_us"] = nvr::nowUs();

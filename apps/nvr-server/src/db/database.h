@@ -37,6 +37,11 @@ struct SchemaBehind : std::runtime_error {
   int64_t entry_version, local_version;
 };
 
+// SQLite 제약 위반(UNIQUE · NOT NULL · CHECK · FK) — 지금 행과 부딪쳤다. 그 밖의 SQLite 오류(BUSY · 디스크 등)는 runtime_error.
+struct ConstraintViolation : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 // 반동기 확인(R7.4)이 시간 안에 끝나지 않았다 — 쓰기는 이미 커밋됐다. ApiServer 가 504 replication_pending 으로 바꾼다.
 struct ReplicationPending : std::runtime_error {
   explicit ReplicationPending(int64_t s)
