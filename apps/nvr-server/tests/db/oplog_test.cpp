@@ -63,6 +63,13 @@ TEST_F(OplogTest, ReplicatedTablesFollowPrdList) {
   for (const char* n : {"password_history", "sessions", "user_lockout", "epoch_history", "repl_conflicts"})
     EXPECT_TRUE(has(t, n)) << n;
   for (const char* n : {"cluster_state", "user_login", "exports", "upgrade_tasks", "oplog"}) EXPECT_FALSE(has(t, n)) << n;
+  // 설정 백업(R21.8)은 복제 대상 가운데 설정 표만 — 세션 · 잠금 · 비밀번호 이력 · epoch 이력 · conflict 대장은 넣지 않는다
+  const auto& c = Database::configTables();
+  for (const char* n : {"cameras", "users", "roles", "user_roles", "settings", "layouts", "event_targets"})
+    EXPECT_TRUE(has(c, n)) << n;
+  for (const char* n : {"password_history", "sessions", "user_lockout", "epoch_history", "repl_conflicts"})
+    EXPECT_FALSE(has(c, n)) << n;
+  for (const auto& n : c) EXPECT_TRUE(has(t, n)) << n;  // 설정 표는 모두 복제 대상
 }
 
 TEST_F(OplogTest, PasswordHistoryReplicatesByUserAndTime) {

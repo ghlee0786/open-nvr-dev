@@ -96,7 +96,7 @@ class ConfigBackupTest : public ::testing::Test {
   // 설정 테이블 전체(perm_epoch 는 노드 상태라 뺀다)
   json configTables() {
     json out = json::object();
-    for (const auto& t : db::Database::replicatedTables()) {
+    for (const auto& t : db::Database::configTables()) {
       auto rows = db_->query("SELECT * FROM \"" + t + "\" ORDER BY 1, 2");
       json kept = json::array();
       for (auto& r : rows)
