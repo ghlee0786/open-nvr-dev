@@ -52,6 +52,7 @@ QString scopeName(Scope scope) {
     case Scope::Playback: return QStringLiteral("재생");
     case Scope::Ptz: return QStringLiteral("PTZ");
     case Scope::Alarm: return QStringLiteral("알람");
+    case Scope::GridEdit: return QStringLiteral("그리드 편집");
   }
   return {};
 }
@@ -323,7 +324,7 @@ void ActionRegistry::applyState() {
 
 QList<QPair<QString, QList<ActionDef>>> ActionRegistry::groupedByScope() const {
   QList<QPair<QString, QList<ActionDef>>> out;
-  for (const Scope s : {Scope::Global, Scope::Grid, Scope::Live, Scope::Playback, Scope::Ptz, Scope::Alarm}) {
+  for (const Scope s : {Scope::Global, Scope::Grid, Scope::Live, Scope::Playback, Scope::Ptz, Scope::Alarm, Scope::GridEdit}) {
     QList<ActionDef> defs;
     for (const Entry& e : entries_)
       if (e.def.scope == s) defs << e.def;
@@ -372,8 +373,9 @@ void registerDefaults(ActionRegistry& r) {
   add("tile.maximize", "타일 최대화", ks("Return"), Scope::Grid);
   add("tile.restore", "타일 복원", ks("Esc"), Scope::Grid);
   add("tile.clear", "타일 비우기", ks("Del"), Scope::Grid);
-  add("grid.merge", "선택 셀 병합", ks("Ctrl+M"), Scope::Grid);
-  add("grid.unmerge", "셀 병합 해제", ks("Ctrl+Shift+M"), Scope::Grid);
+  // 그리드 편집(S2) 안에서만 — 디자인 S15 표의 범위(결정 G, PRD R10 도 같은 커밋에서 맞춤)
+  add("grid.merge", "선택 셀 병합", ks("Ctrl+M"), Scope::GridEdit);
+  add("grid.unmerge", "셀 병합 해제", ks("Ctrl+Shift+M"), Scope::GridEdit);
   add("window.detach.next", "현재 탭을 다음 모니터로 분리", ks("Ctrl+Shift+Right"), Scope::Grid);
   add("window.detach.prev", "현재 탭을 이전 모니터로 분리", ks("Ctrl+Shift+Left"), Scope::Grid);
 

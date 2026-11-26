@@ -48,16 +48,22 @@ TEST_F(Defaults, AllContractIdsWithR10Keys) {
   EXPECT_EQ(palette->shortcut(), k("Ctrl+K"));
   EXPECT_EQ(palette->shortcutContext(), Qt::ApplicationShortcut);
   EXPECT_EQ(reg.action("grid.merge")->shortcutContext(), Qt::WindowShortcut);
+  // 결정 G: 병합 · 병합 해제는 그리드 편집 범위(디자인 S15 표 · S15-03 — 전역 바로 아래, 라이브 그리드와 나란함)
+  EXPECT_EQ(reg.def("grid.merge").scope, Scope::GridEdit);
+  EXPECT_EQ(reg.def("grid.unmerge").scope, Scope::GridEdit);
+  EXPECT_EQ(scopeName(Scope::GridEdit), "그리드 편집");
   for (const ActionDef& d : reg.all()) EXPECT_FALSE(d.name.isEmpty()) << d.id.toStdString();
 }
 
 TEST_F(Defaults, GroupedByScopeForHelp) {
   const auto groups = reg.groupedByScope();
-  ASSERT_EQ(groups.size(), 6);
+  ASSERT_EQ(groups.size(), 7);  // 결정 G — 그리드 편집 범위가 생겼다
   EXPECT_EQ(groups[0].first, "전역");
   EXPECT_EQ(groups[4].first, "PTZ");
   EXPECT_EQ(groups[0].second.size(), 11);
-  EXPECT_EQ(groups[1].second.size(), 34);
+  EXPECT_EQ(groups[1].second.size(), 32);  // 병합 · 해제 둘이 그리드 편집으로
+  EXPECT_EQ(groups[6].first, "그리드 편집");
+  EXPECT_EQ(groups[6].second.size(), 2);
   EXPECT_EQ(groups[5].second.size(), 2);
   qsizetype total = 0;
   for (const auto& g : groups) total += g.second.size();
@@ -82,6 +88,19 @@ TEST_F(Defaults, GlobalClashesWithEveryScope) {
   EXPECT_EQ(other, "live.snapshot");
   EXPECT_FALSE(reg.setUserKey("theme.toggle", k("Ctrl+M"), &other));
   EXPECT_EQ(other, "grid.merge");
+}
+
+// 결정 G: 그리드 편집이 켜져 있지 않은 라이브 작업 공간에서는 병합 단축키가 눌리지 않는다. 그리드 편집 범위는 라이브 위계 밖이라
+// 라이브 · 그리드의 같은 키와 함께 쓸 수 있다.
+TEST_F(Defaults, GridEditScopeIsOutsideLiveHierarchy) {
+  reg.setActiveScopes({Scope::Grid, Scope::Live});
+  EXPECT_FALSE(reg.action("grid.merge")->isEnabled());
+  reg.setActiveScopes({Scope::Grid, Scope::Live, Scope::GridEdit});
+  EXPECT_TRUE(reg.action("grid.merge")->isEnabled());
+  EXPECT_TRUE(reg.setUserKey("live.snapshot", k("Ctrl+M")));  // 라이브 동작과 같은 키 — 범위가 나란하다
+  QString other;
+  EXPECT_FALSE(reg.setUserKey("theme.toggle", k("Ctrl+Shift+M"), &other));  // 전역과는 여전히 충돌
+  EXPECT_EQ(other, "grid.unmerge");
 }
 
 TEST_F(Defaults, DifferentNonGlobalScopesMayShareKey) {
@@ -296,7 +315,8 @@ TEST_F(Defaults, ActiveScopesEnableAndDisambiguate) {
   EXPECT_TRUE(reg.action("grid.layout.1x1")->shortcut().isEmpty());
   EXPECT_EQ(reg.key("grid.layout.1x1"), k("Ctrl+1"));
   EXPECT_EQ(reg.action("ptz.preset.1")->shortcut(), k("Ctrl+1"));
-  EXPECT_EQ(reg.action("grid.merge")->shortcut(), k("Ctrl+M"));
+  EXPECT_FALSE(reg.action("grid.merge")->isEnabled());  // 결정 G — 그리드 편집 범위(그리드 · PTZ 가 아님)
+  EXPECT_EQ(reg.key("grid.merge"), k("Ctrl+M"));
 
   // 키를 바꾸면 다시 계산한다
   ASSERT_TRUE(reg.setUserKey("ptz.preset.1", k("Ctrl+Alt+1")));
