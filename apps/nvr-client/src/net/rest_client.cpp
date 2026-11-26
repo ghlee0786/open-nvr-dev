@@ -163,4 +163,6 @@ void RestClient::send(std::shared_ptr<Call> call) {
   });
 }
 
+void RestClient::postRaw(const QString&, const QByteArray&, const QByteArray&, Done) {}  // V7b 시험 먼저 — 고침에서 채운다
+
 }  // namespace nvr::client::net

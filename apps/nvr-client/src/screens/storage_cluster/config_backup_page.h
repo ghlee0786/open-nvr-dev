@@ -25,6 +25,10 @@ class ConfigBackupPage : public QWidget {
     net::RestClient* rest = nullptr;
     // 저장할 곳을 묻는다(비면 파일 대화 상자). 빈 문자열 = 취소.
     std::function<QString(const QString& suggested)> save_path;
+    // 복원할 백업 파일을 고른다(비면 파일 대화 상자). 빈 문자열 = 취소. (V7b)
+    std::function<QString()> open_path;
+    // 되돌릴 수 없는 복원을 하기 전에 묻는다(비면 QMessageBox). true = 복원 (V7b)
+    std::function<bool(const QString& text)> confirm;
   };
 
   explicit ConfigBackupPage(Deps deps, QWidget* parent = nullptr);
