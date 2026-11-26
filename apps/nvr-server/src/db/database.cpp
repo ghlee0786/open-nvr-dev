@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 #include "db/migrate.h"
 #include "nvrcore/dto.h"
@@ -329,6 +330,9 @@ int64_t Database::lastInsertRowid() {
 
 void Database::transaction(const std::function<void(Database&)>& fn) {
   std::vector<Change> fire;
+  int64_t hook_seq = 0;
+  bool hook_security = false;
+  std::function<void(int64_t, bool)> hook;
   {
     std::lock_guard lk(mu_);
     if (depth_ > 0) {
@@ -343,13 +347,25 @@ void Database::transaction(const std::function<void(Database&)>& fn) {
     } catch (...) {
       depth_ = 0;
       pending_.clear();
+      hook_seq_ = 0;
+      hook_security_ = false;
       sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
       throw;
     }
     depth_ = 0;
     fire.swap(pending_);
+    hook_seq = std::exchange(hook_seq_, 0);
+    hook_security = std::exchange(hook_security_, false);
+    if (hook_seq > 0) hook = commit_hook_;
   }
   notify(fire);
+  // 잠금 밖 — 반동기 확인을 기다리는 동안 다른 쓰기 · 읽기를 막지 않는다(R7.4).
+  if (hook) hook(hook_seq, hook_security);
+}
+
+void Database::setCommitHook(std::function<void(int64_t, bool)> hook) {
+  std::lock_guard lk(mu_);
+  commit_hook_ = std::move(hook);
 }
 
 void Database::writeRow(const std::string& table, const json& row) {
@@ -430,7 +446,10 @@ void Database::upsert(const std::string& table, const json& row) {
     json pk = json::object();
     for (const auto& k : info(table).pk) pk[k] = row[k];
     // 일부 열만 고친 경우에도 복제 쪽이 같은 행을 갖도록 oplog 에는 쓴 뒤의 행 전체를 남긴다.
-    appendOplog(localEntry(lastSeq() + 1, epoch(), table, "upsert", pk, readRow(table, pk)));
+    const auto e = localEntry(lastSeq() + 1, epoch(), table, "upsert", pk, readRow(table, pk));
+    appendOplog(e);
+    hook_seq_ = e.seq;
+    hook_security_ = hook_security_ || e.cls == "security";
     pending_.push_back({table, "upsert", pk});
   });
 }
@@ -440,7 +459,10 @@ void Database::remove(const std::string& table, const json& pk) {
     json key = json::object();
     for (const auto& k : info(table).pk) key[k] = pkValues(table, {k}, pk)[0];
     deleteRow(table, key);
-    appendOplog(localEntry(lastSeq() + 1, epoch(), table, "delete", key, nullptr));
+    const auto e = localEntry(lastSeq() + 1, epoch(), table, "delete", key, nullptr);
+    appendOplog(e);
+    hook_seq_ = e.seq;
+    hook_security_ = hook_security_ || e.cls == "security";
     pending_.push_back({table, "delete", key});
   });
 }
@@ -483,6 +505,7 @@ std::vector<OplogEntry> Database::oplogAfter(int64_t seq, int limit) {
 }
 
 void Database::applyReplicated(const OplogEntry& e) {
+  if (e.schema_version > schemaVersion()) throw SchemaBehind(e.schema_version, schemaVersion());
   transaction([&](Database&) {
     if (e.op == "upsert") {
       if (!e.row.is_object()) throw std::invalid_argument("nvr.db: oplog upsert 에 행이 없다");
@@ -498,6 +521,50 @@ void Database::applyReplicated(const OplogEntry& e) {
     appendOplog(e);  // 받은 판 · 분류 · origin 그대로
     pending_.push_back({e.table, e.op, e.pk});
   });
+}
+
+void Database::applyAsLocal(const OplogEntry& e, const std::string& origin) {
+  if (e.schema_version > schemaVersion()) throw SchemaBehind(e.schema_version, schemaVersion());
+  transaction([&](Database&) {
+    json pk = json::object();
+    if (e.op == "upsert") {
+      if (!e.row.is_object()) throw std::invalid_argument("nvr.db: oplog upsert 에 행이 없다");
+      writeRow(e.table, e.row);
+      for (const auto& k : info(e.table).pk) pk[k] = e.row[k];
+    } else if (e.op == "delete") {
+      for (const auto& k : info(e.table).pk) pk[k] = pkValues(e.table, {k}, e.pk)[0];
+      deleteRow(e.table, pk);
+    } else {
+      throw std::invalid_argument("nvr.db: 모르는 oplog op: " + e.op);
+    }
+    auto local = localEntry(lastSeq() + 1, epoch(), e.table, e.op, pk, e.op == "upsert" ? readRow(e.table, pk) : json());
+    local.origin = origin;
+    appendOplog(local);
+    pending_.push_back({e.table, e.op, pk});
+  });
+}
+
+bool Database::hasOrigin(const std::string& origin) {
+  return !query("SELECT 1 AS x FROM oplog WHERE origin = ? LIMIT 1", {origin}).empty();
+}
+
+int64_t Database::oplogBaseSeq() {
+  const auto v = localGet(kBaseSeqKey);
+  return v.empty() ? 0 : std::stoll(v);
+}
+
+int Database::pruneOplog(int64_t min_age_us, int64_t min_keep) {
+  int removed = 0;
+  transaction([&](Database&) {
+    const int64_t last = lastSeq();
+    const auto old = query("SELECT MAX(seq) AS s FROM oplog WHERE ts_us < ?", {nvr::nowUs() - min_age_us});
+    if (old.empty() || old[0]["s"].is_null()) return;
+    const int64_t cut = std::min(old[0]["s"].get<int64_t>(), last - std::max<int64_t>(min_keep, 0));
+    if (cut <= oplogBaseSeq()) return;
+    removed = exec("DELETE FROM oplog WHERE seq <= ?", {cut});
+    localSet(kBaseSeqKey, std::to_string(cut));
+  });
+  return removed;
 }
 
 json Database::snapshot() {
@@ -519,7 +586,7 @@ void Database::loadSnapshot(const json& snap) {
     // 스냅숏 이후의 oplog 를 그대로 이어 받도록 seq · epoch 를 원본에 맞춘다.
     exec("DELETE FROM oplog");
     localSet(kBaseSeqKey, std::to_string(snap.value("seq", int64_t{0})));
-    setEpoch(snap.value("epoch", int64_t{0}));
+    setEpoch(std::max(epoch(), snap.value("epoch", int64_t{0})));  // 작은 epoch 의 스냅숏이 epoch 를 되돌리지 않는다
   });
 }
 
