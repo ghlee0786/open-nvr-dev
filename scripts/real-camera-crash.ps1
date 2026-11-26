@@ -158,7 +158,7 @@ function Kill-DuringRecovery {
   return [ordered]@{ ok = $false; tries = 8; phase = "못 맞춤"; log = $log -join " " }
 }
 
-$rounds = @(); $windows = @(); $failures = @(); $exitCode = 1; $prevFiles = 0
+$roundRows = @(); $windows = @(); $failures = @(); $exitCode = 1; $prevFiles = 0
 $db = Join-Path $runDir "recindex.db"; $state = Join-Path $runDir "headers.json"
 try {
   if (-not (Start-Server)) { throw "첫 시동 실패 — logs\server-1.* 를 본다" }
@@ -190,7 +190,7 @@ try {
     $row = [ordered]@{ round = $k; wait_s = $wait; during_recovery = [bool]$early[$k]; restart = $restartOk
       phase = $(if ($rec) { "$($rec.phase)(시도 $($rec.tries) · $($rec.log))" } else { "" }) }
     if ($rec -and -not $rec.ok) { $failures += "회차 $k : 8번 안에 복구 도중에 죽이지 못함 — $($rec.log)" }
-    if (-not $restartOk) { $row.fail = "30초 안에 다시 뜨지 않음"; $rounds += $row; $failures += "회차 $k : 재시동 실패"; break }
+    if (-not $restartOk) { $row.fail = "30초 안에 다시 뜨지 않음"; $roundRows += $row; $failures += "회차 $k : 재시동 실패"; break }
     $script:token = (Api POST "/api/v1/auth/login" @{ user = $adminUser; password = $adminPassword }).token
     # 카메라마다 재시동 뒤 새 파일이 생길 때까지(최대 30초) — 크래시 뒤 녹화가 다시 붙지 않으면 실패(리뷰 8922 M2)
     $camCsv = $camIds.Values -join ","
@@ -213,7 +213,7 @@ try {
     if (-not $scan.ok) { $failures += "회차 $k : 논스 · 덮어쓰기 · 파일 0 $($scan | ConvertTo-Json -Compress)" }
     if (-not $grew) { $failures += "회차 $k : 훑은 파일 수가 늘지 않음($($scan.files))" }
     if (-not $tail.ok) { $failures += "회차 $k : 공백 $($tail.outside_windows | ConvertTo-Json -Compress)" }
-    $rounds += $row
+    $roundRows += $row
     Say ("회차 {0}/{1} — {2}초 뒤 종료 · 재시동 {3} · 행 {4} · 파일 {5} · {6}" -f $k, $Rounds, $wait, $restartOk, $rows.rows, $scan.files, $(if ($row.ok) { "통과" } else { "실패" }))
   }
 
@@ -262,12 +262,12 @@ try {
 
 $md = [Collections.Generic.List[string]]::new()
 $md.Add("# 실 카메라 강제 종료 반복 시험 — $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
-$md.Add(""); $md.Add("- 카메라 $($camList.Count)대 · 회차 $($rounds.Count)/$Rounds(복구 중 $DuringRecovery) · 간격 $MinGap~$MaxGap 초 · 세그먼트 $SegmentSeconds 초 · **시드 $Seed**")
+$md.Add(""); $md.Add("- 카메라 $($camList.Count)대 · 회차 $($roundRows.Count)/$Rounds(복구 중 $DuringRecovery) · 간격 $MinGap~$MaxGap 초 · 세그먼트 $SegmentSeconds 초 · **시드 $Seed**")
 $md.Add("- 판정: **$(if ($exitCode -eq 0) { '통과' } else { '실패' })** · 마지막 행 $($rows.rows) · 파일 $($scan.files) · 검증 $(($verdicts.Keys | ForEach-Object { "$_ $($verdicts[$_])" }) -join ' · ') · 공백 $($gaps.gaps)(창 밖 $(@($gaps.outside_windows).Count))")
-$md.Add(""); $phases = @($rounds | Where-Object { $_.during_recovery } | ForEach-Object { ($_.phase -split '\(')[0] })
+$md.Add(""); $phases = @($roundRows | Where-Object { $_.during_recovery } | ForEach-Object { ($_.phase -split '\(')[0] })
 $md.Add("- 복구 도중 종료 $($phases.Count)회 — 실제로 복구 도중(열린 행이 줄었지만 남음) $(@($phases | Where-Object { $_ -eq '복구 도중' }).Count)회 · 못 맞춤 $(@($phases | Where-Object { $_ -ne '복구 도중' }).Count)회")
 $md.Add(""); $md.Add("| 회차 | 기다림(초) | 복구 도중 종료(단계) | 재시동 | 행 | 상태 | 파일 | 판정 |"); $md.Add("|---|---|---|---|---|---|---|---|")
-foreach ($r in $rounds) { $md.Add("| $($r.round) | $($r.wait_s) | $($r.phase) | $($r.restart) | $($r.rows) | $($r.states) | $($r.files) | $(if ($r.ok) { '통과' } else { '실패' }) |") }
+foreach ($r in $roundRows) { $md.Add("| $($r.round) | $($r.wait_s) | $($r.phase) | $($r.restart) | $($r.rows) | $($r.states) | $($r.files) | $(if ($r.ok) { '통과' } else { '실패' }) |") }
 $md.Add(""); $md.Add("## 실패"); if ($failures.Count) { foreach ($f in $failures) { $md.Add("- $f") } } else { $md.Add("- 없음") }
 $md.Add(""); $md.Add("기준(1~7)은 스크립트 머리 주석. OS 캐시는 남으므로 진짜 정전은 R-7b 에서 잰다. 원본: data/realcam/slot-NN.")
 New-Item -ItemType Directory -Force (Split-Path $Report) | Out-Null
