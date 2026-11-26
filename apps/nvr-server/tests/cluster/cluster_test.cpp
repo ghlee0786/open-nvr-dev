@@ -585,6 +585,11 @@ TEST_F(ClusterTest, NewerSchemaEntryStopsStandbyAsSchemaBehind) {
     EXPECT_EQ(std::count(b_.audits.begin(), b_.audits.end(), "cluster.schema_behind"), 1);
   }
   EXPECT_TRUE(a_.cluster->status()["sync_reason"].is_null());
+
+  // 장애 때 승격은 한다(R7.8) — Active 가 되면 sync_reason 을 지운다(리뷰 MINOR — 승격 뒤에도 syncing 이유가 남지 않게)
+  a_.down();
+  ASSERT_TRUE(waitFor([&] { return b_.active(); }));
+  EXPECT_TRUE(b_.cluster->status()["sync_reason"].is_null()) << b_.cluster->status().dump();
 }
 
 TEST_F(ClusterTest, LeaseVoteRejectsBadRequests) {
