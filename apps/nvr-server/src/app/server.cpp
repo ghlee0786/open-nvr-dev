@@ -355,13 +355,13 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   // 저장되는 이벤트(수집 · ONVIF PullPoint · 녹화 · 저장소 · 시스템)를 SSE event 로 낸다(R12.4 — 알람 콘솔 · 순환 멈춤 ·
   // 실시간). 허브가 이벤트 저장소보다 먼저 사라지므로 가드가 허브 소멸 전에 콜백을 뗀다.
   api::AlarmStore alarms(*db);  // S16 — 규칙 계약(S19) 전까지의 기본 규칙(severity ≥ 2 · 60초 묶음)
-  events.setInsertListener([&sse, &alarms](const nvr::dto::Event& ev) {
+  // 알람 생성은 작업 큐로 — 이벤트를 저장한 스레드(수집 · PullPoint · 녹화)를 nvr.db 쓰기로 막지 않는다
+  api::AlarmQueue alarm_queue(alarms, [&sse](const json& a) {
+    sse.publish("alarm", a, {a["camera_id"].get<std::string>(), std::nullopt, std::nullopt});
+  });
+  events.setInsertListener([&sse, &alarm_queue](const nvr::dto::Event& ev) {
     sse.publishEvent(ev);
-    try {
-      if (auto a = alarms.onEvent(ev)) sse.publish("alarm", *a, {ev.camera_id, std::nullopt, std::nullopt});
-    } catch (const std::exception& e) {
-      nvr::log::json({{"level", "error"}, {"event", "alarm.create_failed"}, {"error", e.what()}});
-    }
+    alarm_queue.push(ev);
   });
   struct EventFeedGuard {
     nvr::store::EventIndex& e;

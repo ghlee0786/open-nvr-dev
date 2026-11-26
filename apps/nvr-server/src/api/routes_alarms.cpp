@@ -31,6 +31,14 @@ int64_t num(const Request& req, const char* key) {
   }
 }
 
+// 조치 메모 상한(글자 수 — UTF-8 코드 포인트)
+constexpr size_t kMemoMax = 1000;
+size_t chars(const std::string& s) {
+  size_t n = 0;
+  for (unsigned char c : s) n += (c & 0xC0) != 0x80;
+  return n;
+}
+
 void published(const RouteContext& d, const json& row) {
   if (d.sse) d.sse->publish("alarm", row, {row["camera_id"].get<std::string>(), std::nullopt, std::nullopt});
 }
@@ -74,11 +82,19 @@ void registerAlarmRoutes(ApiServer& api, RouteContext& d) {
       if (AlarmStore::closed(state)) return sendError(res, 409, "conflict", "이미 닫힌 알람이다", {{"state", state}});
       const json b = req.body.empty() ? json::object() : json::parse(req.body, nullptr, false);
       const std::string memo = b.is_object() ? b.value("memo", "") : "";
-      json out;
+      if (chars(memo) > kMemoMax)
+        return sendError(res, 400, "bad_request", "조치 메모는 1000자까지다", {{"field", "memo"}, {"max", kMemoMax}});
+      const std::string id = (*row)["id"];
+      // 읽은 state · owner 그대로일 때만 바꾼다 — 그새 다른 요청이 바꿨으면 409(동시 claim 이 닫힌 알람을 되살리지 않게)
+      auto moved = [&](const std::string& to, const std::string& memo_to, int64_t closed) {
+        return d.alarms->transition(id, state, owner, to, p.username, memo_to, closed);
+      };
+      std::optional<json> out;
       if (op == "claim") {
+        out = moved("claimed", (*row)["memo"].is_string() ? (*row)["memo"].get<std::string>() : "", 0);
         // 다른 사람 담당을 가져오면 감사에 이전 담당을 남긴다(S16-01 가져오기)
-        out = d.alarms->update((*row)["id"], "claimed", p.username, (*row)["memo"].is_string() ? (*row)["memo"].get<std::string>() : "", 0);
-        audit(d, req, p, "alarm.claim", out, "", owner.empty() || owner == p.username ? json::object() : json{{"from_owner", owner}});
+        if (out)
+          audit(d, req, p, "alarm.claim", *out, "", owner.empty() || owner == p.username ? json::object() : json{{"from_owner", owner}});
       } else {
         if (memo.empty()) return sendError(res, 400, "memo_required", "조치 메모가 필요하다", {{"field", "memo"}});
         if (!owner.empty() && owner != p.username)
@@ -87,15 +103,16 @@ void registerAlarmRoutes(ApiServer& api, RouteContext& d) {
           const std::string result = b.value("result", "resolved");
           if (result != "resolved" && result != "false_alarm")
             return sendError(res, 400, "bad_request", "result 는 resolved · false_alarm 이다", {{"field", "result"}});
-          out = d.alarms->update((*row)["id"], result, p.username, memo, nvr::nowUs());
-          audit(d, req, p, "alarm.resolve", out, memo, {{"result", result}});
+          out = moved(result, memo, nvr::nowUs());
+          if (out) audit(d, req, p, "alarm.resolve", *out, memo, {{"result", result}});
         } else {
-          out = d.alarms->update((*row)["id"], "escalated", p.username, memo, 0);
-          audit(d, req, p, "alarm.escalate", out, memo, json::object());
+          out = moved("escalated", memo, 0);
+          if (out) audit(d, req, p, "alarm.escalate", *out, memo, json::object());
         }
       }
-      published(d, out);
-      sendJson(res, 200, out);
+      if (!out) return sendError(res, 409, "conflict", "그새 다른 요청이 이 알람을 바꿨다 — 다시 읽는다");
+      published(d, *out);
+      sendJson(res, 200, *out);
     };
   };
   api.route("POST", "/api/v1/alarms/:id/claim", "", handle("claim"));

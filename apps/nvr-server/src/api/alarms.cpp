@@ -1,5 +1,6 @@
 #include "api/alarms.h"
 
+#include "nvrcore/log.h"
 #include "nvrcore/uuid.h"
 
 namespace nvr::server::api {
@@ -81,6 +82,61 @@ json AlarmStore::update(const std::string& id, const std::string& state, const s
            {state, owner.empty() ? json() : json(owner), memo.empty() ? json() : json(memo),
             closed_us ? json(closed_us) : json(), id});
   return *get(id);
+}
+
+std::optional<json> AlarmStore::transition(const std::string& id, const std::string& from_state, const std::string& from_owner,
+                                           const std::string& state, const std::string& owner, const std::string& memo,
+                                           int64_t closed_us) {
+  const int n = db_.exec(
+      "UPDATE alarms SET state=?, owner=?, memo=?, closed_us=? WHERE id=? AND state=? AND COALESCE(owner,'')=?",
+      {state, owner.empty() ? json() : json(owner), memo.empty() ? json() : json(memo), closed_us ? json(closed_us) : json(),
+       id, from_state, from_owner});
+  if (n == 0) return std::nullopt;
+  return get(id);
+}
+
+AlarmQueue::AlarmQueue(AlarmStore& store, std::function<void(const json&)> on_alarm, size_t cap)
+    : store_(store), on_alarm_(std::move(on_alarm)), cap_(cap), worker_([this] { run(); }) {}
+
+AlarmQueue::~AlarmQueue() {
+  {
+    std::lock_guard lk(mu_);
+    stop_ = true;
+  }
+  cv_.notify_all();
+  worker_.join();
+}
+
+void AlarmQueue::push(const nvr::dto::Event& ev) {
+  if (ev.severity < AlarmStore::kMinSeverity || ev.camera_id.empty()) return;
+  {
+    std::lock_guard lk(mu_);
+    if (q_.size() >= cap_) {
+      if (dropped_++ % 100 == 0)
+        nvr::log::json({{"level", "warn"}, {"event", "alarm.queue_full"}, {"dropped", dropped_.load()}, {"cap", cap_}});
+      return;
+    }
+    q_.push_back(ev);
+  }
+  cv_.notify_one();
+}
+
+void AlarmQueue::run() {
+  for (;;) {
+    nvr::dto::Event ev;
+    {
+      std::unique_lock lk(mu_);
+      cv_.wait(lk, [this] { return stop_ || !q_.empty(); });
+      if (stop_) return;
+      ev = std::move(q_.front());
+      q_.pop_front();
+    }
+    try {
+      if (auto a = store_.onEvent(ev); a && on_alarm_) on_alarm_(*a);
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "error"}, {"event", "alarm.create_failed"}, {"error", e.what()}});
+    }
+  }
 }
 
 }  // namespace nvr::server::api

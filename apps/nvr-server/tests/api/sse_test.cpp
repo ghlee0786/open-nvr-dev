@@ -638,3 +638,68 @@ TEST_F(SseTest, AlarmRestClaimResolveEscalateWithMemoAndAudit) {
   EXPECT_EQ(audit_->list(q).size(), 1u);
   ctx_.alarms = nullptr;
 }
+
+// 리뷰2 ③: 읽은 state · owner 그대로일 때만 바뀐다 — 닫힌 알람에 늦게 온 claim 은 되살리지 못한다. ②: 메모 1000자 상한.
+TEST_F(SseTest, AlarmTransitionsAreConditionalAndMemoIsBounded) {
+  api::AlarmStore store(*db_);
+  ctx_.alarms = &store;
+  const auto cam = createCamera("cam-alarm2");
+  nvr::dto::Event e;
+  e.id = "ev-2";
+  e.camera_id = cam;
+  e.type = "motion";
+  e.severity = 3;
+  e.start_us = nvr::nowUs();
+  const std::string id = (*store.onEvent(e))["id"];
+  // 두 요청이 같이 open 을 읽었다 — 하나가 닫은 뒤 늦게 온 claim(open 기대)은 0행
+  ASSERT_TRUE(store.transition(id, "open", "", "resolved", "kim", "확인", nvr::nowUs()));
+  EXPECT_FALSE(store.transition(id, "open", "", "claimed", "lee", "", 0));
+  EXPECT_EQ((*store.get(id))["state"], "resolved");
+  EXPECT_FALSE(store.transition(id, "resolved", "lee", "claimed", "lee", "", 0));  // owner 가 다르면 0행
+
+  e.id = "ev-3";
+  e.type = "input";
+  const std::string id2 = (*store.onEvent(e))["id"];
+  std::string memo;
+  for (int i = 0; i < 1001; ++i) memo += "가";
+  auto big = call("POST", "/api/v1/alarms/" + id2 + "/resolve", admin_, {{"memo", memo}});
+  EXPECT_EQ(big.status, 400);
+  EXPECT_EQ(big.body["error"]["details"]["field"], "memo");
+  memo.resize(memo.size() - 3);  // 1000자(한 글자 3바이트)
+  EXPECT_EQ(call("POST", "/api/v1/alarms/" + id2 + "/resolve", admin_, {{"memo", memo}}).status, 200);
+  ctx_.alarms = nullptr;
+}
+
+// 리뷰2 ④: AlarmQueue — push 는 작업 스레드가 막혀 있어도 곧바로 돌아오고, 상한을 넘으면 버리고 센다. 풀리면 남은 것을 처리.
+TEST_F(SseTest, AlarmQueuePushNeverBlocksAndDropsOverCap) {
+  api::AlarmStore store(*db_);
+  std::mutex gate;
+  std::unique_lock hold(gate);  // 작업 스레드의 on_alarm 을 막아 둔다
+  std::atomic<int> made{0};
+  api::AlarmQueue q(store, [&](const json&) {
+    std::lock_guard g(gate);
+    ++made;
+  }, 3);
+  auto ev = [](int i) {
+    nvr::dto::Event e;
+    e.id = "q" + std::to_string(i);
+    e.camera_id = "cam-q" + std::to_string(i);  // 묶이지 않게 카메라마다
+    e.type = "motion";
+    e.severity = 2;
+    e.start_us = 1'000'000 + i;
+    return e;
+  };
+  q.push(ev(0));
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return !store.list({}, 0, 0).empty(); }));  // 첫 것은 작업 스레드가 꺼내 on_alarm 에서 막힘
+  const auto t0 = std::chrono::steady_clock::now();
+  for (int i = 1; i <= 10; ++i) q.push(ev(i));
+  EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::milliseconds(200));  // 막히지 않음
+  EXPECT_EQ(q.dropped(), 7u);  // 상한 3 — 1~3 만 들어감
+  nvr::dto::Event low = ev(99);
+  low.severity = 1;
+  q.push(low);  // 알람이 될 수 없는 것은 넣지도 세지도 않음
+  EXPECT_EQ(q.dropped(), 7u);
+  hold.unlock();
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return made.load() == 4; }));
+  EXPECT_EQ(store.list({}, 0, 0).size(), 4u);
+}
