@@ -1,5 +1,6 @@
 listen api_port tls
 listen media_port tls
+api DELETE /api/v1/bookmarks/:id
 api DELETE /api/v1/cameras/:id
 api DELETE /api/v1/groups/:id
 api DELETE /api/v1/regions/:id
@@ -10,6 +11,7 @@ api GET /api/v1/audit
 api GET /api/v1/audit/capacity
 api GET /api/v1/audit/export
 api GET /api/v1/audit/inspections
+api GET /api/v1/bookmarks
 api GET /api/v1/cameras
 api GET /api/v1/cameras/:id
 api GET /api/v1/cameras/:id/access-preview
@@ -63,6 +65,7 @@ api POST /api/v1/auth/login
 api POST /api/v1/auth/logout
 api POST /api/v1/auth/password
 api POST /api/v1/auth/unlock
+api POST /api/v1/bookmarks
 api POST /api/v1/cameras
 api POST /api/v1/cameras/:id/probe
 api POST /api/v1/discovery/encoder
@@ -90,6 +93,7 @@ api POST /api/v1/users
 api POST /api/v1/users/:id/password-reset
 api POST /api/v1/users/:id/sessions/:sid/end
 api POST /api/v1/users/:id/unlock
+api PUT /api/v1/bookmarks/:id
 api PUT /api/v1/cameras/:id
 api PUT /api/v1/cameras/:id/recording
 api PUT /api/v1/groups/:id

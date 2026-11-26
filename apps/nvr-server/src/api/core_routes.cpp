@@ -30,6 +30,7 @@ void registerCoreRoutes(ApiServer& api, RouteContext& ctx) {
   registerEventGetRoutes(api, ctx);
   registerEffectiveRoutes(api, ctx);
   registerAlarmRoutes(api, ctx);
+  registerBookmarkRoutes(api, ctx);
 }
 
 void registerCoreRoutes(ApiServer& api, const CoreDeps& deps) {
