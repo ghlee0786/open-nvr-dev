@@ -51,6 +51,10 @@ struct AccessPreview {
     QString user, detail;  // detail = "관제요원 · 본관동 규칙"
   };
   QList<Person> lose, gain;
+  // 수는 언제나 lose_count · gain_count(없는 옛 응답은 목록 길이). 이름을 볼 권한(user.manage · role.manage)이 없으면
+  // 서버가 목록을 비우고 names_hidden 을 준다(PRD access-preview · R8.4)
+  int lose_count = 0, gain_count = 0;
+  bool names_hidden = false;
   int same = -1;  // 그대로 보는 사람 수(-1 = 모름)
   QString same_note;
 };
