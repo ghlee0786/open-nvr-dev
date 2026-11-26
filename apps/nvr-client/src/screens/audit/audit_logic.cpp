@@ -688,6 +688,8 @@ QStringList queryParts(const Query& q) {
 }
 }  // namespace
 
+QString sortKeyOf(Tab, int) { return {}; }  // V4 시험 먼저 — 고침에서 채운다
+
 QString queryPath(const Query& q) {
   QStringList parts = queryParts(q);
   parts << QStringLiteral("limit=%1").arg(q.limit);

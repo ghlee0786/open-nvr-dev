@@ -10,6 +10,7 @@
 #include <QPushButton>
 #include <QStackedWidget>
 #include <QTemporaryDir>
+#include <QHeaderView>
 #include <QTest>
 #include <gtest/gtest.h>
 
@@ -74,6 +75,13 @@ class AuditPageTest : public ::testing::Test {
   static QString cell(QWidget* p, int r, int c) {
     auto* t = find<ui::kit::DataTable>(p, "S20-01-table");
     return t->model()->index(r, c).data().toString();
+  }
+  // 마지막 목록 요청의 질의 값(체인 검증 요청 — action=audit.verify — 은 뺀다)
+  QString lastListParam(const char* key) const {
+    QString out = QStringLiteral("<없음>");
+    for (const auto& r : srv_.http.requests("GET", QStringLiteral("/api/v1/audit")))
+      if (r.query.queryItemValue(QStringLiteral("action")).isEmpty()) out = r.query.queryItemValue(QString::fromLatin1(key));
+    return out;
   }
   int listRequests(const QString& category) const {
     int n = 0;
@@ -189,7 +197,9 @@ TEST_F(AuditPageTest, ToggleFailFiltersRowsAndDetail) {
   QTest::mouseClick(fail, Qt::LeftButton);
   EXPECT_TRUE(p->failOnly());
   EXPECT_TRUE(fail->isChecked());
-  EXPECT_EQ(text(p.get(), "S20-01-count"), QStringLiteral("3건 · 실패 · 반려만"));
+  // 감사 로그 탭은 서버가 거른다(V4) — 다시 받은 뒤에 센다
+  ASSERT_TRUE(waitUntil([&] { return text(p.get(), "S20-01-count") == QStringLiteral("3건 · 실패 · 반려만"); }, 10000))
+      << text(p.get(), "S20-01-count").toStdString();
   EXPECT_EQ(tableRows(p.get()), 3);
   EXPECT_FALSE(find(p.get(), "S20-03-detail")->isVisible());
   EXPECT_TRUE(find(p.get(), "S20-03-none")->isVisible());
@@ -197,9 +207,46 @@ TEST_F(AuditPageTest, ToggleFailFiltersRowsAndDetail) {
   for (int r = 0; r < 3; ++r) EXPECT_TRUE(cell(p.get(), r, 5).startsWith(QStringLiteral("✕")));
   QTest::mouseClick(fail, Qt::LeftButton);
   EXPECT_FALSE(p->failOnly());
-  EXPECT_EQ(tableRows(p.get()), 11);
+  ASSERT_TRUE(waitUntil([&] { return tableRows(p.get()) == 11; }, 10000));
   EXPECT_TRUE(find(p.get(), "S20-03-detail")->isVisible());
   EXPECT_EQ(p->selected(), 1);
+}
+
+// V4 · R8.12: 감사 로그 탭의 「실패 · 반려만」 은 서버에 result=failed,denied 로 묻는다 — 받은 1000행 안에서만 거르지 않는다
+TEST_F(AuditPageTest, FailOnlyAsksServerOnLogTab) {
+  auto p = page();
+  EXPECT_EQ(lastListParam("result"), QString());
+  auto* fail = find<QPushButton>(p.get(), "S20-01-fail");
+  QTest::mouseClick(fail, Qt::LeftButton);
+  ASSERT_TRUE(waitUntil([&] { return lastListParam("result") == QStringLiteral("failed,denied"); }, 10000)) << lastListParam("result").toStdString();
+  ASSERT_TRUE(waitUntil([&] { return tableRows(p.get()) == 3; }, 10000));
+  QTest::mouseClick(fail, Qt::LeftButton);
+  ASSERT_TRUE(waitUntil([&] { return lastListParam("result").isEmpty() && tableRows(p.get()) == 11; }, 10000));
+}
+
+// V4 · R8.12: 조건 결합(모두 · 하나라도)과 정렬 머리글(시각 · 사용자 · 분류 · 행위 · 결과)이 서버 질의 인자로 간다
+TEST_F(AuditPageTest, MatchAndSortHeaderGoToServer) {
+  auto p = page();
+  auto* match = find<QComboBox>(p.get(), "S20-01-match");
+  ASSERT_NE(match, nullptr);
+  EXPECT_EQ(match->currentData().toString(), QStringLiteral("all"));
+  match->setCurrentIndex(match->findData(QStringLiteral("any")));
+  emit match->activated(match->currentIndex());
+  ASSERT_TRUE(waitUntil([&] { return lastListParam("match") == QStringLiteral("any"); }, 10000)) << lastListParam("match").toStdString();
+
+  auto* table = find<ui::kit::DataTable>(p.get(), "S20-01-table");
+  QHeaderView* head = table->horizontalHeader();
+  emit head->sectionClicked(3);  // 행위
+  ASSERT_TRUE(waitUntil([&] { return lastListParam("sort") == QStringLiteral("action") && lastListParam("order") == QStringLiteral("desc"); }, 10000));
+  emit head->sectionClicked(3);  // 같은 열 — 방향만 바꾼다
+  ASSERT_TRUE(waitUntil([&] { return lastListParam("order") == QStringLiteral("asc"); }, 10000));
+  EXPECT_TRUE(head->isSortIndicatorShown());
+  EXPECT_EQ(head->sortIndicatorSection(), 3);
+  EXPECT_EQ(head->sortIndicatorOrder(), Qt::AscendingOrder);
+  emit head->sectionClicked(4);  // 대상 — 서버가 정렬하지 않는 열은 그대로
+  QTest::qWait(200);
+  EXPECT_EQ(lastListParam("sort"), QStringLiteral("action"));
+  EXPECT_EQ(lastListParam("match"), QStringLiteral("any"));  // 정렬해도 조건 결합은 남는다
 }
 
 // r.pick — 행을 고르면 상세 · 사슬. 표의 현재 행을 바꿔도 같다.

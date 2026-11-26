@@ -83,7 +83,14 @@ struct Query {
   QString user;      // 사용자 이름(비면 전체)
   QString category;  // 감사 로그 탭에서만(비면 전체). 대장 탭은 탭이 분류를 정한다.
   int limit = 1000;
+  // V4 · PRD R8.12(34장 8.2.2) — 서버 질의 인자 그대로. 비면 서버 기본(결과 전체 · match=all · sort=ts · order=desc)
+  QStringList results;  // result=…(쉼표 OR) — 「실패 · 반려만」 = failed · denied
+  QString match;        // all | any — 필터 사이 AND · OR
+  QString sort;         // ts | seq | user | action | result | category
+  QString order;        // asc | desc
 };
+// 감사 로그 탭의 표 열 → 서버 sort 값(정렬할 수 없는 열 · 대장 탭은 빈 값)
+QString sortKeyOf(Tab tab, int column);
 QString queryPath(const Query& q);
 // 같은 조건의 CSV 내려받기 경로(GET /api/v1/audit/export — 행 수 한도는 서버 기본)
 QString exportPath(const Query& q);
