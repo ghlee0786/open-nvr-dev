@@ -342,6 +342,8 @@ TEST_F(AuditPageTest, EmptyStateClearsFilters) {
   ASSERT_TRUE(waitUntil([&] { return text(p.get(), "S20-01-count") == QStringLiteral("0건"); }, 10000));
   srv_.log = fx::canvasLog();
   p->toggleFail();
+  // 감사 로그 탭의 「실패 · 반려만」 은 서버에 묻는다(V4) — 그 요청이 닿은 뒤에 요청 기록을 비운다
+  ASSERT_TRUE(waitUntil([&] { return lastListParam("result") == QStringLiteral("failed,denied"); }, 10000));
   srv_.http.clearRequests();
   QTest::mouseClick(find<QPushButton>(p.get(), "S20-01-clear"), Qt::LeftButton);
   EXPECT_FALSE(p->failOnly());
