@@ -14,7 +14,15 @@ uint16_t suiteOf(const nvr::dto::Camera& c) { return c.recording.cipher_suite ==
 
 }  // namespace
 
-EventSnapshotTaker::EventSnapshotTaker(EventSnapshotTakerDeps deps) : d_(std::move(deps)) {}
+bool hasPrivacyMasks(const nvr::dto::Camera& c) {
+  if (!c.privacy_masks.is_object()) return false;
+  const auto it = c.privacy_masks.find("masks");
+  return it != c.privacy_masks.end() && it->is_array() && !it->empty();
+}
+
+EventSnapshotTaker::EventSnapshotTaker(EventSnapshotTakerDeps deps) : d_(std::move(deps)) {
+  if (!d_.masked) d_.masked = hasPrivacyMasks;
+}
 
 EventSnapshotTaker::~EventSnapshotTaker() { stop(); }
 

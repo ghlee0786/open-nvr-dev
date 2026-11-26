@@ -465,6 +465,12 @@ void Database::upsert(const std::string& table, const json& row) {
     json pk = json::object();
     for (const auto& k : info(table).pk) pk[k] = row[k];
     bool log = true;
+    // 프라이버시 마스크가 바뀌는 카메라 쓰기는 보안 분류(R7.4 — 보기 범위를 줄이거나 넓힌다, 리뷰2 fffa MINOR)
+    bool mask_changed = false;
+    if (table == "cameras" && row.is_object() && row.contains("privacy_masks")) {
+      const json old = readRow(table, pk);
+      mask_changed = (old.is_object() ? old.value("privacy_masks", json()) : json()) != row["privacy_masks"];
+    }
     if (table == "cameras" && row.is_object()) {
       // 복제할 열 가운데 무엇이 바뀌는가 — PK · updated_us · 노드 로컬 열은 세지 않는다.
       std::vector<std::string> changed;
@@ -515,7 +521,8 @@ void Database::upsert(const std::string& table, const json& row) {
       return;
     }
     // 일부 열만 고친 경우에도 복제 쪽이 같은 행을 갖도록 oplog 에는 쓴 뒤의 행 전체를 남긴다(노드 로컬 열은 뺀다).
-    const auto e = localEntry(lastSeq() + 1, epoch(), table, "upsert", pk, withoutCameraLocal(table, readRow(table, pk)));
+    auto e = localEntry(lastSeq() + 1, epoch(), table, "upsert", pk, withoutCameraLocal(table, readRow(table, pk)));
+    if (mask_changed) e.cls = "security";
     appendOplog(e);
     hook_seq_ = e.seq;
     hook_security_ = hook_security_ || e.cls == "security";

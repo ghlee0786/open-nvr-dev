@@ -578,12 +578,13 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   sessions.addSink(&sse);
   // 이벤트 스냅샷(R6 934): 카메라 이벤트가 저장되면 카메라 JPEG(없으면 마지막 IDR)을 clip DEK 로 암호화해 첫 녹화 볼륨의
   // events/ 아래에 두고 snapshot_path 를 채운다. 보존 · 파기는 StorageManager(카메라 retention_days · 그날 녹화 DEK 파기 때
-  // .snap 삭제 + clip DEK 파기). 프라이버시 마스크(2단계)는 서버에 필드가 없어 아직 판정하지 않는다.
+  // .snap 삭제 + clip DEK 파기). 프라이버시 마스크가 걸린 카메라(privacy_masks.masks 가 비지 않음)는 받지 않는다(R8.9 1단계).
   record::EventSnapshotTakerDeps snap_deps;
   snap_deps.keys = &keyring;
   snap_deps.events = &events;
   snap_deps.root = cfg.volumes.empty() ? cfg.data_dir : std::filesystem::path(cfg.volumes.front());
   snap_deps.camera = [&db](const std::string& id) { return db::CameraRepo(*db).get(id); };
+  snap_deps.masked = record::hasPrivacyMasks;
   snap_deps.fetch_jpeg = [&onvif](const nvr::dto::Camera& c) -> std::optional<record::EventSnapshotData> {
     auto r = onvif.fetchSnapshot(c, 4u << 20, 3000);
     if (!r.ok || r.body.size() < 4 || static_cast<uint8_t>(r.body[0]) != 0xFF || static_cast<uint8_t>(r.body[1]) != 0xD8)
