@@ -1346,7 +1346,24 @@ void ClusterService::tryAcquire() {
   const auto w = witness_->acquire(cfg_.node_id, e, cfg_.priority, db_.lastSeq(), reason);
   if (w.status != 200) return;  // 증인에 닿지 않았거나 비밀이 틀렸다 — 지금 상태로 다시 시도한다
   if (w.granted) {
-    promote(w.epoch, reason, prev, sent);
+    try {
+      promote(w.epoch, reason, prev, sent);
+    } catch (const std::exception& ex) {
+      // 지나가는 오류(재기록 BUSY · 디스크 등)는 다음 바퀴에 다시 — 계속되면 조용히 되풀이되지 않게 드러낸다(재리뷰2 MINOR)
+      if (promote_fails_++ == 0) promote_fail_since_us_ = nvr::nowUs();
+      if (promote_fails_ == std::max(cfg_.promote_blocked_rounds, 1)) {
+        {
+          std::lock_guard lk(mu_);
+          promote_blocked_ = {{"reason", ex.what()}, {"since_us", promote_fail_since_us_}};
+        }
+        nvr::log::json({{"level", "critical"}, {"event", "cluster.promote_blocked"}, {"rounds", promote_fails_}, {"error", ex.what()}});
+        audit("cluster.promote_blocked", "failed", "승격이 연속 실패한다", {{"rounds", promote_fails_}, {"error", ex.what()}});
+      }
+      throw;
+    }
+    promote_fails_ = 0;
+    std::lock_guard lk(mu_);
+    promote_blocked_ = json();
     return;
   }
   // 거절 — 증인이 아는 epoch 를 이어 받는다. 격리된 노드는 그 사이 다른 노드가 얻었으면 standby 가 된다(R7.3).
@@ -1703,6 +1720,7 @@ json ClusterService::status() const {
   j["holds_warning"] = holds_warning_.is_null() ? json(nullptr) : holds_warning_;
   j["ck_warning"] = ck_warning_.is_null() ? json(nullptr) : ck_warning_;
   j["resync_blocked"] = resync_blocked_.is_null() ? json(nullptr) : resync_blocked_;
+  j["promote_blocked"] = promote_blocked_.is_null() ? json(nullptr) : promote_blocked_;
   if (maintenance_.is_object()) j["maintenance"] = maintenance_;
   j["fail_count"] = fails_;
   j["replication"] = {{"source", active_url_},

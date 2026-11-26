@@ -78,6 +78,7 @@ struct ClusterConfig {
   int oplog_prune_interval_ms = 600000;
   int64_t oplog_prune_batch = 5000;  // 한 트랜잭션에 지우는 상한 — 쪽 사이에 쓰기 · 복제가 지나간다
   int discarded_tail_max = 10;       // 버린 꼬리 로컬 보관 개수 상한(넘으면 오래된 것부터 지우고 감사)
+  int promote_blocked_rounds = 5;    // 승격이 연속 이만큼 실패하면 감사 cluster.promote_blocked · status promote_blocked
   // CK 합류 배포(R1.5): ck_export 는 이 노드의 CK 버전들 {keys:[{version, state, key(base64)}]}(Active 가 노드 간 API 로
   // 내준다), ck_import 는 Active 에서 받은 묶음을 같은 버전으로 자기 KEK 에 감싼다. 비면 배포하지 않는다.
   std::function<nlohmann::json()> ck_export;
@@ -251,6 +252,9 @@ class ClusterService {
   std::string ck_from_;
   std::string branch_missing_;  // 갈래점 없음 감사를 한 번만(from:epoch — 작업 스레드만)
   nlohmann::json resync_blocked_;          // 스냅숏을 미룬 상태 {reason, since_us, from} 또는 null(mu_)
+  nlohmann::json promote_blocked_;         // 승격이 연속 실패 {reason, since_us} 또는 null(mu_)
+  int promote_fails_ = 0;                  // 연속 승격 실패(작업 스레드만)
+  int64_t promote_fail_since_us_ = 0;      // 그 첫 실패 시각(작업 스레드만)
   std::atomic<bool> discard_tail_{false};  // 운영자가 꼬리 버리기를 골랐다(다음 스냅숏 때 로컬 보관 뒤 버린다)
   nlohmann::json ck_warning_;  // 받은 뒤 안 열리는 봉인이 있다 {unreadable_secrets, from, at_us} 또는 null(mu_)  // CK 를 받아 온 Active(같은 Active 에서는 다시 받지 않는다 — 작업 스레드만)  // 마지막 재기록이 다 하지 못했다 {rewritten, skipped, unreadable, unavailable, at_us} 또는 null     // syncing 의 이유(schema_behind — R7.4 · R7.8), 아니면 빈 값
   // 롱 폴링(GET /cluster/oplog?wait_ms=) — oplog 가 늘면 깨운다(db 구독).
