@@ -10,8 +10,10 @@
 
 namespace nvr::server::ingest {
 
-// server_latency: 그 카메라의 서버 내부 지연 분포(R18.4, Media 가 준다). null 을 돌려주면 응답에 싣지 않는다.
+// server_latency: 그 카메라의 서버 내부 지연 분포, server_live_start: 라이브 시작 표본(R18.4, 둘 다 Media 가 준다).
+// null 을 돌려주면 응답에 싣지 않는다.
 void registerRoutes(api::ApiServer& api, CameraSessionManager& sessions,
-                    std::function<nlohmann::json(const std::string& camera_id)> server_latency = {});
+                    std::function<nlohmann::json(const std::string& camera_id)> server_latency = {},
+                    std::function<nlohmann::json(const std::string& camera_id)> server_live_start = {});
 
 }  // namespace nvr::server::ingest

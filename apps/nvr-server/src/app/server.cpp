@@ -511,9 +511,14 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   sessions.setAudit(&audit);
   ingest::retireRecordAudio(*db, &audit);
   // 진단 화면의 서버 내부 지연(R18.4) — Media 는 아래에서 만들어 routes.media 에 건다.
-  ingest::registerRoutes(api, sessions, [&routes](const std::string& id) {
-    return routes.media ? media::latencyJson(routes.media->liveLatency(id)) : nlohmann::json(nullptr);
-  });
+  ingest::registerRoutes(
+      api, sessions,
+      [&routes](const std::string& id) {
+        return routes.media ? media::latencyJson(routes.media->liveLatency(id)) : nlohmann::json(nullptr);
+      },
+      [&routes](const std::string& id) {
+        return routes.media ? media::liveStartJson(routes.media->liveStart(id)) : nlohmann::json(nullptr);
+      });
   routes.sessions = &sessions;
   routes.onvif = &onvif;
 
