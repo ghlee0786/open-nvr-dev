@@ -91,6 +91,9 @@ class HealthPage : public QWidget {
   // [진단 패키지 내보내기] — 사유 · 패키지 비밀번호(선택)를 묻는 창(system.config). 권한이 없으면 nullptr.
   //   POST /api/v1/system/diagnostics {reason, password?} → 받은 패키지를 파일로(저장 경로는 Deps::save_path).
   QDialog* askDiagnostics();
+  // [지금 실행](S18-05 서버 자체시험, V8 · R21.7) — POST /api/v1/system/selftest → 통과 · 실패 n/m · 시각, 항목별 사유는 툴팁.
+  //   system.config 또는 audit.view 가 없으면 아무것도 하지 않는다(줄도 보이지 않는다).
+  void runServerSelftest();
   QString reinitState() const { return reinit_state_; }
   // openNtp · closeNtp(S18-04 확인 줄)
   void setNtpOpen(bool open);
@@ -239,6 +242,9 @@ class HealthPage : public QWidget {
   QLabel* node_name_;
   StatusText* node_state_;
   StatusText* selftest_;
+  QLabel* server_selftest_name_ = nullptr;
+  StatusText* server_selftest_ = nullptr;
+  QPushButton* server_selftest_run_ = nullptr;
   QLabel* decoder_;
   QLabel* gpu_;
   QLabel* render_;
