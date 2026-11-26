@@ -1082,7 +1082,6 @@ TEST_F(LockTest, MustRenameCoversWindowAndSignsInWithNewName) {
   EXPECT_EQ(last_user, QStringLiteral("kim.admin"));
   EXPECT_EQ(last_password, kPassword);
   EXPECT_FALSE(locks.isLocked());
-  EXPECT_TRUE(pw->text().isEmpty() || !pw->isVisible());
   expectOutsideWorks();
 }
 

@@ -8,6 +8,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSysInfo>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -145,8 +146,8 @@ void LockManager::lockOnIdle() {
 }
 
 void LockManager::lockScreen() {
-  // 비밀번호를 바꾸기 전에는 바꾸는 덮개가 이미 모든 것을 막는다
-  if (kind_ == Kind::Screen || kind_ == Kind::Password) return;
+  // 비밀번호 · 이름을 바꾸기 전에는 바꾸는 덮개가 이미 모든 것을 막는다
+  if (kind_ == Kind::Screen || kind_ == Kind::Password || kind_ == Kind::Rename) return;
   // 서버 세션도 잠근다(PRD R8.6 — Ctrl+Alt+L = POST /auth/lock). 답은 기다리지 않는다 — 덮개는 바로 덮는다.
   if (ctx_.session && ctx_.session->state() == State::Online) {
     auth_->setBaseUrl(ctx_.session->activeUrl());
@@ -178,7 +179,7 @@ void LockManager::verifyServerLock() {
 }
 
 void LockManager::showScreenCover() {
-  if (kind_ == Kind::Screen || kind_ == Kind::Password) return;
+  if (kind_ == Kind::Screen || kind_ == Kind::Password || kind_ == Kind::Rename) return;
   clear();  // 조작 잠금 중이면 더 강한 화면 잠금으로 바꾼다
   locked_since_us_ = nowUs();
   // 덮개 = 불투명 바탕 "S0-lock" 안에 S0 화면(잠금 단계). 덮개 이름과 S0 화면 이름을 따로 두려고 한 겹 감싼다.
@@ -431,6 +432,7 @@ void LockManager::checkPasswordChange() {
   if (!ctx_.session || ctx_.session->state() != State::Online) return;
   const auto& info = ctx_.session->loginInfo();
   if (info.must_change_password || info.password_expired) return showPasswordChange();
+  if (ctx_.session->mustRename()) return showRename();  // 알고 있는 비밀번호는 다시 로그인에 쓴다 — 지우지 않는다
   known_password_.fill(QChar(0));
   known_password_.clear();
 }
@@ -528,6 +530,136 @@ void LockManager::submitPasswordChange() {
                             if (self && session) session->login(servers, user, new_pw);
                           });
       });
+}
+
+void LockManager::showRename() {
+  if (kind_ == Kind::Rename || kind_ == Kind::Password || !ctx_.session) return;
+  clear();  // 화면 · 조작 잠금보다 앞선다
+  auto* cover = new QWidget(ctx_.host ? ctx_.host->overlayParent() : nullptr);
+  cover->setObjectName(QStringLiteral("S0-rename"));
+  cover->setAttribute(Qt::WA_StyledBackground);
+  ui::kit::setThemedStyle(cover, QStringLiteral("#S0-rename { background: {{bg}}; } #S0-rename-card { background: {{pn}}; }"
+                                                " #S0-rename QLabel[tone=\"err\"] { color: {{rect}}; }"));
+  auto* outer = new QVBoxLayout(cover);
+  outer->addStretch(1);
+  auto* card = new QWidget(cover);
+  card->setObjectName(QStringLiteral("S0-rename-card"));
+  card->setAttribute(Qt::WA_StyledBackground);
+  card->setFixedWidth(420);
+  auto* v = new QVBoxLayout(card);
+  v->setContentsMargins(24, 24, 24, 24);
+  v->setSpacing(m::kSpaceSm);
+  auto* title = new QLabel(QStringLiteral("계정 이름을 바꿔야 합니다"), card);
+  title->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
+  v->addWidget(title);
+  const QString user = qs(ctx_.session->loginInfo().user.username);
+  // 이름은 서버 글 — 서식으로 해석하지 않는다
+  auto* note = new QLabel(QStringLiteral("'%1' 은(는) 이 구성에서 쓸 수 없는 계정 이름입니다(R8.5). 새 이름으로 바꾸면 이 세션을 "
+                                         "끝내고 새 이름으로 다시 로그인합니다.")
+                              .arg(user),
+                          card);
+  note->setObjectName(QStringLiteral("S0-rename-note"));
+  note->setTextFormat(Qt::PlainText);
+  note->setWordWrap(true);
+  v->addWidget(note);
+  auto* name = new QLineEdit(card);
+  name->setObjectName(QStringLiteral("S0-rename-name"));
+  name->setPlaceholderText(QStringLiteral("새 계정 이름 — 영문자로 시작하는 3~32자(영문 · 숫자 · . _ -)"));
+  name->setMaxLength(32);
+  v->addWidget(name);
+  auto* pw = new QLineEdit(card);
+  pw->setObjectName(QStringLiteral("S0-rename-password"));
+  pw->setEchoMode(QLineEdit::Password);
+  pw->setPlaceholderText(QStringLiteral("현재 비밀번호 — 새 이름으로 다시 로그인할 때 씁니다"));
+  pw->setVisible(known_password_.isEmpty());
+  v->addWidget(pw);
+  auto* error = new QLabel(card);
+  error->setObjectName(QStringLiteral("S0-rename-error"));
+  error->setProperty("tone", QStringLiteral("err"));
+  error->setTextFormat(Qt::PlainText);
+  error->setWordWrap(true);
+  error->hide();
+  v->addWidget(error);
+  auto* row = new QHBoxLayout;
+  auto* sw = ui::kit::secondaryButton(QStringLiteral("다른 계정으로 로그인"), card);
+  sw->setObjectName(QStringLiteral("S0-rename-switch"));
+  connect(sw, &QPushButton::clicked, this, [this] {
+    known_password_.fill(QChar(0));
+    known_password_.clear();
+    signInAgain();
+  });
+  row->addWidget(sw);
+  row->addStretch(1);
+  auto* submit = ui::kit::primaryButton(QStringLiteral("이름 바꾸기"), card);
+  submit->setObjectName(QStringLiteral("S0-rename-submit"));
+  connect(submit, &QPushButton::clicked, this, &LockManager::submitRename);
+  connect(name, &QLineEdit::returnPressed, this, &LockManager::submitRename);
+  connect(pw, &QLineEdit::returnPressed, this, &LockManager::submitRename);
+  row->addWidget(submit);
+  v->addLayout(row);
+  outer->addWidget(card, 0, Qt::AlignHCenter);
+  outer->addStretch(1);
+  setOverlay(Kind::Rename, cover);
+  name->setFocus();
+}
+
+void LockManager::submitRename() {
+  if (kind_ != Kind::Rename || !overlay_ || !ctx_.session) return;
+  auto* name_edit = overlay_->findChild<QLineEdit*>(QStringLiteral("S0-rename-name"));
+  auto* pw_edit = overlay_->findChild<QLineEdit*>(QStringLiteral("S0-rename-password"));
+  auto* submit = overlay_->findChild<QPushButton*>(QStringLiteral("S0-rename-submit"));
+  QPointer<QLabel> error = overlay_->findChild<QLabel*>(QStringLiteral("S0-rename-error"));
+  auto fail = [error](const QString& text) {
+    if (!error) return;
+    error->setText(QStringLiteral("✕ ") + text);
+    error->show();
+  };
+  const QString name = name_edit->text().trimmed();
+  // 서버 규칙(R8.5)의 형식만 먼저 본다 — 금지 이름은 서버가 판정한다
+  static const QRegularExpression kName(QStringLiteral("^[A-Za-z][A-Za-z0-9._-]{2,31}$"));
+  if (!kName.match(name).hasMatch()) return fail(QStringLiteral("영문자로 시작하는 3~32자(영문 · 숫자 · . _ -)여야 합니다"));
+  const QString password = pw_edit->isVisibleTo(overlay_) ? pw_edit->text() : known_password_;
+  if (password.isEmpty()) return fail(QStringLiteral("현재 비밀번호를 넣으세요 — 새 이름으로 다시 로그인할 때 씁니다"));
+  if (ctx_.session->state() != State::Online) return fail(QStringLiteral("서버에 연결되어 있지 않습니다. 연결되면 다시 시도하세요"));
+  submit->setEnabled(false);
+  ui::kit::setButtonBusy(submit, true);
+  auth_->setBaseUrl(ctx_.session->activeUrl());
+  auth_->setToken(ctx_.session->rest()->token());
+  const QString path = QStringLiteral("/api/v1/users/") + qs(ctx_.session->loginInfo().user.id);
+  // 이름만 보낸다(서버가 나머지를 지금 값과 합친다) — 자기 프로파일 · 활성 · 비밀번호는 서버가 막는다
+  auth_->put(path, {{"username", ss(name)}},
+             [self = QPointer<LockManager>(this), submit = QPointer<QPushButton>(submit), pw_edit = QPointer<QLineEdit>(pw_edit),
+              fail, name, password](net::ApiResult r) mutable {
+               if (submit) {
+                 ui::kit::setButtonBusy(submit, false);
+                 submit->setEnabled(true);
+               }
+               if (!self || self->kind_ != Kind::Rename) return;
+               if (!r.ok) {
+                 password.fill(QChar(0));
+                 const int st = r.error.http_status;
+                 if (st == 0) return fail(QStringLiteral("서버에 연결할 수 없습니다. 다시 시도하세요"));
+                 if (st == 403)
+                   return fail(QStringLiteral("이름을 바꿀 권한이 없습니다 — 관리자에게 이름 변경을 요청하세요"));
+                 if (st == 409) return fail(QStringLiteral("이미 있는 이름입니다 — 다른 이름을 고르세요"));
+                 if (r.error.code == QLatin1String("reserved_username"))
+                   return fail(QStringLiteral("쓸 수 없는 이름입니다(금지 이름) — 다른 이름을 고르세요"));
+                 return fail(r.error.message.isEmpty() ? QStringLiteral("이름을 바꾸지 못했습니다 · HTTP %1").arg(st) : r.error.message);
+               }
+               // 바뀌었다 — 이 세션을 끝내고(서버는 계정당 세션 하나) 새 이름으로 다시 로그인해 403 으로 못 받은 데이터를 새로 받는다
+               if (pw_edit) pw_edit->clear();
+               self->known_password_.fill(QChar(0));
+               self->known_password_.clear();
+               net::SessionManager* session = self->ctx_.session;
+               const QStringList servers{session->activeUrl().toString()};
+               if (self->ctx_.window) self->ctx_.window->showNotice(QStringLiteral("✓ 계정 이름을 바꿨습니다"));
+               self->clear();
+               self->auth_->post(QStringLiteral("/api/v1/auth/logout"), nlohmann::json::object(),
+                                 [self, session = QPointer<net::SessionManager>(session), servers, name, password](net::ApiResult) mutable {
+                                   if (self && session) session->login(servers, name, password);
+                                   password.fill(QChar(0));
+                                 });
+             });
 }
 
 void LockManager::signInAgain() {
