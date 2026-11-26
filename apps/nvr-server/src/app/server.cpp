@@ -770,11 +770,11 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     selftests.stop();
     sse.stop();
     api.stop();
+    cluster.stop();  // 노드 간 API 를 멈추기 전에 — 기다리는 롱 폴링을 깨운다(H2 C4)
     if (peer_api) peer_api->stop();
     media.stop();
     sessions.stop();
     recorder.stop();
-    cluster.stop();
     clock.stop();
     db->unsubscribe(sub);
     integrity_monitor.stop();

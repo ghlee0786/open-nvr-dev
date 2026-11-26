@@ -195,7 +195,7 @@ class ClusterService {
   std::mutex oplog_mu_;
   std::condition_variable oplog_cv_;
   int oplog_sub_ = 0;
-  bool oplog_closing_ = false;  // 종료 — 기다리는 롱 폴링을 바로 깨운다(oplog_mu_)
+  bool oplog_closing_ = false;  // stop() 뒤 — 기다리는 롱 폴링을 바로 깨운다(oplog_mu_)
   nlohmann::json maintenance_;  // {node, reason, by, since_us} 또는 null — 로컬 저장(cluster.maintenance)
 
   std::mutex run_mu_;

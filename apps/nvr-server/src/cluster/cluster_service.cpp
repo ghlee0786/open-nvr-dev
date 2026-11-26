@@ -109,11 +109,6 @@ ClusterService::~ClusterService() {
   // 가드가 사라질 this 를 붙잡지 않게 하고, 이중화가 없어진 노드는 쓰기를 받지 않는다.
   api_.setWriteGuard([] { return false; });
   db_.unsubscribe(oplog_sub_);
-  {
-    std::lock_guard lk(oplog_mu_);
-    oplog_closing_ = true;
-  }
-  oplog_cv_.notify_all();
   if (!single_) db_.setOplogWriter([] { return false; });
 }
 
@@ -458,6 +453,10 @@ void ClusterService::saveVote(const Vote& v) {
 
 void ClusterService::start() {
   if (thread_.joinable()) return;
+  {
+    std::lock_guard lk(oplog_mu_);
+    oplog_closing_ = false;  // 다시 시작하면 롱 폴링은 다시 기다린다
+  }
   const int64_t stored = db_.epoch();
   {
     std::lock_guard lk(mu_);
@@ -506,6 +505,12 @@ void ClusterService::start() {
 }
 
 void ClusterService::stop() {
+  {
+    // 기다리는 롱 폴링을 먼저 깨운다 — 노드 간 API 를 멈출 때 wait_ms 만큼 묶이지 않게.
+    std::lock_guard lk(oplog_mu_);
+    oplog_closing_ = true;
+  }
+  oplog_cv_.notify_all();
   if (!thread_.joinable()) return;
   {
     std::lock_guard lk(run_mu_);
