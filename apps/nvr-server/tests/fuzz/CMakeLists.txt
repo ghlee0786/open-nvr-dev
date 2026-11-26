@@ -39,7 +39,9 @@ function(nvr_fuzz_target name)
     if(MSVC)
       # 계측하지 않은 라이브러리 오브젝트와 섞으면 STL 컨테이너 주석 값이 달라 LNK2038 로 멈춘다 — 주석만 끈다
       # (힙 경계 · 해제 후 사용 검사는 그대로, std::vector · std::string 의 남는 용량 안쪽 접근만 못 잡는다).
-      target_compile_definitions(fuzz_${name} PRIVATE _DISABLE_STRING_ANNOTATION _DISABLE_VECTOR_ANNOTATION)
+      # VS 18 STL 은 std::optional 에도 주석을 단다(annotate_optional) — 같은 까닭으로 끈다.
+      target_compile_definitions(fuzz_${name} PRIVATE _DISABLE_STRING_ANNOTATION _DISABLE_VECTOR_ANNOTATION
+                                 _DISABLE_OPTIONAL_ANNOTATION)
       target_link_options(fuzz_${name} PRIVATE /INCREMENTAL:NO)
     else()
       target_link_options(fuzz_${name} PRIVATE ${NVR_FUZZ_FLAGS})
