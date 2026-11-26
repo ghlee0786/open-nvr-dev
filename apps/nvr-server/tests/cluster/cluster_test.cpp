@@ -192,6 +192,7 @@ struct Node {
   std::atomic<int> promoted{0}, demoted{0}, fenced{0};
   std::mutex mu;
   std::vector<std::string> audits;
+  std::vector<json> events;  // on_event(SSE cluster 본문)
   auth::AuditEvent force_audit;
   std::function<json()> camera_sessions;  // 하트비트 camera_sessions(정하면 up 이 클러스터에 건다)
   std::function<json()> node_load;        // 하트비트 · status 의 cameras · live_relay(정하면 up 이 건다)
@@ -200,6 +201,10 @@ struct Node {
   void up() {
     promoted = demoted = fenced = 0;
     audits.clear();
+    {
+      std::lock_guard lk(mu);
+      events.clear();
+    }
     db = db::Database::open(db_path);
     auth = std::make_unique<auth::AuthService>(*db, auth::AuthOptions{1000});
     api = std::make_unique<api::ApiServer>(*auth);
@@ -215,11 +220,21 @@ struct Node {
       audits.push_back(e.action);
       if (e.action == "cluster.force_active") force_audit = e;
     };
+    cluster->on_event = [this](const json& e) {
+      std::lock_guard lk(mu);
+      events.push_back(e);
+    };
     if (camera_sessions) cluster->camera_sessions = camera_sessions;
     if (node_load) cluster->node_load = node_load;
     ASSERT_TRUE(api->start("127.0.0.1", port));
     cluster->start();
     ASSERT_TRUE(peer_api->start("127.0.0.1", peer_port));
+  }
+  std::optional<json> lastEvent(const std::string& name) {
+    std::lock_guard lk(mu);
+    for (auto it = events.rbegin(); it != events.rend(); ++it)
+      if ((*it)["event"] == name) return *it;
+    return std::nullopt;
   }
   // 프로세스가 죽은 것처럼 — 라우트가 this 를 쓰므로 ApiServer 를 먼저 멈춘다.
   void down() {
@@ -626,6 +641,15 @@ TEST_F(ClusterTest, PromotesWhenActiveStopsAndWitnessVisible) {
   EXPECT_EQ(b_.db->epoch(), 2);
   EXPECT_EQ(b_.promoted, 1);
   EXPECT_EQ(b_.cluster->nodes()[0].role, "active");
+  // SSE cluster: A 가 하트비트에 답하지 않으면 peer_down(peer = node-a), 승격은 failover · active_node node-b
+  const auto down = b_.lastEvent("peer_down");
+  ASSERT_TRUE(down);
+  EXPECT_EQ((*down)["peer"], "node-a");
+  const auto fo = b_.lastEvent("failover");
+  ASSERT_TRUE(fo);
+  EXPECT_EQ((*fo)["state"], "active");
+  EXPECT_EQ((*fo)["active_node"], "node-b");
+  EXPECT_EQ((*fo)["epoch"], 2);
   auto h = b_.history();
   ASSERT_FALSE(h.empty());
   EXPECT_EQ(h.back()["epoch"], 2);
@@ -715,6 +739,16 @@ TEST_F(ClusterTest, ManualSwitchover) {
   EXPECT_EQ(a_.demoted, 1);
   EXPECT_EQ(b_.promoted, 1);
   EXPECT_TRUE(a_.audited("cluster.switchover"));
+  // SSE cluster(R12.4): 두 노드 모두 event switchover — 새 Active 는 B, epoch 2, nodes 에 두 노드
+  const auto ea = a_.lastEvent("switchover"), eb = b_.lastEvent("switchover");
+  ASSERT_TRUE(ea && eb);
+  EXPECT_EQ((*ea)["state"], "standby");
+  EXPECT_EQ((*eb)["state"], "active");
+  EXPECT_EQ((*eb)["active_node"], "node-b");
+  EXPECT_EQ((*eb)["epoch"], 2);
+  ASSERT_EQ((*eb)["nodes"].size(), 2u);
+  EXPECT_EQ((*eb)["nodes"][0]["id"], "node-b");
+  EXPECT_EQ((*eb)["nodes"][0]["state"], "active");
   auto h = b_.history();
   ASSERT_FALSE(h.empty());
   EXPECT_EQ(h.back()["epoch"], 2);
