@@ -95,6 +95,8 @@ class DiagnosticsPage : public QWidget {
   void reload();
   // 지연 값을 지금 다시 읽는다(표본 하나를 더한다)
   void refreshLatency();
+  // 로그아웃 — 앞 사용자의 카메라 · 목록 · 진단 결과 · 지연 표본 · 권고 확인을 비운다(다음 로그인 때 다시 받는다)
+  void signedOut();
 
  signals:
   void intentRequested(const QString& id, const QVariantMap& args);

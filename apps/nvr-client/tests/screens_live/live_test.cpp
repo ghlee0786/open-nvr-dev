@@ -998,3 +998,22 @@ TEST_F(LiveScreenTest, EventRowsAndTimelineOpenPlayback) {
   EXPECT_TRUE(screen->rotation()->held());
   EXPECT_EQ(page->statusText(), QStringLiteral("순환 멈춤 · 심각 알람 처리 대기"));
 }
+
+// 로그아웃(직무 분리) — 앞 사용자의 실시간 이벤트 · 되돌리기 토스트 · PTZ 카메라 · 카메라 이름을 다음 사용자에게 남기지 않는다
+TEST_F(LiveScreenTest, SignedOutClearsPreviousUser) {
+  ASSERT_TRUE(test::waitFor([&] { return screen->cameraName(QStringLiteral("cam1")) == QStringLiteral("정문 PTZ-01"); }));
+  screen->events()->addEvent({QStringLiteral("e1"), QStringLiteral("cam1"), QStringLiteral("motion"), {}, 1, 777, false});
+  model.setActiveTab(b);
+  emit page->tabBar()->tabCloseRequested(1);
+  ASSERT_NE(screen->lastUndo(), nullptr);
+  emit page->selectedCameraChanged(QStringLiteral("cam1"));
+  ASSERT_EQ(screen->ptz()->camera(), QStringLiteral("cam1"));
+
+  screen->signedOut();
+  EXPECT_TRUE(screen->events()->events().isEmpty());
+  EXPECT_EQ(screen->lastUndo(), nullptr);
+  EXPECT_TRUE(screen->ptz()->camera().isEmpty());
+  EXPECT_EQ(screen->cameraName(QStringLiteral("cam1")), QStringLiteral("cam1"));
+  // 레이아웃(사용자별 서버 판)은 건드리지 않는다
+  EXPECT_EQ(model.layout().tabs.size(), 1u);
+}
