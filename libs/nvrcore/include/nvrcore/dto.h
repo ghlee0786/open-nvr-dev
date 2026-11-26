@@ -133,6 +133,11 @@ struct LoginSession {
   std::string lock_mode;  // screen · operation
 };
 
+// 사이트(관제센터) 표시 이름(PRD R12.2) — 서버 설정 site.name. 정하지 않았으면 빈 문자열.
+struct SiteInfo {
+  std::string name;
+};
+
 struct LoginResponse {
   std::string token;
   User user;
@@ -141,6 +146,7 @@ struct LoginResponse {
   bool must_change_password = false;
   LoginSession session;
   bool password_expired = false;
+  SiteInfo site;
 };
 
 struct Event {
@@ -177,6 +183,8 @@ void to_json(nlohmann::json& j, const LoginRequest& v);
 void from_json(const nlohmann::json& j, LoginRequest& v);
 void to_json(nlohmann::json& j, const LoginSession& v);
 void from_json(const nlohmann::json& j, LoginSession& v);
+void to_json(nlohmann::json& j, const SiteInfo& v);
+void from_json(const nlohmann::json& j, SiteInfo& v);
 void to_json(nlohmann::json& j, const LoginResponse& v);
 void from_json(const nlohmann::json& j, LoginResponse& v);
 void to_json(nlohmann::json& j, const Event& v);
