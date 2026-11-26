@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <optional>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -551,4 +552,38 @@ TEST_F(PullPointManagerTest, EventsAddressIsComparedWithCameraHostNotOldOnvifUrl
   mgr.reconcileSubscriptions();
   EXPECT_EQ(mgr.eventStatus(id)["state"], "idle");
   EXPECT_TRUE(dev.requests().empty());
+}
+
+// P3a(R15 ③): 구독(자격 증명이 실린다) 앞마다 인증 없는 EPR 을 저장값과 견준다. 장치가 바뀌었으면 장치에 아무것도 보내지 않고
+// device_mismatch · 이벤트 · 감사 — 조사 경로와 같은 처리. EPR 을 얻지 못하면 구독하고 「확인 못함」 을 한 번 남긴다.
+TEST_F(PullPointManagerTest, ReconnectChecksEndpointRefBeforeSendingCredentials) {
+  FakeEventDevice dev;
+  auto changed = addCamera(dev.eventsUrl(), true);
+  db::CameraRepo(*db_).updateFields(changed, {{"endpoint_ref", "urn:uuid:old"}});
+  onvif::OnvifManager mgr(*db_, nullptr);
+  Sink sink;
+  mgr.setEventSink(sink.eventFn());
+  std::optional<std::string> reply = "urn:uuid:new";
+  mgr.setIdentityGateOptions({.lookup = [&](const std::string&, const onvif::DeviceIdentity&) {
+    return onvif::ObservedIdentity{reply, std::nullopt};
+  }});
+  auto opts = shortOptions();
+  opts.reconcile_interval = 1h;
+  mgr.setPullPointOptions(opts);
+  mgr.startupCheck();
+  mgr.reconcileSubscriptions();
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return !sink.ofType("camera.identity_mismatch").empty(); }, 10s));
+  EXPECT_EQ(db::CameraRepo(*db_).get(changed)->identity_state, "device_mismatch");
+  EXPECT_EQ(sink.ofType("camera.identity_mismatch")[0].data["got"], "urn:uuid:new");
+  EXPECT_TRUE(dev.requests().empty());  // 자격 증명이 실린 요청 0
+
+  // EPR 무응답 → 구독은 하고 camera.identity_unverified 1
+  FakeEventDevice dev2;
+  auto silent = addCamera(dev2.eventsUrl(), true);
+  db::CameraRepo(*db_).updateFields(silent, {{"endpoint_ref", "urn:uuid:silent"}});
+  reply = std::nullopt;
+  mgr.reconcileSubscriptions();
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return mgr.eventStatus(silent)["state"] == "subscribed"; }, 30s));
+  ASSERT_EQ(sink.ofType("camera.identity_unverified").size(), 1u);
+  EXPECT_EQ(sink.ofType("camera.identity_unverified")[0].camera_id, silent);
 }

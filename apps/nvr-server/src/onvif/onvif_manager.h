@@ -18,6 +18,7 @@
 #include "nvrstore/event_index.h"
 #include "onvif/camera_scope.h"
 #include "onvif/discovery.h"
+#include "onvif/identity_check.h"
 #include "onvif/probe.h"
 #include "onvif/pullpoint.h"
 
@@ -75,6 +76,13 @@ class OnvifManager {
   void setEprLookup(EprLookup f) { epr_lookup_ = std::move(f); }
   // 감사 · 거부 기록(discovery.scan · discovery.probe 등). audit 이 없으면 남기지 않는다.
   void audit(auth::AuditEvent e);
+  // 재연결 앞 인증 없는 장치 대조(R15 ③ · P3a) — RTSP(수집) · PullPoint 가 자격 증명을 보내기 전에 부른다. 저장된 EPR · MAC 과
+  // 다르면 identity_state=device_mismatch · 이벤트 · 감사 camera.identity_mismatch(조사 경로와 같은 처리)를 남기고 false.
+  // 얻지 못하면 true 이고 카메라마다 1시간에 한 번 이벤트 camera.identity_unverified. 성공한 대조는 5분 캐시. 조회는 네트워크라
+  // 호출 스레드를 길어야 1.5초 막는다 — 수집 io 스레드에서 부르지 않는다.
+  bool preConnectCheck(const std::string& id);
+  // 계약 밖(시험용) — 대조의 조회 · 시계를 바꾼다.
+  void setIdentityGateOptions(IdentityGate::Options o) { gate_ = std::make_unique<IdentityGate>(std::move(o)); }
   // 걸려 있는 PullPoint 구독을 Unsubscribe 없이 놓는다(장치 지문 불일치 — 자격 증명을 보내지 않는다, R15).
   void abandonSubscriber(const std::string& id);
 
@@ -106,6 +114,10 @@ class OnvifManager {
   // cameras.capabilities.events.last_subscription 을 바꾼다(null 이면 지운다).
   void saveSubscription(const std::string& id, const nlohmann::json& sub);
   void stopSubscribers(std::map<std::string, std::unique_ptr<PullPointSubscriber>> subs);
+  // 장치 지문 불일치 처리(조사 · 재연결 앞 대조) — identity_state · 감사 · 이벤트. abandon 이면 PullPoint 구독도 놓는다(구독기
+  // 스레드 안에서 부를 때는 false — 그 구독기는 스스로 멈춘다).
+  void markIdentityMismatch(const nvr::dto::Camera& cam, const nlohmann::json& m, bool abandon);
+  void emitEvent(const nvr::dto::Event& ev);
 
   db::Database& db_;
   ISecretBox* secrets_;
@@ -113,6 +125,7 @@ class OnvifManager {
   auth::AuditLog* audit_ = nullptr;
   const CameraScope* scope_ = nullptr;
   EprLookup epr_lookup_;
+  std::unique_ptr<IdentityGate> gate_ = std::make_unique<IdentityGate>();
   const DiscoveryOptions discovery_;
   std::mutex mu_;
   std::map<std::string, nlohmann::json> progress_;

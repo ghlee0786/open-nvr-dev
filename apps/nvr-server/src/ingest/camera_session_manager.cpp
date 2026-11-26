@@ -105,6 +105,7 @@ struct CameraSessionManager::Channel {
   bool online = false;
   std::deque<json> attempts;
   bool reopen = false;  // 설정이 바뀌어 다시 열어야 한다
+  bool identity_checked = false;  // 이번 시도의 장치 대조를 마쳤다(다음 시도는 다시 — 5분 캐시는 대조 쪽이 한다)
   rtsp::RtspClient::Stats last_stats;
   asio::steady_timer retry_timer, linger_timer;
 };
@@ -288,7 +289,43 @@ void CameraSessionManager::closeLocked(const std::shared_ptr<Channel>& ch, std::
   }
 }
 
+void CameraSessionManager::startIdentityCheckLocked(const std::shared_ptr<Channel>& ch) {
+  ch->retry_timer.cancel();
+  const uint64_t gen = ++ch->gen;
+  ch->state = State::Connecting;
+  identity_checks_.remove_if([](const IdentityCheck& c) { return c.done->load(); });  // 끝난 것은 join 이 바로 끝난다
+  auto done = std::make_shared<std::atomic<bool>>(false);
+  std::weak_ptr<Channel> w = ch;
+  identity_checks_.push_back({done, std::jthread([this, w, gen, done, cam = ch->camera_id] {
+                                const bool ok = opts_.pre_connect_check(cam);
+                                asio::post(io_, [this, w, gen, ok] {
+                                  auto ch = w.lock();
+                                  if (!ch) return;
+                                  {
+                                    std::lock_guard lk(mu_);
+                                    if (!started_ || ch->gen != gen || ch->state != State::Connecting || ch->client) return;
+                                    if (!wantedLocked(*ch)) {
+                                      ch->state = State::Idle;
+                                    } else if (ok) {
+                                      ch->identity_checked = true;
+                                      openLocked(ch);
+                                    } else {
+                                      // 장치가 바뀌었다 — 자격 증명을 보내지 않는다. 설정을 다시 읽으면 device_mismatch 라 자격 증명
+                                      // 없는 Target 으로 다시 연다(reopen). 그 전에는 짧게 되풀이하지 않는다.
+                                      ch->state = State::Backoff;
+                                      scheduleRetry(ch, std::max<int64_t>(1, static_cast<int64_t>(kAuthLockMs * opts_.backoff_scale)));
+                                    }
+                                  }
+                                  if (!ok) reconcile();
+                                });
+                                done->store(true);
+                              })});
+}
+
 void CameraSessionManager::openLocked(const std::shared_ptr<Channel>& ch) {
+  // 자격 증명을 보내는 연결 앞에 장치 대조(R15 ③ · P3a) — 네트워크라 별도 스레드에서 하고 끝나면 여기로 돌아온다.
+  if (opts_.pre_connect_check && !ch->username.empty() && !ch->identity_checked) return startIdentityCheckLocked(ch);
+  ch->identity_checked = false;
   ch->retry_timer.cancel();
   const uint64_t gen = ++ch->gen;
   ch->state = State::Connecting;
@@ -581,6 +618,12 @@ void CameraSessionManager::stop() {
     }
   }
   finishClosing(std::move(to_close));
+  std::list<IdentityCheck> checks;
+  {
+    std::lock_guard lk(mu_);
+    checks.swap(identity_checks_);
+  }
+  checks.clear();  // 대조 스레드를 기다린다(길어야 조회 한 번) — 남긴 io 작업은 gen · state 가 달라 버린다
   work_.reset();
   io_.stop();
   for (auto& t : threads_) t.join();

@@ -39,6 +39,9 @@ struct PullPointTarget {
   int max_pullpoints = 0;                         // capabilities.events.max_pullpoints(알림 data 에 싣는다)
   nlohmann::json stale_subscription = nullptr;    // 앞 프로세스가 남긴 {address, reference_parameters} — 먼저 Unsubscribe
   SoapSecurity security;                          // https 신뢰 규칙 · 인증 구성(V10)
+  // 재연결 앞 장치 대조(R15 ③ · P3a) — 자격 증명을 보내는 요청(남은 구독 해제 · 구독 만들기) 앞마다 부른다. false 면
+  // Unsubscribe 없이 멈춘다(abandon). 비면 대조하지 않는다.
+  std::function<bool()> pre_check;
 };
 
 // 알림 토픽 → 이벤트 종류(PRD R5.4 대응표, TTA T7). VideoAnalytics/MotionDetection · VideoSource/MotionAlarm ·

@@ -118,35 +118,7 @@ json OnvifManager::probeCamera(const std::string& id) {
   if (result.contains("identity_mismatch")) {
     // 바뀐 장치의 조사 결과는 저장하지 않는다 — 관리자가 확인(교체로 처리 · 다시 등록)할 때까지 자격 증명을 보내지 않는다.
     const json& m = result["identity_mismatch"];
-    nvr::log::json({{"level", "warn"}, {"event", "camera.identity_mismatch"}, {"camera_id", id}, {"mismatch", m}});
-    if (cam->identity_state != "device_mismatch") {
-      repo.updateFields(id, {{"identity_state", "device_mismatch"}});
-      auth::AuditEvent e;
-      e.action = "camera.identity_mismatch";
-      e.category = "security";
-      e.target = id;
-      e.result = "denied";
-      e.reason = "device_" + m.value("field", "");
-      e.detail = m;
-      audit(std::move(e));
-      PullPointSubscriber::EventFn sink;
-      {
-        std::lock_guard lk(pp_mu_);
-        sink = event_sink_;
-      }
-      if (sink) {
-        nvr::dto::Event ev;
-        ev.id = nvr::Uuid::generate().str();
-        ev.camera_id = id;
-        ev.type = "camera.identity_mismatch";
-        ev.severity = 3;
-        ev.start_us = ev.end_us = nvr::nowUs();
-        ev.source = "onvif";
-        ev.data = m;
-        sink(ev);
-      }
-      abandonSubscriber(id);
-    }
+    markIdentityMismatch(*cam, m, true);
     std::lock_guard lk(mu_);
     auto& p = progress_[id];
     p["state"] = "done";
@@ -187,6 +159,63 @@ json OnvifManager::probeCamera(const std::string& id) {
     offset_checked_[id] = std::chrono::steady_clock::now();  // 조사 1단계가 시각을 쟀다
   }
   return result;
+}
+
+void OnvifManager::markIdentityMismatch(const nvr::dto::Camera& cam, const json& m, bool abandon) {
+  nvr::log::json({{"level", "warn"}, {"event", "camera.identity_mismatch"}, {"camera_id", cam.id}, {"mismatch", m}});
+  if (cam.identity_state == "device_mismatch") return;
+  db::CameraRepo(db_).updateFields(cam.id, {{"identity_state", "device_mismatch"}});
+  auth::AuditEvent e;
+  e.action = "camera.identity_mismatch";
+  e.category = "security";
+  e.target = cam.id;
+  e.result = "denied";
+  e.reason = "device_" + m.value("field", "");
+  e.detail = m;
+  audit(std::move(e));
+  nvr::dto::Event ev;
+  ev.camera_id = cam.id;
+  ev.type = "camera.identity_mismatch";
+  ev.severity = 3;
+  ev.data = m;
+  emitEvent(ev);
+  if (abandon) abandonSubscriber(cam.id);
+}
+
+void OnvifManager::emitEvent(const nvr::dto::Event& in) {
+  PullPointSubscriber::EventFn sink;
+  {
+    std::lock_guard lk(pp_mu_);
+    sink = event_sink_;
+  }
+  if (!sink) return;
+  nvr::dto::Event ev = in;
+  ev.id = nvr::Uuid::generate().str();
+  ev.start_us = ev.end_us = nvr::nowUs();
+  ev.source = "onvif";
+  sink(ev);
+}
+
+bool OnvifManager::preConnectCheck(const std::string& id) {
+  auto cam = db::CameraRepo(db_).get(id);
+  if (!cam) return false;
+  if (cam->identity_state == "device_mismatch") return false;
+  const auto v = gate_->check(id, cam->host, {cam->endpoint_ref, cam->mac});
+  if (v.kind == IdentityVerdict::Kind::Mismatch) {
+    // 수집 스레드 · 구독기 스레드에서 오므로 구독기는 여기서 소멸시키지 않는다 — device_mismatch 를 본 reconcile 이 놓는다.
+    markIdentityMismatch(*cam, {{"field", v.field}, {"expected", v.expected}, {"got", v.got}, {"stage", "reconnect"}}, false);
+    return false;
+  }
+  if (v.kind == IdentityVerdict::Kind::Unverified && v.report) {
+    nvr::log::json({{"level", "info"}, {"event", "camera.identity_unverified"}, {"camera_id", id}});
+    nvr::dto::Event ev;
+    ev.camera_id = id;
+    ev.type = "camera.identity_unverified";
+    ev.severity = 1;
+    ev.data = {{"stage", "reconnect"}};
+    emitEvent(ev);
+  }
+  return true;
 }
 
 void OnvifManager::abandonSubscriber(const std::string& id) {
@@ -451,6 +480,7 @@ void OnvifManager::reconcileSubscriptions() {
       if (!ingest::credentialHostAllowed(url, c.host, c.credential_hosts)) continue;
       PullPointTarget t{c.id,    url, c.username, password(c.id), c.time_offset_ms, ev.value("max_pullpoints", 0),
                         nullptr, securityFor(c)};
+      t.pre_check = [this, id = c.id] { return preConnectCheck(id); };
       // 신뢰 규칙 · 지문이 바뀌면(관리자 · tofu 학습) 새 규칙으로 다시 구독한다.
       std::string key = url + "\n" + c.username + "\n" + t.password + "\n" + c.tls_trust + "\n" + c.tls_fingerprint +
                         "\n" + c.tls_ca_pem;
