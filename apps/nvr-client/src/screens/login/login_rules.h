@@ -30,7 +30,8 @@ inline constexpr int kRetryS = 10;
 
 // 서버 오류 코드 · HTTP 상태 · 응답 본문(details.remaining · details.locked_until_us)으로 가른다.
 //   HTTP 응답 없이 network · timeout 이면 Unreachable(모든 노드를 돌고도 응답이 없었다).
-//   invalid_credentials · bad_credentials · 401 → BadCredentials, account_locked · 423 → Locked,
+//   login_failed → LoginFailed(V2 — 로그인 전 실패 한 문구), invalid_credentials · bad_credentials · 401 → BadCredentials,
+//   account_locked · 423 → Locked,
 //   tls_expired → Expired, tls_mismatch · tls_untrusted → Fingerprint, 그 밖 → Other. body 는 없어도 된다(그때는 횟수 · 시각을 모른다).
 LoginFailure classifyFailure(int http_status, const QString& code, const QString& message,
                              const nlohmann::json& body = nullptr);

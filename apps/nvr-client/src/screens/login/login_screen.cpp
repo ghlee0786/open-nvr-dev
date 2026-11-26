@@ -360,7 +360,7 @@ QWidget* LoginScreen::buildSignIn() {
   connect(servers_->lineEdit(), &QLineEdit::returnPressed, this, &LoginScreen::submitSignIn);
   // 비밀번호를 다시 치기 시작하면 틀렸다는 표시를 거둔다(잠김 안내는 시각이 지나야 거둔다)
   connect(password_, &QLineEdit::textEdited, this, [this] {
-    if (failure_.kind == LoginFailure::Kind::BadCredentials) setFailure({});
+    if (failure_.kind == LoginFailure::Kind::BadCredentials || failure_.kind == LoginFailure::Kind::LoginFailed) setFailure({});
   });
   // 연결 불가 재시도는 그때의 입력 그대로일 때만 — 사람이 서버 · 사용자 · 비밀번호를 고치기 시작하면 재시도(와 안내)를 거둔다.
   // 덜 친 비밀번호 · 다른 사용자 · 다른 서버로 저절로 로그인하지 않게(리뷰 83e1 B1).
@@ -675,7 +675,7 @@ void LoginScreen::refreshState() {
       case LoginFailure::Kind::Expired: state = "cert_expired"; break;  // 지문 카드 없음 — 무시 · 새로 고정 불가(결정 M)
       case LoginFailure::Kind::Unreachable: state = "unreachable"; break;
       case LoginFailure::Kind::Other: state = "other"; break;
-      case LoginFailure::Kind::LoginFailed: state = "other"; break;  // V2 시험 먼저 — 고침에서 login_failed
+      case LoginFailure::Kind::LoginFailed: state = "login_failed"; break;
     }
   }
   setProperty("loginState", QString::fromLatin1(state));
@@ -777,10 +777,12 @@ void LoginScreen::refreshFailure() {
     }
   }
   const auto kind = failure_.kind;
-  bad_->setVisible(kind == LoginFailure::Kind::BadCredentials || kind == LoginFailure::Kind::Unreachable ||
+  bad_->setVisible(kind == LoginFailure::Kind::BadCredentials || kind == LoginFailure::Kind::LoginFailed ||
+                   kind == LoginFailure::Kind::Unreachable ||
                    kind == LoginFailure::Kind::Other);
   setWrappedText(bad_,
                  kind == LoginFailure::Kind::BadCredentials ? badCredentialsText(failure_.remaining)
+                 : kind == LoginFailure::Kind::LoginFailed  ? loginFailedText()
                  : kind == LoginFailure::Kind::Unreachable
                      ? QStringLiteral("✕ 모든 노드에 접속할 수 없습니다 · %1초 뒤 다시 시도")
                            .arg((failure_.retry_at_us - now + 999'999) / 1'000'000)
@@ -798,7 +800,9 @@ void LoginScreen::refreshFailure() {
   (kind == LoginFailure::Kind::Locked && failure_.locked_until_us > 0) || kind == LoginFailure::Kind::Unreachable
       ? countdown_->start()
       : countdown_->stop();
-  password_->setProperty("state", kind == LoginFailure::Kind::BadCredentials ? QVariant(QStringLiteral("error")) : QVariant());
+  password_->setProperty("state", kind == LoginFailure::Kind::BadCredentials || kind == LoginFailure::Kind::LoginFailed
+                                      ? QVariant(QStringLiteral("error"))
+                                      : QVariant());
   ui::kit::repolish(password_);
   refreshState();
 }
