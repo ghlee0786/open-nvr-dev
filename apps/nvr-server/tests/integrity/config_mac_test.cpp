@@ -11,7 +11,9 @@
 
 #include "db/database.h"
 #include "integrity/config_mac.h"
+#include "nvrcore/uuid.h"
 #include "nvrstore/keys.h"
+#include "support/test_kwk.h"
 #include "support/test_support.h"
 
 using namespace nvr::server;
@@ -199,8 +201,7 @@ TEST_F(ConfigMac, OtherKeyDoesNotMatch) {
 }
 
 TEST_F(ConfigMac, KeyComesFromKeyStoreNodeKey) {
-  fs::create_directories(tmp_.path() / "keys");
-  auto ks = nvr::store::KeyStore::openOrCreate(tmp_.path() / "keys" / "kek.bin", "시험 패스프레이즈", 1000);
+  auto ks = nvr::test::openTestKeyStore(tmp_.path(), nvr::Uuid::generate().str());
   const auto k1 = integrity::loadConfigMacKey(*ks);
   const auto k2 = integrity::loadConfigMacKey(*ks);
   EXPECT_EQ(k1.size(), 32u);

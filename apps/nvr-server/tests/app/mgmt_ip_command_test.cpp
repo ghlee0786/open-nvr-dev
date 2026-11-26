@@ -14,7 +14,9 @@
 #include "integrity/config_mac.h"
 #include "integrity/reseal_command.h"
 #include "nvrcore/edition.h"
+#include "nvrcore/uuid.h"
 #include "nvrstore/keys.h"
+#include "support/test_kwk.h"
 #include "support/test_support.h"
 
 using namespace nvr::server;
@@ -41,7 +43,7 @@ class MgmtIpCommandTest : public ::testing::Test {
   void SetUp() override {
     ASSERT_EQ(kc_init(), KC_OK);
     db_ = db::Database::open(dir_.path() / "nvr.db");
-    keys_ = nvr::store::KeyStore::openOrCreate(dir_.path() / "keys" / "kek.bin", "시험 패스프레이즈", 1000);
+    keys_ = nvr::test::openTestKeyStore(dir_.path(), nvr::Uuid::generate().str());
     cfg_.data_dir = dir_.path();
     cfg_.config_file = dir_.path() / "nvr-server.json";
     std::ofstream(cfg_.config_file) << "{}";

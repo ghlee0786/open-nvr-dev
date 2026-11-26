@@ -21,6 +21,7 @@
 #include "nvrstore/block.h"
 #include "nvrstore/keys.h"
 #include "nvrstore/recindex.h"
+#include "support/test_kwk.h"
 #include "support/test_support.h"
 
 namespace rectest {
@@ -42,8 +43,7 @@ struct Env {
     EXPECT_EQ(kc_init(), KC_OK);
     nvrdb = db::Database::open(tmp.path() / "nvr.db");
     index = store::RecIndex::open(tmp.path() / "recindex.db");
-    fs::create_directories(tmp.path() / "keys");
-    ks = store::KeyStore::openOrCreate(tmp.path() / "keys" / "kek.bin", "시험 패스프레이즈", 1000);
+    ks = nvr::test::openTestKeyStore(tmp.path(), node.str());
     keys = std::make_unique<store::KeyRing>(*ks);  // 서버와 같은 생성자(keys.db 만 — recindex keys 거울 표 없음)
     vol = tmp.path() / "vol0";
   }
