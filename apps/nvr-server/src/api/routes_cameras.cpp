@@ -10,6 +10,7 @@
 #include "db/repos.h"
 #include "ingest/audio_policy.h"
 #include "ingest/camera_session_manager.h"
+#include "ingest/session_budget.h"
 #include "onvif/camera_scope.h"
 
 namespace nvr::server::api {
@@ -161,6 +162,15 @@ void saveCamera(const RouteContext& d, const auth::Principal& p, const Request& 
   if (perms_changed) d.auth->notifyPrincipalChanged(d.auth->activeUsers());
 }
 
+// 카메라 세션 예산(R20.2)을 넘는 녹화 설정이면 409 session_budget 을 보내고 true.
+bool refuseSessionBudget(Response& res, const dto::Camera& before, const dto::Camera& after) {
+  const auto over = ingest::checkSessionBudget(before, after);
+  if (!over) return false;
+  sendError(res, 409, "session_budget", "카메라 세션 예산을 넘는 녹화 설정이다(녹화 + 이중 녹화 + 전이 예비 1)",
+            {{"max_sessions", over->max_sessions}, {"needed", over->needed}});
+  return true;
+}
+
 }  // namespace
 
 void registerCameraRoutes(ApiServer& api, RouteContext& d) {
@@ -197,6 +207,7 @@ void registerCameraRoutes(ApiServer& api, RouteContext& d) {
               if (auto e = ingest::checkCameraUriHosts(c)) return sendError(res, 400, e->code, e->message);
               db::CameraRepo repo(*d.db);
               if (repo.get(c.id)) return sendError(res, 409, "conflict", "이미 있는 카메라 id 다");
+              if (refuseSessionBudget(res, dto::Camera{}, c)) return;
               saveCamera(d, p, req, nullptr, c);
               auditWrite(d, p, req, "camera.create", c.id, c.name);
               sendJson(res, 201, cameraOut(d, *repo.get(c.id), d.perms->cameraPerms(p, c.id)));
@@ -259,6 +270,8 @@ void registerCameraRoutes(ApiServer& api, RouteContext& d) {
               if (old->identity_state == "mismatch" && !patch.contains("identity_state") &&
                   (old->tls_trust != c.tls_trust || old->tls_fingerprint != c.tls_fingerprint || old->tls_ca_pem != c.tls_ca_pem))
                 c.identity_state = "ok";
+              // 카메라 전체 저장으로도 이중 녹화 · 관리자 한도를 바꿀 수 있다 — 녹화 설정 저장과 같은 예산 검사
+              if (refuseSessionBudget(res, *old, c)) return;
               saveCamera(d, p, req, &*old, c);
               auditWrite(d, p, req, "camera.update", c.id, c.password.empty() ? "" : "password");
               sendJson(res, 200, cameraOut(d, *repo.get(c.id), d.perms->cameraPerms(p, c.id)));
@@ -288,6 +301,9 @@ void registerCameraRoutes(ApiServer& api, RouteContext& d) {
               if (!c) return sendError(res, 404, "not_found", "카메라가 없다");
               auto rec = merged(c->recording, body(req));
               if (auto e = checkRecording(rec)) return sendError(res, 400, "bad_request", *e);
+              dto::Camera after = *c;
+              after.recording = rec;
+              if (refuseSessionBudget(res, *c, after)) return;
               repo.updateFields(c->id, {{"recording", rec}});
               auditWrite(d, p, req, "camera.recording", c->id, json(rec).dump());
               sendJson(res, 200, rec);

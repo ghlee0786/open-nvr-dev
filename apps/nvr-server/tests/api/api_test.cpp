@@ -398,6 +398,49 @@ TEST_F(ApiTest, CameraListCarriesRecordingState) {
   EXPECT_EQ(list[0]["recording_state"], "not_recording");
 }
 
+// N3 카메라 세션 예산(R20.2): 한도는 관리자 값 → 실측(rtsp_cache.observed_max_sessions) → 3. 이중 녹화를 켜는 저장은
+// 녹화 1 + 이중 녹화 1 + 전이 예비 1 ≤ 한도가 아니면 409 session_budget{max_sessions, needed} 이고 DB 는 그대로다.
+TEST_F(ApiTest, DualRecordBeyondSessionBudgetIs409) {
+  const auto id = createCamera("한도 2");
+  ASSERT_FALSE(id.empty());
+  db::CameraRepo repo(*db_);
+  // 실측 한도 2. 카메라가 알린 값(capabilities)은 세션 수가 아니라 보지 않는다.
+  repo.updateFields(id, {{"rtsp_cache", {{"observed_max_sessions", 2}, {"record", json::object()}}},
+                         {"capabilities", {{"max_sessions", 8}, {"encoder_instances", 8}}}});
+  auto x = call("PUT", "/api/v1/cameras/" + id + "/recording", admin_, {{"dual_record", true}});
+  EXPECT_EQ(x.status, 409) << x.body.dump();
+  EXPECT_EQ(x.code(), "session_budget");
+  EXPECT_EQ(x.body["error"]["details"]["max_sessions"], 2);
+  EXPECT_EQ(x.body["error"]["details"]["needed"], 3);
+  EXPECT_FALSE(repo.get(id)->recording.dual_record);
+  // 카메라 전체 저장으로 켜도 같다.
+  x = call("PUT", "/api/v1/cameras/" + id, admin_, {{"recording", {{"dual_record", true}}}});
+  EXPECT_EQ(x.status, 409) << x.body.dump();
+  EXPECT_EQ(x.code(), "session_budget");
+  EXPECT_FALSE(repo.get(id)->recording.dual_record);
+  // 이중 녹화와 상관없는 저장은 그대로 된다. 녹화를 끈 이중 녹화는 녹화(주)가 없어 2 라 들어간다.
+  EXPECT_EQ(call("PUT", "/api/v1/cameras/" + id + "/recording", admin_, {{"retention_days", 7}}).status, 200);
+  x = call("PUT", "/api/v1/cameras/" + id + "/recording", admin_, {{"mode", "off"}, {"dual_record", true}});
+  EXPECT_EQ(x.status, 200) << x.body.dump();
+
+  // 관리자 값이 실측보다 앞선다 — 같은 저장에서 한도를 4 로 올리고 켜면 저장된다.
+  const auto id2 = createCamera("한도 4");
+  repo.updateFields(id2, {{"rtsp_cache", {{"observed_max_sessions", 2}}}});
+  x = call("PUT", "/api/v1/cameras/" + id2, admin_, {{"max_sessions", 4}, {"recording", {{"dual_record", true}}}});
+  EXPECT_EQ(x.status, 200) << x.body.dump();
+  EXPECT_TRUE(repo.get(id2)->recording.dual_record);
+  // 이중 녹화가 켜진 채 관리자 한도를 2 로 내리면 409 · 그대로 4
+  x = call("PUT", "/api/v1/cameras/" + id2, admin_, {{"max_sessions", 2}});
+  EXPECT_EQ(x.status, 409) << x.body.dump();
+  EXPECT_EQ(repo.get(id2)->max_sessions, 4);
+  // 만들 때 켜도 검사한다(기본 한도 3 은 들어간다 · 관리자 한도 2 는 409)
+  x = call("POST", "/api/v1/cameras", admin_,
+           {{"name", "새 카메라"}, {"host", "10.0.0.11"}, {"max_sessions", 2}, {"recording", {{"dual_record", true}}}});
+  EXPECT_EQ(x.status, 409) << x.body.dump();
+  x = call("POST", "/api/v1/cameras", admin_, {{"name", "새 카메라"}, {"host", "10.0.0.11"}, {"recording", {{"dual_record", true}}}});
+  EXPECT_EQ(x.status, 201) << x.body.dump();
+}
+
 TEST_F(ApiTest, CameraCrudSealsPasswordAndValidatesRecording) {
   auto r = call("POST", "/api/v1/cameras", admin_,
                 {{"name", "정문"}, {"host", "10.0.0.5"}, {"username", "root"}, {"password", "cam-secret"}});
