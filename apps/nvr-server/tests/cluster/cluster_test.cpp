@@ -551,7 +551,8 @@ TEST_F(ClusterTest, ClusterRoutesNeedPeerCertificate) {
   // 노드 간 경로는 노드 간 리스너에만 있다(REST 에는 status · switchover · maintenance 만).
   for (const auto& r : a_.api->routes())
     EXPECT_TRUE(r == "GET /api/v1/cluster/status" || r == "POST /api/v1/cluster/switchover" ||
-                r == "POST /api/v1/cluster/maintenance" || r == "GET /api/v1/cluster/conflicts")
+                r == "POST /api/v1/cluster/maintenance" || r == "GET /api/v1/cluster/conflicts" ||
+                r == "POST /api/v1/cluster/conflicts/:id")
         << r;
   auto peer_routes = a_.peer_api->routes();
   EXPECT_NE(std::find(peer_routes.begin(), peer_routes.end(), "GET /api/v1/cluster/oplog"), peer_routes.end());
@@ -1299,6 +1300,53 @@ TEST_F(ClusterTest, DivergedTailGoesToConflictLedger) {
   ASSERT_EQ(got.body.size(), 1u);
   EXPECT_EQ(got.body[0]["pk"]["id"], "cam-lost");
   EXPECT_TRUE(holdsFor([&] { return b_.count("repl_conflicts") == 1; }, std::chrono::milliseconds(kHeartbeatMs * 5)));
+}
+
+// conflict 대장 처리(PRD R7.4 · H2 C8b): 관리자가 항목마다 재적용(현재 epoch 의 새 쓰기 — 복제 · 반동기를 거친다) 또는
+// 폐기를 고른다. 처리한 항목은 다시 못 고르고(409), 재적용할 수 없는 표(epoch_history 등)는 400. 감사 cluster.conflict_resolved.
+TEST_F(ClusterTest, ConflictReapplyOrDiscard) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitSynced());
+  auto put = [&](const std::string& id, const std::string& table, const json& pk, const json& row) {
+    a_.db->upsert("repl_conflicts", {{"id", id}, {"origin_node", "node-b"}, {"epoch", 1}, {"seq", 900},
+                                     {"table", table}, {"op", "upsert"}, {"pk", pk.dump()}, {"json", row.dump()},
+                                     {"detected_us", 1}, {"state", "pending"}});
+  };
+  put("c-re", "cameras", {{"id", "cam-re"}}, camera("cam-re", "되살림"));
+  put("c-dis", "cameras", {{"id", "cam-dis"}}, camera("cam-dis", "버림"));
+  put("c-eh", "epoch_history", {{"epoch", 99}}, {{"epoch", 99}, {"node_id", "node-b"}, {"start_seq", 1}});
+  const std::string token = login(a_);
+  httplib::Headers bearer{{"Authorization", "Bearer " + token}};
+  auto act = [&](const std::string& id, const std::string& action) {
+    return call(a_.port, "POST", "/api/v1/cluster/conflicts/" + id, bearer, json{{"action", action}, {"note", "확인함"}}.dump());
+  };
+  auto re = act("c-re", "reapply");
+  ASSERT_EQ(re.status, 200) << re.body.dump();
+  EXPECT_EQ(re.body["state"], "reapplied");
+  EXPECT_TRUE(a_.has("cameras", "cam-re"));
+  ASSERT_TRUE(waitFor([&] { return b_.has("cameras", "cam-re"); }));  // 새 쓰기라 복제된다
+  EXPECT_EQ(act("c-dis", "discard").status, 200);
+  EXPECT_FALSE(a_.has("cameras", "cam-dis"));
+  const auto rows = a_.db->query("SELECT id, state, resolved_by, note FROM repl_conflicts ORDER BY id");
+  for (const auto& r : rows) {
+    if (r["id"] == "c-re") EXPECT_EQ(r["state"], "reapplied");
+    if (r["id"] == "c-dis") EXPECT_EQ(r["state"], "discarded");
+    if (r["id"] != "c-eh") {
+      EXPECT_EQ(r["resolved_by"], "admin");
+      EXPECT_EQ(r["note"], "확인함");
+    }
+  }
+  EXPECT_EQ(act("c-re", "discard").status, 409);    // 이미 처리
+  EXPECT_EQ(act("c-eh", "reapply").status, 400);    // 재적용할 수 없는 표
+  EXPECT_EQ(act("c-none", "reapply").status, 404);
+  EXPECT_EQ(act("c-eh", "keep").status, 400);       // 모르는 action
+  EXPECT_TRUE(a_.audited("cluster.conflict_resolved"));
+  // Standby 에서는 처리하지 않는다
+  const std::string tb = login(b_);
+  EXPECT_EQ(call(b_.port, "POST", "/api/v1/cluster/conflicts/c-eh", {{"Authorization", "Bearer " + tb}},
+                 json{{"action", "discard"}}.dump())
+                .status,
+            409);
 }
 
 // 같은 epoch 의 Active 가 둘이면 둘 다 fenced + cluster.split_brain_detected, 증인 CAS 로 다시 하나만 오른다.
