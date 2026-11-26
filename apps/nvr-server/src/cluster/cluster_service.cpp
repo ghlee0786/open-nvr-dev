@@ -617,6 +617,10 @@ void ClusterService::rewriteHolds() {
         ++rewritten;
       } catch (const db::SchemaBehind&) {
         ++skipped;  // 새 판 항목 — conflict 대장(C8)
+      } catch (const std::exception& ex) {
+        // 지금 행과 부딪침(UNIQUE 등) — 이 항목만 건너뛰고 승격은 계속한다(한 건이 승격 바퀴를 끝내 Active 가 못 되던 것)
+        ++skipped;
+        nvr::log::json({{"level", "error"}, {"event", "cluster.hold_rewrite_failed"}, {"origin", origin}, {"error", ex.what()}});
       }
     }
   }
