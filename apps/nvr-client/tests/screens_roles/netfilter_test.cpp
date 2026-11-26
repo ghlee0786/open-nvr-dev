@@ -34,7 +34,9 @@ TEST(NetfilterLogic, NormalizeCidr) {
   EXPECT_EQ(normalizeCidr(QStringLiteral(" 10.0.0.7/24 ")), QStringLiteral("10.0.0.0/24"));  // 호스트 비트 0
   EXPECT_EQ(normalizeCidr(QStringLiteral("2001:db8::1")), QStringLiteral("2001:db8::1/128"));
   EXPECT_EQ(normalizeCidr(QStringLiteral("2001:db8::5/32")), QStringLiteral("2001:db8::/32"));
-  for (const char* bad : {"", "abc", "300.1.1.1", "10.0.0.0/33", "2001:db8::/129", "10.0.0.0/-1", "10.0.0.0/"})
+  // 줄여 쓴 IPv4 · 정수 · 8진처럼 보이는 앞자리 0 도 거절(리뷰2 a0fc M1)
+  for (const char* bad : {"", "abc", "300.1.1.1", "10.0.0.0/33", "2001:db8::/129", "10.0.0.0/-1", "10.0.0.0/", "10.0", "10.1.2",
+                          "127.1", "167772161", "010.1.1.1", "10.0.0.0/024x"})
     EXPECT_FALSE(normalizeCidr(QString::fromLatin1(bad)).has_value()) << bad;
 }
 

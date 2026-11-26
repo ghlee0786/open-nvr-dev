@@ -46,8 +46,16 @@ std::optional<QString> normalizeCidr(const QString& text) {
   const QString t = text.trimmed();
   const qsizetype slash = t.indexOf(QLatin1Char('/'));
   const QString host = slash < 0 ? t : t.left(slash);
+  // IPv4 는 점 3개 · 각 0-255 십진만 — 줄여 쓴 꼴(10.0 · 127.1) · 정수(167772161) · 8진처럼 보이는 앞자리 0(010.1.1.1)을
+  // QHostAddress(inet_aton 꼴을 받을 수 있다)에 맡기지 않고 먼저 거절한다(리뷰2 a0fc M1)
+  if (!host.contains(QLatin1Char(':'))) {
+    const QStringList parts = host.split(QLatin1Char('.'));
+    if (parts.size() != 4) return std::nullopt;
+    for (const QString& p : parts)
+      if (!allDigits(p) || p.size() > 3 || (p.size() > 1 && p.startsWith(QLatin1Char('0'))) || p.toInt() > 255) return std::nullopt;
+  }
   QHostAddress addr;
-  if (host.isEmpty() || !addr.setAddress(host)) return std::nullopt;  // 줄여 쓴 IPv4("10.0")는 받지 않는다
+  if (host.isEmpty() || !addr.setAddress(host)) return std::nullopt;
   const int max = addr.protocol() == QAbstractSocket::IPv6Protocol ? 128 : 32;
   int len = max;
   if (slash >= 0) {
