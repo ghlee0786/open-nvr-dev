@@ -71,6 +71,8 @@ class EventPanel : public QWidget {
 
  public slots:
   void reload();
+  // 목록 · 확인 기록 · 알람 상태를 비운다(로그아웃 — 다음 사용자에게 남기지 않는다)
+  void clear();
   // 행의 [확인]과 같다
   void acknowledge(const QString& id);
   // 다른 곳(S1-19 메모 창)에서 기록이 끝난 이벤트를 이 화면에서 확인한 것으로 둔다

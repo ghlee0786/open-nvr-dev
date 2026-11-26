@@ -194,6 +194,14 @@ void EventPanel::reload() {
   });
 }
 
+void EventPanel::clear() {
+  events_.clear();
+  acked_here_.clear();
+  alarm_closed_.clear();
+  alarms_known_ = false;
+  rebuild();
+}
+
 void EventPanel::addEvent(const LiveEvent& ev) {
   auto same = std::find_if(events_.begin(), events_.end(), [&](const LiveEvent& e) { return e.id == ev.id; });
   if (same != events_.end()) events_.erase(same);

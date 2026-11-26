@@ -1,5 +1,6 @@
 #include <QStringList>
 
+#include "net/session_manager.h"
 #include "screens/event_search/events_workspace.h"
 #include "screens/installers.h"
 #include "screens/screen_host.h"
@@ -37,6 +38,13 @@ void installEventSearch(const ScreenContext& ctx) {
   QObject::connect(window, &ui::MainWindow::workspaceChanged, page, [page](Workspace w) {
     if (w == Workspace::Events) page->search()->refreshCameras();
   });
+  // 로그아웃 — 앞 사용자의 결과 · 캐시를 비운다(직무 분리). 다음 로그인 때 같은 작업 공간이면 workspaceChanged 가 없어 여기서 다시 받는다.
+  if (net::SessionManager* session = ctx.session) {
+    QObject::connect(session, &net::SessionManager::stateChanged, page, [page](net::SessionManager::State s) {
+      if (s == net::SessionManager::State::LoggedOut) page->search()->signedOut();
+    });
+    QObject::connect(session, &net::SessionManager::loggedIn, page, [page] { page->search()->refreshCameras(); });
+  }
 
   host->registerIntent(QStringLiteral("events.search"), [page, window](const QVariantMap& args) {
     window->setWorkspace(Workspace::Events);
