@@ -1369,9 +1369,12 @@ void ClusterService::applyForce() {
     vote_ = v;
   }
   forced_ = true;
-  // 강제 승격도 새 epoch 의 첫 항목으로 epoch_history 를 남긴다 — 돌아온 노드가 갈래점을 찾게(리뷰2 M1)
+  // 강제 승격도 새 epoch 의 첫 항목으로 epoch_history 를 남긴다 — 돌아온 노드가 갈래점을 찾게(리뷰2 M1).
+  // nvr-server --force-active(forceActive)가 이미 그 epoch 행을 남겼으면 다시 적지 않는다 — 다시 적으면 start_seq 가
+  // 그 기록 항목 뒤로 밀려 갈라진 꼬리의 첫 항목을 놓친다.
   db_.setEpoch(std::max(db_.epoch(), e));
-  recordEpoch(db_, e, cfg_.node_id, db_.lastSeq(), "force", "");
+  if (db_.query("SELECT 1 FROM epoch_history WHERE epoch=?", {e}).empty())
+    recordEpoch(db_, e, cfg_.node_id, db_.lastSeq(), "force", "");
   if (!setState(State::Active, e, "force")) {
     forced_ = false;
     return;
