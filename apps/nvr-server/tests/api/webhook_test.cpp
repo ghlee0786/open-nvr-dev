@@ -491,3 +491,33 @@ TEST_F(WebhookTest, HostBreakerAndQueueOverflowAreAudited) {
   c.waitIdle();
   EXPECT_EQ(hooks_->hook.load(), 1);  // 버리지 않은 ev-new 만 갔다
 }
+
+// 리뷰2 10f3 재리뷰 MINOR — 이름 서버가 멈춰도 상한을 넘긴 풀기 스레드가 쌓이지 않는다: 살아 있는 풀기가
+// max_resolving 이면 새로 띄우지 않고 바로 resolve_failed
+TEST_F(WebhookTest, StuckNameServerDoesNotPileUpResolverThreads) {
+  api::saveWebhookAllow(*db_, {"stuck.example"});
+  std::mutex m;
+  std::condition_variable cv;
+  bool go = false;
+  std::atomic<int> calls{0};
+  api::WebhookSender::Options o = options();
+  o.resolve_ms = 50;
+  o.max_resolving = 2;
+  o.resolver = [&](const std::string&) {
+    ++calls;
+    std::unique_lock lk(m);
+    cv.wait(lk, [&] { return go; });
+    return std::vector<std::string>{};
+  };
+  api::WebhookSender s(*db_, &secrets_, audit_.get(), o);
+  for (int i = 0; i < 4; ++i) EXPECT_EQ(s.deliver(job("https://stuck.example/hook")).reason, "resolve_failed") << i;
+  EXPECT_EQ(calls.load(), 2);  // 멈춘 풀기 2개 뒤로는 스레드를 띄우지 않았다
+  EXPECT_EQ(s.resolving(), 2);
+  {
+    std::lock_guard lk(m);
+    go = true;
+  }
+  cv.notify_all();
+  // 풀기 스레드가 이 시험의 지역 변수를 놓을 때까지 기다린다
+  EXPECT_TRUE(nvr::test::waitUntil([&] { return s.resolving() == 0; }));
+}
