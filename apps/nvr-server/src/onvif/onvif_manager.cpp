@@ -66,7 +66,7 @@ json eventsCaps(const json& caps) {
 OnvifManager::OnvifManager(db::Database& db, ISecretBox* secrets, DiscoveryOptions discovery)
     : db_(db), secrets_(secrets), discovery_(std::move(discovery)) {}
 
-OnvifManager::~OnvifManager() {
+void OnvifManager::stopPullPoints() {
   // 구독 맞춤을 먼저 멈춰 새 구독기가 생기지 않게 한 뒤 모두 Unsubscribe 한다.
   reconciler_.request_stop();
   if (reconciler_.joinable()) reconciler_.join();
@@ -76,6 +76,12 @@ OnvifManager::~OnvifManager() {
     subs.swap(subscribers_);
   }
   stopSubscribers(std::move(subs));
+  std::lock_guard lk(pp_mu_);
+  event_sink_ = nullptr;
+}
+
+OnvifManager::~OnvifManager() {
+  stopPullPoints();
   std::map<std::string, std::jthread> workers;
   {
     std::lock_guard lk(mu_);
@@ -425,6 +431,21 @@ SoapSecurity OnvifManager::securityFor(const nvr::dto::Camera& c) {
   return s;
 }
 
+HttpBytes OnvifManager::fetchSnapshot(const nvr::dto::Camera& c, size_t max_bytes, int timeout_ms) {
+  std::string uri;
+  for (const std::string* want : {&c.live_profile, &c.record_profile, static_cast<const std::string*>(nullptr)})
+    for (const auto& m : c.media_profiles)
+      if (uri.empty() && !m.snapshot_uri.empty() && (!want || m.token == *want)) uri = m.snapshot_uri;
+  if (uri.empty()) {
+    HttpBytes out;
+    out.error = "snapshot_uri 가 없다";
+    return out;
+  }
+  SoapClient soap(c.username, password(c.id), 0, timeout_ms);
+  soap.setSecurity(securityFor(c));
+  return soap.getBytes(uri, max_bytes);
+}
+
 // ---- PullPoint ----
 
 void OnvifManager::setLeaseHolder(std::function<bool()> holds) {
@@ -596,15 +617,17 @@ bool isVendorDefaultCredential(const std::string& username, const std::string& p
   return false;
 }
 
-void wirePullPoint(OnvifManager& mgr, db::Database& db, nvr::store::EventIndex& events, std::function<bool()> holds) {
+void wirePullPoint(OnvifManager& mgr, db::Database& db, nvr::store::EventIndex& events, std::function<bool()> holds,
+                   std::function<void(const nvr::dto::Event&)> after_insert) {
   mgr.setLeaseHolder(std::move(holds));
   mgr.setRecordingFilter([&db](const std::string& id) {
     auto c = db::CameraRepo(db).get(id);
     return c && c->enabled && c->recording.mode != "off";
   });
-  mgr.setEventSink([&events](const nvr::dto::Event& e) {
+  mgr.setEventSink([&events, after_insert = std::move(after_insert)](const nvr::dto::Event& e) {
     try {
       events.insert(e);
+      if (after_insert) after_insert(e);
     } catch (const std::exception& ex) {
       nvr::log::json({{"level", "warn"}, {"cam", e.camera_id}, {"msg", "이벤트 저장 실패"}, {"detail", ex.what()}});
     }

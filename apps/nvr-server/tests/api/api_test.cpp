@@ -178,6 +178,60 @@ TEST_F(ApiTest, LoginFailureAndLockAfterFiveFailures) {
   EXPECT_EQ(json::parse(r->body)["error"]["code"], "bad_request");
 }
 
+// S12 사용자 목록 읽기: 마지막 로그인(시각 · IP) · 열린 세션 수 · 잠김(시각 · 풀리는 시각 · 실패 수) · 마지막 실패 IP, 그리고
+// GET /users/{id}/sessions(user.manage 만) — 토큰 · 해시는 응답에 없다.
+TEST_F(ApiTest, UserListCarriesLoginLockAndOpenSessions) {
+  const std::string kim_token = userWithRoles("kim", {"role-monitor"});
+  ASSERT_FALSE(kim_token.empty());
+  auto find = [&](const std::string& name) {
+    for (const auto& u : call("GET", "/api/v1/users", admin_).body)
+      if (u.value("username", "") == name) return u;
+    return json();
+  };
+  json kim = find("kim");
+  ASSERT_TRUE(kim.is_object());
+  const std::string kim_id = kim["id"];
+  EXPECT_GT(kim["last_login_us"].get<int64_t>(), 0);
+  EXPECT_EQ(kim["last_login_ip"], "127.0.0.1");
+  EXPECT_EQ(kim["open_sessions"], 1);
+  EXPECT_EQ(kim["failed_count"], 0);
+  EXPECT_EQ(kim["locked_until_us"], 0);
+  EXPECT_FALSE(kim.contains("password"));
+  EXPECT_EQ(call("GET", "/api/v1/users/" + kim_id, admin_).body["open_sessions"], 1);
+
+  // 열린 세션 — 세션 id · 종류 · 시각 · IP · 상태만, 토큰 · 해시 없음
+  auto ss = call("GET", "/api/v1/users/" + kim_id + "/sessions", admin_);
+  ASSERT_EQ(ss.status, 200) << ss.body.dump();
+  ASSERT_EQ(ss.body["sessions"].size(), 1u);
+  const json& one = ss.body["sessions"][0];
+  for (const char* k : {"session_id", "kind", "created_us", "ip", "state", "last_seen_us"}) EXPECT_TRUE(one.contains(k)) << k;
+  for (const char* k : {"token", "token_hash", "resume_hash"}) EXPECT_FALSE(one.contains(k)) << k;
+  EXPECT_EQ(ss.body.dump().find(kim_token), std::string::npos);
+  EXPECT_EQ(ss.body.dump().find(auth::AuthService::tokenHash(kim_token)), std::string::npos);
+  // user.manage 가 없으면 403 · 없는 사용자 404
+  EXPECT_EQ(call("GET", "/api/v1/users/" + kim_id + "/sessions", kim_token).status, 403);
+  EXPECT_EQ(call("GET", "/api/v1/users/no-such/sessions", admin_).status, 404);
+
+  // 5번 틀리면 잠김: 잠긴 시각 · 풀리는 시각 · 마지막 실패 IP, 세션은 끊겨 0
+  for (int i = 0; i < 5; ++i) call("POST", "/api/v1/auth/login", {}, {{"user", "kim"}, {"password", "틀림"}});
+  kim = find("kim");
+  EXPECT_GT(kim["locked_until_us"].get<int64_t>(), kim["locked_at_us"].get<int64_t>());
+  EXPECT_GT(kim["locked_at_us"].get<int64_t>(), 0);
+  EXPECT_EQ(kim["last_failed_ip"], "127.0.0.1");
+  EXPECT_GT(kim["last_failed_us"].get<int64_t>(), 0);
+  EXPECT_EQ(kim["open_sessions"], 0);
+  EXPECT_TRUE(call("GET", "/api/v1/users/" + kim_id + "/sessions", admin_).body["sessions"].empty());
+  // 잠금 해제 뒤에는 잠김 칸이 0
+  ASSERT_EQ(call("POST", "/api/v1/users/" + kim_id + "/unlock", admin_, {{"reason", "본인 확인"}}).status, 200);
+  kim = find("kim");
+  EXPECT_EQ(kim["locked_until_us"], 0);
+  EXPECT_EQ(kim["locked_at_us"], 0);
+  // 사용자를 지우면 로그인 · 실패 기록(시각 · IP)과 잠금 행도 지운다
+  ASSERT_EQ(call("DELETE", "/api/v1/users/" + kim_id, admin_).status, 200);
+  EXPECT_TRUE(db_->query("SELECT 1 FROM user_login WHERE user_id=?", {kim_id}).empty());
+  EXPECT_TRUE(db_->query("SELECT 1 FROM user_lockout WHERE user_id=?", {kim_id}).empty());
+}
+
 // 없는 계정 · 틀린 비밀번호 · 잠김 · 비활성 · 관리 단말 IP 거부 · 업무 단말 IP 거부의 응답 본문이 바이트 단위로 같고,
 // 진짜 사유는 감사 auth.login 의 reason 에만 남는다(34장 2.5.2 · TTA #7).
 TEST_F(ApiTest, LoginFailuresAreIndistinguishable) {

@@ -63,8 +63,41 @@ StorageManager::StorageManager(store::RecIndex& index, store::KeyRing& keys, db:
                                std::string node)
     : index_(index), keys_(keys), db_(db), audit_(audit), node_(std::move(node)) {}
 
+int StorageManager::dropSnapshots(const std::string& camera_id, int64_t from_us, int64_t to_us, const char* reason) {
+  int n = 0;
+  const auto spans = locked_spans_.find(camera_id);
+  auto locked = [&](int64_t t) {
+    if (spans == locked_spans_.end()) return false;
+    for (const auto& [a, b] : spans->second)
+      if (t >= a && t <= b) return true;
+    return false;
+  };
+  for (;;) {
+    const auto evs = index_.events().withSnapshot(camera_id, from_us, to_us);
+    for (const auto& ev : evs) {
+      if (locked(ev.start_us)) continue;  // 잠긴 구간의 이벤트 스냅샷은 보존 기간이 지나도 남긴다(증거 보존)
+      std::error_code ec;
+      fs::remove(fromUtf8(ev.snapshot_path), ec);
+      // clip DEK 는 그 클립 · 스냅샷을 지울 때 같은 절차로 파기한다(PRD 683). 이벤트마다 하나(ref = 이벤트 id).
+      if (auto shredded = keys_.shred(store::DekScope::Clip, camera_id, nvr::dayOf(ev.start_us), ev.id,
+                                      std::string(reason) == "retention" ? store::ShredReason::Retention
+                                                                         : store::ShredReason::VolumeFull))
+        nvr::log::json({{"level", "warn"}, {"audit", "crypto.shred"}, {"cam", camera_id}, {"event_id", ev.id},
+                        {"key_id", *shredded}, {"reason", reason}});
+      index_.events().setSnapshotPath(ev.id, "");
+      nvr::log::json({{"audit", "event.snapshot_delete"}, {"cam", camera_id}, {"event_id", ev.id}, {"reason", reason}});
+      ++n;
+    }
+    if (evs.size() < 1000) return n;
+    from_us = evs.back().start_us + 1;  // 건너뛴(잠긴) 행이 다시 나오지 않게 다음 쪽으로
+  }
+}
+
 void StorageManager::enforce(int64_t now_us) {
   auto files = index_.files();
+  locked_spans_.clear();
+  for (const auto& f : files)
+    if (f.locked) locked_spans_[f.camera_id].emplace_back(f.start_us, f.end_us);
   // DEK 마다 남은 파일 수 — 0 이 되면 그날의 키를 파기한다.
   std::map<int64_t, int> key_users;
   for (const auto& f : files) ++key_users[f.key_id];
@@ -91,6 +124,9 @@ void StorageManager::enforce(int64_t now_us) {
     if (auto shredded = keys_.shred(store::DekScope::Rec, f.camera_id, f.day, "", why))
       nvr::log::json({{"level", "warn"}, {"audit", "crypto.shred"}, {"cam", f.camera_id}, {"day", f.day},
                       {"key_id", *shredded}, {"reason", reason}});
+    // 그날의 녹화를 모두 지웠다 — 그날 이벤트 스냅샷(영상에서 나온 이미지)도 남기지 않는다.
+    const int64_t day0 = nvr::dayStartUs(f.day);
+    dropSnapshots(f.camera_id, day0, day0 + kDayUs, reason);
     return true;
   };
 
@@ -123,6 +159,16 @@ void StorageManager::enforce(int64_t now_us) {
         erase(f, "retention", false))
       continue;
     kept.push_back(f);
+  }
+
+  // ③ 이벤트 스냅샷 보존 — 녹화 파일이 없는 날(녹화 끔 · 이벤트만)의 스냅샷도 카메라 보존 기간으로 지운다.
+  for (const auto& cam : index_.events().cameras()) {
+    auto it = retention.find(cam);
+    if (it == retention.end()) {
+      auto c = cams.get(cam);
+      it = retention.emplace(cam, c ? c->recording.retention_days : nvr::dto::RecordingSettings{}.retention_days).first;
+    }
+    if (it->second > 0) dropSnapshots(cam, 0, now_us - it->second * kDayUs, "retention");
   }
 
   // ② 볼륨 사용률 — 가장 오래된 파일부터 하나씩 지우며 다시 잰다. 파일이 없는 행은 건너뛴다. 상한을 넘었는데 지울 실제 파일이

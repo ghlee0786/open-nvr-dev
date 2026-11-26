@@ -426,6 +426,11 @@ void AppController::buildStatusBar() {
   trust_label_->setObjectName(QStringLiteral("statusTrust"));
   trust_label_->hide();
   window_->addStatusWidget(trust_label_);
+  security_label_ = new QLabel(window_);
+  security_label_->setObjectName(QStringLiteral("statusSecurity"));
+  security_label_->setTextFormat(Qt::PlainText);  // 계정 이름은 로그인 시도자가 정한 값 — 서식 · 링크로 해석하지 않는다
+  security_label_->hide();
+  window_->addStatusWidget(security_label_);
   window_->addStatusWidget(pending_label_);
   window_->addStatusWidget(node_label_);
   window_->addStatusWidget(conn_label_);
@@ -455,7 +460,15 @@ bool AppController::locked() const {
 void AppController::refreshStatus() {
   if (!conn_label_) return;
   switch (session_->state()) {
-    case State::LoggedOut: conn_label_->setText(QStringLiteral("로그아웃됨")); break;
+    case State::LoggedOut:
+      conn_label_->setText(QStringLiteral("로그아웃됨"));
+      security_lines_.clear();  // 다음 사용자에게 앞 관리 세션의 통보를 남기지 않는다
+      security_critical_ = false;
+      security_label_->hide();
+      security_label_->clear();
+      security_label_->setToolTip({});
+      security_label_->setProperty("severity", QVariant());
+      break;
     case State::LoggingIn: conn_label_->setText(QStringLiteral("로그인 중…")); break;
     case State::Online: conn_label_->setText(QStringLiteral("연결됨")); break;
     case State::Reconnecting: conn_label_->setText(QStringLiteral("다시 연결 중…")); break;
@@ -549,6 +562,24 @@ void AppController::onSse(const net::SseEvent& ev) {
     const QString camera = jstr(d, "camera_id");
     if (camera.isEmpty()) return;
     for (gridview::GridView* g : grids()) g->flashEvent(camera, jstr(d, "type"), ji64(d, "start_us"));
+  } else if (ev.event == QLatin1String("security_alert") && jstr(d, "kind") == QLatin1String("account_locked")) {
+    // 계정 잠김 즉시 통보(R8.5) — 관리 세션에만 온다. 모달 없이 상태 표시줄에 남긴다
+    const QString user = jstr(d, "user");
+    const bool critical = jstr(d, "severity") == QLatin1String("critical");
+    security_critical_ = security_critical_ || critical;
+    security_lines_ << QStringLiteral("%1 · %2 · %3%4")
+                           .arg(QDateTime::fromMSecsSinceEpoch(ji64(d, "ts_us") / 1000).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")),
+                                user, jstr(d, "ip"), critical ? QStringLiteral(" · 관리 권한 계정") : QString());
+    security_label_->setText(QStringLiteral("%1 계정 잠김 %2건 · 마지막 %3")
+                                 .arg(security_critical_ ? QStringLiteral("◆") : QStringLiteral("▲"))
+                                 .arg(security_lines_.size())
+                                 .arg(user));
+    // 툴팁은 늘 리치 텍스트로 그려지므로(<qt>) 글은 이스케이프해 글자 그대로 보인다
+    security_label_->setToolTip(QStringLiteral("<qt>계정 잠김 통보(시각 · 계정 · 접속 IP)<br>") +
+                                security_lines_.join(QLatin1Char('\n')).toHtmlEscaped().replace(QLatin1Char('\n'), QStringLiteral("<br>")) +
+                                QStringLiteral("</qt>"));
+    security_label_->setProperty("severity", security_critical_ ? QStringLiteral("critical") : QStringLiteral("warning"));
+    security_label_->show();
   }
 }
 

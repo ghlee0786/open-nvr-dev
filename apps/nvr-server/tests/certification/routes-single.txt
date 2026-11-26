@@ -18,6 +18,7 @@ api GET /api/v1/cameras/:id/recording
 api GET /api/v1/discovery/:scan_id
 api GET /api/v1/events
 api GET /api/v1/events/:id
+api GET /api/v1/events/:id/snapshot
 api GET /api/v1/events/stream
 api GET /api/v1/groups
 api GET /api/v1/groups/:id
@@ -45,6 +46,7 @@ api GET /api/v1/system/version
 api GET /api/v1/users
 api GET /api/v1/users/:id
 api GET /api/v1/users/:id/effective
+api GET /api/v1/users/:id/sessions
 api POST /api/v1/audit/inspections
 api POST /api/v1/audit/verify
 api POST /api/v1/auth/activity

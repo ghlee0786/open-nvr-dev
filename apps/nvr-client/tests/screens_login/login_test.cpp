@@ -92,10 +92,35 @@ TEST_F(LoginTest, ClassifiesServerFailures) {
   EXPECT_EQ(f.kind, LoginFailure::Kind::Unreachable);  // S0-01 — 모든 노드 불가는 재시도 타이머
   EXPECT_EQ(f.message, QStringLiteral("연결 실패"));
 
+  // V2 · R8.7: 로그인 전 실패는 401 login_failed 하나 — 사유(없는 계정 · 비밀번호 · 잠김 · 비활성 · IP)를 드러내지 않는 한 문구
+  f = classifyFailure(401, QStringLiteral("login_failed"), QStringLiteral("로그인할 수 없다. 입력을 확인하거나 관리자에게 문의한다"),
+                      json{{"error", {{"code", "login_failed"}, {"message", "로그인할 수 없다. 입력을 확인하거나 관리자에게 문의한다"}}}});
+  EXPECT_EQ(f.kind, LoginFailure::Kind::LoginFailed);
+  EXPECT_EQ(f.remaining, -1);
+  EXPECT_EQ(f.locked_until_us, 0);
+  EXPECT_EQ(loginFailedText(), QStringLiteral("✕ 로그인할 수 없습니다. 입력을 확인하거나 관리자에게 문의하세요(여러 번 틀리면 계정이 잠길 수 있습니다)"));
+
   EXPECT_EQ(remainingText(552'000'000, 0), QStringLiteral("9:12"));
   EXPECT_EQ(remainingText(551'500'000, 0), QStringLiteral("9:12"));  // 올림
   EXPECT_EQ(remainingText(3'900'000'000, 0), QStringLiteral("1:05:00"));
   EXPECT_EQ(remainingText(0, 5), QStringLiteral("0:00"));
+}
+
+// V2: login_failed 는 S0-03 에 한 문구 · 비밀번호 칸 오류 표시 · 잠김 띠 없음. 비밀번호를 다시 치면 거둔다
+TEST_F(LoginTest, LoginFailedShowsOneNeutralText) {
+  LoginScreen s;
+  s.resize(1280, 800);
+  s.show();
+  s.setFailure(classifyFailure(401, QStringLiteral("login_failed"), QStringLiteral("로그인할 수 없다. 입력을 확인하거나 관리자에게 문의한다")));
+  EXPECT_EQ(loginState(&s), QStringLiteral("login_failed"));
+  EXPECT_TRUE(child(&s, "S0-03")->isVisible());
+  EXPECT_EQ(child<QLabel>(&s, "S0-03")->text().replace(QLatin1Char('\n'), QLatin1Char(' ')), loginFailedText());  // 카드 폭에 맞춰 줄을 바꾼다
+  EXPECT_FALSE(child<QLabel>(&s, "S0-03")->text().contains(QStringLiteral("비밀번호가 맞지")));
+  EXPECT_FALSE(child(&s, "S0-03-locked")->isVisible());  // 잠김 띠 — 로그인 응답으로는 잠김을 모른다
+  EXPECT_EQ(child(&s, "loginPassword")->property("state").toString(), QStringLiteral("error"));
+  EXPECT_TRUE(child(&s, "loginSubmit")->isEnabled());
+  QTest::keyClick(child(&s, "loginPassword"), Qt::Key_A);
+  EXPECT_EQ(loginState(&s), QStringLiteral("idle"));
 }
 
 TEST_F(LoginTest, PasswordRulesMatchServerPolicy) {

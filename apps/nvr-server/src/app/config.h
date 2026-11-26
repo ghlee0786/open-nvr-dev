@@ -36,6 +36,9 @@ struct Config {
     int gop_cache_max_ms = 2000;  // 캐시된 GOP 가 이보다 길면 IDR 하나만 표시용으로 보낸다
   } live;
   std::string node_id, node_name;  // 비면 nvr.db 에 둔 노드 UUID
+  struct {
+    std::string name;  // 사이트(관제센터) 표시 이름 — 로그인 응답 site.name(PRD R12.2). 클러스터 노드끼리 같은 값
+  } site;
   cluster::ClusterSettings cluster;  // "cluster" 절 — cluster::parseClusterConfig 가 읽는다
   std::vector<std::filesystem::path> volumes;  // 비면 <data_dir>/vol0
   std::filesystem::path log_dir;               // 비면 판의 로그 폴더(<data_dir>/logs — Linux 설치판은 /var/log 아래)

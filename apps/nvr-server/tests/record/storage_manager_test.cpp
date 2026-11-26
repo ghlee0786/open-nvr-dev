@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include "nvrcore/time.h"
+#include "record/event_snapshot.h"
 #include "record/recorder.h"
 #include "record/storage_manager.h"
 #include "record_env.h"
@@ -130,4 +131,82 @@ TEST(StorageManager, EstimatePurgeCountsOldestDeletableFilesUntilUnderLimit) {
   EXPECT_EQ(purge(500, 97).files, 3);  // 모자라도 잠긴 파일은 세지 않는다
   v.max_use_pct = 90;  // 사용률: 여유 100 GB 아래면 넘친다
   EXPECT_EQ(purge(0, 99).files, 1);
+}
+
+// 이벤트 스냅샷(R6 · R2.6): 카메라 retention_days 를 넘긴 이벤트의 .snap 을 지우고 clip DEK 를 파기하고 snapshot_path 를 비운다.
+// 보존 기간 안 · 보존 무제한(0) 카메라의 스냅샷은 그대로 읽힌다. 녹화 파일이 없는 날(이벤트만)도 정리한다.
+TEST(StorageManager, EventSnapshotsFollowCameraRetentionAndShredClipKeys) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub", [](auto& c) { c.recording.retention_days = 30; });
+  const auto keep = env.addCamera("rtsp://y/main", "rtsp://y/sub", [](auto& c) { c.recording.retention_days = 0; });
+  env.sql("UPDATE volumes SET max_use_pct=100, reserve_gb=0");
+  const int64_t now = nvr::dayStartUs("20261023") + 12 * 3600 * kSec;
+  const int64_t old_t = nvr::dayStartUs("20260910") + 3600 * kSec, new_t = nvr::dayStartUs("20261022") + 3600 * kSec;
+  const std::vector<uint8_t> jpeg = {0xFF, 0xD8, 'x', 0xFF, 0xD9};
+  auto snap = [&](const std::string& c, int64_t t) {
+    nvr::dto::Event ev;
+    ev.id = nvr::Uuid::generate().str();
+    ev.camera_id = c;
+    ev.type = "motion";
+    ev.start_us = t;
+    env.index->events().insert(ev);
+    const auto path = nvr::server::record::writeEventSnapshot(*env.keys, env.vol, ev, jpeg, "image/jpeg", 1, false);
+    const auto u = path->u8string();
+    ev.snapshot_path.assign(u.begin(), u.end());
+    env.index->events().setSnapshotPath(ev.id, ev.snapshot_path);
+    return ev;
+  };
+  const auto old_ev = snap(cam, old_t), new_ev = snap(cam, new_t), old_keep = snap(keep, old_t);
+  // 지운 뒤에도 그 DEK 로 열리는지 보려고 옛 파일을 하나 복사해 둔다
+  const fs::path copy = env.tmp.path() / "copy.snap";
+  fs::copy_file(fromUtf8(old_ev.snapshot_path), copy);
+
+  StorageManager sm(*env.index, *env.keys, *env.nvrdb);
+  sm.enforce(now);
+  EXPECT_FALSE(fs::exists(fromUtf8(old_ev.snapshot_path)));
+  EXPECT_TRUE(env.index->events().byId(old_ev.id)->snapshot_path.empty());
+  auto moved = old_ev;
+  const auto cu = copy.u8string();
+  moved.snapshot_path.assign(cu.begin(), cu.end());
+  EXPECT_FALSE(nvr::server::record::readEventSnapshot(*env.keys, moved));  // clip DEK 파기 — 사본도 못 연다
+  ASSERT_TRUE(nvr::server::record::readEventSnapshot(*env.keys, *env.index->events().byId(new_ev.id)));
+  ASSERT_TRUE(nvr::server::record::readEventSnapshot(*env.keys, *env.index->events().byId(old_keep.id)));
+}
+
+// 증거 보존 잠금(locked=1) 녹화 파일 구간의 이벤트 스냅샷은 보존 기간이 지나도 지우거나 파기하지 않는다(PRD 664 · 681 · 1909,
+// 리뷰2 1016 M1). 잠금이 풀리면 다음 정리에서 지운다.
+TEST(StorageManager, LockedRecordingSpanKeepsEventSnapshots) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub", [](auto& c) { c.recording.retention_days = 30; });
+  env.sql("UPDATE volumes SET max_use_pct=100, reserve_gb=0");
+  const int64_t now = nvr::dayStartUs("20261023") + 12 * 3600 * kSec;
+  const int64_t old_t = nvr::dayStartUs("20260910") + 3600 * kSec;
+  {
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+    rec.start();
+    recordFile(rec, cam, old_t);  // old_t ~ old_t + 3초
+    rec.stop();
+  }
+  const auto file = env.index->files().at(0);
+  env.sql("UPDATE rec_files SET locked=1 WHERE id=" + std::to_string(file.id));
+  nvr::dto::Event ev;
+  ev.id = nvr::Uuid::generate().str();
+  ev.camera_id = cam;
+  ev.type = "motion";
+  ev.start_us = old_t + kSec;  // 잠긴 파일 구간 안
+  env.index->events().insert(ev);
+  const std::vector<uint8_t> jpeg = {0xFF, 0xD8, 'l', 0xFF, 0xD9};
+  const auto path = nvr::server::record::writeEventSnapshot(*env.keys, env.vol, ev, jpeg, "image/jpeg", 1, false);
+  const auto u = path->u8string();
+  env.index->events().setSnapshotPath(ev.id, std::string(u.begin(), u.end()));
+
+  StorageManager sm(*env.index, *env.keys, *env.nvrdb);
+  sm.enforce(now);
+  EXPECT_TRUE(fs::exists(*path));
+  ASSERT_TRUE(nvr::server::record::readEventSnapshot(*env.keys, *env.index->events().byId(ev.id)));  // 남고 읽힌다
+
+  env.sql("UPDATE rec_files SET locked=0");
+  sm.enforce(now);
+  EXPECT_FALSE(fs::exists(*path));
+  EXPECT_TRUE(env.index->events().byId(ev.id)->snapshot_path.empty());
 }

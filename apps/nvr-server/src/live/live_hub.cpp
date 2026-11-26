@@ -51,6 +51,17 @@ std::vector<int> LiveHub::activeStreams(const std::string& camera_id) {
   return out;
 }
 
+std::shared_ptr<const nvr::Frame> LiveHub::latestKeyframe(const std::string& camera_id) {
+  std::lock_guard lk(mu_);
+  for (int stream : {0, 1}) {
+    const auto it = channels_.find({camera_id, stream});
+    if (it == channels_.end() || !it->second.gop_seq) continue;
+    for (auto e = it->second.ring.rbegin(); e != it->second.ring.rend(); ++e)
+      if (e->seq == it->second.gop_seq) return e->frame;
+  }
+  return nullptr;
+}
+
 uint64_t LiveHub::subscribeDelivery(const std::string& camera_id, int stream, DeliveryConsumer consumer) {
   auto key = std::make_pair(camera_id, stream);
   uint64_t id = 0;

@@ -37,6 +37,8 @@ LoginFailure classifyFailure(int http_status, const QString& code, const QString
     f.kind = LoginFailure::Kind::Locked;
     for (const char* name : {"locked_until_us", "locked_until"})
       if (const json* u = detail(body, name); u && u->is_number_integer()) f.locked_until_us = u->get<qint64>();
+  } else if (code == QLatin1String("login_failed")) {
+    f.kind = LoginFailure::Kind::LoginFailed;  // V2 · R8.7 — 사유(계정 · 비밀번호 · 잠김 · IP)를 모른다
   } else if (code == QLatin1String("invalid_credentials") || code == QLatin1String("bad_credentials") ||
              http_status == 401) {
     f.kind = LoginFailure::Kind::BadCredentials;
@@ -52,6 +54,10 @@ LoginFailure classifyFailure(int http_status, const QString& code, const QString
 QString badCredentialsText(int remaining) {
   if (remaining < 0) return QStringLiteral("✕ 비밀번호가 맞지 않습니다");
   return QStringLiteral("✕ 비밀번호가 맞지 않습니다 (%1/%2)").arg(qMax(0, kMaxAttempts - remaining)).arg(kMaxAttempts);
+}
+
+QString loginFailedText() {
+  return QStringLiteral("✕ 로그인할 수 없습니다. 입력을 확인하거나 관리자에게 문의하세요(여러 번 틀리면 계정이 잠길 수 있습니다)");
 }
 
 QString remainingText(qint64 until_us, qint64 now_us) {
