@@ -377,12 +377,18 @@ Restored ConfigBackup::restore(std::span<const uint8_t> file, std::string_view p
   if (mode == "replace" && r.source_node == opts_.node_id && !opts_.config_file.empty() &&
       payload.contains("config_file") && payload["config_file"].is_string()) {
     if (auto text = restorableConfig(payload["config_file"].get<std::string>(), readText(opts_.config_file),
-                                     r.config_local_kept))
-      config_tmp.path = writeTemp(opts_.config_file, *text);
+                                     r.config_local_kept)) {
+      if (checks.dry_run)
+        r.config_file_restored = true;  // 미리보기 — 쓰지 않는다
+      else
+        config_tmp.path = writeTemp(opts_.config_file, *text);
+    }
     else
       nvr::log::json({{"level", "warn"}, {"event", "config.restore_file_skipped"}, {"reason", "not_json_object"}});
   }
 
+  struct DryRunRollback {};
+  try {
   db_.transaction([&](db::Database& db) {
     if (checks.before) checks.before(db);
     for (const auto& t : db::Database::replicatedTables()) {
@@ -426,7 +432,11 @@ Restored ConfigBackup::restore(std::span<const uint8_t> file, std::string_view p
       r.counts[t] = {{"upserted", upserted}, {"removed", removed}};
     }
     if (checks.after) checks.after(db);
+    if (checks.dry_run) throw DryRunRollback{};  // 바꾼 것을 모두 되돌린다(oplog · 알림 포함)
   });
+  } catch (const DryRunRollback&) {
+    return r;
+  }
 
   if (!config_tmp.path.empty()) {
     // 설정 MAC 감시 스레드가 파일만 바뀐 틈을 보지 않게 DB 잠금을 쥔 채 바꾸고 다시 봉인한다(감시는 같은 잠금을 잡는다).
