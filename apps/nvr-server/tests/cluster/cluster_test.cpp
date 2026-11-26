@@ -333,6 +333,7 @@ class ClusterTest : public ::testing::Test {
         std::lock_guard lk(ck_mu_);
         ck_imports_[nid].push_back(keys);
       };
+      c.ck_check = [] { return 2; };  // 받은 뒤 안 열리는 봉인 수(시험 값)
       c.replication_timeout_ms = 2000;
       c.hold_seal = [](std::string_view aad, const std::vector<uint8_t>& plain) {
         std::vector<uint8_t> out(aad.begin(), aad.end());
@@ -792,6 +793,14 @@ TEST_F(ClusterTest, StandbyReceivesClusterConfigKeyFromActive) {
     EXPECT_TRUE(ck_imports_["node-a"].empty());  // Active 는 받지 않는다
   }
   EXPECT_TRUE(b_.audited("cluster.ck_received"));
+  // 같은 번호의 자기 CK(값 'b')와 받은 것('a')이 다르다 — 덮기 전에 감사(리뷰2 MINOR ①)
+  EXPECT_TRUE(b_.audited("cluster.ck_replaced"));
+  // 받은 뒤 안 열리는 봉인(카메라 비밀번호 등)은 세어 감사 · status 경고 — 조용한 유실을 드러낸다
+  EXPECT_TRUE(b_.audited("cluster.ck_secrets_unreadable"));
+  const json w = b_.cluster->status()["ck_warning"];
+  ASSERT_TRUE(w.is_object()) << b_.cluster->status().dump();
+  EXPECT_EQ(w["unreadable_secrets"], 2);
+  EXPECT_TRUE(a_.cluster->status()["ck_warning"].is_null());
   const auto asked_standby =
       peertest::peerCall(pki_.tls("node-a"), b_.peer_port, "node-b", "GET", "/api/v1/cluster/config-key");
   EXPECT_EQ(asked_standby.status, 409);
