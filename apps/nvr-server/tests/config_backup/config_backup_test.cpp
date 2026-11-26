@@ -96,7 +96,7 @@ class ConfigBackupTest : public ::testing::Test {
   // 설정 테이블 전체(perm_epoch 는 노드 상태라 뺀다)
   json configTables() {
     json out = json::object();
-    for (const auto& t : db::Database::replicatedTables()) {
+    for (const auto& t : db::Database::configTables()) {
       auto rows = db_->query("SELECT * FROM \"" + t + "\" ORDER BY 1, 2");
       json kept = json::array();
       for (auto& r : rows)
@@ -167,6 +167,34 @@ TEST_F(ConfigBackupTest, BackupChangeRestoreGivesOriginalConfig) {
   EXPECT_EQ(readFile(config_file_), original_file);
   EXPECT_EQ(cameraPassword("cam-1", secrets_), "pw-cam-1");
   EXPECT_EQ(cameraPassword("cam-2", secrets_), "pw-cam-2");
+}
+
+// 설정 백업(R21.8)은 설정 표만 — 복제 대상(R7.4)이어도 세션 · 비밀번호 이력은 백업 · 복원하지 않는다(H2 C1).
+// 복원(replace) 뒤에도 그 사이 생긴 세션은 남고, 백업 때 있던 세션이 되살아나지 않는다.
+TEST_F(ConfigBackupTest, SessionsAndPasswordHistoryStayOutOfBackup) {
+  auto session = [](const char* id) {
+    return json{{"session_id", id}, {"token_hash", std::string("t-") + id}, {"user_id", "u1"}, {"kind", "work"},
+                {"created_us", 1}, {"absolute_until_us", 2}};
+  };
+  db_->upsert("sessions", session("s-old"));
+  db_->upsert("password_history", {{"user_id", "u1"}, {"hash", "old-hash"}, {"created_us", 1}});
+  auto b = backup();
+  const auto created = b.create(kBackupPw);
+  db_->remove("sessions", {{"session_id", "s-old"}});
+  db_->upsert("sessions", session("s-new"));
+  db_->remove("password_history", {{"user_id", "u1"}, {"created_us", 1}});
+  // 세션이 많이 생겨도 백업 크기는 그대로다(설정 표만 담는다 — 암호문 길이 = 평문 길이 + 고정 머리 · 태그)
+  for (int i = 0; i < 50; ++i) db_->upsert("sessions", session(("s-more-" + std::to_string(i)).c_str()));
+  EXPECT_EQ(b.create(kBackupPw).bytes.size(), created.bytes.size());
+  for (int i = 0; i < 50; ++i) db_->remove("sessions", {{"session_id", "s-more-" + std::to_string(i)}});
+  b.restore(created.bytes, kBackupPw, "replace");
+  auto ids = [&](const char* sql) {
+    std::vector<std::string> out;
+    for (const auto& r : db_->query(sql)) out.push_back(r.begin().value().get<std::string>());
+    return out;
+  };
+  EXPECT_EQ(ids("SELECT session_id FROM sessions"), std::vector<std::string>{"s-new"});
+  EXPECT_TRUE(ids("SELECT hash FROM password_history WHERE hash = 'old-hash'").empty());  // 백업 때 행이 되살아나지 않음
 }
 
 TEST_F(ConfigBackupTest, MergeKeepsRowsNotInBackupAndConfigFile) {
