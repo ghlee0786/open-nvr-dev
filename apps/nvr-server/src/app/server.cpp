@@ -58,6 +58,7 @@
 #include "nvrtls/tls_provider.h"
 #include "onvif/onvif_manager.h"
 #include "playback/routes.h"
+#include "record/event_snapshot.h"
 #include "record/paths.h"
 #include "record/recorder.h"
 #include "record/selftest.h"
@@ -455,6 +456,12 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   routes.recindex = index.get();
   routes.integrity_monitor = &integrity_monitor;
   routes.events = &events;
+  // 이벤트 스냅샷(R6 — 클립 DEK 로 암호화해 둔 것)을 복호화해 GET /events/{id}/snapshot 에 준다. 쓰는 쪽(받기)은 다음 장.
+  routes.event_snapshots = [&keyring](const nvr::dto::Event& ev) -> std::optional<api::RouteContext::EventSnapshot> {
+    auto s = nvr::server::record::readEventSnapshot(keyring, ev);
+    if (!s) return std::nullopt;
+    return api::RouteContext::EventSnapshot{std::move(s->data), s->content_type};
+  };
   routes.clock = &clock;
   routes.sse = &sse;
   routes.netfilter = &netfilter;
