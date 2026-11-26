@@ -268,8 +268,8 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
 
  private:
   using Clock = std::chrono::steady_clock;
-  // OPEN 의 판정 기준: OPEN 이 실은 티켓(티켓으로만 본다), HELLO 티켓(hello — 티켓의 범위와 지금 권한을 함께 본다),
-  // 둘 다 없음(지금 권한).
+  // OPEN 의 판정 기준: OPEN 이 실은 티켓(rv 가 지금 perm_epoch 와 같으면 티켓으로만 본다), HELLO 티켓 · rv 가 다른 OPEN
+  // 티켓(hello — 티켓의 범위와 지금 권한을 함께 본다), 둘 다 없음(지금 권한).
   struct Grant {
     std::optional<MediaTicket> ticket;
     bool hello = false;
@@ -638,6 +638,9 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
       error(sid, "forbidden", "연결 사용자의 티켓이 아니다");
       return false;
     }
+    // 발급 뒤 권한 판(perm_epoch)이 바뀌었으면(회수 직후 60초 안의 티켓) 티켓을 믿지 않고 HELLO 티켓처럼 좁히기만 한다 —
+    // 지금 권한으로 다시 판정(결정 Q · PRD R19.5).
+    grant.hello = out->rv < 0 || out->rv != deps_.auth.permEpoch();
     return true;
   }
 

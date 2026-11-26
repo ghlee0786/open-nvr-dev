@@ -436,7 +436,8 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   media_deps.token_reject_reason = [&auth](const std::string& token_hash) { return auth.tokenRejectReason(token_hash); };
   media::MediaServer media(media_deps);
   routes.media = &media;
-  media::registerEndpointRoutes(api, perms, tickets, {media_url, node_id, routes.media_url_for});
+  media::registerEndpointRoutes(api, perms, tickets,
+                                {media_url, node_id, routes.media_url_for, [&auth] { return auth.permEpoch(); }});
   playback::registerRoutes(api, *index, perms);
 
   // Standby 는 녹화 채널을 열지 않는다. dual_record 카메라가 있으면 두 노드가 함께 녹화한다(PRD R7.3).
