@@ -25,7 +25,7 @@ TEST(SseEventServer, StoredCameraEventReachesSseSubscriber) {
   std::atomic<bool> stop{false};
   std::thread reader([&] {
     httplib::SSLClient cli("127.0.0.1", srv.apiPort());
-    cli.load_verify_file(nvr::test::utf8Path(testCert().cert));
+    cli.set_ca_cert_path(nvr::test::utf8Path(testCert().cert));
     cli.set_read_timeout(60);
     cli.Get("/api/v1/events/stream", httplib::Headers{{"Authorization", "Bearer " + token}, {"Accept", "text/event-stream"}},
             [&](const char* data, size_t n) {

@@ -150,9 +150,6 @@ TEST_F(EventIndexTest, CalendarCountsLocalDaysAndSurvivesReopen) {
   EXPECT_EQ(ev_->calendar(kCam, 2026, 10, 0)["2026-10-05"], 2);
 }
 
-}  // namespace
-}  // namespace nvr::store::test
-
 // U-021: 저장할 때마다 알림 콜백(서버가 SSE event 로 낸다) — 저장이 끝난 뒤 부르고, 떼면 부르지 않는다.
 TEST_F(EventIndexTest, InsertListenerSeesStoredEventsUntilRemoved) {
   std::vector<std::string> seen;
@@ -166,3 +163,6 @@ TEST_F(EventIndexTest, InsertListenerSeesStoredEventsUntilRemoved) {
   ev_->insert(event("e3", kCam, "motion", 1, day_ + 2 * kSec));
   EXPECT_EQ(seen, (std::vector<std::string>{"e1", "e2"}));
 }
+
+}  // namespace
+}  // namespace nvr::store::test
