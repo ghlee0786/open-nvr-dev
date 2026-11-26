@@ -183,6 +183,10 @@ TEST_F(ConfigBackupTest, SessionsAndPasswordHistoryStayOutOfBackup) {
   db_->remove("sessions", {{"session_id", "s-old"}});
   db_->upsert("sessions", session("s-new"));
   db_->remove("password_history", {{"user_id", "u1"}, {"created_us", 1}});
+  // 세션이 많이 생겨도 백업 크기는 그대로다(설정 표만 담는다 — 암호문 길이 = 평문 길이 + 고정 머리 · 태그)
+  for (int i = 0; i < 50; ++i) db_->upsert("sessions", session(("s-more-" + std::to_string(i)).c_str()));
+  EXPECT_EQ(b.create(kBackupPw).bytes.size(), created.bytes.size());
+  for (int i = 0; i < 50; ++i) db_->remove("sessions", {{"session_id", "s-more-" + std::to_string(i)}});
   b.restore(created.bytes, kBackupPw, "replace");
   auto ids = [&](const char* sql) {
     std::vector<std::string> out;
