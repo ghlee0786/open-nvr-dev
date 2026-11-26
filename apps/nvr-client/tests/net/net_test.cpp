@@ -238,10 +238,14 @@ TEST(Session, LoginSkipsDeadServerAndRemembersNodes) {
   EXPECT_TRUE(sm.rest()->token().isEmpty());
   EXPECT_TRUE(waitFor([&] { return c.a.requests("POST", "/api/v1/auth/logout").size() == 1; }));
 
-  // 다음 실행: 사용자가 준 주소는 죽었어도 기억한 노드(A)로 로그인한다
+  // 다음 실행: 기억한 노드는 그 사이트 로그인에만(S0 · N5) — 적은 주소가 저장한 목록(A · B)에 없으면 다른 사이트로 보고
+  // A 에 로그인 요청(비밀번호)을 보내지 않는다. 같은 사이트의 장애 조치 후보는 TlsTest.RememberedNodesOnlyJoinTheirOwnSite 가 잰다.
   SessionManager next;
-  loginTo(next, {dead.url().toString()});
-  EXPECT_EQ(next.activeUrl(), c.a.url());
+  QSignalSpy failed(&next, &SessionManager::loginFailed);
+  next.login({dead.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return failed.count() == 1; }, 20000));
+  EXPECT_EQ(next.state(), State::LoggedOut);
+  EXPECT_EQ(c.a.requests("POST", "/api/v1/auth/login").size(), 1);  // 앞의 첫 로그인 한 번뿐
 }
 
 TEST(Session, LoginFailureKeepsServerMessage) {

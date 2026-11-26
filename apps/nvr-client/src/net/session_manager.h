@@ -134,7 +134,8 @@ class SessionManager : public QObject {
   void releaseHeld(std::optional<ApiError> err);
   void clearSession();
   void saveNodes() const;
-  static std::vector<QUrl> loadNodes();
+  // 기억한 노드 — 적은 주소(site) 하나라도 그 목록의 노드일 때만(같은 사이트), 판 표시(version 2) 없는 옛 파일은 버린다(S0 · N5)
+  static std::vector<QUrl> loadNodes(const std::vector<QUrl>& site);
 
   RestClient* rest_;
   RestClient* auth_;  // 로그인 시도 전용 — 401 이 rest_ 의 재로그인 흐름을 다시 건드리지 않도록 따로 둔다
