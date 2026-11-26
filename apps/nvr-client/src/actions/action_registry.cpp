@@ -22,6 +22,8 @@ bool related(Scope a, Scope b) {
 // 이 동작이 옛 기본 키로 물러난다(applyUserOverrides).
 std::optional<QKeySequence> formerDefault(const QString& id) {
   if (id == u"live.latency_overlay") return QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_O);
+  if (id == u"app.back" || id == u"settings.save") return QKeySequence();  // S15 에서 새로 생긴 동작 — 전에는 키 없음
+  if (id == u"playback.snapshot" || id == u"playback.zoom" || id == u"playback.undo") return QKeySequence();  // S4 에서 키맵으로
   static const QString preset = QStringLiteral("ptz.preset.");
   if (id.startsWith(preset) && id.size() == preset.size() + 1)
     return QKeySequence(Qt::CTRL | Qt::Key(Qt::Key_0 + id.back().digitValue()));
@@ -53,6 +55,7 @@ QString scopeName(Scope scope) {
     case Scope::Ptz: return QStringLiteral("PTZ");
     case Scope::Alarm: return QStringLiteral("알람");
     case Scope::GridEdit: return QStringLiteral("그리드 편집");
+    case Scope::Settings: return QStringLiteral("설정");
   }
   return {};
 }
@@ -316,7 +319,7 @@ void ActionRegistry::applyState() {
       }
     }
     e.action->setEnabled(active);
-    e.action->setShortcut(k);
+    e.action->setShortcut(e.def.when_unhandled ? QKeySequence() : k);  // 처리 안 된 키 동작은 주 창이 실행한다
     // 메뉴는 떼어진 단축키 대신 이 값(지금 키)을 글자로 보인다(ui::AppBar)
     e.action->setProperty(kMenuKeyProperty, keys[size_t(i)]);
   }
@@ -324,13 +327,23 @@ void ActionRegistry::applyState() {
 
 QList<QPair<QString, QList<ActionDef>>> ActionRegistry::groupedByScope() const {
   QList<QPair<QString, QList<ActionDef>>> out;
-  for (const Scope s : {Scope::Global, Scope::Grid, Scope::Live, Scope::Playback, Scope::Ptz, Scope::Alarm, Scope::GridEdit}) {
+  for (const Scope s : {Scope::Global, Scope::Grid, Scope::Live, Scope::Playback, Scope::Ptz, Scope::Alarm, Scope::GridEdit,
+                        Scope::Settings}) {
     QList<ActionDef> defs;
     for (const Entry& e : entries_)
       if (e.def.scope == s) defs << e.def;
     if (!defs.isEmpty()) out.append({scopeName(s), defs});
   }
   return out;
+}
+
+QAction* ActionRegistry::unhandledAction(QKeyCombination key) const {
+  const std::vector<QKeySequence> keys = effectiveKeys();
+  for (size_t i = 0; i < entries_.size(); ++i) {
+    const Entry& e = entries_[i];
+    if (e.def.when_unhandled && e.action->isEnabled() && keys[i].count() == 1 && keys[i][0] == key) return e.action;
+  }
+  return nullptr;
 }
 
 void registerDefaults(ActionRegistry& r) {
@@ -352,6 +365,8 @@ void registerDefaults(ActionRegistry& r) {
   add("help.shortcuts", "단축키 도움말", ks("F1"), Scope::Global);
   add("app.lock", "세션 잠금", ks("Ctrl+Alt+L"), Scope::Global);
   add("theme.toggle", "테마 전환(다크/라이트)", {}, Scope::Global);
+  // 닫기 · 한 단계 뒤로(S15-03): 안쪽(팝업 · 그리드 편집 · 최대화한 그리드)이 받지 않은 Esc 만 — 처리 안 된 키 동작
+  r.add({QStringLiteral("app.back"), QStringLiteral("닫기 · 한 단계 뒤로"), ks("Esc"), Scope::Global, true});
 
   // 그리드
   for (int n = 1; n <= 8; ++n)
@@ -371,7 +386,7 @@ void registerDefaults(ActionRegistry& r) {
   add("tile.select.left", "왼쪽 타일 선택", ks("Left"), Scope::Grid);
   add("tile.select.right", "오른쪽 타일 선택", ks("Right"), Scope::Grid);
   add("tile.maximize", "타일 최대화", ks("Return"), Scope::Grid);
-  add("tile.restore", "타일 복원", ks("Esc"), Scope::Grid);
+  add("tile.restore", "타일 복원", {}, Scope::Grid);  // Esc 는 app.back 이 단계별로(최대화 · 복원은 Enter 토글)
   add("tile.clear", "타일 비우기", ks("Del"), Scope::Grid);
   // 그리드 편집(S2) 안에서만 — 디자인 S15 표의 범위(결정 G, PRD R10 도 같은 커밋에서 맞춤)
   add("grid.merge", "선택 셀 병합", ks("Ctrl+M"), Scope::GridEdit);
@@ -406,6 +421,10 @@ void registerDefaults(ActionRegistry& r) {
   add("playback.snapshot_panel", "스냅샷 패널 접기/펴기", ks("N"), Scope::Playback);
   add("playback.bookmark", "북마크", ks("B"), Scope::Playback);
   add("playback.export", "내보내기", ks("X"), Scope::Playback);
+  // S4: 화면 안 단축키였던 스냅샷 · 디지털 줌 · 레이아웃 되돌리기 — 키맵에 있으면 재생 화면이 자기 단축키를 끈다(install.cpp)
+  add("playback.snapshot", "스냅샷", ks("S"), Scope::Playback);
+  add("playback.zoom", "디지털 줌", ks("Z"), Scope::Playback);
+  add("playback.undo", "레이아웃 되돌리기", ks("Ctrl+Z"), Scope::Playback);
 
   // PTZ — 방향은 숫자패드에서만(KeypadModifier), 줌은 +/-, 프리셋은 P 다음 숫자
   add("ptz.up", "PTZ 위로", QKeySequence(Qt::KeypadModifier | Qt::Key_8), Scope::Ptz);
@@ -421,6 +440,9 @@ void registerDefaults(ActionRegistry& r) {
   // 알람(기본 키 없음)
   add("alarm.ack", "알람 확인", {}, Scope::Alarm);
   add("alarm.ack_all", "알람 모두 확인", {}, Scope::Alarm);
+
+  // 설정 — 페이지 안의 Ctrl+S 는 페이지가 먼저 받는다. 받지 않은 것(목록에 포커스)만 지금 페이지의 저장 단추를 누른다
+  r.add({QStringLiteral("settings.save"), QStringLiteral("설정 저장"), ks("Ctrl+S"), Scope::Settings, true});
 }
 
 }  // namespace nvr::client::actions

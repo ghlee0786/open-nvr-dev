@@ -1,0 +1,1 @@
+{"name":"op","global":["live"],"camera_rules":[{"scope":"camera","target":"cam-1","perms":["live"]}],"playback_limit_hours":24,"ptz_priority":60,"allowed_ips":["10.0.0.0/8"]}

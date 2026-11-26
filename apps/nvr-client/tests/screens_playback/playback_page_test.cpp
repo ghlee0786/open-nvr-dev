@@ -8,6 +8,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
+#include <QShortcut>
 #include <QSignalSpy>
 #include <QTest>
 #include <gtest/gtest.h>
@@ -424,4 +425,32 @@ TEST(PlaybackInstall, RegistersIntentsActionsMenu) {
   EXPECT_EQ(page->engine()->speed(), 2);
   registry.action(QStringLiteral("playback.toggle"))->trigger();
   EXPECT_FALSE(page->engine()->playing());
+}
+
+// S4: 스냅샷(S) · 디지털 줌(Z) · 되돌리기(Ctrl+Z)는 키맵 동작이 맡고, 화면 안 단축키는 꺼진다(같은 키가 두 번 걸려 모호해지지 않게)
+TEST(PlaybackInstall, SnapshotZoomUndoComeFromKeymap) {
+  test::tempDataDir();
+  ui::ThemeManager::instance().setTheme(ui::Theme::Dark);
+  net::SessionManager session;
+  ui::MainWindow window;
+  actions::ActionRegistry registry;
+  actions::registerDefaults(registry);
+  screens::ScreenHost host(&window, &registry);
+  screens::ScreenContext ctx{&session, session.rest(), nullptr, nullptr, &registry, &window, nullptr, nullptr, &host};
+  screens::installPlayback(ctx);
+  auto* page = window.findChild<PlaybackPage*>(QStringLiteral("S4"));
+  ASSERT_NE(page, nullptr);
+  for (const char* id : {"playback.snapshot", "playback.zoom", "playback.undo"})
+    ASSERT_NE(registry.action(QString::fromLatin1(id)), nullptr) << id;
+  for (const char* local : {"S4-key-snapshot", "S4-key-zoom", "S4-key-undo"}) {
+    auto* sc = page->findChild<QShortcut*>(QString::fromLatin1(local));
+    ASSERT_NE(sc, nullptr) << local;
+    EXPECT_FALSE(sc->isEnabled()) << local;
+  }
+  // 되돌릴 것이 없으면 화면 안 단축키와 같이 알린다
+  registry.setActiveScopes({actions::Scope::Playback});
+  QSignalSpy notice(page, &PlaybackPage::notice);
+  registry.action(QStringLiteral("playback.undo"))->trigger();
+  ASSERT_EQ(notice.size(), 1);
+  EXPECT_EQ(notice[0][0].toString(), QStringLiteral("되돌릴 레이아웃 변경이 없습니다"));
 }

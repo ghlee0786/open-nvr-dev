@@ -37,12 +37,22 @@ void ScreenHost::addSettingsPage(const QString& page_id, const QString& title, c
   const QString action_id = settingsPageActionId(page_id);
   const bool fresh = !actions_->action(action_id);
   QAction* a = actions_->add({action_id, title + QStringLiteral("…"), {}, actions::Scope::Global});
+  a->setEnabled(true);  // removeSettingsPage 로 껐던 것을 다시 넣을 때
   if (fresh) {
     window_->addAction(a);  // 사용자가 키를 붙이면 눌리게
     connect(a, &QAction::triggered, this,
             [this, page_id] { invoke(QStringLiteral("settings.open"), {{QStringLiteral("page"), page_id}}); });
   }
   addMenuAction(QStringLiteral("관리"), action_id, group);
+}
+
+void ScreenHost::removeSettingsPage(const QString& page_id) {
+  window_->removeSettingsPage(page_id);
+  const QString action_id = settingsPageActionId(page_id);
+  if (QAction* a = actions_->action(action_id)) a->setEnabled(false);  // 사용자가 붙인 키 · 팔레트로도 열리지 않게
+  for (auto& [menu, items] : menus_)
+    if (items.removeAll(action_id) > 0) groups_.erase(action_id);
+  emit menuChanged();
 }
 
 QString ScreenHost::settingsPageActionId(const QString& page_id) { return QStringLiteral("settings.page.") + page_id; }

@@ -102,11 +102,19 @@ class AppController : public QObject {
   // 작업 공간마다 켜는 동작 범위(Global 은 늘 켜짐)
   static QSet<actions::Scope> scopesFor(Workspace w);
 
+ protected:
+  // 주 창까지 올라온(안쪽에서 받지 않은) 키 — 처리 안 된 키 동작(app.back · settings.save)을 실행한다
+  bool eventFilter(QObject* watched, QEvent* event) override;
+
  signals:
   void loginFailed(const nvr::client::net::ApiError& error);
 
  private:
   void connectActions();
+  // Esc 한 단계(S15-03): 라이브의 타일 최대화 복원 → 전체 화면 해제. 다른 작업 공간은 보이지 않는 라이브를 건드리지 않는다
+  void stepBack();
+  // Ctrl+S(설정 범위): 지금 설정 페이지의 보이고 켜진 저장 단추(objectName 이 -save 로 끝남)를 누른다
+  void saveSettingsPage();
   // app/menu_catalog 의 구성표 + 화면 모듈 항목으로 mainMenu() 의 하위 메뉴 9개를 채운다(menuChanged 마다 다시)
   void buildMenu();
   void installScreens();

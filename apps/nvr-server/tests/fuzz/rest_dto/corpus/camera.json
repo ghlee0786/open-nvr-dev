@@ -1,0 +1,1 @@
+{"name":"cam 1","host":"10.0.0.5","http_port":80,"enabled":true,"username":"u","password":"p","media_profiles":[{"token":"p0","codec":"h264","width":1920,"height":1080,"fps":30.0}],"recording":{"mode":"continuous","retention_days":30,"dual_record":false},"credential_hosts":["10.0.0.5"],"capabilities":{"ptz":true},"max_sessions":null}

@@ -294,6 +294,38 @@ std::optional<QList<SavedFilter>> savedFiltersFromLayout(const json& layout) {
   return out;
 }
 
+json savedFilterToJson(const SavedFilter& f) {
+  json j{{"id", ss(f.id)}, {"name", ss(f.name)}};
+  if (f.shared) j["shared"] = true;
+  if (f.period) {
+    switch (*f.period) {
+      case Period::Today: j["period"] = "today"; break;
+      case Period::Yesterday: j["period"] = "yesterday"; break;
+      case Period::Last7Days: j["period"] = "7d"; break;
+      case Period::ThisMonth: j["period"] = "month"; break;
+      default: break;  // 직접 지정한 기간은 저장하지 않는다(불러올 때 지금 기간 그대로)
+    }
+  }
+  if (f.tod_from_s && f.tod_to_s) {
+    const auto hm = [](int s) { return ss(QStringLiteral("%1:%2").arg(s / 3600, 2, 10, QLatin1Char('0')).arg(s / 60 % 60, 2, 10, QLatin1Char('0'))); };
+    j["tod_from"] = hm(*f.tod_from_s);
+    j["tod_to"] = hm(*f.tod_to_s);
+  }
+  if (const QString d = dowParam(f.dow_mask); !d.isEmpty()) j["dow"] = ss(d);
+  if (!f.cameras.isEmpty()) {
+    json c = json::array();
+    for (const QString& x : f.cameras) c.push_back(ss(x));
+    j["cameras"] = c;
+  }
+  if (!f.types.isEmpty()) {
+    json t = json::array();
+    for (const QString& x : f.types) t.push_back(ss(x));
+    j["types"] = t;
+  }
+  if (f.acked != Acked::Any) j["acked"] = f.acked == Acked::Acked ? "acked" : "unacked";
+  return j;
+}
+
 QMap<QString, QString> regionPaths(const json& regions) {
   QMap<QString, QString> out;
   if (!regions.is_array()) return out;

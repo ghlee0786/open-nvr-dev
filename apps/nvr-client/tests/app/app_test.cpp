@@ -9,6 +9,7 @@
 #include <QElapsedTimer>
 #include <QLabel>
 #include <QMenu>
+#include <QPushButton>
 #include <QSignalSpy>
 #include <QStatusBar>
 #include <QTabBar>
@@ -19,6 +20,7 @@
 #include <gtest/gtest.h>
 
 #include "actions/action_registry.h"
+#include "actions/command_palette.h"
 #include "app/app_controller.h"
 #include "app/app_live_source.h"
 #include "app/login_dialog.h"
@@ -545,6 +547,26 @@ TEST_F(AppTest, ScreensInstalledAfterLoginBuildMenu) {
 
 // 펼친 메뉴의 단축키 칸 = 레지스트리의 지금 키(사용자 키 · S15 에서 바꾼 키 포함), 범위 밖 동작은 흐리게 · 키는 그대로,
 // 같은 키를 두 범위가 써서 단축키가 떼어져도 키 글자는 남는다. 아이콘을 정한 항목은 아이콘이 있다.
+// S1-01: 주 창 AppBar 에 로그인한 사용자 "admin ▾" — 메뉴는 세션 잠금 · 로그아웃(키맵 동작 그대로). 로그아웃하면 숨는다.
+TEST_F(AppTest, AppBarShowsLoggedInUser) {
+  AppController app(AppController::Options{});
+  auto* user = app.window()->appBar()->findChild<QToolButton*>(QStringLiteral("userMenuButton"));
+  ASSERT_NE(user, nullptr);
+  EXPECT_TRUE(user->isHidden());  // 로그인 전에는 없다
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.screensInstalled(); }, kWaitMs));
+  EXPECT_FALSE(user->isHidden());
+  EXPECT_EQ(user->text(), QStringLiteral("admin"));
+  const QList<QAction*> items = app.window()->appBar()->userMenu()->actions();
+  ASSERT_NE(app.actions()->action(QStringLiteral("app.lock")), nullptr);
+  ASSERT_NE(app.actions()->action(QStringLiteral("alarm.logout")), nullptr);
+  EXPECT_EQ(items, (QList<QAction*>{app.actions()->action(QStringLiteral("app.lock")),
+                                    app.actions()->action(QStringLiteral("alarm.logout"))}));
+
+  app.session()->logout();
+  EXPECT_TRUE(user->isHidden());
+}
+
 TEST_F(AppTest, MenuBarShowsRegistryKeysAndIcons) {
   AppController app(AppController::Options{});
   app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
@@ -656,6 +678,96 @@ TEST_F(AppTest, EscRestoresTileThenLeavesFullScreen) {
   QTest::keyClick(w, Qt::Key_Escape);  // 더 풀 것이 없으면 아무 일도 없다
   EXPECT_FALSE(w->isFullScreen());
   EXPECT_TRUE(w->isVisible());
+}
+
+// S15-03 앱 전체 Esc — 라이브가 아닌 작업 공간(재생 · 설정)에서도 한 단계씩. 보이지 않는 라이브 타일은 건드리지 않고 전체 화면을 푼다.
+// 설정에서는 목록(settingsNav)에 포커스가 있어도 받지 않은 Esc 가 주 창까지 올라와 처리된다.
+TEST_F(AppTest, EscStepsBackInEveryWorkspace) {
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.activeGrid() && app.activeGrid()->tabId() == QLatin1String("t1") && tile(app, 0, 1); }, kWaitMs));
+  ui::MainWindow* w = app.window();
+  w->activateWindow();
+  ASSERT_TRUE(QTest::qWaitForWindowActive(w));
+  app.activeGrid()->selectCell(0, 0, false);
+  app.activeGrid()->maximizeSelected();
+  const auto fullScreen = [&] {
+    app.actions()->action(QStringLiteral("app.fullscreen"))->trigger();
+    return waitFor([&] { return w->isFullScreen(); }, kWaitMs);
+  };
+  ASSERT_TRUE(fullScreen());
+
+  w->setWorkspace(Workspace::Playback);
+  QTest::keyClick(w, Qt::Key_Escape);
+  EXPECT_FALSE(w->isFullScreen());
+  EXPECT_TRUE(app.activeGrid()->maximizedCell().has_value());  // 숨은 라이브 타일은 그대로
+
+  w->setWorkspace(Workspace::Live);
+  ASSERT_TRUE(fullScreen());
+  QTest::keyClick(w, Qt::Key_Escape);
+  EXPECT_FALSE(app.activeGrid()->maximizedCell().has_value());
+  EXPECT_TRUE(w->isFullScreen());
+
+  w->addSettingsPage(QStringLiteral("fake"), QStringLiteral("가짜"), QStringLiteral("시험"), [] { return new QWidget; });
+  ASSERT_TRUE(w->openSettingsPage(QStringLiteral("fake")));
+  QWidget* nav = w->findChild<QWidget*>(QStringLiteral("settingsNav"));
+  ASSERT_NE(nav, nullptr);
+  nav->setFocus();
+  QTest::keyClick(nav, Qt::Key_Escape);
+  EXPECT_FALSE(w->isFullScreen());
+}
+
+// 설정 저장(Ctrl+S, 설정 범위) — 포커스가 페이지 밖(목록)이어도 지금 페이지의 저장 단추(objectName …-save)를 누른다.
+// 꺼진 단추는 누르지 않고, 설정 작업 공간이 아니면 아무 일도 없다.
+TEST_F(AppTest, CtrlSSavesOpenSettingsPage) {
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.activeGrid() != nullptr; }, kWaitMs));
+  ui::MainWindow* w = app.window();
+  w->activateWindow();
+  ASSERT_TRUE(QTest::qWaitForWindowActive(w));
+  QPushButton* save = nullptr;
+  w->addSettingsPage(QStringLiteral("fake"), QStringLiteral("가짜"), QStringLiteral("시험"), [&save] {
+    auto* page = new QWidget;
+    save = new QPushButton(QStringLiteral("저장"), page);
+    save->setObjectName(QStringLiteral("S99-save"));
+    return page;
+  });
+  ASSERT_TRUE(w->openSettingsPage(QStringLiteral("fake")));
+  ASSERT_NE(save, nullptr);
+  QSignalSpy clicked(save, &QPushButton::clicked);
+  QWidget* nav = w->findChild<QWidget*>(QStringLiteral("settingsNav"));
+  ASSERT_NE(nav, nullptr);
+  nav->setFocus();
+  QTest::keyClick(nav, Qt::Key_S, Qt::ControlModifier);
+  EXPECT_EQ(clicked.count(), 1);
+  save->setEnabled(false);
+  QTest::keyClick(nav, Qt::Key_S, Qt::ControlModifier);
+  EXPECT_EQ(clicked.count(), 1);
+  save->setEnabled(true);
+  w->setWorkspace(Workspace::Live);
+  QTest::keyClick(w, Qt::Key_S, Qt::ControlModifier);
+  EXPECT_EQ(clicked.count(), 1);
+}
+
+// 지키기: 열린 팔레트의 Esc 는 팔레트만 닫는다(전체 화면은 다음 Esc)
+TEST_F(AppTest, EscClosesPaletteBeforeFullScreen) {
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.activeGrid() != nullptr; }, kWaitMs));
+  ui::MainWindow* w = app.window();
+  app.actions()->action(QStringLiteral("app.fullscreen"))->trigger();
+  ASSERT_TRUE(waitFor([&] { return w->isFullScreen(); }, kWaitMs));
+  w->activateWindow();
+  ASSERT_TRUE(QTest::qWaitForWindowActive(w));
+  app.actions()->action(QStringLiteral("app.palette"))->trigger();
+  auto* palette = w->findChild<actions::CommandPalette*>();
+  ASSERT_NE(palette, nullptr);
+  ASSERT_TRUE(waitFor([&] { return palette->isVisible(); }, kWaitMs));
+  QWidget* target = QApplication::focusWidget() ? QApplication::focusWidget() : palette;
+  QTest::keyClick(target, Qt::Key_Escape);
+  EXPECT_FALSE(palette->isVisible());
+  EXPECT_TRUE(w->isFullScreen());
 }
 
 // 세션이 잠겨도(PRD R8.6 · R13.6) 열린 라이브 연결은 그대로다 — 끊고 다시 붙으면 HELLO 가 거절되어 해제 때까지 꺼진다.

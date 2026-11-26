@@ -96,6 +96,8 @@ struct SavedFilter {
 };
 // layout 에 saved_filters 배열이 없으면 nullopt(서버 준비 중), 있으면 그 목록(빈 배열이면 빈 목록)
 std::optional<QList<SavedFilter>> savedFiltersFromLayout(const nlohmann::json& layout);
+// SavedFilter → saved_filters 한 칸(savedFiltersFromLayout 이 다시 읽는 모양)
+nlohmann::json savedFilterToJson(const SavedFilter& f);
 // "1-5" · "1,3,5" · "6-7" → 요일 마스크(bit0 = 월). 비거나 잘못되면 0x7f.
 int dowMaskFromParam(const QString& param);
 

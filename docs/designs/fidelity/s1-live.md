@@ -94,7 +94,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e-compare.ps1 -Boa
 
 | 요소 ID | 차이 | 이유 |
 |---|---|---|
-| S1-01 | 제목 "Open NVR — admin"(캔버스 "NVR Client") · 관제센터 이름 없음 · 사용자 메뉴 "admin ▾" 없음 · offscreen 리소스 배지 "—" | 공용 부품 — AppBar · 조립(AppController 가 setCrumb · setUser 를 부르지 않음) |
+| S1-01 | 제목 "Open NVR — admin"(캔버스 "NVR Client") · 관제센터 이름 없음(PRD 로그인 응답 · 클라이언트 설정에 출처가 없다 — 서버 계약 카드) · offscreen 리소스 배지 "—". 사용자 메뉴 "admin ▾"(세션 잠금 · 로그아웃)는 2026-11-26 U-019 S1 에서 조립 | 공용 부품 — AppBar · 조립(AppController 가 setCrumb 를 부르지 않음) |
 | S1-08 | 도크 제목 "카메라" 두 번 · 필터 칩 글(온라인/오프라인/녹화 중/알람/권한 없음) · 후문 '알람'(캔버스 '끊김') · 고른 줄 바탕 · 개수 10/11 | camera_tree 카드 · 공용 MainWindow 도크 제목 |
 | S1-10 · S1-11 · S1-12 | OSD 날짜 · 좁은 칸 REC/⚑ 모션/○ 녹화 안 됨 글 생략 · 스트림 칩 · 끊김 둘째 줄 · 전환 중 끊긴 칸 "정지 화면" | 공용 부품 — tile_widget |
 | 토스트 | 폭 360(캔버스는 글 폭) | 공용 kit Toast 고정 폭 |

@@ -24,15 +24,18 @@ namespace nvr::client::actions {
 inline constexpr char kMenuKeyProperty[] = "registryKey";
 
 // 순서가 우선순위다: 비전역 범위 여럿이 함께 켜져 같은 키를 쓰면 뒤쪽(더 좁은 상황) 범위가 키를 갖는다.
-enum class Scope { Global, Grid, Live, Playback, Ptz, Alarm, GridEdit };
+enum class Scope { Global, Grid, Live, Playback, Ptz, Alarm, GridEdit, Settings };
 
-// 전역 · 그리드 · 라이브 · 재생 · PTZ · 알람 · 그리드 편집(전역 바로 아래, 디자인 S15-03 · 결정 G)
+// 전역 · 그리드 · 라이브 · 재생 · PTZ · 알람 · 그리드 편집 · 설정(그리드 편집 · 설정은 전역 바로 아래, 디자인 S15-03 · 결정 G)
 QString scopeName(Scope scope);
 
 struct ActionDef {
   QString id, name;
   QKeySequence default_key;
   Scope scope = Scope::Global;
+  // 처리 안 된 키 동작(S15 — 앱 전체 Esc · 설정 저장 Ctrl+S): 단축키(QShortcut)로 걸지 않고, 안쪽 위젯이 받지 않아 주 창까지
+  // 올라온 키만 실행한다(unhandledAction). 팝업 · 편집 · 페이지가 같은 키를 먼저 쓰고, 단축키 모호함이 생기지 않는다.
+  bool when_unhandled = false;
 };
 
 // 같은 키이거나 한쪽이 다른 쪽의 앞부분("P" 와 "P, 1") — 짧은 쪽이 먼저 눌려 긴 쪽을 쓸 수 없다. 빈 키는 겹치지 않는다.
@@ -77,6 +80,8 @@ class ActionRegistry : public QObject {
 
   // 단축키 도움말(F1) 데이터 — 범위 순서대로, 동작이 있는 범위만. 제목은 scopeName.
   QList<QPair<QString, QList<ActionDef>>> groupedByScope() const;
+  // 켜진 처리 안 된 키 동작 가운데 지금 키가 이 한 키인 것(없으면 nullptr)
+  QAction* unhandledAction(QKeyCombination key) const;
 
  signals:
   void keysChanged();

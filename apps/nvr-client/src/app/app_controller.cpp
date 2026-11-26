@@ -4,8 +4,10 @@
 #include <functional>
 #include <utility>
 
+#include <QAbstractButton>
 #include <QAction>
 #include <QInputDialog>
+#include <QKeyEvent>
 #include <QDateTime>
 #include <QLabel>
 #include <QLineEdit>
@@ -66,6 +68,7 @@ QSet<Scope> AppController::scopesFor(Workspace w) {
   switch (w) {
     case Workspace::Live: return {Scope::Grid, Scope::Live};
     case Workspace::Playback: return {Scope::Playback};
+    case Workspace::Settings: return {Scope::Settings};
     default: return {};
   }
 }
@@ -135,6 +138,7 @@ AppController::AppController(Options options, QObject* parent)
   connect(window_, &ui::MainWindow::workspaceChanged, this,
           [this](Workspace w) { actions_->setActiveScopes(scopesFor(w)); });
   actions_->setActiveScopes(scopesFor(window_->workspace()));
+  window_->installEventFilter(this);
 
   connect(session_, &net::SessionManager::stateChanged, this, &AppController::refreshStatus);
   connect(session_, &net::SessionManager::loggedIn, this, [this] {
@@ -149,6 +153,15 @@ AppController::AppController(Options options, QObject* parent)
     pollHealth();
     checkServerVersion();
     installScreens();
+    // S1-01: AppBar 사용자 "이름 ▾" — 메뉴는 세션 잠금 · 로그아웃(키맵 동작 그대로라 키 · 사용 가능 여부가 같다)
+    window_->appBar()->setUser(qs(session_->loginInfo().user.username));
+    QMenu* user_menu = window_->appBar()->userMenu();
+    user_menu->clear();  // 다시 로그인 — 레지스트리 동작은 메뉴 것이 아니라 지워지지 않는다
+    for (const char* id : {"app.lock", "alarm.logout"})
+      if (QAction* a = actions_->action(QString::fromLatin1(id))) user_menu->addAction(a);
+  });
+  connect(session_, &net::SessionManager::stateChanged, this, [this](net::SessionManager::State s) {
+    if (s == net::SessionManager::State::LoggedOut) window_->appBar()->setUser({});
   });
   connect(session_, &net::SessionManager::sessionRestored, this, [this] {
     refreshStatus();
@@ -283,14 +296,9 @@ void AppController::connectActions() {
   onGrid(QStringLiteral("tile.select.left"), [](gridview::GridView* g) { g->moveSelection(0, -1); });
   onGrid(QStringLiteral("tile.select.right"), [](gridview::GridView* g) { g->moveSelection(0, 1); });
   onGrid(QStringLiteral("tile.maximize"), [](gridview::GridView* g) { g->maximizeSelected(); });
-  // Esc 는 한 단계씩(S15-03) — 타일 최대화 복원, 없으면 전체 화면 해제
-  on(QStringLiteral("tile.restore"), [this] {
-    gridview::GridView* g = activeGrid();
-    if (g && g->maximizedCell())
-      g->restoreMaximized();
-    else if (window_->isFullScreen())
-      window_->showNormal();
-  });
+  onGrid(QStringLiteral("tile.restore"), [](gridview::GridView* g) { g->restoreMaximized(); });
+  on(QStringLiteral("app.back"), [this] { stepBack(); });
+  on(QStringLiteral("settings.save"), [this] { saveSettingsPage(); });
   onGrid(QStringLiteral("tile.clear"), [](gridview::GridView* g) { g->clearSelected(); });
 
   for (int step : {1, -1})
@@ -592,6 +600,33 @@ void AppController::setOverlay(video::OverlayMode mode) {
     const char* step = mode == video::OverlayMode::Off ? "끔" : mode == video::OverlayMode::Summary ? "요약" : "자세히";
     a->setText(QStringLiteral("지연 측정 오버레이: %1").arg(QString::fromUtf8(step)));
   }
+}
+
+bool AppController::eventFilter(QObject* watched, QEvent* event) {
+  if (watched == window_ && event->type() == QEvent::KeyPress) {
+    const auto* k = static_cast<QKeyEvent*>(event);
+    if (!k->isAutoRepeat())
+      if (QAction* a = actions_->unhandledAction(k->keyCombination())) {
+        a->trigger();
+        return true;
+      }
+  }
+  return QObject::eventFilter(watched, event);
+}
+
+void AppController::stepBack() {
+  gridview::GridView* g = window_->workspace() == Workspace::Live ? activeGrid() : nullptr;
+  if (g && g->maximizedCell())
+    g->restoreMaximized();
+  else if (window_->isFullScreen())
+    window_->showNormal();
+}
+
+void AppController::saveSettingsPage() {
+  QWidget* page = window_->settingsPage(window_->currentSettingsPage());
+  if (!page) return;
+  for (QAbstractButton* b : page->findChildren<QAbstractButton*>())
+    if (b->objectName().endsWith(QLatin1String("-save")) && b->isVisible() && b->isEnabled()) return b->click();
 }
 
 }  // namespace nvr::client::app

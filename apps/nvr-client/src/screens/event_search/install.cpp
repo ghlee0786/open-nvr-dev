@@ -17,6 +17,7 @@ void installEventSearch(const ScreenContext& ctx) {
   EventSearchPage::Deps search;
   search.rest = ctx.rest;
   search.session = ctx.session;
+  search.model = ctx.model;  // 저장한 필터 = 공용 계정 레이아웃(S6-06)
   EvidencePage::Deps evidence;
   evidence.rest = ctx.rest;
   evidence.session = ctx.session;

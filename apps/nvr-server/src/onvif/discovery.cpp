@@ -7,6 +7,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -163,6 +164,52 @@ DiscoveryOptions parseDiscoveryOptions(const nlohmann::json& onvif, const nvr::E
     }
   }
   return o;
+}
+
+std::string probeMatchRelatesTo(std::string_view text) {
+  pugi::xml_document doc;
+  if (!withinXmlLimits(text) || !xml::load(doc, text)) return "";
+  return xml::text(xml::path(doc.document_element(), {"Header", "RelatesTo"}));
+}
+
+std::optional<std::string> probeEndpointRef(const std::string& target, int timeout_ms) {
+  using asio::ip::udp;
+  auto to = parseTarget(target);
+  if (!to) return std::nullopt;
+  asio::io_context io;
+  udp::socket sock(io);
+  std::error_code ec;
+  sock.open(udp::v4(), ec);
+  if (!ec) sock.bind(udp::endpoint(udp::v4(), 0), ec);
+  if (ec) return std::nullopt;
+  std::set<std::string> ids;
+  for (const char* t : kProbeTypes) {
+    std::string id = "uuid:" + nvr::Uuid::generate().str();
+    std::string p = buildProbe(t, id);
+    ids.insert(std::move(id));
+    sock.send_to(asio::buffer(p), *to, 0, ec);
+  }
+  std::optional<std::string> epr;
+  std::vector<char> buf(65536);
+  udp::endpoint from;
+  std::function<void()> receive = [&] {
+    sock.async_receive_from(asio::buffer(buf), from, [&](std::error_code e, size_t n) {
+      if (e == asio::error::operation_aborted) return;
+      const std::string_view msg(buf.data(), e ? 0 : n);
+      // 다른 주소 · 다른 Probe 에 대한 응답(같은 망의 위조 · 늦게 온 응답)은 버린다.
+      if (!e && from.address() == to->address() && ids.contains(probeMatchRelatesTo(msg)))
+        for (auto& d : parseProbeMatches(msg, from.address().to_string()))
+          if (!d.endpoint_ref.empty()) {
+            epr = std::move(d.endpoint_ref);
+            io.stop();
+            return;
+          }
+      receive();
+    });
+  };
+  receive();
+  io.run_for(std::chrono::milliseconds(timeout_ms));
+  return epr;
 }
 
 std::vector<DiscoveredDevice> discover(int timeout_ms, const DiscoveryOptions& opts) {

@@ -435,8 +435,6 @@ struct KeyStore::Impl {
   fs::path keys_dir;
   std::string node_id;
   IKwkProvider* provider = nullptr;
-  std::unique_ptr<IKwkProvider> owned_provider;  // 옛 openOrCreate 어댑터의 패스프레이즈 공급자
-  bool allow_test_passphrase = false;
   sqlite3* db = nullptr;
   std::mutex mu;
   std::mutex rotate_mu;  // KEK · KWK 교체를 줄 세운다(mu 보다 먼저 잡는다 — 콜백 · 훅을 부르는 동안 mu 를 놓으므로)
@@ -755,39 +753,6 @@ void openKeysDb(sqlite3* db) {
   exec(db, kSchema);
 }
 
-// 옛 어댑터: keys.db 없이 kek.bin 만 있으면(1판처럼 다른 노드의 kek.bin 을 복사해 KEK 를 나눠 쓰는 경우) 그 KEK 행과
-// node_id 로 keys.db 를 시작한다. 패스프레이즈가 맞는지는 이어지는 loadKeks 가 KEK 를 풀며 본다.
-void importKekFile(sqlite3* db, const fs::path& keys_dir, const fs::path& kek_bin) {
-  const auto text = readFile(kek_bin);
-  json j;
-  try {
-    j = json::parse(text.value_or(""));
-  } catch (const json::exception&) {
-    fail("kek.bin 을 읽을 수 없다");
-  }
-  if (j.value("v", 0) != 2) fail("1판 kek.bin(v1)은 들여올 수 없다 — 새 data 폴더로 시작한다");
-  const std::string id = j.at("kek_id").get<std::string>();
-  Tx tx(db);
-  auto meta = [&](const char* k, const std::string& v) {
-    Stmt(db, "INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)").bind(1, std::string_view(k)).bind(2, v).run();
-  };
-  meta("schema_version", "1");
-  meta("node_id", j.at("node_id").get<std::string>());
-  meta("kek_seq", id.substr(id.rfind('-') + 1));
-  meta("kwk_kdf", j.at("kdf").is_null() ? std::string() : j.at("kdf").dump());
-  Stmt(db,
-       "INSERT INTO kek(id,node_id,kwk_provider,nonce,wrapped,kcv,state,created_us) VALUES(?,?,?,?,?,?,'active',?)")
-      .bind(1, id)
-      .bind(2, j.at("node_id").get<std::string>())
-      .bind(3, j.at("kwk_provider").get<std::string>())
-      .bind(4, b64(j, "nonce"))
-      .bind(5, b64(j, "wrapped"))
-      .bind(6, b64(j, "kcv"))
-      .bind(7, nvr::nowUs())
-      .run();
-  tx.commit();
-  writeDurable(keys_dir / (id + ".bin"), *text);
-}
 
 }  // namespace
 
@@ -795,30 +760,26 @@ std::unique_ptr<KeyStore> KeyStore::open(const fs::path& data_dir, IKwkProvider&
                                          const std::string& node_uuid) {
   const auto uuid = nvr::Uuid::parse(node_uuid);
   if (!uuid || uuid->isNil()) throw std::invalid_argument("keys: node_uuid 가 UUID 가 아니다");
-  return openKeysDir(data_dir / "keys", provider, uuid->str(), false);
+  return openKeysDir(data_dir / "keys", provider, uuid->str());
 }
 
 std::unique_ptr<KeyStore> KeyStore::openKeysDir(const fs::path& keys_dir, IKwkProvider& provider,
-                                                const std::string& node_uuid, bool allow_test_passphrase,
-                                                const fs::path& import_kek) {
+                                                const std::string& node_uuid) {
 #ifndef NVR_INSECURE_DEV
-  if (!allow_test_passphrase && provider.name() == "test-passphrase")
+  if (provider.name() == "test-passphrase")
     fail("test-passphrase 공급자는 NVR_INSECURE_DEV 빌드에서만 쓴다 — 시작을 거부한다");
 #endif
   fs::create_directories(keys_dir);
   const fs::path db_path = keys_dir / "keys.db";
   const bool had_db = fs::exists(db_path);
-  const bool import = !had_db && !import_kek.empty() && fs::exists(import_kek);
-  if (!had_db && !import && hasKekFiles(keys_dir))
+  if (!had_db && hasKekFiles(keys_dir))
     fail("keys.db 가 없는데 kek-*.bin 이 있다 — 에스크로 + 키 백업으로 복원한다(restore)");
 
   auto impl = std::make_unique<Impl>();
   impl->keys_dir = keys_dir;
   impl->provider = &provider;
-  impl->allow_test_passphrase = allow_test_passphrase;
   impl->db = openDb(db_path, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
   openKeysDb(impl->db);
-  if (import) importKekFile(impl->db, keys_dir, import_kek);
 
   if (auto stored = impl->meta("node_id")) {
     if (!node_uuid.empty() && *stored != node_uuid)
@@ -839,18 +800,6 @@ std::unique_ptr<KeyStore> KeyStore::openKeysDir(const fs::path& keys_dir, IKwkPr
     impl->newKek(true);
   }
   return std::unique_ptr<KeyStore>(new KeyStore(std::move(impl)));
-}
-
-std::unique_ptr<KeyStore> KeyStore::openOrCreate(const fs::path& kek_bin, std::string_view passphrase,
-                                                 uint32_t iterations) {
-  const fs::path dir = kek_bin.has_parent_path() ? kek_bin.parent_path() : fs::path(".");
-  auto provider = detail::makePassphraseKwkProvider(std::string(passphrase), iterations);
-  auto ks = openKeysDir(dir, *provider, {}, true, kek_bin);
-  ks->impl_->owned_provider = std::move(provider);
-  // kek.bin 은 활성 kek-<id>.bin 과 같은 내용으로 둔다 — 그 파일이 있는지 보는 nvr-export · 복사하는 시험이 그대로 돈다.
-  const auto active = readFile(ks->impl_->kekFile(ks->impl_->active));
-  if (active && readFile(kek_bin) != active) writeDurable(kek_bin, *active);
-  return ks;
 }
 
 std::unique_ptr<KeyStore> KeyStore::restore(const fs::path& data_dir, IKwkProvider& provider,
@@ -930,7 +879,7 @@ std::unique_ptr<KeyStore> KeyStore::restore(const fs::path& data_dir, IKwkProvid
     writeDurable(keys_dir / (kek_id + ".bin"), kekFileJson(kek_id, node_id, provider.name(), nonce, wrapped, kcv, kdf));
   }
   fs::rename(tmp, keys_dir / "keys.db");
-  return openKeysDir(keys_dir, provider, node_id, false);
+  return openKeysDir(keys_dir, provider, node_id);
 }
 
 const std::string& KeyStore::nodeId() const { return impl_->node_id; }
@@ -1067,7 +1016,7 @@ void KeyStore::rotateKwk(IKwkProvider& next) {
   std::lock_guard lk(impl_->mu);
   auto& I = *impl_;
 #ifndef NVR_INSECURE_DEV
-  if (!I.allow_test_passphrase && next.name() == "test-passphrase")
+  if (next.name() == "test-passphrase")
     fail("test-passphrase 공급자는 NVR_INSECURE_DEV 빌드에서만 쓴다");
 #endif
   std::vector<std::pair<KekRow, SecretBytes>> live;

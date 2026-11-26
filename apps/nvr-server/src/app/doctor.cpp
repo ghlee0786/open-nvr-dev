@@ -1,13 +1,39 @@
 #include "app/doctor.h"
 
+#include <kcrypto/kcrypto.h>
+
 #include <iostream>
 #include <sstream>
+
+#include "app/diag_package.h"
+#include "app/doctor_checks.h"
+#include "app/service_host.h"
+#include "nvrcore/edition.h"
 
 namespace nvr::server::app {
 
 namespace {
 
 constexpr const char* kRdpKey = "remote_desktop";
+
+// 콘솔(--doctor) 실행의 점검 입력 — 설정 · 파일 · kcrypto 에서 읽는다(점검 논리는 doctor_checks.cpp).
+DoctorInput consoleInput(const Config& cfg) {
+  const Edition& ed = Edition::current();
+  DoctorInput in;
+  in.console = true;
+  in.service_account = serviceAccountName(ed);
+  in.acl_plan = planFolderAcls(cfg, ed, diag::executableDir());
+  in.tls_enabled = cfg.tls.enabled;
+  in.test_mode = cfg.test_mode;
+  in.test_passphrase = cfg.key_store.test_passphrase.has_value() || cfg.key_store.provider == "test-passphrase";
+  in.bootstrap_password_in_config = !cfg.bootstrap_admin_password.empty();
+  for (const auto& rel : bootstrapSecretFiles()) {
+    std::error_code ec;
+    if (std::filesystem::exists(cfg.data_dir / rel, ec)) in.leftover_files.push_back(rel);
+  }
+  in.kc_approved = kc_get_state() == KC_STATE_APPROVED;
+  return in;
+}
 
 // /proc/net/tcp 표에서 수신 대기(상태 0A) 중인 원격 제어 포트를 찾는다. 줄 형식:
 //   "  0: 00000000:0D3D 00000000:0000 0A …" — 둘째 칸이 지역 주소:포트(16진), 넷째 칸이 상태.
@@ -81,7 +107,10 @@ int runDoctorCommand(const Config& cfg, const std::vector<std::string>& args) {
     }
     as_json = true;
   }
-  const std::vector<DoctorItem> items{judgeRemoteDesktop(probeRemoteDesktop(), cfg.product.profile == "certified")};
+  // R22.2 표 첫 묶음(계정 · 폴더 ACL · 금지 설정 · 남은 비밀 · 암호 모듈) 뒤에 원격 데스크톱(D5).
+  auto probe = makeHostProbe();
+  std::vector<DoctorItem> items = runDoctorChecks(consoleInput(cfg), *probe);
+  items.push_back(judgeRemoteDesktop(probeRemoteDesktop(), cfg.product.profile == "certified"));
   bool failed = false;
   nlohmann::json out = {{"items", nlohmann::json::array()}};
   for (const auto& it : items) {

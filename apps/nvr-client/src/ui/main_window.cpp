@@ -321,6 +321,18 @@ void MainWindow::addSettingsPage(const QString& page_id, const QString& title, c
   rebuildSettingsNav();
 }
 
+void MainWindow::removeSettingsPage(const QString& page_id) {
+  auto it = std::find_if(settings_.begin(), settings_.end(), [&](const SettingsPage& s) { return s.id == page_id; });
+  if (it == settings_.end()) return;
+  if (it->widget) {
+    settings_stack_->removeWidget(it->widget);
+    it->widget->deleteLater();  // 권한이 사라진 화면 — 데이터를 남기지 않는다
+  }
+  settings_.erase(it);
+  if (current_settings_ == page_id) current_settings_.clear();
+  rebuildSettingsNav();
+}
+
 bool MainWindow::openSettingsPage(const QString& page_id) {
   auto it = std::find_if(settings_.begin(), settings_.end(), [&](const SettingsPage& s) { return s.id == page_id; });
   if (it == settings_.end()) {
