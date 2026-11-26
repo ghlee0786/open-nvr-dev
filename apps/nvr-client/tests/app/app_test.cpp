@@ -4,6 +4,7 @@
 #include <functional>
 #include <set>
 
+#include <QFile>
 #include <QApplication>
 #include <QDialog>
 #include <QElapsedTimer>
@@ -28,6 +29,7 @@
 #include "common/clock.h"
 #include "common/json_util.h"
 #include "gridview/grid_view.h"
+#include "common/paths.h"
 #include "layout/layout_model.h"
 #include "layout/layout_sync.h"
 #include "net/session_manager.h"
@@ -649,6 +651,20 @@ TEST_F(AppTest, LogoutThenOtherUserLoginLoadsOwnLayoutWithoutUploadingPrevious) 
   EXPECT_EQ(puts(http_a).size(), before);  // A 판을 B 계정으로 올리지 않는다
   EXPECT_EQ(store, b_store);
   EXPECT_FALSE(app.layoutSync()->dirty());
+}
+
+// spare 19: 옛 판의 PC 공용 캐시(layout-cache.json — 앞 사용자 배치)는 앱이 시작할 때 지운다. 사용자별 캐시는 둔다.
+TEST_F(AppTest, StartupRemovesLegacySharedLayoutCache) {
+  const QString legacy = appDataDir() + QStringLiteral("/layout-cache.json");
+  const QString mine = appDataDir() + QStringLiteral("/layout-cache-u1.json");
+  for (const QString& p : {legacy, mine}) {
+    QFile f(p);
+    ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+    f.write("{}");
+  }
+  AppController app(AppController::Options{});
+  EXPECT_FALSE(QFile::exists(legacy));
+  EXPECT_TRUE(QFile::exists(mine));
 }
 
 // 펼친 메뉴의 단축키 칸 = 레지스트리의 지금 키(사용자 키 · S15 에서 바꾼 키 포함), 범위 밖 동작은 흐리게 · 키는 그대로,

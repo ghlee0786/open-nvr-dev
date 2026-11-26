@@ -9,6 +9,7 @@
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QDateTime>
+#include <QFile>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -81,6 +82,8 @@ AppController::AppController(Options options, QObject* parent)
       sampler_(new sysmon::LocalResourceSampler(this)), health_timer_(new QTimer(this)),
       window_(new ui::MainWindow),
       overlay_(options.latency_overlay ? video::OverlayMode::Summary : video::OverlayMode::Off) {
+  // 옛 판의 PC 공용 레이아웃 캐시(앞 사용자 카메라 배치가 남은 앱 자기 파일) — 사용자별 캐시로 바뀌어 지운다(spare 19)
+  QFile::remove(appDataDir() + QStringLiteral("/layout-cache.json"));
   actions::registerDefaults(*actions_);
   // 레지스트리는 위젯을 모른다 — 창에 붙여야 단축키가 눌린다.
   for (const actions::ActionDef& d : actions_->all()) window_->addAction(actions_->action(d.id));
