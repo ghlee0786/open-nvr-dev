@@ -78,6 +78,8 @@ struct Restored {
   // false, 되돌리지도 못했으면 true 이고 다음 시동 전에 --reseal-config 가 필요하다).
   std::string config_file_error, config_file_reason;
   std::filesystem::path config_file_kept;  // 되돌리지 못해 남긴 옛 설정 파일의 사본(봉인과 맞는 원본)
+  // 설정 파일을 되돌릴 때 지금 값으로 남긴 로컬 전용 키(product · key_store · tls · cluster … — 로컬 콘솔만 바꾼다)
+  std::vector<std::string> config_local_kept;
 };
 
 class ConfigBackup {

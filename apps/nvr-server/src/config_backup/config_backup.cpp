@@ -197,6 +197,32 @@ fs::path writeTemp(const fs::path& p, const std::string& text) {
   return tmp;
 }
 
+// nvr-server.json 에서 로컬 콘솔(OS 관리자)만 바꾸는 값 — 복원은 지금 값으로 남긴다(결정 E 리뷰 E2: REST 복원이 --set-profile ·
+// 키 저장소 · TLS · 이중화 · 포트 · 경로 같은 로컬 전용 변경을 우회하지 않게).
+const std::set<std::string> kLocalOnlyConfigKeys = {"product", "key_store", "tls",       "cluster", "node",
+                                                    "data_dir", "log",      "bind",      "api_port", "media_port",
+                                                    "peer_port", "bootstrap", "test_mode", "volumes", "account"};
+
+// 백업의 설정 원문에서 로컬 전용 키를 지금 값으로 바꾼 원문. 다른 키가 없으면 백업 원문 그대로(kept 비움).
+// 어느 쪽이든 JSON 객체가 아니면 nullopt(설정 파일을 되돌리지 않는다).
+std::optional<std::string> restorableConfig(const std::string& backup_text, const std::optional<std::string>& current_text,
+                                            std::vector<std::string>& kept) {
+  const json b = json::parse(backup_text, nullptr, false);
+  const json c = current_text ? json::parse(*current_text, nullptr, false) : json::object();
+  if (!b.is_object() || !c.is_object()) return std::nullopt;
+  json merged = b;
+  for (const auto& k : kLocalOnlyConfigKeys) {
+    const json bv = b.contains(k) ? b[k] : json(), cv = c.contains(k) ? c[k] : json();
+    if (bv == cv) continue;
+    kept.push_back(k);
+    if (c.contains(k))
+      merged[k] = cv;
+    else
+      merged.erase(k);
+  }
+  return kept.empty() ? backup_text : merged.dump(2) + "\n";
+}
+
 // 옮기지 않고 나가면 임시 파일(다른 시점의 설정 원문)을 지운다.
 struct TempFile {
   fs::path path;
@@ -345,8 +371,13 @@ Restored ConfigBackup::restore(std::span<const uint8_t> file, std::string_view p
   // 테이블을 바꾼 뒤에 알면 되돌릴 수 없으므로 먼저 임시 파일에 써 둔다.
   TempFile config_tmp;
   if (mode == "replace" && r.source_node == opts_.node_id && !opts_.config_file.empty() &&
-      payload.contains("config_file") && payload["config_file"].is_string())
-    config_tmp.path = writeTemp(opts_.config_file, payload["config_file"].get<std::string>());
+      payload.contains("config_file") && payload["config_file"].is_string()) {
+    if (auto text = restorableConfig(payload["config_file"].get<std::string>(), readText(opts_.config_file),
+                                     r.config_local_kept))
+      config_tmp.path = writeTemp(opts_.config_file, *text);
+    else
+      nvr::log::json({{"level", "warn"}, {"event", "config.restore_file_skipped"}, {"reason", "not_json_object"}});
+  }
 
   db_.transaction([&](db::Database& db) {
     if (checks.before) checks.before(db);

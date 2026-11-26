@@ -560,3 +560,61 @@ TEST_F(ConfigRestorePolicyTest, BackupMadeWithAnotherNodeKeyIsRefused) {
   EXPECT_EQ(json::parse(r->body)["error"]["details"]["reason"], "node_mac");
   EXPECT_EQ(configTables(), before);
 }
+
+// 다른 계정의 비밀번호가 옛 해시로 돌아가면 다음 로그인 때 바꾸게 하고(must_change) 세션을 끊고 auth.password_reset 을
+// 남긴다 — REST 비밀번호 초기화와 같게(결정 E 리뷰 E1).
+TEST_F(ConfigRestorePolicyTest, RevertedPasswordOfAnotherAccountMustBeChanged) {
+  const auto r = restoreAfter([&] { putUser("op1", {"role-monitor"}); },
+                              [&] { auth_->setPassword("op1", "Newer#pass2026", false); });
+  ASSERT_EQ(r.first, 200) << r.second.dump();
+  EXPECT_TRUE(db::UserRepo(*db_).get("op1")->must_change_password);
+  bool reset = false;
+  for (const auto& row : rows("auth.password_reset"))
+    if (row["detail"]["user"] == "op1" && row["reason"] == "config_restore") reset = true;
+  EXPECT_TRUE(reset);
+  bool listed = false;
+  for (const auto& u : r.second["changes"]["users"])
+    if (u["id"] == "op1" && u.value("password", false)) listed = true;
+  EXPECT_TRUE(listed);
+}
+
+// 계정 관리 권한(user.manage)이 없는 설정 관리자는 다른 계정을 켜거나 바꾸는 복원을 할 수 없다(결정 E 리뷰 E1).
+TEST_F(ConfigRestorePolicyTest, ActorWithoutUserManageCannotChangeOtherAccounts) {
+  dto::RoleProfile cfg;
+  cfg.id = "role-cfg";
+  cfg.name = "설정 관리";
+  cfg.global = {"system.config"};
+  constexpr const char* kCfgPw = "Config#pass2026";
+  const auto r = restoreAfter(
+      [&] {
+        db::RoleRepo(*db_).put(cfg);
+        putUser("cfgadmin", {"role-cfg"});
+        auth_->setPassword("cfgadmin", kCfgPw, false);
+        putUser("op1", {"role-cfg"});  // 행위자가 줄 수 있는 할당 — user.manage 가 없다는 것만으로 막혀야 한다
+      },
+      [&] {
+        auto u = *db::UserRepo(*db_).get("op1");
+        u.enabled = false;
+        db::UserRepo(*db_).put(u, std::nullopt);
+        std::string err;
+        auto t = auth_->login("cfgadmin", kCfgPw, "127.0.0.1", &err);
+        ASSERT_TRUE(t) << err;
+        token_ = t->first;
+      },
+      kCfgPw);
+  expectDenied(r, 403, "grant_exceeds_actor");
+  EXPECT_FALSE(db::UserRepo(*db_).get("op1")->enabled);
+}
+
+// 설정 파일을 되돌릴 때 로컬 콘솔 전용 값(product.profile 등)은 지금 값으로 남기고 결과에 적는다(결정 E 리뷰 E2).
+TEST_F(ConfigBackupTest, RestoreKeepsLocalOnlyConfigKeys) {
+  auto b = backup();
+  const auto created = b.create(kBackupPw);
+  writeFile(config_file_, R"({"node":{"id":"node-1"},"log_level":"debug","product":{"profile":"certified"}})");
+  const auto r = b.restore(created.bytes, kBackupPw, "replace");
+  EXPECT_TRUE(r.config_file_restored);
+  EXPECT_EQ(r.config_local_kept, std::vector<std::string>{"product"});
+  const auto j = json::parse(readFile(config_file_));
+  EXPECT_EQ(j["product"]["profile"], "certified");  // --set-profile 로만 바꾼다
+  EXPECT_EQ(j["log_level"], "info");               // 나머지는 백업 값
+}
