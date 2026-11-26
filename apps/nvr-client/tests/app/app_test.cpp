@@ -573,6 +573,21 @@ TEST_F(AppTest, SecurityAlertShowsInStatusBar) {
   EXPECT_TRUE(label->text().contains(QStringLiteral("2건"))) << label->text().toStdString();
   EXPECT_EQ(label->property("severity").toString(), QStringLiteral("critical"));
   EXPECT_TRUE(label->toolTip().contains(QStringLiteral("10.0.0.5")) && label->toolTip().contains(QStringLiteral("10.0.0.9")));
+
+  // 리뷰 F1: 관리 세션이 끝나면 통보를 남기지 않는다 — 로그아웃하면 숨김 · 글 · 툴팁 · 심각도가 비고,
+  // 다른 사용자로 다시 로그인한 뒤에도 앞 세션의 계정 · IP 가 보이지 않는다
+  app.session()->logout();
+  EXPECT_TRUE(label->isHidden());
+  EXPECT_TRUE(label->text().isEmpty()) << label->text().toStdString();
+  EXPECT_TRUE(label->toolTip().isEmpty()) << label->toolTip().toStdString();
+  EXPECT_FALSE(label->property("severity").isValid());
+  app.session()->login({http_a.url().toString()}, QStringLiteral("operator1"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.session()->state() == net::SessionManager::State::Online; }, kWaitMs));
+  EXPECT_TRUE(label->isHidden());
+  for (const char* old : {"kim.op", "sec.admin", "10.0.0.5", "10.0.0.9"}) {
+    EXPECT_FALSE(label->text().contains(QLatin1String(old))) << old;
+    EXPECT_FALSE(label->toolTip().contains(QLatin1String(old))) << old;
+  }
 }
 
 TEST_F(AppTest, MenuBarShowsRegistryKeysAndIcons) {

@@ -114,7 +114,7 @@ TEST_F(LoginTest, LoginFailedShowsOneNeutralText) {
   s.setFailure(classifyFailure(401, QStringLiteral("login_failed"), QStringLiteral("로그인할 수 없다. 입력을 확인하거나 관리자에게 문의한다")));
   EXPECT_EQ(loginState(&s), QStringLiteral("login_failed"));
   EXPECT_TRUE(child(&s, "S0-03")->isVisible());
-  EXPECT_EQ(child<QLabel>(&s, "S0-03")->text(), loginFailedText());
+  EXPECT_EQ(child<QLabel>(&s, "S0-03")->text().replace(QLatin1Char('\n'), QLatin1Char(' ')), loginFailedText());  // 카드 폭에 맞춰 줄을 바꾼다
   EXPECT_FALSE(child<QLabel>(&s, "S0-03")->text().contains(QStringLiteral("비밀번호가 맞지")));
   EXPECT_FALSE(child(&s, "S0-03-locked")->isVisible());  // 잠김 띠 — 로그인 응답으로는 잠김을 모른다
   EXPECT_EQ(child(&s, "loginPassword")->property("state").toString(), QStringLiteral("error"));
