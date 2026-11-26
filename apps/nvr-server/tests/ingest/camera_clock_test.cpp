@@ -33,6 +33,9 @@ namespace {
 
 constexpr int64_t kNoNtp = INT64_MIN;  // SR 의 NTP 를 0 으로
 constexpr int64_t kDayUs = 86'400'000'000;
+// 세그먼트 · 파일 끝(end_us)은 마지막 프레임 시각 + 프레임 길이라 멈춘 뒤 잰 서버 시각보다 한 프레임 안쪽만큼 늦을 수 있다
+// (실측 8~17 ms) — 카메라 시계 오차(±1일)와 견주면 1초 여유로도 판정은 그대로다.
+constexpr int64_t kEndSlackUs = 1'000'000;
 
 void put32(std::string& s, uint32_t v) {
   for (int sh = 24; sh >= 0; sh -= 8) s.push_back(static_cast<char>(v >> sh));
@@ -215,14 +218,14 @@ TEST_P(CameraClock, RecordingUsesServerClockForDayAndDek) {
   ASSERT_GE(segs.size(), 2u);
   for (const auto& s : segs) {  // 세그먼트 시각은 서버 시계로 잰 녹화 구간 안
     EXPECT_GE(s.start_us, t_begin);
-    EXPECT_LE(s.end_us, t_end);
+    EXPECT_LE(s.end_us, t_end + kEndSlackUs);
   }
   const auto files = env.index->files();
   ASSERT_GE(files.size(), 1u);
   for (const auto& f : files) {
     SCOPED_TRACE("file " + std::to_string(f.id));
     EXPECT_GE(f.start_us, t_begin);
-    EXPECT_LE(f.end_us, t_end);
+    EXPECT_LE(f.end_us, t_end + kEndSlackUs);
     // 날짜 경계를 넘는 실행이면 서버 기준 두 날 가운데 하나 — 카메라 날짜(±1일)는 아니다
     const std::string day = nvr::dayOf(f.start_us);
     EXPECT_TRUE(day == nvr::dayOf(t_begin) || day == nvr::dayOf(t_end)) << day;
