@@ -120,8 +120,9 @@ Err checkActions(const RouteContext& d, const json& a) {
       ok = camera(x) && strMax(x, "output", 32, true) && intIn(x, "seconds", 1, 3600) && strMax(x, "output_name", 64);
     if (type == "webhook") {
       const std::string url = x.value("url", "");
-      ok = url.size() <= 2048 && (url.rfind("https://", 0) == 0 || url.rfind("http://", 0) == 0) && url.find('\n') == std::string::npos &&
-           intIn(x, "retries", 0, 10) && strMax(x, "name", 64);
+      // https 만(대상 허용 목록 · 루프백 · 링크로컬 · 메타데이터 거부 · 리다이렉트 안 따름은 실행 장에서 — PRD R12.2)
+      ok = url.size() <= 2048 && url.size() > 8 && url.rfind("https://", 0) == 0 &&
+           url.find_first_of(" \r\n\t") == std::string::npos && intIn(x, "retries", 0, 10) && strMax(x, "name", 64);
     }
     if (type == "notify")
       ok = oneOf(x, "channel", {"mail", "sms", "mail_sms"}) && x.contains("channel") && strMax(x, "to", 64) &&
