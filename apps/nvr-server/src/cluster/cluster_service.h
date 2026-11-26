@@ -138,6 +138,8 @@ class ClusterService {
   // 따르는 Active 의 하트비트가 이 노드를 유지보수로 부르면 저장하고, 부르지 않으면 지운다.
   void followMaintenance(const nlohmann::json& active_hb);
   bool maintenanceOfMe() const;
+  // 새 판 oplog 항목을 만났다 — syncing(schema_behind) 로(한 번만 감사).
+  void enterSchemaBehind(const db::OplogEntry& e);
   // 이 노드가 Active 가 되면 자기 이름 유지보수 기록을 지운다(promote · applyForce 뒤).
   void clearOwnMaintenance();
   bool canPromote() const;
@@ -191,6 +193,7 @@ class ClusterService {
   int64_t crypto_bad_since_us_ = 0;
   int64_t repl_lag_ = 0, repl_ok_us_ = 0, snapshots_ = 0;
   std::string repl_error_;
+  std::string sync_reason_;     // syncing 의 이유(schema_behind — R7.4 · R7.8), 아니면 빈 값
   // 롱 폴링(GET /cluster/oplog?wait_ms=) — oplog 가 늘면 깨운다(db 구독).
   std::mutex oplog_mu_;
   std::condition_variable oplog_cv_;

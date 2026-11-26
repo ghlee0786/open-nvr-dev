@@ -286,8 +286,23 @@ void ClusterService::clearOwnMaintenance() {
                   {"reason", "became_active"}});
 }
 
+void ClusterService::enterSchemaBehind(const db::OplogEntry& e) {
+  {
+    std::lock_guard lk(mu_);
+    if (sync_reason_ == "schema_behind") return;  // 이미 — 감사 · 로그는 들어갈 때 한 번
+    sync_reason_ = "schema_behind";
+  }
+  setState(State::Syncing, epoch_, "schema_behind");
+  const json d = {{"seq", e.seq}, {"entry_version", e.schema_version}, {"local_version", db::Database::schemaVersion()}};
+  nvr::log::json({{"level", "critical"}, {"event", "cluster.schema_behind"}, {"detail", d},
+                  {"hint", "Active 가 더 새 판이다 — 이 노드를 같은 판으로 올린다(R7.8)"}});
+  audit("cluster.schema_behind", "failed", "새 판 oplog 항목을 적용할 수 없다", d);
+}
+
 bool ClusterService::canPromote() const {
-  return state_ == State::Standby && cfg_.role != "archive" && witness_ && !maintenanceOfMe();
+  // schema_behind(syncing)도 장애 때는 승격한다(R7.8 — 화면 경고, 적용 못 한 항목은 conflict 대장으로).
+  const State s = state_;
+  return (s == State::Standby || s == State::Syncing) && cfg_.role != "archive" && witness_ && !maintenanceOfMe();
 }
 
 bool ClusterService::setMaintenance(bool enable, const std::string& node, const std::string& reason,
@@ -678,7 +693,16 @@ void ClusterService::roundPassive() {
       fails_ = 0;
       active_url_ = from.url;
     }
-    if (s != State::Standby || be > epoch_) setState(State::Standby, be, "follow", s);
+    bool behind = false;
+    {
+      std::lock_guard lk(mu_);
+      behind = sync_reason_ == "schema_behind";
+    }
+    // schema_behind 는 이 실행 파일을 올리기 전까지 syncing 그대로 — 더 큰 epoch 만 이어 받는다.
+    if (behind)
+      setState(State::Syncing, be, "schema_behind", s);
+    else if (s != State::Standby || be > epoch_)
+      setState(State::Standby, be, "follow", s);
     followMaintenance(best->hb);
     try {
       replicateFrom(from, best->hb.value("oplog_seq", int64_t{0}));
@@ -869,9 +893,21 @@ void ClusterService::replicateFrom(const ClusterConfig::Endpoint& from, int64_t 
         resync = "gap";
         break;
       }
+      // 새 판 항목 앞까지만 적용한다 — 그 항목부터는 적용하지 않고 syncing(schema_behind)(R7.4).
+      std::optional<db::OplogEntry> newer;
       db_.transaction([&](db::Database& d) {
-        for (; i < entries.size(); ++i) d.applyReplicated(entries[i]);
+        for (; i < entries.size(); ++i) {
+          if (entries[i].schema_version > db::Database::schemaVersion()) {
+            newer = entries[i];
+            break;
+          }
+          d.applyReplicated(entries[i]);
+        }
       });
+      if (newer) {
+        enterSchemaBehind(*newer);
+        break;
+      }
       seq = db_.lastSeq();
       after = seq;
       if (static_cast<int>(entries.size()) < kOplogPage) break;
@@ -1065,6 +1101,7 @@ json ClusterService::status() const {
   if (node_load) putLoad(j, node_load());  // 수집 관리자의 잠금 — mu_ 밖에서
   j["can_promote"] = canPromote();
   std::lock_guard lk(mu_);
+  j["sync_reason"] = sync_reason_.empty() ? json(nullptr) : json(sync_reason_);
   if (maintenance_.is_object()) j["maintenance"] = maintenance_;
   j["fail_count"] = fails_;
   j["replication"] = {{"source", active_url_},
