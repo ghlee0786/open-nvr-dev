@@ -559,7 +559,7 @@ TEST(AuditInstall, LogoutThenOtherUserRemovesAuditEntry) {
 
   // 일반 계정(audit.view 없음) 로그인 → 다시 생기지 않는다
   srv.login_permissions = json::array({"live.view"});
-  ASSERT_TRUE(srv.startSession(&session));
+  session.login({srv.http.url().toString()}, QString::fromStdString(srv.login_user), QStringLiteral("pw"));  // 같은 가짜 서버로 다시 로그인(startSession 은 listen 까지 하므로 처음 한 번만)
   ASSERT_TRUE(waitUntil([&] { return session.state() == net::SessionManager::State::Online; }, 10000));
   QTest::qWait(200);
   EXPECT_FALSE(window.settingsPageIds().contains(QStringLiteral("audit")));
@@ -568,7 +568,7 @@ TEST(AuditInstall, LogoutThenOtherUserRemovesAuditEntry) {
   // 다시 감사자로 로그인하면 다시 생긴다
   session.logout();
   srv.login_permissions = json::array({"audit.view"});
-  ASSERT_TRUE(srv.startSession(&session));
+  session.login({srv.http.url().toString()}, QString::fromStdString(srv.login_user), QStringLiteral("pw"));  // 같은 가짜 서버로 다시 로그인(startSession 은 listen 까지 하므로 처음 한 번만)
   ASSERT_TRUE(waitUntil([&] { return window.settingsPageIds().contains(QStringLiteral("audit")); }, 10000));
   EXPECT_TRUE(host.menuActions(QStringLiteral("관리")).contains(menu_id));
   EXPECT_EQ(window.settingsPageIds().count(QStringLiteral("audit")), 1);
