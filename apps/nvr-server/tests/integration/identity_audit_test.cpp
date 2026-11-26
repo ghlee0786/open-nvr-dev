@@ -58,9 +58,9 @@ TEST(ServerIdentity, StartAuditSelftestAndAbnormalRestart) {
   };
   auto starts = rows("action=audit.start");
   ASSERT_EQ(starts.size(), 1u);
-  const auto detail = json::parse(starts[0]["detail"].get<std::string>());  // 옛 nvr.db 표 — {result, reason, detail}
-  EXPECT_EQ(detail["detail"]["previous"], "normal");
-  EXPECT_TRUE(detail["detail"]["config"].contains("time"));
+  const json detail = starts[0]["detail"];
+  EXPECT_EQ(detail["previous"], "normal") << starts.dump();
+  EXPECT_TRUE(detail["config"].contains("time"));
   EXPECT_EQ(rows("action=system.selftest").size(), 1u);  // 시동 자체시험 — 모두 통과면 한 행
   EXPECT_GE(rows("action=storage.volume_attach").size(), 1u);
 
@@ -77,5 +77,5 @@ TEST(ServerIdentity, StartAuditSelftestAndAbnormalRestart) {
   ASSERT_FALSE(auditor.empty());
   starts = rows("action=audit.start");
   ASSERT_EQ(starts.size(), 2u);
-  EXPECT_EQ(json::parse(starts[0]["detail"].get<std::string>())["detail"]["previous"], "abnormal");
+  EXPECT_EQ(starts[0]["detail"]["previous"], "abnormal");
 }

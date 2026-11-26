@@ -21,6 +21,7 @@
 #include "app/doctor.h"
 #include "app/media_address.h"
 #include "app/mgmt_ip_command.h"
+#include "app/node_audit.h"
 #include "app/node_keys.h"
 #include "app/service_host.h"
 #include "auth/auth.h"
@@ -302,7 +303,11 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     const auto k = keystore->nodeKey(nvr::store::NodeKeyKind::Audit);
     audit_key.assign(k.key.data(), k.key.data() + k.key.size());
   }
-  auth::AuditLog audit(*db, std::move(audit_key));
+  // audit.db(R8.11) — 1판 nvr.db 옛 표는 감사 객체를 라우트 · Media · 클러스터에 넘기기 전에 여기서 옮긴다.
+  const auto audit_owner = openNodeAudit(cfg.data_dir, *db, audit_key, node_id, cfg.product.profile == "certified");
+  kc_secure_zero(audit_key.data(), audit_key.size());
+  if (!audit_owner) return 1;  // 인증 구성 — audit.db 없이는 뜨지 않는다(audit.open_failed)
+  auth::AuditLog& audit = *audit_owner;
   // kcrypto 호출 실패(crypto.op_failed · keygen_failed)를 이 감사 로그에 모은다 — 감사 로그보다 먼저 뗀다.
   auth::setCryptoFailureAudit(&audit);
   struct CryptoAuditDetach {
