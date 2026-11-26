@@ -2,19 +2,24 @@
 // 라우트가 새 코드를 쓰고 표에 더하지 않으면 조용히 500 이 된다(camera_failed · memo_required 에서 두 번). 그래서
 // ① PRD 오류 표의 코드 = kErrorCodes(양쪽 모두), ② 서버 소스에서 오류 코드를 받는 자리(sendError 등)에 쓴 문자열
 // 상수가 모두 kErrorCodes 에 있는지 본다. 변수로 넘기는 코드는 그 값을 만드는 자리(CameraFieldError{…} 등)를 본다.
+#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
+#include <spdlog/sinks/base_sink.h>
 
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <regex>
 #include <set>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include "api/api_server.h"
 #include "nvrcore/dto.h"
+#include "nvrcore/log.h"
 
 namespace fs = std::filesystem;
 
@@ -122,6 +127,26 @@ const Sink kSinks[] = {
     {"error(sid,", 1},
 };
 
+// 실행 시점 그물(리뷰2 7b22 MINOR ①): 소스 훑기가 못 보는 변수 경로(fail("xyz") 처럼 코드를 변수로 넘김)도
+// 잡는다. sendError 는 표 밖 코드를 internal 로 바꾸며 api.unknown_error_code 를 로그에 남긴다 — 이 시험 실행
+// 파일(nvrsrv_api_test)의 모든 시험에서 그 로그가 나오면 그 시험을 실패시킨다.
+class UnknownCodeSink final : public spdlog::sinks::base_sink<std::mutex> {
+ protected:
+  void sink_it_(const spdlog::details::log_msg& msg) override {
+    const std::string_view text(msg.payload.data(), msg.payload.size());
+    if (text.find("\"api.unknown_error_code\"") != std::string_view::npos)
+      ADD_FAILURE() << "오류 코드 표(kErrorCodes)에 없는 코드를 보냈다: " << text;
+  }
+  void flush_() override {}
+};
+
+class UnknownCodeNet final : public ::testing::Environment {
+ public:
+  void SetUp() override { nvr::log::get()->sinks().push_back(std::make_shared<UnknownCodeSink>()); }
+};
+
+[[maybe_unused]] auto* const g_unknown_code_net = ::testing::AddGlobalTestEnvironment(new UnknownCodeNet);
+
 struct Use {
   std::string code, where;
 };
@@ -168,4 +193,14 @@ TEST(ErrorCodes, EveryCodeTheServerSendsIsRegistered) {
   for (const auto& u : uses)
     EXPECT_TRUE(nvr::dto::isErrorCode(u.code)) << "오류 코드 표(kErrorCodes · PRD R12.3)에 없는 코드: \"" << u.code
                                                << "\" — " << u.where;
+}
+
+// 그물이 실제로 거는지 — 표 밖 코드는 internal 로 나가고 이 시험은 실패로 잡힌다
+TEST(ErrorCodes, RuntimeNetFailsTestOnUnknownCode) {
+  httplib::Response res;
+  EXPECT_NONFATAL_FAILURE(nvr::server::api::sendError(res, 400, "no_such_code_xyz", "x"), "no_such_code_xyz");
+  EXPECT_EQ(nlohmann::json::parse(res.body)["error"]["code"], "bad_request");
+  httplib::Response ok;
+  nvr::server::api::sendError(ok, 409, "conflict", "x");  // 표 안의 코드는 그물에 걸리지 않는다
+  EXPECT_EQ(nlohmann::json::parse(ok.body)["error"]["code"], "conflict");
 }

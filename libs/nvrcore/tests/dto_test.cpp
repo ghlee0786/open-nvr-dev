@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <set>
+#include <string_view>
+
 #include "nvrcore/dto.h"
 
 using namespace nvr;
@@ -211,4 +214,7 @@ TEST(Dto, ErrorJsonDetailsAndCodeTable) {
   for (const char* c : {"", "forbidden_range", "mask_not_supported", "unsupported_format", "Bad_Request"})
     EXPECT_FALSE(dto::isErrorCode(c)) << c;
   // 표의 이름 수는 고정 수로 단언하지 않는다 — ErrorCodes.PrdTableMatchesRegistry(nvrsrv_api_test)가 PRD R12.3 표와 양쪽으로 맞춘다
+  // 같은 이름이 두 번 들어가지 않는다(레인 병합에서 같은 코드를 각자 더할 때 — 리뷰2 7b22 MINOR ③)
+  EXPECT_EQ(std::set<std::string_view>(std::begin(dto::kErrorCodes), std::end(dto::kErrorCodes)).size(),
+            std::size(dto::kErrorCodes));
 }
