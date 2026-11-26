@@ -6,6 +6,7 @@
 #include <iterator>
 #include <mutex>
 
+#include "nvrcore/log.h"
 #include "nvrcore/media_protocol.h"
 #include "nvrcore/time.h"
 #include "nvrstore/recovery.h"
@@ -247,9 +248,23 @@ TEST(Recorder, StartRecoversTruncatedOpenFile) {
   // 둘째 파일은 DEK 가 없어 복구할 수 없다 → damaged
   env.keys->shred(store::DekScope::Rec, cam2, nvr::dayOf(t0), "", store::ShredReason::Manual);
 
+  nvr::log::init(env.tmp.path(), "info", "recover.jsonl");  // 시작 복구 요약 로그를 받는다
   Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
   rec.start();
   rec.stop();
+  // 감사 rec.recover 배선 전까지 시작 복구의 흔적은 요약 로그다 — damaged(변조 신호)가 남아야 한다.
+  nvr::log::get()->flush();
+  bool summary = false;
+  {
+    std::ifstream in(env.tmp.path() / "recover.jsonl");
+    for (std::string line; std::getline(in, line);) {
+      const auto j = nlohmann::json::parse(line, nullptr, false);
+      if (j.is_object() && j.value("event", "") == "rec.recover")
+        summary = j.value("damaged", -1) == 1 && j.value("key_missing", -1) == 1 && j["files"].size() == 2;
+    }
+  }
+  nvr::log::get()->sinks().clear();
+  EXPECT_TRUE(summary) << "rec.recover 요약 로그가 없거나 damaged · key_missing 이 틀리다";
 
   auto after = segs(env, cam);
   ASSERT_EQ(after.size(), 3u);
