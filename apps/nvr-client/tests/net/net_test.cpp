@@ -224,6 +224,7 @@ TEST(Session, LoginSkipsDeadServerAndRemembersNodes) {
   const QByteArray bytes = f.readAll();
   auto j = parseJson(bytes);
   ASSERT_TRUE(j);
+  EXPECT_EQ((*j)["version"], 2);  // S0 — 판 표시 없는 옛 파일은 읽지 않는다
   ASSERT_EQ((*j)["nodes"].size(), 2u);
   EXPECT_EQ((*j)["nodes"][1]["url"], c.b.url().toString().toStdString());
   EXPECT_EQ((*j)["nodes"][0]["media"], "tls://127.0.0.1:7555");
