@@ -1,6 +1,8 @@
 ﻿# 실 카메라 녹화 중 서버 강제 종료 반복 시험(R-7 ①, U-015 plan-2 3절): 같은 LAN 의 실제 ONVIF 카메라를 Dev 판 nvr-server 로
 # 녹화하면서 아무 시점에 밖에서 TerminateProcess(Stop-Process -Force)로 죽이고 다시 띄우기를 되풀이한다(기본 20회, 간격 20~90초
-# 무작위, 그중 3회는 재시동 1~5초 뒤 — 복구 · reconcile 도중). 매 회차 · 마지막에 잰다:
+# 무작위). 그중 3회는 복구 도중 종료: 녹화 중 종료로 열린 파일을 남긴 뒤 서버를 띄우고 0.1~2초 무작위 뒤 REST 를 기다리지 않고
+# 죽인다(시동 복구는 REST 를 열기 전에 동기로 끝난다). 죽일 때 REST 가 이미 열렸으면 「복구 뒤」 라 다시(최대 5번), 열리기 전이면
+# 남은 열린 행 수로 복구 전 · 도중 · 끝(REST 전)을 가려 결과에 적는다. 매 회차 · 마지막에 잰다:
 #   1 복구: 재시동 전 시각에 열린(open) 행 0 · 카메라마다 재시동 뒤 새 파일(녹화가 다시 붙음)
 #   2 고아 색인: .nvb 수 = rec_files 행 수(누락 · 행만 있음 0) · 훑은 파일 0개면 실패 · 회차마다 늘어야 한다
 #   3 (파일 키, 논스) 중복 0: file_salt 중복 0 · 파일마다 (영역, seq) 중복 0 — 헤더(평문)만 읽고 복호하지 않는다
@@ -100,22 +102,46 @@ function Api([string]$method, [string]$path, $body = $null, [string]$tok = $scri
 }
 $script:server = $null
 $script:serverRuns = 0
-# 띄우고 REST 가 답할 때까지(최대 30초). 못 뜨면 $false.
-function Start-Server {
+function Launch-Server {
   $n = ++$script:serverRuns
   $script:server = Start-Process $serverExe -ArgumentList @("--config", "`"$config`"", "--data-dir", "`"$runDir`"") -WindowStyle Hidden -PassThru `
     -RedirectStandardOutput (Join-Path $runDir "logs\server-$n.out") -RedirectStandardError (Join-Path $runDir "logs\server-$n.err")
+}
+# REST 가 답하나(401 도 답함)
+function Test-Up([int]$timeoutSec) {
+  try { Invoke-WebRequest "$apiBase/api/v1/system/health" -UseBasicParsing -TimeoutSec $timeoutSec | Out-Null; return $true } catch {
+    return [bool]($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 401)
+  }
+}
+# 띄우고 REST 가 답할 때까지(최대 30초). 못 뜨면 $false.
+function Start-Server {
+  Launch-Server
   $deadline = (Get-Date).AddSeconds(30)
   while ((Get-Date) -lt $deadline -and -not $script:server.HasExited) {
-    try { Invoke-WebRequest "$apiBase/api/v1/system/health" -UseBasicParsing -TimeoutSec 2 | Out-Null; return $true } catch {
-      if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 401) { return $true }
-    }
+    if (Test-Up 2) { return $true }
     Start-Sleep -Milliseconds 300
   }
   return $false
 }
 function Kill-Server { if ($script:server -and -not $script:server.HasExited) { Stop-Process -Id $script:server.Id -Force; $script:server.WaitForExit(10000) | Out-Null } }
 function Helper([string[]]$a) { (& python -I $helper @a | Select-Object -Last 1) | ConvertFrom-Json }
+function OpenRows { @((Helper @("rows", "--db", $db, "--volume", $volume, "--before-us", "$(NowUs)")).stale_open).Count }
+# 복구 도중 종료(리뷰 8922 N1): 서버는 죽어 있고 앞 종료가 열린 행을 남겼다. 띄우고 0.1~2초 뒤 REST 를 기다리지 않고 죽인다.
+# 죽이기 직전 REST 가 열렸으면 복구가 이미 끝난 것 — 다시(최대 5번). 아니면 열린 행이 얼마나 남았나로 단계를 가린다.
+function Kill-DuringRecovery {
+  for ($try = 1; $try -le 5; $try++) {
+    $open0 = OpenRows
+    Launch-Server
+    Start-Sleep -Milliseconds $rng.Next(100, 2001)
+    $up = Test-Up 1
+    Kill-Server
+    if ($up) { continue }
+    $open1 = OpenRows
+    $phase = if ($open0 -eq 0) { "열린 행 없음" } elseif ($open1 -eq $open0) { "복구 전" } elseif ($open1 -gt 0) { "복구 도중" } else { "복구 끝 · REST 전" }
+    return [ordered]@{ tries = $try; phase = $phase; open_before = $open0; open_after = $open1 }
+  }
+  return [ordered]@{ tries = 5; phase = "복구 뒤(5번 모두 REST 열림)"; open_before = $open0; open_after = $null }
+}
 
 $rounds = @(); $windows = @(); $failures = @(); $exitCode = 1; $prevFiles = 0
 $db = Join-Path $runDir "recindex.db"; $state = Join-Path $runDir "headers.json"
@@ -140,12 +166,15 @@ try {
 
   $early = @{}; while ($early.Count -lt [Math]::Min($DuringRecovery, $Rounds)) { $early[$rng.Next(1, $Rounds + 1)] = $true }
   for ($k = 1; $k -le $Rounds; $k++) {
-    $wait = if ($early[$k]) { $rng.Next(1, 6) } else { $rng.Next($MinGap, $MaxGap + 1) }
+    $wait = $rng.Next($MinGap, $MaxGap + 1)  # 녹화 중 종료 — 복구 도중 회차도 먼저 열린 파일을 남긴다
     Start-Sleep -Seconds $wait
     $killUs = NowUs; Kill-Server
+    $rec = if ($early[$k]) { Kill-DuringRecovery } else { $null }
     $restartOk = Start-Server; $restartUs = NowUs
     $windows += , @($killUs, $restartUs)
-    $row = [ordered]@{ round = $k; wait_s = $wait; during_recovery = [bool]$early[$k]; restart = $restartOk }
+    $row = [ordered]@{ round = $k; wait_s = $wait; during_recovery = [bool]$early[$k]; restart = $restartOk
+      phase = $(if ($rec) { "$($rec.phase)(시도 $($rec.tries) · 열린 행 $($rec.open_before)→$($rec.open_after))" } else { "" }) }
+    if ($rec -and $rec.phase -like "복구 뒤*") { $failures += "회차 $k : 복구 도중에 죽이지 못함(5번 모두 REST 가 먼저 열림)" }
     if (-not $restartOk) { $row.fail = "30초 안에 다시 뜨지 않음"; $rounds += $row; $failures += "회차 $k : 재시동 실패"; break }
     $script:token = (Api POST "/api/v1/auth/login" @{ user = $adminUser; password = $adminPassword }).token
     # 카메라마다 재시동 뒤 새 파일이 생길 때까지(최대 30초) — 크래시 뒤 녹화가 다시 붙지 않으면 실패(리뷰 8922 M2)
@@ -220,8 +249,10 @@ $md = [Collections.Generic.List[string]]::new()
 $md.Add("# 실 카메라 강제 종료 반복 시험 — $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
 $md.Add(""); $md.Add("- 카메라 $($camList.Count)대 · 회차 $($rounds.Count)/$Rounds(복구 중 $DuringRecovery) · 간격 $MinGap~$MaxGap 초 · 세그먼트 $SegmentSeconds 초 · **시드 $Seed**")
 $md.Add("- 판정: **$(if ($exitCode -eq 0) { '통과' } else { '실패' })** · 마지막 행 $($rows.rows) · 파일 $($scan.files) · 검증 $(($verdicts.Keys | ForEach-Object { "$_ $($verdicts[$_])" }) -join ' · ') · 공백 $($gaps.gaps)(창 밖 $(@($gaps.outside_windows).Count))")
-$md.Add(""); $md.Add("| 회차 | 기다림(초) | 복구 중 | 재시동 | 행 | 상태 | 파일 | 판정 |"); $md.Add("|---|---|---|---|---|---|---|---|")
-foreach ($r in $rounds) { $md.Add("| $($r.round) | $($r.wait_s) | $(if ($r.during_recovery) { '예' } else { '' }) | $($r.restart) | $($r.rows) | $($r.states) | $($r.files) | $(if ($r.ok) { '통과' } else { '실패' }) |") }
+$md.Add(""); $phases = @($rounds | Where-Object { $_.during_recovery } | ForEach-Object { ($_.phase -split '\(')[0] })
+$md.Add("- 복구 도중 종료 $($phases.Count)회 — 실제 단계: 복구 도중 $(@($phases | Where-Object { $_ -eq '복구 도중' }).Count) · 복구 전 $(@($phases | Where-Object { $_ -eq '복구 전' }).Count) · 복구 끝(REST 전) $(@($phases | Where-Object { $_ -eq '복구 끝 · REST 전' }).Count) · 그 밖 $(@($phases | Where-Object { $_ -notin @('복구 도중', '복구 전', '복구 끝 · REST 전') }).Count)")
+$md.Add(""); $md.Add("| 회차 | 기다림(초) | 복구 도중 종료(단계) | 재시동 | 행 | 상태 | 파일 | 판정 |"); $md.Add("|---|---|---|---|---|---|---|---|")
+foreach ($r in $rounds) { $md.Add("| $($r.round) | $($r.wait_s) | $($r.phase) | $($r.restart) | $($r.rows) | $($r.states) | $($r.files) | $(if ($r.ok) { '통과' } else { '실패' }) |") }
 $md.Add(""); $md.Add("## 실패"); if ($failures.Count) { foreach ($f in $failures) { $md.Add("- $f") } } else { $md.Add("- 없음") }
 $md.Add(""); $md.Add("기준(1~7)은 스크립트 머리 주석. OS 캐시는 남으므로 진짜 정전은 R-7b 에서 잰다. 원본: data/realcam/slot-NN.")
 New-Item -ItemType Directory -Force (Split-Path $Report) | Out-Null
