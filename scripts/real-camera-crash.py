@@ -131,7 +131,8 @@ def cmd_fresh(a):
 
 
 def cmd_gaps(a):
-    windows = json.load(open(a.windows, encoding="utf-8"))  # [[kill_us, restart_us], …]
+    # [[kill_us, restart_us], …] — PowerShell 5.1 의 Set-Content -Encoding utf8 은 BOM 을 붙인다
+    windows = json.load(open(a.windows, encoding="utf-8-sig"))
     db = sqlite3.connect(f"file:{a.db}?mode=ro", uri=True, timeout=10)
     bad, total = [], 0
     first_kill = min([k for k, _r in windows] or [a.until_us])
@@ -178,7 +179,7 @@ def cmd_selftest_judge(_a):
                                                              ("c2", 0, 100 * s)])
         db.commit()
         db.close()
-        json.dump([[100 * s, 103 * s]], open(win, "w", encoding="utf-8"))
+        json.dump([[100 * s, 103 * s]], open(win, "w", encoding="utf-8-sig"))  # ps1 이 쓰는 것처럼 BOM 을 붙여
         st = os.path.join(d, "state.json")
         empty = cmd_scan(SimpleNamespace(volume=vol, state=st))
         fresh_ok = cmd_fresh(SimpleNamespace(db=db_path, cameras="c1", after_us=103 * s))
