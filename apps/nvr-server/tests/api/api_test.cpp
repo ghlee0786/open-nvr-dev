@@ -226,6 +226,10 @@ TEST_F(ApiTest, UserListCarriesLoginLockAndOpenSessions) {
   kim = find("kim");
   EXPECT_EQ(kim["locked_until_us"], 0);
   EXPECT_EQ(kim["locked_at_us"], 0);
+  // 사용자를 지우면 로그인 · 실패 기록(시각 · IP)과 잠금 행도 지운다
+  ASSERT_EQ(call("DELETE", "/api/v1/users/" + kim_id, admin_).status, 200);
+  EXPECT_TRUE(db_->query("SELECT 1 FROM user_login WHERE user_id=?", {kim_id}).empty());
+  EXPECT_TRUE(db_->query("SELECT 1 FROM user_lockout WHERE user_id=?", {kim_id}).empty());
 }
 
 // 없는 계정 · 틀린 비밀번호 · 잠김 · 비활성 · 관리 단말 IP 거부 · 업무 단말 IP 거부의 응답 본문이 바이트 단위로 같고,

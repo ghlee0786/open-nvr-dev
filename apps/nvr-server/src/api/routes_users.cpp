@@ -441,6 +441,8 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
               permWrite(d, {id}, [&] { repo.remove(id); });
               d.auth->dropSessions(id);
               d.db->exec("DELETE FROM user_lockout WHERE user_id=?", {id});
+              // 지운 사용자의 로그인 시각 · IP(개인정보)를 남기지 않는다(노드 로컬 표 — 이 노드 것)
+              d.db->exec("DELETE FROM user_login WHERE user_id=?", {id});
               record(d, req, p, "user.delete", id, {}, {{"username", old->username}});
               ok(res);
             });
