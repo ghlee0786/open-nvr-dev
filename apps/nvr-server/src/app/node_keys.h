@@ -50,7 +50,7 @@ class KekTlsKeyWrap : public nvr::tls::IKeyWrap {
   std::string aad_;
 };
 
-// KeyStore::open 에 줄 노드 UUID. 보통은 nvr.db 의 node_uuid 다. 1판의 옛 어댑터(KeyStore::openOrCreate — keys/kek.bin)는
+// KeyStore::open 에 줄 노드 UUID. 보통은 nvr.db 의 node_uuid 다. 1판의 옛 어댑터(KeyStore::openOrCreate — keys/kek.bin, S3 에서 지움)는
 // keys.db 의 node_id 를 nvr.db 와 따로 만들었고 KEK 의 AAD 에 node_id 가 들어가 바꿀 수 없으므로, 그 데이터 폴더만
 // keys.db 의 값을 쓴다. 그 밖에 다르면 node_uuid 를 돌려주어 KeyStore::open 이 거부하게 둔다.
 std::string keyStoreNodeUuid(const std::filesystem::path& data_dir, const std::string& node_uuid);

@@ -11,6 +11,7 @@
 #include "nvrcore/uuid.h"
 #include "nvrstore/block.h"
 #include "nvrstore/file_id_allocator.h"
+#include "support/test_kwk.h"
 
 namespace nvr::test {
 
@@ -44,7 +45,7 @@ SynthStore::SynthStore(const std::filesystem::path& dir) : dir_(dir), volume_(di
   std::filesystem::create_directories(volume_);
   index_ = store::RecIndex::open(dir / "recindex.db");
   volume_id_ = index_->ensureVolume(volume_, "record");
-  store_ = store::KeyStore::openOrCreate(dir / "kek.bin", "synth-pass", 1000);
+  store_ = nvr::test::openTestKeyStore(dir, nvr::Uuid::generate().str());
   keys_ = std::make_unique<store::KeyRing>(*index_, *store_);
 }
 
