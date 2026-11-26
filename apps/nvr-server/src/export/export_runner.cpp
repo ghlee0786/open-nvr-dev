@@ -4,6 +4,7 @@
 #include <map>
 
 #include "db/repos.h"
+#include "nvrcore/log.h"
 #include "nvrcore/time.h"
 #include "nvrcore/uuid.h"
 #include "nvrexport/plan.h"
@@ -70,9 +71,40 @@ struct ExportRunner::Plan {
 
 ExportRunner::ExportRunner(db::Database& db, store::RecIndex& index, auth::PermissionEvaluator& perms,
                            auth::AuditLog* audit, ExportOptions opts)
-    : db_(db), index_(index), perms_(perms), audit_(audit), opts_(std::move(opts)) {}
+    : db_(db), index_(index), perms_(perms), audit_(audit), opts_(std::move(opts)) {
+  // 앞 프로세스가 죽으며 남긴 작업 — 하위 프로세스도 함께 끝났으므로 이어 갈 수 없다.
+  for (const auto& r : db_.query("SELECT id FROM exports WHERE state IN ('queued','preparing')")) {
+    const std::string id = r["id"];
+    db_.exec("UPDATE exports SET state='failed', error='server_restarted', finished_us=? WHERE id=?", {now(), id});
+    std::error_code ec;
+    fs::remove_all(jobDir(id), ec);
+  }
+}
 
 int64_t ExportRunner::now() const { return opts_.now_us ? opts_.now_us() : nvr::nowUs(); }
+
+fs::path ExportRunner::jobDir(const std::string& id) const { return opts_.data_dir / "exports" / id; }
+
+void ExportRunner::audit(const std::string& user_id, const std::string& username, const std::string& ip,
+                         const std::string& action, const std::string& target, const json& detail) {
+  if (!audit_) {
+    nvr::log::json({{"msg", "감사"}, {"action", action}, {"target", target}, {"detail", detail}});
+    return;
+  }
+  try {
+    auth::AuditEvent e;
+    e.action = action;
+    e.user_id = user_id;
+    e.username = username;
+    e.ip = ip;
+    e.target = target;
+    e.result = "ok";
+    e.detail = detail;
+    audit_->write(e);
+  } catch (const std::exception& ex) {
+    nvr::log::json({{"level", "error"}, {"msg", "감사 쓰기 실패"}, {"action", action}, {"error", ex.what()}});
+  }
+}
 
 // ---- 요청 검사 · 계획 ----
 
@@ -241,7 +273,7 @@ std::string ExportRunner::create(const auth::Principal& p, const json& body) {
   return id;
 }
 
-// ---- 조회 ----
+// ---- 조회 · 취소 · 정리 ----
 
 namespace {
 
@@ -269,6 +301,63 @@ std::optional<json> ExportRunner::get(const auth::Principal& p, const std::strin
   const auto rows = db_.query("SELECT * FROM exports WHERE id=? AND created_by=?", {id, p.user_id});
   if (rows.empty()) return std::nullopt;
   return rowOut(rows[0]);
+}
+
+json ExportRunner::list(const auth::Principal& p, const ListQuery& q) {
+  std::string sql = "SELECT * FROM exports WHERE created_by=?";
+  std::vector<json> args{p.user_id};
+  const auto where = [&](const char* clause, json v) {
+    sql += clause;
+    args.push_back(std::move(v));
+  };
+  if (!q.kind.empty()) where(" AND kind=?", q.kind);
+  if (!q.state.empty()) where(" AND state=?", q.state);
+  if (q.from_us) where(" AND created_us>=?", q.from_us);
+  if (q.to_us) where(" AND created_us<?", q.to_us);
+  if (!q.cursor.empty()) {
+    int64_t c = 0;
+    try {
+      c = std::stoll(q.cursor);
+    } catch (const std::exception&) {
+      throw ExportError(400, "bad_request", "cursor 가 틀렸다", {{"field", "cursor"}});
+    }
+    where(" AND created_us<?", c);
+  }
+  const int limit = std::clamp(q.limit, 1, 200);
+  sql += " ORDER BY created_us DESC, id LIMIT " + std::to_string(limit + 1);
+  auto rows = db_.query(sql, args);
+  std::string next;
+  if (static_cast<int>(rows.size()) > limit) {
+    rows.resize(limit);
+    next = std::to_string(rows.back()["created_us"].get<int64_t>());
+  }
+  json out = json::array();
+  for (const auto& r : rows) out.push_back(rowOut(r));
+  return {{"exports", out}, {"next_cursor", next}};
+}
+
+std::optional<std::string> ExportRunner::cancel(const auth::Principal& p, const std::string& id, const std::string& ip) {
+  const auto before = get(p, id);
+  if (!before) return std::nullopt;
+  const std::string was = (*before)["state"];
+  if (was == "queued" || was == "preparing" || was == "ready" || was == "partial") {
+    std::error_code ec;
+    fs::remove_all(jobDir(id), ec);
+    db_.exec("UPDATE exports SET state='cancelled', finished_us=? WHERE id=? AND state=?", {now(), id, was});
+    audit(p.user_id, p.username, ip, "export.cancel", id, {{"export_id", id}, {"was", was}});
+  }
+  return get(p, id)->value("state", "");
+}
+
+void ExportRunner::sweep(int64_t now_us) {
+  for (const auto& r : db_.query(
+           "SELECT id, created_by FROM exports WHERE state IN ('ready','partial') AND expires_us<=?", {now_us})) {
+    const std::string id = r["id"];
+    std::error_code ec;
+    fs::remove_all(jobDir(id), ec);
+    db_.exec("UPDATE exports SET state='expired' WHERE id=? AND state IN ('ready','partial')", {id});
+    audit("", "", "", "export.expire", id, {{"export_id", id}, {"created_by", r["created_by"]}});
+  }
 }
 
 }  // namespace nvr::server::exports
