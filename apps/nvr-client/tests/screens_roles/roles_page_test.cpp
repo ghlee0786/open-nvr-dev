@@ -421,6 +421,7 @@ TEST(RolesInstall, LogoutDropsPreviousUsersPage) {
   actions::ActionRegistry registry;
   screens::ScreenHost host(&window, &registry);
   screens::ScreenContext ctx{&session, session.rest(), nullptr, nullptr, &registry, &window, nullptr, nullptr, &host};
+  screens::installLogin(ctx);  // 로그아웃 때 만든 설정 페이지 · 도구 창을 버리는 곳(공용)
   screens::installRoles(ctx);
   const auto login = [&] {
     session.login({http.url().toString()}, QStringLiteral("x"), QStringLiteral("pw"));
