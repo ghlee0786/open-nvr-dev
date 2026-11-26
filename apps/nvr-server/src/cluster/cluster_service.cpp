@@ -117,6 +117,17 @@ int ClusterService::peerCameraSessions(const std::string& camera_id, int64_t max
   return n;
 }
 
+namespace {
+
+// node_load 가 준 값 가운데 계약 필드(cameras · live_relay — 0 이상 정수)만 옮긴다.
+void putLoad(json& out, const json& load) {
+  if (!load.is_object()) return;
+  for (const char* k : {"cameras", "live_relay"})
+    if (const auto it = load.find(k); it != load.end() && it->is_number_integer() && it->get<int64_t>() >= 0) out[k] = *it;
+}
+
+}  // namespace
+
 json ClusterService::heartbeatJson() {
   const State s = state_;
   const int64_t seq = db_.lastSeq();
@@ -129,7 +140,7 @@ json ClusterService::heartbeatJson() {
   }
   // recording_digest 는 녹화 이중화(R7.5)가 채운다 — 지금은 빈 값이다. camera_sessions 는 수집(R20.2)이 알린다.
   json sessions = camera_sessions ? camera_sessions() : json::object();
-  return {{"node", cfg_.node_id},
+  json hb = {{"node", cfg_.node_id},
           {"state", stateName(s)},
           {"epoch", epoch_.load()},
           {"oplog_seq", seq},
@@ -142,6 +153,8 @@ json ClusterService::heartbeatJson() {
           {"priority", cfg_.priority},
           {"url", cfg_.self_url},
           {"media", cfg_.media_url}};
+  if (node_load) putLoad(hb, node_load());
+  return hb;
 }
 
 void ClusterService::registerRoutes(api::ApiServer* peer_api) {
@@ -374,14 +387,21 @@ void ClusterService::round() {
 std::vector<ClusterService::Seen> ClusterService::pollPeers() {
   std::vector<Seen> seen;
   for (size_t i = 0; i < cfg_.peers.size(); ++i) {
+    const int64_t sent = mono();
     auto hb = getJson(cfg_.tls, cfg_.peers[i], "/api/v1/cluster/heartbeat", cfg_.heartbeat_ms,
                       std::max(cfg_.heartbeat_ms * 2, 500));
+    const int64_t took_us = mono() - sent;
     std::lock_guard lk(mu_);
     Peer& p = peers_[i];
     if (!hb) {
       p.state = "unknown";
+      ++p.failures;
       continue;
     }
+    p.failures = 0;
+    p.rtt_ms = static_cast<double>(took_us) / 1000.0;
+    p.load = json::object();
+    putLoad(p.load, *hb);
     p.api = hb->value("url", p.api);
     p.media = hb->value("media", p.media);
     p.state = hb->value("state", std::string{"unknown"});
@@ -841,6 +861,8 @@ json ClusterService::status() const {
             {"name", cfg_.node_name},
             {"config_role", cfg_.role},
             {"state", stateName(s)},
+            {"role", stateName(s)},  // 화면이 읽는 이름(S14) — state 와 같은 값
+            {"lease_ms", cfg_.lease_ms},
             {"epoch", epoch_.load()},
             {"priority", cfg_.priority},
             {"holds_lease", holdsLease()},
@@ -858,6 +880,7 @@ json ClusterService::status() const {
                  {"epoch", vote_.epoch},
                  {"remaining_ms", std::max<int64_t>(0, (vote_.deadline_us - mono()) / 1000)}};
   }
+  if (node_load) putLoad(j, node_load());  // 수집 관리자의 잠금 — mu_ 밖에서
   std::lock_guard lk(mu_);
   j["fail_count"] = fails_;
   j["replication"] = {{"source", active_url_},
@@ -872,9 +895,15 @@ json ClusterService::status() const {
                      {"api", p.api},
                      {"media", p.media},
                      {"state", p.state},
+                     {"role", p.state},
                      {"epoch", p.epoch},
                      {"oplog_seq", p.oplog_seq},
-                     {"last_ok_us", p.last_ok_us}});
+                     {"last_ok_us", p.last_ok_us},
+                     {"heartbeat_failures", p.failures}});
+  for (size_t i = 0; i < peers_.size(); ++i) {
+    if (peers_[i].rtt_ms >= 0) peers[i]["heartbeat_rtt_ms"] = peers_[i].rtt_ms;
+    peers[i].update(peers_[i].load);
+  }
   j["peers"] = std::move(peers);
   return j;
 }

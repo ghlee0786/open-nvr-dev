@@ -80,6 +80,9 @@ class CameraSessionManager : public ILiveChannelControl {
   nlohmann::json diagnostics(const std::string& camera_id);
   // 이 노드가 카메라별로 받고 있는 RTSP 세션 수 {camera_id: n} — 하트비트 camera_sessions(R20.2).
   nlohmann::json sessionCounts() const;
+  // 이중화 상태 화면의 노드 수(S14): {cameras: 녹화 채널(stream 0)이 붙은 카메라 수, live_relay: 라이브 채널(stream 1 이상)이
+  // 붙은 카메라 수}.
+  nlohmann::json channelCounts() const;
   // 다른 노드가 그 카메라에 연 세션 수(하트비트 합, max_age_us 안에 받은 피어만). 세션 한도 실측에 더한다(R20.2).
   // start 전에 정한다. 없으면 0(단일 구성).
   void setPeerSessions(std::function<int(const std::string& camera_id, int64_t max_age_us)> f) { peer_sessions_ = std::move(f); }

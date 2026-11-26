@@ -620,6 +620,14 @@ json CameraSessionManager::sessionCounts() const {
   return out;
 }
 
+json CameraSessionManager::channelCounts() const {
+  std::set<std::string> rec, live;
+  std::lock_guard lk(mu_);
+  for (const auto& [key, ch] : channels_)
+    if (ch->online) (key.second == 0 ? rec : live).insert(key.first);
+  return {{"cameras", rec.size()}, {"live_relay", live.size()}};
+}
+
 void CameraSessionManager::saveObservedMaxSessions(const std::string& camera_id, int open_sessions, bool raise) {
   std::lock_guard lk(cache_mu_);
   try {
