@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -44,6 +45,10 @@ struct IngestOptions {
   bool certified = false;
   // 이름 host 의 풀린 주소 검사(카메라 검색 범위 · 서버 자신의 주소, R15) — rtsp::RtspOptions::check_address 로 넘긴다.
   std::function<std::optional<std::string>(const std::string& ip)> check_address;
+  // 재연결 앞 인증 없는 장치 대조(R15 ③ · P3a, OnvifManager::preConnectCheck). 자격 증명을 보내는 연결 시도마다 별도 스레드에서
+  // 부르고(네트워크 — io 스레드를 막지 않는다) 결과를 보고 연다. false 면 그 시도를 멈추고 카메라 설정을 다시 읽는다
+  // (device_mismatch 면 자격 증명 없이). 비면 대조하지 않는다.
+  std::function<bool(const std::string& camera_id)> pre_connect_check;
 };
 
 class CameraSessionManager : public ILiveChannelControl {
@@ -73,6 +78,11 @@ class CameraSessionManager : public ILiveChannelControl {
   void stop();
   // {"camera_id","channels":{"record":{…},"live":{…}}}. 카메라가 DB 에도 메모리에도 없으면 null.
   nlohmann::json diagnostics(const std::string& camera_id);
+  // 이 노드가 카메라별로 받고 있는 RTSP 세션 수 {camera_id: n} — 하트비트 camera_sessions(R20.2).
+  nlohmann::json sessionCounts() const;
+  // 다른 노드가 그 카메라에 연 세션 수(하트비트 합, max_age_us 안에 받은 피어만). 세션 한도 실측에 더한다(R20.2).
+  // start 전에 정한다. 없으면 0(단일 구성).
+  void setPeerSessions(std::function<int(const std::string& camera_id, int64_t max_age_us)> f) { peer_sessions_ = std::move(f); }
 
   void acquireLive(const std::string& camera_id, int stream) override;
   void releaseLive(const std::string& camera_id, int stream) override;
@@ -91,6 +101,9 @@ class CameraSessionManager : public ILiveChannelControl {
   // 떼어 낸 클라이언트를 멈추고 sink 에 onChannelDown 을 알린다(잠금 밖에서 부른다).
   void finishClosing(std::vector<Closing> list);
   void saveCache(const std::string& camera_id, const std::string& channel, const nlohmann::json& cache);
+  // 세션 한도 실측(R20.2): 카메라가 세션을 거절했을 때 살아 있던 수로 rtsp_cache.observed_max_sessions 를 낮추고(raise false),
+  // 동시에 그보다 많이 받으면 그 수로 올린다(raise true). 값이 바뀔 때만 쓴다.
+  void saveObservedMaxSessions(const std::string& camera_id, int open_sessions, bool raise);
   void onClosed(const std::shared_ptr<Channel>& ch, uint64_t gen, std::string failure_class,
                 const std::string& detail);
   void scheduleRetry(const std::shared_ptr<Channel>& ch, int64_t delay_ms);
@@ -104,14 +117,22 @@ class CameraSessionManager : public ILiveChannelControl {
   void weakAuth(const std::string& camera_id, const std::string& channel, const std::string& algorithm);
   void audit(auth::AuditEvent e);
   std::vector<std::pair<std::string, Target>> loadTargets(const std::string* only_id);
+  // 장치 대조를 별도 스레드에서 돌리고 끝나면 io 에서 다시 연다(mu_ 를 쥐고 부른다).
+  void startIdentityCheckLocked(const std::shared_ptr<Channel>& ch);
 
   db::Database& db_;
   nvr::store::EventIndex* events_;
   IngestOptions opts_;
+  std::function<int(const std::string&, int64_t)> peer_sessions_;
 
   asio::io_context io_;
   std::unique_ptr<asio::executor_work_guard<asio::io_context::executor_type>> work_;
   std::vector<std::thread> threads_;
+  struct IdentityCheck {
+    std::shared_ptr<std::atomic<bool>> done;
+    std::jthread thread;
+  };
+  std::list<IdentityCheck> identity_checks_;  // mu_ — stop 이 기다린다
 
   std::shared_mutex sinks_mu_;
   std::vector<IFrameSink*> sinks_;
@@ -120,7 +141,7 @@ class CameraSessionManager : public ILiveChannelControl {
   std::set<std::string> weak_auth_audited_;  // mu_ — camera.weak_auth 를 남긴 카메라
   std::mutex cache_mu_;  // cameras.rtsp_cache 읽고-고쳐-쓰기
 
-  std::mutex mu_;
+  mutable std::mutex mu_;
   bool started_ = false;
   bool recording_allowed_ = false;
   // (camera_id, stream) → 채널

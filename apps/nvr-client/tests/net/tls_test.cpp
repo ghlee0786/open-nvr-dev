@@ -600,12 +600,15 @@ class LoginServer {
   }
 };
 
-void writeNodes(const QStringList& urls) {
+// nodes.json — 지금 판(version 2). versioned=false 는 판 표시 없는 옛 파일(S0 · N5 — 버린다)
+void writeNodes(const QStringList& urls, bool versioned = true) {
   json nodes = json::array();
   for (const QString& u : urls) nodes.push_back({{"id", "n"}, {"url", u.toStdString()}, {"role", "active"}});
   QFile f(appDataDir() + QStringLiteral("/nodes.json"));
   ASSERT_TRUE(f.open(QIODevice::WriteOnly));
-  f.write(QByteArray::fromStdString(json{{"nodes", nodes}}.dump()));
+  json j{{"nodes", nodes}};
+  if (versioned) j["version"] = 2;
+  f.write(QByteArray::fromStdString(j.dump()));
 }
 
 // 로그인해 보고 실패 오류를 돌려준다(성공이면 code 가 빈다).
@@ -648,13 +651,13 @@ TEST_F(TlsTest, RememberedPlainNodesGetNoPassword) {
   ASSERT_TRUE(test::listenLocal(closed));
   const QString dead = QStringLiteral("https://127.0.0.1:%1").arg(closed.serverPort());
   closed.close();
-  writeNodes({QStringLiteral("http://") + raw.address()});
+  writeNodes({dead, QStringLiteral("http://") + raw.address()});  // 같은 사이트(적은 주소가 그 목록에 있다)의 기억한 노드
   EXPECT_EQ(loginError({dead}).code, QStringLiteral("network"));
   EXPECT_EQ(raw.connections, 0);
 
   LoginServer good;
   TlsTrust::instance().trust(good.tls.hostPort(), serverFingerprint());
-  writeNodes({QStringLiteral("http://") + raw.address(), good.tls.url().toString()});
+  writeNodes({dead, QStringLiteral("http://") + raw.address(), good.tls.url().toString()});
   EXPECT_EQ(loginError({dead}).code, QString());
   EXPECT_EQ(good.logins, 1);
   EXPECT_EQ(raw.connections, 0);
@@ -874,10 +877,10 @@ TEST_F(TlsTest, LoginSkipsUntrustedRememberedNodes) {
   ASSERT_TRUE(test::listenLocal(closed));
   const QString dead = QStringLiteral("https://127.0.0.1:%1").arg(closed.serverPort());
   closed.close();
-  writeNodes({unknown.tls.url().toString()});
+  writeNodes({dead, unknown.tls.url().toString()});
   EXPECT_EQ(loginError({dead}).code, QStringLiteral("network"));
   TlsTrust::instance().trust(good.tls.hostPort(), serverFingerprint());
-  writeNodes({unknown.tls.url().toString(), good.tls.url().toString()});
+  writeNodes({dead, unknown.tls.url().toString(), good.tls.url().toString()});
   EXPECT_EQ(loginError({dead}).code, QString());
   EXPECT_EQ(good.logins, 1);
   EXPECT_FALSE(unknown.got.contains(kSecret));
@@ -890,6 +893,30 @@ TEST_F(TlsTest, LoginSkipsUntrustedRememberedNodes) {
   ASSERT_TRUE(session.loginTrustFailure());
   EXPECT_EQ(session.loginTrustFailure()->host_port, unknown.tls.hostPort());
   EXPECT_EQ(session.loginTrustFailure()->fingerprint.size(), 95);  // SHA-256 "AB:CD:…"
+  EXPECT_EQ(good.logins, 1);
+}
+
+// S0(N5): 기억한 노드는 그 사이트에 로그인할 때만 후보 — 적은 주소가 그 목록의 노드일 때. 다른 사이트의 노드 · 판 표시 없는
+// 옛 파일(평문 시절 응답에 끼워 넣어졌을 수 있다)의 노드에는 비밀번호를 보내지 않는다.
+TEST_F(TlsTest, RememberedNodesOnlyJoinTheirOwnSite) {
+  LoginServer good;
+  TlsTrust::instance().trust(good.tls.hostPort(), serverFingerprint());
+  QTcpServer closed;
+  ASSERT_TRUE(test::listenLocal(closed));
+  const QString dead = QStringLiteral("https://127.0.0.1:%1").arg(closed.serverPort());
+  closed.close();
+
+  writeNodes({good.tls.url().toString()});  // 다른 사이트 — 적은 주소(dead)가 없다
+  EXPECT_EQ(loginError({dead}).code, QStringLiteral("network"));
+  EXPECT_EQ(good.logins, 0);
+  EXPECT_FALSE(good.got.contains(kSecret));
+
+  writeNodes({dead, good.tls.url().toString()}, /*versioned=*/false);  // 옛 파일 — 버린다
+  EXPECT_EQ(loginError({dead}).code, QStringLiteral("network"));
+  EXPECT_EQ(good.logins, 0);
+
+  writeNodes({dead, good.tls.url().toString()});  // 같은 사이트 — 장애 조치 후보
+  EXPECT_EQ(loginError({dead}).code, QString());
   EXPECT_EQ(good.logins, 1);
 }
 

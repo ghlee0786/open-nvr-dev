@@ -153,6 +153,15 @@ AppController::AppController(Options options, QObject* parent)
     pollHealth();
     checkServerVersion();
     installScreens();
+    // S1-01: AppBar 사용자 "이름 ▾" — 메뉴는 세션 잠금 · 로그아웃(키맵 동작 그대로라 키 · 사용 가능 여부가 같다)
+    window_->appBar()->setUser(qs(session_->loginInfo().user.username));
+    QMenu* user_menu = window_->appBar()->userMenu();
+    user_menu->clear();  // 다시 로그인 — 레지스트리 동작은 메뉴 것이 아니라 지워지지 않는다
+    for (const char* id : {"app.lock", "alarm.logout"})
+      if (QAction* a = actions_->action(QString::fromLatin1(id))) user_menu->addAction(a);
+  });
+  connect(session_, &net::SessionManager::stateChanged, this, [this](net::SessionManager::State s) {
+    if (s == net::SessionManager::State::LoggedOut) window_->appBar()->setUser({});
   });
   connect(session_, &net::SessionManager::sessionRestored, this, [this] {
     refreshStatus();
