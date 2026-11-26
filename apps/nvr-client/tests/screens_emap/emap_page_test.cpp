@@ -638,6 +638,26 @@ TEST_F(EmapTest, PlanRouteMissingSavesRestAndMarksImagePending) {
   EXPECT_TRUE(image->toolTip().startsWith(QStringLiteral("서버 준비 중"))) << image->toolTip().toStdString();
 }
 
+// 리뷰 2629 MINOR: 평면도만 바꾼 저장이 그 평면도까지 빠지면 아무것도 저장되지 않았다 — 「저장됨」 이라 하지 않는다
+TEST_F(EmapTest, PlanOnlySaveWithMissingRouteIsNotSaved) {
+  auto p = f1Page();
+  http_.route("PUT", "/api/v1/maps/f1/image", [](const auto&) { return Response::error(404, QStringLiteral("not_found"), QStringLiteral("없는 경로")); });
+  p->setEditing(true);
+  QTemporaryDir dir;
+  const QString png = dir.filePath(QStringLiteral("plan.png"));
+  {
+    QFile f(png);
+    ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+    f.write(pngBytes(QSize(8, 8), Qt::white));
+  }
+  ASSERT_TRUE(p->loadPlanFile(png));
+  p->save();
+  ASSERT_TRUE(waitUntil([&] { return !p->busy() && !p->editing(); }, kWaitMs));
+  EXPECT_NE(saveState(p.get()), QStringLiteral("saved"));
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S17-05-status"))->text(), QStringLiteral("평면도는 아직 올릴 수 없습니다"));
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S17-failed-text"))->textFormat(), Qt::PlainText);  // 서버 글이 든다
+}
+
 // S17 클라이언트 맞춤: 목록을 읽은 뒤의 PUT /maps/{id} 404 = 그 지역이 없어짐(다른 관리자가 지움 · 볼 수 없게 됨) —
 // 다시 보내도 같다: 다시 시도 없이 까닭과 [변경 버리기]만
 TEST_F(EmapTest, MapGoneAfterLoadOffersDiscardOnly) {
