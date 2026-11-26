@@ -775,6 +775,12 @@ TEST_F(OnvifProbeTest, EncoderRouteSetsGovLengthOnMedia2AndMedia1) {
   const json in{{"host", "127.0.0.1"}, {"port", hik.port()}, {"username", kUser}, {"password", kPass},
                 {"profile", "Profile_1"}, {"gov", 25}};
 
+  // R3.4-1 ① — Set 이 성공하면 그 장치로 등록된 카메라의 rtsp_cache sdp 를 지운다(다음 연결은 DESCRIBE 로 새 SDP).
+  // 다른 장치(같은 호스트 · 다른 포트)의 캐시는 그대로다.
+  const json cache{{"record", {{"sdp", "v=0"}, {"inband_ps", true}}}, {"live", {{"sdp", "v=0"}}}};
+  const auto hik_cam = addCamera("hik", hik.url()), dahua_cam = addCamera("dahua", dahua.url());
+  for (const auto& id : {hik_cam, dahua_cam}) db::CameraRepo(*db_).updateFields(id, {{"rtsp_cache", cache}});
+
   EXPECT_EQ(post(monitor->first, in).first, 403);
   EXPECT_TRUE(hik.lastBody("tr2:SetVideoEncoderConfiguration").empty());
 
@@ -791,6 +797,10 @@ TEST_F(OnvifProbeTest, EncoderRouteSetsGovLengthOnMedia2AndMedia1) {
   EXPECT_NE(set2.find("token=\"VideoEncoderToken_1\""), std::string::npos) << set2;
   EXPECT_NE(set2.find("<tt:Encoding>H265</tt:Encoding>"), std::string::npos) << set2;  // 나머지는 그대로
   EXPECT_NE(set2.find("<tt:BitrateLimit>4096</tt:BitrateLimit>"), std::string::npos) << set2;
+  EXPECT_FALSE(camera(hik_cam).rtsp_cache["record"].contains("sdp"));
+  EXPECT_FALSE(camera(hik_cam).rtsp_cache["live"].contains("sdp"));
+  EXPECT_EQ(camera(hik_cam).rtsp_cache["record"]["inband_ps"], true);  // sdp 만 지운다
+  EXPECT_TRUE(camera(dahua_cam).rtsp_cache["record"].contains("sdp"));
 
   // Media1(GetServices 에 media2 없음) — 코덱 하위 GovLength 를 바꾸고 ForcePersistence. sch: 접두사는 tt: 로
   json m1 = in;
@@ -806,6 +816,7 @@ TEST_F(OnvifProbeTest, EncoderRouteSetsGovLengthOnMedia2AndMedia1) {
             std::string::npos)
       << set1;
   EXPECT_NE(set1.find("<trt:ForcePersistence>true</trt:ForcePersistence>"), std::string::npos) << set1;
+  EXPECT_FALSE(camera(dahua_cam).rtsp_cache["record"].contains("sdp"));
   EXPECT_EQ(set1.find("sch:"), std::string::npos) << set1;
 
   // 값 검사 — 카메라에 보내지 않고 400
