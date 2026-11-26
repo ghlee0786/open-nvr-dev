@@ -29,7 +29,12 @@ void LoginFlow::onFailed(const net::ApiError& error) {
     if (own_serial_ == session_->loginSerial()) return start(Input(own_));
     message = QStringLiteral("서버 인증서를 확인했다 — 비밀번호를 다시 입력한다");
   }
-  if (const auto input = ui_.ask({session_->lastServers(), session_->lastUser(), {}}, message))
+  // 모든 노드에 연결할 수 없었으면 이 객체가 시작한 로그인의 비밀번호를 칸에 남긴다 — 대화 상자의 재시도 타이머가
+  // 같은 입력으로 다시 로그인한다(S0-01). 메모리에만 있고 저장하지 않는다.
+  const bool unreachable = error.http_status == 0 &&
+                           (error.code == QLatin1String("network") || error.code == QLatin1String("timeout")) &&
+                           own_serial_ == session_->loginSerial();
+  if (const auto input = ui_.ask({session_->lastServers(), session_->lastUser(), unreachable ? own_.password : QString()}, message))
     start(*input);
   else
     ui_.quit();

@@ -122,6 +122,8 @@ class AppController : public QObject {
   QList<gridview::GridView*> grids() const;
   void fetchCameras();
   void pollHealth();
+  // 로그인 뒤 서버 제품 버전(GET /system/version)이 이 클라이언트와 다르면 알린다(R21.3 · E2E-S0-06, 막지 않는다)
+  void checkServerVersion();
   void onSse(const net::SseEvent& ev);
   void onLayoutReplaced();
   void applyShortcutsFromLayout();

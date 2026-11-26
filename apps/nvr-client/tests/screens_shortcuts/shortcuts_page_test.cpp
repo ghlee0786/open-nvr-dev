@@ -469,9 +469,14 @@ TEST_F(ShortcutsPageTest, ScopeFilter) {
     // 줄이 없는 범위 = 머리줄 + 안내(레지스트리에 없는 범위면 설계의 동작)
     EXPECT_EQ(shown(p.get(), QStringLiteral("S15-02-empty")), p->rowIds().isEmpty()) << names[i].toStdString();
   }
+  // 그리드 편집은 이제 레지스트리 범위다(결정 G) — 이 시험 레지스트리에 그 동작이 없으면 「등록된 동작 없음」 만
   p->setScopeFilter(QStringLiteral("그리드 편집"));
-  EXPECT_TRUE(text(p.get(), QStringLiteral("S15-02-empty")).contains(QStringLiteral("선택 병합 Ctrl+M")));
-  EXPECT_TRUE(find<QPushButton>(p.get(), QStringLiteral("S15-02-scope-6"))->toolTip().contains(QStringLiteral("아직 등록되지 않음")));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S15-02-empty")), QStringLiteral("이 범위에 등록된 동작 없음"));
+  EXPECT_FALSE(find<QPushButton>(p.get(), QStringLiteral("S15-02-scope-6"))->toolTip().contains(QStringLiteral("아직 등록되지 않음")));
+  // 레지스트리에 없는 범위(설정)는 설계의 동작을 함께 적고 단추에 이유
+  p->setScopeFilter(QStringLiteral("설정"));
+  EXPECT_TRUE(text(p.get(), QStringLiteral("S15-02-empty")).contains(QStringLiteral("— 설계:")));
+  EXPECT_TRUE(find<QPushButton>(p.get(), QStringLiteral("S15-02-scope-8"))->toolTip().contains(QStringLiteral("아직 등록되지 않음")));
   QTest::mouseClick(find<QPushButton>(p.get(), QStringLiteral("S15-02-scope-0")), Qt::LeftButton);
   EXPECT_EQ(p->rowIds().size(), 10);
   EXPECT_FALSE(shown(p.get(), QStringLiteral("S15-02-empty")));

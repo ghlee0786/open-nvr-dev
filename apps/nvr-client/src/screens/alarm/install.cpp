@@ -43,6 +43,13 @@ void installAlarm(const ScreenContext& ctx) {
     w->resize(w->size().expandedTo(QSize(1440, 900)));
     return w->findChild<AlarmConsole*>(QStringLiteral("S16"));
   };
+  // 심각 알람 — 콘솔을 앞으로 띄우고, 알람 모니터(S16-05 · S3-05)가 지정 · 연결되어 있으면 그 모니터로(아니면 주 창 위 팝업 그대로)
+  auto raise_alarm = [open] {
+    AlarmConsole* c = open();
+    if (!c) return;
+    if (QScreen* s = c->alarmScreen())
+      if (QWidget* w = c->window(); w && w->screen() != s) w->move(s->availableGeometry().topLeft());
+  };
 
   QList<QAction*> alarm_actions;
   if (actions) {
@@ -65,7 +72,7 @@ void installAlarm(const ScreenContext& ctx) {
   }
 
   // "창 › 알람 콘솔"(window.tool.alarm)
-  host->addToolWindow(tool_id, QStringLiteral("알람 콘솔"), [ctx, host, window, console, alarm_actions, open] {
+  host->addToolWindow(tool_id, QStringLiteral("알람 콘솔"), [ctx, host, window, console, alarm_actions, raise_alarm] {
     AlarmConsole::Deps d;
     d.rest = ctx.rest;
     d.session = ctx.session;
@@ -95,12 +102,7 @@ void installAlarm(const ScreenContext& ctx) {
     // 동작은 주 창에 붙어 있다(WindowShortcut) — 이 별도 창에서도 단축키가 눌리게 함께 붙인다
     c->addActions(alarm_actions);
     // 숨겨 둔 창에 새 심각 알람이 오면 다시 앞으로(이미 떠 있으면 openToolWindow 는 앞으로 가져오기만 한다).
-    // 알람 모니터(S16-05)가 지정되어 연결되어 있으면 그 모니터로, 아니면 주 창 위 팝업 그대로.
-    QObject::connect(c, &AlarmConsole::criticalArrived, c, [open, c] {
-      open();
-      if (QScreen* s = c->alarmScreen())
-        if (QWidget* w = c->window(); w && w->screen() != s) w->move(s->availableGeometry().topLeft());
-    });
+    QObject::connect(c, &AlarmConsole::criticalArrived, c, raise_alarm);
     return c;
   });
 
@@ -149,12 +151,12 @@ void installAlarm(const ScreenContext& ctx) {
   QObject::connect(window, &ui::MainWindow::workspaceChanged, host, apply_scope);
 
   if (ctx.session) {
-    QObject::connect(ctx.session, &net::SessionManager::sseEvent, host, [open, console](const net::SseEvent& ev) {
+    QObject::connect(ctx.session, &net::SessionManager::sseEvent, host, [raise_alarm, console](const net::SseEvent& ev) {
       if (ev.event != QLatin1String("alarm")) return;
       const auto a = alarm::alarmFromJson(ev.data);
       if (!a || alarm::isClosed(*a) || a->acked || alarm::severityOf(a->severity) != alarm::Severity::Critical) return;
       if (*console && (*console)->isVisible()) return;  // 이미 떠 있으면 콘솔이 스스로 소리 · 깜빡임을 낸다
-      open();
+      raise_alarm();  // 콘솔을 처음 여는 첫 심각 알람도 알람 모니터로(첫 적재는 criticalArrived 를 내지 않는다)
     });
   }
 }

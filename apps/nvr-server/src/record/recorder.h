@@ -17,6 +17,7 @@
 #include "db/database.h"
 #include "nvrcore/uuid.h"
 #include "nvrstore/block.h"
+#include "nvrstore/file_id_allocator.h"
 #include "nvrstore/keys.h"
 #include "nvrstore/recindex.h"
 
@@ -76,6 +77,9 @@ class Recorder : public IFrameSink {
   VolumeAcceptResult acceptVolume(int64_t volume_id);
   // 녹화 큐에 들어 있는 바이트 합계(모든 카메라)
   size_t queuedBytes();
+  // 마지막 start 의 시작 복구(reconcile) 결과 — 감사 rec.recover 용. files 는 recoverFile 을 부른 파일이고, DEK 가 없어(파기됨)
+  // 읽지 못한 고아는 그 목록 밖이라 key_missing 으로 따로 센다.
+  nvr::store::ScanStats startupRecovery();
 
  private:
   struct Item;
@@ -83,6 +87,7 @@ class Recorder : public IFrameSink {
   struct Volume;
 
   void recover();
+  nvr::store::KeyResolver resolver();
   void recoverFile(const nvr::store::FileRow& f);
   // 시작 때 볼륨 판정. 쓸 수 없으면 reason 을 채우고 false.
   bool attachVolume(Volume& v, const std::vector<nvr::store::FileRow>& files, std::string& reason);
@@ -112,6 +117,9 @@ class Recorder : public IFrameSink {
   bool running_ = false;
   std::vector<std::unique_ptr<Volume>> volumes_;
   std::vector<Volume*> online_;  // 카메라를 붙일 볼륨(offline 제외)
+  std::unique_ptr<nvr::store::FileIdAllocator> ids_;  // start 의 시작 복구 뒤에 만든다
+  std::mutex recovery_mu_;
+  nvr::store::ScanStats recovery_;
   std::atomic<int64_t> dropped_bytes_{0}, dropped_gops_{0};  // 암호 모듈 ERROR 동안 큐 상한으로 버린 양
   std::map<std::string, std::unique_ptr<Camera>> cams_;
 };

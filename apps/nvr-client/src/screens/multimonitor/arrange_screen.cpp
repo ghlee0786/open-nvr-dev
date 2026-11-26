@@ -313,6 +313,8 @@ ArrangeScreen::ArrangeScreen(const ScreenContext& ctx, WindowActions* actions, Q
       refreshSave();
     });
     connect(ctx_.sync, &layout::LayoutSync::conflictMerged, this, [this] { merging_ = true; });
+    // 이미 저장 대기인 채 열면 pendingChanged 가 다시 오지 않는다 — 경고 시계를 지금부터 센다(리뷰 U-002 ui P2)
+    if (ctx_.sync->dirty()) save_timer_.start();
   }
   if (ctx_.session) {
     // 장애 조치(Reconnecting) 동안 변경을 잠그고, Online 으로 돌아오면 못 올린 변경을 다시 보낸다

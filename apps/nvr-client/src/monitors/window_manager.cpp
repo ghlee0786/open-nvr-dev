@@ -150,6 +150,26 @@ void WindowManager::reattach(const QString& tab) {
   debounce_.start();
 }
 
+bool WindowManager::retarget(const QString& from, const QString& to) {
+  Entry* e = entryForTab(from);
+  if (!e || from == to || windowForTab(to)) return false;
+  TabContent c = factory_ ? factory_(to) : TabContent{};
+  if (!c.widget) return false;
+  QLayout* lay = e->window->layout();
+  while (QLayoutItem* item = lay->takeAt(0)) {
+    if (QWidget* old = item->widget()) {
+      old->hide();
+      old->deleteLater();  // 순환 tick 안에서 불린다 — 대기 중인 콜백이 있을 수 있다
+    }
+    delete item;
+  }
+  lay->addWidget(c.widget);
+  e->window->setWindowTitle(QStringLiteral("%1 — %2").arg(c.name.isEmpty() ? to : c.name, QLatin1StringView(kProductName)));
+  e->spec.tab = ss(to);
+  debounce_.start();
+  return true;
+}
+
 void WindowManager::restore(const nlohmann::json& windows) {
   std::vector<QString> open;
   for (const Entry& e : entries_)

@@ -845,6 +845,20 @@ TEST_F(MultiMonitorFidelity, ErrorStateKeepsDimmedValuesAndRetries) {
   EXPECT_EQ(s->map()->graphicsEffect(), nullptr);
 }
 
+// 이미 저장 대기(dirty)인 채 창 배치를 처음 열어도 — 경고 시간이 지나면 「저장 안 됨」 · [다시 시도](리뷰 U-002 ui P2)
+TEST_F(MultiMonitorFidelity, OpenedWhileDirtyStillWarns) {
+  remote.is_online = false;
+  model.setTabInRotation(b, false);
+  ASSERT_TRUE(test::waitUntil([&] { return sync->dirty(); }, 10000));
+  ArrangeScreen* s = open();
+  ASSERT_NE(s, nullptr);
+  auto* save = find<QLabel>(s, "S3-06-save");
+  EXPECT_EQ(save->property("saveKind").toString(), QStringLiteral("pending"));
+  ASSERT_TRUE(test::waitUntil([&] { return save->property("saveKind").toString() == QStringLiteral("failed"); }, 15000))
+      << save->text().toStdString();
+  EXPECT_TRUE(find(s, "S3-06-retry")->isVisible());
+}
+
 // 서버 전환 중 — 역할 · 기억 지우기 · 보내기 잠김 + "⟳ 서버 전환 중", 끝나면 못 올린 변경을 다시 보낸다
 TEST_F(MultiMonitorFidelity, ServerSwitchLocksChangesAndResends) {
   ArrangeScreen* s = open();

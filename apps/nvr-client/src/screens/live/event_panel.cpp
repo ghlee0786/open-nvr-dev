@@ -1,5 +1,7 @@
 #include "screens/live/event_panel.h"
 
+#include "screens/alarm/alarm_logic.h"
+
 #include <algorithm>
 #include <utility>
 
@@ -186,6 +188,7 @@ void EventPanel::reload() {
         if (auto ev = liveEventFromJson(e)) got << *ev;
     std::stable_sort(got.begin(), got.end(), [](const LiveEvent& a, const LiveEvent& b) { return a.at_us > b.at_us; });
     self->events_ = got;
+    self->loadAlarms();
     self->state_->showReady();  // 앞서 오류 · 준비 중이었어도 이제 받았다(빈 목록이면 rebuild 가 빈 상태로)
     self->rebuild();
   });
@@ -199,6 +202,33 @@ void EventPanel::addEvent(const LiveEvent& ev) {
   while (events_.size() > kMaxRows) events_.removeLast();
   rebuild();
 }
+
+void EventPanel::setAlarmState(const QString& alarm, const QString& state) {
+  if (alarm.isEmpty() || state.isEmpty()) return;
+  alarm::Alarm a;
+  a.state = state;
+  alarm_closed_.insert(alarm, alarm::isClosed(a));
+  refreshCritical();
+}
+
+void EventPanel::loadAlarms() {
+  if (!rest_) return;
+  QPointer<EventPanel> self(this);
+  rest_->get(QStringLiteral("/api/v1/alarms"), [self](net::ApiResult r) {
+    if (!self || !r.ok) return;  // 모르는 서버(404 …)면 이벤트 확인으로 본다
+    self->alarms_known_ = true;
+    QSet<QString> open;
+    for (const alarm::Alarm& a : alarm::alarmsFromJson(r.body)) {
+      self->alarm_closed_.insert(a.id, alarm::isClosed(a));
+      if (!alarm::isClosed(a)) open.insert(a.id);
+    }
+    // 열린 목록에 없는 연결 알람은 닫힌 것이다
+    for (const LiveEvent& e : self->events_)
+      if (!e.alarm.isEmpty() && !open.contains(e.alarm)) self->alarm_closed_.insert(e.alarm, true);
+    self->refreshCritical();
+  });
+}
+
 
 void EventPanel::setReceiving(bool receiving) {
   if (receiving_ == receiving) return;
@@ -216,9 +246,20 @@ int EventPanel::unackedCount() const {
   return static_cast<int>(std::count_if(events_.begin(), events_.end(), [](const LiveEvent& e) { return !e.acked; }));
 }
 
+void EventPanel::refreshCritical() {
+  const bool pending = criticalPending();
+  if (pending != critical_pending_) {
+    critical_pending_ = pending;
+    emit criticalPendingChanged(pending);
+  }
+}
+
 bool EventPanel::criticalPending() const {
-  return std::any_of(events_.begin(), events_.end(), [](const LiveEvent& e) {
-    return !e.acked && timeline::severityFromServer(e.severity) == QLatin1String("critical");
+  // 결정 L: 연결된 알람의 상태를 알면 닫혔는지로(확인 ack 와 상관없이), 모르면 이벤트 확인으로 본다
+  return std::any_of(events_.begin(), events_.end(), [this](const LiveEvent& e) {
+    if (timeline::severityFromServer(e.severity) != QLatin1String("critical")) return false;
+    if (const auto it = alarm_closed_.find(e.alarm); !e.alarm.isEmpty() && it != alarm_closed_.end()) return !*it;
+    return !e.acked;
   });
 }
 
@@ -367,11 +408,7 @@ void EventPanel::rebuild() {
       state_->showReady();
   }
   updateHeader();
-  const bool pending = criticalPending();
-  if (pending != critical_pending_) {
-    critical_pending_ = pending;
-    emit criticalPendingChanged(pending);
-  }
+  refreshCritical();
 }
 
 }  // namespace nvr::client::screens::live

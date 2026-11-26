@@ -852,7 +852,23 @@ void GridEditor::restyleIcons() {
   for (const auto& [label, spec] : std::vector(strip_icons_)) setStateIcon(label, spec.section(QLatin1Char('|'), 0, 0), spec.section(QLatin1Char('|'), 1));
 }
 
+QKeySequence GridEditor::keyOf(const char* id, const char* fallback) const {
+  const QKeySequence k = ctx_.actions ? ctx_.actions->key(QLatin1StringView(id)) : QKeySequence();
+  return ctx_.actions && ctx_.actions->action(QLatin1StringView(id)) ? k : QKeySequence(QString::fromLatin1(fallback));
+}
+
 void GridEditor::open() {
+  // 그리드 편집 범위(결정 G) — 열려 있는 동안 병합 · 해제 동작을 켜고 메뉴 · 팔레트에서 부르면 이 화면이 한다
+  if (ctx_.actions && action_links_.isEmpty()) {
+    scopes_before_ = ctx_.actions->activeScopes();
+    QSet<actions::Scope> s = scopes_before_;
+    s.insert(actions::Scope::GridEdit);
+    ctx_.actions->setActiveScopes(s);
+    if (QAction* a = ctx_.actions->action(QStringLiteral("grid.merge")))
+      action_links_ << connect(a, &QAction::triggered, this, &GridEditor::mergeSelection);
+    if (QAction* a = ctx_.actions->action(QStringLiteral("grid.unmerge")))
+      action_links_ << connect(a, &QAction::triggered, this, &GridEditor::unmergeSelection);
+  }
   fit();
   show();
   raise();
@@ -885,10 +901,10 @@ bool GridEditor::event(QEvent* event) {
   if (event->type() == QEvent::ShortcutOverride) {
     auto* k = static_cast<QKeyEvent*>(event);
     const Qt::KeyboardModifiers mods = k->modifiers() & ~Qt::KeypadModifier;
+    const QKeySequence pressed(QKeyCombination(mods, Qt::Key(k->key())));
     const bool ours = (k->key() == Qt::Key_Escape && mods == Qt::NoModifier) ||
-                      (mods == Qt::ControlModifier && (k->key() == Qt::Key_Z || k->key() == Qt::Key_M ||
-                                                       k->key() == Qt::Key_Return || k->key() == Qt::Key_Enter)) ||
-                      (mods == (Qt::ControlModifier | Qt::ShiftModifier) && k->key() == Qt::Key_M);
+                      (mods == Qt::ControlModifier && (k->key() == Qt::Key_Z || k->key() == Qt::Key_Return || k->key() == Qt::Key_Enter)) ||
+                      pressed == keyOf("grid.merge", "Ctrl+M") || pressed == keyOf("grid.unmerge", "Ctrl+Shift+M");
     if (ours) {
       event->accept();
       return true;
@@ -909,9 +925,9 @@ void GridEditor::keyPressEvent(QKeyEvent* event) {
     }
   } else if (mods == Qt::ControlModifier && key == Qt::Key_Z) {
     undo();
-  } else if (mods == Qt::ControlModifier && key == Qt::Key_M) {
-    mergeSelection();
-  } else if (mods == (Qt::ControlModifier | Qt::ShiftModifier) && key == Qt::Key_M) {
+  } else if (QKeySequence(QKeyCombination(mods, Qt::Key(key))) == keyOf("grid.merge", "Ctrl+M")) {
+    mergeSelection();  // 사용자가 바꾼 키(단축키 화면)를 따른다
+  } else if (QKeySequence(QKeyCombination(mods, Qt::Key(key))) == keyOf("grid.unmerge", "Ctrl+Shift+M")) {
     unmergeSelection();
   } else if (mods == Qt::ControlModifier && (key == Qt::Key_Return || key == Qt::Key_Enter)) {
     apply();
@@ -1148,6 +1164,12 @@ void GridEditor::finish() {
 void GridEditor::close(bool applied) {
   if (closing_) return;
   closing_ = true;
+  for (const auto& c : std::exchange(action_links_, {})) disconnect(c);
+  if (ctx_.actions) {
+    QSet<actions::Scope> s = ctx_.actions->activeScopes();
+    if (!scopes_before_.contains(actions::Scope::GridEdit)) s.remove(actions::Scope::GridEdit);
+    ctx_.actions->setActiveScopes(s);
+  }
   save_timer_.stop();
   toast_->close();
   if (crumb_before_ && ctx_.window && ctx_.window->appBar()) ctx_.window->appBar()->setCrumb(*crumb_before_);

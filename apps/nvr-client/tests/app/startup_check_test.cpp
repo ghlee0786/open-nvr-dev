@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include "app/startup_check.h"
+#include "screens/login/login_rules.h"
 #include "screens/login/login_screen.h"
 #include "support/qt_test_util.h"
 #include "ui/theme.h"
@@ -99,4 +100,22 @@ TEST(StartupCheck, MachineProfileFileDrivesJudgement) {
   EXPECT_EQ(app::machineProfileFrom(dir + QStringLiteral("/none.json")), Profile::Standard);
   EXPECT_EQ(app::machineProfileFrom(write(R"({"profile":"strict"})")), std::nullopt);  // 모르는 값 → 설정 오류
   EXPECT_EQ(app::machineProfileFrom(write(R"({"product":{"profile":"certified"}})")), Profile::Standard);  // 중첩 키는 보지 않는다
+}
+
+// 시동 거부 상태에서는 연결 불가 재시도 타이머가 돌아도 로그인하지 않는다(83e1 S0-01 과 함께 — 묶음 ④ 충돌 풀기)
+TEST(StartupCheck, RefusedStartupNeverAutoRetries) {
+  test::tempDataDir();
+  ui::ThemeManager::instance().setTheme(ui::Theme::Dark);
+  screens::login::LoginScreen s;
+  qint64 now = 1'000'000'000'000;
+  s.setClock([&] { return now; });
+  s.setServers({QStringLiteral("https://nvr-a:7443")});
+  s.setUser(QStringLiteral("kim"));
+  s.setPassword(QStringLiteral("pw"));
+  QSignalSpy sign(&s, &screens::login::LoginScreen::signInRequested);
+  s.setStartupNotice(QStringLiteral("설치 파일이 변조되어 시작하지 않습니다"), true);
+  s.setFailure(screens::login::classifyFailure(0, QStringLiteral("network"), QStringLiteral("연결할 수 없다")));
+  now += 60'000'000;
+  s.setClock([&] { return now; });
+  EXPECT_EQ(sign.count(), 0);
 }

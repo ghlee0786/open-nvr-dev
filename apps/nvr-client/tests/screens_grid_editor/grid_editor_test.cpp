@@ -407,6 +407,8 @@ TEST_F(GridEditorScreenTest, EditWithButtonsKeysAndCancelConfirm) {
   EXPECT_EQ(find<QLabel>(e, "S2-08-dirty")->text(), QStringLiteral("바꾼 내용 2건 · 적용 전"));
   ASSERT_NE(e->lastToast(), nullptr);
 
+  // 결정 G: 열려 있는 동안 그리드 편집 범위가 켜진다
+  EXPECT_TRUE(registry.activeScopes().contains(actions::Scope::GridEdit));
   // 칸 둘을 골라 Ctrl+M
   EXPECT_FALSE(find(e, "S2-03-merge")->isEnabled());
   e->canvas()->toggle(0, 0);

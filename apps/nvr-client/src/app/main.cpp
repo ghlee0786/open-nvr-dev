@@ -100,6 +100,7 @@ int main(int argc, char* argv[]) {
     app::LoginDialog dialog(controller.window()->isVisible() ? controller.window() : nullptr);
     dialog.setServers(prefill.servers);
     dialog.setUser(prefill.user);
+    dialog.setPassword(prefill.password);
     dialog.setError(error);
     if (startup.result == app::StartupCheck::Result::Modified && error.isEmpty())
       dialog.screen()->setStartupNotice(startup.message, false);  // 비평가 구성 — 경고만
