@@ -17,7 +17,7 @@ struct AuditMigrateResult {
   int64_t first_bad_id = 0;  // 옛 체인이 처음 어긋난 id(없으면 0)
 };
 
-// 옛 체인을 끝까지 검증하고, 아직 옮기지 않은 행(id > 앞 audit.migrate 의 legacy_last_id)을 id 순서로 audit.db 한 트랜잭션에서
+// 옛 체인을 끝까지 검증하고, 아직 옮기지 않은 행(id > audit_meta 의 legacy_last_id)을 id 순서로 audit.db 한 트랜잭션에서
 // 새 체인으로 잇고, 바로 뒤에 audit.migrate 행(legacy_rows · legacy_first_id · legacy_last_id · legacy_head · legacy_chain_ok ·
 // first_bad_id · delta)을 쓴다. 옮길 행이 없으면 아무것도 쓰지 않는다(두 번 돌려도 같음). 옛 체인이 깨져 있어도 옮기고
 // audit.migrate 를 failed(legacy_chain_broken)로 남긴다. 실패하면 audit.db 는 그대로(되돌림)이고 던진다.

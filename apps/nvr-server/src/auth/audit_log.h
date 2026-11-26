@@ -147,10 +147,13 @@ class AuditLog {
   // 나머지는 창이 끝날 때(tick · 다음 같은 key · 소멸) 한 행으로(detail.count · from_us · to_us). ev.detail 이 객체면
   // 그 필드를 그대로 두고 위 필드를 더한다. crypto.op_failed · auth.token_reuse 가 쓴다.
   void writeBundled(const std::string& key, const AuditEvent& ev);
-  // 이전용(audit_migrate) — 한 쓰기 트랜잭션에서 rows 를 차례로(각자 ts_us 그대로) 잇고 끝에 last 를 지금 시각으로 쓴다.
-  // 용량 거절은 건너뛴다(덮어쓰지도 버리지도 않음). 실패하면 모두 되돌리고 던진다. on_row(i) 는 i 번째 행을 넣기 전에 부른다.
-  void importRows(const std::vector<AuditImportRow>& rows, const AuditEvent& last,
+  // 이전용(audit_migrate) — 한 쓰기 트랜잭션에서 rows 를 차례로(각자 ts_us 그대로) 잇고 끝에 last 를 지금 시각으로 쓰고
+  // 이전 진행값 legacy_last_id 를 audit_meta 에 둔다(보관 정리가 지우지 않는 곳). 용량 거절은 건너뛴다(덮어쓰지도 버리지도
+  // 않음). 실패하면 모두 되돌리고 던진다. on_row(i) 는 i 번째 행을 넣기 전에 부른다.
+  void importRows(const std::vector<AuditImportRow>& rows, const AuditEvent& last, int64_t legacy_last_id,
                   const std::function<void(size_t)>& on_row = {});
+  // 앞 이전들이 옮긴 마지막 옛 id(audit_meta). 없으면 0.
+  int64_t legacyMigratedId();
 
   // 일반 영역이 가득 찼다 — 예약 영역 밖의 감사 대상 행위는 503 audit_full 로 거절한다.
   bool auditFull() const { return full_; }

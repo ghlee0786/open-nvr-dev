@@ -10,6 +10,7 @@
 #include "auth/audit_log.h"
 #include "auth/audit_migrate.h"
 #include "nvrcore/encoding.h"
+#include "nvrcore/time.h"
 #include "db/database.h"
 #include "support/test_support.h"
 
@@ -31,6 +32,7 @@ class AuditMigrateTest : public ::testing::Test {
     auth::AuditOptions o;
     o.node_id = "node-a";
     o.background = false;
+    o.now_us = [this] { return clock_; };
     return auth::AuditLog::open(dir_.path() / "audit.db", kKey, o);
   }
   // 1판 서버처럼 옛 표에 쓴다: 문자열 detail · legacyWrite 의 {result, reason, detail} · detail 없음을 섞는다.
@@ -63,6 +65,7 @@ class AuditMigrateTest : public ::testing::Test {
   }
   std::vector<json> legacyTable() { return db_->query("SELECT * FROM audit ORDER BY id"); }
 
+  int64_t clock_ = nvr::nowUs();  // 옛 행은 실제 시각으로 쓰인다 — 감사 로그 시계도 거기서 시작
   nvr::test::TempDir dir_;
   std::unique_ptr<db::Database> db_;
   std::unique_ptr<auth::AuditLog> audit_;
@@ -154,6 +157,31 @@ TEST_F(AuditMigrateTest, DeltaRowsAreAppended) {
   EXPECT_EQ(m["detail"]["delta"], true);
   EXPECT_EQ(m["detail"]["legacy_first_id"], old[3]["id"]);
   EXPECT_EQ(m["detail"]["legacy_last_id"], old[4]["id"]);
+  EXPECT_TRUE(audit_->verify()["ok"].get<bool>());
+}
+
+// 리뷰 F1: audit.migrate 행이 보관 정리로 지워져도 다시 옮기지 않는다(진행값은 audit_meta).
+TEST_F(AuditMigrateTest, PurgedMigrateRowDoesNotRemigrate) {
+  struct Sink : auth::IAuditCheckpointSink {
+    bool send(const auth::AuditCheckpoint&, std::string*) override { return true; }
+  };
+  legacyRows(3);
+  ASSERT_TRUE(auth::migrateLegacyAudit(*db_, kKey, *audit_).migrated);
+  audit_->setCheckpointSink("peer", std::make_shared<Sink>());
+  ASSERT_TRUE(audit_->checkpoint());          // 노드 밖으로 보낸 체크포인트(옮긴 행 · 표지 행 뒤)
+  clock_ += int64_t{800} * 86'400'000'000;    // 보관 기간(730일) 지남
+  ASSERT_GE(audit_->purge(), 5);              // 옛 행 3 + audit.migrate + audit.checkpoint
+  auth::AuditQuery q;
+  q.action = "audit.migrate";
+  ASSERT_TRUE(audit_->list(q).empty());       // 표지 행이 정리로 지워졌다
+  const json before = all();
+
+  audit_.reset();
+  audit_ = open();  // 다음 시동
+  const auto r = auth::migrateLegacyAudit(*db_, kKey, *audit_);
+  EXPECT_FALSE(r.migrated);
+  EXPECT_EQ(r.rows, 0);
+  EXPECT_EQ(all(), before);  // 옛 표 전체를 다시 옮기지 않았다
   EXPECT_TRUE(audit_->verify()["ok"].get<bool>());
 }
 

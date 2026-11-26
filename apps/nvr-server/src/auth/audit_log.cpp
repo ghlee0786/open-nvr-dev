@@ -35,6 +35,7 @@ CREATE INDEX IF NOT EXISTS audit_ts ON audit(ts_us);
 CREATE TABLE IF NOT EXISTS audit_checkpoints (seq INTEGER PRIMARY KEY, ts_us INTEGER, rows INTEGER, chain_head BLOB, sent_to TEXT);
 CREATE TABLE IF NOT EXISTS audit_inspections (id TEXT PRIMARY KEY, inspector TEXT, from_us INTEGER, to_us INTEGER, scope TEXT,
   result TEXT, action TEXT, ts_us INTEGER);
+CREATE TABLE IF NOT EXISTS audit_meta (k TEXT PRIMARY KEY, v INTEGER NOT NULL);
 )SQL";
 
 constexpr const char* kCols =
@@ -630,7 +631,14 @@ bool AuditLog::write(const AuditEvent& e) {
   return true;
 }
 
-void AuditLog::importRows(const std::vector<AuditImportRow>& rows, const AuditEvent& last,
+int64_t AuditLog::legacyMigratedId() {
+  if (legacy_) return 0;
+  std::lock_guard lk(mu_);
+  Stmt s(db_, "SELECT v FROM audit_meta WHERE k='legacy_last_id'");
+  return s.step() ? s.i64(0) : 0;
+}
+
+void AuditLog::importRows(const std::vector<AuditImportRow>& rows, const AuditEvent& last, int64_t legacy_last_id,
                           const std::function<void(size_t)>& on_row) {
   if (legacy_) throw std::runtime_error("이전은 audit.db 에만 한다");
   {
@@ -644,6 +652,8 @@ void AuditLog::importRows(const std::vector<AuditImportRow>& rows, const AuditEv
         insertLocked(e, e.category.empty() ? auditCategoryOf(e.action) : e.category, &seq, rows[i].ts_us, true);
       }
       insertLocked(last, last.category.empty() ? auditCategoryOf(last.action) : last.category, &seq, 0, true);
+      Stmt meta(db_, "INSERT INTO audit_meta(k, v) VALUES('legacy_last_id', ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v");
+      meta.bind(1, legacy_last_id).run();
       tx.commit();
     } catch (...) {
       loadTailLocked();  // 되돌린 행을 캐시에서도 버린다

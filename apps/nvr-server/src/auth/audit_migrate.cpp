@@ -53,17 +53,9 @@ AuditImportRow importRow(const json& r) {
 AuditMigrateResult migrateLegacyAudit(db::Database& nvr_db, const std::vector<uint8_t>& audit_key, AuditLog& audit,
                                       const std::function<void(size_t)>& on_row) {
   AuditMigrateResult res;
-  // 앞 이전이 옮긴 마지막 옛 id — audit.migrate 행이 「옮겼다」 의 유일한 근거다(nvr.db 에는 표시하지 않는다).
-  int64_t done_id = 0;
-  {
-    AuditQuery q;
-    q.action = "audit.migrate";
-    q.sort = "seq";
-    q.limit = 1;
-    const json last = audit.list(q);
-    if (!last.empty() && last[0]["detail"].is_object())
-      done_id = last[0]["detail"].value("legacy_last_id", int64_t{0});
-  }
+  // 앞 이전이 옮긴 마지막 옛 id — audit.db 의 audit_meta 에 이전과 같은 트랜잭션으로 둔다(nvr.db 에는 표시하지 않는다).
+  // audit.migrate 행은 보관 정리로 지워질 수 있어 근거로 쓰지 않는다.
+  const int64_t done_id = audit.legacyMigratedId();
 
   // 옛 체인을 처음부터 끝까지 검증한다(이미 옮긴 행이 나중에 바뀌었어도 여기서 드러난다).
   const auto rows = nvr_db.query("SELECT * FROM audit ORDER BY id");
@@ -99,7 +91,7 @@ AuditMigrateResult migrateLegacyAudit(db::Database& nvr_db, const std::vector<ui
     mark.result = "failed";
     mark.reason = "legacy_chain_broken";
   }
-  audit.importRows(todo, mark, on_row);
+  audit.importRows(todo, mark, todo.back().event.detail["legacy_id"].get<int64_t>(), on_row);
   res.migrated = true;
   if (!res.legacy_chain_ok)
     nvr::log::json({{"level", "critical"},
