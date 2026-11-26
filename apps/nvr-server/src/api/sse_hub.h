@@ -20,6 +20,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "auth/audit_log.h"
 #include "auth/auth_service.h"
 #include "auth/permissions.h"
 #include "common/common/interfaces.h"
@@ -58,6 +59,9 @@ class SseHub : public IFrameSink {
   // 저장된 이벤트 행을 SSE event 로 낸다(R12.4 — data 는 id · camera_id · type · severity · start_us · end_us). 카메라
   // 이벤트는 그 카메라에 권한이 있는 연결에, 카메라 없는 시스템 이벤트는 system.config 를 가진 연결에만 간다.
   uint64_t publishEvent(const nvr::dto::Event& ev);
+  // 감사 저장소 용량 단계가 바뀌면(ok · warn · critical · full) audit_capacity{used_pct, level} 을 audit.view 또는
+  // system.config 를 가진 연결에 낸다(R12.4 · R8.11). 소멸자가 감사 쪽 알림을 풀어 둔다.
+  void watchAuditCapacity(auth::AuditLog& audit);
   // 열린 스트림을 모두 끝낸다(ApiServer::stop 이 keepalive 주기만큼 기다리지 않게 먼저 부른다).
   void stop();
 
@@ -109,6 +113,7 @@ class SseHub : public IFrameSink {
   int principal_sub_ = 0, session_sub_ = 0, locked_sub_ = 0;
 
   std::mutex mu_;
+  auth::AuditLog* capacity_audit_ = nullptr;  // watchAuditCapacity 로 건 감사 — 소멸자가 알림을 푼다
   std::condition_variable cv_;
   bool stopping_ = false;
   uint64_t last_id_ = 0;

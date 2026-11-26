@@ -89,6 +89,8 @@ class ClusterService {
   std::vector<nvr::dto::ClusterNode> nodes() const;
   // GET /api/v1/cluster/status 본문(상태 · epoch · 임대 · 표 · 피어 · 복제 지연)
   nlohmann::json status() const;
+  // SSE cluster 본문(on_event 와 같은 모양)
+  nlohmann::json clusterEvent(const std::string& event) const;
 
   // 상태가 바뀔 때(승격 · 펜싱 · 내려옴 · 수동 전환) 작업 스레드나 요청 스레드에서 부른다. start 때의 처음 상태로는
   // 부르지 않는다. start 전에 정하고, 안에서 이 객체의 상태를 바꾸지 않는다(같은 잠금).
@@ -96,6 +98,10 @@ class ClusterService {
   // 감사 이벤트(cluster.acquire · cluster.fenced · cluster.switchover · cluster.force_active ·
   // cluster.split_brain_detected). start 전에 정한다.
   std::function<void(const auth::AuditEvent&)> on_audit;
+  // SSE cluster 본문(R12.4) {state, epoch, active_node, nodes:[{id, state}], event, peer?} — 상태가 바뀔 때(event:
+  // switchover · failover · fenced · conflict)와 피어 하트비트가 끊기거나 돌아올 때(peer_down · peer_up, peer = 그 노드).
+  // start 전에 정한다. 상태 전이는 전이 잠금 안에서 부르므로 이 객체의 상태를 바꾸지 않는다.
+  std::function<void(const nlohmann::json&)> on_event;
   // 이 노드가 카메라별로 연 RTSP 세션 수 {camera_id: n} — 하트비트 camera_sessions(R20.2). start 전에 정한다. 없으면 빈 값.
   std::function<nlohmann::json()> camera_sessions;
   // 이 노드의 녹화 카메라 수 · 라이브 중계 수 · 부하 {cameras, live_relay, cpu_pct, rx_mbps, write_mbs} — 하트비트와
