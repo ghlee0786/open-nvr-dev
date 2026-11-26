@@ -803,6 +803,10 @@ void ClusterService::promote(int64_t epoch, const std::string& reason, const std
     active_url_.clear();
   }
   clearOwnMaintenance();
+  {
+    std::lock_guard lk(mu_);
+    sync_reason_.clear();  // Active — syncing 이유는 끝났다(schema_behind 노드도 장애 때는 승격, R7.8)
+  }
   audit("cluster.acquire", "ok", reason, {{"epoch", epoch}, {"prev_node", prev_node}});
 }
 
@@ -832,6 +836,10 @@ void ClusterService::applyForce() {
     return;
   }
   clearOwnMaintenance();
+  {
+    std::lock_guard lk(mu_);
+    sync_reason_.clear();
+  }
   nvr::log::json({{"level", "warn"}, {"event", "cluster.force_active"}, {"epoch", e}, {"reason", reason},
                   {"msg", "강제 단독 운영"}});
   // 행위자는 명령을 친 OS 사용자다(R8.11). 옛 명령이 남긴 요청에는 없다.
