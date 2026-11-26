@@ -177,4 +177,16 @@ TEST(EventSnapshotTaker, CameraWithPrivacyMasksKeepsNoSnapshot) {
   const auto cleared = f.event(f.cam);
   EXPECT_TRUE(t.take(cleared));
   EXPECT_TRUE(f.stored(cleared.id));
+
+  // 재리뷰2 MINOR — 받는 동안(카메라 JPEG ≤3초) 마스크가 걸리면 쓰기 직전에 다시 보고 남기지 않는다
+  auto d2 = f.deps(0);
+  d2.masked = nullptr;
+  d2.fetch_jpeg = [&](const nvr::dto::Camera&) -> std::optional<EventSnapshotData> {
+    repo.updateFields(f.cam, {{"privacy_masks", {{"masks", nlohmann::json::array({mask})}}}});
+    return EventSnapshotData{kJpeg, "image/jpeg"};
+  };
+  EventSnapshotTaker t2(std::move(d2));
+  const auto racing = f.event(f.cam);
+  EXPECT_FALSE(t2.take(racing));
+  EXPECT_FALSE(f.stored(racing.id));
 }
