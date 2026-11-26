@@ -96,6 +96,8 @@ class HealthPage : public QWidget {
   void runServerSelftest();
   // 세션이 바뀔 때(로그아웃 · 로그인) — 줄 보임을 지금 권한으로 다시 정하고 앞 결과(글 · 툴팁)를 비운다. 걸린 요청의 응답은 버린다.
   void resetServerSelftest();
+  // 자체시험 보고({ok, items, trigger, ts_us})를 줄 · 툴팁에. 계기가 시동 · 매일이면 끝에 적는다(spare 11)
+  void showServerSelftest(const nlohmann::json& report);
   QString reinitState() const { return reinit_state_; }
   // openNtp · closeNtp(S18-04 확인 줄)
   void setNtpOpen(bool open);
