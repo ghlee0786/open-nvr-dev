@@ -163,6 +163,31 @@ void PullPointSubscriber::run(std::stop_token st) {
                      addressing(kUnsubscribeAction, address, refs));
   };
 
+  // 장치가 바뀌었으면 자격 증명을 보내지 않고 멈춘다(R15 ③) — 관리자가 확인할 때까지 reconcile 이 다시 띄우지 않는다.
+  // true 면 보내도 된다. false 면 run 을 끝낸다(불일치 · 멈춤 요청).
+  auto identityOk = [&] {
+    while (!st.stop_requested()) {
+      PreCheck r = PreCheck::Retry;
+      std::string error = "장치 대조를 하지 못했다";
+      try {  // 진입점 — 예외는 자격 증명을 보내지 않는 쪽으로(리뷰 ed99 A2)
+        r = target_.pre_check ? target_.pre_check() : PreCheck::Ok;
+      } catch (const std::exception& e) {
+        error = e.what();
+      }
+      if (r == PreCheck::Ok) return true;
+      if (r == PreCheck::Mismatch) {
+        abandoned_ = true;
+        setState("stopped", "identity_mismatch");
+        return false;
+      }
+      nvr::log::json({{"level", "warn"}, {"event", "camera.identity_check_failed"}, {"camera_id", target_.camera_id}, {"error", error}});
+      unavailable("identity_check_failed", error);
+      wait(opts_.backoff);
+    }
+    return false;
+  };
+  if (!identityOk()) return;
+
   // 앞 프로세스가 비정상으로 끝나 남긴 구독 — 카메라 슬롯을 비우려고 한 번 해제를 시도한다(결과와 무관하게 지운다).
   if (target_.stale_subscription.is_object()) {
     auto r = unsubscribe(target_.stale_subscription.value("address", ""),
@@ -184,7 +209,10 @@ void PullPointSubscriber::run(std::stop_token st) {
     return Clock::now() + left - opts_.renew_before;
   };
 
+  bool first = true;
   while (!st.stop_requested()) {
+    if (!first && !identityOk()) return;  // 첫 구독은 위에서 대조했다
+    first = false;
     setState("starting");
     auto r = soap.call(target_.events_url, create, true, addressing(kCreateAction, target_.events_url, ""));
     auto sub = r.ok ? parseCreatePullPointSubscription(r.body) : std::nullopt;

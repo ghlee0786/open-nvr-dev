@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -44,6 +45,10 @@ struct IngestOptions {
   bool certified = false;
   // 이름 host 의 풀린 주소 검사(카메라 검색 범위 · 서버 자신의 주소, R15) — rtsp::RtspOptions::check_address 로 넘긴다.
   std::function<std::optional<std::string>(const std::string& ip)> check_address;
+  // 재연결 앞 인증 없는 장치 대조(R15 ③ · P3a, OnvifManager::preConnectCheck). 자격 증명을 보내는 연결 시도마다 별도 스레드에서
+  // 부르고(네트워크 — io 스레드를 막지 않는다) 결과를 보고 연다. false 면 그 시도를 멈추고 카메라 설정을 다시 읽는다
+  // (device_mismatch 면 자격 증명 없이). 비면 대조하지 않는다.
+  std::function<bool(const std::string& camera_id)> pre_connect_check;
 };
 
 class CameraSessionManager : public ILiveChannelControl {
@@ -104,6 +109,8 @@ class CameraSessionManager : public ILiveChannelControl {
   void weakAuth(const std::string& camera_id, const std::string& channel, const std::string& algorithm);
   void audit(auth::AuditEvent e);
   std::vector<std::pair<std::string, Target>> loadTargets(const std::string* only_id);
+  // 장치 대조를 별도 스레드에서 돌리고 끝나면 io 에서 다시 연다(mu_ 를 쥐고 부른다).
+  void startIdentityCheckLocked(const std::shared_ptr<Channel>& ch);
 
   db::Database& db_;
   nvr::store::EventIndex* events_;
@@ -112,6 +119,11 @@ class CameraSessionManager : public ILiveChannelControl {
   asio::io_context io_;
   std::unique_ptr<asio::executor_work_guard<asio::io_context::executor_type>> work_;
   std::vector<std::thread> threads_;
+  struct IdentityCheck {
+    std::shared_ptr<std::atomic<bool>> done;
+    std::jthread thread;
+  };
+  std::list<IdentityCheck> identity_checks_;  // mu_ — stop 이 기다린다
 
   std::shared_mutex sinks_mu_;
   std::vector<IFrameSink*> sinks_;

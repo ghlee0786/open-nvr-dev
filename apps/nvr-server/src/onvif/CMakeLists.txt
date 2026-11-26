@@ -5,3 +5,6 @@ find_package(pugixml CONFIG REQUIRED)
 
 nvr_server_module(onvif
   DEPS nvrsrv_db nvrsrv_api nvrsrv_rtsp nvrsrv_ingest nvrsrv_net kcrypto pugixml::pugixml httplib::httplib asio::asio)
+if(WIN32)
+  target_link_libraries(nvrsrv_onvif PUBLIC iphlpapi)  # identity_check.cpp arpMac(GetIpNetTable2)
+endif()
