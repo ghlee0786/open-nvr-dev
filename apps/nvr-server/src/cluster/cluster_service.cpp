@@ -283,9 +283,25 @@ void ClusterService::registerRoutes(api::ApiServer* peer_api) {
                         }));
   api_.route("GET", "/api/v1/cluster/conflicts", "cluster.manage", [this](const Request&, Response& res, const auth::Principal&) {
     json out = json::array();
+    // 비밀 열은 가린다 — cluster.manage 만으로 비밀번호 해시 · 토큰 · 카메라 비밀번호 봉투 · 보안 설정 값을 보이지 않게(R8.4)
+    static const std::set<std::string> kSecretCols = {"password_hash", "hash", "token_hash", "resume_hash", "password_enc"};
     for (auto r : db_.query("SELECT * FROM repl_conflicts ORDER BY detected_us DESC LIMIT 500")) {
       for (const char* c : {"pk", "json"})
         if (r[c].is_string()) r[c] = json::parse(r[c].get<std::string>(), nullptr, false);
+      bool masked = false;
+      if (r["json"].is_object()) {
+        for (auto& [k, v] : r["json"].items())
+          if (kSecretCols.count(k) && !v.is_null()) {
+            v = nullptr;
+            masked = true;
+          }
+        if (r.value("table", "") == "settings" && r["json"].contains("value") &&
+            db::Database::classify("settings", "upsert", r["json"]) == "security") {
+          r["json"]["value"] = nullptr;
+          masked = true;
+        }
+      }
+      if (masked) r["masked"] = true;
       out.push_back(std::move(r));
     }
     api::sendJson(res, 200, out);
@@ -588,7 +604,16 @@ void ClusterService::uploadTail(const ClusterConfig::Endpoint& from, const json&
       branch = h.value("start_seq", int64_t{-1});
     }
   }
-  if (branch < 0) return;
+  if (branch < 0) {
+    // 갈라졌는데 갈래점이 없다 — 꼬리를 말없이 덮지 않는다(R7.4): 스냅숏을 미루고 감사(같은 Active · epoch 에 한 번)
+    const std::string key = from.node_id + ":" + std::to_string(my_epoch);
+    if (branch_missing_ != key) {
+      branch_missing_ = key;
+      nvr::log::json({{"level", "critical"}, {"event", "cluster.conflict_branch_missing"}, {"from", from.node_id}, {"my_epoch", my_epoch}});
+      audit("cluster.conflict_branch_missing", "failed", "갈래점을 찾지 못해 스냅숏을 미룬다", {{"from", from.node_id}, {"my_epoch", my_epoch}});
+    }
+    throw std::runtime_error("갈래점을 찾지 못했다 — 꼬리를 덮지 않게 스냅숏을 미룬다");
+  }
   json tail = json::array();
   for (const auto& e : db_.oplogAfter(branch, kOplogMaxLimit))
     if (e.epoch <= my_epoch && e.origin.empty()) tail.push_back(e);
@@ -1165,6 +1190,9 @@ void ClusterService::applyForce() {
     vote_ = v;
   }
   forced_ = true;
+  // 강제 승격도 새 epoch 의 첫 항목으로 epoch_history 를 남긴다 — 돌아온 노드가 갈래점을 찾게(리뷰2 M1)
+  db_.setEpoch(std::max(db_.epoch(), e));
+  recordEpoch(db_, e, cfg_.node_id, db_.lastSeq(), "force", "");
   if (!setState(State::Active, e, "force")) {
     forced_ = false;
     return;
