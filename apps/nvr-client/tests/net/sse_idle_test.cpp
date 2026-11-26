@@ -2,6 +2,7 @@
 // 끊김으로 본다(연결이 열린 채 조용히 멈춘 서버 · 중간 장비에서 알람이 안 오는데 화면은 정상처럼 보이는 것을 막는다).
 #include <QElapsedTimer>
 #include <QSignalSpy>
+#include <QTest>
 #include <gtest/gtest.h>
 
 #include "net/sse_client.h"
