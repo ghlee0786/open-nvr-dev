@@ -1,10 +1,10 @@
 // 1판 데이터 폴더의 첫 시작(PRD R1.5 · R8.11, 작업 목록 A1): 1판 서버가 KEK 로 직접 감싸 두던 감사 키(keys/audit.key) ·
 // 미디어 티켓 키(cluster_state "media.ticket_key") · 카메라 비밀번호(AAD "nvr-cred|<id>")를 nvr-server 가 node_keys · CK
 // 봉투로 옮기고 옛 파일 · 행을 지운다. 1판 체인은 그대로 검증되고, 다시 감싼 비밀번호로 카메라(RTSP 인증)가 붙는다.
-// 1판 폴더는 시험 프로세스가 1판 서버와 같은 방법으로 만든다 — 개발 빌드는 1판 그대로(옛 어댑터 openOrCreate 의
-// 패스프레이즈 KEK · keys/kek.bin), 시험 모드가 없는 빌드는 서버가 쓸 플랫폼 KWK 공급자로 KEK 를 만든다.
+// 1판 폴더는 시험 프로세스가 서버가 열 공급자로 KEK 를 만든다 — 개발 빌드는 시험 모드 패스프레이즈(test-passphrase),
+// 시험 모드가 없는 빌드는 플랫폼 KWK 공급자.
 #if defined(_MSC_VER)
-#pragma warning(disable : 4996)  // 1판의 옛 API(KeyStore::openOrCreate · AuditLog(Database&, key))로 1판 폴더를 만든다
+#pragma warning(disable : 4996)  // 1판의 옛 API(AuditLog(Database&, key))로 1판 폴더를 만든다
 #elif defined(__GNUC__)
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #endif
@@ -71,12 +71,12 @@ TEST(NodeKeysMigration, LegacyDataDirMovesNodeKeysAndCameraStillConnects) {
     nvrdb->localSet("node.uuid", node_uuid);
     std::unique_ptr<nvr::store::IKwkProvider> provider;  // KeyStore 보다 오래 산다
     std::unique_ptr<nvr::store::KeyStore> ks;
-    if (app::insecureDevBuild()) {
-      ks = nvr::store::KeyStore::openOrCreate(data / "keys" / "kek.bin", kTestPassphrase, 1000);
-    } else {
-      provider = app::makePlatformKwkProvider();
-      ks = nvr::store::KeyStore::open(data, *provider, node_uuid);
-    }
+#ifdef NVR_INSECURE_DEV
+    provider = nvr::store::makeTestKwkProvider(kTestPassphrase);
+#else
+    provider = app::makePlatformKwkProvider();
+#endif
+    ks = nvr::store::KeyStore::open(data, *provider, node_uuid);
     {
       nvr::server::auth::AuditLog audit(*nvrdb, audit_key);
       for (int i = 0; i < 3; ++i) audit.write("", "admin", "camera.update", "cam-" + std::to_string(i), "", "127.0.0.1");

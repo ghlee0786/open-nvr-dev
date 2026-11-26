@@ -59,12 +59,6 @@ std::unique_ptr<IKwkProvider> makeSystemdKwkProvider();
 std::unique_ptr<IKwkProvider> makeTestKwkProvider(std::string passphrase);
 #endif
 
-namespace detail {
-// 패스프레이즈 KWK 공급자(이름 "test-passphrase"). 옛 openOrCreate 어댑터와 makeTestKwkProvider 가 같이 쓴다 —
-// 어댑터를 지울 때(c38) kwk_test.cpp 로 옮긴다.
-std::unique_ptr<IKwkProvider> makePassphraseKwkProvider(std::string passphrase, uint32_t iterations);
-}  // namespace detail
-
 // ---------------------------------------------------------------- KeyStore
 
 enum class DekScope { Rec, Clip };
@@ -120,12 +114,6 @@ class KeyStore {
                                            const std::filesystem::path& escrow_file, std::string_view recovery_passphrase,
                                            const std::filesystem::path& backup_file);
 
-  // 옛 API(c38 까지): kek_bin 의 폴더를 keys 폴더로 쓰고 패스프레이즈 KWK 로 연다. kek_bin 에는 kek-<id>.bin 과 같은
-  // 내용을 두고, keys.db 없이 kek_bin 만 있으면 그 KEK 를 들여온다(1판처럼 kek.bin 을 복사해 KEK 를 나눠 쓰는 경우).
-  [[deprecated("KeyStore::open(data_dir, IKwkProvider&, node_uuid) 를 쓴다")]]
-  static std::unique_ptr<KeyStore> openOrCreate(const std::filesystem::path& kek_bin, std::string_view passphrase,
-                                                uint32_t iterations = 600000);
-
   ~KeyStore();
   KeyStore(const KeyStore&) = delete;
   KeyStore& operator=(const KeyStore&) = delete;
@@ -180,10 +168,9 @@ class KeyStore {
   friend class KeyRing;
   struct Impl;
   explicit KeyStore(std::unique_ptr<Impl> impl);
-  // node_uuid 가 비면 keys.db 의 값(없으면 새로 만든다). import_kek 는 옛 어댑터의 kek.bin(keys.db 가 없을 때 들여온다).
+  // node_uuid 가 비면 keys.db 의 값(없으면 새로 만든다).
   static std::unique_ptr<KeyStore> openKeysDir(const std::filesystem::path& keys_dir, IKwkProvider& provider,
-                                               const std::string& node_uuid, bool allow_test_passphrase,
-                                               const std::filesystem::path& import_kek = {});
+                                               const std::string& node_uuid);
 
   std::unique_ptr<Impl> impl_;
 };

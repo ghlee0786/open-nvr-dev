@@ -155,3 +155,60 @@ put('media_framing', 'c2s_open_ping_close_chunked.bin',
     bytes([1, 7]) + open_live + msg(30, 0, b'') + msg(13, 1001, b'{"reason":"bye"}'))
 put('media_framing', 's2c_frames.bin', bytes([2, 0]) + msg(20, 1001, b'{"codec":"h264","width":1280,"height":720}') +
     msg(21, 1001, frame_meta + annexb) + msg(21, 1001, frame_times + annexb, flags=1) + msg(22, 1001, b'{}'))
+
+
+# ---------------------------------------------------------------- Media HELLO · OPEN 제어 JSON: [인증 뒤 여부] [조각 크기] 스트림
+put('media_request', 'preauth_hello_ticket.bin',
+    bytes([0, 0]) + msg(1, 0, b'{"proto":1,"ticket":"eyJ1IjoidTEifQ.c2ln","client":"nvr-client/1.0"}'))
+put('media_request', 'preauth_hello_token_chunked.bin', bytes([0, 5]) + msg(1, 0, b'{"proto":1,"token":"eyJhbGciOi.x.y"}'))
+put('media_request', 'open_live_playback.bin', bytes([1, 0]) +
+    msg(10, 1, b'{"camera":"cam-1","stream":"auto","prefetch":true,"tile_px":{"w":640,"h":360},"ticket":"a.b"}') +
+    msg(10, 2, b'{"camera":"cam-2","stream":"main"}') +
+    msg(11, 3, b'{"cameras":["cam-1","cam-2"],"start_us":1792800000000000,"speed":2.0,"tickets":{"cam-1":"a.b"}}'))
+
+# ---------------------------------------------------------------- 미디어 티켓: [0 문자열 그대로 · 1 본문을 시험 키로 서명] …
+# 시험 키는 fuzz.cpp 의 kKey 와 같은 고정 값(비밀 아님). HMAC 은 씨앗을 만들 때만 파이썬으로 계산한다.
+import base64
+import hashlib
+import hmac
+
+ticket_key = b'nvr-fuzz-ticket-key-not-a-secret'
+now_us = 1792800000000000
+
+
+def b64url(b):
+    return base64.urlsafe_b64encode(b).rstrip(b'=')
+
+
+def body(exp, sid='s-1', rv=7):
+    s = '{"u":"u-1","cam":"cam-1","ops":3,"from":1792700000000000,"to":1792800000000000,"exp":%d' % exp
+    if sid is not None:
+        s += ',"sid":"%s"' % sid
+    if rv is not None:
+        s += ',"rv":%d' % rv
+    return (s + '}').encode()
+
+
+def signed(b):
+    head = b64url(b)
+    return head + b'.' + b64url(hmac.new(ticket_key, head, hashlib.sha256).digest())
+
+
+put('media_ticket', 'signed_ok.bin', bytes([0]) + signed(body(now_us + 60000000)))
+put('media_ticket', 'signed_expired.bin', bytes([0]) + signed(body(now_us - 1)))
+put('media_ticket', 'bad_signature.bin', bytes([0]) + signed(body(now_us + 60000000))[:-2] + b'AA')
+put('media_ticket', 'body_ok.bin', bytes([1]) + body(now_us + 60000000))
+put('media_ticket', 'body_no_sid_no_rv.bin', bytes([1]) + body(now_us + 60000000, sid=None, rv=None))
+put('media_ticket', 'body_wrong_types.bin', bytes([1]) + b'{"u":1,"cam":"c","ops":-1,"from":"x","to":0,"exp":0,"sid":"s"}')
+
+# ---------------------------------------------------------------- REST DTO: [0 LoginRequest · 1 Camera · 2 User · 3 RoleProfile] 본문
+put('rest_dto', 'login.json', bytes([0]) + b'{"user":"admin","password":"pw","force":true}')
+put('rest_dto', 'camera.json', bytes([1]) + (
+    b'{"name":"cam 1","host":"10.0.0.5","http_port":80,"enabled":true,"username":"u","password":"p",'
+    b'"media_profiles":[{"token":"p0","codec":"h264","width":1920,"height":1080,"fps":30.0}],'
+    b'"recording":{"mode":"continuous","retention_days":30,"dual_record":false},'
+    b'"credential_hosts":["10.0.0.5"],"capabilities":{"ptz":true},"max_sessions":null}'))
+put('rest_dto', 'user.json', bytes([2]) + b'{"username":"kim","display_name":"Kim","roles":["r-1"],"enabled":true,"password":"x"}')
+put('rest_dto', 'role.json', bytes([3]) + (
+    b'{"name":"op","global":["live"],"camera_rules":[{"scope":"camera","target":"cam-1","perms":["live"]}],'
+    b'"playback_limit_hours":24,"ptz_priority":60,"allowed_ips":["10.0.0.0/8"]}'))
