@@ -63,7 +63,7 @@ std::optional<std::string> arpMac(const std::string& ipv4) {
 #endif
 }
 
-ObservedIdentity lookupIdentity(const std::string& host, const DeviceIdentity& want) {
+ObservedIdentity lookupIdentity(const std::string& host, const StoredIdentity& want) {
   ObservedIdentity got;
   if (host.empty() || host.find_first_not_of("0123456789.") != std::string::npos) return got;  // IPv4 만
   if (!want.endpoint_ref.empty()) got.endpoint_ref = probeEndpointRef(host, kEprLookupMs);
@@ -76,7 +76,7 @@ IdentityGate::IdentityGate(Options o) : o_(std::move(o)) {
   if (!o_.now_us) o_.now_us = [] { return nvr::nowUs(); };
 }
 
-IdentityVerdict IdentityGate::check(const std::string& camera_id, const std::string& host, const DeviceIdentity& want) {
+IdentityVerdict IdentityGate::check(const std::string& camera_id, const std::string& host, const StoredIdentity& want) {
   IdentityVerdict v;
   if (want.endpoint_ref.empty() && want.mac.empty()) return v;  // 견줄 지문이 없다
   {

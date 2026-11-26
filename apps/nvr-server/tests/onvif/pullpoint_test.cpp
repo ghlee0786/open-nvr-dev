@@ -565,7 +565,7 @@ TEST_F(PullPointManagerTest, ReconnectChecksEndpointRefBeforeSendingCredentials)
   Sink sink;
   mgr.setEventSink(sink.eventFn());
   std::optional<std::string> reply = "urn:uuid:new";
-  mgr.setIdentityGateOptions({.lookup = [&](const std::string&, const onvif::DeviceIdentity&) {
+  mgr.setIdentityGateOptions({.lookup = [&](const std::string&, const onvif::StoredIdentity&) {
     return onvif::ObservedIdentity{reply, std::nullopt};
   }});
   auto opts = shortOptions();
@@ -600,7 +600,7 @@ TEST_F(PullPointManagerTest, MismatchRecordingFailureStillWithholdsCredentials) 
     ++sink_calls;
     throw std::runtime_error("events.db 쓰기 실패");
   });
-  mgr.setIdentityGateOptions({.lookup = [](const std::string&, const onvif::DeviceIdentity&) {
+  mgr.setIdentityGateOptions({.lookup = [](const std::string&, const onvif::StoredIdentity&) {
     return onvif::ObservedIdentity{"urn:uuid:new", std::nullopt};
   }});
   auto opts = shortOptions();

@@ -24,7 +24,7 @@ struct FakeLookup {
   int calls = 0;
   ObservedIdentity reply;
   IdentityGate::Lookup fn() {
-    return [this](const std::string&, const DeviceIdentity&) {
+    return [this](const std::string&, const StoredIdentity&) {
       ++calls;
       return reply;
     };
@@ -91,7 +91,7 @@ TEST(IdentityGate, ChangedEndpointRefIsMismatchButMacDifferenceIsNot) {
   l.reply = {"urn:uuid:same", "00-1A-2B-3C-4D-5F"};
   EXPECT_EQ(gate.check("c5", "10.0.0.9", {"urn:uuid:same", "00:1a:2b:3c:4d:5e"}).kind, Kind::Ok);
   // 조회가 던지면 얻지 못한 것과 같다
-  IdentityGate throwing({.lookup = [](const std::string&, const DeviceIdentity&) -> ObservedIdentity {
+  IdentityGate throwing({.lookup = [](const std::string&, const StoredIdentity&) -> ObservedIdentity {
     throw std::runtime_error("조회 실패");
   }});
   EXPECT_EQ(throwing.check("c6", "10.0.0.10", {"urn:uuid:x", ""}).kind, Kind::Unverified);
