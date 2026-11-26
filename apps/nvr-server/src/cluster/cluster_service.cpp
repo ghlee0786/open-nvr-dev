@@ -214,15 +214,18 @@ void ClusterService::registerRoutes(api::ApiServer* peer_api) {
     if (const int64_t base = db_.oplogBaseSeq(); after < base)
       return api::sendError(res, 410, "oplog_truncated", "요청한 위치가 oplog 보존 구간 밖이다 — 스냅숏을 받는다",
                             {{"base_seq", base}});
+    // 받는 쪽이 적용한 끝(acked) — after 는 갈라짐 확인으로 하나 앞일 수 있다(리뷰2 M1). 확인 · 기다림은 큰 쪽으로.
+    const int64_t applied =
+        std::max(after, req.has_param("acked") ? std::stoll(req.get_param_value("acked")) : int64_t{0});
     {
       std::lock_guard lk(mu_);
       for (size_t i = 0; i < cfg_.peers.size() && i < peers_.size(); ++i)
-        if (cfg_.peers[i].node_id == from) peers_[i].acked_seq = std::max(peers_[i].acked_seq, after);
+        if (cfg_.peers[i].node_id == from) peers_[i].acked_seq = std::max(peers_[i].acked_seq, applied);
     }
     ack_cv_.notify_all();
-    if (wait_ms > 0 && db_.lastSeq() <= after) {
+    if (wait_ms > 0 && db_.lastSeq() <= applied) {
       std::unique_lock lk(oplog_mu_);
-      oplog_cv_.wait_for(lk, std::chrono::milliseconds(wait_ms), [&] { return oplog_closing_ || db_.lastSeq() > after; });
+      oplog_cv_.wait_for(lk, std::chrono::milliseconds(wait_ms), [&] { return oplog_closing_ || db_.lastSeq() > applied; });
     }
     // last_seq 를 먼저 읽는다 — 항목이 비었는데 last_seq 가 after 보다 크면 받는 쪽이 "구멍"으로 볼 수 있게.
     int64_t last = db_.lastSeq();
@@ -935,6 +938,7 @@ void ClusterService::replicateFrom(const ClusterConfig::Endpoint& from, int64_t 
       const auto reply = peerRequest(cfg_.tls, from.url, from.node_id, "GET",
                                      "/api/v1/cluster/oplog?after=" + std::to_string(after) +
                                          "&limit=" + std::to_string(kOplogPage) +
+                                         "&acked=" + std::to_string(db_.lastSeq()) +
                                          "&wait_ms=" + std::to_string(std::min(cfg_.heartbeat_ms / 2, 1000)),
                                      {}, cfg_.heartbeat_ms, kBulkTimeoutMs);
       if (reply.status == 410) {
