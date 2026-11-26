@@ -91,7 +91,6 @@ class Gate {
   std::string url() const { return httpsUrl(port_); }
 
   std::atomic<bool> cut{false};
-  std::atomic<bool> stall{false};  // 이어 주되 바이트를 넘기지 않는다(멈춘 상대)
 
  private:
   using Sock = std::shared_ptr<asio::ip::tcp::socket>;
@@ -125,7 +124,6 @@ class Gate {
     for (;;) {
       const size_t n = from->read_some(asio::buffer(buf), ec);
       if (ec || cut || stopping_) break;
-      if (stall) continue;
       asio::write(*to, asio::buffer(buf.data(), n), ec);
       if (ec) break;
     }
@@ -1780,25 +1778,17 @@ TEST_F(ClusterTest, AuthSecurityWritesReplicateWithoutHoldingDbLock) {
   EXPECT_TRUE(witness_.holds().empty());  // 모두 Standby 확인으로 끝났다(보관함에 가지 않았다)
 }
 
-// 카드 A(C6 리뷰2 MINOR): 반동기의 증인 보관함 요청은 replication_timeout_ms 의 남은 시간 안에서만 기다린다 — 확인을
-// 오래 기다린 뒤 증인이 멈춰 있어도 전체가 상한(2초)을 넘기지 않고 504(ReplicationPending). 바꾸기 전에는 남은 시간과
-// 상관없이 증인 요청 시간 초과(최소 1초)를 다 기다렸다.
-TEST_F(ClusterTest, GateWitnessRequestStaysWithinReplicationTimeout) {
-  tweak_ = [](cluster::ClusterConfig& c) {
-    c.ack_wait_ms = 1700;
-    c.replication_timeout_ms = 2000;
-  };
-  ASSERT_NO_FATAL_FAILURE(makeNodes());
-  ASSERT_TRUE(waitSynced());
-  to_a_->cut = true;   // B 가 당기지 못한다 — 확인 없음(하트비트는 A→B 로 와서 확인을 기다리는 쪽으로 간다)
-  wa_->stall = true;   // 증인은 받기만 하고 답하지 않는다
-  const auto t0 = std::chrono::steady_clock::now();
-  EXPECT_THROW(a_.db->upsert("roles", {{"id", "role-deadline"}, {"name", "마감"}}), db::ReplicationPending);
-  const auto took = std::chrono::steady_clock::now() - t0;
-  // 상한 2초 + 여유(바꾸기 전은 1.7초 + 증인 1초 이상 = 2.7초 이상)
-  EXPECT_LT(took, std::chrono::milliseconds(2400)) << std::chrono::duration_cast<std::chrono::milliseconds>(took).count();
-  wa_->stall = false;
-  to_a_->cut = false;
+// 카드 A(C6 리뷰2 MINOR): 반동기의 증인 보관함 요청은 replication_timeout_ms 의 남은 시간만 기다린다 — 게이트가 증인
+// 요청에 넘기는 시간 초과 값을 잰다(벽시계 없이). 남은 시간이 없으면 요청하지 않는다(0), 1ms 미만은 1ms 로.
+TEST(ClusterGate, WitnessHoldTimeoutIsRemainingTime) {
+  using std::chrono::milliseconds;
+  using std::chrono::microseconds;
+  EXPECT_EQ(cluster::ClusterService::holdTimeoutMs(milliseconds(300)), 300);
+  EXPECT_EQ(cluster::ClusterService::holdTimeoutMs(milliseconds(1999)), 1999);
+  EXPECT_EQ(cluster::ClusterService::holdTimeoutMs(microseconds(1500)), 2);  // 올림 — 마감을 넘기지 않게 남은 만큼
+  EXPECT_EQ(cluster::ClusterService::holdTimeoutMs(microseconds(400)), 1);
+  EXPECT_EQ(cluster::ClusterService::holdTimeoutMs(milliseconds(0)), 0);
+  EXPECT_EQ(cluster::ClusterService::holdTimeoutMs(milliseconds(-5)), 0);
 }
 
 }  // namespace
