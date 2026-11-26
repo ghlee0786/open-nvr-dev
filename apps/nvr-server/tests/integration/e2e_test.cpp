@@ -340,6 +340,7 @@ TEST(EndToEndLong, DISABLED_LongRecordingPlaysBackAndExportsWithKbkdfFiles) {
     ASSERT_EQ(frames.size(), 10u) << "at " << at;
     EXPECT_TRUE(frames.front().key());
     EXPECT_LE(frames.front().ts_us, at);
+    EXPECT_GT(frames.front().ts_us, at - 2 * kSec) << "at " << at;  // GOP 1초 — start_us 를 무시하고 처음부터 보내면 실패
     mc.send(proto::MsgType::Close, {{"stream_id", sid}});
     ++sid;
   }
