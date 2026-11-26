@@ -390,6 +390,23 @@ QWidget* MainWindow::openToolWindow(const QString& id) {
   return t.window;
 }
 
+void MainWindow::dropBuiltPages() {
+  for (SettingsPage& s : settings_) {
+    if (!s.widget) continue;
+    settings_stack_->removeWidget(s.widget);
+    s.widget->deleteLater();
+    s.widget = nullptr;
+  }
+  current_settings_.clear();
+  for (auto& [id, t] : tools_) {
+    if (!t.window) continue;
+    t.window->hide();
+    t.window->deleteLater();
+    t.window = nullptr;
+  }
+  rebuildSettingsNav();
+}
+
 QWidget* MainWindow::toolWindow(const QString& id) const {
   auto it = tools_.find(id);
   return it != tools_.end() ? it->second.window : nullptr;

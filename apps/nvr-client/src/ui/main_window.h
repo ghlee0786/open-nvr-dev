@@ -67,6 +67,9 @@ class MainWindow : public QMainWindow {
   // 띄워 앞으로 가져온다. 모르는 id 면 nullptr.
   QWidget* openToolWindow(const QString& id);
   QWidget* toolWindow(const QString& id) const;
+  // 로그아웃(spare 16) — 만든 설정 페이지 · 도구 창을 모두 버린다(목록 · 메뉴 자리는 그대로). 다음에 열 때 공장으로 새로 만들어
+  // 그때 사용자의 권한으로 읽는다 — 앞 사용자의 목록 · 결과가 남지 않게. 작업 공간 페이지는 공장이 없어 대상이 아니다.
+  void dropBuiltPages();
 
  signals:
   void workspaceChanged(nvr::client::Workspace w);
