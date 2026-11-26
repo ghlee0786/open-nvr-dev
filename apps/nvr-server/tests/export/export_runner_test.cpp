@@ -1,5 +1,6 @@
 // 내보내기 작업의 요청 검사 · 계획 · 상태 기계(PRD R16 · E3-5) — 녹화 색인에 세그먼트 행만 넣고 ExportRunner 를 직접 부른다.
 #include <gtest/gtest.h>
+#include <kcrypto/kcrypto.h>
 
 #include <functional>
 
@@ -24,6 +25,7 @@ const std::string kCamB = "bbbbbbbb-0000-4000-8000-00000000000b";  // EXPORT 없
 class ExportRunnerTest : public ::testing::Test {
  protected:
   void SetUp() override {
+    ASSERT_EQ(kc_init(), KC_OK);  // 감사 체인(HMAC)이 암호 모듈을 쓴다
     db_ = db::Database::open(dir_.path() / "nvr.db");
     perms_ = std::make_unique<auth::PermissionEvaluator>(*db_);
     index_ = store::RecIndex::open(dir_.path() / "recindex.db");
