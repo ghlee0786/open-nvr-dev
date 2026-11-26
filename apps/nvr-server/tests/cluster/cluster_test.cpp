@@ -194,6 +194,7 @@ struct Node {
   std::vector<std::string> audits;
   auth::AuditEvent force_audit;
   std::function<json()> camera_sessions;  // 하트비트 camera_sessions(정하면 up 이 클러스터에 건다)
+  std::function<json()> node_load;        // 하트비트 · status 의 cameras · live_relay(정하면 up 이 건다)
 
   // 띄울 때마다 상태 변화 횟수 · 감사를 새로 센다(다시 띄운 노드의 시험).
   void up() {
@@ -215,6 +216,7 @@ struct Node {
       if (e.action == "cluster.force_active") force_audit = e;
     };
     if (camera_sessions) cluster->camera_sessions = camera_sessions;
+    if (node_load) cluster->node_load = node_load;
     ASSERT_TRUE(api->start("127.0.0.1", port));
     cluster->start();
     ASSERT_TRUE(peer_api->start("127.0.0.1", peer_port));
@@ -495,6 +497,36 @@ TEST_F(ClusterTest, HeartbeatCarriesCameraSessionsAndPeersSumThem) {
   to_a_->cut = true;  // B 가 A 의 하트비트를 못 받는다
   ASSERT_TRUE(waitFor([&] { return b_.cluster->peerCameraSessions("cam-1", 1'000'000) == 0; }));
   EXPECT_EQ(b_.cluster->peerCameraSessions("cam-1", 600'000'000), 2);  // 끊긴 노드의 남은 세션으로는 아직 센다
+}
+
+// S14 이중화 상태 화면(U-019 S14a) — GET /cluster/status 는 자기 · 피어의 역할을 role 로(state 와 같은 값), 임대 길이
+// lease_ms, 노드별 녹화 카메라 수 · 라이브 중계 수(피어 것은 하트비트로), 피어 하트비트 왕복 · 연속 실패를 낸다.
+TEST_F(ClusterTest, StatusCarriesRoleLeaseLoadAndHeartbeatHealth) {
+  a_.node_load = [] { return json{{"cameras", 3}, {"live_relay", 1}}; };
+  b_.node_load = [] { return json{{"cameras", 2}, {"live_relay", 0}}; };
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitFor([&] {
+    const auto s = a_.cluster->status();
+    return s["peers"][0].value("role", "") == "standby" && s["peers"][0].value("cameras", -1) == 2;
+  }));
+  const json s = a_.cluster->status();
+  EXPECT_EQ(s["role"], "active");
+  EXPECT_EQ(s["role"], s["state"]);
+  EXPECT_EQ(s["lease_ms"], a_.cfg.lease_ms);
+  EXPECT_EQ(s["cameras"], 3);
+  EXPECT_EQ(s["live_relay"], 1);
+  const json& peer = s["peers"][0];
+  EXPECT_EQ(peer["role"], peer["state"]);
+  EXPECT_EQ(peer["live_relay"], 0);
+  EXPECT_GE(peer["heartbeat_rtt_ms"].get<double>(), 0.0);
+  EXPECT_EQ(peer["heartbeat_failures"], 0);
+  // 피어의 수(B 2 · 0)는 B 의 하트비트로 왔다 — B 쪽에서 본 A 도 같다
+  ASSERT_TRUE(waitFor([&] { return b_.cluster->status()["peers"][0].value("live_relay", -1) == 1; }));
+  EXPECT_EQ(b_.cluster->status()["peers"][0]["cameras"], 3);
+
+  to_b_->cut = true;  // A 가 B 의 하트비트를 못 받는다 — 연속 실패가 쌓이고 역할은 모름
+  ASSERT_TRUE(waitFor([&] { return a_.cluster->status()["peers"][0].value("heartbeat_failures", 0) >= 2; }));
+  EXPECT_EQ(a_.cluster->status()["peers"][0]["role"], "unknown");
 }
 
 TEST_F(ClusterTest, NodesReportRoles) {

@@ -364,9 +364,11 @@ TEST(SessionLimitPeers, PeerSessionsRaiseObservedLimitAndSessionCounts) {
     return id == cam && max_age_us <= 3'000'000 ? 2 : 0;  // 올리기는 살아 있는 피어(3초 안)만 묻는다
   });
   EXPECT_EQ(mgr.sessionCounts(), json::object());
+  EXPECT_EQ(mgr.channelCounts(), json({{"cameras", 0}, {"live_relay", 0}}));
   mgr.setRecordingAllowed(true);
   mgr.start();
   ASSERT_TRUE(waitUntil([&] { return observed(env, cam) == 3; }, 30s)) << observed(env, cam);
   EXPECT_EQ(mgr.sessionCounts(), json({{cam, 1}}));
+  EXPECT_EQ(mgr.channelCounts(), json({{"cameras", 1}, {"live_relay", 0}}));  // 이중화 화면의 노드 녹화 수(S14a)
   mgr.stop();
 }
