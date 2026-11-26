@@ -109,6 +109,7 @@ std::optional<Scope> parentScope(Scope s) {
     case Scope::Playback: return Scope::Global;
     case Scope::Alarm: return Scope::Global;
     case Scope::GridEdit: return Scope::Global;
+    case Scope::Settings: return Scope::Global;
   }
   return Scope::Global;
 }

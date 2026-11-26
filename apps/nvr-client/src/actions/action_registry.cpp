@@ -53,6 +53,7 @@ QString scopeName(Scope scope) {
     case Scope::Ptz: return QStringLiteral("PTZ");
     case Scope::Alarm: return QStringLiteral("알람");
     case Scope::GridEdit: return QStringLiteral("그리드 편집");
+    case Scope::Settings: return QStringLiteral("설정");
   }
   return {};
 }
@@ -332,6 +333,8 @@ QList<QPair<QString, QList<ActionDef>>> ActionRegistry::groupedByScope() const {
   }
   return out;
 }
+
+QAction* ActionRegistry::unhandledAction(QKeyCombination) const { return nullptr; }
 
 void registerDefaults(ActionRegistry& r) {
   const auto add = [&r](const QString& id, const QString& name, const QKeySequence& key, Scope scope) {
