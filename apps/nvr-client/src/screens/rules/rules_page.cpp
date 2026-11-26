@@ -482,6 +482,7 @@ QWidget* RulesPage::buildBands() {
   error_text_ = label(QString(), errs, m::kTextSm);
   error_text_->setObjectName(QStringLiteral("S19-errors-text"));
   error_text_->setWordWrap(true);
+  error_text_->setTextFormat(Qt::PlainText);  // 서버 400 글이 든다
   erow->addWidget(error_text_, 1);
   col->addWidget(errs);
 
