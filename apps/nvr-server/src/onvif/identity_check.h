@@ -1,6 +1,7 @@
 #pragma once
 // 재연결 앞 인증 없는 장치 대조(PRD R15 ③ · P3a). RTSP · PullPoint 가 자격 증명을 보내기 전에 저장된 EPR · MAC 을 인증 없이
-// 얻은 값(유니캐스트 WS-Discovery Probe · ARP 표)과 견준다. 다르면 자격 증명을 보내지 않는다(device_mismatch). 하나도 얻지
+// 얻은 값(유니캐스트 WS-Discovery Probe · ARP 표)과 견준다. EPR 이 다르면 자격 증명을 보내지 않는다(device_mismatch). MAC 은
+// 같으면 확인으로 칠 뿐 달라도 막지 않는다(저장값은 카메라가 알린 NIC, ARP 는 관측값 — 출처가 달라 정상 카메라도 다를 수 있다). 하나도 얻지
 // 못하면 연결은 하되(가용성 우선) 「확인 못함」을 카메라마다 1시간에 한 번 알린다. 성공한 대조는 5분 동안 다시 묻지 않는다
 // (빠른 재연결 R3.4-1 을 늦추지 않게).
 #include <cstdint>

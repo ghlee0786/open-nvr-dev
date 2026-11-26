@@ -165,7 +165,13 @@ void PullPointSubscriber::run(std::stop_token st) {
 
   // 장치가 바뀌었으면 자격 증명을 보내지 않고 멈춘다(R15 ③) — 관리자가 확인할 때까지 reconcile 이 다시 띄우지 않는다.
   auto identityOk = [&] {
-    if (!target_.pre_check || target_.pre_check()) return true;
+    bool ok = false;
+    try {  // 진입점 — 예외는 자격 증명을 보내지 않는 쪽으로(리뷰 ed99 A2)
+      ok = !target_.pre_check || target_.pre_check();
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "warn"}, {"event", "camera.identity_check_failed"}, {"camera_id", target_.camera_id}, {"error", e.what()}});
+    }
+    if (ok) return true;
     abandoned_ = true;
     setState("stopped", "identity_mismatch");
     return false;

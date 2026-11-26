@@ -8,6 +8,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 
 #include "../record/record_env.h"
@@ -632,5 +633,26 @@ TEST(Ingest, PreConnectCheckGatesEveryCredentialedAttempt) {
 
   allow = true;
   ASSERT_TRUE(waitUntil([&] { return cam_srv.withAuth() >= 1; }, 30s)) << channel(mgr, cam, "record").dump(1);
+  mgr.stop();
+}
+
+// 리뷰 ed99 A2: 대조가 던져도(감사 · sqlite 오류) 수집 스레드가 프로세스를 끝내지 않고 그 시도는 자격 증명 없이 멈춘다.
+TEST(Ingest, PreConnectCheckExceptionWithholdsCredentials) {
+  AuthCountingRtsp cam_srv;
+  Env env;
+  env.addCamera(cam_srv.url(), cam_srv.url(), [](nvr::dto::Camera& c) { c.username = "viewer"; });
+  std::atomic<int> checks{0};
+  IngestOptions o{nullptr, 1, {}};
+  o.backoff_scale = 0.01;
+  o.pre_connect_check = [&](const std::string&) -> bool {
+    ++checks;
+    throw std::runtime_error("audit.db: 쓰기 실패");
+  };
+  CameraSessionManager mgr(*env.nvrdb, env.index.get(), o);
+  mgr.setRecordingAllowed(true);
+  mgr.start();
+  ASSERT_TRUE(waitUntil([&] { return checks >= 2; }, 20s));
+  EXPECT_EQ(cam_srv.withAuth(), 0);
+  EXPECT_EQ(cam_srv.requests(), 0);
   mgr.stop();
 }

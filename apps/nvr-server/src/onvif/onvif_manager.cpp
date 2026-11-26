@@ -197,13 +197,26 @@ void OnvifManager::emitEvent(const nvr::dto::Event& in) {
 }
 
 bool OnvifManager::preConnectCheck(const std::string& id) {
-  auto cam = db::CameraRepo(db_).get(id);
-  if (!cam) return false;
-  if (cam->identity_state == "device_mismatch") return false;
-  const auto v = gate_->check(id, cam->host, {cam->endpoint_ref, cam->mac});
+  // 수집 · 구독기 스레드의 진입점이다 — 예외로 프로세스를 끝내지 않는다. 판정 · 기록이 실패하면 자격 증명을 보내지 않는 쪽
+  // (false + 경고)으로 끝낸다(리뷰 ed99 A2). 조회(네트워크) 실패는 대조 쪽이 「얻지 못함」(Unverified)으로 다룬다.
+  IdentityVerdict v;
+  std::optional<nvr::dto::Camera> cam;
+  try {
+    cam = db::CameraRepo(db_).get(id);
+    if (!cam || cam->identity_state == "device_mismatch") return false;
+    v = gate_->check(id, cam->host, {cam->endpoint_ref, cam->mac});
+  } catch (const std::exception& e) {
+    nvr::log::json({{"level", "warn"}, {"event", "camera.identity_check_failed"}, {"camera_id", id}, {"error", e.what()}});
+    return false;
+  }
   if (v.kind == IdentityVerdict::Kind::Mismatch) {
     // 수집 스레드 · 구독기 스레드에서 오므로 구독기는 여기서 소멸시키지 않는다 — device_mismatch 를 본 reconcile 이 놓는다.
-    markIdentityMismatch(*cam, {{"field", v.field}, {"expected", v.expected}, {"got", v.got}, {"stage", "reconnect"}}, false);
+    // 기록(DB · 감사 · 이벤트)이 실패해도 자격 증명은 보내지 않는다.
+    try {
+      markIdentityMismatch(*cam, {{"field", v.field}, {"expected", v.expected}, {"got", v.got}, {"stage", "reconnect"}}, false);
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "warn"}, {"event", "camera.identity_check_failed"}, {"camera_id", id}, {"error", e.what()}});
+    }
     return false;
   }
   if (v.kind == IdentityVerdict::Kind::Unverified && v.report) {
@@ -213,7 +226,11 @@ bool OnvifManager::preConnectCheck(const std::string& id) {
     ev.type = "camera.identity_unverified";
     ev.severity = 1;
     ev.data = {{"stage", "reconnect"}};
-    emitEvent(ev);
+    try {
+      emitEvent(ev);
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "warn"}, {"event", "camera.identity_check_failed"}, {"camera_id", id}, {"error", e.what()}});
+    }
   }
   return true;
 }

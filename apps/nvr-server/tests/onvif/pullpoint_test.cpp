@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 
 #include <pugixml.hpp>
@@ -586,4 +587,29 @@ TEST_F(PullPointManagerTest, ReconnectChecksEndpointRefBeforeSendingCredentials)
   ASSERT_TRUE(nvr::test::waitUntil([&] { return mgr.eventStatus(silent)["state"] == "subscribed"; }, 30s));
   ASSERT_EQ(sink.ofType("camera.identity_unverified").size(), 1u);
   EXPECT_EQ(sink.ofType("camera.identity_unverified")[0].camera_id, silent);
+}
+
+// 리뷰 ed99 A2: 불일치 기록(감사 · 이벤트)이 던져도 구독기 스레드가 프로세스를 끝내지 않고 자격 증명도 보내지 않는다.
+TEST_F(PullPointManagerTest, MismatchRecordingFailureStillWithholdsCredentials) {
+  FakeEventDevice dev;
+  auto id = addCamera(dev.eventsUrl(), true);
+  db::CameraRepo(*db_).updateFields(id, {{"endpoint_ref", "urn:uuid:old"}});
+  onvif::OnvifManager mgr(*db_, nullptr);
+  std::atomic<int> sink_calls{0};
+  mgr.setEventSink([&](const dto::Event&) {
+    ++sink_calls;
+    throw std::runtime_error("events.db 쓰기 실패");
+  });
+  mgr.setIdentityGateOptions({.lookup = [](const std::string&, const onvif::DeviceIdentity&) {
+    return onvif::ObservedIdentity{"urn:uuid:new", std::nullopt};
+  }});
+  auto opts = shortOptions();
+  opts.reconcile_interval = 1h;
+  mgr.setPullPointOptions(opts);
+  mgr.startupCheck();
+  mgr.reconcileSubscriptions();
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return sink_calls >= 1; }, 10s));
+  EXPECT_FALSE(mgr.preConnectCheck(id));  // 이미 device_mismatch
+  EXPECT_EQ(db::CameraRepo(*db_).get(id)->identity_state, "device_mismatch");
+  EXPECT_TRUE(dev.requests().empty());
 }

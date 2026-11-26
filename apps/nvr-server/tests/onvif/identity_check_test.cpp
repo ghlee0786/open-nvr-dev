@@ -6,6 +6,7 @@
 
 #include <array>
 #include <chrono>
+#include <stdexcept>
 #include <thread>
 
 #include <pugixml.hpp>
@@ -72,7 +73,7 @@ class RelatesToDevice {
 
 }  // namespace
 
-TEST(IdentityGate, ChangedEndpointRefOrMacIsMismatch) {
+TEST(IdentityGate, ChangedEndpointRefIsMismatchButMacDifferenceIsNot) {
   FakeLookup l;
   IdentityGate gate({.lookup = l.fn()});
   l.reply = {"urn:uuid:new", std::nullopt};
@@ -83,8 +84,17 @@ TEST(IdentityGate, ChangedEndpointRefOrMacIsMismatch) {
   // MAC 은 표기(구분자 · 대소문자)를 무시하고 견준다
   l.reply = {std::nullopt, "00-1A-2B-3C-4D-5E"};
   EXPECT_EQ(gate.check("c2", "10.0.0.6", {"", "00:1a:2b:3c:4d:5e"}).kind, Kind::Ok);
+  // 리뷰 ed99 A1: 저장 MAC(카메라가 알린 NIC) ≠ ARP 관측은 정상 카메라에도 있다 — 막지 않는다. EPR 이 같으면 Ok,
+  // EPR 이 없으면 「확인 못함」.
   l.reply = {std::nullopt, "00-1A-2B-3C-4D-5F"};
-  EXPECT_EQ(gate.check("c3", "10.0.0.7", {"", "00:1a:2b:3c:4d:5e"}).field, "mac");
+  EXPECT_EQ(gate.check("c3", "10.0.0.7", {"", "00:1a:2b:3c:4d:5e"}).kind, Kind::Unverified);
+  l.reply = {"urn:uuid:same", "00-1A-2B-3C-4D-5F"};
+  EXPECT_EQ(gate.check("c5", "10.0.0.9", {"urn:uuid:same", "00:1a:2b:3c:4d:5e"}).kind, Kind::Ok);
+  // 조회가 던지면 얻지 못한 것과 같다
+  IdentityGate throwing({.lookup = [](const std::string&, const DeviceIdentity&) -> ObservedIdentity {
+    throw std::runtime_error("조회 실패");
+  }});
+  EXPECT_EQ(throwing.check("c6", "10.0.0.10", {"urn:uuid:x", ""}).kind, Kind::Unverified);
   // 저장된 지문이 없으면 조회하지 않는다
   const int before = l.calls;
   EXPECT_EQ(gate.check("c4", "10.0.0.8", {}).kind, Kind::Ok);

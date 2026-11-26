@@ -297,7 +297,13 @@ void CameraSessionManager::startIdentityCheckLocked(const std::shared_ptr<Channe
   auto done = std::make_shared<std::atomic<bool>>(false);
   std::weak_ptr<Channel> w = ch;
   identity_checks_.push_back({done, std::jthread([this, w, gen, done, cam = ch->camera_id] {
-                                const bool ok = opts_.pre_connect_check(cam);
+                                // 진입점 — 예외는 자격 증명을 보내지 않는 쪽으로(프로세스를 끝내지 않는다, 리뷰 ed99 A2)
+                                bool ok = false;
+                                try {
+                                  ok = opts_.pre_connect_check(cam);
+                                } catch (const std::exception& e) {
+                                  nvr::log::json({{"level", "warn"}, {"event", "camera.identity_check_failed"}, {"cam", cam}, {"error", e.what()}});
+                                }
                                 asio::post(io_, [this, w, gen, ok] {
                                   auto ch = w.lock();
                                   if (!ch) return;

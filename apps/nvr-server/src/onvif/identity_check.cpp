@@ -3,6 +3,7 @@
 #include <cctype>
 #include <fstream>
 #include <sstream>
+#include <stdexcept>
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -83,7 +84,11 @@ IdentityVerdict IdentityGate::check(const std::string& camera_id, const std::str
     auto it = ok_until_.find(camera_id);
     if (it != ok_until_.end() && o_.now_us() < it->second) return v;
   }
-  const ObservedIdentity got = o_.lookup(host, want);
+  ObservedIdentity got;
+  try {
+    got = o_.lookup(host, want);  // 조회 실패(예외)는 얻지 못한 것과 같다 — 아래 Unverified
+  } catch (const std::exception&) {
+  }
   bool compared = false;
   if (!want.endpoint_ref.empty() && got.endpoint_ref) {
     compared = true;
@@ -92,13 +97,10 @@ IdentityVerdict IdentityGate::check(const std::string& camera_id, const std::str
       v.field = "endpoint_ref", v.expected = want.endpoint_ref, v.got = *got.endpoint_ref;
     }
   }
-  if (v.kind == IdentityVerdict::Kind::Ok && !want.mac.empty() && got.mac) {
+  // MAC 은 같으면 확인으로 치고, 달라도 불일치로 보지 않는다 — 저장값은 카메라가 알린 NIC(GetNetworkInterfaces)이고 ARP 는
+  // 이 PC 가 본 값이라 다중 NIC · 무선 브리지(ARP NAT) 같은 정상 카메라에서도 다르다(리뷰 ed99 A1). 막는 것은 EPR 불일치뿐이다.
+  if (v.kind == IdentityVerdict::Kind::Ok && !want.mac.empty() && got.mac && normalizeMac(*got.mac) == normalizeMac(want.mac))
     compared = true;
-    if (normalizeMac(*got.mac) != normalizeMac(want.mac)) {
-      v.kind = IdentityVerdict::Kind::Mismatch;
-      v.field = "mac", v.expected = want.mac, v.got = *got.mac;
-    }
-  }
   std::lock_guard lk(mu_);
   const int64_t now = o_.now_us();
   if (v.kind == IdentityVerdict::Kind::Mismatch) {
