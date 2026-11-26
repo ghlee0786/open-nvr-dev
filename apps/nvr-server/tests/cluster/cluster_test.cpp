@@ -664,7 +664,7 @@ TEST_F(ClusterTest, RealReplicationAcksLatestSeqWithoutWitness) {
   wa_->cut = true;  // 증인 보관함으로는 못 간다 — Standby 확인만으로
   for (int i = 0; i < 3; ++i) {
     const auto t0 = std::chrono::steady_clock::now();
-    EXPECT_NO_THROW(a_.db->upsert("users", {{"id", "u-real-" + std::to_string(i)}, {"username", "real"}}));
+    EXPECT_NO_THROW(a_.db->upsert("users", {{"id", "u-real-" + std::to_string(i)}, {"username", "real-" + std::to_string(i)}}));
     EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::milliseconds(1000)) << i;
   }
   EXPECT_TRUE(witness_.holds().empty());
@@ -758,7 +758,7 @@ TEST_F(ClusterTest, RewriteReadsEveryHoldPageAndReportsUnreadable) {
     const int64_t seq = base + i;
     const json entry = {{"seq", seq}, {"epoch", 1}, {"ts_us", 1}, {"table", "users"}, {"op", "upsert"},
                         {"pk", {{"id", "u-h" + std::to_string(i)}}},
-                        {"json", {{"id", "u-h" + std::to_string(i)}, {"username", "held"}}}, {"class", "security"}};
+                        {"json", {{"id", "u-h" + std::to_string(i)}, {"username", "held-" + std::to_string(i)}}}, {"class", "security"}};
     const std::string text = "nvr-hold/1/" + std::to_string(seq) + "|" + json::array({entry}).dump();
     ASSERT_EQ(post(seq, std::vector<uint8_t>(text.begin(), text.end())), 200);
   }
@@ -808,18 +808,22 @@ TEST_F(ClusterTest, StandbyReceivesClusterConfigKeyFromActive) {
   const auto asked_standby =
       peertest::peerCall(pki_.tls("node-a"), b_.peer_port, "node-b", "GET", "/api/v1/cluster/config-key");
   EXPECT_EQ(asked_standby.status, 409);
+}
+
 // 리뷰 F2(C7) — 보존 나이(hold_max_age_ms)보다 오래된 보관 항목은 세지도 다시 적지도 않는다: 그 나이면 정상 복제나 앞
 // 승격이 이미 처리했고, 그 seq · origin 은 oplog 보존 정리로 지워져 「건너뜀」 거짓 경고만 낸다. 보존 안의 못 여는 항목은
 // 여전히 감사한다.
 TEST_F(ClusterTest, HoldsOlderThanRetentionAreIgnored) {
   ASSERT_NO_FATAL_FAILURE(makeNodes(false));
-  b_.cfg.hold_max_age_ms = 300;
+  // 보존 나이는 장애 승격(임대 2초 만료 — 약 2초)보다 길어야 「보존 안」 항목이 승격 때도 보존 안이다
+  b_.cfg.hold_max_age_ms = 5000;
   ASSERT_NO_FATAL_FAILURE(a_.up());
   ASSERT_NO_FATAL_FAILURE(b_.up());
   ASSERT_TRUE(waitFor([&] { return a_.active() && a_.cluster->status()["peers"][0]["state"] == "standby"; }));
   const auto as_a = pki_.tls("node-a");
+  const int64_t a_epoch = a_.cluster->epoch();  // A 를 내린 뒤에도 그 epoch 로 올린다(임대는 아직 A)
   auto post = [&](int64_t seq, const std::string& text) {
-    const json body = {{"node", "node-a"}, {"epoch", a_.cluster->epoch()}, {"seq", seq},
+    const json body = {{"node", "node-a"}, {"epoch", a_epoch}, {"seq", seq},
                        {"blob", nvr::base64Encode(std::vector<uint8_t>(text.begin(), text.end()))}};
     return peertest::peerCall(as_a, witness_.port, kWitnessId, "POST", "/api/v1/witness/hold", body.dump()).status;
   };
@@ -828,10 +832,12 @@ TEST_F(ClusterTest, HoldsOlderThanRetentionAreIgnored) {
   ASSERT_EQ(post(1, "nvr-hold/1/1|" + json::array({old_entry}).dump()), 200);  // seq 1 — 보존 정리로 지워진 자리처럼
   ASSERT_EQ(post(2, "깨진 옛 항목"), 200);
   const auto posted = std::chrono::steady_clock::now();
-  ASSERT_TRUE(waitFor([&] { return std::chrono::steady_clock::now() - posted > std::chrono::milliseconds(600); }));
-  ASSERT_EQ(post(100000, "보존 안의 깨진 항목"), 200);  // 이것만 센다
-
+  // 옛 항목이 승격 때 보존 나이(5초)를 넘게 — 승격은 아래 A 를 내린 뒤 약 2초
+  ASSERT_TRUE(waitFor([&] { return std::chrono::steady_clock::now() - posted > std::chrono::milliseconds(3500); },
+                      std::chrono::milliseconds(5000)));
   a_.down();
+  ASSERT_EQ(post(100000, "보존 안의 깨진 항목"), 200);  // 이것만 센다 — 승격까지 약 2초(보존 나이 안)
+
   ASSERT_TRUE(waitFor([&] { return b_.active(); }));
   const json w = b_.cluster->status()["holds_warning"];
   ASSERT_TRUE(w.is_object()) << b_.cluster->status().dump();
@@ -1279,11 +1285,13 @@ TEST_F(ClusterTest, IsolatedActiveRejectsWritesWithinLease) {
 TEST_F(ClusterTest, DivergedTailGoesToConflictLedger) {
   ASSERT_NO_FATAL_FAILURE(makeNodes());
   ASSERT_TRUE(waitSynced());
+  to_a_->cut = true;  // B 가 A 의 oplog 를 당기지 못한다(끊지 않으면 꼬리가 그냥 복제된다)
   to_b_->cut = true;
   wa_->cut = true;
   a_.db->upsert("cameras", camera("cam-lost", "격리 중 쓴 것"));  // A 는 아직 임대 안 — 옛 epoch 의 꼬리
   ASSERT_TRUE(waitFor([&] { return b_.active(); }));
   EXPECT_FALSE(b_.has("cameras", "cam-lost"));
+  to_a_->cut = false;
   to_b_->cut = false;
   wa_->cut = false;
   ASSERT_TRUE(waitFor([&] { return a_.state() == State::Standby && a_.cluster->epoch() == 2; }));
@@ -1310,8 +1318,9 @@ TEST_F(ClusterTest, DivergedTailGoesToConflictLedger) {
 TEST_F(ClusterTest, ConflictReapplyOrDiscard) {
   ASSERT_NO_FATAL_FAILURE(makeNodes());
   ASSERT_TRUE(waitSynced());
+  int64_t seq = 900;  // (origin_node, epoch, seq) 는 UNIQUE — 항목마다 다른 seq
   auto put = [&](const std::string& id, const std::string& table, const json& pk, const json& row) {
-    a_.db->upsert("repl_conflicts", {{"id", id}, {"origin_node", "node-b"}, {"epoch", 1}, {"seq", 900},
+    a_.db->upsert("repl_conflicts", {{"id", id}, {"origin_node", "node-b"}, {"epoch", 1}, {"seq", seq++},
                                      {"table", table}, {"op", "upsert"}, {"pk", pk.dump()}, {"json", row.dump()},
                                      {"detected_us", 1}, {"state", "pending"}});
   };
@@ -1363,8 +1372,9 @@ TEST_F(ClusterTest, ConflictReapplyRefusesChangedCurrent) {
   ASSERT_TRUE(waitSynced());
   a_.db->upsert("cameras", camera("cam-x", "지금"));
   const std::string admin_id = a_.db->query("SELECT id FROM users WHERE username='admin'")[0]["id"];
+  int64_t seq = 900;  // (origin_node, epoch, seq) 는 UNIQUE — 항목마다 다른 seq
   auto put = [&](const std::string& id, const std::string& table, const json& pk, const json& row) {
-    a_.db->upsert("repl_conflicts", {{"id", id}, {"origin_node", "node-b"}, {"epoch", 1}, {"seq", 900}, {"table", table},
+    a_.db->upsert("repl_conflicts", {{"id", id}, {"origin_node", "node-b"}, {"epoch", 1}, {"seq", seq++}, {"table", table},
                                      {"op", "upsert"}, {"pk", pk.dump()}, {"json", row.dump()}, {"detected_us", 1},
                                      {"state", "pending"}});
   };
@@ -1456,8 +1466,9 @@ TEST_F(ClusterTest, ForceActiveLeavesEpochHistoryForReturningTail) {
 // 카메라 비밀번호 봉투 · 보안 설정 값은 가리고(null + masked), 표 · op · pk 는 그대로.
 TEST_F(ClusterTest, ConflictListMasksSecrets) {
   ASSERT_NO_FATAL_FAILURE(makeNodes());
+  int64_t seq = 900;  // (origin_node, epoch, seq) 는 UNIQUE — 항목마다 다른 seq
   auto put = [&](const std::string& id, const std::string& table, const json& pk, const json& row) {
-    a_.db->upsert("repl_conflicts", {{"id", id}, {"origin_node", "node-b"}, {"epoch", 1}, {"seq", 900}, {"table", table},
+    a_.db->upsert("repl_conflicts", {{"id", id}, {"origin_node", "node-b"}, {"epoch", 1}, {"seq", seq++}, {"table", table},
                                      {"op", "upsert"}, {"pk", pk.dump()}, {"json", row.dump()}, {"detected_us", 1},
                                      {"state", "pending"}});
   };
@@ -1642,7 +1653,8 @@ TEST_F(ClusterTest, ActivePrunesOplogByRetention) {
   EXPECT_EQ(defaults.oplog_min_keep, 100000);
   EXPECT_GT(defaults.oplog_prune_interval_ms, 0);
   tweak_ = [](cluster::ClusterConfig& c) {
-    c.oplog_retention_ms = 0;  // 나이는 다 지났다 — 건수만 남긴다
+    // 1초 — B 가 당긴 뒤에 잘린다(0 이면 쓰는 도중 잘려 B 가 truncated 스냅숏을 받는다). 그 뒤엔 건수만 남긴다
+    c.oplog_retention_ms = 1000;
     c.oplog_min_keep = 5;
     c.oplog_prune_interval_ms = kHeartbeatMs;
   };
@@ -1669,11 +1681,13 @@ TEST_F(ClusterTest, BlockedResyncShowsAndDiscardsTailWithReauth) {
   a_.db->localSet("discarded_tail.1", "[]");  // 앞서 버린 것 둘(가장 오래된 1 이 밀려난다)
   a_.db->localSet("discarded_tail.2", "[]");
   ASSERT_TRUE(waitSynced());
+  to_a_->cut = true;  // B 가 A 의 oplog 를 당기지 못한다
   to_b_->cut = true;
   wa_->cut = true;
   a_.db->upsert("cameras", camera("cam-lost", "격리 중 쓴 것"));
   ASSERT_TRUE(waitFor([&] { return b_.active(); }));
   b_.db->exec("DELETE FROM epoch_history WHERE epoch >= 2");  // 갈래점을 잃었다(oplog 없이 — 드문 손상 장면)
+  to_a_->cut = false;
   to_b_->cut = false;
   wa_->cut = false;
   ASSERT_TRUE(waitFor([&] { return a_.cluster->status()["resync_blocked"].is_object(); })) << a_.cluster->status().dump();
@@ -1705,7 +1719,7 @@ TEST_F(ClusterTest, BlockedResyncShowsAndDiscardsTailWithReauth) {
   ASSERT_EQ(done.status, 202) << done.body.dump();
   ASSERT_TRUE(waitFor([&] { return !a_.has("cameras", "cam-lost"); }));
   ASSERT_TRUE(waitFor([&] { return a_.cluster->status()["resync_blocked"].is_null(); }));
-  const auto kept = a_.db->query("SELECT key, value FROM cluster_state WHERE key LIKE 'discarded_tail.%' ORDER BY key");
+  const auto kept = a_.db->query("SELECT key, value FROM cluster_state WHERE key LIKE 'discarded_tail.%' ORDER BY CAST(substr(key, 16) AS INTEGER)");
   ASSERT_EQ(kept.size(), 2u);
   EXPECT_EQ(kept[0]["key"], "discarded_tail.2");
   EXPECT_NE(kept[1]["value"].get<std::string>().find("cam-lost"), std::string::npos);

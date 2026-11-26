@@ -375,7 +375,7 @@ WitnessHoldReply WitnessClient::hold(const std::string& node, int64_t epoch, int
                                      const std::vector<uint8_t>& blob, int timeout_ms) {
   json body = {{"node", node}, {"epoch", epoch}, {"seq", seq}, {"blob", nvr::base64Encode(blob)}};
   const int wait = timeout_ms > 0 ? std::min(timeout_ms, timeout_ms_) : timeout_ms_;
-  last_hold_timeout_ms_ = wait;
+  *last_hold_timeout_ms_ = wait;
   auto r = request(tls_, base_, node_, wait, "POST", "/api/v1/witness/hold", body.dump());
   WitnessHoldReply out;
   out.reachable = r.status != 0;
