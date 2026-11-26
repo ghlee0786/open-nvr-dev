@@ -7,6 +7,9 @@
 #include <openssl/x509v3.h>
 
 #include <fstream>
+#include <limits>
+#include <optional>
+#include <tuple>
 
 #include "api/api_server.h"
 #include "api/core_routes.h"
@@ -575,6 +578,82 @@ TEST_F(AdminRoutesTest, EventByIdNeedsEventPermission) {
   EXPECT_EQ(st, 403);
   EXPECT_EQ(call("GET", "/api/v1/events/" + nvr::Uuid::generate().str(), mon).first, 404);
   EXPECT_EQ(call("GET", "/api/v1/events/not-a-uuid", mon).first, 404);
+}
+
+// GET /events/{id}/snapshot(R12.2 · R8.9): EVENT 권한 · 이벤트 미디어 창(PLAYBACK 이 있으면 재생 하한, 없으면 프로파일의
+// event_media_hours, 기본 24) · 스냅샷 없음 404 no_snapshot · 본 것은 snapshot.view 감사(같은 사용자 · 카메라 1분 묶음).
+TEST_F(AdminRoutesTest, EventSnapshotNeedsEventPermissionWindowAndIsAudited) {
+  auto event = [&](const std::string& cam, int64_t start_us) {
+    nvr::dto::Event ev;
+    ev.id = nvr::Uuid::generate().str();
+    ev.camera_id = cam;
+    ev.type = "motion";
+    ev.severity = 2;
+    ev.start_us = start_us;
+    index_->events().insert(ev);
+    return ev.id;
+  };
+  const int64_t now = nvr::nowUs(), hour = 3'600'000'000;
+  const auto fresh = event("cam-1", now), old = event("cam-1", now - 25 * hour), none = event("cam-2", now),
+             sys = event("", now);
+  const std::string jpeg = "ÿØÿàsnapshotÿÙ";
+  ctx_.event_snapshots = [&](const nvr::dto::Event& ev) -> std::optional<api::RouteContext::EventSnapshot> {
+    if (ev.id == none) return std::nullopt;
+    return api::RouteContext::EventSnapshot{std::vector<uint8_t>(jpeg.begin(), jpeg.end()), "image/jpeg"};
+  };
+  auto get = [&](const std::string& id, const std::string& token) {
+    httplib::Client cli("127.0.0.1", api_->port());
+    httplib::Headers h{{"Authorization", "Bearer " + token}};
+    auto r = cli.Get("/api/v1/events/" + id + "/snapshot", h);
+    EXPECT_TRUE(r);
+    return r ? std::make_tuple(r->status, r->body, r->get_header_value("Content-Type")) : std::make_tuple(0, std::string(), std::string());
+  };
+  auto code = [](const std::string& body, const char* key) { return json::parse(body, nullptr, false)["error"]["details"].value(key, ""); };
+  const auto mon = login("monitor1", kPw), aud = login("auditor1", kPw);
+
+  // 관제요원(EVENT, PLAYBACK 없음): 24시간 안은 보고 감사 1행 — 1분 안에 다시 봐도 행은 묶인다
+  auto [st, body, type] = get(fresh, mon);
+  ASSERT_EQ(st, 200) << body;
+  EXPECT_EQ(body, jpeg);
+  EXPECT_EQ(type, "image/jpeg");
+  std::tie(st, body, type) = get(fresh, mon);
+  EXPECT_EQ(st, 200);
+  auto rows = audits("snapshot.view");
+  ASSERT_EQ(rows.size(), 1u);
+  EXPECT_EQ(rows[0]["username"], "monitor1");
+  EXPECT_EQ(rows[0]["target"], "cam-1");
+  EXPECT_NE(rows[0].dump().find(fresh), std::string::npos) << rows[0].dump();
+  // 25시간 전 이벤트: event_media_hours(24) 밖 → 403 outside_window, 재생 하한 무제한인 관리자는 본다
+  std::tie(st, body, type) = get(old, mon);
+  EXPECT_EQ(st, 403);
+  EXPECT_EQ(code(body, "reason"), "outside_window");
+  std::tie(st, body, type) = get(old, admin_);
+  EXPECT_EQ(st, 200) << body;
+  // EVENT 없음 → 403 · 스냅샷 없음 · 시스템 이벤트 → 404 no_snapshot · 없는 이벤트 404 — 감사는 본 것만
+  std::tie(st, body, type) = get(fresh, aud);
+  EXPECT_EQ(st, 403);
+  std::tie(st, body, type) = get(none, mon);
+  EXPECT_EQ(st, 404);
+  EXPECT_EQ(code(body, "reason"), "no_snapshot");
+  std::tie(st, body, type) = get(sys, admin_);
+  EXPECT_EQ(st, 404);
+  std::tie(st, body, type) = get(nvr::Uuid::generate().str(), mon);
+  EXPECT_EQ(st, 404);
+  rows = audits("snapshot.view");
+  EXPECT_EQ(rows.size(), 2u);  // 관제요원 cam-1 1행 + 관리자 cam-1 1행
+
+  // 창은 EVENT 를 준 프로파일의 event_media_hours(가장 긴 값, 0 이면 무제한) — 48 이면 25시간 전도 안이다
+  auto pm = auth_->validate(mon);
+  ASSERT_TRUE(pm);
+  ASSERT_EQ(pm->profiles.size(), 1u);
+  EXPECT_EQ(perms_->eventMediaFloorUs(*pm, "cam-1", now), now - 24 * hour);  // 기본 24
+  pm->profiles[0].event_media_hours = 48;
+  EXPECT_EQ(perms_->eventMediaFloorUs(*pm, "cam-1", now), now - 48 * hour);
+  pm->profiles[0].event_media_hours = 0;
+  EXPECT_EQ(perms_->eventMediaFloorUs(*pm, "cam-1", now), std::numeric_limits<int64_t>::min());
+  auto pa = auth_->validate(aud);
+  ASSERT_TRUE(pa);
+  EXPECT_EQ(perms_->eventMediaFloorUs(*pa, "cam-1", now), std::numeric_limits<int64_t>::max());  // EVENT 없음
 }
 
 TEST_F(AdminRoutesTest, EffectivePermissionsShowBitsAndRules) {
