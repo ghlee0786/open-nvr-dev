@@ -1,6 +1,7 @@
 // 이벤트 규칙 저장(PRD R12.2 · R15 · 설계 S19) — GET/POST/PUT/DELETE /api/v1/event-rules[/{id}], 권한 event.rule.manage.
 // 모양은 클라이언트 ruleToJson(screens/rules/rules_logic.cpp)과 같다: {name, enabled, priority, triggers[], conditions{},
-// actions[], sop?}. 검사를 통과한 본문을 받은 그대로 저장하고 돌려준다. 실행(평가 · 동작)은 이 파일 밖(다음 장)이다.
+// actions[], sop?}. 검사한 키만 새 객체로 옮겨 저장하고 돌려준다(모르는 키는 버림 · 본문 64 KiB · 규칙 1,000개).
+// 실행(평가 · 동작)은 이 파일 밖(다음 장)이다.
 #include <algorithm>
 #include <optional>
 #include <regex>
@@ -141,10 +142,58 @@ Err check(const RouteContext& d, const json& in) {
   if (auto e = checkTriggers(in.value("triggers", json()))) return e;
   if (auto e = checkConditions(d, in.value("conditions", json::object()))) return e;
   if (auto e = checkActions(d, in.value("actions", json()))) return e;
-  if (auto it = in.find("sop"); it != in.end() && (!it->is_array() || it->size() > 50 || it->dump().size() > 16384))
-    return "sop 는 50개 · 16 KiB 까지의 배열이다";
+  if (auto it = in.find("sop"); it != in.end()) {
+    if (!it->is_array() || it->size() > 50) return "sop 는 50개까지의 배열이다";
+    for (const auto& s : *it) {
+      const json label = s.is_object() ? s.value("label", json()) : s;
+      if (!label.is_string() || label.get<std::string>().empty() || label.get<std::string>().size() > 256)
+        return "sop[] 는 글자 또는 {label}(256바이트까지)이다";
+    }
+  }
   return std::nullopt;
 }
+
+// 검사한 키만 새 객체로 옮긴다(리뷰 b08f F2) — 모르는 키는 저장 · 복제 · 응답 어디에도 남지 않는다.
+json pick(const json& from, std::initializer_list<const char*> keys) {
+  json out = json::object();
+  for (const char* k : keys)
+    if (auto it = from.find(k); it != from.end()) out[k] = *it;
+  return out;
+}
+
+json cleanRule(const json& in) {
+  json triggers = json::array(), actions = json::array();
+  for (const auto& t : in["triggers"]) triggers.push_back(pick(t, {"type", "source", "topic", "direction", "input"}));
+  const json c = in.value("conditions", json::object());
+  json cond = pick(c, {"object", "min_duration_s", "suppress_s", "armed"});
+  if (auto it = c.find("cameras"); it != c.end())
+    cond["cameras"] = pick(*it, {"all", "regions", "groups", "cameras", "include_children"});
+  if (auto it = c.find("schedule"); it != c.end()) cond["schedule"] = pick(*it, {"days", "from", "to", "holidays"});
+  for (const auto& a : in["actions"]) {
+    const std::string type = a["type"].get<std::string>();
+    json o = type == "record"    ? pick(a, {"pre_s", "post_s", "clip"})
+             : type == "preset"  ? pick(a, {"camera", "preset", "home_s", "preset_name"})
+             : type == "relay"   ? pick(a, {"camera", "output", "seconds", "output_name"})
+             : type == "webhook" ? pick(a, {"url", "retries", "name"})
+             : type == "notify"  ? pick(a, {"channel", "to", "delay_min", "address"})
+                                 : json::object();
+    o["type"] = type;
+    actions.push_back(std::move(o));
+  }
+  json out = pick(in, {"name", "enabled", "priority"});
+  out["triggers"] = std::move(triggers);
+  out["conditions"] = std::move(cond);
+  out["actions"] = std::move(actions);
+  if (auto it = in.find("sop"); it != in.end()) {
+    json sop = json::array();
+    for (const auto& s : *it) sop.push_back(s.is_object() ? json{{"label", s["label"]}} : s);
+    out["sop"] = std::move(sop);
+  }
+  return out;
+}
+
+constexpr size_t kMaxRuleBytes = 64 * 1024;  // 규칙 본문 상한
+constexpr int64_t kMaxRules = 1000;          // 규칙 수 상한
 
 json rowOut(const json& r) {
   json out = {{"id", r["id"]},
@@ -200,10 +249,13 @@ void registerEventRuleRoutes(ApiServer& api, RouteContext& d) {
   });
 
   api.route("POST", "/api/v1/event-rules", kPerm, [&d](const Request& req, Response& res, const auth::Principal& p) {
+    if (req.body.size() > kMaxRuleBytes) return sendError(res, 400, "bad_request", "규칙 본문은 64 KiB 까지다");
     const json in = body(req);
     if (auto e = check(d, in)) return sendError(res, 400, "bad_request", *e);
+    if (d.db->query("SELECT COUNT(*) AS n FROM event_rules")[0]["n"].get<int64_t>() >= kMaxRules)
+      return sendError(res, 409, "conflict", "규칙은 1,000개까지다");
     const std::string id = newId();
-    const json row = rowIn(id, in, nvr::nowUs());
+    const json row = rowIn(id, cleanRule(in), nvr::nowUs());
     d.db->upsert("event_rules", row);
     audit(d, req, p, "event_rule.create", id, row["name"].get<std::string>());
     sendJson(res, 201, rowOut(row));
@@ -213,9 +265,10 @@ void registerEventRuleRoutes(ApiServer& api, RouteContext& d) {
     const std::string id = req.path_params.at("id");
     if (d.db->query("SELECT 1 AS x FROM event_rules WHERE id=?", {id}).empty())
       return sendError(res, 404, "not_found", "규칙이 없다");
+    if (req.body.size() > kMaxRuleBytes) return sendError(res, 400, "bad_request", "규칙 본문은 64 KiB 까지다");
     const json in = body(req);
     if (auto e = check(d, in)) return sendError(res, 400, "bad_request", *e);
-    const json row = rowIn(id, in, nvr::nowUs());
+    const json row = rowIn(id, cleanRule(in), nvr::nowUs());
     d.db->upsert("event_rules", row);
     audit(d, req, p, "event_rule.update", id, row["name"].get<std::string>());
     sendJson(res, 200, rowOut(row));
