@@ -137,6 +137,8 @@ class ClusterService {
   // 따르는 Active 의 하트비트가 이 노드를 유지보수로 부르면 저장하고, 부르지 않으면 지운다.
   void followMaintenance(const nlohmann::json& active_hb);
   bool maintenanceOfMe() const;
+  // 이 노드가 Active 가 되면 자기 이름 유지보수 기록을 지운다(promote · applyForce 뒤).
+  void clearOwnMaintenance();
   bool canPromote() const;
   nlohmann::json heartbeatJson();
   nlohmann::json leaseVote(const nlohmann::json& body);

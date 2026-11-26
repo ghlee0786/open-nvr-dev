@@ -246,6 +246,17 @@ bool ClusterService::maintenanceOfMe() const {
   return maintenance_.is_object() && maintenance_.value("node", "") == cfg_.node_id;
 }
 
+void ClusterService::clearOwnMaintenance() {
+  {
+    std::lock_guard lk(mu_);
+    if (!maintenance_.is_object() || maintenance_.value("node", "") != cfg_.node_id) return;
+    maintenance_ = json();
+  }
+  db_.localSet(kMaintenanceKey, "");
+  nvr::log::json({{"level", "warn"}, {"event", "cluster.maintenance_cleared"}, {"node", cfg_.node_id},
+                  {"reason", "became_active"}});
+}
+
 bool ClusterService::canPromote() const {
   return state_ == State::Standby && cfg_.role != "archive" && witness_ && !maintenanceOfMe();
 }
@@ -280,6 +291,12 @@ bool ClusterService::setMaintenance(bool enable, const std::string& node, const 
       if (!leader && !mine) {
         *code = 409;
         *error = "유지보수 끝내기는 active 또는 유지보수 중인 그 노드가 받는다";
+        return false;
+      }
+      // 유지보수 노드 자신의 끄기는 Active 가 보이지 않을 때만 — 보이면 다음 하트비트가 다시 켠다(Active 에서 끈다).
+      if (!leader && std::any_of(peers_.begin(), peers_.end(), [](const Peer& p) { return p.state == "active"; })) {
+        *code = 409;
+        *error = "active 가 살아 있다 — 유지보수는 active 에서 끈다";
         return false;
       }
       if (!maintenance_.is_object()) return true;  // 켜져 있지 않다 — 바뀐 것 없음
@@ -722,6 +739,7 @@ void ClusterService::promote(int64_t epoch, const std::string& reason, const std
     fails_ = 0;
     active_url_.clear();
   }
+  clearOwnMaintenance();
   audit("cluster.acquire", "ok", reason, {{"epoch", epoch}, {"prev_node", prev_node}});
 }
 
@@ -750,6 +768,7 @@ void ClusterService::applyForce() {
     forced_ = false;
     return;
   }
+  clearOwnMaintenance();
   nvr::log::json({{"level", "warn"}, {"event", "cluster.force_active"}, {"epoch", e}, {"reason", reason},
                   {"msg", "강제 단독 운영"}});
   // 행위자는 명령을 친 OS 사용자다(R8.11). 옛 명령이 남긴 요청에는 없다.
