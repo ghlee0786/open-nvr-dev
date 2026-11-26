@@ -14,6 +14,7 @@
 
 #include "api/api_server.h"
 #include "api/core_routes.h"
+#include "api/alarms.h"
 #include "api/sse_hub.h"
 #include "app/crypto_recovery.h"
 #include "app/crypto_reinit_command.h"
@@ -353,7 +354,15 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   api::SseHub sse(*db, auth, perms);  // api 보다 먼저 만든다 — 스트림 스레드가 api.stop 까지 허브를 쓴다
   // 저장되는 이벤트(수집 · ONVIF PullPoint · 녹화 · 저장소 · 시스템)를 SSE event 로 낸다(R12.4 — 알람 콘솔 · 순환 멈춤 ·
   // 실시간). 허브가 이벤트 저장소보다 먼저 사라지므로 가드가 허브 소멸 전에 콜백을 뗀다.
-  events.setInsertListener([&sse](const nvr::dto::Event& ev) { sse.publishEvent(ev); });
+  api::AlarmStore alarms(*db);  // S16 — 규칙 계약(S19) 전까지의 기본 규칙(severity ≥ 2 · 60초 묶음)
+  // 알람 생성은 작업 큐로 — 이벤트를 저장한 스레드(수집 · PullPoint · 녹화)를 nvr.db 쓰기로 막지 않는다
+  api::AlarmQueue alarm_queue(alarms, [&sse](const json& a) {
+    sse.publish("alarm", a, {a["camera_id"].get<std::string>(), std::nullopt, std::nullopt});
+  });
+  events.setInsertListener([&sse, &alarm_queue](const nvr::dto::Event& ev) {
+    sse.publishEvent(ev);
+    alarm_queue.push(ev);
+  });
   struct EventFeedGuard {
     nvr::store::EventIndex& e;
     ~EventFeedGuard() { e.setInsertListener({}); }
@@ -471,6 +480,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   };
   routes.clock = &clock;
   routes.sse = &sse;
+  routes.alarms = &alarms;
   routes.netfilter = &netfilter;
   routes.certs = &certs;
   routes.node_id = node_id;
