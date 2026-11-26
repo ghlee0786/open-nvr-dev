@@ -587,6 +587,51 @@ TEST_F(MediaServerTest, InjectedRxUsDrivesLiveLatencyDistribution) {
   EXPECT_EQ(j["max_us"], lat.back());
 }
 
+// PRD R18.1 · R18.4 · S7-06 — 라이브 시작 표본(서버 구간: OPEN_LIVE 수신 → 첫 표시용 FRAME 송신)을 카메라별로 모은다.
+// 첫 표시 프레임이 OPEN_LIVE 전에 허브에 와 있었으면(GOP 캐시) 따뜻함, 뒤에 왔으면(채널을 새로 열고 기다림) 차가움.
+// prefetch 로 열었다가 play 한 것은 라이브 시작이 아니다(순환 탭 전환 — 따로 잰다).
+TEST_F(MediaServerTest, LiveStartSamplesSplitWarmAndCold) {
+  Client c(server_->port());
+  ASSERT_TRUE(c.hello(admin_));
+  auto firstShown = [&](uint32_t sid) {
+    return c.next([sid](const proto::Message& m) {
+      if (m.header.type != proto::MsgType::Frame || m.header.stream_id != sid) return false;
+      auto d = proto::decodeFrame(m.header, m.payload);
+      return d && !(d->first.frame_flags & proto::kFrameCatchUp);
+    });
+  };
+  // 차가움 — 허브에 아무것도 없을 때 열고, 연 뒤에 GOP 가 온다
+  c.send(proto::MsgType::OpenLive, {{"stream_id", 1}, {"camera", kCamA}, {"stream", "sub"}});
+  ASSERT_TRUE(waitUntil([&] { return ctl_.acq(kCamA, 1) == 1; }));
+  std::this_thread::sleep_for(20ms);
+  feedGop(kCamA, 1);
+  ASSERT_TRUE(firstShown(1));
+  ASSERT_TRUE(waitUntil([&] { return server_->liveStart(kCamA).cold.count == 1; }));
+  EXPECT_EQ(server_->liveStart(kCamA).warm.count, 0u);
+  EXPECT_GE(server_->liveStart(kCamA).cold.p50_us, 20'000);  // 연 뒤 GOP 가 올 때까지 기다린 시간이 들어간다
+  // 따뜻함 — GOP 캐시가 있을 때 연다
+  c.send(proto::MsgType::OpenLive, {{"stream_id", 2}, {"camera", kCamA}, {"stream", "sub"}});
+  ASSERT_TRUE(firstShown(2));
+  ASSERT_TRUE(waitUntil([&] { return server_->liveStart(kCamA).warm.count == 1; }));
+  EXPECT_EQ(server_->liveStart(kCamA).cold.count, 1u);
+  // prefetch → play 는 세지 않는다
+  c.send(proto::MsgType::OpenLive, {{"stream_id", 3}, {"camera", kCamA}, {"stream", "sub"}, {"prefetch", true}});
+  ASSERT_TRUE(c.next([](const proto::Message& m) {
+    return m.header.type == proto::MsgType::StreamInfo && m.header.stream_id == 3;
+  }));
+  c.send(proto::MsgType::Control, {{"stream_id", 3}, {"op", "play"}});
+  ASSERT_TRUE(firstShown(3));
+  std::this_thread::sleep_for(100ms);
+  const auto s = server_->liveStart(kCamA);
+  EXPECT_EQ(s.warm.count, 1u);
+  EXPECT_EQ(s.cold.count, 1u);
+  EXPECT_EQ(server_->liveStart(kCamB).warm.count + server_->liveStart(kCamB).cold.count, 0u);
+  const nlohmann::json j = media::liveStartJson(s);
+  EXPECT_EQ(j["warm"]["count"], 1);
+  EXPECT_EQ(j["cold"]["count"], 1);
+  EXPECT_EQ(j["cold"]["p95_us"], s.cold.p95_us);
+}
+
 // PRD R13.3 — 재생 하위 stream_id 는 0x80000000 + 부모 × 16 + 순번이라 클라이언트 번호(라이브 1001)와 겹치지 않는다.
 TEST_F(MediaServerTest, LiveSid1001AndPlaybackSid1DoNotMix) {
   const int64_t t0 = nvr::dayStartUs("20261020") + 9 * kHour;
