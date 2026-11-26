@@ -65,11 +65,15 @@ class RolesPageTest : public ::testing::Test {
       patch.erase("lock_mode");  // 이 서버는 잠금 정책을 모른다(조용히 버림)
       patch.erase("idle_lock_minutes");
       patch.erase("work_hours");
-      if (lock_known_) patch.update({{"lock_mode", req.json().value("lock_mode", "screen")}});
       roles_["op"].update(patch);
       return Response::json(200, roles_["op"]);
     });
     http_.route("GET", "/api/v1/users", [this](const auto&) { return Response::json(200, users_); });
+    // PRD R8.6 전체 보안 정책(system.config) — 잠금 방식 · 유휴 잠금은 프로파일이 아니라 여기서 정한다(spare 12)
+    http_.route("GET", "/api/v1/system/security-policy", [this](const auto&) {
+      if (policy_status_ != 200) return Response::error(policy_status_, QStringLiteral("forbidden"), QStringLiteral("권한 없음"));
+      return Response::json(200, {{"mgmt_idle_s", 600}, {"work_idle_s", 300}, {"lock_mode", "operation"}, {"absolute_s", 43200}});
+    });
     http_.route("POST", "/api/v1/users/u1/password-reset", [](const auto&) { return Response::json(200, {{"ok", true}}); });
     http_.route("GET", "/api/v1/regions", [](const auto&) {
       return Response::json(200, json::array({{{"id", "r1"}, {"parent_id", ""}, {"name", "본관동"}}}));
@@ -123,7 +127,7 @@ class RolesPageTest : public ::testing::Test {
   json users_;
   int roles_status_ = 200;
   int put_status_ = 200;
-  bool lock_known_ = false;
+  int policy_status_ = 200;  // GET /system/security-policy
 };
 
 }  // namespace
@@ -249,34 +253,39 @@ TEST_F(RolesPageTest, PolicyEditsAndSaveFailureKeepsChanges) {
   EXPECT_FALSE(find<QWidget>(p.get(), QStringLiteral("S12-failed"))->isVisible());
 }
 
-TEST_F(RolesPageTest, LockPolicyPendingUntilServerKnowsIt) {
-  auto p = page();
-  EXPECT_TRUE(p->lockPolicyPending());
-  EXPECT_TRUE(find<QWidget>(p.get(), QStringLiteral("S12-05-pending"))->isVisible());
-  EXPECT_FALSE(find<QComboBox>(p.get(), QStringLiteral("S12-05-lock"))->isEnabled());
-  EXPECT_TRUE(find<QComboBox>(p.get(), QStringLiteral("S12-05-range"))->isEnabled());
-}
-
-TEST_F(RolesPageTest, LockPolicySavedWhenServerKnowsIt) {
-  roles_["op"]["lock_mode"] = "screen";
+// spare 12 · PRD R8.6: 잠금 방식 · 유휴 잠금은 프로파일이 아니라 전체 보안 정책 — S12-05 에 프로파일별 칸(근무 시간 · 잠금 방식 ·
+// 유휴 잠금)과 「서버 준비 중」 표시가 없고, 전체 정책 값을 읽기 전용 한 줄로 보인다. 저장 본문에도 프로파일별 잠금 키가 없다.
+TEST_F(RolesPageTest, SessionPolicyIsGlobalNotPerProfile) {
+  roles_["op"]["lock_mode"] = "screen";  // 옛 판처럼 프로파일에 실려 와도 쓰지 않는다
   roles_["op"]["idle_lock_minutes"] = 30;
-  lock_known_ = true;
+  roles_["op"]["work_hours"] = "shift";
   auto p = page();
-  EXPECT_FALSE(p->lockPolicyPending());
-  EXPECT_FALSE(find<QWidget>(p.get(), QStringLiteral("S12-05-pending"))->isVisible());
-  auto* lock = find<QComboBox>(p.get(), QStringLiteral("S12-05-lock"));
-  ASSERT_TRUE(lock->isEnabled());
-  EXPECT_EQ(lock->currentData().toString(), QStringLiteral("screen"));
-  lock->setCurrentIndex(lock->findData(QStringLiteral("operation")));
-  emit lock->activated(lock->currentIndex());
+  for (const char* gone : {"S12-05-hours", "S12-05-lock", "S12-05-idle", "S12-05-pending"})
+    EXPECT_EQ(p->findChild<QWidget*>(QString::fromLatin1(gone)), nullptr) << gone;
+  auto* line = find<QLabel>(p.get(), QStringLiteral("S12-05-session-policy"));
+  ASSERT_TRUE(waitFor([&] { return line->text().contains(QStringLiteral("5분")); })) << line->text().toStdString();
+  EXPECT_TRUE(line->text().contains(QStringLiteral("조작 잠금"))) << line->text().toStdString();
+  EXPECT_TRUE(line->text().contains(QStringLiteral("10분"))) << line->text().toStdString();  // 관리 세션
+  EXPECT_EQ(line->textFormat(), Qt::PlainText);
+
+  find<QSpinBox>(p.get(), QStringLiteral("S12-05-ptz"))->setValue(60);
   ASSERT_EQ(p->dirtyCount(), 1);
   QDialog* dlg = p->askSave();
   ASSERT_NE(dlg, nullptr);
   QTest::mouseClick(find<QPushButton>(dlg, QStringLiteral("S12-07-apply")), Qt::LeftButton);
   ASSERT_TRUE(waitFor([&] { return status(p.get()) == QStringLiteral("saved"); }));
   const json body = http_.requests("PUT", QStringLiteral("/api/v1/roles/op")).front().json();
-  EXPECT_EQ(body["lock_mode"], "operation");
-  EXPECT_EQ(body["idle_lock_minutes"], 30);
+  EXPECT_EQ(body["ptz_priority"], 60);
+  for (const char* key : {"lock_mode", "idle_lock_minutes", "work_hours"}) EXPECT_FALSE(body.contains(key)) << key;
+}
+
+// 전체 보안 정책을 읽을 권한(system.config)이 없으면 값 대신 어디서 정하는지만 알린다
+TEST_F(RolesPageTest, SessionPolicyWithoutSystemConfig) {
+  policy_status_ = 403;
+  auto p = page();
+  auto* line = find<QLabel>(p.get(), QStringLiteral("S12-05-session-policy"));
+  ASSERT_TRUE(waitFor([&] { return line->text().contains(QStringLiteral("system.config")); })) << line->text().toStdString();
+  EXPECT_FALSE(line->text().contains(QStringLiteral("분 ·")));
 }
 
 TEST_F(RolesPageTest, UnlockPendingWithoutLockState) {

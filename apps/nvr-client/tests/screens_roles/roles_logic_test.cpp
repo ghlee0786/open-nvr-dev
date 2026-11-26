@@ -115,19 +115,19 @@ TEST(RolesLogic, JsonRoundTripMergesDuplicateRules) {
   EXPECT_EQ(r.allowOf(QStringLiteral("camera"), QStringLiteral("a")), 2u);
   EXPECT_EQ(r.denyOf(QStringLiteral("camera"), QStringLiteral("a")), 8u);
   EXPECT_EQ(r.allowOf(QStringLiteral("all"), QString()), 1u);
-  EXPECT_FALSE(hasLockPolicy(j));
-  const json out = roleToJson(r, false);
+  const json out = roleToJson(r);
   EXPECT_FALSE(out.contains("lock_mode"));
   EXPECT_EQ(out["camera_rules"].size(), 2u);
   EXPECT_EQ(out["playback_limit_hours"], 72);
   EXPECT_EQ(roleFromJson(out).rules, r.rules);
+  // spare 12 · PRD R8.6: 프로파일에 잠금 정책 키가 실려 와도 읽지 않고 내보내지 않는다(전체 보안 정책)
   json with = j;
   with["lock_mode"] = "operation";
   with["idle_lock_minutes"] = 10;
-  const RoleDraft l = roleFromJson(with);
-  EXPECT_EQ(l.lock.lock_mode, QStringLiteral("operation"));
-  EXPECT_EQ(l.lock.idle_lock_minutes, 10);
-  EXPECT_EQ(roleToJson(l, true)["lock_mode"], "operation");
+  with["work_hours"] = "shift";
+  const json again = roleToJson(roleFromJson(with));
+  for (const char* key : {"lock_mode", "idle_lock_minutes", "work_hours"}) EXPECT_FALSE(again.contains(key)) << key;
+  EXPECT_EQ(roleFromJson(with), r);
 }
 
 TEST(RolesLogic, DiffMarksReductions) {
