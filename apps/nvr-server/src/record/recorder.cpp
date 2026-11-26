@@ -352,6 +352,19 @@ void Recorder::recover() {
       nvr::log::json({{"level", "error"}, {"event", "rec.file_missing_report_failed"}, {"error", e.what()}});
     }
   }
+  nlohmann::json files = nlohmann::json::array();
+  for (const auto& f : st.files)
+    files.push_back({{"file_id", f.file_id}, {"cam", f.camera_id}, {"state", f.state},
+                     {"truncated_bytes", f.truncated_bytes}, {"auth_failed", f.auth_failed}});
+  nvr::log::json({{"level", st.damaged || st.missing_rows ? "warn" : "info"},
+                  {"event", "rec.recover"},
+                  {"indexed", st.indexed},
+                  {"recovered", st.recovered},
+                  {"damaged", st.damaged},
+                  {"key_missing", st.key_missing},
+                  {"missing_rows", st.missing_rows},
+                  {"deletes_finished", st.deletes_finished},
+                  {"files", files}});
 }
 
 void Recorder::recoverFile(const store::FileRow& f) {
