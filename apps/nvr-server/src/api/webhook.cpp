@@ -85,24 +85,43 @@ bool inV4(const asio::ip::address_v4& a, const char* net, int bits) {
   return (a.to_uint() & mask) == (n & mask);
 }
 
+std::vector<std::string> systemResolve(const std::string& host) {
+  std::vector<std::string> out;
+  asio::io_context io;
+  asio::ip::tcp::resolver r(io);
+  asio::error_code ec;
+  auto res = r.resolve(host, "", ec);
+  if (!ec)
+    for (const auto& e : res) out.push_back(e.endpoint().address().to_string());
+  return out;
+}
+
 // 이름을 시간 상한 안에 푼다(리뷰2 10f3 MINOR 2). getaddrinfo 는 끊을 수 없어 따로 띄운 스레드에서 풀고, 상한을 넘기면
-// 기다리지 않는다(그 스레드는 끝나면 스스로 사라진다). 못 풀면 빈 목록.
-std::vector<asio::ip::address> resolveWithin(const std::string& host, int ms) {
-  auto done = std::make_shared<std::promise<std::vector<asio::ip::address>>>();
+// 기다리지 않는다(그 스레드는 끝나면 스스로 사라진다). 살아 있는 풀기 스레드가 max 면 띄우지 않는다(재리뷰 MINOR — 이름
+// 서버가 멈춰도 스레드가 쌓이지 않게). 못 풀면 빈 목록.
+std::vector<std::string> resolveWithin(const std::string& host, int ms,
+                                       const std::function<std::vector<std::string>(const std::string&)>& resolver,
+                                       const std::shared_ptr<std::atomic<int>>& live, int max) {
+  if (live->fetch_add(1) >= max) {
+    live->fetch_sub(1);
+    return {};
+  }
+  auto done = std::make_shared<std::promise<std::vector<std::string>>>();
   auto f = done->get_future();
-  std::thread([host, done] {
-    std::vector<asio::ip::address> out;
-    try {
-      asio::io_context io;
-      asio::ip::tcp::resolver r(io);
-      asio::error_code ec;
-      auto res = r.resolve(host, "", ec);
-      if (!ec)
-        for (const auto& e : res) out.push_back(e.endpoint().address());
-    } catch (...) {
-    }
-    done->set_value(std::move(out));
-  }).detach();
+  try {
+    std::thread([host, done, resolver, live] {
+      std::vector<std::string> out;
+      try {
+        out = resolver(host);
+      } catch (...) {
+      }
+      done->set_value(std::move(out));
+      live->fetch_sub(1);
+    }).detach();
+  } catch (...) {  // 스레드를 못 띄움
+    live->fetch_sub(1);
+    return {};
+  }
   if (f.wait_for(std::chrono::milliseconds(ms)) != std::future_status::ready) return {};
   return f.get();
 }
@@ -192,6 +211,7 @@ std::string webhookTokenAad(const std::string& rule_id) { return "nvr-webhook/1/
 WebhookSender::WebhookSender(db::Database& db, ISecretBox* secrets, auth::AuditLog* audit, Options opts)
     : db_(db), secrets_(secrets), audit_(audit), opts_(std::move(opts)) {
   if (!opts_.check_address) opts_.check_address = webhookAddressReason;
+  if (!opts_.resolver) opts_.resolver = systemResolve;
   for (int i = 0; i < std::max(1, opts_.workers); ++i) workers_.emplace_back([this] { run(); });
 }
 
@@ -269,18 +289,17 @@ WebhookOutcome WebhookSender::attempt(const WebhookJob& job, const std::string& 
       return out;
     }
   } else {
-    const auto res = resolveWithin(t->host, opts_.resolve_ms);
+    const auto res = resolveWithin(t->host, opts_.resolve_ms, opts_.resolver, resolving_, opts_.max_resolving);
     if (res.empty()) {
       out.reason = "resolve_failed";
       return out;
     }
-    for (const auto& a : res) {
-      const std::string ip = a.to_string();
-      if (opts_.check_address(ip)) {
+    for (const auto& ip : res) {
+      if (!isIp(ip) || opts_.check_address(ip)) {
         out.reason = "address_rejected";
         return out;
       }
-      if (pinned.empty() || (a.is_v4() && pinned.find(':') != std::string::npos)) pinned = ip;
+      if (pinned.empty() || (ip.find(':') == std::string::npos && pinned.find(':') != std::string::npos)) pinned = ip;
     }
   }
   httplib::SSLClient cli(t->host, t->port);

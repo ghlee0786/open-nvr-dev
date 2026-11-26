@@ -15,6 +15,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -73,6 +74,9 @@ class WebhookSender {
     int breaker_fails = 3;        // 수신처별 연속 일시 실패가 이만큼이면
     int breaker_ms = 60'000;      // 이동안 그 수신처로는 보내지 않고 바로 실패(host_blocked)
     int resolve_ms = 3000;        // 이름 풀기 상한(넘으면 resolve_failed)
+    int max_resolving = 8;        // 살아 있는 풀기 스레드 상한 — 넘으면 띄우지 않고 바로 resolve_failed(이름 서버가 멈춰도 안 쌓임)
+    // 이름 → IP 글자 목록(기본 asio · getaddrinfo). 시험이 멈춘 이름 서버를 흉내 내려고 바꾼다.
+    std::function<std::vector<std::string>(const std::string& host)> resolver;
     // 주소 판정(기본 webhookAddressReason). 시험이 루프백 시험 서버를 쓰려고 바꾼다.
     std::function<std::optional<std::string>(const std::string& ip)> check_address;
     // 비우면 시스템 신뢰 저장소. 시험은 시험 CA PEM 을 준다.
@@ -88,6 +92,7 @@ class WebhookSender {
   bool push(WebhookJob job);
   void stop();  // 남은 것을 버리고(재시도 대기도 깨운다) 합류. 여러 번 불러도 된다
   uint64_t dropped() const { return dropped_; }
+  int resolving() const { return *resolving_; }  // 살아 있는 이름 풀기 스레드 수(진단 · 시험)
   void waitIdle();  // 큐(재시도 대기 포함)가 비고 보내는 중인 것이 없을 때까지(시험)
 
   // 한 건을 재시도까지 이 스레드에서 끝까지 보낸다(시험 · 진단 — 큐 · 수신처 차단은 거치지 않는다). 감사는 쓰지 않는다.
@@ -123,6 +128,8 @@ class WebhookSender {
   bool stop_ = false;
   int busy_ = 0;
   std::atomic<uint64_t> dropped_{0};
+  // 풀기 스레드는 상한을 넘기면 떼어 두고(detach) 끝나면 스스로 줄인다 — 그래서 이 계수는 sender 보다 오래 살 수 있게 공유한다
+  std::shared_ptr<std::atomic<int>> resolving_ = std::make_shared<std::atomic<int>>(0);
   std::vector<std::thread> workers_;
 };
 
