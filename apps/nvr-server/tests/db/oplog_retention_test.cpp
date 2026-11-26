@@ -62,6 +62,15 @@ TEST_F(OplogRetentionTest, PruneInBatchesBoundsEachTransaction) {
   EXPECT_EQ(db_->pruneOplog(0, 5, 0), 0);  // 0 = 상한 없음(예전 동작)
 }
 
+// 카드 A 리뷰2 M1: 실패 계수만 올리는 user_lockout 쓰기(locked_until_us 0)와 잠금 해제(삭제)는 접근을 줄이지 않으므로
+// normal — 잠그는 쓰기만 security(R7.4). 없는 계정과 같은 응답이 되게(계정 열거 방지 — R8.2).
+TEST(OplogClassify, UserLockoutCountOnlyIsNormal) {
+  EXPECT_EQ(Database::classify("user_lockout", "upsert", {{"user_id", "u"}, {"failed_count", 2}, {"locked_until_us", 0}}), "normal");
+  EXPECT_EQ(Database::classify("user_lockout", "upsert", {{"user_id", "u"}, {"failed_count", 0}, {"locked_until_us", 123}}),
+            "security");
+  EXPECT_EQ(Database::classify("user_lockout", "delete", {{"user_id", "u"}}), "normal");
+}
+
 TEST_F(OplogRetentionTest, LoadSnapshotKeepsLargerEpoch) {
   db_->setEpoch(5);
   db_->loadSnapshot({{"seq", 3}, {"epoch", 2}, {"tables", json::object()}});

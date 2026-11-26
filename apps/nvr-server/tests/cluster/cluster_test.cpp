@@ -1791,4 +1791,47 @@ TEST(ClusterGate, WitnessHoldTimeoutIsRemainingTime) {
   EXPECT_EQ(cluster::ClusterService::holdTimeoutMs(milliseconds(-5)), 0);
 }
 
+// 카드 A 리뷰2 M1: Standby 확인 · 증인이 모두 안 될 때도 있는 계정의 틀린 비밀번호는 없는 계정과 같은 401
+// (invalid_credentials)이고, 잠그는 회차도 504 가 아니라 account_locked — 응답 코드로 계정 존재가 드러나지 않는다.
+// 잠금은 이 노드에 커밋돼 지켜진다.
+TEST_F(ClusterTest, WrongPasswordAnswersLikeUnknownUserWhenReplicationStalls) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitSynced());
+  to_a_->cut = true;  // B 가 당기지 못한다 — 확인 없음(A→B 하트비트 · 임대는 그대로)
+  wa_->cut = true;    // 보관함도 없음
+  std::string err;
+  EXPECT_FALSE(a_.auth->login("ghost-user", "wrong-pass-0", "127.0.0.1", &err));
+  EXPECT_EQ(err, "invalid_credentials");
+  for (int i = 1; i <= 4; ++i) {
+    err.clear();
+    EXPECT_FALSE(a_.auth->login("admin", "wrong-pass-" + std::to_string(i), "127.0.0.1", &err));
+    EXPECT_EQ(err, "invalid_credentials") << i;
+  }
+  EXPECT_FALSE(a_.audited("cluster.replication_pending"));  // 계수만 — 기다리지 않았다
+  err.clear();
+  EXPECT_FALSE(a_.auth->login("admin", "wrong-pass-5", "127.0.0.1", &err));  // 잠그는 회차
+  EXPECT_EQ(err, "account_locked");
+  err.clear();
+  EXPECT_FALSE(a_.auth->login("admin", kAdminPw, "127.0.0.1", &err));  // 잠금은 지켜진다
+  EXPECT_EQ(err, "account_locked");
+}
+
+// 카드 A 리뷰2 MINOR ③: 게이트가 증인 보관함 요청에 마감까지 남은 시간을 실제로 넘긴다(배선) — 확인을 1.2초 기다린 뒤
+// 남은 시간(≤ 0.8초)이 요청 시간 초과가 된다(기본 1초가 아니다).
+TEST_F(ClusterTest, GatePassesRemainingTimeToWitnessHold) {
+  tweak_ = [](cluster::ClusterConfig& c) {
+    c.ack_wait_ms = 1200;
+    c.replication_timeout_ms = 2000;
+  };
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitSynced());
+  to_a_->cut = true;  // 확인 없음 — 보관함으로 간다
+  a_.db->upsert("roles", {{"id", "role-wired"}, {"name", "배선"}});
+  ASSERT_FALSE(witness_.holds().empty());
+  const int t = a_.cluster->witnessClient()->lastHoldTimeoutMs();
+  EXPECT_GT(t, 0);
+  EXPECT_LE(t, 800);
+  to_a_->cut = false;
+}
+
 }  // namespace
