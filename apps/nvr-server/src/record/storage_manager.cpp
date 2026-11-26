@@ -65,9 +65,17 @@ StorageManager::StorageManager(store::RecIndex& index, store::KeyRing& keys, db:
 
 int StorageManager::dropSnapshots(const std::string& camera_id, int64_t from_us, int64_t to_us, const char* reason) {
   int n = 0;
+  const auto spans = locked_spans_.find(camera_id);
+  auto locked = [&](int64_t t) {
+    if (spans == locked_spans_.end()) return false;
+    for (const auto& [a, b] : spans->second)
+      if (t >= a && t <= b) return true;
+    return false;
+  };
   for (;;) {
     const auto evs = index_.events().withSnapshot(camera_id, from_us, to_us);
     for (const auto& ev : evs) {
+      if (locked(ev.start_us)) continue;  // 잠긴 구간의 이벤트 스냅샷은 보존 기간이 지나도 남긴다(증거 보존)
       std::error_code ec;
       fs::remove(fromUtf8(ev.snapshot_path), ec);
       // clip DEK 는 그 클립 · 스냅샷을 지울 때 같은 절차로 파기한다(PRD 683). 이벤트마다 하나(ref = 이벤트 id).
@@ -81,11 +89,15 @@ int StorageManager::dropSnapshots(const std::string& camera_id, int64_t from_us,
       ++n;
     }
     if (evs.size() < 1000) return n;
+    from_us = evs.back().start_us + 1;  // 건너뛴(잠긴) 행이 다시 나오지 않게 다음 쪽으로
   }
 }
 
 void StorageManager::enforce(int64_t now_us) {
   auto files = index_.files();
+  locked_spans_.clear();
+  for (const auto& f : files)
+    if (f.locked) locked_spans_[f.camera_id].emplace_back(f.start_us, f.end_us);
   // DEK 마다 남은 파일 수 — 0 이 되면 그날의 키를 파기한다.
   std::map<int64_t, int> key_users;
   for (const auto& f : files) ++key_users[f.key_id];

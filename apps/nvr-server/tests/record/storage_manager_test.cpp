@@ -172,3 +172,41 @@ TEST(StorageManager, EventSnapshotsFollowCameraRetentionAndShredClipKeys) {
   ASSERT_TRUE(nvr::server::record::readEventSnapshot(*env.keys, *env.index->events().byId(new_ev.id)));
   ASSERT_TRUE(nvr::server::record::readEventSnapshot(*env.keys, *env.index->events().byId(old_keep.id)));
 }
+
+// 증거 보존 잠금(locked=1) 녹화 파일 구간의 이벤트 스냅샷은 보존 기간이 지나도 지우거나 파기하지 않는다(PRD 664 · 681 · 1909,
+// 리뷰2 1016 M1). 잠금이 풀리면 다음 정리에서 지운다.
+TEST(StorageManager, LockedRecordingSpanKeepsEventSnapshots) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub", [](auto& c) { c.recording.retention_days = 30; });
+  env.sql("UPDATE volumes SET max_use_pct=100, reserve_gb=0");
+  const int64_t now = nvr::dayStartUs("20261023") + 12 * 3600 * kSec;
+  const int64_t old_t = nvr::dayStartUs("20260910") + 3600 * kSec;
+  {
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+    rec.start();
+    recordFile(rec, cam, old_t);  // old_t ~ old_t + 3초
+    rec.stop();
+  }
+  const auto file = env.index->files().at(0);
+  env.sql("UPDATE rec_files SET locked=1 WHERE id=" + std::to_string(file.id));
+  nvr::dto::Event ev;
+  ev.id = nvr::Uuid::generate().str();
+  ev.camera_id = cam;
+  ev.type = "motion";
+  ev.start_us = old_t + kSec;  // 잠긴 파일 구간 안
+  env.index->events().insert(ev);
+  const auto path = nvr::server::record::writeEventSnapshot(*env.keys, env.vol, ev, {0xFF, 0xD8, 'l', 0xFF, 0xD9},
+                                                            "image/jpeg", 1, false);
+  const auto u = path->u8string();
+  env.index->events().setSnapshotPath(ev.id, std::string(u.begin(), u.end()));
+
+  StorageManager sm(*env.index, *env.keys, *env.nvrdb);
+  sm.enforce(now);
+  EXPECT_TRUE(fs::exists(*path));
+  ASSERT_TRUE(nvr::server::record::readEventSnapshot(*env.keys, *env.index->events().byId(ev.id)));  // 남고 읽힌다
+
+  env.sql("UPDATE rec_files SET locked=0");
+  sm.enforce(now);
+  EXPECT_FALSE(fs::exists(*path));
+  EXPECT_TRUE(env.index->events().byId(ev.id)->snapshot_path.empty());
+}
