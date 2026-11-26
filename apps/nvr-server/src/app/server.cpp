@@ -438,6 +438,24 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   // 반동기 보관함 항목은 클러스터 공용 설정 키(CK)로 AEAD(R7.4) — 증인은 내용을 모른다.
   cc.hold_seal = [&secrets](std::string_view aad, const std::vector<uint8_t>& plain) { return secrets.seal(aad, plain); };
   cc.hold_open = [&secrets](std::string_view aad, const std::vector<uint8_t>& blob) { return secrets.open(aad, blob); };
+  // CK 합류 배포(R1.5) — 내 CK 버전들을 내주고, Active 에서 받은 것은 같은 버전으로 내 KEK 에 감싼다.
+  cc.ck_export = [&keystore] {
+    json keys = json::array();
+    const auto active = keystore->nodeKey(nvr::store::NodeKeyKind::Config);
+    for (int v = 1; v <= active.version; ++v)
+      if (const auto k = keystore->nodeKey(nvr::store::NodeKeyKind::Config, "", v))
+        keys.push_back({{"version", v}, {"state", k->state},
+                        {"key", nvr::base64Encode(std::vector<uint8_t>(k->key.data(), k->key.data() + k->key.size()))}});
+    return json{{"keys", keys}};
+  };
+  cc.ck_import = [&keystore](const json& got) {
+    for (const auto& k : got.at("keys")) {
+      auto key = nvr::base64Decode(k.at("key").get<std::string>()).value_or(std::vector<uint8_t>{});
+      keystore->putNodeKeyVersion(nvr::store::NodeKeyKind::Config, "", k.at("version").get<int>(), key,
+                                  k.at("state").get<std::string>());
+      kc_secure_zero(key.data(), key.size());
+    }
+  };
   cc.heartbeat_ms = cfg.cluster.heartbeat_ms;
   cc.grace_ms = cfg.cluster.grace_ms;
   cc.cold_start_wait_ms = cfg.cluster.cold_start_wait_ms;

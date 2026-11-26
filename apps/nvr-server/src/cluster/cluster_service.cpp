@@ -245,6 +245,13 @@ void ClusterService::registerRoutes(api::ApiServer* peer_api) {
     int64_t last = db_.lastSeq();
     api::sendJson(res, 200, {{"entries", db_.oplogAfter(after, limit)}, {"last_seq", last}});
   }));
+  // CK 합류 배포(R1.5) — Active 만 내준다(mTLS 피어 목록의 노드에게만). 키 값은 로그 · 감사에 싣지 않는다.
+  peer_api->publicRoute("GET", "/api/v1/cluster/config-key", peer([this](const Request&, Response& res, const std::string& from) {
+    if (!cfg_.ck_export) return api::sendError(res, 404, "not_found", "CK 를 내주지 않는 구성이다");
+    if (!holdsLease()) return api::sendError(res, 409, "not_active", "CK 는 Active 가 내준다");
+    nvr::log::json({{"event", "cluster.ck_sent"}, {"to", from}});
+    api::sendJson(res, 200, cfg_.ck_export());
+  }));
   peer_api->publicRoute("GET", "/api/v1/cluster/snapshot", peer([this](const Request&, Response& res, const std::string&) {
     api::sendJson(res, 200, db_.snapshot());
   }));
@@ -433,6 +440,23 @@ void ClusterService::rewriteHolds() {
   }
   std::lock_guard lk(mu_);
   holds_warning_ = warning;
+}
+
+void ClusterService::fetchConfigKey(const ClusterConfig::Endpoint& from) {
+  if (!cfg_.ck_import || ck_from_ == from.node_id) return;
+  const auto r = getJson(cfg_.tls, from, "/api/v1/cluster/config-key", cfg_.heartbeat_ms, kBulkTimeoutMs);
+  if (!r || !r->contains("keys") || !(*r)["keys"].is_array()) return;  // 다음 바퀴에 다시
+  json versions = json::array();
+  for (const auto& k : (*r)["keys"]) versions.push_back({{"version", k.value("version", 0)}, {"state", k.value("state", "")}});
+  try {
+    cfg_.ck_import(*r);
+  } catch (const std::exception& e) {
+    nvr::log::json({{"level", "error"}, {"event", "cluster.ck_import_failed"}, {"from", from.node_id}, {"error", e.what()}});
+    return;
+  }
+  ck_from_ = from.node_id;
+  nvr::log::json({{"event", "cluster.ck_received"}, {"from", from.node_id}, {"versions", versions}});
+  audit("cluster.ck_received", "ok", "", {{"from", from.node_id}, {"versions", versions}});
 }
 
 bool ClusterService::canPromote() const {
@@ -840,6 +864,7 @@ void ClusterService::roundPassive() {
     else if (s != State::Standby || be > epoch_)
       setState(State::Standby, be, "follow", s);
     followMaintenance(best->hb);
+    fetchConfigKey(from);
     try {
       replicateFrom(from, best->hb.value("oplog_seq", int64_t{0}));
     } catch (const std::exception& e) {
