@@ -2,6 +2,8 @@
 // 노드 사이 · 노드→증인 요청은 노드 간 리스너(mTLS, 시험 PKI 의 노드 인증서)로 가고, 끊었다 이을 수 있는 TCP 중계(Gate)를
 // 지난다. 시간 상수는 줄여서 쓴다(임대 2초 · 하트비트 0.2초).
 #include <gtest/gtest.h>
+
+#include <future>
 #include <kcrypto/kcrypto.h>
 
 #include <algorithm>
@@ -283,7 +285,7 @@ class ClusterTest : public ::testing::Test {
 
   // A(priority 100) · B(priority 0) — 둘 다 member, 둘 다 standby 로 시작한다. 각 노드의 피어 · 증인 요청은 Gate 를
   // 지난다. start 면 띄운 뒤 A 가 찬 시동으로 Active 가 되기를 기다리고 admin 을 만들어 B 까지 복제한다.
-  void makeNodes(int resync_threshold = 10000, bool start = true) {
+  void makeNodes(bool start = true) {
     witness_.dir = dir_.path() / "w";
     witness_.pki = &pki_;
     ASSERT_NO_FATAL_FAILURE(witness_.up());
@@ -314,7 +316,6 @@ class ClusterTest : public ::testing::Test {
       c.grace_ms = kGraceMs;
       c.acquire_retry_ms = kHeartbeatMs;
       c.cold_start_wait_ms = kColdStartMs;
-      c.resync_threshold = resync_threshold;
       return c;
     };
     a_.db_path = dir_.path() / "a" / "nvr.db";
@@ -387,11 +388,17 @@ TEST_F(ClusterTest, ReplicatesUpsertAndDelete) {
   EXPECT_EQ(st["replication"]["snapshots"], 0);
 }
 
+// 보존 밖(410 oplog_truncated)이면 스냅숏으로 따라잡는다(PRD R7.4 — 건수 임계값은 쓰지 않는다).
 TEST_F(ClusterTest, ResyncsWithSnapshotWhenFarBehind) {
-  ASSERT_NO_FATAL_FAILURE(makeNodes(5));
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
   b_.cluster->stop();
   for (int i = 0; i < 30; ++i) a_.db->upsert("cameras", camera("cam-" + std::to_string(i), "카메라"));
   a_.db->remove("cameras", {{"id", "cam-0"}});
+  ASSERT_GT(a_.db->pruneOplog(0, 5), 0);  // B 가 받은 끝이 보존 구간 밖이 되게
+  const auto as_b = pki_.tls("node-b");
+  const auto gone = peertest::peerCall(as_b, a_.peer_port, "node-a", "GET", "/api/v1/cluster/oplog?after=0");
+  EXPECT_EQ(gone.status, 410);
+  EXPECT_EQ(gone.code(), "oplog_truncated");
   b_.cluster->start();
   ASSERT_TRUE(waitSynced());
   EXPECT_EQ(b_.count("cameras"), 29);
@@ -401,6 +408,42 @@ TEST_F(ClusterTest, ResyncsWithSnapshotWhenFarBehind) {
   // 스냅숏 뒤에도 oplog 로 이어 받는다.
   a_.db->upsert("cameras", camera("cam-new", "새 카메라"));
   ASSERT_TRUE(waitFor([&] { return b_.has("cameras", "cam-new"); }));
+}
+
+// 롱 폴링(PRD R7.4 · R7.9): 새 항목이 없으면 wait_ms 동안 기다렸다 빈 답, 기다리는 중 새 쓰기가 오면 바로 답한다.
+// node 를 실으면 그 after 가 그 피어의 확인(ack)이다 — 하트비트의 acked_seq. oplog 당기기는 peer_down 근거가 아니다
+// (하트비트 실패만 — ui2 E2 의 peer_down/up 과 같은 기준).
+TEST_F(ClusterTest, LongPollWaitsForNewEntryAndRecordsAck) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitSynced());
+  b_.cluster->stop();  // 시험이 직접 당긴다
+  const auto as_b = pki_.tls("node-b");
+  const int64_t last = a_.db->lastSeq();
+  const std::string q = "/api/v1/cluster/oplog?after=" + std::to_string(last) + "&node=node-b&wait_ms=";
+
+  auto t0 = std::chrono::steady_clock::now();
+  auto empty = peertest::peerCall(as_b, a_.peer_port, "node-a", "GET", q + "400");
+  const auto waited = std::chrono::steady_clock::now() - t0;
+  ASSERT_EQ(empty.status, 200) << empty.body.dump();
+  EXPECT_TRUE(empty.body["entries"].empty());
+  EXPECT_GE(waited, std::chrono::milliseconds(350));
+
+  auto pending = std::async(std::launch::async, [&] {
+    return peertest::peerCall(as_b, a_.peer_port, "node-a", "GET", q + "5000");
+  });
+  ASSERT_TRUE(waitFor([&] { return a_.cluster->status()["peers"][0].value("acked_seq", int64_t{-1}) == last; }));
+  t0 = std::chrono::steady_clock::now();
+  a_.db->upsert("cameras", camera("cam-lp", "롱 폴링"));
+  const auto got = pending.get();
+  EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::milliseconds(3000));
+  ASSERT_EQ(got.status, 200);
+  ASSERT_EQ(got.body["entries"].size(), 1u) << got.body.dump();
+  EXPECT_EQ(got.body["entries"][0]["seq"], last + 1);
+
+  // 하트비트 acked_seq 는 롱 폴링이 알린 after(피어가 하트비트로 알린 oplog_seq 가 아니라)
+  auto hb = peertest::peerCall(as_b, a_.peer_port, "node-a", "GET", "/api/v1/cluster/heartbeat").body;
+  EXPECT_EQ(hb["acked_seq"], last);
+  EXPECT_EQ(a_.cluster->status()["peers"][0]["heartbeat_failures"], 0);  // oplog 당기기는 peer_down 근거가 아님
 }
 
 TEST_F(ClusterTest, StandbyRejectsWrites) {
@@ -467,6 +510,25 @@ TEST_F(ClusterTest, ClusterRoutesNeedPeerCertificate) {
         << r;
   auto peer_routes = a_.peer_api->routes();
   EXPECT_NE(std::find(peer_routes.begin(), peer_routes.end(), "GET /api/v1/cluster/oplog"), peer_routes.end());
+}
+
+// 비 Active 노드의 복제 표 쓰기(Standby 수집의 rtsp_cache · hold_status 같은 노드별 값)는 행만 바꾸고 oplog 를 남기지
+// 않는다 — 남기면 Active 와 seq 가 갈라진다(H2 C4 요구 · 6093/f304 리뷰2 MINOR 3). Active 의 쓰기는 그대로 복제.
+TEST_F(ClusterTest, StandbyLocalWritesStayOutOfOplog) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  a_.db->upsert("cameras", camera("cam-r", "녹화"));
+  ASSERT_TRUE(waitSynced());
+  const int64_t b_seq = b_.db->lastSeq();
+  b_.db->upsert("cameras", {{"id", "cam-r"}, {"rtsp_cache", R"({"record":{"sdp":"v=0 b"}})"}});
+  EXPECT_EQ(b_.db->lastSeq(), b_seq);  // 항목 없음 — 행은 바뀜
+  EXPECT_NE(b_.db->query("SELECT rtsp_cache FROM cameras WHERE id='cam-r'")[0]["rtsp_cache"].get<std::string>().find("v=0 b"),
+            std::string::npos);
+  // Active 의 다음 쓰기가 그대로 이어 붙는다(갈라짐 · 스냅숏 없음)
+  const int snaps = b_.cluster->status()["replication"]["snapshots"].get<int>();
+  a_.db->upsert("cameras", camera("cam-r2", "다음"));
+  ASSERT_TRUE(waitFor([&] { return b_.has("cameras", "cam-r2"); }));
+  EXPECT_EQ(b_.db->lastSeq(), a_.db->lastSeq());
+  EXPECT_EQ(b_.cluster->status()["replication"]["snapshots"].get<int>(), snaps);
 }
 
 TEST_F(ClusterTest, LeaseVoteRejectsBadRequests) {
@@ -572,7 +634,7 @@ TEST_F(ClusterTest, NodesReportRoles) {
 
 // R7.10-1: priority 가 높은 노드도 standby 로 시작하고, 찬 시동에서 정확히 한 노드만 epoch +1 로 Active 가 된다.
 TEST_F(ClusterTest, StartsStandbyAndColdStartElectsExactlyOne) {
-  ASSERT_NO_FATAL_FAILURE(makeNodes(10000, false));
+  ASSERT_NO_FATAL_FAILURE(makeNodes(false));
   ASSERT_NO_FATAL_FAILURE(a_.up());
   ASSERT_NO_FATAL_FAILURE(b_.up());
   EXPECT_EQ(a_.state(), State::Standby);
@@ -898,7 +960,7 @@ TEST_F(ClusterTest, IsolatedActiveRejectsWritesWithinLease) {
 
 // 같은 epoch 의 Active 가 둘이면 둘 다 fenced + cluster.split_brain_detected, 증인 CAS 로 다시 하나만 오른다.
 TEST_F(ClusterTest, SplitBrainFencesBothAndWitnessPicksOne) {
-  ASSERT_NO_FATAL_FAILURE(makeNodes(10000, false));
+  ASSERT_NO_FATAL_FAILURE(makeNodes(false));
   // B 는 처음부터 A · 증인과 끊긴 채 epoch 0 이다 — A 가 찬 시동으로 epoch 1 을 얻은 뒤 B 를 강제로 epoch 1 에 올린다.
   to_a_->cut = true;
   to_b_->cut = true;
@@ -955,7 +1017,7 @@ TEST_F(ClusterTest, ForceActiveWhenPeerAndWitnessAreGone) {
 // 암호 모듈이 crypto_fail_ms 넘게 비정상이면 갱신을 멈춰 임대를 내려놓고, B 가 정상 획득으로 Active 가 된다(R7.2).
 TEST_F(ClusterTest, CryptoFailureReleasesLease) {
   std::atomic<bool> crypto_ok{true};
-  ASSERT_NO_FATAL_FAILURE(makeNodes(10000, false));
+  ASSERT_NO_FATAL_FAILURE(makeNodes(false));
   a_.cfg.crypto_ok = [&] { return crypto_ok.load(); };
   a_.cfg.crypto_fail_ms = 500;
   ASSERT_NO_FATAL_FAILURE(a_.up());
