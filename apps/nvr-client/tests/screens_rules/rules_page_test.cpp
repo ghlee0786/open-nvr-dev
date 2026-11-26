@@ -829,6 +829,7 @@ TEST_F(RulesPageTest, UnsupportedTriggersAndActionsDimmedAndRejectionReadable) {
   const QString msg = p->issues().front().message;
   EXPECT_TRUE(msg.startsWith(QStringLiteral("「알람 콘솔」 동작은 서버가 아직 실행하지 않습니다"))) << msg.toStdString();
   EXPECT_FALSE(msg.contains(QStringLiteral("(지원:"))) << msg.toStdString();
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S19-errors-text"))->textFormat(), Qt::PlainText);  // 서버 글은 서식 없이
 }
 
 // 트리거 값 — 라인 통과 방향 · IO 입력 번호(줄을 눌러 고침, PUT 본문에 실린다)
