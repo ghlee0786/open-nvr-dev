@@ -179,6 +179,11 @@ struct WitnessNode {
                                 json{{"op", "status"}, {"node", "node-a"}}.dump());
     return r.status == 200 ? r.body : json::object();
   }
+  // 증인 보관함(반동기 — 보안 변경을 CK 암호문으로 맡김)의 항목들
+  json holds() {
+    auto r = peertest::peerCall(pki->tls("node-a"), port, kWitnessId, "GET", "/api/v1/witness/holds?after=0");
+    return r.status == 200 ? r.body.value("holds", json::array()) : json::array();
+  }
 };
 
 // 노드 하나 — 각자 nvr.db(임시) · AuthService · REST ApiServer(평문, 시험용) · 노드 간 리스너(mTLS) · ClusterService
@@ -316,6 +321,14 @@ class ClusterTest : public ::testing::Test {
       c.grace_ms = kGraceMs;
       c.acquire_retry_ms = kHeartbeatMs;
       c.cold_start_wait_ms = kColdStartMs;
+      c.ack_wait_ms = 1000;
+      c.replication_timeout_ms = 2000;
+      c.hold_seal = [](std::string_view aad, const std::vector<uint8_t>& plain) {
+        std::vector<uint8_t> out(aad.begin(), aad.end());
+        out.push_back('|');
+        out.insert(out.end(), plain.begin(), plain.end());
+        return out;
+      };
       return c;
     };
     a_.db_path = dir_.path() / "a" / "nvr.db";
@@ -590,6 +603,57 @@ TEST_F(ClusterTest, NewerSchemaEntryStopsStandbyAsSchemaBehind) {
   a_.down();
   ASSERT_TRUE(waitFor([&] { return b_.active(); }));
   EXPECT_TRUE(b_.cluster->status()["sync_reason"].is_null()) << b_.cluster->status().dump();
+}
+
+// 반동기(PRD R7.4 · H2 C6): 보안 분류 쓰기는 Standby 확인(ack) 또는 증인 보관함에 맡긴 뒤에 돌아온다. 둘 다 안 되면
+// 504 replication_pending(감사 cluster.replication_pending) — 이 노드에는 커밋됐다. 일반 쓰기는 기다리지 않는다.
+TEST_F(ClusterTest, SecurityWriteWaitsForStandbyAckOrWitnessHold) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitSynced());
+  // ① Standby 가 받아 확인 — 보관함은 쓰지 않는다
+  EXPECT_NO_THROW(a_.db->upsert("users", {{"id", "u-ack"}, {"username", "ack"}}));
+  EXPECT_TRUE(witness_.holds().empty());
+  // ② Standby 가 없으면 증인 보관함에 맡긴다(그 seq · 이 노드 · CK 암호문)
+  b_.down();
+  EXPECT_NO_THROW(a_.db->upsert("users", {{"id", "u-held"}, {"username", "held"}}));
+  const json h = witness_.holds();
+  ASSERT_EQ(h.size(), 1u) << h.dump();
+  EXPECT_EQ(h[0]["seq"], a_.db->lastSeq());
+  EXPECT_EQ(h[0]["node"], "node-a");
+  // ③ 증인에도 닿지 않으면 504(ReplicationPending) · 감사 — 쓰기는 이 노드에 남는다
+  wa_->cut = true;
+  EXPECT_THROW(a_.db->upsert("users", {{"id", "u-pending"}, {"username", "pending"}}), db::ReplicationPending);
+  EXPECT_TRUE(a_.has("users", "u-pending"));
+  EXPECT_TRUE(a_.audited("cluster.replication_pending"));
+  // 일반 쓰기는 기다리지 않는다
+  EXPECT_NO_THROW(a_.db->upsert("layouts", {{"user_id", "u-held"}, {"version", 1}}));
+}
+
+// 리뷰2 M1(C4)의 짝 — 쓰기 가드를 지나 Fenced 뒤 커밋된 보안 쓰기는 그 seq 로 504(새 Active 에 없을 수 있다)
+TEST_F(ClusterTest, SecurityWriteCommittedAfterFencedIsPending) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  witness_.down();
+  b_.down();
+  ASSERT_TRUE(waitFor([&] { return a_.state() == State::Fenced; }));
+  try {
+    a_.db->upsert("users", {{"id", "u-fenced"}, {"username", "fenced"}});
+    ADD_FAILURE() << "Fenced 뒤 보안 쓰기가 성공으로 돌아왔다";
+  } catch (const db::ReplicationPending& e) {
+    EXPECT_EQ(e.seq, a_.db->lastSeq());
+  }
+}
+
+// C5 리뷰 MINOR 3 — schema_behind Standby 는 새 판을 확인하지 못한다: 그 ack 를 기다리지 않고 바로 증인 보관함으로
+TEST_F(ClusterTest, SchemaBehindStandbyIsNotWaitedFor) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitSynced());
+  b_.cluster->stop();
+  a_.db->upsert("cameras", camera("cam-new", "새 판"));
+  a_.db->exec("UPDATE oplog SET schema_version = ? WHERE seq = ?", {db::Database::schemaVersion() + 1, a_.db->lastSeq()});
+  b_.cluster->start();
+  ASSERT_TRUE(waitFor([&] { return a_.cluster->status()["peers"][0].value("state", "") == "syncing"; }));
+  EXPECT_NO_THROW(a_.db->upsert("users", {{"id", "u-behind"}, {"username", "behind"}}));
+  EXPECT_EQ(witness_.holds().size(), 1u);
 }
 
 TEST_F(ClusterTest, LeaseVoteRejectsBadRequests) {
