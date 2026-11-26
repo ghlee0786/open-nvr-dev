@@ -100,6 +100,7 @@ struct RoleProfile {
   std::vector<std::string> global;
   std::vector<CameraRule> camera_rules;
   int playback_limit_hours = 0;
+  int event_media_hours = 24;  // PLAYBACK 없이 EVENT 만 있을 때 이벤트 스냅샷 · 알람 반복 재생을 볼 수 있는 기간(R8.3 · R8.9). 0 = 무제한
   int ptz_priority = 50;
   int session_limit = 0;
   std::vector<std::string> allowed_ips;

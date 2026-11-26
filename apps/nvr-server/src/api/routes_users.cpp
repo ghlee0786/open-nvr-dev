@@ -25,6 +25,7 @@ std::optional<std::string> checkRole(const dto::RoleProfile& r) {
   // 업무 프로파일만 2~4. 관리 권한이 든 프로파일은 1 고정(0 은 정하지 않음)
   if (r.session_limit < 0 || r.session_limit > (auth::hasMgmtPerm(r.global) ? 1 : 4))
     return "session_limit 은 업무 프로파일 0~4, 관리 프로파일 0~1 이다";
+  if (r.event_media_hours < 0) return "event_media_hours 는 0(무제한) 이상이다";
   return std::nullopt;
 }
 

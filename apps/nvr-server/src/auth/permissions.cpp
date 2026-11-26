@@ -89,6 +89,20 @@ int64_t PermissionEvaluator::playbackFloorUs(const Principal& p, const std::stri
   return now_us - hours * kUsPerHour;
 }
 
+int64_t PermissionEvaluator::eventMediaFloorUs(const Principal& p, const std::string& camera_id, int64_t now_us) {
+  const uint32_t perms = cameraPerms(p, camera_id);
+  if (perms & nvr::perm::PLAYBACK) return playbackFloorUs(p, camera_id, now_us);
+  if (!(perms & nvr::perm::EVENT)) return std::numeric_limits<int64_t>::max();
+  auto s = scopeOf(camera_id);
+  int hours = 0;
+  for (const auto& prof : p.profiles) {
+    if (!(profileBits(prof, camera_id, s.regions, s.groups).first & nvr::perm::EVENT)) continue;
+    if (prof.event_media_hours <= 0) return std::numeric_limits<int64_t>::min();
+    hours = std::max(hours, prof.event_media_hours);
+  }
+  return now_us - hours * kUsPerHour;
+}
+
 std::vector<PermissionEvaluator::AppliedRule> PermissionEvaluator::matchingRules(const Principal& p,
                                                                                 const std::string& camera_id) {
   std::vector<AppliedRule> out;

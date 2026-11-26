@@ -164,6 +164,7 @@ void fields(RoleProfile& v, F&& f) {
   f("global", v.global);
   f("camera_rules", v.camera_rules);
   f("playback_limit_hours", v.playback_limit_hours);
+  f("event_media_hours", v.event_media_hours);
   f("ptz_priority", v.ptz_priority);
   f("session_limit", v.session_limit);
   f("allowed_ips", v.allowed_ips);
