@@ -54,6 +54,10 @@ const std::map<std::string, std::map<std::string, C>, std::less<>>& table() {
     pub("retention_holds", {"id", "camera_id", "from_us", "to_us", "reason", "source", "created_by", "created_us",
                             "released_by", "released_us"});
     pub("hold_status", {"hold_id", "node_id", "applied_us", "files"});
+    // core2 S19(0515 maps · 0516 event_rules) — E2 의 봉인 webhook 토큰(token_enc)은 actions_json 안에 든다
+    pub("event_rules", {"id", "name", "enabled", "priority", "triggers_json", "conditions_json", "sop_json", "updated_us"});
+    m["event_rules"]["actions_json"] = C::Secret;
+    pub("maps", {"id", "cameras", "hotspots", "updated_us"});
     return m;
   }();
   return t;
