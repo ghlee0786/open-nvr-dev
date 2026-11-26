@@ -56,6 +56,12 @@ struct NtpResult {
 };
 NtpResult setCameraNtp(const ProbeTarget& target, const std::string& ntp_server, bool ipv4);
 
+// 프로파일의 GOP(I-frame 간격 프레임 수)를 바꾼다(S9-04 권고 적용 · 되돌리기, POST /discovery/encoder). 카메라가 알린 미디어
+// 서비스(닿은 호스트와 같은 것만)에서 인코더 설정을 읽어 GovLength 만 바꿔 그대로 돌려보낸다 — Media2 면
+// GetVideoEncoderConfigurations → SetVideoEncoderConfiguration(GovLength 속성), 아니면 Media1 GetProfile →
+// SetVideoEncoderConfiguration(코덱 하위 GovLength, ForcePersistence). 돌려주는 값은 NtpResult::error 와 같은 사유 코드.
+std::string setCameraGov(const ProbeTarget& target, const std::string& profile, int gov);
+
 // {녹화 토큰, 라이브 토큰}. 녹화 = 해상도(가로×세로) 최대 · 같으면 h265 > h264 · 그다음 fps 높은 것, 라이브 = 너비 ≤ 1280 중
 // fps 가 kMinLiveFps 이상(모르면 이상으로 본다)인 것을 먼저, 그 안에서 같은 기준 최대 · 너비 ≤ 1280 이 없으면 녹화와 같은 것.
 // 프로파일이 없으면 둘 다 "".

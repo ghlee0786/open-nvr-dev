@@ -8,6 +8,7 @@
 #include "nvrcore/time.h"
 #include "onvif/parsers.h"
 #include "onvif/soap.h"
+#include "onvif/xml.h"
 
 namespace nvr::server::onvif {
 
@@ -440,6 +441,106 @@ json Prober::run() {
 
 json probeDevice(const ProbeTarget& target, const ProgressFn& progress) { return Prober(target, progress).run(); }
 
+namespace {
+
+// 카메라 쓰기 실패의 사유 코드(카메라 응답 글은 싣지 않는다)
+std::string failureKind(const SoapResult& r) {
+  const bool auth = r.http_status == 401 || (r.fault && r.fault->subcode.find("NotAuthorized") != std::string::npos);
+  return r.http_status == 0 ? "unreachable" : auth ? "auth" : "rejected";
+}
+
+constexpr std::string_view kSchemaNs = "http://www.onvif.org/ver10/schema";
+
+// 요소 접두사가 가리키는 네임스페이스(조상의 xmlns 선언)
+std::string nsUri(pugi::xml_node n) {
+  const std::string q = n.name();
+  const auto c = q.find(':');
+  const std::string decl = c == std::string::npos ? "xmlns" : "xmlns:" + q.substr(0, c);
+  for (auto p = n; p; p = p.parent())
+    if (auto a = p.attribute(decl.c_str())) return a.value();
+  return {};
+}
+
+// 카메라가 준 설정 요소를 우리 봉투의 접두사로 다시 쓴다 — ONVIF 스키마는 tt, 그 밖의 네임스페이스는 원래 접두사에
+// 그 요소에서 선언을 붙인다(카메라마다 접두사가 달라 응답을 그대로 옮기면 우리 봉투에서 풀리지 않는다).
+void writeElement(pugi::xml_node n, const std::string& name, std::string& out) {
+  out += "<" + name;
+  for (auto a : n.attributes()) {
+    const std::string an = a.name();
+    if (an == "xmlns" || an.rfind("xmlns:", 0) == 0) continue;
+    out += " " + an + "=\"" + xmlEscape(a.value()) + "\"";
+  }
+  const std::string uri = nsUri(n);
+  if (name == n.name() && !uri.empty() && uri != kSchemaNs) {
+    const auto c = name.find(':');
+    out += (c == std::string::npos ? std::string(" xmlns") : " xmlns:" + name.substr(0, c)) + "=\"" + xmlEscape(uri) + "\"";
+  }
+  out += ">";
+  for (auto c : n.children()) {
+    if (c.type() == pugi::node_element)
+      writeElement(c, nsUri(c) == kSchemaNs ? "tt:" + std::string(xml::localName(c.name())) : std::string(c.name()), out);
+    else if (c.type() == pugi::node_pcdata || c.type() == pugi::node_cdata)
+      out += xmlEscape(c.value());
+  }
+  out += "</" + name + ">";
+}
+
+}  // namespace
+
+std::string setCameraGov(const ProbeTarget& t, const std::string& profile, int gov) {
+  SoapClient soap(t.username, t.password);
+  soap.setSecurity(t.security);
+  if (auto r = soap.call(t.device_url, "<tds:GetSystemDateAndTime/>", false); r.ok)
+    if (auto cam = parseSystemDateAndTime(r.body)) soap.setTimeOffsetMs((*cam - nvr::nowUs()) / 1000);
+  // 미디어 서비스 주소 — 카메라가 알린 주소 가운데 우리가 닿은 호스트와 같은 것만(R15, 자격 증명이 다른 호스트로 가지 않게)
+  std::optional<ServicesInfo> info;
+  auto services = soap.call(t.device_url, "<tds:GetServices><tds:IncludeCapability>false</tds:IncludeCapability></tds:GetServices>");
+  if (services.http_status == 0) return "unreachable";
+  if (services.ok) info = parseServices(services.body);
+  if (!info)
+    if (auto r = soap.call(t.device_url, "<tds:GetCapabilities><tds:Category>All</tds:Category></tds:GetCapabilities>"); r.ok)
+      info = parseCapabilities(r.body);
+  const auto dev = parseUrl(t.device_url);
+  auto onDevice = [&](const char* key) -> std::string {
+    if (!info || !info->urls.contains(key) || !info->urls[key].is_string()) return {};
+    const std::string u = info->urls[key].get<std::string>();
+    auto p = parseUrl(u);
+    return p && dev && iequal(p->host, dev->host) ? u : std::string();
+  };
+  const std::string media2 = onDevice("media2");
+  const std::string media = onDevice("media").empty() ? t.device_url : onDevice("media");
+  const std::string tok = esc(profile), value = std::to_string(gov);
+  pugi::xml_document doc;
+  std::string set;
+  if (!media2.empty()) {
+    auto r = soap.call(media2, "<tr2:GetVideoEncoderConfigurations><tr2:ProfileToken>" + tok +
+                                   "</tr2:ProfileToken></tr2:GetVideoEncoderConfigurations>");
+    if (!r.ok) return failureKind(r);
+    auto cfg = xml::load(doc, r.body) ? xml::find(doc, "Configurations") : pugi::xml_node();
+    if (!cfg) return "rejected";
+    pugi::xml_attribute a;
+    for (auto x : cfg.attributes())
+      if (xml::localName(x.name()) == "GovLength") a = x;
+    (a ? a : cfg.append_attribute("GovLength")).set_value(value.c_str());
+    writeElement(cfg, "tr2:Configuration", set);
+    set = "<tr2:SetVideoEncoderConfiguration>" + set + "</tr2:SetVideoEncoderConfiguration>";
+  } else {
+    auto r = soap.call(media, "<trt:GetProfile><trt:ProfileToken>" + tok + "</trt:ProfileToken></trt:GetProfile>");
+    if (!r.ok) return failureKind(r);
+    auto cfg = xml::load(doc, r.body) ? xml::path(xml::find(doc, "Profile"), {"VideoEncoderConfiguration"}) : pugi::xml_node();
+    pugi::xml_node g;
+    for (const char* codec : {"H264", "H265", "MPEG4"})
+      if (!g) g = xml::child(xml::child(cfg, codec), "GovLength");
+    if (!g) return "rejected";
+    g.text().set(value.c_str());
+    writeElement(cfg, "trt:Configuration", set);
+    set = "<trt:SetVideoEncoderConfiguration>" + set +
+          "<trt:ForcePersistence>true</trt:ForcePersistence></trt:SetVideoEncoderConfiguration>";
+  }
+  auto r = soap.call(media2.empty() ? media : media2, set);
+  return r.ok ? std::string() : failureKind(r);
+}
+
 NtpResult setCameraNtp(const ProbeTarget& t, const std::string& ntp_server, bool ipv4) {
   SoapClient soap(t.username, t.password);
   soap.setSecurity(t.security);
@@ -464,8 +565,7 @@ NtpResult setCameraNtp(const ProbeTarget& t, const std::string& ntp_server, bool
   for (const auto& body : calls) {
     auto r = soap.call(t.device_url, body);
     if (r.ok) continue;
-    const bool auth = r.http_status == 401 || (r.fault && r.fault->subcode.find("NotAuthorized") != std::string::npos);
-    out.error = r.http_status == 0 ? "unreachable" : auth ? "auth" : "rejected";
+    out.error = failureKind(r);
     return out;
   }
   DateTimeSettings after;

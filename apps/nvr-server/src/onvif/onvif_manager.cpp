@@ -796,6 +796,42 @@ void registerRoutes(api::ApiServer& api, OnvifManager& mgr) {
     api::sendJson(res, 200, {{"ntp_server", server}, {"offset_ms", r.offset_ms}, {"date_time_type", r.date_time_type}});
   });
 
+  // 조사 화면의 GOP 권고 적용 · 되돌리기(S9-04) — /discovery/ntp 와 같은 규칙(camera.manage · 검색 범위 · 감사 · 사유 코드만).
+  api.route("POST", "/api/v1/discovery/encoder", "camera.manage", [m](const Request& req, Response& res, const auth::Principal& p) {
+    auto in = body(req);
+    std::string host = in.value("host", "");
+    std::string url = in.value("onvif_url", "");
+    const std::string profile = in.value("profile", "");
+    if (host.empty() && url.empty()) return api::sendError(res, 400, "bad_request", "host 가 필요하다");
+    const auto g = in.find("gov");
+    if (profile.empty() || profile.size() > 64 || g == in.end() || !g->is_number_integer() || g->get<int64_t>() < 1 ||
+        g->get<int64_t>() > 1000)
+      return api::sendError(res, 400, "bad_request", "profile(64자까지)과 gov(1~1000 정수)가 필요하다");
+    const int gov = g->get<int>();
+    if (url.empty()) url = deviceServiceUrl(host, in.value("port", 80));
+    auto event = [&](const std::string& result, const std::string& reason) {
+      auto e = discoveryEvent(req, p, "discovery.encoder", url, result, reason);
+      e.detail = {{"profile", profile}, {"gov", gov}};
+      m->audit(std::move(e));
+    };
+    if (const CameraScope* scope = m->cameraScope()) {
+      if (auto why = scope->checkUrl(url)) {
+        event("denied", "out_of_camera_subnet");
+        return api::sendError(res, 400, "out_of_camera_subnet", *why, {{"host", host.empty() ? url : host}});
+      }
+    }
+    const std::string error =
+        setCameraGov({url, in.value("username", ""), in.value("password", ""), m->probeSecurity()}, profile, gov);
+    event(error.empty() ? "ok" : "failed", error);
+    if (!error.empty()) {
+      const char* msg = error == "auth"          ? "카메라가 계정을 거부했다"
+                        : error == "unreachable" ? "카메라에 연결하지 못했다"
+                                                 : "카메라가 인코더 설정을 받지 않았다";
+      return api::sendError(res, 502, "camera_failed", msg, {{"reason", error}});
+    }
+    api::sendJson(res, 200, {{"profile", profile}, {"gov", gov}});
+  });
+
   api.route("POST", "/api/v1/cameras/:id/probe", "camera.manage",
             [m](const Request& req, Response& res, const auth::Principal&) {
               auto id = req.path_params.at("id");
