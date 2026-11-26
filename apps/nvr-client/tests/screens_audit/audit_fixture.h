@@ -214,11 +214,14 @@ struct AuditServer {
       if (action == QLatin1String("audit.verify")) return Response::json(200, json::array({verify_row}));
       const std::string category = req.query.queryItemValue(QStringLiteral("category")).toStdString();
       const std::string user = req.query.queryItemValue(QStringLiteral("user"), QUrl::FullyDecoded).toStdString();
+      // result=…(쉼표 OR) — 서버(AuditLog::query)처럼 결과로 거른다(V4)
+      const QStringList results = req.query.queryItemValue(QStringLiteral("result")).split(QLatin1Char(','), Qt::SkipEmptyParts);
       json out = json::array();
       auto take = [&](const json& rows) {
         for (const json& r : rows) {
           if (!category.empty() && r["category"] != category) continue;
           if (!user.empty() && r["username"] != user) continue;
+          if (!results.isEmpty() && !results.contains(QString::fromStdString(r.value("result", std::string())))) continue;
           out.push_back(r);
         }
       };
