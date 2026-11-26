@@ -8,6 +8,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDateTime>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
@@ -250,6 +251,23 @@ TEST_F(AlarmConsoleTest, QueueSortedGroupedAndCounted) {
 }
 
 // q.pick — 줄을 누르면 고르고 메모 오류 · 오경보 확인 · 라이브 칸을 되돌린다(셋 다 켠 뒤 눌러 본다)
+// spare 25(서버 ui2 6571): 「오늘 처리」 는 닫힌 시각으로 센다 — opened 범위(from · to)로 읽으면 어제 열려 오늘 닫힌 알람이 빠진다
+TEST_F(AlarmConsoleTest, TodayCountReadsByClosedRange) {
+  auto c = ready();
+  ASSERT_TRUE(waitUntil([&] { return c->todayCount() == 2; }, kWaitMs));
+  const qint64 start = QDateTime::fromMSecsSinceEpoch(kNow / 1000).date().startOfDay().toMSecsSinceEpoch() * 1000;
+  bool seen = false;
+  for (const auto& r : http_.requests("GET", QStringLiteral("/api/v1/alarms"))) {
+    if (!r.query.queryItemValue(QStringLiteral("state")).contains(QStringLiteral("resolved"))) continue;
+    seen = true;
+    EXPECT_EQ(r.query.queryItemValue(QStringLiteral("closed_from")), QString::number(start));
+    EXPECT_EQ(r.query.queryItemValue(QStringLiteral("closed_to")), QString::number(kNow + 1));
+    EXPECT_FALSE(r.query.hasQueryItem(QStringLiteral("from")));
+    EXPECT_FALSE(r.query.hasQueryItem(QStringLiteral("to")));
+  }
+  EXPECT_TRUE(seen);
+}
+
 TEST_F(AlarmConsoleTest, HandlerPickRow) {
   auto c = ready();
   claim(c.get(), QStringLiteral("a1"));
