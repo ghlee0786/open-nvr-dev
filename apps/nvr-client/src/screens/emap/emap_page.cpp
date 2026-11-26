@@ -399,6 +399,7 @@ QWidget* EmapPage::buildFailBand() {
   row->addLayout(head_box);
   fail_text_ = health::mutedLabel(QString(), fail_band_);
   fail_text_->setObjectName(QStringLiteral("S17-failed-text"));
+  fail_text_->setTextFormat(Qt::PlainText);  // 서버 글이 든다
   fail_text_->setFont(ui::uiFont(m::kTextSm));
   row->addWidget(fail_text_);
   row->addWidget(new ui::HelpButton(
@@ -1125,6 +1126,7 @@ void EmapPage::save() {
   if (pending_.isEmpty()) return setEditing(false);
   fail_reason_.clear();
   gone_ = false;
+  plan_skipped_ = false;
   step();
 }
 
@@ -1183,7 +1185,7 @@ void EmapPage::refreshClock() {
 void EmapPage::step() {
   if (pending_.isEmpty()) {
     busy_ = false;
-    saved_at_ = QDateTime::currentDateTime();
+    if (!plan_skipped_) saved_at_ = QDateTime::currentDateTime();
     if (!draft_.image.isEmpty()) images_.insert(map_, draft_image_);  // 다시 받지 않고 올린 것을 그대로 쓴다
     draft_ = {};
     draft_image_ = {};
@@ -1206,6 +1208,7 @@ void EmapPage::step() {
                           // 평면도 경로만 서버에 없다 — 그 부분만 빼고 나머지(위치 · 방향)는 저장한다
                           self->image_pending_ = true;
                           self->pending_.removeFirst();
+                          self->plan_skipped_ = self->pending_.isEmpty();  // 평면도가 첫 요청 — 남은 것이 없으면 저장된 것이 없다
                           self->draft_.image.clear();
                           ui::kit::Toast::post(self, QStringLiteral("평면도 올리기는 서버 준비 중입니다(PUT /api/v1/maps/{id}/image) — "
                                                                     "카메라 위치 · 방향은 저장합니다"));
@@ -1652,6 +1655,10 @@ void EmapPage::refreshSaveState() {
   } else if (editing_ && !draft_.empty()) {
     id = QStringLiteral("dirty");
     text = QStringLiteral("바꾼 내용 %1건 · 저장 전").arg(draft_.count());
+    tone = Tone::Warn;
+  } else if (plan_skipped_) {
+    id = QStringLiteral("plan_pending");
+    text = QStringLiteral("평면도는 아직 올릴 수 없습니다");
     tone = Tone::Warn;
   } else if (saved_at_.isValid()) {
     id = QStringLiteral("saved");
