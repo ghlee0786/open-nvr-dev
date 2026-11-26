@@ -363,6 +363,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     sse.publishEvent(ev);
     alarm_queue.push(ev);
   });
+  sse.watchAuditCapacity(audit);  // SSE audit_capacity(R12.4 · R8.11)
   struct EventFeedGuard {
     nvr::store::EventIndex& e;
     ~EventFeedGuard() { e.setInsertListener({}); }
@@ -694,6 +695,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     pending.cv.notify_all();
   };
   cluster.on_audit = [&audit](const auth::AuditEvent& e) { audit.write(e); };
+  cluster.on_event = [&sse](const json& e) { sse.publish("cluster", e); };  // SSE cluster(R12.4) — 로그인한 연결 모두
 
   // 1판이 KEK 로 직접 감싼 카메라 비밀번호를 CK 봉투로 다시 감싼다. cameras 는 복제 테이블이라 Active 만 쓴다.
   auto rewrapSecrets = [&] {
