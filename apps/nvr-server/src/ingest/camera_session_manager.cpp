@@ -117,6 +117,10 @@ namespace {
 constexpr int64_t kAliveRxUs = 1'500'000;   // 이 안에 프레임을 받은 채널만 「살아 있는 세션」 으로 센다
 constexpr int64_t kSettledUs = 5'000'000;   // STREAMING 이 된 지 이만큼 지난 채널만 센다(재부팅 · 재연결 직후 제외)
 constexpr int kSoftRejectRepeats = 3;       // 503 · 연결 거부는 연속 이만큼 관찰될 때만 반영(453 은 1번)
+// 피어 세션: 내리기(거절)는 끊긴 노드의 세션이 카메라에 남는 Session timeout(기본 60초) 동안 세고, 올리기는 살아 있는
+// 피어(하트비트 3초 안)만 센다 — 어느 쪽도 실제보다 낮게 굳지 않게.
+constexpr int64_t kPeerLingerUs = 60'000'000;
+constexpr int64_t kPeerFreshUs = 3'000'000;
 }  // namespace
 
 struct CameraSessionManager::Closing {
@@ -366,7 +370,7 @@ void CameraSessionManager::openLocked(const std::shared_ptr<Channel>& ch) {
         ch->limit_rejects = 0;
         // 동시에 n 개가 받고 있으면 한도는 n 이상이다 — 실측 값이 그보다 낮으면 올린다(R20.2, 리뷰 dc0b F1)
         const int64_t now = nvr::monotonicUs();
-        concurrent = 1;
+        concurrent = 1 + (peer_sessions_ ? peer_sessions_(ch->camera_id, kPeerFreshUs) : 0);
         for (const auto& [key, other] : channels_)
           if (key.first == ch->camera_id && other != ch && other->online && now - other->last_rx_mono <= kAliveRxUs)
             ++concurrent;
@@ -444,7 +448,8 @@ void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t
     const bool refused = old && ch->last_stats.connection_refused;
     if (failure_class == "session_limit" || refused) {
       const int64_t now = nvr::monotonicUs();
-      int alive = 0;
+      // 다른 노드가 연 세션(장애 조치 겹침 · 이중 녹화)도 카메라의 세션이다(R20.2 — 모든 노드의 합, 리뷰 dc0b MINOR 2).
+      int alive = peer_sessions_ ? peer_sessions_(ch->camera_id, kPeerLingerUs) : 0;
       for (const auto& [key, other] : channels_)
         if (key.first == ch->camera_id && other != ch && other->online && now - other->online_since_mono >= kSettledUs &&
             now - other->last_rx_mono <= kAliveRxUs)
@@ -562,6 +567,14 @@ void CameraSessionManager::saveCache(const std::string& camera_id, const std::st
   } catch (const std::exception& ex) {
     nvr::log::json({{"level", "warn"}, {"cam", camera_id}, {"msg", "rtsp_cache 저장 실패"}, {"detail", ex.what()}});
   }
+}
+
+json CameraSessionManager::sessionCounts() const {
+  json out = json::object();
+  std::lock_guard lk(mu_);
+  for (const auto& [key, ch] : channels_)
+    if (ch->online) out[key.first] = out.value(key.first, 0) + 1;
+  return out;
 }
 
 void CameraSessionManager::saveObservedMaxSessions(const std::string& camera_id, int open_sessions, bool raise) {

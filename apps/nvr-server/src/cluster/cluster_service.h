@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -95,12 +96,19 @@ class ClusterService {
   // 감사 이벤트(cluster.acquire · cluster.fenced · cluster.switchover · cluster.force_active ·
   // cluster.split_brain_detected). start 전에 정한다.
   std::function<void(const auth::AuditEvent&)> on_audit;
+  // 이 노드가 카메라별로 연 RTSP 세션 수 {camera_id: n} — 하트비트 camera_sessions(R20.2). start 전에 정한다. 없으면 빈 값.
+  std::function<nlohmann::json()> camera_sessions;
+
+  // 피어가 하트비트로 알린 그 카메라의 세션 수 합(R20.2 — 모든 노드의 세션 합). 마지막으로 하트비트를 받은 지 max_age_us 안의
+  // 피어만 센다(끊긴 노드의 세션은 카메라의 Session timeout 동안 남으므로 부르는 쪽이 그 길이를 정한다).
+  int peerCameraSessions(const std::string& camera_id, int64_t max_age_us) const;
 
  private:
   struct Peer {
     std::string url, node, api, media, state = "unknown";  // url = 노드 간 주소, api = 하트비트가 알린 REST 주소
     int64_t epoch = 0, oplog_seq = 0, last_ok_us = 0;
     int priority = 0;
+    std::map<std::string, int> camera_sessions;  // 마지막 하트비트의 camera_sessions
   };
   struct Seen {
     size_t idx;

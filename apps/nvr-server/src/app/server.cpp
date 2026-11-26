@@ -489,6 +489,10 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   // 이름 host 는 연결 때 풀린 주소가 카메라 대역 · 자기 주소 규칙을 다시 지나야 한다(DNS 재바인딩, R15).
   ingest_opts.check_address = [&camera_scope](const std::string& ip) { return camera_scope.check(ip, 0); };  // V10 — 평문 RTSP · MD5 Digest 거부
   ingest::CameraSessionManager sessions(*db, &events, ingest_opts);
+  // 카메라 세션 예산(R20.2) — 모든 노드의 세션 합: 하트비트로 자기 세션 수를 알리고 피어 값을 실측 한도에 더한다.
+  cluster.camera_sessions = [&sessions] { return sessions.sessionCounts(); };
+  sessions.setPeerSessions(
+      [&cluster](const std::string& cam, int64_t max_age_us) { return cluster.peerCameraSessions(cam, max_age_us); });
   sessions.setAudit(&audit);
   ingest::retireRecordAudio(*db, &audit);
   ingest::registerRoutes(api, sessions);

@@ -73,6 +73,11 @@ class CameraSessionManager : public ILiveChannelControl {
   void stop();
   // {"camera_id","channels":{"record":{…},"live":{…}}}. 카메라가 DB 에도 메모리에도 없으면 null.
   nlohmann::json diagnostics(const std::string& camera_id);
+  // 이 노드가 카메라별로 받고 있는 RTSP 세션 수 {camera_id: n} — 하트비트 camera_sessions(R20.2).
+  nlohmann::json sessionCounts() const;
+  // 다른 노드가 그 카메라에 연 세션 수(하트비트 합, max_age_us 안에 받은 피어만). 세션 한도 실측에 더한다(R20.2).
+  // start 전에 정한다. 없으면 0(단일 구성).
+  void setPeerSessions(std::function<int(const std::string& camera_id, int64_t max_age_us)> f) { peer_sessions_ = std::move(f); }
 
   void acquireLive(const std::string& camera_id, int stream) override;
   void releaseLive(const std::string& camera_id, int stream) override;
@@ -111,6 +116,7 @@ class CameraSessionManager : public ILiveChannelControl {
   db::Database& db_;
   nvr::store::EventIndex* events_;
   IngestOptions opts_;
+  std::function<int(const std::string&, int64_t)> peer_sessions_;
 
   asio::io_context io_;
   std::unique_ptr<asio::executor_work_guard<asio::io_context::executor_type>> work_;
@@ -123,7 +129,7 @@ class CameraSessionManager : public ILiveChannelControl {
   std::set<std::string> weak_auth_audited_;  // mu_ — camera.weak_auth 를 남긴 카메라
   std::mutex cache_mu_;  // cameras.rtsp_cache 읽고-고쳐-쓰기
 
-  std::mutex mu_;
+  mutable std::mutex mu_;
   bool started_ = false;
   bool recording_allowed_ = false;
   // (camera_id, stream) → 채널
