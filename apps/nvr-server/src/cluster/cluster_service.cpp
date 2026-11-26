@@ -16,6 +16,7 @@
 
 #include "cluster/force_active.h"
 #include "cluster/versions.h"
+#include "nvrcore/encoding.h"
 #include "nvrcore/log.h"
 #include "nvrcore/time.h"
 #include "nvrcore/uuid.h"
@@ -142,6 +143,52 @@ int ClusterService::peerCameraSessions(const std::string& camera_id, int64_t max
       if (const auto it = p.camera_sessions.find(camera_id); it != p.camera_sessions.end()) n += it->second;
   return n;
 }
+
+namespace {
+
+// 비밀 열을 가린다 — cluster.manage 만으로 비밀번호 해시 · 토큰 · 카메라 비밀번호 봉투 · 보안 설정 값을 보이지 않게(R8.4).
+// 가린 것이 있으면 true.
+bool maskSecrets(const std::string& table, json& row) {
+  static const std::set<std::string> kSecretCols = {"password_hash", "hash", "token_hash", "resume_hash", "password_enc"};
+  if (!row.is_object()) return false;
+  bool masked = false;
+  for (auto& [k, v] : row.items())
+    if (kSecretCols.count(k) && !v.is_null()) {
+      v = nullptr;
+      masked = true;
+    }
+  if (table == "settings" && row.contains("value") && db::Database::classify("settings", "upsert", row) == "security") {
+    row["value"] = nullptr;
+    masked = true;
+  }
+  return masked;
+}
+
+// 재적용할 수 있는 표와 그 표를 고치는 권한(R7.4 — 재적용 · 폐기 모두)
+const std::map<std::string, std::string>& conflictPerms() {
+  static const std::map<std::string, std::string> kPerm = {
+      {"cameras", "camera.manage"},        {"regions", "region.manage"},    {"groups", "group.manage"},
+      {"group_members", "group.manage"},   {"users", "user.manage"},        {"user_roles", "user.manage"},
+      {"password_history", "user.manage"}, {"sessions", "user.manage"},     {"user_lockout", "user.manage"},
+      {"roles", "role.manage"},            {"settings", "system.config"},   {"event_targets", "event.rule.manage"},
+      {"layouts", "cluster.manage"}};
+  return kPerm;
+}
+
+// 대장 항목이 가리키는 지금 행(가리기 전)과 그 해시(SHA-256 hex). 재적용할 수 없는 표면 {null, ""}.
+std::pair<json, std::string> currentRow(db::Database& db, const json& entry) {
+  const std::string table = entry.value("table", "");
+  if (!conflictPerms().count(table)) return {nullptr, ""};
+  const json pk = entry["pk"].is_string() ? json::parse(entry["pk"].get<std::string>(), nullptr, false) : entry["pk"];
+  json cur = db.row(table, pk);
+  const std::string s = cur.dump();
+  uint8_t h[32];
+  if (kc_sha256(reinterpret_cast<const uint8_t*>(s.data()), s.size(), h) != KC_OK)
+    throw std::runtime_error(std::string("kc_sha256 실패: ") + kc_last_error());
+  return {std::move(cur), nvr::hexEncode(h)};
+}
+
+}  // namespace
 
 namespace {
 
@@ -283,23 +330,17 @@ void ClusterService::registerRoutes(api::ApiServer* peer_api) {
                         }));
   api_.route("GET", "/api/v1/cluster/conflicts", "cluster.manage", [this](const Request&, Response& res, const auth::Principal&) {
     json out = json::array();
-    // 비밀 열은 가린다 — cluster.manage 만으로 비밀번호 해시 · 토큰 · 카메라 비밀번호 봉투 · 보안 설정 값을 보이지 않게(R8.4)
-    static const std::set<std::string> kSecretCols = {"password_hash", "hash", "token_hash", "resume_hash", "password_enc"};
     for (auto r : db_.query("SELECT * FROM repl_conflicts ORDER BY detected_us DESC LIMIT 500")) {
       for (const char* c : {"pk", "json"})
         if (r[c].is_string()) r[c] = json::parse(r[c].get<std::string>(), nullptr, false);
-      bool masked = false;
-      if (r["json"].is_object()) {
-        for (auto& [k, v] : r["json"].items())
-          if (kSecretCols.count(k) && !v.is_null()) {
-            v = nullptr;
-            masked = true;
-          }
-        if (r.value("table", "") == "settings" && r["json"].contains("value") &&
-            db::Database::classify("settings", "upsert", r["json"]) == "security") {
-          r["json"]["value"] = nullptr;
-          masked = true;
-        }
+      const std::string table = r.value("table", "");
+      bool masked = maskSecrets(table, r["json"]);
+      // 지금 행 · 해시 — 재적용이 무엇을 덮는지 보이고, 본 값이 그대로일 때만 재적용하게(리뷰 F1)
+      if (r.value("state", "") == "pending" && conflictPerms().count(table)) {
+        auto [cur, hash] = currentRow(db_, r);
+        masked = maskSecrets(table, cur) || masked;
+        r["current"] = std::move(cur);
+        r["current_hash"] = hash;
       }
       if (masked) r["masked"] = true;
       out.push_back(std::move(r));
@@ -315,45 +356,65 @@ void ClusterService::registerRoutes(api::ApiServer* peer_api) {
                if (action != "reapply" && action != "discard")
                  return api::sendError(res, 400, "bad_request", "action 은 reapply · discard 다", {{"field", "action"}});
                const std::string id = req.path_params.at("id");
-               const auto rows = db_.query("SELECT * FROM repl_conflicts WHERE id = ?", {id});
-               if (rows.empty()) return api::sendError(res, 404, "not_found", "그런 conflict 항목이 없다");
-               const json row = rows[0];
-               if (row.value("state", "") != "pending")
-                 return api::sendError(res, 409, "conflict", "이미 처리한 항목이다", {{"current", row.value("state", "")}});
-               const std::string table = row.value("table", "");
-               // 재적용할 수 있는 표와 그 표를 고치는 권한
-               static const std::map<std::string, std::string> kPerm = {
-                   {"cameras", "camera.manage"},      {"regions", "region.manage"},      {"groups", "group.manage"},
-                   {"group_members", "group.manage"}, {"users", "user.manage"},          {"user_roles", "user.manage"},
-                   {"password_history", "user.manage"}, {"sessions", "user.manage"},     {"user_lockout", "user.manage"},
-                   {"roles", "role.manage"},          {"settings", "system.config"},     {"event_targets", "event.rule.manage"},
-                   {"layouts", "cluster.manage"}};
-               const auto perm = kPerm.find(table);
-               if (action == "reapply") {
-                 if (perm == kPerm.end())
-                   return api::sendError(res, 400, "bad_request", "이 표의 항목은 다시 적용할 수 없다", {{"table", table}});
-                 if (std::find(p.global.begin(), p.global.end(), perm->second) == p.global.end())
-                   return api::sendError(res, 403, "forbidden", "권한이 없다: " + perm->second, {{"need", perm->second}});
+               const std::string seen = b.value("current_hash", "");
+               // 확인 · 쓰기를 한 트랜잭션에서 — 같은 항목을 동시에 두 번 골라도 한 번만(리뷰 MINOR)
+               int fail_status = 0;
+               std::string fail_code, fail_msg;
+               json fail_details, row, done;
+               std::string table;
+               auto fail = [&](int s, const char* code, std::string msg, json details = nullptr) {
+                 fail_status = s;
+                 fail_code = code;
+                 fail_msg = std::move(msg);
+                 fail_details = std::move(details);
+               };
+               auto auditResolved = [&](const std::string& result) {
+                 audit("cluster.conflict_resolved", result, done["note"].get<std::string>(),
+                       {{"id", id}, {"action", action}, {"table", table}, {"origin_node", row.value("origin_node", "")},
+                        {"epoch", row.value("epoch", int64_t{0})}, {"seq", row.value("seq", int64_t{0})}},
+                       p.username);
+               };
+               try {
+                 db_.transaction([&](db::Database& d) {
+                   const auto rows = d.query("SELECT * FROM repl_conflicts WHERE id = ?", {id});
+                   if (rows.empty()) return fail(404, "not_found", "그런 conflict 항목이 없다");
+                   row = rows[0];
+                   if (row.value("state", "") != "pending")
+                     return fail(409, "conflict", "이미 처리한 항목이다", {{"current", row.value("state", "")}});
+                   table = row.value("table", "");
+                   // 재적용 · 폐기 모두 그 표 권한(R7.4 · R8.4). 표 권한이 없는 표(epoch_history 등)는 폐기만.
+                   const auto& perms = conflictPerms();
+                   const auto perm = perms.find(table);
+                   if (perm == perms.end() && action == "reapply")
+                     return fail(400, "bad_request", "이 표의 항목은 다시 적용할 수 없다", {{"table", table}});
+                   if (perm != perms.end() && std::find(p.global.begin(), p.global.end(), perm->second) == p.global.end())
+                     return fail(403, "forbidden", "권한이 없다: " + perm->second, {{"need", perm->second}});
+                   if (action == "reapply") {
+                     // 관리자가 본 지금 행이 그대로일 때만 — 갈라진 뒤 바뀐 값을 조용히 되돌리지 않는다(리뷰 F1)
+                     if (seen.empty())
+                       return fail(400, "bad_request", "current_hash(GET 이 준 지금 행 해시)가 필요하다", {{"field", "current_hash"}});
+                     if (currentRow(d, row).second != seen)
+                       return fail(409, "conflict", "본 뒤 지금 행이 바뀌었다 — 다시 보고 고른다", {{"reason", "current_changed"}});
+                     const json pk = json::parse(row.value("pk", "null"), nullptr, false);
+                     if (row.value("op", "") == "delete")
+                       d.remove(table, pk);
+                     else
+                       d.upsert(table, json::parse(row.value("json", "null"), nullptr, false));
+                   }
+                   done = row;
+                   done["state"] = action == "reapply" ? "reapplied" : "discarded";
+                   done["resolved_by"] = p.username;
+                   done["resolved_us"] = nvr::nowUs();
+                   done["note"] = b.value("note", "");
+                   d.upsert("repl_conflicts", done);
+                 });
+               } catch (const db::ReplicationPending&) {
+                 // 커밋은 됐고 반동기만 시간을 넘겼다 — 감사는 남기고 504 는 그대로(리뷰 MINOR)
+                 auditResolved("replication_pending");
+                 throw;
                }
-               json done = row;
-               done["state"] = action == "reapply" ? "reapplied" : "discarded";
-               done["resolved_by"] = p.username;
-               done["resolved_us"] = nvr::nowUs();
-               done["note"] = b.value("note", "");
-               db_.transaction([&](db::Database& d) {
-                 if (action == "reapply") {
-                   const json pk = json::parse(row.value("pk", "null"), nullptr, false);
-                   if (row.value("op", "") == "delete")
-                     d.remove(table, pk);
-                   else
-                     d.upsert(table, json::parse(row.value("json", "null"), nullptr, false));
-                 }
-                 d.upsert("repl_conflicts", done);
-               });
-               audit("cluster.conflict_resolved", "ok", done["note"].get<std::string>(),
-                     {{"id", id}, {"action", action}, {"table", table}, {"origin_node", row.value("origin_node", "")},
-                      {"epoch", row.value("epoch", int64_t{0})}, {"seq", row.value("seq", int64_t{0})}},
-                     p.username);
+               if (fail_status) return api::sendError(res, fail_status, fail_code, fail_msg, fail_details);
+               auditResolved("ok");
                api::sendJson(res, 200, {{"id", id}, {"state", done["state"]}});
              });
   api_.route("GET", "/api/v1/cluster/status", "cluster.manage",

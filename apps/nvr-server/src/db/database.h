@@ -85,6 +85,8 @@ class Database {
   std::string localGet(const std::string& key);
   void localSet(const std::string& key, const std::string& value);
 
+  // 지금 행(PK 로) — 없으면 null. table 은 복제 테이블이어야 한다.
+  nlohmann::json row(const std::string& table, const nlohmann::json& pk);
   // 계약 밖 도우미 — 매개변수 바인딩 질의. 결과 행은 upsert 와 같은 {열: 값} JSON 이다.
   std::vector<nlohmann::json> query(const std::string& sql, const std::vector<nlohmann::json>& params = {});
   // 로컬 테이블 쓰기용(oplog 없음). 바뀐 행 수를 돌려준다.

@@ -408,6 +408,11 @@ void Database::deleteRow(const std::string& table, const json& pk) {
   exec("DELETE FROM " + quoteId(table) + " WHERE " + pkWhere(ti.pk), pkValues(table, ti.pk, pk));
 }
 
+json Database::row(const std::string& table, const json& pk) {
+  std::lock_guard lk(mu_);
+  return readRow(table, pk);
+}
+
 json Database::readRow(const std::string& table, const json& pk) {
   const auto& ti = info(table);
   auto rows = query("SELECT * FROM " + quoteId(table) + " WHERE " + pkWhere(ti.pk), pkValues(table, ti.pk, pk));
