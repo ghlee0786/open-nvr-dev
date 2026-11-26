@@ -9,6 +9,7 @@
 
 #include "nvrcore/encoding.h"
 #include "nvrcore/time.h"
+#include "nvrstore/recovery.h"
 #include "test_util.h"
 
 namespace nvr::store::test {
@@ -635,6 +636,39 @@ TEST_F(StoreTest, LegacyAdapterWritesV2) {
   EXPECT_EQ(old.nextRecord(r), ReadStatus::AuthFailed);
 }
 #pragma warning(pop)
+
+}  // namespace
+}  // namespace nvr::store::test
+
+namespace nvr::store::test {
+namespace {
+
+// 버리기(abandon): 버퍼의 레코드는 버리고 FILE_END 없이 닫는다 — 디스크에는 마지막으로 내보낸 바이트까지만 남고, 소멸자가 다시
+// 닫지 않으며, recoverFile 이 그 앞 세그먼트까지 살린다(S5 R2).
+TEST_F(StoreTest, AbandonKeepsOnlyFlushedBytesAndRecoverClosesIt) {
+  const auto key = makeKey(KC_SUITE_ARIA256_GCM, 1, 42);
+  const auto path = tmp_.path() / "abandon.nvb";
+  std::mt19937 rng(3);
+  uint64_t flushed = 0;
+  {
+    auto w = BlockWriter::create(path, testHeader(), key, FsyncPolicy::Segment);
+    int64_t ts = testHeader().created_us;
+    w->beginSegment(SegmentInfo{ts, nvr::Codec::H264, 640, 360, 30, kParams});
+    for (int i = 0; i < 30; ++i, ts += 33'333) w->writeFrame(makeFrame(rng, ts, i == 0));
+    w->endSegment();  // 정책 Segment — 여기까지 디스크로 내보냈다
+    flushed = std::filesystem::file_size(path);
+    w->beginSegment(SegmentInfo{ts, nvr::Codec::H264, 640, 360, 30, kParams});
+    for (int i = 0; i < 5; ++i, ts += 33'333) w->writeFrame(makeFrame(rng, ts, i == 0));
+    w->abandon();
+    w->abandon();  // 두 번 불러도 된다
+    EXPECT_EQ(std::filesystem::file_size(path), flushed);
+  }
+  EXPECT_EQ(std::filesystem::file_size(path), flushed);  // 소멸자가 FILE_END 를 덧붙이지 않았다
+  EXPECT_FALSE(BlockReader::open(path, resolverOf(key))->readFileEnd());
+  const RecoveryResult rr = recoverFile(path, resolverOf(key));
+  EXPECT_EQ(rr.segments.size(), 1u);
+  EXPECT_EQ(rr.auth_failed, 0u);
+}
 
 }  // namespace
 }  // namespace nvr::store::test

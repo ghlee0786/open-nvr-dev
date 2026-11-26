@@ -500,6 +500,13 @@ void BlockWriter::createFile(const std::filesystem::path& path, const uint8_t* k
   }
 }
 
+void BlockWriter::abandon() {
+  if (f_ == nullptr) return;
+  buf_.clear();
+  std::fclose(f_);
+  f_ = nullptr;
+}
+
 BlockWriter::~BlockWriter() {
   if (f_ == nullptr) return;
   try {
