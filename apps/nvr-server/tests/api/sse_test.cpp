@@ -691,9 +691,16 @@ TEST_F(SseTest, AlarmQueuePushNeverBlocksAndDropsOverCap) {
   };
   q.push(ev(0));
   ASSERT_TRUE(nvr::test::waitUntil([&] { return !store.list({}, 0, 0).empty(); }));  // 첫 것은 작업 스레드가 꺼내 on_alarm 에서 막힘
-  const auto t0 = std::chrono::steady_clock::now();
-  for (int i = 1; i <= 10; ++i) q.push(ev(i));
-  EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::milliseconds(200));  // 막히지 않음
+  // gate 가 잠겨 작업 스레드가 막힌 동안 다른 스레드의 push 10건이 끝난다(막혔다면 gate 를 풀 때까지 끝나지 않는다)
+  std::atomic<bool> pushed{false};
+  std::thread pusher([&] {
+    for (int i = 1; i <= 10; ++i) q.push(ev(i));
+    pushed = true;
+  });
+  const bool done = nvr::test::waitUntil([&] { return pushed.load(); }, std::chrono::seconds(10));
+  if (!done) hold.unlock();  // 실패해도 스레드를 거둘 수 있게
+  pusher.join();
+  ASSERT_TRUE(done);
   EXPECT_EQ(q.dropped(), 7u);  // 상한 3 — 1~3 만 들어감
   nvr::dto::Event low = ev(99);
   low.severity = 1;
