@@ -8,6 +8,7 @@
 #include <chrono>
 #include <future>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <tuple>
 
@@ -388,6 +389,8 @@ void ClusterService::rewriteHolds() {
   const int64_t base = db_.oplogBaseSeq();
   // 보관함은 쌓이므로 끝까지 페이지로 읽는다(리뷰 F1 — 가장 최근 보안 변경을 놓치지 않게).
   int64_t after = 0;
+  const int64_t too_old_us = nvr::nowUs() - cfg_.hold_max_age_ms * 1000;  // 증인 시계 — 7일 기준에 초 단위 어긋남은 무관
+  std::set<std::pair<int64_t, int64_t>> seen;                              // (seq, epoch) — 쪽 경계를 한 칸 겹쳐 읽는다
   for (;;) {
     const auto got = witness_->holds(after, cfg_.hold_page);
     if (got.status != 200) {
@@ -395,8 +398,12 @@ void ClusterService::rewriteHolds() {
       break;
     }
     int64_t last = after;
+    bool fresh = false;
   for (const auto& h : got.holds) {
     last = std::max(last, h.seq);
+    if (!seen.insert({h.seq, h.epoch}).second) continue;  // 앞 쪽에서 이미 봄
+    fresh = true;
+    if (h.created_us > 0 && h.created_us < too_old_us) continue;  // 보존 나이를 넘은 항목 — 세지 않는다(F2)
     const auto plain = cfg_.hold_open("nvr-hold/" + std::to_string(h.epoch) + "/" + std::to_string(h.seq), h.blob);
     const json entries = plain ? json::parse(plain->begin(), plain->end(), nullptr, false) : json();
     if (!entries.is_array()) {
@@ -425,8 +432,9 @@ void ClusterService::rewriteHolds() {
       }
     }
   }
-    if (static_cast<int>(got.holds.size()) < cfg_.hold_page || last <= after) break;
-    after = last;
+    if (static_cast<int>(got.holds.size()) < cfg_.hold_page || !fresh) break;
+    // 같은 seq 를 다른 epoch 로 가진 항목이 쪽 경계에 걸쳐도 놓치지 않게 한 칸 앞에서 다시 읽는다(MINOR 1)
+    after = last - 1;
   }
   const json d = {{"rewritten", rewritten}, {"skipped", skipped}, {"unreadable", unreadable}, {"unavailable", unavailable}};
   if (rewritten || skipped || unreadable || unavailable)

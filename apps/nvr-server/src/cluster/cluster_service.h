@@ -68,6 +68,9 @@ struct ClusterConfig {
   // ConfigSecretBox). 비면 보관함을 쓰지 않는다.
   int ack_wait_ms = 1000, replication_timeout_ms = 2000;
   int hold_page = 1000;  // 승격 때 증인 보관함을 이만큼씩 끝까지 읽는다
+  // 이보다 오래된 보관 항목(증인 created_us)은 보지 않는다 — oplog 보존(7일)과 같은 나이: 그때면 복제 · 앞 승격이 처리했고
+  // 그 seq · origin 은 보존 정리로 지워져 가졌는지 알 수 없다(리뷰 F2).
+  int64_t hold_max_age_ms = int64_t{7} * 24 * 3600 * 1000;
   // CK 합류 배포(R1.5): ck_export 는 이 노드의 CK 버전들 {keys:[{version, state, key(base64)}]}(Active 가 노드 간 API 로
   // 내준다), ck_import 는 Active 에서 받은 묶음을 같은 버전으로 자기 KEK 에 감싼다. 비면 배포하지 않는다.
   std::function<nlohmann::json()> ck_export;
