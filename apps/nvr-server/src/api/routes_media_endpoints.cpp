@@ -51,7 +51,7 @@ void registerMediaEndpointRoutes(ApiServer& api, RouteContext& d) {
         items.push_back(itemError(cam, "forbidden", "이 카메라의 " + mode + " 권한이 없다"));
         continue;
       }
-      media::MediaTicket t{p.user_id, cam, need, 0, 0, now + media::kTicketLifetimeUs, p.session_id};
+      media::MediaTicket t{p.user_id, cam, need, 0, 0, now + media::kTicketLifetimeUs, p.session_id, d.auth->permEpoch()};
       json range_from = nullptr, range_to = nullptr;
       if (need == perm::PLAYBACK) {
         // 재생 시간 제한보다 이른 구간은 잘라 낸다. 구간 전체가 제한 이전이면 그 카메라만 거절한다.
@@ -66,7 +66,7 @@ void registerMediaEndpointRoutes(ApiServer& api, RouteContext& d) {
         range_from = t.from_us;
         range_to = t.to_us;
       }
-      json ep{{"url", d.media_url}, {"node_id", d.node_id}, {"from_us", range_from}, {"to_us", range_to}};
+      json ep{{"url", d.media_url_for ? d.media_url_for(req) : d.media_url}, {"node_id", d.node_id}, {"from_us", range_from}, {"to_us", range_to}};
       items.push_back({{"camera", cam}, {"endpoints", json::array({ep})}, {"ticket", media::issueTicket(t, key)}});
     }
     sendJson(res, 200, {{"items", items}});

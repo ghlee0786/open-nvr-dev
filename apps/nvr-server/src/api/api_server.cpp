@@ -107,7 +107,13 @@ bool blockedWhileLocked(const Request& req, const auth::Principal& p) {
   static const std::string_view kAllowed[] = {"/api/v1/auth/logout", "/api/v1/auth/unlock", "/api/v1/auth/activity",
                                               "/api/v1/auth/password", "/api/v1/auth/lock"};
   if (std::find(std::begin(kAllowed), std::end(kAllowed), req.path) != std::end(kAllowed)) return false;
-  return p.lock_mode != "operation" || req.method != "GET";
+  if (p.lock_mode != "operation") return true;
+  // 조작 잠금은 라이브 관제를 유지한다(결정 N) — 그리드의 라이브 묶음 발급(POST /media-endpoints {mode:"live"})도 받는다.
+  if (req.method == "POST" && req.path == "/api/v1/media-endpoints") {
+    const auto j = nlohmann::json::parse(req.body, nullptr, false);
+    return !(j.is_object() && j.value("mode", "") == "live");
+  }
+  return req.method != "GET";
 }
 
 // 비밀번호 변경 대기 세션이 받는 요청 — 변경 · 로그아웃 · 본인 정보, 그리고 잠금 · 활동 신호(바꾸는 중에 잠겨도 풀 수 있게)
@@ -290,6 +296,7 @@ void ApiServer::add(const std::string& method, const std::string& pattern, httpl
     svr_->Delete(pattern, std::move(h));
   else
     throw std::invalid_argument("ApiServer: 지원하지 않는 메서드 " + method);
+  routes_.push_back(method + " " + pattern);
 }
 
 void ApiServer::route(const std::string& method, const std::string& pattern, const std::string& global_perm,

@@ -28,7 +28,7 @@ struct SynthRecording {
 
 class SynthStore {
  public:
-  // dir 아래에 recindex.db · kek.bin · 볼륨을 만든다.
+  // dir 아래에 recindex.db · keys/(시험용 KWK) · 볼륨을 만든다.
   explicit SynthStore(const std::filesystem::path& dir);
   nvr::store::RecIndex& index() { return *index_; }
   nvr::store::KeyRing& keys() { return *keys_; }

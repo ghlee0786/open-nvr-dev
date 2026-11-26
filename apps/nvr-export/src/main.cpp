@@ -6,6 +6,7 @@
 //   nvr-export [...같은 앞부분] --format nvb_player --password-stdin [--reason <사유>] -o <폴더> [--report <json>] <in.nvb>...
 //   nvr-export verify [--data-dir <dir> | --instance <이름>] [--audit-db <db>] [--report <json>] <in.nvb>...
 //   nvr-export verify-package <패키지 폴더> --password-stdin [--report <json>]
+//   nvr-export --mux-stdio [--out-dir <dir>]
 //
 // 반출 형식(PRD R16 · 34장 1.3.1 ④): 서버 설정(nvr-server.json)의 product.profile 이 certified 면 평문 MP4 반출을
 // format_not_allowed(종료 코드 4)로 거부한다. standard 는 --reason 을 받아야 MP4 를 쓰고 경고를 남긴다. 설정 파일은
@@ -16,6 +17,9 @@
 // 반출 감사 export.complete 는 보고 JSON 의 audit 에만 싣는다 — --audit-db 는 읽기 전용 앵커이고, 서버 감사 체인(HMAC)에
 // 행을 잇는 것은 감사 키를 가진 서버만 한다.
 //
+// --mux-stdio 는 서버 내보내기의 격리된 하위 프로세스(PRD R22.5)다: 표준 입력 NVMX/1(서버가 복호화한 평문 액세스 유닛)을
+// 받아 BEGIN_FILE 마다 <out-dir>/<name> 에 MP4 를 쓰고, 파일이 끝날 때마다 표준 출력에 한 줄 file_done {"n":…,"name":…}.
+// 입력이 잘리거나 형식이 틀리거나 MP4 를 만들 수 없으면 이번에 만든 파일을 모두 지우고 1 로 끝난다. 키 · 녹화 파일은 보지 않는다.
 // --data-dir 를 주지 않으면 판(nvr::Edition)의 서버 데이터 폴더를 쓴다(--instance 는 개발 판만). 다른 판의 데이터 폴더는 거부한다.
 // 키는 <dir>/keys/keys.db 를 그 노드의 KWK 공급자(keys.db 의 활성 KEK 에 적힌 공급자 — Windows DPAPI 머신 범위 ·
 // Linux systemd-creds)로 KeyStore::open 해서만 얻는다. 패스프레이즈를 명령줄 · 환경 변수로 받지 않는다.
@@ -51,34 +55,28 @@
 
 #include "nvrcore/edition.h"
 #include "nvrcore/encoding.h"
-#include "nvrcore/nal.h"
 #include "nvrstore/block.h"
 #include "nvrstore/keys.h"
 #include "nvrstore/verify.h"
 #include "package.h"
 
-// FFmpeg 헤더는 /W4 에서 경고를 내므로 그 범위만 끈다.
-#ifdef _MSC_VER
-#pragma warning(push, 0)
-#endif
-extern "C" {
-#include <libavcodec/avcodec.h>
-#include <libavformat/avformat.h>
-#include <libavutil/avutil.h>
-}
-#ifdef _MSC_VER
-#pragma warning(pop)
+#include "nvrexport/mp4_muxer.h"
+#include "nvrexport/mux_protocol.h"
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
 #endif
 
 namespace fs = std::filesystem;
 using nvr::store::BlockReader;
 using nvr::store::ReadStatus;
 using nvr::store::Verdict;
+using nvr::exports::ExportFrame;
 
 namespace {
 
 constexpr int kExitOk = 0, kExitFail = 1, kExitIntegrity = 3, kExitNotAllowed = 4;
-constexpr AVRational kTimeBase{1, 90000};
 
 std::string toUtf8(const fs::path& p) {
   const auto u = p.u8string();
@@ -115,7 +113,8 @@ const char* const kUsage =
     "                  [--from <us>] [--to <us>] [--format mp4] --reason <사유> -o <out.mp4> [--report <json>] <in.nvb>...\n"
     "        nvr-export [...] --format nvb_player --password-stdin [--reason <사유>] -o <폴더> [--report <json>] <in.nvb>...\n"
     "        nvr-export verify [--data-dir <dir> | --instance <이름>] [--audit-db <db>] [--report <json>] <in.nvb>...\n"
-    "        nvr-export verify-package <패키지 폴더> --password-stdin [--report <json>]\n";
+    "        nvr-export verify-package <패키지 폴더> --password-stdin [--report <json>]\n"
+    "        nvr-export --mux-stdio [--out-dir <dir>]\n";
 
 int64_t parseUs(const std::string& name, const std::string& v) {
   size_t used = 0;
@@ -384,13 +383,6 @@ struct AuditRows {
   }
 };
 
-struct VideoFrame {
-  int64_t ts_us = 0;
-  bool key = false, discontinuity = false;
-  nvr::Codec codec = nvr::Codec::Unknown;
-  std::vector<uint8_t> data;
-};
-
 struct FileResult {
   fs::path path;
   std::optional<nvr::store::FileHeaderInfo> header;
@@ -449,7 +441,7 @@ void verifyOne(FileResult& f, Keys& keys, const AuditRows& audit) {
 }
 
 // 인증된 레코드만 seq 순서로 읽어 범위 안의 영상 FRAME 을 frames 에 더한다. 인증 실패 · Downgrade 레코드는 건너뛴다.
-void readFrames(const FileResult& f, Keys& keys, const Options& o, std::vector<VideoFrame>& frames) {
+void readFrames(const FileResult& f, Keys& keys, const Options& o, std::vector<ExportFrame>& frames) {
   if (!f.verify.header_ok || f.verify.verdict == Verdict::KeyMissing) return;  // 헤더 태그가 틀린 파일은 열지 않는다
   auto reader = BlockReader::open(f.path, keys.resolver());
   nvr::store::Record rec;
@@ -460,116 +452,9 @@ void readFrames(const FileResult& f, Keys& keys, const Options& o, std::vector<V
     if (rec.type != nvr::store::RecordType::Frame || rec.track != nvr::Track::Video) continue;
     if (rec.codec != nvr::Codec::H264 && rec.codec != nvr::Codec::H265) continue;
     if (rec.ts_us < o.from_us || rec.ts_us >= o.to_us) continue;
-    frames.push_back({rec.ts_us, (rec.flags & nvr::store::kFlagKey) != 0,
+    frames.push_back({rec.ts_us, 0, (rec.flags & nvr::store::kFlagKey) != 0,
                       (rec.flags & nvr::store::kFlagDiscontinuity) != 0, rec.codec, std::move(rec.payload)});
   }
-}
-
-std::string avError(int rc) {
-  char buf[AV_ERROR_MAX_STRING_SIZE] = {};
-  av_strerror(rc, buf, sizeof buf);
-  return buf;
-}
-
-void check(int rc, const char* what) {
-  if (rc < 0) throw std::runtime_error(std::string("FFmpeg ") + what + " 실패: " + avError(rc));
-}
-
-// pts = dts 로 리먹스하므로 표시 순서가 디코딩 순서와 다른(재정렬하는) B 프레임은 담을 수 없다. FFmpeg 파서로 그림 순서
-// 번호(POC)만 읽어(디코딩 없음) 키프레임 뒤에서 POC 가 앞 그림보다 작아지면 B 프레임으로 본다. 슬라이스 종류로 보지 않는 것은
-// H.265 인코더가 재정렬 없는 P 그림도 B 슬라이스(low-delay B)로 내기 때문이다.
-bool hasBFrames(nvr::Codec codec, const std::vector<VideoFrame>& frames) {
-  AVCodecParserContext* parser = av_parser_init(codec == nvr::Codec::H265 ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
-  AVCodecContext* ctx = avcodec_alloc_context3(nullptr);
-  if (parser == nullptr || ctx == nullptr) {
-    av_parser_close(parser);
-    avcodec_free_context(&ctx);
-    throw std::runtime_error("FFmpeg 파서를 만들 수 없다");
-  }
-  parser->flags |= PARSER_FLAG_COMPLETE_FRAMES;  // 레코드 하나가 액세스 유닛 하나다
-  bool found = false;
-  int max_poc = 0;
-  std::vector<uint8_t> buf;
-  for (const auto& f : frames) {
-    buf.assign(f.data.begin(), f.data.end());
-    buf.resize(f.data.size() + AV_INPUT_BUFFER_PADDING_SIZE, 0);  // 파서는 끝 너머 채움을 읽는다
-    uint8_t* out = nullptr;
-    int out_size = 0;
-    av_parser_parse2(parser, ctx, &out, &out_size, buf.data(), static_cast<int>(f.data.size()), AV_NOPTS_VALUE,
-                     AV_NOPTS_VALUE, 0);
-    const int poc = parser->output_picture_number;
-    if (!f.key && poc < max_poc) {
-      found = true;
-      break;
-    }
-    max_poc = f.key ? poc : std::max(max_poc, poc);  // IDR 은 POC 를 0 으로 되돌린다
-  }
-  av_parser_close(parser);
-  avcodec_free_context(&ctx);
-  return found;
-}
-
-// mp4 muxer 는 Annex-B extradata 를 보고 avcC/hvcC 를 만들고 패킷을 길이 접두 형식으로 바꾼다 — 재인코딩은 없다.
-void writeMp4(const fs::path& out, nvr::Codec codec, std::pair<int, int> size, const std::vector<uint8_t>& extradata,
-              const std::vector<VideoFrame>& frames) {
-  const std::string out_utf8 = toUtf8(out);  // FFmpeg 는 Windows 에서도 경로를 UTF-8 로 받는다.
-  AVFormatContext* raw = nullptr;
-  check(avformat_alloc_output_context2(&raw, nullptr, "mp4", out_utf8.c_str()), "mp4 출력 준비");
-  auto close = [](AVFormatContext* oc) {
-    if (oc->pb != nullptr) avio_closep(&oc->pb);
-    avformat_free_context(oc);
-  };
-  std::unique_ptr<AVFormatContext, decltype(close)> oc(raw, close);
-
-  AVStream* st = avformat_new_stream(oc.get(), nullptr);
-  if (st == nullptr) throw std::runtime_error("FFmpeg 스트림을 만들 수 없다");
-  st->time_base = kTimeBase;
-  AVCodecParameters* par = st->codecpar;
-  par->codec_type = AVMEDIA_TYPE_VIDEO;
-  par->codec_id = codec == nvr::Codec::H265 ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264;
-  par->width = size.first;
-  par->height = size.second;
-  par->extradata = static_cast<uint8_t*>(av_mallocz(extradata.size() + AV_INPUT_BUFFER_PADDING_SIZE));
-  if (par->extradata == nullptr) throw std::bad_alloc();
-  std::memcpy(par->extradata, extradata.data(), extradata.size());
-  par->extradata_size = static_cast<int>(extradata.size());
-
-  check(avio_open(&oc->pb, out_utf8.c_str(), AVIO_FLAG_WRITE), "출력 파일 열기");
-  check(avformat_write_header(oc.get(), nullptr), "mp4 헤더 쓰기");
-
-  // B 프레임은 거부했으므로 pts = dts 이다. 시각은 기준 프레임으로부터의 경과이고, DISCONTINUITY(카메라 재시작 · 시계
-  // 점프)에서는 앞 프레임 바로 뒤를 새 기준으로 잡는다. mp4 는 dts 가 늘어나야 하므로 같거나 앞선 시각이면 1 tick 민다.
-  std::vector<int64_t> pts(frames.size());
-  int64_t base_ts = frames.front().ts_us, base_pts = 0, step = kTimeBase.den / 30;
-  for (size_t i = 0; i < frames.size(); ++i) {
-    if (i > 0 && frames[i].discontinuity) {
-      base_ts = frames[i].ts_us;
-      base_pts = pts[i - 1] + step;
-    }
-    pts[i] = base_pts + av_rescale(frames[i].ts_us - base_ts, kTimeBase.den, 1'000'000);
-    if (i > 0 && pts[i] <= pts[i - 1]) pts[i] = pts[i - 1] + 1;
-    if (i > 0 && !frames[i].discontinuity) step = pts[i] - pts[i - 1];
-  }
-  auto pkt_free = [](AVPacket* p) { av_packet_free(&p); };
-  std::unique_ptr<AVPacket, decltype(pkt_free)> pkt(av_packet_alloc(), pkt_free);
-  if (!pkt) throw std::bad_alloc();
-  int64_t last_duration = kTimeBase.den / 30;
-  for (size_t i = 0; i < frames.size(); ++i) {
-    const auto& f = frames[i];
-    check(av_new_packet(pkt.get(), static_cast<int>(f.data.size())), "패킷 할당");
-    std::memcpy(pkt->data, f.data.data(), f.data.size());
-    pkt->stream_index = st->index;
-    pkt->pts = pkt->dts = pts[i];
-    if (i + 1 < frames.size()) last_duration = pts[i + 1] - pts[i];
-    pkt->duration = last_duration;
-    if (f.key) pkt->flags |= AV_PKT_FLAG_KEY;
-    av_packet_rescale_ts(pkt.get(), kTimeBase, st->time_base);
-    const int rc = av_write_frame(oc.get(), pkt.get());
-    av_packet_unref(pkt.get());
-    check(rc, "패킷 쓰기");
-  }
-  check(av_write_trailer(oc.get()), "mp4 끝맺기");
-  check(avio_closep(&oc->pb), "출력 파일 닫기");
 }
 
 std::string fileSha256(const fs::path& p) {
@@ -638,6 +523,60 @@ Verdict reportIntegrity(const std::vector<FileResult>& files, nlohmann::json& re
   return worst;
 }
 
+int runMuxStdio(const std::vector<std::string>& args) {
+  fs::path out_dir = ".";
+  for (size_t i = 0; i < args.size(); ++i) {
+    if (args[i] == "--mux-stdio") continue;
+    if (args[i] == "--out-dir" && i + 1 < args.size()) {
+      out_dir = fromUtf8(args[++i]);
+      continue;
+    }
+    std::fprintf(stderr, "nvr-export: --mux-stdio 와 함께 쓸 수 없는 인자: %s\n%s", args[i].c_str(), kUsage);
+    return kExitFail;
+  }
+#ifdef _WIN32
+  _setmode(_fileno(stdin), _O_BINARY);
+  _setmode(_fileno(stdout), _O_BINARY);  // file_done 줄은 LF 로 끝난다(CRLF 로 바뀌지 않게)
+#endif
+  namespace nvmx = nvr::exports::nvmx;
+  std::vector<fs::path> made;
+  try {
+    nvmx::Reader reader([](uint8_t* buf, size_t n) { return std::fread(buf, 1, n, stdin); });
+    std::unique_ptr<nvr::exports::Mp4Muxer> mux;  // 끝내지 못하고 나가면 소멸자가 반쯤 쓴 파일을 지운다
+    nvmx::BeginFile cur;
+    for (;;) {
+      nvmx::Message m = reader.next();
+      switch (m.type) {
+        case nvmx::MsgType::BeginFile: {
+          cur = std::move(m.begin);  // 이름은 Reader 가 safeFileName 으로 확인했다
+          nvr::exports::Mp4Options opt;
+          opt.codec = cur.codec;
+          opt.creation_time_us = cur.creation_time_us;
+          opt.subtitles = cur.subtitles;
+          if (cur.watermark == "subtitle") opt.watermark_text = cur.watermark_text;
+          opt.tz_offset_min = cur.tz_offset_min;
+          made.push_back(out_dir / fromUtf8(cur.name));
+          mux = std::make_unique<nvr::exports::Mp4Muxer>(made.back(), opt);
+          break;
+        }
+        case nvmx::MsgType::Frame: mux->add(m.frame); break;
+        case nvmx::MsgType::EndFile:
+          mux->finish();
+          mux.reset();
+          std::printf("file_done %s\n", nlohmann::json{{"n", cur.n}, {"name", cur.name}}.dump().c_str());
+          std::fflush(stdout);
+          break;
+        case nvmx::MsgType::End: return kExitOk;
+      }
+    }
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "nvr-export: %s\n", e.what());
+    std::error_code ec;
+    for (const auto& p : made) fs::remove(p, ec);
+    return kExitFail;
+  }
+}
+
 // 반출 감사 행 export.complete(PRD R8.11)의 내용. 이 도구는 감사 체인에 쓰지 않으므로 보고에만 싣는다(머리 주석).
 nlohmann::json auditComplete(const Options& o, const std::vector<FileResult>& files, int64_t from_us, int64_t to_us,
                              nlohmann::json out_files, const std::string& export_id = {}) {
@@ -685,6 +624,7 @@ int runVerifyPackage(const Options& o) {
 }
 
 int run(const std::vector<std::string>& args) {
+  if (std::find(args.begin(), args.end(), "--mux-stdio") != args.end()) return runMuxStdio(args);
   Options o;
   try {
     o = parseArgs(args);
@@ -756,39 +696,29 @@ int run(const std::vector<std::string>& args) {
       return verdict_exit;
     }
 
-    av_log_set_level(AV_LOG_ERROR);
-    std::vector<VideoFrame> frames;
+    std::vector<ExportFrame> frames;
     for (const auto& f : files) readFrames(f, keys, o, frames);
 
-    auto first_key = std::find_if(frames.begin(), frames.end(), [](const VideoFrame& f) { return f.key; });
-    if (first_key == frames.end()) throw std::runtime_error("범위 안에 키프레임이 없어 내보낼 것이 없다");
-    frames.erase(frames.begin(), first_key);
-    const nvr::Codec codec = frames.front().codec;
-    // 가운데서 코덱이 바뀌면 한 트랙에 담을 수 없으므로 첫 키프레임의 코덱만 남긴다.
-    std::erase_if(frames, [codec](const VideoFrame& f) { return f.codec != codec; });
-    if (hasBFrames(codec, frames)) throw std::runtime_error("B 프레임이 있다 — 재인코딩 없이 리먹스할 수 없어 거부한다");
+    if (std::none_of(frames.begin(), frames.end(), [](const ExportFrame& f) { return f.key; }))
+      throw std::runtime_error("범위 안에 키프레임이 없어 내보낼 것이 없다");
 
-    nvr::nal::ParamSets ps;
-    nvr::nal::collectParamSets(codec, frames.front().data, ps);
-    if (!ps.complete(codec)) throw std::runtime_error("첫 키프레임에 파라미터셋(SPS/PPS/VPS)이 없다");
-    const auto size = nvr::nal::spsResolution(codec, ps.sps);
-    if (!size) throw std::runtime_error("SPS 에서 해상도를 읽을 수 없다");
-
+    // 리먹스는 nvrexport_mux(--mux-stdio 와 같은 먹서): 첫 키프레임부터, 그 코덱만, B 프레임 · 파라미터셋 없음은 거부
     output_started = true;
-    writeMp4(o.output, codec, *size, nvr::nal::toAnnexB(ps, codec), frames);
+    nvr::exports::Mp4Muxer mux(o.output);
+    for (const auto& f : frames) mux.add(f);
+    const nvr::exports::Mp4Result r = mux.finish();
 
-    const auto keyframes = std::count_if(frames.begin(), frames.end(), [](const VideoFrame& f) { return f.key; });
     report["ok"] = verdict_exit == kExitOk;
     report["output_sha256"] = fileSha256(o.output);
-    report["codec"] = nvr::codecName(codec);
-    report["width"] = size->first;
-    report["height"] = size->second;
-    report["frames"] = frames.size();
-    report["keyframes"] = keyframes;
-    report["start_us"] = frames.front().ts_us;
-    report["end_us"] = frames.back().ts_us;
+    report["codec"] = nvr::codecName(r.codec);
+    report["width"] = r.width;
+    report["height"] = r.height;
+    report["frames"] = r.frames;
+    report["keyframes"] = r.keyframes;
+    report["start_us"] = r.start_us;
+    report["end_us"] = r.end_us;
     report["format"] = o.format;
-    report["audit"] = auditComplete(o, files, frames.front().ts_us, frames.back().ts_us + 1,
+    report["audit"] = auditComplete(o, files, r.start_us, r.end_us + 1,
                                     nlohmann::json::array({{{"name", toUtf8(o.output.filename())},
                                                             {"sha256", report["output_sha256"]}}}));
     writeReport(o.report, report);

@@ -1,7 +1,8 @@
 #pragma once
 // 시험용 작은 HTTP/1.1 서버(c4 · c11) — #include "support/fake_http_server.h"
-// 127.0.0.1 시험 포트 · keep-alive · Content-Length. 라우트 처리기가 응답을 정하고, 받은 요청은 모두 기록한다.
+// 127.0.0.1 시험 포트 · TLS(support/test_tls.h — 제품은 평문으로 붙지 않는다) · keep-alive · Content-Length. 라우트 처리기가 응답을 정하고, 받은 요청은 모두 기록한다.
 // SSE 응답은 연결을 열어 둔 채 pushSse 로 이벤트를 흘린다(chunked). close()/restart() 로 노드 장애를 흉내 낸다.
+// 실제 서버처럼 SSE 연결 직후 한 번 · 그 뒤 2초마다 ": keepalive" 를 보낸다(setSseKeepalive(false) 면 조용히 열어만 둔다).
 #include <functional>
 #include <map>
 
@@ -13,10 +14,13 @@
 #include <QUrlQuery>
 #include <nlohmann/json.hpp>
 
-class QTcpServer;
+class QTimer;
+
 class QTcpSocket;
 
 namespace nvr::client::test {
+
+class TlsTcpServer;
 
 class FakeHttpServer : public QObject {
   Q_OBJECT
@@ -49,6 +53,8 @@ class FakeHttpServer : public QObject {
 
   // 127.0.0.1 의 port 에서 듣는다. 0 이면 포트 슬롯 블록 포트(listenLocal).
   bool listen(quint16 port = 0);
+  // listen 전에 부르면 평문으로 듣는다(url() 은 http).
+  void setPlain();
   // 듣기를 멈추고 열린 연결을 모두 끊는다(노드 장애). 라우트 · 기록 · 포트는 남는다.
   void close();
   // close 뒤 같은 포트로 다시 듣는다.
@@ -73,6 +79,7 @@ class FakeHttpServer : public QObject {
   int sseClientCount() const;
   // SSE 연결만 끊는다(서버는 계속 듣는다).
   void dropSseClients();
+  void setSseKeepalive(bool on) { sse_keepalive_ = on; }
 
  private:
   struct Conn {
@@ -82,7 +89,7 @@ class FakeHttpServer : public QObject {
   void onReadyRead(QTcpSocket* s);
   void respond(QTcpSocket* s, const Request& req);
 
-  QTcpServer* server_;
+  TlsTcpServer* server_;
   quint16 port_ = 0;
   struct Route {
     QByteArray method;
@@ -93,6 +100,8 @@ class FakeHttpServer : public QObject {
   QList<Route> routes_;
   QList<Request> requests_;
   std::map<QTcpSocket*, Conn> conns_;
+  QTimer* keepalive_ = nullptr;
+  bool sse_keepalive_ = true;
 };
 
 }  // namespace nvr::client::test

@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|shell|local_shell|exec_command|unified_exec",
+        "matcher": "Bash|shell|local_shell|exec_command|unified_exec|mcp__.*",
         "hooks": [
           {
             "type": "command",
@@ -33,6 +33,12 @@
             "type": "command",
             "command": "node \"$(git rev-parse --show-toplevel)/harness/hooks/lang.js\" --codex",
             "commandWindows": "node \"C:/workspace_cpp/open-nvr-dev/harness/hooks/lang.js\" --codex",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel)/harness/hooks/board.js\" --codex",
+            "commandWindows": "node \"C:/workspace_cpp/open-nvr-dev/harness/hooks/board.js\" --codex",
             "timeout": 10
           }
         ]

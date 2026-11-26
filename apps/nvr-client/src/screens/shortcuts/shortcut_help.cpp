@@ -31,7 +31,7 @@ constexpr int kColumns = 3;  // 범위 묶음을 세 단으로 — 1280 폭에�
 constexpr int kCardWidth = 960;
 
 Scope scopeOf(const QString& name) {
-  for (const Scope s : {Scope::Global, Scope::Grid, Scope::Live, Scope::Playback, Scope::Ptz, Scope::Alarm})
+  for (const Scope s : {Scope::Global, Scope::Grid, Scope::Live, Scope::Playback, Scope::Ptz, Scope::Alarm, Scope::GridEdit, Scope::Settings})
     if (actions::scopeName(s) == name) return s;
   return Scope::Global;
 }

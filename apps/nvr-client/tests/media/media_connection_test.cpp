@@ -141,6 +141,19 @@ TEST_F(MediaConnectionTest, OpenLiveJson) {
   EXPECT_EQ(open[2].json, (json{{"stream_id", 3}, {"camera", "cam3"}, {"stream", "auto"}}));
 }
 
+// 라이브 미리 연결(PRD R13.3) — OPEN_LIVE{prefetch:true} 뒤 CONTROL{play}. 연결 전에 불러도 그 순서로 나간다
+TEST_F(MediaConnectionTest, OpenLivePrefetchJson) {
+  const uint32_t sid = conn_.openLive(QStringLiteral("cam1"), QStringLiteral("auto"), QSize(640, 360), true);
+  conn_.play(sid);
+  start();
+  ASSERT_TRUE(waitReceived(proto::MsgType::Control, 1));
+  const auto& all = server_.received();
+  ASSERT_GE(all.size(), 3u);
+  EXPECT_EQ(all[1].json, (json{{"stream_id", 1}, {"camera", "cam1"}, {"stream", "auto"},
+                               {"tile_px", {{"w", 640}, {"h", 360}}}, {"prefetch", true}}));
+  EXPECT_EQ(all[2].json, (json{{"stream_id", 1}, {"op", "play"}}));
+}
+
 TEST_F(MediaConnectionTest, ControlAndCloseJson) {
   connectReady();
   const uint32_t sid = conn_.openPlayback({QStringLiteral("cam1")}, 5, 1.0);

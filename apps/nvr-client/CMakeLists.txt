@@ -41,6 +41,7 @@ add_library(nvrcli STATIC ${_nvrcli_sources})
 target_include_directories(nvrcli PUBLIC ${NVR_CLIENT_DIR}/src)
 target_link_libraries(nvrcli PUBLIC
   nvrcore
+  nvrintegrity  # 시동 자체시험 — 자기 패키지 매니페스트(R21.7 · R21.8)
   nvr_buildinfo  # 도움말 › 정보의 제품 버전 · 빌드 번호
   Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::OpenGLWidgets Qt6::Svg
   FFmpeg::avcodec FFmpeg::avformat FFmpeg::avutil FFmpeg::swscale)
@@ -81,7 +82,8 @@ if(NVR_BUILD_TESTS)
   list(REMOVE_ITEM _support_sources ${NVR_CLIENT_DIR}/tests/support/qt_gtest_main.cpp)
   add_library(nvrcli_test_support STATIC ${_support_sources})
   target_include_directories(nvrcli_test_support PUBLIC ${NVR_CLIENT_DIR}/tests)
-  target_link_libraries(nvrcli_test_support PUBLIC nvrcli Qt6::Test GTest::gtest nvr_test_support)
+  # 가짜 서버는 TLS 로 듣는다(tests/support/test_tls.cpp) — 인증서는 libs/nvrtls 의 시험용 PKI 로 실행 때 만든다.
+  target_link_libraries(nvrcli_test_support PUBLIC nvrcli Qt6::Test GTest::gtest nvr_test_support PRIVATE nvrtls_testing)
   target_compile_definitions(nvrcli_test_support PUBLIC NVR_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
   # tests/<dir>(support 제외)마다 *.cpp 가 있으면 nvr_client_<dir>_test.
@@ -127,6 +129,9 @@ if(NVR_BUILD_TESTS)
     target_sources(nvr_client_e2e_test PRIVATE ${_itest_dir}/server_env.cpp)
     target_include_directories(nvr_client_e2e_test PRIVATE ${_itest_dir})
     target_link_libraries(nvr_client_e2e_test PRIVATE httplib::httplib asio::asio)
+    if(WIN32)
+      target_link_libraries(nvr_client_e2e_test PRIVATE iphlpapi)  # server_env.cpp listeningPorts(GetExtendedTcpTable)
+    endif()
     target_compile_definitions(nvr_client_e2e_test PRIVATE NVR_SERVER_EXE="$<TARGET_FILE:nvr-server>")
     add_dependencies(nvr_client_e2e_test nvr-server)
   endif()

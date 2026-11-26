@@ -32,6 +32,7 @@ struct StageEvent {
   std::string detail;
   // network | auth | not_found | unsupported | timeout | server_error | stale_cache(fast_start 캐시가 스트림과 다르다)
   // | identity(RTSPS 서버 인증서가 신뢰 규칙에 맞지 않는다 — 지문 바뀜 · CA 검증 실패)
+  // | basic_only(카메라가 Basic 만 제시하는데 allow_basic_auth 가 꺼져 있다 — 자격 증명을 보내지 않았다, R15)
   std::string failure_class;
 };
 
@@ -40,7 +41,7 @@ struct RtspOptions {
   bool tcp = true;          // false 면 RTP over UDP. rtsps:// 는 늘 interleaved(TCP)
   CameraTls tls;            // rtsps:// 의 서버 신뢰 규칙
   bool require_tls = false;  // 인증 구성: rtsp://(평문)는 연결하지 않고 실패(unsupported)한다
-  AuthPolicy auth_policy;    // 받을 인증 방식(인증 구성은 Digest SHA-256 만)
+  AuthPolicy auth_policy;    // 받을 인증 방식(Basic 은 기본 끔 · 인증 구성은 Digest SHA-256 만)
   bool fast_start = false;  // 캐시 SDP 로 DESCRIBE 를 건너뛴다(라이브 채널만 — 정하는 것은 ingest, PRD R3.4-1)
   nlohmann::json cache;     // 앞 연결의 cache() — cameras.rtsp_cache
   // SDP 에 오디오 트랙(AAC · G.711)이 있으면 비디오 SETUP 의 Session 으로 SETUP(audio) + PLAY 를 연달아 보낸다(R3.4-2).
@@ -52,6 +53,9 @@ struct RtspOptions {
   int connect_timeout_ms = 5000;
   // SHA-256 소문자 hex(kcrypto). 비면 Digest 는 MD5 만 쓴다.
   std::function<std::string(std::string_view)> sha256_hex;
+  // host 가 이름이면 풀린 주소마다 부른다 — 까닭을 돌려주면 연결하지 않고 실패한다(Stage::Resolve, "address_rejected").
+  // 연결은 이 풀이 결과로만 하므로 검사한 주소와 붙는 주소가 같다(DNS 재바인딩 방지 — PRD R15 카메라 검색 범위).
+  std::function<std::optional<std::string>(const std::string& ip)> check_address;
 };
 
 class RtspClient {
@@ -95,6 +99,8 @@ class RtspClient {
     uint64_t lost = 0;                 // 누적 RTP 손실 패킷
     double jitter_ms = 0;              // RFC 3550 도착 간격 지터
     std::optional<int64_t> clock_skew_ms;  // camera.clock_skew_ms — SR 이 없으면 비었다
+    // 이 시도의 TCP 연결을 카메라가 거부했다(failure_class 는 network 그대로). 수집이 세션 한도 실측(R20.2)에 쓴다.
+    bool connection_refused = false;
   };
   Stats stats() const;
 

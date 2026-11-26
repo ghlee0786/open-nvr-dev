@@ -3,6 +3,7 @@
 // 이벤트는 따로 둔다. 스레드 안전하다.
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -26,8 +27,11 @@ class EventIndex {
   EventIndex(const EventIndex&) = delete;
   EventIndex& operator=(const EventIndex&) = delete;
 
-  // 같은 id 면 덮어쓴다.
+  // 같은 id 면 덮어쓴다. 저장한 뒤(잠금 밖에서) 알림 콜백을 부른다.
   void insert(const nvr::dto::Event& ev);
+  // 이벤트가 저장될 때마다 부를 콜백(서버가 SSE event 로 낸다 — PRD R12.4). 빈 함수면 떼어 낸다. 콜백은 insert 를 부른
+  // 스레드에서 돈다 — 짧게 끝내야 한다.
+  void setInsertListener(std::function<void(const nvr::dto::Event&)> fn);
   std::optional<nvr::dto::Event> byId(const std::string& id);
 
   struct Query {
@@ -54,9 +58,12 @@ class EventIndex {
 
  private:
   explicit EventIndex(sqlite3* db) : db_(db) {}
+  void insertLocked(const nvr::dto::Event& ev);
 
   sqlite3* db_;
   std::mutex mu_;
+  std::mutex listener_mu_;
+  std::function<void(const nvr::dto::Event&)> listener_;
 };
 
 }  // namespace nvr::store

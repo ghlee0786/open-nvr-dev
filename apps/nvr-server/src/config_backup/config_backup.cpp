@@ -25,7 +25,8 @@ namespace {
 constexpr std::string_view kMagic{"NVRCFGB\0", 8};
 constexpr std::string_view kAadPrefix = "nvr-config-backup/1/";
 constexpr std::string_view kCredLabel = "nvr-config-backup/1/cred";
-constexpr size_t kSalt = 16, kNonce = 12, kTag = 16, kKey = 32;
+constexpr size_t kSalt = 16, kNonce = 12, kTag = 16, kKey = 32, kMac = 32;
+constexpr std::string_view kNodeMacLabel = "nvr-config-backup/2/node-mac";
 constexpr uint32_t kMaxIterations = 10'000'000;  // 남이 만든 파일이 복원을 오래 붙잡지 않게
 // 백업에 넣지 않는 settings 키 — 권한 판(perm_epoch)은 노드 상태이고 복원이 +1 한다.
 const std::set<std::string> kSkipSettings = {"perm_epoch"};
@@ -84,6 +85,18 @@ void credKey(const Key& file_key, Key& out) {
   check(kc_kbkdf_hmac_sha256(file_key.data(), kKey, reinterpret_cast<const uint8_t*>(kCredLabel.data()),
                              kCredLabel.size(), nullptr, 0, out.k.data(), out.k.size()),
         "kbkdf");
+}
+
+// 노드 키 MAC = HMAC-SHA256(KBKDF(노드 키, kNodeMacLabel), data)
+std::array<uint8_t, kMac> nodeMac(const std::vector<uint8_t>& node_key, std::span<const uint8_t> data) {
+  if (node_key.empty()) throw std::logic_error("config backup: 노드 키가 없다");
+  Key k;
+  check(kc_kbkdf_hmac_sha256(node_key.data(), node_key.size(), reinterpret_cast<const uint8_t*>(kNodeMacLabel.data()),
+                             kNodeMacLabel.size(), nullptr, 0, k.k.data(), k.k.size()),
+        "kbkdf");
+  std::array<uint8_t, kMac> mac{};
+  check(kc_hmac_sha256(k.data(), kKey, data.data(), data.size(), mac.data()), "hmac");
+  return mac;
 }
 
 std::string credAad(const std::string& camera_id) { return std::string(kCredLabel) + "/" + camera_id; }
@@ -184,6 +197,36 @@ fs::path writeTemp(const fs::path& p, const std::string& text) {
   return tmp;
 }
 
+// nvr-server.json 에서 REST 복원이 과거 값으로 되돌려도 되는 키(허용 목록) — 나머지는 지금 값으로 남긴다. 로컬 콘솔만 바꾸는 값
+// (product · key_store · tls · cluster · node · 경로 · 포트 · bootstrap · test_mode · volumes · account)과 보안 값(password_iterations ·
+// onvif · time · bootstrap_admin_password)이 과거로 돌아가지 않게(결정 E 리뷰 E2 · I · E 리뷰 MINOR ②). 모르는 키도 남긴다.
+const std::set<std::string> kRestorableConfigKeys = {"live", "live_linger_s"};
+
+// 지금 설정에 허용 목록의 키만 백업 값으로 바꾼 원문. 그 밖의 키가 백업과 다르면 kept 에 적는다(다르지 않으면 백업 원문 그대로).
+// 어느 쪽이든 JSON 객체가 아니면 nullopt(설정 파일을 되돌리지 않는다).
+std::optional<std::string> restorableConfig(const std::string& backup_text, const std::optional<std::string>& current_text,
+                                            std::vector<std::string>& kept) {
+  const json b = json::parse(backup_text, nullptr, false);
+  const json c = current_text ? json::parse(*current_text, nullptr, false) : json::object();
+  if (!b.is_object() || !c.is_object()) return std::nullopt;
+  json merged = c;
+  std::set<std::string> keys;
+  for (const auto& [k, v] : b.items()) keys.insert(k);
+  for (const auto& [k, v] : c.items()) keys.insert(k);
+  for (const auto& k : keys) {
+    const json bv = b.contains(k) ? b[k] : json(), cv = c.contains(k) ? c[k] : json();
+    if (!kRestorableConfigKeys.count(k)) {
+      if (bv != cv) kept.push_back(k);
+      continue;
+    }
+    if (b.contains(k))
+      merged[k] = bv;
+    else
+      merged.erase(k);
+  }
+  return kept.empty() ? backup_text : merged.dump(2) + "\n";
+}
+
 // 옮기지 않고 나가면 임시 파일(다른 시점의 설정 원문)을 지운다.
 struct TempFile {
   fs::path path;
@@ -199,6 +242,7 @@ ConfigBackup::ConfigBackup(db::Database& db, ISecretBox* secrets, Options opts)
     : db_(db), secrets_(secrets), opts_(std::move(opts)) {}
 
 Created ConfigBackup::create(std::string_view password) {
+  if (opts_.node_mac_key.empty()) throw std::logic_error("config backup: 노드 키가 없다");
   const int64_t now = nvr::nowUs();
   std::vector<uint8_t> salt(kSalt), nonce(kNonce);
   check(kc_random(salt.data(), salt.size()), "random");
@@ -267,6 +311,9 @@ Created ConfigBackup::create(std::string_view password) {
   kc_secure_zero(plain.data(), plain.size());
   check(rc, "aead");
 
+  const auto mac = nodeMac(opts_.node_mac_key, out);
+  out.insert(out.end(), mac.begin(), mac.end());
+
   Created c;
   c.filename = "nvr-config-" + safeName(opts_.node_id) + "-" + compactUtc(now) + ".ncb";
   c.sha256 = sha256Hex(out);
@@ -274,8 +321,10 @@ Created ConfigBackup::create(std::string_view password) {
   return c;
 }
 
-Restored ConfigBackup::restore(std::span<const uint8_t> file, std::string_view password, const std::string& mode) {
+Restored ConfigBackup::restore(std::span<const uint8_t> file, std::string_view password, const std::string& mode,
+                               const RestoreChecks& checks) {
   if (mode != "merge" && mode != "replace") throw std::invalid_argument("mode 는 merge · replace 다");
+  if (opts_.node_mac_key.empty()) throw std::logic_error("config backup: 노드 키가 없다");
   Restored r;
   r.sha256 = sha256Hex(file);
   r.mode = mode;
@@ -292,8 +341,8 @@ Restored ConfigBackup::restore(std::span<const uint8_t> file, std::string_view p
   r.source_node = rd.str();
   const std::string version = rd.str();
   const size_t head = rd.at;
-  if (file.size() - head < kTag) throw BackupError("bad_format");
-  const size_t n = file.size() - head - kTag;
+  if (file.size() - head < kTag + kMac) throw BackupError("bad_format");
+  const size_t n = file.size() - head - kTag - kMac;
 
   Key key, cred;
   derive(password, salt, iterations, key);
@@ -305,6 +354,15 @@ Restored ConfigBackup::restore(std::span<const uint8_t> file, std::string_view p
                       aad.size(), file.data() + head, n, reinterpret_cast<uint8_t*>(plain.data()),
                       file.data() + head + n) != KC_OK)
     throw BackupError("auth_failed");
+  // 비밀번호가 맞아도 이 노드 키로 만든 파일이 아니면 받지 않는다(남이 만든 계정 · 프로파일 행을 넣지 못하게).
+  const auto body = file.first(file.size() - kMac);
+  const auto mac = nodeMac(opts_.node_mac_key, body);
+  uint8_t diff = 0;
+  for (size_t i = 0; i < kMac; ++i) diff |= static_cast<uint8_t>(mac[i] ^ file[body.size() + i]);
+  if (diff != 0) {
+    kc_secure_zero(plain.data(), plain.size());
+    throw BackupError("node_mac");
+  }
   json payload = json::parse(plain, nullptr, false);
   kc_secure_zero(plain.data(), plain.size());
   if (!payload.is_object() || payload.value("format", 0) != kFormatVersion || !payload.contains("tables") ||
@@ -317,10 +375,16 @@ Restored ConfigBackup::restore(std::span<const uint8_t> file, std::string_view p
   // 테이블을 바꾼 뒤에 알면 되돌릴 수 없으므로 먼저 임시 파일에 써 둔다.
   TempFile config_tmp;
   if (mode == "replace" && r.source_node == opts_.node_id && !opts_.config_file.empty() &&
-      payload.contains("config_file") && payload["config_file"].is_string())
-    config_tmp.path = writeTemp(opts_.config_file, payload["config_file"].get<std::string>());
+      payload.contains("config_file") && payload["config_file"].is_string()) {
+    if (auto text = restorableConfig(payload["config_file"].get<std::string>(), readText(opts_.config_file),
+                                     r.config_local_kept))
+      config_tmp.path = writeTemp(opts_.config_file, *text);
+    else
+      nvr::log::json({{"level", "warn"}, {"event", "config.restore_file_skipped"}, {"reason", "not_json_object"}});
+  }
 
   db_.transaction([&](db::Database& db) {
+    if (checks.before) checks.before(db);
     for (const auto& t : db::Database::replicatedTables()) {
       const auto it = tables.find(t);
       if (it == tables.end() || !it->is_array()) continue;
@@ -361,6 +425,7 @@ Restored ConfigBackup::restore(std::span<const uint8_t> file, std::string_view p
       }
       r.counts[t] = {{"upserted", upserted}, {"removed", removed}};
     }
+    if (checks.after) checks.after(db);
   });
 
   if (!config_tmp.path.empty()) {

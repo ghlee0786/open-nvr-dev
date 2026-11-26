@@ -206,12 +206,15 @@ TEST(RtspClientAuth, CredentialsAndFastReconnectCache) {
   ASSERT_TRUE(cache.is_object()) << cache.dump();
   for (const char* k : {"auth", "sdp", "controls", "session_timeout", "transport", "setup_pipelining", "inband_ps", "codec"})
     EXPECT_TRUE(cache.contains(k)) << k << " " << cache.dump();
-  EXPECT_EQ(cache["auth"]["scheme"], "basic");
+  // 시험 카메라(mediamtx)는 Digest 만 받는다(R15 — Basic 은 allow_basic_auth 를 켠 카메라만).
+  EXPECT_EQ(cache["auth"]["scheme"], "digest");
   EXPECT_EQ(cache["transport"], "tcp");
   EXPECT_EQ(cache["setup_pipelining"], true);
   EXPECT_GT(cache["session_timeout"].get<int>(), 0);
 
-  // 캐시로 다시: OPTIONS 생략 + 선제 Authorization → DESCRIBE 한 번(401 없음)
+  // 캐시로 다시: OPTIONS 생략 + 캐시한 Digest nonce 로 선제 Authorization. mediamtx 는 nonce 를 연결마다 새로 만들어
+  // 거절하고 연결을 닫으므로, 새 연결에서 challenge 를 받아 한 번 더 해 붙고 캐시에 auth.reuse=false 를 남긴다.
+  nlohmann::json cache2;
   {
     Events ev;
     RtspOptions o2 = o;
@@ -221,21 +224,45 @@ TEST(RtspClientAuth, CredentialsAndFastReconnectCache) {
     client.start();
     ASSERT_TRUE(streaming(ev)) << ev.dump();
     client.stop();
-    EXPECT_EQ(ev.names(), kFullOrder) << ev.dump();
+    cache2 = client.cache();
     std::lock_guard lk(ev.mu);
     EXPECT_TRUE(ev.find(Stage::Options)->skipped);
-    int describes = 0;
-    for (const auto& e : ev.stages)
-      if (e.stage == Stage::Describe) {
-        ++describes;
-        EXPECT_NE(e.detail, "AUTH_CHALLENGE");
-        EXPECT_FALSE(e.skipped);
-      }
-    EXPECT_EQ(describes, 1);
+    EXPECT_FALSE(ev.find(Stage::Describe)->skipped);
     EXPECT_TRUE(ev.find(Stage::Auth)->ok);
+    EXPECT_NE(ev.find(Stage::Auth)->detail.find("digest"), std::string::npos) << ev.dump();
+  }
+  ASSERT_TRUE(cache2.contains("auth") && cache2["auth"].is_object()) << cache2.dump();
+  EXPECT_EQ(cache2["auth"].value("reuse", true), false) << cache2.dump();
+
+  // R3.4-1(정확성 리뷰 J1): nonce 를 다시 쓸 수 없는 서버는 그다음 재연결부터 추가 연결 0 · DESCRIBE 401 최대 1회(OPTIONS 생략),
+  // fast_start 를 켜도 같은 경로(캐시 nonce 로 SETUP 하면 401 뒤 새 연결이 든다).
+  for (const bool fast : {false, true}) {
+    Events ev;
+    RtspOptions o3 = o;
+    o3.cache = cache2;
+    o3.fast_start = fast;
+    RtspClient client(io.io, o3);
+    ev.attach(client);
+    client.start();
+    ASSERT_TRUE(streaming(ev)) << ev.dump();
+    client.stop();
+    EXPECT_EQ(ev.names(), kFullOrder) << fast << " " << ev.dump();
+    std::lock_guard lk(ev.mu);
+    EXPECT_TRUE(ev.find(Stage::Options)->skipped);
+    int connects = 0, describes = 0;
+    for (const auto& e : ev.stages) {
+      connects += e.stage == Stage::TcpConnect;
+      describes += e.stage == Stage::Describe && !e.skipped;
+    }
+    EXPECT_EQ(connects, 1) << ev.dump();
+    EXPECT_EQ(describes, 1) << ev.dump();
+    EXPECT_TRUE(ev.find(Stage::Setup)->ok) << ev.dump();
+    EXPECT_TRUE(ev.find(Stage::Auth)->ok);
+    EXPECT_EQ(client.cache()["auth"].value("reuse", true), false);
   }
 
-  // fast_start: 캐시 SDP 로 DESCRIBE 도 건너뛰고 SETUP 부터
+  // fast_start: 캐시 SDP 로 DESCRIBE 도 건너뛰고 SETUP 부터. 캐시 nonce 가 거절되면(SETUP 401) 일반 경로로 되돌아가 붙고
+  // auth.reuse=false 를 남긴다.
   {
     Events ev;
     RtspOptions o3 = o;
@@ -246,10 +273,12 @@ TEST(RtspClientAuth, CredentialsAndFastReconnectCache) {
     client.start();
     ASSERT_TRUE(streaming(ev)) << ev.dump();
     client.stop();
+    EXPECT_EQ(client.cache()["auth"].value("reuse", true), false);
     std::lock_guard lk(ev.mu);
     EXPECT_TRUE(ev.find(Stage::Options)->skipped);
     EXPECT_TRUE(ev.find(Stage::Describe)->skipped);
-    EXPECT_TRUE(ev.find(Stage::Setup)->ok);
+    ASSERT_NE(ev.find(Stage::Setup), nullptr);
+    EXPECT_EQ(ev.find(Stage::Setup)->detail.find("fast_start 401"), 0u) << ev.dump();
   }
 
   // fast_start 인데 캐시의 control 이 낡았다 → SETUP 4xx → 일반 경로로 되돌아가 성공

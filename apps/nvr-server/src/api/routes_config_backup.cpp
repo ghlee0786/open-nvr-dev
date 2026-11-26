@@ -1,8 +1,13 @@
 #include <kcrypto/kcrypto.h>
 
+#include <algorithm>
+#include <map>
+#include <set>
 #include <stdexcept>
 
 #include "api/core_routes.h"
+#include "auth/grant.h"
+#include "db/repos.h"
 #include "cluster/cluster_service.h"
 #include "config_backup/config_backup.h"
 #include "nvrcore/encoding.h"
@@ -30,6 +35,140 @@ void auditConfig(const RouteContext& d, const Request& req, const auth::Principa
   e.reason = reason;
   e.detail = detail;
   d.audit->write(e);
+}
+
+// 복원이 R8.4 를 어겼다 — 트랜잭션을 되돌리고 status · code 로 거절한다.
+struct PolicyViolation : std::runtime_error {
+  PolicyViolation(int s, std::string c, std::string t, const std::string& m)
+      : std::runtime_error(m), status(s), code(std::move(c)), target(std::move(t)) {}
+  int status;
+  std::string code, target;
+};
+
+// 계정 · 프로파일의 한 시점(복원 전 · 뒤). password_hash 는 자기 비밀번호를 바꾸지 못하게 보는 데만 쓴다.
+struct Accounts {
+  std::map<std::string, nvr::dto::User> users;
+  std::map<std::string, nvr::dto::RoleProfile> roles;
+  std::map<std::string, std::string> password_hash;
+};
+
+Accounts snapshot(db::Database& db) {
+  Accounts a;
+  for (auto& u : db::UserRepo(db).list()) a.users[u.id] = u;
+  for (auto& r : db::RoleRepo(db).list()) a.roles[r.id] = r;
+  for (const auto& row : db.query("SELECT id, password_hash FROM users"))
+    a.password_hash[row["id"].get<std::string>()] = row["password_hash"].is_string() ? row["password_hash"].get<std::string>() : "";
+  return a;
+}
+
+std::vector<nvr::dto::RoleProfile> profilesOf(const Accounts& a, const std::vector<std::string>& ids) {
+  std::vector<nvr::dto::RoleProfile> out;
+  for (const auto& id : ids)
+    if (auto it = a.roles.find(id); it != a.roles.end()) out.push_back(it->second);
+  return out;
+}
+
+int holders(const Accounts& a, const char* role) {
+  int n = 0;
+  for (const auto& [id, u] : a.users)
+    if (u.enabled && std::find(u.roles.begin(), u.roles.end(), role) != u.roles.end()) ++n;
+  return n;
+}
+
+// 계정 행이 복원으로 바뀌었나(추가 · 삭제 · 할당 · 활성 · 이름 · 비밀번호 해시)
+bool accountChanged(const Accounts& before, const Accounts& after, const std::string& id) {
+  const auto b = before.users.find(id), a = after.users.find(id);
+  if (b == before.users.end() || a == after.users.end()) return true;  // 추가 · 삭제
+  return b->second.roles != a->second.roles || b->second.enabled != a->second.enabled ||
+         b->second.username != a->second.username || before.password_hash.at(id) != after.password_hash.at(id);
+}
+
+// 비밀번호 해시가 옛 값으로 돌아간 다른 계정 — 바뀐 계정과, 지워졌다가 복원으로 다시 생긴 계정(옛 해시를 그대로 가져온다).
+// 다음 로그인 때 바꾸게 하고 세션을 끊는다(password-reset 과 같게).
+std::vector<std::string> passwordReverted(const auth::Principal& p, const Accounts& before, const Accounts& after) {
+  std::vector<std::string> out;
+  for (const auto& [id, h] : after.password_hash) {
+    if (id == p.user_id || h.empty()) continue;
+    const auto was = before.password_hash.find(id);
+    if (was == before.password_hash.end() || was->second != h) out.push_back(id);
+  }
+  return out;
+}
+
+// 복원 뒤 상태가 R8.4 를 지키는가(행위자 p 의 복원 전 권한 기준): 감사 단독 · 부여 상한(바뀐 프로파일 내용과 바뀐 할당) ·
+// 계정 관리(다른 계정의 추가 · 삭제 · 활성 · 이름 · 비밀번호가 바뀌면 user.manage 와 그 계정의 현재 할당을 줄 수 있는 권한 —
+// 결정 E 리뷰 E1) · 자기 변경 금지(자기 계정의 프로파일 · 활성 · 비밀번호 · 삭제) · 마지막 시스템관리자 · 감사자 보호.
+void checkRestored(const auth::Principal& p, const Accounts& before, const Accounts& after) {
+  for (const auto& [id, u] : after.users)
+    if (auth::sodConflict(profilesOf(after, u.roles)))
+      throw PolicyViolation(409, "sod_conflict", id, "감사 조회 권한은 다른 권한과 함께 가질 수 없다");
+  for (const auto& [id, r] : after.roles) {
+    const auto old = before.roles.find(id);
+    if (old != before.roles.end() && nlohmann::json(old->second) == nlohmann::json(r)) continue;
+    if (!auth::canGrant(p, r))
+      throw PolicyViolation(403, "grant_exceeds_actor", id, "자기가 가진 권한을 넘는 프로파일을 복원할 수 없다");
+  }
+  for (const auto& [id, u] : after.users) {
+    const auto old = before.users.find(id);
+    const std::vector<std::string> was = old == before.users.end() ? std::vector<std::string>{} : old->second.roles;
+    if (was == u.roles) continue;
+    if (!auth::canAssign(p, was, profilesOf(after, u.roles)))
+      throw PolicyViolation(403, "grant_exceeds_actor", id, "자기가 가진 권한을 넘는 프로파일 할당을 복원할 수 없다");
+  }
+  const bool user_manage = std::find(p.global.begin(), p.global.end(), "user.manage") != p.global.end();
+  std::set<std::string> ids;
+  for (const auto& [id, u] : before.users) ids.insert(id);
+  for (const auto& [id, u] : after.users) ids.insert(id);
+  for (const auto& id : ids) {
+    if (id == p.user_id || !accountChanged(before, after, id)) continue;
+    if (!user_manage)
+      throw PolicyViolation(403, "grant_exceeds_actor", id, "다른 계정을 바꾸는 복원에는 계정 관리(user.manage) 권한이 필요하다");
+    // 지금 있는 계정을 켜거나 · 지우거나 · 이름 · 비밀번호를 바꾸려면 그 계정의 지금 할당을 줄 수 있어야 한다.
+    if (const auto old = before.users.find(id);
+        old != before.users.end() && !auth::canAssign(p, {}, profilesOf(before, old->second.roles)))
+      throw PolicyViolation(403, "grant_exceeds_actor", id, "자기가 가진 권한을 넘는 계정을 바꾸는 복원은 할 수 없다");
+  }
+  const auto me = before.users.find(p.user_id);
+  if (me != before.users.end()) {
+    const auto now = after.users.find(p.user_id);
+    if (now == after.users.end() || now->second.roles != me->second.roles || now->second.enabled != me->second.enabled ||
+        after.password_hash.at(p.user_id) != before.password_hash.at(p.user_id))
+      throw PolicyViolation(403, "self_change", p.user_id, "자기 계정의 프로파일 · 활성 · 비밀번호를 바꾸는 복원은 할 수 없다");
+  }
+  for (const char* role : {auth::kSysadminRole, auth::kAuditorRole})
+    if (holders(before, role) > 0 && holders(after, role) == 0)
+      throw PolicyViolation(409, "last_holder", role, std::string("복원 뒤 활성 ") + role + " 보유자가 없다");
+}
+
+// 바뀐 계정 · 프로파일(감사 · 응답용)
+nlohmann::json accountChanges(const Accounts& before, const Accounts& after) {
+  nlohmann::json users = nlohmann::json::array(), roles = nlohmann::json::array();
+  for (const auto& [id, u] : after.users) {
+    const auto old = before.users.find(id);
+    if (old == before.users.end()) {
+      users.push_back({{"id", id}, {"username", u.username}, {"change", "added"}, {"roles", u.roles}, {"enabled", u.enabled}});
+      continue;
+    }
+    nlohmann::json c = {{"id", id}, {"username", u.username}, {"change", "updated"}};
+    bool changed = false;
+    if (old->second.roles != u.roles) changed = true, c["roles"] = {old->second.roles, u.roles};
+    if (old->second.enabled != u.enabled) changed = true, c["enabled"] = {old->second.enabled, u.enabled};
+    if (old->second.username != u.username) changed = true, c["username"] = {old->second.username, u.username};
+    if (before.password_hash.at(id) != after.password_hash.at(id)) changed = true, c["password"] = true;
+    if (changed) users.push_back(c);
+  }
+  for (const auto& [id, u] : before.users)
+    if (!after.users.count(id)) users.push_back({{"id", id}, {"username", u.username}, {"change", "removed"}});
+  for (const auto& [id, r] : after.roles) {
+    const auto old = before.roles.find(id);
+    if (old == before.roles.end())
+      roles.push_back({{"id", id}, {"name", r.name}, {"change", "added"}, {"global", r.global}});
+    else if (nlohmann::json(old->second) != nlohmann::json(r))
+      roles.push_back({{"id", id}, {"name", r.name}, {"change", "updated"}, {"global", {old->second.global, r.global}}});
+  }
+  for (const auto& [id, r] : before.roles)
+    if (!after.roles.count(id)) roles.push_back({{"id", id}, {"name", r.name}, {"change", "removed"}});
+  return {{"users", users}, {"roles", roles}};
 }
 
 std::string formValue(const Request& req, const std::string& key) {
@@ -90,11 +229,37 @@ void registerConfigBackupRoutes(ApiServer& api, RouteContext& d) {
                 const std::string sha = kc_sha256(file.data(), file.size(), h) == KC_OK ? nvr::hexEncode(h) : "";
                 auditConfig(d, req, p, "config.restore", "failed", reason, {{"sha256", sha}, {"mode", mode}});
               };
+              // 계정 · 프로파일 검사(R8.4)는 복원 트랜잭션 안에서 — 어기면 되돌린다.
+              Accounts before, after;
+              config_backup::RestoreChecks checks;
+              checks.before = [&](db::Database& db) { before = snapshot(db); };
+              std::vector<std::string> reverted;  // 비밀번호 해시가 옛 값으로 돌아간 다른 계정
+              checks.after = [&](db::Database& db) {
+                after = snapshot(db);
+                checkRestored(p, before, after);
+                reverted = passwordReverted(p, before, after);
+                for (const auto& id : reverted) db.exec("UPDATE users SET must_change_password=1 WHERE id=?", {id});
+              };
               try {
-                r = d.config_backup->restore(file, formValue(req, "password"), mode);
+                r = d.config_backup->restore(file, formValue(req, "password"), mode, checks);
+              } catch (const PolicyViolation& v) {
+                uint8_t h[32];
+                const std::string sha = kc_sha256(file.data(), file.size(), h) == KC_OK ? nvr::hexEncode(h) : "";
+                const json detail = {{"sha256", sha}, {"mode", mode}, {"target", v.target}, {"changes", accountChanges(before, after)}};
+                auditConfig(d, req, p, "config.restore", "denied", v.code, detail);
+                auditConfig(d, req, p, "perm.denied", "denied", v.code, {{"request", req.method + " " + req.path}, {"target", v.target}});
+                return sendError(res, v.status, v.code, v.what(), {{"target", v.target}});
               } catch (const config_backup::BackupError& e) {
                 auditFailed(e.reason());
-                return sendError(res, 400, "bad_request", "백업 파일을 열 수 없다", {{"reason", e.reason()}});
+                json details = {{"reason", e.reason()}};
+                // 노드 키 MAC 은 필수다(결정 E) — 막힌 사람이 갈 길을 알린다.
+                if (e.reason() == "unsupported_version")
+                  details["hint"] = "이전 판(노드 키 MAC 없음)의 백업이다 — 이 판에서 설정 백업을 새로 만든 뒤 그 파일로 복원한다";
+                else if (e.reason() == "node_mac")
+                  details["hint"] =
+                      "이 노드 키로 만든 백업이 아니다 — 다른 노드의 백업은 그 노드에서 복원하고, 교체한 PC 는 키 복원(nvr-server keys "
+                      "restore) 뒤 복원한다";
+                return sendError(res, 400, "bad_request", "백업 파일을 열 수 없다", details);
               } catch (const std::exception& e) {
                 // 트랜잭션은 되돌려졌고 설정 파일도 그대로다.
                 nvr::log::json({{"level", "error"}, {"event", "config.restore_failed"}, {"error", e.what()}});
@@ -102,6 +267,16 @@ void registerConfigBackupRoutes(ApiServer& api, RouteContext& d) {
                 return sendError(res, 500, "internal", "설정 복원이 실패했다");
               }
               d.auth->bumpPermEpoch();
+              // 비밀번호가 돌아간 계정 · 꺼진 계정의 세션을 끊는다(password-reset · 계정 비활성과 같게).
+              for (const auto& id : reverted) {
+                d.auth->dropSessions(id);
+                auditConfig(d, req, p, "auth.password_reset", "ok", "config_restore", {{"user", id}});
+              }
+              for (const auto& [id, u] : after.users)
+                if (const auto old = before.users.find(id); !u.enabled && old != before.users.end() && old->second.enabled)
+                  d.auth->dropSessions(id);
+              for (const auto& [id, u] : before.users)
+                if (!after.users.count(id)) d.auth->dropSessions(id);
               d.auth->notifyPrincipalChanged(d.auth->activeUsers());
               const json out = {{"ok", true},
                                 {"sha256", r.sha256},
@@ -109,7 +284,9 @@ void registerConfigBackupRoutes(ApiServer& api, RouteContext& d) {
                                 {"source_node", r.source_node},
                                 {"created_us", r.created_us},
                                 {"counts", r.counts},
-                                {"config_file_restored", r.config_file_restored}};
+                                {"config_file_restored", r.config_file_restored},
+                                {"changes", accountChanges(before, after)},
+                                {"config_local_kept", r.config_local_kept}};
               if (!r.config_file_error.empty()) {
                 // 바뀐 파일이 봉인되지 않은 채 남았으면 다음 시동이 거부된다.
                 nvr::log::json({{"level", r.config_file_restored ? "critical" : "error"},

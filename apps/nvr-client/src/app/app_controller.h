@@ -92,6 +92,8 @@ class AppController : public QObject {
   // 라이브 작업 공간의 활성 탭 그리드. 탭이 없거나 분리된 창에 있으면 nullptr.
   gridview::GridView* activeGrid() const;
   screens::ScreenHost* screenHost() const { return screens_; }
+  // 잠금 덮개(화면 · 조작 · 비밀번호 변경)가 있는가
+  bool locked() const;
   // 화면 모듈을 설치했는가(처음 로그인 뒤 한 번)
   bool screensInstalled() const { return screens_installed_; }
   // 지연 오버레이 단계(live.latency_overlay 를 누를 때마다 다음 단계)
@@ -100,16 +102,26 @@ class AppController : public QObject {
   // 작업 공간마다 켜는 동작 범위(Global 은 늘 켜짐)
   static QSet<actions::Scope> scopesFor(Workspace w);
 
+ protected:
+  // 주 창까지 올라온(안쪽에서 받지 않은) 키 — 처리 안 된 키 동작(app.back · settings.save)을 실행한다
+  bool eventFilter(QObject* watched, QEvent* event) override;
+
  signals:
   void loginFailed(const nvr::client::net::ApiError& error);
 
  private:
   void connectActions();
+  // Esc 한 단계(S15-03): 라이브의 타일 최대화 복원 → 전체 화면 해제. 다른 작업 공간은 보이지 않는 라이브를 건드리지 않는다
+  void stepBack();
+  // Ctrl+S(설정 범위): 지금 설정 페이지의 보이고 켜진 저장 단추(objectName 이 -save 로 끝남)를 누른다
+  void saveSettingsPage();
   // app/menu_catalog 의 구성표 + 화면 모듈 항목으로 mainMenu() 의 하위 메뉴 9개를 채운다(menuChanged 마다 다시)
   void buildMenu();
   void installScreens();
   void buildStatusBar();
   void refreshStatus();
+  // 장애 조치에서 건너뛴 노드(인증서를 믿지 못함) 경고 — 다시 연결돼도 남는다
+  void refreshTrustWarning();
   // 탭 바 · 활성 탭 그리드를 레이아웃에 맞춘다
   void refreshLive();
   gridview::GridView* makeGrid(const QString& tab);
@@ -118,6 +130,8 @@ class AppController : public QObject {
   QList<gridview::GridView*> grids() const;
   void fetchCameras();
   void pollHealth();
+  // 로그인 뒤 서버 제품 버전(GET /system/version)이 이 클라이언트와 다르면 알린다(R21.3 · E2E-S0-06, 막지 않는다)
+  void checkServerVersion();
   void onSse(const net::SseEvent& ev);
   void onLayoutReplaced();
   void applyShortcutsFromLayout();
@@ -148,6 +162,7 @@ class AppController : public QObject {
   QAction* about_ = nullptr;  // 도움말 › 정보(help.about)
   QLabel* conn_label_ = nullptr;
   QLabel* node_label_ = nullptr;
+  QLabel* trust_label_ = nullptr;
   QLabel* pending_label_ = nullptr;
   struct CameraInfo {
     QString name;

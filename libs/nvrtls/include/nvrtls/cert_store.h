@@ -90,6 +90,11 @@ class CertStore {
   // 임시 이름 → fsync → 이름 바꾸기라 중간에 끊겨도 다시 하면 된다). 다시 감싼 파일 수. 풀 수 없는 키가 있으면 던진다.
   int rewrapKeys();
 
+  // 지금 IKeyWrap 으로 풀 수 없는 대기 키 · 대기 인증서(pending.pem · staged.pem — 옛 KEK 로 감싼 채 남은 것)를
+  // <이름>.unreadable-<UTC> 로 옮기고 옮긴 경로를 돌려준다(지우지 않는다). 새 인증서(--gen-cert · --import-cert)와 KEK 교체가
+  // 그 파일에 막히지 않게 하는 복구(PRD R1.5, 결정 J).
+  std::vector<std::filesystem::path> quarantineUnreadable();
+
   // active 인증서 · 키 · 클러스터 CA(있으면 ca_pem)로 TlsConfig 를 만든다. mtls 등 정책 값은 호출자가 채운다.
   TlsConfig loadActive() const;
 

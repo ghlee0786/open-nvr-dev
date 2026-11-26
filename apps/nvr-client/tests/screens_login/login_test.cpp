@@ -85,9 +85,11 @@ TEST_F(LoginTest, ClassifiesServerFailures) {
   EXPECT_EQ(f.locked_until_us, 1'761'230'000'000'000);
 
   EXPECT_EQ(classifyFailure(0, QStringLiteral("tls_mismatch"), {}).kind, LoginFailure::Kind::Fingerprint);
+  // 결정 M — 만료는 지문 확인과 다른 실패(무시 · 새로 고정 없음)
+  EXPECT_EQ(classifyFailure(0, QStringLiteral("tls_expired"), {}).kind, LoginFailure::Kind::Expired);
   EXPECT_EQ(classifyFailure(0, QStringLiteral("tls_untrusted"), {}).kind, LoginFailure::Kind::Fingerprint);
   f = classifyFailure(0, QStringLiteral("network"), QStringLiteral("연결 실패"));
-  EXPECT_EQ(f.kind, LoginFailure::Kind::Other);
+  EXPECT_EQ(f.kind, LoginFailure::Kind::Unreachable);  // S0-01 — 모든 노드 불가는 재시도 타이머
   EXPECT_EQ(f.message, QStringLiteral("연결 실패"));
 
   EXPECT_EQ(remainingText(552'000'000, 0), QStringLiteral("9:12"));
@@ -465,9 +467,18 @@ class LockTest : public LoginTest {
       return Response::json(200, json::object());
     });
     server.route("GET", "/api/v1/events/stream", [](const auto&) { return Response::sseStream(); });
+    // 서버처럼 — 화면 잠금이면 423, 조작 잠금이면 200(session.locked), 세션이 끝났으면 401
+    server.route("GET", "/api/v1/me", [this](const auto&) {
+      if (session_dead) return Response::error(401, "unauthorized", QStringLiteral("끝난 세션"));
+      if (server_locked && lock_mode == "screen") return Response::error(423, "session_locked", QStringLiteral("세션이 잠겼다"));
+      return Response::json(200, {{"user", {{"id", "u1"}}}, {"session", {{"locked", server_locked}, {"lock_mode", lock_mode}}}});
+    });
     // 서버처럼 — 틀리면 401 invalid_credentials{remaining}, 5회째 423 account_locked{locked_until_us}
     server.route("POST", "/api/v1/auth/unlock", [this](const FakeHttpServer::Request& r) {
-      if (r.json().value("password", "") == kPassword.toStdString()) return Response::json(200, json::object());
+      if (r.json().value("password", "") == kPassword.toStdString()) {
+        server_locked = false;
+        return Response::json(200, json::object());
+      }
       if (++failures >= 5)
         return Response::json(423, {{"error", {{"code", "account_locked"}, {"message", "잠겼다"},
                                                {"details", {{"locked_until_us", 1'761'230'000'000'000}}}}}});
@@ -540,6 +551,7 @@ class LockTest : public LoginTest {
   std::string lock_mode = "screen";
   bool must_change = false;
   bool expired = false;
+  bool server_locked = false, session_dead = false;
   QString last_user, last_password;
 };
 
@@ -592,6 +604,7 @@ TEST_F(LockTest, ScreenLockCoversWindowAndUnlocksOnlyWithPassword) {
   enter.setShortcutContext(Qt::ApplicationShortcut);
   window.addAction(&enter);
   QSignalSpy entered(&enter, &QAction::triggered);
+  QSignalSpy unlocked(&session, &net::SessionManager::unlocked);
 
   // 틀리면 서버의 남은 횟수로 안내하고 잠금은 그대로. 세션 REST 의 401 재로그인을 타지 않는다.
   auto* password = child<QLineEdit>(screen, "S0-06-password");
@@ -603,6 +616,7 @@ TEST_F(LockTest, ScreenLockCoversWindowAndUnlocksOnlyWithPassword) {
   EXPECT_EQ(server.requests("POST", QStringLiteral("/api/v1/auth/unlock"))[0].header("Authorization"), "Bearer tok");
   EXPECT_EQ(logins, 1);
   EXPECT_EQ(entered.count(), 0);
+  EXPECT_EQ(unlocked.count(), 0);
   EXPECT_EQ(locks.kind(), LockManager::Kind::Screen);
   EXPECT_TRUE(password->text().isEmpty());
 
@@ -613,6 +627,7 @@ TEST_F(LockTest, ScreenLockCoversWindowAndUnlocksOnlyWithPassword) {
   QTest::keyClicks(password, kPassword);
   QTest::mouseClick(child(screen, "S0-06-unlock"), Qt::LeftButton);
   ASSERT_TRUE(waitUntil([&] { return !locks.isLocked(); }, kWaitMs));
+  EXPECT_EQ(unlocked.count(), 1);  // 라이브가 바로 이어지게 알린다
   EXPECT_EQ(server.requests("POST", QStringLiteral("/api/v1/auth/unlock")).last().json().value("password", ""),
             kPassword.toStdString());
   EXPECT_EQ(changed.count(), 2);
@@ -794,6 +809,103 @@ TEST_F(LockTest, SignInAsAnotherUser) {
   ASSERT_TRUE(waitUntil([&] { return logins == 2 && session.state() == State::Online; }, kWaitMs));
   EXPECT_EQ(last_user, QStringLiteral("park"));
   expectOutsideWorks();
+}
+
+// 서버만 잠갔을 때(유휴 판정이 먼저 · 다른 길) — 서버가 잠갔는지 확인하고 덮개를 띄워 풀 화면이 있게 한다
+TEST_F(LockTest, ServerLockShowsCover) {
+  LockManager locks(ctx());
+  server_locked = true;
+  session.notifyLockHint();
+  session.notifyLockHint();  // 여러 곳에서 겹쳐 온다
+  ASSERT_TRUE(waitUntil([&] { return locks.kind() == LockManager::Kind::Screen; }, kWaitMs));
+  EXPECT_EQ(server.requests("GET", QStringLiteral("/api/v1/me")).size(), 1);
+  EXPECT_EQ(server.requests("POST", QStringLiteral("/api/v1/auth/lock")).size(), 0);  // 이미 서버가 잠갔다
+  auto* screen = child<LoginScreen>(locks.overlay(), "S0");
+  QTest::keyClicks(child<QLineEdit>(screen, "S0-06-password"), kPassword);
+  QTest::mouseClick(child(screen, "S0-06-unlock"), Qt::LeftButton);
+  ASSERT_TRUE(waitUntil([&] { return !locks.isLocked(); }, kWaitMs));
+  // 풀기 전에 떠난 요청의 늦은 423 — 서버는 이미 풀렸다. 다시 덮지 않는다.
+  session.notifyLockHint();
+  ASSERT_TRUE(waitUntil([&] { return server.requests("GET", QStringLiteral("/api/v1/me")).size() == 2; }, kWaitMs));
+  QTest::qWait(300);
+  EXPECT_FALSE(locks.isLocked());
+}
+
+TEST_F(LockTest, ServerOperationLockShowsControlCover) {
+  lock_mode = "operation";
+  LockManager locks(ctx());
+  server_locked = true;
+  session.notifyLockHint();
+  ASSERT_TRUE(waitUntil([&] { return locks.kind() == LockManager::Kind::Control; }, kWaitMs));
+}
+
+// 잠긴 동안 세션이 끝나면 풀 때 입력한 비밀번호로 새로 로그인한다 — 그 전에는 저장한 비밀번호로 로그인하지 않는다
+TEST_F(LockTest, UnlockAfterSessionEndedLogsInWithTypedPassword) {
+  LockManager locks(ctx());
+  locks.lockScreen();
+  EXPECT_TRUE(session.isLocked());
+  session_dead = true;
+  ASSERT_TRUE(waitUntil([&] { return server.sseClientCount() > 0; }, kWaitMs));
+  server.dropSseClients();
+  ASSERT_TRUE(waitUntil([&] { return session.sessionEnded(); }, kWaitMs));
+  QTest::qWait(1500);
+  EXPECT_EQ(logins, 1);
+  auto* screen = child<LoginScreen>(locks.overlay(), "S0");
+  ASSERT_TRUE(waitUntil([&] { return child(screen, "S0-06-unlock")->isEnabled(); }, kWaitMs));
+  auto* password = child<QLineEdit>(screen, "S0-06-password");
+  QTest::keyClicks(password, kPassword);
+  QTest::mouseClick(child(screen, "S0-06-unlock"), Qt::LeftButton);
+  ASSERT_TRUE(waitUntil([&] { return !locks.isLocked(); }, kWaitMs));
+  EXPECT_EQ(logins, 2);
+  EXPECT_EQ(last_password, kPassword);
+  EXPECT_EQ(last_user, QStringLiteral("kim"));
+  EXPECT_EQ(session.state(), State::Online);
+  EXPECT_FALSE(session.isLocked());
+}
+
+// 활동 신호: 30초 안의 입력을 버리지 않고 30초 되는 때 한 번 더 보낸다 — 서버의 유휴는 마지막으로 받은 신호부터 세므로, 버리면
+// 서버가 클라이언트보다 최대 30초 먼저 잠근다. 가짜 시계로 입력 시각을 바꿔 가며 잰다.
+TEST(ActivitySignal, ServerNeverLocksBeforeClient) {
+  constexpr qint64 kEvery = 30'000, kIdle = 60'000;
+  for (qint64 step = 1'000; step <= 59'000; step += 1'000) {
+    std::optional<qint64> sent;      // 마지막으로 보낸 시각
+    std::optional<qint64> pending;   // 나중에 보낼 시각
+    qint64 last_input = 0, received = 0;
+    int sends = 0;
+    for (int i = 0; i < 7; ++i) {
+      const qint64 now = i * step;
+      if (pending && *pending <= now) {
+        sent = received = *pending;
+        pending.reset();
+        ++sends;
+      }
+      last_input = now;
+      const qint64 delay = LockManager::activityDelayMs(sent, now, kEvery);
+      ASSERT_GE(delay, 0) << "버린 입력 " << now;
+      ASSERT_LE(delay, kEvery);
+      if (delay == 0) {
+        sent = received = now;
+        ++sends;
+      } else if (!pending) {
+        pending = now + delay;
+      }
+    }
+    if (pending) received = *pending;
+    EXPECT_GE(received + kIdle, last_input + kIdle) << step;  // 서버가 잠그는 시각 ≥ 클라이언트가 잠그는 시각
+    EXPECT_LE(sends, 6 * step / kEvery + 1) << step;          // 30초에 한 번까지
+  }
+}
+
+TEST_F(LockTest, LastInputWithinIntervalIsReportedLater) {
+  LockManager locks(ctx());
+  locks.setActivityEveryMs(600);
+  QTest::keyClicks(outside, QStringLiteral("a"));
+  const auto sent = [&] { return server.requests("POST", QStringLiteral("/api/v1/auth/activity")).size(); };
+  ASSERT_TRUE(waitUntil([&] { return sent() == 1; }, kWaitMs));
+  QTest::keyClicks(outside, QStringLiteral("bcd"));
+  ASSERT_TRUE(waitUntil([&] { return sent() == 2; }, 3000));
+  QTest::qWait(1500);
+  EXPECT_EQ(sent(), 2);  // 입력이 없으면 더 보내지 않는다
 }
 
 TEST_F(LockTest, ShowsSwitchingWhileFailingOver) {

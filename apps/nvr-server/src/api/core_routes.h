@@ -14,7 +14,8 @@ void registerAuthRoutes(ApiServer& api, RouteContext& ctx);      // auth · me �
 void registerUserRoutes(ApiServer& api, RouteContext& ctx);      // users · roles · groups · regions · 멤버
 void registerCameraRoutes(ApiServer& api, RouteContext& ctx);    // cameras · cameras/:id/recording
 void registerSystemRoutes(ApiServer& api, RouteContext& ctx);    // system/health
-void registerSecurityRoutes(ApiServer& api, RouteContext& ctx);  // 보안 정책 · 관리 단말 · 카메라 서브넷
+void registerSecurityRoutes(ApiServer& api, RouteContext& ctx);  // 보안 정책 · 관리 단말
+void registerCameraSubnetRoutes(ApiServer& api, RouteContext& ctx);  // system/camera-subnets(R15)
 void registerAuditRoutes(ApiServer& api, RouteContext& ctx);     // audit
 void registerAdminRoutes(ApiServer& api, RouteContext& ctx);
 void registerSseRoutes(ApiServer& api, RouteContext& ctx);

@@ -1,5 +1,7 @@
 // 라이브 작업 공간(S1) 시험 — 분할 프리셋 · 탭 순환 · 탭 바(닫기 · 되돌리기 · 메뉴) · 도구줄 · 이벤트 패널(가짜 서버)
 // · PTZ(서버 준비 중) · 아래 타임라인 · 전환 배너 · 상태 표시줄 · 화면 모듈 조립(도크 · 하단 패널 · 의도 · 동작).
+#include <functional>
+
 #include <QAction>
 #include <QComboBox>
 #include <QLabel>
@@ -14,6 +16,7 @@
 #include <QTest>
 #include <QToolBar>
 #include <QToolButton>
+#include <QWheelEvent>
 #include <gtest/gtest.h>
 
 #include "actions/action_registry.h"
@@ -146,9 +149,268 @@ TEST_F(LiveTest, RotationAdvancesAfterDwellAndHoldsOnCriticalAlarm) {
   EXPECT_EQ(rot.statusText(), QStringLiteral("순환 멈춤 · 심각 알람 처리 대기"));
   for (int i = 0; i < 20; ++i) rot.tick();
   EXPECT_EQ(qs(m.layout().active_tab), c);
+  // 닫힌 뒤 30초 동안 입력이 없으면 재개(디자인 Alarm.dc.html:48 · Storyboard2 SB8)
   rot.setAlarmPending(false);
+  EXPECT_FALSE(rot.held());
+  EXPECT_EQ(rot.statusText(), QStringLiteral("순환 멈춤 · 입력 없으면 30초 뒤 재개"));
+  for (int i = 0; i < 30; ++i) rot.tick();
+  EXPECT_EQ(rot.statusText(), QStringLiteral("다음 탭까지 15초"));
+  EXPECT_EQ(qs(m.layout().active_tab), c);
   for (int i = 0; i < 15; ++i) rot.tick();
   EXPECT_EQ(qs(m.layout().active_tab), a);
+}
+
+// 심각 알람이 닫힌 뒤의 30초 — 그 사이 입력이 있으면 다시 30초. 입력 멈춤(pause_on_input)을 꺼도 이 30초는 기다린다.
+// 알람으로 멈추지 않았으면(pause_on_event 끔 · 순환 끔) 기다릴 것이 없다.
+TEST_F(LiveTest, RotationWaitsThirtySecondsAfterCriticalAlarmCloses) {
+  layout::LayoutModel m;
+  const QString a = m.addTab(QStringLiteral("A")), b = m.addTab(QStringLiteral("B"));
+  m.setTabDwell(a, 15);
+  m.setTabDwell(b, 15);
+  m.setActiveTab(a);
+  layout::Layout l = m.layout();
+  l.extra["live"]["pause_on_input"] = false;
+  m.replace(l);
+  m.setRotation(true, true);
+  TabRotation rot(&m);
+  rot.setAlarmPending(true);
+  for (int i = 0; i < 60; ++i) rot.tick();
+  rot.setAlarmPending(false);
+  for (int i = 0; i < 20; ++i) rot.tick();
+  EXPECT_EQ(rot.statusText(), QStringLiteral("순환 멈춤 · 입력 없으면 10초 뒤 재개"));
+  rot.noteInput();
+  for (int i = 0; i < 30; ++i) {
+    EXPECT_TRUE(rot.inputHeld()) << i;
+    rot.tick();
+  }
+  EXPECT_FALSE(rot.inputHeld());
+  EXPECT_EQ(rot.remainingSeconds(), 15);
+  rot.noteInput();  // 30초가 지난 뒤의 입력은 설정(pause_on_input 끔)대로 세지 않는다
+  EXPECT_FALSE(rot.inputHeld());
+  // 다시 오면 다시 기다린다
+  rot.setAlarmPending(true);
+  EXPECT_TRUE(rot.held());
+  rot.setAlarmPending(false);
+  EXPECT_TRUE(rot.inputHeld());
+  // 기다리는 동안 순환을 껐다 켜면(사람이 켬) 바로 센다
+  m.setRotation(false, true);
+  m.setRotation(true, true);
+  EXPECT_FALSE(rot.inputHeld());
+  // 이벤트로 멈추지 않는 설정이면 닫혀도 기다리지 않는다
+  m.setRotation(true, false);
+  rot.setAlarmPending(true);
+  EXPECT_FALSE(rot.held());
+  rot.setAlarmPending(false);
+  EXPECT_FALSE(rot.inputHeld());
+}
+
+// 창 단축키로 잡힌 키(수식키 없는 방향키 · Return 등)도 입력이다 — Qt 는 그 키에 KeyPress 를 보내지 않는다
+TEST_F(LiveTest, RotationCountsWindowShortcutsAsInput) {
+  layout::LayoutModel m;
+  m.addTab(QStringLiteral("A"));
+  m.addTab(QStringLiteral("B"));
+  m.setRotation(true, true);
+  QWidget w;
+  actions::ActionRegistry reg;
+  actions::registerDefaults(reg);
+  for (const actions::ActionDef& d : reg.all()) w.addAction(reg.action(d.id));
+  reg.setActiveScopes({actions::Scope::Grid, actions::Scope::Live});
+  w.show();
+  w.activateWindow();
+  ASSERT_TRUE(QTest::qWaitForWindowActive(&w));
+  for (const auto& [id, key] : {std::pair{"tile.select.left", Qt::Key_Left}, {"tile.maximize", Qt::Key_Return}, {"live.snapshot", Qt::Key_S}, {"tab.rename", Qt::Key_F2}}) {
+    TabRotation rot(&m);
+    QSignalSpy fired(reg.action(QLatin1StringView(id)), &QAction::triggered);
+    ASSERT_FALSE(rot.inputHeld());
+    QTest::keyClick(&w, key);
+    EXPECT_EQ(fired.count(), 1) << id;  // 정말 창 단축키를 거쳤다
+    EXPECT_TRUE(rot.inputHeld()) << id;
+  }
+  // 동작을 프로그램이 부른 것은 입력이 아니다
+  TabRotation rot(&m);
+  reg.action(QStringLiteral("tile.select.left"))->trigger();
+  EXPECT_FALSE(rot.inputHeld());
+  // 순환을 켜는 단축키(Ctrl+R)는 켠 뒤 바로 센다
+  m.setRotation(false, true);
+  QObject::connect(reg.action(QStringLiteral("tab.rotation.toggle")), &QAction::triggered, &w, [&] { m.setRotation(true, true); });
+  QTest::keyClick(&w, Qt::Key_R, Qt::ControlModifier);
+  EXPECT_TRUE(rot.enabled());
+  EXPECT_FALSE(rot.inputHeld());
+}
+
+// 같은 상태의 반복 입력(휠 · 키 자동 반복)은 다시 알리지 않고, 같은 글이면 라이브 화면의 스타일을 다시 입히지 않는다
+TEST_F(LiveTest, RepeatedInputDoesNotRestyle) {
+  layout::LayoutModel m;
+  m.addTab(QStringLiteral("A"));
+  m.addTab(QStringLiteral("B"));
+  m.setRotation(true, true);
+  TabRotation rot(&m);
+  QSignalSpy status(&rot, &TabRotation::statusChanged);
+  for (int i = 0; i < 100; ++i) rot.noteInput();
+  EXPECT_EQ(status.count(), 1);  // 멈춤으로 바뀐 한 번
+  rot.tick();
+  EXPECT_EQ(status.count(), 2);  // 29초
+  rot.tick();
+  EXPECT_EQ(status.count(), 3);
+
+  struct StyleCounter : QObject {
+    int n = 0;
+    bool eventFilter(QObject*, QEvent* e) override {
+      if (e->type() == QEvent::StyleChange) ++n;
+      return false;
+    }
+  } counter;
+  LivePage page(&m, [&m](const QString& tab) { return new gridview::GridView(&m, tab, nullptr); }, [](const QString&) { return false; });
+  page.refreshTabs();
+  page.showActiveTab();
+  page.setStatusText(QStringLiteral("순환 멈춤"), false);
+  page.installEventFilter(&counter);
+  for (int i = 0; i < 20; ++i) page.setStatusText(QStringLiteral("순환 멈춤"), false);
+  EXPECT_EQ(counter.n, 0);
+  page.setStatusText(QStringLiteral("순환 멈춤"), true);  // 같은 글이라도 경고 색이 바뀌면 입힌다
+  EXPECT_GT(counter.n, 0);
+  EXPECT_EQ(page.statusText(), QStringLiteral("순환 멈춤"));
+  page.setStatusText(QStringLiteral("다음 탭까지 3초"), true);
+  EXPECT_EQ(page.statusText(), QStringLiteral("다음 탭까지 3초"));
+}
+
+// S2-06 "입력 30초 동안 멈춤" — 마지막 입력부터 30초 동안 세지 않고, 순환을 켜는 입력은 세지 않는다
+TEST_F(LiveTest, RotationPausesThirtySecondsAfterInput) {
+  layout::LayoutModel m;
+  const QString a = m.addTab(QStringLiteral("A")), b = m.addTab(QStringLiteral("B"));
+  m.setTabDwell(a, 15);
+  m.setTabDwell(b, 15);
+  m.setActiveTab(a);
+  TabRotation rot(&m);
+  rot.noteInput();          // 순환을 켜는 클릭
+  m.setRotation(true, true);
+  EXPECT_FALSE(rot.inputHeld());
+  for (int i = 0; i < 5; ++i) rot.tick();
+  EXPECT_EQ(rot.remainingSeconds(), 10);
+
+  rot.noteInput();
+  EXPECT_TRUE(rot.inputHeld());
+  EXPECT_FALSE(rot.held());  // 심각 알람 멈춤과 따로
+  EXPECT_EQ(rot.statusText(), QStringLiteral("순환 멈춤 · 입력 없으면 30초 뒤 재개"));
+  for (int i = 0; i < 20; ++i) rot.tick();
+  EXPECT_EQ(rot.statusText(), QStringLiteral("순환 멈춤 · 입력 없으면 10초 뒤 재개"));
+  rot.noteInput();  // 다시 입력하면 처음부터 30초
+  for (int i = 0; i < 30; ++i) {
+    EXPECT_TRUE(rot.inputHeld()) << i;
+    rot.tick();
+  }
+  EXPECT_FALSE(rot.inputHeld());
+  EXPECT_EQ(rot.remainingSeconds(), 10);  // 멈춘 동안 줄지 않았다
+  EXPECT_EQ(qs(m.layout().active_tab), a);
+  for (int i = 0; i < 10; ++i) rot.tick();
+  EXPECT_EQ(qs(m.layout().active_tab), b);
+
+  // 재개 조건 = 미처리 심각 알람 0 그리고 입력 없음 30초
+  rot.noteInput();
+  rot.setAlarmPending(true);
+  for (int i = 0; i < 40; ++i) rot.tick();
+  EXPECT_TRUE(rot.held());
+  rot.setAlarmPending(false);
+  EXPECT_TRUE(rot.inputHeld());  // 닫힌 때부터 30초
+  for (int i = 0; i < 30; ++i) rot.tick();
+  EXPECT_FALSE(rot.inputHeld());
+  for (int i = 0; i < 15; ++i) rot.tick();
+  EXPECT_EQ(qs(m.layout().active_tab), a);
+
+  // 그리드 편집에서 "입력 30초 동안 멈춤" 을 끄면 멈추지 않는다
+  layout::Layout l = m.layout();
+  l.extra["live"]["pause_on_input"] = false;
+  m.replace(l);
+  rot.noteInput();
+  EXPECT_FALSE(rot.inputHeld());
+  for (int i = 0; i < 15; ++i) rot.tick();
+  EXPECT_EQ(qs(m.layout().active_tab), b);
+}
+
+TEST_F(LiveTest, RotationCountsKeyMouseAndWheelAsInput) {
+  layout::LayoutModel m;
+  m.addTab(QStringLiteral("A"));
+  m.addTab(QStringLiteral("B"));
+  m.setRotation(true, true);
+  QWidget w;
+  w.resize(50, 50);
+  w.show();
+  const auto heldAfter = [&](const std::function<void()>& act) {
+    TabRotation rot(&m);
+    EXPECT_FALSE(rot.inputHeld());
+    act();
+    return rot.inputHeld();
+  };
+  EXPECT_TRUE(heldAfter([&] { QTest::keyClick(&w, Qt::Key_Down); }));
+  EXPECT_TRUE(heldAfter([&] { QTest::mouseClick(&w, Qt::LeftButton); }));
+  EXPECT_TRUE(heldAfter([&] {
+    QWheelEvent e(QPointF(5, 5), w.mapToGlobal(QPointF(5, 5)), {}, QPoint(0, 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(&w, &e);
+  }));
+  EXPECT_FALSE(heldAfter([&] { m.setTabInRotation(qs(m.layout().tabs[1].id), false); }));  // 프로그램이 바꾼 것은 입력이 아니다
+}
+
+// SB8 — 다음 탭 2초 전 미리 연결. 멈추면 버리고, 다시 셀 때 2초를 남긴다
+TEST_F(LiveTest, RotationPrefetchesNextTabTwoSecondsBefore) {
+  layout::LayoutModel m;
+  const QString a = m.addTab(QStringLiteral("A")), b = m.addTab(QStringLiteral("B")), c = m.addTab(QStringLiteral("C"));
+  for (const QString& t : {a, b, c}) m.setTabDwell(t, 15);
+  m.setTabInRotation(b, false);
+  m.setActiveTab(a);
+  TabRotation rot(&m);
+  QSignalSpy want(&rot, &TabRotation::prefetchRequested), end(&rot, &TabRotation::prefetchEnded);
+  m.setRotation(true, true);
+  for (int i = 0; i < 12; ++i) rot.tick();
+  EXPECT_EQ(rot.remainingSeconds(), 3);
+  EXPECT_EQ(want.count(), 0);
+  rot.tick();
+  ASSERT_EQ(want.count(), 1);  // 2초 전, 순환에서 뺀 B 는 건너뛴다
+  EXPECT_EQ(want[0][0].toString(), c);
+  rot.tick();
+  EXPECT_EQ(want.count(), 1);
+  EXPECT_EQ(end.count(), 0);
+  rot.tick();
+  EXPECT_EQ(qs(m.layout().active_tab), c);
+  EXPECT_EQ(end.count(), 0);  // 새 그리드가 이어받을 때까지 둔다
+  rot.tick();
+  EXPECT_EQ(end.count(), 1);
+
+  // 미리 연결한 뒤 입력 → 버린다. 재개하면 2초 전에 다시
+  for (int i = 0; i < 12; ++i) rot.tick();
+  ASSERT_EQ(want.count(), 2);
+  EXPECT_EQ(want[1][0].toString(), a);
+  rot.noteInput();
+  EXPECT_EQ(end.count(), 2);
+  for (int i = 0; i < 30; ++i) rot.tick();
+  EXPECT_EQ(want.count(), 2);
+  rot.tick();
+  ASSERT_EQ(want.count(), 3);
+  EXPECT_EQ(rot.remainingSeconds(), 2);
+  EXPECT_EQ(qs(m.layout().active_tab), c);
+
+  // 심각 알람 · 순환 끔 · 다음 탭이 빠짐 → 버린다
+  rot.setAlarmPending(true);
+  EXPECT_EQ(end.count(), 3);
+  rot.setAlarmPending(false);
+  for (int i = 0; i < 30; ++i) rot.tick();  // 닫힌 뒤 30초
+  EXPECT_EQ(want.count(), 3);
+  rot.tick();
+  ASSERT_EQ(want.count(), 4);
+  m.setTabInRotation(a, false);
+  EXPECT_EQ(end.count(), 4);
+  m.setTabInRotation(a, true);
+  rot.tick();
+  ASSERT_EQ(want.count(), 5);
+  m.setRotation(false, true);
+  EXPECT_EQ(end.count(), 5);
+
+  // 사람이 다른 탭으로 옮기면 버린다
+  m.setRotation(true, true);
+  for (int i = 0; i < 13; ++i) rot.tick();
+  ASSERT_EQ(want.count(), 6);
+  m.setActiveTab(b);
+  EXPECT_EQ(end.count(), 6);
+  EXPECT_EQ(rot.remainingSeconds(), 15);
 }
 
 // ---------------------------------------------------------------- 탭 바
@@ -575,6 +837,64 @@ class LiveScreenTest : public LiveTest {
   QString a, b;
   QList<QVariantMap> opened, edited;
 };
+
+// 결정 L — 순환을 멈추는 「미처리 심각」 은 연결된 알람이 닫혔는지로 본다(확인 ack 가 아니라). 디자인 「모두 닫힌 뒤」 · 콘솔 칩과 같은 기준.
+// 알람 상태를 모르는 서버(GET /alarms 404)면 전처럼 이벤트 확인으로 본다.
+TEST(EventPanelAlarm, CriticalPendingFollowsAlarmClosedNotAck) {
+  FakeHttpServer server;
+  ASSERT_TRUE(server.listen());
+  bool alarms_known = true;
+  server.route("GET", "/api/v1/events", [](const auto&) {
+    return Response::json(200, {{"events",
+                                 {{{"id", "e1"}, {"camera_id", "cam1"}, {"type", "intrusion"}, {"severity", 3}, {"start_us", 1'000'000},
+                                   {"acked_us", 5}, {"data", {{"alarm_id", "al1"}}}},
+                                  {{"id", "e3"}, {"camera_id", "cam3"}, {"type", "intrusion"}, {"severity", 3}, {"start_us", 900'000},
+                                   {"data", {{"alarm_id", "al3"}}}}}},
+                                {"next_cursor", ""}});
+  });
+  server.route("GET", "/api/v1/alarms", [&](const auto&) {
+    if (!alarms_known) return Response::error(404, "not_found", QStringLiteral("없는 경로"));
+    return Response::json(200, json::array({{{"id", "al1"}, {"state", "claimed"}, {"severity", 3}}}));  // al3 은 목록에 없음 = 닫힘
+  });
+  net::RestClient rest;
+  rest.setBaseUrl(server.url());
+  {
+    EventPanel panel(&rest);
+    panel.reload();
+    ASSERT_TRUE(test::waitFor([&] { return panel.events().size() == 2 && panel.criticalPending(); }));
+    // 확인(ack)했지만 알람이 열려 있다 → 멈춤 유지
+    QTest::qWait(300);
+    EXPECT_TRUE(panel.criticalPending());
+    // 알람이 닫히면(SSE alarm) 멈춤이 풀린다 — e3 는 확인하지 않았지만 그 알람(al3)은 열린 목록에 없다
+    QSignalSpy changed(&panel, &EventPanel::criticalPendingChanged);
+    panel.setAlarmState(QStringLiteral("al1"), QStringLiteral("resolved"));
+    EXPECT_FALSE(panel.criticalPending());
+    ASSERT_EQ(changed.size(), 1);
+    // 다시 열리면(escalated) 다시 멈춤
+    panel.setAlarmState(QStringLiteral("al3"), QStringLiteral("escalated"));
+    EXPECT_TRUE(panel.criticalPending());
+    panel.setAlarmState(QStringLiteral("al3"), QStringLiteral("false_alarm"));
+    EXPECT_FALSE(panel.criticalPending());
+  }
+  // 알람 목록을 모르는 서버 — 전처럼 확인 안 한 심각 이벤트(e3)
+  alarms_known = false;
+  EventPanel panel(&rest);
+  panel.reload();
+  ASSERT_TRUE(test::waitFor([&] { return panel.events().size() == 2; }));
+  QTest::qWait(300);
+  EXPECT_TRUE(panel.criticalPending());
+}
+
+// 조립: 라이브 화면이 SSE alarm 을 이벤트 패널에 넘긴다
+TEST_F(LiveScreenTest, AlarmSseReachesEventPanel) {
+  auto* panel = window.findChild<EventPanel*>(QStringLiteral("S1-14"));
+  ASSERT_NE(panel, nullptr);
+  panel->addEvent({QStringLiteral("e9"), QStringLiteral("cam1"), QStringLiteral("intrusion"), QStringLiteral("al9"), 3, 1, true});
+  panel->setAlarmState(QStringLiteral("al9"), QStringLiteral("open"));
+  ASSERT_TRUE(panel->criticalPending());
+  emit session.sseEvent({QStringLiteral("alarm"), json{{"id", "al9"}, {"state", "resolved"}, {"severity", 3}}, {}});
+  EXPECT_FALSE(panel->criticalPending());
+}
 
 TEST_F(LiveScreenTest, AttachesToolbarDockBottomPanelAndStatus) {
   auto* controls = window.findChild<QToolBar*>(QStringLiteral("S1-toolbar-bar"));

@@ -3,6 +3,7 @@
 // 개발 판은 설정 onvif.discovery 로 멀티캐스트를 끄고 유니캐스트 대상(시뮬레이터)에만 보낼 수 있다.
 #include <cstddef>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -47,10 +48,18 @@ struct DiscoveryOptions {
   bool multicast = true;
   // "IPv4[:포트]"(포트를 빼면 3702) — 멀티캐스트와 같은 Probe 를 이 주소로도 보낸다.
   std::vector<std::string> targets;
+  // 루프백 카메라(시뮬레이터 · 시험 카메라)를 카메라 대역 검사 없이 받는다(onvif/camera_scope.h, 개발 판 시험용).
+  bool allow_loopback = false;
 };
 // 설정 파일의 "onvif" 값(없으면 null)에서 discovery 를 읽는다. 형식이 틀리거나, 설치판(ed)에서 onvif.discovery 를
 // 쓰면 std::runtime_error — 멀티캐스트를 끄는 것은 실제 LAN 카메라와 섞이지 않게 하려는 개발 · 시험용이다.
 DiscoveryOptions parseDiscoveryOptions(const nlohmann::json& onvif, const nvr::Edition& ed);
+
+// ProbeMatches 머리의 RelatesTo(응답이 가리키는 Probe 의 MessageID). 없거나 XML 이 틀리면 빈 문자열.
+std::string probeMatchRelatesTo(std::string_view xml);
+// 카메라 하나에 유니캐스트 Probe(인증 없음 — 재연결 앞 장치 대조, R15 ③). target 은 "IPv4[:포트]". 보낸 MessageID 를
+// RelatesTo 로 가진 그 주소의 ProbeMatch 를 받는 즉시 EPR 을 돌려준다(남은 시간을 기다리지 않는다). 없으면 nullopt.
+std::optional<std::string> probeEndpointRef(const std::string& target, int timeout_ms);
 
 // 1초 간격으로 Probe 를 2회 보내고 timeout_ms 동안 모은다(addDiscovered). 네트워크 오류는 빈 결과로 끝낸다.
 // opts.multicast 면 멀티캐스트 그룹으로, 그리고 opts.targets 마다 유니캐스트로 같은 Probe 를 보낸다.

@@ -15,7 +15,9 @@
 
 #include "app/app_controller.h"
 #include "app/login_dialog.h"
+#include "app/login_flow.h"
 #include "common/media_types.h"
+#include "app/startup_check.h"
 #include "common/paths.h"
 #include "common/product.h"
 #include "net/tls_trust.h"
@@ -62,6 +64,16 @@ int main(int argc, char* argv[]) {
   }
   net::TlsTrust::instance().setPinnedFingerprint(args.value(QStringLiteral("fingerprint")));
 
+  // 시동 자체시험(R21.7) — 거부면 로그인 화면에서 사유를 보이고 서버로 로그인하지 않는다
+  const app::StartupCheck startup = app::runStartupCheck();
+  if (startup.result == app::StartupCheck::Result::Refuse) {
+    std::fprintf(stderr, "%s\n", qPrintable(startup.message));
+    app::LoginDialog blocked;
+    blocked.screen()->setStartupNotice(startup.message, true);
+    blocked.exec();
+    return 1;
+  }
+
   app::AppController::Options options;
   options.latency_overlay = args.isSet(QStringLiteral("overlay"));
   app::AppController controller(options);
@@ -80,43 +92,34 @@ int main(int argc, char* argv[]) {
   }
 #endif
 
-  QStringList servers = app::splitServers(args.value(QStringLiteral("server")));
-  QString user = args.value(QStringLiteral("user"));
-  QString password = qEnvironmentVariable("NVR_PASSWORD");
-  // 대화 상자로 받는다. 취소하면 false.
-  auto ask = [&](const QString& error) {
+  using Input = app::LoginFlow::Input;
+  Input first{app::splitServers(args.value(QStringLiteral("server"))), args.value(QStringLiteral("user")),
+              qEnvironmentVariable("NVR_PASSWORD")};
+  // 대화 상자로 받는다. 취소하면 없음.
+  const auto ask = [&](const Input& prefill, const QString& error) -> std::optional<Input> {
     app::LoginDialog dialog(controller.window()->isVisible() ? controller.window() : nullptr);
-    dialog.setServers(servers);
-    dialog.setUser(user);
+    dialog.setServers(prefill.servers);
+    dialog.setUser(prefill.user);
+    dialog.setPassword(prefill.password);
     dialog.setError(error);
-    if (dialog.exec() != QDialog::Accepted) return false;
-    servers = dialog.servers();
-    user = dialog.user();
-    password = dialog.password();
-    return true;
+    if (startup.result == app::StartupCheck::Result::Modified && error.isEmpty())
+      dialog.screen()->setStartupNotice(startup.message, false);  // 비평가 구성 — 경고만
+    if (dialog.exec() != QDialog::Accepted) return std::nullopt;
+    return Input{dialog.servers(), dialog.user(), dialog.password()};
   };
-  QObject::connect(&controller, &app::AppController::loginFailed, &controller, [&](const net::ApiError& e) {
-    // 신호 처리 중에 모달 루프를 돌리지 않도록 한 번 미룬다.
-    QMetaObject::invokeMethod(
-        &controller,
-        [&, code = e.code, message = e.message] {
-          // 처음 보는 서버 인증서 — 지문을 확인받으면 기억하고 같은 입력으로 다시 로그인한다(TOFU).
-          const auto untrusted = net::TlsTrust::instance().lastUntrusted();
-          if (code == QLatin1String("tls_untrusted") && untrusted &&
-              app::confirmServerFingerprint(controller.window()->isVisible() ? controller.window() : nullptr,
-                                            untrusted->host_port, untrusted->fingerprint)) {
-            net::TlsTrust::instance().trust(untrusted->host_port, untrusted->fingerprint);
-            return controller.start(servers, user, password);
-          }
-          if (ask(QStringLiteral("로그인하지 못했다: %1").arg(message)))
-            controller.start(servers, user, password);
-          else
-            QApplication::quit();
-        },
-        Qt::QueuedConnection);
-  });
+  app::LoginFlow flow(
+      controller.session(),
+      {[&](const Input& in) { controller.start(in.servers, in.user, in.password); }, ask,
+       [&](const QString& host_port, const QString& fingerprint) {
+         return app::confirmServerFingerprint(controller.window()->isVisible() ? controller.window() : nullptr, host_port, fingerprint);
+       },
+       [] { QApplication::quit(); }, [&] { return controller.locked(); }});
 
-  if ((servers.isEmpty() || user.isEmpty() || password.isEmpty()) && !ask({})) return 0;
-  controller.start(servers, user, password);
+  if (first.servers.isEmpty() || first.user.isEmpty() || first.password.isEmpty()) {
+    const auto input = ask(first, {});
+    if (!input) return 0;
+    first = *input;
+  }
+  flow.start(first);
   return QApplication::exec();
 }

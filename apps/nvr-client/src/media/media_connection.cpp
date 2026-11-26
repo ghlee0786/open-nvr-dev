@@ -12,7 +12,6 @@
 #include "common/clock.h"
 #include "common/json_util.h"
 #include "net/tls_trust.h"
-#include "nvrcore/edition.h"
 #include "nvrcore/encoding.h"
 
 namespace nvr::client::media {
@@ -93,10 +92,11 @@ void MediaConnection::setKeepAliveMs(int ping_ms, int timeout_ms) {
   });
 }
 
-uint32_t MediaConnection::openLive(const QString& camera, const QString& stream, QSize tile_px) {
+uint32_t MediaConnection::openLive(const QString& camera, const QString& stream, QSize tile_px, bool prefetch) {
   const uint32_t sid = next_id_++;
   json j{{"stream_id", sid}, {"camera", ss(camera)}, {"stream", ss(stream)}};
   if (!tile_px.isEmpty()) j["tile_px"] = {{"w", tile_px.width()}, {"h", tile_px.height()}};
+  if (prefetch) j["prefetch"] = true;
   auto bytes = proto::encodeJson(proto::MsgType::OpenLive, sid, j);
   inOwnThread([this, sid, bytes = std::move(bytes)]() mutable { sendOrQueue(sid, std::move(bytes)); });
   return sid;
@@ -136,6 +136,8 @@ bool MediaConnection::isUnsupportedOp(const QString& code, const QString& messag
 void MediaConnection::startConnect(const QString& host, quint16 port, const MediaAuth& auth) {
   if (socket_) teardown({});
   auth_ = auth;
+  host_ = host;
+  port_ = port;
   if (!ping_timer_) {
     ping_timer_ = new QTimer(this);
     connect(ping_timer_, &QTimer::timeout, this, [this] { write(proto::encode(proto::MsgType::Ping, 0, {})); });
@@ -146,54 +148,36 @@ void MediaConnection::startConnect(const QString& host, quint16 port, const Medi
   ping_timer_->setInterval(ping_ms_);
   idle_timer_->setInterval(timeout_ms_);
 
-  // TLS 여부는 주소를 읽은 SessionManager 가 TlsTrust 에 적어 두었다(tls:// · https 서버) — 부르는 쪽은 신경 쓰지 않는다.
-  const bool tls = net::TlsTrust::instance().mediaTls(host, port);
-  if (tls) {
-    auto* s = new QSslSocket(this);
-    net::TlsTrust::instance().attach(s, net::TlsTrust::hostPort(host, port), [this, s](bool trusted) {
-      if (socket_ != s) return;  // 이미 끊고 버린 소켓(teardown 은 this 로 맺은 연결만 끊는다)
-      if (!trusted) return teardown(QStringLiteral("서버 인증서 지문이 기억한 것과 다르다"));
-      onConnected();
-    });
-    socket_ = s;
-  } else {
-    socket_ = new QTcpSocket(this);
-    connect(socket_, &QTcpSocket::connected, this, &MediaConnection::onConnected);
-  }
+  // Media 는 TLS 로만 붙는다 — 평문 길이 없다(PRD 140 · 1743). HELLO 는 인증서를 확인한 뒤에만 나간다.
+  auto* s = new QSslSocket(this);
+  net::TlsTrust::instance().attach(s, net::TlsTrust::hostPort(host, port), [this, s](bool trusted) {
+    if (socket_ != s) return;  // 이미 끊고 버린 소켓(teardown 은 this 로 맺은 연결만 끊는다)
+    if (!trusted) return failTrust(QStringLiteral("서버 인증서 지문이 기억한 것과 다르다"));
+    onConnected();
+  });
+  socket_ = s;
   connect(socket_, &QTcpSocket::readyRead, this, &MediaConnection::onReadyRead);
-  connect(socket_, &QTcpSocket::errorOccurred, this, [this, host, port](QAbstractSocket::SocketError e) {
-    // 연결은 됐는데 서버가 TLS 를 말하지 않고 끊은 경우만 평문 재시도 대상이다(거부 · 시간 초과는 아니다).
-    const bool closed = e == QAbstractSocket::RemoteHostClosedError || e == QAbstractSocket::SslHandshakeFailedError;
-    if (!closed || !plainFallback(host, port)) teardown(socketReason(e, socket_->errorString()));
-  });
-  connect(socket_, &QTcpSocket::disconnected, this, [this, host, port] {
-    if (!plainFallback(host, port)) teardown(QStringLiteral("서버가 연결을 끊었다"));
-  });
+  // 서버가 TLS 를 말하지 않거나 인증서 전에 끊어도 평문으로 물러서지 않는다(PRD R17.4).
+  connect(socket_, &QTcpSocket::errorOccurred, this,
+          [this](QAbstractSocket::SocketError e) {
+            // TLS 를 맺기 전에 끊긴 것은 인증서를 보지도 못한 것이다 — 신뢰 실패와 구별해 적는다
+            const QString code = net::TlsTrust::instance().lastErrorCode(net::TlsTrust::hostPort(host_, port_));
+            if (e == QAbstractSocket::SslHandshakeFailedError && code == QLatin1String("tls_expired"))
+              return failTrust(QStringLiteral("서버 인증서 만료 — 서버 관리자에게 알린다"));
+            const QString reason = e == QAbstractSocket::RemoteHostClosedError && !static_cast<QSslSocket*>(socket_)->isEncrypted()
+                                       ? QStringLiteral("영상 서버가 TLS 연결을 맺기 전에 끊었다")
+                                       : socketReason(e, socket_->errorString());
+            e == QAbstractSocket::SslHandshakeFailedError ? failTrust(reason) : teardown(reason);
+          });
+  connect(socket_, &QTcpSocket::disconnected, this, [this] { teardown(QStringLiteral("서버가 연결을 끊었다")); });
   // 연결 · HELLO 응답 대기도 무응답 한도에 든다.
   idle_timer_->start();
-  if (tls)
-    static_cast<QSslSocket*>(socket_)->connectToHostEncrypted(host, port);
-  else
-    socket_->connectToHost(host, port);
+  s->connectToHostEncrypted(host, port);
 }
 
-bool MediaConnection::plainFallback(const QString& host, quint16 port) {
-  // 개발 판 전용: 서버가 Media 주소를 tls:// 로 알리면서 Media 리스너는 아직 평문인 판(서버 보안 2차 — server.cpp 가
-  // MediaDeps 에 TLS 공급자를 넘기지 않는다)이 있다. TLS 를 말하지 않는 서버(인증서를 받기 전에 끊김)면 이 주소를
-  // 평문으로 적고 한 번 다시 붙는다 — 대기열(OPEN 등)은 그대로 둔다. 인증서를 받았는데 믿지 못한 경우나 설치판은
-  // 평문으로 내려가지 않는다(내려가기 공격 · PRD R17.4).
-  auto* s = qobject_cast<QSslSocket*>(socket_);
-  if (!nvr::Edition::current().isDev() || !s || s->isEncrypted() || !s->peerCertificate().isNull()) return false;
-  net::TlsTrust::instance().setMediaTls(host, port, false);
-  ++gen_;
-  socket_->disconnect(this);
-  socket_->abort();
-  socket_->deleteLater();
-  socket_ = nullptr;
-  decoder_ = {};
-  const MediaAuth auth = auth_;
-  QMetaObject::invokeMethod(this, [this, host, port, auth] { startConnect(host, port, auth); }, Qt::QueuedConnection);
-  return true;
+void MediaConnection::failTrust(const QString& reason) {
+  emit trustFailed(reason);
+  teardown(reason);
 }
 
 void MediaConnection::onConnected() {
@@ -304,6 +288,7 @@ void MediaConnection::write(const std::vector<uint8_t>& bytes) {
 }
 
 void MediaConnection::teardown(const QString& reason) {
+  const bool failed_early = !ready_ && !reason.isEmpty();
   ++gen_;
   if (socket_) {
     socket_->disconnect(this);
@@ -318,6 +303,7 @@ void MediaConnection::teardown(const QString& reason) {
   pending_.clear();
   ready_ = false;
   next_id_ = 1;
+  if (failed_early) emit connectFailed(reason);
   if (!reason.isEmpty()) emit disconnected(reason);
 }
 

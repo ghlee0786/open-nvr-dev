@@ -24,6 +24,9 @@
 #include <QTest>
 #include <gtest/gtest.h>
 
+#include "layout/layout.h"
+#include "layout/layout_model.h"
+
 #include "actions/action_registry.h"
 #include "net/rest_client.h"
 #include "net/session_manager.h"
@@ -889,6 +892,47 @@ TEST_F(EventSearchPageTest, SavedFilterChipSearches) {
   ASSERT_TRUE(waitFor([&] { return http_.requests("GET", "/api/v1/events").size() == before + 1 && phase() == "done"; }));
   EXPECT_EQ(page_->pickedSaved(), QStringLiteral("night"));
   EXPECT_EQ(http_.requests("GET", "/api/v1/events").last().query.queryItemValue("cameras"), QStringLiteral("b"));
+}
+
+// S6-06 [필터 저장]: 공용 계정 레이아웃 모델로 저장한다 — 화면이 따로 PUT 하지 않고(판 번호 · 다른 저장과 엇갈리지 않게),
+// 모델이 saved_filters 를 들고 있으면 칩이 바로 바뀐다. 모델이 없으면 전처럼 비활성.
+TEST_F(EventSearchPageTest, SaveFilterGoesThroughLayoutModel) {
+  layout::LayoutModel model;
+  layout::Layout l = layout::fromJson(savedLayout());
+  model.replace(l);
+  EventSearchPage::Deps s;
+  s.rest = &rest_;
+  s.zone = kSeoul;
+  s.now = [] { return kNow; };
+  s.model = &model;
+  QString name = QStringLiteral("정문 미확인");
+  s.ask_name = [&] { return name; };
+  EvidencePage::Deps e;
+  e.rest = &rest_;
+  EventsWorkspace ws(s, e);
+  ws.resize(1440, 860);
+  EventSearchPage* page = ws.search();
+  page->refreshCameras();
+  ASSERT_TRUE(waitFor([&] { return page->savedFilters().size() == 3; }));
+  auto* save = ws.findChild<QPushButton*>(QStringLiteral("S6-06-save"));
+  ASSERT_NE(save, nullptr);
+  EXPECT_TRUE(save->isEnabled());
+  // 조건: 오늘 · 미확인만 · 카메라 b
+  ws.findChild<QAbstractButton*>(QStringLiteral("S6-02-today"))->click();
+  const auto puts = http_.requests("PUT", "/api/v1/me/layout").size();
+  save->click();
+  ASSERT_EQ(model.savedFilters().size(), 4u);
+  const json added = model.savedFilters().back();
+  EXPECT_EQ(added.value("name", ""), "정문 미확인");
+  EXPECT_EQ(added.value("period", ""), "today");
+  EXPECT_FALSE(added.value("id", "").empty());
+  EXPECT_EQ(http_.requests("PUT", "/api/v1/me/layout").size(), puts);  // 화면은 직접 올리지 않는다
+  ASSERT_TRUE(waitFor([&] { return page->savedFilters().size() == 4; }));
+  EXPECT_NE(ws.findChild<QAbstractButton*>(QStringLiteral("S6-01-") + QString::fromStdString(added.value("id", ""))), nullptr);
+  // 이름을 비우면(취소) 저장하지 않는다
+  name.clear();
+  save->click();
+  EXPECT_EQ(model.savedFilters().size(), 4u);
 }
 
 // 저장한 필터가 빈 배열이면 "저장한 필터가 없습니다"(서버 준비 중이 아니다).

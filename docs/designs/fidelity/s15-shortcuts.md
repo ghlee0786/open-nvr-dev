@@ -5,8 +5,7 @@
 - 구현: `apps/nvr-client/src/screens/shortcuts/` — `install.cpp` · `shortcuts_page.*`(S15) · `palette_preview.*`(S15-01) ·
   `shortcuts_logic.*`(규칙 · 설계 기본 키맵 `designKeymap`) · `input_devices.*`(S15-04 장치 상태 · 조이스틱 입력)
 - 시험: `apps/nvr-client/tests/screens_shortcuts/` — 규칙 14 · 화면 18(offscreen).
-  `ctest --test-dir build/check -C Release -R Shortcuts` = 32개 중 31 통과 · 1 건너뜀(`RegistryDefaultKeymapHasNoConflicts` —
-  공용 기본값 변경 대기, 아래 "남은 차이" 1)
+  `ctest --test-dir build/check -C Release -R Shortcuts` = 모두 통과 · 건너뜀 0(2026-11-26 기본 키를 설계에 맞춘 뒤)
 - 시나리오: `apps/nvr-client/e2e/scenarios/s15-shortcuts.json` (헤디드 · 실서버). **이 카드에서는 돌리지 않았다** — 카드 규칙상
   실서버 · 헤디드 E2E 금지(같은 PC 의 다른 에이전트와 포트 충돌). 3차에서 범위 필터(설정 → 빈 표 안내) · 장치 상태 · 인쇄 아이콘 ·
   4번째 예시 단계를 더하고, 맞지 않던 기대값("변경 없음")을 뺐다.
@@ -80,7 +79,7 @@
 | 시험 | 본 것 |
 |---|---|
 | `ShortcutsKeys.DesignDefaultKeymapHasNoConflicts` | 설계 기본 키맵 57줄(와이어프레임 defs 56 + 스토리보드 지연 표시)에 위계 충돌 0. 캔버스 처음 상태(스냅샷 Ctrl+Shift+S)는 정확히 1건(설정 작업 공간 ↔ 스냅샷). PTZ 프리셋을 Ctrl+숫자로 두면 그리드 분할과 충돌 |
-| `ShortcutsKeys.RegistryDefaultKeymapHasNoConflicts` | 지금 `registerDefaults` 에 같은 검사. 알려진 공용 차이(PTZ 프리셋 Ctrl+1…9 ↔ 분할 프리셋) 한 건만 있으면 **건너뜀**, 다른 충돌이 하나라도 있으면 실패. 공용 기본값이 바뀌면 그대로 충돌 0 을 요구한다(2차의 "충돌 1건이어야 한다" 단언은 없앴다) |
+| `ShortcutsKeys.RegistryDefaultKeymapHasNoConflicts` | 지금 `registerDefaults` 에 같은 검사 — 위계 충돌 0, PTZ 프리셋 · 지연 표시 키가 설계와 같음 |
 | `ShortcutsKeys.DesignGaps` | 설계 ↔ 등록 차이 찾기(없는 동작 · 다른 기본 키 · 다른 범위) |
 
 ## 화면 상태 6종 · 권한 · 위험 동작
@@ -96,21 +95,23 @@
 
 ## 남은 차이(이 화면 폴더 밖 — 공용 변경 요청)
 
-1. **기본 키맵 충돌(공용 `registerDefaults`)** — PTZ 프리셋 기본값이 Ctrl+1~9 라 그리드 분할(Ctrl+1…8)과 위계 충돌한다. 설계 = "P 다음 숫자".
-   지금 앱에서는 처음부터 "충돌 1건 · 저장할 수 없음" 이 보이고 [바꾸기] → P 다음 숫자로 풀 수 있다(`s15-after3-current-registry.png`).
-   공용 시험(`tests/actions/action_registry_test.cpp` 의 Ctrl+9 · Ctrl+1 단언)도 함께 바꿔야 해서 이 카드에서 고치지 않았다.
-2. **지연 표시 키** — 공용 기본값 Ctrl+Shift+O(설계 Ctrl+Shift+I). `tests/app/app_test.cpp` 가 Ctrl+Shift+O 를 쓴다. 화면은 고르기에
-   Ctrl+Shift+I 를 내놓는다.
-3. **레지스트리에 없는 동작 · 범위** — `Scope` 에 그리드 편집 · 설정이 없다. 등록된 동작이 없는 설계 줄: 닫기 · 한 단계 뒤로(전역 Esc),
-   녹화 수동 시작(Ctrl+Shift+R), 재생 스냅샷(S) · 재생 디지털 줌(Z), 그리드 편집 되돌리기(Ctrl+Z) · 적용(Ctrl+Enter), 설정 저장(Ctrl+S).
+1. (해결 2026-11-26) PTZ 프리셋 기본 키 = P 다음 숫자. 앱이 PTZ 범위를 켜는 곳은 아직 없다(선택한 PTZ 타일).
+2. (해결 2026-11-26) 지연 표시 기본 키 = Ctrl+Shift+I. 1 · 2 의 새 키와 겹치게 저장해 둔 사용자 키는 지키고 그 동작이 옛 기본 키
+   (안 되면 키 없음)로 물러난다(`ActionRegistry::applyUserOverrides`).
+3. **레지스트리에 없는 동작 · 범위** — (해결 2026-11-26 S15) 설정 범위 · 설정 저장(Ctrl+S) · 닫기 · 한 단계 뒤로(Esc, `app.back`)는
+   처리 안 된 키 동작으로 등록했다(주 창까지 올라온 키만 — 페이지 안 Ctrl+S 는 페이지가 먼저, 저장 단추는 objectName `…-save`).
+   (해결 2026-11-26 S4) 재생 스냅샷(S) · 재생 디지털 줌(Z) · 재생 레이아웃 되돌리기(Ctrl+Z)는 재생 범위 동작(playback.snapshot ·
+   playback.zoom · playback.undo)으로 등록했다. 남은 설계 줄: 녹화 수동 시작(Ctrl+Shift+R), 그리드 편집 되돌리기(Ctrl+Z) · 적용(Ctrl+Enter), 설정 저장(Ctrl+S).
    범위가 다른 줄: 탭 순환(설계 라이브 · 등록 그리드), 선택 병합 · 병합 해제(설계 그리드 편집 · 등록 그리드). PTZ 줌(설계 숫자패드 + −,
    등록 + −). 그래서 줄 수는 캔버스 56 과 다르다(조립된 앱 61: 설계에 없는 등록 동작 — 진단 작업 공간 · 테마 전환 · 이전 탭 · 타일 복원 ·
    내보내기… · 반출 요청… · 보낸 뒤 전체 화면 · 모니터 n 으로 보내기 · 실시간 이벤트 패널 · 알람 확인 · 모두 확인 — 도 "모든 동작은 이 표에
    빠짐없이" 규칙대로 나온다).
 4. **창 틀(공용 MainWindow · AppBar)** — 설정 작업 공간의 왼쪽 목록(220) 때문에 표 영역이 캔버스보다 좁다(3차에서 id 는 내용 폭으로 다
    보이고 동작 이름이 말줄임). AppBar 는 메뉴 줄 · "도구 › 단축키" 위치 글 대신 작업 공간 탭 · 명령 검색이다. 빈 도크는 다른 화면이 채운다.
-5. **CCTV 키보드** — 직렬(RS-485) 키보드를 읽는 길이 없어 늘 "○ 연결 안 됨". "장치 버튼도 같은 충돌 검사" 는 조이스틱 버튼이 고정
+5. **CCTV 키보드**(카드 S15b — 프로토콜 결정 · 실장치 필요) — 직렬(RS-485) 키보드를 읽는 길이 없어 늘 "○ 연결 안 됨". "장치 버튼도 같은 충돌 검사" 는 조이스틱 버튼이 고정
    (버튼 n = 프리셋 n)이라 아직 없다.
-6. **Esc 단계(앱 전체)** — 팝업 · 팔레트 → 그리드 편집 취소 → 타일 최대화 복원 → 전체 화면 해제 순서는 앱 조립(공용)의 일. 이 화면 안의
+6. **Esc 단계(앱 전체)** — 팝업 · 팔레트 → 그리드 편집 취소 → 타일 최대화 복원 → 전체 화면 해제 순서는 앱 조립(공용)의 일. 라이브에서 최대화가 없으면
+   Esc 가 전체 화면을 푼다(2026-11-26, `AppTest.EscRestoresTileThenLeavesFullScreen`). 재생 · 설정 등 다른 작업 공간도 같다
+   (S15, `app.back` · `AppTest.EscStepsBackInEveryWorkspace`) — 안쪽이 Esc 를 받으면(accept) 그것이 먼저인 한 단계다. 이 화면 안의
    단계(팔레트 검색어 · 키 바꾸기 띠)만 시험한다(`EscClosesOneStepAndIsStepwise`). 헤디드 E2E(E2E-S15-01..04)는 이 카드에서 돌리지 않았다.
 7. **팔레트 본체(Ctrl+K)** — 공용 `CommandPalette` 는 무리 · 시각 표현 · 그룹을 아직 모른다. 이 화면의 미리보기는 `paletteGroups` 로 구현.

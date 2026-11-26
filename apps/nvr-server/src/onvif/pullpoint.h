@@ -2,6 +2,7 @@
 // 카메라 하나의 ONVIF PullPoint 구독기(PRD R5.4). 자기 스레드에서 Create → SetSynchronizationPoint →
 // PullMessages 반복(종료 renew_before 전에 Renew) 을 돌고, 멈출 때 Unsubscribe 한다. 실패 · 슬롯 부족은
 // camera.event_unavailable 을 내고 backoff 뒤 처음부터 다시 한다.
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -30,6 +31,9 @@ struct PullPointOptions {
   std::chrono::milliseconds reconcile_interval{5000};   // OnvifManager 가 구독 대상(lease · 녹화 대상)을 다시 보는 주기
 };
 
+// 재연결 앞 장치 대조 결과(R15 ③ · P3a). Retry 는 대조를 하지 못했다(예외 · DB 읽기 실패) — 물러났다 다시 묻는다.
+enum class PreCheck { Ok, Mismatch, Retry };
+
 struct PullPointTarget {
   std::string camera_id;
   std::string events_url;  // services.events(probe 가 닿는 주소로 바꿔 둔 것)
@@ -38,6 +42,10 @@ struct PullPointTarget {
   int max_pullpoints = 0;                         // capabilities.events.max_pullpoints(알림 data 에 싣는다)
   nlohmann::json stale_subscription = nullptr;    // 앞 프로세스가 남긴 {address, reference_parameters} — 먼저 Unsubscribe
   SoapSecurity security;                          // https 신뢰 규칙 · 인증 구성(V10)
+  // 재연결 앞 장치 대조(R15 ③ · P3a) — 자격 증명을 보내는 요청(남은 구독 해제 · 구독 만들기) 앞마다 부른다. Mismatch 면
+  // Unsubscribe 없이 멈춘다(abandon). Retry · 예외면 camera.event_unavailable(identity_check_failed) 뒤 backoff 만큼
+  // 물러났다 다시 묻는다(알람이 프로세스 재시작까지 끊기지 않게). 비면 대조하지 않는다.
+  std::function<PreCheck()> pre_check;
 };
 
 // 알림 토픽 → 이벤트 종류(PRD R5.4 대응표, TTA T7). VideoAnalytics/MotionDetection · VideoSource/MotionAlarm ·
@@ -62,6 +70,8 @@ class PullPointSubscriber {
   PullPointSubscriber(const PullPointSubscriber&) = delete;
   PullPointSubscriber& operator=(const PullPointSubscriber&) = delete;
 
+  // 멈출 때 Unsubscribe 를 보내지 않는다(R15 — 장치 지문이 달라 자격 증명을 보내면 안 되는 카메라). requestStop 전에 부른다.
+  void abandon() { abandoned_ = true; }
   // 기다리지 않고 멈춤만 알린다 — 여러 구독기를 한꺼번에 멈출 때 먼저 모두 부르고 소멸시킨다.
   void requestStop() { thread_.request_stop(); }
   const PullPointTarget& target() const { return target_; }
@@ -83,6 +93,7 @@ class PullPointSubscriber {
   PersistFn persist_;
   mutable std::mutex mu_;
   nlohmann::json status_;
+  std::atomic<bool> abandoned_{false};
   bool unavailable_reported_ = false;  // 마지막 구독 성공 뒤 camera.event_unavailable 을 이미 냈다
   std::map<std::string, int64_t> active_;  // 켜진 (종류 · source) → 켜진 시각(구독 스레드만 쓴다)
   std::jthread thread_;  // 마지막에 선언 — 다른 멤버가 준비된 뒤 돈다

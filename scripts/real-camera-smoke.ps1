@@ -9,6 +9,12 @@
 #   라이브 2×2 에 놓고 스크린샷을 결과 표 옆(docs/cert/real-camera-smoke-<날짜>-client.png)에 남긴다. 실제 창을 쓰므로 기계 전체
 #   헤디드 잠금(%LOCALAPPDATA%\nvr-dev\e2e.lock)을 잡고, 화면 위 안내 창에 '실 카메라 시험 k/n — 무엇 확인 중' 을 띄운다.
 # 서버 데이터 · 로그 · 측정 원본(results.json · sse.jsonl)은 data/realcam/slot-NN(실행마다 비운다). 하나라도 실패하면 종료 코드 1.
+# -Keep: 사용자가 한 줄로 서버 + 클라이언트를 띄워 쓰게(U-022). 확인 단계가 끝나도 서버를 끄지 않고, 클라이언트(-Client 가
+#   아니면 $BuildDir 의 nvr-client)를 --server · --fingerprint · --settings-dir 로 라이브 2×2 에 띄워 둔다. 실행 폴더는
+#   data/realcam/keep(-DataDir 로 바꿈)이고 지우지 않는다 — 다음 -Keep 은 같은 폴더(녹화 · DB · 인증서 · 클라이언트 설정)를
+#   이어 쓰고, 이미 등록된 카메라(같은 host)는 다시 등록하지 않는다. 포트 슬롯은 숨은 보관 프로세스가 쥐고 서버 · 클라이언트가
+#   모두 끝나면 놓는다. 끝에 끄는 법 · 로그 위치 · 지문을 출력한다. 관리자는 시험 서버와 같은 ops.admin · 이 스크립트의
+#   $adminPassword(127.0.0.1 에서만 받는다 — 화면 · 결과 · 로그에는 쓰지 않는다).
 param(
   [string]$Cameras = "",
   [string]$BuildDir = "build/check",
@@ -17,7 +23,9 @@ param(
   [switch]$Client,
   [string]$ClientBuildDir = "build/e2e",
   [string]$Report = "",
-  [string[]]$Only = @()
+  [string[]]$Only = @(),
+  [switch]$Keep,
+  [string]$DataDir = ""
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -80,10 +88,25 @@ function Step([string]$what) {
 }
 
 # ---------------------------------------------------------------- 포트 슬롯 · 실행 폴더
-$slot = Enter-NvrPortSlot
-$runDir = Get-NvrRunDir -Root $root -Kind realcam -Slot $slot.Slot
-Get-ChildItem -LiteralPath $runDir -Force | Remove-Item -Recurse -Force
-New-Item -ItemType Directory -Force (Join-Path $runDir "logs") | Out-Null
+if ($Keep) {
+  # 같은 폴더를 이어 쓴다. 앞 -Keep 서버가 아직 떠 있으면 먼저 끄게 한다(같은 DB 를 두 서버가 열지 않게).
+  $runDir = if ($DataDir) { [IO.Path]::GetFullPath((Join-Path $root $DataDir)) } else { Join-Path $root "data\realcam\keep" }
+  New-Item -ItemType Directory -Force (Join-Path $runDir "logs") | Out-Null
+  $runFile = Join-Path $runDir "run.json"; $pidFile = Join-Path $runDir "pids.txt"
+  # 앞 실행의 서버 · 클라이언트는 명령줄에 이 폴더가 든 프로세스로 찾는다 — 스크립트가 중간에 죽어 run.json 이 없어도 보이고,
+  # 낡은 PID 가 남의 프로세스로 다시 쓰였어도 헷갈리지 않는다(리뷰 91a7 K1). 살아 있는 open 파일을 둘째 서버의 복구가 자르지 않게.
+  $alive = @(Get-CimInstance Win32_Process -Filter "Name='nvr-server.exe' OR Name='nvr-client.exe'" |
+    Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($runDir, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object ProcessId)
+  if ($alive) { throw "앞 -Keep 실행이 아직 떠 있다($runDir) — 먼저 끈다: Stop-Process -Id $($alive -join ',')" }
+  $PID | Set-Content -Encoding ascii $pidFile  # 보관 프로세스가 감시할 PID(끝에 서버 · 클라이언트로 바꾼다)
+  $probe = Enter-NvrPortSlot; $n = $probe.Slot; Exit-NvrPortSlot $probe
+  $slot = Enter-NvrPortSlot -Slot $n -Keeper -WatchPidFile $pidFile
+} else {
+  $slot = Enter-NvrPortSlot
+  $runDir = Get-NvrRunDir -Root $root -Kind realcam -Slot $slot.Slot
+  Get-ChildItem -LiteralPath $runDir -Force | Remove-Item -Recurse -Force
+  New-Item -ItemType Directory -Force (Join-Path $runDir "logs") | Out-Null
+}
 $apiPort = Get-NvrPort -Base $slot.Base -Name api
 $mediaPort = Get-NvrPort -Base $slot.Base -Name media
 $apiBase = "http://127.0.0.1:$apiPort"
@@ -96,7 +119,7 @@ $sse = $null
 $e2eLock = $null
 $clientProc = $null
 $started = Get-Date
-Say "포트 슬롯 $($slot.Slot)(기준 포트 $($slot.Base)) · 실행 폴더 data/realcam/slot-$('{0:D2}' -f $slot.Slot) · 카메라 $($camList.Count)대"
+Say "포트 슬롯 $($slot.Slot)(기준 포트 $($slot.Base)) · 실행 폴더 $runDir · 카메라 $($camList.Count)대"
 
 function Invoke-Api([string]$method, [string]$path, $body = $null, [hashtable]$headers = @{}) {
   $h = @{} + $headers
@@ -142,7 +165,8 @@ try {
     live_linger_s = 30
     onvif = [ordered]@{ discovery = [ordered]@{ multicast = $true; targets = @($camList | ForEach-Object { "$($_.host):3702" }) } }
   } | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8 $config
-  # TLS 판(서버 보안 2차)은 첫 실행 때 tls/active.pem 에 자체 서명 인증서를 만든다 — .dev/run-demo.ps1 과 같이 그 지문으로만 믿는다.
+  # TLS 판은 서버 인증서가 없으면 뜨지 않는다 — 먼저 --gen-cert 로 자체 서명 인증서(tls/active.pem)를 만들고 그 지문으로만 믿는다.
+  # --gen-cert 는 로컬 OS 관리자만 받는다 — 개발 판 시험 변수(NVR_TEST_ASSUME_LOCAL_ADMIN, 통합 시험과 같음)로 넘긴다.
   $tls = [bool](Select-String -LiteralPath $serverExe -Pattern "--import-cert" -SimpleMatch -Quiet)
   $activePem = Join-Path $runDir "tls\active.pem"
   if ($tls) {
@@ -164,6 +188,14 @@ public static class RealCamTlsPin {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     [Net.ServicePointManager]::ServerCertificateValidationCallback = [RealCamTlsPin]::Callback
   }
+  if ($tls -and -not (Test-Path $activePem)) {
+    $env:NVR_TEST_ASSUME_LOCAL_ADMIN = "1"
+    try {
+      $gen = Start-Process $serverExe -ArgumentList @("--config", "`"$config`"", "--data-dir", "`"$runDir`"", "--gen-cert", "--san", "127.0.0.1") `
+        -WindowStyle Hidden -PassThru -Wait -RedirectStandardOutput (Join-Path $runDir "logs\gen-cert.out") -RedirectStandardError (Join-Path $runDir "logs\gen-cert.err")
+    } finally { Remove-Item Env:NVR_TEST_ASSUME_LOCAL_ADMIN -ErrorAction SilentlyContinue }
+    if ($gen.ExitCode -ne 0 -or -not (Test-Path $activePem)) { throw "nvr-server --gen-cert 실패(종료 코드 $($gen.ExitCode)) — data/realcam/slot-NN/logs/gen-cert.* 를 본다" }
+  }
   $server = Start-Process $serverExe -ArgumentList @("--config", "`"$config`"", "--data-dir", "`"$runDir`"") -WindowStyle Hidden -PassThru `
     -RedirectStandardOutput (Join-Path $runDir "logs\server.out") -RedirectStandardError (Join-Path $runDir "logs\server.err")
   $deadline = (Get-Date).AddSeconds(60)
@@ -184,9 +216,15 @@ public static class RealCamTlsPin {
     }
   } until ($up -or (Get-Date) -gt $deadline)
   if (-not $up) { throw "nvr-server 가 뜨지 않았다 — data/realcam/slot-NN/logs 를 본다" }
+  if ($Keep) {  # 스크립트가 중간에 죽어도 무엇이 떠 있는지 남게 바로 쓴다
+    [ordered]@{ slot = $slot.Slot; api = $apiBase; fingerprint = $fingerprint; server_pid = $server.Id } | ConvertTo-Json | Set-Content -Encoding utf8 $runFile
+    "$PID $($server.Id)" | Set-Content -Encoding ascii $pidFile
+  }
   $script:token = $null
   $script:token = (Invoke-Api POST "/api/v1/auth/login" @{ user = $adminUser; password = $adminPassword }).token
   $env:NVR_TOKEN = $script:token
+  # 카메라 검색 범위(R15) — 비어 있으면 조사 · 등록이 400 out_of_camera_subnet 이다. 시험할 카메라 IP 만(/32) 넣는다.
+  Invoke-Api PUT "/api/v1/system/camera-subnets" @{ subnets = @($camList | ForEach-Object { "$($_.host)/32" }); ports = @($camList | ForEach-Object { [int]$_.onvif_port } | Sort-Object -Unique) } | Out-Null
   Say "  서버가 떴다(REST $apiBase · Media $(if ($tls) { 'tls' } else { 'tcp' }) $mediaPort)"
   # recording_state 는 SSE 로만 나온다 — 시험 내내 받아 sse.jsonl 에 둔다
   $sseFile = Join-Path $runDir "sse.jsonl"
@@ -236,7 +274,9 @@ public static class RealCamTlsPin {
     $body.password = $c.password
     if ($disc -and $found[$c.host].endpoint_ref) { $body.endpoint_ref = $found[$c.host].endpoint_ref }
     try {
-      $created = Invoke-Api POST "/api/v1/cameras" $body
+      # -Keep 으로 이어 쓰는 폴더에는 앞 실행이 등록한 카메라가 있다 — 같은 host 면 그것을 쓴다
+      $created = if ($Keep) { @(Invoke-Api GET "/api/v1/cameras" | ForEach-Object { $_ } | Where-Object { $_.host -eq $c.host })[0] }
+      if (-not $created) { $created = Invoke-Api POST "/api/v1/cameras" $body }
       Invoke-Api PUT "/api/v1/cameras/$($created.id)/recording" @{ mode = "continuous"; segment_seconds = $SegmentSeconds } | Out-Null
       $camIds[$c.id] = $created.id
       Set-Result $c.id b "통과" "id $($created.id) · 연속 녹화 · 세그먼트 $SegmentSeconds 초"
@@ -303,8 +343,8 @@ public static class RealCamTlsPin {
 
   # ---------------------------------------------------------------- 6. (f) 이벤트 · (g) PTZ
   Step "이벤트 구독(PullPoint) · PTZ"
-  # 받은 알림은 아직 이벤트 저장소에 잇지 않아(OnvifManager 의 기본 sink) 서버 로그(jsonl)에 onvif.notification 으로만 남는다
-  $logLines = @(Get-ChildItem (Join-Path $runDir "logs") -Filter "*.jsonl" -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName -Encoding utf8 })
+  # 받은 알림은 이벤트 저장소(events.db, GET /api/v1/events)에 source=onvif 로 남는다(onvif::wirePullPoint — 전에는 서버 로그의
+  # onvif.notification 이었다). 구독 실패는 같은 저장소의 camera.event_unavailable.
   foreach ($c in $camList) {
     $id = $camIds[$c.id]
     if (-not $id) { continue }
@@ -312,14 +352,15 @@ public static class RealCamTlsPin {
     if (-not $probe.capabilities.events.ws_pullpoint) {
       Set-Result $c.id f "해당 없음" "" "카메라가 PullPoint(WSPullPointSupport)를 알리지 않는다"
     } else {
-      $mine = @($logLines | Where-Object { $_ -match [regex]::Escape("`"$id`"") })
-      $notes = @($mine | Where-Object { $_ -match '"onvif\.notification"' })
-      $unavail = @($mine | Where-Object { $_ -match '"camera\.event_unavailable"' })
-      $topics = @($notes | ForEach-Object { try { ($_ | ConvertFrom-Json).data.topic } catch {} } | Where-Object { $_ } | Sort-Object -Unique)
+      $evs = @()
+      try { $evs = @((Invoke-Api GET "/api/v1/events?cameras=$id&limit=1000").events) } catch {}
+      $notes = @($evs | Where-Object { $_.source -eq "onvif" })
+      $unavail = @($evs | Where-Object { $_.type -eq "camera.event_unavailable" })
+      $topics = @($notes | ForEach-Object { $_.data.topic } | Where-Object { $_ } | Sort-Object -Unique)
       $sub = $null
       try { $sub = (Invoke-Api GET "/api/v1/cameras/$id").capabilities.events.last_subscription } catch {}
       $v = "알림 $($notes.Count)건$(if ($topics) { " · 토픽 $(($topics | Select-Object -First 4) -join ', ')" }) · 구독 $(if ($sub) { '있음' } else { '없음' })$(if ($unavail) { " · event_unavailable $($unavail.Count)회" })"
-      $reason = if ($notes.Count -gt 0) { "" } elseif ($unavail) { "구독 실패: $((($unavail[-1] | ConvertFrom-Json).data | ConvertTo-Json -Compress -Depth 5))" } else { "알림을 받지 못했다" }
+      $reason = if ($notes.Count -gt 0) { "" } elseif ($unavail) { "구독 실패: $(($unavail[-1].data | ConvertTo-Json -Compress -Depth 5))" } else { "알림을 받지 못했다" }
       Set-Result $c.id f $(if ($notes.Count -gt 0) { "통과" } else { "실패" }) $v $reason
     }
     if (-not $probe.capabilities.ptz.supported) {
@@ -333,6 +374,19 @@ public static class RealCamTlsPin {
   }
 
   # ---------------------------------------------------------------- 7. 클라이언트(헤디드)
+  # 2×2 탭에 등록한 카메라를 앞에서부터 놓는다(클라이언트의 레이아웃 JSON 형식 그대로 — .dev/run-demo.ps1)
+  function Set-Layout2x2 {
+    $script:ids = @($camList | ForEach-Object { $camIds[$_.id] } | Where-Object { $_ })
+    $cells = @()
+    for ($i = 0; $i -lt 4; $i++) { $cells += [ordered]@{ r = [int][math]::Floor($i / 2); c = $i % 2; rs = 1; cs = 1; camera = $(if ($i -lt $script:ids.Count) { $script:ids[$i] } else { $null }); stream = "auto" } }
+    $layout = [ordered]@{
+      live = [ordered]@{ active_tab = "t2x2"; rotation = @{ enabled = $false; pause_on_event = $true }
+        tabs = @([ordered]@{ id = "t2x2"; name = "실 카메라 2×2"; dwell_s = 15; in_rotation = $false; grid = [ordered]@{ rows = 2; cols = 2; cells = $cells } }) }
+      playback = @{}; windows = @(); tree = @{}; shortcuts = @{}
+    }
+    $cur = Invoke-Api GET "/api/v1/me/layout"
+    Invoke-Api PUT "/api/v1/me/layout" $layout @{ "If-Match" = "$($cur.version)" } | Out-Null
+  }
   $clientShot = $null
   if ($Client) {
     $clientExe = Join-Path $root "$ClientBuildDir\bin\Release\nvr-client.exe"
@@ -353,17 +407,7 @@ public static class RealCamTlsPin {
       if ($LASTEXITCODE -ne 0) { throw "빌드 실패(--preset e2e)" }
     } else { $script:stepNo++ }
     Step "클라이언트 — 로그인 · 라이브 2×2"
-    # 2×2 탭에 등록한 카메라를 앞에서부터 놓는다(클라이언트의 레이아웃 JSON 형식 그대로 — .dev/run-demo.ps1)
-    $ids = @($camList | ForEach-Object { $camIds[$_.id] } | Where-Object { $_ })
-    $cells = @()
-    for ($i = 0; $i -lt 4; $i++) { $cells += [ordered]@{ r = [int][math]::Floor($i / 2); c = $i % 2; rs = 1; cs = 1; camera = $(if ($i -lt $ids.Count) { $ids[$i] } else { $null }); stream = "auto" } }
-    $layout = [ordered]@{
-      live = [ordered]@{ active_tab = "t2x2"; rotation = @{ enabled = $false; pause_on_event = $true }
-        tabs = @([ordered]@{ id = "t2x2"; name = "실 카메라 2×2"; dwell_s = 15; in_rotation = $false; grid = [ordered]@{ rows = 2; cols = 2; cells = $cells } }) }
-      playback = @{}; windows = @(); tree = @{}; shortcuts = @{}
-    }
-    $cur = Invoke-Api GET "/api/v1/me/layout"
-    Invoke-Api PUT "/api/v1/me/layout" $layout @{ "If-Match" = "$($cur.version)" } | Out-Null
+    Set-Layout2x2
     $driverPort = Get-NvrPort -Base $slot.Base -Name e2e_driver
     $clientDir = Join-Path $runDir "client"
     $env:NVR_CLIENT_DATA_DIR = $clientDir
@@ -421,19 +465,42 @@ public static class RealCamTlsPin {
     }
     $results["_client"] = $tiles
   }
+  if ($Keep -and -not $clientProc) {
+    # -Client 가 아니면 시험 드라이버 없는 일반 클라이언트를 띄워 둔다 — 로그인은 사용자가 한다
+    $keepClient = Join-Path $root "$BuildDir\bin\Release\nvr-client.exe"
+    if (Test-Path $keepClient) {
+      Set-Layout2x2
+      $clientDir = Join-Path $runDir "client"
+      $env:NVR_CLIENT_DATA_DIR = $clientDir
+      $keepArgs = @("--server", $apiBase, "--settings-dir", "`"$clientDir`"") + $(if ($fingerprint) { @("--fingerprint", $fingerprint) } else { @() })
+      $clientProc = Start-Process $keepClient -ArgumentList $keepArgs -PassThru
+    } else { Warn "-Keep: $keepClient 가 없어 클라이언트는 띄우지 않았다(서버만 남김)" }
+  }
   $exitCode = 0
 } catch {
   Warn "시험 중단: $($_.Exception.Message)"
   $results["_error"] = "$($_.Exception.Message)"
 } finally {
-  if ($clientProc -and -not $clientProc.HasExited) { Stop-Process -Id $clientProc.Id -Force -ErrorAction SilentlyContinue; $clientProc.WaitForExit(10000) | Out-Null }
+  # -Keep 이고 서버가 살아 있으면 서버 · 클라이언트 · 포트 슬롯(보관 프로세스)을 남긴다
+  $kept = $Keep -and $server -and -not $server.HasExited
+  if (-not $kept) {
+    if ($clientProc -and -not $clientProc.HasExited) { Stop-Process -Id $clientProc.Id -Force -ErrorAction SilentlyContinue; $clientProc.WaitForExit(10000) | Out-Null }
+    if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue; $server.WaitForExit(10000) | Out-Null }
+  }
   Remove-Item Env:NVR_CLIENT_DATA_DIR -ErrorAction SilentlyContinue
   if ($sse -and -not $sse.HasExited) { Stop-Process -Id $sse.Id -Force -ErrorAction SilentlyContinue }
-  if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue; $server.WaitForExit(10000) | Out-Null }
   Remove-Item Env:NVR_TOKEN -ErrorAction SilentlyContinue
   Stop-E2EOverlay $overlay
   if ($e2eLock) { Exit-E2ELock $e2eLock }
-  Exit-NvrPortSlot $slot
+  if ($kept) {
+    $keptPids = @($server.Id) + $(if ($clientProc -and -not $clientProc.HasExited) { @($clientProc.Id) } else { @() })
+    ($keptPids -join " ") | Set-Content -Encoding ascii $pidFile
+    [ordered]@{ slot = $slot.Slot; api = $apiBase; fingerprint = $fingerprint; server_pid = $server.Id
+      client_pid = $(if ($keptPids.Count -gt 1) { $keptPids[1] } else { $null }) } | ConvertTo-Json | Set-Content -Encoding utf8 $runFile
+  } else {
+    if ($Keep -and $pidFile) { Remove-Item $pidFile -Force -ErrorAction SilentlyContinue }  # 보관 프로세스도 놓게
+    Exit-NvrPortSlot $slot
+  }
 }
 
 # ---------------------------------------------------------------- 결과 표
@@ -486,10 +553,18 @@ $md.Add("- (b) 조사 결과 + 계정으로 ``POST /api/v1/cameras`` → ``PUT �
 $md.Add("- (c) ``media-endpoint?mode=live`` 티켓으로 Media 에 붙어 ``OPEN_LIVE``(main) 부터 첫 FRAME(``CATCH_UP`` 제외)까지 시간, 8초 동안의 프레임 시각으로 fps, FRAME 시각 확장의 ``tx_us − rx_us``(서버 내부 지연), 이 PC 시계 − 프레임 시각(같은 PC 라 수집 → 송신 경로 지연의 근삿값).")
 $md.Add("- (d) 녹화 대기 뒤 ``/api/v1/recordings/timeline`` 구간(색인에 오른 = 닫힌 세그먼트) 합이 세그먼트 둘 이상인지, SSE ``recording_state`` 마지막 값이 ``recording`` 인지, ``/cameras/{id}/diagnostics`` 녹화 채널이 ``streaming`` 인지.")
 $md.Add("- (e) ``media-endpoint?mode=playback`` 로 첫 구간 + 2초에서 ``OPEN_PLAYBACK``(1x) — 첫 프레임 시간, 벽시계 대비 프레임 시각 진행 비율(0.8~1.25), 구간 가운데로 ``CONTROL seek`` 뒤 첫 프레임 시간 · 목표 시각 오차(3초 이내).")
-$md.Add("- (f) 서버의 PullPoint 구독기가 받은 알림(서버 로그 ``onvif.notification``)이 있는지. 받은 알림은 아직 이벤트 저장소에 잇지 않아 로그로 본다.")
+$md.Add("- (f) 서버의 PullPoint 구독기가 받은 알림이 이벤트 저장소(``GET /api/v1/events``, source ``onvif``)에 있는지.")
 $md.Add("- (g) 서버에 PTZ REST 가 아직 없어(클라이언트 PTZ 패널은 '서버 준비 중') 카메라에 ONVIF ``ContinuousMove``(pan 0.3, 0.6초) → ``Stop`` → ``AbsoluteMove``(원래 위치)를 직접 보내고 ``GetStatus`` 로 위치를 비교한다.")
 New-Item -ItemType Directory -Force (Split-Path -Parent (Join-Path $root $Report)) | Out-Null
 [IO.File]::WriteAllLines((Join-Path $root $Report), $md, (New-Object Text.UTF8Encoding $false))
 Say "결과 표: $Report (실패 $failed 건)"
+if ($kept) {
+  Say "-Keep: 서버$(if ($keptPids.Count -gt 1) { ' · 클라이언트' })를 남겼다"
+  Say "  주소 $apiBase · 지문 $fingerprint"
+  Say "  로그인 $adminUser — 비밀번호는 scripts/real-camera-smoke.ps1 의 `$adminPassword 줄(화면에 쓰지 않는다)"
+  Say "  로그 $runDir\logs\server.out · server.err (서버 로그 파일은 저장소 루트의 logs\)"
+  Say "  끄기: Stop-Process -Id $($keptPids -join ',')   — 둘 다 끝나면 포트 슬롯 $($slot.Slot) 이 저절로 풀린다"
+  Say "  다음 -Keep 은 $runDir 를 이어 쓴다(처음부터 하려면 끈 뒤 그 폴더를 지운다)"
+}
 if ($exitCode -ne 0 -or $failed -gt 0) { exit 1 }
 exit 0

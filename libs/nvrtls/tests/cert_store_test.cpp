@@ -342,3 +342,37 @@ TEST(CertStore, HalfWrittenTempFileDoesNotBlockStartOrRewrap) {
 }
 
 }  // namespace
+
+// 이미 KEK 교체를 겪어 옛 KEK 로 감싼 pending · staged 가 남은 설치(결정 J): 그 파일 때문에 새 인증서 만들기가 막히지 않고,
+// 풀 수 없는 파일은 지우지 않고 옆으로 옮긴다. 옮긴 뒤에는 KEK 교체(다시 감싸기)도 된다.
+TEST(CertStore, UnreadableLeftoversAreMovedAsideAndDoNotBlockNewCertificates) {
+  TempDir dir;
+  GenWrap wrap;
+  CertStore store(dir.path(), wrap);
+  store.stage(store.selfSign({"active", {"localhost"}}, 30));
+  store.activate();
+  store.stage(store.selfSign({"staged", {"localhost"}}, 30));
+  store.generateKey();
+  wrap.gen = '2';
+  wrap.accept = "2";  // 옛 KEK(세대 1)가 없어졌다 — active 만 새 키로 다시 만든 상황
+  // 고치기 전: 새 인증서를 올리면 남은 pending 을 풀다 던졌다.
+  EXPECT_NO_THROW(store.stage(store.selfSign({"new", {"localhost"}}, 30)));
+  const auto moved = store.quarantineUnreadable();
+  ASSERT_EQ(moved.size(), 1u);  // staged 는 방금 새로 썼다 — 남은 것은 pending
+  EXPECT_FALSE(std::filesystem::exists(dir.path() / "pending.pem"));
+  EXPECT_TRUE(std::filesystem::exists(moved[0]));
+  EXPECT_NE(moved[0].filename().string().find("pending.pem.unreadable-"), std::string::npos);
+  EXPECT_NO_THROW(store.activate());
+  EXPECT_NO_THROW(store.loadActive());
+  EXPECT_TRUE(store.quarantineUnreadable().empty());
+
+  // staged 만 옛 키로 남은 경우도 옮긴다.
+  wrap.gen = '1';
+  wrap.accept = "1";
+  store.stage(store.selfSign({"old-staged", {"localhost"}}, 30));
+  wrap.gen = '3';
+  wrap.accept = "3";
+  const auto moved2 = store.quarantineUnreadable();
+  ASSERT_EQ(moved2.size(), 1u);
+  EXPECT_NE(moved2[0].filename().string().find("staged.pem.unreadable-"), std::string::npos);
+}

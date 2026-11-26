@@ -71,7 +71,9 @@ TEST(ShortcutsScope, HierarchyAndPath) {
   EXPECT_EQ(scopeFilterNames().size(), 9);
   EXPECT_EQ(scopeFromName(QStringLiteral("PTZ")), Scope::Ptz);
   EXPECT_FALSE(scopeFromName(QStringLiteral("전체")).has_value());
-  EXPECT_FALSE(scopeFromName(QStringLiteral("그리드 편집")).has_value());  // 레지스트리에 아직 없다
+  EXPECT_EQ(scopeFromName(QStringLiteral("그리드 편집")), Scope::GridEdit);  // 결정 G
+  EXPECT_EQ(scopePath(Scope::GridEdit), QStringLiteral("그리드 편집"));
+  EXPECT_EQ(scopeFromName(QStringLiteral("설정")), Scope::Settings);  // S15 — 설정 범위(설정 저장 Ctrl+S)
 }
 
 TEST(ShortcutsKeys, Labels) {
@@ -161,25 +163,45 @@ TEST(ShortcutsKeys, DesignDefaultKeymapHasNoConflicts) {
   EXPECT_EQ(ptz[0].a, QStringLiteral("grid.layout"));
 }
 
-// 같은 검사를 지금 레지스트리 기본값(registerDefaults)에. 설계와 다른 기본값(PTZ 프리셋 Ctrl+1…9)이 남아 있으면
-// 그 한 건만 허용하고 건너뛴다 — 공용 ActionRegistry 기본값이 "P 다음 숫자" 로 바뀌면 이 시험이 그대로 충돌 0 을 요구한다.
+// 같은 검사를 지금 레지스트리 기본값(registerDefaults)에 — 위계 충돌 0
 TEST(ShortcutsKeys, RegistryDefaultKeymapHasNoConflicts) {
   actions::ActionRegistry registry;
   actions::registerDefaults(registry);
   const QList<ActionDef> defs = registry.all();
   EXPECT_TRUE(registry.conflicts().isEmpty());  // 레지스트리 자체의 (좁은) 규칙
   const QList<KeymapEntry> entries = keymapEntries(defs);
-  const QList<EntryConflict> ec = findEntryConflicts(entries, defaults(defs));
-  bool pending_shared = false;
-  for (const EntryConflict& c : ec) {
-    const bool known = c.a == u"grid.layout" && c.b == u"ptz.preset" && registry.key(QStringLiteral("ptz.preset.1")) == ks("Ctrl+1");
-    if (known)
-      pending_shared = true;
-    else
-      ADD_FAILURE() << c.a.toStdString() << " <-> " << c.b.toStdString() << " " << conflictKeyLabel(c.keys).toStdString();
-  }
-  if (pending_shared)
-    GTEST_SKIP() << "공용 registerDefaults 가 PTZ 프리셋을 Ctrl+1…9 로 둠(설계: P 다음 숫자) — 공용 변경 대기";
+  for (const EntryConflict& c : findEntryConflicts(entries, defaults(defs)))
+    ADD_FAILURE() << c.a.toStdString() << " <-> " << c.b.toStdString() << " " << conflictKeyLabel(c.keys).toStdString();
+  // 이번에 맞춘 두 줄은 설계와 키가 같다
+  for (const DesignGap& g : designGaps(entries, defs))
+    if (g.kind == DesignGap::Kind::Key) {
+      EXPECT_NE(g.row, QStringLiteral("ptz.preset")) << g.detail.toStdString();
+      EXPECT_NE(g.row, QStringLiteral("live.latency")) << g.detail.toStdString();
+    }
+}
+
+// 한 글자 키와 그 키로 시작하는 묶음(P ↔ P 다음 숫자)도 충돌로 보인다
+TEST(ShortcutsKeys, PrefixOverlapIsConflict) {
+  actions::ActionRegistry registry;
+  actions::registerDefaults(registry);
+  const QList<ActionDef> defs = registry.all();
+  const QList<KeymapEntry> entries = keymapEntries(defs);
+  QHash<QString, QKeySequence> keys = defaults(defs);
+  keys[QStringLiteral("live.snapshot")] = ks("P");
+  const QList<EntryConflict> ec = findEntryConflicts(entries, keys);
+  ASSERT_EQ(ec.size(), 1);
+  EXPECT_EQ(ec[0].a, QStringLiteral("live.snapshot"));
+  EXPECT_EQ(ec[0].b, QStringLiteral("ptz.preset"));
+  EXPECT_EQ(conflictKeyLabel(ec[0].keys), QStringLiteral("P"));
+  EXPECT_EQ(deeperEntry(entries, ec[0]), QStringLiteral("ptz.preset"));
+  EXPECT_EQ(findConflicts(defs, keys).size(), 9);
+  EXPECT_EQ(conflictsFor(defs, defaults(defs), QStringLiteral("live.snapshot"), ks("P")).size(), 9);
+  EXPECT_EQ(entryConflictsFor(entries, defaults(defs), QStringLiteral("live.snapshot"), {ks("P")}), QStringList{QStringLiteral("ptz.preset")});
+  // 나란한 범위는 그대로 허용
+  EXPECT_TRUE(entryConflictsFor(entries, defaults(defs), QStringLiteral("playback.export"), {ks("P")}).isEmpty());
+  const QList<DesignConflict> dc = findDesignConflicts(designKeymap(), {{QStringLiteral("live.snapshot"), {ks("P")}}});
+  ASSERT_EQ(dc.size(), 1);
+  EXPECT_EQ(dc[0].b, QStringLiteral("ptz.preset"));
 }
 
 // 설계와 레지스트리의 차이 — 없는 동작 · 다른 기본 키 · 다른 범위
@@ -198,6 +220,31 @@ TEST(ShortcutsKeys, DesignGaps) {
   EXPECT_TRUE(has(DesignGap::Kind::Missing, "app.back"));
   EXPECT_FALSE(has(DesignGap::Kind::Missing, "app.palette"));
   EXPECT_FALSE(has(DesignGap::Kind::Key, "app.palette"));
+}
+
+
+// S4: 설계의 재생 스냅샷(S) · 디지털 줌(Z) 줄이 등록된 키맵 동작과 이어진다(없는 동작 · 다른 키 · 다른 범위 없음)
+TEST(ShortcutsKeys, PlaybackSnapshotZoomMatchDesign) {
+  actions::ActionRegistry registry;
+  actions::registerDefaults(registry);
+  const QList<ActionDef> defs = registry.all();
+  for (const DesignGap& g : designGaps(keymapEntries(defs), defs))
+    if (g.row == QLatin1String("pb.snapshot") || g.row == QLatin1String("pb.zoom")) ADD_FAILURE() << g.detail.toStdString();
+  const QList<KeymapEntry> entries = keymapEntries(defs);
+  for (const char* id : {"playback.snapshot", "playback.zoom", "playback.undo"})
+    EXPECT_TRUE(std::any_of(entries.begin(), entries.end(), [&](const KeymapEntry& e) { return e.id == QLatin1String(id); })) << id;
+}
+
+// 결정 G: 실제 기본 키맵에서 그리드 편집의 병합 · 해제는 설계 범위와 같다(범위 차이 없음)
+TEST(ShortcutsKeys, GridEditScopeMatchesDesign) {
+  actions::ActionRegistry registry;
+  actions::registerDefaults(registry);
+  const QList<ActionDef> defs = registry.all();
+  for (const DesignGap& g : designGaps(keymapEntries(defs), defs))
+    if (g.row == QLatin1String("ge.merge") || g.row == QLatin1String("ge.unmerge")) ADD_FAILURE() << g.detail.toStdString();
+  EXPECT_EQ(scopeChain(Scope::GridEdit), (QList<Scope>{Scope::GridEdit, Scope::Global}));
+  EXPECT_TRUE(scopeOrder().contains(Scope::GridEdit));
+  EXPECT_EQ(scopeFromName(QStringLiteral("그리드 편집")), Scope::GridEdit);
 }
 
 // 키맵 표의 줄 — 묶음(분할 프리셋 · 탭 이동 · 방향키 · 팬 틸트 · JKL …)과 줄 키 이름, 와이어프레임 이름
@@ -265,17 +312,20 @@ TEST(ShortcutsKeymap, ChoicesAndKeyPress) {
   EXPECT_EQ(sc[0].keys, QList<QKeySequence>{ks("S")});
   EXPECT_EQ(sc[1].keys, QList<QKeySequence>{ks("Ctrl+Shift+S")});
   const QList<KeyChoice> pc = keyChoices(*preset, defs);
-  ASSERT_EQ(pc.size(), 2);
-  EXPECT_EQ(entryKeyLabel(pc[1].keys), QStringLiteral("P 다음 숫자"));
-  // P 다음 숫자로 바꾸면 분할 프리셋과 부딪히지 않는다
+  ASSERT_EQ(pc.size(), 1);  // 와이어프레임 opts — P 다음 숫자 하나
+  EXPECT_TRUE(pc[0].is_default);
+  EXPECT_EQ(entryKeyLabel(pc[0].keys), QStringLiteral("P 다음 숫자"));
+  // 분할 프리셋과 부딪히지 않는다
   QHash<QString, QKeySequence> keys = defaults(defs);
-  for (qsizetype i = 0; i < preset->members.size(); ++i) keys[preset->members[i]] = pc[1].keys[i];
+  for (qsizetype i = 0; i < preset->members.size(); ++i) keys[preset->members[i]] = pc[0].keys[i];
   EXPECT_TRUE(findEntryConflicts(entries, keys).isEmpty());
   EXPECT_EQ(entryConflictsFor(entries, keys, QStringLiteral("live.snapshot"), {ks("Ctrl+Shift+S")}),
             QStringList{QStringLiteral("workspace.settings")});
 
   // 하나짜리 줄 = 누른 키, 숫자 묶음 = 같은 수식 키 + 1…n 또는 "그 키 다음 숫자", 방향 묶음 = 고르기만
   EXPECT_TRUE(acceptsKeyPress(*snap, defs));
+  EXPECT_TRUE(acceptsKeyPress(*preset, defs));  // P 다음 숫자도 눌러서 바꾼다
+  EXPECT_EQ(entryKeyLabel(*keysFromPress(*preset, defs, QKeyCombination(Qt::ControlModifier, Qt::Key_5))), QStringLiteral("Ctrl+1…9"));
   EXPECT_EQ(keysFromPress(*snap, defs, QKeyCombination(Qt::ShiftModifier, Qt::Key_I)), QList<QKeySequence>{ks("Shift+I")});
   const auto alt = keysFromPress(*layout, defs, QKeyCombination(Qt::AltModifier, Qt::Key_1));
   ASSERT_TRUE(alt.has_value());

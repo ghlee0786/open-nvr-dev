@@ -5,6 +5,7 @@
 // ApiServer 가 멈출 때까지 살아 있어야 한다. 등록 함수 안에서 만든 서비스를 포인터에 넣으면 뒤에 등록하는 라우트가 본다.
 // 여기서 전방 선언한 형은 정의할 때 같은 이름공간 · class 로 둔다.
 #include <algorithm>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -64,6 +65,7 @@ class NetFilter;
 }
 namespace onvif {
 class OnvifManager;
+class CameraScope;
 }
 namespace selftest {
 class SelfTestRegistry;
@@ -91,6 +93,8 @@ struct RouteContext {
   nvr::server::ingest::CameraSessionManager* sessions = nullptr;
   nvr::server::live::LiveHub* live = nullptr;
   nvr::server::onvif::OnvifManager* onvif = nullptr;
+  // 카메라 검색 범위(R15, onvif/camera_scope.h). nullptr 이면 카메라 등록 · 주소 변경의 대역 검사를 하지 않는다.
+  const nvr::server::onvif::CameraScope* camera_scope = nullptr;
   const nvr::server::app::Config* config = nullptr;
 
   nvr::store::KeyStore* keys = nullptr;
@@ -115,6 +119,7 @@ struct RouteContext {
   // tickets 가 nullptr 이면 그 라우트가 404 다. node_id 는 TLS 상태(routes_tls.cpp)도 쓴다.
   nvr::server::media::ITicketKeys* tickets = nullptr;
   std::string media_url;
+  std::function<std::string(const httplib::Request&)> media_url_for;  // 있으면 media_url 대신 요청마다 정한다
   std::string node_id;
 };
 

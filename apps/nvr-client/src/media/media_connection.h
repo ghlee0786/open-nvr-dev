@@ -42,7 +42,9 @@ class MediaConnection : public QObject {
   bool isReady() const { return ready_; }
 
   // stream_id 는 연결마다 1부터. tile_px 가 비면 tile_px 키를 넣지 않는다.
-  uint32_t openLive(const QString& camera, const QString& stream = QStringLiteral("auto"), QSize tile_px = {});
+  // prefetch 면 서버가 채널 · GOP 캐시만 준비하고 play(stream_id) 까지 프레임을 보내지 않는다.
+  uint32_t openLive(const QString& camera, const QString& stream = QStringLiteral("auto"), QSize tile_px = {},
+                    bool prefetch = false);
   uint32_t openPlayback(const QStringList& cameras, int64_t start_us, double speed);
   // value 가 null 이면 value 키를 넣지 않는다(play · pause).
   void control(uint32_t stream_id, const QString& op, const nlohmann::json& value = nullptr);
@@ -72,6 +74,11 @@ class MediaConnection : public QObject {
   void gap(uint32_t stream_id, qint64 from_us, qint64 next_us /* -1 = null */);
   void eos(uint32_t stream_id);
   void serverError(QString code, QString message, uint32_t stream_id);
+  // 서버 인증서를 믿지 못했거나 TLS 핸드셰이크가 깨졌다 — 다시 붙어도 풀리지 않는다. 바로 뒤에 disconnected(reason)도 낸다.
+  void trustFailed(QString reason);
+  // HELLO_OK 를 받기 전에 끊겼다(거부 · 인증서 전에 끊김 · 무응답) — 서버 ERROR 로 거절된 것은 serverError 다. 바로 뒤에
+  // disconnected(reason)도 낸다. 로그인한 세션과는 상관없는 실패라 장애 조치 · 재로그인의 까닭이 되지 않는다.
+  void connectFailed(QString reason);
   void disconnected(QString reason);
 
  private:
@@ -84,8 +91,7 @@ class MediaConnection : public QObject {
   void inOwnThread(F&& f);
   void startConnect(const QString& host, quint16 port, const MediaAuth& auth);
   void onConnected();
-  // TLS 연결이 인증서를 받기 전에 끊겼을 때 개발 판이면 평문으로 한 번 다시 붙는다(true = 다시 붙는 중).
-  bool plainFallback(const QString& host, quint16 port);
+  void failTrust(const QString& reason);
   void onReadyRead();
   void handle(nvr::media::Message m);
   void handleFrame(nvr::media::Message m);
@@ -99,6 +105,8 @@ class MediaConnection : public QObject {
   QTimer* idle_timer_ = nullptr;
   int ping_ms_ = 5000, timeout_ms_ = 15000;
   MediaAuth auth_;
+  QString host_;  // 지금 붙는 주소(신뢰 실패 코드를 찾는 데)
+  quint16 port_ = 0;
   nvr::media::Decoder decoder_;
   std::vector<uint8_t> chunk_;  // 소켓에서 읽어 Decoder 에 넣는 재사용 버퍼
   std::vector<Pending> pending_;

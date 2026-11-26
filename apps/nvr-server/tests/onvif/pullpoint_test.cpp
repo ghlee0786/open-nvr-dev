@@ -4,10 +4,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <optional>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 
 #include <pugixml.hpp>
@@ -496,4 +498,140 @@ TEST_F(PullPointManagerTest, ServerWiringStoresEventsOnlyOnActiveForRecordedCame
   ASSERT_TRUE(nvr::test::waitUntil([&] { return !(found = events->search(q).first).empty(); }, 30s));
   EXPECT_EQ(found[0].source, "onvif");
   EXPECT_EQ(found[0].data["state"], "on");
+}
+
+// R15 ③: identity_state=device_mismatch(장치 지문) 카메라에는 관리자가 확인할 때까지 구독(자격 증명이 실린다)을 하지 않는다 — 걸려 있던 구독도
+// Unsubscribe 없이 놓는다(바뀐 장치로 자격 증명이 나가지 않게). 확인하면 다시 구독한다.
+TEST_F(PullPointManagerTest, IdentityMismatchStopsSubscriptionWithoutContactingDevice) {
+  FakeEventDevice dev;
+  auto id = addCamera(dev.eventsUrl(), true);
+  onvif::OnvifManager mgr(*db_, nullptr);
+  auto opts = shortOptions();
+  opts.reconcile_interval = 1h;
+  mgr.setPullPointOptions(opts);
+  mgr.startupCheck();
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return mgr.eventStatus(id)["state"] == "subscribed"; }, 30s));
+  db::CameraRepo(*db_).updateFields(id, {{"identity_state", "device_mismatch"}});
+  mgr.reconcileSubscriptions();
+  EXPECT_EQ(mgr.eventStatus(id)["state"], "idle");
+  EXPECT_EQ(dev.count("Unsubscribe"), 0);
+  const auto n = dev.requests().size();
+  mgr.reconcileSubscriptions();
+  EXPECT_EQ(dev.requests().size(), n);
+
+  db::CameraRepo(*db_).updateFields(id, {{"identity_state", "ok"}});
+  mgr.reconcileSubscriptions();
+  EXPECT_TRUE(nvr::test::waitUntil([&] { return mgr.eventStatus(id)["state"] == "subscribed"; }, 30s));
+}
+
+// R15 ② ④: 저장된 events 주소의 호스트가 지금 카메라 호스트와 다르면(주소를 바꾼 뒤 남은 옛 주소) 구독하지 않는다.
+TEST_F(PullPointManagerTest, EventsAddressOnOtherHostIsNotUsed) {
+  FakeEventDevice dev;
+  auto id = addCamera(dev.eventsUrl(), true);
+  db::CameraRepo(*db_).updateFields(id, {{"host", "192.0.2.10"}});
+  onvif::OnvifManager mgr(*db_, nullptr);
+  auto opts = shortOptions();
+  opts.reconcile_interval = 1h;
+  mgr.setPullPointOptions(opts);
+  mgr.startupCheck();
+  mgr.reconcileSubscriptions();
+  EXPECT_EQ(mgr.eventStatus(id)["state"], "idle");
+  EXPECT_TRUE(dev.requests().empty());
+}
+
+// 리뷰 B1: onvif_url 이 옛 호스트로 남아 있어도(클라이언트는 host 만 바꾼다) events 주소는 카메라 host 와 견준다 — 옛 onvif_url 과
+// 견주면 새 비밀번호가 옛 호스트로 간다.
+TEST_F(PullPointManagerTest, EventsAddressIsComparedWithCameraHostNotOldOnvifUrl) {
+  FakeEventDevice dev;
+  auto id = addCamera(dev.eventsUrl(), true);
+  db::CameraRepo(*db_).updateFields(id, {{"host", "192.0.2.10"}, {"onvif_url", dev.eventsUrl()}});
+  onvif::OnvifManager mgr(*db_, nullptr);
+  auto opts = shortOptions();
+  opts.reconcile_interval = 1h;
+  mgr.setPullPointOptions(opts);
+  mgr.startupCheck();
+  mgr.reconcileSubscriptions();
+  EXPECT_EQ(mgr.eventStatus(id)["state"], "idle");
+  EXPECT_TRUE(dev.requests().empty());
+}
+
+// P3a(R15 ③): 구독(자격 증명이 실린다) 앞마다 인증 없는 EPR 을 저장값과 견준다. 장치가 바뀌었으면 장치에 아무것도 보내지 않고
+// device_mismatch · 이벤트 · 감사 — 조사 경로와 같은 처리. EPR 을 얻지 못하면 구독하고 「확인 못함」 을 한 번 남긴다.
+TEST_F(PullPointManagerTest, ReconnectChecksEndpointRefBeforeSendingCredentials) {
+  FakeEventDevice dev;
+  auto changed = addCamera(dev.eventsUrl(), true);
+  db::CameraRepo(*db_).updateFields(changed, {{"endpoint_ref", "urn:uuid:old"}});
+  onvif::OnvifManager mgr(*db_, nullptr);
+  Sink sink;
+  mgr.setEventSink(sink.eventFn());
+  std::optional<std::string> reply = "urn:uuid:new";
+  mgr.setIdentityGateOptions({.lookup = [&](const std::string&, const onvif::StoredIdentity&) {
+    return onvif::ObservedIdentity{reply, std::nullopt};
+  }});
+  auto opts = shortOptions();
+  opts.reconcile_interval = 1h;
+  mgr.setPullPointOptions(opts);
+  mgr.startupCheck();
+  mgr.reconcileSubscriptions();
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return !sink.ofType("camera.identity_mismatch").empty(); }, 10s));
+  EXPECT_EQ(db::CameraRepo(*db_).get(changed)->identity_state, "device_mismatch");
+  EXPECT_EQ(sink.ofType("camera.identity_mismatch")[0].data["got"], "urn:uuid:new");
+  EXPECT_TRUE(dev.requests().empty());  // 자격 증명이 실린 요청 0
+
+  // EPR 무응답 → 구독은 하고 camera.identity_unverified 1
+  FakeEventDevice dev2;
+  auto silent = addCamera(dev2.eventsUrl(), true);
+  db::CameraRepo(*db_).updateFields(silent, {{"endpoint_ref", "urn:uuid:silent"}});
+  reply = std::nullopt;
+  mgr.reconcileSubscriptions();
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return mgr.eventStatus(silent)["state"] == "subscribed"; }, 30s));
+  ASSERT_EQ(sink.ofType("camera.identity_unverified").size(), 1u);
+  EXPECT_EQ(sink.ofType("camera.identity_unverified")[0].camera_id, silent);
+}
+
+// 리뷰 ed99 A2: 불일치 기록(감사 · 이벤트)이 던져도 구독기 스레드가 프로세스를 끝내지 않고 자격 증명도 보내지 않는다.
+TEST_F(PullPointManagerTest, MismatchRecordingFailureStillWithholdsCredentials) {
+  FakeEventDevice dev;
+  auto id = addCamera(dev.eventsUrl(), true);
+  db::CameraRepo(*db_).updateFields(id, {{"endpoint_ref", "urn:uuid:old"}});
+  onvif::OnvifManager mgr(*db_, nullptr);
+  std::atomic<int> sink_calls{0};
+  mgr.setEventSink([&](const dto::Event&) {
+    ++sink_calls;
+    throw std::runtime_error("events.db 쓰기 실패");
+  });
+  mgr.setIdentityGateOptions({.lookup = [](const std::string&, const onvif::StoredIdentity&) {
+    return onvif::ObservedIdentity{"urn:uuid:new", std::nullopt};
+  }});
+  auto opts = shortOptions();
+  opts.reconcile_interval = 1h;
+  mgr.setPullPointOptions(opts);
+  mgr.startupCheck();
+  mgr.reconcileSubscriptions();
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return sink_calls >= 1; }, 10s));
+  EXPECT_FALSE(mgr.preConnectCheck(id));  // 이미 device_mismatch
+  EXPECT_EQ(db::CameraRepo(*db_).get(id)->identity_state, "device_mismatch");
+  EXPECT_TRUE(dev.requests().empty());
+}
+
+// 리뷰 ed99-b(MINOR, 총괄 예외로 같이): 대조를 하지 못하면(예외 · DB 읽기 실패) 멈추지 않고 camera.event_unavailable
+// (identity_check_failed) 뒤 backoff 만큼 물러났다 다시 묻는다 — 알람이 프로세스 재시작까지 끊기지 않게. 그동안 요청 0.
+TEST(OnvifPullPoint, IdentityCheckFailureBacksOffAndRetries) {
+  ASSERT_EQ(kc_init(), KC_OK);
+  FakeEventDevice dev;
+  Sink sink;
+  std::atomic<int> calls{0};
+  onvif::PullPointTarget t{"cam-r", dev.eventsUrl(), "", "", 0, 10};
+  t.pre_check = [&]() -> onvif::PreCheck {
+    if (++calls <= 2) throw std::runtime_error("nvr.db 읽기 실패");
+    return onvif::PreCheck::Ok;
+  };
+  auto opts = shortOptions();
+  onvif::PullPointSubscriber sub(std::move(t), opts, sink.eventFn(), sink.persistFn());
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return sub.status()["reason"] == "identity_check_failed"; }, 10s));
+  EXPECT_TRUE(dev.requests().empty());
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return sub.status()["state"] == "subscribed"; }, 30s));
+  EXPECT_GE(calls.load(), 3);
+  ASSERT_EQ(sink.ofType("camera.event_unavailable").size(), 1u);
+  EXPECT_EQ(sink.ofType("camera.event_unavailable")[0].data["reason"], "identity_check_failed");
 }

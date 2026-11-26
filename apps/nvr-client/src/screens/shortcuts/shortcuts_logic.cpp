@@ -33,7 +33,7 @@ const ActionDef* findDef(const QList<ActionDef>& defs, const QString& id) {
 QKeySequence keyOf(const QHash<QString, QKeySequence>& keys, const QString& id) { return keys.value(id); }
 
 bool clash(const ActionDef& a, const QKeySequence& ka, const ActionDef& b, const QKeySequence& kb) {
-  return a.id != b.id && !ka.isEmpty() && ka == kb && !isStepwise(ka) && scopesRelated(a.scope, b.scope);
+  return a.id != b.id && actions::keysOverlap(ka, kb) && !isStepwise(ka) && scopesRelated(a.scope, b.scope);
 }
 
 qint64 toUs(const QDateTime& t) { return t.toMSecsSinceEpoch() * kUsPerMs; }
@@ -82,6 +82,11 @@ const PaletteSources::Action* findAction(const PaletteSources& src, const QStrin
   return nullptr;
 }
 
+// keys 가운데 k 와 같거나 앞부분이 겹치는 것이 있나
+bool overlapsAny(const QKeySequence& k, const QList<QKeySequence>& keys) {
+  return std::any_of(keys.begin(), keys.end(), [&](const QKeySequence& o) { return actions::keysOverlap(k, o); });
+}
+
 // 검색어로 동작을 찾아 out 에 더한다(이미 있는 id 는 건너뛴다)
 void addActions(QList<PaletteEntry>& out, const QString& q, const PaletteSources& src, int limit) {
   for (const actions::PaletteItem& it : actions::search(q, asItems(src.actions), limit)) {
@@ -103,6 +108,8 @@ std::optional<Scope> parentScope(Scope s) {
     case Scope::Ptz: return Scope::Grid;
     case Scope::Playback: return Scope::Global;
     case Scope::Alarm: return Scope::Global;
+    case Scope::GridEdit: return Scope::Global;
+    case Scope::Settings: return Scope::Global;
   }
   return Scope::Global;
 }
@@ -125,7 +132,8 @@ QString scopePath(Scope s) {
   return names.join(QStringLiteral(" › "));
 }
 
-QList<Scope> scopeOrder() { return {Scope::Global, Scope::Live, Scope::Grid, Scope::Ptz, Scope::Playback, Scope::Alarm}; }
+QList<Scope> scopeOrder() { return {Scope::Global, Scope::Live, Scope::Grid, Scope::Ptz, Scope::Playback, Scope::GridEdit, Scope::Alarm,
+                                     Scope::Settings}; }
 
 QStringList scopeFilterNames() {
   return {QStringLiteral("전체"), QStringLiteral("전역"),     QStringLiteral("라이브"),
@@ -298,12 +306,14 @@ QKeySequence chord(QKeyCombination a) { return QKeySequence(a); }
 
 bool isDigitKey(Qt::Key k) { return k >= Qt::Key_0 && k <= Qt::Key_9; }
 
-// 기본 키가 수식 키 + 1, 2, … n 인 묶음(Ctrl+1…8 · Alt+1…9 · Ctrl+1…9)
+// 기본 키가 수식 키 + 1, 2, … n 인 묶음(Ctrl+1…8 · Alt+1…9) 또는 "한 키 다음 1, 2, … n"(P 다음 숫자)
 bool isDigitSeries(const QList<QKeySequence>& keys) {
   if (keys.size() < 2) return false;
   for (qsizetype i = 0; i < keys.size(); ++i)
-    if (keys[i].count() != 1 || keys[i][0].key() != Qt::Key(Qt::Key_1 + i) ||
-        keys[i][0].keyboardModifiers() != keys[0][0].keyboardModifiers())
+    if (const int last = keys[i].count() - 1; last < 0 || last > 1 || last != keys[0].count() - 1 ||
+                                              keys[i][uint(last)].key() != Qt::Key(Qt::Key_1 + i) ||
+                                              keys[i][uint(last)].keyboardModifiers() != keys[0][uint(last)].keyboardModifiers() ||
+                                              (last == 1 && keys[i][0] != keys[0][0]))
       return false;
   return true;
 }
@@ -446,7 +456,7 @@ QList<EntryConflict> findEntryConflicts(const QList<KeymapEntry>& entries, const
       if (!scopesRelated(entries[i].scope, entries[j].scope)) continue;
       QList<QKeySequence> shared;
       for (const QKeySequence& k : all[i])
-        if (!k.isEmpty() && !isStepwise(k) && all[j].contains(k) && !shared.contains(k)) shared << k;
+        if (!isStepwise(k) && overlapsAny(k, all[j]) && !shared.contains(k)) shared << k;
       if (!shared.isEmpty()) out.append({entries[i].id, entries[j].id, shared});
     }
   return out;
@@ -461,7 +471,7 @@ QStringList entryConflictsFor(const QList<KeymapEntry>& entries, const QHash<QSt
     if (e.id == entry_id || !scopesRelated(self->scope, e.scope)) continue;
     const QList<QKeySequence> other = entryKeys(e, keys);
     if (std::any_of(candidate.begin(), candidate.end(),
-                    [&](const QKeySequence& k) { return !k.isEmpty() && !isStepwise(k) && other.contains(k); }))
+                    [&](const QKeySequence& k) { return !isStepwise(k) && overlapsAny(k, other); }))
       out << e.id;
   }
   return out;
@@ -500,15 +510,11 @@ QList<KeyChoice> keyChoices(const KeymapEntry& e, const QList<ActionDef>& defs) 
       {QStringLiteral("tab.rotation.toggle"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_R)},
       {QStringLiteral("tab.close"), QKeySequence(Qt::CTRL | Qt::Key_F4)},
   };
-  // 설계 기본 키가 등록 기본 키와 다르면 그것도 고를 수 있게(지연 표시 Ctrl+Shift+I · PTZ 프리셋 P 다음 숫자)
+  // 설계 기본 키가 등록 기본 키와 다르면 그것도 고를 수 있게
   for (const DesignRow& r : designKeymap())
     if (r.entry == e.id && r.keys.size() == e.members.size()) add(r.keys);
   if (!e.isGroup()) {
     if (const auto it = single.constFind(e.id); it != single.constEnd()) add({*it});
-  } else if (e.id == u"ptz.preset") {
-    QList<QKeySequence> p;
-    for (qsizetype i = 0; i < e.members.size(); ++i) p << QKeySequence(Qt::Key_P, Qt::Key(Qt::Key_1 + i));
-    add(p);
   }
   return out;
 }
@@ -580,7 +586,7 @@ const QList<DesignRow>& designKeymap() {
         r("app.fullscreen", G, "전체 화면", seqs({"F11"}), "app.fullscreen"),
         r("app.help", G, "도움말", seqs({"F1"}), "help.shortcuts"),
         r("app.lock", G, "잠금 (관제석 = 조작 잠금)", seqs({"Ctrl+Alt+L"}), "app.lock"),
-        r("app.back", G, "닫기 · 한 단계 뒤로", seqs({"Esc"}), "", true),
+        r("app.back", G, "닫기 · 한 단계 뒤로", seqs({"Esc"}), "app.back", true),
         r("live.rotate", L, "탭 순환 켜기 · 끄기", seqs({"Ctrl+R"}), "tab.rotation.toggle"),
         r("live.manualrec", L, "녹화 수동 시작", seqs({"Ctrl+Shift+R"}), ""),
         r("live.replay", L, "인스턴트 리플레이 30초", seqs({"I"}), "live.replay"),
@@ -614,8 +620,8 @@ const QList<DesignRow>& designKeymap() {
         r("pb.scale", B, "타임라인 축척", {QKeySequence(Qt::Key_Plus), QKeySequence(Qt::Key_Minus)}, "timeline.zoom"),
         r("pb.panel", B, "이벤트 스냅샷 패널", seqs({"N"}), "playback.snapshot_panel"),
         r("pb.bookmark", B, "북마크", seqs({"B"}), "playback.bookmark"),
-        r("pb.snapshot", B, "스냅샷", seqs({"S"}), ""),
-        r("pb.zoom", B, "디지털 줌", seqs({"Z"}), ""),
+        r("pb.snapshot", B, "스냅샷", seqs({"S"}), "playback.snapshot"),
+        r("pb.zoom", B, "디지털 줌", seqs({"Z"}), "playback.zoom"),
         r("pb.export", B, "내보내기", seqs({"X"}), "playback.export"),
         r("ge.merge", E, "선택 병합", seqs({"Ctrl+M"}), "grid.merge"),
         r("ge.unmerge", E, "병합 해제", seqs({"Ctrl+Shift+M"}), "grid.unmerge"),
@@ -624,7 +630,7 @@ const QList<DesignRow>& designKeymap() {
         r("alarm.done", A, "조치 완료 (메모 필수)", seqs({"F9"}), "alarm.done"),
         r("alarm.false", A, "오경보", seqs({"F10"}), "alarm.false_alarm"),
         r("alarm.next", A, "다음 알람", seqs({"F12"}), "alarm.next"),
-        r("set.save", S, "설정 저장", seqs({"Ctrl+S"}), ""),
+        r("set.save", S, "설정 저장", seqs({"Ctrl+S"}), "settings.save"),
     };
   }();
   return rows;
@@ -639,7 +645,7 @@ QList<DesignConflict> findDesignConflicts(const QList<DesignRow>& rows, const QH
       const QList<QKeySequence> other = keysOf(rows[j]);
       QList<QKeySequence> shared;
       for (const QKeySequence& k : keysOf(rows[i]))
-        if (!k.isEmpty() && !isStepwise(k) && other.contains(k) && !shared.contains(k)) shared << k;
+        if (!isStepwise(k) && overlapsAny(k, other) && !shared.contains(k)) shared << k;
       if (!shared.isEmpty()) out.append({rows[i].id, rows[j].id, shared});
     }
   return out;

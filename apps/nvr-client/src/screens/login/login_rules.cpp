@@ -29,7 +29,9 @@ const json* detail(const json& body, const char* name) {
 LoginFailure classifyFailure(int http_status, const QString& code, const QString& message, const json& body) {
   LoginFailure f;
   f.message = message;
-  if (code == QLatin1String("tls_mismatch") || code == QLatin1String("tls_untrusted")) {
+  if (code == QLatin1String("tls_expired")) {
+    f.kind = LoginFailure::Kind::Expired;  // 무시 · 새로 고정할 수 없다(결정 M)
+  } else if (code == QLatin1String("tls_mismatch") || code == QLatin1String("tls_untrusted")) {
     f.kind = LoginFailure::Kind::Fingerprint;
   } else if (code == QLatin1String("account_locked") || code == QLatin1String("locked") || http_status == 423) {
     f.kind = LoginFailure::Kind::Locked;
@@ -39,6 +41,8 @@ LoginFailure classifyFailure(int http_status, const QString& code, const QString
              http_status == 401) {
     f.kind = LoginFailure::Kind::BadCredentials;
     if (const json* r = detail(body, "remaining"); r && r->is_number_integer()) f.remaining = r->get<int>();
+  } else if (http_status == 0 && (code == QLatin1String("network") || code == QLatin1String("timeout"))) {
+    f.kind = LoginFailure::Kind::Unreachable;
   } else {
     f.kind = LoginFailure::Kind::Other;
   }

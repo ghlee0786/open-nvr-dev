@@ -3,6 +3,7 @@
 #include <httplib.h>
 
 #include <asio.hpp>
+#include <asio/ssl.hpp>
 
 #include <chrono>
 #include <condition_variable>
@@ -59,6 +60,11 @@ Reply http(uint16_t port, const std::string& method, const std::string& path, co
 
 bool waitUntil(const std::function<bool()>& pred, std::chrono::milliseconds timeout);
 
+// 127.0.0.1:port 가 TCP 연결을 받는가(수신 소켓이 있는가)
+bool listening(uint16_t port);
+// 프로세스 pid 가 연 TCP 수신 소켓의 포트(IPv4 · IPv6, 정렬 · 중복 없음)
+std::vector<uint16_t> listeningPorts(int pid);
+
 // nvr-server 자식 프로세스. dir 아래에 nvr-server.json · data · logs · server.out 을 둔다.
 // 비밀번호 반복 수는 1000 으로 줄이고, 키 저장소는 testKeyStoreConfig(), 주소는 127.0.0.1 · 포트(api_port · media_port ·
 // peer_port)는 allocatePort 로 받는다. 개발 판은 --data-dir <dir>/data 로도 데이터 폴더를 준다(판의 기본 데이터 폴더를 쓰지 않는다).
@@ -69,10 +75,12 @@ class ServerProcess {
   explicit ServerProcess(fs::path dir, const json& extra = json::object());
   ~ServerProcess();
 
-  // 띄우고 REST 가 답할 때까지(60초) 기다린다. 못 뜨면 server.out 을 담아 std::runtime_error.
+  // 띄우고 REST 가 답할 때까지(60초) 기다린다(증인 — cluster.role=witness — 은 REST 가 없어 노드 간 포트가 열릴 때까지).
+  // 못 뜨면 server.out 을 담아 std::runtime_error.
   void start();
   void kill();
   bool running();
+  int pid() const { return proc_->pid(); }
 
   uint16_t apiPort() const { return api_port_; }
   uint16_t mediaPort() const { return media_port_; }
@@ -84,6 +92,9 @@ class ServerProcess {
   // <log.dir>/nvr-server.jsonl 의 JSON 줄
   std::vector<json> logLines() const;
   std::string output() const;
+  // 같은 설정 · 데이터 폴더로 nvr-server 를 한 번 돌린다(--import-node-cert · --print-routes 등). 출력은 <dir>/<out_name>.
+  // 종료 코드(시간 초과면 -1).
+  int command(const std::vector<std::string>& args, const std::string& out_name);
 
  private:
   // --config(· 개발 판의 --data-dir) — start 와 --import-cert 가 같은 데이터 폴더를 보게 한곳에서 만든다.
@@ -91,10 +102,12 @@ class ServerProcess {
 
   fs::path dir_;
   uint16_t api_port_, media_port_, peer_port_;
+  bool witness_ = false;  // cluster.role=witness — 노드 간 포트 하나만 연다
   std::unique_ptr<nvr::test::Process> proc_;
 };
 
-// Media 프로토콜 클라이언트 — 받은 메시지를 Decoder 로 잘라 쌓는다.
+// Media 프로토콜 클라이언트(TLS — testCert 를 믿는다) — 받은 메시지를 Decoder 로 잘라 쌓는다. 스트림은 io 스레드에서만 만진다
+// (ssl::stream 은 읽기 · 쓰기를 두 스레드에서 동시에 부를 수 없다).
 class MediaClient {
  public:
   explicit MediaClient(uint16_t port);
@@ -110,11 +123,15 @@ class MediaClient {
   std::string errorCode(uint32_t stream_id, std::chrono::milliseconds timeout = 10s);
 
  private:
-  void loop();
+  void read();
 
   asio::io_context io_;
-  asio::ip::tcp::socket sock_;
-  std::thread reader_;
+  asio::ssl::context ctx_;
+  asio::ssl::stream<asio::ip::tcp::socket> s_;
+  std::vector<uint8_t> buf_ = std::vector<uint8_t>(64 * 1024);
+  proto::Decoder dec_;
+  asio::executor_work_guard<asio::io_context::executor_type> work_ = asio::make_work_guard(io_);
+  std::thread io_thread_;
   std::mutex mu_;
   std::condition_variable cv_;
   std::deque<proto::Message> q_;

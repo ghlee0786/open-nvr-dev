@@ -492,6 +492,28 @@ TEST_F(AlarmConsoleTest, HandlerSoundAndAlarmMonitor) {
 }
 
 // 알람 모니터는 S3-05 지정(client.ini monitors/alarm_monitor 의 ScreenRef)을 지금 화면 목록에서 찾는다 — 지정 없음 · 빠짐 · 순서 바뀜
+// 알람 화면을 실제로 옮길 화면(alarmScreen)도 같은 판정 — 같은 모델이지만 시리얼이 다르면 옮기지 않는다
+TEST_F(AlarmConsoleTest, AlarmScreenRejectsSameModelWithOtherSerial) {
+  const QString ini = data_dir_ + QStringLiteral("/client-twin.ini");
+  screens_ = [] {
+    monitors::ScreenRef r;
+    r.serial = "REAL";
+    r.name = "TWIN";
+    r.index = 0;
+    r.geometry = QRect(0, 0, 1920, 1080);
+    return std::vector<monitors::ScreenRef>{r};
+  };
+  const auto assign = [&](const char* serial) {
+    QSettings(ini, QSettings::IniFormat)
+        .setValue(QStringLiteral("monitors/alarm_monitor"),
+                  QStringLiteral(R"({"serial":"%1","name":"TWIN","geometry":[0,0,1920,1080]})").arg(QLatin1StringView(serial)));
+  };
+  assign("REAL");
+  EXPECT_EQ(ready(60000, ini)->alarmScreen(), QGuiApplication::screens().first());
+  assign("GONE");
+  EXPECT_EQ(ready(60000, ini)->alarmScreen(), nullptr);
+}
+
 TEST_F(AlarmConsoleTest, AlarmMonitorFromS3Assignment) {
   const QString ini = data_dir_ + QStringLiteral("/client-mon.ini");
   screens_ = threeScreens;
@@ -513,6 +535,16 @@ TEST_F(AlarmConsoleTest, AlarmMonitorFromS3Assignment) {
     EXPECT_FALSE(c->alarmMonitorConnected());
     EXPECT_EQ(find<QPushButton>(c.get(), QStringLiteral("S16-05-mon"))->text(), QStringLiteral("모니터 9"));  // 기억한 번호
     EXPECT_EQ(c->alarmScreen(), nullptr);  // 연결 안 됨 → 주 창 위 팝업
+    EXPECT_EQ(find<QLabel>(c.get(), QStringLiteral("S16-05-label"))->text(), QStringLiteral("알람 모니터 연결 안 됨 · 지금은 주 창 위 팝업"));
+  }
+  {
+    // 같은 모델이지만 시리얼이 다른 모니터 — 연결 안 됨(엉뚱한 화면에 띄우지 않는다)
+    QSettings(ini, QSettings::IniFormat)
+        .setValue(QStringLiteral("monitors/alarm_monitor"),
+                  QStringLiteral(R"({"serial":"GONE","name":"DELL 3","geometry":[3840,0,1920,1080]})"));
+    auto c = ready(60000, ini);
+    EXPECT_TRUE(c->alarmMonitorAssigned());
+    EXPECT_FALSE(c->alarmMonitorConnected());
     EXPECT_EQ(find<QLabel>(c.get(), QStringLiteral("S16-05-label"))->text(), QStringLiteral("알람 모니터 연결 안 됨 · 지금은 주 창 위 팝업"));
   }
   // 연결 순서가 바뀌어도 시리얼로 같은 모니터를 찾는다(SN3 이 이제 첫째)

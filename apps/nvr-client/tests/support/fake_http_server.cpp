@@ -1,11 +1,11 @@
 #include "support/fake_http_server.h"
 
 #include <QHostAddress>
-#include <QTcpServer>
 #include <QTcpSocket>
 #include <QTimer>
 
 #include "support/qt_test_util.h"
+#include "support/test_tls.h"
 
 namespace nvr::client::test {
 
@@ -39,7 +39,7 @@ FakeHttpServer::Response FakeHttpServer::Response::sseStream() {
   return r;
 }
 
-FakeHttpServer::FakeHttpServer(QObject* parent) : QObject(parent), server_(new QTcpServer(this)) {
+FakeHttpServer::FakeHttpServer(QObject* parent) : QObject(parent), server_(new TlsTcpServer(this)) {
   connect(server_, &QTcpServer::newConnection, this, [this] {
     while (QTcpSocket* s = server_->nextPendingConnection()) {
       conns_[s];
@@ -50,6 +50,13 @@ FakeHttpServer::FakeHttpServer(QObject* parent) : QObject(parent), server_(new Q
       });
     }
   });
+  // 실제 서버(sse_hub)처럼 보낼 것이 없어도 2초마다 주석 줄 — 클라이언트의 무수신 감시(5초)가 끊지 않게
+  keepalive_ = new QTimer(this);
+  keepalive_->setInterval(2000);
+  connect(keepalive_, &QTimer::timeout, this, [this] {
+    if (sse_keepalive_) pushSseRaw(": keepalive\n\n");
+  });
+  keepalive_->start();
 }
 
 FakeHttpServer::~FakeHttpServer() { close(); }
@@ -57,8 +64,11 @@ FakeHttpServer::~FakeHttpServer() { close(); }
 bool FakeHttpServer::listen(quint16 port) {
   if (!listenLocal(*server_, port)) return false;
   port_ = server_->serverPort();
+  if (!server_->plain()) trustTestServers();
   return true;
 }
+
+void FakeHttpServer::setPlain() { server_->setPlain(true); }
 
 void FakeHttpServer::close() {
   server_->close();
@@ -75,7 +85,9 @@ bool FakeHttpServer::restart() { return listen(port_); }
 
 bool FakeHttpServer::isListening() const { return server_->isListening(); }
 
-QUrl FakeHttpServer::url() const { return QUrl(QStringLiteral("http://127.0.0.1:%1").arg(port_)); }
+QUrl FakeHttpServer::url() const {
+  return QUrl(QStringLiteral("%1://127.0.0.1:%2").arg(server_->plain() ? QStringLiteral("http") : QStringLiteral("https")).arg(port_));
+}
 
 void FakeHttpServer::route(const QByteArray& method, const QString& path, Handler handler, bool prefix) {
   routes_.prepend({method, path, prefix, std::move(handler)});
@@ -135,6 +147,7 @@ void FakeHttpServer::respond(QTcpSocket* s, const Request& req) {
   if (resp.sse) {
     conns_[s].sse = true;
     out += "Content-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\n\r\n";
+    if (sse_keepalive_) out += "d\r\n: keepalive\n\n\r\n";  // 연결 직후 한 번(13바이트 청크)
     s->write(out);
     return;
   }

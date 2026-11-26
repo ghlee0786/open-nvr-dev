@@ -1,5 +1,7 @@
 // nvr-server [--config <nvr-server.json>] (계약 10). Ctrl+C · SIGTERM 에 정상 종료한다.
-// --gen-cert · --import-cert 는 REST 서버 인증서를 넣고 끝나고, keys <하위 명령> 은 키 관리(PRD R1.5)를 하고 끝난다.
+// --gen-cert · --import-cert 는 REST 서버 인증서를, --import-node-cert 는 노드 간 mTLS 노드 인증서 · 클러스터 CA 를 넣고
+// 끝나고, keys <하위 명령> 은 키 관리(PRD R1.5)를 하고 끝난다. --print-routes 는 구성별 수신 포트 · 라우트 목록(R21.5)을
+// 내고 끝난다.
 // `cluster force-active --reason "…"` 은 이중 장애 비상 수단(PRD R7.2)으로 로컬 nvr.db 에 강제 승격을 남기고 끝난다.
 // --reseal-config 는 설정 MAC 을 다시 봉인하고 끝난다. --set-profile 은 product.profile(무결성 검사 범위, PRD R21.8)을
 // 바꾸고 설정 MAC 을 다시 봉인한 뒤 끝난다.
@@ -37,6 +39,7 @@
 #include "app/doctor.h"
 #include "app/force_active_command.h"
 #include "app/install_audit.h"
+#include "app/crypto_reinit_command.h"
 #include "app/mgmt_ip_command.h"
 #include "app/server.h"
 #include "app/node_keys.h"
@@ -107,7 +110,9 @@ int main(int argc, char** argv) {
   app::ConfigOverrides overrides;
   std::optional<app::CertCommand> cert;
   std::optional<std::string> force_reason;
+  std::optional<std::string> reinit_reason;  // crypto reinit --reason(결정 I)
   bool reseal = false;
+  bool print_routes = false;
   std::optional<nvr::integrity::Profile> set_profile;
   // 하위 명령(--install-service · --uninstall-service · --doctor · keys)과 그 뒤의 인자 — 인자는 그대로 넘긴다
   // (--config 등은 하위 명령 앞에 둔다).
@@ -131,6 +136,11 @@ int main(int argc, char** argv) {
       certCmd();
     else if (a == "--import-cert" && has_value)
       certCmd().import_chain = std::filesystem::path(argv[++i]);
+    else if (a == "--import-node-cert" && has_value) {
+      certCmd().import_chain = std::filesystem::path(argv[++i]);
+      certCmd().node = true;
+    } else if (a == "--cluster-ca" && has_value)
+      certCmd().cluster_ca = std::filesystem::path(argv[++i]);
     else if (a == "--key" && has_value)
       certCmd().import_key = std::filesystem::path(argv[++i]);
     else if (a == "--cn" && has_value)
@@ -141,14 +151,21 @@ int main(int argc, char** argv) {
       certCmd().days = std::atoi(argv[++i]);
     else if (a == "--reseal-config")
       reseal = true;
+    else if (a == "--print-routes")
+      print_routes = true;
     else if (a == "--set-profile" && has_value) {
       set_profile = nvr::integrity::parseProfile(argv[++i]);
       if (!set_profile) bad = true;
     } else if (a == "cluster" && has_value && std::string(argv[i + 1]) == "force-active" && !force_reason) {
       force_reason.emplace();
       ++i;
+    } else if (a == "crypto" && has_value && std::string(argv[i + 1]) == "reinit" && !reinit_reason) {
+      reinit_reason.emplace();
+      ++i;
     } else if (a == "--reason" && has_value && force_reason)
       *force_reason = utf8Arg(argv, ++i);
+    else if (a == "--reason" && has_value && reinit_reason)
+      *reinit_reason = utf8Arg(argv, ++i);
     else if (a == "--install-service" || a == "--uninstall-service" || a == "--doctor" || a == "keys" ||
                a == "admin" || a == "--audit-event") {
       verb = a;
@@ -158,12 +175,14 @@ int main(int argc, char** argv) {
       bad = true;
   }
   if (bad || int{reseal} + int{cert.has_value()} + int{set_profile.has_value()} + int{!verb.empty()} +
-                 int{force_reason.has_value()} >
+                 int{force_reason.has_value()} + int{reinit_reason.has_value()} + int{print_routes} >
                  1) {
     std::cerr << "usage: nvr-server [--config <nvr-server.json>]"
               << (ed.isDev() ? " [--data-dir <dir>] [--instance <이름>] [--port-base <n>]" : "") << "\n"
               << "       nvr-server [--config <nvr-server.json>] --gen-cert [--cn <이름>] [--san <이름>]... [--days <일>]\n"
                  "       nvr-server [--config <nvr-server.json>] --import-cert <chain.pem> [--key <key.pem>]\n"
+                 "       nvr-server [--config <nvr-server.json>] --import-node-cert <chain.pem> --key <key.pem> --cluster-ca <ca.pem>\n"
+                 "       nvr-server [--config <nvr-server.json>] --print-routes\n"
                  "       nvr-server [--config <nvr-server.json>] --reseal-config\n"
                  "       nvr-server [--config <nvr-server.json>] --set-profile standard|certified\n"
                  "       nvr-server [--config <nvr-server.json>] keys <init|rotate-kek|rotate-kwk|escrow-export|backup|restore> …\n"
@@ -171,6 +190,7 @@ int main(int argc, char** argv) {
                  "       nvr-server [--config <nvr-server.json>] admin netfilter off\n"
                  "       nvr-server [--config <nvr-server.json>] admin mgmt-ip list | add <ip> [--label <이름>] [--kind admin|readonly] | remove <ip>\n"
                  "       nvr-server [--config <nvr-server.json>] cluster force-active --reason <사유>\n"
+                 "       nvr-server [--config <nvr-server.json>] crypto reinit --reason <사유>\n"
                  "       nvr-server [--config <nvr-server.json>] --audit-event system.uninstall|system.reinstall [--reason <글>]\n"
               << (ed.isDev() ? "" : "       nvr-server [--config <nvr-server.json>] --install-service | --uninstall-service\n")
               << "       nvr-server --validate-setup <값 JSON> --out <결과 JSON>\n"
@@ -194,6 +214,12 @@ int main(int argc, char** argv) {
   // 성공 경로는 KEK 가 필요 없다 — 감사는 강제 요청을 적용하는 서버가 남긴다(cluster/force_active.h).
   if (force_reason) {
     const int rc = app::runForceActiveCommand(cfg, *force_reason);
+    nvr::log::get()->flush();
+    return rc;
+  }
+  // 도는 서버의 모듈이 ERROR 일 때 쓴다 — 이 프로세스는 요청만 남긴다(감사는 적용한 서버가, 거부는 이 명령이).
+  if (reinit_reason) {
+    const int rc = app::runCryptoReinitCommand(cfg, *reinit_reason);
     nvr::log::get()->flush();
     return rc;
   }
@@ -271,8 +297,13 @@ int main(int argc, char** argv) {
 #endif
   std::signal(SIGINT, onSignal);
   std::signal(SIGTERM, onSignal);
+#ifndef _WIN32
+  // 상대가 끊은 TLS 연결에 close_notify 를 쓰면(OpenSSL 은 MSG_NOSIGNAL 없이 write) SIGPIPE 로 프로세스가 죽는다 — 끊김은
+  // 쓰기 오류로만 받는다(노드 간 · 증인 연결).
+  std::signal(SIGPIPE, SIG_IGN);
+#endif
   try {
-    return app::runServer(cfg, g_stop);
+    return app::runServer(cfg, g_stop, print_routes ? &std::cout : nullptr);
   } catch (const std::exception& e) {
     nvr::log::json({{"level", "critical"}, {"event", "server.failed"}, {"error", e.what()}});
     return finish(1);

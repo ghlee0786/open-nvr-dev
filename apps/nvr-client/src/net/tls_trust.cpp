@@ -84,6 +84,7 @@ void TlsTrust::trust(const QString& host_port, const QString& fingerprint) {
     f.write(toBytes(j));
     f.commit();
   }
+  untrusted_.remove(host_port.toLower());
   if (last_untrusted_ && last_untrusted_->host_port == host_port.toLower()) last_untrusted_.reset();
 }
 
@@ -92,24 +93,42 @@ std::optional<TlsTrust::Untrusted> TlsTrust::lastUntrusted() const {
   return last_untrusted_;
 }
 
+QString TlsTrust::untrustedFingerprint(const QString& host_port) const {
+  QMutexLocker lock(&mu_);
+  return untrusted_.value(host_port.toLower());
+}
+
 void TlsTrust::reset() {
   QMutexLocker lock(&mu_);
   ca_.clear();
   global_pin_.clear();
   known_path_.clear();
   known_.clear();
-  media_tls_.clear();
+  media_rest_.clear();
   last_untrusted_.reset();
+  untrusted_.clear();
 }
 
-void TlsTrust::setMediaTls(const QString& host, quint16 port, bool tls) {
-  QMutexLocker lock(&mu_);
-  media_tls_.insert(hostPort(host, port), tls);
+bool TlsTrust::onlyUntrustedIssuer(const QList<QSslError>& errors) {
+  for (const QSslError& e : errors) switch (e.error()) {
+      case QSslError::SelfSignedCertificate:
+      case QSslError::SelfSignedCertificateInChain:
+      case QSslError::UnableToGetIssuerCertificate:
+      case QSslError::UnableToGetLocalIssuerCertificate:
+      case QSslError::UnableToVerifyFirstCertificate:
+      case QSslError::CertificateUntrusted: break;
+      default: return false;
+    }
+  return true;
 }
 
-bool TlsTrust::mediaTls(const QString& host, quint16 port) const {
+void TlsTrust::setMediaRest(const QString& host, quint16 port, const QString& rest_host_port) {
+  const QString hp = hostPort(host, port), rest = rest_host_port.toLower();
   QMutexLocker lock(&mu_);
-  return media_tls_.value(hostPort(host, port), false);
+  if (rest.section(QLatin1Char(':'), 0, -2) == host.toLower())
+    media_rest_.insert(hp, rest);
+  else
+    media_rest_.remove(hp);
 }
 
 QSslConfiguration TlsTrust::configuration() const {
@@ -120,25 +139,60 @@ QSslConfiguration TlsTrust::configuration() const {
   return c;
 }
 
-QString TlsTrust::pinFor(const QString& host_port) {
+TlsTrust::Pin TlsTrust::pinFor(const QString& host_port, Use use) {
   QMutexLocker lock(&mu_);
   loadKnown();
-  const QString pin = known_.value(host_port);
-  return pin.isEmpty() ? global_pin_ : pin;
+  if (const QString pin = known_.value(host_port); !pin.isEmpty()) return {pin, false};
+  if (use == Use::Media)
+    if (const QString pin = known_.value(media_rest_.value(host_port)); !pin.isEmpty()) return {pin, true};
+  return {global_pin_, false};
 }
 
-bool TlsTrust::acceptErrors(const QSslCertificate& peer, const QString& host_port, const QList<QSslError>&) {
-  const QString pin = pinFor(host_port);
+bool TlsTrust::hasValidityError(const QList<QSslError>& errors) {
+  return std::any_of(errors.begin(), errors.end(), [](const QSslError& e) {
+    return e.error() == QSslError::CertificateExpired || e.error() == QSslError::CertificateNotYetValid;
+  });
+}
+
+QString TlsTrust::lastErrorCode(const QString& host_port) const {
+  QMutexLocker lock(&mu_);
+  return error_code_.value(host_port.toLower());
+}
+
+// 한 판정(결정 M · PRD R17.4) — REST · SSE · Media 가 같다:
+//   만료 · 아직 유효하지 않음 → 지문이 같아도 거절(tls_expired), 확인(TOFU) 대상으로 올리지 않는다.
+//   고정 지문(자기 지문 · 물려받은 지문 · 전역)이 있으면 지문이 같고 오류가 발급자 모름 계열 · 이름 불일치뿐일 때만 받는다.
+//   고정 지문이 없으면 받지 않는다. 체인은 CA 파일 · OS 저장소로 검증되는데 이름만 다르면 tls_name 으로 거절하고 확인 대상으로
+//   올리지 않는다(CA 방식은 이름 + 체인 — 확인해 고정하면 그 뒤로 이름을 보지 않게 되므로). 그 밖(발급자 모름)은 확인 대상(TOFU).
+bool TlsTrust::acceptErrors(const QSslCertificate& peer, const QString& host_port, const QList<QSslError>& errors, Use use) {
+  const Pin pin = pinFor(host_port, use);
   const QString fp = fingerprintOf(peer);
-  if (!pin.isEmpty()) return normalized(fp) == pin;
+  const auto fail = [&](const char* code) {
+    QMutexLocker lock(&mu_);
+    error_code_.insert(host_port, QString::fromLatin1(code));
+    return false;
+  };
+  if (hasValidityError(errors)) return fail("tls_expired");
+  if (!pin.fingerprint.isEmpty()) {
+    QList<QSslError> rest;
+    for (const QSslError& e : errors)
+      if (e.error() != QSslError::HostNameMismatch) rest << e;
+    if (normalized(fp) == pin.fingerprint && onlyUntrustedIssuer(rest)) return true;
+    return fail("tls_mismatch");
+  }
+  const bool chain_ok = std::none_of(errors.begin(), errors.end(), [](const QSslError& e) { return onlyUntrustedIssuer({e}); });
+  const bool name_bad = std::any_of(errors.begin(), errors.end(), [](const QSslError& e) { return e.error() == QSslError::HostNameMismatch; });
+  if (chain_ok && name_bad) return fail("tls_name");
   // 고정된 지문이 없는 서버 — 사용자가 확인할 수 있도록 남긴다(TOFU).
   QMutexLocker lock(&mu_);
+  error_code_.insert(host_port, QStringLiteral("tls_untrusted"));
   last_untrusted_ = Untrusted{host_port, fp};
+  untrusted_.insert(host_port, fp);
   return false;
 }
 
-bool TlsTrust::checkPinned(const QSslCertificate& peer, const QString& host_port, QString* error) {
-  const QString pin = pinFor(host_port);
+bool TlsTrust::checkPinned(const QSslCertificate& peer, const QString& host_port, QString* error, Use use) {
+  const QString pin = pinFor(host_port, use).fingerprint;
   if (pin.isEmpty() || normalized(fingerprintOf(peer)) == pin) return true;
   *error = QStringLiteral("tls_mismatch");
   return false;
@@ -149,13 +203,13 @@ void TlsTrust::attach(QNetworkReply* reply) {
   const QString hp = hostPort(reply->url().host(), static_cast<quint16>(reply->url().port(443)));
   QObject::connect(reply, &QNetworkReply::sslErrors, reply, [this, reply, hp](const QList<QSslError>& errors) {
     const QSslCertificate peer = reply->sslConfiguration().peerCertificate();
-    if (acceptErrors(peer, hp, errors)) return reply->ignoreSslErrors();
-    reply->setProperty(kErrorProp, pinFor(hp).isEmpty() ? QStringLiteral("tls_untrusted") : QStringLiteral("tls_mismatch"));
+    if (acceptErrors(peer, hp, errors, Use::Rest)) return reply->ignoreSslErrors();
+    reply->setProperty(kErrorProp, lastErrorCode(hp));
   });
   // CA 로 검증된 연결도 고정 지문과 다르면 끊는다(sslErrors 가 오지 않는 경우).
   QObject::connect(reply, &QNetworkReply::encrypted, reply, [this, reply, hp] {
     QString error;
-    if (checkPinned(reply->sslConfiguration().peerCertificate(), hp, &error)) return;
+    if (checkPinned(reply->sslConfiguration().peerCertificate(), hp, &error, Use::Rest)) return;
     reply->setProperty(kErrorProp, error);
     reply->abort();
   });
@@ -166,11 +220,11 @@ QString TlsTrust::tlsErrorOf(const QNetworkReply* reply) { return reply->propert
 void TlsTrust::attach(QSslSocket* socket, const QString& host_port, std::function<void(bool)> encrypted) {
   socket->setSslConfiguration(configuration());
   QObject::connect(socket, &QSslSocket::sslErrors, socket, [this, socket, host_port](const QList<QSslError>& errors) {
-    if (acceptErrors(socket->peerCertificate(), host_port, errors)) socket->ignoreSslErrors();
+    if (acceptErrors(socket->peerCertificate(), host_port, errors, Use::Media)) socket->ignoreSslErrors();
   });
   QObject::connect(socket, &QSslSocket::encrypted, socket, [this, socket, host_port, encrypted = std::move(encrypted)] {
     QString error;
-    encrypted(checkPinned(socket->peerCertificate(), host_port, &error));
+    encrypted(checkPinned(socket->peerCertificate(), host_port, &error, Use::Media));
   });
 }
 

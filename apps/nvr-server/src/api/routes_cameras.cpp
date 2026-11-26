@@ -10,6 +10,8 @@
 #include "db/repos.h"
 #include "ingest/audio_policy.h"
 #include "ingest/camera_session_manager.h"
+#include "ingest/session_budget.h"
+#include "onvif/camera_scope.h"
 
 namespace nvr::server::api {
 
@@ -40,6 +42,55 @@ std::optional<ingest::CameraFieldError> checkCamera(const RouteContext& d, dto::
   return ingest::checkCameraTransport(c, d.config && d.config->product.profile == "certified");
 }
 
+// 카메라 검색 범위(R15): host 와 ONVIF 장치 주소(onvif_url, 없으면 host:http_port)가 settings.camera_subnets 안이어야 한다.
+// 범위 밖 · 루프백 · 링크 로컬 · 허용 밖 포트면 까닭.
+std::optional<std::string> checkCameraScope(const RouteContext& d, const dto::Camera& c) {
+  if (!d.camera_scope) return std::nullopt;
+  if (auto why = d.camera_scope->check(c.host, c.onvif_url.empty() ? c.http_port : 0)) return why;
+  if (!c.onvif_url.empty()) return d.camera_scope->checkUrl(c.onvif_url);
+  return std::nullopt;
+}
+
+// 자격 증명을 보낼 곳(host · onvif_url · http_port)이 바뀌었다 — 저장된 비밀번호를 폐기한다(R15).
+bool addressChanged(const dto::Camera& a, const dto::Camera& b) {
+  return a.host != b.host || a.onvif_url != b.onvif_url || a.http_port != b.http_port;
+}
+
+// 자격 증명 허용 목록(credential_hosts)을 검사 · 정규화하고, 바뀌면 재인증(current_password)과 카메라 대역 검사를 지나야 한다
+// (사용자 결정 U-006 · R15). 막으면 응답을 보내고 false.
+bool checkCredentialHosts(const RouteContext& d, const Request& req, Response& res, const auth::Principal& p, const json& in,
+                          const dto::Camera* old, dto::Camera& c) {
+  if (auto e = ingest::normalizeCredentialHosts(c)) {
+    sendError(res, 400, e->code, e->message);
+    return false;
+  }
+  if ((old ? old->credential_hosts : std::vector<std::string>{}) == c.credential_hosts) return true;
+  const auto check = d.auth->unlock(ApiServer::bearerToken(req), in.value("current_password", ""));
+  if (!check) {
+    auth::AuditEvent e;
+    e.action = "camera.credential_hosts";
+    e.category = "config";
+    e.target = c.id;
+    e.result = "denied";
+    e.reason = check.error.empty() ? "reauth_required" : check.error;
+    e.user_id = p.user_id;
+    e.username = p.username;
+    e.ip = req.remote_addr;
+    d.audit->write(e);
+    if (check.error == "account_locked") sendError(res, 423, "account_locked", "계정이 잠겼다", check.details);
+    else if (check.error == "rate_limited") sendError(res, 429, "rate_limited", "잠시 뒤 다시 시도한다", check.details);
+    else sendError(res, 401, "reauth_required", "credential_hosts 를 바꾸려면 current_password 가 필요하다", {{"reason", "password"}});
+    return false;
+  }
+  if (d.camera_scope)
+    for (const auto& h : c.credential_hosts)
+      if (auto why = d.camera_scope->check(h, 0)) {
+        sendError(res, 400, "out_of_camera_subnet", "credential_hosts: " + *why, {{"host", h}});
+        return false;
+      }
+  return true;
+}
+
 json cameraOut(const RouteContext& d, dto::Camera c, uint32_t perms) {
   c.password.clear();
   c.effective_perms = perms;
@@ -67,16 +118,57 @@ std::optional<std::vector<uint8_t>> sealPassword(const RouteContext& d, const dt
 
 // 카메라를 저장하고 보안 필드 변경을 감사한다. 오디오 정책이 바뀌면 AUDIO 실효 권한이 바뀌므로 같은 트랜잭션에서
 // perm_epoch 를 올리고 커밋 뒤 접속 중인 사용자를 다시 평가하게 한다(R8.8 · R8.10).
+// 비밀번호를 바꾸거나, 주소가 바뀌었는데 새 비밀번호가 없어 저장된 password_enc 를 지우면 camera.credential 을 남긴다(R15 — 새 호스트로
+// 옛 자격 증명이 나가지 않게).
 void saveCamera(const RouteContext& d, const auth::Principal& p, const Request& req, const dto::Camera* old,
                 const dto::Camera& c) {
   auto audits = ingest::cameraSecurityAudits(old, c);
+  if (const auto before = old ? old->credential_hosts : std::vector<std::string>{}; before != c.credential_hosts) {
+    auth::AuditEvent e;  // 허용 목록 — 호스트만, 비밀 없음(사용자 결정 U-006)
+    e.action = "camera.credential_hosts";
+    e.category = "config";
+    e.target = c.id;
+    e.detail = {{"before", before}, {"after", c.credential_hosts}};
+    audits.push_back(std::move(e));
+  }
   const bool perms_changed = ingest::changesPermissions(audits);
+  const bool drop_password = old && c.password.empty() && addressChanged(*old, c);
+  if (drop_password) {
+    auth::AuditEvent e;
+    e.action = "camera.credential";
+    e.category = "config";
+    e.target = c.id;
+    e.reason = "address_changed";
+    e.detail = {{"before", {{"host", old->host}, {"onvif_url", old->onvif_url}, {"http_port", old->http_port}}},
+                {"after", {{"host", c.host}, {"onvif_url", c.onvif_url}, {"http_port", c.http_port}}},
+                {"password", "cleared"}};
+    audits.push_back(std::move(e));
+  } else if (old && !c.password.empty()) {
+    auth::AuditEvent e;
+    e.action = "camera.credential";
+    e.category = "config";
+    e.target = c.id;
+    e.reason = "password_changed";
+    e.detail = {{"password", "changed"}};
+    audits.push_back(std::move(e));
+  }
   d.db->transaction([&](db::Database&) {
-    db::CameraRepo(*d.db).put(c, sealPassword(d, c));
+    db::CameraRepo repo(*d.db);
+    repo.put(c, sealPassword(d, c));
+    if (drop_password) repo.updateFields(c.id, {{"password_enc", nullptr}});
     if (perms_changed) d.auth->bumpPermEpoch();
   });
   ingest::writeCameraSecurityAudits(*d.audit, std::move(audits), p.user_id, p.username, req.remote_addr);
   if (perms_changed) d.auth->notifyPrincipalChanged(d.auth->activeUsers());
+}
+
+// 카메라 세션 예산(R20.2)을 넘는 녹화 설정이면 409 session_budget 을 보내고 true.
+bool refuseSessionBudget(Response& res, const dto::Camera& before, const dto::Camera& after) {
+  const auto over = ingest::checkSessionBudget(before, after);
+  if (!over) return false;
+  sendError(res, 409, "session_budget", "카메라 세션 예산을 넘는 녹화 설정이다(녹화 + 이중 녹화 + 전이 예비 1)",
+            {{"max_sessions", over->max_sessions}, {"needed", over->needed}});
+  return true;
 }
 
 }  // namespace
@@ -99,7 +191,8 @@ void registerCameraRoutes(ApiServer& api, RouteContext& d) {
 
   api.route("POST", "/api/v1/cameras", "camera.manage",
             [&d](const Request& req, Response& res, const auth::Principal& p) {
-              auto c = body(req).get<dto::Camera>();
+              const json in = body(req);
+              auto c = in.get<dto::Camera>();
               if (c.id.empty()) {
                 c.id = newId();
               } else if (auto u = nvr::Uuid::parse(c.id)) {
@@ -108,8 +201,13 @@ void registerCameraRoutes(ApiServer& api, RouteContext& d) {
                 return sendError(res, 400, "bad_request", "id 는 UUID 여야 한다");
               }
               if (auto e = checkCamera(d, c)) return sendError(res, 400, e->code, e->message);
+              if (auto why = checkCameraScope(d, c))
+                return sendError(res, 400, "out_of_camera_subnet", *why, {{"host", c.host}});
+              if (!checkCredentialHosts(d, req, res, p, in, nullptr, c)) return;
+              if (auto e = ingest::checkCameraUriHosts(c)) return sendError(res, 400, e->code, e->message);
               db::CameraRepo repo(*d.db);
               if (repo.get(c.id)) return sendError(res, 409, "conflict", "이미 있는 카메라 id 다");
+              if (refuseSessionBudget(res, dto::Camera{}, c)) return;
               saveCamera(d, p, req, nullptr, c);
               auditWrite(d, p, req, "camera.create", c.id, c.name);
               sendJson(res, 201, cameraOut(d, *repo.get(c.id), d.perms->cameraPerms(p, c.id)));
@@ -120,9 +218,60 @@ void registerCameraRoutes(ApiServer& api, RouteContext& d) {
               db::CameraRepo repo(*d.db);
               auto old = repo.get(req.path_params.at("id"));
               if (!old) return sendError(res, 404, "not_found", "카메라가 없다");
-              auto c = merged(*old, body(req));
+              const json patch = body(req);
+              auto c = merged(*old, patch);
               c.id = old->id;
+              if (!checkCredentialHosts(d, req, res, p, patch, &*old, c)) return;
+              // host 만 바꾸면(클라이언트는 host 만 보낸다) 옛 host 를 가리키던 주소가 남아 새 비밀번호가 옛 호스트로 간다(R15 ④) —
+              // 본문에 없는 onvif_url · services · media_profiles 의 옛 host 를 새 host 로 바꾸고 RTSP 캐시를 비운다.
+              if (c.host != old->host) {
+                if (!patch.contains("onvif_url")) c.onvif_url = ingest::replaceCameraHost(c.onvif_url, old->host, c.host);
+                if (!patch.contains("services") && c.services.is_object())
+                  for (auto& [k, v] : c.services.items())
+                    if (v.is_string()) v = ingest::replaceCameraHost(v.get<std::string>(), old->host, c.host);
+                if (!patch.contains("media_profiles"))
+                  for (auto& m : c.media_profiles) {
+                    m.rtsp_uri = ingest::replaceCameraHost(m.rtsp_uri, old->host, c.host);
+                    m.snapshot_uri = ingest::replaceCameraHost(m.snapshot_uri, old->host, c.host);
+                  }
+                if (!patch.contains("rtsp_cache")) c.rtsp_cache = json::object();
+                // 옛 host 도 새 host 도 아닌 곳(옛 NAT 행)을 가리키던 ONVIF 주소는 쓸 수 없다 — 비워 다음 조사가 채운다. 녹화 주소
+                // (rtsp_uri)는 같은 요청에서 고쳐야 받는다(보안 재리뷰 ③ — host 만 바꾸는 고칠 길이 400 으로 막히지 않게).
+                if (!patch.contains("onvif_url") && !c.onvif_url.empty() &&
+                    !ingest::credentialHostAllowed(c.onvif_url, c.host, c.credential_hosts))
+                  c.onvif_url.clear();
+                if (!patch.contains("services") && c.services.is_object())
+                  for (auto it = c.services.begin(); it != c.services.end();)
+                    it = it->is_string() && !ingest::credentialHostAllowed(it->get<std::string>(), c.host, c.credential_hosts)
+                             ? c.services.erase(it)
+                             : std::next(it);
+              }
               if (auto e = checkCamera(d, c)) return sendError(res, 400, e->code, e->message);
+              // 자격 증명이 갈 주소는 카메라 host 와 같아야 한다(결정 P(1)). 바꾸지 않은 옛 행(NAT 카메라 등)은 이름 변경 같은 다른
+              // 고침을 막지 않는다 — 그 주소로는 수집 · 조사가 자격 증명을 보내지 않는다.
+              if (addressChanged(*old, c))
+                if (auto why = checkCameraScope(d, c))
+                  return sendError(res, 400, "out_of_camera_subnet", *why, {{"host", c.host}});
+              if (addressChanged(*old, c) || json(old->media_profiles) != json(c.media_profiles) || old->services != c.services ||
+                  old->credential_hosts != c.credential_hosts)
+                if (auto e = ingest::checkCameraUriHosts(c)) return sendError(res, 400, e->code, e->message);
+              // 관리자가 장치 지문 불일치를 확인했다(교체로 처리) — 저장된 장치 지문을 비워 다음 조사가 새 장치의 값을 배운다.
+              if (old->identity_state == "device_mismatch" && c.identity_state == "ok") {
+                const std::pair<const char*, std::string dto::Camera::*> fingerprint[] = {
+                    {"endpoint_ref", &dto::Camera::endpoint_ref},
+                    {"mac", &dto::Camera::mac},
+                    {"serial", &dto::Camera::serial},
+                    {"hardware_id", &dto::Camera::hardware_id}};
+                for (const auto& [key, field] : fingerprint)
+                  if (!patch.contains(key)) c.*field = "";
+              }
+              // TLS 지문 · 신뢰 규칙을 고치면 지문 불일치가 풀린다(R3.3 — 풀지 않으면 자격 증명을 보내지 못해 다시 붙지 못한다).
+              // 장치 지문은 남겨 다음 조사가 다시 대조한다.
+              if (old->identity_state == "mismatch" && !patch.contains("identity_state") &&
+                  (old->tls_trust != c.tls_trust || old->tls_fingerprint != c.tls_fingerprint || old->tls_ca_pem != c.tls_ca_pem))
+                c.identity_state = "ok";
+              // 카메라 전체 저장으로도 이중 녹화 · 관리자 한도를 바꿀 수 있다 — 녹화 설정 저장과 같은 예산 검사
+              if (refuseSessionBudget(res, *old, c)) return;
               saveCamera(d, p, req, &*old, c);
               auditWrite(d, p, req, "camera.update", c.id, c.password.empty() ? "" : "password");
               sendJson(res, 200, cameraOut(d, *repo.get(c.id), d.perms->cameraPerms(p, c.id)));
@@ -152,6 +301,9 @@ void registerCameraRoutes(ApiServer& api, RouteContext& d) {
               if (!c) return sendError(res, 404, "not_found", "카메라가 없다");
               auto rec = merged(c->recording, body(req));
               if (auto e = checkRecording(rec)) return sendError(res, 400, "bad_request", *e);
+              dto::Camera after = *c;
+              after.recording = rec;
+              if (refuseSessionBudget(res, *c, after)) return;
               repo.updateFields(c->id, {{"recording", rec}});
               auditWrite(d, p, req, "camera.recording", c->id, json(rec).dump());
               sendJson(res, 200, rec);

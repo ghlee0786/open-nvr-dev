@@ -4,7 +4,13 @@
 // 장애 조치: REST 연결 실패 · SSE 끊김 · reportConnectionLost · 503 not_active 이면 Reconnecting 으로 가서
 // 노드를 차례로(role active 먼저, 그다음 목록 순, 처음 로그인 후보는 그 뒤) 같은 자격 증명으로 다시 로그인한다.
 // 한 바퀴가 다 실패하면 1→2→5초(그 뒤 5초) 쉬고 다시 돈다. 로그인 화면으로 떨어지지 않는다 —
-// LoggedOut 으로 가는 것은 logout() 과 서버가 자격 증명 자체를 거절했을 때(401 · 403)뿐이다.
+// LoggedOut 으로 가는 것은 logout() · 서버가 자격 증명 자체를 거절했을 때(401 · 403) · 서버 인증서를 믿지 못할 때뿐이다:
+//   사용자가 누른 로그인은 적은 주소의 tls_* 에서 바로 멈춘다(다른 주소에 같은 비밀번호로 이어 가지 않는다).
+//   장애 조치 · 재로그인 · 기억한 노드(nodes.json)는 믿지 못하는 노드만 건너뛰고 trustFailures() 에 남긴다 — 비밀번호는 믿는
+//   노드(고정 지문 일치, 또는 고정이 없고 CA · 이름 검증 통과)에만 간다. 한 바퀴가 모두 신뢰 실패면 failover_untrusted 로
+//   멈추고, 끊긴 노드가 섞였으면 계속 다시 시도한다.
+// 비밀번호는 https 주소로만 보낸다: scheme 없는 입력은 https, 적은 주소에 평문이 있으면 plain_address 로 거절,
+// 서버가 알렸거나 nodes.json 에 남은 평문 노드는 건너뛴다. 평문 Media 주소는 media_plain 으로 거절한다(PRD 140 · R17.4).
 //
 // 진행 중이던 요청: 연결 실패 · 503 으로 끝난 요청은 그 오류 그대로 바로 끝난다(재시도하지 않는다 —
 // 호출자는 Offline 으로 보고 sessionRestored/onlineChanged 뒤 다시 한다). 401 을 받은 요청은 조용히 다시
@@ -39,6 +45,14 @@ struct MediaEndpoint {
   QString token;
 };
 
+// 로그인하려다 서버 인증서를 믿지 못한 노드 하나(R17.4)
+struct TrustFailure {
+  QString host_port;    // "host:port"
+  QString code;         // tls_untrusted · tls_mismatch · tls_failed
+  QString fingerprint;  // tls_untrusted 면 처음 본 지문(표시용)
+  int64_t at_us = 0;    // 마지막으로 본 시각(벽시계)
+};
+
 class SessionManager : public QObject {
   Q_OBJECT
  public:
@@ -57,6 +71,14 @@ class SessionManager : public QObject {
   QList<nvr::dto::ClusterNode> nodes() const;
   QString activeNodeId() const;
   QUrl activeUrl() const { return url_; }
+  // 마지막 login() 의 주소 · 사용자(비밀번호는 없다)와 차례 — 실패를 보이는 쪽이 "지금" 계정을 알게(로그아웃 뒤에도 남는다).
+  QStringList lastServers() const { return last_servers_; }
+  QString lastUser() const { return last_user_; }
+  quint64 loginSerial() const { return login_serial_; }
+  // 사용자가 누른 로그인이 신뢰 실패로 멈춘 노드(아니면 없음)
+  std::optional<TrustFailure> loginTrustFailure() const { return login_trust_failure_; }
+  // 장애 조치 · 재로그인 · 기억한 노드에서 믿지 못해 건너뛴 노드들(노드 · 코드마다 하나). 나중에 성공해도 지우지 않는다.
+  const QList<TrustFailure>& trustFailures() const { return trust_failures_; }
   bool hasGlobalPermission(const QString& perm) const;
   // GET /api/v1/cameras/{id}/media-endpoint. 서버가 모르면(404 · 405 · 501) 로그인 노드의 media 주소
   // (ClusterNode.media, 없으면 REST 호스트:7081) + token 으로 대신한다.
@@ -64,6 +86,20 @@ class SessionManager : public QObject {
                           std::function<void(std::optional<MediaEndpoint>, ApiError)> done);
   // Media 쪽이 끊김을 알린다 → 장애 조치. reason 은 지금은 쓰지 않는다(화면은 원래 오류로 이유를 보인다).
   void reportConnectionLost(const QString& reason);
+  // 잠긴 세션을 풀었다(LockManager 가 POST /auth/unlock 성공 뒤 부른다) → unlocked()
+  void notifyUnlocked() { emit unlocked(); }
+  // 잠금 덮개가 있는 동안(LockManager 가 알린다)은 저장한 비밀번호로 다시 로그인하지 않는다 — 새 세션은 잠겨 있지 않다(PRD R7.7 ·
+  // R8.6 「잠긴 세션은 잠긴 채로 이어진다」). 끊기면 지금 토큰이 살아 있는지만 확인해 같은 세션을 잇는다.
+  void setLocked(bool locked);
+  bool isLocked() const { return locked_; }
+  // 잠긴 동안 세션이 끝난 것을 알았다(서버가 토큰을 401 로 거절) — 풀 때 입력한 비밀번호로 새로 로그인해야 한다
+  bool sessionEnded() const { return session_ended_; }
+  // 잠긴 동안 세션이 있던 노드에 닿지 못한 채 이만큼 지나면(새 Active 승격) 다른 노드의 401 도 세션 끝의 증거로 센다(시험이 줄인다)
+  void setPromotionGraceMs(int ms) { promotion_grace_ms_ = ms; }
+  // 잠금 풀기 + 새 로그인. done 의 code 가 비면 성공(Online).
+  void unlockWithLogin(const QString& password, std::function<void(ApiError)> done);
+  // 서버가 이 세션을 잠근 것 같다(REST 423 · SSE session · Media session_locked) → lockHinted()
+  void notifyLockHint() { emit lockHinted(); }
 
  signals:
   void stateChanged(nvr::client::net::SessionManager::State state);
@@ -71,19 +107,35 @@ class SessionManager : public QObject {
   void loginFailed(const nvr::client::net::ApiError& error);
   void failedOver(const QString& node_id, const QUrl& url, const QString& notice);
   void sessionRestored();
+  void unlocked();
+  void lockHinted();
+  void sessionEndedChanged();
+  void trustFailuresChanged();
   void sseEvent(const nvr::client::net::SseEvent& ev);
 
  private:
   enum class Purpose { Login, Failover, Refresh };
   void setState(State s);
+  void failLogin(const ApiError& error);
+  void addTrustFailure(const TrustFailure& failure);
+  void recordTrustFailure(const QUrl& url, const QString& code);
   void attempt(Purpose purpose, std::vector<QUrl> candidates, size_t index, ApiError last);
   void onLoginOk(Purpose purpose, const QUrl& url, const nvr::dto::LoginResponse& r);
   void startFailover();
+  // 장애 조치 한 바퀴 — 잠긴 동안이면 로그인 대신 probe
+  void runFailover();
+  // 지금 토큰으로 GET /me — 살아 있는 노드(200 · 423 · 403)면 같은 세션을 잇는다
+  void probe(std::vector<QUrl> candidates, size_t index);
+  void resumeOn(const QUrl& url);
+  void setSessionEnded(bool ended);
+  bool knownActive(const QUrl& url) const;
+  void unlockAttempt(std::vector<QUrl> candidates, size_t index, const QString& password, std::function<void(ApiError)> done, ApiError last);
   std::vector<QUrl> failoverCandidates() const;
   void releaseHeld(std::optional<ApiError> err);
   void clearSession();
   void saveNodes() const;
-  static std::vector<QUrl> loadNodes();
+  // 기억한 노드 — 적은 주소(site) 하나라도 그 목록의 노드일 때만(같은 사이트), 판 표시(version 2) 없는 옛 파일은 버린다(S0 · N5)
+  static std::vector<QUrl> loadNodes(const std::vector<QUrl>& site);
 
   RestClient* rest_;
   RestClient* auth_;  // 로그인 시도 전용 — 401 이 rest_ 의 재로그인 흐름을 다시 건드리지 않도록 따로 둔다
@@ -96,7 +148,18 @@ class SessionManager : public QObject {
   QUrl url_;
   quint64 gen_ = 0;  // login · logout 마다 올려 늦게 도착한 응답을 버린다
   int rounds_ = 0;
+  QStringList last_servers_;
+  QString last_user_;
+  quint64 login_serial_ = 0;
+  int promotion_grace_ms_ = 15000;
+  bool ended_by_home_ = false;  // 세션이 끝난 근거가 세션 노드의 401 이다(내 토큰을 서버가 거절함)
+  qint64 home_lost_ms_ = 0;  // 잠긴 동안 세션이 있던 노드(url_)에 처음 닿지 못한 때(steady), 0 = 닿음
+  int probe_401_ = 0, probe_reached_ = 0;  // 잠긴 동안 확인 한 바퀴에서 401 · 닿은(답한) 노드 수
+  int round_trust_ = 0, round_other_ = 0;  // 장애 조치 한 바퀴의 신뢰 실패 · 그 밖의 실패 수
+  std::optional<TrustFailure> login_trust_failure_;
+  QList<TrustFailure> trust_failures_;
   bool refreshing_ = false;
+  bool locked_ = false, session_ended_ = false;
   std::vector<RestClient::Resume> held_;
 };
 

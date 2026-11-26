@@ -9,14 +9,18 @@
 #include <QElapsedTimer>
 #include <QLabel>
 #include <QMenu>
+#include <QPushButton>
 #include <QSignalSpy>
 #include <QStatusBar>
 #include <QTabBar>
 #include <QTest>
 #include <QToolButton>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <gtest/gtest.h>
 
 #include "actions/action_registry.h"
+#include "actions/command_palette.h"
 #include "app/app_controller.h"
 #include "app/app_live_source.h"
 #include "app/login_dialog.h"
@@ -27,6 +31,7 @@
 #include "layout/layout_model.h"
 #include "layout/layout_sync.h"
 #include "net/session_manager.h"
+#include "net/tls_trust.h"
 #include "screens/screen_host.h"
 #include "support/fake_http_server.h"
 #include "support/fake_media_server.h"
@@ -243,9 +248,9 @@ TEST_F(AppTest, EndToEndLiveLayoutAndFailover) {
   ASSERT_TRUE(waitFor([&] { return store.value("version", 0) == 2 && !app.layoutSync()->dirty(); }, kWaitMs));
   EXPECT_FALSE(app.window()->findChild<QLabel*>(QStringLiteral("statusPending"))->isVisibleTo(app.window()));
 
-  // 지연 오버레이 단축키(Ctrl+Shift+O): 요약 → 자세히 → 끔 → 요약
+  // 지연 오버레이 단축키(Ctrl+Shift+I): 요약 → 자세히 → 끔 → 요약
   for (auto want : {video::OverlayMode::Detail, video::OverlayMode::Off, video::OverlayMode::Summary}) {
-    QTest::keyClick(app.window(), Qt::Key_O, Qt::ControlModifier | Qt::ShiftModifier);
+    QTest::keyClick(app.window(), Qt::Key_I, Qt::ControlModifier | Qt::ShiftModifier);
     EXPECT_EQ(app.overlayMode(), want);
     EXPECT_EQ(app.activeGrid()->overlayMode(), want);
   }
@@ -341,6 +346,78 @@ TEST_F(AppTest, LiveSourceFailureStates) {
   EXPECT_EQ(source.liveCount(), 2);
   delete denied;  // close 없이 지워도 정리된다
   EXPECT_EQ(source.liveCount(), 1);
+}
+
+// 미리 연결 — OPEN_LIVE{prefetch:true} 하나로 열어 두고 open 이 이어받아 play. 안 쓴 것은 버린다
+TEST_F(AppTest, LiveSourcePrefetchIsAdoptedByOpen) {
+  net::SessionManager session;
+  session.login({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return session.state() == State::Online; }, kWaitMs));
+  app::AppLiveSource source(&session);
+  QObject owner;
+
+  source.prefetch({{QStringLiteral("cam1"), QSize(320, 240)}, {QStringLiteral("cam2"), QSize(320, 240)}});
+  EXPECT_EQ(source.liveCount(), 2);
+  ASSERT_TRUE(waitFor([&] { return media_a.receivedOf(MsgType::OpenLive).size() == 2; }, kWaitMs));
+  for (const auto& r : media_a.receivedOf(MsgType::OpenLive)) EXPECT_EQ(r.json.value("prefetch", false), true) << r.json.dump();
+  EXPECT_TRUE(media_a.receivedOf(MsgType::Control).empty());
+
+  // 같은 카메라의 open 이 이어받는다 — 새 OPEN_LIVE 없이 play
+  gridview::LiveHandle* h = source.open(QStringLiteral("cam1"), QSize(320, 240), &owner);
+  ASSERT_NE(h, nullptr);
+  EXPECT_EQ(h->parent(), &owner);
+  ASSERT_TRUE(waitFor([&] { return media_a.receivedOf(MsgType::Control).size() == 1; }, kWaitMs));
+  EXPECT_EQ(media_a.receivedOf(MsgType::Control)[0].json.value("op", ""), "play");
+  EXPECT_EQ(media_a.receivedOf(MsgType::OpenLive).size(), 2u);
+  ASSERT_TRUE(waitFor([&] { return h->status().conn == Conn::Live && h->pipeline()->latency().decoded > 0; }, kWaitMs));
+
+  // 이어받지 않은 cam2 만 버린다
+  source.cancelPrefetch();
+  EXPECT_EQ(source.liveCount(), 1);
+  ASSERT_TRUE(waitFor([&] { return media_a.connectionCount() == 1; }, kWaitMs));
+  EXPECT_EQ(h->status().conn, Conn::Live);
+
+  // 크기가 많이 다르면 같은 연결에서 새 단계로 다시 연다(prefetch 아님)
+  media_a.clearReceived();
+  source.prefetch({{QStringLiteral("cam2"), QSize(160, 120)}});
+  ASSERT_TRUE(waitFor([&] { return media_a.receivedOf(MsgType::OpenLive).size() == 1; }, kWaitMs));
+  ASSERT_NE(source.open(QStringLiteral("cam2"), QSize(640, 480), &owner), nullptr);
+  ASSERT_TRUE(waitFor([&] { return media_a.receivedOf(MsgType::OpenLive).size() == 2; }, kWaitMs));
+  EXPECT_FALSE(media_a.receivedOf(MsgType::OpenLive)[1].json.contains("prefetch"));
+  EXPECT_EQ(media_a.receivedOf(MsgType::Hello).size(), 1u);
+}
+
+// SB8 — 순환이 넘기기 2초 전에 다음 탭을 미리 연결하고, 넘어가면 그 연결을 이어받는다(조립 종단)
+TEST_F(AppTest, RotationPrefetchesNextTabAndAdopts) {
+  store["live"]["rotation"]["enabled"] = true;
+  store["live"]["tabs"] = json::parse(R"([
+    {"id": "t1", "name": "A", "dwell_s": 4, "in_rotation": true, "grid": {"rows": 1, "cols": 1, "cells": [{"r":0,"c":0,"camera":"cam1"}]}},
+    {"id": "t2", "name": "B", "dwell_s": 60, "in_rotation": true, "grid": {"rows": 1, "cols": 1, "cells": [{"r":0,"c":0,"camera":"cam2"}]}}])");
+  AppController app{AppController::Options{}};
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  const auto opens = [&](const char* camera) {
+    std::vector<json> out;
+    for (const auto& r : media_a.receivedOf(MsgType::OpenLive))
+      if (r.json.value("camera", "") == camera) out.push_back(r.json);
+    return out;
+  };
+  ASSERT_TRUE(waitFor([&] { return !opens("cam1").empty(); }, kWaitMs));
+  EXPECT_FALSE(opens("cam1")[0].contains("prefetch"));
+  ASSERT_TRUE(waitFor([&] { return !opens("cam2").empty(); }, kWaitMs));
+  EXPECT_EQ(app.model()->layout().active_tab, "t1");  // 아직 넘어가지 않았다
+  EXPECT_EQ(opens("cam2")[0].value("prefetch", false), true) << opens("cam2")[0].dump();
+  EXPECT_TRUE(media_a.receivedOf(MsgType::Control).empty());
+
+  ASSERT_TRUE(waitFor([&] { return app.model()->layout().active_tab == "t2"; }, kWaitMs));
+  ASSERT_TRUE(waitFor([&] { return displayed(app, 0, 0) > 0; }, kWaitMs));
+  // 가짜 서버는 미리 연결 중에도 프레임을 보내 표시가 먼저 참이 될 수 있다 — play 가 닿을 때까지 기다린다(TLS 라 조금 늦다)
+  ASSERT_TRUE(waitFor([&] { return !media_a.receivedOf(MsgType::Control).empty(); }, kWaitMs));
+  ASSERT_EQ(media_a.receivedOf(MsgType::Control).size(), 1u);
+  EXPECT_EQ(media_a.receivedOf(MsgType::Control)[0].json.value("op", ""), "play");
+  QTest::qWait(1500);  // 크기 재조정(디바운스)과 미리 연결 정리가 지나도
+  EXPECT_EQ(opens("cam2").size(), 1u);  // 다시 열지 않는다
+  EXPECT_EQ(app.liveSource()->liveCount(), 1);
+  EXPECT_EQ(conn(app, 0, 0), Conn::Live);
 }
 
 namespace {
@@ -470,6 +547,26 @@ TEST_F(AppTest, ScreensInstalledAfterLoginBuildMenu) {
 
 // 펼친 메뉴의 단축키 칸 = 레지스트리의 지금 키(사용자 키 · S15 에서 바꾼 키 포함), 범위 밖 동작은 흐리게 · 키는 그대로,
 // 같은 키를 두 범위가 써서 단축키가 떼어져도 키 글자는 남는다. 아이콘을 정한 항목은 아이콘이 있다.
+// S1-01: 주 창 AppBar 에 로그인한 사용자 "admin ▾" — 메뉴는 세션 잠금 · 로그아웃(키맵 동작 그대로). 로그아웃하면 숨는다.
+TEST_F(AppTest, AppBarShowsLoggedInUser) {
+  AppController app(AppController::Options{});
+  auto* user = app.window()->appBar()->findChild<QToolButton*>(QStringLiteral("userMenuButton"));
+  ASSERT_NE(user, nullptr);
+  EXPECT_TRUE(user->isHidden());  // 로그인 전에는 없다
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.screensInstalled(); }, kWaitMs));
+  EXPECT_FALSE(user->isHidden());
+  EXPECT_EQ(user->text(), QStringLiteral("admin"));
+  const QList<QAction*> items = app.window()->appBar()->userMenu()->actions();
+  ASSERT_NE(app.actions()->action(QStringLiteral("app.lock")), nullptr);
+  ASSERT_NE(app.actions()->action(QStringLiteral("alarm.logout")), nullptr);
+  EXPECT_EQ(items, (QList<QAction*>{app.actions()->action(QStringLiteral("app.lock")),
+                                    app.actions()->action(QStringLiteral("alarm.logout"))}));
+
+  app.session()->logout();
+  EXPECT_TRUE(user->isHidden());
+}
+
 TEST_F(AppTest, MenuBarShowsRegistryKeysAndIcons) {
   AppController app(AppController::Options{});
   app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
@@ -514,12 +611,341 @@ TEST_F(AppTest, MenuBarShowsRegistryKeysAndIcons) {
   ASSERT_NE(play, nullptr);
   EXPECT_FALSE(play->isEnabled());
   EXPECT_EQ(keyText(play), native(QKeySequence(Qt::Key_Space)));
-  // PTZ 범위를 함께 켜면 Ctrl+1 은 PTZ 프리셋이 갖고 그리드 1×1 의 단축키는 떼어진다 — 메뉴에는 둘 다 Ctrl+1
+  // PTZ 프리셋 기본 키 = P 다음 숫자
+  EXPECT_EQ(keyText(shownItem(bar, QStringLiteral("카메라"), QStringLiteral("ptz.preset.1"))), native(QKeySequence(Qt::Key_P, Qt::Key_1)));
+  // 사용자가 프리셋을 Ctrl+1 로 바꾸고 PTZ 범위를 함께 켜면 Ctrl+1 은 PTZ 프리셋이 갖고 그리드 1×1 의 단축키는 떼어진다 — 메뉴에는 둘 다 Ctrl+1
+  ASSERT_TRUE(reg->setUserKey(QStringLiteral("ptz.preset.1"), QKeySequence(Qt::CTRL | Qt::Key_1)));
   reg->setActiveScopes({actions::Scope::Grid, actions::Scope::Live, actions::Scope::Ptz});
   ASSERT_TRUE(reg->action(QStringLiteral("grid.layout.1x1"))->shortcut().isEmpty());
   const QString ctrl1 = native(QKeySequence(Qt::CTRL | Qt::Key_1));
   EXPECT_EQ(keyText(shownItem(bar, QStringLiteral("보기"), QStringLiteral("grid.layout.1x1"))), ctrl1);
   EXPECT_EQ(keyText(shownItem(bar, QStringLiteral("카메라"), QStringLiteral("ptz.preset.1"))), ctrl1);
+}
+
+// 저장된 키맵(서버 레이아웃 JSON)이 기본 키가 바뀐 판으로 올라와도 사용자 키가 남는다 — 받기 → 적용 → 다른 키 저장(PUT) → 다시 로그인.
+// 물러난 옛 기본 키는 저장하지 않는 파생 상태다(결정 K) — 겹친 사용자 키를 서버에서 지운 판으로 다시 로그인하면 새 기본 키로 돌아온다.
+TEST_F(AppTest, SavedShortcutsSurviveChangedDefaultsThroughServerLayout) {
+  store["shortcuts"] = {{"tree.search", "Ctrl+Shift+I"}, {"app.palette", "P, 3"}};
+  const auto key = [](AppController& app, const char* id) { return app.actions()->key(QLatin1StringView(id)).toString(QKeySequence::PortableText); };
+  {
+    AppController app(AppController::Options{});
+    app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+    ASSERT_TRUE(waitFor([&] { return key(app, "tree.search") == "Ctrl+Shift+I"; }, kWaitMs));
+    EXPECT_EQ(key(app, "app.palette"), "P, 3");
+    EXPECT_EQ(key(app, "live.latency_overlay"), "Ctrl+Shift+O");
+    EXPECT_EQ(key(app, "ptz.preset.3"), "");
+    EXPECT_EQ(store["shortcuts"].size(), 2u);  // 읽기만으로는 서버 판을 바꾸지 않는다
+    ASSERT_TRUE(app.actions()->setUserKey(QStringLiteral("theme.toggle"), QKeySequence(QStringLiteral("Ctrl+Alt+Y"))));
+    ASSERT_TRUE(waitFor([&] { return store["shortcuts"].value("theme.toggle", "") == "Ctrl+Alt+Y" && !app.layoutSync()->dirty(); }, kWaitMs));
+    EXPECT_EQ(store["shortcuts"].value("tree.search", ""), "Ctrl+Shift+I");
+    EXPECT_EQ(store["shortcuts"].value("app.palette", ""), "P, 3");
+    EXPECT_FALSE(store["shortcuts"].contains("live.latency_overlay"));  // 물러난 키는 사용자 키가 아니다
+    EXPECT_FALSE(store["shortcuts"].contains("ptz.preset.3"));
+    EXPECT_EQ(store["shortcuts"].size(), 3u);
+  }
+  // 다른 PC 에서 tree.search 만 되돌린 판
+  store["shortcuts"].erase("tree.search");
+  store["version"] = store.value("version", 0) + 1;
+  test::tempDataDir();
+  AppController again(AppController::Options{});
+  again.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return key(again, "theme.toggle") == "Ctrl+Alt+Y"; }, kWaitMs));
+  EXPECT_EQ(key(again, "tree.search"), "Ctrl+Shift+F");
+  EXPECT_EQ(key(again, "app.palette"), "P, 3");
+  EXPECT_EQ(key(again, "live.latency_overlay"), "Ctrl+Shift+I");  // 새 기본 키로 돌아왔다
+}
+
+// Esc 는 한 단계씩(S15-03) — 타일 최대화를 먼저 되돌리고, 없으면 전체 화면을 푼다
+TEST_F(AppTest, EscRestoresTileThenLeavesFullScreen) {
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.activeGrid() && app.activeGrid()->tabId() == QLatin1String("t1") && tile(app, 0, 1); }, kWaitMs));
+  ui::MainWindow* w = app.window();
+  app.actions()->action(QStringLiteral("app.fullscreen"))->trigger();
+  ASSERT_TRUE(waitFor([&] { return w->isFullScreen(); }, kWaitMs));
+  w->activateWindow();
+  ASSERT_TRUE(QTest::qWaitForWindowActive(w));
+  app.activeGrid()->selectCell(0, 0, false);
+  app.activeGrid()->maximizeSelected();
+  ASSERT_TRUE(app.activeGrid()->maximizedCell().has_value());
+
+  QTest::keyClick(w, Qt::Key_Escape);
+  EXPECT_FALSE(app.activeGrid()->maximizedCell().has_value());
+  EXPECT_TRUE(w->isFullScreen());
+  QTest::keyClick(w, Qt::Key_Escape);
+  EXPECT_FALSE(w->isFullScreen());
+  EXPECT_TRUE(w->isVisible());
+  QTest::keyClick(w, Qt::Key_Escape);  // 더 풀 것이 없으면 아무 일도 없다
+  EXPECT_FALSE(w->isFullScreen());
+  EXPECT_TRUE(w->isVisible());
+}
+
+// S15-03 앱 전체 Esc — 라이브가 아닌 작업 공간(재생 · 설정)에서도 한 단계씩. 보이지 않는 라이브 타일은 건드리지 않고 전체 화면을 푼다.
+// 설정에서는 목록(settingsNav)에 포커스가 있어도 받지 않은 Esc 가 주 창까지 올라와 처리된다.
+TEST_F(AppTest, EscStepsBackInEveryWorkspace) {
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.activeGrid() && app.activeGrid()->tabId() == QLatin1String("t1") && tile(app, 0, 1); }, kWaitMs));
+  ui::MainWindow* w = app.window();
+  w->activateWindow();
+  ASSERT_TRUE(QTest::qWaitForWindowActive(w));
+  app.activeGrid()->selectCell(0, 0, false);
+  app.activeGrid()->maximizeSelected();
+  const auto fullScreen = [&] {
+    app.actions()->action(QStringLiteral("app.fullscreen"))->trigger();
+    return waitFor([&] { return w->isFullScreen(); }, kWaitMs);
+  };
+  ASSERT_TRUE(fullScreen());
+
+  w->setWorkspace(Workspace::Playback);
+  QTest::keyClick(w, Qt::Key_Escape);
+  EXPECT_FALSE(w->isFullScreen());
+  EXPECT_TRUE(app.activeGrid()->maximizedCell().has_value());  // 숨은 라이브 타일은 그대로
+
+  w->setWorkspace(Workspace::Live);
+  ASSERT_TRUE(fullScreen());
+  QTest::keyClick(w, Qt::Key_Escape);
+  EXPECT_FALSE(app.activeGrid()->maximizedCell().has_value());
+  EXPECT_TRUE(w->isFullScreen());
+
+  w->addSettingsPage(QStringLiteral("fake"), QStringLiteral("가짜"), QStringLiteral("시험"), [] { return new QWidget; });
+  ASSERT_TRUE(w->openSettingsPage(QStringLiteral("fake")));
+  QWidget* nav = w->findChild<QWidget*>(QStringLiteral("settingsNav"));
+  ASSERT_NE(nav, nullptr);
+  nav->setFocus();
+  QTest::keyClick(nav, Qt::Key_Escape);
+  EXPECT_FALSE(w->isFullScreen());
+}
+
+// 설정 저장(Ctrl+S, 설정 범위) — 포커스가 페이지 밖(목록)이어도 지금 페이지의 저장 단추(objectName …-save)를 누른다.
+// 꺼진 단추는 누르지 않고, 설정 작업 공간이 아니면 아무 일도 없다.
+TEST_F(AppTest, CtrlSSavesOpenSettingsPage) {
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.activeGrid() != nullptr; }, kWaitMs));
+  ui::MainWindow* w = app.window();
+  w->activateWindow();
+  ASSERT_TRUE(QTest::qWaitForWindowActive(w));
+  QPushButton* save = nullptr;
+  w->addSettingsPage(QStringLiteral("fake"), QStringLiteral("가짜"), QStringLiteral("시험"), [&save] {
+    auto* page = new QWidget;
+    save = new QPushButton(QStringLiteral("저장"), page);
+    save->setObjectName(QStringLiteral("S99-save"));
+    return page;
+  });
+  ASSERT_TRUE(w->openSettingsPage(QStringLiteral("fake")));
+  ASSERT_NE(save, nullptr);
+  QSignalSpy clicked(save, &QPushButton::clicked);
+  QWidget* nav = w->findChild<QWidget*>(QStringLiteral("settingsNav"));
+  ASSERT_NE(nav, nullptr);
+  nav->setFocus();
+  QTest::keyClick(nav, Qt::Key_S, Qt::ControlModifier);
+  EXPECT_EQ(clicked.count(), 1);
+  save->setEnabled(false);
+  QTest::keyClick(nav, Qt::Key_S, Qt::ControlModifier);
+  EXPECT_EQ(clicked.count(), 1);
+  save->setEnabled(true);
+  w->setWorkspace(Workspace::Live);
+  QTest::keyClick(w, Qt::Key_S, Qt::ControlModifier);
+  EXPECT_EQ(clicked.count(), 1);
+}
+
+// 지키기: 열린 팔레트의 Esc 는 팔레트만 닫는다(전체 화면은 다음 Esc)
+TEST_F(AppTest, EscClosesPaletteBeforeFullScreen) {
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.activeGrid() != nullptr; }, kWaitMs));
+  ui::MainWindow* w = app.window();
+  app.actions()->action(QStringLiteral("app.fullscreen"))->trigger();
+  ASSERT_TRUE(waitFor([&] { return w->isFullScreen(); }, kWaitMs));
+  w->activateWindow();
+  ASSERT_TRUE(QTest::qWaitForWindowActive(w));
+  app.actions()->action(QStringLiteral("app.palette"))->trigger();
+  auto* palette = w->findChild<actions::CommandPalette*>();
+  ASSERT_NE(palette, nullptr);
+  ASSERT_TRUE(waitFor([&] { return palette->isVisible(); }, kWaitMs));
+  QWidget* target = QApplication::focusWidget() ? QApplication::focusWidget() : palette;
+  QTest::keyClick(target, Qt::Key_Escape);
+  EXPECT_FALSE(palette->isVisible());
+  EXPECT_TRUE(w->isFullScreen());
+}
+
+// 세션이 잠겨도(PRD R8.6 · R13.6) 열린 라이브 연결은 그대로다 — 끊고 다시 붙으면 HELLO 가 거절되어 해제 때까지 꺼진다.
+// 조작 잠금은 영상이 계속 나오고, 화면 잠금은 FRAME 만 멈췄다가 해제되면 같은 연결에서 바로 이어진다.
+TEST_F(AppTest, SessionLockKeepsOpenLive) {
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return displayed(app, 0, 0) > 0 && displayed(app, 0, 1) > 0; }, kWaitMs));
+  const auto hellos = [&] { return media_a.receivedOf(MsgType::Hello).size(); };
+  const auto opens = [&] { return media_a.receivedOf(MsgType::OpenLive).size(); };
+  const auto h = hellos(), o = opens();
+
+  QSignalSpy hint(app.session(), &net::SessionManager::lockHinted);
+  media_a.setSessionLock(QStringLiteral("operation"));
+  EXPECT_TRUE(waitFor([&] { return hint.count() >= 1; }, kWaitMs));  // 잠금 덮개를 띄울지 확인하게
+  QTest::qWait(1500);  // 끊고 다시 붙는다면 첫 백오프(1초)까지
+  for (int c : {0, 1}) EXPECT_EQ(conn(app, 0, c), Conn::Live) << c;
+  uint64_t shown = displayed(app, 0, 0);
+  EXPECT_TRUE(waitFor([&] { return displayed(app, 0, 0) > shown + 5; }, kWaitMs));
+  media_a.setSessionLock({});
+
+  media_a.setSessionLock(QStringLiteral("screen"));
+  QTest::qWait(1500);
+  for (int c : {0, 1}) EXPECT_EQ(conn(app, 0, c), Conn::Live) << c;
+  shown = displayed(app, 0, 0);
+  QTest::qWait(500);
+  EXPECT_LE(displayed(app, 0, 0), shown + 1);  // 서버가 보내지 않는다
+  media_a.setSessionLock({});
+  EXPECT_TRUE(waitFor([&] { return displayed(app, 0, 0) > shown + 5; }, 3000));
+
+  EXPECT_EQ(hellos(), h);
+  EXPECT_EQ(opens(), o);
+  EXPECT_EQ(app.session()->state(), State::Online);
+  EXPECT_EQ(http_a.requests("POST", QStringLiteral("/api/v1/auth/login")).size(), 1);
+}
+
+// 잠긴 동안 새로 열거나(HELLO 거절 · REST 423) 크기가 바뀐(OPEN 거절) 라이브는 '잠김' 으로 기다리다가 해제되면 바로 이어진다 —
+// 백오프 차례(5초)를 기다리지 않고, 장애 조치 · 다시 로그인도 하지 않는다.
+TEST_F(AppTest, LiveRefusedByLockResumesOnUnlock) {
+  net::SessionManager session;
+  session.login({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return session.state() == State::Online; }, kWaitMs));
+  app::AppLiveSource source(&session);
+  QObject owner;
+  gridview::LiveHandle* resized = source.open(QStringLiteral("cam2"), QSize(320, 240), &owner);
+  ASSERT_TRUE(waitFor([&] { return resized->status().conn == Conn::Live; }, kWaitMs));
+
+  bool rest_locked = false;
+  http_a.route("GET", "/api/v1/cameras/cam1/media-endpoint", [&](const auto&) {
+    if (rest_locked) return Response::error(423, "session_locked", QStringLiteral("세션이 잠겼다. 잠금을 풀어야 한다"));
+    return Response::json(200, {{"endpoints", {{{"url", ss(media_a.url())}, {"node_id", "A"}}}}, {"ticket", "tk-cam1"}});
+  });
+  for (const char* mode : {"operation", "screen", "rest"}) {
+    rest_locked = QLatin1String(mode) == QLatin1String("rest");
+    media_a.setSessionLock(rest_locked ? QStringLiteral("screen") : QString::fromLatin1(mode));
+    gridview::LiveHandle* h = source.open(QStringLiteral("cam1"), QSize(320, 240), &owner);
+    if (!media_a.receivedOf(MsgType::OpenLive).empty() && QLatin1String(mode) == QLatin1String("screen"))
+      source.resize(resized, QSize(1280, 720));
+    ASSERT_TRUE(waitFor([&] { return h->status().reason.contains(QStringLiteral("잠")); }, kWaitMs)) << mode;
+    EXPECT_EQ(h->status().conn, Conn::Reconnecting) << mode;
+    QTest::qWait(3600);  // 1 · 2초 다시 시도가 지나 다음은 5초 뒤
+    EXPECT_NE(h->status().conn, Conn::Live) << mode;
+    if (QLatin1String(mode) == QLatin1String("screen")) EXPECT_NE(resized->status().conn, Conn::Live);
+    rest_locked = false;
+    media_a.setSessionLock({});
+    session.notifyUnlocked();
+    EXPECT_TRUE(waitFor([&] { return h->status().conn == Conn::Live && resized->status().conn == Conn::Live; }, 1200)) << mode;
+    source.close(h);
+    delete h;
+  }
+  EXPECT_EQ(session.state(), State::Online);
+  EXPECT_EQ(http_a.requests("POST", QStringLiteral("/api/v1/auth/login")).size(), 1);
+}
+
+// 클라이언트가 해제를 모르는 잠금(서버만 잠갔다 푼 경우)도 다시 시도로 이어진다
+TEST_F(AppTest, LiveRefusedByLockRetriesWithoutUnlockSignal) {
+  net::SessionManager session;
+  session.login({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return session.state() == State::Online; }, kWaitMs));
+  app::AppLiveSource source(&session);
+  QObject owner;
+  media_a.setSessionLock(QStringLiteral("screen"));
+  gridview::LiveHandle* h = source.open(QStringLiteral("cam1"), QSize(320, 240), &owner);
+  ASSERT_TRUE(waitFor([&] { return h->status().reason.contains(QStringLiteral("잠")); }, kWaitMs));
+  media_a.setSessionLock({});
+  EXPECT_TRUE(waitFor([&] { return h->status().conn == Conn::Live; }, 8000));
+}
+
+// Media 서버의 인증서를 믿지 못하거나 평문 주소를 알리면 타일에 알리고 멈춘다 — 다시 로그인 · 다시 연결하지 않는다(PRD R17.4).
+// 재시도로 풀리지 않는데 로그인을 되풀이하면 감사 · 세션 행만 쌓인다.
+TEST_F(AppTest, MediaTrustFailureStopsWithoutRelogin) {
+  net::TlsTrust::instance().trust(net::TlsTrust::hostPort(QStringLiteral("127.0.0.1"), media_a.port()),
+                                  QString(QStringLiteral("00:")).repeated(31) + QStringLiteral("00"));
+  AppController app(AppController::Options{});
+  QSignalSpy states(app.session(), &net::SessionManager::stateChanged);
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return conn(app, 0, 0) == Conn::Error && conn(app, 0, 1) == Conn::Error; }, kWaitMs));
+  EXPECT_TRUE(tile(app, 0, 0)->handle()->status().reason.contains(QStringLiteral("인증서")));
+  const auto endpoints = [&] {
+    int n = 0;
+    for (const auto& r : http_a.requests()) n += r.path.endsWith(QLatin1String("/media-endpoint")) ? 1 : 0;
+    return n;
+  };
+  const int before = endpoints();
+  QTest::qWait(3500);  // 재시도 · 장애 조치가 있다면 나타날 시간(백오프 1 · 2초)
+  EXPECT_EQ(conn(app, 0, 0), Conn::Error);
+  EXPECT_EQ(http_a.requests("POST", QStringLiteral("/api/v1/auth/login")).size(), 1);
+  EXPECT_EQ(endpoints(), before);
+  EXPECT_EQ(app.session()->state(), State::Online);
+  EXPECT_EQ(states.count(), 2);  // LoggingIn → Online
+  EXPECT_TRUE(media_a.receivedOf(MsgType::Hello).empty());
+}
+
+// Media 가 인증서 전에 끊거나(포트 차단 · 미인증 상한) 거부하면 다시 로그인하지 않고 백오프로만 다시 붙는다 — 이유는 인증서 문제와
+// 구별해 적는다.
+TEST_F(AppTest, MediaClosedBeforeTlsRetriesWithoutRelogin) {
+  QTcpServer closing;
+  int connections = 0;
+  QObject::connect(&closing, &QTcpServer::newConnection, &closing, [&] {
+    while (QTcpSocket* s = closing.nextPendingConnection()) {
+      ++connections;
+      QObject::connect(s, &QTcpSocket::readyRead, s, [s] { s->abort(); });
+      QObject::connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+    }
+  });
+  ASSERT_TRUE(test::listenLocal(closing));
+  http_a.route("GET", "/api/v1/cameras/", [&](const auto&) {
+    return Response::json(200, {{"endpoints", {{{"url", "tls://127.0.0.1:" + std::to_string(closing.serverPort())}}}}, {"ticket", "tk-cam1"}});
+  }, true);
+  AppController app(AppController::Options{});
+  QSignalSpy states(app.session(), &net::SessionManager::stateChanged);
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return connections >= 2; }, kWaitMs));
+  QTest::qWait(4000);  // 1 · 2초 백오프
+  EXPECT_EQ(http_a.requests("POST", QStringLiteral("/api/v1/auth/login")).size(), 1);
+  EXPECT_EQ(states.count(), 2);  // LoggingIn → Online
+  EXPECT_GE(connections, 4);     // 타일 둘이 다시 붙어 본다
+  EXPECT_LE(connections, 8);
+  closing.close();
+  ASSERT_TRUE(waitFor([&] { return conn(app, 0, 0) == Conn::Reconnecting && !tile(app, 0, 0)->handle()->status().reason.isEmpty(); }, kWaitMs));
+  const QString reason = tile(app, 0, 0)->handle()->status().reason;
+  EXPECT_FALSE(reason.contains(QStringLiteral("믿을 수 없다"))) << reason.toStdString();
+}
+
+// 장애 조치에서 건너뛴 노드의 경고는 상태 줄에 남는다
+TEST_F(AppTest, TrustWarningStaysInStatusBar) {
+  net::TlsTrust::instance().trust(net::TlsTrust::hostPort(QStringLiteral("127.0.0.1"), http_b.port()),
+                                  QString(QStringLiteral("00:")).repeated(31) + QStringLiteral("00"));
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.session()->state() == State::Online; }, kWaitMs));
+  auto* label = app.window()->findChild<QLabel*>(QStringLiteral("statusTrust"));
+  ASSERT_NE(label, nullptr);
+  EXPECT_TRUE(label->isHidden());
+  http_a.close();
+  ASSERT_TRUE(waitFor([&] { return !label->isHidden(); }, kWaitMs));
+  ASSERT_TRUE(http_a.restart());
+  ASSERT_TRUE(waitFor([&] { return app.session()->state() == State::Online; }, kWaitMs));
+  EXPECT_FALSE(label->isHidden());
+  EXPECT_TRUE(label->toolTip().contains(QStringLiteral("127.0.0.1:%1").arg(http_b.port()))) << label->toolTip().toStdString();
+  EXPECT_EQ(http_b.requests("POST", QStringLiteral("/api/v1/auth/login")).size(), 0);
+}
+
+TEST_F(AppTest, PlainMediaAddressStopsWithReason) {
+  http_a.route("GET", "/api/v1/cameras/", [this](const auto&) {
+    return Response::json(200, {{"endpoints", {{{"url", "tcp://127.0.0.1:" + std::to_string(media_a.port())}}}}, {"ticket", "tk-cam1"}});
+  }, true);
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return conn(app, 0, 0) == Conn::Error && conn(app, 0, 1) == Conn::Error; }, kWaitMs));
+  EXPECT_TRUE(tile(app, 0, 0)->handle()->status().reason.contains(QStringLiteral("평문")));
+  const auto before = http_a.requests().size();
+  EXPECT_EQ(tile(app, 0, 0)->handle()->status().next_retry_us, 0);
+  QTest::qWait(2500);
+  int again = 0;
+  for (const auto& r : http_a.requests().mid(before)) again += r.path.endsWith(QLatin1String("/media-endpoint")) ? 1 : 0;
+  EXPECT_EQ(again, 0);
+  EXPECT_EQ(media_a.connectionCount(), 0);
 }
 
 // 로그인하는 동안 S0 대화 상자를 '로그인 중'(입력 막음)으로 띄우고, 끝나면 닫는다. 실패하면 그 코드를 대화 상자가 기억해

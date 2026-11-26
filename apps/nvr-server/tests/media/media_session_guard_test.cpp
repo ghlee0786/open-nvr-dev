@@ -70,7 +70,8 @@ class MediaTicketGuardTest : public MediaSessionGuardTest {
     MediaSessionGuardTest::SetUp();
     api_ = std::make_unique<api::ApiServer>(*auth_);
     media::registerEndpointRoutes(*api_, *perms_, tickets_,
-                                  {"tcp://127.0.0.1:" + std::to_string(server_->port()), "node-1"});
+                                  {"tcp://127.0.0.1:" + std::to_string(server_->port()), "node-1", {},
+                                   [this] { return auth_->permEpoch(); }});
     ASSERT_TRUE(api_->start("127.0.0.1", nvr::test::allocatePort()));
   }
   void TearDown() override {
@@ -197,6 +198,32 @@ TEST_F(MediaSessionGuardTest, OperationLockKeepsLiveAndRefusesPlayback) {
   EXPECT_EQ(pb->json()["code"], "session_locked");
 }
 
+// 결정 N(R8.6 관제 유지): 조작 잠금 중에도 새 연결의 HELLO 와 라이브 OPEN 은 받고, 재생 OPEN 은 거부한다.
+TEST_F(MediaSessionGuardTest, OperationLockedSessionOpensNewLiveButNotPlayback) {
+  auto pol = auth_->policy();
+  pol.lock_mode = "operation";
+  auth_->setPolicy(pol);
+  ASSERT_TRUE(auth_->lock(watcher_));
+  Client c(server_->port());
+  ASSERT_TRUE(c.hello(watcher_));
+  openLive(c, 1);
+  c.send(proto::MsgType::OpenPlayback, {{"stream_id", 3}, {"cameras", {kCamA}}, {"start_us", nvr::nowUs()}});
+  auto pb = errorFor(c, 3);
+  ASSERT_TRUE(pb);
+  EXPECT_EQ(pb->json()["code"], "session_locked");
+  EXPECT_FALSE(c.waitClosed(0ms));
+}
+
+// 결정 N: 조작 잠금 중 받은 라이브 티켓으로는 붙는다(재생 티켓은 아래 시험처럼 닫힌다).
+TEST_F(MediaTicketGuardTest, LiveTicketTakenDuringOperationLockConnects) {
+  setLockMode("operation");
+  ASSERT_TRUE(auth_->lock(watcher_));
+  const auto live = ticketFor(watcher_, "live");
+  Client c(server_->port());
+  EXPECT_TRUE(ticketHello(c, live).is_null());
+  openLive(c, 1);
+}
+
 // 잠그기 전에 받은 티켓은 잠근 뒤 HELLO 에서 막히고, 풀면 그 티켓으로 붙는다.
 TEST_F(MediaTicketGuardTest, TicketIssuedBeforeLockIsRefusedWhileLocked) {
   const auto live = ticketFor(watcher_, "live");
@@ -257,4 +284,31 @@ TEST_F(MediaTicketGuardTest, TicketOfEndedSessionIsRefused) {
   auto e = ticketHello(c, live);
   EXPECT_EQ(e["code"], "unauthorized") << e.dump();
   EXPECT_TRUE(c.waitClosed());
+}
+
+// 결정 Q(PRD R19.5): OPEN 에 실린 티켓도 rv(발급 때 perm_epoch)를 본다 — 권한을 회수해 판이 바뀐 직후(티켓 유효 60초 안)
+// 그 티켓으로는 열리지 않는다. 판이 그대로면 티켓으로 연다.
+TEST_F(MediaTicketGuardTest, OpenTicketIsRejudgedAfterPermissionRevocation) {
+  Client c(server_->port());
+  ASSERT_TRUE(c.hello(watcher_));
+  const auto live = ticketFor(watcher_, "live");
+  feedGop(kCamA, 1);
+  c.send(proto::MsgType::OpenLive, {{"stream_id", 1}, {"camera", kCamA}, {"stream", "sub"}, {"ticket", live}});
+  ASSERT_TRUE(frameOf(c, 1, 5s));  // 판이 그대로 — 티켓으로 열린다
+
+  const auto again = ticketFor(watcher_, "live");
+  // 권한 회수(권한 쓰기 라우트와 같은 순서 — 같은 트랜잭션에서 perm_epoch 증가)
+  db_->transaction([&](db::Database&) {
+    db::UserRepo users(*db_);
+    auto u = users.get("u-watch");
+    ASSERT_TRUE(u);
+    u->roles.clear();
+    users.put(*u, std::nullopt);
+    auth_->bumpPermEpoch();
+  });
+  auth_->notifyPrincipalChanged({"u-watch"});  // 권한 쓰기 라우트와 같은 순서 — 커밋 뒤 접속 중인 사용자에게 알린다
+  c.send(proto::MsgType::OpenLive, {{"stream_id", 2}, {"camera", kCamA}, {"stream", "sub"}, {"ticket", again}});
+  auto e = errorFor(c, 2);
+  ASSERT_TRUE(e) << "회수 뒤 티켓으로 열렸다";
+  EXPECT_NE(e->json()["code"], "session_locked") << e->json().dump();
 }

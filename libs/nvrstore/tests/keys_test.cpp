@@ -1,5 +1,5 @@
 // 키 계층(PRD R1.5 · R2.6): keys.db · KeyStore(KWK 공급자 · KCV · 교체 · 에스크로 · 백업 · 복원) · KeyRing(LRU · 파기) ·
-// 옛 어댑터(openOrCreate · KeyRing(RecIndex&, KeyStore&)) · recFilePath. 작업 목록 S3 의 완료 기준.
+// 옛 어댑터(KeyRing(RecIndex&, KeyStore&)) · recFilePath. 작업 목록 S3 의 완료 기준.
 // 강제 종료 시험은 이 실행 파일을 자식으로 띄워(KeysChild.DISABLED_*) 자식이 스스로 TerminateProcess/SIGKILL 하게 한다.
 #if defined(_MSC_VER)
 #pragma warning(disable : 4996)  // 옛 어댑터([[deprecated]])도 시험한다
@@ -634,43 +634,12 @@ TEST_F(StoreTest, DpapiKwkRoundTripWindowsOnly) {
 }
 #endif
 
-// ---------------------------------------------------------------- 옛 어댑터(c38 까지)
-
-TEST_F(StoreTest, LegacyOpenOrCreateUsesKeysDbAndKekBin) {
-  const auto kek = tmp_.path() / "keys" / "kek.bin";
-  std::string id;
-  std::vector<uint8_t> sealed;
-  {
-    auto ks = KeyStore::openOrCreate(kek, "correct horse", kIter);
-    id = ks->kekId();
-    sealed = ks->wrap("nvr-cred|" + kCam, bytes("camera-password"));
-  }
-  // kek.bin 은 kek-<id>.bin 과 같은 내용이고 키는 keys.db 에 있다.
-  ASSERT_TRUE(fs::exists(kek));
-  EXPECT_EQ(readAll(kek), readAll(tmp_.path() / "keys" / (id + ".bin")));
-  const auto j = json::parse(readAll(kek));
-  EXPECT_EQ(j["kwk_provider"], "test-passphrase");
-  EXPECT_EQ(j["kdf"]["iter"], kIter);
-  EXPECT_TRUE(fs::exists(tmp_.path() / "keys" / "keys.db"));
-
-  auto ks = KeyStore::openOrCreate(kek, "correct horse", 999999);  // 반복 수는 파일 값을 쓴다
-  EXPECT_EQ(ks->kekId(), id);
-  EXPECT_EQ(ks->unwrap("nvr-cred|" + kCam, sealed), bytes("camera-password"));
-  ks.reset();
-  EXPECT_THROW(KeyStore::openOrCreate(kek, "wrong horse", kIter), std::runtime_error);
-
-  // 다른 노드로 kek.bin 만 복사하면(1판 이중화 시험처럼) 같은 KEK 를 들여온다.
-  const auto copy = tmp_.path() / "b" / "keys" / "kek.bin";
-  fs::create_directories(copy.parent_path());
-  fs::copy_file(kek, copy);
-  auto kb = KeyStore::openOrCreate(copy, "correct horse", kIter);
-  EXPECT_EQ(kb->kekId(), id);
-  EXPECT_EQ(kb->unwrap("nvr-cred|" + kCam, sealed), bytes("camera-password"));
-}
+// ---------------------------------------------------------------- 옛 KeyRing 어댑터(c38 까지)
 
 TEST_F(StoreTest, LegacyKeyRingMirrorsMetadataOnlyIntoRecIndex) {
   auto idx = RecIndex::open(tmp_.path() / "recindex.db");
-  auto ks = KeyStore::openOrCreate(tmp_.path() / "kek.bin", "pass", kIter);
+  FileKwk kwk;
+  auto ks = KeyStore::open(tmp_.path(), kwk, kNode);
   KeyRing ring(*idx, *ks);
   const auto a = ring.getOrCreate(kCam, "20261005", KC_SUITE_ARIA256_GCM);
   const auto b = ring.getOrCreate(kCam, "20261005", KC_SUITE_LEA256_GCM);
@@ -683,7 +652,7 @@ TEST_F(StoreTest, LegacyKeyRingMirrorsMetadataOnlyIntoRecIndex) {
   EXPECT_EQ(row->id, a.key_id);
   EXPECT_EQ(row->suite, 1);
   EXPECT_TRUE(row->wrapped.empty());
-  EXPECT_TRUE(sqlBlob(tmp_.path() / "keys.db", "SELECT wrapped FROM dek WHERE id=" + std::to_string(a.key_id)).size() == 60);
+  EXPECT_TRUE(sqlBlob(tmp_.path() / "keys" / "keys.db", "SELECT wrapped FROM dek WHERE id=" + std::to_string(a.key_id)).size() == 60);
 
   // 옛 AeadContext 로 봉인한 것을 새 KeyRing 의 DEK 로 연다.
   uint8_t nonce[12] = {}, tag[16];
@@ -706,7 +675,8 @@ TEST_F(StoreTest, LegacyKeyRingMirrorsMetadataOnlyIntoRecIndex) {
 
 TEST_F(StoreTest, BlockFileWithKeyRingDek) {
   auto idx = RecIndex::open(tmp_.path() / "recindex.db");
-  auto ks = KeyStore::openOrCreate(tmp_.path() / "kek.bin", "pass", kIter);
+  FileKwk kwk;
+  auto ks = KeyStore::open(tmp_.path(), kwk, kNode);
   KeyRing ring(*idx, *ks);
   const auto dk = ring.getOrCreate(kCam, "20261005", KC_SUITE_LEA256_GCM);
 

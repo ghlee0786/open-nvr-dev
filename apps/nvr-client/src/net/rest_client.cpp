@@ -109,9 +109,15 @@ void RestClient::send(std::shared_ptr<Call> call) {
     const QString tls_error = TlsTrust::tlsErrorOf(reply);
     if (status == 0 && !tls_error.isEmpty()) {
       r.error = {0, tls_error,
-                 tls_error == QLatin1String("tls_mismatch")
+                 tls_error == QLatin1String("tls_expired")
+                     ? QStringLiteral("서버 인증서가 만료되었거나 아직 유효하지 않다 — 서버 관리자에게 알린다")
+                 : tls_error == QLatin1String("tls_name")
+                     ? QStringLiteral("서버 인증서의 이름이 접속한 주소와 다르다 — CA 로 발급한 인증서는 이름이 맞는 주소로 붙는다")
+                 : tls_error == QLatin1String("tls_mismatch")
                      ? QStringLiteral("서버 인증서 지문이 기억한 것과 다르다 — 인증서가 바뀌었거나 다른 서버다")
                      : QStringLiteral("서버 인증서를 믿을 수 없다(설정한 CA 로 검증되지 않고 지문도 확인하지 않았다)")};
+    } else if (status == 0 && reply->error() == QNetworkReply::SslHandshakeFailedError) {
+      r.error = {0, QStringLiteral("tls_failed"), QStringLiteral("서버와 TLS 연결을 맺지 못했다: %1").arg(reply->errorString())};
     } else if (status == 0) {
       r.error = *timed_out ? ApiError{0, QStringLiteral("timeout"), QStringLiteral("서버 응답 시간이 지났다")}
                            : ApiError{0, QStringLiteral("network"),
@@ -125,6 +131,8 @@ void RestClient::send(std::shared_ptr<Call> call) {
       if (sent_base == base_) emit connectionLost(r.error);
     } else if (status == 503 && r.error.code == QLatin1String("not_active")) {
       emit notActive(r.error);
+    } else if (status == 423 && r.error.code == QLatin1String("session_locked")) {
+      emit sessionLocked();
     } else if (status == 401) {
       emit unauthorized();
       if (self && call->attempt == 0 && recovery_) {

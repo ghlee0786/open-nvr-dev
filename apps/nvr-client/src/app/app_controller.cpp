@@ -4,8 +4,11 @@
 #include <functional>
 #include <utility>
 
+#include <QAbstractButton>
 #include <QAction>
 #include <QInputDialog>
+#include <QKeyEvent>
+#include <QDateTime>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -29,6 +32,7 @@
 #include "net/session_manager.h"
 #include "screens/installers.h"
 #include "screens/live/live_page.h"
+#include "screens/login/lock_manager.h"
 #include "screens/screen_host.h"
 #include "sysmon/local_resource_sampler.h"
 #include "sysmon/server_health.h"
@@ -64,6 +68,7 @@ QSet<Scope> AppController::scopesFor(Workspace w) {
   switch (w) {
     case Workspace::Live: return {Scope::Grid, Scope::Live};
     case Workspace::Playback: return {Scope::Playback};
+    case Workspace::Settings: return {Scope::Settings};
     default: return {};
   }
 }
@@ -133,6 +138,7 @@ AppController::AppController(Options options, QObject* parent)
   connect(window_, &ui::MainWindow::workspaceChanged, this,
           [this](Workspace w) { actions_->setActiveScopes(scopesFor(w)); });
   actions_->setActiveScopes(scopesFor(window_->workspace()));
+  window_->installEventFilter(this);
 
   connect(session_, &net::SessionManager::stateChanged, this, &AppController::refreshStatus);
   connect(session_, &net::SessionManager::loggedIn, this, [this] {
@@ -145,7 +151,17 @@ AppController::AppController(Options options, QObject* parent)
     }
     fetchCameras();
     pollHealth();
+    checkServerVersion();
     installScreens();
+    // S1-01: AppBar 사용자 "이름 ▾" — 메뉴는 세션 잠금 · 로그아웃(키맵 동작 그대로라 키 · 사용 가능 여부가 같다)
+    window_->appBar()->setUser(qs(session_->loginInfo().user.username));
+    QMenu* user_menu = window_->appBar()->userMenu();
+    user_menu->clear();  // 다시 로그인 — 레지스트리 동작은 메뉴 것이 아니라 지워지지 않는다
+    for (const char* id : {"app.lock", "alarm.logout"})
+      if (QAction* a = actions_->action(QString::fromLatin1(id))) user_menu->addAction(a);
+  });
+  connect(session_, &net::SessionManager::stateChanged, this, [this](net::SessionManager::State s) {
+    if (s == net::SessionManager::State::LoggedOut) window_->appBar()->setUser({});
   });
   connect(session_, &net::SessionManager::sessionRestored, this, [this] {
     refreshStatus();
@@ -162,6 +178,7 @@ AppController::AppController(Options options, QObject* parent)
     login_progress_->hide();
     login_progress_->deleteLater();
   });
+  connect(session_, &net::SessionManager::trustFailuresChanged, this, &AppController::refreshTrustWarning);
   connect(session_, &net::SessionManager::sseEvent, this, &AppController::onSse);
 
   connect(sampler_, &sysmon::LocalResourceSampler::updated, window_->appBar(), &ui::AppBar::setResources);
@@ -280,9 +297,9 @@ void AppController::connectActions() {
   onGrid(QStringLiteral("tile.select.right"), [](gridview::GridView* g) { g->moveSelection(0, 1); });
   onGrid(QStringLiteral("tile.maximize"), [](gridview::GridView* g) { g->maximizeSelected(); });
   onGrid(QStringLiteral("tile.restore"), [](gridview::GridView* g) { g->restoreMaximized(); });
+  on(QStringLiteral("app.back"), [this] { stepBack(); });
+  on(QStringLiteral("settings.save"), [this] { saveSettingsPage(); });
   onGrid(QStringLiteral("tile.clear"), [](gridview::GridView* g) { g->clearSelected(); });
-  onGrid(QStringLiteral("grid.merge"), [](gridview::GridView* g) { g->mergeSelection(); });
-  onGrid(QStringLiteral("grid.unmerge"), [](gridview::GridView* g) { g->unmergeSelected(); });
 
   for (int step : {1, -1})
     on(step > 0 ? QStringLiteral("window.detach.next") : QStringLiteral("window.detach.prev"), [this, step] {
@@ -405,10 +422,34 @@ void AppController::buildStatusBar() {
   pending_label_ = new QLabel(QStringLiteral("저장 대기"), window_);
   pending_label_->setObjectName(QStringLiteral("statusPending"));
   pending_label_->setToolTip(QStringLiteral("레이아웃 변경을 아직 서버에 저장하지 못했다"));
+  trust_label_ = new QLabel(window_);
+  trust_label_->setObjectName(QStringLiteral("statusTrust"));
+  trust_label_->hide();
+  window_->addStatusWidget(trust_label_);
   window_->addStatusWidget(pending_label_);
   window_->addStatusWidget(node_label_);
   window_->addStatusWidget(conn_label_);
   refreshStatus();
+  refreshTrustWarning();
+}
+
+void AppController::refreshTrustWarning() {
+  const auto& failures = session_->trustFailures();
+  QStringList lines;
+  QSet<QString> nodes;
+  for (const net::TrustFailure& f : failures) {
+    nodes.insert(f.host_port);
+    lines << QStringLiteral("%1 · %2 · %3")
+                 .arg(f.host_port, f.code, QDateTime::fromMSecsSinceEpoch(f.at_us / 1000).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
+  }
+  trust_label_->setText(QStringLiteral("▲ 인증서 확인 필요 · 노드 %1대").arg(nodes.size()));
+  trust_label_->setToolTip(QStringLiteral("인증서를 믿을 수 없어 연결하지 않은 노드\n") + lines.join(QLatin1Char('\n')));
+  trust_label_->setVisible(!failures.isEmpty());
+}
+
+bool AppController::locked() const {
+  const auto* lock = screens_->findChild<screens::login::LockManager*>(QStringLiteral("lockManager"));
+  return lock && lock->isLocked();
 }
 
 void AppController::refreshStatus() {
@@ -472,6 +513,18 @@ void AppController::fetchCameras() {
     }
     // 이름을 다시 그린다(setCameraInfo 가 타일을 다시 맞춘다)
     for (gridview::GridView* g : self->grids()) self->applyCameraInfo(g);
+  });
+}
+
+void AppController::checkServerVersion() {
+  QPointer<AppController> self(this);
+  session_->rest()->get(QStringLiteral("/api/v1/system/version"), [self](net::ApiResult r) {
+    if (!self || !r.ok || !r.body.is_object() || !r.body.contains("version") || !r.body["version"].is_string()) return;
+    const QString server = qs(r.body["version"].get<std::string>());
+    const QString mine = QStringLiteral(NVR_PRODUCT_VERSION);
+    if (server == mine) return;
+    self->window_->showNotice(
+        QStringLiteral("⚠ 서버 제품 버전 %1 · 이 클라이언트 %2 — 버전이 다릅니다. 같은 판으로 맞추세요").arg(server, mine), 30000);
   });
 }
 
@@ -547,6 +600,33 @@ void AppController::setOverlay(video::OverlayMode mode) {
     const char* step = mode == video::OverlayMode::Off ? "끔" : mode == video::OverlayMode::Summary ? "요약" : "자세히";
     a->setText(QStringLiteral("지연 측정 오버레이: %1").arg(QString::fromUtf8(step)));
   }
+}
+
+bool AppController::eventFilter(QObject* watched, QEvent* event) {
+  if (watched == window_ && event->type() == QEvent::KeyPress) {
+    const auto* k = static_cast<QKeyEvent*>(event);
+    if (!k->isAutoRepeat())
+      if (QAction* a = actions_->unhandledAction(k->keyCombination())) {
+        a->trigger();
+        return true;
+      }
+  }
+  return QObject::eventFilter(watched, event);
+}
+
+void AppController::stepBack() {
+  gridview::GridView* g = window_->workspace() == Workspace::Live ? activeGrid() : nullptr;
+  if (g && g->maximizedCell())
+    g->restoreMaximized();
+  else if (window_->isFullScreen())
+    window_->showNormal();
+}
+
+void AppController::saveSettingsPage() {
+  QWidget* page = window_->settingsPage(window_->currentSettingsPage());
+  if (!page) return;
+  for (QAbstractButton* b : page->findChildren<QAbstractButton*>())
+    if (b->objectName().endsWith(QLatin1String("-save")) && b->isVisible() && b->isEnabled()) return b->click();
 }
 
 }  // namespace nvr::client::app

@@ -8,9 +8,12 @@ const S = require('./state');
 const LOCK_ERR = /index\.lock|config\.lock|\.lock': File exists|Unable to create '.*\.lock'|could not lock|cannot lock ref|Another git process/i;
 const BACKOFF_MS = [200, 400, 800, 1600, 3200];
 
+// [자동 이슈 #54] Windows: core.longpaths 가 없는 저장소에서 MAX_PATH 를 넘는 경로가 있으면 git 이 그 파일을 읽지 못해
+//   status 가 "바뀌었다" 로 보고(정리가 시작도 못 함) · worktree remove 는 'Filename too long' 으로 등록만 지웠다 — 하네스의 git 은 늘 긴 경로를 켠다.
+const LONGPATHS = process.platform === 'win32' ? ['-c', 'core.longpaths=true'] : [];
 function run(cwd, args, o) {
   const opt = o || {};
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024, input: opt.input, env: opt.env ? { ...process.env, ...opt.env } : process.env });
+  const r = spawnSync('git', [...LONGPATHS, ...args], { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024, input: opt.input, env: opt.env ? { ...process.env, ...opt.env } : process.env });
   return { ok: r.status === 0, code: r.status, out: String(r.stdout || ''), err: String(r.stderr || (r.error && r.error.message) || '') };
 }
 function fail(args, r) {
@@ -260,14 +263,15 @@ function removeWorktree(root, wt, o) {
   if (subKept.length) return { ok: false, error: `submodule copies were changed in the worktree (their changes are not in the branch): ${subKept.join(', ')}` };
   let r = null, first = null;
   for (let i = 0; i < 3; i++) {
-    r = git(root, ['worktree', 'remove', wt], { allowFail: true, retryLock: true });
+    r = git(root, ['worktree', 'remove', wt], { allowFail: true, retryLock: true });   // 긴 경로는 run() 이 켠다(#54)
     if (r.ok) break;
     if (!first) first = r.err.trim();
     // [버그 2026-10-01] 1차 시도가 등록과 파일은 지우고 폴더만 못 지운 뒤(죽은 프로세스의 핸들), 2차부터는 'is not a working tree' 가 되어
     //   진짜 이유를 덮고 거부로 끝났다. 등록이 사라졌으면 prune 하고 남은 빈 폴더를 치운다.
+    //   [#54] 남은 것이 빈 폴더가 아니어도 — 이 호출이 처음에 깨끗함(isClean)을 확인했으니 내용은 브랜치에 있다 — 긴 경로째 지운다.
     if (/is not a working tree/i.test(r.err) && !worktreeRegistered(root, wt)) {
       git(root, ['worktree', 'prune'], { allowFail: true });
-      const gone = removeEmptyDir(wt);
+      const gone = removeEmptyDir(wt) || rdTree(wt);
       if (gone) { try { const parent = path.dirname(wt); if (fs.readdirSync(parent).length === 0) fs.rmdirSync(parent); } catch { /* 다른 worktree 가 남아 있다 */ } return { ok: true, removed: true, recovered: first }; }
       return { ok: false, error: `the worktree registration is gone but the folder ${wt} is not empty — inspect it and remove it by hand (first error: ${first.slice(0, 200)})`, leftover: true };
     }
@@ -278,6 +282,19 @@ function removeWorktree(root, wt, o) {
   return { ok: true, removed: true };
 }
 
+// Windows: 긴 경로(MAX_PATH 초과) · 읽기 전용이 섞인 폴더를 rd /s /q "\\?\…" 로 지운다 → 지웠으면 true. 내용이 브랜치에 있는(깨끗했던) worktree 에만 쓴다.
+//   [감사 2026-10-29] cmd 는 따옴표 밖 '&' 를 명령 구분자로 읽는다 — 'm&s' 같은 경로가 잘려 형제 폴더 'm' 을 지웠다. 경로를 따옴표로 감싸
+//   그대로 넘기고, 따옴표 안에서도 펼쳐지는 '%' 가 든 경로는 cmd 대신 fs.rmSync(Node 가 긴 경로 · 읽기 전용을 다룬다)로 지운다.
+function rdTree(dir, o) {
+  if (!fs.existsSync(dir)) return true;
+  if (process.platform !== 'win32') return false;
+  const full = path.resolve(dir);
+  const rd = (o && o.rd) || (p => /[%"]/.test(p)
+    ? fs.rmSync(p, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
+    : spawnSync('cmd.exe', ['/d', '/s', '/c', `"rd /s /q "\\\\?\\${p}""`], { windowsHide: true, windowsVerbatimArguments: true, timeout: 120000 }));
+  try { rd(full); } catch { /* 남으면 아래 */ }
+  return !fs.existsSync(dir);
+}
 // 비어 있는(하위 폴더도 비어 있는) 폴더만 지운다 → 지웠으면 true. 파일이 하나라도 있으면 건드리지 않는다.
 function removeEmptyDir(dir) {
   const hasFile = d => { let ents = []; try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return false; } return ents.some(e => e.isDirectory() ? hasFile(path.join(d, e.name)) : true); };
@@ -393,17 +410,22 @@ function procsIn(dir) {
     const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 30000, maxBuffer: 32 << 20 });
     rows = String(r.stdout || '').split(/\r?\n/).map(l => l.split('\t')).filter(c => c.length >= 4).map(([pid, name, exe, cmd]) => ({ pid: Number(pid), name, text: `${exe} ${cmd}` }));
   } else {
-    const r = spawnSync('ps', ['-eo', 'pid=,comm=,args='], { encoding: 'utf8', timeout: 15000, maxBuffer: 32 << 20 });
-    rows = String(r.stdout || '').split('\n').map(l => /^\s*(\d+)\s+(\S+)\s+(.*)$/.exec(l)).filter(Boolean).map(m => ({ pid: Number(m[1]), name: m[2], text: m[3] }));
+    // 이름은 따로(ucomm — 실행 파일 이름만) — macOS 의 comm 은 전체 경로라 공백(…/Microsoft VS Code/…)에서 잘려 사용자 앱을 알아보지 못했다.
+    const ps = fmt => String(spawnSync('ps', ['-eo', `pid=,${fmt}=`], { encoding: 'utf8', timeout: 15000, maxBuffer: 32 << 20 }).stdout || '').split('\n').map(l => /^\s*(\d+)\s+(.*)$/.exec(l)).filter(Boolean);
+    const names = new Map(ps('ucomm').map(m => [m[1], m[2].trim()]));
+    rows = ps('args').map(m => ({ pid: Number(m[1]), name: names.get(m[1]) || '', text: m[2] }));
   }
   // 경로 뒤가 구분자 · 따옴표 · 공백 · 끝일 때만 그 폴더다 — [2026-10-17 적대적 검증] 접두어로만 비교해 …/<id> 를 치우다
   //   옆 경로 …/<id>-2 에서 도는 살아 있는 작업을 잡았다.
   const hit = text => { const t = text.toLowerCase(); return variants.some(v => { for (let i = t.indexOf(v); i >= 0; i = t.indexOf(v, i + 1)) { const c = t[i + v.length]; if (c === undefined || /[\\/"'\s]/.test(c)) return true; } return false; }); };
   return rows.filter(x => x.pid && !self.has(x.pid) && hit(x.text)).map(({ pid, name }) => ({ pid, name }));
 }
+// 사용자가 연 편집기 · 탐색기 · 터미널 · 에이전트 세션 — 폴더를 붙잡아도 끝내지 않는다. [감사 2026-10-29] 트리째(/T /F) 끝내면
+//   그 창의 저장 안 된 편집 · 확장 호스트 안의 세션 · 터미널까지 잃는다. 못 비운 자리는 useAltWorktree 가 옆 경로로 간다.
+const USER_APPS = /^(code|code - insiders|cursor|windsurf|devenv|rider64|rider|idea64|idea|pycharm64|webstorm64|clion64|goland64|explorer|finder|windowsterminal|wt|openconsole|conhost|powershell|pwsh|cmd|bash|zsh|sh|claude|codex)(\.exe)?$/i;
 function killProcsIn(dir) {
-  const found = procsIn(dir);
-  for (const p of found) require('./proc').killTree(p.pid);
+  const found = procsIn(dir).filter(p => !USER_APPS.test(p.name || ''));
+  for (const p of found) p.kill = require('./proc').killTree(p.pid);   // 끝내기 결과도 함께 — 실패가 보이게
   return found;
 }
 // 남은 폴더의 파일 중 브랜치 내용과 다른 것(캐시 제외)을 dest 로 복사 → { copied: [상대 경로], unreadable: [...] }
@@ -532,7 +554,7 @@ function copyWorktreeInclude(root, wt) {
 }
 
 module.exports = {
-  git, identityArgs, headSha, isWorktreeRoot, removeEmptyDir, clearWorktreeSlot, slotOpts, useAltWorktree, keepEol, procsIn, killProcsIn, salvageLeftover, currentBranch, branchExists, tagExists, isAncestor, ensureRepo, isRepo, statusEntries, dirtyFiles, isClean, ignoredChanges,
+  git, identityArgs, headSha, isWorktreeRoot, removeEmptyDir, rdTree, clearWorktreeSlot, slotOpts, useAltWorktree, keepEol, procsIn, killProcsIn, salvageLeftover, currentBranch, branchExists, tagExists, isAncestor, ensureRepo, isRepo, statusEntries, dirtyFiles, isClean, ignoredChanges,
   commitAll, unaddablePaths, isSecretPath, ensureExclude, addWorktree, worktreeList, worktreeRegistered, checkoutOf, mainWorktree, removeWorktree, samePath,
   diffNames, mergeBase, unmergedFiles, mergeInProgress, hasConflictMarkers, hasConflictMarkersText, MARKER_RE, worktreeIncludeFiles, copyWorktreeInclude, sha1, LOCK_ERR,
   gitlinks, fillSubmodules, dropSubmoduleClones, worktreeLinks,

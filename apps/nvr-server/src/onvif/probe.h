@@ -1,6 +1,7 @@
 #pragma once
 // 기능 조사(PRD R5.2 1~10단계). DB 를 모르는 순수 조사 — 저장은 OnvifManager 가 한다.
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -12,10 +13,21 @@
 
 namespace nvr::server::onvif {
 
+// 장치 지문(R15) — 빈 값은 대조하지 않는다.
+struct DeviceIdentity {
+  std::string endpoint_ref, mac, serial, hardware_id;
+};
+
 struct ProbeTarget {
   std::string device_url;  // http(s)://host:port/onvif/device_service
   std::string username, password;
   SoapSecurity security;   // https 신뢰 규칙 · 인증 구성(V10)
+  // 저장된 장치 지문. expected.endpoint_ref 가 있고 lookup_epr 이 있으면 인증 호출 전에 인증 없는 EPR(유니캐스트
+  // WS-Discovery)을 대조하고, GetDeviceInformation · GetNetworkInterfaces 뒤에 시리얼 · HW ID · MAC 을 대조한다.
+  // 다르면 나머지 단계를 부르지 않고 결과에 "identity_mismatch":{field, expected, got} 를 싣는다(R15 — 바뀐 장치에
+  // 자격 증명을 보내지 않는다). lookup_epr 이 답을 못 얻으면(nullopt) EPR 은 대조하지 않는다.
+  DeviceIdentity expected;
+  std::function<std::optional<std::string>()> lookup_epr;
 };
 
 // 단계 이름(1~10): time · device · services · media · encoder_options · ptz · imaging · events · io · recording
@@ -28,6 +40,10 @@ using ProgressFn = std::function<void(const nlohmann::json& progress)>;
 // probe_state: media 단계가 실패하면 failed, 그 밖에 실패한 단계가 있으면 partial, 아니면 ok.
 // 평문(http)으로 닿은 카메라가 GetServices · GetCapabilities 로 https device 주소를 알리면 그 뒤 호출은 https 로 하고
 // 결과에 "onvif_url"(그 https 주소)을 싣는다(V10).
+// 카메라가 알린 주소(GetServices · GetCapabilities XAddr · GetStreamUri · GetSnapshotUri)의 호스트가 닿은 device 주소의
+// 호스트와 다르면 그 URI 를 버리고(조용히 고쳐 쓰지 않는다 — 자격 증명이 다른 호스트로 가지 않게, R15) 결과의
+// "uri_rejected":[{kind, uri}] 에 남기며 그 단계의 error 는 "host_mismatch: …" 다.
+// "identity_mismatch" · "uri_rejected" 는 cameras 열이 아니다 — 저장하는 쪽이 뺀다.
 nlohmann::json probeDevice(const ProbeTarget& target, const ProgressFn& progress = {});
 
 // {녹화 토큰, 라이브 토큰}. 녹화 = 해상도(가로×세로) 최대 · 같으면 h265 > h264 · 그다음 fps 높은 것, 라이브 = 너비 ≤ 1280 중

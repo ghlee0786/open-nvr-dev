@@ -9,10 +9,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <mutex>
+#include <vector>
 
 #include "api/api_server.h"
 #include "api/core_routes.h"
 #include "app/crypto_recovery.h"
+#include "app/crypto_reinit_command.h"
 #include "db/repos.h"
 #include "nvrcore/uuid.h"
 #include "nvrstore/event_index.h"
@@ -272,4 +275,38 @@ TEST_F(CryptoFailureTest, RecordingQueueDuringErrorIsCappedForAllCamerasTogether
   EXPECT_EQ(gaps[0].data["reason"], "crypto");
   EXPECT_GE(gaps[0].data["dropped_bytes"].get<int64_t>(), static_cast<int64_t>(4 * 40 * kMiB - kCap));
   EXPECT_GT(gaps[0].data["dropped_gops"].get<int64_t>(), 0);
+}
+
+// 로컬 콘솔 재초기화(결정 I): REST 재인증을 쓸 수 없는 ERROR 에서 nvr.db 로컬 값에 남긴 요청을 서버 감시가 1초 주기로 보고
+// 바로 kc_init() — 자동 30초를 기다리지 않는다. 결과는 nvr.db 로컬 값에 남아 명령이 읽는다. 한 번 꺼낸 요청은 다시 처리하지 않는다.
+TEST_F(CryptoFailureTest, ConsoleReinitRequestRecoversWithinASecondPoll) {
+  kc_test_inject_failure(KC_INJECT_SELFTEST_KAT);
+  EXPECT_NE(kc_selftest(), KC_OK);
+  ASSERT_EQ(kc_get_state(), KC_STATE_ERROR);
+  kc_test_inject_failure(KC_INJECT_NONE);
+
+  app::CryptoRecovery::Options ro;  // 자동 재초기화는 30초 — 이 시험에서는 오지 않는다
+  ro.take_request = [this] { return app::takeReinitRequest(*db_); };
+  std::vector<std::string> results;
+  std::mutex mu;
+  app::CryptoRecovery recovery(ro, {nullptr, nullptr, [&](const std::string& r, const json& req) {
+                                      app::writeReinitResult(*db_, {{"requested_us", req.value("requested_us", int64_t{0})},
+                                                                    {"result", r}});
+                                      std::lock_guard lk(mu);
+                                      results.push_back(r);
+                                    }});
+  recovery.start();
+  const auto t0 = std::chrono::steady_clock::now();
+  app::writeReinitRequest(*db_, {{"reason", "콘솔 복구"}, {"requested_us", 7}, {"os_user", "op"}});
+  ASSERT_TRUE(nvr::test::waitUntil([] { return kc_get_state() == KC_STATE_APPROVED; }, std::chrono::seconds(10)));
+  EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::seconds(5));  // 30초 자동이 아니다
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return !db_->localGet(app::kReinitResultKey).empty(); }, std::chrono::seconds(5)));
+  const auto res = json::parse(db_->localGet(app::kReinitResultKey));
+  EXPECT_EQ(res["requested_us"], 7);
+  EXPECT_EQ(res["result"], "ok");
+  EXPECT_EQ(db_->localGet(app::kReinitRequestKey), "");  // 꺼냈다
+  EXPECT_FALSE(app::takeReinitRequest(*db_));
+  recovery.stop();
+  std::lock_guard lk(mu);
+  EXPECT_EQ(results, std::vector<std::string>{"ok"});
 }
