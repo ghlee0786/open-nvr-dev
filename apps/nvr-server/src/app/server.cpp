@@ -510,7 +510,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
       [&cluster](const std::string& cam, int64_t max_age_us) { return cluster.peerCameraSessions(cam, max_age_us); });
   sessions.setAudit(&audit);
   ingest::retireRecordAudio(*db, &audit);
-  ingest::registerRoutes(api, sessions);
+  ingest::registerRoutes(api, sessions, index.get());
   routes.sessions = &sessions;
   routes.onvif = &onvif;
 

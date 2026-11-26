@@ -535,7 +535,7 @@ TEST(Ingest, DiagnosticsRouteRequiresCameraManage) {
   auth.bootstrapAdmin("Adm1n!pass");
   nvr::server::api::ApiServer api(auth);
   CameraSessionManager mgr(*env.nvrdb, env.index.get(), IngestOptions{});
-  nvr::server::ingest::registerRoutes(api, mgr);
+  nvr::server::ingest::registerRoutes(api, mgr, env.index.get());
   ASSERT_TRUE(api.start("127.0.0.1", nvr::test::allocatePort()));
   auto token = auth.login("admin", "Adm1n!pass", "127.0.0.1", nullptr);
   ASSERT_TRUE(token);
@@ -548,6 +548,33 @@ TEST(Ingest, DiagnosticsRouteRequiresCameraManage) {
   EXPECT_EQ(j["camera_id"], cam);
   EXPECT_EQ(j["channels"]["record"]["state"], "idle");
   EXPECT_TRUE(j["channels"]["live"]["attempts"].is_array());
+  EXPECT_TRUE(j["channels"]["record"]["last_segment_us"].is_null());  // 녹화 조각이 아직 없다
+  // S10: 녹화 색인의 마지막 조각(stream 0) 끝 시각. 다른 카메라 · 다른 stream 의 조각은 보지 않는다.
+  auto addSeg = [&](const std::string& camera, int stream, int64_t start, int64_t end) {
+    nvr::store::FileRow f;
+    f.camera_id = camera;
+    f.stream = stream;
+    f.path = "x" + std::to_string(start) + "_" + std::to_string(stream) + camera.substr(0, 4);
+    f.start_us = start;
+    f.end_us = end;
+    f.state = "closed";
+    nvr::store::SegmentRow s;
+    s.camera_id = camera;
+    s.stream = stream;
+    s.file_id = env.index->createFile(f);
+    s.start_us = start;
+    s.end_us = end;
+    s.length = 1;
+    s.frames = 1;
+    env.index->addSegment(s);
+  };
+  addSeg(cam, 0, 1'000'000, 5'000'000);
+  addSeg(cam, 0, 5'000'000, 9'000'000);
+  addSeg(cam, 1, 9'000'000, 99'000'000);
+  addSeg(nvr::Uuid::generate().str(), 0, 9'000'000, 77'000'000);
+  r = cli.Get("/api/v1/cameras/" + cam + "/diagnostics", h);
+  ASSERT_TRUE(r);
+  EXPECT_EQ(json::parse(r->body)["channels"]["record"]["last_segment_us"], 9'000'000);
   auto nf = cli.Get("/api/v1/cameras/" + nvr::Uuid::generate().str() + "/diagnostics", h);
   ASSERT_TRUE(nf);
   EXPECT_EQ(nf->status, 404);
