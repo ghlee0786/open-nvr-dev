@@ -604,10 +604,13 @@ int64_t AuthService::countFailure(const std::string& user_id, const std::string&
     until = now() + int64_t{opts_.lock_minutes} * 60 * kUsPerSec;
     failed = 0;
   }
-  db_.exec("INSERT INTO user_lockout(user_id, failed_count, locked_until_us) VALUES(?,?,?) "
+  db_.exec("INSERT INTO user_lockout(user_id, failed_count, locked_until_us, locked_at_us) VALUES(?,?,?,?) "
            "ON CONFLICT(user_id) DO UPDATE SET failed_count=excluded.failed_count, "
-           "locked_until_us=excluded.locked_until_us",
-           {user_id, failed, until});
+           "locked_until_us=excluded.locked_until_us, locked_at_us=excluded.locked_at_us",
+           {user_id, failed, until, until ? nlohmann::json(now()) : nlohmann::json(nullptr)});
+  db_.exec("INSERT INTO user_login(user_id, last_failed_us, last_failed_ip) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET "
+           "last_failed_us=excluded.last_failed_us, last_failed_ip=excluded.last_failed_ip",
+           {user_id, now(), ip});
   if (remaining) *remaining = opts_.lock_threshold - failed;
   if (until) {
     // 잠긴 계정은 세션 · Media 연결을 모두 끊는다.
@@ -845,6 +848,10 @@ LoginResult AuthService::login(const LoginAttempt& a) {
   db_.exec("INSERT INTO session_activity(session_id, state, last_activity_us, last_seen_us, perm_epoch_seen) "
            "VALUES(?, 'active', ?, ?, ?)",
            {sid, t, t, epoch});
+  // 마지막 로그인(S12 사용자 목록) — 세션 행은 끝나면 지워지므로 따로 둔다
+  db_.exec("INSERT INTO user_login(user_id, last_login_us, last_login_ip) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET "
+           "last_login_us=excluded.last_login_us, last_login_ip=excluded.last_login_ip",
+           {u->id, t, ip});
   auto rows = db_.query(std::string(kSessionSelect) + "WHERE s.session_id=?", {sid});
   auto full = evaluate(rows.at(0), pol, t, Touch::None, false, after);
   out.principal = std::move(*full);
