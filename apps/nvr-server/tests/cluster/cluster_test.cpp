@@ -24,6 +24,7 @@
 #include "cluster/force_active.h"
 #include "cluster/witness_service.h"
 #include "db/database.h"
+#include "db/repos.h"
 #include "nvrcore/time.h"
 #include "peer_test_util.h"
 #include "nvrcore/encoding.h"
@@ -1318,7 +1319,10 @@ TEST_F(ClusterTest, ConflictReapplyOrDiscard) {
   const std::string token = login(a_);
   httplib::Headers bearer{{"Authorization", "Bearer " + token}};
   auto act = [&](const std::string& id, const std::string& action) {
-    return call(a_.port, "POST", "/api/v1/cluster/conflicts/" + id, bearer, json{{"action", action}, {"note", "확인함"}}.dump());
+    json body{{"action", action}, {"note", "확인함"}};
+    for (const auto& r : call(a_.port, "GET", "/api/v1/cluster/conflicts", bearer).body)
+      if (r["id"] == id && r["current_hash"].is_string()) body["current_hash"] = r["current_hash"];
+    return call(a_.port, "POST", "/api/v1/cluster/conflicts/" + id, bearer, body.dump());
   };
   auto re = act("c-re", "reapply");
   ASSERT_EQ(re.status, 200) << re.body.dump();
@@ -1347,6 +1351,83 @@ TEST_F(ClusterTest, ConflictReapplyOrDiscard) {
                  json{{"action", "discard"}}.dump())
                 .status,
             409);
+}
+
+// 리뷰 F1(C8b) — 재적용은 관리자가 본 지금 행이 그대로일 때만: GET 은 항목마다 지금 행(비밀 가림)과 그 해시를 싣고,
+// POST reapply 는 그 해시(current_hash)를 받아 지금과 다르면 409 current_changed(행 그대로) — 갈라진 뒤 바뀐 값을 조용히
+// 되돌리지 않는다. 폐기도 그 표 권한이 있어야 한다(cluster.manage 만으로 보안 표 항목을 묻지 못한다).
+TEST_F(ClusterTest, ConflictReapplyRefusesChangedCurrent) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitSynced());
+  a_.db->upsert("cameras", camera("cam-x", "지금"));
+  const std::string admin_id = a_.db->query("SELECT id FROM users WHERE username='admin'")[0]["id"];
+  auto put = [&](const std::string& id, const std::string& table, const json& pk, const json& row) {
+    a_.db->upsert("repl_conflicts", {{"id", id}, {"origin_node", "node-b"}, {"epoch", 1}, {"seq", 900}, {"table", table},
+                                     {"op", "upsert"}, {"pk", pk.dump()}, {"json", row.dump()}, {"detected_us", 1},
+                                     {"state", "pending"}});
+  };
+  put("c-x", "cameras", {{"id", "cam-x"}}, camera("cam-x", "옛것"));
+  put("c-u", "users", {{"id", admin_id}}, {{"id", admin_id}, {"username", "admin"}, {"password_hash", "old-hash"}});
+  put("c-eh", "epoch_history", {{"epoch", 99}}, {{"epoch", 99}, {"node_id", "node-b"}, {"start_seq", 1}});
+  httplib::Headers bearer{{"Authorization", "Bearer " + login(a_)}};
+  auto list = [&] {
+    auto g = call(a_.port, "GET", "/api/v1/cluster/conflicts", bearer);
+    EXPECT_EQ(g.status, 200) << g.body.dump();
+    EXPECT_EQ(g.body.dump().find("pbkdf2"), std::string::npos);  // 지금 행의 비밀번호 해시도 가린다
+    std::map<std::string, json> by;
+    for (const auto& r : g.body) by[r["id"].get<std::string>()] = r;
+    return by;
+  };
+  auto post = [&](const std::string& id, const json& body, httplib::Headers h = {}) {
+    return call(a_.port, "POST", "/api/v1/cluster/conflicts/" + id, h.empty() ? bearer : h, body.dump());
+  };
+  auto by = list();
+  EXPECT_EQ(by["c-x"]["current"]["name"], "지금");
+  EXPECT_EQ(by["c-x"]["json"]["name"], "옛것");
+  ASSERT_TRUE(by["c-x"]["current_hash"].is_string()) << by["c-x"].dump();
+  EXPECT_EQ(by["c-u"]["current"]["username"], "admin");
+  EXPECT_TRUE(by["c-u"]["current"]["password_hash"].is_null());
+  EXPECT_EQ(by["c-u"]["masked"], true);
+  const std::string seen = by["c-x"]["current_hash"];
+  // 본 해시 없이 재적용하지 않는다
+  auto none = post("c-x", {{"action", "reapply"}});
+  EXPECT_EQ(none.status, 400) << none.body.dump();
+  // 본 뒤 지금 행이 바뀌었다 → 409 current_changed · 행 그대로 · 항목 pending
+  a_.db->upsert("cameras", camera("cam-x", "바뀜"));
+  auto stale = post("c-x", {{"action", "reapply"}, {"current_hash", seen}});
+  EXPECT_EQ(stale.status, 409) << stale.body.dump();
+  EXPECT_EQ(stale.body["error"]["details"]["reason"], "current_changed");
+  EXPECT_EQ(a_.db->query("SELECT name FROM cameras WHERE id='cam-x'")[0]["name"], "바뀜");
+  EXPECT_EQ(a_.db->query("SELECT state FROM repl_conflicts WHERE id='c-x'")[0]["state"], "pending");
+  // 바뀐 지금 값을 보고 다시 고르면 된다
+  by = list();
+  EXPECT_EQ(by["c-x"]["current"]["name"], "바뀜");
+  EXPECT_NE(by["c-x"]["current_hash"], seen);
+  auto ok = post("c-x", {{"action", "reapply"}, {"current_hash", by["c-x"]["current_hash"]}});
+  EXPECT_EQ(ok.status, 200) << ok.body.dump();
+  EXPECT_EQ(a_.db->query("SELECT name FROM cameras WHERE id='cam-x'")[0]["name"], "옛것");
+  // 폐기도 그 표 권한 — cluster.manage 만 가진 사람은 users 항목을 묻지 못하고, 표 권한이 없는 표(epoch_history)는 된다
+  nvr::dto::RoleProfile role;
+  role.id = "role-cluster-only";
+  role.name = "이중화만";
+  role.global = {"cluster.manage"};
+  db::RoleRepo(*a_.db).put(role);
+  nvr::dto::User ops;
+  ops.id = "u-ops";
+  ops.username = "ops";
+  ops.roles = {role.id};
+  db::UserRepo(*a_.db).put(ops, std::nullopt);
+  a_.auth->setPassword(ops.id, kAdminPw, false);
+  std::string err;
+  const auto lo = a_.auth->login("ops", kAdminPw, "127.0.0.1", &err);
+  ASSERT_TRUE(lo) << err;
+  const httplib::Headers opsh{{"Authorization", "Bearer " + lo->first}};
+  auto denied = post("c-u", {{"action", "discard"}}, opsh);
+  EXPECT_EQ(denied.status, 403) << denied.body.dump();
+  EXPECT_EQ(a_.db->query("SELECT state FROM repl_conflicts WHERE id='c-u'")[0]["state"], "pending");
+  EXPECT_EQ(post("c-eh", {{"action", "discard"}}, opsh).status, 200);
+}
+
 // 리뷰2 M1(C8a) — force-active 로 오른 노드도 epoch_history 를 남긴다(복제) — 이중 장애 비상 뒤 돌아온 옛 Active 가
 // 갈래점을 찾아 꼬리를 대장에 올린다(말없이 덮지 않는다).
 TEST_F(ClusterTest, ForceActiveLeavesEpochHistoryForReturningTail) {
