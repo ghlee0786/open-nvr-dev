@@ -156,6 +156,12 @@ int runCertCommand(const Config& cfg, const CertCommand& cmd) {
     try {
       KekTlsKeyWrap wrap(*opened.keys, node_id);
       nvr::tls::CertStore store(cfg.data_dir / "tls", wrap);
+      // 옛 KEK 로 감싼 채 남은 대기 키 · 인증서(이미 교체를 겪은 설치)는 옆으로 옮기고 감사한다 — 새 인증서를 막지 않게(결정 J).
+      for (const auto& moved : store.quarantineUnreadable()) {
+        record("tls.key_quarantine", "ok", {{"moved_to", nvr::server::record::utf8Path(moved)}}, "unwrap_failed");
+        nvr::log::json({{"level", "warn"}, {"event", "tls.key_quarantine"}, {"moved_to", nvr::server::record::utf8Path(moved)},
+                        {"hint", "지금 KEK 로 풀 수 없는 TLS 키 파일을 옮겼다 — 키 백업에 옛 KEK 가 있으면 그것으로 되살릴 수 있다"}});
+      }
       nvr::tls::CertBundle bundle;
       if (cmd.import_chain.empty()) {
         nvr::tls::CertRequest req{cmd.common_name.empty() ? node_id : cmd.common_name, cmd.san};
