@@ -240,26 +240,49 @@ TEST_F(ConfigBackupTest, RestorePreviewConfirmApply) {
   EXPECT_TRUE(summary->text().contains(QStringLiteral("비밀번호")));  // 옛 비밀번호로 돌아가 다음 로그인 때 바꿔야 하는 계정
   ASSERT_TRUE(apply->isEnabled());
 
-  // 조건을 바꾸면 다시 미리 봐야 한다
+  // 미리 본 뒤 남긴 비밀번호는 조건을 바꾸면 지운다 — 다시 넣고 다시 미리 봐야 한다(총괄: 취소 · 조건 바꿈 · 화면 닫힘 · 로그아웃)
+  const auto fill = [&] {
+    child<QLineEdit>(&p, "CB-restore-password")->setText(QStringLiteral("Backup#Pass12"));
+    child<QLineEdit>(&p, "CB-restore-current")->setText(QStringLiteral("Admin#Pass12"));
+  };
+  const auto cleared = [&] {
+    return child<QLineEdit>(&p, "CB-restore-password")->text().isEmpty() && child<QLineEdit>(&p, "CB-restore-current")->text().isEmpty();
+  };
   mode->setCurrentIndex(mode->findData(QStringLiteral("merge")));
   emit mode->activated(mode->currentIndex());
   EXPECT_FALSE(apply->isEnabled());
+  EXPECT_TRUE(cleared());
   mode->setCurrentIndex(mode->findData(QStringLiteral("replace")));
   emit mode->activated(mode->currentIndex());
+  fill();
   preview->click();
   ASSERT_TRUE(waitFor([&] { return bodies.size() == 2 && apply->isEnabled(); }));
 
-  // 묻고 아니라면 보내지 않는다
+  // 묻고 아니라면 보내지 않고, 남긴 비밀번호도 지운다
   answer = false;
   apply->click();
   ASSERT_EQ(asked.size(), 1);
   EXPECT_TRUE(asked[0].contains(QStringLiteral("되돌릴 수 없"))) << asked[0].toStdString();
   EXPECT_EQ(bodies.size(), 2);
+  EXPECT_TRUE(cleared());
+  EXPECT_FALSE(apply->isEnabled());
 
+  // 화면이 닫히면(숨김 — 로그아웃 때 dropBuiltPages 도 먼저 숨긴다) 지운다
+  fill();
+  preview->click();
+  ASSERT_TRUE(waitFor([&] { return bodies.size() == 3 && apply->isEnabled(); }));
+  p.show();
+  p.hide();
+  EXPECT_TRUE(cleared());
+  EXPECT_FALSE(apply->isEnabled());
+
+  fill();
+  preview->click();
+  ASSERT_TRUE(waitFor([&] { return bodies.size() == 4 && apply->isEnabled(); }));
   answer = true;
   apply->click();
-  ASSERT_TRUE(waitFor([&] { return bodies.size() == 3; }));
-  EXPECT_TRUE(bodies[2].contains("name=\"dry_run\"\r\n\r\nfalse"));
+  ASSERT_TRUE(waitFor([&] { return bodies.size() == 5; }));
+  EXPECT_TRUE(bodies[4].contains("name=\"dry_run\"\r\n\r\nfalse"));
   ASSERT_TRUE(waitFor([&] { return child<QLabel>(&p, "CB-status")->text().contains(QStringLiteral("복원했습니다")); }));
   EXPECT_TRUE(child<QLineEdit>(&p, "CB-restore-password")->text().isEmpty());
   EXPECT_TRUE(child<QLineEdit>(&p, "CB-restore-current")->text().isEmpty());
