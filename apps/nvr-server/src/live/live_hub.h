@@ -50,6 +50,8 @@ class LiveHub : public IFrameSink {
 
   // 구독자가 있는 stream 들(스트림 사다리의 세션 한도 판정용)
   std::vector<int> activeStreams(const std::string& camera_id);
+  // 링에 남은 가장 새 키프레임(파라미터셋 포함 IDR — 이벤트 스냅샷의 대체, R6). stream 0(녹화) 먼저, 없으면 1. 없으면 nullptr.
+  std::shared_ptr<const nvr::Frame> latestKeyframe(const std::string& camera_id);
 
   void onStreamInfo(const std::string& camera_id, int stream, const nvr::StreamParams& params) override;
   void onFrame(const std::string& camera_id, int stream, std::shared_ptr<const nvr::Frame> frame) override;

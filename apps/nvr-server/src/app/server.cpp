@@ -59,6 +59,7 @@
 #include "onvif/onvif_manager.h"
 #include "playback/routes.h"
 #include "record/event_snapshot.h"
+#include "record/event_snapshot_taker.h"
 #include "record/paths.h"
 #include "record/recorder.h"
 #include "record/selftest.h"
@@ -501,9 +502,6 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   ingest::registerRoutes(api, sessions);
   routes.sessions = &sessions;
   routes.onvif = &onvif;
-  // PullPoint 이벤트 구독(R5.4) — 임대를 가진 Active 만 · 녹화 대상 카메라만 구독하고, 받은 알림과
-  // camera.event_unavailable 은 events.db 에 둔다(GET /events).
-  onvif::wirePullPoint(onvif, *db, events, [&cluster] { return cluster.isActive(); });
 
   record::RecorderOptions rec_opts{cfg.volumes, *nvr::Uuid::parse(node_uuid)};
   rec_opts.audit = &audit;
@@ -516,6 +514,30 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   sessions.addSink(&recorder, /*records=*/true);
   sessions.addSink(&hub);
   sessions.addSink(&sse);
+  // 이벤트 스냅샷(R6 934): 카메라 이벤트가 저장되면 카메라 JPEG(없으면 마지막 IDR)을 clip DEK 로 암호화해 첫 녹화 볼륨의
+  // events/ 아래에 두고 snapshot_path 를 채운다. 프라이버시 마스크(2단계)는 서버에 필드가 없어 아직 판정하지 않는다.
+  record::EventSnapshotTakerDeps snap_deps;
+  snap_deps.keys = &keyring;
+  snap_deps.events = &events;
+  snap_deps.root = cfg.volumes.empty() ? cfg.data_dir : std::filesystem::path(cfg.volumes.front());
+  snap_deps.camera = [&db](const std::string& id) { return db::CameraRepo(*db).get(id); };
+  snap_deps.fetch_jpeg = [&onvif](const nvr::dto::Camera& c) -> std::optional<record::EventSnapshotData> {
+    auto r = onvif.fetchSnapshot(c, 4u << 20, 3000);
+    if (!r.ok || r.body.size() < 4 || static_cast<uint8_t>(r.body[0]) != 0xFF || static_cast<uint8_t>(r.body[1]) != 0xD8)
+      return std::nullopt;  // JPEG 이 아니면 IDR 로 대신한다
+    return record::EventSnapshotData{std::vector<uint8_t>(r.body.begin(), r.body.end()), "image/jpeg"};
+  };
+  snap_deps.latest_idr = [&hub](const std::string& id) -> std::optional<record::EventSnapshotData> {
+    auto f = hub.latestKeyframe(id);
+    if (!f || f->data.empty()) return std::nullopt;
+    return record::EventSnapshotData{f->data, f->codec == nvr::Codec::H265 ? "video/h265" : "video/h264"};
+  };
+  record::EventSnapshotTaker snapshots(std::move(snap_deps));
+  snapshots.start();
+  // PullPoint 이벤트 구독(R5.4) — 임대를 가진 Active 만 · 녹화 대상 카메라만 구독하고, 받은 알림과
+  // camera.event_unavailable 은 events.db 에 둔다(GET /events). 저장한 뒤 스냅샷을 받는다.
+  onvif::wirePullPoint(onvif, *db, events, [&cluster] { return cluster.isActive(); },
+                       [&snapshots](const nvr::dto::Event& e) { snapshots.onEvent(e); });
 
   NodeTicketKeys tickets(*keystore, node_id);
   routes.tickets = &tickets;

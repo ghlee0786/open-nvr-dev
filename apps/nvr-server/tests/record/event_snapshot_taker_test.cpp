@@ -1,0 +1,134 @@
+// 이벤트 스냅샷 받기(PRD R6 934 · R8.9): 카메라 이벤트 → 카메라 JPEG, 못 받으면 마지막 IDR → clip DEK 로 저장 · snapshot_path.
+// 마스크 카메라 · 카메라 상태 이벤트(camera.*) · 시스템 이벤트는 받지 않고, 카메라마다 빈도 상한을 둔다.
+#include <gtest/gtest.h>
+
+#include <atomic>
+
+#include "record/event_snapshot_taker.h"
+#include "record_env.h"
+
+using namespace rectest;
+using namespace std::chrono_literals;
+using nvr::server::record::EventSnapshotData;
+using nvr::server::record::EventSnapshotTaker;
+using nvr::server::record::EventSnapshotTakerDeps;
+using nvr::server::record::readEventSnapshot;
+
+namespace {
+
+const std::vector<uint8_t> kJpeg = {0xFF, 0xD8, 0xFF, 0xE0, 'j', 0xFF, 0xD9};
+const std::vector<uint8_t> kIdr = {0, 0, 0, 1, 0x67, 0, 0, 0, 1, 0x65, 0x88};
+
+struct Fixture {
+  Env env;
+  std::string cam = env.addCamera("rtsp://127.0.0.1/a", "rtsp://127.0.0.1/b");
+  std::string cam2 = env.addCamera("rtsp://127.0.0.1/c", "rtsp://127.0.0.1/d");
+  std::atomic<bool> jpeg_ok{true}, masked{false};
+  std::atomic<int> fetches{0};
+
+  EventSnapshotTakerDeps deps(int64_t min_interval_us = 5'000'000) {
+    EventSnapshotTakerDeps d;
+    d.keys = env.keys.get();
+    d.events = &env.index->events();
+    d.root = env.vol;
+    d.camera = [this](const std::string& id) { return db::CameraRepo(*env.nvrdb).get(id); };
+    d.fetch_jpeg = [this](const nvr::dto::Camera&) -> std::optional<EventSnapshotData> {
+      ++fetches;
+      if (!jpeg_ok) return std::nullopt;
+      return EventSnapshotData{kJpeg, "image/jpeg"};
+    };
+    d.latest_idr = [](const std::string&) -> std::optional<EventSnapshotData> { return EventSnapshotData{kIdr, "video/h264"}; };
+    d.masked = [this](const nvr::dto::Camera&) { return masked.load(); };
+    d.min_interval_us = min_interval_us;
+    return d;
+  }
+  nvr::dto::Event event(const std::string& camera, const std::string& type = "motion") {
+    nvr::dto::Event ev;
+    ev.id = nvr::Uuid::generate().str();
+    ev.camera_id = camera;
+    ev.type = type;
+    ev.start_us = nvr::nowUs();
+    env.index->events().insert(ev);
+    return ev;
+  }
+  std::optional<EventSnapshotData> stored(const std::string& id) {
+    auto ev = env.index->events().byId(id);
+    if (!ev || ev->snapshot_path.empty()) return std::nullopt;
+    return readEventSnapshot(*env.keys, *ev);
+  }
+};
+
+}  // namespace
+
+TEST(EventSnapshotTaker, StoresCameraJpegElseLatestIdr) {
+  Fixture f;
+  EventSnapshotTaker t(f.deps(0));
+  const auto a = f.event(f.cam);
+  ASSERT_TRUE(t.take(a));
+  auto s = f.stored(a.id);
+  ASSERT_TRUE(s);
+  EXPECT_EQ(s->data, kJpeg);
+  EXPECT_EQ(s->content_type, "image/jpeg");
+  // 카메라 JPEG 을 못 받으면 마지막 키프레임(IDR 원본)
+  f.jpeg_ok = false;
+  const auto b = f.event(f.cam);
+  ASSERT_TRUE(t.take(b));
+  s = f.stored(b.id);
+  ASSERT_TRUE(s);
+  EXPECT_EQ(s->data, kIdr);
+  EXPECT_EQ(s->content_type, "video/h264");
+}
+
+TEST(EventSnapshotTaker, SkipsMaskedStatusSystemAndTooFrequent) {
+  Fixture f;
+  EventSnapshotTaker t(f.deps());
+  // 마스크 카메라: 받지도 않고 남기지도 않는다
+  f.masked = true;
+  const auto m = f.event(f.cam);
+  EXPECT_FALSE(t.take(m));
+  EXPECT_EQ(f.fetches.load(), 0);
+  EXPECT_FALSE(f.stored(m.id));
+  f.masked = false;
+  // 카메라 상태 이벤트 · 시스템 이벤트는 대상이 아니다
+  EXPECT_FALSE(t.take(f.event(f.cam2, "camera.offline")));
+  EXPECT_FALSE(t.take(f.event("", "storage.volume_full")));
+  // 같은 카메라 5초 안의 두 번째 이벤트는 건너뛰고, 다른 카메라는 받는다
+  const auto first = f.event(f.cam2), second = f.event(f.cam2), other = f.event(f.cam);
+  EXPECT_TRUE(t.take(first));
+  EXPECT_FALSE(t.take(second));
+  EXPECT_FALSE(f.stored(second.id));
+  EXPECT_TRUE(t.take(other));
+}
+
+// 이벤트 경로(onEvent)는 큐에 넣고 바로 돌아오며, 작업 스레드가 받아 snapshot_path 를 채운다.
+TEST(EventSnapshotTaker, OnEventFillsSnapshotPathInBackground) {
+  Fixture f;
+  EventSnapshotTaker t(f.deps(0));
+  t.start();
+  const auto ev = f.event(f.cam);
+  t.onEvent(ev);
+  ASSERT_TRUE(waitUntil([&] { return f.stored(ev.id).has_value(); }, 10s));
+  EXPECT_EQ(f.stored(ev.id)->data, kJpeg);
+  t.stop();
+}
+
+// 받을 주소는 등록 때 저장된 카메라의 snapshot_uri 뿐이다 — 이벤트 data 에 실린 주소는 쓰지 않는다(리뷰 95da 조건, 서버는
+// OnvifManager::fetchSnapshot 이 그 카메라의 securityFor 를 건 SoapClient 로 받는다).
+TEST(EventSnapshotTaker, FetchUsesStoredCameraNotEventData) {
+  Fixture f;
+  db::CameraRepo repo(*f.env.nvrdb);
+  auto c = *repo.get(f.cam);
+  c.media_profiles[0].snapshot_uri = "http://127.0.0.1/stored-snapshot";
+  repo.put(c, std::nullopt);
+  auto d = f.deps(0);
+  std::string asked;
+  d.fetch_jpeg = [&](const nvr::dto::Camera& cam) -> std::optional<EventSnapshotData> {
+    asked = cam.media_profiles[0].snapshot_uri;
+    return EventSnapshotData{kJpeg, "image/jpeg"};
+  };
+  EventSnapshotTaker t(std::move(d));
+  auto ev = f.event(f.cam);
+  ev.data = {{"snapshot_uri", "http://10.9.9.9/evil"}};
+  ASSERT_TRUE(t.take(ev));
+  EXPECT_EQ(asked, "http://127.0.0.1/stored-snapshot");
+}
