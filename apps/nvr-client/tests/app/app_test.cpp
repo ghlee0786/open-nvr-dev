@@ -408,6 +408,8 @@ TEST_F(AppTest, RotationPrefetchesNextTabAndAdopts) {
 
   ASSERT_TRUE(waitFor([&] { return app.model()->layout().active_tab == "t2"; }, kWaitMs));
   ASSERT_TRUE(waitFor([&] { return displayed(app, 0, 0) > 0; }, kWaitMs));
+  // 가짜 서버는 미리 연결 중에도 프레임을 보내 표시가 먼저 참이 될 수 있다 — play 가 닿을 때까지 기다린다(TLS 라 조금 늦다)
+  ASSERT_TRUE(waitFor([&] { return !media_a.receivedOf(MsgType::Control).empty(); }, kWaitMs));
   ASSERT_EQ(media_a.receivedOf(MsgType::Control).size(), 1u);
   EXPECT_EQ(media_a.receivedOf(MsgType::Control)[0].json.value("op", ""), "play");
   QTest::qWait(1500);  // 크기 재조정(디바운스)과 미리 연결 정리가 지나도
