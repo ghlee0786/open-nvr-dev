@@ -55,6 +55,10 @@ class LayoutModel : public QObject {
   void setShortcuts(const std::map<std::string, std::string>& shortcuts);
   void setTree(const nlohmann::json& tree);          // 객체만
   void setPlayback(const nlohmann::json& playback);  // 객체만
+  // 저장한 필터(S6-01 · S6-06) — 계정 레이아웃의 saved_filters 배열. 레이아웃에 그 칸이 없으면 null.
+  // 화면이 따로 PUT 하지 않고 이 모델(→ LayoutSync, If-Match 하나)로 저장한다 — 판 번호가 엇갈리거나 다음 저장에서 지워지지 않게.
+  nlohmann::json savedFilters() const;
+  void setSavedFilters(const nlohmann::json& filters);  // 배열만
 
  signals:
   void changed();

@@ -162,7 +162,8 @@ QString TlsTrust::lastErrorCode(const QString& host_port) const {
 // 한 판정(결정 M · PRD R17.4) — REST · SSE · Media 가 같다:
 //   만료 · 아직 유효하지 않음 → 지문이 같아도 거절(tls_expired), 확인(TOFU) 대상으로 올리지 않는다.
 //   고정 지문(자기 지문 · 물려받은 지문 · 전역)이 있으면 지문이 같고 오류가 발급자 모름 계열 · 이름 불일치뿐일 때만 받는다.
-//   고정 지문이 없으면 받지 않고(체인 · 이름 검증 실패) 확인 대상으로 남긴다.
+//   고정 지문이 없으면 받지 않는다. 체인은 CA 파일 · OS 저장소로 검증되는데 이름만 다르면 tls_name 으로 거절하고 확인 대상으로
+//   올리지 않는다(CA 방식은 이름 + 체인 — 확인해 고정하면 그 뒤로 이름을 보지 않게 되므로). 그 밖(발급자 모름)은 확인 대상(TOFU).
 bool TlsTrust::acceptErrors(const QSslCertificate& peer, const QString& host_port, const QList<QSslError>& errors, Use use) {
   const Pin pin = pinFor(host_port, use);
   const QString fp = fingerprintOf(peer);
@@ -179,6 +180,9 @@ bool TlsTrust::acceptErrors(const QSslCertificate& peer, const QString& host_por
     if (normalized(fp) == pin.fingerprint && onlyUntrustedIssuer(rest)) return true;
     return fail("tls_mismatch");
   }
+  const bool chain_ok = std::none_of(errors.begin(), errors.end(), [](const QSslError& e) { return onlyUntrustedIssuer({e}); });
+  const bool name_bad = std::any_of(errors.begin(), errors.end(), [](const QSslError& e) { return e.error() == QSslError::HostNameMismatch; });
+  if (chain_ok && name_bad) return fail("tls_name");
   // 고정된 지문이 없는 서버 — 사용자가 확인할 수 있도록 남긴다(TOFU).
   QMutexLocker lock(&mu_);
   error_code_.insert(host_port, QStringLiteral("tls_untrusted"));

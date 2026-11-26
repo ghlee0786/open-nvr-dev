@@ -457,6 +457,25 @@ TEST_F(TlsTest, CaModeStillChecksName) {
   EXPECT_TRUE(get(named.url()).ok);
 }
 
+// 결정 M 「CA 방식은 이름 + 체인」(faa2 리뷰 MINOR 1): CA 로 검증되는 인증서의 이름 불일치는 지문 확인(TOFU) 대상으로
+// 올리지 않는다 — 확인해 고정하면 그 뒤로 이름을 보지 않게 되므로. 자체 서명(발급자 모름)은 이름이 달라도 지금처럼 확인 대상.
+TEST_F(TlsTest, CaVerifiedNameMismatchIsNotOfferedForTrust) {
+  const QString other = QStringLiteral("127.0.0.2");
+  ASSERT_TRUE(TlsTrust::instance().setCaFile(dataPath("ca.pem")));
+  TlsServer srv(answerHttp, QHostAddress(other));
+  const ApiResult r = get(QUrl(QStringLiteral("https://%1:%2").arg(other).arg(srv.port())));
+  EXPECT_FALSE(r.ok);
+  EXPECT_EQ(r.error.code, QStringLiteral("tls_name"));
+  EXPECT_FALSE(TlsTrust::instance().lastUntrusted().has_value());
+  EXPECT_TRUE(TlsTrust::instance().untrustedFingerprint(TlsTrust::hostPort(other, srv.port())).isEmpty());
+
+  // 자체 서명은 CA 파일을 두어도 이름이 달라도 확인 대상(다른 PC 에서 IP 로 붙는 경우 — 결정 M)
+  TlsServer own(answerHttp, QHostAddress(other), selfSigned(-3600, 86400));
+  const ApiResult o = get(QUrl(QStringLiteral("https://%1:%2").arg(other).arg(own.port())));
+  EXPECT_EQ(o.error.code, QStringLiteral("tls_untrusted"));
+  EXPECT_FALSE(TlsTrust::instance().untrustedFingerprint(TlsTrust::hostPort(other, own.port())).isEmpty());
+}
+
 // Media 도 만료면 「만료」 사유로 끊는다
 TEST_F(TlsTest, MediaExpiredReasonIsDistinct) {
   const CertKey own = selfSigned(-86400 * 3, -86400);

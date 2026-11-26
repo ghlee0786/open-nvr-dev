@@ -109,6 +109,7 @@ std::optional<Scope> parentScope(Scope s) {
     case Scope::Playback: return Scope::Global;
     case Scope::Alarm: return Scope::Global;
     case Scope::GridEdit: return Scope::Global;
+    case Scope::Settings: return Scope::Global;
   }
   return Scope::Global;
 }
@@ -131,7 +132,8 @@ QString scopePath(Scope s) {
   return names.join(QStringLiteral(" › "));
 }
 
-QList<Scope> scopeOrder() { return {Scope::Global, Scope::Live, Scope::Grid, Scope::Ptz, Scope::Playback, Scope::GridEdit, Scope::Alarm}; }
+QList<Scope> scopeOrder() { return {Scope::Global, Scope::Live, Scope::Grid, Scope::Ptz, Scope::Playback, Scope::GridEdit, Scope::Alarm,
+                                     Scope::Settings}; }
 
 QStringList scopeFilterNames() {
   return {QStringLiteral("전체"), QStringLiteral("전역"),     QStringLiteral("라이브"),
@@ -584,7 +586,7 @@ const QList<DesignRow>& designKeymap() {
         r("app.fullscreen", G, "전체 화면", seqs({"F11"}), "app.fullscreen"),
         r("app.help", G, "도움말", seqs({"F1"}), "help.shortcuts"),
         r("app.lock", G, "잠금 (관제석 = 조작 잠금)", seqs({"Ctrl+Alt+L"}), "app.lock"),
-        r("app.back", G, "닫기 · 한 단계 뒤로", seqs({"Esc"}), "", true),
+        r("app.back", G, "닫기 · 한 단계 뒤로", seqs({"Esc"}), "app.back", true),
         r("live.rotate", L, "탭 순환 켜기 · 끄기", seqs({"Ctrl+R"}), "tab.rotation.toggle"),
         r("live.manualrec", L, "녹화 수동 시작", seqs({"Ctrl+Shift+R"}), ""),
         r("live.replay", L, "인스턴트 리플레이 30초", seqs({"I"}), "live.replay"),
@@ -628,7 +630,7 @@ const QList<DesignRow>& designKeymap() {
         r("alarm.done", A, "조치 완료 (메모 필수)", seqs({"F9"}), "alarm.done"),
         r("alarm.false", A, "오경보", seqs({"F10"}), "alarm.false_alarm"),
         r("alarm.next", A, "다음 알람", seqs({"F12"}), "alarm.next"),
-        r("set.save", S, "설정 저장", seqs({"Ctrl+S"}), ""),
+        r("set.save", S, "설정 저장", seqs({"Ctrl+S"}), "settings.save"),
     };
   }();
   return rows;
