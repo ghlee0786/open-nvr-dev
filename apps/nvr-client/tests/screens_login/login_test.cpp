@@ -1057,7 +1057,7 @@ TEST_F(LockTest, MustRenameCoversWindowAndSignsInWithNewName) {
     QTest::keyClicks(n, name);
     QTest::mouseClick(child(cover, "S0-rename-submit"), Qt::LeftButton);
   };
-  auto* pw = child<QLineEdit>(cover, "S0-rename-password");
+  QPointer<QLineEdit> pw = child<QLineEdit>(cover, "S0-rename-password");
   QTest::keyClicks(pw, kPassword);
   // 금지 이름 · 있는 이름 → 사유, 덮개 그대로
   submit(QStringLiteral("root"));
@@ -1082,6 +1082,7 @@ TEST_F(LockTest, MustRenameCoversWindowAndSignsInWithNewName) {
   EXPECT_EQ(last_user, QStringLiteral("kim.admin"));
   EXPECT_EQ(last_password, kPassword);
   EXPECT_FALSE(locks.isLocked());
+  EXPECT_TRUE(pw.isNull());  // 비밀번호 칸은 덮개와 함께 지워진다(입력이 남지 않는다)
   expectOutsideWorks();
 }
 
