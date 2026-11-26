@@ -3,6 +3,9 @@
 // `cluster force-active --reason "…"` 은 이중 장애 비상 수단(PRD R7.2)으로 로컬 nvr.db 에 강제 승격을 남기고 끝난다.
 // --reseal-config 는 설정 MAC 을 다시 봉인하고 끝난다. --set-profile 은 product.profile(무결성 검사 범위, PRD R21.8)을
 // 바꾸고 설정 MAC 을 다시 봉인한 뒤 끝난다.
+// `admin netfilter off` 는 접속 허용 · 차단 목록을 끄는 로컬 복구 명령(OS 관리자 · 감사)이다.
+// `admin mgmt-ip list|add|remove` 는 관리 단말 IP 목록의 로컬 복구 명령(OS 관리자 · 감사 mgmt_ip.recover, PRD R8.7)이다.
+// --version 은 제품 · 구성요소 식별 정보(V5 — 실행 파일 · kcrypto 해시 · 매니페스트 해시 · OpenSSL 버전)를 JSON 으로 내고 끝난다.
 // --validate-setup · --install-service · --uninstall-service · --doctor 는 설치 관리자가 부르는 운영 명령이다(R22).
 // KEK 는 설정 key_store 의 KWK 공급자로 연다 — 패스프레이즈를 설정 · 환경 변수 · 명령줄 · 대화형으로 받지 않는다
 // (개발 빌드의 시험 모드만 key_store.test_passphrase).
@@ -32,13 +35,18 @@
 
 #include "app/config.h"
 #include "app/doctor.h"
+#include "app/force_active_command.h"
+#include "app/install_audit.h"
+#include "app/crypto_reinit_command.h"
+#include "app/mgmt_ip_command.h"
 #include "app/server.h"
 #include "app/node_keys.h"
 #include "app/service_host.h"
 #include "app/validate_setup.h"
-#include "cluster/force_active.h"
+#include "integrity/identity.h"
 #include "integrity/profile_command.h"
 #include "integrity/reseal_command.h"
+#include "net/netfilter_command.h"
 #include "nvrcore/edition.h"
 #include "nvrcore/log.h"
 #include "record/paths.h"
@@ -81,6 +89,12 @@ int main(int argc, char** argv) {
   // 설치 관리자의 즉시 검사는 설정 파일 · 키 저장소 없이 돈다(임시 폴더에 풀어 부른다) — 설정 · kc_init 보다 먼저.
   if (argc >= 2 && std::string(argv[1]) == "--validate-setup")
     return app::runValidateSetup(std::vector<std::string>(argv + 2, argv + argc));
+  // 식별 정보는 설정 · 키 없이 낸다. 해시는 kcrypto 로 계산한다 — 자가시험이 실패하면 해시는 null 이고 종료 코드는 1.
+  if (argc == 2 && std::string(argv[1]) == "--version") {
+    const bool kc_ok = kc_init() == KC_OK;
+    std::cout << integrity::productIdentity().dump(2) << "\n";
+    return kc_ok ? 0 : 1;
+  }
 
   const nvr::Edition& ed = nvr::Edition::current();
   // 다른 판의 인자(설치판의 --data-dir 등 · 개발 판의 --install-service)는 다른 인자보다 먼저 거부한다.
@@ -94,6 +108,7 @@ int main(int argc, char** argv) {
   app::ConfigOverrides overrides;
   std::optional<app::CertCommand> cert;
   std::optional<std::string> force_reason;
+  std::optional<std::string> reinit_reason;  // crypto reinit --reason(결정 I)
   bool reseal = false;
   std::optional<nvr::integrity::Profile> set_profile;
   // 하위 명령(--install-service · --uninstall-service · --doctor · keys)과 그 뒤의 인자 — 인자는 그대로 넘긴다
@@ -134,9 +149,15 @@ int main(int argc, char** argv) {
     } else if (a == "cluster" && has_value && std::string(argv[i + 1]) == "force-active" && !force_reason) {
       force_reason.emplace();
       ++i;
+    } else if (a == "crypto" && has_value && std::string(argv[i + 1]) == "reinit" && !reinit_reason) {
+      reinit_reason.emplace();
+      ++i;
     } else if (a == "--reason" && has_value && force_reason)
       *force_reason = utf8Arg(argv, ++i);
-    else if (a == "--install-service" || a == "--uninstall-service" || a == "--doctor" || a == "keys") {
+    else if (a == "--reason" && has_value && reinit_reason)
+      *reinit_reason = utf8Arg(argv, ++i);
+    else if (a == "--install-service" || a == "--uninstall-service" || a == "--doctor" || a == "keys" ||
+               a == "admin" || a == "--audit-event") {
       verb = a;
       verb_args.assign(argv + i + 1, argv + argc);
       break;
@@ -144,7 +165,7 @@ int main(int argc, char** argv) {
       bad = true;
   }
   if (bad || int{reseal} + int{cert.has_value()} + int{set_profile.has_value()} + int{!verb.empty()} +
-                 int{force_reason.has_value()} >
+                 int{force_reason.has_value()} + int{reinit_reason.has_value()} >
                  1) {
     std::cerr << "usage: nvr-server [--config <nvr-server.json>]"
               << (ed.isDev() ? " [--data-dir <dir>] [--instance <이름>] [--port-base <n>]" : "") << "\n"
@@ -154,9 +175,14 @@ int main(int argc, char** argv) {
                  "       nvr-server [--config <nvr-server.json>] --set-profile standard|certified\n"
                  "       nvr-server [--config <nvr-server.json>] keys <init|rotate-kek|rotate-kwk|escrow-export|backup|restore> …\n"
                  "       nvr-server [--config <nvr-server.json>] --doctor [--json]\n"
+                 "       nvr-server [--config <nvr-server.json>] admin netfilter off\n"
+                 "       nvr-server [--config <nvr-server.json>] admin mgmt-ip list | add <ip> [--label <이름>] [--kind admin|readonly] | remove <ip>\n"
                  "       nvr-server [--config <nvr-server.json>] cluster force-active --reason <사유>\n"
+                 "       nvr-server [--config <nvr-server.json>] crypto reinit --reason <사유>\n"
+                 "       nvr-server [--config <nvr-server.json>] --audit-event system.uninstall|system.reinstall [--reason <글>]\n"
               << (ed.isDev() ? "" : "       nvr-server [--config <nvr-server.json>] --install-service | --uninstall-service\n")
-              << "       nvr-server --validate-setup <값 JSON> --out <결과 JSON>\n";
+              << "       nvr-server --validate-setup <값 JSON> --out <결과 JSON>\n"
+                 "       nvr-server --version\n";
     return 2;
   }
 
@@ -173,9 +199,15 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  // KEK 가 필요 없다 — 감사는 강제 요청을 적용하는 서버가 남긴다(cluster/force_active.h).
+  // 성공 경로는 KEK 가 필요 없다 — 감사는 강제 요청을 적용하는 서버가 남긴다(cluster/force_active.h).
   if (force_reason) {
-    const int rc = cluster::forceActive(cfg.data_dir / "nvr.db", cfg.node_id, *force_reason);
+    const int rc = app::runForceActiveCommand(cfg, *force_reason);
+    nvr::log::get()->flush();
+    return rc;
+  }
+  // 도는 서버의 모듈이 ERROR 일 때 쓴다 — 이 프로세스는 요청만 남긴다(감사는 적용한 서버가, 거부는 이 명령이).
+  if (reinit_reason) {
+    const int rc = app::runCryptoReinitCommand(cfg, *reinit_reason);
     nvr::log::get()->flush();
     return rc;
   }
@@ -221,10 +253,30 @@ int main(int argc, char** argv) {
     return withKeys("integrity.set_profile_failed", [&](auto& database, auto& keys) {
       return integrity::runSetProfile(cfg, database, keys, *set_profile);
     });
+  if (verb == "admin" && !verb_args.empty() && verb_args[0] == "mgmt-ip")
+    return withKeys("mgmt_ip.admin_failed", [&](auto& database, auto& keys) {
+      return app::runMgmtIpCommand(cfg, database, keys, std::vector<std::string>(verb_args.begin() + 1, verb_args.end()));
+    });
+  if (verb == "admin")
+    return withKeys("netfilter.admin_failed", [&](auto& database, auto& keys) {
+      return net::runAdminCommand(cfg, database, keys, verb_args);
+    });
+  // 설치 관리자의 제거 · 재설치 감사(V4 · R22.12) — 인자 오류는 키를 열기 전에 2.
+  if (verb == "--audit-event") {
+    const auto install_audit = app::parseInstallAuditArgs(verb_args);
+    if (!install_audit) {
+      std::cerr << "usage: nvr-server --audit-event system.uninstall|system.reinstall [--reason <글>]\n";
+      return finish(2);
+    }
+    return withKeys("system.install_audit_failed",
+                    [&](auto& database, auto& keys) { return app::runInstallAudit(database, keys, *install_audit); });
+  }
   // 개발 판은 설치 마법사가 없으니 첫 실행 때 자체 서명 인증서를 만든다(active.pem 은 CertStore 의 활성 인증서 파일).
   if (ed.isDev() && cfg.tls.enabled && !std::filesystem::exists(cfg.data_dir / "tls" / "active.pem")) {
     nvr::log::json({{"event", "server.dev_self_signed"}, {"dir", record::utf8Path(cfg.data_dir / "tls")}});
-    if (app::runCertCommand(cfg, app::CertCommand{}) != 0) return finish(1);
+    app::CertCommand first;
+    first.automatic = true;
+    if (app::runCertCommand(cfg, first) != 0) return finish(1);
   }
 
 #ifdef _WIN32

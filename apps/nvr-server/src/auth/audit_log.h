@@ -87,11 +87,20 @@ struct AuditOptions {
 };
 
 // 조회 조건. 빈 문자열 · 0 은 거르지 않는다. user 는 username 또는 user_id.
+// user · action · result · category 는 쉼표로 여러 값(같은 필터 안은 OR)을 받는다. target 은 값 하나(쉼표가 든 대상이 있다).
+// 필터(user · action · result · category · target · q) 사이는 match_any 가 false 면 AND, true 면 OR 이다. 기간(from · to)은
+// 언제나 AND 다. q 는 대상 · 사유의 부분 일치(ASCII 대소문자 무시).
 struct AuditQuery {
   int64_t from_us = 0, to_us = 0;
   std::string user, action, result, category, target;
+  std::string q;
+  std::string sort = "ts";     // ts · seq · user · action · result · category — 같은 값끼리는 seq 를 같은 방향으로
+  std::string order = "desc";  // asc · desc
+  bool match_any = false;
   int limit = 1000;
 };
+// AuditQuery::sort 로 받는 값인가
+bool auditSortValid(const std::string& sort);
 
 // 용량 — used_pct 는 예약 영역을 뺀 일반 영역(max_bytes 의 95%) 기준. level: ok · warn(70%) · critical(90%) · full(100%).
 struct AuditCapacity {
@@ -124,6 +133,10 @@ class AuditLog {
   // access.denied — 같은 사용자 · 대상은 60초에 한 행으로 묶는다(첫 거부는 바로, 나머지는 창이 끝날 때 횟수로).
   void denied(const std::string& user_id, const std::string& username, const std::string& ip,
               const std::string& target, const std::string& code);
+  // 같은 key 의 행을 access.denied 와 같은 방식으로 60초에 한 행으로 묶는다 — 첫 행은 바로(detail.count=1), 창 안의
+  // 나머지는 창이 끝날 때(tick · 다음 같은 key · 소멸) 한 행으로(detail.count · from_us · to_us). ev.detail 이 객체면
+  // 그 필드를 그대로 두고 위 필드를 더한다. crypto.op_failed · auth.token_reuse 가 쓴다.
+  void writeBundled(const std::string& key, const AuditEvent& ev);
 
   // 일반 영역이 가득 찼다 — 예약 영역 밖의 감사 대상 행위는 503 audit_full 로 거절한다.
   bool auditFull() const { return full_; }
@@ -146,6 +159,9 @@ class AuditLog {
   // (끝부분 · 전체 삭제)다. 0 이면 범위 끝을 두지 않는다.
   nlohmann::json verify(int64_t from_seq = 0, int64_t to_seq = 0);
   bool verifyChain();
+  // 자체시험(V8 audit 항목): audit.selftest 행을 하나 쓰고 → 그 행까지의 최근 체인(최대 1,000행, 옛 표는 전체)을 확인하고 →
+  // 용량 단계를 본다(full 이면 실패). detail 에 요약 · 사유를 둔다.
+  bool selfTest(std::string* detail);
 
   // 최근 것부터. 행은 {seq, node_id, epoch, ts_us, user_id, username, ip, action, target, result, reason, detail(JSON),
   // category, chain(hex)} 이다.
@@ -172,11 +188,16 @@ class AuditLog {
   };
   AuditLog(std::vector<uint8_t> audit_key, AuditOptions options);
   int64_t now() const;
+  // 체인 꼬리(마지막 행, 앞쪽을 모두 정리했으면 마지막 체크포인트)를 audit.db 에서 다시 읽는다 — 여러 프로세스(서버 · 로컬 명령)가
+  // 같은 파일에 쓰므로 메모리 값은 캐시일 뿐이다. 쓰기 트랜잭션(BEGIN IMMEDIATE) 안에서 부른다.
+  void loadTailLocked();
+  // 부르는 쪽이 BEGIN IMMEDIATE 를 연 뒤 부른다(꼬리를 다시 읽고 잇는다).
   bool insertLocked(const AuditEvent& e, const std::string& category, int64_t* seq);
   void refreshCapacityLocked();
   void afterWrite(bool level_changed, bool checkpoint_due);
   bool legacyWrite(const AuditEvent& e);
   void flushDenied(bool all);
+  static nlohmann::json bundleDetail(const Bundle& b, int64_t count);
   nlohmann::json rowJson(const nlohmann::json& r) const;
 
   db::Database* legacy_ = nullptr;  // 옛 생성자일 때만
@@ -203,5 +224,20 @@ class AuditLog {
   bool stop_ = false;
   std::thread worker_;
 };
+
+// ---- kcrypto 실패 감사(V4 — crypto.op_failed · crypto.keygen_failed) ----
+// 서버가 kcrypto 를 부른 곳의 실패를 한 감사 로그로 모은다. 호출 지점마다 AuditLog 를 넘기지 않게 프로세스에 하나를 둔다 —
+// 서버 조립이 붙이고, 감사 로그를 없애기 전에 nullptr 로 뗀다. 붙지 않았으면 로그(error)만 남긴다.
+// 모듈이 ERROR 상태면 감사 행의 HMAC 체인도 계산할 수 없어 행을 남기지 못한다 — 그때는 critical 로그만 남는다.
+void setCryptoFailureAudit(AuditLog* audit);
+// rc 가 KC_OK(0) 가 아니면 crypto.op_failed{op, code} 를 남긴다(같은 op 는 60초 묶음 · 횟수). 받은 rc 를 그대로 돌려준다:
+//   if (cryptoCheck("mac", kc_hmac_sha256(...)) != KC_OK) …
+// op: encrypt · decrypt · sign · verify · mac · kdf · random · hash.
+int cryptoCheck(const char* op, int rc);
+// rc 가 0 이 아니면 crypto.keygen_failed{kind, code} 를 남긴다(묶지 않는다). kind: DEK · KEK · TLS · node · export ·
+// media_ticket …
+int keygenCheck(const char* kind, int rc);
+// kc_rc 의 이름(KC_ERR_STATE …). 모르는 값은 "rc=<n>".
+std::string kcRcName(int rc);
 
 }  // namespace nvr::server::auth

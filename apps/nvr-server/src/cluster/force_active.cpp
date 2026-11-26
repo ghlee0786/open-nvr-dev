@@ -12,7 +12,8 @@
 
 namespace nvr::server::cluster {
 
-int forceActive(const std::filesystem::path& nvr_db, const std::string& node_id, const std::string& reason) {
+int forceActive(const std::filesystem::path& nvr_db, const std::string& node_id, const std::string& reason,
+                const ForceRequester& who) {
   if (reason.empty()) {
     nvr::log::json({{"level", "error"}, {"event", "cluster.force_active_failed"}, {"error", "--reason 이 필요하다"}});
     return 2;
@@ -28,13 +29,19 @@ int forceActive(const std::filesystem::path& nvr_db, const std::string& node_id,
       d.setEpoch(epoch);
       recordEpoch(d, epoch, node, d.lastSeq(), "force", d.localGet(kVoteHolderKey));
       d.localSet(kForceKey,
-                 nlohmann::json{{"epoch", epoch}, {"reason", reason}, {"requested_us", nvr::nowUs()}}.dump());
+                 nlohmann::json{{"epoch", epoch},
+                                {"reason", reason},
+                                {"requested_us", nvr::nowUs()},
+                                {"os_user", who.os_user},
+                                {"local_admin", who.local_admin}}
+                     .dump());
     });
     nvr::log::json({{"level", "warn"},
                     {"event", "cluster.force_active_requested"},
                     {"node", node},
                     {"epoch", epoch},
                     {"reason", reason},
+                    {"os_user", who.os_user},
                     {"msg", "강제 단독 운영 — 서버가 이 epoch 로 임대 없이 Active 가 된다"}});
     return 0;
   } catch (const std::exception& e) {

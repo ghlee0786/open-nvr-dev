@@ -225,6 +225,35 @@ TEST_F(PlaybackEngineTest, ServerErrorsMapToStates) {
   EXPECT_EQ(engine_.status(1).state, State::NoPermission);
 }
 
+// 세션 잠금 알림(연결 유지, PRD R8.6 · R13.6) — 오류가 아니라 멈춤. 해제되어 프레임이 다시 오면 같은 연결에서 이어진다.
+TEST_F(PlaybackEngineTest, SessionLockPausesInsteadOfError) {
+  engine_.setCameras({QStringLiteral("a"), QStringLiteral("b")});
+  engine_.open(kT);
+  ASSERT_TRUE(waitReceived(proto::MsgType::OpenPlayback, 1));
+  sendInfo(sub(1, 0), QStringLiteral("a"));
+  sendFrames(sub(1, 0), kT, 5);
+  ASSERT_TRUE(test::waitFor([&] { return engine_.status(0).state == State::Playing; }));
+  server_.setSessionLock(QStringLiteral("operation"));
+  ASSERT_TRUE(test::waitFor([&] { return engine_.status(0).state != State::Playing; }));
+  EXPECT_EQ(engine_.status(0).state, State::Loading);
+  EXPECT_EQ(engine_.status(1).state, State::Loading);
+  EXPECT_TRUE(engine_.playing());
+  server_.setSessionLock({});
+  sendFrames(sub(1, 0), kT + 5 * kFrameUs, 5);
+  EXPECT_TRUE(test::waitFor([&] { return engine_.status(0).state == State::Playing; }));
+  EXPECT_EQ(server_.receivedOf(proto::MsgType::Hello).size(), 1u);
+  EXPECT_EQ(server_.receivedOf(proto::MsgType::OpenPlayback).size(), 1u);
+}
+
+// 잠긴 동안 새로 여는 재생은 거절된 까닭을 보인다
+TEST_F(PlaybackEngineTest, OpenWhileLockedShowsReason) {
+  server_.setSessionLock(QStringLiteral("operation"));
+  engine_.setCameras({QStringLiteral("a")});
+  engine_.open(kT);
+  ASSERT_TRUE(test::waitFor([&] { return engine_.status(0).state == State::Error; }));
+  EXPECT_TRUE(engine_.status(0).message.contains(QStringLiteral("잠"))) << engine_.status(0).message.toStdString();
+}
+
 TEST_F(PlaybackEngineTest, EndpointFailures) {
   engine_.setCameras({QStringLiteral("a")});
   endpoint_error_ = net::ApiError{403, QStringLiteral("forbidden"), QStringLiteral("이 카메라의 playback 권한이 없다")};

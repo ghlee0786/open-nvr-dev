@@ -104,7 +104,29 @@ OpenedKeys openKeys(const Config& cfg) {
   }
   o.provider = makeKwkProvider(cfg.key_store);
   o.keys = nvr::store::KeyStore::open(cfg.data_dir, *o.provider, keyStoreNodeUuid(cfg.data_dir, o.node_uuid));
+  o.keys->setExternalRewrap([tls = cfg.data_dir / "tls", node_id = nodeIdOf(cfg, o)](nvr::store::KeyStore& ks) {
+    auto rewrap = [&](const fs::path& dir, const char* purpose) {
+      if (!fs::exists(dir)) return;  // CertStore 생성자는 폴더를 만든다
+      KekTlsKeyWrap wrap(ks, node_id, purpose);
+      const int n = nvr::tls::CertStore(dir, wrap).rewrapKeys();
+      if (n > 0) nvr::log::json({{"event", "tls.keys_rewrapped"}, {"purpose", purpose}, {"files", n}, {"kek_id", ks.kekId()}});
+    };
+    rewrap(tls, "server");
+    rewrap(tls / "node", "node");
+  });
   return o;
+}
+
+std::string nodeIdOf(const Config& cfg, const OpenedKeys& o) { return cfg.node_id.empty() ? o.node_uuid : cfg.node_id; }
+
+std::vector<uint8_t> KekTlsKeyWrap::wrap(std::span<const uint8_t> plain) { return ks_.wrap(aad_, plain); }
+
+kcrypto::SecretBytes KekTlsKeyWrap::unwrap(std::span<const uint8_t> wrapped) {
+  auto plain = ks_.unwrap(aad_, wrapped);
+  if (!plain) throw std::runtime_error("TLS 개인 키를 풀 수 없다(KEK 나 노드 id 가 다르다)");
+  kcrypto::SecretBytes out(plain->data(), plain->size());
+  kc_secure_zero(plain->data(), plain->size());
+  return out;
 }
 
 bool migrateAuditKeyFile(nvr::store::KeyStore& keys, const fs::path& data_dir) {

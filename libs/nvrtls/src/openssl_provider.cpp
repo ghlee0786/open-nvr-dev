@@ -35,6 +35,7 @@ int providerIndex() {
 
 struct TlsProvider::Impl {
   bool mtls = false;
+  bool verify_peer = true;
   bool allow_tls13 = false;
   std::vector<std::string> allowed_node_ids;
   std::vector<X509Ptr> chain;  // [0] = 끝 인증서
@@ -95,9 +96,12 @@ struct TlsProvider::Impl {
       } else {
         SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, nullptr);
       }
-    } else {
-      // 클라이언트는 늘 서버 인증서를 검증한다(신뢰는 ca_pem, 없으면 OpenSSL 기본 저장소).
+    } else if (verify_peer) {
+      // 클라이언트는 서버 인증서를 검증한다(신뢰는 ca_pem, 없으면 OpenSSL 기본 저장소).
       SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, &Impl::verify);
+    } else {
+      // 지문 판정은 호출자가 핸드셰이크 뒤에 한다(TlsConfig::verify_peer).
+      SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, nullptr);
     }
     return true;
   }
@@ -107,6 +111,7 @@ std::shared_ptr<TlsProvider> TlsProvider::create(const TlsConfig& config) {
   auto impl = std::make_unique<Impl>();
   impl->mtls = config.mtls;
   impl->allow_tls13 = config.allow_tls13;
+  impl->verify_peer = config.verify_peer;
   impl->allowed_node_ids = config.allowed_node_ids;
   impl->chain = readCerts(config.cert_pem);
   impl->cas = readCerts(config.ca_pem);

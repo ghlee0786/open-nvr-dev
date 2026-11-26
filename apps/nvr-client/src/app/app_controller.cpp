@@ -6,6 +6,7 @@
 
 #include <QAction>
 #include <QInputDialog>
+#include <QDateTime>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -29,6 +30,7 @@
 #include "net/session_manager.h"
 #include "screens/installers.h"
 #include "screens/live/live_page.h"
+#include "screens/login/lock_manager.h"
 #include "screens/screen_host.h"
 #include "sysmon/local_resource_sampler.h"
 #include "sysmon/server_health.h"
@@ -162,6 +164,7 @@ AppController::AppController(Options options, QObject* parent)
     login_progress_->hide();
     login_progress_->deleteLater();
   });
+  connect(session_, &net::SessionManager::trustFailuresChanged, this, &AppController::refreshTrustWarning);
   connect(session_, &net::SessionManager::sseEvent, this, &AppController::onSse);
 
   connect(sampler_, &sysmon::LocalResourceSampler::updated, window_->appBar(), &ui::AppBar::setResources);
@@ -288,8 +291,6 @@ void AppController::connectActions() {
       window_->showNormal();
   });
   onGrid(QStringLiteral("tile.clear"), [](gridview::GridView* g) { g->clearSelected(); });
-  onGrid(QStringLiteral("grid.merge"), [](gridview::GridView* g) { g->mergeSelection(); });
-  onGrid(QStringLiteral("grid.unmerge"), [](gridview::GridView* g) { g->unmergeSelected(); });
 
   for (int step : {1, -1})
     on(step > 0 ? QStringLiteral("window.detach.next") : QStringLiteral("window.detach.prev"), [this, step] {
@@ -412,10 +413,34 @@ void AppController::buildStatusBar() {
   pending_label_ = new QLabel(QStringLiteral("저장 대기"), window_);
   pending_label_->setObjectName(QStringLiteral("statusPending"));
   pending_label_->setToolTip(QStringLiteral("레이아웃 변경을 아직 서버에 저장하지 못했다"));
+  trust_label_ = new QLabel(window_);
+  trust_label_->setObjectName(QStringLiteral("statusTrust"));
+  trust_label_->hide();
+  window_->addStatusWidget(trust_label_);
   window_->addStatusWidget(pending_label_);
   window_->addStatusWidget(node_label_);
   window_->addStatusWidget(conn_label_);
   refreshStatus();
+  refreshTrustWarning();
+}
+
+void AppController::refreshTrustWarning() {
+  const auto& failures = session_->trustFailures();
+  QStringList lines;
+  QSet<QString> nodes;
+  for (const net::TrustFailure& f : failures) {
+    nodes.insert(f.host_port);
+    lines << QStringLiteral("%1 · %2 · %3")
+                 .arg(f.host_port, f.code, QDateTime::fromMSecsSinceEpoch(f.at_us / 1000).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
+  }
+  trust_label_->setText(QStringLiteral("▲ 인증서 확인 필요 · 노드 %1대").arg(nodes.size()));
+  trust_label_->setToolTip(QStringLiteral("인증서를 믿을 수 없어 연결하지 않은 노드\n") + lines.join(QLatin1Char('\n')));
+  trust_label_->setVisible(!failures.isEmpty());
+}
+
+bool AppController::locked() const {
+  const auto* lock = screens_->findChild<screens::login::LockManager*>(QStringLiteral("lockManager"));
+  return lock && lock->isLocked();
 }
 
 void AppController::refreshStatus() {

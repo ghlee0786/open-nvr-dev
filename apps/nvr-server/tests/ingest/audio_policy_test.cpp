@@ -257,3 +257,29 @@ TEST(IngestAudioPolicy, RetireRecordAudioDisablesAndAudits) {
   nvr::server::ingest::retireRecordAudio(*env.nvrdb, &audit);
   EXPECT_EQ(audit.list(0, 0, "", "audio.policy", 10).size(), 1u);
 }
+
+// 카드 I: 자격 증명 주소 호스트 비교 · host 바꿈(정확성 재리뷰 n1 — IPv6 → IPv4 에 괄호를 남기지 않는다).
+TEST(CameraUriHosts, ReplaceAndCompareHosts) {
+  using nvr::server::ingest::replaceCameraHost;
+  using nvr::server::ingest::sameCameraHost;
+  EXPECT_EQ(replaceCameraHost("http://[fd00::5]:80/onvif", "fd00::5", "10.0.0.1"), "http://10.0.0.1:80/onvif");
+  EXPECT_EQ(replaceCameraHost("rtsp://10.0.0.1/s1", "10.0.0.1", "fd00::5"), "rtsp://[fd00::5]/s1");
+  EXPECT_EQ(replaceCameraHost("rtsp://[fd00::5]:554/s1", "[fd00::5]", "fd00::6"), "rtsp://[fd00::6]:554/s1");
+  EXPECT_EQ(replaceCameraHost("rtsp://203.0.113.7/s1", "10.0.0.1", "10.0.0.2"), "rtsp://203.0.113.7/s1");
+  EXPECT_TRUE(sameCameraHost("rtsp://Cam.Local:554/s1", "cam.local"));
+  EXPECT_FALSE(sameCameraHost("rtsp://u:p@10.0.0.1/s1", "10.0.0.1"));
+  EXPECT_FALSE(sameCameraHost("rtsp://fd00::5/s1", "fd00::5"));
+}
+
+// 통합에서 드러남: 계정이 든 주소를 거절하는 400 문구가 비밀번호를 되돌려 주지 않는다.
+TEST(CameraUriHosts, RejectionMessageMasksUserinfo) {
+  nvr::dto::Camera c;
+  c.host = "10.0.0.1";
+  nvr::dto::MediaProfile m;
+  m.rtsp_uri = "rtsp://cam:S3cret-pw@10.0.0.1:554/s1";
+  c.media_profiles = {m};
+  auto e = nvr::server::ingest::checkCameraUriHosts(c);
+  ASSERT_TRUE(e);
+  EXPECT_EQ(e->message.find("S3cret-pw"), std::string::npos) << e->message;
+  EXPECT_NE(e->message.find("rtsp://***@10.0.0.1:554/s1"), std::string::npos) << e->message;
+}

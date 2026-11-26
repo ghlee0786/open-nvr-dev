@@ -15,6 +15,7 @@
 #include "db/database.h"
 #include "media/ticket.h"
 #include "nvrstore/keys.h"
+#include "nvrtls/cert_store.h"
 
 namespace nvr::server::app {
 
@@ -29,7 +30,25 @@ struct OpenedKeys {
   std::unique_ptr<nvr::store::KeyStore> keys;
   std::string node_uuid;  // nvr.db 의 노드 UUID(.nvb 헤더의 node · node.id 를 정하지 않았을 때의 노드 이름)
 };
+// KEK 교체(rotateKek — REST · 로컬 콘솔) 때 <data>/tls 의 개인 키도 새 KEK 로 옮기도록 KeyStore 에 훅을 건다.
 OpenedKeys openKeys(const Config& cfg);
+
+// 노드 이름: node.id 를 정하지 않았으면 노드 UUID(.nvb 헤더의 node 는 언제나 UUID).
+std::string nodeIdOf(const Config& cfg, const OpenedKeys& o);
+
+// TLS 개인 키(CertStore)를 서버의 현재 KEK 로 감싼다. AAD 는 "nvr-tls-key/2/<node_id>/<용도>"(server = REST 서버 인증서,
+// node = 노드 간 mTLS 노드 인증서) — 노드 id 가 바뀌면 키를 풀 수 없다.
+class KekTlsKeyWrap : public nvr::tls::IKeyWrap {
+ public:
+  KekTlsKeyWrap(nvr::store::KeyStore& ks, const std::string& node_id, const std::string& purpose = "server")
+      : ks_(ks), aad_("nvr-tls-key/2/" + node_id + "/" + purpose) {}
+  std::vector<uint8_t> wrap(std::span<const uint8_t> plain) override;
+  kcrypto::SecretBytes unwrap(std::span<const uint8_t> wrapped) override;
+
+ private:
+  nvr::store::KeyStore& ks_;
+  std::string aad_;
+};
 
 // KeyStore::open 에 줄 노드 UUID. 보통은 nvr.db 의 node_uuid 다. 1판의 옛 어댑터(KeyStore::openOrCreate — keys/kek.bin)는
 // keys.db 의 node_id 를 nvr.db 와 따로 만들었고 KEK 의 AAD 에 node_id 가 들어가 바꿀 수 없으므로, 그 데이터 폴더만

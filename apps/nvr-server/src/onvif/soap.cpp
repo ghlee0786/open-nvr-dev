@@ -1,15 +1,21 @@
 #include "onvif/soap.h"
 
+#include <asio/io_context.hpp>
+#include <asio/ip/tcp.hpp>
 #include <httplib.h>
 #include <kcrypto/kcrypto.h>
 
 #include <cctype>
 #include <chrono>
 #include <map>
+#include <memory>
 #include <vector>
+
+#include <openssl/ssl.h>
 
 #include "nvrcore/encoding.h"
 #include "nvrcore/legacy_hash.h"
+#include "nvrcore/log.h"
 #include "nvrcore/time.h"
 #include "onvif/xml.h"
 
@@ -61,40 +67,76 @@ std::map<std::string, std::string> parseChallenge(std::string_view h) {
   return out;
 }
 
-// RFC 2617 Digest(MD5, qop=auth 또는 qop 없음)
+std::string sha256Hex(std::string_view s) {
+  uint8_t d[32];
+  if (kc_sha256(reinterpret_cast<const uint8_t*>(s.data()), s.size(), d) != KC_OK) return {};
+  return nvr::hexEncode(d);
+}
+
+// Digest challenge 의 algorithm(대문자). 없으면 MD5.
+std::string digestAlgorithm(std::string_view challenge) {
+  auto c = parseChallenge(challenge);
+  std::string a = c.count("algorithm") ? c["algorithm"] : "MD5";
+  for (auto& ch : a) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+  return a;
+}
+
+// RFC 7616 Digest(SHA-256 · MD5, qop=auth 또는 qop 없음)
 std::optional<std::string> digestAuthorization(std::string_view challenge, const std::string& user,
                                                const std::string& password, const std::string& method,
                                                const std::string& uri) {
   auto c = parseChallenge(challenge);
   if (!c.count("nonce")) return std::nullopt;
+  const std::string algorithm = digestAlgorithm(challenge);
+  std::string (*h)(std::string_view);
+  if (algorithm == "SHA-256")
+    h = &sha256Hex;
+  else if (algorithm == "MD5")
+    h = [](std::string_view s) { return nvr::md5Hex(s); };
+  else
+    return std::nullopt;
   const std::string& realm = c["realm"];
   const std::string& nonce = c["nonce"];
-  std::string ha1 = nvr::md5Hex(user + ":" + realm + ":" + password);
-  std::string ha2 = nvr::md5Hex(method + ":" + uri);
+  std::string ha1 = h(user + ":" + realm + ":" + password);
+  std::string ha2 = h(method + ":" + uri);
   std::string out = "Digest username=\"" + user + "\", realm=\"" + realm + "\", nonce=\"" + nonce + "\", uri=\"" +
-                    uri + "\", algorithm=MD5";
+                    uri + "\", algorithm=" + algorithm;
   bool qop_auth = c["qop"].find("auth") != std::string::npos;
   if (qop_auth) {
     uint8_t cn[8];
     if (!randomBytes(cn, sizeof cn)) return std::nullopt;
     std::string cnonce = nvr::hexEncode(cn), nc = "00000001";
     out += ", qop=auth, nc=" + nc + ", cnonce=\"" + cnonce + "\", response=\"" +
-           nvr::md5Hex(ha1 + ":" + nonce + ":" + nc + ":" + cnonce + ":auth:" + ha2) + "\"";
+           h(ha1 + ":" + nonce + ":" + nc + ":" + cnonce + ":auth:" + ha2) + "\"";
   } else {
-    out += ", response=\"" + nvr::md5Hex(ha1 + ":" + nonce + ":" + ha2) + "\"";
+    out += ", response=\"" + h(ha1 + ":" + nonce + ":" + ha2) + "\"";
   }
   if (c.count("opaque")) out += ", opaque=\"" + c["opaque"] + "\"";
   return out;
 }
 
-std::string digestChallenge(const httplib::Response& r) {
+// Digest challenge 를 고른다 — SHA-256 이 있으면 그것, 없으면 MD5(allow_md5 일 때만). 고를 것이 없으면 "".
+std::string digestChallenge(const httplib::Response& r, bool allow_md5) {
+  std::string md5;
   for (size_t i = 0; i < r.get_header_value_count("WWW-Authenticate"); ++i) {
     auto v = r.get_header_value("WWW-Authenticate", "", i);
     std::string scheme = v.substr(0, 6);
     for (auto& c : scheme) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    if (scheme == "digest") return v;
+    if (scheme != "digest") continue;
+    const std::string a = digestAlgorithm(v);
+    if (a == "SHA-256") return v;
+    if (a == "MD5" && allow_md5 && md5.empty()) md5 = v;
   }
-  return {};
+  return md5;
+}
+
+bool hasDigestChallenge(const httplib::Response& r) {
+  for (size_t i = 0; i < r.get_header_value_count("WWW-Authenticate"); ++i) {
+    std::string scheme = r.get_header_value("WWW-Authenticate", "", i).substr(0, 6);
+    for (auto& c : scheme) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (scheme == "digest") return true;
+  }
+  return false;
 }
 
 SoapResult toResult(const httplib::Result& r) {
@@ -264,18 +306,91 @@ SoapClient::SoapClient(std::string username, std::string password, int64_t time_
 
 SoapResult SoapClient::call(const std::string& url, const std::string& body_xml, bool auth, const std::string& header_xml) {
   auto u = parseUrl(url);
-  if (!u || u->scheme != "http") {
+  if (!u || (u->scheme != "http" && u->scheme != "https")) {
     SoapResult out;
     out.error = "지원하지 않는 주소: " + url;
     return out;
   }
-  httplib::Client cli(u->host, u->port);
+  const bool https = u->scheme == "https";
+  // 인증 구성은 평문 카메라에 연결하지 않는다(PRD R17.4) — 모든 ONVIF 호출이 지나는 이 한 곳에서 막는다(빈 onvif_url 이 만든
+  // http 주소, 장치가 알린 http XAddr 도).
+  if (security_.certified && !https) {
+    SoapResult out;
+    out.error = "인증 구성: 평문(http) 카메라 주소에는 연결하지 않는다";
+    return out;
+  }
+  // 이름 host: 여기서 한 번 풀어 모든 주소를 검사하고, 연결은 고른 주소로만(httplib 가 다시 풀지 않게).
+  std::string pinned;
+  if (security_.check_address) {
+    asio::error_code ec;
+    asio::ip::make_address(u->host, ec);
+    if (ec) {
+      asio::io_context io;
+      asio::ip::tcp::resolver r(io);
+      auto res = r.resolve(u->host, "", ec);
+      SoapResult out;
+      if (ec || res.empty()) {
+        out.error = "주소를 풀 수 없다: " + u->host;
+        return out;
+      }
+      for (const auto& e : res) {
+        const std::string ip = e.endpoint().address().to_string();
+        if (auto why = security_.check_address(ip)) {
+          out.error = "address_rejected: " + u->host + " → " + *why;
+          return out;
+        }
+        if (pinned.empty() || (e.endpoint().address().is_v4() && pinned.find(':') != std::string::npos)) pinned = ip;
+      }
+    }
+  }
+  std::unique_ptr<httplib::ClientImpl> client;
+  // https: 신뢰 규칙(V10). TLS 정책(1.2 이상 · 스위트)은 nvrtls, 판정은 핸드셰이크 직후 · 요청 전에 한다.
+  std::shared_ptr<nvr::tls::TlsProvider> provider;
+  std::string mismatch;  // 지문 판정에 걸린 받은 지문
+  bool rejected = false;
+  if (https) {
+    auto s = std::make_unique<httplib::SSLClient>(u->host, u->port);
+    try {
+      provider = rtsp::cameraTlsProvider(security_.tls);
+    } catch (const std::exception& e) {
+      SoapResult out;
+      out.error = std::string("TLS 문맥을 만들지 못했다: ") + e.what();
+      return out;
+    }
+    provider->configureClient(s->tls_context());
+    if (security_.tls.trust == "ca") {
+      if (!security_.tls.ca_pem.empty()) s->load_ca_cert_store(security_.tls.ca_pem.data(), security_.tls.ca_pem.size());
+    } else {
+      s->enable_server_certificate_verification(false);
+      s->set_session_verifier([&](httplib::tls::session_t session) {
+        const std::string fp = nvr::hexEncode(nvr::tls::TlsProvider::sessionInfo(session).peer_cert_sha256);
+        if (!rtsp::judgePeer(security_.tls, fp)) return httplib::SSLVerifierResponse::CertificateAccepted;
+        mismatch = fp;
+        rejected = true;
+        return httplib::SSLVerifierResponse::CertificateRejected;
+      });
+    }
+    client = std::move(s);
+  } else {
+    client = std::make_unique<httplib::ClientImpl>(u->host, u->port);
+  }
+  httplib::ClientImpl& cli = *client;
+  if (!pinned.empty()) cli.set_hostname_addr_map({{u->host, pinned}});
   auto sec = std::chrono::milliseconds(timeout_ms_);
   cli.set_connection_timeout(sec);
   cli.set_read_timeout(sec);
   cli.set_write_timeout(sec);
   // 받는 중에 끊는다(Content-Length 가 크면 읽기 전에) — 다 받은 뒤에 재면 카메라가 보내는 만큼 메모리를 쓴다.
   cli.set_payload_max_length(kMaxSoapBytes);
+  // 서버 인증서가 규칙에 맞지 않았다 — 요청은 나가지 않았다.
+  auto identityFailure = [&](const httplib::Result& r) -> std::optional<SoapResult> {
+    if (!https || r || r.error() != httplib::Error::SSLServerVerification) return std::nullopt;
+    if (security_.on_identity_mismatch) security_.on_identity_mismatch(rejected ? mismatch : "");
+    SoapResult out;
+    out.error = rejected ? "카메라 인증서 지문이 저장값과 다르다(" + security_.tls.trust + ")"
+                         : "카메라 인증서를 검증하지 못했다(ca)";
+    return out;
+  };
   auto post = [&](const std::string& envelope, httplib::Headers headers) {
     // httplib 는 1 KiB 넘는 본문에 Expect: 100-continue 를 스스로 붙이고 100 Continue 를 1초 기다린 뒤에야 본문을 보낸다.
     // 실 카메라(Dahua · TRUEN)는 100 을 보내지 않아 WS-Security 가 붙은 호출마다 1초씩 늦었다(조사 한 번 24~35초).
@@ -284,7 +399,7 @@ SoapResult SoapClient::call(const std::string& url, const std::string& body_xml,
     return cli.Post(u->path, headers, envelope, "application/soap+xml; charset=utf-8");
   };
 
-  bool wss = auth && !username_.empty();
+  const bool wss = auth && !username_.empty();
   std::string header;
   if (wss) {
     uint8_t nonce[16];
@@ -296,19 +411,28 @@ SoapResult SoapClient::call(const std::string& url, const std::string& body_xml,
     header = usernameTokenHeader(username_, password_, nonce, createdNow(time_offset_ms_));
   }
   auto r = post(buildEnvelope(body_xml, header + header_xml), {});
+  if (auto f = identityFailure(r)) return *f;
   auto out = toResult(r);
-  if (!wss || out.ok || !authRejected(out)) return out;
+  if (out.ok || !authRejected(out) || !wss) return out;
 
   // WS-Security 가 거절됐다 → 보안 헤더 없이 HTTP Digest 로 다시 보낸다.
+  const bool allow_md5 = !security_.certified;
   std::string plain = buildEnvelope(body_xml, header_xml);
-  std::string challenge = r ? digestChallenge(*r) : "";
+  std::string challenge = r ? digestChallenge(*r, allow_md5) : "";
   if (challenge.empty()) {
     r = post(plain, {});
     out = toResult(r);
     if (out.http_status != 401) return out;
-    challenge = digestChallenge(*r);
-    if (challenge.empty()) return out;
+    challenge = digestChallenge(*r, allow_md5);
   }
+  if (challenge.empty()) {
+    if (r && !allow_md5 && hasDigestChallenge(*r))
+      out.error = "인증 구성: HTTP Digest 는 SHA-256 만 쓴다 — 카메라가 MD5 만 제시했다";
+    return out;
+  }
+  if (digestAlgorithm(challenge) == "MD5")
+    nvr::log::json({{"level", "warn"}, {"event", "camera.weak_auth"}, {"host", u->host},
+                    {"msg", "ONVIF HTTP Digest MD5 로 보낸다 — 인증 구성에서는 거부된다(SHA-256 필요)"}});
   auto authz = digestAuthorization(challenge, username_, password_, "POST", u->path);
   if (!authz) return out;
   return toResult(post(plain, {{"Authorization", *authz}}));

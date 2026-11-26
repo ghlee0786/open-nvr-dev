@@ -82,8 +82,18 @@ struct SpanRow {
   int kind = 1;
 };
 
+// recoverFile 로 닫으려 한 파일 하나(감사 rec.recover 용). state: recovered · closed(이미 FILE_END 가 정상) · damaged
+struct RecoveredFile {
+  int64_t file_id = 0;
+  std::string camera_id;
+  std::string state;
+  uint64_t truncated_bytes = 0;
+  uint32_t auth_failed = 0;
+};
+
 // rebuild · reconcile 결과(호출자가 로그 · 감사에 남긴다).
 struct ScanStats {
+  std::vector<RecoveredFile> files;  // recoverFile 을 부른 파일(open 행 · FILE_END 없는 고아)
   int indexed = 0;          // 새로 색인한 .nvb(고아)
   int recovered = 0;        // recoverFile 로 닫은 파일
   int damaged = 0;          // damaged 로 둔 파일
@@ -117,6 +127,8 @@ class RecIndex {
   int64_t ensureVolume(const std::filesystem::path& path, const std::string& role);
   std::vector<VolumeRow> volumes();
   void setVolumeState(int64_t id, const std::string& state, int64_t now_us);
+  // 용량 보호 값(PUT /storage/volumes/{id}). 없는 id 면 false.
+  bool setVolumeLimits(int64_t id, int max_use_pct, int reserve_gb);
   // 파일이 디스크에 있다고 믿을 수 있는 상태(active · draining · drained)
   static bool isOnline(const std::string& volume_state);
 
@@ -138,6 +150,8 @@ class RecIndex {
   void markDeleting(int64_t id);
   // markDeleting → spans 고침 → 세그먼트를 5,000행씩 따로 커밋하며 지움(사이에 녹화 커밋이 끼어들 수 있다) → 파일 행 삭제.
   void deleteFile(int64_t id);
+  // 그 파일의 세그먼트를 지우고 spans 를 고친다(파일 행 · 상태는 그대로) — 디스크에서 사라진 녹화를 타임라인에서 뺄 때.
+  void dropSegments(int64_t id);
   // max(meta.file_id_hw, rec_files 최대 id)
   int64_t fileIdHighWater();
 
@@ -164,6 +178,7 @@ class RecIndex {
   ScanStats reconcile(const KeyResolver& resolver);
 
  private:
+  void removeSegments(int64_t id, bool mark_deleting);
   struct Reader {
     sqlite3* db = nullptr;
     std::mutex mu;

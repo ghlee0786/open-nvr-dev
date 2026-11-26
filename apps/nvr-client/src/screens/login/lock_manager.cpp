@@ -38,7 +38,6 @@ using State = net::SessionManager::State;
 namespace {
 
 constexpr int kDefaultIdleMs = 30 * 60 * 1000;
-constexpr int kActivityEveryMs = 30 * 1000;  // 서버 유휴 잠금(60초~)보다 충분히 자주
 
 qint64 nowUs() { return QDateTime::currentMSecsSinceEpoch() * 1000; }
 
@@ -72,10 +71,12 @@ bool isActivity(QEvent::Type t) {
 }  // namespace
 
 LockManager::LockManager(const ScreenContext& ctx, QObject* parent)
-    : QObject(parent), ctx_(ctx), idle_(new QTimer(this)), auth_(new net::RestClient(this)) {
+    : QObject(parent), ctx_(ctx), idle_(new QTimer(this)), auth_(new net::RestClient(this)), activity_later_(new QTimer(this)) {
   setObjectName(QStringLiteral("lockManager"));
   idle_->setSingleShot(true);
   connect(idle_, &QTimer::timeout, this, &LockManager::lockOnIdle);
+  activity_later_->setSingleShot(true);
+  connect(activity_later_, &QTimer::timeout, this, &LockManager::reportActivity);
   qApp->installEventFilter(this);
 
   if (ScreenHost* host = ctx_.host) {
@@ -98,6 +99,8 @@ LockManager::LockManager(const ScreenContext& ctx, QObject* parent)
       known_password_.clear();
     });
     connect(ctx_.session, &net::SessionManager::stateChanged, this, &LockManager::refreshSwitching);
+    connect(ctx_.session, &net::SessionManager::sessionEndedChanged, this, &LockManager::refreshSwitching);
+    connect(ctx_.session, &net::SessionManager::lockHinted, this, &LockManager::verifyServerLock);
   }
   applyIdlePolicy();
   // 첫 로그인의 loggedIn 안에서 만들어지면(installScreens) 그 신호는 이미 지나갔다 — 이벤트 루프로 한 번 미뤄 본다
@@ -144,14 +147,40 @@ void LockManager::lockOnIdle() {
 void LockManager::lockScreen() {
   // 비밀번호를 바꾸기 전에는 바꾸는 덮개가 이미 모든 것을 막는다
   if (kind_ == Kind::Screen || kind_ == Kind::Password) return;
-  clear();  // 조작 잠금 중이면 더 강한 화면 잠금으로 바꾼다
-  locked_since_us_ = nowUs();
   // 서버 세션도 잠근다(PRD R8.6 — Ctrl+Alt+L = POST /auth/lock). 답은 기다리지 않는다 — 덮개는 바로 덮는다.
   if (ctx_.session && ctx_.session->state() == State::Online) {
     auth_->setBaseUrl(ctx_.session->activeUrl());
     auth_->setToken(ctx_.session->rest()->token());
     auth_->post(QStringLiteral("/api/v1/auth/lock"), nlohmann::json::object(), {});
   }
+  showScreenCover();
+}
+
+void LockManager::verifyServerLock() {
+  if (isLocked() || verifying_ || !ctx_.session || ctx_.session->state() != State::Online) return;
+  verifying_ = true;
+  auth_->setBaseUrl(ctx_.session->activeUrl());
+  auth_->setToken(ctx_.session->rest()->token());
+  auth_->get(QStringLiteral("/api/v1/me"), [self = QPointer<LockManager>(this)](net::ApiResult r) {
+    if (!self) return;
+    self->verifying_ = false;
+    if (self->isLocked()) return;
+    // 화면 잠금은 REST 를 423 으로 막고, 조작 잠금은 GET 이 되어 session.locked 로 안다(R8.6)
+    if (r.status == 423 && r.error.code == QLatin1String("session_locked")) return self->showScreenCover();
+    if (!r.ok || !r.body.is_object()) return;
+    const auto s = r.body.find("session");
+    if (s == r.body.end() || !s->is_object() || s->value("locked", nlohmann::json()) != nlohmann::json(true)) return;
+    if (s->value("lock_mode", nlohmann::json()) == nlohmann::json("operation"))
+      self->setControlLock(true);
+    else
+      self->showScreenCover();
+  });
+}
+
+void LockManager::showScreenCover() {
+  if (kind_ == Kind::Screen || kind_ == Kind::Password) return;
+  clear();  // 조작 잠금 중이면 더 강한 화면 잠금으로 바꾼다
+  locked_since_us_ = nowUs();
   // 덮개 = 불투명 바탕 "S0-lock" 안에 S0 화면(잠금 단계). 덮개 이름과 S0 화면 이름을 따로 두려고 한 겹 감싼다.
   auto* cover = new QWidget(ctx_.host ? ctx_.host->overlayParent() : nullptr);
   cover->setObjectName(QStringLiteral("S0-lock"));
@@ -353,6 +382,23 @@ QWidget* LockManager::buildControlCover() {
 }
 
 void LockManager::requestUnlock(const QString& password, std::function<void(const QString&)> done) {
+  if (ctx_.session && ctx_.session->state() == State::LoggedOut)
+    return done(QStringLiteral("세션이 끝났습니다. 다른 계정으로 로그인하세요"));
+  if (ctx_.session && ctx_.session->sessionEnded()) {
+    // 잠긴 동안 세션이 끝났다 — 입력한 비밀번호로 새로 로그인한다
+    ctx_.session->unlockWithLogin(password, [self = QPointer<LockManager>(this), done](net::ApiError e) {
+      if (!self) return;
+      if (e.code.isEmpty()) return done({});
+      if (e.http_status == 0) return done(QStringLiteral("서버에 연결할 수 없습니다. 다시 시도하세요"));
+      if (e.code == QLatin1String("session_exists"))
+        return done(self->ctx_.session && self->ctx_.session->sessionEnded()
+                        ? QStringLiteral("다른 곳에서 같은 계정으로 로그인했습니다. [다른 계정으로 로그인] 에서 그 세션을 끊고 들어가세요")
+                        : QStringLiteral("이전 세션이 아직 살아 있어 다시 잇는 중입니다. 잠시 뒤 다시 푸세요"));
+      const LoginFailure f = classifyFailure(e.http_status, e.code, e.message, nlohmann::json::object());
+      done(f.kind == LoginFailure::Kind::BadCredentials ? badCredentialsText(f.remaining).mid(2) : e.message);
+    });
+    return;
+  }
   if (!ctx_.session || ctx_.session->state() != State::Online)
     return done(QStringLiteral("서버에 연결되어 있지 않습니다. 연결되면 다시 시도하세요"));
   auth_->setBaseUrl(ctx_.session->activeUrl());
@@ -360,7 +406,10 @@ void LockManager::requestUnlock(const QString& password, std::function<void(cons
   auth_->post(QStringLiteral("/api/v1/auth/unlock"), {{"password", ss(password)}},
               [self = QPointer<LockManager>(this), done](net::ApiResult r) {
                 if (!self) return;
-                if (r.ok) return done({});
+                if (r.ok) {
+                  if (self->ctx_.session) self->ctx_.session->notifyUnlocked();
+                  return done({});
+                }
                 if (ui::kit::classifyProbe(r) == ui::kit::Probe::ServerPending)
                   return done(QStringLiteral("서버 준비 중 — POST /api/v1/auth/unlock 이 없습니다. 다른 계정으로 로그인하세요"));
                 if (r.error.http_status == 0) return done(QStringLiteral("서버에 연결할 수 없습니다. 다시 시도하세요"));
@@ -507,6 +556,7 @@ void LockManager::signInAgain() {
 void LockManager::setOverlay(Kind kind, QWidget* overlay) {
   kind_ = kind;
   overlay_ = overlay;
+  if (ctx_.session) ctx_.session->setLocked(kind == Kind::Screen || kind == Kind::Control);
   if (overlay_) {
     placeOverlay();
     overlay_->show();
@@ -543,7 +593,8 @@ void LockManager::placeOverlay() {
 
 void LockManager::refreshSwitching() {
   // 장애 조치 중에는 해제를 확인할 서버가 없다 — 서버 전환 중을 보이고 해제를 막는다
-  const bool switching = ctx_.session && ctx_.session->state() == State::Reconnecting;
+  // 잠긴 동안 세션이 끝났으면 풀 때 비밀번호로 로그인하므로 막지 않는다
+  const bool switching = ctx_.session && ctx_.session->state() == State::Reconnecting && !ctx_.session->sessionEnded();
   if (screen_ && (kind_ == Kind::Screen || kind_ == Kind::Password) && screen_->status() != LoginScreen::Status::Busy)
     screen_->setStatus(switching ? LoginScreen::Status::Switching : LoginScreen::Status::Idle);
   if (control_status_ && kind_ == Kind::Control) {
@@ -564,9 +615,20 @@ bool LockManager::insideOverlay(QObject* o) const {
   return false;
 }
 
+qint64 LockManager::activityDelayMs(std::optional<qint64> sent_ms, qint64 now_ms, qint64 every_ms) {
+  return !sent_ms ? 0 : qMax<qint64>(0, *sent_ms + every_ms - now_ms);
+}
+
 void LockManager::reportActivity() {
   if (!ctx_.rest || !ctx_.session || ctx_.session->state() != State::Online) return;
-  if (activity_sent_.isValid() && activity_sent_.elapsed() < kActivityEveryMs) return;
+  // 간격 안의 입력은 간격 끝에 한 번 보낸다 — 버리면 서버의 유휴(마지막으로 받은 신호부터)가 클라이언트보다 먼저 끝난다
+  const qint64 wait = activityDelayMs(activity_sent_.isValid() ? std::optional<qint64>(0) : std::nullopt,
+                                      activity_sent_.isValid() ? activity_sent_.elapsed() : 0, activity_every_ms_);
+  if (wait > 0) {
+    if (!activity_later_->isActive()) activity_later_->start(static_cast<int>(wait));
+    return;
+  }
+  activity_later_->stop();
   activity_sent_.start();
   ctx_.rest->post(QStringLiteral("/api/v1/auth/activity"), nlohmann::json::object(), {});
 }

@@ -100,7 +100,7 @@ TEST_P(EndToEnd, RecordsLiveAndPlaysBackThroughServerProcess) {
   ServerProcess srv(tmp.path() / "srv");
   ASSERT_NO_THROW(srv.start());
   const uint16_t port = srv.apiPort();
-  const std::string token = srv.login("admin", kAdminPw);
+  const std::string token = srv.login(kAdminUser, kAdminPw);
   ASSERT_FALSE(token.empty()) << srv.output();
 
   json body = {{"name", "시험 카메라"},

@@ -2,6 +2,8 @@
 // 보존 · 파기(PRD R2.3 "보존", 계약 7). 파일 단위로 지우고(O(1)), 그날의 파일이 다 지워지면 DEK 를 지워
 // 남은 사본(백업 등)까지 복호화할 수 없게 한다(crypto-shredding).
 #include <cstdint>
+#include <set>
+#include <string>
 
 #include "db/database.h"
 #include "nvrstore/keys.h"
@@ -9,9 +11,26 @@
 
 namespace nvr::server::record {
 
+// v 의 한도(max_use_pct · reserve_gb) 때문에 지워질 파일 — enforce ②와 같은 차례(오래된 것부터, 열린 것 · 잠긴 것은 빼고)로
+// capacity · available 바이트에서 한도를 벗어날 때까지 센다. 보존 기간이 지나 어차피 지워질 파일도 구별하지 않고 센다.
+struct PurgeEstimate {
+  int64_t files = 0, bytes = 0;
+};
+PurgeEstimate estimatePurge(nvr::store::RecIndex& index, const nvr::store::VolumeRow& v, uint64_t capacity,
+                            uint64_t available);
+
+}  // namespace nvr::server::record
+namespace nvr::server::auth {
+class AuditLog;
+}
+namespace nvr::server::record {
+
 class StorageManager {
  public:
-  StorageManager(nvr::store::RecIndex& index, nvr::store::KeyRing& keys, db::Database& db);
+  // audit: 볼륨 offline 경보의 감사(없으면 이벤트 · 로그만)
+  // node: 볼륨 표식의 노드 uuid(비면 표식의 volume_id 만 본다)
+  StorageManager(nvr::store::RecIndex& index, nvr::store::KeyRing& keys, db::Database& db,
+                 auth::AuditLog* audit = nullptr, std::string node = {});
 
   // ① 카메라별 retention_days 를 넘긴 파일 ② 볼륨 사용률 > max_use_pct 또는 여유 < reserve_gb 이면 오래된 파일부터.
   // 열린(open) 파일과 잠긴(locked) 파일은 지우지 않는다.
@@ -21,6 +40,10 @@ class StorageManager {
   nvr::store::RecIndex& index_;
   nvr::store::KeyRing& keys_;
   db::Database& db_;
+  auth::AuditLog* audit_;
+  std::string node_;
+  std::set<int64_t> reported_missing_;  // 「파일 없음」 경보를 이미 낸 파일
+  std::set<int64_t> stuck_volumes_;     // 상한을 넘었는데 지울 실제 파일이 없다고 경보한 볼륨(풀리면 뺀다)
 };
 
 }  // namespace nvr::server::record

@@ -639,6 +639,16 @@ void RecIndex::setVolumeState(int64_t id, const std::string& state, int64_t now_
   Stmt(w_, "UPDATE volumes SET state=?, state_us=? WHERE id=?").bindText(1, state).bind(2, now_us).bind(3, id).run();
 }
 
+bool RecIndex::setVolumeLimits(int64_t id, int max_use_pct, int reserve_gb) {
+  WriteLock lk(*this);
+  Stmt(w_, "UPDATE volumes SET max_use_pct=?, reserve_gb=? WHERE id=?")
+      .bind(1, int64_t{max_use_pct})
+      .bind(2, int64_t{reserve_gb})
+      .bind(3, id)
+      .run();
+  return sqlite3_changes(w_) > 0;
+}
+
 bool RecIndex::isOnline(const std::string& s) { return s == "active" || s == "draining" || s == "drained"; }
 
 // ---------------------------------------------------------------- keys(옛 표)
@@ -727,10 +737,18 @@ void RecIndex::markDeleting(int64_t id) {
 }
 
 void RecIndex::deleteFile(int64_t id) {
+  removeSegments(id, true);
+  WriteLock lk(*this, true);
+  Stmt(w_, "DELETE FROM rec_files WHERE id=?").bind(1, id).run();
+}
+
+void RecIndex::dropSegments(int64_t id) { removeSegments(id, false); }
+
+void RecIndex::removeSegments(int64_t id, bool mark_deleting) {
   {
     WriteLock lk(*this, true);
     Tx tx(w_);
-    Stmt(w_, "UPDATE rec_files SET state='deleting' WHERE id=?").bind(1, id).run();
+    if (mark_deleting) Stmt(w_, "UPDATE rec_files SET state='deleting' WHERE id=?").bind(1, id).run();
     // spans 를 먼저 고친다 — 세그먼트를 지우는 도중에 죽어도 spans 는 남은 세그먼트와 맞는다.
     Stmt q(w_, "SELECT camera_id,stream,MIN(start_us),MAX(end_us) FROM segments WHERE file_id=? GROUP BY camera_id,stream");
     q.bind(1, id);
@@ -747,8 +765,6 @@ void RecIndex::deleteFile(int64_t id) {
     const int n = sqlite3_changes(w_);
     if (n < kDeleteBatch) break;
   }
-  WriteLock lk(*this, true);
-  Stmt(w_, "DELETE FROM rec_files WHERE id=?").bind(1, id).run();
 }
 
 int64_t RecIndex::fileIdHighWater() {
@@ -878,6 +894,7 @@ void RecIndex::indexFile(int64_t volume_id, const fs::path& path, const FileHead
       row.last_seq = r.last_seq;
       row.state = r.auth_failed > 0 || r.seq_gaps > 0 ? "damaged" : "recovered";
       if (row.state == "recovered") ++stats.recovered;
+      stats.files.push_back({row.id, row.camera_id, row.state, r.truncated_bytes, r.auth_failed});
     }
   } catch (const KeyMissing&) {
     ++stats.key_missing;
@@ -974,8 +991,11 @@ ScanStats RecIndex::reconcile(const KeyResolver& resolver) {
     }
     std::string state = "damaged";
     std::optional<int64_t> last_seq;
+    RecoveredFile done{f.id, f.camera_id};
     try {
       auto r = recoverFile(p, resolver, from);
+      done.truncated_bytes = r.truncated_bytes;
+      done.auth_failed = r.auth_failed;
       {
         WriteLock lk(*this);
         Tx tx(w_);
@@ -996,6 +1016,8 @@ ScanStats RecIndex::reconcile(const KeyResolver& resolver) {
     if (state == "damaged") ++stats.damaged;
     if (state == "recovered") ++stats.recovered;
     updateFile(f.id, end_us, size, state, last_seq);
+    done.state = state;
+    stats.files.push_back(std::move(done));
   }
   return stats;
 }

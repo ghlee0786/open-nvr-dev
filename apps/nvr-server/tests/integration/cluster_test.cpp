@@ -3,6 +3,8 @@
 // 증인이 없으면 승격하지 않음. 임대 · 하트비트는 설정으로 줄인다.
 #include <gtest/gtest.h>
 
+#include <sqlite3.h>
+
 #include <algorithm>
 
 #include "server_env.h"
@@ -58,7 +60,7 @@ class Failover : public ::testing::Test {
     ASSERT_TRUE(waitUntil([&] { return (hb = heartbeat(*a_))["state"] == "active"; }, 30s)) << hb.dump() << a_->output();
     EXPECT_EQ(hb["epoch"], 1);
     json resp;
-    ASSERT_TRUE(waitUntil([&] { return !(admin_a_ = a_->login("admin", kAdminPw, &resp)).empty(); }, 30s))
+    ASSERT_TRUE(waitUntil([&] { return !(admin_a_ = a_->login(kAdminUser, kAdminPw, &resp)).empty(); }, 30s))
         << resp.dump() << "\n" << a_->output();
   }
 
@@ -67,7 +69,7 @@ class Failover : public ::testing::Test {
   // admin 이 B 로 복제되어 B 에서 로그인할 수 있을 때까지(B 는 admin 을 따로 만들지 않는다)
   std::string waitAdminOnB() {
     std::string t;
-    waitUntil([&] { return !(t = b_->login("admin", kAdminPw)).empty(); }, 20s);
+    waitUntil([&] { return !(t = b_->login(kAdminUser, kAdminPw)).empty(); }, 20s);
     return t;
   }
 
@@ -85,6 +87,8 @@ TEST_F(Failover, ReplicatesToStandbyAndPromotesWhenWitnessIsVisible) {
   // A 에 지역 · 카메라 · 사용자를 만든다.
   auto region = http(pa, "POST", "/api/v1/regions", admin_a_, {{"name", "본관동"}});
   ASSERT_EQ(region.status, 201) << region.body.dump();
+  // 카메라 등록 대상은 카메라 대역 안이어야 한다(R15)
+  ASSERT_EQ(http(pa, "PUT", "/api/v1/system/camera-subnets", admin_a_, {{"subnets", nlohmann::json::array({"10.0.0.0/8"})}}).status, 200);
   auto camera = http(pa, "POST", "/api/v1/cameras", admin_a_,
                      {{"name", "정문"}, {"host", "10.0.0.1"}, {"region_id", region.body["id"]}, {"recording", {{"mode", "off"}}}});
   ASSERT_EQ(camera.status, 201) << camera.body.dump();
@@ -109,7 +113,7 @@ TEST_F(Failover, ReplicatesToStandbyAndPromotesWhenWitnessIsVisible) {
   json resp;
   ASSERT_TRUE(waitUntil(
       [&] {
-        a_->login("admin", kAdminPw, &resp);
+        a_->login(kAdminUser, kAdminPw, &resp);
         const json& nodes = resp["cluster"]["nodes"];
         if (!nodes.is_array() || nodes.size() != 2) return false;
         bool a = false, b = false;
@@ -176,7 +180,8 @@ TEST_F(Failover, ForceActiveCommandPromotesLoneNode) {
   const std::string config = nvr::test::utf8Path(tmp_.path() / "a" / "nvr-server.json");
   auto run = [&](std::vector<std::string> args) {
     args.insert(args.begin(), {"--config", config});
-    nvr::test::Process p(fs::path(NVR_SERVER_EXE), args, tmp_.path() / "force.out");
+    // 로컬 관리 명령의 OS 관리자 확인을 시험에서만 통과시킨다(개발 판만 따른다).
+    nvr::test::Process p(fs::path(NVR_SERVER_EXE), args, tmp_.path() / "force.out", {{"NVR_TEST_ASSUME_LOCAL_ADMIN", "1"}});
     return p.wait(60000);
   };
   EXPECT_EQ(run({"cluster", "force-active"}), 2);                      // 사유 없음
@@ -188,11 +193,63 @@ TEST_F(Failover, ForceActiveCommandPromotesLoneNode) {
   ASSERT_TRUE(waitUntil([&] { return (hb = heartbeat(a))["state"] == "active"; }, 30s)) << hb.dump() << a.output();
   EXPECT_EQ(hb["epoch"], 1);
   std::string token;
-  ASSERT_TRUE(waitUntil([&] { return !(token = a.login("admin", kAdminPw)).empty(); }, 30s)) << a.output();
+  ASSERT_TRUE(waitUntil([&] { return !(token = a.login(kAdminUser, kAdminPw)).empty(); }, 30s)) << a.output();
   EXPECT_EQ(http(a.apiPort(), "POST", "/api/v1/regions", token, {{"name", "별관"}}).status, 201);
   // 서버가 강제 요청을 적용하며 남긴 줄(감사 행은 프로세스 안 시험이 본다)
   const auto lines = a.logLines();
   EXPECT_TRUE(std::any_of(lines.begin(), lines.end(), [](const json& l) {
     return l.value("event", "") == "cluster.force_active" && l.value("epoch", 0) == 1;
   }));
+}
+
+// 정확성 재리뷰 N2: 업그레이드 대역 채움(결정 P(2))은 settings(복제 테이블)를 쓰므로 Active 만 한다 — Standby 는 표시를 남겨
+// 두고, Active 가 된 뒤에 한 번 한다.
+TEST_F(Failover, UpgradeSubnetSeedRunsOnlyWhenActive) {
+  const uint16_t dead_peer = nvr::test::allocatePort(), dead_witness = nvr::test::allocatePort();
+  ServerProcess a(tmp_.path() / "a",
+                  json{{"tls", {{"ca", nvr::test::utf8Path(testCert().cert)}}},
+                       {"node", {{"id", "node-a"}, {"name", "node-a"}}},
+                       {"cluster", clusterTimes({{"role", "member"},
+                                                 {"peers", {httpsUrl(dead_peer)}},
+                                                 {"witness", httpsUrl(dead_witness)},
+                                                 {"secret", kSecret}})}});
+  ASSERT_NO_THROW(a.start());
+  a.kill();
+  // 업그레이드 표시(마이그레이션 0303 이 남기는 것)를 서버 밖에서 넣는다 — upgrade_tasks 는 설정 MAC 보호 대상이 아니다.
+  auto sql = [&](const std::string& q) {
+    sqlite3* db = nullptr;
+    EXPECT_EQ(sqlite3_open(nvr::test::utf8Path(a.dataDir() / "nvr.db").c_str(), &db), SQLITE_OK);
+    sqlite3_busy_timeout(db, 10000);
+    int rows = 0;
+    EXPECT_EQ(sqlite3_exec(db, q.c_str(), [](void* n, int, char**, char**) { ++*static_cast<int*>(n); return 0; }, &rows,
+                           nullptr),
+              SQLITE_OK)
+        << sqlite3_errmsg(db);
+    sqlite3_close(db);
+    return rows;
+  };
+  sql("INSERT INTO upgrade_tasks(name) VALUES('camera_subnets_seed')");
+  auto seeded = [&] {
+    const auto lines = a.logLines();
+    return std::any_of(lines.begin(), lines.end(),
+                       [](const json& l) { return l.value("event", "") == "camera_subnets.upgrade_seed"; });
+  };
+
+  ASSERT_NO_THROW(a.start());  // Standby — 채우지 않는다
+  std::this_thread::sleep_for(std::chrono::milliseconds(kLeaseMs + kGraceMs));
+  EXPECT_NE(heartbeat(a)["state"], "active");  // standby 또는 획득 시도 중(candidate)
+  EXPECT_FALSE(seeded());
+  a.kill();
+  EXPECT_EQ(sql("SELECT name FROM upgrade_tasks WHERE name = 'camera_subnets_seed'"), 1);
+
+  const std::string config = nvr::test::utf8Path(tmp_.path() / "a" / "nvr-server.json");
+  nvr::test::Process p(fs::path(NVR_SERVER_EXE),
+                       {"--config", config, "cluster", "force-active", "--reason", "시험"}, tmp_.path() / "force.out",
+                       {{"NVR_TEST_ASSUME_LOCAL_ADMIN", "1"}});  // 로컬 관리 명령(개발 판만 따른다, 배정 8 R3)
+  ASSERT_EQ(p.wait(60000), 0);
+  ASSERT_NO_THROW(a.start());
+  ASSERT_TRUE(waitUntil([&] { return heartbeat(a)["state"] == "active"; }, 30s)) << a.output();
+  ASSERT_TRUE(waitUntil(seeded, 10s)) << a.output();
+  a.kill();
+  EXPECT_EQ(sql("SELECT name FROM upgrade_tasks WHERE name = 'camera_subnets_seed'"), 0);
 }

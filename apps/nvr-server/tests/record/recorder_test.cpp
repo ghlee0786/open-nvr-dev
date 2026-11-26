@@ -34,7 +34,7 @@ std::vector<store::SegmentRow> segs(Env& env, const std::string& cam) {
 TEST(Recorder, SegmentsCloseAtIdrAfterTargetAndNewValueAppliesToNextSegment) {
   Env env;
   const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
-  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
   rec.start();
   rec.onStreamInfo(cam, 0, h264Params());
   rec.onFrame(cam, 1, h264Frame(1, true));  // sub 채널은 녹화하지 않는다
@@ -90,7 +90,7 @@ TEST(Recorder, FileClosesAtUtcDayAndHourBoundariesAndUsesCipherSuite) {
     c.recording.cipher_suite = "LEA256-GCM";
     c.recording.segment_seconds = 60;
   });
-  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
   rec.start();
   rec.onStreamInfo(cam, 0, h264Params());
   // 어제 22:59:30 부터 1fps 로 61분 — 23:59:30 의 1시간 경계와 0시의 날짜 경계를 지난다.
@@ -125,7 +125,7 @@ TEST(Recorder, RecordingAcrossMidnightSplitsFilesAndPlaysContinuously) {
   const int64_t midnight = nvr::dayStartUs("20261021");
   const int64_t t0 = midnight - 10 * kSec;  // 300번째 프레임(IDR)이 정확히 자정
   {
-    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
     rec.start();
     rec.onStreamInfo(cam, 0, h264Params());
     feed(rec, cam, t0, 20);
@@ -183,7 +183,7 @@ TEST(Recorder, RecordingAcrossMidnightSplitsFilesAndPlaysContinuously) {
 TEST(Recorder, ChannelDownClosesFileAndModeOffStopsRecording) {
   Env env;
   const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
-  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
   rec.start();
   rec.onStreamInfo(cam, 0, h264Params());
   const int64_t t0 = pastStartUs(120 * kSec, 22 * kSec);
@@ -213,7 +213,7 @@ TEST(Recorder, StartRecoversTruncatedOpenFile) {
   const auto cam2 = env.addCamera("rtsp://y/main", "rtsp://y/sub");
   const int64_t t0 = pastStartUs(300 * kSec, 11 * kSec);
   {
-    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
     rec.start();
     feed(rec, cam, t0, 11);
     feed(rec, cam2, t0, 5);
@@ -242,7 +242,7 @@ TEST(Recorder, StartRecoversTruncatedOpenFile) {
   // 둘째 파일은 DEK 가 없어 복구할 수 없다 → damaged
   env.keys->shred(cam2, nvr::dayOf(t0));
 
-  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
   rec.start();
   rec.stop();
 

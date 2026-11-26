@@ -71,7 +71,9 @@ TEST(ShortcutsScope, HierarchyAndPath) {
   EXPECT_EQ(scopeFilterNames().size(), 9);
   EXPECT_EQ(scopeFromName(QStringLiteral("PTZ")), Scope::Ptz);
   EXPECT_FALSE(scopeFromName(QStringLiteral("전체")).has_value());
-  EXPECT_FALSE(scopeFromName(QStringLiteral("그리드 편집")).has_value());  // 레지스트리에 아직 없다
+  EXPECT_EQ(scopeFromName(QStringLiteral("그리드 편집")), Scope::GridEdit);  // 결정 G
+  EXPECT_EQ(scopePath(Scope::GridEdit), QStringLiteral("그리드 편집"));
+  EXPECT_FALSE(scopeFromName(QStringLiteral("설정")).has_value());  // 레지스트리에 아직 없다
 }
 
 TEST(ShortcutsKeys, Labels) {
@@ -218,6 +220,19 @@ TEST(ShortcutsKeys, DesignGaps) {
   EXPECT_TRUE(has(DesignGap::Kind::Missing, "app.back"));
   EXPECT_FALSE(has(DesignGap::Kind::Missing, "app.palette"));
   EXPECT_FALSE(has(DesignGap::Kind::Key, "app.palette"));
+}
+
+
+// 결정 G: 실제 기본 키맵에서 그리드 편집의 병합 · 해제는 설계 범위와 같다(범위 차이 없음)
+TEST(ShortcutsKeys, GridEditScopeMatchesDesign) {
+  actions::ActionRegistry registry;
+  actions::registerDefaults(registry);
+  const QList<ActionDef> defs = registry.all();
+  for (const DesignGap& g : designGaps(keymapEntries(defs), defs))
+    if (g.row == QLatin1String("ge.merge") || g.row == QLatin1String("ge.unmerge")) ADD_FAILURE() << g.detail.toStdString();
+  EXPECT_EQ(scopeChain(Scope::GridEdit), (QList<Scope>{Scope::GridEdit, Scope::Global}));
+  EXPECT_TRUE(scopeOrder().contains(Scope::GridEdit));
+  EXPECT_EQ(scopeFromName(QStringLiteral("그리드 편집")), Scope::GridEdit);
 }
 
 // 키맵 표의 줄 — 묶음(분할 프리셋 · 탭 이동 · 방향키 · 팬 틸트 · JKL …)과 줄 키 이름, 와이어프레임 이름

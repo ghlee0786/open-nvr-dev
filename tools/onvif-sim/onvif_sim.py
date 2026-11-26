@@ -16,6 +16,7 @@ import os
 import secrets
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -131,6 +132,15 @@ class Sim:
         self.media_dir = simmedia.media_dir(cfg)
         self.run_dir = simmedia.run_dir(cfg)
         self.rtsp_port = cfg["rtsp_port"]
+        # 카메라 구간 암호화(V10): config "tls": {"cert", "key"}(PEM 경로, config 기준 상대 경로 가능)가 있으면 mediamtx 가
+        # RTSPS(rtsps_port)도 열고, "https": true 카메라는 ONVIF HTTP 를 TLS 로 연다.
+        self.tls = simmedia.tls_files(cfg)
+        self.rtsps_port = cfg.get("rtsps_port")
+        self.tls_context = None
+        if self.tls:
+            self.tls_context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+            self.tls_context.minimum_version = ssl.TLSVersion.TLSv1_2
+            self.tls_context.load_cert_chain(self.tls["cert"], self.tls["key"])
         self.bind = cfg.get("bind", "0.0.0.0")
         self.advertise_host = self._advertise_host()
         self.ffmpeg = simmedia.tool("ffmpeg")
@@ -217,7 +227,7 @@ class Sim:
 
     def _start_server(self, cam, initial=False):
         try:
-            srv = CameraServer((self.bind, cam.port), cam)
+            srv = CameraServer((self.bind, cam.port), cam, self.tls_context if cam.https else None)
         except OSError as e:
             if initial:
                 raise simmedia.SimError(f"{cam.id}: 포트 {cam.port} 를 열지 못했다: {e}")

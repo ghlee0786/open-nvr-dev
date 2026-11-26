@@ -5,8 +5,11 @@
 #include <stdexcept>
 
 #include <condition_variable>
+#include <set>
 
+#include "auth/audit_log.h"
 #include "db/repos.h"
+#include "ingest/audio_policy.h"
 #include "nvrcore/log.h"
 #include "nvrcore/time.h"
 #include "nvrcore/uuid.h"
@@ -23,6 +26,18 @@ using std::chrono::milliseconds;
 namespace {
 
 constexpr auto kTimeOffsetInterval = std::chrono::hours(1);
+constexpr int kEprLookupMs = 1500;
+
+// 카메라 host:3702 로 유니캐스트 WS-Discovery Probe(인증 없음). IPv4 만 — 답이 없으면 nullopt.
+std::optional<std::string> defaultEprLookup(const nvr::dto::Camera& c) {
+  if (c.host.empty() || c.host.find_first_not_of("0123456789.") != std::string::npos) return std::nullopt;
+  DiscoveryOptions o;
+  o.multicast = false;
+  o.targets = {c.host};
+  for (const auto& d : discover(kEprLookupMs, o))
+    if (d.ip == c.host && !d.endpoint_ref.empty()) return d.endpoint_ref;
+  return std::nullopt;
+}
 
 std::string deviceUrl(const nvr::dto::Camera& c) {
   return c.onvif_url.empty() ? deviceServiceUrl(c.host, c.http_port) : c.onvif_url;
@@ -71,7 +86,15 @@ json OnvifManager::probeCamera(const std::string& id) {
   db::CameraRepo repo(db_);
   auto cam = repo.get(id);
   if (!cam) throw std::out_of_range("카메라가 없다: " + id);
-  ProbeTarget target{deviceUrl(*cam), cam->username, password(id)};
+  // 장치 지문이 저장값과 다르다고 확인을 기다리는 카메라(device_mismatch)와 카메라 host 와 다른 호스트의 장치 주소에는
+  // 자격 증명을 보내지 않는다(R15 ② ③ · 결정 P(1)). TLS 불일치(mismatch)는 연결마다 자격 증명 전에 판정한다.
+  const bool trusted = cam->identity_state != "device_mismatch" && ingest::credentialHostAllowed(deviceUrl(*cam), cam->host, cam->credential_hosts);
+  ProbeTarget target{deviceUrl(*cam), trusted ? cam->username : "", trusted ? password(id) : "", securityFor(*cam)};
+  target.expected = {cam->endpoint_ref, cam->mac, cam->serial, cam->hardware_id};
+  if (!cam->endpoint_ref.empty()) {
+    auto lookup = epr_lookup_ ? epr_lookup_ : EprLookup(defaultEprLookup);
+    target.lookup_epr = [lookup, c = *cam] { return lookup(c); };
+  }
 
   auto result = probeDevice(target, [&](const json& prog) {
     std::lock_guard lk(mu_);
@@ -81,8 +104,63 @@ json OnvifManager::probeCamera(const std::string& id) {
     progress_[id] = std::move(p);
   });
 
+  if (result.contains("uri_rejected")) {
+    nvr::log::json({{"level", "warn"}, {"event", "camera.uri_rejected"}, {"camera_id", id}, {"uris", result["uri_rejected"]}});
+    auth::AuditEvent e;
+    e.action = "camera.uri_rejected";
+    e.category = "config";
+    e.target = id;
+    e.result = "denied";
+    e.reason = "host_mismatch";
+    e.detail = {{"host", cam->host}, {"uris", result["uri_rejected"]}};
+    audit(std::move(e));
+  }
+  if (result.contains("identity_mismatch")) {
+    // 바뀐 장치의 조사 결과는 저장하지 않는다 — 관리자가 확인(교체로 처리 · 다시 등록)할 때까지 자격 증명을 보내지 않는다.
+    const json& m = result["identity_mismatch"];
+    nvr::log::json({{"level", "warn"}, {"event", "camera.identity_mismatch"}, {"camera_id", id}, {"mismatch", m}});
+    if (cam->identity_state != "device_mismatch") {
+      repo.updateFields(id, {{"identity_state", "device_mismatch"}});
+      auth::AuditEvent e;
+      e.action = "camera.identity_mismatch";
+      e.category = "security";
+      e.target = id;
+      e.result = "denied";
+      e.reason = "device_" + m.value("field", "");
+      e.detail = m;
+      audit(std::move(e));
+      PullPointSubscriber::EventFn sink;
+      {
+        std::lock_guard lk(pp_mu_);
+        sink = event_sink_;
+      }
+      if (sink) {
+        nvr::dto::Event ev;
+        ev.id = nvr::Uuid::generate().str();
+        ev.camera_id = id;
+        ev.type = "camera.identity_mismatch";
+        ev.severity = 3;
+        ev.start_us = ev.end_us = nvr::nowUs();
+        ev.source = "onvif";
+        ev.data = m;
+        sink(ev);
+      }
+      abandonSubscriber(id);
+    }
+    std::lock_guard lk(mu_);
+    auto& p = progress_[id];
+    p["state"] = "done";
+    p["probe_state"] = "failed";
+    p["error"] = "identity_mismatch";
+    return result;
+  }
   json cols = result;
   cols.erase("steps");
+  cols.erase("uri_rejected");
+  // 장치 지문은 받은 값이 비면 저장된 값을 지우지 않는다(정확성 리뷰 J2) — GetNetworkInterfaces 를 막은 사용자 등급 · 일시 오류
+  // 한 번으로 지문이 지워지면 그 뒤로 R15 ③ 대조가 조용히 꺼진다.
+  for (const char* k : {"mac", "serial", "hardware_id", "endpoint_ref"})
+    if (cols.contains(k) && cols[k].is_string() && cols[k].get_ref<const std::string&>().empty()) cols.erase(k);
   // 재조사로 프로파일 · 펌웨어가 바뀌었을 수 있다 — 캐시 SDP 를 지워 다음 연결이 DESCRIBE 부터 하게 한다(R3.4-1 ②).
   // 조사하는 동안 수집이 캐시를 새로 썼을 수 있어 지금 값을 다시 읽는다.
   {
@@ -111,11 +189,30 @@ json OnvifManager::probeCamera(const std::string& id) {
   return result;
 }
 
+void OnvifManager::abandonSubscriber(const std::string& id) {
+  std::lock_guard rl(reconcile_mu_);
+  std::unique_ptr<PullPointSubscriber> sub;
+  {
+    std::lock_guard lk(pp_mu_);
+    if (auto it = subscribers_.find(id); it != subscribers_.end()) {
+      sub = std::move(it->second);
+      subscribers_.erase(it);
+      subscriber_keys_.erase(id);
+    }
+  }
+  if (sub) sub->abandon();
+}
+
+void OnvifManager::audit(auth::AuditEvent e) {
+  if (audit_) audit_->write(e);
+}
+
 std::optional<int64_t> OnvifManager::measureTimeOffset(const std::string& id) {
   db::CameraRepo repo(db_);
   auto cam = repo.get(id);
   if (!cam) throw std::out_of_range("카메라가 없다: " + id);
   SoapClient soap("", "");
+  soap.setSecurity(securityFor(*cam));
   const int64_t t0 = nvr::nowUs();
   auto r = soap.call(deviceUrl(*cam), "<tds:GetSystemDateAndTime/>", false);
   const int64_t t1 = nvr::nowUs();
@@ -242,6 +339,44 @@ std::string OnvifManager::password(const std::string& id) {
   return out;
 }
 
+void OnvifManager::setSecurity(bool certified, auth::AuditLog* audit) {
+  certified_ = certified;
+  audit_ = audit;
+}
+
+SoapSecurity OnvifManager::probeSecurity() const {
+  SoapSecurity s;
+  s.certified = certified_;
+  // 등록 전 조사(POST /discovery/probe)도 SOAP 호출마다 이름을 다시 풀어 검사하고 그 주소로 고정한다 — 라우트의 한 번 검사
+  // 뒤 TTL 0 이름이 루프백 · 메타데이터 주소로 바뀌는 SSRF(보안 재리뷰 R1)를 막는다.
+  if (scope_) s.check_address = [scope = scope_](const std::string& ip) { return scope->check(ip, 0); };
+  return s;
+}
+
+SoapSecurity OnvifManager::securityFor(const nvr::dto::Camera& c) {
+  SoapSecurity s;
+  s.certified = certified_;
+  s.tls.trust = c.tls_trust;
+  s.tls.fingerprint = c.tls_fingerprint;
+  s.tls.ca_pem = c.tls_ca_pem;
+  s.tls.on_learn = [this, id = c.id](const std::string& fp) {
+    try {
+      ingest::storeLearnedFingerprint(db_, id, fp);
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "warn"}, {"event", "onvif.tls_tofu_failed"}, {"camera_id", id}, {"error", e.what()}});
+    }
+  };
+  s.on_identity_mismatch = [this, id = c.id](const std::string& fp) {
+    try {
+      ingest::recordIdentityMismatch(db_, audit_, id, "onvif", fp);
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "warn"}, {"event", "onvif.identity_mismatch_failed"}, {"camera_id", id}, {"error", e.what()}});
+    }
+  };
+  if (scope_) s.check_address = [scope = scope_](const std::string& ip) { return scope->check(ip, 0); };
+  return s;
+}
+
 // ---- PullPoint ----
 
 void OnvifManager::setLeaseHolder(std::function<bool()> holds) {
@@ -300,15 +435,25 @@ void OnvifManager::reconcileSubscriptions() {
   // 담당 노드(녹화 위치 표의 현재 노드 · 이중화면 임대를 가진 Active)만 구독한다(R5.4). Standby 는 하나도 두지 않는다.
   const bool holds = !lease || lease();
   std::map<std::string, std::pair<PullPointTarget, std::string>> want;  // id → (대상, 바뀜 판단 키)
+  std::set<std::string> mismatched;
   if (holds) {
     for (const auto& c : db::CameraRepo(db_).list()) {
       if (!c.enabled || (filter && !filter(c.id))) continue;
+      if (c.identity_state == "device_mismatch") {  // 관리자가 확인할 때까지 자격 증명을 보내지 않는다(R15 ③)
+        mismatched.insert(c.id);
+        continue;
+      }
       json ev = eventsCaps(c.capabilities);
       if (!ev.value("ws_pullpoint", false)) continue;
       std::string url = c.services.is_object() ? c.services.value("events", "") : "";
       if (url.empty()) continue;
-      PullPointTarget t{c.id, url, c.username, password(c.id), c.time_offset_ms, ev.value("max_pullpoints", 0)};
-      std::string key = url + "\n" + c.username + "\n" + t.password;
+      // 카메라 host 와 다른 호스트(주소를 바꾼 뒤 남은 옛 서비스 주소 포함)로는 보내지 않는다(R15 ② · 결정 P(1)).
+      if (!ingest::credentialHostAllowed(url, c.host, c.credential_hosts)) continue;
+      PullPointTarget t{c.id,    url, c.username, password(c.id), c.time_offset_ms, ev.value("max_pullpoints", 0),
+                        nullptr, securityFor(c)};
+      // 신뢰 규칙 · 지문이 바뀌면(관리자 · tofu 학습) 새 규칙으로 다시 구독한다.
+      std::string key = url + "\n" + c.username + "\n" + t.password + "\n" + c.tls_trust + "\n" + c.tls_fingerprint +
+                        "\n" + c.tls_ca_pem;
       want.emplace(c.id, std::make_pair(std::move(t), std::move(key)));
     }
   }
@@ -328,6 +473,8 @@ void OnvifManager::reconcileSubscriptions() {
       }
     }
   }
+  for (auto& [id, s] : drop)
+    if (mismatched.count(id)) s->abandon();
   stopSubscribers(std::move(drop));  // Unsubscribe 하고 구독 주소를 지운 뒤에
 
   for (auto& [cam_id, tk] : want) {
@@ -367,6 +514,13 @@ json OnvifManager::discover(int timeout_ms) {
   json out = json::array();
   for (const auto& d : onvif::discover(timeout_ms, discovery_)) {
     json j = d;
+    json kept = json::array(), rejected = json::array();
+    for (const auto& x : d.xaddrs) {
+      auto u = parseUrl(x);
+      (u && u->host == d.ip ? kept : rejected).push_back(x);
+    }
+    j["xaddrs"] = kept;
+    if (!rejected.empty()) j["xaddrs_rejected"] = rejected;
     std::string cam_id;
     for (const auto& c : cams)
       if ((!d.endpoint_ref.empty() && c.endpoint_ref == d.endpoint_ref) || c.host == d.ip) cam_id = c.id;
@@ -374,6 +528,21 @@ json OnvifManager::discover(int timeout_ms) {
     out.push_back(std::move(j));
   }
   return out;
+}
+
+void wirePullPoint(OnvifManager& mgr, db::Database& db, nvr::store::EventIndex& events, std::function<bool()> holds) {
+  mgr.setLeaseHolder(std::move(holds));
+  mgr.setRecordingFilter([&db](const std::string& id) {
+    auto c = db::CameraRepo(db).get(id);
+    return c && c->enabled && c->recording.mode != "off";
+  });
+  mgr.setEventSink([&events](const nvr::dto::Event& e) {
+    try {
+      events.insert(e);
+    } catch (const std::exception& ex) {
+      nvr::log::json({{"level", "warn"}, {"cam", e.camera_id}, {"msg", "이벤트 저장 실패"}, {"detail", ex.what()}});
+    }
+  });
 }
 
 // ---- 라우트 ----
@@ -384,6 +553,28 @@ using httplib::Request;
 using httplib::Response;
 
 json body(const Request& req) { return req.body.empty() ? json::object() : json::parse(req.body); }
+
+// 조사(POST /discovery/probe)의 사용자당 동시 상한(R15)
+constexpr int kProbesPerUser = 2;
+
+struct ProbeSlots {
+  std::mutex mu;
+  std::map<std::string, int> running;  // user_id → 도는 조사 수
+};
+
+auth::AuditEvent discoveryEvent(const Request& req, const auth::Principal& p, const std::string& action,
+                                const std::string& target, const std::string& result, const std::string& reason) {
+  auth::AuditEvent e;
+  e.action = action;
+  e.category = "config";
+  e.user_id = p.user_id;
+  e.username = p.username;
+  e.ip = req.remote_addr;
+  e.target = target;
+  e.result = result;
+  e.reason = reason;
+  return e;
+}
 
 // 검색 작업(scan_id → 결과). 최근 kKeep 개만 둔다.
 struct ScanStore {
@@ -399,9 +590,11 @@ void registerRoutes(api::ApiServer& api, OnvifManager& mgr) {
   auto store = std::make_shared<ScanStore>();
   OnvifManager* m = &mgr;
 
+  // 멀티캐스트 검색은 카메라 대역이 비어도 허용한다(R15).
   api.route("POST", "/api/v1/discovery/scan", "camera.discover",
-            [store, m](const Request& req, Response& res, const auth::Principal&) {
+            [store, m](const Request& req, Response& res, const auth::Principal& p) {
               int timeout_ms = std::clamp(body(req).value("timeout_ms", 3000), 500, 30000);
+              m->audit(discoveryEvent(req, p, "discovery.scan", "multicast", "ok", {}));
               std::string id = nvr::Uuid::generate().str();
               std::jthread old;
               {
@@ -432,15 +625,45 @@ void registerRoutes(api::ApiServer& api, OnvifManager& mgr) {
               api::sendJson(res, 200, s->second);
             });
 
-  // 등록 전 조사 — 저장하지 않는다.
+  // 등록 전 조사 — 저장하지 않는다. 대상(onvif_url 이 있으면 그 host:port)은 카메라 검색 범위 안이어야 한다(R15 — SSRF).
+  auto slots = std::make_shared<ProbeSlots>();
   api.route("POST", "/api/v1/discovery/probe", "camera.discover",
-            [](const Request& req, Response& res, const auth::Principal&) {
+            [m, slots](const Request& req, Response& res, const auth::Principal& p) {
               auto in = body(req);
               std::string host = in.value("host", "");
               std::string url = in.value("onvif_url", "");
               if (host.empty() && url.empty()) return api::sendError(res, 400, "bad_request", "host 가 필요하다");
               if (url.empty()) url = deviceServiceUrl(host, in.value("port", 80));
-              api::sendJson(res, 200, probeDevice({url, in.value("username", ""), in.value("password", "")}));
+              if (const CameraScope* scope = m->cameraScope()) {
+                if (auto why = scope->checkUrl(url)) {
+                  m->audit(discoveryEvent(req, p, "discovery.probe", url, "denied", "out_of_camera_subnet"));
+                  return api::sendError(res, 400, "out_of_camera_subnet", *why, {{"host", host.empty() ? url : host}});
+                }
+              }
+              bool limited = false;
+              {
+                std::lock_guard lk(slots->mu);
+                if (slots->running[p.user_id] >= kProbesPerUser)
+                  limited = true;
+                else
+                  ++slots->running[p.user_id];
+              }
+              if (limited) {
+                m->audit(discoveryEvent(req, p, "discovery.probe", url, "denied", "rate_limited"));
+                return api::sendError(res, 429, "rate_limited", "사용자당 동시 조사는 2개까지다", {{"retry_after_s", 5}});
+              }
+              struct Release {
+                ProbeSlots& s;
+                std::string user;
+                ~Release() {
+                  std::lock_guard lk(s.mu);
+                  if (--s.running[user] <= 0) s.running.erase(user);
+                }
+              } release{*slots, p.user_id};
+              auto result = probeDevice({url, in.value("username", ""), in.value("password", ""), m->probeSecurity()});
+              m->audit(discoveryEvent(req, p, "discovery.probe", url, result.value("probe_state", "") == "failed" ? "failed" : "ok",
+                                      result.contains("uri_rejected") ? "host_mismatch" : ""));
+              api::sendJson(res, 200, result);
             });
 
   api.route("POST", "/api/v1/cameras/:id/probe", "camera.manage",

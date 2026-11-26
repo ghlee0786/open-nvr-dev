@@ -36,6 +36,7 @@ struct Env {
   std::unique_ptr<store::KeyStore> ks;
   std::unique_ptr<store::KeyRing> keys;
   fs::path vol;
+  nvr::Uuid node = nvr::Uuid::generate();  // 이 「노드」 의 녹화기는 모두 같은 노드 uuid 로 만든다(볼륨 표식 대조)
 
   Env() {
     EXPECT_EQ(kc_init(), KC_OK);

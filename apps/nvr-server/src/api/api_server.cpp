@@ -6,6 +6,7 @@
 #include <optional>
 #include <stdexcept>
 
+#include <kcrypto/kcrypto.h>
 #include <openssl/ssl.h>
 
 #include "nvrcore/dto.h"
@@ -80,13 +81,39 @@ int limitPerIp(SSL* ssl, int* alert, void* arg) {
   return SSL_CLIENT_HELLO_SUCCESS;
 }
 
+// ---- 접속 허용 · 차단 목록(V6). httplib 에는 accept 훅이 없어, SSL_accept 가 첫 바이트를 읽기 전에 오는 info 콜백
+// (SSL_CB_HANDSHAKE_START)에서 출발지를 본다. 막을 출발지면 SSL 의 읽기 · 쓰기 BIO 를 null BIO 로 바꾼다 — 핸드셰이크는
+// EOF 로 실패하고 경고(alert)도 버려져, 상대는 아무 바이트도 받지 못한 채 httplib 이 소켓을 닫는 것을 본다.
+int filterIndex() {
+  static const int idx = SSL_CTX_get_ex_new_index(0, nullptr, nullptr, nullptr, nullptr);
+  return idx;
+}
+
+void filterOnHandshakeStart(const SSL* ssl, int where, int) {
+  if (!(where & SSL_CB_HANDSHAKE_START)) return;
+  auto* filter = static_cast<ApiServer::AcceptFilter*>(SSL_CTX_get_ex_data(SSL_get_SSL_CTX(ssl), filterIndex()));
+  if (!filter) return;
+  std::string ip;
+  int port = 0;
+  httplib::detail::get_remote_ip_and_port(static_cast<socket_t>(SSL_get_fd(ssl)), ip, port);
+  if (filter->allows(ip)) return;
+  auto* s = const_cast<SSL*>(ssl);
+  SSL_set_bio(s, BIO_new(BIO_s_null()), BIO_new(BIO_s_null()));
+}
+
 // 잠긴 세션도 받는 요청(PRD R8.6 — 로그아웃 · 잠금 해제 · 활동 신호 · 비밀번호 변경). 조작 잠금(operation)은 조회를
 // 받고 쓰기만 막는다.
 bool blockedWhileLocked(const Request& req, const auth::Principal& p) {
   static const std::string_view kAllowed[] = {"/api/v1/auth/logout", "/api/v1/auth/unlock", "/api/v1/auth/activity",
                                               "/api/v1/auth/password", "/api/v1/auth/lock"};
   if (std::find(std::begin(kAllowed), std::end(kAllowed), req.path) != std::end(kAllowed)) return false;
-  return p.lock_mode != "operation" || req.method != "GET";
+  if (p.lock_mode != "operation") return true;
+  // 조작 잠금은 라이브 관제를 유지한다(결정 N) — 그리드의 라이브 묶음 발급(POST /media-endpoints {mode:"live"})도 받는다.
+  if (req.method == "POST" && req.path == "/api/v1/media-endpoints") {
+    const auto j = nlohmann::json::parse(req.body, nullptr, false);
+    return !(j.is_object() && j.value("mode", "") == "live");
+  }
+  return req.method != "GET";
 }
 
 // 비밀번호 변경 대기 세션이 받는 요청 — 변경 · 로그아웃 · 본인 정보, 그리고 잠금 · 활동 신호(바꾸는 중에 잠겨도 풀 수 있게)
@@ -123,6 +150,15 @@ bool ApiServer::ConnLimiter::acquire(const std::string& ip) {
   return true;
 }
 
+bool ApiServer::AcceptFilter::allows(const std::string& ip) {
+  std::function<bool(const std::string&)> fn;
+  {
+    std::lock_guard lk(mu);
+    fn = admit;
+  }
+  return !fn || fn(ip);
+}
+
 void ApiServer::ConnLimiter::release(const std::string& ip) {
   std::lock_guard lk(mu);
   auto it = count.find(ip);
@@ -142,6 +178,8 @@ ApiServer::ApiServer(auth::AuthService& auth, std::shared_ptr<nvr::tls::TlsProvi
     svr_ = std::make_unique<httplib::SSLServer>([this](httplib::tls::ctx_t ctx) {
       if (!tls_->configureServer(ctx)) return false;
       SSL_CTX_set_client_hello_cb(static_cast<SSL_CTX*>(ctx), &limitPerIp, &conns_);
+      SSL_CTX_set_ex_data(static_cast<SSL_CTX*>(ctx), filterIndex(), &accept_filter_);
+      SSL_CTX_set_info_callback(static_cast<SSL_CTX*>(ctx), &filterOnHandshakeStart);
       return true;
     });
     // 기본 풀(최대 CPPHTTPLIB_THREAD_POOL_MAX_COUNT)로는 IP 하나가 64 연결에 닿기 전에 풀이 먼저 찬다.
@@ -211,6 +249,10 @@ ApiServer::ApiServer(auth::AuthService& auth, std::shared_ptr<nvr::tls::TlsProvi
       // std::stoll 의 invalid_argument · out_of_range, DB 의 모르는 열 등 — 요청 값이 틀렸다.
       sendError(res, 400, "bad_request", e.what());
     } catch (const std::exception& e) {
+      // 암호 모듈이 APPROVED 가 아니면 토큰 해시 · 감사 HMAC 부터 거부된다 — 그 상태를 알린다(R12.3 crypto_error).
+      if (const kc_state st = kc_get_state(); st != KC_STATE_APPROVED)
+        return sendError(res, 503, "crypto_error", e.what(),
+                         {{"state", st == KC_STATE_ERROR ? "ERROR" : st == KC_STATE_SELF_TEST ? "SELF_TEST" : "POWER_OFF"}});
       sendError(res, 500, "internal", e.what());
     } catch (...) {
       sendError(res, 500, "internal", "알 수 없는 오류");
@@ -260,12 +302,20 @@ void ApiServer::route(const std::string& method, const std::string& pattern, con
                       Handler h) {
   add(method, pattern, [this, global_perm, h = std::move(h)](const Request& req, Response& res) {
     // 사용자 행위(쓰기)만 유휴 시간을 다시 센다 — 백그라운드 폴링(GET) · SSE 는 세지 않는다. 사람 입력은 /auth/activity 로 온다.
-    auto p = auth_.validate(bearerToken(req), req.method == "GET" ? auth::Touch::None : auth::Touch::Activity);
-    if (!p) return sendError(res, 401, "unauthorized", "로그인이 필요하다(토큰이 없거나 만료됐다)");
+    const auto token = bearerToken(req);
+    auto p = auth_.validate(token, req.method == "GET" ? auth::Touch::None : auth::Touch::Activity);
+    if (!p) {
+      // 폐기 · 만료 · 모르는 토큰 — 재사용 시도 감사(34장 2.4.1 ④)
+      if (!token.empty()) auth_.auditTokenReuse(auth::AuthService::tokenHash(token), req.remote_addr);
+      return sendError(res, 401, "unauthorized", "로그인이 필요하다(토큰이 없거나 만료됐다)");
+    }
     if (p->locked && blockedWhileLocked(req, *p)) {
       sendError(res, 423, "session_locked", "세션이 잠겼다. 잠금을 풀어야 한다");
     } else if (p->must_change_password && !allowedBeforePasswordChange(req)) {
       sendError(res, 403, "password_change_required", "비밀번호를 먼저 바꿔야 한다");
+    } else if (p->must_rename && !allowedBeforePasswordChange(req) && req.path != "/api/v1/users/" + p->user_id) {
+      // 인증 구성의 금지 이름 계정 — 비밀번호 변경 대기와 같은 요청에 자기 계정 이름 바꾸기(PUT /users/{자기 id})만
+      sendError(res, 403, "rename_required", "계정 이름을 먼저 바꿔야 한다");
     } else if (!global_perm.empty() &&
                std::find(p->global.begin(), p->global.end(), global_perm) == p->global.end()) {
       sendError(res, 403, "forbidden", "권한이 없다: " + global_perm, {{"need", global_perm}});
@@ -303,6 +353,11 @@ void ApiServer::setIntegrityGuard(std::function<bool()> writes_allowed) {
 }
 
 void ApiServer::setAudit(auth::AuditLog* audit) { audit_ = audit; }
+
+void ApiServer::setAcceptFilter(std::function<bool(const std::string& ip)> admit) {
+  std::lock_guard lk(accept_filter_.mu);
+  accept_filter_.admit = std::move(admit);
+}
 
 bool ApiServer::start(const std::string& host, uint16_t port) {
   if (thread_.joinable() || !svr_->is_valid()) return false;

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <fstream>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -217,4 +218,27 @@ TEST_F(PlaybackIntegrityTest, TamperedRecordSkippedWithEvent) {
   ASSERT_EQ(evs.size(), 1u);
   EXPECT_EQ(evs[0].data.value("reason", ""), "record_auth_failed");
   EXPECT_EQ(evs[0].data.value("file_id", int64_t{0}), file.id);
+}
+
+// 이미 배포된 판이 쓴 녹화(헤더 kdf 0x80)와 같은 DEK 의 새 형식(kdf 1) 파일이 한 날에 섞여 있어도 끝까지 이어서 재생한다.
+TEST_F(PlaybackIntegrityTest, PlaysLegacyKdfFileThenCurrentFileOfTheSameDay) {
+  synth_->useLegacyWriter(true);
+  synth_->write(kCam, start_, 12);
+  synth_->useLegacyWriter(false);
+  synth_->write(kCam, start_ + 12 * kSec, 12);
+  const auto legacy = fileAt(start_), current = fileAt(start_ + 13 * kSec);
+  ASSERT_NE(legacy.id, current.id);
+  ASSERT_EQ(legacy.key_id, current.key_id);
+  ASSERT_EQ(int{readBytes(pathOf(legacy.path), store::kFileHeaderSize)[58]}, 0x80);
+  ASSERT_EQ(int{readBytes(pathOf(current.path), store::kFileHeaderSize)[58]}, 1);
+
+  playToEnd(start_);
+
+  std::set<int64_t> got;
+  for (const auto& m : wire_.decoded())
+    if (m.header.type == media::MsgType::Frame) got.insert(media::decodeFrame(m.header, m.payload)->first.ts_us);
+  ASSERT_EQ(got.size(), 24u * 30);
+  EXPECT_EQ(*got.begin(), start_);
+  EXPECT_EQ(*got.rbegin(), nvr::test::frameTs(start_ + 12 * kSec, 12 * 30 - 1));
+  EXPECT_TRUE(integrityEvents().empty());
 }

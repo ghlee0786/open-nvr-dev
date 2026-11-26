@@ -66,6 +66,8 @@ class CertStore {
   CertBundle importPkcs12(std::span<const uint8_t> pkcs12, std::string_view password);
   // 키 쌍 일치 · 유효기간 · 서명 SHA-256 이상 · 키 종류(P-256 또는 RSA 3072 이상)를 검사하고 staged 로 둔다.
   CertInfo stage(const CertBundle& bundle);
+  // 체인 PEM 의 끝 인증서 정보(검사 · 저장 없이). 인증서가 없으면 던진다.
+  static CertInfo describe(std::string_view chain_pem);
   // staged 를 active 로 바꾼다(새 연결부터). staged 가 없으면 던진다.
   CertInfo activate();
   // active 인증서의 만료 시각(UTC epoch µs). active 가 없으면 nullopt.
@@ -83,6 +85,15 @@ class CertStore {
   // 클러스터 CA 로 노드 인증서를 발급한다: CSR 의 공개 키 · URI SAN "urn:nvr:node:<node_id>" · serverAuth+clientAuth.
   // 반환은 끝 인증서 + CA 인증서 PEM. 이 노드에 CA 키가 없으면 던진다.
   std::string issueNodeCert(std::string_view csr_pem, std::string_view node_id, int days = 365);
+
+  // 감싼 키가 있는 모든 파일(pending · staged · active · ca)의 키를 풀어 IKeyWrap 으로 다시 감싸 쓴다(KEK 교체 — 파일마다
+  // 임시 이름 → fsync → 이름 바꾸기라 중간에 끊겨도 다시 하면 된다). 다시 감싼 파일 수. 풀 수 없는 키가 있으면 던진다.
+  int rewrapKeys();
+
+  // 지금 IKeyWrap 으로 풀 수 없는 대기 키 · 대기 인증서(pending.pem · staged.pem — 옛 KEK 로 감싼 채 남은 것)를
+  // <이름>.unreadable-<UTC> 로 옮기고 옮긴 경로를 돌려준다(지우지 않는다). 새 인증서(--gen-cert · --import-cert)와 KEK 교체가
+  // 그 파일에 막히지 않게 하는 복구(PRD R1.5, 결정 J).
+  std::vector<std::filesystem::path> quarantineUnreadable();
 
   // active 인증서 · 키 · 클러스터 CA(있으면 ca_pem)로 TlsConfig 를 만든다. mtls 등 정책 값은 호출자가 채운다.
   TlsConfig loadActive() const;

@@ -10,7 +10,9 @@
 #include "auth/auth.h"
 #include "auth/grant.h"
 #include "db/repos.h"
+#include "nvrcore/edition.h"
 #include "nvrcore/encoding.h"
+#include "nvrcore/log.h"
 #include "nvrcore/time.h"
 #include "nvrcore/uuid.h"
 
@@ -23,6 +25,13 @@ namespace {
 constexpr const char* kHashScheme = "pbkdf2-sha256";
 constexpr int64_t kUsPerSec = 1000000;
 constexpr size_t kHistoryKeep = 3;  // 재사용을 막는 최근 비밀번호 수(지금 것 포함)
+constexpr int64_t kReuseWindowUs = 60 * kUsPerSec;  // auth.token_reuse 묶음 창
+constexpr int kUnknownRowsPerIp = 10;               // 모르는 토큰: IP 하나가 묶음 창마다 만드는 감사 행의 상한
+constexpr size_t kEndedMax = 10000;                 // 재사용 판정용으로 기억하는 끝난 세션 수 상한
+
+// 기본 금지 계정 이름(34장 3.4.1 ④) — 대소문자 무시. 제품 이름(붙여 쓴 것 · 하이픈으로 이은 것)은 판 정보에서 더한다.
+constexpr std::string_view kReservedNames[] = {"root", "admin", "administrator", "sysadmin", "system",
+                                               "guest", "user", "test", "operator", "nvr"};
 
 void check(kc_rc rc, const char* what) {
   if (rc != KC_OK) throw std::runtime_error(std::string("kcrypto ") + what + " 실패: " + kc_last_error());
@@ -271,6 +280,58 @@ bool sequential3(char32_t a, char32_t b, char32_t c) {
 
 }  // namespace
 
+bool isReservedUsername(std::string_view name, const std::vector<std::string>& extra_reserved) {
+  const std::string n = lower(name);
+  if (std::any_of(std::begin(kReservedNames), std::end(kReservedNames), [&](std::string_view r) { return r == n; }))
+    return true;
+  // 제품 이름("Open NVR")의 공백을 빼거나 하이픈으로 바꾼 것
+  std::string joined, dashed;
+  for (char c : lower(nvr::Edition::current().productName())) {
+    if (c != ' ') joined += c;
+    dashed += c == ' ' ? '-' : c;
+  }
+  if (n == joined || n == dashed) return true;
+  return std::any_of(extra_reserved.begin(), extra_reserved.end(), [&](const std::string& r) { return lower(r) == n; });
+}
+
+std::string usernameViolation(std::string_view name, const std::vector<std::string>& extra_reserved) {
+  if (name.size() < 3 || name.size() > 32) return "bad_request";
+  for (char c : name)
+    if (!std::isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '_' && c != '-') return "bad_request";
+  return isReservedUsername(name, extra_reserved) ? "reserved_username" : "";
+}
+
+bool isPreAuthFailure(const std::string& error) {
+  return !error.empty() && error != "rate_limited" && error != "session_exists";
+}
+
+std::string_view BodySecrets::view(const std::string& key) const {
+  auto it = secrets.find(key);
+  if (it == secrets.end()) return {};
+  return {reinterpret_cast<const char*>(it->second.data()), it->second.size()};
+}
+
+BodySecrets takeSecrets(std::string& raw, std::initializer_list<std::string_view> keys) {
+  struct Wipe {
+    std::string& s;
+    ~Wipe() { kc_secure_zero(s.data(), s.size()); }
+  } wipe{raw};
+  BodySecrets out;
+  out.rest = raw.empty() ? json::object() : json::parse(raw);
+  if (!out.rest.is_object()) return out;
+  for (auto key : keys) {
+    auto it = out.rest.find(std::string(key));
+    if (it == out.rest.end()) continue;
+    if (it->is_string()) {
+      auto& v = it->get_ref<std::string&>();
+      out.secrets.emplace(std::string(key), kcrypto::SecretBytes(reinterpret_cast<const uint8_t*>(v.data()), v.size()));
+      kc_secure_zero(v.data(), v.size());
+    }
+    out.rest.erase(it);
+  }
+  return out;
+}
+
 std::vector<std::string> passwordPolicy(std::string_view pw, std::string_view username) {
   const auto cp = codepoints(pw);
   bool upper = false, lower_ = false, digit = false, special = false;
@@ -450,7 +511,7 @@ std::string AuthService::tokenHash(const std::string& token) {
   return nvr::hexEncode(h);
 }
 
-std::string AuthService::hashPassword(const std::string& pw) {
+std::string AuthService::hashPassword(std::string_view pw) {
   auto salt = randomBytes(16);
   uint8_t out[32];
   check(kc_pbkdf2_sha256(reinterpret_cast<const uint8_t*>(pw.data()), pw.size(), salt.data(), salt.size(),
@@ -462,7 +523,7 @@ std::string AuthService::hashPassword(const std::string& pw) {
   return s;
 }
 
-bool AuthService::verifyPassword(const std::string& pw, const std::string& stored) {
+bool AuthService::verifyPassword(std::string_view pw, const std::string& stored) {
   auto parts = split(stored, '$');
   if (parts.size() != 4 || parts[0] != kHashScheme) return false;
   unsigned long iter = 0;
@@ -553,10 +614,24 @@ int64_t AuthService::countFailure(const std::string& user_id, const std::string&
     for (const auto& r : db_.query("SELECT session_id FROM sessions WHERE user_id=?", {user_id}))
       endLocked(r["session_id"].get<std::string>(), user_id, after);
     bumpPermEpoch();
-    after.push_back([this, user_id, username, ip, until] {
-      auditSystem("auth.lockout", "", "", ip, user_id, "failed=" + std::to_string(opts_.lock_threshold),
-                  {{"username", username}, {"locked_until_us", until}});
-      notifyPrincipalChanged({user_id});
+    // 잠긴 계정이 관리 권한 계정인가(비활성이어도 프로파일로 본다) — 통보의 심각도
+    std::vector<std::string> global;
+    if (auto u = db::UserRepo(db_).get(user_id)) {
+      db::RoleRepo roles(db_);
+      for (const auto& rid : u->roles)
+        if (auto r = roles.get(rid)) global.insert(global.end(), r->global.begin(), r->global.end());
+    }
+    const AccountLocked ev{user_id, username, ip, now(), until, hasMgmtPerm(global)};
+    after.push_back([this, ev] {
+      auditSystem("auth.lockout", "", "", ev.ip, ev.user_id, "failed=" + std::to_string(opts_.lock_threshold),
+                  {{"username", ev.username}, {"locked_until_us", ev.locked_until_us}});
+      notifyPrincipalChanged({ev.user_id});
+      std::vector<std::function<void(const AccountLocked&)>> subs;
+      {
+        std::lock_guard lk(subs_mu_);
+        for (const auto& [id, fn] : locked_subs_) subs.push_back(fn);
+      }
+      for (const auto& fn : subs) fn(ev);
     });
   }
   return until;
@@ -582,7 +657,16 @@ std::optional<Principal> AuthService::principalFor(const std::string& user_id) {
 
 // 세션 행을 지운다(잠금을 쥔 채). 알림은 after 로 미룬다 — 구독자가 다른 잠금을 쥐고 AuthService 를 부르는 스레드와
 // 서로 기다리지 않게.
-void AuthService::endLocked(const std::string& session_id, const std::string& user_id, After& after) {
+void AuthService::endLocked(const std::string& session_id, const std::string& user_id, After& after, const char* why) {
+  const auto h = db_.query("SELECT token_hash FROM sessions WHERE session_id=?", {session_id});
+  if (!h.empty() && h[0]["token_hash"].is_string()) {
+    const int64_t t = now();
+    std::lock_guard lk(reuse_mu_);
+    if (ended_.size() >= kEndedMax)
+      std::erase_if(ended_, [&](const auto& kv) { return t - kv.second.second > 43200 * kUsPerSec; });
+    if (ended_.size() >= kEndedMax) ended_.clear();
+    ended_[h[0]["token_hash"].get<std::string>()] = {why, t};
+  }
   db_.exec("DELETE FROM sessions WHERE session_id=?", {session_id});
   db_.exec("DELETE FROM session_activity WHERE session_id=?", {session_id});
   after.push_back([this, session_id, user_id] { emit(session_id, user_id, SessionState::ended); });
@@ -608,7 +692,7 @@ std::optional<Principal> AuthService::evaluate(const json& row, const SecurityPo
   int64_t locked_us = row["locked_us"].is_number() ? row["locked_us"].get<int64_t>() : 0;
 
   auto timeout = [&](const char* reason) -> std::optional<Principal> {
-    endLocked(sid, uid, after);
+    endLocked(sid, uid, after, "expired");
     after.push_back([this, sid, uid, ip, reason] { auditSystem("session.timeout", uid, "", ip, sid, reason); });
     return std::nullopt;
   };
@@ -648,6 +732,7 @@ std::optional<Principal> AuthService::evaluate(const json& row, const SecurityPo
     const bool expired = changed > 0 && t - changed > int64_t{pol.password_max_age_days} * 86400 * kUsPerSec;
     p->must_change_password = must || (pol.password_force_on_expiry && expired);
   }
+  p->must_rename = opts_.certified && isReservedUsername(p->username, opts_.reserved_names);
   return p;
 }
 
@@ -685,7 +770,8 @@ LoginResult AuthService::login(const LoginAttempt& a) {
   std::lock_guard lk(db_.mutex());
   const int64_t t = now();
   if (!u) {
-    // 없는 계정도 남은 횟수 · 잠금이 있는 계정과 같게 보인다.
+    // 없는 계정도 남은 횟수 · 잠금이 있는 계정과 같게 센다. 감사의 진짜 사유는 unknown_user 다.
+    out.reason = "unknown_user";
     std::lock_guard rl(rate_mu_);
     if (unknown_failures_.size() > 4096) unknown_failures_.clear();
     auto& [count, until] = unknown_failures_[lower(a.user)];
@@ -795,6 +881,18 @@ std::optional<Principal> AuthService::validateHash(const std::string& h, Touch t
   return p;
 }
 
+std::optional<Principal> AuthService::validateSession(const std::string& session_id) {
+  After after;
+  std::optional<Principal> p;
+  {
+    std::lock_guard lk(db_.mutex());
+    auto rows = db_.query(std::string(kSessionSelect) + "WHERE s.session_id=?", {session_id});
+    if (!rows.empty()) p = evaluate(rows[0], policy(), now(), Touch::None, true, after);
+  }
+  run(after);
+  return p;
+}
+
 void AuthService::sweep() {
   After after;
   {
@@ -804,6 +902,7 @@ void AuthService::sweep() {
     for (const auto& r : db_.query(kSessionSelect)) evaluate(r, pol, t, Touch::None, false, after);
   }
   run(after);
+  flushTokenReuse(false);
 }
 
 void AuthService::logout(const std::string& token) {
@@ -865,7 +964,7 @@ bool AuthService::lock(const std::string& token) {
   return found;
 }
 
-AuthCheck AuthService::unlock(const std::string& token, const std::string& password) {
+AuthCheck AuthService::unlock(const std::string& token, std::string_view password) {
   auto rows = db_.query("SELECT session_id, user_id, ip FROM sessions WHERE token_hash=?", {tokenHash(token)});
   if (rows.empty()) return {"unauthorized", nullptr};
   const auto sid = rows[0]["session_id"].get<std::string>(), uid = rows[0]["user_id"].get<std::string>();
@@ -899,7 +998,7 @@ AuthCheck AuthService::unlock(const std::string& token, const std::string& passw
 }
 
 std::vector<std::string> AuthService::passwordViolations(const std::string& user_id, const std::string& username,
-                                                         const std::string& pw) {
+                                                         std::string_view pw) {
   auto v = passwordPolicy(pw, username);
   std::vector<std::string> recent;
   for (const auto& r : db_.query("SELECT hash FROM password_history WHERE user_id=? ORDER BY created_us DESC LIMIT ?",
@@ -915,7 +1014,7 @@ std::vector<std::string> AuthService::passwordViolations(const std::string& user
   return v;
 }
 
-void AuthService::setPassword(const std::string& user_id, const std::string& pw, bool must_change) {
+void AuthService::setPassword(const std::string& user_id, std::string_view pw, bool must_change) {
   const std::string h = hashPassword(pw);
   db_.transaction([&](db::Database& d) {
     db::UserRepo(d).setPassword(user_id, h, must_change);
@@ -926,7 +1025,7 @@ void AuthService::setPassword(const std::string& user_id, const std::string& pw,
   });
 }
 
-AuthCheck AuthService::changePassword(const std::string& user_id, const std::string& old_pw, const std::string& new_pw,
+AuthCheck AuthService::changePassword(const std::string& user_id, std::string_view old_pw, std::string_view new_pw,
                                       const std::string& except_session) {
   auto u = db::UserRepo(db_).get(user_id);
   if (!u) return {"invalid_credentials", {{"remaining", 0}}};
@@ -957,26 +1056,57 @@ AuthCheck AuthService::changePassword(const std::string& user_id, const std::str
   return out;
 }
 
-bool AuthService::changePassword(const std::string& user_id, const std::string& old_pw, const std::string& new_pw,
+bool AuthService::changePassword(const std::string& user_id, std::string_view old_pw, std::string_view new_pw,
                                  std::string* error_code) {
   auto r = changePassword(user_id, old_pw, new_pw, std::string());
   if (error_code) *error_code = r.error;
   return static_cast<bool>(r);
 }
 
-void AuthService::bootstrapAdmin(const std::string& password) {
-  db::UserRepo users(db_);
-  std::lock_guard lk(db_.mutex());
+namespace {
+
+void createAdmin(AuthService& auth, db::Database& db, const std::string& username, std::string_view password) {
+  db::UserRepo users(db);
+  std::lock_guard lk(db.mutex());
   if (!users.empty()) return;
-  if (auto v = passwordPolicy(password, "admin"); !v.empty())
+  if (auto v = passwordPolicy(password, username); !v.empty())
     throw std::invalid_argument("초기 관리자 비밀번호가 조합 규칙을 어긴다: " + json(v).dump());
   dto::User admin;
   admin.id = nvr::Uuid::generate().str();
-  admin.username = "admin";
+  admin.username = username;
   admin.display_name = "관리자";
   admin.roles = {kSysadminRole};
   users.put(admin, std::nullopt);
-  setPassword(admin.id, password, false);
+  auth.setPassword(admin.id, password, false);
+}
+
+}  // namespace
+
+void AuthService::bootstrapAdmin(const std::string& username, std::string_view password) {
+  if (auto why = usernameViolation(username); !why.empty())
+    throw std::invalid_argument("bootstrap.admin_username 이 계정 이름 규칙을 어긴다(" + why + "): " + username);
+  createAdmin(*this, db_, username, password);
+}
+
+void AuthService::bootstrapAdmin(std::string_view password) { createAdmin(*this, db_, "admin", password); }
+
+std::string AuthService::usernameViolation(std::string_view name) const {
+  return auth::usernameViolation(name, opts_.reserved_names);
+}
+
+std::vector<std::string> AuthService::reportReservedNames() {
+  std::vector<std::string> out;
+  for (const auto& u : db::UserRepo(db_).list()) {
+    if (!isReservedUsername(u.username, opts_.reserved_names)) continue;
+    out.push_back(u.username);
+    nvr::log::json({{"level", "warn"},
+                    {"event", "account.reserved_name_in_use"},
+                    {"user", u.username},
+                    {"must_rename", opts_.certified}});
+    auditSystem("account.reserved_name_in_use", "", "", "", u.id, opts_.certified ? "must_rename" : "warn",
+                {{"username", u.username}});
+  }
+  return out;
 }
 
 SecurityPolicy AuthService::policy() {
@@ -1082,10 +1212,115 @@ int AuthService::subscribeSessionState(
   return next_sub_++;
 }
 
+int AuthService::subscribeAccountLocked(std::function<void(const AccountLocked&)> fn) {
+  std::lock_guard lk(subs_mu_);
+  locked_subs_[next_sub_] = std::move(fn);
+  return next_sub_++;
+}
+
 void AuthService::unsubscribe(int id) {
   std::lock_guard lk(subs_mu_);
   principal_subs_.erase(id);
   session_subs_.erase(id);
+  locked_subs_.erase(id);
+}
+
+std::string AuthService::tokenRejectReason(const std::string& token_hash) {
+  std::lock_guard lk(reuse_mu_);
+  auto it = ended_.find(token_hash);
+  return it == ended_.end() ? "unknown" : it->second.first;
+}
+
+namespace {
+
+AuditEvent reuseEvent(const std::string& ip, const std::string& token_hash, const std::string& reason, json detail) {
+  AuditEvent e;
+  e.action = "auth.token_reuse";
+  e.ip = ip;
+  e.target = token_hash.substr(0, 8);
+  e.result = "denied";
+  e.reason = reason;
+  detail["token_hash"] = e.target;
+  e.detail = std::move(detail);
+  return e;
+}
+
+// 상한을 넘겨 행을 만들지 않은 모르는 토큰 요청의 묶음(토큰 해시 없음 — 여러 토큰이다).
+AuditEvent unknownSummary(const std::string& ip, int count, int64_t from_us) {
+  return reuseEvent(ip, "", "unknown", {{"count", count}, {"from_us", from_us}, {"to_us", from_us + kReuseWindowUs}});
+}
+
+}  // namespace
+
+void AuthService::auditTokenReuse(const std::string& token_hash, const std::string& ip) {
+  const std::string reason = tokenRejectReason(token_hash);
+  const int64_t t = now();
+  const std::string key = ip + '\x1f' + token_hash;
+  std::vector<AuditEvent> out;
+  {
+    std::lock_guard lk(reuse_mu_);
+    auto it = reuse_.find(key);
+    if (it != reuse_.end() && t - it->second.start_us < kReuseWindowUs) {
+      ++it->second.suppressed;
+      return;
+    }
+    if (it != reuse_.end() && it->second.suppressed > 0)
+      out.push_back(reuseEvent(ip, token_hash, it->second.reason,
+                               {{"count", it->second.suppressed},
+                                {"from_us", it->second.start_us},
+                                {"to_us", it->second.start_us + kReuseWindowUs}}));
+    // 끝난 세션의 토큰(revoked · expired)은 실제 재사용 시도라 상한을 두지 않는다 — 모르는 토큰만 IP 당 센다.
+    if (reason == "unknown") {
+      if (unknown_ips_.size() > 4096) unknown_ips_.clear();
+      auto& w = unknown_ips_[ip];
+      if (t - w.start_us >= kReuseWindowUs) {
+        if (w.suppressed > 0) out.push_back(unknownSummary(ip, w.suppressed, w.start_us));
+        w = UnknownWindow{t, 0, 0};
+      }
+      if (w.rows >= kUnknownRowsPerIp) {
+        ++w.suppressed;
+        return;
+      }
+      ++w.rows;
+    }
+    if (reuse_.size() > 4096) reuse_.clear();  // 흩뿌린 토큰으로 표를 키우지 못하게(묶음 횟수만 잃는다)
+    reuse_[key] = ReuseBundle{t, 0, reason};
+  }
+  out.push_back(reuseEvent(ip, token_hash, reason, {{"count", 1}}));
+  if (auto* audit = audit_.load())
+    for (const auto& e : out) audit->write(e);
+}
+
+void AuthService::flushTokenReuse(bool all) {
+  const int64_t t = now();
+  std::vector<AuditEvent> out;
+  {
+    std::lock_guard lk(reuse_mu_);
+    for (auto it = reuse_.begin(); it != reuse_.end();) {
+      if (!all && t - it->second.start_us < kReuseWindowUs) {
+        ++it;
+        continue;
+      }
+      if (it->second.suppressed > 0) {
+        const auto sep = it->first.find('\x1f');
+        out.push_back(reuseEvent(it->first.substr(0, sep), it->first.substr(sep + 1), it->second.reason,
+                                 {{"count", it->second.suppressed},
+                                  {"from_us", it->second.start_us},
+                                  {"to_us", it->second.start_us + kReuseWindowUs}}));
+      }
+      it = reuse_.erase(it);
+    }
+    for (auto it = unknown_ips_.begin(); it != unknown_ips_.end();) {
+      if (!all && t - it->second.start_us < kReuseWindowUs) {
+        ++it;
+        continue;
+      }
+      if (it->second.suppressed > 0) out.push_back(unknownSummary(it->first, it->second.suppressed, it->second.start_us));
+      it = unknown_ips_.erase(it);
+    }
+  }
+  if (auto* audit = audit_.load())
+    for (const auto& e : out) audit->write(e);
 }
 
 void AuthService::notifyPrincipalChanged(const std::vector<std::string>& user_ids) {

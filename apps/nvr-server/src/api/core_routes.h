@@ -14,7 +14,8 @@ void registerAuthRoutes(ApiServer& api, RouteContext& ctx);      // auth · me �
 void registerUserRoutes(ApiServer& api, RouteContext& ctx);      // users · roles · groups · regions · 멤버
 void registerCameraRoutes(ApiServer& api, RouteContext& ctx);    // cameras · cameras/:id/recording
 void registerSystemRoutes(ApiServer& api, RouteContext& ctx);    // system/health
-void registerSecurityRoutes(ApiServer& api, RouteContext& ctx);  // 보안 정책 · 관리 단말 · 카메라 서브넷
+void registerSecurityRoutes(ApiServer& api, RouteContext& ctx);  // 보안 정책 · 관리 단말
+void registerCameraSubnetRoutes(ApiServer& api, RouteContext& ctx);  // system/camera-subnets(R15)
 void registerAuditRoutes(ApiServer& api, RouteContext& ctx);     // audit
 void registerAdminRoutes(ApiServer& api, RouteContext& ctx);
 void registerSseRoutes(ApiServer& api, RouteContext& ctx);
@@ -22,6 +23,15 @@ void registerDiagRoutes(ApiServer& api, RouteContext& ctx);
 void registerSnapshotRoutes(ApiServer& api, RouteContext& ctx);
 void registerExportRoutes(ApiServer& api, RouteContext& ctx);
 void registerIntegrityRoutes(ApiServer& api, RouteContext& ctx);
+void registerNetfilterRoutes(ApiServer& api, RouteContext& ctx);     // system/netfilter
+void registerConfigBackupRoutes(ApiServer& api, RouteContext& ctx);  // system/config-backup · config-restore
+void registerCryptoRoutes(ApiServer& api, RouteContext& ctx);        // system/crypto · selftest · reinit
+void registerKeyRoutes(ApiServer& api, RouteContext& ctx);           // keys · keys/kek · keys/backup
+void registerTlsRoutes(ApiServer& api, RouteContext& ctx);           // system/tls · csr · certificate · activate · self-signed
+void registerStorageRoutes(ApiServer& api, RouteContext& ctx);       // storage/volumes · storage/event-targets
+void registerMediaEndpointRoutes(ApiServer& api, RouteContext& ctx); // media-endpoints(묶음)
+void registerEventGetRoutes(ApiServer& api, RouteContext& ctx);      // events/:id(events/stream 뒤)
+void registerEffectiveRoutes(ApiServer& api, RouteContext& ctx);     // users/:id/effective
 
 // 위 등록 함수를 모두 부른다. ctx 는 api 가 멈출 때까지 살아 있어야 한다.
 void registerCoreRoutes(ApiServer& api, RouteContext& ctx);

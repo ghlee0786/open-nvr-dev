@@ -13,7 +13,9 @@
 namespace nvr::store::detail {
 
 inline constexpr uint8_t kKdfKbkdf = 1;
-// 옛 BlockWriter(AeadContext*) 어댑터가 쓴 파일: KDK = compatKdk(DEK 컨텍스트). 파일 형식이 정한 값이 아니다 — 어댑터와 함께 지운다.
+// 옛 BlockWriter(AeadContext*) 어댑터가 쓴 파일: KDK = compatKdk(DEK 컨텍스트)(PRD R2.2 kdf 0x80). 녹화기 v2(S5) 전의 판이
+// 쓴 녹화가 디스크에 남아 있다 — 쓰기 생성자는 지워도 읽기 갈래(BlockReader::open)와 compatKdk 는 마지막 0x80 파일이 보존
+// 기간 · 증거 잠금에서 풀릴 때까지 지우지 않는다(결정 R 2 추천안, U-004). 지키는 시험: tests/legacy_kdf_test.cpp.
 inline constexpr uint8_t kKdfLegacyCompat = 0x80;
 inline constexpr char kFileKeyLabel[] = "nvr-rec-file/2";
 // 논스 영역: 0 = BlockWriter · 1 = 복구가 덧붙인 레코드 · 2 = 헤더 태그

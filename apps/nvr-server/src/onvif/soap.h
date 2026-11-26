@@ -1,12 +1,16 @@
 #pragma once
 // ONVIF SOAP 1.2 클라이언트(PRD R5.2 인증): WS-Security UsernameToken PasswordDigest 로 보내고,
-// 인증이 거절되면 HTTP Digest 로 다시 보낸다. SHA-1 · MD5 는 프로토콜 호환용으로 nvrcore 것을 쓴다.
+// 인증이 거절되면 HTTP Digest(RFC 7616 SHA-256 먼저, 그다음 MD5)로 다시 보낸다. SHA-1 · MD5 는 프로토콜 호환용으로
+// nvrcore 것을, SHA-256 은 kcrypto 를 쓴다. https:// 는 카메라 구간 TLS 신뢰 규칙(rtsp/camera_tls.h, V10)을 따른다.
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+
+#include "rtsp/camera_tls.h"
 
 namespace nvr::server::onvif {
 
@@ -43,7 +47,7 @@ struct Url {
   int port = 0;
   std::string path;  // "/" 로 시작(질의 포함)
 };
-// "http://host[:port][/path]" 만 받는다. 포트가 없으면 http 80 · https 443 · rtsp 554.
+// "scheme://host[:port][/path]". 포트가 없으면 http 80 · https 443 · rtsp 554.
 std::optional<Url> parseUrl(std::string_view url);
 std::string urlString(const Url& u);
 
@@ -55,10 +59,24 @@ struct SoapResult {
   std::string error;  // 실패 이유(사람이 읽는 문구)
 };
 
+// 카메라 구간 보안(V10).
+struct SoapSecurity {
+  // 인증 구성(product.profile=certified): https 로만 부르고(http 는 연결하지 않고 실패), HTTP Digest 는
+  // SHA-256 만 쓴다(MD5 challenge 만 오면 실패). 일반 구성은 MD5 를 쓰되 경고 로그를 남긴다.
+  bool certified = false;
+  rtsp::CameraTls tls;  // https:// 서버 신뢰 규칙(pinned · ca · tofu)
+  // https 서버 인증서가 규칙에 맞지 않아 끊었을 때(받은 지문, ca 검증 실패는 빈 문자열)
+  std::function<void(const std::string& peer_fingerprint)> on_identity_mismatch;
+  // host 가 이름이면 미리 풀어 주소마다 부르고(까닭이면 연결하지 않음), 그 연결을 검사한 주소에 고정한다
+  // (DNS 재바인딩 방지 — PRD R15 카메라 검색 범위).
+  std::function<std::optional<std::string>(const std::string& ip)> check_address;
+};
+
 class SoapClient {
  public:
   SoapClient(std::string username, std::string password, int64_t time_offset_ms = 0, int timeout_ms = 5000);
   void setTimeOffsetMs(int64_t ms) { time_offset_ms_ = ms; }
+  void setSecurity(SoapSecurity s) { security_ = std::move(s); }
   // body_xml 은 Body 안 요소(봉투의 접두사를 쓴다). auth=false 면 인증 없이 한 번만 보낸다.
   // header_xml 은 보안 헤더 뒤에 덧붙이는 헤더 요소(PullPoint 의 WS-Addressing Action · To · 참조 매개변수).
   SoapResult call(const std::string& url, const std::string& body_xml, bool auth = true, const std::string& header_xml = {});
@@ -67,6 +85,7 @@ class SoapClient {
   std::string username_, password_;
   int64_t time_offset_ms_ = 0;
   int timeout_ms_ = 5000;
+  SoapSecurity security_;
 };
 
 }  // namespace nvr::server::onvif

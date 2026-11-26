@@ -65,6 +65,10 @@ class LockManager : public QObject {
   // 유휴 잠금까지의 시간을 정해 넣는다(시험). 0 = 안 함. 넣으면 설정 · 서버 정책보다 앞선다.
   void setIdleIntervalMs(int ms);
   int idleIntervalMs() const;
+  // 활동 신호 간격(시험) — 기본 30초
+  void setActivityEveryMs(int ms) { activity_every_ms_ = ms; }
+  // 사람 입력이 now_ms 에 있었을 때 활동 신호를 보낼 때까지 기다릴 시간(0 = 바로). sent_ms 는 마지막으로 보낸 시각.
+  static qint64 activityDelayMs(std::optional<qint64> sent_ms, qint64 now_ms, qint64 every_ms);
 
  signals:
   void lockChanged(nvr::client::screens::login::LockManager::Kind kind);
@@ -89,6 +93,9 @@ class LockManager : public QObject {
   void refreshSwitching();
   bool insideOverlay(QObject* o) const;
   void reportActivity();
+  // 서버가 이 세션을 잠갔는지 확인(GET /me)하고 잠겼으면 덮개를 띄운다(서버에 다시 잠그라고 하지 않는다)
+  void verifyServerLock();
+  void showScreenCover();
 
   ScreenContext ctx_;
   Kind kind_ = Kind::None;
@@ -104,6 +111,9 @@ class LockManager : public QObject {
   net::RestClient* auth_;
   qint64 locked_since_us_ = 0;
   QElapsedTimer activity_sent_;
+  QTimer* activity_later_;  // 간격 안의 입력을 간격 끝에 한 번 보낸다
+  bool verifying_ = false;
+  int activity_every_ms_ = 30 * 1000;
 };
 
 }  // namespace nvr::client::screens::login

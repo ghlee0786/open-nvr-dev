@@ -15,8 +15,16 @@
 #include "api/api_server.h"
 #include "common/common/interfaces.h"
 #include "db/database.h"
+#include "nvrstore/event_index.h"
+#include "onvif/camera_scope.h"
 #include "onvif/discovery.h"
+#include "onvif/probe.h"
 #include "onvif/pullpoint.h"
+
+namespace nvr::server::auth {
+class AuditLog;
+struct AuditEvent;
+}
 
 namespace nvr::server::onvif {
 
@@ -30,6 +38,9 @@ class OnvifManager {
   OnvifManager& operator=(const OnvifManager&) = delete;
 
   // 조사하고 CameraRepo::updateFields 로 저장한다. 결과는 probeDevice 와 같다. 카메라가 없으면 std::out_of_range.
+  // 장치 지문(R15): 저장된 EPR · 시리얼 · HW ID · MAC 과 다르면 결과를 저장하지 않고 identity_state=mismatch ·
+  // 감사 · 이벤트 camera.identity_mismatch(걸린 구독도 놓는다). identity_state 가 mismatch 인 카메라에는 관리자가 확인할 때까지 자격 증명을 보내지 않는다.
+  // 카메라가 알린 주소의 호스트가 다르면(uri_rejected) 감사 camera.uri_rejected.
   nlohmann::json probeCamera(const std::string& id);
   // 별도 스레드에서 probeCamera. 이미 그 카메라를 조사 중이면 아무것도 하지 않는다.
   void probeAsync(const std::string& id);
@@ -51,7 +62,21 @@ class OnvifManager {
   void invalidateSdp(const std::string& id);
 
   // 계약 밖 — WS-Discovery 결과(DiscoveredDevice JSON)에 같은 EPR 또는 host 로 등록된 카메라 id 를 "camera_id" 로 붙인다.
+  // 응답을 보낸 주소와 호스트가 다른 XAddrs 는 버리고 "xaddrs_rejected" 에 남긴다(R15 — 조용히 고쳐 쓰지 않는다).
   nlohmann::json discover(int timeout_ms);
+
+  // 카메라 검색 범위(R15). 정해 두면 POST /discovery/probe 의 대상이 범위 밖일 때 400 out_of_camera_subnet.
+  // nullptr(기본)이면 검사하지 않는다. registerRoutes 전에 부른다.
+  void setCameraScope(const CameraScope* scope) { scope_ = scope; }
+  const CameraScope* cameraScope() const { return scope_; }
+  // 등록된 카메라의 인증 없는 EPR 조회(조사 전 장치 지문 대조). 기본은 카메라 host:3702 로 유니캐스트 WS-Discovery Probe
+  // (IPv4 만). 계약 밖(시험용) — 시험이 바꾼다.
+  using EprLookup = std::function<std::optional<std::string>(const nvr::dto::Camera&)>;
+  void setEprLookup(EprLookup f) { epr_lookup_ = std::move(f); }
+  // 감사 · 거부 기록(discovery.scan · discovery.probe 등). audit 이 없으면 남기지 않는다.
+  void audit(auth::AuditEvent e);
+  // 걸려 있는 PullPoint 구독을 Unsubscribe 없이 놓는다(장치 지문 불일치 — 자격 증명을 보내지 않는다, R15).
+  void abandonSubscriber(const std::string& id);
 
   // ---- PullPoint 이벤트 구독(R5.4) — startupCheck 가 띄우고 소멸자가 모두 Unsubscribe 한다 ----
   // 이 노드가 녹화 임대를 가졌는지(Active). 기본은 항상 true(단일 구성). H1 이 holdsLease 를 잇는다.
@@ -60,6 +85,12 @@ class OnvifManager {
   void setRecordingFilter(std::function<bool(const std::string& camera_id)> records);
   // 받은 알림(type "onvif.notification")과 camera.event_unavailable. 기본(빈 함수)은 로그만 남긴다.
   void setEventSink(PullPointSubscriber::EventFn sink);
+  // 카메라 구간 보안(V10): certified(product.profile=certified)면 WS-Security 는 https 에서만 · HTTP Digest 는 SHA-256 만.
+  // https 서버 인증서가 신뢰 규칙에 맞지 않으면 identity_state=mismatch · 감사 camera.identity_mismatch(audit 이 있으면).
+  // startupCheck 전에 부른다.
+  void setSecurity(bool certified, auth::AuditLog* audit);
+  // 등록 전 조사(POST /discovery/probe)의 카메라 구간 보안 — 저장된 신뢰 규칙이 없으므로 인증 구성 여부만 싣는다.
+  SoapSecurity probeSecurity() const;
   // 시험이 주기를 줄인다. startupCheck 전에 부른다.
   void setPullPointOptions(PullPointOptions opts);
   // lease 를 가졌으면 enabled · 녹화 대상 · capabilities.events.ws_pullpoint · services.events 가 있는 카메라를 구독하고
@@ -70,12 +101,18 @@ class OnvifManager {
 
  private:
   std::string password(const std::string& id);  // 풀지 못하면 ""
+  // 카메라의 tls_* 로 SoapSecurity 를 만든다(tofu 학습 · 지문 거부를 cameras 에 남긴다).
+  SoapSecurity securityFor(const nvr::dto::Camera& c);
   // cameras.capabilities.events.last_subscription 을 바꾼다(null 이면 지운다).
   void saveSubscription(const std::string& id, const nlohmann::json& sub);
   void stopSubscribers(std::map<std::string, std::unique_ptr<PullPointSubscriber>> subs);
 
   db::Database& db_;
   ISecretBox* secrets_;
+  bool certified_ = false;
+  auth::AuditLog* audit_ = nullptr;
+  const CameraScope* scope_ = nullptr;
+  EprLookup epr_lookup_;
   const DiscoveryOptions discovery_;
   std::mutex mu_;
   std::map<std::string, nlohmann::json> progress_;
@@ -96,7 +133,13 @@ class OnvifManager {
   std::jthread refresher_;  // 마지막에 선언 — 먼저 멈춘다
 };
 
-// POST /api/v1/discovery/scan · GET /api/v1/discovery/:scan_id · POST /api/v1/discovery/probe(camera.discover),
+// 서버 조립의 PullPoint 배선(R5.4): holds(이 노드가 임대를 가진 Active 인가)가 참일 때만 · 녹화 대상(사용 ·
+// recording.mode 가 off 아님) 카메라만 구독하고, 받은 알림과 camera.event_unavailable 을 events 에 넣는다(GET /events).
+// startupCheck 전에 부른다.
+void wirePullPoint(OnvifManager& mgr, db::Database& db, nvr::store::EventIndex& events, std::function<bool()> holds);
+
+// POST /api/v1/discovery/scan · GET /api/v1/discovery/:scan_id · POST /api/v1/discovery/probe(camera.discover — 대상은
+// 카메라 검색 범위 안 · 사용자당 동시 2, 감사 discovery.scan · discovery.probe),
 // POST · GET /api/v1/cameras/:id/probe(camera.manage)
 void registerRoutes(api::ApiServer& api, OnvifManager& mgr);
 

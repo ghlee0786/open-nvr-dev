@@ -5,6 +5,7 @@
 // ApiServer 가 멈출 때까지 살아 있어야 한다. 등록 함수 안에서 만든 서비스를 포인터에 넣으면 뒤에 등록하는 라우트가 본다.
 // 여기서 전방 선언한 형은 정의할 때 같은 이름공간 · class 로 둔다.
 #include <algorithm>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -37,6 +38,9 @@ struct Config;
 namespace clock {
 class ClockMonitor;
 }
+namespace config_backup {
+class ConfigBackup;
+}
 namespace cluster {
 class ClusterService;
 }
@@ -54,9 +58,17 @@ class LiveHub;
 }
 namespace media {
 class MediaServer;
+struct ITicketKeys;
+}
+namespace net {
+class NetFilter;
 }
 namespace onvif {
 class OnvifManager;
+class CameraScope;
+}
+namespace selftest {
+class SelfTestRegistry;
 }
 namespace record {
 class Recorder;
@@ -81,6 +93,8 @@ struct RouteContext {
   nvr::server::ingest::CameraSessionManager* sessions = nullptr;
   nvr::server::live::LiveHub* live = nullptr;
   nvr::server::onvif::OnvifManager* onvif = nullptr;
+  // 카메라 검색 범위(R15, onvif/camera_scope.h). nullptr 이면 카메라 등록 · 주소 변경의 대역 검사를 하지 않는다.
+  const nvr::server::onvif::CameraScope* camera_scope = nullptr;
   const nvr::server::app::Config* config = nullptr;
 
   nvr::store::KeyStore* keys = nullptr;
@@ -96,6 +110,17 @@ struct RouteContext {
   // 시동 · 하루 1회 · 관리자 요청 무결성 상태(routes_integrity.cpp). nullptr 이면 무결성 라우트가 404 다.
   nvr::server::integrity::IntegrityMonitor* integrity_monitor = nullptr;
   nvr::server::exports::ExportRunner* exports = nullptr;
+  // 접속 허용 · 차단 목록(V6, routes_netfilter.cpp) · 설정 백업 · 복원(V7, routes_config_backup.cpp). nullptr 이면 그 라우트가 404 다.
+  nvr::server::net::NetFilter* netfilter = nullptr;
+  nvr::server::config_backup::ConfigBackup* config_backup = nullptr;
+  // 자체시험 모음(V8, routes_system.cpp). nullptr 이면 POST /system/selftest 가 404 다.
+  nvr::server::selftest::SelfTestRegistry* selftest = nullptr;
+  // 묶음 미디어 주소(POST /media-endpoints, routes_media_endpoints.cpp) — 티켓 키 · 자기 Media 주소 · 노드 id.
+  // tickets 가 nullptr 이면 그 라우트가 404 다. node_id 는 TLS 상태(routes_tls.cpp)도 쓴다.
+  nvr::server::media::ITicketKeys* tickets = nullptr;
+  std::string media_url;
+  std::function<std::string(const httplib::Request&)> media_url_for;  // 있으면 media_url 대신 요청마다 정한다
+  std::string node_id;
 };
 
 // ---- 라우트 파일이 함께 쓰는 도우미 ----

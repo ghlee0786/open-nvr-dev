@@ -13,26 +13,37 @@
 #include "api/api_server.h"
 #include "api/core_routes.h"
 #include "api/sse_hub.h"
+#include "app/crypto_recovery.h"
+#include "app/crypto_reinit_command.h"
 #include "app/diagnostics.h"
 #include "app/doctor.h"
+#include "app/media_address.h"
+#include "app/mgmt_ip_command.h"
 #include "app/node_keys.h"
 #include "app/service_host.h"
 #include "auth/auth.h"
 #include "clock/clock_monitor.h"
 #include "cluster/cluster_service.h"
 #include "cluster/witness_node.h"
+#include "config_backup/config_backup.h"
 #include "db/database.h"
 #include "db/repos.h"
 #include "ingest/audio_policy.h"
 #include "ingest/camera_session_manager.h"
 #include "ingest/routes.h"
+#include "integrity/audit_key.h"
 #include "integrity/config_mac.h"
+#include "integrity/identity.h"
 #include "integrity/integrity_monitor.h"
+#include "integrity/reseal_command.h"
+#include "integrity/selftest.h"
 #include "live/ladder.h"
 #include "live/live_hub.h"
 #include "media/endpoint_routes.h"
 #include "media/media_server.h"
+#include "media/selftest.h"
 #include "media/ticket.h"
+#include "net/netfilter.h"
 #include "nvrcore/encoding.h"
 #include "nvrcore/log.h"
 #include "nvrcore/time.h"
@@ -43,8 +54,13 @@
 #include "nvrtls/tls_provider.h"
 #include "onvif/onvif_manager.h"
 #include "playback/routes.h"
+#include "record/paths.h"
 #include "record/recorder.h"
+#include "record/selftest.h"
 #include "record/storage_manager.h"
+#include "record/volume_watch.h"
+#include "selftest/builtin.h"
+#include "selftest/registry.h"
 
 namespace nvr::server::app {
 
@@ -56,29 +72,6 @@ namespace {
 
 constexpr auto kStorageInterval = 60s;
 
-// TLS 개인 키(CertStore)를 서버의 현재 KEK 로 감싼다.
-// AAD 는 "nvr-tls-key/2/<node_id>/<용도>" — 노드 id 가 바뀌면 키를 풀 수 없다.
-class KekTlsKeyWrap : public nvr::tls::IKeyWrap {
- public:
-  KekTlsKeyWrap(nvr::store::KeyStore& ks, const std::string& node_id)
-      : ks_(ks), aad_("nvr-tls-key/2/" + node_id + "/server") {}
-  std::vector<uint8_t> wrap(std::span<const uint8_t> plain) override { return ks_.wrap(aad_, plain); }
-  kcrypto::SecretBytes unwrap(std::span<const uint8_t> wrapped) override {
-    auto plain = ks_.unwrap(aad_, wrapped);
-    if (!plain) throw std::runtime_error("TLS 개인 키를 풀 수 없다(KEK 나 노드 id 가 다르다)");
-    kcrypto::SecretBytes out(plain->data(), plain->size());
-    kc_secure_zero(plain->data(), plain->size());
-    return out;
-  }
-
- private:
-  nvr::store::KeyStore& ks_;
-  std::string aad_;
-};
-
-// 노드 UUID 는 .nvb 헤더의 node 로 쓰고, node.id 를 정하지 않았으면 노드 이름으로도 쓴다.
-std::string nodeIdOf(const Config& cfg, const OpenedKeys& o) { return cfg.node_id.empty() ? o.node_uuid : cfg.node_id; }
-
 std::string readFile(const fs::path& p) {
   std::ifstream in(p, std::ios::binary);
   if (!in) throw std::runtime_error("파일을 열 수 없다: " + p.string());
@@ -86,6 +79,34 @@ std::string readFile(const fs::path& p) {
 }
 
 std::string hostFor(const std::string& bind) { return bind == "0.0.0.0" ? "127.0.0.1" : bind; }
+
+// audit.start 의 구성 — 다음 시동이 time.* 변경(time.config)을 이것과 견준다.
+json startConfig(const Config& cfg, const std::string& node_id) {
+  json vols = json::array();
+  for (const auto& v : cfg.volumes) vols.push_back(record::utf8Path(v));
+  return {{"node", node_id},
+          {"profile", cfg.product.profile},
+          {"bind", cfg.bind},
+          {"api_port", cfg.api_port},
+          {"media_port", cfg.media_port},
+          {"tls", cfg.tls.enabled},
+          {"cluster_role", cfg.cluster.role},
+          {"volumes", vols},
+          {"time", {{"ntp_servers", cfg.time.ntp_servers}}}};
+}
+
+// 마지막 audit.start 행의 detail(없으면 null). 옛 nvr.db 표는 detail 을 {result, reason, detail} 문자열로 싣는다.
+json lastStartDetail(auth::AuditLog& audit) {
+  auth::AuditQuery q;
+  q.action = "audit.start";
+  q.limit = 1;
+  const json rows = audit.list(q);
+  if (rows.empty()) return nullptr;
+  json d = rows[0].value("detail", json(nullptr));
+  if (d.is_string()) d = json::parse(d.get<std::string>(), nullptr, false);
+  if (d.is_object() && d.contains("result") && d.contains("detail")) d = d["detail"];
+  return d.is_object() ? d : json(nullptr);
+}
 
 // 구독 콜백(쓰기 스레드 · 복제 스레드)과 역할 콜백(클러스터 스레드)은 표시만 하고, 실제 처리는 주 루프가 한다 —
 // 콜백 안에서 수집 관리자나 DB 잠금을 잡아 서로 기다리는 일을 피하려는 것이다.
@@ -104,29 +125,73 @@ int runCertCommand(const Config& cfg, const CertCommand& cmd) {
   try {
     const auto opened = openKeys(cfg);
     const std::string node_id = nodeIdOf(cfg, opened);
-    KekTlsKeyWrap wrap(*opened.keys, node_id);
-    nvr::tls::CertStore store(cfg.data_dir / "tls", wrap);
-    nvr::tls::CertBundle bundle;
-    if (cmd.import_chain.empty()) {
-      nvr::tls::CertRequest req{cmd.common_name.empty() ? node_id : cmd.common_name, cmd.san};
-      if (req.san.empty()) {
-        req.san = {"localhost", "127.0.0.1"};
-        if (cfg.bind != "0.0.0.0" && cfg.bind != "127.0.0.1") req.san.push_back(cfg.bind);
-      }
-      bundle = store.selfSign(req, cmd.days);
-    } else {
-      const std::string key = cmd.import_key.empty() ? std::string() : readFile(cmd.import_key);
-      bundle = store.importPem(readFile(cmd.import_chain),
-                               std::span(reinterpret_cast<const uint8_t*>(key.data()), key.size()));
+    // 서버 인증서는 클라이언트가 확인하는 신뢰의 뿌리다 — 로컬 콘솔의 OS 관리자만 바꾸고 성공 · 실패 · 거부를 감사에 남긴다(지문만).
+    migrateAuditKeyFile(*opened.keys, cfg.data_dir);
+    auth::AuditLog audit(*opened.db, integrity::loadAuditKey(*opened.keys));
+    const std::string action = cmd.import_chain.empty() ? "tls.self_signed" : "tls.import";
+    const integrity::LocalAdmin who = cmd.automatic ? integrity::LocalAdmin{true, ""} : integrity::checkLocalAdmin();
+    auto record = [&](const std::string& act, const std::string& result, json detail, const std::string& reason) {
+      auth::AuditEvent ev;
+      ev.action = act;
+      if (!cmd.automatic) ev.username = osUserName();
+      ev.target = node_id;
+      ev.result = result;
+      ev.reason = reason;
+      detail["kind"] = "server";
+      detail["local"] = true;
+      if (cmd.automatic)
+        detail["automatic"] = true;
+      else
+        detail["local_admin"] = who.ok ? json(who.how) : json(nullptr);
+      ev.detail = std::move(detail);
+      audit.write(ev);
+    };
+    if (!who.ok) {
+      record(action, "denied", json::object(), who.how);
+      nvr::log::json({{"level", "error"},
+                      {"event", "tls.import_denied"},
+                      {"reason", who.how},
+                      {"hint", "로컬 콘솔에서 관리자 권한(Windows: 관리자 권한으로 실행 · Linux: root)으로 실행한다"}});
+      return 1;
     }
-    store.stage(bundle);
-    const auto info = store.activate();
-    nvr::log::json({{"event", "tls.certificate_activated"},
-                    {"subject", info.subject},
-                    {"issuer", info.issuer},
-                    {"san", info.san},
-                    {"not_after_us", info.not_after_us},
-                    {"sha256", nvr::hexEncode(info.sha256)}});
+    try {
+      KekTlsKeyWrap wrap(*opened.keys, node_id);
+      nvr::tls::CertStore store(cfg.data_dir / "tls", wrap);
+      // 옛 KEK 로 감싼 채 남은 대기 키 · 인증서(이미 교체를 겪은 설치)는 옆으로 옮기고 감사한다 — 새 인증서를 막지 않게(결정 J).
+      for (const auto& moved : store.quarantineUnreadable()) {
+        record("tls.key_quarantine", "ok", {{"moved_to", nvr::server::record::utf8Path(moved)}}, "unwrap_failed");
+        nvr::log::json({{"level", "warn"}, {"event", "tls.key_quarantine"}, {"moved_to", nvr::server::record::utf8Path(moved)},
+                        {"hint", "지금 KEK 로 풀 수 없는 TLS 키 파일을 옮겼다 — 키 백업에 옛 KEK 가 있으면 그것으로 되살릴 수 있다"}});
+      }
+      nvr::tls::CertBundle bundle;
+      if (cmd.import_chain.empty()) {
+        nvr::tls::CertRequest req{cmd.common_name.empty() ? node_id : cmd.common_name, cmd.san};
+        if (req.san.empty()) {
+          req.san = {"localhost", "127.0.0.1"};
+          if (cfg.bind != "0.0.0.0" && cfg.bind != "127.0.0.1") req.san.push_back(cfg.bind);
+        }
+        bundle = store.selfSign(req, cmd.days);
+      } else {
+        const std::string key = cmd.import_key.empty() ? std::string() : readFile(cmd.import_key);
+        bundle = store.importPem(readFile(cmd.import_chain),
+                                 std::span(reinterpret_cast<const uint8_t*>(key.data()), key.size()));
+      }
+      const auto staged = store.stage(bundle);
+      const json fingerprint{{"subject", staged.subject}, {"sha256", nvr::hexEncode(staged.sha256)},
+                             {"not_after_us", staged.not_after_us}};
+      record(action, "ok", fingerprint, "");
+      const auto info = store.activate();
+      record("tls.activate", "ok", fingerprint, "");
+      nvr::log::json({{"event", "tls.certificate_activated"},
+                      {"subject", info.subject},
+                      {"issuer", info.issuer},
+                      {"san", info.san},
+                      {"not_after_us", info.not_after_us},
+                      {"sha256", nvr::hexEncode(info.sha256)}});
+    } catch (const std::exception& e) {
+      record(action, "failed", {{"error", e.what()}}, "");
+      throw;
+    }
     return 0;
   } catch (const std::exception& e) {
     nvr::log::json({{"level", "error"}, {"event", "tls.certificate_failed"}, {"error", e.what()}});
@@ -156,10 +221,11 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   nvr::store::KeyRing keyring(*index, *keystore);
 
   // REST 는 TLS 로만 연다. tls.enabled=false 는 loadConfig 가 NVR_INSECURE_DEV 빌드에서만 받는다.
+  // 인증서 저장소는 /system/tls/* 라우트도 쓰므로 서버가 끝날 때까지 둔다.
+  KekTlsKeyWrap tls_wrap(*keystore, node_id);
+  nvr::tls::CertStore certs(cfg.data_dir / "tls", tls_wrap);
   std::shared_ptr<nvr::tls::TlsProvider> tls;
   if (cfg.tls.enabled) {
-    KekTlsKeyWrap wrap(*keystore, node_id);
-    nvr::tls::CertStore certs(cfg.data_dir / "tls", wrap);
     if (!certs.active()) {
       nvr::log::json({{"level", "error"},
                       {"event", "server.tls_no_certificate"},
@@ -175,13 +241,23 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   const std::string self_url = cfg.cluster.self_url.empty()
                                    ? (tls ? "https://" : "http://") + host + ":" + std::to_string(cfg.api_port)
                                    : cfg.cluster.self_url;
-  // 클라이언트에 알리는 Media 주소는 TLS 방식(tls://)이다 — Media 리스너 자체의 TLS 는 따로 붙는다.
+  // 클라이언트에 알리는 Media 주소는 TLS 방식(tls://)이다 — 리스너는 REST 와 같은 공급자(tls)로 연다(PRD R17.4).
   const std::string media_url =
       cfg.cluster.media_url.empty() ? "tls://" + host + ":" + std::to_string(cfg.media_port) : cfg.cluster.media_url;
 
   auth::AuthOptions auth_opts;
   auth_opts.password_iterations = cfg.password_iterations;
+  auth_opts.reserved_names = cfg.account.reserved_names;
+  auth_opts.certified = cfg.product.profile == "certified";
   auth::AuthService auth(*db, auth_opts);
+  // 고정 admin 은 없다 — 첫 관리자를 만들어야 하는데 이름이 없으면 시작을 거부한다(이름 규칙은 loadConfig 가 봤다).
+  if (cfg.cluster.role != "witness" && !cfg.bootstrap_admin_password.empty() && cfg.bootstrap.admin_username.empty() &&
+      db::UserRepo(*db).empty()) {
+    nvr::log::json({{"level", "error"},
+                    {"event", "server.bootstrap_admin_username_missing"},
+                    {"hint", "설정 bootstrap.admin_username 에 첫 관리자 계정 이름을 둔다"}});
+    return 1;
+  }
   auth::PermissionEvaluator perms(*db);
   std::vector<uint8_t> audit_key;
   {
@@ -189,6 +265,13 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
     audit_key.assign(k.key.data(), k.key.data() + k.key.size());
   }
   auth::AuditLog audit(*db, std::move(audit_key));
+  // kcrypto 호출 실패(crypto.op_failed · keygen_failed)를 이 감사 로그에 모은다 — 감사 로그보다 먼저 뗀다.
+  auth::setCryptoFailureAudit(&audit);
+  struct CryptoAuditDetach {
+    ~CryptoAuditDetach() { auth::setCryptoFailureAudit(nullptr); }
+  } crypto_audit_detach;
+  // 식별 정보(V5)는 시동 때 한 번 계산한다 — /system/version 은 이 값을 그대로 낸다.
+  integrity::productIdentity();
 
   clock::ClockMonitorOptions clock_opts;
   clock_opts.ntp_servers = cfg.time.ntp_servers;
@@ -209,6 +292,18 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
       audit.write(ae);
     } catch (const std::exception& e) {
       nvr::log::json({{"level", "error"}, {"event", "clock.unsynced_record_failed"}, {"error", e.what()}});
+    }
+  };
+  clock.on_step = [&](const json& data) {
+    nvr::log::json({{"level", "warn"}, {"event", "clock.step"}, {"data", data}});
+    try {
+      auth::AuditEvent ae;
+      ae.action = "clock.step";
+      ae.target = "server";
+      ae.detail = data;
+      audit.write(ae);
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "error"}, {"event", "clock.step_record_failed"}, {"error", e.what()}});
     }
   };
   api::SseHub sse(*db, auth, perms);  // api 보다 먼저 만든다 — 스트림 스레드가 api.stop 까지 허브를 쓴다
@@ -243,8 +338,13 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   config_mac.start([&](const integrity::ConfigMacResult& r) { integrity_monitor.onConfigTamper(r); });
   integrity_monitor.start();
 
+  // 접속 허용 · 차단 목록(V6) — REST · Media 의 TCP 수락 직후 · TLS 전. 노드 간 리스너(peer_port)에는 걸지 않는다.
+  // api 가 수락 훅으로 부르므로 api 보다 먼저 만든다(나중에 사라진다).
+  net::NetFilter netfilter(*db);
+  netfilter.setAudit(&audit);
   api::ApiServer api(auth, tls);
   api.setIntegrityGuard([&] { return integrity_monitor.writesAllowed(); });
+  api.setAcceptFilter([&netfilter](const std::string& ip) { return netfilter.admit(ip, "rest"); });
   if (cfg.cluster.role == "witness")
     return cluster::runWitness(
         api, {cfg.data_dir / "witness.db", cfg.cluster.secret, cfg.cluster.lease_ms, cfg.cluster.grace_ms}, cfg.bind,
@@ -283,25 +383,51 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   routes.events = &events;
   routes.clock = &clock;
   routes.sse = &sse;
+  routes.netfilter = &netfilter;
+  routes.certs = &certs;
+  routes.node_id = node_id;
+  routes.media_url = media_url;
+  // 클라이언트에는 로그인한 이름 · 닿은 주소로 알린다 — 모든 주소로 열었을 때 다른 PC 에 자기 루프백을 알리지 않게.
+  routes.media_url_for = [&cfg, san = certs.active() ? certs.active()->san : std::vector<std::string>{}](
+                             const httplib::Request& req) { return advertisedMediaUrl(cfg, san, req); };
+  config_backup::ConfigBackup cfg_backup(*db, &secrets,
+                                         {node_id, cfg.config_file, config_backup::kIterations,
+                                          [&config_mac] { config_mac.resealAll(); },
+                                          integrity::loadConfigMacKey(*keystore)});
+  routes.config_backup = &cfg_backup;
   api::registerCoreRoutes(api, routes);
+  auth.reportReservedNames();  // 감사는 registerCoreRoutes 가 붙였다
   registerDoctorRoutes(api, routes);
   registerDiagnosticsRoutes(api, routes);
 
   onvif::OnvifManager onvif(*db, &secrets, cfg.discovery);
+  onvif.setSecurity(cfg.product.profile == "certified", &audit);  // V10 — 카메라 구간 인증 방식 · TLS 신뢰
+  // 카메라 검색 범위(R15) — 조사 · 등록 대상은 settings.camera_subnets 안이어야 한다(루프백은 개발 판 시험 설정만).
+  onvif::CameraScope camera_scope(*db, {cfg.discovery.allow_loopback, {cfg.bind}});
+  onvif.setCameraScope(&camera_scope);
+  routes.camera_scope = &camera_scope;
   onvif::registerRoutes(api, onvif);
 
   ingest::IngestOptions ingest_opts;
   ingest_opts.secrets = &secrets;
   ingest_opts.live_linger_s = cfg.live_linger_s;
+  ingest_opts.certified = cfg.product.profile == "certified";
+  // 이름 host 는 연결 때 풀린 주소가 카메라 대역 · 자기 주소 규칙을 다시 지나야 한다(DNS 재바인딩, R15).
+  ingest_opts.check_address = [&camera_scope](const std::string& ip) { return camera_scope.check(ip, 0); };  // V10 — 평문 RTSP · MD5 Digest 거부
   ingest::CameraSessionManager sessions(*db, &events, ingest_opts);
   sessions.setAudit(&audit);
   ingest::retireRecordAudio(*db, &audit);
   ingest::registerRoutes(api, sessions);
   routes.sessions = &sessions;
   routes.onvif = &onvif;
+  // PullPoint 이벤트 구독(R5.4) — 임대를 가진 Active 만 · 녹화 대상 카메라만 구독하고, 받은 알림과
+  // camera.event_unavailable 은 events.db 에 둔다(GET /events).
+  onvif::wirePullPoint(onvif, *db, events, [&cluster] { return cluster.isActive(); });
 
-  record::Recorder recorder(*db, *index, keyring, record::RecorderOptions{cfg.volumes, *nvr::Uuid::parse(node_uuid)});
-  record::StorageManager storage(*index, keyring, *db);
+  record::RecorderOptions rec_opts{cfg.volumes, *nvr::Uuid::parse(node_uuid)};
+  rec_opts.audit = &audit;
+  record::Recorder recorder(*db, *index, keyring, rec_opts);
+  record::StorageManager storage(*index, keyring, *db, &audit, node_uuid);
   live::LiveHub hub(sessions, cfg.live.gop_cache_max_ms);
   routes.recorder = &recorder;
   routes.storage = &storage;
@@ -311,10 +437,29 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   sessions.addSink(&sse);
 
   NodeTicketKeys tickets(*keystore, node_id);
+  routes.tickets = &tickets;
   live::DbLadderSource ladder(*db);
-  media::MediaServer media(media::MediaDeps{auth, perms, hub, *index, keyring, &tickets, &ladder});
+  media::MediaDeps media_deps{auth, perms, hub, *index, keyring, &tickets, &ladder};
+  // REST 를 평문으로 연 개발 빌드(tls.enabled=false)도 Media 는 저장된 인증서로 TLS 로만 연다 — 인증서가 없으면 열지 않는다
+  // (결정 H · PRD 140, 개발 평문은 7080 REST 만).
+  media_deps.tls = tls;
+  if (!media_deps.tls && certs.active()) {
+    auto tc = certs.loadActive();
+    tc.allow_tls13 = cfg.tls.allow_tls13;
+    media_deps.tls = nvr::tls::TlsProvider::create(tc);
+  }
+  if (!media_deps.tls)
+    nvr::log::json({{"level", "error"},
+                    {"event", "server.media_needs_tls"},
+                    {"media_port", cfg.media_port},
+                    {"hint", "Media 포트는 평문으로 열지 않는다 — nvr-server --config <파일> --gen-cert"}});
+  media_deps.accept_filter = [&netfilter](const std::string& ip) { return netfilter.admit(ip, "media"); };
+  media_deps.audit = &audit;
+  media_deps.token_reject_reason = [&auth](const std::string& token_hash) { return auth.tokenRejectReason(token_hash); };
+  media::MediaServer media(media_deps);
   routes.media = &media;
-  media::registerEndpointRoutes(api, perms, tickets, {media_url, node_id});
+  media::registerEndpointRoutes(api, perms, tickets,
+                                {media_url, node_id, routes.media_url_for, [&auth] { return auth.permEpoch(); }});
   playback::registerRoutes(api, *index, perms);
 
   // Standby 는 녹화 채널을 열지 않는다. dual_record 카메라가 있으면 두 노드가 함께 녹화한다(PRD R7.3).
@@ -335,7 +480,18 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   auto bootstrap = [&] {
     if (cfg.bootstrap_admin_password.empty()) return;
     try {
-      auth.bootstrapAdmin(cfg.bootstrap_admin_password);
+      // 첫 시동(users 0행)이면 설치 때 받은 첫 관리 단말 IP 를 함께 넣는다(R8.7 · R22.13). 그 뒤에는 관리자가 고친
+      // 목록을 되살리지 않게 다시 넣지 않는다.
+      if (db::UserRepo(*db).empty()) {
+        for (const auto& ip : cfg.bootstrap.mgmt_ips)
+          if (auto err = auth.addMgmtTerminal(ip, "설치"); !err.empty())
+            nvr::log::json({{"level", "error"}, {"event", "server.bootstrap_mgmt_ip_failed"}, {"ip", ip}, {"error", err}});
+        if (cfg.bootstrap.mgmt_ips.empty())
+          nvr::log::json({{"level", "warn"},
+                          {"event", "server.bootstrap_mgmt_ip_missing"},
+                          {"hint", "설정 bootstrap.mgmt_ips 에 첫 관리 단말 IP 를 둔다(로컬 복구: nvr-server admin mgmt-ip add <ip>)"}});
+      }
+      auth.bootstrapAdmin(cfg.bootstrap.admin_username, cfg.bootstrap_admin_password);
     } catch (const std::exception& e) {
       nvr::log::json({{"level", "error"}, {"event", "server.bootstrap_admin_failed"}, {"error", e.what()}});
     }
@@ -369,7 +525,114 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
     }
   };
 
+  // 업그레이드 때 한 번 — 기존 카메라 호스트로 빈 카메라 대역을 채운다(결정 P(2)). settings 는 복제 테이블이라 Active 만 쓴다
+  // (정확성 재리뷰 N2). Standby 의 표시는 남아 있다가, Active 가 되었을 때 대역이 이미 복제되어 있으면 채우지 않고 지운다.
+  auto seedSubnets = [&] {
+    try {
+      onvif::seedCameraSubnets(*db, &audit);
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "error"}, {"event", "camera_subnets.upgrade_seed_failed"}, {"error", e.what()}});
+    }
+  };
+
+  record::VolumeWatch volume_watch(cfg.volumes, &audit);
+
+  // 자체시험(V8) — 시동 때 · 하루 1회(무결성 검사와 같은 주기) · POST /system/selftest. 항목을 더할 때는 add 한 줄.
+  selftest::SelfTestRegistry selftests(&audit);
+  selftests.add(selftest::kcryptoSelfTest());
+  selftests.add(selftest::authSelfTest(*db, auth));
+  selftests.add(selftest::auditSelfTest(audit));
+  selftests.add(selftest::makeSelfTest("netfilter", [&netfilter] {
+    auto n = netfilter.selfTest();
+    return selftest::SelfTestResult{n.ok, n.detail};
+  }));
+  selftests.add(record::makeSelfTestProvider(recorder));
+  selftests.add(media::makeSelfTestProvider(media));
+  selftests.add(integrity::makeSelfTestProvider(integrity_monitor));
+  selftests.add(selftest::tlsSelfTest(tls));
+  // 암호(kcrypto) · 무결성 실패는 모듈의 기존 대응(ERROR · 관리 쓰기 제한)이 이미 돈다. 그 밖의 항목 실패는 경보(심각) —
+  // 관리 쓰기는 막지 않는다(R21.7).
+  selftests.on_failure = [&](const json& report) {
+    json failed = json::array();
+    for (const auto& i : report["items"])
+      if (!i["ok"].get<bool>() && i["name"] != "kcrypto" && i["name"] != "integrity") failed.push_back(i);
+    if (failed.empty()) return;
+    nvr::log::json({{"level", "critical"}, {"event", "system.selftest_failed"}, {"items", failed}});
+    try {
+      nvr::dto::Event ev;
+      ev.id = nvr::Uuid::generate().str();
+      ev.type = "system.selftest_failed";
+      ev.severity = 3;
+      ev.start_us = nvr::nowUs();
+      ev.source = "server";
+      ev.data = {{"items", failed}, {"trigger", report["trigger"]}};
+      events.insert(ev);
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "error"}, {"event", "system.selftest_event_failed"}, {"error", e.what()}});
+    }
+  };
+  routes.selftest = &selftests;
+
+  // 암호 모듈 ERROR 30초 뒤 kc_init() 자동 1회(PRD R1.2 · R15). 녹화기는 APPROVED 로 돌아오면 다음 IDR 부터 새 파일을 연다.
+  // ERROR 동안은 감사 체인(HMAC)을 쓸 수 없어 로그 · SSE 로만 알리고, 돌아온 뒤 감사에 남긴다.
+  auto publishCrypto = [&sse](const char* state) {
+    json data{{"state", state}};
+    if (std::string(state) != "APPROVED") data["last_error"] = kc_last_error();
+    sse.publish("crypto", data);
+  };
+  // 로컬 콘솔 요청(nvr-server crypto reinit, 결정 I)은 nvr.db 로컬 값으로 받아 감시가 1초 안에 처리한다.
+  CryptoRecovery::Options crypto_opts;
+  crypto_opts.take_request = [&db] { return takeReinitRequest(*db); };
+  CryptoRecovery crypto_recovery(crypto_opts, {[&] {
+                                        nvr::log::json({{"level", "critical"}, {"event", "crypto.error"}, {"error", kc_last_error()}});
+                                        publishCrypto("ERROR");
+                                      },
+                                      [&](bool ok) {
+                                        nvr::log::json({{"level", ok ? "warn" : "critical"},
+                                                        {"event", "crypto.auto_reinit"},
+                                                        {"ok", ok},
+                                                        {"error", ok ? "" : kc_last_error()}});
+                                        publishCrypto(ok ? "APPROVED" : "ERROR");
+                                        if (!ok) return;
+                                        auth::AuditEvent ev;
+                                        ev.action = "crypto.reinit";
+                                        ev.target = "kcrypto";
+                                        ev.detail = {{"trigger", "auto"}, {"before", "ERROR"}, {"after", "APPROVED"}};
+                                        audit.write(ev);
+                                      },
+                                      [&](const std::string& result, const json& req) {
+                                        const bool approved = kc_get_state() == KC_STATE_APPROVED;
+                                        const std::string error = approved ? "" : kc_last_error();
+                                        nvr::log::json({{"level", result == "ok" ? "warn" : "critical"},
+                                                        {"event", "crypto.console_reinit"},
+                                                        {"result", result},
+                                                        {"os_user", req.value("os_user", "")},
+                                                        {"error", error}});
+                                        if (result != "not_needed") publishCrypto(approved ? "APPROVED" : "ERROR");
+                                        writeReinitResult(*db, {{"requested_us", req.value("requested_us", int64_t{0})},
+                                                                {"result", result},
+                                                                {"state", approved ? "APPROVED" : "ERROR"},
+                                                                {"done_us", nvr::nowUs()},
+                                                                {"error", error}});
+                                        // ERROR 에 남았으면 감사 체인(HMAC)을 쓸 수 없다 — 로그로만 남는다.
+                                        if (!approved) return;
+                                        auth::AuditEvent ev;
+                                        ev.action = "crypto.reinit";
+                                        ev.username = req.value("os_user", "");
+                                        ev.target = "kcrypto";
+                                        ev.result = result == "ok" ? "ok" : "denied";
+                                        ev.reason = result == "ok" ? req.value("reason", "") : "not_needed";
+                                        ev.detail = {{"trigger", "console"},
+                                                     {"local_admin", req.value("local_admin", "")},
+                                                     {"requested_reason", req.value("reason", "")},
+                                                     {"before", result == "ok" ? "ERROR" : "APPROVED"},
+                                                     {"after", "APPROVED"}};
+                                        audit.write(ev);
+                                      }});
+
   auto shutdown = [&] {
+    crypto_recovery.stop();
+    selftests.stop();
     sse.stop();
     api.stop();
     media.stop();
@@ -383,12 +646,14 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   };
 
   recorder.start();
+  volume_watch.poll();
   clock.start();
   // 역할을 정하고 admin 을 만든 뒤에 REST 를 연다 — 첫 하트비트가 닿지 않는 피어를 기다리는 동안 들어온 로그인이
   // 아직 없는 admin 때문에 실패하지 않게.
   cluster.start();
   if (cluster.isActive()) {
     rewrapSecrets();
+    seedSubnets();
     bootstrap();
     onvif.startupCheck();
   }
@@ -411,8 +676,38 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
                   {"epoch", cluster.epoch()},
                   {"api", self_url},
                   {"media", media_url}});
+  // audit.start(V4) — 정상 종료 표지가 남아 있으면 앞 실행이 비정상 종료다(serviceStarted 가 표지를 새로 쓰기 전에 본다).
+  // time.* 가 앞 시동과 다르면 time.config(이전 → 이후)를 먼저 남긴다 — time.* 는 서버 밖(설치 관리자 · 설정 파일)에서 바뀐다.
+  try {
+    std::error_code ec;
+    const bool abnormal = fs::exists(cfg.data_dir / kRunMarkerFile, ec);
+    const json config = startConfig(cfg, node_id);
+    const json prev = lastStartDetail(audit);
+    if (prev.is_object() && prev.contains("config") && prev["config"].value("time", json(nullptr)) != config["time"]) {
+      auth::AuditEvent tc;
+      tc.action = "time.config";
+      tc.target = "time";
+      tc.detail = {{"before", prev["config"].value("time", json(nullptr))}, {"after", config["time"]}};
+      audit.write(tc);
+    }
+    const json& id = integrity::productIdentity();
+    auth::AuditEvent as;
+    as.action = "audit.start";
+    as.target = node_id;
+    as.detail = {{"version", id["version"]},
+                 {"build", id["build"]},
+                 {"commit", id["commit"]},
+                 {"previous", abnormal ? "abnormal" : "normal"},
+                 {"config", config}};
+    audit.write(as);
+  } catch (const std::exception& e) {
+    nvr::log::json({{"level", "error"}, {"event", "audit.start_record_failed"}, {"error", e.what()}});
+  }
   serviceStarted(routes);
   doctorStartup(routes);
+  selftests.run("startup");
+  crypto_recovery.start();
+  selftests.start(std::chrono::hours(24));
 
   auto next_storage = std::chrono::steady_clock::now();
   while (!stop) {
@@ -432,6 +727,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
       nvr::log::json({{"event", "server.role"}, {"state", cluster::stateName(cluster.state())}, {"epoch", cluster.epoch()}});
       if (active) {
         rewrapSecrets();
+        seedSubnets();
         bootstrap();
         onvif.startupCheck();
       }
@@ -448,6 +744,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
     }
     if (std::chrono::steady_clock::now() >= next_storage) {
       next_storage = std::chrono::steady_clock::now() + kStorageInterval;
+      volume_watch.poll();
       try {
         storage.enforce(nvr::nowUs());
       } catch (const std::exception& e) {
@@ -461,6 +758,15 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
 
   serviceStopping();
   nvr::log::json({{"event", "server.stop"}, {"node", node_id}});
+  try {
+    auth::AuditEvent ae;
+    ae.action = "audit.stop";
+    ae.target = node_id;
+    ae.reason = "normal";
+    audit.write(ae);
+  } catch (const std::exception& e) {
+    nvr::log::json({{"level", "error"}, {"event", "audit.stop_record_failed"}, {"error", e.what()}});
+  }
   shutdown();
   nvr::log::get()->flush();
   return 0;

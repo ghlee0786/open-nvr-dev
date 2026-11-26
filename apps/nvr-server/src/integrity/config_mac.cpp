@@ -11,6 +11,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "auth/audit_log.h"
 #include "nvrcore/encoding.h"
 #include "nvrcore/log.h"
 #include "nvrcore/time.h"
@@ -64,7 +65,8 @@ std::string macHex(const std::vector<uint8_t>& key, const std::string& target, s
   m.push_back('\0');
   m += bytes;
   uint8_t out[32];
-  if (kc_hmac_sha256(key.data(), key.size(), reinterpret_cast<const uint8_t*>(m.data()), m.size(), out) != KC_OK)
+  if (auth::cryptoCheck("mac", kc_hmac_sha256(key.data(), key.size(), reinterpret_cast<const uint8_t*>(m.data()),
+                                               m.size(), out)) != KC_OK)
     throw std::runtime_error(std::string("설정 MAC 을 계산할 수 없다(kc_hmac_sha256): ") + kc_last_error());
   return nvr::hexEncode(out);
 }

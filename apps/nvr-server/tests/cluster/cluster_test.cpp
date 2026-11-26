@@ -137,6 +137,7 @@ struct Node {
   std::atomic<int> promoted{0}, demoted{0}, fenced{0};
   std::mutex mu;
   std::vector<std::string> audits;
+  auth::AuditEvent force_audit;
 
   // 띄울 때마다 상태 변화 횟수 · 감사를 새로 센다(다시 띄운 노드의 시험).
   void up() {
@@ -154,6 +155,7 @@ struct Node {
     cluster->on_audit = [this](const auth::AuditEvent& e) {
       std::lock_guard lk(mu);
       audits.push_back(e.action);
+      if (e.action == "cluster.force_active") force_audit = e;
     };
     ASSERT_TRUE(api->start("127.0.0.1", port));
     cluster->start();
@@ -690,11 +692,17 @@ TEST_F(ClusterTest, ForceActiveWhenPeerAndWitnessAreGone) {
   ASSERT_TRUE(waitFor([&] { return a_.state() == State::Fenced; }));
   EXPECT_EQ(writeStatus(a_), 503);
 
-  ASSERT_EQ(cluster::forceActive(a_.db_path, "", "B · 증인 동시 장애"), 0);
+  ASSERT_EQ(cluster::forceActive(a_.db_path, "", "B · 증인 동시 장애", {"DOMAIN-op", "elevated"}), 0);
   ASSERT_TRUE(waitFor([&] { return a_.active(); }));
   EXPECT_EQ(a_.cluster->epoch(), 2);
   EXPECT_TRUE(a_.cluster->status()["forced"].get<bool>());
   EXPECT_TRUE(a_.audited("cluster.force_active"));
+  {  // 명령을 친 OS 사용자가 행위자다(R8.11)
+    std::lock_guard lk(a_.mu);
+    EXPECT_EQ(a_.force_audit.username, "DOMAIN-op");
+    EXPECT_EQ(a_.force_audit.detail["local_admin"], "elevated");
+    EXPECT_EQ(a_.force_audit.detail["local"], true);
+  }
   EXPECT_EQ(writeStatus(a_), 404);
   auto h = a_.history();
   ASSERT_FALSE(h.empty());

@@ -372,6 +372,12 @@ void PlaybackEngine::onEos(uint32_t id) {
 
 void PlaybackEngine::onError(const QString& code, const QString& message, uint32_t id) {
   if (media::MediaConnection::isUnsupportedOp(code, message)) return emit commandUnsupported(last_op_);
+  // 세션 잠금 알림(R8.6) — 연결은 그대로고 서버가 재생을 멈췄다. 풀려 프레임이 다시 오면 Playing 으로 돌아간다(onFrame).
+  if (code == QLatin1String("session_locked") && id == 0 && conn_ && conn_->isReady()) {
+    for (int i = 0; i < tileCount(); ++i)
+      if (tiles_[static_cast<size_t>(i)].status.state == State::Playing) setState(i, State::Loading, message);
+    return;
+  }
   std::vector<int> tiles;
   if (const Stream* s = streamOf(id)) tiles = s->tiles;
   else if (const int i = tileOfStream(id); i >= 0) tiles = {i};

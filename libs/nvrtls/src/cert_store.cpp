@@ -1,8 +1,11 @@
 // CertStore — 인증서 · 감싼 개인 키 저장(PRD R17.4 · R12.5).
 #include "nvrtls/cert_store.h"
 
+#include <chrono>
+
 #include <algorithm>
 #include <ctime>
+#include <mutex>
 #include <stdexcept>
 
 #include <openssl/err.h>
@@ -110,7 +113,55 @@ CertStore::CertStore(std::filesystem::path dir, IKeyWrap& wrap) : dir_(std::move
   std::filesystem::create_directories(dir_);
 }
 
+namespace {
+
+// 저장소 파일을 고치는 함수를 줄 세운다 — KEK 교체의 rewrapKeys 는 다른 CertStore 객체로 같은 폴더를 고친다(감싸기와 쓰기
+// 사이에 끼면 옛 KEK 로 감싼 키가 남거나 방금 올린 인증서를 옛 내용으로 덮는다).
+std::mutex& writeMutex() {
+  static std::mutex m;
+  return m;
+}
+
+}  // namespace
+
+int CertStore::rewrapKeys() {
+  std::lock_guard lk(writeMutex());
+  int n = 0;
+  for (const char* name : {"pending.pem", "staged.pem", "active.pem", "ca.pem"}) {
+    const auto path = dir_ / name;
+    const auto slot = readSlot(path);
+    if (!slot || slot->wrapped_key.empty()) continue;
+    const auto pem = wrap_.unwrap(slot->wrapped_key);
+    // 이 뒤에 옛 KEK 를 지운다 — writeFileAtomic 이 새 내용을 디스크에 내린 뒤 이름을 바꾼다.
+    writeSlot(path, slot->chain, wrap_.wrap(pem.span()));
+    ++n;
+  }
+  return n;
+}
+
+std::vector<std::filesystem::path> CertStore::quarantineUnreadable() {
+  std::lock_guard lk(writeMutex());
+  std::vector<std::filesystem::path> moved;
+  for (const char* name : {"pending.pem", "staged.pem"}) {
+    const auto path = dir_ / name;
+    const auto slot = readSlot(path);
+    if (!slot || slot->wrapped_key.empty()) continue;
+    try {
+      wrap_.unwrap(slot->wrapped_key);
+      continue;
+    } catch (const std::exception&) {
+    }
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    auto to = path;
+    to += ".unreadable-" + std::to_string(std::chrono::duration_cast<std::chrono::microseconds>(now).count());
+    std::filesystem::rename(path, to);
+    moved.push_back(to);
+  }
+  return moved;
+}
+
 void CertStore::generateKey() {
+  std::lock_guard lk(writeMutex());
   const auto pem = keyToPem(generateP256().get());
   writeSlot(dir_ / "pending.pem", {}, wrap_.wrap(pem.span()));
 }
@@ -187,20 +238,32 @@ CertBundle CertStore::importPkcs12(std::span<const uint8_t> pkcs12, std::string_
 }
 
 CertInfo CertStore::stage(const CertBundle& bundle) {
+  std::lock_guard lk(writeMutex());
   const auto chain = readCerts(bundle.chain_pem);
   if (chain.empty()) throw std::runtime_error("nvrtls: 인증서가 없다");
   const auto key = readKey(bundle.key_pem.span());
   validate(chain[0].get(), key.get());
   writeSlot(dir_ / "staged.pem", chain, wrap_.wrap(bundle.key_pem.span()));
   // CSR 로 서명받은 대기 키는 이제 staged 에 있으니 사본을 남기지 않는다.
+  // 풀 수 없는 대기 키(옛 KEK)는 이 인증서의 짝이 아니다 — 남겨 두고(quarantineUnreadable 이 옮긴다) 새 인증서는 막지 않는다.
   const auto pending = readSlot(dir_ / "pending.pem");
-  if (pending && !pending->wrapped_key.empty() &&
-      EVP_PKEY_eq(slotKey(wrap_, pending, "대기").get(), key.get()) == 1)
-    std::filesystem::remove(dir_ / "pending.pem");
+  bool same = false;
+  if (pending && !pending->wrapped_key.empty()) try {
+      same = EVP_PKEY_eq(slotKey(wrap_, pending, "대기").get(), key.get()) == 1;
+    } catch (const std::exception&) {
+    }
+  if (same) std::filesystem::remove(dir_ / "pending.pem");
+  return infoOf(chain[0].get());
+}
+
+CertInfo CertStore::describe(std::string_view chain_pem) {
+  const auto chain = readCerts(chain_pem);
+  if (chain.empty()) throw std::runtime_error("nvrtls: 인증서가 없다");
   return infoOf(chain[0].get());
 }
 
 CertInfo CertStore::activate() {
+  std::lock_guard lk(writeMutex());
   const auto staged_info = staged();
   if (!staged_info) throw std::runtime_error("nvrtls: staged 인증서가 없다");
   std::filesystem::rename(dir_ / "staged.pem", dir_ / "active.pem");
@@ -228,6 +291,7 @@ std::optional<CertInfo> CertStore::staged() const { return slotInfo(dir_ / "stag
 std::optional<CertInfo> CertStore::clusterCa() const { return slotInfo(dir_ / "ca.pem"); }
 
 CertInfo CertStore::createClusterCa(std::string_view name, int days) {
+  std::lock_guard lk(writeMutex());
   const auto key = generateP256();
   std::vector<X509Ptr> chain;
   chain.push_back(makeCert(key.get(), std::string(name), {}, nullptr, key.get(), days, CertKind::Ca));
@@ -241,6 +305,7 @@ std::string CertStore::clusterCaPem() const {
 }
 
 void CertStore::trustClusterCa(std::string_view ca_pem) {
+  std::lock_guard lk(writeMutex());
   auto chain = readCerts(ca_pem);
   if (chain.size() != 1 || X509_check_ca(chain[0].get()) < 1)
     throw std::runtime_error("nvrtls: CA 인증서 하나를 준다");

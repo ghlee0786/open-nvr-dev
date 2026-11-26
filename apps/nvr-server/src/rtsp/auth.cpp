@@ -1,5 +1,6 @@
 #include "rtsp/auth.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <random>
@@ -109,14 +110,26 @@ std::vector<Challenge> parseChallenges(const std::vector<std::string>& values) {
   return out;
 }
 
-std::optional<Challenge> chooseChallenge(const std::vector<Challenge>& offered, bool sha256_available) {
+bool allowedChallenge(const Challenge& c, const AuthPolicy& policy) {
+  if (c.scheme == "basic") return policy.basic;
+  return c.algorithm == "SHA-256" || (c.algorithm == "MD5" && policy.md5);
+}
+
+bool basicOnly(const std::vector<Challenge>& offered, const AuthPolicy& policy) {
+  return !policy.basic && !offered.empty() &&
+         std::all_of(offered.begin(), offered.end(), [](const Challenge& c) { return c.scheme == "basic"; });
+}
+
+std::optional<Challenge> chooseChallenge(const std::vector<Challenge>& offered, bool sha256_available,
+                                         const AuthPolicy& policy) {
   const Challenge* best = nullptr;
   int best_rank = 0;
   for (const auto& c : offered) {
+    if (!allowedChallenge(c, policy)) continue;
     int rank = 0;
-    if (c.scheme == "basic") rank = 3;
-    else if (c.algorithm == "SHA-256" && sha256_available) rank = 2;
-    else if (c.algorithm == "MD5") rank = 1;
+    if (c.scheme == "basic") rank = 1;
+    else if (c.algorithm == "SHA-256" && sha256_available) rank = 3;
+    else if (c.algorithm == "MD5") rank = 2;
     if (rank > best_rank) {
       best_rank = rank;
       best = &c;
