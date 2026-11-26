@@ -41,6 +41,7 @@ api GET /api/v1/system/crypto
 api GET /api/v1/system/health
 api GET /api/v1/system/mgmt-terminals
 api GET /api/v1/system/netfilter
+api GET /api/v1/system/nics
 api GET /api/v1/system/security-policy
 api GET /api/v1/system/selftest
 api GET /api/v1/system/tls

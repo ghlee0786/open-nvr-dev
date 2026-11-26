@@ -218,7 +218,10 @@ std::vector<DiscoveredDevice> discover(int timeout_ms, const DiscoveryOptions& o
   udp::socket sock(io);
   std::error_code ec;
   sock.open(udp::v4(), ec);
-  if (!ec) sock.bind(udp::endpoint(udp::v4(), 0), ec);
+  asio::ip::address_v4 local = asio::ip::address_v4::any();
+  if (!ec && !opts.interface_ipv4.empty()) local = asio::ip::make_address_v4(opts.interface_ipv4, ec);
+  if (!ec) sock.bind(udp::endpoint(local, 0), ec);
+  if (!ec && !local.is_unspecified()) sock.set_option(asio::ip::multicast::outbound_interface(local), ec);
   if (ec) return {};
   std::vector<udp::endpoint> dests;
   if (opts.multicast) dests.emplace_back(asio::ip::make_address_v4("239.255.255.250"), 3702);
