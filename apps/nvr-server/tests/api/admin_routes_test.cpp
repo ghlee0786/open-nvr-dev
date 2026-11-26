@@ -606,6 +606,7 @@ TEST_F(AdminRoutesTest, EventSnapshotNeedsEventPermissionWindowAndIsAudited) {
     httplib::Headers h{{"Authorization", "Bearer " + token}};
     auto r = cli.Get("/api/v1/events/" + id + "/snapshot", h);
     EXPECT_TRUE(r);
+    if (r && r->status == 200) EXPECT_EQ(r->get_header_value("Cache-Control"), "no-store");  // 복호화 이미지는 캐시 금지
     return r ? std::make_tuple(r->status, r->body, r->get_header_value("Content-Type")) : std::make_tuple(0, std::string(), std::string());
   };
   auto code = [](const std::string& body, const char* key) { return json::parse(body, nullptr, false)["error"]["details"].value(key, ""); };

@@ -51,6 +51,7 @@ void registerEventGetRoutes(ApiServer& api, RouteContext& d) {
       e.detail = {{"camera", ev->camera_id}, {"event_id", ev->id}};
       d.audit->writeBundled("snapshot.view|" + p.user_id + "|" + ev->camera_id, e);
     }
+    res.set_header("Cache-Control", "no-store");  // 복호화한 이미지를 중간 · 클라이언트 캐시에 남기지 않는다(R8.9 클라이언트 캐시)
     res.set_content(std::string(snap->data.begin(), snap->data.end()), snap->content_type);
   });
 }
