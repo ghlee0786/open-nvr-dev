@@ -3,6 +3,7 @@
 #include <sqlite3.h>
 
 #include <algorithm>
+#include <set>
 #include <stdexcept>
 
 #include "db/migrate.h"
@@ -16,8 +17,14 @@ using nlohmann::json;
 
 namespace {
 
-const std::vector<std::string> kReplicated = {"cameras", "regions",  "groups",        "group_members", "users",
-                                              "roles",   "user_roles", "layouts", "event_targets", "settings"};
+// 복제 대상(PRD R7.4). user_login · exports · upgrade_tasks · cluster_state · camera_runtime 은 노드 로컬.
+const std::vector<std::string> kReplicated = {
+    "cameras",  "regions",      "groups",        "group_members",   "users",          "roles",
+    "user_roles", "layouts",    "event_targets", "settings",        "password_history", "sessions",
+    "user_lockout", "epoch_history", "repl_conflicts"};
+
+// PK 가 없는 복제 표의 복제 키 — password_history 는 (user_id, created_us)(색인 password_history_user).
+const std::map<std::string, std::vector<std::string>> kKeyOverride = {{"password_history", {"user_id", "created_us"}}};
 
 // loadSnapshot 뒤에는 oplog 를 비우므로 lastSeq 의 바닥을 따로 둔다.
 constexpr const char* kBaseSeqKey = "oplog_base_seq";
@@ -163,8 +170,16 @@ json parseMaybe(const json& v) {
 }  // namespace
 
 void to_json(json& j, const OplogEntry& e) {
-  j = {{"seq", e.seq}, {"epoch", e.epoch}, {"ts_us", e.ts_us}, {"table", e.table},
-       {"op", e.op},   {"pk", e.pk},       {"json", e.row}};
+  j = {{"seq", e.seq},
+       {"epoch", e.epoch},
+       {"ts_us", e.ts_us},
+       {"table", e.table},
+       {"op", e.op},
+       {"pk", e.pk},
+       {"json", e.row},
+       {"schema_version", e.schema_version},
+       {"class", e.cls},
+       {"origin", e.origin.empty() ? json(nullptr) : json(e.origin)}};
 }
 
 void from_json(const json& j, OplogEntry& e) {
@@ -176,6 +191,10 @@ void from_json(const json& j, OplogEntry& e) {
   e.op = j.value("op", std::string{});
   if (auto it = j.find("pk"); it != j.end()) e.pk = parseMaybe(*it);
   if (auto it = j.find("json"); it != j.end()) e.row = parseMaybe(*it);
+  // 옛 판 노드가 보낸 항목에는 아래 키가 없다 — 판 0 · normal · origin 없음.
+  if (auto it = j.find("schema_version"); it != j.end() && it->is_number_integer()) e.schema_version = it->get<int64_t>();
+  if (auto it = j.find("class"); it != j.end() && it->is_string()) e.cls = it->get<std::string>();
+  if (auto it = j.find("origin"); it != j.end() && it->is_string()) e.origin = it->get<std::string>();
 }
 
 std::unique_ptr<Database> Database::open(const std::filesystem::path& path) {
@@ -187,7 +206,7 @@ std::unique_ptr<Database> Database::open(const std::filesystem::path& path) {
                       nullptr) != SQLITE_OK)
     fail(d->db_, "열기(" + p + ")");
   sqlite3_busy_timeout(d->db_, 5000);
-  execScript(d->db_, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=OFF;");
+  execScript(d->db_, "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=OFF;");
   d->migrate();
   d->loadTableInfo();
   d->seed();
@@ -202,6 +221,32 @@ sqlite3* Database::handle() { return db_; }
 std::recursive_mutex& Database::mutex() { return mu_; }
 
 const std::vector<std::string>& Database::replicatedTables() { return kReplicated; }
+
+const std::vector<std::string>& Database::configTables() {
+  static const std::vector<std::string> t = {"cameras", "regions",    "groups",  "group_members", "users",
+                                             "roles",   "user_roles", "layouts", "event_targets", "settings"};
+  return t;
+}
+
+int64_t Database::schemaVersion() {
+  int64_t v = 0;
+  for (const auto& m : builtinMigrations()) v = std::max<int64_t>(v, m.id);
+  return v;
+}
+
+std::string Database::classify(const std::string& table, const std::string& op, const json& row_or_pk) {
+  // 권한 · 접근을 줄이는 변경(PRD R7.4 보안 분류). 표 이름 · settings 키는 여기 한곳에만 둔다.
+  static const std::set<std::string> kSecurityTables = {"users", "roles", "user_roles", "password_history",
+                                                        "user_lockout", "retention_holds"};
+  static const std::set<std::string> kSecuritySettings = {"security_policy", "mgmt_terminals", "perm_epoch", "netfilter",
+                                                          "camera_subnets"};
+  auto set = [&](const char* col) { return row_or_pk.is_object() && row_or_pk.contains(col) && !row_or_pk[col].is_null(); };
+  bool security = kSecurityTables.count(table) > 0;
+  if (table == "sessions") security = op == "delete" || set("revoked_us") || set("locked_us");
+  if (table == "settings")
+    security = set("key") && row_or_pk["key"].is_string() && kSecuritySettings.count(row_or_pk["key"].get<std::string>()) > 0;
+  return security ? "security" : "normal";
+}
 
 void Database::migrate() {
   std::lock_guard lk(mu_);
@@ -248,6 +293,7 @@ void Database::loadTableInfo() {
     }
     std::sort(pk.begin(), pk.end());
     for (auto& [n, name] : pk) ti.pk.push_back(name);
+    if (auto it = kKeyOverride.find(t); ti.pk.empty() && it != kKeyOverride.end()) ti.pk = it->second;
     tables_[t] = std::move(ti);
   }
 }
@@ -352,11 +398,31 @@ json Database::readRow(const std::string& table, const json& pk) {
   return rows.empty() ? json(nullptr) : rows[0];
 }
 
-void Database::appendOplog(int64_t seq, int64_t epoch, int64_t ts_us, const std::string& table, const std::string& op,
-                           const json& pk, const json& row) {
-  exec("INSERT OR REPLACE INTO oplog(seq, epoch, ts_us, \"table\", op, pk, json) VALUES(?,?,?,?,?,?,?)",
-       {seq, epoch, ts_us, table, op, pk.dump(), row.dump()});
+void Database::appendOplog(const OplogEntry& e) {
+  exec("INSERT OR REPLACE INTO oplog(seq, epoch, ts_us, \"table\", op, pk, json, schema_version, class, origin) "
+       "VALUES(?,?,?,?,?,?,?,?,?,?)",
+       {e.seq, e.epoch, e.ts_us, e.table, e.op, e.pk.dump(), e.row.dump(), e.schema_version, e.cls,
+        e.origin.empty() ? json(nullptr) : json(e.origin)});
 }
+
+namespace {
+
+OplogEntry localEntry(int64_t seq, int64_t epoch, const std::string& table, const std::string& op, const json& pk,
+                      const json& row) {
+  OplogEntry e;
+  e.seq = seq;
+  e.epoch = epoch;
+  e.ts_us = nvr::nowUs();
+  e.table = table;
+  e.op = op;
+  e.pk = pk;
+  e.row = row;
+  e.schema_version = Database::schemaVersion();
+  e.cls = Database::classify(table, op, op == "delete" ? pk : row);
+  return e;
+}
+
+}  // namespace
 
 void Database::upsert(const std::string& table, const json& row) {
   transaction([&](Database&) {
@@ -364,7 +430,7 @@ void Database::upsert(const std::string& table, const json& row) {
     json pk = json::object();
     for (const auto& k : info(table).pk) pk[k] = row[k];
     // 일부 열만 고친 경우에도 복제 쪽이 같은 행을 갖도록 oplog 에는 쓴 뒤의 행 전체를 남긴다.
-    appendOplog(lastSeq() + 1, epoch(), nvr::nowUs(), table, "upsert", pk, readRow(table, pk));
+    appendOplog(localEntry(lastSeq() + 1, epoch(), table, "upsert", pk, readRow(table, pk)));
     pending_.push_back({table, "upsert", pk});
   });
 }
@@ -374,7 +440,7 @@ void Database::remove(const std::string& table, const json& pk) {
     json key = json::object();
     for (const auto& k : info(table).pk) key[k] = pkValues(table, {k}, pk)[0];
     deleteRow(table, key);
-    appendOplog(lastSeq() + 1, epoch(), nvr::nowUs(), table, "delete", key, nullptr);
+    appendOplog(localEntry(lastSeq() + 1, epoch(), table, "delete", key, nullptr));
     pending_.push_back({table, "delete", key});
   });
 }
@@ -396,7 +462,8 @@ void Database::setEpoch(int64_t epoch) { localSet(kEpochKey, std::to_string(epoc
 
 std::vector<OplogEntry> Database::oplogAfter(int64_t seq, int limit) {
   std::vector<OplogEntry> out;
-  for (const auto& r : query("SELECT seq, epoch, ts_us, \"table\", op, pk, json FROM oplog WHERE seq > ? "
+  for (const auto& r : query("SELECT seq, epoch, ts_us, \"table\", op, pk, json, schema_version, class, origin "
+                             "FROM oplog WHERE seq > ? "
                              "ORDER BY seq LIMIT ?",
                              {seq, limit})) {
     OplogEntry e;
@@ -407,6 +474,9 @@ std::vector<OplogEntry> Database::oplogAfter(int64_t seq, int limit) {
     e.op = r["op"].get<std::string>();
     e.pk = parseMaybe(r["pk"]);
     e.row = parseMaybe(r["json"]);
+    e.schema_version = r["schema_version"].is_null() ? 0 : r["schema_version"].get<int64_t>();
+    e.cls = r["class"].is_string() ? r["class"].get<std::string>() : "normal";
+    e.origin = r["origin"].is_string() ? r["origin"].get<std::string>() : "";
     out.push_back(std::move(e));
   }
   return out;
@@ -425,7 +495,7 @@ void Database::applyReplicated(const OplogEntry& e) {
     } else {
       throw std::invalid_argument("nvr.db: 모르는 oplog op: " + e.op);
     }
-    appendOplog(e.seq, e.epoch, e.ts_us, e.table, e.op, e.pk, e.row);
+    appendOplog(e);  // 받은 판 · 분류 · origin 그대로
     pending_.push_back({e.table, e.op, e.pk});
   });
 }

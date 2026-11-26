@@ -11,7 +11,8 @@
 
 namespace nvr::server::integrity {
 
-// runResealConfig 와 같이 연 db · keys 로 부른다. 성공 0 · 거부 또는 실패 1.
-int runSetProfile(const app::Config& cfg, db::Database& db, nvr::store::KeyStore& keys, nvr::integrity::Profile profile);
+// runResealConfig 와 같이 연 db · keys · audit 로 부른다. 성공 0 · 거부 또는 실패 1.
+int runSetProfile(const app::Config& cfg, db::Database& db, nvr::store::KeyStore& keys, auth::AuditLog& audit,
+                  nvr::integrity::Profile profile);
 
 }  // namespace nvr::server::integrity

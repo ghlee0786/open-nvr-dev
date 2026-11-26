@@ -21,6 +21,9 @@ struct OplogEntry {
   int64_t seq = 0, epoch = 0, ts_us = 0;
   std::string table, op;  // op: "upsert" | "delete"
   nlohmann::json pk, row;
+  int64_t schema_version = 0;  // 쓴 노드의 nvr.db 마이그레이션 판(R7.4 — 받는 쪽은 자기 판 이하만 적용)
+  std::string cls = "normal";  // "security" | "normal"(R7.4 보안 분류)
+  std::string origin;          // 다른 노드에서 넘겨받은 항목의 "node:epoch:seq"(보통 빈 값)
 };
 void to_json(nlohmann::json& j, const OplogEntry& e);
 void from_json(const nlohmann::json& j, OplogEntry& e);
@@ -71,6 +74,12 @@ class Database {
   int exec(const std::string& sql, const std::vector<nlohmann::json>& params = {});
   int64_t lastInsertRowid();
   static const std::vector<std::string>& replicatedTables();
+  // 설정 표 — 복제 대상 가운데 설정 백업(R21.8)에 넣는 것(세션 · 잠금 · 비밀번호 이력 · epoch 이력 · conflict 대장 제외).
+  static const std::vector<std::string>& configTables();
+  // 이 실행 파일의 nvr.db 마이그레이션 판(가장 큰 번호).
+  static int64_t schemaVersion();
+  // R7.4 보안 분류 — "security" | "normal". row_or_pk 는 upsert 면 쓴 뒤의 행, delete 면 pk.
+  static std::string classify(const std::string& table, const std::string& op, const nlohmann::json& row_or_pk);
 
  private:
   struct TableInfo {
@@ -84,8 +93,7 @@ class Database {
   void writeRow(const std::string& table, const nlohmann::json& row);
   void deleteRow(const std::string& table, const nlohmann::json& pk);
   nlohmann::json readRow(const std::string& table, const nlohmann::json& pk);
-  void appendOplog(int64_t seq, int64_t epoch, int64_t ts_us, const std::string& table, const std::string& op,
-                   const nlohmann::json& pk, const nlohmann::json& row);
+  void appendOplog(const OplogEntry& e);
   void notify(const std::vector<Change>& changes);
 
   sqlite3* db_ = nullptr;

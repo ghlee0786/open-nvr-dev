@@ -26,6 +26,7 @@ namespace {
 
 // 강제 요청(kForceKey)을 어느 epoch 까지 적용했는가 — 다시 띄워도 같은 요청으로 또 오르지 않게.
 constexpr const char* kForceAppliedKey = "cluster.force_applied";
+constexpr const char* kMaintenanceKey = "cluster.maintenance";
 constexpr int kOplogPage = 1000;
 constexpr int kOplogMaxLimit = 10000;
 // oplog · snapshot 은 크기가 하트비트와 달라 읽기 시간을 넉넉히 둔다.
@@ -117,6 +118,20 @@ int ClusterService::peerCameraSessions(const std::string& camera_id, int64_t max
   return n;
 }
 
+namespace {
+
+// node_load 가 준 값 가운데 계약 필드만 옮긴다 — cameras · live_relay 는 0 이상 정수, cpu_pct · rx_mbps · write_mbs 는
+// 0 이상 수(S14b).
+void putLoad(json& out, const json& load) {
+  if (!load.is_object()) return;
+  for (const char* k : {"cameras", "live_relay"})
+    if (const auto it = load.find(k); it != load.end() && it->is_number_integer() && it->get<int64_t>() >= 0) out[k] = *it;
+  for (const char* k : {"cpu_pct", "rx_mbps", "write_mbs"})
+    if (const auto it = load.find(k); it != load.end() && it->is_number() && it->get<double>() >= 0) out[k] = *it;
+}
+
+}  // namespace
+
 json ClusterService::heartbeatJson() {
   const State s = state_;
   const int64_t seq = db_.lastSeq();
@@ -129,7 +144,7 @@ json ClusterService::heartbeatJson() {
   }
   // recording_digest 는 녹화 이중화(R7.5)가 채운다 — 지금은 빈 값이다. camera_sessions 는 수집(R20.2)이 알린다.
   json sessions = camera_sessions ? camera_sessions() : json::object();
-  return {{"node", cfg_.node_id},
+  json hb = {{"node", cfg_.node_id},
           {"state", stateName(s)},
           {"epoch", epoch_.load()},
           {"oplog_seq", seq},
@@ -142,6 +157,13 @@ json ClusterService::heartbeatJson() {
           {"priority", cfg_.priority},
           {"url", cfg_.self_url},
           {"media", cfg_.media_url}};
+  if (node_load) putLoad(hb, node_load());
+  hb["can_promote"] = canPromote();
+  if (s == State::Active) {
+    std::lock_guard lk(mu_);
+    if (maintenance_.is_object()) hb["maintenance"] = maintenance_;
+  }
+  return hb;
 }
 
 void ClusterService::registerRoutes(api::ApiServer* peer_api) {
@@ -199,6 +221,117 @@ void ClusterService::registerRoutes(api::ApiServer* peer_api) {
                if (!switchover(&error)) return api::sendError(res, 409, "conflict", error);
                api::sendJson(res, 200, status());
              });
+  // 유지보수 모드(S14c · PRD R7.9) — 응답은 새 status.
+  api_.route("POST", "/api/v1/cluster/maintenance", "cluster.manage",
+             [this](const Request& req, Response& res, const auth::Principal& p) {
+               const json b = json::parse(req.body, nullptr, false);
+               if (!b.is_object() || !b.contains("enable") || !b["enable"].is_boolean() || !b.contains("node") ||
+                   !b["node"].is_string())
+                 return api::sendError(res, 400, "bad_request", "본문은 {enable, node, reason} 이다");
+               std::string reason = b.contains("reason") && b["reason"].is_string() ? b["reason"].get<std::string>() : "";
+               reason.erase(0, reason.find_first_not_of(" \t\r\n"));
+               reason.erase(reason.find_last_not_of(" \t\r\n") + 1);
+               if (reason.empty())
+                 return api::sendError(res, 400, "bad_request", "사유가 필요하다", {{"field", "reason"}});
+               int code = 0;
+               std::string error;
+               if (!setMaintenance(b["enable"].get<bool>(), b["node"].get<std::string>(), reason, p.username, &code, &error))
+                 return api::sendError(res, code, code == 400 ? "bad_request" : "conflict", error);
+               api::sendJson(res, 200, status());
+             });
+}
+
+bool ClusterService::maintenanceOfMe() const {
+  std::lock_guard lk(mu_);
+  return maintenance_.is_object() && maintenance_.value("node", "") == cfg_.node_id;
+}
+
+void ClusterService::clearOwnMaintenance() {
+  {
+    std::lock_guard lk(mu_);
+    if (!maintenance_.is_object() || maintenance_.value("node", "") != cfg_.node_id) return;
+    maintenance_ = json();
+  }
+  db_.localSet(kMaintenanceKey, "");
+  nvr::log::json({{"level", "warn"}, {"event", "cluster.maintenance_cleared"}, {"node", cfg_.node_id},
+                  {"reason", "became_active"}});
+}
+
+bool ClusterService::canPromote() const {
+  return state_ == State::Standby && cfg_.role != "archive" && witness_ && !maintenanceOfMe();
+}
+
+bool ClusterService::setMaintenance(bool enable, const std::string& node, const std::string& reason,
+                                    const std::string& by, int* code, std::string* error) {
+  const bool leader = holdsLease();
+  json saved;
+  {
+    std::lock_guard lk(mu_);
+    if (enable) {
+      const auto ids = peerIds();
+      if (!leader) {
+        *code = 409;
+        *error = "유지보수는 임대를 가진 active 가 켠다";
+        return false;
+      }
+      if (node == cfg_.node_id || std::find(ids.begin(), ids.end(), node) == ids.end()) {
+        *code = 400;
+        *error = "node 는 이 클러스터의 다른 노드 id 다";
+        return false;
+      }
+      if (maintenance_.is_object()) {
+        *code = 409;
+        *error = "이미 유지보수 중인 노드가 있다: " + maintenance_.value("node", "");
+        return false;
+      }
+      maintenance_ = {{"node", node}, {"reason", reason}, {"by", by}, {"since_us", nvr::nowUs()}};
+      saved = maintenance_;
+    } else {
+      const bool mine = maintenance_.is_object() && maintenance_.value("node", "") == cfg_.node_id;
+      if (!leader && !mine) {
+        *code = 409;
+        *error = "유지보수 끝내기는 active 또는 유지보수 중인 그 노드가 받는다";
+        return false;
+      }
+      // 유지보수 노드 자신의 끄기는 Active 가 보이지 않을 때만 — 보이면 다음 하트비트가 다시 켠다(Active 에서 끈다).
+      if (!leader && std::any_of(peers_.begin(), peers_.end(), [](const Peer& p) { return p.state == "active"; })) {
+        *code = 409;
+        *error = "active 가 살아 있다 — 유지보수는 active 에서 끈다";
+        return false;
+      }
+      if (!maintenance_.is_object()) return true;  // 켜져 있지 않다 — 바뀐 것 없음
+      if (maintenance_.value("node", "") != node) {
+        *code = 400;
+        *error = "유지보수 중인 노드는 " + maintenance_.value("node", "") + " 다";
+        return false;
+      }
+      maintenance_ = json();
+    }
+  }
+  db_.localSet(kMaintenanceKey, saved.is_null() ? "" : saved.dump());
+  nvr::log::json({{"level", "warn"}, {"event", "cluster.maintenance"}, {"enable", enable}, {"node", node}, {"by", by}});
+  audit("cluster.maintenance", "ok", reason, {{"node", node}, {"enable", enable}}, by);
+  return true;
+}
+
+void ClusterService::followMaintenance(const json& active_hb) {
+  const auto it = active_hb.find("maintenance");
+  const bool named = it != active_hb.end() && it->is_object() && it->value("node", "") == cfg_.node_id;
+  json saved;
+  {
+    std::lock_guard lk(mu_);
+    // 따르는 쪽의 기록은 Active 하트비트가 정한다 — 예전에 Active 였을 때 남긴 다른 노드의 기록도 지운다(다시 Active 가
+    // 되었을 때 낡은 기록이 그 노드의 자동 승격을 막지 않게).
+    if (named && maintenance_ != *it) {
+      maintenance_ = *it;
+      saved = maintenance_;
+    } else if (!named && maintenance_.is_object()) {
+      maintenance_ = json();
+    } else {
+      return;
+    }
+  }
+  db_.localSet(kMaintenanceKey, saved.is_null() ? "" : saved.dump());
 }
 
 json ClusterService::receiveCheckpoint(const std::string& from, const json& body) {
@@ -293,6 +426,12 @@ void ClusterService::start() {
   if (thread_.joinable()) return;
   const int64_t stored = db_.epoch();
   {
+    std::lock_guard lk(mu_);
+    const std::string raw = db_.localGet(kMaintenanceKey);
+    maintenance_ = raw.empty() ? json() : json::parse(raw, nullptr, false);
+    if (!maintenance_.is_object()) maintenance_ = json();
+  }
+  {
     std::lock_guard lk(vote_mu_);
     vote_.holder = db_.localGet(kVoteHolderKey);
     const std::string e = db_.localGet(kVoteEpochKey);
@@ -374,14 +513,25 @@ void ClusterService::round() {
 std::vector<ClusterService::Seen> ClusterService::pollPeers() {
   std::vector<Seen> seen;
   for (size_t i = 0; i < cfg_.peers.size(); ++i) {
+    const int64_t sent = mono();
     auto hb = getJson(cfg_.tls, cfg_.peers[i], "/api/v1/cluster/heartbeat", cfg_.heartbeat_ms,
                       std::max(cfg_.heartbeat_ms * 2, 500));
+    const int64_t took_us = mono() - sent;
     std::lock_guard lk(mu_);
     Peer& p = peers_[i];
     if (!hb) {
       p.state = "unknown";
+      ++p.failures;
       continue;
     }
+    p.failures = 0;
+    p.rtt_ms = static_cast<double>(took_us) / 1000.0;
+    p.load = json::object();
+    putLoad(p.load, *hb);
+    if (const auto cp = hb->find("can_promote"); cp != hb->end() && cp->is_boolean())
+      p.can_promote = cp->get<bool>();
+    else
+      p.can_promote.reset();
     p.api = hb->value("url", p.api);
     p.media = hb->value("media", p.media);
     p.state = hb->value("state", std::string{"unknown"});
@@ -490,6 +640,7 @@ void ClusterService::roundPassive() {
       active_url_ = from.url;
     }
     if (s != State::Standby || be > epoch_) setState(State::Standby, be, "follow", s);
+    followMaintenance(best->hb);
     try {
       replicateFrom(from, best->hb.value("oplog_seq", int64_t{0}));
     } catch (const std::exception& e) {
@@ -518,6 +669,7 @@ void ClusterService::roundPassive() {
 
 bool ClusterService::shouldAcquire(const std::vector<Seen>& seen) {
   if (cfg_.role == "archive" || !witness_) return false;  // 획득은 증인의 CAS 로만 한다
+  if (maintenanceOfMe()) return false;  // 유지보수 중인 노드는 자동 승격하지 않는다(S14c — 끝내기 전까지)
   if (!cryptoHealthy()) return false;
   // 격리된 노드는 투표자에 닿는 대로 다시 시도한다(R7.3).
   if (state_ == State::Fenced) return true;
@@ -587,6 +739,7 @@ void ClusterService::promote(int64_t epoch, const std::string& reason, const std
     fails_ = 0;
     active_url_.clear();
   }
+  clearOwnMaintenance();
   audit("cluster.acquire", "ok", reason, {{"epoch", epoch}, {"prev_node", prev_node}});
 }
 
@@ -615,6 +768,7 @@ void ClusterService::applyForce() {
     forced_ = false;
     return;
   }
+  clearOwnMaintenance();
   nvr::log::json({{"level", "warn"}, {"event", "cluster.force_active"}, {"epoch", e}, {"reason", reason},
                   {"msg", "강제 단독 운영"}});
   // 행위자는 명령을 친 OS 사용자다(R8.11). 옛 명령이 남긴 요청에는 없다.
@@ -758,6 +912,10 @@ bool ClusterService::switchover(std::string* error) {
         target = {p.node, p.url};
         break;
       }
+    if (!target.node_id.empty() && maintenance_.is_object() && maintenance_.value("node", "") == target.node_id) {
+      *error = "유지보수 중인 노드(" + target.node_id + ")로는 넘기지 않는다 — 먼저 유지보수를 끝낸다";
+      return false;
+    }
   }
   const std::string &url = target.url, &to = target.node_id;
   if (to.empty()) {
@@ -841,6 +999,8 @@ json ClusterService::status() const {
             {"name", cfg_.node_name},
             {"config_role", cfg_.role},
             {"state", stateName(s)},
+            {"role", stateName(s)},  // 화면이 읽는 이름(S14) — state 와 같은 값
+            {"lease_ms", cfg_.lease_ms},
             {"epoch", epoch_.load()},
             {"priority", cfg_.priority},
             {"holds_lease", holdsLease()},
@@ -858,7 +1018,10 @@ json ClusterService::status() const {
                  {"epoch", vote_.epoch},
                  {"remaining_ms", std::max<int64_t>(0, (vote_.deadline_us - mono()) / 1000)}};
   }
+  if (node_load) putLoad(j, node_load());  // 수집 관리자의 잠금 — mu_ 밖에서
+  j["can_promote"] = canPromote();
   std::lock_guard lk(mu_);
+  if (maintenance_.is_object()) j["maintenance"] = maintenance_;
   j["fail_count"] = fails_;
   j["replication"] = {{"source", active_url_},
                       {"lag_seq", repl_lag_},
@@ -872,9 +1035,16 @@ json ClusterService::status() const {
                      {"api", p.api},
                      {"media", p.media},
                      {"state", p.state},
+                     {"role", p.state},
                      {"epoch", p.epoch},
                      {"oplog_seq", p.oplog_seq},
-                     {"last_ok_us", p.last_ok_us}});
+                     {"last_ok_us", p.last_ok_us},
+                     {"heartbeat_failures", p.failures}});
+  for (size_t i = 0; i < peers_.size(); ++i) {
+    if (peers_[i].rtt_ms >= 0) peers[i]["heartbeat_rtt_ms"] = peers_[i].rtt_ms;
+    if (peers_[i].can_promote) peers[i]["can_promote"] = *peers_[i].can_promote;
+    peers[i].update(peers_[i].load);
+  }
   j["peers"] = std::move(peers);
   return j;
 }

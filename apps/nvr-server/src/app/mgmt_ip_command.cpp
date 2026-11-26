@@ -20,7 +20,7 @@
 #include "auth/audit_log.h"
 #include "auth/auth_service.h"
 #include "db/database.h"
-#include "integrity/audit_key.h"
+#include "app/node_audit.h"
 #include "integrity/config_mac.h"
 #include "integrity/reseal_command.h"
 #include "nvrcore/log.h"
@@ -79,8 +79,9 @@ int runMgmtIpCommand(const Config& cfg, db::Database& db, nvr::store::KeyStore& 
   }
 
   try {
-    // 서버와 같은 감사 키 · 감사 표에 남긴다(admin netfilter off 와 같다).
-    auth::AuditLog audit(db, integrity::loadAuditKey(keys));
+    // 서버와 같은 audit.db · 체인에 남긴다(서버가 도는 중이어도 — ⓐ2).
+    const auto audit_owner = openCommandAudit(cfg, db, keys);
+    auth::AuditLog& audit = *audit_owner;
     auth::AuthOptions auth_opts;
     auth_opts.background = false;
     auth::AuthService auth(db, auth_opts);

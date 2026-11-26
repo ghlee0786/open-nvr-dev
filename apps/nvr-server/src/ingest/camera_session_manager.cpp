@@ -433,6 +433,7 @@ void CameraSessionManager::openLocked(const std::shared_ptr<Channel>& ch) {
   c->on_shared_frame = [this, w, gen](std::shared_ptr<const nvr::Frame> f, int64_t) {
     auto ch = w.lock();
     if (!ch || ch->gen != gen) return;
+    rx_bytes_ += static_cast<int64_t>(f->data.size());
     if (f->track == nvr::Track::Video) {
       ch->last_ts = f->ts_us;
       ch->last_rx_mono = nvr::monotonicUs();
@@ -618,6 +619,14 @@ json CameraSessionManager::sessionCounts() const {
   for (const auto& [key, ch] : channels_)
     if (ch->online) out[key.first] = out.value(key.first, 0) + 1;
   return out;
+}
+
+json CameraSessionManager::channelCounts() const {
+  std::set<std::string> rec, live;
+  std::lock_guard lk(mu_);
+  for (const auto& [key, ch] : channels_)
+    if (ch->online) (key.second == 0 ? rec : live).insert(key.first);
+  return {{"cameras", rec.size()}, {"live_relay", live.size()}};
 }
 
 void CameraSessionManager::saveObservedMaxSessions(const std::string& camera_id, int open_sessions, bool raise) {
