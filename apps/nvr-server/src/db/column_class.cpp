@@ -1,9 +1,8 @@
 #include "db/column_class.h"
 
 #include <map>
+#include <set>
 #include <string>
-
-#include "db/database.h"
 
 namespace nvr::server::db {
 
@@ -63,6 +62,10 @@ const std::map<std::string, std::map<std::string, C>, std::less<>>& table() {
   return t;
 }
 
+// settings.value 를 보여도 되는 키(허용 목록) — 그 밖의 키는 값을 가린다. 지금 settings 표의 키(security_policy · mgmt_terminals ·
+// perm_epoch · netfilter · camera_subnets)는 모두 보안 설정이라 비어 있다. 공개해도 되는 설정 키를 더하면 여기에.
+const std::set<std::string, std::less<>> kPublicSettingKeys = {};
+
 }  // namespace
 
 std::optional<ColumnClass> columnClass(std::string_view tbl, std::string_view column) {
@@ -81,7 +84,7 @@ bool maskSecrets(std::string_view tbl, nlohmann::json& row) {
     const auto c = columnClass(tbl, k);
     bool hide = !c || *c == ColumnClass::Secret;  // 분류 안 된 열도 가린다
     if (c == ColumnClass::SettingValue)
-      hide = Database::classify(std::string(tbl), "upsert", row) == "security";
+      hide = !(row.contains("key") && row["key"].is_string() && kPublicSettingKeys.count(row["key"].get<std::string>()));
     if (c == ColumnClass::NestedRow) {
       const std::string inner = row.value("table", "");
       if (v.is_string()) v = nlohmann::json::parse(v.get<std::string>(), nullptr, false);

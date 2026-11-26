@@ -14,7 +14,7 @@ namespace nvr::server::db {
 enum class ColumnClass {
   Public,
   Secret,         // 비밀번호 해시 · 토큰 해시 · 봉인한 비밀 · 인증 캐시 · 외부 대상 설정(토큰이 들 수 있음)
-  SettingValue,   // settings.value — 보안 키(Database::classify == security)면 비밀
+  SettingValue,   // settings.value — 공개 설정 키(허용 목록)가 아니면 비밀
   NestedRow,      // repl_conflicts.json — 그 행의 표(table 열) 분류로 다시 가린다
 };
 

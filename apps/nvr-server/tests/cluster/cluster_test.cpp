@@ -1489,8 +1489,10 @@ TEST_F(ClusterTest, ConflictListMasksSecrets) {
   EXPECT_TRUE(by["u"]["json"]["password_hash"].is_null());
   EXPECT_EQ(by["u"]["masked"], true);
   EXPECT_EQ(by["c"]["json"]["name"], "카메라");
-  EXPECT_EQ(by["l"]["json"]["value"], "{\"x\":1}");  // 보안 키가 아닌 설정은 그대로
-  EXPECT_FALSE(by["l"].value("masked", false));
+  // 공개 설정 키(허용 목록 — db/column_class) 밖의 설정 값은 보안 키가 아니어도 가린다(spare 23 — 거부 목록 → 허용 목록)
+  EXPECT_TRUE(by["l"]["json"]["value"].is_null());
+  EXPECT_EQ(by["l"]["json"]["key"], "remote_desktop");
+  EXPECT_EQ(by["l"]["masked"], true);
 }
 
 // 같은 epoch 의 Active 가 둘이면 둘 다 fenced + cluster.split_brain_detected, 증인 CAS 로 다시 하나만 오른다.

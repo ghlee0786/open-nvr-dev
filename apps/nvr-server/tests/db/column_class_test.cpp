@@ -41,9 +41,13 @@ TEST(ColumnClass, MaskSecretsHidesSecretsSecuritySettingsAndUnknownColumns) {
   json sec = {{"key", "security_policy"}, {"value", "{\"lockout\":5}"}};
   EXPECT_TRUE(maskSecrets("settings", sec));
   EXPECT_TRUE(sec["value"].is_null());
-  json plain = {{"key", "site_name"}, {"value", "본사"}};
-  EXPECT_FALSE(maskSecrets("settings", plain));
-  EXPECT_EQ(plain["value"], "본사");
+  // 공개 설정 키(허용 목록) 밖의 키는 값을 가린다 — 모르는 키 · 앞으로 생길 비밀 설정 키가 새지 않게
+  json unknown = {{"key", "webhook.secret"}, {"value", "s3cr3t"}};
+  EXPECT_TRUE(maskSecrets("settings", unknown));
+  EXPECT_TRUE(unknown["value"].is_null());
+  EXPECT_EQ(unknown["key"], "webhook.secret");  // 키 이름은 공개
+  json nokey = {{"value", "x"}};
+  EXPECT_TRUE(maskSecrets("settings", nokey));
 
   // 대장 행: json 은 그 행 표의 분류로 다시 가린다(문자열로 와도)
   json conflict = {{"id", 1}, {"table", "users"}, {"op", "upsert"}, {"json", json{{"id", "u1"}, {"username", "kim"}, {"password_hash", "h"}}.dump()}};
