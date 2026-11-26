@@ -45,6 +45,16 @@ void LayoutSync::start() {
   fetch();
 }
 
+void LayoutSync::stop() {
+  debounce_.stop();
+  ++gen_;
+  fetched_ = fetching_ = saving_ = again_ = false;
+  conflicts_in_row_ = 0;
+  base_ = nullptr;
+  setDirty(false);
+  if (model_) applyToModel(fromJson(nlohmann::json::object()));  // 캐시는 쓰지 않는다(그 사용자 것)
+}
+
 void LayoutSync::flush() { save(); }
 
 void LayoutSync::onModelChanged() {
@@ -66,8 +76,8 @@ void LayoutSync::fetch() {
   if (fetching_ || !remote_) return;
   fetching_ = true;
   QPointer<LayoutSync> self(this);
-  remote_->fetch([self](LayoutRemoteResult r) {
-    if (self) self->onFetched(r);
+  remote_->fetch([self, gen = gen_](LayoutRemoteResult r) {
+    if (self && self->gen_ == gen) self->onFetched(r);
   });
 }
 
@@ -89,6 +99,7 @@ void LayoutSync::onFetched(const LayoutRemoteResult& r) {
 void LayoutSync::save() {
   debounce_.stop();
   if (!dirty_ || !model_ || !remote_) return;
+  if (!fetched_) return;  // 이 사용자의 서버 판을 받기 전에는 올리지 않는다(받은 뒤 onFetched 가 올린다)
   if (saving_) {
     again_ = true;  // 끝난 뒤 한 번 더
     return;
@@ -98,8 +109,8 @@ void LayoutSync::save() {
   again_ = false;
   const json sent = toJson(model_->layout());
   QPointer<LayoutSync> self(this);
-  remote_->put(sent, versionOf(base_), [self, sent](LayoutRemoteResult r) {
-    if (self) self->onPutDone(r, sent);
+  remote_->put(sent, versionOf(base_), [self, sent, gen = gen_](LayoutRemoteResult r) {
+    if (self && self->gen_ == gen) self->onPutDone(r, sent);
   });
 }
 

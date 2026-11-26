@@ -1,6 +1,6 @@
 #pragma once
 // 조립(c11, 계약 14) — 모든 영역을 잇는다. 영역끼리는 서로의 클래스를 만들지 않고 여기서만 연결된다.
-//   세션(SessionManager) · 레이아웃(LayoutModel + LayoutSync ↔ RestLayoutRemote, appDataDir()/layout-cache.json)
+//   세션(SessionManager) · 레이아웃(LayoutModel + LayoutSync ↔ RestLayoutRemote, appDataDir()/layout-cache-<사용자 id>.json)
 //   · 동작(ActionRegistry · layout.shortcuts 덮어쓰기 · CommandPalette) · 메인 창(라이브 = screens::live::LivePage,
 //   다른 작업 공간은 화면 모듈이 넣기 전까지 '준비 중') · AppBar 리소스(이 PC = LocalResourceSampler, 서버 = system/health 폴링)
 //   · 분리 창(WindowManager) · 상태 표시줄 · SSE(recording_state · event → 타일)

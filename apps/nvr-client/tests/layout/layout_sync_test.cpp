@@ -493,3 +493,61 @@ TEST(LayoutSync, FlushSavesWithoutWaiting) {
   EXPECT_EQ(remote.puts[0].if_match, 0);  // 서버에 아직 없으면 {"version":0}
   EXPECT_EQ(model.layout().version, 1);
 }
+
+// spare 19: stop() 은 대기 중 저장을 취소하고 모델 · 판을 비운다. 멈춘 뒤 돌아온 앞 사용자의 응답은 버린다. 다른 캐시 경로로
+// start() 하면 그 사용자의 캐시 · 서버 판만 쓰고, 서버 판을 받기 전에는 올리지 않는다.
+TEST(LayoutSync, StopDiscardsPreviousUserAndRestartUsesOwnCache) {
+  const QString a_path = cachePath();
+  const QString b_path = QDir(test::tempDataDir()).filePath("layout-cache-b.json");
+  FakeRemote remote;
+  remote.server = toJson(makeLayout(2, {makeTab("ta", "A 탭", {"cam1"})}));
+  LayoutModel model;
+  LayoutSync sync(&model, &remote, a_path);
+  sync.setDebounceMs(20);
+  sync.start();
+  ASSERT_TRUE(waitFor([&] { return model.layout().version == 2; }));
+  remote.hold = true;  // A 의 저장이 도중에 걸려 있다
+  model.renameTab("ta", "A 변경");
+  ASSERT_TRUE(waitFor([&] { return remote.puts.size() == 1; }));
+  model.renameTab("ta", "A 변경 2");  // 디바운스 대기 중
+  sync.stop();
+  EXPECT_FALSE(sync.dirty());
+  EXPECT_TRUE(model.layout().tabs.empty() || findTab(model.layout(), "ta") == nullptr);
+  EXPECT_EQ(readCache(a_path)["local"]["live"]["tabs"][0]["name"], "A 변경 2");  // A 의 캐시는 A 를 위해 남는다
+
+  // B: 다른 서버 판 · 다른 캐시
+  remote.hold = false;
+  remote.server = toJson(makeLayout(9, {makeTab("tb", "B 탭")}));
+  sync.setCachePath(b_path);
+  sync.start();
+  remote.release();  // 멈춘 뒤 돌아온 A 의 응답 — 버린다(B 판을 바꾸지 않음)
+  ASSERT_TRUE(waitFor([&] { return model.layout().version == 9; }));
+  QTest::qWait(100);
+  ASSERT_NE(findTab(model.layout(), "tb"), nullptr);
+  EXPECT_EQ(findTab(model.layout(), "ta"), nullptr);
+  EXPECT_EQ(remote.puts.size(), 1u);  // A 의 첫 저장 말고는 없다(A 판을 B 로 올리지 않음)
+  EXPECT_EQ(fromJson(remote.server).version, 9);
+  EXPECT_FALSE(sync.dirty());
+}
+
+// 서버 판을 받기 전에는 바뀌어도 올리지 않는다 — 받은 뒤(dirty 면 거기서) 올린다.
+TEST(LayoutSync, NoSaveBeforeFirstFetch) {
+  FakeRemote remote;
+  remote.server = toJson(makeLayout(3, {makeTab("t1", "A")}));
+  remote.is_online = false;  // 처음 받기 실패
+  LayoutModel model;
+  LayoutSync sync(&model, &remote, cachePath());
+  sync.setDebounceMs(20);
+  sync.start();
+  remote.is_online = true;  // 신호 없이 온라인(save 가 online() 만 보면 올려 버린다)
+  model.addTab(QStringLiteral("새 탭"));
+  QTest::qWait(150);
+  EXPECT_TRUE(remote.puts.empty());
+  EXPECT_TRUE(sync.dirty());
+  remote.setOnline(true);  // 받은 뒤에야 올린다(캐시 base 가 없어 409 병합을 거칠 수 있다)
+  ASSERT_TRUE(waitFor([&] { return !remote.puts.empty() && !sync.dirty(); }));
+  EXPECT_EQ(remote.fetches, 2);
+  bool added = false;
+  for (const Tab& t : fromJson(remote.server).tabs) added |= t.name == "새 탭";
+  EXPECT_TRUE(added);
+}

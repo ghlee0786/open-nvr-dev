@@ -147,6 +147,8 @@ AppController::AppController(Options options, QObject* parent)
     window_->setWindowTitle(title);
     if (!sync_started_) {
       sync_started_ = true;
+      // 사용자마다 캐시 — 앞 사용자의 올리지 못한 판이 이 계정으로 올라가지 않게(spare 19)
+      sync_->setCachePath(appDataDir() + QStringLiteral("/layout-cache-%1.json").arg(qs(session_->loginInfo().user.id)));
       sync_->start();  // 캐시 → 서버 판(→ onLayoutReplaced 가 단축키 · 분리 창을 되살린다)
     }
     fetchCameras();
@@ -161,7 +163,13 @@ AppController::AppController(Options options, QObject* parent)
       if (QAction* a = actions_->action(QString::fromLatin1(id))) user_menu->addAction(a);
   });
   connect(session_, &net::SessionManager::stateChanged, this, [this](net::SessionManager::State s) {
-    if (s == net::SessionManager::State::LoggedOut) window_->appBar()->setUser({});
+    if (s != net::SessionManager::State::LoggedOut) return;
+    window_->appBar()->setUser({});
+    // 로그아웃 — 대기 중 저장 취소 · 모델 비움. 다음 로그인(같은 사용자든 다른 사용자든)에서 그 사용자 판부터 다시(spare 19)
+    if (sync_started_) {
+      sync_started_ = false;
+      sync_->stop();
+    }
   });
   connect(session_, &net::SessionManager::sessionRestored, this, [this] {
     refreshStatus();

@@ -27,6 +27,11 @@ class LayoutSync : public QObject {
   LayoutSync(LayoutModel* model, ILayoutRemote* remote, QString cache_path, QObject* parent = nullptr);
 
   void start();
+  // 로그아웃 — 대기 중 저장을 취소하고 모델 · 판을 비운다(앞 사용자 탭 · 카메라가 남지 않게). 걸려 있던 받기 · 저장의 응답은
+  // 버린다. 캐시 파일은 그 사용자 것이라 그대로 둔다. 다시 start() 하면 캐시 · 서버 판부터.
+  void stop();
+  // 사용자마다 캐시를 따로 둔다 — start() 전에 정한다.
+  void setCachePath(QString path) { cache_path_ = std::move(path); }
   void setDebounceMs(int ms) { debounce_.setInterval(ms); }
   // 서버에 아직 올리지 못한 로컬 변경이 있는가
   bool dirty() const { return dirty_; }
@@ -60,6 +65,7 @@ class LayoutSync : public QObject {
   bool saving_ = false, again_ = false;
   bool applying_ = false;  // 우리가 모델을 바꾸는 중 — 그 changed() 는 저장 트리거가 아니다
   int conflicts_in_row_ = 0;
+  int gen_ = 0;  // stop() 마다 +1 — 앞 세대의 받기 · 저장 응답은 버린다
 };
 
 }  // namespace nvr::client::layout
