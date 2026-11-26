@@ -9,6 +9,7 @@
 #include <kcrypto/kcrypto.h>
 #include <openssl/ssl.h>
 
+#include "db/database.h"
 #include "nvrcore/dto.h"
 #include "nvrcore/log.h"
 #include "nvrtls/tls_provider.h"
@@ -242,6 +243,9 @@ ApiServer::ApiServer(auth::AuthService& auth, std::shared_ptr<nvr::tls::TlsProvi
   svr_->set_exception_handler([](const Request&, Response& res, std::exception_ptr ep) {
     try {
       std::rethrow_exception(ep);
+    } catch (const db::ReplicationPending& e) {
+      // 반동기 확인이 시간 안에 끝나지 않았다 — 쓰기는 이 노드에 커밋됐다. 새 Active 에서 seq 로 다시 확인한다(R7.4).
+      sendError(res, 504, "replication_pending", e.what(), {{"seq", e.seq}});
     } catch (const nlohmann::json::exception& e) {
       // 본문 JSON 이 깨졌거나 필드 형식이 틀렸다.
       sendError(res, 400, "bad_request", e.what());

@@ -209,7 +209,7 @@ TEST(Dto, ErrorJsonDetailsAndCodeTable) {
   EXPECT_FALSE(dto::errorJson("internal", "x", json::object())["error"].contains("details"));
   for (const char* c : {"bad_request", "payload_too_large", "rate_limited", "session_locked", "account_locked",
                         "replication_pending", "not_active", "internal", "stream_limit", "timeout", "camera_failed",
-                        "format_not_allowed", "signature_invalid"})
+                        "memo_required", "format_not_allowed", "signature_invalid"})
     EXPECT_TRUE(dto::isErrorCode(c)) << c;
   for (const char* c : {"", "forbidden_range", "mask_not_supported", "unsupported_format", "Bad_Request"})
     EXPECT_FALSE(dto::isErrorCode(c)) << c;

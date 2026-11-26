@@ -77,6 +77,8 @@ class PlaybackEngine : public QObject {
   void setSpeed(double speed);
   // 일시정지 상태에서 한 프레임(재생 중이면 먼저 멈춘다)
   void step(int dir);
+  // Media 연결을 끊는다(로그아웃 — 다음 사용자가 앞 사용자 토큰의 연결을 이어 쓰지 않게)
+  void dropConnection();
 
   bool playing() const { return playing_; }
   double speed() const { return speed_; }
@@ -129,7 +131,6 @@ class PlaybackEngine : public QObject {
   void onDisconnected(const QString& reason);
   void onDecoded(int index);
   void control(const QString& op);
-  void dropConnection();
 
   EndpointFn endpoint_;
   media::MediaConnection* conn_ = nullptr;

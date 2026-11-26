@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -26,6 +27,22 @@ struct OplogEntry {
   std::string origin;          // 다른 노드에서 넘겨받은 항목의 "node:epoch:seq"(보통 빈 값)
 };
 void to_json(nlohmann::json& j, const OplogEntry& e);
+
+// applyReplicated · applyAsLocal: 항목의 판이 이 실행 파일의 판보다 크다 — 아무것도 적용하지 않았다(R7.4 스키마 판).
+struct SchemaBehind : std::runtime_error {
+  SchemaBehind(int64_t entry, int64_t local)
+      : std::runtime_error("oplog 항목 판 " + std::to_string(entry) + " > 이 노드의 판 " + std::to_string(local)),
+        entry_version(entry),
+        local_version(local) {}
+  int64_t entry_version, local_version;
+};
+
+// 반동기 확인(R7.4)이 시간 안에 끝나지 않았다 — 쓰기는 이미 커밋됐다. ApiServer 가 504 replication_pending 으로 바꾼다.
+struct ReplicationPending : std::runtime_error {
+  explicit ReplicationPending(int64_t s)
+      : std::runtime_error("복제 확인을 기다리다 시간이 지났다(seq " + std::to_string(s) + ")"), seq(s) {}
+  int64_t seq;
+};
 void from_json(const nlohmann::json& j, OplogEntry& e);
 
 // op: "upsert" | "delete" | "snapshot"(loadSnapshot 으로 테이블 전체가 바뀌었다 — pk 는 null)
@@ -74,6 +91,21 @@ class Database {
   int exec(const std::string& sql, const std::vector<nlohmann::json>& params = {});
   int64_t lastInsertRowid();
   static const std::vector<std::string>& replicatedTables();
+  // 로컬 upsert · remove 로 oplog 를 남긴 바깥 트랜잭션이 커밋된 뒤 잠금을 놓고 부른다(last_seq = 그 트랜잭션의 마지막
+  // 로컬 seq, has_security = 그중 보안 분류가 있는가). applyReplicated · loadSnapshot · applyAsLocal 은 부르지 않는다.
+  // 훅의 예외(예: ReplicationPending)는 쓰기를 부른 쪽으로 그대로 간다.
+  void setCommitHook(std::function<void(int64_t last_seq, bool has_security)> hook);
+  // 다른 노드의 항목을 지금 epoch · 새 seq 의 로컬 쓰기로 다시 적고 oplog.origin 에 원래 자리("node:epoch:seq")를 남긴다
+  // (보관함 재기록 · conflict 재적용). 판이 더 크면 SchemaBehind.
+  void applyAsLocal(const OplogEntry& e, const std::string& origin);
+  bool hasOrigin(const std::string& origin);
+  // 잘라 낸 끝(이 seq 까지는 oplog 에 없다). 없으면 0.
+  int64_t oplogBaseSeq();
+  // ts_us 가 now − min_age_us 보다 오래됐고 최근 min_keep 건 밖인 항목만 앞에서부터 지운다(R7.4 보존). 지운 끝을
+  // oplogBaseSeq 로 남기고 지운 수를 돌려준다.
+  int pruneOplog(int64_t min_age_us, int64_t min_keep);
+  // rtsp_cache 기록 간격을 재는 시계(시험용, 없으면 nvr::nowUs).
+  void setClock(std::function<int64_t()> now_us);
   // 설정 표 — 복제 대상 가운데 설정 백업(R21.8)에 넣는 것(세션 · 잠금 · 비밀번호 이력 · epoch 이력 · conflict 대장 제외).
   static const std::vector<std::string>& configTables();
   // 이 실행 파일의 nvr.db 마이그레이션 판(가장 큰 번호).
@@ -101,6 +133,11 @@ class Database {
   int depth_ = 0;                // transaction 깊이
   std::vector<Change> pending_;  // 커밋 뒤 알릴 변경
   std::map<std::string, TableInfo> tables_;
+  int64_t hook_seq_ = 0;         // 이 트랜잭션의 마지막 로컬 seq(커밋 훅 대상, 없으면 0)
+  bool hook_security_ = false;
+  std::function<void(int64_t, bool)> commit_hook_;
+  std::function<int64_t()> clock_;
+  std::map<std::string, int64_t> rtsp_cache_logged_us_;  // 카메라마다 rtsp_cache 만 바뀐 항목을 마지막으로 남긴 때
 
   std::mutex subs_mu_;
   int next_sub_ = 1;

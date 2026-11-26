@@ -125,6 +125,8 @@ class PlaybackPage : public QWidget {
   // 타임라인 알림. 끝나면(false) 타임라인 · 북마크를 다시 부르고 재생을 그 위치에서 다시 연다(공통 규칙 '서버 전환').
   void setServerSwitching(bool on);
   bool serverSwitching() const { return switching_; }
+  // 로그아웃 — 앞 사용자의 카메라 · 타임라인 · 이벤트 · 북마크 · 목록 · 되돌리기를 모두 비우고 처음 화면으로(직무 분리)
+  void signedOut();
   // S4-14 카드 썸네일(GET /events/{id}/snapshot JPEG)을 받았나
   bool hasThumb(const QString& event_id) const { return thumbs_.contains(event_id); }
   // 고른 날 타임라인 · 이벤트를 다시 부른다(S4-11 [다시 시도] 와 같다 — 서버 전환 중이면 부르지 않는다)

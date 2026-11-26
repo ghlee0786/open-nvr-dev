@@ -1885,6 +1885,45 @@ void PlaybackPage::setServerSwitching(bool on) {
   if (!engine_->cameras().isEmpty() && engine_->position() > 0) engine_->open(engine_->position());
 }
 
+void PlaybackPage::signedOut() {
+  ++cam_gen_;  // 진행 중인 카메라 · 달력 응답은 버린다(타임라인 · 북마크는 아래 loadDay 가 세대를 올린다)
+  ++cal_gen_;
+  if (undo_toast_) undo_toast_->dismiss();  // [되돌리기] 가 앞 사용자의 배치를 되살리지 않게
+  undo_toast_.clear();
+  clearSaveFailed();  // 다시 시도가 앞 사용자의 값을 보내지 않게
+  names_.clear();
+  perms_.clear();
+  camera_json_.clear();
+  cams_.clear();
+  regions_.clear();
+  groups_.clear();
+  tree_mode_chosen_ = false;
+  collapsed_.clear();
+  expanded_.clear();
+  flags_.clear();
+  shown_day_ = {};
+  shown_cams_.clear();
+  shown_lanes_.clear();
+  shown_flags_.clear();
+  selected_event_.clear();
+  thumbs_.clear();
+  thumb_asked_.clear();
+  last_snapshot_.clear();
+  timeline_->clearSelection();
+  camera_search_->clear();
+  setCameras({});             // 스트림을 닫고 타일을 비운다
+  engine_->dropConnection();  // 앞 사용자 토큰으로 맺은 Media 연결도 끊는다
+  setServerSwitching(false);
+  day_ = dayOf(now(), deps_.zone);  // 처음처럼 오늘
+  refreshDateLabel();
+  calendar_->setSelected(day_);
+  calendar_->hide();
+  loadDay();  // 카메라가 없으니 레인 · 깃발 · 이벤트 패널을 비운다
+  loadBookmarks();
+  loadCalendar();
+  rebuildTree();
+}
+
 void PlaybackPage::cycleZoom() {
   PlaybackTile* t = tile(engine_->target());
   if (!t || targetCamera().isEmpty()) return emit notice(QStringLiteral("줌할 타일을 먼저 고릅니다"));

@@ -1518,6 +1518,50 @@ void EventSearchPage::cancelSearch() {
   refreshHeader();
 }
 
+void EventSearchPage::signedOut() {
+  // 로그아웃 — 앞 사용자의 결과 · 조건 · 캐시를 모두 비우고 처음 상태로(다음 사용자에게 보이지 않게)
+  ++gen_;  // 진행 중 검색 응답은 버린다
+  loading_ = false;
+  retry_on_restore_ = false;
+  for (QNetworkReply* r : nam_->findChildren<QNetworkReply*>()) r->abort();  // 받는 중인 스냅샷
+  snapshots_.clear();
+  snapshot_asked_.clear();
+  snapshot_missing_.clear();
+  snapshot_state_ = QStringLiteral("unknown");
+  views_->setProperty("snapshotState", snapshot_state_);
+  events_.clear();
+  model_->removeRows(0, model_->rowCount());
+  cursor_.clear();
+  facets_ = {};
+  took_ms_ = 0;
+  names_.clear();
+  camera_region_.clear();
+  camera_perms_.clear();
+  ack_forbidden_ = false;
+  region_paths_.clear();
+  regions_json_ = json();
+  cameras_json_ = json();
+  rebuildCameraTree({});
+  saved_id_.clear();
+  showSavedFilters(QList<SavedFilter>{});  // 칩 없음
+  memo_->clear();
+  applying_ = true;
+  applyDefaults();  // pending_* · hour_ 도 비운다
+  applying_ = false;
+  search_btn_->setProperty("dirty", false);
+  ui::kit::repolish(search_btn_);
+  setPhase(QStringLiteral("idle"));
+  result_state_->showEmpty(QStringLiteral("조건을 고르고 [검색]을 누르세요"), QStringLiteral("Enter = 검색"));
+  bars_->setCounts({});
+  dist_state_->showEmpty(QStringLiteral("검색하면 시각대별 건수가 보입니다"));
+  applyFacets();
+  refreshHeader();
+  hideMemo();  // 상세도 비운다(refreshDetail — 고른 이벤트가 없으면 본문을 숨긴다)
+  for (QLabel* l : {d_type_, d_range_, d_camera_, d_source_, d_ack_, d_alarm_}) l->clear();  // 숨긴 본문의 앞 글도
+  d_alarm_->setProperty("plainText", QString());
+  d_alarm_->setToolTip(QString());
+}
+
 void EventSearchPage::resetFilter() {
   // 와이어프레임 resetFilter: search({ saved: 'night', period: '7d', tod: true }) — 처음 상태(첫 저장한 필터를 고른 상태)로.
   // 처음 조건을 깔고, 저장한 필터가 있으면 첫 칩의 조건을 채워 그 칩을 고른다(없으면 처음 조건만, 칩 없음).

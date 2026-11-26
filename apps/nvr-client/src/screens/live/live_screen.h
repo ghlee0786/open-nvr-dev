@@ -73,6 +73,9 @@ class LiveScreen : public QObject {
   // 마지막 탭 닫기 토스트(닫혔으면 nullptr)
   ui::kit::Toast* lastUndo() const;
 
+  // 로그아웃 — 앞 사용자의 실시간 이벤트 · 메모 창 · 되돌리기 토스트 · PTZ 카메라 · 카메라 이름을 비운다
+  void signedOut();
+
   void setEventsOpen(bool open);
   bool eventsOpen() const { return events_open_; }
   // 그 카메라가 있는 탭(활성 탭 먼저)으로 가서 칸을 고른다. 어느 탭에도 없으면 활성 탭의 첫 빈 칸에 놓는다.
