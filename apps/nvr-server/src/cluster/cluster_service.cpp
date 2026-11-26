@@ -90,7 +90,13 @@ ClusterService::ClusterService(db::Database& db, api::ApiServer& api, api::ApiSe
                                                std::max(cfg_.lease_ms / 2, 1000));
   api_.setWriteGuard([this] { return holdsLease() && !writes_paused_; });
   // 복제 표의 로컬 쓰기는 Active 만 oplog 에 남긴다(H2 C4) — Standby 수집의 노드별 값이 seq 를 갈라 놓지 않게.
-  if (!single_) db_.setOplogWriter([this] { return state_ == State::Active; });
+  // 따르는 상태(Standby · Syncing · Candidate)만 뺀다 — Active · Fenced 는 남긴다(리뷰2 M1: 쓰기 가드를 지난 요청이 Fenced
+  // 로 바뀐 뒤 커밋돼도 흔적이 남아 반동기 확인이 그 seq 를 본다).
+  if (!single_)
+    db_.setOplogWriter([this] {
+      const State s = state_;
+      return s != State::Standby && s != State::Syncing && s != State::Candidate;
+    });
   oplog_sub_ = db_.subscribe([this](const db::Change&) {
     std::lock_guard lk(oplog_mu_);
     oplog_cv_.notify_all();
@@ -103,6 +109,11 @@ ClusterService::~ClusterService() {
   // 가드가 사라질 this 를 붙잡지 않게 하고, 이중화가 없어진 노드는 쓰기를 받지 않는다.
   api_.setWriteGuard([] { return false; });
   db_.unsubscribe(oplog_sub_);
+  {
+    std::lock_guard lk(oplog_mu_);
+    oplog_closing_ = true;
+  }
+  oplog_cv_.notify_all();
   if (!single_) db_.setOplogWriter([] { return false; });
 }
 
@@ -213,7 +224,7 @@ void ClusterService::registerRoutes(api::ApiServer* peer_api) {
     }
     if (wait_ms > 0 && db_.lastSeq() <= after) {
       std::unique_lock lk(oplog_mu_);
-      oplog_cv_.wait_for(lk, std::chrono::milliseconds(wait_ms), [&] { return db_.lastSeq() > after; });
+      oplog_cv_.wait_for(lk, std::chrono::milliseconds(wait_ms), [&] { return oplog_closing_ || db_.lastSeq() > after; });
     }
     // last_seq 를 먼저 읽는다 — 항목이 비었는데 last_seq 가 after 보다 크면 받는 쪽이 "구멍"으로 볼 수 있게.
     int64_t last = db_.lastSeq();
