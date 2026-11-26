@@ -1444,13 +1444,25 @@ TEST_F(EventSearchPageTest, EvidenceMemoSaves) {
   select("b4");
   EXPECT_EQ(memo->toPlainText(), QStringLiteral("현장 확인 완료 · 사진 첨부"));
 
-  // 서버에 메모 저장이 없다(404) → 읽기 전용 + 서버 준비 중
+  // S21 클라이언트 맞춤(f304): 목록(GET)이 된 서버의 PUT 404 는 「그 북마크가 없거나(그새 지워짐) 볼 권한이 없다」 —
+  // 서버 준비 중이 아니다. 메모는 되돌리고 목록을 다시 읽는다(칸은 그대로 쓸 수 있다).
   QSignalSpy notices(ev, &EvidencePage::notice);
-  http_.route("PUT", "/api/v1/bookmarks/b4", [](const auto&) { return Response::error(404, "not_found", "없음"); });
+  const auto gets = http_.requests("GET", "/api/v1/bookmarks").size();
+  http_.route("PUT", "/api/v1/bookmarks/b4", [](const auto&) { return Response::error(404, "not_found", "북마크가 없다"); });
   memo->setPlainText(QStringLiteral("세 번째"));
   ev->saveMemo();
   ASSERT_TRUE(waitFor([&] { return notices.size() == 1; }));
-  EXPECT_TRUE(notices[0][0].toString().startsWith(QStringLiteral("서버 준비 중")));
+  EXPECT_TRUE(notices[0][0].toString().startsWith(QStringLiteral("북마크가 없거나 볼 권한이 없습니다"))) << notices[0][0].toString().toStdString();
+  EXPECT_FALSE(memo->isReadOnly());
+  ASSERT_TRUE(waitFor([&] { return http_.requests("GET", "/api/v1/bookmarks").size() > gets; }));
+
+  // 서버에 메모 저장이 없다(405 — 경로는 있고 PUT 이 없다) → 읽기 전용 + 서버 준비 중
+  http_.route("PUT", "/api/v1/bookmarks/b4", [](const auto&) { return Response::error(405, "method_not_allowed", "없음"); });
+  select("b4");
+  memo->setPlainText(QStringLiteral("네 번째"));
+  ev->saveMemo();
+  ASSERT_TRUE(waitFor([&] { return notices.size() == 2; }));
+  EXPECT_TRUE(notices[1][0].toString().startsWith(QStringLiteral("서버 준비 중")));
   EXPECT_TRUE(memo->isReadOnly());
   EXPECT_TRUE(memo->toolTip().startsWith(QStringLiteral("서버 준비 중")));
 }
