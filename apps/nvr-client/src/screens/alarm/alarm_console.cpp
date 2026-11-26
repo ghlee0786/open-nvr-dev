@@ -1307,7 +1307,7 @@ void AlarmConsole::loadToday() {
   QPointer<AlarmConsole> self(this);
   const Mode mode = mode_;
   const QString path = mode == Mode::Alarms
-                           ? QStringLiteral("/api/v1/alarms?state=resolved,false_alarm&from=%1&to=%2").arg(start).arg(t + 1)
+                           ? QStringLiteral("/api/v1/alarms?state=resolved,false_alarm&closed_from=%1&closed_to=%2").arg(start).arg(t + 1)
                            : QStringLiteral("/api/v1/events?acked=true&from=%1&limit=1000").arg(start);
   deps_.rest->get(path, [self, mode, start](net::ApiResult r) {
     if (!self || !r.ok || mode != self->mode_) return;
