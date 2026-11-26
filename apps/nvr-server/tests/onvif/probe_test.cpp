@@ -85,6 +85,8 @@ class FakeDevice {
   int credentialRequests() const { return credential_requests_.load(); }
   // 이 동작(예 "tds:GetNetworkInterfaces")은 권한 오류로 답한다 — 사용자 등급 계정처럼. 시작 전에만 부른다.
   void deny(std::string op) { denied_.insert(std::move(op)); }
+  // 이 동작은 구현하지 않은 것처럼(ActionNotSupported Fault) 답한다. 시작 전에만 부른다.
+  void unsupport(std::string op) { unsupported_.insert(std::move(op)); }
   // 인증을 통과한 마지막 요청 본문(동작 이름별, 예 "tds:SetNTP") — 카메라에 무엇을 보냈는지
   std::string lastBody(const std::string& op) {
     std::lock_guard lk(mu_);
@@ -125,7 +127,7 @@ class FakeDevice {
       std::lock_guard lk(mu_);
       bodies_[name] = req.body;
     }
-    std::string body = onvif_test::sample(file);
+    std::string body = unsupported_.count(name) ? std::string() : onvif_test::sample(file);
     if (body.empty()) {
       res.status = 500;
       res.set_content(fault("ter:ActionNotSupported", "Optional Action Not Implemented"), "application/soap+xml");
@@ -140,7 +142,7 @@ class FakeDevice {
   }
 
   std::string vendor_, rtsp_host_;
-  std::set<std::string> denied_;
+  std::set<std::string> denied_, unsupported_;
   std::mutex mu_;
   std::map<std::string, std::string> bodies_;
   bool rewrite_ = true;
@@ -728,6 +730,17 @@ TEST_F(OnvifProbeTest, NtpRouteSetsCameraNtpWithManagePermissionAndAudit) {
   EXPECT_EQ(nout["error"]["details"]["reason"], "not_applied") << nout.dump();
   EXPECT_FALSE(ignoring.lastBody("tds:SetNTP").empty());
   EXPECT_TRUE(ignoring.lastBody("tds:SetSystemDateAndTime").empty());
+  EXPECT_EQ(out["verified"], true);  // 위 성공은 GetNTP 로 확인했다
+
+  // GetNTP 를 구현하지 않은 카메라(ActionNotSupported) — 확인 못 함: 200 verified:false · 시각 방식은 바꾼다(기능 퇴행 없음)
+  FakeDevice no_get("hikvision");
+  no_get.unsupport("tds:GetNTP");
+  json unverified = in;
+  unverified["port"] = no_get.port();
+  auto [us, uout] = post(admin->first, unverified);
+  EXPECT_EQ(us, 200) << uout.dump();
+  EXPECT_EQ(uout["verified"], false) << uout.dump();
+  EXPECT_FALSE(no_get.lastBody("tds:SetSystemDateAndTime").empty());
 
   // 형식이 틀린 주소는 카메라에 보내지 않고 400
   for (const char* bad : {"", "10.0.0.10<x>", "a b", "-bad.example"}) {
@@ -758,9 +771,14 @@ TEST_F(OnvifProbeTest, NtpRouteSetsCameraNtpWithManagePermissionAndAudit) {
   q.action = "discovery.ntp";
   auto rows = audit->list(q);
   std::multiset<std::string> results;
-  for (const auto& r : rows) results.insert(r["result"].get<std::string>() + "/" + (r["reason"].is_string() ? r["reason"].get<std::string>() : ""));
-  EXPECT_EQ(results, (std::multiset<std::string>{"ok/", "ok/", "failed/not_applied", "failed/auth", "failed/rejected"}))
+  size_t unverified_rows = 0;
+  for (const auto& r : rows) {
+    results.insert(r["result"].get<std::string>() + "/" + (r["reason"].is_string() ? r["reason"].get<std::string>() : ""));
+    if (r["result"] == "ok" && r["detail"].is_object() && !r["detail"].value("verified", true)) ++unverified_rows;
+  }
+  EXPECT_EQ(results, (std::multiset<std::string>{"ok/", "ok/", "ok/", "failed/not_applied", "failed/auth", "failed/rejected"}))
       << rows.dump();
+  EXPECT_EQ(unverified_rows, 1u) << rows.dump();  // 감사에도 확인 못 함을 남긴다
   api.stop();
 }
 
