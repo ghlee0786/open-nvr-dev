@@ -70,15 +70,17 @@ void installPlayback(const ScreenContext& ctx) {
   on("playback.snapshot_panel", [page] { page->toggleEventPanel(); });
   on("playback.bookmark", [page] { page->bookmarkHere(); });
   on("playback.export", [page] { page->exportSelection(); });
-  // S · Z · Ctrl+Z — 키맵(ActionRegistry)에 아직 재생 동작이 없어 화면 안 단축키(QShortcut)로 둔다. 키맵에 생기면 그쪽을 쓰고
-  // 화면 안 단축키는 끈다(같은 키가 두 번 걸려 모호해지지 않게 — 공용 요청: playback.snapshot · playback.zoom · playback.undo).
+  // S · Z · Ctrl+Z — 키맵(S4: playback.snapshot · playback.zoom · playback.undo)이 맡는다. 화면 안 단축키(키맵 없이 쓰는 화면용)는
+  // 끈다(같은 키가 두 번 걸려 모호해지지 않게).
   for (const auto& [action, local] : {std::pair{"playback.snapshot", "S4-key-snapshot"}, std::pair{"playback.zoom", "S4-key-zoom"},
                                       std::pair{"playback.undo", "S4-key-undo"}})
     if (ctx.actions->action(QString::fromLatin1(action)))
       if (auto* sc = page->findChild<QShortcut*>(QString::fromLatin1(local))) sc->setEnabled(false);
   on("playback.snapshot", [page] { page->takeSnapshot(); });
   on("playback.zoom", [page] { page->cycleZoom(); });
-  on("playback.undo", [page] { page->undoLayout(); });
+  on("playback.undo", [page] {
+    if (!page->undoLayout()) emit page->notice(QStringLiteral("되돌릴 레이아웃 변경이 없습니다"));
+  });
   // 서버 전환 중(장애 조치 재로그인) — 화면이 타일 · 저장 동작 · 타임라인에 표시하고, 끝나면 다시 부른다
   if (session)
     QObject::connect(session, &net::SessionManager::stateChanged, page, [page](net::SessionManager::State s) {
