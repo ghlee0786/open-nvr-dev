@@ -12,6 +12,7 @@ api GET /api/v1/audit/export
 api GET /api/v1/audit/inspections
 api GET /api/v1/cameras
 api GET /api/v1/cameras/:id
+api GET /api/v1/cameras/:id/access-preview
 api GET /api/v1/cameras/:id/diagnostics
 api GET /api/v1/cameras/:id/media-endpoint
 api GET /api/v1/cameras/:id/probe
@@ -32,6 +33,7 @@ api GET /api/v1/recordings/calendar
 api GET /api/v1/recordings/timeline
 api GET /api/v1/regions
 api GET /api/v1/regions/:id
+api GET /api/v1/regions/:id/access-preview
 api GET /api/v1/roles
 api GET /api/v1/roles/:id
 api GET /api/v1/storage/event-targets
