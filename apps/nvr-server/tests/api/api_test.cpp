@@ -613,7 +613,10 @@ TEST_F(ApiTest, EventRulesCrudWithValidationAndAudit) {
     EXPECT_EQ(bad({{"triggers", {{{"type", t}}}}}), 400) << t;
   EXPECT_EQ(bad({{"actions", {{{"type", "alarm"}}}}}), 400);
   EXPECT_EQ(bad({{"actions", {{{"type", "record"}, {"pre_s", 5}, {"post_s", 30}, {"clip", true}}}}}), 400);
-  EXPECT_EQ(bad({{"actions", {{{"type", "webhook"}, {"url", "https://vms.example/hook"}, {"retries", 3}}}}}), 400);
+  // webhook 은 E2 에서 지원 목록에 들었다 — 토큰에 제어 문자(Authorization 머리 끼워 넣기)는 400
+  EXPECT_EQ(bad({{"actions", {{{"type", "webhook"}, {"url", "https://vms.example/hook"}, {"token", "a\r\nX-Evil: 1"}}}}}), 400);
+  EXPECT_EQ(bad({{"actions", {{{"type", "webhook"}, {"url", "https://vms.example/hook"}, {"token", std::string(513, 't')}}}}}),
+            400);
   EXPECT_EQ(bad({{"conditions", {{"cameras", {{"all", false}, {"regions", {"ZZ"}}}}}}}), 400);   // 없는 지역
   EXPECT_EQ(bad({{"conditions", {{"cameras", {{"all", false}, {"regions", json::array()}, {"cameras", json::array()}}}}}}),
             400);  // 범위가 비었다
