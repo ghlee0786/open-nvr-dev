@@ -6,6 +6,9 @@
 
 #include <atomic>
 #include <map>
+#include <chrono>
+#include <thread>
+#include <future>
 #include <set>
 
 #include "api/api_server.h"
@@ -713,6 +716,11 @@ TEST_F(ApiTest, RuleEngineEvaluatesAndRecordsFiring) {
   int weekday = 2, minute = 3 * 60;  // 화요일 03:00 — 월요일 22:00~06:00 창 안
   api::RuleEngine engine(*db_, audit_.get(), [&] { return active; },
                          [&](int64_t) { return api::LocalTime{weekday, minute}; });
+  // 평가는 엔진 작업 스레드에서 한다(리뷰 7a92 F1) — 넣고 끝날 때까지 기다린다
+  auto feed = [&](const dto::Event& e) {
+    engine.onEvent(e);
+    engine.waitIdle();
+  };
   auto fires = [&](const std::string& rule) {
     auth::AuditQuery q;
     q.action = "event_rule.fire";
@@ -730,21 +738,21 @@ TEST_F(ApiTest, RuleEngineEvaluatesAndRecordsFiring) {
     return e;
   };
   const int64_t t0 = nvr::nowUs();
-  engine.onEvent(ev("motion", cam_b, t0));  // 서버 이름 motion = 규칙 camera.motion · B 는 A 의 하위
+  feed(ev("motion", cam_b, t0));  // 서버 이름 motion = 규칙 camera.motion · B 는 A 의 하위
   EXPECT_EQ(fires(motion), 1u);
-  engine.onEvent(ev("motion", cam_b, t0 + 10'000'000));  // 60초 억제 안
+  feed(ev("motion", cam_b, t0 + 10'000'000));  // 60초 억제 안
   EXPECT_EQ(fires(motion), 1u);
-  engine.onEvent(ev("motion", cam_b, t0 + 61'000'000));  // 억제 지남
+  feed(ev("motion", cam_b, t0 + 61'000'000));  // 억제 지남
   EXPECT_EQ(fires(motion), 2u);
-  engine.onEvent(ev("motion", cam_d, t0));  // 범위 밖
+  feed(ev("motion", cam_d, t0));  // 범위 밖
   EXPECT_EQ(fires(motion), 2u);
-  engine.onEvent(ev("input", cam_d, t0));  // camera.io ↔ input · 월요일 밤 창 안 · 범위 조건 없음
+  feed(ev("input", cam_d, t0));  // camera.io ↔ input · 월요일 밤 창 안 · 범위 조건 없음
   EXPECT_EQ(fires(io_rule), 1u);
   weekday = 2, minute = 7 * 60;  // 화요일 07:00 — 창 밖
-  engine.onEvent(ev("input", cam_d, t0 + 1));
+  feed(ev("input", cam_d, t0 + 1));
   EXPECT_EQ(fires(io_rule), 1u);
   active = false;  // Standby 는 평가하지 않는다
-  engine.onEvent(ev("motion", cam_b, t0 + 200'000'000));
+  feed(ev("motion", cam_b, t0 + 200'000'000));
   EXPECT_EQ(fires(motion), 2u);
 
   auth::AuditQuery q;
@@ -775,6 +783,48 @@ TEST_F(ApiTest, RuleEngineEvaluatesAndRecordsFiring) {
   EXPECT_EQ(call("POST", "/api/v1/event-rules/test", userWithRoles("w2", {"role-monitor"}), probe).status, 403);
   probe["rule"]["actions"] = {{{"type", "alarm"}}};
   EXPECT_EQ(call("POST", "/api/v1/event-rules/test", admin_, probe).status, 400);  // 저장과 같은 검사
+}
+
+// 리뷰 7a92 F1 — onEvent 는 큐에 넣기만 하고 곧바로 돌아온다(녹화 · 수집 · PullPoint 스레드를 막지 않는다). 큐가 차면
+// 가장 오래된 것을 버리고 그 수를 센다.
+TEST_F(ApiTest, RuleEngineQueuesWithoutBlockingAndDropsOldestWhenFull) {
+  ASSERT_EQ(call("POST", "/api/v1/event-rules", admin_,
+                 {{"name", "끊김"},
+                  {"triggers", {{{"type", "camera.offline"}, {"source", "server"}}}},
+                  {"actions", {{{"type", "audit"}}}}})
+                .status,
+            201);
+  std::promise<void> release;
+  std::shared_future<void> gate = release.get_future().share();
+  std::atomic<int> started{0};
+  api::RuleEngine::Options opts;
+  opts.max_queue = 2;
+  opts.before_process = [&] {  // 첫 이벤트에서 평가를 붙잡아 둔다
+    if (started++ == 0) gate.wait();
+  };
+  api::RuleEngine engine(*db_, audit_.get(), [] { return true; }, api::systemLocalTime, opts);
+  auto ev = [](int i) {
+    dto::Event e;
+    e.id = "ev-" + std::to_string(i);
+    e.type = "camera.offline";
+    e.camera_id = "cam-" + std::to_string(i);  // 카메라가 달라 억제 없음
+    e.start_us = nvr::nowUs();
+    return e;
+  };
+  engine.onEvent(ev(0));
+  for (int i = 0; i < 100 && started.load() == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  ASSERT_EQ(started.load(), 1);  // 0 번이 평가 중(붙잡힘)
+  const auto t0 = std::chrono::steady_clock::now();
+  for (int i = 1; i <= 4; ++i) engine.onEvent(ev(i));  // 1 · 2 가 차고 3 · 4 가 들어오며 1 · 2 를 밀어낸다
+  EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::milliseconds(200));  // 막히지 않는다
+  EXPECT_EQ(engine.dropped(), 2u);
+  release.set_value();
+  engine.waitIdle();
+  auth::AuditQuery q;
+  q.action = "event_rule.fire";
+  std::multiset<std::string> fired;
+  for (const auto& r : audit_->list(q)) fired.insert(r["detail"]["event_id"].get<std::string>());
+  EXPECT_EQ(fired, (std::multiset<std::string>{"ev-0", "ev-3", "ev-4"}));
 }
 
 TEST_F(ApiTest, MonitorSeesOnlyPermittedCamerasWithEffectivePerms) {
