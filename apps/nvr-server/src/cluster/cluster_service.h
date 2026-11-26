@@ -114,6 +114,7 @@ class ClusterService {
     std::map<std::string, int> camera_sessions;  // 마지막 하트비트의 camera_sessions
     nlohmann::json load = nlohmann::json::object();  // 마지막 하트비트의 cameras · live_relay · 부하
     double rtt_ms = -1;                               // 마지막으로 받은 하트비트의 왕복(못 받았으면 앞 값)
+    std::optional<bool> can_promote;                  // 마지막 하트비트의 can_promote(S14c)
     int failures = 0;                                 // 연속으로 못 받은 하트비트 수
   };
   struct Seen {
@@ -130,6 +131,13 @@ class ClusterService {
   void registerRoutes(api::ApiServer* peer_api);
   std::vector<std::string> peerIds() const;
   nlohmann::json receiveCheckpoint(const std::string& from, const nlohmann::json& body);
+  // 유지보수 모드(S14c · PRD R7.9) — 켜기는 Active 만, 끄기는 Active 또는 유지보수 중인 그 노드. 실패면 false · code(400 · 409).
+  bool setMaintenance(bool enable, const std::string& node, const std::string& reason, const std::string& by, int* code,
+                      std::string* error);
+  // 따르는 Active 의 하트비트가 이 노드를 유지보수로 부르면 저장하고, 부르지 않으면 지운다.
+  void followMaintenance(const nlohmann::json& active_hb);
+  bool maintenanceOfMe() const;
+  bool canPromote() const;
   nlohmann::json heartbeatJson();
   nlohmann::json leaseVote(const nlohmann::json& body);
   void run();
@@ -180,6 +188,7 @@ class ClusterService {
   int64_t crypto_bad_since_us_ = 0;
   int64_t repl_lag_ = 0, repl_ok_us_ = 0, snapshots_ = 0;
   std::string repl_error_;
+  nlohmann::json maintenance_;  // {node, reason, by, since_us} 또는 null — 로컬 저장(cluster.maintenance)
 
   std::mutex run_mu_;
   std::condition_variable run_cv_;
