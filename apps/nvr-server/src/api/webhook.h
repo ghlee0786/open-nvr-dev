@@ -1,0 +1,101 @@
+#pragma once
+// 이벤트 규칙 동작 webhook 실행(S19 E2 · PRD R12.2 `/event-rules` · R15). 규칙 엔진 작업 스레드는 넣기만 하고(push),
+// 보내기는 이 큐의 작업 스레드 하나가 한다 — 느린 수신처가 규칙 평가를 막지 않게.
+// 보낼 때마다: https 만 · 대상 호스트가 허용 목록(settings.webhook_allow, system.config)에 있어야 · 이름을 여기서 한 번 풀어
+// 나온 주소를 모두 검사하고(루프백 · 링크로컬 · 클라우드 메타데이터 · 사설 · CGNAT · 멀티캐스트 거부) 그 주소로만 붙는다
+// (DNS 재바인딩) · 리다이렉트는 따르지 않는다 · 연결 · 읽기 시간 상한 · 보내는 본문 · 받는 응답 크기 상한.
+// 토큰은 규칙 저장 때 CK 로 봉인한 것(AAD "nvr-webhook/1/<rule_id>")을 보낼 때만 열어 Authorization: Bearer 로 싣는다.
+// 결과는 감사 event_rule.webhook{rule, event_id, host, ok, status?, reason?, attempts}.
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "auth/audit_log.h"
+#include "common/common/interfaces.h"
+#include "db/database.h"
+
+namespace nvr::server::api {
+
+// 허용 목록 settings.webhook_allow {"hosts":[호스트…]} — 호스트 이름(소문자) 또는 IP 리터럴, 정확히 같아야 한다.
+// 비어 있으면(기본) 모든 webhook 을 보내지 않는다.
+std::vector<std::string> loadWebhookAllow(db::Database& db);
+void saveWebhookAllow(db::Database& db, const std::vector<std::string>& hosts);
+// PUT 본문 검사(64개까지 · 253바이트까지 · 이름 글자 [a-z0-9.-] 또는 IP). 틀리면 std::invalid_argument
+std::vector<std::string> parseWebhookAllow(const nlohmann::json& j);
+
+// 늘 거부하는 주소면 까닭(IPv4 대응 IPv6 는 IPv4 로 본다). ip 가 주소가 아니면 "주소가 아니다".
+std::optional<std::string> webhookAddressReason(const std::string& ip);
+
+// 봉인 AAD
+std::string webhookTokenAad(const std::string& rule_id);
+
+struct WebhookJob {
+  std::string rule_id, rule_name, event_id;
+  std::string url;
+  int retries = 0;
+  std::string token_enc;  // base64(봉인 토큰). 비면 Authorization 없이
+  std::string body;       // 보낼 JSON
+};
+
+struct WebhookOutcome {
+  bool ok = false;
+  int status = 0;      // 받은 HTTP 상태(못 받았으면 0)
+  std::string reason;  // 실패 까닭: not_https · not_allowed · address_rejected · resolve_failed · too_large ·
+                       // secret_unavailable · redirect · timeout · unreachable · tls · status · no_reply
+  int attempts = 0;    // 실제로 요청을 보낸(연결을 시도한) 횟수
+};
+
+class WebhookSender {
+ public:
+  struct Options {
+    int connect_ms = 3000;
+    int read_ms = 5000;           // 읽기 · 쓰기 각각
+    size_t max_body = 64 * 1024;  // 보내는 본문 상한(넘으면 too_large, 보내지 않음)
+    size_t max_reply = 64 * 1024; // 받는 응답 본문 상한
+    int retry_base_ms = 1000;     // 재시도 간격 = base × 2^n, 30초까지
+    size_t cap = 256;             // 큐 상한(차면 가장 오래된 것을 버리고 센다)
+    // 주소 판정(기본 webhookAddressReason). 시험이 루프백 시험 서버를 쓰려고 바꾼다.
+    std::function<std::optional<std::string>(const std::string& ip)> check_address;
+    // 비우면 시스템 신뢰 저장소. 시험은 시험 CA PEM 을 준다.
+    std::string ca_pem;
+  };
+
+  WebhookSender(db::Database& db, ISecretBox* secrets, auth::AuditLog* audit, Options opts);
+  ~WebhookSender();  // stop()
+  WebhookSender(const WebhookSender&) = delete;
+  WebhookSender& operator=(const WebhookSender&) = delete;
+
+  // 곧바로 돌아온다. 멈췄으면 false.
+  bool push(WebhookJob job);
+  void stop();  // 남은 것을 버리고(재시도 대기도 깨운다) 합류. 여러 번 불러도 된다
+  uint64_t dropped() const { return dropped_; }
+  void waitIdle();  // 큐가 비고 보내는 중인 것이 없을 때까지(시험)
+
+  // 한 건을 재시도까지 끝까지 보낸다(작업 스레드에서). 감사는 쓰지 않는다.
+  WebhookOutcome deliver(const WebhookJob& job);
+
+ private:
+  WebhookOutcome attempt(const WebhookJob& job, const std::string& token);
+  void run();
+  db::Database& db_;
+  ISecretBox* secrets_;
+  auth::AuditLog* audit_;
+  Options opts_;
+  std::mutex mu_;
+  std::condition_variable cv_, idle_cv_;
+  std::deque<WebhookJob> q_;
+  bool stop_ = false, busy_ = false;
+  std::atomic<uint64_t> dropped_{0};
+  std::thread worker_;
+};
+
+}  // namespace nvr::server::api

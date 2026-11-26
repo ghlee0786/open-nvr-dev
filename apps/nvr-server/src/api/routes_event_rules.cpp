@@ -1,7 +1,8 @@
 // 이벤트 규칙 저장(PRD R12.2 · R15 · 설계 S19) — GET/POST/PUT/DELETE /api/v1/event-rules[/{id}], 권한 event.rule.manage.
 // 모양은 클라이언트 ruleToJson(screens/rules/rules_logic.cpp)과 같다: {name, enabled, priority, triggers[], conditions{},
 // actions[], sop?}. 검사한 키만 새 객체로 옮겨 저장하고 돌려준다(모르는 키는 버림 · 본문 64 KiB · 규칙 1,000개).
-// 실행(평가 · 동작)은 이 파일 밖(다음 장)이다.
+// 실행(평가 · 동작)은 api/rule_engine · api/webhook 이다. webhook 토큰(token)은 받아서 CK 로 봉인해 token_enc 로만 저장하고
+// 응답에는 token_set 만 싣는다(S19 E2). webhook 허용 목록 GET/PUT /system/webhook-allow(system.config)도 여기 둔다.
 #include <algorithm>
 #include <optional>
 #include <regex>
@@ -10,7 +11,9 @@
 
 #include "api/core_routes.h"
 #include "api/rule_engine.h"
+#include "api/webhook.h"
 #include "db/repos.h"
+#include "nvrcore/encoding.h"
 #include "nvrcore/time.h"
 
 namespace nvr::server::api {
@@ -128,7 +131,11 @@ Err checkActions(const RouteContext& d, const json& a) {
       const std::string url = x.value("url", "");
       // https 만(대상 허용 목록 · 루프백 · 링크로컬 · 메타데이터 거부 · 리다이렉트 안 따름은 실행 장에서 — PRD R12.2)
       ok = url.size() <= 2048 && url.size() > 8 && url.rfind("https://", 0) == 0 &&
-           url.find_first_of(" \r\n\t") == std::string::npos && intIn(x, "retries", 0, 10) && strMax(x, "name", 64);
+           url.find_first_of(" \r\n\t") == std::string::npos && intIn(x, "retries", 0, 10) && strMax(x, "name", 64) &&
+           strMax(x, "token", 512);
+      // 토큰은 Authorization 머리에 실린다 — 제어 문자(머리 끼워 넣기)는 받지 않는다
+      if (ok && x.contains("token"))
+        for (unsigned char ch : x["token"].get<std::string>()) ok = ok && ch >= 0x20 && ch != 0x7f;
     }
     if (type == "notify")
       ok = oneOf(x, "channel", {"mail", "sms", "mail_sms"}) && x.contains("channel") && strMax(x, "to", 64) &&
@@ -197,6 +204,39 @@ json cleanRule(const json& in) {
   return out;
 }
 
+// webhook 토큰을 CK 로 봉인해 out(cleanRule 결과)의 webhook 동작에 token_enc 로 넣는다(S19 E2). in 은 검사한 원래 본문,
+// old 는 저장돼 있던 actions(없으면 null). token 이 없으면 같은 자리 · 같은 url 의 옛 token_enc 를 이어 쓰고(토큰을 다시
+// 보내지 않고 규칙을 고칠 수 있게), 빈 token 은 토큰을 지운다.
+Err sealTokens(const RouteContext& d, const std::string& rule_id, const json& in, json& out, const json& old) {
+  for (size_t i = 0; i < out["actions"].size(); ++i) {
+    json& a = out["actions"][i];
+    if (a["type"] != "webhook") continue;
+    const json& src = in["actions"][i];
+    if (auto t = src.find("token"); t != src.end()) {
+      const std::string tok = t->get<std::string>();
+      if (tok.empty()) continue;
+      if (!d.secrets) return "webhook 토큰을 봉인할 수 없다(비밀 상자가 없다)";
+      const auto enc = d.secrets->seal(webhookTokenAad(rule_id),
+                                       std::span(reinterpret_cast<const uint8_t*>(tok.data()), tok.size()));
+      a["token_enc"] = nvr::base64Encode(enc);
+    } else if (old.is_array() && i < old.size() && old[i].is_object() && old[i].value("type", "") == "webhook" &&
+               old[i].value("url", "") == a.value("url", "") && old[i].contains("token_enc")) {
+      a["token_enc"] = old[i]["token_enc"];
+    }
+  }
+  return std::nullopt;
+}
+
+// 응답 모양: 봉인한 토큰은 내보내지 않고 있다는 것만(token_set)
+json publicActions(json actions) {
+  for (auto& a : actions)
+    if (a.is_object() && a.contains("token_enc")) {
+      a.erase("token_enc");
+      a["token_set"] = true;
+    }
+  return actions;
+}
+
 constexpr size_t kMaxRuleBytes = 64 * 1024;  // 규칙 본문 상한
 constexpr int64_t kMaxRules = 1000;          // 규칙 수 상한
 
@@ -207,7 +247,7 @@ json rowOut(const json& r) {
               {"priority", r["priority"]},
               {"triggers", json::parse(r["triggers_json"].get<std::string>(), nullptr, false)},
               {"conditions", json::parse(r["conditions_json"].get<std::string>(), nullptr, false)},
-              {"actions", json::parse(r["actions_json"].get<std::string>(), nullptr, false)},
+              {"actions", publicActions(json::parse(r["actions_json"].get<std::string>(), nullptr, false))},
               {"updated_us", r["updated_us"]}};
   if (r["sop_json"].is_string()) out["sop"] = json::parse(r["sop_json"].get<std::string>(), nullptr, false);
   return out;
@@ -260,7 +300,9 @@ void registerEventRuleRoutes(ApiServer& api, RouteContext& d) {
     if (d.db->query("SELECT COUNT(*) AS n FROM event_rules")[0]["n"].get<int64_t>() >= kMaxRules)
       return sendError(res, 409, "conflict", "규칙은 1,000개까지다");
     const std::string id = newId();
-    const json row = rowIn(id, cleanRule(in), nvr::nowUs());
+    json rule = cleanRule(in);
+    if (auto e = sealTokens(d, id, in, rule, nullptr)) return sendError(res, 400, "bad_request", *e);
+    const json row = rowIn(id, rule, nvr::nowUs());
     d.db->upsert("event_rules", row);
     audit(d, req, p, "event_rule.create", id, row["name"].get<std::string>());
     sendJson(res, 201, rowOut(row));
@@ -274,7 +316,15 @@ void registerEventRuleRoutes(ApiServer& api, RouteContext& d) {
     if (!in.is_object()) return sendError(res, 400, "bad_request", "본문은 객체다");
     const json raw = in.value("rule", json());
     if (auto e = check(d, raw)) return sendError(res, 400, "bad_request", *e);
-    const json rule = cleanRule(raw);
+    json rule = cleanRule(raw);
+    // 저장된 규칙의 시험이면 그 id 로 봉인 · 옛 토큰을 이어 쓴다(토큰을 다시 보내지 않아도 실제로 보낼 수 있게)
+    const std::string rule_id = raw.value("id", "");
+    json old_actions;
+    if (!rule_id.empty())
+      if (auto rows = d.db->query("SELECT actions_json FROM event_rules WHERE id=?", {rule_id}); !rows.empty())
+        old_actions = json::parse(rows[0]["actions_json"].get<std::string>(), nullptr, false);
+    if (auto e = sealTokens(d, rule_id, raw, rule, old_actions)) return sendError(res, 400, "bad_request", *e);
+    rule["id"] = rule_id;
     const json evj = in.value("event", json::object());
     if (!evj.is_object()) return sendError(res, 400, "bad_request", "event 는 객체다");
     nvr::dto::Event ev;
@@ -289,7 +339,8 @@ void registerEventRuleRoutes(ApiServer& api, RouteContext& d) {
     if (!r.matched) {
       for (const auto& a : rule["actions"]) actions.push_back({{"type", a["type"]}, {"ok", false}, {"reason", "not_matched"}});
     } else if (in.value("real", false)) {
-      actions = runRuleActions(rule["actions"]);
+      ev.id = "test-" + newId();
+      actions = runRuleActions(rule, ev, d.webhooks);
       auth::AuditEvent e;
       e.action = "event_rule.test";
       e.user_id = p.user_id;
@@ -306,12 +357,15 @@ void registerEventRuleRoutes(ApiServer& api, RouteContext& d) {
 
   api.route("PUT", "/api/v1/event-rules/:id", kPerm, [&d](const Request& req, Response& res, const auth::Principal& p) {
     const std::string id = req.path_params.at("id");
-    if (d.db->query("SELECT 1 AS x FROM event_rules WHERE id=?", {id}).empty())
-      return sendError(res, 404, "not_found", "규칙이 없다");
+    const auto old = d.db->query("SELECT actions_json FROM event_rules WHERE id=?", {id});
+    if (old.empty()) return sendError(res, 404, "not_found", "규칙이 없다");
     if (req.body.size() > kMaxRuleBytes) return sendError(res, 400, "bad_request", "규칙 본문은 64 KiB 까지다");
     const json in = body(req);
     if (auto e = check(d, in)) return sendError(res, 400, "bad_request", *e);
-    const json row = rowIn(id, cleanRule(in), nvr::nowUs());
+    json rule = cleanRule(in);
+    if (auto e = sealTokens(d, id, in, rule, json::parse(old[0]["actions_json"].get<std::string>(), nullptr, false)))
+      return sendError(res, 400, "bad_request", *e);
+    const json row = rowIn(id, rule, nvr::nowUs());
     d.db->upsert("event_rules", row);
     audit(d, req, p, "event_rule.update", id, row["name"].get<std::string>());
     sendJson(res, 200, rowOut(row));
@@ -325,6 +379,31 @@ void registerEventRuleRoutes(ApiServer& api, RouteContext& d) {
     audit(d, req, p, "event_rule.delete", id, rows[0]["name"].get<std::string>());
     ok(res);
   });
+
+  // webhook 대상 허용 목록(S19 E2) — {hosts:[호스트 이름 · IP]}, 준 본문으로 통째로 바꾼다. 감사 webhook_allow.change.
+  api.route("GET", "/api/v1/system/webhook-allow", "system.config", [&d](const Request&, Response& res, const auth::Principal&) {
+    sendJson(res, 200, {{"hosts", loadWebhookAllow(*d.db)}});
+  });
+  api.route("PUT", "/api/v1/system/webhook-allow", "system.config",
+            [&d](const Request& req, Response& res, const auth::Principal& p) {
+              std::vector<std::string> after;
+              try {
+                after = parseWebhookAllow(body(req));
+              } catch (const std::exception& e) {
+                return sendError(res, 400, "bad_request", e.what());
+              }
+              const auto before = loadWebhookAllow(*d.db);
+              saveWebhookAllow(*d.db, after);
+              auth::AuditEvent e;
+              e.action = "webhook_allow.change";
+              e.user_id = p.user_id;
+              e.username = p.username;
+              e.ip = req.remote_addr;
+              e.target = "webhook_allow";
+              e.detail = {{"before", before}, {"after", after}};
+              d.audit->write(e);
+              sendJson(res, 200, {{"hosts", after}});
+            });
 }
 
 }  // namespace nvr::server::api

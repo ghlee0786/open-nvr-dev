@@ -81,6 +81,7 @@ class StorageManager;
 namespace nvr::server::api {
 
 class SseHub;
+class WebhookSender;
 
 // 형 이름을 모두 한정해 적는다 — 멤버 이름(clock · cluster …)이 이름공간 이름과 같아 GCC 가 "changes meaning" 으로
 // 거절하지 않게.
@@ -90,6 +91,8 @@ struct RouteContext {
   nvr::server::auth::PermissionEvaluator* perms = nullptr;
   nvr::server::auth::AuditLog* audit = nullptr;
   nvr::server::ISecretBox* secrets = nullptr;  // 카메라 비밀번호를 "nvr-cred|<id>" 로 감싼다
+  // 이벤트 규칙 webhook 보내기(api/webhook.h). nullptr 이면 POST /event-rules/test real 의 webhook 은 not_available.
+  nvr::server::api::WebhookSender* webhooks = nullptr;
   nvr::server::cluster::ClusterService* cluster = nullptr;  // nullptr 이면 단일 노드(로그인 응답의 노드 목록은 자기 하나)
   nvr::server::media::MediaServer* media = nullptr;
   nvr::server::ingest::CameraSessionManager* sessions = nullptr;

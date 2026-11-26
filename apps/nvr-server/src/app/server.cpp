@@ -358,10 +358,13 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   // 이벤트 규칙 실행(S19 E1) — 저장된 이벤트마다 평가한다. cluster 는 아래에서 만들어 rules_cluster 에 걸고,
   // cluster 가 먼저 사라질 때 가드가 떼어 낸다(그사이 이벤트는 평가하지 않는다).
   std::atomic<cluster::ClusterService*> rules_cluster{nullptr};
+  // webhook 동작(S19 E2)은 이 큐의 작업 스레드가 보낸다 — 엔진보다 먼저 만들어 엔진보다 늦게 사라진다
+  api::WebhookSender webhooks(*db, &secrets, &audit, {});
   api::RuleEngine rules(*db, &audit, [&rules_cluster] {
     auto* c = rules_cluster.load();
     return c && c->isActive();
   });
+  rules.setWebhooks(&webhooks);
   events.setInsertListener([&sse, &rules](const nvr::dto::Event& ev) {
     sse.publishEvent(ev);
     rules.push(ev);  // 넣기만 한다 — 평가는 엔진 작업 스레드
@@ -478,6 +481,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   routes.perms = &perms;
   routes.audit = &audit;
   routes.secrets = &secrets;
+  routes.webhooks = &webhooks;
   routes.cluster = &cluster;
   routes.config = &cfg;
   routes.keys = keystore.get();

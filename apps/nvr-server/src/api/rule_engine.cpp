@@ -16,7 +16,7 @@ namespace {
 
 const char* const kTriggers[] = {"camera.motion", "camera.io", "camera.offline", "camera.online", "camera.auth_failed",
                                  "recording.integrity"};
-const char* const kActions[] = {"audit"};
+const char* const kActions[] = {"audit", "webhook"};
 
 // 서버 이벤트 type → 규칙 트리거 type(PullPoint eventKind 의 짧은 이름)
 std::string canonical(const std::string& event_type) {
@@ -73,6 +73,7 @@ bool inSchedule(const json& s, LocalTime at, std::string& why) {
 json ruleFromRow(const json& r) {
   return {{"id", r["id"]},
           {"name", r["name"]},
+          {"priority", r["priority"]},
           {"triggers", json::parse(r["triggers_json"].get<std::string>(), nullptr, false)},
           {"conditions", json::parse(r["conditions_json"].get<std::string>(), nullptr, false)},
           {"actions", json::parse(r["actions_json"].get<std::string>(), nullptr, false)}};
@@ -89,7 +90,7 @@ bool ruleActionSupported(const std::string& type) {
 const char* ruleTriggersSupportedText() {
   return "camera.motion · camera.io · camera.offline · camera.online · camera.auth_failed · recording.integrity";
 }
-const char* ruleActionsSupportedText() { return "audit"; }
+const char* ruleActionsSupportedText() { return "audit · webhook"; }
 
 LocalTime systemLocalTime(int64_t us) {
   const std::time_t t = static_cast<std::time_t>(us / 1'000'000);
@@ -129,10 +130,32 @@ RuleEval evaluateRule(db::Database& db, const json& rule, const nvr::dto::Event&
   return out;
 }
 
-json runRuleActions(const json& actions) {
+json runRuleActions(const json& rule, const nvr::dto::Event& ev, WebhookSender* webhooks) {
   json out = json::array();
-  for (const auto& a : actions) {
+  for (const auto& a : rule.value("actions", json::array())) {
     const std::string type = a.value("type", "");
+    if (type == "webhook") {
+      // 보내기는 WebhookSender 작업 스레드 — 여기서는 넣기만(결과는 감사 event_rule.webhook)
+      WebhookJob job;
+      job.rule_id = rule.value("id", "");
+      job.rule_name = rule.value("name", "");
+      job.event_id = ev.id;
+      job.url = a.value("url", "");
+      job.retries = a.value("retries", 0);
+      job.token_enc = a.value("token_enc", "");
+      job.body = json{{"rule", {{"id", job.rule_id}, {"name", job.rule_name}, {"priority", rule.value("priority", 2)}}},
+                      {"event",
+                       {{"id", ev.id},
+                        {"type", ev.type},
+                        {"camera_id", ev.camera_id},
+                        {"start_us", ev.start_us},
+                        {"end_us", ev.end_us},
+                        {"data", ev.data}}}}
+                     .dump();
+      if (webhooks && webhooks->push(std::move(job))) out.push_back({{"type", type}, {"ok", true}, {"queued", true}});
+      else out.push_back({{"type", type}, {"ok", false}, {"reason", "not_available"}});
+      continue;
+    }
     // audit: 발동 감사(event_rule.fire · event_rule.test)가 그 기록이다
     if (ruleActionSupported(type)) out.push_back({{"type", type}, {"ok", true}});
     else out.push_back({{"type", type}, {"ok", false}, {"reason", "not_supported"}});
@@ -214,7 +237,7 @@ void RuleEngine::process(const nvr::dto::Event& ev) {
       auto& last = last_fire_us_[rule["id"].get<std::string>() + "|" + ev.camera_id];
       if (last && suppress_us > 0 && at - last < suppress_us && at >= last) continue;
       last = std::max(last, at);
-      const json results = runRuleActions(rule["actions"]);
+      const json results = runRuleActions(rule, ev, webhooks_.load());
       if (!audit_) continue;
       auth::AuditEvent e;
       e.action = "event_rule.fire";

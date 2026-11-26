@@ -47,6 +47,7 @@ api GET /api/v1/system/security-policy
 api GET /api/v1/system/selftest
 api GET /api/v1/system/tls
 api GET /api/v1/system/version
+api GET /api/v1/system/webhook-allow
 api GET /api/v1/users
 api GET /api/v1/users/:id
 api GET /api/v1/users/:id/effective
@@ -104,4 +105,5 @@ api PUT /api/v1/system/mgmt-terminals
 api PUT /api/v1/system/netfilter
 api PUT /api/v1/system/security-policy
 api PUT /api/v1/system/tls/certificate
+api PUT /api/v1/system/webhook-allow
 api PUT /api/v1/users/:id
