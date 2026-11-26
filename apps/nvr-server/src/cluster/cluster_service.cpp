@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <future>
+#include <limits>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -16,6 +17,7 @@
 #include "cluster/versions.h"
 #include "nvrcore/log.h"
 #include "nvrcore/time.h"
+#include "nvrcore/uuid.h"
 
 namespace nvr::server::cluster {
 
@@ -255,6 +257,12 @@ void ClusterService::registerRoutes(api::ApiServer* peer_api) {
     api::sendJson(res, 200, keys);
     zeroKeys(keys);  // 응답 본문으로 나간 뒤 사본을 지운다(리뷰2 MINOR ③)
   }));
+  // conflict 대장(R7.4) — 돌아온 노드가 올리는 갈라진 꼬리. Active 만 받는다.
+  peer_api->publicRoute("POST", "/api/v1/cluster/conflicts", peer([this](const Request& req, Response& res, const std::string& from) {
+    if (!holdsLease()) return api::sendError(res, 409, "not_active", "conflict 대장은 Active 가 받는다");
+    const json body = json::parse(req.body);
+    api::sendJson(res, 200, {{"added", receiveConflicts(from, body.at("entries"))}});
+  }));
   peer_api->publicRoute("GET", "/api/v1/cluster/snapshot", peer([this](const Request&, Response& res, const std::string&) {
     api::sendJson(res, 200, db_.snapshot());
   }));
@@ -272,6 +280,15 @@ void ClusterService::registerRoutes(api::ApiServer* peer_api) {
                           if (raw.empty()) return api::sendError(res, 404, "not_found", "맡긴 체크포인트가 없다");
                           api::sendJson(res, 200, json::parse(raw));
                         }));
+  api_.route("GET", "/api/v1/cluster/conflicts", "cluster.manage", [this](const Request&, Response& res, const auth::Principal&) {
+    json out = json::array();
+    for (auto r : db_.query("SELECT * FROM repl_conflicts ORDER BY detected_us DESC LIMIT 500")) {
+      for (const char* c : {"pk", "json"})
+        if (r[c].is_string()) r[c] = json::parse(r[c].get<std::string>(), nullptr, false);
+      out.push_back(std::move(r));
+    }
+    api::sendJson(res, 200, out);
+  });
   api_.route("GET", "/api/v1/cluster/status", "cluster.manage",
              [this](const Request&, Response& res, const auth::Principal&) { api::sendJson(res, 200, status()); });
   api_.route("POST", "/api/v1/cluster/switchover", "cluster.manage",
@@ -504,6 +521,61 @@ void ClusterService::fetchConfigKey(const ClusterConfig::Endpoint& from) {
   }
   std::lock_guard lk(mu_);
   ck_warning_ = warning;
+}
+
+void ClusterService::uploadTail(const ClusterConfig::Endpoint& from, const json& snap) {
+  const int64_t last = db_.lastSeq();
+  const auto mine = last > 0 ? db_.oplogAfter(last - 1, 1) : std::vector<db::OplogEntry>{};
+  if (mine.empty()) return;
+  const int64_t my_epoch = mine[0].epoch;  // 내 마지막 항목의 epoch(따르며 epoch_ 는 이미 올랐을 수 있다)
+  // 갈래점 = 새 Active 의 epoch_history 에서 내 epoch 다음 행의 start_seq
+  int64_t branch = -1, next = std::numeric_limits<int64_t>::max();
+  for (const auto& h : snap.at("tables").value("epoch_history", json::array())) {
+    const int64_t e = h.value("epoch", int64_t{0});
+    if (e > my_epoch && e < next) {
+      next = e;
+      branch = h.value("start_seq", int64_t{-1});
+    }
+  }
+  if (branch < 0) return;
+  json tail = json::array();
+  for (const auto& e : db_.oplogAfter(branch, kOplogMaxLimit))
+    if (e.epoch <= my_epoch && e.origin.empty()) tail.push_back(e);
+  if (tail.empty()) return;
+  const auto r = postJson(cfg_.tls, from, "/api/v1/cluster/conflicts", {{"entries", tail}}, cfg_.heartbeat_ms, kBulkTimeoutMs);
+  if (!r) throw std::runtime_error("갈라진 꼬리를 conflict 대장에 올리지 못했다 — 스냅숏을 미룬다");
+  nvr::log::json({{"level", "warn"}, {"event", "cluster.conflict_uploaded"}, {"to", from.node_id}, {"entries", tail.size()},
+                  {"added", r->value("added", 0)}, {"branch_seq", branch}});
+}
+
+int ClusterService::receiveConflicts(const std::string& from, const json& entries) {
+  int added = 0;
+  for (const auto& j : entries) {
+    const auto e = j.get<db::OplogEntry>();
+    const std::string origin = from + ":" + std::to_string(e.epoch) + ":" + std::to_string(e.seq);
+    if (db_.hasOrigin(origin)) continue;  // 보관함 재기록 등으로 이미 가졌다
+    const auto mine = db_.oplogAfter(e.seq - 1, 1);
+    if (!mine.empty() && mine[0].seq == e.seq && mine[0].epoch == e.epoch) continue;  // 같은 항목
+    if (!db_.query("SELECT 1 AS x FROM repl_conflicts WHERE origin_node = ? AND epoch = ? AND seq = ?", {from, e.epoch, e.seq})
+             .empty())
+      continue;  // 이미 올라왔다
+    db_.upsert("repl_conflicts", {{"id", nvr::Uuid::generate().str()},
+                                  {"origin_node", from},
+                                  {"epoch", e.epoch},
+                                  {"seq", e.seq},
+                                  {"table", e.table},
+                                  {"op", e.op},
+                                  {"pk", e.pk.dump()},
+                                  {"json", e.row.dump()},
+                                  {"detected_us", nvr::nowUs()},
+                                  {"state", "pending"}});
+    ++added;
+  }
+  if (added > 0) {
+    nvr::log::json({{"level", "warn"}, {"event", "cluster.conflict"}, {"from", from}, {"added", added}});
+    audit("cluster.conflict", "ok", "갈라진 꼬리 — conflict 대장에 남김", {{"from", from}, {"added", added}});
+  }
+  return added;
 }
 
 bool ClusterService::canPromote() const {
@@ -1145,6 +1217,8 @@ void ClusterService::replicateFrom(const ClusterConfig::Endpoint& from, int64_t 
   if (resync) {
     auto snap = getJson(cfg_.tls, from, "/api/v1/cluster/snapshot", cfg_.heartbeat_ms, kBulkTimeoutMs);
     if (!snap) throw std::runtime_error("snapshot 을 받지 못했다: " + url);
+    // 갈라졌으면 버려질 꼬리를 먼저 대장에 올린다 — 못 올리면 던져 스냅숏을 미룬다(R7.4)
+    if (std::string(resync) == "diverged" || std::string(resync) == "ahead") uploadTail(from, *snap);
     db_.loadSnapshot(*snap);
     // loadSnapshot 은 epoch 를 스냅숏 값으로 되돌리므로 이미 본 큰 epoch 를 다시 적는다.
     db_.setEpoch(std::max(epoch_.load(), db_.epoch()));

@@ -168,6 +168,11 @@ class ClusterService {
   // 따르는 Active 에서 CK 를 받는다(처음 · Active 가 바뀌면).
   void fetchConfigKey(const ClusterConfig::Endpoint& from);
   static void zeroKeys(nlohmann::json& keys);
+  // 돌아온 노드: 새 Active 의 epoch_history 갈래점 뒤 · 내 옛 epoch 의 로컬 항목(꼬리)을 conflict 대장에 올린다. 못 올리면 던진다
+  // (스냅숏을 미룬다 — R7.4).
+  void uploadTail(const ClusterConfig::Endpoint& from, const nlohmann::json& snap);
+  // 새 Active: 받은 꼬리를 repl_conflicts 에 pending 으로(이미 가진 것 · 같은 원본은 건너뜀). 넣은 수.
+  int receiveConflicts(const std::string& from, const nlohmann::json& entries);
   // 이 노드가 Active 가 되면 자기 이름 유지보수 기록을 지운다(promote · applyForce 뒤).
   void clearOwnMaintenance();
   bool canPromote() const;
