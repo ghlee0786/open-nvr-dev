@@ -147,6 +147,7 @@ AppController::AppController(Options options, QObject* parent)
     }
     fetchCameras();
     pollHealth();
+    checkServerVersion();
     installScreens();
   });
   connect(session_, &net::SessionManager::sessionRestored, this, [this] {
@@ -504,6 +505,18 @@ void AppController::fetchCameras() {
     }
     // 이름을 다시 그린다(setCameraInfo 가 타일을 다시 맞춘다)
     for (gridview::GridView* g : self->grids()) self->applyCameraInfo(g);
+  });
+}
+
+void AppController::checkServerVersion() {
+  QPointer<AppController> self(this);
+  session_->rest()->get(QStringLiteral("/api/v1/system/version"), [self](net::ApiResult r) {
+    if (!self || !r.ok || !r.body.is_object() || !r.body.contains("version") || !r.body["version"].is_string()) return;
+    const QString server = qs(r.body["version"].get<std::string>());
+    const QString mine = QStringLiteral(NVR_PRODUCT_VERSION);
+    if (server == mine) return;
+    self->window_->showNotice(
+        QStringLiteral("⚠ 서버 제품 버전 %1 · 이 클라이언트 %2 — 버전이 다릅니다. 같은 판으로 맞추세요").arg(server, mine), 30000);
   });
 }
 
