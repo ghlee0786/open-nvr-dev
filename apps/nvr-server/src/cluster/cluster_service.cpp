@@ -8,6 +8,7 @@
 #include <chrono>
 #include <future>
 #include <limits>
+#include <map>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -289,6 +290,56 @@ void ClusterService::registerRoutes(api::ApiServer* peer_api) {
     }
     api::sendJson(res, 200, out);
   });
+  // conflict 대장 처리(R7.4) — 재적용은 현재 epoch 의 새 쓰기(복제 · 반동기를 거친다), 폐기는 표시만. cluster.manage + 그 표 권한.
+  api_.route("POST", "/api/v1/cluster/conflicts/:id", "cluster.manage",
+             [this](const Request& req, Response& res, const auth::Principal& p) {
+               if (!holdsLease()) return api::sendError(res, 409, "not_active", "conflict 대장은 Active 에서 처리한다");
+               const json b = json::parse(req.body, nullptr, false);
+               const std::string action = b.is_object() ? b.value("action", "") : "";
+               if (action != "reapply" && action != "discard")
+                 return api::sendError(res, 400, "bad_request", "action 은 reapply · discard 다", {{"field", "action"}});
+               const std::string id = req.path_params.at("id");
+               const auto rows = db_.query("SELECT * FROM repl_conflicts WHERE id = ?", {id});
+               if (rows.empty()) return api::sendError(res, 404, "not_found", "그런 conflict 항목이 없다");
+               const json row = rows[0];
+               if (row.value("state", "") != "pending")
+                 return api::sendError(res, 409, "conflict", "이미 처리한 항목이다", {{"current", row.value("state", "")}});
+               const std::string table = row.value("table", "");
+               // 재적용할 수 있는 표와 그 표를 고치는 권한
+               static const std::map<std::string, std::string> kPerm = {
+                   {"cameras", "camera.manage"},      {"regions", "region.manage"},      {"groups", "group.manage"},
+                   {"group_members", "group.manage"}, {"users", "user.manage"},          {"user_roles", "user.manage"},
+                   {"password_history", "user.manage"}, {"sessions", "user.manage"},     {"user_lockout", "user.manage"},
+                   {"roles", "role.manage"},          {"settings", "system.config"},     {"event_targets", "event.rule.manage"},
+                   {"layouts", "cluster.manage"}};
+               const auto perm = kPerm.find(table);
+               if (action == "reapply") {
+                 if (perm == kPerm.end())
+                   return api::sendError(res, 400, "bad_request", "이 표의 항목은 다시 적용할 수 없다", {{"table", table}});
+                 if (std::find(p.global.begin(), p.global.end(), perm->second) == p.global.end())
+                   return api::sendError(res, 403, "forbidden", "권한이 없다: " + perm->second, {{"need", perm->second}});
+               }
+               json done = row;
+               done["state"] = action == "reapply" ? "reapplied" : "discarded";
+               done["resolved_by"] = p.username;
+               done["resolved_us"] = nvr::nowUs();
+               done["note"] = b.value("note", "");
+               db_.transaction([&](db::Database& d) {
+                 if (action == "reapply") {
+                   const json pk = json::parse(row.value("pk", "null"), nullptr, false);
+                   if (row.value("op", "") == "delete")
+                     d.remove(table, pk);
+                   else
+                     d.upsert(table, json::parse(row.value("json", "null"), nullptr, false));
+                 }
+                 d.upsert("repl_conflicts", done);
+               });
+               audit("cluster.conflict_resolved", "ok", done["note"].get<std::string>(),
+                     {{"id", id}, {"action", action}, {"table", table}, {"origin_node", row.value("origin_node", "")},
+                      {"epoch", row.value("epoch", int64_t{0})}, {"seq", row.value("seq", int64_t{0})}},
+                     p.username);
+               api::sendJson(res, 200, {{"id", id}, {"state", done["state"]}});
+             });
   api_.route("GET", "/api/v1/cluster/status", "cluster.manage",
              [this](const Request&, Response& res, const auth::Principal&) { api::sendJson(res, 200, status()); });
   api_.route("POST", "/api/v1/cluster/switchover", "cluster.manage",
