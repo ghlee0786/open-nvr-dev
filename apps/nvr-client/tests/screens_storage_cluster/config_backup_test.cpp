@@ -275,6 +275,11 @@ TEST_F(ConfigBackupTest, RestorePreviewConfirmApply) {
   p.hide();
   EXPECT_TRUE(cleared());
   EXPECT_FALSE(apply->isEnabled());
+  // 파일 바이트 · 요약도 남기지 않는다(리뷰2 695d MINOR) — 다시 고르고 넣어야 한다
+  EXPECT_EQ(child<QLabel>(&p, "CB-restore-name")->text(), QStringLiteral("고른 파일 없음"));
+  EXPECT_TRUE(summary->text().isEmpty());
+  EXPECT_FALSE(preview->isEnabled());
+  child<QPushButton>(&p, "CB-restore-file")->click();
 
   fill();
   preview->click();
@@ -300,4 +305,24 @@ TEST_F(ConfigBackupTest, RestorePreviewConfirmApply) {
   preview->click();
   ASSERT_TRUE(waitFor([&] { return summary->text().contains(QStringLiteral("이 노드")); })) << summary->text().toStdString();
   EXPECT_FALSE(apply->isEnabled());
+}
+
+// 리뷰2 695d MINOR: 백업 파일 크기 상한(64 MiB) — 넘으면 고를 때 거절하고 읽지 않는다
+TEST_F(ConfigBackupTest, RestoreRejectsOversizedFile) {
+  QTemporaryDir dir;
+  const QString file = dir.filePath(QStringLiteral("huge.ncb"));
+  {
+    QFile f(file);
+    ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+    ASSERT_TRUE(f.resize(64LL * 1024 * 1024 + 1));
+  }
+  ConfigBackupPage::Deps d = deps();
+  d.open_path = [&] { return file; };
+  ConfigBackupPage p(std::move(d));
+  child<QPushButton>(&p, "CB-restore-file")->click();
+  EXPECT_TRUE(child<QLabel>(&p, "CB-restore-summary")->text().contains(QStringLiteral("64 MiB")));
+  EXPECT_EQ(child<QLabel>(&p, "CB-restore-name")->text(), QStringLiteral("고른 파일 없음"));
+  child<QLineEdit>(&p, "CB-restore-password")->setText(QStringLiteral("Backup#Pass12"));
+  child<QLineEdit>(&p, "CB-restore-current")->setText(QStringLiteral("Admin#Pass12"));
+  EXPECT_FALSE(child<QPushButton>(&p, "CB-restore-preview")->isEnabled());  // 파일이 없다
 }

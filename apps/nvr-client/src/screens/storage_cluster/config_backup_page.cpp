@@ -27,6 +27,8 @@ namespace nvr::client::screens::storage_cluster {
 namespace {
 const QString kBackup = QStringLiteral("/api/v1/system/config-backup");
 const QString kRestore = QStringLiteral("/api/v1/system/config-restore");
+// 고를 수 있는 백업 파일 크기 상한 — 설정 백업은 수 MB 라 이것을 넘으면 잘못 고른 파일로 보고 읽지 않는다(리뷰2 695d MINOR)
+constexpr qint64 kMaxRestoreBytes = 64LL * 1024 * 1024;
 
 QString qs(const nlohmann::json& j, const char* key) {
   return j.is_object() && j.contains(key) && j[key].is_string() ? QString::fromStdString(j[key].get<std::string>()) : QString();
@@ -167,6 +169,10 @@ void ConfigBackupPage::pickRestoreFile() {
                                                                       QStringLiteral("설정 백업 (*.ncb)"));
   if (path.isEmpty()) return;
   QFile f(path);
+  if (f.size() > kMaxRestoreBytes) {
+    restore_summary_->setText(QStringLiteral("파일이 너무 큽니다(64 MiB 넘음) — 설정 백업 파일(.ncb)인지 확인하세요"));
+    return;
+  }
   if (!f.open(QIODevice::ReadOnly)) {
     restore_summary_->setText(QStringLiteral("파일을 읽지 못했습니다 · %1").arg(path));
     return;
@@ -186,6 +192,11 @@ void ConfigBackupPage::clearRestoreSecrets() {
 
 void ConfigBackupPage::hideEvent(QHideEvent* event) {
   QWidget::hideEvent(event);
+  // 화면이 닫히면(로그아웃 때도 먼저 숨긴다) 비밀번호와 함께 파일 바이트 · 요약도 남기지 않는다
+  restore_file_.clear();
+  restore_name_.clear();
+  restore_name_label_->setText(QStringLiteral("고른 파일 없음"));
+  restore_summary_->clear();
   clearRestoreSecrets();
 }
 
@@ -201,9 +212,16 @@ void ConfigBackupPage::sendRestore(bool dry_run) {
   if (!dry_run) {
     const QString text = QStringLiteral("설정 복원은 되돌릴 수 없습니다. 미리 본 대로 계정 · 프로파일 · 정책이 바뀌고 세션이 다시 평가됩니다.\n\n%1\n\n복원할까요?")
                              .arg(restore_summary_->text());
-    const bool go = deps_.confirm ? deps_.confirm(text)
-                                  : QMessageBox::warning(this, QStringLiteral("설정 복원"), text, QMessageBox::Yes | QMessageBox::Cancel,
-                                                         QMessageBox::Cancel) == QMessageBox::Yes;
+    bool go = false;
+    if (deps_.confirm) {
+      go = deps_.confirm(text);
+    } else {
+      // 요약에 서버의 계정 · 프로파일 이름이 들어간다 — 서식으로 해석하지 않는다(리뷰2 695d MINOR)
+      QMessageBox box(QMessageBox::Warning, QStringLiteral("설정 복원"), text, QMessageBox::Yes | QMessageBox::Cancel, this);
+      box.setTextFormat(Qt::PlainText);
+      box.setDefaultButton(QMessageBox::Cancel);
+      go = box.exec() == QMessageBox::Yes;
+    }
     if (!go) return clearRestoreSecrets();  // 취소 — 남긴 비밀번호를 지운다
   }
   // multipart: file · password · current_password · mode · dry_run(PRD R12 config-restore)
