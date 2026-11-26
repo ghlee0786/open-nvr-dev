@@ -51,7 +51,7 @@ class EventSnapshotTaker {
   std::condition_variable cv_;
   std::deque<nvr::dto::Event> queue_;
   std::map<std::string, int64_t> last_us_;  // 카메라 → 마지막으로 받은 시각
-  bool stop_ = false;
+  bool stop_ = true;  // start 전 · stop 뒤에는 onEvent 가 버린다
   std::thread worker_;
 };
 

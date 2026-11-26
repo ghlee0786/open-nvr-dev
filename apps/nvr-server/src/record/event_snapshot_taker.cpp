@@ -55,7 +55,7 @@ void EventSnapshotTaker::onEvent(const nvr::dto::Event& ev) {
   if (!wanted(ev)) return;
   {
     std::lock_guard lk(mu_);
-    if (queue_.size() >= d_.max_queue) return;
+    if (stop_ || queue_.size() >= d_.max_queue) return;  // 멈춘 뒤(종료 중) 들어온 이벤트는 버린다
     queue_.push_back(ev);
   }
   cv_.notify_one();

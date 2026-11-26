@@ -86,6 +86,9 @@ class OnvifManager {
   void setRecordingFilter(std::function<bool(const std::string& camera_id)> records);
   // 받은 알림(type "onvif.notification")과 camera.event_unavailable. 기본(빈 함수)은 로그만 남긴다.
   void setEventSink(PullPointSubscriber::EventFn sink);
+  // 구독 맞춤 · 모든 PullPoint 구독기를 멈추고(합류) 이벤트 싱크를 뗀다 — 이 뒤로 싱크가 불리지 않는다. 서버 종료 때 싱크가
+  // 잡은 객체(이벤트 스냅샷 받기 등)보다 먼저 부른다(리뷰2 88be M1). 소멸자도 부른다.
+  void stopPullPoints();
   // 카메라 구간 보안(V10): certified(product.profile=certified)면 WS-Security 는 https 에서만 · HTTP Digest 는 SHA-256 만.
   // https 서버 인증서가 신뢰 규칙에 맞지 않으면 identity_state=mismatch · 감사 camera.identity_mismatch(audit 이 있으면).
   // startupCheck 전에 부른다.

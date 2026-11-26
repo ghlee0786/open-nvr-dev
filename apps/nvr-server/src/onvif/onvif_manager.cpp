@@ -64,7 +64,7 @@ json eventsCaps(const json& caps) {
 OnvifManager::OnvifManager(db::Database& db, ISecretBox* secrets, DiscoveryOptions discovery)
     : db_(db), secrets_(secrets), discovery_(std::move(discovery)) {}
 
-OnvifManager::~OnvifManager() {
+void OnvifManager::stopPullPoints() {
   // 구독 맞춤을 먼저 멈춰 새 구독기가 생기지 않게 한 뒤 모두 Unsubscribe 한다.
   reconciler_.request_stop();
   if (reconciler_.joinable()) reconciler_.join();
@@ -74,6 +74,12 @@ OnvifManager::~OnvifManager() {
     subs.swap(subscribers_);
   }
   stopSubscribers(std::move(subs));
+  std::lock_guard lk(pp_mu_);
+  event_sink_ = nullptr;
+}
+
+OnvifManager::~OnvifManager() {
+  stopPullPoints();
   std::map<std::string, std::jthread> workers;
   {
     std::lock_guard lk(mu_);

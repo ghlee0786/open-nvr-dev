@@ -132,3 +132,20 @@ TEST(EventSnapshotTaker, FetchUsesStoredCameraNotEventData) {
   ASSERT_TRUE(t.take(ev));
   EXPECT_EQ(asked, "http://127.0.0.1/stored-snapshot");
 }
+
+// 종료 중 들어온 이벤트(stop 뒤 · start 전)는 버린다 — 작업 스레드가 없는데 큐에 쌓이거나 받기를 시작하지 않는다(리뷰2 88be M1).
+// 서버는 종료 때 OnvifManager::stopPullPoints 로 구독기를 먼저 멈춰 이 객체가 파괴된 뒤에는 싱크가 불리지 않게 한다.
+TEST(EventSnapshotTaker, EventsDuringShutdownAreDropped) {
+  Fixture f;
+  EventSnapshotTaker t(f.deps(0));
+  const auto before = f.event(f.cam);
+  t.onEvent(before);  // start 전
+  t.start();
+  t.stop();
+  const auto after = f.event(f.cam);
+  t.onEvent(after);  // stop 뒤
+  std::this_thread::sleep_for(200ms);
+  EXPECT_FALSE(f.stored(before.id));
+  EXPECT_FALSE(f.stored(after.id));
+  EXPECT_EQ(f.fetches.load(), 0);
+}
