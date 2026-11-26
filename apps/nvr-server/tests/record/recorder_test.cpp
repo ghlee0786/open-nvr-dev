@@ -10,6 +10,7 @@
 #include "nvrcore/time.h"
 #include "nvrstore/recovery.h"
 #include "playback/playback_session.h"
+#include "nvrstore/event_index.h"
 #include "record/recorder.h"
 #include "record_env.h"
 
@@ -445,4 +446,41 @@ TEST(Recorder, WriteFailureWithApprovedModuleClosesTheFileNormally) {
   auto r = store::BlockReader::open(fromUtf8(files[0].path), resolverOf(env));
   EXPECT_TRUE(r->readFileEnd()) << "FILE_END 없이 버렸다";
   EXPECT_EQ(files[0].state, "closed");
+}
+
+// 시작 맞추기에서 파일이 없는 행은 지우지 않는다 — 잠긴 행 · 잠기지 않은 행 모두 행(과 locked)은 남고 타임라인에서만 빠진다.
+// 잠긴 행은 경보(recording.locked_missing). 행은 보존이 기간 뒤 지운다(리뷰 3a64 MAJOR — 전에는 둘 다 지우고 텍스트 로그 수만).
+TEST(Recorder, StartKeepsRowsWhoseFileIsMissingAndAlertsForLockedOnes) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  const int64_t t0 = pastStartUs(600 * kSec, 30 * kSec);
+  {
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+    rec.start();
+    rec.onStreamInfo(cam, 0, h264Params());
+    feed(rec, cam, t0, 5);
+    rec.onChannelDown(cam, 0);
+    feed(rec, cam, t0 + 10 * kSec, 5);
+    rec.stop();
+  }
+  const auto files = env.index->files();
+  ASSERT_EQ(files.size(), 2u);
+  env.sql("UPDATE rec_files SET locked=1 WHERE id=" + std::to_string(files[0].id));
+  for (const auto& f : files) ASSERT_TRUE(fs::remove(fromUtf8(f.path)));
+
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+  rec.start();
+  rec.stop();
+
+  for (const auto& f : files) {
+    const auto row = env.index->fileById(f.id);
+    ASSERT_TRUE(row) << f.id;                                // 행은 남는다
+    EXPECT_TRUE(env.index->segmentsOfFile(f.id).empty());  // 없는 녹화는 타임라인에서 빠진다
+  }
+  EXPECT_EQ(env.index->fileById(files[0].id)->locked, 1);
+  EXPECT_TRUE(env.index->spans(cam, 0, 0, INT64_MAX).empty());
+  store::EventIndex::Query eq;
+  eq.types = {"recording.locked_missing"};
+  EXPECT_EQ(env.index->events().search(eq).first.size(), 1u);
+  EXPECT_EQ(rec.startupRecovery().missing.size(), 2u);
 }

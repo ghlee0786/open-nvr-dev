@@ -332,19 +332,26 @@ void Recorder::recover() {
     std::lock_guard g(recovery_mu_);
     recovery_ = st;
   }
-  nlohmann::json files = nlohmann::json::array();
-  for (const auto& f : st.files)
-    files.push_back({{"file_id", f.file_id}, {"cam", f.camera_id}, {"state", f.state},
-                     {"truncated_bytes", f.truncated_bytes}, {"auth_failed", f.auth_failed}});
-  nvr::log::json({{"level", st.damaged || st.missing_rows ? "warn" : "info"},
-                  {"event", "rec.recover"},
-                  {"indexed", st.indexed},
-                  {"recovered", st.recovered},
-                  {"damaged", st.damaged},
-                  {"key_missing", st.key_missing},
-                  {"missing_rows", st.missing_rows},
-                  {"deletes_finished", st.deletes_finished},
-                  {"files", files}});
+  // 파일이 없는 행(지우지 않고 타임라인에서만 뺐다): 잠긴 행이면 없는 증거 녹화 — 경보(사람이 확인).
+  for (const auto& m : st.missing) {
+    const nlohmann::json detail = {{"camera", m.camera_id}, {"file_id", m.file_id}, {"start_us", m.start_us},
+                                   {"end_us", m.end_us}, {"locked", m.locked}};
+    nvr::log::json({{"level", m.locked ? "critical" : "warn"}, {"event", "rec.file_missing"}, {"detail", detail}});
+    if (!m.locked) continue;
+    try {
+      nvr::dto::Event e;
+      e.id = nvr::Uuid::generate().str();
+      e.camera_id = m.camera_id;
+      e.type = "recording.locked_missing";
+      e.severity = 4;
+      e.start_us = e.end_us = nvr::nowUs();
+      e.source = "recorder";
+      e.data = detail;
+      index_.events().insert(e);
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "error"}, {"event", "rec.file_missing_report_failed"}, {"error", e.what()}});
+    }
+  }
 }
 
 void Recorder::recoverFile(const store::FileRow& f) {
