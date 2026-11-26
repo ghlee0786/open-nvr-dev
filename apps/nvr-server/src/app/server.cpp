@@ -430,7 +430,18 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   routes.tickets = &tickets;
   live::DbLadderSource ladder(*db);
   media::MediaDeps media_deps{auth, perms, hub, *index, keyring, &tickets, &ladder};
+  // REST 를 평문으로 연 개발 빌드(tls.enabled=false)도 Media 는 저장된 인증서로 TLS 로만 연다 — 인증서가 없으면 열지 않는다
+  // (결정 H · PRD 140, 개발 평문은 7080 REST 만).
   media_deps.tls = tls;
+  if (!media_deps.tls && certs.active()) {
+    auto tc = certs.loadActive();
+    tc.allow_tls13 = cfg.tls.allow_tls13;
+    media_deps.tls = nvr::tls::TlsProvider::create(tc);
+  }
+  if (!media_deps.tls)
+    nvr::log::json({{"level", "error"},
+                    {"event", "server.media_needs_tls"},
+                    {"hint", "Media(7081)는 평문으로 열지 않는다 — nvr-server --config <파일> --gen-cert"}});
   media_deps.accept_filter = [&netfilter](const std::string& ip) { return netfilter.admit(ip, "media"); };
   media_deps.audit = &audit;
   media_deps.token_reject_reason = [&auth](const std::string& token_hash) { return auth.tokenRejectReason(token_hash); };

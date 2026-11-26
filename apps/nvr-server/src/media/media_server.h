@@ -41,7 +41,7 @@ struct MediaDeps {
   // 계약 밖 확장 — 없으면 티켓 HELLO 는 unauthorized, tile_px 는 무시(auto=sub)한다.
   ITicketKeys* tickets = nullptr;
   live::ILadderSource* ladder = nullptr;
-  // nullptr 이면 평문 TCP 다 — NVR_INSECURE_DEV 빌드나 allow_plain(시험 전용)이 아니면 start 가 거부한다.
+  // nullptr 이면 평문 TCP 다 — allow_plain(시험 fixture 전용)이 아니면 빌드 종류와 상관없이 start 가 거부한다(결정 H).
   std::shared_ptr<nvr::tls::TlsProvider> tls;
   bool allow_plain = false;
   // HELLO_OK 에 싣는 노드 정보. epoch 가 없으면 0.

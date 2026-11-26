@@ -942,12 +942,12 @@ MediaServer::~MediaServer() { stop(); }
 
 bool MediaServer::start(const std::string& host, uint16_t port) {
   if (impl_->thread.joinable()) return false;
-#ifndef NVR_INSECURE_DEV
+  // 7081 은 개발 빌드(NVR_INSECURE_DEV)에서도 평문으로 열지 않는다 — 개발 평문은 7080 REST 만(결정 H · PRD 140).
+  // allow_plain 은 시험 fixture 전용이다.
   if (!impl_->deps.tls && !impl_->deps.allow_plain) {
     nvr::log::json({{"level", "error"}, {"msg", "Media: TLS 공급자 없이는 열지 않는다"}});
     return false;
   }
-#endif
   try {
     tcp::endpoint ep(asio::ip::make_address(host), port);
     impl_->acceptor.emplace(impl_->io);
