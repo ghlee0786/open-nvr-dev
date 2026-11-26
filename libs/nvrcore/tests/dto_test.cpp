@@ -162,7 +162,9 @@ TEST(Dto, LoginResponseRoundTrip) {
   r.must_change_password = true;
   r.session = {"mgmt", 600, "screen"};
   r.password_expired = true;
+  r.site.name = "관제센터 A";
   json j = r;
+  EXPECT_EQ(j["site"], json({{"name", "관제센터 A"}}));
   EXPECT_EQ(j["cluster"]["nodes"][1]["role"], "standby");
   EXPECT_EQ(j["user"]["username"], "admin");
   EXPECT_FALSE(j["user"].contains("password"));
@@ -173,6 +175,10 @@ TEST(Dto, LoginResponseRoundTrip) {
   EXPECT_EQ(json(back), j);
   EXPECT_TRUE(back.must_change_password);
   EXPECT_EQ(back.cluster.nodes[0].media, "tcp://127.0.0.1:7081");
+  EXPECT_EQ(back.site.name, "관제센터 A");
+  // site 가 없는 옛 서버 응답도 읽는다(이름은 빈 문자열)
+  j.erase("site");
+  EXPECT_EQ(j.get<dto::LoginResponse>().site.name, "");
 }
 
 TEST(Dto, OtherTypesAndErrorJson) {
