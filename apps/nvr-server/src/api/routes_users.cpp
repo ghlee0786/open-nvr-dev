@@ -185,7 +185,8 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
     sendJson(res, 200, out);
   });
 
-  // 준 키(cameras · hotspots)만 통째로 바꾼다. 하나라도 틀리면 저장하지 않고 400.
+  // 준 키(cameras · hotspots)만 통째로 바꾼다 — cameras 는 요청자가 볼 수 있는 카메라 몫만(못 보는 카메라의 부채꼴은
+  // 그대로 두고, 못 보는 카메라를 주면 없는 카메라와 같은 400 · 응답도 요청자 몫만). 하나라도 틀리면 저장하지 않고 400.
   api.route("PUT", "/api/v1/maps/:id", "camera.manage", [&d](const Request& req, Response& res, const auth::Principal& p) {
     const std::string id = req.path_params.at("id");
     db::RegionRepo regions(*d.db);
@@ -199,13 +200,17 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
     auto old = d.db->query("SELECT cameras, hotspots FROM maps WHERE id=?", {id});
     json cams = old.empty() ? json::array() : json::parse(old[0]["cameras"].get<std::string>(), nullptr, false);
     json spots = old.empty() ? json::array() : json::parse(old[0]["hotspots"].get<std::string>(), nullptr, false);
+    auto visible = [&](const std::string& cam) { return d.perms->cameraPerms(p, cam) != 0; };
     if (auto it = in.find("cameras"); it != in.end()) {
       if (!it->is_array() || it->size() > 1000) return sendError(res, 400, "bad_request", "cameras 는 1000개까지의 배열이다");
       std::set<std::string> seen;
-      cams = json::array();
+      json kept = json::array();
+      for (const auto& c : cams)
+        if (c.is_object() && !visible(c.value("camera", ""))) kept.push_back(c);
+      cams = std::move(kept);
       for (const auto& c : *it) {
         const std::string cam = c.is_object() ? c.value("camera", "") : "";
-        if (cam.empty() || !db::CameraRepo(*d.db).get(cam) || !seen.insert(cam).second)
+        if (cam.empty() || !db::CameraRepo(*d.db).get(cam) || !visible(cam) || !seen.insert(cam).second)
           return sendError(res, 400, "bad_request", "cameras[].camera 는 있는 카메라 id 이고 한 번씩이다");
         const auto dir = num(c, "dir_deg", 0), fov = num(c, "fov_deg", 60), range = num(c, "range", 0.12);
         if (!dir || !fov || !range || *dir < -360 || *dir > 360 || *fov < 1 || *fov > 360 || *range < 0.01 || *range > 1)
@@ -229,8 +234,11 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
     }
     const int64_t now = nvr::nowUs();
     d.db->upsert("maps", {{"id", id}, {"cameras", cams.dump()}, {"hotspots", spots.dump()}, {"updated_us", now}});
-    record(d, req, p, "map.update", id, {}, {{"cameras", cams.size()}, {"hotspots", spots.size()}});
-    sendJson(res, 200, {{"id", id}, {"cameras", cams}, {"hotspots", spots}, {"updated_us", now}});
+    json mine = json::array();
+    for (const auto& c : cams)
+      if (c.is_object() && visible(c.value("camera", ""))) mine.push_back(c);
+    record(d, req, p, "map.update", id, {}, {{"cameras", mine.size()}, {"hotspots", spots.size()}});
+    sendJson(res, 200, {{"id", id}, {"cameras", mine}, {"hotspots", spots}, {"updated_us", now}});
   });
 
   // ---- regions ----
