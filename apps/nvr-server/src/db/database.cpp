@@ -21,7 +21,7 @@ namespace {
 const std::vector<std::string> kReplicated = {
     "cameras",  "regions",      "groups",        "group_members",   "users",          "roles",
     "user_roles", "layouts",    "event_targets", "settings",        "password_history", "sessions",
-    "user_lockout", "epoch_history", "repl_conflicts"};
+    "user_lockout", "epoch_history", "repl_conflicts", "maps"};
 
 // PK 가 없는 복제 표의 복제 키 — password_history 는 (user_id, created_us)(색인 password_history_user).
 const std::map<std::string, std::vector<std::string>> kKeyOverride = {{"password_history", {"user_id", "created_us"}}};
