@@ -730,6 +730,61 @@ TEST_F(ClusterTest, ManualSwitchover) {
 }
 
 // 전환이 도중에 실패하면 A 는 같은 epoch 로 되돌아가지 않고 standby 로 남는다(R7.2).
+// S14c 유지보수 모드(PRD R7.9): Active 가 받아 하트비트로 그 Standby 에 알린다. 켜진 동안 그 노드는 자동 승격하지 않고
+// (Active 가 죽어도), 그 노드로의 수동 전환은 409. 끄기는 유지보수 노드 자신도 받는다 — 끄면 정상 획득으로 오른다.
+TEST_F(ClusterTest, MaintenanceStopsAutoPromotionUntilEndedOnThatNode) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  const std::string token = login(a_);
+  ASSERT_FALSE(token.empty());
+  httplib::Headers bearer{{"Authorization", "Bearer " + token}};
+  ASSERT_TRUE(waitFor([&] { return a_.cluster->status()["peers"][0]["state"] == "standby"; }));
+  auto maint = [&](uint16_t port, const httplib::Headers& h, const json& body) {
+    return call(port, "POST", "/api/v1/cluster/maintenance", h, body.dump());
+  };
+
+  EXPECT_EQ(maint(a_.port, {}, {{"enable", true}, {"node", "node-b"}, {"reason", "점검"}}).status, 401);
+  EXPECT_EQ(maint(a_.port, bearer, {{"enable", true}, {"node", "node-b"}, {"reason", "  "}}).status, 400);  // 사유 필수
+  EXPECT_EQ(maint(a_.port, bearer, {{"enable", true}, {"node", "node-a"}, {"reason", "점검"}}).status, 400);  // 자기
+  EXPECT_EQ(maint(a_.port, bearer, {{"enable", true}, {"node", "node-x"}, {"reason", "점검"}}).status, 400);  // 모르는 노드
+  EXPECT_FALSE(a_.audited("cluster.maintenance"));
+
+  auto on = maint(a_.port, bearer, {{"enable", true}, {"node", "node-b"}, {"reason", "디스크 교체"}});
+  ASSERT_EQ(on.status, 200) << on.body.dump();
+  EXPECT_EQ(on.body["role"], "active");  // 응답은 새 status
+  EXPECT_EQ(on.body["maintenance"]["node"], "node-b");
+  EXPECT_EQ(on.body["maintenance"]["reason"], "디스크 교체");
+  EXPECT_TRUE(a_.audited("cluster.maintenance"));
+  // 이미 켜져 있으면 다른 노드는 못 켠다 · 켜기는 Active 만
+  EXPECT_EQ(maint(a_.port, bearer, {{"enable", true}, {"node", "node-b"}, {"reason", "또"}}).status, 409);
+
+  // B 가 하트비트로 안다 — 자기 status 에도 보이고 승격 불가
+  ASSERT_TRUE(waitFor([&] { return b_.cluster->status().contains("maintenance"); }));
+  EXPECT_EQ(b_.cluster->status()["maintenance"]["node"], "node-b");
+  EXPECT_FALSE(b_.cluster->status()["can_promote"].get<bool>());
+  ASSERT_TRUE(waitFor([&] { return a_.cluster->status()["peers"][0].contains("can_promote"); }));
+  EXPECT_FALSE(a_.cluster->status()["peers"][0]["can_promote"].get<bool>());
+  EXPECT_EQ(call(a_.port, "POST", "/api/v1/cluster/switchover", bearer).status, 409);  // 먼저 끝낸다
+  EXPECT_EQ(a_.state(), State::Active);
+
+  // Active 가 죽어도 B 는 오르지 않는다(임대 L + Δ 가 끝나고 실패가 쌓인 뒤에도)
+  a_.down();
+  ASSERT_TRUE(waitFor([&] { return b_.cluster->status()["fail_count"].get<int>() >= 3; }));
+  EXPECT_TRUE(holdsFor([&] { return !b_.active(); }, std::chrono::milliseconds((kLeaseMs + kGraceMs) * 2)));
+  EXPECT_EQ(b_.promoted, 0);
+
+  // 남은 노드 자신이 끝낸다(Active 가 없을 때 자동 승격을 되살리는 길) — 그 뒤 정상 획득으로 오른다
+  const std::string tb = login(b_);
+  ASSERT_FALSE(tb.empty());
+  httplib::Headers bearer_b{{"Authorization", "Bearer " + tb}};
+  EXPECT_EQ(maint(b_.port, bearer_b, {{"enable", true}, {"node", "node-a"}, {"reason", "x"}}).status, 409);  // 켜기는 Active 만
+  auto off = maint(b_.port, bearer_b, {{"enable", false}, {"node", "node-b"}, {"reason", "교체 끝"}});
+  ASSERT_EQ(off.status, 200) << off.body.dump();
+  EXPECT_FALSE(off.body.contains("maintenance"));
+  EXPECT_TRUE(b_.audited("cluster.maintenance"));
+  ASSERT_TRUE(waitFor([&] { return b_.active(); }));
+  EXPECT_EQ(b_.cluster->epoch(), 2);
+}
+
 TEST_F(ClusterTest, FailedSwitchoverLeavesStandbyAndNeverReturnsToSameEpoch) {
   ASSERT_NO_FATAL_FAILURE(makeNodes());
   std::string token = login(a_);
