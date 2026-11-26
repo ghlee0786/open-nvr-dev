@@ -44,6 +44,9 @@ class SelfTestRegistry {
   nlohmann::json run(const std::string& trigger, const Actor& actor = {});
   // 마지막 결과(아직 없으면 null)
   nlohmann::json last() const;
+  // 화면이 열릴 때 읽는 결과(GET /system/selftest): {last, startup, daily, manual} — 계기마다 마지막 결과, 없으면 null.
+  // 읽기만 한다(항목을 돌리지 않고 감사도 없다).
+  nlohmann::json results() const;
 
   // 실패 항목이 있는 결과로 부른다(run 을 부른 스레드, 감사를 남긴 뒤). start 전에 정한다.
   std::function<void(const nlohmann::json& report)> on_failure;
@@ -59,6 +62,7 @@ class SelfTestRegistry {
   mutable std::mutex mu_;  // providers_ · last_
   std::vector<std::shared_ptr<SelfTestProvider>> providers_;  // run 이 사본을 쥐고 돈다(도는 중에 바꿔도 된다)
   nlohmann::json last_;
+  nlohmann::json by_trigger_ = nlohmann::json::object();  // trigger → 그 계기의 마지막 결과
   std::mutex run_mu_;  // run 을 하나씩
 
   std::mutex stop_mu_;
