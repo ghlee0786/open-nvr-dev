@@ -72,6 +72,16 @@ TEST_F(OplogTest, ReplicatedTablesFollowPrdList) {
   for (const auto& n : c) EXPECT_TRUE(has(t, n)) << n;  // 설정 표는 모두 복제 대상
 }
 
+// user_lockout 복제(판 0511 부터)는 0202 의 locked_at_us 열을 전제한다 — 0511 을 가진 실행 파일에는 0202 가 반드시 있다
+// (0202 는 0511 보다 먼저 main 에 들어갔다). 판 510 노드는 user_lockout 을 복제하지 않으므로 0202 유무가 섞여도 무관.
+TEST_F(OplogTest, ReplicatedUserLockoutHasLockedAtColumn) {
+  EXPECT_EQ(db_->query("SELECT COUNT(*) AS n FROM pragma_table_info('user_lockout') WHERE name='locked_at_us'")[0]["n"], 1);
+  db_->upsert("user_lockout", {{"user_id", "u1"}, {"failed_count", 5}, {"locked_until_us", 9}, {"locked_at_us", 7}});
+  const auto e = last();
+  EXPECT_EQ(e.row["locked_at_us"], 7);
+  EXPECT_EQ(e.cls, "security");
+}
+
 TEST_F(OplogTest, PasswordHistoryReplicatesByUserAndTime) {
   db_->upsert("password_history", {{"user_id", "u1"}, {"hash", "h"}, {"created_us", 42}});
   const auto e = last();
