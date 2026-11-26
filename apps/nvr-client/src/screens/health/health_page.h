@@ -94,6 +94,8 @@ class HealthPage : public QWidget {
   // [지금 실행](S18-05 서버 자체시험, V8 · R21.7) — POST /api/v1/system/selftest → 통과 · 실패 n/m · 시각, 항목별 사유는 툴팁.
   //   system.config 또는 audit.view 가 없으면 아무것도 하지 않는다(줄도 보이지 않는다).
   void runServerSelftest();
+  // 세션이 바뀔 때(로그아웃 · 로그인) — 줄 보임을 지금 권한으로 다시 정하고 앞 결과(글 · 툴팁)를 비운다. 걸린 요청의 응답은 버린다.
+  void resetServerSelftest();
   QString reinitState() const { return reinit_state_; }
   // openNtp · closeNtp(S18-04 확인 줄)
   void setNtpOpen(bool open);
@@ -245,6 +247,7 @@ class HealthPage : public QWidget {
   QLabel* server_selftest_name_ = nullptr;
   StatusText* server_selftest_ = nullptr;
   QPushButton* server_selftest_run_ = nullptr;
+  quint64 selftest_gen_ = 0;
   QLabel* decoder_;
   QLabel* gpu_;
   QLabel* render_;
