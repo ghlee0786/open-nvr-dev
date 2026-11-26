@@ -625,16 +625,26 @@ TEST_F(SseTest, AlarmRestClaimResolveEscalateWithMemoAndAudit) {
   EXPECT_EQ(call("GET", "/api/v1/alarms?state=resolved,false_alarm", u.token).body["items"].size(), 1u);
 
   ASSERT_TRUE(sse.waitFor("alarm", [](const SseEvent& s) { return s.data["state"] == "false_alarm"; })) << sse.raw();
+  // 이 틀은 옛 감사 표(legacy)라 detail 이 {result, reason, detail} 로 감싸져 온다 — 감싼 것이면 그 안을 꺼낸다
+  auto inner = [](const json& row) {
+    const json& d = row["detail"];
+    return d.is_object() && d.contains("detail") && d.contains("reason") ? d["detail"] : d;
+  };
+  auto reasonOf = [](const json& row) {
+    const json& d = row["detail"];
+    return d.is_object() && d.contains("reason") && d.contains("detail") ? d["reason"] : row["reason"];
+  };
   auth::AuditQuery q;
   q.action = "alarm.claim";
   const auto claims = audit_->list(q);
   ASSERT_EQ(claims.size(), 2u);
-  // 이 틀은 옛 감사 표(legacy — detail 에 result · reason · detail 을 감싸 싣는다)라 본문에 들었는지로 본다
-  EXPECT_NE(claims[0].dump().find("\"from_owner\":\"guard\""), std::string::npos) << claims[0].dump();  // 새것부터
+  EXPECT_EQ(inner(claims[0])["from_owner"], "guard") << claims[0].dump();  // 새것부터
+  EXPECT_FALSE(inner(claims[1]).contains("from_owner")) << claims[1].dump();  // 처음 claim 은 담당 없음에서
   q.action = "alarm.resolve";
   const auto res = audit_->list(q);
   ASSERT_EQ(res.size(), 1u);
-  EXPECT_NE(res[0].dump().find("바람에 흔들림"), std::string::npos) << res[0].dump();
+  EXPECT_EQ(reasonOf(res[0]), "바람에 흔들림") << res[0].dump();
+  EXPECT_EQ(inner(res[0])["result"], "false_alarm") << res[0].dump();
   q.action = "alarm.escalate";
   EXPECT_EQ(audit_->list(q).size(), 1u);
   ctx_.alarms = nullptr;
