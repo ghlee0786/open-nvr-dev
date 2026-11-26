@@ -53,6 +53,11 @@ struct Action {
   bool operator==(const Action& o) const = default;
 };
 QStringList actionTypes();
+// 서버가 실행하는 트리거 · 동작(PRD R12.2 지원 목록 — E1 · E2). 밖의 것은 서버가 저장을 400 으로 거절한다(E3 에서 넓힌다)
+bool ruleTriggerSupported(const QString& type);
+bool ruleActionSupported(const QString& type);
+// 서버 400 「아직 실행하지 않는 트리거|동작: <type> (지원: …)」 → 항목 이름과 지금 쓸 수 있는 것을 담은 사람 글. 다른 글이면 빈 값
+QString ruleRejectionText(const QString& server_message);
 QString actionLabel(const QString& type);  // 종류 이름 "알람 콘솔" …(고르기 · 접근 이름)
 QStringList notifyChannels();               // mail · sms · mail_sms
 QString channelLabel(const QString& channel);  // 메일 · SMS · 메일 · SMS

@@ -21,6 +21,7 @@
 #include <QScrollArea>
 #include <QShortcut>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QTimeEdit>
 #include <QTimeZone>
 #include <QVBoxLayout>
@@ -245,6 +246,8 @@ QString failText(const net::ApiResult& r, const QString& endpoint) {
   if (r.error.http_status == 0) return QStringLiteral("서버 응답 없음");
   if (r.error.http_status == 403) return QStringLiteral("권한 없음 · event.rule.manage 필요");
   if (r.error.http_status == 409) return QStringLiteral("다른 관리자와 충돌 · 다시 불러온 뒤 저장");
+  if (r.error.http_status == 400)
+    if (QString t = ruleRejectionText(r.error.message); !t.isEmpty()) return t;
   return r.error.message.isEmpty() ? QStringLiteral("HTTP %1").arg(r.error.http_status) : r.error.message;
 }
 
@@ -254,6 +257,22 @@ QString priorityIcon(int p) {
 }
 QString priorityTone(int p) { return p >= kPriorityCritical ? QStringLiteral("rect") : p == kPriorityHigh ? QStringLiteral("evt") : QStringLiteral("ac"); }
 QString priorityWord(int p) { return p >= kPriorityCritical ? QStringLiteral("심각") : p == kPriorityHigh ? QStringLiteral("높음") : QStringLiteral("보통"); }
+
+// 서버가 아직 실행하지 않는 항목 — 고르기에서 흐리게(고를 수 없음) · 까닭은 풍선말. 처음 보이는 항목은 고를 수 있는 것으로
+void dimUnsupported(QComboBox* pick, const std::function<bool(const QString&)>& supported) {
+  auto* model = qobject_cast<QStandardItemModel*>(pick->model());
+  int first = -1;
+  for (int i = 0; i < pick->count(); ++i) {
+    if (supported(pick->itemData(i).toString())) {
+      if (first < 0) first = i;
+      continue;
+    }
+    if (model)
+      if (QStandardItem* it = model->item(i)) it->setEnabled(false);
+    pick->setItemData(i, QStringLiteral("서버가 아직 실행하지 않습니다 — 지원 목록(R12.2)에 들면 고를 수 있습니다"), Qt::ToolTipRole);
+  }
+  if (first >= 0) pick->setCurrentIndex(first);
+}
 
 bool actionHasParams(const QString& type) {
   return type != QLatin1String("alarm") && type != QLatin1String("layout") && type != QLatin1String("audit");
@@ -915,6 +934,7 @@ QWidget* RulesPage::buildActionCard(QWidget* parent) {
     edited();
   });
   for (const QString& t : actionTypes()) action_picker_.pick->addItem(actionLabel(t), t);
+  dimUnsupported(action_picker_.pick, ruleActionSupported);
   body->addWidget(action_picker_.add, 0, Qt::AlignLeft);
   body->addWidget(action_picker_.box);
   body->addStretch(1);
@@ -1497,6 +1517,7 @@ void RulesPage::fillTriggers() {
   for (const TriggerKind& k : triggerCatalog())
     if (!draft_.triggers.contains(k.type))
       trigger_picker_.pick->addItem(QStringLiteral("%1 · %2").arg(k.label, k.camera() ? QStringLiteral("카메라") : QStringLiteral("서버")), k.type);
+  dimUnsupported(trigger_picker_.pick, ruleTriggerSupported);
   closePicker(trigger_picker_);
   refreshState();
 }
