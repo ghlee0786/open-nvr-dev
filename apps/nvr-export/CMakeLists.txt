@@ -1,4 +1,5 @@
-# nvr-export — .nvb 복호화 → MP4 리먹스(FFmpeg, 재인코딩 없음) · 무결성 보고(계약 11)
+# nvr-export — .nvb 복호화 → MP4 리먹스(FFmpeg, 재인코딩 없음 — libs/nvrexport 의 nvrexport_mux) · 무결성 보고(계약 11) ·
+#   서버 내보내기 하위 프로세스 --mux-stdio(NVMX/1, R22.5)
 nvr_import_ffmpeg()
 if(NOT NVR_FFMPEG_DIR OR NOT TARGET FFmpeg::avformat)
   message(FATAL_ERROR "nvr-export: FFmpeg 를 찾지 못했다(NVR_FFMPEG_DIR 이 비어 있다). "
@@ -7,7 +8,7 @@ if(NOT NVR_FFMPEG_DIR OR NOT TARGET FFmpeg::avformat)
 endif()
 
 add_executable(nvr-export src/main.cpp)
-target_link_libraries(nvr-export PRIVATE nvrstore nvrcore kcrypto FFmpeg::avformat FFmpeg::avcodec FFmpeg::avutil)
+target_link_libraries(nvr-export PRIVATE nvrexport_mux nvrstore nvrcore kcrypto)
 # 실행 파일만 복사해 가도 돌도록 FFmpeg DLL 을 옆에 둔다. avcodec DLL 은 swresample DLL 을 불러오지만
 # 가져온 대상에는 그 의존이 없어 TARGET_RUNTIME_DLLS 에 빠지므로 따로 더한다.
 add_custom_command(TARGET nvr-export POST_BUILD

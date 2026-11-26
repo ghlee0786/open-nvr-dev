@@ -3,6 +3,7 @@
 // 검증 판정별 종료 코드(변조 · 평문 다운그레이드 · 가운데 삭제 · 끝 절단 · 앵커 · 복구 · DEK 파기).
 #include <gtest/gtest.h>
 
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -11,6 +12,9 @@
 #include <string>
 #include <tuple>
 #include <vector>
+#ifndef _WIN32
+#include <sys/wait.h>  // WIFEXITED(--mux-stdio 시험의 std::system)
+#endif
 
 #include <kcrypto/kcrypto.h>
 #include <nlohmann/json.hpp>
@@ -20,6 +24,7 @@
 #include "nvrcore/encoding.h"
 #include "nvrcore/nal.h"
 #include "nvrcore/time.h"
+#include "nvrexport/mux_protocol.h"
 #include "nvrstore/block.h"
 #include "nvrstore/keys.h"
 #include "nvrstore/recovery.h"
@@ -624,6 +629,123 @@ TEST_F(ExportTest, DataDirComesFromEditionAndOtherEditionIsRejected) {
   }
   EXPECT_EQ(runExport({"verify", "--data-dir", utf8Path(other.defaultDataDir("a")), nvb}, log(), env), 1);
   EXPECT_NE(readText(log()).find(ed.isDev() ? "설치판 폴더" : "개발 판 데이터"), std::string::npos) << readText(log());
+}
+
+// ── --mux-stdio(서버 내보내기 하위 프로세스, R22.5 · E3-4b) ──────────────────────────────
+
+// frames[from, to) 를 NVMX/1 BEGIN_FILE … END_FILE 하나로. shift_us 만큼 시각을 민다.
+void nvmxFile(nvr::exports::nvmx::Writer& w, int n, const std::string& name, const std::vector<nvr::Frame>& frames,
+              size_t from, size_t to, int64_t shift_us) {
+  nvr::exports::nvmx::BeginFile b;
+  b.n = n;
+  b.name = name;
+  b.codec = frames.front().codec;
+  b.creation_time_us = frames[from].ts_us + shift_us;
+  b.camera = "Cam 1";
+  b.subtitles = true;
+  b.watermark = "subtitle";
+  b.watermark_text = "exported-by-tester";
+  b.tz_offset_min = 9 * 60;
+  w.beginFile(b);
+  for (size_t i = from; i < to; ++i) {
+    nvr::exports::ExportFrame f;
+    f.ts_us = frames[i].ts_us + shift_us;
+    f.key = frames[i].key;
+    f.annexb = frames[i].data;
+    w.frame(f);
+  }
+  w.endFile();
+}
+
+// 표준 입력 · 출력을 파일로 돌려 nvr-export --mux-stdio 를 돌린다(시험 도우미 Process 는 표준 입력을 받지 않는다).
+int runMuxStdio(const fs::path& in, const fs::path& out_dir, const fs::path& stdout_file) {
+  const std::string cmd = "\"\"" + utf8Path(fs::path(NVR_EXPORT_EXE)) + "\" --mux-stdio --out-dir \"" + utf8Path(out_dir) +
+                          "\" < \"" + utf8Path(in) + "\" > \"" + utf8Path(stdout_file) + "\"\"";
+#ifdef _WIN32
+  return std::system(cmd.c_str());
+#else
+  const int st = std::system(cmd.substr(1, cmd.size() - 2).c_str());
+  return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+#endif
+}
+
+struct MuxedMp4 {
+  int streams = 0;
+  AVCodecID subtitle = AV_CODEC_ID_NONE;
+  std::string creation_time, comment;
+  int video_packets = 0;
+};
+
+MuxedMp4 inspect(const fs::path& path) {
+  MuxedMp4 m;
+  AVFormatContext* ic = nullptr;
+  if (avformat_open_input(&ic, utf8Path(path).c_str(), nullptr, nullptr) < 0) {
+    ADD_FAILURE() << "mp4 를 열 수 없다: " << utf8Path(path);
+    return m;
+  }
+  avformat_find_stream_info(ic, nullptr);
+  m.streams = static_cast<int>(ic->nb_streams);
+  int video = -1;
+  for (unsigned i = 0; i < ic->nb_streams; ++i) {
+    const AVCodecParameters* par = ic->streams[i]->codecpar;
+    if (par->codec_type == AVMEDIA_TYPE_VIDEO) video = static_cast<int>(i);
+    if (par->codec_type == AVMEDIA_TYPE_SUBTITLE) m.subtitle = par->codec_id;
+  }
+  if (const AVDictionaryEntry* e = av_dict_get(ic->metadata, "creation_time", nullptr, 0)) m.creation_time = e->value;
+  if (const AVDictionaryEntry* e = av_dict_get(ic->metadata, "comment", nullptr, 0)) m.comment = e->value;
+  AVPacket* pkt = av_packet_alloc();
+  while (av_read_frame(ic, pkt) >= 0) {
+    if (pkt->stream_index == video) ++m.video_packets;
+    av_packet_unref(pkt);
+  }
+  av_packet_free(&pkt);
+  avformat_close_input(&ic);
+  return m;
+}
+
+// NVMX 로 프레임 두 묶음(3초 공백) → mp4 두 개 · 자막 트랙(mov_text) · creation_time · 워터마크 comment · file_done 두 줄
+TEST_F(ExportTest, MuxStdioWritesOneMp4PerFile) {
+  const auto frames = toFrames(Codec::H264, encodeRaw(Codec::H264));
+  ASSERT_EQ(frames.size(), size_t(kFrames));
+  Bytes in;
+  {
+    nvr::exports::nvmx::Writer w([&](std::span<const uint8_t> b) { in.insert(in.end(), b.begin(), b.end()); });
+    nvmxFile(w, 0, "Cam 1_a.mp4", frames, 0, 60, 0);
+    nvmxFile(w, 1, "Cam 1_b.mp4", frames, 60, 90, 3'000'000);  // 프레임 60 은 키프레임(GOP 30)
+    w.end();
+  }
+  const fs::path dir = tmp_.path() / "exports";
+  fs::create_directories(dir);
+  writeBytes(tmp_.path() / "in.nvmx", in);
+  ASSERT_EQ(runMuxStdio(tmp_.path() / "in.nvmx", dir, tmp_.path() / "stdout.txt"), 0);
+
+  EXPECT_EQ(readText(tmp_.path() / "stdout.txt"),
+            "file_done {\"n\":0,\"name\":\"Cam 1_a.mp4\"}\nfile_done {\"n\":1,\"name\":\"Cam 1_b.mp4\"}\n");
+  const MuxedMp4 a = inspect(dir / "Cam 1_a.mp4"), b = inspect(dir / "Cam 1_b.mp4");
+  EXPECT_EQ(a.streams, 2);
+  EXPECT_EQ(a.subtitle, AV_CODEC_ID_MOV_TEXT);
+  EXPECT_EQ(a.video_packets, 60);
+  EXPECT_EQ(b.video_packets, 30);
+  EXPECT_EQ(a.creation_time.substr(0, 19), nvr::isoUtc(frames[0].ts_us).substr(0, 19));
+  EXPECT_EQ(b.creation_time.substr(0, 19), nvr::isoUtc(frames[60].ts_us + 3'000'000).substr(0, 19));
+  EXPECT_EQ(a.comment, "exported-by-tester");
+}
+
+// 잘린 입력(END 없이 끝남) → 종료 1, 이번에 만든 파일은 끝낸 것까지 모두 지운다
+TEST_F(ExportTest, MuxStdioTruncatedInputFailsAndRemovesFiles) {
+  const auto frames = toFrames(Codec::H264, encodeRaw(Codec::H264));
+  Bytes in;
+  {
+    nvr::exports::nvmx::Writer w([&](std::span<const uint8_t> b) { in.insert(in.end(), b.begin(), b.end()); });
+    nvmxFile(w, 0, "first.mp4", frames, 0, 30, 0);
+    nvmxFile(w, 1, "second.mp4", frames, 30, 90, 0);
+  }
+  in.resize(in.size() - 100);  // 둘째 파일 가운데서 끊김
+  const fs::path dir = tmp_.path() / "exports";
+  fs::create_directories(dir);
+  writeBytes(tmp_.path() / "in.nvmx", in);
+  EXPECT_EQ(runMuxStdio(tmp_.path() / "in.nvmx", dir, tmp_.path() / "stdout.txt"), 1);
+  EXPECT_TRUE(fs::is_empty(dir)) << "남은 파일이 있다";
 }
 
 }  // namespace
