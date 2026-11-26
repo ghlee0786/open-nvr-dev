@@ -34,6 +34,8 @@ BeginFile parseBegin(const std::vector<uint8_t>& payload) {
   BeginFile b;
   b.n = field("n", integer).get<int>();
   b.name = field("name", string).get<std::string>();
+  // 출력 폴더 밖을 가리키는 이름은 받지 않는다(PRD R22.5 NVMX/1 표).
+  if (!safeFileName(b.name)) throw ProtocolError("BEGIN_FILE 의 name 이 파일 이름이 아니다(경로 · 드라이브 · .. · 제어 문자)");
   const auto codec = field("codec", string).get<std::string>();
   b.codec = nvr::codecFromName(codec);
   if (b.codec != nvr::Codec::H264 && b.codec != nvr::Codec::H265)
@@ -78,6 +80,7 @@ void Writer::message(MsgType type, std::span<const uint8_t> payload) {
 
 void Writer::beginFile(const BeginFile& b) {
   if (in_file_ || ended_) throw ProtocolError("BEGIN_FILE 순서가 틀리다");
+  if (!safeFileName(b.name)) throw ProtocolError("BEGIN_FILE 의 name 이 파일 이름이 아니다(경로 · 드라이브 · .. · 제어 문자)");
   const nlohmann::json j{{"n", b.n},
                          {"name", b.name},
                          {"codec", nvr::codecName(b.codec)},

@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 #include "nvrexport/mux_protocol.h"
 
 using namespace nvr::exports;
@@ -107,6 +109,23 @@ TEST(NvmxProtocol, BrokenLengthOrderAndTrailingBytesAreErrors) {
   expectError(trailing, 1);  // END 뒤 바이트
   Bytes end_with_payload = raw(0, 1, {0});
   expectError(end_with_payload, 1);  // END 의 payload 는 비어야 한다
+  // BEGIN_FILE 의 name 이 출력 폴더 밖을 가리킨다(리뷰 e56c MAJOR — 카메라 이름이 자식의 파일 경로가 된다) — 읽기 · 쓰기 둘 다 거절
+  for (const char* name : {"../x.mp4", "..\\x.mp4", "a/b.mp4", "a\\b.mp4", "C:x.mp4", "D:\\x.mp4"}) {
+    const std::string evil = nlohmann::json{{"n", 1},
+                                            {"name", name},
+                                            {"codec", "h264"},
+                                            {"creation_time_us", 0},
+                                            {"camera", "c"},
+                                            {"subtitles", true},
+                                            {"watermark", "none"},
+                                            {"watermark_text", ""},
+                                            {"tz_offset_min", 0}}
+                                 .dump();
+    expectError(raw(1, static_cast<uint32_t>(evil.size()), Bytes(evil.begin(), evil.end())), 1);
+    Bytes out;
+    auto w = writerTo(out);
+    EXPECT_THROW(w.beginFile(begin(1, name)), ProtocolError) << name;
+  }
 }
 
 TEST(NvmxProtocol, MessagesOver16MiBAreRejected) {
