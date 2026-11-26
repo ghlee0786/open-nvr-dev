@@ -684,11 +684,26 @@ QStringList queryParts(const Query& q) {
     case Tab::Destroy: category = QStringLiteral("retention"); break;
   }
   if (!category.isEmpty()) parts << QStringLiteral("category=") + category;
+  // V4 · R8.12 — 결과(쉼표 OR) · 조건 결합 · 정렬. 비면 서버 기본
+  if (!q.results.isEmpty()) parts << QStringLiteral("result=") + q.results.join(QLatin1Char(','));
+  if (!q.match.isEmpty()) parts << QStringLiteral("match=") + q.match;
+  if (!q.sort.isEmpty()) parts << QStringLiteral("sort=") + q.sort;
+  if (!q.order.isEmpty()) parts << QStringLiteral("order=") + q.order;
   return parts;
 }
 }  // namespace
 
-QString sortKeyOf(Tab, int) { return {}; }  // V4 시험 먼저 — 고침에서 채운다
+QString sortKeyOf(Tab tab, int column) {
+  if (tab != Tab::Log) return {};  // 대장 탭은 여러 행을 묶어 보이므로 서버 정렬을 쓰지 않는다
+  switch (column) {  // 시각 · 사용자 · 위치 · 분류 · 행위 · 대상 · 결과 · 사유
+    case 0: return QStringLiteral("ts");
+    case 1: return QStringLiteral("user");
+    case 2: return QStringLiteral("category");
+    case 3: return QStringLiteral("action");
+    case 5: return QStringLiteral("result");
+    default: return {};
+  }
+}
 
 QString queryPath(const Query& q) {
   QStringList parts = queryParts(q);
