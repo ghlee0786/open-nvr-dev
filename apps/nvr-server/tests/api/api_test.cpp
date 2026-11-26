@@ -232,6 +232,37 @@ TEST_F(ApiTest, UserListCarriesLoginLockAndOpenSessions) {
   EXPECT_TRUE(db_->query("SELECT 1 FROM user_lockout WHERE user_id=?", {kim_id}).empty());
 }
 
+// S12 세션 강제 종료(사유 필수 · 감사 session.revoke) — 끊긴 세션의 토큰은 401. 다른 사용자의 세션 id 는 404.
+// 열린 영상 스트림 목록(media-streams)은 Media 가 없는 이 구성에서 빈 목록 · 세션 키 없음.
+TEST_F(ApiTest, ManagerEndsUserSessionWithReasonAndAudit) {
+  const std::string kim_token = userWithRoles("kim2", {"role-monitor"});
+  ASSERT_FALSE(kim_token.empty());
+  std::string kim_id;
+  for (const auto& u : call("GET", "/api/v1/users", admin_).body)
+    if (u.value("username", "") == "kim2") kim_id = u["id"];
+  ASSERT_FALSE(kim_id.empty());
+  const auto ss = call("GET", "/api/v1/users/" + kim_id + "/sessions", admin_).body["sessions"];
+  ASSERT_EQ(ss.size(), 1u);
+  const std::string sid = ss[0]["session_id"];
+
+  EXPECT_EQ(call("POST", "/api/v1/users/" + kim_id + "/sessions/" + sid + "/end", admin_, json::object()).status, 400);
+  EXPECT_EQ(call("POST", "/api/v1/users/" + kim_id + "/sessions/" + sid + "/end", kim_token, {{"reason", "x"}}).status, 403);
+  EXPECT_EQ(call("POST", "/api/v1/users/" + kim_id + "/sessions/no-such/end", admin_, {{"reason", "x"}}).status, 404);
+  const auto ms = call("GET", "/api/v1/users/" + kim_id + "/media-streams", admin_);
+  ASSERT_EQ(ms.status, 200) << ms.body.dump();
+  EXPECT_TRUE(ms.body["streams"].is_array());
+
+  ASSERT_EQ(call("POST", "/api/v1/users/" + kim_id + "/sessions/" + sid + "/end", admin_, {{"reason", "자리 비움 확인"}}).status, 200);
+  EXPECT_EQ(call("GET", "/api/v1/me", kim_token).status, 401);
+  EXPECT_TRUE(call("GET", "/api/v1/users/" + kim_id + "/sessions", admin_).body["sessions"].empty());
+  const auto rows = audit_->list(0, 0, "admin", "session.revoke", 10);
+  ASSERT_EQ(rows.size(), 1u);
+  EXPECT_EQ(rows[0]["target"], sid);
+  EXPECT_NE(rows[0].dump().find("자리 비움 확인"), std::string::npos);
+  // 이미 끝난 세션은 404
+  EXPECT_EQ(call("POST", "/api/v1/users/" + kim_id + "/sessions/" + sid + "/end", admin_, {{"reason", "x"}}).status, 404);
+}
+
 // 없는 계정 · 틀린 비밀번호 · 잠김 · 비활성 · 관리 단말 IP 거부 · 업무 단말 IP 거부의 응답 본문이 바이트 단위로 같고,
 // 진짜 사유는 감사 auth.login 의 reason 에만 남는다(34장 2.5.2 · TTA #7).
 TEST_F(ApiTest, LoginFailuresAreIndistinguishable) {

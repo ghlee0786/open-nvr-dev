@@ -573,6 +573,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   media_deps.audit = &audit;
   media_deps.token_reject_reason = [&auth](const std::string& token_hash) { return auth.tokenRejectReason(token_hash); };
   media::MediaServer media(media_deps);
+  routes.user_streams = [&media](const std::string& user_id) { return media.userStreams(user_id); };  // S12-07
   routes.media = &media;
   media::registerEndpointRoutes(api, perms, tickets,
                                 {media_url, node_id, routes.media_url_for, [&auth] { return auth.permEpoch(); }});

@@ -419,6 +419,9 @@ void Database::applyReplicated(const OplogEntry& e) {
       writeRow(e.table, e.row);
     } else if (e.op == "delete") {
       deleteRow(e.table, e.pk);
+      // 지운 사용자의 노드 로컬 로그인 · 잠금 기록(시각 · IP — 개인정보)도 이 노드에서 지운다(S12)
+      if (e.table == "users" && e.pk.is_object() && e.pk.contains("id"))
+        for (const char* t : {"user_login", "user_lockout"}) exec(std::string("DELETE FROM ") + t + " WHERE user_id=?", {e.pk["id"]});
     } else {
       throw std::invalid_argument("nvr.db: 모르는 oplog op: " + e.op);
     }

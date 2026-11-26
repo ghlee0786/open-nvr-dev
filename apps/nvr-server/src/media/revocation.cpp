@@ -90,6 +90,16 @@ void Revocation::removeStream(RevocableConnection* c, uint32_t sid) {
   if (auto it = conns_.find(c); it != conns_.end()) it->second.streams.erase(sid);
 }
 
+std::vector<Revocation::OpenStream> Revocation::streamsOf(const std::string& user_id) const {
+  std::vector<OpenStream> out;
+  const auto u = by_user_.find(user_id);
+  if (u == by_user_.end()) return out;
+  for (auto* c : u->second)
+    if (const auto e = conns_.find(c); e != conns_.end())
+      for (const auto& [sid, s] : e->second.streams) out.push_back({e->second.token_hash, sid, s.kind, s.cameras});
+  return out;
+}
+
 void Revocation::removeConnection(RevocableConnection* c) {
   auto it = conns_.find(c);
   if (it == conns_.end()) return;

@@ -81,6 +81,9 @@ class MediaServer {
   LatencyStats liveLatency() const;
   // 자체시험(V8 media 항목): 수신 소켓이 열려 있고 io 스레드가 도는가. detail = 포트 · 연결(세션) 수.
   bool selfTest(std::string* detail) const;
+  // 그 사용자의 열린 영상 스트림 [{token_hash, stream_id, kind:"live"|"playback", cameras}](S12) — io 스레드에서 읽어 온다(2초 안에
+  // 못 받으면 빈 배열). token_hash 는 부르는 쪽이 session_id 로 바꾸고 내보내지 않는다.
+  nlohmann::json userStreams(const std::string& user_id);
 
  private:
   struct Impl;

@@ -645,3 +645,23 @@ TEST_F(MediaServerTest, RefusesToListenWithoutTlsProvider) {
   std::string detail;
   EXPECT_FALSE(plain.selfTest(&detail));
 }
+
+// 열린 영상 스트림(S12-07): 사용자의 연결 · 스트림을 io 스레드에서 읽어 온다 — 라이브 스트림 id · 카메라 · 종류.
+TEST_F(MediaServerTest, UserStreamsListsOpenLiveStreams) {
+  nvr::StreamParams params{nvr::Codec::H264, 640, 360, 15, kParams};
+  hub_->onStreamInfo(kCamA, 1, params);
+  feedGop(kCamA, 1);
+  const auto who = auth_->validate(admin_);
+  ASSERT_TRUE(who);
+  EXPECT_TRUE(server_->userStreams(who->user_id).empty());
+  Client c(server_->port());
+  ASSERT_TRUE(c.hello(admin_));
+  c.send(proto::MsgType::OpenLive, {{"stream_id", 7}, {"camera", kCamA}, {"stream", "auto"}});
+  ASSERT_TRUE(c.next(proto::MsgType::StreamInfo));
+  const auto list = server_->userStreams(who->user_id);
+  ASSERT_EQ(list.size(), 1u) << list.dump();
+  EXPECT_EQ(list[0]["stream_id"], 7);
+  EXPECT_EQ(list[0]["kind"], "live");
+  EXPECT_EQ(list[0]["cameras"], json::array({kCamA}));
+  EXPECT_EQ(list[0]["token_hash"], auth::AuthService::tokenHash(admin_));
+}

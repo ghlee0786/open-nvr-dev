@@ -414,6 +414,35 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
               sendJson(res, 200, {{"user_id", id}, {"sessions", out}});
             });
 
+  // 그 사용자의 열린 영상 스트림(S12-07) — {user_id, streams:[{session_id, stream_id, kind, cameras}]}. 세션 키는 내보내지 않는다.
+  api.route("GET", "/api/v1/users/:id/media-streams", "user.manage",
+            [&d](const Request& req, Response& res, const auth::Principal&) {
+              const std::string id = req.path_params.at("id");
+              if (!db::UserRepo(*d.db).get(id)) return sendError(res, 404, "not_found", "사용자가 없다");
+              json out = json::array();
+              if (d.user_streams)
+                for (auto s : d.user_streams(id)) {
+                  const auto sid = d.db->query("SELECT session_id FROM sessions WHERE token_hash=?", {s["token_hash"]});
+                  s.erase("token_hash");
+                  s["session_id"] = sid.empty() ? json() : sid[0]["session_id"];
+                  out.push_back(std::move(s));
+                }
+              sendJson(res, 200, {{"user_id", id}, {"streams", out}});
+            });
+
+  // 세션 강제 종료(S12) — 사유 필수. 그 세션의 REST · SSE · Media 가 끊긴다(Media 는 ERROR{revoked}). 감사 session.revoke.
+  api.route("POST", "/api/v1/users/:id/sessions/:sid/end", "user.manage",
+            [&d](const Request& req, Response& res, const auth::Principal& p) {
+              const std::string id = req.path_params.at("id"), sid = req.path_params.at("sid");
+              const auto reason = body(req).value("reason", "");
+              if (reason.empty()) return sendError(res, 400, "bad_request", "reason 이 필요하다", {{"field", "reason"}});
+              if (d.db->query("SELECT 1 FROM sessions WHERE session_id=? AND user_id=? AND revoked_us IS NULL", {sid, id}).empty())
+                return sendError(res, 404, "not_found", "그 사용자의 열린 세션이 없다");
+              d.auth->endSession(sid, "revoked");
+              record(d, req, p, "session.revoke", sid, reason, {{"user_id", id}});
+              ok(res);
+            });
+
   auto checkUser = [&d](const dto::User& u) -> std::optional<std::string> {
     if (u.username.empty()) return "username 이 필요하다";
     db::RoleRepo roles(*d.db);
