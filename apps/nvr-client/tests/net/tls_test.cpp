@@ -373,7 +373,8 @@ TEST_F(TlsTest, ConfirmedFingerprintDoesNotSpreadFurther) {
 }
 
 // 물려받은 지문은 "발급자를 모름" 만 넘어간다 — 이름 불일치 · 만료는 지문이 같아도 거절
-TEST_F(TlsTest, InheritedFingerprintStillRequiresNameAndValidity) {
+// 결정 M(U-015): 고정 지문이면 자기 지문이든 물려받은 지문이든 호스트 이름(SAN)은 보지 않고, 만료 · 아직 유효하지 않음은 거절한다
+TEST_F(TlsTest, InheritedFingerprintIgnoresNameButNotValidity) {
   const QHostAddress address(QStringLiteral("127.0.0.2"));  // 시험 인증서 SAN(localhost · 127.0.0.1)에 없는 이름
   TlsServer srv(answerHello, address);
   const QString host = address.toString(), rest = host + QStringLiteral(":7443");
@@ -384,7 +385,7 @@ TEST_F(TlsTest, InheritedFingerprintStillRequiresNameAndValidity) {
   QSignalSpy disc(&c, &media::MediaConnection::disconnected);
   c.connectTo(host, srv.port(), {QString(), QStringLiteral("tok")});
   ASSERT_TRUE(waitUntil([&] { return ready.count() + disc.count() >= 1; }, kWaitMs));
-  EXPECT_EQ(ready.count(), 0);
+  EXPECT_EQ(ready.count(), 1);  // 다른 PC 에서 IP 로 붙어도 영상이 나온다(REST 와 같게)
 
   // 자체 서명이라도 유효하면 붙고, 만료됐거나 아직 유효하지 않으면 지문이 같아도 거절한다
   const auto tryCert = [](long from_s, long to_s) {
@@ -412,6 +413,60 @@ TEST_F(TlsTest, InheritedFingerprintStillRequiresNameAndValidity) {
     EXPECT_FALSE(TlsTrust::onlyUntrustedIssuer({E(e)})) << int(e);
     EXPECT_FALSE(TlsTrust::onlyUntrustedIssuer({E(E::SelfSignedCertificate), E(e)})) << int(e);
   }
+}
+
+// 결정 M — REST 도 같은 판정: 고정 지문이 같아도 만료면 거절하고 「만료」 로 알린다
+TEST_F(TlsTest, RestRejectsExpiredEvenWithPinnedFingerprint) {
+  const CertKey own = selfSigned(-86400 * 3, -86400);
+  TlsServer srv(answerHttp, QHostAddress::LocalHost, own);
+  TlsTrust::instance().trust(srv.hostPort(), TlsTrust::fingerprintOf(own.cert));
+  const ApiResult r = get(srv.url());
+  EXPECT_FALSE(r.ok);
+  EXPECT_EQ(r.error.code, QStringLiteral("tls_expired"));
+}
+
+// 지키기: REST 는 고정 지문이면 SAN 밖 이름(127.0.0.2)도 받는다
+TEST_F(TlsTest, RestAcceptsPinnedFingerprintOnOtherName) {
+  TlsServer srv(answerHttp, QHostAddress(QStringLiteral("127.0.0.2")));
+  const QUrl url(QStringLiteral("https://127.0.0.2:%1").arg(srv.port()));
+  TlsTrust::instance().trust(TlsTrust::hostPort(QStringLiteral("127.0.0.2"), srv.port()), serverFingerprint());
+  EXPECT_TRUE(get(url).ok);
+}
+
+// 지문이 없고 만료된 인증서는 확인(TOFU) 대상으로 올리지 않는다 — 「지문 확인」 이 무시 버튼처럼 쓰이지 않게
+TEST_F(TlsTest, ExpiredCertificateIsNotOfferedForTrust) {
+  const CertKey own = selfSigned(-86400 * 3, -86400);
+  TlsServer srv(answerHttp, QHostAddress::LocalHost, own);
+  const ApiResult r = get(srv.url());
+  EXPECT_EQ(r.error.code, QStringLiteral("tls_expired"));
+  EXPECT_TRUE(TlsTrust::instance().untrustedFingerprint(srv.hostPort()).isEmpty());
+  EXPECT_FALSE(TlsTrust::instance().lastUntrusted().has_value());
+  // 유효한 자체 서명이면 지금처럼 확인 대상
+  const CertKey ok = selfSigned(-3600, 86400);
+  TlsServer other(answerHttp, QHostAddress::LocalHost, ok);
+  EXPECT_EQ(get(other.url()).error.code, QStringLiteral("tls_untrusted"));
+  EXPECT_FALSE(TlsTrust::instance().untrustedFingerprint(other.hostPort()).isEmpty());
+}
+
+// 지키기: 설정한 CA 로 검증할 때(지문 없음)는 이름을 본다
+TEST_F(TlsTest, CaModeStillChecksName) {
+  ASSERT_TRUE(TlsTrust::instance().setCaFile(dataPath("ca.pem")));
+  TlsServer srv(answerHttp, QHostAddress(QStringLiteral("127.0.0.2")));
+  EXPECT_FALSE(get(QUrl(QStringLiteral("https://127.0.0.2:%1").arg(srv.port()))).ok);
+  TlsServer named(answerHttp);
+  EXPECT_TRUE(get(named.url()).ok);
+}
+
+// Media 도 만료면 「만료」 사유로 끊는다
+TEST_F(TlsTest, MediaExpiredReasonIsDistinct) {
+  const CertKey own = selfSigned(-86400 * 3, -86400);
+  TlsServer srv(answerHello, QHostAddress::LocalHost, own);
+  TlsTrust::instance().trust(srv.hostPort(), TlsTrust::fingerprintOf(own.cert));
+  media::MediaConnection c;
+  QSignalSpy disc(&c, &media::MediaConnection::disconnected);
+  c.connectTo(QStringLiteral("127.0.0.1"), srv.port(), {QString(), QStringLiteral("tok")});
+  ASSERT_TRUE(waitUntil([&] { return disc.count() >= 1; }, kWaitMs));
+  EXPECT_TRUE(disc.at(0).at(0).toString().contains(QStringLiteral("만료"))) << disc.at(0).at(0).toString().toStdString();
 }
 
 // REST 로그인을 거친 SessionManager 가 알린 주소에 신뢰가 이어진다(주소를 적는 쪽까지)

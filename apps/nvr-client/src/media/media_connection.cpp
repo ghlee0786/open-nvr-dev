@@ -136,6 +136,8 @@ bool MediaConnection::isUnsupportedOp(const QString& code, const QString& messag
 void MediaConnection::startConnect(const QString& host, quint16 port, const MediaAuth& auth) {
   if (socket_) teardown({});
   auth_ = auth;
+  host_ = host;
+  port_ = port;
   if (!ping_timer_) {
     ping_timer_ = new QTimer(this);
     connect(ping_timer_, &QTimer::timeout, this, [this] { write(proto::encode(proto::MsgType::Ping, 0, {})); });
@@ -159,6 +161,9 @@ void MediaConnection::startConnect(const QString& host, quint16 port, const Medi
   connect(socket_, &QTcpSocket::errorOccurred, this,
           [this](QAbstractSocket::SocketError e) {
             // TLS 를 맺기 전에 끊긴 것은 인증서를 보지도 못한 것이다 — 신뢰 실패와 구별해 적는다
+            const QString code = net::TlsTrust::instance().lastErrorCode(net::TlsTrust::hostPort(host_, port_));
+            if (e == QAbstractSocket::SslHandshakeFailedError && code == QLatin1String("tls_expired"))
+              return failTrust(QStringLiteral("서버 인증서 만료 — 서버 관리자에게 알린다"));
             const QString reason = e == QAbstractSocket::RemoteHostClosedError && !static_cast<QSslSocket*>(socket_)->isEncrypted()
                                        ? QStringLiteral("영상 서버가 TLS 연결을 맺기 전에 끊었다")
                                        : socketReason(e, socket_->errorString());

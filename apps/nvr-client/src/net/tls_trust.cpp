@@ -148,12 +148,40 @@ TlsTrust::Pin TlsTrust::pinFor(const QString& host_port, Use use) {
   return {global_pin_, false};
 }
 
+bool TlsTrust::hasValidityError(const QList<QSslError>& errors) {
+  return std::any_of(errors.begin(), errors.end(), [](const QSslError& e) {
+    return e.error() == QSslError::CertificateExpired || e.error() == QSslError::CertificateNotYetValid;
+  });
+}
+
+QString TlsTrust::lastErrorCode(const QString& host_port) const {
+  QMutexLocker lock(&mu_);
+  return error_code_.value(host_port.toLower());
+}
+
+// 한 판정(결정 M · PRD R17.4) — REST · SSE · Media 가 같다:
+//   만료 · 아직 유효하지 않음 → 지문이 같아도 거절(tls_expired), 확인(TOFU) 대상으로 올리지 않는다.
+//   고정 지문(자기 지문 · 물려받은 지문 · 전역)이 있으면 지문이 같고 오류가 발급자 모름 계열 · 이름 불일치뿐일 때만 받는다.
+//   고정 지문이 없으면 받지 않고(체인 · 이름 검증 실패) 확인 대상으로 남긴다.
 bool TlsTrust::acceptErrors(const QSslCertificate& peer, const QString& host_port, const QList<QSslError>& errors, Use use) {
   const Pin pin = pinFor(host_port, use);
   const QString fp = fingerprintOf(peer);
-  if (!pin.fingerprint.isEmpty()) return normalized(fp) == pin.fingerprint && (!pin.inherited || onlyUntrustedIssuer(errors));
+  const auto fail = [&](const char* code) {
+    QMutexLocker lock(&mu_);
+    error_code_.insert(host_port, QString::fromLatin1(code));
+    return false;
+  };
+  if (hasValidityError(errors)) return fail("tls_expired");
+  if (!pin.fingerprint.isEmpty()) {
+    QList<QSslError> rest;
+    for (const QSslError& e : errors)
+      if (e.error() != QSslError::HostNameMismatch) rest << e;
+    if (normalized(fp) == pin.fingerprint && onlyUntrustedIssuer(rest)) return true;
+    return fail("tls_mismatch");
+  }
   // 고정된 지문이 없는 서버 — 사용자가 확인할 수 있도록 남긴다(TOFU).
   QMutexLocker lock(&mu_);
+  error_code_.insert(host_port, QStringLiteral("tls_untrusted"));
   last_untrusted_ = Untrusted{host_port, fp};
   untrusted_.insert(host_port, fp);
   return false;
@@ -172,7 +200,7 @@ void TlsTrust::attach(QNetworkReply* reply) {
   QObject::connect(reply, &QNetworkReply::sslErrors, reply, [this, reply, hp](const QList<QSslError>& errors) {
     const QSslCertificate peer = reply->sslConfiguration().peerCertificate();
     if (acceptErrors(peer, hp, errors, Use::Rest)) return reply->ignoreSslErrors();
-    reply->setProperty(kErrorProp, pinFor(hp, Use::Rest).fingerprint.isEmpty() ? QStringLiteral("tls_untrusted") : QStringLiteral("tls_mismatch"));
+    reply->setProperty(kErrorProp, lastErrorCode(hp));
   });
   // CA 로 검증된 연결도 고정 지문과 다르면 끊는다(sslErrors 가 오지 않는 경우).
   QObject::connect(reply, &QNetworkReply::encrypted, reply, [this, reply, hp] {

@@ -85,6 +85,8 @@ TEST_F(LoginTest, ClassifiesServerFailures) {
   EXPECT_EQ(f.locked_until_us, 1'761'230'000'000'000);
 
   EXPECT_EQ(classifyFailure(0, QStringLiteral("tls_mismatch"), {}).kind, LoginFailure::Kind::Fingerprint);
+  // 결정 M — 만료는 지문 확인과 다른 실패(무시 · 새로 고정 없음)
+  EXPECT_EQ(classifyFailure(0, QStringLiteral("tls_expired"), {}).kind, LoginFailure::Kind::Expired);
   EXPECT_EQ(classifyFailure(0, QStringLiteral("tls_untrusted"), {}).kind, LoginFailure::Kind::Fingerprint);
   f = classifyFailure(0, QStringLiteral("network"), QStringLiteral("연결 실패"));
   EXPECT_EQ(f.kind, LoginFailure::Kind::Unreachable);  // S0-01 — 모든 노드 불가는 재시도 타이머

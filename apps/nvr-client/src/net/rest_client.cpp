@@ -109,7 +109,9 @@ void RestClient::send(std::shared_ptr<Call> call) {
     const QString tls_error = TlsTrust::tlsErrorOf(reply);
     if (status == 0 && !tls_error.isEmpty()) {
       r.error = {0, tls_error,
-                 tls_error == QLatin1String("tls_mismatch")
+                 tls_error == QLatin1String("tls_expired")
+                     ? QStringLiteral("서버 인증서가 만료되었거나 아직 유효하지 않다 — 서버 관리자에게 알린다")
+                 : tls_error == QLatin1String("tls_mismatch")
                      ? QStringLiteral("서버 인증서 지문이 기억한 것과 다르다 — 인증서가 바뀌었거나 다른 서버다")
                      : QStringLiteral("서버 인증서를 믿을 수 없다(설정한 CA 로 검증되지 않고 지문도 확인하지 않았다)")};
     } else if (status == 0 && reply->error() == QNetworkReply::SslHandshakeFailedError) {
