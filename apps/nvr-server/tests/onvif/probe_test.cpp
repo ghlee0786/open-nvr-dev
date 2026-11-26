@@ -695,7 +695,10 @@ TEST_F(OnvifProbeTest, NtpRouteSetsCameraNtpWithManagePermissionAndAudit) {
   auto [st, out] = post(admin->first, in);
   ASSERT_EQ(st, 200) << out.dump();
   EXPECT_EQ(out["ntp_server"], "10.0.0.10");
-  EXPECT_EQ(out["date_time_type"], "NTP");
+  // 설정 뒤 카메라가 다시 보고한 값 그대로다(PRD R12.2 "시각을 다시 재어"). 이 가짜 장치는 Set 뒤에도 같은 응답 파일로 답한다.
+  EXPECT_EQ(out["date_time_type"],
+            onvif::parseDateTimeSettings(onvif_test::sample("hikvision/tds_GetSystemDateAndTime.xml")).type);
+  EXPECT_FALSE(out["date_time_type"].get<std::string>().empty());
   EXPECT_TRUE(out["offset_ms"].is_number());
   const std::string ntp = hik.lastBody("tds:SetNTP");
   EXPECT_NE(ntp.find("<tds:FromDHCP>false</tds:FromDHCP>"), std::string::npos) << ntp;
