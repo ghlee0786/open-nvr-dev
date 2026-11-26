@@ -165,6 +165,13 @@ void EventIndex::insertLocked(const nvr::dto::Event& ev) {
   s.run();
 }
 
+bool EventIndex::setSnapshotPath(const std::string& id, const std::string& path) {
+  std::lock_guard lk(mu_);
+  Stmt s(db_, "UPDATE events SET snapshot_path=? WHERE id=?");
+  s.bind(1, path).bind(2, id).run();
+  return sqlite3_changes(db_) > 0;
+}
+
 std::optional<nvr::dto::Event> EventIndex::byId(const std::string& id) {
   std::lock_guard lk(mu_);
   Stmt q(db_, std::string("SELECT ") + kEventCols + " FROM events WHERE id=?");

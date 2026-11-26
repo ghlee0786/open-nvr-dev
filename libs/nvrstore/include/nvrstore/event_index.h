@@ -33,6 +33,8 @@ class EventIndex {
   // 스레드에서 돈다 — 짧게 끝내야 한다.
   void setInsertListener(std::function<void(const nvr::dto::Event&)> fn);
   std::optional<nvr::dto::Event> byId(const std::string& id);
+  // 저장된 이벤트의 snapshot_path 만 바꾼다(알림 콜백은 부르지 않는다 — 이벤트는 이미 알렸다). 없는 id 면 false.
+  bool setSnapshotPath(const std::string& id, const std::string& path);
 
   struct Query {
     int64_t from_us = 0, to_us = INT64_MAX;  // start_us ∈ [from_us, to_us)

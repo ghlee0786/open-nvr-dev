@@ -507,9 +507,6 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   ingest::registerRoutes(api, sessions);
   routes.sessions = &sessions;
   routes.onvif = &onvif;
-  // PullPoint 이벤트 구독(R5.4) — 임대를 가진 Active 만 · 녹화 대상 카메라만 구독하고, 받은 알림과
-  // camera.event_unavailable 은 events.db 에 둔다(GET /events).
-  onvif::wirePullPoint(onvif, *db, events, [&cluster] { return cluster.isActive(); });
 
   record::RecorderOptions rec_opts{cfg.volumes, *nvr::Uuid::parse(node_uuid)};
   rec_opts.audit = &audit;
@@ -522,6 +519,10 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   sessions.addSink(&recorder, /*records=*/true);
   sessions.addSink(&hub);
   sessions.addSink(&sse);
+  // PullPoint 이벤트 구독(R5.4) — 임대를 가진 Active 만 · 녹화 대상 카메라만 구독하고, 받은 알림과
+  // camera.event_unavailable 은 events.db 에 둔다(GET /events). 이벤트 스냅샷 받기(record::EventSnapshotTaker)는 스냅샷 보존 ·
+  // 파기(카드 2c — 보존 정리 때 .snap 삭제 · clip DEK shred)가 들어온 뒤 after_insert 로 연결한다(리뷰2 88be M2 (가)).
+  onvif::wirePullPoint(onvif, *db, events, [&cluster] { return cluster.isActive(); });
 
   NodeTicketKeys tickets(*keystore, node_id);
   routes.tickets = &tickets;
@@ -718,6 +719,9 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
                                       }});
 
   auto shutdown = [&] {
+    // PullPoint 구독기가 이벤트 싱크로 잡은 객체보다 먼저 멈춘다 — 지역 변수는 거꾸로 파괴되므로 onvif(먼저 선언)가 가장
+    // 나중에 파괴된다(리뷰2 88be M1).
+    onvif.stopPullPoints();
     crypto_recovery.stop();
     selftests.stop();
     sse.stop();
