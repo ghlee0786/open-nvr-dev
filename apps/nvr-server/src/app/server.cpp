@@ -437,6 +437,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   cc.lease_ms = cfg.cluster.lease_ms;
   // 반동기 보관함 항목은 클러스터 공용 설정 키(CK)로 AEAD(R7.4) — 증인은 내용을 모른다.
   cc.hold_seal = [&secrets](std::string_view aad, const std::vector<uint8_t>& plain) { return secrets.seal(aad, plain); };
+  cc.hold_open = [&secrets](std::string_view aad, const std::vector<uint8_t>& blob) { return secrets.open(aad, blob); };
   cc.heartbeat_ms = cfg.cluster.heartbeat_ms;
   cc.grace_ms = cfg.cluster.grace_ms;
   cc.cold_start_wait_ms = cfg.cluster.cold_start_wait_ms;

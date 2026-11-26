@@ -68,6 +68,8 @@ struct ClusterConfig {
   // ConfigSecretBox). 비면 보관함을 쓰지 않는다.
   int ack_wait_ms = 1000, replication_timeout_ms = 2000;
   std::function<std::vector<uint8_t>(std::string_view aad, const std::vector<uint8_t>& plain)> hold_seal;
+  // 보관함 항목 열기(승격 때 재기록 — R7.4). 열 수 없으면 nullopt.
+  std::function<std::optional<std::vector<uint8_t>>(std::string_view aad, const std::vector<uint8_t>& blob)> hold_open;
 };
 
 class ClusterService {
@@ -149,6 +151,8 @@ class ClusterService {
   // 반동기 게이트(db 커밋 훅) — 보안 쓰기면 ack · 보관함을 기다리고, 안 되면 감사 뒤 db::ReplicationPending.
   void replicationGate(int64_t seq, bool security);
   bool holdAtWitness(int64_t seq);
+  // 승격한 노드가 첫 쓰기 전에 증인 보관함에서 자기에게 없는 보안 항목을 새 epoch · 새 seq 로 다시 적는다(R7.4).
+  void rewriteHolds();
   // oplog 요청의 &acked=&acked_epoch=(적용한 끝 · 그 항목 epoch). 없으면 빈 값.
   std::string ackedParam();
   // 이 노드가 Active 가 되면 자기 이름 유지보수 기록을 지운다(promote · applyForce 뒤).

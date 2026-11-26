@@ -67,9 +67,14 @@ const char* stateName(State s) {
 
 void recordEpoch(db::Database& db, int64_t epoch, const std::string& node, int64_t start_seq, const std::string& reason,
                  const std::string& prev_node) {
-  db.exec("INSERT OR REPLACE INTO epoch_history(epoch, node_id, start_seq, started_us, reason, prev_node) "
-          "VALUES(?, ?, ?, ?, ?, ?)",
-          {epoch, node, start_seq, nvr::nowUs(), reason, prev_node.empty() ? json(nullptr) : json(prev_node)});
+  // 아직 Active 가 아니라(쓰기 가드 · oplog 기록 규칙 밖) 로컬 재기록 경로로 oplog 에 남긴다 — 복제 대상(R7.4).
+  db::OplogEntry e;
+  e.table = "epoch_history";
+  e.op = "upsert";
+  e.pk = {{"epoch", epoch}};
+  e.row = {{"epoch", epoch},       {"node_id", node},   {"start_seq", start_seq}, {"started_us", nvr::nowUs()},
+           {"reason", reason},     {"prev_node", prev_node.empty() ? json(nullptr) : json(prev_node)}};
+  db.applyAsLocal(e, {});
 }
 
 ClusterService::ClusterService(db::Database& db, api::ApiServer& api, api::ApiServer* peer_api, ClusterConfig cfg)
@@ -367,6 +372,43 @@ bool ClusterService::holdAtWitness(int64_t seq) {
   std::lock_guard lk(mu_);
   held_seq_ = std::max(held_seq_, seq);
   return true;
+}
+
+void ClusterService::rewriteHolds() {
+  if (!witness_ || !cfg_.hold_open) return;
+  const auto got = witness_->holds(0);
+  int rewritten = 0, skipped = 0;
+  const int64_t base = db_.oplogBaseSeq();
+  for (const auto& h : got.holds) {
+    const auto plain = cfg_.hold_open("nvr-hold/" + std::to_string(h.epoch) + "/" + std::to_string(h.seq), h.blob);
+    const json entries = plain ? json::parse(plain->begin(), plain->end(), nullptr, false) : json();
+    if (!entries.is_array()) {
+      nvr::log::json({{"level", "error"}, {"event", "cluster.hold_unreadable"}, {"node", h.node}, {"seq", h.seq}});
+      continue;
+    }
+    for (const auto& j : entries) {
+      const auto e = j.get<db::OplogEntry>();
+      const std::string origin = h.node + ":" + std::to_string(e.epoch) + ":" + std::to_string(e.seq);
+      if (db_.hasOrigin(origin)) continue;  // 이미 다시 적었다
+      // 같은 seq · epoch 를 이미 복제로 가졌다(Standby 가 확인했던 것)
+      const auto mine = db_.oplogAfter(e.seq - 1, 1);
+      if (!mine.empty() && mine[0].seq == e.seq && mine[0].epoch == e.epoch) continue;
+      // 보존 정리로 지운 구간이면 가졌는지 알 수 없다 — 두 번 적지 않게 건너뛰고 남긴다(C2 리뷰 조건 ③)
+      if (e.seq <= base) {
+        ++skipped;
+        nvr::log::json({{"level", "warn"}, {"event", "cluster.hold_beyond_retention"}, {"origin", origin}, {"base_seq", base}});
+        continue;
+      }
+      try {
+        db_.applyAsLocal(e, origin);
+        ++rewritten;
+      } catch (const db::SchemaBehind&) {
+        ++skipped;  // 새 판 항목 — conflict 대장(C8)
+      }
+    }
+  }
+  if (rewritten || skipped)
+    nvr::log::json({{"level", "warn"}, {"event", "cluster.holds_rewritten"}, {"rewritten", rewritten}, {"skipped", skipped}});
 }
 
 bool ClusterService::canPromote() const {
@@ -857,8 +899,11 @@ void ClusterService::tryAcquire() {
 
 void ClusterService::promote(int64_t epoch, const std::string& reason, const std::string& prev_node,
                              int64_t lease_from_us) {
-  // epoch_history 는 승격한 노드의 첫 쓰기다 — start_seq 는 그 앞의 마지막 seq(갈라진 꼬리를 가리는 기준, R7.4).
+  // epoch 를 먼저 올리고(이 뒤 항목이 새 epoch 를 단다), epoch_history 를 새 epoch 의 첫 oplog 항목으로 남긴다(복제 —
+  // 돌아온 노드가 갈래점을 이것으로 찾는다, R7.4). start_seq 는 그 앞의 마지막 seq. 그다음 보관함 재기록(첫 쓰기 전).
+  db_.setEpoch(std::max(db_.epoch(), epoch));
   recordEpoch(db_, epoch, cfg_.node_id, db_.lastSeq(), reason, prev_node);
+  rewriteHolds();
   {
     std::lock_guard lk(vote_mu_);
     Vote v{cfg_.node_id, epoch, lease_from_us + int64_t{cfg_.lease_ms + cfg_.grace_ms} * 1000};
