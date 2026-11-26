@@ -647,6 +647,28 @@ TEST_F(ClusterTest, RealReplicationAcksLatestSeqWithoutWitness) {
   EXPECT_FALSE(a_.audited("cluster.replication_pending"));
 }
 
+// 리뷰2 MINOR 3(C6) — 갈라진 꼬리를 가진 노드의 acked 는 확인으로 치지 않는다(거짓 확인 → 보안 쓰기 유실 방지):
+// 그 seq 의 Active 항목 epoch 와 acked_epoch 가 같을 때만 확인이 그 seq 까지 오른다.
+TEST_F(ClusterTest, DivergedAckedDoesNotRaiseAck) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitSynced());
+  b_.cluster->stop();  // 시험이 직접 부른다
+  a_.db->upsert("cameras", camera("cam-tail", "Active 의 마지막"));
+  const int64_t n = a_.db->lastSeq();
+  const int64_t ep = a_.db->oplogAfter(n - 1, 1).at(0).epoch;
+  const auto as_b = pki_.tls("node-b");
+  auto ask = [&](int64_t acked_epoch) {
+    return peertest::peerCall(as_b, a_.peer_port, "node-a", "GET",
+                              "/api/v1/cluster/oplog?after=" + std::to_string(n - 1) + "&acked=" + std::to_string(n) +
+                                  "&acked_epoch=" + std::to_string(acked_epoch))
+        .status;
+  };
+  ASSERT_EQ(ask(ep + 7), 200);  // 같은 seq 를 다른 epoch 로 가졌다 — 갈라진 꼬리(옛 Active)
+  EXPECT_EQ(a_.cluster->status()["peers"][0]["acked_seq"], n - 1);  // after 까지만
+  ASSERT_EQ(ask(ep), 200);  // 같은 항목 — 확인이 n 까지
+  EXPECT_EQ(a_.cluster->status()["peers"][0]["acked_seq"], n);
+}
+
 // 리뷰2 M1(C4)의 짝 — 쓰기 가드를 지나 Fenced 뒤 커밋된 보안 쓰기는 그 seq 로 504(새 Active 에 없을 수 있다)
 TEST_F(ClusterTest, SecurityWriteCommittedAfterFencedIsPending) {
   ASSERT_NO_FATAL_FAILURE(makeNodes());
