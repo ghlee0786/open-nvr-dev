@@ -68,10 +68,11 @@ TOOLS = [
 class Tools:
     """도구 구현. MCP 서버와 CLI 가 같이 쓴다. make_backend · lock 은 시험에서 갈아 끼운다."""
 
-    def __init__(self, make_backend=None, lock: core.HeadedLock | None = None):
+    def __init__(self, make_backend=None, lock: core.HeadedLock | None = None, make_guard=None):
         self._make_backend = make_backend
         self._backend = None
         self.lock = lock or core.HeadedLock()
+        self._make_guard = make_guard  # (since) -> IdleGuard. 시험은 가짜 시계로 갈아 끼운다
         self.session: core.Session | None = None
         self.proc = None  # launch 로 띄운 subprocess.Popen
 
@@ -83,6 +84,12 @@ class Tools:
                 self._make_backend = nvr_ui_win.WinBackend
             self._backend = self._make_backend()
         return self._backend
+
+    def new_guard(self, since=None) -> core.IdleGuard:
+        if self._make_guard is None:
+            import nvr_ui_win as win
+            return core.IdleGuard(win.idle_ms, win.tick_ms, since=since)
+        return self._make_guard(since)
 
     def _need(self) -> core.Session:
         if self.session is None:
@@ -105,6 +112,8 @@ class Tools:
             if port and not driver_build:
                 raise core.UiError("이 nvr-client 는 시험 드라이버가 없는 빌드다(--e2e-port 를 모른다) — e2e 프리셋으로 빌드하거나 e2e_port 를 뺀다")
         data_dir = config_dir or win.new_data_dir()
+        guard = self.new_guard()
+        guard.start()  # 2분 무입력이 아니면 띄우지 않는다(사용자 사용 중)
         with self.lock:
             proc = win.start_client(exe, server, fingerprint, user, password, port, data_dir, args)
             deadline = time.monotonic() + float(timeout_s)
@@ -122,7 +131,7 @@ class Tools:
                 proc.kill()
                 raise core.UiError(f"시험 드라이버(127.0.0.1:{port})에 붙지 못했다")
         self.proc = proc
-        self.session = core.Session(self.backend, proc.pid, self.lock, driver, launched=True)
+        self.session = core.Session(self.backend, proc.pid, self.lock, driver, launched=True, guard=guard)
         return {"pid": proc.pid, "exe": exe, "e2e_port": port, "driver": bool(driver), "config_dir": data_dir,
                 "windows": _titles(proc.pid)}
 
@@ -219,7 +228,20 @@ def _kill(proc, pid):
 def call(tools: Tools, name: str, arguments: dict):
     if name not in {t[0] for t in TOOLS}:
         raise core.UiError(f"모르는 도구: {name}")
-    return getattr(tools, name)(**(arguments or {}))
+
+    def guard():
+        return tools.session.guard if tools.session and name != "close" else None
+    try:
+        if guard():
+            guard().check()  # 앞 도구 뒤 사람 입력이 있었으면 이 도구를 하지 않는다
+        result = getattr(tools, name)(**(arguments or {}))
+        if guard():
+            guard().check()
+        return result
+    except core.UserActive:
+        if tools.session and tools.session.launched:
+            tools.close()  # 사용자가 PC 를 쓰기 시작했다 — 띄운 앱을 닫고 멈춘다
+        raise
 
 
 def as_text(result) -> str:
@@ -312,14 +334,17 @@ def cli(argv: list[str]) -> int:
             with open(SESSION_FILE, encoding="utf-8") as f:
                 saved = json.load(f)
             tools.attach(saved["pid"], e2e_port=saved.get("e2e_port"), launched=saved.get("launched", False))
+            if saved.get("guard_since") is not None:
+                tools.session.guard = tools.new_guard(saved["guard_since"])
         result = call(tools, name, kv)
-        if name in ("launch", "attach"):
+        if name == "close" and os.path.exists(SESSION_FILE):
+            os.remove(SESSION_FILE)
+        elif tools.session:  # 다음 실행이 이어 받는다 — 감시 기준점(GetTickCount)도
+            s = tools.session
             os.makedirs(os.path.dirname(SESSION_FILE), exist_ok=True)
             with open(SESSION_FILE, "w", encoding="utf-8") as f:
-                json.dump({"pid": result["pid"], "e2e_port": result.get("e2e_port") or kv.get("e2e_port"),
-                           "launched": name == "launch"}, f)
-        elif name == "close" and os.path.exists(SESSION_FILE):
-            os.remove(SESSION_FILE)
+                json.dump({"pid": s.pid, "e2e_port": s.driver.port if s.driver else kv.get("e2e_port"),
+                           "launched": s.launched, "guard_since": s.guard.since if s.guard else None}, f)
         print(as_text(result))
         return 0
     except (core.UiError, TypeError) as e:

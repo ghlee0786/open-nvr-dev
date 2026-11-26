@@ -28,9 +28,43 @@ ROLES = {
 
 REF_RE = re.compile(r"^e\d+$")
 
+# 사람 입력 감시(U-014 — 이 개발 PC 를 사용자가 쓰지 않을 때만 창을 띄우고 조작한다)
+IDLE_NEED_S = 120      # 시작 전 이만큼 무입력
+IDLE_SLACK_MS = 300    # GetTickCount 해상도 · 처리 시간 여유
+
 
 class UiError(Exception):
     """도구 호출이 실패한 이유(에이전트에게 그대로 보인다)."""
+
+
+class UserActive(UiError):
+    """사용자가 PC 를 쓰는 중 — 시작하지 않거나, 하던 것을 멈추고 띄운 앱을 닫는다."""
+
+
+class IdleGuard:
+    """사람 입력 감시. idle_ms() = 마지막 입력 뒤 지난 ms(GetLastInputInfo), now_ms() = 같은 시계의 지금(GetTickCount).
+    start() 는 IDLE_NEED_S 무입력이 아니면 거절하고, check() 는 기준점 뒤에 입력이 있었으면 거절한다.
+    도구가 보낸 입력은 own() 으로 기준점을 옮겨 사람 입력으로 세지 않는다. since 는 CLI 가 실행 사이에 이어 받는다."""
+
+    def __init__(self, idle_ms, now_ms, need_s: int = IDLE_NEED_S, since: int | None = None):
+        self.idle_ms, self.now_ms, self.need_ms, self.since = idle_ms, now_ms, need_s * 1000, since
+
+    def start(self):
+        idle = self.idle_ms()
+        if idle < self.need_ms:
+            raise UserActive(f"사용자 사용 중 — 마지막 입력 {idle // 1000}초 전(필요: {self.need_ms // 1000}초 무입력). 시작하지 않는다")
+        self.since = self.now_ms()
+
+    def check(self):
+        if self.since is None:
+            return
+        if self.idle_ms() + IDLE_SLACK_MS < self.now_ms() - self.since:
+            self.since = None
+            raise UserActive("도중에 사람 입력이 있었다 — 멈추고 띄운 앱을 닫는다")
+
+    def own(self):
+        if self.since is not None:
+            self.since = self.now_ms()
 
 
 class Unsupported(Exception):
@@ -347,6 +381,7 @@ class Session:
     launched: bool = False
     nodes: list = field(default_factory=list)
     refs: dict = field(default_factory=dict)
+    guard: IdleGuard | None = None  # 사람 입력 감시(launch 로 띄운 것만)
 
     # ---- 보기
     def snapshot(self, include_offscreen: bool = False) -> str:
@@ -389,13 +424,21 @@ class Session:
             raise UiError(f"pid {self.pid} 의 창이 없다")
         return tops[0]  # 최상위 창은 z 순서(위에서부터)로 온다 — 열린 대화 상자가 먼저
 
+    def _own_input(self, send):
+        """실제 마우스 · 키보드 입력. 보내기 직전에 사람 입력이 없었는지 보고, 보낸 뒤 기준점을 옮긴다(자기 입력은 세지 않음)."""
+        if self.guard:
+            self.guard.check()
+        send()
+        if self.guard:
+            self.guard.own()
+
     def _mouse(self, node: Node, action: str, to: Node | None = None):
         with self.lock:
             self.backend.foreground(self._top_window(node).hwnd)
             if action == "drag":
-                self.backend.mouse_drag(center(node.info), center(to.info))
+                self._own_input(lambda: self.backend.mouse_drag(center(node.info), center(to.info)))
             else:
-                self.backend.mouse_click(*center(node.info))
+                self._own_input(lambda: self.backend.mouse_click(*center(node.info)))
 
     # ---- 조작
     def click(self, target: str) -> dict:
@@ -434,7 +477,7 @@ class Session:
             self.backend.foreground(self._top_window(node).hwnd)
             if node:
                 self.backend.act(node.element, "focus")
-            self.backend.type_text(text)
+            self._own_input(lambda: self.backend.type_text(text))
         return {"method": "keyboard"}
 
     def key(self, seq: str, target: str | None = None) -> dict:
@@ -449,7 +492,7 @@ class Session:
             if node:
                 self.backend.act(node.element, "focus")
             for vks in chords:
-                self.backend.press_keys(vks)
+                self._own_input(lambda vks=vks: self.backend.press_keys(vks))
         return {"method": "keyboard"}
 
     def select(self, target: str, option: str | None = None) -> dict:

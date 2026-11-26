@@ -257,6 +257,27 @@ def _key(vk=0, scan=0, flags=0):
 _LEFTDOWN, _LEFTUP, _KEYUP, _UNICODE = 0x0002, 0x0004, 0x0002, 0x0004
 
 
+# ---------------------------------------------------------------- 사람 입력 감시(U-014)
+class _LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+
+kernel32.GetTickCount.restype = wintypes.DWORD
+
+
+def tick_ms() -> int:
+    """부팅 뒤 ms(GetTickCount — GetLastInputInfo 와 같은 시계, 프로세스 사이에도 같다)."""
+    return int(kernel32.GetTickCount())
+
+
+def idle_ms() -> int:
+    """이 세션의 마지막 키보드 · 마우스 입력 뒤 지난 ms."""
+    li = _LASTINPUTINFO(cbSize=ctypes.sizeof(_LASTINPUTINFO))
+    if not user32.GetLastInputInfo(ctypes.byref(li)):
+        raise core.UiError(f"GetLastInputInfo 실패(오류 {ctypes.get_last_error()})")
+    return (int(kernel32.GetTickCount()) - li.dwTime) & 0xFFFFFFFF
+
+
 # ---------------------------------------------------------------- UIA
 class WinBackend:
     def __init__(self):

@@ -445,5 +445,108 @@ class McpTest(unittest.TestCase):
         self.assertEqual(json.loads(r[0]["result"]["content"][0]["text"])["method"], "uia:toggle")
 
 
+class FakeClock:
+    """GetTickCount · GetLastInputInfo 대신. input() 은 사람(또는 도구)의 입력 시각을 지금으로."""
+    def __init__(self, now=1_000_000, last_input=0):
+        self.now, self.last = now, last_input
+
+    def idle_ms(self):
+        return self.now - self.last
+
+    def tick_ms(self):
+        return self.now
+
+    def input(self):
+        self.last = self.now
+
+    def guard(self, since=None):
+        return core.IdleGuard(self.idle_ms, self.tick_ms, since=since)
+
+
+class IdleGuardTest(unittest.TestCase):
+    def test_start_needs_two_minutes_without_input(self):
+        c = FakeClock(now=1_000_000, last_input=1_000_000 - 119_000)
+        with self.assertRaisesRegex(core.UserActive, "사용자 사용 중 — 마지막 입력 119초 전"):
+            c.guard().start()
+        c.now += 1_000
+        g = c.guard()
+        g.start()
+        self.assertEqual(g.since, c.now)
+
+    def test_human_input_after_start_is_caught(self):
+        c = FakeClock(last_input=0)
+        g = c.guard()
+        g.start()
+        c.now += 5_000
+        g.check()  # 입력 없음
+        c.input()  # 사람이 마우스를 움직였다
+        c.now += 1_000
+        with self.assertRaisesRegex(core.UserActive, "도중에 사람 입력"):
+            g.check()
+        g.check()  # 한 번 알린 뒤에는 꺼진다(띄운 앱은 이미 닫는다)
+
+    def test_own_input_is_not_counted(self):
+        c = FakeClock(last_input=0)
+        s, backend = session()
+        s.guard = c.guard()
+        s.guard.start()
+        c.now += 3_000
+        backend_click = backend.mouse_click
+
+        def click_as_input(x, y):
+            backend_click(x, y)
+            c.input()  # SendInput 은 마지막 입력 시각을 바꾼다
+        backend.mouse_click = click_as_input
+        self.assertEqual(s.click("e11")["method"], "mouse")
+        c.now += 2_000
+        s.guard.check()  # 도구 자신의 클릭은 사람 입력이 아니다
+
+    def test_human_input_blocks_next_real_input(self):
+        c = FakeClock(last_input=0)
+        s, backend = session()
+        s.guard = c.guard()
+        s.guard.start()
+        c.now += 3_000
+        c.input()
+        c.now += 1_000
+        with self.assertRaises(core.UserActive):
+            s.click("e11")
+        self.assertFalse([e for e in backend.log if e[0] == "click"], "사람 입력 뒤에는 클릭을 보내지 않는다")
+
+    def test_tool_call_closes_launched_app_on_human_input(self):
+        c = FakeClock(last_input=0)
+        tools = nvr_ui_mcp.Tools(make_backend=lambda: FakeBackend({}), lock=NullLock(), make_guard=c.guard)
+        tools.session, _ = session()
+        tools.session.launched = True
+        tools.session.guard = c.guard()
+        tools.session.guard.start()
+        closed = []
+        tools.close = lambda: closed.append(True) or {"closed": True}
+        c.now += 10_000
+        nvr_ui_mcp.call(tools, "snapshot", {})
+        self.assertEqual(closed, [])
+        c.input()
+        c.now += 500
+        with self.assertRaises(core.UserActive):
+            nvr_ui_mcp.call(tools, "snapshot", {})
+        self.assertEqual(closed, [True], "사람 입력이 있으면 띄운 앱을 닫는다")
+
+    def test_launch_refuses_while_user_active(self):
+        c = FakeClock(now=1_000_000, last_input=1_000_000 - 30_000)
+        tools = nvr_ui_mcp.Tools(make_backend=lambda: FakeBackend({}), lock=NullLock(), make_guard=c.guard)
+        exe = os.path.abspath(__file__)  # 있는 파일이면 된다 — 띄우기 전에 거절해야 한다
+        import nvr_ui_win
+        started = []
+        orig = nvr_ui_win.start_client, nvr_ui_win.has_driver
+        nvr_ui_win.start_client = lambda *a, **k: started.append(a)
+        nvr_ui_win.has_driver = lambda exe: False
+        try:
+            with self.assertRaisesRegex(core.UserActive, "사용자 사용 중"):
+                tools.launch(exe=exe, config_dir=tempfile.gettempdir())
+        finally:
+            nvr_ui_win.start_client, nvr_ui_win.has_driver = orig
+        self.assertEqual(started, [], "사용자 사용 중이면 클라이언트를 띄우지 않는다")
+
+
 if __name__ == "__main__":
     unittest.main()
