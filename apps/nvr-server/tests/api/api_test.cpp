@@ -8,7 +8,6 @@
 #include <map>
 #include <chrono>
 #include <thread>
-#include <future>
 #include <set>
 
 #include "api/api_server.h"
@@ -718,7 +717,7 @@ TEST_F(ApiTest, RuleEngineEvaluatesAndRecordsFiring) {
                          [&](int64_t) { return api::LocalTime{weekday, minute}; });
   // 평가는 엔진 작업 스레드에서 한다(리뷰 7a92 F1) — 넣고 끝날 때까지 기다린다
   auto feed = [&](const dto::Event& e) {
-    engine.onEvent(e);
+    engine.push(e);
     engine.waitIdle();
   };
   auto fires = [&](const std::string& rule) {
@@ -785,8 +784,8 @@ TEST_F(ApiTest, RuleEngineEvaluatesAndRecordsFiring) {
   EXPECT_EQ(call("POST", "/api/v1/event-rules/test", admin_, probe).status, 400);  // 저장과 같은 검사
 }
 
-// 리뷰 7a92 F1 — onEvent 는 큐에 넣기만 하고 곧바로 돌아온다(녹화 · 수집 · PullPoint 스레드를 막지 않는다). 큐가 차면
-// 가장 오래된 것을 버리고 그 수를 센다.
+// 리뷰 7a92 F1 — push 는 큐에 넣기만 하고 곧바로 돌아온다(녹화 · 수집 · PullPoint 스레드를 막지 않는다). 큐가 차면
+// 가장 오래된 것을 버리고 그 수를 센다. 시각 단언 없이: 작업 스레드가 막힌 동안 다른 스레드의 push 가 끝나는지 본다.
 TEST_F(ApiTest, RuleEngineQueuesWithoutBlockingAndDropsOldestWhenFull) {
   ASSERT_EQ(call("POST", "/api/v1/event-rules", admin_,
                  {{"name", "끊김"},
@@ -794,15 +793,16 @@ TEST_F(ApiTest, RuleEngineQueuesWithoutBlockingAndDropsOldestWhenFull) {
                   {"actions", {{{"type", "audit"}}}}})
                 .status,
             201);
-  std::promise<void> release;
-  std::shared_future<void> gate = release.get_future().share();
-  std::atomic<int> started{0};
-  api::RuleEngine::Options opts;
-  opts.max_queue = 2;
-  opts.before_process = [&] {  // 첫 이벤트에서 평가를 붙잡아 둔다
-    if (started++ == 0) gate.wait();
-  };
-  api::RuleEngine engine(*db_, audit_.get(), [] { return true; }, api::systemLocalTime, opts);
+  std::mutex gate;
+  std::unique_lock hold(gate);  // 작업 스레드의 첫 평가(active 판정)를 막아 둔다
+  std::atomic<int> calls{0};
+  api::RuleEngine engine(
+      *db_, audit_.get(),
+      [&] {
+        if (calls++ == 0) std::lock_guard g(gate);
+        return true;
+      },
+      api::systemLocalTime, /*cap=*/2);
   auto ev = [](int i) {
     dto::Event e;
     e.id = "ev-" + std::to_string(i);
@@ -811,14 +811,19 @@ TEST_F(ApiTest, RuleEngineQueuesWithoutBlockingAndDropsOldestWhenFull) {
     e.start_us = nvr::nowUs();
     return e;
   };
-  engine.onEvent(ev(0));
-  for (int i = 0; i < 100 && started.load() == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  ASSERT_EQ(started.load(), 1);  // 0 번이 평가 중(붙잡힘)
-  const auto t0 = std::chrono::steady_clock::now();
-  for (int i = 1; i <= 4; ++i) engine.onEvent(ev(i));  // 1 · 2 가 차고 3 · 4 가 들어오며 1 · 2 를 밀어낸다
-  EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::milliseconds(200));  // 막히지 않는다
+  engine.push(ev(0));
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return calls.load() == 1; }));  // 0 번을 꺼내 막힘
+  // 막힌 동안 다른 스레드의 push 4건이 끝난다(막혔다면 gate 를 풀 때까지 끝나지 않는다)
+  std::atomic<bool> pushed{false};
+  std::thread producer([&] {
+    for (int i = 1; i <= 4; ++i) engine.push(ev(i));  // 1 · 2 가 차고 3 · 4 가 들어오며 1 · 2 를 밀어낸다
+    pushed = true;
+  });
+  const bool done = nvr::test::waitUntil([&] { return pushed.load(); }, std::chrono::seconds(10));
+  hold.unlock();
+  producer.join();
+  ASSERT_TRUE(done);
   EXPECT_EQ(engine.dropped(), 2u);
-  release.set_value();
   engine.waitIdle();
   auth::AuditQuery q;
   q.action = "event_rule.fire";
