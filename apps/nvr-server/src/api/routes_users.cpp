@@ -59,7 +59,9 @@ json userOut(const RouteContext& d, const dto::User& u) {
 // 그룹 구성원 가운데 볼 수 있는 카메라만 남긴다(PRD R8.3 — 트리도 권한으로 거른다).
 // 볼 수 있는 사람 변화(S11-04 · S11-05 access-preview): 사용 중인 사용자마다 지금과 가정한 배치에서 카메라를 볼 수 있는가(실효 권한 ≠ 0).
 // 카메라 가운데 하나라도 못 보게 되면 lose, 하나라도 새로 보게 되면 gain, 지금 볼 수 있고 바뀐 것이 없으면 same.
-json accessPreview(const RouteContext& d, const std::vector<std::string>& cameras,
+// 수(lose_count · gain_count · same)는 언제나, 이름 · id 목록은 부르는 사람이 user.manage 또는 role.manage 일 때만 싣는다 —
+// 같은 정보를 내는 GET /users/{id}/effective 와 같은 권한(R8.4 직무 분리 · 사용자 열거 방지). 아니면 빈 목록 · names_hidden.
+json accessPreview(const RouteContext& d, const auth::Principal& caller, const std::vector<std::string>& cameras,
                    const auth::PermissionEvaluator::Placement& w) {
   json lose = json::array(), gain = json::array();
   int same = 0;
@@ -78,7 +80,11 @@ json accessPreview(const RouteContext& d, const std::vector<std::string>& camera
     if (gained) gain.push_back(who);
     if (!lost && !gained && sees) ++same;
   }
-  return {{"lose", lose}, {"gain", gain}, {"same", same}};
+  const bool names = d.perms->hasGlobal(caller, "user.manage") || d.perms->hasGlobal(caller, "role.manage");
+  json out = {{"lose_count", lose.size()}, {"gain_count", gain.size()}, {"same", same}, {"names_hidden", !names}};
+  out["lose"] = names ? lose : json::array();
+  out["gain"] = names ? gain : json::array();
+  return out;
 }
 
 dto::Group visibleGroup(const RouteContext& d, const auth::Principal& p, dto::Group g) {
@@ -245,7 +251,7 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
 
   // 지역을 지우면(안의 지역 · 카메라는 상위로) 볼 수 있는 사람이 어떻게 바뀌나(S11-05) — 하위 전체의 카메라.
   api.route("GET", "/api/v1/regions/:id/access-preview", "region.manage",
-            [&d](const Request& req, Response& res, const auth::Principal&) {
+            [&d](const Request& req, Response& res, const auth::Principal& p) {
               db::RegionRepo repo(*d.db);
               const auto id = req.path_params.at("id");
               if (!repo.get(id)) return sendError(res, 404, "not_found", "지역이 없다");
@@ -253,7 +259,7 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
               for (const auto& r : repo.descendants(id))
                 for (const auto& c : d.db->query("SELECT id FROM cameras WHERE region_id=?", {r}))
                   cams.push_back(c["id"].get<std::string>());
-              auto out = accessPreview(d, cams, {std::nullopt, id});
+              auto out = accessPreview(d, p, cams, {std::nullopt, id});
               out["region_id"] = id;
               out["cameras"] = cams.size();
               sendJson(res, 200, out);
@@ -261,7 +267,7 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
 
   // 카메라를 다른 지역(region_id, 빈 값 = 지역 없음)으로 옮기면 볼 수 있는 사람이 어떻게 바뀌나(S11-04).
   api.route("GET", "/api/v1/cameras/:id/access-preview", "camera.manage",
-            [&d](const Request& req, Response& res, const auth::Principal&) {
+            [&d](const Request& req, Response& res, const auth::Principal& p) {
               const auto id = req.path_params.at("id");
               if (d.db->query("SELECT 1 AS x FROM cameras WHERE id=?", {id}).empty())
                 return sendError(res, 404, "not_found", "카메라가 없다");
@@ -270,7 +276,7 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
               const auto dest = req.get_param_value("region_id");
               if (!dest.empty() && !db::RegionRepo(*d.db).get(dest))
                 return sendError(res, 400, "bad_request", "region_id 지역이 없다", {{"field", "region_id"}});
-              auto out = accessPreview(d, {id}, {dest, {}});
+              auto out = accessPreview(d, p, {id}, {dest, {}});
               out["camera_id"] = id;
               out["region_id"] = dest;
               sendJson(res, 200, out);

@@ -782,6 +782,26 @@ TEST_F(ApiTest, AccessPreviewForCameraMoveAndRegionDelete) {
   EXPECT_EQ(del.body["cameras"], 1);
   EXPECT_EQ(call("GET", "/api/v1/regions/no-such/access-preview", admin_).status, 404);
   EXPECT_EQ(call("GET", "/api/v1/regions/" + ra + "/access-preview", va).status, 403);
+  EXPECT_EQ(mv.body["lose_count"], 1);
+  EXPECT_EQ(mv.body["gain_count"], 1);
+  EXPECT_EQ(mv.body["names_hidden"], false);
+
+  // camera.manage · region.manage 만 있는 사람: 수는 같고 이름 · id 는 없다(사용자 열거 방지 — effective 와 같은 권한)
+  const auto mgr = call("POST", "/api/v1/roles", admin_,
+                        {{"name", "배치 담당"}, {"global", {"camera.manage", "region.manage"}}, {"camera_rules", json::array()}});
+  ASSERT_EQ(mgr.status, 201) << mgr.body.dump();
+  const std::string placer = userWithRoles("pv_placer", {mgr.body["id"].get<std::string>()});
+  ASSERT_FALSE(placer.empty());
+  for (const std::string path : {"/api/v1/cameras/" + cam + "/access-preview?region_id=" + rb, "/api/v1/regions/" + ra + "/access-preview"}) {
+    const auto h = call("GET", path, placer);
+    ASSERT_EQ(h.status, 200) << path << " " << h.body.dump();
+    EXPECT_EQ(h.body["names_hidden"], true);
+    EXPECT_TRUE(h.body["lose"].empty());
+    EXPECT_TRUE(h.body["gain"].empty());
+    EXPECT_EQ(h.body["lose_count"], 1);
+    EXPECT_EQ(h.body.dump().find("pv_a"), std::string::npos);
+  }
+  EXPECT_EQ(call("GET", "/api/v1/cameras/" + cam + "/access-preview?region_id=" + rb, placer).body["gain_count"], 1);
 }
 
 TEST_F(ApiTest, RegionsGroupsUsersRolesCrud) {
