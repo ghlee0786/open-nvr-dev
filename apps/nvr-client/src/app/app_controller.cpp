@@ -14,11 +14,11 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
-#include <QMessageBox>
 #include <QTabBar>
 #include <QTimer>
 
 #include "actions/command_palette.h"
+#include "app/about_dialog.h"
 #include "app/app_live_source.h"
 #include "app/login_dialog.h"
 #include "app/menu_catalog.h"
@@ -218,11 +218,10 @@ AppController::AppController(Options options, QObject* parent)
   about_ = new QAction(QStringLiteral("정보…"), this);
   about_->setObjectName(QStringLiteral("help.about"));
   connect(about_, &QAction::triggered, this, [this] {
-    QMessageBox::about(window_, QStringLiteral("정보"),
-                       QStringLiteral("<b>%1</b><br>버전 %2 · 빌드 b%3<br>커밋 %4")
-                           .arg(QLatin1StringView(kProductName), QStringLiteral(NVR_PRODUCT_VERSION))
-                           .arg(NVR_BUILD_NUMBER, 4, 10, QLatin1Char('0'))
-                           .arg(QLatin1StringView(NVR_GIT_COMMIT).left(12)));
+    // 형상 출력(R21.3 · V5) — 실행 파일 해시 · 매니페스트 · 무결성 구성 · [지금 검증]
+    auto* dlg = new AboutDialog(AboutDialog::Deps{}, window_);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->open();
   });
   buildMenu();
   connect(screens_, &screens::ScreenHost::menuChanged, this, &AppController::buildMenu);
