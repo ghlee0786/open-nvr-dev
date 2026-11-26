@@ -329,6 +329,11 @@ class ClusterTest : public ::testing::Test {
         out.insert(out.end(), plain.begin(), plain.end());
         return out;
       };
+      c.hold_open = [](std::string_view aad, const std::vector<uint8_t>& blob) -> std::optional<std::vector<uint8_t>> {
+        const std::string head = std::string(aad) + "|";
+        if (blob.size() < head.size() || !std::equal(head.begin(), head.end(), blob.begin())) return std::nullopt;
+        return std::vector<uint8_t>(blob.begin() + static_cast<std::ptrdiff_t>(head.size()), blob.end());
+      };
       return c;
     };
     a_.db_path = dir_.path() / "a" / "nvr.db";
@@ -696,6 +701,28 @@ TEST_F(ClusterTest, SchemaBehindStandbyIsNotWaitedFor) {
   EXPECT_EQ(witness_.holds().size(), 1u);
 }
 
+// 성공 응답을 받은 보안 변경은 잃지 않는다(PRD R7.4): Standby 가 없어 증인 보관함에 맡긴 변경을, 승격한 노드가 첫 쓰기
+// 전에 받아 새 epoch 의 새 seq 로 다시 적고 origin 을 남긴다. 같은 원본은 두 번 적지 않는다.
+TEST_F(ClusterTest, RevocationHeldByWitnessSurvivesFailover) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitSynced());
+  b_.cluster->stop();  // Standby 가 받지 못한다 — 보안 쓰기는 증인 보관함으로
+  ASSERT_NO_THROW(a_.db->upsert("users", {{"id", "u-revoked"}, {"username", "revoked"}}));
+  const int64_t held = a_.db->lastSeq();
+  ASSERT_EQ(witness_.holds().size(), 1u);
+  EXPECT_FALSE(b_.has("users", "u-revoked"));
+  a_.down();
+  b_.cluster->start();
+  ASSERT_TRUE(waitFor([&] { return b_.active(); }));
+  EXPECT_TRUE(b_.has("users", "u-revoked"));
+  const std::string origin = "node-a:1:" + std::to_string(held);
+  EXPECT_TRUE(b_.db->hasOrigin(origin));
+  const auto again = b_.db->query("SELECT COUNT(*) AS n FROM oplog WHERE origin = ?", {origin});
+  EXPECT_EQ(again[0]["n"], 1);
+  // 다시 승격해도(같은 보관함) 같은 원본은 두 번 적지 않는다 — 내려갔다 오르는 경우는 다음 epoch 에서
+  EXPECT_EQ(b_.cluster->epoch(), 2);
+}
+
 TEST_F(ClusterTest, LeaseVoteRejectsBadRequests) {
   ASSERT_NO_FATAL_FAILURE(makeNodes());
   const auto as_a = pki_.tls("node-a");
@@ -859,7 +886,12 @@ TEST_F(ClusterTest, PromotesWhenActiveStopsAndWitnessVisible) {
   EXPECT_EQ(h.back()["node_id"], "node-b");
   EXPECT_EQ(h.back()["reason"], "failover");
   EXPECT_EQ(h.back()["prev_node"], "node-a");
-  EXPECT_EQ(h.back()["start_seq"], b_.db->lastSeq());  // 승격 순간의 마지막 seq
+  // 승격 순간의 마지막 seq — 새 epoch 의 첫 oplog 항목이 바로 그 epoch_history 행이다(복제된다, H2 C7)
+  const int64_t start = h.back()["start_seq"].get<int64_t>();
+  const auto first = b_.db->oplogAfter(start, 1);
+  ASSERT_EQ(first.size(), 1u);
+  EXPECT_EQ(first[0].table, "epoch_history");
+  EXPECT_EQ(first[0].epoch, 2);  // epoch 를 먼저 올린 뒤 적었다
 
   // 쓰기 가드가 풀렸고, 새 쓰기는 epoch 2 를 단다.
   EXPECT_EQ(writeStatus(b_), 404);
