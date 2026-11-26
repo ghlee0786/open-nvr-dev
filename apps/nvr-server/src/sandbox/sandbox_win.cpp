@@ -434,9 +434,14 @@ std::string platformIsolation() {
     char why[64];
     std::snprintf(why, sizeof why, "%s 0x%08X", stages[g_force_restricted ? 0 : g_ac_stage.load()],
                   static_cast<unsigned>(g_force_restricted ? 0 : g_ac_error.load()));
+    // 같은 계정 토큰을 줄인 것이라 막는 것은 높은 무결성 쪽 쓰기 · 자식 생성뿐이다 — 못 막는 것을 그대로 적는다(리뷰 2af6 A1)
     return std::string("windows: restricted_token(admin deny-only, no privileges) + low integrity "
                        "(appcontainer unavailable: ") +
-           why + "; network NOT blocked), write: work_dir only (low integrity label), " + job;
+           why +
+           "), reads NOT restricted (same account: data_dir and key files readable), "
+           "writes: low-integrity locations incl. other children's work_dir (not work_dir only), "
+           "network NOT blocked, " +
+           job;
   }
   return std::string("windows: appcontainer(no capabilities: network blocked, low integrity), "
                      "write: work_dir only (per-child SID ACL), ") +

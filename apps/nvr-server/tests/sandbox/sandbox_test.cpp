@@ -201,7 +201,8 @@ TEST_F(SandboxTest, IsolationSummaryNamesPlatform) {
   EXPECT_NE(s.find("job("), std::string::npos) << s;
 }
 
-// ③ AppContainer 를 못 쓰는 환경의 대체 경로(제한 토큰 + 낮은 무결성). 쓰기 · 자식은 막고, 네트워크는 못 막는다고 요약에 적는다.
+// ③ AppContainer 를 못 쓰는 환경의 대체 경로(제한 토큰 + 낮은 무결성). 높은 무결성 쓰기 · 자식은 막고, 못 막는 것
+// (읽기 · 낮은 무결성 위치 쓰기 · 네트워크)은 요약에 사실대로 적는다 — 감사 detail 이 격리를 부풀리지 않게.
 TEST_F(SandboxTest, RestrictedTokenFallback) {
   sb::detail::forceRestrictedTokenForTest(true);
   struct Reset {
@@ -210,7 +211,11 @@ TEST_F(SandboxTest, RestrictedTokenFallback) {
   EXPECT_EQ(runSandboxed({"--write", nvr::test::utf8Path(work_ / "inside.txt")}).code, 0);
   EXPECT_EQ(runSandboxed({"--write", nvr::test::utf8Path(outside_ / "x.txt")}).code, 10);
   EXPECT_EQ(runSandboxed({"--spawn"}).code, 10);
-  EXPECT_NE(sb::isolationSummary().find("network NOT blocked"), std::string::npos) << sb::isolationSummary();
+  const std::string s = sb::isolationSummary();
+  EXPECT_NE(s.find("network NOT blocked"), std::string::npos) << s;
+  EXPECT_NE(s.find("reads NOT restricted"), std::string::npos) << s;
+  EXPECT_NE(s.find("other children's work_dir"), std::string::npos) << s;
+  EXPECT_EQ(s.find("write: work_dir only"), std::string::npos) << s;
 }
 
 }  // namespace
