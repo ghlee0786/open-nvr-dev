@@ -1817,11 +1817,12 @@ TEST_F(ClusterTest, WrongPasswordAnswersLikeUnknownUserWhenReplicationStalls) {
 }
 
 // 카드 A 리뷰2 MINOR ③: 게이트가 증인 보관함 요청에 마감까지 남은 시간을 실제로 넘긴다(배선) — 확인을 1.2초 기다린 뒤
-// 남은 시간(≤ 0.8초)이 요청 시간 초과가 된다(기본 1초가 아니다).
+// 남은 시간(≤ 1.8초)이 요청 시간 초과가 된다(기본 = 임대 / 2 = 3초가 아니다). 부하 여유를 넓히려 상한 3초 · 임대 6초.
 TEST_F(ClusterTest, GatePassesRemainingTimeToWitnessHold) {
   tweak_ = [](cluster::ClusterConfig& c) {
     c.ack_wait_ms = 1200;
-    c.replication_timeout_ms = 2000;
+    c.replication_timeout_ms = 3000;
+    c.lease_ms = 6000;  // 증인 요청 기본 시간 초과 = max(L/2, 1초) = 3초 — 남은 시간(≤ 1.8초)과 구별되게
   };
   ASSERT_NO_FATAL_FAILURE(makeNodes());
   ASSERT_TRUE(waitSynced());
@@ -1830,7 +1831,7 @@ TEST_F(ClusterTest, GatePassesRemainingTimeToWitnessHold) {
   ASSERT_FALSE(witness_.holds().empty());
   const int t = a_.cluster->witnessClient()->lastHoldTimeoutMs();
   EXPECT_GT(t, 0);
-  EXPECT_LE(t, 800);
+  EXPECT_LE(t, 1800);
   to_a_->cut = false;
 }
 
