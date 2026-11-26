@@ -548,5 +548,51 @@ class IdleGuardTest(unittest.TestCase):
         self.assertEqual(started, [], "사용자 사용 중이면 클라이언트를 띄우지 않는다")
 
 
+class AttachGuardTest(unittest.TestCase):
+    """리뷰 F1: attach 로 붙는 길도 사람 입력 감시를 지나야 한다(도중 입력이면 앱은 닫지 않고 떼기만)."""
+    def setUp(self):
+        import nvr_ui_win
+        self.win = nvr_ui_win
+        self.saved = nvr_ui_win.find_clients, nvr_ui_win.pid_alive
+        nvr_ui_win.find_clients = lambda: {7: ["Open NVR — admin"]}
+        nvr_ui_win.pid_alive = lambda pid: True
+        self.backend = FakeBackend({7: [main_window()]}, NullLock())
+
+    def tearDown(self):
+        self.win.find_clients, self.win.pid_alive = self.saved
+
+    def tools(self, clock):
+        return nvr_ui_mcp.Tools(make_backend=lambda: self.backend, lock=NullLock(), make_guard=clock.guard)
+
+    def test_attach_refuses_while_user_active(self):
+        c = FakeClock(now=1_000_000, last_input=1_000_000 - 30_000)
+        tools = self.tools(c)
+        with self.assertRaisesRegex(core.UserActive, "사용자 사용 중"):
+            nvr_ui_mcp.call(tools, "attach", {})
+        self.assertIsNone(tools.session, "사용자 사용 중이면 붙지 않는다")
+
+    def test_attach_detaches_without_closing_on_human_input(self):
+        c = FakeClock(last_input=0)
+        tools = self.tools(c)
+        nvr_ui_mcp.call(tools, "attach", {})
+        self.assertIsNotNone(tools.session.guard)
+        c.now += 4_000
+        c.input()
+        c.now += 500
+        with self.assertRaises(core.UserActive):
+            nvr_ui_mcp.call(tools, "click", {"target": "e11"})
+        self.assertFalse([e for e in self.backend.log if e[0] in ("click", "close_window")],
+                         "사람 입력 뒤에는 클릭하지 않고, attach 한 앱은 닫지 않는다")
+        self.assertIsNone(tools.session, "떼었다")
+
+    def test_cli_reattach_keeps_saved_baseline(self):
+        c = FakeClock(now=1_000_000, last_input=1_000_000 - 5_000)  # 도구 자신의 입력이 5초 전
+        tools = self.tools(c)
+        tools.attach(7, guard_since=1_000_000 - 5_000)  # 앞 실행의 기준점 — 다시 2분을 요구하지 않는다
+        self.assertEqual(tools.session.guard.since, 1_000_000 - 5_000)
+        c.now += 1_000
+        nvr_ui_mcp.call(tools, "snapshot", {})
+
+
 if __name__ == "__main__":
     unittest.main()

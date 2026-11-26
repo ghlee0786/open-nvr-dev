@@ -135,7 +135,8 @@ class Tools:
         return {"pid": proc.pid, "exe": exe, "e2e_port": port, "driver": bool(driver), "config_dir": data_dir,
                 "windows": _titles(proc.pid)}
 
-    def attach(self, pid=None, title=None, e2e_port=None, launched=False):
+    def attach(self, pid=None, title=None, e2e_port=None, launched=False, guard_since=None):
+        """guard_since 는 CLI 가 앞 실행의 감시 기준점을 이어 받을 때만. 없으면 새로 붙는 것 — 2분 무입력이어야 붙는다."""
         import nvr_ui_win as win
         if pid is None:
             clients = win.find_clients()
@@ -148,6 +149,9 @@ class Tools:
         pid = int(pid)
         if not win.pid_alive(pid):
             raise core.UiError(f"pid {pid} 가 없다")
+        guard = self.new_guard(guard_since)
+        if guard_since is None:
+            guard.start()  # 사용자가 쓰는 중인 클라이언트에 붙어 클릭 · 키를 보내지 않게
         if self.session and self.session.driver:
             self.session.driver.close()
         driver = None
@@ -155,7 +159,7 @@ class Tools:
             driver = core.connect_driver(int(e2e_port), 3)
             if driver is None:
                 raise core.UiError(f"시험 드라이버(127.0.0.1:{e2e_port})에 붙지 못했다")
-        self.session = core.Session(self.backend, pid, self.lock, driver, launched=launched)
+        self.session = core.Session(self.backend, pid, self.lock, driver, launched=launched, guard=guard)
         return {"pid": pid, "driver": bool(driver), "windows": _titles(pid)}
 
     # ---- 나머지는 세션에 그대로
@@ -239,8 +243,8 @@ def call(tools: Tools, name: str, arguments: dict):
             guard().check()
         return result
     except core.UserActive:
-        if tools.session and tools.session.launched:
-            tools.close()  # 사용자가 PC 를 쓰기 시작했다 — 띄운 앱을 닫고 멈춘다
+        if tools.session:
+            tools.close()  # 사용자가 PC 를 쓰기 시작했다 — launch 로 띄운 앱은 닫고, attach 한 것은 떼기만 한다
         raise
 
 
@@ -333,9 +337,8 @@ def cli(argv: list[str]) -> int:
         if name not in ("launch", "attach") and os.path.exists(SESSION_FILE):
             with open(SESSION_FILE, encoding="utf-8") as f:
                 saved = json.load(f)
-            tools.attach(saved["pid"], e2e_port=saved.get("e2e_port"), launched=saved.get("launched", False))
-            if saved.get("guard_since") is not None:
-                tools.session.guard = tools.new_guard(saved["guard_since"])
+            tools.attach(saved["pid"], e2e_port=saved.get("e2e_port"), launched=saved.get("launched", False),
+                         guard_since=saved.get("guard_since"))
         result = call(tools, name, kv)
         if name == "close" and os.path.exists(SESSION_FILE):
             os.remove(SESSION_FILE)
