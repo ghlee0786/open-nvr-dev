@@ -14,6 +14,7 @@
 #include "api/core_routes.h"
 #include "api/sse_hub.h"
 #include "app/crypto_recovery.h"
+#include "app/crypto_reinit_command.h"
 #include "app/diagnostics.h"
 #include "app/doctor.h"
 #include "app/mgmt_ip_command.h"
@@ -537,7 +538,10 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
     if (std::string(state) != "APPROVED") data["last_error"] = kc_last_error();
     sse.publish("crypto", data);
   };
-  CryptoRecovery crypto_recovery({}, {[&] {
+  // 로컬 콘솔 요청(nvr-server crypto reinit, 결정 I)은 nvr.db 로컬 값으로 받아 감시가 1초 안에 처리한다.
+  CryptoRecovery::Options crypto_opts;
+  crypto_opts.take_request = [&db] { return takeReinitRequest(*db); };
+  CryptoRecovery crypto_recovery(crypto_opts, {[&] {
                                         nvr::log::json({{"level", "critical"}, {"event", "crypto.error"}, {"error", kc_last_error()}});
                                         publishCrypto("ERROR");
                                       },
@@ -552,6 +556,35 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
                                         ev.action = "crypto.reinit";
                                         ev.target = "kcrypto";
                                         ev.detail = {{"trigger", "auto"}, {"before", "ERROR"}, {"after", "APPROVED"}};
+                                        audit.write(ev);
+                                      },
+                                      [&](const std::string& result, const json& req) {
+                                        const bool approved = kc_get_state() == KC_STATE_APPROVED;
+                                        const std::string error = approved ? "" : kc_last_error();
+                                        nvr::log::json({{"level", result == "ok" ? "warn" : "critical"},
+                                                        {"event", "crypto.console_reinit"},
+                                                        {"result", result},
+                                                        {"os_user", req.value("os_user", "")},
+                                                        {"error", error}});
+                                        if (result != "not_needed") publishCrypto(approved ? "APPROVED" : "ERROR");
+                                        writeReinitResult(*db, {{"requested_us", req.value("requested_us", int64_t{0})},
+                                                                {"result", result},
+                                                                {"state", approved ? "APPROVED" : "ERROR"},
+                                                                {"done_us", nvr::nowUs()},
+                                                                {"error", error}});
+                                        // ERROR 에 남았으면 감사 체인(HMAC)을 쓸 수 없다 — 로그로만 남는다.
+                                        if (!approved) return;
+                                        auth::AuditEvent ev;
+                                        ev.action = "crypto.reinit";
+                                        ev.username = req.value("os_user", "");
+                                        ev.target = "kcrypto";
+                                        ev.result = result == "ok" ? "ok" : "denied";
+                                        ev.reason = result == "ok" ? req.value("reason", "") : "not_needed";
+                                        ev.detail = {{"trigger", "console"},
+                                                     {"local_admin", req.value("local_admin", "")},
+                                                     {"requested_reason", req.value("reason", "")},
+                                                     {"before", result == "ok" ? "ERROR" : "APPROVED"},
+                                                     {"after", "APPROVED"}};
                                         audit.write(ev);
                                       }});
 

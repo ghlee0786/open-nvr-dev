@@ -39,7 +39,20 @@ void CryptoRecovery::run() {
     lk.unlock();
     const kc_state s = opts_.state();
     const auto now = std::chrono::steady_clock::now();
-    if (s == KC_STATE_APPROVED) {
+    std::optional<nlohmann::json> request;
+    if (opts_.take_request) guarded([&] { request = opts_.take_request(); });
+    if (request) {
+      std::string result = "not_needed";
+      if (s != KC_STATE_APPROVED) {
+        const bool ok = opts_.init() == KC_OK && opts_.state() == KC_STATE_APPROVED;
+        result = ok ? "ok" : "failed";
+      }
+      if (hooks_.on_manual) guarded([&] { hooks_.on_manual(result, *request); });
+      if (result == "ok") {
+        since.reset();
+        tried = false;
+      }
+    } else if (s == KC_STATE_APPROVED) {
       since.reset();
       tried = false;
     } else if (s == KC_STATE_ERROR) {
