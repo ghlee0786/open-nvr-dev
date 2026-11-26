@@ -477,9 +477,18 @@ void Database::upsert(const std::string& table, const json& row) {
         const int64_t now = clock_ ? clock_() : nvr::nowUs();
         const std::string id = pk.value("id", "");
         auto last = rtsp_cache_logged_us_.find(id);
-        if (old.is_object() && parseMaybe(old.value("rtsp_cache", json())) == parseMaybe(row["rtsp_cache"]))
+        const json was = old.is_object() ? parseMaybe(old.value("rtsp_cache", json())) : json();
+        const json now_cache = parseMaybe(row["rtsp_cache"]);
+        // 채널의 SDP 가 지워졌는가(invalidateSdp) — 1분 억제를 넘어 바로 남긴다(새 Active 가 옛 SDP 로 시작하지 않게).
+        bool sdp_dropped = false;
+        if (was.is_object())
+          for (const auto& [ch, v] : was.items())
+            if (v.is_object() && v.contains("sdp") &&
+                !(now_cache.is_object() && now_cache.contains(ch) && now_cache[ch].is_object() && now_cache[ch].contains("sdp")))
+              sdp_dropped = true;
+        if (was == now_cache)
           log = false;  // 값이 같다
-        else if (last != rtsp_cache_logged_us_.end() && now - last->second < kRtspCacheLogIntervalUs)
+        else if (!sdp_dropped && last != rtsp_cache_logged_us_.end() && now - last->second < kRtspCacheLogIntervalUs)
           log = false;  // 1분 안 — 행만 바꾼다
         else
           rtsp_cache_logged_us_[id] = now;
