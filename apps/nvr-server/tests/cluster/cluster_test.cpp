@@ -764,8 +764,8 @@ TEST_F(ClusterTest, MaintenanceStopsAutoPromotionUntilEndedOnThatNode) {
   ASSERT_TRUE(waitFor([&] { return b_.cluster->status().contains("maintenance"); }));
   EXPECT_EQ(b_.cluster->status()["maintenance"]["node"], "node-b");
   EXPECT_FALSE(b_.cluster->status()["can_promote"].get<bool>());
-  ASSERT_TRUE(waitFor([&] { return a_.cluster->status()["peers"][0].contains("can_promote"); }));
-  EXPECT_FALSE(a_.cluster->status()["peers"][0]["can_promote"].get<bool>());
+  // A 는 B 의 다음 하트비트(유지보수를 안 뒤)로 안다 — 그 전 하트비트의 true 가 남아 있을 수 있다
+  ASSERT_TRUE(waitFor([&] { return a_.cluster->status()["peers"][0].value("can_promote", true) == false; }));
   EXPECT_EQ(call(a_.port, "POST", "/api/v1/cluster/switchover", bearer).status, 409);  // 먼저 끝낸다
   EXPECT_EQ(a_.state(), State::Active);
 

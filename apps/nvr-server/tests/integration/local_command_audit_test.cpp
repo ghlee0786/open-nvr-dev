@@ -2,7 +2,9 @@
 // 감사 행이 서버와 같은 audit.db · 같은 체인에 곧바로 들어간다 — 서버를 다시 띄우지 않아도 GET /audit 에 보이고 verify ok.
 #include <gtest/gtest.h>
 
+#include <fstream>
 #include <map>
+#include <sstream>
 
 #include "server_env.h"
 
@@ -30,11 +32,13 @@ TEST(LocalCommandAudit, LocalCommandWhileServerRunsLandsInSameChain) {
   // 서버가 도는 중 — 로컬 콘솔에서 관리 IP 복구(로컬 관리자 확인은 시험에서만 통과)
   nvr::test::Process p(fs::path(NVR_SERVER_EXE),
                        {"--config", nvr::test::utf8Path(tmp.path() / "srv" / "nvr-server.json"), "admin", "mgmt-ip", "add",
-                        "10.20.30.40", "--label", "복구"},
+                        "10.20.30.40", "--label", "recovery"},  // 인자는 ASCII — Windows 명령줄의 한글은 따로(결과 파일)
                        tmp.path() / "mgmt-ip.out", {{"NVR_TEST_ASSUME_LOCAL_ADMIN", "1"}});
   const auto rc = p.wait(120000);
   ASSERT_TRUE(rc.has_value());
-  ASSERT_EQ(*rc, 0) << srv.output();
+  std::stringstream out;
+  out << std::ifstream(tmp.path() / "mgmt-ip.out").rdbuf();
+  ASSERT_EQ(*rc, 0) << "명령 출력: " << out.str();
 
   auto rows = http(srv.apiPort(), "GET", "/api/v1/audit?action=mgmt_ip.recover", auditor);
   ASSERT_EQ(rows.status, 200) << rows.body.dump();

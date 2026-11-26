@@ -143,5 +143,7 @@ TEST_F(CertCommandTest, AutomaticFirstRunNeedsNoAdminButIsAudited) {
   ASSERT_EQ(rows.size(), 2u);
   EXPECT_EQ(rows[0]["action"], "tls.self_signed");
   EXPECT_EQ(rows[0]["detail"]["automatic"], true);
-  EXPECT_TRUE(rows[0]["username"].is_null() || rows[0]["username"] == "") << rows[0].dump();  // 시스템
+  // 시스템 작업 — audit.db 는 PRD R8.11 대로 username 'system' · user_id 없음(ⓐ2 전 옛 표는 빈 값)
+  EXPECT_EQ(rows[0]["username"], "system") << rows[0].dump();
+  EXPECT_TRUE(rows[0]["user_id"].is_null()) << rows[0].dump();
 }
