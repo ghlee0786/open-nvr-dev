@@ -142,7 +142,8 @@ try {
     live_linger_s = 30
     onvif = [ordered]@{ discovery = [ordered]@{ multicast = $true; targets = @($camList | ForEach-Object { "$($_.host):3702" }) } }
   } | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8 $config
-  # TLS 판(서버 보안 2차)은 첫 실행 때 tls/active.pem 에 자체 서명 인증서를 만든다 — .dev/run-demo.ps1 과 같이 그 지문으로만 믿는다.
+  # TLS 판은 서버 인증서가 없으면 뜨지 않는다 — 먼저 --gen-cert 로 자체 서명 인증서(tls/active.pem)를 만들고 그 지문으로만 믿는다.
+  # --gen-cert 는 로컬 OS 관리자만 받는다 — 개발 판 시험 변수(NVR_TEST_ASSUME_LOCAL_ADMIN, 통합 시험과 같음)로 넘긴다.
   $tls = [bool](Select-String -LiteralPath $serverExe -Pattern "--import-cert" -SimpleMatch -Quiet)
   $activePem = Join-Path $runDir "tls\active.pem"
   if ($tls) {
@@ -163,6 +164,14 @@ public static class RealCamTlsPin {
     [RealCamTlsPin]::Thumbprint = $null
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     [Net.ServicePointManager]::ServerCertificateValidationCallback = [RealCamTlsPin]::Callback
+  }
+  if ($tls -and -not (Test-Path $activePem)) {
+    $env:NVR_TEST_ASSUME_LOCAL_ADMIN = "1"
+    try {
+      $gen = Start-Process $serverExe -ArgumentList @("--config", "`"$config`"", "--data-dir", "`"$runDir`"", "--gen-cert", "--san", "127.0.0.1") `
+        -WindowStyle Hidden -PassThru -Wait -RedirectStandardOutput (Join-Path $runDir "logs\gen-cert.out") -RedirectStandardError (Join-Path $runDir "logs\gen-cert.err")
+    } finally { Remove-Item Env:NVR_TEST_ASSUME_LOCAL_ADMIN -ErrorAction SilentlyContinue }
+    if ($gen.ExitCode -ne 0 -or -not (Test-Path $activePem)) { throw "nvr-server --gen-cert 실패(종료 코드 $($gen.ExitCode)) — data/realcam/slot-NN/logs/gen-cert.* 를 본다" }
   }
   $server = Start-Process $serverExe -ArgumentList @("--config", "`"$config`"", "--data-dir", "`"$runDir`"") -WindowStyle Hidden -PassThru `
     -RedirectStandardOutput (Join-Path $runDir "logs\server.out") -RedirectStandardError (Join-Path $runDir "logs\server.err")
@@ -187,6 +196,8 @@ public static class RealCamTlsPin {
   $script:token = $null
   $script:token = (Invoke-Api POST "/api/v1/auth/login" @{ user = $adminUser; password = $adminPassword }).token
   $env:NVR_TOKEN = $script:token
+  # 카메라 검색 범위(R15) — 비어 있으면 조사 · 등록이 400 out_of_camera_subnet 이다. 시험할 카메라 IP 만(/32) 넣는다.
+  Invoke-Api PUT "/api/v1/system/camera-subnets" @{ subnets = @($camList | ForEach-Object { "$($_.host)/32" }); ports = @($camList | ForEach-Object { [int]$_.onvif_port } | Sort-Object -Unique) } | Out-Null
   Say "  서버가 떴다(REST $apiBase · Media $(if ($tls) { 'tls' } else { 'tcp' }) $mediaPort)"
   # recording_state 는 SSE 로만 나온다 — 시험 내내 받아 sse.jsonl 에 둔다
   $sseFile = Join-Path $runDir "sse.jsonl"
@@ -303,8 +314,8 @@ public static class RealCamTlsPin {
 
   # ---------------------------------------------------------------- 6. (f) 이벤트 · (g) PTZ
   Step "이벤트 구독(PullPoint) · PTZ"
-  # 받은 알림은 아직 이벤트 저장소에 잇지 않아(OnvifManager 의 기본 sink) 서버 로그(jsonl)에 onvif.notification 으로만 남는다
-  $logLines = @(Get-ChildItem (Join-Path $runDir "logs") -Filter "*.jsonl" -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName -Encoding utf8 })
+  # 받은 알림은 이벤트 저장소(events.db, GET /api/v1/events)에 source=onvif 로 남는다(onvif::wirePullPoint — 전에는 서버 로그의
+  # onvif.notification 이었다). 구독 실패는 같은 저장소의 camera.event_unavailable.
   foreach ($c in $camList) {
     $id = $camIds[$c.id]
     if (-not $id) { continue }
@@ -312,14 +323,15 @@ public static class RealCamTlsPin {
     if (-not $probe.capabilities.events.ws_pullpoint) {
       Set-Result $c.id f "해당 없음" "" "카메라가 PullPoint(WSPullPointSupport)를 알리지 않는다"
     } else {
-      $mine = @($logLines | Where-Object { $_ -match [regex]::Escape("`"$id`"") })
-      $notes = @($mine | Where-Object { $_ -match '"onvif\.notification"' })
-      $unavail = @($mine | Where-Object { $_ -match '"camera\.event_unavailable"' })
-      $topics = @($notes | ForEach-Object { try { ($_ | ConvertFrom-Json).data.topic } catch {} } | Where-Object { $_ } | Sort-Object -Unique)
+      $evs = @()
+      try { $evs = @((Invoke-Api GET "/api/v1/events?cameras=$id&limit=1000").events) } catch {}
+      $notes = @($evs | Where-Object { $_.source -eq "onvif" })
+      $unavail = @($evs | Where-Object { $_.type -eq "camera.event_unavailable" })
+      $topics = @($notes | ForEach-Object { $_.data.topic } | Where-Object { $_ } | Sort-Object -Unique)
       $sub = $null
       try { $sub = (Invoke-Api GET "/api/v1/cameras/$id").capabilities.events.last_subscription } catch {}
       $v = "알림 $($notes.Count)건$(if ($topics) { " · 토픽 $(($topics | Select-Object -First 4) -join ', ')" }) · 구독 $(if ($sub) { '있음' } else { '없음' })$(if ($unavail) { " · event_unavailable $($unavail.Count)회" })"
-      $reason = if ($notes.Count -gt 0) { "" } elseif ($unavail) { "구독 실패: $((($unavail[-1] | ConvertFrom-Json).data | ConvertTo-Json -Compress -Depth 5))" } else { "알림을 받지 못했다" }
+      $reason = if ($notes.Count -gt 0) { "" } elseif ($unavail) { "구독 실패: $(($unavail[-1].data | ConvertTo-Json -Compress -Depth 5))" } else { "알림을 받지 못했다" }
       Set-Result $c.id f $(if ($notes.Count -gt 0) { "통과" } else { "실패" }) $v $reason
     }
     if (-not $probe.capabilities.ptz.supported) {
@@ -486,7 +498,7 @@ $md.Add("- (b) 조사 결과 + 계정으로 ``POST /api/v1/cameras`` → ``PUT �
 $md.Add("- (c) ``media-endpoint?mode=live`` 티켓으로 Media 에 붙어 ``OPEN_LIVE``(main) 부터 첫 FRAME(``CATCH_UP`` 제외)까지 시간, 8초 동안의 프레임 시각으로 fps, FRAME 시각 확장의 ``tx_us − rx_us``(서버 내부 지연), 이 PC 시계 − 프레임 시각(같은 PC 라 수집 → 송신 경로 지연의 근삿값).")
 $md.Add("- (d) 녹화 대기 뒤 ``/api/v1/recordings/timeline`` 구간(색인에 오른 = 닫힌 세그먼트) 합이 세그먼트 둘 이상인지, SSE ``recording_state`` 마지막 값이 ``recording`` 인지, ``/cameras/{id}/diagnostics`` 녹화 채널이 ``streaming`` 인지.")
 $md.Add("- (e) ``media-endpoint?mode=playback`` 로 첫 구간 + 2초에서 ``OPEN_PLAYBACK``(1x) — 첫 프레임 시간, 벽시계 대비 프레임 시각 진행 비율(0.8~1.25), 구간 가운데로 ``CONTROL seek`` 뒤 첫 프레임 시간 · 목표 시각 오차(3초 이내).")
-$md.Add("- (f) 서버의 PullPoint 구독기가 받은 알림(서버 로그 ``onvif.notification``)이 있는지. 받은 알림은 아직 이벤트 저장소에 잇지 않아 로그로 본다.")
+$md.Add("- (f) 서버의 PullPoint 구독기가 받은 알림이 이벤트 저장소(``GET /api/v1/events``, source ``onvif``)에 있는지.")
 $md.Add("- (g) 서버에 PTZ REST 가 아직 없어(클라이언트 PTZ 패널은 '서버 준비 중') 카메라에 ONVIF ``ContinuousMove``(pan 0.3, 0.6초) → ``Stop`` → ``AbsoluteMove``(원래 위치)를 직접 보내고 ``GetStatus`` 로 위치를 비교한다.")
 New-Item -ItemType Directory -Force (Split-Path -Parent (Join-Path $root $Report)) | Out-Null
 [IO.File]::WriteAllLines((Join-Path $root $Report), $md, (New-Object Text.UTF8Encoding $false))
