@@ -5,6 +5,7 @@
 
 #include "api/api_server.h"
 #include "api/core_routes.h"
+#include "app/config.h"
 #include "db/repos.h"
 #include "selftest/builtin.h"
 #include "selftest/registry.h"
@@ -199,4 +200,27 @@ TEST_F(SystemRoutesTest, SelfTestNeedsPermissionAndReportsFailingItem) {
   EXPECT_EQ(rows[1]["result"], "failed");
   EXPECT_EQ(rows[1]["username"], "admin");
   EXPECT_EQ(rows[1]["reason"], "볼륨에 쓸 수 없다(시험)");
+}
+
+// U-019 — 로그인 응답에 설정의 사이트(관제센터) 이름(site.name)이 실린다. 설정이 없으면 빈 이름.
+TEST_F(SystemRoutesTest, LoginResponseCarriesSiteName) {
+  auto loginBody = [this] {
+    httplib::Client cli("127.0.0.1", api_->port());
+    cli.set_read_timeout(30);
+    const json in = {{"user", "monitor1"}, {"password", kPw}, {"force", true}};
+    auto r = cli.Post("/api/v1/auth/login", in.dump(), "application/json");
+    EXPECT_TRUE(r);
+    EXPECT_EQ(r ? r->status : 0, 200);
+    return r ? json::parse(r->body, nullptr, false) : json();
+  };
+  auto j = loginBody();
+  ASSERT_TRUE(j.contains("site")) << j.dump();
+  EXPECT_EQ(j["site"]["name"], "");
+
+  app::Config cfg;
+  cfg.site.name = "관제센터 A";
+  ctx_.config = &cfg;
+  j = loginBody();
+  EXPECT_EQ(j["site"]["name"], "관제센터 A");
+  ctx_.config = nullptr;
 }
