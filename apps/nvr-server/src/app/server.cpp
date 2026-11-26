@@ -511,7 +511,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
       [&cluster](const std::string& cam, int64_t max_age_us) { return cluster.peerCameraSessions(cam, max_age_us); });
   sessions.setAudit(&audit);
   ingest::retireRecordAudio(*db, &audit);
-  // 진단 화면의 서버 내부 지연(R18.4) — Media 는 아래에서 만들어 routes.media 에 건다.
+  // 진단 화면의 서버 내부 지연(R18.4) — Media 는 아래에서 만들어 routes.media 에 건다. 마지막 녹화 조각은 색인에서(S10).
   ingest::registerRoutes(
       api, sessions,
       [&routes](const std::string& id) {
@@ -519,7 +519,8 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
       },
       [&routes](const std::string& id) {
         return routes.media ? media::liveStartJson(routes.media->liveStart(id)) : nlohmann::json(nullptr);
-      });
+      },
+      index.get());
   routes.sessions = &sessions;
   routes.onvif = &onvif;
 
@@ -589,6 +590,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   media_deps.audit = &audit;
   media_deps.token_reject_reason = [&auth](const std::string& token_hash) { return auth.tokenRejectReason(token_hash); };
   media::MediaServer media(media_deps);
+  routes.user_streams = [&media](const std::string& user_id) { return media.userStreams(user_id); };  // S12-07
   routes.media = &media;
   media::registerEndpointRoutes(api, perms, tickets,
                                 {media_url, node_id, routes.media_url_for, [&auth] { return auth.permEpoch(); }});

@@ -110,6 +110,8 @@ struct RouteContext {
     std::string content_type = "image/jpeg";
   };
   std::function<std::optional<EventSnapshot>(const nvr::dto::Event&)> event_snapshots;
+  // 그 사용자의 열린 영상 스트림(MediaServer::userStreams — api 는 media 를 링크하지 않아 함수로 받는다). 없으면 빈 목록.
+  std::function<nlohmann::json(const std::string& user_id)> user_streams;
   nvr::server::record::Recorder* recorder = nullptr;
   nvr::server::record::StorageManager* storage = nullptr;
   nvr::tls::CertStore* certs = nullptr;

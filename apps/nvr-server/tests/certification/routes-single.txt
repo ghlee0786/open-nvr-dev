@@ -11,6 +11,7 @@ api GET /api/v1/audit/export
 api GET /api/v1/audit/inspections
 api GET /api/v1/cameras
 api GET /api/v1/cameras/:id
+api GET /api/v1/cameras/:id/access-preview
 api GET /api/v1/cameras/:id/diagnostics
 api GET /api/v1/cameras/:id/media-endpoint
 api GET /api/v1/cameras/:id/probe
@@ -30,6 +31,7 @@ api GET /api/v1/recordings/calendar
 api GET /api/v1/recordings/timeline
 api GET /api/v1/regions
 api GET /api/v1/regions/:id
+api GET /api/v1/regions/:id/access-preview
 api GET /api/v1/roles
 api GET /api/v1/roles/:id
 api GET /api/v1/storage/event-targets
@@ -46,6 +48,7 @@ api GET /api/v1/system/version
 api GET /api/v1/users
 api GET /api/v1/users/:id
 api GET /api/v1/users/:id/effective
+api GET /api/v1/users/:id/media-streams
 api GET /api/v1/users/:id/sessions
 api POST /api/v1/audit/inspections
 api POST /api/v1/audit/verify
@@ -80,6 +83,7 @@ api POST /api/v1/system/tls/csr
 api POST /api/v1/system/tls/self-signed
 api POST /api/v1/users
 api POST /api/v1/users/:id/password-reset
+api POST /api/v1/users/:id/sessions/:sid/end
 api POST /api/v1/users/:id/unlock
 api PUT /api/v1/cameras/:id
 api PUT /api/v1/cameras/:id/recording

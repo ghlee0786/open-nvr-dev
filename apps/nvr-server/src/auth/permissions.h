@@ -1,6 +1,7 @@
 #pragma once
 // 권한 평가(PRD R8.3).
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -16,6 +17,13 @@ class PermissionEvaluator {
   explicit PermissionEvaluator(db::Database& db) : db_(db) {}
   // 없는 카메라는 0
   uint32_t cameraPerms(const Principal& p, const std::string& camera_id);
+  // 가정한 배치에서의 실효 권한(S11 access-preview): region_id 가 있으면 카메라가 그 지역(빈 값 = 지역 없음)에 있다고 보고,
+  // without_region 은 조상 사슬에서 뺀다(그 지역을 지우고 안의 것을 상위로 옮긴 경우).
+  struct Placement {
+    std::optional<std::string> region_id;
+    std::string without_region;
+  };
+  uint32_t cameraPermsIf(const Principal& p, const std::string& camera_id, const Placement& w);
   bool hasGlobal(const Principal& p, std::string_view perm);
   bool canPlayback(const Principal& p, const std::string& camera_id, int64_t ts_us, int64_t now_us);
   // PLAYBACK 을 허용한 프로파일 가운데 하나라도 제한 0 이면 INT64_MIN(무제한), 아니면 가장 긴 제한.
@@ -37,7 +45,7 @@ class PermissionEvaluator {
     std::vector<std::string> regions;  // 카메라 지역과 그 조상
     std::vector<std::string> groups;
   };
-  Scope scopeOf(const std::string& camera_id);
+  Scope scopeOf(const std::string& camera_id, const Placement& w = {});
 
   db::Database& db_;
 };

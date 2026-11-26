@@ -201,3 +201,19 @@ TEST_F(DatabaseTest, LocalValuesAreNotReplicated) {
 }
 
 }  // namespace
+
+// 사용자 삭제를 oplog 로 받은 노드도 그 사용자의 노드 로컬 로그인 · 잠금 기록(시각 · IP)을 지운다(S12 — 피어 정리).
+TEST_F(DatabaseTest, ReplicatedUserDeleteClearsNodeLocalLoginRows) {
+  auto a = open("a.db");
+  auto b = open("b.db");
+  a->upsert("users", {{"id", "u1"}, {"username", "kim"}});
+  for (const auto& e : a->oplogAfter(b->lastSeq(), 100)) b->applyReplicated(e);
+  b->exec("INSERT INTO user_login(user_id, last_login_us, last_login_ip) VALUES('u1', 1, '10.0.0.9')");
+  b->exec("INSERT INTO user_lockout(user_id, failed_count, locked_until_us) VALUES('u1', 2, 0)");
+  b->exec("INSERT INTO user_login(user_id, last_login_us, last_login_ip) VALUES('u2', 1, '10.0.0.8')");
+  a->remove("users", {{"id", "u1"}});
+  for (const auto& e : a->oplogAfter(b->lastSeq(), 100)) b->applyReplicated(e);
+  EXPECT_TRUE(b->query("SELECT 1 FROM user_login WHERE user_id='u1'").empty());
+  EXPECT_TRUE(b->query("SELECT 1 FROM user_lockout WHERE user_id='u1'").empty());
+  EXPECT_FALSE(b->query("SELECT 1 FROM user_login WHERE user_id='u2'").empty());  // 다른 사용자는 그대로
+}
