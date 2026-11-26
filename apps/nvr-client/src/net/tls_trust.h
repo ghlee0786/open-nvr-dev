@@ -63,7 +63,7 @@ class TlsTrust {
   static bool onlyUntrustedIssuer(const QList<QSslError>& errors);
   // 만료 · 아직 유효하지 않음이 있나(결정 M — 지문이 같아도 거절, 확인 대상으로 올리지 않음)
   static bool hasValidityError(const QList<QSslError>& errors);
-  // 그 서버의 마지막 신뢰 실패 코드(tls_untrusted · tls_mismatch · tls_expired), 없으면 빈 값
+  // 그 서버의 마지막 신뢰 실패 코드(tls_untrusted · tls_mismatch · tls_expired · tls_name), 없으면 빈 값
   QString lastErrorCode(const QString& host_port) const;
 
   // "AB:CD:…"(대문자 · 콜론 — openssl x509 -fingerprint -sha256 과 같은 꼴)
