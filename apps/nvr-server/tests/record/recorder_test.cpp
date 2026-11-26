@@ -306,12 +306,15 @@ TEST(Recorder, NewFilesUseKbkdfFileKeys) {
   Env env;
   const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
   Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+  EXPECT_EQ(rec.writtenBytes(), 0);
   rec.start();
   rec.onStreamInfo(cam, 0, h264Params());
   feed(rec, cam, pastStartUs(120 * kSec, 6 * kSec), 6);
   rec.stop();
   const auto files = env.index->files();
   ASSERT_EQ(files.size(), 1u);
+  EXPECT_GT(rec.writtenBytes(), 0);  // 노드 부하 write_mbs 의 계수기(S14b) — 파일에 쓴 프레임 바이트
+  EXPECT_LE(rec.writtenBytes(), files[0].size);
   EXPECT_EQ(kdfOf(fromUtf8(files[0].path)), 1);
   EXPECT_EQ(files[0].day, nvr::dayOf(files[0].start_us));
   EXPECT_TRUE(files[0].last_seq);  // 닫을 때 FILE_END seq 를 적는다

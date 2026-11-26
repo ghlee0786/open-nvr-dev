@@ -7,11 +7,11 @@
 #include <fstream>
 
 #include "app/force_active_command.h"
+#include "app/node_audit.h"
 #include "app/node_keys.h"
 #include "auth/audit_log.h"
 #include "cluster/force_active.h"
 #include "db/database.h"
-#include "integrity/audit_key.h"
 #include "integrity/reseal_command.h"
 #include "nvrcore/edition.h"
 #include "support/test_support.h"
@@ -51,18 +51,11 @@ class ForceActiveCommandTest : public ::testing::Test {
   std::string request() { return db::Database::open(cfg_.data_dir / "nvr.db")->localGet(cluster::kForceKey); }
   std::vector<json> audits() {
     auto o = app::openKeys(cfg_);
-    auth::AuditLog audit(*o.db, integrity::loadAuditKey(*o.keys));
+    const auto audit = app::openCommandAudit(cfg_, *o.db, *o.keys);  // 서버와 같은 audit.db(ⓐ2)
     auth::AuditQuery q;
     q.action = "cluster.force_active";
     std::vector<json> out;
-    for (auto r : audit.list(q)) {
-      if (r["detail"].is_string()) {
-        const json d = json::parse(r["detail"].get<std::string>(), nullptr, false);
-        r["result"] = d.value("result", "ok");
-        r["reason"] = d.value("reason", "");
-      }
-      out.push_back(r);
-    }
+    for (auto r : audit->list(q)) out.push_back(r);
     return out;
   }
 

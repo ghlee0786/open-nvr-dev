@@ -4,7 +4,7 @@
 
 #include "auth/audit_log.h"
 #include "db/database.h"
-#include "integrity/audit_key.h"
+#include "app/node_audit.h"
 #include "integrity/reseal_command.h"
 #include "nvrcore/log.h"
 #include "nvrstore/keys.h"
@@ -23,10 +23,11 @@ std::optional<InstallAuditArgs> parseInstallAuditArgs(const std::vector<std::str
   return out;
 }
 
-int runInstallAudit(db::Database& db, nvr::store::KeyStore& keys, const InstallAuditArgs& args) {
+int runInstallAudit(const Config& cfg, db::Database& db, nvr::store::KeyStore& keys, const InstallAuditArgs& args) {
   try {
-    // server.cpp 의 감사 로그와 같은 키로 쓴다 — 서버가 읽는 같은 감사 표 · 체인에 남는다.
-    auth::AuditLog audit(db, integrity::loadAuditKey(keys));
+    // 서버와 같은 audit.db · 체인에 남는다(ⓐ2).
+    const auto audit_owner = openCommandAudit(cfg, db, keys);
+    auth::AuditLog& audit = *audit_owner;
     auth::AuditEvent ev;
     ev.action = args.action;
     ev.category = "security";  // 카탈로그(V4 표) — 분류 표에 없는 system.* 는 config 로 떨어지므로 정해 준다

@@ -23,6 +23,7 @@
 #include "app/mgmt_ip_command.h"
 #include "app/node_audit.h"
 #include "app/node_keys.h"
+#include "app/node_load.h"
 #include "app/service_host.h"
 #include "auth/auth.h"
 #include "clock/clock_monitor.h"
@@ -36,7 +37,6 @@
 #include "ingest/audio_policy.h"
 #include "ingest/camera_session_manager.h"
 #include "ingest/routes.h"
-#include "integrity/audit_key.h"
 #include "integrity/config_mac.h"
 #include "integrity/identity.h"
 #include "integrity/integrity_monitor.h"
@@ -155,7 +155,8 @@ int runCertCommand(const Config& cfg, const CertCommand& cmd) {
     const std::string node_id = nodeIdOf(cfg, opened);
     // 서버 인증서는 클라이언트가 확인하는 신뢰의 뿌리다 — 로컬 콘솔의 OS 관리자만 바꾸고 성공 · 실패 · 거부를 감사에 남긴다(지문만).
     migrateAuditKeyFile(*opened.keys, cfg.data_dir);
-    auth::AuditLog audit(*opened.db, integrity::loadAuditKey(*opened.keys));
+    const auto audit_owner = openCommandAudit(cfg, *opened.db, *opened.keys);  // 서버와 같은 audit.db · 체인(ⓐ2)
+    auth::AuditLog& audit = *audit_owner;
     const std::string action = cmd.import_chain.empty() ? "tls.self_signed" : "tls.import";
     const integrity::LocalAdmin who = cmd.automatic ? integrity::LocalAdmin{true, ""} : integrity::checkLocalAdmin();
     auto record = [&](const std::string& act, const std::string& result, json detail, const std::string& reason) {
@@ -517,6 +518,13 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   record::RecorderOptions rec_opts{cfg.volumes, *nvr::Uuid::parse(node_uuid)};
   rec_opts.audit = &audit;
   record::Recorder recorder(*db, *index, keyring, rec_opts);
+  // 이중화 화면의 노드 수 · 부하(S14 — 하트비트 · status). 부하는 수신 · 녹화 쓰기 바이트와 CPU 를 앞 표본과의 차이로.
+  NodeLoadMeter node_load([&sessions] { return sessions.rxBytes(); }, [&recorder] { return recorder.writtenBytes(); });
+  cluster.node_load = [&sessions, &node_load] {
+    json j = sessions.channelCounts();
+    j.update(node_load.sample());
+    return j;
+  };
   record::StorageManager storage(*index, keyring, *db, &audit, node_uuid);
   live::LiveHub hub(sessions, cfg.live.gop_cache_max_ms);
   routes.recorder = &recorder;

@@ -42,6 +42,7 @@ api GET /api/v1/system/health
 api GET /api/v1/system/mgmt-terminals
 api GET /api/v1/system/netfilter
 api GET /api/v1/system/security-policy
+api GET /api/v1/system/selftest
 api GET /api/v1/system/tls
 api GET /api/v1/system/version
 api GET /api/v1/users
@@ -58,6 +59,7 @@ api POST /api/v1/auth/password
 api POST /api/v1/auth/unlock
 api POST /api/v1/cameras
 api POST /api/v1/cameras/:id/probe
+api POST /api/v1/cluster/maintenance
 api POST /api/v1/cluster/switchover
 api POST /api/v1/discovery/probe
 api POST /api/v1/discovery/scan

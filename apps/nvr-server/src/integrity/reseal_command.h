@@ -14,6 +14,9 @@ class KeyStore;
 namespace nvr::server::db {
 class Database;
 }
+namespace nvr::server::auth {
+class AuditLog;
+}
 
 namespace nvr::server::integrity {
 
@@ -36,6 +39,7 @@ LocalAdmin judgeConsole(bool admin, uint32_t session, uint32_t console, bool rem
 
 // nvr::log::init · kc_init 이 끝난 뒤, 1판 감사 키 이전(app::migrateAuditKeyFile)을 마친 keys 로 부른다.
 // 성공 0 · 거부 또는 실패 1.
-int runResealConfig(const app::Config& cfg, db::Database& db, nvr::store::KeyStore& keys);
+// audit 는 서버와 같은 audit.db 의 감사 로그(main 이 app::openCommandAudit 로 연다 — U-015 ⓐ2).
+int runResealConfig(const app::Config& cfg, db::Database& db, nvr::store::KeyStore& keys, auth::AuditLog& audit);
 
 }  // namespace nvr::server::integrity

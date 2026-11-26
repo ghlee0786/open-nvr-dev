@@ -1,5 +1,5 @@
 // V4 감사 조회(정렬 · 여러 값 · match · q · 잘못된 값 400) · V5 GET /system/version(로그인 전 · 뒤) ·
-// V8 POST /system/selftest(권한 · 한 항목 실패 → ok:false · 감사 · 나머지 통과).
+// V8 POST /system/selftest(권한 · 한 항목 실패 → ok:false · 감사 · 나머지 통과) · GET /system/selftest(마지막 결과 읽기).
 #include <gtest/gtest.h>
 #include <kcrypto/kcrypto.h>
 
@@ -41,6 +41,7 @@ class SystemRoutesTest : public ::testing::Test {
     selftests_->add(selftest::kcryptoSelfTest());
     selftests_->add(selftest::auditSelfTest(*audit_));
     selftests_->add(selftest::makeSelfTest("record", [this] {
+      ++record_runs_;
       return selftest::SelfTestResult{record_ok_, record_ok_ ? "볼륨 1개 쓰기 가능" : "볼륨에 쓸 수 없다(시험)"};
     }));
     ctx_.db = db_.get();
@@ -108,6 +109,7 @@ class SystemRoutesTest : public ::testing::Test {
   std::unique_ptr<auth::AuditLog> audit_;
   std::unique_ptr<selftest::SelfTestRegistry> selftests_;
   std::atomic<bool> record_ok_{true};
+  std::atomic<int> record_runs_{0};  // 자체시험 항목이 실제로 돈 횟수
   api::RouteContext ctx_;
   std::unique_ptr<api::ApiServer> api_;
   std::string admin_;
@@ -223,4 +225,51 @@ TEST_F(SystemRoutesTest, LoginResponseCarriesSiteName) {
   j = loginBody();
   EXPECT_EQ(j["site"]["name"], "관제센터 A");
   ctx_.config = nullptr;
+}
+
+// 화면을 열 때(spare 10): 시동 · 일간 · 마지막 결과를 읽기만 한다 — 항목을 돌리지 않고 감사도 남기지 않는다.
+TEST_F(SystemRoutesTest, SelfTestResultsAreReadWithoutRunningOrAuditing) {
+  auto [st, body] = call("GET", "/api/v1/system/selftest", login("monitor1", kPw));
+  EXPECT_EQ(st, 403);
+  EXPECT_EQ(body["error"]["code"], "forbidden");
+
+  const std::string auditor = login("auditor1", kPw);
+  std::tie(st, body) = call("GET", "/api/v1/system/selftest", auditor);  // audit.view 로 된다
+  ASSERT_EQ(st, 200) << body.dump();
+  EXPECT_TRUE(body["last"].is_null()) << body.dump();
+  EXPECT_TRUE(body["startup"].is_null());
+
+  const json startup = selftests_->run("startup");  // 서버 시동이 하는 실행
+  const int runs = record_runs_;
+  auth::AuditQuery q;
+  q.action = "system.selftest";
+  const size_t audited = audit_->list(q).size();
+
+  std::tie(st, body) = call("GET", "/api/v1/system/selftest", admin_);  // system.config 로 된다
+  ASSERT_EQ(st, 200) << body.dump();
+  EXPECT_EQ(body["startup"], startup);
+  EXPECT_EQ(body["last"], startup);
+  EXPECT_TRUE(body["daily"].is_null());
+  EXPECT_TRUE(body["manual"].is_null());
+  EXPECT_EQ(record_runs_, runs);                  // 읽기는 돌리지 않는다
+  EXPECT_EQ(audit_->list(q).size(), audited);     // 읽기는 감사를 남기지 않는다
+
+  record_ok_ = false;
+  std::tie(st, body) = call("POST", "/api/v1/system/selftest", admin_);
+  ASSERT_EQ(st, 200);
+  std::tie(st, body) = call("GET", "/api/v1/system/selftest", auditor);
+  ASSERT_EQ(st, 200);
+  EXPECT_EQ(body["last"]["trigger"], "manual");
+  EXPECT_FALSE(body["last"]["ok"].get<bool>());
+  EXPECT_EQ(body["manual"], body["last"]);
+  EXPECT_EQ(body["startup"], startup);  // 시동 결과는 그대로
+}
+
+TEST_F(SystemRoutesTest, SelfTestResultsAre404WithoutRegistry) {
+  ctx_.selftest = nullptr;
+  api_->stop();
+  api_ = std::make_unique<api::ApiServer>(*auth_);
+  api::registerCoreRoutes(*api_, ctx_);
+  ASSERT_TRUE(api_->start("127.0.0.1", nvr::test::allocatePort()));
+  EXPECT_EQ(call("GET", "/api/v1/system/selftest", admin_).first, 404);
 }

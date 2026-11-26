@@ -71,6 +71,13 @@ void registerSystemRoutes(ApiServer& api, RouteContext& d) {
     if (!d.selftest) return sendError(res, 404, "not_found", "자체시험을 쓸 수 없는 구성이다");
     sendJson(res, 200, d.selftest->run("manual", {p.user_id, p.username, req.remote_addr}));
   });
+  // 마지막 결과 읽기(시동 · 일간 · 수동) — 화면을 열 때. 항목을 돌리지 않으므로 감사도 없다(실행만 감사).
+  api.route("GET", "/api/v1/system/selftest", "", [&d](const Request&, Response& res, const auth::Principal& p) {
+    const bool allowed = contains(p.global, "system.config") || contains(p.global, "audit.view");
+    if (!allowed) return sendError(res, 403, "forbidden", "권한이 없다: system.config 또는 audit.view", {{"need", "system.config"}});
+    if (!d.selftest) return sendError(res, 404, "not_found", "자체시험을 쓸 수 없는 구성이다");
+    sendJson(res, 200, d.selftest->results());
+  });
 }
 
 }  // namespace nvr::server::api

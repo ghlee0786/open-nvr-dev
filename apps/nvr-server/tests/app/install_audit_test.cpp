@@ -10,7 +10,7 @@
 #include "app/node_keys.h"
 #include "app/server.h"
 #include "auth/audit_log.h"
-#include "integrity/audit_key.h"
+#include "app/node_audit.h"
 #include "support/test_support.h"
 
 using namespace nvr::server;
@@ -50,12 +50,13 @@ TEST(InstallAudit, WritesSecurityRowsInServerAuditChain) {
 
   {
     auto opened = openKeys(cfg);
-    EXPECT_EQ(runInstallAudit(*opened.db, *opened.keys, {"system.uninstall", "purge-data"}), 0);
-    EXPECT_EQ(runInstallAudit(*opened.db, *opened.keys, {"system.reinstall", ""}), 0);
+    EXPECT_EQ(runInstallAudit(cfg, *opened.db, *opened.keys, {"system.uninstall", "purge-data"}), 0);
+    EXPECT_EQ(runInstallAudit(cfg, *opened.db, *opened.keys, {"system.reinstall", ""}), 0);
   }
 
   auto opened = openKeys(cfg);
-  auth::AuditLog audit(*opened.db, integrity::loadAuditKey(*opened.keys));
+  const auto audit_owner = openCommandAudit(cfg, *opened.db, *opened.keys);  // 서버와 같은 audit.db(ⓐ2)
+  auth::AuditLog& audit = *audit_owner;
   EXPECT_TRUE(audit.verifyChain());
   for (const char* action : {"system.uninstall", "system.reinstall"}) {
     auth::AuditQuery q;

@@ -14,12 +14,15 @@ class KeyStore;
 namespace nvr::server::db {
 class Database;
 }
+namespace nvr::server::auth {
+class AuditLog;
+}
 
 namespace nvr::server::net {
 
 // nvr::log::init · kc_init · 1판 감사 키 이전이 끝난 뒤에 부른다. args 는 "admin" 뒤의 인자("netfilter off").
-// 성공 0 · 거부 또는 실패 1 · 인자가 틀리면 2.
-int runAdminCommand(const app::Config& cfg, db::Database& db, nvr::store::KeyStore& keys,
+// 성공 0 · 거부 또는 실패 1 · 인자가 틀리면 2. audit 는 서버와 같은 audit.db 의 감사 로그(main 이 app::openCommandAudit 로 연다).
+int runAdminCommand(const app::Config& cfg, db::Database& db, nvr::store::KeyStore& keys, auth::AuditLog& audit,
                     const std::vector<std::string>& args);
 
 }  // namespace nvr::server::net

@@ -7,10 +7,10 @@
 #include <thread>
 
 #include "app/mgmt_ip_command.h"
+#include "app/node_audit.h"
 #include "app/node_keys.h"
 #include "auth/audit_log.h"
 #include "db/database.h"
-#include "integrity/audit_key.h"
 #include "integrity/reseal_command.h"
 #include "nvrcore/log.h"
 #include "nvrcore/time.h"
@@ -43,7 +43,8 @@ void auditDenied(const Config& cfg, const std::string& why, const std::string& r
     if (!std::filesystem::exists(cfg.data_dir / "keys" / "keys.db") || kc_init() != KC_OK) return;
     const auto opened = openKeys(cfg);
     migrateAuditKeyFile(*opened.keys, cfg.data_dir);
-    auth::AuditLog audit(*opened.db, integrity::loadAuditKey(*opened.keys));
+    const auto audit_owner = openCommandAudit(cfg, *opened.db, *opened.keys);  // 서버와 같은 audit.db · 체인(ⓐ2)
+    auth::AuditLog& audit = *audit_owner;
     auth::AuditEvent ev;
     ev.action = "crypto.reinit";
     ev.username = osUserName();
