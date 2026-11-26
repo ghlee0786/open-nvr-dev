@@ -10,7 +10,7 @@
 #include "app/node_keys.h"
 #include "app/server.h"
 #include "auth/audit_log.h"
-#include "integrity/audit_key.h"
+#include "app/node_audit.h"
 #include "integrity/reseal_command.h"
 #include "nvrcore/edition.h"
 #include "nvrcore/encoding.h"
@@ -65,16 +65,10 @@ class CertCommandTest : public ::testing::Test {
   // 오래된 것부터, tls.* 만
   std::vector<json> audits() {
     auto o = app::openKeys(cfg_);
-    auth::AuditLog audit(*o.db, integrity::loadAuditKey(*o.keys));
+    const auto audit = app::openCommandAudit(cfg_, *o.db, *o.keys);  // 서버와 같은 audit.db(ⓐ2)
     std::vector<json> out;
-    for (auto r : audit.list(auth::AuditQuery{})) {
+    for (auto r : audit->list(auth::AuditQuery{})) {
       if (r["action"].get<std::string>().rfind("tls.", 0) != 0) continue;
-      if (r["detail"].is_string()) {  // nvr.db 감사 표는 {result, reason, detail} 을 detail 열에 싣는다
-        const json d = json::parse(r["detail"].get<std::string>(), nullptr, false);
-        r["result"] = d.value("result", "ok");
-        r["reason"] = d.value("reason", "");
-        r["detail"] = d.value("detail", json());
-      }
       EXPECT_EQ(r.dump().find("BEGIN"), std::string::npos) << r.dump();  // 인증서 · 키 원문 없음
       EXPECT_EQ(r.dump().find("MII"), std::string::npos) << r.dump();
       out.insert(out.begin(), r);

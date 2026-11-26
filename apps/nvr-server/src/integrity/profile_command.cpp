@@ -9,7 +9,6 @@
 
 #include "auth/audit_log.h"
 #include "db/database.h"
-#include "integrity/audit_key.h"
 #include "integrity/config_mac.h"
 #include "integrity/reseal_command.h"
 #include "nvrcore/log.h"
@@ -42,16 +41,14 @@ void writeProfile(const fs::path& file, std::string_view profile) {
 
 }  // namespace
 
-int runSetProfile(const app::Config& cfg, db::Database& db, nvr::store::KeyStore& keys, nvr::integrity::Profile profile) {
+int runSetProfile(const app::Config& cfg, db::Database& db, nvr::store::KeyStore& keys, auth::AuditLog& audit,
+                  nvr::integrity::Profile profile) {
   const std::string to(nvr::integrity::profileName(profile));
   try {
     if (cfg.config_file.empty()) {
       nvr::log::json({{"level", "error"}, {"event", "integrity.set_profile_failed"}, {"error", "설정 파일이 없다 — --config 로 준다"}});
       return 1;
     }
-    // reseal_command.cpp 와 같은 키로 쓴다 — 서버가 읽는 같은 감사 표 · 체인에 남는다.
-    auth::AuditLog audit(db, loadAuditKey(keys));
-
     auth::AuditEvent ev;
     ev.action = "config.profile";
     ev.target = "product.profile";

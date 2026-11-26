@@ -36,7 +36,6 @@
 #include "ingest/audio_policy.h"
 #include "ingest/camera_session_manager.h"
 #include "ingest/routes.h"
-#include "integrity/audit_key.h"
 #include "integrity/config_mac.h"
 #include "integrity/identity.h"
 #include "integrity/integrity_monitor.h"
@@ -155,7 +154,8 @@ int runCertCommand(const Config& cfg, const CertCommand& cmd) {
     const std::string node_id = nodeIdOf(cfg, opened);
     // 서버 인증서는 클라이언트가 확인하는 신뢰의 뿌리다 — 로컬 콘솔의 OS 관리자만 바꾸고 성공 · 실패 · 거부를 감사에 남긴다(지문만).
     migrateAuditKeyFile(*opened.keys, cfg.data_dir);
-    auth::AuditLog audit(*opened.db, integrity::loadAuditKey(*opened.keys));
+    const auto audit_owner = openCommandAudit(cfg, *opened.db, *opened.keys);  // 서버와 같은 audit.db · 체인(ⓐ2)
+    auth::AuditLog& audit = *audit_owner;
     const std::string action = cmd.import_chain.empty() ? "tls.self_signed" : "tls.import";
     const integrity::LocalAdmin who = cmd.automatic ? integrity::LocalAdmin{true, ""} : integrity::checkLocalAdmin();
     auto record = [&](const std::string& act, const std::string& result, json detail, const std::string& reason) {

@@ -7,10 +7,10 @@
 #include <fstream>
 
 #include "app/mgmt_ip_command.h"
+#include "app/node_audit.h"
 #include "auth/audit_log.h"
 #include "auth/auth_service.h"
 #include "db/database.h"
-#include "integrity/audit_key.h"
 #include "integrity/config_mac.h"
 #include "integrity/reseal_command.h"
 #include "nvrcore/edition.h"
@@ -63,20 +63,10 @@ class MgmtIpCommandTest : public ::testing::Test {
     return auth_->login(auth::LoginAttempt{"admin", kAdminPw, ip});
   }
   json auditRows(const std::string& action) {
-    auth::AuditLog audit(*db_, integrity::loadAuditKey(*keys_));
+    const auto audit = app::openCommandAudit(cfg_, *db_, *keys_);  // 서버와 같은 audit.db(ⓐ2)
     auth::AuditQuery q;
     q.action = action;
-    json rows = audit.list(q);
-    // nvr.db 감사 표(서버 · 로컬 CLI 가 쓰는 표)는 result · reason · detail 을 detail 열의 {result, reason, detail} 로 싣는다.
-    for (auto& r : rows) {
-      if (!r["detail"].is_string()) continue;
-      json d = json::parse(r["detail"].get<std::string>(), nullptr, false);
-      if (!d.is_object()) continue;
-      r["result"] = d.value("result", "ok");
-      r["reason"] = d.value("reason", "");
-      r["detail"] = d.value("detail", json());
-    }
-    return rows;
+    return audit->list(q);
   }
 
   nvr::test::TempDir dir_;
