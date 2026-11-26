@@ -620,3 +620,16 @@ TEST_F(OnvifProbeTest, RegistrationProbeRechecksNameHostAtConnect) {
   EXPECT_EQ(dev.credentialRequests(), 0);
   EXPECT_NE(r.dump().find("address_rejected"), std::string::npos) << r.dump();
 }
+
+// 사용자 결정 U-006: 장치 주소가 카메라 host 밖이면 조사는 계정 없이 하고, 허용 목록(credential_hosts)에 그 호스트가 있으면 싣는다.
+TEST_F(OnvifProbeTest, ProbeSendsCredentialsOnlyToAllowlistedOtherHost) {
+  FakeDevice dev("hikvision");
+  auto id = addCamera("lobby", dev.url());
+  db::CameraRepo(*db_).updateFields(id, {{"host", "10.9.9.9"}});  // 장치 주소(127.0.0.1)와 다른 host
+  onvif::OnvifManager mgr(*db_, &secrets_);
+  mgr.probeCamera(id);
+  EXPECT_EQ(dev.credentialRequests(), 0);
+  db::CameraRepo(*db_).updateFields(id, {{"credential_hosts", json::array({"127.0.0.1"})}});
+  mgr.probeCamera(id);
+  EXPECT_GT(dev.credentialRequests(), 0);
+}

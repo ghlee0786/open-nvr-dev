@@ -61,7 +61,8 @@ json statsJson(const rtsp::RtspClient::Stats& s) {
 // DB 에서 읽은 카메라 하나의 연결 설정
 struct CameraSessionManager::Target {
   bool enabled = false, record = false;
-  std::string host;  // cameras.host — 자격 증명은 이 호스트의 주소로만 보낸다(R15 ② · 결정 P(1))
+  std::string host;  // cameras.host — 자격 증명은 이 호스트와 credential_hosts 의 주소로만 보낸다(R15 ② · 결정 U-006)
+  std::vector<std::string> credential_hosts;
   std::string record_url, live_url, username, password;
   std::vector<std::string> profile_urls;  // media_profiles 순서 — stream 2 이상(스트림 사다리의 다른 단계)
   bool tcp = true;
@@ -177,6 +178,7 @@ std::vector<std::pair<std::string, CameraSessionManager::Target>> CameraSessionM
     // 관리자 조치 없이도 녹화가 이어진다. 업그레이드 전 행의 mismatch 도 이 뜻이라 업그레이드로 끊기지 않는다.
     const bool send_credentials = c.identity_state != "device_mismatch";
     t.host = c.host;
+    t.credential_hosts = c.credential_hosts;
     if (send_credentials) t.username = c.username;
     if (opts_.secrets && send_credentials) {
       if (auto enc = repo.passwordEnc(c.id)) {
@@ -218,7 +220,7 @@ void CameraSessionManager::configureLocked(Channel& ch, const Target& t) {
                           : extra < t.profile_urls.size() ? t.profile_urls[extra]
                                                           : std::string();
   // 카메라 host 와 다른 호스트의 주소(NAT 가 알린 주소 · 옛 행 · 손으로 넣은 주소)에는 자격 증명을 보내지 않는다(R15 · 결정 P(1)).
-  const bool creds = ingest::sameCameraHost(url, t.host);
+  const bool creds = ingest::credentialHostAllowed(url, t.host, t.credential_hosts);
   const std::string& username = creds ? t.username : std::string();
   const std::string& password = creds ? t.password : std::string();
   // tofu 가 다른 채널에서 배워 DB 에 넣은 지문(빈 값 → 지문)은 받아들이기만 하고 다시 열지 않는다. 관리자가 지문을
@@ -456,9 +458,11 @@ void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t
     event(ch->camera_id, "camera.offline", 2, {{"ch", ch->name()}, {"failure_class", failure_class}, {"detail", detail}});
   if (withheld_event) {
     nvr::log::json({{"level", "warn"}, {"cam", ch->camera_id}, {"ch", ch->name()}, {"event", "camera.credential_host_mismatch"},
-                    {"msg", "채널 주소의 호스트가 카메라 host 와 달라 자격 증명을 보내지 않았다 — rtsp_uri 또는 host 를 고친다"}});
+                    {"msg", "채널 주소의 호스트가 카메라 host 와 달라 자격 증명을 보내지 않았다 — rtsp_uri 또는 host 를 고치거나, "
+                     "그 호스트를 카메라의 credential_hosts(허용 목록)에 넣으면 풀린다"}});
     event(ch->camera_id, "camera.credential_host_mismatch", 3,
-          {{"ch", ch->name()}, {"failure_class", failure_class}, {"detail", detail}, {"wait_ms", delay_ms}});
+          {{"ch", ch->name()}, {"failure_class", failure_class}, {"detail", detail}, {"wait_ms", delay_ms},
+           {"hint", "credential_hosts"}});
   }
   if (auth_locked) {
     nvr::log::json({{"level", "warn"}, {"cam", ch->camera_id}, {"ch", ch->name()}, {"msg", "인증 실패 3회 — 재연결 보류"},

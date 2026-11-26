@@ -88,7 +88,7 @@ json OnvifManager::probeCamera(const std::string& id) {
   if (!cam) throw std::out_of_range("카메라가 없다: " + id);
   // 장치 지문이 저장값과 다르다고 확인을 기다리는 카메라(device_mismatch)와 카메라 host 와 다른 호스트의 장치 주소에는
   // 자격 증명을 보내지 않는다(R15 ② ③ · 결정 P(1)). TLS 불일치(mismatch)는 연결마다 자격 증명 전에 판정한다.
-  const bool trusted = cam->identity_state != "device_mismatch" && ingest::sameCameraHost(deviceUrl(*cam), cam->host);
+  const bool trusted = cam->identity_state != "device_mismatch" && ingest::credentialHostAllowed(deviceUrl(*cam), cam->host, cam->credential_hosts);
   ProbeTarget target{deviceUrl(*cam), trusted ? cam->username : "", trusted ? password(id) : "", securityFor(*cam)};
   target.expected = {cam->endpoint_ref, cam->mac, cam->serial, cam->hardware_id};
   if (!cam->endpoint_ref.empty()) {
@@ -448,7 +448,7 @@ void OnvifManager::reconcileSubscriptions() {
       std::string url = c.services.is_object() ? c.services.value("events", "") : "";
       if (url.empty()) continue;
       // 카메라 host 와 다른 호스트(주소를 바꾼 뒤 남은 옛 서비스 주소 포함)로는 보내지 않는다(R15 ② · 결정 P(1)).
-      if (!ingest::sameCameraHost(url, c.host)) continue;
+      if (!ingest::credentialHostAllowed(url, c.host, c.credential_hosts)) continue;
       PullPointTarget t{c.id,    url, c.username, password(c.id), c.time_offset_ms, ev.value("max_pullpoints", 0),
                         nullptr, securityFor(c)};
       // 신뢰 규칙 · 지문이 바뀌면(관리자 · tofu 학습) 새 규칙으로 다시 구독한다.
