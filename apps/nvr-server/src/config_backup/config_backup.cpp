@@ -255,7 +255,7 @@ Created ConfigBackup::create(std::string_view password) {
   {
     // 한 읽기 시점의 설정 — 테이블 사이가 어긋나지 않게 DB 잠금을 쥔 채 읽는다.
     std::lock_guard lk(db_.mutex());
-    for (const auto& t : db::Database::replicatedTables()) {
+    for (const auto& t : db::Database::configTables()) {
       json rows = json::array();
       for (auto row : db_.query("SELECT * FROM " + quoteId(t))) {
         if (skipped(t, row)) continue;
@@ -385,7 +385,7 @@ Restored ConfigBackup::restore(std::span<const uint8_t> file, std::string_view p
 
   db_.transaction([&](db::Database& db) {
     if (checks.before) checks.before(db);
-    for (const auto& t : db::Database::replicatedTables()) {
+    for (const auto& t : db::Database::configTables()) {
       const auto it = tables.find(t);
       if (it == tables.end() || !it->is_array()) continue;
       const Columns cols = columnsOf(db, t);

@@ -18,7 +18,6 @@
 
 #include "auth/audit_log.h"
 #include "db/database.h"
-#include "integrity/audit_key.h"
 #include "integrity/config_mac.h"
 #include "nvrcore/edition.h"
 #include "nvrcore/log.h"
@@ -98,11 +97,8 @@ LocalAdmin checkInstallerAdmin() {
 #endif
 }
 
-int runResealConfig(const app::Config& cfg, db::Database& db, nvr::store::KeyStore& keys) {
+int runResealConfig(const app::Config& cfg, db::Database& db, nvr::store::KeyStore& keys, auth::AuditLog& audit) {
   try {
-    // server.cpp 의 감사 로그와 같은 키로 쓴다 — 서버가 읽는 같은 감사 표 · 체인에 남는다.
-    auth::AuditLog audit(db, loadAuditKey(keys));
-
     auth::AuditEvent ev;
     ev.action = "config.reseal";
     ev.target = "config";

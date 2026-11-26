@@ -1,8 +1,12 @@
 #include "app/node_audit.h"
 
+#include <kcrypto/kcrypto.h>
+
 #include <exception>
+#include <stdexcept>
 
 #include "auth/audit_migrate.h"
+#include "integrity/audit_key.h"
 #include "nvrcore/log.h"
 
 namespace nvr::server::app {
@@ -37,6 +41,15 @@ std::unique_ptr<auth::AuditLog> openNodeAudit(const std::filesystem::path& data_
 #pragma warning(suppress : 4996)  // 옛 표 — 위가 실패했을 때만
 #endif
   return std::unique_ptr<auth::AuditLog>(new auth::AuditLog(nvr_db, audit_key));
+}
+
+std::unique_ptr<auth::AuditLog> openCommandAudit(const Config& cfg, db::Database& nvr_db, nvr::store::KeyStore& keys) {
+  auto key = integrity::loadAuditKey(keys);
+  const std::string node_id = cfg.node_id.empty() ? nvr_db.localGet("node.uuid") : cfg.node_id;  // nodeIdOf 와 같은 규칙
+  auto audit = openNodeAudit(cfg.data_dir, nvr_db, key, node_id, cfg.product.profile == "certified", false);
+  kc_secure_zero(key.data(), key.size());
+  if (!audit) throw std::runtime_error("감사 저장소(audit.db)를 열 수 없다 — 인증 구성은 감사 없이 관리 명령을 하지 않는다");
+  return audit;
 }
 
 }  // namespace nvr::server::app

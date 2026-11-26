@@ -133,6 +133,24 @@ TEST(AuditLogic, PeriodAndQuery) {
   EXPECT_EQ(queryPath(q), QStringLiteral("/api/v1/audit?from=10&to=20&user=kim%20op&category=export&limit=1000"));
   EXPECT_EQ(exportPath(q), QStringLiteral("/api/v1/audit/export?from=10&to=20&user=kim%20op&category=export"));
   EXPECT_EQ(categoryLabels().size(), 8);
+
+  // V4 · R8.12: 결과(쉼표 OR) · 조건 결합 · 정렬이 서버 질의 인자로 그대로 간다 — 내려받기도 같은 인자
+  q.tab = Tab::Log;
+  q.results = {QStringLiteral("failed"), QStringLiteral("denied")};
+  q.match = QStringLiteral("any");
+  q.sort = QStringLiteral("user");
+  q.order = QStringLiteral("asc");
+  EXPECT_EQ(queryPath(q), QStringLiteral("/api/v1/audit?from=10&to=20&user=kim%20op&category=auth&result=failed,denied&match=any&sort=user&order=asc&limit=1000"));
+  EXPECT_EQ(exportPath(q), QStringLiteral("/api/v1/audit/export?from=10&to=20&user=kim%20op&category=auth&result=failed,denied&match=any&sort=user&order=asc"));
+  // 감사 로그 표 열(시각 · 사용자 · 분류 · 행위 · 대상 · 결과 · 사유) → sort. 대상 · 사유 · 대장 탭은 정렬하지 않는다
+  EXPECT_EQ(sortKeyOf(Tab::Log, 0), QStringLiteral("ts"));
+  EXPECT_EQ(sortKeyOf(Tab::Log, 1), QStringLiteral("user"));
+  EXPECT_EQ(sortKeyOf(Tab::Log, 2), QStringLiteral("category"));
+  EXPECT_EQ(sortKeyOf(Tab::Log, 3), QStringLiteral("action"));
+  EXPECT_EQ(sortKeyOf(Tab::Log, 4), QString());
+  EXPECT_EQ(sortKeyOf(Tab::Log, 5), QStringLiteral("result"));
+  EXPECT_EQ(sortKeyOf(Tab::Log, 6), QString());
+  EXPECT_EQ(sortKeyOf(Tab::Export, 0), QString());
   EXPECT_EQ(categoryCode(QStringLiteral("시스템")), QStringLiteral("security"));
   EXPECT_EQ(categoryCode(QStringLiteral("전체")), QString());
   EXPECT_EQ(categoryLabel(QStringLiteral("retention")), QStringLiteral("파기"));

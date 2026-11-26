@@ -41,6 +41,7 @@
 #include "app/install_audit.h"
 #include "app/crypto_reinit_command.h"
 #include "app/mgmt_ip_command.h"
+#include "app/node_audit.h"
 #include "app/server.h"
 #include "app/node_keys.h"
 #include "app/service_host.h"
@@ -169,7 +170,8 @@ int main(int argc, char** argv) {
     else if (a == "--install-service" || a == "--uninstall-service" || a == "--doctor" || a == "keys" ||
                a == "admin" || a == "--audit-event") {
       verb = a;
-      verb_args.assign(argv + i + 1, argv + argc);
+      // 하위 명령의 인자에는 사람이 쓰는 글(--label · --reason 등)이 있다 — Windows 에서도 UTF-8 로(spare 15).
+      for (int j = i + 1; j < argc; ++j) verb_args.push_back(utf8Arg(argv, j));
       break;
     } else
       bad = true;
@@ -259,11 +261,13 @@ int main(int argc, char** argv) {
   };
   if (reseal)
     return withKeys("integrity.reseal_failed", [&](auto& database, auto& keys) {
-      return integrity::runResealConfig(cfg, database, keys);
+      const auto audit = app::openCommandAudit(cfg, database, keys);  // 서버와 같은 audit.db(ⓐ2)
+      return integrity::runResealConfig(cfg, database, keys, *audit);
     });
   if (set_profile)
     return withKeys("integrity.set_profile_failed", [&](auto& database, auto& keys) {
-      return integrity::runSetProfile(cfg, database, keys, *set_profile);
+      const auto audit = app::openCommandAudit(cfg, database, keys);
+      return integrity::runSetProfile(cfg, database, keys, *audit, *set_profile);
     });
   if (verb == "admin" && !verb_args.empty() && verb_args[0] == "mgmt-ip")
     return withKeys("mgmt_ip.admin_failed", [&](auto& database, auto& keys) {
@@ -271,7 +275,8 @@ int main(int argc, char** argv) {
     });
   if (verb == "admin")
     return withKeys("netfilter.admin_failed", [&](auto& database, auto& keys) {
-      return net::runAdminCommand(cfg, database, keys, verb_args);
+      const auto audit = app::openCommandAudit(cfg, database, keys);
+      return net::runAdminCommand(cfg, database, keys, *audit, verb_args);
     });
   // 설치 관리자의 제거 · 재설치 감사(V4 · R22.12) — 인자 오류는 키를 열기 전에 2.
   if (verb == "--audit-event") {
@@ -281,7 +286,7 @@ int main(int argc, char** argv) {
       return finish(2);
     }
     return withKeys("system.install_audit_failed",
-                    [&](auto& database, auto& keys) { return app::runInstallAudit(database, keys, *install_audit); });
+                    [&](auto& database, auto& keys) { return app::runInstallAudit(cfg, database, keys, *install_audit); });
   }
   // 개발 판은 설치 마법사가 없으니 첫 실행 때 자체 서명 인증서를 만든다(active.pem 은 CertStore 의 활성 인증서 파일).
   if (ed.isDev() && cfg.tls.enabled && !std::filesystem::exists(cfg.data_dir / "tls" / "active.pem")) {

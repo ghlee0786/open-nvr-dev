@@ -4,7 +4,6 @@
 
 #include "auth/audit_log.h"
 #include "db/database.h"
-#include "integrity/audit_key.h"
 #include "integrity/config_mac.h"
 #include "integrity/reseal_command.h"
 #include "net/netfilter.h"
@@ -13,15 +12,13 @@
 
 namespace nvr::server::net {
 
-int runAdminCommand(const app::Config& cfg, db::Database& db, nvr::store::KeyStore& keys,
+int runAdminCommand(const app::Config& cfg, db::Database& db, nvr::store::KeyStore& keys, auth::AuditLog& audit,
                     const std::vector<std::string>& args) {
   if (args != std::vector<std::string>{"netfilter", "off"}) {
     std::cerr << "usage: nvr-server [--config <nvr-server.json>] admin netfilter off\n";
     return 2;
   }
   try {
-    // 서버와 같은 감사 키 · 감사 표에 남긴다(--reseal-config 와 같다).
-    auth::AuditLog audit(db, integrity::loadAuditKey(keys));
     NetFilter filter(db);
     const NetFilterConfig before = filter.config();
 

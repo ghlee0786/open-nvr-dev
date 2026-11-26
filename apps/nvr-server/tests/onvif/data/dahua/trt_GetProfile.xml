@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope" xmlns:sch="http://www.onvif.org/ver10/schema" xmlns:trt="http://www.onvif.org/ver10/media/wsdl">
+<SOAP-ENV:Body>
+<trt:GetProfileResponse><trt:Profile fixed="true" token="MediaProfile00000"><sch:Name>MainStream</sch:Name><sch:VideoEncoderConfiguration token="00000"><sch:Name>VideoEncoderConfig</sch:Name><sch:UseCount>1</sch:UseCount><sch:Encoding>H264</sch:Encoding><sch:Resolution><sch:Width>2688</sch:Width><sch:Height>1520</sch:Height></sch:Resolution><sch:Quality>4</sch:Quality><sch:RateControl><sch:FrameRateLimit>20</sch:FrameRateLimit><sch:EncodingInterval>1</sch:EncodingInterval><sch:BitrateLimit>4096</sch:BitrateLimit></sch:RateControl><sch:H264><sch:GovLength>40</sch:GovLength><sch:H264Profile>High</sch:H264Profile></sch:H264><sch:Multicast><sch:Address><sch:Type>IPv4</sch:Type><sch:IPv4Address>224.1.2.4</sch:IPv4Address></sch:Address><sch:Port>40008</sch:Port><sch:TTL>64</sch:TTL><sch:AutoStart>false</sch:AutoStart></sch:Multicast><sch:SessionTimeout>PT60S</sch:SessionTimeout></sch:VideoEncoderConfiguration></trt:Profile></trt:GetProfileResponse>
+</SOAP-ENV:Body>
+</SOAP-ENV:Envelope>

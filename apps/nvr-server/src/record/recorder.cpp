@@ -608,6 +608,7 @@ void Recorder::handleFrame(Camera& cam, const nvr::Frame& f) {
   if (cam.last_ts != 0 && f.ts_us > cam.last_ts) cam.last_dt = f.ts_us - cam.last_ts;
   cam.last_ts = f.ts_us;
   cam.writer->writeFrame(f);
+  written_bytes_ += static_cast<int64_t>(f.data.size());
 }
 
 bool Recorder::openSegment(Camera& cam, const nvr::Frame& f) {

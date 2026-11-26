@@ -70,6 +70,9 @@ class Recorder : public IFrameSink {
   // detail 에 사람이 읽는 요약(실패면 사유)을 둔다.
   bool selfTest(std::string* detail);
 
+  // 파일에 쓴 프레임 바이트 누적(노드 부하 write_mbs — S14b).
+  int64_t writtenBytes() const { return written_bytes_; }
+
   // offline 볼륨(교체 · 포맷한 디스크)을 그 볼륨으로 받아들인다: 표식을 먼저 쓰고(실패하면 std::runtime_error · 행은 그대로),
   // 디스크에 파일이 없는 행은 세그먼트 · span 을 지워 타임라인에서 뺀다(행 · 상태는 남김, 잠긴 행은 그대로), active 로 돌려
   // 쓰기 시작한다. 없는 볼륨은 std::out_of_range, 이미 쓰는 볼륨 · 다른 볼륨/노드의 표식이 있는 디스크 · 경로가 없는
@@ -120,6 +123,7 @@ class Recorder : public IFrameSink {
   std::unique_ptr<nvr::store::FileIdAllocator> ids_;  // start 의 시작 복구 뒤에 만든다
   std::mutex recovery_mu_;
   nvr::store::ScanStats recovery_;
+  std::atomic<int64_t> written_bytes_{0};
   std::atomic<int64_t> dropped_bytes_{0}, dropped_gops_{0};  // 암호 모듈 ERROR 동안 큐 상한으로 버린 양
   std::map<std::string, std::unique_ptr<Camera>> cams_;
 };

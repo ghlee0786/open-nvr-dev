@@ -9,7 +9,7 @@
 #include "app/node_keys.h"
 #include "app/server.h"
 #include "auth/audit_log.h"
-#include "integrity/audit_key.h"
+#include "app/node_audit.h"
 #include "integrity/reseal_command.h"
 #include "nvrcore/edition.h"
 #include "nvrcore/encoding.h"
@@ -65,18 +65,10 @@ class ImportNodeCertTest : public ::testing::Test {
   }
   json audits() {
     auto o = app::openKeys(cfg_);
-    auth::AuditLog audit(*o.db, integrity::loadAuditKey(*o.keys));
+    const auto audit = app::openCommandAudit(cfg_, *o.db, *o.keys);  // 서버와 같은 audit.db(ⓐ2)
     auth::AuditQuery q;
     q.action = "tls.import";
-    json rows = audit.list(q);
-    for (auto& r : rows) {
-      if (!r["detail"].is_string()) continue;  // nvr.db 감사 표는 {result, reason, detail} 을 detail 열에 싣는다
-      const json d = json::parse(r["detail"].get<std::string>(), nullptr, false);
-      r["result"] = d.value("result", "ok");
-      r["reason"] = d.value("reason", "");
-      r["detail"] = d.value("detail", json());
-    }
-    return rows;
+    return audit->list(q);
   }
   fs::path active() const { return cfg_.data_dir / "tls" / "node" / "active.pem"; }
   // 인증서 본문 · 키의 base64 줄이 감사에 들어가지 않았는가
