@@ -21,6 +21,8 @@
 #include <optional>
 #include <string>
 
+#include <nlohmann/json.hpp>
+
 #include "auth/auth.h"
 #include "live/ladder.h"
 #include "live/live_hub.h"
@@ -64,8 +66,10 @@ struct MediaDeps {
 // 라이브 프레임의 서버 내부 지연(tx_us − rx_us, catch_up 제외) 최근 표본의 분포
 struct LatencyStats {
   size_t count = 0;
-  int64_t p50_us = 0, p99_us = 0, max_us = 0;
+  int64_t p50_us = 0, p95_us = 0, p99_us = 0, max_us = 0;
 };
+// 진단 응답의 server_latency(PRD R18.4): {count, p50_us, p95_us, p99_us, max_us}
+nlohmann::json latencyJson(const LatencyStats& s);
 
 class MediaServer {
  public:
@@ -79,6 +83,8 @@ class MediaServer {
   void stop();
   uint16_t port() const;
   LatencyStats liveLatency() const;
+  // 그 카메라 라이브 프레임만의 분포(진단 화면 S7-06). 보낸 적이 없으면 count 0.
+  LatencyStats liveLatency(const std::string& camera) const;
   // 자체시험(V8 media 항목): 수신 소켓이 열려 있고 io 스레드가 도는가. detail = 포트 · 연결(세션) 수.
   bool selfTest(std::string* detail) const;
 

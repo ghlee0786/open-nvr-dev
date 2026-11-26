@@ -86,9 +86,27 @@ class LatencyRecorder {
       return v[std::min(v.size() - 1, static_cast<size_t>(q * static_cast<double>(v.size())))];
     };
     out.p50_us = at(0.50);
+    out.p95_us = at(0.95);
     out.p99_us = at(0.99);
     out.max_us = v.back();
     return out;
+  }
+  // 카메라별 표본(진단 화면 server_latency). 구독 때 한 번 받아 송신 항목에 싣는다.
+  std::shared_ptr<LatencyRecorder> camera(const std::string& id) {
+    std::lock_guard lk(cams_mu_);
+    auto& p = cams_[id];
+    if (!p) p = std::make_shared<LatencyRecorder>();
+    return p;
+  }
+  LatencyStats cameraStats(const std::string& id) const {
+    std::shared_ptr<LatencyRecorder> p;
+    {
+      std::lock_guard lk(cams_mu_);
+      auto it = cams_.find(id);
+      if (it == cams_.end()) return {};
+      p = it->second;
+    }
+    return p->stats();
   }
 
  private:
@@ -96,6 +114,8 @@ class LatencyRecorder {
   mutable std::mutex mu_;
   std::vector<int64_t> samples_;
   size_t pos_ = 0;
+  mutable std::mutex cams_mu_;
+  std::map<std::string, std::shared_ptr<LatencyRecorder>> cams_;
 };
 
 // 수집이 StreamParams 를 주지 않았으면 key 프레임의 파라미터셋으로 STREAM_INFO 를 채운다.
@@ -214,9 +234,10 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
   // live 는 rx_us · tx_us 확장을 단 라이브 FRAME 이고, rx_us 가 0 이면(catch_up) 지연 표본에서 빼고 라이브 송신
   // 대기 시계(backlog_since_)도 시작시키지 않는다 — 조인 때 GOP 캐시를 한꺼번에 넣어도 그 뒤의 실시간 프레임이
   // 300 ms 판정에 걸려 버려지지 않게. 송신 큐 2 MiB 에는 센다(GOP 캐시 길이는 LiveHub 의 상한이 묶는다).
-  void send(std::vector<uint8_t> msg, bool live = false, int64_t rx_us = 0) {
+  void send(std::vector<uint8_t> msg, bool live = false, int64_t rx_us = 0,
+            std::shared_ptr<LatencyRecorder> cam_latency = nullptr) {
     queued_ += msg.size();
-    Out out{std::make_shared<std::vector<uint8_t>>(std::move(msg)), live, rx_us, steadyUs()};
+    Out out{std::make_shared<std::vector<uint8_t>>(std::move(msg)), live, rx_us, steadyUs(), std::move(cam_latency)};
     asio::post(ex_, [self = shared_from_this(), out] { self->enqueue(out); });
   }
   bool writable() const { return queued_ < kMaxQueueBytes; }
@@ -286,6 +307,7 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     bool live = false;
     int64_t rx_us = 0;
     int64_t enq_us = 0;  // steady
+    std::shared_ptr<LatencyRecorder> cam_latency;  // 그 카메라의 지연 표본(라이브 FRAME)
     bool realtime() const { return live && rx_us != 0; }  // catch_up 이 아닌 라이브 FRAME
   };
   struct Range {
@@ -374,7 +396,10 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
       // rx_us 와 같은 단조 시계 — 벽시계가 바뀌어도 tx − rx 가 튀지 않는다.
       const int64_t tx = nvr::monotonicUs();
       putI64(out.buf->data() + proto::kFrameTxOffset, tx);
-      if (out.rx_us) latency_.add(tx - out.rx_us);
+      if (out.rx_us) {
+        latency_.add(tx - out.rx_us);
+        if (out.cam_latency) out.cam_latency->add(tx - out.rx_us);
+      }
     }
     auto buf = out.buf;
     withStream([&](auto& s) {
@@ -715,7 +740,8 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     std::weak_ptr<Connection> weak = shared_from_this();
     return deps_.live.subscribeDelivery(
         lv.camera, lv.channel,
-        [weak, sid, camera = lv.camera, info_sent, step = lv.step, paused](const live::LiveHub::Delivery& d) {
+        [weak, sid, camera = lv.camera, info_sent, step = lv.step, paused,
+         cam_latency = latency_.camera(lv.camera)](const live::LiveHub::Delivery& d) {
           auto self = weak.lock();
           if (!self) return true;
           // 화면 잠금 동안은 보내지 않는다 — false 로 버려 풀린 뒤 다음 IDR 부터 받게 한다.
@@ -740,7 +766,7 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
           if (d.catch_up) flags |= proto::kFrameCatchUp;
           // tx_us 는 write() 가 송신 직전에 채운다.
           self->send(proto::encodeFrame(sid, {f.ts_us, flags, f.codec, std::pair{d.rx_us, int64_t{0}}}, f.data), true,
-                     d.catch_up ? 0 : d.rx_us);
+                     d.catch_up ? 0 : d.rx_us, cam_latency);
           return true;
         });
   }
@@ -1006,5 +1032,10 @@ bool MediaServer::selfTest(std::string* detail) const {
 uint16_t MediaServer::port() const { return impl_->port; }
 
 LatencyStats MediaServer::liveLatency() const { return impl_->latency.stats(); }
+LatencyStats MediaServer::liveLatency(const std::string& camera) const { return impl_->latency.cameraStats(camera); }
+
+json latencyJson(const LatencyStats& s) {
+  return {{"count", s.count}, {"p50_us", s.p50_us}, {"p95_us", s.p95_us}, {"p99_us", s.p99_us}, {"max_us", s.max_us}};
+}
 
 }  // namespace nvr::server::media
