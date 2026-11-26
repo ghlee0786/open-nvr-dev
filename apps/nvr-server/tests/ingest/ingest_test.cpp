@@ -388,6 +388,11 @@ TEST(Ingest, CredentialsGoOnlyToCameraHostAndNotToDeviceMismatch) {
   const auto tls_mismatch = add([](auto& c) { c.identity_state = "mismatch"; });
   const auto device_mismatch = add([](auto& c) { c.identity_state = "device_mismatch"; });
   const auto other_host = add([](auto& c) { c.host = "localhost"; });  // 주소는 127.0.0.1 — 다른 호스트
+  // 사용자 결정 U-006: 관리자가 허용 목록(credential_hosts)에 넣은 호스트에는 보낸다
+  const auto allowed = add([](auto& c) {
+    c.host = "localhost";
+    c.credential_hosts = {"127.0.0.1"};
+  });
   IngestOptions o{&secrets, 1, {}};
   o.backoff_scale = 0.01;
   CameraSessionManager mgr(*env.nvrdb, env.index.get(), o);
@@ -395,6 +400,8 @@ TEST(Ingest, CredentialsGoOnlyToCameraHostAndNotToDeviceMismatch) {
   mgr.start();
   ASSERT_TRUE(waitUntil([&] { return channel(mgr, tls_mismatch, "record")["state"] == "streaming"; }, 40s))
       << channel(mgr, tls_mismatch, "record").dump(1);
+  ASSERT_TRUE(waitUntil([&] { return channel(mgr, allowed, "record")["state"] == "streaming"; }, 40s))
+      << channel(mgr, allowed, "record").dump(1);
   ASSERT_TRUE(waitUntil([&] { return events(env, device_mismatch, "camera.auth_failed") == 1; }, 40s))
       << channel(mgr, device_mismatch, "record").dump(1);
   // 보안 재리뷰 ②: 다른 호스트라 계정을 뺀 채널은 원인을 credential_host_mismatch 로 알린다(auth_failed 가 아니라).

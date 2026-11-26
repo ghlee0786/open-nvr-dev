@@ -268,8 +268,8 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
 
  private:
   using Clock = std::chrono::steady_clock;
-  // OPEN 의 판정 기준: OPEN 이 실은 티켓(티켓으로만 본다), HELLO 티켓(hello — 티켓의 범위와 지금 권한을 함께 본다),
-  // 둘 다 없음(지금 권한).
+  // OPEN 의 판정 기준: OPEN 이 실은 티켓(rv 가 지금 perm_epoch 와 같으면 티켓으로만 본다), HELLO 티켓 · rv 가 다른 OPEN
+  // 티켓(hello — 티켓의 범위와 지금 권한을 함께 본다), 둘 다 없음(지금 권한).
   struct Grant {
     std::optional<MediaTicket> ticket;
     bool hello = false;
@@ -538,12 +538,16 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     if (!p) return rejectHello("unauthorized", "토큰 · 티켓이 틀렸거나 만료되었다");
     // 살아 있지만 상태 가드에 걸린 세션(R8.5 · R8.6 — REST 라우트 가드와 같은 차례)은 거절하고 닫는다. 토큰은
     // 맞았으므로 HELLO 실패 차단에 세지 않는다 — 잠긴 클라이언트가 다시 붙어 보다가 60초 차단에 걸리지 않게.
-    if (p->locked) return error(0, "session_locked", "세션이 잠겼다. 잠금을 풀어야 한다", true);
+    // 조작 잠금(관제석)은 관제 유지를 위해 새 연결의 라이브는 받는다(결정 N · R8.6) — 재생 전용 티켓의 HELLO 와 화면 잠금은 닫는다.
+    // 붙은 뒤의 재생 OPEN · CONTROL 은 lockRefuses 가 막는다.
+    const bool live_ok = p->lock_mode == "operation" && (!t || (t->ops & nvr::perm::LIVE));
+    if (p->locked && !live_ok) return error(0, "session_locked", "세션이 잠겼다. 잠금을 풀어야 한다", true);
     if (p->must_change_password)
       return error(0, "password_change_required", "비밀번호를 먼저 바꿔야 한다", true);
     if (p->must_rename) return error(0, "rename_required", "계정 이름을 먼저 바꿔야 한다", true);
     principal_ = std::move(p);
     hello_ticket_ = std::move(t);
+    lock_.store(!principal_->locked ? kUnlocked : principal_->lock_mode == "operation" ? kOperationLock : kScreenLock);
     revocation_.addConnection(this, user(), principal_->token_hash);
     leaveUnauth();
     dec_.setMaxPayload(proto::kMaxC2SPayload);
@@ -634,6 +638,9 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
       error(sid, "forbidden", "연결 사용자의 티켓이 아니다");
       return false;
     }
+    // 발급 뒤 권한 판(perm_epoch)이 바뀌었으면(회수 직후 60초 안의 티켓) 티켓을 믿지 않고 HELLO 티켓처럼 좁히기만 한다 —
+    // 지금 권한으로 다시 판정(결정 Q · PRD R19.5).
+    grant.hello = out->rv < 0 || out->rv != deps_.auth.permEpoch();
     return true;
   }
 
@@ -935,12 +942,12 @@ MediaServer::~MediaServer() { stop(); }
 
 bool MediaServer::start(const std::string& host, uint16_t port) {
   if (impl_->thread.joinable()) return false;
-#ifndef NVR_INSECURE_DEV
+  // 7081 은 개발 빌드(NVR_INSECURE_DEV)에서도 평문으로 열지 않는다 — 개발 평문은 7080 REST 만(결정 H · PRD 140).
+  // allow_plain 은 시험 fixture 전용이다.
   if (!impl_->deps.tls && !impl_->deps.allow_plain) {
     nvr::log::json({{"level", "error"}, {"msg", "Media: TLS 공급자 없이는 열지 않는다"}});
     return false;
   }
-#endif
   try {
     tcp::endpoint ep(asio::ip::make_address(host), port);
     impl_->acceptor.emplace(impl_->io);

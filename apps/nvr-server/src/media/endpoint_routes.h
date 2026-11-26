@@ -16,6 +16,8 @@ struct EndpointOptions {
   std::string node_id;
   // 있으면 media_url 대신 요청마다 이 주소를 준다(app/media_address.h).
   std::function<std::string(const httplib::Request&)> media_url_for;
+  // 지금 perm_epoch — 티켓의 rv(결정 Q). 없으면 rv 를 싣지 않아 받는 쪽이 늘 지금 권한으로 다시 판정한다.
+  std::function<int64_t()> perm_epoch;
 };
 
 void registerEndpointRoutes(api::ApiServer& api, auth::PermissionEvaluator& perms, ITicketKeys& keys,

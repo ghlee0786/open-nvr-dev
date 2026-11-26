@@ -462,3 +462,56 @@ TEST(CameraScopeUpgrade, ExistingSubnetsSettingIsNotReseeded) {
   EXPECT_TRUE(onvif::loadCameraSubnets(*db).subnets.empty());
   EXPECT_TRUE(db->query("SELECT name FROM upgrade_tasks").empty());
 }
+
+// 사용자 결정 U-006(P(1) 허용 목록): 카메라 host 밖의 주소에는 기본으로 자격 증명을 보내지 않고 저장도 거절한다. 관리자가
+// credential_hosts 에 넣으면(재인증 · 대역 검사 · 감사) 그 호스트만 받는다.
+TEST_F(CameraScopeTest, CredentialHostsAllowlistNeedsReauthAndScope) {
+  ASSERT_EQ(call("PUT", "/api/v1/system/camera-subnets", {{"subnets", json::array({"10.20.0.0/16"})}}).status, 200);
+  const json nat = json::array({{{"token", "main"}, {"rtsp_uri", "rtsp://10.20.0.9/s1"}}});
+  json body{{"name", "nat"}, {"host", "10.20.0.2"}, {"password", "Cam!pw1"}, {"media_profiles", nat}};
+  EXPECT_EQ(call("POST", "/api/v1/cameras", body).status, 400);  // 기본: 안 받는다
+
+  body["credential_hosts"] = json::array({"10.20.0.9"});
+  auto r = call("POST", "/api/v1/cameras", body);  // 재인증 없음
+  EXPECT_EQ(r.status, 401) << r.body.dump();
+  EXPECT_EQ(r.code(), "reauth_required");
+  body["current_password"] = "틀린 비밀번호";
+  EXPECT_EQ(call("POST", "/api/v1/cameras", body).status, 401);
+
+  body["current_password"] = kAdminPw;
+  for (const json& bad : {json::array({"127.0.0.1"}), json::array({"10.30.0.1"}), json::array({"169.254.169.254"})}) {
+    body["credential_hosts"] = bad;
+    auto b = call("POST", "/api/v1/cameras", body);
+    EXPECT_EQ(b.status, 400) << bad.dump() << " " << b.body.dump();
+    EXPECT_EQ(b.code(), "out_of_camera_subnet") << bad.dump();
+  }
+  for (const json& bad : {json::array({"rtsp://10.20.0.9"}), json::array({"10.20.0.9:554"}), json::array({"u@10.20.0.9"})}) {
+    body["credential_hosts"] = bad;
+    EXPECT_EQ(call("POST", "/api/v1/cameras", body).status, 400) << bad.dump();
+  }
+
+  body["credential_hosts"] = json::array({"10.20.0.9"});
+  r = call("POST", "/api/v1/cameras", body);
+  ASSERT_EQ(r.status, 201) << r.body.dump();
+  const std::string id = r.body["id"];
+  EXPECT_EQ(r.body["credential_hosts"], json::array({"10.20.0.9"}));
+  // 허용한 호스트만 — 다른 호스트는 여전히 거절
+  EXPECT_EQ(call("PUT", "/api/v1/cameras/" + id,
+                 {{"media_profiles", json::array({{{"token", "main"}, {"rtsp_uri", "rtsp://10.20.0.8/s1"}}})}})
+                .status,
+            400);
+  // 감사: 호스트만, 비밀 없음
+  auth::AuditQuery q;
+  q.action = "camera.credential_hosts";
+  const auto rows = audit_->list(q);
+  ASSERT_GE(rows.size(), 2u);  // denied 와 ok
+  bool ok = false;
+  for (const auto& row : rows) {
+    EXPECT_EQ(row.dump().find("Cam!pw1"), std::string::npos);
+    EXPECT_EQ(row.dump().find(kAdminPw), std::string::npos);
+    ok = ok || row.dump().find("10.20.0.9") != std::string::npos;
+  }
+  EXPECT_TRUE(ok);
+  // 목록을 바꾸지 않는 고침은 재인증이 필요 없다
+  EXPECT_EQ(call("PUT", "/api/v1/cameras/" + id, {{"name", "nat2"}}).status, 200);
+}

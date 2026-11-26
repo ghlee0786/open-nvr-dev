@@ -99,6 +99,29 @@ std::string replaceCameraHost(const std::string& url, const std::string& from, c
   return url.substr(0, from_pos) + h + url.substr(to_pos);
 }
 
+bool credentialHostAllowed(const std::string& url, const std::string& host, const std::vector<std::string>& allowed) {
+  if (sameCameraHost(url, host)) return true;
+  for (const auto& h : allowed)
+    if (sameCameraHost(url, h)) return true;
+  return false;
+}
+
+std::optional<CameraFieldError> normalizeCredentialHosts(dto::Camera& c) {
+  std::vector<std::string> out;
+  for (auto h : c.credential_hosts) {
+    std::string v(bare(h));
+    for (auto& ch : v) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    const bool v6 = std::count(v.begin(), v.end(), ':') >= 2;
+    if (v.empty() || v.find_first_of("/@?#[]\\ \t") != std::string::npos || (!v6 && v.find(':') != std::string::npos))
+      return CameraFieldError{"bad_request", "credential_hosts 의 값은 호스트 이름이나 IP 다(스킴 · 포트 · 경로 · 계정 없이): " + h};
+    if (iequal(v, bare(c.host)) || std::find(out.begin(), out.end(), v) != out.end()) continue;
+    out.push_back(std::move(v));
+  }
+  if (out.size() > kMaxCredentialHosts) return CameraFieldError{"bad_request", "credential_hosts 가 너무 많다"};
+  c.credential_hosts = std::move(out);
+  return std::nullopt;
+}
+
 std::optional<CameraFieldError> checkCameraUriHosts(const dto::Camera& c) {
   auto bad = [&](const std::string& what, const std::string& url) {
     // 거절한 주소를 되돌려 줄 때 계정 부분(user:password@)은 가린다 — 응답 · 로그로 비밀이 나가지 않게.
@@ -110,16 +133,17 @@ std::optional<CameraFieldError> checkCameraUriHosts(const dto::Camera& c) {
     return CameraFieldError{"bad_request", "host_mismatch: " + what + " 의 호스트가 카메라 host(" + c.host +
                                                ")와 다르거나 계정이 들어 있다: " + shown};
   };
-  if (!c.onvif_url.empty() && !sameCameraHost(c.onvif_url, c.host)) return bad("onvif_url", c.onvif_url);
+  auto ok = [&](const std::string& url) { return credentialHostAllowed(url, c.host, c.credential_hosts); };
+  if (!c.onvif_url.empty() && !ok(c.onvif_url)) return bad("onvif_url", c.onvif_url);
   for (const auto& p : c.media_profiles) {
-    if (!p.rtsp_uri.empty() && !sameCameraHost(p.rtsp_uri, c.host))
-      return bad("media_profiles[].rtsp_uri", p.rtsp_uri + " — host 를 바꾸면 rtsp_uri(media_profiles)도 같은 요청에서 고친다");
-    if (!p.snapshot_uri.empty() && !sameCameraHost(p.snapshot_uri, c.host))
-      return bad("media_profiles[].snapshot_uri", p.snapshot_uri);
+    if (!p.rtsp_uri.empty() && !ok(p.rtsp_uri))
+      return bad("media_profiles[].rtsp_uri", p.rtsp_uri + " — host 를 바꾸면 rtsp_uri(media_profiles)도 같은 요청에서 고치거나, " +
+                                                  "그 호스트를 credential_hosts(허용 목록)에 넣는다");
+    if (!p.snapshot_uri.empty() && !ok(p.snapshot_uri)) return bad("media_profiles[].snapshot_uri", p.snapshot_uri);
   }
   if (c.services.is_object())
     for (const auto& [k, v] : c.services.items())
-      if (v.is_string() && !v.get_ref<const std::string&>().empty() && !sameCameraHost(v.get<std::string>(), c.host))
+      if (v.is_string() && !v.get_ref<const std::string&>().empty() && !ok(v.get<std::string>()))
         return bad("services." + k, v.get<std::string>());
   return std::nullopt;
 }
