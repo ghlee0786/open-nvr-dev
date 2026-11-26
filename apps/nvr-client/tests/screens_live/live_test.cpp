@@ -838,6 +838,64 @@ class LiveScreenTest : public LiveTest {
   QList<QVariantMap> opened, edited;
 };
 
+// 결정 L — 순환을 멈추는 「미처리 심각」 은 연결된 알람이 닫혔는지로 본다(확인 ack 가 아니라). 디자인 「모두 닫힌 뒤」 · 콘솔 칩과 같은 기준.
+// 알람 상태를 모르는 서버(GET /alarms 404)면 전처럼 이벤트 확인으로 본다.
+TEST(EventPanelAlarm, CriticalPendingFollowsAlarmClosedNotAck) {
+  FakeHttpServer server;
+  ASSERT_TRUE(server.listen());
+  bool alarms_known = true;
+  server.route("GET", "/api/v1/events", [](const auto&) {
+    return Response::json(200, {{"events",
+                                 {{{"id", "e1"}, {"camera_id", "cam1"}, {"type", "intrusion"}, {"severity", 3}, {"start_us", 1'000'000},
+                                   {"acked_us", 5}, {"data", {{"alarm_id", "al1"}}}},
+                                  {{"id", "e3"}, {"camera_id", "cam3"}, {"type", "intrusion"}, {"severity", 3}, {"start_us", 900'000},
+                                   {"data", {{"alarm_id", "al3"}}}}}},
+                                {"next_cursor", ""}});
+  });
+  server.route("GET", "/api/v1/alarms", [&](const auto&) {
+    if (!alarms_known) return Response::error(404, "not_found", QStringLiteral("없는 경로"));
+    return Response::json(200, json::array({{{"id", "al1"}, {"state", "claimed"}, {"severity", 3}}}));  // al3 은 목록에 없음 = 닫힘
+  });
+  net::RestClient rest;
+  rest.setBaseUrl(server.url());
+  {
+    EventPanel panel(&rest);
+    panel.reload();
+    ASSERT_TRUE(test::waitFor([&] { return panel.events().size() == 2 && panel.criticalPending(); }));
+    // 확인(ack)했지만 알람이 열려 있다 → 멈춤 유지
+    QTest::qWait(300);
+    EXPECT_TRUE(panel.criticalPending());
+    // 알람이 닫히면(SSE alarm) 멈춤이 풀린다 — e3 는 확인하지 않았지만 그 알람(al3)은 열린 목록에 없다
+    QSignalSpy changed(&panel, &EventPanel::criticalPendingChanged);
+    panel.setAlarmState(QStringLiteral("al1"), QStringLiteral("resolved"));
+    EXPECT_FALSE(panel.criticalPending());
+    ASSERT_EQ(changed.size(), 1);
+    // 다시 열리면(escalated) 다시 멈춤
+    panel.setAlarmState(QStringLiteral("al3"), QStringLiteral("escalated"));
+    EXPECT_TRUE(panel.criticalPending());
+    panel.setAlarmState(QStringLiteral("al3"), QStringLiteral("false_alarm"));
+    EXPECT_FALSE(panel.criticalPending());
+  }
+  // 알람 목록을 모르는 서버 — 전처럼 확인 안 한 심각 이벤트(e3)
+  alarms_known = false;
+  EventPanel panel(&rest);
+  panel.reload();
+  ASSERT_TRUE(test::waitFor([&] { return panel.events().size() == 2; }));
+  QTest::qWait(300);
+  EXPECT_TRUE(panel.criticalPending());
+}
+
+// 조립: 라이브 화면이 SSE alarm 을 이벤트 패널에 넘긴다
+TEST_F(LiveScreenTest, AlarmSseReachesEventPanel) {
+  auto* panel = window.findChild<EventPanel*>(QStringLiteral("S1-14"));
+  ASSERT_NE(panel, nullptr);
+  panel->addEvent({QStringLiteral("e9"), QStringLiteral("cam1"), QStringLiteral("intrusion"), QStringLiteral("al9"), 3, 1, true});
+  panel->setAlarmState(QStringLiteral("al9"), QStringLiteral("open"));
+  ASSERT_TRUE(panel->criticalPending());
+  emit session.sseEvent({QStringLiteral("alarm"), json{{"id", "al9"}, {"state", "resolved"}, {"severity", 3}}, {}});
+  EXPECT_FALSE(panel->criticalPending());
+}
+
 TEST_F(LiveScreenTest, AttachesToolbarDockBottomPanelAndStatus) {
   auto* controls = window.findChild<QToolBar*>(QStringLiteral("S1-toolbar-bar"));
   ASSERT_NE(controls, nullptr);

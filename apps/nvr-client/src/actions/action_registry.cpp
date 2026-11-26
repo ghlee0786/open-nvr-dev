@@ -52,6 +52,7 @@ QString scopeName(Scope scope) {
     case Scope::Playback: return QStringLiteral("재생");
     case Scope::Ptz: return QStringLiteral("PTZ");
     case Scope::Alarm: return QStringLiteral("알람");
+    case Scope::GridEdit: return QStringLiteral("그리드 편집");
   }
   return {};
 }
@@ -82,7 +83,37 @@ QList<ActionDef> ActionRegistry::all() const {
 
 QKeySequence ActionRegistry::effective(int index) const {
   const Entry& e = entries_[size_t(index)];
-  return e.user ? *e.user : e.def.default_key;
+  return e.user ? *e.user : e.yielded ? *e.yielded : e.def.default_key;
+}
+
+void ActionRegistry::deriveYields() {
+  const int n = int(entries_.size());
+  std::vector<QKeySequence> keys;
+  for (const Entry& e : entries_) keys.push_back(e.user ? *e.user : e.def.default_key);
+  // 기본 키가 바뀐 동작은 겹치는 사용자 키에 자리를 내준다(옛 기본 키로, 그것도 쓰이고 있으면 키 없음)
+  std::vector<int> yielded;
+  for (int i = 0; i < n; ++i) {
+    Entry& e = entries_[size_t(i)];
+    e.yielded.reset();
+    if (e.user || !formerDefault(e.def.id)) continue;
+    for (int j = 0; j < n; ++j)
+      if (j != i && entries_[size_t(j)].user && keysOverlap(*entries_[size_t(j)].user, e.def.default_key) &&
+          related(e.def.scope, entries_[size_t(j)].def.scope)) {
+        yielded.push_back(i);
+        keys[size_t(i)] = QKeySequence();
+        break;
+      }
+  }
+  for (const int i : yielded) {
+    const ActionDef& d = entries_[size_t(i)].def;
+    const auto free = [&](const QKeySequence& key) {
+      for (int j = 0; j < n; ++j)
+        if (j != i && keysOverlap(keys[size_t(j)], key) && related(d.scope, entries_[size_t(j)].def.scope)) return false;
+      return true;
+    };
+    keys[size_t(i)] = free(d.default_key) ? d.default_key : free(*formerDefault(d.id)) ? *formerDefault(d.id) : QKeySequence();
+    if (keys[size_t(i)] != d.default_key) entries_[size_t(i)].yielded = keys[size_t(i)];
+  }
 }
 
 std::vector<QKeySequence> ActionRegistry::effectiveKeys() const {
@@ -116,11 +147,13 @@ bool ActionRegistry::setUserKey(const QString& id, const QKeySequence& key, QStr
   }
   Entry& e = entries_[size_t(i)];
   const QKeySequence before = effective(i);
+  const std::vector<QKeySequence> all_before = effectiveKeys();
   if (key == e.def.default_key)
     e.user.reset();
   else
     e.user = key;
-  if (effective(i) != before) {
+  deriveYields();
+  if (effective(i) != before || effectiveKeys() != all_before) {
     applyState();
     emit keysChanged();
   }
@@ -145,6 +178,7 @@ QStringList ActionRegistry::forceUserKey(const QString& id, const QKeySequence& 
     e.user.reset();
   else
     e.user = key;
+  deriveYields();
   if (effectiveKeys() != before) {
     applyState();
     emit keysChanged();
@@ -223,7 +257,7 @@ QStringList ActionRegistry::applyUserOverrides(const std::map<std::string, std::
     }
   }
 
-  // 물러난 동작은 옛 기본 키로, 그것도 쓰이고 있으면 키 없음. 사용자 키가 다른 까닭으로 버려졌으면 새 기본 키 그대로.
+  // 물러난 동작의 키를 아래 충돌 검사에 쓰고, 실제 값은 deriveYields 가 다시 정한다(저장하지 않는다).
   for (const int i : yielded) {
     const ActionDef& d = entries_[size_t(i)].def;
     const auto free = [&](const QKeySequence& key) {
@@ -231,9 +265,7 @@ QStringList ActionRegistry::applyUserOverrides(const std::map<std::string, std::
         if (j != i && keysOverlap(keys[size_t(j)], key) && related(d.scope, entries_[size_t(j)].def.scope)) return false;
       return true;
     };
-    const QKeySequence key = free(d.default_key) ? d.default_key : free(*formerDefault(d.id)) ? *formerDefault(d.id) : QKeySequence();
-    keys[size_t(i)] = key;
-    user[size_t(i)] = key;
+    keys[size_t(i)] = free(d.default_key) ? d.default_key : free(*formerDefault(d.id)) ? *formerDefault(d.id) : QKeySequence();
   }
 
   const std::vector<QKeySequence> before = effectiveKeys();
@@ -242,6 +274,7 @@ QStringList ActionRegistry::applyUserOverrides(const std::map<std::string, std::
     e.user = user[size_t(i)];
     if (e.user && *e.user == e.def.default_key) e.user.reset();
   }
+  deriveYields();  // 물러난 키는 저장하지 않는 파생 상태(결정 K)
   if (effectiveKeys() != before) {
     applyState();
     emit keysChanged();
@@ -291,7 +324,7 @@ void ActionRegistry::applyState() {
 
 QList<QPair<QString, QList<ActionDef>>> ActionRegistry::groupedByScope() const {
   QList<QPair<QString, QList<ActionDef>>> out;
-  for (const Scope s : {Scope::Global, Scope::Grid, Scope::Live, Scope::Playback, Scope::Ptz, Scope::Alarm}) {
+  for (const Scope s : {Scope::Global, Scope::Grid, Scope::Live, Scope::Playback, Scope::Ptz, Scope::Alarm, Scope::GridEdit}) {
     QList<ActionDef> defs;
     for (const Entry& e : entries_)
       if (e.def.scope == s) defs << e.def;
@@ -340,8 +373,9 @@ void registerDefaults(ActionRegistry& r) {
   add("tile.maximize", "타일 최대화", ks("Return"), Scope::Grid);
   add("tile.restore", "타일 복원", ks("Esc"), Scope::Grid);
   add("tile.clear", "타일 비우기", ks("Del"), Scope::Grid);
-  add("grid.merge", "선택 셀 병합", ks("Ctrl+M"), Scope::Grid);
-  add("grid.unmerge", "셀 병합 해제", ks("Ctrl+Shift+M"), Scope::Grid);
+  // 그리드 편집(S2) 안에서만 — 디자인 S15 표의 범위(결정 G, PRD R10 도 같은 커밋에서 맞춤)
+  add("grid.merge", "선택 셀 병합", ks("Ctrl+M"), Scope::GridEdit);
+  add("grid.unmerge", "셀 병합 해제", ks("Ctrl+Shift+M"), Scope::GridEdit);
   add("window.detach.next", "현재 탭을 다음 모니터로 분리", ks("Ctrl+Shift+Right"), Scope::Grid);
   add("window.detach.prev", "현재 탭을 이전 모니터로 분리", ks("Ctrl+Shift+Left"), Scope::Grid);
 

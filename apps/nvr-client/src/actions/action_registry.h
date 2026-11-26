@@ -24,9 +24,9 @@ namespace nvr::client::actions {
 inline constexpr char kMenuKeyProperty[] = "registryKey";
 
 // 순서가 우선순위다: 비전역 범위 여럿이 함께 켜져 같은 키를 쓰면 뒤쪽(더 좁은 상황) 범위가 키를 갖는다.
-enum class Scope { Global, Grid, Live, Playback, Ptz, Alarm };
+enum class Scope { Global, Grid, Live, Playback, Ptz, Alarm, GridEdit };
 
-// 전역 · 그리드 · 라이브 · 재생 · PTZ · 알람
+// 전역 · 그리드 · 라이브 · 재생 · PTZ · 알람 · 그리드 편집(전역 바로 아래, 디자인 S15-03 · 결정 G)
 QString scopeName(Scope scope);
 
 struct ActionDef {
@@ -86,11 +86,15 @@ class ActionRegistry : public QObject {
     ActionDef def;
     QAction* action = nullptr;
     std::optional<QKeySequence> user;
+    // 기본 키가 바뀐 동작이 사용자 키에 자리를 내준 키(옛 기본 키 · 없음) — 저장하지 않는 파생 상태(결정 K), deriveYields 가 정한다
+    std::optional<QKeySequence> yielded;
   };
   QKeySequence effective(int index) const;
   // keys[i] 를 각 동작의 키로 볼 때 index 의 key 와 충돌하는 첫 동작, 없으면 -1. exact 면 앞부분 겹침은 보지 않는다.
   int findConflict(int index, const QKeySequence& key, const std::vector<QKeySequence>& keys, bool exact = false) const;
   std::vector<QKeySequence> effectiveKeys() const;
+  // 사용자 키가 바뀐 뒤 물러난 동작을 다시 정한다
+  void deriveYields();
   // 활성 상태 · 단축키를 QAction 에 다시 반영한다
   void applyState();
 

@@ -108,7 +108,7 @@ TEST_F(PaletteTest, TypeAndEnterTriggersAction) {
 TEST_F(PaletteTest, KeyboardTypingAndArrows) {
   QSignalSpy merge(reg.action("grid.merge"), &QAction::triggered);
   QSignalSpy unmerge(reg.action("grid.unmerge"), &QAction::triggered);
-  reg.setActiveScopes({Scope::Grid});
+  reg.setActiveScopes({Scope::Grid, Scope::GridEdit});  // 병합은 그리드 편집 범위(결정 G)
   palette.popup();
   QTest::keyClicks(input(), "merge");  // id 가 아니라 제목으로 찾으므로 맞는 것이 없다
   EXPECT_EQ(list()->topLevelItemCount(), 0);
