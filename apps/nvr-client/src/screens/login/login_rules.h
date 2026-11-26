@@ -17,7 +17,7 @@ struct LoginFailure {
   // BadCredentials = 비밀번호 틀림(S0-03) · Locked = 계정 잠김(S0-03) · Fingerprint = 서버 인증서 지문 경고
   // · Unreachable = 모든 노드에 연결할 수 없음(S0-01 — 재시도 타이머, 오프라인 모드 없음)
   // · Expired = 서버 인증서 만료 · 아직 유효하지 않음(결정 M — 무시 · 새로 고정 불가)
-  enum class Kind { None, BadCredentials, Locked, Fingerprint, Expired, Unreachable, Other };
+  enum class Kind { None, BadCredentials, Locked, Fingerprint, Expired, Unreachable, Other, LoginFailed };
   Kind kind = Kind::None;
   int remaining = -1;          // 잠기기까지 남은 횟수(서버가 주지 않으면 -1)
   qint64 locked_until_us = 0;  // 잠김이 풀리는 시각(UTC μs, 모르면 0)
@@ -36,6 +36,8 @@ LoginFailure classifyFailure(int http_status, const QString& code, const QString
                              const nlohmann::json& body = nullptr);
 // "✕ 비밀번호가 맞지 않습니다 (3/5)" — remaining 을 모르면 횟수를 빼고 쓴다.
 QString badCredentialsText(int remaining);
+// V2 · R8.7: 로그인 전 실패(401 login_failed)는 사유를 가리지 않는 한 문구 — 계정 유무 · 비밀번호 · 잠김을 드러내지 않는다
+QString loginFailedText();
 // 남은 시간 "9:12"(분:초, 1시간 넘으면 "1:05:00"). 지났으면 "0:00".
 QString remainingText(qint64 until_us, qint64 now_us);
 

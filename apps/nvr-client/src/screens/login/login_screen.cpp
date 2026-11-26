@@ -675,6 +675,7 @@ void LoginScreen::refreshState() {
       case LoginFailure::Kind::Expired: state = "cert_expired"; break;  // 지문 카드 없음 — 무시 · 새로 고정 불가(결정 M)
       case LoginFailure::Kind::Unreachable: state = "unreachable"; break;
       case LoginFailure::Kind::Other: state = "other"; break;
+      case LoginFailure::Kind::LoginFailed: state = "other"; break;  // V2 시험 먼저 — 고침에서 login_failed
     }
   }
   setProperty("loginState", QString::fromLatin1(state));

@@ -54,6 +54,8 @@ QString badCredentialsText(int remaining) {
   return QStringLiteral("✕ 비밀번호가 맞지 않습니다 (%1/%2)").arg(qMax(0, kMaxAttempts - remaining)).arg(kMaxAttempts);
 }
 
+QString loginFailedText() { return {}; }  // S0 V2 시험 먼저 — 고침에서 채운다
+
 QString remainingText(qint64 until_us, qint64 now_us) {
   const qint64 s = qMax<qint64>(0, (until_us - now_us + 999'999) / 1'000'000);  // 남은 초는 올림 — 0:00 은 풀린 뒤에만
   if (s >= 3600)
