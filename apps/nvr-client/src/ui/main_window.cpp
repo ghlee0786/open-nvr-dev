@@ -3,7 +3,11 @@
 #include <algorithm>
 #include <utility>
 
+#include <algorithm>
+#include <utility>
+
 #include <QApplication>
+#include <QDialog>
 #include <QDateTime>
 #include <QDockWidget>
 #include <QHBoxLayout>
@@ -14,6 +18,7 @@
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStatusBar>
+#include <QThread>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -33,6 +38,8 @@ constexpr int kPageRole = Qt::UserRole;  // 설정 목록 항목의 페이지 id
 }  // namespace
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
+  // 주 이벤트 고리의 단계 — 처음 도는 0 타이머에서 잰다(로그아웃 때 버린 페이지를 지워도 되는 때를 가린다)
+  QTimer::singleShot(0, this, [this] { base_loop_level_ = QThread::currentThread()->loopLevel(); });
   setWindowTitle(QString::fromUtf8(kProductName));
   app_bar_ = new AppBar(this);
   setMenuWidget(app_bar_);
@@ -388,6 +395,56 @@ QWidget* MainWindow::openToolWindow(const QString& id) {
   t.window->raise();
   t.window->activateWindow();
   return t.window;
+}
+
+void MainWindow::dropBuiltPages() {
+  for (SettingsPage& s : settings_) {
+    if (!s.widget) continue;
+    settings_stack_->removeWidget(s.widget);
+    s.widget->hide();
+    s.widget->setEnabled(false);
+    dropped_ << s.widget;
+    s.widget = nullptr;
+  }
+  current_settings_.clear();
+  for (auto& [id, t] : tools_) {
+    if (!t.window) continue;
+    t.window->hide();
+    t.window->setEnabled(false);
+    dropped_ << t.window;
+    t.window = nullptr;
+  }
+  rebuildSettingsNav();
+  // 버린 페이지가 띄운 모달은 닫는다(돌아온 슬롯은 아직 살아 있는 페이지에서 끝난다)
+  for (QWidget* m = QApplication::activeModalWidget(); m;) {
+    // 대화 상자는 별도 창이라 isAncestorOf(같은 창 안만) 로는 못 찾는다 — 부모 고리를 따라간다
+    const auto ownedBy = [m](const QWidget* w) {
+      for (const QObject* o = m; o; o = o->parent())
+        if (o == w) return true;
+      return false;
+    };
+    const bool ours = std::any_of(dropped_.begin(), dropped_.end(), [&](const QPointer<QWidget>& w) { return w && ownedBy(w); });
+    if (!ours) break;
+    // Escape 단추가 없는 QMessageBox 는 close() 를 무시한다 — 대화 상자는 reject() 로 닫는다(리뷰 d543 MINOR)
+    if (auto* dialog = qobject_cast<QDialog*>(m))
+      dialog->reject();
+    else
+      m->close();
+    QWidget* next = QApplication::activeModalWidget();
+    m = next == m ? nullptr : next;
+  }
+  purgeDropped();
+}
+
+void MainWindow::purgeDropped() {
+  const int level = QThread::currentThread()->loopLevel();
+  if (base_loop_level_ < 0 || level > base_loop_level_ || QApplication::activeModalWidget()) {
+    // 모달 · 중첩 고리 안 — 그 고리가 풀린 뒤 다시 본다(그 안에서 지우면 돌아온 슬롯이 해제된 페이지를 쓴다)
+    QTimer::singleShot(100, this, &MainWindow::purgeDropped);  // 남의 모달이 오래 열려 있어도 바쁜 대기가 되지 않게
+    return;
+  }
+  for (const QPointer<QWidget>& w : std::exchange(dropped_, {}))
+    if (w) w->deleteLater();
 }
 
 QWidget* MainWindow::toolWindow(const QString& id) const {

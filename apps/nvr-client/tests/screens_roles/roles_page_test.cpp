@@ -7,6 +7,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QPointer>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTest>
@@ -396,4 +397,71 @@ TEST(RolesInstall, RegistersSettingsPage) {
   // 로그인 전(권한 없음) = 읽기 전용 · 저장 숨김
   EXPECT_TRUE(page->readOnly());
   EXPECT_FALSE(page->findChild<QPushButton*>(QStringLiteral("S12-save"))->isVisibleTo(page));
+}
+
+// spare 16(보안): 사용자 · 권한 페이지는 한 번 만들어지면 로그아웃 뒤에도 앞 사용자의 목록이 남았다(V8 과 같은 꼴).
+// 로그아웃하면 페이지를 버리고, 다음 사용자가 열 때 그 사용자 권한으로 새로 읽는다 — 관리자 → 로그아웃 → 관제요원: 목록 없음.
+TEST(RolesInstall, LogoutDropsPreviousUsersPage) {
+  test::tempDataDir();
+  FakeHttpServer http;
+  ASSERT_TRUE(http.listen());
+  json permissions = json::array({"role.manage", "user.manage"});
+  bool admin = true;
+  http.route("POST", "/api/v1/auth/login", [&](const auto&) {
+    return Response::json(200, {{"token", "tok"},
+                                {"user", {{"id", admin ? "u0" : "u9"}, {"username", admin ? "admin1" : "operator1"}}},
+                                {"permissions", permissions},
+                                {"cluster", {{"nodes", json::array({{{"id", "A"},
+                                                                     {"url", http.url().toString().toStdString()},
+                                                                     {"media", "tls://127.0.0.1:1"},
+                                                                     {"role", "active"}}})}}}});
+  });
+  http.route("GET", "/api/v1/events/stream", [](const auto&) { return Response::sseStream(); });
+  http.route("GET", "/api/v1/roles", [&](const auto&) {
+    if (!admin) return Response::error(403, QStringLiteral("forbidden"), QStringLiteral("권한 없음"));
+    return Response::json(200, json::array({{{"id", "op"}, {"name", "정문 관제요원"}, {"global", json::array()}, {"camera_rules", json::array()}}}));
+  });
+  http.route("GET", "/api/v1/users", [&](const auto&) {
+    if (!admin) return Response::error(403, QStringLiteral("forbidden"), QStringLiteral("권한 없음"));
+    return Response::json(200, json::array({{{"id", "u1"}, {"username", "park.op"}, {"display_name", "박관제"}, {"roles", {"op"}}, {"enabled", true}}}));
+  });
+  net::SessionManager session;
+  ui::MainWindow window;
+  actions::ActionRegistry registry;
+  screens::ScreenHost host(&window, &registry);
+  screens::ScreenContext ctx{&session, session.rest(), nullptr, nullptr, &registry, &window, nullptr, nullptr, &host};
+  screens::installLogin(ctx);  // 로그아웃 때 만든 설정 페이지 · 도구 창을 버리는 곳(공용)
+  screens::installRoles(ctx);
+  window.show();  // 페이지는 보일 때(showEvent) 목록을 읽는다
+  const auto login = [&] {
+    session.login({http.url().toString()}, QStringLiteral("x"), QStringLiteral("pw"));
+    return waitFor([&] { return session.state() == net::SessionManager::State::Online; });
+  };
+  const auto listed = [](QWidget* page) {
+    auto* list = page->findChild<QListWidget*>(QStringLiteral("S12-01-list"));
+    QStringList out;
+    for (int i = 0; list && i < list->count(); ++i) out << list->item(i)->data(Qt::UserRole).toString();  // 행은 위젯 — 사용자 id 로 센다
+    return out.join(QLatin1Char('|'));
+  };
+  ASSERT_TRUE(login());
+  host.invoke(QStringLiteral("settings.open"), {{QStringLiteral("page"), QStringLiteral("roles")}});
+  QPointer<QWidget> first = window.settingsPage(QStringLiteral("roles"));
+  ASSERT_NE(first, nullptr);
+  ASSERT_TRUE(waitFor([&] { return listed(first).contains(QStringLiteral("u1")); })) << listed(first).toStdString();
+
+  session.logout();
+  EXPECT_EQ(window.settingsPage(QStringLiteral("roles")), nullptr);  // 다음에 열 때 새로 만든다
+  EXPECT_TRUE(window.settingsPageIds().contains(QStringLiteral("roles")));  // 목록 자리는 그대로
+  QTest::qWait(50);
+  EXPECT_TRUE(first.isNull());  // 앞 사용자의 페이지는 버렸다
+
+  admin = false;
+  permissions = json::array({"live.view"});
+  ASSERT_TRUE(login());
+  host.invoke(QStringLiteral("settings.open"), {{QStringLiteral("page"), QStringLiteral("roles")}});
+  QWidget* second = window.settingsPage(QStringLiteral("roles"));
+  ASSERT_NE(second, nullptr);
+  ASSERT_TRUE(waitFor([&] { return http.requests("GET", QStringLiteral("/api/v1/users")).size() >= 2; }));
+  QTest::qWait(100);
+  EXPECT_FALSE(listed(second).contains(QStringLiteral("u1"))) << listed(second).toStdString();
 }
