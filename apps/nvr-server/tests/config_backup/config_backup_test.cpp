@@ -169,6 +169,23 @@ TEST_F(ConfigBackupTest, BackupChangeRestoreGivesOriginalConfig) {
   EXPECT_EQ(cameraPassword("cam-2", secrets_), "pw-cam-2");
 }
 
+// S17 — E-map 지도(maps)는 설정이라 설정 백업 · 복원에 남는다(configTables 에 maps, 리뷰2 4536 조건).
+TEST_F(ConfigBackupTest, MapsSurviveBackupAndRestore) {
+  db_->upsert("maps", {{"id", "region-1"},
+                       {"cameras", R"([{"camera":"cam-1","dir_deg":90,"fov_deg":60,"range":0.2}])"},
+                       {"hotspots", "[]"},
+                       {"updated_us", 1}});
+  auto b = backup();
+  const auto created = b.create(kBackupPw);
+  db_->remove("maps", {{"id", "region-1"}});
+  ASSERT_TRUE(db_->query("SELECT 1 AS x FROM maps").empty());
+  b.restore(created.bytes, kBackupPw, "replace");
+  const auto rows = db_->query("SELECT * FROM maps");
+  ASSERT_EQ(rows.size(), 1u);
+  EXPECT_EQ(rows[0]["id"], "region-1");
+  EXPECT_EQ(json::parse(rows[0]["cameras"].get<std::string>())[0]["dir_deg"], 90);
+}
+
 // 설정 백업(R21.8)은 설정 표만 — 복제 대상(R7.4)이어도 세션 · 비밀번호 이력은 백업 · 복원하지 않는다(H2 C1).
 // 복원(replace) 뒤에도 그 사이 생긴 세션은 남고, 백업 때 있던 세션이 되살아나지 않는다.
 TEST_F(ConfigBackupTest, SessionsAndPasswordHistoryStayOutOfBackup) {
