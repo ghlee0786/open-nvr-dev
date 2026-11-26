@@ -791,7 +791,7 @@ TEST_F(ApiTest, RuleEngineEvaluatesAndRecordsFiring) {
   auth::AuditQuery tq;
   tq.action = "event_rule.test";
   EXPECT_EQ(audit_->list(tq).size(), 1u);  // 맞은 시험만 실제로 했다
-  EXPECT_EQ(call("POST", "/api/v1/event-rules/test", userWithRoles("w2", {"role-monitor"}), probe).status, 403);
+  EXPECT_EQ(call("POST", "/api/v1/event-rules/test", userWithRoles("watcher2", {"role-monitor"}), probe).status, 403);
   probe["rule"]["actions"] = {{{"type", "alarm"}}};
   EXPECT_EQ(call("POST", "/api/v1/event-rules/test", admin_, probe).status, 400);  // 저장과 같은 검사
 }
