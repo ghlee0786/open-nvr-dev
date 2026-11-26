@@ -364,10 +364,11 @@ QWidget* LoginScreen::buildSignIn() {
   });
   // 연결 불가 재시도는 그때의 입력 그대로일 때만 — 사람이 서버 · 사용자 · 비밀번호를 고치기 시작하면 재시도(와 안내)를 거둔다.
   // 덜 친 비밀번호 · 다른 사용자 · 다른 서버로 저절로 로그인하지 않게(리뷰 83e1 B1).
-  for (QLineEdit* e : {servers_->lineEdit(), user_, password_})
-    connect(e, &QLineEdit::textEdited, this, [this] {
-      if (failure_.kind == LoginFailure::Kind::Unreachable) setFailure({});
-    });
+  const auto cancelRetry = [this] {
+    if (failure_.kind == LoginFailure::Kind::Unreachable) setFailure({});
+  };
+  for (QLineEdit* e : {servers_->lineEdit(), user_, password_}) connect(e, &QLineEdit::textEdited, this, cancelRetry);
+  connect(servers_, &QComboBox::activated, this, cancelRetry);  // 최근 서버 목록에서 고른 것도 사람의 조작
   return page;
 }
 

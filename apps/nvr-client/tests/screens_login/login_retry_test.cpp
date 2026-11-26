@@ -80,8 +80,9 @@ TEST(LoginRetry, EditingAnyFieldCancelsRetry) {
     s.show();
     QSignalSpy again(&s, &LoginScreen::signInRequested);
     s.setFailure(classifyFailure(0, QStringLiteral("network"), QStringLiteral("연결할 수 없다")));
-    QLineEdit* edit = QLatin1String(field) == QLatin1String("servers") ? s.findChild<QComboBox*>()->lineEdit()
-                                                                       : s.findChild<QLineEdit*>(QLatin1String(field));
+    QLineEdit* edit = QLatin1String(field) == QLatin1String("servers")
+                          ? s.findChild<QComboBox*>(QStringLiteral("loginServers"))->lineEdit()
+                          : s.findChild<QLineEdit*>(QLatin1String(field));
     ASSERT_NE(edit, nullptr) << field;
     edit->setFocus();
     QTest::keyClick(edit, Qt::Key_X);
@@ -90,4 +91,22 @@ TEST(LoginRetry, EditingAnyFieldCancelsRetry) {
     s.setClock([&] { return now; });
     EXPECT_EQ(again.count(), 0) << field;
   }
+
+  // 최근 서버 목록에서 다른 서버를 고른 것(activated)도 거둔다
+  LoginScreen s;
+  qint64 now = 1'000'000'000'000;
+  s.setClock([&] { return now; });
+  s.setServers({QStringLiteral("https://nvr-a:7443")});
+  s.setUser(QStringLiteral("kim"));
+  s.setPassword(QStringLiteral("pw-kim"));
+  QSignalSpy again(&s, &LoginScreen::signInRequested);
+  s.setFailure(classifyFailure(0, QStringLiteral("network"), QStringLiteral("연결할 수 없다")));
+  auto* combo = s.findChild<QComboBox*>(QStringLiteral("loginServers"));
+  combo->addItem(QStringLiteral("https://other:7443"));
+  combo->setCurrentIndex(combo->count() - 1);
+  emit combo->activated(combo->count() - 1);
+  EXPECT_EQ(state(&s), QStringLiteral("idle"));
+  now += 20'000'000;
+  s.setClock([&] { return now; });
+  EXPECT_EQ(again.count(), 0);
 }
