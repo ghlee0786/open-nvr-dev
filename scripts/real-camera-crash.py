@@ -6,7 +6,10 @@
 #   fresh     카메라마다 재시동 뒤에 시작한 rec_files 행이 있는지(크래시 뒤 녹화가 다시 붙음)
 #   gaps      카메라마다 spans 사이 공백이 허용 창(종료 시각 ~ 재시동 + 첫 IDR 여유) 안에만 있는지. 앞 · 꼬리도 공백이다:
 #             첫 span 시작 ≤ 첫 종료, 마지막 span 끝 ≥ 기준 시각 − 여유. span 이 없는 카메라는 실패.
-#   selftest-judge  판정 자체 시험 — 빈 볼륨이면 scan 실패, 재개 없는 카메라면 fresh · gaps 실패(빈 측정이 통과가 되지 않게)
+#   recovery  복구 도중 종료 시도들(앞 열린 행:뒤 열린 행:REST 열림 0/1, 쉼표로)을 판정 — 마지막 시도의 다음 할 일(during ·
+#             late · early)과 회차 ok(어느 시도든 during 이어야 — 0 < 뒤 < 앞 이고 REST 안 열림)
+#   selftest-judge  판정 자체 시험 — 빈 볼륨이면 scan 실패, 재개 없는 카메라면 fresh · gaps 실패, 복구 도중 0회면 실패
+#                   (빈 측정이 통과가 되지 않게)
 # 형식은 PRD R2.2 그대로: 파일 헤더 4096B(file_salt = 80..112), 레코드 헤더 32B — magic "NVRR" · type · flags(bit1 ENCRYPTED ·
 # bit4 RECOVERED = 논스 영역 1) · codec · track · payload_len · ts_us · seq · seg_no · header_crc32(bytes[0..28)), 그 뒤 암호문과
 # ENCRYPTED 면 태그 16B. FILE_END 뒤 Tail 16B("NVRE").
@@ -150,6 +153,17 @@ def cmd_gaps(a):
     return out({"ok": not bad, "gaps": total, "outside_windows": bad[:20]})
 
 
+def attempt_verdict(open0, open1, up):
+    if not up and 0 < open1 < open0:
+        return "during"
+    return "late" if up or open1 == 0 else "early"
+
+
+def cmd_recovery(a):
+    verdicts = [attempt_verdict(*map(int, t.split(":"))) for t in a.attempts.split(",") if t]
+    return out({"ok": "during" in verdicts, "next": verdicts[-1] if verdicts else "early", "verdicts": verdicts})
+
+
 def cmd_selftest_judge(_a):
     # 가짜 색인(rec_files · spans)과 빈 볼륨으로 판정이 「실패」 를 내는지 본다. 카메라 c1 은 재시동 뒤 다시 붙고, c2 는 붙지 않는다.
     s = 1_000_000
@@ -172,10 +186,16 @@ def cmd_selftest_judge(_a):
         gaps_ok = cmd_gaps(SimpleNamespace(db=db_path, windows=win, cameras="c1", until_us=300 * s, slack_us=12 * s))
         gaps_bad = cmd_gaps(SimpleNamespace(db=db_path, windows=win, cameras="c1,c2", until_us=300 * s,
                                             slack_us=12 * s))
+    # 복구 도중 종료: REST 열림 · 열린 행 0 → late, 그대로 → early, 줄었지만 남음 → during. 8번 모두 during 이 아니면 실패.
+    rec_bad = cmd_recovery(SimpleNamespace(attempts="3:0:1,3:3:0,3:0:0,3:3:0,3:0:1,3:3:0,3:0:0,3:3:0"))
+    rec_ok = cmd_recovery(SimpleNamespace(attempts="3:0:1,3:3:0,3:1:0"))
+    rec_next = [cmd_recovery(SimpleNamespace(attempts=t))["next"] for t in ("3:1:1", "3:0:0", "3:3:0", "3:2:0")]
     ok = (not empty["ok"] and fresh_ok["ok"] and not fresh_bad["ok"] and fresh_bad["not_recording"] == ["c2"]
-          and gaps_ok["ok"] and not gaps_bad["ok"] and gaps_bad["outside_windows"][0]["camera"] == "c2")
+          and gaps_ok["ok"] and not gaps_bad["ok"] and gaps_bad["outside_windows"][0]["camera"] == "c2"
+          and not rec_bad["ok"] and rec_ok["ok"] and rec_next == ["late", "late", "early", "during"])
     return out({"ok": ok, "empty_volume": empty["ok"], "fresh": [fresh_ok["ok"], fresh_bad["ok"]],
-                "gaps": [gaps_ok["ok"], gaps_bad["ok"]]})
+                "gaps": [gaps_ok["ok"], gaps_bad["ok"]], "recovery": [rec_ok["ok"], rec_bad["ok"]],
+                "recovery_next": rec_next})
 
 
 def main():
@@ -201,6 +221,8 @@ def main():
     s.add_argument("--cameras", required=True)
     s.add_argument("--until-us", type=int, required=True)
     s.add_argument("--slack-us", type=int, default=12_000_000)
+    s = sub.add_parser("recovery")
+    s.add_argument("--attempts", required=True)
     sub.add_parser("selftest-judge")
     a = ap.parse_args()
     if a.cmd == "selftest-judge":
@@ -210,7 +232,8 @@ def main():
         QUIET = False
         out(res)
         return
-    {"selftest": cmd_selftest, "scan": cmd_scan, "rows": cmd_rows, "fresh": cmd_fresh, "gaps": cmd_gaps}[a.cmd](a)
+    {"selftest": cmd_selftest, "scan": cmd_scan, "rows": cmd_rows, "fresh": cmd_fresh, "gaps": cmd_gaps,
+     "recovery": cmd_recovery}[a.cmd](a)
 
 
 if __name__ == "__main__":
