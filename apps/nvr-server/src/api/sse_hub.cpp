@@ -61,6 +61,22 @@ void SseHub::trimLocked(int64_t now_us) {
   while (!ring_.empty() && ring_.front()->at_us < now_us - kRingAgeUs) ring_.pop_front();
 }
 
+uint64_t SseHub::publishEvent(const nvr::dto::Event& ev) {
+  SseScope scope;
+  if (ev.camera_id.empty())
+    scope.perms_any = {"system.config"};
+  else
+    scope.camera_id = ev.camera_id;
+  return publish("event",
+                 {{"id", ev.id},
+                  {"camera_id", ev.camera_id},
+                  {"type", ev.type},
+                  {"severity", ev.severity},
+                  {"start_us", ev.start_us},
+                  {"end_us", ev.end_us}},
+                 std::move(scope));
+}
+
 uint64_t SseHub::publish(const std::string& type, json data, SseScope scope) {
   auto e = std::make_shared<Entry>();
   e->at_us = now();
