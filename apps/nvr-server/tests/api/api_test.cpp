@@ -480,6 +480,62 @@ TEST_F(ApiTest, MapsMetadataRoundTripWithPermissionAndValidation) {
   EXPECT_EQ(rows.back()["target"], "A");
 }
 
+// 리뷰2 4536 M1 — PUT /maps 는 「요청자가 볼 수 있는 카메라 몫」 만 바꾼다. 보기 범위가 다른 두 관리자(camera.manage +
+// 지역 B · 지역 D 만)가 차례로 고쳐도 서로의 부채꼴이 남고, 응답 · GET 에 남의 것이 없다. 못 보는 카메라를 주면 없는
+// 카메라와 같은 400 이다(있는지 드러내지 않는다).
+TEST_F(ApiTest, MapsPutKeepsConesOfCamerasTheCallerCannotSee) {
+  ASSERT_EQ(call("POST", "/api/v1/regions", admin_, {{"id", "A"}, {"name", "본관동"}}).status, 201);
+  ASSERT_EQ(call("POST", "/api/v1/regions", admin_, {{"id", "B"}, {"parent_id", "A"}, {"name", "1층"}}).status, 201);
+  ASSERT_EQ(call("POST", "/api/v1/regions", admin_, {{"id", "D"}, {"parent_id", "A"}, {"name", "2층"}}).status, 201);
+  const auto cam_b = createCamera("cam_b", "B");
+  const auto cam_d = createCamera("cam_d", "D");
+  auto manager = [&](const std::string& name, const std::string& region) {
+    json prof = {{"name", name + " 관리"},
+                 {"global", {"camera.manage"}},
+                 {"camera_rules", {{{"scope", "region"}, {"target", region}, {"allow", perm::ALL}, {"deny", 0}}}}};
+    auto role = call("POST", "/api/v1/roles", admin_, prof);
+    EXPECT_EQ(role.status, 201) << role.body.dump();
+    return userWithRoles(name, {role.body["id"].get<std::string>()});
+  };
+  const auto mgr_b = manager("mgr_b", "B"), mgr_d = manager("mgr_d", "D");
+  ASSERT_FALSE(mgr_b.empty());
+  ASSERT_FALSE(mgr_d.empty());
+  auto cone = [](const std::string& cam, int dir) {
+    return json{{"camera", cam}, {"dir_deg", dir}, {"fov_deg", 60}, {"range", 0.2}};
+  };
+
+  ASSERT_EQ(call("PUT", "/api/v1/maps/A", mgr_b, {{"cameras", {cone(cam_b, 10)}}}).status, 200);
+  auto put_d = call("PUT", "/api/v1/maps/A", mgr_d, {{"cameras", {cone(cam_d, 20)}}});
+  ASSERT_EQ(put_d.status, 200) << put_d.body.dump();
+  ASSERT_EQ(put_d.body["cameras"].size(), 1u) << put_d.body.dump();  // 응답도 요청자 몫만
+  EXPECT_EQ(put_d.body["cameras"][0]["camera"], cam_d);
+
+  // 관리자(전체)에게는 둘 다 남아 있다 — mgr_d 의 PUT 이 cam_b 부채꼴을 지우지 않았다
+  auto all = call("GET", "/api/v1/maps", admin_);
+  ASSERT_EQ(all.body.size(), 1u);
+  ASSERT_EQ(all.body[0]["cameras"].size(), 2u) << all.body.dump();
+
+  // cameras 없이(핫스팟만) 고쳐도 응답에 남의 카메라가 없다
+  auto spots = call("PUT", "/api/v1/maps/A", mgr_d, {{"hotspots", json::array()}});
+  ASSERT_EQ(spots.status, 200);
+  EXPECT_EQ(spots.body.dump().find(cam_b), std::string::npos) << spots.body.dump();
+  EXPECT_EQ(call("GET", "/api/v1/maps", mgr_d).body.dump().find(cam_b), std::string::npos);
+
+  // 못 보는 카메라를 주면 없는 카메라와 같은 400(저장하지 않음)
+  auto foreign = call("PUT", "/api/v1/maps/A", mgr_d, {{"cameras", {cone(cam_b, 99)}}});
+  auto missing = call("PUT", "/api/v1/maps/A", mgr_d, {{"cameras", {cone("no-such-camera", 99)}}});
+  EXPECT_EQ(foreign.status, 400);
+  EXPECT_EQ(foreign.status, missing.status);
+  EXPECT_EQ(foreign.body["error"]["message"], missing.body["error"]["message"]);
+
+  // mgr_b 가 빈 배열로 자기 몫을 지워도 cam_d 는 남는다
+  ASSERT_EQ(call("PUT", "/api/v1/maps/A", mgr_b, {{"cameras", json::array()}}).status, 200);
+  auto left = call("GET", "/api/v1/maps", admin_).body[0]["cameras"];
+  ASSERT_EQ(left.size(), 1u) << left.dump();
+  EXPECT_EQ(left[0]["camera"], cam_d);
+  EXPECT_EQ(left[0]["dir_deg"], 20);
+}
+
 TEST_F(ApiTest, MonitorSeesOnlyPermittedCamerasWithEffectivePerms) {
   // 지역 A > B, D. 카메라 cam_b(B) · cam_d(D) · cam_x(D)
   ASSERT_EQ(call("POST", "/api/v1/regions", admin_, {{"id", "A"}, {"name", "본관동"}}).status, 201);
