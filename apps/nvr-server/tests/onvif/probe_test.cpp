@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <map>
+#include <mutex>
 #include <set>
 #include <httplib.h>
 #include <kcrypto/kcrypto.h>
@@ -83,6 +85,12 @@ class FakeDevice {
   int credentialRequests() const { return credential_requests_.load(); }
   // 이 동작(예 "tds:GetNetworkInterfaces")은 권한 오류로 답한다 — 사용자 등급 계정처럼. 시작 전에만 부른다.
   void deny(std::string op) { denied_.insert(std::move(op)); }
+  // 인증을 통과한 마지막 요청 본문(동작 이름별, 예 "tds:SetNTP") — 카메라에 무엇을 보냈는지
+  std::string lastBody(const std::string& op) {
+    std::lock_guard lk(mu_);
+    auto it = bodies_.find(op);
+    return it == bodies_.end() ? std::string() : it->second;
+  }
 
  private:
   void handle(const httplib::Request& req, httplib::Response& res) {
@@ -113,6 +121,10 @@ class FakeDevice {
       if (std::llabs(parseCreated(created) - device_now) > 60'000'000) return bad();
     }
     if (denied_.count(name)) return bad();
+    {
+      std::lock_guard lk(mu_);
+      bodies_[name] = req.body;
+    }
     std::string body = onvif_test::sample(file);
     if (body.empty()) {
       res.status = 500;
@@ -129,6 +141,8 @@ class FakeDevice {
 
   std::string vendor_, rtsp_host_;
   std::set<std::string> denied_;
+  std::mutex mu_;
+  std::map<std::string, std::string> bodies_;
   bool rewrite_ = true;
   int64_t clock_base_us_ = 0, started_us_ = 0;
   httplib::Server svr_;
@@ -632,4 +646,98 @@ TEST_F(OnvifProbeTest, ProbeSendsCredentialsOnlyToAllowlistedOtherHost) {
   db::CameraRepo(*db_).updateFields(id, {{"credential_hosts", json::array({"127.0.0.1"})}});
   mgr.probeCamera(id);
   EXPECT_GT(dev.credentialRequests(), 0);
+}
+
+// S9-1 읽기: 조사가 카메라 시각 방식(GetSystemDateAndTime DateTimeType)을 capabilities.device.date_time_type 에 싣는다
+// (S9-04 시각 권고의 「NTP 없음 · NTP 어긋남」).
+TEST_F(OnvifProbeTest, ProbeReadsCameraDateTimeType) {
+  FakeDevice hik("hikvision"), axis("axis");
+  auto r = onvif::probeDevice({hik.url(), kUser, kPass});
+  EXPECT_EQ(r["capabilities"]["device"]["date_time_type"], "Manual") << r["capabilities"].dump();
+  r = onvif::probeDevice({axis.url(), kUser, kPass});
+  EXPECT_EQ(r["capabilities"]["device"]["date_time_type"], "NTP");
+}
+
+// S9-1 쓰기: POST /discovery/ntp — camera.manage 만 · SetNTP(수동 1개, DHCP 끔) → SetSystemDateAndTime(NTP) → 다시 잰
+// 오차를 돌려준다. 성공 · 실패 모두 감사. 카메라 응답(Fault 글)은 그대로 내보내지 않고 사유 코드만.
+TEST_F(OnvifProbeTest, NtpRouteSetsCameraNtpWithManagePermissionAndAudit) {
+  constexpr const char* kAdminPw = "Adm1n!pass";
+  constexpr const char* kMonPw = "Mon1tor!pass";
+  auth::AuthService auth(*db_, auth::AuthOptions{1000});
+  auth.bootstrapAdmin(kAdminPw);
+  dto::User mon;
+  mon.id = "u-mon";
+  mon.username = "monitor1";
+  mon.roles = {"role-monitor"};
+  db::UserRepo(*db_).put(mon, auth.hashPassword(kMonPw));
+  auto audit = auth::AuditLog::open(dir_.path() / "audit.db", std::vector<uint8_t>(32, 0x42), auditOptions());
+  onvif::OnvifManager mgr(*db_, &secrets_);
+  mgr.setSecurity(false, audit.get());
+  FakeDevice hik("hikvision");
+  api::ApiServer api(auth);
+  onvif::registerRoutes(api, mgr);
+  ASSERT_TRUE(api.start("127.0.0.1", nvr::test::allocatePort()));
+  auto admin = auth.login("admin", kAdminPw, "127.0.0.1", nullptr);
+  auto monitor = auth.login("monitor1", kMonPw, "127.0.0.1", nullptr);
+  ASSERT_TRUE(admin && monitor);
+  auto post = [&](const std::string& token, const json& body) {
+    httplib::Client cli("127.0.0.1", api.port());
+    cli.set_read_timeout(60);
+    auto r = cli.Post("/api/v1/discovery/ntp", {{"Authorization", "Bearer " + token}}, body.dump(), "application/json");
+    return std::make_pair(r ? r->status : 0, r ? json::parse(r->body, nullptr, false) : json());
+  };
+  const json in{{"host", "127.0.0.1"}, {"port", hik.port()}, {"username", kUser}, {"password", kPass},
+                {"ntp_server", "10.0.0.10"}};
+
+  EXPECT_EQ(post(monitor->first, in).first, 403);  // 관제요원 — camera.manage 없음
+  EXPECT_TRUE(hik.lastBody("tds:SetNTP").empty());
+
+  auto [st, out] = post(admin->first, in);
+  ASSERT_EQ(st, 200) << out.dump();
+  EXPECT_EQ(out["ntp_server"], "10.0.0.10");
+  EXPECT_EQ(out["date_time_type"], "NTP");
+  EXPECT_TRUE(out["offset_ms"].is_number());
+  const std::string ntp = hik.lastBody("tds:SetNTP");
+  EXPECT_NE(ntp.find("<tds:FromDHCP>false</tds:FromDHCP>"), std::string::npos) << ntp;
+  EXPECT_NE(ntp.find("<tt:Type>IPv4</tt:Type>"), std::string::npos) << ntp;
+  EXPECT_NE(ntp.find("<tt:IPv4Address>10.0.0.10</tt:IPv4Address>"), std::string::npos) << ntp;
+  const std::string dt = hik.lastBody("tds:SetSystemDateAndTime");
+  EXPECT_NE(dt.find("<tds:DateTimeType>NTP</tds:DateTimeType>"), std::string::npos) << dt;
+
+  // 이름도 받는다(DNS) · 형식이 틀린 주소는 카메라에 보내지 않고 400
+  json named = in;
+  named["ntp_server"] = "ntp.example.org";
+  EXPECT_EQ(post(admin->first, named).first, 200);
+  EXPECT_NE(hik.lastBody("tds:SetNTP").find("<tt:DNSname>ntp.example.org</tt:DNSname>"), std::string::npos);
+  for (const char* bad : {"", "10.0.0.10<x>", "a b", "-bad.example"}) {
+    json b = in;
+    b["ntp_server"] = bad;
+    EXPECT_EQ(post(admin->first, b).first, 400) << bad;
+  }
+
+  // 카메라 인증 실패 — 502 camera_failed{reason:"auth"}, 카메라의 Fault 글은 내보내지 않는다
+  json wrong = in;
+  wrong["password"] = "wrong";
+  auto [ws, wout] = post(admin->first, wrong);
+  EXPECT_EQ(ws, 502);
+  EXPECT_EQ(wout["error"]["code"], "camera_failed") << wout.dump();
+  EXPECT_EQ(wout["error"]["details"]["reason"], "auth");
+  EXPECT_EQ(wout.dump().find("Sender not Authorized"), std::string::npos) << wout.dump();
+
+  // 지원하지 않는 카메라(axis 샘플에 SetNTP 응답 없음 → ActionNotSupported) — reason rejected
+  FakeDevice axis("axis");
+  json other = in;
+  other["port"] = axis.port();
+  auto [rs, rout] = post(admin->first, other);
+  EXPECT_EQ(rs, 502);
+  EXPECT_EQ(rout["error"]["details"]["reason"], "rejected");
+  EXPECT_EQ(rout.dump().find("Optional Action Not Implemented"), std::string::npos) << rout.dump();
+
+  auth::AuditQuery q;
+  q.action = "discovery.ntp";
+  auto rows = audit->list(q);
+  std::multiset<std::string> results;
+  for (const auto& r : rows) results.insert(r["result"].get<std::string>() + "/" + (r["reason"].is_string() ? r["reason"].get<std::string>() : ""));
+  EXPECT_EQ(results, (std::multiset<std::string>{"ok/", "ok/", "failed/auth", "failed/rejected"})) << rows.dump();
+  api.stop();
 }
