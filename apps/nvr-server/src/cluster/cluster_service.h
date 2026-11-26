@@ -71,6 +71,11 @@ struct ClusterConfig {
   // 이보다 오래된 보관 항목(증인 created_us)은 보지 않는다 — oplog 보존(7일)과 같은 나이: 그때면 복제 · 앞 승격이 처리했고
   // 그 seq · origin 은 보존 정리로 지워져 가졌는지 알 수 없다(리뷰 F2).
   int64_t hold_max_age_ms = int64_t{7} * 24 * 3600 * 1000;
+  // oplog 보존(R7.4): Active 만 oplog_prune_interval_ms 마다 최근 oplog_retention_ms 와 최소 oplog_min_keep 건을 남기고
+  // 그 앞을 잘라 낸다(oplog_base_seq). 시험은 줄여서 쓴다.
+  int64_t oplog_retention_ms = int64_t{7} * 24 * 3600 * 1000;
+  int64_t oplog_min_keep = 100000;
+  int oplog_prune_interval_ms = 600000;
   // CK 합류 배포(R1.5): ck_export 는 이 노드의 CK 버전들 {keys:[{version, state, key(base64)}]}(Active 가 노드 간 API 로
   // 내준다), ck_import 는 Active 에서 받은 묶음을 같은 버전으로 자기 KEK 에 감싼다. 비면 배포하지 않는다.
   std::function<nlohmann::json()> ck_export;
@@ -183,6 +188,7 @@ class ClusterService {
   std::vector<Seen> pollPeers();
   void roundActive();
   void roundPassive();
+  void runPrune();  // 보존 정리 스레드(Active 만)
   bool shouldAcquire(const std::vector<Seen>& seen);
   void tryAcquire();
   void promote(int64_t epoch, const std::string& reason, const std::string& prev_node, int64_t lease_from_us);
@@ -230,6 +236,8 @@ class ClusterService {
   nlohmann::json holds_warning_;
   std::string ck_from_;
   std::string branch_missing_;  // 갈래점 없음 감사를 한 번만(from:epoch — 작업 스레드만)
+  nlohmann::json resync_blocked_;          // 스냅숏을 미룬 상태 {reason, since_us, from} 또는 null(mu_)
+  std::atomic<bool> discard_tail_{false};  // 운영자가 꼬리 버리기를 골랐다(다음 스냅숏 때 로컬 보관 뒤 버린다)
   nlohmann::json ck_warning_;  // 받은 뒤 안 열리는 봉인이 있다 {unreadable_secrets, from, at_us} 또는 null(mu_)  // CK 를 받아 온 Active(같은 Active 에서는 다시 받지 않는다 — 작업 스레드만)  // 마지막 재기록이 다 하지 못했다 {rewritten, skipped, unreadable, unavailable, at_us} 또는 null     // syncing 의 이유(schema_behind — R7.4 · R7.8), 아니면 빈 값
   // 롱 폴링(GET /cluster/oplog?wait_ms=) — oplog 가 늘면 깨운다(db 구독).
   std::mutex oplog_mu_;
@@ -245,6 +253,7 @@ class ClusterService {
   bool stopping_ = false;
   bool wake_ = false;  // 다음 바퀴를 곧바로 돈다(이전을 받아 승격한 직후 갱신)
   std::thread thread_;
+  std::thread prune_thread_;
 };
 
 }  // namespace nvr::server::cluster

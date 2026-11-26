@@ -93,6 +93,9 @@ class ApiServer {
     bool allows(const std::string& ip);
   };
 
+  // 재인증 등 라우트 밖에서 같은 인증 서비스를 쓴다(이중화 해소 명령 — R7.4).
+  auth::AuthService& auth() { return auth_; }
+
  private:
   ApiServer(auth::AuthService& auth, std::shared_ptr<nvr::tls::TlsProvider> tls, ApiLimits limits, bool allow_plain);
   void add(const std::string& method, const std::string& pattern, httplib::Server::Handler h);

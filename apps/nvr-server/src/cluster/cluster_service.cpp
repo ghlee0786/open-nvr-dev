@@ -146,6 +146,12 @@ int ClusterService::peerCameraSessions(const std::string& camera_id, int64_t max
 
 namespace {
 
+// 갈라진 꼬리를 올리지 못해 스냅숏을 미룬다 — status resync_blocked 로 드러낸다(R7.4).
+struct ResyncBlocked : std::runtime_error {
+  std::string reason;  // branch_missing | tail_upload_failed
+  ResyncBlocked(std::string r, const std::string& what) : std::runtime_error(what), reason(std::move(r)) {}
+};
+
 // 비밀 열을 가린다 — cluster.manage 만으로 비밀번호 해시 · 토큰 · 카메라 비밀번호 봉투 · 보안 설정 값을 보이지 않게(R8.4).
 // 가린 것이 있으면 true.
 bool maskSecrets(const std::string& table, json& row) {
@@ -417,6 +423,35 @@ void ClusterService::registerRoutes(api::ApiServer* peer_api) {
                auditResolved("ok");
                api::sendJson(res, 200, {{"id", id}, {"state", done["state"]}});
              });
+  // 스냅숏을 미룬 노드의 수동 해소(R7.4) — 재인증한 cluster.manage 가 꼬리를 로컬 보관에 남기고 버리기를 고른다.
+  api_.route("POST", "/api/v1/cluster/resync", "cluster.manage", [this](const Request& req, Response& res, const auth::Principal& p) {
+    const json b = json::parse(req.body, nullptr, false);
+    const std::string action = b.is_object() ? b.value("action", "") : "";
+    if (action != "discard_tail")
+      return api::sendError(res, 400, "bad_request", "action 은 discard_tail 이다", {{"field", "action"}});
+    json blocked;
+    {
+      std::lock_guard lk(mu_);
+      blocked = resync_blocked_;
+    }
+    if (!blocked.is_object())
+      return api::sendError(res, 409, "conflict", "스냅숏을 미룬 상태가 아니다", {{"reason", "not_blocked"}});
+    const auto check = api_.auth().unlock(api::ApiServer::bearerToken(req), b.value("password", ""));
+    if (!check) {
+      audit("cluster.resync_discard", "denied", check.error, {{"blocked", blocked}}, p.username);
+      if (check.error == "account_locked") return api::sendError(res, 423, "account_locked", "계정이 잠겼다", check.details);
+      if (check.error == "rate_limited") return api::sendError(res, 429, "rate_limited", "잠시 뒤 다시 시도한다", check.details);
+      return api::sendError(res, 401, "reauth_required", "비밀번호가 틀렸다", {{"reason", "password"}});
+    }
+    discard_tail_ = true;
+    audit("cluster.resync_discard", "ok", b.value("note", ""), {{"blocked", blocked}}, p.username);
+    {
+      std::lock_guard lk(run_mu_);
+      wake_ = true;
+    }
+    run_cv_.notify_all();
+    api::sendJson(res, 202, {{"accepted", true}});
+  });
   api_.route("GET", "/api/v1/cluster/status", "cluster.manage",
              [this](const Request&, Response& res, const auth::Principal&) { api::sendJson(res, 200, status()); });
   api_.route("POST", "/api/v1/cluster/switchover", "cluster.manage",
@@ -665,7 +700,8 @@ void ClusterService::uploadTail(const ClusterConfig::Endpoint& from, const json&
       branch = h.value("start_seq", int64_t{-1});
     }
   }
-  if (branch < 0) {
+  const bool discard = discard_tail_.exchange(false);
+  if (branch < 0 && !discard) {
     // 갈라졌는데 갈래점이 없다 — 꼬리를 말없이 덮지 않는다(R7.4): 스냅숏을 미루고 감사(같은 Active · epoch 에 한 번)
     const std::string key = from.node_id + ":" + std::to_string(my_epoch);
     if (branch_missing_ != key) {
@@ -673,16 +709,38 @@ void ClusterService::uploadTail(const ClusterConfig::Endpoint& from, const json&
       nvr::log::json({{"level", "critical"}, {"event", "cluster.conflict_branch_missing"}, {"from", from.node_id}, {"my_epoch", my_epoch}});
       audit("cluster.conflict_branch_missing", "failed", "갈래점을 찾지 못해 스냅숏을 미룬다", {{"from", from.node_id}, {"my_epoch", my_epoch}});
     }
-    throw std::runtime_error("갈래점을 찾지 못했다 — 꼬리를 덮지 않게 스냅숏을 미룬다");
+    throw ResyncBlocked("branch_missing", "갈래점을 찾지 못했다 — 꼬리를 덮지 않게 스냅숏을 미룬다");
   }
+  // 꼬리 = 갈래점 뒤 · 내 epoch 이하 · 로컬 항목. 갈래점이 없으면(운영자가 버리기를 골랐다) 내 마지막 epoch 의 로컬 항목.
+  // 쪽 단위로 끝까지 모은다(앞 리뷰 MINOR — 10,000건 한 번만 보던 것).
   json tail = json::array();
-  for (const auto& e : db_.oplogAfter(branch, kOplogMaxLimit))
-    if (e.epoch <= my_epoch && e.origin.empty()) tail.push_back(e);
+  for (int64_t after = std::max<int64_t>(branch, 0);;) {
+    const auto page = db_.oplogAfter(after, kOplogMaxLimit);
+    for (const auto& e : page)
+      if (e.origin.empty() && (branch < 0 ? e.epoch == my_epoch : e.epoch <= my_epoch)) tail.push_back(e);
+    if (page.size() < static_cast<size_t>(kOplogMaxLimit)) break;
+    after = page.back().seq;
+  }
+  if (discard) {
+    // 운영자가 재인증하고 골랐다(POST /cluster/resync) — 이 노드의 로컬 보관(cluster_state, 복제 안 됨)에 남기고 버린다
+    const std::string key = "discarded_tail." + std::to_string(nvr::nowUs());
+    if (!tail.empty()) db_.localSet(key, tail.dump());
+    nvr::log::json({{"level", "warn"}, {"event", "cluster.resync_tail_discarded"}, {"from", from.node_id}, {"entries", tail.size()}, {"key", key}});
+    audit("cluster.resync_tail_discarded", "ok", "꼬리를 로컬 보관에 남기고 스냅숏을 받는다",
+          {{"from", from.node_id}, {"entries", tail.size()}, {"key", tail.empty() ? json(nullptr) : json(key)}});
+    return;
+  }
   if (tail.empty()) return;
-  const auto r = postJson(cfg_.tls, from, "/api/v1/cluster/conflicts", {{"entries", tail}}, cfg_.heartbeat_ms, kBulkTimeoutMs);
-  if (!r) throw std::runtime_error("갈라진 꼬리를 conflict 대장에 올리지 못했다 — 스냅숏을 미룬다");
+  int added = 0;
+  for (size_t i = 0; i < tail.size(); i += kOplogPage) {
+    json chunk = json::array();
+    for (size_t k = i; k < std::min(tail.size(), i + kOplogPage); ++k) chunk.push_back(tail[k]);
+    const auto r = postJson(cfg_.tls, from, "/api/v1/cluster/conflicts", {{"entries", chunk}}, cfg_.heartbeat_ms, kBulkTimeoutMs);
+    if (!r) throw ResyncBlocked("tail_upload_failed", "갈라진 꼬리를 conflict 대장에 올리지 못했다 — 스냅숏을 미룬다");
+    added += r->value("added", 0);
+  }
   nvr::log::json({{"level", "warn"}, {"event", "cluster.conflict_uploaded"}, {"to", from.node_id}, {"entries", tail.size()},
-                  {"added", r->value("added", 0)}, {"branch_seq", branch}});
+                  {"added", added}, {"branch_seq", branch}});
 }
 
 int ClusterService::receiveConflicts(const std::string& from, const json& entries) {
@@ -918,6 +976,11 @@ void ClusterService::start() {
       state_ = State::Standby;
     }
   }
+  {
+    std::lock_guard lk(run_mu_);
+    stopping_ = false;
+  }
+  if (!prune_thread_.joinable()) prune_thread_ = std::thread([this] { runPrune(); });
   if (single_) return;  // 임대 · 하트비트가 없다
   {
     std::lock_guard lk(mu_);
@@ -942,13 +1005,33 @@ void ClusterService::stop() {
     oplog_closing_ = true;
   }
   oplog_cv_.notify_all();
-  if (!thread_.joinable()) return;
+  if (!thread_.joinable() && !prune_thread_.joinable()) return;
   {
     std::lock_guard lk(run_mu_);
     stopping_ = true;
   }
   run_cv_.notify_all();
-  thread_.join();
+  if (thread_.joinable()) thread_.join();
+  if (prune_thread_.joinable()) prune_thread_.join();
+}
+
+void ClusterService::runPrune() {
+  for (;;) {
+    {
+      std::unique_lock lk(run_mu_);
+      run_cv_.wait_for(lk, std::chrono::milliseconds(cfg_.oplog_prune_interval_ms), [this] { return stopping_; });
+      if (stopping_) return;
+    }
+    // Active 만 자른다 — Standby 는 받은 그대로 둔다(승격하면 그때부터 자른다)
+    if (state_ != State::Active || !holdsLease()) continue;
+    try {
+      const int removed = db_.pruneOplog(cfg_.oplog_retention_ms * 1000, cfg_.oplog_min_keep);
+      if (removed > 0)
+        nvr::log::json({{"event", "cluster.oplog_pruned"}, {"removed", removed}, {"base_seq", db_.oplogBaseSeq()}});
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "error"}, {"event", "cluster.oplog_prune_failed"}, {"error", e.what()}});
+    }
+  }
 }
 
 void ClusterService::run() {
@@ -1123,6 +1206,13 @@ void ClusterService::roundPassive() {
     fetchConfigKey(from);
     try {
       replicateFrom(from, best->hb.value("oplog_seq", int64_t{0}));
+    } catch (const ResyncBlocked& e) {
+      // 스냅숏을 미룬 채다 — 처음 막힌 때를 지키고(같은 까닭이면) status 로 드러낸다(3e11 리뷰2 MINOR ④)
+      std::lock_guard lk(mu_);
+      repl_error_ = e.what();
+      if (!resync_blocked_.is_object() || resync_blocked_.value("reason", "") != e.reason ||
+          resync_blocked_.value("from", "") != from.node_id)
+        resync_blocked_ = {{"reason", e.reason}, {"since_us", nvr::nowUs()}, {"from", from.node_id}};
     } catch (const std::exception& e) {
       std::lock_guard lk(mu_);
       repl_error_ = e.what();
@@ -1373,6 +1463,7 @@ void ClusterService::replicateFrom(const ClusterConfig::Endpoint& from, int64_t 
   repl_lag_ = lag;
   repl_ok_us_ = nvr::nowUs();
   repl_error_.clear();
+  resync_blocked_ = json();
 }
 
 bool ClusterService::setState(State to, int64_t epoch, const std::string& reason, std::optional<State> expect) {
@@ -1546,6 +1637,7 @@ json ClusterService::status() const {
   j["sync_reason"] = sync_reason_.empty() ? json(nullptr) : json(sync_reason_);
   j["holds_warning"] = holds_warning_.is_null() ? json(nullptr) : holds_warning_;
   j["ck_warning"] = ck_warning_.is_null() ? json(nullptr) : ck_warning_;
+  j["resync_blocked"] = resync_blocked_.is_null() ? json(nullptr) : resync_blocked_;
   if (maintenance_.is_object()) j["maintenance"] = maintenance_;
   j["fail_count"] = fails_;
   j["replication"] = {{"source", active_url_},
