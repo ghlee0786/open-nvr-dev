@@ -24,6 +24,21 @@ const std::vector<std::string> kReplicated = {
     "user_roles", "layouts",    "event_targets", "settings",        "password_history", "sessions",
     "user_lockout", "epoch_history", "repl_conflicts"};
 
+// cameras 의 노드 로컬 열 — 노드마다 따로 재는 값이라 복제하지 않는다(R7.4). camera_runtime 에 미러한다.
+const std::vector<std::string> kCameraLocalCols = {"time_offset_ms", "probe_state", "probed_us"};
+// rtsp_cache 만 바뀐 cameras 쓰기는 카메라마다 이 간격에 1건까지만 oplog 에 남긴다(R7.4 — 재연결마다 다시 적히는 값).
+constexpr int64_t kRtspCacheLogIntervalUs = 60'000'000;
+
+bool isCameraLocalCol(const std::string& c) {
+  return std::find(kCameraLocalCols.begin(), kCameraLocalCols.end(), c) != kCameraLocalCols.end();
+}
+
+nlohmann::json withoutCameraLocal(const std::string& table, nlohmann::json row) {
+  if (table == "cameras" && row.is_object())
+    for (const auto& c : kCameraLocalCols) row.erase(c);
+  return row;
+}
+
 // PK 가 없는 복제 표의 복제 키 — password_history 는 (user_id, created_us)(색인 password_history_user).
 const std::map<std::string, std::vector<std::string>> kKeyOverride = {{"password_history", {"user_id", "created_us"}}};
 
@@ -440,13 +455,67 @@ OplogEntry localEntry(int64_t seq, int64_t epoch, const std::string& table, cons
 
 }  // namespace
 
+void Database::setClock(std::function<int64_t()> now_us) {
+  std::lock_guard lk(mu_);
+  clock_ = std::move(now_us);
+}
+
 void Database::upsert(const std::string& table, const json& row) {
   transaction([&](Database&) {
-    writeRow(table, row);
     json pk = json::object();
     for (const auto& k : info(table).pk) pk[k] = row[k];
-    // 일부 열만 고친 경우에도 복제 쪽이 같은 행을 갖도록 oplog 에는 쓴 뒤의 행 전체를 남긴다.
-    const auto e = localEntry(lastSeq() + 1, epoch(), table, "upsert", pk, readRow(table, pk));
+    bool log = true;
+    if (table == "cameras" && row.is_object()) {
+      // 복제할 열 가운데 무엇이 바뀌는가 — PK · updated_us · 노드 로컬 열은 세지 않는다.
+      std::vector<std::string> changed;
+      for (const auto& [k, v] : row.items())
+        if (k != "id" && k != "updated_us" && !isCameraLocalCol(k)) changed.push_back(k);
+      if (changed.empty()) {
+        log = false;  // 노드 로컬 열만 — 항목 없음
+      } else if (changed.size() == 1 && changed[0] == "rtsp_cache") {
+        const json old = readRow(table, pk);
+        const int64_t now = clock_ ? clock_() : nvr::nowUs();
+        const std::string id = pk.value("id", "");
+        auto last = rtsp_cache_logged_us_.find(id);
+        const json was = old.is_object() ? parseMaybe(old.value("rtsp_cache", json())) : json();
+        const json now_cache = parseMaybe(row["rtsp_cache"]);
+        // 채널의 SDP 가 지워졌는가(invalidateSdp) — 1분 억제를 넘어 바로 남긴다(새 Active 가 옛 SDP 로 시작하지 않게).
+        bool sdp_dropped = false;
+        if (was.is_object())
+          for (const auto& [ch, v] : was.items())
+            if (v.is_object() && v.contains("sdp") &&
+                !(now_cache.is_object() && now_cache.contains(ch) && now_cache[ch].is_object() && now_cache[ch].contains("sdp")))
+              sdp_dropped = true;
+        if (was == now_cache)
+          log = false;  // 값이 같다
+        else if (!sdp_dropped && last != rtsp_cache_logged_us_.end() && now - last->second < kRtspCacheLogIntervalUs)
+          log = false;  // 1분 안 — 행만 바꾼다
+        else
+          rtsp_cache_logged_us_[id] = now;
+      }
+      json local = json::object();
+      for (const auto& c : kCameraLocalCols)
+        if (row.contains(c)) local[c] = row[c];
+      if (!local.empty()) {
+        std::string cols = "camera_id,updated_us", qs = "?,?", set = "updated_us=excluded.updated_us";
+        std::vector<json> params = {pk["id"], nvr::nowUs()};
+        for (const auto& [c, v] : local.items()) {
+          cols += "," + c;
+          qs += ",?";
+          set += "," + c + "=excluded." + c;
+          params.push_back(v);
+        }
+        exec("INSERT INTO camera_runtime(" + cols + ") VALUES(" + qs + ") ON CONFLICT(camera_id) DO UPDATE SET " + set,
+             params);
+      }
+    }
+    writeRow(table, row);
+    if (!log) {
+      pending_.push_back({table, "upsert", pk});
+      return;
+    }
+    // 일부 열만 고친 경우에도 복제 쪽이 같은 행을 갖도록 oplog 에는 쓴 뒤의 행 전체를 남긴다(노드 로컬 열은 뺀다).
+    const auto e = localEntry(lastSeq() + 1, epoch(), table, "upsert", pk, withoutCameraLocal(table, readRow(table, pk)));
     appendOplog(e);
     hook_seq_ = e.seq;
     hook_security_ = hook_security_ || e.cls == "security";
@@ -459,6 +528,7 @@ void Database::remove(const std::string& table, const json& pk) {
     json key = json::object();
     for (const auto& k : info(table).pk) key[k] = pkValues(table, {k}, pk)[0];
     deleteRow(table, key);
+    if (table == "cameras") exec("DELETE FROM camera_runtime WHERE camera_id = ?", {key["id"]});
     const auto e = localEntry(lastSeq() + 1, epoch(), table, "delete", key, nullptr);
     appendOplog(e);
     hook_seq_ = e.seq;
@@ -570,7 +640,11 @@ int Database::pruneOplog(int64_t min_age_us, int64_t min_keep) {
 json Database::snapshot() {
   std::lock_guard lk(mu_);
   json tables = json::object();
-  for (const auto& t : kReplicated) tables[t] = query("SELECT * FROM " + quoteId(t));
+  for (const auto& t : kReplicated) {
+    json rows = json::array();
+    for (auto& r : query("SELECT * FROM " + quoteId(t))) rows.push_back(withoutCameraLocal(t, std::move(r)));
+    tables[t] = std::move(rows);
+  }
   return {{"seq", lastSeq()}, {"epoch", epoch()}, {"tables", std::move(tables)}};
 }
 
@@ -583,6 +657,9 @@ void Database::loadSnapshot(const json& snap) {
         for (const auto& row : *it) writeRow(t, row);
       pending_.push_back({t, "snapshot", nullptr});
     }
+    // cameras 의 노드 로컬 열은 내 값(camera_runtime)으로 되돌린다 — 스냅숏에는 없다.
+    exec("UPDATE cameras SET time_offset_ms = r.time_offset_ms, probe_state = r.probe_state, probed_us = r.probed_us "
+         "FROM camera_runtime AS r WHERE r.camera_id = cameras.id");
     // 스냅숏 이후의 oplog 를 그대로 이어 받도록 seq · epoch 를 원본에 맞춘다.
     exec("DELETE FROM oplog");
     localSet(kBaseSeqKey, std::to_string(snap.value("seq", int64_t{0})));
