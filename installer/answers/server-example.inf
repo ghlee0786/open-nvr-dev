@@ -21,7 +21,7 @@ CameraCidrs=192.168.20.0/24
 ; 인증서: self · pfx(TlsPfx · PfxPasswordFile) · pem(TlsCert · TlsKey) · csr
 TlsMode=self
 TlsSan=nvr01.example.local, 192.168.10.10
-AdminUser=admin
+AdminUser=opsadmin
 AdminMustChange=1
 KeyProvider=dpapi-machine
 ; 조용한 설치는 에스크로를 하지 않는다 — 설치 뒤 관리자 콘솔에서 nvr-server keys escrow-export 를 실행한다
