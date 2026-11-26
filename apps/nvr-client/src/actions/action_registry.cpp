@@ -23,6 +23,7 @@ bool related(Scope a, Scope b) {
 std::optional<QKeySequence> formerDefault(const QString& id) {
   if (id == u"live.latency_overlay") return QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_O);
   if (id == u"app.back" || id == u"settings.save") return QKeySequence();  // S15 에서 새로 생긴 동작 — 전에는 키 없음
+  if (id == u"playback.snapshot" || id == u"playback.zoom" || id == u"playback.undo") return QKeySequence();  // S4 에서 키맵으로
   static const QString preset = QStringLiteral("ptz.preset.");
   if (id.startsWith(preset) && id.size() == preset.size() + 1)
     return QKeySequence(Qt::CTRL | Qt::Key(Qt::Key_0 + id.back().digitValue()));
@@ -420,6 +421,10 @@ void registerDefaults(ActionRegistry& r) {
   add("playback.snapshot_panel", "스냅샷 패널 접기/펴기", ks("N"), Scope::Playback);
   add("playback.bookmark", "북마크", ks("B"), Scope::Playback);
   add("playback.export", "내보내기", ks("X"), Scope::Playback);
+  // S4: 화면 안 단축키였던 스냅샷 · 디지털 줌 · 레이아웃 되돌리기 — 키맵에 있으면 재생 화면이 자기 단축키를 끈다(install.cpp)
+  add("playback.snapshot", "스냅샷", ks("S"), Scope::Playback);
+  add("playback.zoom", "디지털 줌", ks("Z"), Scope::Playback);
+  add("playback.undo", "레이아웃 되돌리기", ks("Ctrl+Z"), Scope::Playback);
 
   // PTZ — 방향은 숫자패드에서만(KeypadModifier), 줌은 +/-, 프리셋은 P 다음 숫자
   add("ptz.up", "PTZ 위로", QKeySequence(Qt::KeypadModifier | Qt::Key_8), Scope::Ptz);
