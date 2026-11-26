@@ -815,8 +815,8 @@ TEST_F(ClusterTest, StandbyReceivesClusterConfigKeyFromActive) {
 // 여전히 감사한다.
 TEST_F(ClusterTest, HoldsOlderThanRetentionAreIgnored) {
   ASSERT_NO_FATAL_FAILURE(makeNodes(false));
-  // 보존 나이는 장애 승격(임대 2초 만료 — 약 2초)보다 길어야 「보존 안」 항목이 승격 때도 보존 안이다
-  b_.cfg.hold_max_age_ms = 5000;
+  // 보존 나이는 장애 승격(임대 2초 만료 — 약 2초)보다 넉넉히 길어야 「보존 안」 항목이 승격 때도 보존 안이다(리뷰2 MINOR ①)
+  b_.cfg.hold_max_age_ms = 8000;
   ASSERT_NO_FATAL_FAILURE(a_.up());
   ASSERT_NO_FATAL_FAILURE(b_.up());
   ASSERT_TRUE(waitFor([&] { return a_.active() && a_.cluster->status()["peers"][0]["state"] == "standby"; }));
@@ -831,12 +831,12 @@ TEST_F(ClusterTest, HoldsOlderThanRetentionAreIgnored) {
                           {"pk", {{"id", "u-old"}}}, {"json", {{"id", "u-old"}, {"username", "old"}}}, {"class", "security"}};
   ASSERT_EQ(post(1, "nvr-hold/1/1|" + json::array({old_entry}).dump()), 200);  // seq 1 — 보존 정리로 지워진 자리처럼
   ASSERT_EQ(post(2, "깨진 옛 항목"), 200);
-  const auto posted = std::chrono::steady_clock::now();
-  // 옛 항목이 승격 때 보존 나이(5초)를 넘게 — 승격은 아래 A 를 내린 뒤 약 2초
-  ASSERT_TRUE(waitFor([&] { return std::chrono::steady_clock::now() - posted > std::chrono::milliseconds(3500); },
-                      std::chrono::milliseconds(5000)));
+  // 옛 항목이 이미 보존 나이를 넘은 뒤에 A 를 내린다(증인 · 승격 노드가 쓰는 같은 시계 nowUs 로 조건 대기) — 승격이
+  // 얼마나 걸리든 옛 항목은 늙었고, 보존 안 항목은 승격이 8초 안이면 보존 안이다(평소 약 2초 — 여유 약 6초)
+  const int64_t posted_us = nvr::nowUs();
+  ASSERT_TRUE(waitFor([&] { return nvr::nowUs() - posted_us > int64_t{8000} * 1000; }, std::chrono::milliseconds(12000)));
   a_.down();
-  ASSERT_EQ(post(100000, "보존 안의 깨진 항목"), 200);  // 이것만 센다 — 승격까지 약 2초(보존 나이 안)
+  ASSERT_EQ(post(100000, "보존 안의 깨진 항목"), 200);  // 이것만 센다
 
   ASSERT_TRUE(waitFor([&] { return b_.active(); }));
   const json w = b_.cluster->status()["holds_warning"];
@@ -1849,8 +1849,9 @@ TEST_F(ClusterTest, GatePassesRemainingTimeToWitnessHold) {
   to_a_->cut = false;
 }
 
-// 첫 빌드에서 찾은 가용성 결함(C7): 보관함 항목 하나를 다시 적다 실패해도(지금 행과 UNIQUE 충돌 등) 승격은 끝난다 —
-// 그 항목은 건너뛰고(skipped) 감사 cluster.holds_incomplete · status holds_warning 으로 드러낸다. 나머지 항목은 다시 적는다.
+// 첫 빌드에서 찾은 가용성 결함(C7): 보관함 항목 하나를 다시 적다 지금 행과 부딪쳐도(UNIQUE 등 제약 위반) 승격은 끝난다 —
+// 그 보안 변경은 말없이 버리지 않고 conflict 대장(repl_conflicts pending · 감사 cluster.conflict)에 남기고(리뷰2 MINOR ②)
+// 감사 cluster.holds_incomplete · status holds_warning{conflicted} 로 드러낸다. 나머지 항목은 다시 적는다.
 // 고치기 전에는 예외가 승격 바퀴를 끝내(round_failed) 임대만 다시 잡으며 Active 가 되지 못했다.
 TEST_F(ClusterTest, HoldRewriteFailureSkipsEntryAndPromotionContinues) {
   ASSERT_NO_FATAL_FAILURE(makeNodes());
@@ -1871,11 +1872,33 @@ TEST_F(ClusterTest, HoldRewriteFailureSkipsEntryAndPromotionContinues) {
   EXPECT_TRUE(b_.has("users", "u-fine"));
   EXPECT_FALSE(b_.has("users", "u-clash"));
   EXPECT_TRUE(b_.audited("cluster.holds_incomplete"));
+  EXPECT_TRUE(b_.audited("cluster.conflict"));
+  const auto led = b_.db->query("SELECT origin_node, epoch, seq, \"table\", pk, state FROM repl_conflicts");
+  ASSERT_EQ(led.size(), 1u);
+  EXPECT_EQ(led[0]["origin_node"], "node-a");
+  EXPECT_EQ(led[0]["seq"], 100000);
+  EXPECT_EQ(led[0]["table"], "users");
+  EXPECT_NE(led[0]["pk"].get<std::string>().find("u-clash"), std::string::npos);
+  EXPECT_EQ(led[0]["state"], "pending");
+  // 대장 항목도 복제된다(Active 의 oplog — 옛 Active 가 돌아와 따르면 같은 대장을 본다)
+  EXPECT_FALSE(b_.db->query("SELECT seq FROM oplog WHERE \"table\"='repl_conflicts'").empty());
   const json w = b_.cluster->status()["holds_warning"];
   ASSERT_TRUE(w.is_object()) << b_.cluster->status().dump();
-  EXPECT_EQ(w["skipped"], 1);
+  EXPECT_EQ(w["conflicted"], 1);
+  EXPECT_EQ(w["skipped"], 0);
   EXPECT_EQ(w["rewritten"], 1);
   EXPECT_TRUE(holdsFor([&] { return b_.active() && b_.cluster->epoch() == 2; }, std::chrono::milliseconds(kHeartbeatMs * 5)));
+}
+
+// 리뷰2 MINOR ②: 보관함 재기록 예외의 분류 — 제약 위반은 대장, 깨진 항목은 못 엶으로 세고, 그 밖(SQLITE_BUSY · 디스크 등
+// 지나가는 오류)은 이번 승격을 실패시켜 다음 바퀴에 다시 적는다(건너뛰면 그 보안 변경을 잃는다).
+TEST(ClusterGate, HoldRewriteErrorIsClassified) {
+  using E = cluster::ClusterService::HoldRewriteError;
+  using cluster::ClusterService;
+  EXPECT_EQ(ClusterService::classifyHoldRewriteError(db::ConstraintViolation("nvr.db step: UNIQUE constraint failed")),
+            E::Conflict);
+  EXPECT_EQ(ClusterService::classifyHoldRewriteError(std::invalid_argument("nvr.db: 모르는 oplog op: x")), E::Unreadable);
+  EXPECT_EQ(ClusterService::classifyHoldRewriteError(std::runtime_error("nvr.db step: database is locked")), E::Retry);
 }
 
 }  // namespace

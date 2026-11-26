@@ -24,6 +24,19 @@ class OplogRetentionTest : public ::testing::Test {
 
 }  // namespace
 
+// 리뷰2 MINOR ②: SQLite 제약 위반(UNIQUE 등)은 db::ConstraintViolation — 보관함 재기록이 충돌(대장)과 지나가는 오류(재시도)를
+// 가른다. 메시지는 전과 같다(runtime_error 를 잇는다).
+TEST_F(OplogRetentionTest, ConstraintViolationIsTyped) {
+  db_->upsert("users", {{"id", "u1"}, {"username", "same"}});
+  EXPECT_THROW(db_->upsert("users", {{"id", "u2"}, {"username", "same"}}), ConstraintViolation);
+  try {
+    db_->upsert("users", {{"id", "u2"}, {"username", "same"}});
+  } catch (const std::runtime_error& e) {
+    EXPECT_NE(std::string(e.what()).find("UNIQUE"), std::string::npos);
+  }
+  EXPECT_EQ(db_->query("SELECT 1 AS x FROM users WHERE id='u2'").size(), 0u);
+}
+
 TEST_F(OplogRetentionTest, PruneKeepsRecentAndMinimumCount) {
   layouts(10);
   const int64_t last = db_->lastSeq();
