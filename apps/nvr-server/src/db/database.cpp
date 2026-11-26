@@ -224,7 +224,7 @@ const std::vector<std::string>& Database::replicatedTables() { return kReplicate
 
 const std::vector<std::string>& Database::configTables() {
   static const std::vector<std::string> t = {"cameras", "regions",    "groups",  "group_members", "users",
-                                             "roles",   "user_roles", "layouts", "event_targets", "settings"};
+                                             "roles",   "user_roles", "layouts", "event_targets", "settings", "maps"};
   return t;
 }
 
