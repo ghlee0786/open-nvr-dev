@@ -124,6 +124,8 @@ function Start-Server {
   return $false
 }
 function Kill-Server { if ($script:server -and -not $script:server.HasExited) { Stop-Process -Id $script:server.Id -Force; $script:server.WaitForExit(10000) | Out-Null } }
+# [[kill_us, restart_us], …] — PowerShell 5.1 의 ConvertTo-Json 은 배열 안 배열을 {value, Count} 로 써서 손으로 쓴다
+function Save-Windows { "[" + (@($windows | ForEach-Object { "[$($_[0]),$($_[1])]" }) -join ",") + "]" | Set-Content -Encoding ascii (Join-Path $runDir "windows.json") }
 function Helper([string[]]$a) { (& python -I $helper @a | Select-Object -Last 1) | ConvertFrom-Json }
 function OpenRows { @((Helper @("rows", "--db", $db, "--volume", $volume, "--before-us", "$(NowUs)")).stale_open).Count }
 # 복구 도중 종료(리뷰 8922 N1 · N1-b): 서버는 죽어 있고 앞 종료가 열린 행을 남겼다. 띄우고 [하한, 상한] 밀리초 무작위 뒤 REST 를
@@ -203,7 +205,7 @@ try {
     # 녹화가 붙을 틈이 없으니 이번 종료가 아니라 앞 종료로 잰다. 1회차는 앞 종료가 없다.
     $tail = @{ ok = $true }
     if ($k -gt 1) {
-      $windows | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 (Join-Path $runDir "windows.json")
+      Save-Windows
       $tail = Helper @("gaps", "--db", $db, "--windows", (Join-Path $runDir "windows.json"), "--cameras", $camCsv, "--until-us", "$($windows[-2][0])")
     }
     $row.rows = $rows.rows; $row.states = ($rows.states | ConvertTo-Json -Compress); $row.files = $scan.files
@@ -226,13 +228,16 @@ try {
   if (-not $rows.ok) { $failures += "마지막: 행 · 파일 $($rows | ConvertTo-Json -Compress)" }
   $scan = Helper @("scan", "--volume", $volume, "--state", $state)
   if (-not $scan.ok) { $failures += "마지막: 논스 · 덮어쓰기 · 파일 0 $($scan | ConvertTo-Json -Compress)" }
-  $windows | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 (Join-Path $runDir "windows.json")
+  Save-Windows
   $gaps = Helper @("gaps", "--db", $db, "--windows", (Join-Path $runDir "windows.json"), "--cameras", ($camIds.Values -join ","), "--until-us", "$offUs")
   if (-not $gaps.ok) { $failures += "타임라인 공백이 종료 창 밖에: $($gaps.outside_windows | ConvertTo-Json -Compress)" }
   # 6 읽힘 — 모든 파일 검증
   $nvbs = @(Get-ChildItem (Join-Path $volume "rec") -Recurse -Filter *.nvb | ForEach-Object FullName)
-  & $exportExe verify --data-dir $runDir --report (Join-Path $runDir "verify.json") @nvbs *> (Join-Path $runDir "logs\verify.log")
-  $verify = Get-Content (Join-Path $runDir "verify.json") -Raw | ConvertFrom-Json
+  # 경고(전원 차단 복구 등)를 stderr 에 쓰므로 ErrorActionPreference=Stop 에서 & 로 부르면 첫 줄에 멈춘다 — 별도 프로세스로
+  $vp = Start-Process $exportExe -ArgumentList (@("verify", "--data-dir", "`"$runDir`"", "--report", "`"$(Join-Path $runDir 'verify.json')`"") + @($nvbs | ForEach-Object { "`"$_`"" })) `
+    -NoNewWindow -Wait -PassThru -RedirectStandardOutput (Join-Path $runDir "logs\verify.out") -RedirectStandardError (Join-Path $runDir "logs\verify.err")
+  if ($vp.ExitCode -notin 0, 3) { throw "nvr-export verify 종료 코드 $($vp.ExitCode) — logs\verify.err" }
+  $verify = Get-Content (Join-Path $runDir "verify.json") -Raw -Encoding utf8 | ConvertFrom-Json  # 판정 문구에 한글 — 기본(ANSI)으로 읽으면 깨진다
   $verdicts = @{}; foreach ($f in $verify.files) { $verdicts[$f.verdict] = 1 + [int]$verdicts[$f.verdict] }
   $bad = @($verify.files | Where-Object { $_.verdict -notin @("ok", "recovered", "damaged") })
   if ($bad) { $failures += "검증 실패 파일 $($bad.Count): $(@($bad | Select-Object -First 5 | ForEach-Object { "$($_.file)=$($_.verdict)" }) -join ', ')" }
@@ -263,7 +268,7 @@ try {
 $md = [Collections.Generic.List[string]]::new()
 $md.Add("# 실 카메라 강제 종료 반복 시험 — $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
 $md.Add(""); $md.Add("- 카메라 $($camList.Count)대 · 회차 $($roundRows.Count)/$Rounds(복구 중 $DuringRecovery) · 간격 $MinGap~$MaxGap 초 · 세그먼트 $SegmentSeconds 초 · **시드 $Seed**")
-$md.Add("- 판정: **$(if ($exitCode -eq 0) { '통과' } else { '실패' })** · 마지막 행 $($rows.rows) · 파일 $($scan.files) · 검증 $(($verdicts.Keys | ForEach-Object { "$_ $($verdicts[$_])" }) -join ' · ') · 공백 $($gaps.gaps)(창 밖 $(@($gaps.outside_windows).Count))")
+$md.Add("- 판정: **$(if ($exitCode -eq 0) { '통과' } else { '실패' })** · 마지막 행 $($rows.rows) · 파일 $($scan.files) · 검증 $((@(if ($verdicts) { $verdicts.Keys }) | ForEach-Object { "$_ $($verdicts[$_])" }) -join ' · ') · 공백 $($gaps.gaps)(창 밖 $(@($gaps.outside_windows).Count))")
 $md.Add(""); $phases = @($roundRows | Where-Object { $_.during_recovery } | ForEach-Object { ($_.phase -split '\(')[0] })
 $md.Add("- 복구 도중 종료 $($phases.Count)회 — 실제로 복구 도중(열린 행이 줄었지만 남음) $(@($phases | Where-Object { $_ -eq '복구 도중' }).Count)회 · 못 맞춤 $(@($phases | Where-Object { $_ -ne '복구 도중' }).Count)회")
 $md.Add(""); $md.Add("| 회차 | 기다림(초) | 복구 도중 종료(단계) | 재시동 | 행 | 상태 | 파일 | 판정 |"); $md.Add("|---|---|---|---|---|---|---|---|")
