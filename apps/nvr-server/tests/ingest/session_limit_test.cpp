@@ -365,10 +365,12 @@ TEST(SessionLimitPeers, PeerSessionsRaiseObservedLimitAndSessionCounts) {
   });
   EXPECT_EQ(mgr.sessionCounts(), json::object());
   EXPECT_EQ(mgr.channelCounts(), json({{"cameras", 0}, {"live_relay", 0}}));
+  EXPECT_EQ(mgr.rxBytes(), 0);
   mgr.setRecordingAllowed(true);
   mgr.start();
   ASSERT_TRUE(waitUntil([&] { return observed(env, cam) == 3; }, 30s)) << observed(env, cam);
   EXPECT_EQ(mgr.sessionCounts(), json({{cam, 1}}));
   EXPECT_EQ(mgr.channelCounts(), json({{"cameras", 1}, {"live_relay", 0}}));  // 이중화 화면의 노드 녹화 수(S14a)
+  EXPECT_TRUE(waitUntil([&] { return mgr.rxBytes() > 0; }, 10s));          // 노드 부하 rx_mbps 의 계수기(S14b)
   mgr.stop();
 }

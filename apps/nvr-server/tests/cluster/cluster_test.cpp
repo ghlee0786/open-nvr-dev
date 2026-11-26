@@ -529,6 +529,22 @@ TEST_F(ClusterTest, StatusCarriesRoleLeaseLoadAndHeartbeatHealth) {
   EXPECT_EQ(a_.cluster->status()["peers"][0]["role"], "unknown");
 }
 
+// S14b — 노드 부하(cpu_pct · rx_mbps · write_mbs)도 하트비트로 피어에 가고 status 에 실린다. 음수 · 숫자 아닌 값은 뺀다.
+TEST_F(ClusterTest, NodeLoadNumbersTravelInHeartbeat) {
+  a_.node_load = [] { return json{{"cpu_pct", 12.5}, {"rx_mbps", 40.0}, {"write_mbs", 3.5}, {"cameras", 1}, {"live_relay", -1}}; };
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  const json self = a_.cluster->status();
+  EXPECT_DOUBLE_EQ(self["cpu_pct"].get<double>(), 12.5);
+  EXPECT_FALSE(self.contains("live_relay"));
+  ASSERT_TRUE(waitFor([&] { return b_.cluster->status()["peers"][0].contains("cpu_pct"); }));
+  const json peer = b_.cluster->status()["peers"][0];
+  EXPECT_DOUBLE_EQ(peer["cpu_pct"].get<double>(), 12.5);
+  EXPECT_DOUBLE_EQ(peer["rx_mbps"].get<double>(), 40.0);
+  EXPECT_DOUBLE_EQ(peer["write_mbs"].get<double>(), 3.5);
+  EXPECT_EQ(peer["cameras"], 1);
+  EXPECT_FALSE(peer.contains("live_relay"));
+}
+
 TEST_F(ClusterTest, NodesReportRoles) {
   ASSERT_NO_FATAL_FAILURE(makeNodes());
   ASSERT_TRUE(waitFor([&] { return a_.cluster->nodes()[1].role == "standby" && b_.cluster->nodes()[1].role == "active"; }));
