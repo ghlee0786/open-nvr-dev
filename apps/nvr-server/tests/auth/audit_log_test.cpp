@@ -448,3 +448,24 @@ TEST(AuditCategoryTest, CatalogCategories) {
 }
 
 }  // namespace
+
+// 여러 프로세스(서버 · 로컬 명령)가 같은 audit.db 에 쓴다 — 쓰기마다 잠금 안에서 꼬리를 다시 읽어 한 체인으로 잇는다(U-015 ⓐ0).
+// 전에는 열 때 읽은 꼬리를 메모리에 두어 두 번째 쓰기가 seq 를 겹쳐(PRIMARY KEY 오류) 실패하거나 체인이 갈라졌다.
+TEST_F(AuditLogTest, TwoWritersKeepOneChain) {
+  auto a = open();
+  auto b = open();
+  for (int i = 0; i < 10; ++i) {
+    ASSERT_TRUE(a->write(ev("camera.update", "a-" + std::to_string(i))));
+    ASSERT_TRUE(b->write(ev("camera.update", "b-" + std::to_string(i))));
+  }
+  const auto rows = a->list({});
+  ASSERT_EQ(rows.size(), 20u);
+  for (size_t i = 0; i < rows.size(); ++i) EXPECT_EQ(rows[i]["seq"], 20 - static_cast<int>(i));  // 새것부터 · 빈틈 없음
+  EXPECT_TRUE(a->verify(0, 0)["ok"].get<bool>()) << a->verify(0, 0).dump();
+  EXPECT_TRUE(b->verify(0, 0)["ok"].get<bool>());
+  // 다른 쪽이 쓴 뒤의 체크포인트도 그 꼬리를 덮는다.
+  ASSERT_TRUE(b->checkpoint());
+  ASSERT_TRUE(a->write(ev("camera.update", "after")));
+  EXPECT_EQ(a->list({})[0]["seq"], 22);
+  EXPECT_TRUE(a->verify(0, 0)["ok"].get<bool>());
+}

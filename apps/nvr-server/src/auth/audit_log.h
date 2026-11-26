@@ -172,6 +172,10 @@ class AuditLog {
   };
   AuditLog(std::vector<uint8_t> audit_key, AuditOptions options);
   int64_t now() const;
+  // 체인 꼬리(마지막 행, 앞쪽을 모두 정리했으면 마지막 체크포인트)를 audit.db 에서 다시 읽는다 — 여러 프로세스(서버 · 로컬 명령)가
+  // 같은 파일에 쓰므로 메모리 값은 캐시일 뿐이다. 쓰기 트랜잭션(BEGIN IMMEDIATE) 안에서 부른다.
+  void loadTailLocked();
+  // 부르는 쪽이 BEGIN IMMEDIATE 를 연 뒤 부른다(꼬리를 다시 읽고 잇는다).
   bool insertLocked(const AuditEvent& e, const std::string& category, int64_t* seq);
   void refreshCapacityLocked();
   void afterWrite(bool level_changed, bool checkpoint_due);

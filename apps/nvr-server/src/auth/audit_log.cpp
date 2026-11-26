@@ -174,6 +174,23 @@ class Stmt {
   sqlite3_stmt* s_ = nullptr;
 };
 
+// 쓰기 잠금을 먼저 잡는 트랜잭션 — 다른 프로세스의 쓰기와 줄을 선다(busy_timeout). 커밋하지 않고 나가면 되돌린다.
+class ImmediateTx {
+ public:
+  explicit ImmediateTx(sqlite3* db) : db_(db) { execSql(db_, "BEGIN IMMEDIATE"); }
+  ~ImmediateTx() {
+    if (!done_) sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
+  }
+  void commit() {
+    execSql(db_, "COMMIT");
+    done_ = true;
+  }
+
+ private:
+  sqlite3* db_;
+  bool done_ = false;
+};
+
 int64_t scalar(sqlite3* db, const char* sql) {
   Stmt s(db, sql);
   return s.step() ? s.i64(0) : 0;
@@ -356,25 +373,11 @@ std::unique_ptr<AuditLog> AuditLog::open(const std::filesystem::path& path, std:
 
   const std::string g = "nvr-audit-genesis" + log->opt_.node_id;
   log->genesis_ = hmac(log->key_, {}, g);
-  log->last_chain_ = log->genesis_;
-  {
-    Stmt s(log->db_, "SELECT seq, chain FROM audit ORDER BY seq DESC LIMIT 1");
-    if (s.step()) {
-      log->last_seq_ = s.i64(0);
-      log->last_chain_ = s.blob(1);
-    }
-  }
-  // 앞쪽을 모두 정리한 뒤라면 마지막 체크포인트가 체인의 이음매다. 지운 번호를 다시 쓰지 않게 더 큰 쪽에서 잇는다.
-  if (auto cp = readCheckpoint(log->db_, log->opt_.node_id, "ORDER BY seq DESC LIMIT 1", 0)) {
-    log->last_cp_seq_ = cp->seq;
+  log->loadTailLocked();
+  if (auto cp = readCheckpoint(log->db_, log->opt_.node_id, "ORDER BY seq DESC LIMIT 1", 0))
     log->last_cp_us_ = cp->ts_us;
-    if (cp->seq > log->last_seq_) {
-      log->last_seq_ = cp->seq;
-      log->last_chain_ = cp->chain_head;
-    }
-  } else {
+  else
     log->last_cp_us_ = log->now();
-  }
   log->refreshCapacityLocked();
   log->notified_level_ = log->cap_.level;
   if (log->opt_.background) {
@@ -423,7 +426,28 @@ void AuditLog::refreshCapacityLocked() {
   full_ = cap_.level == "full";
 }
 
+void AuditLog::loadTailLocked() {
+  last_seq_ = 0;
+  last_chain_ = genesis_;
+  {
+    Stmt s(db_, "SELECT seq, chain FROM audit ORDER BY seq DESC LIMIT 1");
+    if (s.step()) {
+      last_seq_ = s.i64(0);
+      last_chain_ = s.blob(1);
+    }
+  }
+  // 앞쪽을 모두 정리한 뒤라면 마지막 체크포인트가 체인의 이음매다. 지운 번호를 다시 쓰지 않게 더 큰 쪽에서 잇는다.
+  if (auto cp = readCheckpoint(db_, opt_.node_id, "ORDER BY seq DESC LIMIT 1", 0)) {
+    last_cp_seq_ = cp->seq;
+    if (cp->seq > last_seq_) {
+      last_seq_ = cp->seq;
+      last_chain_ = cp->chain_head;
+    }
+  }
+}
+
 bool AuditLog::insertLocked(const AuditEvent& e, const std::string& category, int64_t* seq) {
+  loadTailLocked();
   // 덮어쓰지 않는다 — 일반 영역이 차면 예약 대상만, 예약 영역까지 차면 아무것도 받지 않는다.
   if (cap_.used_bytes >= opt_.max_bytes || (full_ && !reserved(e.action, category))) return false;
   Row r;
@@ -457,10 +481,12 @@ bool AuditLog::write(const AuditEvent& e) {
     std::lock_guard lk(mu_);
     const std::string category = e.category.empty() ? auditCategoryOf(e.action) : e.category;
     int64_t seq = 0;
+    ImmediateTx tx(db_);
     if (!insertLocked(e, category, &seq)) {
       nvr::log::json({{"level", "error"}, {"event", "audit.rejected_full"}, {"action", e.action}});
       return false;
     }
+    tx.commit();
     refreshCapacityLocked();
   }
   afterWrite(true, true);
@@ -618,6 +644,8 @@ std::optional<AuditCheckpoint> AuditLog::checkpoint() {
     // 체크포인트가 자기 행(audit.checkpoint)까지 덮게 행을 먼저 쓰고 그 행의 chain 을 머리로 삼는다 — 그래야 마지막 행
     // 하나를 지워도 드러난다.
     AuditEvent ev;
+    ImmediateTx tx(db_);
+    loadTailLocked();
     ev.action = "audit.checkpoint";
     ev.target = std::to_string(last_seq_ + 1);
     json to = json::array();
@@ -630,6 +658,7 @@ std::optional<AuditCheckpoint> AuditLog::checkpoint() {
     cp.chain_head = last_chain_;
     Stmt s(db_, "INSERT INTO audit_checkpoints(seq, ts_us, rows, chain_head, sent_to) VALUES(?,?,?,?,NULL)");
     s.bind(1, cp.seq).bind(2, cp.ts_us).bind(3, cp.rows).bind(4, cp.chain_head).run();
+    tx.commit();
     last_cp_seq_ = cp.seq;
     last_cp_us_ = cp.ts_us;
     refreshCapacityLocked();
