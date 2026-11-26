@@ -31,6 +31,7 @@
 #include "screens/live/failover_banner.h"
 #include "screens/live/live_lock_band.h"
 #include "screens/live/live_page.h"
+#include "screens/alarm/alarm_logic.h"
 #include "screens/live/live_rotation.h"
 #include "screens/live/live_status.h"
 #include "screens/live/live_timeline.h"
@@ -248,6 +249,16 @@ LiveScreen::LiveScreen(const ScreenContext& ctx, LivePage* page, QObject* parent
   tiles_timer_.start();
 
   connect(rotation_, &TabRotation::statusChanged, this, &LiveScreen::refreshTabStatus);
+  if (ctx_.windows) {  // 분리 창도 각자 순환(S2-06)
+    monitors::WindowManager* w = ctx_.windows;
+    rotation_->setWindows({[w] {
+                             QStringList out;
+                             for (const monitors::WindowState& s : w->windows())
+                               if (s.open) out << qs(s.spec.tab);
+                             return out;
+                           },
+                           [w](const QString& from, const QString& to) { return w->retarget(from, to); }});
+  }
   if (ctx_.live) {
     connect(rotation_, &TabRotation::prefetchRequested, this, &LiveScreen::prefetchTab);
     connect(rotation_, &TabRotation::prefetchEnded, ctx_.live, &app::AppLiveSource::cancelPrefetch);
@@ -521,8 +532,16 @@ void LiveScreen::onSessionState() {
 }
 
 void LiveScreen::onSse(const net::SseEvent& ev) {
+  if (ev.event == QLatin1String("alarm")) {
+    // 순환 멈춤은 알람이 닫혔는지로 본다(결정 L)
+    if (auto a = alarm::alarmFromJson(ev.data)) events_->setAlarmState(a->id, a->state);
+    return;
+  }
   if (ev.event != QLatin1String("event")) return;
-  if (auto e = liveEventFromJson(ev.data)) events_->addEvent(*e);
+  if (auto e = liveEventFromJson(ev.data)) {
+    events_->addEvent(*e);
+    rotation_->noteEvent(e->camera);  // S2-06 「이벤트가 오면 멈춤」 — 순환 중인 화면의 카메라만
+  }
 }
 
 void LiveScreen::fetchCameras() {

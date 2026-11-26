@@ -64,6 +64,9 @@ class WindowManager : public QObject {
   ScreenSource* screenSource() const { return screens_; }
   // 창을 닫고 tabReattached. 사용자가 창을 닫아도 같다.
   void reattach(const QString& tab);
+  // 분리 창 순환(S2-06) — from 을 띄운 창이 같은 자리에서 to 를 띄운다(제목 · 내용 · windows[] 의 tab).
+  // from 창이 없거나 to 가 이미 창에 떠 있거나 내용을 못 만들면 false.
+  bool retarget(const QString& from, const QString& to);
   // R11 windows[] 로 창을 다시 연다. 열려 있던 창은 먼저 되붙인다(tabReattached).
   void restore(const nlohmann::json& windows);
   // 지금 R11 windows[](창 순서대로)

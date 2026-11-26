@@ -16,11 +16,14 @@
 
 #include <QElapsedTimer>
 #include <QFrame>
+#include <QKeySequence>
 #include <QPointer>
+#include <QSet>
 #include <QString>
 #include <QTimer>
 #include <QWidget>
 
+#include "actions/action_registry.h"
 #include "screens/grid_editor/grid_draft.h"
 #include "screens/screen_context.h"
 
@@ -107,6 +110,8 @@ class GridEditor : public QWidget {
   void undo();
   void mergeSelection();
   void unmergeSelection();
+  // 레지스트리의 지금 키(없으면 기본 키)
+  QKeySequence keyOf(const char* id, const char* fallback) const;
   void applyPreset(const QString& id);
   void resizeGrid(int rows, int cols);
   // [적용] — 바꾼 게 없으면 그냥 닫는다
@@ -161,6 +166,8 @@ class GridEditor : public QWidget {
   GridDraft draft_;
   SaveState save_state_ = SaveState::Idle;
   bool conflict_ = false, closing_ = false, switching_ = false;
+  QSet<actions::Scope> scopes_before_;  // 열기 전 범위(닫을 때 그리드 편집만 끈다)
+  QList<QMetaObject::Connection> action_links_;
   // 처음 [적용] 직전의 모델 판 — 저장 실패 뒤 [버리기] 로 닫으면 이것으로 되돌린다
   std::optional<layout::Layout> before_apply_;
   std::shared_ptr<const SyncStamp> stamp_;

@@ -82,8 +82,18 @@ struct SpanRow {
   int kind = 1;
 };
 
+// recoverFile 로 닫으려 한 파일 하나(감사 rec.recover 용). state: recovered · closed(이미 FILE_END 가 정상) · damaged
+struct RecoveredFile {
+  int64_t file_id = 0;
+  std::string camera_id;
+  std::string state;
+  uint64_t truncated_bytes = 0;
+  uint32_t auth_failed = 0;
+};
+
 // rebuild · reconcile 결과(호출자가 로그 · 감사에 남긴다).
 struct ScanStats {
+  std::vector<RecoveredFile> files;  // recoverFile 을 부른 파일(open 행 · FILE_END 없는 고아)
   int indexed = 0;          // 새로 색인한 .nvb(고아)
   int recovered = 0;        // recoverFile 로 닫은 파일
   int damaged = 0;          // damaged 로 둔 파일

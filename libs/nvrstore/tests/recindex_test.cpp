@@ -1,6 +1,7 @@
 // recindex.db v2(캐시): 스키마 · spans 병합 · 세그먼트 조회 · 달력 · 파일 삭제(배치 · deleting) · file_id 고수위 ·
 // 재구축(삭제 · quick_check 실패 · 옛 판) · reconcile(고아 .nvb · 없는 파일 · open 행) · 이전 판 사본 DB 로 녹화.
 #include <fstream>
+#include <map>
 #include <optional>
 #include <random>
 #include <set>
@@ -547,6 +548,12 @@ TEST_F(RecIndexTest, ReconcileIndexesOrphansAndFixesRows) {
   EXPECT_EQ(st.damaged, 1);
   EXPECT_EQ(st.missing_rows, 1);
   EXPECT_EQ(st.deletes_finished, 1);
+  // recoverFile 을 부른 파일마다 감사용 결과(S5 R2): 잘린 고아 3 · 4, open 행 6(복구) · DEK 없는 9 는 고아 색인에서 닫힌 파일로
+  // 보지 못해 recoverFile 전에 key_missing — 목록에 없다.
+  std::map<int64_t, std::string> got;
+  for (const auto& f : st.files) got[f.file_id] = f.state;
+  EXPECT_EQ(got, (std::map<int64_t, std::string>{{3, "recovered"}, {4, "recovered"}, {6, "recovered"}}));
+  for (const auto& f : st.files) EXPECT_EQ(f.camera_id, kCam);
 
   EXPECT_EQ(idx_->fileById(2)->state, "closed");
   EXPECT_EQ(idx_->segmentsOfFile(2).size(), 2u);

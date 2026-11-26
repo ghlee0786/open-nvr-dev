@@ -291,8 +291,6 @@ void AppController::connectActions() {
       window_->showNormal();
   });
   onGrid(QStringLiteral("tile.clear"), [](gridview::GridView* g) { g->clearSelected(); });
-  onGrid(QStringLiteral("grid.merge"), [](gridview::GridView* g) { g->mergeSelection(); });
-  onGrid(QStringLiteral("grid.unmerge"), [](gridview::GridView* g) { g->unmergeSelected(); });
 
   for (int step : {1, -1})
     on(step > 0 ? QStringLiteral("window.detach.next") : QStringLiteral("window.detach.prev"), [this, step] {
