@@ -556,6 +556,37 @@ TEST_F(ClusterTest, FencedNodeStillRecordsLocalWrites) {
   EXPECT_EQ(a_.db->oplogAfter(n, 1).at(0).table, "cameras");
 }
 
+// 새 판(schema_version 이 더 큰) 항목을 받은 옛 판 Standby 는 적용을 멈추고 syncing(schema_behind)로 남는다(PRD R7.4 ·
+// R7.8 · R7.10-11). 그 앞 항목은 적용, 그 뒤는 적용 안 함, 감사 cluster.schema_behind 는 들어갈 때 한 번, status 에
+// sync_reason. 장애 때 승격은 한다(R7.8 — 화면 경고) — can_promote 는 true.
+TEST_F(ClusterTest, NewerSchemaEntryStopsStandbyAsSchemaBehind) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitSynced());
+  b_.cluster->stop();
+  a_.db->upsert("cameras", camera("cam-old", "옛 판 항목"));
+  a_.db->upsert("cameras", camera("cam-new", "새 판 항목"));
+  const int64_t newer = a_.db->lastSeq();
+  a_.db->exec("UPDATE oplog SET schema_version = ? WHERE seq = ?", {db::Database::schemaVersion() + 1, newer});
+  a_.db->upsert("cameras", camera("cam-after", "그 뒤"));
+  b_.cluster->start();
+  ASSERT_TRUE(waitFor([&] { return b_.state() == State::Syncing; })) << b_.cluster->status().dump();
+  EXPECT_TRUE(b_.has("cameras", "cam-old"));
+  EXPECT_FALSE(b_.has("cameras", "cam-new"));
+  EXPECT_FALSE(b_.has("cameras", "cam-after"));
+  EXPECT_EQ(b_.db->lastSeq(), newer - 1);
+  const json st = b_.cluster->status();
+  EXPECT_EQ(st["sync_reason"], "schema_behind");
+  EXPECT_EQ(st["role"], "syncing");
+  EXPECT_TRUE(st["can_promote"].get<bool>());
+  // 여러 바퀴가 지나도 syncing 그대로 · 감사는 한 번
+  EXPECT_TRUE(holdsFor([&] { return b_.state() == State::Syncing; }, std::chrono::milliseconds(kHeartbeatMs * 5)));
+  {
+    std::lock_guard lk(b_.mu);
+    EXPECT_EQ(std::count(b_.audits.begin(), b_.audits.end(), "cluster.schema_behind"), 1);
+  }
+  EXPECT_TRUE(a_.cluster->status()["sync_reason"].is_null());
+}
+
 TEST_F(ClusterTest, LeaseVoteRejectsBadRequests) {
   ASSERT_NO_FATAL_FAILURE(makeNodes());
   const auto as_a = pki_.tls("node-a");
