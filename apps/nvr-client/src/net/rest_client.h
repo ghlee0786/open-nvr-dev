@@ -32,6 +32,9 @@ struct ApiResult {
   int status = 0;
   nlohmann::json body;  // 본문이 비었으면 null
   ApiError error;
+  // 2xx 가 application/octet-stream 이면(설정 백업 파일 등) 받은 바이트 그대로 · Content-Disposition 의 파일 이름(V7a)
+  QByteArray bytes;
+  QString filename;
 };
 
 class RestClient : public QObject {
