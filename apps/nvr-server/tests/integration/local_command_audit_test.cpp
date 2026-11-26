@@ -32,7 +32,7 @@ TEST(LocalCommandAudit, LocalCommandWhileServerRunsLandsInSameChain) {
   // 서버가 도는 중 — 로컬 콘솔에서 관리 IP 복구(로컬 관리자 확인은 시험에서만 통과)
   nvr::test::Process p(fs::path(NVR_SERVER_EXE),
                        {"--config", nvr::test::utf8Path(tmp.path() / "srv" / "nvr-server.json"), "admin", "mgmt-ip", "add",
-                        "10.20.30.40", "--label", "recovery"},  // 인자는 ASCII — Windows 명령줄의 한글은 따로(결과 파일)
+                        "10.20.30.40", "--label", "복구 단말"},  // 한글 인자 — Windows 명령줄에서도 UTF-8 로 받는다(spare 15)
                        tmp.path() / "mgmt-ip.out", {{"NVR_TEST_ASSUME_LOCAL_ADMIN", "1"}});
   const auto rc = p.wait(120000);
   ASSERT_TRUE(rc.has_value());
@@ -47,6 +47,13 @@ TEST(LocalCommandAudit, LocalCommandWhileServerRunsLandsInSameChain) {
   EXPECT_EQ(rows.body[0]["target"], "10.20.30.40");
   EXPECT_EQ(rows.body[0]["detail"]["local"], true);
   EXPECT_GT(rows.body[0]["seq"].get<int64_t>(), 0);
+  // 한글 라벨이 깨지지 않고 그대로 저장됐다
+  auto terms = http(srv.apiPort(), "GET", "/api/v1/system/mgmt-terminals", admin);
+  ASSERT_EQ(terms.status, 200) << terms.body.dump();
+  std::string label;
+  for (const auto& t : terms.body)
+    if (t.value("ip", "") == "10.20.30.40") label = t.value("label", "");
+  EXPECT_EQ(label, "복구 단말") << terms.body.dump();
 
   // 명령 뒤에 서버가 쓴 행이 그 뒤에 이어진다 — 한 체인
   ASSERT_EQ(http(srv.apiPort(), "POST", "/api/v1/users", admin,
