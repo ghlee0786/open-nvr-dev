@@ -665,6 +665,7 @@ void LoginScreen::refreshState() {
       case LoginFailure::Kind::BadCredentials: state = "bad_credentials"; break;
       case LoginFailure::Kind::Locked: state = "locked"; break;
       case LoginFailure::Kind::Fingerprint: state = "fingerprint"; break;
+      case LoginFailure::Kind::Expired: state = "cert_expired"; break;  // 지문 카드 없음 — 무시 · 새로 고정 불가(결정 M)
       case LoginFailure::Kind::Other: state = "other"; break;
     }
   }

@@ -15,7 +15,7 @@ constexpr int kMaxAttempts = 5;
 
 struct LoginFailure {
   // BadCredentials = 비밀번호 틀림(S0-03) · Locked = 계정 잠김(S0-03) · Fingerprint = 서버 인증서 지문 경고
-  enum class Kind { None, BadCredentials, Locked, Fingerprint, Other };
+  enum class Kind { None, BadCredentials, Locked, Fingerprint, Expired, Other };
   Kind kind = Kind::None;
   int remaining = -1;          // 잠기기까지 남은 횟수(서버가 주지 않으면 -1)
   qint64 locked_until_us = 0;  // 잠김이 풀리는 시각(UTC μs, 모르면 0)

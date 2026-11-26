@@ -105,6 +105,8 @@ class MediaConnection : public QObject {
   QTimer* idle_timer_ = nullptr;
   int ping_ms_ = 5000, timeout_ms_ = 15000;
   MediaAuth auth_;
+  QString host_;  // 지금 붙는 주소(신뢰 실패 코드를 찾는 데)
+  quint16 port_ = 0;
   nvr::media::Decoder decoder_;
   std::vector<uint8_t> chunk_;  // 소켓에서 읽어 Decoder 에 넣는 재사용 버퍼
   std::vector<Pending> pending_;

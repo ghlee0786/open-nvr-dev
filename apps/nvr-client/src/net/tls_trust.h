@@ -61,6 +61,10 @@ class TlsTrust {
 
   // 오류가 모두 "발급자를 믿을 수 없음"(자체 서명 · 모르는 CA) 뿐인가 — 만료 · 이름 불일치 등이 하나라도 있으면 거짓.
   static bool onlyUntrustedIssuer(const QList<QSslError>& errors);
+  // 만료 · 아직 유효하지 않음이 있나(결정 M — 지문이 같아도 거절, 확인 대상으로 올리지 않음)
+  static bool hasValidityError(const QList<QSslError>& errors);
+  // 그 서버의 마지막 신뢰 실패 코드(tls_untrusted · tls_mismatch · tls_expired), 없으면 빈 값
+  QString lastErrorCode(const QString& host_port) const;
 
   // "AB:CD:…"(대문자 · 콜론 — openssl x509 -fingerprint -sha256 과 같은 꼴)
   static QString fingerprintOf(const QSslCertificate& cert);
@@ -87,6 +91,7 @@ class TlsTrust {
   QHash<QString, QString> known_;
   QHash<QString, QString> media_rest_;  // Media host:port → 알린 REST host:port(같은 호스트만)
   std::optional<Untrusted> last_untrusted_;
+  QHash<QString, QString> error_code_;  // host:port → 마지막 실패 코드
   QHash<QString, QString> untrusted_;  // host:port → 표시용 지문
 };
 
