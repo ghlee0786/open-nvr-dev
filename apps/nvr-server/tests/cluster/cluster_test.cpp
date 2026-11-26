@@ -91,6 +91,7 @@ class Gate {
   std::string url() const { return httpsUrl(port_); }
 
   std::atomic<bool> cut{false};
+  std::atomic<bool> stall{false};  // 이어 주되 바이트를 넘기지 않는다(멈춘 상대)
 
  private:
   using Sock = std::shared_ptr<asio::ip::tcp::socket>;
@@ -124,6 +125,7 @@ class Gate {
     for (;;) {
       const size_t n = from->read_some(asio::buffer(buf), ec);
       if (ec || cut || stopping_) break;
+      if (stall) continue;
       asio::write(*to, asio::buffer(buf.data(), n), ec);
       if (ec) break;
     }
@@ -1739,6 +1741,64 @@ TEST_F(ClusterTest, LargePruneInBatchesLetsWritesThrough) {
   ASSERT_TRUE(waitFor([&] { return a_.count("oplog") == 5; })) << a_.count("oplog");
   ASSERT_TRUE(waitFor([&] { return b_.has("cameras", "cam-w39") && b_.count("layouts") >= 2000; }));
   EXPECT_EQ(a_.db->oplogBaseSeq(), a_.db->lastSeq() - 5);
+}
+
+// 카드 A(PRD R7.4 · R7.7): auth 의 sessions(생성 · 잠금 · 폐기) · user_lockout · password_history 쓰기는 oplog 에 남아
+// Standby 로 간다. 그리고 그 보안 쓰기는 nvr.db 잠금을 쥔 채 커밋 훅을 돌지 않는다 — 증인이 없어도 Standby 의 확인으로
+// 끝나야 한다(잠금을 쥐고 있으면 Standby 가 oplog 를 당기지 못해 보관함으로 가고, 증인이 끊겼으니 504 가 된다).
+TEST_F(ClusterTest, AuthSecurityWritesReplicateWithoutHoldingDbLock) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitSynced());
+  wa_->cut = true;  // 보관함 없음 — Standby 확인만으로 끝나야 한다
+  const std::string admin_id = a_.db->query("SELECT id FROM users WHERE username='admin'")[0]["id"];
+  auto same = [&](const char* table) { return b_.count(table) == a_.count(table); };
+  const std::string token = login(a_);
+  ASSERT_FALSE(token.empty());
+  EXPECT_FALSE(a_.db->query("SELECT seq FROM oplog WHERE \"table\"='sessions'").empty());
+  ASSERT_TRUE(waitFor([&] { return a_.count("sessions") > 0 && same("sessions"); }));
+  // 세션 잠금(locked_us) — 보안 분류
+  ASSERT_TRUE(a_.auth->lock(token));
+  ASSERT_TRUE(waitFor([&] {
+    const auto r = b_.db->query("SELECT locked_us FROM sessions WHERE user_id=?", {admin_id});
+    return !r.empty() && !r[0]["locked_us"].is_null();
+  }));
+  // 로그인 실패 계수(user_lockout)
+  std::string err;
+  EXPECT_FALSE(a_.auth->login("admin", "wrong-pass-1", "127.0.0.1", &err));
+  EXPECT_FALSE(a_.auth->login("admin", "wrong-pass-2", "127.0.0.1", &err));
+  ASSERT_TRUE(waitFor([&] {
+    const auto r = b_.db->query("SELECT failed_count FROM user_lockout WHERE user_id=?", {admin_id});
+    return !r.empty() && r[0]["failed_count"] == 2;
+  }));
+  // 비밀번호 이력
+  a_.auth->setPassword(admin_id, std::string(kAdminPw) + "2", false);
+  ASSERT_TRUE(waitFor([&] { return a_.count("password_history") > 0 && same("password_history"); }));
+  // 폐기
+  a_.auth->logout(token);
+  ASSERT_TRUE(waitFor([&] { return same("sessions"); }));
+  EXPECT_FALSE(a_.audited("cluster.replication_pending"));
+  EXPECT_TRUE(witness_.holds().empty());  // 모두 Standby 확인으로 끝났다(보관함에 가지 않았다)
+}
+
+// 카드 A(C6 리뷰2 MINOR): 반동기의 증인 보관함 요청은 replication_timeout_ms 의 남은 시간 안에서만 기다린다 — 확인을
+// 오래 기다린 뒤 증인이 멈춰 있어도 전체가 상한(2초)을 넘기지 않고 504(ReplicationPending). 바꾸기 전에는 남은 시간과
+// 상관없이 증인 요청 시간 초과(최소 1초)를 다 기다렸다.
+TEST_F(ClusterTest, GateWitnessRequestStaysWithinReplicationTimeout) {
+  tweak_ = [](cluster::ClusterConfig& c) {
+    c.ack_wait_ms = 1700;
+    c.replication_timeout_ms = 2000;
+  };
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitSynced());
+  to_a_->cut = true;   // B 가 당기지 못한다 — 확인 없음(하트비트는 A→B 로 와서 확인을 기다리는 쪽으로 간다)
+  wa_->stall = true;   // 증인은 받기만 하고 답하지 않는다
+  const auto t0 = std::chrono::steady_clock::now();
+  EXPECT_THROW(a_.db->upsert("roles", {{"id", "role-deadline"}, {"name", "마감"}}), db::ReplicationPending);
+  const auto took = std::chrono::steady_clock::now() - t0;
+  // 상한 2초 + 여유(바꾸기 전은 1.7초 + 증인 1초 이상 = 2.7초 이상)
+  EXPECT_LT(took, std::chrono::milliseconds(2400)) << std::chrono::duration_cast<std::chrono::milliseconds>(took).count();
+  wa_->stall = false;
+  to_a_->cut = false;
 }
 
 }  // namespace
