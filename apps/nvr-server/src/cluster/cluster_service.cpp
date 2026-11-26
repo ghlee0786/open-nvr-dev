@@ -536,12 +536,18 @@ void ClusterService::replicationGate(int64_t seq, bool security) {
                            acked))
       return;
   }
-  // ② 증인 보관함(CK 암호문) — 맡긴 뒤에 성공
-  if (std::chrono::steady_clock::now() < deadline && holdAtWitness(seq)) return;
+  // ② 증인 보관함(CK 암호문) — 맡긴 뒤에 성공. 요청은 마감까지 남은 시간만 기다린다(전체 상한 — 카드 A)
+  if (const int t = holdTimeoutMs(deadline - std::chrono::steady_clock::now()); t > 0 && holdAtWitness(seq, t)) return;
   pending("no_ack_no_hold");
 }
 
-bool ClusterService::holdAtWitness(int64_t seq) {
+int ClusterService::holdTimeoutMs(std::chrono::steady_clock::duration remaining) {
+  if (remaining <= std::chrono::steady_clock::duration::zero()) return 0;
+  const auto ms = std::chrono::ceil<std::chrono::milliseconds>(remaining).count();
+  return static_cast<int>(std::min<int64_t>(ms, std::numeric_limits<int>::max()));
+}
+
+bool ClusterService::holdAtWitness(int64_t seq, int timeout_ms) {
   if (!witness_ || !cfg_.hold_seal) return false;
   int64_t from = 0;
   {
@@ -557,7 +563,7 @@ bool ClusterService::holdAtWitness(int64_t seq) {
   const std::string text = entries.dump();
   const std::string aad = "nvr-hold/" + std::to_string(epoch_.load()) + "/" + std::to_string(seq);
   const auto blob = cfg_.hold_seal(aad, std::vector<uint8_t>(text.begin(), text.end()));
-  const auto r = witness_->hold(cfg_.node_id, epoch_, seq, blob);
+  const auto r = witness_->hold(cfg_.node_id, epoch_, seq, blob, timeout_ms);
   if (!r.stored) return false;
   std::lock_guard lk(mu_);
   held_seq_ = std::max(held_seq_, seq);

@@ -94,7 +94,9 @@ class WitnessClient {
   WitnessLease transfer(const std::string& node, int64_t epoch, const std::string& to, int64_t start_seq,
                         const std::string& reason = "switchover");
   WitnessLease release(const std::string& node, int64_t epoch);
-  WitnessHoldReply hold(const std::string& node, int64_t epoch, int64_t seq, const std::vector<uint8_t>& blob);
+  // timeout_ms > 0 이면 이 요청만 그보다 짧게 기다린다(반동기 마감 — R7.4).
+  WitnessHoldReply hold(const std::string& node, int64_t epoch, int64_t seq, const std::vector<uint8_t>& blob,
+                        int timeout_ms = 0);
   WitnessHolds holds(int64_t after_seq, int limit = 1000);
 
  private:
