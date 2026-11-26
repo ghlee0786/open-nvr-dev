@@ -223,6 +223,18 @@ TEST(ShortcutsKeys, DesignGaps) {
 }
 
 
+// S4: 설계의 재생 스냅샷(S) · 디지털 줌(Z) 줄이 등록된 키맵 동작과 이어진다(없는 동작 · 다른 키 · 다른 범위 없음)
+TEST(ShortcutsKeys, PlaybackSnapshotZoomMatchDesign) {
+  actions::ActionRegistry registry;
+  actions::registerDefaults(registry);
+  const QList<ActionDef> defs = registry.all();
+  for (const DesignGap& g : designGaps(keymapEntries(defs), defs))
+    if (g.row == QLatin1String("pb.snapshot") || g.row == QLatin1String("pb.zoom")) ADD_FAILURE() << g.detail.toStdString();
+  const QList<KeymapEntry> entries = keymapEntries(defs);
+  for (const char* id : {"playback.snapshot", "playback.zoom", "playback.undo"})
+    EXPECT_TRUE(std::any_of(entries.begin(), entries.end(), [&](const KeymapEntry& e) { return e.id == QLatin1String(id); })) << id;
+}
+
 // 결정 G: 실제 기본 키맵에서 그리드 편집의 병합 · 해제는 설계 범위와 같다(범위 차이 없음)
 TEST(ShortcutsKeys, GridEditScopeMatchesDesign) {
   actions::ActionRegistry registry;
