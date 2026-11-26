@@ -569,6 +569,22 @@ TEST_F(MediaServerTest, InjectedRxUsDrivesLiveLatencyDistribution) {
   EXPECT_EQ(s.max_us, lat.back());
   EXPECT_GE(lat.front(), kAge[0]);
   EXPECT_GE(s.max_us, kAge[2]);
+  // p95 도 같은 정의다(S7-06 구간표의 p95 칸).
+  EXPECT_EQ(s.p95_us, at(0.95));
+  // 카메라별 분포 — 이 시험은 kCamA 만 보냈으니 전체와 같고, 보내지 않은 카메라는 표본이 없다(진단 화면 server_latency).
+  const auto sa = server_->liveLatency(kCamA);
+  EXPECT_EQ(sa.count, lat.size());
+  EXPECT_EQ(sa.p50_us, at(0.50));
+  EXPECT_EQ(sa.p95_us, at(0.95));
+  EXPECT_EQ(sa.p99_us, at(0.99));
+  EXPECT_EQ(sa.max_us, lat.back());
+  EXPECT_EQ(server_->liveLatency(kCamB).count, 0u);
+  const nlohmann::json j = media::latencyJson(sa);
+  EXPECT_EQ(j["count"], lat.size());
+  EXPECT_EQ(j["p50_us"], at(0.50));
+  EXPECT_EQ(j["p95_us"], at(0.95));
+  EXPECT_EQ(j["p99_us"], at(0.99));
+  EXPECT_EQ(j["max_us"], lat.back());
 }
 
 // PRD R13.3 — 재생 하위 stream_id 는 0x80000000 + 부모 × 16 + 순번이라 클라이언트 번호(라이브 1001)와 겹치지 않는다.
