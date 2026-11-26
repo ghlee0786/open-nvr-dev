@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include "actions/action_registry.h"
 #include "net/rest_client.h"
 #include "net/session_manager.h"
 #include "screens/installers.h"
