@@ -163,6 +163,10 @@ class AppController : public QObject {
   QLabel* conn_label_ = nullptr;
   QLabel* node_label_ = nullptr;
   QLabel* trust_label_ = nullptr;
+  // V2 · R12.4: SSE security_alert(계정 잠김) — 상태 표시줄에 건수 · 마지막 계정, 툴팁에 전부(모달 없음). 로그아웃하면 비운다
+  QLabel* security_label_ = nullptr;
+  QStringList security_lines_;
+  bool security_critical_ = false;
   QLabel* pending_label_ = nullptr;
   struct CameraInfo {
     QString name;
