@@ -165,6 +165,18 @@ void EventIndex::insertLocked(const nvr::dto::Event& ev) {
   s.run();
 }
 
+std::vector<nvr::dto::Event> EventIndex::withSnapshot(const std::string& camera_id, int64_t from_us, int64_t to_us,
+                                                      int limit) {
+  std::lock_guard lk(mu_);
+  Stmt q(db_, std::string("SELECT ") + kEventCols +
+                  " FROM events WHERE camera_id=? AND snapshot_path IS NOT NULL AND start_us>=? AND start_us<?"
+                  " ORDER BY start_us LIMIT ?");
+  q.bind(1, camera_id).bind(2, from_us).bind(3, to_us).bind(4, static_cast<int64_t>(limit));
+  std::vector<nvr::dto::Event> out;
+  while (q.step()) out.push_back(readEvent(q));
+  return out;
+}
+
 bool EventIndex::setSnapshotPath(const std::string& id, const std::string& path) {
   std::lock_guard lk(mu_);
   Stmt s(db_, "UPDATE events SET snapshot_path=? WHERE id=?");

@@ -35,6 +35,8 @@ class EventIndex {
   std::optional<nvr::dto::Event> byId(const std::string& id);
   // 저장된 이벤트의 snapshot_path 만 바꾼다(알림 콜백은 부르지 않는다 — 이벤트는 이미 알렸다). 없는 id 면 false.
   bool setSnapshotPath(const std::string& id, const std::string& path);
+  // 그 카메라의 snapshot_path 가 있는 이벤트, start_us ∈ [from_us, to_us) 오래된 것부터 limit 개(스냅샷 보존 정리, R6).
+  std::vector<nvr::dto::Event> withSnapshot(const std::string& camera_id, int64_t from_us, int64_t to_us, int limit = 1000);
 
   struct Query {
     int64_t from_us = 0, to_us = INT64_MAX;  // start_us ∈ [from_us, to_us)

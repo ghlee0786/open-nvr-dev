@@ -34,9 +34,14 @@ class StorageManager {
 
   // ① 카메라별 retention_days 를 넘긴 파일 ② 볼륨 사용률 > max_use_pct 또는 여유 < reserve_gb 이면 오래된 파일부터.
   // 열린(open) 파일과 잠긴(locked) 파일은 지우지 않는다.
+  // ③ 이벤트 스냅샷(R6 · R2.6): 카메라별 retention_days 를 넘긴 이벤트의 .snap 을 지우고 그 clip DEK 를 파기한 뒤
+  // snapshot_path 를 비운다. 볼륨 사용률로 그 카메라 · 날짜의 녹화 DEK 를 파기할 때도 그날의 스냅샷을 같이 지운다.
   void enforce(int64_t now_us);
 
  private:
+  // 그 카메라의 [from_us, to_us) 스냅샷을 지우고 clip DEK 를 파기한다. 지운 수.
+  int dropSnapshots(const std::string& camera_id, int64_t from_us, int64_t to_us, const char* reason);
+
   nvr::store::RecIndex& index_;
   nvr::store::KeyRing& keys_;
   db::Database& db_;
