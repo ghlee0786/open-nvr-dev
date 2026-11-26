@@ -39,6 +39,7 @@ class FakeRemote : public ILayoutRemote {
   bool hold = false;
   std::vector<Put> puts;
   int fetches = 0;
+  int fetch_answers = 0;  // 받기 응답을 보낸 수(fetches 는 요청 때 오른다)
 
   void fetch(std::function<void(LayoutRemoteResult)> done) override {
     ++fetches;
@@ -46,6 +47,7 @@ class FakeRemote : public ILayoutRemote {
       LayoutRemoteResult r;
       r.status = is_online ? Status::Ok : Status::Offline;
       if (is_online) r.layout = server;
+      ++fetch_answers;
       done(r);
     });
   }
@@ -539,8 +541,8 @@ TEST(LayoutSync, NoSaveBeforeFirstFetch) {
   LayoutSync sync(&model, &remote, cachePath());
   sync.setDebounceMs(20);
   sync.start();
-  QTest::qWait(50);  // 첫 받기(오프라인)가 끝난 뒤 — 가짜 서버는 다음 이벤트 루프에서 그때의 온라인 여부로 답한다
-  ASSERT_EQ(remote.fetches, 1);
+  // 첫 받기(오프라인) 응답이 간 뒤 — 가짜 서버는 다음 이벤트 루프에서 그때의 온라인 여부로 답한다
+  ASSERT_TRUE(waitFor([&] { return remote.fetch_answers == 1; }, 10000));
   remote.is_online = true;  // 신호 없이 온라인(save 가 online() 만 보면 올려 버린다)
   model.addTab(QStringLiteral("새 탭"));
   QTest::qWait(150);
