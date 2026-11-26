@@ -182,6 +182,9 @@ class EmapPage : public QWidget {
   QString edit_camera_;  // 방향 칸이 가리키는 카메라
   QList<Op> pending_;
   QString fail_reason_;
+  bool image_pending_ = false;  // 평면도 경로가 서버에 없다(404 · 405 · 501) — 올리기를 서버 준비 중으로
+  bool gone_ = false;           // 목록 뒤 PUT /maps/{id} 404 — 지역이 없어짐: 다시 시도 없이 버리기만
+  QPushButton* retry_btn_ = nullptr;
   QDateTime fail_at_, saved_at_;
   bool filling_ = false;
 
