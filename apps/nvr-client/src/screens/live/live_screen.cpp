@@ -532,8 +532,10 @@ void LiveScreen::onSessionState() {
 
 void LiveScreen::onSse(const net::SseEvent& ev) {
   if (ev.event != QLatin1String("event")) return;
-  if (auto e = liveEventFromJson(ev.data)) events_->addEvent(*e);
-  rotation_->noteEvent();  // S2-06 「이벤트가 오면 멈춤」
+  if (auto e = liveEventFromJson(ev.data)) {
+    events_->addEvent(*e);
+    rotation_->noteEvent(e->camera);  // S2-06 「이벤트가 오면 멈춤」 — 순환 중인 화면의 카메라만
+  }
 }
 
 void LiveScreen::fetchCameras() {

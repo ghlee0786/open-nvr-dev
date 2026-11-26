@@ -96,8 +96,20 @@ void TabRotation::noteInput() {
   emitStatus();
 }
 
-void TabRotation::noteEvent() {
-  if (!enabled() || !model_->layout().pause_on_event) return;
+bool TabRotation::onScreen(const QString& camera) const {
+  if (camera.isEmpty()) return false;
+  const std::string id = ss(camera);
+  QStringList tabs = windowTabs();
+  tabs << qs(model_->layout().active_tab);
+  for (const QString& tab : tabs)
+    if (const layout::Tab* t = model_->tab(tab))
+      for (const layout::Cell& c : t->grid.cells)
+        if (c.camera && *c.camera == id) return true;
+  return false;
+}
+
+void TabRotation::noteEvent(const QString& camera) {
+  if (!enabled() || !model_->layout().pause_on_event || event_hold_ > 0 || !onScreen(camera)) return;
   event_hold_ = kEventHoldS;
   cancelPrefetch();
   emitStatus();

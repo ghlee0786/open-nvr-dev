@@ -3,7 +3,8 @@
 // 멈춤(S2-06): pause_on_event 이고 처리 안 된 심각 알람이 있으면(setAlarmPending) 멈춘 채 다시 시작하지 않는다.
 //   심각 알람이 모두 닫히면 그때부터 30초 동안 입력이 없어야 재개한다(디자인 Alarm.dc.html:48, 입력이 있으면 다시 30초).
 //   pause_on_input(layout 의 live.pause_on_input, 없으면 켬)이면 마지막 키(창 단축키 포함) · 마우스 누름 · 휠 뒤 30초 동안 멈춘다. 순환을 켜는 입력은 세지 않는다.
-//   이벤트(noteEvent — SSE event, 심각도 무관)가 오면 pause_on_event 일 때 30초 멈춘다(또 오면 다시 30초).
+//   이벤트(noteEvent — SSE event, 심각도 무관)의 카메라가 지금 순환 중인 화면(메인 지금 탭 · 창 순환이 켜졌으면 창이 띄운 탭)에
+//   있으면 pause_on_event 일 때 30초 멈춘다. 멈춘 동안 온 이벤트로는 늘리지 않는다(이벤트가 잦은 현장에서도 넘어가게).
 // 분리 창 각자 순환(layout live.rotate_windows, 없으면 끔): setWindows 로 받은 창마다 지금 탭의 dwell_s 뒤
 //   순환에 든 다음 탭 중 메인 · 다른 창에 떠 있지 않은 것으로 넘긴다. 순환에서 뺀 탭을 띄운 창은 그대로. 멈춤은 메인과 같다.
 //   이때 메인 순환도 창에 떠 있는 탭을 건너뛴다.
@@ -55,8 +56,8 @@ class TabRotation : public QObject {
   void tick();
   // 사람 입력이 있었다 — 앱 전체의 이벤트 필터가 부른다
   void noteInput();
-  // 이벤트가 왔다 — 라이브 화면이 SSE event 마다 부른다
-  void noteEvent();
+  // 카메라 camera 의 이벤트가 왔다 — 라이브 화면이 SSE event 마다 부른다
+  void noteEvent(const QString& camera);
 
  signals:
   void statusChanged();
@@ -77,6 +78,8 @@ class TabRotation : public QObject {
   bool rotateWindows() const;
   QStringList windowTabs() const;
   void tickWindows();
+  // 메인 지금 탭 · (창 순환 중이면) 창이 띄운 탭에 camera 가 있다
+  bool onScreen(const QString& camera) const;
   void maybePrefetch();
   // 미리 연결을 버린다. 이미 그 탭으로 넘어왔으면 그리드가 이어받는 중이므로 두고, 다음 tick 이 끝낸다.
   void cancelPrefetch();

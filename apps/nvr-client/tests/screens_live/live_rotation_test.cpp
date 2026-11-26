@@ -36,6 +36,12 @@ class RotationTest : public ::testing::Test {
   }
 };
 
+// 탭을 1×1 로 두고 그 칸에 카메라
+void putCamera(layout::LayoutModel& m, const QString& tab, const QString& camera) {
+  m.setGridSize(tab, 1, 1);
+  m.setCellCamera(tab, 0, 0, camera);
+}
+
 void setRotateWindows(layout::LayoutModel& m, bool on) {
   layout::Layout l = m.layout();
   l.extra["live"]["rotate_windows"] = on;
@@ -44,11 +50,13 @@ void setRotateWindows(layout::LayoutModel& m, bool on) {
 
 }  // namespace
 
-// 일반 이벤트(SSE event — 심각도와 상관없이) → 30초 멈춤, 그 사이 또 오면 다시 30초. 이벤트 멈춤(pause_on_event)을 끄면 세지 않는다.
+// 일반 이벤트(SSE event — 심각도와 상관없이) → 30초 멈춤. 이벤트 멈춤(pause_on_event)을 끄면 세지 않는다.
 // 입력 멈춤(pause_on_input)과는 따로다.
 TEST_F(RotationTest, EventPausesRotationForThirtySeconds) {
   layout::LayoutModel m;
   const QString a = m.addTab(QStringLiteral("A")), b = m.addTab(QStringLiteral("B"));
+  putCamera(m, a, QStringLiteral("cam1"));
+  putCamera(m, b, QStringLiteral("cam2"));
   m.setTabDwell(a, 5);
   m.setTabDwell(b, 5);
   m.setActiveTab(a);
@@ -59,37 +67,93 @@ TEST_F(RotationTest, EventPausesRotationForThirtySeconds) {
   TabRotation rot(&m);
   rot.tick();
   rot.tick();
-  rot.noteEvent();
+  rot.noteEvent(QStringLiteral("cam1"));
   EXPECT_TRUE(rot.eventHeld());
   EXPECT_EQ(rot.statusText(), QStringLiteral("순환 멈춤 · 이벤트 · 30초 뒤 재개"));
-  for (int i = 0; i < 20; ++i) rot.tick();
-  EXPECT_EQ(rot.statusText(), QStringLiteral("순환 멈춤 · 이벤트 · 10초 뒤 재개"));
-  rot.noteEvent();  // 또 오면 다시 30초
-  for (int i = 0; i < 29; ++i) {
+  for (int i = 0; i < 30; ++i) {
     EXPECT_TRUE(rot.eventHeld()) << i;
     rot.tick();
   }
-  EXPECT_EQ(qs(m.layout().active_tab), a);
-  rot.tick();
   EXPECT_FALSE(rot.eventHeld());
+  EXPECT_EQ(qs(m.layout().active_tab), a);
   EXPECT_EQ(rot.statusText(), QStringLiteral("다음 탭까지 3초"));  // 멈춘 값에서 이어 센다
   for (int i = 0; i < 3; ++i) rot.tick();
   EXPECT_EQ(qs(m.layout().active_tab), b);
 
   m.setRotation(true, false);  // 이벤트로 멈추지 않음
-  rot.noteEvent();
+  rot.noteEvent(QStringLiteral("cam2"));
   EXPECT_FALSE(rot.eventHeld());
   // 순환이 꺼져 있을 때 온 이벤트는 켤 때 남지 않는다
   m.setRotation(false, true);
-  rot.noteEvent();
+  rot.noteEvent(QStringLiteral("cam2"));
   m.setRotation(true, true);
   EXPECT_FALSE(rot.eventHeld());
+}
+
+// 지금 순환 중인 탭에 없는 카메라의 이벤트로는 멈추지 않는다(리뷰 52c3 M1 — 이벤트가 잦은 현장에서 순환이 서지 않게).
+// 다음 탭의 카메라도 지금 화면에 없으므로 세지 않는다.
+TEST_F(RotationTest, EventOfCameraNotOnScreenDoesNotPause) {
+  layout::LayoutModel m;
+  const QString a = m.addTab(QStringLiteral("A")), b = m.addTab(QStringLiteral("B"));
+  putCamera(m, a, QStringLiteral("cam1"));
+  putCamera(m, b, QStringLiteral("cam2"));
+  m.setTabDwell(a, 3);
+  m.setActiveTab(a);
+  m.setRotation(true, true);
+  TabRotation rot(&m);
+  rot.noteEvent(QStringLiteral("cam9"));
+  rot.noteEvent(QStringLiteral("cam2"));
+  rot.noteEvent(QString());
+  EXPECT_FALSE(rot.eventHeld());
+  for (int i = 0; i < 3; ++i) rot.tick();
+  EXPECT_EQ(qs(m.layout().active_tab), b);
+}
+
+// 멈춘 동안 이어서 온 이벤트로는 30초를 늘리지 않는다 — 처음 이벤트에서 30초 뒤 넘어간다(리뷰 52c3 M1)
+TEST_F(RotationTest, EventsDuringPauseDoNotExtendIt) {
+  layout::LayoutModel m;
+  const QString a = m.addTab(QStringLiteral("A")), b = m.addTab(QStringLiteral("B"));
+  putCamera(m, a, QStringLiteral("cam1"));
+  m.setTabDwell(a, 1);
+  m.setActiveTab(a);
+  layout::Layout l = m.layout();
+  l.extra["live"]["pause_on_input"] = false;
+  m.replace(l);
+  m.setRotation(true, true);
+  TabRotation rot(&m);
+  rot.noteEvent(QStringLiteral("cam1"));
+  for (int i = 0; i < 29; ++i) {
+    rot.noteEvent(QStringLiteral("cam1"));  // 매초 같은 카메라 이벤트
+    rot.tick();
+  }
+  EXPECT_EQ(rot.statusText(), QStringLiteral("순환 멈춤 · 이벤트 · 1초 뒤 재개"));
+  rot.tick();
+  EXPECT_FALSE(rot.eventHeld());
+  rot.tick();
+  EXPECT_EQ(qs(m.layout().active_tab), b);
+}
+
+// 분리 창이 각자 순환 중이면 그 창이 띄운 탭의 카메라 이벤트도 멈춘다
+TEST_F(RotationTest, EventOfCameraInRotatingWindowPauses) {
+  layout::LayoutModel m;
+  const QString a = m.addTab(QStringLiteral("A")), c = m.addTab(QStringLiteral("C"));
+  putCamera(m, c, QStringLiteral("cam3"));
+  m.setActiveTab(a);
+  m.setRotation(true, true);
+  TabRotation rot(&m);
+  rot.setWindows({[&] { return QStringList{c}; }, [](const QString&, const QString&) { return false; }});
+  rot.noteEvent(QStringLiteral("cam3"));
+  EXPECT_FALSE(rot.eventHeld());  // 창 순환이 꺼져 있으면 창 화면은 순환 중이 아니다
+  setRotateWindows(m, true);
+  rot.noteEvent(QStringLiteral("cam3"));
+  EXPECT_TRUE(rot.eventHeld());
 }
 
 // 이벤트로 멈추면 미리 연결도 버린다
 TEST_F(RotationTest, EventCancelsPrefetch) {
   layout::LayoutModel m;
   const QString a = m.addTab(QStringLiteral("A")), b = m.addTab(QStringLiteral("B"));
+  putCamera(m, a, QStringLiteral("cam1"));
   m.setTabDwell(a, 3);
   m.setActiveTab(a);
   m.setRotation(true, true);
@@ -99,7 +163,7 @@ TEST_F(RotationTest, EventCancelsPrefetch) {
   QObject::connect(&rot, &TabRotation::prefetchEnded, [&] { ++ended; });
   rot.tick();  // 2초 남음 → 미리 연결
   ASSERT_EQ(want, 1);
-  rot.noteEvent();
+  rot.noteEvent(QStringLiteral("cam1"));
   EXPECT_EQ(ended, 1);
   (void)b;
 }
@@ -111,6 +175,7 @@ TEST_F(RotationTest, DetachedWindowsRotateEachOnOwnDwell) {
   const QString a = m.addTab(QStringLiteral("A")), b = m.addTab(QStringLiteral("B")), c = m.addTab(QStringLiteral("C")),
                 d = m.addTab(QStringLiteral("D")), e = m.addTab(QStringLiteral("E"));
   for (const QString& t : {a, b, c, d, e}) m.setTabDwell(t, 100);
+  putCamera(m, a, QStringLiteral("cam1"));
   m.setTabDwell(b, 3);
   m.setTabDwell(c, 2);
   m.setTabInRotation(e, false);
@@ -144,7 +209,7 @@ TEST_F(RotationTest, DetachedWindowsRotateEachOnOwnDwell) {
   EXPECT_EQ(qs(m.layout().active_tab), a);  // 메인은 제 시간대로
 
   // 멈추면 창도 멈춘다
-  rot.noteEvent();
+  rot.noteEvent(QStringLiteral("cam1"));
   for (int i = 0; i < 29; ++i) rot.tick();
   EXPECT_EQ(moves.size(), 2);
 
@@ -216,12 +281,20 @@ class RotationScreenTest : public RotationTest {
 }  // namespace
 
 TEST_F(RotationScreenTest, SseEventPausesRotation) {
+  model.setGridSize(a, 1, 1);
+  model.setCellCamera(a, 0, 0, QStringLiteral("cam1"));
   model.setRotation(true, true);
   net::SseEvent ev;
   ev.event = QStringLiteral("event");
   ev.data = json{{"id", "e1"}, {"camera_id", "cam1"}, {"type", "motion"}, {"severity", 1}, {"start_us", 1}};
   emit session.sseEvent(ev);
   EXPECT_TRUE(screen->rotation()->eventHeld());
+  // 화면에 없는 카메라의 이벤트는 세지 않는다
+  model.setRotation(false, true);
+  model.setRotation(true, true);
+  ev.data["camera_id"] = "cam9";
+  emit session.sseEvent(ev);
+  EXPECT_FALSE(screen->rotation()->eventHeld());
   // event 가 아닌 SSE 는 세지 않는다
   model.setRotation(false, true);
   model.setRotation(true, true);
