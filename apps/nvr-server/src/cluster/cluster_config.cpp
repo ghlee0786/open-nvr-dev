@@ -1,6 +1,8 @@
 #include "cluster/cluster_config.h"
 
 #include <stdexcept>
+#include <tuple>
+#include <utility>
 
 namespace nvr::server::cluster {
 
@@ -23,12 +25,28 @@ ClusterSettings parseClusterConfig(const json& j) {
   c.priority = j.value("priority", c.priority);
   c.auto_failback = j.value("auto_failback", c.auto_failback);
   c.fenced_media_grace_s = j.value("fenced_media_grace_s", c.fenced_media_grace_s);
-  c.peers = j.value("peers", std::vector<std::string>{});
-  c.witness = j.value("witness", "");
-  // 옛 tcp:// 증인(연결만 되면 보인다고 본 것)은 임대 표를 줄 수 없다 — 증인 nvr-server 의 REST 주소여야 한다.
-  if (!c.witness.empty() && c.witness.rfind("http://", 0) != 0 && c.witness.rfind("https://", 0) != 0)
-    throw std::runtime_error("cluster.witness 는 증인(cluster.role=witness) nvr-server 의 http(s):// 주소여야 한다");
-  c.secret = j.value("secret", "");
+  // 노드 간 요청은 노드 인증서(mTLS)로만 확인한다 — 상대마다 인증서의 node_id 와 노드 간 리스너 주소를 둔다.
+  auto endpoint = [](const json& e, const char* what) {
+    if (!e.is_object() || !e.contains("node_id") || !e.contains("url"))
+      throw std::runtime_error(std::string("cluster.") + what +
+                               " 는 {\"node_id\", \"url\":\"https://<호스트>:<peer_port>\"} 이다(노드 간 mTLS — 주소만으로는 받을 노드를 정할 수 없다)");
+    auto id = e.at("node_id").get<std::string>(), url = e.at("url").get<std::string>();
+    // 옛 tcp:// 증인 · 평문 http:// 피어는 받지 않는다 — 노드 간은 TLS(노드 인증서)뿐이다.
+    if (id.empty() || url.rfind("https://", 0) != 0)
+      throw std::runtime_error(std::string("cluster.") + what + " 의 node_id 가 비었거나 url 이 https:// 가 아니다");
+    return std::make_pair(std::move(id), std::move(url));
+  };
+  if (auto p = j.find("peers"); p != j.end() && !p->is_null()) {
+    if (!p->is_array()) throw std::runtime_error("cluster.peers 는 배열이다");
+    for (const auto& e : *p) {
+      auto [id, url] = endpoint(e, "peers[]");
+      c.peer_ids.push_back(std::move(id));
+      c.peers.push_back(std::move(url));
+    }
+  }
+  if (auto w = j.find("witness"); w != j.end() && !w->is_null()) std::tie(c.witness_id, c.witness) = endpoint(*w, "witness");
+  if (j.contains("secret"))
+    c.warnings.push_back("cluster.secret(공유 비밀)은 더 이상 쓰지 않는다 — 노드 간 요청은 노드 인증서(mTLS)로 확인한다");
   c.self_url = j.value("self_url", "");
   c.media_url = j.value("media_url", "");
   c.lease_ms = j.value("lease_ms", c.lease_ms);

@@ -113,12 +113,11 @@ TEST_F(DiagPackage, ConfigAndCamerasCarryNoSecrets) {
   nvr::server::app::Config cfg;
   cfg.data_dir = "D:/nvr";
   cfg.bootstrap_admin_password = "B00tstrap!pw";
-  cfg.cluster.secret = "clu5ter-secret";
   cfg.cluster.peers = {"https://peer:P33rPw@10.0.0.2:7443"};
   cfg.key_store.provider = "test-passphrase";
   cfg.key_store.test_passphrase = "시험 패스프레이즈";
   const std::string c = diag::configJson(cfg).dump();
-  for (const char* s : {"B00tstrap!pw", "clu5ter-secret", "P33rPw", "시험 패스프레이즈"})
+  for (const char* s : {"B00tstrap!pw", "P33rPw", "시험 패스프레이즈"})
     EXPECT_EQ(c.find(s), std::string::npos) << s << " — " << c;
   EXPECT_NE(c.find("test-passphrase"), std::string::npos);  // 공급자 이름은 비밀이 아니다
 

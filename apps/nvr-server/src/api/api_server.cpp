@@ -296,6 +296,7 @@ void ApiServer::add(const std::string& method, const std::string& pattern, httpl
     svr_->Delete(pattern, std::move(h));
   else
     throw std::invalid_argument("ApiServer: 지원하지 않는 메서드 " + method);
+  routes_.push_back(method + " " + pattern);
 }
 
 void ApiServer::route(const std::string& method, const std::string& pattern, const std::string& global_perm,

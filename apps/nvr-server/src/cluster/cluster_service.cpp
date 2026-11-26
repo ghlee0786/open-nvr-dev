@@ -1,5 +1,7 @@
 #include "cluster/cluster_service.h"
 
+#include "cluster/peer_fault_log.h"
+
 #include <kcrypto/kcrypto.h>
 
 #include <algorithm>
@@ -22,7 +24,6 @@ using nlohmann::json;
 
 namespace {
 
-constexpr const char* kSecretHeader = "X-NVR-Cluster-Secret";
 // 강제 요청(kForceKey)을 어느 epoch 까지 적용했는가 — 다시 띄워도 같은 요청으로 또 오르지 않게.
 constexpr const char* kForceAppliedKey = "cluster.force_applied";
 constexpr int kOplogPage = 1000;
@@ -32,42 +33,22 @@ constexpr int kBulkTimeoutMs = 30000;
 
 int64_t mono() { return nvr::monotonicUs(); }
 
-// 길이가 같으면 끝까지 비교한다(비밀 값을 시간 차로 알아내지 못하게).
-bool sameSecret(const std::string& a, const std::string& b) {
-  if (a.size() != b.size()) return false;
-  unsigned char diff = 0;
-  for (size_t i = 0; i < a.size(); ++i) diff |= static_cast<unsigned char>(a[i] ^ b[i]);
-  return diff == 0;
-}
-
-// ca_pem 은 https 피어의 인증서를 검증할 CA(비면 시스템 신뢰 저장소).
-httplib::Client client(const std::string& base, int connect_ms, int read_ms, const std::string& ca_pem) {
-  httplib::Client cli(base);
-  if (!ca_pem.empty()) cli.load_ca_cert_store(ca_pem.data(), ca_pem.size());
-  cli.set_connection_timeout(std::chrono::milliseconds(connect_ms));
-  cli.set_read_timeout(std::chrono::milliseconds(read_ms));
-  cli.set_write_timeout(std::chrono::milliseconds(read_ms));
-  return cli;
-}
-
-std::optional<json> parsed(const httplib::Result& r) {
-  if (!r || r->status != 200) return std::nullopt;
-  auto j = json::parse(r->body, nullptr, false);
+std::optional<json> parsed(const PeerReply& r) {
+  if (r.status != 200) return std::nullopt;
+  auto j = json::parse(r.body, nullptr, false);
   if (j.is_discarded()) return std::nullopt;
   return j;
 }
 
-// 200 이 아니거나 연결 · JSON 이 실패하면 nullopt
-std::optional<json> getJson(const std::string& base, const std::string& path, const std::string& secret,
-                            int connect_ms, int read_ms, const std::string& ca_pem) {
-  auto cli = client(base, connect_ms, read_ms, ca_pem);
-  return parsed(cli.Get(path, httplib::Headers{{kSecretHeader, secret}}));
+// 200 이 아니거나 연결 · TLS · JSON 이 실패하면 nullopt. 상대는 노드 간 주소 + 그 노드 인증서의 node_id 다.
+std::optional<json> getJson(const PeerTls& tls, const ClusterConfig::Endpoint& to, const std::string& path,
+                            int connect_ms, int read_ms) {
+  return parsed(peerRequest(tls, to.url, to.node_id, "GET", path, {}, connect_ms, read_ms));
 }
 
-std::optional<json> postJson(const std::string& base, const std::string& path, const std::string& secret,
-                             const json& body, int connect_ms, int read_ms, const std::string& ca_pem) {
-  auto cli = client(base, connect_ms, read_ms, ca_pem);
-  return parsed(cli.Post(path, httplib::Headers{{kSecretHeader, secret}}, body.dump(), "application/json"));
+std::optional<json> postJson(const PeerTls& tls, const ClusterConfig::Endpoint& to, const std::string& path,
+                             const json& body, int connect_ms, int read_ms) {
+  return parsed(peerRequest(tls, to.url, to.node_id, "POST", path, body.dump(), connect_ms, read_ms));
 }
 
 }  // namespace
@@ -90,17 +71,24 @@ void recordEpoch(db::Database& db, int64_t epoch, const std::string& node, int64
           {epoch, node, start_seq, nvr::nowUs(), reason, prev_node.empty() ? json(nullptr) : json(prev_node)});
 }
 
-ClusterService::ClusterService(db::Database& db, api::ApiServer& api, ClusterConfig cfg)
+ClusterService::ClusterService(db::Database& db, api::ApiServer& api, api::ApiServer* peer_api, ClusterConfig cfg)
     : db_(db),
       api_(api),
       cfg_(std::move(cfg)),
-      single_(cfg_.role != "archive" && cfg_.peers.empty() && cfg_.witness.empty()) {
-  for (const auto& url : cfg_.peers) peers_.push_back(Peer{url});
+      single_(cfg_.role != "archive" && cfg_.peers.empty() && cfg_.witness.url.empty()) {
+  if (!single_ && !peer_api) throw std::invalid_argument("ClusterService: 이중화 구성에는 노드 간 리스너(peer_api)가 있어야 한다");
+  for (const auto& p : cfg_.peers) {
+    Peer peer;
+    peer.url = p.url;
+    peer.node = p.node_id;
+    peers_.push_back(std::move(peer));
+  }
   // 늦은 응답도 받아 주면 임대가 된다(마감은 보낸 시각 기준) — 시간 초과는 짧은 임대가 흔들리지 않을 만큼 둔다.
-  if (!cfg_.witness.empty())
-    witness_ = std::make_unique<WitnessClient>(cfg_.witness, cfg_.secret, std::max(cfg_.lease_ms / 2, 1000), cfg_.ca_pem);
+  if (!cfg_.witness.url.empty())
+    witness_ = std::make_unique<WitnessClient>(cfg_.witness.url, cfg_.witness.node_id, cfg_.tls,
+                                               std::max(cfg_.lease_ms / 2, 1000));
   api_.setWriteGuard([this] { return holdsLease() && !writes_paused_; });
-  registerRoutes();
+  if (!single_) registerRoutes(peer_api);
 }
 
 ClusterService::~ClusterService() {
@@ -113,9 +101,10 @@ bool ClusterService::holdsLease() const {
   return state_ == State::Active && (forced_ || mono() < lease_deadline_us_);
 }
 
-bool ClusterService::secretOk(const Request& req) const {
-  // 비밀을 정하지 않은 노드는 노드 사이 요청을 아무것도 받지 않는다.
-  return !cfg_.secret.empty() && sameSecret(req.get_header_value(kSecretHeader), cfg_.secret);
+std::vector<std::string> ClusterService::peerIds() const {
+  std::vector<std::string> ids;
+  for (const auto& p : cfg_.peers) ids.push_back(p.node_id);
+  return ids;
 }
 
 json ClusterService::heartbeatJson() {
@@ -144,32 +133,53 @@ json ClusterService::heartbeatJson() {
           {"media", cfg_.media_url}};
 }
 
-void ClusterService::registerRoutes() {
-  auto unauthorized = [](Response& res) {
-    api::sendError(res, 401, "unauthorized", "클러스터 비밀(X-NVR-Cluster-Secret)이 맞지 않다");
+void ClusterService::registerRoutes(api::ApiServer* peer_api) {
+  // 노드 간 경로 — 7444 에만 둔다. 핸드셰이크가 클러스터 CA · 피어 목록을 이미 봤지만 처리 앞에서 한 번 더 본다.
+  const auto ids = peerIds();
+  auto peer = [ids](std::function<void(const Request&, Response&, const std::string&)> h) {
+    return [ids, h = std::move(h)](const Request& req, Response& res) {
+      if (auto from = requirePeer(req, res, ids)) h(req, res, *from);
+    };
   };
-  api_.publicRoute("GET", "/api/v1/cluster/heartbeat", [this, unauthorized](const Request& req, Response& res) {
-    if (!secretOk(req)) return unauthorized(res);
+  peer_api->publicRoute("GET", "/api/v1/cluster/heartbeat", peer([this](const Request&, Response& res, const std::string&) {
     api::sendJson(res, 200, heartbeatJson());
-  });
+  }));
   // Standby 의 표(R7.2) — renew · transfer. 본문 · op 가 틀리면 예외 처리기가 400 bad_request 로 답한다.
-  api_.publicRoute("POST", "/api/v1/cluster/lease", [this, unauthorized](const Request& req, Response& res) {
-    if (!secretOk(req)) return unauthorized(res);
-    api::sendJson(res, 200, leaseVote(json::parse(req.body)));
-  });
-  api_.publicRoute("GET", "/api/v1/cluster/oplog", [this, unauthorized](const Request& req, Response& res) {
-    if (!secretOk(req)) return unauthorized(res);
+  // 다른 노드의 이름으로 표를 받을 수 없다 — 본문 node 는 인증서의 node_id 여야 한다.
+  peer_api->publicRoute("POST", "/api/v1/cluster/lease",
+                        peer([this](const Request& req, Response& res, const std::string& from) {
+                          const json body = json::parse(req.body);
+                          if (body.is_object() && body.value("node", std::string{}) != from) {
+                            PeerFaultLog::instance().fault("in", from, "body_node_mismatch");
+                            return api::sendError(res, 403, "forbidden", "본문 node 가 노드 인증서의 node_id 와 다르다");
+                          }
+                          api::sendJson(res, 200, leaseVote(body));
+                        }));
+  peer_api->publicRoute("GET", "/api/v1/cluster/oplog", peer([this](const Request& req, Response& res, const std::string&) {
     int64_t after = req.has_param("after") ? std::stoll(req.get_param_value("after")) : 0;
     int limit = req.has_param("limit") ? std::stoi(req.get_param_value("limit")) : kOplogPage;
     limit = std::clamp(limit, 1, kOplogMaxLimit);
     // last_seq 를 먼저 읽는다 — 항목이 비었는데 last_seq 가 after 보다 크면 받는 쪽이 "구멍"으로 볼 수 있게.
     int64_t last = db_.lastSeq();
     api::sendJson(res, 200, {{"entries", db_.oplogAfter(after, limit)}, {"last_seq", last}});
-  });
-  api_.publicRoute("GET", "/api/v1/cluster/snapshot", [this, unauthorized](const Request& req, Response& res) {
-    if (!secretOk(req)) return unauthorized(res);
+  }));
+  peer_api->publicRoute("GET", "/api/v1/cluster/snapshot", peer([this](const Request&, Response& res, const std::string&) {
     api::sendJson(res, 200, db_.snapshot());
-  });
+  }));
+  // 감사 체크포인트(R8.11 노드 밖 앵커) — 보낸 노드 자기 것만 받고, GET 은 부른 노드가 맡긴 마지막 것을 돌려준다.
+  peer_api->publicRoute("POST", "/api/v1/cluster/audit-checkpoint",
+                        peer([this](const Request& req, Response& res, const std::string& from) {
+                          const json out = receiveCheckpoint(from, json::parse(req.body));
+                          if (out.contains("error"))
+                            return api::sendError(res, 409, "conflict", out["error"].get<std::string>());
+                          api::sendJson(res, 200, out);
+                        }));
+  peer_api->publicRoute("GET", "/api/v1/cluster/audit-checkpoint",
+                        peer([this](const Request&, Response& res, const std::string& from) {
+                          const std::string raw = db_.localGet(kPeerCheckpointKey + from);
+                          if (raw.empty()) return api::sendError(res, 404, "not_found", "맡긴 체크포인트가 없다");
+                          api::sendJson(res, 200, json::parse(raw));
+                        }));
   api_.route("GET", "/api/v1/cluster/status", "cluster.manage",
              [this](const Request&, Response& res, const auth::Principal&) { api::sendJson(res, 200, status()); });
   api_.route("POST", "/api/v1/cluster/switchover", "cluster.manage",
@@ -178,6 +188,23 @@ void ClusterService::registerRoutes() {
                if (!switchover(&error)) return api::sendError(res, 409, "conflict", error);
                api::sendJson(res, 200, status());
              });
+}
+
+json ClusterService::receiveCheckpoint(const std::string& from, const json& body) {
+  auto cp = body.get<auth::AuditCheckpoint>();
+  if (cp.node_id != from) throw std::invalid_argument("체크포인트의 node_id 가 노드 인증서의 node_id 와 다르다");
+  if (cp.seq <= 0 || cp.chain_head.size() != 32) throw std::invalid_argument("체크포인트의 seq · chain_head 가 틀렸다");
+  const std::string key = kPeerCheckpointKey + from;
+  std::lock_guard lk(mu_);
+  // 앞으로만 간다 — 감사를 지운 노드가 더 작은(또는 같은 seq 의 다른) 체크포인트로 앵커를 덮어 흔적을 지우지 못하게.
+  if (const std::string raw = db_.localGet(key); !raw.empty()) {
+    const auto held = json::parse(raw).get<auth::AuditCheckpoint>();
+    if (cp.seq < held.seq || (cp.seq == held.seq && cp.chain_head != held.chain_head))
+      return {{"error", "이미 받은 체크포인트(seq " + std::to_string(held.seq) + ")보다 앞서거나 다르다"}};
+  }
+  const json stored = cp;
+  db_.localSet(key, stored.dump());
+  return {{"stored", true}, {"seq", cp.seq}};
 }
 
 json ClusterService::leaseVote(const json& body) {
@@ -336,15 +363,15 @@ void ClusterService::round() {
 std::vector<ClusterService::Seen> ClusterService::pollPeers() {
   std::vector<Seen> seen;
   for (size_t i = 0; i < cfg_.peers.size(); ++i) {
-    auto hb = getJson(cfg_.peers[i], "/api/v1/cluster/heartbeat", cfg_.secret, cfg_.heartbeat_ms,
-                      std::max(cfg_.heartbeat_ms * 2, 500), cfg_.ca_pem);
+    auto hb = getJson(cfg_.tls, cfg_.peers[i], "/api/v1/cluster/heartbeat", cfg_.heartbeat_ms,
+                      std::max(cfg_.heartbeat_ms * 2, 500));
     std::lock_guard lk(mu_);
     Peer& p = peers_[i];
     if (!hb) {
       p.state = "unknown";
       continue;
     }
-    p.node = hb->value("node", p.node);
+    p.api = hb->value("url", p.api);
     p.media = hb->value("media", p.media);
     p.state = hb->value("state", std::string{"unknown"});
     p.epoch = hb->value("epoch", int64_t{0});
@@ -373,10 +400,10 @@ void ClusterService::roundActive() {
   std::vector<std::future<int64_t>> votes;  // 거절이면 투표자가 아는 epoch, 받아 주면 0
   if (crypto) {
     const json body = {{"op", "renew"}, {"node", cfg_.node_id}, {"epoch_seen", e}};
-    for (const auto& url : cfg_.peers)
-      votes.push_back(std::async(std::launch::async, [this, url, body, extend]() -> int64_t {
-        auto j = postJson(url, "/api/v1/cluster/lease", cfg_.secret, body, cfg_.heartbeat_ms,
-                          std::max(cfg_.lease_ms / 2, 1000), cfg_.ca_pem);
+    for (const auto& to : cfg_.peers)
+      votes.push_back(std::async(std::launch::async, [this, to, body, extend]() -> int64_t {
+        auto j = postJson(cfg_.tls, to, "/api/v1/cluster/lease", body, cfg_.heartbeat_ms,
+                          std::max(cfg_.lease_ms / 2, 1000));
         if (!j) return 0;
         if (!j->value("granted", false)) return j->value("epoch", int64_t{0});
         extend();
@@ -399,10 +426,10 @@ void ClusterService::roundActive() {
     if (s.hb.value("state", "") != "active") continue;
     const int64_t pe = s.hb.value("epoch", int64_t{0});
     if (pe > e) higher = std::max(higher, pe);
-    if (pe == e) split_peer = s.hb.value("node", cfg_.peers[s.idx]);
+    if (pe == e) split_peer = cfg_.peers[s.idx].node_id;
   }
   for (const auto& s : seen)
-    if (e > 0 && s.hb.value("split_brain_epoch", int64_t{0}) == e) split_peer = s.hb.value("node", cfg_.peers[s.idx]);
+    if (e > 0 && s.hb.value("split_brain_epoch", int64_t{0}) == e) split_peer = cfg_.peers[s.idx].node_id;
   // 더 큰 epoch 를 보면 곧바로 내려온다.
   if (higher > e) {
     setState(State::Standby, higher, "higher_epoch", State::Active);
@@ -440,16 +467,16 @@ void ClusterService::roundPassive() {
       best = &p;
 
   if (best && best->hb.value("epoch", int64_t{0}) >= epoch_) {
-    const std::string url = cfg_.peers[best->idx];
+    const ClusterConfig::Endpoint& from = cfg_.peers[best->idx];
     const int64_t be = best->hb.value("epoch", int64_t{0});
     {
       std::lock_guard lk(mu_);
       fails_ = 0;
-      active_url_ = url;
+      active_url_ = from.url;
     }
     if (s != State::Standby || be > epoch_) setState(State::Standby, be, "follow", s);
     try {
-      replicateFrom(url, best->hb.value("oplog_seq", int64_t{0}));
+      replicateFrom(from, best->hb.value("oplog_seq", int64_t{0}));
     } catch (const std::exception& e) {
       std::lock_guard lk(mu_);
       repl_error_ = e.what();
@@ -593,7 +620,8 @@ bool ClusterService::cryptoHealthy() {
   return now - crypto_bad_since_us_ < int64_t{cfg_.crypto_fail_ms} * 1000;
 }
 
-void ClusterService::replicateFrom(const std::string& url, int64_t active_seq) {
+void ClusterService::replicateFrom(const ClusterConfig::Endpoint& from, int64_t active_seq) {
+  const std::string& url = from.url;
   int64_t seq = db_.lastSeq();
   const char* resync = nullptr;
   if (active_seq < seq)
@@ -608,9 +636,9 @@ void ClusterService::replicateFrom(const std::string& url, int64_t active_seq) {
     bool check = !mine.empty() && mine[0].seq == seq;
     int64_t after = check ? seq - 1 : seq;
     for (;;) {
-      auto r = getJson(url,
+      auto r = getJson(cfg_.tls, from,
                        "/api/v1/cluster/oplog?after=" + std::to_string(after) + "&limit=" + std::to_string(kOplogPage),
-                       cfg_.secret, cfg_.heartbeat_ms, kBulkTimeoutMs, cfg_.ca_pem);
+                       cfg_.heartbeat_ms, kBulkTimeoutMs);
       if (!r) throw std::runtime_error("oplog 를 받지 못했다: " + url);
       auto entries = r->at("entries").get<std::vector<db::OplogEntry>>();
       size_t i = 0;
@@ -638,8 +666,7 @@ void ClusterService::replicateFrom(const std::string& url, int64_t active_seq) {
   }
 
   if (resync) {
-    auto snap =
-        getJson(url, "/api/v1/cluster/snapshot", cfg_.secret, cfg_.heartbeat_ms, kBulkTimeoutMs, cfg_.ca_pem);
+    auto snap = getJson(cfg_.tls, from, "/api/v1/cluster/snapshot", cfg_.heartbeat_ms, kBulkTimeoutMs);
     if (!snap) throw std::runtime_error("snapshot 을 받지 못했다: " + url);
     db_.loadSnapshot(*snap);
     // loadSnapshot 은 epoch 를 스냅숏 값으로 되돌리므로 이미 본 큰 epoch 를 다시 적는다.
@@ -708,16 +735,16 @@ bool ClusterService::switchover(std::string* error) {
     *error = "증인이 없어 임대를 넘길 수 없다";
     return false;
   }
-  std::string url, to;
+  ClusterConfig::Endpoint target;
   {
     std::lock_guard lk(mu_);
     for (const auto& p : peers_)
       if (p.state == "standby" && !p.node.empty()) {
-        url = p.url;
-        to = p.node;
+        target = {p.node, p.url};
         break;
       }
   }
+  const std::string &url = target.url, &to = target.node_id;
   if (to.empty()) {
     *error = "넘겨받을 standby 피어가 보이지 않는다";
     return false;
@@ -730,8 +757,8 @@ bool ClusterService::switchover(std::string* error) {
   bool caught = false;
   const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(cfg_.switchover_catchup_ms);
   while (holdsLease() && std::chrono::steady_clock::now() < until) {
-    auto hb = getJson(url, "/api/v1/cluster/heartbeat", cfg_.secret, cfg_.heartbeat_ms,
-                      std::max(cfg_.heartbeat_ms * 2, 500), cfg_.ca_pem);
+    auto hb = getJson(cfg_.tls, target, "/api/v1/cluster/heartbeat", cfg_.heartbeat_ms,
+                      std::max(cfg_.heartbeat_ms * 2, 500));
     if ((caught = hb && hb->value("oplog_seq", int64_t{0}) >= last)) break;
     std::unique_lock lk(run_mu_);
     if (run_cv_.wait_for(lk, std::chrono::milliseconds(50), [this] { return stopping_; })) break;
@@ -766,9 +793,9 @@ bool ClusterService::switchover(std::string* error) {
     vote_ = v;
   }
   setState(State::Standby, w.epoch, "switchover");
-  auto r = postJson(url, "/api/v1/cluster/lease", cfg_.secret,
+  auto r = postJson(cfg_.tls, target, "/api/v1/cluster/lease",
                     {{"op", "transfer"}, {"node", cfg_.node_id}, {"epoch_seen", e}, {"to", to}, {"start_seq", last}},
-                    cfg_.heartbeat_ms, kBulkTimeoutMs, cfg_.ca_pem);
+                    cfg_.heartbeat_ms, kBulkTimeoutMs);
   if (!r || !r->value("granted", false)) {
     // 증인 기록은 이미 대상에게 넘어갔다 — 대상은 약속이 끝난 뒤 정상 획득으로 오른다.
     *error = "대상 노드가 이전을 받지 않았다 — 이 노드는 standby 로 남는다";
@@ -788,7 +815,7 @@ std::vector<nvr::dto::ClusterNode> ClusterService::nodes() const {
   std::vector<nvr::dto::ClusterNode> out;
   out.push_back({cfg_.node_id, cfg_.self_url, cfg_.media_url, stateName(state_)});
   std::lock_guard lk(mu_);
-  for (const auto& p : peers_) out.push_back({p.node, p.url, p.media, p.state});
+  for (const auto& p : peers_) out.push_back({p.node, p.api, p.media, p.state});
   return out;
 }
 
@@ -809,7 +836,7 @@ json ClusterService::status() const {
             {"oplog_seq", seq},
             {"url", cfg_.self_url},
             {"media", cfg_.media_url},
-            {"witness", cfg_.witness}};
+            {"witness", cfg_.witness.url}};
   {
     std::lock_guard lk(vote_mu_);
     j["vote"] = {{"holder", vote_.holder},
@@ -827,6 +854,7 @@ json ClusterService::status() const {
   for (const auto& p : peers_)
     peers.push_back({{"url", p.url},
                      {"node", p.node},
+                     {"api", p.api},
                      {"media", p.media},
                      {"state", p.state},
                      {"epoch", p.epoch},

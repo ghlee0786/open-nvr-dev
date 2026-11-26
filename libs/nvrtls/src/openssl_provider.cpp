@@ -38,6 +38,7 @@ struct TlsProvider::Impl {
   bool verify_peer = true;
   bool allow_tls13 = false;
   std::vector<std::string> allowed_node_ids;
+  std::function<void(const std::string&, const std::optional<std::string>&)> on_peer_rejected;
   std::vector<X509Ptr> chain;  // [0] = 끝 인증서
   PkeyPtr key;
   std::vector<X509Ptr> cas;
@@ -46,14 +47,18 @@ struct TlsProvider::Impl {
 
   // 체인 검증의 끝 인증서(depth 0)에서 node_id 가 피어 목록에 있는지 본다. CA 검증 결과(ok)는 그대로 따른다.
   static int verify(int ok, X509_STORE_CTX* store) {
-    if (ok != 1 || X509_STORE_CTX_get_error_depth(store) != 0) return ok;
     auto* ssl = static_cast<SSL*>(X509_STORE_CTX_get_ex_data(store, SSL_get_ex_data_X509_STORE_CTX_idx()));
     auto* self = ssl ? static_cast<Impl*>(SSL_CTX_get_ex_data(SSL_get_SSL_CTX(ssl), providerIndex())) : nullptr;
+    if (ok != 1 && self && self->on_peer_rejected)
+      self->on_peer_rejected(std::string("cert_untrusted: ") + X509_verify_cert_error_string(X509_STORE_CTX_get_error(store)),
+                             std::nullopt);
+    if (ok != 1 || X509_STORE_CTX_get_error_depth(store) != 0) return ok;
     if (!self || self->allowed_node_ids.empty()) return ok;
     const auto id = nodeIdOf(X509_STORE_CTX_get_current_cert(store));
     if (id && std::find(self->allowed_node_ids.begin(), self->allowed_node_ids.end(), *id) !=
                   self->allowed_node_ids.end())
       return 1;
+    if (self->on_peer_rejected) self->on_peer_rejected("not_listed", id);
     X509_STORE_CTX_set_error(store, X509_V_ERR_APPLICATION_VERIFICATION);
     return 0;
   }
@@ -113,6 +118,7 @@ std::shared_ptr<TlsProvider> TlsProvider::create(const TlsConfig& config) {
   impl->allow_tls13 = config.allow_tls13;
   impl->verify_peer = config.verify_peer;
   impl->allowed_node_ids = config.allowed_node_ids;
+  impl->on_peer_rejected = config.on_peer_rejected;
   impl->chain = readCerts(config.cert_pem);
   impl->cas = readCerts(config.ca_pem);
   if (!config.key_pem.empty()) impl->key = readKey(config.key_pem.span());
@@ -152,6 +158,7 @@ TlsSessionInfo TlsProvider::sessionInfo(void* ssl) {
     info.peer_cert_sha256 = certSha256(peer);
     info.peer_node_id = nodeIdOf(peer);
   }
+  if (const long v = SSL_get_verify_result(s); v != X509_V_OK) info.verify_error = X509_verify_cert_error_string(v);
   return info;
 }
 
