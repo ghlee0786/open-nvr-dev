@@ -149,6 +149,8 @@ class ClusterService {
   // 반동기 게이트(db 커밋 훅) — 보안 쓰기면 ack · 보관함을 기다리고, 안 되면 감사 뒤 db::ReplicationPending.
   void replicationGate(int64_t seq, bool security);
   bool holdAtWitness(int64_t seq);
+  // oplog 요청의 &acked=&acked_epoch=(적용한 끝 · 그 항목 epoch). 없으면 빈 값.
+  std::string ackedParam();
   // 이 노드가 Active 가 되면 자기 이름 유지보수 기록을 지운다(promote · applyForce 뒤).
   void clearOwnMaintenance();
   bool canPromote() const;

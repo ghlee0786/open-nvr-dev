@@ -215,8 +215,17 @@ void ClusterService::registerRoutes(api::ApiServer* peer_api) {
       return api::sendError(res, 410, "oplog_truncated", "요청한 위치가 oplog 보존 구간 밖이다 — 스냅숏을 받는다",
                             {{"base_seq", base}});
     // 받는 쪽이 적용한 끝(acked) — after 는 갈라짐 확인으로 하나 앞일 수 있다(리뷰2 M1). 확인 · 기다림은 큰 쪽으로.
-    const int64_t applied =
-        std::max(after, req.has_param("acked") ? std::stoll(req.get_param_value("acked")) : int64_t{0});
+    // acked 는 그 seq 의 내 항목 epoch 가 acked_epoch 와 같을 때만 믿는다 — 갈라진 꼬리를 가진 노드(옛 Active)의 같은 seq
+    // 를 확인으로 치면 보안 쓰기가 거짓 확인으로 끝난다(리뷰2 MINOR 3).
+    int64_t applied = after;
+    if (req.has_param("acked") && req.has_param("acked_epoch")) {
+      const int64_t acked = std::stoll(req.get_param_value("acked"));
+      const int64_t acked_epoch = std::stoll(req.get_param_value("acked_epoch"));
+      if (acked > after) {
+        const auto mine = db_.oplogAfter(acked - 1, 1);
+        if (!mine.empty() && mine[0].seq == acked && mine[0].epoch == acked_epoch) applied = acked;
+      }
+    }
     {
       std::lock_guard lk(mu_);
       for (size_t i = 0; i < cfg_.peers.size() && i < peers_.size(); ++i)
@@ -921,6 +930,14 @@ bool ClusterService::cryptoHealthy() {
   return now - crypto_bad_since_us_ < int64_t{cfg_.crypto_fail_ms} * 1000;
 }
 
+std::string ClusterService::ackedParam() {
+  // 적용한 끝과 그 항목의 epoch — 스냅숏 직후처럼 내 oplog 에 그 항목이 없으면 싣지 않는다(Active 는 after 로 센다).
+  const int64_t last = db_.lastSeq();
+  const auto mine = last > 0 ? db_.oplogAfter(last - 1, 1) : std::vector<db::OplogEntry>{};
+  if (mine.empty() || mine[0].seq != last) return {};
+  return "&acked=" + std::to_string(last) + "&acked_epoch=" + std::to_string(mine[0].epoch);
+}
+
 void ClusterService::replicateFrom(const ClusterConfig::Endpoint& from, int64_t active_seq) {
   const std::string& url = from.url;
   int64_t seq = db_.lastSeq();
@@ -938,7 +955,7 @@ void ClusterService::replicateFrom(const ClusterConfig::Endpoint& from, int64_t 
       const auto reply = peerRequest(cfg_.tls, from.url, from.node_id, "GET",
                                      "/api/v1/cluster/oplog?after=" + std::to_string(after) +
                                          "&limit=" + std::to_string(kOplogPage) +
-                                         "&acked=" + std::to_string(db_.lastSeq()) +
+                                         ackedParam() +
                                          "&wait_ms=" + std::to_string(std::min(cfg_.heartbeat_ms / 2, 1000)),
                                      {}, cfg_.heartbeat_ms, kBulkTimeoutMs);
       if (reply.status == 410) {
