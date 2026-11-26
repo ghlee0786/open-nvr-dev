@@ -547,6 +547,26 @@ TEST_F(AppTest, ScreensInstalledAfterLoginBuildMenu) {
 
 // 펼친 메뉴의 단축키 칸 = 레지스트리의 지금 키(사용자 키 · S15 에서 바꾼 키 포함), 범위 밖 동작은 흐리게 · 키는 그대로,
 // 같은 키를 두 범위가 써서 단축키가 떼어져도 키 글자는 남는다. 아이콘을 정한 항목은 아이콘이 있다.
+// S1-01: 주 창 AppBar 에 로그인한 사용자 "admin ▾" — 메뉴는 세션 잠금 · 로그아웃(키맵 동작 그대로). 로그아웃하면 숨는다.
+TEST_F(AppTest, AppBarShowsLoggedInUser) {
+  AppController app(AppController::Options{});
+  auto* user = app.window()->appBar()->findChild<QToolButton*>(QStringLiteral("userMenuButton"));
+  ASSERT_NE(user, nullptr);
+  EXPECT_TRUE(user->isHidden());  // 로그인 전에는 없다
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.screensInstalled(); }, kWaitMs));
+  EXPECT_FALSE(user->isHidden());
+  EXPECT_EQ(user->text(), QStringLiteral("admin"));
+  const QList<QAction*> items = app.window()->appBar()->userMenu()->actions();
+  ASSERT_NE(app.actions()->action(QStringLiteral("app.lock")), nullptr);
+  ASSERT_NE(app.actions()->action(QStringLiteral("alarm.logout")), nullptr);
+  EXPECT_EQ(items, (QList<QAction*>{app.actions()->action(QStringLiteral("app.lock")),
+                                    app.actions()->action(QStringLiteral("alarm.logout"))}));
+
+  app.session()->logout();
+  EXPECT_TRUE(user->isHidden());
+}
+
 TEST_F(AppTest, MenuBarShowsRegistryKeysAndIcons) {
   AppController app(AppController::Options{});
   app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
