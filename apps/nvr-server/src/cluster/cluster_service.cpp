@@ -376,13 +376,24 @@ bool ClusterService::holdAtWitness(int64_t seq) {
 
 void ClusterService::rewriteHolds() {
   if (!witness_ || !cfg_.hold_open) return;
-  const auto got = witness_->holds(0);
-  int rewritten = 0, skipped = 0;
+  int rewritten = 0, skipped = 0, unreadable = 0;
+  bool unavailable = false;
   const int64_t base = db_.oplogBaseSeq();
+  // 보관함은 쌓이므로 끝까지 페이지로 읽는다(리뷰 F1 — 가장 최근 보안 변경을 놓치지 않게).
+  int64_t after = 0;
+  for (;;) {
+    const auto got = witness_->holds(after, cfg_.hold_page);
+    if (got.status != 200) {
+      unavailable = true;
+      break;
+    }
+    int64_t last = after;
   for (const auto& h : got.holds) {
+    last = std::max(last, h.seq);
     const auto plain = cfg_.hold_open("nvr-hold/" + std::to_string(h.epoch) + "/" + std::to_string(h.seq), h.blob);
     const json entries = plain ? json::parse(plain->begin(), plain->end(), nullptr, false) : json();
     if (!entries.is_array()) {
+      ++unreadable;  // CK 가 다르거나 깨졌다
       nvr::log::json({{"level", "error"}, {"event", "cluster.hold_unreadable"}, {"node", h.node}, {"seq", h.seq}});
       continue;
     }
@@ -407,8 +418,21 @@ void ClusterService::rewriteHolds() {
       }
     }
   }
-  if (rewritten || skipped)
-    nvr::log::json({{"level", "warn"}, {"event", "cluster.holds_rewritten"}, {"rewritten", rewritten}, {"skipped", skipped}});
+    if (static_cast<int>(got.holds.size()) < cfg_.hold_page || last <= after) break;
+    after = last;
+  }
+  const json d = {{"rewritten", rewritten}, {"skipped", skipped}, {"unreadable", unreadable}, {"unavailable", unavailable}};
+  if (rewritten || skipped || unreadable || unavailable)
+    nvr::log::json({{"level", unreadable || unavailable || skipped ? "error" : "warn"}, {"event", "cluster.holds_rewritten"}, {"detail", d}});
+  json warning;
+  if (skipped || unreadable || unavailable) {
+    // 승격은 계속한다 — 다만 잃었을 수 있는 보안 변경을 감사와 상태로 드러낸다(R7.4)
+    warning = d;
+    warning["at_us"] = nvr::nowUs();
+    audit("cluster.holds_incomplete", "failed", "증인 보관함을 다 다시 적지 못했다", d);
+  }
+  std::lock_guard lk(mu_);
+  holds_warning_ = warning;
 }
 
 bool ClusterService::canPromote() const {
@@ -1234,6 +1258,7 @@ json ClusterService::status() const {
   j["can_promote"] = canPromote();
   std::lock_guard lk(mu_);
   j["sync_reason"] = sync_reason_.empty() ? json(nullptr) : json(sync_reason_);
+  j["holds_warning"] = holds_warning_.is_null() ? json(nullptr) : holds_warning_;
   if (maintenance_.is_object()) j["maintenance"] = maintenance_;
   j["fail_count"] = fails_;
   j["replication"] = {{"source", active_url_},

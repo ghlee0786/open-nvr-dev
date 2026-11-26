@@ -67,6 +67,7 @@ struct ClusterConfig {
   // replication_timeout_ms 를 넘기면 504 replication_pending. hold_seal 은 보관함 항목을 CK 로 AEAD 하는 함수(서버 —
   // ConfigSecretBox). 비면 보관함을 쓰지 않는다.
   int ack_wait_ms = 1000, replication_timeout_ms = 2000;
+  int hold_page = 1000;  // 승격 때 증인 보관함을 이만큼씩 끝까지 읽는다
   std::function<std::vector<uint8_t>(std::string_view aad, const std::vector<uint8_t>& plain)> hold_seal;
   // 보관함 항목 열기(승격 때 재기록 — R7.4). 열 수 없으면 nullopt.
   std::function<std::optional<std::vector<uint8_t>>(std::string_view aad, const std::vector<uint8_t>& blob)> hold_open;
@@ -208,7 +209,8 @@ class ClusterService {
   int64_t crypto_bad_since_us_ = 0;
   int64_t repl_lag_ = 0, repl_ok_us_ = 0, snapshots_ = 0;
   std::string repl_error_;
-  std::string sync_reason_;     // syncing 의 이유(schema_behind — R7.4 · R7.8), 아니면 빈 값
+  std::string sync_reason_;
+  nlohmann::json holds_warning_;  // 마지막 재기록이 다 하지 못했다 {rewritten, skipped, unreadable, unavailable, at_us} 또는 null     // syncing 의 이유(schema_behind — R7.4 · R7.8), 아니면 빈 값
   // 롱 폴링(GET /cluster/oplog?wait_ms=) — oplog 가 늘면 깨운다(db 구독).
   std::mutex oplog_mu_;
   std::condition_variable oplog_cv_;
