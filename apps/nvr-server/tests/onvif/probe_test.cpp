@@ -707,11 +707,29 @@ TEST_F(OnvifProbeTest, NtpRouteSetsCameraNtpWithManagePermissionAndAudit) {
   const std::string dt = hik.lastBody("tds:SetSystemDateAndTime");
   EXPECT_NE(dt.find("<tds:DateTimeType>NTP</tds:DateTimeType>"), std::string::npos) << dt;
 
-  // 이름도 받는다(DNS) · 형식이 틀린 주소는 카메라에 보내지 않고 400
+  // 이름도 받는다(DNS) — 반영하는 카메라(dahua 샘플: GetNTP 가 그 이름을 보고)는 200
+  FakeDevice dahua("dahua");
   json named = in;
+  named["port"] = dahua.port();
   named["ntp_server"] = "ntp.example.org";
   EXPECT_EQ(post(admin->first, named).first, 200);
-  EXPECT_NE(hik.lastBody("tds:SetNTP").find("<tt:DNSname>ntp.example.org</tt:DNSname>"), std::string::npos);
+  EXPECT_NE(dahua.lastBody("tds:SetNTP").find("<tt:DNSname>ntp.example.org</tt:DNSname>"), std::string::npos);
+  EXPECT_FALSE(dahua.lastBody("tds:SetSystemDateAndTime").empty());
+
+  // spare 18 — SetNTP 를 Fault 없이 받고 무시하는 카메라(real-66 의 DNS 항목). Set 뒤 GetNTP 로 다시 읽어 다르면
+  // 502 camera_failed{reason:"not_applied"} 이고 시각 방식(SetSystemDateAndTime)은 바꾸지 않는다. 값 끝 줄바꿈은 무시한다.
+  FakeDevice ignoring("hikvision");  // GetNTP 는 언제나 10.0.0.10
+  json ignored = in;
+  ignored["port"] = ignoring.port();
+  ignored["ntp_server"] = "ntp.example.org";
+  auto [ns, nout] = post(admin->first, ignored);
+  EXPECT_EQ(ns, 502) << nout.dump();
+  EXPECT_EQ(nout["error"]["code"], "camera_failed") << nout.dump();
+  EXPECT_EQ(nout["error"]["details"]["reason"], "not_applied") << nout.dump();
+  EXPECT_FALSE(ignoring.lastBody("tds:SetNTP").empty());
+  EXPECT_TRUE(ignoring.lastBody("tds:SetSystemDateAndTime").empty());
+
+  // 형식이 틀린 주소는 카메라에 보내지 않고 400
   for (const char* bad : {"", "10.0.0.10<x>", "a b", "-bad.example"}) {
     json b = in;
     b["ntp_server"] = bad;
@@ -741,7 +759,8 @@ TEST_F(OnvifProbeTest, NtpRouteSetsCameraNtpWithManagePermissionAndAudit) {
   auto rows = audit->list(q);
   std::multiset<std::string> results;
   for (const auto& r : rows) results.insert(r["result"].get<std::string>() + "/" + (r["reason"].is_string() ? r["reason"].get<std::string>() : ""));
-  EXPECT_EQ(results, (std::multiset<std::string>{"ok/", "ok/", "failed/auth", "failed/rejected"})) << rows.dump();
+  EXPECT_EQ(results, (std::multiset<std::string>{"ok/", "ok/", "failed/not_applied", "failed/auth", "failed/rejected"}))
+      << rows.dump();
   api.stop();
 }
 
