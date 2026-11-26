@@ -551,7 +551,7 @@ TEST_F(ClusterTest, ClusterRoutesNeedPeerCertificate) {
   // 노드 간 경로는 노드 간 리스너에만 있다(REST 에는 status · switchover · maintenance 만).
   for (const auto& r : a_.api->routes())
     EXPECT_TRUE(r == "GET /api/v1/cluster/status" || r == "POST /api/v1/cluster/switchover" ||
-                r == "POST /api/v1/cluster/maintenance")
+                r == "POST /api/v1/cluster/maintenance" || r == "GET /api/v1/cluster/conflicts")
         << r;
   auto peer_routes = a_.peer_api->routes();
   EXPECT_NE(std::find(peer_routes.begin(), peer_routes.end(), "GET /api/v1/cluster/oplog"), peer_routes.end());
@@ -1267,6 +1267,38 @@ TEST_F(ClusterTest, IsolatedActiveRejectsWritesWithinLease) {
   wa_->cut = false;
   ASSERT_TRUE(waitFor([&] { return a_.state() == State::Standby && a_.cluster->epoch() == 2; }));
   EXPECT_TRUE(b_.active());
+}
+
+// conflict 대장(PRD R7.4 · H2 C8): 격리된 옛 Active 가 그 사이 쓴 꼬리(새 Active 의 epoch_history 갈래점 뒤 · 옛 epoch)는
+// 돌아와서 POST /cluster/conflicts 로 새 Active 에 올린 **뒤에만** 스냅숏을 받는다. 새 Active 는 repl_conflicts 에
+// pending 으로 남기고(감사 cluster.conflict), GET /cluster/conflicts 로 본다. 다시 따라도 같은 항목은 두 번 올라가지 않는다.
+TEST_F(ClusterTest, DivergedTailGoesToConflictLedger) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitSynced());
+  to_b_->cut = true;
+  wa_->cut = true;
+  a_.db->upsert("cameras", camera("cam-lost", "격리 중 쓴 것"));  // A 는 아직 임대 안 — 옛 epoch 의 꼬리
+  ASSERT_TRUE(waitFor([&] { return b_.active(); }));
+  EXPECT_FALSE(b_.has("cameras", "cam-lost"));
+  to_b_->cut = false;
+  wa_->cut = false;
+  ASSERT_TRUE(waitFor([&] { return a_.state() == State::Standby && a_.cluster->epoch() == 2; }));
+  ASSERT_TRUE(waitFor([&] { return b_.count("repl_conflicts") == 1; }));
+  ASSERT_TRUE(waitFor([&] { return !a_.has("cameras", "cam-lost"); }));  // 올린 뒤 스냅숏을 받았다
+  const auto row = b_.db->query("SELECT * FROM repl_conflicts")[0];
+  EXPECT_EQ(row["origin_node"], "node-a");
+  EXPECT_EQ(row["table"], "cameras");
+  EXPECT_EQ(row["state"], "pending");
+  EXPECT_EQ(row["epoch"], 1);
+  EXPECT_TRUE(b_.audited("cluster.conflict"));
+  // 관리 REST 로 본다
+  const std::string token = login(b_);
+  ASSERT_FALSE(token.empty());
+  auto got = call(b_.port, "GET", "/api/v1/cluster/conflicts", {{"Authorization", "Bearer " + token}});
+  ASSERT_EQ(got.status, 200) << got.body.dump();
+  ASSERT_EQ(got.body.size(), 1u);
+  EXPECT_EQ(got.body[0]["pk"]["id"], "cam-lost");
+  EXPECT_TRUE(holdsFor([&] { return b_.count("repl_conflicts") == 1; }, std::chrono::milliseconds(kHeartbeatMs * 5)));
 }
 
 // 같은 epoch 의 Active 가 둘이면 둘 다 fenced + cluster.split_brain_detected, 증인 CAS 로 다시 하나만 오른다.
