@@ -1,6 +1,6 @@
 #pragma once
 // 자가 진단(PRD R22.2 · 작업 목록 O13): nvr-server --doctor · GET /api/v1/system/doctor · 시동 진단. 지금은 자리만 있다 —
-// 본문은 O13 카드가 채운다(점검 논리는 doctor_checks.h/.cpp). 지금 있는 점검은 원격 데스크톱(D5) 하나다.
+// 점검 논리는 doctor_checks.h/.cpp(R22.2 표 첫 묶음 8개)와 아래 원격 데스크톱(D5). 라우트 · 시동 진단은 다음 묶음.
 #include <cstdint>
 #include <optional>
 #include <string>
