@@ -31,6 +31,16 @@ void installHealth(const ScreenContext& ctx) {
   host->setWorkspacePage(Workspace::Diagnostics, page);
   page->refreshCameras();
   QObject::connect(page, &DiagnosticsPage::intentRequested, host, intent);
+  // 페이지는 앱 동안 하나 — 로그아웃하면 앞 사용자의 진단 결과를 비운다(다음 로그인 뒤 작업 공간에 올 때 다시 받는다)
+  if (session) {
+    QObject::connect(session, &net::SessionManager::stateChanged, page, [page](net::SessionManager::State s) {
+      if (s == net::SessionManager::State::LoggedOut) page->signedOut();
+    });
+    // 진단 작업 공간에 머문 채 다시 로그인하면 workspaceChanged 가 오지 않는다 — 그때는 여기서 다시 받는다
+    QObject::connect(session, &net::SessionManager::loggedIn, page, [page, window] {
+      if (window->workspace() == Workspace::Diagnostics) page->refreshCameras();
+    });
+  }
   // 다른 화면에서 카메라가 바뀌었을 수 있으므로 이 작업 공간에 올 때 목록을 다시 받는다
   QObject::connect(window, &ui::MainWindow::workspaceChanged, page, [page](Workspace w) {
     if (w == Workspace::Diagnostics) page->refreshCameras();

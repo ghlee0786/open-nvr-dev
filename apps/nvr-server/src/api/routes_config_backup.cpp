@@ -209,6 +209,13 @@ void registerConfigBackupRoutes(ApiServer& api, RouteContext& d) {
               const std::string mode = formValue(req, "mode").empty() ? "merge" : formValue(req, "mode");
               if (mode != "merge" && mode != "replace")
                 return sendError(res, 400, "bad_request", "mode 는 merge · replace 다", {{"field", "mode"}});
+              // dry_run: 같은 재인증 · 파일 확인 · R8.4 검사를 거쳐 바뀔 것(changes · counts)만 돌려주고 아무것도 바꾸지 않는다.
+              // 실패 · 거부(시도)는 실제 복원과 같이 감사에 남기고(detail dry_run), 성공은 적용이 아니므로 config.restore 가 아닌
+              // config.restore.preview(ok, counts 만)로 남긴다 — 재인증 뒤 백업을 풀어 계정 · 프로파일 변경을 본 행위의 책임 추적.
+              const std::string dry = formValue(req, "dry_run");
+              if (!dry.empty() && dry != "true" && dry != "false")
+                return sendError(res, 400, "bad_request", "dry_run 은 true · false 다", {{"field", "dry_run"}});
+              const bool dry_run = dry == "true";
               // 재인증 — 잠금 해제와 같은 비밀번호 확인이라 실패가 로그인과 같은 계수에 센다(routes_integrity.cpp 와 같다).
               const auto check = d.auth->unlock(ApiServer::bearerToken(req), formValue(req, "current_password"));
               if (!check) {
@@ -227,11 +234,14 @@ void registerConfigBackupRoutes(ApiServer& api, RouteContext& d) {
               auto auditFailed = [&](const std::string& reason) {
                 uint8_t h[32];
                 const std::string sha = kc_sha256(file.data(), file.size(), h) == KC_OK ? nvr::hexEncode(h) : "";
-                auditConfig(d, req, p, "config.restore", "failed", reason, {{"sha256", sha}, {"mode", mode}});
+                json detail = {{"sha256", sha}, {"mode", mode}};
+                if (dry_run) detail["dry_run"] = true;
+                auditConfig(d, req, p, "config.restore", "failed", reason, detail);
               };
               // 계정 · 프로파일 검사(R8.4)는 복원 트랜잭션 안에서 — 어기면 되돌린다.
               Accounts before, after;
               config_backup::RestoreChecks checks;
+              checks.dry_run = dry_run;
               checks.before = [&](db::Database& db) { before = snapshot(db); };
               std::vector<std::string> reverted;  // 비밀번호 해시가 옛 값으로 돌아간 다른 계정
               checks.after = [&](db::Database& db) {
@@ -245,10 +255,13 @@ void registerConfigBackupRoutes(ApiServer& api, RouteContext& d) {
               } catch (const PolicyViolation& v) {
                 uint8_t h[32];
                 const std::string sha = kc_sha256(file.data(), file.size(), h) == KC_OK ? nvr::hexEncode(h) : "";
-                const json detail = {{"sha256", sha}, {"mode", mode}, {"target", v.target}, {"changes", accountChanges(before, after)}};
+                json detail = {{"sha256", sha}, {"mode", mode}, {"target", v.target}, {"changes", accountChanges(before, after)}};
+                if (dry_run) detail["dry_run"] = true;
                 auditConfig(d, req, p, "config.restore", "denied", v.code, detail);
                 auditConfig(d, req, p, "perm.denied", "denied", v.code, {{"request", req.method + " " + req.path}, {"target", v.target}});
-                return sendError(res, v.status, v.code, v.what(), {{"target", v.target}});
+                json details = {{"target", v.target}};
+                if (dry_run) details["changes"] = detail["changes"];  // 미리보기는 무엇 때문에 막히는지도 보인다
+                return sendError(res, v.status, v.code, v.what(), details);
               } catch (const config_backup::BackupError& e) {
                 auditFailed(e.reason());
                 json details = {{"reason", e.reason()}};
@@ -265,6 +278,22 @@ void registerConfigBackupRoutes(ApiServer& api, RouteContext& d) {
                 nvr::log::json({{"level", "error"}, {"event", "config.restore_failed"}, {"error", e.what()}});
                 auditFailed("internal");
                 return sendError(res, 500, "internal", "설정 복원이 실패했다");
+              }
+              if (dry_run) {
+                // 트랜잭션을 되돌린 뒤(restore 가 돌아온 뒤)에 쓴다 — 비밀값 · 계정 목록 없이 sha256 · mode · counts 만.
+                auditConfig(d, req, p, "config.restore.preview", "ok", {},
+                            {{"sha256", r.sha256}, {"mode", r.mode}, {"counts", r.counts}});
+                return sendJson(res, 200, {{"ok", true},
+                                           {"dry_run", true},
+                                           {"sha256", r.sha256},
+                                           {"mode", r.mode},
+                                           {"source_node", r.source_node},
+                                           {"created_us", r.created_us},
+                                           {"counts", r.counts},
+                                           {"config_file_restored", r.config_file_restored},
+                                           {"changes", accountChanges(before, after)},
+                                           {"password_reset", reverted},
+                                           {"config_local_kept", r.config_local_kept}});
               }
               d.auth->bumpPermEpoch();
               // 비밀번호가 돌아간 계정 · 꺼진 계정의 세션을 끊는다(password-reset · 계정 비활성과 같게).

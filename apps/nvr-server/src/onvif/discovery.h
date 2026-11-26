@@ -50,6 +50,8 @@ struct DiscoveryOptions {
   std::vector<std::string> targets;
   // 루프백 카메라(시뮬레이터 · 시험 카메라)를 카메라 대역 검사 없이 받는다(onvif/camera_scope.h, 개발 판 시험용).
   bool allow_loopback = false;
+  // 비지 않으면 이 IPv4(서버 NIC 주소 — S8-03 검색 위치)로 묶고 멀티캐스트도 이 인터페이스로 보낸다.
+  std::string interface_ipv4;
 };
 // 설정 파일의 "onvif" 값(없으면 null)에서 discovery 를 읽는다. 형식이 틀리거나, 설치판(ed)에서 onvif.discovery 를
 // 쓰면 std::runtime_error — 멀티캐스트를 끄는 것은 실제 LAN 카메라와 섞이지 않게 하려는 개발 · 시험용이다.

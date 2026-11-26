@@ -81,6 +81,7 @@ class StorageManager;
 namespace nvr::server::api {
 
 class SseHub;
+class AlarmStore;
 class WebhookSender;
 
 // 형 이름을 모두 한정해 적는다 — 멤버 이름(clock · cluster …)이 이름공간 이름과 같아 GCC 가 "changes meaning" 으로
@@ -113,10 +114,14 @@ struct RouteContext {
     std::string content_type = "image/jpeg";
   };
   std::function<std::optional<EventSnapshot>(const nvr::dto::Event&)> event_snapshots;
+  // 그 사용자의 열린 영상 스트림(MediaServer::userStreams — api 는 media 를 링크하지 않아 함수로 받는다). 없으면 빈 목록.
+  std::function<nlohmann::json(const std::string& user_id)> user_streams;
   nvr::server::record::Recorder* recorder = nullptr;
   nvr::server::record::StorageManager* storage = nullptr;
   nvr::tls::CertStore* certs = nullptr;
   nvr::server::api::SseHub* sse = nullptr;
+  // 알람 저장소(S16) — 없으면 GET /alarms 는 빈 목록 · 처리는 404
+  nvr::server::api::AlarmStore* alarms = nullptr;
   nvr::server::clock::ClockMonitor* clock = nullptr;
   nvr::integrity::IntegrityService* integrity = nullptr;
   // 시동 · 하루 1회 · 관리자 요청 무결성 상태(routes_integrity.cpp). nullptr 이면 무결성 라우트가 404 다.

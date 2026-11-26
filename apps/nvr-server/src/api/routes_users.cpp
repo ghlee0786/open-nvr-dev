@@ -58,6 +58,36 @@ json userOut(const RouteContext& d, const dto::User& u) {
 }
 
 // 그룹 구성원 가운데 볼 수 있는 카메라만 남긴다(PRD R8.3 — 트리도 권한으로 거른다).
+// 볼 수 있는 사람 변화(S11-04 · S11-05 access-preview): 사용 중인 사용자마다 지금과 가정한 배치에서 카메라를 볼 수 있는가(실효 권한 ≠ 0).
+// 카메라 가운데 하나라도 못 보게 되면 lose, 하나라도 새로 보게 되면 gain, 지금 볼 수 있고 바뀐 것이 없으면 same.
+// 수(lose_count · gain_count · same)는 언제나, 이름 · id 목록은 부르는 사람이 user.manage 또는 role.manage 일 때만 싣는다 —
+// 같은 정보를 내는 GET /users/{id}/effective 와 같은 권한(R8.4 직무 분리 · 사용자 열거 방지). 아니면 빈 목록 · names_hidden.
+json accessPreview(const RouteContext& d, const auth::Principal& caller, const std::vector<std::string>& cameras,
+                   const auth::PermissionEvaluator::Placement& w) {
+  json lose = json::array(), gain = json::array();
+  int same = 0;
+  for (const auto& u : db::UserRepo(*d.db).list()) {
+    const auto p = d.auth->principalFor(u.id);
+    if (!p) continue;  // 비활성 · 없는 사용자는 볼 수 없다
+    bool lost = false, gained = false, sees = false;
+    for (const auto& cam : cameras) {
+      const bool before = d.perms->cameraPerms(*p, cam) != 0, after = d.perms->cameraPermsIf(*p, cam, w) != 0;
+      lost |= before && !after;
+      gained |= !before && after;
+      sees |= before;
+    }
+    const json who = {{"user", u.display_name.empty() ? u.username : u.display_name}, {"user_id", u.id}};
+    if (lost) lose.push_back(who);
+    if (gained) gain.push_back(who);
+    if (!lost && !gained && sees) ++same;
+  }
+  const bool names = d.perms->hasGlobal(caller, "user.manage") || d.perms->hasGlobal(caller, "role.manage");
+  json out = {{"lose_count", lose.size()}, {"gain_count", gain.size()}, {"same", same}, {"names_hidden", !names}};
+  out["lose"] = names ? lose : json::array();
+  out["gain"] = names ? gain : json::array();
+  return out;
+}
+
 dto::Group visibleGroup(const RouteContext& d, const auth::Principal& p, dto::Group g) {
   std::erase_if(g.members, [&](const std::string& cam) { return d.perms->cameraPerms(p, cam) == 0; });
   return g;
@@ -256,6 +286,8 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
   // 부모가 있어야 하고, 자기 하위를 부모로 삼아 순환을 만들면 안 된다.
   auto checkRegion = [&d](const dto::Region& r) -> std::optional<std::string> {
     if (r.name.empty()) return "name 이 필요하다";
+    static const std::vector<std::string> kTypes = {"site", "building", "floor", "zone", "room"};
+    if (!r.type.empty() && !contains(kTypes, r.type)) return "type 은 site · building · floor · zone · room 중 하나다";
     if (r.parent_id.empty()) return std::nullopt;
     db::RegionRepo repo(*d.db);
     if (!repo.get(r.parent_id)) return "parent_id 지역이 없다";
@@ -290,8 +322,41 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
               else
                 repo.put(r);
               record(d, req, p, moved ? "region.move" : "region.update", r.id, {},
-                     {{"name", r.name}, {"parent_id", {old->parent_id, r.parent_id}}});
+                     {{"name", r.name}, {"type", r.type}, {"parent_id", {old->parent_id, r.parent_id}}});
               sendJson(res, 200, r);
+            });
+
+  // 지역을 지우면(안의 지역 · 카메라는 상위로) 볼 수 있는 사람이 어떻게 바뀌나(S11-05) — 하위 전체의 카메라.
+  api.route("GET", "/api/v1/regions/:id/access-preview", "region.manage",
+            [&d](const Request& req, Response& res, const auth::Principal& p) {
+              db::RegionRepo repo(*d.db);
+              const auto id = req.path_params.at("id");
+              if (!repo.get(id)) return sendError(res, 404, "not_found", "지역이 없다");
+              std::vector<std::string> cams;
+              for (const auto& r : repo.descendants(id))
+                for (const auto& c : d.db->query("SELECT id FROM cameras WHERE region_id=?", {r}))
+                  cams.push_back(c["id"].get<std::string>());
+              auto out = accessPreview(d, p, cams, {std::nullopt, id});
+              out["region_id"] = id;
+              out["cameras"] = cams.size();
+              sendJson(res, 200, out);
+            });
+
+  // 카메라를 다른 지역(region_id, 빈 값 = 지역 없음)으로 옮기면 볼 수 있는 사람이 어떻게 바뀌나(S11-04).
+  api.route("GET", "/api/v1/cameras/:id/access-preview", "camera.manage",
+            [&d](const Request& req, Response& res, const auth::Principal& p) {
+              const auto id = req.path_params.at("id");
+              if (d.db->query("SELECT 1 AS x FROM cameras WHERE id=?", {id}).empty())
+                return sendError(res, 404, "not_found", "카메라가 없다");
+              if (!req.has_param("region_id"))
+                return sendError(res, 400, "bad_request", "region_id 가 필요하다", {{"field", "region_id"}});
+              const auto dest = req.get_param_value("region_id");
+              if (!dest.empty() && !db::RegionRepo(*d.db).get(dest))
+                return sendError(res, 400, "bad_request", "region_id 지역이 없다", {{"field", "region_id"}});
+              auto out = accessPreview(d, p, {id}, {dest, {}});
+              out["camera_id"] = id;
+              out["region_id"] = dest;
+              sendJson(res, 200, out);
             });
 
   api.route("DELETE", "/api/v1/regions/:id", "region.manage",
@@ -325,15 +390,30 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
     sendJson(res, 200, visibleGroup(d, p, std::move(*g)));
   });
 
+  // 중첩은 1단계(S11-02 · R8.3): 상위는 있는 최상위 그룹이어야 하고, 하위 그룹이 있는 그룹은 남의 하위가 될 수 없다(자기 자신도 안 됨).
+  auto checkGroup = [&d](const dto::Group& g) -> std::optional<std::string> {
+    if (g.name.empty()) return "name 이 필요하다";
+    if (g.parent_id.empty()) return std::nullopt;
+    if (g.parent_id == g.id) return "자기 자신을 상위 그룹으로 둘 수 없다";
+    db::GroupRepo repo(*d.db);
+    const auto parent = repo.get(g.parent_id);
+    if (!parent) return "parent_id 그룹이 없다";
+    if (!parent->parent_id.empty()) return "그룹 중첩은 1단계까지다(상위 그룹이 이미 하위 그룹이다)";
+    if (!d.db->query("SELECT 1 AS x FROM \"groups\" WHERE parent_id=? LIMIT 1", {g.id}).empty())
+      return "그룹 중첩은 1단계까지다(하위 그룹이 있는 그룹)";
+    return std::nullopt;
+  };
+
   api.route("POST", "/api/v1/groups", "group.manage",
-            [&d](const Request& req, Response& res, const auth::Principal& p) {
+            [&d, checkGroup](const Request& req, Response& res, const auth::Principal& p) {
               auto j = body(req);
               auto g = j.get<dto::Group>();
               if (g.id.empty()) g.id = newId();
-              if (g.name.empty()) return sendError(res, 400, "bad_request", "name 이 필요하다");
               db::GroupRepo repo(*d.db);
               if (repo.get(g.id)) return sendError(res, 409, "conflict", "이미 있는 그룹 id 다");
-              d.db->transaction([&](db::Database&) {
+              if (auto e = checkGroup(g)) return sendError(res, 400, "bad_request", *e);
+              // 하위 그룹으로 만들면 상위 그룹 규칙이 이 구성원에도 닿는다.
+              permWrite(d, d.auth->activeUsers(), [&] {
                 repo.put(g);
                 repo.setMembers(g.id, g.members);
               });
@@ -342,14 +422,14 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
             });
 
   api.route("PUT", "/api/v1/groups/:id", "group.manage",
-            [&d](const Request& req, Response& res, const auth::Principal& p) {
+            [&d, checkGroup](const Request& req, Response& res, const auth::Principal& p) {
               db::GroupRepo repo(*d.db);
               auto old = repo.get(req.path_params.at("id"));
               if (!old) return sendError(res, 404, "not_found", "그룹이 없다");
               auto j = body(req);
               auto g = merged(*old, j);
               g.id = old->id;
-              if (g.name.empty()) return sendError(res, 400, "bad_request", "name 이 필요하다");
+              if (auto e = checkGroup(g)) return sendError(res, 400, "bad_request", *e);
               permWrite(d, d.auth->activeUsers(), [&] {
                 repo.put(g);
                 if (j.contains("members")) repo.setMembers(g.id, g.members);
@@ -363,6 +443,9 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
               db::GroupRepo repo(*d.db);
               auto id = req.path_params.at("id");
               if (!repo.get(id)) return sendError(res, 404, "not_found", "그룹이 없다");
+              // 하위 그룹이 고아가 되지 않도록 — 먼저 하위 그룹을 최상위로 옮긴다(클라이언트 S11 이 그렇게 보낸다).
+              if (!d.db->query("SELECT 1 AS x FROM \"groups\" WHERE parent_id=? LIMIT 1", {id}).empty())
+                return sendError(res, 409, "conflict", "하위 그룹이 있는 그룹은 지울 수 없다");
               permWrite(d, d.auth->activeUsers(), [&] { repo.remove(id); });
               auditWrite(d, p, req, "group.delete", id);
               ok(res);
@@ -409,6 +492,35 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
                        {id, nvr::nowUs()}))
                 out.push_back(r);
               sendJson(res, 200, {{"user_id", id}, {"sessions", out}});
+            });
+
+  // 그 사용자의 열린 영상 스트림(S12-07) — {user_id, streams:[{session_id, stream_id, kind, cameras}]}. 세션 키는 내보내지 않는다.
+  api.route("GET", "/api/v1/users/:id/media-streams", "user.manage",
+            [&d](const Request& req, Response& res, const auth::Principal&) {
+              const std::string id = req.path_params.at("id");
+              if (!db::UserRepo(*d.db).get(id)) return sendError(res, 404, "not_found", "사용자가 없다");
+              json out = json::array();
+              if (d.user_streams)
+                for (auto s : d.user_streams(id)) {
+                  const auto sid = d.db->query("SELECT session_id FROM sessions WHERE token_hash=?", {s["token_hash"]});
+                  s.erase("token_hash");
+                  s["session_id"] = sid.empty() ? json() : sid[0]["session_id"];
+                  out.push_back(std::move(s));
+                }
+              sendJson(res, 200, {{"user_id", id}, {"streams", out}});
+            });
+
+  // 세션 강제 종료(S12) — 사유 필수. 그 세션의 REST · SSE · Media 가 끊긴다(Media 는 ERROR{revoked}). 감사 session.revoke.
+  api.route("POST", "/api/v1/users/:id/sessions/:sid/end", "user.manage",
+            [&d](const Request& req, Response& res, const auth::Principal& p) {
+              const std::string id = req.path_params.at("id"), sid = req.path_params.at("sid");
+              const auto reason = body(req).value("reason", "");
+              if (reason.empty()) return sendError(res, 400, "bad_request", "reason 이 필요하다", {{"field", "reason"}});
+              if (d.db->query("SELECT 1 FROM sessions WHERE session_id=? AND user_id=? AND revoked_us IS NULL", {sid, id}).empty())
+                return sendError(res, 404, "not_found", "그 사용자의 열린 세션이 없다");
+              d.auth->endSession(sid, "revoked");
+              record(d, req, p, "session.revoke", sid, reason, {{"user_id", id}});
+              ok(res);
             });
 
   auto checkUser = [&d](const dto::User& u) -> std::optional<std::string> {

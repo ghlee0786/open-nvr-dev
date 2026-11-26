@@ -894,6 +894,38 @@ TEST_F(EventSearchPageTest, SavedFilterChipSearches) {
   EXPECT_EQ(http_.requests("GET", "/api/v1/events").last().query.queryItemValue("cameras"), QStringLiteral("b"));
 }
 
+// 로그아웃(직무 분리) — 앞 사용자의 결과 · 선택 · 상세 · 저장한 필터 칩 · 카메라 트리가 다음 사용자에게 남지 않는다.
+TEST_F(EventSearchPageTest, SignedOutClearsPreviousUser) {
+  http_.route("GET", "/api/v1/me/layout", [](const auto&) { return Response::json(200, savedLayout()); });
+  page_->refreshCameras();
+  ASSERT_TRUE(waitFor([&] { return page_->savedFilters().size() == 3; }));
+  todOff();
+  searchAndWait();
+  ASSERT_EQ(page_->table()->model()->rowCount(), 3);
+  ASSERT_EQ(find<QLabel>("S6-10-camera")->text(), QStringLiteral("정문"));  // 첫 줄이 골라져 상세가 보인다
+
+  page_->signedOut();
+  EXPECT_EQ(page_->table()->model()->rowCount(), 0);
+  EXPECT_EQ(page_->cards()->model()->rowCount(), 0);
+  EXPECT_TRUE(page_->events().isEmpty());
+  EXPECT_TRUE(page_->nextCursor().isEmpty());
+  EXPECT_TRUE(page_->selectedEvents().isEmpty());
+  EXPECT_EQ(phase(), QStringLiteral("idle"));
+  EXPECT_EQ(page_->resultState()->state(), SState::Empty);
+  EXPECT_FALSE(find("S6-10-empty")->isHidden());  // 상세 = "결과에서 이벤트를 고르세요"
+  EXPECT_TRUE(page_->savedFilters().isEmpty());
+  EXPECT_TRUE(page_->pickedSaved().isEmpty());
+  for (const char* id : {"S6-01-night", "S6-01-unack", "S6-01-fail"}) EXPECT_EQ(find(QString::fromLatin1(id)), nullptr) << id;
+  EXPECT_EQ(page_->cameraTree()->topLevelItemCount(), 0);
+  EXPECT_FALSE(page_->hasSnapshot(QStringLiteral("e1")));
+  // 앞 결과의 카메라 이름 · 이벤트 글이 어느 라벨 · 속성에도 없다
+  for (QLabel* l : page_->findChildren<QLabel*>())
+    for (const char* old : {"정문", "로비", "AL-7", "ingest", "14:00:00"}) {
+      EXPECT_FALSE(l->text().contains(QString::fromUtf8(old))) << l->objectName().toStdString() << " " << old;
+      EXPECT_FALSE(l->property("plainText").toString().contains(QString::fromUtf8(old))) << old;
+    }
+}
+
 // S6-06 [필터 저장]: 공용 계정 레이아웃 모델로 저장한다 — 화면이 따로 PUT 하지 않고(판 번호 · 다른 저장과 엇갈리지 않게),
 // 모델이 saved_filters 를 들고 있으면 칩이 바로 바뀐다. 모델이 없으면 전처럼 비활성.
 TEST_F(EventSearchPageTest, SaveFilterGoesThroughLayoutModel) {

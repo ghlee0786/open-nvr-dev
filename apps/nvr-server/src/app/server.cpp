@@ -15,6 +15,7 @@
 
 #include "api/api_server.h"
 #include "api/core_routes.h"
+#include "api/alarms.h"
 #include "api/rule_engine.h"
 #include "api/sse_hub.h"
 #include "app/crypto_recovery.h"
@@ -365,8 +366,14 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     return c && c->isActive();
   });
   rules.setWebhooks(&webhooks);
-  events.setInsertListener([&sse, &rules](const nvr::dto::Event& ev) {
+  api::AlarmStore alarms(*db);  // S16 — 규칙 계약(S19) 전까지의 기본 규칙(severity ≥ 2 · 60초 묶음)
+  // 알람 생성은 작업 큐로 — 이벤트를 저장한 스레드(수집 · PullPoint · 녹화)를 nvr.db 쓰기로 막지 않는다
+  api::AlarmQueue alarm_queue(alarms, [&sse](const json& a) {
+    sse.publish("alarm", a, {a["camera_id"].get<std::string>(), std::nullopt, std::nullopt});
+  });
+  events.setInsertListener([&sse, &rules, &alarm_queue](const nvr::dto::Event& ev) {
     sse.publishEvent(ev);
+    alarm_queue.push(ev);
     rules.push(ev);  // 넣기만 한다 — 평가는 엔진 작업 스레드
   });
   struct EventFeedGuard {
@@ -497,6 +504,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   };
   routes.clock = &clock;
   routes.sse = &sse;
+  routes.alarms = &alarms;
   routes.netfilter = &netfilter;
   routes.certs = &certs;
   routes.node_id = node_id;
@@ -537,7 +545,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
       [&cluster](const std::string& cam, int64_t max_age_us) { return cluster.peerCameraSessions(cam, max_age_us); });
   sessions.setAudit(&audit);
   ingest::retireRecordAudio(*db, &audit);
-  // 진단 화면의 서버 내부 지연(R18.4) — Media 는 아래에서 만들어 routes.media 에 건다.
+  // 진단 화면의 서버 내부 지연(R18.4) — Media 는 아래에서 만들어 routes.media 에 건다. 마지막 녹화 조각은 색인에서(S10).
   ingest::registerRoutes(
       api, sessions,
       [&routes](const std::string& id) {
@@ -545,7 +553,8 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
       },
       [&routes](const std::string& id) {
         return routes.media ? media::liveStartJson(routes.media->liveStart(id)) : nlohmann::json(nullptr);
-      });
+      },
+      index.get());
   routes.sessions = &sessions;
   routes.onvif = &onvif;
 
@@ -615,6 +624,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   media_deps.audit = &audit;
   media_deps.token_reject_reason = [&auth](const std::string& token_hash) { return auth.tokenRejectReason(token_hash); };
   media::MediaServer media(media_deps);
+  routes.user_streams = [&media](const std::string& user_id) { return media.userStreams(user_id); };  // S12-07
   routes.media = &media;
   media::registerEndpointRoutes(api, perms, tickets,
                                 {media_url, node_id, routes.media_url_for, [&auth] { return auth.permEpoch(); }});

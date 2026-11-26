@@ -242,6 +242,37 @@ TEST_F(ApiTest, UserListCarriesLoginLockAndOpenSessions) {
   EXPECT_TRUE(db_->query("SELECT 1 FROM user_lockout WHERE user_id=?", {kim_id}).empty());
 }
 
+// S12 세션 강제 종료(사유 필수 · 감사 session.revoke) — 끊긴 세션의 토큰은 401. 다른 사용자의 세션 id 는 404.
+// 열린 영상 스트림 목록(media-streams)은 Media 가 없는 이 구성에서 빈 목록 · 세션 키 없음.
+TEST_F(ApiTest, ManagerEndsUserSessionWithReasonAndAudit) {
+  const std::string kim_token = userWithRoles("kim2", {"role-monitor"});
+  ASSERT_FALSE(kim_token.empty());
+  std::string kim_id;
+  for (const auto& u : call("GET", "/api/v1/users", admin_).body)
+    if (u.value("username", "") == "kim2") kim_id = u["id"];
+  ASSERT_FALSE(kim_id.empty());
+  const auto ss = call("GET", "/api/v1/users/" + kim_id + "/sessions", admin_).body["sessions"];
+  ASSERT_EQ(ss.size(), 1u);
+  const std::string sid = ss[0]["session_id"];
+
+  EXPECT_EQ(call("POST", "/api/v1/users/" + kim_id + "/sessions/" + sid + "/end", admin_, json::object()).status, 400);
+  EXPECT_EQ(call("POST", "/api/v1/users/" + kim_id + "/sessions/" + sid + "/end", kim_token, {{"reason", "x"}}).status, 403);
+  EXPECT_EQ(call("POST", "/api/v1/users/" + kim_id + "/sessions/no-such/end", admin_, {{"reason", "x"}}).status, 404);
+  const auto ms = call("GET", "/api/v1/users/" + kim_id + "/media-streams", admin_);
+  ASSERT_EQ(ms.status, 200) << ms.body.dump();
+  EXPECT_TRUE(ms.body["streams"].is_array());
+
+  ASSERT_EQ(call("POST", "/api/v1/users/" + kim_id + "/sessions/" + sid + "/end", admin_, {{"reason", "자리 비움 확인"}}).status, 200);
+  EXPECT_EQ(call("GET", "/api/v1/me", kim_token).status, 401);
+  EXPECT_TRUE(call("GET", "/api/v1/users/" + kim_id + "/sessions", admin_).body["sessions"].empty());
+  const auto rows = audit_->list(0, 0, "admin", "session.revoke", 10);
+  ASSERT_EQ(rows.size(), 1u);
+  EXPECT_EQ(rows[0]["target"], sid);
+  EXPECT_NE(rows[0].dump().find("자리 비움 확인"), std::string::npos);
+  // 이미 끝난 세션은 404
+  EXPECT_EQ(call("POST", "/api/v1/users/" + kim_id + "/sessions/" + sid + "/end", admin_, {{"reason", "x"}}).status, 404);
+}
+
 // 없는 계정 · 틀린 비밀번호 · 잠김 · 비활성 · 관리 단말 IP 거부 · 업무 단말 IP 거부의 응답 본문이 바이트 단위로 같고,
 // 진짜 사유는 감사 auth.login 의 reason 에만 남는다(34장 2.5.2 · TTA #7).
 TEST_F(ApiTest, LoginFailuresAreIndistinguishable) {
@@ -1153,6 +1184,113 @@ TEST_F(ApiTest, WriteGuardRejectsWritesWith503) {
 
   active = true;
   EXPECT_EQ(call("POST", "/api/v1/regions", admin_, {{"name", "본관동"}}).status, 201);
+}
+
+// S11: 지역 유형(정해진 다섯 값 · 빈 값) · 그룹 중첩 1단계(없는 상위 · 자기 자신 · 하위의 하위 · 하위 있는 그룹을 하위로 → 400,
+// 하위 있는 그룹 삭제 → 409, 최상위로 옮긴 뒤 삭제 200). 하위 그룹으로 옮기면 상위 그룹 규칙이 그 구성원에 닿는다.
+TEST_F(ApiTest, RegionTypeAndOneLevelGroupNesting) {
+  auto a = call("POST", "/api/v1/regions", admin_, {{"name", "본관"}, {"type", "building"}});
+  ASSERT_EQ(a.status, 201) << a.body.dump();
+  const std::string a_id = a.body["id"];
+  EXPECT_EQ(call("GET", "/api/v1/regions/" + a_id, admin_).body["type"], "building");
+  EXPECT_EQ(call("POST", "/api/v1/regions", admin_, {{"name", "x"}, {"type", "planet"}}).status, 400);
+  EXPECT_EQ(call("PUT", "/api/v1/regions/" + a_id, admin_, {{"type", "floor"}}).body["type"], "floor");
+  EXPECT_EQ(call("PUT", "/api/v1/regions/" + a_id, admin_, {{"type", ""}}).body["type"], "");
+
+  const std::string cam = createCamera("cam_grp", a_id);
+  const std::string top = call("POST", "/api/v1/groups", admin_, {{"name", "상위"}}).body["id"];
+  const std::string mid = call("POST", "/api/v1/groups", admin_, {{"name", "하위"}, {"parent_id", top}}).body["id"];
+  ASSERT_FALSE(mid.empty());
+  EXPECT_EQ(call("GET", "/api/v1/groups/" + mid, admin_).body["parent_id"], top);
+  EXPECT_EQ(call("POST", "/api/v1/groups", admin_, {{"name", "n"}, {"parent_id", "no-such"}}).status, 400);
+  EXPECT_EQ(call("POST", "/api/v1/groups", admin_, {{"name", "n"}, {"parent_id", mid}}).status, 400);  // 둘째 단계
+  EXPECT_EQ(call("PUT", "/api/v1/groups/" + top, admin_, {{"parent_id", top}}).status, 400);           // 자기 자신
+  const std::string other = call("POST", "/api/v1/groups", admin_, {{"name", "다른"}}).body["id"];
+  EXPECT_EQ(call("PUT", "/api/v1/groups/" + top, admin_, {{"parent_id", other}}).status, 400);  // 하위가 있는 그룹
+  EXPECT_EQ(call("DELETE", "/api/v1/groups/" + top, admin_).status, 409);
+
+  // 상위 그룹 규칙 → 하위 그룹 구성원
+  ASSERT_EQ(call("PUT", "/api/v1/groups/" + mid + "/members", admin_, json::array({cam})).status, 200);
+  const auto role = call("POST", "/api/v1/roles", admin_,
+                         {{"name", "그룹 보기"},
+                          {"camera_rules", {{{"scope", "group"}, {"target", top}, {"allow", perm::LIVE}, {"deny", 0}}}}});
+  ASSERT_EQ(role.status, 201) << role.body.dump();
+  const std::string viewer = userWithRoles("grpview", {role.body["id"].get<std::string>()});
+  ASSERT_FALSE(viewer.empty());
+  EXPECT_EQ(call("GET", "/api/v1/cameras/" + cam, viewer).status, 200);
+  // 최상위로 옮기면 닿지 않는다 · 그 뒤 상위 그룹 삭제 가능
+  ASSERT_EQ(call("PUT", "/api/v1/groups/" + mid, admin_, {{"parent_id", ""}}).status, 200);
+  EXPECT_EQ(call("GET", "/api/v1/groups/" + mid, admin_).body["parent_id"], "");
+  EXPECT_NE(call("GET", "/api/v1/cameras/" + cam, viewer).status, 200);
+  EXPECT_EQ(call("DELETE", "/api/v1/groups/" + top, admin_).status, 200);
+}
+
+// S11-04 · S11-05 access-preview: 카메라를 옮기거나 지역을 지우면 볼 수 있는 사람이 어떻게 바뀌나 — lose · gain · same.
+// 권한은 camera.manage · region.manage, 잘못된 대상은 400 · 404. 미리보기는 아무것도 바꾸지 않는다.
+TEST_F(ApiTest, AccessPreviewForCameraMoveAndRegionDelete) {
+  const std::string ra = call("POST", "/api/v1/regions", admin_, {{"name", "가동"}}).body["id"];
+  const std::string rb = call("POST", "/api/v1/regions", admin_, {{"name", "나동"}}).body["id"];
+  const std::string cam = createCamera("cam_pv", ra);
+  auto roleFor = [&](const std::string& region) {
+    const auto r = call("POST", "/api/v1/roles", admin_,
+                        {{"name", "보기 " + region},
+                         {"camera_rules", {{{"scope", "region"}, {"target", region}, {"allow", perm::LIVE}, {"deny", 0}}}}});
+    EXPECT_EQ(r.status, 201) << r.body.dump();
+    return r.body.value("id", "");
+  };
+  const std::string va = userWithRoles("pv_a", {roleFor(ra)});
+  ASSERT_FALSE(userWithRoles("pv_b", {roleFor(rb)}).empty());
+  auto names = [](const json& a) {
+    std::vector<std::string> out;
+    for (const auto& p : a) out.push_back(p["user"]);
+    return out;
+  };
+  using V = std::vector<std::string>;
+
+  const auto mv = call("GET", "/api/v1/cameras/" + cam + "/access-preview?region_id=" + rb, admin_);
+  ASSERT_EQ(mv.status, 200) << mv.body.dump();
+  EXPECT_EQ(names(mv.body["lose"]), V{"pv_a"});
+  EXPECT_EQ(names(mv.body["gain"]), V{"pv_b"});
+  EXPECT_GE(mv.body["same"].get<int>(), 1);  // 전체를 보는 관리자
+  EXPECT_FALSE(mv.body["lose"][0]["user_id"].get<std::string>().empty());
+  EXPECT_EQ(call("GET", "/api/v1/cameras/" + cam, admin_).body["region_id"], ra);  // 바뀌지 않음
+
+  const auto none = call("GET", "/api/v1/cameras/" + cam + "/access-preview?region_id=", admin_);
+  ASSERT_EQ(none.status, 200);
+  EXPECT_EQ(names(none.body["lose"]), V{"pv_a"});
+  EXPECT_TRUE(none.body["gain"].empty());
+  EXPECT_EQ(call("GET", "/api/v1/cameras/" + cam + "/access-preview", admin_).status, 400);
+  EXPECT_EQ(call("GET", "/api/v1/cameras/" + cam + "/access-preview?region_id=no-such", admin_).status, 400);
+  EXPECT_EQ(call("GET", "/api/v1/cameras/no-such/access-preview?region_id=" + rb, admin_).status, 404);
+  EXPECT_EQ(call("GET", "/api/v1/cameras/" + cam + "/access-preview?region_id=" + rb, va).status, 403);
+
+  const auto del = call("GET", "/api/v1/regions/" + ra + "/access-preview", admin_);
+  ASSERT_EQ(del.status, 200) << del.body.dump();
+  EXPECT_EQ(names(del.body["lose"]), V{"pv_a"});
+  EXPECT_TRUE(del.body["gain"].empty());
+  EXPECT_EQ(del.body["cameras"], 1);
+  EXPECT_EQ(call("GET", "/api/v1/regions/no-such/access-preview", admin_).status, 404);
+  EXPECT_EQ(call("GET", "/api/v1/regions/" + ra + "/access-preview", va).status, 403);
+  EXPECT_EQ(mv.body["lose_count"], 1);
+  EXPECT_EQ(mv.body["gain_count"], 1);
+  EXPECT_EQ(mv.body["names_hidden"], false);
+
+  // camera.manage · region.manage 만 있는 사람: 수는 같고 이름 · id 는 없다(사용자 열거 방지 — effective 와 같은 권한)
+  const auto mgr = call("POST", "/api/v1/roles", admin_,
+                        {{"name", "배치 담당"}, {"global", {"camera.manage", "region.manage"}}, {"camera_rules", json::array()}});
+  ASSERT_EQ(mgr.status, 201) << mgr.body.dump();
+  const std::string placer = userWithRoles("pv_placer", {mgr.body["id"].get<std::string>()});
+  ASSERT_FALSE(placer.empty());
+  for (const std::string path : {"/api/v1/cameras/" + cam + "/access-preview?region_id=" + rb, "/api/v1/regions/" + ra + "/access-preview"}) {
+    const auto h = call("GET", path, placer);
+    ASSERT_EQ(h.status, 200) << path << " " << h.body.dump();
+    EXPECT_EQ(h.body["names_hidden"], true);
+    EXPECT_TRUE(h.body["lose"].empty());
+    EXPECT_TRUE(h.body["gain"].empty());
+    EXPECT_EQ(h.body["lose_count"], 1);
+    EXPECT_EQ(h.body.dump().find("pv_a"), std::string::npos);
+  }
+  EXPECT_EQ(call("GET", "/api/v1/cameras/" + cam + "/access-preview?region_id=" + rb, placer).body["gain_count"], 1);
 }
 
 TEST_F(ApiTest, RegionsGroupsUsersRolesCrud) {

@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <deque>
+#include <future>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -1033,6 +1034,22 @@ void MediaServer::stop() {
   });
   impl_->thread.join();
   impl_->listening = false;
+}
+
+json MediaServer::userStreams(const std::string& user_id) {
+  auto done = std::make_shared<std::promise<json>>();
+  auto fut = done->get_future();
+  asio::post(impl_->io, [this, user_id, done] {
+    json out = json::array();
+    for (const auto& s : impl_->revocation.streamsOf(user_id))
+      out.push_back({{"token_hash", s.token_hash},
+                     {"stream_id", s.stream_id},
+                     {"kind", s.kind == StreamKind::live ? "live" : "playback"},
+                     {"cameras", s.cameras}});
+    done->set_value(std::move(out));
+  });
+  if (fut.wait_for(std::chrono::seconds(2)) != std::future_status::ready) return json::array();
+  return fut.get();
 }
 
 bool MediaServer::selfTest(std::string* detail) const {

@@ -341,6 +341,16 @@ QString LiveScreen::cameraName(const QString& camera) const {
   return it != names_.end() && !it->second.isEmpty() ? it->second : camera;
 }
 
+void LiveScreen::signedOut() {
+  // 레이아웃(탭 · 칸)은 사용자별 서버 판이라 여기서 바꾸지 않는다(바꾸면 서버에 올라간다)
+  events_->clear();
+  if (memo_) memo_->close();  // 어두운 막은 창이 지워질 때 함께 걷힌다
+  for (ui::kit::Toast* t : page_->findChildren<ui::kit::Toast*>(Qt::FindDirectChildrenOnly)) t->dismiss();
+  ptz_->setCamera({}, {});
+  names_.clear();
+  recording_.clear();
+}
+
 void LiveScreen::openMemo(const LiveEvent& ev) {
   if (locked_) return;
   if (memo_) memo_->close();

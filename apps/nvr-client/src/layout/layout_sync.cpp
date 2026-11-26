@@ -39,10 +39,26 @@ LayoutSync::LayoutSync(LayoutModel* model, ILayoutRemote* remote, QString cache_
 
 void LayoutSync::start() {
   if (!model_ || !remote_) return;
+  setDirty(false);  // 앞 세대의 dirty 를 이 사용자에게 넘기지 않는다 — 이 사용자 캐시가 다시 정한다
+  base_ = nullptr;
   loadCache();
   connect(model_, &LayoutModel::changed, this, &LayoutSync::onModelChanged, Qt::UniqueConnection);
   connect(remote_, &ILayoutRemote::onlineChanged, this, &LayoutSync::onOnlineChanged, Qt::UniqueConnection);
   fetch();
+}
+
+void LayoutSync::stop() {
+  debounce_.stop();
+  ++gen_;
+  fetched_ = fetching_ = saving_ = again_ = false;
+  conflicts_in_row_ = 0;
+  base_ = nullptr;
+  setDirty(false);
+  // 다음 start 까지 모델 변경을 듣지 않고 캐시 경로도 비운다 — 그 사이 모델 쓰기가 앞 캐시를 덮거나 dirty 가 되지 않게
+  if (model_) disconnect(model_, &LayoutModel::changed, this, &LayoutSync::onModelChanged);
+  if (remote_) disconnect(remote_, &ILayoutRemote::onlineChanged, this, &LayoutSync::onOnlineChanged);
+  cache_path_.clear();
+  if (model_) applyToModel(fromJson(nlohmann::json::object()));  // 캐시는 쓰지 않는다(그 사용자 것)
 }
 
 void LayoutSync::flush() { save(); }
@@ -66,8 +82,8 @@ void LayoutSync::fetch() {
   if (fetching_ || !remote_) return;
   fetching_ = true;
   QPointer<LayoutSync> self(this);
-  remote_->fetch([self](LayoutRemoteResult r) {
-    if (self) self->onFetched(r);
+  remote_->fetch([self, gen = gen_](LayoutRemoteResult r) {
+    if (self && self->gen_ == gen) self->onFetched(r);
   });
 }
 
@@ -89,6 +105,7 @@ void LayoutSync::onFetched(const LayoutRemoteResult& r) {
 void LayoutSync::save() {
   debounce_.stop();
   if (!dirty_ || !model_ || !remote_) return;
+  if (!fetched_) return;  // 이 사용자의 서버 판을 받기 전에는 올리지 않는다(받은 뒤 onFetched 가 올린다)
   if (saving_) {
     again_ = true;  // 끝난 뒤 한 번 더
     return;
@@ -98,8 +115,8 @@ void LayoutSync::save() {
   again_ = false;
   const json sent = toJson(model_->layout());
   QPointer<LayoutSync> self(this);
-  remote_->put(sent, versionOf(base_), [self, sent](LayoutRemoteResult r) {
-    if (self) self->onPutDone(r, sent);
+  remote_->put(sent, versionOf(base_), [self, sent, gen = gen_](LayoutRemoteResult r) {
+    if (self && self->gen_ == gen) self->onPutDone(r, sent);
   });
 }
 

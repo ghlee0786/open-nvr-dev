@@ -319,13 +319,15 @@ class ConfigBackupRestTest : public ConfigBackupTest {
     if (api_) api_->stop();
   }
   httplib::Headers auth() const { return {{"Authorization", "Bearer " + token_}}; }
-  httplib::Result restore(const std::string& file, const std::string& pw, const std::string& current) {
+  httplib::Result restore(const std::string& file, const std::string& pw, const std::string& current,
+                          const std::string& dry_run = {}) {
     httplib::Client cli("127.0.0.1", api_->port());
     cli.set_read_timeout(30);
     httplib::UploadFormDataItems items = {{"file", file, "x.ncb", "application/octet-stream"},
                                           {"password", pw, "", ""},
                                           {"mode", "replace", "", ""},
                                           {"current_password", current, "", ""}};
+    if (!dry_run.empty()) items.push_back({"dry_run", dry_run, "", ""});
     return cli.Post("/api/v1/system/config-restore", auth(), items);
   }
   json rows(const std::string& action) {
@@ -529,12 +531,13 @@ class ConfigRestorePolicyTest : public ConfigBackupRestTest {
  protected:
   // 지금 DB 로 백업을 만들고(서버 API 로는 만들 수 없는 상태도 시험이 DB 에 직접 넣는다) undo 로 되돌린 뒤 복원한다.
   std::pair<int, json> restoreAfter(const std::function<void()>& before_backup, const std::function<void()>& undo,
-                                    const std::string& current = kAdminPw) {
+                                    const std::string& current = kAdminPw, const std::string& dry_run = {}) {
     before_backup();
     const auto file = backup().create(kBackupPw).bytes;
+    file_ = std::string(file.begin(), file.end());
     undo();
     changed_ = configTables();
-    auto r = restore(std::string(file.begin(), file.end()), kBackupPw, current);
+    auto r = restore(file_, kBackupPw, current, dry_run);
     EXPECT_TRUE(r);
     return {r ? r->status : 0, r ? json::parse(r->body, nullptr, false) : json()};
   }
@@ -558,6 +561,7 @@ class ConfigRestorePolicyTest : public ConfigBackupRestTest {
     EXPECT_TRUE(perm_denied);
   }
   json changed_;
+  std::string file_;  // 마지막 restoreAfter 의 백업 파일
 };
 
 TEST_F(ConfigRestorePolicyTest, AuditorWithOtherPermissionsIsSodConflict) {
@@ -697,4 +701,60 @@ TEST_F(ConfigRestorePolicyTest, RecreatedAccountWithOldPasswordMustChangeIt) {
   for (const auto& row : rows("auth.password_reset"))
     if (row["detail"]["user"] == "op1") reset = true;
   EXPECT_TRUE(reset);
+}
+
+// spare 13 — dry_run: 같은 재인증 · R8.4 검사를 거쳐 바뀔 계정 · 프로파일(changes) · 수(counts)만 돌려주고 아무것도 바꾸지 않는다
+// (테이블 · oplog · perm_epoch · 설정 파일 그대로, config.restore ok 감사 없음). 뒤이은 실제 복원의 changes 와 같다.
+TEST_F(ConfigRestorePolicyTest, DryRunReportsChangesWithoutApplying) {
+  dto::RoleProfile watch;
+  watch.id = "role-watch";
+  watch.name = "관제 보조";
+  watch.global = {"system.config"};
+  int64_t seq = 0, epoch = 0;
+  const auto r = restoreAfter([] {}, [&] {
+    putUser("newcomer", {"role-monitor"});
+    db::RoleRepo(*db_).put(watch);
+    writeFile(config_file_, R"({"node":{"id":"node-1"},"live_linger_s":45})");
+    seq = db_->lastSeq();
+    epoch = auth_->permEpoch();
+  }, kAdminPw, "true");
+  ASSERT_EQ(r.first, 200) << r.second.dump();
+  EXPECT_EQ(r.second["dry_run"], true);
+  ASSERT_EQ(r.second["changes"]["users"].size(), 1u);
+  EXPECT_EQ(r.second["changes"]["users"][0]["id"], "newcomer");
+  EXPECT_EQ(r.second["changes"]["users"][0]["change"], "removed");
+  EXPECT_EQ(r.second["changes"]["roles"][0]["id"], "role-watch");
+  EXPECT_GE(r.second["counts"]["users"]["removed"].get<int>(), 1);
+  EXPECT_EQ(r.second["config_file_restored"], true);  // 실제 복원이면 되돌릴 것
+  EXPECT_EQ(configTables(), changed_);
+  EXPECT_EQ(db_->lastSeq(), seq);
+  EXPECT_EQ(auth_->permEpoch(), epoch);
+  EXPECT_NE(readFile(config_file_).find("45"), std::string::npos);  // 설정 파일 그대로
+  EXPECT_TRUE(rows("config.restore").empty());
+  const auto pv = rows("config.restore.preview");  // 미리보기도 책임 추적 — counts 만, 계정 변경 목록 없음
+  ASSERT_EQ(pv.size(), 1u);
+  EXPECT_EQ(pv[0]["result"], "ok");
+  EXPECT_EQ(pv[0]["detail"]["counts"], r.second["counts"]);
+  EXPECT_FALSE(pv[0]["detail"].contains("changes"));
+  EXPECT_FALSE(std::filesystem::exists(config_file_.string() + ".restore.old"));
+
+  auto real = restore(file_, kBackupPw, kAdminPw);
+  ASSERT_TRUE(real);
+  ASSERT_EQ(real->status, 200) << real->body;
+  EXPECT_EQ(json::parse(real->body)["changes"], r.second["changes"]);
+  EXPECT_NE(readFile(config_file_).find("30"), std::string::npos);  // 실제 복원은 되돌린다
+}
+
+// dry_run 도 R8.4 위반이면 같은 오류이고(무엇 때문인지 details.changes), 시도는 감사에 남는다(detail dry_run). 잘못된 값은 400.
+TEST_F(ConfigRestorePolicyTest, DryRunPolicyViolationShowsChangesAndIsAudited) {
+  const auto r = restoreAfter([&] { putUser("mixed", {auth::kAuditorRole, "role-monitor"}); },
+                              [&] { db::UserRepo(*db_).remove("mixed"); }, kAdminPw, "true");
+  expectDenied(r, 409, "sod_conflict");
+  EXPECT_TRUE(r.second["error"]["details"]["changes"].is_object()) << r.second.dump();
+  bool flagged = false;
+  for (const auto& row : rows("config.restore")) flagged |= row["detail"].value("dry_run", false);
+  EXPECT_TRUE(flagged);
+  auto bad = restore(file_, kBackupPw, kAdminPw, "yes");
+  ASSERT_TRUE(bad);
+  EXPECT_EQ(bad->status, 400);
 }
