@@ -622,6 +622,7 @@ TEST_F(ApiTest, EventRulesCrudWithValidationAndAudit) {
   EXPECT_EQ(bad({{"actions", {{{"type", "launch"}}}}}), 400);
   EXPECT_EQ(bad({{"actions", {{{"type", "preset"}, {"camera", "nope"}, {"preset", "1"}}}}}), 400);
   EXPECT_EQ(bad({{"actions", {{{"type", "webhook"}, {"url", "ftp://x"}}}}}), 400);
+  EXPECT_EQ(bad({{"actions", {{{"type", "webhook"}, {"url", "http://vms.example/hook"}}}}}), 400);  // https 만(총괄 결정 ②)
   EXPECT_EQ(bad({{"actions", {{{"type", "notify"}, {"channel", "fax"}}}}}), 400);
   EXPECT_EQ(call("GET", "/api/v1/event-rules", admin_).body.size(), 1u);  // 하나도 저장되지 않았다
 
