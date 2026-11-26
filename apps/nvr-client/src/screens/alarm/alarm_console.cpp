@@ -59,6 +59,7 @@ namespace {
 
 const QString kAlarms = QStringLiteral("GET /api/v1/alarms");
 const QString kEvents = QStringLiteral("GET /api/v1/events");
+constexpr int kMemoMax = 1000;  // 서버 메모 상한(6526 bad_request{field:memo, max:1000})
 constexpr int kSideWidth = 280;  // 캔버스 왼쪽 · 오른쪽 패널(flex-basis 280)
 
 QString sevId(int severity) {
@@ -489,6 +490,7 @@ QWidget* AlarmConsole::buildToast() {
   row->setContentsMargins(m::kSpaceLg, m::kSpaceSm, m::kSpaceLg, m::kSpaceSm);
   toast_label_ = new SymLabel(QStringLiteral("check-circle-fill"), QStringLiteral("okt"), QString(), m::kTextSm, toast_band_);
   toast_label_->setObjectName(QStringLiteral("S16-toast-text"));
+  toast_label_->textLabel()->setTextFormat(Qt::PlainText);  // 담당자 이름 등 서버 값이 든다
   toast_label_->textLabel()->setFont(ui::uiFontF(m::kTextHelp));
   row->addWidget(toast_label_);
   row->addStretch(1);
@@ -890,6 +892,11 @@ QWidget* AlarmConsole::buildProcess() {
   memo_->setFixedHeight(m::kControl * 2);
   memo_->setTabChangesFocus(true);
   connect(memo_, &QPlainTextEdit::textChanged, this, [this] {
+    if (const QString t = memo_->toPlainText(); t.size() > kMemoMax) {  // 서버 상한(1000자)까지만
+      memo_->setPlainText(t.left(kMemoMax));
+      memo_->moveCursor(QTextCursor::End);
+      return;
+    }
     if (selected_.isEmpty()) return;
     memos_[selected_] = memo_->toPlainText();
     if (memo_err_ && memoValid(memo_->toPlainText())) {
@@ -1268,7 +1275,7 @@ void AlarmConsole::loadQueue() {
   const int gen = ++generation_;
   QPointer<AlarmConsole> self(this);
   if (mode_ != Mode::Events) {
-    deps_.rest->get(QStringLiteral("/api/v1/alarms"), [self, gen](net::ApiResult r) {
+    deps_.rest->get(QStringLiteral("/api/v1/alarms?state=open,claimed,escalated"), [self, gen](net::ApiResult r) {
       if (!self || gen != self->generation_) return;
       self->loading_ = false;
       self->noteLoad(r);
@@ -2190,6 +2197,35 @@ void AlarmConsole::failed(const Send& s, const net::ApiResult& r) {
     setSaveState(QStringLiteral("pending"), QStringLiteral("⟳ 전환 뒤 보냄 %1건").arg(pending_.size()));
     refreshProcess();
     return;
+  }
+  if (mode_ == Mode::Alarms) {
+    // 큐를 읽은 서버의 거절 — 다시 보내도 같다: 다시 시도 띠 없이 사유를 알린다
+    const int st = r.error.http_status;
+    if (r.error.code == QLatin1String("memo_required") || st == 404 || st == 409) {
+      fail_.reset();
+      fail_band_->hide();
+      setSaveState(QStringLiteral("failed"), QStringLiteral("⚠ 저장 안 됨"));
+      if (st == 400) {
+        memo_err_ = true;
+        refreshMemoError();
+        refreshProcess();
+        return;
+      }
+      const json d = r.body.is_object() && r.body.contains("error") ? r.body["error"].value("details", json::object()) : json::object();
+      QString why;
+      if (st == 404)
+        why = QStringLiteral("알람이 없거나 볼 권한이 없습니다");
+      else if (d.is_object() && d.value("owner", json()).is_string())
+        why = QStringLiteral("%1 님이 담당 중 — 먼저 가져오기").arg(QString::fromStdString(d["owner"].get<std::string>()));
+      else if (d.is_object() && d.contains("state"))
+        why = QStringLiteral("이미 닫힌 알람입니다");
+      else
+        why = QStringLiteral("그새 바뀌었습니다");
+      showToast(QStringLiteral("%1 · %2 — 목록을 다시 읽습니다").arg(why, alarmNumber(s.alarm)));
+      refreshProcess();
+      loadQueue();
+      return;
+    }
   }
   QString why;
   switch (ui::kit::classifyProbe(r)) {

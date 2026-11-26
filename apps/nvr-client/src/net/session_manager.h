@@ -80,6 +80,8 @@ class SessionManager : public QObject {
   // 장애 조치 · 재로그인 · 기억한 노드에서 믿지 못해 건너뛴 노드들(노드 · 코드마다 하나). 나중에 성공해도 지우지 않는다.
   const QList<TrustFailure>& trustFailures() const { return trust_failures_; }
   bool hasGlobalPermission(const QString& perm) const;
+  // 로그인 응답의 must_rename(인증 구성의 금지 이름 계정 — R8.5). 이름을 바꾸기 전에는 REST 가 403 rename_required
+  bool mustRename() const { return must_rename_; }
   // GET /api/v1/cameras/{id}/media-endpoint. 서버가 모르면(404 · 405 · 501) 로그인 노드의 media 주소
   // (ClusterNode.media, 없으면 REST 호스트:7081) + token 으로 대신한다.
   void fetchMediaEndpoint(const QString& camera, const QString& mode, int64_t from_us, int64_t to_us,
@@ -143,6 +145,7 @@ class SessionManager : public QObject {
   QTimer* backoff_;
   State state_ = State::LoggedOut;
   QString user_, password_;
+  bool must_rename_ = false;
   std::vector<QUrl> login_urls_;
   nvr::dto::LoginResponse info_;
   QUrl url_;
