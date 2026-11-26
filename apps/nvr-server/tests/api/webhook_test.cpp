@@ -8,6 +8,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <sstream>
 #include <thread>
@@ -235,7 +236,12 @@ TEST(WebhookAddress, RejectsLoopbackLinkLocalMetadataAndPrivate) {
                          "168.63.129.16", "fd00:ec2::254", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.10",
                          "100.64.0.1", "0.0.0.0", "0.1.2.3", "::", "224.0.0.1", "255.255.255.255", "::ffff:10.0.0.1"})
     EXPECT_TRUE(api::webhookAddressReason(ip).has_value()) << ip;
-  for (const char* ip : {"8.8.8.8", "1.1.1.1", "172.32.0.1", "100.128.0.1", "2001:4860:4860::8888"})
+  // IPv4 를 품은 IPv6(리뷰2 10f3 MINOR 1): NAT64 · 6to4 · Teredo(클라이언트 주소는 비트 반전) — 품은 IPv4 로 본다
+  for (const char* ip : {"64:ff9b::a9fe:a9fe", "64:ff9b::a00:1", "64:ff9b:1::1", "2002:c0a8:101::1",
+                         "2001:0:4136:e378:8000:63bf:f5ff:fffe", "2001:0:a00:1::1", "192.0.0.1"})
+    EXPECT_TRUE(api::webhookAddressReason(ip).has_value()) << ip;
+  for (const char* ip : {"8.8.8.8", "1.1.1.1", "172.32.0.1", "100.128.0.1", "2001:4860:4860::8888", "64:ff9b::808:808",
+                         "2002:808:808::1"})
     EXPECT_FALSE(api::webhookAddressReason(ip).has_value()) << ip;
   EXPECT_TRUE(api::webhookAddressReason("not-an-ip").has_value());
 }
@@ -410,4 +416,78 @@ TEST_F(WebhookTest, SlowReceiverDoesNotBlockRuleEngine) {
   const auto done = audits("event_rule.webhook");
   ASSERT_EQ(done.size(), 1u);
   EXPECT_EQ(done[0]["detail"]["ok"], true);
+}
+
+// 리뷰2 10f3 M1 — 블랙홀 수신처(응답 없음 · 재시도 10)가 다른 수신처의 webhook 을 늦추지 않는다. 재시도는 지연 큐로
+// 되넣고(작업 스레드가 자며 기다리지 않음), 작업 스레드 여럿 · 수신처마다 동시 1건이다.
+TEST_F(WebhookTest, BlackholeReceiverDoesNotDelayOtherReceivers) {
+  api::saveWebhookAllow(*db_, {"localhost", "127.0.0.1"});
+  auto hole = job(hooks_->url("localhost", "/slow"), 10);
+  hole.event_id = "ev-hole";
+  ASSERT_TRUE(sender_->push(hole));
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return hooks_->slow.load() == 1; }));  // 블랙홀이 붙잡는 중(읽기 상한 20초)
+  auto fine = job(hooks_->url("127.0.0.1", "/hook"));
+  fine.event_id = "ev-fine";
+  ASSERT_TRUE(sender_->push(fine));
+  // 블랙홀의 한 번 시도(20초)보다 훨씬 짧은 상한 안에 정상 수신처가 받는다
+  EXPECT_TRUE(nvr::test::waitUntil([&] { return hooks_->hook.load() == 1; }, std::chrono::seconds(5)));
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return !audits("event_rule.webhook").empty(); }, std::chrono::seconds(5)));
+  const auto first = audits("event_rule.webhook");
+  ASSERT_EQ(first.size(), 1u);
+  EXPECT_EQ(first[0]["detail"]["event_id"], "ev-fine");
+  EXPECT_EQ(first[0]["detail"]["ok"], true);
+  hooks_->release();
+}
+
+// 수신처별 연속 실패 차단 — N회 연속 일시 실패면 그 수신처는 한동안 보내지 않고 바로 실패(host_blocked).
+// 큐가 차 버린 것도 감사(reason queue_full)에 남는다.
+TEST_F(WebhookTest, HostBreakerAndQueueOverflowAreAudited) {
+  api::saveWebhookAllow(*db_, {"localhost"});
+  api::WebhookSender::Options quick = options();
+  quick.read_ms = 200;
+  quick.breaker_fails = 2;
+  {
+    api::WebhookSender s(*db_, &secrets_, audit_.get(), quick);
+    auto a = job(hooks_->url("localhost", "/slow"), 5);
+    a.event_id = "ev-a";
+    ASSERT_TRUE(s.push(a));
+    s.waitIdle();
+    auto b = job(hooks_->url("localhost", "/hook"));
+    b.event_id = "ev-b";
+    ASSERT_TRUE(s.push(b));
+    s.waitIdle();
+  }
+  EXPECT_EQ(hooks_->slow.load(), 2);  // 두 번 실패한 뒤로는 보내지 않았다
+  EXPECT_EQ(hooks_->hook.load(), 0);
+  std::map<std::string, json> by_event;
+  for (const auto& r : audits("event_rule.webhook")) by_event[r["detail"]["event_id"]] = r["detail"];
+  ASSERT_EQ(by_event.size(), 2u);
+  EXPECT_EQ(by_event["ev-a"]["reason"], "host_blocked");
+  EXPECT_EQ(by_event["ev-a"]["attempts"], 2);
+  EXPECT_EQ(by_event["ev-b"]["reason"], "host_blocked");
+  EXPECT_EQ(by_event["ev-b"]["attempts"], 0);
+
+  // 큐 상한 1 — 붙잡힌 수신처 뒤에 쌓인 것 중 가장 오래된 것을 버리고 감사한다
+  api::WebhookSender::Options capped = options();
+  capped.cap = 1;
+  api::WebhookSender c(*db_, &secrets_, audit_.get(), capped);
+  auto hold = job(hooks_->url("localhost", "/slow"));
+  hold.event_id = "ev-hold";
+  ASSERT_TRUE(c.push(hold));
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return hooks_->slow.load() == 3; }));
+  auto old = job(hooks_->url("localhost", "/hook"));
+  old.event_id = "ev-old";
+  auto next = job(hooks_->url("localhost", "/hook"));
+  next.event_id = "ev-new";
+  ASSERT_TRUE(c.push(old));
+  ASSERT_TRUE(c.push(next));
+  EXPECT_EQ(c.dropped(), 1u);
+  json dropped;
+  for (const auto& r : audits("event_rule.webhook"))
+    if (r["detail"]["event_id"] == "ev-old") dropped = r["detail"];
+  EXPECT_EQ(dropped.value("reason", ""), "queue_full") << dropped.dump();
+  EXPECT_EQ(dropped.value("ok", true), false);
+  hooks_->release();
+  c.waitIdle();
+  EXPECT_EQ(hooks_->hook.load(), 1);  // 버리지 않은 ev-new 만 갔다
 }
