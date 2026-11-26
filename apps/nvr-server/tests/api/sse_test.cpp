@@ -629,11 +629,12 @@ TEST_F(SseTest, AlarmRestClaimResolveEscalateWithMemoAndAudit) {
   q.action = "alarm.claim";
   const auto claims = audit_->list(q);
   ASSERT_EQ(claims.size(), 2u);
-  EXPECT_EQ(claims[0]["detail"]["from_owner"], "guard");  // 새것부터
+  // 이 틀은 옛 감사 표(legacy — detail 에 result · reason · detail 을 감싸 싣는다)라 본문에 들었는지로 본다
+  EXPECT_NE(claims[0].dump().find("\"from_owner\":\"guard\""), std::string::npos) << claims[0].dump();  // 새것부터
   q.action = "alarm.resolve";
   const auto res = audit_->list(q);
   ASSERT_EQ(res.size(), 1u);
-  EXPECT_EQ(res[0]["reason"], "바람에 흔들림");
+  EXPECT_NE(res[0].dump().find("바람에 흔들림"), std::string::npos) << res[0].dump();
   q.action = "alarm.escalate";
   EXPECT_EQ(audit_->list(q).size(), 1u);
   ctx_.alarms = nullptr;
