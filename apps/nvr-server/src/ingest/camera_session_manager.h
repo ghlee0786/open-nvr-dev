@@ -83,6 +83,8 @@ class CameraSessionManager : public ILiveChannelControl {
   // 이중화 상태 화면의 노드 수(S14): {cameras: 녹화 채널(stream 0)이 붙은 카메라 수, live_relay: 라이브 채널(stream 1 이상)이
   // 붙은 카메라 수}.
   nlohmann::json channelCounts() const;
+  // 카메라에서 받은 프레임 바이트 누적(노드 부하 rx_mbps — S14b).
+  int64_t rxBytes() const { return rx_bytes_; }
   // 다른 노드가 그 카메라에 연 세션 수(하트비트 합, max_age_us 안에 받은 피어만). 세션 한도 실측에 더한다(R20.2).
   // start 전에 정한다. 없으면 0(단일 구성).
   void setPeerSessions(std::function<int(const std::string& camera_id, int64_t max_age_us)> f) { peer_sessions_ = std::move(f); }
@@ -144,6 +146,7 @@ class CameraSessionManager : public ILiveChannelControl {
   std::set<std::string> weak_auth_audited_;  // mu_ — camera.weak_auth 를 남긴 카메라
   std::mutex cache_mu_;  // cameras.rtsp_cache 읽고-고쳐-쓰기
 
+  std::atomic<int64_t> rx_bytes_{0};
   mutable std::mutex mu_;
   bool started_ = false;
   bool recording_allowed_ = false;

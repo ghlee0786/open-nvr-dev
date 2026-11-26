@@ -23,6 +23,7 @@
 #include "app/mgmt_ip_command.h"
 #include "app/node_audit.h"
 #include "app/node_keys.h"
+#include "app/node_load.h"
 #include "app/service_host.h"
 #include "auth/auth.h"
 #include "clock/clock_monitor.h"
@@ -506,7 +507,6 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   ingest::CameraSessionManager sessions(*db, &events, ingest_opts);
   // 카메라 세션 예산(R20.2) — 모든 노드의 세션 합: 하트비트로 자기 세션 수를 알리고 피어 값을 실측 한도에 더한다.
   cluster.camera_sessions = [&sessions] { return sessions.sessionCounts(); };
-  cluster.node_load = [&sessions] { return sessions.channelCounts(); };
   sessions.setPeerSessions(
       [&cluster](const std::string& cam, int64_t max_age_us) { return cluster.peerCameraSessions(cam, max_age_us); });
   sessions.setAudit(&audit);
@@ -518,6 +518,13 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   record::RecorderOptions rec_opts{cfg.volumes, *nvr::Uuid::parse(node_uuid)};
   rec_opts.audit = &audit;
   record::Recorder recorder(*db, *index, keyring, rec_opts);
+  // 이중화 화면의 노드 수 · 부하(S14 — 하트비트 · status). 부하는 수신 · 녹화 쓰기 바이트와 CPU 를 앞 표본과의 차이로.
+  NodeLoadMeter node_load([&sessions] { return sessions.rxBytes(); }, [&recorder] { return recorder.writtenBytes(); });
+  cluster.node_load = [&sessions, &node_load] {
+    json j = sessions.channelCounts();
+    j.update(node_load.sample());
+    return j;
+  };
   record::StorageManager storage(*index, keyring, *db, &audit, node_uuid);
   live::LiveHub hub(sessions, cfg.live.gop_cache_max_ms);
   routes.recorder = &recorder;

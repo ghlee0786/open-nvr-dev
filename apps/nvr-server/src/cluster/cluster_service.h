@@ -98,7 +98,8 @@ class ClusterService {
   std::function<void(const auth::AuditEvent&)> on_audit;
   // 이 노드가 카메라별로 연 RTSP 세션 수 {camera_id: n} — 하트비트 camera_sessions(R20.2). start 전에 정한다. 없으면 빈 값.
   std::function<nlohmann::json()> camera_sessions;
-  // 이 노드의 녹화 카메라 수 · 라이브 중계 수 {cameras, live_relay} — 하트비트와 GET /cluster/status 에 싣는다(S14). 없으면 뺀다.
+  // 이 노드의 녹화 카메라 수 · 라이브 중계 수 · 부하 {cameras, live_relay, cpu_pct, rx_mbps, write_mbs} — 하트비트와
+  // GET /cluster/status 에 싣는다(S14). 없는 값은 뺀다.
   std::function<nlohmann::json()> node_load;
 
   // 피어가 하트비트로 알린 그 카메라의 세션 수 합(R20.2 — 모든 노드의 세션 합). 마지막으로 하트비트를 받은 지 max_age_us 안의
@@ -111,7 +112,7 @@ class ClusterService {
     int64_t epoch = 0, oplog_seq = 0, last_ok_us = 0;
     int priority = 0;
     std::map<std::string, int> camera_sessions;  // 마지막 하트비트의 camera_sessions
-    nlohmann::json load = nlohmann::json::object();  // 마지막 하트비트의 cameras · live_relay
+    nlohmann::json load = nlohmann::json::object();  // 마지막 하트비트의 cameras · live_relay · 부하
     double rtt_ms = -1;                               // 마지막으로 받은 하트비트의 왕복(못 받았으면 앞 값)
     int failures = 0;                                 // 연속으로 못 받은 하트비트 수
   };

@@ -119,11 +119,14 @@ int ClusterService::peerCameraSessions(const std::string& camera_id, int64_t max
 
 namespace {
 
-// node_load 가 준 값 가운데 계약 필드(cameras · live_relay — 0 이상 정수)만 옮긴다.
+// node_load 가 준 값 가운데 계약 필드만 옮긴다 — cameras · live_relay 는 0 이상 정수, cpu_pct · rx_mbps · write_mbs 는
+// 0 이상 수(S14b).
 void putLoad(json& out, const json& load) {
   if (!load.is_object()) return;
   for (const char* k : {"cameras", "live_relay"})
     if (const auto it = load.find(k); it != load.end() && it->is_number_integer() && it->get<int64_t>() >= 0) out[k] = *it;
+  for (const char* k : {"cpu_pct", "rx_mbps", "write_mbs"})
+    if (const auto it = load.find(k); it != load.end() && it->is_number() && it->get<double>() >= 0) out[k] = *it;
 }
 
 }  // namespace

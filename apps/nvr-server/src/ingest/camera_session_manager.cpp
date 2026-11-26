@@ -433,6 +433,7 @@ void CameraSessionManager::openLocked(const std::shared_ptr<Channel>& ch) {
   c->on_shared_frame = [this, w, gen](std::shared_ptr<const nvr::Frame> f, int64_t) {
     auto ch = w.lock();
     if (!ch || ch->gen != gen) return;
+    rx_bytes_ += static_cast<int64_t>(f->data.size());
     if (f->track == nvr::Track::Video) {
       ch->last_ts = f->ts_us;
       ch->last_rx_mono = nvr::monotonicUs();
