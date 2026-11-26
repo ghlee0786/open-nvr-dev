@@ -6,6 +6,7 @@ api DELETE /api/v1/groups/:id
 api DELETE /api/v1/regions/:id
 api DELETE /api/v1/roles/:id
 api DELETE /api/v1/users/:id
+api GET /api/v1/alarms
 api GET /api/v1/audit
 api GET /api/v1/audit/capacity
 api GET /api/v1/audit/export
@@ -52,6 +53,9 @@ api GET /api/v1/users/:id
 api GET /api/v1/users/:id/effective
 api GET /api/v1/users/:id/media-streams
 api GET /api/v1/users/:id/sessions
+api POST /api/v1/alarms/:id/claim
+api POST /api/v1/alarms/:id/escalate
+api POST /api/v1/alarms/:id/resolve
 api POST /api/v1/audit/inspections
 api POST /api/v1/audit/verify
 api POST /api/v1/auth/activity

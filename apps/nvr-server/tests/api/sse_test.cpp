@@ -8,6 +8,7 @@
 #include <mutex>
 #include <thread>
 
+#include "api/alarms.h"
 #include "api/api_server.h"
 #include "api/core_routes.h"
 #include "api/sse_hub.h"
@@ -545,4 +546,95 @@ TEST_F(SseTest, PublishEventSendsEventRowsToPermittedConnections) {
   for (const auto& e : user.typed()) EXPECT_EQ(e.data["camera_id"], cam_a) << e.data.dump();  // 후문 · 시스템 이벤트 없음
   ASSERT_TRUE(admin.waitFor("event", [&](const SseEvent& e) { return e.id == a; }));
   EXPECT_EQ(admin.typed().size(), 3u);  // 관리자(system.config · 모든 카메라)는 셋 다
+}
+
+// S16 기본 알람 규칙(규칙 계약 S19 전까지): severity ≥ 2 이벤트가 알람, 같은 카메라 · 유형의 닫히지 않은 알람에 60초 안이면 묶음.
+TEST_F(SseTest, AlarmStoreDefaultRuleGroupsSixtySeconds) {
+  api::AlarmStore store(*db_);
+  auto ev = [](const std::string& id, const std::string& cam, const std::string& type, int sev, int64_t at) {
+    nvr::dto::Event e;
+    e.id = id;
+    e.camera_id = cam;
+    e.type = type;
+    e.severity = sev;
+    e.start_us = at;
+    return e;
+  };
+  const int64_t t = 1'000'000'000'000;
+  EXPECT_FALSE(store.onEvent(ev("e0", "c1", "motion", 1, t)));  // 보통은 알람 아님
+  const auto a = store.onEvent(ev("e1", "c1", "motion", 2, t));
+  ASSERT_TRUE(a);
+  EXPECT_EQ((*a)["state"], "open");
+  EXPECT_EQ((*a)["event_id"], "e1");
+  EXPECT_TRUE((*a)["rule_id"].is_null());
+  const auto b = store.onEvent(ev("e2", "c1", "motion", 3, t + 59'000'000));
+  ASSERT_TRUE(b);
+  EXPECT_EQ((*b)["id"], (*a)["id"]);
+  EXPECT_EQ((*b)["count"], 2);
+  EXPECT_EQ((*b)["severity"], 3);
+  EXPECT_NE(store.onEvent(ev("e3", "c1", "input", 2, t + 1))->at("id"), (*a)["id"]);             // 다른 유형
+  EXPECT_NE(store.onEvent(ev("e4", "c1", "motion", 2, t + 61'000'000))->at("id"), (*a)["id"]);   // 60초 넘음
+  store.update((*a)["id"], "resolved", "kim", "확인", t + 2);
+  EXPECT_NE(store.onEvent(ev("e5", "c1", "motion", 2, t + 3))->at("id"), (*a)["id"]);            // 닫힌 알람엔 안 묶음
+}
+
+// S16 알람 REST: EVENT 가진 카메라만 보임 · 처리는 메모 필수(400 memo_required) · 다른 사람 담당은 409(가져오기는 claim — 감사
+// from_owner) · resolve result false_alarm · 닫힌 알람 409 · state 필터 · SSE alarm · 감사 alarm.claim · resolve · escalate.
+TEST_F(SseTest, AlarmRestClaimResolveEscalateWithMemoAndAudit) {
+  api::AlarmStore store(*db_);
+  ctx_.alarms = &store;
+  const auto cam = createCamera("cam-alarm");
+  auto u = userFor("guard", {cam});
+  auto other = userFor("visitor", {});
+  ASSERT_FALSE(u.token.empty());
+  nvr::dto::Event e;
+  e.id = "ev-1";
+  e.camera_id = cam;
+  e.type = "motion";
+  e.severity = 2;
+  e.start_us = nvr::nowUs();
+  const std::string id = (*store.onEvent(e))["id"];
+  auto& sse = connect(u.token);
+
+  auto list = call("GET", "/api/v1/alarms?state=open", u.token);
+  ASSERT_EQ(list.status, 200);
+  ASSERT_EQ(list.body["items"].size(), 1u);
+  EXPECT_EQ(list.body["items"][0]["camera"], cam);
+  EXPECT_TRUE(call("GET", "/api/v1/alarms", other.token).body["items"].empty());
+  EXPECT_EQ(call("POST", "/api/v1/alarms/" + id + "/claim", other.token, json::object()).status, 404);
+
+  const std::string base = "/api/v1/alarms/" + id;
+  auto noMemo = call("POST", base + "/resolve", u.token, json::object());
+  EXPECT_EQ(noMemo.status, 400);
+  EXPECT_EQ(noMemo.body["error"]["code"], "memo_required");
+  auto claimed = call("POST", base + "/claim", u.token, json::object());
+  ASSERT_EQ(claimed.status, 200) << claimed.body.dump();
+  EXPECT_EQ(claimed.body["owner"], "guard");
+  EXPECT_EQ(call("POST", base + "/resolve", admin_, {{"memo", "x"}}).status, 409);  // 다른 사람 담당
+  ASSERT_EQ(call("POST", base + "/claim", admin_, json::object()).status, 200);        // 가져오기
+  auto esc = call("POST", base + "/escalate", admin_, {{"memo", "상황실 보고"}});
+  ASSERT_EQ(esc.status, 200);
+  EXPECT_EQ(esc.body["state"], "escalated");
+  EXPECT_EQ(call("POST", base + "/resolve", admin_, {{"memo", "x"}, {"result", "maybe"}}).status, 400);
+  auto fa = call("POST", base + "/resolve", admin_, {{"memo", "바람에 흔들림"}, {"result", "false_alarm"}});
+  ASSERT_EQ(fa.status, 200);
+  EXPECT_EQ(fa.body["state"], "false_alarm");
+  EXPECT_GT(fa.body["closed_us"].get<int64_t>(), 0);
+  EXPECT_EQ(call("POST", base + "/claim", admin_, json::object()).status, 409);  // 닫힘
+  EXPECT_TRUE(call("GET", "/api/v1/alarms?state=open", u.token).body["items"].empty());
+  EXPECT_EQ(call("GET", "/api/v1/alarms?state=resolved,false_alarm", u.token).body["items"].size(), 1u);
+
+  ASSERT_TRUE(sse.waitFor("alarm", [](const SseEvent& s) { return s.data["state"] == "false_alarm"; })) << sse.raw();
+  auth::AuditQuery q;
+  q.action = "alarm.claim";
+  const auto claims = audit_->list(q);
+  ASSERT_EQ(claims.size(), 2u);
+  EXPECT_EQ(claims[0]["detail"]["from_owner"], "guard");  // 새것부터
+  q.action = "alarm.resolve";
+  const auto res = audit_->list(q);
+  ASSERT_EQ(res.size(), 1u);
+  EXPECT_EQ(res[0]["reason"], "바람에 흔들림");
+  q.action = "alarm.escalate";
+  EXPECT_EQ(audit_->list(q).size(), 1u);
+  ctx_.alarms = nullptr;
 }
