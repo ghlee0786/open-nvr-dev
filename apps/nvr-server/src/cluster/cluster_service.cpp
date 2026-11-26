@@ -521,13 +521,14 @@ std::vector<ClusterService::Seen> ClusterService::pollPeers() {
     std::lock_guard lk(mu_);
     Peer& p = peers_[i];
     const bool was_up = p.state != "unknown";
+    const std::string name = !p.node.empty() ? p.node : !cfg_.peers[i].node_id.empty() ? cfg_.peers[i].node_id : cfg_.peers[i].url;
     if (!hb) {
       p.state = "unknown";
-      if (was_up) changes.push_back({"peer_down", p.node.empty() ? cfg_.peers[i] : p.node});  // 하트비트 실패만(oplog 당기기 실패는 아님)
+      if (was_up) changes.push_back({"peer_down", name});  // 하트비트 실패만(oplog 당기기 실패는 아님)
       ++p.failures;
       continue;
     }
-    if (!was_up) changes.push_back({"peer_up", hb->value("node", p.node.empty() ? cfg_.peers[i] : p.node)});
+    if (!was_up) changes.push_back({"peer_up", hb->value("node", name)});
     p.failures = 0;
     p.rtt_ms = static_cast<double>(took_us) / 1000.0;
     p.load = json::object();
