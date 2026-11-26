@@ -4,7 +4,9 @@
 
 #include <sqlite3.h>
 
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 
 #include "nvrcore/time.h"
 #include "server_env.h"
@@ -282,3 +284,105 @@ TEST_P(EndToEnd, RecordsLiveAndPlaysBackThroughServerProcess) {
 
 INSTANTIATE_TEST_SUITE_P(Codecs, EndToEnd, ::testing::Values(nvr::Codec::H264, nvr::Codec::H265),
                          [](const auto& info) { return std::string(nvr::codecName(info.param)); });
+
+// 녹화기 v2(S5 R3) 왕복 — 시험 카메라로 오래(기본 600초, NVR_LONG_RECORD_S) 녹화 → 연속성(span 하나 · 틈 없는 세그먼트) →
+// 재생(앞 · 가운데 · 끝 근처 seek) → nvr-export 로 전체를 MP4 로 내보내 프레임 수를 잰다. 평소 검사에는 들지 않는다:
+//   nvr_server_integration_test --gtest_also_run_disabled_tests --gtest_filter=*DISABLED_LongRecording*
+TEST(EndToEndLong, DISABLED_LongRecordingPlaysBackAndExportsWithKbkdfFiles) {
+  const char* env = std::getenv("NVR_LONG_RECORD_S");
+  const int seconds = env && *env ? std::atoi(env) : 600;
+  nvr::test::TestCameraOptions co;
+  nvr::test::TestCamera camera(co);
+  nvr::test::TempDir tmp;
+  ServerProcess srv(tmp.path() / "srv");
+  ASSERT_NO_THROW(srv.start()) << srv.output();
+  const uint16_t port = srv.apiPort();
+  const std::string token = srv.login(kAdminUser, kAdminPw);
+  ASSERT_FALSE(token.empty()) << srv.output();
+  json body = {{"name", "긴 녹화"},
+               {"host", "127.0.0.1"},
+               {"media_profiles",
+                {{{"token", "main"}, {"rtsp_uri", camera.mainUrl()}}, {{"token", "sub"}, {"rtsp_uri", camera.subUrl()}}}},
+               {"record_profile", "main"},
+               {"live_profile", "sub"}};
+  auto created = http(port, "POST", "/api/v1/cameras", token, body);
+  ASSERT_EQ(created.status, 201) << created.body.dump();
+  const std::string id = created.body["id"];
+  auto diag = [&] { return http(port, "GET", "/api/v1/cameras/" + id + "/diagnostics", token).body; };
+  ASSERT_TRUE(waitUntil([&] { return diag()["channels"]["record"]["state"] == "streaming"; }, 30s)) << srv.output();
+  const auto since = std::chrono::steady_clock::now();
+
+  RecIndexReader rx(srv.dataDir() / "recindex.db");
+  std::vector<Segment> segs;
+  ASSERT_TRUE(waitUntil(
+      [&] {
+        segs = rx.segments(id);
+        return std::chrono::steady_clock::now() - since >= std::chrono::seconds(seconds) && segs.size() >= 2;
+      },
+      std::chrono::seconds(seconds + 120)))
+      << diag().dump(1);
+  const int64_t rec_from = segs.front().start_us, rec_to = segs.back().end_us;
+  EXPECT_GE(rec_to - rec_from, int64_t{seconds - 15} * kSec);
+  for (size_t i = 0; i + 1 < segs.size(); ++i) EXPECT_EQ(segs[i + 1].start_us, segs[i].end_us) << "틈 " << i;
+  EXPECT_EQ(rx.spans(id).size(), 1u);
+
+  // 재생: 앞 · 가운데 · 끝 근처에서 키 프레임부터 이어진 프레임이 온다.
+  MediaClient mc(srv.mediaPort());
+  ASSERT_TRUE(mc.hello(token));
+  uint32_t sid = 10;
+  for (const int64_t at : {rec_from + kSec, (rec_from + rec_to) / 2, rec_to - 5 * kSec}) {
+    mc.send(proto::MsgType::OpenPlayback, {{"stream_id", sid}, {"cameras", {id}}, {"start_us", at}, {"speed", 1.0}});
+    auto frames = collectFrames(mc, playbackSubId(sid), 10);
+    ASSERT_EQ(frames.size(), 10u) << "at " << at;
+    EXPECT_TRUE(frames.front().key());
+    EXPECT_LE(frames.front().ts_us, at);
+    mc.send(proto::MsgType::Close, {{"stream_id", sid}});
+    ++sid;
+  }
+  // 녹화를 꺼 열린 파일을 닫는다(내보내기는 닫힌 파일 전부). 녹화기는 다음 IDR 에서 설정을 읽어 닫는다.
+  auto cam = http(port, "GET", "/api/v1/cameras/" + id, token).body;
+  cam["recording"]["mode"] = "off";
+  ASSERT_EQ(http(port, "PUT", "/api/v1/cameras/" + id, token, cam).status, 200);
+  auto openFiles = [&] {
+    sqlite3* db = nullptr;
+    sqlite3_open_v2(nvr::test::utf8Path(srv.dataDir() / "recindex.db").c_str(), &db, SQLITE_OPEN_READONLY, nullptr);
+    sqlite3_busy_timeout(db, 5000);
+    sqlite3_stmt* st = nullptr;
+    int n = -1;
+    if (sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM rec_files WHERE state='open'", -1, &st, nullptr) == SQLITE_OK &&
+        sqlite3_step(st) == SQLITE_ROW)
+      n = sqlite3_column_int(st, 0);
+    sqlite3_finalize(st);
+    sqlite3_close(db);
+    return n;
+  };
+  ASSERT_TRUE(waitUntil([&] { return openFiles() == 0; }, 30s)) << diag().dump(1);
+
+  // 내보내기: 녹화 파일 전부(kdf 1) → MP4 하나. 프레임 수 ≈ 녹화 길이 × fps.
+  std::vector<std::string> args = {"--data-dir", nvr::test::utf8Path(srv.dataDir()), "-o",
+                                   nvr::test::utf8Path(tmp.path() / "all.mp4"), "--report",
+                                   nvr::test::utf8Path(tmp.path() / "report.json"), "--reason", "왕복 시험"};
+  size_t nvb = 0;
+  for (const auto& e : fs::recursive_directory_iterator(srv.dataDir()))
+    if (e.is_regular_file() && e.path().extension() == ".nvb") {
+      std::ifstream in(e.path(), std::ios::binary);
+      char h[64];
+      in.read(h, sizeof h);
+      EXPECT_EQ(static_cast<uint8_t>(h[58]), 1) << nvr::test::utf8Path(e.path());  // 정식 KBKDF 파일
+      args.push_back(nvr::test::utf8Path(e.path()));
+      ++nvb;
+    }
+  ASSERT_GT(nvb, 0u);
+  nvr::test::Process exp(fs::path(NVR_EXPORT_EXE), args, tmp.path() / "export.log");
+  const auto rc = exp.wait(600000);
+  std::ifstream lg(tmp.path() / "export.log");
+  const std::string log((std::istreambuf_iterator<char>(lg)), {});
+  ASSERT_TRUE(rc) << log;
+  ASSERT_EQ(*rc, 0) << log;
+  std::ifstream rp(tmp.path() / "report.json");
+  const json report = json::parse(rp);
+  EXPECT_EQ(report["ok"], true);
+  EXPECT_EQ(report["integrity"]["verdict"], "ok");
+  const double want = static_cast<double>(rec_to - rec_from) / kSec * co.fps;
+  EXPECT_NEAR(report["frames"].get<double>(), want, want * 0.03) << report.dump(1);
+}
