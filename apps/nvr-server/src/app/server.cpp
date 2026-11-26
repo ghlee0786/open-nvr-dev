@@ -441,7 +441,8 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   if (!media_deps.tls)
     nvr::log::json({{"level", "error"},
                     {"event", "server.media_needs_tls"},
-                    {"hint", "Media(7081)는 평문으로 열지 않는다 — nvr-server --config <파일> --gen-cert"}});
+                    {"media_port", cfg.media_port},
+                    {"hint", "Media 포트는 평문으로 열지 않는다 — nvr-server --config <파일> --gen-cert"}});
   media_deps.accept_filter = [&netfilter](const std::string& ip) { return netfilter.admit(ip, "media"); };
   media_deps.audit = &audit;
   media_deps.token_reject_reason = [&auth](const std::string& token_hash) { return auth.tokenRejectReason(token_hash); };
