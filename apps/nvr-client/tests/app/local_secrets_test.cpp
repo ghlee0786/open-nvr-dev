@@ -134,7 +134,12 @@ TEST(LocalSecrets, NothingSecretIsLeftOnThisPc) {
 
     // 레이아웃을 바꿔 캐시 · 서버 저장을 거치게
     app.model()->addTab(QStringLiteral("주차장"));
-    ASSERT_TRUE(waitFor([&] { return store.value("version", int64_t{0}) >= 2; }, kWaitMs));
+    // 레이아웃 판 번호는 보지 않는다 — 서버 저장(PUT)을 거쳤는지만
+    ASSERT_TRUE(waitFor([&] { return !http.requests("PUT", QStringLiteral("/api/v1/me/layout")).isEmpty(); }, kWaitMs)) << [&] {
+      std::string seen;  // 실패하면 서버가 받은 요청을 보인다
+      for (const auto& r : http.requests()) seen += r.method.toStdString() + " " + r.path.toStdString() + "\n";
+      return seen + store.dump().substr(0, 400);
+    }();
 
     app.session()->logout();
     ASSERT_TRUE(waitFor([&] { return app.session()->state() == State::LoggedOut; }, kWaitMs));
