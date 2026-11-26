@@ -260,6 +260,8 @@ void registerConfigBackupRoutes(ApiServer& api, RouteContext& d) {
                       "이 노드 키로 만든 백업이 아니다 — 다른 노드의 백업은 그 노드에서 복원하고, 교체한 PC 는 키 복원(nvr-server keys "
                       "restore) 뒤 복원한다";
                 return sendError(res, 400, "bad_request", "백업 파일을 열 수 없다", details);
+              } catch (const db::ReplicationPending&) {
+                throw;  // 커밋됐다 — 504 replication_pending(삼키면 실패로 보인다)
               } catch (const std::exception& e) {
                 // 트랜잭션은 되돌려졌고 설정 파일도 그대로다.
                 nvr::log::json({{"level", "error"}, {"event", "config.restore_failed"}, {"error", e.what()}});

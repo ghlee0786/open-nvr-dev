@@ -16,6 +16,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -62,6 +63,11 @@ struct ClusterConfig {
       cold_start_wait_ms = 10000, switchover_catchup_ms = 10000, crypto_fail_ms = 60000;
   // 암호 모듈 상태. 비면 kc_get_state() == KC_STATE_APPROVED(시험이 바꿔 넣는다).
   std::function<bool()> crypto_ok;
+  // 반동기(PRD R7.4): 보안 쓰기는 Standby 확인을 ack_wait_ms 기다리고, 없으면 증인 보관함에 맡긴다. 전체 상한
+  // replication_timeout_ms 를 넘기면 504 replication_pending. hold_seal 은 보관함 항목을 CK 로 AEAD 하는 함수(서버 —
+  // ConfigSecretBox). 비면 보관함을 쓰지 않는다.
+  int ack_wait_ms = 1000, replication_timeout_ms = 2000;
+  std::function<std::vector<uint8_t>(std::string_view aad, const std::vector<uint8_t>& plain)> hold_seal;
 };
 
 class ClusterService {
@@ -140,6 +146,9 @@ class ClusterService {
   bool maintenanceOfMe() const;
   // 새 판 oplog 항목을 만났다 — syncing(schema_behind) 로(한 번만 감사).
   void enterSchemaBehind(const db::OplogEntry& e);
+  // 반동기 게이트(db 커밋 훅) — 보안 쓰기면 ack · 보관함을 기다리고, 안 되면 감사 뒤 db::ReplicationPending.
+  void replicationGate(int64_t seq, bool security);
+  bool holdAtWitness(int64_t seq);
   // 이 노드가 Active 가 되면 자기 이름 유지보수 기록을 지운다(promote · applyForce 뒤).
   void clearOwnMaintenance();
   bool canPromote() const;
@@ -197,6 +206,8 @@ class ClusterService {
   // 롱 폴링(GET /cluster/oplog?wait_ms=) — oplog 가 늘면 깨운다(db 구독).
   std::mutex oplog_mu_;
   std::condition_variable oplog_cv_;
+  std::condition_variable ack_cv_;  // 피어 acked_seq 가 오르면(mu_)
+  int64_t held_seq_ = 0;            // 증인 보관함에 맡긴 마지막 seq(mu_)
   int oplog_sub_ = 0;
   bool oplog_closing_ = false;  // stop() 뒤 — 기다리는 롱 폴링을 바로 깨운다(oplog_mu_)
   nlohmann::json maintenance_;  // {node, reason, by, since_us} 또는 null — 로컬 저장(cluster.maintenance)

@@ -97,6 +97,7 @@ ClusterService::ClusterService(db::Database& db, api::ApiServer& api, api::ApiSe
       const State s = state_;
       return s != State::Standby && s != State::Syncing && s != State::Candidate;
     });
+  if (!single_) db_.setCommitHook([this](int64_t seq, bool security) { replicationGate(seq, security); });
   oplog_sub_ = db_.subscribe([this](const db::Change&) {
     std::lock_guard lk(oplog_mu_);
     oplog_cv_.notify_all();
@@ -109,6 +110,7 @@ ClusterService::~ClusterService() {
   // 가드가 사라질 this 를 붙잡지 않게 하고, 이중화가 없어진 노드는 쓰기를 받지 않는다.
   api_.setWriteGuard([] { return false; });
   db_.unsubscribe(oplog_sub_);
+  if (!single_) db_.setCommitHook({});
   if (!single_) db_.setOplogWriter([] { return false; });
 }
 
@@ -217,6 +219,7 @@ void ClusterService::registerRoutes(api::ApiServer* peer_api) {
       for (size_t i = 0; i < cfg_.peers.size() && i < peers_.size(); ++i)
         if (cfg_.peers[i].node_id == from) peers_[i].acked_seq = std::max(peers_[i].acked_seq, after);
     }
+    ack_cv_.notify_all();
     if (wait_ms > 0 && db_.lastSeq() <= after) {
       std::unique_lock lk(oplog_mu_);
       oplog_cv_.wait_for(lk, std::chrono::milliseconds(wait_ms), [&] { return oplog_closing_ || db_.lastSeq() > after; });
@@ -297,6 +300,61 @@ void ClusterService::enterSchemaBehind(const db::OplogEntry& e) {
   nvr::log::json({{"level", "critical"}, {"event", "cluster.schema_behind"}, {"detail", d},
                   {"hint", "Active 가 더 새 판이다 — 이 노드를 같은 판으로 올린다(R7.8)"}});
   audit("cluster.schema_behind", "failed", "새 판 oplog 항목을 적용할 수 없다", d);
+}
+
+void ClusterService::replicationGate(int64_t seq, bool security) {
+  if (!security) return;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(cfg_.replication_timeout_ms);
+  auto pending = [&](const char* why) {
+    audit("cluster.replication_pending", "failed", why, {{"seq", seq}});
+    throw db::ReplicationPending(seq);
+  };
+  // 쓰기 가드를 지난 뒤 Fenced 로 바뀌었다 — 새 Active 에 없을 수 있다(C4 리뷰2 M1).
+  if (!holdsLease()) pending("not_active");
+  {
+    // ① 확인할 수 있는 Standby(하트비트가 L 안에 왔고 standby — syncing(schema_behind) 은 새 판을 확인하지 못해 뺀다)
+    std::unique_lock lk(mu_);
+    const int64_t now = nvr::nowUs();
+    bool ackable = false;
+    for (const auto& p : peers_)
+      ackable = ackable || (p.state == "standby" && p.last_ok_us > 0 && now - p.last_ok_us <= int64_t{cfg_.lease_ms} * 1000);
+    auto acked = [&] {
+      for (const auto& p : peers_)
+        if (p.acked_seq >= seq) return true;
+      return false;
+    };
+    if (ackable &&
+        ack_cv_.wait_until(lk, std::min(deadline, std::chrono::steady_clock::now() +
+                                                      std::chrono::milliseconds(cfg_.ack_wait_ms)),
+                           acked))
+      return;
+  }
+  // ② 증인 보관함(CK 암호문) — 맡긴 뒤에 성공
+  if (std::chrono::steady_clock::now() < deadline && holdAtWitness(seq)) return;
+  pending("no_ack_no_hold");
+}
+
+bool ClusterService::holdAtWitness(int64_t seq) {
+  if (!witness_ || !cfg_.hold_seal) return false;
+  int64_t from = 0;
+  {
+    std::lock_guard lk(mu_);
+    from = held_seq_;
+    for (const auto& p : peers_) from = std::max(from, p.acked_seq);
+  }
+  // 아직 아무도 확인 · 보관하지 않은 보안 항목(이번 것까지) — 많으면 마지막 1000건
+  from = std::max(from, seq - 1000);
+  json entries = json::array();
+  for (const auto& e : db_.oplogAfter(from, static_cast<int>(seq - from)))
+    if (e.seq <= seq && e.cls == "security") entries.push_back(e);
+  const std::string text = entries.dump();
+  const std::string aad = "nvr-hold/" + std::to_string(epoch_.load()) + "/" + std::to_string(seq);
+  const auto blob = cfg_.hold_seal(aad, std::vector<uint8_t>(text.begin(), text.end()));
+  const auto r = witness_->hold(cfg_.node_id, epoch_, seq, blob);
+  if (!r.stored) return false;
+  std::lock_guard lk(mu_);
+  held_seq_ = std::max(held_seq_, seq);
+  return true;
 }
 
 bool ClusterService::canPromote() const {
