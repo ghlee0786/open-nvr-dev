@@ -133,8 +133,12 @@ TEST(NodeKeysMigration, LegacyDataDirMovesNodeKeysAndCameraStillConnects) {
   auto mark = http(srv.apiPort(), "GET", "/api/v1/audit?action=audit.migrate", auditor);
   ASSERT_EQ(mark.status, 200);
   ASSERT_EQ(mark.body.size(), 1u) << mark.body.dump(1);
-  EXPECT_EQ(mark.body[0]["seq"], 4);
-  EXPECT_EQ(mark.body[0]["detail"]["legacy_rows"], 3);
+  // 옛 표에는 1판 행 3 뒤에 시험 서버의 첫 시동 전 --import-cert(아직 옛 표에 쓰는 로컬 명령 — ⓐ2)가 남긴 행도 있다.
+  // 모두 옮겨져 표지 행은 바로 그 뒤 — 옛 표 행 수와의 대조는 서버를 내린 뒤 아래에서.
+  const int64_t legacy_rows = mark.body[0]["detail"]["legacy_rows"].get<int64_t>();
+  EXPECT_GE(legacy_rows, 3);
+  EXPECT_EQ(mark.body[0]["seq"], legacy_rows + 1);
+  EXPECT_EQ(mark.body[0]["detail"]["legacy_last_id"], legacy_rows);
   EXPECT_EQ(mark.body[0]["detail"]["legacy_chain_ok"], true);
   auto verify = http(srv.apiPort(), "POST", "/api/v1/audit/verify", auditor, json::object());
   ASSERT_EQ(verify.status, 200);
@@ -156,6 +160,7 @@ TEST(NodeKeysMigration, LegacyDataDirMovesNodeKeysAndCameraStillConnects) {
   // 1판 옛 표는 지우지 않고 더 쓰지도 않는다 — 1판 체인 그대로 검증된다(서버는 audit.db 에 쓴다).
   EXPECT_TRUE(nvr::server::auth::AuditLog(*opened.db, std::vector<uint8_t>(a.key.data(), a.key.data() + a.key.size()))
                   .verifyChain());
+  EXPECT_EQ(opened.db->query("SELECT COUNT(*) AS n FROM audit")[0]["n"].get<int64_t>(), legacy_rows);  // 옛 표 전부 옮김
   const auto enc = db::CameraRepo(*opened.db).passwordEnc(cam_id);
   ASSERT_TRUE(enc);
   EXPECT_EQ((*enc)[0], 2);  // CK 봉투
