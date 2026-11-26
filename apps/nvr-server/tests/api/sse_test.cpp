@@ -504,3 +504,45 @@ TEST_F(SseTest, RecordingChannelUpDownPublishesCameraAndRecordingState) {
 }
 
 }  // namespace
+
+// U-021: 저장된 이벤트 행을 SSE event 로(R12.4 — id · camera_id · type · severity · start_us · end_us). 카메라 이벤트는 그
+// 카메라 권한이 있는 연결에만, 카메라 없는 시스템 이벤트는 system.config 를 가진 연결에만.
+TEST_F(SseTest, PublishEventSendsEventRowsToPermittedConnections) {
+  const auto cam_a = createCamera("정문");
+  const auto cam_b = createCamera("후문");
+  auto u = userFor("watcher", {cam_a});
+  auto& user = connect(u.token);
+  auto& admin = connect(admin_);
+
+  nvr::dto::Event other;
+  other.id = "ev-b";
+  other.camera_id = cam_b;
+  other.type = "motion";
+  other.severity = 2;
+  hub_->publishEvent(other);
+  nvr::dto::Event system;
+  system.id = "ev-sys";
+  system.type = "system.clock_unsynced";
+  system.severity = 2;
+  hub_->publishEvent(system);
+  nvr::dto::Event mine;
+  mine.id = "ev-a";
+  mine.camera_id = cam_a;
+  mine.type = "motion";
+  mine.severity = 3;
+  mine.start_us = 1'800'000'000'000'000;
+  mine.end_us = mine.start_us + 5'000'000;
+  const auto a = hub_->publishEvent(mine);
+
+  auto got = user.waitFor("event", [&](const SseEvent& e) { return e.id == a; });
+  ASSERT_TRUE(got) << user.raw();
+  EXPECT_EQ(got->data["id"], "ev-a");
+  EXPECT_EQ(got->data["camera_id"], cam_a);
+  EXPECT_EQ(got->data["type"], "motion");
+  EXPECT_EQ(got->data["severity"], 3);
+  EXPECT_EQ(got->data["start_us"], mine.start_us);
+  EXPECT_EQ(got->data["end_us"], mine.end_us);
+  for (const auto& e : user.typed()) EXPECT_EQ(e.data["camera_id"], cam_a) << e.data.dump();  // 후문 · 시스템 이벤트 없음
+  ASSERT_TRUE(admin.waitFor("event", [&](const SseEvent& e) { return e.id == a; }));
+  EXPECT_EQ(admin.typed().size(), 3u);  // 관리자(system.config · 모든 카메라)는 셋 다
+}

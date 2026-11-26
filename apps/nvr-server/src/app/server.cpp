@@ -307,6 +307,13 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
     }
   };
   api::SseHub sse(*db, auth, perms);  // api 보다 먼저 만든다 — 스트림 스레드가 api.stop 까지 허브를 쓴다
+  // 저장되는 이벤트(수집 · ONVIF PullPoint · 녹화 · 저장소 · 시스템)를 SSE event 로 낸다(R12.4 — 알람 콘솔 · 순환 멈춤 ·
+  // 실시간). 허브가 이벤트 저장소보다 먼저 사라지므로 가드가 허브 소멸 전에 콜백을 뗀다.
+  events.setInsertListener([&sse](const nvr::dto::Event& ev) { sse.publishEvent(ev); });
+  struct EventFeedGuard {
+    nvr::store::EventIndex& e;
+    ~EventFeedGuard() { e.setInsertListener({}); }
+  } event_feed_guard{events};
 
   // 설정 MAC(PRD R21.8) — 서버 밖에서 고친 보호 테이블 · 설정 파일이면 시동을 거부한다.
   integrity::ConfigMacGuard config_mac(*db, integrity::loadConfigMacKey(*keystore), cfg.config_file);

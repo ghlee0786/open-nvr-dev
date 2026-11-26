@@ -152,3 +152,17 @@ TEST_F(EventIndexTest, CalendarCountsLocalDaysAndSurvivesReopen) {
 
 }  // namespace
 }  // namespace nvr::store::test
+
+// U-021: 저장할 때마다 알림 콜백(서버가 SSE event 로 낸다) — 저장이 끝난 뒤 부르고, 떼면 부르지 않는다.
+TEST_F(EventIndexTest, InsertListenerSeesStoredEventsUntilRemoved) {
+  std::vector<std::string> seen;
+  ev_->setInsertListener([&](const nvr::dto::Event& e) {
+    seen.push_back(e.id);
+    EXPECT_TRUE(ev_->byId(e.id).has_value());  // 콜백 때 이미 저장돼 있다(잠금 밖이라 읽을 수 있다)
+  });
+  ev_->insert(event("e1", kCam, "motion", 1, day_));
+  ev_->insert(event("e2", kCam, "camera.online", 1, day_ + kSec));
+  ev_->setInsertListener({});
+  ev_->insert(event("e3", kCam, "motion", 1, day_ + 2 * kSec));
+  EXPECT_EQ(seen, (std::vector<std::string>{"e1", "e2"}));
+}

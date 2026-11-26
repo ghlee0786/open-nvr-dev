@@ -24,6 +24,7 @@
 #include "auth/permissions.h"
 #include "common/common/interfaces.h"
 #include "db/database.h"
+#include "nvrcore/dto.h"
 
 namespace nvr::server::api {
 
@@ -54,6 +55,9 @@ class SseHub : public IFrameSink {
 
   // type 은 R12.4 표의 이름. 스레드 안전하고 허브 잠금만 잠깐 쥔다(DB · 소켓을 기다리지 않는다). 돌려주는 값은 id.
   uint64_t publish(const std::string& type, nlohmann::json data, SseScope scope = {});
+  // 저장된 이벤트 행을 SSE event 로 낸다(R12.4 — data 는 id · camera_id · type · severity · start_us · end_us). 카메라
+  // 이벤트는 그 카메라에 권한이 있는 연결에, 카메라 없는 시스템 이벤트는 system.config 를 가진 연결에만 간다.
+  uint64_t publishEvent(const nvr::dto::Event& ev);
   // 열린 스트림을 모두 끝낸다(ApiServer::stop 이 keepalive 주기만큼 기다리지 않게 먼저 부른다).
   void stop();
 
