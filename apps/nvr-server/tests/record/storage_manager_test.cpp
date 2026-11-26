@@ -195,8 +195,8 @@ TEST(StorageManager, LockedRecordingSpanKeepsEventSnapshots) {
   ev.type = "motion";
   ev.start_us = old_t + kSec;  // 잠긴 파일 구간 안
   env.index->events().insert(ev);
-  const auto path = nvr::server::record::writeEventSnapshot(*env.keys, env.vol, ev, {0xFF, 0xD8, 'l', 0xFF, 0xD9},
-                                                            "image/jpeg", 1, false);
+  const std::vector<uint8_t> jpeg = {0xFF, 0xD8, 'l', 0xFF, 0xD9};
+  const auto path = nvr::server::record::writeEventSnapshot(*env.keys, env.vol, ev, jpeg, "image/jpeg", 1, false);
   const auto u = path->u8string();
   env.index->events().setSnapshotPath(ev.id, std::string(u.begin(), u.end()));
 
