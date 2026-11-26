@@ -170,7 +170,8 @@ int main(int argc, char** argv) {
     else if (a == "--install-service" || a == "--uninstall-service" || a == "--doctor" || a == "keys" ||
                a == "admin" || a == "--audit-event") {
       verb = a;
-      verb_args.assign(argv + i + 1, argv + argc);
+      // 하위 명령의 인자에는 사람이 쓰는 글(--label · --reason 등)이 있다 — Windows 에서도 UTF-8 로(spare 15).
+      for (int j = i + 1; j < argc; ++j) verb_args.push_back(utf8Arg(argv, j));
       break;
     } else
       bad = true;
