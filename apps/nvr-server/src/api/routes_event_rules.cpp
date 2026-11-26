@@ -9,6 +9,7 @@
 #include <string>
 
 #include "api/core_routes.h"
+#include "api/rule_engine.h"
 #include "db/repos.h"
 #include "nvrcore/time.h"
 
@@ -61,6 +62,8 @@ Err checkTriggers(const json& t) {
     if (!x.is_object()) return "triggers[] 는 객체다";
     const auto k = std::find_if(std::begin(kTriggers), std::end(kTriggers), [&](auto& e) { return x.value("type", "") == e.first; });
     if (k == std::end(kTriggers)) return "모르는 트리거: " + x.value("type", "");
+    if (!ruleTriggerSupported(k->first))  // 실행 못 하는 규칙은 저장하지 않는다(총괄 결정 — E1 지원 목록)
+      return std::string("아직 실행하지 않는 트리거: ") + k->first + " (지원: " + ruleTriggersSupportedText() + ")";
     if (!oneOf(x, "source", {k->second ? "camera" : "server"})) return "트리거 source 가 type 과 맞지 않다";
     if (!strMax(x, "topic", 256) || !strMax(x, "input", 16) || !oneOf(x, "direction", {"a_to_b", "b_to_a", "both"}))
       return "트리거 topic · input · direction 이 틀렸다";
@@ -113,6 +116,8 @@ Err checkActions(const RouteContext& d, const json& a) {
   for (const auto& x : a) {
     const std::string type = x.is_object() ? x.value("type", "") : "";
     if (std::find(std::begin(kActions), std::end(kActions), type) == std::end(kActions)) return "모르는 동작: " + type;
+    if (!ruleActionSupported(type))
+      return "아직 실행하지 않는 동작: " + type + " (지원: " + ruleActionsSupportedText() + ")";
     bool ok = true;
     if (type == "record") ok = intIn(x, "pre_s", 0, 60) && intIn(x, "post_s", 0, 600) && boolOpt(x, "clip");
     if (type == "preset")
@@ -259,6 +264,44 @@ void registerEventRuleRoutes(ApiServer& api, RouteContext& d) {
     d.db->upsert("event_rules", row);
     audit(d, req, p, "event_rule.create", id, row["name"].get<std::string>());
     sendJson(res, 201, rowOut(row));
+  });
+
+  // 시험 실행(S19-05) — {rule, event{type, camera_id, start_us?, end_us?, data?}, real?}. 저장과 같은 검사 뒤 판정 단계를
+  // 돌려주고, 맞고 real 이면 동작을 실제로 하고 감사 event_rule.test. 억제(suppress_s)는 보지 않는다.
+  api.route("POST", "/api/v1/event-rules/test", kPerm, [&d](const Request& req, Response& res, const auth::Principal& p) {
+    if (req.body.size() > kMaxRuleBytes) return sendError(res, 400, "bad_request", "규칙 본문은 64 KiB 까지다");
+    const json in = body(req);
+    if (!in.is_object()) return sendError(res, 400, "bad_request", "본문은 객체다");
+    const json raw = in.value("rule", json());
+    if (auto e = check(d, raw)) return sendError(res, 400, "bad_request", *e);
+    const json rule = cleanRule(raw);
+    const json evj = in.value("event", json::object());
+    if (!evj.is_object()) return sendError(res, 400, "bad_request", "event 는 객체다");
+    nvr::dto::Event ev;
+    ev.type = evj.value("type", "");
+    ev.camera_id = evj.value("camera_id", "");
+    ev.start_us = evj.value("start_us", nvr::nowUs());
+    ev.end_us = evj.value("end_us", int64_t{0});
+    ev.data = evj.value("data", json::object());
+    const RuleEval r = evaluateRule(*d.db, rule, ev, systemLocalTime(ev.start_us));
+    json steps = json::array(), actions = json::array();
+    for (const auto& s : r.steps) steps.push_back({{"condition", s.condition}, {"ok", s.ok}, {"why", s.why}});
+    if (!r.matched) {
+      for (const auto& a : rule["actions"]) actions.push_back({{"type", a["type"]}, {"ok", false}, {"reason", "not_matched"}});
+    } else if (in.value("real", false)) {
+      actions = runRuleActions(rule["actions"]);
+      auth::AuditEvent e;
+      e.action = "event_rule.test";
+      e.user_id = p.user_id;
+      e.username = p.username;
+      e.ip = req.remote_addr;
+      e.target = in["rule"].value("id", "");
+      e.detail = {{"rule", rule["name"]}, {"actions", actions}};
+      d.audit->write(e);
+    } else {
+      for (const auto& a : rule["actions"]) actions.push_back({{"type", a["type"]}, {"ok", true}, {"reason", "mock"}});
+    }
+    sendJson(res, 200, {{"matched", r.matched}, {"steps", steps}, {"actions", actions}});
   });
 
   api.route("PUT", "/api/v1/event-rules/:id", kPerm, [&d](const Request& req, Response& res, const auth::Principal& p) {

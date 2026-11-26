@@ -3,6 +3,7 @@
 #include <kcrypto/kcrypto.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <fstream>
@@ -14,6 +15,7 @@
 
 #include "api/api_server.h"
 #include "api/core_routes.h"
+#include "api/rule_engine.h"
 #include "api/sse_hub.h"
 #include "app/crypto_recovery.h"
 #include "app/crypto_reinit_command.h"
@@ -353,7 +355,17 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   api::SseHub sse(*db, auth, perms);  // api 보다 먼저 만든다 — 스트림 스레드가 api.stop 까지 허브를 쓴다
   // 저장되는 이벤트(수집 · ONVIF PullPoint · 녹화 · 저장소 · 시스템)를 SSE event 로 낸다(R12.4 — 알람 콘솔 · 순환 멈춤 ·
   // 실시간). 허브가 이벤트 저장소보다 먼저 사라지므로 가드가 허브 소멸 전에 콜백을 뗀다.
-  events.setInsertListener([&sse](const nvr::dto::Event& ev) { sse.publishEvent(ev); });
+  // 이벤트 규칙 실행(S19 E1) — 저장된 이벤트마다 평가한다. cluster 는 아래에서 만들어 rules_cluster 에 걸고,
+  // cluster 가 먼저 사라질 때 가드가 떼어 낸다(그사이 이벤트는 평가하지 않는다).
+  std::atomic<cluster::ClusterService*> rules_cluster{nullptr};
+  api::RuleEngine rules(*db, &audit, [&rules_cluster] {
+    auto* c = rules_cluster.load();
+    return c && c->isActive();
+  });
+  events.setInsertListener([&sse, &rules](const nvr::dto::Event& ev) {
+    sse.publishEvent(ev);
+    rules.onEvent(ev);
+  });
   struct EventFeedGuard {
     nvr::store::EventIndex& e;
     ~EventFeedGuard() { e.setInsertListener({}); }
@@ -446,6 +458,11 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   cc.witness = {cfg.cluster.witness_id, cfg.cluster.witness};
   cc.tls = peer_tls;
   cluster::ClusterService cluster(*db, api, peer_api.get(), cc);
+  rules_cluster = &cluster;  // Active 노드만 규칙을 실행한다
+  struct RulesClusterGuard {
+    std::atomic<cluster::ClusterService*>& c;
+    ~RulesClusterGuard() { c = nullptr; }
+  } rules_cluster_guard{rules_cluster};
   // 감사 체크포인트를 피어로 보낼 곳을 걸어 둔다(R8.11 노드 밖 앵커). 미완: 서버가 아직 옛 nvr.db 감사 표(AuditLog 의 legacy
   // 생성자)를 쓰는 동안은 체크포인트를 만들지 않아 실제로는 아무것도 보내지 않는다 — AuditLog::open(audit.db)으로 옮겨야 돈다.
   if (!cc.peers.empty()) audit.setCheckpointSink("peer", std::make_shared<cluster::PeerCheckpointSink>(cc.peers, peer_tls));
