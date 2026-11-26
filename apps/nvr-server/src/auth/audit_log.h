@@ -110,6 +110,16 @@ struct AuditCapacity {
 };
 void to_json(nlohmann::json& j, const AuditCapacity& c);
 
+// 옮겨 넣는 행(옛 nvr.db 표 이전) — 원래 시각을 그대로 쓴다.
+struct AuditImportRow {
+  int64_t ts_us = 0;
+  AuditEvent event;
+};
+
+// 옛 nvr.db audit 표 한 행(SELECT * 의 JSON)의 chain — prev 는 앞 행의 chain(첫 행은 빈 값).
+std::vector<uint8_t> legacyAuditChain(const std::vector<uint8_t>& key, const std::vector<uint8_t>& prev,
+                                      const nlohmann::json& row);
+
 // 각 행에 chain = HMAC-SHA256(audit_key, prev_chain ‖ canonical(row)) 를 단다. 첫 행의 prev 는
 // genesis = HMAC-SHA256(audit_key, "nvr-audit-genesis" ‖ node_id). seq 는 1 부터 빈틈없이 늘고 지운 번호를 다시 쓰지 않는다.
 class AuditLog {
@@ -137,6 +147,10 @@ class AuditLog {
   // 나머지는 창이 끝날 때(tick · 다음 같은 key · 소멸) 한 행으로(detail.count · from_us · to_us). ev.detail 이 객체면
   // 그 필드를 그대로 두고 위 필드를 더한다. crypto.op_failed · auth.token_reuse 가 쓴다.
   void writeBundled(const std::string& key, const AuditEvent& ev);
+  // 이전용(audit_migrate) — 한 쓰기 트랜잭션에서 rows 를 차례로(각자 ts_us 그대로) 잇고 끝에 last 를 지금 시각으로 쓴다.
+  // 용량 거절은 건너뛴다(덮어쓰지도 버리지도 않음). 실패하면 모두 되돌리고 던진다. on_row(i) 는 i 번째 행을 넣기 전에 부른다.
+  void importRows(const std::vector<AuditImportRow>& rows, const AuditEvent& last,
+                  const std::function<void(size_t)>& on_row = {});
 
   // 일반 영역이 가득 찼다 — 예약 영역 밖의 감사 대상 행위는 503 audit_full 로 거절한다.
   bool auditFull() const { return full_; }
@@ -192,7 +206,9 @@ class AuditLog {
   // 같은 파일에 쓰므로 메모리 값은 캐시일 뿐이다. 쓰기 트랜잭션(BEGIN IMMEDIATE) 안에서 부른다.
   void loadTailLocked();
   // 부르는 쪽이 BEGIN IMMEDIATE 를 연 뒤 부른다(꼬리를 다시 읽고 잇는다).
-  bool insertLocked(const AuditEvent& e, const std::string& category, int64_t* seq);
+  // ts_us 가 0 이면 지금 시각. imported 면 용량 거절을 건너뛴다(이전).
+  bool insertLocked(const AuditEvent& e, const std::string& category, int64_t* seq, int64_t ts_us = 0,
+                    bool imported = false);
   void refreshCapacityLocked();
   void afterWrite(bool level_changed, bool checkpoint_due);
   bool legacyWrite(const AuditEvent& e);
