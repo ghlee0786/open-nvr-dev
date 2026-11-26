@@ -629,6 +629,24 @@ TEST_F(ClusterTest, SecurityWriteWaitsForStandbyAckOrWitnessHold) {
   EXPECT_NO_THROW(a_.db->upsert("layouts", {{"user_id", "u-held"}, {"version", 1}}));
 }
 
+// 리뷰2 M1(C6) — 실제 두 노드 복제에서 Standby 의 확인이 Active 의 마지막 seq 까지 닿는다: 증인이 끊겨도 보안 쓰기가
+// 1초(ack_wait_ms) 안에 성공하고 보관함을 쓰지 않는다. 롱 폴링은 따라잡은 Standby 를 기다리게 한다(바로 깨어남).
+TEST_F(ClusterTest, RealReplicationAcksLatestSeqWithoutWitness) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitSynced());
+  ASSERT_TRUE(waitFor([&] {
+    return a_.cluster->status()["peers"][0].value("acked_seq", int64_t{-1}) == a_.db->lastSeq();
+  }));  // 확인이 lastSeq − 1 에 멈추지 않는다
+  wa_->cut = true;  // 증인 보관함으로는 못 간다 — Standby 확인만으로
+  for (int i = 0; i < 3; ++i) {
+    const auto t0 = std::chrono::steady_clock::now();
+    EXPECT_NO_THROW(a_.db->upsert("users", {{"id", "u-real-" + std::to_string(i)}, {"username", "real"}}));
+    EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::milliseconds(1000)) << i;
+  }
+  EXPECT_TRUE(witness_.holds().empty());
+  EXPECT_FALSE(a_.audited("cluster.replication_pending"));
+}
+
 // 리뷰2 M1(C4)의 짝 — 쓰기 가드를 지나 Fenced 뒤 커밋된 보안 쓰기는 그 seq 로 504(새 Active 에 없을 수 있다)
 TEST_F(ClusterTest, SecurityWriteCommittedAfterFencedIsPending) {
   ASSERT_NO_FATAL_FAILURE(makeNodes());
