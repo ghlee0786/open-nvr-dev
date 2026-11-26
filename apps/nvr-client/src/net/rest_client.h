@@ -62,6 +62,8 @@ class RestClient : public QObject {
                Done done, Headers headers = {});
   void get(const QString& path_and_query, Done done, Headers headers = {});
   void post(const QString& path_and_query, const nlohmann::json& body, Done done, Headers headers = {});
+  // 본문을 그대로 보낸다(설정 복원의 multipart 등, V7b). 응답은 post 와 같이 읽는다.
+  void postRaw(const QString& path_and_query, const QByteArray& body, const QByteArray& content_type, Done done);
   void put(const QString& path_and_query, const nlohmann::json& body, Done done, Headers headers = {});
   void del(const QString& path_and_query, Done done, Headers headers = {});
 

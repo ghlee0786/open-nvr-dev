@@ -17,6 +17,8 @@ struct RestClient::Call {
   QByteArray method;
   QString path;
   std::optional<json> body;
+  std::optional<QByteArray> raw;  // postRaw — 본문 그대로(Content-Type 은 content_type)
+  QByteArray content_type;
   Done done;
   Headers headers;
   int attempt = 0;
@@ -85,7 +87,10 @@ void RestClient::send(std::shared_ptr<Call> call) {
   if (!token_.isEmpty()) req.setRawHeader("Authorization", "Bearer " + token_.toUtf8());
   for (const auto& [k, v] : call->headers) req.setRawHeader(k, v);
   QNetworkReply* reply;
-  if (call->body) {
+  if (call->raw) {
+    req.setHeader(QNetworkRequest::ContentTypeHeader, call->content_type);
+    reply = nam_->sendCustomRequest(req, call->method, *call->raw);
+  } else if (call->body) {
     req.setHeader(QNetworkRequest::ContentTypeHeader, QByteArrayLiteral("application/json"));
     reply = nam_->sendCustomRequest(req, call->method, toBytes(*call->body));
   } else {
@@ -161,6 +166,16 @@ void RestClient::send(std::shared_ptr<Call> call) {
     }
     if (self && call->done) call->done(std::move(r));
   });
+}
+
+void RestClient::postRaw(const QString& p, const QByteArray& body, const QByteArray& content_type, Done done) {
+  auto call = std::make_shared<Call>();
+  call->method = "POST";
+  call->path = p;
+  call->raw = body;
+  call->content_type = content_type;
+  call->done = std::move(done);
+  send(std::move(call));
 }
 
 }  // namespace nvr::client::net

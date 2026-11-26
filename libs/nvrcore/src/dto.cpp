@@ -138,6 +138,7 @@ void fields(Region& v, F&& f) {
   f("parent_id", v.parent_id);
   f("name", v.name);
   f("sort", v.sort);
+  f("type", v.type);
 }
 
 template <class F>
@@ -146,6 +147,7 @@ void fields(Group& v, F&& f) {
   f("name", v.name);
   f("sort", v.sort);
   f("members", v.members);
+  f("parent_id", v.parent_id);
 }
 
 template <class F>

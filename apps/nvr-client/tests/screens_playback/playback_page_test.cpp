@@ -396,6 +396,48 @@ TEST_F(PlaybackPageTest, SearchEnterPlacesCamera) {
   EXPECT_TRUE(find<QListWidget>("S4-06-list")->item(0)->data(Qt::UserRole + 1).toBool());  // 재생 중 표시
 }
 
+// 로그아웃 — 앞 사용자가 연 카메라 · 고른 타일 · 이벤트 카드 · 카메라 목록 · 검색어를 모두 비운다(다음 사용자에게 보이지 않게).
+TEST_F(PlaybackPageTest, SignedOutClearsPreviousUser) {
+  page_->show();
+  page_->refreshCameras();
+  ASSERT_TRUE(waitFor([&] { return find<QListWidget>("S4-06-list")->count() == 2; }));
+  openAB();
+  ASSERT_FALSE(page_->engine()->cameras().isEmpty());
+  QTest::mouseClick(page_->tile(1), Qt::LeftButton);
+  ASSERT_TRUE(page_->tile(1)->isSelected());
+  auto* events = find<QListWidget>("S4-14-list");
+  ASSERT_GT(events->count(), 0);
+  events->setCurrentRow(0);
+  find<QLineEdit>("S4-06-search")->setText(QStringLiteral("정"));
+
+  page_->signedOut();
+  QCoreApplication::processEvents();  // 다음 차례의 트리 다시 그리기
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);  // 지운 카드 위젯
+
+  EXPECT_TRUE(page_->engine()->cameras().isEmpty());
+  EXPECT_FALSE(page_->engine()->isOpen());
+  for (int i = 0; i < 4; ++i) {
+    EXPECT_TRUE(page_->tile(i)->property("camera").toString().isEmpty()) << i;
+    EXPECT_FALSE(page_->tile(i)->isSelected()) << i;
+  }
+  EXPECT_EQ(find<QListWidget>("S4-06-list")->count(), 0);
+  EXPECT_TRUE(find<QLineEdit>("S4-06-search")->text().isEmpty());
+  EXPECT_EQ(events->count(), 0);
+  EXPECT_TRUE(page_->flags().isEmpty());
+  EXPECT_TRUE(page_->timeline()->lanes().isEmpty());
+  EXPECT_EQ(page_->timeline()->selection().span(), 0);
+  EXPECT_FALSE(page_->saveFailed());
+  // 앞 카메라 이름이 어느 라벨 · 툴팁 · 목록에도 남지 않는다
+  for (const QString& name : {QStringLiteral("정문"), QStringLiteral("로비")}) {
+    for (QLabel* l : page_->findChildren<QLabel*>()) {
+      EXPECT_FALSE(l->text().contains(name)) << l->objectName().toStdString();
+      EXPECT_FALSE(l->toolTip().contains(name)) << l->objectName().toStdString();
+    }
+    for (QListWidget* w : page_->findChildren<QListWidget*>())
+      for (int i = 0; i < w->count(); ++i) EXPECT_FALSE(w->item(i)->text().contains(name));
+  }
+}
+
 // 설치 — 재생 작업 공간 · 의도(playback.open · bookmark.add) · 단축키 동작.
 TEST(PlaybackInstall, RegistersIntentsActionsMenu) {
   test::tempDataDir();

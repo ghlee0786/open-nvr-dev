@@ -70,6 +70,7 @@ dto::Region rowRegion(const json& row) {
   r.parent_id = strCol(row, "parent_id");
   r.name = strCol(row, "name");
   r.sort = row["sort"].is_null() ? 0 : row["sort"].get<int>();
+  r.type = strCol(row, "type");
   return r;
 }
 
@@ -156,7 +157,8 @@ std::optional<dto::Region> RegionRepo::get(const std::string& id) {
 }
 
 void RegionRepo::put(const dto::Region& r) {
-  db_.upsert("regions", {{"id", r.id}, {"parent_id", emptyToNull(r.parent_id)}, {"name", r.name}, {"sort", r.sort}});
+  db_.upsert("regions", {{"id", r.id}, {"parent_id", emptyToNull(r.parent_id)}, {"name", r.name}, {"sort", r.sort},
+                         {"type", emptyToNull(r.type)}});
 }
 
 void RegionRepo::remove(const std::string& id) { db_.remove("regions", {{"id", id}}); }
@@ -183,7 +185,7 @@ std::vector<dto::Group> GroupRepo::list() {
     members[m["group_id"].get<std::string>()].push_back(m["camera_id"].get<std::string>());
   std::vector<dto::Group> out;
   for (const auto& r : db_.query("SELECT * FROM \"groups\" ORDER BY sort, name, id")) {
-    dto::Group g{strCol(r, "id"), strCol(r, "name"), r["sort"].is_null() ? 0 : r["sort"].get<int>(), {}};
+    dto::Group g{strCol(r, "id"), strCol(r, "name"), r["sort"].is_null() ? 0 : r["sort"].get<int>(), {}, strCol(r, "parent_id")};
     g.members = members[g.id];
     out.push_back(std::move(g));
   }
@@ -193,14 +195,15 @@ std::vector<dto::Group> GroupRepo::list() {
 std::optional<dto::Group> GroupRepo::get(const std::string& id) {
   auto rows = db_.query("SELECT * FROM \"groups\" WHERE id=?", {id});
   if (rows.empty()) return std::nullopt;
-  dto::Group g{id, strCol(rows[0], "name"), rows[0]["sort"].is_null() ? 0 : rows[0]["sort"].get<int>(), {}};
+  dto::Group g{id, strCol(rows[0], "name"), rows[0]["sort"].is_null() ? 0 : rows[0]["sort"].get<int>(), {},
+               strCol(rows[0], "parent_id")};
   for (const auto& m : db_.query("SELECT camera_id FROM group_members WHERE group_id=? ORDER BY sort, camera_id", {id}))
     g.members.push_back(m["camera_id"].get<std::string>());
   return g;
 }
 
 void GroupRepo::put(const dto::Group& g) {
-  db_.upsert("groups", {{"id", g.id}, {"name", g.name}, {"sort", g.sort}});
+  db_.upsert("groups", {{"id", g.id}, {"name", g.name}, {"sort", g.sort}, {"parent_id", emptyToNull(g.parent_id)}});
 }
 
 void GroupRepo::remove(const std::string& id) {

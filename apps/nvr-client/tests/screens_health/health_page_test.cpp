@@ -344,6 +344,35 @@ TEST_F(HealthScreensTest, DiagnosticsNoPermission) {
   ASSERT_TRUE(waitFor([&] { return state->state() == SState::NoPermission; }));
 }
 
+// 로그아웃 — 페이지는 앱 동안 하나라 앞 사용자의 카메라 · 목록 · 진단 결과가 다음 사용자에게 보이면 안 된다
+TEST_F(HealthScreensTest, DiagnosticsSignedOutClearsPreviousUser) {
+  auto page = diagPage();
+  page->setCamera(QStringLiteral("b"));
+  ASSERT_TRUE(waitFor([&] { return page->camera() == QStringLiteral("b") &&
+                                   value(page.get(), QStringLiteral("S7-02-state")) == QStringLiteral("STREAMING"); }));
+  auto* table = find<ui::kit::DataTable>(page.get(), QStringLiteral("S7-05"));
+  ASSERT_GT(table->model()->rowCount(), 0);
+
+  page->signedOut();
+  EXPECT_EQ(find<QComboBox>(page.get(), QStringLiteral("S7-01-camera"))->count(), 0);
+  EXPECT_TRUE(page->camera().isEmpty());
+  for (const char* id : {"state", "bitrate", "fps", "loss", "skew", "queue"}) {
+    auto* card = find<StatCard>(page.get(), QStringLiteral("S7-02-%1").arg(QLatin1String(id)));
+    EXPECT_TRUE(card->value().isEmpty()) << id;
+    EXPECT_TRUE(card->detail().isEmpty()) << id;
+  }
+  EXPECT_EQ(table->model()->rowCount(), 0);
+  EXPECT_TRUE(find<QLabel>(page.get(), QStringLiteral("S7-03-full-total"))->text().isEmpty());
+  EXPECT_FALSE(find<QWidget>(page.get(), QStringLiteral("S7-export"))->isEnabled());
+  EXPECT_FALSE(page->applyOpen());
+  for (QLabel* l : page->findChildren<QLabel*>())
+    for (const QString& name : {QStringLiteral("로비"), QStringLiteral("정문"), QStringLiteral("후문")})
+      EXPECT_FALSE(l->text().contains(name)) << l->objectName().toStdString();
+  // 늦게 온 응답이 지운 것을 되살리지 않는다
+  QTest::qWait(100);
+  EXPECT_TRUE(value(page.get(), QStringLiteral("S7-02-state")).isEmpty());
+}
+
 TEST_F(HealthScreensTest, DiagnosticsLatencyReadsOpenTile) {
   std::vector<LiveTap> taps;
   auto page = diagPage(&taps);

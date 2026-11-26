@@ -860,6 +860,39 @@ QString DiagnosticsPage::exportLog() {
   return path;
 }
 
+void DiagnosticsPage::signedOut() {
+  ++gen_;  // 진행 중 진단 응답은 버린다
+  refresh_->stop();
+  lat_timer_->stop();
+  {
+    const QSignalBlocker block(camera_box_);
+    camera_box_->clear();
+  }
+  camera_.clear();
+  wanted_.clear();
+  names_.clear();
+  limits_.clear();
+  diag_ = {};
+  raw_ = json();
+  has_diag_ = false;
+  apply_open_ = false;
+  advice_->setProperty("applied", QVariant());
+  advice_note_->hide();
+  export_->setEnabled(false);
+  updated_->setText(QStringLiteral("갱신 —"));
+  closed_detail_->clear();
+  for (StatCard* c : stats_) c->set(Mark::None, QString(), QString());
+  for (StatCard* c : lat_cards_) c->set(Mark::None, QString(), QString());
+  full_->set(nullptr, QStringLiteral("최초 연결"), QStringLiteral("아직 일반 경로 연결 기록이 없습니다"));
+  fast_->set(nullptr, QStringLiteral("빠른 재연결"), QString());
+  full_->setScale(0);
+  fast_->setScale(0);
+  applyAdvice();
+  refreshAttempts();
+  applyDiag();
+  resetLatency();
+}
+
 void DiagnosticsPage::showEvent(QShowEvent* event) {
   QWidget::showEvent(event);
   refresh_->start();
