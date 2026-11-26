@@ -12,6 +12,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QTest>
 #include <gtest/gtest.h>
 
@@ -792,6 +793,42 @@ TEST_F(RulesPageTest, RemoveTriggerAndActionAndExpandAction) {
   EXPECT_EQ(saveState(p.get()), QStringLiteral("dirty"));
   EXPECT_EQ(status(p.get())->text(), QStringLiteral("저장 안 됨"));
   EXPECT_EQ(status(p.get())->icon(), QStringLiteral("record-fill"));
+}
+
+// spare 21: 서버가 아직 실행하지 않는 트리거 · 동작은 고르기에서 흐리게(고를 수 없음 · 까닭 풍선말) ·
+// 그래도 서버가 400 으로 거절하면 항목 이름과 지금 쓸 수 있는 것을 사람 글로
+TEST_F(RulesPageTest, UnsupportedTriggersAndActionsDimmedAndRejectionReadable) {
+  auto p = page();
+  auto enabled = [&](const QString& prefix, const QString& data) {
+    auto* combo = find<QComboBox>(p.get(), prefix + QStringLiteral("-pick"));
+    const int i = combo->findData(data);
+    EXPECT_GE(i, 0) << data.toStdString();
+    auto* model = qobject_cast<QStandardItemModel*>(combo->model());
+    EXPECT_NE(model, nullptr);
+    if (i < 0 || !model) return true;
+    if (!model->item(i)->isEnabled())
+      EXPECT_TRUE(combo->itemData(i, Qt::ToolTipRole).toString().contains(QStringLiteral("서버가 아직 실행하지 않습니다"))) << data.toStdString();
+    return model->item(i)->isEnabled();
+  };
+  EXPECT_TRUE(enabled(QStringLiteral("S19-02"), QStringLiteral("camera.offline")));
+  EXPECT_FALSE(enabled(QStringLiteral("S19-02"), QStringLiteral("camera.line")));  // r1 의 침입은 이미 골라 목록에 없다
+  EXPECT_FALSE(enabled(QStringLiteral("S19-02"), QStringLiteral("user.button")));
+  EXPECT_TRUE(enabled(QStringLiteral("S19-04"), QStringLiteral("webhook")));
+  EXPECT_TRUE(enabled(QStringLiteral("S19-04"), QStringLiteral("audit")));
+  EXPECT_FALSE(enabled(QStringLiteral("S19-04"), QStringLiteral("alarm")));
+
+  // r1(알람 · 녹화 동작)을 저장 → 서버 400 「아직 실행하지 않는 동작」 → 고칠 곳에 사람 글
+  http_.route("PUT", "/api/v1/event-rules/r1", [](const auto&) {
+    return Response::error(400, QStringLiteral("bad_request"), QStringLiteral("아직 실행하지 않는 동작: alarm (지원: audit, webhook)"));
+  });
+  auto* name = find<QLineEdit>(p.get(), QStringLiteral("S19-name"));
+  name->setFocus();
+  QTest::keyClicks(name, QStringLiteral(" 2"));
+  click(p.get(), QStringLiteral("S19-save"));
+  ASSERT_TRUE(waitUntil([&] { return !p->issues().isEmpty(); }, kWait));
+  const QString msg = p->issues().front().message;
+  EXPECT_TRUE(msg.startsWith(QStringLiteral("「알람 콘솔」 동작은 서버가 아직 실행하지 않습니다"))) << msg.toStdString();
+  EXPECT_FALSE(msg.contains(QStringLiteral("(지원:"))) << msg.toStdString();
 }
 
 // 트리거 값 — 라인 통과 방향 · IO 입력 번호(줄을 눌러 고침, PUT 본문에 실린다)
