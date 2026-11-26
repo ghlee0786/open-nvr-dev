@@ -1,5 +1,5 @@
 listen api_port tls
-listen media_port plain
+listen media_port tls
 api DELETE /api/v1/cameras/:id
 api DELETE /api/v1/groups/:id
 api DELETE /api/v1/regions/:id
@@ -33,6 +33,7 @@ api GET /api/v1/roles
 api GET /api/v1/roles/:id
 api GET /api/v1/storage/event-targets
 api GET /api/v1/storage/volumes
+api GET /api/v1/system/camera-subnets
 api GET /api/v1/system/crypto
 api GET /api/v1/system/health
 api GET /api/v1/system/mgmt-terminals
@@ -62,6 +63,7 @@ api POST /api/v1/keys/backup
 api POST /api/v1/media-endpoints
 api POST /api/v1/regions
 api POST /api/v1/roles
+api POST /api/v1/storage/volumes/:id/accept
 api POST /api/v1/system/config-backup
 api POST /api/v1/system/config-restore
 api POST /api/v1/system/crypto/reinit
@@ -84,6 +86,7 @@ api PUT /api/v1/regions/:id
 api PUT /api/v1/roles/:id
 api PUT /api/v1/storage/event-targets
 api PUT /api/v1/storage/volumes/:id
+api PUT /api/v1/system/camera-subnets
 api PUT /api/v1/system/mgmt-terminals
 api PUT /api/v1/system/netfilter
 api PUT /api/v1/system/security-policy
