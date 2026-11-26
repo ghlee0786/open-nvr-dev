@@ -669,6 +669,11 @@ TEST_F(ConfigRestorePolicyTest, DryRunReportsChangesWithoutApplying) {
   EXPECT_EQ(auth_->permEpoch(), epoch);
   EXPECT_NE(readFile(config_file_).find("45"), std::string::npos);  // 설정 파일 그대로
   EXPECT_TRUE(rows("config.restore").empty());
+  const auto pv = rows("config.restore.preview");  // 미리보기도 책임 추적 — counts 만, 계정 변경 목록 없음
+  ASSERT_EQ(pv.size(), 1u);
+  EXPECT_EQ(pv[0]["result"], "ok");
+  EXPECT_EQ(pv[0]["detail"]["counts"], r.second["counts"]);
+  EXPECT_FALSE(pv[0]["detail"].contains("changes"));
   EXPECT_FALSE(std::filesystem::exists(config_file_.string() + ".restore.old"));
 
   auto real = restore(file_, kBackupPw, kAdminPw);

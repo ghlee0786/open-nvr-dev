@@ -210,7 +210,8 @@ void registerConfigBackupRoutes(ApiServer& api, RouteContext& d) {
               if (mode != "merge" && mode != "replace")
                 return sendError(res, 400, "bad_request", "mode 는 merge · replace 다", {{"field", "mode"}});
               // dry_run: 같은 재인증 · 파일 확인 · R8.4 검사를 거쳐 바뀔 것(changes · counts)만 돌려주고 아무것도 바꾸지 않는다.
-              // 실패 · 거부(시도)는 실제 복원과 같이 감사에 남기고(detail dry_run), 성공은 적용이 아니므로 config.restore ok 를 남기지 않는다.
+              // 실패 · 거부(시도)는 실제 복원과 같이 감사에 남기고(detail dry_run), 성공은 적용이 아니므로 config.restore 가 아닌
+              // config.restore.preview(ok, counts 만)로 남긴다 — 재인증 뒤 백업을 풀어 계정 · 프로파일 변경을 본 행위의 책임 추적.
               const std::string dry = formValue(req, "dry_run");
               if (!dry.empty() && dry != "true" && dry != "false")
                 return sendError(res, 400, "bad_request", "dry_run 은 true · false 다", {{"field", "dry_run"}});
@@ -278,7 +279,10 @@ void registerConfigBackupRoutes(ApiServer& api, RouteContext& d) {
                 auditFailed("internal");
                 return sendError(res, 500, "internal", "설정 복원이 실패했다");
               }
-              if (dry_run)
+              if (dry_run) {
+                // 트랜잭션을 되돌린 뒤(restore 가 돌아온 뒤)에 쓴다 — 비밀값 · 계정 목록 없이 sha256 · mode · counts 만.
+                auditConfig(d, req, p, "config.restore.preview", "ok", {},
+                            {{"sha256", r.sha256}, {"mode", r.mode}, {"counts", r.counts}});
                 return sendJson(res, 200, {{"ok", true},
                                            {"dry_run", true},
                                            {"sha256", r.sha256},
@@ -290,6 +294,7 @@ void registerConfigBackupRoutes(ApiServer& api, RouteContext& d) {
                                            {"changes", accountChanges(before, after)},
                                            {"password_reset", reverted},
                                            {"config_local_kept", r.config_local_kept}});
+              }
               d.auth->bumpPermEpoch();
               // 비밀번호가 돌아간 계정 · 꺼진 계정의 세션을 끊는다(password-reset · 계정 비활성과 같게).
               for (const auto& id : reverted) {
