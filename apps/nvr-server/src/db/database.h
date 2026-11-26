@@ -104,6 +104,8 @@ class Database {
   // ts_us 가 now − min_age_us 보다 오래됐고 최근 min_keep 건 밖인 항목만 앞에서부터 지운다(R7.4 보존). 지운 끝을
   // oplogBaseSeq 로 남기고 지운 수를 돌려준다.
   int pruneOplog(int64_t min_age_us, int64_t min_keep);
+  // rtsp_cache 기록 간격을 재는 시계(시험용, 없으면 nvr::nowUs).
+  void setClock(std::function<int64_t()> now_us);
   // 설정 표 — 복제 대상 가운데 설정 백업(R21.8)에 넣는 것(세션 · 잠금 · 비밀번호 이력 · epoch 이력 · conflict 대장 제외).
   static const std::vector<std::string>& configTables();
   // 이 실행 파일의 nvr.db 마이그레이션 판(가장 큰 번호).
@@ -134,6 +136,8 @@ class Database {
   int64_t hook_seq_ = 0;         // 이 트랜잭션의 마지막 로컬 seq(커밋 훅 대상, 없으면 0)
   bool hook_security_ = false;
   std::function<void(int64_t, bool)> commit_hook_;
+  std::function<int64_t()> clock_;
+  std::map<std::string, int64_t> rtsp_cache_logged_us_;  // 카메라마다 rtsp_cache 만 바뀐 항목을 마지막으로 남긴 때
 
   std::mutex subs_mu_;
   int next_sub_ = 1;
