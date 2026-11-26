@@ -27,6 +27,6 @@ struct InstallAuditArgs {
 std::optional<InstallAuditArgs> parseInstallAuditArgs(const std::vector<std::string>& args);
 
 // nvr::log::init · kc_init 이 끝난 뒤, 1판 감사 키 이전을 마친 keys 로 부른다. 성공 0 · 거부 또는 실패 1.
-int runInstallAudit(db::Database& db, nvr::store::KeyStore& keys, const InstallAuditArgs& args);
+int runInstallAudit(const Config& cfg, db::Database& db, nvr::store::KeyStore& keys, const InstallAuditArgs& args);
 
 }  // namespace nvr::server::app

@@ -6,7 +6,9 @@
 #include <map>
 #include <vector>
 
+#include <QList>
 #include <QMainWindow>
+#include <QPointer>
 #include <QString>
 #include <QStringList>
 
@@ -67,12 +69,21 @@ class MainWindow : public QMainWindow {
   // 띄워 앞으로 가져온다. 모르는 id 면 nullptr.
   QWidget* openToolWindow(const QString& id);
   QWidget* toolWindow(const QString& id) const;
+  // 로그아웃(spare 16) — 만든 설정 페이지 · 도구 창을 모두 버린다(목록 · 메뉴 자리는 그대로). 다음에 열 때 공장으로 새로 만들어
+  // 그때 사용자의 권한으로 읽는다 — 앞 사용자의 목록 · 결과가 남지 않게. 작업 공간 페이지는 공장이 없어 대상이 아니다.
+  void dropBuiltPages();
+  //   리뷰 F1: 페이지가 띄운 모달(QMessageBox · QFileDialog · QInputDialog …) 고리 안에서 불리면 페이지를 그 자리에서 지우지 않는다 —
+  //   즉시 숨기고 · 끄고 · 열린 모달을 닫은 뒤, 실제 삭제는 이벤트 고리가 기준 단계로 돌아오고 모달이 없을 때까지 미룬다.
 
  signals:
   void workspaceChanged(nvr::client::Workspace w);
   void settingsPageOpened(const QString& page_id);
 
  private:
+  // 로그아웃으로 버린 페이지 · 도구 창을 안전한 때(기준 고리 · 모달 없음)에 지운다
+  void purgeDropped();
+  QList<QPointer<QWidget>> dropped_;
+  int base_loop_level_ = -1;  // 주 이벤트 고리의 단계(처음 도는 0 타이머에서 잰다)
   struct SettingsPage {
     QString id, title, group;
     Factory factory;

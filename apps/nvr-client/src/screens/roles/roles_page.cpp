@@ -622,16 +622,9 @@ QWidget* RolesPage::buildCenter(QWidget* parent) {
       QStringLiteral("S12-05"), QStringLiteral("정책"),
       new ui::HelpButton(QStringLiteral("S12-05 정책"), QStringLiteral("이 프로파일 사용자에게 걸리는 제한입니다."),
                          QStringLiteral("재생 가능 범위 밖 구간은 재생 타임라인에서 회색으로 보입니다. 동시 로그인 1 이면 다른 PC 에 로그인할 "
-                                        "때 앞 세션이 끝납니다. 잠금 방식: 조작 잠금은 영상 · 알람을 계속 보여 주고 조작만 재인증, 화면 잠금은 "
-                                        "로그인 화면으로 덮습니다. 기본은 화면 잠금이며 관제석마다 관제석 설정에서 덮어쓸 수 있습니다. 어느 "
-                                        "쪽이든 녹화는 계속됩니다."),
+                                        "때 앞 세션이 끝납니다. 잠금 방식 · 유휴 잠금은 프로파일이 아니라 "
+                                        "전체 보안 정책(관리 세션 · 업무 세션)으로 정합니다. 어느 쪽이든 녹화는 계속됩니다."),
                          center));
-  lock_pending_ = pendingMark(
-      QStringLiteral("S12-05-pending"), QStringLiteral("잠금 방식 · 유휴 잠금 · 근무 시간은 아직 서버에 저장할 수 없습니다."),
-      QStringLiteral("필요한 서버 항목: GET · PUT /api/v1/roles/{id} 의 lock_mode(operation | screen) · idle_lock_minutes(0 = 안 함) · "
-                     "work_hours(shift | always), 관제석별 덮어쓰기. 서버가 이 항목을 돌려주기 시작하면 칸이 풀립니다."),
-      center);
-  phead->addWidget(lock_pending_);
   phead->addStretch(1);
   p5->addLayout(phead);
   auto* pbox = new QWidget(center);
@@ -678,23 +671,13 @@ QWidget* RolesPage::buildCenter(QWidget* parent) {
   ips_->setFont(ui::monoFont(m::kTextBody));
   ips_->setFixedWidth(kIpWidth);
   place(QStringLiteral("허용 IP"), ips_);
-  hours_ = new QComboBox;
-  hours_->setObjectName(QStringLiteral("S12-05-hours"));
-  hours_->addItem(QStringLiteral("교대 근무표 연동"), QStringLiteral("shift"));
-  hours_->addItem(QStringLiteral("항상"), QStringLiteral("always"));
-  place(QStringLiteral("근무 시간"), hours_);
-  lock_ = new QComboBox;
-  lock_->setObjectName(QStringLiteral("S12-05-lock"));
-  lock_->addItem(QStringLiteral("조작 잠금 · 관제석"), QStringLiteral("operation"));
-  lock_->addItem(QStringLiteral("화면 잠금 · 사무실 PC"), QStringLiteral("screen"));
-  place(QStringLiteral("잠금 방식"), lock_);
-  idle_ = new QComboBox;
-  idle_->setObjectName(QStringLiteral("S12-05-idle"));
-  idle_->addItem(QStringLiteral("30분"), 30);
-  idle_->addItem(QStringLiteral("10분"), 10);
-  idle_->addItem(QStringLiteral("안 함"), 0);
-  place(QStringLiteral("유휴 잠금"), idle_);
   p5->addWidget(pbox);
+  // 잠금 방식 · 유휴 잠금은 전체 보안 정책(PRD R8.6) — 프로파일마다 정하지 않는다. 지금 값을 읽기 전용으로(spare 12)
+  session_policy_ = new QLabel(QStringLiteral("잠금 · 유휴 — 전체 보안 정책"), center);
+  session_policy_->setObjectName(QStringLiteral("S12-05-session-policy"));
+  session_policy_->setTextFormat(Qt::PlainText);
+  session_policy_->setWordWrap(true);
+  p5->addWidget(session_policy_);
   col->addLayout(p5);
   col->addStretch(1);
 
@@ -710,9 +693,6 @@ QWidget* RolesPage::buildCenter(QWidget* parent) {
     if (!filling_) draft_.session_limit = v, edited();
   });
   connect(ips_, &QLineEdit::textEdited, this, [this, edited](const QString& t) { draft_.allowed_ips = splitIps(t), edited(); });
-  connect(hours_, &QComboBox::activated, this, [this, edited] { draft_.lock.work_hours = hours_->currentData().toString(), edited(); });
-  connect(lock_, &QComboBox::activated, this, [this, edited] { draft_.lock.lock_mode = lock_->currentData().toString(), edited(); });
-  connect(idle_, &QComboBox::activated, this, [this, edited] { draft_.lock.idle_lock_minutes = idle_->currentData().toInt(), edited(); });
 
   scroll->setWidget(center);
   return scroll;
@@ -843,6 +823,23 @@ void RolesPage::reload() {
     else
       self->roles_ = json();  // 이 응답으로 화면 상태가 이미 정해졌다
     done();
+  });
+  // 전체 보안 정책(system.config) — 화면 상태와 따로, 읽을 수 없으면 어디서 정하는지만 알린다
+  deps_.rest->get(QStringLiteral("/api/v1/system/security-policy"), [self, gen](net::ApiResult r) {
+    if (!self || gen != self->generation_) return;
+    if (!r.ok || !r.body.is_object()) {
+      self->session_policy_->setText(QStringLiteral("잠금 방식 · 유휴 잠금은 전체 보안 정책에서 정합니다(system.config)"));
+      return;
+    }
+    const auto minutes = [&](const char* key) {
+      const qint64 s = jint64(r.body, key);
+      return ((s > 0 ? s : 600) + 59) / 60;  // 키가 없으면 PRD 기본 10분
+    };
+    self->session_policy_->setText(
+        QStringLiteral("잠금 · 유휴 — 전체 보안 정책: 업무 세션 %1분 · %2 / 관리 세션 %3분 · 화면 잠금")
+            .arg(minutes("work_idle_s"))
+            .arg(jstr(r.body, "lock_mode") == QLatin1String("operation") ? QStringLiteral("조작 잠금") : QStringLiteral("화면 잠금"))
+            .arg(minutes("mgmt_idle_s")));
   });
   deps_.rest->get(kUsers, [self, gen, done](net::ApiResult r) {
     if (!self || gen != self->generation_) return;
@@ -1130,11 +1127,6 @@ void RolesPage::fillRole() {
   sessions_->setValue(draft_.session_limit);
   sessions_->setFixedWidth(draft_.session_limit == 0 ? sessions_->sizeHint().width() : kSessionsWidth);
   ips_->setText(draft_.allowed_ips.join(QStringLiteral(", ")));
-  hours_->setCurrentIndex(std::max(0, hours_->findData(draft_.lock.work_hours)));
-  lock_->setCurrentIndex(std::max(0, lock_->findData(draft_.lock.lock_mode)));
-  if (idle_->findData(draft_.lock.idle_lock_minutes) < 0)
-    idle_->addItem(QStringLiteral("%1분").arg(draft_.lock.idle_lock_minutes), draft_.lock.idle_lock_minutes);
-  idle_->setCurrentIndex(idle_->findData(draft_.lock.idle_lock_minutes));
   filling_ = false;
   // 미리보기 사용자 = 지금 고른 사용자가 이 프로파일을 갖고 있지 않으면 갖고 있는 첫 사용자
   const QString pv = pv_user_->currentData().toString();
@@ -1153,8 +1145,6 @@ QList<Change> RolesPage::changes() const { return diff(base_, draft_, rows_); }
 bool RolesPage::readOnly() const { return deps_.session && !deps_.session->hasGlobalPermission(kRoleManage); }
 
 bool RolesPage::canManageUsers() const { return !deps_.session || deps_.session->hasGlobalPermission(kUserManage); }
-
-bool RolesPage::lockPolicyPending() const { return !hasLockPolicy(roleJson(draft_.id)); }
 
 bool RolesPage::lockStatePending() const {
   if (unlock_missing_) return true;
@@ -1329,16 +1319,10 @@ void RolesPage::refreshState() {
                   : auditor ? QStringLiteral("감사자 프로파일은 audit.view 만 가짐(직무 분리)")
                             : why);
   }
-  const bool pending = have && lockPolicyPending();
   for (QWidget* w : {static_cast<QWidget*>(range_), static_cast<QWidget*>(ptz_), static_cast<QWidget*>(sessions_), static_cast<QWidget*>(ips_)}) {
     w->setEnabled(edit);
     w->setToolTip(why);
   }
-  for (QWidget* w : {hours_, lock_, idle_}) {
-    w->setEnabled(edit && !pending);
-    w->setToolTip(pending ? QStringLiteral("서버 준비 중") : why);
-  }
-  lock_pending_->setVisible(pending);
   auditor_note_->setVisible(have && auditor);
 
   const int affected = have ? usersWithRole(draft_.id) : 0;
@@ -1537,7 +1521,7 @@ void RolesPage::askDanger() {
 void RolesPage::save(const QString& reason) {
   if (!deps_.rest || saving_ || readOnly() || dirtyCount() == 0) return;
   const QList<Change> list = changes();
-  json body = roleToJson(draft_, !lockPolicyPending());
+  json body = roleToJson(draft_);
   if (!reason.isEmpty()) body["reason"] = ss(reason);
   saving_ = true;
   fail_reason_.clear();

@@ -508,7 +508,7 @@ TEST_F(RolesCanvasTest, PolicyFlowsLikeCanvasFlexWrap) {
   auto p = page();
   p->resize(1220, 860);
   QApplication::processEvents();
-  const char* names[] = {"S12-05-range", "S12-05-ptz", "S12-05-sessions", "S12-05-ip", "S12-05-hours", "S12-05-lock", "S12-05-idle"};
+  const char* names[] = {"S12-05-range", "S12-05-ptz", "S12-05-sessions", "S12-05-ip"};  // 잠금 · 유휴 · 근무 시간 칸은 전체 정책으로(spare 12)
   EXPECT_EQ(find<QWidget>(p.get(), QStringLiteral("S12-05-ptz"))->width(), 56);
   EXPECT_EQ(find<QWidget>(p.get(), QStringLiteral("S12-05-sessions"))->width(), 44);  // 값 1(캔버스와 같다)
   EXPECT_EQ(find<QWidget>(p.get(), QStringLiteral("S12-05-ip"))->width(), 130);

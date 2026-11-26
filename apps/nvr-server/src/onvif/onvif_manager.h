@@ -62,6 +62,8 @@ class OnvifManager {
   // cameras.rtsp_cache 의 채널마다 sdp 를 지운다 — 다음 RTSP 연결은 DESCRIBE 부터(R3.4-1 캐시 무효화). 재조사 뒤에 스스로
   // 부르고, 인코더 · 프로파일 설정(Set*Configuration)을 바꾼 뒤에도 부른다. 수집 쪽은 다음 reconcile 때 메모리 캐시에서도 지운다.
   void invalidateSdp(const std::string& id);
+  // device_url 과 호스트 · 포트가 같은 장치로 등록된 카메라마다 invalidateSdp(POST /discovery/encoder 성공 뒤).
+  void invalidateSdpForDevice(const std::string& device_url);
 
   // 계약 밖 — WS-Discovery 결과(DiscoveredDevice JSON)에 같은 EPR 또는 host 로 등록된 카메라 id 를 "camera_id" 로 붙인다.
   // 응답을 보낸 주소와 호스트가 다른 XAddrs 는 버리고 "xaddrs_rejected" 에 남긴다(R15 — 조용히 고쳐 쓰지 않는다).

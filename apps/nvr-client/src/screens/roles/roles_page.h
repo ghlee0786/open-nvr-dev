@@ -70,7 +70,6 @@ class RolesPage : public QWidget {
   QList<Change> changes() const;
   int dirtyCount() const { return changes().size(); }
   bool readOnly() const;
-  bool lockPolicyPending() const;
   bool lockStatePending() const;
   bool switching() const { return switching_; }
   QString noticeText() const;
@@ -191,10 +190,8 @@ class RolesPage : public QWidget {
   QSpinBox* ptz_ = nullptr;
   QSpinBox* sessions_ = nullptr;
   QLineEdit* ips_ = nullptr;
-  QComboBox* hours_ = nullptr;
-  QComboBox* lock_ = nullptr;
-  QComboBox* idle_ = nullptr;
-  QWidget* lock_pending_ = nullptr;
+  // 잠금 방식 · 유휴 잠금 — 전체 보안 정책(PRD R8.6) 읽기 전용 한 줄(spare 12)
+  QLabel* session_policy_ = nullptr;
 
   QComboBox* pv_user_ = nullptr;
   QFrame* pv_seg_ = nullptr;

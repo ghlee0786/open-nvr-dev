@@ -20,14 +20,6 @@ struct Rule {
   bool operator==(const Rule& o) const = default;
 };
 
-// 서버에 아직 없는 정책 필드(서버 JSON 에 키가 있을 때만 읽고 저장한다)
-struct LockPolicy {
-  QString lock_mode = QStringLiteral("screen");  // operation(조작 잠금 · 관제석) | screen(화면 잠금)
-  int idle_lock_minutes = 30;                    // 0 = 안 함
-  QString work_hours = QStringLiteral("always");  // shift(교대 근무표 연동) | always
-  bool operator==(const LockPolicy& o) const = default;
-};
-
 struct RoleDraft {
   QString id, name;
   bool builtin = false;
@@ -37,7 +29,6 @@ struct RoleDraft {
   int ptz_priority = 50;
   int session_limit = 0;  // 0 = 제한 없음
   QStringList allowed_ips;
-  LockPolicy lock;
   bool operator==(const RoleDraft& o) const = default;
 
   // 감사자 = audit.view 하나만 가진 프로파일(시스템관리자처럼 다른 권한과 함께 가진 것은 아니다)
@@ -47,10 +38,8 @@ struct RoleDraft {
 };
 
 RoleDraft roleFromJson(const nlohmann::json& j);
-// PUT 본문. with_lock = 서버가 잠금 정책 필드를 안다
-nlohmann::json roleToJson(const RoleDraft& r, bool with_lock);
-// 서버 JSON 에 잠금 정책 필드가 있나
-bool hasLockPolicy(const nlohmann::json& role);
+// PUT 본문. 잠금 방식 · 유휴 잠금은 프로파일이 아니라 전체 보안 정책(PRD R8.6 · GET/PUT /system/security-policy)이라 넣지 않는다
+nlohmann::json roleToJson(const RoleDraft& r);
 
 // 권한 맵 한 행
 struct MatrixRow {

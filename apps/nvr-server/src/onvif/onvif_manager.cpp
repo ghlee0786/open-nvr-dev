@@ -3,6 +3,7 @@
 #include "onvif/nics.h"
 
 #include <algorithm>
+#include <cctype>
 #include <list>
 #include <stdexcept>
 
@@ -307,6 +308,13 @@ void OnvifManager::invalidateSdp(const std::string& id) {
   if (!cam) return;
   json cache = cam->rtsp_cache;
   if (dropSdp(cache)) repo.updateFields(id, {{"rtsp_cache", cache}});
+}
+
+void OnvifManager::invalidateSdpForDevice(const std::string& device_url) {
+  const auto u = parseUrl(device_url);
+  if (!u) return;
+  for (const auto& c : db::CameraRepo(db_).list())
+    if (auto cu = parseUrl(deviceUrl(c)); cu && cu->host == u->host && cu->port == u->port) invalidateSdp(c.id);
 }
 
 void OnvifManager::probeAsync(const std::string& id) {
@@ -665,6 +673,32 @@ auth::AuditEvent discoveryEvent(const Request& req, const auth::Principal& p, co
   return e;
 }
 
+// NTP 서버 주소(POST /discovery/ntp): IPv4 점 표기면 1, 호스트 이름(RFC 1123 — 영숫자 · '-' 라벨, 253자까지)이면 0, 아니면 -1.
+int ntpServerKind(const std::string& s) {
+  if (s.empty() || s.size() > 253) return -1;
+  if (s.find_first_not_of("0123456789.") == std::string::npos) {
+    int parts = 0;
+    size_t i = 0;
+    while (i <= s.size()) {
+      size_t dot = std::min(s.find('.', i), s.size());
+      if (dot == i || dot - i > 3 || std::stoi(s.substr(i, dot - i)) > 255) return -1;
+      ++parts;
+      i = dot + 1;
+    }
+    return parts == 4 ? 1 : -1;
+  }
+  size_t i = 0;
+  while (i <= s.size()) {
+    size_t dot = std::min(s.find('.', i), s.size());
+    std::string label = s.substr(i, dot - i);
+    if (label.empty() || label.size() > 63 || label.front() == '-' || label.back() == '-') return -1;
+    for (unsigned char c : label)
+      if (!std::isalnum(c) && c != '-') return -1;
+    i = dot + 1;
+  }
+  return 0;
+}
+
 // 검색 작업(scan_id → 결과). 최근 kKeep 개만 둔다.
 struct ScanStore {
   static constexpr size_t kKeep = 16;
@@ -779,6 +813,82 @@ void registerRoutes(api::ApiServer& api, OnvifManager& mgr) {
                                       result.contains("uri_rejected") ? "host_mismatch" : ""));
               api::sendJson(res, 200, result);
             });
+
+  // 조사 화면의 시각 권고 적용(S9-04) — 카메라 NTP 를 바꾸는 쓰기라 camera.manage. 대상은 조사와 같은 검색 범위 규칙.
+  // 카메라 응답(Fault 글)은 그대로 내보내지 않고 사유 코드만(502 camera_failed{reason}). 성공 · 실패 모두 감사.
+  api.route("POST", "/api/v1/discovery/ntp", "camera.manage", [m](const Request& req, Response& res, const auth::Principal& p) {
+    auto in = body(req);
+    std::string host = in.value("host", "");
+    std::string url = in.value("onvif_url", "");
+    const std::string server = in.value("ntp_server", "");
+    if (host.empty() && url.empty()) return api::sendError(res, 400, "bad_request", "host 가 필요하다");
+    const int kind = ntpServerKind(server);
+    if (kind < 0) return api::sendError(res, 400, "bad_request", "ntp_server 는 IPv4 주소나 호스트 이름이어야 한다");
+    if (url.empty()) url = deviceServiceUrl(host, in.value("port", 80));
+    json detail{{"ntp_server", server}};
+    auto event = [&](const std::string& result, const std::string& reason) {
+      auto e = discoveryEvent(req, p, "discovery.ntp", url, result, reason);
+      e.detail = detail;
+      m->audit(std::move(e));
+    };
+    if (const CameraScope* scope = m->cameraScope()) {
+      if (auto why = scope->checkUrl(url)) {
+        event("denied", "out_of_camera_subnet");
+        return api::sendError(res, 400, "out_of_camera_subnet", *why, {{"host", host.empty() ? url : host}});
+      }
+    }
+    auto r = setCameraNtp({url, in.value("username", ""), in.value("password", ""), m->probeSecurity()}, server, kind == 1);
+    if (r.error.empty()) detail["verified"] = r.verified;
+    event(r.error.empty() ? "ok" : "failed", r.error);
+    if (!r.error.empty()) {
+      const char* msg = r.error == "auth"          ? "카메라가 계정을 거부했다"
+                        : r.error == "unreachable" ? "카메라에 연결하지 못했다"
+                        : r.error == "not_applied" ? "카메라가 NTP 설정을 받고도 반영하지 않았다"
+                                                   : "카메라가 NTP 설정을 받지 않았다";
+      return api::sendError(res, 502, "camera_failed", msg, {{"reason", r.error}});
+    }
+    api::sendJson(res, 200, {{"ntp_server", server},
+                             {"offset_ms", r.offset_ms},
+                             {"date_time_type", r.date_time_type},
+                             {"verified", r.verified}});
+  });
+
+  // 조사 화면의 GOP 권고 적용 · 되돌리기(S9-04) — /discovery/ntp 와 같은 규칙(camera.manage · 검색 범위 · 감사 · 사유 코드만).
+  api.route("POST", "/api/v1/discovery/encoder", "camera.manage", [m](const Request& req, Response& res, const auth::Principal& p) {
+    auto in = body(req);
+    std::string host = in.value("host", "");
+    std::string url = in.value("onvif_url", "");
+    const std::string profile = in.value("profile", "");
+    if (host.empty() && url.empty()) return api::sendError(res, 400, "bad_request", "host 가 필요하다");
+    const auto g = in.find("gov");
+    if (profile.empty() || profile.size() > 64 || g == in.end() || !g->is_number_integer() || g->get<int64_t>() < 1 ||
+        g->get<int64_t>() > 1000)
+      return api::sendError(res, 400, "bad_request", "profile(64자까지)과 gov(1~1000 정수)가 필요하다");
+    const int gov = g->get<int>();
+    if (url.empty()) url = deviceServiceUrl(host, in.value("port", 80));
+    auto event = [&](const std::string& result, const std::string& reason) {
+      auto e = discoveryEvent(req, p, "discovery.encoder", url, result, reason);
+      e.detail = {{"profile", profile}, {"gov", gov}};
+      m->audit(std::move(e));
+    };
+    if (const CameraScope* scope = m->cameraScope()) {
+      if (auto why = scope->checkUrl(url)) {
+        event("denied", "out_of_camera_subnet");
+        return api::sendError(res, 400, "out_of_camera_subnet", *why, {{"host", host.empty() ? url : host}});
+      }
+    }
+    const std::string error =
+        setCameraGov({url, in.value("username", ""), in.value("password", ""), m->probeSecurity()}, profile, gov);
+    event(error.empty() ? "ok" : "failed", error);
+    if (!error.empty()) {
+      const char* msg = error == "auth"          ? "카메라가 계정을 거부했다"
+                        : error == "unreachable" ? "카메라에 연결하지 못했다"
+                                                 : "카메라가 인코더 설정을 받지 않았다";
+      return api::sendError(res, 502, "camera_failed", msg, {{"reason", error}});
+    }
+    m->invalidateSdpForDevice(url);  // R3.4-1 ① — 다음 RTSP 연결은 DESCRIBE 로 새 SDP 를 받는다
+    api::sendJson(res, 200, {{"profile", profile}, {"gov", gov}});
+  });
 
   api.route("POST", "/api/v1/cameras/:id/probe", "camera.manage",
             [m](const Request& req, Response& res, const auth::Principal&) {

@@ -111,6 +111,32 @@ TEST_F(MigrateTest, MissingNumberInTheMiddleIsStillApplied) {
   EXPECT_TRUE(hasTable(db.get(), "b"));
 }
 
+// 0511 부터는 번호가 판이다(PRD R7.4 스키마 판 = 가장 큰 번호) — 이미 적용된 가장 큰 번호보다 작은 새 번호(0511 이상)가
+// 나타나면 시작하지 않는다(판이 거꾸로 섞인 실행 파일). 0510 이하는 위처럼 집합으로 채운다(이미 나간 판).
+TEST_F(MigrateTest, NewNumberBelowAppliedMaxFailsToStart) {
+  auto db = raw();
+  const Migration first[] = {{1, "0001_a", "CREATE TABLE a(x INTEGER);"}, {600, "0600_c", "CREATE TABLE c(x INTEGER);"}};
+  EXPECT_EQ(applyMigrations(db.get(), first), (std::vector<int>{1, 600}));
+
+  const Migration later[] = {{1, "0001_a", "CREATE TABLE a(x INTEGER);"},
+                             {520, "0520_b", "CREATE TABLE b(x INTEGER);"},
+                             {600, "0600_c", "CREATE TABLE c(x INTEGER);"}};
+  try {
+    applyMigrations(db.get(), later);
+    ADD_FAILURE() << "0520 은 적용된 0600 보다 작다 — 시작 실패여야 한다";
+  } catch (const std::runtime_error& e) {
+    EXPECT_NE(std::string(e.what()).find("0520_b"), std::string::npos) << e.what();
+  }
+  EXPECT_EQ(applied(db.get()), (std::vector<int64_t>{1, 600}));  // 아무것도 적용하지 않았다
+  EXPECT_FALSE(hasTable(db.get(), "b"));
+
+  // 0510 이하의 빠진 번호는 그대로 채운다(집합 규칙 — 이미 나간 판)
+  const Migration legacy[] = {{1, "0001_a", "CREATE TABLE a(x INTEGER);"},
+                              {202, "0202_d", "CREATE TABLE d(x INTEGER);"},
+                              {600, "0600_c", "CREATE TABLE c(x INTEGER);"}};
+  EXPECT_EQ(applyMigrations(db.get(), legacy), std::vector<int>{202});
+}
+
 TEST_F(MigrateTest, InstalledDatabaseWithUserVersionKeepsBaseAsApplied) {
   // 번호 표가 생기기 전 판이 만든 DB — 기본 스키마와 user_version=1 만 있다.
   {

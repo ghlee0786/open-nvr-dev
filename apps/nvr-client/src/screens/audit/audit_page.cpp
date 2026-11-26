@@ -374,6 +374,15 @@ QWidget* AuditPage::buildFilters() {
   connect(category_, &QComboBox::activated, this, [this] { reload(); });
   labeled(QStringLiteral("분류"), category_);
 
+  // V4 · R8.12: 필터 사이 결합 — 모두(AND, 기본) · 하나라도(OR). 감사 로그 탭에서만(대장 탭은 분류가 정해져 있다)
+  match_ = new QComboBox(bar);
+  match_->setObjectName(QStringLiteral("S20-01-match"));
+  match_->addItem(QStringLiteral("모두 맞음"), QStringLiteral("all"));
+  match_->addItem(QStringLiteral("하나라도 맞음"), QStringLiteral("any"));
+  match_->setToolTip(QStringLiteral("사용자 · 분류 · 실패 조건을 모두(AND) 또는 하나라도(OR) 맞는 기록으로 — 기간은 늘 건다"));
+  connect(match_, &QComboBox::activated, this, [this] { reload(); });
+  labeled(QStringLiteral("조건"), match_);
+
   fail_btn_ = ui::kit::secondaryButton(QStringLiteral("실패 · 반려만"), bar);
   fail_btn_->setObjectName(QStringLiteral("S20-01-fail"));
   fail_btn_->setCheckable(true);
@@ -451,7 +460,16 @@ QWidget* AuditPage::buildTable(QWidget* parent) {
   table_->setObjectName(QStringLiteral("S20-01-table"));
   table_->setModel(model_);
   table_->setItemDelegate(new CellDelegate(table_));
-  table_->setSortingEnabled(false);
+  table_->setSortingEnabled(false);  // 정렬은 서버가 한다(V4) — 머리글을 누르면 sort · order 로 다시 받는다
+  connect(table_->horizontalHeader(), &QHeaderView::sectionClicked, this, [this](int column) {
+    const QString key = sortKeyOf(tab_, column);
+    if (key.isEmpty()) return;
+    order_ = key == sort_ && order_ == QLatin1String("desc") ? QStringLiteral("asc") : QStringLiteral("desc");
+    sort_ = key;
+    table_->horizontalHeader()->setSortIndicatorShown(true);
+    table_->horizontalHeader()->setSortIndicator(column, order_ == QLatin1String("asc") ? Qt::AscendingOrder : Qt::DescendingOrder);
+    reload();
+  });
   table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
   table_->setAccessibleName(QStringLiteral("기록 표"));
   connect(table_->selectionModel(), &QItemSelectionModel::currentChanged, this, [this](const QModelIndex& cur) {
@@ -631,6 +649,13 @@ Query AuditPage::query() const {
   q.to_us = to_us_;
   q.user = user_->currentData().toString();
   q.category = tab_ == Tab::Log ? category_->currentData().toString() : QString();
+  if (tab_ == Tab::Log) {
+    // 감사 로그 탭은 서버가 거르고 정렬한다 — 받은 1000행 안에서만 거르면 그 밖의 실패 기록이 숨는다
+    if (fail_) q.results = {QStringLiteral("failed"), QStringLiteral("denied")};
+    if (match_->currentData().toString() == QLatin1String("any")) q.match = QStringLiteral("any");
+    q.sort = sort_;
+    q.order = order_;
+  }
   return q;
 }
 
@@ -689,7 +714,14 @@ bool AuditPage::setPeriod(const QString& text) {
 }
 
 void AuditPage::applyRows() {
+  // 서버가 거르고 정렬해 다시 받으면(V4) 행 번호가 다른 기록을 가리킨다 — 고른 기록(seq)을 따라가고, 없으면 고름을 푼다
+  const qint64 keep = sel_seq_;
   rows_ = buildRows(tab_, audit_, deps_.zone, deps_.now_us);
+  if (keep) {
+    sel_ = -1;
+    for (int i = 0; i < rows_.size(); ++i)
+      if (rows_[i].seq == keep) sel_ = i;
+  }
   refreshUsers();
   refreshTable();
   refreshDetail();
@@ -718,6 +750,7 @@ void AuditPage::setTab(Tab tab) {
   if (!permitted()) return;
   tab_ = tab;
   sel_ = 0;
+  sel_seq_ = 0;
   rows_.clear();
   refreshTabs();
   reload();  // 대장마다 서버 조건(분류)이 달라 다시 받는다
@@ -728,6 +761,7 @@ void AuditPage::setTab(Tab tab) {
 void AuditPage::toggleFail() {
   fail_ = !fail_;
   fail_btn_->setChecked(fail_);
+  if (tab_ == Tab::Log) reload();  // 감사 로그 탭은 서버에 result 로 다시 묻는다(V4)
   refreshTable();
   refreshDetail();
 }
@@ -735,6 +769,7 @@ void AuditPage::toggleFail() {
 void AuditPage::selectRow(int index) {
   if (index < 0 || index >= rows_.size()) return;
   sel_ = index;
+  sel_seq_ = rows_[index].seq;
   syncSelection();
   refreshDetail();
 }
@@ -758,6 +793,7 @@ void AuditPage::clearFilters() {
   // 안내 글 "기간 · 사용자 · 분류를 넓혀 보세요" 그대로 — 기간도 기본(오늘까지 7일)으로 되돌린다
   fail_ = false;
   fail_btn_->setChecked(false);
+  match_->setCurrentIndex(0);
   user_->setCurrentIndex(0);
   category_->setCurrentIndex(0);
   period_->setText(defaultPeriod());
@@ -927,13 +963,17 @@ void AuditPage::refreshTabs() {
   tab_help_->setProperty("nvrId", QStringLiteral("S20-01-help"));
   tab_help_slot_->layout()->addWidget(tab_help_);
   category_->setEnabled(tab_ == Tab::Log);
+  match_->setEnabled(tab_ == Tab::Log);
+  match_->setToolTip(tab_ == Tab::Log ? QStringLiteral("사용자 · 분류 · 실패 조건을 모두(AND) 또는 하나라도(OR) 맞는 기록으로 — 기간은 늘 건다")
+                                      : QStringLiteral("%1은 분류가 정해져 있어 조건 결합을 쓰지 않습니다").arg(tabLabel(tab_)));
+  table_->horizontalHeader()->setSortIndicatorShown(tab_ == Tab::Log && !sort_.isEmpty());
   category_->setToolTip(tab_ == Tab::Log ? QString() : QStringLiteral("%1은 분류가 정해져 있습니다").arg(tabLabel(tab_)));
 }
 
 QList<int> AuditPage::visibleRows() const {
   QList<int> out;
   for (int i = 0; i < rows_.size(); ++i)
-    if (!fail_ || rows_[i].fail) out << i;
+    if (!fail_ || tab_ == Tab::Log || rows_[i].fail) out << i;  // 감사 로그 탭은 서버가 이미 걸렀다 — 대장 탭만 여기서
   return out;
 }
 
@@ -996,7 +1036,7 @@ void AuditPage::refreshTable() {
 }
 
 void AuditPage::refreshDetail() {
-  const bool show = sel_ >= 0 && sel_ < rows_.size() && (!fail_ || rows_[sel_].fail);
+  const bool show = sel_ >= 0 && sel_ < rows_.size() && (!fail_ || tab_ == Tab::Log || rows_[sel_].fail);
   detail_->setVisible(show);
   none_->setVisible(!show);
   while (QLayoutItem* item = detail_grid_->takeAt(0)) {

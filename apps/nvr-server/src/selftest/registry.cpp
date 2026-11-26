@@ -58,6 +58,7 @@ json SelfTestRegistry::run(const std::string& trigger, const Actor& actor) {
   {
     std::lock_guard lk(mu_);
     last_ = report;
+    by_trigger_[trigger] = report;
   }
   nvr::log::json({{"level", all_ok ? "info" : "critical"}, {"event", "system.selftest"}, {"report", report}});
   record(report, actor);
@@ -103,6 +104,13 @@ void SelfTestRegistry::record(const json& report, const Actor& actor) {
 json SelfTestRegistry::last() const {
   std::lock_guard lk(mu_);
   return last_;
+}
+
+json SelfTestRegistry::results() const {
+  std::lock_guard lk(mu_);
+  json out = {{"last", last_}};
+  for (const char* t : {"startup", "daily", "manual"}) out[t] = by_trigger_.value(t, json());
+  return out;
 }
 
 void SelfTestRegistry::start(std::chrono::milliseconds period) {

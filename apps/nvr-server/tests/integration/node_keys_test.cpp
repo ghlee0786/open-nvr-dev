@@ -133,8 +133,8 @@ TEST(NodeKeysMigration, LegacyDataDirMovesNodeKeysAndCameraStillConnects) {
   auto mark = http(srv.apiPort(), "GET", "/api/v1/audit?action=audit.migrate", auditor);
   ASSERT_EQ(mark.status, 200);
   ASSERT_EQ(mark.body.size(), 1u) << mark.body.dump(1);
-  // 옛 표에는 1판 행 3 뒤에 시험 서버의 첫 시동 전 --import-cert(아직 옛 표에 쓰는 로컬 명령 — ⓐ2)가 남긴 행도 있다.
-  // 모두 옮겨져 표지 행은 바로 그 뒤 — 옛 표 행 수와의 대조는 서버를 내린 뒤 아래에서.
+  // 시험 서버의 첫 시동 전 --import-cert 가 audit.db 를 처음 열어 이전을 먼저 한다(ⓐ2 — 로컬 명령도 같은 audit.db).
+  // 옛 표 행이 모두 맨 앞으로 옮겨지고 표지 행은 바로 그 뒤 — 옛 표 행 수와의 대조는 서버를 내린 뒤 아래에서.
   const int64_t legacy_rows = mark.body[0]["detail"]["legacy_rows"].get<int64_t>();
   EXPECT_GE(legacy_rows, 3);
   EXPECT_EQ(mark.body[0]["seq"], legacy_rows + 1);

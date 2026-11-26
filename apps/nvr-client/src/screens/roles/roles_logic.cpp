@@ -91,15 +91,10 @@ RoleDraft roleFromJson(const json& j) {
   r.ptz_priority = jint(j, "ptz_priority", 50);
   r.session_limit = jint(j, "session_limit", 0);
   r.allowed_ips = jstrings(j, "allowed_ips");
-  if (hasLockPolicy(j)) {
-    r.lock.lock_mode = jstr(j, "lock_mode");
-    r.lock.idle_lock_minutes = jint(j, "idle_lock_minutes", 30);
-    if (j.contains("work_hours")) r.lock.work_hours = jstr(j, "work_hours");
-  }
   return r;
 }
 
-json roleToJson(const RoleDraft& r, bool with_lock) {
+json roleToJson(const RoleDraft& r) {
   json rules = json::array();
   for (const Rule& rule : r.rules)
     rules.push_back({{"scope", ss(rule.scope)}, {"target", ss(rule.target)}, {"allow", rule.allow}, {"deny", rule.deny}});
@@ -114,15 +109,8 @@ json roleToJson(const RoleDraft& r, bool with_lock) {
               {"ptz_priority", r.ptz_priority},
               {"session_limit", r.session_limit},
               {"allowed_ips", ips}};
-  if (with_lock) {
-    out["lock_mode"] = ss(r.lock.lock_mode);
-    out["idle_lock_minutes"] = r.lock.idle_lock_minutes;
-    out["work_hours"] = ss(r.lock.work_hours);
-  }
   return out;
 }
-
-bool hasLockPolicy(const json& role) { return role.is_object() && role.contains("lock_mode"); }
 
 QList<MatrixRow> buildRows(const json& regions, const json& groups, const json& cameras) {
   QList<MatrixRow> rows;
@@ -274,16 +262,6 @@ QList<Change> diff(const RoleDraft& base, const RoleDraft& draft, const QList<Ma
     auto ips = [](const QStringList& l) { return l.isEmpty() ? QStringLiteral("제한 없음") : l.join(QStringLiteral(", ")); };
     out << Change{QStringLiteral("허용 IP"), ips(base.allowed_ips), ips(draft.allowed_ips), !draft.allowed_ips.isEmpty()};
   }
-  auto lockName = [](const QString& m) { return m == QLatin1String("operation") ? QStringLiteral("조작 잠금") : QStringLiteral("화면 잠금"); };
-  auto idleName = [](int min) { return min <= 0 ? QStringLiteral("안 함") : QStringLiteral("%1분").arg(min); };
-  auto hoursName = [](const QString& h) { return h == QLatin1String("shift") ? QStringLiteral("교대 근무표 연동") : QStringLiteral("항상"); };
-  if (base.lock.lock_mode != draft.lock.lock_mode)
-    out << Change{QStringLiteral("잠금 방식"), lockName(base.lock.lock_mode), lockName(draft.lock.lock_mode), false};
-  if (base.lock.idle_lock_minutes != draft.lock.idle_lock_minutes)
-    out << Change{QStringLiteral("유휴 잠금"), idleName(base.lock.idle_lock_minutes), idleName(draft.lock.idle_lock_minutes), false};
-  if (base.lock.work_hours != draft.lock.work_hours)
-    out << Change{QStringLiteral("근무 시간"), hoursName(base.lock.work_hours), hoursName(draft.lock.work_hours),
-                  draft.lock.work_hours == QLatin1String("shift")};
   return out;
 }
 

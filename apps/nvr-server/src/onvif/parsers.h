@@ -15,6 +15,14 @@ namespace nvr::server::onvif {
 
 // GetSystemDateAndTime → 카메라 UTC 시각(마이크로초)
 std::optional<int64_t> parseSystemDateAndTime(std::string_view xml);
+// GetSystemDateAndTime 의 시각 설정 — DateTimeType(NTP · Manual, 없으면 빈 문자열) · DaylightSavings · TimeZone/TZ.
+// SetSystemDateAndTime 으로 방식만 바꿀 때 나머지 두 값을 그대로 돌려보낸다.
+struct DateTimeSettings {
+  std::string type;
+  bool daylight_savings = false;
+  std::string tz;
+};
+DateTimeSettings parseDateTimeSettings(std::string_view xml);
 
 struct DeviceInfo {
   std::string manufacturer, model, firmware, serial, hardware_id;

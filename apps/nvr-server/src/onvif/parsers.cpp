@@ -144,6 +144,17 @@ std::optional<int64_t> parseSystemDateAndTime(std::string_view text) {
   return duration_cast<microseconds>(tp.time_since_epoch()).count();
 }
 
+DateTimeSettings parseDateTimeSettings(std::string_view text) {
+  DateTimeSettings out;
+  pugi::xml_document doc;
+  if (!xml::load(doc, text)) return out;
+  auto s = xml::find(response(doc, "GetSystemDateAndTimeResponse"), "SystemDateAndTime");
+  out.type = xml::text(xml::child(s, "DateTimeType"));
+  out.daylight_savings = xml::text(xml::child(s, "DaylightSavings")) == "true";
+  out.tz = xml::text(xml::child(xml::child(s, "TimeZone"), "TZ"));
+  return out;
+}
+
 std::optional<DeviceInfo> parseDeviceInformation(std::string_view text) {
   pugi::xml_document doc;
   if (!xml::load(doc, text)) return std::nullopt;

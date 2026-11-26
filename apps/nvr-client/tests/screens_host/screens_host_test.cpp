@@ -3,13 +3,23 @@
 #include <QDockWidget>
 #include <QLabel>
 #include <QListWidget>
+#include <QElapsedTimer>
+#include <QMessageBox>
+#include <QTimer>
 #include <QSignalSpy>
 #include <QStackedWidget>
 #include <QStatusBar>
 #include <gtest/gtest.h>
 
+#include <QPointer>
+#include <QTest>
+#include <nlohmann/json.hpp>
+
 #include "actions/action_registry.h"
+#include "net/session_manager.h"
+#include "screens/installers.h"
 #include "screens/screen_host.h"
+#include "support/fake_http_server.h"
 #include "support/qt_test_util.h"
 #include "ui/main_window.h"
 #include "ui/theme.h"
@@ -207,4 +217,110 @@ TEST_F(ScreenHostTest, DocksBottomPanelAndPages) {
   host.setWorkspacePage(Workspace::Events, page);
   EXPECT_EQ(window.findChild<QStackedWidget*>(QStringLiteral("workspaceStack"))->currentWidget(), page);
   EXPECT_EQ(host.overlayParent(), &window);
+}
+
+// spare 16(보안, 공용): 설정 페이지 · 도구 창은 처음 열 때 한 번 만들어져 앞 사용자의 데이터를 들고 있다 — 로그아웃하면
+// 만든 것을 모두 버리고(목록 · 메뉴 자리는 그대로), 다음에 열 때 공장으로 새로 만든다. 화면마다 고치지 않고 한 곳(로그인 모듈)에서.
+TEST(ScreensHostLogout, DropsEverySettingsPageAndToolWindow) {
+  using nlohmann::json;
+  using Response = test::FakeHttpServer::Response;
+  test::tempDataDir();
+  test::FakeHttpServer http;
+  ASSERT_TRUE(http.listen());
+  http.route("POST", "/api/v1/auth/login", [&](const auto&) {
+    return Response::json(200, {{"token", "tok"},
+                                {"user", {{"id", "u1"}, {"username", "kim"}}},
+                                {"permissions", json::array({"system.config"})},
+                                {"cluster", {{"nodes", json::array({{{"id", "A"},
+                                                                     {"url", http.url().toString().toStdString()},
+                                                                     {"media", "tls://127.0.0.1:1"},
+                                                                     {"role", "active"}}})}}}});
+  });
+  http.route("GET", "/api/v1/events/stream", [](const auto&) { return Response::sseStream(); });
+  net::SessionManager session;
+  ui::MainWindow window;
+  actions::ActionRegistry registry;
+  ScreenHost host(&window, &registry);
+  screens::ScreenContext ctx{&session, session.rest(), nullptr, nullptr, &registry, &window, nullptr, nullptr, &host};
+  screens::installLogin(ctx);
+  int made = 0;
+  const auto factory = [&made] { return [&made]() -> QWidget* { ++made; return new QLabel(QStringLiteral("앞 사용자 데이터")); }; };
+  host.addSettingsPage(QStringLiteral("one"), QStringLiteral("하나"), QStringLiteral("시스템"), factory());
+  host.addSettingsPage(QStringLiteral("two"), QStringLiteral("둘"), QStringLiteral("보안"), factory());
+  host.addToolWindow(QStringLiteral("tool"), QStringLiteral("도구"), factory());
+
+  session.login({http.url().toString()}, QStringLiteral("kim"), QStringLiteral("pw"));
+  ASSERT_TRUE(test::waitFor([&] { return session.state() == net::SessionManager::State::Online; }));
+  ASSERT_TRUE(window.openSettingsPage(QStringLiteral("one")));
+  ASSERT_TRUE(window.openSettingsPage(QStringLiteral("two")));
+  ASSERT_NE(window.openToolWindow(QStringLiteral("tool")), nullptr);
+  QPointer<QWidget> one = window.settingsPage(QStringLiteral("one")), two = window.settingsPage(QStringLiteral("two")),
+                    tool = window.toolWindow(QStringLiteral("tool"));
+  ASSERT_TRUE(one && two && tool);
+  EXPECT_EQ(made, 3);
+
+  session.logout();
+  EXPECT_EQ(window.settingsPage(QStringLiteral("one")), nullptr);
+  EXPECT_EQ(window.settingsPage(QStringLiteral("two")), nullptr);
+  EXPECT_EQ(window.toolWindow(QStringLiteral("tool")), nullptr);
+  QTest::qWait(50);
+  EXPECT_TRUE(one.isNull() && two.isNull() && tool.isNull());  // 만든 위젯은 지워졌다
+  EXPECT_EQ(window.settingsPageIds(), (QStringList{QStringLiteral("one"), QStringLiteral("two")}));  // 자리는 그대로
+  EXPECT_TRUE(host.menuActions(QStringLiteral("관리")).contains(ScreenHost::settingsPageActionId(QStringLiteral("one"))));
+
+  // 다음에 열면 새로 만든다
+  ASSERT_TRUE(window.openSettingsPage(QStringLiteral("one")));
+  ASSERT_NE(window.openToolWindow(QStringLiteral("tool")), nullptr);
+  EXPECT_EQ(made, 5);
+  window.toolWindow(QStringLiteral("tool"))->close();
+}
+
+// 리뷰 d543 F1: 페이지가 자기를 부모로 띄운 모달이 열린 채 로그아웃되면, 모달 고리 안에서 페이지를 지우지 않는다 —
+// 모달은 닫히고 exec 에서 돌아온 슬롯은 아직 살아 있는(숨겨지고 꺼진) 페이지에서 끝나며, 페이지는 그 뒤에 지워진다.
+TEST(ScreensHostLogout, ModalOpenDuringLogoutClosesThenDropsLater) {
+  using nlohmann::json;
+  using Response = test::FakeHttpServer::Response;
+  test::tempDataDir();
+  test::FakeHttpServer http;
+  ASSERT_TRUE(http.listen());
+  http.route("POST", "/api/v1/auth/login", [&](const auto&) {
+    return Response::json(200, {{"token", "tok"},
+                                {"user", {{"id", "u1"}, {"username", "kim"}}},
+                                {"permissions", json::array({"system.config"})},
+                                {"cluster", {{"nodes", json::array({{{"id", "A"},
+                                                                     {"url", http.url().toString().toStdString()},
+                                                                     {"media", "tls://127.0.0.1:1"},
+                                                                     {"role", "active"}}})}}}});
+  });
+  http.route("GET", "/api/v1/events/stream", [](const auto&) { return Response::sseStream(); });
+  net::SessionManager session;
+  ui::MainWindow window;
+  actions::ActionRegistry registry;
+  ScreenHost host(&window, &registry);
+  screens::ScreenContext ctx{&session, session.rest(), nullptr, nullptr, &registry, &window, nullptr, nullptr, &host};
+  screens::installLogin(ctx);
+  host.addSettingsPage(QStringLiteral("one"), QStringLiteral("하나"), QStringLiteral("시스템"),
+                       [] { return new QLabel(QStringLiteral("앞 사용자 데이터")); });
+  session.login({http.url().toString()}, QStringLiteral("kim"), QStringLiteral("pw"));
+  ASSERT_TRUE(test::waitFor([&] { return session.state() == net::SessionManager::State::Online; }));
+  ASSERT_TRUE(window.openSettingsPage(QStringLiteral("one")));
+  QPointer<QWidget> page = window.settingsPage(QStringLiteral("one"));
+  ASSERT_TRUE(page);
+
+  // 페이지가 띄운 모달(QMessageBox) 안에서 로그아웃(세션 만료 · 잠금 화면 로그아웃을 흉내)
+  // Escape 단추가 없는 꼴(예 · 아니요) — close() 로는 닫히지 않는다(리뷰 d543 MINOR)
+  auto* box = new QMessageBox(QMessageBox::Question, QStringLiteral("확인"), QStringLiteral("모달"), QMessageBox::Yes | QMessageBox::No, page);
+  QTimer::singleShot(50, &session, [&] { session.logout(); });
+  QTimer::singleShot(5000, box, [box] { box->done(QMessageBox::Ok); });  // 안전판 — 고침이 닫지 못하면 시험이 멈추지 않게
+  QElapsedTimer clock;
+  clock.start();
+  box->exec();
+  EXPECT_LT(clock.elapsed(), 4000);  // 로그아웃이 모달을 닫았다(안전판 5초 전에)
+  // exec 에서 돌아온 이 자리(페이지의 슬롯 자리)에서 페이지는 아직 살아 있어야 한다 — 숨겨지고 꺼진 채
+  ASSERT_FALSE(page.isNull());
+  EXPECT_TRUE(page->isHidden());
+  EXPECT_FALSE(page->isEnabled());
+  EXPECT_EQ(window.settingsPage(QStringLiteral("one")), nullptr);
+  // 고리가 풀린 뒤에 지워진다
+  EXPECT_TRUE(test::waitFor([&] { return page.isNull(); }));
 }

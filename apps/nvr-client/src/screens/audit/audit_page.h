@@ -109,6 +109,7 @@ class AuditPage : public QWidget {
   Tab tab_ = Tab::Log;
   bool fail_ = false;
   int sel_ = 0;
+  qint64 sel_seq_ = 0;  // 사람이 고른 기록(행 번호) — 다시 받아도 그 기록을 따라간다(V4)
   bool loaded_ = false;
   bool loading_ = false;
   bool requested_ = false;
@@ -131,6 +132,9 @@ class AuditPage : public QWidget {
   QComboBox* user_ = nullptr;
   QComboBox* category_ = nullptr;
   QPushButton* fail_btn_ = nullptr;
+  // V4 · R8.12 — 조건 결합(감사 로그 탭) · 정렬(표 머리글, 감사 로그 탭). 비면 서버 기본(ts · desc)
+  QComboBox* match_ = nullptr;
+  QString sort_, order_;
   QLabel* verify_text_ = nullptr;
   QLabel* verify_sub_ = nullptr;
   QPushButton* verify_btn_ = nullptr;
