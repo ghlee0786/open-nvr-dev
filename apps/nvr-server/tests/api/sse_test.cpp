@@ -625,13 +625,17 @@ TEST_F(SseTest, AlarmRestClaimResolveEscalateWithMemoAndAudit) {
   EXPECT_EQ(call("GET", "/api/v1/alarms?state=resolved,false_alarm", u.token).body["items"].size(), 1u);
 
   ASSERT_TRUE(sse.waitFor("alarm", [](const SseEvent& s) { return s.data["state"] == "false_alarm"; })) << sse.raw();
-  // 이 틀은 옛 감사 표(legacy)라 detail 이 {result, reason, detail} 로 감싸져 온다 — 감싼 것이면 그 안을 꺼낸다
-  auto inner = [](const json& row) {
+  // 이 틀은 옛 감사 표(legacy)라 detail 이 문자열로 오고, 풀면 {result, reason, detail} 로 감싸져 있다 — 풀어서 안을 꺼낸다
+  auto outer = [](const json& row) {
     const json& d = row["detail"];
+    return d.is_string() ? json::parse(d.get<std::string>(), nullptr, false) : d;
+  };
+  auto inner = [&](const json& row) {
+    const json d = outer(row);
     return d.is_object() && d.contains("detail") && d.contains("reason") ? d["detail"] : d;
   };
-  auto reasonOf = [](const json& row) {
-    const json& d = row["detail"];
+  auto reasonOf = [&](const json& row) {
+    const json d = outer(row);
     return d.is_object() && d.contains("reason") && d.contains("detail") ? d["reason"] : row["reason"];
   };
   auth::AuditQuery q;
