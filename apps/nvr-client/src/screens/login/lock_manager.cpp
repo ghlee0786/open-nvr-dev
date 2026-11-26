@@ -618,7 +618,7 @@ void LockManager::submitRename() {
   // 서버 규칙(R8.5)의 형식만 먼저 본다 — 금지 이름은 서버가 판정한다
   static const QRegularExpression kName(QStringLiteral("^[A-Za-z][A-Za-z0-9._-]{2,31}$"));
   if (!kName.match(name).hasMatch()) return fail(QStringLiteral("영문자로 시작하는 3~32자(영문 · 숫자 · . _ -)여야 합니다"));
-  const QString password = pw_edit->isVisibleTo(overlay_) ? pw_edit->text() : known_password_;
+  QString password = pw_edit->isVisibleTo(overlay_) ? pw_edit->text() : known_password_;
   if (password.isEmpty()) return fail(QStringLiteral("현재 비밀번호를 넣으세요 — 새 이름으로 다시 로그인할 때 씁니다"));
   if (ctx_.session->state() != State::Online) return fail(QStringLiteral("서버에 연결되어 있지 않습니다. 연결되면 다시 시도하세요"));
   submit->setEnabled(false);
