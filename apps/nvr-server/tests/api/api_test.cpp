@@ -395,6 +395,91 @@ TEST_F(ApiTest, MissingTokenIs401AndMissingPermissionIs403) {
   EXPECT_EQ(call("GET", "/api/v1/users", auditor).status, 403);
 }
 
+// PRD R12.2 · S17 — E-map 지도 메타데이터: GET /maps(로그인만, 부채꼴은 볼 수 있는 카메라만) · PUT /maps/{id}(camera.manage,
+// 지도 id = 지역 id, 부채꼴 · 핫스팟을 통째로 바꾼다). 값 검사 400 · 없는 지역 404 · 감사 map.update.
+// 지역을 지우면 그 지도 행도 지우고, 지워진 지역을 가리키는 핫스팟은 응답에서 뺀다.
+TEST_F(ApiTest, MapsMetadataRoundTripWithPermissionAndValidation) {
+  ASSERT_EQ(call("POST", "/api/v1/regions", admin_, {{"id", "A"}, {"name", "본관동"}}).status, 201);
+  ASSERT_EQ(call("POST", "/api/v1/regions", admin_, {{"id", "B"}, {"parent_id", "A"}, {"name", "1층"}}).status, 201);
+  ASSERT_EQ(call("POST", "/api/v1/regions", admin_, {{"id", "F"}, {"parent_id", "A"}, {"name", "2층"}}).status, 201);
+  ASSERT_EQ(call("POST", "/api/v1/regions", admin_, {{"id", "D"}, {"name", "별관"}}).status, 201);
+  const auto cam_b = createCamera("cam_b", "B");
+  const auto cam_x = createCamera("cam_x", "D");
+  json deny_x = {{"name", "cam_x 금지"},
+                 {"camera_rules", {{{"scope", "camera"}, {"target", cam_x}, {"allow", 0}, {"deny", perm::ALL}}}}};
+  auto role = call("POST", "/api/v1/roles", admin_, deny_x);
+  ASSERT_EQ(role.status, 201) << role.body.dump();
+  const auto watcher = userWithRoles("watcher", {"role-monitor", role.body["id"].get<std::string>()});
+  ASSERT_FALSE(watcher.empty());
+
+  auto empty = call("GET", "/api/v1/maps", watcher);
+  ASSERT_EQ(empty.status, 200);
+  EXPECT_TRUE(empty.body.is_array() && empty.body.empty()) << empty.body.dump();
+
+  const json plan = {{"cameras",
+                      {{{"camera", cam_b}, {"dir_deg", 90}, {"fov_deg", 60}, {"range", 0.2}},
+                       {{"camera", cam_x}, {"dir_deg", 180}, {"fov_deg", 90}, {"range", 0.1}}}},
+                     {"hotspots",
+                      {{{"region_id", "B"}, {"x", 0.1}, {"y", 0.1}, {"w", 0.3}, {"h", 0.2}},
+                       {{"region_id", "F"}, {"x", 0.5}, {"y", 0.5}, {"w", 0.4}, {"h", 0.4}}}}};
+  EXPECT_EQ(call("PUT", "/api/v1/maps/A", watcher, plan).status, 403);  // camera.manage 없음
+  EXPECT_EQ(call("PUT", "/api/v1/maps/ZZ", admin_, plan).status, 404);  // 없는 지역
+  auto put = call("PUT", "/api/v1/maps/A", admin_, plan);
+  ASSERT_EQ(put.status, 200) << put.body.dump();
+  EXPECT_EQ(put.body["id"], "A");
+  EXPECT_EQ(put.body["cameras"].size(), 2u);
+
+  auto all = call("GET", "/api/v1/maps", admin_);
+  ASSERT_EQ(all.status, 200);
+  ASSERT_EQ(all.body.size(), 1u) << all.body.dump();
+  EXPECT_EQ(all.body[0]["id"], "A");
+  EXPECT_EQ(all.body[0]["cameras"].size(), 2u);
+  EXPECT_EQ(all.body[0]["cameras"][0]["camera"], cam_b);
+  EXPECT_EQ(all.body[0]["cameras"][0]["dir_deg"], 90);
+  EXPECT_EQ(all.body[0]["hotspots"].size(), 2u);
+  EXPECT_TRUE(all.body[0]["updated_us"].is_number());
+  EXPECT_FALSE(all.body[0].contains("image"));  // 평면도 이미지는 다음 장
+
+  // 권한 없는 카메라(cam_x)의 부채꼴은 보이지 않는다 — 있는지도 드러내지 않는다
+  auto mine = call("GET", "/api/v1/maps", watcher);
+  ASSERT_EQ(mine.status, 200);
+  ASSERT_EQ(mine.body.size(), 1u);
+  ASSERT_EQ(mine.body[0]["cameras"].size(), 1u) << mine.body.dump();
+  EXPECT_EQ(mine.body[0]["cameras"][0]["camera"], cam_b);
+  EXPECT_EQ(mine.body.dump().find(cam_x), std::string::npos);
+
+  // 값 검사 — 저장하지 않고 400
+  auto bad = [&](json patch) {
+    json b = plan;
+    b.update(patch);
+    return call("PUT", "/api/v1/maps/A", admin_, b).status;
+  };
+  EXPECT_EQ(bad({{"cameras", {{{"camera", "no-such-camera"}}}}}), 400);
+  EXPECT_EQ(bad({{"cameras", {{{"camera", cam_b}, {"fov_deg", 0}}}}}), 400);
+  EXPECT_EQ(bad({{"cameras", {{{"camera", cam_b}, {"range", 2}}}}}), 400);
+  EXPECT_EQ(bad({{"cameras", {{{"camera", cam_b}}, {{"camera", cam_b}}}}}), 400);  // 같은 카메라 두 번
+  EXPECT_EQ(bad({{"cameras", "x"}}), 400);
+  EXPECT_EQ(bad({{"hotspots", {{{"region_id", "D"}, {"x", 0}, {"y", 0}, {"w", 0.1}, {"h", 0.1}}}}}), 400);  // 하위 아님
+  EXPECT_EQ(bad({{"hotspots", {{{"region_id", "A"}, {"x", 0}, {"y", 0}, {"w", 0.1}, {"h", 0.1}}}}}), 400);  // 자기 자신
+  EXPECT_EQ(bad({{"hotspots", {{{"region_id", "B"}, {"x", 0.9}, {"y", 0}, {"w", 0.3}, {"h", 0.1}}}}}), 400);  // 판 밖
+  EXPECT_EQ(bad({{"hotspots", {{{"region_id", "B"}, {"x", 0}, {"y", 0}, {"w", 0}, {"h", 0.1}}}}}), 400);    // 넓이 0
+  EXPECT_EQ(call("GET", "/api/v1/maps", admin_).body[0]["cameras"].size(), 2u);  // 그대로
+
+  // 지운 지역을 가리키는 핫스팟은 빼고, 지운 지역의 지도 행도 지운다
+  ASSERT_EQ(call("PUT", "/api/v1/maps/F", admin_, json::object()).status, 200);
+  ASSERT_EQ(call("DELETE", "/api/v1/regions/F", admin_).status, 200);
+  auto after = call("GET", "/api/v1/maps", admin_);
+  ASSERT_EQ(after.body.size(), 1u) << after.body.dump();
+  ASSERT_EQ(after.body[0]["hotspots"].size(), 1u) << after.body.dump();
+  EXPECT_EQ(after.body[0]["hotspots"][0]["region_id"], "B");
+
+  auth::AuditQuery q;
+  q.action = "map.update";
+  auto rows = audit_->list(q);
+  ASSERT_EQ(rows.size(), 2u);  // A · F 저장(실패는 기록하지 않는다)
+  EXPECT_EQ(rows.back()["target"], "A");
+}
+
 TEST_F(ApiTest, MonitorSeesOnlyPermittedCamerasWithEffectivePerms) {
   // 지역 A > B, D. 카메라 cam_b(B) · cam_d(D) · cam_x(D)
   ASSERT_EQ(call("POST", "/api/v1/regions", admin_, {{"id", "A"}, {"name", "본관동"}}).status, 201);

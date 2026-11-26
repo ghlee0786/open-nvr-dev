@@ -24,6 +24,7 @@ api GET /api/v1/groups
 api GET /api/v1/groups/:id
 api GET /api/v1/integrity/status
 api GET /api/v1/keys
+api GET /api/v1/maps
 api GET /api/v1/me
 api GET /api/v1/me/layout
 api GET /api/v1/recordings/calendar
@@ -86,6 +87,7 @@ api PUT /api/v1/cameras/:id/recording
 api PUT /api/v1/groups/:id
 api PUT /api/v1/groups/:id/members
 api PUT /api/v1/keys/kek
+api PUT /api/v1/maps/:id
 api PUT /api/v1/me/layout
 api PUT /api/v1/regions/:id
 api PUT /api/v1/roles/:id
