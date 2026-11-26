@@ -15,14 +15,20 @@ constexpr int kMaxAttempts = 5;
 
 struct LoginFailure {
   // BadCredentials = 비밀번호 틀림(S0-03) · Locked = 계정 잠김(S0-03) · Fingerprint = 서버 인증서 지문 경고
-  enum class Kind { None, BadCredentials, Locked, Fingerprint, Other };
+  // · Unreachable = 모든 노드에 연결할 수 없음(S0-01 — 재시도 타이머, 오프라인 모드 없음)
+  enum class Kind { None, BadCredentials, Locked, Fingerprint, Unreachable, Other };
   Kind kind = Kind::None;
   int remaining = -1;          // 잠기기까지 남은 횟수(서버가 주지 않으면 -1)
   qint64 locked_until_us = 0;  // 잠김이 풀리는 시각(UTC μs, 모르면 0)
+  qint64 retry_at_us = 0;      // Unreachable — 다시 로그인할 시각(0 이면 화면이 지금 + kRetryS 로 정한다)
   QString message;             // 서버 · 연결 오류 문장
 };
 
+// 모든 노드에 연결할 수 없을 때 다시 로그인하기까지(초)
+inline constexpr int kRetryS = 10;
+
 // 서버 오류 코드 · HTTP 상태 · 응답 본문(details.remaining · details.locked_until_us)으로 가른다.
+//   HTTP 응답 없이 network · timeout 이면 Unreachable(모든 노드를 돌고도 응답이 없었다).
 //   invalid_credentials · bad_credentials · 401 → BadCredentials, account_locked · 423 → Locked,
 //   tls_mismatch · tls_untrusted → Fingerprint, 그 밖 → Other. body 는 없어도 된다(그때는 횟수 · 시각을 모른다).
 LoginFailure classifyFailure(int http_status, const QString& code, const QString& message,

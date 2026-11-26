@@ -665,6 +665,7 @@ void LoginScreen::refreshState() {
       case LoginFailure::Kind::BadCredentials: state = "bad_credentials"; break;
       case LoginFailure::Kind::Locked: state = "locked"; break;
       case LoginFailure::Kind::Fingerprint: state = "fingerprint"; break;
+      case LoginFailure::Kind::Unreachable: state = "unreachable"; break;
       case LoginFailure::Kind::Other: state = "other"; break;
     }
   }
@@ -698,6 +699,8 @@ QString LoginScreen::user() const { return user_->text().trimmed(); }
 
 QString LoginScreen::password() const { return password_->text(); }
 
+void LoginScreen::setPassword(const QString& password) { password_->setText(password); }
+
 void LoginScreen::setClock(std::function<qint64()> now_us) {
   now_us_ = std::move(now_us);
   refreshFailure();
@@ -705,6 +708,8 @@ void LoginScreen::setClock(std::function<qint64()> now_us) {
 
 void LoginScreen::setFailure(const LoginFailure& failure) {
   failure_ = failure;
+  if (failure_.kind == LoginFailure::Kind::Unreachable && failure_.retry_at_us == 0)
+    failure_.retry_at_us = now_us_() + qint64{kRetryS} * 1'000'000;
   refreshFailure();
 }
 
@@ -744,11 +749,23 @@ void LoginScreen::refreshFailure() {
   // 잠김 시각이 지나면 안내를 거두고 로그인 버튼을 다시 켠다
   if (failure_.kind == LoginFailure::Kind::Locked && failure_.locked_until_us > 0 && failure_.locked_until_us <= now)
     failure_ = {};
+  // 연결 불가: 시각이 되면 같은 입력으로 다시 로그인한다(비밀번호가 비었으면 안내만 거둔다)
+  if (failure_.kind == LoginFailure::Kind::Unreachable && failure_.retry_at_us <= now) {
+    failure_ = {};
+    if (status_ == Status::Idle && !password_->text().isEmpty() && !servers().isEmpty() && !user().isEmpty()) {
+      refreshFailure();
+      return emit signInRequested();
+    }
+  }
   const auto kind = failure_.kind;
-  bad_->setVisible(kind == LoginFailure::Kind::BadCredentials || kind == LoginFailure::Kind::Other);
+  bad_->setVisible(kind == LoginFailure::Kind::BadCredentials || kind == LoginFailure::Kind::Unreachable ||
+                   kind == LoginFailure::Kind::Other);
   setWrappedText(bad_,
                  kind == LoginFailure::Kind::BadCredentials ? badCredentialsText(failure_.remaining)
-                                                            : QStringLiteral("✕ ") + failure_.message,
+                 : kind == LoginFailure::Kind::Unreachable
+                     ? QStringLiteral("✕ 모든 노드에 접속할 수 없습니다 · %1초 뒤 다시 시도")
+                           .arg((failure_.retry_at_us - now + 999'999) / 1'000'000)
+                     : QStringLiteral("✕ ") + failure_.message,
                  kContent);
   locked_->setVisible(kind == LoginFailure::Kind::Locked);
   locked_text_->setText(failure_.locked_until_us > 0
@@ -759,7 +776,9 @@ void LoginScreen::refreshFailure() {
   setWrappedText(fingerprint_text_,
                  failure_.message + QStringLiteral("\n서버 관리자에게 받은 지문과 같은지 확인하기 전에는 연결하지 않습니다."),
                  kBandText);
-  kind == LoginFailure::Kind::Locked && failure_.locked_until_us > 0 ? countdown_->start() : countdown_->stop();
+  (kind == LoginFailure::Kind::Locked && failure_.locked_until_us > 0) || kind == LoginFailure::Kind::Unreachable
+      ? countdown_->start()
+      : countdown_->stop();
   password_->setProperty("state", kind == LoginFailure::Kind::BadCredentials ? QVariant(QStringLiteral("error")) : QVariant());
   ui::kit::repolish(password_);
   refreshState();
