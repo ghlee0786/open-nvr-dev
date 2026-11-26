@@ -194,7 +194,11 @@ class WebhookTest : public ::testing::Test {
     q.action = action;
     std::vector<json> out;
     for (auto r : audit_->list(q)) {
-      if (r["detail"].is_string()) r["detail"] = json::parse(r["detail"].get<std::string>(), nullptr, false);
+      // 이 틀의 AuditLog 는 옛 표에 쓴다 — detail 은 {"result","reason","detail"} 을 담은 글자. 그 안의 detail 을 꺼낸다
+      if (r["detail"].is_string()) {
+        const auto j = json::parse(r["detail"].get<std::string>(), nullptr, false);
+        r["detail"] = j.is_object() && j.contains("detail") ? j["detail"] : j;
+      }
       out.push_back(r);
     }
     return out;

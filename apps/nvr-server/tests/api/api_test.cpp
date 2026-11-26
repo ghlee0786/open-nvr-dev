@@ -27,6 +27,13 @@ namespace perm = nvr::perm;
 
 namespace {
 
+// 이 시험 틀의 AuditLog 는 옛 표(nvr.db)에 쓴다 — 행의 detail 은 {"result","reason","detail"} 을 담은 글자다. 그 안의 detail.
+json legacyDetail(const json& row) {
+  if (!row["detail"].is_string()) return row["detail"];
+  const auto j = json::parse(row["detail"].get<std::string>(), nullptr, false);
+  return j.is_object() && j.contains("detail") ? j["detail"] : j;
+}
+
 constexpr const char* kAdminPw = "Adm1n!pass";
 constexpr const char* kUserPw = "User1!pass";
 
@@ -763,7 +770,7 @@ TEST_F(ApiTest, RuleEngineEvaluatesAndRecordsFiring) {
   q.action = "event_rule.fire";
   const auto rows = audit_->list(q);
   ASSERT_FALSE(rows.empty());
-  const json& d = rows[0]["detail"];
+  const json d = legacyDetail(rows[0]);
   EXPECT_EQ(d["actions"], json::parse(R"([{"type":"audit","ok":true}])")) << d.dump();
   EXPECT_TRUE(d.contains("event_id"));
   EXPECT_EQ(rows.size(), 3u);  // 꺼진 규칙은 발동하지 않았다
@@ -833,7 +840,7 @@ TEST_F(ApiTest, RuleEngineQueuesWithoutBlockingAndDropsOldestWhenFull) {
   auth::AuditQuery q;
   q.action = "event_rule.fire";
   std::multiset<std::string> fired;
-  for (const auto& r : audit_->list(q)) fired.insert(r["detail"]["event_id"].get<std::string>());
+  for (const auto& r : audit_->list(q)) fired.insert(legacyDetail(r)["event_id"].get<std::string>());
   EXPECT_EQ(fired, (std::multiset<std::string>{"ev-0", "ev-3", "ev-4"}));
 
   // 리뷰 7a92 MINOR 1 — stop 뒤(서버 종료 중 cluster 소멸 전)에 이벤트가 와도 active(cluster) 판정을 부르지 않는다
