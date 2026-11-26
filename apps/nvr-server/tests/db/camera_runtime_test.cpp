@@ -79,6 +79,11 @@ TEST_F(CameraRuntimeTest, RtspCacheOnlyWhenChangedAndAtMostOncePerMinute) {
   now_ += 31'000'000;
   db_->upsert("cameras", {{"id", "c1"}, {"rtsp_cache", json{{"record", {{"sdp", "v=0 d"}}}}.dump()}});
   EXPECT_EQ(entries(), ++n);  // 1분 지남
+  // SDP 지움(invalidateSdp — 카메라가 SDP 를 바꿈)은 1분 안이어도 바로 남긴다 — 전환 뒤 새 노드가 옛 SDP 로 빠른 시작을
+  // 시도하지 않게(리뷰2 MINOR 1)
+  now_ += 1'000'000;
+  db_->upsert("cameras", {{"id", "c1"}, {"rtsp_cache", json{{"record", json::object()}}.dump()}});
+  EXPECT_EQ(entries(), ++n);
   // rtsp_cache 와 다른 설정이 함께 바뀌면 언제나 남긴다
   db_->upsert("cameras", {{"id", "c1"}, {"name", "새 이름"}, {"rtsp_cache", json{{"record", {{"sdp", "v=0 e"}}}}.dump()}});
   EXPECT_EQ(entries(), ++n);
