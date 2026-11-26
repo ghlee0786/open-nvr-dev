@@ -5,12 +5,17 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 
 #include "rtsp/camera_tls.h"
+
+namespace httplib {
+class Result;
+}
 
 namespace nvr::server::onvif {
 
@@ -72,6 +77,13 @@ struct SoapSecurity {
   std::function<std::optional<std::string>(const std::string& ip)> check_address;
 };
 
+// HTTP GET 결과(카메라 스냅샷 등 바이너리)
+struct HttpBytes {
+  bool ok = false;      // HTTP 200 이고 상한 안
+  int http_status = 0;  // 연결 실패 · 상한 초과면 0
+  std::string body, content_type, error;
+};
+
 class SoapClient {
  public:
   SoapClient(std::string username, std::string password, int64_t time_offset_ms = 0, int timeout_ms = 5000);
@@ -80,8 +92,15 @@ class SoapClient {
   // body_xml 은 Body 안 요소(봉투의 접두사를 쓴다). auth=false 면 인증 없이 한 번만 보낸다.
   // header_xml 은 보안 헤더 뒤에 덧붙이는 헤더 요소(PullPoint 의 WS-Addressing Action · To · 참조 매개변수).
   SoapResult call(const std::string& url, const std::string& body_xml, bool auth = true, const std::string& header_xml = {});
+  // GET(카메라 snapshot_uri 등) — 연결 규칙은 call 과 같다(TLS 신뢰 규칙 · 주소 검사 · 인증 구성의 평문 거부). 401 이면 HTTP
+  // Digest 로 한 번 더 보낸다(인증 구성은 SHA-256 만). 본문이 max_bytes 를 넘으면 받는 중에 끊고 실패.
+  HttpBytes getBytes(const std::string& url, size_t max_bytes);
 
  private:
+  struct Conn;
+  std::unique_ptr<Conn> open(const std::string& url, size_t max_payload);
+  std::optional<std::string> identityError(Conn& c, const httplib::Result& r);
+
   std::string username_, password_;
   int64_t time_offset_ms_ = 0;
   int timeout_ms_ = 5000;

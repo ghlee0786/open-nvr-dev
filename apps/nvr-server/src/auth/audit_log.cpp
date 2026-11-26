@@ -35,6 +35,7 @@ CREATE INDEX IF NOT EXISTS audit_ts ON audit(ts_us);
 CREATE TABLE IF NOT EXISTS audit_checkpoints (seq INTEGER PRIMARY KEY, ts_us INTEGER, rows INTEGER, chain_head BLOB, sent_to TEXT);
 CREATE TABLE IF NOT EXISTS audit_inspections (id TEXT PRIMARY KEY, inspector TEXT, from_us INTEGER, to_us INTEGER, scope TEXT,
   result TEXT, action TEXT, ts_us INTEGER);
+CREATE TABLE IF NOT EXISTS audit_meta (k TEXT PRIMARY KEY, v INTEGER NOT NULL);
 )SQL";
 
 constexpr const char* kCols =
@@ -429,6 +430,11 @@ void legacyInsert(db::Database& db, const std::vector<uint8_t>& key, const std::
 
 }  // namespace
 
+std::vector<uint8_t> legacyAuditChain(const std::vector<uint8_t>& key, const std::vector<uint8_t>& prev,
+                                      const json& row) {
+  return legacyChain(key, prev, row);
+}
+
 bool auditSortValid(const std::string& sort) {
   for (const char* v : {"ts", "seq", "user", "action", "result", "category"})
     if (sort == v) return true;
@@ -577,15 +583,16 @@ void AuditLog::loadTailLocked() {
   }
 }
 
-bool AuditLog::insertLocked(const AuditEvent& e, const std::string& category, int64_t* seq) {
+bool AuditLog::insertLocked(const AuditEvent& e, const std::string& category, int64_t* seq, int64_t ts_us,
+                            bool imported) {
   loadTailLocked();
   // 덮어쓰지 않는다 — 일반 영역이 차면 예약 대상만, 예약 영역까지 차면 아무것도 받지 않는다.
-  if (cap_.used_bytes >= opt_.max_bytes || (full_ && !reserved(e.action, category))) return false;
+  if (!imported && (cap_.used_bytes >= opt_.max_bytes || (full_ && !reserved(e.action, category)))) return false;
   Row r;
   r.seq = last_seq_ + 1;
   r.node_id = opt_.node_id;
   r.epoch = opt_.epoch ? opt_.epoch() : 0;
-  r.ts_us = now();
+  r.ts_us = ts_us ? ts_us : now();
   r.user_id = e.user_id;
   r.username = e.username.empty() ? "system" : e.username;
   r.ip = e.ip;
@@ -622,6 +629,39 @@ bool AuditLog::write(const AuditEvent& e) {
   }
   afterWrite(true, true);
   return true;
+}
+
+int64_t AuditLog::legacyMigratedId() {
+  if (legacy_) return 0;
+  std::lock_guard lk(mu_);
+  Stmt s(db_, "SELECT v FROM audit_meta WHERE k='legacy_last_id'");
+  return s.step() ? s.i64(0) : 0;
+}
+
+void AuditLog::importRows(const std::vector<AuditImportRow>& rows, const AuditEvent& last, int64_t legacy_last_id,
+                          const std::function<void(size_t)>& on_row) {
+  if (legacy_) throw std::runtime_error("이전은 audit.db 에만 한다");
+  {
+    std::lock_guard lk(mu_);
+    int64_t seq = 0;
+    try {
+      ImmediateTx tx(db_);
+      for (size_t i = 0; i < rows.size(); ++i) {
+        if (on_row) on_row(i);
+        const auto& e = rows[i].event;
+        insertLocked(e, e.category.empty() ? auditCategoryOf(e.action) : e.category, &seq, rows[i].ts_us, true);
+      }
+      insertLocked(last, last.category.empty() ? auditCategoryOf(last.action) : last.category, &seq, 0, true);
+      Stmt meta(db_, "INSERT INTO audit_meta(k, v) VALUES('legacy_last_id', ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v");
+      meta.bind(1, legacy_last_id).run();
+      tx.commit();
+    } catch (...) {
+      loadTailLocked();  // 되돌린 행을 캐시에서도 버린다
+      throw;
+    }
+    refreshCapacityLocked();
+  }
+  afterWrite(true, true);
 }
 
 void AuditLog::afterWrite(bool level_changed, bool checkpoint_due) {

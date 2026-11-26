@@ -3,6 +3,7 @@
 #include <optional>
 #include <string>
 
+#include "app/config.h"
 #include "cluster/cluster_service.h"
 #include "db/repos.h"
 
@@ -100,6 +101,7 @@ void registerAuthRoutes(ApiServer& api, RouteContext& d) {
     out.must_change_password = p.must_change_password;
     out.session = {p.session_kind, p.session_kind == "mgmt" ? pol.mgmt_idle_s : pol.work_idle_s, p.lock_mode};
     out.password_expired = r.password_expired;
+    if (d.config) out.site.name = d.config->site.name;
     record(d, req, "auth.login", p.user_id, p.username, in.user);
     json j = out;
     if (p.must_rename) j["must_rename"] = true;

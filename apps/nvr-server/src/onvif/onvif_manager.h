@@ -21,6 +21,7 @@
 #include "onvif/identity_check.h"
 #include "onvif/probe.h"
 #include "onvif/pullpoint.h"
+#include "onvif/soap.h"
 
 namespace nvr::server::auth {
 class AuditLog;
@@ -95,6 +96,9 @@ class OnvifManager {
   void setRecordingFilter(std::function<bool(const std::string& camera_id)> records);
   // 받은 알림(type "onvif.notification")과 camera.event_unavailable. 기본(빈 함수)은 로그만 남긴다.
   void setEventSink(PullPointSubscriber::EventFn sink);
+  // 구독 맞춤 · 모든 PullPoint 구독기를 멈추고(합류) 이벤트 싱크를 뗀다 — 이 뒤로 싱크가 불리지 않는다. 서버 종료 때 싱크가
+  // 잡은 객체(이벤트 스냅샷 받기 등)보다 먼저 부른다(리뷰2 88be M1). 소멸자도 부른다.
+  void stopPullPoints();
   // 카메라 구간 보안(V10): certified(product.profile=certified)면 WS-Security 는 https 에서만 · HTTP Digest 는 SHA-256 만.
   // https 서버 인증서가 신뢰 규칙에 맞지 않으면 identity_state=mismatch · 감사 camera.identity_mismatch(audit 이 있으면).
   // startupCheck 전에 부른다.
@@ -108,6 +112,9 @@ class OnvifManager {
   void reconcileSubscriptions();
   // 카메라의 구독 상태(PullPointSubscriber::status). 구독기가 없으면 {"state":"idle"}. 진단 화면용.
   nlohmann::json eventStatus(const std::string& id);
+  // 카메라 JPEG(snapshot_uri — live_profile · record_profile · 나머지 순, R6 이벤트 스냅샷)을 카메라 계정 · 신뢰 규칙 ·
+  // 대역 검사로 받는다(SoapClient::getBytes). 주소가 없거나 실패하면 ok=false.
+  HttpBytes fetchSnapshot(const nvr::dto::Camera& c, size_t max_bytes, int timeout_ms);
 
  private:
   std::string password(const std::string& id);  // 풀지 못하면 ""
@@ -151,7 +158,9 @@ class OnvifManager {
 // 서버 조립의 PullPoint 배선(R5.4): holds(이 노드가 임대를 가진 Active 인가)가 참일 때만 · 녹화 대상(사용 ·
 // recording.mode 가 off 아님) 카메라만 구독하고, 받은 알림과 camera.event_unavailable 을 events 에 넣는다(GET /events).
 // startupCheck 전에 부른다.
-void wirePullPoint(OnvifManager& mgr, db::Database& db, nvr::store::EventIndex& events, std::function<bool()> holds);
+// after_insert: 이벤트를 events.db 에 둔 뒤 부른다(이벤트 스냅샷 받기, R6) — 비면 부르지 않는다.
+void wirePullPoint(OnvifManager& mgr, db::Database& db, nvr::store::EventIndex& events, std::function<bool()> holds,
+                   std::function<void(const nvr::dto::Event&)> after_insert = {});
 
 // POST /api/v1/discovery/scan · GET /api/v1/discovery/:scan_id · POST /api/v1/discovery/probe(camera.discover — 대상은
 // 카메라 검색 범위 안 · 사용자당 동시 2, 감사 discovery.scan · discovery.probe),

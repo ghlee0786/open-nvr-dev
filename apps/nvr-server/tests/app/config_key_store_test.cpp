@@ -110,3 +110,10 @@ TEST(ConfigKeyStore, BuildFlagMatchesCompileDefinition) {
   EXPECT_FALSE(insecureDevBuild());
 #endif
 }
+
+// 사이트(관제센터) 이름 — site.name(PRD R12.2 로그인 응답의 site.name). 없으면 빈 문자열.
+TEST(ConfigSite, ReadsSiteNameAndDefaultsToEmpty) {
+  nvr::test::TempDir dir;
+  EXPECT_EQ(load(dir, {{"site", {{"name", "관제센터 A"}}}}).site.name, "관제센터 A");
+  EXPECT_EQ(load(dir, json::object()).site.name, "");
+}

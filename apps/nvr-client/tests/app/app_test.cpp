@@ -545,8 +545,58 @@ TEST_F(AppTest, ScreensInstalledAfterLoginBuildMenu) {
   EXPECT_EQ(fullscreen.count(), 1);
 }
 
-// 펼친 메뉴의 단축키 칸 = 레지스트리의 지금 키(사용자 키 · S15 에서 바꾼 키 포함), 범위 밖 동작은 흐리게 · 키는 그대로,
-// 같은 키를 두 범위가 써서 단축키가 떼어져도 키 글자는 남는다. 아이콘을 정한 항목은 아이콘이 있다.
+// V2 · R12.4: SSE security_alert(계정 잠김 즉시 통보)는 상태 표시줄에 남긴다 — 모달 없이, 심각도 · 사용자 · IP 를 보인다
+TEST_F(AppTest, SecurityAlertShowsInStatusBar) {
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.screensInstalled(); }, kWaitMs));
+  auto* label = app.window()->findChild<QLabel*>(QStringLiteral("statusSecurity"));
+  ASSERT_NE(label, nullptr);
+  EXPECT_TRUE(label->isHidden());
+  ASSERT_TRUE(waitFor([&] { return http_a.sseClientCount() > 0; }, kWaitMs));
+  http_a.pushSse(QStringLiteral("security_alert"),
+                 {{"kind", "account_locked"}, {"user", "kim.op"}, {"ip", "10.0.0.5"}, {"ts_us", wallUs()}, {"severity", "warning"}},
+                 QStringLiteral("1"));
+  ASSERT_TRUE(waitFor([&] { return !label->isHidden(); }, kWaitMs));
+  EXPECT_TRUE(label->text().contains(QStringLiteral("계정 잠김"))) << label->text().toStdString();
+  EXPECT_TRUE(label->text().contains(QStringLiteral("kim.op"))) << label->text().toStdString();
+  EXPECT_TRUE(label->toolTip().contains(QStringLiteral("10.0.0.5"))) << label->toolTip().toStdString();
+  EXPECT_EQ(label->property("severity").toString(), QStringLiteral("warning"));
+  EXPECT_EQ(QApplication::activeModalWidget(), nullptr);
+  // 관리 권한 계정이 잠기면 critical — 두 건째는 건수가 늘고 심각도는 높은 쪽
+  http_a.pushSse(QStringLiteral("security_alert"),
+                 {{"kind", "account_locked"}, {"user", "sec.admin"}, {"ip", "10.0.0.9"}, {"ts_us", wallUs()}, {"severity", "critical"}},
+                 QStringLiteral("2"));
+  ASSERT_TRUE(waitFor([&] { return label->text().contains(QStringLiteral("sec.admin")); }, kWaitMs));
+  EXPECT_TRUE(label->text().contains(QStringLiteral("2건"))) << label->text().toStdString();
+  EXPECT_EQ(label->property("severity").toString(), QStringLiteral("critical"));
+  EXPECT_TRUE(label->toolTip().contains(QStringLiteral("10.0.0.5")) && label->toolTip().contains(QStringLiteral("10.0.0.9")));
+  // 리뷰 MINOR 1: 계정 이름은 로그인 시도자가 정한 값 — 서식으로 해석하지 않고 글자 그대로(라벨 PlainText · 툴팁 이스케이프)
+  http_a.pushSse(QStringLiteral("security_alert"),
+                 {{"kind", "account_locked"}, {"user", "<b>x</b>"}, {"ip", "10.0.0.7"}, {"ts_us", wallUs()}, {"severity", "warning"}},
+                 QStringLiteral("3"));
+  ASSERT_TRUE(waitFor([&] { return label->text().contains(QStringLiteral("3건")); }, kWaitMs));
+  EXPECT_EQ(label->textFormat(), Qt::PlainText);
+  EXPECT_TRUE(label->text().endsWith(QStringLiteral("<b>x</b>"))) << label->text().toStdString();
+  EXPECT_TRUE(label->toolTip().contains(QStringLiteral("&lt;b&gt;x&lt;/b&gt;"))) << label->toolTip().toStdString();
+  EXPECT_FALSE(label->toolTip().contains(QStringLiteral("<b>x</b>"))) << label->toolTip().toStdString();
+
+  // 리뷰 F1: 관리 세션이 끝나면 통보를 남기지 않는다 — 로그아웃하면 숨김 · 글 · 툴팁 · 심각도가 비고,
+  // 다른 사용자로 다시 로그인한 뒤에도 앞 세션의 계정 · IP 가 보이지 않는다
+  app.session()->logout();
+  EXPECT_TRUE(label->isHidden());
+  EXPECT_TRUE(label->text().isEmpty()) << label->text().toStdString();
+  EXPECT_TRUE(label->toolTip().isEmpty()) << label->toolTip().toStdString();
+  EXPECT_FALSE(label->property("severity").isValid());
+  app.session()->login({http_a.url().toString()}, QStringLiteral("operator1"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.session()->state() == net::SessionManager::State::Online; }, kWaitMs));
+  EXPECT_TRUE(label->isHidden());
+  for (const char* old : {"kim.op", "sec.admin", "10.0.0.5", "10.0.0.9"}) {
+    EXPECT_FALSE(label->text().contains(QLatin1String(old))) << old;
+    EXPECT_FALSE(label->toolTip().contains(QLatin1String(old))) << old;
+  }
+}
+
 // S1-01: 주 창 AppBar 에 로그인한 사용자 "admin ▾" — 메뉴는 세션 잠금 · 로그아웃(키맵 동작 그대로). 로그아웃하면 숨는다.
 TEST_F(AppTest, AppBarShowsLoggedInUser) {
   AppController app(AppController::Options{});
@@ -567,6 +617,8 @@ TEST_F(AppTest, AppBarShowsLoggedInUser) {
   EXPECT_TRUE(user->isHidden());
 }
 
+// 펼친 메뉴의 단축키 칸 = 레지스트리의 지금 키(사용자 키 · S15 에서 바꾼 키 포함), 범위 밖 동작은 흐리게 · 키는 그대로,
+// 같은 키를 두 범위가 써서 단축키가 떼어져도 키 글자는 남는다. 아이콘을 정한 항목은 아이콘이 있다.
 TEST_F(AppTest, MenuBarShowsRegistryKeysAndIcons) {
   AppController app(AppController::Options{});
   app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);

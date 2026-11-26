@@ -304,20 +304,31 @@ SoapClient::SoapClient(std::string username, std::string password, int64_t time_
       time_offset_ms_(time_offset_ms),
       timeout_ms_(timeout_ms) {}
 
-SoapResult SoapClient::call(const std::string& url, const std::string& body_xml, bool auth, const std::string& header_xml) {
+// 카메라 HTTP(S) 연결 준비 — POST(call) · GET(getBytes)가 같이 쓴다. 실패면 error 가 비지 않는다.
+struct SoapClient::Conn {
+  Url u;
+  bool https = false;
+  std::unique_ptr<httplib::ClientImpl> client;
+  std::shared_ptr<nvr::tls::TlsProvider> provider;
+  std::string mismatch;  // 지문 판정에 걸린 받은 지문
+  bool rejected = false;
+  std::string error;
+};
+
+std::unique_ptr<SoapClient::Conn> SoapClient::open(const std::string& url, size_t max_payload) {
+  auto c = std::make_unique<Conn>();
   auto u = parseUrl(url);
   if (!u || (u->scheme != "http" && u->scheme != "https")) {
-    SoapResult out;
-    out.error = "지원하지 않는 주소: " + url;
-    return out;
+    c->error = "지원하지 않는 주소: " + url;
+    return c;
   }
-  const bool https = u->scheme == "https";
-  // 인증 구성은 평문 카메라에 연결하지 않는다(PRD R17.4) — 모든 ONVIF 호출이 지나는 이 한 곳에서 막는다(빈 onvif_url 이 만든
-  // http 주소, 장치가 알린 http XAddr 도).
+  c->u = *u;
+  const bool https = c->https = u->scheme == "https";
+  // 인증 구성은 평문 카메라에 연결하지 않는다(PRD R17.4) — 모든 카메라 HTTP 호출이 지나는 이 한 곳에서 막는다(빈 onvif_url 이 만든
+  // http 주소, 장치가 알린 http XAddr · 스냅샷 주소도).
   if (security_.certified && !https) {
-    SoapResult out;
-    out.error = "인증 구성: 평문(http) 카메라 주소에는 연결하지 않는다";
-    return out;
+    c->error = "인증 구성: 평문(http) 카메라 주소에는 연결하지 않는다";
+    return c;
   }
   // 이름 host: 여기서 한 번 풀어 모든 주소를 검사하고, 연결은 고른 주소로만(httplib 가 다시 풀지 않게).
   std::string pinned;
@@ -328,67 +339,80 @@ SoapResult SoapClient::call(const std::string& url, const std::string& body_xml,
       asio::io_context io;
       asio::ip::tcp::resolver r(io);
       auto res = r.resolve(u->host, "", ec);
-      SoapResult out;
       if (ec || res.empty()) {
-        out.error = "주소를 풀 수 없다: " + u->host;
-        return out;
+        c->error = "주소를 풀 수 없다: " + u->host;
+        return c;
       }
       for (const auto& e : res) {
         const std::string ip = e.endpoint().address().to_string();
         if (auto why = security_.check_address(ip)) {
-          out.error = "address_rejected: " + u->host + " → " + *why;
-          return out;
+          c->error = "address_rejected: " + u->host + " → " + *why;
+          return c;
         }
         if (pinned.empty() || (e.endpoint().address().is_v4() && pinned.find(':') != std::string::npos)) pinned = ip;
       }
     }
   }
-  std::unique_ptr<httplib::ClientImpl> client;
   // https: 신뢰 규칙(V10). TLS 정책(1.2 이상 · 스위트)은 nvrtls, 판정은 핸드셰이크 직후 · 요청 전에 한다.
-  std::shared_ptr<nvr::tls::TlsProvider> provider;
-  std::string mismatch;  // 지문 판정에 걸린 받은 지문
-  bool rejected = false;
   if (https) {
     auto s = std::make_unique<httplib::SSLClient>(u->host, u->port);
     try {
-      provider = rtsp::cameraTlsProvider(security_.tls);
+      c->provider = rtsp::cameraTlsProvider(security_.tls);
     } catch (const std::exception& e) {
-      SoapResult out;
-      out.error = std::string("TLS 문맥을 만들지 못했다: ") + e.what();
-      return out;
+      c->error = std::string("TLS 문맥을 만들지 못했다: ") + e.what();
+      return c;
     }
-    provider->configureClient(s->tls_context());
+    c->provider->configureClient(s->tls_context());
     if (security_.tls.trust == "ca") {
       if (!security_.tls.ca_pem.empty()) s->load_ca_cert_store(security_.tls.ca_pem.data(), security_.tls.ca_pem.size());
     } else {
       s->enable_server_certificate_verification(false);
-      s->set_session_verifier([&](httplib::tls::session_t session) {
+      Conn* cp = c.get();
+      s->set_session_verifier([this, cp](httplib::tls::session_t session) {
         const std::string fp = nvr::hexEncode(nvr::tls::TlsProvider::sessionInfo(session).peer_cert_sha256);
         if (!rtsp::judgePeer(security_.tls, fp)) return httplib::SSLVerifierResponse::CertificateAccepted;
-        mismatch = fp;
-        rejected = true;
+        cp->mismatch = fp;
+        cp->rejected = true;
         return httplib::SSLVerifierResponse::CertificateRejected;
       });
     }
-    client = std::move(s);
+    c->client = std::move(s);
   } else {
-    client = std::make_unique<httplib::ClientImpl>(u->host, u->port);
+    c->client = std::make_unique<httplib::ClientImpl>(u->host, u->port);
   }
-  httplib::ClientImpl& cli = *client;
+  httplib::ClientImpl& cli = *c->client;
   if (!pinned.empty()) cli.set_hostname_addr_map({{u->host, pinned}});
   auto sec = std::chrono::milliseconds(timeout_ms_);
   cli.set_connection_timeout(sec);
   cli.set_read_timeout(sec);
   cli.set_write_timeout(sec);
   // 받는 중에 끊는다(Content-Length 가 크면 읽기 전에) — 다 받은 뒤에 재면 카메라가 보내는 만큼 메모리를 쓴다.
-  cli.set_payload_max_length(kMaxSoapBytes);
-  // 서버 인증서가 규칙에 맞지 않았다 — 요청은 나가지 않았다.
-  auto identityFailure = [&](const httplib::Result& r) -> std::optional<SoapResult> {
-    if (!https || r || r.error() != httplib::Error::SSLServerVerification) return std::nullopt;
-    if (security_.on_identity_mismatch) security_.on_identity_mismatch(rejected ? mismatch : "");
+  cli.set_payload_max_length(max_payload);
+  return c;
+}
+
+// 서버 인증서가 규칙에 맞지 않았다 — 요청은 나가지 않았다. 그때의 오류 문구.
+std::optional<std::string> SoapClient::identityError(Conn& c, const httplib::Result& r) {
+  if (!c.https || r || r.error() != httplib::Error::SSLServerVerification) return std::nullopt;
+  if (security_.on_identity_mismatch) security_.on_identity_mismatch(c.rejected ? c.mismatch : "");
+  return c.rejected ? "카메라 인증서 지문이 저장값과 다르다(" + security_.tls.trust + ")"
+                    : std::string("카메라 인증서를 검증하지 못했다(ca)");
+}
+
+SoapResult SoapClient::call(const std::string& url, const std::string& body_xml, bool auth, const std::string& header_xml) {
+  auto conn = open(url, kMaxSoapBytes);
+  if (!conn->error.empty()) {
     SoapResult out;
-    out.error = rejected ? "카메라 인증서 지문이 저장값과 다르다(" + security_.tls.trust + ")"
-                         : "카메라 인증서를 검증하지 못했다(ca)";
+    out.error = conn->error;
+    return out;
+  }
+  const Url* u = &conn->u;
+  httplib::ClientImpl& cli = *conn->client;
+  auto identityFailure = [&](const httplib::Result& r) -> std::optional<SoapResult> {
+    auto e = identityError(*conn, r);
+    if (!e) return std::nullopt;
+    SoapResult out;
+    out.error = *e;
     return out;
   };
   auto post = [&](const std::string& envelope, httplib::Headers headers) {
@@ -436,6 +460,52 @@ SoapResult SoapClient::call(const std::string& url, const std::string& body_xml,
   auto authz = digestAuthorization(challenge, username_, password_, "POST", u->path);
   if (!authz) return out;
   return toResult(post(plain, {{"Authorization", *authz}}));
+}
+
+HttpBytes SoapClient::getBytes(const std::string& url, size_t max_bytes) {
+  HttpBytes out;
+  auto conn = open(url, max_bytes);
+  if (!conn->error.empty()) {
+    out.error = conn->error;
+    return out;
+  }
+  auto get = [&](httplib::Headers headers) { return conn->client->Get(conn->u.path, headers); };
+  auto fill = [&](const httplib::Result& r) {
+    if (auto e = identityError(*conn, r)) {
+      out.error = *e;
+      return;
+    }
+    if (!r) {
+      out.error = r.error() == httplib::Error::ExceedMaxPayloadSize ? std::string("응답 본문이 상한을 넘는다")
+                                                                     : "연결 실패: " + httplib::to_string(r.error());
+      return;
+    }
+    out.http_status = r->status;
+    out.content_type = r->get_header_value("Content-Type");
+    out.ok = r->status == 200;
+    if (out.ok)
+      out.body = r->body;
+    else
+      out.error = "HTTP " + std::to_string(r->status);
+  };
+  auto r = get({});
+  fill(r);
+  if (out.ok || out.http_status != 401 || username_.empty()) return out;
+  // 401 의 도전으로 HTTP Digest 를 한 번 더(SHA-256 먼저, 인증 구성은 SHA-256 만 — call 과 같은 규칙)
+  const bool allow_md5 = !security_.certified;
+  const std::string challenge = digestChallenge(*r, allow_md5);
+  if (challenge.empty()) {
+    if (!allow_md5 && hasDigestChallenge(*r)) out.error = "인증 구성: HTTP Digest 는 SHA-256 만 쓴다 — 카메라가 MD5 만 제시했다";
+    return out;
+  }
+  if (digestAlgorithm(challenge) == "MD5")
+    nvr::log::json({{"level", "warn"}, {"event", "camera.weak_auth"}, {"host", conn->u.host},
+                    {"msg", "카메라 HTTP Digest MD5 로 보낸다 — 인증 구성에서는 거부된다(SHA-256 필요)"}});
+  auto authz = digestAuthorization(challenge, username_, password_, "GET", conn->u.path);
+  if (!authz) return out;
+  out = {};
+  fill(get({{"Authorization", *authz}}));
+  return out;
 }
 
 }  // namespace nvr::server::onvif

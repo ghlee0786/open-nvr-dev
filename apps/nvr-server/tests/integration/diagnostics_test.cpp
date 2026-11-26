@@ -106,9 +106,9 @@ class Diagnostics : public ::testing::Test {
     return out;
   }
 
-  // 감사 조회(GET /audit)는 사유 · 결과 · 상세를 행의 detail 문자열 {"detail","reason","result"} 에 담아 준다.
+  // 감사 조회(GET /audit) 행의 사유 · 결과 · 상세(audit.db 행은 각자 열이다).
   static json auditFields(const json& row) {
-    return row["detail"].is_string() ? json::parse(row["detail"].get<std::string>(), nullptr, false) : json::object();
+    return {{"reason", row["reason"]}, {"result", row["result"]}, {"detail", row["detail"]}};
   }
 
   // 풀린 패키지 검사: 제외 패턴 0건 · 비밀 0건 · manifest 의 해시가 항목과 맞다.

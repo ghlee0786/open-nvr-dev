@@ -6,6 +6,7 @@
 // 여기서 전방 선언한 형은 정의할 때 같은 이름공간 · class 로 둔다.
 #include <algorithm>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -17,6 +18,7 @@
 #include "auth/permissions.h"
 #include "common/common/interfaces.h"
 #include "db/database.h"
+#include "nvrcore/dto.h"
 #include "nvrcore/uuid.h"
 
 namespace nvr::store {
@@ -101,6 +103,13 @@ struct RouteContext {
   nvr::store::KeyRing* keyring = nullptr;
   nvr::store::RecIndex* recindex = nullptr;
   nvr::store::EventIndex* events = nullptr;
+  // 이벤트 스냅샷(R6 — 카메라 JPEG, 없으면 IDR 원본을 클립 DEK 로 암호화해 둔 것)을 복호화해 돌려준다. 없으면 nullopt.
+  // 스냅샷을 쓰는 쪽(이벤트 클립 기록)이 아직 없어 서버는 비워 둔다 — 그동안 GET /events/{id}/snapshot 은 404 no_snapshot.
+  struct EventSnapshot {
+    std::vector<uint8_t> data;
+    std::string content_type = "image/jpeg";
+  };
+  std::function<std::optional<EventSnapshot>(const nvr::dto::Event&)> event_snapshots;
   nvr::server::record::Recorder* recorder = nullptr;
   nvr::server::record::StorageManager* storage = nullptr;
   nvr::tls::CertStore* certs = nullptr;
