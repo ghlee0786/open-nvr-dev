@@ -1,6 +1,8 @@
 // CertStore — 인증서 · 감싼 개인 키 저장(PRD R17.4 · R12.5).
 #include "nvrtls/cert_store.h"
 
+#include <chrono>
+
 #include <algorithm>
 #include <ctime>
 #include <mutex>
@@ -137,6 +139,27 @@ int CertStore::rewrapKeys() {
   return n;
 }
 
+std::vector<std::filesystem::path> CertStore::quarantineUnreadable() {
+  std::lock_guard lk(writeMutex());
+  std::vector<std::filesystem::path> moved;
+  for (const char* name : {"pending.pem", "staged.pem"}) {
+    const auto path = dir_ / name;
+    const auto slot = readSlot(path);
+    if (!slot || slot->wrapped_key.empty()) continue;
+    try {
+      wrap_.unwrap(slot->wrapped_key);
+      continue;
+    } catch (const std::exception&) {
+    }
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    auto to = path;
+    to += ".unreadable-" + std::to_string(std::chrono::duration_cast<std::chrono::microseconds>(now).count());
+    std::filesystem::rename(path, to);
+    moved.push_back(to);
+  }
+  return moved;
+}
+
 void CertStore::generateKey() {
   std::lock_guard lk(writeMutex());
   const auto pem = keyToPem(generateP256().get());
@@ -222,10 +245,14 @@ CertInfo CertStore::stage(const CertBundle& bundle) {
   validate(chain[0].get(), key.get());
   writeSlot(dir_ / "staged.pem", chain, wrap_.wrap(bundle.key_pem.span()));
   // CSR 로 서명받은 대기 키는 이제 staged 에 있으니 사본을 남기지 않는다.
+  // 풀 수 없는 대기 키(옛 KEK)는 이 인증서의 짝이 아니다 — 남겨 두고(quarantineUnreadable 이 옮긴다) 새 인증서는 막지 않는다.
   const auto pending = readSlot(dir_ / "pending.pem");
-  if (pending && !pending->wrapped_key.empty() &&
-      EVP_PKEY_eq(slotKey(wrap_, pending, "대기").get(), key.get()) == 1)
-    std::filesystem::remove(dir_ / "pending.pem");
+  bool same = false;
+  if (pending && !pending->wrapped_key.empty()) try {
+      same = EVP_PKEY_eq(slotKey(wrap_, pending, "대기").get(), key.get()) == 1;
+    } catch (const std::exception&) {
+    }
+  if (same) std::filesystem::remove(dir_ / "pending.pem");
   return infoOf(chain[0].get());
 }
 

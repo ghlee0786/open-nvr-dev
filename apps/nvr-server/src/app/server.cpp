@@ -14,6 +14,7 @@
 #include "api/core_routes.h"
 #include "api/sse_hub.h"
 #include "app/crypto_recovery.h"
+#include "app/crypto_reinit_command.h"
 #include "app/diagnostics.h"
 #include "app/doctor.h"
 #include "app/media_address.h"
@@ -156,6 +157,12 @@ int runCertCommand(const Config& cfg, const CertCommand& cmd) {
     try {
       KekTlsKeyWrap wrap(*opened.keys, node_id);
       nvr::tls::CertStore store(cfg.data_dir / "tls", wrap);
+      // 옛 KEK 로 감싼 채 남은 대기 키 · 인증서(이미 교체를 겪은 설치)는 옆으로 옮기고 감사한다 — 새 인증서를 막지 않게(결정 J).
+      for (const auto& moved : store.quarantineUnreadable()) {
+        record("tls.key_quarantine", "ok", {{"moved_to", nvr::server::record::utf8Path(moved)}}, "unwrap_failed");
+        nvr::log::json({{"level", "warn"}, {"event", "tls.key_quarantine"}, {"moved_to", nvr::server::record::utf8Path(moved)},
+                        {"hint", "지금 KEK 로 풀 수 없는 TLS 키 파일을 옮겼다 — 키 백업에 옛 KEK 가 있으면 그것으로 되살릴 수 있다"}});
+      }
       nvr::tls::CertBundle bundle;
       if (cmd.import_chain.empty()) {
         nvr::tls::CertRequest req{cmd.common_name.empty() ? node_id : cmd.common_name, cmd.san};
@@ -385,7 +392,8 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
                              const httplib::Request& req) { return advertisedMediaUrl(cfg, san, req); };
   config_backup::ConfigBackup cfg_backup(*db, &secrets,
                                          {node_id, cfg.config_file, config_backup::kIterations,
-                                          [&config_mac] { config_mac.resealAll(); }});
+                                          [&config_mac] { config_mac.resealAll(); },
+                                          integrity::loadConfigMacKey(*keystore)});
   routes.config_backup = &cfg_backup;
   api::registerCoreRoutes(api, routes);
   auth.reportReservedNames();  // 감사는 registerCoreRoutes 가 붙였다
@@ -557,7 +565,10 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
     if (std::string(state) != "APPROVED") data["last_error"] = kc_last_error();
     sse.publish("crypto", data);
   };
-  CryptoRecovery crypto_recovery({}, {[&] {
+  // 로컬 콘솔 요청(nvr-server crypto reinit, 결정 I)은 nvr.db 로컬 값으로 받아 감시가 1초 안에 처리한다.
+  CryptoRecovery::Options crypto_opts;
+  crypto_opts.take_request = [&db] { return takeReinitRequest(*db); };
+  CryptoRecovery crypto_recovery(crypto_opts, {[&] {
                                         nvr::log::json({{"level", "critical"}, {"event", "crypto.error"}, {"error", kc_last_error()}});
                                         publishCrypto("ERROR");
                                       },
@@ -572,6 +583,35 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
                                         ev.action = "crypto.reinit";
                                         ev.target = "kcrypto";
                                         ev.detail = {{"trigger", "auto"}, {"before", "ERROR"}, {"after", "APPROVED"}};
+                                        audit.write(ev);
+                                      },
+                                      [&](const std::string& result, const json& req) {
+                                        const bool approved = kc_get_state() == KC_STATE_APPROVED;
+                                        const std::string error = approved ? "" : kc_last_error();
+                                        nvr::log::json({{"level", result == "ok" ? "warn" : "critical"},
+                                                        {"event", "crypto.console_reinit"},
+                                                        {"result", result},
+                                                        {"os_user", req.value("os_user", "")},
+                                                        {"error", error}});
+                                        if (result != "not_needed") publishCrypto(approved ? "APPROVED" : "ERROR");
+                                        writeReinitResult(*db, {{"requested_us", req.value("requested_us", int64_t{0})},
+                                                                {"result", result},
+                                                                {"state", approved ? "APPROVED" : "ERROR"},
+                                                                {"done_us", nvr::nowUs()},
+                                                                {"error", error}});
+                                        // ERROR 에 남았으면 감사 체인(HMAC)을 쓸 수 없다 — 로그로만 남는다.
+                                        if (!approved) return;
+                                        auth::AuditEvent ev;
+                                        ev.action = "crypto.reinit";
+                                        ev.username = req.value("os_user", "");
+                                        ev.target = "kcrypto";
+                                        ev.result = result == "ok" ? "ok" : "denied";
+                                        ev.reason = result == "ok" ? req.value("reason", "") : "not_needed";
+                                        ev.detail = {{"trigger", "console"},
+                                                     {"local_admin", req.value("local_admin", "")},
+                                                     {"requested_reason", req.value("reason", "")},
+                                                     {"before", result == "ok" ? "ERROR" : "APPROVED"},
+                                                     {"after", "APPROVED"}};
                                         audit.write(ev);
                                       }});
 

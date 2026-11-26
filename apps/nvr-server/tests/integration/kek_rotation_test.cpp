@@ -30,7 +30,7 @@ TEST(KekRotationServer, FinishedRotationRestartsWithTlsNodeKeysAndCameraSecrets)
   nvr::test::TempDir tmp;
   ServerProcess srv(tmp.path() / "srv");
   const fs::path config = tmp.path() / "srv" / "nvr-server.json";
-  ASSERT_NO_THROW(srv.start());
+  ASSERT_NO_THROW(srv.start()) << srv.output();
   std::string token = srv.login(kAdminUser, kAdminPw);
   ASSERT_FALSE(token.empty()) << srv.output();
   auto cam = http(srv.apiPort(), "POST", "/api/v1/cameras", token,
@@ -47,7 +47,7 @@ TEST(KekRotationServer, FinishedRotationRestartsWithTlsNodeKeysAndCameraSecrets)
 
   // 1단계: 새 KEK 로 다시 감싸고 에스크로가 없어 멈춘다.
   auto r = http(srv.apiPort(), "PUT", "/api/v1/keys/kek", token, {{"password", kAdminPw}, {"reason", "정기 교체"}});
-  ASSERT_EQ(r.status, 200) << r.body.dump();
+  ASSERT_EQ(r.status, 200) << r.body.dump() << "\n" << srv.output();
   EXPECT_EQ(r.body["state"], "escrow_required");
   srv.kill();
 
@@ -63,11 +63,11 @@ TEST(KekRotationServer, FinishedRotationRestartsWithTlsNodeKeysAndCameraSecrets)
   ASSERT_FALSE(old_kek.empty());
 
   // 2단계: 마무리 — 옛 KEK 는 retired 로 가고 파일이 지워진다.
-  ASSERT_NO_THROW(srv.start());
+  ASSERT_NO_THROW(srv.start()) << srv.output();
   token = srv.login(kAdminUser, kAdminPw);
   ASSERT_FALSE(token.empty()) << srv.output();
   r = http(srv.apiPort(), "PUT", "/api/v1/keys/kek", token, {{"password", kAdminPw}, {"reason", "정기 교체"}});
-  ASSERT_EQ(r.status, 200) << r.body.dump();
+  ASSERT_EQ(r.status, 200) << r.body.dump() << "\n" << srv.output();
   EXPECT_EQ(r.body["state"], "done");
   srv.kill();
   EXPECT_FALSE(fs::exists(srv.dataDir() / "keys" / (old_kek + ".bin")));
@@ -93,7 +93,7 @@ TEST(KekRotationServer, RotationDoesNotDeadlockWithCameraSaves) {
   ASSERT_EQ(kc_init(), KC_OK);
   nvr::test::TempDir tmp;
   ServerProcess srv(tmp.path() / "srv");
-  ASSERT_NO_THROW(srv.start());
+  ASSERT_NO_THROW(srv.start()) << srv.output();
   srv.kill();
   {  // 배치(500행)가 여러 번 돌도록 DEK 행을 넣는다.
     auto opened = app::openKeys(app::loadConfig(tmp.path() / "srv" / "nvr-server.json"));
@@ -101,7 +101,7 @@ TEST(KekRotationServer, RotationDoesNotDeadlockWithCameraSaves) {
     for (int i = 0; i < 2000; ++i)
       ring.getOrCreate(nvr::store::DekScope::Rec, "cam-" + std::to_string(i), "20261126", 1);
   }
-  ASSERT_NO_THROW(srv.start());
+  ASSERT_NO_THROW(srv.start()) << srv.output();
   std::string token;
   ASSERT_TRUE(waitUntil([&] { return !(token = srv.login(kAdminUser, kAdminPw)).empty(); }, 30s)) << srv.output();
   auto cam = http(srv.apiPort(), "POST", "/api/v1/cameras", token,
@@ -142,7 +142,7 @@ TEST(KekRotationServer, RewrapCoversEveryTlsSlotAndStopsBeforeRetiringOldKek) {
   ASSERT_EQ(kc_init(), KC_OK);
   nvr::test::TempDir tmp;
   ServerProcess srv(tmp.path() / "srv");
-  ASSERT_NO_THROW(srv.start());  // 데이터 폴더 · tls/active.pem 을 만든다
+  ASSERT_NO_THROW(srv.start()) << srv.output();  // 데이터 폴더 · tls/active.pem 을 만든다
   srv.kill();
   const app::Config cfg = app::loadConfig(tmp.path() / "srv" / "nvr-server.json");
   const fs::path tls = cfg.data_dir / "tls", node = tls / "node";

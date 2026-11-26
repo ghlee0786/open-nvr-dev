@@ -37,6 +37,7 @@
 #include "app/doctor.h"
 #include "app/force_active_command.h"
 #include "app/install_audit.h"
+#include "app/crypto_reinit_command.h"
 #include "app/mgmt_ip_command.h"
 #include "app/server.h"
 #include "app/node_keys.h"
@@ -107,6 +108,7 @@ int main(int argc, char** argv) {
   app::ConfigOverrides overrides;
   std::optional<app::CertCommand> cert;
   std::optional<std::string> force_reason;
+  std::optional<std::string> reinit_reason;  // crypto reinit --reason(결정 I)
   bool reseal = false;
   std::optional<nvr::integrity::Profile> set_profile;
   // 하위 명령(--install-service · --uninstall-service · --doctor · keys)과 그 뒤의 인자 — 인자는 그대로 넘긴다
@@ -147,8 +149,13 @@ int main(int argc, char** argv) {
     } else if (a == "cluster" && has_value && std::string(argv[i + 1]) == "force-active" && !force_reason) {
       force_reason.emplace();
       ++i;
+    } else if (a == "crypto" && has_value && std::string(argv[i + 1]) == "reinit" && !reinit_reason) {
+      reinit_reason.emplace();
+      ++i;
     } else if (a == "--reason" && has_value && force_reason)
       *force_reason = utf8Arg(argv, ++i);
+    else if (a == "--reason" && has_value && reinit_reason)
+      *reinit_reason = utf8Arg(argv, ++i);
     else if (a == "--install-service" || a == "--uninstall-service" || a == "--doctor" || a == "keys" ||
                a == "admin" || a == "--audit-event") {
       verb = a;
@@ -158,7 +165,7 @@ int main(int argc, char** argv) {
       bad = true;
   }
   if (bad || int{reseal} + int{cert.has_value()} + int{set_profile.has_value()} + int{!verb.empty()} +
-                 int{force_reason.has_value()} >
+                 int{force_reason.has_value()} + int{reinit_reason.has_value()} >
                  1) {
     std::cerr << "usage: nvr-server [--config <nvr-server.json>]"
               << (ed.isDev() ? " [--data-dir <dir>] [--instance <이름>] [--port-base <n>]" : "") << "\n"
@@ -171,6 +178,7 @@ int main(int argc, char** argv) {
                  "       nvr-server [--config <nvr-server.json>] admin netfilter off\n"
                  "       nvr-server [--config <nvr-server.json>] admin mgmt-ip list | add <ip> [--label <이름>] [--kind admin|readonly] | remove <ip>\n"
                  "       nvr-server [--config <nvr-server.json>] cluster force-active --reason <사유>\n"
+                 "       nvr-server [--config <nvr-server.json>] crypto reinit --reason <사유>\n"
                  "       nvr-server [--config <nvr-server.json>] --audit-event system.uninstall|system.reinstall [--reason <글>]\n"
               << (ed.isDev() ? "" : "       nvr-server [--config <nvr-server.json>] --install-service | --uninstall-service\n")
               << "       nvr-server --validate-setup <값 JSON> --out <결과 JSON>\n"
@@ -194,6 +202,12 @@ int main(int argc, char** argv) {
   // 성공 경로는 KEK 가 필요 없다 — 감사는 강제 요청을 적용하는 서버가 남긴다(cluster/force_active.h).
   if (force_reason) {
     const int rc = app::runForceActiveCommand(cfg, *force_reason);
+    nvr::log::get()->flush();
+    return rc;
+  }
+  // 도는 서버의 모듈이 ERROR 일 때 쓴다 — 이 프로세스는 요청만 남긴다(감사는 적용한 서버가, 거부는 이 명령이).
+  if (reinit_reason) {
+    const int rc = app::runCryptoReinitCommand(cfg, *reinit_reason);
     nvr::log::get()->flush();
     return rc;
   }
