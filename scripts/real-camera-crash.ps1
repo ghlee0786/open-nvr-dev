@@ -1,9 +1,11 @@
 ﻿# 실 카메라 녹화 중 서버 강제 종료 반복 시험(R-7 ①, U-015 plan-2 3절): 같은 LAN 의 실제 ONVIF 카메라를 Dev 판 nvr-server 로
 # 녹화하면서 아무 시점에 밖에서 TerminateProcess(Stop-Process -Force)로 죽이고 다시 띄우기를 되풀이한다(기본 20회, 간격 20~90초
 # 무작위, 그중 3회는 재시동 1~5초 뒤 — 복구 · reconcile 도중). 매 회차 · 마지막에 잰다:
-#   1 복구: 재시동 전 시각에 열린(open) 행 0   2 고아 색인: .nvb 수 = rec_files 행 수(누락 · 행만 있음 0)
+#   1 복구: 재시동 전 시각에 열린(open) 행 0 · 카메라마다 재시동 뒤 새 파일(녹화가 다시 붙음)
+#   2 고아 색인: .nvb 수 = rec_files 행 수(누락 · 행만 있음 0) · 훑은 파일 0개면 실패 · 회차마다 늘어야 한다
 #   3 (파일 키, 논스) 중복 0: file_salt 중복 0 · 파일마다 (영역, seq) 중복 0 — 헤더(평문)만 읽고 복호하지 않는다
-#   4 덮어쓰기 0: 처음 본 파일의 헤더 4096B 해시가 뒤 회차에 바뀌지 않는다   5 타임라인 공백은 종료 ~ 재시동 창 안에만
+#   4 덮어쓰기 0: 처음 본 파일의 헤더 4096B 해시가 뒤 회차에 바뀌지 않는다
+#   5 타임라인 공백은 종료 ~ 재시동 창 안에만 — 카메라마다 꼬리 공백도 본다(매 회차 · 마지막)
 #   6 읽힘: 마지막에 모든 파일 nvr-export verify 통과(damaged 는 수만 적음) · 방금 구간 재생 1회
 #   7 서버 로그에 카메라 비밀번호 0 · 감사 체인 검증 통과
 # OS 캐시는 남으므로 진짜 정전(디스크 캐시 유실)은 재지 못한다 — 그것은 R-7b(사람이 전원 차단). ctest · check.ps1 에는 넣지 않는다.
@@ -50,6 +52,8 @@ foreach ($s in "aria256", "lea256") {
   $r = & python -I $helper selftest --file (Join-Path $root "libs/nvrstore/tests/data/legacy-kdf/$s.nvb") --expect 65 | ConvertFrom-Json
   if (-not $r.ok) { throw "측정 도우미가 표본 $s.nvb 를 맞게 읽지 못한다: $($r | ConvertTo-Json -Compress)" }
 }
+$r = & python -I $helper selftest-judge | ConvertFrom-Json
+if (-not $r.ok) { throw "측정 도우미 판정이 빈 볼륨 · 재개 없는 카메라를 실패로 보지 않는다: $($r | ConvertTo-Json -Compress)" }
 
 $slot = Enter-NvrPortSlot
 $runDir = Get-NvrRunDir -Root $root -Kind realcam -Slot $slot.Slot
@@ -60,8 +64,10 @@ $apiBase = "https://127.0.0.1:$apiPort"
 $adminUser = "ops.admin"; $adminPassword = "RealCam!2026nvr"
 $auditUser = "ops.auditor"; $auditPassword = "Audit!2026crash"
 $config = Join-Path $runDir "nvr-server.json"
+# 녹화 볼륨은 설정에 절대 경로로 적고 측정도 같은 값을 쓴다(설정에 없으면 서버는 <data_dir>/vol0 — 리뷰 8922 M1)
+$volume = Join-Path $runDir "vol0"
 [ordered]@{
-  data_dir = "."; bind = "127.0.0.1"
+  data_dir = "."; bind = "127.0.0.1"; volumes = @($volume)
   api_port = $apiPort; media_port = (Get-NvrPort -Base $slot.Base -Name media); peer_port = (Get-NvrPort -Base $slot.Base -Name peer)
   log = @{ dir = "logs"; level = "info" }
   bootstrap_admin_password = $adminPassword; bootstrap = @{ admin_username = $adminUser }
@@ -111,8 +117,8 @@ function Start-Server {
 function Kill-Server { if ($script:server -and -not $script:server.HasExited) { Stop-Process -Id $script:server.Id -Force; $script:server.WaitForExit(10000) | Out-Null } }
 function Helper([string[]]$a) { (& python -I $helper @a | Select-Object -Last 1) | ConvertFrom-Json }
 
-$rounds = @(); $windows = @(); $failures = @(); $exitCode = 1
-$volume = $runDir; $db = Join-Path $runDir "recindex.db"; $state = Join-Path $runDir "headers.json"
+$rounds = @(); $windows = @(); $failures = @(); $exitCode = 1; $prevFiles = 0
+$db = Join-Path $runDir "recindex.db"; $state = Join-Path $runDir "headers.json"
 try {
   if (-not (Start-Server)) { throw "첫 시동 실패 — logs\server-1.* 를 본다" }
   $script:token = (Api POST "/api/v1/auth/login" @{ user = $adminUser; password = $adminPassword }).token
@@ -142,29 +148,45 @@ try {
     $row = [ordered]@{ round = $k; wait_s = $wait; during_recovery = [bool]$early[$k]; restart = $restartOk }
     if (-not $restartOk) { $row.fail = "30초 안에 다시 뜨지 않음"; $rounds += $row; $failures += "회차 $k : 재시동 실패"; break }
     $script:token = (Api POST "/api/v1/auth/login" @{ user = $adminUser; password = $adminPassword }).token
+    # 카메라마다 재시동 뒤 새 파일이 생길 때까지(최대 30초) — 크래시 뒤 녹화가 다시 붙지 않으면 실패(리뷰 8922 M2)
+    $camCsv = $camIds.Values -join ","
+    $deadline = (Get-Date).AddSeconds(30)
+    do { Start-Sleep -Milliseconds 500; $fresh = Helper @("fresh", "--db", $db, "--cameras", $camCsv, "--after-us", "$restartUs") } until ($fresh.ok -or (Get-Date) -gt $deadline)
     $rows = Helper @("rows", "--db", $db, "--volume", $volume, "--before-us", "$killUs")
     $scan = Helper @("scan", "--volume", $volume, "--state", $state)
+    $grew = $scan.files -gt $prevFiles; $prevFiles = $scan.files
+    # 꼬리 공백: 앞 회차 종료 직전까지 span 이 이어졌는지(그 파일은 이번 시동 복구가 색인했다). 복구 중 회차는 이번 종료 앞에
+    # 녹화가 붙을 틈이 없으니 이번 종료가 아니라 앞 종료로 잰다. 1회차는 앞 종료가 없다.
+    $tail = @{ ok = $true }
+    if ($k -gt 1) {
+      $windows | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 (Join-Path $runDir "windows.json")
+      $tail = Helper @("gaps", "--db", $db, "--windows", (Join-Path $runDir "windows.json"), "--cameras", $camCsv, "--until-us", "$($windows[-2][0])")
+    }
     $row.rows = $rows.rows; $row.states = ($rows.states | ConvertTo-Json -Compress); $row.files = $scan.files
-    $row.ok = [bool]($rows.ok -and $scan.ok)
+    $row.ok = [bool]($fresh.ok -and $rows.ok -and $scan.ok -and $grew -and $tail.ok)
+    if (-not $fresh.ok) { $failures += "회차 $k : 재시동 뒤 녹화가 다시 붙지 않음 $($fresh.not_recording -join ', ')" }
     if (-not $rows.ok) { $failures += "회차 $k : 행 · 파일 불일치 $($rows | ConvertTo-Json -Compress)" }
-    if (-not $scan.ok) { $failures += "회차 $k : 논스 · 덮어쓰기 $($scan | ConvertTo-Json -Compress)" }
+    if (-not $scan.ok) { $failures += "회차 $k : 논스 · 덮어쓰기 · 파일 0 $($scan | ConvertTo-Json -Compress)" }
+    if (-not $grew) { $failures += "회차 $k : 훑은 파일 수가 늘지 않음($($scan.files))" }
+    if (-not $tail.ok) { $failures += "회차 $k : 공백 $($tail.outside_windows | ConvertTo-Json -Compress)" }
     $rounds += $row
     Say ("회차 {0}/{1} — {2}초 뒤 종료 · 재시동 {3} · 행 {4} · 파일 {5} · {6}" -f $k, $Rounds, $wait, $restartOk, $rows.rows, $scan.files, $(if ($row.ok) { "통과" } else { "실패" }))
   }
 
   # 마지막: 정상 종료 대신 녹화를 끄고(열린 파일 닫힘) 잰다
   Start-Sleep -Seconds 20
+  $offUs = NowUs
   foreach ($id in $camIds.Values) { Api PUT "/api/v1/cameras/$id/recording" @{ mode = "off" } | Out-Null }
   $deadline = (Get-Date).AddSeconds(60)
   do { Start-Sleep -Seconds 2; $rows = Helper @("rows", "--db", $db, "--volume", $volume, "--before-us", "$(NowUs)") } until ($rows.ok -or (Get-Date) -gt $deadline)
   if (-not $rows.ok) { $failures += "마지막: 행 · 파일 $($rows | ConvertTo-Json -Compress)" }
   $scan = Helper @("scan", "--volume", $volume, "--state", $state)
-  if (-not $scan.ok) { $failures += "마지막: 논스 · 덮어쓰기 $($scan | ConvertTo-Json -Compress)" }
+  if (-not $scan.ok) { $failures += "마지막: 논스 · 덮어쓰기 · 파일 0 $($scan | ConvertTo-Json -Compress)" }
   $windows | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 (Join-Path $runDir "windows.json")
-  $gaps = Helper @("gaps", "--db", $db, "--windows", (Join-Path $runDir "windows.json"))
+  $gaps = Helper @("gaps", "--db", $db, "--windows", (Join-Path $runDir "windows.json"), "--cameras", ($camIds.Values -join ","), "--until-us", "$offUs")
   if (-not $gaps.ok) { $failures += "타임라인 공백이 종료 창 밖에: $($gaps.outside_windows | ConvertTo-Json -Compress)" }
   # 6 읽힘 — 모든 파일 검증
-  $nvbs = @(Get-ChildItem (Join-Path $runDir "rec") -Recurse -Filter *.nvb | ForEach-Object FullName)
+  $nvbs = @(Get-ChildItem (Join-Path $volume "rec") -Recurse -Filter *.nvb | ForEach-Object FullName)
   & $exportExe verify --data-dir $runDir --report (Join-Path $runDir "verify.json") @nvbs *> (Join-Path $runDir "logs\verify.log")
   $verify = Get-Content (Join-Path $runDir "verify.json") -Raw | ConvertFrom-Json
   $verdicts = @{}; foreach ($f in $verify.files) { $verdicts[$f.verdict] = 1 + [int]$verdicts[$f.verdict] }

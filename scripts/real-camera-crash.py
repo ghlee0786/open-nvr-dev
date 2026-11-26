@@ -3,7 +3,10 @@
 #   scan      볼륨의 rec/**/*.nvb 헤더(평문)만 읽어 ① file_salt 중복 ② 파일마다 (논스 영역, seq) 중복 ③ 덮어쓰기(처음 본 헤더
 #             4096B 해시가 바뀜)를 센다. 복호하지 않는다 — 키 · 계정이 필요 없다.
 #   rows      recindex.db 의 rec_files 와 디스크의 .nvb 를 맞춘다(누락 · 행만 있음 · 재시동 전 시각의 open 행)
-#   gaps      카메라마다 spans 사이 공백이 허용 창(종료 시각 ~ 재시동 + 첫 IDR 여유) 안에만 있는지
+#   fresh     카메라마다 재시동 뒤에 시작한 rec_files 행이 있는지(크래시 뒤 녹화가 다시 붙음)
+#   gaps      카메라마다 spans 사이 공백이 허용 창(종료 시각 ~ 재시동 + 첫 IDR 여유) 안에만 있는지. 앞 · 꼬리도 공백이다:
+#             첫 span 시작 ≤ 첫 종료, 마지막 span 끝 ≥ 기준 시각 − 여유. span 이 없는 카메라는 실패.
+#   selftest-judge  판정 자체 시험 — 빈 볼륨이면 scan 실패, 재개 없는 카메라면 fresh · gaps 실패(빈 측정이 통과가 되지 않게)
 # 형식은 PRD R2.2 그대로: 파일 헤더 4096B(file_salt = 80..112), 레코드 헤더 32B — magic "NVRR" · type · flags(bit1 ENCRYPTED ·
 # bit4 RECOVERED = 논스 영역 1) · codec · track · payload_len · ts_us · seq · seg_no · header_crc32(bytes[0..28)), 그 뒤 암호문과
 # ENCRYPTED 면 태그 16B. FILE_END 뒤 Tail 16B("NVRE").
@@ -14,6 +17,8 @@ import os
 import sqlite3
 import struct
 import sys
+import tempfile
+from types import SimpleNamespace
 import zlib
 
 FILE_HEADER = 4096
@@ -24,8 +29,13 @@ FLAG_ENCRYPTED, FLAG_RECOVERED = 0x02, 0x10
 MAX_PAYLOAD = 16 << 20
 
 
+QUIET = False
+
+
 def out(obj):
-    print(json.dumps(obj, ensure_ascii=False))
+    if not QUIET:
+        print(json.dumps(obj, ensure_ascii=False))
+    return obj
 
 
 def records(path):
@@ -88,8 +98,9 @@ def cmd_scan(a):
             overwritten.append(rel)
         state["headers"].setdefault(rel, h)
     json.dump(state, open(a.state, "w", encoding="utf-8"))
-    out({"ok": not salt_dups and not nonce_dups and not overwritten, "files": files, "ends": ends,
-         "salt_dups": salt_dups, "nonce_dups": nonce_dups, "overwritten": overwritten})
+    # 파일 0개는 실패 — 잴 것이 없는 측정(볼륨 경로가 틀림 · 녹화 안 됨)을 통과로 보지 않는다(리뷰 8922 M1).
+    return out({"ok": files > 0 and not salt_dups and not nonce_dups and not overwritten, "files": files, "ends": ends,
+                "salt_dups": salt_dups, "nonce_dups": nonce_dups, "overwritten": overwritten})
 
 
 def cmd_rows(a):
@@ -107,19 +118,64 @@ def cmd_rows(a):
          "orphans_not_indexed": missing_rows[:20], "rows_without_file": missing_files[:20], "stale_open": stale_open})
 
 
+def cmd_fresh(a):
+    db = sqlite3.connect(f"file:{a.db}?mode=ro", uri=True, timeout=10)
+    stale = [c for c in a.cameras.split(",")
+             if not db.execute("SELECT 1 FROM rec_files WHERE camera_id=? AND stream=0 AND start_us>=? LIMIT 1",
+                               (c, a.after_us)).fetchone()]
+    db.close()  # Windows 는 열린 파일을 못 지운다
+    return out({"ok": not stale, "not_recording": stale})
+
+
 def cmd_gaps(a):
     windows = json.load(open(a.windows, encoding="utf-8"))  # [[kill_us, restart_us], …]
     db = sqlite3.connect(f"file:{a.db}?mode=ro", uri=True, timeout=10)
     bad, total = [], 0
-    for (cam,) in db.execute("SELECT DISTINCT camera_id FROM spans WHERE stream=0"):
+    first_kill = min([k for k, _r in windows] or [a.until_us])
+    for cam in a.cameras.split(","):
         spans = db.execute("SELECT start_us, end_us FROM spans WHERE camera_id=? AND stream=0 ORDER BY start_us",
                            (cam,)).fetchall()
+        # 앞 · 꼬리 공백(리뷰 8922 M2): 재시동 뒤 영영 녹화하지 않는 카메라는 뒤따르는 span 이 없어 사이 공백으로는 안 잡힌다.
+        if not spans or spans[0][0] > first_kill:
+            bad.append({"camera": cam, "why": "no_span_before_first_kill"})
+            continue
+        if spans[-1][1] < a.until_us - a.slack_us:
+            bad.append({"camera": cam, "why": "tail_gap", "last_end_us": spans[-1][1]})
         for (_s0, e0), (s1, _e1) in zip(spans, spans[1:]):
             total += 1
             # 공백 [e0, s1] 이 어느 창 [kill − 여유, restart + 여유] 안에 들어야 한다.
             if not any(e0 >= k - a.slack_us and s1 <= r + a.slack_us for k, r in windows):
                 bad.append({"camera": cam, "from_us": e0, "to_us": s1})
-    out({"ok": not bad, "gaps": total, "outside_windows": bad[:20]})
+    db.close()
+    return out({"ok": not bad, "gaps": total, "outside_windows": bad[:20]})
+
+
+def cmd_selftest_judge(_a):
+    # 가짜 색인(rec_files · spans)과 빈 볼륨으로 판정이 「실패」 를 내는지 본다. 카메라 c1 은 재시동 뒤 다시 붙고, c2 는 붙지 않는다.
+    s = 1_000_000
+    with tempfile.TemporaryDirectory() as d:
+        db_path, vol, win = os.path.join(d, "recindex.db"), os.path.join(d, "vol0"), os.path.join(d, "windows.json")
+        os.makedirs(os.path.join(vol, "rec"))
+        db = sqlite3.connect(db_path)
+        db.execute("CREATE TABLE rec_files(id INTEGER, camera_id TEXT, stream INTEGER, start_us INTEGER)")
+        db.execute("CREATE TABLE spans(camera_id TEXT, stream INTEGER, start_us INTEGER, end_us INTEGER)")
+        db.executemany("INSERT INTO rec_files VALUES(?,?,0,?)", [(1, "c1", 0), (2, "c1", 105 * s), (3, "c2", 0)])
+        db.executemany("INSERT INTO spans VALUES(?,0,?,?)", [("c1", 0, 100 * s), ("c1", 105 * s, 300 * s),
+                                                             ("c2", 0, 100 * s)])
+        db.commit()
+        db.close()
+        json.dump([[100 * s, 103 * s]], open(win, "w", encoding="utf-8"))
+        st = os.path.join(d, "state.json")
+        empty = cmd_scan(SimpleNamespace(volume=vol, state=st))
+        fresh_ok = cmd_fresh(SimpleNamespace(db=db_path, cameras="c1", after_us=103 * s))
+        fresh_bad = cmd_fresh(SimpleNamespace(db=db_path, cameras="c1,c2", after_us=103 * s))
+        gaps_ok = cmd_gaps(SimpleNamespace(db=db_path, windows=win, cameras="c1", until_us=300 * s, slack_us=12 * s))
+        gaps_bad = cmd_gaps(SimpleNamespace(db=db_path, windows=win, cameras="c1,c2", until_us=300 * s,
+                                            slack_us=12 * s))
+    ok = (not empty["ok"] and fresh_ok["ok"] and not fresh_bad["ok"] and fresh_bad["not_recording"] == ["c2"]
+          and gaps_ok["ok"] and not gaps_bad["ok"] and gaps_bad["outside_windows"][0]["camera"] == "c2")
+    return out({"ok": ok, "empty_volume": empty["ok"], "fresh": [fresh_ok["ok"], fresh_bad["ok"]],
+                "gaps": [gaps_ok["ok"], gaps_bad["ok"]]})
 
 
 def main():
@@ -135,12 +191,26 @@ def main():
     s.add_argument("--db", required=True)
     s.add_argument("--volume", required=True)
     s.add_argument("--before-us", type=int, required=True)
+    s = sub.add_parser("fresh")
+    s.add_argument("--db", required=True)
+    s.add_argument("--cameras", required=True)
+    s.add_argument("--after-us", type=int, required=True)
     s = sub.add_parser("gaps")
     s.add_argument("--db", required=True)
     s.add_argument("--windows", required=True)
+    s.add_argument("--cameras", required=True)
+    s.add_argument("--until-us", type=int, required=True)
     s.add_argument("--slack-us", type=int, default=12_000_000)
+    sub.add_parser("selftest-judge")
     a = ap.parse_args()
-    {"selftest": cmd_selftest, "scan": cmd_scan, "rows": cmd_rows, "gaps": cmd_gaps}[a.cmd](a)
+    if a.cmd == "selftest-judge":
+        global QUIET
+        QUIET = True
+        res = cmd_selftest_judge(a)  # 안쪽 판정은 찍지 않고 요약 한 줄만
+        QUIET = False
+        out(res)
+        return
+    {"selftest": cmd_selftest, "scan": cmd_scan, "rows": cmd_rows, "fresh": cmd_fresh, "gaps": cmd_gaps}[a.cmd](a)
 
 
 if __name__ == "__main__":
