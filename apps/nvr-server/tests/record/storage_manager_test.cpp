@@ -33,7 +33,7 @@ TEST(StorageManager, RetentionDeletesFilesSegmentsSpansAndShredsDayKey) {
   const int64_t old_day = nvr::dayStartUs("20260910") + 3600 * kSec;   // 43일 전
   const int64_t new_day = nvr::dayStartUs("20261022") + 3600 * kSec;   // 어제
   {
-    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
     rec.start();
     recordFile(rec, cam, old_day);
     recordFile(rec, cam, old_day + 600 * kSec);
@@ -80,7 +80,7 @@ TEST(StorageManager, VolumeUsageDeletesOldestUnlockedFiles) {
   const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
   const int64_t t = pastStartUs(3600 * kSec, 123 * kSec);  // 세 파일이 같은 날이어야 아래 DEK 검사가 뜻을 갖는다
   {
-    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
     rec.start();
     recordFile(rec, cam, t);
     recordFile(rec, cam, t + 60 * kSec);
@@ -107,7 +107,7 @@ TEST(StorageManager, EstimatePurgeCountsOldestDeletableFilesUntilUnderLimit) {
   const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
   const int64_t t = pastStartUs(3600 * kSec, 123 * kSec);
   {
-    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
     rec.start();
     for (int i = 0; i < 4; ++i) recordFile(rec, cam, t + i * 30 * kSec);
     rec.stop();

@@ -126,7 +126,7 @@ TEST_P(IngestRecord, RecordsIdrAlignedEncryptedSegmentsAndLogsStages) {
   LogFile log(env.tmp.path() / "logs");
   const auto cam = env.addCamera(tc.mainUrl(), tc.subUrl());
 
-  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
   CameraSessionManager mgr(*env.nvrdb, env.index.get(), IngestOptions{nullptr, 1, {}});
   CountSink sink;
   mgr.addSink(&rec);
@@ -277,7 +277,7 @@ TEST(Ingest, ReconnectsAfterPublisherRestartWithCachedSessionAndKeepsRecording) 
   nvr::test::TestCamera tc(nvr::test::TestCameraOptions{});
   Env env;
   const auto cam = env.addCamera(tc.mainUrl(), tc.subUrl());
-  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
   IngestOptions o{nullptr, 1, {}};
   o.backoff_scale = 0.1;
   CameraSessionManager mgr(*env.nvrdb, env.index.get(), o);

@@ -18,6 +18,7 @@
 #include "app/crypto_reinit_command.h"
 #include "db/repos.h"
 #include "nvrcore/uuid.h"
+#include "nvrstore/event_index.h"
 #include "nvrstore/keys.h"
 #include "record/recorder.h"
 #include "support/test_support.h"
@@ -161,13 +162,15 @@ TEST_F(CryptoFailureTest, InjectedSelftestFailureStopsUntilAutomaticReinit) {
   EXPECT_EQ(st, 200) << c.dump();
 }
 
-// 녹화: ERROR 동안 새 프레임을 쓰지 않고(평문 0), 자동 재초기화 뒤 다음 IDR 부터 새 파일로 이어 간다(PRD R1.2 · R15).
+// 녹화: ERROR 동안 아무것도 쓰지 않고(평문 0 · 새 파일 · 행 0), 받은 프레임은 큐(64 MiB 상한)에 두었다가 자동 재초기화 뒤
+// 다음 IDR 부터 새 파일에 쓴다. ERROR 때 열려 있던 파일은 버렸다가 복귀 뒤 recoverFile 로 닫는다(PRD R1.2 · R15 · R2.6,
+// 결정 R 3 · 4 추천안 U-004 — 전에는 IDR 마다 damaged 행이 하나씩 쌓였다).
 TEST_F(CryptoFailureTest, RecordingStopsInErrorAndResumesAfterAutomaticReinit) {
   using namespace rectest;
   constexpr int64_t kSec = 1'000'000;
   Env env;
   const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
-  record::Recorder rec(*env.nvrdb, *env.index, *env.keys, record::RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+  record::Recorder rec(*env.nvrdb, *env.index, *env.keys, record::RecorderOptions{{env.vol}, env.node});
   rec.start();
   rec.onStreamInfo(cam, 0, h264Params());
   // 큐에 넣은 프레임 — 쓰기 스레드가 처리하고 놓으면 풀린다(녹화기는 비동기다).
@@ -179,25 +182,20 @@ TEST_F(CryptoFailureTest, RecordingStopsInErrorAndResumesAfterAutomaticReinit) {
       rec.onFrame(cam, 0, std::move(f));
     }
   };
-  auto processed = [&] {
-    return waitUntil([&] { return std::all_of(fed.begin(), fed.end(), [](const auto& w) { return w.expired(); }); },
-                     std::chrono::seconds(10));
-  };
   auto segments = [&] { return env.index->segments(cam, 0, 0, INT64_MAX); };
   const int64_t t0 = pastStartUs(120 * kSec, 60 * kSec);
   feed(t0, 6);
-  ASSERT_TRUE(waitUntil([&] { return segments().size() >= 1; }, std::chrono::seconds(10)));
+  // ERROR 전의 프레임을 모두 처리한 뒤에 주입한다(그래야 ERROR 동안 받은 프레임만 큐에 남는다).
+  ASSERT_TRUE(waitUntil([&] { return std::all_of(fed.begin(), fed.end(), [](const auto& w) { return w.expired(); }); },
+                        std::chrono::seconds(10)));
+  ASSERT_EQ(segments().size(), 1u);
+  const auto first = env.index->files().at(0);
 
   kc_test_inject_failure(KC_INJECT_SELFTEST_KAT);
   EXPECT_NE(kc_selftest(), KC_OK);
   ASSERT_EQ(kc_get_state(), KC_STATE_ERROR);
   feed(t0 + 10 * kSec, 6);
-  // 쓰던 파일은 손상으로 닫히고, 그 뒤의 프레임은 어디에도 쓰이지 않는다(머리만 남은 파일은 있을 수 있다 — 프레임은 없다).
-  ASSERT_TRUE(waitUntil([&] { return env.index->files().at(0).state == "damaged"; }, std::chrono::seconds(10)));
-  const size_t before_segments = segments().size();
-  const auto first_size = fs::file_size(fromUtf8(env.index->files().at(0).path));
   feed(t0 + 20 * kSec, 6);
-  ASSERT_TRUE(processed());  // ERROR 동안의 프레임을 모두 처리한 뒤에 복귀시킨다
 
   kc_test_inject_failure(KC_INJECT_NONE);
   app::CryptoRecovery::Options ro;
@@ -209,19 +207,74 @@ TEST_F(CryptoFailureTest, RecordingStopsInErrorAndResumesAfterAutomaticReinit) {
   feed(t0 + 30 * kSec, 10);
   rec.stop();
 
+  // 파일은 둘뿐이다: ERROR 전의 파일(버렸다가 복구) · 복귀 뒤의 새 파일. damaged 행이 쌓이지 않는다.
   const auto files = env.index->files();
-  const auto& last = files.back();
-  EXPECT_EQ(last.state, "closed");
-  EXPECT_GE(last.start_us, t0 + 30 * kSec);
-  verifyFile(env, last);
-  EXPECT_GT(segments().size(), before_segments);
-  // ERROR 동안의 프레임은 어느 파일에도 없다 — 첫 파일은 그대로이고, 사이에 생긴 파일은 머리뿐이다.
-  EXPECT_EQ(fs::file_size(fromUtf8(files.front().path)), first_size);
-  for (size_t i = 1; i + 1 < files.size(); ++i) {
-    const auto path = fromUtf8(files[i].path);
-    if (fs::exists(path)) EXPECT_LE(fs::file_size(path), store::kFileHeaderSize) << path;
+  ASSERT_EQ(files.size(), 2u);
+  EXPECT_EQ(files[0].id, first.id);
+  EXPECT_EQ(files[0].state, "closed");  // 복구가 닫았다
+  EXPECT_LT(files[0].end_us, t0 + 10 * kSec);
+  EXPECT_EQ(files[1].state, "closed");
+  EXPECT_EQ(files[1].start_us, t0 + 10 * kSec);  // ERROR 동안 큐에 둔 첫 IDR
+  for (const auto& f : files) verifyFile(env, f);  // 모든 레코드가 인증된다(평문 0)
+  // ERROR 동안 받은 프레임이 빠짐없이 복귀 뒤에 쓰였다.
+  int64_t frames = 0;
+  for (const auto& s : segments())
+    if (s.file_id == files[1].id) frames += s.frames;
+  EXPECT_EQ(frames, (6 + 6 + 10) * 30);
+}
+
+// 녹화: ERROR 동안 큐는 모든 카메라를 합쳐 64 MiB 를 넘지 않는다(카메라마다 가장 오래된 GOP 부터 버림). 복귀하면 남은
+// 큐를 쓰고 버린 양을 recording.gap{reason:crypto} 로 알린다(PRD R15, 리뷰 M4 — 전에는 카메라마다 64 MiB 였다).
+TEST_F(CryptoFailureTest, RecordingQueueDuringErrorIsCappedForAllCamerasTogether) {
+  using namespace rectest;
+  constexpr int64_t kSec = 1'000'000;
+  constexpr size_t kMiB = 1u << 20, kCap = 64 * kMiB;
+  Env env;
+  std::vector<std::string> cams;
+  for (int i = 0; i < 4; ++i) cams.push_back(env.addCamera("rtsp://x/main", "rtsp://x/sub"));
+  record::Recorder rec(*env.nvrdb, *env.index, *env.keys, record::RecorderOptions{{env.vol}, env.node});
+  rec.start();
+  // 1 MiB 프레임 · GOP 5
+  auto bigFrame = [&](int64_t ts, bool key) {
+    auto f = h264Frame(ts, key);
+    f->data.resize(f->data.size() + kMiB, 0x11);
+    return f;
+  };
+  const int64_t t0 = pastStartUs(120 * kSec, 60 * kSec);
+  for (const auto& c : cams) rec.onStreamInfo(c, 0, h264Params());
+
+  kc_test_inject_failure(KC_INJECT_SELFTEST_KAT);
+  EXPECT_NE(kc_selftest(), KC_OK);
+  ASSERT_EQ(kc_get_state(), KC_STATE_ERROR);
+  size_t peak = 0;
+  for (int i = 0; i < 40; ++i) {
+    for (const auto& c : cams) rec.onFrame(c, 0, bigFrame(t0 + i * kSec / 30, i % 5 == 0));
+    peak = std::max(peak, rec.queuedBytes());
   }
-  for (const auto& s : segments()) EXPECT_TRUE(s.start_us < t0 + 10 * kSec || s.start_us >= t0 + 30 * kSec) << s.start_us;
+  EXPECT_LE(peak, kCap);
+  EXPECT_GT(rec.queuedBytes(), kCap / 2);  // 버리기만 하지 않고 상한 가까이 둔다
+  EXPECT_TRUE(env.index->files().empty());  // ERROR 동안 파일 · 행 0
+
+  kc_test_inject_failure(KC_INJECT_NONE);
+  app::CryptoRecovery::Options ro;
+  ro.delay = std::chrono::milliseconds(100);
+  ro.poll = std::chrono::milliseconds(10);
+  app::CryptoRecovery recovery(ro, {});
+  recovery.start();
+  ASSERT_TRUE(waitUntil([] { return kc_get_state() == KC_STATE_APPROVED; }, std::chrono::seconds(30)));
+  ASSERT_TRUE(waitUntil([&] { return rec.queuedBytes() == 0; }, std::chrono::seconds(30)));
+  rec.stop();
+
+  const auto files = env.index->files();
+  ASSERT_EQ(files.size(), cams.size());
+  for (const auto& f : files) verifyFile(env, f);
+  nvr::store::EventIndex::Query q;
+  q.types = {"recording.gap"};
+  const auto gaps = env.index->events().search(q).first;
+  ASSERT_EQ(gaps.size(), 1u);
+  EXPECT_EQ(gaps[0].data["reason"], "crypto");
+  EXPECT_GE(gaps[0].data["dropped_bytes"].get<int64_t>(), static_cast<int64_t>(4 * 40 * kMiB - kCap));
+  EXPECT_GT(gaps[0].data["dropped_gops"].get<int64_t>(), 0);
 }
 
 // 로컬 콘솔 재초기화(결정 I): REST 재인증을 쓸 수 없는 ERROR 에서 nvr.db 로컬 값에 남긴 요청을 서버 감시가 1초 주기로 보고

@@ -737,10 +737,18 @@ void RecIndex::markDeleting(int64_t id) {
 }
 
 void RecIndex::deleteFile(int64_t id) {
+  removeSegments(id, true);
+  WriteLock lk(*this, true);
+  Stmt(w_, "DELETE FROM rec_files WHERE id=?").bind(1, id).run();
+}
+
+void RecIndex::dropSegments(int64_t id) { removeSegments(id, false); }
+
+void RecIndex::removeSegments(int64_t id, bool mark_deleting) {
   {
     WriteLock lk(*this, true);
     Tx tx(w_);
-    Stmt(w_, "UPDATE rec_files SET state='deleting' WHERE id=?").bind(1, id).run();
+    if (mark_deleting) Stmt(w_, "UPDATE rec_files SET state='deleting' WHERE id=?").bind(1, id).run();
     // spans 를 먼저 고친다 — 세그먼트를 지우는 도중에 죽어도 spans 는 남은 세그먼트와 맞는다.
     Stmt q(w_, "SELECT camera_id,stream,MIN(start_us),MAX(end_us) FROM segments WHERE file_id=? GROUP BY camera_id,stream");
     q.bind(1, id);
@@ -757,8 +765,6 @@ void RecIndex::deleteFile(int64_t id) {
     const int n = sqlite3_changes(w_);
     if (n < kDeleteBatch) break;
   }
-  WriteLock lk(*this, true);
-  Stmt(w_, "DELETE FROM rec_files WHERE id=?").bind(1, id).run();
 }
 
 int64_t RecIndex::fileIdHighWater() {

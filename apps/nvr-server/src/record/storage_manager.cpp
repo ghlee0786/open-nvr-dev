@@ -3,12 +3,16 @@
 #include <algorithm>
 #include <filesystem>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "db/repos.h"
 #include "nvrcore/log.h"
+#include "nvrcore/time.h"
+#include "nvrcore/uuid.h"
 #include "record/paths.h"
+#include "record/volume_marker.h"
 
 namespace nvr::server::record {
 
@@ -55,8 +59,9 @@ PurgeEstimate estimatePurge(store::RecIndex& index, const store::VolumeRow& v, u
   return out;
 }
 
-StorageManager::StorageManager(store::RecIndex& index, store::KeyRing& keys, db::Database& db)
-    : index_(index), keys_(keys), db_(db) {}
+StorageManager::StorageManager(store::RecIndex& index, store::KeyRing& keys, db::Database& db, auth::AuditLog* audit,
+                               std::string node)
+    : index_(index), keys_(keys), db_(db), audit_(audit), node_(std::move(node)) {}
 
 void StorageManager::enforce(int64_t now_us) {
   auto files = index_.files();
@@ -64,7 +69,16 @@ void StorageManager::enforce(int64_t now_us) {
   std::map<int64_t, int> key_users;
   for (const auto& f : files) ++key_users[f.key_id];
 
-  auto erase = [&](const store::FileRow& f, const char* reason) {
+  // 「파일 없음」(표식은 맞는데 사람이 rec 하위 폴더를 지운 · 교체 디스크를 받아들여 남은 행): 사용률 정리는 그 행을 건너뛴다
+  // (지워도 공간이 늘지 않아 그 볼륨의 행을 모두 지우고 DEK 를 파기하게 되므로 — 리뷰 n6). 보존 기간이 지난 행은 공간과 무관하므로
+  // 파일이 없어도 지우고 DEK 계수를 줄인다(그날의 DEK 가 남지 않게 — 리뷰 M7). 파일마다 한 번 경보한다.
+  std::vector<int64_t> missing;
+  auto erase = [&](const store::FileRow& f, const char* reason, bool need_file) {
+    std::error_code ex;
+    if (!fs::exists(fromUtf8(f.path), ex)) {
+      if (reported_missing_.insert(f.id).second) missing.push_back(f.id);
+      if (need_file) return false;
+    }
     // 파일을 지우는 도중에 죽어도 다음 시작의 reconcile 이 deleting 행을 마저 지운다.
     index_.markDeleting(f.id);
     std::error_code ec;
@@ -72,13 +86,27 @@ void StorageManager::enforce(int64_t now_us) {
     index_.deleteFile(f.id);
     nvr::log::json({{"audit", "rec.delete"}, {"cam", f.camera_id}, {"file_id", f.id}, {"start_us", f.start_us},
                     {"end_us", f.end_us}, {"reason", reason}});
-    if (--key_users[f.key_id] > 0) return;
+    if (--key_users[f.key_id] > 0) return true;
     if (auto key = index_.keyById(f.key_id)) {
       keys_.shred(key->camera_id, key->day);
       nvr::log::json({{"level", "warn"}, {"audit", "crypto.shred"}, {"cam", key->camera_id}, {"day", key->day},
                       {"key_id", key->id}, {"reason", reason}});
     }
+    return true;
   };
+
+  // offline · drained 볼륨과 표식이 없거나 다른 볼륨 것인(마운트가 빠진 · 바뀐) 볼륨의 파일은 지우지 않는다 — 파일이 없어
+  // 보여도 행 · DEK 를 남긴다(PRD R2.6). 쓰던 볼륨의 표식이 사라지면 offline 으로 두고 한 번 경보한다.
+  std::set<int64_t> attached;
+  for (const auto& v : index_.volumes()) {
+    if (v.state == "offline" || v.state == "drained") continue;
+    if (volumeMarkerMatches(fromUtf8(v.path), v.id, node_)) {
+      attached.insert(v.id);
+      continue;
+    }
+    index_.setVolumeState(v.id, "offline", now_us);
+    reportVolumeOffline(index_.events(), audit_, fromUtf8(v.path), v.id, "marker_removed", false);
+  }
 
   // ① 보존 기간
   std::map<std::string, int> retention;
@@ -92,18 +120,57 @@ void StorageManager::enforce(int64_t now_us) {
       it = retention.emplace(f.camera_id, c ? c->recording.retention_days : nvr::dto::RecordingSettings{}.retention_days)
                .first;
     }
-    if (deletable(f) && it->second > 0 && f.end_us < now_us - it->second * kDayUs)
-      erase(f, "retention");
-    else
-      kept.push_back(f);
+    if (attached.count(f.volume_id) && deletable(f) && it->second > 0 && f.end_us < now_us - it->second * kDayUs &&
+        erase(f, "retention", false))
+      continue;
+    kept.push_back(f);
   }
 
-  // ② 볼륨 사용률 — 가장 오래된 파일부터 하나씩 지우며 다시 잰다.
+  // ② 볼륨 사용률 — 가장 오래된 파일부터 하나씩 지우며 다시 잰다. 파일이 없는 행은 건너뛴다. 상한을 넘었는데 지울 실제 파일이
+  // 없으면(녹화가 곧 멈춘다) 그 상태에 들어갈 때 한 번 경보한다.
   for (const auto& v : index_.volumes()) {
+    if (!attached.count(v.id)) continue;
     for (const auto& f : purgeCandidates(kept, v.id)) {
       if (!overLimit(v)) break;
-      erase(f, "volume_full");
+      erase(f, "volume_full", true);
     }
+    const bool stuck = overLimit(v);
+    if (!stuck) {
+      stuck_volumes_.erase(v.id);
+    } else if (stuck_volumes_.insert(v.id).second) {
+      const nlohmann::json data = {{"volume_id", v.id}, {"path", v.path}, {"reason", "no_deletable_files"}};
+      nvr::log::json({{"level", "critical"}, {"event", "storage.volume_full"}, {"detail", data}});
+      try {
+        nvr::dto::Event ev;
+        ev.id = nvr::Uuid::generate().str();
+        ev.type = "storage.volume_full";
+        ev.severity = 4;
+        ev.start_us = ev.end_us = now_us;
+        ev.source = "storage";
+        ev.data = data;
+        index_.events().insert(ev);
+      } catch (const std::exception& e) {
+        nvr::log::json({{"level", "error"}, {"event", "storage.volume_full_report_failed"}, {"error", e.what()}});
+      }
+    }
+  }
+
+  if (missing.empty()) return;
+  nlohmann::json listed = nlohmann::json::array();
+  for (size_t i = 0; i < missing.size() && i < 20; ++i) listed.push_back(missing[i]);
+  const nlohmann::json data = {{"count", missing.size()}, {"files", listed}, {"reason", "file_missing"}};
+  nvr::log::json({{"level", "error"}, {"event", "storage.file_missing"}, {"detail", data}});
+  try {
+    nvr::dto::Event ev;
+    ev.id = nvr::Uuid::generate().str();
+    ev.type = "storage.file_missing";
+    ev.severity = 3;
+    ev.start_us = ev.end_us = now_us;
+    ev.source = "storage";
+    ev.data = data;
+    index_.events().insert(ev);
+  } catch (const std::exception& e) {
+    nvr::log::json({{"level", "error"}, {"event", "storage.file_missing_report_failed"}, {"error", e.what()}});
   }
 }
 

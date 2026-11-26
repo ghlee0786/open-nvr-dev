@@ -61,7 +61,7 @@ TEST(VolumeWatch, AttachAtFirstPollThenDetachAndReattach) {
 
 TEST(Recorder, SelfTestNeedsStartedWritableVolumes) {
   rectest::Env env;
-  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
   auto provider = nvr::server::record::makeSelfTestProvider(rec);
   EXPECT_EQ(provider->name(), "record");
   auto r = provider->run();
