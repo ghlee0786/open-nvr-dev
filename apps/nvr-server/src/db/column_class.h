@@ -2,6 +2,8 @@
 // 복제 표 열의 공개 · 비밀 분류(spare 23) — 표 → 열 → 분류를 여기 한 곳에만 둔다. 복제 표에 열을 더하면 여기에도 더해야
 // 스키마 시험(ColumnClass.EveryReplicatedColumnIsClassified)이 통과한다. 대장 조회처럼 행을 그대로 보여 주는 곳은
 // maskSecrets 로 가린다(분류 안 된 열도 가린다 — 새 비밀 열이 분류 전에 새지 않게).
+// 분류는 「어디로 내보내도 되나」 의 근거다 — 보여 주는 곳(대장 조회 등)은 Secret 을 가리고, 설정 백업은 Secret 도 담는다
+// (복원에 해시 · 봉인이 필요하고 백업 파일 자체가 백업 비밀번호로 암호화된다 — R21.8).
 #include <optional>
 #include <string_view>
 
