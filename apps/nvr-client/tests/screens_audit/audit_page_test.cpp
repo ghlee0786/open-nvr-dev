@@ -530,6 +530,50 @@ TEST(AuditInstall, RegistersSettingsPageAndIntent) {
   EXPECT_FALSE(page->findChild<QPushButton*>(QStringLiteral("S20-tab-view"))->isEnabled());
 }
 
+// S20(U-011-plan-1 2-2 #9): 감사자가 로그아웃하고 일반 계정이 같은 창에 로그인하면 감사 항목 · 메뉴가 남지 않는다
+TEST(AuditInstall, LogoutThenOtherUserRemovesAuditEntry) {
+  test::tempDataDir();
+  ui::ThemeManager::instance().setTheme(ui::Theme::Dark);
+  net::SessionManager session;
+  ui::MainWindow window;
+  actions::ActionRegistry registry;
+  screens::ScreenHost host(&window, &registry);
+  screens::ScreenContext ctx{&session, session.rest(), nullptr, nullptr, &registry, &window, nullptr, nullptr, &host};
+  screens::installAudit(ctx);
+  fx::AuditServer srv;
+  ASSERT_TRUE(srv.startSession(&session));
+  ASSERT_TRUE(waitUntil([&] { return window.settingsPageIds().contains(QStringLiteral("audit")); }, 10000));
+  const QString menu_id = screens::ScreenHost::settingsPageActionId(QStringLiteral("audit"));
+  EXPECT_TRUE(host.menuActions(QStringLiteral("관리")).contains(menu_id));
+  host.invoke(QStringLiteral("audit.open"));
+  ASSERT_NE(window.settingsPage(QStringLiteral("audit")), nullptr);
+
+  // 로그아웃 → 항목 · 메뉴 · 열린 페이지가 사라진다
+  session.logout();
+  EXPECT_FALSE(window.settingsPageIds().contains(QStringLiteral("audit")));
+  EXPECT_FALSE(host.menuActions(QStringLiteral("관리")).contains(menu_id));
+  EXPECT_EQ(window.settingsPage(QStringLiteral("audit")), nullptr);
+  EXPECT_NE(window.currentSettingsPage(), QStringLiteral("audit"));
+  QAction* a = registry.action(menu_id);
+  EXPECT_TRUE(!a || !a->isEnabled());
+
+  // 일반 계정(audit.view 없음) 로그인 → 다시 생기지 않는다
+  srv.login_permissions = json::array({"live.view"});
+  session.login({srv.http.url().toString()}, QString::fromStdString(srv.login_user), QStringLiteral("pw"));  // 같은 가짜 서버로 다시 로그인(startSession 은 listen 까지 하므로 처음 한 번만)
+  ASSERT_TRUE(waitUntil([&] { return session.state() == net::SessionManager::State::Online; }, 10000));
+  QTest::qWait(200);
+  EXPECT_FALSE(window.settingsPageIds().contains(QStringLiteral("audit")));
+  EXPECT_FALSE(host.menuActions(QStringLiteral("관리")).contains(menu_id));
+
+  // 다시 감사자로 로그인하면 다시 생긴다
+  session.logout();
+  srv.login_permissions = json::array({"audit.view"});
+  session.login({srv.http.url().toString()}, QString::fromStdString(srv.login_user), QStringLiteral("pw"));  // 같은 가짜 서버로 다시 로그인(startSession 은 listen 까지 하므로 처음 한 번만)
+  ASSERT_TRUE(waitUntil([&] { return window.settingsPageIds().contains(QStringLiteral("audit")); }, 10000));
+  EXPECT_TRUE(host.menuActions(QStringLiteral("관리")).contains(menu_id));
+  EXPECT_EQ(window.settingsPageIds().count(QStringLiteral("audit")), 1);
+}
+
 // 감사자가 로그인하면 그때 설정 목록(관리 › 감사)에 나온다 — 처음 열 때 페이지를 만든다
 TEST(AuditInstall, AuditorLoginAddsSettingsPage) {
   test::tempDataDir();

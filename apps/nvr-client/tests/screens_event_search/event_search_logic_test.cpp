@@ -267,6 +267,40 @@ TEST(EventSearchLogic, TypeRowsGroupSystemEvents) {
   EXPECT_EQ(eventTypeName(QStringLiteral("recording.failed")), QStringLiteral("녹화 실패"));
 }
 
+// 저장한 필터를 JSON 으로 — 다시 읽으면 같은 조건(S6-06)
+TEST(EventSearchLogic, SavedFilterRoundTrip) {
+  SavedFilter f;
+  f.id = QStringLiteral("f1");
+  f.name = QStringLiteral("야간 정문");
+  f.period = Period::Last7Days;
+  f.tod_from_s = 22 * 3600;
+  f.tod_to_s = 6 * 3600;
+  f.dow_mask = 0b0011111;
+  f.cameras = {QStringLiteral("a"), QStringLiteral("b")};
+  f.types = {QStringLiteral("intrusion")};
+  f.acked = Acked::Unacked;
+  const auto back = savedFiltersFromLayout(json{{"saved_filters", json::array({savedFilterToJson(f)})}});
+  ASSERT_TRUE(back && back->size() == 1);
+  const SavedFilter& g = back->front();
+  EXPECT_EQ(g.id, f.id);
+  EXPECT_EQ(g.name, f.name);
+  EXPECT_EQ(g.period, f.period);
+  EXPECT_EQ(g.tod_from_s, f.tod_from_s);
+  EXPECT_EQ(g.tod_to_s, f.tod_to_s);
+  EXPECT_EQ(g.dow_mask, f.dow_mask);
+  EXPECT_EQ(g.cameras, f.cameras);
+  EXPECT_EQ(g.types, f.types);
+  EXPECT_EQ(g.acked, f.acked);
+  // 시각대 없음 · 기간 직접 지정(저장 안 함) · 전체 요일
+  SavedFilter h;
+  h.id = QStringLiteral("f2");
+  h.name = QStringLiteral("전체");
+  const json j = savedFilterToJson(h);
+  EXPECT_FALSE(j.contains("tod_from"));
+  EXPECT_FALSE(j.contains("period"));
+  EXPECT_FALSE(j.contains("dow"));
+}
+
 // 저장한 필터 — 계정 레이아웃의 saved_filters. 칸이 없으면 nullopt(서버 준비 중), 빈 배열이면 빈 목록.
 TEST(EventSearchLogic, SavedFiltersFromLayout) {
   EXPECT_FALSE(savedFiltersFromLayout(json::object()).has_value());

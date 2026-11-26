@@ -73,7 +73,7 @@ TEST(ShortcutsScope, HierarchyAndPath) {
   EXPECT_FALSE(scopeFromName(QStringLiteral("전체")).has_value());
   EXPECT_EQ(scopeFromName(QStringLiteral("그리드 편집")), Scope::GridEdit);  // 결정 G
   EXPECT_EQ(scopePath(Scope::GridEdit), QStringLiteral("그리드 편집"));
-  EXPECT_FALSE(scopeFromName(QStringLiteral("설정")).has_value());  // 레지스트리에 아직 없다
+  EXPECT_EQ(scopeFromName(QStringLiteral("설정")), Scope::Settings);  // S15 — 설정 범위(설정 저장 Ctrl+S)
 }
 
 TEST(ShortcutsKeys, Labels) {

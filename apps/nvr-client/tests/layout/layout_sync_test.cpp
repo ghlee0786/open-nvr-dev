@@ -328,6 +328,51 @@ TEST(LayoutSync, ConflictMergesAndRetriesWithServerVersion) {
   EXPECT_FALSE(sync.dirty());
 }
 
+// S6-06: 저장한 필터는 공용 모델로 저장한다 — 다른 배치 변경을 저장해도 남고, 저장은 한 판 번호(If-Match) 줄을 따른다.
+// 다른 PC 와 겹쳐도(409) 이 PC 가 더한 필터가 병합 뒤에 남는다.
+TEST(LayoutSync, SavedFiltersSurviveOtherSavesAndConflicts) {
+  FakeRemote remote;
+  Layout first = makeLayout(5, {makeTab("t1", "A")});
+  first.extra["saved_filters"] = json::array({{{"id", "f1"}, {"name", "야간 침입"}}});
+  remote.server = toJson(first);
+  LayoutModel model;
+  LayoutSync sync(&model, &remote, cachePath());
+  sync.setDebounceMs(20);
+  QSignalSpy saved(&sync, &LayoutSync::saved);
+  sync.start();
+  ASSERT_TRUE(waitFor([&] { return model.layout().version == 5; }));
+  EXPECT_EQ(model.savedFilters(), first.extra["saved_filters"]);
+
+  // 필터 저장 → PUT 하나(If-Match 5)
+  json two = model.savedFilters();
+  two.push_back({{"id", "f2"}, {"name", "정문 모션"}});
+  model.setSavedFilters(two);
+  ASSERT_TRUE(waitFor([&] { return saved.size() == 1; }));
+  ASSERT_EQ(remote.puts.size(), 1u);
+  EXPECT_EQ(remote.puts[0].if_match, 5);
+  EXPECT_EQ(remote.puts[0].layout["saved_filters"], two);
+  // 다른 배치 변경 저장 → saved_filters 가 그대로 실려 간다(판 번호는 이어서 6)
+  model.renameTab("t1", "B");
+  ASSERT_TRUE(waitFor([&] { return saved.size() == 2; }));
+  EXPECT_EQ(remote.puts[1].if_match, 6);
+  EXPECT_EQ(remote.puts[1].layout["saved_filters"], two);
+
+  // 다른 PC 가 먼저 탭 이름을 바꿔 저장(version 8) — 이 PC 는 필터를 하나 더 저장 → 409 → 병합 뒤 둘 다 남음
+  Layout other = fromJson(remote.server);
+  other.version = 8;
+  other.tabs[0].name = "다른PC";
+  remote.server = toJson(other);
+  json three = two;
+  three.push_back({{"id", "f3"}, {"name", "후문"}});
+  model.setSavedFilters(three);
+  ASSERT_TRUE(waitFor([&] { return saved.size() == 3; }));
+  EXPECT_EQ(fromJson(remote.server).extra["saved_filters"], three);
+  EXPECT_EQ(fromJson(remote.server).tabs[0].name, "다른PC");
+  // 배열이 아닌 값은 받지 않는다
+  model.setSavedFilters(json::object());
+  EXPECT_EQ(model.savedFilters(), three);
+}
+
 TEST(LayoutSync, OfflineCachesThenUploadsOnReconnect) {
   const QString path = cachePath();
   FakeRemote remote;
