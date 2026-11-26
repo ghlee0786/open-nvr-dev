@@ -89,7 +89,7 @@ TEST_F(LoginTest, ClassifiesServerFailures) {
   EXPECT_EQ(classifyFailure(0, QStringLiteral("tls_expired"), {}).kind, LoginFailure::Kind::Expired);
   EXPECT_EQ(classifyFailure(0, QStringLiteral("tls_untrusted"), {}).kind, LoginFailure::Kind::Fingerprint);
   f = classifyFailure(0, QStringLiteral("network"), QStringLiteral("연결 실패"));
-  EXPECT_EQ(f.kind, LoginFailure::Kind::Other);
+  EXPECT_EQ(f.kind, LoginFailure::Kind::Unreachable);  // S0-01 — 모든 노드 불가는 재시도 타이머
   EXPECT_EQ(f.message, QStringLiteral("연결 실패"));
 
   EXPECT_EQ(remainingText(552'000'000, 0), QStringLiteral("9:12"));

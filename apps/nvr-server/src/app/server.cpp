@@ -217,8 +217,8 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
   auto index = nvr::store::RecIndex::open(cfg.data_dir / "recindex.db");
   // 이벤트 저장소(events.db)는 RecIndex 가 연 것을 함께 쓴다 — 재생 라우트가 index.events() 로 같은 연결을 본다.
   nvr::store::EventIndex& events = index->events();
-  // 옛 생성자: 녹화기가 아직 DataKey::aead(옛 BlockWriter)를 쓴다 — 녹화기 v2(S5)가 KeyRing(KeyStore&) 로 바꾼다.
-  nvr::store::KeyRing keyring(*index, *keystore);
+  // 녹화기 · 재생 · 보존이 함께 쓰는 DEK 캐시(PRD R1.5). 녹화기는 BlockWriter::create(kdf 1)로 쓴다(S5 R3).
+  nvr::store::KeyRing keyring(*keystore);
 
   // REST 는 TLS 로만 연다. tls.enabled=false 는 loadConfig 가 NVR_INSECURE_DEV 빌드에서만 받는다.
   // 인증서 저장소는 /system/tls/* 라우트도 쓰므로 서버가 끝날 때까지 둔다.
@@ -307,6 +307,13 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop) {
     }
   };
   api::SseHub sse(*db, auth, perms);  // api 보다 먼저 만든다 — 스트림 스레드가 api.stop 까지 허브를 쓴다
+  // 저장되는 이벤트(수집 · ONVIF PullPoint · 녹화 · 저장소 · 시스템)를 SSE event 로 낸다(R12.4 — 알람 콘솔 · 순환 멈춤 ·
+  // 실시간). 허브가 이벤트 저장소보다 먼저 사라지므로 가드가 허브 소멸 전에 콜백을 뗀다.
+  events.setInsertListener([&sse](const nvr::dto::Event& ev) { sse.publishEvent(ev); });
+  struct EventFeedGuard {
+    nvr::store::EventIndex& e;
+    ~EventFeedGuard() { e.setInsertListener({}); }
+  } event_feed_guard{events};
 
   // 설정 MAC(PRD R21.8) — 서버 밖에서 고친 보호 테이블 · 설정 파일이면 시동을 거부한다.
   integrity::ConfigMacGuard config_mac(*db, integrity::loadConfigMacKey(*keystore), cfg.config_file);

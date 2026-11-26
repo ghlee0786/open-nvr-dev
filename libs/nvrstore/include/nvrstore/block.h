@@ -158,6 +158,9 @@ class BlockWriter {
               FsyncPolicy fsync = FsyncPolicy::Segment);
   // 닫지 않았으면 close(Stop) 을 해 보고 실패는 삼킨다.
   ~BlockWriter();
+  // 버퍼에 남은 레코드를 버리고 FILE_END 없이 파일을 닫는다(암호 모듈 ERROR · 볼륨 장애 — 닫기를 시도하지 않는다).
+  // 디스크에는 마지막으로 내보낸 바이트까지만 남고, 나중에 recoverFile 이 닫는다. 이미 닫혔으면 아무것도 하지 않는다.
+  void abandon();
   BlockWriter(const BlockWriter&) = delete;
   BlockWriter& operator=(const BlockWriter&) = delete;
 

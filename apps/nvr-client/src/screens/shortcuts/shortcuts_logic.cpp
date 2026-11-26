@@ -108,6 +108,7 @@ std::optional<Scope> parentScope(Scope s) {
     case Scope::Ptz: return Scope::Grid;
     case Scope::Playback: return Scope::Global;
     case Scope::Alarm: return Scope::Global;
+    case Scope::GridEdit: return Scope::Global;
   }
   return Scope::Global;
 }
@@ -130,7 +131,7 @@ QString scopePath(Scope s) {
   return names.join(QStringLiteral(" › "));
 }
 
-QList<Scope> scopeOrder() { return {Scope::Global, Scope::Live, Scope::Grid, Scope::Ptz, Scope::Playback, Scope::Alarm}; }
+QList<Scope> scopeOrder() { return {Scope::Global, Scope::Live, Scope::Grid, Scope::Ptz, Scope::Playback, Scope::GridEdit, Scope::Alarm}; }
 
 QStringList scopeFilterNames() {
   return {QStringLiteral("전체"), QStringLiteral("전역"),     QStringLiteral("라이브"),

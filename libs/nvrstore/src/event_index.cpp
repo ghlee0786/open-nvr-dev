@@ -125,8 +125,25 @@ std::unique_ptr<EventIndex> EventIndex::open(const std::filesystem::path& path) 
 
 EventIndex::~EventIndex() { sqlite3_close_v2(db_); }
 
+void EventIndex::setInsertListener(std::function<void(const nvr::dto::Event&)> fn) {
+  std::lock_guard lk(listener_mu_);
+  listener_ = std::move(fn);
+}
+
 void EventIndex::insert(const nvr::dto::Event& ev) {
-  std::lock_guard lk(mu_);
+  {
+    std::lock_guard lk(mu_);
+    insertLocked(ev);
+  }
+  std::function<void(const nvr::dto::Event&)> fn;
+  {
+    std::lock_guard lk(listener_mu_);
+    fn = listener_;
+  }
+  if (fn) fn(ev);
+}
+
+void EventIndex::insertLocked(const nvr::dto::Event& ev) {
   Stmt s(db_, std::string("INSERT OR REPLACE INTO events(") + kEventCols + ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
   s.bind(1, ev.id)
       .bind(2, ev.camera_id)

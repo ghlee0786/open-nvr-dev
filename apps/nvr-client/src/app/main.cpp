@@ -17,6 +17,7 @@
 #include "app/login_dialog.h"
 #include "app/login_flow.h"
 #include "common/media_types.h"
+#include "app/startup_check.h"
 #include "common/paths.h"
 #include "common/product.h"
 #include "net/tls_trust.h"
@@ -63,6 +64,16 @@ int main(int argc, char* argv[]) {
   }
   net::TlsTrust::instance().setPinnedFingerprint(args.value(QStringLiteral("fingerprint")));
 
+  // 시동 자체시험(R21.7) — 거부면 로그인 화면에서 사유를 보이고 서버로 로그인하지 않는다
+  const app::StartupCheck startup = app::runStartupCheck();
+  if (startup.result == app::StartupCheck::Result::Refuse) {
+    std::fprintf(stderr, "%s\n", qPrintable(startup.message));
+    app::LoginDialog blocked;
+    blocked.screen()->setStartupNotice(startup.message, true);
+    blocked.exec();
+    return 1;
+  }
+
   app::AppController::Options options;
   options.latency_overlay = args.isSet(QStringLiteral("overlay"));
   app::AppController controller(options);
@@ -89,7 +100,10 @@ int main(int argc, char* argv[]) {
     app::LoginDialog dialog(controller.window()->isVisible() ? controller.window() : nullptr);
     dialog.setServers(prefill.servers);
     dialog.setUser(prefill.user);
+    dialog.setPassword(prefill.password);
     dialog.setError(error);
+    if (startup.result == app::StartupCheck::Result::Modified && error.isEmpty())
+      dialog.screen()->setStartupNotice(startup.message, false);  // 비평가 구성 — 경고만
     if (dialog.exec() != QDialog::Accepted) return std::nullopt;
     return Input{dialog.servers(), dialog.user(), dialog.password()};
   };

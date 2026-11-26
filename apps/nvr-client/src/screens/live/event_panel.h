@@ -57,6 +57,8 @@ class EventPanel : public QWidget {
   void setCameraNames(std::function<QString(const QString&)> name);
   // SSE 로 받은 이벤트(같은 id 면 바꾼다)
   void addEvent(const LiveEvent& ev);
+  // 알람 상태(SSE alarm · GET /api/v1/alarms 의 id · state). 순환 멈춤은 연결된 알람이 닫혔는지로 본다(결정 L).
+  void setAlarmState(const QString& alarm, const QString& state);
   // false 면 그때부터 "수신 중단 n초"
   void setReceiving(bool receiving);
   bool receiving() const { return receiving_; }
@@ -104,6 +106,11 @@ class EventPanel : public QWidget {
   bool critical_pending_ = false;
   bool loading_ = false;
   bool locked_ = false;
+  // 연결된 알람의 상태 — 아는 것만(true = 닫힘). 모르면 이벤트 확인으로 본다.
+  QHash<QString, bool> alarm_closed_;
+  bool alarms_known_ = false;  // GET /api/v1/alarms 로 열린 목록을 받았다(목록에 없는 알람 = 닫힘)
+  void loadAlarms();
+  void refreshCritical();
   QSet<QString> acked_here_;  // 이 화면에서 확인한 이벤트(다시 받아도 "확인됨" 을 남긴다)
 };
 

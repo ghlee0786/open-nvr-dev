@@ -50,6 +50,13 @@ FakeHttpServer::FakeHttpServer(QObject* parent) : QObject(parent), server_(new T
       });
     }
   });
+  // 실제 서버(sse_hub)처럼 보낼 것이 없어도 2초마다 주석 줄 — 클라이언트의 무수신 감시(5초)가 끊지 않게
+  keepalive_ = new QTimer(this);
+  keepalive_->setInterval(2000);
+  connect(keepalive_, &QTimer::timeout, this, [this] {
+    if (sse_keepalive_) pushSseRaw(": keepalive\n\n");
+  });
+  keepalive_->start();
 }
 
 FakeHttpServer::~FakeHttpServer() { close(); }
@@ -140,6 +147,7 @@ void FakeHttpServer::respond(QTcpSocket* s, const Request& req) {
   if (resp.sse) {
     conns_[s].sse = true;
     out += "Content-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\n\r\n";
+    if (sse_keepalive_) out += "d\r\n: keepalive\n\n\r\n";  // 연결 직후 한 번(13바이트 청크)
     s->write(out);
     return;
   }

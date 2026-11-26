@@ -42,7 +42,7 @@ TEST(StorageManager, RetentionDeletesFilesSegmentsSpansAndShredsDayKey) {
   }
   auto files = env.index->files();
   ASSERT_EQ(files.size(), 3u);
-  ASSERT_TRUE(env.index->keyFor(cam, "20260910"));
+  ASSERT_TRUE(env.keys->byId(files[0].key_id));
   // 디스크 사정에 따라 사용률 정리가 끼어들지 않게 한다.
   env.sql("UPDATE volumes SET max_use_pct=100, reserve_gb=0");
   // 오래된 날의 파일 하나를 잠그면 그 파일과 그날의 DEK 는 남는다.
@@ -53,7 +53,7 @@ TEST(StorageManager, RetentionDeletesFilesSegmentsSpansAndShredsDayKey) {
   EXPECT_FALSE(env.index->fileById(files[0].id));
   EXPECT_FALSE(fs::exists(fromUtf8(files[0].path)));
   EXPECT_TRUE(env.index->fileById(files[1].id));
-  EXPECT_TRUE(env.index->keyFor(cam, "20260910"));
+  EXPECT_TRUE(env.keys->byId(files[0].key_id));
 
   env.sql("UPDATE rec_files SET locked=0");
   sm.enforce(now);
@@ -63,7 +63,7 @@ TEST(StorageManager, RetentionDeletesFilesSegmentsSpansAndShredsDayKey) {
   }
   EXPECT_TRUE(env.index->segments(cam, 0, old_day - kDay, old_day + kDay).empty());
   EXPECT_TRUE(env.index->spans(cam, 0, old_day - kDay, old_day + kDay).empty());
-  EXPECT_FALSE(env.index->keyFor(cam, "20260910"));  // crypto-shredding
+  EXPECT_FALSE(env.keys->byId(files[1].key_id));  // crypto-shredding(그날 마지막 파일)
   EXPECT_FALSE(env.keys->byId(files[0].key_id));
 
   // 보존 기간 안의 어제 녹화는 그대로이고 읽힌다.
@@ -71,7 +71,7 @@ TEST(StorageManager, RetentionDeletesFilesSegmentsSpansAndShredsDayKey) {
   ASSERT_TRUE(kept);
   EXPECT_EQ(env.index->segments(cam, 0, new_day - kDay, new_day + kDay).size(), 1u);
   EXPECT_EQ(env.index->spans(cam, 0, new_day - kDay, new_day + kDay).size(), 1u);
-  EXPECT_TRUE(env.index->keyFor(cam, "20261022"));
+  EXPECT_TRUE(env.keys->byId(files[2].key_id));
   verifyFile(env, *kept);
 }
 
@@ -98,7 +98,7 @@ TEST(StorageManager, VolumeUsageDeletesOldestUnlockedFiles) {
   EXPECT_EQ(left[0].id, files[1].id);
   EXPECT_TRUE(fs::exists(fromUtf8(left[0].path)));
   EXPECT_FALSE(fs::exists(fromUtf8(files[0].path)));
-  EXPECT_TRUE(env.index->keyFor(cam, nvr::dayOf(t)));  // 같은 날 파일이 남아 DEK 도 남는다
+  EXPECT_TRUE(env.keys->byId(files[1].key_id));  // 같은 날 파일이 남아 DEK 도 남는다
 }
 
 // 한도를 바꾸면 지워질 양은 enforce 와 같은 기준(오래된 것부터 · 열린 것과 잠긴 것은 빼고 · 한도를 벗어날 때까지)으로 센다.
