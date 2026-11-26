@@ -308,7 +308,8 @@ TEST(ScreensHostLogout, ModalOpenDuringLogoutClosesThenDropsLater) {
   ASSERT_TRUE(page);
 
   // 페이지가 띄운 모달(QMessageBox) 안에서 로그아웃(세션 만료 · 잠금 화면 로그아웃을 흉내)
-  auto* box = new QMessageBox(QMessageBox::Information, QStringLiteral("확인"), QStringLiteral("모달"), QMessageBox::Ok, page);
+  // Escape 단추가 없는 꼴(예 · 아니요) — close() 로는 닫히지 않는다(리뷰 d543 MINOR)
+  auto* box = new QMessageBox(QMessageBox::Question, QStringLiteral("확인"), QStringLiteral("모달"), QMessageBox::Yes | QMessageBox::No, page);
   QTimer::singleShot(50, &session, [&] { session.logout(); });
   QTimer::singleShot(5000, box, [box] { box->done(QMessageBox::Ok); });  // 안전판 — 고침이 닫지 못하면 시험이 멈추지 않게
   QElapsedTimer clock;

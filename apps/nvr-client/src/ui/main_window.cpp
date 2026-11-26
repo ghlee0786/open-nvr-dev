@@ -7,6 +7,7 @@
 #include <utility>
 
 #include <QApplication>
+#include <QDialog>
 #include <QDateTime>
 #include <QDockWidget>
 #include <QHBoxLayout>
@@ -424,7 +425,11 @@ void MainWindow::dropBuiltPages() {
     };
     const bool ours = std::any_of(dropped_.begin(), dropped_.end(), [&](const QPointer<QWidget>& w) { return w && ownedBy(w); });
     if (!ours) break;
-    m->close();
+    // Escape 단추가 없는 QMessageBox 는 close() 를 무시한다 — 대화 상자는 reject() 로 닫는다(리뷰 d543 MINOR)
+    if (auto* dialog = qobject_cast<QDialog*>(m))
+      dialog->reject();
+    else
+      m->close();
     QWidget* next = QApplication::activeModalWidget();
     m = next == m ? nullptr : next;
   }
@@ -435,7 +440,7 @@ void MainWindow::purgeDropped() {
   const int level = QThread::currentThread()->loopLevel();
   if (base_loop_level_ < 0 || level > base_loop_level_ || QApplication::activeModalWidget()) {
     // 모달 · 중첩 고리 안 — 그 고리가 풀린 뒤 다시 본다(그 안에서 지우면 돌아온 슬롯이 해제된 페이지를 쓴다)
-    QTimer::singleShot(0, this, &MainWindow::purgeDropped);
+    QTimer::singleShot(100, this, &MainWindow::purgeDropped);  // 남의 모달이 오래 열려 있어도 바쁜 대기가 되지 않게
     return;
   }
   for (const QPointer<QWidget>& w : std::exchange(dropped_, {}))
