@@ -16,16 +16,16 @@ bool contains(const std::vector<std::string>& v, const std::string& s) {
 
 }  // namespace
 
-PermissionEvaluator::Scope PermissionEvaluator::scopeOf(const std::string& camera_id) {
+PermissionEvaluator::Scope PermissionEvaluator::scopeOf(const std::string& camera_id, const Placement& w) {
   Scope s;
   auto cam = db_.query("SELECT region_id FROM cameras WHERE id=?", {camera_id});
   if (cam.empty()) return s;
   s.exists = true;
   // 지역 규칙은 하위 전체에 적용되므로, 카메라 쪽에서 보면 자기 지역과 그 조상 전부가 맞는 대상이다.
   std::set<std::string> seen;  // 순환이 들어와도 멈춘다
-  auto region = cam[0]["region_id"];
+  auto region = w.region_id ? (w.region_id->empty() ? nlohmann::json(nullptr) : nlohmann::json(*w.region_id)) : cam[0]["region_id"];
   while (region.is_string() && seen.insert(region.get<std::string>()).second) {
-    s.regions.push_back(region.get<std::string>());
+    if (region.get<std::string>() != w.without_region) s.regions.push_back(region.get<std::string>());
     auto parent = db_.query("SELECT parent_id FROM regions WHERE id=?", {region});
     region = parent.empty() ? nlohmann::json(nullptr) : parent[0]["parent_id"];
   }
@@ -64,7 +64,11 @@ std::pair<uint32_t, uint32_t> profileBits(const dto::RoleProfile& p, const std::
 }  // namespace
 
 uint32_t PermissionEvaluator::cameraPerms(const Principal& p, const std::string& camera_id) {
-  auto s = scopeOf(camera_id);
+  return cameraPermsIf(p, camera_id, {});
+}
+
+uint32_t PermissionEvaluator::cameraPermsIf(const Principal& p, const std::string& camera_id, const Placement& w) {
+  auto s = scopeOf(camera_id, w);
   if (!s.exists) return 0;
   uint32_t allow = 0, deny = 0;
   for (const auto& prof : p.profiles) {

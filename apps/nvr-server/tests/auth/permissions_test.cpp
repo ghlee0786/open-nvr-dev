@@ -119,6 +119,17 @@ TEST_F(PermissionTest, GroupRuleCoversOneLevelOfSubgroups) {
   EXPECT_EQ(eval_.cameraPerms(deny, "cam_c"), perm::LIVE);
 }
 
+// 가정한 배치(S11 access-preview): 지역을 바꿔 보거나 조상 사슬에서 한 지역을 빼 본다 — DB 는 그대로.
+TEST_F(PermissionTest, CameraPermsIfEvaluatesHypotheticalPlacement) {
+  auto p = principal({profile({{"region", "A", perm::LIVE, 0}})});
+  EXPECT_EQ(eval_.cameraPerms(p, "cam_d"), 0u);
+  EXPECT_EQ(eval_.cameraPermsIf(p, "cam_d", {std::string("C"), {}}), perm::LIVE);  // A 아래로 옮기면 보인다
+  EXPECT_EQ(eval_.cameraPermsIf(p, "cam_c", {std::string(""), {}}), 0u);           // 지역 없음
+  EXPECT_EQ(eval_.cameraPermsIf(p, "cam_c", {std::nullopt, "A"}), 0u);             // A 를 지우면 못 본다
+  EXPECT_EQ(eval_.cameraPermsIf(p, "cam_c", {std::nullopt, "B"}), perm::LIVE);     // B 를 지워도 A 는 남는다
+  EXPECT_EQ(eval_.cameraPerms(p, "cam_c"), perm::LIVE);                            // 실제 배치는 그대로
+}
+
 TEST_F(PermissionTest, PlaybackLimitHours) {
   int64_t now = nvr::nowUs();
   auto limited = principal({profile({{"all", "", perm::LIVE | perm::PLAYBACK, 0}}, 72)});

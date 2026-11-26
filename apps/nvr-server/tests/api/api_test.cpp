@@ -736,6 +736,54 @@ TEST_F(ApiTest, RegionTypeAndOneLevelGroupNesting) {
   EXPECT_EQ(call("DELETE", "/api/v1/groups/" + top, admin_).status, 200);
 }
 
+// S11-04 · S11-05 access-preview: 카메라를 옮기거나 지역을 지우면 볼 수 있는 사람이 어떻게 바뀌나 — lose · gain · same.
+// 권한은 camera.manage · region.manage, 잘못된 대상은 400 · 404. 미리보기는 아무것도 바꾸지 않는다.
+TEST_F(ApiTest, AccessPreviewForCameraMoveAndRegionDelete) {
+  const std::string ra = call("POST", "/api/v1/regions", admin_, {{"name", "가동"}}).body["id"];
+  const std::string rb = call("POST", "/api/v1/regions", admin_, {{"name", "나동"}}).body["id"];
+  const std::string cam = createCamera("cam_pv", ra);
+  auto roleFor = [&](const std::string& region) {
+    const auto r = call("POST", "/api/v1/roles", admin_,
+                        {{"name", "보기 " + region},
+                         {"camera_rules", {{{"scope", "region"}, {"target", region}, {"allow", perm::LIVE}, {"deny", 0}}}}});
+    EXPECT_EQ(r.status, 201) << r.body.dump();
+    return r.body.value("id", "");
+  };
+  const std::string va = userWithRoles("pv_a", {roleFor(ra)});
+  ASSERT_FALSE(userWithRoles("pv_b", {roleFor(rb)}).empty());
+  auto names = [](const json& a) {
+    std::vector<std::string> out;
+    for (const auto& p : a) out.push_back(p["user"]);
+    return out;
+  };
+  using V = std::vector<std::string>;
+
+  const auto mv = call("GET", "/api/v1/cameras/" + cam + "/access-preview?region_id=" + rb, admin_);
+  ASSERT_EQ(mv.status, 200) << mv.body.dump();
+  EXPECT_EQ(names(mv.body["lose"]), V{"pv_a"});
+  EXPECT_EQ(names(mv.body["gain"]), V{"pv_b"});
+  EXPECT_GE(mv.body["same"].get<int>(), 1);  // 전체를 보는 관리자
+  EXPECT_FALSE(mv.body["lose"][0]["user_id"].get<std::string>().empty());
+  EXPECT_EQ(call("GET", "/api/v1/cameras/" + cam, admin_).body["region_id"], ra);  // 바뀌지 않음
+
+  const auto none = call("GET", "/api/v1/cameras/" + cam + "/access-preview?region_id=", admin_);
+  ASSERT_EQ(none.status, 200);
+  EXPECT_EQ(names(none.body["lose"]), V{"pv_a"});
+  EXPECT_TRUE(none.body["gain"].empty());
+  EXPECT_EQ(call("GET", "/api/v1/cameras/" + cam + "/access-preview", admin_).status, 400);
+  EXPECT_EQ(call("GET", "/api/v1/cameras/" + cam + "/access-preview?region_id=no-such", admin_).status, 400);
+  EXPECT_EQ(call("GET", "/api/v1/cameras/no-such/access-preview?region_id=" + rb, admin_).status, 404);
+  EXPECT_EQ(call("GET", "/api/v1/cameras/" + cam + "/access-preview?region_id=" + rb, va).status, 403);
+
+  const auto del = call("GET", "/api/v1/regions/" + ra + "/access-preview", admin_);
+  ASSERT_EQ(del.status, 200) << del.body.dump();
+  EXPECT_EQ(names(del.body["lose"]), V{"pv_a"});
+  EXPECT_TRUE(del.body["gain"].empty());
+  EXPECT_EQ(del.body["cameras"], 1);
+  EXPECT_EQ(call("GET", "/api/v1/regions/no-such/access-preview", admin_).status, 404);
+  EXPECT_EQ(call("GET", "/api/v1/regions/" + ra + "/access-preview", va).status, 403);
+}
+
 TEST_F(ApiTest, RegionsGroupsUsersRolesCrud) {
   auto a = call("POST", "/api/v1/regions", admin_, {{"name", "본관동"}});
   ASSERT_EQ(a.status, 201);
