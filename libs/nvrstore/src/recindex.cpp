@@ -978,8 +978,14 @@ ScanStats RecIndex::reconcile(const KeyResolver& resolver) {
       continue;
     }
     if (!fs::exists(p, ec)) {
-      deleteFile(f.id);
-      ++stats.missing_rows;
+      // 행은 지우지 않는다 — 증거 잠금(rec_files.locked 가 유일한 기록) · 교체 디스크를 받아들이며 남긴 잃은 행이 흔적 없이 사라지지
+      // 않게. 없는 녹화만 타임라인에서 빼고(세그먼트 · span), 행은 보존이 기간 · DEK 파기 계수와 함께 지운다(PRD R2.3 · R2.6).
+      const bool had_segments = !segmentsOfFile(f.id).empty();
+      if (had_segments) dropSegments(f.id);
+      if (had_segments || f.locked) {
+        ++stats.missing_rows;
+        stats.missing.push_back({f.id, f.camera_id, f.start_us, f.end_us, f.locked != 0});
+      }
       continue;
     }
     if (f.state != "open") continue;

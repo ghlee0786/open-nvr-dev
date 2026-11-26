@@ -91,14 +91,24 @@ struct RecoveredFile {
   uint32_t auth_failed = 0;
 };
 
+// reconcile 이 본 「파일이 없는 행」(online 볼륨). 행은 지우지 않고 세그먼트 · span 만 지워 타임라인에서 뺐다 — 행은 보존
+// (보존 기간 · DEK 파기 계수)이 지운다. 증거 잠금 행(locked)은 경보 대상.
+struct MissingRow {
+  int64_t file_id = 0;
+  std::string camera_id;
+  int64_t start_us = 0, end_us = 0;
+  bool locked = false;
+};
+
 // rebuild · reconcile 결과(호출자가 로그 · 감사에 남긴다).
 struct ScanStats {
+  std::vector<MissingRow> missing;  // 파일이 없는 행(감사 rec.delete{reason: missing} · 잠긴 행은 경보 용)
   std::vector<RecoveredFile> files;  // recoverFile 을 부른 파일(open 행 · FILE_END 없는 고아)
   int indexed = 0;          // 새로 색인한 .nvb(고아)
   int recovered = 0;        // recoverFile 로 닫은 파일
   int damaged = 0;          // damaged 로 둔 파일
   int key_missing = 0;      // DEK 가 없어(파기됨) 읽을 수 없는 파일 — damaged 로 색인한다
-  int missing_rows = 0;     // 파일이 없어 지운 행
+  int missing_rows = 0;     // 파일이 없어 타임라인에서 뺀 행(행은 남긴다)
   int deletes_finished = 0;  // 마저 지운 deleting 행
 };
 
