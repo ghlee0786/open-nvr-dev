@@ -1,5 +1,6 @@
 // S3-05 · S16-05 — 콘솔을 한 번도 열지 않은 상태에서 온 첫 심각 알람(SSE alarm)도 지정한 알람 모니터에 뜬다(리뷰 U-002 ui P1).
 // 가상 화면 둘(offscreen configfile)이 필요해 따로 둔 시험 실행 파일이다 — QApplication 이 생기기 전에 플랫폼 인자를 정한다.
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
@@ -26,7 +27,8 @@ namespace {
 
 // 왼쪽 MAIN(주) · 오른쪽 ALARM 두 화면. qt_gtest_main 은 QT_QPA_PLATFORM 이 비었을 때만 offscreen 을 넣는다.
 const bool kTwoScreens = [] {
-  const QString path = QDir::tempPath() + QStringLiteral("/nvr-alarm-monitor-screens.json");
+  // 프로세스마다 다른 파일 — 병렬 검사에서 같은 시험이 동시에 돌아도 덜 쓴 파일을 읽지 않는다
+  const QString path = QDir::tempPath() + QStringLiteral("/nvr-alarm-monitor-screens-%1.json").arg(QCoreApplication::applicationPid());
   QFile f(path);
   if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
     f.write(R"({"screens":[{"name":"MAIN","x":0,"y":0,"width":1920,"height":1080,"logicalDpi":96,"logicalBaseDpi":96,"dpr":1},
