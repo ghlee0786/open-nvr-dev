@@ -1,5 +1,6 @@
 // 시동 자체시험(R21.7 · R21.8) — 판정표와 「거부면 로그인 화면에서 멈춤」.
 #include <QFile>
+#include <QLineEdit>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QTest>
@@ -61,7 +62,7 @@ TEST(StartupCheck, RefusedStartupBlocksSignIn) {
   screens::login::LoginScreen s;
   s.setServers({QStringLiteral("https://nvr-a:7443")});
   s.setUser(QStringLiteral("kim"));
-  s.setPassword(QStringLiteral("pw"));
+  s.findChild<QLineEdit*>(QStringLiteral("loginPassword"))->setText(QStringLiteral("pw"));
   s.show();
   QSignalSpy sign(&s, &screens::login::LoginScreen::signInRequested);
   auto* submit = s.findChild<QPushButton*>(QStringLiteral("loginSubmit"));
