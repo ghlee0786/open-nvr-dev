@@ -263,7 +263,11 @@ TEST_F(ShortcutsPageTest, TableListsEveryActionWithScopePath) {
   EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S15-02-key-ptz.move"))->text(), QStringLiteral("숫자패드 8 2 4 6"));
   EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S15-02-key-grid.layout"))->text(), QStringLiteral("Ctrl+1…8"));
   EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S15-02-key-ptz.preset"))->text(), QStringLiteral("P 다음 숫자"));
-  EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S15-02-key-tile.restore"))->text(), QStringLiteral("Esc · 단계별"));
+  // S15: Esc 는 「닫기 · 한 단계 뒤로」(app.back, 전역)가 단계별로 갖고, 타일 복원은 키가 없다. 설정 저장은 설정 범위의 Ctrl+S.
+  EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S15-02-key-app.back"))->text(), QStringLiteral("Esc · 단계별"));
+  EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S15-02-key-tile.restore"))->text(), keyLabel(QKeySequence()));
+  EXPECT_EQ(find<QPushButton>(p.get(), QStringLiteral("S15-02-key-settings.save"))->text(), QStringLiteral("Ctrl+S"));
+  EXPECT_EQ(table->item(int(p->rowIds().indexOf(QStringLiteral("settings.save"))), 0)->text(), QStringLiteral("설정"));
   // id 칸은 잘리지 않는다(내용 폭) — 가장 긴 id 도 다 보인다
   const QFontMetrics fm(table->item(0, 3)->font());
   for (int r = 0; r < table->rowCount(); ++r)
@@ -473,10 +477,10 @@ TEST_F(ShortcutsPageTest, ScopeFilter) {
   p->setScopeFilter(QStringLiteral("그리드 편집"));
   EXPECT_EQ(text(p.get(), QStringLiteral("S15-02-empty")), QStringLiteral("이 범위에 등록된 동작 없음"));
   EXPECT_FALSE(find<QPushButton>(p.get(), QStringLiteral("S15-02-scope-6"))->toolTip().contains(QStringLiteral("아직 등록되지 않음")));
-  // 레지스트리에 없는 범위(설정)는 설계의 동작을 함께 적고 단추에 이유
+  // 설정도 이제 레지스트리 범위다(S15) — 이 시험 레지스트리에 설정 동작이 없으면 「등록된 동작 없음」 만, 단추에 미등록 이유 없음
   p->setScopeFilter(QStringLiteral("설정"));
-  EXPECT_TRUE(text(p.get(), QStringLiteral("S15-02-empty")).contains(QStringLiteral("— 설계:")));
-  EXPECT_TRUE(find<QPushButton>(p.get(), QStringLiteral("S15-02-scope-8"))->toolTip().contains(QStringLiteral("아직 등록되지 않음")));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S15-02-empty")), QStringLiteral("이 범위에 등록된 동작 없음"));
+  EXPECT_FALSE(find<QPushButton>(p.get(), QStringLiteral("S15-02-scope-8"))->toolTip().contains(QStringLiteral("아직 등록되지 않음")));
   QTest::mouseClick(find<QPushButton>(p.get(), QStringLiteral("S15-02-scope-0")), Qt::LeftButton);
   EXPECT_EQ(p->rowIds().size(), 10);
   EXPECT_FALSE(shown(p.get(), QStringLiteral("S15-02-empty")));
