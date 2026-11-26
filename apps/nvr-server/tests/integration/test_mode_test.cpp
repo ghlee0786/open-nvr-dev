@@ -59,7 +59,7 @@ TEST(TestMode, HealthReportsCryptoClockAndTestMode) {
   nvr::test::TempDir tmp;
   ServerProcess srv(tmp.path() / "srv", {{"time", {{"ntp_servers", json::array()}}}});
   ASSERT_NO_THROW(srv.start());
-  const std::string token = srv.login("admin", kAdminPw);
+  const std::string token = srv.login(kAdminUser, kAdminPw);
   ASSERT_FALSE(token.empty()) << srv.output();
 
   const auto h = http(srv.apiPort(), "GET", "/api/v1/system/health", token);

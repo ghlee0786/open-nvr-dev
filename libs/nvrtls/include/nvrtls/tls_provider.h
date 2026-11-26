@@ -25,6 +25,9 @@ struct TlsConfig {
   bool mtls = false;             // 서버: 클라이언트 인증서를 요구한다. 클라이언트: 서버 인증서 + node_id 를 본다
   bool allow_tls13 = false;      // 1.3 에는 ARIA 스위트가 없다 — 시험기관 답(Q6.5) 전까지 끔
   std::vector<std::string> allowed_node_ids;  // mTLS 에서 받을 피어 node_id. 비면 CA 서명만 본다
+  // 클라이언트: false 면 체인 검증 없이 핸드셰이크한다 — 카메라 지문 고정 · TOFU(PRD R15 · V10)처럼 호출자가
+  // 핸드셰이크 직후 sessionInfo 의 peer_cert_sha256 으로 판정하고, 맞지 않으면 아무것도 보내지 않고 끊는 경우만 쓴다.
+  bool verify_peer = true;
 };
 
 // 세션마다의 협상 결과.

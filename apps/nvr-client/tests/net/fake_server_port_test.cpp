@@ -43,6 +43,7 @@ QByteArray ping(quint16 port) {
 
 TEST(FakeServerPort, ClosedPortIsNotReallocatedAndRestartReopensIt) {
   FakeHttpServer http;
+  http.setPlain();  // 포트만 보는 시험 — ping 은 날 소켓이다
   http.route("GET", "/ping", [](const FakeHttpServer::Request&) { return FakeHttpServer::Response::json(200, {{"ok", true}}); });
   ASSERT_TRUE(http.listen());
   const quint16 port = http.port();
@@ -77,7 +78,7 @@ TEST(FakeServerPort, MediaAndHttpServersGetDistinctPorts) {
   EXPECT_NE(a.port(), b.port());
   EXPECT_NE(a.port(), http.port());
   EXPECT_NE(b.port(), http.port());
-  EXPECT_EQ(a.url(), QStringLiteral("tcp://127.0.0.1:%1").arg(a.port()));
+  EXPECT_EQ(a.url(), QStringLiteral("tls://127.0.0.1:%1").arg(a.port()));
 }
 
 TEST(FakeServerPort, ExplicitPortIsUsedAsIs) {

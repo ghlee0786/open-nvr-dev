@@ -150,6 +150,10 @@ DiscoveryOptions parseDiscoveryOptions(const nlohmann::json& onvif, const nvr::E
     if (!m->is_boolean()) throw std::runtime_error("설정 onvif.discovery.multicast 는 true|false 여야 한다");
     o.multicast = m->get<bool>();
   }
+  if (auto l = d.find("allow_loopback"); l != d.end()) {
+    if (!l->is_boolean()) throw std::runtime_error("설정 onvif.discovery.allow_loopback 은 true|false 여야 한다");
+    o.allow_loopback = l->get<bool>();
+  }
   if (auto t = d.find("targets"); t != d.end()) {
     if (!t->is_array()) throw std::runtime_error("설정 onvif.discovery.targets 는 문자열 배열이어야 한다");
     for (const auto& v : *t) {

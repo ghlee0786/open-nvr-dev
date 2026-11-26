@@ -56,6 +56,30 @@ jobs:
         shell: bash
         run: bash scripts/check.sh build/check Release only
 
+      # 정적 분석(인증 기준 V9 · docs/cert/secure-coding.md) — 기준선(docs/cert/sast/*.json) 대비 새 경고가 있으면 실패.
+      # Linux 는 check 의 빌드 폴더(build/check)를 그대로 쓴다(compile_commands.json 은 sast.sh 가 다시 구성해 만든다).
+      # Windows 는 기준선(baseline-msvc.json)을 -UpdateBaseline 으로 처음 만들어 커밋한 뒤부터 돈다.
+      - name: sast(Linux)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          command -v clang-tidy >/dev/null || { sudo apt-get update && sudo apt-get install -y clang-tidy; }
+          bash scripts/sast.sh --build-dir build/check
+
+      - name: sast(Windows)
+        if: ${{ !cancelled() && runner.os == 'Windows' && hashFiles('docs/cert/sast/baseline-msvc.json') != '' }}
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sast.ps1
+
+      - name: sast 결과
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-sast-${{ matrix.os }}
+          path: build/sast/
+          if-no-files-found: ignore
+          retention-days: 30
+
       # 장시간 · 퍼징 대상 자리 — 아직 main 에 없다. 생기면(예: 부하 시험 라벨 `load`, 퍼징 대상) 별도 빌드 폴더로
       # 구성해 붙인다. 예:
       #   - name: 장시간 시험

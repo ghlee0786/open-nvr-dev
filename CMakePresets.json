@@ -55,13 +55,27 @@
         "NVR_BUILD_TESTS": "OFF",
         "NVR_E2E_DRIVER": "ON"
       }
+    },
+    {
+      "name": "sast",
+      "inherits": "base",
+      "displayName": "정적 분석(MSVC /analyze + cmake/sast.ruleset — scripts/sast.ps1, 인증 기준 V9)",
+      "binaryDir": "${sourceDir}/build/sast-msvc",
+      "cacheVariables": {
+        "NVR_PRESET": "sast",
+        "NVR_BUILD_TESTS": "OFF",
+        "NVR_BUILD_CLIENT": "OFF",
+        "CMAKE_C_FLAGS_INIT": "/analyze /analyze:external- /analyze:ruleset \"${sourceDir}/cmake/sast.ruleset\" /analyze:log:format:sarif /analyze:autolog:ext .nativecodeanalysis.sarif",
+        "CMAKE_CXX_FLAGS_INIT": "/analyze /analyze:external- /analyze:ruleset \"${sourceDir}/cmake/sast.ruleset\" /analyze:log:format:sarif /analyze:autolog:ext .nativecodeanalysis.sarif"
+      }
     }
   ],
   "buildPresets": [
     { "name": "dev", "configurePreset": "dev", "configuration": "Debug" },
     { "name": "release", "configurePreset": "release", "configuration": "Release" },
     { "name": "fuzz", "configurePreset": "fuzz", "configuration": "RelWithDebInfo" },
-    { "name": "e2e", "configurePreset": "e2e", "configuration": "Release", "targets": ["nvr-server", "nvr-client"] }
+    { "name": "e2e", "configurePreset": "e2e", "configuration": "Release", "targets": ["nvr-server", "nvr-client"] },
+    { "name": "sast", "configurePreset": "sast", "configuration": "Release", "targets": ["nvr-server"] }
   ],
   "testPresets": [
     { "name": "dev", "configurePreset": "dev", "configuration": "Debug", "output": { "outputOnFailure": true } },

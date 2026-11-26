@@ -92,6 +92,8 @@ class AppController : public QObject {
   // 라이브 작업 공간의 활성 탭 그리드. 탭이 없거나 분리된 창에 있으면 nullptr.
   gridview::GridView* activeGrid() const;
   screens::ScreenHost* screenHost() const { return screens_; }
+  // 잠금 덮개(화면 · 조작 · 비밀번호 변경)가 있는가
+  bool locked() const;
   // 화면 모듈을 설치했는가(처음 로그인 뒤 한 번)
   bool screensInstalled() const { return screens_installed_; }
   // 지연 오버레이 단계(live.latency_overlay 를 누를 때마다 다음 단계)
@@ -110,6 +112,8 @@ class AppController : public QObject {
   void installScreens();
   void buildStatusBar();
   void refreshStatus();
+  // 장애 조치에서 건너뛴 노드(인증서를 믿지 못함) 경고 — 다시 연결돼도 남는다
+  void refreshTrustWarning();
   // 탭 바 · 활성 탭 그리드를 레이아웃에 맞춘다
   void refreshLive();
   gridview::GridView* makeGrid(const QString& tab);
@@ -148,6 +152,7 @@ class AppController : public QObject {
   QAction* about_ = nullptr;  // 도움말 › 정보(help.about)
   QLabel* conn_label_ = nullptr;
   QLabel* node_label_ = nullptr;
+  QLabel* trust_label_ = nullptr;
   QLabel* pending_label_ = nullptr;
   struct CameraInfo {
     QString name;

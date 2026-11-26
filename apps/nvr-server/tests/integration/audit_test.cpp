@@ -16,7 +16,7 @@ class AuditApi : public ::testing::Test {
   void SetUp() override {
     srv_ = std::make_unique<ServerProcess>(tmp_.path() / "srv");
     ASSERT_NO_THROW(srv_->start());
-    admin_ = srv_->login("admin", kAdminPw);
+    admin_ = srv_->login(kAdminUser, kAdminPw);
     ASSERT_FALSE(admin_.empty()) << srv_->output();
   }
 

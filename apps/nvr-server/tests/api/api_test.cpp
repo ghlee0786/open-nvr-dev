@@ -150,16 +150,17 @@ TEST_F(ApiTest, LoginSuccessReturnsLoginResponse) {
 }
 
 TEST_F(ApiTest, LoginFailureAndLockAfterFiveFailures) {
+  // 로그인 전 실패는 사유와 상관없이 401 login_failed 하나 — 남은 횟수 · 잠금 시각을 드러내지 않는다(34장 2.5.2).
   auto bad = call("POST", "/api/v1/auth/login", {}, {{"user", "admin"}, {"password", "wrong"}});
   EXPECT_EQ(bad.status, 401);
-  EXPECT_EQ(bad.code(), "invalid_credentials");
-  EXPECT_EQ(bad.body["error"]["details"]["remaining"], 4);
+  EXPECT_EQ(bad.code(), "login_failed");
+  EXPECT_FALSE(bad.body["error"].contains("details"));
   EXPECT_EQ(call("POST", "/api/v1/auth/login", {}, {{"user", "nobody"}, {"password", "x"}}).status, 401);
   for (int i = 0; i < 4; ++i) call("POST", "/api/v1/auth/login", {}, {{"user", "admin"}, {"password", "wrong"}});
   auto locked = call("POST", "/api/v1/auth/login", {}, {{"user", "admin"}, {"password", kAdminPw}});
-  EXPECT_EQ(locked.status, 423);
-  EXPECT_EQ(locked.code(), "account_locked");
-  EXPECT_GT(locked.body["error"]["details"]["locked_until_us"].get<int64_t>(), 0);
+  EXPECT_EQ(locked.status, 401);
+  EXPECT_EQ(locked.code(), "login_failed");
+  EXPECT_FALSE(locked.body["error"].contains("details"));
   // 잠긴 계정의 세션은 끊긴다.
   EXPECT_EQ(call("GET", "/api/v1/me", admin_).status, 401);
 
@@ -175,6 +176,144 @@ TEST_F(ApiTest, LoginFailureAndLockAfterFiveFailures) {
   ASSERT_TRUE(r);
   EXPECT_EQ(r->status, 400);
   EXPECT_EQ(json::parse(r->body)["error"]["code"], "bad_request");
+}
+
+// 없는 계정 · 틀린 비밀번호 · 잠김 · 비활성 · 관리 단말 IP 거부 · 업무 단말 IP 거부의 응답 본문이 바이트 단위로 같고,
+// 진짜 사유는 감사 auth.login 의 reason 에만 남는다(34장 2.5.2 · TTA #7).
+TEST_F(ApiTest, LoginFailuresAreIndistinguishable) {
+  auto raw = [this](const std::string& user, const std::string& pw) {
+    httplib::Client cli("127.0.0.1", api_->port());
+    auto r = cli.Post("/api/v1/auth/login", json{{"user", user}, {"password", pw}}.dump(), "application/json");
+    EXPECT_TRUE(r);
+    return r ? std::to_string(r->status) + " " + r->body : std::string();
+  };
+  ASSERT_EQ(call("POST", "/api/v1/users", admin_, {{"username", "locked1"}, {"password", kUserPw}, {"roles", {"role-monitor"}}})
+                .status,
+            201);
+  auto dis = call("POST", "/api/v1/users", admin_,
+                  {{"username", "disabled1"}, {"password", kUserPw}, {"roles", {"role-monitor"}}, {"enabled", false}});
+  ASSERT_EQ(dis.status, 201) << dis.body.dump();
+  ASSERT_EQ(call("POST", "/api/v1/users", admin_, {{"username", "mgr1"}, {"password", kUserPw}, {"roles", {"role-sysadmin"}}})
+                .status,
+            201);
+  // 업무 단말 제한 프로파일
+  auto prof = call("POST", "/api/v1/roles", admin_, {{"name", "외부 금지"}, {"global", json::array()}, {"allowed_ips", {"10.9.9.9"}}});
+  ASSERT_EQ(prof.status, 201) << prof.body.dump();
+  ASSERT_EQ(call("POST", "/api/v1/users", admin_,
+                 {{"username", "worker1"}, {"password", kUserPw}, {"roles", {prof.body["id"].get<std::string>()}}})
+                .status,
+            201);
+  for (int i = 0; i < 5; ++i) raw("locked1", "wrong");
+  auth_->setMgmtTerminals({});  // 관리 권한 계정(mgr1)은 이 IP 에서 거부된다
+
+  const auto unknown = raw("nobody", kUserPw);
+  EXPECT_EQ(unknown.rfind("401 ", 0), 0u) << unknown;
+  EXPECT_NE(unknown.find("login_failed"), std::string::npos);
+  EXPECT_EQ(raw("monitor9", "wrong"), unknown);
+  EXPECT_EQ(raw("mgr1", "wrong"), unknown);       // 틀린 비밀번호
+  EXPECT_EQ(raw("locked1", kUserPw), unknown);    // 잠김(맞는 비밀번호)
+  EXPECT_EQ(raw("disabled1", kUserPw), unknown);  // 비활성
+  EXPECT_EQ(raw("mgr1", kUserPw), unknown);       // 관리 단말 IP 거부
+  EXPECT_EQ(raw("worker1", kUserPw), unknown);    // 업무 단말 IP 거부
+
+  auto reasonOf = [this](const std::string& user) {
+    std::set<std::string> out;
+    for (const auto& row : audit_->list(0, 0, user, "auth.login", 100)) out.insert(row.dump());
+    return out;
+  };
+  auto has = [&](const std::string& user, const std::string& reason) {
+    for (const auto& s : reasonOf(user))
+      if (s.find("\\\"reason\\\":\\\"" + reason + "\\\"") != std::string::npos || s.find("\"reason\":\"" + reason + "\"") != std::string::npos)
+        return true;
+    return false;
+  };
+  EXPECT_TRUE(has("nobody", "unknown_user"));
+  EXPECT_TRUE(has("locked1", "locked"));
+  EXPECT_TRUE(has("disabled1", "disabled"));
+  EXPECT_TRUE(has("mgr1", "mgmt_ip"));
+  EXPECT_TRUE(has("mgr1", "invalid_credentials"));
+  EXPECT_TRUE(has("worker1", "ip_not_allowed"));
+}
+
+// 계정이 잠기면 관리 세션(user.manage · system.config)에 SSE security_alert 가 간다 — sse_test 가 스트림으로 본다.
+// 여기서는 계정 이름 규칙(34장 3.4.1 ④): 금지 이름(대소문자 무시) · 길이 · 문자.
+TEST_F(ApiTest, ReservedAndMalformedUsernamesAreRejected) {
+  for (const char* name : {"admin", "Root", "nvr", "ADMINISTRATOR", "Open-NVR", "guest"}) {
+    auto r = call("POST", "/api/v1/users", admin_, {{"username", name}, {"password", kUserPw}});
+    EXPECT_EQ(r.status, 400) << name;
+    EXPECT_EQ(r.code(), "reserved_username") << name;
+  }
+  for (const std::string name : {std::string("ab"), std::string(33, 'a'), std::string("kim park"), std::string("김철수"),
+                                 std::string("a/b")}) {
+    auto r = call("POST", "/api/v1/users", admin_, {{"username", name}, {"password", kUserPw}});
+    EXPECT_EQ(r.status, 400) << name;
+    EXPECT_EQ(r.code(), "bad_request") << name;
+  }
+  auto ok = call("POST", "/api/v1/users", admin_, {{"username", "kim.op-1_x"}, {"password", kUserPw}});
+  ASSERT_EQ(ok.status, 201) << ok.body.dump();
+  const auto id = ok.body["id"].get<std::string>();
+  // 이름 바꾸기에도 같은 규칙. 다른 필드만 바꾸면 이름은 보지 않는다.
+  EXPECT_EQ(call("PUT", "/api/v1/users/" + id, admin_, {{"username", "System"}}).code(), "reserved_username");
+  EXPECT_EQ(call("PUT", "/api/v1/users/" + id, admin_, {{"username", "x"}}).code(), "bad_request");
+  EXPECT_EQ(call("PUT", "/api/v1/users/" + id, admin_, {{"username", "kim2"}}).status, 200);
+  EXPECT_EQ(call("PUT", "/api/v1/users/" + id, admin_, {{"display_name", "김"}}).status, 200);
+}
+
+// 폐기 · 만료 · 모르는 토큰으로 온 REST 요청 → 401 + 감사 auth.token_reuse(같은 IP · 토큰 60초 묶음, 34장 2.4.1 ④)
+TEST_F(ApiTest, ReusedTokenIsAuditedOncePerMinute) {
+  auto reuse = [this] { return audit_->list(0, 0, "", "auth.token_reuse", 100); };
+  const auto old = login("admin", kAdminPw);
+  ASSERT_FALSE(old.empty());
+  ASSERT_EQ(call("POST", "/api/v1/auth/logout", old).status, 200);
+  EXPECT_EQ(call("GET", "/api/v1/me", old).status, 401);
+  auto rows = reuse();
+  ASSERT_EQ(rows.size(), 1u);
+  const std::string hash8 = auth::AuthService::tokenHash(old).substr(0, 8);
+  EXPECT_EQ(rows[0]["target"], hash8);
+  EXPECT_NE(rows[0].dump().find("revoked"), std::string::npos) << rows[0].dump();
+  EXPECT_NE(rows[0].dump().find("127.0.0.1"), std::string::npos);
+  // 같은 IP · 토큰은 60초 안에 행을 더 만들지 않고, 창이 지나면 묶은 횟수로 남긴다.
+  EXPECT_EQ(call("GET", "/api/v1/cameras", old).status, 401);
+  EXPECT_EQ(call("GET", "/api/v1/cameras", old).status, 401);
+  EXPECT_EQ(reuse().size(), 1u);
+  clock_ += 61 * int64_t{1000000};
+  auth_->sweep();
+  rows = reuse();
+  ASSERT_EQ(rows.size(), 2u);
+  EXPECT_NE(rows[0].dump().find("\\\"count\\\":2"), std::string::npos) << rows[0].dump();
+  // 모르는 토큰 · 토큰 없음
+  EXPECT_EQ(call("GET", "/api/v1/me", std::string(64, 'b')).status, 401);
+  EXPECT_EQ(call("GET", "/api/v1/me").status, 401);  // 토큰 없음은 재사용이 아니다
+  rows = reuse();
+  ASSERT_EQ(rows.size(), 3u);
+  EXPECT_NE(rows[0].dump().find("unknown"), std::string::npos) << rows[0].dump();
+  // 만료(절대 시간)
+  const auto t2 = login("admin", kAdminPw);
+  ASSERT_FALSE(t2.empty());
+  clock_ += int64_t{43201} * 1000000;
+  EXPECT_EQ(call("GET", "/api/v1/me", t2).status, 401);
+  EXPECT_EQ(auth_->tokenRejectReason(auth::AuthService::tokenHash(t2)), "expired");
+  EXPECT_EQ(auth_->tokenRejectReason(auth::AuthService::tokenHash(old)), "revoked");
+  EXPECT_NE(reuse()[0].dump().find("expired"), std::string::npos);
+}
+
+// 요청 본문의 비밀번호는 잠금 메모리로 옮기고 원본 버퍼를 지운다(34장 2.5.1 ③).
+TEST(BodySecretsTest, PasswordMovesToSecretBytesAndBufferIsZeroed) {
+  ASSERT_EQ(kc_init(), KC_OK);
+  std::string raw = R"({"user":"kim","password":"Xy9#kq2Lm4","old_password":"0ld!Passw","force":true})";
+  auto s = auth::takeSecrets(raw, {"password", "old_password", "new_password"});
+  EXPECT_EQ(std::count(raw.begin(), raw.end(), '\0'), static_cast<std::ptrdiff_t>(raw.size()));
+  EXPECT_EQ(s.view("password"), "Xy9#kq2Lm4");
+  EXPECT_EQ(s.view("old_password"), "0ld!Passw");
+  EXPECT_EQ(s.view("new_password"), "");
+  EXPECT_FALSE(s.has("new_password"));
+  EXPECT_FALSE(s.rest.contains("password"));
+  EXPECT_EQ(s.rest["user"], "kim");
+  EXPECT_EQ(s.rest["force"], true);
+  // 깨진 JSON 도 버퍼는 지운다.
+  std::string broken = R"({"password":"Xy9#kq2Lm4")";
+  EXPECT_THROW(auth::takeSecrets(broken, {"password"}), nlohmann::json::parse_error);
+  EXPECT_EQ(std::count(broken.begin(), broken.end(), '\0'), static_cast<std::ptrdiff_t>(broken.size()));
 }
 
 TEST_F(ApiTest, MissingTokenIs401AndMissingPermissionIs403) {
@@ -425,9 +564,9 @@ TEST_F(ApiTest, WritesAreAuditedWithVerifiableChain) {
   auto cam = createCamera("cam");
   call("PUT", "/api/v1/cameras/" + cam, admin_, {{"description", "d"}});
   call("POST", "/api/v1/regions", admin_, {{"name", "본관동"}});
-  ASSERT_EQ(call("POST", "/api/v1/users", admin_, {{"username", "u1"}, {"password", "short"}}).status, 400);
-  ASSERT_EQ(call("POST", "/api/v1/users", admin_, {{"username", "u1"}, {"password", kUserPw}}).status, 201);
-  ASSERT_EQ(call("POST", "/api/v1/users", admin_, {{"username", "u1"}, {"password", kUserPw}}).status, 409);
+  ASSERT_EQ(call("POST", "/api/v1/users", admin_, {{"username", "user1"}, {"password", "short"}}).status, 400);
+  ASSERT_EQ(call("POST", "/api/v1/users", admin_, {{"username", "user1"}, {"password", kUserPw}}).status, 201);
+  ASSERT_EQ(call("POST", "/api/v1/users", admin_, {{"username", "user1"}, {"password", kUserPw}}).status, 409);
 
   auto rows = call("GET", "/api/v1/audit", userWithRoles("auditor1", {"role-auditor"}));
   ASSERT_EQ(rows.status, 200);
@@ -602,8 +741,8 @@ TEST_F(ApiTest, ManagementTerminalsAndSecurityPolicy) {
   auto monitor = userWithRoles("monitor1", {"role-monitor"});
   auth_->setMgmtTerminals({});
   auto r = call("POST", "/api/v1/auth/login", {}, {{"user", "admin"}, {"password", kAdminPw}});
-  EXPECT_EQ(r.status, 403);
-  EXPECT_EQ(r.code(), "mgmt_ip_not_registered");
+  EXPECT_EQ(r.status, 401);
+  EXPECT_EQ(r.code(), "login_failed");
   EXPECT_FALSE(login("monitor1", kUserPw).empty());
   bool recorded = false;
   for (const auto& row : audit_->list(0, 0, "admin", "auth.login", 100))
@@ -663,3 +802,20 @@ TEST(ApiServerTls, LimitsConcurrentConnectionsPerIp) {
 }
 
 }  // namespace
+
+// 결정 N(R8.6): 조작 잠금(관제석)은 라이브 관제를 유지한다 — 그리드의 라이브 묶음 발급(POST /media-endpoints {mode:"live"})은
+// 받고, 재생 묶음 · 다른 쓰기는 423 으로 막는다.
+TEST_F(ApiTest, OperationLockAllowsLiveMediaEndpointsOnly) {
+  auto pol = auth_->policy();
+  pol.lock_mode = "operation";
+  auth_->setPolicy(pol);
+  auto monitor = userWithRoles("monitor2", {"role-monitor"});
+  ASSERT_FALSE(monitor.empty());
+  ASSERT_EQ(call("POST", "/api/v1/auth/lock", monitor).status, 200);
+  EXPECT_NE(call("POST", "/api/v1/media-endpoints", monitor, {{"mode", "live"}, {"cameras", json::array()}}).status, 423);
+  auto pb = call("POST", "/api/v1/media-endpoints", monitor,
+                 {{"mode", "playback"}, {"cameras", json::array()}, {"from_us", 0}, {"to_us", 1}});
+  EXPECT_EQ(pb.status, 423);
+  EXPECT_EQ(pb.code(), "session_locked");
+  EXPECT_EQ(call("POST", "/api/v1/media-endpoints", monitor, json::object()).status, 423);
+}

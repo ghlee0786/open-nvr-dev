@@ -45,17 +45,20 @@ QString describe(AppController& app, int r, int c) {
 // 서버가 TLS 를 켜는 판(ServerProcess::url() 이 https — 서버 보안 2차)이면 그 서버가 쓰는 인증서(<data>/tls/active.pem 의
 // 첫 인증서 — 시험 서버 인증서)의 지문을 고정해 믿는다. 클라이언트가 이 인증서를 모르면 로그인이 TLS 에서 막혀
 // LoggedOut 으로 끝난다(탭 t4 대기 시간 초과로 보이던 실패). 평문 판에서는 아무것도 하지 않는다.
-void trustServer(const itest::ServerProcess& srv) {
+// rest_only = 로그인 창에서 지문을 확인한 사용자처럼 REST 주소의 지문만 기억한다(전역 지문 없이 — Media 도 그것으로 믿어야 한다).
+void trustServer(const itest::ServerProcess& srv, bool rest_only) {
   if (srv.url().rfind("https://", 0) != 0) return;
   const auto certs = QSslCertificate::fromPath(
       QString::fromUtf8(nvr::test::utf8Path(srv.dataDir() / "tls" / "active.pem")), QSsl::Pem);
   ASSERT_FALSE(certs.isEmpty()) << "서버 인증서(<data>/tls/active.pem)를 읽지 못했다";
-  net::TlsTrust::instance().setPinnedFingerprint(net::TlsTrust::fingerprintOf(certs.first()));
+  const QString fp = net::TlsTrust::fingerprintOf(certs.first());
+  if (rest_only)
+    net::TlsTrust::instance().trust(net::TlsTrust::hostPort(QStringLiteral("127.0.0.1"), quint16(srv.apiPort())), fp);
+  else
+    net::TlsTrust::instance().setPinnedFingerprint(fp);
 }
 
-}  // namespace
-
-TEST(RealServer, LoginLayoutAndLiveVideoFromServerProcess) {
+void loginLayoutAndLiveVideo(bool rest_only) {
   test::tempDataDir();  // 새 layout-cache.json · nodes.json — 처음 실행하는 클라이언트
   nvr::test::TestCameraOptions h264, h265;
   h265.codec = nvr::Codec::H265;
@@ -65,7 +68,7 @@ TEST(RealServer, LoginLayoutAndLiveVideoFromServerProcess) {
   // 주어 같은 PC 에서 함께 도는 서버(데모 · 다른 시험)와 겹치지 않게 한다. 데이터 · 로그는 tmp 아래(--config 의 data_dir).
   itest::ServerProcess srv(tmp.path() / "srv", {{"peer_port", nvr::test::allocatePort()}});
   ASSERT_NO_THROW(srv.start());
-  const std::string token = srv.login("admin", itest::kAdminPw);
+  const std::string token = srv.login(itest::kAdminUser, itest::kAdminPw);
   ASSERT_FALSE(token.empty()) << srv.output();
 
   // 조사 결과처럼 프로파일 해상도 · 코덱을 싣는다. 라이브 프로파일이 녹화와 같은 카메라(main)라 작은 타일은
@@ -101,14 +104,14 @@ TEST(RealServer, LoginLayoutAndLiveVideoFromServerProcess) {
   auto put = itest::http(srv.apiPort(), "PUT", "/api/v1/me/layout", token, layout, {{"If-Match", "0"}});
   ASSERT_EQ(put.status, 200) << put.body.dump();
 
-  ASSERT_NO_FATAL_FAILURE(trustServer(srv));
+  ASSERT_NO_FATAL_FAILURE(trustServer(srv, rest_only));
   AppController::Options opt;
   opt.latency_overlay = true;
   AppController app(opt);
   QString login_error;  // 실패하면 원인(TLS · 자격 증명 · 연결)을 함께 보인다
   QObject::connect(&app, &AppController::loginFailed, &app,
                    [&](const net::ApiError& e) { login_error = e.code + QStringLiteral(": ") + e.message; });
-  app.start({QString::fromStdString(srv.url())}, QStringLiteral("admin"), QString::fromUtf8(itest::kAdminPw));
+  app.start({QString::fromStdString(srv.url())}, QString::fromUtf8(itest::kAdminUser), QString::fromUtf8(itest::kAdminPw));
 
   // 1. 로그인 → 서버 레이아웃
   ASSERT_TRUE(waitFor([&] { return app.activeGrid() && app.activeGrid()->tabId() == QLatin1String("t4"); }, kWaitMs))
@@ -131,3 +134,10 @@ TEST(RealServer, LoginLayoutAndLiveVideoFromServerProcess) {
     EXPECT_TRUE(overlay.contains(QStringLiteral("서버 내부(tx−rx)  p50"))) << overlay.toStdString();
   }
 }
+
+}  // namespace
+
+TEST(RealServer, LoginLayoutAndLiveVideoFromServerProcess) { loginLayoutAndLiveVideo(false); }
+
+// 로그인 창에서 자체 서명 지문을 확인한 사용자 — REST 주소의 지문만 기억했는데 영상도 나온다(PRD 1997행)
+TEST(RealServer, LiveVideoAfterConfirmingRestFingerprintOnly) { loginLayoutAndLiveVideo(true); }

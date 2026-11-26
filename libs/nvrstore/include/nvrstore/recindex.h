@@ -117,6 +117,8 @@ class RecIndex {
   int64_t ensureVolume(const std::filesystem::path& path, const std::string& role);
   std::vector<VolumeRow> volumes();
   void setVolumeState(int64_t id, const std::string& state, int64_t now_us);
+  // 용량 보호 값(PUT /storage/volumes/{id}). 없는 id 면 false.
+  bool setVolumeLimits(int64_t id, int max_use_pct, int reserve_gb);
   // 파일이 디스크에 있다고 믿을 수 있는 상태(active · draining · drained)
   static bool isOnline(const std::string& volume_state);
 
@@ -138,6 +140,8 @@ class RecIndex {
   void markDeleting(int64_t id);
   // markDeleting → spans 고침 → 세그먼트를 5,000행씩 따로 커밋하며 지움(사이에 녹화 커밋이 끼어들 수 있다) → 파일 행 삭제.
   void deleteFile(int64_t id);
+  // 그 파일의 세그먼트를 지우고 spans 를 고친다(파일 행 · 상태는 그대로) — 디스크에서 사라진 녹화를 타임라인에서 뺄 때.
+  void dropSegments(int64_t id);
   // max(meta.file_id_hw, rec_files 최대 id)
   int64_t fileIdHighWater();
 
@@ -164,6 +168,7 @@ class RecIndex {
   ScanStats reconcile(const KeyResolver& resolver);
 
  private:
+  void removeSegments(int64_t id, bool mark_deleting);
   struct Reader {
     sqlite3* db = nullptr;
     std::mutex mu;

@@ -20,7 +20,8 @@ int64_t num(const Request& req, const char* key, int64_t def) {
   return req.has_param(key) ? std::stoll(req.get_param_value(key)) : def;
 }
 
-auth::AuditQuery queryOf(const Request& req, int64_t def_limit, int64_t max_limit) {
+// 정렬 · 조건 결합 값이 틀리면 error 에 사유를 둔다(400).
+auth::AuditQuery queryOf(const Request& req, int64_t def_limit, int64_t max_limit, std::string* error) {
   auth::AuditQuery q;
   q.from_us = num(req, "from", 0);
   q.to_us = num(req, "to", 0);
@@ -29,6 +30,17 @@ auth::AuditQuery queryOf(const Request& req, int64_t def_limit, int64_t max_limi
   q.result = req.get_param_value("result");
   q.category = req.get_param_value("category");
   q.target = req.get_param_value("target");
+  q.q = req.get_param_value("q");
+  if (req.has_param("sort")) q.sort = req.get_param_value("sort");
+  if (req.has_param("order")) q.order = req.get_param_value("order");
+  const std::string match = req.has_param("match") ? req.get_param_value("match") : "all";
+  q.match_any = match == "any";
+  if (!auth::auditSortValid(q.sort))
+    *error = "sort 는 ts · seq · user · action · result · category 가운데 하나다";
+  else if (q.order != "asc" && q.order != "desc")
+    *error = "order 는 asc · desc 가운데 하나다";
+  else if (match != "all" && match != "any")
+    *error = "match 는 all · any 가운데 하나다";
   q.limit = static_cast<int>(std::clamp<int64_t>(num(req, "limit", def_limit), 1, max_limit));
   return q;
 }
@@ -42,8 +54,12 @@ std::string conditions(const auth::AuditQuery& q) {
                              {"action", &q.action},
                              {"result", &q.result},
                              {"category", &q.category},
-                             {"target", &q.target}})
+                             {"target", &q.target},
+                             {"q", &q.q}})
     if (!v->empty()) j[k] = *v;
+  if (q.sort != "ts") j["sort"] = q.sort;
+  if (q.order != "desc") j["order"] = q.order;
+  if (q.match_any) j["match"] = "any";
   return j.dump();
 }
 
@@ -62,7 +78,9 @@ void registerAuditRoutes(ApiServer& api, RouteContext& d) {
 
   // 조회 · 내보내기 · 검증 자체도 감사에 남긴다.
   api.route("GET", "/api/v1/audit", "audit.view", [&d](const Request& req, Response& res, const auth::Principal& p) {
-    const auto q = queryOf(req, 1000, 10000);
+    std::string bad;
+    const auto q = queryOf(req, 1000, 10000, &bad);
+    if (!bad.empty()) return sendError(res, 400, "bad_request", bad);
     auto rows = d.audit->list(q);
     auth::AuditEvent e;
     e.action = "audit.view";
@@ -75,11 +93,14 @@ void registerAuditRoutes(ApiServer& api, RouteContext& d) {
   // CSV(오래된 것부터) + 그때의 최신 체크포인트(X-NVR-Audit-Checkpoint, JSON). 파일 해시는 X-Content-SHA256.
   api.route("GET", "/api/v1/audit/export", "audit.view",
             [&d](const Request& req, Response& res, const auth::Principal& p) {
-              const auto q = queryOf(req, 100000, 1000000);
+              std::string bad;
+              const auto q = queryOf(req, 100000, 1000000, &bad);
+              if (!bad.empty()) return sendError(res, 400, "bad_request", bad);
               int64_t rows = 0;
               const std::string csv = d.audit->exportCsv(q, &rows);
               uint8_t digest[32];
-              if (kc_sha256(reinterpret_cast<const uint8_t*>(csv.data()), csv.size(), digest) != KC_OK)
+              if (auth::cryptoCheck("hash", kc_sha256(reinterpret_cast<const uint8_t*>(csv.data()), csv.size(), digest)) !=
+                  KC_OK)
                 return sendError(res, 503, "crypto_error", std::string("kc_sha256 실패: ") + kc_last_error());
               const std::string sha = nvr::hexEncode(digest);
               const auto cp = d.audit->latestCheckpoint();

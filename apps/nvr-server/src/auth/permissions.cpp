@@ -36,15 +36,19 @@ PermissionEvaluator::Scope PermissionEvaluator::scopeOf(const std::string& camer
 
 namespace {
 
+bool ruleMatches(const dto::CameraRule& r, const std::string& camera_id, const std::vector<std::string>& regions,
+                 const std::vector<std::string>& groups) {
+  return r.scope == "all" || (r.scope == "region" && contains(regions, r.target)) ||
+         (r.scope == "group" && contains(groups, r.target)) || (r.scope == "camera" && r.target == camera_id);
+}
+
 // 한 프로파일에서 카메라에 맞는 규칙들의 allow · deny
 std::pair<uint32_t, uint32_t> profileBits(const dto::RoleProfile& p, const std::string& camera_id,
                                           const std::vector<std::string>& regions,
                                           const std::vector<std::string>& groups) {
   uint32_t allow = 0, deny = 0;
   for (const auto& r : p.camera_rules) {
-    bool match = r.scope == "all" || (r.scope == "region" && contains(regions, r.target)) ||
-                 (r.scope == "group" && contains(groups, r.target)) || (r.scope == "camera" && r.target == camera_id);
-    if (!match) continue;
+    if (!ruleMatches(r, camera_id, regions, groups)) continue;
     allow |= r.allow;
     deny |= r.deny;
   }
@@ -83,6 +87,17 @@ int64_t PermissionEvaluator::playbackFloorUs(const Principal& p, const std::stri
     hours = std::max(hours, prof.playback_limit_hours);
   }
   return now_us - hours * kUsPerHour;
+}
+
+std::vector<PermissionEvaluator::AppliedRule> PermissionEvaluator::matchingRules(const Principal& p,
+                                                                                const std::string& camera_id) {
+  std::vector<AppliedRule> out;
+  const auto s = scopeOf(camera_id);
+  if (!s.exists) return out;
+  for (const auto& prof : p.profiles)
+    for (const auto& r : prof.camera_rules)
+      if (ruleMatches(r, camera_id, s.regions, s.groups)) out.push_back({prof.id, r});
+  return out;
 }
 
 bool PermissionEvaluator::canPlayback(const Principal& p, const std::string& camera_id, int64_t ts_us,

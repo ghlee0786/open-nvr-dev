@@ -1,11 +1,11 @@
 #include "support/fake_http_server.h"
 
 #include <QHostAddress>
-#include <QTcpServer>
 #include <QTcpSocket>
 #include <QTimer>
 
 #include "support/qt_test_util.h"
+#include "support/test_tls.h"
 
 namespace nvr::client::test {
 
@@ -39,7 +39,7 @@ FakeHttpServer::Response FakeHttpServer::Response::sseStream() {
   return r;
 }
 
-FakeHttpServer::FakeHttpServer(QObject* parent) : QObject(parent), server_(new QTcpServer(this)) {
+FakeHttpServer::FakeHttpServer(QObject* parent) : QObject(parent), server_(new TlsTcpServer(this)) {
   connect(server_, &QTcpServer::newConnection, this, [this] {
     while (QTcpSocket* s = server_->nextPendingConnection()) {
       conns_[s];
@@ -57,8 +57,11 @@ FakeHttpServer::~FakeHttpServer() { close(); }
 bool FakeHttpServer::listen(quint16 port) {
   if (!listenLocal(*server_, port)) return false;
   port_ = server_->serverPort();
+  if (!server_->plain()) trustTestServers();
   return true;
 }
+
+void FakeHttpServer::setPlain() { server_->setPlain(true); }
 
 void FakeHttpServer::close() {
   server_->close();
@@ -75,7 +78,9 @@ bool FakeHttpServer::restart() { return listen(port_); }
 
 bool FakeHttpServer::isListening() const { return server_->isListening(); }
 
-QUrl FakeHttpServer::url() const { return QUrl(QStringLiteral("http://127.0.0.1:%1").arg(port_)); }
+QUrl FakeHttpServer::url() const {
+  return QUrl(QStringLiteral("%1://127.0.0.1:%2").arg(server_->plain() ? QStringLiteral("http") : QStringLiteral("https")).arg(port_));
+}
 
 void FakeHttpServer::route(const QByteArray& method, const QString& path, Handler handler, bool prefix) {
   routes_.prepend({method, path, prefix, std::move(handler)});

@@ -51,13 +51,20 @@ class Diagnostics : public ::testing::Test {
     ASSERT_EQ(kc_init(), KC_OK);
     srv_ =std::make_unique<ServerProcess>(tmp_.path() / "srv");
     ASSERT_NO_THROW(srv_->start());
-    admin_ = srv_->login("admin", kAdminPw);
+    admin_ = srv_->login(kAdminUser, kAdminPw);
     ASSERT_FALSE(admin_.empty()) << srv_->output();
     const uint16_t port = srv_->apiPort();
 
     // 비밀 심기: 비밀번호가 든 RTSP · ONVIF 주소와 카메라 비밀번호, 발급된 미디어 티켓.
-    const std::string rtsp = "rtsp://cam:" + std::string(kCamPw) + "@127.0.0.1:" +
-                             std::to_string(nvr::test::allocatePort()) + "/main";
+    // 카드 I(R15): 계정이 든 주소는 400 으로 거절하고 응답에 비밀을 싣지 않는다 — 비밀은 요청으로 서버를 지나간다.
+    const std::string port_part = "127.0.0.1:" + std::to_string(nvr::test::allocatePort()) + "/main";
+    auto rejected = http(port, "POST", "/api/v1/cameras", admin_,
+                         {{"name", "진단 카메라"},
+                          {"host", "127.0.0.1"},
+                          {"media_profiles", {{{"token", "main"}, {"rtsp_uri", "rtsp://cam:" + std::string(kCamPw) + "@" + port_part}}}}});
+    ASSERT_EQ(rejected.status, 400) << rejected.body.dump();
+    EXPECT_EQ(rejected.body.dump().find(kCamPw), std::string::npos) << rejected.body.dump();
+    const std::string rtsp = "rtsp://" + port_part;
     auto cam = http(port, "POST", "/api/v1/cameras", admin_,
                     {{"name", "진단 카메라"},
                      {"host", "127.0.0.1"},
@@ -178,7 +185,7 @@ TEST_F(Diagnostics, PackageHasNoExcludedPathsOrSecretsAndIsAuditedOnce) {
   // 감사 1건 — 사유 · 파일 수 · 패키지 해시
   const auto rows = auditRows("system.diagnostics");
   ASSERT_EQ(rows.size(), 1u);
-  EXPECT_EQ(rows[0]["username"], "admin");
+  EXPECT_EQ(rows[0]["username"], kAdminUser);
   const json f = auditFields(rows[0]);
   EXPECT_EQ(f["reason"], "장애 분석 #42") << rows[0].dump();
   EXPECT_EQ(f["result"], "ok");

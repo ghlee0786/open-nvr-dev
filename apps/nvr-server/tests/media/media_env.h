@@ -256,7 +256,7 @@ class MediaServerTest : public ::testing::Test {
   void SetUp() override {
     ASSERT_EQ(kc_init(), KC_OK);
     db_ = db::Database::open(dir_.path() / "nvr.db");
-    auth_ = std::make_unique<auth::AuthService>(*db_, auth::AuthOptions{1000});
+    auth_ = std::make_unique<auth::AuthService>(*db_, authOptions());
     perms_ = std::make_unique<auth::PermissionEvaluator>(*db_);
     synth_ = std::make_unique<nvr::test::SynthStore>(dir_.path());
     hub_ = std::make_unique<live::LiveHub>(ctl_);
@@ -293,6 +293,7 @@ class MediaServerTest : public ::testing::Test {
     ladder_ = std::make_unique<live::DbLadderSource>(*db_);
     media::MediaDeps deps{*auth_, *perms_, *hub_, synth_->index(), synth_->keys(), &tickets_, ladder_.get()};
     deps.tls = tlsProvider();
+    deps.allow_plain = !deps.tls;  // 평문 fixture
     deps.node_id = "node-1";
     deps.epoch = [] { return int64_t{7}; };
     configure(deps);
@@ -300,6 +301,8 @@ class MediaServerTest : public ::testing::Test {
     // 0 으로 bind 해 OS 가 고른 포트를 쓴다(server_->port()). 미리 고른 포트는 닫았다 다시 여는 틈에 동시 실행이 가져갈 수 있다.
     ASSERT_TRUE(server_->start("127.0.0.1", 0));
   }
+  // 세션 가드 시험이 가짜 시계 · 인증 구성을 넣는다.
+  virtual auth::AuthOptions authOptions() { return auth::AuthOptions{1000}; }
   // TLS 시험 fixture 가 공급자를 준다. nullptr 이면 평문.
   virtual std::shared_ptr<nvr::tls::TlsProvider> tlsProvider() { return nullptr; }
   // 서버를 만들기 직전에 deps 를 고친다(권한 회수 시험의 재검증 주기 · 가짜 시계 · 감사).
@@ -313,6 +316,13 @@ class MediaServerTest : public ::testing::Test {
     auto r = auth_->login(user, pw, "127.0.0.1", &err);
     EXPECT_TRUE(r) << err;
     return r ? r->first : "";
+  }
+
+  // 그 토큰의 세션 id(티켓의 sid)
+  std::string sessionOf(const std::string& token) {
+    auto p = auth_->validate(token);
+    EXPECT_TRUE(p);
+    return p ? p->session_id : "";
   }
 
   // 구독 전에 GOP 하나를 넣어 GOP 캐시로 바로 받게 한다.

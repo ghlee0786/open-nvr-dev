@@ -44,12 +44,14 @@ SseHub::SseHub(db::Database& db, auth::AuthService& auth, auth::PermissionEvalua
   principal_sub_ = auth_.subscribePrincipalChanged([this](const std::vector<std::string>& ids) { onPrincipalChanged(ids); });
   session_sub_ = auth_.subscribeSessionState(
       [this](const std::string& sid, const std::string& uid, auth::SessionState st) { onSessionState(sid, uid, st); });
+  locked_sub_ = auth_.subscribeAccountLocked([this](const auth::AccountLocked& ev) { onAccountLocked(ev); });
 }
 
 SseHub::~SseHub() {
   stop();
   auth_.unsubscribe(principal_sub_);
   auth_.unsubscribe(session_sub_);
+  auth_.unsubscribe(locked_sub_);
 }
 
 int64_t SseHub::now() const { return opts_.now_us ? opts_.now_us() : nvr::nowUs(); }
@@ -217,6 +219,10 @@ bool SseHub::pump(Stream& s, httplib::DataSink& sink) {
     const auto& sc = e->scope;
     if (sc.user_id && *sc.user_id != s.principal.user_id) continue;
     if (sc.session_id && *sc.session_id != s.principal.session_id) continue;
+    if (!sc.perms_any.empty() && std::none_of(sc.perms_any.begin(), sc.perms_any.end(), [&](const std::string& g) {
+          return std::find(s.principal.global.begin(), s.principal.global.end(), g) != s.principal.global.end();
+        }))
+      continue;
     if (e->type == "session" && sc.session_id) {
       frame(e->id, "session", e->data);
       const std::string st = e->data.value("state", "");
@@ -329,6 +335,20 @@ void SseHub::onSessionState(const std::string& session_id, const std::string& us
       break;
     }
   }
+}
+
+// 계정 잠금 즉시 통보(34장 2.2.2) — 사용자 관리 · 시스템 설정 권한을 가진 관리 세션에만. 잠긴 계정이 관리 권한
+// 계정이면 critical.
+void SseHub::onAccountLocked(const auth::AccountLocked& ev) {
+  SseScope scope;
+  scope.perms_any = {"user.manage", "system.config"};
+  publish("security_alert",
+          {{"kind", "account_locked"},
+           {"user", ev.username},
+           {"ip", ev.ip},
+           {"ts_us", ev.ts_us},
+           {"severity", ev.admin ? "critical" : "warning"}},
+          std::move(scope));
 }
 
 void SseHub::onStreamInfo(const std::string& camera_id, int stream, const nvr::StreamParams&) {

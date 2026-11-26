@@ -34,6 +34,9 @@ class SynthStore {
   nvr::store::KeyRing& keys() { return *keys_; }
   const std::filesystem::path& volume() const { return volume_; }
 
+  // true 면 write 가 옛 BlockWriter(AeadContext*) 생성자로 쓴다(헤더 kdf 0x80 — 이미 배포된 판의 녹화 파일).
+  void useLegacyWriter(bool on) { legacy_ = on; }
+
   // seconds 초 분량. gap_at_s 가 있으면 [gap_at_s, gap_at_s + gap_len_s) 초는 녹화하지 않는다(4의 배수로 준다).
   SynthRecording write(const std::string& camera_id, int64_t start_us, int seconds,
                        std::optional<int> gap_at_s = std::nullopt, int gap_len_s = 0);
@@ -44,6 +47,7 @@ class SynthStore {
   std::filesystem::path dir_;
   std::filesystem::path volume_;
   int64_t volume_id_ = 0;
+  bool legacy_ = false;
   std::unique_ptr<nvr::store::RecIndex> index_;
   std::unique_ptr<nvr::store::KeyStore> store_;
   std::unique_ptr<nvr::store::KeyRing> keys_;

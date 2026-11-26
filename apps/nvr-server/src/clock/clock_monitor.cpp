@@ -1,5 +1,6 @@
 #include "clock/clock_monitor.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdlib>
@@ -82,7 +83,7 @@ std::optional<int64_t> sntpOffsetUs(const std::string& server, int timeout_ms) {
 }
 
 ClockMonitor::ClockMonitor(ClockMonitorOptions opts)
-    : opts_(std::move(opts)), last_reply_mono_us_(nvr::monotonicUs()) {}
+    : opts_(std::move(opts)), last_reply_mono_us_(opts_.mono_us ? opts_.mono_us() : nvr::monotonicUs()) {}
 
 ClockMonitor::~ClockMonitor() { stop(); }
 
@@ -92,11 +93,18 @@ void ClockMonitor::start() {
   stop_ = false;
   th_ = std::thread([this] {
     std::unique_lock lk2(mu_);
+    auto next_check = std::chrono::steady_clock::now();
     while (!stop_) {
       lk2.unlock();
-      checkNow();
+      // 도약 뒤에는 오차를 곧바로 다시 잰다.
+      if (checkStep()) next_check = std::chrono::steady_clock::now();
+      if (std::chrono::steady_clock::now() >= next_check) {
+        checkNow();
+        next_check = std::chrono::steady_clock::now() + std::chrono::milliseconds(opts_.interval_ms);
+      }
       lk2.lock();
-      cv_.wait_for(lk2, std::chrono::milliseconds(opts_.interval_ms), [this] { return stop_; });
+      cv_.wait_for(lk2, std::chrono::milliseconds(std::min(opts_.step_check_ms, opts_.interval_ms)),
+                   [this] { return stop_; });
     }
   });
 }
@@ -119,11 +127,11 @@ void ClockMonitor::checkNow() {
       src = s;
       break;
     }
-  const int64_t mono = nvr::monotonicUs();
+  const int64_t mono = opts_.mono_us ? opts_.mono_us() : nvr::monotonicUs();
   nlohmann::json fire;
   {
     std::lock_guard lk(mu_);
-    checked_us_ = nvr::nowUs();
+    checked_us_ = opts_.wall_us ? opts_.wall_us() : nvr::nowUs();
     bool ok = synced_;  // 응답이 없으면 30분까지는 앞 판정을 둔다
     if (off) {
       offset_ms_ = *off / 1000;
@@ -137,6 +145,26 @@ void ClockMonitor::checkNow() {
     synced_ = ok;
   }
   if (!fire.is_null() && on_unsynced) on_unsynced(fire);
+}
+
+bool ClockMonitor::checkStep() {
+  const int64_t wall = opts_.wall_us ? opts_.wall_us() : nvr::nowUs();
+  const int64_t mono = opts_.mono_us ? opts_.mono_us() : nvr::monotonicUs();
+  nlohmann::json fire;
+  {
+    std::lock_guard lk(mu_);
+    if (has_base_) {
+      const int64_t expected = base_wall_us_ + (mono - base_mono_us_);
+      if (std::llabs(wall - expected) > opts_.step_threshold_ms * 1000)
+        fire = {{"before_us", expected}, {"after_us", wall}, {"offset_ms", (wall - expected) / 1000}};
+    }
+    has_base_ = true;
+    base_wall_us_ = wall;
+    base_mono_us_ = mono;
+  }
+  if (fire.is_null()) return false;
+  if (on_step) on_step(fire);
+  return true;
 }
 
 bool ClockMonitor::synced() const {

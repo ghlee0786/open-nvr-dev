@@ -126,7 +126,7 @@ TEST_P(IngestRecord, RecordsIdrAlignedEncryptedSegmentsAndLogsStages) {
   LogFile log(env.tmp.path() / "logs");
   const auto cam = env.addCamera(tc.mainUrl(), tc.subUrl());
 
-  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
   CameraSessionManager mgr(*env.nvrdb, env.index.get(), IngestOptions{nullptr, 1, {}});
   CountSink sink;
   mgr.addSink(&rec);
@@ -277,7 +277,7 @@ TEST(Ingest, ReconnectsAfterPublisherRestartWithCachedSessionAndKeepsRecording) 
   nvr::test::TestCamera tc(nvr::test::TestCameraOptions{});
   Env env;
   const auto cam = env.addCamera(tc.mainUrl(), tc.subUrl());
-  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, nvr::Uuid::generate()});
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
   IngestOptions o{nullptr, 1, {}};
   o.backoff_scale = 0.1;
   CameraSessionManager mgr(*env.nvrdb, env.index.get(), o);
@@ -363,6 +363,54 @@ TEST(Ingest, AuthFailuresBackOffWithEventThenFixedPasswordReconnects) {
       << channel(mgr, cam, "record").dump(1);
   mgr.stop();
   EXPECT_EQ(events(env, cam, "camera.online"), 1u);
+}
+
+// 카드 I 리뷰 B1 · B2(R15 · 결정 P(1)): 자격 증명은 카메라 host 와 같은 호스트의 주소로만, 장치 지문 불일치(device_mismatch)면
+// 보내지 않는다. TLS 불일치(mismatch — 업그레이드 전 행 포함)는 자격 증명을 끊지 않아 녹화가 이어진다.
+TEST(Ingest, CredentialsGoOnlyToCameraHostAndNotToDeviceMismatch) {
+  nvr::test::TestCameraOptions co;
+  co.user = "viewer";
+  co.password = "right-pass";
+  nvr::test::TestCamera tc(co);
+  ASSERT_NE(tc.mainUrl().find("://127.0.0.1:"), std::string::npos) << tc.mainUrl();
+  Env env;
+  KeyStoreSecrets secrets(*env.ks);
+  auto add = [&](const std::function<void(nvr::dto::Camera&)>& edit) {
+    const auto id = env.addCamera(tc.mainUrl(), tc.subUrl(), [&](auto& c) {
+      c.username = "viewer";
+      edit(c);
+    });
+    auto c = db::CameraRepo(*env.nvrdb).get(id);
+    const std::string pw = "right-pass";
+    db::CameraRepo(*env.nvrdb).put(*c, secrets.seal("nvr-cred|" + id, {reinterpret_cast<const uint8_t*>(pw.data()), pw.size()}));
+    return id;
+  };
+  const auto tls_mismatch = add([](auto& c) { c.identity_state = "mismatch"; });
+  const auto device_mismatch = add([](auto& c) { c.identity_state = "device_mismatch"; });
+  const auto other_host = add([](auto& c) { c.host = "localhost"; });  // 주소는 127.0.0.1 — 다른 호스트
+  // 사용자 결정 U-006: 관리자가 허용 목록(credential_hosts)에 넣은 호스트에는 보낸다
+  const auto allowed = add([](auto& c) {
+    c.host = "localhost";
+    c.credential_hosts = {"127.0.0.1"};
+  });
+  IngestOptions o{&secrets, 1, {}};
+  o.backoff_scale = 0.01;
+  CameraSessionManager mgr(*env.nvrdb, env.index.get(), o);
+  mgr.setRecordingAllowed(true);
+  mgr.start();
+  ASSERT_TRUE(waitUntil([&] { return channel(mgr, tls_mismatch, "record")["state"] == "streaming"; }, 40s))
+      << channel(mgr, tls_mismatch, "record").dump(1);
+  ASSERT_TRUE(waitUntil([&] { return channel(mgr, allowed, "record")["state"] == "streaming"; }, 40s))
+      << channel(mgr, allowed, "record").dump(1);
+  ASSERT_TRUE(waitUntil([&] { return events(env, device_mismatch, "camera.auth_failed") == 1; }, 40s))
+      << channel(mgr, device_mismatch, "record").dump(1);
+  // 보안 재리뷰 ②: 다른 호스트라 계정을 뺀 채널은 원인을 credential_host_mismatch 로 알린다(auth_failed 가 아니라).
+  ASSERT_TRUE(waitUntil([&] { return events(env, other_host, "camera.credential_host_mismatch") == 1; }, 40s))
+      << channel(mgr, other_host, "record").dump(1);
+  for (const auto& cam : {device_mismatch, other_host}) EXPECT_NE(channel(mgr, cam, "record")["state"], "streaming");
+  mgr.stop();
+  EXPECT_EQ(events(env, other_host, "camera.auth_failed"), 0u);
+  EXPECT_EQ(events(env, other_host, "camera.credential_host_mismatch"), 1u);  // 되풀이해 쌓지 않는다
 }
 
 // N2(R3.4-1): fast_start 는 라이브 채널 · inband_ps 카메라에만 쓴다. 캐시(H.264)가 카메라(H.265)와 다르면 stale_cache →

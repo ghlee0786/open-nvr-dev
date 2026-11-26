@@ -32,7 +32,7 @@ PRD 와 다르면 PRD 가 계약이다.
         ├─ ⑨ SNTP ─▶ NTP
         └─ ⑪ syslog(TLS, 감사 체크포인트 — 설정한 경우)
         │
-        │ ⑥ RTSP · ⑦ ONVIF(평문, Digest) · ⑧ WS-Discovery 3702/udp(송신만)
+        │ ⑥ RTSPS · ⑦ HTTPS ONVIF · ⑧ WS-Discovery 3702/udp(송신만)
         ▼
 [카메라 전용망]
   IP 카메라 N대(시험 카메라)
@@ -50,7 +50,7 @@ PRD 와 다르면 PRD 가 계약이다.
    │                                                                 │
    └── ④ 7444 mTLS ──▶ [증인 nvr-server — cluster.role: witness] ◀── ④ 7444 mTLS ──┘
    │                                                                 │
-   ▼ ⑥ RTSP · ⑦ ONVIF · ⑧ WS-Discovery                              ▼ (dual_record 카메라만)
+   ▼ ⑥ RTSPS · ⑦ ONVIF · ⑧ WS-Discovery                             ▼ (dual_record 카메라만)
 [카메라 전용망] IP 카메라 N대
 
 수신 포트: 노드 = 7443 · 7081 · 7444, 증인 = 7444 만
@@ -67,8 +67,8 @@ PRD 와 다르면 PRD 가 계약이다.
 | ③ | 노드 ↔ 노드(heartbeat · lease · oplog · snapshot · `POST /cluster/conflicts` · spans · audit-checkpoint · revoke · 이벤트 클립 업로드) | 7444/tcp | 상호 TLS | 양쪽 노드 인증서(클러스터 CA, URI SAN `urn:nvr:node:<id>`) · 피어 목록 | B | R7.9 · R17.4 |
 | ④ | 노드 → 증인(`/api/v1/witness/lease` · `hold` · `holds`) | 7444/tcp | 상호 TLS | 노드 인증서(증인도 노드 인증서) | B | R7.2 · R7.9 · R17.4 |
 | ⑤ | 서버 안 응용 → 암호 모듈 | 프로세스 안 C API(`kcrypto.h`) | 모듈 경계 · 자가시험 · 모듈 HMAC | — | A · B(클라이언트 · 재생기 · nvr-export 도 같은 DLL) | R1.3 · R17.1 |
-| ⑥ | 서버 → 카메라 RTSP(메인 · 서브 스트림) | 카메라 포트(보통 554/tcp) | 평문(프로토콜 호환) · 카메라 전용망 가정 | RTSP Digest(Basic 기본 끔) | A · B | R3 · R17.4 · R22.1 · Q6.4 |
-| ⑦ | 서버 → 카메라 ONVIF(SOAP over HTTP) | 카메라 포트(보통 80/tcp) | 평문 · 카메라 전용망 가정 | WS-Security UsernameToken PasswordDigest | A · B | R5 · R17.4 · Q6.4 |
+| ⑥ | 서버 → 카메라 RTSPS(메인 · 서브 스트림, RTP 는 TCP interleaved) | 카메라 포트(보통 322/tcp) | TLS 1.2 이상(인증 구성은 평문 `rtsp://` 에 연결하지 않음) · 카메라 전용망 가정 | 서버 인증서: 카메라 신뢰 규칙(`pinned` · `ca` · `tofu`) · 사용자: RTSP Digest SHA-256 만 | A · B | R3 · R17.4 · R22.1 · Q6.4 |
+| ⑦ | 서버 → 카메라 ONVIF(SOAP over HTTPS) | 카메라 포트(보통 443/tcp) | TLS 1.2 이상(인증 구성은 평문 `http://` 를 부르지 않음) · 카메라 전용망 가정 | 서버 인증서: 카메라 신뢰 규칙 · 사용자: TLS 위 WS-Security(거절되면 HTTP Digest SHA-256 만) | A · B | R5 · R17.4 · Q6.4 |
 | ⑧ | 서버 → 카메라망 WS-Discovery | 3702/udp 멀티캐스트 239.255.255.250(송신만) | 해당 없음 | 해당 없음 | A · B | 포트 표 · R5 |
 | ⑨ | 서버 → NTP(오차 측정 SNTP, 시계 맞춤은 OS) | 123/udp | 해당 없음 | 해당 없음 | A · B | R2.4 · R22.1 |
 | ⑩ | 서버 → `nvr-export --mux-stdio` 하위 프로세스(평문 AU + 메타, 키는 넘기지 않음) | 표준 입력 · 출력 | 제한 토큰 · Job Object · 네트워크 없음 · 출력 폴더 ACL | — | A · B | R16 · R22.5 |

@@ -1659,6 +1659,7 @@ void PlaybackPage::loadThumb(const QString& event_id) {
   req.setRawHeader("Accept", "image/jpeg");
   req.setTransferTimeout(deps_.rest->timeoutMs());
   QNetworkReply* reply = nam_->get(req);
+  net::TlsTrust::instance().attach(reply);
   QPointer<PlaybackPage> self(this);
   connect(reply, &QNetworkReply::finished, this, [self, reply, event_id] {
     reply->deleteLater();

@@ -41,6 +41,7 @@
 #include "common/json_util.h"
 #include "net/rest_client.h"
 #include "net/session_manager.h"
+#include "net/tls_trust.h"
 #include "screens/event_search/event_search_widgets.h"
 #include "ui/help_button.h"
 #include "ui/kit/buttons.h"
@@ -1706,9 +1707,11 @@ void EventSearchPage::requestSnapshot(const QString& id) {
   QUrl url = deps_.rest->baseUrl();
   url.setPath(url.path() + QStringLiteral("/api/v1/events/%1/snapshot").arg(QString::fromLatin1(QUrl::toPercentEncoding(id))));
   QNetworkRequest req(url);
+  if (url.scheme() == QLatin1String("https")) req.setSslConfiguration(net::TlsTrust::instance().configuration());
   if (!deps_.rest->token().isEmpty()) req.setRawHeader("Authorization", "Bearer " + deps_.rest->token().toUtf8());
   req.setTransferTimeout(deps_.rest->timeoutMs());
   QNetworkReply* reply = nam_->get(req);
+  net::TlsTrust::instance().attach(reply);
   QPointer<EventSearchPage> self(this);
   connect(reply, &QNetworkReply::finished, this, [self, reply, id] {
     reply->deleteLater();
@@ -1865,9 +1868,11 @@ void EventSearchPage::exportCsv() {
   url.setPath(url.path() + pq.left(qmark));
   url.setQuery(pq.mid(qmark + 1), QUrl::TolerantMode);
   QNetworkRequest req(url);
+  if (url.scheme() == QLatin1String("https")) req.setSslConfiguration(net::TlsTrust::instance().configuration());
   if (!deps_.rest->token().isEmpty()) req.setRawHeader("Authorization", "Bearer " + deps_.rest->token().toUtf8());
   req.setRawHeader("Accept", "text/csv");
   QNetworkReply* reply = nam_->get(req);
+  net::TlsTrust::instance().attach(reply);
   csv_btn_->setEnabled(false);
   QPointer<EventSearchPage> self(this);
   connect(reply, &QNetworkReply::finished, this, [self, reply, path] {

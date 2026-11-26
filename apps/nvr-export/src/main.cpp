@@ -1,8 +1,20 @@
-// nvr-export — .nvb 블록 파일을 검증 · 복호화해 MP4 로 리먹스(재인코딩 없음)하고 무결성 보고 JSON 을 쓴다.
+// nvr-export — .nvb 블록 파일을 검증 · 복호화해 MP4 로 리먹스(재인코딩 없음)하거나 암호화 반출 패키지(nvb_player)로
+// 다시 쓰고 무결성 보고 JSON 을 쓴다.
 //
-//   nvr-export [--data-dir <dir> | --instance <이름>] [--audit-db <db>] [--from <us>] [--to <us>] -o <out.mp4>
-//              [--report <json>] <in.nvb>...
+//   nvr-export [--data-dir <dir> | --instance <이름>] [--config <nvr-server.json>] [--audit-db <db>] [--from <us>] [--to <us>]
+//              [--format mp4] --reason <사유> -o <out.mp4> [--report <json>] <in.nvb>...
+//   nvr-export [...같은 앞부분] --format nvb_player --password-stdin [--reason <사유>] -o <폴더> [--report <json>] <in.nvb>...
 //   nvr-export verify [--data-dir <dir> | --instance <이름>] [--audit-db <db>] [--report <json>] <in.nvb>...
+//   nvr-export verify-package <패키지 폴더> --password-stdin [--report <json>]
+//
+// 반출 형식(PRD R16 · 34장 1.3.1 ④): 서버 설정(nvr-server.json)의 product.profile 이 certified 면 평문 MP4 반출을
+// format_not_allowed(종료 코드 4)로 거부한다. standard 는 --reason 을 받아야 MP4 를 쓰고 경고를 남긴다. 설정 파일은
+// --config > <data-dir>/nvr-server.json > (데이터 폴더를 주지 않았으면) 판의 기본 설정 파일 순서로 찾고, 없으면 standard 다.
+// nvb_player 는 <폴더>/<export_id>/ 에 반출 패키지(package.h)를 만든다. 반출 비밀번호는 표준 입력 한 줄로만 받는다
+// (명령줄 · 환경 변수 없음, R8.5 규칙). 보고 기본 경로는 <폴더>/<export_id>.report.json 이다. verify-package 는 키 저장소
+// 없이 비밀번호만으로 패키지를 검증한다(종료 코드 0 = 정상, 3 = 변조, 1 = 비밀번호 · 형식 오류).
+// 반출 감사 export.complete 는 보고 JSON 의 audit 에만 싣는다 — --audit-db 는 읽기 전용 앵커이고, 서버 감사 체인(HMAC)에
+// 행을 잇는 것은 감사 키를 가진 서버만 한다.
 //
 // --data-dir 를 주지 않으면 판(nvr::Edition)의 서버 데이터 폴더를 쓴다(--instance 는 개발 판만). 다른 판의 데이터 폴더는 거부한다.
 // 키는 <dir>/keys/keys.db 를 그 노드의 KWK 공급자(keys.db 의 활성 KEK 에 적힌 공급자 — Windows DPAPI 머신 범위 ·
@@ -12,7 +24,8 @@
 // 파일은 (파일 시작 시각, file_id) 순서로, 파일 안은 seq 순서로 잇는다. 범위는 UTC 마이크로초 [from, to) 이고,
 // 내보내기는 범위 안 첫 키프레임부터 시작한다. 보고 JSON 기본 경로는 <out>.report.json(verify 는 표준 출력)이다.
 // 종료 코드(검증 판정): 0 = ok · ok_open · recovered(복구 파일은 경고), 3 = incomplete · tampered(내보낼 수 있는 레코드는
-//   내보낸다), 1 = key_missing 또는 실패(인자 · 키 · 입출력 · 내보낼 프레임 없음 · B 프레임).
+//   내보낸다), 1 = key_missing 또는 실패(인자 · 키 · 입출력 · 내보낼 프레임 없음 · B 프레임 · 약한 비밀번호),
+//   4 = format_not_allowed(인증 구성의 MP4).
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -25,6 +38,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -41,6 +55,7 @@
 #include "nvrstore/block.h"
 #include "nvrstore/keys.h"
 #include "nvrstore/verify.h"
+#include "package.h"
 
 // FFmpeg 헤더는 /W4 에서 경고를 내므로 그 범위만 끈다.
 #ifdef _MSC_VER
@@ -62,7 +77,7 @@ using nvr::store::Verdict;
 
 namespace {
 
-constexpr int kExitOk = 0, kExitFail = 1, kExitIntegrity = 3;
+constexpr int kExitOk = 0, kExitFail = 1, kExitIntegrity = 3, kExitNotAllowed = 4;
 constexpr AVRational kTimeBase{1, 90000};
 
 std::string toUtf8(const fs::path& p) {
@@ -71,21 +86,36 @@ std::string toUtf8(const fs::path& p) {
 }
 fs::path fromUtf8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
 
+// 서버 설정 파일(nvr-server.json). 읽을 수 없거나 JSON 객체가 아니면 실패한다 — 인증 구성을 일반 구성으로 잘못 보지 않게.
+nlohmann::json readConfig(const fs::path& p) {
+  std::ifstream in(p, std::ios::binary);
+  if (!in) throw std::invalid_argument("설정 파일을 열 수 없다: " + toUtf8(p));
+  auto j = nlohmann::json::parse(in, nullptr, false);
+  if (!j.is_object()) throw std::invalid_argument("설정 파일이 JSON 객체가 아니다: " + toUtf8(p));
+  return j;
+}
+
 struct Options {
   bool verify_only = false;
+  bool verify_package = false;
   bool test_passphrase_stdin = false;
-  fs::path data_dir, audit_db, output, report;
-  std::string instance;
+  bool password_stdin = false;
+  bool data_dir_given = false;  // --data-dir · --instance · --config 의 data_dir 로 정했는지
+  fs::path data_dir, audit_db, output, report, config;
+  std::string instance, format = "mp4", reason;
   int64_t from_us = std::numeric_limits<int64_t>::min();
   int64_t to_us = std::numeric_limits<int64_t>::max();
   std::vector<fs::path> inputs;
 };
 
-// 비밀번호 · 키 파일 옵션은 없다(--test-passphrase-stdin 은 개발 빌드 전용이라 싣지 않는다).
+// 키 저장소의 패스프레이즈 · 키 파일 옵션은 없다(--test-passphrase-stdin 은 개발 빌드 전용이라 싣지 않는다).
+// 반출 비밀번호는 표준 입력(--password-stdin)으로만 받는다.
 const char* const kUsage =
-    "사용법: nvr-export [--data-dir <dir> | --instance <이름>] [--audit-db <db>] [--from <us>] [--to <us>] -o <out.mp4>\n"
-    "                  [--report <json>] <in.nvb>...\n"
-    "        nvr-export verify [--data-dir <dir> | --instance <이름>] [--audit-db <db>] [--report <json>] <in.nvb>...\n";
+    "사용법: nvr-export [--data-dir <dir> | --instance <이름>] [--config <nvr-server.json>] [--audit-db <db>]\n"
+    "                  [--from <us>] [--to <us>] [--format mp4] --reason <사유> -o <out.mp4> [--report <json>] <in.nvb>...\n"
+    "        nvr-export [...] --format nvb_player --password-stdin [--reason <사유>] -o <폴더> [--report <json>] <in.nvb>...\n"
+    "        nvr-export verify [--data-dir <dir> | --instance <이름>] [--audit-db <db>] [--report <json>] <in.nvb>...\n"
+    "        nvr-export verify-package <패키지 폴더> --password-stdin [--report <json>]\n";
 
 int64_t parseUs(const std::string& name, const std::string& v) {
   size_t used = 0;
@@ -105,6 +135,20 @@ Options parseArgs(const std::vector<std::string>& args) {
   if (!args.empty() && args[0] == "verify") {
     o.verify_only = true;
     i = 1;
+  } else if (!args.empty() && args[0] == "verify-package") {
+    // 받는 쪽 PC 에서 돈다 — 키 저장소 · 데이터 폴더를 쓰지 않는다.
+    o.verify_package = true;
+    for (i = 1; i < args.size(); ++i) {
+      const std::string& a = args[i];
+      if (a == "--password-stdin") o.password_stdin = true;
+      else if (a == "--report" && i + 1 < args.size()) o.report = fromUtf8(args[++i]);
+      else if (a.size() > 1 && a[0] == '-') throw std::invalid_argument("모르는 옵션: " + a);
+      else if (o.output.empty()) o.output = fromUtf8(a);
+      else throw std::invalid_argument("패키지 폴더는 하나다");
+    }
+    if (o.output.empty()) throw std::invalid_argument("패키지 폴더가 없다");
+    if (!o.password_stdin) throw std::invalid_argument("--password-stdin 이 없다(반출 비밀번호는 표준 입력으로 받는다)");
+    return o;
   }
   for (; i < args.size(); ++i) {
     const std::string& a = args[i];
@@ -119,6 +163,10 @@ Options parseArgs(const std::vector<std::string>& args) {
     else if (!o.verify_only && a == "--from") o.from_us = parseUs(a, value());
     else if (!o.verify_only && a == "--to") o.to_us = parseUs(a, value());
     else if (!o.verify_only && (a == "-o" || a == "--output")) o.output = fromUtf8(value());
+    else if (!o.verify_only && a == "--format") o.format = value();
+    else if (!o.verify_only && a == "--reason") o.reason = value();
+    else if (!o.verify_only && a == "--password-stdin") o.password_stdin = true;
+    else if (!o.verify_only && a == "--config") o.config = fromUtf8(value());
 #ifdef NVR_INSECURE_DEV
     else if (a == "--test-passphrase-stdin") o.test_passphrase_stdin = true;
 #endif
@@ -127,21 +175,73 @@ Options parseArgs(const std::vector<std::string>& args) {
   }
   // 키는 그 노드의 keys.db 에서만 연다 — 데이터 폴더를 주지 않으면 이 판의 서버 데이터 폴더다.
   const nvr::Edition& ed = nvr::Edition::current();
+  o.data_dir_given = !o.data_dir.empty() || !o.instance.empty();
   if (!o.instance.empty()) {
     if (auto why = ed.rejectInstance(o.instance)) throw std::invalid_argument(*why);
     if (!o.data_dir.empty()) throw std::invalid_argument("--data-dir 와 --instance 는 함께 쓰지 않는다");
     o.data_dir = ed.defaultDataDir(o.instance);
   }
+  // --config 만 주면 서버처럼 그 설정의 data_dir 를 쓴다.
+  if (o.data_dir.empty() && !o.config.empty()) {
+    o.data_dir = fromUtf8(readConfig(o.config).value("data_dir", std::string()));
+    o.data_dir_given = !o.data_dir.empty();
+  }
   if (o.data_dir.empty()) o.data_dir = ed.defaultDataDir();
   if (auto why = ed.rejectDataDir(o.data_dir)) throw std::invalid_argument(*why);
   if (o.inputs.empty()) throw std::invalid_argument("입력 .nvb 파일이 없다");
   if (!o.verify_only) {
-    if (o.output.empty()) throw std::invalid_argument("출력 파일(-o)이 없다");
+    if (o.output.empty()) throw std::invalid_argument("출력(-o)이 없다");
     if (o.from_us >= o.to_us) throw std::invalid_argument("--from 은 --to 보다 앞이어야 한다");
-    if (o.report.empty()) o.report = fs::path(o.output).concat(".report.json");
+    if (o.format != "mp4" && o.format != "nvb_player") throw std::invalid_argument("--format 은 mp4 · nvb_player 다: " + o.format);
+    if (o.format == "nvb_player" && !o.password_stdin)
+      throw std::invalid_argument("nvb_player 는 --password-stdin 으로 반출 비밀번호를 받는다");
+    if (o.format == "mp4" && o.password_stdin) throw std::invalid_argument("--password-stdin 은 nvb_player 에만 쓴다");
+    // 패키지 보고의 기본 경로는 export_id 가 정해진 뒤에 고른다.
+    if (o.report.empty() && o.format == "mp4") o.report = fs::path(o.output).concat(".report.json");
   }
   return o;
 }
+
+// 서버 설정의 product.profile(standard · certified, PRD R21.8). 설정 파일을 찾는 순서는 머리 주석.
+std::string serverProfile(const Options& o) {
+  fs::path cfg = o.config;
+  if (cfg.empty() && fs::is_regular_file(o.data_dir / "nvr-server.json")) cfg = o.data_dir / "nvr-server.json";
+  if (cfg.empty() && !o.data_dir_given) {
+    const fs::path def = nvr::Edition::current().defaultConfigPath();
+    if (!def.empty() && fs::is_regular_file(def)) cfg = def;
+  }
+  if (cfg.empty()) return "standard";  // 서버도 설정 파일이 없으면 standard 다
+  const auto j = readConfig(cfg);
+  std::string profile = "standard";
+  if (auto p = j.find("product"); p != j.end() && p->is_object()) {
+    const auto v = p->find("profile");
+    if (v != p->end()) {
+      if (!v->is_string()) throw std::runtime_error("product.profile 은 문자열이어야 한다: " + toUtf8(cfg));
+      profile = v->get<std::string>();
+    }
+  }
+  if (profile != "standard" && profile != "certified")
+    throw std::runtime_error("product.profile 은 standard|certified 중 하나여야 한다: " + toUtf8(cfg));
+  return profile;
+}
+
+// 표준 입력 한 줄(끝의 CR 제거). 반출 비밀번호는 여기로만 받는다.
+std::string readPasswordLine() {
+  std::string pw;
+  std::getline(std::cin, pw);
+  if (!pw.empty() && pw.back() == '\r') pw.pop_back();
+  if (pw.empty()) throw std::runtime_error("표준 입력에 반출 비밀번호가 없다");
+  return pw;
+}
+
+// 다 쓴 비밀번호를 지운다.
+struct PasswordWipe {
+  std::string& s;
+  ~PasswordWipe() {
+    if (!s.empty()) kc_secure_zero(s.data(), s.size());
+    s.clear();
+  }
+};
 
 // 읽기 전용 SQLite 연결(keys.db 의 메타 · 감사 DB). 서버가 쓰는 중이어도 WAL 이라 함께 읽을 수 있다.
 class Db {
@@ -538,6 +638,52 @@ Verdict reportIntegrity(const std::vector<FileResult>& files, nlohmann::json& re
   return worst;
 }
 
+// 반출 감사 행 export.complete(PRD R8.11)의 내용. 이 도구는 감사 체인에 쓰지 않으므로 보고에만 싣는다(머리 주석).
+nlohmann::json auditComplete(const Options& o, const std::vector<FileResult>& files, int64_t from_us, int64_t to_us,
+                             nlohmann::json out_files, const std::string& export_id = {}) {
+  std::set<std::string> cameras;
+  for (const auto& f : files)
+    if (f.header) cameras.insert(f.header->camera.str());
+  nlohmann::json detail{{"format", o.format},
+                        {"cameras", std::vector<std::string>(cameras.begin(), cameras.end())},
+                        {"from_us", from_us},
+                        {"to_us", to_us},
+                        {"files", std::move(out_files)}};
+  if (!export_id.empty()) detail["export_id"] = export_id;
+  if (!o.reason.empty()) detail["reason"] = o.reason;
+  return {{"action", "export.complete"},
+          {"detail", std::move(detail)},
+          {"recorded", false},
+          {"note", "감사 DB 는 읽기 전용 앵커다 — 감사 체인 행은 서버가 남긴다"}};
+}
+
+int runVerifyPackage(const Options& o) {
+  nlohmann::json report{{"ok", false}, {"package", toUtf8(o.output)}};
+  std::string pw;
+  try {
+    PasswordWipe wipe{pw};
+    if (kc_init() != KC_OK) throw std::runtime_error(std::string("kc_init 실패: ") + kc_last_error());
+    pw = readPasswordLine();
+    auto r = nvr::exporter::verifyPackage(o.output, pw);
+    r["package"] = toUtf8(o.output);
+    const bool ok = r.value("ok", false);
+    if (!ok) std::fprintf(stderr, "nvr-export: 패키지 검증 실패 — tampered\n");
+    writeReport(o.report, r);
+    return ok ? kExitOk : kExitIntegrity;
+  } catch (const nvr::exporter::PackageError& e) {
+    std::fprintf(stderr, "nvr-export: %s — %s\n", e.code.c_str(), e.what());
+    report["error"] = e.code;
+    report["message"] = e.what();
+    writeReport(o.report, report);
+    return e.code == "tampered" ? kExitIntegrity : kExitFail;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "nvr-export: %s\n", e.what());
+    report["error"] = e.what();
+    writeReport(o.report, report);
+    return kExitFail;
+  }
+}
+
 int run(const std::vector<std::string>& args) {
   Options o;
   try {
@@ -546,12 +692,28 @@ int run(const std::vector<std::string>& args) {
     std::fprintf(stderr, "nvr-export: %s\n%s", e.what(), kUsage);
     return kExitFail;
   }
+  if (o.verify_package) return runVerifyPackage(o);
 
   nlohmann::json report{{"ok", false}};
   if (!o.verify_only) report["output"] = toUtf8(o.output);
   bool output_started = false;
   try {
     if (kc_init() != KC_OK) throw std::runtime_error(std::string("kc_init 실패: ") + kc_last_error());
+
+    // 반출 형식 정책: 인증 구성은 평문 MP4 를 내보내지 않는다. 일반 구성은 사유를 받고 경고한다.
+    if (!o.verify_only && o.format == "mp4") {
+      if (serverProfile(o) == "certified") {
+        std::fprintf(stderr, "nvr-export: format_not_allowed — 인증 구성(product.profile=certified)은 평문 MP4 반출을 "
+                             "허용하지 않는다. --format nvb_player 를 쓴다\n");
+        report["error"] = "format_not_allowed";
+        writeReport(o.report, report);
+        return kExitNotAllowed;
+      }
+      if (o.reason.empty()) throw std::runtime_error("평문 MP4 반출은 --reason <사유> 가 필요하다");
+      const std::string warning = "평문 MP4 반출 — 암호화되지 않은 영상이 밖으로 나간다(사유: " + o.reason + ")";
+      std::fprintf(stderr, "nvr-export: 경고 — %s\n", warning.c_str());
+      report["format_warning"] = warning;
+    }
 
     Keys keys(o);
     const AuditRows audit = AuditRows::load(o.audit_db);
@@ -565,6 +727,34 @@ int run(const std::vector<std::string>& args) {
       return verdict_exit;
     }
     if (worst == Verdict::KeyMissing) throw std::runtime_error("DEK 가 없는(파기된) 파일이 있어 내보낼 수 없다");
+
+    if (o.format == "nvb_player") {
+      std::string pw;
+      PasswordWipe wipe{pw};
+      pw = readPasswordLine();
+      std::vector<nvr::exporter::PackageSource> sources;
+      for (const auto& f : files)
+        if (f.verify.header_ok) sources.push_back({f.path});  // 헤더 태그가 틀린 파일은 열지 않는다
+      nlohmann::json integrity{{"verdict", report["integrity"]["verdict"]}, {"sources", nlohmann::json::array()}};
+      for (const auto& f : report["files"])
+        integrity["sources"].push_back({{"camera_id", f.value("camera_id", std::string())},
+                                        {"file_id", f.value("file_id", uint64_t{0})},
+                                        {"verdict", f["verdict"]},
+                                        {"issues", f["issues"]}});
+      const auto pkg = nvr::exporter::writePackage(o.output, sources, keys.resolver(), o.from_us, o.to_us, pw, integrity);
+      if (o.report.empty()) o.report = fs::path(o.output) / fromUtf8(pkg.export_id + ".report.json");
+      nlohmann::json out_files = nlohmann::json::array();
+      for (const auto& e : pkg.manifest["files"])
+        out_files.push_back({{"n", e["n"]}, {"name", e["name"]}, {"camera", e["camera"]}, {"sha256", e["sha256"]}});
+      report["ok"] = verdict_exit == kExitOk;
+      report["format"] = o.format;
+      report["package"] = toUtf8(pkg.dir);
+      report["export_id"] = pkg.export_id;
+      report["export_sha256"] = fileSha256(pkg.dir / "export.json");
+      report["audit"] = auditComplete(o, files, pkg.manifest["from_us"], pkg.manifest["to_us"], out_files, pkg.export_id);
+      writeReport(o.report, report);
+      return verdict_exit;
+    }
 
     av_log_set_level(AV_LOG_ERROR);
     std::vector<VideoFrame> frames;
@@ -597,8 +787,19 @@ int run(const std::vector<std::string>& args) {
     report["keyframes"] = keyframes;
     report["start_us"] = frames.front().ts_us;
     report["end_us"] = frames.back().ts_us;
+    report["format"] = o.format;
+    report["audit"] = auditComplete(o, files, frames.front().ts_us, frames.back().ts_us + 1,
+                                    nlohmann::json::array({{{"name", toUtf8(o.output.filename())},
+                                                            {"sha256", report["output_sha256"]}}}));
     writeReport(o.report, report);
     return verdict_exit;
+  } catch (const nvr::exporter::PackageError& e) {
+    std::fprintf(stderr, "nvr-export: %s — %s\n", e.code.c_str(), e.what());
+    report["ok"] = false;
+    report["error"] = e.code;
+    report["message"] = e.what();
+    writeReport(o.report, report);
+    return kExitFail;
   } catch (const std::exception& e) {
     std::fprintf(stderr, "nvr-export: %s\n", e.what());
     // 반쯤 쓴 mp4 를 남기지 않는다.

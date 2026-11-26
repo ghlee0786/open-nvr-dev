@@ -14,6 +14,7 @@
 #include "net/rest_layout_remote.h"
 #include "net/session_manager.h"
 #include "net/sse_client.h"
+#include "net/tls_trust.h"
 #include "support/fake_http_server.h"
 #include "support/qt_test_util.h"
 
@@ -33,6 +34,8 @@ const QString kPassword = QStringLiteral("비밀번호-Secret#1");
 struct Cluster {
   FakeHttpServer a, b;
   int logins_a = 0, logins_b = 0;
+  QList<QByteArray> dead_tokens;  // "Bearer …" — 서버가 끝낸 세션
+  bool server_locked = false;
 
   Cluster() {
     test::tempDataDir();  // 시험마다 새 nodes.json
@@ -46,7 +49,7 @@ struct Cluster {
       return json{{"id", id}, {"url", s.url().toString().toStdString()}, {"media", media},
                   {"role", active == id ? "active" : "standby"}};
     };
-    return json::array({node(a, "A", "tcp://127.0.0.1:7555"), node(b, "B", "")});
+    return json::array({node(a, "A", "tls://127.0.0.1:7555"), node(b, "B", "")});
   }
   void setup(FakeHttpServer& s, const char* id, int& logins) {
     const QString name = QString::fromLatin1(id);
@@ -61,6 +64,12 @@ struct Cluster {
                                   {"cluster", {{"nodes", nodes(name)}}}});
     });
     s.route("GET", "/api/v1/events/stream", [](const auto&) { return Response::sseStream(); });
+    // 서버처럼 — 토큰이 살아 있으면 200(잠겼으면 423), 아니면 401
+    s.route("GET", "/api/v1/me", [this](const FakeHttpServer::Request& r) {
+      if (dead_tokens.contains(r.header("Authorization"))) return Response::error(401, "unauthorized", QStringLiteral("끝난 세션"));
+      if (server_locked) return Response::error(423, "session_locked", QStringLiteral("세션이 잠겼다"));
+      return Response::json(200, {{"user", {{"id", "u1"}}}});
+    });
     s.route("GET", "/api/v1/ping", [](const auto&) { return Response::json(200, {{"pong", true}}); });
   }
 };
@@ -217,7 +226,7 @@ TEST(Session, LoginSkipsDeadServerAndRemembersNodes) {
   ASSERT_TRUE(j);
   ASSERT_EQ((*j)["nodes"].size(), 2u);
   EXPECT_EQ((*j)["nodes"][1]["url"], c.b.url().toString().toStdString());
-  EXPECT_EQ((*j)["nodes"][0]["media"], "tcp://127.0.0.1:7555");
+  EXPECT_EQ((*j)["nodes"][0]["media"], "tls://127.0.0.1:7555");
   EXPECT_EQ((*j)["nodes"][0]["role"], "active");
   EXPECT_FALSE(bytes.contains(kPassword.toUtf8()));
   EXPECT_FALSE(bytes.contains("tok-A"));
@@ -306,6 +315,312 @@ TEST(Session, FailoverRetriesWithBackoffUntilANodeReturns) {
   ASSERT_TRUE(waitFor([&] { return restored.count() == 1; }, 30000));
   EXPECT_EQ(sm.activeUrl(), c.b.url());
   EXPECT_FALSE(states(st).contains(State::LoggedOut));
+}
+
+// 잠긴 동안(PRD R7.7 · R8.6): 끊겨도 저장한 비밀번호로 새 세션을 만들지 않는다 — 같은 토큰이 살아 있으면(잠긴 채 423 포함) 그대로 잇는다
+TEST(Session, LockedReconnectKeepsSameSessionWithoutPassword) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  QSignalSpy restored(&sm, &SessionManager::sessionRestored);
+  sm.setLocked(true);
+  c.server_locked = true;
+  ASSERT_TRUE(waitFor([&] { return c.a.sseClientCount() == 1; }));
+  c.a.close();
+  ASSERT_TRUE(waitFor([&] { return sm.state() == State::Reconnecting; }, 15000));
+  QTest::qWait(3000);  // B 는 살아 있다 — 전에는 여기서 B 에 새 로그인했다
+  EXPECT_EQ(c.logins_b, 0);
+  ASSERT_TRUE(c.a.restart());
+  ASSERT_TRUE(waitFor([&] { return sm.state() == State::Online; }, 20000));
+  EXPECT_EQ(restored.count(), 1);
+  EXPECT_EQ(sm.rest()->token(), "tok-A-1");
+  EXPECT_FALSE(sm.sessionEnded());
+  EXPECT_EQ(c.logins_a + c.logins_b, 1);
+  ASSERT_TRUE(waitFor([&] { return c.a.sseClientCount() == 1; }, 15000));  // 알람(SSE)이 다시 온다
+  for (const FakeHttpServer* s : {&c.a, &c.b})
+    for (const auto& r : s->requests("GET", "/api/v1/me")) EXPECT_TRUE(r.body.isEmpty());
+}
+
+// 다른 노드가 같은 세션을 알면(복제) 그 노드로 잇는다
+TEST(Session, LockedFailoverToNodeThatKnowsTheSession) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  sm.setLocked(true);
+  c.b.route("GET", "/api/v1/me", [](const auto&) { return Response::error(423, "session_locked", QStringLiteral("세션이 잠겼다")); });
+  c.a.close();
+  ASSERT_TRUE(waitFor([&] { return sm.state() == State::Online && sm.activeUrl() == c.b.url(); }, 20000));
+  EXPECT_EQ(sm.rest()->token(), "tok-A-1");
+  EXPECT_EQ(c.logins_a + c.logins_b, 1);
+}
+
+// 세션이 복제되지 않는 이중화(K1): 잠긴 채 Active 가 죽고 다른 노드는 토큰을 모른다(401) — 닿은 노드가 모두 401 이면 세션이 끝난 것으로
+// 보고 해제 칸에서 입력한 비밀번호로 그 노드에 새로 로그인한다. 저장한 비밀번호로는 로그인하지 않는다.
+TEST(Session, LockedFailoverWhereNoNodeKnowsTheSession) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  sm.setLocked(true);
+  sm.setPromotionGraceMs(1500);  // B 는 standby 로 알던 노드 — A 에 닿지 못한 채 유예가 지나야 그 401 을 센다
+  c.b.route("GET", "/api/v1/me", [](const auto&) { return Response::error(401, "unauthorized", QStringLiteral("모르는 토큰")); });
+  c.a.close();
+  ASSERT_TRUE(waitFor([&] { return sm.sessionEnded(); }, 20000));
+  EXPECT_EQ(sm.state(), State::Reconnecting);
+  EXPECT_EQ(c.logins_b, 0);
+  std::optional<ApiError> out;
+  sm.unlockWithLogin(kPassword, [&](ApiError e) { out = e; });
+  ASSERT_TRUE(waitFor([&] { return out.has_value(); }, 15000));
+  EXPECT_TRUE(out->code.isEmpty()) << out->code.toStdString();
+  EXPECT_EQ(sm.state(), State::Online);
+  EXPECT_EQ(sm.activeUrl(), c.b.url());
+  EXPECT_EQ(c.logins_b, 1);
+}
+
+// 닿은 노드 가운데 하나라도 401 이 아니면(503 · 500 등) 세션이 끝났다고 보지 않는다. 믿지 못한 노드는 닿은 것으로 세지 않는다.
+TEST(Session, LockedSessionEndNeedsEveryReachedNodeToSay401) {
+  for (const bool other_untrusted : {false, true}) {
+    Cluster c;
+    FakeHttpServer extra;  // 로그인 주소로만 아는 세 번째 노드
+    ASSERT_TRUE(extra.listen());
+    extra.route("GET", "/api/v1/me", [](const auto&) { return Response::error(401, "unauthorized", QStringLiteral("모르는 토큰")); });
+    SessionManager sm;
+    loginTo(sm, {c.a.url().toString(), extra.url().toString()});
+    sm.setLocked(true);
+    sm.setPromotionGraceMs(1000);
+    if (other_untrusted)
+      TlsTrust::instance().trust(TlsTrust::hostPort(QStringLiteral("127.0.0.1"), c.b.port()), QString(QStringLiteral("00:")).repeated(31) + QStringLiteral("00"));
+    else
+      c.b.route("GET", "/api/v1/me", [](const auto&) { return Response::error(503, "not_active", QStringLiteral("활성 아님")); });
+    c.a.close();
+    ASSERT_TRUE(waitFor([&] { return sm.state() == State::Reconnecting; }, 15000));
+    if (other_untrusted) {
+      EXPECT_TRUE(waitFor([&] { return sm.sessionEnded(); }, 15000));  // 믿을 수 있는 닿은 노드(extra)가 모두 401
+    } else {
+      // 한 바퀴를 두 번 다 돌 때까지(끊긴 a 는 Windows 에서 거부까지 몇 초 걸린다)
+      ASSERT_TRUE(waitFor([&] { return extra.requests("GET", "/api/v1/me").size() >= 2; }, 30000));
+      EXPECT_FALSE(sm.sessionEnded());
+    }
+    TlsTrust::instance().reset();
+  }
+}
+
+// 실제 서버의 Standby 는 GET /me 에 503 이 아니라 401 로 답한다(세션이 복제되지 않음). 잠긴 채 Active 에 잠깐 못 닿아도 그 401 만으로
+// 세션이 끝났다고 보지 않는다 — Active 가 돌아오면 같은 세션으로 잇는다(리뷰 M1).
+TEST(Session, StandbyUnauthorizedDoesNotEndLockedSession) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  sm.setLocked(true);
+  c.b.route("GET", "/api/v1/me", [](const auto&) { return Response::error(401, "unauthorized", QStringLiteral("모르는 토큰")); });
+  c.a.close();
+  ASSERT_TRUE(waitFor([&] { return sm.state() == State::Reconnecting; }, 15000));
+  ASSERT_TRUE(waitFor([&] { return c.b.requests("GET", "/api/v1/me").size() >= 2; }, 20000));  // 두 바퀴
+  EXPECT_FALSE(sm.sessionEnded());
+  ASSERT_TRUE(c.a.restart());
+  ASSERT_TRUE(waitFor([&] { return sm.state() == State::Online; }, 20000));
+  EXPECT_EQ(sm.rest()->token(), "tok-A-1");
+  EXPECT_EQ(c.logins_a + c.logins_b, 1);
+}
+
+// 그래도 세션이 끝났다고 본 뒤 해제 로그인이 409 session_exists 를 받으면(옛 세션이 살아 있다) 확인을 다시 켜 같은 세션으로 잇는다
+TEST(Session, UnlockLoginSessionExistsResumesSameSession) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  sm.setLocked(true);
+  sm.setPromotionGraceMs(500);
+  c.b.route("GET", "/api/v1/me", [](const auto&) { return Response::error(401, "unauthorized", QStringLiteral("모르는 토큰")); });
+  c.a.close();
+  ASSERT_TRUE(waitFor([&] { return sm.sessionEnded(); }, 20000));
+  ASSERT_TRUE(c.a.restart());
+  c.a.route("POST", "/api/v1/auth/login", [](const auto&) {
+    return Response::error(409, "session_exists", QStringLiteral("이미 로그인한 세션이 있다"));
+  });
+  std::optional<ApiError> out;
+  sm.unlockWithLogin(kPassword, [&](ApiError e) { out = e; });
+  ASSERT_TRUE(waitFor([&] { return out.has_value(); }, 15000));
+  EXPECT_EQ(out->code, "session_exists");
+  EXPECT_FALSE(sm.sessionEnded());
+  ASSERT_TRUE(waitFor([&] { return sm.state() == State::Online; }, 20000));
+  EXPECT_EQ(sm.rest()->token(), "tok-A-1");
+  EXPECT_TRUE(sm.isLocked());  // 잠긴 채로 이어졌다 — 다시 풀어야 한다
+}
+
+// 세션 노드가 내 토큰을 401 로 거절해 끝난 경우(다른 단말이 같은 계정으로 force 로그인) — 해제 로그인의 409 는 내 옛 세션이 아니다.
+// 다시 잇기를 되풀이하지 않고 세션 끝 그대로 409 를 돌려준다(화면은 force 안내, 재리뷰 N1).
+TEST(Session, ReplacedSessionUnlockConflictIsNotResumed) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  sm.setLocked(true);
+  c.a.route("GET", "/api/v1/me", [](const auto&) { return Response::error(401, "unauthorized", QStringLiteral("다른 곳에서 로그인해 끝난 세션")); });
+  c.a.route("POST", "/api/v1/auth/login", [](const auto&) { return Response::error(409, "session_exists", QStringLiteral("이미 로그인돼 있다")); });
+  sm.reportConnectionLost(QStringLiteral("시험"));
+  ASSERT_TRUE(waitFor([&] { return sm.sessionEnded(); }, 15000));
+  std::optional<ApiError> out;
+  sm.unlockWithLogin(kPassword, [&](ApiError e) { out = e; });
+  ASSERT_TRUE(waitFor([&] { return out.has_value(); }, 15000));
+  EXPECT_EQ(out->code, "session_exists");
+  EXPECT_TRUE(sm.sessionEnded());  // 다시 잇기로 바꾸지 않는다
+  const auto probes = c.a.requests("GET", "/api/v1/me").size();
+  QTest::qWait(2500);
+  EXPECT_EQ(c.a.requests("GET", "/api/v1/me").size(), probes);  // 확인을 다시 켜지 않았다
+}
+
+// 세는 401(로그인 응답에서 Active 였던 노드) 하나와 503 하나가 같은 바퀴에 섞이면 세션 끝이 아니다(재리뷰 n1)
+TEST(Session, CountedUnauthorizedMixedWith503IsNotEnd) {
+  Cluster c;
+  FakeHttpServer x;
+  ASSERT_TRUE(x.listen());
+  x.route("GET", "/api/v1/me", [](const auto&) { return Response::error(503, "not_active", QStringLiteral("활성 아님")); });
+  // 로그인 응답이 B · X 를 모두 active 로 알린다(낡은 역할 정보)
+  c.a.route("POST", "/api/v1/auth/login", [&](const auto&) {
+    ++c.logins_a;
+    return Response::json(200, {{"token", "tok-A-1"}, {"user", {{"id", "u1"}, {"username", "admin"}}},
+                                {"cluster", {{"nodes", json::array({{{"id", "A"}, {"url", c.a.url().toString().toStdString()}, {"role", "standby"}},
+                                                                    {{"id", "B"}, {"url", c.b.url().toString().toStdString()}, {"role", "active"}},
+                                                                    {{"id", "X"}, {"url", x.url().toString().toStdString()}, {"role", "active"}}})}}}});
+  });
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  sm.setLocked(true);
+  c.b.route("GET", "/api/v1/me", [](const auto&) { return Response::error(401, "unauthorized", QStringLiteral("모르는 토큰")); });
+  c.a.close();
+  ASSERT_TRUE(waitFor([&] { return sm.state() == State::Reconnecting; }, 15000));
+  ASSERT_TRUE(waitFor([&] { return x.requests("GET", "/api/v1/me").size() >= 2; }, 30000));
+  EXPECT_FALSE(sm.sessionEnded());
+}
+
+// 세션 노드가 다시 답하면(5xx 라도) 단절로 보지 않는다 — 유예가 지나도 다른 노드의 401 을 세지 않는다(재리뷰 n2)
+TEST(Session, HomeAnswering5xxKeepsOtherUnauthorizedUncounted) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  sm.setLocked(true);
+  sm.setPromotionGraceMs(300);
+  c.b.route("GET", "/api/v1/me", [](const auto&) { return Response::error(401, "unauthorized", QStringLiteral("모르는 토큰")); });
+  bool home_down = true;
+  c.a.route("GET", "/api/v1/me", [&](const auto&) {
+    return home_down ? Response::error(503, "audit_full", QStringLiteral("감사 저장소가 가득 참")) : Response::json(200, {{"user", {{"id", "u1"}}}});
+  });
+  c.a.close();  // 먼저 끊겼다가(단절 시각이 켜짐)
+  ASSERT_TRUE(waitFor([&] { return sm.state() == State::Reconnecting; }, 15000));
+  // a 확인이 끊김으로 실패한 뒤(후보 차례상 b 를 확인했으면 a 는 이미 실패) 다시 켠다 — 단절 시각이 켜진 상태
+  ASSERT_TRUE(waitFor([&] { return !c.b.requests("GET", "/api/v1/me").isEmpty(); }, 20000));
+  QTest::qWait(400);  // 유예(300ms)가 지나게
+  ASSERT_TRUE(c.a.restart());  // 다시 닿지만 GET /me 가 503
+  const auto before = c.b.requests("GET", "/api/v1/me").size();
+  ASSERT_TRUE(waitFor([&] { return c.b.requests("GET", "/api/v1/me").size() >= before + 2; }, 30000));
+  EXPECT_FALSE(sm.sessionEnded());
+  home_down = false;
+  ASSERT_TRUE(waitFor([&] { return sm.state() == State::Online; }, 20000));
+}
+
+// 아무 노드에도 닿지 않으면(모두 끊김) 세션이 끝났다고 보지 않고 계속 확인한다
+TEST(Session, LockedFailoverKeepsProbingWhenNothingAnswers) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  sm.setLocked(true);
+  c.b.close();  // 먼저 — a 가 끊기는 순간 b 가 답하지 않게
+  c.a.close();
+  ASSERT_TRUE(waitFor([&] { return sm.state() == State::Reconnecting; }, 15000));
+  QTest::qWait(4000);  // 몇 바퀴(1 · 2초 백오프)
+  EXPECT_FALSE(sm.sessionEnded());
+  EXPECT_EQ(sm.state(), State::Reconnecting);
+}
+
+// 잠긴 동안의 확인(probe)에서 믿지 못한 노드는 장애 조치처럼 경고로 남는다 — 토큰 · 비밀번호는 가지 않는다
+TEST(Session, LockedProbeRecordsTrustFailures) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  sm.setLocked(true);
+  const QString b = TlsTrust::hostPort(QStringLiteral("127.0.0.1"), c.b.port());
+  TlsTrust::instance().trust(b, QString(QStringLiteral("00:")).repeated(31) + QStringLiteral("00"));
+  c.a.close();
+  ASSERT_TRUE(waitFor([&] { return !sm.trustFailures().isEmpty(); }, 20000));
+  EXPECT_EQ(sm.trustFailures()[0].host_port, b);
+  EXPECT_EQ(sm.trustFailures()[0].code, QStringLiteral("tls_mismatch"));
+  EXPECT_FALSE(sm.sessionEnded());  // 믿지 못한 노드의 답은 세션이 끝났다는 증거가 아니다
+  EXPECT_TRUE(c.b.requests().isEmpty());
+  TlsTrust::instance().reset();
+}
+
+// 잠긴 동안 세션이 끝나면(관리 세션의 유휴 종료 · 강제 로그아웃) 되살리지 않고, 풀 때 입력한 비밀번호로만 새로 로그인한다
+TEST(Session, LockedSessionEndWaitsForPassword) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  QSignalSpy failed(&sm, &SessionManager::loginFailed);
+  sm.setLocked(true);
+  c.dead_tokens << "Bearer tok-A-1";
+  c.a.route("GET", "/api/v1/ping", [&](const FakeHttpServer::Request& r) {
+    return c.dead_tokens.contains(r.header("Authorization")) ? Response::error(401, "unauthorized", QStringLiteral("끝난 세션"))
+                                                             : Response::json(200, {{"pong", true}});
+  });
+  const auto r = call(sm.rest(), "GET", "/api/v1/ping");  // 401 — 조용한 재로그인을 하지 않는다
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 401);
+  ASSERT_TRUE(waitFor([&] { return sm.sessionEnded(); }));
+  EXPECT_EQ(sm.state(), State::Reconnecting);
+  const auto probes = c.a.requests().size() + c.b.requests().size();
+  QTest::qWait(2500);
+  EXPECT_EQ(c.a.requests().size() + c.b.requests().size(), probes);  // 끝난 토큰을 되풀이해 보내지 않는다
+  EXPECT_EQ(c.logins_a + c.logins_b, 1);
+  EXPECT_EQ(failed.count(), 0);
+
+  // 틀린 비밀번호 — 잠긴 채 그대로
+  std::optional<ApiError> out;
+  sm.unlockWithLogin("틀림", [&](ApiError e) { out = e; });
+  ASSERT_TRUE(waitFor([&] { return out.has_value(); }, 15000));
+  EXPECT_EQ(out->http_status, 401);
+  EXPECT_EQ(sm.state(), State::Reconnecting);
+  EXPECT_TRUE(sm.sessionEnded());
+  EXPECT_TRUE(sm.isLocked());
+  EXPECT_EQ(failed.count(), 0);
+  // 맞는 비밀번호 — 새 세션
+  QSignalSpy restored(&sm, &SessionManager::sessionRestored);
+  out.reset();
+  sm.unlockWithLogin(kPassword, [&](ApiError e) { out = e; });
+  ASSERT_TRUE(waitFor([&] { return out.has_value(); }, 15000));
+  EXPECT_TRUE(out->code.isEmpty()) << out->code.toStdString();
+  EXPECT_EQ(sm.state(), State::Online);
+  EXPECT_FALSE(sm.sessionEnded());
+  EXPECT_FALSE(sm.isLocked());
+  EXPECT_EQ(restored.count(), 1);
+  EXPECT_EQ(c.logins_a, 2);
+  EXPECT_EQ(sm.rest()->token(), "tok-A-2");
+}
+
+// 잠금이 아니면 전과 같다 — 저장한 자격으로 다른 노드에 다시 로그인한다(위 FailoverToNodeBWithoutLoggingOut 과 같은 길)
+TEST(Session, UnlockedAgainFailsOverNormally) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  sm.setLocked(true);
+  sm.setLocked(false);
+  c.a.close();
+  ASSERT_TRUE(waitFor([&] { return sm.state() == State::Online && sm.activeUrl() == c.b.url(); }, 20000));
+  EXPECT_EQ(c.logins_b, 1);
+}
+
+// REST 423 · SSE session locked 는 "서버가 잠근 것 같다" 로 알린다
+TEST(Session, LockHintsFromRestAndSse) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  QSignalSpy hint(&sm, &SessionManager::lockHinted);
+  c.a.route("GET", "/api/v1/locked", [](const auto&) { return Response::error(423, "session_locked", QStringLiteral("세션이 잠겼다")); });
+  c.a.route("POST", "/api/v1/other", [](const auto&) { return Response::error(423, "account_locked", QStringLiteral("계정 잠김")); });
+  call(sm.rest(), "POST", "/api/v1/other", std::make_optional<json>(json::object()));
+  EXPECT_EQ(hint.count(), 0);
+  call(sm.rest(), "GET", "/api/v1/locked");
+  EXPECT_EQ(hint.count(), 1);
+  ASSERT_TRUE(waitFor([&] { return c.a.sseClientCount() == 1; }));
+  c.a.pushSse("session", {{"state", "unlocked"}});
+  c.a.pushSse("session", {{"state", "locked"}});
+  ASSERT_TRUE(waitFor([&] { return hint.count() == 2; }));
 }
 
 TEST(Session, NotActive503StartsFailover) {
@@ -471,7 +786,7 @@ TEST(Session, ForwardsSseEvents) {
 TEST(MediaEndpointTest, TicketFromServer) {
   Cluster c;
   c.a.route("GET", "/api/v1/cameras/", [](const FakeHttpServer::Request& r) {
-    return Response::json(200, {{"endpoints", json::array({{{"url", "tcp://127.0.0.1:7999"},
+    return Response::json(200, {{"endpoints", json::array({{{"url", "tls://127.0.0.1:7999"},
                                                              {"node_id", "A"},
                                                              {"from_us", r.query.queryItemValue("from").toLongLong()},
                                                              {"to_us", r.query.queryItemValue("to").toLongLong()}}})},

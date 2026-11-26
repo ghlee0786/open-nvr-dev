@@ -125,7 +125,7 @@ class ClusterService {
   // (다른 스레드가 먼저 더 큰 epoch 로 내려 보낸 뒤의 늦은 결정을 버린다). 바꿨으면 true.
   bool setState(State to, int64_t epoch, const std::string& reason, std::optional<State> expect = std::nullopt);
   void saveVote(const Vote& v);
-  void audit(const std::string& action, const std::string& result, const std::string& reason, nlohmann::json detail);
+  void audit(const std::string& action, const std::string& result, const std::string& reason, nlohmann::json detail, const std::string& username = {});
   bool switchover(std::string* error);
 
   db::Database& db_;

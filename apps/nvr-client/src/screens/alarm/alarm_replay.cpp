@@ -97,7 +97,9 @@ void AlarmReplay::start(const QString& camera, const QString& event_id, qint64 o
       if (next_us < 0 || next_us >= r->to_us_) r->frames_ > 0 ? r->loop(true) : r->setState(State::NoRecording);
     });
     connect(c, &media::MediaConnection::eos, r, [r](uint32_t) { r->frames_ > 0 ? r->loop(true) : r->setState(State::NoRecording); });
-    connect(c, &media::MediaConnection::serverError, r, [r](const QString& code, const QString& message, uint32_t) {
+    connect(c, &media::MediaConnection::serverError, r, [r, c](const QString& code, const QString& message, uint32_t id) {
+      // 세션 잠금 알림(R8.6) — 연결은 그대로고 풀리면 서버가 이어 보낸다
+      if (code == QLatin1String("session_locked") && id == 0 && c->isReady()) return;
       if (code == QLatin1String("forbidden") || code == QLatin1String("unauthorized") || code == QLatin1String("playback_limit"))
         return r->setState(State::NoPermission);
       if (code == QLatin1String("not_found")) return r->setState(State::NoRecording);

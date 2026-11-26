@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MSVC /analyze 규칙 집합(인증 기준 V9 · 34장 10.1.1) — scripts/sast.ps1 · CMakePresets.json 의 sast 프리셋이 쓴다.
+     Microsoft 권장 네이티브 규칙(NativeRecommendedRules)에, 행정안전부 「소프트웨어 개발보안 가이드」 C/C++ 항목과 SEI CERT 에
+     대응하는 경고를 경고로 고정해 둔다. 대응표는 docs/cert/secure-coding.md. 규칙을 바꾸면 그 표와 기준선을 함께 고친다. -->
+<RuleSet Name="Open NVR SAST" Description="Open NVR 시큐어 코딩 정적 분석(MSVC /analyze)" ToolsVersion="17.0">
+  <Include Path="nativerecommendedrules.ruleset" Action="Default" />
+  <Rules AnalyzerId="Microsoft.Analyzers.NativeCodeAnalysis" RuleNamespace="Microsoft.Rules.Native">
+    <!-- 초기화되지 않은 값 · 널 역참조(CWE-457 · CWE-476) -->
+    <Rule Id="C6001" Action="Warning" />
+    <Rule Id="C6011" Action="Warning" />
+    <Rule Id="C6387" Action="Warning" />
+    <Rule Id="C28182" Action="Warning" />
+    <!-- 버퍼 넘침 · 문자열 끝(CWE-119 · CWE-120 · CWE-170) -->
+    <Rule Id="C6029" Action="Warning" />
+    <Rule Id="C6053" Action="Warning" />
+    <Rule Id="C6054" Action="Warning" />
+    <Rule Id="C6200" Action="Warning" />
+    <Rule Id="C6201" Action="Warning" />
+    <Rule Id="C6385" Action="Warning" />
+    <Rule Id="C6386" Action="Warning" />
+    <!-- 정수 넘침 · 부호(CWE-190 · CWE-195) -->
+    <Rule Id="C6297" Action="Warning" />
+    <Rule Id="C26451" Action="Warning" />
+    <!-- 형식 문자열(CWE-134) -->
+    <Rule Id="C6067" Action="Warning" />
+    <Rule Id="C6273" Action="Warning" />
+    <!-- 자원 해제 · 짝이 맞지 않는 할당 해제(CWE-401 · CWE-762) -->
+    <Rule Id="C6280" Action="Warning" />
+    <Rule Id="C6283" Action="Warning" />
+    <Rule Id="C6308" Action="Warning" />
+    <Rule Id="C6335" Action="Warning" />
+    <!-- 반환값 무시(CWE-252) · 큰 스택 사용 -->
+    <Rule Id="C6031" Action="Warning" />
+    <Rule Id="C6262" Action="Warning" />
+  </Rules>
+</RuleSet>

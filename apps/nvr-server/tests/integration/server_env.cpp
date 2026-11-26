@@ -6,6 +6,7 @@
 
 #include <ctime>
 #include <fstream>
+#include <future>
 #include <sstream>
 #include <stdexcept>
 
@@ -127,8 +128,11 @@ ServerProcess::ServerProcess(fs::path dir, const json& extra)
               {"log", {{"dir", "data/logs"}, {"level", "info"}}},
               {"password_iterations", 1000},
               {"bootstrap_admin_password", kAdminPw},
+              {"bootstrap", {{"admin_username", kAdminUser}}},
               {"live_linger_s", 2}};
   cfg.update(testKeyStoreConfig());
+  // 시험 카메라(mediamtx · 가짜 ONVIF)는 루프백에 뜬다 — 카메라 검색 범위(R15)는 루프백을 늘 거부하므로 개발 판의 시험 설정으로 연다.
+  if (nvr::Edition::current().isDev()) cfg["onvif"] = {{"discovery", {{"allow_loopback", true}}}};
   cfg.update(extra);
   // 이중화 시험은 서로의 주소를 미리 알아야 하므로 포트를 extra 로 줄 수 있다.
   api_port_ = cfg["api_port"].get<uint16_t>();
@@ -152,7 +156,8 @@ void ServerProcess::start() {
     const auto& tc = testCert();
     std::vector<std::string> args = baseArgs();
     args.insert(args.end(), {"--import-cert", nvr::test::utf8Path(tc.cert), "--key", nvr::test::utf8Path(tc.key)});
-    nvr::test::Process imp(fs::path(NVR_SERVER_EXE), args, dir_ / "import-cert.out");
+    nvr::test::Process imp(fs::path(NVR_SERVER_EXE), args, dir_ / "import-cert.out",
+                           {{"NVR_TEST_ASSUME_LOCAL_ADMIN", "1"}});  // 로컬 관리 명령(개발 판만 따른다)
     const auto rc = imp.wait(120000);
     if (rc != 0) throw std::runtime_error("nvr-server --import-cert 실패:\n" + readAll(dir_ / "import-cert.out"));
   }
@@ -202,21 +207,40 @@ std::string ServerProcess::output() const { return readAll(dir_ / "server.out");
 
 // ---------------------------------------------------------------- MediaClient
 
-MediaClient::MediaClient(uint16_t port) : sock_(io_) {
-  sock_.connect({asio::ip::make_address("127.0.0.1"), port});
-  reader_ = std::thread([this] { loop(); });
+namespace {
+asio::ssl::context trustTestCert() {
+  asio::ssl::context c(asio::ssl::context::tls_client);
+  c.set_verify_mode(asio::ssl::verify_peer);
+  c.load_verify_file(nvr::test::utf8Path(testCert().cert));
+  return c;
+}
+}  // namespace
+
+MediaClient::MediaClient(uint16_t port) : ctx_(trustTestCert()), s_(io_, ctx_) {
+  s_.set_verify_callback(asio::ssl::host_name_verification("127.0.0.1"));
+  s_.next_layer().connect({asio::ip::make_address("127.0.0.1"), port});
+  s_.handshake(asio::ssl::stream_base::client);
+  read();
+  io_thread_ = std::thread([this] { io_.run(); });
 }
 
 MediaClient::~MediaClient() {
-  asio::error_code ec;
-  sock_.shutdown(asio::ip::tcp::socket::shutdown_both, ec);
-  sock_.close(ec);
-  if (reader_.joinable()) reader_.join();
+  asio::post(io_, [this] {
+    asio::error_code ec;
+    s_.next_layer().shutdown(asio::ip::tcp::socket::shutdown_both, ec);
+    s_.next_layer().close(ec);
+    work_.reset();
+  });
+  if (io_thread_.joinable()) io_thread_.join();
 }
 
 void MediaClient::send(proto::MsgType t, const json& j) {
-  auto b = j.is_null() ? proto::encode(t, 0, {}) : proto::encodeJson(t, 0, j);
-  asio::write(sock_, asio::buffer(b));
+  auto b = std::make_shared<std::vector<uint8_t>>(j.is_null() ? proto::encode(t, 0, {}) : proto::encodeJson(t, 0, j));
+  std::promise<asio::error_code> done;
+  asio::post(io_, [&] {
+    asio::async_write(s_, asio::buffer(*b), [b, &done](asio::error_code ec, size_t) { done.set_value(ec); });
+  });
+  if (auto ec = done.get_future().get()) throw asio::system_error(ec);
 }
 
 std::optional<proto::Message> MediaClient::next(const std::function<bool(const proto::Message&)>& pred,
@@ -254,22 +278,19 @@ std::string MediaClient::errorCode(uint32_t stream_id, std::chrono::milliseconds
   return m ? m->json().value("code", "") : "";
 }
 
-void MediaClient::loop() {
-  std::vector<uint8_t> buf(64 * 1024);
-  proto::Decoder dec;
-  for (;;) {
-    asio::error_code ec;
-    const size_t n = sock_.read_some(asio::buffer(buf), ec);
+void MediaClient::read() {
+  s_.async_read_some(asio::buffer(buf_), [this](asio::error_code ec, size_t n) {
     std::lock_guard lk(mu_);
     if (ec) {
       eof_ = true;
       cv_.notify_all();
       return;
     }
-    dec.feed(buf.data(), n);
-    while (auto m = dec.next()) q_.push_back(std::move(*m));
+    dec_.feed(buf_.data(), n);
+    while (auto m = dec_.next()) q_.push_back(std::move(*m));
     cv_.notify_all();
-  }
+    read();
+  });
 }
 
 std::optional<FrameInfo> frameOf(const proto::Message& m) {

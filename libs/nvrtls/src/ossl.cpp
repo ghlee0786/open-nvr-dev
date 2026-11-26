@@ -1,5 +1,15 @@
 #include "ossl.h"
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 #include <cstdio>
 #include <fstream>
 #include <iterator>
@@ -206,7 +216,26 @@ std::string readFile(const std::filesystem::path& path) {
   return std::string(std::istreambuf_iterator<char>(f), {});
 }
 
-void writeFileAtomic(const std::filesystem::path& path, std::string_view data) {
+namespace {
+
+// 파일(Linux 는 폴더도)을 디스크에 내린다.
+void syncToDisk(const std::filesystem::path& p) {
+#ifdef _WIN32
+  HANDLE h = ::CreateFileW(p.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+  const bool ok = h != INVALID_HANDLE_VALUE && ::FlushFileBuffers(h);
+  if (h != INVALID_HANDLE_VALUE) ::CloseHandle(h);
+#else
+  const int fd = ::open(p.c_str(), O_RDONLY);
+  const bool ok = fd >= 0 && ::fsync(fd) == 0;
+  if (fd >= 0) ::close(fd);
+#endif
+  if (!ok) throw std::runtime_error("nvrtls: 디스크에 쓰지 못했다: " + p.string());
+}
+
+}  // namespace
+
+void writeFileAtomic(const std::filesystem::path& path, std::string_view data,
+                     const std::function<void(WriteStep)>& step) {
   auto tmp = path;
   tmp += ".tmp";
   {
@@ -216,7 +245,16 @@ void writeFileAtomic(const std::filesystem::path& path, std::string_view data) {
     f.flush();
     if (!f) throw std::runtime_error("nvrtls: 파일 쓰기 실패: " + tmp.string());
   }
+  syncToDisk(tmp);
+  if (step) step(WriteStep::TempDurable);
+#ifdef _WIN32
+  if (!::MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    throw std::runtime_error("nvrtls: 파일 이름을 바꾸지 못했다: " + path.string());
+#else
   std::filesystem::rename(tmp, path);
+  syncToDisk(path.parent_path().empty() ? std::filesystem::path(".") : path.parent_path());
+#endif
+  if (step) step(WriteStep::Renamed);
 }
 
 }  // namespace nvr::tls::detail

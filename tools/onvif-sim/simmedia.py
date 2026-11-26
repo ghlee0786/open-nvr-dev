@@ -57,6 +57,18 @@ PORT_KEYS = {"control_port": "sim_control", "rtsp_port": "sim_rtsp", "rtp_port":
              "mediamtx_api_port": "sim_mediamtx_api", "discovery_port": "sim_discovery"}
 
 
+RTSPS_OFFSET = 16
+
+
+def tls_files(cfg):
+    """config "tls": {"cert", "key"} → 절대 경로 dict. 없으면 None. 상대 경로는 config 파일 기준."""
+    t = cfg.get("tls")
+    if not t:
+        return None
+    here = Path(cfg.get("_path", ".")).parent
+    return {k: str((here / t[k]).resolve()) for k in ("cert", "key")}
+
+
 def apply_port_base(cfg, base):
     """config 의 포트 값(기준 포트에서의 오프셋)을 base 를 더한 실제 포트로 바꾼다(cfg 를 그대로 고친다)."""
     def port(off, what):
@@ -69,6 +81,8 @@ def apply_port_base(cfg, base):
 
     for key, name in PORT_KEYS.items():
         cfg[key] = port(cfg.get(key, portslot.OFFSETS[name]), key)
+    if cfg.get("tls"):  # RTSPS 포트(V10) — 이름 붙은 오프셋 표(계약 2)에 없는 빈 자리 16 을 기본으로 쓴다
+        cfg["rtsps_port"] = port(cfg.get("rtsps_port", RTSPS_OFFSET), "rtsps_port")
     for k, cam in enumerate(cfg["cameras"], 1):
         cam["port"] = port(cam.get("port", portslot.OFFSETS["camera"] + k), f"{cam['id']} port")
     if cfg["rtp_port"] % 2:  # mediamtx 는 RTP 짝수 · RTCP 는 그다음 포트만 받는다
@@ -266,7 +280,17 @@ def mediamtx_config(cfg, cameras, pub_user, pub_pass, api_port):
     lines += [
         "api: true", f"apiAddress: 127.0.0.1:{api_port}",
         "metrics: false", "pprof: false", "playback: false",
-        "rtsp: true", "rtspTransports: [tcp, udp]", 'rtspEncryption: "no"',
+        "rtsp: true",
+    ]
+    tls = tls_files(cfg)
+    if tls:
+        # RTSPS(V10): 평문 RTSP 와 함께 연다("optional"). RTSPS 의 RTP 는 interleaved 만 — SRTP UDP 포트를 열지 않게
+        # 전송을 TCP 로만 둔다.
+        lines += ["rtspTransports: [tcp]", 'rtspEncryption: "optional"', f"rtspsAddress: {host}:{cfg['rtsps_port']}",
+                  f"rtspServerKey: {q(tls['key'])}", f"rtspServerCert: {q(tls['cert'])}"]
+    else:
+        lines += ["rtspTransports: [tcp, udp]", 'rtspEncryption: "no"']
+    lines += [
         f"rtspAddress: {host}:{cfg['rtsp_port']}",
         f"rtpAddress: {host}:{cfg['rtp_port']}", f"rtcpAddress: {host}:{cfg['rtp_port'] + 1}",
         # 실제 카메라처럼 Digest 만 받는다(평문 Basic 을 받지 않음)

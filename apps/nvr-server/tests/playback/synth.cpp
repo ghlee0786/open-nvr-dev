@@ -5,6 +5,8 @@
 #include <stdexcept>
 #include <vector>
 
+#include <kcrypto/aead_context.hpp>
+
 #include "nvrcore/time.h"
 #include "nvrcore/uuid.h"
 #include "nvrstore/block.h"
@@ -75,7 +77,15 @@ SynthRecording SynthStore::write(const std::string& camera_id, int64_t start_us,
   dk->suite = static_cast<kc_suite>(key.suite);
   dk->day = static_cast<uint32_t>(std::stoul(day));
   dk->dek = std::move(key.dek);
-  auto owned = store::BlockWriter::create(path, hdr, dk, store::FsyncPolicy::None);
+  std::unique_ptr<store::BlockWriter> owned;
+  if (legacy_) {
+    kcrypto::AeadContext ctx(dk->suite, dk->dek.data());  // 생성자 안에서만 쓰인다(파일 키를 유도한 뒤 놓는다)
+    hdr.cipher_suite = static_cast<uint16_t>(dk->suite);
+#pragma warning(suppress : 4996)
+    owned = std::make_unique<store::BlockWriter>(path, hdr, &ctx, store::FsyncPolicy::None);
+  } else {
+    owned = store::BlockWriter::create(path, hdr, dk, store::FsyncPolicy::None);
+  }
   auto& writer = *owned;
 
   SynthRecording out;

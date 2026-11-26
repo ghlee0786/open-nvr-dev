@@ -439,9 +439,9 @@ TEST_F(ClusterPageTest, WithoutClusterManageIsReadOnly) {
   }
   EXPECT_TRUE(find<QLabel>(p.get(), QStringLiteral("S14-ro"))->isVisible());
   EXPECT_EQ(p->askSwitchover(), nullptr);
-  // 이 PC 연결: 노드 목록 · 평문(가짜 서버) · 재개 자격
+  // 이 PC 연결: 노드 목록 · TLS · 재개 자격
   EXPECT_EQ(text(p.get(), QStringLiteral("S14-08-order")), QStringLiteral("A"));
-  EXPECT_TRUE(text(p.get(), QStringLiteral("S14-08-node")).endsWith(QStringLiteral("평문(개발)")));
+  EXPECT_TRUE(text(p.get(), QStringLiteral("S14-08-node")).endsWith(QStringLiteral("· TLS")));
   EXPECT_EQ(text(p.get(), QStringLiteral("S14-08-resume")), QStringLiteral("✓ 유효 · 메모리에만"));
 }
 

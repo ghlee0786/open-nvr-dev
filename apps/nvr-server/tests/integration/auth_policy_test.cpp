@@ -15,7 +15,7 @@ TEST(AuthPolicy, TerminalsSeparationSessionsAndForcedChange) {
   ASSERT_NO_THROW(srv.start());
   const uint16_t port = srv.apiPort();
   json resp;
-  const std::string admin = srv.login("admin", kAdminPw, &resp);
+  const std::string admin = srv.login(kAdminUser, kAdminPw, &resp);
   ASSERT_FALSE(admin.empty()) << resp.dump() << srv.output();
   EXPECT_EQ(resp["session"]["kind"], "mgmt");
 

@@ -92,6 +92,9 @@ TEST(Dto, CameraDefaultsMissingNullAndUnknownKeys) {
   EXPECT_FALSE(c.max_sessions.has_value());
   EXPECT_FALSE(c.allow_basic_auth);
   EXPECT_EQ(c.identity_state, "ok");
+  // 카메라 구간 TLS(V10): 기본 tofu · 지문 없음
+  EXPECT_EQ(c.tls_trust, "tofu");
+  EXPECT_TRUE(c.tls_fingerprint.empty());
 }
 
 // 카메라 보안 필드는 오가고, 녹화 설정의 옛 record_audio 는 읽지도 쓰지도 않는다(R6 · R8.10).
@@ -200,5 +203,5 @@ TEST(Dto, ErrorJsonDetailsAndCodeTable) {
     EXPECT_TRUE(dto::isErrorCode(c)) << c;
   for (const char* c : {"", "forbidden_range", "mask_not_supported", "unsupported_format", "Bad_Request"})
     EXPECT_FALSE(dto::isErrorCode(c)) << c;
-  EXPECT_EQ(std::size(dto::kErrorCodes), 44u);  // 오류 코드 표의 이름 수
+  EXPECT_EQ(std::size(dto::kErrorCodes), 48u);  // 오류 코드 표의 이름 수
 }

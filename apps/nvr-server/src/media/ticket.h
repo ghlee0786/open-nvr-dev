@@ -1,8 +1,10 @@
 #pragma once
 // 미디어 티켓(PRD R19.5 · R19.9):
-//   base64url(JSON{u, cam, ops, from, to, exp}) + "." + base64url(HMAC-SHA256(ticket_key, 앞부분))
+//   base64url(JSON{u, sid, cam, ops, from, to, exp, rv}) + "." + base64url(HMAC-SHA256(ticket_key, 앞부분))
+// rv 는 발급 때의 perm_epoch(R8.8) — 받는 쪽은 지금 perm_epoch 와 다르면 티켓을 믿지 않고 지금 권한으로 다시 판정한다(결정 Q · PRD R19.5).
 // ops 는 카메라 권한 비트(R8.2, LIVE=1 · PLAYBACK=2), from · to · exp 는 UTC 마이크로초이다.
-// 녹화 · 중계 노드는 서명과 만료만 확인하고 관리 서버에 묻지 않는다. HMAC 은 kcrypto C API 로만 계산한다.
+// sid 는 티켓을 받은 세션 id 다 — 세션 저장소가 있는 노드는 HELLO 에서 그 세션의 잠금 · 종료를 본다(R13.1). sid 가 없는 옛
+// 형식은 받지 않는다. 녹화 · 중계 노드는 서명과 만료만 확인하고 관리 서버에 묻지 않는다. HMAC 은 kcrypto C API 로만 계산한다.
 #include <cstdint>
 #include <mutex>
 #include <optional>
@@ -24,10 +26,12 @@ struct MediaTicket {
   uint32_t ops = 0;
   int64_t from_us = 0, to_us = 0;
   int64_t exp_us = 0;
+  std::string session;  // sid
+  int64_t rv = -1;      // 발급 때 perm_epoch. 없으면(-1, 옛 형식) 늘 지금 권한으로 다시 판정한다
 };
 
 std::string issueTicket(const MediaTicket& t, std::span<const uint8_t> key);
-// 서명이 틀리거나 형식이 틀리면 error="bad_signature"|"malformed", 만료면 "expired" 를 두고 nullopt.
+// 서명이 틀리거나 형식이 틀리면 error="bad_signature"|"malformed", sid 가 없으면 "no_session", 만료면 "expired" 를 두고 nullopt.
 std::optional<MediaTicket> verifyTicket(std::string_view ticket, std::span<const uint8_t> key, int64_t now_us,
                                         std::string* error = nullptr);
 
