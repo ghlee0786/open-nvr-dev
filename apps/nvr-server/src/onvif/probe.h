@@ -46,6 +46,16 @@ using ProgressFn = std::function<void(const nlohmann::json& progress)>;
 // "identity_mismatch" · "uri_rejected" 는 cameras 열이 아니다 — 저장하는 쪽이 뺀다.
 nlohmann::json probeDevice(const ProbeTarget& target, const ProgressFn& progress = {});
 
+// 카메라 시각을 NTP 로(S9-04 권고 적용, POST /discovery/ntp): SetNTP(DHCP 끔 · 수동 서버 하나, ipv4 면 IPv4 아니면 DNS) →
+// SetSystemDateAndTime(DateTimeType=NTP — DaylightSavings · TimeZone 은 카메라 값 그대로) → 시각을 다시 잰다.
+// error: 빈 문자열(성공) · "auth"(카메라가 계정을 거부) · "rejected"(그 밖의 거부 · 미지원) · "unreachable"(연결 실패).
+struct NtpResult {
+  std::string error;
+  int64_t offset_ms = 0;       // 바꾼 뒤 잰 카메라 시각 − 서버 시각(못 재면 0)
+  std::string date_time_type;  // 바꾼 뒤 카메라가 알린 방식(못 읽으면 "NTP")
+};
+NtpResult setCameraNtp(const ProbeTarget& target, const std::string& ntp_server, bool ipv4);
+
 // {녹화 토큰, 라이브 토큰}. 녹화 = 해상도(가로×세로) 최대 · 같으면 h265 > h264 · 그다음 fps 높은 것, 라이브 = 너비 ≤ 1280 중
 // fps 가 kMinLiveFps 이상(모르면 이상으로 본다)인 것을 먼저, 그 안에서 같은 기준 최대 · 너비 ≤ 1280 이 없으면 녹화와 같은 것.
 // 프로파일이 없으면 둘 다 "".

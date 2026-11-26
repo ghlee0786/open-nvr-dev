@@ -94,6 +94,7 @@ class Prober {
   std::vector<ProfileInfo> profiles_;
   bool media2_ = false;
   std::string record_token_, video_source_;
+  std::string date_time_type_;
 };
 
 void Prober::stepTime() {
@@ -105,6 +106,7 @@ void Prober::stepTime() {
   if (cam) offset = (*cam - nvr::nowUs()) / 1000;
   soap_.setTimeOffsetMs(offset);
   out_["time_offset_ms"] = offset;
+  if (r.ok) date_time_type_ = parseDateTimeSettings(r.body).type;
   if (cam)
     mark(1, "ok");
   else
@@ -145,6 +147,7 @@ bool Prober::stepDevice() {
   out_["mac"] = mac;
   if (auto s = call(t_.device_url, "<tds:GetScopes/>"); s.ok) scopes_ = parseScopes(s.body);
   dev["scopes"] = scopes_;
+  if (!date_time_type_.empty()) dev["date_time_type"] = date_time_type_;  // NTP · Manual(S9-04 시각 권고)
   caps_["device"] = dev;
   mark(2, "ok");
   return true;
@@ -436,6 +439,40 @@ json Prober::run() {
 }  // namespace
 
 json probeDevice(const ProbeTarget& target, const ProgressFn& progress) { return Prober(target, progress).run(); }
+
+NtpResult setCameraNtp(const ProbeTarget& t, const std::string& ntp_server, bool ipv4) {
+  SoapClient soap(t.username, t.password);
+  soap.setSecurity(t.security);
+  NtpResult out;
+  // 인증 없이 시각을 재어 WS-Security Created 를 맞추고, 바꾸지 않을 DaylightSavings · TimeZone 을 읽는다.
+  auto measure = [&](DateTimeSettings* settings) -> std::optional<int64_t> {
+    auto r = soap.call(t.device_url, "<tds:GetSystemDateAndTime/>", false);
+    auto cam = r.ok ? parseSystemDateAndTime(r.body) : std::nullopt;
+    if (!cam) return std::nullopt;
+    if (settings) *settings = parseDateTimeSettings(r.body);
+    return (*cam - nvr::nowUs()) / 1000;
+  };
+  DateTimeSettings now;
+  if (auto offset = measure(&now)) soap.setTimeOffsetMs(*offset);
+  const std::string manual = ipv4 ? "<tt:Type>IPv4</tt:Type><tt:IPv4Address>" + esc(ntp_server) + "</tt:IPv4Address>"
+                                  : "<tt:Type>DNS</tt:Type><tt:DNSname>" + esc(ntp_server) + "</tt:DNSname>";
+  const std::string tz = now.tz.empty() ? "" : "<tds:TimeZone><tt:TZ>" + esc(now.tz) + "</tt:TZ></tds:TimeZone>";
+  const std::string calls[] = {
+      "<tds:SetNTP><tds:FromDHCP>false</tds:FromDHCP><tds:NTPManual>" + manual + "</tds:NTPManual></tds:SetNTP>",
+      std::string("<tds:SetSystemDateAndTime><tds:DateTimeType>NTP</tds:DateTimeType><tds:DaylightSavings>") +
+          (now.daylight_savings ? "true" : "false") + "</tds:DaylightSavings>" + tz + "</tds:SetSystemDateAndTime>"};
+  for (const auto& body : calls) {
+    auto r = soap.call(t.device_url, body);
+    if (r.ok) continue;
+    const bool auth = r.http_status == 401 || (r.fault && r.fault->subcode.find("NotAuthorized") != std::string::npos);
+    out.error = r.http_status == 0 ? "unreachable" : auth ? "auth" : "rejected";
+    return out;
+  }
+  DateTimeSettings after;
+  out.offset_ms = measure(&after).value_or(0);
+  out.date_time_type = after.type.empty() ? "NTP" : after.type;
+  return out;
+}
 
 std::pair<std::string, std::string> selectProfiles(const std::vector<nvr::dto::MediaProfile>& profiles) {
   auto key = [](const nvr::dto::MediaProfile& p) {
