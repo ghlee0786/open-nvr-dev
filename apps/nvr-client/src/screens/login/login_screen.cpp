@@ -649,7 +649,7 @@ void LoginScreen::refreshState() {
                      static_cast<QWidget*>(confirm_), static_cast<QWidget*>(change_cancel_)})
     w->setEnabled(idle);
   // 잠긴 동안에는 서버가 비밀번호를 맞춰 보지도 않으므로 비밀번호 칸 · 로그인 버튼을 끈다(풀리는 시각을 모르면 막지 않는다)
-  const bool locked = failure_.kind == LoginFailure::Kind::Locked && failure_.locked_until_us > 0;
+  const bool locked = (failure_.kind == LoginFailure::Kind::Locked && failure_.locked_until_us > 0) || startup_blocked_;
   password_->setEnabled(idle && !locked);
   submit_->setEnabled(idle && !locked);
   submit_->setToolTip(locked ? QStringLiteral("계정이 잠겨 있습니다 — 풀리는 시각이 지나면 켜집니다") : QString());
@@ -698,6 +698,15 @@ QString LoginScreen::user() const { return user_->text().trimmed(); }
 
 QString LoginScreen::password() const { return password_->text(); }
 
+void LoginScreen::setStartupNotice(const QString& text, bool blocking) {
+  startup_blocked_ = blocking;
+  LoginFailure f;
+  f.kind = LoginFailure::Kind::Other;
+  f.message = text;
+  setFailure(text.isEmpty() ? LoginFailure{} : f);
+  submit_->setToolTip(blocking ? QStringLiteral("시동 자체시험에 실패해 로그인할 수 없습니다") : QString());
+}
+
 void LoginScreen::setClock(std::function<qint64()> now_us) {
   now_us_ = std::move(now_us);
   refreshFailure();
@@ -709,7 +718,7 @@ void LoginScreen::setFailure(const LoginFailure& failure) {
 }
 
 void LoginScreen::submitSignIn() {
-  if (!submit_->isEnabled()) return;
+  if (!submit_->isEnabled() || startup_blocked_) return;
   if (servers().isEmpty() || user().isEmpty()) {
     LoginFailure f;
     f.kind = LoginFailure::Kind::Other;

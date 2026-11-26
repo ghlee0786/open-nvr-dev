@@ -50,6 +50,8 @@ class LoginScreen : public QWidget {
   void setUser(const QString& user);
   QString user() const;
   QString password() const;
+  // 시동 자체시험 결과(R21.7) — 문구를 로그인 단계 위에 보이고, blocking 이면 로그인을 막는다(서버로 로그인하지 않는다)
+  void setStartupNotice(const QString& text, bool blocking);
   void setFailure(const LoginFailure& failure);
   LoginFailure failure() const { return failure_; }
   // 시각을 바꾼다(시험). 기본은 지금 시각.
@@ -122,6 +124,7 @@ class LoginScreen : public QWidget {
   QPushButton* submit_ = nullptr;
   QTimer* countdown_;
   LoginFailure failure_;
+  bool startup_blocked_ = false;
   // 잠금
   QWidget* lock_ = nullptr;
   QLabel* lock_user_ = nullptr;
