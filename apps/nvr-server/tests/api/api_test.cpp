@@ -537,6 +537,8 @@ TEST_F(ApiTest, MapsPutKeepsConesOfCamerasTheCallerCannotSee) {
   ASSERT_EQ(left.size(), 1u) << left.dump();
   EXPECT_EQ(left[0]["camera"], cam_d);
   EXPECT_EQ(left[0]["dir_deg"], 20);
+}
+
 // PRD R12.2 · R15 · S19 첫 장 — 이벤트 규칙 저장(CRUD). 모양은 클라이언트 ruleToJson 과 같다. 권한 event.rule.manage,
 // 값 검사 400(저장하지 않음) · 없는 규칙 404 · 감사 event_rule.create · update · delete. 실행(평가 · 동작)은 둘째 장.
 TEST_F(ApiTest, EventRulesCrudWithValidationAndAudit) {
