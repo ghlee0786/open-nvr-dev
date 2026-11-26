@@ -198,6 +198,32 @@ TEST_F(MediaSessionGuardTest, OperationLockKeepsLiveAndRefusesPlayback) {
 }
 
 // 잠그기 전에 받은 티켓은 잠근 뒤 HELLO 에서 막히고, 풀면 그 티켓으로 붙는다.
+// 결정 N(R8.6 관제 유지): 조작 잠금 중에도 새 연결의 HELLO 와 라이브 OPEN 은 받고, 재생 OPEN 은 거부한다.
+TEST_F(MediaSessionGuardTest, OperationLockedSessionOpensNewLiveButNotPlayback) {
+  auto pol = auth_->policy();
+  pol.lock_mode = "operation";
+  auth_->setPolicy(pol);
+  ASSERT_TRUE(auth_->lock(watcher_));
+  Client c(server_->port());
+  ASSERT_TRUE(c.hello(watcher_));
+  openLive(c, 1);
+  c.send(proto::MsgType::OpenPlayback, {{"stream_id", 3}, {"cameras", {kCamA}}, {"start_us", nvr::nowUs()}});
+  auto pb = errorFor(c, 3);
+  ASSERT_TRUE(pb);
+  EXPECT_EQ(pb->json()["code"], "session_locked");
+  EXPECT_FALSE(c.waitClosed(0ms));
+}
+
+// 결정 N: 조작 잠금 중 받은 라이브 티켓으로는 붙는다(재생 티켓은 아래 시험처럼 닫힌다).
+TEST_F(MediaTicketGuardTest, LiveTicketTakenDuringOperationLockConnects) {
+  setLockMode("operation");
+  ASSERT_TRUE(auth_->lock(watcher_));
+  const auto live = ticketFor(watcher_, "live");
+  Client c(server_->port());
+  EXPECT_TRUE(ticketHello(c, live).is_null());
+  openLive(c, 1);
+}
+
 TEST_F(MediaTicketGuardTest, TicketIssuedBeforeLockIsRefusedWhileLocked) {
   const auto live = ticketFor(watcher_, "live");
   ASSERT_TRUE(auth_->lock(watcher_));

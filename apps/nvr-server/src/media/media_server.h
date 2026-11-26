@@ -13,7 +13,8 @@
 //   권한 회수 · 주기 재검증(R8.8 · R13.6)은 media/revocation.h — 연결 · 스트림을 색인에 올리고 회수 명령을 받는다.
 //   세션 상태 가드(R8.5 · R8.6): 잠긴 세션 · 비밀번호 변경 대기 · 금지 이름 변경 대기 토큰의 HELLO 는 ERROR{session_locked ·
 //   password_change_required · rename_required, fatal:true} 로 닫는다. 열린 연결의 세션이 잠기면 ERROR{session_locked}
-//   뒤 FRAME 을 멈추고(조작 잠금은 열린 라이브만 유지 · 재생 OPEN · CONTROL 거부) 풀리면 다시 보낸다.
+//   뒤 FRAME 을 멈추고(조작 잠금은 라이브 유지 · 재생 OPEN · CONTROL 거부) 풀리면 다시 보낸다. 조작 잠금 세션의 새 HELLO 는
+//   라이브를 위해 받는다(재생 전용 티켓은 session_locked 로 닫는다, 결정 N).
 #include <cstdint>
 #include <functional>
 #include <memory>

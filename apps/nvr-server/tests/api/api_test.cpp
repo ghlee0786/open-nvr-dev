@@ -802,3 +802,20 @@ TEST(ApiServerTls, LimitsConcurrentConnectionsPerIp) {
 }
 
 }  // namespace
+
+// 결정 N(R8.6): 조작 잠금(관제석)은 라이브 관제를 유지한다 — 그리드의 라이브 묶음 발급(POST /media-endpoints {mode:"live"})은
+// 받고, 재생 묶음 · 다른 쓰기는 423 으로 막는다.
+TEST_F(ApiTest, OperationLockAllowsLiveMediaEndpointsOnly) {
+  auto pol = auth_->policy();
+  pol.lock_mode = "operation";
+  auth_->setPolicy(pol);
+  auto monitor = userWithRoles("monitor2", {"role-monitor"});
+  ASSERT_FALSE(monitor.empty());
+  ASSERT_EQ(call("POST", "/api/v1/auth/lock", monitor).status, 200);
+  EXPECT_NE(call("POST", "/api/v1/media-endpoints", monitor, {{"mode", "live"}, {"cameras", json::array()}}).status, 423);
+  auto pb = call("POST", "/api/v1/media-endpoints", monitor,
+                 {{"mode", "playback"}, {"cameras", json::array()}, {"from_us", 0}, {"to_us", 1}});
+  EXPECT_EQ(pb.status, 423);
+  EXPECT_EQ(pb.code(), "session_locked");
+  EXPECT_EQ(call("POST", "/api/v1/media-endpoints", monitor, json::object()).status, 423);
+}
