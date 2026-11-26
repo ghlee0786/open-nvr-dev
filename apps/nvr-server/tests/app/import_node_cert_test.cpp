@@ -137,9 +137,11 @@ TEST_F(ImportNodeCertTest, SuccessAndFailureAreAuditedWithFingerprintsOnly) {
   EXPECT_EQ(failed, 2);
 }
 
-// REST 서버 인증서 넣기(--import-cert · --gen-cert)는 그대로다(이 명령들의 권한 · 감사는 따로 정한다).
+// REST 서버 인증서 넣기(--gen-cert)는 노드 인증서 감사(tls.import kind node)를 남기지 않는다. 권한 · 감사는 E1(배정 6 N6)의
+// 틀 그대로 — 로컬 관리자만, 감사 tls.self_signed kind server(카드 H 재기반 때 이 시험을 E1 계약에 맞춤).
 TEST_F(ImportNodeCertTest, ServerCertificateCommandIsUnchanged) {
-  assumeAdmin("");
+  if (!nvr::Edition::current().isDev()) GTEST_SKIP() << "NVR_TEST_ASSUME_LOCAL_ADMIN 은 개발 판만 따른다";
+  assumeAdmin("1");
   EXPECT_EQ(app::runCertCommand(cfg_, app::CertCommand{}), 0);
-  EXPECT_TRUE(audits().empty());
+  EXPECT_TRUE(audits().empty());  // tls.import 행 없음
 }
