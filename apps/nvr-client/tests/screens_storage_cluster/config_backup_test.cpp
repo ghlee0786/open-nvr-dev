@@ -1,7 +1,10 @@
 // V7a · PRD R21.8 설정 백업 — 비밀번호 두 번 · 받은 파일을 고른 곳에만(취소면 쓰지 않음) · 보낸 뒤 비밀번호 지움 · 서버 오류 까닭 ·
 // 설치(system.config 일 때만 설정 목록, 로그아웃하면 빠짐).
+#include <QCoreApplication>
 #include <QFile>
 #include <QLabel>
+#include <QPointer>
+#include <QTest>
 #include <QLineEdit>
 #include <QPushButton>
 #include <gtest/gtest.h>
@@ -111,6 +114,26 @@ TEST_F(ConfigBackupTest, BackupWritesChosenFileOnly) {
   ASSERT_TRUE(waitFor([&] { return child<QLabel>(&p, "CB-status")->text().contains(QStringLiteral("규칙에 맞지 않는다")); }));
   EXPECT_TRUE(suggested.isEmpty());
   EXPECT_EQ(child<QLabel>(&p, "CB-status")->textFormat(), Qt::PlainText);
+}
+
+// 리뷰 4cf9 MINOR ①: 저장 대화 상자가 떠 있는 동안 로그아웃으로 페이지가 지워져도(설정 목록에서 빠짐 · deleteLater)
+// 대화 상자에서 돌아온 뒤 충돌하지 않고 파일도 쓰지 않는다
+TEST_F(ConfigBackupTest, PageDeletedDuringSaveDialogWritesNothing) {
+  QPointer<ConfigBackupPage> guard;
+  ConfigBackupPage::Deps d = deps();
+  d.save_path = [&](const QString&) {
+    guard->deleteLater();  // 대화 상자 안에서 로그아웃 → removeSettingsPage 를 흉내
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    return save_to;
+  };
+  auto* page = new ConfigBackupPage(std::move(d));
+  guard = page;
+  child<QLineEdit>(page, "CB-password")->setText(QStringLiteral("Backup#Pass12"));
+  child<QLineEdit>(page, "CB-password2")->setText(QStringLiteral("Backup#Pass12"));
+  child<QPushButton>(page, "CB-backup")->click();
+  ASSERT_TRUE(waitFor([&] { return guard.isNull(); }));
+  QTest::qWait(100);
+  EXPECT_FALSE(QFile::exists(save_to));
 }
 
 // 설치: system.config 가 있는 사용자만 설정 목록 「설정 백업」이 생기고, 로그아웃하면 빠진다(V6 · V8 와 같은 함정)

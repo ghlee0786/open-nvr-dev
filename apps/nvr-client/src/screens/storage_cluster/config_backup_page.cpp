@@ -91,6 +91,8 @@ void ConfigBackupPage::backup() {
             : QFileDialog::getSaveFileName(self, QStringLiteral("설정 백업 저장"),
                                            QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + QLatin1Char('/') + suggested,
                                            QStringLiteral("설정 백업 (*.ncb)"));
+    // 대화 상자의 중첩 이벤트 고리 안에서 로그아웃(설정 목록에서 빠져 deleteLater)이 처리됐을 수 있다 — 페이지가 없으면 쓰지 않는다
+    if (!self) return;
     if (path.isEmpty()) {
       self->status_->setText(QStringLiteral("저장을 취소했습니다 — 파일을 쓰지 않았습니다"));
       return;
