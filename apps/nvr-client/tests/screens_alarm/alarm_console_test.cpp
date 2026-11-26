@@ -81,7 +81,8 @@ class AlarmConsoleTest : public ::testing::Test {
     });
     http_.route("GET", "/api/v1/alarms", [this](const FakeHttpServer::Request& req) {
       if (alarms_status_ != 200) return Response::error(alarms_status_, QStringLiteral("x"), QStringLiteral("알람 목록 실패"));
-      if (req.query.hasQueryItem(QStringLiteral("state"))) return Response::json(200, {{"items", closed_}});
+      // 서버(6526)처럼 state 로 거른다 — 큐는 열린 상태들, 오늘 처리 수는 닫힌 상태들
+      if (req.query.queryItemValue(QStringLiteral("state")).contains(QStringLiteral("resolved"))) return Response::json(200, {{"items", closed_}});
       return Response::json(200, {{"items", alarms_}});
     });
     http_.route(
@@ -155,6 +156,13 @@ class AlarmConsoleTest : public ::testing::Test {
   static SState state(QWidget* root, const QString& name) { return find<ui::kit::ScreenState>(root, name)->state(); }
   static QString saveState(QWidget* root) { return find<QLabel>(root, QStringLiteral("S16-04-status"))->property("saveState").toString(); }
   QList<FakeHttpServer::Request> posts(const QString& path) const { return http_.requests("POST", path); }
+  // 큐 읽기(GET /api/v1/alarms?state=open,…) 횟수 — 오늘 처리 수 읽기(state=resolved,…)는 세지 않는다
+  int queueReads() const {
+    int n = 0;
+    for (const auto& r : http_.requests("GET", QStringLiteral("/api/v1/alarms")))
+      if (!r.query.queryItemValue(QStringLiteral("state")).contains(QStringLiteral("resolved"))) ++n;
+    return n;
+  }
 
   // 지금 연결된 모니터 셋(시리얼 SN1 · SN2 · SN3) — S3-05 알람 모니터 지정을 찾는 데 쓴다
   static std::vector<monitors::ScreenRef> threeScreens() {
@@ -676,6 +684,65 @@ TEST_F(AlarmConsoleTest, SaveFailureKeepsMemoRetryAndDiscard) {
   EXPECT_FALSE(find(c.get(), QStringLiteral("S16-04-fail"))->isVisible());
   EXPECT_TRUE(memo->toPlainText().isEmpty());
   EXPECT_EQ(c->queue().size(), 4);
+}
+
+// S16 클라이언트 맞춤(서버 6526): 큐는 열린 알람만 받는다(닫힌 이력 전체를 받지 않게)
+TEST_F(AlarmConsoleTest, QueueAsksOpenStatesOnly) {
+  auto c = ready();
+  const auto gets = http_.requests("GET", QStringLiteral("/api/v1/alarms"));
+  ASSERT_FALSE(gets.isEmpty());
+  EXPECT_EQ(gets.first().query.queryItemValue(QStringLiteral("state")), QStringLiteral("open,claimed,escalated"));
+}
+
+// S16 클라이언트 맞춤: 큐를 읽은 뒤의 처리 404(그새 없어짐 · 권한 잃음) · 409(다른 사람 담당 · 닫힘 · 그새 바뀜)는
+// 다시 보내도 같다 — 서버 준비 중 · 다시 시도 띠가 아니라 사유를 알리고 큐를 다시 읽는다
+TEST_F(AlarmConsoleTest, ActionNotFoundOrConflictReloadsWithoutRetry) {
+  auto c = ready();
+  auto* memo = find<QPlainTextEdit>(c.get(), QStringLiteral("S16-04-memo"));
+  auto closeWith = [&](const Response& resp) {
+    http_.route("POST", "/api/v1/alarms/a1/resolve", [resp](const auto&) { return resp; });
+    claim(c.get(), QStringLiteral("a1"));
+    memo->setPlainText(QStringLiteral("현장 확인"));
+    const int reads = queueReads();
+    c->closeToast();
+    EXPECT_TRUE(c->closeSelected(AlarmConsole::Close::Done));
+    EXPECT_TRUE(waitUntil([&] { return !c->toastText().isEmpty() && queueReads() > reads; }, kWaitMs));
+    EXPECT_EQ(saveState(c.get()), QStringLiteral("failed"));
+    EXPECT_FALSE(find(c.get(), QStringLiteral("S16-04-fail"))->isVisible());  // 다시 시도 없음
+    EXPECT_FALSE(c->toastText().contains(QStringLiteral("서버 준비 중"))) << c->toastText().toStdString();
+    EXPECT_EQ(c->mode(), AlarmConsole::Mode::Alarms);
+    return c->toastText();
+  };
+  auto conflict = [](json details) {
+    json e = {{"code", "conflict"}, {"message", "충돌"}};
+    if (!details.is_null()) e["details"] = details;
+    return Response::json(409, {{"error", e}});
+  };
+
+  EXPECT_TRUE(closeWith(Response::error(404, QStringLiteral("not_found"), QStringLiteral("알람이 없다")))
+                  .startsWith(QStringLiteral("알람이 없거나 볼 권한이 없습니다")));
+  EXPECT_TRUE(closeWith(conflict({{"owner", "park"}})).contains(QStringLiteral("park 님이 담당 중")));
+  EXPECT_TRUE(closeWith(conflict({{"state", "resolved"}})).contains(QStringLiteral("이미 닫힌 알람")));
+  EXPECT_TRUE(closeWith(conflict(nullptr)).contains(QStringLiteral("그새 바뀌었습니다")));
+  EXPECT_EQ(posts(QStringLiteral("/api/v1/alarms/a1/resolve")).size(), 4);  // 저절로 다시 보내지 않는다
+}
+
+// S16 클라이언트 맞춤: 메모는 서버 상한(1000자)까지만 · 서버 400 memo_required 는 메모 오류로(다시 시도 띠 아님)
+TEST_F(AlarmConsoleTest, MemoCappedAndServerMemoRequiredMarksMemo) {
+  auto c = ready();
+  claim(c.get(), QStringLiteral("a1"));
+  auto* memo = find<QPlainTextEdit>(c.get(), QStringLiteral("S16-04-memo"));
+  memo->setPlainText(QString(1200, QChar(0xAC00)));
+  EXPECT_EQ(memo->toPlainText().size(), 1000);
+
+  http_.route("POST", "/api/v1/alarms/a1/resolve",
+              [](const auto&) { return Response::error(400, QStringLiteral("memo_required"), QStringLiteral("조치 메모가 필요하다")); });
+  memo->setPlainText(QStringLiteral("메모"));
+  ASSERT_TRUE(c->closeSelected(AlarmConsole::Close::Done));
+  ASSERT_TRUE(waitUntil([&] { return find(c.get(), QStringLiteral("S16-04-memo-error"))->isVisible(); }, kWaitMs));
+  EXPECT_FALSE(find(c.get(), QStringLiteral("S16-04-fail"))->isVisible());
+  EXPECT_EQ(saveState(c.get()), QStringLiteral("failed"));
+  EXPECT_EQ(c->queue().size(), 5);
 }
 
 TEST_F(AlarmConsoleTest, SwitchingHoldsSendsUntilRestored) {
