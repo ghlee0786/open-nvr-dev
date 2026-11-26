@@ -9,6 +9,8 @@
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QDateTime>
+#include <QFile>
+#include <kcrypto/kcrypto.h>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -22,6 +24,7 @@
 #include "app/menu_catalog.h"
 #include "common/json_util.h"
 #include "common/paths.h"
+#include "nvrcore/encoding.h"
 #include "common/product.h"
 #include "gridview/grid_view.h"
 #include "layout/layout_model.h"
@@ -73,6 +76,15 @@ QSet<Scope> AppController::scopesFor(Workspace w) {
   }
 }
 
+// 사용자마다 레이아웃 캐시(spare 19) — 이름에는 사용자 id 를 그대로 쓰지 않고 SHA-256(kcrypto) 앞 16자. id 가 비거나 해시를
+// 못 하면 빈 경로 = 캐시를 쓰지 않는다(사용자끼리 한 파일을 나누지 않게).
+QString AppController::layoutCachePath(const std::string& user_id) {
+  if (user_id.empty()) return {};
+  uint8_t h[32];
+  if (kc_sha256(reinterpret_cast<const uint8_t*>(user_id.data()), user_id.size(), h) != KC_OK) return {};
+  return appDataDir() + QStringLiteral("/layout-cache-%1.json").arg(QString::fromStdString(nvr::hexEncode(h).substr(0, 16)));
+}
+
 AppController::AppController(Options options, QObject* parent)
     : QObject(parent), options_(options), session_(new net::SessionManager(this)),
       remote_(new net::RestLayoutRemote(session_, this)), model_(new layout::LayoutModel(this)),
@@ -81,6 +93,8 @@ AppController::AppController(Options options, QObject* parent)
       sampler_(new sysmon::LocalResourceSampler(this)), health_timer_(new QTimer(this)),
       window_(new ui::MainWindow),
       overlay_(options.latency_overlay ? video::OverlayMode::Summary : video::OverlayMode::Off) {
+  // 옛 판의 PC 공용 레이아웃 캐시(앞 사용자 카메라 배치가 남은 앱 자기 파일) — 사용자별 캐시로 바뀌어 지운다(spare 19)
+  QFile::remove(appDataDir() + QStringLiteral("/layout-cache.json"));
   actions::registerDefaults(*actions_);
   // 레지스트리는 위젯을 모른다 — 창에 붙여야 단축키가 눌린다.
   for (const actions::ActionDef& d : actions_->all()) window_->addAction(actions_->action(d.id));
@@ -147,6 +161,8 @@ AppController::AppController(Options options, QObject* parent)
     window_->setWindowTitle(title);
     if (!sync_started_) {
       sync_started_ = true;
+      // 사용자마다 캐시 — 앞 사용자의 올리지 못한 판이 이 계정으로 올라가지 않게(spare 19)
+      sync_->setCachePath(layoutCachePath(session_->loginInfo().user.id));
       sync_->start();  // 캐시 → 서버 판(→ onLayoutReplaced 가 단축키 · 분리 창을 되살린다)
     }
     fetchCameras();
@@ -161,7 +177,13 @@ AppController::AppController(Options options, QObject* parent)
       if (QAction* a = actions_->action(QString::fromLatin1(id))) user_menu->addAction(a);
   });
   connect(session_, &net::SessionManager::stateChanged, this, [this](net::SessionManager::State s) {
-    if (s == net::SessionManager::State::LoggedOut) window_->appBar()->setUser({});
+    if (s != net::SessionManager::State::LoggedOut) return;
+    window_->appBar()->setUser({});
+    // 로그아웃 — 대기 중 저장 취소 · 모델 비움. 다음 로그인(같은 사용자든 다른 사용자든)에서 그 사용자 판부터 다시(spare 19)
+    if (sync_started_) {
+      sync_started_ = false;
+      sync_->stop();
+    }
   });
   connect(session_, &net::SessionManager::sessionRestored, this, [this] {
     refreshStatus();
