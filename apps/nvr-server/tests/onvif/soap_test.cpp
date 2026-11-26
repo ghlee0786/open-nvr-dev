@@ -195,6 +195,70 @@ TEST(OnvifSoap, LargeBodyIsNotSentWithExpectContinue) {
   EXPECT_EQ(continue_seen.load(), 0);
 }
 
+// 카메라 스냅샷 GET(R6 이벤트 스냅샷): 401 Digest 도전 → 한 번 더 GET 으로 JPEG 바이트 · content-type 을 받는다. 본문이 상한을
+// 넘으면 받는 중에 끊고 실패, 404 는 실패(본문 없음), 인증 구성은 평문 http 에 연결하지 않는다.
+TEST(OnvifSoap, GetBytesFetchesSnapshotWithHttpDigest) {
+  ASSERT_EQ(kc_init(), KC_OK);
+  const std::string user = "admin", pass = "Sn4p!pw", realm = "IP Camera(1)", nonce = "6e6f6e63652d32";
+  const std::string jpeg = std::string("\xFF\xD8\xFF\xE0", 4) + std::string(2000, 'j') + std::string("\xFF\xD9", 2);
+  std::atomic<int> requests{0};
+  httplib::Server svr;
+  svr.Get("/onvif/snapshot", [&](const httplib::Request& req, httplib::Response& res) {
+    ++requests;
+    auto authz = req.get_header_value("Authorization");
+    std::map<std::string, std::string> f;
+    std::regex kv(R"re((\w+)=(?:"([^"]*)"|([^,\s]*)))re");
+    for (std::sregex_iterator it(authz.begin(), authz.end(), kv), end; it != end; ++it)
+      f[(*it)[1]] = (*it)[2].matched ? (*it)[2].str() : (*it)[3].str();
+    std::string ha1 = nvr::md5Hex(user + ":" + realm + ":" + pass), ha2 = nvr::md5Hex("GET:" + f["uri"]);
+    std::string expect = nvr::md5Hex(ha1 + ":" + nonce + ":" + f["nc"] + ":" + f["cnonce"] + ":" + f["qop"] + ":" + ha2);
+    if (authz.rfind("Digest ", 0) != 0 || f["username"] != user || f["response"] != expect) {
+      res.status = 401;
+      res.set_header("WWW-Authenticate", "Digest realm=\"" + realm + "\", nonce=\"" + nonce + "\", qop=\"auth\", algorithm=\"MD5\"");
+      return;
+    }
+    res.set_content(jpeg, "image/jpeg");
+  });
+  svr.Get("/big", [&](const httplib::Request&, httplib::Response& res) { res.set_content(std::string(5000, 'x'), "image/jpeg"); });
+  uint16_t port = nvr::test::allocatePort();
+  std::thread th([&] { svr.listen("127.0.0.1", port); });
+  svr.wait_until_ready();
+  const std::string base = "http://127.0.0.1:" + std::to_string(port);
+
+  SoapClient cam(user, pass);
+  auto r = cam.getBytes(base + "/onvif/snapshot", 1 << 20);
+  EXPECT_TRUE(r.ok) << r.error;
+  EXPECT_EQ(r.http_status, 200);
+  EXPECT_EQ(r.body, jpeg);
+  EXPECT_EQ(r.content_type, "image/jpeg");
+  EXPECT_EQ(requests.load(), 2);  // 도전 1번 → Digest 1번
+
+  SoapClient wrong(user, "틀림");
+  auto w = wrong.getBytes(base + "/onvif/snapshot", 1 << 20);
+  EXPECT_FALSE(w.ok);
+  EXPECT_EQ(w.http_status, 401);
+  EXPECT_TRUE(w.body.empty());
+
+  auto big = cam.getBytes(base + "/big", 4096);  // 상한 넘음
+  EXPECT_FALSE(big.ok);
+  EXPECT_TRUE(big.body.empty());
+  auto missing = cam.getBytes(base + "/none", 1 << 20);
+  EXPECT_FALSE(missing.ok);
+  EXPECT_EQ(missing.http_status, 404);
+
+  SoapClient certified(user, pass);
+  SoapSecurity sec;
+  sec.certified = true;
+  certified.setSecurity(sec);
+  const int before = requests.load();
+  auto c = certified.getBytes(base + "/onvif/snapshot", 1 << 20);
+  EXPECT_FALSE(c.ok);
+  EXPECT_EQ(c.http_status, 0);
+  EXPECT_EQ(requests.load(), before);  // 평문에는 연결하지 않는다
+  svr.stop();
+  th.join();
+}
+
 TEST(OnvifSoap, ConnectionFailureReportsStatusZero) {
   ASSERT_EQ(kc_init(), KC_OK);
   SoapClient soap("u", "p", 0, 1000);
