@@ -71,6 +71,8 @@ struct Camera {
   std::optional<double> geo_lat, geo_lng;
   std::optional<std::string> map_id;
   std::optional<double> map_x, map_y;
+  // PTZ 제한 · 프라이버시 마스크(R15 · S22) — null = 없음. 모양과 검사는 서버 routes_cameras(PRD R15 표)
+  nlohmann::json ptz_limits, privacy_masks;
   int64_t created_us = 0, updated_us = 0;
   uint32_t effective_perms = 0;     // 출력 전용
   std::vector<std::string> groups;  // 출력 전용

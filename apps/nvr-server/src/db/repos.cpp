@@ -14,7 +14,8 @@ using nlohmann::json;
 namespace {
 
 const std::set<std::string> kCameraJsonCols = {"onvif_profiles", "services",   "capabilities", "media_profiles",
-                                               "recording",      "rtsp_cache", "audio_basis",  "credential_hosts"};
+                                               "recording",      "rtsp_cache", "audio_basis",  "credential_hosts",
+                                               "ptz_limits",     "privacy_masks"};
 // DTO 에만 있는 출력 · 입력 전용 필드
 const std::set<std::string> kCameraNotStored = {"effective_perms", "groups", "password"};
 
