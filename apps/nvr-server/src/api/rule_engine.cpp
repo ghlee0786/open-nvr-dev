@@ -144,27 +144,34 @@ RuleEngine::RuleEngine(db::Database& db, auth::AuditLog* audit, std::function<bo
                        std::function<LocalTime(int64_t)> local, size_t cap)
     : db_(db), audit_(audit), active_(std::move(active)), local_(std::move(local)), cap_(cap), worker_([this] { run(); }) {}
 
-RuleEngine::~RuleEngine() {
+RuleEngine::~RuleEngine() { stop(); }
+
+void RuleEngine::stop() {
   {
     std::lock_guard lk(mu_);
     stop_ = true;
+    q_.clear();
   }
   cv_.notify_all();
-  worker_.join();
+  idle_cv_.notify_all();
+  if (worker_.joinable() && worker_.get_id() != std::this_thread::get_id()) worker_.join();
 }
 
 void RuleEngine::push(const nvr::dto::Event& ev) {
+  uint64_t log_dropped = 0;  // 넘침 로그는 잠금 밖에서 쓴다(리뷰 7a92 MINOR 2)
   {
     std::lock_guard lk(mu_);
     if (stop_) return;
     if (q_.size() >= cap_) {
       q_.pop_front();  // 가장 오래된 것을 버린다
-      if (dropped_++ % 100 == 0)
-        nvr::log::json({{"level", "warn"}, {"event", "event_rule.queue_full"}, {"dropped", dropped_.load()}, {"cap", cap_}});
+      const uint64_t n = ++dropped_;
+      if (n % 100 == 1) log_dropped = n;
     }
     q_.push_back(ev);
   }
   cv_.notify_one();
+  if (log_dropped)
+    nvr::log::json({{"level", "warn"}, {"event", "event_rule.queue_full"}, {"dropped", log_dropped}, {"cap", cap_}});
 }
 
 void RuleEngine::waitIdle() {

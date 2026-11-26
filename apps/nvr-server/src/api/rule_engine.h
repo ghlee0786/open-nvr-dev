@@ -53,7 +53,10 @@ class RuleEngine {
  public:
   RuleEngine(db::Database& db, auth::AuditLog* audit, std::function<bool()> active,
              std::function<LocalTime(int64_t)> local = systemLocalTime, size_t cap = 1000);
-  ~RuleEngine();  // 남은 것을 버리고 작업 스레드와 합류한다
+  ~RuleEngine();  // stop()
+  // 남은 것을 버리고 작업 스레드와 합류한다. 그 뒤 push 는 무시한다. 여러 번 불러도 된다 — 서버는 cluster 가
+  // 사라지기 전에 부른다(평가 중 active 판정이 사라진 cluster 를 보지 않게, 리뷰 7a92 MINOR 1).
+  void stop();
   RuleEngine(const RuleEngine&) = delete;
   RuleEngine& operator=(const RuleEngine&) = delete;
 

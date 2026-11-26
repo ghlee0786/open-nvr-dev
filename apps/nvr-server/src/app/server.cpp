@@ -459,10 +459,15 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   cc.tls = peer_tls;
   cluster::ClusterService cluster(*db, api, peer_api.get(), cc);
   rules_cluster = &cluster;  // Active 노드만 규칙을 실행한다
+  // cluster 가 사라지기 전에 규칙 엔진을 멈추고 합류한다 — 작업 스레드가 사라진 cluster 를 보지 않게(리뷰 7a92 MINOR 1)
   struct RulesClusterGuard {
+    api::RuleEngine& rules;
     std::atomic<cluster::ClusterService*>& c;
-    ~RulesClusterGuard() { c = nullptr; }
-  } rules_cluster_guard{rules_cluster};
+    ~RulesClusterGuard() {
+      rules.stop();
+      c = nullptr;
+    }
+  } rules_cluster_guard{rules, rules_cluster};
   // 감사 체크포인트를 피어로 보낼 곳을 걸어 둔다(R8.11 노드 밖 앵커). 미완: 서버가 아직 옛 nvr.db 감사 표(AuditLog 의 legacy
   // 생성자)를 쓰는 동안은 체크포인트를 만들지 않아 실제로는 아무것도 보내지 않는다 — AuditLog::open(audit.db)으로 옮겨야 돈다.
   if (!cc.peers.empty()) audit.setCheckpointSink("peer", std::make_shared<cluster::PeerCheckpointSink>(cc.peers, peer_tls));
