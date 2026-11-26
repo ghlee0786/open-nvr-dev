@@ -18,8 +18,11 @@
 | `ws_discovery` | `onvif/discovery.cpp` `parseProbeMatches` · `addDiscovered` | UDP 데이터그램(64 KiB 이하) | `corpus/` + `tests/onvif/data/discovery` |
 | `nvb_reader` | nvrstore `block.cpp` 공개 `BlockReader`(peekHeader · 생성자(헤더 검사) · nextRecord · readRecordAt) | `.nvb` 파일 전체(고정 시험 키 `nvb_reader/fuzz_key.h`) | `corpus/seed.nvb`(`fuzz_nvb_make_seed` 로 만든 세그먼트 2개) — `.nvb` 형식이 바뀌면(S1 · v2) 이 도구로 다시 만든다 |
 | `media_framing` | nvrcore `media_protocol.cpp` `Decoder` · `decodeFrame` · 제어 JSON | `[상한 선택 1B] [조각 크기 1B] 스트림` | `corpus/`(인증 전 HELLO · C→S OPEN/PING/CLOSE · S→C STREAM_INFO/FRAME/GAP) |
+| `media_request` | `media/media_request.cpp` `parseHello` · `parseOpenLive` · `parseOpenPlayback`(Connection 이 쓰는 HELLO · OPEN 제어 JSON 읽기) | `[인증 뒤 여부 1B] [조각 크기 1B] C→S 스트림` | `corpus/`(티켓 · 토큰 HELLO · OPEN_LIVE(tile_px · ticket) · OPEN_PLAYBACK(tickets)) |
+| `media_ticket` | `media/ticket.cpp` `verifyTicket`(+ 받아들인 티켓의 다시 발급 → 검증 일치) | `[0 문자열 그대로 · 1 본문을 고정 시험 키로 서명] 나머지` | `corpus/`(바른 · 만료 · 서명 틀림 · 본문 타입 틀림 · sid 없음) |
+| `rest_dto` | nvrcore `dto.cpp` `from_json`(LoginRequest · Camera · User · RoleProfile — 새로 만들기 · merged 덮기 · to_json 왕복 일치) | `[대상 1B] 요청 본문 JSON` | `corpus/`(대상마다 정상 본문 하나) |
 
-R23 퍼징 목록 가운데 `verifyTicket` · REST DTO 역직렬화 · 내보내기 묶음은 이 카드(O16) 범위 밖이라 아직 대상이 없다.
+R23 퍼징 목록 가운데 내보내기 묶음은 아직 대상이 없다.
 
 ## 돌리는 법
 

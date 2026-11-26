@@ -66,6 +66,10 @@ nvr_fuzz_target(ws_discovery LIBS nvrsrv_onvif
   CORPUS ${NVR_ONVIF_DATA}/discovery)
 nvr_fuzz_target(nvb_reader LIBS nvrstore INSTRUMENT ${CMAKE_SOURCE_DIR}/libs/nvrstore/src/block.cpp)
 nvr_fuzz_target(media_framing LIBS nvrcore INSTRUMENT ${CMAKE_SOURCE_DIR}/libs/nvrcore/src/media_protocol.cpp)
+nvr_fuzz_target(media_request LIBS nvrsrv_media
+  INSTRUMENT ${NVR_SRV_SRC}/media/media_request.cpp ${CMAKE_SOURCE_DIR}/libs/nvrcore/src/media_protocol.cpp)
+nvr_fuzz_target(media_ticket LIBS nvrsrv_media INSTRUMENT ${NVR_SRV_SRC}/media/ticket.cpp)
+nvr_fuzz_target(rest_dto LIBS nvrcore INSTRUMENT ${CMAKE_SOURCE_DIR}/libs/nvrcore/src/dto.cpp)
 
 # nvb_reader 씨앗(corpus/seed.nvb)을 다시 만드는 도구 — .nvb 형식이 바뀌면
 #   cmake --build <빌드> --target fuzz_nvb_make_seed && <빌드>/bin/<구성>/fuzz_nvb_make_seed <저장소>/apps/nvr-server/tests/fuzz/nvb_reader/corpus/seed.nvb

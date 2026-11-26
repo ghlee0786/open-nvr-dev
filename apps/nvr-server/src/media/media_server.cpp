@@ -20,6 +20,7 @@
 #include "nvrcore/nal.h"
 #include "nvrcore/time.h"
 #include "nvrcore/uuid.h"
+#include "media/media_request.h"
 #include "media/revocation.h"
 #include "playback/playback_session.h"
 
@@ -511,25 +512,24 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
 
   // HELLO_OK 전에는 HELLO 하나만 받는다.
   void hello(const proto::Message& m, const json& j) {
-    if (m.header.type != proto::MsgType::Hello || !j.is_object())
-      return rejectHello("unauthorized", "HELLO 로 먼저 인증해야 한다");
+    const auto req = m.header.type == proto::MsgType::Hello ? parseHello(j, kProtoVersion) : std::nullopt;
+    if (!req) return rejectHello("unauthorized", "HELLO 로 먼저 인증해야 한다");
     // proto 가 없으면 1 로 본다 — proto 를 싣기 전의 클라이언트도 받는다.
-    if (j.contains("proto") && j["proto"] != kProtoVersion)
-      return rejectHello("unsupported", "지원하지 않는 proto 이다", {{"what", "proto"}});
+    if (!req->proto_ok) return rejectHello("unsupported", "지원하지 않는 proto 이다", {{"what", "proto"}});
     std::optional<auth::Principal> p;
     std::optional<MediaTicket> t;
-    if (j.contains("ticket") && j["ticket"].is_string()) {
+    if (req->ticket) {
       // 티켓의 서명 · 만료를 보고, 티켓을 받은 세션(sid)으로 붙는다 — 잠금 · 종료가 토큰 연결과 같게 걸린다(PRD R13.1).
       std::string why;
-      t = checkTicket(j["ticket"].get<std::string>(), &why);
+      t = checkTicket(*req->ticket, &why);
       if (t) {
         p = deps_.auth.validateSession(t->session);
         if (p && p->user_id != t->user) p.reset();
         if (!p) why = "session_ended";
       }
       if (!p) nvr::log::json({{"level", "warn"}, {"msg", "Media: 미디어 티켓 거절"}, {"reason", why}});
-    } else if (j.contains("token") && j["token"].is_string()) {
-      const auto& token = j["token"].get_ref<const std::string&>();
+    } else if (req->token) {
+      const std::string& token = *req->token;
       if (token.size() <= kMaxTokenLen) {
         p = deps_.auth.validate(token);
         if (!p) tokenReuse(auth::AuthService::tokenHash(token));
@@ -685,20 +685,21 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
   }
 
   void openLive(uint32_t sid, const json& j) {
-    const std::string camera = j.value("camera", ""), stream = j.value("stream", "auto");
-    const bool prefetch = j.value("prefetch", false);
-    if (!streamIdFree(sid) || camera.empty() || (stream != "auto" && stream != "sub" && stream != "main"))
+    const OpenLiveRequest req = parseOpenLive(j);
+    const std::string &camera = req.camera, &stream = req.stream;
+    const bool prefetch = req.prefetch;
+    if (!streamIdFree(sid) || !req.shapeOk())
       return error(sid, "bad_request", "stream_id(1~0xFFFFFF) · camera · stream(auto|main|sub) 가 틀렸다");
     if (!streamRoom(sid, prefetch)) return;
     Grant grant;
-    if (!openTicket(sid, field(j, "ticket"), grant)) return;
+    if (!openTicket(sid, req.ticket, grant)) return;
     if (!allowLive(camera, grant)) return error(sid, "forbidden", "이 카메라의 라이브 권한이 없다");
     // auto 는 sub(라이브 채널)로 처리한다(계약 2). tile_px 가 있으면 스트림 사다리로 단계를 고른다(PRD R20).
     int ch = stream == "main" ? 0 : 1;
     std::optional<live::LadderStep> step;
-    if (stream == "auto" && deps_.ladder && j.contains("tile_px") && j["tile_px"].is_object()) {
+    if (stream == "auto" && deps_.ladder && req.tile_px) {
       if (auto ladder = deps_.ladder->ladder(camera))
-        step = live::pickStep(*ladder, j["tile_px"].value("h", 0), deps_.live.activeStreams(camera));
+        step = live::pickStep(*ladder, req.tile_px->value("h", 0), deps_.live.activeStreams(camera));
       if (step && step->stream >= 0) ch = step->stream;
     }
     Live lv{0, camera, ch, step};
@@ -762,10 +763,11 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
   }
 
   void openPlayback(uint32_t sid, const json& j) {
-    const auto cameras = j.value("cameras", std::vector<std::string>{});
-    const int64_t start = j.at("start_us").get<int64_t>();
-    const double speed = j.value("speed", 1.0);
-    const json* tickets = field(j, "tickets");
+    const OpenPlaybackRequest req = parseOpenPlayback(j);
+    const auto& cameras = req.cameras;
+    const int64_t start = req.start_us;
+    const double speed = req.speed;
+    const json* tickets = req.tickets;
     if (!streamIdFree(sid) || cameras.empty() || cameras.size() > playback::PlaybackSession::kMaxCameras ||
         !playback::validSpeed(speed) || (tickets && !tickets->is_object()))
       return error(sid, "bad_request", "stream_id(1~0xFFFFFF) · cameras(1~16) · speed · tickets 가 틀렸다");
