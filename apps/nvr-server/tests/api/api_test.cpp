@@ -830,6 +830,15 @@ TEST_F(ApiTest, RuleEngineQueuesWithoutBlockingAndDropsOldestWhenFull) {
   std::multiset<std::string> fired;
   for (const auto& r : audit_->list(q)) fired.insert(r["detail"]["event_id"].get<std::string>());
   EXPECT_EQ(fired, (std::multiset<std::string>{"ev-0", "ev-3", "ev-4"}));
+
+  // 리뷰 7a92 MINOR 1 — stop 뒤(서버 종료 중 cluster 소멸 전)에 이벤트가 와도 active(cluster) 판정을 부르지 않는다
+  const int before = calls.load();
+  engine.stop();
+  engine.push(ev(9));
+  engine.waitIdle();  // 멈춘 엔진은 곧바로 돌아온다
+  EXPECT_EQ(calls.load(), before);
+  EXPECT_EQ(audit_->list(q).size(), 3u);
+  engine.stop();  // 두 번 불러도 된다(소멸자도 부른다)
 }
 
 TEST_F(ApiTest, MonitorSeesOnlyPermittedCamerasWithEffectivePerms) {
