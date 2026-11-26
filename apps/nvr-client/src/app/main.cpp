@@ -89,6 +89,7 @@ int main(int argc, char* argv[]) {
     app::LoginDialog dialog(controller.window()->isVisible() ? controller.window() : nullptr);
     dialog.setServers(prefill.servers);
     dialog.setUser(prefill.user);
+    dialog.setPassword(prefill.password);
     dialog.setError(error);
     if (dialog.exec() != QDialog::Accepted) return std::nullopt;
     return Input{dialog.servers(), dialog.user(), dialog.password()};

@@ -39,6 +39,8 @@ LoginFailure classifyFailure(int http_status, const QString& code, const QString
              http_status == 401) {
     f.kind = LoginFailure::Kind::BadCredentials;
     if (const json* r = detail(body, "remaining"); r && r->is_number_integer()) f.remaining = r->get<int>();
+  } else if (http_status == 0 && (code == QLatin1String("network") || code == QLatin1String("timeout"))) {
+    f.kind = LoginFailure::Kind::Unreachable;
   } else {
     f.kind = LoginFailure::Kind::Other;
   }

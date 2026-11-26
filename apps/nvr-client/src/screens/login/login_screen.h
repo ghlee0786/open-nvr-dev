@@ -50,6 +50,8 @@ class LoginScreen : public QWidget {
   void setUser(const QString& user);
   QString user() const;
   QString password() const;
+  // 연결 불가 뒤 다시 로그인할 때 같은 비밀번호로(메모리의 칸만 — 저장하지 않는다)
+  void setPassword(const QString& password);
   void setFailure(const LoginFailure& failure);
   LoginFailure failure() const { return failure_; }
   // 시각을 바꾼다(시험). 기본은 지금 시각.

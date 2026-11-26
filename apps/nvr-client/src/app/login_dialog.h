@@ -22,6 +22,7 @@ class LoginDialog : public QDialog {
   // 서버 주소는 쉼표로 여럿(이중화 노드)
   void setServers(const QStringList& servers);
   void setUser(const QString& user);
+  void setPassword(const QString& password) { screen_->setPassword(password); }
   // 실패 안내(빈 문자열이면 숨김). 직전 rememberFailure 의 오류를 담은 문장이면 그 코드로
   // 비밀번호 틀림 · 계정 잠김 · 인증서 지문 경고를 가려 보인다.
   void setError(const QString& message);
