@@ -83,11 +83,15 @@ bool accountChanged(const Accounts& before, const Accounts& after, const std::st
          b->second.username != a->second.username || before.password_hash.at(id) != after.password_hash.at(id);
 }
 
-// 비밀번호 해시가 바뀐(옛 값으로 돌아간) 다른 계정 — 다음 로그인 때 바꾸게 하고 세션을 끊는다(password-reset 과 같게).
+// 비밀번호 해시가 옛 값으로 돌아간 다른 계정 — 바뀐 계정과, 지워졌다가 복원으로 다시 생긴 계정(옛 해시를 그대로 가져온다).
+// 다음 로그인 때 바꾸게 하고 세션을 끊는다(password-reset 과 같게).
 std::vector<std::string> passwordReverted(const auth::Principal& p, const Accounts& before, const Accounts& after) {
   std::vector<std::string> out;
-  for (const auto& [id, h] : after.password_hash)
-    if (id != p.user_id && before.password_hash.count(id) && before.password_hash.at(id) != h) out.push_back(id);
+  for (const auto& [id, h] : after.password_hash) {
+    if (id == p.user_id || h.empty()) continue;
+    const auto was = before.password_hash.find(id);
+    if (was == before.password_hash.end() || was->second != h) out.push_back(id);
+  }
   return out;
 }
 

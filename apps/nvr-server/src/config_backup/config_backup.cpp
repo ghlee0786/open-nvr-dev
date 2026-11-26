@@ -197,26 +197,30 @@ fs::path writeTemp(const fs::path& p, const std::string& text) {
   return tmp;
 }
 
-// nvr-server.json 에서 로컬 콘솔(OS 관리자)만 바꾸는 값 — 복원은 지금 값으로 남긴다(결정 E 리뷰 E2: REST 복원이 --set-profile ·
-// 키 저장소 · TLS · 이중화 · 포트 · 경로 같은 로컬 전용 변경을 우회하지 않게).
-const std::set<std::string> kLocalOnlyConfigKeys = {"product", "key_store", "tls",       "cluster", "node",
-                                                    "data_dir", "log",      "bind",      "api_port", "media_port",
-                                                    "peer_port", "bootstrap", "test_mode", "volumes", "account"};
+// nvr-server.json 에서 REST 복원이 과거 값으로 되돌려도 되는 키(허용 목록) — 나머지는 지금 값으로 남긴다. 로컬 콘솔만 바꾸는 값
+// (product · key_store · tls · cluster · node · 경로 · 포트 · bootstrap · test_mode · volumes · account)과 보안 값(password_iterations ·
+// onvif · time · bootstrap_admin_password)이 과거로 돌아가지 않게(결정 E 리뷰 E2 · I · E 리뷰 MINOR ②). 모르는 키도 남긴다.
+const std::set<std::string> kRestorableConfigKeys = {"live", "live_linger_s"};
 
-// 백업의 설정 원문에서 로컬 전용 키를 지금 값으로 바꾼 원문. 다른 키가 없으면 백업 원문 그대로(kept 비움).
+// 지금 설정에 허용 목록의 키만 백업 값으로 바꾼 원문. 그 밖의 키가 백업과 다르면 kept 에 적는다(다르지 않으면 백업 원문 그대로).
 // 어느 쪽이든 JSON 객체가 아니면 nullopt(설정 파일을 되돌리지 않는다).
 std::optional<std::string> restorableConfig(const std::string& backup_text, const std::optional<std::string>& current_text,
                                             std::vector<std::string>& kept) {
   const json b = json::parse(backup_text, nullptr, false);
   const json c = current_text ? json::parse(*current_text, nullptr, false) : json::object();
   if (!b.is_object() || !c.is_object()) return std::nullopt;
-  json merged = b;
-  for (const auto& k : kLocalOnlyConfigKeys) {
+  json merged = c;
+  std::set<std::string> keys;
+  for (const auto& [k, v] : b.items()) keys.insert(k);
+  for (const auto& [k, v] : c.items()) keys.insert(k);
+  for (const auto& k : keys) {
     const json bv = b.contains(k) ? b[k] : json(), cv = c.contains(k) ? c[k] : json();
-    if (bv == cv) continue;
-    kept.push_back(k);
-    if (c.contains(k))
-      merged[k] = cv;
+    if (!kRestorableConfigKeys.count(k)) {
+      if (bv != cv) kept.push_back(k);
+      continue;
+    }
+    if (b.contains(k))
+      merged[k] = bv;
     else
       merged.erase(k);
   }

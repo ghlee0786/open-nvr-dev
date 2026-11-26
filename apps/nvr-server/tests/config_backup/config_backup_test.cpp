@@ -60,7 +60,7 @@ class ConfigBackupTest : public ::testing::Test {
     auth_ = std::make_unique<auth::AuthService>(*db_, ao);
     auth_->bootstrapAdmin(kAdminPw);
     config_file_ = dir_.path() / "nvr-server.json";
-    writeFile(config_file_, R"({"node":{"id":"node-1"},"log_level":"info"})");
+    writeFile(config_file_, R"({"node":{"id":"node-1"},"live_linger_s":30})");
 
     db::RegionRepo(*db_).put({"R1", "", "본관", 0});
     for (const char* id : {"cam-1", "cam-2"}) {
@@ -129,7 +129,7 @@ class ConfigBackupTest : public ::testing::Test {
     auto pol = auth_->policy();
     pol.mgmt_idle_s = 120;
     auth_->setPolicy(pol);
-    writeFile(config_file_, R"({"node":{"id":"node-1"},"log_level":"debug"})");
+    writeFile(config_file_, R"({"node":{"id":"node-1"},"live_linger_s":60})");
   }
 
   nvr::test::TempDir dir_;
@@ -179,7 +179,7 @@ TEST_F(ConfigBackupTest, MergeKeepsRowsNotInBackupAndConfigFile) {
   EXPECT_EQ(db::CameraRepo(*db_).get("cam-1")->name, "cam-1");
   EXPECT_TRUE(db::CameraRepo(*db_).get("cam-2"));
   EXPECT_EQ(db::SettingsRepo(*db_).get("netfilter")->at("mode"), "off");
-  EXPECT_NE(readFile(config_file_).find("debug"), std::string::npos);
+  EXPECT_NE(readFile(config_file_).find("\"live_linger_s\":60"), std::string::npos);  // mutateConfig 가 쓴 그대로
 }
 
 TEST_F(ConfigBackupTest, OtherNodeRewrapsCredentialsWithItsKekAndKeepsItsConfigFile) {
@@ -606,15 +606,33 @@ TEST_F(ConfigRestorePolicyTest, ActorWithoutUserManageCannotChangeOtherAccounts)
   EXPECT_FALSE(db::UserRepo(*db_).get("op1")->enabled);
 }
 
-// 설정 파일을 되돌릴 때 로컬 콘솔 전용 값(product.profile 등)은 지금 값으로 남기고 결과에 적는다(결정 E 리뷰 E2).
-TEST_F(ConfigBackupTest, RestoreKeepsLocalOnlyConfigKeys) {
+// 설정 파일은 허용 목록의 키만 백업 값으로 되돌리고, 로컬 콘솔 전용 값(product.profile 등) · 보안 값(password_iterations ·
+// onvif · time)은 지금 값으로 남겨 결과에 적는다(결정 E 리뷰 E2 · I · E 리뷰 MINOR ②).
+TEST_F(ConfigBackupTest, RestoreOnlyRevertsAllowedConfigKeys) {
+  writeFile(config_file_, R"({"node":{"id":"node-1"},"live_linger_s":30,"password_iterations":600000,"time":{"ntp_servers":["a"]}})");
   auto b = backup();
   const auto created = b.create(kBackupPw);
-  writeFile(config_file_, R"({"node":{"id":"node-1"},"log_level":"debug","product":{"profile":"certified"}})");
+  writeFile(config_file_,
+            R"({"node":{"id":"node-1"},"live_linger_s":60,"product":{"profile":"certified"},"password_iterations":900000,)"
+            R"("time":{"ntp_servers":["b"]},"onvif":{"discovery":false}})");
   const auto r = b.restore(created.bytes, kBackupPw, "replace");
   EXPECT_TRUE(r.config_file_restored);
-  EXPECT_EQ(r.config_local_kept, std::vector<std::string>{"product"});
+  EXPECT_EQ(r.config_local_kept, (std::vector<std::string>{"onvif", "password_iterations", "product", "time"}));
   const auto j = json::parse(readFile(config_file_));
+  EXPECT_EQ(j["live_linger_s"], 30);                 // 허용 목록 — 백업 값
   EXPECT_EQ(j["product"]["profile"], "certified");  // --set-profile 로만 바꾼다
-  EXPECT_EQ(j["log_level"], "info");               // 나머지는 백업 값
+  EXPECT_EQ(j["password_iterations"], 900000);      // 보안 값은 과거로 돌아가지 않는다
+  EXPECT_EQ(j["time"]["ntp_servers"], json::array({"b"}));
+  EXPECT_EQ(j["onvif"]["discovery"], false);
+}
+
+// 지워졌다가 복원으로 다시 생긴 다른 계정도 옛 비밀번호 해시를 가져오므로 다음 로그인 때 바꾸게 한다(I · E 리뷰 MINOR ①).
+TEST_F(ConfigRestorePolicyTest, RecreatedAccountWithOldPasswordMustChangeIt) {
+  const auto r = restoreAfter([&] { putUser("op1", {"role-monitor"}); }, [&] { db::UserRepo(*db_).remove("op1"); });
+  ASSERT_EQ(r.first, 200) << r.second.dump();
+  EXPECT_TRUE(db::UserRepo(*db_).get("op1")->must_change_password);
+  bool reset = false;
+  for (const auto& row : rows("auth.password_reset"))
+    if (row["detail"]["user"] == "op1") reset = true;
+  EXPECT_TRUE(reset);
 }
