@@ -422,6 +422,11 @@ TEST_F(ApiTest, DualRecordBeyondSessionBudgetIs409) {
   EXPECT_EQ(call("PUT", "/api/v1/cameras/" + id + "/recording", admin_, {{"retention_days", 7}}).status, 200);
   x = call("PUT", "/api/v1/cameras/" + id + "/recording", admin_, {{"mode", "off"}, {"dual_record", true}});
   EXPECT_EQ(x.status, 200) << x.body.dump();
+  // 켜진 채 녹화를 다시 켜면 3 이 필요하다 — 409 로 비켜 가지 못한다(리뷰 b444 F1)
+  x = call("PUT", "/api/v1/cameras/" + id + "/recording", admin_, {{"mode", "continuous"}});
+  EXPECT_EQ(x.status, 409) << x.body.dump();
+  EXPECT_EQ(x.body["error"]["details"]["needed"], 3);
+  EXPECT_EQ(repo.get(id)->recording.mode, "off");
 
   // 관리자 값이 실측보다 앞선다 — 같은 저장에서 한도를 4 로 올리고 켜면 저장된다.
   const auto id2 = createCamera("한도 4");

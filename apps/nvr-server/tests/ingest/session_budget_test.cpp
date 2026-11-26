@@ -52,3 +52,19 @@ TEST(SessionBudget, AlreadyOnIsCheckedOnlyWhenAdminLimitChanges) {
   after.max_sessions = 3;
   EXPECT_FALSE(checkSessionBudget(before, after));
 }
+
+// 켜진 채 녹화 off → continuous 는 쓰는 세션이 2 → 3 으로 는다 — 켜는 저장과 같이 잰다(리뷰 b444 F1)
+TEST(SessionBudget, AlreadyOnButMoreSessionsIsChecked) {
+  Camera before;
+  before.recording.dual_record = true;
+  before.recording.mode = "off";
+  before.rtsp_cache = {{"observed_max_sessions", 2}};
+  Camera after = before;
+  after.recording.mode = "continuous";
+  const auto over = checkSessionBudget(before, after);
+  ASSERT_TRUE(over);
+  EXPECT_EQ(over->needed, 3);
+  EXPECT_EQ(over->max_sessions, 2);
+  // 줄이는 쪽(continuous → off)은 막지 않는다
+  EXPECT_FALSE(checkSessionBudget(after, before));
+}
