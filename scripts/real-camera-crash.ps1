@@ -134,7 +134,7 @@ function Arm-OpenRows {
   $from = NowUs
   $deadline = (Get-Date).AddSeconds(30)
   do { Start-Sleep -Milliseconds 500; $f = Helper @("fresh", "--db", $db, "--cameras", ($camIds.Values -join ","), "--after-us", "$from") } until ($f.ok -or (Get-Date) -gt $deadline)
-  Start-Sleep -Seconds $rng.Next(3, 9)
+  Start-Sleep -Seconds $rng.Next(20, 61)  # 파일이 커야 복구 도중 창이 ms 보다 길다(총괄 예외 MINOR)
   Kill-Server
 }
 function Kill-DuringRecovery {
