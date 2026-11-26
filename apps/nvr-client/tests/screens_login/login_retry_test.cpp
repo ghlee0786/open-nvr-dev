@@ -19,7 +19,10 @@ using namespace nvr::client::screens::login;
 namespace {
 
 QString state(const QWidget* s) { return s->property("loginState").toString(); }
-QString badText(const QWidget* s) { return s->findChild<QLabel*>(QStringLiteral("S0-03"))->text(); }
+// 화면 폭에 맞춰 공백을 줄바꿈으로 감싼다(setWrappedText) — 글만 본다
+QString badText(const QWidget* s) {
+  return s->findChild<QLabel*>(QStringLiteral("S0-03"))->text().replace(QLatin1Char('\n'), QLatin1Char(' '));
+}
 
 }  // namespace
 

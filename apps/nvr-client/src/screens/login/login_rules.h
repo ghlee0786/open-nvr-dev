@@ -20,8 +20,8 @@ struct LoginFailure {
   Kind kind = Kind::None;
   int remaining = -1;          // 잠기기까지 남은 횟수(서버가 주지 않으면 -1)
   qint64 locked_until_us = 0;  // 잠김이 풀리는 시각(UTC μs, 모르면 0)
-  qint64 retry_at_us = 0;      // Unreachable — 다시 로그인할 시각(0 이면 화면이 지금 + kRetryS 로 정한다)
   QString message;             // 서버 · 연결 오류 문장
+  qint64 retry_at_us = 0;      // Unreachable — 다시 로그인할 시각(0 이면 화면이 지금 + kRetryS 로 정한다)
 };
 
 // 모든 노드에 연결할 수 없을 때 다시 로그인하기까지(초)
