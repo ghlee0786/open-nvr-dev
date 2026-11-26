@@ -297,7 +297,7 @@ TEST(EndToEndLong, DISABLED_LongRecordingPlaysBackAndExportsWithKbkdfFiles) {
   ServerProcess srv(tmp.path() / "srv");
   ASSERT_NO_THROW(srv.start()) << srv.output();
   const uint16_t port = srv.apiPort();
-  const std::string token = srv.login(kAdminUser, kAdminPw);
+  std::string token = srv.login(kAdminUser, kAdminPw);
   ASSERT_FALSE(token.empty()) << srv.output();
   json body = {{"name", "긴 녹화"},
                {"host", "127.0.0.1"},
@@ -325,6 +325,10 @@ TEST(EndToEndLong, DISABLED_LongRecordingPlaysBackAndExportsWithKbkdfFiles) {
   EXPECT_GE(rec_to - rec_from, int64_t{seconds - 15} * kSec);
   for (size_t i = 0; i + 1 < segs.size(); ++i) EXPECT_EQ(segs[i + 1].start_us, segs[i].end_us) << "틈 " << i;
   EXPECT_EQ(rx.spans(id).size(), 1u);
+
+  // 기다리는 동안 API 를 부르지 않아 세션은 유휴 잠금(기본 600초)에 걸렸다 — 재생 · 설정은 새로 로그인해서.
+  token = srv.login(kAdminUser, kAdminPw);
+  ASSERT_FALSE(token.empty()) << srv.output();
 
   // 재생: 앞 · 가운데 · 끝 근처에서 키 프레임부터 이어진 프레임이 온다.
   MediaClient mc(srv.mediaPort());
