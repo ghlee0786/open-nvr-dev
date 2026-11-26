@@ -443,9 +443,11 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     json keys = json::array();
     const auto active = keystore->nodeKey(nvr::store::NodeKeyKind::Config);
     for (int v = 1; v <= active.version; ++v)
-      if (const auto k = keystore->nodeKey(nvr::store::NodeKeyKind::Config, "", v))
-        keys.push_back({{"version", v}, {"state", k->state},
-                        {"key", nvr::base64Encode(std::vector<uint8_t>(k->key.data(), k->key.data() + k->key.size()))}});
+      if (const auto k = keystore->nodeKey(nvr::store::NodeKeyKind::Config, "", v)) {
+        std::vector<uint8_t> raw(k->key.data(), k->key.data() + k->key.size());
+        keys.push_back({{"version", v}, {"state", k->state}, {"key", nvr::base64Encode(raw)}});
+        kc_secure_zero(raw.data(), raw.size());
+      }
     return json{{"keys", keys}};
   };
   cc.ck_import = [&keystore](const json& got) {
@@ -455,6 +457,18 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
                                   k.at("state").get<std::string>());
       kc_secure_zero(key.data(), key.size());
     }
+  };
+  // 받은 CK 로 열리지 않는 카메라 비밀번호 봉인 수(자기 CK 로 감쌌던 값 — 다시 입력해야 한다)
+  cc.ck_check = [&db, &secrets] {
+    int n = 0;
+    db::CameraRepo repo(*db);
+    for (const auto& c : repo.list())
+      if (const auto enc = repo.passwordEnc(c.id); enc && !enc->empty()) {
+        auto plain = secrets.open("nvr-cred|" + c.id, *enc);
+        if (!plain) ++n;
+        else kc_secure_zero(plain->data(), plain->size());
+      }
+    return n;
   };
   cc.heartbeat_ms = cfg.cluster.heartbeat_ms;
   cc.grace_ms = cfg.cluster.grace_ms;

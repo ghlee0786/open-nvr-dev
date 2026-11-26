@@ -251,7 +251,9 @@ void ClusterService::registerRoutes(api::ApiServer* peer_api) {
     if (!cfg_.ck_export) return api::sendError(res, 404, "not_found", "CK 를 내주지 않는 구성이다");
     if (!holdsLease()) return api::sendError(res, 409, "not_active", "CK 는 Active 가 내준다");
     nvr::log::json({{"event", "cluster.ck_sent"}, {"to", from}});
-    api::sendJson(res, 200, cfg_.ck_export());
+    json keys = cfg_.ck_export();
+    api::sendJson(res, 200, keys);
+    zeroKeys(keys);  // 응답 본문으로 나간 뒤 사본을 지운다(리뷰2 MINOR ③)
   }));
   peer_api->publicRoute("GET", "/api/v1/cluster/snapshot", peer([this](const Request&, Response& res, const std::string&) {
     api::sendJson(res, 200, db_.snapshot());
@@ -450,21 +452,58 @@ void ClusterService::rewriteHolds() {
   holds_warning_ = warning;
 }
 
+// CK 묶음 {keys:[{key(base64)}]} 의 키 문자열을 0 으로 지운다.
+void ClusterService::zeroKeys(json& keys) {
+  if (!keys.is_object() || !keys.contains("keys")) return;
+  for (auto& k : keys["keys"])
+    if (k.contains("key") && k["key"].is_string()) {
+      auto& s = k["key"].get_ref<std::string&>();
+      kc_secure_zero(s.data(), s.size());
+    }
+}
+
 void ClusterService::fetchConfigKey(const ClusterConfig::Endpoint& from) {
   if (!cfg_.ck_import || ck_from_ == from.node_id) return;
   const auto r = getJson(cfg_.tls, from, "/api/v1/cluster/config-key", cfg_.heartbeat_ms, kBulkTimeoutMs);
   if (!r || !r->contains("keys") || !(*r)["keys"].is_array()) return;  // 다음 바퀴에 다시
+  json got = *r;
   json versions = json::array();
-  for (const auto& k : (*r)["keys"]) versions.push_back({{"version", k.value("version", 0)}, {"state", k.value("state", "")}});
+  for (const auto& k : got["keys"]) versions.push_back({{"version", k.value("version", 0)}, {"state", k.value("state", "")}});
+  // 같은 번호의 자기 판과 값이 다르면 덮기 전에 남긴다(리뷰2 MINOR ①) — 그 판으로 봉인한 것은 이 뒤 열리지 않는다.
+  if (cfg_.ck_export) {
+    json mine = cfg_.ck_export();
+    json replaced = json::array();
+    for (const auto& k : got["keys"])
+      for (const auto& m : mine.value("keys", json::array()))
+        if (m.value("version", -1) == k.value("version", -2) && m.value("key", "") != k.value("key", ""))
+          replaced.push_back(k.value("version", 0));
+    zeroKeys(mine);
+    if (!replaced.empty()) {
+      nvr::log::json({{"level", "warn"}, {"event", "cluster.ck_replaced"}, {"from", from.node_id}, {"versions", replaced}});
+      audit("cluster.ck_replaced", "ok", "같은 번호의 자기 CK 를 Active 의 CK 로 바꾼다", {{"from", from.node_id}, {"versions", replaced}});
+    }
+  }
   try {
-    cfg_.ck_import(*r);
+    cfg_.ck_import(got);
   } catch (const std::exception& e) {
+    zeroKeys(got);
     nvr::log::json({{"level", "error"}, {"event", "cluster.ck_import_failed"}, {"from", from.node_id}, {"error", e.what()}});
     return;
   }
+  zeroKeys(got);
   ck_from_ = from.node_id;
   nvr::log::json({{"event", "cluster.ck_received"}, {"from", from.node_id}, {"versions", versions}});
   audit("cluster.ck_received", "ok", "", {{"from", from.node_id}, {"versions", versions}});
+  // 받은 CK 로 열리지 않는 봉인(이 노드가 자기 CK 로 감쌌던 값) — 옮기지 않으므로 세어 드러낸다
+  const int unreadable = cfg_.ck_check ? cfg_.ck_check() : 0;
+  json warning;
+  if (unreadable > 0) {
+    warning = {{"unreadable_secrets", unreadable}, {"from", from.node_id}, {"at_us", nvr::nowUs()}};
+    audit("cluster.ck_secrets_unreadable", "failed", "받은 CK 로 열리지 않는 봉인이 있다 — 다시 입력해야 한다",
+          {{"from", from.node_id}, {"unreadable_secrets", unreadable}});
+  }
+  std::lock_guard lk(mu_);
+  ck_warning_ = warning;
 }
 
 bool ClusterService::canPromote() const {
@@ -1292,6 +1331,7 @@ json ClusterService::status() const {
   std::lock_guard lk(mu_);
   j["sync_reason"] = sync_reason_.empty() ? json(nullptr) : json(sync_reason_);
   j["holds_warning"] = holds_warning_.is_null() ? json(nullptr) : holds_warning_;
+  j["ck_warning"] = ck_warning_.is_null() ? json(nullptr) : ck_warning_;
   if (maintenance_.is_object()) j["maintenance"] = maintenance_;
   j["fail_count"] = fails_;
   j["replication"] = {{"source", active_url_},

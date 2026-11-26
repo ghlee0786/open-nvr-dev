@@ -75,6 +75,8 @@ struct ClusterConfig {
   // 내준다), ck_import 는 Active 에서 받은 묶음을 같은 버전으로 자기 KEK 에 감싼다. 비면 배포하지 않는다.
   std::function<nlohmann::json()> ck_export;
   std::function<void(const nlohmann::json&)> ck_import;
+  // 받은 뒤 이 노드에서 CK 로 열리지 않는 봉인 수(카메라 비밀번호 등 — 서버가 센다). 비면 세지 않는다.
+  std::function<int()> ck_check;
   std::function<std::vector<uint8_t>(std::string_view aad, const std::vector<uint8_t>& plain)> hold_seal;
   // 보관함 항목 열기(승격 때 재기록 — R7.4). 열 수 없으면 nullopt.
   std::function<std::optional<std::vector<uint8_t>>(std::string_view aad, const std::vector<uint8_t>& blob)> hold_open;
@@ -165,6 +167,7 @@ class ClusterService {
   std::string ackedParam();
   // 따르는 Active 에서 CK 를 받는다(처음 · Active 가 바뀌면).
   void fetchConfigKey(const ClusterConfig::Endpoint& from);
+  static void zeroKeys(nlohmann::json& keys);
   // 이 노드가 Active 가 되면 자기 이름 유지보수 기록을 지운다(promote · applyForce 뒤).
   void clearOwnMaintenance();
   bool canPromote() const;
@@ -220,7 +223,8 @@ class ClusterService {
   std::string repl_error_;
   std::string sync_reason_;
   nlohmann::json holds_warning_;
-  std::string ck_from_;  // CK 를 받아 온 Active(같은 Active 에서는 다시 받지 않는다 — 작업 스레드만)  // 마지막 재기록이 다 하지 못했다 {rewritten, skipped, unreadable, unavailable, at_us} 또는 null     // syncing 의 이유(schema_behind — R7.4 · R7.8), 아니면 빈 값
+  std::string ck_from_;
+  nlohmann::json ck_warning_;  // 받은 뒤 안 열리는 봉인이 있다 {unreadable_secrets, from, at_us} 또는 null(mu_)  // CK 를 받아 온 Active(같은 Active 에서는 다시 받지 않는다 — 작업 스레드만)  // 마지막 재기록이 다 하지 못했다 {rewritten, skipped, unreadable, unavailable, at_us} 또는 null     // syncing 의 이유(schema_behind — R7.4 · R7.8), 아니면 빈 값
   // 롱 폴링(GET /cluster/oplog?wait_ms=) — oplog 가 늘면 깨운다(db 구독).
   std::mutex oplog_mu_;
   std::condition_variable oplog_cv_;
