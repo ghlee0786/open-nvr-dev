@@ -1347,6 +1347,56 @@ TEST_F(ClusterTest, ConflictReapplyOrDiscard) {
                  json{{"action", "discard"}}.dump())
                 .status,
             409);
+// 리뷰2 M1(C8a) — force-active 로 오른 노드도 epoch_history 를 남긴다(복제) — 이중 장애 비상 뒤 돌아온 옛 Active 가
+// 갈래점을 찾아 꼬리를 대장에 올린다(말없이 덮지 않는다).
+TEST_F(ClusterTest, ForceActiveLeavesEpochHistoryForReturningTail) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitSynced());
+  witness_.down();
+  to_a_->cut = true;
+  to_b_->cut = true;
+  a_.db->upsert("cameras", camera("cam-lost", "격리 중 쓴 것"));
+  ASSERT_TRUE(waitFor([&] { return a_.state() == State::Fenced; }));
+  ASSERT_EQ(cluster::forceActive(b_.db_path, "", "A · 증인 동시 장애", {"DOMAIN-op", "elevated"}), 0);
+  ASSERT_TRUE(waitFor([&] { return b_.active(); }));
+  const auto h = b_.history();
+  ASSERT_FALSE(h.empty());
+  EXPECT_EQ(h.back()["reason"], "force");
+  to_a_->cut = false;
+  to_b_->cut = false;
+  ASSERT_TRUE(waitFor([&] { return a_.state() == State::Standby; }));
+  ASSERT_TRUE(waitFor([&] { return b_.count("repl_conflicts") == 1; }));
+  EXPECT_EQ(b_.db->query("SELECT pk FROM repl_conflicts")[0]["pk"].get<std::string>().find("cam-lost") != std::string::npos, true);
+}
+
+// 리뷰2 M2(C8a) — 대장 조회는 cluster.manage 만으로 비밀 열을 보이지 않는다(R8.4 직무 분리): 비밀번호 해시 · 토큰 해시 ·
+// 카메라 비밀번호 봉투 · 보안 설정 값은 가리고(null + masked), 표 · op · pk 는 그대로.
+TEST_F(ClusterTest, ConflictListMasksSecrets) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  auto put = [&](const std::string& id, const std::string& table, const json& pk, const json& row) {
+    a_.db->upsert("repl_conflicts", {{"id", id}, {"origin_node", "node-b"}, {"epoch", 1}, {"seq", 900}, {"table", table},
+                                     {"op", "upsert"}, {"pk", pk.dump()}, {"json", row.dump()}, {"detected_us", 1},
+                                     {"state", "pending"}});
+  };
+  put("u", "users", {{"id", "u9"}}, {{"id", "u9"}, {"username", "kim"}, {"password_hash", "pbkdf2$1$c2FsdA$aGFzaA"}});
+  put("s", "sessions", {{"session_id", "s9"}}, {{"session_id", "s9"}, {"token_hash", "abc"}, {"resume_hash", "def"}, {"user_id", "u9"}});
+  put("c", "cameras", {{"id", "cam9"}}, {{"id", "cam9"}, {"name", "카메라"}, {"password_enc", {{"$b64", "AQID"}}}});
+  put("p", "settings", {{"key", "security_policy"}}, {{"key", "security_policy"}, {"value", "{\"lockout\":5}"}});
+  put("l", "settings", {{"key", "remote_desktop"}}, {{"key", "remote_desktop"}, {"value", "{\"x\":1}"}});
+  const std::string token = login(a_);
+  auto got = call(a_.port, "GET", "/api/v1/cluster/conflicts", {{"Authorization", "Bearer " + token}});
+  ASSERT_EQ(got.status, 200) << got.body.dump();
+  const std::string all = got.body.dump();
+  for (const char* secret : {"pbkdf2", "abc", "def", "AQID", "lockout"}) EXPECT_EQ(all.find(secret), std::string::npos) << secret;
+  std::map<std::string, json> by;
+  for (const auto& r : got.body) by[r["id"].get<std::string>()] = r;
+  EXPECT_EQ(by["u"]["pk"]["id"], "u9");
+  EXPECT_EQ(by["u"]["json"]["username"], "kim");
+  EXPECT_TRUE(by["u"]["json"]["password_hash"].is_null());
+  EXPECT_EQ(by["u"]["masked"], true);
+  EXPECT_EQ(by["c"]["json"]["name"], "카메라");
+  EXPECT_EQ(by["l"]["json"]["value"], "{\"x\":1}");  // 보안 키가 아닌 설정은 그대로
+  EXPECT_FALSE(by["l"].value("masked", false));
 }
 
 // 같은 epoch 의 Active 가 둘이면 둘 다 fenced + cluster.split_brain_detected, 증인 CAS 로 다시 하나만 오른다.
