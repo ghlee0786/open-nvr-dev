@@ -1,9 +1,12 @@
 // 알람 REST(PRD R12.5 「알람」 · S16): GET /alarms · POST /alarms/{id}/claim {reason?} · resolve {memo, result?, sop?} ·
 // escalate {memo}.
 // 권한은 그 알람 카메라의 EVENT. 처리(해결 · 오경보 · 상향)는 메모 필수. 바뀌면 SSE alarm · 감사 alarm.*.
+#include <kcrypto/kcrypto.h>
+
 #include "api/alarms.h"
 #include "api/core_routes.h"
 #include "api/sse_hub.h"
+#include "nvrcore/encoding.h"
 #include "nvrcore/time.h"
 
 namespace nvr::server::api {
@@ -70,6 +73,21 @@ bool validSop(const json& s) {
   return true;
 }
 
+// 감사 detail 의 SOP 요약 — 감사 체인이 체크 목록 크기만큼 자라지 않게 {total, done, labels_sha256} 만(전체는 알람 행 sop_json).
+// labels_sha256 = 항목 이름을 순서대로 줄바꿈(\n)으로 이은 UTF-8 의 SHA-256 소문자 hex(계산하지 못하면 null).
+json sopSummary(const json& sop) {
+  std::string labels;
+  int done = 0;
+  for (size_t i = 0; i < sop.size(); ++i) {
+    if (i) labels += '\n';
+    labels += sop[i]["label"].get<std::string>();
+    done += sop[i]["done"].get<bool>();
+  }
+  uint8_t h[32];
+  const bool ok = kc_sha256(reinterpret_cast<const uint8_t*>(labels.data()), labels.size(), h) == KC_OK;
+  return {{"total", sop.size()}, {"done", done}, {"labels_sha256", ok ? json(nvr::hexEncode(h)) : json()}};
+}
+
 }  // namespace
 
 void registerAlarmRoutes(ApiServer& api, RouteContext& d) {
@@ -127,7 +145,7 @@ void registerAlarmRoutes(ApiServer& api, RouteContext& d) {
             return sendError(res, 400, "bad_request", "result 는 resolved · false_alarm 이다", {{"field", "result"}});
           out = moved(result, memo, nvr::nowUs(), sop);
           json detail = {{"result", result}};
-          if (!sop.is_null()) detail["sop"] = sop;
+          if (!sop.is_null()) detail["sop"] = sopSummary(sop);
           if (out) audit(d, req, p, "alarm.resolve", *out, memo, std::move(detail));
         } else {
           out = moved("escalated", memo, 0);

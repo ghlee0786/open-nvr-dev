@@ -688,6 +688,7 @@ TEST_F(SseTest, AlarmTransitionsAreConditionalAndMemoIsBounded) {
 // spare 24: claim 의 reason(모두 확인의 사유)은 감사 reason 에, resolve 의 sop([{label, done}])는 알람 행 sop 와 감사 detail 에.
 // GET closed_from · closed_to 는 closed_us 범위 — 어제 열려 오늘 닫힌 알람도 「오늘 처리」 에 든다. 잘못된 reason · sop 는 400.
 TEST_F(SseTest, AlarmClaimReasonResolveSopAndClosedRange) {
+  ASSERT_EQ(kc_init(), KC_OK);  // 감사 detail 의 labels_sha256(kc_sha256)
   api::AlarmStore store(*db_);
   ctx_.alarms = &store;
   const auto cam = createCamera("cam-alarm3");
@@ -737,7 +738,11 @@ TEST_F(SseTest, AlarmClaimReasonResolveSopAndClosedRange) {
   q.action = "alarm.resolve";
   const auto res = audit_->list(q);
   ASSERT_EQ(res.size(), 1u);
-  EXPECT_EQ(outer(res[0])["detail"]["sop"], sop) << res[0].dump();
+  // 리뷰2 MINOR ①: 감사 체인에는 요약만(전체 SOP 는 알람 행 sop_json 에만)
+  EXPECT_EQ(outer(res[0])["detail"]["sop"]["total"], 2) << res[0].dump();
+  EXPECT_EQ(outer(res[0])["detail"]["sop"]["done"], 1) << res[0].dump();
+  EXPECT_EQ(outer(res[0])["detail"]["sop"]["labels_sha256"].get<std::string>().size(), 64u) << res[0].dump();
+  EXPECT_EQ(res[0].dump().find("현장 확인"), std::string::npos) << res[0].dump();
   ctx_.alarms = nullptr;
 }
 
