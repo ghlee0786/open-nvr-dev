@@ -133,7 +133,7 @@ SynthRecording SynthStore::write(const std::string& camera_id, int64_t start_us,
 std::vector<std::vector<uint8_t>> SynthStore::wrappedKeys() {
   std::vector<std::vector<uint8_t>> out;
   sqlite3* db = nullptr;
-  if (sqlite3_open_v2(utf8(dir_ / "keys.db").c_str(), &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+  if (sqlite3_open_v2(utf8(dir_ / "keys" / "keys.db").c_str(), &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
     sqlite3_close(db);
     throw std::runtime_error("synth: keys.db 를 열 수 없다");
   }
