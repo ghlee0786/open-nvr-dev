@@ -32,6 +32,7 @@ void registerStorageRoutes(ApiServer& api, RouteContext& ctx);       // storage/
 void registerMediaEndpointRoutes(ApiServer& api, RouteContext& ctx); // media-endpoints(묶음)
 void registerEventGetRoutes(ApiServer& api, RouteContext& ctx);      // events/:id(events/stream 뒤)
 void registerEffectiveRoutes(ApiServer& api, RouteContext& ctx);     // users/:id/effective
+void registerEventRuleRoutes(ApiServer& api, RouteContext& ctx);  // event-rules(S19 저장 — 실행은 다음 장)
 
 // 위 등록 함수를 모두 부른다. ctx 는 api 가 멈출 때까지 살아 있어야 한다.
 void registerCoreRoutes(ApiServer& api, RouteContext& ctx);

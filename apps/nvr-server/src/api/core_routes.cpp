@@ -29,6 +29,7 @@ void registerCoreRoutes(ApiServer& api, RouteContext& ctx) {
   registerMediaEndpointRoutes(api, ctx);
   registerEventGetRoutes(api, ctx);
   registerEffectiveRoutes(api, ctx);
+  registerEventRuleRoutes(api, ctx);
 }
 
 void registerCoreRoutes(ApiServer& api, const CoreDeps& deps) {
