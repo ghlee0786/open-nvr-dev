@@ -210,5 +210,5 @@ TEST(Dto, ErrorJsonDetailsAndCodeTable) {
     EXPECT_TRUE(dto::isErrorCode(c)) << c;
   for (const char* c : {"", "forbidden_range", "mask_not_supported", "unsupported_format", "Bad_Request"})
     EXPECT_FALSE(dto::isErrorCode(c)) << c;
-  EXPECT_EQ(std::size(dto::kErrorCodes), 51u);  // 오류 코드 표의 이름 수
+  // 표의 이름 수는 고정 수로 단언하지 않는다 — ErrorCodes.PrdTableMatchesRegistry(nvrsrv_api_test)가 PRD R12.3 표와 양쪽으로 맞춘다
 }
