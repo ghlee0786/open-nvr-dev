@@ -539,6 +539,8 @@ TEST(LayoutSync, NoSaveBeforeFirstFetch) {
   LayoutSync sync(&model, &remote, cachePath());
   sync.setDebounceMs(20);
   sync.start();
+  QTest::qWait(50);  // 첫 받기(오프라인)가 끝난 뒤 — 가짜 서버는 다음 이벤트 루프에서 그때의 온라인 여부로 답한다
+  ASSERT_EQ(remote.fetches, 1);
   remote.is_online = true;  // 신호 없이 온라인(save 가 online() 만 보면 올려 버린다)
   model.addTab(QStringLiteral("새 탭"));
   QTest::qWait(150);
