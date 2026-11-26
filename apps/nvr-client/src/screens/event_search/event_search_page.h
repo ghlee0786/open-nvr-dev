@@ -97,6 +97,8 @@ class EventSearchPage : public QWidget {
   void search();
   void cancelSearch();
   void loadMore();
+  // 로그아웃 — 앞 사용자의 결과 · 선택 · 상세 · 스냅샷 · 저장한 필터 · 카메라 캐시를 비우고 처음 상태로
+  void signedOut();
   // 필터를 처음 값으로(와이어프레임 resetFilter — saved: 첫 저장한 필터 · 최근 7일 · 시각대 켬). 처음 조건(최근 7일 ·
   // 시각대 켬 · 월~금 · 전체 카메라 · 기본 유형) 위에 첫 저장한 필터가 있으면 그것을 채우고 칩을 고른다.
   void resetFilter();

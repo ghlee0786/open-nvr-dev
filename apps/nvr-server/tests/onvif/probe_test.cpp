@@ -23,6 +23,7 @@
 #include "nvrcore/time.h"
 #include "nvrcore/uuid.h"
 #include "onvif/camera_scope.h"
+#include "onvif/nics.h"
 #include "onvif/onvif_manager.h"
 #include "onvif/parsers.h"
 #include "onvif/probe.h"
@@ -85,6 +86,11 @@ class FakeDevice {
   int credentialRequests() const { return credential_requests_.load(); }
   // 이 동작(예 "tds:GetNetworkInterfaces")은 권한 오류로 답한다 — 사용자 등급 계정처럼. 시작 전에만 부른다.
   void deny(std::string op) { denied_.insert(std::move(op)); }
+  // 카메라 계정을 바꾼다(기본 kUser · kPass). 시작 전에만 부른다.
+  void setAccount(std::string user, std::string pass) {
+    user_ = std::move(user);
+    pass_ = std::move(pass);
+  }
   // 이 동작은 구현하지 않은 것처럼(ActionNotSupported Fault) 답한다. 시작 전에만 부른다.
   void unsupport(std::string op) { unsupported_.insert(std::move(op)); }
   // 인증을 통과한 마지막 요청 본문(동작 이름별, 예 "tds:SetNTP") — 카메라에 무엇을 보냈는지
@@ -116,8 +122,8 @@ class FakeDevice {
       auto tok = env.child("s:Header").child("wsse:Security").child("wsse:UsernameToken");
       auto nonce = nvr::base64Decode(tok.child_value("wsse:Nonce"));
       std::string created = tok.child_value("wsu:Created");
-      if (!nonce || std::string(tok.child_value("wsse:Username")) != kUser ||
-          onvif::passwordDigest(*nonce, created, kPass) != tok.child_value("wsse:Password"))
+      if (!nonce || std::string(tok.child_value("wsse:Username")) != user_ ||
+          onvif::passwordDigest(*nonce, created, pass_) != tok.child_value("wsse:Password"))
         return bad();
       int64_t device_now = clock_base_us_ + (nvr::nowUs() - started_us_);
       if (std::llabs(parseCreated(created) - device_now) > 60'000'000) return bad();
@@ -141,6 +147,7 @@ class FakeDevice {
     res.set_content(body, "application/soap+xml; charset=utf-8");
   }
 
+  std::string user_ = kUser, pass_ = kPass;
   std::string vendor_, rtsp_host_;
   std::set<std::string> denied_, unsupported_;
   std::mutex mu_;
@@ -481,8 +488,44 @@ TEST_F(OnvifProbeTest, RestRoutes) {
     EXPECT_TRUE(get("/api/v1/discovery/" + scan).second["devices"].is_array());
     EXPECT_EQ(get("/api/v1/discovery/no-such-scan").first, 404);
 
+    // 기본 비밀번호 의심(S8-05): 넣은 계정이 제조사 기본 계정이고 카메라가 받았을 때만 true — 비밀번호는 응답에 없다
+    EXPECT_FALSE(pr.value("default_password", true));  // 보통 계정
+    {
+      FakeDevice dflt("axis");
+      dflt.setAccount("admin", "meinsm");
+      auto [ds, dr] = post("/api/v1/discovery/probe",
+                           {{"host", "127.0.0.1"}, {"port", dflt.port()}, {"username", "admin"}, {"password", "meinsm"}});
+      ASSERT_EQ(ds, 200) << dr.dump();
+      EXPECT_TRUE(dr.value("default_password", false)) << dr.dump();
+      EXPECT_EQ(dr.dump().find("meinsm"), std::string::npos);
+      EXPECT_FALSE(dr.contains("password"));
+    }
+    // 기본 계정을 넣었어도 카메라가 거절하면(다른 비밀번호) false
+    auto [ws, wr] = post("/api/v1/discovery/probe",
+                         {{"host", "127.0.0.1"}, {"port", axis.port()}, {"username", "admin"}, {"password", "admin"}});
+    EXPECT_EQ(ws, 200);
+    EXPECT_FALSE(wr.value("default_password", true)) << wr.dump();
+
+    // 검색 위치(S8-03): 서버 NIC · 카메라 대역, 없는 NIC 으로 검색하면 400, 있는 NIC 은 그 NIC 으로 검색
+    auto [ns, nb] = get("/api/v1/system/nics");
+    ASSERT_EQ(ns, 200) << nb.dump();
+    ASSERT_TRUE(nb["nics"].is_array());
+    EXPECT_TRUE(nb["camera_subnets"].is_array());
+    for (const auto& n : nb["nics"]) {
+      EXPECT_FALSE(n.value("name", "").empty()) << n.dump();
+      EXPECT_NE(n.value("cidr", "").find('/'), std::string::npos) << n.dump();
+    }
+    EXPECT_EQ(post("/api/v1/discovery/scan", {{"timeout_ms", 500}, {"nic", "없는 NIC"}}).first, 400);
+    if (!nb["nics"].empty()) {
+      auto [s4, b4] = post("/api/v1/discovery/scan", {{"timeout_ms", 500}, {"nic", nb["nics"][0]["name"]}});
+      ASSERT_EQ(s4, 202) << b4.dump();
+      const std::string scan2 = b4["scan_id"];
+      ASSERT_TRUE(waitUntil([&] { return get("/api/v1/discovery/" + scan2).second["state"] == "done"; }, 10000));
+    }
+
     // 토큰 없이는 401
     EXPECT_EQ(cli.Get("/api/v1/cameras/" + id + "/probe")->status, 401);
+    EXPECT_EQ(cli.Get("/api/v1/system/nics")->status, 401);
     api.stop();
   }
 }
@@ -648,6 +691,17 @@ TEST_F(OnvifProbeTest, ProbeSendsCredentialsOnlyToAllowlistedOtherHost) {
   db::CameraRepo(*db_).updateFields(id, {{"credential_hosts", json::array({"127.0.0.1"})}});
   mgr.probeCamera(id);
   EXPECT_GT(dev.credentialRequests(), 0);
+}
+
+TEST(OnvifNics, Ipv4CidrAndVendorDefaults) {
+  EXPECT_EQ(onvif::ipv4Cidr("192.168.10.37", 24), "192.168.10.0/24");
+  EXPECT_EQ(onvif::ipv4Cidr("10.1.2.3", 8), "10.0.0.0/8");
+  EXPECT_EQ(onvif::ipv4Cidr("10.1.2.3", 33), "");
+  EXPECT_EQ(onvif::ipv4Cidr("fe80::1", 64), "");
+  EXPECT_TRUE(onvif::isVendorDefaultCredential("admin", "12345"));
+  EXPECT_TRUE(onvif::isVendorDefaultCredential("root", "pass"));
+  EXPECT_FALSE(onvif::isVendorDefaultCredential("admin", "Cam3ra!pw"));
+  EXPECT_FALSE(onvif::isVendorDefaultCredential("ADMIN", "12345"));
 }
 
 // S9-1 읽기: 조사가 카메라 시각 방식(GetSystemDateAndTime DateTimeType)을 capabilities.device.date_time_type 에 싣는다

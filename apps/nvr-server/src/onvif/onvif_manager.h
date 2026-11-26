@@ -67,12 +67,14 @@ class OnvifManager {
 
   // 계약 밖 — WS-Discovery 결과(DiscoveredDevice JSON)에 같은 EPR 또는 host 로 등록된 카메라 id 를 "camera_id" 로 붙인다.
   // 응답을 보낸 주소와 호스트가 다른 XAddrs 는 버리고 "xaddrs_rejected" 에 남긴다(R15 — 조용히 고쳐 쓰지 않는다).
-  nlohmann::json discover(int timeout_ms);
+  // nic 이 비지 않으면 그 서버 NIC(listNics 의 이름)으로 보낸다 — 모르는 이름이면 std::invalid_argument.
+  nlohmann::json discover(int timeout_ms, const std::string& nic = {});
 
   // 카메라 검색 범위(R15). 정해 두면 POST /discovery/probe 의 대상이 범위 밖일 때 400 out_of_camera_subnet.
   // nullptr(기본)이면 검사하지 않는다. registerRoutes 전에 부른다.
   void setCameraScope(const CameraScope* scope) { scope_ = scope; }
   const CameraScope* cameraScope() const { return scope_; }
+  db::Database& database() { return db_; }
   // 등록된 카메라의 인증 없는 EPR 조회(조사 전 장치 지문 대조). 기본은 카메라 host:3702 로 유니캐스트 WS-Discovery Probe
   // (IPv4 만). 계약 밖(시험용) — 시험이 바꾼다.
   using EprLookup = std::function<std::optional<std::string>(const nvr::dto::Camera&)>;
@@ -156,6 +158,9 @@ class OnvifManager {
   std::jthread reconciler_;
   std::jthread refresher_;  // 마지막에 선언 — 먼저 멈춘다
 };
+
+// 제조사 기본 계정(admin/12345 · admin/admin · root/pass …)인가 — 카메라 보안 점검의 「기본 비밀번호 의심」(PRD 놓치기 쉬운 기능).
+bool isVendorDefaultCredential(const std::string& username, const std::string& password);
 
 // 서버 조립의 PullPoint 배선(R5.4): holds(이 노드가 임대를 가진 Active 인가)가 참일 때만 · 녹화 대상(사용 ·
 // recording.mode 가 off 아님) 카메라만 구독하고, 받은 알림과 camera.event_unavailable 을 events 에 넣는다(GET /events).

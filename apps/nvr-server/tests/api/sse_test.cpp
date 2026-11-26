@@ -8,6 +8,7 @@
 #include <mutex>
 #include <thread>
 
+#include "api/alarms.h"
 #include "api/api_server.h"
 #include "api/core_routes.h"
 #include "api/sse_hub.h"
@@ -545,4 +546,182 @@ TEST_F(SseTest, PublishEventSendsEventRowsToPermittedConnections) {
   for (const auto& e : user.typed()) EXPECT_EQ(e.data["camera_id"], cam_a) << e.data.dump();  // 후문 · 시스템 이벤트 없음
   ASSERT_TRUE(admin.waitFor("event", [&](const SseEvent& e) { return e.id == a; }));
   EXPECT_EQ(admin.typed().size(), 3u);  // 관리자(system.config · 모든 카메라)는 셋 다
+}
+
+// S16 기본 알람 규칙(규칙 계약 S19 전까지): severity ≥ 2 이벤트가 알람, 같은 카메라 · 유형의 닫히지 않은 알람에 60초 안이면 묶음.
+TEST_F(SseTest, AlarmStoreDefaultRuleGroupsSixtySeconds) {
+  api::AlarmStore store(*db_);
+  auto ev = [](const std::string& id, const std::string& cam, const std::string& type, int sev, int64_t at) {
+    nvr::dto::Event e;
+    e.id = id;
+    e.camera_id = cam;
+    e.type = type;
+    e.severity = sev;
+    e.start_us = at;
+    return e;
+  };
+  const int64_t t = 1'000'000'000'000;
+  EXPECT_FALSE(store.onEvent(ev("e0", "c1", "motion", 1, t)));  // 보통은 알람 아님
+  const auto a = store.onEvent(ev("e1", "c1", "motion", 2, t));
+  ASSERT_TRUE(a);
+  EXPECT_EQ((*a)["state"], "open");
+  EXPECT_EQ((*a)["event_id"], "e1");
+  EXPECT_TRUE((*a)["rule_id"].is_null());
+  const auto b = store.onEvent(ev("e2", "c1", "motion", 3, t + 59'000'000));
+  ASSERT_TRUE(b);
+  EXPECT_EQ((*b)["id"], (*a)["id"]);
+  EXPECT_EQ((*b)["count"], 2);
+  EXPECT_EQ((*b)["severity"], 3);
+  EXPECT_NE(store.onEvent(ev("e3", "c1", "input", 2, t + 1))->at("id"), (*a)["id"]);             // 다른 유형
+  EXPECT_NE(store.onEvent(ev("e4", "c1", "motion", 2, t + 61'000'000))->at("id"), (*a)["id"]);   // 60초 넘음
+  store.update((*a)["id"], "resolved", "kim", "확인", t + 2);
+  EXPECT_NE(store.onEvent(ev("e5", "c1", "motion", 2, t + 3))->at("id"), (*a)["id"]);            // 닫힌 알람엔 안 묶음
+}
+
+// S16 알람 REST: EVENT 가진 카메라만 보임 · 처리는 메모 필수(400 memo_required) · 다른 사람 담당은 409(가져오기는 claim — 감사
+// from_owner) · resolve result false_alarm · 닫힌 알람 409 · state 필터 · SSE alarm · 감사 alarm.claim · resolve · escalate.
+TEST_F(SseTest, AlarmRestClaimResolveEscalateWithMemoAndAudit) {
+  api::AlarmStore store(*db_);
+  ctx_.alarms = &store;
+  const auto cam = createCamera("cam-alarm");
+  auto u = userFor("guard", {cam});
+  auto other = userFor("visitor", {});
+  ASSERT_FALSE(u.token.empty());
+  nvr::dto::Event e;
+  e.id = "ev-1";
+  e.camera_id = cam;
+  e.type = "motion";
+  e.severity = 2;
+  e.start_us = nvr::nowUs();
+  const std::string id = (*store.onEvent(e))["id"];
+  auto& sse = connect(u.token);
+
+  auto list = call("GET", "/api/v1/alarms?state=open", u.token);
+  ASSERT_EQ(list.status, 200);
+  ASSERT_EQ(list.body["items"].size(), 1u);
+  EXPECT_EQ(list.body["items"][0]["camera"], cam);
+  EXPECT_TRUE(call("GET", "/api/v1/alarms", other.token).body["items"].empty());
+  EXPECT_EQ(call("POST", "/api/v1/alarms/" + id + "/claim", other.token, json::object()).status, 404);
+
+  const std::string base = "/api/v1/alarms/" + id;
+  auto noMemo = call("POST", base + "/resolve", u.token, json::object());
+  EXPECT_EQ(noMemo.status, 400);
+  EXPECT_EQ(noMemo.body["error"]["code"], "memo_required");
+  auto claimed = call("POST", base + "/claim", u.token, json::object());
+  ASSERT_EQ(claimed.status, 200) << claimed.body.dump();
+  EXPECT_EQ(claimed.body["owner"], "guard");
+  EXPECT_EQ(call("POST", base + "/resolve", admin_, {{"memo", "x"}}).status, 409);  // 다른 사람 담당
+  ASSERT_EQ(call("POST", base + "/claim", admin_, json::object()).status, 200);        // 가져오기
+  auto esc = call("POST", base + "/escalate", admin_, {{"memo", "상황실 보고"}});
+  ASSERT_EQ(esc.status, 200);
+  EXPECT_EQ(esc.body["state"], "escalated");
+  EXPECT_EQ(call("POST", base + "/resolve", admin_, {{"memo", "x"}, {"result", "maybe"}}).status, 400);
+  auto fa = call("POST", base + "/resolve", admin_, {{"memo", "바람에 흔들림"}, {"result", "false_alarm"}});
+  ASSERT_EQ(fa.status, 200);
+  EXPECT_EQ(fa.body["state"], "false_alarm");
+  EXPECT_GT(fa.body["closed_us"].get<int64_t>(), 0);
+  EXPECT_EQ(call("POST", base + "/claim", admin_, json::object()).status, 409);  // 닫힘
+  EXPECT_TRUE(call("GET", "/api/v1/alarms?state=open", u.token).body["items"].empty());
+  EXPECT_EQ(call("GET", "/api/v1/alarms?state=resolved,false_alarm", u.token).body["items"].size(), 1u);
+
+  ASSERT_TRUE(sse.waitFor("alarm", [](const SseEvent& s) { return s.data["state"] == "false_alarm"; })) << sse.raw();
+  // 이 틀은 옛 감사 표(legacy)라 detail 이 문자열로 오고, 풀면 {result, reason, detail} 로 감싸져 있다 — 풀어서 안을 꺼낸다
+  auto outer = [](const json& row) {
+    const json& d = row["detail"];
+    return d.is_string() ? json::parse(d.get<std::string>(), nullptr, false) : d;
+  };
+  auto inner = [&](const json& row) {
+    const json d = outer(row);
+    return d.is_object() && d.contains("detail") && d.contains("reason") ? d["detail"] : d;
+  };
+  auto reasonOf = [&](const json& row) {
+    const json d = outer(row);
+    return d.is_object() && d.contains("reason") && d.contains("detail") ? d["reason"] : row["reason"];
+  };
+  auth::AuditQuery q;
+  q.action = "alarm.claim";
+  const auto claims = audit_->list(q);
+  ASSERT_EQ(claims.size(), 2u);
+  EXPECT_EQ(inner(claims[0])["from_owner"], "guard") << claims[0].dump();  // 새것부터
+  EXPECT_FALSE(inner(claims[1]).contains("from_owner")) << claims[1].dump();  // 처음 claim 은 담당 없음에서
+  q.action = "alarm.resolve";
+  const auto res = audit_->list(q);
+  ASSERT_EQ(res.size(), 1u);
+  EXPECT_EQ(reasonOf(res[0]), "바람에 흔들림") << res[0].dump();
+  EXPECT_EQ(inner(res[0])["result"], "false_alarm") << res[0].dump();
+  q.action = "alarm.escalate";
+  EXPECT_EQ(audit_->list(q).size(), 1u);
+  ctx_.alarms = nullptr;
+}
+
+// 리뷰2 ③: 읽은 state · owner 그대로일 때만 바뀐다 — 닫힌 알람에 늦게 온 claim 은 되살리지 못한다. ②: 메모 1000자 상한.
+TEST_F(SseTest, AlarmTransitionsAreConditionalAndMemoIsBounded) {
+  api::AlarmStore store(*db_);
+  ctx_.alarms = &store;
+  const auto cam = createCamera("cam-alarm2");
+  nvr::dto::Event e;
+  e.id = "ev-2";
+  e.camera_id = cam;
+  e.type = "motion";
+  e.severity = 3;
+  e.start_us = nvr::nowUs();
+  const std::string id = (*store.onEvent(e))["id"];
+  // 두 요청이 같이 open 을 읽었다 — 하나가 닫은 뒤 늦게 온 claim(open 기대)은 0행
+  ASSERT_TRUE(store.transition(id, "open", "", "resolved", "kim", "확인", nvr::nowUs()));
+  EXPECT_FALSE(store.transition(id, "open", "", "claimed", "lee", "", 0));
+  EXPECT_EQ((*store.get(id))["state"], "resolved");
+  EXPECT_FALSE(store.transition(id, "resolved", "lee", "claimed", "lee", "", 0));  // owner 가 다르면 0행
+
+  e.id = "ev-3";
+  e.type = "input";
+  const std::string id2 = (*store.onEvent(e))["id"];
+  std::string memo;
+  for (int i = 0; i < 1001; ++i) memo += "가";
+  auto big = call("POST", "/api/v1/alarms/" + id2 + "/resolve", admin_, {{"memo", memo}});
+  EXPECT_EQ(big.status, 400);
+  EXPECT_EQ(big.body["error"]["details"]["field"], "memo");
+  memo.resize(memo.size() - 3);  // 1000자(한 글자 3바이트)
+  EXPECT_EQ(call("POST", "/api/v1/alarms/" + id2 + "/resolve", admin_, {{"memo", memo}}).status, 200);
+  ctx_.alarms = nullptr;
+}
+
+// 리뷰2 ④: AlarmQueue — push 는 작업 스레드가 막혀 있어도 곧바로 돌아오고, 상한을 넘으면 버리고 센다. 풀리면 남은 것을 처리.
+TEST_F(SseTest, AlarmQueuePushNeverBlocksAndDropsOverCap) {
+  api::AlarmStore store(*db_);
+  std::mutex gate;
+  std::unique_lock hold(gate);  // 작업 스레드의 on_alarm 을 막아 둔다
+  std::atomic<int> made{0};
+  api::AlarmQueue q(store, [&](const json&) {
+    std::lock_guard g(gate);
+    ++made;
+  }, 3);
+  auto ev = [](int i) {
+    nvr::dto::Event e;
+    e.id = "q" + std::to_string(i);
+    e.camera_id = "cam-q" + std::to_string(i);  // 묶이지 않게 카메라마다
+    e.type = "motion";
+    e.severity = 2;
+    e.start_us = 1'000'000 + i;
+    return e;
+  };
+  q.push(ev(0));
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return !store.list({}, 0, 0).empty(); }));  // 첫 것은 작업 스레드가 꺼내 on_alarm 에서 막힘
+  // gate 가 잠겨 작업 스레드가 막힌 동안 다른 스레드의 push 10건이 끝난다(막혔다면 gate 를 풀 때까지 끝나지 않는다)
+  std::atomic<bool> pushed{false};
+  std::thread pusher([&] {
+    for (int i = 1; i <= 10; ++i) q.push(ev(i));
+    pushed = true;
+  });
+  const bool done = nvr::test::waitUntil([&] { return pushed.load(); }, std::chrono::seconds(10));
+  if (!done) hold.unlock();  // 실패해도 스레드를 거둘 수 있게
+  pusher.join();
+  ASSERT_TRUE(done);
+  EXPECT_EQ(q.dropped(), 7u);  // 상한 3 — 1~3 만 들어감
+  nvr::dto::Event low = ev(99);
+  low.severity = 1;
+  q.push(low);  // 알람이 될 수 없는 것은 넣지도 세지도 않음
+  EXPECT_EQ(q.dropped(), 7u);
+  hold.unlock();
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return made.load() == 4; }));
+  EXPECT_EQ(store.list({}, 0, 0).size(), 4u);
 }

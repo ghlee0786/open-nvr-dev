@@ -82,11 +82,16 @@ void installPlayback(const ScreenContext& ctx) {
     if (!page->undoLayout()) emit page->notice(QStringLiteral("되돌릴 레이아웃 변경이 없습니다"));
   });
   // 서버 전환 중(장애 조치 재로그인) — 화면이 타일 · 저장 동작 · 타임라인에 표시하고, 끝나면 다시 부른다
-  if (session)
+  // 페이지는 앱 동안 하나 — 로그아웃하면 앞 사용자의 재생 상태를 비우고, 다음 로그인 때 카메라 목록을 다시 받는다
+  // (같은 작업 공간으로 돌아오면 workspaceChanged 가 오지 않는다)
+  if (session) {
     QObject::connect(session, &net::SessionManager::stateChanged, page, [page](net::SessionManager::State s) {
       if (s == net::SessionManager::State::Reconnecting) page->setServerSwitching(true);
       else if (s == net::SessionManager::State::Online) page->setServerSwitching(false);
+      else if (s == net::SessionManager::State::LoggedOut) page->signedOut();
     });
+    QObject::connect(session, &net::SessionManager::loggedIn, page, [page] { page->refreshCameras(); });
+  }
   // "재생" 메뉴의 항목 · 차례는 app/menu_catalog.cpp 의 구성표가 정한다(위 playback.* 동작) — 여기서는 addMenuAction 을 부르지 않는다.
 }
 

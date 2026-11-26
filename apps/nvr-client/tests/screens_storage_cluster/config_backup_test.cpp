@@ -7,6 +7,8 @@
 #include <QTest>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QComboBox>
+#include <QTemporaryDir>
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
@@ -170,4 +172,157 @@ TEST(ConfigBackupInstall, OnlyWithSystemConfig) {
   ASSERT_TRUE(waitFor([&] { return window.settingsPageIds().contains(QStringLiteral("config_backup")); }));
   session.logout();
   EXPECT_FALSE(window.settingsPageIds().contains(QStringLiteral("config_backup")));
+}
+
+// V7b · PRD R21.8: 설정 복원 — 파일 고르기 → [미리 보기](dry_run) 로 바뀔 계정 · 프로파일 · 비밀번호 초기화 요약 → [복원] 은 미리 본
+// 같은 조건일 때만 켜지고, 되돌릴 수 없으므로 한 번 더 묻는다 → 결과 요약. 비밀번호는 보낸 뒤 입력란에서 지운다.
+TEST_F(ConfigBackupTest, RestorePreviewConfirmApply) {
+  QTemporaryDir dir;
+  const QString file = dir.filePath(QStringLiteral("nvr-config-A.ncb"));
+  {
+    QFile f(file);
+    ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+    f.write(QByteArray("NCB-RESTORE-BYTES"));
+  }
+  QList<QByteArray> bodies;
+  int status = 200;
+  json error_body;
+  http.route("POST", QStringLiteral("/api/v1/system/config-restore"), [&](const FakeHttpServer::Request& req) {
+    bodies << req.body;
+    if (status != 200) {
+      Response r = Response::json(status, error_body);
+      return r;
+    }
+    const bool dry = req.body.contains(QByteArray("name=\"dry_run\"\r\n\r\ntrue"));
+    json out = {{"ok", true},
+                {"mode", "replace"},
+                {"counts", {{"users", {{"upserted", 2}, {"removed", 1}}}, {"roles", {{"upserted", 1}, {"removed", 0}}}}},
+                {"changes", {{"users", json::array({{{"id", "u2"}, {"username", "lee.op"}, {"change", "removed"}},
+                                                    {{"id", "u3"}, {"username", "kim.op"}, {"change", "updated"}}})},
+                             {"roles", json::array({{{"id", "r1"}, {"name", "야간 관제"}, {"change", "added"}}})}}},
+                {"password_reset", json::array({"u3"})},
+                {"config_local_kept", json::array()}};
+    if (dry) out["dry_run"] = true;
+    return Response::json(200, out);
+  });
+  QStringList asked;
+  bool answer = true;
+  ConfigBackupPage::Deps d = deps();
+  d.open_path = [&] { return file; };
+  d.confirm = [&](const QString& text) {
+    asked << text;
+    return answer;
+  };
+  ConfigBackupPage p(std::move(d));
+  auto* apply = child<QPushButton>(&p, "CB-restore-apply");
+  auto* preview = child<QPushButton>(&p, "CB-restore-preview");
+  ASSERT_TRUE(apply && preview);
+  EXPECT_FALSE(apply->isEnabled());  // 미리 보기 전에는 복원할 수 없다
+  child<QPushButton>(&p, "CB-restore-file")->click();
+  EXPECT_TRUE(child<QLabel>(&p, "CB-restore-name")->text().contains(QStringLiteral("nvr-config-A.ncb")));
+  child<QLineEdit>(&p, "CB-restore-password")->setText(QStringLiteral("Backup#Pass12"));
+  child<QLineEdit>(&p, "CB-restore-current")->setText(QStringLiteral("Admin#Pass12"));
+  auto* mode = child<QComboBox>(&p, "CB-restore-mode");
+  mode->setCurrentIndex(mode->findData(QStringLiteral("replace")));
+  ASSERT_TRUE(preview->isEnabled());
+  preview->click();
+  auto* summary = child<QLabel>(&p, "CB-restore-summary");
+  ASSERT_TRUE(waitFor([&] { return summary->text().contains(QStringLiteral("lee.op")); })) << summary->text().toStdString();
+  ASSERT_EQ(bodies.size(), 1);
+  const QByteArray& b = bodies[0];
+  EXPECT_TRUE(b.contains("NCB-RESTORE-BYTES"));
+  EXPECT_TRUE(b.contains("name=\"password\"\r\n\r\nBackup#Pass12"));
+  EXPECT_TRUE(b.contains("name=\"current_password\"\r\n\r\nAdmin#Pass12"));
+  EXPECT_TRUE(b.contains("name=\"mode\"\r\n\r\nreplace"));
+  EXPECT_TRUE(b.contains("name=\"dry_run\"\r\n\r\ntrue"));
+  EXPECT_EQ(summary->textFormat(), Qt::PlainText);
+  EXPECT_TRUE(summary->text().contains(QStringLiteral("야간 관제")));
+  EXPECT_TRUE(summary->text().contains(QStringLiteral("비밀번호")));  // 옛 비밀번호로 돌아가 다음 로그인 때 바꿔야 하는 계정
+  ASSERT_TRUE(apply->isEnabled());
+
+  // 미리 본 뒤 남긴 비밀번호는 조건을 바꾸면 지운다 — 다시 넣고 다시 미리 봐야 한다(총괄: 취소 · 조건 바꿈 · 화면 닫힘 · 로그아웃)
+  const auto fill = [&] {
+    child<QLineEdit>(&p, "CB-restore-password")->setText(QStringLiteral("Backup#Pass12"));
+    child<QLineEdit>(&p, "CB-restore-current")->setText(QStringLiteral("Admin#Pass12"));
+  };
+  const auto cleared = [&] {
+    return child<QLineEdit>(&p, "CB-restore-password")->text().isEmpty() && child<QLineEdit>(&p, "CB-restore-current")->text().isEmpty();
+  };
+  mode->setCurrentIndex(mode->findData(QStringLiteral("merge")));
+  emit mode->activated(mode->currentIndex());
+  EXPECT_FALSE(apply->isEnabled());
+  EXPECT_TRUE(cleared());
+  mode->setCurrentIndex(mode->findData(QStringLiteral("replace")));
+  emit mode->activated(mode->currentIndex());
+  fill();
+  preview->click();
+  ASSERT_TRUE(waitFor([&] { return bodies.size() == 2 && apply->isEnabled(); }));
+
+  // 묻고 아니라면 보내지 않고, 남긴 비밀번호도 지운다
+  answer = false;
+  apply->click();
+  ASSERT_EQ(asked.size(), 1);
+  EXPECT_TRUE(asked[0].contains(QStringLiteral("되돌릴 수 없"))) << asked[0].toStdString();
+  EXPECT_EQ(bodies.size(), 2);
+  EXPECT_TRUE(cleared());
+  EXPECT_FALSE(apply->isEnabled());
+
+  // 화면이 닫히면(숨김 — 로그아웃 때 dropBuiltPages 도 먼저 숨긴다) 지운다
+  fill();
+  preview->click();
+  ASSERT_TRUE(waitFor([&] { return bodies.size() == 3 && apply->isEnabled(); }));
+  p.show();
+  p.hide();
+  EXPECT_TRUE(cleared());
+  EXPECT_FALSE(apply->isEnabled());
+  // 파일 바이트 · 요약도 남기지 않는다(리뷰2 695d MINOR) — 다시 고르고 넣어야 한다
+  EXPECT_EQ(child<QLabel>(&p, "CB-restore-name")->text(), QStringLiteral("고른 파일 없음"));
+  EXPECT_TRUE(summary->text().isEmpty());
+  EXPECT_FALSE(preview->isEnabled());
+  child<QPushButton>(&p, "CB-restore-file")->click();
+
+  fill();
+  preview->click();
+  ASSERT_TRUE(waitFor([&] { return bodies.size() == 4 && apply->isEnabled(); }));
+  answer = true;
+  apply->click();
+  ASSERT_TRUE(waitFor([&] { return bodies.size() == 5; }));
+  EXPECT_TRUE(bodies[4].contains("name=\"dry_run\"\r\n\r\nfalse"));
+  ASSERT_TRUE(waitFor([&] { return child<QLabel>(&p, "CB-status")->text().contains(QStringLiteral("복원했습니다")); }));
+  EXPECT_TRUE(child<QLineEdit>(&p, "CB-restore-password")->text().isEmpty());
+  EXPECT_TRUE(child<QLineEdit>(&p, "CB-restore-current")->text().isEmpty());
+  EXPECT_FALSE(apply->isEnabled());
+
+  // 오류: 재인증 실패 · 다른 노드의 백업
+  child<QLineEdit>(&p, "CB-restore-password")->setText(QStringLiteral("Backup#Pass12"));
+  child<QLineEdit>(&p, "CB-restore-current")->setText(QStringLiteral("wrong"));
+  status = 401;
+  error_body = {{"error", {{"code", "reauth_required"}, {"message", "재인증이 필요하다"}}}};
+  preview->click();
+  ASSERT_TRUE(waitFor([&] { return summary->text().contains(QStringLiteral("현재 비밀번호")); })) << summary->text().toStdString();
+  status = 400;
+  error_body = {{"error", {{"code", "bad_request"}, {"message", "열 수 없다"}, {"details", {{"reason", "node_mac"}}}}}};
+  preview->click();
+  ASSERT_TRUE(waitFor([&] { return summary->text().contains(QStringLiteral("이 노드")); })) << summary->text().toStdString();
+  EXPECT_FALSE(apply->isEnabled());
+}
+
+// 리뷰2 695d MINOR: 백업 파일 크기 상한(64 MiB) — 넘으면 고를 때 거절하고 읽지 않는다
+TEST_F(ConfigBackupTest, RestoreRejectsOversizedFile) {
+  QTemporaryDir dir;
+  const QString file = dir.filePath(QStringLiteral("huge.ncb"));
+  {
+    QFile f(file);
+    ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+    ASSERT_TRUE(f.resize(64LL * 1024 * 1024 + 1));
+  }
+  ConfigBackupPage::Deps d = deps();
+  d.open_path = [&] { return file; };
+  ConfigBackupPage p(std::move(d));
+  child<QPushButton>(&p, "CB-restore-file")->click();
+  EXPECT_TRUE(child<QLabel>(&p, "CB-restore-summary")->text().contains(QStringLiteral("64 MiB")));
+  EXPECT_EQ(child<QLabel>(&p, "CB-restore-name")->text(), QStringLiteral("고른 파일 없음"));
+  child<QLineEdit>(&p, "CB-restore-password")->setText(QStringLiteral("Backup#Pass12"));
+  child<QLineEdit>(&p, "CB-restore-current")->setText(QStringLiteral("Admin#Pass12"));
+  EXPECT_FALSE(child<QPushButton>(&p, "CB-restore-preview")->isEnabled());  // 파일이 없다
 }

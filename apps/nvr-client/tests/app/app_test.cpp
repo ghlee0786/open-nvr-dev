@@ -4,6 +4,10 @@
 #include <functional>
 #include <set>
 
+#include <QFile>
+#include <kcrypto/kcrypto.h>
+#include <QRegularExpression>
+#include <QFileInfo>
 #include <QApplication>
 #include <QDialog>
 #include <QElapsedTimer>
@@ -28,6 +32,7 @@
 #include "common/clock.h"
 #include "common/json_util.h"
 #include "gridview/grid_view.h"
+#include "common/paths.h"
 #include "layout/layout_model.h"
 #include "layout/layout_sync.h"
 #include "net/session_manager.h"
@@ -615,6 +620,67 @@ TEST_F(AppTest, AppBarShowsLoggedInUser) {
 
   app.session()->logout();
   EXPECT_TRUE(user->isHidden());
+}
+
+// spare 19: 같은 창에서 A 로그아웃 → B 로그인 — A 의 탭 · 카메라가 남지 않고, A 가 아직 올리지 못한 변경(디바운스 전)이
+// 로그아웃 뒤에도 · B 계정으로도 PUT 되지 않는다(B 의 서버 레이아웃을 덮어쓰지 않음). B 의 서버 판을 받아 보인다.
+TEST_F(AppTest, LogoutThenOtherUserLoginLoadsOwnLayoutWithoutUploadingPrevious) {
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.model()->tab(QStringLiteral("t1")) != nullptr && !app.layoutSync()->dirty(); }, kWaitMs));
+  app.actions()->action(QStringLiteral("grid.layout.3x3"))->trigger();  // 0.5초 디바운스 전에 로그아웃
+  ASSERT_TRUE(app.layoutSync()->dirty());
+  app.session()->logout();
+  EXPECT_EQ(app.model()->tab(QStringLiteral("t1")), nullptr);  // 로그아웃하면 A 의 탭이 사라진다
+
+  // B 계정 — 다른 사용자 id 와 B 의 서버 레이아웃
+  store = json::parse(R"({"version": 7, "live": {"active_tab": "tb",
+      "tabs": [{"id": "tb", "name": "B 탭", "grid": {"rows": 1, "cols": 1, "cells": []}}]}})");
+  const json b_store = store;
+  http_a.route("POST", "/api/v1/auth/login", [this](const FakeHttpServer::Request&) {
+    return Response::json(200, {{"token", "tok-bob"},
+                                {"user", {{"id", "u2"}, {"username", "bob"}}},
+                                {"permissions", json::array()},
+                                {"cluster", {{"nodes", nodes(QStringLiteral("A"))}}}});
+  });
+  const auto before = puts(http_a).size();
+  QTest::qWait(800);  // A 의 디바운스가 지나도 올리지 않는다
+  EXPECT_EQ(puts(http_a).size(), before);
+
+  app.session()->login({http_a.url().toString()}, QStringLiteral("bob"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.model()->tab(QStringLiteral("tb")) != nullptr; }, kWaitMs));
+  EXPECT_EQ(app.model()->tab(QStringLiteral("t1")), nullptr);
+  QTest::qWait(800);
+  EXPECT_EQ(puts(http_a).size(), before);  // A 판을 B 계정으로 올리지 않는다
+  EXPECT_EQ(store, b_store);
+  EXPECT_FALSE(app.layoutSync()->dirty());
+}
+
+// 리뷰 MINOR ②: 캐시 파일 이름은 사용자 id 를 그대로 쓰지 않고 SHA-256 앞 16자(kcrypto). 빈 id 면 캐시를 쓰지 않는다.
+TEST_F(AppTest, LayoutCacheNameIsHashedAndEmptyIdHasNoCache) {
+  ASSERT_EQ(kc_init(), KC_OK);
+  const QString p = AppController::layoutCachePath("u1/../x");
+  ASSERT_FALSE(p.isEmpty());
+  const QString name = QFileInfo(p).fileName();
+  EXPECT_TRUE(QRegularExpression(QStringLiteral("^layout-cache-[0-9a-f]{16}\\.json$")).match(name).hasMatch()) << name.toStdString();
+  EXPECT_FALSE(name.contains(QStringLiteral("u1")));
+  EXPECT_EQ(QFileInfo(p).absolutePath(), QFileInfo(appDataDir() + QStringLiteral("/x")).absolutePath());  // 폴더를 벗어나지 않음
+  EXPECT_NE(AppController::layoutCachePath("u2"), p);
+  EXPECT_TRUE(AppController::layoutCachePath("").isEmpty());
+}
+
+// spare 19: 옛 판의 PC 공용 캐시(layout-cache.json — 앞 사용자 배치)는 앱이 시작할 때 지운다. 사용자별 캐시는 둔다.
+TEST_F(AppTest, StartupRemovesLegacySharedLayoutCache) {
+  const QString legacy = appDataDir() + QStringLiteral("/layout-cache.json");
+  const QString mine = appDataDir() + QStringLiteral("/layout-cache-u1.json");
+  for (const QString& p : {legacy, mine}) {
+    QFile f(p);
+    ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+    f.write("{}");
+  }
+  AppController app(AppController::Options{});
+  EXPECT_FALSE(QFile::exists(legacy));
+  EXPECT_TRUE(QFile::exists(mine));
 }
 
 // 펼친 메뉴의 단축키 칸 = 레지스트리의 지금 키(사용자 키 · S15 에서 바꾼 키 포함), 범위 밖 동작은 흐리게 · 키는 그대로,

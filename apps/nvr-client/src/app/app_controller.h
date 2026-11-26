@@ -1,6 +1,6 @@
 #pragma once
 // 조립(c11, 계약 14) — 모든 영역을 잇는다. 영역끼리는 서로의 클래스를 만들지 않고 여기서만 연결된다.
-//   세션(SessionManager) · 레이아웃(LayoutModel + LayoutSync ↔ RestLayoutRemote, appDataDir()/layout-cache.json)
+//   세션(SessionManager) · 레이아웃(LayoutModel + LayoutSync ↔ RestLayoutRemote, appDataDir()/layout-cache-<사용자 id>.json)
 //   · 동작(ActionRegistry · layout.shortcuts 덮어쓰기 · CommandPalette) · 메인 창(라이브 = screens::live::LivePage,
 //   다른 작업 공간은 화면 모듈이 넣기 전까지 '준비 중') · AppBar 리소스(이 PC = LocalResourceSampler, 서버 = system/health 폴링)
 //   · 분리 창(WindowManager) · 상태 표시줄 · SSE(recording_state · event → 타일)
@@ -12,6 +12,7 @@
 //   camera_state 는 타일에 보이지 않는다(카메라 끊김은 타일의 Media 연결 상태가 보인다).
 #include <map>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include <QList>
@@ -83,6 +84,8 @@ class AppController : public QObject {
   net::SessionManager* session() const { return session_; }
   layout::LayoutModel* model() const { return model_; }
   layout::LayoutSync* layoutSync() const { return sync_; }
+  // 그 사용자의 레이아웃 캐시 파일(SHA-256 앞 16자 이름). 빈 id · 해시 실패면 빈 문자열 = 캐시 안 씀
+  static QString layoutCachePath(const std::string& user_id);
   actions::ActionRegistry* actions() const { return actions_; }
   actions::CommandPalette* palette() const { return palette_; }
   ui::MainWindow* window() const { return window_; }

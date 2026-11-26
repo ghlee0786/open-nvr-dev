@@ -73,6 +73,14 @@ class Revocation {
   void revokeUser(const std::string& user_id, std::optional<std::vector<std::string>> cameras = std::nullopt);
   // 모든 연결(주기 재검증)
   void revalidateAll();
+  // 그 사용자의 열린 스트림(S12 열린 영상 세션) — io 스레드에서만.
+  struct OpenStream {
+    std::string token_hash;  // 연결의 세션 키 — 밖으로 내보내기 전에 session_id 로 바꾼다
+    uint32_t stream_id = 0;
+    StreamKind kind = StreamKind::live;
+    std::vector<std::string> cameras;
+  };
+  std::vector<OpenStream> streamsOf(const std::string& user_id) const;
 
  private:
   struct Entry {

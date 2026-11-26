@@ -42,3 +42,25 @@ TEST(RestBinary, OctetStreamKeepsBytesAndFilename) {
   EXPECT_EQ(got->error.code, QStringLiteral("weak_password"));
   EXPECT_TRUE(got->bytes.isEmpty());
 }
+
+// V7b: 본문을 그대로 보내기(multipart) — Content-Type 과 바이트가 그대로 가고, 응답은 post 와 같이 읽는다
+TEST(RestBinary, PostRawSendsBodyAndContentType) {
+  FakeHttpServer http;
+  ASSERT_TRUE(http.listen());
+  QByteArray got_type, got_body;
+  http.route("POST", QStringLiteral("/api/v1/system/config-restore"), [&](const FakeHttpServer::Request& req) {
+    got_type = req.header("content-type");
+    got_body = req.body;
+    return Response::json(200, {{"ok", true}});
+  });
+  net::RestClient rest;
+  rest.setBaseUrl(http.url());
+  const QByteArray body("--b\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\n1\r\n--b--\r\n");
+  std::optional<net::ApiResult> got;
+  rest.postRaw(QStringLiteral("/api/v1/system/config-restore"), body, "multipart/form-data; boundary=b", [&](net::ApiResult r) { got = r; });
+  ASSERT_TRUE(waitFor([&] { return got.has_value(); }));
+  EXPECT_TRUE(got->ok);
+  EXPECT_EQ(got->body["ok"], true);
+  EXPECT_EQ(got_type, QByteArray("multipart/form-data; boundary=b"));
+  EXPECT_EQ(got_body, body);
+}

@@ -58,6 +58,9 @@ struct Options {
 // 트랜잭션을 되돌리고 그 예외가 restore 밖으로 나간다(설정 파일도 바꾸지 않는다).
 struct RestoreChecks {
   std::function<void(db::Database&)> before, after;
+  // 미리보기(dry_run): after 까지 부른 뒤 트랜잭션을 되돌리고 설정 파일은 쓰지 않는다. 돌려주는 counts 는 바뀔 수,
+  // config_file_restored 는 실제 복원이면 설정 파일을 되돌릴 것인가다.
+  bool dry_run = false;
 };
 
 struct Created {
