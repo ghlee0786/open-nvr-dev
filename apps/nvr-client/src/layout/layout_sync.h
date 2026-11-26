@@ -28,7 +28,8 @@ class LayoutSync : public QObject {
 
   void start();
   // 로그아웃 — 대기 중 저장을 취소하고 모델 · 판을 비운다(앞 사용자 탭 · 카메라가 남지 않게). 걸려 있던 받기 · 저장의 응답은
-  // 버린다. 캐시 파일은 그 사용자 것이라 그대로 둔다. 다시 start() 하면 캐시 · 서버 판부터.
+  // 버린다. 캐시 파일은 그 사용자 것이라 그대로 둔다. 모델 변경 · 연결 신호를 끊고 캐시 경로를 비운다(다음 start 전에
+  // setCachePath). 다시 start() 하면 dirty 를 내리고 그 사용자 캐시 · 서버 판부터.
   void stop();
   // 사용자마다 캐시를 따로 둔다 — start() 전에 정한다.
   void setCachePath(QString path) { cache_path_ = std::move(path); }

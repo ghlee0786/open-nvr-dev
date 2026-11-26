@@ -39,6 +39,8 @@ LayoutSync::LayoutSync(LayoutModel* model, ILayoutRemote* remote, QString cache_
 
 void LayoutSync::start() {
   if (!model_ || !remote_) return;
+  setDirty(false);  // 앞 세대의 dirty 를 이 사용자에게 넘기지 않는다 — 이 사용자 캐시가 다시 정한다
+  base_ = nullptr;
   loadCache();
   connect(model_, &LayoutModel::changed, this, &LayoutSync::onModelChanged, Qt::UniqueConnection);
   connect(remote_, &ILayoutRemote::onlineChanged, this, &LayoutSync::onOnlineChanged, Qt::UniqueConnection);
@@ -52,6 +54,10 @@ void LayoutSync::stop() {
   conflicts_in_row_ = 0;
   base_ = nullptr;
   setDirty(false);
+  // 다음 start 까지 모델 변경을 듣지 않고 캐시 경로도 비운다 — 그 사이 모델 쓰기가 앞 캐시를 덮거나 dirty 가 되지 않게
+  if (model_) disconnect(model_, &LayoutModel::changed, this, &LayoutSync::onModelChanged);
+  if (remote_) disconnect(remote_, &ILayoutRemote::onlineChanged, this, &LayoutSync::onOnlineChanged);
+  cache_path_.clear();
   if (model_) applyToModel(fromJson(nlohmann::json::object()));  // 캐시는 쓰지 않는다(그 사용자 것)
 }
 

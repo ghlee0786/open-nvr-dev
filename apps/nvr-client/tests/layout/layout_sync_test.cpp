@@ -551,3 +551,32 @@ TEST(LayoutSync, NoSaveBeforeFirstFetch) {
   for (const Tab& t : fromJson(remote.server).tabs) added |= t.name == "새 탭";
   EXPECT_TRUE(added);
 }
+
+// 리뷰 MINOR ①: stop 뒤 다음 start 전의 모델 쓰기는 앞 사용자 캐시를 덮지 않고 dirty 도 되지 않는다. start 는 dirty 를 내리고
+// 새 사용자 캐시에서 다시 정한다 — 그 사이 쓰기가 다음 계정으로 PUT 되지 않는다.
+TEST(LayoutSync, WritesBetweenStopAndStartTouchNeitherCacheNorNextAccount) {
+  const QString a_path = cachePath();
+  const QString b_path = QDir(test::tempDataDir()).filePath("layout-cache-b2.json");
+  FakeRemote remote;
+  remote.server = toJson(makeLayout(4, {makeTab("ta", "A")}));
+  LayoutModel model;
+  LayoutSync sync(&model, &remote, a_path);
+  sync.setDebounceMs(20);
+  sync.start();
+  ASSERT_TRUE(waitFor([&] { return model.layout().version == 4; }));
+  const json a_cache = readCache(a_path);
+  sync.stop();
+  model.addTab(QStringLiteral("로그아웃 뒤 쓰기"));  // 다음 로그인 전
+  QTest::qWait(100);
+  EXPECT_FALSE(sync.dirty());
+  EXPECT_EQ(readCache(a_path), a_cache);  // 앞 사용자 캐시를 덮지 않음
+
+  remote.server = toJson(makeLayout(11, {makeTab("tb", "B")}));
+  sync.setCachePath(b_path);
+  sync.start();
+  EXPECT_FALSE(sync.dirty());
+  ASSERT_TRUE(waitFor([&] { return model.layout().version == 11; }));
+  QTest::qWait(100);
+  EXPECT_TRUE(remote.puts.empty());
+  EXPECT_EQ(fromJson(remote.server).version, 11);
+}

@@ -5,6 +5,9 @@
 #include <set>
 
 #include <QFile>
+#include <kcrypto/kcrypto.h>
+#include <QRegularExpression>
+#include <QFileInfo>
 #include <QApplication>
 #include <QDialog>
 #include <QElapsedTimer>
@@ -651,6 +654,19 @@ TEST_F(AppTest, LogoutThenOtherUserLoginLoadsOwnLayoutWithoutUploadingPrevious) 
   EXPECT_EQ(puts(http_a).size(), before);  // A 판을 B 계정으로 올리지 않는다
   EXPECT_EQ(store, b_store);
   EXPECT_FALSE(app.layoutSync()->dirty());
+}
+
+// 리뷰 MINOR ②: 캐시 파일 이름은 사용자 id 를 그대로 쓰지 않고 SHA-256 앞 16자(kcrypto). 빈 id 면 캐시를 쓰지 않는다.
+TEST_F(AppTest, LayoutCacheNameIsHashedAndEmptyIdHasNoCache) {
+  ASSERT_EQ(kc_init(), KC_OK);
+  const QString p = AppController::layoutCachePath("u1/../x");
+  ASSERT_FALSE(p.isEmpty());
+  const QString name = QFileInfo(p).fileName();
+  EXPECT_TRUE(QRegularExpression(QStringLiteral("^layout-cache-[0-9a-f]{16}\\.json$")).match(name).hasMatch()) << name.toStdString();
+  EXPECT_FALSE(name.contains(QStringLiteral("u1")));
+  EXPECT_EQ(QFileInfo(p).absolutePath(), QFileInfo(appDataDir() + QStringLiteral("/x")).absolutePath());  // 폴더를 벗어나지 않음
+  EXPECT_NE(AppController::layoutCachePath("u2"), p);
+  EXPECT_TRUE(AppController::layoutCachePath("").isEmpty());
 }
 
 // spare 19: 옛 판의 PC 공용 캐시(layout-cache.json — 앞 사용자 배치)는 앱이 시작할 때 지운다. 사용자별 캐시는 둔다.

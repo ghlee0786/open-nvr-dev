@@ -12,6 +12,7 @@
 //   camera_state 는 타일에 보이지 않는다(카메라 끊김은 타일의 Media 연결 상태가 보인다).
 #include <map>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include <QList>
@@ -83,6 +84,8 @@ class AppController : public QObject {
   net::SessionManager* session() const { return session_; }
   layout::LayoutModel* model() const { return model_; }
   layout::LayoutSync* layoutSync() const { return sync_; }
+  // 그 사용자의 레이아웃 캐시 파일(SHA-256 앞 16자 이름). 빈 id · 해시 실패면 빈 문자열 = 캐시 안 씀
+  static QString layoutCachePath(const std::string& user_id);
   actions::ActionRegistry* actions() const { return actions_; }
   actions::CommandPalette* palette() const { return palette_; }
   ui::MainWindow* window() const { return window_; }

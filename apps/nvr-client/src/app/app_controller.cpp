@@ -10,6 +10,7 @@
 #include <QKeyEvent>
 #include <QDateTime>
 #include <QFile>
+#include <kcrypto/kcrypto.h>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -23,6 +24,7 @@
 #include "app/menu_catalog.h"
 #include "common/json_util.h"
 #include "common/paths.h"
+#include "nvrcore/encoding.h"
 #include "common/product.h"
 #include "gridview/grid_view.h"
 #include "layout/layout_model.h"
@@ -72,6 +74,15 @@ QSet<Scope> AppController::scopesFor(Workspace w) {
     case Workspace::Settings: return {Scope::Settings};
     default: return {};
   }
+}
+
+// 사용자마다 레이아웃 캐시(spare 19) — 이름에는 사용자 id 를 그대로 쓰지 않고 SHA-256(kcrypto) 앞 16자. id 가 비거나 해시를
+// 못 하면 빈 경로 = 캐시를 쓰지 않는다(사용자끼리 한 파일을 나누지 않게).
+QString AppController::layoutCachePath(const std::string& user_id) {
+  if (user_id.empty()) return {};
+  uint8_t h[32];
+  if (kc_sha256(reinterpret_cast<const uint8_t*>(user_id.data()), user_id.size(), h) != KC_OK) return {};
+  return appDataDir() + QStringLiteral("/layout-cache-%1.json").arg(QString::fromStdString(nvr::hexEncode(h).substr(0, 16)));
 }
 
 AppController::AppController(Options options, QObject* parent)
@@ -151,7 +162,7 @@ AppController::AppController(Options options, QObject* parent)
     if (!sync_started_) {
       sync_started_ = true;
       // 사용자마다 캐시 — 앞 사용자의 올리지 못한 판이 이 계정으로 올라가지 않게(spare 19)
-      sync_->setCachePath(appDataDir() + QStringLiteral("/layout-cache-%1.json").arg(qs(session_->loginInfo().user.id)));
+      sync_->setCachePath(layoutCachePath(session_->loginInfo().user.id));
       sync_->start();  // 캐시 → 서버 판(→ onLayoutReplaced 가 단축키 · 분리 창을 되살린다)
     }
     fetchCameras();
