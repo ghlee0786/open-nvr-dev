@@ -44,6 +44,24 @@ TEST_F(OplogRetentionTest, PruneKeepsRecentAndMinimumCount) {
   EXPECT_EQ(db_->pruneOplog(0, 4), 0);  // 남은 4건이 최소 건수 안
 }
 
+// 리뷰 MINOR(C9): 쪽 단위 정리 — 한 번에 max_rows 건까지만 한 트랜잭션으로 지운다(업그레이드 뒤 첫 정리가 쓰기를 오래
+// 막지 않게). 되풀이하면 같은 끝(최근 min_keep 건)에 닿는다.
+TEST_F(OplogRetentionTest, PruneInBatchesBoundsEachTransaction) {
+  layouts(50);
+  const int64_t last = db_->lastSeq();
+  const int64_t first = db_->oplogAfter(0, 1).front().seq;
+  EXPECT_EQ(db_->pruneOplog(0, 5, 10), 10);
+  EXPECT_EQ(db_->oplogBaseSeq(), first - 1 + 10);
+  // 쪽 사이에 다른 쓰기가 끼어도 이어진다
+  layouts(1);
+  int rounds = 1;
+  while (db_->pruneOplog(0, 5, 10) > 0) ++rounds;
+  EXPECT_EQ(rounds, 5);  // 51 − 5 = 46 → 10 · 10 · 10 · 10 · 6
+  EXPECT_EQ(db_->oplogAfter(0, 100).size(), 5u);
+  EXPECT_EQ(db_->oplogBaseSeq(), last + 1 - 5);
+  EXPECT_EQ(db_->pruneOplog(0, 5, 0), 0);  // 0 = 상한 없음(예전 동작)
+}
+
 TEST_F(OplogRetentionTest, LoadSnapshotKeepsLargerEpoch) {
   db_->setEpoch(5);
   db_->loadSnapshot({{"seq", 3}, {"epoch", 2}, {"tables", json::object()}});

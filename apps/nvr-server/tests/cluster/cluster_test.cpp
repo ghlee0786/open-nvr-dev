@@ -1664,7 +1664,10 @@ TEST_F(ClusterTest, ActivePrunesOplogByRetention) {
 // 로 드러내고(다음 바퀴에도 since_us 그대로), cluster.manage 가 재인증(password)한 뒤 POST /cluster/resync
 // {action: discard_tail} 로 꼬리를 이 노드의 로컬 보관(cluster_state discarded_tail.*)에 남기고 버린 뒤 스냅숏을 받는다.
 TEST_F(ClusterTest, BlockedResyncShowsAndDiscardsTailWithReauth) {
+  tweak_ = [](cluster::ClusterConfig& c) { c.discarded_tail_max = 2; };  // 보관 상한(리뷰 MINOR) — 넘으면 오래된 것부터
   ASSERT_NO_FATAL_FAILURE(makeNodes());
+  a_.db->localSet("discarded_tail.1", "[]");  // 앞서 버린 것 둘(가장 오래된 1 이 밀려난다)
+  a_.db->localSet("discarded_tail.2", "[]");
   ASSERT_TRUE(waitSynced());
   to_b_->cut = true;
   wa_->cut = true;
@@ -1702,11 +1705,40 @@ TEST_F(ClusterTest, BlockedResyncShowsAndDiscardsTailWithReauth) {
   ASSERT_EQ(done.status, 202) << done.body.dump();
   ASSERT_TRUE(waitFor([&] { return !a_.has("cameras", "cam-lost"); }));
   ASSERT_TRUE(waitFor([&] { return a_.cluster->status()["resync_blocked"].is_null(); }));
-  const auto kept = a_.db->query("SELECT value FROM cluster_state WHERE key LIKE 'discarded_tail.%'");
-  ASSERT_EQ(kept.size(), 1u);
-  EXPECT_NE(kept[0]["value"].get<std::string>().find("cam-lost"), std::string::npos);
+  const auto kept = a_.db->query("SELECT key, value FROM cluster_state WHERE key LIKE 'discarded_tail.%' ORDER BY key");
+  ASSERT_EQ(kept.size(), 2u);
+  EXPECT_EQ(kept[0]["key"], "discarded_tail.2");
+  EXPECT_NE(kept[1]["value"].get<std::string>().find("cam-lost"), std::string::npos);
+  EXPECT_TRUE(a_.audited("cluster.resync_tail_pruned"));
   EXPECT_TRUE(a_.audited("cluster.resync_discard"));
   EXPECT_TRUE(a_.audited("cluster.resync_tail_discarded"));
+}
+
+// 리뷰 MINOR(C9): 큰 oplog 를 쪽 단위(oplog_prune_batch)로 자르는 동안에도 다른 스레드의 쓰기가 지나가고 복제된다 —
+// 정리가 끝까지 가서 최근 oplog_min_keep 건만 남는다.
+TEST_F(ClusterTest, LargePruneInBatchesLetsWritesThrough) {
+  tweak_ = [](cluster::ClusterConfig& c) {
+    c.oplog_retention_ms = 0;
+    c.oplog_min_keep = 5;
+    c.oplog_prune_batch = 50;
+    c.oplog_prune_interval_ms = kHeartbeatMs;
+  };
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  a_.db->transaction([&](db::Database& d) {
+    for (int i = 0; i < 2000; ++i) d.upsert("layouts", {{"user_id", "bulk" + std::to_string(i)}, {"version", 1}});
+  });
+  std::atomic<int> written{0};
+  std::thread writer([&] {
+    for (int i = 0; i < 40; ++i) {
+      a_.db->upsert("cameras", camera("cam-w" + std::to_string(i), "정리 중"));
+      ++written;
+    }
+  });
+  writer.join();
+  EXPECT_EQ(written.load(), 40);
+  ASSERT_TRUE(waitFor([&] { return a_.count("oplog") == 5; })) << a_.count("oplog");
+  ASSERT_TRUE(waitFor([&] { return b_.has("cameras", "cam-w39") && b_.count("layouts") >= 2000; }));
+  EXPECT_EQ(a_.db->oplogBaseSeq(), a_.db->lastSeq() - 5);
 }
 
 }  // namespace
