@@ -1,6 +1,8 @@
 // nvr_sandbox_probe — 격리 안에서 동작 하나씩 해 보는 시험 도우미(Windows).
-//   --spawn · --alloc-mb <n> · --sleep-ms <n> · --echo-stdin · --env <이름>(그 환경 변수가 보이면 됨)
+//   --write <path> · --connect <host:port> · --spawn · --alloc-mb <n> · --sleep-ms <n> · --echo-stdin · --env <이름>(보이면 됨)
 // 인자 순서대로 하고, 모두 되면 0, 격리에 막히면 10, 그 밖(잘못된 인자 등)은 1 로 끝난다.
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 
 #include <fcntl.h>
@@ -18,6 +20,46 @@
 namespace {
 
 constexpr int kOk = 0, kBlocked = 10, kOther = 1;
+
+int doWrite(const std::wstring& path) {
+  HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_ACCESS_DENIED ? kBlocked : kOther;
+  DWORD wrote = 0;
+  BOOL ok = WriteFile(h, "probe", 5, &wrote, nullptr);
+  CloseHandle(h);
+  return ok ? kOk : kBlocked;
+}
+
+// 시험이 그 주소에 리스너를 띄워 두므로 연결이 안 되면 무엇이든 막힌 것으로 본다. 패킷을 버리는 방화벽에서 오래
+// 매달리지 않게 비동기 연결 + 5초 상한.
+int doConnect(const std::wstring& hostport_w) {
+  const std::string hostport(hostport_w.begin(), hostport_w.end());  // 숫자 주소만 받는다
+  auto colon = hostport.rfind(':');
+  if (colon == std::string::npos) return kOther;
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(static_cast<uint16_t>(std::stoi(hostport.substr(colon + 1))));
+  if (inet_pton(AF_INET, hostport.substr(0, colon).c_str(), &addr.sin_addr) != 1) return kOther;
+  WSADATA wsa;
+  if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return kBlocked;
+  SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (s == INVALID_SOCKET) return kBlocked;
+  u_long nb = 1;
+  ioctlsocket(s, FIONBIO, &nb);
+  int rc = connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof addr);
+  bool ok = rc == 0;
+  if (!ok && WSAGetLastError() == WSAEWOULDBLOCK) {
+    fd_set w, e;
+    FD_ZERO(&w);
+    FD_ZERO(&e);
+    FD_SET(s, &w);
+    FD_SET(s, &e);
+    timeval tv{5, 0};
+    ok = select(0, nullptr, &w, &e, &tv) > 0 && FD_ISSET(s, &w);
+  }
+  closesocket(s);
+  return ok ? kOk : kBlocked;
+}
 
 int doSpawn() {
   wchar_t self[MAX_PATH];
@@ -66,7 +108,11 @@ int run(const std::vector<std::wstring>& args) {
     const std::wstring& a = args[i];
     const bool has_value = i + 1 < args.size();
     int rc;
-    if (a == L"--spawn") {
+    if (a == L"--write" && has_value) {
+      rc = doWrite(args[++i]);
+    } else if (a == L"--connect" && has_value) {
+      rc = doConnect(args[++i]);
+    } else if (a == L"--spawn") {
       rc = doSpawn();
     } else if (a == L"--alloc-mb" && has_value) {
       rc = doAlloc(std::stoll(args[++i]));

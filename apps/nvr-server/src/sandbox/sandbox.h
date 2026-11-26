@@ -1,8 +1,8 @@
 #pragma once
 // 하위 프로세스 격리(PRD R16 · R22.5) — 믿지 않는 자식(nvr-export --mux-stdio 등)을 쓰기 · 네트워크 · 자식 생성 ·
 // 메모리 · CPU · 실행 시간을 막은 채로 띄우고, 표준 입출력은 익명 파이프로만 주고받는다.
-// 지금(E3-1): Windows Job 객체(메모리 · CPU · 프로세스 1개 · 닫으면 종료 · 처리 안 된 예외 즉시 종료) · 최소 환경 변수 · 부모가 재는 wall.
-// 권한 낮추기(AppContainer · 제한 토큰 · 쓰기 ACL)는 E3-2, Linux 는 E3-2L.
+// Windows: AppContainer(능력 없음) 또는 제한 토큰 + 낮은 무결성 · work_dir 만 쓰기 ACL(E3-2), Job 객체(메모리 · CPU ·
+// 프로세스 1개 · 닫으면 종료 · 처리 안 된 예외 즉시 종료) · 최소 환경 변수 · 부모가 재는 wall(E3-1). Linux 는 E3-2L.
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
