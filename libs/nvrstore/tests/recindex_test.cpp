@@ -546,7 +546,7 @@ TEST_F(RecIndexTest, ReconcileIndexesOrphansAndFixesRows) {
   EXPECT_EQ(st.recovered, 3);  // 3 · 4(고아) · 6(open 행)
   EXPECT_EQ(st.key_missing, 1);
   EXPECT_EQ(st.damaged, 1);
-  EXPECT_EQ(st.missing_rows, 1);
+  EXPECT_EQ(st.missing_rows, 0);  // 행 7 은 세그먼트가 없어 타임라인에서 뺄 것이 없다(행은 남김 — 리뷰 3a64)
   EXPECT_EQ(st.deletes_finished, 1);
   // recoverFile 을 부른 파일마다 감사용 결과(S5 R2): 잘린 고아 3 · 4, open 행 6(복구) · DEK 없는 9 는 고아 색인에서 닫힌 파일로
   // 보지 못해 recoverFile 전에 key_missing — 목록에 없다.
@@ -568,7 +568,7 @@ TEST_F(RecIndexTest, ReconcileIndexesOrphansAndFixesRows) {
   EXPECT_EQ(f6->size, static_cast<int64_t>(fs::file_size(open.path)));
   EXPECT_EQ(idx_->segmentsOfFile(6).size(), 3u);
   EXPECT_EQ(f6->end_us, open.segs.back().end_us);
-  EXPECT_FALSE(idx_->fileById(7));
+  EXPECT_TRUE(idx_->fileById(7));  // 파일이 없는 행은 지우지 않는다(보존이 기간 뒤 지움 — 리뷰 3a64)
   EXPECT_FALSE(idx_->fileById(8));
   EXPECT_FALSE(fs::exists(deleting.path));
   EXPECT_EQ(idx_->fileById(9)->state, "damaged");

@@ -18,9 +18,12 @@ constexpr int kRetryMs[] = {1000, 2000, 5000};
 }
 
 SseClient::SseClient(QObject* parent)
-    : QObject(parent), nam_(new QNetworkAccessManager(this)), retry_(new QTimer(this)) {
+    : QObject(parent), nam_(new QNetworkAccessManager(this)), retry_(new QTimer(this)), idle_(new QTimer(this)) {
   retry_->setSingleShot(true);
   connect(retry_, &QTimer::timeout, this, &SseClient::open);
+  idle_->setSingleShot(true);
+  idle_->setInterval(kIdleMs);
+  connect(idle_, &QTimer::timeout, this, &SseClient::onIdle);
 }
 
 void SseClient::setBaseUrl(const QUrl& url) { base_ = normalizedBaseUrl(url); }
@@ -36,6 +39,7 @@ void SseClient::stop() {
   running_ = false;
   connected_ = false;
   retry_->stop();
+  idle_->stop();
   if (reply_) {
     QNetworkReply* r = reply_;
     reply_ = nullptr;  // onFinished 가 끊김으로 보지 않도록 먼저 비운다
@@ -70,12 +74,14 @@ void SseClient::checkConnected() {
   if (reply_->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) return;  // onFinished 가 처리
   connected_ = true;
   failures_ = 0;
+  idle_->start();
   emit connected();
 }
 
 void SseClient::onReadyRead() {
   checkConnected();
   if (!reply_ || !connected_) return;
+  idle_->start();  // keepalive 주석까지 무엇이든 받으면 살아 있다
   buf_ += reply_->readAll();
   qsizetype nl;
   while ((nl = buf_.indexOf('\n')) >= 0) {
@@ -119,6 +125,13 @@ void SseClient::handleLine(QByteArray line) {
   }
 }
 
+// 연결이 열린 채 조용하다 — 끊고(onFinished 가 끊김 · 다시 연결을 맡는다) 사유를 남긴다
+void SseClient::onIdle() {
+  if (!reply_ || !connected_) return;
+  idle_hit_ = true;
+  reply_->abort();
+}
+
 void SseClient::onFinished() {
   QNetworkReply* r = reply_;
   if (!r) return;
@@ -126,7 +139,10 @@ void SseClient::onFinished() {
   r->deleteLater();
   const int status = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
   const bool was_connected = connected_;
+  const bool idle = idle_hit_;
+  idle_hit_ = false;
   connected_ = false;
+  idle_->stop();
   if (!running_) return;
   // 404 = 이 서버에 SSE 가 없다 — 다시 시도해도 같으므로 멈춘다.
   if (status == 404) {
@@ -134,7 +150,8 @@ void SseClient::onFinished() {
     return;
   }
   scheduleRetry();
-  if (was_connected) emit disconnected(QStringLiteral("이벤트 스트림이 끊겼다"));
+  if (idle) emit disconnected(QStringLiteral("이벤트 스트림에서 %1초 동안 아무것도 오지 않았다").arg(kIdleMs / 1000));
+  else if (was_connected) emit disconnected(QStringLiteral("이벤트 스트림이 끊겼다"));
   else if (status == 0) emit disconnected(QStringLiteral("이벤트 스트림에 연결할 수 없다: %1").arg(r->errorString()));
 }
 

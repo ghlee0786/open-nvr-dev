@@ -27,6 +27,9 @@ class SseClient : public QObject {
 
   void setBaseUrl(const QUrl& url);
   void setToken(const QString& token) { token_ = token; }
+  // 무수신 감시(R7.7): 서버는 2초마다 ": keepalive" 를 보낸다. 연결된 뒤 이만큼 아무 바이트도 못 받으면 끊김으로 본다.
+  static constexpr int kIdleMs = 5000;
+
   // 연결을 연다. 끊기면 Last-Event-ID 를 실어 1→2→5초(그 뒤 5초) 간격으로 다시 연다.
   void start();
   void stop();
@@ -46,10 +49,13 @@ class SseClient : public QObject {
   void onFinished();
   void handleLine(QByteArray line);
   void scheduleRetry();
+  void onIdle();
 
   QNetworkAccessManager* nam_;
   QNetworkReply* reply_ = nullptr;
   QTimer* retry_;
+  QTimer* idle_;
+  bool idle_hit_ = false;  // 무수신으로 끊었다 — 끊김 사유
   QUrl base_;
   QString token_;
   bool running_ = false, connected_ = false;
