@@ -129,7 +129,9 @@ TEST_F(RotationTest, EventsDuringPauseDoNotExtendIt) {
   EXPECT_EQ(rot.statusText(), QStringLiteral("순환 멈춤 · 이벤트 · 1초 뒤 재개"));
   rot.tick();
   EXPECT_FALSE(rot.eventHeld());
-  rot.tick();
+  // 멈출 때 미리 연결을 버렸으므로 다시 셀 때 미리 연결할 시간(3초)을 남긴다(TabRotation::cancelPrefetch)
+  EXPECT_EQ(rot.statusText(), QStringLiteral("다음 탭까지 3초"));
+  for (int i = 0; i < 3; ++i) rot.tick();
   EXPECT_EQ(qs(m.layout().active_tab), b);
 }
 
