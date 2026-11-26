@@ -321,6 +321,8 @@ void MainWindow::addSettingsPage(const QString& page_id, const QString& title, c
   rebuildSettingsNav();
 }
 
+void MainWindow::removeSettingsPage(const QString&) {}
+
 bool MainWindow::openSettingsPage(const QString& page_id) {
   auto it = std::find_if(settings_.begin(), settings_.end(), [&](const SettingsPage& s) { return s.id == page_id; });
   if (it == settings_.end()) {

@@ -57,6 +57,8 @@ class MainWindow : public QMainWindow {
   bool openSettingsPage(const QString& page_id);
   // 만들어졌으면 그 위젯, 아니면 nullptr
   QWidget* settingsPage(const QString& page_id) const;
+  // 설정 목록에서 뺀다(만든 페이지도 지운다). 열려 있던 페이지면 설정 작업 공간의 빈 자리로. 없으면 아무 일 없음.
+  void removeSettingsPage(const QString& page_id);
   QString currentSettingsPage() const { return current_settings_; }
   QStringList settingsPageIds() const;
 

@@ -48,6 +48,8 @@ class ScreenHost : public QObject {
   // menu 는 menuNames() 중 하나. 같은 메뉴 · 동작을 두 번 넣지 않는다. group 이 같은 항목끼리 메뉴에서 한 묶음(구분선 사이)이
   // 된다 — 메뉴의 자리 · 차례는 app/menu_catalog 의 구성표가 정하고, 표에 없는 항목만 이 차례로 표 뒤(kScreenItems 자리)에 붙는다.
   void addMenuAction(const QString& menu, const QString& action_id, const QString& group = {});
+  // addSettingsPage 의 반대 — 설정 목록 · "관리" 메뉴 항목 · 그 동작을 뺀다(권한이 사라진 페이지)
+  void removeSettingsPage(const QString& page_id);
   // 파일 · 보기 · 카메라 · 재생 · 이벤트 · 도구 · 관리 · 창 · 도움말(메뉴 순서)
   static QStringList menuNames();
   QStringList menuActions(const QString& menu) const;

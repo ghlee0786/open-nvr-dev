@@ -45,6 +45,8 @@ void ScreenHost::addSettingsPage(const QString& page_id, const QString& title, c
   addMenuAction(QStringLiteral("관리"), action_id, group);
 }
 
+void ScreenHost::removeSettingsPage(const QString&) {}
+
 QString ScreenHost::settingsPageActionId(const QString& page_id) { return QStringLiteral("settings.page.") + page_id; }
 
 QString ScreenHost::toolWindowActionId(const QString& id) { return QStringLiteral("window.tool.") + id; }
