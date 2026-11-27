@@ -32,6 +32,16 @@ IP 카메라 영상을 녹화 · 관제하는 서버와 클라이언트다. 공�
 
 전체가 **C++20**(서버 · 공용 라이브러리 · 클라이언트)이고, 시험용 더미 카메라만 Python 이다.
 
+## 화면
+
+<p align="center"><img src="docs/media/nvr-demo-preview.gif" width="880" alt="시연 미리보기 — 실 카메라 3대 라이브 · 확대 · 재생 · 이벤트"></p>
+
+**[▶ 시연 영상(5분 13초, 실 카메라 3대) — docs/media/nvr-demo.mp4](docs/media/nvr-demo.mp4)**
+
+<p align="center"><a href="docs/media/nvr-demo.mp4"><img src="docs/media/nvr-demo-poster.png" width="880" alt="시연 영상 포스터 — 라이브 2×2 와 실시간 이벤트"></a></p>
+
+장면: 라이브 · 확대 · 재생 · 타임라인 · 배속 · 이벤트 · 설정 · PTZ · 시스템 상태. 같은 LAN 의 실제 ONVIF 카메라 3대로 찍었고 계정 · IP · MAC 은 가렸다.
+
 ## 지금 되는 것 — 1차 운영본 (2026-11-27, main)
 
 <p align="center"><img src="docs/images/client-live-2x2.png" width="880" alt="클라이언트 라이브 작업 공간 — 실제 카메라 3대를 2×2 그리드에 띄우고 오른쪽에 실시간 이벤트 목록"></p>
