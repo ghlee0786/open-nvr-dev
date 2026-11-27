@@ -1,0 +1,318 @@
+// PTZ 제어 REST(PRD R12.2 `/cameras/{id}/ptz` · R15 「PTZ 제한 · 기록」 · S22 P2): PTZ 권한 · 30초 제어 세션 ·
+// ptz_priority 잠김(높은 쪽이 곧바로 가져가고, 같거나 낮으면 409 conflict{controller}) · 허용 프리셋 · 범위를 못 내려보내는
+// 카메라의 이동 거부 · 감사 ptz.session · ptz.preset · ptz.limit_violation · 조작 잠금 423. 카메라는 가짜 SOAP 서버다(실 장비 아님).
+#include <gtest/gtest.h>
+#include <httplib.h>
+#include <kcrypto/kcrypto.h>
+
+#include <atomic>
+#include <map>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+#include "api/api_server.h"
+#include "auth/audit_log.h"
+#include "auth/auth.h"
+#include "auth/permissions.h"
+#include "db/repos.h"
+#include "nvrcore/time.h"
+#include "onvif/onvif_manager.h"
+#include "onvif/ptz.h"
+#include "support/test_support.h"
+
+using namespace nvr::server;
+using nlohmann::json;
+namespace dto = nvr::dto;
+
+namespace {
+
+constexpr const char* kAdminPw = "Adm1n!pass";
+constexpr const char* kUserPw = "User1!pass";
+
+struct FakeSecretBox : ISecretBox {
+  std::vector<uint8_t> seal(std::string_view aad, std::span<const uint8_t> plain) override {
+    std::vector<uint8_t> out(aad.begin(), aad.end());
+    out.push_back('#');
+    out.insert(out.end(), plain.begin(), plain.end());
+    return out;
+  }
+  std::optional<std::vector<uint8_t>> open(std::string_view aad, std::span<const uint8_t> sealed) override {
+    if (sealed.size() <= aad.size() || !std::equal(aad.begin(), aad.end(), sealed.begin())) return std::nullopt;
+    return std::vector<uint8_t>(sealed.begin() + aad.size() + 1, sealed.end());
+  }
+};
+
+// 가짜 PTZ 서비스 — 받은 동작(tptz:ContinuousMove 등)과 본문을 차례로 남기고 빈 응답으로 답한다. fail 이면 Fault.
+class FakePtz {
+ public:
+  FakePtz() {
+    svr_.Post(".*", [this](const httplib::Request& req, httplib::Response& res) {
+      std::string op;
+      for (const char* name : {"ContinuousMove", "Stop", "GotoPreset", "GotoHomePosition"})
+        if (req.body.find(std::string("<tptz:") + name) != std::string::npos) op = name;
+      {
+        std::lock_guard lk(mu_);
+        ops_.push_back({op, req.body});
+      }
+      if (fail_) {
+        res.status = 500;
+        res.set_content("<?xml version=\"1.0\"?><env:Envelope xmlns:env=\"http://www.w3.org/2003/05/soap-envelope\"><env:Body>"
+                        "<env:Fault><env:Code><env:Value>env:Receiver</env:Value></env:Code><env:Reason><env:Text>busy</env:Text>"
+                        "</env:Reason></env:Fault></env:Body></env:Envelope>",
+                        "application/soap+xml");
+        return;
+      }
+      res.set_content("<?xml version=\"1.0\"?><env:Envelope xmlns:env=\"http://www.w3.org/2003/05/soap-envelope\" "
+                      "xmlns:tptz=\"http://www.onvif.org/ver20/ptz/wsdl\"><env:Body><tptz:" + op + "Response/></env:Body></env:Envelope>",
+                      "application/soap+xml");
+    });
+    port_ = nvr::test::allocatePort();
+    th_ = std::thread([this] { svr_.listen("127.0.0.1", port_); });
+    svr_.wait_until_ready();
+  }
+  ~FakePtz() {
+    svr_.stop();
+    th_.join();
+  }
+  std::string url() const { return "http://127.0.0.1:" + std::to_string(port_) + "/onvif/ptz_service"; }
+  size_t count() {
+    std::lock_guard lk(mu_);
+    return ops_.size();
+  }
+  std::pair<std::string, std::string> last() {
+    std::lock_guard lk(mu_);
+    return ops_.empty() ? std::pair<std::string, std::string>{} : ops_.back();
+  }
+  std::atomic<bool> fail_{false};
+
+ private:
+  httplib::Server svr_;
+  uint16_t port_ = 0;
+  std::thread th_;
+  std::mutex mu_;
+  std::vector<std::pair<std::string, std::string>> ops_;
+};
+
+class PtzTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    ASSERT_EQ(kc_init(), KC_OK);
+    db_ = db::Database::open(dir_.path() / "nvr.db");
+    auth_ = std::make_unique<auth::AuthService>(*db_, auth::AuthOptions{1000});
+    auth_->bootstrapAdmin(kAdminPw);
+    auth::AuditOptions ao;
+    ao.node_id = "node-1";
+    ao.background = false;
+    audit_ = auth::AuditLog::open(dir_.path() / "audit.db", std::vector<uint8_t>(32, 0x42), ao);
+    mgr_ = std::make_unique<onvif::OnvifManager>(*db_, &secrets_);
+    mgr_->setSecurity(false, audit_.get());
+    perms_ = std::make_unique<auth::PermissionEvaluator>(*db_);
+    role("role-chief", "상황실장", nvr::perm::ALL, 80);
+    role("role-viewer", "보기만", nvr::perm::LIVE, 50);
+    api_ = std::make_unique<api::ApiServer>(*auth_);
+    onvif::PtzOptions o;
+    o.now_us = [this] { return clock_.load(); };
+    onvif::registerPtzRoutes(*api_, *mgr_, *perms_, o);
+    ASSERT_TRUE(api_->start("127.0.0.1", nvr::test::allocatePort()));
+    cam_ = addCamera(ptz_.url());
+  }
+
+  void role(const std::string& id, const std::string& name, uint32_t allow, int priority) {
+    dto::RoleProfile r;
+    r.id = id;
+    r.name = name;
+    r.camera_rules = {{"all", "", allow, 0}};
+    r.ptz_priority = priority;
+    db::RoleRepo(*db_).put(r);
+  }
+  std::string user(const std::string& name, const std::string& role_id) {
+    dto::User u;
+    u.id = "u-" + name;
+    u.username = name;
+    u.roles = {role_id};
+    db::UserRepo(*db_).put(u, auth_->hashPassword(kUserPw));
+    auto s = auth_->login(name, kUserPw, "127.0.0.1", nullptr);
+    EXPECT_TRUE(s);
+    return s ? s->first : "";
+  }
+  std::string admin() {
+    auto s = auth_->login("admin", kAdminPw, "127.0.0.1", nullptr);
+    return s ? s->first : "";
+  }
+  std::string addCamera(const std::string& ptz_url) {
+    dto::Camera c;
+    c.id = nvr::Uuid::generate().str();
+    c.name = "PTZ 정문";
+    c.host = "127.0.0.1";
+    c.username = "onvif";
+    c.record_profile = "prof1";
+    if (!ptz_url.empty()) {
+      c.services = {{"ptz", ptz_url}};
+      c.capabilities = {{"ptz", {{"supported", true},
+                                 {"presets", json::array({json{{"token", "1"}, {"name", "정문"}},
+                                                          json{{"token", "2"}, {"name", "주차장"}}})}}}};
+    }
+    const std::string pw = "Cam3ra!pw";
+    std::span<const uint8_t> plain(reinterpret_cast<const uint8_t*>(pw.data()), pw.size());
+    db::CameraRepo(*db_).put(c, secrets_.seal("nvr-cred|" + c.id, plain));
+    return c.id;
+  }
+  struct Reply {
+    int status = 0;
+    json body;
+    std::string code() const { return body.is_object() && body.contains("error") ? body["error"].value("code", "") : ""; }
+  };
+  Reply call(const std::string& method, const std::string& token, const json& in = nullptr, const std::string& cam = {}) {
+    httplib::Client cli("127.0.0.1", api_->port());
+    cli.set_read_timeout(30);
+    const std::string path = "/api/v1/cameras/" + (cam.empty() ? cam_ : cam) + "/ptz";
+    httplib::Headers h{{"Authorization", "Bearer " + token}};
+    auto r = method == "GET" ? cli.Get(path, h) : cli.Post(path, h, in.dump(), "application/json");
+    return {r ? r->status : 0, r ? json::parse(r->body, nullptr, false) : json()};
+  }
+  std::vector<json> audits(const std::string& action) {
+    auth::AuditQuery q;
+    q.action = action;
+    std::vector<json> out;
+    for (auto r : audit_->list(q)) {
+      if (r["detail"].is_string()) r["detail"] = json::parse(r["detail"].get<std::string>(), nullptr, false);
+      out.push_back(r);
+    }
+    return out;
+  }
+  void setLimits(const json& limits) { db::CameraRepo(*db_).updateFields(cam_, {{"ptz_limits", limits}}); }
+
+  std::atomic<int64_t> clock_{1'000'000'000'000};
+  nvr::test::TempDir dir_;
+  std::unique_ptr<db::Database> db_;
+  std::unique_ptr<auth::AuthService> auth_;
+  std::unique_ptr<auth::AuditLog> audit_;
+  std::unique_ptr<onvif::OnvifManager> mgr_;
+  std::unique_ptr<auth::PermissionEvaluator> perms_;
+  std::unique_ptr<api::ApiServer> api_;
+  FakeSecretBox secrets_;
+  FakePtz ptz_;
+  std::string cam_;
+};
+
+}  // namespace
+
+TEST_F(PtzTest, PermissionCapabilitiesAndPresets) {
+  EXPECT_EQ(call("GET", user("viewer1", "role-viewer")).status, 403);  // PTZ 비트 없음
+  const auto op = user("operator1", "role-operator");
+  auto g = call("GET", op);
+  ASSERT_EQ(g.status, 200) << g.body.dump();
+  EXPECT_EQ(g.body["supported"], true);
+  EXPECT_EQ(g.body["presets"].size(), 2u);
+  EXPECT_TRUE(g.body["controller"].is_null());
+  EXPECT_EQ(g.body["locked"], false);
+  EXPECT_EQ(call("GET", op, nullptr, "no-such-camera").status, 404);
+
+  // 허용 프리셋만 보이고, 밖의 프리셋 이동은 403 · 감사 ptz.limit_violation(카메라에 보내지 않음)
+  setLimits({{"pan", {-180, 180}}, {"tilt", {-90, 90}}, {"home_return_s", 0}, {"presets", {"1"}}});
+  EXPECT_EQ(call("GET", op).body["presets"], json::parse(R"([{"token":"1","name":"정문"}])"));
+  auto denied = call("POST", op, {{"action", "preset"}, {"preset", "2"}});
+  EXPECT_EQ(denied.status, 403);
+  EXPECT_EQ(denied.body["error"]["details"]["reason"], "preset_not_allowed");
+  EXPECT_EQ(ptz_.count(), 0u);
+  ASSERT_EQ(audits("ptz.limit_violation").size(), 1u);
+  EXPECT_EQ(audits("ptz.limit_violation")[0]["result"], "denied");
+  auto ok = call("POST", op, {{"action", "preset"}, {"preset", "1"}});
+  ASSERT_EQ(ok.status, 200) << ok.body.dump();
+  EXPECT_EQ(ptz_.last().first, "GotoPreset");
+  EXPECT_NE(ptz_.last().second.find("<tptz:PresetToken>1</tptz:PresetToken>"), std::string::npos);
+  EXPECT_NE(ptz_.last().second.find("<tptz:ProfileToken>prof1</tptz:ProfileToken>"), std::string::npos);
+  ASSERT_EQ(audits("ptz.preset").size(), 1u);
+  EXPECT_EQ(audits("ptz.preset")[0]["detail"]["preset"], "1");
+
+  // 범위를 제한했는데 카메라에 내려보내지 못하면(P3 전) 프리셋 · 홈 · 멈춤만 — 이동 · 줌은 403 move_not_allowed
+  setLimits({{"pan", {-90, 90}}, {"tilt", {-90, 90}}, {"home_return_s", 0}, {"presets", nullptr}});
+  const size_t before = ptz_.count();
+  for (const json& in : {json{{"action", "move"}, {"pan", 0.5}}, json{{"action", "zoom"}, {"zoom", 0.5}}}) {
+    auto x = call("POST", op, in);
+    EXPECT_EQ(x.status, 403) << in.dump();
+    EXPECT_EQ(x.body["error"]["details"]["reason"], "move_not_allowed");
+  }
+  EXPECT_EQ(ptz_.count(), before);
+  EXPECT_EQ(call("POST", op, {{"action", "home"}}).status, 200);
+  EXPECT_EQ(ptz_.last().first, "GotoHomePosition");
+  EXPECT_EQ(call("POST", op, {{"action", "stop"}}).status, 200);
+  EXPECT_EQ(ptz_.last().first, "Stop");
+}
+
+TEST_F(PtzTest, PrioritySessionAndConflict) {
+  const auto op = user("operator1", "role-operator");  // 우선순위 50
+  const auto chief = user("chief1", "role-chief");     // 80
+  const auto adm = admin();                            // 50
+  auto mv = call("POST", op, {{"action", "move"}, {"pan", 0.5}, {"tilt", -0.25}});
+  ASSERT_EQ(mv.status, 200) << mv.body.dump();
+  EXPECT_EQ(ptz_.last().first, "ContinuousMove");
+  EXPECT_NE(ptz_.last().second.find("x=\"0.500\" y=\"-0.250\""), std::string::npos) << ptz_.last().second;
+  ASSERT_EQ(audits("ptz.session").size(), 1u);  // 제어 시작
+  EXPECT_EQ(audits("ptz.session")[0]["username"], "operator1");
+
+  // 제어자 표시 — 같은 우선순위(admin 50)는 잠김, 높은 쪽(chief 80)은 안 잠김
+  auto seen = call("GET", adm);
+  EXPECT_EQ(seen.body["controller"], json({{"user", "operator1"}, {"priority", 50}}));
+  EXPECT_EQ(seen.body["locked"], true);
+  EXPECT_EQ(call("GET", chief).body["locked"], false);
+
+  // 같은 우선순위는 먼저 쥔 쪽 — 409 conflict{controller}, 카메라에 보내지 않고 감사 denied
+  const size_t sent = ptz_.count();
+  auto busy = call("POST", adm, {{"action", "move"}, {"pan", 0.1}});
+  EXPECT_EQ(busy.status, 409);
+  EXPECT_EQ(busy.code(), "conflict");
+  EXPECT_EQ(busy.body["error"]["details"]["controller"]["user"], "operator1");
+  EXPECT_EQ(ptz_.count(), sent);
+  // 높은 우선순위는 곧바로 가져간다
+  ASSERT_EQ(call("POST", chief, {{"action", "stop"}}).status, 200);
+  EXPECT_EQ(call("POST", op, {{"action", "move"}, {"pan", 0.1}}).status, 409);
+  bool preempted = false;
+  for (const auto& r : audits("ptz.session"))
+    if (r["username"] == "chief1" && r["detail"].value("preempted", "") == "operator1") preempted = true;
+  EXPECT_TRUE(preempted);
+  bool denied = false;
+  for (const auto& r : audits("ptz.session")) denied = denied || r["result"] == "denied";
+  EXPECT_TRUE(denied);
+
+  // 마지막 조작 뒤 30초가 지나면 놓는다 — 낮은 쪽도 다시 잡는다
+  clock_ += 29'000'000;
+  EXPECT_EQ(call("POST", op, {{"action", "stop"}}).status, 409);
+  clock_ += 2'000'000;
+  EXPECT_EQ(call("POST", op, {{"action", "zoom"}, {"zoom", -1}}).status, 200);
+  EXPECT_NE(ptz_.last().second.find("<tt:Zoom x=\"-1.000\"/>"), std::string::npos) << ptz_.last().second;
+}
+
+TEST_F(PtzTest, BadRequestsUnsupportedCameraFailureAndOperationLock) {
+  const auto op = user("operator1", "role-operator");
+  for (const json& in : {json{{"action", "spin"}}, json{{"action", "move"}, {"pan", 2}}, json{{"action", "move"}, {"tilt", "x"}},
+                         json{{"action", "zoom"}, {"zoom", -1.5}}, json{{"action", "preset"}}, json{{"action", "preset"}, {"preset", ""}}}) {
+    auto x = call("POST", op, in);
+    EXPECT_EQ(x.status, 400) << in.dump();
+    EXPECT_EQ(x.code(), "bad_request") << in.dump();
+  }
+  EXPECT_EQ(ptz_.count(), 0u);
+
+  const auto plain = addCamera("");  // PTZ 서비스 없는 카메라
+  EXPECT_EQ(call("GET", op, nullptr, plain).body["supported"], false);
+  auto un = call("POST", op, {{"action", "stop"}}, plain);
+  EXPECT_EQ(un.status, 400);
+  EXPECT_EQ(un.code(), "unsupported");
+
+  ptz_.fail_ = true;  // 카메라 Fault → 502 camera_failed(카메라 글은 내보내지 않음)
+  auto bad = call("POST", op, {{"action", "stop"}});
+  EXPECT_EQ(bad.status, 502);
+  EXPECT_EQ(bad.code(), "camera_failed");
+  EXPECT_EQ(bad.body.dump().find("busy"), std::string::npos);
+  ptz_.fail_ = false;
+
+  // 조작 잠금(관제석) 세션은 PTZ 를 못 한다(423) — 조회는 된다
+  auto pol = auth_->policy();
+  pol.lock_mode = "operation";
+  auth_->setPolicy(pol);
+  const auto locked = user("operator2", "role-operator");
+  ASSERT_TRUE(auth_->lock(locked));
+  EXPECT_EQ(call("POST", locked, {{"action", "stop"}}).status, 423);
+  EXPECT_EQ(call("GET", locked).status, 200);
+}
