@@ -6,6 +6,8 @@
 //   Unverified = 개발 판이라 매니페스트가 없다(빌드 폴더에서 바로 돈다) — 그대로 계속
 //   Pass
 // 프로파일은 기계 설정 client-machine.json 의 최상위 profile(PRD 2913 · 설치 관리자 MachineJson, 없으면 standard).
+#include <filesystem>
+
 #include <QString>
 #include <QStringList>
 
@@ -27,6 +29,14 @@ StartupCheck judgeStartup(bool kc_ok, bool manifest_found, bool require_manifest
                           integrity::Profile profile);
 
 // 운영: kc_init · 실행 파일 폴더(없으면 그 부모)의 매니페스트 · client-machine.json 의 프로파일 · 판(개발 판은 매니페스트 없어도 됨)
-StartupCheck runStartupCheck();
+// Manual = 정보 창의 [지금 검증] — kc_init 대신 kc_selftest(운영 중 재시험)로 돈다. 작업 스레드에서 불러도 된다(kcrypto 는 스레드 안전).
+enum class StartupRun { Startup, Manual };
+StartupCheck runStartupCheck(StartupRun run = StartupRun::Startup);
+
+// 마지막 runStartupCheck 결과(정보 창의 무결성 구성 줄 — V5). 아직 돌지 않았으면 nullopt.
+std::optional<StartupCheck> lastStartupCheck();
+
+// manifest.json 이 있는 설치 폴더 — 실행 파일 폴더, 거기 없고 부모에 있으면 부모
+std::filesystem::path installDir();
 
 }  // namespace nvr::client::app

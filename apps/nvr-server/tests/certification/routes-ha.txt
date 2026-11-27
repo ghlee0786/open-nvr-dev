@@ -20,6 +20,7 @@ api GET /api/v1/cameras/:id/media-endpoint
 api GET /api/v1/cameras/:id/probe
 api GET /api/v1/cameras/:id/ptz
 api GET /api/v1/cameras/:id/recording
+api GET /api/v1/cluster/conflicts
 api GET /api/v1/cluster/status
 api GET /api/v1/discovery/:scan_id
 api GET /api/v1/event-rules
@@ -74,7 +75,9 @@ api POST /api/v1/auth/unlock
 api POST /api/v1/cameras
 api POST /api/v1/cameras/:id/probe
 api POST /api/v1/cameras/:id/ptz
+api POST /api/v1/cluster/conflicts/:id
 api POST /api/v1/cluster/maintenance
+api POST /api/v1/cluster/resync
 api POST /api/v1/cluster/switchover
 api POST /api/v1/discovery/encoder
 api POST /api/v1/discovery/ntp
@@ -123,8 +126,10 @@ api PUT /api/v1/system/tls/certificate
 api PUT /api/v1/system/webhook-allow
 api PUT /api/v1/users/:id
 peer GET /api/v1/cluster/audit-checkpoint
+peer GET /api/v1/cluster/config-key
 peer GET /api/v1/cluster/heartbeat
 peer GET /api/v1/cluster/oplog
 peer GET /api/v1/cluster/snapshot
 peer POST /api/v1/cluster/audit-checkpoint
+peer POST /api/v1/cluster/conflicts
 peer POST /api/v1/cluster/lease

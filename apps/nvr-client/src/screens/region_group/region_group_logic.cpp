@@ -94,6 +94,12 @@ AccessPreview accessPreviewFromJson(const json& j) {
   };
   out.lose = people(j.value("lose", json()));
   out.gain = people(j.value("gain", json()));
+  const auto count = [&j](const char* k, qsizetype fallback) {
+    return j.contains(k) && j[k].is_number_integer() ? j[k].get<int>() : static_cast<int>(fallback);
+  };
+  out.lose_count = count("lose_count", out.lose.size());
+  out.gain_count = count("gain_count", out.gain.size());
+  out.names_hidden = j.value("names_hidden", false) == true;
   out.same = j.contains("same") && j["same"].is_number() ? j["same"].get<int>() : -1;
   out.same_note = jstr(j, "same_note");
   return out;
