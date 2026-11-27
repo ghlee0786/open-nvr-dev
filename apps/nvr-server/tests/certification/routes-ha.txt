@@ -23,6 +23,7 @@ api GET /api/v1/cameras/:id/probe
 api GET /api/v1/cameras/:id/recording
 api GET /api/v1/cluster/conflicts
 api GET /api/v1/cluster/status
+api GET /api/v1/cluster/whois
 api GET /api/v1/discovery/:scan_id
 api GET /api/v1/event-rules
 api GET /api/v1/event-rules/:id

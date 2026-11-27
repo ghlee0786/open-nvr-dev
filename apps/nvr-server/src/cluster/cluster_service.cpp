@@ -321,6 +321,21 @@ void ClusterService::registerRoutes(api::ApiServer* peer_api) {
                           if (raw.empty()) return api::sendError(res, 404, "not_found", "맡긴 체크포인트가 없다");
                           api::sendJson(res, 200, json::parse(raw));
                         }));
+  // 노드 발견(R7.7 · H3-2) — 인증 없음, 사용자 API(7443)에만. 클라이언트가 끊긴 뒤 노드 목록에 1초마다 묻는다:
+  // {node, state, epoch, versions} 만(피어 · 부하 · 임대는 내지 않는다). IP 하나가 1초에 kWhoisPerSec 번을 넘으면 429.
+  api_.publicRoute("GET", "/api/v1/cluster/whois", [this](const Request& req, Response& res) {
+    constexpr int kWhoisPerSec = 10;
+    {
+      std::lock_guard lk(whois_mu_);
+      const int64_t now = mono();
+      if (whois_hits_.size() > 1024) std::erase_if(whois_hits_, [&](const auto& e) { return now - e.second.first >= 1'000'000; });
+      auto& [since, n] = whois_hits_[req.remote_addr];
+      if (now - since >= 1'000'000) since = now, n = 0;
+      if (++n > kWhoisPerSec)
+        return api::sendError(res, 429, "rate_limited", "잠시 뒤 다시 묻는다", {{"retry_after_s", 1}});
+    }
+    api::sendJson(res, 200, {{"node", cfg_.node_id}, {"state", stateName(state_)}, {"epoch", epoch_.load()}, {"versions", versions(db_)}});
+  });
   api_.route("GET", "/api/v1/cluster/conflicts", "cluster.manage", [this](const Request&, Response& res, const auth::Principal&) {
     json out = json::array();
     for (auto r : db_.query("SELECT * FROM repl_conflicts ORDER BY detected_us DESC LIMIT 500")) {
