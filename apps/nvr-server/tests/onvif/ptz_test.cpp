@@ -8,6 +8,7 @@
 #include <atomic>
 #include <map>
 #include <mutex>
+#include <span>
 #include <thread>
 #include <vector>
 
@@ -17,6 +18,7 @@
 #include "auth/permissions.h"
 #include "db/repos.h"
 #include "nvrcore/time.h"
+#include "nvrcore/uuid.h"
 #include "onvif/onvif_manager.h"
 #include "onvif/ptz.h"
 #include "support/test_support.h"
@@ -210,7 +212,7 @@ TEST_F(PtzTest, PermissionCapabilitiesAndPresets) {
   EXPECT_EQ(call("GET", op, nullptr, "no-such-camera").status, 404);
 
   // 허용 프리셋만 보이고, 밖의 프리셋 이동은 403 · 감사 ptz.limit_violation(카메라에 보내지 않음)
-  setLimits({{"pan", {-180, 180}}, {"tilt", {-90, 90}}, {"home_return_s", 0}, {"presets", {"1"}}});
+  setLimits({{"pan", {-180, 180}}, {"tilt", {-90, 90}}, {"home_return_s", 0}, {"presets", json::array({"1"})}});
   EXPECT_EQ(call("GET", op).body["presets"], json::parse(R"([{"token":"1","name":"정문"}])"));
   auto denied = call("POST", op, {{"action", "preset"}, {"preset", "2"}});
   EXPECT_EQ(denied.status, 403);
