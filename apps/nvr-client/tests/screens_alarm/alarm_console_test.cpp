@@ -960,6 +960,7 @@ TEST_F(AlarmConsoleTest, FailoverNoticeOnClusterEventOrServerChange) {
   c->handleSse(ev);
   EXPECT_FALSE(c->toastText().contains(note));
   for (const char* kind : {"failover", "switchover", "fenced"}) {
+    now_ += 60 * kSec;  // 전환마다 따로(한 전환 안의 겹친 신호는 아래)
     ev.data = {{"event", kind}, {"active_node", "B"}};
     c->handleSse(ev);
     EXPECT_TRUE(c->toastText().contains(note)) << kind;
@@ -979,6 +980,14 @@ TEST_F(AlarmConsoleTest, FailoverNoticeOnClusterEventOrServerChange) {
   EXPECT_FALSE(moved.toastText().contains(note));
   emit session.failedOver(QStringLiteral("B"), QUrl(QStringLiteral("https://127.0.0.1:1")), QStringLiteral("노드 B 로 전환됨"));
   EXPECT_TRUE(moved.toastText().contains(note)) << moved.toastText().toStdString();
+  // 같은 전환에 SSE failover 도 겹쳐 온다(H2-B1 재리뷰 MINOR) — 닫은 안내를 다시 띄우지 않는다
+  moved.closeToast();
+  ev.data = {{"event", "failover"}, {"active_node", "B"}};
+  moved.handleSse(ev);
+  EXPECT_FALSE(moved.toastText().contains(note)) << moved.toastText().toStdString();
+  now_ += 60 * kSec;  // 다음 전환
+  moved.handleSse(ev);
+  EXPECT_TRUE(moved.toastText().contains(note));
 }
 
 TEST_F(AlarmConsoleTest, FocusAlarmFromIntentArgs) {
