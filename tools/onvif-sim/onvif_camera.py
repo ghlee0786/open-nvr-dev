@@ -289,6 +289,7 @@ class Camera:
         self.ptz_pos = [0.0, 0.0, 0.0]
         self.ptz_vel = [0.0, 0.0, 0.0]
         self.ptz_t = time.time()
+        self.ptz_limits = [-1.0, 1.0, -1.0, 1.0]  # PanTiltLimits(일반 공간) — SetConfiguration 이 바꾼다(S22 P3b)
         self.ptz_until = 0.0
         self.presets = {}
         self.preset_seq = itertools.count(1)
@@ -536,7 +537,7 @@ class Camera:
                 f'<tt:Zoom x="1" space="{gen}ZoomSpaces/ZoomGenericSpeedSpace"/></tt:DefaultPTZSpeed>'
                 f"<tt:DefaultPTZTimeout>PT10S</tt:DefaultPTZTimeout>"
                 f"<tt:PanTiltLimits><tt:Range><tt:URI>{gen}PanTiltSpaces/PositionGenericSpace</tt:URI>"
-                f"{rng('XRange', -1, 1)}{rng('YRange', -1, 1)}</tt:Range></tt:PanTiltLimits>"
+                f"{rng('XRange', *self.ptz_limits[:2])}{rng('YRange', *self.ptz_limits[2:])}</tt:Range></tt:PanTiltLimits>"
                 f"<tt:ZoomLimits><tt:Range><tt:URI>{gen}ZoomSpaces/PositionGenericSpace</tt:URI>"
                 f"{rng('XRange', 0, 1)}</tt:Range></tt:ZoomLimits></{tag}>")
 
@@ -948,7 +949,7 @@ class Camera:
         now = time.time()
         end = min(now, self.ptz_until)
         if end > self.ptz_t:
-            for i, (lo, hi) in enumerate(((-1, 1), (-1, 1), (0, 1))):
+            for i, (lo, hi) in enumerate((tuple(self.ptz_limits[:2]), tuple(self.ptz_limits[2:]), (0, 1))):
                 self.ptz_pos[i] = min(hi, max(lo, self.ptz_pos[i] + self.ptz_vel[i] * PTZ_SPEED * (end - self.ptz_t)))
         self.ptz_t = now
         if now >= self.ptz_until:
@@ -966,7 +967,8 @@ class Camera:
             out[0], out[1] = float(pt.get("x", out[0])), float(pt.get("y", out[1]))
         if z is not None:
             out[2] = float(z.get("x", out[2]))
-        if clamp and not (-1 <= out[0] <= 1 and -1 <= out[1] <= 1 and 0 <= out[2] <= 1):
+        lx, hx, ly, hy = self.ptz_limits
+        if clamp and not (lx <= out[0] <= hx and ly <= out[1] <= hy and 0 <= out[2] <= 1):
             raise invalid_arg("ter:InvalidPosition", "position out of range")
         return out
 
@@ -1000,6 +1002,39 @@ class Camera:
     def ptz_get_configurations(self, ctx, req):
         return (f"<tptz:GetConfigurationsResponse>{self.ptz_conf_xml('tptz:PTZConfiguration')}"
                 f"</tptz:GetConfigurationsResponse>")
+
+    @op("ptz", "GetConfiguration")
+    def ptz_get_configuration(self, ctx, req):
+        if text(req, "PTZConfigurationToken", default=text(req, "ConfigurationToken", default="")) != PTZ_CONFIG:
+            raise invalid_arg("ter:NoConfig", "no ptz configuration")
+        return (f"<tptz:GetConfigurationResponse>{self.ptz_conf_xml('tptz:PTZConfiguration')}"
+                f"</tptz:GetConfigurationResponse>")
+
+    @op("ptz", "SetConfiguration")
+    def ptz_set_configuration(self, ctx, req):
+        """PanTiltLimits(일반 위치 공간 −1~1, 최소 ≤ 최대)만 반영한다 — 나머지 설정은 그대로."""
+        conf = child(req, "PTZConfiguration")
+        if conf is None or conf.get("token") != PTZ_CONFIG:
+            raise invalid_arg("ter:NoConfig", "no ptz configuration")
+        r = child(conf, "PanTiltLimits", "Range")
+        if r is not None:
+            try:
+                got = [float(text(r, axis, edge)) for axis in ("XRange", "YRange") for edge in ("Min", "Max")]
+            except (TypeError, ValueError):
+                raise invalid_arg("ter:ConfigModify", "bad PanTiltLimits")
+            if not (-1 <= got[0] <= got[1] <= 1 and -1 <= got[2] <= got[3] <= 1):
+                raise invalid_arg("ter:ConfigModify", "PanTiltLimits out of space")
+            self.ptz_limits = got
+        return "<tptz:SetConfigurationResponse/>"
+
+    @op("ptz", "GetConfigurationOptions")
+    def ptz_get_configuration_options(self, ctx, req):
+        gen = PTZ_SPACES
+        return (f"<tptz:GetConfigurationOptionsResponse><tptz:PTZConfigurationOptions><tt:Spaces>"
+                f"<tt:AbsolutePanTiltPositionSpace><tt:URI>{gen}PanTiltSpaces/PositionGenericSpace</tt:URI>"
+                f"{rng('XRange', -1, 1)}{rng('YRange', -1, 1)}</tt:AbsolutePanTiltPositionSpace></tt:Spaces>"
+                f"<tt:PTZTimeout><tt:Min>PT1S</tt:Min><tt:Max>PT60S</tt:Max></tt:PTZTimeout>"
+                f"</tptz:PTZConfigurationOptions></tptz:GetConfigurationOptionsResponse>")
 
     @op("ptz", "GetStatus")
     def ptz_get_status(self, ctx, req):
