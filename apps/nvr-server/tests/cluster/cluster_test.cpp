@@ -637,11 +637,20 @@ TEST_F(ClusterTest, NewerSchemaEntryStopsStandbyAsSchemaBehind) {
     EXPECT_EQ(std::count(b_.audits.begin(), b_.audits.end(), "cluster.schema_behind"), 1);
   }
   EXPECT_TRUE(a_.cluster->status()["sync_reason"].is_null());
+  // SSE cluster(H2-B1): syncing 으로 들어가면 event syncing(reason schema_behind) — failover 로 떨어지지 않는다
+  const auto sy = b_.lastEvent("syncing");
+  ASSERT_TRUE(sy);
+  EXPECT_EQ((*sy)["reason"], "schema_behind");
+  EXPECT_EQ((*sy)["state"], "syncing");
+  EXPECT_FALSE(b_.lastEvent("failover"));
 
   // 장애 때 승격은 한다(R7.8) — Active 가 되면 sync_reason 을 지운다(리뷰 MINOR — 승격 뒤에도 syncing 이유가 남지 않게)
   a_.down();
   ASSERT_TRUE(waitFor([&] { return b_.active(); }));
   EXPECT_TRUE(b_.cluster->status()["sync_reason"].is_null()) << b_.cluster->status().dump();
+  const auto fo = b_.lastEvent("failover");  // Active 가 A → B 로 바뀌었다
+  ASSERT_TRUE(fo);
+  EXPECT_EQ((*fo)["active_node"], "node-b");
 }
 
 // 반동기(PRD R7.4 · H2 C6): 보안 분류 쓰기는 Standby 확인(ack) 또는 증인 보관함에 맡긴 뒤에 돌아온다. 둘 다 안 되면
@@ -1980,6 +1989,20 @@ TEST_F(ClusterTest, ForcedSoloActiveSecurityWritesDoNotWaitForReplication) {
   ASSERT_TRUE(waitFor([&] { return a_.active(); }));
   EXPECT_NO_THROW(a_.db->upsert("roles", {{"id", "role-solo"}, {"name", "단독"}}));
   EXPECT_FALSE(a_.audited("cluster.replication_pending"));
+}
+
+// H2-B1(d51d MINOR 2): SSE failover 는 Active 노드가 바뀔 때만 — Standby 가 Active 의 하트비트를 잠시 못 받아 Candidate 로
+// 갔다 돌아와도(Active 는 그대로 A) failover 를 내지 않는다(알람 콘솔이 failover 에 「다시 확인」 안내를 띄운다 — ui spare 27).
+TEST_F(ClusterTest, CandidateFlapDoesNotEmitFailover) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitSynced());
+  to_a_->cut = true;  // B 가 A 의 하트비트를 못 받는다 — 증인은 A 의 임대를 지켜 B 를 거절
+  ASSERT_TRUE(waitFor([&] { return b_.state() == State::Candidate; })) << b_.cluster->status().dump();
+  to_a_->cut = false;
+  ASSERT_TRUE(waitFor([&] { return b_.state() == State::Standby; })) << b_.cluster->status().dump();
+  EXPECT_TRUE(a_.active());
+  EXPECT_FALSE(b_.lastEvent("failover"));
+  EXPECT_FALSE(a_.lastEvent("failover"));
 }
 
 }  // namespace
