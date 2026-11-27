@@ -666,15 +666,9 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
                                 {media_url, node_id, routes.media_url_for, [&auth] { return auth.permEpoch(); }});
   playback::registerRoutes(api, *index, perms);
 
-  // Standby 는 녹화 채널을 열지 않는다. dual_record 카메라가 있으면 두 노드가 함께 녹화한다(PRD R7.3).
-  // setRecordingAllowed 는 카메라별이 아니라서 dual_record 카메라가 하나라도 있으면 Standby 도 녹화를 연다.
+  // Active 는 모두 녹화한다. Standby 는 dual_record 카메라만 녹화한다(PRD R7.5 — 카메라별 판정은 세션 관리자가 한다).
   // fenced 는 하던 녹화를 계속한다(영상 보존 우선).
-  auto recordingAllowed = [&] {
-    if (cluster.isActive() || cluster.state() == cluster::State::Fenced) return true;
-    for (const auto& c : db::CameraRepo(*db).list())
-      if (c.enabled && c.recording.dual_record) return true;
-    return false;
-  };
+  auto recordingAllowed = [&] { return cluster.isActive() || cluster.state() == cluster::State::Fenced; };
   // 조사 결과는 복제 테이블(cameras)에 쓰므로 active 일 때만 조사한다.
   auto probeIfNeeded = [&](const std::string& id) {
     auto c = db::CameraRepo(*db).get(id);
