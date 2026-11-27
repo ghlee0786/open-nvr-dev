@@ -518,6 +518,9 @@ void ClusterService::replicationGate(int64_t seq, bool security) {
   };
   // 쓰기 가드를 지난 뒤 Fenced 로 바뀌었다 — 새 Active 에 없을 수 있다(C4 리뷰2 M1).
   if (!holdsLease()) pending("not_active");
+  // 강제 단독 운영(R7.2 이중 장애 비상) — 운영자가 피어 · 증인 없이 운영을 골랐다. 확인할 Standby 가 있으면 그 확인만
+  // 기다리고(아래 ①), 보관함 · 504 는 없다(기다릴 대상이 없어 모든 보안 쓰기가 504 가 되던 것 — ⑭).
+  const bool forced = forced_;
   {
     // ① 확인할 수 있는 Standby(하트비트가 L 안에 왔고 standby — syncing(schema_behind) 은 새 판을 확인하지 못해 뺀다)
     std::unique_lock lk(mu_);
@@ -536,6 +539,7 @@ void ClusterService::replicationGate(int64_t seq, bool security) {
                            acked))
       return;
   }
+  if (forced) return;
   // ② 증인 보관함(CK 암호문) — 맡긴 뒤에 성공. 요청은 마감까지 남은 시간만 기다린다(전체 상한 — 카드 A)
   if (const int t = holdTimeoutMs(deadline - std::chrono::steady_clock::now()); t > 0 && holdAtWitness(seq, t)) return;
   pending("no_ack_no_hold");
