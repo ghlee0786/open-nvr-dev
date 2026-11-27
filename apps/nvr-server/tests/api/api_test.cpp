@@ -1293,6 +1293,69 @@ TEST_F(ApiTest, AccessPreviewForCameraMoveAndRegionDelete) {
   EXPECT_EQ(call("GET", "/api/v1/cameras/" + cam + "/access-preview?region_id=" + rb, placer).body["gain_count"], 1);
 }
 
+// S21 북마크: nvr.db(복제 — oplog 에 남음) · 그 카메라 BOOKMARK 만 보고 만들고 고치고 지움 · 클라이언트 별칭(camera · at_us ·
+// name · memo) 받고 냄 · cameras/from/to 거름 · 잠긴 북마크 삭제는 storage.manage + 사유 · 감사 bookmark.delete.
+TEST_F(ApiTest, BookmarksCrudByBookmarkPermission) {
+  const std::string ca = createCamera("cam_bm_a"), cb = createCamera("cam_bm_b");
+  const auto role = call("POST", "/api/v1/roles", admin_,
+                         {{"name", "북마크 a"},
+                          {"camera_rules", {{{"scope", "camera"}, {"target", ca}, {"allow", perm::LIVE | perm::PLAYBACK | perm::BOOKMARK}, {"deny", 0}}}}});
+  ASSERT_EQ(role.status, 201) << role.body.dump();
+  const std::string op = userWithRoles("bm_op", {role.body["id"].get<std::string>()});
+  ASSERT_FALSE(op.empty());
+
+  const int64_t seq0 = db_->lastSeq();
+  auto made = call("POST", "/api/v1/bookmarks", op, {{"camera", ca}, {"at_us", 1000}, {"end_us", 5000}, {"name", "정문 수상"}});
+  ASSERT_EQ(made.status, 201) << made.body.dump();
+  EXPECT_EQ(made.body["camera_id"], ca);
+  EXPECT_EQ(made.body["start_us"], 1000);
+  EXPECT_EQ(made.body["title"], "정문 수상");
+  EXPECT_EQ(made.body["name"], "정문 수상");
+  EXPECT_EQ(made.body["created_by"], "bm_op");
+  EXPECT_EQ(made.body["locked"], false);
+  EXPECT_GT(db_->lastSeq(), seq0);  // 복제 표 — oplog
+  const std::string id = made.body["id"];
+  EXPECT_EQ(call("POST", "/api/v1/bookmarks", op, {{"camera_id", cb}, {"start_us", 1}}).status, 404);  // BOOKMARK 없음
+  EXPECT_EQ(call("POST", "/api/v1/bookmarks", op, {{"camera_id", ca}, {"start_us", 9}, {"end_us", 3}}).status, 400);
+  ASSERT_EQ(call("POST", "/api/v1/bookmarks", admin_, {{"camera_id", cb}, {"start_us", 2000}}).status, 201);
+
+  auto mine = call("GET", "/api/v1/bookmarks", op);
+  ASSERT_EQ(mine.status, 200);
+  ASSERT_EQ(mine.body["bookmarks"].size(), 1u);  // cb 는 안 보임
+  EXPECT_EQ(call("GET", "/api/v1/bookmarks?cameras=" + ca + "," + cb, admin_).body["bookmarks"].size(), 2u);
+  EXPECT_EQ(call("GET", "/api/v1/bookmarks?cameras=" + cb, admin_).body["bookmarks"].size(), 1u);
+  EXPECT_EQ(call("GET", "/api/v1/bookmarks?from=6000&to=9000", admin_).body["bookmarks"].size(), 0u);
+  EXPECT_EQ(call("GET", "/api/v1/bookmarks?from=4000&to=4500", admin_).body["bookmarks"].size(), 1u);  // 겹침
+
+  // 리뷰2 MINOR ①: 상한(5000)은 권한으로 거른 뒤 — 앞쪽에 볼 수 없는 카메라 행이 5000 개 넘게 있어도 자기 것이 보인다
+  db_->transaction([&](db::Database& db) {
+    for (int i = 0; i < 5001; ++i)
+      db.exec("INSERT INTO bookmarks(id, camera_id, start_us, end_us, locked) VALUES(?,?,?,?,0)",
+              {"bulk-" + std::to_string(i), cb, 10 + i % 500, 20 + i % 500});
+  });
+  const auto narrow = call("GET", "/api/v1/bookmarks", op);
+  ASSERT_EQ(narrow.status, 200);
+  ASSERT_EQ(narrow.body["bookmarks"].size(), 1u);
+  EXPECT_EQ(narrow.body["bookmarks"][0]["id"], id);
+  EXPECT_EQ(call("GET", "/api/v1/bookmarks", admin_).body["bookmarks"].size(), 5000u);  // 상한
+  db_->exec("DELETE FROM bookmarks WHERE id LIKE 'bulk-%'");
+
+  auto put = call("PUT", "/api/v1/bookmarks/" + id, op, {{"memo", "경찰 요청"}});
+  ASSERT_EQ(put.status, 200);
+  EXPECT_EQ(put.body["note"], "경찰 요청");
+  EXPECT_EQ(put.body["title"], "정문 수상");
+
+  // 잠긴 북마크(잠금 동작은 2단계 — 표에 직접): BOOKMARK 만으로는 못 지움, storage.manage 도 사유 필요
+  db_->exec("UPDATE bookmarks SET locked=1 WHERE id=?", {id});
+  EXPECT_EQ(call("DELETE", "/api/v1/bookmarks/" + id, op, json::object()).status, 403);
+  EXPECT_EQ(call("DELETE", "/api/v1/bookmarks/" + id, admin_, json::object()).status, 400);
+  ASSERT_EQ(call("DELETE", "/api/v1/bookmarks/" + id + "?reason=" + httplib::encode_uri_component("수사 종료"), admin_).status, 200);
+  EXPECT_TRUE(db_->query("SELECT 1 FROM bookmarks WHERE id=?", {id}).empty());
+  const auto rows = audit_->list(0, 0, "admin", "bookmark.delete", 10);
+  ASSERT_EQ(rows.size(), 1u);
+  EXPECT_NE(rows[0].dump().find("수사 종료"), std::string::npos);
+}
+
 TEST_F(ApiTest, RegionsGroupsUsersRolesCrud) {
   auto a = call("POST", "/api/v1/regions", admin_, {{"name", "본관동"}});
   ASSERT_EQ(a.status, 201);
