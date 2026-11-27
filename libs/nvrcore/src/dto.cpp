@@ -126,6 +126,8 @@ void fields(Camera& v, F&& f) {
   f("map_id", v.map_id);
   f("map_x", v.map_x);
   f("map_y", v.map_y);
+  f("ptz_limits", v.ptz_limits);
+  f("privacy_masks", v.privacy_masks);
   f("created_us", v.created_us);
   f("updated_us", v.updated_us);
   f("effective_perms", v.effective_perms);

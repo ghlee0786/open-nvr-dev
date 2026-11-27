@@ -929,6 +929,119 @@ TEST_F(ApiTest, MonitorSeesOnlyPermittedCamerasWithEffectivePerms) {
 
 // GET /cameras 의 recording_state — 녹화를 끈 카메라는 not_recording, 판정할 수집 상태가 없으면(이 시험 구성엔 수집 관리자가 없다)
 // 싣지 않아 클라이언트가 SSE 를 기다린다. 받는 중(recording)은 실 카메라 시험(scripts/real-camera-smoke.ps1 -Client)이 본다.
+// PRD R15 · S22 P1 — PTZ 제한(ptz_limits) · 프라이버시 마스크(privacy_masks) 저장 · 검사. 모양은 클라이언트 설정 화면
+// (camera_settings_logic ptzToJson · privacyToJson)과 같다. 모르는 키는 버리고(정규형), 틀린 값은 400(저장하지 않음),
+// null 은 지움, 본문에 없으면 그대로. resolution_review 는 서버가 채우는 값 — 본문의 객체는 무시하고 null 만 지운다.
+TEST_F(ApiTest, CameraPtzLimitsAndPrivacyMasksAreValidatedAndStored) {
+  const auto id = createCamera("PTZ 정문");
+  const std::string path = "/api/v1/cameras/" + id;
+  auto stored = [&](const char* key) { return call("GET", path, admin_).body[key]; };
+  EXPECT_TRUE(stored("ptz_limits").is_null());  // 기본은 제한 없음
+  EXPECT_TRUE(stored("privacy_masks").is_null());
+
+  const json limits = {{"pan", {-90, 90}}, {"tilt", {-10, 45}}, {"home_return_s", 120}, {"presets", json::array({"1", "3"})},
+                       {"home_preset", "1"}};
+  json with_junk = limits;
+  with_junk["junk"] = 1;
+  auto put = call("PUT", path, admin_, {{"ptz_limits", with_junk}});
+  ASSERT_EQ(put.status, 200) << put.body.dump();
+  EXPECT_EQ(put.body["ptz_limits"], limits);  // 모르는 키는 버린다
+  EXPECT_EQ(stored("ptz_limits"), limits);
+  // 허용 프리셋 null = 모든 프리셋 허용 · home_preset 은 없어도 된다(카메라 홈 위치)
+  const json open = {{"pan", {-180, 180}}, {"tilt", {-90, 90}}, {"home_return_s", 0}, {"presets", nullptr}};
+  ASSERT_EQ(call("PUT", path, admin_, {{"ptz_limits", open}}).status, 200);
+  EXPECT_EQ(stored("ptz_limits"), open);
+  ASSERT_EQ(call("PUT", path, admin_, {{"ptz_limits", limits}}).status, 200);
+
+  for (const json& bad : {json("x"), json{{"pan", {10, -10}}}, json{{"pan", {-200, 0}}}, json{{"tilt", {0, 100}}},
+                          json{{"pan", "x"}}, json{{"pan", json::array({1})}}, json{{"pan", {0.5, 1}}}, json{{"home_return_s", -1}},
+                          json{{"home_return_s", 5}}, json{{"home_return_s", 3601}}, json{{"presets", "1"}},
+                          json{{"presets", json::array({1})}}, json{{"presets", json::array({std::string(65, 'p')})}}, json{{"presets", json::array({""})}},
+                          json{{"home_preset", 1}}, json{{"home_preset", std::string(65, 'h')}}}) {
+    auto x = call("PUT", path, admin_, {{"ptz_limits", bad}});
+    EXPECT_EQ(x.status, 400) << bad.dump();
+    EXPECT_EQ(x.code(), "bad_request") << bad.dump();
+  }
+  EXPECT_EQ(stored("ptz_limits"), limits);  // 거절한 것은 저장하지 않았다
+  ASSERT_EQ(call("PUT", path, admin_, {{"name", "PTZ 정문2"}}).status, 200);
+  EXPECT_EQ(stored("ptz_limits"), limits);  // 본문에 없으면 그대로
+
+  // 마스크 — 사각형은 네 점, 다각형은 3~32점, 좌표는 영상 기준 0~1
+  const json rect = {{"id", "m1"}, {"name", "마스크 1"}, {"kind", "rect"},
+                     {"points", {{0.1, 0.1}, {0.4, 0.1}, {0.4, 0.3}, {0.1, 0.3}}}};
+  const json poly = {{"id", "m2"}, {"name", "마스크 2"}, {"kind", "polygon"}, {"points", {{0.5, 0.5}, {0.9, 0.5}, {0.7, 1.0}}}};
+  const json masks = {{"masks", json::array({rect, poly})},
+                      {"scopes", {{"live", true}, {"playback", true}, {"export", false}}},
+                      {"burn_in", false},
+                      {"live_unmask", true},
+                      {"resolution_review", nullptr},
+                      {"preset", "2"}};
+  json masks_in = masks;
+  masks_in["junk"] = true;
+  masks_in["masks"][0]["junk"] = 1;
+  masks_in["resolution_review"] = {{"from", "1x1"}, {"to", "2x2"}};  // 서버가 채우는 값 — 본문 것은 무시
+  auto pm = call("PUT", path, admin_, {{"privacy_masks", masks_in}});
+  ASSERT_EQ(pm.status, 200) << pm.body.dump();
+  EXPECT_EQ(pm.body["privacy_masks"], masks);
+  EXPECT_EQ(stored("privacy_masks"), masks);
+
+  // 서버가 해상도 변경을 적어 두면 PUT 이 객체를 보내도 서버 값이 남고, null 을 보내야([위치 확인 완료]) 지운다
+  json reviewed = masks;
+  reviewed["resolution_review"] = {{"from", "2560x1440"}, {"to", "1920x1080"}};
+  db::CameraRepo(*db_).updateFields(id, {{"privacy_masks", reviewed}});
+  ASSERT_EQ(call("PUT", path, admin_, {{"privacy_masks", masks_in}}).status, 200);
+  EXPECT_EQ(stored("privacy_masks"), reviewed);
+  ASSERT_EQ(call("PUT", path, admin_, {{"privacy_masks", masks}}).status, 200);
+  EXPECT_EQ(stored("privacy_masks"), masks);
+
+  auto with = [&](const char* key, const json& v) {
+    json m = masks;
+    m[key] = v;
+    return m;
+  };
+  auto withMask = [&](const char* key, const json& v) {
+    json m = masks;
+    m["masks"][0][key] = v;
+    return m;
+  };
+  json many = masks;
+  many["masks"] = json::array();
+  for (int i = 0; i < 33; ++i) {
+    json m = rect;
+    m["id"] = "m" + std::to_string(i);
+    many["masks"].push_back(m);
+  }
+  json dup = masks;
+  dup["masks"][1]["id"] = "m1";
+  for (const json& bad : {json("x"), with("masks", "x"), withMask("kind", "circle"),
+                          withMask("points", {{0.1, 0.1}, {0.4, 0.1}, {0.4, 0.3}}),
+                          with("masks", json::array({json{{"id", "p"}, {"name", "p"}, {"kind", "polygon"}, {"points", {{0.1, 0.1}, {0.2, 0.2}}}}})),
+                          withMask("points", {{1.5, 0.1}, {0.4, 0.1}, {0.4, 0.3}, {0.1, 0.3}}),
+                          withMask("points", json::array({json::array({0.1}), {0.4, 0.1}, {0.4, 0.3}, {0.1, 0.3}})), withMask("id", ""),
+                          withMask("name", std::string(65, 'n')), many, dup,
+                          with("scopes", {{"live", "yes"}}), with("burn_in", "no"), with("live_unmask", 1),
+                          with("preset", 2)}) {
+    auto x = call("PUT", path, admin_, {{"privacy_masks", bad}});
+    EXPECT_EQ(x.status, 400) << bad.dump().substr(0, 200);
+    EXPECT_EQ(x.code(), "bad_request");
+  }
+  EXPECT_EQ(stored("privacy_masks"), masks);
+
+  ASSERT_EQ(call("PUT", path, admin_, {{"ptz_limits", nullptr}, {"privacy_masks", nullptr}}).status, 200);
+  EXPECT_TRUE(stored("ptz_limits").is_null());  // null 은 지운다
+  EXPECT_TRUE(stored("privacy_masks").is_null());
+
+  // 등록에서도 같은 검사
+  auto made = call("POST", "/api/v1/cameras", admin_,
+                   {{"name", "PTZ 후문"}, {"host", "10.0.0.2"}, {"ptz_limits", limits}, {"privacy_masks", masks_in}});
+  ASSERT_EQ(made.status, 201) << made.body.dump();
+  EXPECT_EQ(made.body["ptz_limits"], limits);
+  EXPECT_EQ(made.body["privacy_masks"], masks);  // 등록 때도 resolution_review 는 비어 있다
+  EXPECT_EQ(call("POST", "/api/v1/cameras", admin_, {{"name", "x"}, {"host", "10.0.0.3"}, {"ptz_limits", {{"pan", {5, 1}}}}})
+                .status,
+            400);
+}
+
 TEST_F(ApiTest, CameraListCarriesRecordingState) {
   auto r = call("POST", "/api/v1/cameras", admin_, {{"name", "후문"}, {"host", "10.0.0.6"}});
   ASSERT_EQ(r.status, 201) << r.body.dump();

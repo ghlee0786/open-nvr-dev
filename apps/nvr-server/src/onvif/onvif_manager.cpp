@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <list>
 #include <stdexcept>
 
@@ -20,6 +21,8 @@
 #include "onvif/parsers.h"
 #include "onvif/probe.h"
 #include "onvif/soap.h"
+
+#include <pugixml.hpp>
 
 namespace nvr::server::onvif {
 
@@ -452,6 +455,154 @@ HttpBytes OnvifManager::fetchSnapshot(const nvr::dto::Camera& c, size_t max_byte
   SoapClient soap(c.username, password(c.id), 0, timeout_ms);
   soap.setSecurity(securityFor(c));
   return soap.getBytes(uri, max_bytes);
+}
+
+std::string OnvifManager::ptzCall(const nvr::dto::Camera& c, const std::string& body_xml) {
+  return serviceSoap(c, "ptz", body_xml, nullptr);
+}
+
+std::string OnvifManager::serviceSoap(const nvr::dto::Camera& c, const std::string& service, const std::string& body_xml,
+                                      std::string* reply) {
+  const std::string url = c.services.is_object() && c.services.contains(service) && c.services[service].is_string()
+                              ? c.services[service].get<std::string>()
+                              : "";
+  if (url.empty()) return "no_" + service + "_service";
+  if (c.identity_state == "device_mismatch" || !ingest::credentialHostAllowed(url, c.host, c.credential_hosts)) return "untrusted";
+  SoapClient soap(c.username, password(c.id), c.time_offset_ms);
+  soap.setSecurity(securityFor(c));
+  const auto r = soap.call(url, body_xml);
+  if (reply) *reply = r.body;
+  return r.ok ? "" : r.fault ? "fault" : "unreachable";
+}
+
+namespace {
+
+constexpr const char* kDegreesSpace = "http://www.onvif.org/ver10/tptz/PanTiltSpaces/SphericalPositionSpaceDegrees";
+
+std::string_view localOf(std::string_view name) {
+  const auto colon = name.find(':');
+  return colon == std::string_view::npos ? name : name.substr(colon + 1);
+}
+
+pugi::xml_node childNamed(pugi::xml_node n, std::string_view local) {
+  for (auto c = n.first_child(); c; c = c.next_sibling())
+    if (c.type() == pugi::node_element && localOf(c.name()) == local) return c;
+  return {};
+}
+
+pugi::xml_node findNamed(pugi::xml_node root, std::string_view local) {
+  return root.find_node([&](pugi::xml_node n) { return n.type() == pugi::node_element && localOf(n.name()) == local; });
+}
+
+struct StringWriter : pugi::xml_writer {
+  std::string out;
+  void write(const void* data, size_t size) override { out.append(static_cast<const char*>(data), size); }
+};
+
+std::string fixed4(double v) {
+  char b[32];
+  std::snprintf(b, sizeof b, "%.4f", v);
+  return b;
+}
+
+}  // namespace
+
+std::string OnvifManager::pushPtzLimits(const nvr::dto::Camera& c) {
+  const json lim = c.ptz_limits.is_object() ? c.ptz_limits : json::object();
+  const json pan = lim.value("pan", json{-180, 180}), tilt = lim.value("tilt", json{-90, 90});
+  std::string reason, reply;
+  // ① 이동에 쓰는 프로파일(record_profile, 없으면 live_profile)에 묶인 PTZ 설정 token — Media1 GetProfile, 없으면 Media2
+  const std::string profile = c.record_profile.empty() ? c.live_profile : c.record_profile;
+  std::string token;
+  pugi::xml_document doc;
+  if (serviceSoap(c, "media", "<trt:GetProfile><trt:ProfileToken>" + xmlEscape(profile) + "</trt:ProfileToken></trt:GetProfile>",
+                  &reply)
+          .empty() &&
+      doc.load_string(reply.c_str()))
+    token = childNamed(findNamed(doc, "Profile"), "PTZConfiguration").attribute("token").as_string();
+  else if (serviceSoap(c, "media2",
+                       "<tr2:GetProfiles><tr2:Token>" + xmlEscape(profile) + "</tr2:Token><tr2:Type>PTZ</tr2:Type></tr2:GetProfiles>",
+                       &reply)
+               .empty() &&
+           doc.load_string(reply.c_str()))
+    token = childNamed(childNamed(findNamed(doc, "Profiles"), "Configurations"), "PTZ").attribute("token").as_string();
+  if (token.empty()) reason = "no_profile_configuration";
+  // ② 도 단위 공간과 그 범위(GetConfigurationOptions) — 없으면 도를 카메라 범위로 옮길 수 없다
+  double range[4] = {0, 0, 0, 0};
+  if (reason.empty()) {
+    reason = serviceSoap(c, "ptz",
+                         "<tptz:GetConfigurationOptions><tptz:ConfigurationToken>" + xmlEscape(token) +
+                             "</tptz:ConfigurationToken></tptz:GetConfigurationOptions>",
+                         &reply);
+    bool found = false;
+    if (reason.empty() && doc.load_string(reply.c_str()))
+      for (auto sp : doc.select_nodes("//*[local-name()='AbsolutePanTiltPositionSpace']")) {
+        const auto n = sp.node();
+        if (std::string(childNamed(n, "URI").text().as_string()) != kDegreesSpace) continue;
+        auto edge = [&](const char* axis, const char* e) { return childNamed(childNamed(n, axis), e).text().as_double(); };
+        range[0] = edge("XRange", "Min"), range[1] = edge("XRange", "Max");
+        range[2] = edge("YRange", "Min"), range[3] = edge("YRange", "Max");
+        found = range[0] < range[1] && range[2] < range[3];
+      }
+    if (reason.empty() && !found) reason = "no_degrees_space";
+  }
+  // ③ 받은 설정을 그대로 두고 PanTiltLimits 만 바꿔 다시 보낸다(리뷰 t17t F1)
+  if (reason.empty()) reason = serviceSoap(c, "ptz",
+                                           "<tptz:GetConfiguration><tptz:PTZConfigurationToken>" + xmlEscape(token) +
+                                               "</tptz:PTZConfigurationToken></tptz:GetConfiguration>",
+                                           &reply);
+  pugi::xml_node conf;
+  if (reason.empty() && doc.load_string(reply.c_str())) conf = findNamed(doc, "PTZConfiguration");
+  if (reason.empty() && (!conf || std::string(conf.attribute("token").as_string()) != token)) reason = "bad_configuration";
+  if (reason.empty()) {
+    pugi::xml_document out;
+    auto node = out.append_copy(conf);
+    for (auto a = conf.parent(); a; a = a.parent())  // 받은 응답의 이름공간 선언을 옮긴다(카메라마다 접두사가 다르다)
+      for (auto at : a.attributes()) {
+        const std::string_view name = at.name();
+        if ((name == "xmlns" || name.rfind("xmlns:", 0) == 0) && !node.attribute(at.name())) node.append_attribute(at.name()) = at.value();
+      }
+    const auto first = childNamed(node, "NodeToken");
+    const std::string_view fname = first ? first.name() : "tt:NodeToken";
+    const std::string pre(fname.substr(0, fname.find(':') == std::string_view::npos ? 0 : fname.find(':') + 1));
+    auto old = childNamed(node, "PanTiltLimits");
+    pugi::xml_node at = old ? old : childNamed(node, "ZoomLimits") ? childNamed(node, "ZoomLimits") : childNamed(node, "Extension");
+    auto pt = at ? node.insert_child_before((pre + "PanTiltLimits").c_str(), at) : node.append_child((pre + "PanTiltLimits").c_str());
+    if (old) node.remove_child(old);
+    auto r = pt.append_child((pre + "Range").c_str());
+    r.append_child((pre + "URI").c_str()).text().set(kDegreesSpace);
+    auto clampTo = [](double v, double lo, double hi) { return std::min(hi, std::max(lo, v)); };
+    auto axis = [&](const char* tag, const json& want, double lo, double hi) {
+      auto x = r.append_child((pre + tag).c_str());
+      x.append_child((pre + "Min").c_str()).text().set(fixed4(clampTo(want[0].get<double>(), lo, hi)).c_str());
+      x.append_child((pre + "Max").c_str()).text().set(fixed4(clampTo(want[1].get<double>(), lo, hi)).c_str());
+    };
+    axis("XRange", pan, range[0], range[1]);
+    axis("YRange", tilt, range[2], range[3]);
+    StringWriter w;
+    node.print(w, "", pugi::format_raw);
+    reason = serviceSoap(c, "ptz",
+                         "<tptz:SetConfiguration>" + w.out + "<tptz:ForcePersistence>true</tptz:ForcePersistence></tptz:SetConfiguration>",
+                         nullptr);
+  }
+  {
+    std::lock_guard lk(caps_mu_);  // capabilities 읽고-고쳐-쓰기
+    db::CameraRepo repo(db_);
+    if (auto cam = repo.get(c.id)) {
+      json all = cam->capabilities.is_object() ? cam->capabilities : json::object();
+      json ptz = all.value("ptz", json::object());
+      if (!ptz.is_object()) ptz = json::object();
+      if (reason.empty())
+        ptz["limits_applied"] = {{"pan", pan}, {"tilt", tilt}};
+      else
+        ptz.erase("limits_applied");
+      all["ptz"] = std::move(ptz);
+      repo.updateFields(c.id, {{"capabilities", all}});
+    }
+  }
+  if (!reason.empty())
+    nvr::log::json({{"level", "warn"}, {"event", "ptz.limits_push_failed"}, {"camera_id", c.id}, {"reason", reason}});
+  return reason;
 }
 
 // ---- PullPoint ----

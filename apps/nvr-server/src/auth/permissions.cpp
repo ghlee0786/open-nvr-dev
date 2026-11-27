@@ -113,6 +113,15 @@ int64_t PermissionEvaluator::eventMediaFloorUs(const Principal& p, const std::st
   return now_us - hours * kUsPerHour;
 }
 
+int PermissionEvaluator::ptzPriority(const Principal& p, const std::string& camera_id) {
+  const auto s = scopeOf(camera_id);
+  int best = 0;
+  if (!s.exists) return best;
+  for (const auto& prof : p.profiles)
+    if (profileBits(prof, camera_id, s.regions, s.groups).first & nvr::perm::PTZ) best = std::max(best, prof.ptz_priority);
+  return best;
+}
+
 std::vector<PermissionEvaluator::AppliedRule> PermissionEvaluator::matchingRules(const Principal& p,
                                                                                 const std::string& camera_id) {
   std::vector<AppliedRule> out;

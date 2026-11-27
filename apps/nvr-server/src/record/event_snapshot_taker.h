@@ -28,11 +28,14 @@ struct EventSnapshotTakerDeps {
   std::function<std::optional<nvr::dto::Camera>(const std::string& camera_id)> camera;
   std::function<std::optional<EventSnapshotData>(const nvr::dto::Camera&)> fetch_jpeg;          // 못 받으면 nullopt
   std::function<std::optional<EventSnapshotData>(const std::string& camera_id)> latest_idr;     // 없으면 nullopt
-  // 프라이버시 마스크(2단계, PRD R8.9 · 1914). 서버에 마스크 필드가 생기면 그것으로 판정한다 — 없으면 false.
+  // 프라이버시 마스크 카메라인가(PRD R8.9 · R15). 비우면 hasPrivacyMasks — 배선을 잊어도 마스크 카메라의 원본이 남지 않게.
   std::function<bool(const nvr::dto::Camera&)> masked;
   int64_t min_interval_us = 5'000'000;
   size_t max_queue = 64;
 };
+
+// 카메라에 마스크가 하나라도 걸렸는가(cameras.privacy_masks.masks 가 비지 않음 — S22 P1 리뷰2 M1)
+bool hasPrivacyMasks(const nvr::dto::Camera& c);
 
 class EventSnapshotTaker {
  public:

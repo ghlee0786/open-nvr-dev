@@ -1,6 +1,7 @@
 #include "api/core_routes.h"
 
 #include <optional>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -31,6 +32,98 @@ std::optional<std::string> checkRecording(const dto::RecordingSettings& r) {
   return std::nullopt;
 }
 
+// ---- PTZ 제한 · 프라이버시 마스크(PRD R15 · S22 P1) — 모르는 키는 버리고 정규형으로 바꾼다. 틀리면 까닭.
+
+bool shortText(const json& v, bool allow_empty) {
+  return v.is_string() && v.get<std::string>().size() <= 64 && (allow_empty || !v.get<std::string>().empty());
+}
+
+// [lo, hi] 정수 · lim 안 · lo ≤ hi
+std::optional<std::string> degRange(const json& in, const char* key, int lim, json& out) {
+  const json v = in.contains(key) ? in[key] : json{-lim, lim};
+  if (!v.is_array() || v.size() != 2 || !v[0].is_number_integer() || !v[1].is_number_integer())
+    return std::string("ptz_limits.") + key + " 는 [최소, 최대] 정수(도)다";
+  const int lo = v[0].get<int>(), hi = v[1].get<int>();
+  if (lo < -lim || hi > lim || lo > hi) return std::string("ptz_limits.") + key + " 는 -" + std::to_string(lim) + "~" +
+                                                std::to_string(lim) + " 안의 [최소 ≤ 최대]다";
+  out[key] = {lo, hi};
+  return std::nullopt;
+}
+
+std::optional<std::string> normalizePtzLimits(json& j) {
+  if (j.is_null()) return std::nullopt;
+  if (!j.is_object()) return "ptz_limits 는 객체 또는 null 이다";
+  json out = json::object();
+  if (auto e = degRange(j, "pan", 180, out)) return e;
+  if (auto e = degRange(j, "tilt", 90, out)) return e;
+  const json home = j.value("home_return_s", json(0));
+  if (!home.is_number_integer() || (home != 0 && (home < 10 || home > 3600)))
+    return "ptz_limits.home_return_s 는 0(안 함) 또는 10~3600 초다";
+  out["home_return_s"] = home;
+  const json presets = j.value("presets", json());
+  if (!presets.is_null()) {
+    if (!presets.is_array() || presets.size() > 100) return "ptz_limits.presets 는 프리셋 token 배열(100개까지) 또는 null 이다";
+    for (const auto& t : presets)
+      if (!shortText(t, false)) return "ptz_limits.presets 의 token 은 1~64바이트 글자다";
+  }
+  out["presets"] = presets;
+  if (j.contains("home_preset")) {
+    if (!shortText(j["home_preset"], true)) return "ptz_limits.home_preset 은 64바이트 이하 글자다";
+    if (!j["home_preset"].get<std::string>().empty()) out["home_preset"] = j["home_preset"];
+  }
+  j = std::move(out);
+  return std::nullopt;
+}
+
+std::optional<std::string> normalizePrivacyMasks(json& j) {
+  if (j.is_null()) return std::nullopt;
+  if (!j.is_object()) return "privacy_masks 는 객체 또는 null 이다";
+  const json masks = j.value("masks", json::array());
+  if (!masks.is_array() || masks.size() > 32) return "privacy_masks.masks 는 마스크 배열(32개까지)이다";
+  json out = {{"masks", json::array()}};
+  std::set<std::string> ids;
+  for (const auto& m : masks) {
+    if (!m.is_object() || !shortText(m.value("id", json()), false) || !ids.insert(m["id"].get<std::string>()).second)
+      return "privacy_masks.masks[].id 는 겹치지 않는 1~64바이트 글자다";
+    if (!shortText(m.value("name", json("")), true)) return "privacy_masks.masks[].name 은 64바이트 이하 글자다";
+    const std::string kind = m.value("kind", json()).is_string() ? m["kind"].get<std::string>() : "";
+    const json pts = m.value("points", json());
+    if (kind != "rect" && kind != "polygon") return "privacy_masks.masks[].kind 는 rect · polygon 이다";
+    if (!pts.is_array() || (kind == "rect" ? pts.size() != 4 : pts.size() < 3 || pts.size() > 32))
+      return "privacy_masks.masks[].points 는 rect 4점 · polygon 3~32점이다";
+    for (const auto& pt : pts)
+      if (!pt.is_array() || pt.size() != 2 || !pt[0].is_number() || !pt[1].is_number() || pt[0] < 0 || pt[0] > 1 ||
+          pt[1] < 0 || pt[1] > 1)
+        return "privacy_masks.masks[].points 의 점은 영상 기준 0~1 의 [x, y] 다";
+    out["masks"].push_back({{"id", m["id"]}, {"name", m.value("name", json(""))}, {"kind", kind}, {"points", pts}});
+  }
+  const json scopes = j.value("scopes", json::object());
+  if (!scopes.is_object()) return "privacy_masks.scopes 는 객체다";
+  out["scopes"] = json::object();
+  for (const auto& [key, def] : {std::pair{"live", true}, std::pair{"playback", true}, std::pair{"export", false}}) {
+    const json v = scopes.value(key, json(def));
+    if (!v.is_boolean()) return std::string("privacy_masks.scopes.") + key + " 는 참 · 거짓이다";
+    out["scopes"][key] = v;
+  }
+  for (const char* key : {"burn_in", "live_unmask"}) {
+    const json v = j.value(key, json(false));
+    if (!v.is_boolean()) return std::string("privacy_masks.") + key + " 는 참 · 거짓이다";
+    out[key] = v;
+  }
+  // 해상도 변경 재확인 — 서버가 채우는 값이라 모양만 지키고, 본문 값의 처리(유지 · 지움)는 저장하는 쪽이 정한다
+  const json review = j.value("resolution_review", json());
+  out["resolution_review"] = review.is_object() && shortText(review.value("from", json()), true) &&
+                                     shortText(review.value("to", json()), true)
+                                 ? json{{"from", review["from"]}, {"to", review["to"]}}
+                                 : json();
+  if (j.contains("preset")) {
+    if (!shortText(j["preset"], true)) return "privacy_masks.preset 은 64바이트 이하 글자다";
+    if (!j["preset"].get<std::string>().empty()) out["preset"] = j["preset"];
+  }
+  j = std::move(out);
+  return std::nullopt;
+}
+
 // tls_fingerprint 의 표기를 고친다(checkCameraTransport). 인증 구성(product.profile=certified)은 평문 전송 카메라를
 // 400 camera_transport_insecure 로 거부한다(V10).
 std::optional<ingest::CameraFieldError> checkCamera(const RouteContext& d, dto::Camera& c) {
@@ -38,6 +131,8 @@ std::optional<ingest::CameraFieldError> checkCamera(const RouteContext& d, dto::
   if (c.rtsp_transport != "tcp" && c.rtsp_transport != "udp")
     return ingest::CameraFieldError{"bad_request", "rtsp_transport 는 tcp 또는 udp 여야 한다"};
   if (auto e = checkRecording(c.recording)) return ingest::CameraFieldError{"bad_request", *e};
+  if (auto e = normalizePtzLimits(c.ptz_limits)) return ingest::CameraFieldError{"bad_request", *e};
+  if (auto e = normalizePrivacyMasks(c.privacy_masks)) return ingest::CameraFieldError{"bad_request", *e};
   if (auto e = ingest::checkCameraSecurity(c)) return e;
   return ingest::checkCameraTransport(c, d.config && d.config->product.profile == "certified");
 }
@@ -201,6 +296,7 @@ void registerCameraRoutes(ApiServer& api, RouteContext& d) {
                 return sendError(res, 400, "bad_request", "id 는 UUID 여야 한다");
               }
               if (auto e = checkCamera(d, c)) return sendError(res, 400, e->code, e->message);
+              if (c.privacy_masks.is_object()) c.privacy_masks["resolution_review"] = nullptr;  // 서버가 채우는 값
               if (auto why = checkCameraScope(d, c))
                 return sendError(res, 400, "out_of_camera_subnet", *why, {{"host", c.host}});
               if (!checkCredentialHosts(d, req, res, p, in, nullptr, c)) return;
@@ -247,6 +343,13 @@ void registerCameraRoutes(ApiServer& api, RouteContext& d) {
                              : std::next(it);
               }
               if (auto e = checkCamera(d, c)) return sendError(res, 400, e->code, e->message);
+              // resolution_review 는 서버가 채운다 — 본문이 null 을 보낼 때만([위치 확인 완료]) 지우고, 그 밖에는 저장된 값을 둔다
+              if (c.privacy_masks.is_object() && patch.contains("privacy_masks")) {
+                const json& sent = patch["privacy_masks"];
+                const bool clear = sent.is_object() && sent.contains("resolution_review") && sent["resolution_review"].is_null();
+                c.privacy_masks["resolution_review"] =
+                    !clear && old->privacy_masks.is_object() ? old->privacy_masks.value("resolution_review", json()) : json();
+              }
               // 자격 증명이 갈 주소는 카메라 host 와 같아야 한다(결정 P(1)). 바꾸지 않은 옛 행(NAT 카메라 등)은 이름 변경 같은 다른
               // 고침을 막지 않는다 — 그 주소로는 수집 · 조사가 자격 증명을 보내지 않는다.
               if (addressChanged(*old, c))
