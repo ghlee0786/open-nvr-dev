@@ -61,6 +61,7 @@
 #include "nvrtls/cert_store.h"
 #include "nvrtls/tls_provider.h"
 #include "onvif/onvif_manager.h"
+#include "onvif/ptz.h"
 #include "playback/routes.h"
 #include "record/event_snapshot.h"
 #include "record/event_snapshot_taker.h"
@@ -529,6 +530,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   onvif.setCameraScope(&camera_scope);
   routes.camera_scope = &camera_scope;
   onvif::registerRoutes(api, onvif);
+  onvif::registerPtzRoutes(api, onvif, perms);  // S22 P2 — PTZ 제어(감사는 onvif 의 감사 기록)
 
   ingest::IngestOptions ingest_opts;
   ingest_opts.secrets = &secrets;

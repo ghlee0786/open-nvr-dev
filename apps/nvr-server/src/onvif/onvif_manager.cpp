@@ -454,6 +454,17 @@ HttpBytes OnvifManager::fetchSnapshot(const nvr::dto::Camera& c, size_t max_byte
   return soap.getBytes(uri, max_bytes);
 }
 
+std::string OnvifManager::ptzCall(const nvr::dto::Camera& c, const std::string& body_xml) {
+  const std::string url =
+      c.services.is_object() && c.services.contains("ptz") && c.services["ptz"].is_string() ? c.services["ptz"].get<std::string>() : "";
+  if (url.empty()) return "no_ptz_service";
+  if (c.identity_state == "device_mismatch" || !ingest::credentialHostAllowed(url, c.host, c.credential_hosts)) return "untrusted";
+  SoapClient soap(c.username, password(c.id), c.time_offset_ms);
+  soap.setSecurity(securityFor(c));
+  const auto r = soap.call(url, body_xml);
+  return r.ok ? "" : r.fault ? "fault" : "unreachable";
+}
+
 // ---- PullPoint ----
 
 void OnvifManager::setLeaseHolder(std::function<bool()> holds) {

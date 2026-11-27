@@ -18,6 +18,7 @@ api GET /api/v1/cameras/:id/access-preview
 api GET /api/v1/cameras/:id/diagnostics
 api GET /api/v1/cameras/:id/media-endpoint
 api GET /api/v1/cameras/:id/probe
+api GET /api/v1/cameras/:id/ptz
 api GET /api/v1/cameras/:id/recording
 api GET /api/v1/cluster/status
 api GET /api/v1/discovery/:scan_id
@@ -72,6 +73,7 @@ api POST /api/v1/auth/password
 api POST /api/v1/auth/unlock
 api POST /api/v1/cameras
 api POST /api/v1/cameras/:id/probe
+api POST /api/v1/cameras/:id/ptz
 api POST /api/v1/cluster/maintenance
 api POST /api/v1/cluster/switchover
 api POST /api/v1/discovery/encoder

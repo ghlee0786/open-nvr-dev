@@ -119,6 +119,9 @@ class OnvifManager {
   // 카메라 JPEG(snapshot_uri — live_profile · record_profile · 나머지 순, R6 이벤트 스냅샷)을 카메라 계정 · 신뢰 규칙 ·
   // 대역 검사로 받는다(SoapClient::getBytes). 주소가 없거나 실패하면 ok=false.
   HttpBytes fetchSnapshot(const nvr::dto::Camera& c, size_t max_bytes, int timeout_ms);
+  // 카메라 PTZ 서비스(services.ptz)로 SOAP 동작을 보낸다(S22 P2 — 카메라 계정 · 신뢰 규칙 · 시각 오차). 성공이면 빈 글자,
+  // 아니면 까닭: no_ptz_service · untrusted(장치 지문 불일치 · 자격 증명을 보낼 수 없는 호스트) · fault · unreachable.
+  std::string ptzCall(const nvr::dto::Camera& c, const std::string& body_xml);
 
  private:
   std::string password(const std::string& id);  // 풀지 못하면 ""
