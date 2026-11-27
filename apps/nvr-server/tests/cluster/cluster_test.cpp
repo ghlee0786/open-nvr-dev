@@ -22,6 +22,7 @@
 #include "cluster/checkpoint_sink.h"
 #include "cluster/cluster_service.h"
 #include "cluster/force_active.h"
+#include "cluster/versions.h"
 #include "cluster/witness_service.h"
 #include "db/database.h"
 #include "db/repos.h"
@@ -1946,6 +1947,61 @@ TEST_F(ClusterTest, ForcedSoloActiveSecurityWritesDoNotWaitForReplication) {
   ASSERT_TRUE(waitFor([&] { return a_.active(); }));
   EXPECT_NO_THROW(a_.db->upsert("roles", {{"id", "role-solo"}, {"name", "단독"}}));
   EXPECT_FALSE(a_.audited("cluster.replication_pending"));
+}
+
+// H3-2 노드 발견(PRD R7.7): GET /cluster/whois 는 인증 없이 7443 에서 {node, state, epoch, versions} 만 — 클라이언트가 끊김 뒤
+// 노드 목록에 1초마다 묻는다. Active · Standby 모두 답한다(Standby 도 자기 상태를 알린다). 그 밖의 값(피어 · 부하 · 임대)은 없다.
+TEST_F(ClusterTest, WhoisAnswersWithoutAuth) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitFor([&] { return a_.active() && b_.cluster->status()["state"] == "standby"; }));
+  const auto wa = call(a_.port, "GET", "/api/v1/cluster/whois");
+  ASSERT_EQ(wa.status, 200) << wa.body.dump();
+  EXPECT_EQ(wa.body["node"], "node-a");
+  EXPECT_EQ(wa.body["state"], "active");
+  const auto wb = call(b_.port, "GET", "/api/v1/cluster/whois");
+  ASSERT_EQ(wb.status, 200) << wb.body.dump();
+  EXPECT_EQ(wb.body["node"], "node-b");
+  EXPECT_EQ(wb.body["state"], "standby");
+  std::vector<std::string> keys;
+  for (const auto& [k, v] : wa.body.items()) keys.push_back(k);
+  EXPECT_EQ(keys, (std::vector<std::string>{"epoch", "node", "state", "versions"}));
+  // 노드 사이 포트(7444)에는 두지 않는다
+  for (const auto& r : a_.peer_api->routes()) EXPECT_EQ(r.find("/cluster/whois"), std::string::npos) << r;
+  bool on_user_api = false;
+  for (const auto& r : a_.api->routes()) on_user_api |= r.find("/cluster/whois") != std::string::npos;
+  EXPECT_TRUE(on_user_api);
+}
+
+// whois 의 epoch 는 그 노드가 본 epoch, versions 는 하트비트와 같은 {sw, schema, proto} — 전환 뒤 새 Active 는 더 큰 epoch 로 답한다
+// (클라이언트는 아는 가장 큰 epoch 이상인 active 만 받아들인다). 한 IP 가 1초에 10번을 넘으면 429 rate_limited{retry_after_s}.
+TEST_F(ClusterTest, WhoisCarriesEpochAndVersions) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitFor([&] { return a_.active() && b_.cluster->status()["state"] == "standby"; }));
+  const auto before = call(a_.port, "GET", "/api/v1/cluster/whois");
+  ASSERT_EQ(before.status, 200);
+  EXPECT_EQ(before.body["epoch"], a_.cluster->epoch());
+  EXPECT_EQ(before.body["versions"], cluster::versions(*a_.db));
+  for (const char* k : {"sw", "schema", "proto"}) EXPECT_TRUE(before.body["versions"].contains(k)) << k;
+
+  std::string err;
+  ASSERT_TRUE(a_.cluster->switchover(&err)) << err;
+  ASSERT_TRUE(waitFor([&] { return b_.active(); }));
+  ASSERT_TRUE(waitFor([&] { return call(b_.port, "GET", "/api/v1/cluster/whois").body.value("state", "") == "active"; }));
+  const auto after = call(b_.port, "GET", "/api/v1/cluster/whois");
+  EXPECT_GT(after.body["epoch"].get<int64_t>(), before.body["epoch"].get<int64_t>());
+
+  int limited = 0;
+  Reply last;
+  for (int i = 0; i < 30; ++i) {
+    auto r = call(a_.port, "GET", "/api/v1/cluster/whois");
+    if (r.status == 429) {
+      ++limited;
+      last = r;
+    }
+  }
+  EXPECT_GT(limited, 0);
+  EXPECT_EQ(last.code(), "rate_limited");
+  EXPECT_GE(last.body["error"]["details"]["retry_after_s"].get<int>(), 1) << last.body.dump();
 }
 
 }  // namespace
