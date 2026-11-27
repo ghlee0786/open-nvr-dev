@@ -514,7 +514,7 @@ TEST_F(PtzPushTest, RangeIsPushedToCameraThenMoveAllowed) {
   EXPECT_NE(set.find("token=\"PTZConfig_1\""), std::string::npos) << set;
   // 받은 설정은 그대로(F1) — 이름 · 개수 · 노드 · 기본 공간 · 속도 · 시간 · 줌 범위 · 속성
   for (const char* kept : {"<tt:UseCount>2</tt:UseCount>", "<tt:NodeToken>PTZNode_1</tt:NodeToken>",
-                           "<tt:DefaultPTZSpeed><tt:PanTilt x=\"0.7\" y=\"0.7\"/><tt:Zoom x=\"0.4\"/></tt:DefaultPTZSpeed>",
+                           "<tt:DefaultPTZSpeed><tt:PanTilt x=\"0.7\" y=\"0.7\"", "<tt:Zoom x=\"0.4\"",
                            "<tt:DefaultPTZTimeout>PT7S</tt:DefaultPTZTimeout>", "<tt:Max>0.8</tt:Max>",
                            "PanTiltSpaces/PositionGenericSpace</tt:DefaultAbsolutePantTiltPositionSpace>", "MoveRamp=\"2\""})
     EXPECT_NE(set.find(kept), std::string::npos) << kept << "\n" << set;

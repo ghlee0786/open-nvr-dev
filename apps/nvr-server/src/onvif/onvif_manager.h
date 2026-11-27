@@ -122,16 +122,18 @@ class OnvifManager {
   // 카메라 PTZ 서비스(services.ptz)로 SOAP 동작을 보낸다(S22 P2 — 카메라 계정 · 신뢰 규칙 · 시각 오차). 성공이면 빈 글자,
   // 아니면 까닭: no_ptz_service · untrusted(장치 지문 불일치 · 자격 증명을 보낼 수 없는 호스트) · fault · unreachable.
   std::string ptzCall(const nvr::dto::Camera& c, const std::string& body_xml);
-  // ptz_limits 의 팬 · 틸트 범위를 카메라 PTZ 설정에 내려보낸다(S22 P3b): GetConfiguration(조사 때 받은 첫 설정 token) →
-  // SetConfiguration(Name · UseCount · NodeToken + PanTiltLimits — 도 → 일반 위치 공간 pan/180 · tilt/90, ForcePersistence).
-  // 성공하면 capabilities.ptz.limits_applied = {pan, tilt}, 실패하면 지운다. 성공이면 빈 글자, 아니면 까닭(no_configuration ·
-  // ptzCall 의 까닭 · bad_configuration).
+  // ptz_limits 의 팬 · 틸트 범위를 카메라 PTZ 설정에 써 넣는다(S22 P3b · 리뷰 t17t F1 · F2 — 카메라에 영구 저장된다):
+  // ① 이동에 쓰는 프로파일(record_profile, 없으면 live_profile)에 묶인 PTZ 설정 token(Media1 GetProfile, 없으면 Media2 GetProfiles)
+  // ② GetConfigurationOptions 의 도 단위 공간(SphericalPositionSpaceDegrees)과 그 범위 ③ GetConfiguration 으로 받은 설정을 그대로
+  // 두고 PanTiltLimits 만 그 공간 · 범위(도, 카메라 범위로 자름)로 바꿔 SetConfiguration(ForcePersistence). 성공하면
+  // capabilities.ptz.limits_applied = {pan, tilt}, 아니면 지운다. 성공이면 빈 글자, 아니면 까닭(no_profile_configuration ·
+  // no_degrees_space · bad_configuration · 보내기 까닭).
   std::string pushPtzLimits(const nvr::dto::Camera& c);
 
  private:
   std::string password(const std::string& id);  // 풀지 못하면 ""
-  // ptzCall 의 몸통 — reply 가 있으면 응답 본문을 담는다
-  std::string ptzSoap(const nvr::dto::Camera& c, const std::string& body_xml, std::string* reply);
+  // 카메라 서비스(services 의 이름 — ptz · media · media2)로 SOAP 을 보낸다(ptzCall 의 몸통). reply 가 있으면 응답 본문을 담는다
+  std::string serviceSoap(const nvr::dto::Camera& c, const std::string& service, const std::string& body_xml, std::string* reply);
   // 카메라의 tls_* 로 SoapSecurity 를 만든다(tofu 학습 · 지문 거부를 cameras 에 남긴다).
   SoapSecurity securityFor(const nvr::dto::Camera& c);
   // cameras.capabilities.events.last_subscription 을 바꾼다(null 이면 지운다).
