@@ -63,6 +63,27 @@ auth::BodySecrets secretBody(const Request& req, std::initializer_list<std::stri
   return auth::takeSecrets(const_cast<std::string&>(req.body), keys);
 }
 
+// 로그인 · 재개 응답(R12.2 — 같은 모양, resume_secret 포함)
+json loginJson(const RouteContext& d, const Request& req, const auth::LoginResult& r) {
+  const auto& p = r.principal;
+  const auto pol = d.auth->policy();
+  dto::LoginResponse out;
+  out.token = r.token;
+  out.user = db::UserRepo(*d.db).get(p.user_id).value_or(dto::User{});
+  out.permissions = p.global;
+  if (d.cluster) out.cluster.nodes = d.cluster->nodes();
+  if (out.cluster.nodes.empty())
+    out.cluster.nodes.push_back({"local", "http://" + req.get_header_value("Host"), "", "active"});
+  out.must_change_password = p.must_change_password;
+  out.session = {p.session_kind, p.session_kind == "mgmt" ? pol.mgmt_idle_s : pol.work_idle_s, p.lock_mode};
+  out.password_expired = r.password_expired;
+  if (d.config) out.site.name = d.config->site.name;
+  json j = out;
+  if (p.must_rename) j["must_rename"] = true;
+  j["resume_secret"] = r.resume_secret;
+  return j;
+}
+
 // 감사 카탈로그의 auth.login 사유 코드
 std::string loginReason(const std::string& code) {
   if (code == "account_locked") return "locked";
@@ -90,22 +111,25 @@ void registerAuthRoutes(ApiServer& api, RouteContext& d) {
     }
     const auto& p = r.principal;
     for (const auto& sid : r.replaced) record(d, req, "session.replace", p.user_id, p.username, sid, "ok", "force");
-    const auto pol = d.auth->policy();
-    dto::LoginResponse out;
-    out.token = r.token;
-    out.user = db::UserRepo(*d.db).get(p.user_id).value_or(dto::User{});
-    out.permissions = p.global;
-    if (d.cluster) out.cluster.nodes = d.cluster->nodes();
-    if (out.cluster.nodes.empty())
-      out.cluster.nodes.push_back({"local", "http://" + req.get_header_value("Host"), "", "active"});
-    out.must_change_password = p.must_change_password;
-    out.session = {p.session_kind, p.session_kind == "mgmt" ? pol.mgmt_idle_s : pol.work_idle_s, p.lock_mode};
-    out.password_expired = r.password_expired;
-    if (d.config) out.site.name = d.config->site.name;
     record(d, req, "auth.login", p.user_id, p.username, in.user);
-    json j = out;
-    if (p.must_rename) j["must_rename"] = true;
-    sendJson(res, 200, j);
+    sendJson(res, 200, loginJson(d, req, r));
+  });
+
+  // 세션 재개(R7.7) — 장애 조치 · 재연결 뒤 같은 세션을 이 노드(Active)에서 잇는다. 인증 없이 받는다(토큰 + resume_secret).
+  api.publicRoute("POST", "/api/v1/auth/resume", [&api, &d](const Request& req, Response& res) {
+    if (!api.writesAllowed()) {
+      record(d, req, "auth.resume", "", "", "", "denied", "not_active");
+      return sendError(res, 503, "not_active", "이 노드는 활성(active)이 아니라 세션을 이을 수 없다");
+    }
+    auto secret = secretBody(req, {"token", "resume_secret"});
+    auto r = d.auth->resume(std::string(secret.view("token")), secret.view("resume_secret"), req.remote_addr);
+    if (!r) {
+      record(d, req, "auth.resume", "", "", "", "denied", r.error);
+      if (r.error == "rate_limited") return sendFailure(res, r.error, r.details);
+      return sendError(res, 401, "reauth_required", "세션을 이을 수 없다 — 다시 로그인한다", {{"reason", r.error}});
+    }
+    record(d, req, "auth.resume", r.principal.user_id, r.principal.username, r.principal.session_id);
+    sendJson(res, 200, loginJson(d, req, r));
   });
 
   api.route("POST", "/api/v1/auth/logout", "", [&d](const Request& req, Response& res, const auth::Principal& p) {

@@ -844,11 +844,15 @@ LoginResult AuthService::login(const LoginAttempt& a) {
   auto raw = randomBytes(32);
   out.token = nvr::hexEncode(raw);
   kc_secure_zero(raw.data(), raw.size());
+  raw = randomBytes(32);
+  out.resume_secret = nvr::hexEncode(raw);
+  kc_secure_zero(raw.data(), raw.size());
   const std::string sid = nvr::Uuid::generate().str();
   const std::string kind = mgmt ? "mgmt" : "work";
   const int64_t epoch = permEpoch();
   db_.upsert("sessions", {{"session_id", sid},
                           {"token_hash", tokenHash(out.token)},
+                          {"resume_hash", tokenHash(out.resume_secret)},
                           {"user_id", u->id},
                           {"kind", kind},
                           {"created_us", t},
@@ -882,6 +886,55 @@ LoginResult AuthService::login(const LoginAttempt& a) {
     }
     throw;
   }
+  return result;
+}
+
+LoginResult AuthService::resume(const std::string& token, std::string_view resume_secret, const std::string& ip) {
+  LoginResult out;
+  auto fail = [&](const char* code, json details = nullptr) {
+    out.error = code;
+    out.details = std::move(details);
+    return std::move(out);
+  };
+  int retry = 0;
+  if (!takeRateToken(normalizeSingleHost(ip).value_or(ip), &retry)) return fail("rate_limited", {{"retry_after_s", retry}});
+  const std::string old_hash = tokenHash(token);
+  After after;
+  struct RunAfter {
+    AuthService* s;
+    After& a;
+    ~RunAfter() { s->run(a); }
+  } run_after{this, after};
+  LoginResult result;
+  db_.transaction([&](db::Database&) { result = [&]() -> LoginResult {
+    const int64_t t = now();
+    auto rows = db_.query("SELECT session_id, resume_hash FROM sessions WHERE token_hash=?", {old_hash});
+    if (rows.empty()) return fail(tokenRejectReason(old_hash) == "unknown" ? "session_unknown" : "session_revoked");
+    // 틀린 secret 은 모르는 세션과 같게(토큰만 가진 쪽에 세션이 있다고 알리지 않는다)
+    if (!rows[0]["resume_hash"].is_string() || rows[0]["resume_hash"].get<std::string>() != tokenHash(std::string(resume_secret)))
+      return fail("session_unknown");
+    const auto sid = rows[0]["session_id"].get<std::string>();
+    const auto pol = policy();
+    // 유휴는 재개 시각부터 — 승격한 노드처럼 노드 로컬 활동 기록이 없거나 옛 값이어도(잠긴 세션은 잠긴 채 · locked_us 그대로)
+    db_.exec("INSERT INTO session_activity(session_id, state, last_activity_us, last_seen_us, perm_epoch_seen) "
+             "SELECT session_id, CASE WHEN locked_us IS NULL THEN 'active' ELSE 'locked' END, ?, ?, ? FROM sessions "
+             "WHERE session_id=? ON CONFLICT(session_id) DO UPDATE SET state=excluded.state, "
+             "last_activity_us=excluded.last_activity_us, last_seen_us=excluded.last_seen_us",
+             {t, t, permEpoch(), sid});
+    auto now_rows = db_.query(std::string(kSessionSelect) + "WHERE s.session_id=?", {sid});
+    auto p = evaluate(now_rows.at(0), pol, t, Touch::None, false, after);
+    if (!p) return fail("session_revoked");  // 절대 만료 · 계정 없음 — evaluate 가 끝냈다
+    auto raw = randomBytes(32);
+    out.token = nvr::hexEncode(raw);
+    raw = randomBytes(32);
+    out.resume_secret = nvr::hexEncode(raw);
+    kc_secure_zero(raw.data(), raw.size());
+    // 같은 세션 — 토큰 · secret 만 바꾼다(복제된다, 옛 토큰은 이로써 못 쓴다). 세션 수는 다시 세지 않는다.
+    db_.upsert("sessions", {{"session_id", sid}, {"token_hash", tokenHash(out.token)}, {"resume_hash", tokenHash(out.resume_secret)}});
+    p->token_hash = tokenHash(out.token);
+    out.principal = std::move(*p);
+    return out;
+  }(); });
   return result;
 }
 

@@ -133,6 +133,7 @@ struct LoginResult {
   std::string reason;
   bool password_expired = false;
   std::vector<std::string> replaced;  // force 로 끊은 세션 id
+  std::string resume_secret;          // 세션 재개용(R7.7 — 서버는 해시만 둔다)
   explicit operator bool() const { return !token.empty(); }
 };
 
@@ -159,6 +160,9 @@ class AuthService {
   AuditLog* audit() const { return audit_.load(); }
 
   LoginResult login(const LoginAttempt& a);
+  // 세션 재개(R7.7): 같은 세션을 이어 새 토큰 · 새 resume_secret. 실패 코드 session_unknown · session_revoked ·
+  // rate_limited. 잠긴 세션은 잠긴 채, 세션 수에 다시 세지 않고, 유휴는 재개 시각부터.
+  LoginResult resume(const std::string& token, std::string_view resume_secret, const std::string& ip);
   // 옛 API — force 없이 login(LoginAttempt) 를 부른다. 실패하면 error_code 에 LoginResult::error 를 둔다.
   std::optional<std::pair<std::string, Principal>> login(const std::string& user, const std::string& password,
                                                          const std::string& ip, std::string* error_code);
