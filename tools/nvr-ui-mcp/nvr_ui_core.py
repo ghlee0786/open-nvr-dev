@@ -452,7 +452,7 @@ class Session:
 
     def _mouse(self, node: Node, action: str, to: Node | None = None):
         with self.lock:
-            self.backend.foreground(self._top_window(node).hwnd)
+            self._own_input(lambda: self.backend.foreground(self._top_window(node).hwnd))  # 앞으로 가져오기의 Alt 도 자기 입력(U-041)
             if action == "drag":
                 self._own_input(lambda: self.backend.mouse_drag(center(node.info), center(to.info)))
             else:
@@ -492,7 +492,7 @@ class Session:
             except Unsupported:
                 pass
         with self.lock:
-            self.backend.foreground(self._top_window(node).hwnd)
+            self._own_input(lambda: self.backend.foreground(self._top_window(node).hwnd))  # 앞으로 가져오기의 Alt 도 자기 입력(U-041)
             if node:
                 self._act(node.element, "focus")
             self._own_input(lambda: self.backend.type_text(text))
@@ -506,7 +506,7 @@ class Session:
             return {"method": "driver:key"}
         chords = parse_key_sequence(seq)
         with self.lock:
-            self.backend.foreground(self._top_window(node).hwnd)
+            self._own_input(lambda: self.backend.foreground(self._top_window(node).hwnd))  # 앞으로 가져오기의 Alt 도 자기 입력(U-041)
             if node:
                 self._act(node.element, "focus")
             for vks in chords:

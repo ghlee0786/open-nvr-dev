@@ -501,6 +501,37 @@ class IdleGuardTest(unittest.TestCase):
         c.now += 2_000
         s.guard.check()  # 도구 자신의 클릭은 사람 입력이 아니다
 
+    def test_foreground_alt_is_own_input(self):
+        """U-041 진단: 창을 앞으로 가져올 때 보내는 Alt 도 SendInput 이라 마지막 입력 시각을 바꾼다 — 자기 입력으로 세야 한다."""
+        c = FakeClock(last_input=0)
+        s, backend = session()
+        s.guard = c.guard()
+        s.guard.start()
+        c.now += 3_000
+        fg = backend.foreground
+
+        def foreground_as_input(hwnd):
+            fg(hwnd)
+            c.now += 150
+            c.input()  # foreground 의 Alt 누름 · 뗌
+            c.now += 150
+        backend.foreground = foreground_as_input
+        self.assertEqual(s.key("Enter", "memo")["method"], "keyboard")
+        c.now += 2_000
+        s.guard.check()
+
+    def test_human_input_before_foreground_still_caught(self):
+        c = FakeClock(last_input=0)
+        s, backend = session()
+        s.guard = c.guard()
+        s.guard.start()
+        c.now += 3_000
+        c.input()
+        c.now += 1_000
+        with self.assertRaises(core.UserActive):
+            s.key("Enter", "memo")
+        self.assertFalse([e for e in backend.log if e[0] in ("foreground", "keys")], "사람 입력 뒤에는 창도 앞으로 가져오지 않는다")
+
     def test_human_input_blocks_next_real_input(self):
         c = FakeClock(last_input=0)
         s, backend = session()
