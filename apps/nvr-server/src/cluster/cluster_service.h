@@ -117,6 +117,8 @@ class ClusterService {
   nlohmann::json status() const;
   // SSE cluster 본문(on_event 와 같은 모양)
   nlohmann::json clusterEvent(const std::string& event) const;
+  // conflict 대장이 바뀌었다 — SSE cluster event conflict_ledger{pending}(H2-B2). DB 트랜잭션 밖에서 부른다.
+  void emitLedger();
 
   // 상태가 바뀔 때(승격 · 펜싱 · 내려옴 · 수동 전환) 작업 스레드나 요청 스레드에서 부른다. start 때의 처음 상태로는
   // 부르지 않는다. start 전에 정하고, 안에서 이 객체의 상태를 바꾸지 않는다(같은 잠금).

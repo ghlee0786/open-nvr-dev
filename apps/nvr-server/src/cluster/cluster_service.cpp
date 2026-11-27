@@ -417,10 +417,12 @@ void ClusterService::registerRoutes(api::ApiServer* peer_api) {
                } catch (const db::ReplicationPending&) {
                  // 커밋은 됐고 반동기만 시간을 넘겼다 — 감사는 남기고 504 는 그대로(리뷰 MINOR)
                  auditResolved("replication_pending");
+                 emitLedger();  // 커밋은 됐다
                  throw;
                }
                if (fail_status) return api::sendError(res, fail_status, fail_code, fail_msg, fail_details);
                auditResolved("ok");
+               emitLedger();
                api::sendJson(res, 200, {{"id", id}, {"state", done["state"]}});
              });
   // 스냅숏을 미룬 노드의 수동 해소(R7.4) — 재인증한 cluster.manage 가 꼬리를 로컬 보관에 남기고 버리기를 고른다.
@@ -663,8 +665,10 @@ void ClusterService::rewriteHolds() {
                   {"conflicted", conflicted}, {"unavailable", unavailable}};
   if (rewritten || skipped || unreadable || conflicted || unavailable)
     nvr::log::json({{"level", unreadable || unavailable || skipped || conflicted ? "error" : "warn"}, {"event", "cluster.holds_rewritten"}, {"detail", d}});
-  if (conflicted)
+  if (conflicted) {
     audit("cluster.conflict", "ok", "보관함 항목이 지금 행과 부딪쳐 conflict 대장에 남김", {{"source", "holds"}, {"added", conflicted}});
+    emitLedger();
+  }
   json warning;
   if (skipped || unreadable || conflicted || unavailable) {
     // 승격은 계속한다 — 다만 잃었을 수 있는 보안 변경을 감사와 상태로 드러낸다(R7.4)
@@ -824,6 +828,7 @@ int ClusterService::receiveConflicts(const std::string& from, const json& entrie
   if (added > 0) {
     nvr::log::json({{"level", "warn"}, {"event", "cluster.conflict"}, {"from", from}, {"added", added}});
     audit("cluster.conflict", "ok", "갈라진 꼬리 — conflict 대장에 남김", {{"from", from}, {"added", added}});
+    emitLedger();
   }
   return added;
 }
@@ -1718,6 +1723,14 @@ std::vector<nvr::dto::ClusterNode> ClusterService::nodes() const {
   std::lock_guard lk(mu_);
   for (const auto& p : peers_) out.push_back({p.node, p.api, p.media, p.state});
   return out;
+}
+
+void ClusterService::emitLedger() {
+  if (!on_event) return;
+  const auto r = db_.query("SELECT COUNT(*) AS n FROM repl_conflicts WHERE state = 'pending'");
+  json ev = clusterEvent("conflict_ledger");
+  ev["pending"] = r.empty() ? 0 : r[0]["n"].get<int64_t>();
+  on_event(ev);
 }
 
 json ClusterService::clusterEvent(const std::string& event) const {
