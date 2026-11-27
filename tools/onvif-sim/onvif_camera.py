@@ -1012,7 +1012,8 @@ class Camera:
 
     @op("ptz", "SetConfiguration")
     def ptz_set_configuration(self, ctx, req):
-        """PanTiltLimits(일반 위치 공간 −1~1, 최소 ≤ 최대)만 반영한다 — 나머지 설정은 그대로."""
+        """PanTiltLimits(일반 위치 공간 −1~1 또는 도 단위 SphericalPositionSpaceDegrees ±180 · ±90, 최소 ≤ 최대)만 반영한다 —
+        나머지 설정은 그대로. 이 카메라의 기계 범위는 ±180° · ±90° 라 도는 /180 · /90 으로 일반 공간에 옮긴다."""
         conf = child(req, "PTZConfiguration")
         if conf is None or conf.get("token") != PTZ_CONFIG:
             raise invalid_arg("ter:NoConfig", "no ptz configuration")
@@ -1022,6 +1023,8 @@ class Camera:
                 got = [float(text(r, axis, edge)) for axis in ("XRange", "YRange") for edge in ("Min", "Max")]
             except (TypeError, ValueError):
                 raise invalid_arg("ter:ConfigModify", "bad PanTiltLimits")
+            if (text(r, "URI") or "").endswith("SphericalPositionSpaceDegrees"):
+                got = [got[0] / 180, got[1] / 180, got[2] / 90, got[3] / 90]
             if not (-1 <= got[0] <= got[1] <= 1 and -1 <= got[2] <= got[3] <= 1):
                 raise invalid_arg("ter:ConfigModify", "PanTiltLimits out of space")
             self.ptz_limits = got
@@ -1032,7 +1035,9 @@ class Camera:
         gen = PTZ_SPACES
         return (f"<tptz:GetConfigurationOptionsResponse><tptz:PTZConfigurationOptions><tt:Spaces>"
                 f"<tt:AbsolutePanTiltPositionSpace><tt:URI>{gen}PanTiltSpaces/PositionGenericSpace</tt:URI>"
-                f"{rng('XRange', -1, 1)}{rng('YRange', -1, 1)}</tt:AbsolutePanTiltPositionSpace></tt:Spaces>"
+                f"{rng('XRange', -1, 1)}{rng('YRange', -1, 1)}</tt:AbsolutePanTiltPositionSpace>"
+                f"<tt:AbsolutePanTiltPositionSpace><tt:URI>{gen}PanTiltSpaces/SphericalPositionSpaceDegrees</tt:URI>"
+                f"{rng('XRange', -180, 180)}{rng('YRange', -90, 90)}</tt:AbsolutePanTiltPositionSpace></tt:Spaces>"
                 f"<tt:PTZTimeout><tt:Min>PT1S</tt:Min><tt:Max>PT60S</tt:Max></tt:PTZTimeout>"
                 f"</tptz:PTZConfigurationOptions></tptz:GetConfigurationOptionsResponse>")
 

@@ -509,8 +509,8 @@ class OnvifSimTest(unittest.TestCase):
         tok = "<tptz:ProfileToken>Profile_main</tptz:ProfileToken>"
         conf = "<tptz:ConfigurationToken>PTZConfig_1</tptz:ConfigurationToken>"
 
-        def limits(lo_x, hi_x, lo_y, hi_y):
-            gen = "http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace"
+        def limits(lo_x, hi_x, lo_y, hi_y, space="PositionGenericSpace"):
+            gen = f"http://www.onvif.org/ver10/tptz/PanTiltSpaces/{space}"
             return (f'<tptz:SetConfiguration><tptz:PTZConfiguration token="PTZConfig_1"><tt:Name>PTZConfig_1</tt:Name>'
                     f"<tt:UseCount>1</tt:UseCount><tt:NodeToken>PTZNode_1</tt:NodeToken><tt:PanTiltLimits><tt:Range>"
                     f"<tt:URI>{gen}</tt:URI><tt:XRange><tt:Min>{lo_x}</tt:Min><tt:Max>{hi_x}</tt:Max></tt:XRange>"
@@ -537,6 +537,13 @@ class OnvifSimTest(unittest.TestCase):
             pt = r.find(".//tptz:PTZStatus/tt:Position/tt:PanTilt", NS)
             self.assertLessEqual(float(pt.get("x")), 0.5)
             self.assertLessEqual(float(pt.get("y")), 0.25)
+            # 도 단위 공간(서버가 쓰는 것 — GetConfigurationOptions 가 알린다)은 /180 · /90 으로 옮긴다
+            _, _, r = soap(T01, p, f"<tptz:GetConfigurationOptions>{conf}</tptz:GetConfigurationOptions>")
+            self.assertIn("SphericalPositionSpaceDegrees", ET.tostring(r, encoding="unicode"))
+            st, _, _ = soap(T01, p, limits(-90, 90, -45, 45, "SphericalPositionSpaceDegrees"))
+            self.assertEqual(st, 200)
+            _, _, r = soap(T01, p, f"<tptz:GetConfiguration>{conf}</tptz:GetConfiguration>")
+            self.assertEqual(r.findtext(".//tt:PanTiltLimits/tt:Range/tt:XRange/tt:Min", namespaces=NS), "-0.5")
             # 틀린 범위(최소 > 최대 · 공간 밖)는 Fault
             for bad in (limits(0.5, -0.5, -1, 1), limits(-2, 1, -1, 1)):
                 st, _, r = soap(T01, p, bad)
