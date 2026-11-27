@@ -89,6 +89,10 @@ void PtzState::returnHome() {
   std::vector<std::pair<std::string, int64_t>> waiting;  // 카메라 · 마지막 조작
   {
     std::lock_guard lk(mu);
+    if (opts.active && !opts.active()) {
+      holders.clear();
+      return;
+    }
     for (const auto& [id, h] : holders)
       if (!h.homed) waiting.emplace_back(id, h.last_us);
   }

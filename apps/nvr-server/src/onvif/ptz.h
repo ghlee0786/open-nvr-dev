@@ -24,6 +24,9 @@ namespace nvr::server::onvif {
 struct PtzOptions {
   std::function<int64_t()> now_us;  // 비면 nvr::nowUs
   int64_t session_us = 30'000'000;   // 제어 세션 — 마지막 조작 뒤 30초(S22 결정 ①)
+  // 이 노드가 Active 인가(비면 늘 참). 아니면 홈 복귀를 보내지 않고 조작 표를 비운다 — 전환으로 내려온 옛 Active 가
+  // 새 Active 의 조작자를 끊지 않게(P3a 재리뷰2 MINOR).
+  std::function<bool()> active;
 };
 
 // 홈 복귀(S22 P3a · R15): 마지막 조작 뒤 ptz_limits.home_return_s(0 = 안 함)가 지난 카메라를 조작마다 한 번 홈으로 보낸다 —

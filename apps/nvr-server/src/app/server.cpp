@@ -532,7 +532,12 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   onvif.setCameraScope(&camera_scope);
   routes.camera_scope = &camera_scope;
   onvif::registerRoutes(api, onvif);
-  auto ptz = onvif::registerPtzRoutes(api, onvif, perms);  // S22 P2 — PTZ 제어(감사는 onvif 의 감사 기록)
+  onvif::PtzOptions ptz_opts;
+  ptz_opts.active = [&rules_cluster] {  // 홈 복귀는 Active 노드만(이벤트 규칙과 같은 판정)
+    auto* c = rules_cluster.load();
+    return c && c->isActive();
+  };
+  auto ptz = onvif::registerPtzRoutes(api, onvif, perms, ptz_opts);  // S22 P2 — PTZ 제어(감사는 onvif 의 감사 기록)
   // S22 P3a 홈 복귀 — 1초마다 기한이 된 카메라를 홈으로. onvif 뒤에 만들어 onvif 보다 먼저 멈춘다.
   std::jthread ptz_home([ptz](std::stop_token stop) {
     std::mutex mu;
