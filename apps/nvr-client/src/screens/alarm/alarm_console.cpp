@@ -1418,7 +1418,13 @@ void AlarmConsole::handleSse(const net::SseEvent& ev) {
 }
 
 // 열린 알람 · 담당 · 메모는 이중화 전환을 넘지 않는다(PRD R7.7) — 새 Active 에서 같은 이벤트가 다시 나면 다시 열린다
-void AlarmConsole::showFailoverNotice() { showToast(QStringLiteral("서버가 전환되어 처리 중이던 알람은 다시 확인하세요")); }
+// 한 전환의 SSE failover 와 서버 바뀜(failedOver)은 겹쳐 온다 — 30초 안의 것은 같은 전환으로 보고 한 번만(닫은 것도 다시 안 띄움)
+void AlarmConsole::showFailoverNotice() {
+  const qint64 t = now();
+  if (failover_notice_us_ > 0 && t - failover_notice_us_ < 30LL * 1'000'000) return;
+  failover_notice_us_ = t;
+  showToast(QStringLiteral("서버가 전환되어 처리 중이던 알람은 다시 확인하세요"));
+}
 
 // ---------------------------------------------------------------- 그리기
 

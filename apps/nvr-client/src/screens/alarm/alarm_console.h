@@ -317,6 +317,7 @@ class AlarmConsole : public QWidget {
   bool memo_err_ = false;
   bool logout_wanted_ = false;
   QString toast_;
+  qint64 failover_notice_us_ = 0;  // 마지막 전환 안내 시각(같은 전환에 겹친 신호는 한 번만)
   Handover ho_ = Handover::Idle;
   QString ho_to_name_, ho_done_text_, ho_error_;
   qint64 stalled_since_us_ = 0;      // 수신이 끊긴 때(now())
