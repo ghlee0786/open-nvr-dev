@@ -24,6 +24,19 @@ class OplogRetentionTest : public ::testing::Test {
 
 }  // namespace
 
+// 리뷰2 MINOR ②: SQLite 제약 위반(UNIQUE 등)은 db::ConstraintViolation — 보관함 재기록이 충돌(대장)과 지나가는 오류(재시도)를
+// 가른다. 메시지는 전과 같다(runtime_error 를 잇는다).
+TEST_F(OplogRetentionTest, ConstraintViolationIsTyped) {
+  db_->upsert("users", {{"id", "u1"}, {"username", "same"}});
+  EXPECT_THROW(db_->upsert("users", {{"id", "u2"}, {"username", "same"}}), ConstraintViolation);
+  try {
+    db_->upsert("users", {{"id", "u2"}, {"username", "same"}});
+  } catch (const std::runtime_error& e) {
+    EXPECT_NE(std::string(e.what()).find("UNIQUE"), std::string::npos);
+  }
+  EXPECT_EQ(db_->query("SELECT 1 AS x FROM users WHERE id='u2'").size(), 0u);
+}
+
 TEST_F(OplogRetentionTest, PruneKeepsRecentAndMinimumCount) {
   layouts(10);
   const int64_t last = db_->lastSeq();
@@ -42,6 +55,33 @@ TEST_F(OplogRetentionTest, PruneKeepsRecentAndMinimumCount) {
   layouts(1);
   EXPECT_EQ(db_->lastSeq(), last + 1);
   EXPECT_EQ(db_->pruneOplog(0, 4), 0);  // 남은 4건이 최소 건수 안
+}
+
+// 리뷰 MINOR(C9): 쪽 단위 정리 — 한 번에 max_rows 건까지만 한 트랜잭션으로 지운다(업그레이드 뒤 첫 정리가 쓰기를 오래
+// 막지 않게). 되풀이하면 같은 끝(최근 min_keep 건)에 닿는다.
+TEST_F(OplogRetentionTest, PruneInBatchesBoundsEachTransaction) {
+  layouts(50);
+  const int64_t last = db_->lastSeq();
+  const int64_t first = db_->oplogAfter(0, 1).front().seq;
+  EXPECT_EQ(db_->pruneOplog(0, 5, 10), 10);
+  EXPECT_EQ(db_->oplogBaseSeq(), first - 1 + 10);
+  // 쪽 사이에 다른 쓰기가 끼어도 이어진다
+  layouts(1);
+  int rounds = 1;
+  while (db_->pruneOplog(0, 5, 10) > 0) ++rounds;
+  EXPECT_EQ(rounds, 5);  // 51 − 5 = 46 → 10 · 10 · 10 · 10 · 6
+  EXPECT_EQ(db_->oplogAfter(0, 100).size(), 5u);
+  EXPECT_EQ(db_->oplogBaseSeq(), last + 1 - 5);
+  EXPECT_EQ(db_->pruneOplog(0, 5, 0), 0);  // 0 = 상한 없음(예전 동작)
+}
+
+// 카드 A 리뷰2 M1: 실패 계수만 올리는 user_lockout 쓰기(locked_until_us 0)와 잠금 해제(삭제)는 접근을 줄이지 않으므로
+// normal — 잠그는 쓰기만 security(R7.4). 없는 계정과 같은 응답이 되게(계정 열거 방지 — R8.2).
+TEST(OplogClassify, UserLockoutCountOnlyIsNormal) {
+  EXPECT_EQ(Database::classify("user_lockout", "upsert", {{"user_id", "u"}, {"failed_count", 2}, {"locked_until_us", 0}}), "normal");
+  EXPECT_EQ(Database::classify("user_lockout", "upsert", {{"user_id", "u"}, {"failed_count", 0}, {"locked_until_us", 123}}),
+            "security");
+  EXPECT_EQ(Database::classify("user_lockout", "delete", {{"user_id", "u"}}), "normal");
 }
 
 TEST_F(OplogRetentionTest, LoadSnapshotKeepsLargerEpoch) {

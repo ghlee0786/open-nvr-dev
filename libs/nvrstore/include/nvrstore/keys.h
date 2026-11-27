@@ -135,6 +135,10 @@ class KeyStore {
   std::optional<NodeKey> nodeKey(NodeKeyKind kind, const std::string& aud, int version);
   // 새 버전을 active 로 만들고 이전 active 는 verify_only 로 둔다. value 가 있으면 그 값(다른 노드에서 받은 CK · ticket 키).
   NodeKey addNodeKeyVersion(NodeKeyKind kind, const std::string& aud = {}, std::span<const uint8_t> value = {});
+  // 다른 노드에서 받은 노드 키를 보낸 쪽 버전 번호 그대로 넣는다(CK 합류 배포 — 봉투가 버전을 싣는다, R1.5). 같은 버전이
+  // 있으면 바꾼다. state 는 active · verify_only — active 면 이전 active 는 verify_only. 값은 32바이트, version ≥ 1.
+  void putNodeKeyVersion(NodeKeyKind kind, const std::string& aud, int version, std::span<const uint8_t> value,
+                         const std::string& state);
   // retired 로 두고 감싼 값을 지운다.
   void retireNodeKey(NodeKeyKind kind, const std::string& aud, int version);
 

@@ -1,6 +1,7 @@
 listen api_port tls
 listen media_port tls
 api DELETE /api/v1/cameras/:id
+api DELETE /api/v1/event-rules/:id
 api DELETE /api/v1/groups/:id
 api DELETE /api/v1/regions/:id
 api DELETE /api/v1/roles/:id
@@ -18,6 +19,8 @@ api GET /api/v1/cameras/:id/media-endpoint
 api GET /api/v1/cameras/:id/probe
 api GET /api/v1/cameras/:id/recording
 api GET /api/v1/discovery/:scan_id
+api GET /api/v1/event-rules
+api GET /api/v1/event-rules/:id
 api GET /api/v1/events
 api GET /api/v1/events/:id
 api GET /api/v1/events/:id/snapshot
@@ -26,6 +29,7 @@ api GET /api/v1/groups
 api GET /api/v1/groups/:id
 api GET /api/v1/integrity/status
 api GET /api/v1/keys
+api GET /api/v1/maps
 api GET /api/v1/me
 api GET /api/v1/me/layout
 api GET /api/v1/recordings/calendar
@@ -47,6 +51,7 @@ api GET /api/v1/system/security-policy
 api GET /api/v1/system/selftest
 api GET /api/v1/system/tls
 api GET /api/v1/system/version
+api GET /api/v1/system/webhook-allow
 api GET /api/v1/users
 api GET /api/v1/users/:id
 api GET /api/v1/users/:id/effective
@@ -69,6 +74,8 @@ api POST /api/v1/discovery/encoder
 api POST /api/v1/discovery/ntp
 api POST /api/v1/discovery/probe
 api POST /api/v1/discovery/scan
+api POST /api/v1/event-rules
+api POST /api/v1/event-rules/test
 api POST /api/v1/events/:id/ack
 api POST /api/v1/groups
 api POST /api/v1/integrity/verify
@@ -92,9 +99,11 @@ api POST /api/v1/users/:id/sessions/:sid/end
 api POST /api/v1/users/:id/unlock
 api PUT /api/v1/cameras/:id
 api PUT /api/v1/cameras/:id/recording
+api PUT /api/v1/event-rules/:id
 api PUT /api/v1/groups/:id
 api PUT /api/v1/groups/:id/members
 api PUT /api/v1/keys/kek
+api PUT /api/v1/maps/:id
 api PUT /api/v1/me/layout
 api PUT /api/v1/regions/:id
 api PUT /api/v1/roles/:id
@@ -105,4 +114,5 @@ api PUT /api/v1/system/mgmt-terminals
 api PUT /api/v1/system/netfilter
 api PUT /api/v1/system/security-policy
 api PUT /api/v1/system/tls/certificate
+api PUT /api/v1/system/webhook-allow
 api PUT /api/v1/users/:id

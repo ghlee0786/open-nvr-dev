@@ -3,6 +3,7 @@
 #include <kcrypto/kcrypto.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <fstream>
@@ -15,6 +16,7 @@
 #include "api/api_server.h"
 #include "api/core_routes.h"
 #include "api/alarms.h"
+#include "api/rule_engine.h"
 #include "api/sse_hub.h"
 #include "app/crypto_recovery.h"
 #include "app/crypto_reinit_command.h"
@@ -354,14 +356,25 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   api::SseHub sse(*db, auth, perms);  // api 보다 먼저 만든다 — 스트림 스레드가 api.stop 까지 허브를 쓴다
   // 저장되는 이벤트(수집 · ONVIF PullPoint · 녹화 · 저장소 · 시스템)를 SSE event 로 낸다(R12.4 — 알람 콘솔 · 순환 멈춤 ·
   // 실시간). 허브가 이벤트 저장소보다 먼저 사라지므로 가드가 허브 소멸 전에 콜백을 뗀다.
+  // 이벤트 규칙 실행(S19 E1) — 저장된 이벤트마다 평가한다. cluster 는 아래에서 만들어 rules_cluster 에 걸고,
+  // cluster 가 먼저 사라질 때 가드가 떼어 낸다(그사이 이벤트는 평가하지 않는다).
+  std::atomic<cluster::ClusterService*> rules_cluster{nullptr};
+  // webhook 동작(S19 E2)은 이 큐의 작업 스레드가 보낸다 — 엔진보다 먼저 만들어 엔진보다 늦게 사라진다
+  api::WebhookSender webhooks(*db, &secrets, &audit, {});
+  api::RuleEngine rules(*db, &audit, [&rules_cluster] {
+    auto* c = rules_cluster.load();
+    return c && c->isActive();
+  });
+  rules.setWebhooks(&webhooks);
   api::AlarmStore alarms(*db);  // S16 — 규칙 계약(S19) 전까지의 기본 규칙(severity ≥ 2 · 60초 묶음)
   // 알람 생성은 작업 큐로 — 이벤트를 저장한 스레드(수집 · PullPoint · 녹화)를 nvr.db 쓰기로 막지 않는다
   api::AlarmQueue alarm_queue(alarms, [&sse](const json& a) {
     sse.publish("alarm", a, {a["camera_id"].get<std::string>(), std::nullopt, std::nullopt});
   });
-  events.setInsertListener([&sse, &alarm_queue](const nvr::dto::Event& ev) {
+  events.setInsertListener([&sse, &rules, &alarm_queue](const nvr::dto::Event& ev) {
     sse.publishEvent(ev);
     alarm_queue.push(ev);
+    rules.push(ev);  // 넣기만 한다 — 평가는 엔진 작업 스레드
   });
   sse.watchAuditCapacity(audit);  // SSE audit_capacity(R12.4 · R8.11)
   struct EventFeedGuard {
@@ -445,6 +458,41 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   cc.role = cfg.cluster.role;
   cc.priority = cfg.cluster.priority;
   cc.lease_ms = cfg.cluster.lease_ms;
+  // 반동기 보관함 항목은 클러스터 공용 설정 키(CK)로 AEAD(R7.4) — 증인은 내용을 모른다.
+  cc.hold_seal = [&secrets](std::string_view aad, const std::vector<uint8_t>& plain) { return secrets.seal(aad, plain); };
+  cc.hold_open = [&secrets](std::string_view aad, const std::vector<uint8_t>& blob) { return secrets.open(aad, blob); };
+  // CK 합류 배포(R1.5) — 내 CK 버전들을 내주고, Active 에서 받은 것은 같은 버전으로 내 KEK 에 감싼다.
+  cc.ck_export = [&keystore] {
+    json keys = json::array();
+    const auto active = keystore->nodeKey(nvr::store::NodeKeyKind::Config);
+    for (int v = 1; v <= active.version; ++v)
+      if (const auto k = keystore->nodeKey(nvr::store::NodeKeyKind::Config, "", v)) {
+        std::vector<uint8_t> raw(k->key.data(), k->key.data() + k->key.size());
+        keys.push_back({{"version", v}, {"state", k->state}, {"key", nvr::base64Encode(raw)}});
+        kc_secure_zero(raw.data(), raw.size());
+      }
+    return json{{"keys", keys}};
+  };
+  cc.ck_import = [&keystore](const json& got) {
+    for (const auto& k : got.at("keys")) {
+      auto key = nvr::base64Decode(k.at("key").get<std::string>()).value_or(std::vector<uint8_t>{});
+      keystore->putNodeKeyVersion(nvr::store::NodeKeyKind::Config, "", k.at("version").get<int>(), key,
+                                  k.at("state").get<std::string>());
+      kc_secure_zero(key.data(), key.size());
+    }
+  };
+  // 받은 CK 로 열리지 않는 카메라 비밀번호 봉인 수(자기 CK 로 감쌌던 값 — 다시 입력해야 한다)
+  cc.ck_check = [&db, &secrets] {
+    int n = 0;
+    db::CameraRepo repo(*db);
+    for (const auto& c : repo.list())
+      if (const auto enc = repo.passwordEnc(c.id); enc && !enc->empty()) {
+        auto plain = secrets.open("nvr-cred|" + c.id, *enc);
+        if (!plain) ++n;
+        else kc_secure_zero(plain->data(), plain->size());
+      }
+    return n;
+  };
   cc.heartbeat_ms = cfg.cluster.heartbeat_ms;
   cc.grace_ms = cfg.cluster.grace_ms;
   cc.cold_start_wait_ms = cfg.cluster.cold_start_wait_ms;
@@ -456,6 +504,16 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   cc.witness = {cfg.cluster.witness_id, cfg.cluster.witness};
   cc.tls = peer_tls;
   cluster::ClusterService cluster(*db, api, peer_api.get(), cc);
+  rules_cluster = &cluster;  // Active 노드만 규칙을 실행한다
+  // cluster 가 사라지기 전에 규칙 엔진을 멈추고 합류한다 — 작업 스레드가 사라진 cluster 를 보지 않게(리뷰 7a92 MINOR 1)
+  struct RulesClusterGuard {
+    api::RuleEngine& rules;
+    std::atomic<cluster::ClusterService*>& c;
+    ~RulesClusterGuard() {
+      rules.stop();
+      c = nullptr;
+    }
+  } rules_cluster_guard{rules, rules_cluster};
   // 감사 체크포인트를 피어로 보낼 곳을 걸어 둔다(R8.11 노드 밖 앵커). 미완: 서버가 아직 옛 nvr.db 감사 표(AuditLog 의 legacy
   // 생성자)를 쓰는 동안은 체크포인트를 만들지 않아 실제로는 아무것도 보내지 않는다 — AuditLog::open(audit.db)으로 옮겨야 돈다.
   if (!cc.peers.empty()) audit.setCheckpointSink("peer", std::make_shared<cluster::PeerCheckpointSink>(cc.peers, peer_tls));
@@ -466,6 +524,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   routes.perms = &perms;
   routes.audit = &audit;
   routes.secrets = &secrets;
+  routes.webhooks = &webhooks;
   routes.cluster = &cluster;
   routes.config = &cfg;
   routes.keys = keystore.get();
@@ -784,11 +843,11 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     selftests.stop();
     sse.stop();
     api.stop();
+    cluster.stop();  // 노드 간 API 를 멈추기 전에 — 기다리는 롱 폴링을 깨운다(H2 C4)
     if (peer_api) peer_api->stop();
     media.stop();
     sessions.stop();
     recorder.stop();
-    cluster.stop();
     clock.stop();
     db->unsubscribe(sub);
     integrity_monitor.stop();
