@@ -1599,6 +1599,9 @@ bool ClusterService::setState(State to, int64_t epoch, const std::string& reason
                       : reason == "schema_behind" ? "syncing"
                                                   : "";
   json ev = clusterEvent(event);
+  // 이 노드가 Active 였다가 내려간다 — 앞선 Active 는 나다(같은 바퀴의 하트비트가 last_active_ 를 먼저 새 Active 로
+  // 덮었을 수 있다, 리뷰 F1). 그 밖에는 마지막으로 안 Active 와 다를 때만.
+  if (event.empty() && from == State::Active) event = "failover";
   if (const std::string active = ev.value("active_node", ""); !active.empty()) {
     std::lock_guard lk(mu_);
     if (event.empty() && !last_active_.empty() && active != last_active_) event = "failover";
