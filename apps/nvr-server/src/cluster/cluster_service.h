@@ -259,6 +259,7 @@ class ClusterService {
   std::string branch_missing_;  // 갈래점 없음 감사를 한 번만(from:epoch — 작업 스레드만)
   nlohmann::json resync_blocked_;          // 스냅숏을 미룬 상태 {reason, since_us, from} 또는 null(mu_)
   nlohmann::json promote_blocked_;         // 승격이 연속 실패 {reason, since_us} 또는 null(mu_)
+  std::string last_active_;                // 마지막으로 안 Active 노드(하트비트 · 자기 상태 — SSE failover 판정, mu_)
   int promote_fails_ = 0;                  // 연속 승격 실패(작업 스레드만)
   int64_t promote_fail_since_us_ = 0;      // 그 첫 실패 시각(작업 스레드만)
   std::atomic<bool> discard_tail_{false};  // 운영자가 꼬리 버리기를 골랐다(다음 스냅숏 때 로컬 보관 뒤 버린다)

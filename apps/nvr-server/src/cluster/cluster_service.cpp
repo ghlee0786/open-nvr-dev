@@ -1159,6 +1159,7 @@ std::vector<ClusterService::Seen> ClusterService::pollPeers() {
     p.api = hb->value("url", p.api);
     p.media = hb->value("media", p.media);
     p.state = hb->value("state", std::string{"unknown"});
+    if (p.state == "active") last_active_ = hb->value("node", name);
     p.epoch = hb->value("epoch", int64_t{0});
     p.oplog_seq = hb->value("oplog_seq", int64_t{0});
     p.priority = hb->value("priority", 0);
@@ -1585,12 +1586,23 @@ bool ClusterService::setState(State to, int64_t epoch, const std::string& reason
                   {"reason", reason}});
   if (to == State::Fenced) audit("cluster.fenced", "ok", reason, {{"epoch", e}});
   if (on_state_change) on_state_change(to);
-  // SSE cluster — 분할 뇌로 격리되면 conflict, 그 밖의 격리는 fenced, 수동 전환은 switchover, 나머지 역할 변화는 failover
-  if (on_event)
-    on_event(clusterEvent(reason == "split_brain"    ? "conflict"
-                          : to == State::Fenced      ? "fenced"
-                          : reason == "switchover"   ? "switchover"
-                                                     : "failover"));
+  // SSE cluster — 분할 뇌로 격리되면 conflict, 그 밖의 격리는 fenced, 수동 전환은 switchover, 새 판 대기는 syncing(reason),
+  // 나머지는 Active 노드가 바뀌었을 때만 failover(H2-B1 — Standby ↔ Candidate 오감 · 같은 노드 재획득 · 첫 시동은 아님)
+  std::string event = reason == "split_brain"    ? "conflict"
+                      : to == State::Fenced      ? "fenced"
+                      : reason == "switchover"   ? "switchover"
+                      : reason == "schema_behind" ? "syncing"
+                                                  : "";
+  json ev = clusterEvent(event);
+  if (const std::string active = ev.value("active_node", ""); !active.empty()) {
+    std::lock_guard lk(mu_);
+    if (event.empty() && !last_active_.empty() && active != last_active_) event = "failover";
+    last_active_ = active;
+  }
+  if (event.empty() || !on_event) return true;
+  ev["event"] = event;
+  if (event == "syncing") ev["reason"] = reason;
+  on_event(ev);
   return true;
 }
 
