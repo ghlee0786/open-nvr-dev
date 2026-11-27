@@ -52,6 +52,14 @@ bool rangeLimited(const json& l) {
   return l.value("pan", json{-180, 180}) != json{-180, 180} || l.value("tilt", json{-90, 90}) != json{-90, 90};
 }
 
+// 지금 범위를 카메라에 내려보냈다(capabilities.ptz.limits_applied 가 지금 pan · tilt 와 같음)
+bool rangeApplied(const nvr::dto::Camera& c) {
+  const json caps = c.capabilities.is_object() ? c.capabilities.value("ptz", json()) : json();
+  if (!caps.is_object() || !caps.contains("limits_applied") || !c.ptz_limits.is_object()) return false;
+  return caps["limits_applied"] == json{{"pan", c.ptz_limits.value("pan", json{-180, 180})},
+                                        {"tilt", c.ptz_limits.value("tilt", json{-90, 90})}};
+}
+
 std::string homePresetOf(const json& l) {
   return l.is_object() && l.contains("home_preset") && l["home_preset"].is_string() ? l["home_preset"].get<std::string>() : "";
 }
@@ -213,7 +221,9 @@ std::shared_ptr<PtzControl> registerPtzRoutes(api::ApiServer& api, OnvifManager&
     const json& lim = cam->ptz_limits;
     const std::string home_preset = homePresetOf(lim);
     std::string limit;
-    if ((action == "move" || action == "zoom") && rangeLimited(lim)) limit = "move_not_allowed";
+    // 범위를 카메라에 내려보냈으면(지금 범위와 같으면) 카메라가 지키므로 이동을 받는다. 아직이면 먼저 내려보낸다(S22 P3b).
+    if ((action == "move" || action == "zoom") && rangeLimited(lim) && !rangeApplied(*cam) && !m->pushPtzLimits(*cam).empty())
+      limit = "move_not_allowed";
     if (action == "preset" && !presetAllowed(lim, preset)) limit = "preset_not_allowed";
     if (action == "home" && home_preset.empty() && narrowed(lim)) limit = "home_not_allowed";
     if (!limit.empty()) {

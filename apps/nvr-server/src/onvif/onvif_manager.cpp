@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <list>
 #include <stdexcept>
 
@@ -20,6 +21,8 @@
 #include "onvif/parsers.h"
 #include "onvif/probe.h"
 #include "onvif/soap.h"
+
+#include <pugixml.hpp>
 
 namespace nvr::server::onvif {
 
@@ -454,7 +457,9 @@ HttpBytes OnvifManager::fetchSnapshot(const nvr::dto::Camera& c, size_t max_byte
   return soap.getBytes(uri, max_bytes);
 }
 
-std::string OnvifManager::ptzCall(const nvr::dto::Camera& c, const std::string& body_xml) {
+std::string OnvifManager::ptzCall(const nvr::dto::Camera& c, const std::string& body_xml) { return ptzSoap(c, body_xml, nullptr); }
+
+std::string OnvifManager::ptzSoap(const nvr::dto::Camera& c, const std::string& body_xml, std::string* reply) {
   const std::string url =
       c.services.is_object() && c.services.contains("ptz") && c.services["ptz"].is_string() ? c.services["ptz"].get<std::string>() : "";
   if (url.empty()) return "no_ptz_service";
@@ -462,7 +467,79 @@ std::string OnvifManager::ptzCall(const nvr::dto::Camera& c, const std::string& 
   SoapClient soap(c.username, password(c.id), c.time_offset_ms);
   soap.setSecurity(securityFor(c));
   const auto r = soap.call(url, body_xml);
+  if (reply) *reply = r.body;
   return r.ok ? "" : r.fault ? "fault" : "unreachable";
+}
+
+std::string OnvifManager::pushPtzLimits(const nvr::dto::Camera& c) {
+  const json caps = c.capabilities.is_object() ? c.capabilities.value("ptz", json()) : json();
+  std::string token;
+  if (caps.is_object() && caps.contains("configurations") && caps["configurations"].is_array() &&
+      !caps["configurations"].empty() && caps["configurations"][0].is_object())
+    token = caps["configurations"][0].value("token", "");
+  const json lim = c.ptz_limits.is_object() ? c.ptz_limits : json::object();
+  const json pan = lim.value("pan", json{-180, 180}), tilt = lim.value("tilt", json{-90, 90});
+  std::string reason = token.empty() ? "no_configuration" : "";
+  std::string reply;
+  if (reason.empty())
+    reason = ptzSoap(c, "<tptz:GetConfiguration><tptz:PTZConfigurationToken>" + xmlEscape(token) +
+                            "</tptz:PTZConfigurationToken></tptz:GetConfiguration>",
+                     &reply);
+  if (reason.empty()) {
+    pugi::xml_document doc;
+    const auto conf = doc.load_string(reply.c_str()) ? doc.select_node("//*[local-name()='PTZConfiguration']").node()
+                                                     : pugi::xml_node();
+    auto text = [&](const char* name) {
+      return std::string(conf.find_child([&](pugi::xml_node n) {
+                               const std::string_view nm = n.name();
+                               const auto colon = nm.find(':');
+                               return (colon == std::string_view::npos ? nm : nm.substr(colon + 1)) == name;
+                             })
+                             .text()
+                             .as_string());
+    };
+    const std::string node = conf ? text("NodeToken") : "";
+    if (node.empty()) reason = "bad_configuration";
+    auto num = [](double v) {
+      char b[32];
+      std::snprintf(b, sizeof b, "%.4f", v);
+      return std::string(b);
+    };
+    auto range = [&](const char* tag, const json& r, double scale) {
+      return std::string("<tt:") + tag + "><tt:Min>" + num(r[0].get<double>() / scale) + "</tt:Min><tt:Max>" +
+             num(r[1].get<double>() / scale) + "</tt:Max></tt:" + tag + ">";
+    };
+    const std::string use = conf ? text("UseCount") : "";
+    if (reason.empty())
+      reason = ptzSoap(c,
+                       "<tptz:SetConfiguration><tptz:PTZConfiguration token=\"" + xmlEscape(token) + "\"><tt:Name>" +
+                           xmlEscape(text("Name").empty() ? token : text("Name")) + "</tt:Name><tt:UseCount>" +
+                           (use.empty() ? std::string("1") : xmlEscape(use)) + "</tt:UseCount><tt:NodeToken>" + xmlEscape(node) +
+                           "</tt:NodeToken><tt:PanTiltLimits><tt:Range><tt:URI>"
+                           "http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace</tt:URI>" +
+                           range("XRange", pan, 180) + range("YRange", tilt, 90) +
+                           "</tt:Range></tt:PanTiltLimits></tptz:PTZConfiguration>"
+                           "<tptz:ForcePersistence>true</tptz:ForcePersistence></tptz:SetConfiguration>",
+                       nullptr);
+  }
+  {
+    std::lock_guard lk(caps_mu_);  // capabilities 읽고-고쳐-쓰기
+    db::CameraRepo repo(db_);
+    if (auto cam = repo.get(c.id)) {
+      json all = cam->capabilities.is_object() ? cam->capabilities : json::object();
+      json ptz = all.value("ptz", json::object());
+      if (!ptz.is_object()) ptz = json::object();
+      if (reason.empty())
+        ptz["limits_applied"] = {{"pan", pan}, {"tilt", tilt}};
+      else
+        ptz.erase("limits_applied");
+      all["ptz"] = std::move(ptz);
+      repo.updateFields(c.id, {{"capabilities", all}});
+    }
+  }
+  if (!reason.empty())
+    nvr::log::json({{"level", "warn"}, {"event", "ptz.limits_push_failed"}, {"camera_id", c.id}, {"reason", reason}});
+  return reason;
 }
 
 // ---- PullPoint ----
