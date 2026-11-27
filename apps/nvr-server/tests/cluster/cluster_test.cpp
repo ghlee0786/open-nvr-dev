@@ -1331,8 +1331,11 @@ TEST_F(ClusterTest, ConflictReapplyOrDiscard) {
   httplib::Headers bearer{{"Authorization", "Bearer " + token}};
   auto act = [&](const std::string& id, const std::string& action) {
     json body{{"action", action}, {"note", "확인함"}};
-    for (const auto& r : call(a_.port, "GET", "/api/v1/cluster/conflicts", bearer).body)
-      if (r["id"] == id && r["current_hash"].is_string()) body["current_hash"] = r["current_hash"];
+    const auto list = call(a_.port, "GET", "/api/v1/cluster/conflicts", bearer);
+    EXPECT_EQ(list.status, 200) << list.body.dump();
+    if (list.body.is_array())
+      for (const auto& r : list.body)
+        if (r.value("id", "") == id && r.contains("current_hash") && r["current_hash"].is_string()) body["current_hash"] = r["current_hash"];
     return call(a_.port, "POST", "/api/v1/cluster/conflicts/" + id, bearer, body.dump());
   };
   auto re = act("c-re", "reapply");
