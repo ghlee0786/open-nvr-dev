@@ -1339,6 +1339,10 @@ TEST_F(ClusterTest, DivergedTailGoesToConflictLedger) {
   wa_->cut = false;
   ASSERT_TRUE(waitFor([&] { return a_.state() == State::Standby && a_.cluster->epoch() == 2; }));
   ASSERT_TRUE(waitFor([&] { return b_.count("repl_conflicts") == 1; }));
+  // SSE cluster(H2-B2): 대장에 항목이 생기면 event conflict_ledger{pending} — 분할 뇌 conflict 와 다른 이름
+  ASSERT_TRUE(waitFor([&] { return b_.lastEvent("conflict_ledger").has_value(); }));
+  EXPECT_EQ((*b_.lastEvent("conflict_ledger"))["pending"], 1);
+  EXPECT_FALSE(b_.lastEvent("conflict"));
   ASSERT_TRUE(waitFor([&] { return !a_.has("cameras", "cam-lost"); }));  // 올린 뒤 스냅숏을 받았다
   const auto row = b_.db->query("SELECT * FROM repl_conflicts")[0];
   EXPECT_EQ(row["origin_node"], "node-a");
@@ -1388,6 +1392,9 @@ TEST_F(ClusterTest, ConflictReapplyOrDiscard) {
   ASSERT_TRUE(waitFor([&] { return b_.has("cameras", "cam-re"); }));  // 새 쓰기라 복제된다
   EXPECT_EQ(act("c-dis", "discard").status, 200);
   EXPECT_FALSE(a_.has("cameras", "cam-dis"));
+  // SSE cluster(H2-B2): 처리할 때마다 남은 pending 수 — c-re · c-dis 를 처리해 c-eh 하나
+  ASSERT_TRUE(a_.lastEvent("conflict_ledger"));
+  EXPECT_EQ((*a_.lastEvent("conflict_ledger"))["pending"], 1);
   const auto rows = a_.db->query("SELECT id, state, resolved_by, note FROM repl_conflicts ORDER BY id");
   for (const auto& r : rows) {
     if (r["id"] == "c-re") EXPECT_EQ(r["state"], "reapplied");
@@ -1933,6 +1940,8 @@ TEST_F(ClusterTest, HoldRewriteFailureSkipsEntryAndPromotionContinues) {
   EXPECT_EQ(w["conflicted"], 1);
   EXPECT_EQ(w["skipped"], 0);
   EXPECT_EQ(w["rewritten"], 1);
+  ASSERT_TRUE(b_.lastEvent("conflict_ledger"));  // 보관함 충돌도 대장 SSE(H2-B2)
+  EXPECT_EQ((*b_.lastEvent("conflict_ledger"))["pending"], 1);
   EXPECT_TRUE(holdsFor([&] { return b_.active() && b_.cluster->epoch() == 2; }, std::chrono::milliseconds(kHeartbeatMs * 5)));
 }
 
