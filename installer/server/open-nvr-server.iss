@@ -391,7 +391,7 @@ begin
   InitValue('TlsCert', '');
   InitValue('TlsKey', '');
   InitValue('TlsSan', '');
-  InitValue('AdminUser', 'admin');
+  InitValue('AdminUser', '');  // 기본값 없음 — 고정 admin 폐지(PRD 설치 마법사 5단계 · 금지 이름)
   InitValue('AdminMustChange', '1');
   InitValue('KeyProvider', 'dpapi-machine');
   InitValue('EscrowDir', '');

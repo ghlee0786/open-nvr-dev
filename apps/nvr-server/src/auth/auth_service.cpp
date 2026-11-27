@@ -591,12 +591,14 @@ int64_t AuthService::lockedUntil(const std::string& user_id) {
 }
 
 void AuthService::unlockAccount(const std::string& user_id) {
-  db_.exec("DELETE FROM user_lockout WHERE user_id=?", {user_id});
+  // 행이 있을 때만 — 로그인마다 빈 삭제 항목을 oplog 에 남기지 않게
+  if (!db_.query("SELECT 1 AS x FROM user_lockout WHERE user_id=?", {user_id}).empty())
+    db_.remove("user_lockout", {{"user_id", user_id}});
 }
 
 int64_t AuthService::countFailure(const std::string& user_id, const std::string& username, const std::string& ip,
                                   int* remaining, After& after) {
-  std::lock_guard lk(db_.mutex());
+  // 부르는 쪽(login · unlock · changePassword)의 트랜잭션 안이다 — 잠금을 따로 쥐지 않는다(커밋 훅이 잠금 밖에서 돌게)
   auto rows = db_.query("SELECT failed_count FROM user_lockout WHERE user_id=?", {user_id});
   int failed = rows.empty() || !rows[0]["failed_count"].is_number() ? 0 : rows[0]["failed_count"].get<int>();
   int64_t until = 0;
@@ -604,10 +606,10 @@ int64_t AuthService::countFailure(const std::string& user_id, const std::string&
     until = now() + int64_t{opts_.lock_minutes} * 60 * kUsPerSec;
     failed = 0;
   }
-  db_.exec("INSERT INTO user_lockout(user_id, failed_count, locked_until_us, locked_at_us) VALUES(?,?,?,?) "
-           "ON CONFLICT(user_id) DO UPDATE SET failed_count=excluded.failed_count, "
-           "locked_until_us=excluded.locked_until_us, locked_at_us=excluded.locked_at_us",
-           {user_id, failed, until, until ? nlohmann::json(now()) : nlohmann::json(nullptr)});
+  db_.upsert("user_lockout", {{"user_id", user_id},
+                              {"failed_count", failed},
+                              {"locked_until_us", until},
+                              {"locked_at_us", until ? nlohmann::json(now()) : nlohmann::json(nullptr)}});
   db_.exec("INSERT INTO user_login(user_id, last_failed_us, last_failed_ip) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET "
            "last_failed_us=excluded.last_failed_us, last_failed_ip=excluded.last_failed_ip",
            {user_id, now(), ip});
@@ -670,7 +672,7 @@ void AuthService::endLocked(const std::string& session_id, const std::string& us
     if (ended_.size() >= kEndedMax) ended_.clear();
     ended_[h[0]["token_hash"].get<std::string>()] = {why, t};
   }
-  db_.exec("DELETE FROM sessions WHERE session_id=?", {session_id});
+  db_.remove("sessions", {{"session_id", session_id}});
   db_.exec("DELETE FROM session_activity WHERE session_id=?", {session_id});
   after.push_back([this, session_id, user_id] { emit(session_id, user_id, SessionState::ended); });
 }
@@ -704,7 +706,7 @@ std::optional<Principal> AuthService::evaluate(const json& row, const SecurityPo
     // 잠긴 시각은 유휴가 끝난 때다(판정이 늦어도 관리 세션의 종료 시각이 밀리지 않게).
     state = "locked";
     locked_us = last_activity + idle_us;
-    db_.exec("UPDATE sessions SET locked_us=? WHERE session_id=?", {locked_us, sid});
+    db_.upsert("sessions", {{"session_id", sid}, {"locked_us", locked_us}});
     after.push_back([this, sid, uid, ip] {
       auditSystem("session.lock", uid, "", ip, sid, "idle");
       emit(sid, uid, SessionState::locked);
@@ -770,7 +772,10 @@ LoginResult AuthService::login(const LoginAttempt& a) {
     After& a;
     ~RunAfter() { s->run(a); }
   } run_after{this, after};
-  std::lock_guard lk(db_.mutex());
+  // 잠금을 쥔 채 쓰지 않고 바깥 트랜잭션 하나로 — 보안 쓰기의 커밋 훅(반동기)이 잠금 밖에서 돈다(카드 A)
+  LoginResult result;
+  try {
+  db_.transaction([&](db::Database&) { result = [&]() -> LoginResult {
   const int64_t t = now();
   if (!u) {
     // 없는 계정도 남은 횟수 · 잠금이 있는 계정과 같게 센다. 감사의 진짜 사유는 unknown_user 다.
@@ -842,9 +847,14 @@ LoginResult AuthService::login(const LoginAttempt& a) {
   const std::string sid = nvr::Uuid::generate().str();
   const std::string kind = mgmt ? "mgmt" : "work";
   const int64_t epoch = permEpoch();
-  db_.exec("INSERT INTO sessions(session_id, token_hash, user_id, kind, created_us, absolute_until_us, epoch_issued, ip) "
-           "VALUES(?,?,?,?,?,?,?,?)",
-           {sid, tokenHash(out.token), u->id, kind, t, t + int64_t{pol.absolute_s} * kUsPerSec, db_.epoch(), ip});
+  db_.upsert("sessions", {{"session_id", sid},
+                          {"token_hash", tokenHash(out.token)},
+                          {"user_id", u->id},
+                          {"kind", kind},
+                          {"created_us", t},
+                          {"absolute_until_us", t + int64_t{pol.absolute_s} * kUsPerSec},
+                          {"epoch_issued", db_.epoch()},
+                          {"ip", ip}});
   db_.exec("INSERT INTO session_activity(session_id, state, last_activity_us, last_seen_us, perm_epoch_seen) "
            "VALUES(?, 'active', ?, ?, ?)",
            {sid, t, t, epoch});
@@ -860,6 +870,19 @@ LoginResult AuthService::login(const LoginAttempt& a) {
       !changed.empty() && changed[0]["password_changed_us"].is_number() ? changed[0]["password_changed_us"].get<int64_t>() : 0;
   out.password_expired = changed_us > 0 && t - changed_us > int64_t{pol.password_max_age_days} * 86400 * kUsPerSec;
   return out;
+  }(); });
+  } catch (const db::ReplicationPending&) {
+    // 로컬엔 이미 커밋됐다. 실패 길(계수 · 잠금)은 원래 결과 그대로 — 504 가 계정 존재를 드러내지 않게(리뷰2 M1).
+    if (!result) return result;
+    // 성공 길: 토큰을 건네지 못하므로 그 세션을 지운다 — 고아 세션이 session_limit 에 세어지지 않게(리뷰2 MINOR ①)
+    try {
+      for (const auto& r : db_.query("SELECT session_id FROM sessions WHERE token_hash=?", {tokenHash(result.token)}))
+        db_.remove("sessions", {{"session_id", r["session_id"]}});
+    } catch (const db::ReplicationPending&) {
+    }
+    throw;
+  }
+  return result;
 }
 
 std::optional<std::pair<std::string, Principal>> AuthService::login(const std::string& user,
@@ -879,11 +902,10 @@ std::optional<Principal> AuthService::validate(const std::string& token, Touch t
 std::optional<Principal> AuthService::validateHash(const std::string& h, Touch touch) {
   After after;
   std::optional<Principal> p;
-  {
-    std::lock_guard lk(db_.mutex());
+  db_.transaction([&](db::Database&) {
     auto rows = db_.query(std::string(kSessionSelect) + "WHERE s.token_hash=?", {h});
     if (!rows.empty()) p = evaluate(rows[0], policy(), now(), touch, true, after);
-  }
+  });
   run(after);
   return p;
 }
@@ -891,23 +913,21 @@ std::optional<Principal> AuthService::validateHash(const std::string& h, Touch t
 std::optional<Principal> AuthService::validateSession(const std::string& session_id) {
   After after;
   std::optional<Principal> p;
-  {
-    std::lock_guard lk(db_.mutex());
+  db_.transaction([&](db::Database&) {
     auto rows = db_.query(std::string(kSessionSelect) + "WHERE s.session_id=?", {session_id});
     if (!rows.empty()) p = evaluate(rows[0], policy(), now(), Touch::None, true, after);
-  }
+  });
   run(after);
   return p;
 }
 
 void AuthService::sweep() {
   After after;
-  {
-    std::lock_guard lk(db_.mutex());
+  db_.transaction([&](db::Database&) {
     const auto pol = policy();
     const int64_t t = now();
     for (const auto& r : db_.query(kSessionSelect)) evaluate(r, pol, t, Touch::None, false, after);
-  }
+  });
   run(after);
   flushTokenReuse(false);
 }
@@ -915,33 +935,30 @@ void AuthService::sweep() {
 void AuthService::logout(const std::string& token) {
   if (token.empty()) return;
   After after;
-  {
-    std::lock_guard lk(db_.mutex());
+  db_.transaction([&](db::Database&) {
     for (const auto& r : db_.query("SELECT session_id, user_id FROM sessions WHERE token_hash=?", {tokenHash(token)}))
       endLocked(r["session_id"].get<std::string>(), r["user_id"].get<std::string>(), after);
-  }
+  });
   run(after);
 }
 
 void AuthService::endSession(const std::string& session_id, const std::string& reason) {
   After after;
-  {
-    std::lock_guard lk(db_.mutex());
+  db_.transaction([&](db::Database&) {
     for (const auto& r : db_.query("SELECT user_id, ip FROM sessions WHERE session_id=?", {session_id})) {
-      db_.exec("UPDATE sessions SET revoke_reason=? WHERE session_id=?", {reason, session_id});
+      db_.upsert("sessions", {{"session_id", session_id}, {"revoke_reason", reason}});
       endLocked(session_id, r["user_id"].get<std::string>(), after);
     }
-  }
+  });
   run(after);
 }
 
 void AuthService::dropSessions(const std::string& user_id, const std::string& except_session) {
   After after;
-  {
-    std::lock_guard lk(db_.mutex());
+  db_.transaction([&](db::Database&) {
     for (const auto& r : db_.query("SELECT session_id FROM sessions WHERE user_id=?", {user_id}))
       if (r["session_id"] != except_session) endLocked(r["session_id"].get<std::string>(), user_id, after);
-  }
+  });
   run(after);
 }
 
@@ -954,27 +971,27 @@ std::vector<std::string> AuthService::activeUsers() {
 bool AuthService::lock(const std::string& token) {
   After after;
   bool found = false;
-  {
-    std::lock_guard lk(db_.mutex());
+  db_.transaction([&](db::Database&) {
     for (const auto& r : db_.query(std::string(kSessionSelect) + "WHERE s.token_hash=?", {tokenHash(token)})) {
       found = true;
       if (r["state"] == "locked") continue;
       const auto sid = r["session_id"].get<std::string>(), uid = r["user_id"].get<std::string>();
-      db_.exec("UPDATE sessions SET locked_us=? WHERE session_id=?", {now(), sid});
+      db_.upsert("sessions", {{"session_id", sid}, {"locked_us", now()}});
       db_.exec("INSERT INTO session_activity(session_id, state, last_activity_us, last_seen_us) VALUES(?, 'locked', ?, ?) "
                "ON CONFLICT(session_id) DO UPDATE SET state='locked'",
                {sid, now(), now()});
       after.push_back([this, sid, uid] { emit(sid, uid, SessionState::locked); });
     }
-  }
+  });
   run(after);
   return found;
 }
 
 AuthCheck AuthService::unlock(const std::string& token, std::string_view password) {
-  auto rows = db_.query("SELECT session_id, user_id, ip FROM sessions WHERE token_hash=?", {tokenHash(token)});
+  auto rows = db_.query("SELECT session_id, user_id, ip, locked_us FROM sessions WHERE token_hash=?", {tokenHash(token)});
   if (rows.empty()) return {"unauthorized", nullptr};
   const auto sid = rows[0]["session_id"].get<std::string>(), uid = rows[0]["user_id"].get<std::string>();
+  const bool session_locked = !rows[0]["locked_us"].is_null();
   const auto ip = rows[0]["ip"].is_string() ? rows[0]["ip"].get<std::string>() : std::string();
   auto u = db::UserRepo(db_).get(uid);
   if (!u) return {"unauthorized", nullptr};
@@ -983,8 +1000,7 @@ AuthCheck AuthService::unlock(const std::string& token, std::string_view passwor
   releaseHash();
   After after;
   AuthCheck out;
-  {
-    std::lock_guard lk(db_.mutex());
+  db_.transaction([&](db::Database&) {
     if (int64_t until = lockedUntil(uid)) {
       out = {"account_locked", {{"locked_until_us", until}}};
     } else if (!ok) {
@@ -995,11 +1011,12 @@ AuthCheck AuthService::unlock(const std::string& token, std::string_view passwor
         out = {"invalid_credentials", {{"remaining", remaining}}};
     } else {
       unlockAccount(uid);
-      db_.exec("UPDATE sessions SET locked_us=NULL WHERE session_id=?", {sid});
+      // 잠긴 세션일 때만 — 재인증(설정 복원 등)마다 빈 바뀜 항목을 oplog 에 남기지 않게(카드 A 뒤 sessions 가 복제된다)
+      if (session_locked) db_.upsert("sessions", {{"session_id", sid}, {"locked_us", nullptr}});
       db_.exec("UPDATE session_activity SET state='active', last_activity_us=? WHERE session_id=?", {now(), sid});
       after.push_back([this, sid, uid] { emit(sid, uid, SessionState::active); });
     }
-  }
+  });
   run(after);
   return out;
 }
@@ -1025,10 +1042,12 @@ void AuthService::setPassword(const std::string& user_id, std::string_view pw, b
   const std::string h = hashPassword(pw);
   db_.transaction([&](db::Database& d) {
     db::UserRepo(d).setPassword(user_id, h, must_change);
-    d.exec("INSERT INTO password_history(user_id, hash, created_us) VALUES(?,?,?)", {user_id, h, now()});
-    d.exec("DELETE FROM password_history WHERE user_id=? AND rowid NOT IN (SELECT rowid FROM password_history "
-           "WHERE user_id=? ORDER BY created_us DESC, rowid DESC LIMIT ?)",
-           {user_id, user_id, static_cast<int64_t>(kHistoryKeep)});
+    d.upsert("password_history", {{"user_id", user_id}, {"hash", h}, {"created_us", now()}});
+    // 남길 수 밖의 오래된 이력 — 복제 키(user_id, created_us)로 지운다(oplog 에 남게)
+    for (const auto& r : d.query("SELECT created_us FROM password_history WHERE user_id=? ORDER BY created_us DESC, rowid DESC "
+                                 "LIMIT -1 OFFSET ?",
+                                 {user_id, static_cast<int64_t>(kHistoryKeep)}))
+      d.remove("password_history", {{"user_id", user_id}, {"created_us", r["created_us"]}});
   });
 }
 
@@ -1041,8 +1060,7 @@ AuthCheck AuthService::changePassword(const std::string& user_id, std::string_vi
   releaseHash();
   After after;
   AuthCheck out;
-  {
-    std::lock_guard lk(db_.mutex());
+  db_.transaction([&](db::Database&) {
     if (int64_t until = lockedUntil(user_id)) {
       out = {"account_locked", {{"locked_until_us", until}}};
     } else if (!ok) {
@@ -1054,7 +1072,7 @@ AuthCheck AuthService::changePassword(const std::string& user_id, std::string_vi
     } else {
       unlockAccount(user_id);
     }
-  }
+  });
   run(after);
   if (!out) return out;
   if (auto v = passwordViolations(user_id, u->username, new_pw); !v.empty()) return {"weak_password", {{"violations", v}}};
@@ -1074,17 +1092,18 @@ namespace {
 
 void createAdmin(AuthService& auth, db::Database& db, const std::string& username, std::string_view password) {
   db::UserRepo users(db);
-  std::lock_guard lk(db.mutex());
-  if (!users.empty()) return;
-  if (auto v = passwordPolicy(password, username); !v.empty())
-    throw std::invalid_argument("초기 관리자 비밀번호가 조합 규칙을 어긴다: " + json(v).dump());
-  dto::User admin;
-  admin.id = nvr::Uuid::generate().str();
-  admin.username = username;
-  admin.display_name = "관리자";
-  admin.roles = {kSysadminRole};
-  users.put(admin, std::nullopt);
-  auth.setPassword(admin.id, password, false);
+  db.transaction([&](db::Database&) {
+    if (!users.empty()) return;
+    if (auto v = passwordPolicy(password, username); !v.empty())
+      throw std::invalid_argument("초기 관리자 비밀번호가 조합 규칙을 어긴다: " + json(v).dump());
+    dto::User admin;
+    admin.id = nvr::Uuid::generate().str();
+    admin.username = username;
+    admin.display_name = "관리자";
+    admin.roles = {kSysadminRole};
+    users.put(admin, std::nullopt);
+    auth.setPassword(admin.id, password, false);
+  });
 }
 
 }  // namespace

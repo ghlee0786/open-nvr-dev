@@ -710,6 +710,7 @@ TEST_F(RegionGroupTest, MoveDialogShowsAccessChangeAndClosesWithoutWrite) {
   QWidget* lose = nullptr;
   ASSERT_TRUE(waitFor([&] { return (lose = dlg->findChild<QWidget*>(QStringLiteral("S11-04-lose"))) != nullptr; }));
   EXPECT_EQ(lose->findChildren<QLabel*>().first()->text(), QStringLiteral("− 볼 수 없게 됨 2"));
+  EXPECT_EQ(lose->findChildren<QLabel*>().at(1)->textFormat(), Qt::PlainText);  // 이름은 서버 글 — 서식 해석 안 함
   auto* gain = find<QWidget>(dlg, QStringLiteral("S11-04-gain"));
   EXPECT_EQ(gain->findChildren<QLabel*>().first()->text(), QStringLiteral("+ 새로 볼 수 있음 1"));
   EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S11-04-same"))->text(), QStringLiteral("= 그대로 5명 (관리자 · 감사자 · Group1 규칙)"));
@@ -747,6 +748,35 @@ TEST_F(RegionGroupTest, MoveDialogShowsAccessChangeAndClosesWithoutWrite) {
   ASSERT_NE(dlg, nullptr);
   QTest::mouseClick(find<QPushButton>(dlg, QStringLiteral("S11-04-dialog-ok")), Qt::LeftButton);
   ASSERT_TRUE(waitFor([&] { return cams_["bc1"]["region_id"] == "annex"; }));
+}
+
+// spare 14 · 401e: 이름을 볼 권한이 없으면(names_hidden) 목록 대신 수(lose_count · gain_count)와 안내 — 이동 · 삭제 둘 다
+TEST_F(RegionGroupTest, AccessPreviewNamesHiddenShowsCounts) {
+  const json hidden = {{"lose_count", 3}, {"gain_count", 1}, {"same", 4}, {"names_hidden", true},
+                       {"lose", json::array()}, {"gain", json::array()}};
+  for (const char* prefix : {"/api/v1/cameras/", "/api/v1/regions/"})
+    http_.route("GET", prefix, [hidden](const FakeHttpServer::Request& req) {
+      if (!req.path.endsWith(QStringLiteral("/access-preview"))) return Response::error(404, QStringLiteral("not_found"), QString());
+      return Response::json(200, hidden);
+    }, true);
+  auto p = page();
+  p->selectRegion("gate");
+  QDialog* dlg = p->askMoveCamera("bc1", "annex");
+  ASSERT_NE(dlg, nullptr);
+  QWidget* lose = nullptr;
+  ASSERT_TRUE(waitFor([&] { return (lose = dlg->findChild<QWidget*>(QStringLiteral("S11-04-lose"))) != nullptr; }));
+  EXPECT_EQ(lose->findChildren<QLabel*>().first()->text(), QStringLiteral("− 볼 수 없게 됨 3"));
+  EXPECT_EQ(find<QWidget>(dlg, QStringLiteral("S11-04-gain"))->findChildren<QLabel*>().first()->text(),
+            QStringLiteral("+ 새로 볼 수 있음 1"));
+  EXPECT_TRUE(find<QLabel>(dlg, QStringLiteral("S11-04-names-hidden"))->text().contains(QStringLiteral("이름")));
+  QTest::keyClick(dlg, Qt::Key_Escape);
+  ASSERT_TRUE(waitFor([&] { return p->findChild<QDialog*>(QStringLiteral("S11-04-dialog")) == nullptr; }));
+  dlg = p->askDeleteRegion();
+  ASSERT_NE(dlg, nullptr);
+  ASSERT_TRUE(waitFor([&] { return find<QLabel>(dlg, QStringLiteral("S11-05-lose"))->text() == QStringLiteral("− 3"); }));
+  EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S11-05-lose"))->property("tone").toString(), QStringLiteral("bad"));
+  EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S11-05-gain"))->text(), QStringLiteral("+ 1"));
+  EXPECT_EQ(writes(), 0);
 }
 
 // openDelete → 삭제 확인: 볼 수 있는 사람 "− n · + n" · closeDialog(✕)
