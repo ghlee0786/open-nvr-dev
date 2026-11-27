@@ -988,9 +988,10 @@ bool AuthService::lock(const std::string& token) {
 }
 
 AuthCheck AuthService::unlock(const std::string& token, std::string_view password) {
-  auto rows = db_.query("SELECT session_id, user_id, ip FROM sessions WHERE token_hash=?", {tokenHash(token)});
+  auto rows = db_.query("SELECT session_id, user_id, ip, locked_us FROM sessions WHERE token_hash=?", {tokenHash(token)});
   if (rows.empty()) return {"unauthorized", nullptr};
   const auto sid = rows[0]["session_id"].get<std::string>(), uid = rows[0]["user_id"].get<std::string>();
+  const bool session_locked = !rows[0]["locked_us"].is_null();
   const auto ip = rows[0]["ip"].is_string() ? rows[0]["ip"].get<std::string>() : std::string();
   auto u = db::UserRepo(db_).get(uid);
   if (!u) return {"unauthorized", nullptr};
@@ -1010,7 +1011,8 @@ AuthCheck AuthService::unlock(const std::string& token, std::string_view passwor
         out = {"invalid_credentials", {{"remaining", remaining}}};
     } else {
       unlockAccount(uid);
-      db_.upsert("sessions", {{"session_id", sid}, {"locked_us", nullptr}});
+      // 잠긴 세션일 때만 — 재인증(설정 복원 등)마다 빈 바뀜 항목을 oplog 에 남기지 않게(카드 A 뒤 sessions 가 복제된다)
+      if (session_locked) db_.upsert("sessions", {{"session_id", sid}, {"locked_us", nullptr}});
       db_.exec("UPDATE session_activity SET state='active', last_activity_us=? WHERE session_id=?", {now(), sid});
       after.push_back([this, sid, uid] { emit(sid, uid, SessionState::active); });
     }
