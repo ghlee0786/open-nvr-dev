@@ -352,6 +352,8 @@ AlarmConsole::AlarmConsole(Deps deps, QWidget* parent) : QWidget(parent), deps_(
     });
     connect(deps_.session, &net::SessionManager::sessionRestored, this, &AlarmConsole::onSessionRestored);
     connect(deps_.session, &net::SessionManager::sseEvent, this, &AlarmConsole::handleSse);
+    // 죽은 Active 장애 조치는 새 노드가 SSE failover 를 다시 보내지 않는다 — 서버가 바뀐 것으로도 안내한다(spare 27)
+    connect(deps_.session, &net::SessionManager::failedOver, this, &AlarmConsole::showFailoverNotice);
     setSwitching(deps_.session->state() == net::SessionManager::State::Reconnecting);
   }
 
@@ -1409,8 +1411,14 @@ void AlarmConsole::handleSse(const net::SseEvent& ev) {
     if (mode_ == Mode::Events) QTimer::singleShot(300, this, [this] { loadQueue(); });
   } else if (ev.event == QLatin1String("reset")) {
     reload();
+  } else if (ev.event == QLatin1String("cluster") && ev.data.is_object()) {
+    const std::string kind = ev.data.value("event", std::string());
+    if (kind == "failover" || kind == "switchover" || kind == "fenced") showFailoverNotice();
   }
 }
+
+// 열린 알람 · 담당 · 메모는 이중화 전환을 넘지 않는다(PRD R7.7) — 새 Active 에서 같은 이벤트가 다시 나면 다시 열린다
+void AlarmConsole::showFailoverNotice() { showToast(QStringLiteral("서버가 전환되어 처리 중이던 알람은 다시 확인하세요")); }
 
 // ---------------------------------------------------------------- 그리기
 

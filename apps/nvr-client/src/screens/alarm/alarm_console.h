@@ -210,6 +210,7 @@ class AlarmConsole : public QWidget {
   void onSessionRestored();
   int pendingSends() const { return static_cast<int>(pending_.size()); }
   void handleSse(const net::SseEvent& ev);
+  void showFailoverNotice();  // 이중화 전환 뒤 — 처리 중이던 알람을 다시 확인하라는 안내(닫기 가능)
 
  signals:
   void intentRequested(const QString& id, const QVariantMap& args);
