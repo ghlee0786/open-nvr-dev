@@ -64,7 +64,7 @@ IP 카메라 영상을 녹화 · 관제하는 서버와 클라이언트다. 공�
 
 ### 진척
 
-작업맵 기준(2026-11-27, **항목 수 기준이며 제품 완성률이 아니다**): 서버 완료 **67 / 119**, 클라이언트 완료 **11 / 66**. 최근 전체 검사(`scripts/check.ps1`)는 시험 2,409개 통과 · 실패 0.
+작업맵 기준(2026-11-27, **항목 수 기준이며 제품 완성률이 아니다**): 서버 완료 **67 / 119**, 클라이언트 완료 **11 / 66**. 최근 전체 검사(`scripts/check.ps1`, ⑯ 묶음 · main d0e8243)는 시험 2,446개 통과 · 실패 0.
 
 ## 주요 기능
 
@@ -136,7 +136,7 @@ main 의 서버는 REST 를 https, Media 를 TLS 로 연다(Dev 판은 처음 �
 
 | 영역 | 사용 |
 |---|---|
-| 언어 · 빌드 | C++20 · CMake 3.25 이상 · vcpkg(매니페스트) · MSVC 2022 |
+| 언어 · 빌드 | C++20 · CMake 3.25 이상 · vcpkg(매니페스트) · MSVC(Visual Studio 2022 또는 2026) |
 | 서버 · 공용 | asio(RTSP · Media) · cpp-httplib(REST · ONVIF SOAP) · SQLite(WAL) · pugixml · spdlog · nlohmann-json |
 | 암호 | `libs/kcrypto` — ARIA · LEA · GCM · SHA-2 · HMAC · HMAC_DRBG · PBKDF2 · KBKDF 를 직접 구현, C API(`kcrypto.h`) 하나로만 노출 |
 | 전송 보호 | OpenSSL 3.5 LTS(`libs/nvrtls` 의 `TlsProvider` 경계 뒤) |
@@ -190,7 +190,7 @@ git clone https://github.com/microsoft/vcpkg ..\nvr-deps\vcpkg
 ..\nvr-deps\vcpkg\bootstrap-vcpkg.bat
 ```
 
-필요한 도구: Windows 10/11 x64, Visual Studio 2022(C++ 데스크톱 워크로드 · CMake 포함), PowerShell.
+필요한 도구: Windows 10/11 x64, Visual Studio 2022 또는 2026(C++ 데스크톱 워크로드 · CMake 포함), PowerShell.
 
 ### 2. 구성 · 빌드 · 시험
 
@@ -198,7 +198,7 @@ git clone https://github.com/microsoft/vcpkg ..\nvr-deps\vcpkg
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1
 ```
 
-구성(Visual Studio 17 2022, x64) → Release 빌드 → `ctest` 전체를 차례로 돌린다. 종료 코드 0 이 통과다. 결과물은 `build/check/bin/Release/` 에 생긴다(`-BuildDir` · `-Config` 로 바꿀 수 있다). 통합 시험은 mediamtx 가 없으면 건너뛰지 않고 실패로 알린다.
+구성(x64 — 생성기는 환경 변수 `NVR_CMAKE_GENERATOR`, 없으면 설치된 Visual Studio 판: 2022 가 있으면 `Visual Studio 17 2022`, 2026 만 있으면 `Visual Studio 18 2026`) → Release 빌드 → `ctest` 전체를 차례로 돌린다. 종료 코드 0 이 통과다. 결과물은 `build/check/bin/Release/` 에 생긴다(`-BuildDir` · `-Config` 로 바꿀 수 있다). 통합 시험은 mediamtx 가 없으면 건너뛰지 않고 실패로 알린다.
 
 ### 3. 개발(Dev) 판 실행
 
