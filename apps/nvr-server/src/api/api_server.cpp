@@ -347,6 +347,15 @@ void ApiServer::publicRoute(const std::string& method, const std::string& patter
   add(method, pattern, std::move(h));
 }
 
+bool ApiServer::writesAllowed() {
+  std::function<bool()> guard;
+  {
+    std::lock_guard lk(guard_mu_);
+    guard = guard_;
+  }
+  return !guard || guard();
+}
+
 void ApiServer::setWriteGuard(std::function<bool()> is_active) {
   std::lock_guard lk(guard_mu_);
   guard_ = std::move(is_active);

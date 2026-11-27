@@ -399,6 +399,7 @@ QWidget* EmapPage::buildFailBand() {
   row->addLayout(head_box);
   fail_text_ = health::mutedLabel(QString(), fail_band_);
   fail_text_->setObjectName(QStringLiteral("S17-failed-text"));
+  fail_text_->setTextFormat(Qt::PlainText);  // 서버 글이 든다
   fail_text_->setFont(ui::uiFont(m::kTextSm));
   row->addWidget(fail_text_);
   row->addWidget(new ui::HelpButton(
@@ -410,6 +411,7 @@ QWidget* EmapPage::buildFailBand() {
   row->addStretch(1);
   auto* retry = ui::kit::secondaryButton(QStringLiteral("다시 시도"), fail_band_);
   retry->setObjectName(QStringLiteral("S17-retry"));
+  retry_btn_ = retry;
   connect(retry, &QPushButton::clicked, this, &EmapPage::retry);
   row->addWidget(retry);
   auto* discard = ui::kit::ghostButton(QStringLiteral("변경 버리기"), fail_band_);
@@ -1123,6 +1125,8 @@ void EmapPage::save() {
   pending_ = saveOps(map_, draft_, plans_.contains(map_) ? &plans_[map_] : nullptr);
   if (pending_.isEmpty()) return setEditing(false);
   fail_reason_.clear();
+  gone_ = false;
+  plan_skipped_ = false;
   step();
 }
 
@@ -1142,6 +1146,7 @@ void EmapPage::dropDraft(bool and_reload) {
   const int n = draft_.count();
   pending_.clear();
   fail_reason_.clear();
+  gone_ = false;
   draft_ = {};
   draft_image_ = {};
   setEditing(false);
@@ -1180,7 +1185,7 @@ void EmapPage::refreshClock() {
 void EmapPage::step() {
   if (pending_.isEmpty()) {
     busy_ = false;
-    saved_at_ = QDateTime::currentDateTime();
+    if (!plan_skipped_) saved_at_ = QDateTime::currentDateTime();
     if (!draft_.image.isEmpty()) images_.insert(map_, draft_image_);  // 다시 받지 않고 올린 것을 그대로 쓴다
     draft_ = {};
     draft_image_ = {};
@@ -1193,14 +1198,28 @@ void EmapPage::step() {
   const Op op = pending_.first();
   QPointer<EmapPage> self(this);
   deps_.rest->request(op.method, op.path, op.body.is_null() ? std::nullopt : std::optional<json>(op.body),
-                      [self](net::ApiResult r) {
+                      [self, path = op.path](net::ApiResult r) {
                         if (!self) return;
                         if (r.ok) {
                           self->pending_.removeFirst();
                           return self->step();
                         }
+                        if (path.endsWith(QStringLiteral("/image")) && ui::kit::classifyProbe(r) == Probe::ServerPending) {
+                          // 평면도 경로만 서버에 없다 — 그 부분만 빼고 나머지(위치 · 방향)는 저장한다
+                          self->image_pending_ = true;
+                          self->pending_.removeFirst();
+                          self->plan_skipped_ = self->pending_.isEmpty();  // 평면도가 첫 요청 — 남은 것이 없으면 저장된 것이 없다
+                          self->draft_.image.clear();
+                          ui::kit::Toast::post(self, QStringLiteral("평면도 올리기는 서버 준비 중입니다(PUT /api/v1/maps/{id}/image) — "
+                                                                    "카메라 위치 · 방향은 저장합니다"));
+                          return self->step();
+                        }
                         self->busy_ = false;
-                        self->fail_reason_ = failReason(r);
+                        // 목록을 읽은 뒤의 지도 PUT 404 = 그 지역이 없어짐 — 다시 보내도 같다
+                        self->gone_ = r.error.http_status == 404 && self->maps_ok_ && path == kMaps + QLatin1Char('/') + self->map_;
+                        self->fail_reason_ = self->gone_ ? QStringLiteral("이 지역이 없거나 볼 권한이 없습니다(다른 관리자가 지웠거나 권한이 바뀜) — "
+                                                                          "변경을 버리면 다시 읽습니다")
+                                                         : failReason(r);
                         self->fail_at_ = QDateTime::currentDateTime();
                         self->refreshAll();
                       });
@@ -1470,9 +1489,9 @@ void EmapPage::refreshEditPanel() {
   edit_panel_->setVisible(editing_);
   if (!editing_) return;
   const QString pending_tip = QStringLiteral("서버 준비 중 — ");
-  image_btn_->setEnabled(maps_ok_ && !busy_);
-  image_btn_->setToolTip(maps_ok_ ? QStringLiteral("PNG · SVG, 20 MB 이하")
-                                  : pending_tip + QStringLiteral("PUT /api/v1/maps/{id}/image"));
+  image_btn_->setEnabled(maps_ok_ && !image_pending_ && !busy_);
+  image_btn_->setToolTip(maps_ok_ && !image_pending_ ? QStringLiteral("PNG · SVG, 20 MB 이하")
+                                                     : pending_tip + QStringLiteral("PUT /api/v1/maps/{id}/image"));
   // 하위 지역 그리기: 이 지도의 하위 지역 목록(아직 영역이 없는 것 먼저)
   const QStringList children = index_.children(map_);
   const QString keep = region_box_->currentData().toString();
@@ -1637,6 +1656,10 @@ void EmapPage::refreshSaveState() {
     id = QStringLiteral("dirty");
     text = QStringLiteral("바꾼 내용 %1건 · 저장 전").arg(draft_.count());
     tone = Tone::Warn;
+  } else if (plan_skipped_) {
+    id = QStringLiteral("plan_pending");
+    text = QStringLiteral("평면도는 아직 올릴 수 없습니다");
+    tone = Tone::Warn;
   } else if (saved_at_.isValid()) {
     id = QStringLiteral("saved");
     text = QStringLiteral("✓ 저장됨 · ") + saved_at_.toString(QStringLiteral("HH:mm:ss"));
@@ -1647,6 +1670,7 @@ void EmapPage::refreshSaveState() {
   if (!text.isEmpty()) camera_settings::setChip(status_, text, tone);
   const bool failed = !pending_.isEmpty() && !busy_;
   fail_band_->setVisible(failed);
+  retry_btn_->setVisible(!gone_);
   if (failed)
     fail_text_->setText(QStringLiteral("%1 · %2 · 남은 요청 %3건")
                             .arg(fail_reason_, fail_at_.toString(QStringLiteral("HH:mm:ss")))

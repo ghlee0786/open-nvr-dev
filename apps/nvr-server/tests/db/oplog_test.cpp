@@ -141,3 +141,18 @@ TEST_F(OplogTest, OpensWithSynchronousFullAndConflictTable) {
                        "('schema_version','class','origin')")[0]["n"],
             3);
 }
+
+// 리뷰2 fffa MINOR — 프라이버시 마스크가 바뀌는 카메라 쓰기는 보안 분류(R7.4: 접근을 줄이거나 넓히는 변경). 다른 열만
+// 바뀌면 일반.
+TEST_F(OplogTest, CameraPrivacyMaskChangeIsSecurity) {
+  const json cam = {{"id", "c1"}, {"name", "정문"}, {"host", "10.0.0.1"}};
+  db_->upsert("cameras", cam);
+  EXPECT_EQ(last().cls, "normal");
+  const std::string masks = R"({"masks":[{"id":"m1"}]})";
+  db_->upsert("cameras", {{"id", "c1"}, {"privacy_masks", masks}});
+  EXPECT_EQ(last().cls, "security");
+  db_->upsert("cameras", {{"id", "c1"}, {"name", "정문2"}, {"privacy_masks", masks}});  // 마스크는 그대로
+  EXPECT_EQ(last().cls, "normal");
+  db_->upsert("cameras", {{"id", "c1"}, {"privacy_masks", nullptr}});  // 지움(보기를 넓힘)
+  EXPECT_EQ(last().cls, "security");
+}

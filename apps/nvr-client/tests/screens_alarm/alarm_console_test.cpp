@@ -8,6 +8,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDateTime>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
@@ -260,6 +261,23 @@ TEST_F(AlarmConsoleTest, QueueSortedGroupedAndCounted) {
 }
 
 // q.pick — 줄을 누르면 고르고 메모 오류 · 오경보 확인 · 라이브 칸을 되돌린다(셋 다 켠 뒤 눌러 본다)
+// spare 25(서버 ui2 6571): 「오늘 처리」 는 닫힌 시각으로 센다 — opened 범위(from · to)로 읽으면 어제 열려 오늘 닫힌 알람이 빠진다
+TEST_F(AlarmConsoleTest, TodayCountReadsByClosedRange) {
+  auto c = ready();
+  ASSERT_TRUE(waitUntil([&] { return c->todayCount() == 2; }, kWaitMs));
+  const qint64 start = QDateTime::fromMSecsSinceEpoch(kNow / 1000).date().startOfDay().toMSecsSinceEpoch() * 1000;
+  bool seen = false;
+  for (const auto& r : http_.requests("GET", QStringLiteral("/api/v1/alarms"))) {
+    if (!r.query.queryItemValue(QStringLiteral("state")).contains(QStringLiteral("resolved"))) continue;
+    seen = true;
+    EXPECT_EQ(r.query.queryItemValue(QStringLiteral("closed_from")), QString::number(start));
+    EXPECT_EQ(r.query.queryItemValue(QStringLiteral("closed_to")), QString::number(kNow + 1));
+    EXPECT_FALSE(r.query.hasQueryItem(QStringLiteral("from")));
+    EXPECT_FALSE(r.query.hasQueryItem(QStringLiteral("to")));
+  }
+  EXPECT_TRUE(seen);
+}
+
 // spare 26(리뷰 MINOR, 총괄 예외): 로그아웃하면 앞 사용자의 대기열을 곧바로 비운다 — 다음 다시 받기(15초)까지 보이지 않게
 TEST_F(AlarmConsoleTest, LogoutClearsPreviousUsersQueue) {
   http_.route("POST", "/api/v1/auth/login", [](const auto&) {
@@ -964,6 +982,48 @@ TEST_F(AlarmConsoleTest, SseAlarmUpsertAndCritical) {
   ev.data = {{"id", "a10"}, {"camera_id", "c3"}, {"severity", 1}, {"state", "open"}, {"opened_us", kNow}};
   c->handleSse(ev);
   EXPECT_EQ(critical.count(), 1);
+}
+
+// spare 27(U-029 결정 가): 열린 알람 · 담당 · 메모는 이중화 전환을 넘지 않는다 — 전환 뒤 안내(닫기 가능).
+// SSE cluster 의 failover · switchover · fenced 와, SSE 없이 서버만 바뀐 것(죽은 Active 장애 조치는 새 노드가 failover 를
+// 다시 보내지 않는다 — SessionManager::failedOver)에서 띄운다. syncing 같은 다른 cluster 이벤트에는 띄우지 않는다.
+TEST_F(AlarmConsoleTest, FailoverNoticeOnClusterEventOrServerChange) {
+  const QString note = QStringLiteral("서버가 전환되어 처리 중이던 알람은 다시 확인하세요");
+  auto c = ready();
+  net::SseEvent ev;
+  ev.event = QStringLiteral("cluster");
+  ev.data = {{"event", "syncing"}, {"state", "syncing"}};
+  c->handleSse(ev);
+  EXPECT_FALSE(c->toastText().contains(note));
+  for (const char* kind : {"failover", "switchover", "fenced"}) {
+    now_ += 60 * kSec;  // 전환마다 따로(한 전환 안의 겹친 신호는 아래)
+    ev.data = {{"event", kind}, {"active_node", "B"}};
+    c->handleSse(ev);
+    EXPECT_TRUE(c->toastText().contains(note)) << kind;
+    EXPECT_TRUE(find(c.get(), QStringLiteral("S16-toast"))->isVisible()) << kind;
+    find<QToolButton>(c.get(), QStringLiteral("S16-toast-close"))->click();  // 닫을 수 있다
+    EXPECT_FALSE(find(c.get(), QStringLiteral("S16-toast"))->isVisible()) << kind;
+  }
+  // SSE 없이 서버만 바뀜 — 클라이언트가 다른 노드로 옮겨 붙었다
+  net::SessionManager session;
+  AlarmConsole::Deps d;
+  d.rest = &rest_;
+  d.user = QStringLiteral("me");
+  d.now = [this] { return now_; };
+  d.reload_ms = 600000;
+  d.session = &session;
+  AlarmConsole moved(std::move(d));
+  EXPECT_FALSE(moved.toastText().contains(note));
+  emit session.failedOver(QStringLiteral("B"), QUrl(QStringLiteral("https://127.0.0.1:1")), QStringLiteral("노드 B 로 전환됨"));
+  EXPECT_TRUE(moved.toastText().contains(note)) << moved.toastText().toStdString();
+  // 같은 전환에 SSE failover 도 겹쳐 온다(H2-B1 재리뷰 MINOR) — 닫은 안내를 다시 띄우지 않는다
+  moved.closeToast();
+  ev.data = {{"event", "failover"}, {"active_node", "B"}};
+  moved.handleSse(ev);
+  EXPECT_FALSE(moved.toastText().contains(note)) << moved.toastText().toStdString();
+  now_ += 60 * kSec;  // 다음 전환
+  moved.handleSse(ev);
+  EXPECT_TRUE(moved.toastText().contains(note));
 }
 
 TEST_F(AlarmConsoleTest, FocusAlarmFromIntentArgs) {

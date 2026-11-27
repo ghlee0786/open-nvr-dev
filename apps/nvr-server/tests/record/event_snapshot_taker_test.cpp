@@ -149,3 +149,44 @@ TEST(EventSnapshotTaker, EventsDuringShutdownAreDropped) {
   EXPECT_FALSE(f.stored(after.id));
   EXPECT_EQ(f.fetches.load(), 0);
 }
+
+// 리뷰2 fffa M1 — 마스크 판정을 주지 않아도(서버 배선) 카메라의 privacy_masks.masks 가 비지 않으면 마스크 카메라다:
+// 이벤트 스냅샷(.snap)을 남기지 않고(PRD R8.9 1단계 — 원본을 내보내지 않음), 마스크를 지우면 다시 남긴다.
+TEST(EventSnapshotTaker, CameraWithPrivacyMasksKeepsNoSnapshot) {
+  Fixture f;
+  auto d = f.deps(0);
+  d.masked = nullptr;  // 기본 판정(hasPrivacyMasks)
+  EventSnapshotTaker t(std::move(d));
+  db::CameraRepo repo(*f.env.nvrdb);
+  const nlohmann::json mask = {{"id", "m1"}, {"name", "창문"}, {"kind", "rect"},
+                               {"points", {{0.1, 0.1}, {0.2, 0.1}, {0.2, 0.2}, {0.1, 0.2}}}};
+  repo.updateFields(f.cam, {{"privacy_masks", {{"masks", nlohmann::json::array({mask})}}}});
+  const auto masked = f.event(f.cam);
+  EXPECT_FALSE(t.take(masked));
+  EXPECT_FALSE(f.stored(masked.id));
+  EXPECT_EQ(f.fetches.load(), 0);  // 카메라에서 받지도 않는다
+
+  repo.updateFields(f.cam, {{"privacy_masks", {{"masks", nlohmann::json::array()}}}});  // 마스크 0개 = 마스크 아님
+  const auto empty = f.event(f.cam);
+  EXPECT_TRUE(t.take(empty));
+  EXPECT_TRUE(f.stored(empty.id));
+
+  repo.updateFields(f.cam, {{"privacy_masks", {{"masks", nlohmann::json::array({mask})}}}});
+  EXPECT_FALSE(t.take(f.event(f.cam)));
+  repo.updateFields(f.cam, {{"privacy_masks", nullptr}});  // 지움 → 다시 남긴다
+  const auto cleared = f.event(f.cam);
+  EXPECT_TRUE(t.take(cleared));
+  EXPECT_TRUE(f.stored(cleared.id));
+
+  // 재리뷰2 MINOR — 받는 동안(카메라 JPEG ≤3초) 마스크가 걸리면 쓰기 직전에 다시 보고 남기지 않는다
+  auto d2 = f.deps(0);
+  d2.masked = nullptr;
+  d2.fetch_jpeg = [&](const nvr::dto::Camera&) -> std::optional<EventSnapshotData> {
+    repo.updateFields(f.cam, {{"privacy_masks", {{"masks", nlohmann::json::array({mask})}}}});
+    return EventSnapshotData{kJpeg, "image/jpeg"};
+  };
+  EventSnapshotTaker t2(std::move(d2));
+  const auto racing = f.event(f.cam);
+  EXPECT_FALSE(t2.take(racing));
+  EXPECT_FALSE(f.stored(racing.id));
+}

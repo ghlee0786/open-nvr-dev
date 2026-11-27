@@ -12,6 +12,8 @@
 #include <mutex>
 #include <set>
 #include <stdexcept>
+#include <stop_token>
+#include <thread>
 
 #include "api/api_server.h"
 #include "api/core_routes.h"
@@ -61,6 +63,7 @@
 #include "nvrtls/cert_store.h"
 #include "nvrtls/tls_provider.h"
 #include "onvif/onvif_manager.h"
+#include "onvif/ptz.h"
 #include "playback/routes.h"
 #include "record/event_snapshot.h"
 #include "record/event_snapshot_taker.h"
@@ -565,6 +568,27 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   onvif.setCameraScope(&camera_scope);
   routes.camera_scope = &camera_scope;
   onvif::registerRoutes(api, onvif);
+  onvif::PtzOptions ptz_opts;
+  ptz_opts.active = [&rules_cluster] {  // 홈 복귀는 Active 노드만(이벤트 규칙과 같은 판정)
+    auto* c = rules_cluster.load();
+    return c && c->isActive();
+  };
+  auto ptz = onvif::registerPtzRoutes(api, onvif, perms, ptz_opts);  // S22 P2 — PTZ 제어(감사는 onvif 의 감사 기록)
+  // S22 P3a 홈 복귀 — 1초마다 기한이 된 카메라를 홈으로. onvif 뒤에 만들어 onvif 보다 먼저 멈춘다.
+  std::jthread ptz_home([ptz](std::stop_token stop) {
+    std::mutex mu;
+    std::condition_variable_any cv;
+    std::unique_lock lk(mu);
+    while (!stop.stop_requested()) {
+      cv.wait_for(lk, stop, std::chrono::seconds(1), [] { return false; });  // 멈춤 요청이면 곧바로 깬다
+      if (stop.stop_requested()) break;
+      try {
+        ptz->returnHome();
+      } catch (const std::exception& e) {  // DB 읽기 실패 등 — 다음 차례에 다시
+        nvr::log::json({{"level", "error"}, {"event", "ptz.home_return_failed"}, {"error", e.what()}});
+      }
+    }
+  });
 
   ingest::IngestOptions ingest_opts;
   ingest_opts.secrets = &secrets;
@@ -614,12 +638,13 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   sessions.addSink(&sse);
   // 이벤트 스냅샷(R6 934): 카메라 이벤트가 저장되면 카메라 JPEG(없으면 마지막 IDR)을 clip DEK 로 암호화해 첫 녹화 볼륨의
   // events/ 아래에 두고 snapshot_path 를 채운다. 보존 · 파기는 StorageManager(카메라 retention_days · 그날 녹화 DEK 파기 때
-  // .snap 삭제 + clip DEK 파기). 프라이버시 마스크(2단계)는 서버에 필드가 없어 아직 판정하지 않는다.
+  // .snap 삭제 + clip DEK 파기). 프라이버시 마스크가 걸린 카메라(privacy_masks.masks 가 비지 않음)는 받지 않는다(R8.9 1단계).
   record::EventSnapshotTakerDeps snap_deps;
   snap_deps.keys = &keyring;
   snap_deps.events = &events;
   snap_deps.root = cfg.volumes.empty() ? cfg.data_dir : std::filesystem::path(cfg.volumes.front());
   snap_deps.camera = [&db](const std::string& id) { return db::CameraRepo(*db).get(id); };
+  snap_deps.masked = record::hasPrivacyMasks;
   snap_deps.fetch_jpeg = [&onvif](const nvr::dto::Camera& c) -> std::optional<record::EventSnapshotData> {
     auto r = onvif.fetchSnapshot(c, 4u << 20, 3000);
     if (!r.ok || r.body.size() < 4 || static_cast<uint8_t>(r.body[0]) != 0xFF || static_cast<uint8_t>(r.body[1]) != 0xD8)
@@ -666,15 +691,9 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
                                 {media_url, node_id, routes.media_url_for, [&auth] { return auth.permEpoch(); }});
   playback::registerRoutes(api, *index, perms);
 
-  // Standby 는 녹화 채널을 열지 않는다. dual_record 카메라가 있으면 두 노드가 함께 녹화한다(PRD R7.3).
-  // setRecordingAllowed 는 카메라별이 아니라서 dual_record 카메라가 하나라도 있으면 Standby 도 녹화를 연다.
+  // Active 는 모두 녹화한다. Standby 는 dual_record 카메라만 녹화한다(PRD R7.5 — 카메라별 판정은 세션 관리자가 한다).
   // fenced 는 하던 녹화를 계속한다(영상 보존 우선).
-  auto recordingAllowed = [&] {
-    if (cluster.isActive() || cluster.state() == cluster::State::Fenced) return true;
-    for (const auto& c : db::CameraRepo(*db).list())
-      if (c.enabled && c.recording.dual_record) return true;
-    return false;
-  };
+  auto recordingAllowed = [&] { return cluster.isActive() || cluster.state() == cluster::State::Fenced; };
   // 조사 결과는 복제 테이블(cameras)에 쓰므로 active 일 때만 조사한다.
   auto probeIfNeeded = [&](const std::string& id) {
     auto c = db::CameraRepo(*db).get(id);

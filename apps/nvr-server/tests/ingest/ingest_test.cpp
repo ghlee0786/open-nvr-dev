@@ -202,6 +202,26 @@ TEST_P(IngestRecord, RecordsIdrAlignedEncryptedSegmentsAndLogsStages) {
 INSTANTIATE_TEST_SUITE_P(Codecs, IngestRecord, ::testing::Values(nvr::Codec::H264, nvr::Codec::H265),
                          [](const auto& info) { return std::string(nvr::codecName(info.param)); });
 
+// H4-1(PRD R7.5 · R20.2): 녹화가 허락되지 않은 노드(Standby)는 dual_record 카메라만 녹화 채널을 연다 — 예전에는 서버가
+// 「dual_record 카메라가 하나라도 있으면 Standby 도 모두 녹화」 로 열었다. 허락되면(Active) 모두 연다. 카메라는 닿지 않는
+// 주소라 연결은 실패하지만 채널은 열려(connecting · backoff) 녹화하려 한다는 것만 본다.
+TEST(Ingest, StandbyRecordsOnlyDualRecordCameras) {
+  Env env;
+  const auto dual = env.addCamera("rtsp://127.0.0.1:1/main", "rtsp://127.0.0.1:1/sub", [](auto& c) { c.recording.dual_record = true; });
+  const auto single = env.addCamera("rtsp://127.0.0.1:1/main2", "rtsp://127.0.0.1:1/sub2");
+  CameraSessionManager mgr(*env.nvrdb, env.index.get(), IngestOptions{nullptr, 1, {}});
+  mgr.setRecordingAllowed(false);
+  mgr.start();
+  ASSERT_TRUE(waitUntil([&] { return channel(mgr, dual, "record")["state"] != "idle"; }, 10s)) << channel(mgr, dual, "record").dump();
+  EXPECT_EQ(channel(mgr, single, "record")["state"], "idle");
+  mgr.setRecordingAllowed(true);
+  EXPECT_TRUE(waitUntil([&] { return channel(mgr, single, "record")["state"] != "idle"; }, 10s));
+  mgr.setRecordingAllowed(false);  // Active 에서 내려오면 dual_record 아닌 카메라는 녹화를 닫는다
+  EXPECT_TRUE(waitUntil([&] { return channel(mgr, single, "record")["state"] == "idle"; }, 10s));
+  EXPECT_NE(channel(mgr, dual, "record")["state"], "idle");
+  mgr.stop();
+}
+
 TEST(Ingest, LiveChannelOpensOnAcquireAndClosesAfterLinger) {
   nvr::test::TestCamera tc(nvr::test::TestCameraOptions{});
   Env env;

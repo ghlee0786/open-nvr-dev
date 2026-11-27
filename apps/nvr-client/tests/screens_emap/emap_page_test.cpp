@@ -604,6 +604,85 @@ TEST_F(EmapTest, PlanUploadRejectsOver20MbAndUploads) {
   EXPECT_EQ(http_.requests("PUT", QStringLiteral("/api/v1/maps/f1/image")).size(), 1);
 }
 
+// S17 클라이언트 맞춤(서버 core2 529c): 평면도 경로(PUT /maps/{id}/image)는 아직 서버에 없다 — 404 는 그 부분만 서버 준비 중으로
+// 두고 나머지(위치 · 부채꼴)는 저장한다. 다시 시도 띠로 남은 저장을 막지 않는다
+TEST_F(EmapTest, PlanRouteMissingSavesRestAndMarksImagePending) {
+  auto p = f1Page();
+  http_.route("PUT", "/api/v1/maps/f1/image", [](const auto&) { return Response::error(404, QStringLiteral("not_found"), QStringLiteral("없는 경로")); });
+  p->setEditing(true);
+  QTemporaryDir dir;
+  const QString png = dir.filePath(QStringLiteral("plan.png"));
+  {
+    QFile f(png);
+    ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+    f.write(pngBytes(QSize(8, 8), Qt::white));
+  }
+  ASSERT_TRUE(p->loadPlanFile(png));
+  p->placeCamera(QStringLiteral("c5"), QPointF(0.5, 0.5));
+  p->setCone(QStringLiteral("c5"), Cone{90, 40, 0.2});
+  p->save();
+  ASSERT_TRUE(waitUntil([&] { return !p->busy() && saveState(p.get()) == QLatin1String("saved"); }, kWaitMs)) << saveState(p.get()).toStdString();
+  EXPECT_FALSE(p->saveFailed());
+  EXPECT_FALSE(find<QWidget>(p.get(), QStringLiteral("S17-failed"))->isVisible());
+  EXPECT_EQ(cams_["c5"]["map_id"], "f1");
+  bool cone = false;
+  for (const json& c : maps_["f1"]["cameras"])
+    if (c["camera"] == "c5") cone = c["dir_deg"].get<double>() == 90;
+  EXPECT_TRUE(cone);
+  auto* toast = p->findChild<ui::kit::Toast*>();
+  ASSERT_NE(toast, nullptr);
+  // 다시 편집하면 평면도 올리기는 서버 준비 중
+  p->setEditing(true);
+  auto* image = find<QPushButton>(p.get(), QStringLiteral("S17-05-image"));
+  EXPECT_FALSE(image->isEnabled());
+  EXPECT_TRUE(image->toolTip().startsWith(QStringLiteral("서버 준비 중"))) << image->toolTip().toStdString();
+}
+
+// 리뷰 2629 MINOR: 평면도만 바꾼 저장이 그 평면도까지 빠지면 아무것도 저장되지 않았다 — 「저장됨」 이라 하지 않는다
+TEST_F(EmapTest, PlanOnlySaveWithMissingRouteIsNotSaved) {
+  auto p = f1Page();
+  http_.route("PUT", "/api/v1/maps/f1/image", [](const auto&) { return Response::error(404, QStringLiteral("not_found"), QStringLiteral("없는 경로")); });
+  p->setEditing(true);
+  QTemporaryDir dir;
+  const QString png = dir.filePath(QStringLiteral("plan.png"));
+  {
+    QFile f(png);
+    ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+    f.write(pngBytes(QSize(8, 8), Qt::white));
+  }
+  ASSERT_TRUE(p->loadPlanFile(png));
+  p->save();
+  ASSERT_TRUE(waitUntil([&] { return !p->busy() && !p->editing(); }, kWaitMs));
+  EXPECT_NE(saveState(p.get()), QStringLiteral("saved"));
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S17-05-status"))->text(), QStringLiteral("평면도는 아직 올릴 수 없습니다"));
+  EXPECT_EQ(find<QLabel>(p.get(), QStringLiteral("S17-failed-text"))->textFormat(), Qt::PlainText);  // 서버 글이 든다
+}
+
+// S17 클라이언트 맞춤: 목록을 읽은 뒤의 PUT /maps/{id} 404 = 그 지역이 없어짐(다른 관리자가 지움 · 볼 수 없게 됨) —
+// 다시 보내도 같다: 다시 시도 없이 까닭과 [변경 버리기]만
+TEST_F(EmapTest, MapGoneAfterLoadOffersDiscardOnly) {
+  auto p = f1Page();
+  http_.route("PUT", "/api/v1/maps/f1", [](const auto&) { return Response::error(404, QStringLiteral("not_found"), QStringLiteral("지역이 없다")); });
+  p->setEditing(true);
+  p->setCone(QStringLiteral("c3"), Cone{45, 60, 0.2});
+  p->save();
+  ASSERT_TRUE(waitUntil([&] { return p->saveFailed(); }, kWaitMs));
+  const QString text = find<QLabel>(p.get(), QStringLiteral("S17-failed-text"))->text();
+  EXPECT_TRUE(text.contains(QStringLiteral("이 지역이 없거나 볼 권한이 없습니다"))) << text.toStdString();
+  EXPECT_FALSE(text.contains(QStringLiteral("서버 준비 중"))) << text.toStdString();
+  EXPECT_FALSE(find<QWidget>(p.get(), QStringLiteral("S17-retry"))->isVisible());
+  EXPECT_TRUE(find<QWidget>(p.get(), QStringLiteral("S17-discard"))->isVisible());
+  // 다음 실패(500)는 다시 시도가 다시 보인다
+  find<QPushButton>(p.get(), QStringLiteral("S17-discard"))->click();
+  ASSERT_TRUE(waitUntil([&] { return p->loaded() && !p->saveFailed(); }, kWaitMs));
+  http_.route("PUT", "/api/v1/maps/f1", [](const auto&) { return Response::error(500, QStringLiteral("internal"), QStringLiteral("디스크")); });
+  p->setEditing(true);
+  p->setCone(QStringLiteral("c3"), Cone{50, 60, 0.2});
+  p->save();
+  ASSERT_TRUE(waitUntil([&] { return p->saveFailed(); }, kWaitMs));
+  EXPECT_TRUE(find<QWidget>(p.get(), QStringLiteral("S17-retry"))->isVisible());
+}
+
 TEST_F(EmapTest, WithoutMapsApiPositionsStillWork) {
   maps_api_ = false;
   auto p = page();

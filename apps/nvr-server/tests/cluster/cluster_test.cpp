@@ -638,11 +638,20 @@ TEST_F(ClusterTest, NewerSchemaEntryStopsStandbyAsSchemaBehind) {
     EXPECT_EQ(std::count(b_.audits.begin(), b_.audits.end(), "cluster.schema_behind"), 1);
   }
   EXPECT_TRUE(a_.cluster->status()["sync_reason"].is_null());
+  // SSE cluster(H2-B1): syncing 으로 들어가면 event syncing(reason schema_behind) — failover 로 떨어지지 않는다
+  const auto sy = b_.lastEvent("syncing");
+  ASSERT_TRUE(sy);
+  EXPECT_EQ((*sy)["reason"], "schema_behind");
+  EXPECT_EQ((*sy)["state"], "syncing");
+  EXPECT_FALSE(b_.lastEvent("failover"));
 
   // 장애 때 승격은 한다(R7.8) — Active 가 되면 sync_reason 을 지운다(리뷰 MINOR — 승격 뒤에도 syncing 이유가 남지 않게)
   a_.down();
   ASSERT_TRUE(waitFor([&] { return b_.active(); }));
   EXPECT_TRUE(b_.cluster->status()["sync_reason"].is_null()) << b_.cluster->status().dump();
+  const auto fo = b_.lastEvent("failover");  // Active 가 A → B 로 바뀌었다
+  ASSERT_TRUE(fo);
+  EXPECT_EQ((*fo)["active_node"], "node-b");
 }
 
 // 반동기(PRD R7.4 · H2 C6): 보안 분류 쓰기는 Standby 확인(ack) 또는 증인 보관함에 맡긴 뒤에 돌아온다. 둘 다 안 되면
@@ -1331,6 +1340,10 @@ TEST_F(ClusterTest, DivergedTailGoesToConflictLedger) {
   wa_->cut = false;
   ASSERT_TRUE(waitFor([&] { return a_.state() == State::Standby && a_.cluster->epoch() == 2; }));
   ASSERT_TRUE(waitFor([&] { return b_.count("repl_conflicts") == 1; }));
+  // SSE cluster(H2-B2): 대장에 항목이 생기면 event conflict_ledger{pending} — 분할 뇌 conflict 와 다른 이름
+  ASSERT_TRUE(waitFor([&] { return b_.lastEvent("conflict_ledger").has_value(); }));
+  EXPECT_EQ((*b_.lastEvent("conflict_ledger"))["pending"], 1);
+  EXPECT_FALSE(b_.lastEvent("conflict"));
   ASSERT_TRUE(waitFor([&] { return !a_.has("cameras", "cam-lost"); }));  // 올린 뒤 스냅숏을 받았다
   const auto row = b_.db->query("SELECT * FROM repl_conflicts")[0];
   EXPECT_EQ(row["origin_node"], "node-a");
@@ -1380,6 +1393,9 @@ TEST_F(ClusterTest, ConflictReapplyOrDiscard) {
   ASSERT_TRUE(waitFor([&] { return b_.has("cameras", "cam-re"); }));  // 새 쓰기라 복제된다
   EXPECT_EQ(act("c-dis", "discard").status, 200);
   EXPECT_FALSE(a_.has("cameras", "cam-dis"));
+  // SSE cluster(H2-B2): 처리할 때마다 남은 pending 수 — c-re · c-dis 를 처리해 c-eh 하나
+  ASSERT_TRUE(a_.lastEvent("conflict_ledger"));
+  EXPECT_EQ((*a_.lastEvent("conflict_ledger"))["pending"], 1);
   const auto rows = a_.db->query("SELECT id, state, resolved_by, note FROM repl_conflicts ORDER BY id");
   for (const auto& r : rows) {
     if (r["id"] == "c-re") EXPECT_EQ(r["state"], "reapplied");
@@ -1927,6 +1943,8 @@ TEST_F(ClusterTest, HoldRewriteFailureSkipsEntryAndPromotionContinues) {
   EXPECT_EQ(w["conflicted"], 1);
   EXPECT_EQ(w["skipped"], 0);
   EXPECT_EQ(w["rewritten"], 1);
+  ASSERT_TRUE(b_.lastEvent("conflict_ledger"));  // 보관함 충돌도 대장 SSE(H2-B2)
+  EXPECT_EQ((*b_.lastEvent("conflict_ledger"))["pending"], 1);
   EXPECT_TRUE(holdsFor([&] { return b_.active() && b_.cluster->epoch() == 2; }, std::chrono::milliseconds(kHeartbeatMs * 5)));
 }
 
@@ -1983,6 +2001,44 @@ TEST_F(ClusterTest, ForcedSoloActiveSecurityWritesDoNotWaitForReplication) {
   ASSERT_TRUE(waitFor([&] { return a_.active(); }));
   EXPECT_NO_THROW(a_.db->upsert("roles", {{"id", "role-solo"}, {"name", "단독"}}));
   EXPECT_FALSE(a_.audited("cluster.replication_pending"));
+}
+
+// H2-B1(d51d MINOR 2): SSE failover 는 Active 노드가 바뀔 때만 — Standby 가 Active 의 하트비트를 잠시 못 받아 Candidate 로
+// 갔다 돌아와도(Active 는 그대로 A) failover 를 내지 않는다(알람 콘솔이 failover 에 「다시 확인」 안내를 띄운다 — ui spare 27).
+TEST_F(ClusterTest, CandidateFlapDoesNotEmitFailover) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitSynced());
+  to_a_->cut = true;  // B 가 A 의 하트비트를 못 받는다 — 증인은 A 의 임대를 지켜 B 를 거절
+  ASSERT_TRUE(waitFor([&] { return b_.state() == State::Candidate; })) << b_.cluster->status().dump();
+  to_a_->cut = false;
+  ASSERT_TRUE(waitFor([&] { return b_.state() == State::Standby; })) << b_.cluster->status().dump();
+  EXPECT_TRUE(a_.active());
+  EXPECT_FALSE(b_.lastEvent("failover"));
+  EXPECT_FALSE(a_.lastEvent("failover"));
+}
+
+// H2-B1 리뷰 F1: 옛 Active 가 더 큰 epoch 의 Active 를 보고 내려갈 때(higher_epoch)도 failover — 같은 바퀴의 하트비트가
+// 「마지막으로 안 Active」 를 새 Active 로 먼저 덮어도, 이 노드가 Active 였다가 내려가면 Active 가 바뀐 것이다.
+TEST_F(ClusterTest, ActiveSteppingDownToHigherEpochEmitsFailover) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes(false));
+  to_a_->cut = true;  // B 는 A · 증인과 끊긴 채 — 강제로 epoch 2 까지 올린다
+  to_b_->cut = true;
+  wb_->cut = true;
+  ASSERT_NO_FATAL_FAILURE(a_.up());
+  ASSERT_NO_FATAL_FAILURE(b_.up());
+  ASSERT_TRUE(waitFor([&] { return a_.active(); }));
+  ASSERT_EQ(a_.cluster->epoch(), 1);
+  ASSERT_EQ(cluster::forceActive(b_.db_path, "node-b", "시험 — 더 큰 epoch 1"), 0);
+  ASSERT_TRUE(waitFor([&] { return b_.active() && b_.cluster->epoch() == 1; }));
+  ASSERT_EQ(cluster::forceActive(b_.db_path, "node-b", "시험 — 더 큰 epoch 2"), 0);
+  ASSERT_TRUE(waitFor([&] { return b_.cluster->epoch() == 2; }));
+  to_a_->cut = false;
+  to_b_->cut = false;
+  ASSERT_TRUE(waitFor([&] { return a_.state() == State::Standby && a_.cluster->epoch() == 2; })) << a_.cluster->status().dump();
+  const auto fo = a_.lastEvent("failover");
+  ASSERT_TRUE(fo);
+  EXPECT_EQ((*fo)["state"], "standby");
+  EXPECT_EQ((*fo)["active_node"], "node-b");
 }
 
 // H3-2 노드 발견(PRD R7.7): GET /cluster/whois 는 인증 없이 7443 에서 {node, state, epoch, versions} 만 — 클라이언트가 끊김 뒤

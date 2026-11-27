@@ -241,6 +241,17 @@ TEST_F(PlaybackPageTest, Bookmarks) {
   EXPECT_EQ(page_->bookmarkProbe(), ui::kit::Probe::Available);
   EXPECT_TRUE(notice.last().at(0).toString().startsWith(QStringLiteral("북마크를 더했습니다")));
   EXPECT_TRUE(find("S4-05-bookmark")->property("screenState").toString().isEmpty());
+
+  // S21 클라이언트 맞춤(f304): 목록이 된 서버의 POST 404 = 카메라가 없거나 그 카메라에 BOOKMARK 가 없다 —
+  // 북마크 기능을 서버 준비 중으로 굳히지 않고 알림만
+  http_.route("POST", "/api/v1/bookmarks", [](const auto&) { return Response::error(404, "not_found", "카메라가 없다"); });
+  const int before = notice.count();
+  page_->addBookmark(QStringLiteral("b"), at(kToday, 12, 0));
+  ASSERT_TRUE(waitFor([&] { return notice.count() == before + 1; }));
+  EXPECT_TRUE(notice.last().at(0).toString().contains(QStringLiteral("카메라가 없거나 북마크 권한이 없습니다")))
+      << notice.last().at(0).toString().toStdString();
+  EXPECT_EQ(page_->bookmarkProbe(), ui::kit::Probe::Available);
+  EXPECT_TRUE(find("S4-05-bookmark")->property("screenState").toString().isEmpty());
 }
 
 // X — 고른 구간(없으면 보이는 타임라인 구간)을 export.open 으로 넘긴다.

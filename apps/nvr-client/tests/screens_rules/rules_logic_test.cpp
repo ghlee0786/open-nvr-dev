@@ -49,6 +49,28 @@ Rule sample() {
 
 }  // namespace
 
+// spare 21: 서버가 실행하는 트리거 · 동작(PRD R12.2 지원 목록, E1 · E2) — 밖이면 서버가 저장을 400 으로 거절한다
+TEST(RulesLogic, ServerSupportListAndRejectionText) {
+  for (const char* t : {"camera.motion", "camera.io", "camera.offline", "camera.online", "camera.auth_failed", "recording.integrity"})
+    EXPECT_TRUE(ruleTriggerSupported(QString::fromLatin1(t))) << t;
+  for (const char* t : {"camera.intrusion", "camera.line", "camera.tamper", "storage.volume_failed", "auth.login_failed", "webhook.received",
+                        "user.button"})
+    EXPECT_FALSE(ruleTriggerSupported(QString::fromLatin1(t))) << t;
+  EXPECT_TRUE(ruleActionSupported(QStringLiteral("audit")));
+  EXPECT_TRUE(ruleActionSupported(QStringLiteral("webhook")));
+  for (const char* a : {"alarm", "record", "preset", "relay", "layout", "notify"}) EXPECT_FALSE(ruleActionSupported(QString::fromLatin1(a))) << a;
+
+  // 서버 400 글(routes_event_rules) → 사람 글: 항목 이름 · 지금 쓸 수 있는 것
+  const QString t = ruleRejectionText(QStringLiteral("아직 실행하지 않는 트리거: camera.line (지원: camera.motion, camera.io)"));
+  EXPECT_TRUE(t.startsWith(QStringLiteral("「라인 통과」 트리거는 서버가 아직 실행하지 않습니다"))) << t.toStdString();
+  EXPECT_TRUE(t.contains(QStringLiteral("모션 감지"))) << t.toStdString();
+  EXPECT_FALSE(t.contains(QStringLiteral("camera."))) << t.toStdString();
+  const QString a = ruleRejectionText(QStringLiteral("아직 실행하지 않는 동작: alarm (지원: audit, webhook)"));
+  EXPECT_TRUE(a.startsWith(QStringLiteral("「알람 콘솔」 동작은 서버가 아직 실행하지 않습니다"))) << a.toStdString();
+  EXPECT_TRUE(a.contains(QStringLiteral("웹훅"))) << a.toStdString();
+  EXPECT_TRUE(ruleRejectionText(QStringLiteral("이름이 비었다")).isEmpty());  // 다른 400 은 그대로 둔다
+}
+
 TEST(RulesLogic, JsonRoundTrip) {
   const Rule r = sample();
   const json j = ruleToJson(r);

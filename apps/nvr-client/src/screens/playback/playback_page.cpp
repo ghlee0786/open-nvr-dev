@@ -1832,6 +1832,9 @@ void PlaybackPage::addBookmark(const QString& camera, qint64 at_us, qint64 end_u
   QPointer<PlaybackPage> self(this);
   deps_.rest->post(kBookmarksPath, body, [self, camera, at_us, end_us](net::ApiResult r) {
     if (!self) return;
+    // 목록(GET)이 된 서버의 404 = 카메라가 없거나 그 카메라에 BOOKMARK 가 없다(f304) — 기능을 서버 준비 중으로 굳히지 않는다
+    if (r.error.http_status == 404 && self->bookmark_probe_ == Probe::Available)
+      return emit self->notice(QStringLiteral("북마크 — 카메라가 없거나 북마크 권한이 없습니다"));
     switch (ui::kit::classifyProbe(r)) {
       case Probe::Available:
         if (self->save_fail_source_ == self->bookmark_btn_) self->clearSaveFailed();

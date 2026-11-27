@@ -419,10 +419,12 @@ void ClusterService::registerRoutes(api::ApiServer* peer_api) {
                } catch (const db::ReplicationPending&) {
                  // 커밋은 됐고 반동기만 시간을 넘겼다 — 감사는 남기고 504 는 그대로(리뷰 MINOR)
                  auditResolved("replication_pending");
+                 emitLedger();  // 커밋은 됐다
                  throw;
                }
                if (fail_status) return api::sendError(res, fail_status, fail_code, fail_msg, fail_details);
                auditResolved("ok");
+               emitLedger();
                api::sendJson(res, 200, {{"id", id}, {"state", done["state"]}});
              });
   // 스냅숏을 미룬 노드의 수동 해소(R7.4) — 재인증한 cluster.manage 가 꼬리를 로컬 보관에 남기고 버리기를 고른다.
@@ -665,8 +667,10 @@ void ClusterService::rewriteHolds() {
                   {"conflicted", conflicted}, {"unavailable", unavailable}};
   if (rewritten || skipped || unreadable || conflicted || unavailable)
     nvr::log::json({{"level", unreadable || unavailable || skipped || conflicted ? "error" : "warn"}, {"event", "cluster.holds_rewritten"}, {"detail", d}});
-  if (conflicted)
+  if (conflicted) {
     audit("cluster.conflict", "ok", "보관함 항목이 지금 행과 부딪쳐 conflict 대장에 남김", {{"source", "holds"}, {"added", conflicted}});
+    emitLedger();
+  }
   json warning;
   if (skipped || unreadable || conflicted || unavailable) {
     // 승격은 계속한다 — 다만 잃었을 수 있는 보안 변경을 감사와 상태로 드러낸다(R7.4)
@@ -826,6 +830,7 @@ int ClusterService::receiveConflicts(const std::string& from, const json& entrie
   if (added > 0) {
     nvr::log::json({{"level", "warn"}, {"event", "cluster.conflict"}, {"from", from}, {"added", added}});
     audit("cluster.conflict", "ok", "갈라진 꼬리 — conflict 대장에 남김", {{"from", from}, {"added", added}});
+    emitLedger();
   }
   return added;
 }
@@ -1161,6 +1166,7 @@ std::vector<ClusterService::Seen> ClusterService::pollPeers() {
     p.api = hb->value("url", p.api);
     p.media = hb->value("media", p.media);
     p.state = hb->value("state", std::string{"unknown"});
+    if (p.state == "active") last_active_ = hb->value("node", name);
     p.epoch = hb->value("epoch", int64_t{0});
     p.oplog_seq = hb->value("oplog_seq", int64_t{0});
     p.priority = hb->value("priority", 0);
@@ -1587,12 +1593,26 @@ bool ClusterService::setState(State to, int64_t epoch, const std::string& reason
                   {"reason", reason}});
   if (to == State::Fenced) audit("cluster.fenced", "ok", reason, {{"epoch", e}});
   if (on_state_change) on_state_change(to);
-  // SSE cluster — 분할 뇌로 격리되면 conflict, 그 밖의 격리는 fenced, 수동 전환은 switchover, 나머지 역할 변화는 failover
-  if (on_event)
-    on_event(clusterEvent(reason == "split_brain"    ? "conflict"
-                          : to == State::Fenced      ? "fenced"
-                          : reason == "switchover"   ? "switchover"
-                                                     : "failover"));
+  // SSE cluster — 분할 뇌로 격리되면 conflict, 그 밖의 격리는 fenced, 수동 전환은 switchover, 새 판 대기는 syncing(reason),
+  // 나머지는 Active 노드가 바뀌었을 때만 failover(H2-B1 — Standby ↔ Candidate 오감 · 같은 노드 재획득 · 첫 시동은 아님)
+  std::string event = reason == "split_brain"    ? "conflict"
+                      : to == State::Fenced      ? "fenced"
+                      : reason == "switchover"   ? "switchover"
+                      : reason == "schema_behind" ? "syncing"
+                                                  : "";
+  json ev = clusterEvent(event);
+  // 이 노드가 Active 였다가 내려간다 — 앞선 Active 는 나다(같은 바퀴의 하트비트가 last_active_ 를 먼저 새 Active 로
+  // 덮었을 수 있다, 리뷰 F1). 그 밖에는 마지막으로 안 Active 와 다를 때만.
+  if (event.empty() && from == State::Active) event = "failover";
+  if (const std::string active = ev.value("active_node", ""); !active.empty()) {
+    std::lock_guard lk(mu_);
+    if (event.empty() && !last_active_.empty() && active != last_active_) event = "failover";
+    last_active_ = active;
+  }
+  if (event.empty() || !on_event) return true;
+  ev["event"] = event;
+  if (event == "syncing") ev["reason"] = reason;
+  on_event(ev);
   return true;
 }
 
@@ -1708,6 +1728,14 @@ std::vector<nvr::dto::ClusterNode> ClusterService::nodes() const {
   std::lock_guard lk(mu_);
   for (const auto& p : peers_) out.push_back({p.node, p.api, p.media, p.state});
   return out;
+}
+
+void ClusterService::emitLedger() {
+  if (!on_event) return;
+  const auto r = db_.query("SELECT COUNT(*) AS n FROM repl_conflicts WHERE state = 'pending'");
+  json ev = clusterEvent("conflict_ledger");
+  ev["pending"] = r.empty() ? 0 : r[0]["n"].get<int64_t>();
+  on_event(ev);
 }
 
 json ClusterService::clusterEvent(const std::string& event) const {

@@ -14,7 +14,15 @@ uint16_t suiteOf(const nvr::dto::Camera& c) { return c.recording.cipher_suite ==
 
 }  // namespace
 
-EventSnapshotTaker::EventSnapshotTaker(EventSnapshotTakerDeps deps) : d_(std::move(deps)) {}
+bool hasPrivacyMasks(const nvr::dto::Camera& c) {
+  if (!c.privacy_masks.is_object()) return false;
+  const auto it = c.privacy_masks.find("masks");
+  return it != c.privacy_masks.end() && it->is_array() && !it->empty();
+}
+
+EventSnapshotTaker::EventSnapshotTaker(EventSnapshotTakerDeps deps) : d_(std::move(deps)) {
+  if (!d_.masked) d_.masked = hasPrivacyMasks;
+}
 
 EventSnapshotTaker::~EventSnapshotTaker() { stop(); }
 
@@ -77,6 +85,8 @@ std::optional<std::filesystem::path> EventSnapshotTaker::take(const nvr::dto::Ev
   std::optional<EventSnapshotData> snap = d_.fetch_jpeg ? d_.fetch_jpeg(*cam) : std::nullopt;
   if (!snap && d_.latest_idr) snap = d_.latest_idr(ev.camera_id);
   if (!snap || snap->data.empty()) return std::nullopt;
+  // 받는 동안(카메라 JPEG 은 3초까지) 마스크가 걸렸을 수 있다 — 쓰기 직전에 다시 본다(재리뷰2 fffa MINOR)
+  if (const auto now_cam = d_.camera(ev.camera_id); !now_cam || d_.masked(*now_cam)) return std::nullopt;
   const auto path = writeEventSnapshot(*d_.keys, d_.root, ev, snap->data, snap->content_type, suiteOf(*cam), false);
   if (path) d_.events->setSnapshotPath(ev.id, utf8Path(*path));
   return path;

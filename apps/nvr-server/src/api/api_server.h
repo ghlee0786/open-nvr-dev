@@ -58,6 +58,8 @@ class ApiServer {
                    std::function<void(const httplib::Request&, httplib::Response&)> h);
   // false 를 돌려주는 동안 /api/v1/auth/* · /api/v1/cluster/* 를 뺀 GET 외 요청을 503 not_active 로 거절한다.
   void setWriteGuard(std::function<bool()> is_active);
+  // 쓰기 가드가 이 노드를 활성으로 보는가(가드가 없으면 단일 노드 — 참). 가드 밖 라우트(/auth/*)가 스스로 본다.
+  bool writesAllowed();
   // false 를 돌려주는 동안(운영 중 무결성 실패, PRD R21.7) /api/v1/auth/* · /api/v1/integrity/* · /api/v1/audit* ·
   // /api/v1/cluster/* 를 뺀 GET 외 요청을 503 mgmt_readonly 로 거절한다. setWriteGuard 와 따로 둔다.
   void setIntegrityGuard(std::function<bool()> writes_allowed);
