@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "api/route_context.h"
 #include "auth/audit_log.h"
@@ -25,13 +26,16 @@ struct Holder {
   std::string user_id, username, ip;
   int priority = 50;
   int64_t last_us = 0;
+  bool homed = false;  // 이 조작 뒤 홈 복귀를 보냈다
 };
 
-struct PtzState {
+struct PtzState : PtzControl {
   std::mutex mu;
-  std::map<std::string, Holder> holders;  // 카메라 → 제어자
+  std::map<std::string, Holder> holders;  // 카메라 → 제어자(마지막 조작)
   PtzOptions opts;
+  OnvifManager* mgr = nullptr;
   int64_t now() const { return opts.now_us ? opts.now_us() : nvr::nowUs(); }
+  void returnHome() override;
 };
 
 bool supported(const nvr::dto::Camera& c) {
@@ -48,6 +52,13 @@ bool rangeLimited(const json& l) {
   return l.value("pan", json{-180, 180}) != json{-180, 180} || l.value("tilt", json{-90, 90}) != json{-90, 90};
 }
 
+std::string homePresetOf(const json& l) {
+  return l.is_object() && l.contains("home_preset") && l["home_preset"].is_string() ? l["home_preset"].get<std::string>() : "";
+}
+
+// 범위 또는 허용 프리셋을 좁혔다 — home_preset 없이는 카메라 홈으로 가지 않는다(리뷰2 M2)
+bool narrowed(const json& l);
+
 bool presetAllowed(const json& l, const std::string& token) {
   if (!l.is_object() || !l.contains("presets") || !l["presets"].is_array()) return true;  // null = 모두
   return std::find(l["presets"].begin(), l["presets"].end(), json(token)) != l["presets"].end();
@@ -61,6 +72,50 @@ json presetsOf(const nvr::dto::Camera& c) {
     if (p.is_object() && presetAllowed(c.ptz_limits, p.value("token", "")))
       out.push_back({{"token", p.value("token", "")}, {"name", p.value("name", "")}});
   return out;
+}
+
+bool narrowed(const json& l) { return rangeLimited(l) || (l.is_object() && l.contains("presets") && l["presets"].is_array()); }
+
+std::string profileTok(const nvr::dto::Camera& c) {
+  return "<tptz:ProfileToken>" + xmlEscape(c.record_profile.empty() ? c.live_profile : c.record_profile) + "</tptz:ProfileToken>";
+}
+
+std::string homeXml(const nvr::dto::Camera& c, const std::string& home_preset) {
+  if (home_preset.empty()) return "<tptz:GotoHomePosition>" + profileTok(c) + "</tptz:GotoHomePosition>";
+  return "<tptz:GotoPreset>" + profileTok(c) + "<tptz:PresetToken>" + xmlEscape(home_preset) + "</tptz:PresetToken></tptz:GotoPreset>";
+}
+
+void PtzState::returnHome() {
+  std::vector<std::pair<std::string, int64_t>> waiting;  // 카메라 · 마지막 조작
+  {
+    std::lock_guard lk(mu);
+    for (const auto& [id, h] : holders)
+      if (!h.homed) waiting.emplace_back(id, h.last_us);
+  }
+  const int64_t t = now();
+  for (const auto& [id, last] : waiting) {
+    auto cam = db::CameraRepo(mgr->database()).get(id);
+    const json lim = cam ? cam->ptz_limits : json();
+    const int64_t after = lim.is_object() ? lim.value("home_return_s", int64_t{0}) : 0;
+    const std::string preset = homePresetOf(lim);
+    const bool go = cam && after > 0 && (!preset.empty() || !narrowed(lim));
+    if (go && t - last < after * 1'000'000) continue;  // 아직
+    {
+      std::lock_guard lk(mu);
+      auto it = holders.find(id);
+      if (it == holders.end() || it->second.last_us != last) continue;  // 그새 조작했다
+      it->second.homed = true;
+    }
+    if (!go) continue;
+    const std::string reason = mgr->ptzCall(*cam, homeXml(*cam, preset));
+    auth::AuditEvent e;
+    e.action = "ptz.preset";
+    e.target = id;
+    e.result = reason.empty() ? "ok" : "failed";
+    e.reason = reason;
+    e.detail = {{"home_return", true}, {"preset", preset.empty() ? json() : json(preset)}};
+    mgr->audit(e);
+  }
 }
 
 std::string speed(double v) {
@@ -79,9 +134,11 @@ bool velocity(const json& in, const char* key, double* out) {
 
 }  // namespace
 
-void registerPtzRoutes(api::ApiServer& api, OnvifManager& mgr, auth::PermissionEvaluator& perms, PtzOptions opts) {
+std::shared_ptr<PtzControl> registerPtzRoutes(api::ApiServer& api, OnvifManager& mgr, auth::PermissionEvaluator& perms,
+                                              PtzOptions opts) {
   auto st = std::make_shared<PtzState>();
   st->opts = std::move(opts);
+  st->mgr = &mgr;
   OnvifManager* m = &mgr;
   auth::PermissionEvaluator* pe = &perms;
 
@@ -150,15 +207,11 @@ void registerPtzRoutes(api::ApiServer& api, OnvifManager& mgr, auth::PermissionE
     // 제한(R15) — 카메라에 보내기 전에 거절하고 감사. 홈은 관리자가 정한 home_preset 이 있으면 그 프리셋이고, 없으면 범위 ·
     // 프리셋을 좁힌 카메라에서는 카메라 자체 홈(허용 밖 자리일 수 있다)으로 가지 않는다(리뷰2 M2).
     const json& lim = cam->ptz_limits;
-    const std::string home_preset = lim.is_object() && lim.contains("home_preset") && lim["home_preset"].is_string()
-                                        ? lim["home_preset"].get<std::string>()
-                                        : "";
+    const std::string home_preset = homePresetOf(lim);
     std::string limit;
     if ((action == "move" || action == "zoom") && rangeLimited(lim)) limit = "move_not_allowed";
     if (action == "preset" && !presetAllowed(lim, preset)) limit = "preset_not_allowed";
-    if (action == "home" && home_preset.empty() &&
-        (rangeLimited(lim) || (lim.is_object() && lim.contains("presets") && lim["presets"].is_array())))
-      limit = "home_not_allowed";
+    if (action == "home" && home_preset.empty() && narrowed(lim)) limit = "home_not_allowed";
     if (!limit.empty()) {
       audit(req, p, "ptz.limit_violation", cam->id, "denied", limit, {{"action", action}, {"preset", preset}});
       return api::sendError(res, 403, "forbidden",
@@ -214,10 +267,8 @@ void registerPtzRoutes(api::ApiServer& api, OnvifManager& mgr, auth::PermissionE
             "\"/></tptz:Velocity><tptz:Timeout>PT1S</tptz:Timeout></tptz:ContinuousMove>";
     else if (action == "stop")
       xml = "<tptz:Stop>" + tok + "<tptz:PanTilt>true</tptz:PanTilt><tptz:Zoom>true</tptz:Zoom></tptz:Stop>";
-    else if (action == "home" && home_preset.empty())
-      xml = "<tptz:GotoHomePosition>" + tok + "</tptz:GotoHomePosition>";
     else if (action == "home")
-      xml = "<tptz:GotoPreset>" + tok + "<tptz:PresetToken>" + xmlEscape(home_preset) + "</tptz:PresetToken></tptz:GotoPreset>";
+      xml = homeXml(*cam, home_preset);
     else
       xml = "<tptz:GotoPreset>" + tok + "<tptz:PresetToken>" + xmlEscape(preset) + "</tptz:PresetToken></tptz:GotoPreset>";
     const std::string reason = m->ptzCall(*cam, xml);

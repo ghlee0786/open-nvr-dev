@@ -13,6 +13,7 @@
 // denied) · ptz.preset(프리셋 이동). 조작 잠금 세션은 ApiServer 가 423.
 #include <cstdint>
 #include <functional>
+#include <memory>
 
 #include "api/api_server.h"
 #include "auth/permissions.h"
@@ -25,6 +26,16 @@ struct PtzOptions {
   int64_t session_us = 30'000'000;   // 제어 세션 — 마지막 조작 뒤 30초(S22 결정 ①)
 };
 
-void registerPtzRoutes(api::ApiServer& api, OnvifManager& mgr, auth::PermissionEvaluator& perms, PtzOptions opts = {});
+// 홈 복귀(S22 P3a · R15): 마지막 조작 뒤 ptz_limits.home_return_s(0 = 안 함)가 지난 카메라를 조작마다 한 번 홈으로 보낸다 —
+// home_preset 이 있으면 GotoPreset, 없으면 제한 없는 카메라만 GotoHomePosition(범위 · 프리셋을 좁힌 카메라는 보내지 않음).
+// 감사 ptz.preset{home_return:true}(시스템). 서버는 1초마다 부른다.
+class PtzControl {
+ public:
+  virtual ~PtzControl() = default;
+  virtual void returnHome() = 0;
+};
+
+std::shared_ptr<PtzControl> registerPtzRoutes(api::ApiServer& api, OnvifManager& mgr, auth::PermissionEvaluator& perms,
+                                              PtzOptions opts = {});
 
 }  // namespace nvr::server::onvif

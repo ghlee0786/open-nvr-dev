@@ -12,6 +12,8 @@
 #include <mutex>
 #include <set>
 #include <stdexcept>
+#include <stop_token>
+#include <thread>
 
 #include "api/api_server.h"
 #include "api/core_routes.h"
@@ -530,7 +532,22 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   onvif.setCameraScope(&camera_scope);
   routes.camera_scope = &camera_scope;
   onvif::registerRoutes(api, onvif);
-  onvif::registerPtzRoutes(api, onvif, perms);  // S22 P2 — PTZ 제어(감사는 onvif 의 감사 기록)
+  auto ptz = onvif::registerPtzRoutes(api, onvif, perms);  // S22 P2 — PTZ 제어(감사는 onvif 의 감사 기록)
+  // S22 P3a 홈 복귀 — 1초마다 기한이 된 카메라를 홈으로. onvif 뒤에 만들어 onvif 보다 먼저 멈춘다.
+  std::jthread ptz_home([ptz](std::stop_token stop) {
+    std::mutex mu;
+    std::condition_variable_any cv;
+    std::unique_lock lk(mu);
+    while (!stop.stop_requested()) {
+      cv.wait_for(lk, stop, std::chrono::seconds(1), [] { return false; });  // 멈춤 요청이면 곧바로 깬다
+      if (stop.stop_requested()) break;
+      try {
+        ptz->returnHome();
+      } catch (const std::exception& e) {  // DB 읽기 실패 등 — 다음 차례에 다시
+        nvr::log::json({{"level", "error"}, {"event", "ptz.home_return_failed"}, {"error", e.what()}});
+      }
+    }
+  });
 
   ingest::IngestOptions ingest_opts;
   ingest_opts.secrets = &secrets;
