@@ -16,6 +16,7 @@
 
 #include "cluster/force_active.h"
 #include "cluster/versions.h"
+#include "db/column_class.h"
 #include "nvrcore/encoding.h"
 #include "nvrcore/log.h"
 #include "nvrcore/time.h"
@@ -153,22 +154,8 @@ struct ResyncBlocked : std::runtime_error {
 };
 
 // 비밀 열을 가린다 — cluster.manage 만으로 비밀번호 해시 · 토큰 · 카메라 비밀번호 봉투 · 보안 설정 값을 보이지 않게(R8.4).
-// 가린 것이 있으면 true.
-bool maskSecrets(const std::string& table, json& row) {
-  static const std::set<std::string> kSecretCols = {"password_hash", "hash", "token_hash", "resume_hash", "password_enc"};
-  if (!row.is_object()) return false;
-  bool masked = false;
-  for (auto& [k, v] : row.items())
-    if (kSecretCols.count(k) && !v.is_null()) {
-      v = nullptr;
-      masked = true;
-    }
-  if (table == "settings" && row.contains("value") && db::Database::classify("settings", "upsert", row) == "security") {
-    row["value"] = nullptr;
-    masked = true;
-  }
-  return masked;
-}
+// 분류는 db/column_class 한 곳(분류 안 된 열도 가린다 — spare 23). 가린 것이 있으면 true.
+bool maskSecrets(const std::string& table, json& row) { return db::maskSecrets(table, row); }
 
 // 재적용할 수 있는 표와 그 표를 고치는 권한(R7.4 — 재적용 · 폐기 모두)
 const std::map<std::string, std::string>& conflictPerms() {
