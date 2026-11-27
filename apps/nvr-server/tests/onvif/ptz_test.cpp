@@ -115,7 +115,7 @@ class PtzTest : public ::testing::Test {
     api_ = std::make_unique<api::ApiServer>(*auth_);
     onvif::PtzOptions o;
     o.now_us = [this] { return clock_.load(); };
-    onvif::registerPtzRoutes(*api_, *mgr_, *perms_, o);
+    ptz_ctl_ = onvif::registerPtzRoutes(*api_, *mgr_, *perms_, o);
     ASSERT_TRUE(api_->start("127.0.0.1", nvr::test::allocatePort()));
     cam_ = addCamera(ptz_.url());
   }
@@ -194,6 +194,7 @@ class PtzTest : public ::testing::Test {
   std::unique_ptr<onvif::OnvifManager> mgr_;
   std::unique_ptr<auth::PermissionEvaluator> perms_;
   std::unique_ptr<api::ApiServer> api_;
+  std::shared_ptr<onvif::PtzControl> ptz_ctl_;
   FakeSecretBox secrets_;
   FakePtz ptz_;
   std::string cam_;
@@ -358,4 +359,46 @@ TEST_F(PtzTest, BadRequestsUnsupportedCameraFailureAndOperationLock) {
   ASSERT_TRUE(auth_->lock(locked));
   EXPECT_EQ(call("POST", locked, {{"action", "stop"}}).status, 423);
   EXPECT_EQ(call("GET", locked).status, 200);
+}
+
+// S22 P3a — 홈 복귀: 마지막 조작 뒤 ptz_limits.home_return_s 가 지나면 한 번 홈으로 보낸다. home_preset 이 있으면
+// GotoPreset(그 프리셋), 없으면 제한 없는 카메라만 GotoHomePosition(범위 · 프리셋을 좁힌 카메라는 보내지 않는다 — 리뷰2 M2 와
+// 같은 규칙). 0 이면 안 함. 감사 ptz.preset{home_return:true}(시스템). 서버는 1초마다 returnHome 을 부른다.
+TEST_F(PtzTest, HomeReturnAfterIdle) {
+  const auto op = user("operator1", "role-operator");
+  setLimits({{"pan", {-90, 90}}, {"tilt", {-90, 90}}, {"home_return_s", 120}, {"presets", nullptr}, {"home_preset", "1"}});
+  ASSERT_EQ(call("POST", op, {{"action", "preset"}, {"preset", "2"}}).status, 200);
+  const size_t after_op = ptz_.count();
+  clock_ += 119'000'000;
+  ptz_ctl_->returnHome();
+  EXPECT_EQ(ptz_.count(), after_op);  // 아직
+  clock_ += 1'000'000;
+  ptz_ctl_->returnHome();
+  ASSERT_EQ(ptz_.count(), after_op + 1);
+  EXPECT_EQ(ptz_.last().first, "GotoPreset");
+  EXPECT_NE(ptz_.last().second.find("<tptz:PresetToken>1</tptz:PresetToken>"), std::string::npos);
+  bool audited = false;
+  for (const auto& r : audits("ptz.preset")) audited = audited || r["detail"].value("home_return", false);
+  EXPECT_TRUE(audited);
+  clock_ += 600'000'000;
+  ptz_ctl_->returnHome();
+  EXPECT_EQ(ptz_.count(), after_op + 1);  // 조작마다 한 번
+
+  // 제한 없는 카메라 · home_preset 없음 → 카메라 홈
+  setLimits({{"pan", {-180, 180}}, {"tilt", {-90, 90}}, {"home_return_s", 10}, {"presets", nullptr}});
+  ASSERT_EQ(call("POST", op, {{"action", "stop"}}).status, 200);
+  clock_ += 10'000'000;
+  ptz_ctl_->returnHome();
+  EXPECT_EQ(ptz_.last().first, "GotoHomePosition");
+
+  // 범위 제한 · home_preset 없음 → 보내지 않는다 · 0(안 함) → 보내지 않는다
+  for (const json& lim : {json{{"pan", {-90, 90}}, {"tilt", {-90, 90}}, {"home_return_s", 10}, {"presets", nullptr}},
+                          json{{"pan", {-180, 180}}, {"tilt", {-90, 90}}, {"home_return_s", 0}, {"presets", nullptr}}}) {
+    setLimits(lim);
+    ASSERT_EQ(call("POST", op, {{"action", "stop"}}).status, 200);
+    const size_t n = ptz_.count();
+    clock_ += 3600'000'000;
+    ptz_ctl_->returnHome();
+    EXPECT_EQ(ptz_.count(), n) << lim.dump();
+  }
 }
