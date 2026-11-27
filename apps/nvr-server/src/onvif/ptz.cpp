@@ -22,7 +22,7 @@ using nlohmann::json;
 namespace {
 
 struct Holder {
-  std::string user_id, username;
+  std::string user_id, username, ip;
   int priority = 50;
   int64_t last_us = 0;
 };
@@ -33,13 +33,6 @@ struct PtzState {
   PtzOptions opts;
   int64_t now() const { return opts.now_us ? opts.now_us() : nvr::nowUs(); }
 };
-
-int priorityOf(const auth::Principal& p) {
-  if (p.profiles.empty()) return 50;
-  int best = 0;
-  for (const auto& r : p.profiles) best = std::max(best, r.ptz_priority);
-  return best;
-}
 
 bool supported(const nvr::dto::Camera& c) {
   if (!c.services.is_object() || !c.services.contains("ptz") || !c.services["ptz"].is_string() ||
@@ -107,12 +100,12 @@ void registerPtzRoutes(api::ApiServer& api, OnvifManager& mgr, auth::PermissionE
     return cam;
   };
   auto audit = [m](const Request& req, const auth::Principal& p, const std::string& action, const std::string& camera_id,
-                   const std::string& result, const std::string& reason, json detail) {
+                   const std::string& result, const std::string& reason, json detail, const Holder* as = nullptr) {
     auth::AuditEvent e;
     e.action = action;
-    e.user_id = p.user_id;
-    e.username = p.username;
-    e.ip = req.remote_addr;
+    e.user_id = as ? as->user_id : p.user_id;  // as: 끝난 세션의 주인(빼앗김 · 만료)
+    e.username = as ? as->username : p.username;
+    e.ip = as ? as->ip : req.remote_addr;
     e.target = camera_id;
     e.result = result;
     e.reason = reason;
@@ -120,7 +113,7 @@ void registerPtzRoutes(api::ApiServer& api, OnvifManager& mgr, auth::PermissionE
     m->audit(e);
   };
 
-  api.route("GET", "/api/v1/cameras/:id/ptz", "", [st, camera](const Request& req, Response& res, const auth::Principal& p) {
+  api.route("GET", "/api/v1/cameras/:id/ptz", "", [st, pe, camera](const Request& req, Response& res, const auth::Principal& p) {
     auto cam = camera(req, res, p);
     if (!cam) return;
     json out = {{"camera_id", cam->id}, {"supported", supported(*cam)}, {"presets", presetsOf(*cam)},
@@ -128,12 +121,12 @@ void registerPtzRoutes(api::ApiServer& api, OnvifManager& mgr, auth::PermissionE
     std::lock_guard lk(st->mu);
     if (auto it = st->holders.find(cam->id); it != st->holders.end() && st->now() - it->second.last_us < st->opts.session_us) {
       out["controller"] = {{"user", it->second.username}, {"priority", it->second.priority}};
-      out["locked"] = it->second.user_id != p.user_id && priorityOf(p) <= it->second.priority;
+      out["locked"] = it->second.user_id != p.user_id && pe->ptzPriority(p, cam->id) <= it->second.priority;
     }
     api::sendJson(res, 200, out);
   });
 
-  api.route("POST", "/api/v1/cameras/:id/ptz", "", [st, m, camera, audit](const Request& req, Response& res, const auth::Principal& p) {
+  api.route("POST", "/api/v1/cameras/:id/ptz", "", [st, m, pe, camera, audit](const Request& req, Response& res, const auth::Principal& p) {
     const json in = api::body(req);
     const std::string action = in.is_object() ? in.value("action", "") : "";
     double pan = 0, tilt = 0, zoom = 0;
@@ -154,21 +147,32 @@ void registerPtzRoutes(api::ApiServer& api, OnvifManager& mgr, auth::PermissionE
     if (!cam) return;
     if (!supported(*cam)) return api::sendError(res, 400, "unsupported", "PTZ 가 없는 카메라다", {{"what", "ptz"}});
 
-    // 제한(R15) — 카메라에 보내기 전에 거절하고 감사
+    // 제한(R15) — 카메라에 보내기 전에 거절하고 감사. 홈은 관리자가 정한 home_preset 이 있으면 그 프리셋이고, 없으면 범위 ·
+    // 프리셋을 좁힌 카메라에서는 카메라 자체 홈(허용 밖 자리일 수 있다)으로 가지 않는다(리뷰2 M2).
+    const json& lim = cam->ptz_limits;
+    const std::string home_preset = lim.is_object() && lim.contains("home_preset") && lim["home_preset"].is_string()
+                                        ? lim["home_preset"].get<std::string>()
+                                        : "";
     std::string limit;
-    if ((action == "move" || action == "zoom") && rangeLimited(cam->ptz_limits)) limit = "move_not_allowed";
-    if (action == "preset" && !presetAllowed(cam->ptz_limits, preset)) limit = "preset_not_allowed";
+    if ((action == "move" || action == "zoom") && rangeLimited(lim)) limit = "move_not_allowed";
+    if (action == "preset" && !presetAllowed(lim, preset)) limit = "preset_not_allowed";
+    if (action == "home" && home_preset.empty() &&
+        (rangeLimited(lim) || (lim.is_object() && lim.contains("presets") && lim["presets"].is_array())))
+      limit = "home_not_allowed";
     if (!limit.empty()) {
       audit(req, p, "ptz.limit_violation", cam->id, "denied", limit, {{"action", action}, {"preset", preset}});
       return api::sendError(res, 403, "forbidden",
-                            limit == "preset_not_allowed" ? "허용하지 않은 프리셋이다" : "이 카메라는 범위 제한 때문에 프리셋 이동만 한다",
+                            limit == "preset_not_allowed" ? "허용하지 않은 프리셋이다"
+                            : limit == "home_not_allowed" ? "홈 프리셋이 없어 제한된 카메라는 홈으로 가지 않는다"
+                                                          : "이 카메라는 범위 제한 때문에 프리셋 이동만 한다",
                             {{"reason", limit}});
     }
 
     // 제어 세션 — 쥔 사람이 있고 내가 더 높지 않으면 409
-    const int mine = priorityOf(p);
+    const int mine = pe->ptzPriority(p, cam->id);  // 그 카메라에 PTZ 를 준 프로파일만(리뷰2 M1)
     std::string preempted;
     bool fresh = true;
+    std::optional<std::pair<Holder, std::string>> ended;  // 끝난 앞 세션과 까닭(preempted · timeout)
     {
       std::lock_guard lk(st->mu);
       const int64_t now = st->now();
@@ -181,9 +185,17 @@ void registerPtzRoutes(api::ApiServer& api, OnvifManager& mgr, auth::PermissionE
           return api::sendError(res, 409, "conflict", "다른 사용자가 PTZ 를 제어 중이다", {{"controller", controller}});
         }
         preempted = it->second.username;
+        ended.emplace(it->second, "preempted");
+      } else if (it != st->holders.end() && !live) {
+        ended.emplace(it->second, "timeout");  // 30초 지나 놓은 세션 — 다음 조작 때 안다
       }
       fresh = !(live && it->second.user_id == p.user_id);
-      st->holders[cam->id] = {p.user_id, p.username, mine, now};
+      st->holders[cam->id] = {p.user_id, p.username, req.remote_addr, mine, now};
+    }
+    if (ended) {
+      json detail = {{"event", "end"}, {"reason", ended->second}};
+      if (ended->second == "preempted") detail["by"] = p.username;
+      audit(req, p, "ptz.session", cam->id, "ok", ended->second, detail, &ended->first);
     }
     if (fresh) {
       json detail = {{"event", "start"}, {"priority", mine}};
@@ -202,8 +214,10 @@ void registerPtzRoutes(api::ApiServer& api, OnvifManager& mgr, auth::PermissionE
             "\"/></tptz:Velocity><tptz:Timeout>PT1S</tptz:Timeout></tptz:ContinuousMove>";
     else if (action == "stop")
       xml = "<tptz:Stop>" + tok + "<tptz:PanTilt>true</tptz:PanTilt><tptz:Zoom>true</tptz:Zoom></tptz:Stop>";
-    else if (action == "home")
+    else if (action == "home" && home_preset.empty())
       xml = "<tptz:GotoHomePosition>" + tok + "</tptz:GotoHomePosition>";
+    else if (action == "home")
+      xml = "<tptz:GotoPreset>" + tok + "<tptz:PresetToken>" + xmlEscape(home_preset) + "</tptz:PresetToken></tptz:GotoPreset>";
     else
       xml = "<tptz:GotoPreset>" + tok + "<tptz:PresetToken>" + xmlEscape(preset) + "</tptz:PresetToken></tptz:GotoPreset>";
     const std::string reason = m->ptzCall(*cam, xml);

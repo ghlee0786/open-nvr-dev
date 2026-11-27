@@ -32,6 +32,8 @@ class PermissionEvaluator {
   // 이벤트 미디어(스냅샷 · 알람 반복 재생)의 하한(R8.9): PLAYBACK 이 있으면 재생 하한, 없으면 EVENT 를 허용한 프로파일의
   // event_media_hours(하나라도 0 이면 무제한, 아니면 가장 긴 값). EVENT 도 없으면 INT64_MAX.
   int64_t eventMediaFloorUs(const Principal& p, const std::string& camera_id, int64_t now_us);
+  // PTZ 우선순위(R8.3 · S22): 그 카메라에 PTZ 를 allow 한 프로파일의 ptz_priority 가운데 가장 높은 값. 없으면 0.
+  int ptzPriority(const Principal& p, const std::string& camera_id);
   // 카메라에 맞는 규칙(GET /users/{id}/effective 의 "적용된 규칙") — 프로파일 차례. 없는 카메라는 빈 목록.
   struct AppliedRule {
     std::string role;  // 프로파일 id
