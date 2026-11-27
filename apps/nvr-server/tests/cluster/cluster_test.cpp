@@ -2014,4 +2014,28 @@ TEST_F(ClusterTest, CandidateFlapDoesNotEmitFailover) {
   EXPECT_FALSE(a_.lastEvent("failover"));
 }
 
+// H2-B1 리뷰 F1: 옛 Active 가 더 큰 epoch 의 Active 를 보고 내려갈 때(higher_epoch)도 failover — 같은 바퀴의 하트비트가
+// 「마지막으로 안 Active」 를 새 Active 로 먼저 덮어도, 이 노드가 Active 였다가 내려가면 Active 가 바뀐 것이다.
+TEST_F(ClusterTest, ActiveSteppingDownToHigherEpochEmitsFailover) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes(false));
+  to_a_->cut = true;  // B 는 A · 증인과 끊긴 채 — 강제로 epoch 2 까지 올린다
+  to_b_->cut = true;
+  wb_->cut = true;
+  ASSERT_NO_FATAL_FAILURE(a_.up());
+  ASSERT_NO_FATAL_FAILURE(b_.up());
+  ASSERT_TRUE(waitFor([&] { return a_.active(); }));
+  ASSERT_EQ(a_.cluster->epoch(), 1);
+  ASSERT_EQ(cluster::forceActive(b_.db_path, "node-b", "시험 — 더 큰 epoch 1"), 0);
+  ASSERT_TRUE(waitFor([&] { return b_.active() && b_.cluster->epoch() == 1; }));
+  ASSERT_EQ(cluster::forceActive(b_.db_path, "node-b", "시험 — 더 큰 epoch 2"), 0);
+  ASSERT_TRUE(waitFor([&] { return b_.cluster->epoch() == 2; }));
+  to_a_->cut = false;
+  to_b_->cut = false;
+  ASSERT_TRUE(waitFor([&] { return a_.state() == State::Standby && a_.cluster->epoch() == 2; })) << a_.cluster->status().dump();
+  const auto fo = a_.lastEvent("failover");
+  ASSERT_TRUE(fo);
+  EXPECT_EQ((*fo)["state"], "standby");
+  EXPECT_EQ((*fo)["active_node"], "node-b");
+}
+
 }  // namespace
