@@ -552,9 +552,9 @@ TEST_F(ClusterTest, ClusterRoutesNeedPeerCertificate) {
   EXPECT_EQ(log["entries"][0]["seq"], 1);
   EXPECT_EQ(log["last_seq"], a_.db->lastSeq());
 
-  // 노드 간 경로는 노드 간 리스너에만 있다(REST 에는 status · switchover · maintenance 만).
+  // 노드 간 경로는 노드 간 리스너에만 있다(REST 에는 status · switchover · maintenance · 대장 · whois 만 — PRD R7.4 포트).
   for (const auto& r : a_.api->routes())
-    EXPECT_TRUE(r == "GET /api/v1/cluster/status" || r == "POST /api/v1/cluster/switchover" ||
+    EXPECT_TRUE(r == "GET /api/v1/cluster/status" || r == "POST /api/v1/cluster/switchover" || r == "GET /api/v1/cluster/whois" ||
                 r == "POST /api/v1/cluster/maintenance" || r == "GET /api/v1/cluster/conflicts" ||
                 r == "POST /api/v1/cluster/conflicts/:id" || r == "POST /api/v1/cluster/resync")
         << r;
