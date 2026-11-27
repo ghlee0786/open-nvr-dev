@@ -100,7 +100,7 @@ class ValidateSetup : public ::testing::Test {
           {"TlsCert", ""},
           {"TlsKey", ""},
           {"TlsSan", ""},
-          {"AdminUser", "admin"},
+          {"AdminUser", "nvrop"},  // 금지 이름(admin 등)이 아닌 정상 ID
           {"AdminPasswordFile", utf8Path(root_ / "admin.pw")},
           {"PfxPasswordFile", ""},
           {"JoinTokenFile", ""},
@@ -311,7 +311,7 @@ TEST_F(ValidateSetup, PasswordUsesServerPolicyAndNeverEchoes) {
   struct Case {
     const char* pw;
     const char* why;
-  } cases[] = {{"Ab1#xyz", "9자"},          {"NvrInstall9x", "특수문자"}, {"Admin#9Nxq", "사용자 ID"},
+  } cases[] = {{"Ab1#xyz", "9자"},          {"NvrInstall9x", "특수문자"}, {"Nvrop#9Qxz", "사용자 ID"},
                {"Nvr#Insttt9x", "3번"},     {"Nvr#Abc9xyQ", "연속"},      {"Nvr#Qwe9xQz", "연속"}};
   for (const auto& c : cases) {
     SCOPED_TRACE(c.why);
@@ -327,6 +327,14 @@ TEST_F(ValidateSetup, PasswordUsesServerPolicyAndNeverEchoes) {
   EXPECT_EQ(ok.text.find(kGoodPassword), std::string::npos);
   expectFail("AdminUser", {{"AdminPasswordFile", utf8Path(root_ / "missing.pw")}}, "AdminPassword");
   expectFail("AdminUser", {{"AdminUser", "1admin"}}, "AdminUser");
+  // 금지 이름은 마법사에서 막는다 — 시작 검사(usernameViolation)와 같은 규칙, 대소문자 무시(V3 A)
+  for (const char* reserved : {"admin", "Administrator", "ROOT"}) {
+    SCOPED_TRACE(reserved);
+    const Outcome r = runOne("AdminUser", {{"AdminUser", reserved}});
+    EXPECT_EQ(r.code, 1);
+    EXPECT_TRUE(r.hasError("AdminUser")) << r.dump();
+    EXPECT_NE(r.dump().find("금지 이름"), std::string::npos) << r.dump();
+  }
   // 비밀번호 파일이 없으면(조용한 설치 — 부트스트랩 비밀번호) 규칙을 보지 않는다. 업그레이드는 첫 관리자를 보지 않는다.
   EXPECT_EQ(runOne("AdminUser", {{"AdminPasswordFile", ""}}).code, 0);
   EXPECT_FALSE(runOne("AdminUser", {{"AdminUser", "1admin"}, {"Upgrade", "1"}}).touched("AdminUser"));

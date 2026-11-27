@@ -173,6 +173,15 @@ TEST(RegionGroupLogic, AccessPreviewParses) {
   EXPECT_TRUE(p.gain.isEmpty());
   EXPECT_EQ(p.same, 5);
   EXPECT_EQ(accessPreviewFromJson(json()).same, -1);
+  EXPECT_EQ(p.lose_count, 2);  // 수가 없는 옛 응답은 목록 길이
+  EXPECT_FALSE(p.names_hidden);
+  // spare 14 · 401e: 이름 목록 권한(user.manage · role.manage)이 없으면 빈 목록 · names_hidden — 수는 lose_count · gain_count
+  const AccessPreview h = accessPreviewFromJson({{"lose_count", 3}, {"gain_count", 1}, {"same", 4}, {"names_hidden", true},
+                                                {"lose", json::array()}, {"gain", json::array()}});
+  EXPECT_TRUE(h.names_hidden);
+  EXPECT_EQ(h.lose_count, 3);
+  EXPECT_EQ(h.gain_count, 1);
+  EXPECT_TRUE(h.lose.isEmpty());
 }
 // [다른 지역으로] 의 처음 옮길 곳 — 가장 위에서 형제가 있는 첫 단계의 다음 형제(캔버스 BulletCam1 → 별관동)
 TEST(RegionGroupLogic, DefaultMoveTargetPicksNearestSiblingBranch) {

@@ -6,10 +6,13 @@
 
 #include <atomic>
 #include <map>
+#include <chrono>
+#include <thread>
 #include <set>
 
 #include "api/api_server.h"
 #include "api/core_routes.h"
+#include "api/rule_engine.h"
 #include "db/repos.h"
 #include "nvrcore/time.h"
 #include "nvrcore/uuid.h"
@@ -23,6 +26,13 @@ namespace dto = nvr::dto;
 namespace perm = nvr::perm;
 
 namespace {
+
+// 이 시험 틀의 AuditLog 는 옛 표(nvr.db)에 쓴다 — 행의 detail 은 {"result","reason","detail"} 을 담은 글자다. 그 안의 detail.
+json legacyDetail(const json& row) {
+  if (!row["detail"].is_string()) return row["detail"];
+  const auto j = json::parse(row["detail"].get<std::string>(), nullptr, false);
+  return j.is_object() && j.contains("detail") ? j["detail"] : j;
+}
 
 constexpr const char* kAdminPw = "Adm1n!pass";
 constexpr const char* kUserPw = "User1!pass";
@@ -424,6 +434,454 @@ TEST_F(ApiTest, MissingTokenIs401AndMissingPermissionIs403) {
   auto auditor = userWithRoles("auditor1", {"role-auditor"});
   EXPECT_EQ(call("GET", "/api/v1/audit", auditor).status, 200);
   EXPECT_EQ(call("GET", "/api/v1/users", auditor).status, 403);
+}
+
+// PRD R12.2 · S17 — E-map 지도 메타데이터: GET /maps(로그인만, 부채꼴은 볼 수 있는 카메라만) · PUT /maps/{id}(camera.manage,
+// 지도 id = 지역 id, 부채꼴 · 핫스팟을 통째로 바꾼다). 값 검사 400 · 없는 지역 404 · 감사 map.update.
+// 지역을 지우면 그 지도 행도 지우고, 지워진 지역을 가리키는 핫스팟은 응답에서 뺀다.
+TEST_F(ApiTest, MapsMetadataRoundTripWithPermissionAndValidation) {
+  ASSERT_EQ(call("POST", "/api/v1/regions", admin_, {{"id", "A"}, {"name", "본관동"}}).status, 201);
+  ASSERT_EQ(call("POST", "/api/v1/regions", admin_, {{"id", "B"}, {"parent_id", "A"}, {"name", "1층"}}).status, 201);
+  ASSERT_EQ(call("POST", "/api/v1/regions", admin_, {{"id", "F"}, {"parent_id", "A"}, {"name", "2층"}}).status, 201);
+  ASSERT_EQ(call("POST", "/api/v1/regions", admin_, {{"id", "D"}, {"name", "별관"}}).status, 201);
+  const auto cam_b = createCamera("cam_b", "B");
+  const auto cam_x = createCamera("cam_x", "D");
+  json deny_x = {{"name", "cam_x 금지"},
+                 {"camera_rules", {{{"scope", "camera"}, {"target", cam_x}, {"allow", 0}, {"deny", perm::ALL}}}}};
+  auto role = call("POST", "/api/v1/roles", admin_, deny_x);
+  ASSERT_EQ(role.status, 201) << role.body.dump();
+  const auto watcher = userWithRoles("watcher", {"role-monitor", role.body["id"].get<std::string>()});
+  ASSERT_FALSE(watcher.empty());
+
+  auto empty = call("GET", "/api/v1/maps", watcher);
+  ASSERT_EQ(empty.status, 200);
+  EXPECT_TRUE(empty.body.is_array() && empty.body.empty()) << empty.body.dump();
+
+  const json plan = {{"cameras",
+                      {{{"camera", cam_b}, {"dir_deg", 90}, {"fov_deg", 60}, {"range", 0.2}},
+                       {{"camera", cam_x}, {"dir_deg", 180}, {"fov_deg", 90}, {"range", 0.1}}}},
+                     {"hotspots",
+                      {{{"region_id", "B"}, {"x", 0.1}, {"y", 0.1}, {"w", 0.3}, {"h", 0.2}},
+                       {{"region_id", "F"}, {"x", 0.5}, {"y", 0.5}, {"w", 0.4}, {"h", 0.4}}}}};
+  EXPECT_EQ(call("PUT", "/api/v1/maps/A", watcher, plan).status, 403);  // camera.manage 없음
+  EXPECT_EQ(call("PUT", "/api/v1/maps/ZZ", admin_, plan).status, 404);  // 없는 지역
+  auto put = call("PUT", "/api/v1/maps/A", admin_, plan);
+  ASSERT_EQ(put.status, 200) << put.body.dump();
+  EXPECT_EQ(put.body["id"], "A");
+  EXPECT_EQ(put.body["cameras"].size(), 2u);
+
+  auto all = call("GET", "/api/v1/maps", admin_);
+  ASSERT_EQ(all.status, 200);
+  ASSERT_EQ(all.body.size(), 1u) << all.body.dump();
+  EXPECT_EQ(all.body[0]["id"], "A");
+  EXPECT_EQ(all.body[0]["cameras"].size(), 2u);
+  EXPECT_EQ(all.body[0]["cameras"][0]["camera"], cam_b);
+  EXPECT_EQ(all.body[0]["cameras"][0]["dir_deg"], 90);
+  EXPECT_EQ(all.body[0]["hotspots"].size(), 2u);
+  EXPECT_TRUE(all.body[0]["updated_us"].is_number());
+  EXPECT_FALSE(all.body[0].contains("image"));  // 평면도 이미지는 다음 장
+
+  // 권한 없는 카메라(cam_x)의 부채꼴은 보이지 않는다 — 있는지도 드러내지 않는다
+  auto mine = call("GET", "/api/v1/maps", watcher);
+  ASSERT_EQ(mine.status, 200);
+  ASSERT_EQ(mine.body.size(), 1u);
+  ASSERT_EQ(mine.body[0]["cameras"].size(), 1u) << mine.body.dump();
+  EXPECT_EQ(mine.body[0]["cameras"][0]["camera"], cam_b);
+  EXPECT_EQ(mine.body.dump().find(cam_x), std::string::npos);
+
+  // 값 검사 — 저장하지 않고 400
+  auto bad = [&](json patch) {
+    json b = plan;
+    b.update(patch);
+    return call("PUT", "/api/v1/maps/A", admin_, b).status;
+  };
+  EXPECT_EQ(bad({{"cameras", {{{"camera", "no-such-camera"}}}}}), 400);
+  EXPECT_EQ(bad({{"cameras", {{{"camera", cam_b}, {"fov_deg", 0}}}}}), 400);
+  EXPECT_EQ(bad({{"cameras", {{{"camera", cam_b}, {"range", 2}}}}}), 400);
+  EXPECT_EQ(bad({{"cameras", {{{"camera", cam_b}}, {{"camera", cam_b}}}}}), 400);  // 같은 카메라 두 번
+  EXPECT_EQ(bad({{"cameras", "x"}}), 400);
+  EXPECT_EQ(bad({{"hotspots", {{{"region_id", "D"}, {"x", 0}, {"y", 0}, {"w", 0.1}, {"h", 0.1}}}}}), 400);  // 하위 아님
+  EXPECT_EQ(bad({{"hotspots", {{{"region_id", "A"}, {"x", 0}, {"y", 0}, {"w", 0.1}, {"h", 0.1}}}}}), 400);  // 자기 자신
+  EXPECT_EQ(bad({{"hotspots", {{{"region_id", "B"}, {"x", 0.9}, {"y", 0}, {"w", 0.3}, {"h", 0.1}}}}}), 400);  // 판 밖
+  EXPECT_EQ(bad({{"hotspots", {{{"region_id", "B"}, {"x", 0}, {"y", 0}, {"w", 0}, {"h", 0.1}}}}}), 400);    // 넓이 0
+  EXPECT_EQ(call("GET", "/api/v1/maps", admin_).body[0]["cameras"].size(), 2u);  // 그대로
+
+  // 지운 지역을 가리키는 핫스팟은 빼고, 지운 지역의 지도 행도 지운다
+  ASSERT_EQ(call("PUT", "/api/v1/maps/F", admin_, json::object()).status, 200);
+  ASSERT_EQ(call("DELETE", "/api/v1/regions/F", admin_).status, 200);
+  auto after = call("GET", "/api/v1/maps", admin_);
+  ASSERT_EQ(after.body.size(), 1u) << after.body.dump();
+  ASSERT_EQ(after.body[0]["hotspots"].size(), 1u) << after.body.dump();
+  EXPECT_EQ(after.body[0]["hotspots"][0]["region_id"], "B");
+
+  auth::AuditQuery q;
+  q.action = "map.update";
+  auto rows = audit_->list(q);
+  ASSERT_EQ(rows.size(), 2u);  // A · F 저장(실패는 기록하지 않는다)
+  EXPECT_EQ(rows.back()["target"], "A");
+}
+
+// 리뷰2 4536 M1 — PUT /maps 는 「요청자가 볼 수 있는 카메라 몫」 만 바꾼다. 보기 범위가 다른 두 관리자(camera.manage +
+// 지역 B · 지역 D 만)가 차례로 고쳐도 서로의 부채꼴이 남고, 응답 · GET 에 남의 것이 없다. 못 보는 카메라를 주면 없는
+// 카메라와 같은 400 이다(있는지 드러내지 않는다).
+TEST_F(ApiTest, MapsPutKeepsConesOfCamerasTheCallerCannotSee) {
+  ASSERT_EQ(call("POST", "/api/v1/regions", admin_, {{"id", "A"}, {"name", "본관동"}}).status, 201);
+  ASSERT_EQ(call("POST", "/api/v1/regions", admin_, {{"id", "B"}, {"parent_id", "A"}, {"name", "1층"}}).status, 201);
+  ASSERT_EQ(call("POST", "/api/v1/regions", admin_, {{"id", "D"}, {"parent_id", "A"}, {"name", "2층"}}).status, 201);
+  const auto cam_b = createCamera("cam_b", "B");
+  const auto cam_d = createCamera("cam_d", "D");
+  auto manager = [&](const std::string& name, const std::string& region) {
+    json prof = {{"name", name + " 관리"},
+                 {"global", {"camera.manage"}},
+                 {"camera_rules", {{{"scope", "region"}, {"target", region}, {"allow", perm::ALL}, {"deny", 0}}}}};
+    auto role = call("POST", "/api/v1/roles", admin_, prof);
+    EXPECT_EQ(role.status, 201) << role.body.dump();
+    return userWithRoles(name, {role.body["id"].get<std::string>()});
+  };
+  const auto mgr_b = manager("mgr_b", "B"), mgr_d = manager("mgr_d", "D");
+  ASSERT_FALSE(mgr_b.empty());
+  ASSERT_FALSE(mgr_d.empty());
+  auto cone = [](const std::string& cam, int dir) {
+    return json{{"camera", cam}, {"dir_deg", dir}, {"fov_deg", 60}, {"range", 0.2}};
+  };
+
+  ASSERT_EQ(call("PUT", "/api/v1/maps/A", mgr_b, {{"cameras", {cone(cam_b, 10)}}}).status, 200);
+  auto put_d = call("PUT", "/api/v1/maps/A", mgr_d, {{"cameras", {cone(cam_d, 20)}}});
+  ASSERT_EQ(put_d.status, 200) << put_d.body.dump();
+  ASSERT_EQ(put_d.body["cameras"].size(), 1u) << put_d.body.dump();  // 응답도 요청자 몫만
+  EXPECT_EQ(put_d.body["cameras"][0]["camera"], cam_d);
+
+  // 관리자(전체)에게는 둘 다 남아 있다 — mgr_d 의 PUT 이 cam_b 부채꼴을 지우지 않았다
+  auto all = call("GET", "/api/v1/maps", admin_);
+  ASSERT_EQ(all.body.size(), 1u);
+  ASSERT_EQ(all.body[0]["cameras"].size(), 2u) << all.body.dump();
+
+  // cameras 없이(핫스팟만) 고쳐도 응답에 남의 카메라가 없다
+  auto spots = call("PUT", "/api/v1/maps/A", mgr_d, {{"hotspots", json::array()}});
+  ASSERT_EQ(spots.status, 200);
+  EXPECT_EQ(spots.body.dump().find(cam_b), std::string::npos) << spots.body.dump();
+  EXPECT_EQ(call("GET", "/api/v1/maps", mgr_d).body.dump().find(cam_b), std::string::npos);
+
+  // 못 보는 카메라를 주면 없는 카메라와 같은 400(저장하지 않음)
+  auto foreign = call("PUT", "/api/v1/maps/A", mgr_d, {{"cameras", {cone(cam_b, 99)}}});
+  auto missing = call("PUT", "/api/v1/maps/A", mgr_d, {{"cameras", {cone("no-such-camera", 99)}}});
+  EXPECT_EQ(foreign.status, 400);
+  EXPECT_EQ(foreign.status, missing.status);
+  EXPECT_EQ(foreign.body["error"]["message"], missing.body["error"]["message"]);
+
+  // mgr_b 가 빈 배열로 자기 몫을 지워도 cam_d 는 남는다
+  ASSERT_EQ(call("PUT", "/api/v1/maps/A", mgr_b, {{"cameras", json::array()}}).status, 200);
+  auto left = call("GET", "/api/v1/maps", admin_).body[0]["cameras"];
+  ASSERT_EQ(left.size(), 1u) << left.dump();
+  EXPECT_EQ(left[0]["camera"], cam_d);
+  EXPECT_EQ(left[0]["dir_deg"], 20);
+}
+
+// PRD R12.2 · R15 · S19 첫 장 — 이벤트 규칙 저장(CRUD). 모양은 클라이언트 ruleToJson 과 같다. 권한 event.rule.manage,
+// 값 검사 400(저장하지 않음) · 없는 규칙 404 · 감사 event_rule.create · update · delete. 실행(평가 · 동작)은 둘째 장.
+TEST_F(ApiTest, EventRulesCrudWithValidationAndAudit) {
+  ASSERT_EQ(call("POST", "/api/v1/regions", admin_, {{"id", "A"}, {"name", "본관동"}}).status, 201);
+  const auto cam = createCamera("gate", "A");
+  const auto monitor = userWithRoles("watcher", {"role-monitor"});
+  ASSERT_FALSE(monitor.empty());
+
+  const json rule = {
+      {"name", "야간 정문 침입"},
+      {"enabled", true},
+      {"priority", 3},
+      {"triggers",
+       {{{"type", "camera.motion"}, {"source", "camera"}, {"topic", "tns1:VideoSource/MotionAlarm"}},
+        {{"type", "camera.io"}, {"source", "camera"}, {"topic", "tns1:Device/Trigger/DigitalInput"}, {"input", "1"}},
+        {{"type", "camera.offline"}, {"source", "server"}}}},
+      {"conditions",
+       {{"cameras", {{"all", false}, {"regions", {"A"}}, {"groups", json::array()}, {"cameras", {cam}}, {"include_children", true}}},
+        {"schedule", {{"days", {1, 2, 3, 4, 5}}, {"from", "22:00"}, {"to", "06:00"}}},
+        {"object", "person"},
+        {"min_duration_s", 3},
+        {"suppress_s", 60},
+        {"armed", "야간 경계"}}},
+      {"actions", {{{"type", "audit"}}}},
+      {"sop", {"현장 확인", "경비실 연락"}}};
+
+  EXPECT_EQ(call("GET", "/api/v1/event-rules", monitor).status, 403);
+  EXPECT_EQ(call("POST", "/api/v1/event-rules", monitor, rule).status, 403);
+  auto empty = call("GET", "/api/v1/event-rules", admin_);
+  ASSERT_EQ(empty.status, 200);
+  EXPECT_TRUE(empty.body.is_array() && empty.body.empty()) << empty.body.dump();
+
+  auto created = call("POST", "/api/v1/event-rules", admin_, rule);
+  ASSERT_EQ(created.status, 201) << created.body.dump();
+  const std::string id = created.body.value("id", "");
+  ASSERT_FALSE(id.empty());
+  EXPECT_TRUE(created.body["updated_us"].is_number());
+
+  auto list = call("GET", "/api/v1/event-rules", admin_);
+  ASSERT_EQ(list.body.size(), 1u);
+  const json& got = list.body[0];
+  EXPECT_EQ(got["id"], id);
+  EXPECT_EQ(got["name"], "야간 정문 침입");
+  EXPECT_EQ(got["priority"], 3);
+  EXPECT_EQ(got["triggers"], rule["triggers"]);      // 받은 모양 그대로 돌려준다
+  EXPECT_EQ(got["conditions"], rule["conditions"]);
+  EXPECT_EQ(got["actions"], rule["actions"]);
+  EXPECT_EQ(got["sop"], rule["sop"]);
+  EXPECT_EQ(call("GET", "/api/v1/event-rules/" + id, admin_).body["name"], "야간 정문 침입");
+  EXPECT_EQ(call("GET", "/api/v1/event-rules/nope", admin_).status, 404);
+
+  json off = rule;
+  off["enabled"] = false;
+  off["name"] = "야간 정문 침입(끔)";
+  auto upd = call("PUT", "/api/v1/event-rules/" + id, admin_, off);
+  ASSERT_EQ(upd.status, 200) << upd.body.dump();
+  EXPECT_EQ(call("GET", "/api/v1/event-rules/" + id, admin_).body["enabled"], false);
+  EXPECT_EQ(call("PUT", "/api/v1/event-rules/nope", admin_, off).status, 404);
+
+  // 값 검사 — 저장하지 않고 400
+  auto bad = [&](const json& patch) {
+    json b = rule;
+    b.merge_patch(patch);
+    return call("POST", "/api/v1/event-rules", admin_, b).status;
+  };
+  EXPECT_EQ(bad({{"name", ""}}), 400);
+  EXPECT_EQ(bad({{"priority", 4}}), 400);
+  EXPECT_EQ(bad({{"triggers", json::array()}}), 400);
+  EXPECT_EQ(bad({{"triggers", {{{"type", "no.such"}, {"source", "server"}}}}}), 400);
+  EXPECT_EQ(bad({{"triggers", {{{"type", "camera.io"}, {"source", "camera"}, {"input", std::string(40, '1')}}}}}), 400);
+  // E1 지원 목록 밖(총괄 결정) — 실행 못 하는 트리거 · 동작은 저장하지 않는다. 값이 맞아도 400
+  for (const char* t : {"camera.intrusion", "camera.line", "camera.tamper", "storage.volume_failed", "auth.login_failed",
+                        "webhook.received", "user.button"})
+    EXPECT_EQ(bad({{"triggers", {{{"type", t}}}}}), 400) << t;
+  EXPECT_EQ(bad({{"actions", {{{"type", "alarm"}}}}}), 400);
+  EXPECT_EQ(bad({{"actions", {{{"type", "record"}, {"pre_s", 5}, {"post_s", 30}, {"clip", true}}}}}), 400);
+  // webhook 은 E2 에서 지원 목록에 들었다 — 토큰에 제어 문자(Authorization 머리 끼워 넣기)는 400
+  EXPECT_EQ(bad({{"actions", {{{"type", "webhook"}, {"url", "https://vms.example/hook"}, {"token", "a\r\nX-Evil: 1"}}}}}), 400);
+  EXPECT_EQ(bad({{"actions", {{{"type", "webhook"}, {"url", "https://vms.example/hook"}, {"token", std::string(513, 't')}}}}}),
+            400);
+  EXPECT_EQ(bad({{"conditions", {{"cameras", {{"all", false}, {"regions", {"ZZ"}}}}}}}), 400);   // 없는 지역
+  EXPECT_EQ(bad({{"conditions", {{"cameras", {{"all", false}, {"regions", json::array()}, {"cameras", json::array()}}}}}}),
+            400);  // 범위가 비었다
+  EXPECT_EQ(bad({{"conditions", {{"schedule", {{"days", {8}}, {"from", "22:00"}, {"to", "06:00"}}}}}}), 400);
+  EXPECT_EQ(bad({{"conditions", {{"schedule", {{"days", {1}}, {"from", "25:00"}, {"to", "06:00"}}}}}}), 400);
+  EXPECT_EQ(bad({{"conditions", {{"object", "cat"}}}}), 400);
+  EXPECT_EQ(bad({{"actions", json::array()}}), 400);
+  EXPECT_EQ(bad({{"actions", {{{"type", "launch"}}}}}), 400);
+  EXPECT_EQ(bad({{"actions", {{{"type", "preset"}, {"camera", "nope"}, {"preset", "1"}}}}}), 400);
+  EXPECT_EQ(bad({{"actions", {{{"type", "webhook"}, {"url", "ftp://x"}}}}}), 400);
+  EXPECT_EQ(bad({{"actions", {{{"type", "webhook"}, {"url", "http://vms.example/hook"}}}}}), 400);  // https 만(총괄 결정 ②)
+  EXPECT_EQ(bad({{"actions", {{{"type", "notify"}, {"channel", "fax"}}}}}), 400);
+  EXPECT_EQ(call("GET", "/api/v1/event-rules", admin_).body.size(), 1u);  // 하나도 저장되지 않았다
+
+  ASSERT_EQ(call("DELETE", "/api/v1/event-rules/" + id, admin_).status, 200);
+  EXPECT_EQ(call("DELETE", "/api/v1/event-rules/" + id, admin_).status, 404);
+  EXPECT_TRUE(call("GET", "/api/v1/event-rules", admin_).body.empty());
+
+  std::multiset<std::string> actions;
+  for (const char* a : {"event_rule.create", "event_rule.update", "event_rule.delete"}) {
+    auth::AuditQuery q;
+    q.action = a;
+    for (const auto& r : audit_->list(q)) {
+      EXPECT_EQ(r["target"], id);
+      actions.insert(a);
+    }
+  }
+  EXPECT_EQ(actions, (std::multiset<std::string>{"event_rule.create", "event_rule.update", "event_rule.delete"}));
+}
+
+// 리뷰 b08f F2 — 저장은 검사한 키만(type 별 허용 키로 새 객체를 만든다). 모르는 키는 사라지고, 본문 64 KiB 초과는 400,
+// 규칙 1,000개 상한을 넘는 POST 는 409 다. SOP 항목은 글자 또는 {label} 만.
+TEST_F(ApiTest, EventRulesStoreOnlyCheckedKeysWithSizeAndCountLimits) {
+  const json rule = {{"name", "규칙"},
+                     {"x_top", "버림"},
+                     {"triggers", {{{"type", "camera.offline"}, {"source", "server"}, {"x_trig", 1}},
+                                   {{"type", "camera.io"}, {"source", "camera"}, {"input", "2"}}}},
+                     {"conditions", {{"cameras", {{"all", true}, {"x_scope", 2}}}, {"x_cond", 3}}},
+                     {"actions", {{{"type", "audit"}, {"x_act", std::string(1000, 'a')}, {"x_rec", 4}}}},
+                     {"sop", {"현장 확인", {{"label", "경비실 연락"}, {"done", true}, {"x_sop", 5}}}}};
+  auto created = call("POST", "/api/v1/event-rules", admin_, rule);
+  ASSERT_EQ(created.status, 201) << created.body.dump();
+  const auto got = call("GET", "/api/v1/event-rules/" + created.body["id"].get<std::string>(), admin_).body;
+  const std::string dump = got.dump();
+  for (const char* k : {"x_top", "x_trig", "x_scope", "x_cond", "x_act", "x_rec", "x_sop", "done"})
+    EXPECT_EQ(dump.find(k), std::string::npos) << k << " " << dump;
+  EXPECT_EQ(got["triggers"][1]["input"], "2");  // 아는 키는 남는다
+  EXPECT_EQ(got["sop"], json({"현장 확인", {{"label", "경비실 연락"}}}));
+  EXPECT_EQ(created.body, got);                // 응답도 저장한 모양
+
+  json big = rule;
+  big["x_pad"] = std::string(70 * 1024, 'p');  // 본문 64 KiB 초과
+  EXPECT_EQ(call("POST", "/api/v1/event-rules", admin_, big).status, 400);
+  json bad_sop = rule;
+  bad_sop["sop"] = {{{"done", true}}};  // label 없는 항목
+  EXPECT_EQ(call("POST", "/api/v1/event-rules", admin_, bad_sop).status, 400);
+
+  // 규칙 수 상한 1,000 — 999개를 더 넣어 1,000개를 채운 뒤 POST 는 409(저장하지 않음)
+  db_->transaction([&](db::Database& db) {
+    for (int i = 0; i < 999; ++i)
+      db.upsert("event_rules", {{"id", "fill-" + std::to_string(i)}, {"name", "채움"}, {"triggers_json", "[]"},
+                                {"actions_json", "[]"}, {"updated_us", 1}});
+  });
+  auto over = call("POST", "/api/v1/event-rules", admin_, rule);
+  EXPECT_EQ(over.status, 409) << over.body.dump();
+  EXPECT_EQ(db_->query("SELECT COUNT(*) AS n FROM event_rules")[0]["n"], 1000);
+}
+
+// S19 엔진 E1 — 저장된 이벤트마다 켜진 규칙을 평가한다(Active 노드만). 트리거 이름 대응(camera.motion ↔ motion ·
+// camera.io ↔ input), 범위(지역 하위 포함 · 그룹 · 카메라), 스케줄(자정 넘김), 억제(같은 규칙 · 카메라 suppress_s 안).
+// 발동은 감사 event_rule.fire(detail 에 동작별 결과). E1 이 실행하는 동작은 audit 하나.
+TEST_F(ApiTest, RuleEngineEvaluatesAndRecordsFiring) {
+  ASSERT_EQ(call("POST", "/api/v1/regions", admin_, {{"id", "A"}, {"name", "본관동"}}).status, 201);
+  ASSERT_EQ(call("POST", "/api/v1/regions", admin_, {{"id", "B"}, {"parent_id", "A"}, {"name", "1층"}}).status, 201);
+  ASSERT_EQ(call("POST", "/api/v1/regions", admin_, {{"id", "D"}, {"name", "별관"}}).status, 201);
+  const auto cam_b = createCamera("cam_b", "B"), cam_d = createCamera("cam_d", "D");
+  auto post = [&](json r) {
+    auto res = call("POST", "/api/v1/event-rules", admin_, r);
+    EXPECT_EQ(res.status, 201) << res.body.dump();
+    return res.body.value("id", "");
+  };
+  const json base = {{"name", "본관 모션"},
+                     {"triggers", {{{"type", "camera.motion"}, {"source", "camera"}}}},
+                     {"conditions", {{"cameras", {{"all", false}, {"regions", {"A"}}, {"include_children", true}}},
+                                     {"suppress_s", 60}}},
+                     {"actions", {{{"type", "audit"}}}}};
+  const auto motion = post(base);
+  json night = base;
+  night["name"] = "월요일 밤 IO";
+  night["triggers"] = {{{"type", "camera.io"}, {"source", "camera"}}};
+  night["conditions"] = {{"schedule", {{"days", {1}}, {"from", "22:00"}, {"to", "06:00"}}}};
+  const auto io_rule = post(night);
+  json off = base;
+  off["name"] = "꺼진 규칙";
+  off["enabled"] = false;
+  post(off);
+
+  bool active = true;
+  int weekday = 2, minute = 3 * 60;  // 화요일 03:00 — 월요일 22:00~06:00 창 안
+  api::RuleEngine engine(*db_, audit_.get(), [&] { return active; },
+                         [&](int64_t) { return api::LocalTime{weekday, minute}; });
+  // 평가는 엔진 작업 스레드에서 한다(리뷰 7a92 F1) — 넣고 끝날 때까지 기다린다
+  auto feed = [&](const dto::Event& e) {
+    engine.push(e);
+    engine.waitIdle();
+  };
+  auto fires = [&](const std::string& rule) {
+    auth::AuditQuery q;
+    q.action = "event_rule.fire";
+    size_t n = 0;
+    for (const auto& r : audit_->list(q))
+      if (r["target"] == rule) ++n;
+    return n;
+  };
+  auto ev = [](std::string type, std::string cam, int64_t at) {
+    dto::Event e;
+    e.id = nvr::Uuid::generate().str();
+    e.type = std::move(type);
+    e.camera_id = std::move(cam);
+    e.start_us = at;
+    return e;
+  };
+  const int64_t t0 = nvr::nowUs();
+  feed(ev("motion", cam_b, t0));  // 서버 이름 motion = 규칙 camera.motion · B 는 A 의 하위
+  EXPECT_EQ(fires(motion), 1u);
+  feed(ev("motion", cam_b, t0 + 10'000'000));  // 60초 억제 안
+  EXPECT_EQ(fires(motion), 1u);
+  feed(ev("motion", cam_b, t0 + 61'000'000));  // 억제 지남
+  EXPECT_EQ(fires(motion), 2u);
+  feed(ev("motion", cam_d, t0));  // 범위 밖
+  EXPECT_EQ(fires(motion), 2u);
+  feed(ev("input", cam_d, t0));  // camera.io ↔ input · 월요일 밤 창 안 · 범위 조건 없음
+  EXPECT_EQ(fires(io_rule), 1u);
+  weekday = 2, minute = 7 * 60;  // 화요일 07:00 — 창 밖
+  feed(ev("input", cam_d, t0 + 1));
+  EXPECT_EQ(fires(io_rule), 1u);
+  active = false;  // Standby 는 평가하지 않는다
+  feed(ev("motion", cam_b, t0 + 200'000'000));
+  EXPECT_EQ(fires(motion), 2u);
+
+  auth::AuditQuery q;
+  q.action = "event_rule.fire";
+  const auto rows = audit_->list(q);
+  ASSERT_FALSE(rows.empty());
+  const json d = legacyDetail(rows[0]);
+  EXPECT_EQ(d["actions"], json::parse(R"([{"type":"audit","ok":true}])")) << d.dump();
+  EXPECT_TRUE(d.contains("event_id"));
+  EXPECT_EQ(rows.size(), 3u);  // 꺼진 규칙은 발동하지 않았다
+
+  // POST /event-rules/test — 판정 단계와 동작 결과. real 이면 동작을 실제로 하고 감사 event_rule.test
+  json probe = {{"rule", base}, {"event", {{"type", "camera.motion"}, {"camera_id", cam_b}, {"start_us", t0}}}, {"real", true}};
+  auto t = call("POST", "/api/v1/event-rules/test", admin_, probe);
+  ASSERT_EQ(t.status, 200) << t.body.dump();
+  EXPECT_EQ(t.body["matched"], true);
+  EXPECT_TRUE(t.body["steps"].is_array() && !t.body["steps"].empty());
+  EXPECT_EQ(t.body["actions"], json::parse(R"([{"type":"audit","ok":true}])"));
+  probe["event"]["camera_id"] = cam_d;
+  auto miss = call("POST", "/api/v1/event-rules/test", admin_, probe);
+  ASSERT_EQ(miss.status, 200);
+  EXPECT_EQ(miss.body["matched"], false);
+  EXPECT_EQ(miss.body["actions"][0]["ok"], false);
+  EXPECT_EQ(miss.body["actions"][0]["reason"], "not_matched");
+  auth::AuditQuery tq;
+  tq.action = "event_rule.test";
+  EXPECT_EQ(audit_->list(tq).size(), 1u);  // 맞은 시험만 실제로 했다
+  EXPECT_EQ(call("POST", "/api/v1/event-rules/test", userWithRoles("watcher2", {"role-monitor"}), probe).status, 403);
+  probe["rule"]["actions"] = {{{"type", "alarm"}}};
+  EXPECT_EQ(call("POST", "/api/v1/event-rules/test", admin_, probe).status, 400);  // 저장과 같은 검사
+}
+
+// 리뷰 7a92 F1 — push 는 큐에 넣기만 하고 곧바로 돌아온다(녹화 · 수집 · PullPoint 스레드를 막지 않는다). 큐가 차면
+// 가장 오래된 것을 버리고 그 수를 센다. 시각 단언 없이: 작업 스레드가 막힌 동안 다른 스레드의 push 가 끝나는지 본다.
+TEST_F(ApiTest, RuleEngineQueuesWithoutBlockingAndDropsOldestWhenFull) {
+  ASSERT_EQ(call("POST", "/api/v1/event-rules", admin_,
+                 {{"name", "끊김"},
+                  {"triggers", {{{"type", "camera.offline"}, {"source", "server"}}}},
+                  {"actions", {{{"type", "audit"}}}}})
+                .status,
+            201);
+  std::mutex gate;
+  std::unique_lock hold(gate);  // 작업 스레드의 첫 평가(active 판정)를 막아 둔다
+  std::atomic<int> calls{0};
+  api::RuleEngine engine(
+      *db_, audit_.get(),
+      [&] {
+        if (calls++ == 0) std::lock_guard g(gate);
+        return true;
+      },
+      api::systemLocalTime, /*cap=*/2);
+  auto ev = [](int i) {
+    dto::Event e;
+    e.id = "ev-" + std::to_string(i);
+    e.type = "camera.offline";
+    e.camera_id = "cam-" + std::to_string(i);  // 카메라가 달라 억제 없음
+    e.start_us = nvr::nowUs();
+    return e;
+  };
+  engine.push(ev(0));
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return calls.load() == 1; }));  // 0 번을 꺼내 막힘
+  // 막힌 동안 다른 스레드의 push 4건이 끝난다(막혔다면 gate 를 풀 때까지 끝나지 않는다)
+  std::atomic<bool> pushed{false};
+  std::thread producer([&] {
+    for (int i = 1; i <= 4; ++i) engine.push(ev(i));  // 1 · 2 가 차고 3 · 4 가 들어오며 1 · 2 를 밀어낸다
+    pushed = true;
+  });
+  const bool done = nvr::test::waitUntil([&] { return pushed.load(); }, std::chrono::seconds(10));
+  hold.unlock();
+  producer.join();
+  ASSERT_TRUE(done);
+  EXPECT_EQ(engine.dropped(), 2u);
+  engine.waitIdle();
+  auth::AuditQuery q;
+  q.action = "event_rule.fire";
+  std::multiset<std::string> fired;
+  for (const auto& r : audit_->list(q)) fired.insert(legacyDetail(r)["event_id"].get<std::string>());
+  EXPECT_EQ(fired, (std::multiset<std::string>{"ev-0", "ev-3", "ev-4"}));
+
+  // 리뷰 7a92 MINOR 1 — stop 뒤(서버 종료 중 cluster 소멸 전)에 이벤트가 와도 active(cluster) 판정을 부르지 않는다
+  const int before = calls.load();
+  engine.stop();
+  engine.push(ev(9));
+  engine.waitIdle();  // 멈춘 엔진은 곧바로 돌아온다
+  EXPECT_EQ(calls.load(), before);
+  EXPECT_EQ(audit_->list(q).size(), 3u);
+  engine.stop();  // 두 번 불러도 된다(소멸자도 부른다)
 }
 
 TEST_F(ApiTest, MonitorSeesOnlyPermittedCamerasWithEffectivePerms) {
@@ -833,6 +1291,69 @@ TEST_F(ApiTest, AccessPreviewForCameraMoveAndRegionDelete) {
     EXPECT_EQ(h.body.dump().find("pv_a"), std::string::npos);
   }
   EXPECT_EQ(call("GET", "/api/v1/cameras/" + cam + "/access-preview?region_id=" + rb, placer).body["gain_count"], 1);
+}
+
+// S21 북마크: nvr.db(복제 — oplog 에 남음) · 그 카메라 BOOKMARK 만 보고 만들고 고치고 지움 · 클라이언트 별칭(camera · at_us ·
+// name · memo) 받고 냄 · cameras/from/to 거름 · 잠긴 북마크 삭제는 storage.manage + 사유 · 감사 bookmark.delete.
+TEST_F(ApiTest, BookmarksCrudByBookmarkPermission) {
+  const std::string ca = createCamera("cam_bm_a"), cb = createCamera("cam_bm_b");
+  const auto role = call("POST", "/api/v1/roles", admin_,
+                         {{"name", "북마크 a"},
+                          {"camera_rules", {{{"scope", "camera"}, {"target", ca}, {"allow", perm::LIVE | perm::PLAYBACK | perm::BOOKMARK}, {"deny", 0}}}}});
+  ASSERT_EQ(role.status, 201) << role.body.dump();
+  const std::string op = userWithRoles("bm_op", {role.body["id"].get<std::string>()});
+  ASSERT_FALSE(op.empty());
+
+  const int64_t seq0 = db_->lastSeq();
+  auto made = call("POST", "/api/v1/bookmarks", op, {{"camera", ca}, {"at_us", 1000}, {"end_us", 5000}, {"name", "정문 수상"}});
+  ASSERT_EQ(made.status, 201) << made.body.dump();
+  EXPECT_EQ(made.body["camera_id"], ca);
+  EXPECT_EQ(made.body["start_us"], 1000);
+  EXPECT_EQ(made.body["title"], "정문 수상");
+  EXPECT_EQ(made.body["name"], "정문 수상");
+  EXPECT_EQ(made.body["created_by"], "bm_op");
+  EXPECT_EQ(made.body["locked"], false);
+  EXPECT_GT(db_->lastSeq(), seq0);  // 복제 표 — oplog
+  const std::string id = made.body["id"];
+  EXPECT_EQ(call("POST", "/api/v1/bookmarks", op, {{"camera_id", cb}, {"start_us", 1}}).status, 404);  // BOOKMARK 없음
+  EXPECT_EQ(call("POST", "/api/v1/bookmarks", op, {{"camera_id", ca}, {"start_us", 9}, {"end_us", 3}}).status, 400);
+  ASSERT_EQ(call("POST", "/api/v1/bookmarks", admin_, {{"camera_id", cb}, {"start_us", 2000}}).status, 201);
+
+  auto mine = call("GET", "/api/v1/bookmarks", op);
+  ASSERT_EQ(mine.status, 200);
+  ASSERT_EQ(mine.body["bookmarks"].size(), 1u);  // cb 는 안 보임
+  EXPECT_EQ(call("GET", "/api/v1/bookmarks?cameras=" + ca + "," + cb, admin_).body["bookmarks"].size(), 2u);
+  EXPECT_EQ(call("GET", "/api/v1/bookmarks?cameras=" + cb, admin_).body["bookmarks"].size(), 1u);
+  EXPECT_EQ(call("GET", "/api/v1/bookmarks?from=6000&to=9000", admin_).body["bookmarks"].size(), 0u);
+  EXPECT_EQ(call("GET", "/api/v1/bookmarks?from=4000&to=4500", admin_).body["bookmarks"].size(), 1u);  // 겹침
+
+  // 리뷰2 MINOR ①: 상한(5000)은 권한으로 거른 뒤 — 앞쪽에 볼 수 없는 카메라 행이 5000 개 넘게 있어도 자기 것이 보인다
+  db_->transaction([&](db::Database& db) {
+    for (int i = 0; i < 5001; ++i)
+      db.exec("INSERT INTO bookmarks(id, camera_id, start_us, end_us, locked) VALUES(?,?,?,?,0)",
+              {"bulk-" + std::to_string(i), cb, 10 + i % 500, 20 + i % 500});
+  });
+  const auto narrow = call("GET", "/api/v1/bookmarks", op);
+  ASSERT_EQ(narrow.status, 200);
+  ASSERT_EQ(narrow.body["bookmarks"].size(), 1u);
+  EXPECT_EQ(narrow.body["bookmarks"][0]["id"], id);
+  EXPECT_EQ(call("GET", "/api/v1/bookmarks", admin_).body["bookmarks"].size(), 5000u);  // 상한
+  db_->exec("DELETE FROM bookmarks WHERE id LIKE 'bulk-%'");
+
+  auto put = call("PUT", "/api/v1/bookmarks/" + id, op, {{"memo", "경찰 요청"}});
+  ASSERT_EQ(put.status, 200);
+  EXPECT_EQ(put.body["note"], "경찰 요청");
+  EXPECT_EQ(put.body["title"], "정문 수상");
+
+  // 잠긴 북마크(잠금 동작은 2단계 — 표에 직접): BOOKMARK 만으로는 못 지움, storage.manage 도 사유 필요
+  db_->exec("UPDATE bookmarks SET locked=1 WHERE id=?", {id});
+  EXPECT_EQ(call("DELETE", "/api/v1/bookmarks/" + id, op, json::object()).status, 403);
+  EXPECT_EQ(call("DELETE", "/api/v1/bookmarks/" + id, admin_, json::object()).status, 400);
+  ASSERT_EQ(call("DELETE", "/api/v1/bookmarks/" + id + "?reason=" + httplib::encode_uri_component("수사 종료"), admin_).status, 200);
+  EXPECT_TRUE(db_->query("SELECT 1 FROM bookmarks WHERE id=?", {id}).empty());
+  const auto rows = audit_->list(0, 0, "admin", "bookmark.delete", 10);
+  ASSERT_EQ(rows.size(), 1u);
+  EXPECT_NE(rows[0].dump().find("수사 종료"), std::string::npos);
 }
 
 TEST_F(ApiTest, RegionsGroupsUsersRolesCrud) {

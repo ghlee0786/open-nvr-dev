@@ -16,6 +16,7 @@
 
 #include "cluster/force_active.h"
 #include "cluster/versions.h"
+#include "db/column_class.h"
 #include "nvrcore/encoding.h"
 #include "nvrcore/log.h"
 #include "nvrcore/time.h"
@@ -153,22 +154,8 @@ struct ResyncBlocked : std::runtime_error {
 };
 
 // 비밀 열을 가린다 — cluster.manage 만으로 비밀번호 해시 · 토큰 · 카메라 비밀번호 봉투 · 보안 설정 값을 보이지 않게(R8.4).
-// 가린 것이 있으면 true.
-bool maskSecrets(const std::string& table, json& row) {
-  static const std::set<std::string> kSecretCols = {"password_hash", "hash", "token_hash", "resume_hash", "password_enc"};
-  if (!row.is_object()) return false;
-  bool masked = false;
-  for (auto& [k, v] : row.items())
-    if (kSecretCols.count(k) && !v.is_null()) {
-      v = nullptr;
-      masked = true;
-    }
-  if (table == "settings" && row.contains("value") && db::Database::classify("settings", "upsert", row) == "security") {
-    row["value"] = nullptr;
-    masked = true;
-  }
-  return masked;
-}
+// 분류는 db/column_class 한 곳(분류 안 된 열도 가린다 — spare 23). 가린 것이 있으면 true.
+bool maskSecrets(const std::string& table, json& row) { return db::maskSecrets(table, row); }
 
 // 재적용할 수 있는 표와 그 표를 고치는 권한(R7.4 — 재적용 · 폐기 모두)
 const std::map<std::string, std::string>& conflictPerms() {
@@ -334,6 +321,21 @@ void ClusterService::registerRoutes(api::ApiServer* peer_api) {
                           if (raw.empty()) return api::sendError(res, 404, "not_found", "맡긴 체크포인트가 없다");
                           api::sendJson(res, 200, json::parse(raw));
                         }));
+  // 노드 발견(R7.7 · H3-2) — 인증 없음, 사용자 API(7443)에만. 클라이언트가 끊긴 뒤 노드 목록에 1초마다 묻는다:
+  // {node, state, epoch, versions} 만(피어 · 부하 · 임대는 내지 않는다). IP 하나가 1초에 kWhoisPerSec 번을 넘으면 429.
+  api_.publicRoute("GET", "/api/v1/cluster/whois", [this](const Request& req, Response& res) {
+    constexpr int kWhoisPerSec = 10;
+    {
+      std::lock_guard lk(whois_mu_);
+      const int64_t now = mono();
+      if (whois_hits_.size() > 1024) std::erase_if(whois_hits_, [&](const auto& e) { return now - e.second.first >= 1'000'000; });
+      auto& [since, n] = whois_hits_[req.remote_addr];
+      if (now - since >= 1'000'000) since = now, n = 0;
+      if (++n > kWhoisPerSec)
+        return api::sendError(res, 429, "rate_limited", "잠시 뒤 다시 묻는다", {{"retry_after_s", 1}});
+    }
+    api::sendJson(res, 200, {{"node", cfg_.node_id}, {"state", stateName(state_)}, {"epoch", epoch_.load()}, {"versions", versions(db_)}});
+  });
   api_.route("GET", "/api/v1/cluster/conflicts", "cluster.manage", [this](const Request&, Response& res, const auth::Principal&) {
     json out = json::array();
     for (auto r : db_.query("SELECT * FROM repl_conflicts ORDER BY detected_us DESC LIMIT 500")) {

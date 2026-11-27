@@ -349,6 +349,8 @@ void LiveScreen::signedOut() {
   ptz_->setCamera({}, {});
   names_.clear();
   recording_.clear();
+  saved_us_ = 0;  // 「자동 저장됨」 은 앞 사용자의 저장 시각이다(spare 26)
+  refreshTabStatus();
 }
 
 void LiveScreen::openMemo(const LiveEvent& ev) {

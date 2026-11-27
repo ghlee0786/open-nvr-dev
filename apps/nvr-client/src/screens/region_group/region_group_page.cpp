@@ -1462,8 +1462,12 @@ QDialog* RegionGroupPage::askMoveCamera(const QString& camera_id, const QString&
     for (const AccessPreview::Person& p : people) {
       auto* row = new QHBoxLayout;
       row->setSpacing(m::kSpaceSm);
-      row->addWidget(new QLabel(p.user, f));
+      // 이름 · 역할 · 규칙은 서버 글 — 서식으로 해석하지 않는다(리뷰 ca9b MINOR)
+      auto* name = new QLabel(p.user, f);
+      name->setTextFormat(Qt::PlainText);
+      row->addWidget(name);
       auto* d = health::mutedLabel(p.detail, f);
+      d->setTextFormat(Qt::PlainText);
       d->setFont(ui::uiFont(m::kTextSm));
       row->addWidget(d);
       row->addStretch(1);
@@ -1508,9 +1512,15 @@ QDialog* RegionGroupPage::askMoveCamera(const QString& camera_id, const QString&
                      return;
                    }
                    ic->addWidget(box(QStringLiteral("S11-04-lose"), QStringLiteral("bad"),
-                                     QStringLiteral("− 볼 수 없게 됨 %1").arg(pv.lose.size()), Tone::Bad, pv.lose));
+                                     QStringLiteral("− 볼 수 없게 됨 %1").arg(pv.lose_count), Tone::Bad, pv.lose));
                    ic->addWidget(box(QStringLiteral("S11-04-gain"), QStringLiteral("ok"),
-                                     QStringLiteral("+ 새로 볼 수 있음 %1").arg(pv.gain.size()), Tone::Ok, pv.gain));
+                                     QStringLiteral("+ 새로 볼 수 있음 %1").arg(pv.gain_count), Tone::Ok, pv.gain));
+                   if (pv.names_hidden) {
+                     auto* hidden = health::mutedLabel(QStringLiteral("이름은 사용자 · 역할 관리 권한이 있어야 보입니다"), impact);
+                     hidden->setObjectName(QStringLiteral("S11-04-names-hidden"));
+                     hidden->setFont(ui::uiFont(m::kTextSm));
+                     ic->addWidget(hidden);
+                   }
                    if (pv.same >= 0) {
                      auto* same = health::mutedLabel(
                          pv.same_note.isEmpty() ? QStringLiteral("= 그대로 %1명").arg(pv.same)
@@ -1671,10 +1681,10 @@ QDialog* RegionGroupPage::askDeleteRegion() {
                    lose->setText(st == PreviewState::Pending ? QStringLiteral("서버 준비 중") : QStringLiteral("확인 못 함"));
                    return;
                  }
-                 lose->setText(QStringLiteral("− %1").arg(pv.lose.size()));
-                 health::setTone(lose, pv.lose.isEmpty() ? Tone::Muted : Tone::Bad);
-                 gain->setText(QStringLiteral("+ %1").arg(pv.gain.size()));
-                 health::setTone(gain, pv.gain.isEmpty() ? Tone::Muted : Tone::Ok);
+                 lose->setText(QStringLiteral("− %1").arg(pv.lose_count));
+                 health::setTone(lose, pv.lose_count == 0 ? Tone::Muted : Tone::Bad);
+                 gain->setText(QStringLiteral("+ %1").arg(pv.gain_count));
+                 health::setTone(gain, pv.gain_count == 0 ? Tone::Muted : Tone::Ok);
                  sep->show();
                  gain->show();
                });

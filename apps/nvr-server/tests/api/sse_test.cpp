@@ -686,6 +686,68 @@ TEST_F(SseTest, AlarmTransitionsAreConditionalAndMemoIsBounded) {
   ctx_.alarms = nullptr;
 }
 
+// spare 24: claim 의 reason(모두 확인의 사유)은 감사 reason 에, resolve 의 sop([{label, done}])는 알람 행 sop 와 감사 detail 에.
+// GET closed_from · closed_to 는 closed_us 범위 — 어제 열려 오늘 닫힌 알람도 「오늘 처리」 에 든다. 잘못된 reason · sop 는 400.
+TEST_F(SseTest, AlarmClaimReasonResolveSopAndClosedRange) {
+  ASSERT_EQ(kc_init(), KC_OK);  // 감사 detail 의 labels_sha256(kc_sha256)
+  api::AlarmStore store(*db_);
+  ctx_.alarms = &store;
+  const auto cam = createCamera("cam-alarm3");
+  const int64_t now = nvr::nowUs();
+  nvr::dto::Event e;
+  e.id = "ev-4";
+  e.camera_id = cam;
+  e.type = "motion";
+  e.severity = 2;
+  e.start_us = now - 86'400'000'000;  // 어제 열림
+  const std::string id = (*store.onEvent(e))["id"];
+  const std::string base = "/api/v1/alarms/" + id;
+
+  auto bad = call("POST", base + "/claim", admin_, {{"reason", std::string(1001, 'x')}});
+  EXPECT_EQ(bad.status, 400);
+  EXPECT_EQ(bad.body["error"]["details"]["field"], "reason");
+  ASSERT_EQ(call("POST", base + "/claim", admin_, {{"reason", "모두 확인 — 점검 중"}}).status, 200);
+  EXPECT_EQ(call("POST", base + "/resolve", admin_, {{"memo", "x"}, {"sop", "다 함"}}).status, 400);
+  EXPECT_EQ(call("POST", base + "/resolve", admin_, {{"memo", "x"}, {"sop", json::array({{{"label", 1}, {"done", true}}})}}).status,
+            400);
+  const json sop = json::array({{{"label", "현장 확인"}, {"done", true}}, {{"label", "보고"}, {"done", false}}});
+  auto done = call("POST", base + "/resolve", admin_, {{"memo", "처리"}, {"sop", sop}});
+  ASSERT_EQ(done.status, 200) << done.body.dump();
+  EXPECT_EQ(done.body["sop"], sop);
+  EXPECT_EQ((*store.get(id))["sop"], sop);
+
+  const std::string today = std::to_string(now - 3'600'000'000);
+  EXPECT_TRUE(call("GET", "/api/v1/alarms?state=resolved&from=" + today, admin_).body["items"].empty());  // opened 범위로는 빠짐
+  auto closed = call("GET", "/api/v1/alarms?state=resolved,false_alarm&closed_from=" + today +
+                                "&closed_to=" + std::to_string(nvr::nowUs() + 60'000'000), admin_);
+  ASSERT_EQ(closed.status, 200);
+  ASSERT_EQ(closed.body["items"].size(), 1u);
+  EXPECT_EQ(closed.body["items"][0]["id"], id);
+  EXPECT_TRUE(call("GET", "/api/v1/alarms?closed_to=" + today, admin_).body["items"].empty());
+  EXPECT_TRUE(call("GET", "/api/v1/alarms?closed_from=" + std::to_string(nvr::nowUs() + 60'000'000), admin_).body["items"].empty());  // 닫힌 시각 뒤부터는 빠짐
+  EXPECT_EQ(call("GET", "/api/v1/alarms?closed_from=x", admin_).status, 400);
+
+  // 옛 감사 표(legacy)는 detail 을 {result, reason, detail} 로 감싼 문자열로 낸다 — 풀어서 안을 꺼낸다
+  auto outer = [](const json& row) {
+    const json& d = row["detail"];
+    return d.is_string() ? json::parse(d.get<std::string>(), nullptr, false) : d;
+  };
+  auth::AuditQuery q;
+  q.action = "alarm.claim";
+  const auto claims = audit_->list(q);
+  ASSERT_EQ(claims.size(), 1u);
+  EXPECT_EQ(outer(claims[0])["reason"], "모두 확인 — 점검 중") << claims[0].dump();
+  q.action = "alarm.resolve";
+  const auto res = audit_->list(q);
+  ASSERT_EQ(res.size(), 1u);
+  // 리뷰2 MINOR ①: 감사 체인에는 요약만(전체 SOP 는 알람 행 sop_json 에만)
+  EXPECT_EQ(outer(res[0])["detail"]["sop"]["total"], 2) << res[0].dump();
+  EXPECT_EQ(outer(res[0])["detail"]["sop"]["done"], 1) << res[0].dump();
+  EXPECT_EQ(outer(res[0])["detail"]["sop"]["labels_sha256"].get<std::string>().size(), 64u) << res[0].dump();
+  EXPECT_EQ(res[0].dump().find("현장 확인"), std::string::npos) << res[0].dump();
+  ctx_.alarms = nullptr;
+}
+
 // 리뷰2 ④: AlarmQueue — push 는 작업 스레드가 막혀 있어도 곧바로 돌아오고, 상한을 넘으면 버리고 센다. 풀리면 남은 것을 처리.
 TEST_F(SseTest, AlarmQueuePushNeverBlocksAndDropsOverCap) {
   api::AlarmStore store(*db_);

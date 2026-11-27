@@ -139,6 +139,7 @@ void SessionManager::logout() {
   if (state_ == State::Online) rest_->post(QStringLiteral("/api/v1/auth/logout"), json::object(), {});
   clearSession();
   setState(State::LoggedOut);
+  emit signedOut();
 }
 
 void SessionManager::clearSession() {
@@ -150,6 +151,7 @@ void SessionManager::clearSession() {
   password_.fill(QChar(0));
   password_.clear();
   user_.clear();
+  must_rename_ = false;
   login_urls_.clear();
   info_ = {};
   url_ = QUrl();
@@ -215,7 +217,11 @@ void SessionManager::attempt(Purpose purpose, std::vector<QUrl> candidates, size
                 if (r.ok) {
                   try {
                     auto resp = r.body.get<nvr::dto::LoginResponse>();
-                    if (!resp.token.empty()) return onLoginOk(purpose, url, resp);
+                    if (!resp.token.empty()) {
+                      // must_rename 은 있을 때만 오는 필드(R12.2 `must_rename?`) — DTO 밖에서 읽는다
+                      must_rename_ = r.body.value("must_rename", json(false)) == json(true);
+                      return onLoginOk(purpose, url, resp);
+                    }
                   } catch (const json::exception&) {
                   }
                   r.error = {r.status, QStringLiteral("bad_json"), QStringLiteral("로그인 응답 형식이 틀렸다")};

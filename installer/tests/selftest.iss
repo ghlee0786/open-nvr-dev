@@ -179,6 +179,8 @@ begin
   end;
   Expect('user id ok', IsUserId('admin.01'));
   Expect('user id bad', not IsUserId('1admin'));
+  Expect('user id reserved', not IsUserId('Admin'));
+  Expect('user id reserved 2', not IsUserId('open-nvr'));
 
   // 창 로직
   Expect('ha page hidden for single', ShouldSkipPage(Pages[7].ID));
