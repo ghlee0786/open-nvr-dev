@@ -1983,8 +1983,11 @@ TEST_F(ClusterTest, WhoisCarriesEpochAndVersions) {
   EXPECT_EQ(before.body["versions"], cluster::versions(*a_.db));
   for (const char* k : {"sw", "schema", "proto"}) EXPECT_TRUE(before.body["versions"].contains(k)) << k;
 
-  std::string err;
-  ASSERT_TRUE(a_.cluster->switchover(&err)) << err;
+  ASSERT_TRUE(waitFor([&] { return a_.cluster->status()["peers"][0]["state"] == "standby"; }));
+  const std::string token = login(a_);
+  ASSERT_FALSE(token.empty());
+  auto sw = call(a_.port, "POST", "/api/v1/cluster/switchover", {{"Authorization", "Bearer " + token}});
+  ASSERT_EQ(sw.status, 200) << sw.body.dump();
   ASSERT_TRUE(waitFor([&] { return b_.active(); }));
   ASSERT_TRUE(waitFor([&] { return call(b_.port, "GET", "/api/v1/cluster/whois").body.value("state", "") == "active"; }));
   const auto after = call(b_.port, "GET", "/api/v1/cluster/whois");
