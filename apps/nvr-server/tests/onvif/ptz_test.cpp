@@ -115,6 +115,7 @@ class PtzTest : public ::testing::Test {
     api_ = std::make_unique<api::ApiServer>(*auth_);
     onvif::PtzOptions o;
     o.now_us = [this] { return clock_.load(); };
+    o.active = [this] { return active_.load(); };
     ptz_ctl_ = onvif::registerPtzRoutes(*api_, *mgr_, *perms_, o);
     ASSERT_TRUE(api_->start("127.0.0.1", nvr::test::allocatePort()));
     cam_ = addCamera(ptz_.url());
@@ -187,6 +188,7 @@ class PtzTest : public ::testing::Test {
   void setLimits(const json& limits) { db::CameraRepo(*db_).updateFields(cam_, {{"ptz_limits", limits}}); }
 
   std::atomic<int64_t> clock_{1'000'000'000'000};
+  std::atomic<bool> active_{true};
   nvr::test::TempDir dir_;
   std::unique_ptr<db::Database> db_;
   std::unique_ptr<auth::AuthService> auth_;
@@ -401,4 +403,20 @@ TEST_F(PtzTest, HomeReturnAfterIdle) {
     ptz_ctl_->returnHome();
     EXPECT_EQ(ptz_.count(), n) << lim.dump();
   }
+}
+
+// P3a 재리뷰2 MINOR — 전환으로 Standby 가 된 옛 Active 가 홈 명령을 보내 새 Active 의 조작자를 끊지 않게: 홈 복귀는 Active
+// 일 때만 돌고, Active 를 벗어나면 조작 표를 비운다(다시 Active 가 되어도 옛 조작으로 홈을 보내지 않는다).
+TEST_F(PtzTest, HomeReturnOnlyWhileActive) {
+  const auto op = user("operator1", "role-operator");
+  setLimits({{"pan", {-180, 180}}, {"tilt", {-90, 90}}, {"home_return_s", 10}, {"presets", nullptr}});
+  ASSERT_EQ(call("POST", op, {{"action", "stop"}}).status, 200);
+  const size_t n = ptz_.count();
+  active_ = false;
+  clock_ += 60'000'000;
+  ptz_ctl_->returnHome();
+  EXPECT_EQ(ptz_.count(), n);  // Standby — 보내지 않는다
+  active_ = true;
+  ptz_ctl_->returnHome();
+  EXPECT_EQ(ptz_.count(), n);  // 표를 비웠다 — 옛 조작으로 보내지 않는다
 }
