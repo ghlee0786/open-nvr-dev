@@ -622,6 +622,27 @@ TEST_F(AppTest, AppBarShowsLoggedInUser) {
   EXPECT_TRUE(user->isHidden());
 }
 
+// spare 28: AppBar 위치 표시(crumb)는 로그인 응답의 site.name(PRD R12 · R14 — 비면 이름 자리를 비운다). 로그아웃하면 숨는다.
+TEST_F(AppTest, AppBarCrumbShowsSiteNameFromLogin) {
+  http_a.route("POST", "/api/v1/auth/login", [this](const FakeHttpServer::Request&) {
+    return Response::json(200, {{"token", "tok-a"},
+                                {"user", {{"id", "u1"}, {"username", "admin"}}},
+                                {"permissions", json::array()},
+                                {"cluster", {{"nodes", nodes(QStringLiteral("A"))}}},
+                                {"site", {{"name", "관제센터 A"}}}});
+  });
+  AppController app(AppController::Options{});
+  auto* crumb = app.window()->appBar()->findChild<QLabel*>(QStringLiteral("appCrumb"));
+  ASSERT_NE(crumb, nullptr);
+  EXPECT_TRUE(crumb->isHidden());
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.screensInstalled(); }, kWaitMs));
+  EXPECT_EQ(crumb->text(), QStringLiteral("관제센터 A"));
+  EXPECT_FALSE(crumb->isHidden());
+  app.session()->logout();
+  EXPECT_TRUE(crumb->isHidden());
+}
+
 // spare 19: 같은 창에서 A 로그아웃 → B 로그인 — A 의 탭 · 카메라가 남지 않고, A 가 아직 올리지 못한 변경(디바운스 전)이
 // 로그아웃 뒤에도 · B 계정으로도 PUT 되지 않는다(B 의 서버 레이아웃을 덮어쓰지 않음). B 의 서버 판을 받아 보인다.
 TEST_F(AppTest, LogoutThenOtherUserLoginLoadsOwnLayoutWithoutUploadingPrevious) {
