@@ -22,7 +22,8 @@ const std::map<std::string, std::map<std::string, C>, std::less<>>& table() {
                     "capabilities", "media_profiles", "record_profile", "live_profile", "recording", "rtsp_transport",
                     "time_offset_ms", "probe_state", "probed_us", "geo_lat", "geo_lng", "map_id", "map_x", "map_y", "created_us",
                     "updated_us", "site_type", "audio_policy", "audio_basis", "max_sessions", "allow_basic_auth",
-                    "identity_state", "tls_trust", "tls_fingerprint", "tls_ca_pem", "credential_hosts"});
+                    "identity_state", "tls_trust", "tls_fingerprint", "tls_ca_pem", "credential_hosts",
+                    "ptz_limits", "privacy_masks"});  // core2 S22 P1(0518) 을 미리 — 제한 · 마스크 JSON, 자격 · 토큰 없음
     m["cameras"]["password_enc"] = C::Secret;
     m["cameras"]["rtsp_cache"] = C::Secret;  // 인증 방식 · realm · nonce · opaque(R3)
     pub("regions", {"id", "parent_id", "name", "sort", "type"});
