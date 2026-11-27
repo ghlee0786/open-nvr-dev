@@ -11,6 +11,10 @@
 #include <mutex>
 #include <span>
 #include <thread>
+#include <filesystem>
+#include <fstream>
+#include <regex>
+#include <sstream>
 #include <vector>
 
 #include "api/api_server.h"
@@ -480,4 +484,25 @@ TEST_F(PtzTest, RangeIsPushedToCameraThenMoveAllowed) {
   EXPECT_EQ(blocked.body["error"]["details"]["reason"], "move_not_allowed");
   EXPECT_FALSE(db::CameraRepo(*db_).get(cam_)->capabilities["ptz"].contains("limits_applied"));
   ptz_.fail_ = false;
+}
+
+// 사용자 규칙(실 카메라 PTZ 설정 변경은 승인 뒤 — 총괄 S22 P3b 판단): 실 카메라 시험 스크립트(scripts/real-camera-*)는 카메라
+// 설정을 바꾸는 길을 갖지 않는다 — ptz_limits 저장(범위 제한 카메라의 첫 이동이 SetConfiguration 을 보낸다) · 서버 PTZ 라우트 ·
+// 카메라 설정 쓰기(SetConfiguration · SetPreset · RemovePreset). 카메라에 직접 하는 작은 이동 · 원위치(T-10)는 된다.
+TEST(PtzRealCameraGuard, RealCameraScriptsNeverWritePtzSettings) {
+  namespace fs = std::filesystem;
+  const std::regex forbidden(R"(ptz_limits|SetConfiguration|SetPreset|RemovePreset|/ptz["'\s?])");
+  int scanned = 0;
+  for (const auto& e : fs::directory_iterator(fs::path(NVR_SOURCE_DIR) / "scripts")) {
+    const auto name = e.path().filename().string();
+    if (name.rfind("real-camera-", 0) != 0) continue;
+    std::ifstream in(e.path(), std::ios::binary);
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    const std::string text = ss.str();
+    ++scanned;
+    std::smatch m;
+    EXPECT_FALSE(std::regex_search(text, m, forbidden)) << name << " 에 실 카메라 PTZ 설정을 바꾸는 길: " << m.str();
+  }
+  EXPECT_GE(scanned, 2);  // real-camera-smoke · real-camera-crash
 }
