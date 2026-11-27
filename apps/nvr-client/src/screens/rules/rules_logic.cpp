@@ -4,6 +4,7 @@
 #include <functional>
 
 #include <QDateTime>
+#include <QRegularExpression>
 #include <QUrl>
 
 #include "common/json_util.h"
@@ -123,6 +124,32 @@ TriggerKind triggerKind(const QString& type) {
 QStringList actionTypes() {
   return {QStringLiteral("alarm"),  QStringLiteral("record"),  QStringLiteral("preset"), QStringLiteral("relay"),
           QStringLiteral("layout"), QStringLiteral("webhook"), QStringLiteral("notify"), QStringLiteral("audit")};
+}
+
+bool ruleTriggerSupported(const QString& type) {
+  static const QStringList list = {QStringLiteral("camera.motion"),  QStringLiteral("camera.io"),          QStringLiteral("camera.offline"),
+                                   QStringLiteral("camera.online"),  QStringLiteral("camera.auth_failed"), QStringLiteral("recording.integrity")};
+  return list.contains(type);
+}
+
+bool ruleActionSupported(const QString& type) { return type == QLatin1String("audit") || type == QLatin1String("webhook"); }
+
+QString ruleRejectionText(const QString& server_message) {
+  static const QRegularExpression re(QStringLiteral("^아직 실행하지 않는 (트리거|동작): ([^\\s(]+)"));
+  const QRegularExpressionMatch m = re.match(server_message);
+  if (!m.hasMatch()) return {};
+  const bool trigger = m.captured(1) == QStringLiteral("트리거");
+  const QString type = m.captured(2);
+  QStringList usable;
+  if (trigger) {
+    for (const TriggerKind& k : triggerCatalog())
+      if (ruleTriggerSupported(k.type)) usable << k.label;
+  } else {
+    for (const QString& a : actionTypes())
+      if (ruleActionSupported(a)) usable << actionLabel(a);
+  }
+  return trigger ? QStringLiteral("「%1」 트리거는 서버가 아직 실행하지 않습니다 — 지금 쓸 수 있는 트리거: %2").arg(triggerKind(type).label, usable.join(QStringLiteral(" · ")))
+                 : QStringLiteral("「%1」 동작은 서버가 아직 실행하지 않습니다 — 지금 쓸 수 있는 동작: %2").arg(actionLabel(type), usable.join(QStringLiteral(" · ")));
 }
 
 QString actionLabel(const QString& type) {

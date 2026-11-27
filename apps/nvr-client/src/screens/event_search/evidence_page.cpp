@@ -1026,6 +1026,13 @@ void EvidencePage::saveMemo() {
       self->enterSwitching();
       return emit self->notice(kSwitchingTip);
     }
+    // 목록(GET)이 된 서버의 404 = 그 북마크가 없거나(그새 지워짐) 볼 권한이 없다(f304) — 서버 준비 중이 아니다.
+    // 메모는 되돌리고 목록을 다시 읽는다
+    if (r.error.http_status == 404 && self->server_ok_) {
+      setLocal(id, old);
+      emit self->notice(QStringLiteral("북마크가 없거나 볼 권한이 없습니다 — 목록을 다시 읽습니다"));
+      return self->reload();
+    }
     const Probe probe = ui::kit::classifyProbe(r);
     if (probe == Probe::Error || probe == Probe::NoPermission) {
       setLocal(id, old);
