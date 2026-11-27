@@ -139,6 +139,7 @@ void SessionManager::logout() {
   if (state_ == State::Online) rest_->post(QStringLiteral("/api/v1/auth/logout"), json::object(), {});
   clearSession();
   setState(State::LoggedOut);
+  emit signedOut();
 }
 
 void SessionManager::clearSession() {

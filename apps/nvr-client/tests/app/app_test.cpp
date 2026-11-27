@@ -644,6 +644,21 @@ TEST_F(AppTest, AppBarCrumbShowsSiteNameFromLogin) {
   EXPECT_TRUE(crumb->isHidden());
 }
 
+// spare 26 MINOR: 로그아웃하면 작업 공간은 첫 탭(라이브)으로, 라이브 「자동 저장됨」 시각은 비운다 — 다음 사용자에게 앞 사용자가
+// 머문 작업 공간 · 저장 시각을 보이지 않는다
+TEST_F(AppTest, LogoutResetsWorkspaceAndLiveSaveTime) {
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.screensInstalled(); }, kWaitMs));
+  auto* status = app.window()->findChild<QLabel*>(QStringLiteral("S1-09-status"));
+  ASSERT_NE(status, nullptr);
+  ASSERT_TRUE(waitFor([&] { return status->text().startsWith(QStringLiteral("자동 저장됨")); }, kWaitMs)) << status->text().toStdString();
+  app.window()->setWorkspace(Workspace::Settings);
+  app.session()->logout();
+  EXPECT_EQ(app.window()->workspace(), Workspace::Live);
+  EXPECT_TRUE(status->text().isEmpty()) << status->text().toStdString();
+}
+
 // spare 19: 같은 창에서 A 로그아웃 → B 로그인 — A 의 탭 · 카메라가 남지 않고, A 가 아직 올리지 못한 변경(디바운스 전)이
 // 로그아웃 뒤에도 · B 계정으로도 PUT 되지 않는다(B 의 서버 레이아웃을 덮어쓰지 않음). B 의 서버 판을 받아 보인다.
 TEST_F(AppTest, LogoutThenOtherUserLoginLoadsOwnLayoutWithoutUploadingPrevious) {

@@ -69,6 +69,8 @@ TEST_F(OplogTest, ReplicatedTablesFollowPrdList) {
     EXPECT_TRUE(has(c, n)) << n;
   for (const char* n : {"password_history", "sessions", "user_lockout", "epoch_history", "repl_conflicts"})
     EXPECT_FALSE(has(c, n)) << n;
+  // S21: 북마크 · 잠금 의도는 복제하지만 증거라 설정 백업 밖(R21.8)
+  for (const char* n : {"bookmarks", "retention_holds", "hold_status"}) EXPECT_TRUE(has(t, n) && !has(c, n)) << n;
   for (const auto& n : c) EXPECT_TRUE(has(t, n)) << n;  // 설정 표는 모두 복제 대상
 }
 
@@ -112,6 +114,24 @@ TEST_F(OplogTest, ReplicatedEntryKeepsItsVersionClassAndOrigin) {
   EXPECT_EQ(old.cls, "normal");
   EXPECT_TRUE(old.origin.empty());
   EXPECT_TRUE(json(old)["origin"].is_null());
+}
+
+// 비 Active 노드(setOplogWriter 가 false)의 로컬 쓰기는 행만 바꾸고 oplog 를 남기지 않는다(H2 C4). 받은 항목은 그대로.
+TEST_F(OplogTest, NonWriterLocalWritesLeaveNoEntry) {
+  db_->upsert("layouts", {{"user_id", "u1"}, {"version", 1}});
+  const int64_t n = db_->lastSeq();
+  db_->setOplogWriter([] { return false; });
+  db_->upsert("layouts", {{"user_id", "u1"}, {"version", 2}});
+  db_->remove("layouts", {{"user_id", "u1"}});
+  EXPECT_EQ(db_->lastSeq(), n);
+  EXPECT_TRUE(db_->query("SELECT 1 AS x FROM layouts WHERE user_id='u1'").empty());
+  db_->applyReplicated(json{{"seq", n + 1}, {"epoch", 0}, {"ts_us", 1}, {"table", "layouts"}, {"op", "upsert"},
+                            {"pk", {{"user_id", "u2"}}}, {"json", {{"user_id", "u2"}, {"version", 1}}}}
+                           .get<OplogEntry>());
+  EXPECT_EQ(db_->lastSeq(), n + 1);
+  db_->setOplogWriter({});
+  db_->upsert("layouts", {{"user_id", "u3"}, {"version", 1}});
+  EXPECT_EQ(db_->lastSeq(), n + 2);
 }
 
 TEST_F(OplogTest, OpensWithSynchronousFullAndConflictTable) {

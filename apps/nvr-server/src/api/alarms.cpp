@@ -50,7 +50,8 @@ std::optional<json> AlarmStore::get(const std::string& id) {
   return rowOut(rows[0]);
 }
 
-std::vector<json> AlarmStore::list(const std::vector<std::string>& states, int64_t from_us, int64_t to_us, int limit) {
+std::vector<json> AlarmStore::list(const std::vector<std::string>& states, int64_t from_us, int64_t to_us,
+                                   int64_t closed_from_us, int64_t closed_to_us, int limit) {
   std::string sql = "SELECT * FROM alarms WHERE 1=1";
   std::vector<json> args;
   if (!states.empty()) {
@@ -69,6 +70,14 @@ std::vector<json> AlarmStore::list(const std::vector<std::string>& states, int64
     sql += " AND opened_us<?";
     args.push_back(to_us);
   }
+  if (closed_from_us > 0) {
+    sql += " AND closed_us>=?";
+    args.push_back(closed_from_us);
+  }
+  if (closed_to_us > 0) {
+    sql += " AND closed_us<?";
+    args.push_back(closed_to_us);
+  }
   sql += " ORDER BY opened_us DESC LIMIT ?";
   args.push_back(limit);
   std::vector<json> out;
@@ -86,11 +95,12 @@ json AlarmStore::update(const std::string& id, const std::string& state, const s
 
 std::optional<json> AlarmStore::transition(const std::string& id, const std::string& from_state, const std::string& from_owner,
                                            const std::string& state, const std::string& owner, const std::string& memo,
-                                           int64_t closed_us) {
+                                           int64_t closed_us, const json& sop) {
   const int n = db_.exec(
-      "UPDATE alarms SET state=?, owner=?, memo=?, closed_us=? WHERE id=? AND state=? AND COALESCE(owner,'')=?",
+      "UPDATE alarms SET state=?, owner=?, memo=?, closed_us=?, sop_json=COALESCE(?, sop_json) WHERE id=? AND state=? AND "
+      "COALESCE(owner,'')=?",
       {state, owner.empty() ? json() : json(owner), memo.empty() ? json() : json(memo), closed_us ? json(closed_us) : json(),
-       id, from_state, from_owner});
+       sop.is_null() ? json() : json(sop.dump()), id, from_state, from_owner});
   if (n == 0) return std::nullopt;
   return get(id);
 }

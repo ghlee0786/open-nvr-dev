@@ -345,6 +345,18 @@ AlarmConsole::AlarmConsole(Deps deps, QWidget* parent) : QWidget(parent), deps_(
       using S = net::SessionManager::State;
       setSwitching(s == S::Reconnecting);
       if (s == S::LoggedOut || s == S::LoggingIn) setReceiving(false);  // 실시간 수신 없음(대기열 정지)
+      if (s == S::LoggedOut) {
+        // 앞 사용자의 대기열 · 오늘 처리 수를 곧바로 비운다(다시 받기까지 남지 않게) — 늦게 온 대기열 응답도 버린다(spare 26)
+        ++generation_;
+        loading_ = false;
+        queue_.clear();
+        selected_.clear();
+        today_ = 0;
+        rebuildRows();
+        refreshHead();
+        refreshCenter();
+        refreshSide();
+      }
       if (s == S::Online && !switching_) setReceiving(true);
     });
     connect(deps_.session, &net::SessionManager::loggedIn, this, [this] {

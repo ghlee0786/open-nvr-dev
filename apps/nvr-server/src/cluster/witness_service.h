@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
+#include <atomic>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -94,8 +96,12 @@ class WitnessClient {
   WitnessLease transfer(const std::string& node, int64_t epoch, const std::string& to, int64_t start_seq,
                         const std::string& reason = "switchover");
   WitnessLease release(const std::string& node, int64_t epoch);
-  WitnessHoldReply hold(const std::string& node, int64_t epoch, int64_t seq, const std::vector<uint8_t>& blob);
+  // timeout_ms > 0 이면 이 요청만 그보다 짧게 기다린다(반동기 마감 — R7.4).
+  WitnessHoldReply hold(const std::string& node, int64_t epoch, int64_t seq, const std::vector<uint8_t>& blob,
+                        int timeout_ms = 0);
   WitnessHolds holds(int64_t after_seq, int limit = 1000);
+  // 마지막 hold 요청이 기다린 시간 초과(ms) — 진단 · 시험
+  int lastHoldTimeoutMs() const { return *last_hold_timeout_ms_; }
 
  private:
   WitnessLease lease(const nlohmann::json& body);
@@ -103,6 +109,8 @@ class WitnessClient {
   std::string base_, node_;
   PeerTls tls_;
   int timeout_ms_;
+  // 힙에 둔다 — atomic 은 옮길 수 없는데 WitnessClient 는 옮겨 담는다(map emplace)
+  std::unique_ptr<std::atomic<int>> last_hold_timeout_ms_ = std::make_unique<std::atomic<int>>(0);
 };
 
 }  // namespace nvr::server::cluster

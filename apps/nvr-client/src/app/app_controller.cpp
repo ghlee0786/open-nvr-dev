@@ -181,6 +181,7 @@ AppController::AppController(Options options, QObject* parent)
     if (s != net::SessionManager::State::LoggedOut) return;
     window_->appBar()->setUser({});
     window_->appBar()->setCrumb({});
+    window_->setWorkspace(Workspace::Live);  // 다음 사용자는 첫 작업 공간에서(앞 사용자가 머문 곳 아님, spare 26)
     // 로그아웃 — 대기 중 저장 취소 · 모델 비움. 다음 로그인(같은 사용자든 다른 사용자든)에서 그 사용자 판부터 다시(spare 19)
     if (sync_started_) {
       sync_started_ = false;
