@@ -536,3 +536,49 @@ TEST_F(RolesCanvasTest, PolicyFlowsLikeCanvasFlexWrap) {
   }
   EXPECT_LE(rows, 3);
 }
+
+// spare 28: 서버가 이미 주는 값(PRD R12 GET /users — locked_at_us · last_failed_ip · last_login_us · open_sessions)을 읽는다 —
+// 목록 상태 「로그인 중 · n」 · 「활성 · 마지막 로그인 MM-DD HH:MM」, 잠금 해제 창의 시각은 locked_at_us · 위치는 IP(서버 준비 중 없음),
+// 초기화 창의 열린 세션은 n개(서버 준비 중 없음). 값이 없으면 앞 시험처럼 서버 준비 중 그대로.
+TEST_F(RolesCanvasTest, ServerAccountFieldsReplacePendingMarks) {
+  const qint64 login_us = QDateTime::currentMSecsSinceEpoch() * 1000 - 3'600'000'000LL;
+  qint64 locked_at = 0;
+  for (json& u : data_.users) {
+    if (u["id"] == "u-choi") {
+      locked_at = u["locked_until_us"].get<qint64>() - 420'000'000LL;  // 계산값(−10분)과 다르게 — 서버 값을 쓰는지
+      u["locked_at_us"] = locked_at;
+      u["last_failed_ip"] = "10.0.0.7";
+    }
+    if (u["id"] == "u-park") u["open_sessions"] = 2;
+    if (u["id"] == "u-yoon") {
+      u["open_sessions"] = 0;
+      u["last_login_us"] = login_us;
+    }
+  }
+  auto p = page();
+  EXPECT_EQ(mark(p.get(), QStringLiteral("S12-01-status-u-park"))->text(), QStringLiteral("로그인 중 · 2"));
+  EXPECT_EQ(mark(p.get(), QStringLiteral("S12-01-status-u-yoon"))->text(),
+            QStringLiteral("활성 · 마지막 로그인 %1").arg(ui::kit::formatTime(login_us).mid(5, 11)));
+  EXPECT_EQ(mark(p.get(), QStringLiteral("S12-01-status-u-choi"))->text(),
+            QStringLiteral("잠김 · 5회 실패 %1").arg(ui::kit::formatTime(locked_at, ui::kit::TimeFormat::Time).left(5)));
+
+  p->selectUser(QStringLiteral("u-choi"));
+  QTest::mouseClick(button(p.get(), QStringLiteral("S12-01-unlock")), Qt::LeftButton);
+  QDialog* dlg = openDialog(p.get(), QStringLiteral("S12-01-dialog"));
+  ASSERT_NE(dlg, nullptr);
+  EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S12-01-dialog-line-1"))->text(),
+            QStringLiteral("%1 · 10.0.0.7").arg(ui::kit::formatTime(locked_at).mid(5, 11)));
+  EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S12-01-dialog-line-1"))->textFormat(), Qt::PlainText);  // 서버 값은 글자 그대로
+  EXPECT_EQ(dlg->findChild<QWidget*>(QStringLiteral("S12-01-dialog-where")), nullptr);
+  dlg->close();
+
+  p->selectUser(QStringLiteral("u-park"));
+  QTest::mouseClick(button(p.get(), QStringLiteral("S12-01-reset")), Qt::LeftButton);
+  ASSERT_TRUE(waitFor([&] {
+    for (QDialog* d : p->findChildren<QDialog*>(QStringLiteral("S12-01-dialog")))
+      if (d->isVisible() && d != dlg) return (dlg = d), true;
+    return false;
+  }));
+  EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S12-01-dialog-line-2"))->text(), QStringLiteral("2개 — 모두 즉시 끊김"));
+  EXPECT_EQ(dlg->findChild<QWidget*>(QStringLiteral("S12-01-dialog-sessions")), nullptr);
+}

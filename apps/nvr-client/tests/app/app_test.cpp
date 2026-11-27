@@ -622,6 +622,28 @@ TEST_F(AppTest, AppBarShowsLoggedInUser) {
   EXPECT_TRUE(user->isHidden());
 }
 
+// spare 28: AppBar 위치 표시(crumb)는 로그인 응답의 site.name(PRD R12 · R14 — 비면 이름 자리를 비운다). 로그아웃하면 숨는다.
+TEST_F(AppTest, AppBarCrumbShowsSiteNameFromLogin) {
+  http_a.route("POST", "/api/v1/auth/login", [this](const FakeHttpServer::Request&) {
+    return Response::json(200, {{"token", "tok-a"},
+                                {"user", {{"id", "u1"}, {"username", "admin"}}},
+                                {"permissions", json::array()},
+                                {"cluster", {{"nodes", nodes(QStringLiteral("A"))}}},
+                                {"site", {{"name", "<b>관제센터</b> A"}}}});  // 태그가 든 이름 — 글자 그대로(PlainText 정책)
+  });
+  AppController app(AppController::Options{});
+  auto* crumb = app.window()->appBar()->findChild<QLabel*>(QStringLiteral("appCrumb"));
+  ASSERT_NE(crumb, nullptr);
+  EXPECT_TRUE(crumb->isHidden());
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.screensInstalled(); }, kWaitMs));
+  EXPECT_EQ(crumb->text(), QStringLiteral("<b>관제센터</b> A"));
+  EXPECT_EQ(crumb->textFormat(), Qt::PlainText);
+  EXPECT_FALSE(crumb->isHidden());
+  app.session()->logout();
+  EXPECT_TRUE(crumb->isHidden());
+}
+
 // spare 26 MINOR: 로그아웃하면 작업 공간은 첫 탭(라이브)으로, 라이브 「자동 저장됨」 시각은 비운다 — 다음 사용자에게 앞 사용자가
 // 머문 작업 공간 · 저장 시각을 보이지 않는다
 TEST_F(AppTest, LogoutResetsWorkspaceAndLiveSaveTime) {

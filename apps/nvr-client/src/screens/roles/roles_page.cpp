@@ -90,9 +90,13 @@ qint64 jint64(const json& j, const char* key) {
 qint64 nowUs() { return QDateTime::currentMSecsSinceEpoch() * 1000; }
 qint64 lockedUntil(const json& u) { return jint64(u, "locked_until_us"); }
 bool isLocked(const json& u) { return lockedUntil(u) > nowUs(); }
-// 잠긴 시각 — 계약(PRD R8 · 오류 account_locked "5회 실패 10분")대로 풀리는 시각에서 10분을 뺀다
+// 잠긴 시각 — 서버가 주는 locked_at_us(PRD R12 GET /users). 없는 서버면 계약(PRD R8 · 오류 account_locked "5회 실패 10분")대로
+// 풀리는 시각에서 10분을 뺀다
 constexpr qint64 kLockUs = 10LL * 60'000'000LL;
-qint64 lockedAt(const json& u) { return lockedUntil(u) > 0 ? lockedUntil(u) - kLockUs : 0; }
+qint64 lockedAt(const json& u) {
+  if (const qint64 at = jint64(u, "locked_at_us"); at > 0) return at;
+  return lockedUntil(u) > 0 ? lockedUntil(u) - kLockUs : 0;
+}
 QStringList rolesOf(const json& u) {
   QStringList out;
   if (u.is_object() && u.contains("roles") && u.at("roles").is_array())
@@ -137,6 +141,10 @@ UserState userStatus(const json& u, bool just_unlocked) {
       return {Sym::Warn, QStringLiteral("계정 만료 %1").arg(ui::kit::formatTime(exp, ui::kit::TimeFormat::Date).mid(5)), Tone::Warn};
   }
   if (jbool(u, "must_change_password", false)) return {Sym::Warn, QStringLiteral("다음 로그인 때 비밀번호 변경"), Tone::Warn};
+  // 설계 S12-01 상태 「로그인 중」 — 서버의 open_sessions(폐기 · 만료 안 된 세션 수) · last_login_us(PRD R12 GET /users)
+  if (const qint64 n = jint64(u, "open_sessions"); n > 0) return {Sym::None, QStringLiteral("로그인 중 · %1").arg(n), Tone::Muted};
+  if (const qint64 at = jint64(u, "last_login_us"); at > 0)
+    return {Sym::None, QStringLiteral("활성 · 마지막 로그인 %1").arg(ui::kit::formatTime(at).mid(5, 11)), Tone::Muted};
   return {Sym::None, QStringLiteral("활성"), Tone::Muted};
 }
 
@@ -1588,26 +1596,35 @@ QDialog* RolesPage::accountDialog(bool unlock) {
   QList<Line> lines;
   if (unlock) {
     const qint64 fails = jint64(u, "failed_count");
+    const QString where = jstr(u, "last_failed_ip");  // 잠기게 한 마지막 실패의 IP(서버가 주면)
+    const QString at = ui::kit::formatTime(lockedAt(u)).mid(5, 11);
     lines = {{QStringLiteral("잠긴 이유"), fails > 0 ? QStringLiteral("비밀번호 %1회 실패").arg(fails) : QStringLiteral("비밀번호 연속 실패")},
-             {QStringLiteral("시각 · 위치"), ui::kit::formatTime(lockedAt(u)).mid(5, 11),
-              pendingMark(QStringLiteral("S12-01-dialog-where"), QStringLiteral("잠긴 곳(IP)은 아직 서버가 알려 주지 않습니다."),
-                          QStringLiteral("필요한 서버 항목: GET /api/v1/users 의 마지막 실패 로그인 IP. 시각은 풀리는 시각(locked_until_us)에서 "
-                                         "잠금 10분을 빼서 보입니다."),
-                          dlg, QStringLiteral("위치 서버 준비 중"))},
+             {QStringLiteral("시각 · 위치"), where.isEmpty() ? at : at + QStringLiteral(" · ") + where,
+              where.isEmpty()
+                  ? pendingMark(QStringLiteral("S12-01-dialog-where"), QStringLiteral("잠긴 곳(IP)은 아직 서버가 알려 주지 않습니다."),
+                                QStringLiteral("필요한 서버 항목: GET /api/v1/users 의 마지막 실패 로그인 IP. 시각은 풀리는 시각(locked_until_us)에서 "
+                                               "잠금 10분을 빼서 보입니다."),
+                                dlg, QStringLiteral("위치 서버 준비 중"))
+                  : nullptr},
              {QStringLiteral("기록"), QStringLiteral("감사 로그에 남음")}};
   } else {
     lines = {{QStringLiteral("결과"), QStringLiteral("임시 비밀번호를 한 번만 보여 줌")},
              {QStringLiteral("다음 로그인"), QStringLiteral("새 비밀번호로 변경 필수")},
-             {QStringLiteral("열린 세션"), QStringLiteral("있으면 모두 즉시 끊김"),
-              pendingMark(QStringLiteral("S12-01-dialog-sessions"), QStringLiteral("열린 세션 수는 아직 서버가 알려 주지 않습니다."),
-                          QStringLiteral("필요한 서버 항목: 사용자별 열린 세션 수(관제석 · 영상). 수를 몰라도 서버는 초기화할 때 그 사용자의 "
-                                         "세션을 모두 끊고 감사 로그에 남깁니다."),
-                          dlg, QStringLiteral("세션 수 서버 준비 중"))}};
+             u.contains("open_sessions") && u.at("open_sessions").is_number()
+                 ? Line{QStringLiteral("열린 세션"), jint64(u, "open_sessions") > 0
+                                                         ? QStringLiteral("%1개 — 모두 즉시 끊김").arg(jint64(u, "open_sessions"))
+                                                         : QStringLiteral("없음")}
+                 : Line{QStringLiteral("열린 세션"), QStringLiteral("있으면 모두 즉시 끊김"),
+                        pendingMark(QStringLiteral("S12-01-dialog-sessions"), QStringLiteral("열린 세션 수는 아직 서버가 알려 주지 않습니다."),
+                                    QStringLiteral("필요한 서버 항목: 사용자별 열린 세션 수(관제석 · 영상). 수를 몰라도 서버는 초기화할 때 그 사용자의 "
+                                                   "세션을 모두 끊고 감사 로그에 남깁니다."),
+                                    dlg, QStringLiteral("세션 수 서버 준비 중"))}};
   }
   for (int i = 0; i < lines.size(); ++i) {
     grid->addWidget(mutLabel(lines[i].key, dlg), i, 0, Qt::AlignTop);
     auto* v = new QLabel(lines[i].value, dlg);
     v->setObjectName(QStringLiteral("S12-01-dialog-line-%1").arg(i));
+    v->setTextFormat(Qt::PlainText);  // IP · 세션 수 등 서버 값 — 서버 · 사용자 글은 PlainText
     v->setFont(ui::uiFont(m::kTextSm));
     v->setWordWrap(!lines[i].pending);
     if (!lines[i].pending) {
