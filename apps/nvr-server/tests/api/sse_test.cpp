@@ -723,6 +723,7 @@ TEST_F(SseTest, AlarmClaimReasonResolveSopAndClosedRange) {
   ASSERT_EQ(closed.body["items"].size(), 1u);
   EXPECT_EQ(closed.body["items"][0]["id"], id);
   EXPECT_TRUE(call("GET", "/api/v1/alarms?closed_to=" + today, admin_).body["items"].empty());
+  EXPECT_TRUE(call("GET", "/api/v1/alarms?closed_from=" + std::to_string(nvr::nowUs() + 60'000'000), admin_).body["items"].empty());  // 닫힌 시각 뒤부터는 빠짐
   EXPECT_EQ(call("GET", "/api/v1/alarms?closed_from=x", admin_).status, 400);
 
   // 옛 감사 표(legacy)는 detail 을 {result, reason, detail} 로 감싼 문자열로 낸다 — 풀어서 안을 꺼낸다
