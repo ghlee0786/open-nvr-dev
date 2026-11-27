@@ -1059,3 +1059,91 @@ TEST_F(ApiTest, OperationLockAllowsLiveMediaEndpointsOnly) {
   EXPECT_EQ(pb.code(), "session_locked");
   EXPECT_EQ(call("POST", "/api/v1/media-endpoints", monitor, json::object()).status, 423);
 }
+
+// H3-1 세션 재개(PRD R7.7 · R12): 로그인이 resume_secret 을 주고, POST /auth/resume {token, resume_secret} 은 같은 세션을
+// 이어 새 토큰 · 새 resume_secret 을 준다(옛 토큰 · 옛 secret 은 못 씀). 응답은 로그인과 같은 모양 · 감사 auth.resume.
+TEST_F(ApiTest, ResumeContinuesSameSessionWithNewTokenAndSecret) {
+  auto lr = call("POST", "/api/v1/auth/login", {}, {{"user", "admin"}, {"password", kAdminPw}});
+  ASSERT_EQ(lr.status, 200);
+  const std::string token = lr.body["token"], secret = lr.body.value("resume_secret", "");
+  ASSERT_EQ(secret.size(), 64u);
+  EXPECT_TRUE(db_->query("SELECT resume_hash FROM sessions WHERE resume_hash = ?", {secret}).empty());  // 해시만 남는다
+  const auto sid = db_->query("SELECT session_id FROM sessions WHERE token_hash = ?", {auth::AuthService::tokenHash(token)});
+  ASSERT_EQ(sid.size(), 1u);
+  const auto n = db_->query("SELECT COUNT(*) AS n FROM sessions")[0]["n"];
+  auto r = call("POST", "/api/v1/auth/resume", {}, {{"token", token}, {"resume_secret", secret}});
+  ASSERT_EQ(r.status, 200) << r.body.dump();
+  const std::string token2 = r.body["token"], secret2 = r.body.value("resume_secret", "");
+  EXPECT_NE(token2, token);
+  EXPECT_EQ(secret2.size(), 64u);
+  EXPECT_NE(secret2, secret);
+  EXPECT_EQ(r.body["user"]["username"], "admin");
+  EXPECT_TRUE(r.body.contains("permissions") && r.body.contains("session") && r.body.contains("cluster"));
+  EXPECT_EQ(db_->query("SELECT COUNT(*) AS n FROM sessions")[0]["n"], n);  // 같은 세션 — 늘지 않는다
+  EXPECT_EQ(db_->query("SELECT session_id FROM sessions WHERE token_hash = ?", {auth::AuthService::tokenHash(token2)})[0]["session_id"],
+            sid[0]["session_id"]);
+  EXPECT_EQ(call("GET", "/api/v1/me", token).status, 401);
+  EXPECT_EQ(call("GET", "/api/v1/me", token2).status, 200);
+  EXPECT_EQ(audit_->list(0, 0, "admin", "auth.resume", 10).size(), 1u);
+  // 옛 토큰 · 옛 secret 으로는 다시 못 잇는다
+  auto again = call("POST", "/api/v1/auth/resume", {}, {{"token", token}, {"resume_secret", secret}});
+  EXPECT_EQ(again.status, 401);
+  EXPECT_EQ(again.code(), "reauth_required");
+}
+
+// 재개 실패는 401 reauth_required{reason}: 모르는 토큰 · 틀린 secret → session_unknown, 끝낸(로그아웃) 세션 · 절대 만료 →
+// session_revoked. 활성이 아닌 노드는 503 not_active(세션은 Active 에서만 잇는다).
+TEST_F(ApiTest, ResumeRejectsUnknownRevokedExpiredAndStandby) {
+  auto reason = [&](const std::string& token, const std::string& secret) {
+    auto r = call("POST", "/api/v1/auth/resume", {}, {{"token", token}, {"resume_secret", secret}});
+    EXPECT_EQ(r.status, 401) << r.body.dump();
+    EXPECT_EQ(r.code(), "reauth_required");
+    return r.body["error"].value("details", json::object()).value("reason", "");
+  };
+  auto fresh = [&] {
+    auto lr = call("POST", "/api/v1/auth/login", {}, {{"user", "admin"}, {"password", kAdminPw}});
+    return std::pair<std::string, std::string>{lr.body["token"], lr.body.value("resume_secret", "")};
+  };
+  EXPECT_EQ(reason(std::string(64, 'a'), std::string(64, 'b')), "session_unknown");
+  const auto [t1, s1] = fresh();
+  EXPECT_EQ(reason(t1, std::string(64, 'b')), "session_unknown");
+  EXPECT_EQ(call("POST", "/api/v1/auth/logout", t1).status, 200);
+  EXPECT_EQ(reason(t1, s1), "session_revoked");
+  const auto [t2, s2] = fresh();
+  clock_ += int64_t{48} * 3600 * 1000000;  // 절대 만료(기본 12시간)를 넘김
+  EXPECT_EQ(reason(t2, s2), "session_revoked");
+  clock_ -= int64_t{48} * 3600 * 1000000;
+  const auto [t3, s3] = fresh();
+  api_->setWriteGuard([] { return false; });
+  auto standby = call("POST", "/api/v1/auth/resume", {}, {{"token", t3}, {"resume_secret", s3}});
+  EXPECT_EQ(standby.status, 503);
+  EXPECT_EQ(standby.code(), "not_active");
+  EXPECT_GE(audit_->list(0, 0, "", "auth.resume", 20).size(), 4u);  // 거절도 감사(denied)
+}
+
+// 잠긴 세션은 잠긴 채 잇고(재개로 잠금을 못 푼다), 같은 세션이라 동시 세션 수(single_session)에 다시 세지 않는다.
+// 유휴는 재개 시각부터 — 승격한 노드처럼 그 세션의 session_activity(노드 로컬)가 없어도(5c2c MINOR ②).
+TEST_F(ApiTest, ResumeKeepsLockSkipsSessionLimitAndIdleStartsAtResume) {
+  ASSERT_EQ(call("PUT", "/api/v1/system/security-policy", admin_, {{"single_session", true}}).status, 200);
+  ASSERT_FALSE(userWithRoles("monitor1", {"role-monitor"}).empty());  // 위 로그인은 버리고 resume_secret 을 받는 로그인으로
+  auto lr = call("POST", "/api/v1/auth/login", {}, {{"user", "monitor1"}, {"password", kUserPw}, {"force", true}});
+  ASSERT_EQ(lr.status, 200);
+  std::string token = lr.body["token"], secret = lr.body["resume_secret"];
+  ASSERT_EQ(call("POST", "/api/v1/auth/lock", token).status, 200);
+  auto r = call("POST", "/api/v1/auth/resume", {}, {{"token", token}, {"resume_secret", secret}});
+  ASSERT_EQ(r.status, 200) << r.body.dump();  // session_exists 가 아니다
+  token = r.body["token"];
+  secret = r.body["resume_secret"];
+  EXPECT_EQ(call("GET", "/api/v1/me", token).status, 423);  // 잠긴 채
+  ASSERT_EQ(call("POST", "/api/v1/auth/unlock", token, {{"password", kUserPw}}).status, 200);
+  // 승격한 노드 — 이 세션의 노드 로컬 활동 기록이 없다. 로그인 뒤 오래 지나 재개해도 유휴는 재개 시각부터 센다.
+  db_->exec("DELETE FROM session_activity");
+  clock_ += 30 * kMinUs;
+  r = call("POST", "/api/v1/auth/resume", {}, {{"token", token}, {"resume_secret", secret}});
+  ASSERT_EQ(r.status, 200) << r.body.dump();
+  token = r.body["token"];
+  clock_ += 9 * kMinUs;
+  EXPECT_EQ(call("GET", "/api/v1/me", token).status, 200);  // 업무 유휴 10분 안
+  clock_ += 2 * kMinUs;
+  EXPECT_EQ(call("GET", "/api/v1/me", token).status, 423);
+}
