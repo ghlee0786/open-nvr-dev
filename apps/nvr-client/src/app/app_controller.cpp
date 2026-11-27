@@ -171,6 +171,7 @@ AppController::AppController(Options options, QObject* parent)
     installScreens();
     // S1-01: AppBar 사용자 "이름 ▾" — 메뉴는 세션 잠금 · 로그아웃(키맵 동작 그대로라 키 · 사용 가능 여부가 같다)
     window_->appBar()->setUser(qs(session_->loginInfo().user.username));
+    window_->appBar()->setCrumb(qs(session_->loginInfo().site.name));  // 사이트(관제센터) 이름 — 비면 숨는다(PRD R12 로그인 응답)
     QMenu* user_menu = window_->appBar()->userMenu();
     user_menu->clear();  // 다시 로그인 — 레지스트리 동작은 메뉴 것이 아니라 지워지지 않는다
     for (const char* id : {"app.lock", "alarm.logout"})
@@ -179,6 +180,7 @@ AppController::AppController(Options options, QObject* parent)
   connect(session_, &net::SessionManager::stateChanged, this, [this](net::SessionManager::State s) {
     if (s != net::SessionManager::State::LoggedOut) return;
     window_->appBar()->setUser({});
+    window_->appBar()->setCrumb({});
     // 로그아웃 — 대기 중 저장 취소 · 모델 비움. 다음 로그인(같은 사용자든 다른 사용자든)에서 그 사용자 판부터 다시(spare 19)
     if (sync_started_) {
       sync_started_ = false;
