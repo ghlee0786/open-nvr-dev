@@ -1,6 +1,7 @@
 #include "api/core_routes.h"
 
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -194,6 +195,82 @@ void recordBuiltinRoleFix(const RouteContext& d) {
 void registerUserRoutes(ApiServer& api, RouteContext& d) {
   recordBuiltinRoleFix(d);
 
+  // ---- maps(E-map 지도 메타데이터, PRD R12.2 · S17) — 지도 id = 지역 id ----
+
+  // 부채꼴은 볼 수 있는 카메라만(있는지도 드러내지 않는다), 핫스팟은 아직 있는 지역만.
+  api.route("GET", "/api/v1/maps", "", [&d](const Request&, Response& res, const auth::Principal& p) {
+    std::set<std::string> regions;
+    for (const auto& r : db::RegionRepo(*d.db).list()) regions.insert(r.id);
+    json out = json::array();
+    for (const auto& row : d.db->query("SELECT * FROM maps ORDER BY id")) {
+      const std::string id = row["id"].get<std::string>();
+      if (!regions.count(id)) continue;
+      json cams = json::array(), spots = json::array();
+      for (auto& c : json::parse(row["cameras"].get<std::string>(), nullptr, false))
+        if (c.is_object() && d.perms->cameraPerms(p, c.value("camera", ""))) cams.push_back(c);
+      for (auto& h : json::parse(row["hotspots"].get<std::string>(), nullptr, false))
+        if (h.is_object() && regions.count(h.value("region_id", ""))) spots.push_back(h);
+      out.push_back({{"id", id}, {"cameras", cams}, {"hotspots", spots}, {"updated_us", row["updated_us"]}});
+    }
+    sendJson(res, 200, out);
+  });
+
+  // 준 키(cameras · hotspots)만 통째로 바꾼다 — cameras 는 요청자가 볼 수 있는 카메라 몫만(못 보는 카메라의 부채꼴은
+  // 그대로 두고, 못 보는 카메라를 주면 없는 카메라와 같은 400 · 응답도 요청자 몫만). 하나라도 틀리면 저장하지 않고 400.
+  api.route("PUT", "/api/v1/maps/:id", "camera.manage", [&d](const Request& req, Response& res, const auth::Principal& p) {
+    const std::string id = req.path_params.at("id");
+    db::RegionRepo regions(*d.db);
+    if (!regions.get(id)) return sendError(res, 404, "not_found", "지역이 없다");
+    const json in = body(req);
+    if (!in.is_object()) return sendError(res, 400, "bad_request", "본문은 객체여야 한다");
+    auto num = [](const json& o, const char* k, double def) {
+      auto it = o.find(k);
+      return it == o.end() ? std::optional<double>(def) : it->is_number() ? std::optional<double>(it->get<double>()) : std::nullopt;
+    };
+    auto old = d.db->query("SELECT cameras, hotspots FROM maps WHERE id=?", {id});
+    json cams = old.empty() ? json::array() : json::parse(old[0]["cameras"].get<std::string>(), nullptr, false);
+    json spots = old.empty() ? json::array() : json::parse(old[0]["hotspots"].get<std::string>(), nullptr, false);
+    auto visible = [&](const std::string& cam) { return d.perms->cameraPerms(p, cam) != 0; };
+    if (auto it = in.find("cameras"); it != in.end()) {
+      if (!it->is_array() || it->size() > 1000) return sendError(res, 400, "bad_request", "cameras 는 1000개까지의 배열이다");
+      std::set<std::string> seen;
+      json kept = json::array();
+      for (const auto& c : cams)
+        if (c.is_object() && !visible(c.value("camera", ""))) kept.push_back(c);
+      cams = std::move(kept);
+      for (const auto& c : *it) {
+        const std::string cam = c.is_object() ? c.value("camera", "") : "";
+        if (cam.empty() || !db::CameraRepo(*d.db).get(cam) || !visible(cam) || !seen.insert(cam).second)
+          return sendError(res, 400, "bad_request", "cameras[].camera 는 있는 카메라 id 이고 한 번씩이다");
+        const auto dir = num(c, "dir_deg", 0), fov = num(c, "fov_deg", 60), range = num(c, "range", 0.12);
+        if (!dir || !fov || !range || *dir < -360 || *dir > 360 || *fov < 1 || *fov > 360 || *range < 0.01 || *range > 1)
+          return sendError(res, 400, "bad_request", "dir_deg −360~360 · fov_deg 1~360 · range 0.01~1");
+        cams.push_back({{"camera", cam}, {"dir_deg", *dir}, {"fov_deg", *fov}, {"range", *range}});
+      }
+    }
+    if (auto it = in.find("hotspots"); it != in.end()) {
+      if (!it->is_array() || it->size() > 256) return sendError(res, 400, "bad_request", "hotspots 는 256개까지의 배열이다");
+      const auto below = regions.descendants(id);
+      spots = json::array();
+      for (const auto& h : *it) {
+        const std::string r = h.is_object() ? h.value("region_id", "") : "";
+        if (r.empty() || r == id || !contains(below, r))
+          return sendError(res, 400, "bad_request", "hotspots[].region_id 는 이 지역의 하위 지역이다");
+        const auto x = num(h, "x", -1), y = num(h, "y", -1), w = num(h, "w", 0), hh = num(h, "h", 0);
+        if (!x || !y || !w || !hh || *x < 0 || *y < 0 || *w <= 0 || *hh <= 0 || *x + *w > 1 || *y + *hh > 1)
+          return sendError(res, 400, "bad_request", "hotspots[] 영역은 0~1 판 안이고 넓이가 있어야 한다");
+        spots.push_back({{"region_id", r}, {"x", *x}, {"y", *y}, {"w", *w}, {"h", *hh}});
+      }
+    }
+    const int64_t now = nvr::nowUs();
+    d.db->upsert("maps", {{"id", id}, {"cameras", cams.dump()}, {"hotspots", spots.dump()}, {"updated_us", now}});
+    json mine = json::array();
+    for (const auto& c : cams)
+      if (c.is_object() && visible(c.value("camera", ""))) mine.push_back(c);
+    record(d, req, p, "map.update", id, {}, {{"cameras", mine.size()}, {"hotspots", spots.size()}});
+    sendJson(res, 200, {{"id", id}, {"cameras", mine}, {"hotspots", spots}, {"updated_us", now}});
+  });
+
   // ---- regions ----
 
   api.route("GET", "/api/v1/regions", "", [&d](const Request&, Response& res, const auth::Principal&) {
@@ -291,7 +368,10 @@ void registerUserRoutes(ApiServer& api, RouteContext& d) {
               if (repo.descendants(id).size() > 1 ||
                   !d.db->query("SELECT 1 AS x FROM cameras WHERE region_id=? LIMIT 1", {id}).empty())
                 return sendError(res, 409, "conflict", "하위 지역이나 카메라가 있는 지역은 지울 수 없다");
-              repo.remove(id);
+              d.db->transaction([&](db::Database& db) {
+                repo.remove(id);
+                db.remove("maps", {{"id", id}});  // 그 지역의 지도도 함께(S17)
+              });
               auditWrite(d, p, req, "region.delete", id);
               ok(res);
             });
