@@ -56,8 +56,9 @@ class FakePtz {
   FakePtz() {
     svr_.Post(".*", [this](const httplib::Request& req, httplib::Response& res) {
       std::string op;
-      for (const char* name : {"ContinuousMove", "Stop", "GotoPreset", "GotoHomePosition", "GetConfiguration", "SetConfiguration"})
-        if (req.body.find(std::string("<tptz:") + name + ">") != std::string::npos) op = name;
+      for (const char* name : {"ContinuousMove", "Stop", "GotoPreset", "GotoHomePosition", "GetConfiguration", "SetConfiguration",
+                               "GetConfigurationOptions", "GetProfile"})
+        if (req.body.find(std::string(":") + name + ">") != std::string::npos) op = name;
       {
         std::lock_guard lk(mu_);
         ops_.push_back({op, req.body});
@@ -70,14 +71,52 @@ class FakePtz {
                         "application/soap+xml");
         return;
       }
-      const std::string inner =
-          op == "GetConfiguration"
-              ? "<tptz:PTZConfiguration token=\"PTZConfig_1\"><tt:Name>PTZConfig_1</tt:Name><tt:UseCount>2</tt:UseCount>"
-                "<tt:NodeToken>PTZNode_1</tt:NodeToken></tptz:PTZConfiguration>"
-              : "";
+      std::string inner, pre = "tptz";
+      {
+        std::lock_guard lk(mu_);
+        // 요청한 설정 token(GetConfiguration · GetConfigurationOptions)
+        auto tok = [&] {
+          for (const char* t : {"<tptz:PTZConfigurationToken>", "<tptz:ConfigurationToken>"})
+            if (auto i = req.body.find(t); i != std::string::npos) {
+              i += std::string(t).size();
+              return req.body.substr(i, req.body.find('<', i) - i);
+            }
+          return std::string();
+        };
+        if (op == "GetProfile") {
+          pre = "trt";
+          inner = "<trt:Profile token=\"prof1\"><tt:Name>prof1</tt:Name>" +
+                  (profile_ptz.empty() ? std::string() : "<tt:PTZConfiguration token=\"" + profile_ptz + "\"/>") + "</trt:Profile>";
+        } else if (op == "GetConfiguration") {
+          const std::string t = tok();
+          inner = "<tptz:PTZConfiguration token=\"" + t + "\" MoveRamp=\"2\"><tt:Name>" + t +
+                  "</tt:Name><tt:UseCount>2</tt:UseCount><tt:NodeToken>PTZNode_1</tt:NodeToken>"
+                  "<tt:DefaultAbsolutePantTiltPositionSpace>http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace"
+                  "</tt:DefaultAbsolutePantTiltPositionSpace>"
+                  "<tt:DefaultPTZSpeed><tt:PanTilt x=\"0.7\" y=\"0.7\"/><tt:Zoom x=\"0.4\"/></tt:DefaultPTZSpeed>"
+                  "<tt:DefaultPTZTimeout>PT7S</tt:DefaultPTZTimeout>"
+                  "<tt:PanTiltLimits><tt:Range><tt:URI>http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace</tt:URI>"
+                  "<tt:XRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:XRange><tt:YRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max>"
+                  "</tt:YRange></tt:Range></tt:PanTiltLimits>"
+                  "<tt:ZoomLimits><tt:Range><tt:URI>http://www.onvif.org/ver10/tptz/ZoomSpaces/PositionGenericSpace</tt:URI>"
+                  "<tt:XRange><tt:Min>0</tt:Min><tt:Max>0.8</tt:Max></tt:XRange></tt:Range></tt:ZoomLimits></tptz:PTZConfiguration>";
+        } else if (op == "GetConfigurationOptions") {
+          inner = "<tptz:PTZConfigurationOptions><tt:Spaces><tt:AbsolutePanTiltPositionSpace><tt:URI>"
+                  "http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace</tt:URI><tt:XRange><tt:Min>-1</tt:Min>"
+                  "<tt:Max>1</tt:Max></tt:XRange><tt:YRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:YRange>"
+                  "</tt:AbsolutePanTiltPositionSpace>" +
+                  (degrees ? "<tt:AbsolutePanTiltPositionSpace><tt:URI>"
+                             "http://www.onvif.org/ver10/tptz/PanTiltSpaces/SphericalPositionSpaceDegrees</tt:URI>"
+                             "<tt:XRange><tt:Min>-180</tt:Min><tt:Max>180</tt:Max></tt:XRange><tt:YRange><tt:Min>" +
+                                 tilt_lo + "</tt:Min><tt:Max>" + tilt_hi + "</tt:Max></tt:YRange></tt:AbsolutePanTiltPositionSpace>"
+                           : std::string()) +
+                  "</tt:Spaces></tptz:PTZConfigurationOptions>";
+        }
+      }
       res.set_content("<?xml version=\"1.0\"?><env:Envelope xmlns:env=\"http://www.w3.org/2003/05/soap-envelope\" "
-                      "xmlns:tptz=\"http://www.onvif.org/ver20/ptz/wsdl\" xmlns:tt=\"http://www.onvif.org/ver10/schema\">"
-                      "<env:Body><tptz:" + op + "Response>" + inner + "</tptz:" + op + "Response></env:Body></env:Envelope>",
+                      "xmlns:tptz=\"http://www.onvif.org/ver20/ptz/wsdl\" xmlns:trt=\"http://www.onvif.org/ver10/media/wsdl\" "
+                      "xmlns:tt=\"http://www.onvif.org/ver10/schema\"><env:Body><" + pre + ":" + op + "Response>" + inner + "</" +
+                          pre + ":" + op + "Response></env:Body></env:Envelope>",
                       "application/soap+xml");
     });
     port_ = nvr::test::allocatePort();
@@ -109,6 +148,10 @@ class FakePtz {
     return {};
   }
   std::atomic<bool> fail_{false};
+  // 장치 설정(요청이 없을 때 바꾼다): 녹화 프로파일에 묶인 PTZ 설정 token(비면 묶이지 않음) · 도 단위 공간을 알리는지 · 그 틸트 범위
+  std::string profile_ptz = "PTZConfig_1";
+  bool degrees = true;
+  std::string tilt_lo = "-90", tilt_hi = "90";
 
  private:
   httplib::Server svr_;
@@ -443,15 +486,24 @@ TEST_F(PtzTest, HomeReturnOnlyWhileActive) {
   EXPECT_EQ(ptz_.count(), n);  // 표를 비웠다 — 옛 조작으로 보내지 않는다
 }
 
-// S22 P3b — 범위 내려보내기: 범위를 제한한 카메라에 이동 · 줌이 오면 아직 그 범위를 내려보내지 않았을 때 먼저 GetConfiguration →
-// SetConfiguration(PanTiltLimits — 도 → 일반 공간: pan/180 · tilt/90, ForcePersistence)을 보내고, 성공하면
-// capabilities.ptz.limits_applied 에 남겨 이동을 받는다(카메라가 범위를 지킨다). 범위가 바뀌면 다시 보낸다. 실패하면 막고(403)
-// limits_applied 를 지운다. 설정 token 이 없는 카메라는 내려보낼 수 없어 계속 프리셋만이다(위 시험).
-TEST_F(PtzTest, RangeIsPushedToCameraThenMoveAllowed) {
-  db::CameraRepo(*db_).updateFields(
-      cam_, {{"capabilities", {{"ptz", {{"supported", true},
-                                         {"configurations", json::array({json{{"token", "PTZConfig_1"}, {"node_token", "PTZNode_1"}}})},
-                                         {"presets", json::array()}}}}}});
+// S22 P3b — 범위 내려보내기(리뷰 t17t F1 · F2): 범위를 제한한 카메라에 이동 · 줌이 오면, 아직 그 범위를 내려보내지 않았을 때 먼저
+// ① 녹화 프로파일(GetProfile)에 묶인 PTZ 설정 token ② GetConfigurationOptions 의 도 단위 공간(SphericalPositionSpaceDegrees)과
+// 그 범위 ③ GetConfiguration 으로 받은 설정을 그대로 두고 PanTiltLimits 만 그 공간 · 범위(도, 카메라 범위로 자름)로 바꿔
+// SetConfiguration(ForcePersistence)을 보내고, 성공하면 capabilities.ptz.limits_applied 에 남겨 이동을 받는다. 범위가 바뀌면 다시.
+// 프로파일에 묶인 설정 · 도 단위 공간을 모르면 보내지 않고 403(프리셋 · 멈춤만). 실패하면 403 · limits_applied 지움.
+class PtzPushTest : public PtzTest {
+ protected:
+  void prepare() {
+    db::CameraRepo(*db_).updateFields(
+        cam_, {{"services", {{"ptz", ptz_.url()}, {"media", ptz_.url()}}},
+               {"capabilities", {{"ptz", {{"supported", true},
+                                          {"configurations", json::array({json{{"token", "PTZConfig_1"}}, json{{"token", "PTZConfig_2"}}})},
+                                          {"presets", json::array()}}}}}});
+  }
+};
+
+TEST_F(PtzPushTest, RangeIsPushedToCameraThenMoveAllowed) {
+  prepare();
   const auto op = user("operator1", "role-operator");
   setLimits({{"pan", {-90, 90}}, {"tilt", {-45, 45}}, {"home_return_s", 0}, {"presets", nullptr}});
   auto mv = call("POST", op, {{"action", "move"}, {"pan", 0.5}});
@@ -460,30 +512,72 @@ TEST_F(PtzTest, RangeIsPushedToCameraThenMoveAllowed) {
   ASSERT_EQ(ptz_.countOf("SetConfiguration"), 1u);
   const std::string set = ptz_.bodyOf("SetConfiguration");
   EXPECT_NE(set.find("token=\"PTZConfig_1\""), std::string::npos) << set;
-  EXPECT_NE(set.find("<tt:UseCount>2</tt:UseCount>"), std::string::npos) << set;
-  EXPECT_NE(set.find("<tt:NodeToken>PTZNode_1</tt:NodeToken>"), std::string::npos) << set;
-  EXPECT_NE(set.find("<tt:XRange><tt:Min>-0.5000</tt:Min><tt:Max>0.5000</tt:Max></tt:XRange>"), std::string::npos) << set;
-  EXPECT_NE(set.find("<tt:YRange><tt:Min>-0.5000</tt:Min><tt:Max>0.5000</tt:Max></tt:YRange>"), std::string::npos) << set;
+  // 받은 설정은 그대로(F1) — 이름 · 개수 · 노드 · 기본 공간 · 속도 · 시간 · 줌 범위 · 속성
+  for (const char* kept : {"<tt:UseCount>2</tt:UseCount>", "<tt:NodeToken>PTZNode_1</tt:NodeToken>",
+                           "<tt:DefaultPTZSpeed><tt:PanTilt x=\"0.7\" y=\"0.7\"/><tt:Zoom x=\"0.4\"/></tt:DefaultPTZSpeed>",
+                           "<tt:DefaultPTZTimeout>PT7S</tt:DefaultPTZTimeout>", "<tt:Max>0.8</tt:Max>",
+                           "PanTiltSpaces/PositionGenericSpace</tt:DefaultAbsolutePantTiltPositionSpace>", "MoveRamp=\"2\""})
+    EXPECT_NE(set.find(kept), std::string::npos) << kept << "\n" << set;
+  // PanTiltLimits 만 도 단위 공간 · 범위로 바뀜(하나만)
+  EXPECT_NE(set.find("PanTiltSpaces/SphericalPositionSpaceDegrees</tt:URI><tt:XRange><tt:Min>-90.0000</tt:Min><tt:Max>90.0000</tt:Max>"
+                     "</tt:XRange><tt:YRange><tt:Min>-45.0000</tt:Min><tt:Max>45.0000</tt:Max></tt:YRange>"),
+            std::string::npos)
+      << set;
+  auto occurrences = [&](const std::string& what) {
+    size_t n = 0;
+    for (auto i = set.find(what); i != std::string::npos; i = set.find(what, i + 1)) ++n;
+    return n;
+  };
+  EXPECT_EQ(occurrences("<tt:PanTiltLimits>"), 1u) << set;  // 옛 일반 공간 범위는 바뀌었다
+  EXPECT_EQ(set.find("PanTiltSpaces/PositionGenericSpace</tt:URI>"), std::string::npos) << set;
   EXPECT_NE(set.find("<tptz:ForcePersistence>true</tptz:ForcePersistence>"), std::string::npos) << set;
   EXPECT_EQ(db::CameraRepo(*db_).get(cam_)->capabilities["ptz"]["limits_applied"],
             json({{"pan", {-90, 90}}, {"tilt", {-45, 45}}}));
   EXPECT_EQ(call("POST", op, {{"action", "zoom"}, {"zoom", 0.5}}).status, 200);
   EXPECT_EQ(ptz_.countOf("SetConfiguration"), 1u);  // 이미 내려보냈다
 
-  // 범위가 바뀌면 다시
   setLimits({{"pan", {-60, 60}}, {"tilt", {-45, 45}}, {"home_return_s", 0}, {"presets", nullptr}});
-  ASSERT_EQ(call("POST", op, {{"action", "move"}, {"pan", 0.5}}).status, 200);
+  ASSERT_EQ(call("POST", op, {{"action", "move"}, {"pan", 0.5}}).status, 200);  // 범위가 바뀌면 다시
   EXPECT_EQ(ptz_.countOf("SetConfiguration"), 2u);
-  EXPECT_NE(ptz_.bodyOf("SetConfiguration").find("<tt:Min>-0.3333</tt:Min>"), std::string::npos);
+  EXPECT_NE(ptz_.bodyOf("SetConfiguration").find("<tt:Min>-60.0000</tt:Min>"), std::string::npos);
 
-  // 내려보내기가 실패하면 막고 기록을 지운다
   setLimits({{"pan", {-30, 30}}, {"tilt", {-45, 45}}, {"home_return_s", 0}, {"presets", nullptr}});
-  ptz_.fail_ = true;
+  ptz_.fail_ = true;  // 실패하면 막고 기록을 지운다
   auto blocked = call("POST", op, {{"action", "move"}, {"pan", 0.5}});
   EXPECT_EQ(blocked.status, 403);
   EXPECT_EQ(blocked.body["error"]["details"]["reason"], "move_not_allowed");
   EXPECT_FALSE(db::CameraRepo(*db_).get(cam_)->capabilities["ptz"].contains("limits_applied"));
   ptz_.fail_ = false;
+}
+
+// F2 — 틸트 0~90 돔은 카메라 범위로 자르고, 녹화 프로파일이 둘째 설정에 묶였으면 그 설정에 쓴다. 묶인 설정 · 도 단위 공간을
+// 모르면 보내지 않고 403.
+TEST_F(PtzPushTest, DomeRangeBoundConfigurationAndUnknownStaysBlocked) {
+  prepare();
+  ptz_.profile_ptz = "PTZConfig_2";
+  ptz_.tilt_lo = "0";
+  const auto op = user("operator1", "role-operator");
+  setLimits({{"pan", {-90, 90}}, {"tilt", {-10, 45}}, {"home_return_s", 0}, {"presets", nullptr}});
+  ASSERT_EQ(call("POST", op, {{"action", "move"}, {"pan", 0.5}}).status, 200);
+  const std::string set = ptz_.bodyOf("SetConfiguration");
+  EXPECT_NE(set.find("token=\"PTZConfig_2\""), std::string::npos) << set;
+  EXPECT_NE(set.find("<tt:YRange><tt:Min>0.0000</tt:Min><tt:Max>45.0000</tt:Max></tt:YRange>"), std::string::npos) << set;
+  EXPECT_NE(ptz_.bodyOf("GetConfigurationOptions").find("PTZConfig_2"), std::string::npos);
+
+  for (int k = 0; k < 2; ++k) {
+    if (k == 0) ptz_.degrees = false;  // 일반 공간만 — 도를 모른다
+    if (k == 1) {
+      ptz_.degrees = true;
+      ptz_.profile_ptz.clear();  // 프로파일에 묶인 설정을 모른다
+    }
+    setLimits({{"pan", {-80 + k, 80}}, {"tilt", {0, 45}}, {"home_return_s", 0}, {"presets", nullptr}});
+    const size_t sets = ptz_.countOf("SetConfiguration");
+    auto x = call("POST", op, {{"action", "move"}, {"pan", 0.5}});
+    EXPECT_EQ(x.status, 403) << k;
+    EXPECT_EQ(x.body["error"]["details"]["reason"], "move_not_allowed") << k;
+    EXPECT_EQ(ptz_.countOf("SetConfiguration"), sets) << k;
+    EXPECT_EQ(call("POST", op, {{"action", "stop"}}).status, 200) << k;  // 멈춤은 된다
+  }
 }
 
 // 사용자 규칙(실 카메라 PTZ 설정 변경은 승인 뒤 — 총괄 S22 P3b 판단): 실 카메라 시험 스크립트(scripts/real-camera-*)는 카메라
