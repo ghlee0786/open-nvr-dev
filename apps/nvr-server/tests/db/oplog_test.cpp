@@ -114,6 +114,24 @@ TEST_F(OplogTest, ReplicatedEntryKeepsItsVersionClassAndOrigin) {
   EXPECT_TRUE(json(old)["origin"].is_null());
 }
 
+// 비 Active 노드(setOplogWriter 가 false)의 로컬 쓰기는 행만 바꾸고 oplog 를 남기지 않는다(H2 C4). 받은 항목은 그대로.
+TEST_F(OplogTest, NonWriterLocalWritesLeaveNoEntry) {
+  db_->upsert("layouts", {{"user_id", "u1"}, {"version", 1}});
+  const int64_t n = db_->lastSeq();
+  db_->setOplogWriter([] { return false; });
+  db_->upsert("layouts", {{"user_id", "u1"}, {"version", 2}});
+  db_->remove("layouts", {{"user_id", "u1"}});
+  EXPECT_EQ(db_->lastSeq(), n);
+  EXPECT_TRUE(db_->query("SELECT 1 AS x FROM layouts WHERE user_id='u1'").empty());
+  db_->applyReplicated(json{{"seq", n + 1}, {"epoch", 0}, {"ts_us", 1}, {"table", "layouts"}, {"op", "upsert"},
+                            {"pk", {{"user_id", "u2"}}}, {"json", {{"user_id", "u2"}, {"version", 1}}}}
+                           .get<OplogEntry>());
+  EXPECT_EQ(db_->lastSeq(), n + 1);
+  db_->setOplogWriter({});
+  db_->upsert("layouts", {{"user_id", "u3"}, {"version", 1}});
+  EXPECT_EQ(db_->lastSeq(), n + 2);
+}
+
 TEST_F(OplogTest, OpensWithSynchronousFullAndConflictTable) {
   EXPECT_EQ(db_->query("PRAGMA synchronous")[0]["synchronous"], 2);  // FULL
   EXPECT_EQ(db_->query("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='repl_conflicts'")[0]["n"], 1);

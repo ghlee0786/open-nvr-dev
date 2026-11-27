@@ -458,6 +458,41 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   cc.role = cfg.cluster.role;
   cc.priority = cfg.cluster.priority;
   cc.lease_ms = cfg.cluster.lease_ms;
+  // 반동기 보관함 항목은 클러스터 공용 설정 키(CK)로 AEAD(R7.4) — 증인은 내용을 모른다.
+  cc.hold_seal = [&secrets](std::string_view aad, const std::vector<uint8_t>& plain) { return secrets.seal(aad, plain); };
+  cc.hold_open = [&secrets](std::string_view aad, const std::vector<uint8_t>& blob) { return secrets.open(aad, blob); };
+  // CK 합류 배포(R1.5) — 내 CK 버전들을 내주고, Active 에서 받은 것은 같은 버전으로 내 KEK 에 감싼다.
+  cc.ck_export = [&keystore] {
+    json keys = json::array();
+    const auto active = keystore->nodeKey(nvr::store::NodeKeyKind::Config);
+    for (int v = 1; v <= active.version; ++v)
+      if (const auto k = keystore->nodeKey(nvr::store::NodeKeyKind::Config, "", v)) {
+        std::vector<uint8_t> raw(k->key.data(), k->key.data() + k->key.size());
+        keys.push_back({{"version", v}, {"state", k->state}, {"key", nvr::base64Encode(raw)}});
+        kc_secure_zero(raw.data(), raw.size());
+      }
+    return json{{"keys", keys}};
+  };
+  cc.ck_import = [&keystore](const json& got) {
+    for (const auto& k : got.at("keys")) {
+      auto key = nvr::base64Decode(k.at("key").get<std::string>()).value_or(std::vector<uint8_t>{});
+      keystore->putNodeKeyVersion(nvr::store::NodeKeyKind::Config, "", k.at("version").get<int>(), key,
+                                  k.at("state").get<std::string>());
+      kc_secure_zero(key.data(), key.size());
+    }
+  };
+  // 받은 CK 로 열리지 않는 카메라 비밀번호 봉인 수(자기 CK 로 감쌌던 값 — 다시 입력해야 한다)
+  cc.ck_check = [&db, &secrets] {
+    int n = 0;
+    db::CameraRepo repo(*db);
+    for (const auto& c : repo.list())
+      if (const auto enc = repo.passwordEnc(c.id); enc && !enc->empty()) {
+        auto plain = secrets.open("nvr-cred|" + c.id, *enc);
+        if (!plain) ++n;
+        else kc_secure_zero(plain->data(), plain->size());
+      }
+    return n;
+  };
   cc.heartbeat_ms = cfg.cluster.heartbeat_ms;
   cc.grace_ms = cfg.cluster.grace_ms;
   cc.cold_start_wait_ms = cfg.cluster.cold_start_wait_ms;
@@ -808,11 +843,11 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     selftests.stop();
     sse.stop();
     api.stop();
+    cluster.stop();  // 노드 간 API 를 멈추기 전에 — 기다리는 롱 폴링을 깨운다(H2 C4)
     if (peer_api) peer_api->stop();
     media.stop();
     sessions.stop();
     recorder.stop();
-    cluster.stop();
     clock.stop();
     db->unsubscribe(sub);
     integrity_monitor.stop();

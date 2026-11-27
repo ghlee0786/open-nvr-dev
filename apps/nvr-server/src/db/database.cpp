@@ -49,7 +49,9 @@ constexpr const char* kEpochKey = "epoch";
 std::string quoteId(const std::string& id) { return "\"" + id + "\""; }
 
 [[noreturn]] void fail(sqlite3* db, const std::string& what) {
-  throw std::runtime_error("nvr.db " + what + ": " + (db ? sqlite3_errmsg(db) : "열리지 않음"));
+  const std::string msg = "nvr.db " + what + ": " + (db ? sqlite3_errmsg(db) : "열리지 않음");
+  if (db && (sqlite3_errcode(db) & 0xff) == SQLITE_CONSTRAINT) throw ConstraintViolation(msg);
+  throw std::runtime_error(msg);
 }
 
 class Stmt {
@@ -259,6 +261,10 @@ std::string Database::classify(const std::string& table, const std::string& op, 
   auto set = [&](const char* col) { return row_or_pk.is_object() && row_or_pk.contains(col) && !row_or_pk[col].is_null(); };
   bool security = kSecurityTables.count(table) > 0;
   if (table == "sessions") security = op == "delete" || set("revoked_us") || set("locked_us");
+  // 실패 계수만 올리는 쓰기 · 잠금 해제는 접근을 줄이지 않는다 — 잠그는 쓰기만(계정 존재가 응답으로 드러나지 않게, 카드 A)
+  if (table == "user_lockout")
+    security = op != "delete" && set("locked_until_us") && row_or_pk["locked_until_us"].is_number() &&
+               row_or_pk["locked_until_us"].get<int64_t>() > 0;
   if (table == "settings")
     security = set("key") && row_or_pk["key"].is_string() && kSecuritySettings.count(row_or_pk["key"].get<std::string>()) > 0;
   return security ? "security" : "normal";
@@ -423,6 +429,11 @@ void Database::deleteRow(const std::string& table, const json& pk) {
   exec("DELETE FROM " + quoteId(table) + " WHERE " + pkWhere(ti.pk), pkValues(table, ti.pk, pk));
 }
 
+json Database::row(const std::string& table, const json& pk) {
+  std::lock_guard lk(mu_);
+  return readRow(table, pk);
+}
+
 json Database::readRow(const std::string& table, const json& pk) {
   const auto& ti = info(table);
   auto rows = query("SELECT * FROM " + quoteId(table) + " WHERE " + pkWhere(ti.pk), pkValues(table, ti.pk, pk));
@@ -455,6 +466,11 @@ OplogEntry localEntry(int64_t seq, int64_t epoch, const std::string& table, cons
 
 }  // namespace
 
+void Database::setOplogWriter(std::function<bool()> is_writer) {
+  std::lock_guard lk(mu_);
+  oplog_writer_ = std::move(is_writer);
+}
+
 void Database::setClock(std::function<int64_t()> now_us) {
   std::lock_guard lk(mu_);
   clock_ = std::move(now_us);
@@ -464,7 +480,8 @@ void Database::upsert(const std::string& table, const json& row) {
   transaction([&](Database&) {
     json pk = json::object();
     for (const auto& k : info(table).pk) pk[k] = row[k];
-    bool log = true;
+    // 따르는 상태(Standby · Syncing · Candidate)는 행만 바꾸고 항목을 남기지 않는다(H2 C4 — 다음 복제 항목이 덮는다)
+    bool log = !oplog_writer_ || oplog_writer_();
     if (table == "cameras" && row.is_object()) {
       // 복제할 열 가운데 무엇이 바뀌는가 — PK · updated_us · 노드 로컬 열은 세지 않는다.
       std::vector<std::string> changed;
@@ -472,7 +489,7 @@ void Database::upsert(const std::string& table, const json& row) {
         if (k != "id" && k != "updated_us" && !isCameraLocalCol(k)) changed.push_back(k);
       if (changed.empty()) {
         log = false;  // 노드 로컬 열만 — 항목 없음
-      } else if (changed.size() == 1 && changed[0] == "rtsp_cache") {
+      } else if (log && changed.size() == 1 && changed[0] == "rtsp_cache") {
         const json old = readRow(table, pk);
         const int64_t now = clock_ ? clock_() : nvr::nowUs();
         const std::string id = pk.value("id", "");
@@ -529,6 +546,10 @@ void Database::remove(const std::string& table, const json& pk) {
     for (const auto& k : info(table).pk) key[k] = pkValues(table, {k}, pk)[0];
     deleteRow(table, key);
     if (table == "cameras") exec("DELETE FROM camera_runtime WHERE camera_id = ?", {key["id"]});
+    if (oplog_writer_ && !oplog_writer_()) {
+      pending_.push_back({table, "delete", key});
+      return;
+    }
     const auto e = localEntry(lastSeq() + 1, epoch(), table, "delete", key, nullptr);
     appendOplog(e);
     hook_seq_ = e.seq;
@@ -623,13 +644,17 @@ int64_t Database::oplogBaseSeq() {
   return v.empty() ? 0 : std::stoll(v);
 }
 
-int Database::pruneOplog(int64_t min_age_us, int64_t min_keep) {
+int Database::pruneOplog(int64_t min_age_us, int64_t min_keep, int64_t max_rows) {
   int removed = 0;
   transaction([&](Database&) {
     const int64_t last = lastSeq();
     const auto old = query("SELECT MAX(seq) AS s FROM oplog WHERE ts_us < ?", {nvr::nowUs() - min_age_us});
     if (old.empty() || old[0]["s"].is_null()) return;
-    const int64_t cut = std::min(old[0]["s"].get<int64_t>(), last - std::max<int64_t>(min_keep, 0));
+    int64_t cut = std::min(old[0]["s"].get<int64_t>(), last - std::max<int64_t>(min_keep, 0));
+    if (max_rows > 0) {
+      const auto low = query("SELECT MIN(seq) AS s FROM oplog");
+      if (!low.empty() && !low[0]["s"].is_null()) cut = std::min(cut, low[0]["s"].get<int64_t>() - 1 + max_rows);
+    }
     if (cut <= oplogBaseSeq()) return;
     removed = exec("DELETE FROM oplog WHERE seq <= ?", {cut});
     localSet(kBaseSeqKey, std::to_string(cut));

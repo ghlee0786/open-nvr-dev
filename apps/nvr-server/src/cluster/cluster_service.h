@@ -16,6 +16,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -59,9 +60,34 @@ struct ClusterConfig {
   int priority = 0;
   // 시간 상수(PRD R7.2). 시험은 줄여서 쓴다.
   int heartbeat_ms = 1000, lease_ms = 5000, grace_ms = 1000, fail_threshold = 3, acquire_retry_ms = 500,
-      cold_start_wait_ms = 10000, switchover_catchup_ms = 10000, crypto_fail_ms = 60000, resync_threshold = 10000;
+      cold_start_wait_ms = 10000, switchover_catchup_ms = 10000, crypto_fail_ms = 60000;
   // 암호 모듈 상태. 비면 kc_get_state() == KC_STATE_APPROVED(시험이 바꿔 넣는다).
   std::function<bool()> crypto_ok;
+  // 반동기(PRD R7.4): 보안 쓰기는 Standby 확인을 ack_wait_ms 기다리고, 없으면 증인 보관함에 맡긴다. 전체 상한
+  // replication_timeout_ms 를 넘기면 504 replication_pending. hold_seal 은 보관함 항목을 CK 로 AEAD 하는 함수(서버 —
+  // ConfigSecretBox). 비면 보관함을 쓰지 않는다.
+  int ack_wait_ms = 1000, replication_timeout_ms = 2000;
+  int hold_page = 1000;  // 승격 때 증인 보관함을 이만큼씩 끝까지 읽는다
+  // 이보다 오래된 보관 항목(증인 created_us)은 보지 않는다 — oplog 보존(7일)과 같은 나이: 그때면 복제 · 앞 승격이 처리했고
+  // 그 seq · origin 은 보존 정리로 지워져 가졌는지 알 수 없다(리뷰 F2).
+  int64_t hold_max_age_ms = int64_t{7} * 24 * 3600 * 1000;
+  // oplog 보존(R7.4): Active 만 oplog_prune_interval_ms 마다 최근 oplog_retention_ms 와 최소 oplog_min_keep 건을 남기고
+  // 그 앞을 잘라 낸다(oplog_base_seq). 시험은 줄여서 쓴다.
+  int64_t oplog_retention_ms = int64_t{7} * 24 * 3600 * 1000;
+  int64_t oplog_min_keep = 100000;
+  int oplog_prune_interval_ms = 600000;
+  int64_t oplog_prune_batch = 5000;  // 한 트랜잭션에 지우는 상한 — 쪽 사이에 쓰기 · 복제가 지나간다
+  int discarded_tail_max = 10;       // 버린 꼬리 로컬 보관 개수 상한(넘으면 오래된 것부터 지우고 감사)
+  int promote_blocked_rounds = 5;    // 승격이 연속 이만큼 실패하면 감사 cluster.promote_blocked · status promote_blocked
+  // CK 합류 배포(R1.5): ck_export 는 이 노드의 CK 버전들 {keys:[{version, state, key(base64)}]}(Active 가 노드 간 API 로
+  // 내준다), ck_import 는 Active 에서 받은 묶음을 같은 버전으로 자기 KEK 에 감싼다. 비면 배포하지 않는다.
+  std::function<nlohmann::json()> ck_export;
+  std::function<void(const nlohmann::json&)> ck_import;
+  // 받은 뒤 이 노드에서 CK 로 열리지 않는 봉인 수(카메라 비밀번호 등 — 서버가 센다). 비면 세지 않는다.
+  std::function<int()> ck_check;
+  std::function<std::vector<uint8_t>(std::string_view aad, const std::vector<uint8_t>& plain)> hold_seal;
+  // 보관함 항목 열기(승격 때 재기록 — R7.4). 열 수 없으면 nullopt.
+  std::function<std::optional<std::vector<uint8_t>>(std::string_view aad, const std::vector<uint8_t>& blob)> hold_open;
 };
 
 class ClusterService {
@@ -122,6 +148,7 @@ class ClusterService {
     double rtt_ms = -1;                               // 마지막으로 받은 하트비트의 왕복(못 받았으면 앞 값)
     std::optional<bool> can_promote;                  // 마지막 하트비트의 can_promote(S14c)
     int failures = 0;                                 // 연속으로 못 받은 하트비트 수
+    int64_t acked_seq = -1;                           // 롱 폴링 oplog 요청의 after(그 피어의 확인, R7.4) — 없으면 -1
   };
   struct Seen {
     size_t idx;
@@ -143,6 +170,35 @@ class ClusterService {
   // 따르는 Active 의 하트비트가 이 노드를 유지보수로 부르면 저장하고, 부르지 않으면 지운다.
   void followMaintenance(const nlohmann::json& active_hb);
   bool maintenanceOfMe() const;
+  // 새 판 oplog 항목을 만났다 — syncing(schema_behind) 로(한 번만 감사).
+  void enterSchemaBehind(const db::OplogEntry& e);
+  // 반동기 게이트(db 커밋 훅) — 보안 쓰기면 ack · 보관함을 기다리고, 안 되면 감사 뒤 db::ReplicationPending.
+  void replicationGate(int64_t seq, bool security);
+  bool holdAtWitness(int64_t seq, int timeout_ms);
+  // 승격한 노드가 첫 쓰기 전에 증인 보관함에서 자기에게 없는 보안 항목을 새 epoch · 새 seq 로 다시 적는다(R7.4).
+  void rewriteHolds();
+  // oplog 요청의 &acked=&acked_epoch=(적용한 끝 · 그 항목 epoch). 없으면 빈 값.
+  std::string ackedParam();
+  // 따르는 Active 에서 CK 를 받는다(처음 · Active 가 바뀌면).
+  void fetchConfigKey(const ClusterConfig::Endpoint& from);
+  static void zeroKeys(nlohmann::json& keys);
+
+ public:
+  // 반동기 증인 보관함 요청의 시간 초과 = 마감까지 남은 시간(ms, 올림). 남은 시간이 없으면 0(요청하지 않는다).
+  static int holdTimeoutMs(std::chrono::steady_clock::duration remaining);
+  // 보관함 재기록 예외의 처리: 제약 위반(지금 행과 부딪침) → conflict 대장, 깨진 항목 → 못 엶으로 셈, 그 밖(BUSY · 디스크) →
+  // 이번 승격을 실패시켜 다음 바퀴에 다시(건너뛰면 그 보안 변경을 잃는다)
+  enum class HoldRewriteError { Conflict, Unreadable, Retry };
+  static HoldRewriteError classifyHoldRewriteError(const std::exception& e);
+  // 증인 클라이언트(없으면 null) — 진단 · 시험
+  const WitnessClient* witnessClient() const { return witness_.get(); }
+
+ private:
+  // 돌아온 노드: 새 Active 의 epoch_history 갈래점 뒤 · 내 옛 epoch 의 로컬 항목(꼬리)을 conflict 대장에 올린다. 못 올리면 던진다
+  // (스냅숏을 미룬다 — R7.4).
+  void uploadTail(const ClusterConfig::Endpoint& from, const nlohmann::json& snap);
+  // 새 Active: 받은 꼬리를 repl_conflicts 에 pending 으로(이미 가진 것 · 같은 원본은 건너뜀). 넣은 수.
+  int receiveConflicts(const std::string& from, const nlohmann::json& entries);
   // 이 노드가 Active 가 되면 자기 이름 유지보수 기록을 지운다(promote · applyForce 뒤).
   void clearOwnMaintenance();
   bool canPromote() const;
@@ -153,6 +209,7 @@ class ClusterService {
   std::vector<Seen> pollPeers();
   void roundActive();
   void roundPassive();
+  void runPrune();  // 보존 정리 스레드(Active 만)
   bool shouldAcquire(const std::vector<Seen>& seen);
   void tryAcquire();
   void promote(int64_t epoch, const std::string& reason, const std::string& prev_node, int64_t lease_from_us);
@@ -196,6 +253,23 @@ class ClusterService {
   int64_t crypto_bad_since_us_ = 0;
   int64_t repl_lag_ = 0, repl_ok_us_ = 0, snapshots_ = 0;
   std::string repl_error_;
+  std::string sync_reason_;
+  nlohmann::json holds_warning_;
+  std::string ck_from_;
+  std::string branch_missing_;  // 갈래점 없음 감사를 한 번만(from:epoch — 작업 스레드만)
+  nlohmann::json resync_blocked_;          // 스냅숏을 미룬 상태 {reason, since_us, from} 또는 null(mu_)
+  nlohmann::json promote_blocked_;         // 승격이 연속 실패 {reason, since_us} 또는 null(mu_)
+  int promote_fails_ = 0;                  // 연속 승격 실패(작업 스레드만)
+  int64_t promote_fail_since_us_ = 0;      // 그 첫 실패 시각(작업 스레드만)
+  std::atomic<bool> discard_tail_{false};  // 운영자가 꼬리 버리기를 골랐다(다음 스냅숏 때 로컬 보관 뒤 버린다)
+  nlohmann::json ck_warning_;  // 받은 뒤 안 열리는 봉인이 있다 {unreadable_secrets, from, at_us} 또는 null(mu_)  // CK 를 받아 온 Active(같은 Active 에서는 다시 받지 않는다 — 작업 스레드만)  // 마지막 재기록이 다 하지 못했다 {rewritten, skipped, unreadable, unavailable, at_us} 또는 null     // syncing 의 이유(schema_behind — R7.4 · R7.8), 아니면 빈 값
+  // 롱 폴링(GET /cluster/oplog?wait_ms=) — oplog 가 늘면 깨운다(db 구독).
+  std::mutex oplog_mu_;
+  std::condition_variable oplog_cv_;
+  std::condition_variable ack_cv_;  // 피어 acked_seq 가 오르면(mu_)
+  int64_t held_seq_ = 0;            // 증인 보관함에 맡긴 마지막 seq(mu_)
+  int oplog_sub_ = 0;
+  bool oplog_closing_ = false;  // stop() 뒤 — 기다리는 롱 폴링을 바로 깨운다(oplog_mu_)
   nlohmann::json maintenance_;  // {node, reason, by, since_us} 또는 null — 로컬 저장(cluster.maintenance)
 
   std::mutex run_mu_;
@@ -203,6 +277,7 @@ class ClusterService {
   bool stopping_ = false;
   bool wake_ = false;  // 다음 바퀴를 곧바로 돈다(이전을 받아 승격한 직후 갱신)
   std::thread thread_;
+  std::thread prune_thread_;
 };
 
 }  // namespace nvr::server::cluster
