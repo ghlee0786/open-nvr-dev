@@ -67,7 +67,7 @@ class CameraSessionManager : public ILiveChannelControl {
   void addSink(IFrameSink* sink, bool records = false);
   // 수집 경로의 감사(카메라 보안 이벤트)를 남길 곳. nullptr 이면 남기지 않는다.
   void setAudit(auth::AuditLog* audit);
-  // false 면 녹화 채널을 열지 않는다(Standby 등). start 뒤에 바꾸면 곧바로 reconcile 한다.
+  // false 면 dual_record 카메라만 녹화 채널을 연다(Standby — R7.5 이중 녹화). start 뒤에 바꾸면 곧바로 reconcile 한다.
   void setRecordingAllowed(bool allowed);
   // cameras 를 읽어 녹화 채널을 열고 닫는다. URL · 계정 · 전송 방식이 바뀐 채널은 다시 연다.
   void reconcile();

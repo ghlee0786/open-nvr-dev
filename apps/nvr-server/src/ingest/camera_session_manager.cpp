@@ -61,6 +61,7 @@ json statsJson(const rtsp::RtspClient::Stats& s) {
 // DB 에서 읽은 카메라 하나의 연결 설정
 struct CameraSessionManager::Target {
   bool enabled = false, record = false;
+  bool dual = false;  // recording.dual_record — 녹화가 허락되지 않은 노드(Standby)도 이 카메라는 녹화한다(R7.5)
   std::string host;  // cameras.host — 자격 증명은 이 호스트와 credential_hosts 의 주소로만 보낸다(R15 ② · 결정 U-006)
   std::vector<std::string> credential_hosts;
   std::string record_url, live_url, username, password;
@@ -177,6 +178,7 @@ std::vector<std::pair<std::string, CameraSessionManager::Target>> CameraSessionM
     Target t;
     t.enabled = c.enabled;
     t.record = c.enabled && c.recording.mode != "off";
+    t.dual = c.recording.dual_record;
     auto uri = [&](const std::string& token) -> std::string {
       for (const auto& p : c.media_profiles)
         if (p.token == token) return p.rtsp_uri;
@@ -254,7 +256,7 @@ void CameraSessionManager::configureLocked(Channel& ch, const Target& t) {
   }
   ch.configured = true;
   ch.enabled = t.enabled;
-  ch.record_wanted = ch.stream == 0 && t.record && recording_allowed_;
+  ch.record_wanted = ch.stream == 0 && t.record && (recording_allowed_ || t.dual);
   ch.url = url;
   ch.username = username;
   ch.password = password;
@@ -677,7 +679,7 @@ void CameraSessionManager::reconcile() {
     for (const auto& [id, t] : targets) {
       seen.insert(id);
       // 녹화 채널은 필요하면 만들고, 그 밖의 채널은 이미 있는 것(라이브 시청 중)만 설정을 고친다.
-      if (t.record && recording_allowed_) channelLocked(id, 0);
+      if (t.record && (recording_allowed_ || t.dual)) channelLocked(id, 0);
       for (auto& [key, ch] : channels_)
         if (key.first == id) configureLocked(*ch, t);
     }
