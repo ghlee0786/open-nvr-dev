@@ -276,6 +276,7 @@ std::shared_ptr<PtzControl> registerPtzRoutes(api::ApiServer& api, OnvifManager&
     if (!reason.empty()) return api::sendError(res, 502, "camera_failed", "카메라가 PTZ 명령을 받지 않았다", {{"reason", reason}});
     api::sendJson(res, 200, {{"ok", true}, {"controller", {{"user", p.username}, {"priority", mine}}}});
   });
+  return st;
 }
 
 }  // namespace nvr::server::onvif
