@@ -28,33 +28,57 @@ IP 카메라 영상을 녹화 · 관제하는 서버와 클라이언트다. 공�
 - **서버는 영상을 디코딩하지 않는다.** 받은 NAL 을 그대로 암호화 · 저장 · 중계하므로 채널당 CPU 가 적고 화질 손실이 없다.
 - **한 실행 파일, 여러 역할.** `nvr-server` 하나가 설정에 따라 관리 · 녹화 · 미디어 · 증인 · 중계 · 보관 역할을 켠다. 작은 현장은 한 대, 큰 현장은 역할별로 나눈다.
 - **서버는 헤드리스다.** Windows 서비스 / systemd 로 돌고 화면이 없다. 관리는 클라이언트와 REST API 로 한다.
-- **클라이언트는 Qt 6.8 Widgets** 로 만든 관제 프로그램이다. 새 버전이 나오면 GitHub Releases 에서 확인해 사용자에게 업데이트할지 알린다.
+- **클라이언트는 Qt 6.8 Widgets** 로 만든 관제 프로그램이다. 새 버전을 확인해 알리는 기능(PRD R22.8)은 설계까지이고 아직 들어가지 않았다.
 
 전체가 **C++20**(서버 · 공용 라이브러리 · 클라이언트)이고, 시험용 더미 카메라만 Python 이다.
 
-## 진행 상태
+## 화면
 
-2026-10-24 기준. 서버 · 더미 카메라 10대 · 클라이언트를 함께 띄우면 10대 모두 녹화되고 클라이언트 그리드에 라이브 영상이 나온다(H.264 · H.265 하드웨어 디코딩). 자동 시험 약 620개.
+<p align="center"><img src="docs/media/nvr-demo-preview.gif" width="880" alt="시연 미리보기 — 실 카메라 3대 라이브 · 확대 · 재생 · 이벤트"></p>
 
-| 영역 | 내용 | 상태 |
+**[▶ 시연 영상(5분 13초, 실 카메라 3대) — docs/media/nvr-demo.mp4](docs/media/nvr-demo.mp4)**
+
+<p align="center"><a href="docs/media/nvr-demo.mp4"><img src="docs/media/nvr-demo-poster.png" width="880" alt="시연 영상 포스터 — 라이브 2×2 와 실시간 이벤트"></a></p>
+
+장면: 라이브 · 확대 · 재생 · 타임라인 · 배속 · 이벤트 · 설정 · PTZ · 시스템 상태. 같은 LAN 의 실제 ONVIF 카메라 3대로 찍었고 계정 · IP · MAC 은 가렸다.
+
+## 지금 되는 것 — 1차 운영본 (2026-11-27, main)
+
+<p align="center"><img src="docs/images/client-live-2x2.png" width="880" alt="클라이언트 라이브 작업 공간 — 실제 카메라 3대를 2×2 그리드에 띄우고 오른쪽에 실시간 이벤트 목록"></p>
+
+<em>같은 LAN 의 실제 ONVIF 카메라 3대를 등록해 라이브 2×2 로 띄운 클라이언트(2026-11-26, 계정 이름은 가림). 오른쪽은 실시간 이벤트, 아래는 노드 · 연결 · 녹화 · 디코더 · 암호 모듈 상태.</em>
+
+아래는 main 의 코드와 시험으로 확인되는 것만 적었다. 근거 칸의 경로가 그 기능의 코드 · 시험이다.
+
+| 기능 | 되는 것 | 근거(main) |
 |---|---|---|
-| 서버 핵심 | 수집 · 녹화(암호화) · 라이브 · 재생 · REST · ONVIF 자동 등록 · 권한 · 이중화, 실제 서버와 클라이언트를 붙인 종단 시험 | 완료 |
-| 암호 모듈 | `kcrypto` — 공유 라이브러리 하나가 모듈 경계 · 자가시험 · 상태기계 · KBKDF · ECDH · ECDSA · 시험 벡터 응답 도구 | 완료 |
-| 저장 · 내보내기 | 녹화 파일 포맷 v2 · 무결성 검증기 · 복구, 녹화 색인 · 이벤트 색인 분리, 키 저장소(교체 · 백업 · 파기), `nvr-export` 검증 보고 | 완료 |
-| 보안 강화 — 전송 · 감사 | TLS(관리 API 7443 · 영상 7081, OpenSSL 3 경계 `libs/nvrtls`), 감사 기록 위변조 방지 체인 · 검증, 입력 상한 · 퍼징, SBOM · 취약점 대조 | 완료 |
-| 보안 강화 — 계정 · 이중화 · 운영 | 계정 정책(직무 분리 · 세션 · 관리 단말 IP · 비밀번호), 서비스 등록 · 자가 진단, 이중화 임대 · 펜싱 · 세션 복제 · 노드 간 mTLS, 영상 유출 경로 통제, 설정값 무결성 | 개발 중 |
-| 클라이언트 기반 | 서버 연결 · 장애 조치, 영상 수신 · 하드웨어 디코딩, 그리드 · 레이아웃 동기화, 단축키 · 명령 팔레트, 멀티 모니터, 디자인 시스템(다크 · 라이트) | 완료 |
-| 클라이언트 화면 | 타임라인 위젯 · 화면 틀 · 헤디드 E2E 시험 기반 완료. 로그인 · 카메라 트리 진행 중. 라이브 작업 공간 · 재생 · 이벤트 검색 · 내보내기 · 설정 화면 예정 | 개발 중 |
-| ONVIF 더미 카메라 | [`tools/onvif-sim`](tools/onvif-sim) — 서로 다른 카메라 10대 시뮬레이터 | 완료 |
-| CI | GitHub Actions — Windows 빌드 · 시험 통과, Linux 빌드 통과 · 시험 마무리 중 | 진행 중 |
-| 설치 · 업그레이드 | Windows Inno Setup 설치 관리자(설정 입력 창 · 업그레이드 때 설정 · 데이터 유지) 완료 — 서버 서비스 등록 명령이 들어오면 서버 설치 완성. Linux .deb/.rpm 예정 | 진행 중 |
-| 아이콘 | [`assets/icons`](assets/icons) — 서버 · 클라이언트 아이콘(Windows .ico · Linux hicolor) | 완료 |
-| 클라이언트 업데이트 알림 | GitHub Releases 로 새 버전 확인 → 사용자에게 알림 | 예정 |
-| 확장 · 인증 대비 | 관리 3대 쿼럼 · 녹화 풀 · 중계 · 보관, 내보내기 전용 재생기, 1주 연속 안정성 시험, 국가 보안기능 시험 신청 | 예정 |
+| 실 카메라 | WS-Discovery · ONVIF 조사 · REST 등록 · 라이브 · 녹화 · 재생(1x · seek) · 이벤트 구독(PullPoint) · PTZ 이동과 원위치 — 실제 카메라 3대(TRUEN · Dahua) 실패 0 | [`docs/cert/real-camera-smoke-2026-11-26.md`](docs/cert/real-camera-smoke-2026-11-26.md) · [`scripts/real-camera-smoke.ps1`](scripts/real-camera-smoke.ps1) |
+| 라이브 · 녹화 · 재생 | 그리드 라이브(하드웨어 디코딩) · 암호화 녹화 · 타임라인 재생 | `apps/nvr-server/src/{live,record,playback}` · `apps/nvr-client/tests/{screens_live,screens_playback,timeline}` |
+| 실시간 이벤트 · 알람 콘솔 | SSE 실시간 이벤트 · 알람 대기열 · 담당 · 처리(메모 필수) · 오늘 처리 수 · 이중화 전환 뒤 다시 확인 안내 | `apps/nvr-server/src/api/{sse.cpp,routes_alarms.cpp}` · `apps/nvr-client/tests/screens_alarm` |
+| 이벤트 검색 · 북마크 | 기간 · 카메라 · 유형 필터 검색, 북마크 · 증거 보존 메모 | `apps/nvr-server/src/api/routes_bookmarks.cpp` · `apps/nvr-client/tests/screens_event_search` |
+| 사용자 · 권한 프로파일 | 사용자 · 프로파일 · 전역 권한 · 카메라 권한 맵 · 실효 권한 | `apps/nvr-server/src/api/{routes_users.cpp,routes_effective.cpp}` · `apps/nvr-client/tests/screens_roles` |
+| 잠금 화면 · 로그인 | 세션 잠금 · 다른 계정으로 로그인 · 로그아웃 뒤 다시 로그인 · 비밀번호 변경 | `apps/nvr-server/src/api/routes_auth.cpp` · `apps/nvr-client/tests/{screens_login,app}` |
+| 감사 | 위변조 방지 체인 감사 기록 · 검색 화면 | `apps/nvr-server/src/api/routes_audit.cpp` · `apps/nvr-client/tests/screens_audit` |
+| 설정 백업 · 복원 | 설정 백업 파일 만들기 · 복원 | `apps/nvr-server/src/api/routes_config_backup.cpp` · `apps/nvr-server/tests/config_backup` |
+| 내보내기 | `nvr-export` 명령줄 도구 — 구간 파일(`.nvb`) 검증 · 복호화 → MP4(재인코딩 없음) · 무결성 보고 | [`apps/nvr-export`](apps/nvr-export) · [`libs/nvrexport`](libs/nvrexport) |
+| 지도(E-map) | 지역 지도에 카메라 위치 · 방향 놓기 · 저장 | `apps/nvr-client/tests/screens_emap` |
+| 이벤트 규칙 · webhook | 규칙(트리거 → 동작) · 감사 · webhook 동작, 서버가 아직 실행하지 않는 트리거 · 동작은 화면에서 흐리게 | `apps/nvr-server/src/api/{routes_event_rules.cpp,rule_engine.cpp,webhook.cpp}` · `apps/nvr-client/tests/screens_rules` |
+| PTZ | 서버 PTZ REST(`GET/POST /api/v1/cameras/:id/ptz` — 이동) · 카메라별 범위 · 프리셋 · 홈 복귀(`ptz_limits`) · 실 카메라 PTZ 이동과 원위치 | `apps/nvr-server/src/onvif/ptz.cpp` · `apps/nvr-server/src/api/routes_cameras.cpp` · 위 실 카메라 결과 |
+| 서버 이중화 | Active/Standby 임대 · 설정 복제(oplog · 반동기) · 장애 조치 · 충돌 대장 · 세션 재개(`/auth/resume`) | `apps/nvr-server/src/cluster` · `apps/nvr-server/tests/cluster` |
+| 보안 | 암호 모듈 `kcrypto`(C API 하나) · REST https 7443 · Media TLS 7081 · 노드 간 mTLS 7444 · 제품 무결성 매니페스트 서명 검증 · 저장소에 비밀 없음(카메라 계정은 저장소 밖 `cameras.local.json`) | [`libs/kcrypto`](libs/kcrypto) · [`libs/nvrtls`](libs/nvrtls) · [`libs/nvrintegrity`](libs/nvrintegrity) |
+| 설치 관리자 | Windows Inno Setup 설치 관리자(서버 · 클라이언트, 설정 입력 창 · 업그레이드 때 설정 · 데이터 유지) | [`installer`](installer) |
+
+<p align="center"><img src="docs/images/client-login.png" width="640" alt="클라이언트 로그인 창 — 서버 주소 · 사용자 ID · 비밀번호"></p>
+
+<em>클라이언트 로그인 창. 서버 주소는 https 만 받는다.</em>
+
+### 진척
+
+작업맵 기준(2026-11-27, **항목 수 기준이며 제품 완성률이 아니다**): 서버 완료 **67 / 119**, 클라이언트 완료 **8 / 55**(알려진 실패 묶음 KF 는 분모에서 뺀다 — 서버 작업맵에는 KF 가 없다). 최근 전체 검사(`scripts/check.ps1`, ⑯ 묶음 · main d0e8243)는 시험 2,446개 통과 · 실패 0.
 
 ## 주요 기능
 
-설계 기준의 기능 목록이다. 어디까지 구현되었는지는 위 진행 상태 표를 본다.
+설계 기준의 기능 목록이다. 지금 되는 것은 위 「지금 되는 것」 표를 본다.
 
 | 기능 | 내용 |
 |---|---|
@@ -73,7 +97,7 @@ IP 카메라 영상을 녹화 · 관제하는 서버와 클라이언트다. 공�
 
 ## 아키텍처
 
-아래 그림은 설계 기준이며, TLS 처럼 아직 개발 중인 부분이 포함되어 있다.
+아래 그림은 설계 기준이며, 확장형 · 노드를 넘는 녹화처럼 아직 들어가지 않은 부분이 포함되어 있다.
 
 ### 같은 코드 · 다른 배치
 
@@ -116,19 +140,19 @@ IP 카메라 영상을 녹화 · 관제하는 서버와 클라이언트다. 공�
 | 7444/tcp | 노드 간(하트비트 · 임대 · oplog) — 이중화 구성에서만 | 상호 TLS(mTLS) |
 | 3702/udp | WS-Discovery(카메라 검색) | 카메라 전용망 가정 |
 
-TLS 는 보안 강화 작업으로 들어간다. 지금 main 의 서버는 개발용 평문으로 돈다.
+main 의 서버는 REST 를 https, Media 를 TLS 로 연다(Dev 판은 처음 실행 때 자체 서명 인증서를 만들고, 클라이언트는 그 지문을 고정해 믿는다).
 
 ## 기술 스택
 
 | 영역 | 사용 |
 |---|---|
-| 언어 · 빌드 | C++20 · CMake 3.25 이상 · vcpkg(매니페스트) · MSVC 2022 |
+| 언어 · 빌드 | C++20 · CMake 3.25 이상 · vcpkg(매니페스트) · MSVC(Visual Studio 2022 또는 2026) |
 | 서버 · 공용 | asio(RTSP · Media) · cpp-httplib(REST · ONVIF SOAP) · SQLite(WAL) · pugixml · spdlog · nlohmann-json |
 | 암호 | `libs/kcrypto` — ARIA · LEA · GCM · SHA-2 · HMAC · HMAC_DRBG · PBKDF2 · KBKDF 를 직접 구현, C API(`kcrypto.h`) 하나로만 노출 |
 | 전송 보호 | OpenSSL 3.5 LTS(`libs/nvrtls` 의 `TlsProvider` 경계 뒤) |
 | 클라이언트 | Qt 6.8 LTS Widgets · FFmpeg 8.1 LGPL 공유 빌드(하드웨어 디코딩) |
 | 시험 | GoogleTest · ctest · mediamtx + ffmpeg 시험 카메라 · Python 3.12 더미 카메라 |
-| CI · 배포 | GitHub Actions(Windows · Linux) · Inno Setup · .deb/.rpm (예정) |
+| 검사 · 배포 | 이 PC 의 `scripts/check.ps1`(CI 서비스는 쓰지 않는다) · Inno Setup 설치 관리자 · .deb/.rpm (예정) |
 
 ## 저장소 구조
 
@@ -137,18 +161,22 @@ TLS 는 보안 강화 작업으로 들어간다. 지금 main 의 서버는 개�
 | [`libs/kcrypto`](libs/kcrypto) | 암호 모듈(공유 라이브러리 = 모듈 경계) · 자가시험 · 벤치 · 시험 벡터 도구 |
 | [`libs/nvrcore`](libs/nvrcore) | 공용 모델(JSON) · 시간 · 로깅 · H.264/H.265 NAL 도구 · Media 프로토콜 프레이밍 |
 | [`libs/nvrstore`](libs/nvrstore) | `.nvb` 블록 파일 쓰기 · 읽기 · 검증 · 복구 · 녹화 인덱스 · 키 계층 |
+| [`libs/nvrexport`](libs/nvrexport) | 내보내기 공용 — `.nvb` 검증 · 복호화 · MP4 리먹스 |
+| [`libs/nvrintegrity`](libs/nvrintegrity) | 제품 무결성 매니페스트 검증(kcrypto 로만 서명 확인) |
 | [`apps/nvr-server`](apps/nvr-server) | 서버 — `src/` 아래 rtsp · ingest · record · live · playback · media · onvif · db · auth · api · cluster · app |
 | [`libs/nvrtls`](libs/nvrtls) | TLS 경계(`TlsProvider` · 인증서 저장소) — OpenSSL 3 |
 | [`apps/nvr-client`](apps/nvr-client) | 클라이언트(Qt 6 Widgets) — 셸 · 서버 연결 · 영상 디코딩 · 그리드 · 화면 · 헤디드 E2E 시험 드라이버 |
 | [`apps/nvr-export`](apps/nvr-export) | `.nvb` → 복호화 → MP4 리먹스 · 무결성 보고 CLI |
+| [`apps/nvr-sign`](apps/nvr-sign) | 무결성 매니페스트 서명 도구(출시 빌드 머신 전용, 제품에 넣지 않는다) |
 | [`installer`](installer) | Windows Inno Setup 설치 관리자(서버 · 클라이언트) |
-| [`.github/workflows`](.github/workflows) | CI(Windows · Linux) · 야간 시험 |
 | [`tools/onvif-sim`](tools/onvif-sim) | ONVIF 더미 카메라 시뮬레이터(개발 · 시험 도구, 제품에 들어가지 않는다) |
 | [`tests`](tests) | 루트 스모크 시험 (모듈 시험은 각 모듈의 `tests/`) |
 | [`assets/icons`](assets/icons) | 서버 · 클라이언트 아이콘 원본(SVG)과 .ico · PNG |
 | [`cmake/NvrDeps.cmake`](cmake/NvrDeps.cmake) | 저장소 밖 의존 폴더 `nvr-deps` 찾기 · FFmpeg 가져오기 |
 | [`scripts/check.ps1`](scripts/check.ps1) | 구성 → Release 빌드 → ctest 전체 |
-| [`docs/readme`](docs/readme) | 이 README 의 그림 |
+| [`docs/readme`](docs/readme) · [`docs/images`](docs/images) | 이 README 의 그림(구조도 · 실제 화면) |
+| [`docs/prds`](docs/prds) · [`docs/designs`](docs/designs) | 요구사항 · 아키텍처(PRD) · 클라이언트 와이어프레임 |
+| [`docs/cert`](docs/cert) | 형상 관리 · 보안기능 경로 · 실 카메라 현장 시험 결과 |
 
 새 모듈은 `libs/<이름>/` 이나 `apps/<이름>/` 에 자기 `CMakeLists.txt` 만 두면 루트가 자동으로 포함한다.
 ## 빌드
@@ -172,7 +200,7 @@ git clone https://github.com/microsoft/vcpkg ..\nvr-deps\vcpkg
 ..\nvr-deps\vcpkg\bootstrap-vcpkg.bat
 ```
 
-필요한 도구: Windows 10/11 x64, Visual Studio 2022(C++ 데스크톱 워크로드 · CMake 포함), PowerShell.
+필요한 도구: Windows 10/11 x64, Visual Studio 2022 또는 2026(C++ 데스크톱 워크로드 · CMake 포함), PowerShell.
 
 ### 2. 구성 · 빌드 · 시험
 
@@ -180,7 +208,7 @@ git clone https://github.com/microsoft/vcpkg ..\nvr-deps\vcpkg
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1
 ```
 
-구성(Visual Studio 17 2022, x64) → Release 빌드 → `ctest` 전체를 차례로 돌린다. 종료 코드 0 이 통과다. 결과물은 `build/check/bin/Release/` 에 생긴다(`-BuildDir` · `-Config` 로 바꿀 수 있다). 통합 시험은 mediamtx 가 없으면 건너뛰지 않고 실패로 알린다.
+구성(x64 — 생성기는 환경 변수 `NVR_CMAKE_GENERATOR`, 없으면 설치된 Visual Studio 판: 2022 가 있으면 `Visual Studio 17 2022`, 2026 만 있으면 `Visual Studio 18 2026`) → Release 빌드 → `ctest` 전체를 차례로 돌린다. 종료 코드 0 이 통과다. 결과물은 `build/check/bin/Release/` 에 생긴다(`-BuildDir` · `-Config` 로 바꿀 수 있다). 통합 시험은 mediamtx 가 없으면 건너뛰지 않고 실패로 알린다.
 
 ### 3. 개발(Dev) 판 실행
 
@@ -188,16 +216,29 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1
 build\check\bin\Release\nvr-server.exe --config nvr-server.json
 ```
 
-개발 판은 설치하지 않고 빌드 폴더에서 바로 실행하며, 설치판과 충돌하지 않게 둔다. 지금 서버는 설정 파일 하나로 뜨고, 서비스 등록 · 키 보관(DPAPI) · TLS 인증서 준비는 보안 강화 작업에서 바뀐다.
+개발 판은 설치하지 않고 빌드 폴더에서 바로 실행한다. 설치판과 다른 데이터 폴더 · 포트 대역(17000~17999)을 써서 한 PC 에서 함께 돌려도 서로 건드리지 않는다.
 
-## 설치 (예정)
+### 4. 실 카메라 · 데모
+
+```powershell
+# 같은 LAN 의 실제 ONVIF 카메라로 조사 · 등록 · 라이브 · 녹화 · 재생 · 이벤트 · PTZ 를 확인하고 결과 표를 docs/cert 에 쓴다
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/real-camera-smoke.ps1
+# 확인이 끝나도 서버를 끄지 않고 클라이언트를 라이브 2×2 로 띄워 둔다(한 줄로 서버 + 클라이언트)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/real-camera-smoke.ps1 -Keep
+# 개발용(저장소 .dev/): 더미 카메라 10대 + 서버 + 클라이언트 데모(정리는 -Stop)
+powershell -NoProfile -ExecutionPolicy Bypass -File .dev/run-demo.ps1
+```
+
+카메라 계정은 저장소 밖 `nvr-deps/cameras.local.json` 에서만 읽고 화면 · 로그 · 결과 표에 쓰지 않는다. 실 카메라 시험은 실제 장비가 있어야 하므로 `check.ps1` 에는 넣지 않는다. 알려진 한계: 지금 서버는 카메라 대역 검사에서 `127.0.0.1` 을 거부하므로 `.dev/run-demo.ps1` 의 더미 카메라 등록 단계가 멈춘다(서버 · 계정 준비까지는 된다).
+
+## 설치
 
 | 플랫폼 | 형태 |
 |---|---|
-| Windows | Inno Setup 설치 관리자 — 서버는 Windows 서비스로 등록 |
-| Linux | .deb · .rpm 패키지 — 서버는 systemd 서비스 |
+| Windows | Inno Setup 설치 관리자([`installer`](installer)) — 서버는 Windows 서비스로 등록. 설치 마법사 화면의 실제 확인은 남았다 |
+| Linux | .deb · .rpm 패키지 — 서버는 systemd 서비스(예정) |
 
-업그레이드할 때 설정과 녹화 데이터는 그대로 유지된다. 클라이언트는 새 버전이 나오면 GitHub Releases 를 확인해 알린다.
+업그레이드할 때 설정과 녹화 데이터는 그대로 유지된다. 클라이언트 업데이트 확인 · 알림은 아직 없다(아래 남은 것).
 
 ## 더미 카메라로 시험하기
 
@@ -219,12 +260,28 @@ python tools/onvif-sim/onvif_sim.py down      # 다른 창에서 내리기
 | 포트 | ONVIF HTTP 18081~18090 · RTSP 18554 · 제어 API 127.0.0.1:18000 · WS-Discovery 3702/udp |
 | 고장 주입 | 제어 API 로 스트림 멈춤 · RTP 끊기 · 재부팅 · 시계 오차 · 인증 실패 · 이벤트 발생 · 인코더 변경 |
 
+## 알려진 한계 · 남은 것
+
+- **다른 PC 에서 IP 로 접속**하는 것은 실제로 확인하기 전이다(지금 확인은 같은 PC · 같은 LAN 카메라).
+- **설치판 화면**(설치 마법사 · 설치한 클라이언트)은 실제로 띄워 확인하기 전이다.
+- **클라이언트 PTZ 패널**을 서버 PTZ REST(이동 · 범위 · 홈 복귀)에 맞추는 일이 남았다.
+- 지도 평면도 올리기는 서버 경로가 없어 클라이언트가 「서버 준비 중」으로 둔다.
+- 노드를 넘는 녹화 · 재생(H4)과 장애 조치 때 녹화 전이(H5)는 남았다. 열린 알람 · 담당 · 메모는 이중화 전환을 넘지 않는다(PRD R7.7).
+- 클라이언트 업데이트(확인 · 알림 · 검증 · 설치 도우미), 출시 자동화, 168시간 연속 안정성 시험, Linux 패키지는 남았다.
+- **클라이언트의 구간 내보내기(다운로드) 요청**은 서버 `/exports` 가 아직 없어 남았다 — 지금 내보내기는 `nvr-export` 명령줄 도구다.
+- **마스크 적용 2단계**(UNMASK 권한 없는 원본 반출 403 · 가림 내보내기)가 남았다.
+- 서버의 **교대 인계**(`/handovers`) · **열람 요구**(`/subject-requests`) · **로컬 스냅샷 저장 감사**(`/snapshots/save`)가 남았다.
+- CI 서비스는 쓰지 않는다 — 검사는 이 PC 의 `scripts/check.ps1` 이 묶음마다 전체로 돈다.
+
 ## 문서
 
 | 문서 | 내용 |
 |---|---|
 | [빌드](#빌드) | 의존 폴더 준비 · 구성 · 빌드 · 시험 |
-| CI | GitHub Actions 로 Windows · Linux 에서 빌드 · 시험 (준비 중) |
+| [PRD](docs/prds/2026-10-23-nvr-요구사항-및-아키텍처.md) | 요구사항 · 아키텍처 · 모듈 사이 계약 |
+| [디자인 문서](docs/designs/2026-10-23-nvr-클라이언트-와이어프레임-및-스토리보드.md) | 클라이언트 와이어프레임 · 스토리보드 |
+| [설치 관리자](installer/README.md) | 설치 마법사 · 조용한 설치 · 업그레이드 규칙 |
+| [실 카메라 현장 시험](docs/cert/real-camera-smoke-2026-11-26.md) | 실제 카메라 3대 결과 표 |
 | [더미 카메라](tools/onvif-sim/README.md) | 시뮬레이터 구성 · 명령 · 카메라 10대 · 제어 API · 알려진 한계 |
 | [아이콘](assets/icons/README.md) | 아이콘 파일 · 쓰임 · 다시 만드는 법 |
 | [라이선스](LICENSE) · [NOTICE](NOTICE) | Apache-2.0 · 제3자 구성요소 |
