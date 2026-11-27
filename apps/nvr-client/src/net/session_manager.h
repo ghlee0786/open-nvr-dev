@@ -107,6 +107,7 @@ class SessionManager : public QObject {
   void stateChanged(nvr::client::net::SessionManager::State state);
   void loggedIn();
   void loginFailed(const nvr::client::net::ApiError& error);
+  void signedOut();  // logout() 을 불렀을 때만(실패 · 거절로 LoggedOut 이 된 것은 loginFailed)
   void failedOver(const QString& node_id, const QUrl& url, const QString& notice);
   void sessionRestored();
   void unlocked();
