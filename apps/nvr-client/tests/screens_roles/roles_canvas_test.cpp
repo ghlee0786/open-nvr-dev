@@ -568,6 +568,7 @@ TEST_F(RolesCanvasTest, ServerAccountFieldsReplacePendingMarks) {
   ASSERT_NE(dlg, nullptr);
   EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S12-01-dialog-line-1"))->text(),
             QStringLiteral("%1 · 10.0.0.7").arg(ui::kit::formatTime(locked_at).mid(5, 11)));
+  EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S12-01-dialog-line-1"))->textFormat(), Qt::PlainText);  // 서버 값은 글자 그대로
   EXPECT_EQ(dlg->findChild<QWidget*>(QStringLiteral("S12-01-dialog-where")), nullptr);
   dlg->close();
 

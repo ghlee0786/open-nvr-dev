@@ -629,7 +629,7 @@ TEST_F(AppTest, AppBarCrumbShowsSiteNameFromLogin) {
                                 {"user", {{"id", "u1"}, {"username", "admin"}}},
                                 {"permissions", json::array()},
                                 {"cluster", {{"nodes", nodes(QStringLiteral("A"))}}},
-                                {"site", {{"name", "관제센터 A"}}}});
+                                {"site", {{"name", "<b>관제센터</b> A"}}}});  // 태그가 든 이름 — 글자 그대로(PlainText 정책)
   });
   AppController app(AppController::Options{});
   auto* crumb = app.window()->appBar()->findChild<QLabel*>(QStringLiteral("appCrumb"));
@@ -637,7 +637,8 @@ TEST_F(AppTest, AppBarCrumbShowsSiteNameFromLogin) {
   EXPECT_TRUE(crumb->isHidden());
   app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
   ASSERT_TRUE(waitFor([&] { return app.screensInstalled(); }, kWaitMs));
-  EXPECT_EQ(crumb->text(), QStringLiteral("관제센터 A"));
+  EXPECT_EQ(crumb->text(), QStringLiteral("<b>관제센터</b> A"));
+  EXPECT_EQ(crumb->textFormat(), Qt::PlainText);
   EXPECT_FALSE(crumb->isHidden());
   app.session()->logout();
   EXPECT_TRUE(crumb->isHidden());

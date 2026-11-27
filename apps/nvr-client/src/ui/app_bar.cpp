@@ -323,6 +323,7 @@ AppBar::AppBar(QWidget* parent) : QWidget(parent) {
   setTitle(QString::fromUtf8(kProductName));
   crumb_ = new QLabel(top);
   crumb_->setObjectName(QStringLiteral("appCrumb"));
+  crumb_->setTextFormat(Qt::PlainText);  // 사이트 이름(서버 설정) — 서버 · 사용자 글은 PlainText
   crumb_->setFont(uiFont(metrics::kTextSm));
   crumb_->hide();
   row->addWidget(crumb_);

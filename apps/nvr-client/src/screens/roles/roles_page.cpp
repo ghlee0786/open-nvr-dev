@@ -1624,6 +1624,7 @@ QDialog* RolesPage::accountDialog(bool unlock) {
     grid->addWidget(mutLabel(lines[i].key, dlg), i, 0, Qt::AlignTop);
     auto* v = new QLabel(lines[i].value, dlg);
     v->setObjectName(QStringLiteral("S12-01-dialog-line-%1").arg(i));
+    v->setTextFormat(Qt::PlainText);  // IP · 세션 수 등 서버 값 — 서버 · 사용자 글은 PlainText
     v->setFont(ui::uiFont(m::kTextSm));
     v->setWordWrap(!lines[i].pending);
     if (!lines[i].pending) {
