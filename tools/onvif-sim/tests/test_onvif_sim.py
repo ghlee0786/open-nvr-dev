@@ -502,6 +502,50 @@ class OnvifSimTest(unittest.TestCase):
         self.assertEqual(pos(), x1)
         self.assertEqual(x1[3], "IDLE")
 
+    def test_ptz_limits(self):
+        """S22 P3b — SetConfiguration 의 PanTiltLimits(일반 공간)를 받아 GetConfiguration(s) 에 보이고, 이동이 그 안에 머문다.
+        GetConfigurationOptions 는 내려보낼 수 있는 공간 범위(−1~1)를 알린다. 끝에 원래(−1~1)로 되돌린다."""
+        p = "/onvif/ptz_service"
+        tok = "<tptz:ProfileToken>Profile_main</tptz:ProfileToken>"
+        conf = "<tptz:ConfigurationToken>PTZConfig_1</tptz:ConfigurationToken>"
+
+        def limits(lo_x, hi_x, lo_y, hi_y):
+            gen = "http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace"
+            return (f'<tptz:SetConfiguration><tptz:PTZConfiguration token="PTZConfig_1"><tt:Name>PTZConfig_1</tt:Name>'
+                    f"<tt:UseCount>1</tt:UseCount><tt:NodeToken>PTZNode_1</tt:NodeToken><tt:PanTiltLimits><tt:Range>"
+                    f"<tt:URI>{gen}</tt:URI><tt:XRange><tt:Min>{lo_x}</tt:Min><tt:Max>{hi_x}</tt:Max></tt:XRange>"
+                    f"<tt:YRange><tt:Min>{lo_y}</tt:Min><tt:Max>{hi_y}</tt:Max></tt:YRange></tt:Range></tt:PanTiltLimits>"
+                    f"</tptz:PTZConfiguration><tptz:ForcePersistence>true</tptz:ForcePersistence></tptz:SetConfiguration>")
+
+        _, _, r = soap(T01, p, f"<tptz:GetConfigurationOptions>{conf}</tptz:GetConfigurationOptions>")
+        self.assertEqual(r.findtext(".//tt:AbsolutePanTiltPositionSpace/tt:XRange/tt:Min", namespaces=NS), "-1")
+        try:
+            st, _, _ = soap(T01, p, limits(-0.5, 0.5, -0.25, 0.25))
+            self.assertEqual(st, 200)
+            _, _, r = soap(T01, p, f"<tptz:GetConfiguration>{conf}</tptz:GetConfiguration>")
+            self.assertEqual(r.findtext(".//tt:PanTiltLimits/tt:Range/tt:XRange/tt:Max", namespaces=NS), "0.5")
+            self.assertEqual(r.findtext(".//tt:PanTiltLimits/tt:Range/tt:YRange/tt:Min", namespaces=NS), "-0.25")
+            # 범위 밖 절대 이동은 거절, 연속 이동은 경계에서 멈춘다
+            st, _, r = soap(T01, p, f'<tptz:AbsoluteMove>{tok}<tptz:Position><tt:PanTilt x="0.9" y="0"/></tptz:Position>'
+                                    f"</tptz:AbsoluteMove>")
+            self.assertEqual(st, 400)
+            soap(T01, p, f"<tptz:GotoHomePosition>{tok}</tptz:GotoHomePosition>")
+            soap(T01, p, f'<tptz:ContinuousMove>{tok}<tptz:Velocity><tt:PanTilt x="1" y="1"/></tptz:Velocity>'
+                         f"<tptz:Timeout>PT2S</tptz:Timeout></tptz:ContinuousMove>")
+            time.sleep(1.5)
+            _, _, r = soap(T01, p, f"<tptz:GetStatus>{tok}</tptz:GetStatus>")
+            pt = r.find(".//tptz:PTZStatus/tt:Position/tt:PanTilt", NS)
+            self.assertLessEqual(float(pt.get("x")), 0.5)
+            self.assertLessEqual(float(pt.get("y")), 0.25)
+            # 틀린 범위(최소 > 최대 · 공간 밖)는 Fault
+            for bad in (limits(0.5, -0.5, -1, 1), limits(-2, 1, -1, 1)):
+                st, _, r = soap(T01, p, bad)
+                self.assertEqual(st, 400)
+        finally:
+            soap(T01, p, f"<tptz:Stop>{tok}</tptz:Stop>")
+            soap(T01, p, limits(-1, 1, -1, 1))
+            soap(T01, p, f"<tptz:GotoHomePosition>{tok}</tptz:GotoHomePosition>")
+
     def test_imaging(self):
         p, src = "/onvif/imaging_service", "<timg:VideoSourceToken>VideoSource_1</timg:VideoSourceToken>"
         _, _, r = soap(T01, p, f"<timg:GetOptions>{src}</timg:GetOptions>")

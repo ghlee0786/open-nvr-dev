@@ -5,6 +5,7 @@
 #include <httplib.h>
 #include <kcrypto/kcrypto.h>
 
+#include <algorithm>
 #include <atomic>
 #include <map>
 #include <mutex>
@@ -51,8 +52,8 @@ class FakePtz {
   FakePtz() {
     svr_.Post(".*", [this](const httplib::Request& req, httplib::Response& res) {
       std::string op;
-      for (const char* name : {"ContinuousMove", "Stop", "GotoPreset", "GotoHomePosition"})
-        if (req.body.find(std::string("<tptz:") + name) != std::string::npos) op = name;
+      for (const char* name : {"ContinuousMove", "Stop", "GotoPreset", "GotoHomePosition", "GetConfiguration", "SetConfiguration"})
+        if (req.body.find(std::string("<tptz:") + name + ">") != std::string::npos) op = name;
       {
         std::lock_guard lk(mu_);
         ops_.push_back({op, req.body});
@@ -65,8 +66,14 @@ class FakePtz {
                         "application/soap+xml");
         return;
       }
+      const std::string inner =
+          op == "GetConfiguration"
+              ? "<tptz:PTZConfiguration token=\"PTZConfig_1\"><tt:Name>PTZConfig_1</tt:Name><tt:UseCount>2</tt:UseCount>"
+                "<tt:NodeToken>PTZNode_1</tt:NodeToken></tptz:PTZConfiguration>"
+              : "";
       res.set_content("<?xml version=\"1.0\"?><env:Envelope xmlns:env=\"http://www.w3.org/2003/05/soap-envelope\" "
-                      "xmlns:tptz=\"http://www.onvif.org/ver20/ptz/wsdl\"><env:Body><tptz:" + op + "Response/></env:Body></env:Envelope>",
+                      "xmlns:tptz=\"http://www.onvif.org/ver20/ptz/wsdl\" xmlns:tt=\"http://www.onvif.org/ver10/schema\">"
+                      "<env:Body><tptz:" + op + "Response>" + inner + "</tptz:" + op + "Response></env:Body></env:Envelope>",
                       "application/soap+xml");
     });
     port_ = nvr::test::allocatePort();
@@ -85,6 +92,17 @@ class FakePtz {
   std::pair<std::string, std::string> last() {
     std::lock_guard lk(mu_);
     return ops_.empty() ? std::pair<std::string, std::string>{} : ops_.back();
+  }
+  // 그 동작을 받은 횟수 · 마지막 본문
+  size_t countOf(const std::string& op) {
+    std::lock_guard lk(mu_);
+    return static_cast<size_t>(std::count_if(ops_.begin(), ops_.end(), [&](const auto& o) { return o.first == op; }));
+  }
+  std::string bodyOf(const std::string& op) {
+    std::lock_guard lk(mu_);
+    for (auto it = ops_.rbegin(); it != ops_.rend(); ++it)
+      if (it->first == op) return it->second;
+    return {};
   }
   std::atomic<bool> fail_{false};
 
@@ -419,4 +437,47 @@ TEST_F(PtzTest, HomeReturnOnlyWhileActive) {
   active_ = true;
   ptz_ctl_->returnHome();
   EXPECT_EQ(ptz_.count(), n);  // 표를 비웠다 — 옛 조작으로 보내지 않는다
+}
+
+// S22 P3b — 범위 내려보내기: 범위를 제한한 카메라에 이동 · 줌이 오면 아직 그 범위를 내려보내지 않았을 때 먼저 GetConfiguration →
+// SetConfiguration(PanTiltLimits — 도 → 일반 공간: pan/180 · tilt/90, ForcePersistence)을 보내고, 성공하면
+// capabilities.ptz.limits_applied 에 남겨 이동을 받는다(카메라가 범위를 지킨다). 범위가 바뀌면 다시 보낸다. 실패하면 막고(403)
+// limits_applied 를 지운다. 설정 token 이 없는 카메라는 내려보낼 수 없어 계속 프리셋만이다(위 시험).
+TEST_F(PtzTest, RangeIsPushedToCameraThenMoveAllowed) {
+  db::CameraRepo(*db_).updateFields(
+      cam_, {{"capabilities", {{"ptz", {{"supported", true},
+                                         {"configurations", json::array({json{{"token", "PTZConfig_1"}, {"node_token", "PTZNode_1"}}})},
+                                         {"presets", json::array()}}}}}});
+  const auto op = user("operator1", "role-operator");
+  setLimits({{"pan", {-90, 90}}, {"tilt", {-45, 45}}, {"home_return_s", 0}, {"presets", nullptr}});
+  auto mv = call("POST", op, {{"action", "move"}, {"pan", 0.5}});
+  ASSERT_EQ(mv.status, 200) << mv.body.dump();
+  EXPECT_EQ(ptz_.last().first, "ContinuousMove");
+  ASSERT_EQ(ptz_.countOf("SetConfiguration"), 1u);
+  const std::string set = ptz_.bodyOf("SetConfiguration");
+  EXPECT_NE(set.find("token=\"PTZConfig_1\""), std::string::npos) << set;
+  EXPECT_NE(set.find("<tt:UseCount>2</tt:UseCount>"), std::string::npos) << set;
+  EXPECT_NE(set.find("<tt:NodeToken>PTZNode_1</tt:NodeToken>"), std::string::npos) << set;
+  EXPECT_NE(set.find("<tt:XRange><tt:Min>-0.5000</tt:Min><tt:Max>0.5000</tt:Max></tt:XRange>"), std::string::npos) << set;
+  EXPECT_NE(set.find("<tt:YRange><tt:Min>-0.5000</tt:Min><tt:Max>0.5000</tt:Max></tt:YRange>"), std::string::npos) << set;
+  EXPECT_NE(set.find("<tptz:ForcePersistence>true</tptz:ForcePersistence>"), std::string::npos) << set;
+  EXPECT_EQ(db::CameraRepo(*db_).get(cam_)->capabilities["ptz"]["limits_applied"],
+            json({{"pan", {-90, 90}}, {"tilt", {-45, 45}}}));
+  EXPECT_EQ(call("POST", op, {{"action", "zoom"}, {"zoom", 0.5}}).status, 200);
+  EXPECT_EQ(ptz_.countOf("SetConfiguration"), 1u);  // 이미 내려보냈다
+
+  // 범위가 바뀌면 다시
+  setLimits({{"pan", {-60, 60}}, {"tilt", {-45, 45}}, {"home_return_s", 0}, {"presets", nullptr}});
+  ASSERT_EQ(call("POST", op, {{"action", "move"}, {"pan", 0.5}}).status, 200);
+  EXPECT_EQ(ptz_.countOf("SetConfiguration"), 2u);
+  EXPECT_NE(ptz_.bodyOf("SetConfiguration").find("<tt:Min>-0.3333</tt:Min>"), std::string::npos);
+
+  // 내려보내기가 실패하면 막고 기록을 지운다
+  setLimits({{"pan", {-30, 30}}, {"tilt", {-45, 45}}, {"home_return_s", 0}, {"presets", nullptr}});
+  ptz_.fail_ = true;
+  auto blocked = call("POST", op, {{"action", "move"}, {"pan", 0.5}});
+  EXPECT_EQ(blocked.status, 403);
+  EXPECT_EQ(blocked.body["error"]["details"]["reason"], "move_not_allowed");
+  EXPECT_FALSE(db::CameraRepo(*db_).get(cam_)->capabilities["ptz"].contains("limits_applied"));
+  ptz_.fail_ = false;
 }
