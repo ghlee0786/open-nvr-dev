@@ -1934,4 +1934,18 @@ TEST_F(ClusterTest, RepeatedPromoteFailureIsShownAsPromoteBlocked) {
   EXPECT_EQ(std::count(b_.audits.begin(), b_.audits.end(), std::string("cluster.promote_blocked")), 1);
 }
 
+// ⑭ 묶음에서 찾음(Failover.UpgradeSubnetSeedRunsOnlyWhenActive · server.bootstrap_admin_failed): 강제 단독 운영(R7.2 이중
+// 장애 비상 — 피어 · 증인이 함께 없다)의 보안 쓰기는 반동기 확인 · 보관함을 기다리지 않는다 — 운영자가 단독 운영을 골랐고
+// 기다릴 대상이 없어 모든 보안 쓰기(관리자 만들기 · 대역 채움 · 비밀번호)가 504 가 되던 것.
+TEST_F(ClusterTest, ForcedSoloActiveSecurityWritesDoNotWaitForReplication) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  witness_.down();
+  b_.down();
+  ASSERT_TRUE(waitFor([&] { return a_.state() == State::Fenced; }));
+  ASSERT_EQ(cluster::forceActive(a_.db_path, "", "B · 증인 동시 장애", {"DOMAIN-op", "elevated"}), 0);
+  ASSERT_TRUE(waitFor([&] { return a_.active(); }));
+  EXPECT_NO_THROW(a_.db->upsert("roles", {{"id", "role-solo"}, {"name", "단독"}}));
+  EXPECT_FALSE(a_.audited("cluster.replication_pending"));
+}
+
 }  // namespace
