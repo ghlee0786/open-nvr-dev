@@ -477,7 +477,17 @@ class LockTest : public LoginTest {
                                   {"session", {{"kind", "work"}, {"idle_s", 600}, {"lock_mode", lock_mode}}},
                                   {"must_change_password", must_change},
                                   {"password_expired", expired},
+                                  {"must_rename", must_rename},
                                   {"cluster", {{"nodes", json::array()}}}});
+    });
+    // 서버처럼 — 자기 이름 바꾸기(PUT /users/{자기 id}): 금지 이름 400 reserved_username, 있는 이름 409 conflict
+    server.route("PUT", "/api/v1/users/u1", [this](const FakeHttpServer::Request& r) {
+      const std::string name = r.json().value("username", "");
+      if (name == "root")
+        return Response::json(400, {{"error", {{"code", "reserved_username"}, {"message", "금지 이름"}, {"details", {{"field", "username"}}}}}});
+      if (name == "park") return Response::json(409, {{"error", {{"code", "conflict"}, {"message", "이미 있는 username 이다"}}}});
+      must_rename = false;
+      return Response::json(200, {{"id", "u1"}, {"username", name}});
     });
     server.route("POST", "/api/v1/auth/logout", [](const auto&) { return Response::json(200, json::object()); });
     // 서버처럼 — 옛 비밀번호가 틀리면 401 invalid_credentials{remaining}, 직전 비밀번호면 400 weak_password{reuse}
@@ -576,6 +586,7 @@ class LockTest : public LoginTest {
   std::string lock_mode = "screen";
   bool must_change = false;
   bool expired = false;
+  bool must_rename = false;
   bool server_locked = false, session_dead = false;
   QString last_user, last_password;
 };
@@ -1021,6 +1032,77 @@ TEST_F(LockTest, ForcedPasswordChangeCoversWindowAndSignsInAgain) {
   EXPECT_EQ(last_password, QStringLiteral("Xy9#kq2Lm4"));
   EXPECT_FALSE(locks.isLocked());  // 다시 로그인한 응답은 변경을 요구하지 않는다
   expectOutsideWorks();
+}
+
+// V3 · R8.5: 인증 구성의 금지 이름 계정(must_rename) — 주 창을 덮고 새 이름을 받는다(PUT /users/{자기 id}).
+// 금지 · 있는 이름은 사유를 보이고, 바꾸면 이 세션을 끝내고 새 이름으로 다시 로그인한다(403 rename_required 로 못 받은 데이터를 새로).
+TEST_F(LockTest, MustRenameCoversWindowAndSignsInWithNewName) {
+  must_rename = true;
+  login(QStringLiteral("admin"));
+  const int before = logins;
+  LockManager locks(ctx());
+  ASSERT_TRUE(waitUntil([&] { return locks.kind() == LockManager::Kind::Rename; }, kWaitMs));
+  QWidget* cover = locks.overlay();
+  EXPECT_EQ(cover->objectName(), QStringLiteral("S0-rename"));
+  EXPECT_EQ(cover->geometry(), window.rect());
+  EXPECT_TRUE(child<QLabel>(cover, "S0-rename-note")->text().contains(QStringLiteral("admin")));
+  EXPECT_TRUE(child(cover, "S0-rename-password")->isVisible());  // 첫 로그인의 비밀번호는 모른다
+  expectOutsideBlocked();
+  locks.lockScreen();  // 잠금보다 앞선다
+  EXPECT_EQ(locks.kind(), LockManager::Kind::Rename);
+
+  auto submit = [&](const QString& name) {
+    auto* n = child<QLineEdit>(cover, "S0-rename-name");
+    n->clear();
+    QTest::keyClicks(n, name);
+    QTest::mouseClick(child(cover, "S0-rename-submit"), Qt::LeftButton);
+  };
+  QPointer<QLineEdit> pw = child<QLineEdit>(cover, "S0-rename-password");
+  QTest::keyClicks(pw, kPassword);
+  // 금지 이름 · 있는 이름 → 사유, 덮개 그대로
+  submit(QStringLiteral("root"));
+  ASSERT_TRUE(waitUntil([&] { return child(cover, "S0-rename-error")->isVisible(); }, kWaitMs));
+  EXPECT_TRUE(child<QLabel>(cover, "S0-rename-error")->text().contains(QStringLiteral("쓸 수 없는 이름"))) << child<QLabel>(cover, "S0-rename-error")->text().toStdString();
+  submit(QStringLiteral("park"));
+  ASSERT_TRUE(waitUntil([&] { return child<QLabel>(cover, "S0-rename-error")->text().contains(QStringLiteral("이미 있는")); }, kWaitMs));
+  EXPECT_EQ(locks.kind(), LockManager::Kind::Rename);
+  // 규칙에 맞지 않는 이름은 보내지 않는다(R8.5 — 영문자로 시작하는 3~32자)
+  const auto sent = server.requests("PUT", QStringLiteral("/api/v1/users/u1")).size();
+  submit(QStringLiteral("1x"));
+  QTest::qWait(100);
+  EXPECT_EQ(server.requests("PUT", QStringLiteral("/api/v1/users/u1")).size(), sent);
+
+  // 성공 → 덮개를 거두고 세션을 끝낸 뒤 새 이름 · 입력한 비밀번호로 다시 로그인
+  submit(QStringLiteral("kim.admin"));
+  ASSERT_TRUE(waitUntil([&] { return logins == before + 1 && session.state() == State::Online; }, kWaitMs));
+  const auto puts = server.requests("PUT", QStringLiteral("/api/v1/users/u1"));
+  EXPECT_EQ(puts.last().json(), (json{{"username", "kim.admin"}}));  // 이름만 — 다른 칸은 보내지 않는다
+  EXPECT_EQ(puts.last().header("Authorization"), "Bearer tok");
+  EXPECT_EQ(server.requests("POST", QStringLiteral("/api/v1/auth/logout")).size(), 1);
+  EXPECT_EQ(last_user, QStringLiteral("kim.admin"));
+  EXPECT_EQ(last_password, kPassword);
+  EXPECT_FALSE(locks.isLocked());
+  EXPECT_TRUE(pw.isNull());  // 비밀번호 칸은 덮개와 함께 지워진다(입력이 남지 않는다)
+  expectOutsideWorks();
+}
+
+// 이름을 바꿀 권한(user.manage)이 없으면 관리자에게 맡기라고 알리고, [다른 계정으로 로그인] 길만 둔다
+TEST_F(LockTest, MustRenameWithoutPermissionTellsToAskAdmin) {
+  server.route("PUT", "/api/v1/users/u1", [](const auto&) {
+    return Response::json(403, {{"error", {{"code", "forbidden"}, {"message", "권한이 없다: user.manage"}}}});
+  });
+  must_rename = true;
+  login(QStringLiteral("operator"));
+  LockManager locks(ctx());
+  ASSERT_TRUE(waitUntil([&] { return locks.kind() == LockManager::Kind::Rename; }, kWaitMs));
+  QWidget* cover = locks.overlay();
+  QTest::keyClicks(child<QLineEdit>(cover, "S0-rename-password"), kPassword);
+  QTest::keyClicks(child<QLineEdit>(cover, "S0-rename-name"), QStringLiteral("op.kim"));
+  QTest::mouseClick(child(cover, "S0-rename-submit"), Qt::LeftButton);
+  ASSERT_TRUE(waitUntil([&] { return child(cover, "S0-rename-error")->isVisible(); }, kWaitMs));
+  EXPECT_TRUE(child<QLabel>(cover, "S0-rename-error")->text().contains(QStringLiteral("관리자에게")));
+  EXPECT_TRUE(child(cover, "S0-rename-switch")->isVisible());
+  EXPECT_EQ(locks.kind(), LockManager::Kind::Rename);
 }
 
 TEST_F(LockTest, ExpiredPasswordCancelOnlyClosesCoverAndKeepsSession) {

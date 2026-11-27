@@ -48,10 +48,19 @@ SseHub::SseHub(db::Database& db, auth::AuthService& auth, auth::PermissionEvalua
 }
 
 SseHub::~SseHub() {
+  if (capacity_audit_) capacity_audit_->setCapacityListener({});
   stop();
   auth_.unsubscribe(principal_sub_);
   auth_.unsubscribe(session_sub_);
   auth_.unsubscribe(locked_sub_);
+}
+
+void SseHub::watchAuditCapacity(auth::AuditLog& audit) {
+  capacity_audit_ = &audit;
+  audit.setCapacityListener([this](const auth::AuditCapacity& c) {
+    publish("audit_capacity", {{"used_pct", c.used_pct}, {"level", c.level}},
+            {std::nullopt, std::nullopt, std::nullopt, {"audit.view", "system.config"}});
+  });
 }
 
 int64_t SseHub::now() const { return opts_.now_us ? opts_.now_us() : nvr::nowUs(); }

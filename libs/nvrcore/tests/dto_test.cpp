@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <set>
+#include <string_view>
+
 #include "nvrcore/dto.h"
 
 using namespace nvr;
@@ -205,9 +208,13 @@ TEST(Dto, ErrorJsonDetailsAndCodeTable) {
             json::parse(R"({"error":{"code":"payload_too_large","message":"큼","details":{"limit":1048576}}})"));
   EXPECT_FALSE(dto::errorJson("internal", "x", json::object())["error"].contains("details"));
   for (const char* c : {"bad_request", "payload_too_large", "rate_limited", "session_locked", "account_locked",
-                        "replication_pending", "not_active", "internal", "stream_limit", "timeout", "camera_failed", "memo_required"})
+                        "replication_pending", "not_active", "internal", "stream_limit", "timeout", "camera_failed",
+                        "memo_required", "format_not_allowed", "signature_invalid"})
     EXPECT_TRUE(dto::isErrorCode(c)) << c;
   for (const char* c : {"", "forbidden_range", "mask_not_supported", "unsupported_format", "Bad_Request"})
     EXPECT_FALSE(dto::isErrorCode(c)) << c;
-  EXPECT_EQ(std::size(dto::kErrorCodes), 50u);  // 오류 코드 표의 이름 수(memo_required — S16 알람)
+  // 표의 이름 수는 고정 수로 단언하지 않는다 — ErrorCodes.PrdTableMatchesRegistry(nvrsrv_api_test)가 PRD R12.3 표와 양쪽으로 맞춘다
+  // 같은 이름이 두 번 들어가지 않는다(레인 병합에서 같은 코드를 각자 더할 때 — 리뷰2 7b22 MINOR ③)
+  EXPECT_EQ(std::set<std::string_view>(std::begin(dto::kErrorCodes), std::end(dto::kErrorCodes)).size(),
+            std::size(dto::kErrorCodes));
 }

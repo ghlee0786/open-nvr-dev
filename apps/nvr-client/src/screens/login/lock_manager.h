@@ -46,7 +46,7 @@ class LoginScreen;
 class LockManager : public QObject {
   Q_OBJECT
  public:
-  enum class Kind { None, Screen, Control, Password };
+  enum class Kind { None, Screen, Control, Password, Rename };
 
   // 의도 · app.lock 연결 · 유휴 타이머를 켠다. objectName "lockManager"(ScreenHost 의 자식으로 둔다).
   explicit LockManager(const ScreenContext& ctx, QObject* parent = nullptr);
@@ -57,6 +57,9 @@ class LockManager : public QObject {
   void setControlLock(bool on);
   // 비밀번호 변경 덮개(S0-05). 로그인 응답이 요구하면 저절로 띄운다.
   void showPasswordChange();
+  // 계정 이름 바꾸기 덮개(S0-rename, R8.5) — 로그인 응답이 must_rename 이면 저절로 띄운다. 새 이름을 PUT /users/{자기 id} 로
+  // 보내고, 바뀌면 이 세션을 끝내고 새 이름으로 다시 로그인한다(비밀번호 변경과 같은 길).
+  void showRename();
   Kind kind() const { return kind_; }
   bool isLocked() const { return kind_ != Kind::None; }
   // 지금 덮개(없으면 nullptr) — 화면 잠금 "S0-lock" · 조작 잠금 "S1-18"
@@ -85,6 +88,7 @@ class LockManager : public QObject {
   // 로그인 응답이 비밀번호 변경을 요구하는가 → 변경 덮개
   void checkPasswordChange();
   void submitPasswordChange();
+  void submitRename();
   // 세션을 끝내고 로그인 대화 상자를 띄운다 — 받으면 덮개를 거두고 그 계정으로 로그인, 닫으면 앱을 끝낸다
   void signInAgain();
   void setOverlay(Kind kind, QWidget* overlay);

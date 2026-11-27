@@ -128,6 +128,42 @@ TEST_F(LoginFlowTest, FailoverFailureNeverOffersTrust) {
   EXPECT_EQ(sent().size(), 2);
 }
 
+// spare 26: 주 창 [로그아웃] 뒤 로그인 창을 다시 띄운다(전에는 「로그아웃됨」 막다른 길) — 다른 사용자로 로그인하면 이어 간다.
+// 주소는 채우고 비밀번호는 비운다
+TEST_F(LoginFlowTest, LogoutAsksForLoginAndSignsInOtherUser) {
+  flow.start({{url()}, QStringLiteral("kim"), QStringLiteral("pw-kim")});
+  ASSERT_TRUE(online());
+  answer = LoginFlow::Input{{url()}, QStringLiteral("lee"), QStringLiteral("pw-lee")};
+  session.logout();
+  ASSERT_TRUE(waitUntil([&] { return asks == 1; }, kWaitMs));
+  EXPECT_EQ(prefill.servers, QStringList{url()});
+  EXPECT_TRUE(prefill.password.isEmpty());
+  EXPECT_TRUE(ask_error.isEmpty()) << ask_error.toStdString();
+  ASSERT_TRUE(online());
+  EXPECT_EQ(sent().last(), QStringLiteral("lee/pw-lee"));
+  EXPECT_EQ(quits, 0);
+}
+
+// spare 26: 로그아웃 뒤 로그인 창을 닫으면(취소) 끝낸다 — 로그인 실패 뒤 취소와 같다
+TEST_F(LoginFlowTest, LogoutThenCancelQuits) {
+  flow.start({{url()}, QStringLiteral("kim"), QStringLiteral("pw-kim")});
+  ASSERT_TRUE(online());
+  session.logout();
+  ASSERT_TRUE(waitUntil([&] { return quits == 1; }, kWaitMs));
+  EXPECT_EQ(asks, 1);
+}
+
+// spare 26: 잠금 화면의 [다른 계정으로 로그인] 은 자기 로그인 창을 띄운다 — 잠긴 동안의 로그아웃에는 창을 하나 더 띄우지 않는다
+TEST_F(LoginFlowTest, LogoutWhileLockedLeavesLoginToLockScreen) {
+  flow.start({{url()}, QStringLiteral("kim"), QStringLiteral("pw-kim")});
+  ASSERT_TRUE(online());
+  locked = true;
+  session.logout();
+  QTest::qWait(500);
+  EXPECT_EQ(asks, 0);
+  EXPECT_EQ(quits, 0);
+}
+
 // 잠긴 동안에는 창을 띄우지 않는다 — 덮개가 입력을 막아 조작할 수 없다. 저장한 비밀번호로 다시 로그인하지도 않는다.
 TEST_F(LoginFlowTest, NoDialogWhileLocked) {
   announce = true;

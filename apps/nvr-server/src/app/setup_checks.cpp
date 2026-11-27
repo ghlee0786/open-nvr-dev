@@ -572,11 +572,13 @@ std::vector<SetupItem> Checker::run() {
   if (in("AdminUser") && !upgrade_) {
     touch("AdminUser");
     const std::string user = get("AdminUser");
-    const bool id_ok = user.size() >= 3 && user.size() <= 32 && std::isalpha(static_cast<unsigned char>(user[0])) &&
-                       std::all_of(user.begin(), user.end(), [](unsigned char c) {
-                         return std::isalnum(c) || c == '.' || c == '_' || c == '-';
-                       });
-    if (!id_ok) error("AdminUser", "%1: 영문자로 시작하는 3~32자(영문 · 숫자 · . _ -)여야 합니다.");
+    // 시작 검사(config.cpp — auth::usernameViolation)와 같은 규칙 — 마법사는 통과했는데 설치 뒤 서버가 시작을 거부하지 않게.
+    // 영문자로 시작은 마법사만의 추가 규칙(그대로 둔다).
+    const std::string why = auth::usernameViolation(user);
+    if (why == "reserved_username")
+      error("AdminUser", "%1: 쓸 수 없는 이름입니다(admin · root · administrator 등 금지 이름) — 다른 ID 를 정하세요.");
+    else if (!why.empty() || user.empty() || !std::isalpha(static_cast<unsigned char>(user[0])))
+      error("AdminUser", "%1: 영문자로 시작하는 3~32자(영문 · 숫자 · . _ -)여야 합니다.");
     password();
     choice("AdminMustChange", {"0", "1"});
   }

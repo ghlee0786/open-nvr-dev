@@ -37,6 +37,11 @@ struct SchemaBehind : std::runtime_error {
   int64_t entry_version, local_version;
 };
 
+// SQLite 제약 위반(UNIQUE · NOT NULL · CHECK · FK) — 지금 행과 부딪쳤다. 그 밖의 SQLite 오류(BUSY · 디스크 등)는 runtime_error.
+struct ConstraintViolation : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 // 반동기 확인(R7.4)이 시간 안에 끝나지 않았다 — 쓰기는 이미 커밋됐다. ApiServer 가 504 replication_pending 으로 바꾼다.
 struct ReplicationPending : std::runtime_error {
   explicit ReplicationPending(int64_t s)
@@ -85,6 +90,8 @@ class Database {
   std::string localGet(const std::string& key);
   void localSet(const std::string& key, const std::string& value);
 
+  // 지금 행(PK 로) — 없으면 null. table 은 복제 테이블이어야 한다.
+  nlohmann::json row(const std::string& table, const nlohmann::json& pk);
   // 계약 밖 도우미 — 매개변수 바인딩 질의. 결과 행은 upsert 와 같은 {열: 값} JSON 이다.
   std::vector<nlohmann::json> query(const std::string& sql, const std::vector<nlohmann::json>& params = {});
   // 로컬 테이블 쓰기용(oplog 없음). 바뀐 행 수를 돌려준다.
@@ -95,6 +102,9 @@ class Database {
   // 로컬 seq, has_security = 그중 보안 분류가 있는가). applyReplicated · loadSnapshot · applyAsLocal 은 부르지 않는다.
   // 훅의 예외(예: ReplicationPending)는 쓰기를 부른 쪽으로 그대로 간다.
   void setCommitHook(std::function<void(int64_t last_seq, bool has_security)> hook);
+  // 로컬 upsert · remove 가 oplog 를 남겨도 되는가(이중화의 Active 만 — H2 C4). false 면 행만 바꾸고 항목을 남기지
+  // 않는다(Standby 수집이 쓰는 rtsp_cache · hold_status 같은 노드별 값이 Active 와 seq 를 갈라 놓지 않게). 비면 언제나 된다.
+  void setOplogWriter(std::function<bool()> is_writer);
   // 다른 노드의 항목을 지금 epoch · 새 seq 의 로컬 쓰기로 다시 적고 oplog.origin 에 원래 자리("node:epoch:seq")를 남긴다
   // (보관함 재기록 · conflict 재적용). 판이 더 크면 SchemaBehind.
   void applyAsLocal(const OplogEntry& e, const std::string& origin);
@@ -102,8 +112,8 @@ class Database {
   // 잘라 낸 끝(이 seq 까지는 oplog 에 없다). 없으면 0.
   int64_t oplogBaseSeq();
   // ts_us 가 now − min_age_us 보다 오래됐고 최근 min_keep 건 밖인 항목만 앞에서부터 지운다(R7.4 보존). 지운 끝을
-  // oplogBaseSeq 로 남기고 지운 수를 돌려준다.
-  int pruneOplog(int64_t min_age_us, int64_t min_keep);
+  // oplogBaseSeq 로 남기고 지운 수를 돌려준다. max_rows > 0 이면 한 번(한 트랜잭션)에 그만큼까지만 — 되풀이해 부른다.
+  int pruneOplog(int64_t min_age_us, int64_t min_keep, int64_t max_rows = 0);
   // rtsp_cache 기록 간격을 재는 시계(시험용, 없으면 nvr::nowUs).
   void setClock(std::function<int64_t()> now_us);
   // 설정 표 — 복제 대상 가운데 설정 백업(R21.8)에 넣는 것(세션 · 잠금 · 비밀번호 이력 · epoch 이력 · conflict 대장 제외).
@@ -136,6 +146,7 @@ class Database {
   int64_t hook_seq_ = 0;         // 이 트랜잭션의 마지막 로컬 seq(커밋 훅 대상, 없으면 0)
   bool hook_security_ = false;
   std::function<void(int64_t, bool)> commit_hook_;
+  std::function<bool()> oplog_writer_;
   std::function<int64_t()> clock_;
   std::map<std::string, int64_t> rtsp_cache_logged_us_;  // 카메라마다 rtsp_cache 만 바뀐 항목을 마지막으로 남긴 때
 

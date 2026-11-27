@@ -166,7 +166,7 @@ TEST(AlarmGrab, CanvasInitialState) {
                                             {{"id", "c6"}, {"name", "주차 BulletCam6"}, {"location", "주차장 › 지상 A구역"}, {"recording_state", "recording"}}}));
   });
   http.route("GET", "/api/v1/alarms", [&](const FakeHttpServer::Request& req) {
-    if (req.query.hasQueryItem(QStringLiteral("state"))) return Response::json(200, {{"items", closed}});
+    if (req.query.queryItemValue(QStringLiteral("state")).contains(QStringLiteral("resolved"))) return Response::json(200, {{"items", closed}});
     return Response::json(200, {{"items", alarms}});
   });
   http.route("GET", "/api/v1/users", [](const auto&) {
