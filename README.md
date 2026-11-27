@@ -50,7 +50,7 @@ IP 카메라 영상을 녹화 · 관제하는 서버와 클라이언트다. 공�
 | 잠금 화면 · 로그인 | 세션 잠금 · 다른 계정으로 로그인 · 로그아웃 뒤 다시 로그인 · 비밀번호 변경 | `apps/nvr-server/src/api/routes_auth.cpp` · `apps/nvr-client/tests/{screens_login,app}` |
 | 감사 | 위변조 방지 체인 감사 기록 · 검색 화면 | `apps/nvr-server/src/api/routes_audit.cpp` · `apps/nvr-client/tests/screens_audit` |
 | 설정 백업 · 복원 | 설정 백업 파일 만들기 · 복원 | `apps/nvr-server/src/api/routes_config_backup.cpp` · `apps/nvr-server/tests/config_backup` |
-| 내보내기 | 구간 내보내기 · `.nvb` 검증 · 복호화 → MP4(재인코딩 없음) | `apps/nvr-server/src/api/routes_exports.cpp` · [`apps/nvr-export`](apps/nvr-export) · `apps/nvr-client/tests/screens_export` |
+| 내보내기 | `nvr-export` 명령줄 도구 — 구간 파일(`.nvb`) 검증 · 복호화 → MP4(재인코딩 없음) · 무결성 보고 | [`apps/nvr-export`](apps/nvr-export) · [`libs/nvrexport`](libs/nvrexport) |
 | 지도(E-map) | 지역 지도에 카메라 위치 · 방향 놓기 · 저장 | `apps/nvr-client/tests/screens_emap` |
 | 이벤트 규칙 · webhook | 규칙(트리거 → 동작) · 감사 · webhook 동작, 서버가 아직 실행하지 않는 트리거 · 동작은 화면에서 흐리게 | `apps/nvr-server/src/api/{routes_event_rules.cpp,rule_engine.cpp,webhook.cpp}` · `apps/nvr-client/tests/screens_rules` |
 | PTZ | 서버 PTZ REST(`GET/POST /api/v1/cameras/:id/ptz` — 이동) · 카메라별 범위 · 프리셋 · 홈 복귀(`ptz_limits`) · 실 카메라 PTZ 이동과 원위치 | `apps/nvr-server/src/onvif/ptz.cpp` · `apps/nvr-server/src/api/routes_cameras.cpp` · 위 실 카메라 결과 |
@@ -64,7 +64,7 @@ IP 카메라 영상을 녹화 · 관제하는 서버와 클라이언트다. 공�
 
 ### 진척
 
-작업맵 기준(2026-11-27, **항목 수 기준이며 제품 완성률이 아니다**): 서버 완료 **67 / 119**, 클라이언트 완료 **11 / 66**. 최근 전체 검사(`scripts/check.ps1`, ⑯ 묶음 · main d0e8243)는 시험 2,446개 통과 · 실패 0.
+작업맵 기준(2026-11-27, **항목 수 기준이며 제품 완성률이 아니다**): 서버 완료 **67 / 119**, 클라이언트 완료 **8 / 55**(알려진 실패 묶음 KF 는 분모에서 뺀다 — 서버 작업맵에는 KF 가 없다). 최근 전체 검사(`scripts/check.ps1`, ⑯ 묶음 · main d0e8243)는 시험 2,446개 통과 · 실패 0.
 
 ## 주요 기능
 
@@ -215,7 +215,7 @@ build\check\bin\Release\nvr-server.exe --config nvr-server.json
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/real-camera-smoke.ps1
 # 확인이 끝나도 서버를 끄지 않고 클라이언트를 라이브 2×2 로 띄워 둔다(한 줄로 서버 + 클라이언트)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/real-camera-smoke.ps1 -Keep
-# 더미 카메라 10대 + 서버 + 클라이언트 데모(정리는 -Stop)
+# 개발용(저장소 .dev/): 더미 카메라 10대 + 서버 + 클라이언트 데모(정리는 -Stop)
 powershell -NoProfile -ExecutionPolicy Bypass -File .dev/run-demo.ps1
 ```
 
@@ -258,6 +258,9 @@ python tools/onvif-sim/onvif_sim.py down      # 다른 창에서 내리기
 - 지도 평면도 올리기는 서버 경로가 없어 클라이언트가 「서버 준비 중」으로 둔다.
 - 노드를 넘는 녹화 · 재생(H4)과 장애 조치 때 녹화 전이(H5)는 남았다. 열린 알람 · 담당 · 메모는 이중화 전환을 넘지 않는다(PRD R7.7).
 - 클라이언트 업데이트(확인 · 알림 · 검증 · 설치 도우미), 출시 자동화, 168시간 연속 안정성 시험, Linux 패키지는 남았다.
+- **클라이언트의 구간 내보내기(다운로드) 요청**은 서버 `/exports` 가 아직 없어 남았다 — 지금 내보내기는 `nvr-export` 명령줄 도구다.
+- **마스크 적용 2단계**(UNMASK 권한 없는 원본 반출 403 · 가림 내보내기)가 남았다.
+- 서버의 **교대 인계**(`/handovers`) · **열람 요구**(`/subject-requests`) · **로컬 스냅샷 저장 감사**(`/snapshots/save`)가 남았다.
 - CI 서비스는 쓰지 않는다 — 검사는 이 PC 의 `scripts/check.ps1` 이 묶음마다 전체로 돈다.
 
 ## 문서
