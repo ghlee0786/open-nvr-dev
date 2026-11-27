@@ -5,6 +5,7 @@
 //   채워 두는 주소 · 사용자는 SessionManager 의 마지막 로그인(lastServers · lastUser)이다 — 잠금 화면의 [다른 계정으로 로그인]
 //   처럼 다른 곳이 시작한 로그인이면 이 객체가 아는 비밀번호를 쓰지 않는다.
 //   잠긴 동안(locked)에는 아무 창도 띄우지 않는다 — 덮개의 [다른 계정으로 로그인] 이 길이다.
+//   로그아웃(signedOut) 뒤에도 로그인 창을 다시 띄운다(spare 26) — 로그인하면 주 창으로 이어 가고, 닫으면 끝낸다.
 #include <functional>
 #include <optional>
 
@@ -35,6 +36,7 @@ class LoginFlow : public QObject {
 
  private:
   void onFailed(const net::ApiError& error);
+  void onSignedOut();
 
   net::SessionManager* session_;
   Ui ui_;
