@@ -22,7 +22,8 @@ namespace {
 const std::vector<std::string> kReplicated = {
     "cameras",  "regions",      "groups",        "group_members",   "users",          "roles",
     "user_roles", "layouts",    "event_targets", "settings",        "password_history", "sessions",
-    "user_lockout", "epoch_history", "repl_conflicts", "maps", "event_rules"};
+    "user_lockout", "epoch_history", "repl_conflicts", "maps", "event_rules",
+    "bookmarks", "retention_holds", "hold_status"};  // 북마크 · 잠금 의도(R7.5, 0517)
 
 // cameras 의 노드 로컬 열 — 노드마다 따로 재는 값이라 복제하지 않는다(R7.4). camera_runtime 에 미러한다.
 const std::vector<std::string> kCameraLocalCols = {"time_offset_ms", "probe_state", "probed_us"};

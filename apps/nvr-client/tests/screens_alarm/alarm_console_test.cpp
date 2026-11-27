@@ -129,6 +129,7 @@ class AlarmConsoleTest : public ::testing::Test {
     d.settings_path = settings;
     d.screens = screens_;
     d.has_permission = permission_;
+    d.session = session_;
     auto c = std::make_unique<AlarmConsole>(std::move(d));
     c->resize(1440, 900);
     c->show();
@@ -193,6 +194,7 @@ class AlarmConsoleTest : public ::testing::Test {
   qint64 now_ = kNow;
   std::function<std::vector<monitors::ScreenRef>()> screens_;
   std::function<bool(const QString&)> permission_;
+  net::SessionManager* session_ = nullptr;  // 로그아웃을 보는 시험만
   FakeHttpServer http_;
   net::RestClient rest_;
   json alarms_, closed_;
@@ -258,6 +260,22 @@ TEST_F(AlarmConsoleTest, QueueSortedGroupedAndCounted) {
 }
 
 // q.pick — 줄을 누르면 고르고 메모 오류 · 오경보 확인 · 라이브 칸을 되돌린다(셋 다 켠 뒤 눌러 본다)
+// spare 26(리뷰 MINOR, 총괄 예외): 로그아웃하면 앞 사용자의 대기열을 곧바로 비운다 — 다음 다시 받기(15초)까지 보이지 않게
+TEST_F(AlarmConsoleTest, LogoutClearsPreviousUsersQueue) {
+  http_.route("POST", "/api/v1/auth/login", [](const auto&) {
+    return Response::json(200, {{"token", "tok"}, {"user", {{"id", "u1"}, {"username", "me"}}}, {"cluster", {{"nodes", json::array()}}}});
+  });
+  http_.route("GET", "/api/v1/events/stream", [](const auto&) { return Response::sseStream(); });
+  net::SessionManager session;
+  session.login({http_.url().toString()}, QStringLiteral("me"), QStringLiteral("pw"));
+  ASSERT_TRUE(waitUntil([&] { return session.state() == net::SessionManager::State::Online; }, kWaitMs));
+  session_ = &session;
+  auto c = ready();
+  ASSERT_FALSE(c->queue().isEmpty());
+  session.logout();
+  EXPECT_TRUE(c->queue().isEmpty());
+}
+
 TEST_F(AlarmConsoleTest, HandlerPickRow) {
   auto c = ready();
   claim(c.get(), QStringLiteral("a1"));

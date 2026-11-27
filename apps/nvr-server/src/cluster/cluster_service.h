@@ -271,6 +271,9 @@ class ClusterService {
   int oplog_sub_ = 0;
   bool oplog_closing_ = false;  // stop() 뒤 — 기다리는 롱 폴링을 바로 깨운다(oplog_mu_)
   nlohmann::json maintenance_;  // {node, reason, by, since_us} 또는 null — 로컬 저장(cluster.maintenance)
+  // whois 속도 제한(인증 없는 경로) — IP → (1초 창 시작 monotonicUs, 그 창의 요청 수)
+  std::mutex whois_mu_;
+  std::map<std::string, std::pair<int64_t, int>> whois_hits_;
 
   std::mutex run_mu_;
   std::condition_variable run_cv_;

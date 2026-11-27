@@ -405,6 +405,19 @@ TEST_F(ConfigBackupRestTest, BackupAndRestoreOverRest) {
   EXPECT_EQ(denied, 1);
 }
 
+// S21: 북마크 · 잠금 의도는 설정 백업 밖(R21.8 내용 목록) — replace 복원이 백업 뒤 만든 북마크 · 잠금을 지우지 않는다.
+TEST_F(ConfigBackupRestTest, RestoreKeepsBookmarksAndHolds) {
+  const auto file = backup().create(kBackupPw).bytes;
+  db_->upsert("bookmarks", {{"id", "bm1"}, {"camera_id", "c1"}, {"start_us", 1}, {"end_us", 2}, {"locked", 1}});
+  db_->upsert("retention_holds", {{"id", "h1"}, {"camera_id", "c1"}, {"from_us", 1}, {"to_us", 2}, {"source", "legal"}});
+  auto r = restore(std::string(file.begin(), file.end()), kBackupPw, kAdminPw);
+  ASSERT_TRUE(r);
+  ASSERT_EQ(r->status, 200) << r->body;
+  EXPECT_FALSE(db_->query("SELECT 1 FROM bookmarks WHERE id='bm1'").empty());
+  EXPECT_FALSE(db_->query("SELECT 1 FROM retention_holds WHERE id='h1'").empty());
+  EXPECT_FALSE(json::parse(r->body)["counts"].contains("bookmarks"));
+}
+
 // 설정 파일을 쓸 수 없으면 DB 를 바꾸기 전에 멈춘다 — 설정은 그대로이고 실패가 감사에 남는다.
 TEST_F(ConfigBackupRestTest, UnwritableConfigFileChangesNothingAndIsAudited) {
   httplib::Client cli("127.0.0.1", api_->port());

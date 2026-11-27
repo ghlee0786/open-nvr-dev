@@ -29,16 +29,18 @@ class AlarmStore {
   // 저장된 이벤트 하나를 기본 규칙으로 본다. 알람이 생기거나 묶였으면 그 알람 행.
   std::optional<nlohmann::json> onEvent(const nvr::dto::Event& ev);
   std::optional<nlohmann::json> get(const std::string& id);
-  // states 가 비면 모두. opened_us ∈ [from_us, to_us)(0 이면 그쪽 제한 없음). 새것부터 limit 개.
-  std::vector<nlohmann::json> list(const std::vector<std::string>& states, int64_t from_us, int64_t to_us, int limit = 1000);
+  // states 가 비면 모두. opened_us ∈ [from_us, to_us) · closed_us ∈ [closed_from_us, closed_to_us)(0 이면 그쪽 제한 없음).
+  // 새것부터 limit 개.
+  std::vector<nlohmann::json> list(const std::vector<std::string>& states, int64_t from_us, int64_t to_us,
+                                   int64_t closed_from_us = 0, int64_t closed_to_us = 0, int limit = 1000);
   // 상태 · 담당 · 메모를 바꾼다(closed 면 closed_us 도). 바뀐 행.
   nlohmann::json update(const std::string& id, const std::string& state, const std::string& owner, const std::string& memo,
                         int64_t closed_us);
   // 읽은 뒤 바뀌지 않았을 때만 바꾼다(state · owner 가 from_state · from_owner 그대로 — 빈 owner = 담당 없음). 그새 다른 요청이
-  // 바꿨으면 nullopt(동시 claim 이 닫힌 알람을 되살리지 않게).
+  // 바꿨으면 nullopt(동시 claim 이 닫힌 알람을 되살리지 않게). sop 가 null 이 아니면 sop_json 도 바꾼다.
   std::optional<nlohmann::json> transition(const std::string& id, const std::string& from_state, const std::string& from_owner,
                                            const std::string& state, const std::string& owner, const std::string& memo,
-                                           int64_t closed_us);
+                                           int64_t closed_us, const nlohmann::json& sop = nullptr);
 
   static bool closed(const std::string& state) { return state == "resolved" || state == "false_alarm"; }
 
