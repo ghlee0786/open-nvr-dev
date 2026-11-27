@@ -840,6 +840,10 @@ begin
   Result := (Length(S) >= 3) and (Length(S) <= 32) and (Pos(Lowercase(Copy(S, 1, 1)), 'abcdefghijklmnopqrstuvwxyz') > 0);
   for i := 1 to Length(S) do
     if Pos(Lowercase(S[i]), 'abcdefghijklmnopqrstuvwxyz0123456789._-') = 0 then Result := False;
+  // 금지 이름(대소문자 무시) — 출처: apps/nvr-server/src/auth/auth_service.cpp kReservedNames + 제품 이름(opennvr · open-nvr).
+  // 서버 시작 검사 · --validate-setup 과 같은 목록이다 — 바꾸면 셋을 같이.
+  if Pos(',' + Lowercase(S) + ',', ',root,admin,administrator,sysadmin,system,guest,user,test,operator,nvr,opennvr,open-nvr,') > 0 then
+    Result := False;
 end;
 
 // 비밀번호 조합 규칙(서버가 같은 규칙으로 다시 검사한다). 결과는 사유만 — 비밀번호는 로그에 남기지 않는다.

@@ -926,6 +926,33 @@ NodeKey KeyStore::addNodeKeyVersion(NodeKeyKind kind, const std::string& aud, st
   return impl_->addNodeKey(kind, aud, value);
 }
 
+void KeyStore::putNodeKeyVersion(NodeKeyKind kind, const std::string& aud, int version, std::span<const uint8_t> value,
+                                 const std::string& state) {
+  checkAud(kind, aud);
+  if (value.size() != kKeyLen) throw std::invalid_argument("keys: 노드 키는 32바이트");
+  if (version < 1) throw std::invalid_argument("keys: 노드 키 버전은 1 이상");
+  if (state != "active" && state != "verify_only") throw std::invalid_argument("keys: 받은 노드 키의 state 는 active · verify_only");
+  std::lock_guard lk(impl_->mu);
+  auto& I = *impl_;
+  Tx tx(I.db);
+  if (state == "active")
+    Stmt(I.db, "UPDATE node_keys SET state='verify_only' WHERE name=? AND aud=? AND state='active' AND version<>?")
+        .bind(1, std::string_view(kindName(kind)))
+        .bind(2, aud)
+        .bind(3, int64_t{version})
+        .run();
+  Stmt(I.db, "INSERT OR REPLACE INTO node_keys(name,aud,version,kek_id,wrapped,state,created_us) VALUES(?,?,?,?,?,?,?)")
+      .bind(1, std::string_view(kindName(kind)))
+      .bind(2, aud)
+      .bind(3, int64_t{version})
+      .bind(4, I.active)
+      .bind(5, I.wrapActive(nodeKeyAad(kind, aud, version), value))
+      .bind(6, state)
+      .bind(7, nvr::nowUs())
+      .run();
+  tx.commit();
+}
+
 void KeyStore::retireNodeKey(NodeKeyKind kind, const std::string& aud, int version) {
   checkAud(kind, aud);
   std::lock_guard lk(impl_->mu);

@@ -237,6 +237,7 @@ class SseTest : public ::testing::Test {
   std::unique_ptr<auth::AuthService> auth_;
   std::unique_ptr<auth::PermissionEvaluator> perms_;
   std::unique_ptr<auth::AuditLog> audit_;
+  std::unique_ptr<auth::AuditLog> cap_log_;  // hub_ 보다 먼저 선언 — 허브 소멸자가 건 알림을 풀 때 아직 살아 있다
   std::unique_ptr<api::SseHub> hub_;  // api_ 보다 먼저 — 스트림 스레드가 api_->stop 까지 허브를 쓴다
   std::unique_ptr<api::ApiServer> api_;
   api::RouteContext ctx_;
@@ -786,4 +787,33 @@ TEST_F(SseTest, AlarmQueuePushNeverBlocksAndDropsOverCap) {
   hold.unlock();
   ASSERT_TRUE(nvr::test::waitUntil([&] { return made.load() == 4; }));
   EXPECT_EQ(store.list({}, 0, 0).size(), 4u);
+}
+
+// audit_capacity(R12.4 · R8.11): 감사 저장소 용량 단계가 바뀌면 audit.view 또는 system.config 를 가진 연결에만
+// {used_pct, level} 을 보낸다(SseHub::watchAuditCapacity — 서버가 AuditLog 에 건다).
+TEST_F(SseTest, AuditCapacityLevelsReachOnlyAuditOrConfigConnections) {
+  auth::AuditOptions o;
+  o.node_id = "node-1";
+  o.background = false;
+  o.max_bytes = 256 << 10;
+  cap_log_ = auth::AuditLog::open(dir_.path() / "audit.db", std::vector<uint8_t>(32, 0x42), o);
+  auto& log = cap_log_;
+  hub_->watchAuditCapacity(*log);
+  auto plain = userFor("plain", {});
+  ASSERT_FALSE(plain.token.empty());
+  auto& admin = connect(admin_);
+  auto& user = connect(plain.token);
+
+  auth::AuditEvent big;
+  big.action = "camera.update";
+  big.detail = {{"blob", std::string(2000, 'x')}};
+  for (int i = 0; i < 500 && log->capacity().level != "critical"; ++i) ASSERT_TRUE(log->write(big));
+  auto warn = admin.waitFor("audit_capacity", [](const SseEvent& e) { return e.data["level"] == "warn"; });
+  ASSERT_TRUE(warn) << admin.raw();
+  EXPECT_GE(warn->data["used_pct"].get<int>(), 70);
+  ASSERT_TRUE(admin.waitFor("audit_capacity", [](const SseEvent& e) { return e.data["level"] == "critical"; }));
+
+  const auto m = marker("after-capacity");
+  ASSERT_TRUE(sawMarker(user, m));
+  for (const auto& e : before(user, m)) EXPECT_NE(e.type, "audit_capacity") << e.data.dump();
 }

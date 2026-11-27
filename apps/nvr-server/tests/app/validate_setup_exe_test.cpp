@@ -46,7 +46,7 @@ TEST(ValidateSetupExe, ChildProcessResultAndNoSecretLeak) {
   const std::string good = "Nvr#Install9x", bad = "Nvr#Abc9xyQ";
   writeFile(dir.path() / "good.pw", good);
   writeFile(dir.path() / "bad.pw", bad);
-  std::map<std::string, std::string> v = {{"AdminUser", "admin"},
+  std::map<std::string, std::string> v = {{"AdminUser", "nvrop"},
                                           {"AdminMustChange", "1"},
                                           {"AdminPasswordFile", utf8Path(dir.path() / "good.pw")},
                                           {"LogLevel", "debug"},
