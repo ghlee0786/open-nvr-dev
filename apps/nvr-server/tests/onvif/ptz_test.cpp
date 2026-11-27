@@ -128,11 +128,12 @@ class PtzTest : public ::testing::Test {
     r.ptz_priority = priority;
     db::RoleRepo(*db_).put(r);
   }
-  std::string user(const std::string& name, const std::string& role_id) {
+  std::string user(const std::string& name, const std::string& role_id) { return user(name, std::vector<std::string>{role_id}); }
+  std::string user(const std::string& name, const std::vector<std::string>& roles) {
     dto::User u;
     u.id = "u-" + name;
     u.username = name;
-    u.roles = {role_id};
+    u.roles = roles;
     db::UserRepo(*db_).put(u, auth_->hashPassword(kUserPw));
     auto s = auth_->login(name, kUserPw, "127.0.0.1", nullptr);
     EXPECT_TRUE(s);
@@ -237,7 +238,21 @@ TEST_F(PtzTest, PermissionCapabilitiesAndPresets) {
     EXPECT_EQ(x.body["error"]["details"]["reason"], "move_not_allowed");
   }
   EXPECT_EQ(ptz_.count(), before);
-  EXPECT_EQ(call("POST", op, {{"action", "home"}}).status, 200);
+  // 리뷰2 M2 — 범위 제한 · 프리셋 좁힘 카메라에서 카메라 자체 홈(GotoHomePosition)은 허용 밖 자리일 수 있다: home_preset 이
+  // 있으면 그 프리셋으로, 없으면 403 home_not_allowed(+ 감사). 멈춤은 움직임을 만들지 않아 받는다.
+  auto home = call("POST", op, {{"action", "home"}});
+  EXPECT_EQ(home.status, 403);
+  EXPECT_EQ(home.body["error"]["details"]["reason"], "home_not_allowed");
+  EXPECT_EQ(ptz_.count(), before);
+  EXPECT_EQ(audits("ptz.limit_violation").size(), 4u);  // 프리셋 · 이동 · 줌 · 홈
+  setLimits({{"pan", {-180, 180}}, {"tilt", {-90, 90}}, {"home_return_s", 0}, {"presets", json::array({"1"})}});
+  EXPECT_EQ(call("POST", op, {{"action", "home"}}).status, 403);  // 프리셋만 좁혀도
+  setLimits({{"pan", {-90, 90}}, {"tilt", {-90, 90}}, {"home_return_s", 0}, {"presets", json::array({"1"})}, {"home_preset", "2"}});
+  ASSERT_EQ(call("POST", op, {{"action", "home"}}).status, 200);  // 관리자가 정한 홈 프리셋 — 허용 목록과 상관없이
+  EXPECT_EQ(ptz_.last().first, "GotoPreset");
+  EXPECT_NE(ptz_.last().second.find("<tptz:PresetToken>2</tptz:PresetToken>"), std::string::npos);
+  setLimits(nullptr);  // 제한 없음 — 카메라 홈
+  ASSERT_EQ(call("POST", op, {{"action", "home"}}).status, 200);
   EXPECT_EQ(ptz_.last().first, "GotoHomePosition");
   EXPECT_EQ(call("POST", op, {{"action", "stop"}}).status, 200);
   EXPECT_EQ(ptz_.last().first, "Stop");
@@ -284,6 +299,32 @@ TEST_F(PtzTest, PrioritySessionAndConflict) {
   clock_ += 2'000'000;
   EXPECT_EQ(call("POST", op, {{"action", "zoom"}, {"zoom", -1}}).status, 200);
   EXPECT_NE(ptz_.last().second.find("<tt:Zoom x=\"-1.000\"/>"), std::string::npos) << ptz_.last().second;
+
+  // 세션 끝 감사(설계 표 「제어 시작 · 끝」) — 빼앗긴 쪽(preempted) · 30초 지나 놓은 쪽(timeout)
+  auto ended = [&](const std::string& who, const std::string& why) {
+    for (const auto& r : audits("ptz.session"))
+      if (r["username"] == who && r["detail"].value("event", "") == "end" && r["detail"].value("reason", "") == why) return true;
+    return false;
+  };
+  EXPECT_TRUE(ended("operator1", "preempted"));
+  EXPECT_TRUE(ended("chief1", "timeout"));
+}
+
+// 리뷰2 M1 — 우선순위는 그 카메라에 PTZ 를 준 프로파일만 센다(R8.3 재생 하한과 같은 결합). PTZ 를 주지 않는 높은 프로파일
+// (보기만 · 90)을 함께 가진 사용자는 낮은 PTZ 프로파일(30)의 값이라 중간(chief 80)을 가져가지 못한다.
+TEST_F(PtzTest, PriorityCountsOnlyProfilesGrantingPtzOnThatCamera) {
+  role("role-low-ptz", "정문 관제", nvr::perm::LIVE | nvr::perm::PTZ, 30);
+  role("role-high-live", "비상 지휘", nvr::perm::LIVE, 90);
+  const auto chief = user("chief1", "role-chief");  // 80
+  const auto both = user("dual1", std::vector<std::string>{"role-low-ptz", "role-high-live"});
+  ASSERT_EQ(call("POST", chief, {{"action", "stop"}}).status, 200);
+  EXPECT_EQ(call("GET", both).body["locked"], true);
+  auto x = call("POST", both, {{"action", "stop"}});
+  EXPECT_EQ(x.status, 409);
+  EXPECT_EQ(x.body["error"]["details"]["controller"]["user"], "chief1");
+  clock_ += 31'000'000;  // chief 가 놓은 뒤에는 30 으로 잡는다
+  ASSERT_EQ(call("POST", both, {{"action", "stop"}}).status, 200);
+  EXPECT_EQ(call("GET", chief).body["controller"], json({{"user", "dual1"}, {"priority", 30}}));
 }
 
 TEST_F(PtzTest, BadRequestsUnsupportedCameraFailureAndOperationLock) {
