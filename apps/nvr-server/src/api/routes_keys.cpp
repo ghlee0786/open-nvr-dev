@@ -1,9 +1,14 @@
+#include <kcrypto/kcrypto.h>
+
 #include <algorithm>
 #include <exception>
+#include <fstream>
+#include <iterator>
 
 #include "api/admin_helpers.h"
 #include "api/core_routes.h"
 #include "db/repos.h"
+#include "nvrcore/encoding.h"
 #include "nvrstore/keys.h"
 #include "record/paths.h"
 
@@ -101,7 +106,16 @@ void registerKeyRoutes(ApiServer& api, RouteContext& d) {
     }
     const std::string name = fileName(kb.path);
     auditAdmin(d, req, p, "crypto.key_backup", name, "ok", "", {{"name", name}, {"expires_us", kb.expires_us}});
-    sendJson(res, 200, {{"name", name}, {"created_us", kb.created_us}, {"expires_us", kb.expires_us}});
+    // 백업 파일의 SHA-256(소문자 hex — 백업 마법사 2단계, U-054 K7). 못 읽으면 null.
+    json sha256 = nullptr;
+    {
+      std::ifstream in(kb.path, std::ios::binary);
+      const std::string body((std::istreambuf_iterator<char>(in)), {});
+      uint8_t h[32];
+      if (in.good() || in.eof())
+        if (kc_sha256(reinterpret_cast<const uint8_t*>(body.data()), body.size(), h) == KC_OK) sha256 = nvr::hexEncode(h);
+    }
+    sendJson(res, 200, {{"name", name}, {"created_us", kb.created_us}, {"expires_us", kb.expires_us}, {"sha256", sha256}});
   });
 }
 

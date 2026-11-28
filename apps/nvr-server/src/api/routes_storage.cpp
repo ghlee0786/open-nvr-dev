@@ -51,7 +51,7 @@ json eventTargets(db::Database& db) {
     json cfg = r["config"].is_string() ? json::parse(r["config"].get<std::string>(), nullptr, false) : json(nullptr);
     if (cfg.is_discarded()) cfg = nullptr;
     // state: 이 판은 이벤트 저장 대상으로 보내지 않는다(전송기 없음 — E3) — 「정상」 으로 보이지 않게 늘 inactive(U-054 K3 ⑫)
-    items.push_back({{"id", r["id"]}, {"kind", r["kind"]}, {"config", cfg}, {"state", "inactive"}});
+    items.push_back({{"id", r["id"]}, {"kind", r["kind"]}, {"config", cfg}, {"state", "inactive"}, {"pending", 0}});  // pending: 업로드 대기 수(U-054 K7) — 전송기가 없어 0
   }
   return items;
 }
