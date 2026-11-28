@@ -77,6 +77,7 @@ void FailoverBanner::startSwitching(const QString& target) {
   if (switching_) return;
   switching_ = true;
   target_ = target;
+  done_text_.clear();
   started_us_ = nowUs();
   since_.start();
   timer_.start();
@@ -91,9 +92,15 @@ void FailoverBanner::finish(const QString& node) {
   timer_.stop();
   finished_us_ = nowUs();
   if (!node.isEmpty()) target_ = node;
-  text_->setText(node.isEmpty() ? QStringLiteral("다시 연결됨") : QStringLiteral("%1 로 전환됨").arg(node));
+  done_text_ = node.isEmpty() ? QStringLiteral("다시 연결됨") : QStringLiteral("%1 로 전환됨").arg(node);
+  text_->setText(done_text_);
   elapsed_->setText(ui::kit::formatTime(finished_us_, ui::kit::TimeFormat::Time));
   setMode(QStringLiteral("done"));
+}
+
+void FailoverBanner::setMaxGap(std::optional<qint64> ms) {
+  if (switching_ || done_text_.isEmpty() || !ms || *ms < 0) return;
+  text_->setText(done_text_ + QStringLiteral(" · 녹화 공백 최대 %1초").arg((*ms + 999) / 1000));
 }
 
 void FailoverBanner::dismiss() {

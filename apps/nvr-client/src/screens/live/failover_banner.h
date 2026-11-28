@@ -5,6 +5,8 @@
 // [공백 구간 보기] = 전환이 시작된 때부터 끝난 때까지 gapRequested. 평상시에는 숨는다.
 // objectName: "S1-17" · 글자 "S1-17-text" · 경과 "S1-17-elapsed" · [공백 구간 보기] "S1-17-gap" · 닫기 "S1-17-close".
 // 속성 bannerState = "" | "switching" | "done".
+#include <optional>
+
 #include <QElapsedTimer>
 #include <QString>
 #include <QTimer>
@@ -33,6 +35,9 @@ class FailoverBanner : public QWidget {
   // node 가 비면 같은 노드로 다시 붙은 것
   void finish(const QString& node);
   void dismiss();
+  // 서버가 잰 녹화 공백 최대(ms, SSE cluster 의 max_gap_ms — PRD R7.7 ⑤). 전환이 끝난 배너에만 「 · 녹화 공백 최대 n초」(올림).
+  // null(아직 못 잼)이면 그리지 않는다. 같은 전환의 두 번째 이벤트가 값을 실어 오면 그때 붙는다.
+  void setMaxGap(std::optional<qint64> ms);
 
  signals:
   void gapRequested(qint64 from_us, qint64 to_us);
@@ -50,6 +55,7 @@ class FailoverBanner : public QWidget {
   qint64 started_us_ = 0, finished_us_ = 0;
   bool switching_ = false;
   QString target_;
+  QString done_text_;  // 「NODE-B 로 전환됨」 — 공백 값을 붙이기 전 글
   bool auto_hide_ = true;
 };
 
