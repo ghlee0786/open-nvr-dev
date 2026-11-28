@@ -86,6 +86,8 @@ class LiveScreen : public QObject {
   std::optional<uint32_t> cameraPermissions(const QString& camera) const;
   // 마지막으로 저장한 라이브 스냅샷 파일(없으면 빈 글자)
   QString lastSnapshot() const { return last_snapshot_; }
+  // 스냅샷 폴더(비면 그림 폴더/NVR — 시험은 임시 폴더를 준다)
+  void setSnapshotDir(const QString& dir) { snapshot_dir_ = dir; }
   // 조작 잠금 띠 맞춤(잠기지 않았으면 nullptr)
   ControlLockBand* lockBand() const { return band_; }
   // 메모 창의 어두운 막(없으면 nullptr)
@@ -141,6 +143,7 @@ class LiveScreen : public QObject {
   std::map<QString, QString> names_;  // GET /api/v1/cameras id → name
   std::map<QString, uint32_t> perms_;  // GET /api/v1/cameras id → effective_perms
   QString last_snapshot_;
+  QString snapshot_dir_;
   // GET /api/v1/cameras recording_state — 1 recording · 2 not_recording · 3 gap(since_us)
   std::map<QString, std::pair<int, qint64>> recording_;
   QTimer status_soon_;
