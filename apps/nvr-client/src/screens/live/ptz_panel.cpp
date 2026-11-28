@@ -6,6 +6,7 @@
 #include <QLabel>
 #include <QPointer>
 #include <QPushButton>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -26,7 +27,8 @@ namespace m = ui::metrics;
 
 PtzPanel::PtzPanel(net::RestClient* rest, QWidget* parent)
     : QWidget(parent), rest_(rest), name_(new QLabel(this)), controller_(new QLabel), state_(new ui::kit::ScreenState),
-      presets_(new QComboBox) {
+      presets_(new QComboBox), repeat_(new QTimer(this)) {
+  repeat_->setInterval(800);  // 서버 이동은 1초 — 끊기지 않게 그 전에 다시
   setObjectName(QStringLiteral("S1-15"));
   setAttribute(Qt::WA_StyledBackground);
   auto* box = new QVBoxLayout(this);
@@ -71,18 +73,19 @@ PtzPanel::PtzPanel(net::RestClient* rest, QWidget* parent)
     b->setAccessibleName(name);
     b->setToolTip(name);
     b->setFixedSize(30, 30);
-    connect(b, &QToolButton::clicked, this, fn);
+    fn(b);
     pad->addWidget(b, r, c);
   };
   for (int i = 0; i < 3; ++i) {
     pad->setRowMinimumHeight(i, 30);
     pad->setColumnMinimumWidth(i, 30);
   }
-  arrow("up", QStringLiteral("▲"), QStringLiteral("위"), 0, 1, [this] { send("move", 0, 1, 0); });
-  arrow("left", QStringLiteral("◀"), QStringLiteral("왼쪽"), 1, 0, [this] { send("move", -1, 0, 0); });
-  arrow("home", QStringLiteral("홈"), QStringLiteral("홈"), 1, 1, [this] { send("home", 0, 0, 0); });
-  arrow("right", QStringLiteral("▶"), QStringLiteral("오른쪽"), 1, 2, [this] { send("move", 1, 0, 0); });
-  arrow("down", QStringLiteral("▼"), QStringLiteral("아래"), 2, 1, [this] { send("move", 0, -1, 0); });
+  arrow("up", QStringLiteral("▲"), QStringLiteral("위"), 0, 1, [this](QToolButton* b) { holdWhilePressed(b, "move", 0, 1, 0); });
+  arrow("left", QStringLiteral("◀"), QStringLiteral("왼쪽"), 1, 0, [this](QToolButton* b) { holdWhilePressed(b, "move", -1, 0, 0); });
+  arrow("home", QStringLiteral("홈"), QStringLiteral("홈"), 1, 1,
+        [this](QToolButton* b) { connect(b, &QToolButton::clicked, this, [this] { send("home", 0, 0, 0); }); });
+  arrow("right", QStringLiteral("▶"), QStringLiteral("오른쪽"), 1, 2, [this](QToolButton* b) { holdWhilePressed(b, "move", 1, 0, 0); });
+  arrow("down", QStringLiteral("▼"), QStringLiteral("아래"), 2, 1, [this](QToolButton* b) { holdWhilePressed(b, "move", 0, -1, 0); });
   cbox->addLayout(pad);
   auto* right = new QVBoxLayout;
   right->setSpacing(m::kSpaceSm);
@@ -91,7 +94,7 @@ PtzPanel::PtzPanel(net::RestClient* rest, QWidget* parent)
   for (auto [id, text, z] : {std::tuple{"zoom-in", "줌 +", 1.0}, std::tuple{"zoom-out", "줌 −", -1.0}}) {
     QPushButton* b = ui::kit::secondaryButton(QString::fromUtf8(text), controls);
     b->setObjectName(QStringLiteral("S1-15-") + QLatin1StringView(id));
-    connect(b, &QPushButton::clicked, this, [this, z] { send("zoom", 0, 0, z); });
+    holdWhilePressed(b, "zoom", 0, 0, z);
     zoom->addWidget(b, 1);
   }
   right->addLayout(zoom);
@@ -136,6 +139,7 @@ void PtzPanel::setController(const QString& user, bool locked) {
 
 void PtzPanel::setCamera(const QString& camera, const QString& name) {
   if (camera == camera_ && !camera.isEmpty()) return;
+  repeat_->stop();  // 다른 카메라 — 앞 카메라 이동 다시 보내기를 멈춘다(앞 카메라는 1초 안에 스스로 멈춘다)
   camera_ = camera;
   name_->setText(name);
   if (camera.isEmpty()) {
@@ -175,6 +179,22 @@ void PtzPanel::probe() {
   });
 }
 
+void PtzPanel::holdWhilePressed(QAbstractButton* b, const char* action, double pan, double tilt, double zoom) {
+  connect(b, &QAbstractButton::pressed, this, [this, action, pan, tilt, zoom] {
+    send(action, pan, tilt, zoom);
+    repeat_->disconnect();
+    connect(repeat_, &QTimer::timeout, this, [this, action, pan, tilt, zoom] { send(action, pan, tilt, zoom); });
+    repeat_->start();
+  });
+  connect(b, &QAbstractButton::released, this, &PtzPanel::release);
+}
+
+void PtzPanel::release() {
+  if (!repeat_->isActive()) return;
+  repeat_->stop();
+  send("stop", 0, 0, 0);
+}
+
 void PtzPanel::send(const char* action, double pan, double tilt, double zoom, const QString& preset) {
   if (!rest_ || camera_.isEmpty()) return;
   json body = {{"action", action}};
@@ -185,6 +205,10 @@ void PtzPanel::send(const char* action, double pan, double tilt, double zoom, co
   rest_->post(path(camera_), body, [self](net::ApiResult r) {
     if (!self || r.ok) return;
     const ui::kit::Probe p = ui::kit::classifyProbe(r);
+    // 제한 위반(403 + details.reason — preset_not_allowed · home_not_allowed · move_not_allowed)은 권한 문제가 아니다 — 서버 사유 글
+    const nlohmann::json& err = r.body.is_object() ? r.body.value("error", nlohmann::json::object()) : nlohmann::json::object();
+    if (r.status == 403 && err.is_object() && err.value("details", nlohmann::json::object()).contains("reason"))
+      return emit self->notice(QStringLiteral("PTZ — ") + r.error.message);
     emit self->notice(p == ui::kit::Probe::NoPermission ? QStringLiteral("권한: PTZ 필요")
                       : p == ui::kit::Probe::ServerPending ? QStringLiteral("서버 준비 중 — PTZ 조작")
                                                           : QStringLiteral("PTZ 조작 실패 — ") + r.error.message);

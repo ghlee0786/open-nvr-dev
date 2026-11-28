@@ -9,8 +9,10 @@
 #include <QString>
 #include <QWidget>
 
+class QAbstractButton;
 class QComboBox;
 class QLabel;
+class QTimer;
 
 namespace nvr::client::net {
 class RestClient;
@@ -41,6 +43,9 @@ class PtzPanel : public QWidget {
  private:
   void probe();
   void send(const char* action, double pan, double tilt, double zoom, const QString& preset = {});
+  // 누르고 있는 동안 move/zoom 을 다시 보내고(서버 ContinuousMove 1초) 놓으면 stop(U-046 카드 4a)
+  void holdWhilePressed(QAbstractButton* b, const char* action, double pan, double tilt, double zoom);
+  void release();
 
   net::RestClient* rest_;
   QString camera_;
@@ -48,6 +53,7 @@ class PtzPanel : public QWidget {
   QLabel* controller_;
   ui::kit::ScreenState* state_;
   QComboBox* presets_;
+  QTimer* repeat_;  // 누르고 있는 동안 다시 보내기
 };
 
 }  // namespace nvr::client::screens::live
