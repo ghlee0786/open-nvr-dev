@@ -23,7 +23,8 @@ class VolumeSpace {
   };
   using SpaceFn = std::function<std::optional<Space>(const std::filesystem::path&)>;
 
-  // interval 마다 setVolumes 의 경로를 차례로 잰다.
+  // interval 마다 setVolumes 의 경로를 볼륨마다 따로(떼어 둔 스레드) 잰다 — 끊긴 볼륨 하나가 막혀도 다른 볼륨은 계속 잰다.
+  // 막힌 볼륨은 그 재기가 끝날 때까지 다시 재지 않는다(볼륨당 한 번에 하나 — 막힌 재기가 쌓이지 않게).
   explicit VolumeSpace(std::chrono::milliseconds interval, SpaceFn fn = diskSpace);
   // 재는 중이어도 기다리지 않는다 — 스레드를 떼어 두고, 그 스레드는 막힘이 풀리면 조용히 끝난다(종료가 끊긴 볼륨에 묶이지 않게).
   ~VolumeSpace();
