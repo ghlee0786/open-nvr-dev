@@ -405,9 +405,10 @@ TEST(HealthLogic, ClusterBriefReadsServerReplicationFields) {
   EXPECT_TRUE(b.detail.startsWith(QStringLiteral("Standby 복제 지연 42건"))) << b.detail.toStdString();
   EXPECT_FALSE(b.detail.contains(QStringLiteral("복제 오류"))) << b.detail.toStdString();
   EXPECT_FALSE(b.warn);
-  st["peers"][0]["acked_seq"] = -4000;  // 크게 밀림 — 경고
-  EXPECT_TRUE(clusterBrief(st, t).warn);
+  st["oplog_seq"] = 6000;  // 크게 밀림(5000건) — 경고
   st["peers"][0]["acked_seq"] = 1000;
+  EXPECT_TRUE(clusterBrief(st, t).warn);
+  st["oplog_seq"] = 1000;
   EXPECT_TRUE(clusterBrief(st, t).detail.startsWith(QStringLiteral("Standby 복제 지연 0건")));
   // 필드가 없으면 지연 줄 대신 「지연 정보 없음」(낡은 replication 을 쓰지 않는다)
   json no_seq = st;
