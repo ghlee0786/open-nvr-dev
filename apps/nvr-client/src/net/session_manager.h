@@ -98,6 +98,8 @@ class SessionManager : public QObject {
   bool sessionEnded() const { return session_ended_; }
   // 장애 조치 때 같은 세션을 이을 재개 비밀(resume_secret)을 가졌나(S14-08 재개 자격)
   bool hasResumeSecret() const { return !resume_secret_.isEmpty(); }
+  // 로그인 · 재개 응답의 세션 절대 만료(session.absolute_until_us, µs) — 재개로 늘지 않는다. 0 = 알리지 않음(옛 서버)
+  qint64 absoluteUntilUs() const { return info_.session.absolute_until_us; }
   // 잠긴 동안 세션이 있던 노드에 닿지 못한 채 이만큼 지나면(새 Active 승격) 다른 노드의 401 도 세션 끝의 증거로 센다(시험이 줄인다)
   void setPromotionGraceMs(int ms) { promotion_grace_ms_ = ms; }
   // 잠금 풀기 + 새 로그인. done 의 code 가 비면 성공(Online).
