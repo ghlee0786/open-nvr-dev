@@ -246,7 +246,7 @@ function Test-Expect($expect, $reply) {
   return $null
 }
 
-$runnerKeys = @("note", "pause", "expect", "expect_prefix", "overlay", "cluster", "node", "budget_from", "budget_ms")
+$runnerKeys = @("note", "pause", "expect", "expect_prefix", "overlay", "cluster", "node", "budget_from", "budget_ms", "sim")
 
 # ---------------------------------------------------------------- 두 노드 + 증인(시나리오 requires.nodes ≥ 2 — .dev/run-demo.ps1 -Cluster)
 # 단계 "cluster": kill-active · kill(node a|b) · start(node a|b) · wait-active(node, timeout_ms) · switchover(지금 Active 에서
@@ -454,6 +454,13 @@ function Invoke-Scenario($file) {
       }
       if ($step.pause) { Start-Sleep -Milliseconds ([int]$step.pause) }
       if ($step.cluster) { Invoke-ClusterStep $step $marks; continue }
+      if ($step.sim) {
+        # 더미 카메라 제어(onvif-sim 제어 API, 이 슬롯 B+10): "cam01/pause" · "cam01/resume" … → POST /api/cameras/<id>/<동작>
+        $simUrl = "http://127.0.0.1:$(Get-NvrPort -Base $base -Name sim_control)/api/cameras/$($step.sim)"
+        try { Invoke-RestMethod -Method Post -Uri $simUrl -Body "{}" -ContentType "application/json" -TimeoutSec 10 | Out-Null }
+        catch { throw "$label → sim $($step.sim) 실패: $($_.Exception.Message)" }
+        continue
+      }
       if (-not $step.cmd) { continue }
       $cmd = [ordered]@{ id = $stepNo }
       foreach ($p in $step.PSObject.Properties) { if ($runnerKeys -notcontains $p.Name) { $cmd[$p.Name] = $p.Value } }
