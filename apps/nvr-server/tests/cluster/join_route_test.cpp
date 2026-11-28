@@ -131,7 +131,7 @@ TEST_F(JoinRouteTest, OneShotTokenIssuesANodeCertificateAndAllowsThePeer) {
 TEST_F(JoinRouteTest, RefusedJoinsAreAuditedWithTheReason) {
   const auto used = store_->issue("https://nvr-a:7444", "fp");
   ASSERT_EQ(join(body(used.secret)).first, 200);
-  const auto old = store_->issue("https://nvr-a:7444", "fp");
+  const auto old = store_->issue("https://nvr-a:7444", "fp", std::chrono::hours(1));  // 만료는 짧은 값으로 본다(U-051 — 기본 1년)
   now_ += 3601LL * 1'000'000;
   const auto live = store_->issue("https://nvr-a:7444", "fp");  // 문을 열어 두는 토큰
   for (const auto& [secret, reason] : std::vector<std::pair<std::string, std::string>>{
