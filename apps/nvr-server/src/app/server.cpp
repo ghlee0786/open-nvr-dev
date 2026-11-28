@@ -689,8 +689,46 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   media::MediaServer media(media_deps);
   routes.user_streams = [&media](const std::string& user_id) { return media.userStreams(user_id); };  // S12-07
   routes.media = &media;
-  media::registerEndpointRoutes(api, perms, tickets,
-                                {media_url, node_id, routes.media_url_for, [&auth] { return auth.permEpoch(); }});
+  // 노드를 넘는 재생 endpoint(R7.5 · H4-4): 녹화 위치 표(다른 노드) + 자기 recindex span 으로 나누고, 다른 노드의 티켓은 그 노드에
+  // 노드 간 POST /cluster/tickets 로 받는다(그 노드 키 — aud 가 노드마다 다르다, R19.6)
+  media::EndpointOptions endpoint_opts{media_url, node_id, routes.media_url_for, [&auth] { return auth.permEpoch(); }};
+  endpoint_opts.locations = [&](const std::string& cam, int64_t from, int64_t to) {
+    std::vector<media::PlaybackLocation> out;
+    for (const auto& r : db->query("SELECT node_id, from_us, to_us, reason FROM recording_locations WHERE camera_id=? AND "
+                                   "stream=0 AND node_id<>? AND from_us<=? AND (to_us IS NULL OR to_us>=?)",
+                                   {cam, node_id, to, from}))
+      out.push_back({r["node_id"].get<std::string>(), r["from_us"].get<int64_t>(), r["to_us"].is_null() ? int64_t{-1} : r["to_us"].get<int64_t>(),
+                     !r["to_us"].is_null(), r["reason"] == "active"});
+    if (out.empty()) return out;  // 다른 노드 녹화가 없으면 자기 endpoint 하나(지금과 같다)
+    const int64_t now = nvr::nowUs();
+    const bool active = cluster.isActive();
+    for (const auto& s : index->spans(cam, 0, from, to))  // 녹화 중(끝에서 2초 안)은 열린 구간 — span 보고와 같은 규칙
+      out.push_back({node_id, s.start_us, s.end_us, now - s.end_us > 2'000'000, active});
+    return out;
+  };
+  endpoint_opts.node_media_url = [&](const std::string& node) {
+    for (const auto& n : cluster.nodes())
+      if (n.id == node) return n.media;
+    return std::string();
+  };
+  endpoint_opts.peer_ticket = [&](const std::string& node, const json& body) -> std::optional<std::string> {
+    for (const auto& p : cc.peers) {
+      if (p.node_id != node) continue;
+      const auto r = cluster::peerRequest(peer_tls, p.url, node, "POST", "/api/v1/cluster/tickets", body.dump(), 500, 2000);
+      const json j = r.status == 200 ? json::parse(r.body, nullptr, false) : json();
+      if (j.is_object() && j.contains("ticket") && j["ticket"].is_string()) return j["ticket"].get<std::string>();
+      return std::nullopt;
+    }
+    return std::nullopt;
+  };
+  media::registerEndpointRoutes(api, perms, tickets, endpoint_opts);
+  if (peer_api)
+    peer_api->publicRoute("POST", "/api/v1/cluster/tickets", [&](const httplib::Request& req, httplib::Response& res) {
+      if (!cluster::requirePeer(req, res, cfg.cluster.peer_ids)) return;
+      const auto t = media::issuePeerTicket(json::parse(req.body, nullptr, false), tickets, auth.permEpoch());
+      if (!t) return api::sendError(res, 400, "bad_request", "본문은 {u, sid, cam, ops, from, to} 이다");
+      api::sendJson(res, 200, {{"ticket", *t}});
+    });
   // 노드를 넘는 타임라인(R7.5 · H4-3): 녹화 위치 표의 다른 노드 구간은 그 노드에 노드 간 GET /cluster/spans 로 묻는다
   playback::PeerTimeline peer_timeline;
   peer_timeline.self = node_id;

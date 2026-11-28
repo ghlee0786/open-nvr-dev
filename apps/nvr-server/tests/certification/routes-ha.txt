@@ -141,3 +141,4 @@ peer POST /api/v1/cluster/audit-checkpoint
 peer POST /api/v1/cluster/conflicts
 peer POST /api/v1/cluster/lease
 peer POST /api/v1/cluster/spans
+peer POST /api/v1/cluster/tickets
