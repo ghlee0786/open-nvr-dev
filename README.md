@@ -52,12 +52,12 @@ IP 카메라 영상을 녹화 · 관제하는 서버와 클라이언트다. 공�
 
 | 기능 | 되는 것 | 근거(main) |
 |---|---|---|
-| 실 카메라 | WS-Discovery · ONVIF 조사 · REST 등록 · 라이브 · 녹화 · 재생(1x · seek) · 이벤트 구독(PullPoint) · PTZ 이동과 원위치 — 실제 카메라 3대(TRUEN · Dahua) 실패 0 | [`docs/cert/real-camera-smoke-2026-11-26.md`](docs/cert/real-camera-smoke-2026-11-26.md) · [`scripts/real-camera-smoke.ps1`](scripts/real-camera-smoke.ps1) |
-| 라이브 · 녹화 · 재생 | 그리드 라이브(하드웨어 디코딩) · 암호화 녹화 · 타임라인 재생 · 타임라인 응답에 카메라별 녹화 시작 시각(`recording_since_us`, 서버) | `apps/nvr-server/src/{live,record,playback}` · `apps/nvr-server/tests/playback/routes_test.cpp`(`TimelineCarriesRecordingSince`) · `apps/nvr-client/tests/{screens_live,screens_playback,timeline}` |
+| 실 카메라 | WS-Discovery · ONVIF 조사 · REST 등록 · 라이브 · 녹화 · 재생(1x · seek) · 이벤트 구독(PullPoint) · PTZ 이동과 원위치 — 실제 카메라 3대(TRUEN · Dahua) 실패 0 · 카메라 추가 마법사의 조사는 동기 조사(`POST /discovery/probe`)로 경과 시간 · 취소 · 시간 초과를 보임 | [`docs/cert/real-camera-smoke-2026-11-26.md`](docs/cert/real-camera-smoke-2026-11-26.md) · [`scripts/real-camera-smoke.ps1`](scripts/real-camera-smoke.ps1) · `apps/nvr-client/tests/screens_discovery/discovery_wizard_test.cpp`(`DiscoveryWizardTest.SyncProbeShowsElapsedThenResult` · `SyncProbeCancelAndTimeout`) |
+| 라이브 · 녹화 · 재생 | 그리드 라이브(하드웨어 디코딩) · 암호화 녹화 · 타임라인 재생 · 타임라인 응답에 카메라별 녹화 시작 시각(`recording_since_us`, 서버) · 두 노드에서 녹화 위치 표(어느 노드가 언제 녹화했나)를 Active 가 모아 타임라인이 다른 노드 구간을 합치고, 재생 endpoint 를 구간마다 그 노드로 나눔(서버) · 재생 차선에서 녹화 시작 전은 장애 공백이 아니라 「없음」, 녹화 막대 최소 폭 3px · 분할을 줄이면 넘친 카메라를 숨겨 두고 늘리면 빈 칸에 되돌림 | `apps/nvr-server/src/{live,record,playback}` · `apps/nvr-server/tests/playback/routes_test.cpp`(`TimelineCarriesRecordingSince`) · `apps/nvr-client/tests/{screens_live,screens_playback,timeline}` · `apps/nvr-server/tests/locations/locations_test.cpp`(`LocationsTest.ReporterWritesOpenThenClosedSpanOnActive`) · `apps/nvr-server/tests/playback/routes_test.cpp`(`PlaybackRoutesTest.TimelineMergesPeerSpansFromLocationTable`) · `apps/nvr-server/tests/media/media_endpoint_split_test.cpp`(`MediaEndpointSplitTest.PlaybackEndpointsSplitByLocation`) · `apps/nvr-client/tests/screens_playback/playback_timeline_test.cpp`(`PlaybackLanes.BeforeRecordingSinceIsNotAFailure`) · `apps/nvr-client/tests/layout/layout_model_test.cpp`(`LayoutModel.ShrinkKeepsOverflowHiddenAndGrowRefills`) |
 | 실시간 이벤트 · 알람 콘솔 | SSE 실시간 이벤트 · 알람 대기열 · 담당 · 처리(메모 필수) · 오늘 처리 수 · 이중화 전환 뒤 다시 확인 안내 | `apps/nvr-server/src/api/{sse.cpp,routes_alarms.cpp}` · `apps/nvr-client/tests/screens_alarm` |
-| 이벤트 검색 · 북마크 | 기간 · 카메라 · 유형 필터 검색, 북마크 · 증거 보존 메모 | `apps/nvr-server/src/api/routes_bookmarks.cpp` · `apps/nvr-client/tests/screens_event_search` |
-| 사용자 · 권한 프로파일 | 사용자 · 프로파일 · 전역 권한 · 카메라 권한 맵 · 실효 권한 | `apps/nvr-server/src/api/{routes_users.cpp,routes_effective.cpp}` · `apps/nvr-client/tests/screens_roles` |
-| 잠금 화면 · 로그인 | 세션 잠금 · 다른 계정으로 로그인 · 로그아웃 뒤 다시 로그인 · 비밀번호 변경 | `apps/nvr-server/src/api/routes_auth.cpp` · `apps/nvr-client/tests/{screens_login,app}` |
+| 이벤트 검색 · 북마크 | 기간 · 카메라 · 유형 필터 검색, 북마크 · 증거 보존 메모 · 처음 조건은 매일 시각대 꺼짐(22~06시는 미리 채워 두기만) | `apps/nvr-server/src/api/routes_bookmarks.cpp` · `apps/nvr-client/tests/screens_event_search` · `apps/nvr-client/tests/screens_event_search/event_search_page_test.cpp`(`EventSearchPageTest.EmptyResetFilterSearchesAgain`) |
+| 사용자 · 권한 프로파일 | 사용자 · 프로파일 · 전역 권한 · 카메라 권한 맵 · 실효 권한 · 권한을 줄이면 저장 전에 끊길 수 있는 영상 세션을 사용자마다 보여 줌(받지 못하면 숨기지 않고 경고) | `apps/nvr-server/src/api/{routes_users.cpp,routes_effective.cpp}` · `apps/nvr-client/tests/screens_roles` · `apps/nvr-client/tests/screens_roles/roles_canvas_test.cpp`(`RolesCanvasTest.SessionListFailureIsShownNotHidden`) |
+| 잠금 화면 · 로그인 | 세션 잠금 · 다른 계정으로 로그인 · 로그아웃 뒤 다시 로그인 · 비밀번호 변경 · 잠금 해제 재로그인도 http 노드를 건너뛰어 비밀번호를 평문으로 보내지 않음 | `apps/nvr-server/src/api/routes_auth.cpp` · `apps/nvr-client/tests/{screens_login,app}` · `apps/nvr-client/tests/net/tls_test.cpp`(`TlsTest.UnlockLoginNeverSendsPasswordInPlain`) |
 | 감사 | 위변조 방지 체인 감사 기록 · 검색 화면 | `apps/nvr-server/src/api/routes_audit.cpp` · `apps/nvr-client/tests/screens_audit` |
 | 설정 · 시스템 상태 | 설정 목록은 마우스 · 키보드뿐 아니라 접근성(UIA) 선택으로 골라도 그 페이지가 열림 · 서버 자체시험 화면은 열 때 지난 결과(`GET /system/selftest`)를 보임 | `apps/nvr-client/tests/screens_host/screens_host_test.cpp`(`SelectingSettingsItemWithoutCurrentChangeOpensPage`) · `apps/nvr-client/tests/screens_health/health_page_test.cpp`(`HealthServerSelftestShowsLastResult`) |
 | 설정 백업 · 복원 | 설정 백업 파일 만들기 · 복원 | `apps/nvr-server/src/api/routes_config_backup.cpp` · `apps/nvr-server/tests/config_backup` |
@@ -75,7 +75,7 @@ IP 카메라 영상을 녹화 · 관제하는 서버와 클라이언트다. 공�
 
 ### 진척
 
-작업맵 기준(2026-11-28, **항목 수 기준이며 제품 완성률이 아니다**): 서버 완료 **69 / 119**, 클라이언트 완료 **8 / 55**(알려진 실패 묶음 KF 는 분모에서 뺀다 — 서버 작업맵에는 KF 가 없다). 최근 전체 검사(`scripts/check.ps1`, U-046 ②-2 묶음 · main e5fc24d1)는 시험 2,454개 통과 · 실패 0.
+작업맵 기준(2026-11-28, **항목 수 기준이며 제품 완성률이 아니다**): 서버 완료 **69 / 119**, 클라이언트 완료 **8 / 55**(알려진 실패 묶음 KF 는 분모에서 뺀다 — 서버 작업맵에는 KF 가 없다). 최근 전체 검사(`scripts/check.ps1`, U-046 ③ 묶음 · main 3e277796)는 시험 2,478개 통과 · 실패 0.
 
 ## 주요 기능
 
@@ -269,7 +269,7 @@ python tools/onvif-sim/onvif_sim.py down      # 다른 창에서 내리기
 - **설치판 화면**(설치 마법사 · 설치한 클라이언트)은 실제로 띄워 확인하기 전이다.
 - **클라이언트 PTZ 패널**을 서버 PTZ REST(이동 · 범위 · 홈 복귀)에 맞추는 일이 남았다.
 - 지도 평면도 올리기는 서버 경로가 없어 클라이언트가 「서버 준비 중」으로 둔다.
-- 노드를 넘는 녹화 · 재생(H4)과 장애 조치 때 녹화 전이(H5)는 남았다. 열린 알람 · 담당 · 메모는 이중화 전환을 넘지 않는다(PRD R7.7).
+- 장애 조치 때 녹화 전이(H5)는 남았다. 열린 알람 · 담당 · 메모는 이중화 전환을 넘지 않는다(PRD R7.7).
 - 클라이언트 업데이트(확인 · 알림 · 검증 · 설치 도우미), 출시 자동화, 168시간 연속 안정성 시험, Linux 패키지는 남았다.
 - **클라이언트의 구간 내보내기(다운로드) 요청**은 서버 `/exports` 가 아직 없어 남았다 — 지금 내보내기는 `nvr-export` 명령줄 도구다.
 - **마스크 적용 2단계**(UNMASK 권한 없는 원본 반출 403 · 가림 내보내기)가 남았다.
