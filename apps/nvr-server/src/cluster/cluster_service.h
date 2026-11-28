@@ -167,6 +167,10 @@ class ClusterService {
 
   void registerRoutes(api::ApiServer* peer_api);
   std::vector<std::string> peerIds() const;
+  // 합류(J2): 받을 노드를 실행 중에 늘린다 — 노드 간 공급자(cfg.tls.provider, 7444 받는 쪽과 같은 것)의 allowNodeId 와
+  // 노드 간 라우트의 확인(requirePeer)에 함께 더한다. 이미 있으면 그대로. 하트비트 · 임대 대상(peers)은 늘리지 않는다 —
+  // 다시 시작 뒤 설정 파일 cluster.peers 가 정한다. 설정 파일에 남기는 것은 부르는 쪽 몫.
+  void allowPeer(const std::string& node_id);
   nlohmann::json receiveCheckpoint(const std::string& from, const nlohmann::json& body);
   // 유지보수 모드(S14c · PRD R7.9) — 켜기는 Active 만, 끄기는 Active 또는 유지보수 중인 그 노드. 실패면 false · code(400 · 409).
   bool setMaintenance(bool enable, const std::string& node, const std::string& reason, const std::string& by, int* code,
