@@ -132,7 +132,7 @@ class SessionManager : public QObject {
   // POST /auth/resume {token, resume_secret}(PRD R7.7) — 같은 세션을 이 노드에서 잇는다. 401 이면 세션 끝(재인증 카드)
   void resumeAttempt(std::vector<QUrl> candidates, size_t index);
   // 노드 발견(PRD R7.7) — 후보마다 GET /cluster/whois. state=active 이면서 아는 가장 큰 epoch 이상인 노드 중 epoch 가 가장 큰
-  // 곳에만 재개한다(고립된 옛 Active 에 붙지 않게). whois 로 답한 노드가 없으면(단일 서버 · 옛 판 · 모두 닿지 않음 · 믿지 못함)
+  // 곳에만 재개한다 · 잠긴 동안은 그곳만 probe(고립된 옛 Active · 내려간 옛 노드에 붙지 않게). whois 로 답한 노드가 없으면(단일 서버 · 옛 판 · 모두 닿지 않음 · 믿지 못함)
   // 후보 순서대로 재개하고, 답했는데 받을 Active 가 없으면 1초 뒤 다시 묻는다.
   void discover(std::vector<QUrl> candidates, size_t index, std::optional<QUrl> best, qint64 best_epoch, int answered);
   // 지금 토큰으로 GET /me — 살아 있는 노드(200 · 423 · 403)면 같은 세션을 잇는다

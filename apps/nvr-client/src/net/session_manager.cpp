@@ -309,17 +309,16 @@ void SessionManager::startFailover() {
 }
 
 void SessionManager::runFailover() {
-  if (locked_)
-    probe(failoverCandidates(), 0);
-  else
-    discover(failoverCandidates(), 0, std::nullopt, -1, 0);  // 비밀번호로 몰래 새 세션을 만들지 않는다(U-046 카드 2a · 3)
+  // 잠긴 동안은 probe(같은 세션이 살아 있는지), 아니면 세션 재개 — 어느 쪽이든 노드 발견으로 먼저 거른다(U-046 카드 3 · 비밀번호로
+  // 몰래 새 세션을 만들지 않는다 — 카드 2a)
+  discover(failoverCandidates(), 0, std::nullopt, -1, 0);
 }
 
 void SessionManager::discover(std::vector<QUrl> candidates, size_t index, std::optional<QUrl> best, qint64 best_epoch, int answered) {
   if (session_ended_) return;
   if (index >= candidates.size()) {
-    if (answered == 0) return resumeAttempt(std::move(candidates), 0);
-    if (best && best_epoch >= max_epoch_) return resumeAttempt({*best}, 0);
+    if (answered == 0) return locked_ ? probe(std::move(candidates), 0) : resumeAttempt(std::move(candidates), 0);
+    if (best && best_epoch >= max_epoch_) return locked_ ? probe({*best}, 0) : resumeAttempt({*best}, 0);
     backoff_->start(kBackoffMs[0]);  // 받을 Active 가 아직 없다 — 1초마다 다시 묻는다
     return;
   }
