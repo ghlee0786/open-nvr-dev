@@ -167,8 +167,8 @@ TEST(SetupBootstrap, ServerTakesThePasswordFile) {
   std::ofstream(tmp.path() / "bootstrap-admin-password.txt", std::ios::binary) << "one-time";
   EXPECT_EQ(app::takeBootstrapPassword(tmp.path()), "one-time");
   EXPECT_TRUE(fs::exists(tmp.path() / "bootstrap-admin-password.txt"));
-  std::ofstream(tmp.path() / "admin-password.txt", std::ios::binary) << kPw;
-  EXPECT_EQ(app::takeBootstrapPassword(tmp.path()), kPw);
+  std::ofstream(tmp.path() / "admin-password.txt", std::ios::binary) << "\xEF\xBB\xBF" << kPw << "\r\n";
+  EXPECT_EQ(app::takeBootstrapPassword(tmp.path()), kPw);  // 검사와 같은 규칙으로 BOM · 앞뒤 공백 · 줄바꿈을 뺀다(리뷰 dba1 M2)
   EXPECT_FALSE(fs::exists(tmp.path() / "admin-password.txt"));
 }
 
@@ -230,4 +230,33 @@ TEST(SetupFirstStart, AppliesBootstrapSettingsOnlyOnTheFirstStart) {
   bare.bootstrap.camera_subnets = {"10.9.0.0/16"};
   EXPECT_FALSE(app::applyFirstStartSettings(bare, *db2, nullptr));
   EXPECT_TRUE(onvif::loadCameraSubnets(*db2).subnets.empty());
+}
+
+// 리뷰 dba1 M2 — 운영자가 준 비밀번호 파일에 BOM · 끝 줄바꿈이 있어도(echo · 메모장) 검사(--validate-setup)와 같은 규칙으로 잘라
+// 넘긴다 — 검사는 통과하고 실제 비밀번호는 줄바꿈까지라 로그인이 안 되는 일이 없게.
+TEST_F(Setup, PasswordFileIsTrimmedLikeTheCheck) {
+  std::ofstream(pw_, std::ios::binary | std::ios::trunc) << "\xEF\xBB\xBF" << kPw << " \r\n";
+  json r;
+  ASSERT_EQ(run(&r), 0) << r.dump(2);
+  EXPECT_EQ(slurp(data_ / "admin-password.txt"), kPw);
+}
+
+// 리뷰 dba1 M1 — 첫 로그인 때 비밀번호 변경: 일회용 비밀번호면 늘 강제, 운영자가 비밀번호 파일을 줬으면 AdminMustChange 를 따른다.
+TEST_F(Setup, FirstLoginPasswordChangeFollowsAdminMustChange) {
+  json r;
+  ASSERT_EQ(run(&r), 0) << r.dump(2);
+  EXPECT_EQ(config()["bootstrap"]["admin_must_change"], true);  // 기본 1
+
+  fs::remove(config_);
+  fs::remove_all(data_);
+  std::ofstream(pw_, std::ios::binary) << kPw;
+  values_["AdminMustChange"] = "0";
+  ASSERT_EQ(run(&r), 0) << r.dump(2);
+  EXPECT_EQ(config()["bootstrap"]["admin_must_change"], false);
+
+  fs::remove(config_);
+  fs::remove_all(data_);
+  values_.erase("AdminPasswordFile");  // 일회용 — AdminMustChange 0 이어도 바꾸게 한다
+  ASSERT_EQ(run(&r), 0) << r.dump(2);
+  EXPECT_EQ(config()["bootstrap"]["admin_must_change"], true);
 }

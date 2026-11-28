@@ -21,12 +21,16 @@ std::string slurpFile(const fs::path& p) {
 TEST(BootstrapPasswordFile, FirstStartCreatesAdminDeletesTheFileAndLeavesNoTrace) {
   nvr::test::TempDir tmp;
   constexpr const char* kFilePw = "F1le!bootstrap-pass-73";
-  // 설정 파일에는 비밀번호가 없다(--setup 이 만든 설정과 같다)
-  ServerProcess srv(tmp.path() / "srv", {{"bootstrap_admin_password", ""}});
+  // 설정 파일에는 비밀번호가 없다(--setup 이 만든 설정과 같다). 첫 로그인 때 바꾸게 한다(bootstrap.admin_must_change, 리뷰 dba1 M1).
+  ServerProcess srv(tmp.path() / "srv", {{"bootstrap_admin_password", ""},
+                                         {"bootstrap", {{"admin_username", kAdminUser}, {"admin_must_change", true}}}});
   fs::create_directories(srv.dataDir());
-  std::ofstream(srv.dataDir() / "admin-password.txt", std::ios::binary) << kFilePw;
+  // 메모장 · echo 로 만든 파일처럼 BOM · 끝 줄바꿈이 붙어도 검사(--validate-setup)와 같은 규칙으로 잘라 쓴다(리뷰 dba1 M2)
+  std::ofstream(srv.dataDir() / "admin-password.txt", std::ios::binary) << "\xEF\xBB\xBF" << kFilePw << " \r\n";
   srv.start();
-  EXPECT_FALSE(srv.login(kAdminUser, kFilePw).empty()) << srv.output();
+  json resp;
+  EXPECT_FALSE(srv.login(kAdminUser, kFilePw, &resp).empty()) << srv.output();
+  EXPECT_EQ(resp.value("must_change_password", false), true) << resp.dump();
   EXPECT_FALSE(fs::exists(srv.dataDir() / "admin-password.txt")) << "첫 시동 뒤에도 비밀번호 파일이 남았다";
   srv.kill();
 
