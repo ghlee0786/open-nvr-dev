@@ -5,11 +5,13 @@
 #include <QAbstractButton>
 #include <QApplication>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
 #include <QDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMimeData>
 #include <QPushButton>
 #include <QTest>
 #include <QToolButton>
@@ -330,6 +332,16 @@ TEST_F(RolesCanvasTest, ResetShowsTemporaryPasswordOnce) {
   EXPECT_EQ(body["reason"], "분실");
   EXPECT_EQ(p->noticeText(), QStringLiteral("park.op 비밀번호 초기화 · 감사 기록"));
   EXPECT_EQ(mark(temp, QStringLiteral("S12-01-temp-warn"))->sym(), StatusMark::Sym::Warn);
+  // [복사] — 임시 비밀번호는 Windows 클립보드 기록 · 클라우드 클립보드 · 클립보드 감시에 남지 않게 제외 형식을 붙인다
+  // (Qt 는 application/x-qt-windows-mime;value="<이름>" 을 그 이름의 Windows 클립보드 형식으로 등록한다)
+  QTest::mouseClick(button(temp, QStringLiteral("S12-01-temp-copy")), Qt::LeftButton);
+  const QMimeData* copied = QApplication::clipboard()->mimeData();
+  ASSERT_NE(copied, nullptr);
+  EXPECT_EQ(copied->text(), shown);
+  const auto win = [](const char* name) { return QStringLiteral("application/x-qt-windows-mime;value=\"%1\"").arg(QLatin1String(name)); };
+  EXPECT_TRUE(copied->hasFormat(win("ExcludeClipboardContentFromMonitorProcessing")));
+  EXPECT_EQ(copied->data(win("CanIncludeInClipboardHistory")), QByteArray(4, '\0'));  // DWORD 0
+  EXPECT_EQ(copied->data(win("CanUploadToCloudClipboard")), QByteArray(4, '\0'));
   QTest::mouseClick(button(temp, QStringLiteral("S12-01-temp-close")), Qt::LeftButton);
   EXPECT_TRUE(waitFor([&] { return p->findChild<QDialog*>(QStringLiteral("S12-01-temp")) == nullptr; }));
 }
