@@ -616,7 +616,7 @@ TEST_F(LiveHandlers, LiveKeysReplaySnapshotAudioZoom) {
   host.registerIntent(QStringLiteral("playback.open"), [&](const QVariantMap& args) { opened << args; });
   server.route("POST", "/api/v1/snapshots/save",
                [](const auto&) { return Response::json(200, {{"id", "snap-1"}, {"watermark", "kim · snap-1"}}); });
-  model.setCellCamera(a, 0, 1, QStringLiteral("cam9"));
+  model.setCellCamera(a, 0, 2, QStringLiteral("cam9"));  // 4x4m 은 (0,0)~(1,1) 이 한 타일 — 그 밖 칸
   auto* grid = page->activeGrid();
   ASSERT_NE(grid, nullptr);
   ASSERT_TRUE(test::waitFor([&] { return screen->cameraPermissions(QStringLiteral("cam9")).has_value(); }));
@@ -649,7 +649,7 @@ TEST_F(LiveHandlers, LiveKeysReplaySnapshotAudioZoom) {
   trigger("live.audio");
   EXPECT_EQ(notice(), QStringLiteral("오디오 켜기/끄기는 이 판에서 지원하지 않습니다"));
 
-  grid->selectCell(0, 1);  // cam9 — 라이브만
+  grid->selectCell(0, 2);  // cam9 — 라이브만
   trigger("live.replay");
   EXPECT_EQ(opened.size(), 1);  // 재생 0회
   EXPECT_EQ(notice(), QStringLiteral("재생 권한 필요"));
@@ -657,7 +657,7 @@ TEST_F(LiveHandlers, LiveKeysReplaySnapshotAudioZoom) {
   EXPECT_EQ(server.requests("POST", QStringLiteral("/api/v1/snapshots/save")).size(), 1);  // 저장 0회
   EXPECT_TRUE(notice().contains(QStringLiteral("EXPORT"))) << notice().toStdString();
 
-  grid->selectCell(1, 1);  // 빈 칸
+  grid->selectCell(1, 2);  // 빈 칸
   trigger("live.replay");
   EXPECT_EQ(opened.size(), 1);
   EXPECT_EQ(notice(), QStringLiteral("카메라 타일을 먼저 고릅니다"));
