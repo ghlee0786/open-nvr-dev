@@ -53,7 +53,7 @@ class Setup : public ::testing::Test {
                {"MediaPort", std::to_string(nvr::test::allocatePort())},
                {"PeerPort", std::to_string(nvr::test::allocatePort())},
                {"Firewall", "1"},
-               {"TlsMode", "pem"},  // self 는 키 저장소를 열어 인증서를 만든다 — 통합 시험 SetupUpgrade 가 본다
+               {"TlsMode", "csr"},  // self 는 키 저장소를 열어 인증서를 만든다 — 통합 시험 SetupUpgrade 가 본다(pem · pfx 는 파일이 필요)
                {"AdminUser", "opsadmin"},
                {"AdminPasswordFile", u8(pw_)},
                {"AdminMustChange", "1"},

@@ -4,6 +4,9 @@
 
 #include <fstream>
 
+#include <httplib.h>
+
+#include "nvrcore/edition.h"
 #include "nvrtls/cert_store.h"
 #include "server_env.h"
 
@@ -36,8 +39,25 @@ TEST(SetupUpgrade, TlsSelfMakesTheRestCertificateBeforeFirstStart) {
   ASSERT_TRUE(fs::exists(active));
   const auto info = nvr::tls::CertStore::describe(slurpFile(active));
   EXPECT_NE(std::find(info.san.begin(), info.san.end(), "DNS:nvr01.example.local"), info.san.end());
-  srv.start();  // 인증서를 따로 넣지 않고(이미 있음) 그 인증서로 선다
-  EXPECT_TRUE(srv.running());
+  // 인증서를 따로 넣지 않고(이미 있음) 그 자체 서명 인증서로 선다 — srv.start() 의 준비 확인은 시험 CA 만 믿으므로 직접 띄우고,
+  // active.pem 하나만 믿는 연결로 health 401(REST 가 떠 있음)을 본다.
+  std::vector<std::string> args = {"--config", nvr::test::utf8Path(tmp.path() / "srv" / "nvr-server.json")};
+  if (nvr::Edition::current().isDev()) args.insert(args.end(), {"--data-dir", nvr::test::utf8Path(srv.dataDir())});
+  nvr::test::Process p(fs::path(NVR_SERVER_EXE), args, tmp.path() / "srv" / "server-self.out");
+  const std::string pem = slurpFile(active);
+  int status = 0;
+  EXPECT_TRUE(waitUntil(
+      [&] {
+        httplib::SSLClient cli("127.0.0.1", srv.apiPort());
+        cli.load_ca_cert_store(pem.data(), pem.size());
+        cli.set_connection_timeout(2);
+        auto r = cli.Get("/api/v1/system/health");
+        status = r ? r->status : 0;
+        return status == 401 || !p.running();
+      },
+      std::chrono::seconds(60)))
+      << slurpFile(tmp.path() / "srv" / "server-self.out");
+  EXPECT_EQ(status, 401) << slurpFile(tmp.path() / "srv" / "server-self.out");
 }
 
 TEST(SetupUpgrade, ChangingSettingsOnAnInstalledNodeResealsTheConfigMac) {
