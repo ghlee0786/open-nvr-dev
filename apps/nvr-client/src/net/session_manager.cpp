@@ -1,6 +1,7 @@
 #include "net/session_manager.h"
 
 #include <algorithm>
+#include <utility>
 
 #include <QFile>
 #include <QPointer>
@@ -309,17 +310,24 @@ void SessionManager::startFailover() {
 }
 
 void SessionManager::runFailover() {
-  if (locked_)
-    probe(failoverCandidates(), 0);
-  else
-    discover(failoverCandidates(), 0, std::nullopt, -1, 0);  // 비밀번호로 몰래 새 세션을 만들지 않는다(U-046 카드 2a · 3)
+  // 잠긴 동안은 probe(같은 세션이 살아 있는지), 아니면 세션 재개 — 어느 쪽이든 노드 발견으로 먼저 거른다(U-046 카드 3 · 비밀번호로
+  // 몰래 새 세션을 만들지 않는다 — 카드 2a)
+  discover(failoverCandidates(), 0, std::nullopt, -1, 0);
 }
 
 void SessionManager::discover(std::vector<QUrl> candidates, size_t index, std::optional<QUrl> best, qint64 best_epoch, int answered) {
   if (session_ended_) return;
+  if (index == 0) {
+    round_reached_.clear();
+    round_unreachable_ = 0;
+  }
   if (index >= candidates.size()) {
-    if (answered == 0) return resumeAttempt(std::move(candidates), 0);
-    if (best && best_epoch >= max_epoch_) return resumeAttempt({*best}, 0);
+    if (answered == 0) {
+      std::vector<QUrl> reached = std::move(round_reached_);
+      return locked_ ? probe(std::move(reached), 0) : resumeAttempt(std::move(reached), 0);
+    }
+    round_unreachable_ = 0;
+    if (best && best_epoch >= max_epoch_) return locked_ ? probe({*best}, 0) : resumeAttempt({*best}, 0);
     backoff_->start(kBackoffMs[0]);  // 받을 Active 가 아직 없다 — 1초마다 다시 묻는다
     return;
   }
@@ -331,6 +339,12 @@ void SessionManager::discover(std::vector<QUrl> candidates, size_t index, std::o
   auth_->get(QStringLiteral("/api/v1/cluster/whois"),
              [this, g, candidates = std::move(candidates), index, url, best, best_epoch, answered](ApiResult r) mutable {
                if (g != gen_) return;
+               if (r.status == 0 && (r.error.code == QLatin1String("network") || r.error.code == QLatin1String("timeout"))) {
+                 ++round_unreachable_;
+                 if (url == url_ && !home_lost_ms_) home_lost_ms_ = monoUs() / 1000;  // probe 와 같은 단절 시각
+               } else {
+                 round_reached_.push_back(url);
+               }
                const json* st = r.ok && r.body.is_object() ? &r.body : nullptr;
                if (st && st->contains("state") && (*st)["state"].is_string() && st->contains("epoch") && (*st)["epoch"].is_number_integer()) {
                  ++answered;
@@ -346,7 +360,10 @@ void SessionManager::resumeAttempt(std::vector<QUrl> candidates, size_t index) {
   if (session_ended_) return;
   // 재개 비밀이 없으면(재개를 모르는 서버 · 응답에 없음) 잇지 못한다 — 재인증 카드로
   if (resume_secret_.isEmpty()) return setSessionEnded(true);
-  if (index == 0) round_trust_ = round_other_ = 0;
+  if (index == 0) {
+    round_trust_ = 0;
+    round_other_ = std::exchange(round_unreachable_, 0);  // 노드 발견에서 닿지 않아 건너뛴 노드
+  }
   if (index >= candidates.size()) {
     if (round_trust_ > 0 && round_other_ == 0)
       return failLogin({0, QStringLiteral("failover_untrusted"),

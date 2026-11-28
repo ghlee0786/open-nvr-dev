@@ -360,6 +360,26 @@ TEST(Session, SwitchoverStepDownMovesToNewActive) {
   EXPECT_EQ(c.resumes_b, 1);
 }
 
+// t183 fda3 리뷰 MINOR 1: 화면이 잠긴 동안의 장애 조치(probe)도 노드 발견으로 거른다 — 수동 전환으로 Standby 로 내려간 옛 노드가
+// 세션을 알고(복제) /me 에 답하더라도 다시 붙지 않고 새 Active 로 같은 세션을 잇는다(비밀번호 로그인 없음).
+TEST(Session, LockedStepDownProbesNewActiveNotOldNode) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  sm.setLocked(true);
+  c.server_locked = true;  // 두 노드 모두 이 세션을 안다 — /me 423 session_locked
+  ASSERT_TRUE(waitFor([&] { return c.a.sseClientCount() == 1; }));
+  QSignalSpy restored(&sm, &SessionManager::sessionRestored);
+  whois(c.a, "A", "standby", 9);
+  whois(c.b, "B", "active", 9);
+  c.a.pushSse("cluster", {{"state", "standby"}, {"epoch", 9}, {"active_node", "B"}, {"event", "switchover"}});
+  ASSERT_TRUE(waitFor([&] { return restored.count() == 1; }, 15000));
+  EXPECT_EQ(sm.activeUrl(), c.b.url());
+  EXPECT_EQ(sm.rest()->token(), "tok-A-1");  // 같은 세션
+  EXPECT_EQ(c.logins_a + c.logins_b, 1);
+  EXPECT_TRUE(c.a.requests("GET", "/api/v1/me").isEmpty());  // 내려간 A 에는 묻지 않는다
+}
+
 // whois 가 없는 서버(단일 서버 · HA 구성 아님 — 404)는 지금처럼 후보 순서대로 재개한다
 TEST(Session, WithoutWhoisFallsBackToCandidateOrder) {
   Cluster c;
