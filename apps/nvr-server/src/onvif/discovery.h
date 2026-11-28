@@ -38,6 +38,8 @@ inline constexpr size_t kMaxDiscoveryScopesBytes = 4 * 1024;
 
 // message_id 는 "uuid:<UUID>"
 std::string buildProbe(std::string_view types, std::string_view message_id);
+// Scopes 중 onvif://www.onvif.org/<kind>/… 의 값(URL 디코딩)을 차례대로 — 조사 결과의 location 으로 지역을 제안할 때(U-054).
+std::vector<std::string> scopeValues(const std::vector<std::string>& scopes, std::string_view kind);
 // Scopes 는 공백을 다듬은 본문 4 KiB 안에서 끝나는 것까지만 남긴다.
 std::vector<DiscoveredDevice> parseProbeMatches(std::string_view xml, const std::string& from_ip);
 // 스캔 결과(키: EPR, 없으면 IP)에 d 를 더한다. 같은 키는 처음 것을 남기고, 장치 상한이 차면 새 장치는 버린다.

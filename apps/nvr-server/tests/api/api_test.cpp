@@ -1054,6 +1054,45 @@ TEST_F(ApiTest, CameraListCarriesRecordingState) {
   EXPECT_EQ(list[0]["recording_state"], "not_recording");
 }
 
+// U-054(총괄) — 조사 때 받은 ONVIF Scopes 의 location(capabilities.device.scopes)으로 서버가 지역을 제안한다(PRD E2E-S11-02 ·
+// SB1-01). 값(URL 디코딩)이 지역 경로("본관/3층" — 뿌리부터 이름을 / 로 이음)와 같으면 그 지역, 아니면 마지막 마디가 이름인
+// 지역이 하나뿐일 때 그 지역(대소문자 무시), 둘 이상이거나 없으면 null. location 이 아닌 Scope(name 등)는 보지 않는다.
+TEST_F(ApiTest, CameraCarriesSuggestedRegionFromScopesLocation) {
+  auto region = [&](const std::string& name, const std::string& parent = {}) {
+    json b = {{"name", name}};
+    if (!parent.empty()) b["parent_id"] = parent;
+    auto r = call("POST", "/api/v1/regions", admin_, b);
+    EXPECT_EQ(r.status, 201) << r.body.dump();
+    return r.body.value("id", "");
+  };
+  const std::string main_bld = region("본관"), annex = region("별관"), lobby = region("Lobby");
+  const std::string main_3f = region("3층", main_bld), annex_3f = region("3층", annex);
+  db::CameraRepo repo(*db_);
+  auto cam = [&](const std::string& name, const json& scopes) {
+    const std::string id = createCamera(name);
+    if (!scopes.is_null()) repo.updateFields(id, {{"capabilities", {{"device", {{"scopes", scopes}}}}}});
+    return id;
+  };
+  const std::string loc = "onvif://www.onvif.org/location/";
+  const std::map<std::string, json> want = {
+      {cam("경로", json::array({"onvif://www.onvif.org/type/video_encoder", loc + "%EB%B3%B8%EA%B4%80/3%EC%B8%B5"})), main_3f},
+      {cam("이름", json::array({loc + "%EB%B3%B8%EA%B4%80"})), main_bld},
+      {cam("대소문자", json::array({loc + "country/kr", loc + "lobby"})), lobby},
+      {cam("겹침", json::array({loc + "3%EC%B8%B5"})), nullptr},  // 3층이 둘 — 고르지 않는다
+      {cam("이름 Scope", json::array({"onvif://www.onvif.org/name/%EB%B3%B8%EA%B4%80"})), nullptr},
+      {cam("없음", nullptr), nullptr},
+  };
+  auto list = call("GET", "/api/v1/cameras", admin_);
+  ASSERT_EQ(list.status, 200);
+  ASSERT_EQ(list.body.size(), want.size());
+  for (const auto& c : list.body) {
+    const std::string id = c["id"];
+    ASSERT_TRUE(c.contains("suggested_region_id")) << c["name"];
+    EXPECT_EQ(c["suggested_region_id"], want.at(id)) << c["name"];
+    EXPECT_EQ(call("GET", "/api/v1/cameras/" + id, admin_).body["suggested_region_id"], want.at(id)) << c["name"];
+  }
+}
+
 // N3 카메라 세션 예산(R20.2): 한도는 관리자 값 → 실측(rtsp_cache.observed_max_sessions) → 3. 이중 녹화를 켜는 저장은
 // 녹화 1 + 이중 녹화 1 + 전이 예비 1 ≤ 한도가 아니면 409 session_budget{max_sessions, needed} 이고 DB 는 그대로다.
 TEST_F(ApiTest, DualRecordBeyondSessionBudgetIs409) {
