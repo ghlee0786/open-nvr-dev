@@ -1500,6 +1500,7 @@ class Camera:
                 "reboot_for_s": round(max(0.0, self.reboot_until - now), 1),
                 "drop_for_s": round(max(0.0, self.drop_until - now), 1),
                 "unstable": self.cfg.get("unstable"),
+                "auto_events_s": float(self.event_period) if self.next_event is not None else None,
                 "streams": [{"name": s.name, "path": s.path, "profile": s.profile, "encoder": s.encoder,
                              "configured": s.conf, "file": s.file(self.sim.media_dir, self.cfg).name,
                              "paused": s.name in self.paused} for s in self.streams],
