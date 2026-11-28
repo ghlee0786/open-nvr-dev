@@ -29,13 +29,6 @@ bool overLimit(const store::VolumeRow& v, uint64_t capacity, uint64_t available)
   return used_pct > v.max_use_pct || available < static_cast<uint64_t>(v.reserve_gb) * (1ull << 30);
 }
 
-bool overLimit(const store::VolumeRow& v) {
-  std::error_code ec;
-  const auto sp = fs::space(fromUtf8(v.path), ec);
-  if (ec || sp.capacity == 0) return false;
-  return overLimit(v, sp.capacity, sp.available);
-}
-
 bool deletable(const store::FileRow& f) { return f.state != "open" && f.locked == 0; }
 
 // 보존 삭제 · DEK 파기는 HMAC 체인 감사(category retention)에 남긴다 — 텍스트 로그로 대신하지 않는다(PRD R2.6). 감사가 없는 구성
@@ -65,15 +58,29 @@ std::vector<store::FileRow> purgeCandidates(const std::vector<store::FileRow>& f
   return cand;
 }
 
+// 용량 정리 계획 — 한도를 벗어날 때까지 오래된 것부터(파일이 디스크에 없는 행은 건너뛴다). estimatePurge 와 enforce ② 가 같이 쓴다.
+std::vector<store::FileRow> volumeFullPlan(const std::vector<store::FileRow>& files, const store::VolumeRow& v,
+                                           uint64_t capacity, uint64_t available) {
+  std::vector<store::FileRow> plan;
+  if (capacity == 0 || !overLimit(v, capacity, available)) return plan;
+  uint64_t freed = 0;
+  for (const auto& f : purgeCandidates(files, v.id)) {
+    std::error_code ec;
+    if (!fs::exists(fromUtf8(f.path), ec)) continue;
+    plan.push_back(f);
+    freed += static_cast<uint64_t>(f.size);
+    if (!overLimit(v, capacity, available + freed)) break;
+  }
+  return plan;
+}
+
 }  // namespace
 
 PurgeEstimate estimatePurge(store::RecIndex& index, const store::VolumeRow& v, uint64_t capacity, uint64_t available) {
   PurgeEstimate out;
-  if (!overLimit(v, capacity, available)) return out;
-  for (const auto& f : purgeCandidates(index.files(), v.id)) {
+  for (const auto& f : volumeFullPlan(index.files(), v, capacity, available)) {
     ++out.files;
     out.bytes += f.size;
-    if (!overLimit(v, capacity, available + static_cast<uint64_t>(out.bytes))) break;
   }
   return out;
 }
@@ -114,6 +121,14 @@ int StorageManager::dropSnapshots(const std::string& camera_id, int64_t from_us,
 }
 
 void StorageManager::enforce(int64_t now_us) {
+  const bool fenced = fenced_ && fenced_();
+  auto spaceOf = [&](const fs::path& p) -> std::optional<std::pair<uint64_t, uint64_t>> {
+    if (space_) return space_(p);
+    std::error_code ec;
+    const auto sp = fs::space(p, ec);
+    if (ec || sp.capacity == 0) return std::nullopt;
+    return std::pair<uint64_t, uint64_t>{sp.capacity, sp.available};
+  };
   auto files = index_.files();
   locked_spans_.clear();
   for (const auto& f : files)
@@ -126,6 +141,26 @@ void StorageManager::enforce(int64_t now_us) {
   // (지워도 공간이 늘지 않아 그 볼륨의 행을 모두 지우고 DEK 를 파기하게 되므로 — 리뷰 n6). 보존 기간이 지난 행은 공간과 무관하므로
   // 파일이 없어도 지우고 DEK 계수를 줄인다(그날의 DEK 가 남지 않게 — 리뷰 M7). 파일마다 한 번 경보한다.
   std::vector<int64_t> missing;
+  std::set<int64_t> indexed;  // 색인된 file_id(파일 이름 <file_id:016x>.nvb)
+  for (const auto& f : files) indexed.insert(f.id);
+  const auto volumes = index_.volumes();
+  auto unindexedInDay = [&](const std::string& camera, const std::string& day) {
+    for (const auto& v : volumes) {
+      if (v.state == "offline" || v.state == "drained") continue;
+      std::error_code ec;
+      const auto dir = store::recFilePath(fromUtf8(v.path), camera, day, 0).parent_path();
+      for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->path().extension() != ".nvb") continue;
+        int64_t id = -1;
+        try {
+          id = static_cast<int64_t>(std::stoull(it->path().stem().string(), nullptr, 16));
+        } catch (const std::exception&) {
+        }
+        if (!indexed.count(id)) return true;  // 이름을 못 읽는 .nvb 도 남은 것으로 본다(파기 쪽으로 틀리지 않게)
+      }
+    }
+    return false;
+  };
   auto erase = [&](const store::FileRow& f, const char* reason, bool need_file) {
     std::error_code ex;
     if (!fs::exists(fromUtf8(f.path), ex)) {
@@ -140,7 +175,8 @@ void StorageManager::enforce(int64_t now_us) {
     auditRetention(audit_, "rec.delete", f.camera_id,
                    {{"camera", f.camera_id}, {"file_id", f.id}, {"start_us", f.start_us}, {"end_us", f.end_us},
                     {"reason", reason}});
-    if (--key_users[f.key_id] > 0) return true;
+    if (--key_users[f.key_id] > 0 || fenced) return true;  // 격리 중에는 파기를 미룬다 — 풀린 뒤 (나) 가 한다
+    if (unindexedInDay(f.camera_id, f.day)) return true;       // (가) 색인 밖 .nvb 가 남았다
     const auto why = std::string(reason) == "retention" ? store::ShredReason::Retention : store::ShredReason::VolumeFull;
     if (auto shredded = keys_.shred(store::DekScope::Rec, f.camera_id, f.day, "", why))
       auditRetention(audit_, "crypto.shred", f.camera_id,
@@ -154,7 +190,7 @@ void StorageManager::enforce(int64_t now_us) {
   // offline · drained 볼륨과 표식이 없거나 다른 볼륨 것인(마운트가 빠진 · 바뀐) 볼륨의 파일은 지우지 않는다 — 파일이 없어
   // 보여도 행 · DEK 를 남긴다(PRD R2.6). 쓰던 볼륨의 표식이 사라지면 offline 으로 두고 한 번 경보한다.
   std::set<int64_t> attached;
-  for (const auto& v : index_.volumes()) {
+  for (const auto& v : volumes) {
     if (v.state == "offline" || v.state == "drained") continue;
     if (volumeMarkerMatches(fromUtf8(v.path), v.id, node_)) {
       attached.insert(v.id);
@@ -176,14 +212,14 @@ void StorageManager::enforce(int64_t now_us) {
       it = retention.emplace(f.camera_id, c ? c->recording.retention_days : nvr::dto::RecordingSettings{}.retention_days)
                .first;
     }
-    if (attached.count(f.volume_id) && deletable(f) && it->second > 0 && f.end_us < now_us - it->second * kDayUs &&
-        erase(f, "retention", false))
+    if (!fenced && attached.count(f.volume_id) && deletable(f) && it->second > 0 &&
+        f.end_us < now_us - it->second * kDayUs && erase(f, "retention", false))
       continue;
     kept.push_back(f);
   }
 
   // ③ 이벤트 스냅샷 보존 — 녹화 파일이 없는 날(녹화 끔 · 이벤트만)의 스냅샷도 카메라 보존 기간으로 지운다.
-  for (const auto& cam : index_.events().cameras()) {
+  for (const auto& cam : fenced ? std::vector<std::string>{} : index_.events().cameras()) {
     auto it = retention.find(cam);
     if (it == retention.end()) {
       auto c = cams.get(cam);
@@ -194,13 +230,14 @@ void StorageManager::enforce(int64_t now_us) {
 
   // ② 볼륨 사용률 — 가장 오래된 파일부터 하나씩 지우며 다시 잰다. 파일이 없는 행은 건너뛴다. 상한을 넘었는데 지울 실제 파일이
   // 없으면(녹화가 곧 멈춘다) 그 상태에 들어갈 때 한 번 경보한다.
-  for (const auto& v : index_.volumes()) {
+  for (const auto& v : volumes) {
     if (!attached.count(v.id)) continue;
-    for (const auto& f : purgeCandidates(kept, v.id)) {
-      if (!overLimit(v)) break;
-      erase(f, "volume_full", true);
-    }
-    const bool stuck = overLimit(v);
+    const auto sp = spaceOf(fromUtf8(v.path));
+    if (!sp) continue;
+    uint64_t freed = 0;
+    for (const auto& f : volumeFullPlan(kept, v, sp->first, sp->second))
+      if (erase(f, "volume_full", true)) freed += static_cast<uint64_t>(f.size);
+    const bool stuck = overLimit(v, sp->first, sp->second + freed);
     if (!stuck) {
       stuck_volumes_.erase(v.id);
     } else if (stuck_volumes_.insert(v.id).second) {
@@ -217,6 +254,29 @@ void StorageManager::enforce(int64_t now_us) {
         index_.events().insert(ev);
       } catch (const std::exception& e) {
         nvr::log::json({{"level", "error"}, {"event", "storage.volume_full_report_failed"}, {"error", e.what()}});
+      }
+    }
+  }
+
+  // ④ DEK 파기 (나): 그날의 보존 기간이 지났으면 행 · 파일이 남아 있어도(offline 볼륨) 파기한다. 잠긴 행이 있는 날은 하지 않는다.
+  if (!fenced) {
+    std::set<int64_t> locked_keys;
+    for (const auto& f : index_.files())
+      if (f.locked) locked_keys.insert(f.key_id);
+    for (const auto& k : keys_.liveDeks(store::DekScope::Rec)) {
+      if (locked_keys.count(k.key_id)) continue;
+      auto it = retention.find(k.camera_id);
+      if (it == retention.end()) {
+        auto c = cams.get(k.camera_id);
+        it = retention.emplace(k.camera_id, c ? c->recording.retention_days : nvr::dto::RecordingSettings{}.retention_days)
+                 .first;
+      }
+      if (it->second <= 0 || nvr::dayStartUs(k.day) + kDayUs + it->second * kDayUs >= now_us) continue;
+      if (auto shredded = keys_.shred(store::DekScope::Rec, k.camera_id, k.day, "", store::ShredReason::Retention)) {
+        auditRetention(audit_, "crypto.shred", k.camera_id,
+                       {{"camera", k.camera_id}, {"day", k.day}, {"key_id", *shredded}, {"reason", "retention"}});
+        const int64_t day0 = nvr::dayStartUs(k.day);
+        dropSnapshots(k.camera_id, day0, day0 + kDayUs, "retention");
       }
     }
   }
