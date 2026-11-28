@@ -32,6 +32,10 @@ struct TlsConfig {
   // 핸드셰이크에서 피어 인증서를 거절할 때 부른다(핸드셰이크 스레드). 까닭: not_listed(allowed_node_ids 밖 — node_id 를 준다) ·
   // "cert_untrusted: <OpenSSL 사유>"(체인 · 기간 · 용도 — 상대의 주장이므로 node_id 를 주지 않는다).
   std::function<void(const std::string& reason, const std::optional<std::string>& node_id)> on_peer_rejected;
+  // 서버 mTLS: 있고 참을 돌려주는 동안(조인 토큰이 살아 있는 동안, Q51 · R22.13) 클라이언트 인증서 없는 핸드셰이크도 받는다.
+  // 연결마다(ClientHello 처리 때) 묻는다. 인증서를 낸 연결은 그래도 지금 검증 그대로. 받은 쪽은 sessionInfo 의 peer_node_id 가
+  // 없는 연결을 등록 경로 하나로만 보내야 한다(ApiServer::requirePeerCert). 비면 지금처럼 인증서 필수.
+  std::function<bool()> enroll_open;
 };
 
 // 세션마다의 협상 결과.
@@ -61,6 +65,10 @@ class TlsProvider {
 
   // 핸드셰이크를 마친 SSL* 의 협상 결과.
   static TlsSessionInfo sessionInfo(void* ssl);
+
+  // 받을 피어 node_id 를 실행 중에 더한다(합류 J2 — 첫 노드를 다시 시작하지 않으려고). 스레드 안전 · 다음 핸드셰이크부터 ·
+  // 이미 있으면 그대로. 목록이 비어 있던(CA 서명만 보던) 공급자는 이때부터 목록만 받는다. 다시 시작하면 설정 값(TlsConfig)이다.
+  void allowNodeId(const std::string& node_id);
 
  private:
   struct Impl;

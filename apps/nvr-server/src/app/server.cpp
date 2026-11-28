@@ -1,4 +1,7 @@
 #include "app/server.h"
+#include "app/setup_command.h"
+#include "app/upgrade_commands.h"
+#include "cluster/join_token.h"
 
 #include <kcrypto/kcrypto.h>
 
@@ -260,6 +263,8 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   // 1판이 KEK 로 직접 감싸 따로 두던 노드 키를 node_keys 로 옮기고 옛 파일 · 행을 지운다(PRD R1.5).
   migrateAuditKeyFile(*keystore, cfg.data_dir);
   migrateLegacyTicketKey(*db, *keystore, node_id);
+  // 설치판의 --upgrade-precheck 가 판 차이(N-1)를 본다 — 노드 로컬 값(복제 · oplog 없음, PRD R22.12)
+  db->localSet(kProductVersionKey, binaryProductVersion());
   ConfigSecretBox secrets(*keystore);
 
   auto index = nvr::store::RecIndex::open(cfg.data_dir / "recindex.db");
@@ -444,6 +449,8 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     tc.mtls = true;
     tc.allow_tls13 = cfg.tls.allow_tls13;
     tc.allowed_node_ids = cfg.cluster.peer_ids;
+    // 조인 토큰이 살아 있는 동안만 인증서 없는 등록 핸드셰이크를 받는다(R17.4 예외 · Q51 「가」)
+    tc.enroll_open = [&db] { return cluster::JoinTokenStore(*db).anyLive(); };
     tc.on_peer_rejected = [](const std::string& reason, const std::optional<std::string>& node) {
       const auto colon = reason.find(": ");  // "cert_untrusted: <사유>"
       cluster::PeerFaultLog::instance().fault("in", node.value_or("-"), reason.substr(0, colon),
@@ -451,6 +458,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     };
     peer_tls = {nvr::tls::TlsProvider::create(tc), tc.ca_pem};
     peer_api = std::make_unique<api::ApiServer>(auth, peer_tls.provider);
+    peer_api->requirePeerCert({"POST /api/v1/cluster/join"});  // 피어 문 한 곳(Q51) — 등록 경로 말고는 노드 인증서 필수
   }
   if (cfg.cluster.role == "witness") {
     std::function<void(const api::ApiServer&)> print;
@@ -510,6 +518,37 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   cc.witness = {cfg.cluster.witness_id, cfg.cluster.witness};
   cc.tls = peer_tls;
   cluster::ClusterService cluster(*db, api, peer_api.get(), cc);
+  // 7444 등록 처리기(R17.4 예외 · Q51 「가」) — 클러스터 CA 키가 있는 노드(첫 노드)가 합류 노드에 노드 인증서를 발급한다.
+  // 성공하면 그 노드를 실행 중에 받고(allowPeer — 다시 시작 없음) nvr-server.json 에 남긴 뒤 설정 MAC 을 다시 봉인한다.
+  // 하트비트 · 임대 대상은 설정 cluster.peers(설치 때 적은 주소)를 다시 시작할 때 읽는다.
+  std::unique_ptr<cluster::JoinTokenStore> join_store;
+  std::unique_ptr<KekTlsKeyWrap> join_wrap;
+  std::unique_ptr<nvr::tls::CertStore> join_certs;
+  if (peer_api) {
+    join_store = std::make_unique<cluster::JoinTokenStore>(*db);
+    join_wrap = std::make_unique<KekTlsKeyWrap>(*keystore, node_id, "node");
+    join_certs = std::make_unique<nvr::tls::CertStore>(nodeCertDir(cfg), *join_wrap);
+    cluster::JoinRouteDeps jd;
+    jd.store = join_store.get();
+    jd.certs = join_certs.get();
+    jd.cluster_info = [&cfg, node_id] {
+      json peers = json::array();
+      for (size_t i = 0; i < cfg.cluster.peers.size(); ++i)
+        peers.push_back({{"node_id", i < cfg.cluster.peer_ids.size() ? cfg.cluster.peer_ids[i] : ""}, {"url", cfg.cluster.peers[i]}});
+      return json{{"node_id", node_id},
+                  {"peers", peers},
+                  {"witness", {{"node_id", cfg.cluster.witness_id}, {"url", cfg.cluster.witness}}}};
+    };
+    jd.on_joined = [&](const std::string& id, const std::string& url, const std::string& role) {
+      cluster.allowPeer(id);
+      if (!cfg.config_file.empty() && cluster::rememberJoinedPeer(cfg.config_file, id, url, role))
+        config_mac.resealAll();
+      else
+        nvr::log::json({{"level", "error"}, {"event", "cluster.join_config_failed"}, {"node", id}});
+    };
+    jd.audit = [&audit](const auth::AuditEvent& e) { audit.write(e); };
+    cluster::registerJoinRoute(*peer_api, jd);
+  }
   rules_cluster = &cluster;  // Active 노드만 규칙을 실행한다
   // cluster 가 사라지기 전에 규칙 엔진을 멈추고 합류한다 — 작업 스레드가 사라진 cluster 를 보지 않게(리뷰 7a92 MINOR 1)
   struct RulesClusterGuard {
@@ -787,11 +826,16 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   };
   // users 를 쓰므로 active 일 때만 — Standby 가 따로 만들면 복제되는 admin 과 username 이 부딪친다.
   auto bootstrap = [&] {
-    if (cfg.bootstrap_admin_password.empty()) return;
+    // 설치판 --setup 이 넘긴 파일(<data>/admin-password.txt — 읽고 지운다 · 일회용 bootstrap-admin-password.txt — 읽기만) 또는
+    // 개발 판 설정의 bootstrap_admin_password(R22.13)
+    const std::string password =
+        cfg.bootstrap_admin_password.empty() ? takeBootstrapPassword(cfg.data_dir) : cfg.bootstrap_admin_password;
+    if (password.empty()) return;
     try {
       // 첫 시동(users 0행)이면 설치 때 받은 첫 관리 단말 IP 를 함께 넣는다(R8.7 · R22.13). 그 뒤에는 관리자가 고친
       // 목록을 되살리지 않게 다시 넣지 않는다.
       if (db::UserRepo(*db).empty()) {
+        applyFirstStartSettings(cfg, *db, index.get());  // --setup 의 대역 · 볼륨 할당(R22.13)
         for (const auto& ip : cfg.bootstrap.mgmt_ips)
           if (auto err = auth.addMgmtTerminal(ip, "설치"); !err.empty())
             nvr::log::json({{"level", "error"}, {"event", "server.bootstrap_mgmt_ip_failed"}, {"ip", ip}, {"error", err}});
@@ -800,7 +844,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
                           {"event", "server.bootstrap_mgmt_ip_missing"},
                           {"hint", "설정 bootstrap.mgmt_ips 에 첫 관리 단말 IP 를 둔다(로컬 복구: nvr-server admin mgmt-ip add <ip>)"}});
       }
-      auth.bootstrapAdmin(cfg.bootstrap.admin_username, cfg.bootstrap_admin_password);
+      auth.bootstrapAdmin(cfg.bootstrap.admin_username, password, cfg.bootstrap.admin_must_change);
     } catch (const std::exception& e) {
       nvr::log::json({{"level", "error"}, {"event", "server.bootstrap_admin_failed"}, {"error", e.what()}});
     }

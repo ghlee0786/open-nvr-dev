@@ -2,6 +2,7 @@
 #include "nvrtls/tls_provider.h"
 
 #include <algorithm>
+#include <mutex>
 #include <stdexcept>
 
 #include <asio/ssl/context.hpp>
@@ -37,8 +38,10 @@ struct TlsProvider::Impl {
   bool mtls = false;
   bool verify_peer = true;
   bool allow_tls13 = false;
+  mutable std::mutex allowed_mu;  // allowed_node_ids(핸드셰이크 스레드가 읽고 allowNodeId 가 더한다)
   std::vector<std::string> allowed_node_ids;
   std::function<void(const std::string&, const std::optional<std::string>&)> on_peer_rejected;
+  std::function<bool()> enroll_open;
   std::vector<X509Ptr> chain;  // [0] = 끝 인증서
   PkeyPtr key;
   std::vector<X509Ptr> cas;
@@ -53,14 +56,26 @@ struct TlsProvider::Impl {
       self->on_peer_rejected(std::string("cert_untrusted: ") + X509_verify_cert_error_string(X509_STORE_CTX_get_error(store)),
                              std::nullopt);
     if (ok != 1 || X509_STORE_CTX_get_error_depth(store) != 0) return ok;
-    if (!self || self->allowed_node_ids.empty()) return ok;
+    if (!self) return ok;
     const auto id = nodeIdOf(X509_STORE_CTX_get_current_cert(store));
-    if (id && std::find(self->allowed_node_ids.begin(), self->allowed_node_ids.end(), *id) !=
-                  self->allowed_node_ids.end())
-      return 1;
+    {
+      std::lock_guard lk(self->allowed_mu);
+      if (self->allowed_node_ids.empty()) return ok;
+      if (id && std::find(self->allowed_node_ids.begin(), self->allowed_node_ids.end(), *id) !=
+                    self->allowed_node_ids.end())
+        return 1;
+    }
     if (self->on_peer_rejected) self->on_peer_rejected("not_listed", id);
     X509_STORE_CTX_set_error(store, X509_V_ERR_APPLICATION_VERIFICATION);
     return 0;
+  }
+
+  // 서버가 CertificateRequest 를 보내기 전(ClientHello 처리 뒤) 연결마다 부른다 — 등록이 열려 있으면 이 연결만
+  // 인증서 없음을 받게 낮춘다(낸 인증서는 verify 가 그대로 본다). 닫혀 있으면 문맥의 PEER | FAIL_IF_NO_PEER_CERT 그대로.
+  static int enrollGate(SSL* ssl, void*) {
+    auto* self = static_cast<Impl*>(SSL_CTX_get_ex_data(SSL_get_SSL_CTX(ssl), providerIndex()));
+    if (self && self->enroll_open && self->enroll_open()) SSL_set_verify(ssl, SSL_VERIFY_PEER, &Impl::verify);
+    return 1;
   }
 
   bool configure(SSL_CTX* ctx, bool is_server) {
@@ -98,6 +113,7 @@ struct TlsProvider::Impl {
         for (const auto& c : cas) sk_X509_NAME_push(names, X509_NAME_dup(X509_get_subject_name(c.get())));
         SSL_CTX_set_client_CA_list(ctx, names);
         SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, &Impl::verify);
+        if (enroll_open) SSL_CTX_set_cert_cb(ctx, &Impl::enrollGate, nullptr);
       } else {
         SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, nullptr);
       }
@@ -119,6 +135,7 @@ std::shared_ptr<TlsProvider> TlsProvider::create(const TlsConfig& config) {
   impl->verify_peer = config.verify_peer;
   impl->allowed_node_ids = config.allowed_node_ids;
   impl->on_peer_rejected = config.on_peer_rejected;
+  impl->enroll_open = config.enroll_open;
   impl->chain = readCerts(config.cert_pem);
   impl->cas = readCerts(config.ca_pem);
   if (!config.key_pem.empty()) impl->key = readKey(config.key_pem.span());
@@ -148,6 +165,12 @@ asio::ssl::context& TlsProvider::asioServerContext() {
 }
 
 asio::ssl::context& TlsProvider::asioClientContext() { return *impl_->client; }
+
+void TlsProvider::allowNodeId(const std::string& node_id) {
+  std::lock_guard lk(impl_->allowed_mu);
+  auto& ids = impl_->allowed_node_ids;
+  if (std::find(ids.begin(), ids.end(), node_id) == ids.end()) ids.push_back(node_id);
+}
 
 TlsSessionInfo TlsProvider::sessionInfo(void* ssl) {
   auto* s = static_cast<SSL*>(ssl);

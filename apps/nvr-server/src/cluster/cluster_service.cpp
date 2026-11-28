@@ -21,6 +21,7 @@
 #include "nvrcore/log.h"
 #include "nvrcore/time.h"
 #include "nvrcore/uuid.h"
+#include "nvrtls/tls_provider.h"
 
 namespace nvr::server::cluster {
 
@@ -56,6 +57,20 @@ std::optional<json> getJson(const PeerTls& tls, const ClusterConfig::Endpoint& t
 std::optional<json> postJson(const PeerTls& tls, const ClusterConfig::Endpoint& to, const std::string& path,
                              const json& body, int connect_ms, int read_ms) {
   return parsed(peerRequest(tls, to.url, to.node_id, "POST", path, body.dump(), connect_ms, read_ms));
+}
+
+}  // namespace
+
+namespace {
+
+// 설치판의 --upgrade-precheck 가 읽는 마지막 상태(PRD R22.12) — 노드 로컬 표 cluster_state(복제 · oplog 없음). 쓰지 못해도
+// 상태 전이는 그대로 간다.
+void recordLastState(db::Database& db, State s, int64_t epoch) {
+  try {
+    db.localSet("cluster.last_state", nlohmann::json{{"state", stateName(s)}, {"epoch", epoch}, {"ts_us", nvr::nowUs()}}.dump());
+  } catch (const std::exception& e) {
+    nvr::log::json({{"level", "warn"}, {"event", "cluster.last_state_failed"}, {"error", e.what()}});
+  }
 }
 
 }  // namespace
@@ -132,7 +147,17 @@ bool ClusterService::holdsLease() const {
 std::vector<std::string> ClusterService::peerIds() const {
   std::vector<std::string> ids;
   for (const auto& p : cfg_.peers) ids.push_back(p.node_id);
+  std::lock_guard lk(allowed_mu_);
+  for (const auto& id : allowed_extra_)
+    if (std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
   return ids;
+}
+
+void ClusterService::allowPeer(const std::string& node_id) {
+  if (cfg_.tls.provider) cfg_.tls.provider->allowNodeId(node_id);
+  std::lock_guard lk(allowed_mu_);
+  if (std::find(allowed_extra_.begin(), allowed_extra_.end(), node_id) == allowed_extra_.end())
+    allowed_extra_.push_back(node_id);
 }
 
 int ClusterService::peerCameraSessions(const std::string& camera_id, int64_t max_age_us) const {
@@ -233,10 +258,10 @@ json ClusterService::heartbeatJson() {
 
 void ClusterService::registerRoutes(api::ApiServer* peer_api) {
   // 노드 간 경로 — 7444 에만 둔다. 핸드셰이크가 클러스터 CA · 피어 목록을 이미 봤지만 처리 앞에서 한 번 더 본다.
-  const auto ids = peerIds();
-  auto peer = [ids](std::function<void(const Request&, Response&, const std::string&)> h) {
-    return [ids, h = std::move(h)](const Request& req, Response& res) {
-      if (auto from = requirePeer(req, res, ids)) h(req, res, *from);
+  // 받을 노드는 요청마다 본다 — 합류(allowPeer)로 늘린 노드도 다시 시작 없이 받는다.
+  auto peer = [this](std::function<void(const Request&, Response&, const std::string&)> h) {
+    return [this, h = std::move(h)](const Request& req, Response& res) {
+      if (auto from = requirePeer(req, res, peerIds())) h(req, res, *from);
     };
   };
   peer_api->publicRoute("GET", "/api/v1/cluster/heartbeat", peer([this](const Request&, Response& res, const std::string&) {
@@ -1042,6 +1067,7 @@ void ClusterService::start() {
     std::lock_guard lk(run_mu_);
     stopping_ = false;
   }
+  recordLastState(db_, state_, epoch_);  // 시작은 언제나 standby(단일은 active) — 옛 실행의 기록을 덮는다
   if (!prune_thread_.joinable()) prune_thread_ = std::thread([this] { runPrune(); });
   if (single_) return;  // 임대 · 하트비트가 없다
   {
@@ -1628,6 +1654,7 @@ bool ClusterService::setState(State to, int64_t epoch, const std::string& reason
                   {"reason", reason}});
   if (to == State::Fenced) audit("cluster.fenced", "ok", reason, {{"epoch", e}});
   if (on_state_change) on_state_change(to);
+  recordLastState(db_, to, e);
   // SSE cluster — 분할 뇌로 격리되면 conflict, 그 밖의 격리는 fenced, 수동 전환은 switchover, 새 판 대기는 syncing(reason),
   // 나머지는 Active 노드가 바뀌었을 때만 failover(H2-B1 — Standby ↔ Candidate 오감 · 같은 노드 재획득 · 첫 시동은 아님)
   std::string event = reason == "split_brain"    ? "conflict"
