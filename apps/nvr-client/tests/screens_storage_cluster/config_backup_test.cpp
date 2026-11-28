@@ -326,3 +326,43 @@ TEST_F(ConfigBackupTest, RestoreRejectsOversizedFile) {
   child<QLineEdit>(&p, "CB-restore-current")->setText(QStringLiteral("Admin#Pass12"));
   EXPECT_FALSE(child<QPushButton>(&p, "CB-restore-preview")->isEnabled());  // 파일이 없다
 }
+
+// 서버 복원 diff 는 이름이 바뀐 계정의 username 을 [옛 이름, 새 이름] 배열로 싣는다(routes_config_backup.cpp — roles · enabled 도
+// [이전, 이후]). 미리 보기 · 비밀번호 초기화 목록에서 그 계정이 빠지지 않고 「옛 → 새」 로 보인다(U-054 K5 R4).
+TEST_F(ConfigBackupTest, RestorePreviewShowsRenamedAccount) {
+  QTemporaryDir dir;
+  const QString file = dir.filePath(QStringLiteral("nvr-config-B.ncb"));
+  {
+    QFile f(file);
+    ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+    f.write(QByteArray("NCB-RESTORE-BYTES"));
+  }
+  http.route("POST", QStringLiteral("/api/v1/system/config-restore"), [&](const FakeHttpServer::Request&) {
+    return Response::json(
+        200, {{"ok", true},
+              {"dry_run", true},
+              {"mode", "merge"},
+              {"changes",
+               {{"users", json::array({{{"id", "u3"}, {"username", {"kim.op", "kim.ops"}}, {"change", "updated"}, {"password", true}},
+                                       {{"id", "u4"}, {"username", "park.op"}, {"change", "updated"}, {"enabled", {true, false}}}})},
+                {"roles", json::array()}}},
+              {"password_reset", json::array({"u3"})},
+              {"config_local_kept", json::array()}});
+  });
+  ConfigBackupPage::Deps d = deps();
+  d.open_path = [&] { return file; };
+  d.confirm = [](const QString&) { return true; };
+  ConfigBackupPage p(std::move(d));
+  child<QPushButton>(&p, "CB-restore-file")->click();
+  child<QLineEdit>(&p, "CB-restore-password")->setText(QStringLiteral("Backup#Pass12"));
+  child<QLineEdit>(&p, "CB-restore-current")->setText(QStringLiteral("Admin#Pass12"));
+  auto* mode = child<QComboBox>(&p, "CB-restore-mode");
+  mode->setCurrentIndex(mode->findData(QStringLiteral("merge")));
+  ASSERT_TRUE(child<QPushButton>(&p, "CB-restore-preview")->isEnabled());
+  child<QPushButton>(&p, "CB-restore-preview")->click();
+  auto* summary = child<QLabel>(&p, "CB-restore-summary");
+  ASSERT_TRUE(waitFor([&] { return summary->text().contains(QStringLiteral("park.op")); })) << summary->text().toStdString();
+  EXPECT_TRUE(summary->text().contains(QStringLiteral("계정 2개 — kim.op → kim.ops(")) << summary->text().toStdString();
+  // 비밀번호 초기화 줄도 id(u3)가 아니라 새 이름
+  EXPECT_TRUE(summary->text().contains(QStringLiteral("— kim.ops(세션이 끊깁니다)"))) << summary->text().toStdString();
+}

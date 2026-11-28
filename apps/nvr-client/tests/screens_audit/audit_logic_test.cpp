@@ -273,3 +273,29 @@ TEST(AuditLogic, HashAndNumbers) {
   EXPECT_EQ(actionLabel(QStringLiteral("x.unknown")), QStringLiteral("x.unknown"));
   EXPECT_EQ(resultLabel(QStringLiteral("ok")), QStringLiteral("✓ 성공"));
 }
+
+// 서버가 실제로 쓰는 detail(U-054 K5 R1): audio.policy 는 {before:{site_type, audio_policy, audio_basis}, after:{…}}
+// (ingest/audio_policy.cpp cameraSecurityAudits), policy.change 는 target = 정책 키 · {before, after}(routes_security.cpp).
+TEST(AuditLogic, LogTextsFromServerDetail) {
+  AuditRow r;
+  r.action = QStringLiteral("audio.policy");
+  r.result = QStringLiteral("ok");
+  r.detail = json::parse(R"({"before":{"site_type":"non_public","audio_policy":"live_and_record","audio_basis":null},
+                             "after":{"site_type":"public","audio_policy":"disabled","audio_basis":null}})");
+  EXPECT_EQ(logActionText(r), QStringLiteral("오디오 녹음 잠금"));
+  r.detail = json::parse(R"({"before":{"site_type":"non_public","audio_policy":"disabled","audio_basis":null},
+                             "after":{"site_type":"non_public","audio_policy":"live_only","audio_basis":{"reason":"민원 대응"}}})");
+  EXPECT_EQ(logActionText(r), QStringLiteral("오디오 녹음 잠금 해제"));
+  r.result = QStringLiteral("denied");
+  EXPECT_EQ(logActionText(r), QStringLiteral("오디오 녹음 잠금 해제 시도"));
+
+  r = AuditRow{};
+  r.action = QStringLiteral("policy.change");
+  r.result = QStringLiteral("ok");
+  r.target = QStringLiteral("work_idle_s");
+  r.detail = {{"before", 900}, {"after", 600}};
+  EXPECT_EQ(logActionText(r), QStringLiteral("보안 정책 변경 · work_idle_s 900→600"));
+  r.target = QStringLiteral("lock_mode");
+  r.detail = {{"before", "screen"}, {"after", "input"}};
+  EXPECT_EQ(logActionText(r), QStringLiteral("보안 정책 변경 · lock_mode screen→input"));
+}

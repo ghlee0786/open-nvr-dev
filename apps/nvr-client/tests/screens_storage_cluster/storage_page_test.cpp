@@ -89,6 +89,7 @@ class StoragePageTest : public ::testing::Test {
     http_.route("GET", "/api/v1/system/crypto", [this](const auto&) {
       json tests = json::array();
       for (int i = 0; i < 15; ++i) tests.push_back({{"name", "kat" + std::to_string(i)}, {"ok", true}});
+      if (selftest_pending_) tests.back()["ok"] = nullptr;  // 서버: 아직 안 한 항목은 ok null(routes_crypto.cpp selftestItems)
       return Response::json(200, {{"state", ss(crypto_state_)},
                                   {"module", {{"name", "kcrypto"}, {"version", "1.0.0"}}},
                                   {"suite", "ARIA-256-GCM"},
@@ -167,6 +168,7 @@ class StoragePageTest : public ::testing::Test {
       shred_status_ = 200, cluster_status_ = 200, remove_status_ = 202;
   bool peer_up_ = true, kek_match_ = false;
   QString crypto_state_ = QStringLiteral("APPROVED");
+  bool selftest_pending_ = false;
 };
 
 }  // namespace
@@ -786,4 +788,15 @@ TEST_F(StoragePageTest, ServerSwitchingLocksChanges) {
   ASSERT_TRUE(test::finishSwitching(http_, session));
   ASSERT_TRUE(waitUntil([&] { return !find<QWidget>(p.get(), QStringLiteral("S13-switching"))->isVisible(); }, kWait));
   ASSERT_TRUE(waitUntil([&] { return find<QPushButton>(p.get(), QStringLiteral("S13-01-add"))->isEnabled(); }, kWait));
+}
+
+// 서버 자가시험 항목의 ok 는 통과 true · 실패 false · 아직 안 함 null(routes_crypto.cpp). null 이 섞여도 화면이 깨지지 않고 통과한
+// 항목만 센다(U-054 K5 R9 — value("ok", false) 는 null 에 type_error 를 던진다).
+TEST_F(StoragePageTest, SelftestItemNotRunYetCountsAsNotPassed) {
+  selftest_pending_ = true;
+  crypto_state_ = QStringLiteral("ERROR");
+  auto p = page();
+  ASSERT_TRUE(waitUntil([&] { return ready(p.get(), "S13-04-state-box"); }, kWait));
+  EXPECT_TRUE(text(p.get(), QStringLiteral("S13-04-selftest")).startsWith(QStringLiteral("✕ 실패 14/15 · ")))
+      << text(p.get(), QStringLiteral("S13-04-selftest")).toStdString();
 }
