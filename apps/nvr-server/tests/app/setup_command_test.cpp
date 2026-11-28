@@ -305,6 +305,8 @@ TEST(SetupJoin, ProbeAddressDefaultsToTheTokenPort) {
 TEST_F(Setup, HaFirstResultCarriesTheRestartNotice) {
   values_["InstallType"] = "ha-first";
   values_["NodeName"] = "nvr-a";
+  values_["Priority"] = "100";  // 이중화 첫 노드는 우선순위 · auto_failback 이 필수(검사)
+  values_["AutoFailback"] = "0";
   json r;
   ASSERT_EQ(run(&r), 0) << r.dump(2);
   ASSERT_TRUE(r.contains("notices")) << r.dump(2);
