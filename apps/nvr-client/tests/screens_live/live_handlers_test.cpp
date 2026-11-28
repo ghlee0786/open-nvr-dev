@@ -5,7 +5,8 @@
 #include <memory>
 
 #include <QAction>
-#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QDir>
 #include <QFileInfo>
 #include <QDateTime>
 #include <QDockWidget>
@@ -611,7 +612,9 @@ TEST_F(LiveHandlers, PtzShowsControllerAndLocks) {
 // I = 30초 전부터 재생(PLAYBACK 없으면 「재생 권한 필요」 · 재생 0회) · S = 스냅샷(EXPORT — 저장 전 POST /snapshots/save, 없으면 저장
 // 0회) · A = 이 판 범위 밖 안내 · Z = 디지털 줌 1 → 2 → 4 → 1.
 TEST_F(LiveHandlers, LiveKeysReplaySnapshotAudioZoom) {
-  QStandardPaths::setTestModeEnabled(true);  // 스냅샷은 그림 폴더/NVR — 시험 폴더로
+  QTemporaryDir shots;  // 사용자 그림 폴더(Pictures/NVR)에 남기지 않는다(총괄 · t183 MINOR ④)
+  ASSERT_TRUE(shots.isValid());
+  screen->setSnapshotDir(shots.path());
   QList<QVariantMap> opened;
   host.registerIntent(QStringLiteral("playback.open"), [&](const QVariantMap& args) { opened << args; });
   server.route("POST", "/api/v1/snapshots/save",
@@ -639,6 +642,7 @@ TEST_F(LiveHandlers, LiveKeysReplaySnapshotAudioZoom) {
   EXPECT_EQ(saves[0].json()["camera"], "cam1");
   EXPECT_EQ(saves[0].json()["source"], "live");
   EXPECT_TRUE(QFileInfo::exists(screen->lastSnapshot())) << screen->lastSnapshot().toStdString();
+  EXPECT_TRUE(screen->lastSnapshot().startsWith(shots.path())) << screen->lastSnapshot().toStdString();
 
   trigger("live.zoom");
   EXPECT_EQ(grid->tileAt(0, 0)->zoom(), 2);
@@ -661,6 +665,21 @@ TEST_F(LiveHandlers, LiveKeysReplaySnapshotAudioZoom) {
   trigger("live.replay");
   EXPECT_EQ(opened.size(), 1);
   EXPECT_EQ(notice(), QStringLiteral("카메라 타일을 먼저 고릅니다"));
+}
+
+// 서버에 POST /snapshots/save 가 없으면(404) 라이브 S 도 재생처럼 「서버 준비 중」 안내 — 늘 실패 안내가 아니다(총괄 · t183 MINOR ①).
+TEST_F(LiveHandlers, LiveSnapshotWithoutServerSaysServerPending) {
+  QTemporaryDir shots;
+  ASSERT_TRUE(shots.isValid());
+  screen->setSnapshotDir(shots.path());
+  page->activeGrid()->selectCell(0, 0);  // cam1
+  registry.action(QStringLiteral("live.snapshot"))->trigger();
+  const auto notice = [&] { return label(&window, QStringLiteral("statusNotice"))->text(); };
+  ASSERT_TRUE(test::waitFor([&] { return server.requests("POST", QStringLiteral("/api/v1/snapshots/save")).size() == 1; }));
+  ASSERT_TRUE(test::waitFor([&] { return !notice().isEmpty(); }));
+  EXPECT_EQ(notice(), QStringLiteral("스냅샷 — 서버 준비 중 (POST /api/v1/snapshots/save)"));
+  EXPECT_TRUE(screen->lastSnapshot().isEmpty());
+  EXPECT_TRUE(QDir(shots.path()).isEmpty());
 }
 
 TEST_F(LiveHandlers, StatusBarStorageWarningAndPeer) {
