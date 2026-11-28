@@ -2130,8 +2130,9 @@ TEST_F(ClusterTest, ResumeSurvivesFailoverAndFailback) {
   ASSERT_TRUE(waitFor([&] {
     return !a_.db->query("SELECT 1 AS x FROM sessions WHERE token_hash=?", {auth::AuthService::tokenHash(r.token)}).empty();
   }));
-  std::string err;
-  ASSERT_TRUE(b_.cluster->switchover(&err)) << err;
+  // 재개한 세션 토큰으로 전환을 부른다(single_session 이라 새 로그인은 session_exists)
+  auto sw = call(b_.port, "POST", "/api/v1/cluster/switchover", {{"Authorization", "Bearer " + r.token}});
+  ASSERT_EQ(sw.status, 200) << sw.body.dump();
   ASSERT_TRUE(waitFor([&] { return a_.active(); }));
   auto r2 = a_.auth->resume(r.token, r.resume_secret, "127.0.0.1");
   ASSERT_TRUE(r2) << r2.error;
