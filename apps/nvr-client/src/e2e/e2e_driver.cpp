@@ -220,6 +220,16 @@ void E2eDriver::execute(const Command& c, Reply reply) {
       QWidget* w = findWidget(c.objectName);
       if (!w) return reply(errorLine(c.id, notFound(c.objectName)));
       result = widgetState(w);
+      // "cell": [행, 열] — 항목 보기의 그 칸 DisplayRole 글(표 · 목록 칸의 글을 시나리오가 잴 수 있게)
+      if (const QJsonArray cell = c.args.value(QLatin1StringView("cell")).toArray(); !cell.isEmpty()) {
+        auto* view = qobject_cast<QAbstractItemView*>(w);
+        const QModelIndex i = view && view->model() ? view->model()->index(cell.at(0).toInt(), cell.size() > 1 ? cell.at(1).toInt() : 0)
+                                                    : QModelIndex();
+        if (!i.isValid())
+          return reply(errorLine(c.id, view ? QStringLiteral("state: 칸이 없다 %1").arg(c.objectName)
+                                            : QStringLiteral("state: 항목 보기가 아니다 %1").arg(c.objectName)));
+        result.insert(QStringLiteral("cellText"), i.data(Qt::DisplayRole).toString());
+      }
       break;
     }
     case Op::Click:

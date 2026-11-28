@@ -18,6 +18,7 @@
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QShortcut>
+#include <QTableWidget>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -424,6 +425,27 @@ TEST_F(DriverTest, GrabRedactsWidgetsWhoseTextHasWords) {
   EXPECT_EQ(img2.pixelColor(qRound(pc.x() * dpr), qRound(pc.y() * dpr)), QColor(Qt::black));
   const QPoint sc = secret->mapTo(&main, secret->rect().center());
   EXPECT_NE(img2.pixelColor(qRound(sc.x() * dpr), qRound(sc.y() * dpr)), QColor(Qt::black));  // 낱말을 안 줬으니 그대로
+}
+
+// state + "cell": [행, 열] — 항목 보기(QAbstractItemView)의 그 칸 DisplayRole 글을 cellText 로(t17s 요청 · t183 MINOR)
+TEST_F(DriverTest, StateReadsItemViewCellText) {
+  QTableWidget table(2, 2);
+  table.setObjectName(QStringLiteral("S99-20"));
+  table.setItem(0, 0, new QTableWidgetItem(QStringLiteral("HQ Lobby")));
+  table.setItem(1, 1, new QTableWidgetItem(QStringLiteral("녹화 중")));
+  table.show();
+  ASSERT_TRUE(test::waitFor([&] { return table.isVisible(); }));
+
+  QJsonObject r = run(R"({"cmd":"state","objectName":"S99-20","cell":[1,1]})");
+  ASSERT_TRUE(r.value(QLatin1StringView("ok")).toBool()) << r.value(QLatin1StringView("error")).toString().toStdString();
+  EXPECT_EQ(r.value(QLatin1StringView("cellText")).toString(), QStringLiteral("녹화 중"));
+  r = run(R"({"cmd":"state","objectName":"S99-20","cell":[0,0]})");
+  EXPECT_EQ(r.value(QLatin1StringView("cellText")).toString(), QStringLiteral("HQ Lobby"));
+  // 모델 밖 칸 · 항목 보기가 아닌 위젯은 실패(조용히 빈 글로 통과하지 않게)
+  EXPECT_FALSE(run(R"({"cmd":"state","objectName":"S99-20","cell":[5,0]})").value(QLatin1StringView("ok")).toBool());
+  EXPECT_FALSE(run(R"({"cmd":"state","objectName":"S99-02","cell":[0,0]})").value(QLatin1StringView("ok")).toBool());
+  // cell 이 없으면 예전 그대로(cellText 없음)
+  EXPECT_FALSE(run(R"({"cmd":"state","objectName":"S99-20"})").contains(QLatin1StringView("cellText")));
 }
 
 TEST_F(DriverTest, DragPressesOnSourceAndReleasesOnTarget) {
