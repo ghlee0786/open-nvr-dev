@@ -31,6 +31,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -NoBuild -Fo
 - 서버 · 카메라: `.dev/run-demo.ps1 -BuildDir build/e2e -NoClient` — 슬롯을 물려받아 REST B+0 · Media B+1 · peer B+2 · onvif-sim B+10~ (카메라 k 는 B+20+k)로 띄운다(`-ApiPort` · `-MediaPort` · `-DriverPort` 를 주면 덮어쓴다). 서버의 카메라 검색은 멀티캐스트 없이 이 슬롯의 onvif-sim 검색 포트(B+15)로만 하므로 다른 실행의 카메라가 섞이지 않는다. 데이터는 `data/demo/slot-NN`.
 - 서버가 TLS 판(서버 보안 2차 — REST https · Media tls)이면 개발 판 서버가 첫 실행 때 `data/demo/slot-NN/tls/active.pem` 에 자체 서명 인증서를 만든다. 데모 스크립트는 그 인증서의 지문으로만 자기 REST 호출을 믿고, SHA-256 지문을 `data/demo/slot-NN/run.json` 의 `fingerprint` 에 남겨 클라이언트에 `--fingerprint` 로 준다. 평문 판은 http 로 돈다.
 - 클라이언트: 시나리오마다 새로 띄운다 — `nvr-client --server <REST 주소> --e2e-port <B+3> --settings-dir data/e2e/slot-NN/client-<시나리오>`(사용자 · 비밀번호는 주지 않으므로 로그인 대화 상자부터 시작한다). 설정 폴더는 시나리오마다 비우고 시작한다(`NVR_CLIENT_DATA_DIR` 도 같은 값).
+- 시나리오마다 새 데이터 폴더 · 새 서버: 실행기는 시나리오마다 `.dev/run-demo.ps1 -Reset`(두 노드 시나리오는 `-Cluster -Reset`)으로 띄우고 끝나면 내린다 — 앞 시나리오가 남긴 상태(닫은 탭 · 쌓인 이벤트 · 장애 조치로 죽인 노드)가 다음 시나리오로 번지지 않는다(시나리오마다 서버 · 카메라 등록 시간이 더 든다).
 - 결과(실행 폴더 `data/e2e/slot-NN/`): 시나리오마다 통과/실패 · 걸린 시간 · 진행한 단계 · 실패 이유를 표로 보이고 `results.json` 에 남긴다. 하나라도 실패하면 종료 코드 1. 산출물은 `<시나리오>/`, 실패한 순간의 창은 `<시나리오>/failure.png`, 비교 이미지는 `compare/`.
 - 드라이버 입력은 위젯에 직접 보내는 Qt 이벤트라 OS 마우스 · 키보드 · 포커스를 쓰지 않는다 — 다른 창에 가려지거나 E2E 가 여럿 함께 돌아도 된다. 창 단축키(QShortcut · QAction — Qt 의 활성 창을 본다)를 쓰는 시나리오만 `"needs_focus": true` 로 표시하고, 그 시나리오는 PC 전체 데스크톱 잠금(`%LOCALAPPDATA%\nvr-dev\desktop.lock`, `Enter-NvrDesktopLock`) 안에서 하나씩 돈다(잠금을 기다리는 동안 `needs_focus — 데스크톱 잠금을 기다린다`). 그 시나리오가 도는 동안은 마우스 · 키보드를 건드리지 않는다.
 
@@ -66,6 +67,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -NoBuild -Fo
 | `steps[].overlay` | 그 단계부터 화면 위쪽 가운데에 띄울 안내 글(`scripts/e2e/overlay.ps1` — 늘 위 · 클릭 통과 · 포커스를 빼앗지 않음, 드라이버로 보내지 않는다). 시나리오가 끝나면 닫는다. `grab` 은 위젯을 그리므로 안내 창은 찍히지 않는다. |
 | `compare[]` | 모든 단계가 통과하면 `scripts/e2e-compare.ps1 -Board <board> -Client data/e2e/slot-NN/<이름>/<image>` 로 `data/e2e/slot-NN/compare/<이름>-<board>.png` 를 만든다. |
 | `client_args` | 클라이언트에 더 줄 인자(선택). |
+| `skip` | 돌리지 않을 사유(예: 「범위 밖 — U-044 ③」) — 있으면 그 시나리오는 사유와 함께 「건너뜀」(종료 코드에 안 셈 · 증빙 result.json exit_code 3). |
 | `needs_focus` | `true` 면 진짜 OS 포커스 · 활성 창이 있어야 하는 시나리오(창 단축키) — 데스크톱 잠금 안에서 하나씩 돈다(선택, 기본 `false`). |
 | `requires` | `{"nodes": 2, "witness": true}` 이면 두 노드 + 증인에서 돈다 — 한 노드 시나리오가 끝난 뒤 `.dev/run-demo.ps1 -Cluster` 로 다시 띄운다(A = REST B+0 · Active 우선, B = B+4 · peer B+6, 증인 peer B+7, 시험 PKI 로 두 노드가 같은 REST 인증서). 이 PC 에 갖춰지지 않았을 때(run-demo -Cluster 종료 코드 3 — TLS 판 · python cryptography 없음)만 **건너뜀**이고, 증인 · B 가 끝남 · A 가 Active 가 되지 않음 · 인증서 넣기 실패는 실패. 클라이언트는 `--server` A 로 시작한다(B 는 로그인 응답의 `cluster.nodes`). 치환 `${node_a_api}` · `${node_b_api}`. |
 | `steps[].cluster` | 실행기가 하는 노드 단계(드라이버로 보내지 않는다): `kill-active`(지금 Active 강제 종료 · 시각 `kill-active`) · `kill` + `node: "a"\|"b"`(시각 `<node>/kill`) · `start` + `node`(같은 설정 · 데이터 폴더 · 포트로 되살림, 시각 `<node>/start`) · `wait-active` + `node` + `timeout_ms`(로그 `cluster.state` 가 active 가 될 때까지 — 그 노드가 `cluster.promote_blocked` 를 남기면 실패) · `switchover`(Active 에서 `POST /cluster/switchover`). |

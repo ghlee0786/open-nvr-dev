@@ -555,50 +555,79 @@ for ($k = 1; $k -le $simCams.Count; $k++) {
   $slotVars["sim_camera_port_$k"] = if ($simCams[$k - 1].PSObject.Properties["port"]) { $base + [int]$simCams[$k - 1].port } else { Get-NvrPort -Base $base -Name camera -Camera $k }
 }
 
-function Invoke-Scenarios($files) {
+function Skip-All($files, [string]$why, [string]$verdict) {
+  return @($files | ForEach-Object { [pscustomobject][ordered]@{ 시나리오 = [IO.Path]::GetFileNameWithoutExtension($_.Name); 결과 = $verdict; "시간(초)" = 0; 단계 = "0/?"; 이유 = $why; 측정 = "" } })
+}
+# 시나리오의 "skip": "<사유>" — 범위 밖 · 서버 미구현처럼 돌리지 않을 것을 사유와 함께 「건너뜀」 으로(종료 코드에 안 셈)
+function Get-SkipReason($file) {
+  $p = ([IO.File]::ReadAllText($file.FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json).PSObject.Properties["skip"]
+  return $(if ($p -and $p.Value) { "$($p.Value)" } else { $null })
+}
+
+# 시나리오마다 새 데이터 폴더 · 새 서버(-Reset)로 띄우고 끝나면 내린다 — 앞 시나리오가 남긴 상태(닫힌 탭 · 쌓인 이벤트 ·
+# 죽인 노드)가 다음 시나리오로 번지지 않게. 두 노드 시나리오도 같다(장애 조치로 죽인 노드는 다음 시나리오 전에 새로 뜬다).
+$script:up = $null
+$script:upExtra = @()
+function Invoke-Scenarios($files, [string[]]$extra, [string]$kind) {
   $out = @()
+  $baseArgs = @($demoArgs | Where-Object { $_ -ne "-Reset" })
   foreach ($f in $files) {
-    Say "3/4 시나리오 $($f.Name)"
+    $skipWhy = Get-SkipReason $f
+    if ($skipWhy) {
+      Warn "3/4 시나리오 $($f.Name) — 건너뜀: $skipWhy"
+      $out += Skip-All @($f) $skipWhy "건너뜀"
+      if ($evRoot) {
+        $ev = Join-Path $evRoot ([IO.Path]::GetFileNameWithoutExtension($f.Name))
+        New-Item -ItemType Directory -Force $ev | Out-Null
+        Copy-Item -LiteralPath $f.FullName (Join-Path $ev "scenario.json")
+        [ordered]@{ scenario = [IO.Path]::GetFileNameWithoutExtension($f.Name); result = "건너뜀"; exit_code = 3; reason = $skipWhy } |
+          ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $ev "result.json")
+      }
+      continue
+    }
+    Say "3/4 시나리오 $($f.Name) — 새 데이터 폴더 · 새 서버"
+    $script:demoArgs = $baseArgs + @("-Reset")
+    $run = Start-DemoServer $extra $kind
+    $script:demoArgs = $baseArgs
+    if (-not $run) {
+      if ($kind -eq "demo-cluster") {
+        # 종료 코드 3 = 이 PC 에 갖춰지지 않음(건너뜀), 그 밖 = 두 노드 + 증인 기동 실패(실패)
+        $why = "두 노드 + 증인을 띄우지 못했다(.dev/run-demo.ps1 -Cluster 종료 코드 $demoCode — data/demo-cluster/slot-NN*/logs)"
+        $out += Skip-All @($f) $why $(if ($demoCode -eq 3) { "건너뜀" } else { "실패" })
+      } else {
+        $out += Skip-All @($f) "데모 서버를 띄우지 못했다(.dev/run-demo.ps1 종료 코드 $demoCode — data/demo/slot-NN/logs)" "실패"
+      }
+      continue
+    }
+    $script:up = $run
+    $script:upExtra = $extra
+    if ($kind -eq "demo-cluster") {
+      $script:clusterRun = $run
+      $slotVars["node_a_api"] = $run.api_base
+      $slotVars["node_b_api"] = $run.b_api_base
+    }
     $r = Invoke-Scenario $f
     if ($r.결과 -eq "통과") { Say "  통과($($r.'시간(초)')초)$(if ($r.측정) { ' · ' + $r.측정 })" }
     elseif ($r.결과 -eq "건너뜀") { Warn "  건너뜀: $($r.이유)" }
     else { Warn "  실패: $($r.이유)" }
     $out += $r
+    $last = [object]::ReferenceEquals($f, $files[-1]) -and $kind -eq $script:lastKind
+    if (-not ($Keep -and $last)) { Invoke-Demo (@("-Stop") + $extra) | Out-Null; $script:up = $null }
   }
   return $out
-}
-function Skip-All($files, [string]$why, [string]$verdict) {
-  return @($files | ForEach-Object { [pscustomobject][ordered]@{ 시나리오 = [IO.Path]::GetFileNameWithoutExtension($_.Name); 결과 = $verdict; "시간(초)" = 0; 단계 = "0/?"; 이유 = $why; 측정 = "" } })
 }
 
 # ---------------------------------------------------------------- 3. 시나리오
 $results = @()
-$up = $null
+$script:lastKind = $(if ($clusterFiles.Count -gt 0) { "demo-cluster" } else { "demo" })
 try {
-  if ($singleFiles.Count -gt 0) {
-    $up = Start-DemoServer @() "demo"
-    if (-not $up) { throw "데모 서버를 띄우지 못했다" }
-    $results += Invoke-Scenarios $singleFiles
-  }
-  if ($clusterFiles.Count -gt 0) {
-    if ($up) { Say "  한 노드 데모를 내린다(두 노드 + 증인으로 다시 띄운다)"; Invoke-Demo @("-Stop") | Out-Null; $up = $null }
-    $clusterRun = Start-DemoServer @("-Cluster") "demo-cluster"
-    if (-not $clusterRun) {
-      # 종료 코드 3 = 이 PC 에 갖춰지지 않음(건너뜀), 그 밖 = 두 노드 + 증인 기동 실패(실패)
-      $why = "두 노드 + 증인을 띄우지 못했다(.dev/run-demo.ps1 -Cluster 종료 코드 $demoCode — data/demo-cluster/slot-NN*/logs)"
-      $results += Skip-All $clusterFiles $why $(if ($demoCode -eq 3) { "건너뜀" } else { "실패" })
-    } else {
-      $up = $clusterRun
-      $slotVars["node_a_api"] = $clusterRun.api_base
-      $slotVars["node_b_api"] = $clusterRun.b_api_base
-      $results += Invoke-Scenarios $clusterFiles
-    }
-  }
+  if ($singleFiles.Count -gt 0) { $results += Invoke-Scenarios $singleFiles @() "demo" }
+  if ($clusterFiles.Count -gt 0) { $results += Invoke-Scenarios $clusterFiles @("-Cluster") "demo-cluster" }
 } finally {
   if ($Keep) { Warn "4/4 -Keep — 서버 · 카메라를 그대로 둔다(정리: scripts/e2e.ps1 -Stop -Slot $($slotInfo.Slot))" }
   else {
     Say "4/4 정리"
-    if ($up) { Invoke-Demo $(if ($clusterRun) { @("-Stop", "-Cluster") } else { @("-Stop") }) | Out-Null }
+    if ($script:up) { Invoke-Demo (@("-Stop") + $script:upExtra) | Out-Null }
     Remove-Item $pidFile -Force -ErrorAction SilentlyContinue
   }
 }
