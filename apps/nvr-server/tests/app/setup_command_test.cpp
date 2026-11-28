@@ -127,6 +127,8 @@ TEST_F(Setup, WitnessKeepsOtherKeysAndHasNoAdmin) {
   values_.erase("Volume1");
   values_.erase("AdminPasswordFile");
   values_["NodeName"] = "witness-1";
+  values_["Peers"] = "nvr-a:7444";  // 증인 · 합류 노드는 첫 노드 주소 · auto_failback 이 필수
+  values_["AutoFailback"] = "0";
   json r;
   ASSERT_EQ(run(&r), 0) << r.dump(2);
   const json c = config();

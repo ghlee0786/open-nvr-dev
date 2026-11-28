@@ -90,7 +90,7 @@ TEST(SetupAcl, DataDirAndPasswordFileAreAdminsAndSystemOnly) {
   };
   const json values = {{"Scope", "InstallType,AdminUser,AdminPasswordFile"}, {"InstallType", "single"},
                        {"DataDir", u8(data)},                                 {"AdminUser", "opsadmin"},
-                       {"AdminPasswordFile", u8(pw)}};
+                       {"AdminPasswordFile", u8(pw)}, {"AdminMustChange", "1"}};
   std::ofstream(tmp.path() / "answers.json", std::ios::binary) << values.dump();
   std::ostringstream out;
   ASSERT_EQ(nvr::server::app::runSetupCommand(tmp.path() / "nvr-server.json", tmp.path() / "answers.json", out), 0)
