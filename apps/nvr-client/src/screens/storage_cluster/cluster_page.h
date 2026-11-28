@@ -73,6 +73,7 @@ class ClusterPage : public QWidget {
   void fillNodes();
   void fillHistory();
   void refreshBanner();
+  void refreshResume();
   void refreshState();
 
   Deps deps_;

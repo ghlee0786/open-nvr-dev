@@ -47,7 +47,7 @@ namespace {
 
 const QString kStatus = QStringLiteral("/api/v1/cluster/status");
 const QString kSwitchover = QStringLiteral("/api/v1/cluster/switchover");
-const QString kMaintenance = QStringLiteral("/api/v1/cluster/maintenance");  // 서버 계약 추가 필요
+const QString kMaintenance = QStringLiteral("/api/v1/cluster/maintenance");  // PRD R7.9 {enable, node, reason}
 const QString kManage = QStringLiteral("cluster.manage");
 const QString kIndepTip = QStringLiteral("관리 계층 복구 후 가능");
 constexpr int kSideWidth = 340;    // 오른쪽 열 — 와이어프레임 flex 1 1 340px
@@ -135,7 +135,9 @@ ClusterPage::ClusterPage(Deps deps, QWidget* parent) : QWidget(parent), deps_(st
     connect(deps_.session, &net::SessionManager::stateChanged, this, [this] {
       refreshBanner();
       refreshState();
+      refreshResume();
     });
+    connect(deps_.session, &net::SessionManager::sessionEndedChanged, this, &ClusterPage::refreshResume);
     connect(deps_.session, &net::SessionManager::loggedIn, this, &ClusterPage::refreshState);
     connect(deps_.session, &net::SessionManager::sessionRestored, this, [this] {
       requested_ = false;  // 다시 붙었다(새 노드일 수 있다) — 다음 상태가 결과를 보인다
@@ -155,7 +157,7 @@ QWidget* ClusterPage::buildToolbar() {
   bar->addWidget(new ui::HelpButton(
       QStringLiteral("S14 이중화"), QStringLiteral("두 노드(Active · Standby)와 증인의 상태, 설정 복제, 전환 이력을 봅니다. 1초마다 갱신합니다."),
       QStringLiteral("cluster.manage 권한이 있어야 수동 전환 · 유지보수를 할 수 있고, 없으면 보기 전용입니다. 서버: GET /api/v1/cluster/status · "
-                     "POST /api/v1/cluster/switchover · POST /api/v1/cluster/maintenance(유지보수 — 서버 계약 추가 필요). 불러오는 중에는 "
+                     "POST /api/v1/cluster/switchover · POST /api/v1/cluster/maintenance(유지보수). 불러오는 중에는 "
                      "자리표시가 보입니다. 이 PC 가 다른 노드로 다시 붙는 동안 조작이 잠기고, "
                      "붙으면 새 노드의 상태를 다시 읽습니다."),
       bar));
@@ -609,9 +611,7 @@ void ClusterPage::fill() {
     for (const NodeView& n : nodes_)
       if (!node.isEmpty() && n.id == node && !n.name.isEmpty()) node = n.name;
     conn_node_->setText(sessionLinkText(node, url.toString()));
-    const bool online = deps_.session->state() == net::SessionManager::State::Online;
-    conn_resume_->setText(online ? QStringLiteral("✓ 유효 · 메모리에만") : QStringLiteral("↻ 다시 붙는 중"));
-    setLabelTone(conn_resume_, online ? QStringLiteral("ok") : QStringLiteral("warn"));
+    refreshResume();
     QStringList order;
     for (const auto& n : deps_.session->nodes()) order << (n.id.empty() ? qs(n.url) : qs(n.id));
     conn_order_->setText(order.isEmpty() ? QStringLiteral("—") : order.join(QStringLiteral(" → ")));
@@ -1055,7 +1055,7 @@ QDialog* ClusterPage::askMaintenance() {
   buttons->addWidget(new ui::HelpButton(
       QStringLiteral("유지보수 모드"), QStringLiteral("Standby 를 점검용으로 빼고 자동 장애 조치를 멈춥니다."),
       QStringLiteral("점검 중에는 Active 가 멈춰도 넘겨받을 노드가 없어 녹화가 끊길 수 있습니다. 이중 녹화 카메라는 Active 에서만 녹화합니다. "
-                     "사유와 함께 감사 기록에 남습니다. 서버: POST /api/v1/cluster/maintenance {enable, node, reason}(서버 계약 추가 필요) — 서버가 "
+                     "사유와 함께 감사 기록에 남습니다. 서버: POST /api/v1/cluster/maintenance {enable, node, reason} — 서버가 "
                      "아직 받지 않으면 이 창에 '서버 준비 중'이 보입니다."),
       dlg));
   buttons->addStretch(1);
@@ -1119,6 +1119,24 @@ QDialog* ClusterPage::askMaintenance() {
   });
   dlg->open();
   return dlg;
+}
+
+// S14-08 재개 자격 — 실제로 재개 비밀을 가졌는지 · 재개가 거절됐는지(U-046 카드 2b). 남은 시간은 서버가 세션 절대 만료
+// (session.absolute_until_us)를 주기 전까지 '—'.
+void ClusterPage::refreshResume() {
+  if (!deps_.session || !conn_resume_) return;
+  QString text, tone;
+  if (deps_.session->sessionEnded()) {
+    text = QStringLiteral("✕ 재인증 필요"), tone = QStringLiteral("bad");
+  } else if (deps_.session->state() != net::SessionManager::State::Online) {
+    text = QStringLiteral("↻ 다시 잇는 중"), tone = QStringLiteral("warn");
+  } else if (!deps_.session->hasResumeSecret()) {
+    text = QStringLiteral("✕ 없음 · 전환 때 재인증"), tone = QStringLiteral("warn");
+  } else {
+    text = QStringLiteral("✓ 유효 · 남은 —"), tone = QStringLiteral("ok");
+  }
+  conn_resume_->setText(text);
+  setLabelTone(conn_resume_, tone);
 }
 
 }  // namespace nvr::client::screens::storage_cluster

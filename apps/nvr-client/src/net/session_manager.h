@@ -96,6 +96,8 @@ class SessionManager : public QObject {
   bool isLocked() const { return locked_; }
   // 잠긴 동안 세션이 끝난 것을 알았다(서버가 토큰을 401 로 거절) — 풀 때 입력한 비밀번호로 새로 로그인해야 한다
   bool sessionEnded() const { return session_ended_; }
+  // 장애 조치 때 같은 세션을 이을 재개 비밀(resume_secret)을 가졌나(S14-08 재개 자격)
+  bool hasResumeSecret() const { return !resume_secret_.isEmpty(); }
   // 잠긴 동안 세션이 있던 노드에 닿지 못한 채 이만큼 지나면(새 Active 승격) 다른 노드의 401 도 세션 끝의 증거로 센다(시험이 줄인다)
   void setPromotionGraceMs(int ms) { promotion_grace_ms_ = ms; }
   // 잠금 풀기 + 새 로그인. done 의 code 가 비면 성공(Online).
