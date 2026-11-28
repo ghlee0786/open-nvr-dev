@@ -16,6 +16,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -134,6 +135,8 @@ class ClusterService {
   std::function<void(const nlohmann::json&)> on_event;
   // 이 노드가 카메라별로 연 RTSP 세션 수 {camera_id: n} — 하트비트 camera_sessions(R20.2). start 전에 정한다. 없으면 빈 값.
   std::function<nlohmann::json()> camera_sessions;
+  // 이 노드가 지금 녹화하고 있는 카메라 id 배열 — 하트비트 recording_digest(R7.3). start 전에 정한다. 없으면 빈 배열.
+  std::function<nlohmann::json()> recording_digest;
   // 이 노드의 녹화 카메라 수 · 라이브 중계 수 · 부하 {cameras, live_relay, cpu_pct, rx_mbps, write_mbs} — 하트비트와
   // GET /cluster/status 에 싣는다(S14). 없는 값은 뺀다.
   std::function<nlohmann::json()> node_load;
@@ -141,6 +144,9 @@ class ClusterService {
   // 피어가 하트비트로 알린 그 카메라의 세션 수 합(R20.2 — 모든 노드의 세션 합). 마지막으로 하트비트를 받은 지 max_age_us 안의
   // 피어만 센다(끊긴 노드의 세션은 카메라의 Session timeout 동안 남으므로 부르는 쪽이 그 길이를 정한다).
   int peerCameraSessions(const std::string& camera_id, int64_t max_age_us) const;
+  // Active 피어의 마지막 하트비트 recording_digest. Active 피어가 없거나 그 하트비트가 max_age_us 보다 오래되면 nullopt
+  // (확인할 수 없음 — 내려간 노드는 계속 녹화한다, R7.3).
+  std::optional<std::set<std::string>> activeRecordingDigest(int64_t max_age_us) const;
 
  private:
   struct Peer {
@@ -148,6 +154,7 @@ class ClusterService {
     int64_t epoch = 0, oplog_seq = 0, last_ok_us = 0;
     int priority = 0;
     std::map<std::string, int> camera_sessions;  // 마지막 하트비트의 camera_sessions
+    std::set<std::string> recording_digest;      // 마지막 하트비트의 recording_digest
     nlohmann::json load = nlohmann::json::object();  // 마지막 하트비트의 cameras · live_relay · 부하
     double rtt_ms = -1;                               // 마지막으로 받은 하트비트의 왕복(못 받았으면 앞 값)
     std::optional<bool> can_promote;                  // 마지막 하트비트의 can_promote(S14c)

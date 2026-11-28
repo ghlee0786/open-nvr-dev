@@ -165,6 +165,25 @@ void CameraSessionManager::setRecordingAllowed(bool allowed, std::string reason)
   if (started) reconcile();
 }
 
+void CameraSessionManager::setRecordingKeep(std::set<std::string> cameras) {
+  bool started;
+  {
+    std::lock_guard lk(mu_);
+    if (recording_keep_ == cameras) return;
+    recording_keep_ = std::move(cameras);
+    started = started_;
+  }
+  if (started) reconcile();
+}
+
+std::set<std::string> CameraSessionManager::recordingDigest() const {
+  std::set<std::string> out;
+  std::lock_guard lk(mu_);
+  for (const auto& [key, ch] : channels_)
+    if (key.second == 0 && ch->online && ch->record_wanted) out.insert(key.first);
+  return out;
+}
+
 std::vector<std::pair<std::string, CameraSessionManager::Target>> CameraSessionManager::loadTargets(
     const std::string* only_id) {
   db::CameraRepo repo(db_);
@@ -257,7 +276,7 @@ void CameraSessionManager::configureLocked(Channel& ch, const Target& t) {
   }
   ch.configured = true;
   ch.enabled = t.enabled;
-  ch.record_wanted = ch.stream == 0 && t.record && (recording_allowed_ || t.dual);
+  ch.record_wanted = ch.stream == 0 && recordsLocked(ch.camera_id, t);
   ch.url = url;
   ch.username = username;
   ch.password = password;
@@ -272,6 +291,10 @@ void CameraSessionManager::configureLocked(Channel& ch, const Target& t) {
   ch.reopen = ch.reopen || changed || ch.want_audio != want_audio;
   ch.want_audio = want_audio;
   ch.record_audio = t.audio_policy == "live_and_record";
+}
+
+bool CameraSessionManager::recordsLocked(const std::string& camera_id, const Target& t) const {
+  return t.record && (recording_allowed_ || t.dual || recording_keep_.count(camera_id) > 0);
 }
 
 bool CameraSessionManager::wantedLocked(const Channel& ch) const {
@@ -676,7 +699,7 @@ std::vector<std::pair<std::string, std::string>> CameraSessionManager::recording
   std::lock_guard lk(mu_);
   std::vector<std::pair<std::string, std::string>> out;
   for (const auto& [id, t] : targets)
-    if (t.record && (recording_allowed_ || t.dual)) out.emplace_back(id, recording_allowed_ ? recording_reason_ : "dual");
+    if (recordsLocked(id, t)) out.emplace_back(id, recording_allowed_ ? recording_reason_ : t.dual ? "dual" : "handover");
   return out;
 }
 
@@ -689,7 +712,7 @@ void CameraSessionManager::reconcile() {
     for (const auto& [id, t] : targets) {
       seen.insert(id);
       // 녹화 채널은 필요하면 만들고, 그 밖의 채널은 이미 있는 것(라이브 시청 중)만 설정을 고친다.
-      if (t.record && (recording_allowed_ || t.dual)) channelLocked(id, 0);
+      if (recordsLocked(id, t)) channelLocked(id, 0);
       for (auto& [key, ch] : channels_)
         if (key.first == id) configureLocked(*ch, t);
     }

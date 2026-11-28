@@ -170,6 +170,14 @@ int ClusterService::peerCameraSessions(const std::string& camera_id, int64_t max
   return n;
 }
 
+std::optional<std::set<std::string>> ClusterService::activeRecordingDigest(int64_t max_age_us) const {
+  const int64_t now = nvr::nowUs();
+  std::lock_guard lk(mu_);
+  for (const auto& p : peers_)
+    if (p.state == "active" && p.last_ok_us > 0 && now - p.last_ok_us <= max_age_us) return p.recording_digest;
+  return std::nullopt;
+}
+
 namespace {
 
 // 갈라진 꼬리를 올리지 못해 스냅숏을 미룬다 — status resync_blocked 로 드러낸다(R7.4).
@@ -232,8 +240,9 @@ json ClusterService::heartbeatJson() {
     std::lock_guard lk(mu_);
     for (const auto& p : peers_) acked = std::min(acked, p.acked_seq >= 0 ? p.acked_seq : p.oplog_seq);
   }
-  // recording_digest 는 녹화 이중화(R7.5)가 채운다 — 지금은 빈 값이다. camera_sessions 는 수집(R20.2)이 알린다.
+  // recording_digest 는 녹화 중인 카메라(R7.3), camera_sessions 는 카메라별 세션 수(R20.2) — 수집이 알린다.
   json sessions = camera_sessions ? camera_sessions() : json::object();
+  json digest = recording_digest ? recording_digest() : json::array();
   json hb = {{"node", cfg_.node_id},
           {"state", stateName(s)},
           {"epoch", epoch_.load()},
@@ -242,7 +251,7 @@ json ClusterService::heartbeatJson() {
           {"lease_remaining_ms", remaining},
           {"split_brain_epoch", split_epoch_.load()},
           {"versions", versions(db_)},
-          {"recording_digest", json::array()},
+          {"recording_digest", digest.is_array() ? digest : json::array()},
           {"camera_sessions", sessions.is_object() ? sessions : json::object()},
           {"priority", cfg_.priority},
           {"url", cfg_.self_url},
@@ -1201,6 +1210,10 @@ std::vector<ClusterService::Seen> ClusterService::pollPeers() {
     if (const auto cs = hb->find("camera_sessions"); cs != hb->end() && cs->is_object())
       for (const auto& [cam, n] : cs->items())
         if (n.is_number_integer() && n.get<int64_t>() > 0 && n.get<int64_t>() <= 64) p.camera_sessions[cam] = n.get<int>();
+    p.recording_digest.clear();
+    if (const auto rd = hb->find("recording_digest"); rd != hb->end() && rd->is_array())
+      for (const auto& c : *rd)
+        if (c.is_string()) p.recording_digest.insert(c.get<std::string>());
     p.last_ok_us = nvr::nowUs();
     peer_seen_ = true;
     seen.push_back({i, std::move(*hb)});
