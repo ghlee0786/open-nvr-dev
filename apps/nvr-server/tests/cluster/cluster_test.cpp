@@ -1301,6 +1301,8 @@ TEST_F(ClusterTest, WitnessDownKeepsActiveAndLosingBothVotersFences) {
   const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0);
   EXPECT_LE(took.count(), kLeaseMs + 100);  // 마지막으로 받아 준 갱신을 보낸 시각 + L(+ 확인 간격)
   ASSERT_TRUE(waitFor([&] { return a_.state() == State::Fenced; }));
+  // setState 는 state_ 를 바꾼 뒤 감사 cluster.fenced → on_state_change(fenced 수) 순으로 부른다 — 둘 다 기다린다(묶음 ⑦-2 불안정)
+  ASSERT_TRUE(waitFor([&] { return a_.fenced >= 1 && a_.audited("cluster.fenced"); }));
   EXPECT_EQ(a_.fenced, 1);
   EXPECT_TRUE(a_.audited("cluster.fenced"));
   EXPECT_EQ(a_.cluster->epoch(), 1);
@@ -2046,6 +2048,30 @@ TEST_F(ClusterTest, ActiveSteppingDownToHigherEpochEmitsFailover) {
   const auto fo = a_.lastEvent("failover");
   EXPECT_EQ((*fo)["state"], "standby");
   EXPECT_EQ((*fo)["active_node"], "node-b");
+}
+
+// 묶음 ⑥ 불안정(위 시험이 부하에서 active_node 빈 값): 옛 Active 가 하트비트로 새 Active 를 보기 전에, 새 Active 의 임대 갱신
+// 요청(leaseVote)을 받고 더 큰 epoch 로 내려가도 failover 이벤트 · status 는 새 Active 를 안다 — 누가 Active 인지는 그 요청이
+// 알려 준다. 여기서는 A → B 하트비트를 끊은 채(to_b_) B → A 임대 갱신만 닿게 해 그 경로를 늘 탄다.
+TEST_F(ClusterTest, SteppingDownOnLeaseRequestNamesNewActive) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes(false));
+  to_a_->cut = true;
+  to_b_->cut = true;
+  wb_->cut = true;
+  ASSERT_NO_FATAL_FAILURE(a_.up());
+  ASSERT_NO_FATAL_FAILURE(b_.up());
+  ASSERT_TRUE(waitFor([&] { return a_.active(); }));
+  ASSERT_EQ(cluster::forceActive(b_.db_path, "node-b", "시험 — 더 큰 epoch 1"), 0);
+  ASSERT_TRUE(waitFor([&] { return b_.active() && b_.cluster->epoch() == 1; }));
+  ASSERT_EQ(cluster::forceActive(b_.db_path, "node-b", "시험 — 더 큰 epoch 2"), 0);
+  ASSERT_TRUE(waitFor([&] { return b_.cluster->epoch() == 2; }));
+  to_a_->cut = false;  // B 의 임대 갱신만 A 에 닿는다 — A 는 B 의 하트비트를 못 본다
+  ASSERT_TRUE(waitFor([&] { return a_.state() == State::Standby && a_.cluster->epoch() == 2; })) << a_.cluster->status().dump();
+  ASSERT_TRUE(waitFor([&] { return a_.lastEvent("failover").has_value(); }));
+  const auto fo = a_.lastEvent("failover");
+  EXPECT_EQ((*fo)["state"], "standby");
+  EXPECT_EQ((*fo)["active_node"], "node-b") << fo->dump();
+  EXPECT_EQ((*fo)["epoch"], 2);
 }
 
 // H3-2 노드 발견(PRD R7.7): GET /cluster/whois 는 인증 없이 7443 에서 {node, state, epoch, versions} 만 — 클라이언트가 끊김 뒤
