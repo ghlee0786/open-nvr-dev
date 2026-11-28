@@ -376,3 +376,26 @@ TEST(CertStore, UnreadableLeftoversAreMovedAsideAndDoNotBlockNewCertificates) {
   ASSERT_EQ(moved2.size(), 1u);
   EXPECT_NE(moved2[0].filename().string().find("staged.pem.unreadable-"), std::string::npos);
 }
+
+// 리뷰 bcfc MINOR(총괄) — 실패한 합류가 남긴 대기 키(pending) · 대기 인증서(staged)를 지운다. active · 클러스터 CA 는 그대로.
+TEST(CertStore, DiscardUnactivatedRemovesPendingAndStagedOnly) {
+  TempDir dir;
+  XorWrap wrap;
+  CertStore ca_node(dir.path() / "ca-node", wrap);
+  CertStore node(dir.path() / "node", wrap);
+  ca_node.createClusterCa("NVR Cluster CA");
+  node.stage(node.selfSign({"node", {"nvr.local"}}, 30));
+  node.activate();
+  node.trustClusterCa(ca_node.clusterCaPem());
+  node.generateKey();
+  node.stage(node.importPem(ca_node.issueNodeCert(node.makeCsr({"node", {}}), "node")));
+  node.generateKey();  // 다음 시도의 대기 키
+  ASSERT_TRUE(node.staged());
+  ASSERT_TRUE(fs::exists(dir.path() / "node" / "pending.pem"));
+  node.discardUnactivated();
+  EXPECT_FALSE(node.staged());
+  EXPECT_FALSE(fs::exists(dir.path() / "node" / "pending.pem"));
+  EXPECT_FALSE(fs::exists(dir.path() / "node" / "staged.pem"));
+  EXPECT_TRUE(node.active());
+  EXPECT_TRUE(node.clusterCa());
+}

@@ -143,6 +143,7 @@ TEST_F(JoinClientTest, WrongNodeFingerprintSendsNothingToTheImpostor) {
   EXPECT_EQ(fake.bytes.load(), 0u);
   EXPECT_FALSE(joiner.active());
   EXPECT_FALSE(joiner.clusterCa());
+  EXPECT_FALSE(fs::exists(dir_.path() / "joiner" / "pending.pem")) << "실패한 합류의 대기 키가 남았다(리뷰 bcfc MINOR)";
   const auto p = cluster::probePeer(t);
   EXPECT_EQ(p.reason, "node_fp_mismatch");
   EXPECT_EQ(fake.requests.load(), 0);
@@ -158,6 +159,7 @@ TEST_F(JoinClientTest, WrongCaFingerprintStoresNothing) {
   EXPECT_FALSE(joiner.active());
   EXPECT_FALSE(joiner.staged());
   EXPECT_FALSE(joiner.clusterCa());
+  EXPECT_FALSE(fs::exists(dir_.path() / "joiner" / "pending.pem")) << "실패한 합류의 대기 키가 남았다(리뷰 bcfc MINOR)";
 }
 
 // --probe-peer: 고정 확인만 — 맞으면 ok 이고 토큰은 그대로 살아 있다(요청을 보내지 않으니 쓰지 않는다).

@@ -104,3 +104,37 @@ TEST(RestoreUpgrade, StopFailureChangesNothing) {
   EXPECT_EQ(app::restoreUpgrade(f.backup, ops, out), 1);
   EXPECT_EQ(get(f.program / "nvr-server.exe"), "new exe");
 }
+
+// 리뷰 bcfc MINOR(총괄) — 지우기 전에 대상이 설치 폴더인지 본다. 빈 경로 · 드라이브 뿌리 · 따옴표 없는 서비스 등록에서 잘린
+// 경로(설치 표식 nvr-server 실행 파일이 없음) · 데이터 폴더 표식(nvr-server.json)이 없으면 서비스를 멈추지도 지우지도 않고 1.
+TEST(RestoreUpgrade, RefusesToWipeAProgramDirThatIsNotTheInstall) {
+  for (const char* which : {"root", "truncated"}) {
+    Fixture f;
+    f.makeBackup();
+    f.makeNewInstall();
+    const fs::path truncated = f.tmp.path() / "Program";  // "...\Program Files\Open NVR" 를 따옴표 없이 읽으면 잘린 꼴
+    put(truncated / "other-app.dll", "남의 파일");
+    const fs::path target = std::string(which) == "root" ? f.tmp.path().root_path() : truncated;
+    auto ops = f.ops();
+    ops.program_dir = [target] { return target; };
+    std::ostringstream out;
+    EXPECT_EQ(app::restoreUpgrade(f.backup, ops, out), 1) << which << " " << out.str();
+    EXPECT_NE(out.str().find("program_dir_unsafe"), std::string::npos) << out.str();
+    EXPECT_TRUE(f.calls.empty()) << which << " — 서비스를 멈췄다";
+    EXPECT_EQ(get(truncated / "other-app.dll"), "남의 파일");
+    EXPECT_EQ(get(f.data / "nvr.db"), "new nvr");
+  }
+}
+
+TEST(RestoreUpgrade, RefusesWhenTheDataDirHasNoConfig) {
+  Fixture f;
+  f.makeBackup();
+  f.makeNewInstall();
+  fs::remove(f.data / "nvr-server.json");  // 백업이 데이터 폴더 밖으로 옮겨졌거나 엉뚱한 곳 — <백업>/../.. 가 데이터 폴더가 아니다
+  std::ostringstream out;
+  EXPECT_EQ(app::restoreUpgrade(f.backup, f.ops(), out), 1) << out.str();
+  EXPECT_NE(out.str().find("data_dir_unsafe"), std::string::npos) << out.str();
+  EXPECT_TRUE(f.calls.empty());
+  EXPECT_EQ(get(f.data / "nvr.db"), "new nvr");
+  EXPECT_EQ(get(f.program / "only-in-new.dll"), "new only");
+}
