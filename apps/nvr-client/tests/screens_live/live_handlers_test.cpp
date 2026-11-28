@@ -48,6 +48,7 @@
 #include "support/fake_http_server.h"
 #include "support/qt_test_util.h"
 #include "ui/kit/toast.h"
+#include "ui/theme.h"
 #include "ui/main_window.h"
 #include "ui/theme.h"
 
@@ -702,4 +703,33 @@ TEST_F(LiveHandlers, StatusBarStorageWarningAndPeer) {
   st->setHealth({{"volumes", {{{"id", "D"}, {"used_bytes", 95}, {"total_bytes", 100}}}}});
   EXPECT_TRUE(storage->text().contains(QStringLiteral("저장 D: 95%")));
   EXPECT_TRUE(label(st, QStringLiteral("S1-16-peer"))->parentWidget()->isHidden());  // 단일 노드
+}
+
+// 서버 GET /system/health 의 실제 꼴(PRD · routes_system.cpp healthVolumes — volumes[]{id, role, state, total_bytes, free_bytes},
+// 공간을 못 읽은 볼륨은 두 바이트 값이 null)로 저장 경고가 70% ▲ · 90% ◆ 에서 뜬다. 앞에는 used_pct · used_bytes 만 읽어
+// 실서버에서는 경고가 한 번도 뜨지 않았다(U-054 서버 ↔ 클라이언트 계약).
+TEST_F(LiveHandlers, StatusBarStorageWarningFromServerHealthShape) {
+  LiveStatusBar* st = screen->status();
+  auto* storage = label(st, QStringLiteral("S1-16-storage"));
+  const auto vol = [](const char* id, json total, json free) {
+    return json{{"id", id}, {"role", "primary"}, {"state", "online"}, {"total_bytes", total}, {"free_bytes", free}};
+  };
+  const json unread = vol("V0", nullptr, nullptr);  // 공간을 못 읽은 볼륨 — 건너뛴다
+  const QString warn = ui::ThemeManager::instance().color(u"evt").name();
+  const QString danger = ui::ThemeManager::instance().color(u"rect").name();
+
+  st->setHealth({{"volumes", {unread, vol("V1", 1000, 310)}}});  // 69%
+  EXPECT_TRUE(storage->parentWidget()->isHidden());
+
+  st->setHealth({{"volumes", {unread, vol("V1", 1000, 300)}}});  // 70% ▲
+  EXPECT_FALSE(storage->parentWidget()->isHidden());
+  EXPECT_TRUE(storage->text().contains(QStringLiteral("저장 V1: 70%"))) << storage->text().toStdString();
+  EXPECT_TRUE(storage->text().contains(warn));
+
+  st->setHealth({{"volumes", {vol("V1", 1000, 300), unread, vol("V2", 1000, 100)}}});  // 가장 찬 V2 90% ◆
+  EXPECT_TRUE(storage->text().contains(QStringLiteral("저장 V2: 90%"))) << storage->text().toStdString();
+  EXPECT_TRUE(storage->text().contains(danger));
+
+  st->setHealth({{"volumes", {unread}}});  // 읽은 볼륨이 없으면 숨김
+  EXPECT_TRUE(storage->parentWidget()->isHidden());
 }
