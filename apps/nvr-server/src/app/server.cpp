@@ -931,9 +931,17 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     }
   };
 
-  // 탈부착 감시도 캐시만 — 오래되면 모름(앞 상태 그대로 — 끊긴 볼륨을 '뽑힘'으로 남기지 않는다)
+  // 탈부착 감시도 주 루프에서는 캐시만 — 오래되면 모름(앞 상태 그대로 — 끊긴 볼륨을 '뽑힘'으로 남기지 않는다).
+  // 시동 한 번(주 루프 전)은 지금처럼 그 자리에서 잰다 — 시동 감사 storage.volume_attach 가 첫 정리 주기(60초)로 밀리지 않게.
+  bool watch_direct = true;
   record::VolumeWatch volume_watch(cfg.volumes, &audit,
-                                   [&volume_space](const std::filesystem::path& p) -> std::optional<record::VolumeWatch::Reading> {
+                                   [&volume_space, &watch_direct](const std::filesystem::path& p) -> std::optional<record::VolumeWatch::Reading> {
+                                     if (watch_direct) {
+                                       std::error_code ec;
+                                       const auto s = std::filesystem::is_directory(p, ec) ? api::VolumeSpace::diskSpace(p) : std::nullopt;
+                                       if (!s) return record::VolumeWatch::Reading{};
+                                       return record::VolumeWatch::Reading{true, static_cast<int64_t>(s->total), static_cast<int64_t>(s->free)};
+                                     }
                                      const auto e = volume_space.fresh(p, kSpaceMaxAgeUs);
                                      if (!e) return std::nullopt;
                                      if (!e->space) return record::VolumeWatch::Reading{};
@@ -1099,6 +1107,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   }
   recorder.start();
   volume_watch.poll();
+  watch_direct = false;
   clock.start();
   // 역할을 정하고 admin 을 만든 뒤에 REST 를 연다 — 첫 하트비트가 닿지 않는 피어를 기다리는 동안 들어온 로그인이
   // 아직 없는 admin 때문에 실패하지 않게.
