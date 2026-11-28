@@ -289,6 +289,7 @@ class ClusterService {
   std::thread thread_;
   std::future<void> failback_;   // auto_failback 전환(작업 스레드 밖)
   int failback_rounds_ = 0;      // priority 높은 Standby 를 연속으로 본 바퀴(작업 스레드만)
+  std::atomic<int64_t> failback_retry_us_{0};  // 실패한 뒤 다시 세기 시작할 때(mono)
   std::thread prune_thread_;
 };
 

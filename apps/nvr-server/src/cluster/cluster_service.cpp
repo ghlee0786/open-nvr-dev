@@ -1266,12 +1266,18 @@ void ClusterService::roundActive() {
 void ClusterService::maybeAutoFailback() {
   // 되돌림은 수동이 기본(R7.2). 켜져 있으면 priority 가 높은 Standby 가 연속 3바퀴(하트비트) 정상일 때 한 번 넘긴다 —
   // 막 돌아온 노드가 흔들릴 때 넘겼다 다시 받지 않게. 따라잡기 · 증인 · 상대 수락은 수동 전환과 같은 절차가 본다.
+  // 따라잡은(하트비트 oplog_seq >= 내 마지막 seq) · 유지보수가 아닌 Standby 만 센다(리뷰 f44e MAJOR) — 아니면 전환이 쓰기를
+  // 멈춘 채 catch_up_timeout 까지 기다리다 실패를 되풀이한다. 실패한 뒤에는 1분 물러선다.
   constexpr int kStableRounds = 3;
+  constexpr int64_t kRetryUs = 60'000'000;
   bool better = false;
-  if (cfg_.auto_failback && !forced_ && holdsLease()) {
+  if (cfg_.auto_failback && !forced_ && witness_ && holdsLease() && mono() >= failback_retry_us_) {
+    const int64_t last = db_.lastSeq();
     std::lock_guard lk(mu_);
+    const std::string maint = maintenance_.is_object() ? maintenance_.value("node", "") : "";
     for (const auto& p : peers_)
-      better = better || (p.state == "standby" && p.failures == 0 && p.priority > cfg_.priority);
+      better = better || (p.state == "standby" && p.failures == 0 && p.priority > cfg_.priority &&
+                          p.oplog_seq >= last && p.node != maint);
   }
   if (!better) {
     failback_rounds_ = 0;
@@ -1282,8 +1288,10 @@ void ClusterService::maybeAutoFailback() {
   failback_rounds_ = 0;
   failback_ = std::async(std::launch::async, [this] {
     std::string err;
-    if (!switchover(&err, "auto_failback"))
+    if (!switchover(&err, "auto_failback")) {
+      failback_retry_us_ = mono() + kRetryUs;
       nvr::log::json({{"level", "warn"}, {"event", "cluster.auto_failback_failed"}, {"error", err}});
+    }
   });
 }
 
