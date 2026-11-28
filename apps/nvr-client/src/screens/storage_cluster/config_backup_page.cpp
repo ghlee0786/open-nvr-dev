@@ -49,9 +49,14 @@ QString describe(const nlohmann::json& b, bool dry_run) {
     QStringList items;
     if (ch.is_object() && ch.contains(kind) && ch[kind].is_array())
       for (const nlohmann::json& c : ch[kind]) {
-        const QString name = qs(c, kind == std::string_view("users") ? "username" : "name");
+        const char* key = kind == std::string_view("users") ? "username" : "name";
+        // 서버 diff 는 바뀐 값을 [이전, 이후] 로 싣는다(이름 바뀐 계정의 username) — 「옛 → 새」, 다른 줄은 새 이름으로
+        const nlohmann::json& v = c.is_object() && c.contains(key) ? c[key] : nlohmann::json();
+        const bool renamed = v.is_array() && v.size() == 2 && v[0].is_string() && v[1].is_string();
+        const QString name = renamed ? QString::fromStdString(v[1].get<std::string>()) : qs(c, key);
         names[qs(c, "id")] = name;
-        items << QStringLiteral("%1(%2)").arg(name, changeName(qs(c, "change")));
+        items << QStringLiteral("%1(%2)").arg(renamed ? QString::fromStdString(v[0].get<std::string>()) + QStringLiteral(" → ") + name : name,
+                                              changeName(qs(c, "change")));
       }
     lines << QStringLiteral("%1 %2개%3")
                  .arg(kind == std::string_view("users") ? QStringLiteral("계정") : QStringLiteral("프로파일"))
