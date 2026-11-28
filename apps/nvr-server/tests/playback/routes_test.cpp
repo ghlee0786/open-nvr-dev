@@ -115,12 +115,12 @@ class PlaybackRoutesTest : public ::testing::Test {
     synth_->index().events().insert(e);
   }
 
-  Reply call(const std::string& method, const std::string& path, const std::string& token) {
+  Reply call(const std::string& method, const std::string& path, const std::string& token, const json& body = nullptr) {
     httplib::Client cli("127.0.0.1", api_->port());
     cli.set_connection_timeout(5);
     cli.set_read_timeout(15);
     httplib::Headers h{{"Authorization", "Bearer " + token}};
-    auto r = method == "GET" ? cli.Get(path, h) : cli.Post(path, h, "", "application/json");
+    auto r = method == "GET" ? cli.Get(path, h) : cli.Post(path, h, body.is_null() ? "" : body.dump(), "application/json");
     Reply out;
     if (!r) return out;
     out.status = r->status;
@@ -371,12 +371,36 @@ TEST_F(PlaybackRoutesTest, EventsSearchOnlyEventCamerasWithCursor) {
 }
 
 TEST_F(PlaybackRoutesTest, AckRequiresEventPermission) {
-  EXPECT_EQ(call("POST", "/api/v1/events/ev-c/ack", watcher_).status, 403);
-  EXPECT_EQ(call("POST", "/api/v1/events/nope/ack", watcher_).status, 404);
-  ASSERT_EQ(call("POST", "/api/v1/events/ev-a-new/ack", watcher_).status, 200);
+  const json memo{{"memo", "현장 확인"}};
+  EXPECT_EQ(call("POST", "/api/v1/events/ev-c/ack", watcher_, memo).status, 403);
+  EXPECT_EQ(call("POST", "/api/v1/events/nope/ack", watcher_, memo).status, 404);
+  ASSERT_EQ(call("POST", "/api/v1/events/ev-a-new/ack", watcher_, memo).status, 200);
   auto acked = call("GET", "/api/v1/events?acked=true", watcher_);
   ASSERT_EQ(acked.status, 200);
   ASSERT_EQ(acked.body["events"].size(), 1u);
   EXPECT_EQ(acked.body["events"][0]["id"], "ev-a-new");
   EXPECT_EQ(acked.body["events"][0]["acked_by"], "watcher");
+}
+
+// U-054 K4 ⑪(PRD 1659): 확인은 메모 필수 — 본문 없음 · 빈 값 · 공백만은 400 bad_request(확인하지 않는다). 메모는 이벤트에 남아
+// GET /events 가 data.ack_memo 로 돌려준다(S16 확인 이력).
+TEST_F(PlaybackRoutesTest, AckNeedsMemoAndKeepsIt) {
+  for (const json& body : {json(nullptr), json::object(), json{{"memo", ""}}, json{{"memo", "   "}}, json{{"memo", 3}}}) {
+    auto r = call("POST", "/api/v1/events/ev-a-new/ack", watcher_, body);
+    EXPECT_EQ(r.status, 400) << body.dump();
+    EXPECT_EQ(r.code(), "bad_request") << body.dump();
+  }
+  EXPECT_TRUE(call("GET", "/api/v1/events?acked=true", watcher_).body["events"].empty());  // 400 은 확인하지 않았다
+  ASSERT_EQ(call("POST", "/api/v1/events/ev-a-new/ack", watcher_, {{"memo", "오작동 — 거미줄"}}).status, 200);
+  auto acked = call("GET", "/api/v1/events?acked=true", watcher_);
+  ASSERT_EQ(acked.body["events"].size(), 1u);
+  EXPECT_EQ(acked.body["events"][0]["data"].value("ack_memo", ""), "오작동 — 거미줄") << acked.body.dump();
+}
+
+// U-054 K4 덧: 지워진(없는) 이벤트 확인의 404 는 details.reason no_event — 클라이언트가 「라우트 없음(서버 준비 중)」 404 와 가른다.
+TEST_F(PlaybackRoutesTest, AckOfMissingEventSaysNoEvent) {
+  auto r = call("POST", "/api/v1/events/nope/ack", watcher_, {{"memo", "x"}});
+  EXPECT_EQ(r.status, 404);
+  EXPECT_EQ(r.code(), "not_found");
+  EXPECT_EQ(r.body["error"]["details"].value("reason", ""), "no_event") << r.body.dump();
 }
