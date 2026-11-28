@@ -98,7 +98,12 @@ Config loadConfig(const fs::path& file, const ConfigOverrides& overrides) {
     if (auto v = j.find("volumes"); v != j.end() && v->is_array())
       for (const auto& vol : *v) {
         const auto p = path(vol.is_string() ? vol.get<std::string>() : vol.value("path", ""));
-        (vol.is_object() && vol.value("role", "record") == "spare" ? c.spare_volumes : c.volumes).push_back(p);
+        if (vol.is_object() && vol.value("role", "record") == "spare") {
+          c.spare_volumes.push_back(p);
+        } else {
+          c.volumes.push_back(p);
+          c.volume_max_use_pct.push_back(vol.is_object() ? vol.value("max_use_pct", 0) : 0);  // volumes 와 같은 순서
+        }
       }
     if (c.volumes.empty()) c.volumes.push_back(c.data_dir / "vol0");
     if (auto l = j.find("log"); l != j.end() && l->is_object()) {
@@ -127,6 +132,8 @@ Config loadConfig(const fs::path& file, const ConfigOverrides& overrides) {
     if (auto b = j.find("bootstrap"); b != j.end() && b->is_object()) {
       c.bootstrap.admin_username = b->value("admin_username", "");
       c.bootstrap.mgmt_ips = b->value("mgmt_ips", std::vector<std::string>{});
+      c.bootstrap.camera_subnets = b->value("camera_subnets", std::vector<std::string>{});
+      c.bootstrap.client_cidrs = b->value("client_cidrs", std::vector<std::string>{});
     }
     c.live_linger_s = j.value("live_linger_s", c.live_linger_s);
     if (auto p = j.find("product"); p != j.end() && p->is_object()) c.product.profile = p->value("profile", c.product.profile);

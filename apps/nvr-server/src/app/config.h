@@ -42,6 +42,8 @@ struct Config {
   cluster::ClusterSettings cluster;  // "cluster" 절 — cluster::parseClusterConfig 가 읽는다
   std::vector<std::filesystem::path> volumes;  // 비면 <data_dir>/vol0
   std::vector<std::filesystem::path> spare_volumes;  // volumes 의 {path, role:"spare"}(PRD R2.6 — record 볼륨 장애 때 받는다)
+  // volumes[i] 의 설치 때 할당(max_use_pct, 0 = 정하지 않음) — 서버 첫 시동에 볼륨 한도로 적용한다(--setup, R22.13)
+  std::vector<int> volume_max_use_pct;
   std::filesystem::path log_dir;               // 비면 판의 로그 폴더(<data_dir>/logs — Linux 설치판은 /var/log 아래)
   std::string log_level = "info";
   KeyStoreConfig key_store;  // provider 가 비면 loadConfig 가 플랫폼 기본값(시험 모드 + test_passphrase 면 test-passphrase)으로 채운다
@@ -60,6 +62,9 @@ struct Config {
     // 첫 관리 단말 IP(설치 마법사 9단계 MgmtIps, PRD R8.7 · R22.13). 단일 호스트만(아니면 loadConfig 가 거부). users 가
     // 빈 첫 시동에 첫 관리자와 함께 관리 단말 목록에 더한다.
     std::vector<std::string> mgmt_ips;
+    // 설치 마법사 3단계(R22.13): 카메라 대역(settings.camera_subnets) · 클라이언트 · 관리 단말 허용 대역(netfilter allow) —
+    // 첫 시동(users 0행)에만 적용한다.
+    std::vector<std::string> camera_subnets, client_cidrs;
   } bootstrap;
   struct {
     std::vector<std::string> reserved_names;  // 기본 금지 이름에 더할 이름(제품 · 업체 · 카메라 모델명)

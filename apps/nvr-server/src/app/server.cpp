@@ -800,6 +800,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
       // 첫 시동(users 0행)이면 설치 때 받은 첫 관리 단말 IP 를 함께 넣는다(R8.7 · R22.13). 그 뒤에는 관리자가 고친
       // 목록을 되살리지 않게 다시 넣지 않는다.
       if (db::UserRepo(*db).empty()) {
+        applyFirstStartSettings(cfg, *db, index.get());  // --setup 의 대역 · 볼륨 할당(R22.13)
         for (const auto& ip : cfg.bootstrap.mgmt_ips)
           if (auto err = auth.addMgmtTerminal(ip, "설치"); !err.empty())
             nvr::log::json({{"level", "error"}, {"event", "server.bootstrap_mgmt_ip_failed"}, {"ip", ip}, {"error", err}});

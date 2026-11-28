@@ -11,6 +11,9 @@
 #include <nlohmann/json.hpp>
 
 #include "app/setup_checks.h"
+#include "db/repos.h"
+#include "net/netfilter.h"
+#include "onvif/camera_scope.h"
 #include "nvrcore/edition.h"
 
 namespace nvr::server::app {
@@ -140,9 +143,22 @@ int runSetupCommand(const fs::path& config_file, const fs::path& answers, std::o
   std::sort(vols.begin(), vols.end());
   if (!vols.empty() && !witness) {
     ojson list = ojson::array();
-    for (const auto& [n, path] : vols) list.push_back({{"path", path}});
+    for (const auto& [n, path] : vols) {
+      ojson e = {{"path", path}};
+      // 할당 "%" 는 볼륨 한도 max_use_pct(50~99 로 자름 — PUT /storage/volumes 와 같은 범위). GB 할당은 아직 적용하지 않는다.
+      const std::string spec = v["Volume" + std::to_string(n)];
+      if (const auto semi = spec.find(';'); semi != std::string::npos && spec.back() == '%') {
+        try {
+          e["max_use_pct"] = std::clamp(std::stoi(spec.substr(semi + 1)), 50, 99);
+        } catch (const std::exception&) {
+        }
+      }
+      list.push_back(e);
+    }
     c["volumes"] = list;
   }
+  if (v.count("CameraCidrs") && !witness) obj("bootstrap")["camera_subnets"] = splitList(v["CameraCidrs"]);
+  if (v.count("ClientCidrs") && !witness) obj("bootstrap")["client_cidrs"] = splitList(v["ClientCidrs"]);
   const std::pair<const char*, const char*> ports[] = {{"ApiPort", "api_port"}, {"MediaPort", "media_port"}, {"PeerPort", "peer_port"}};
   for (const auto& [key, field] : ports)
     if (has(key)) c[field] = std::stoi(v[key]);
@@ -199,6 +215,27 @@ int runSetupCommand(const fs::path& config_file, const fs::path& answers, std::o
   result["applied"] = true;
   result["config"] = toU8(config_file);
   return finish(0);
+}
+
+bool applyFirstStartSettings(const Config& cfg, db::Database& db, nvr::store::RecIndex* index) {
+  if (!db::UserRepo(db).empty()) return false;
+  if (!cfg.bootstrap.camera_subnets.empty())
+    onvif::saveCameraSubnets(db, onvif::parseCameraSubnets(nlohmann::json{{"subnets", cfg.bootstrap.camera_subnets}}));
+  if (!cfg.bootstrap.client_cidrs.empty()) {
+    nlohmann::json entries = nlohmann::json::array();
+    for (const auto& cidr : cfg.bootstrap.client_cidrs) entries.push_back({{"cidr", cidr}, {"label", "설치 — 클라이언트 대역"}});
+    for (const auto& ip : cfg.bootstrap.mgmt_ips) entries.push_back({{"cidr", ip}, {"label", "설치 — 관리 단말"}});
+    for (const char* lo : {"127.0.0.1", "::1"}) entries.push_back({{"cidr", lo}, {"label", "설치 — 로컬(상태 확인)"}});
+    nlohmann::json j = net::parseNetFilter(nlohmann::json{{"mode", "allow"}, {"entries", entries}});
+    db::SettingsRepo(db).put("netfilter", j);
+  }
+  if (index)
+    for (size_t i = 0; i < cfg.volumes.size() && i < cfg.volume_max_use_pct.size(); ++i) {
+      if (cfg.volume_max_use_pct[i] <= 0) continue;
+      for (const auto& row : index->volumes())
+        if (fromU8(row.path) == cfg.volumes[i]) index->setVolumeLimits(row.id, cfg.volume_max_use_pct[i], row.reserve_gb);
+    }
+  return true;
 }
 
 std::string takeBootstrapPassword(const fs::path& data_dir) {

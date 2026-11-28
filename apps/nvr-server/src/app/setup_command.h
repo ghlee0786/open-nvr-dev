@@ -13,6 +13,10 @@
 #include <ostream>
 #include <string>
 
+#include "app/config.h"
+#include "db/database.h"
+#include "nvrstore/recindex.h"
+
 namespace nvr::server::app {
 
 // 결과 JSON {items:[{key, result, reason}], applied, config} 를 out 에. 적용 0 · 검사 실패 · 쓰기 실패 1 · 인자 · 값 JSON 오류 2.
@@ -21,6 +25,11 @@ int runSetupCommand(const std::filesystem::path& config_file, const std::filesys
 // 서버 첫 시동의 첫 관리자 비밀번호: <data>/admin-password.txt(운영자가 준 것)는 읽고 지운다. 없으면
 // <data>/bootstrap-admin-password.txt(일회용)를 읽기만 한다. 둘 다 없으면 "".
 std::string takeBootstrapPassword(const std::filesystem::path& data_dir);
+
+// 서버 첫 시동(users 0행 — Active 에서만 부른다)에 --setup 이 남긴 bootstrap 값을 적용한다: camera_subnets →
+// settings.camera_subnets, client_cidrs → netfilter allow(클라이언트 대역 + 관리 단말 IP + 루프백 — 설치판의 상태 확인),
+// volume_max_use_pct → 볼륨 한도(index 가 있을 때). 사용자가 이미 있으면 아무것도 바꾸지 않고 false.
+bool applyFirstStartSettings(const Config& cfg, db::Database& db, nvr::store::RecIndex* index);
 
 // 데이터 폴더를 관리자(· SYSTEM · 이미 있는 서비스 계정)만 쓰게 잠근다 — 비밀번호 파일을 쓰기 전에(플랫폼 부분 setup_acl_*.cpp).
 bool restrictDataDir(const std::filesystem::path& dir, std::string* why);
