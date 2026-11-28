@@ -190,6 +190,20 @@ TEST_F(RolesCanvasTest, RevertRestoresBaseAndClearsNotice) {
 }
 
 TEST_F(RolesCanvasTest, ReductionSaveGoesThroughDangerStep) {
+  // 정문 관제요원(gate) 사용자의 열린 영상 스트림(GET /users/{id}/media-streams, S12-07) — 박 · 윤만 보고 있다
+  http_.route(
+      "GET", QStringLiteral("/api/v1/users/"),
+      [](const FakeHttpServer::Request& req) {
+        json streams = json::array();
+        if (req.path == QStringLiteral("/api/v1/users/u-park/media-streams"))
+          streams.push_back({{"session_id", "s1"}, {"stream_id", 3}, {"kind", "live"}, {"cameras", {"c2"}}});
+        else if (req.path == QStringLiteral("/api/v1/users/u-yoon/media-streams"))
+          streams.push_back({{"session_id", "s2"}, {"stream_id", 1}, {"kind", "playback"}, {"cameras", {"c2", "c1"}}});
+        else if (req.path != QStringLiteral("/api/v1/users/u-choi/media-streams"))
+          return Response::error(404, QStringLiteral("not_found"), QStringLiteral("없음"));
+        return Response::json(200, {{"user_id", "x"}, {"streams", streams}});
+      },
+      true);
   auto p = page();
   p->cycle(kBullet, kLive);
   p->cycle(kBullet, kLive);
@@ -200,8 +214,16 @@ TEST_F(RolesCanvasTest, ReductionSaveGoesThroughDangerStep) {
   EXPECT_EQ(find<QWidget>(dlg, QStringLiteral("S12-07-diff"))->property("text").toString(),
             QStringLiteral("101호 · BulletCam1 · 라이브 : 없음 → 거부"));
   EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S12-07-cut"))->property("tone").toString(), QStringLiteral("bad"));
-  // 끊길 세션 목록은 서버 준비 중(계약 없음) — 표시와 ? 가 있다
-  EXPECT_EQ(find<QWidget>(dlg, QStringLiteral("S12-07-sessions"))->property("screenState").toString(), QStringLiteral("server_pending"));
+  // 끊길 수 있는 영상 세션 — 영향 사용자(박 · 윤 · 최)마다 묻고, 보는 것이 있는 사용자만 줄(사용자 · 라이브/재생 · 카메라 이름)
+  auto* sessions = find<QWidget>(dlg, QStringLiteral("S12-07-sessions"));
+  ASSERT_TRUE(waitFor([&] { return sessions->property("screenState").toString() == QStringLiteral("ready"); }));
+  EXPECT_EQ(sessions->property("text").toString(),
+            QStringLiteral("박관제 · 라이브 · 101호 · BulletCam1
+윤관제 · 재생 · 101호 · BulletCam1, 정문 PTZ-01"));
+  EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S12-07-sessions-count"))->text(), QStringLiteral("열린 영상 세션 2"));
+  for (const char* u : {"u-park", "u-yoon", "u-choi"})
+    EXPECT_EQ(http_.requests("GET", QStringLiteral("/api/v1/users/%1/media-streams").arg(QLatin1String(u))).size(), 1) << u;
+  EXPECT_TRUE(http_.requests("GET", QStringLiteral("/api/v1/users/u-kim/media-streams")).isEmpty());  // gate 가 아님
   QTest::mouseClick(button(dlg, QStringLiteral("S12-07-apply")), Qt::LeftButton);
   auto* danger = p->findChild<ui::kit::DangerConfirm*>(QStringLiteral("S12-07-danger"));
   ASSERT_NE(danger, nullptr);
@@ -217,6 +239,22 @@ TEST_F(RolesCanvasTest, ReductionSaveGoesThroughDangerStep) {
   EXPECT_EQ(p->noticeText(), QStringLiteral("적용됨 · 회수된 영상 세션은 서버가 끊음 · 감사 기록"));
   EXPECT_EQ(cell(p.get(), kBullet, kLive)->cellState(), QStringLiteral("deny"));
   EXPECT_FALSE(cell(p.get(), kBullet, kLive)->changed());
+}
+
+TEST_F(RolesCanvasTest, SessionListFailureIsShownNotHidden) {
+  // 목록을 받지 못하면(권한 · 옛 서버) 빈 목록으로 보이지 않고 받지 못했다고 알린다 — 서버는 그래도 회수된 영상을 끊는다
+  http_.route(
+      "GET", QStringLiteral("/api/v1/users/"),
+      [](const FakeHttpServer::Request&) { return Response::error(403, QStringLiteral("forbidden"), QStringLiteral("권한 없음")); }, true);
+  auto p = page();
+  p->cycle(kBullet, kLive);
+  p->cycle(kBullet, kLive);
+  QDialog* dlg = p->askSave();
+  ASSERT_NE(dlg, nullptr);
+  auto* sessions = find<QWidget>(dlg, QStringLiteral("S12-07-sessions"));
+  ASSERT_TRUE(waitFor([&] { return sessions->property("screenState").toString() == QStringLiteral("error"); }));
+  EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S12-07-sessions-count"))->text(), QStringLiteral("열린 영상 세션을 받지 못했습니다 · 3명"));
+  QTest::mouseClick(button(dlg, QStringLiteral("S12-07-cancel")), Qt::LeftButton);
 }
 
 TEST_F(RolesCanvasTest, CloseAndCancelKeepDraft) {
