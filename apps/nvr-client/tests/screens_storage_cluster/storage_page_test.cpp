@@ -80,6 +80,11 @@ class StoragePageTest : public ::testing::Test {
     }, true);
     http_.route("GET", "/api/v1/storage/event-targets", [this](const auto&) {
       if (targets_status_ != 200) return Response::error(targets_status_, QStringLiteral("x"), QStringLiteral("x"));
+      // 서버 꼴 그대로(811b · routes_storage.cpp eventTargets): {items:[{id, kind, config, state}]} — 전송기가 없어 늘 inactive
+      if (targets_inactive_)
+        return Response::json(
+            200, {{"items", json::array({{{"id", "evt-local-1"}, {"kind", "local"}, {"config", {{"name", "로컬 이벤트"}, {"path", "E:\\events"}}}, {"state", "inactive"}},
+                                         {{"id", "archive-02"}, {"kind", "remote"}, {"config", {{"name", "보관 서버"}, {"url", "https://10.0.0.31:7444"}}}, {"state", "inactive"}}})}});
       return Response::json(200, json::array({{{"id", "evt-local-1"}, {"kind", "local"}, {"path", "E:\\events"}, {"state", "ok"}, {"cameras", 2},
                                                {"today_clips", 412}, {"today_bytes", 9.8e9}},
                                               {{"id", "archive-01"}, {"kind", "remote"}, {"url", "https://10.0.0.30:7444"}, {"state", "retrying"},
@@ -169,6 +174,7 @@ class StoragePageTest : public ::testing::Test {
   bool peer_up_ = true, kek_match_ = false;
   QString crypto_state_ = QStringLiteral("APPROVED");
   bool selftest_pending_ = false;
+  bool targets_inactive_ = false;
 };
 
 }  // namespace
@@ -799,4 +805,19 @@ TEST_F(StoragePageTest, SelftestItemNotRunYetCountsAsNotPassed) {
   ASSERT_TRUE(waitUntil([&] { return ready(p.get(), "S13-04-state-box"); }, kWait));
   EXPECT_TRUE(text(p.get(), QStringLiteral("S13-04-selftest")).startsWith(QStringLiteral("✕ 실패 14/15 · ")))
       << text(p.get(), QStringLiteral("S13-04-selftest")).toStdString();
+}
+
+// 이 판의 서버는 이벤트 저장 대상으로 보내지 않는다(전송기 E3) — 항목 state 가 늘 inactive(811b · PRD REST 표). 「✕ 연결 안 됨」 ·
+// [다시 시도] 가 아니라 회색 「전송 준비 중 · 서버에 전송기 없음」(U-054 K5 덧 · t17s 발견).
+TEST_F(StoragePageTest, InactiveEventTargetIsNotAFailure) {
+  targets_inactive_ = true;
+  auto p = page();
+  ASSERT_TRUE(waitUntil([&] { return ready(p.get(), "S13-03-state"); }, kWait));
+  for (const char* id : {"evt-local-1", "archive-02"}) {
+    SCOPED_TRACE(id);
+    EXPECT_EQ(text(p.get(), QStringLiteral("S13-03-state-%1").arg(QLatin1String(id))), QStringLiteral("전송 준비 중 · 서버에 전송기 없음"));
+    EXPECT_EQ(find<QWidget>(p.get(), QStringLiteral("S13-03-target-%1").arg(QLatin1String(id)))->property("box").toString(), QStringLiteral("plain"));
+    EXPECT_EQ(p->findChild<QPushButton*>(QStringLiteral("S13-03-retry-%1").arg(QLatin1String(id))), nullptr);
+  }
+  EXPECT_EQ(text(p.get(), QStringLiteral("S13-03-name-archive-02")), QStringLiteral("보관 서버"));
 }
