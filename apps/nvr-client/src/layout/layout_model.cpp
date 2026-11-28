@@ -134,9 +134,31 @@ void LayoutModel::setRotation(bool enabled, bool pause_on_event) {
 }
 
 QStringList LayoutModel::setGridSize(const QString& tab, int rows, int cols) {
+  Tab* t = findTab(tab);
+  if (!t) return {};
   std::vector<std::string> cut;
-  editGrid(tab, [&](Grid& g) { cut = resize(g, rows, cols); });
+  editGrid(tab, [&](Grid& g) {
+    cut = resize(g, rows, cols);
+    // 빈 칸에는 숨겨 둔 카메라를 차례로 되돌리고, 새로 넘친 카메라는 숨김에 더한다(디자인 S1-03)
+    std::vector<std::string> hidden = t->hidden;
+    for (Cell& c : g.cells)
+      if (!c.camera && !hidden.empty()) {
+        c.camera = hidden.front();
+        hidden.erase(hidden.begin());
+      }
+    hidden.insert(hidden.end(), cut.begin(), cut.end());
+    t->hidden = std::move(hidden);
+  });
   return toQStringList(cut);
+}
+
+void LayoutModel::setHiddenCameras(const QString& tab, const QStringList& cameras) {
+  Tab* t = findTab(tab);
+  std::vector<std::string> ids;
+  for (const QString& id : cameras) ids.push_back(ss(id));
+  if (!t || t->hidden == ids) return;
+  t->hidden = std::move(ids);
+  emit changed();  // 그리드는 그대로 — 저장만
 }
 
 QStringList LayoutModel::applyPreset(const QString& tab, const QString& name) {

@@ -281,7 +281,10 @@ void AppController::connectActions() {
 
   for (int n = 1; n <= 8; ++n)
     on(QStringLiteral("grid.layout.%1x%1").arg(n), [this, n] {
-      if (!activeTab().isEmpty()) model_->setGridSize(activeTab(), n, n);
+      if (activeTab().isEmpty()) return;
+      const QStringList hidden = model_->setGridSize(activeTab(), n, n);
+      if (!hidden.isEmpty())  // 넘친 카메라는 탭에 숨김으로 남는다(디자인 S1-03) — 알린다
+        window_->showNotice(QStringLiteral("카메라 %1대 숨김 — 분할을 늘리면 다시 보입니다").arg(hidden.size()), 10000);
     });
   for (int n = 1; n <= 9; ++n)
     on(QStringLiteral("tab.goto.%1").arg(n), [this, n] {

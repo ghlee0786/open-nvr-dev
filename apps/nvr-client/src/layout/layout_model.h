@@ -39,7 +39,9 @@ class LayoutModel : public QObject {
   void setRotation(bool enabled, bool pause_on_event);
 
   // 크기 · 프리셋은 카메라를 행 우선 순서로 다시 채우고, 넘쳐 빠진 카메라를 돌려준다.
+  // setGridSize 는 넘친 카메라를 탭 hidden 에 남기고, 늘어난 빈 칸에는 hidden 을 차례로 되돌린다(디자인 S1-03).
   QStringList setGridSize(const QString& tab, int rows, int cols);
+  void setHiddenCameras(const QString& tab, const QStringList& cameras);
   QStringList applyPreset(const QString& tab, const QString& name);  // "1+5"|"1+7"|"1+12"|"2+8"
   void setCellCamera(const QString& tab, int r, int c, const std::optional<QString>& camera);
   void swapCells(const QString& tab, int r1, int c1, int r2, int c2);

@@ -29,6 +29,8 @@ struct Tab {
   int dwell_s = 15;
   bool in_rotation = true;
   Grid grid;
+  // 분할을 줄여 넘친 카메라(디자인 S1-03 「탭에 숨김으로 남김」) — 분할을 늘리면 빈 칸에 차례로 돌아간다. JSON "hidden"(비면 안 씀)
+  std::vector<std::string> hidden;
   // 모르는 탭 키. "grid" 키가 있으면 그 안은 grid 의 모르는 키다.
   nlohmann::json extra = nlohmann::json::object();
   friend bool operator==(const Tab&, const Tab&) = default;

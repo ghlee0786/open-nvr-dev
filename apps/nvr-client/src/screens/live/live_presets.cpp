@@ -53,6 +53,14 @@ QStringList applyGridPreset(layout::LayoutModel* model, const QString& tab, cons
   if (!t || !known) return {};
   Grid target = presetGrid(id);
   const std::vector<std::string> cut = layout::refill(target, t->grid);
+  // 숨겨 둔 카메라를 빈 칸에 차례로 되돌리고, 새로 넘친 카메라는 숨김으로 남긴다(디자인 S1-03) — 아래 단계가 끝난 뒤 정한다
+  std::vector<std::string> hidden = t->hidden;
+  for (Cell& c : target.cells)
+    if (!c.camera && !hidden.empty()) {
+      c.camera = hidden.front();
+      hidden.erase(hidden.begin());
+    }
+  hidden.insert(hidden.end(), cut.begin(), cut.end());
 
   // 모델에는 그리드를 통째로 바꾸는 함수가 없다 — 행열 → 병합 풀기/만들기 → 칸 카메라 순으로 맞춘다.
   // 중간 상태에서 카메라가 잠깐 빠져도 마지막 단계가 target 의 카메라로 다시 채운다.
@@ -72,6 +80,9 @@ QStringList applyGridPreset(layout::LayoutModel* model, const QString& tab, cons
   }
   for (const Cell& c : target.cells)
     model->setCellCamera(tab, c.r, c.c, c.camera ? std::optional<QString>(qs(*c.camera)) : std::nullopt);
+  QStringList keep;
+  for (const std::string& s : hidden) keep << qs(s);
+  model->setHiddenCameras(tab, keep);  // 중간 단계(setGridSize)가 바꾼 숨김을 최종 값으로
 
   QStringList out;
   for (const std::string& s : cut) out << qs(s);
