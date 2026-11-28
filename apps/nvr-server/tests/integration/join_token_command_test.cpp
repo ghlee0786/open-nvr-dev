@@ -39,6 +39,7 @@ TEST(JoinTokenCommand, PrintsOneShotTokenAuditsWithoutTheValue) {
   EXPECT_EQ(t.value("ca_fp", "").size(), 64u);
   EXPECT_GT(t.value("exp_us", int64_t{0}), 0);
   EXPECT_NE(out.find("만료(UTC): "), std::string::npos) << "만료 시각을 보여야 한다(U-051)";
+  EXPECT_EQ(t.value("node_fp", "").size(), 64u) << "첫 노드 노드 인증서 지문(J3 — 합류 쪽 고정 확인)";
   const std::string secret = t.value("secret", "");
   ASSERT_FALSE(secret.empty());
 
