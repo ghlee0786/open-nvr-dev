@@ -14,7 +14,7 @@
     { "cmd": "state", "objectName": "S1-10-0-0", "expect": { "tileState": "T4" } },
     { "cmd": "grab", "objectName": "livePage", "path": "grid-t4.png" },
     { "note": "다시 송출(러너 sim 단계)", "sim": "cam01/resume" },
-    { "note": "화면이 다시 오면 바로 T1", "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileState", "value": "T1", "timeout_ms": 60000 },
+    { "note": "화면이 다시 오면 영상 상태 — 대표 tileState 가 T1 · T3(이벤트 표시, 한 번 오면 남음) · T3s 중 하나(T4 끊김 · T0 · T5 · T12 가 아님, t183 M1 · sb5 와 같은 판정)", "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileState", "value": ["T1", "T3", "T3s"], "timeout_ms": 60000 },
     { "cmd": "state", "objectName": "S1-10-0-0", "expect": { "tileState": "T1" } }
   ],
   "compare": [{ "board": "Tile", "image": "grid-t4.png" }]
