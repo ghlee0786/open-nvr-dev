@@ -5,7 +5,9 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -14,6 +16,9 @@
 
 #include "../record/record_env.h"
 #include "ingest/camera_session_manager.h"
+#include "ingest/recording_gap.h"
+#include "ingest/recording_handover.h"
+#include "nvrcore/time.h"
 #include "rtsp/rtsp_message.h"
 
 using namespace rectest;
@@ -22,6 +27,8 @@ using asio::ip::tcp;
 using nlohmann::json;
 using nvr::server::ingest::CameraSessionManager;
 using nvr::server::ingest::IngestOptions;
+using nvr::server::ingest::RecordingGapMeter;
+using nvr::server::ingest::RecordingHandover;
 using nvr::server::rtsp::RtspMessage;
 using nvr::server::rtsp::StreamParser;
 
@@ -436,4 +443,105 @@ TEST(SessionLimitRecord, RecordRetriesEverySecondThenAlarmsOnce) {
   ASSERT_TRUE(waitUntil([&] { return channel(mgr, cam, "record")["attempts"].size() >= n + 2; }, 20s));
   EXPECT_EQ(events(env, cam, "camera.record_session_limit"), 1u);
   mgr.stop();
+}
+
+// H5-4: 녹화 채널(stream 0)이 세션 한도로 거절돼 붙지 못한 카메라 — 하트비트 record_blocked. 붙으면 빠진다.
+TEST(SessionLimitRecord, RecordBlockedListsCamerasRefusedBySessionLimit) {
+  LimitedCamera camera(0, "453 Not Enough Bandwidth");
+  Env env;
+  const auto cam = env.addCamera(camera.url(), camera.url());
+  CameraSessionManager mgr(*env.nvrdb, env.index.get(), fastOpts());
+  EXPECT_TRUE(mgr.recordBlocked().empty());
+  mgr.setRecordingAllowed(true);
+  mgr.start();
+  ASSERT_TRUE(waitUntil([&] { return mgr.recordBlocked().count(cam) > 0; }, 20s)) << channel(mgr, cam, "record").dump(1);
+  EXPECT_TRUE(mgr.recordingDigest().empty());
+  mgr.stop();
+
+  LimitedCamera open(2, "453 Not Enough Bandwidth");
+  Env env2;
+  const auto cam2 = env2.addCamera(open.url(), open.url());
+  CameraSessionManager ok(*env2.nvrdb, env2.index.get(), fastOpts());
+  ok.setRecordingAllowed(true);
+  ok.start();
+  ASSERT_TRUE(waitUntil([&] { return ok.recordingDigest().count(cam2) > 0; }, 30s)) << channel(ok, cam2, "record").dump(1);
+  EXPECT_TRUE(ok.recordBlocked().empty());
+  ok.stop();
+}
+
+namespace {
+// 두 노드의 수집 — 같은 카메라(같은 id)를 각자의 nvr.db 에 두고 각자 연다. 하트비트 바퀴(시험 0.3초)마다 옛 노드는 새 Active 의
+// recording_digest · record_blocked 를 보고(H5-1 · H5-4), 새 Active 는 옛 노드 digest 를 마지막으로 본 시각으로 공백을 잰다(H5-2).
+struct HandoverRig {
+  explicit HandoverRig(int limit) : camera(limit, "453 Not Enough Bandwidth") {
+    auto same = [](nvr::dto::Camera& c) { c.id = "cam-h"; };
+    old_env.addCamera(camera.url(), camera.url(), same);
+    new_env.addCamera(camera.url(), camera.url(), same);
+  }
+  // 옛 노드가 녹화하다가 내려가고(넘겨주기로 쥠) 새 Active 가 녹화를 맡는다. 공백을 다 재면 detail, 양보는 yielded 에.
+  std::optional<json> switchover(std::chrono::seconds timeout) {
+    old_node.setRecordingAllowed(true);
+    old_node.start();
+    if (!waitUntil([&] { return old_node.recordingDigest().count("cam-h") > 0; }, 30s)) return std::nullopt;
+    handover.begin(old_node.recordingDigest());
+    old_node.setRecordingKeep(handover.keep());
+    old_node.setRecordingAllowed(false);
+    gap.begin("switchover", "node-a", 2, nvr::nowUs());
+    new_node.setRecordingAllowed(true);
+    new_node.start();
+    std::optional<json> detail;
+    int64_t hb = 0;
+    waitUntil([&] {
+      const int64_t now = nvr::nowUs();
+      for (const auto& c : old_node.recordingDigest()) old_seen[c] = now;
+      for (auto& y : handover.yieldBlocked(new_node.recordBlocked(), ++hb)) yielded.push_back(y);
+      old_node.setRecordingKeep(handover.tick(new_node.recordingDigest(), nvr::monotonicUs()));
+      if (!detail) detail = gap.tick(new_node.recordingDigest(), old_seen, nvr::nowUs());
+      std::this_thread::sleep_for(300ms);
+      return detail.has_value();
+    }, timeout);
+    return detail;
+  }
+  ~HandoverRig() {
+    new_node.stop();
+    old_node.stop();
+  }
+  LimitedCamera camera;
+  Env old_env, new_env;
+  CameraSessionManager old_node{*old_env.nvrdb, old_env.index.get(), fastOpts()};
+  CameraSessionManager new_node{*new_env.nvrdb, new_env.index.get(), fastOpts()};
+  RecordingHandover handover{30'000'000};
+  RecordingGapMeter gap{150'000};  // 「아직 녹화 중」 = 같은 바퀴에 봄(바퀴 0.3초 — 한 바퀴 앞에 본 것은 공백)
+  std::map<std::string, int64_t> old_seen;
+  std::vector<json> yielded;
+};
+}  // namespace
+
+// H5-4(PRD R7.5 예외 · R20.2): 한도가 겹침을 못 받는 카메라(한도 1) — 옛 노드가 넘겨주기로 녹화를 쥔 채 새 Active 의 녹화가
+// 세션 한도로 막히면, 새 Active 가 record_blocked 를 두 번 연속 알린 뒤 옛 노드가 양보한다(녹화를 멈춰 세션을 돌려줌 —
+// break-before-make). 굳지 않고 새 Active 가 녹화하며, 공백(H5-2)은 0 이 아닌 실측 값으로 남는다.
+TEST(SessionLimitHandover, OldNodeYieldsAfterTwoBlockedHeartbeatsAndGapIsMeasured) {
+  HandoverRig rig(1);
+  const auto detail = rig.switchover(60s);
+  ASSERT_TRUE(detail.has_value()) << channel(rig.new_node, "cam-h", "record").dump(1) << channel(rig.old_node, "cam-h", "record").dump(1);
+  ASSERT_EQ(rig.yielded.size(), 1u);
+  EXPECT_EQ(rig.yielded[0]["camera"], "cam-h");
+  EXPECT_EQ(rig.yielded[0]["reason"], "session_limit");
+  EXPECT_TRUE(rig.new_node.recordingDigest().count("cam-h"));
+  EXPECT_FALSE(rig.old_node.recordingDigest().count("cam-h"));
+  EXPECT_TRUE(rig.new_node.recordBlocked().empty());
+  ASSERT_TRUE((*detail)["gaps"].contains("cam-h")) << detail->dump();
+  EXPECT_GT((*detail)["gaps"]["cam-h"].get<int64_t>(), 0) << detail->dump();
+  EXPECT_EQ((*detail)["max_gap_ms"], (*detail)["gaps"]["cam-h"]);
+  EXPECT_TRUE((*detail)["unmeasured"].empty());
+}
+
+// 한도가 겹침을 받는 카메라(한도 2)는 양보하지 않는다 — make-before-break 그대로, 공백 0.
+TEST(SessionLimitHandover, RoomyCameraKeepsMakeBeforeBreak) {
+  HandoverRig rig(2);
+  const auto detail = rig.switchover(60s);
+  ASSERT_TRUE(detail.has_value()) << channel(rig.new_node, "cam-h", "record").dump(1);
+  EXPECT_TRUE(rig.yielded.empty());
+  EXPECT_TRUE(rig.old_node.recordingDigest().count("cam-h"));  // 겹침 30초 동안 옛 노드도 녹화
+  EXPECT_EQ((*detail)["gaps"]["cam-h"], 0) << detail->dump();
 }

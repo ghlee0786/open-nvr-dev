@@ -137,6 +137,8 @@ class ClusterService {
   std::function<nlohmann::json()> camera_sessions;
   // 이 노드가 지금 녹화하고 있는 카메라 id 배열 — 하트비트 recording_digest(R7.3). start 전에 정한다. 없으면 빈 배열.
   std::function<nlohmann::json()> recording_digest;
+  // 녹화 채널이 세션 한도로 막힌 카메라 id 배열 — 하트비트 record_blocked(H5-4). start 전에 정한다. 없으면 빈 배열.
+  std::function<nlohmann::json()> record_blocked;
   // 이 노드의 녹화 카메라 수 · 라이브 중계 수 · 부하 {cameras, live_relay, cpu_pct, rx_mbps, write_mbs} — 하트비트와
   // GET /cluster/status 에 싣는다(S14). 없는 값은 뺀다.
   std::function<nlohmann::json()> node_load;
@@ -147,6 +149,13 @@ class ClusterService {
   // Active 피어의 마지막 하트비트 recording_digest. Active 피어가 없거나 그 하트비트가 max_age_us 보다 오래되면 nullopt
   // (확인할 수 없음 — 내려간 노드는 계속 녹화한다, R7.3).
   std::optional<std::set<std::string>> activeRecordingDigest(int64_t max_age_us) const;
+  // Active 피어의 마지막 하트비트 record_blocked 와 그 하트비트를 받은 시각(벽시계 µs — 하트비트마다 다르다). 없거나 오래되면
+  // nullopt(H5-4 양보는 같은 하트비트를 두 번 세지 않는다).
+  struct ActiveBlocked {
+    std::set<std::string> cameras;
+    int64_t heartbeat_us = 0;
+  };
+  std::optional<ActiveBlocked> activeRecordBlocked(int64_t max_age_us) const;
   // node 가 하트비트 recording_digest 에 카메라를 마지막으로 넣은 시각(벽시계 µs) — 그 노드가 사라져도 남는다(전환 공백 H5-2).
   std::map<std::string, int64_t> peerRecordingSeen(const std::string& node) const;
   // 마지막으로 Active 가 된 까닭(bootstrap · reacquire · failover · switchover · force), 그 앞 Active(모르거나 자기면 빈 값), epoch.
@@ -163,6 +172,7 @@ class ClusterService {
     int priority = 0;
     std::map<std::string, int> camera_sessions;  // 마지막 하트비트의 camera_sessions
     std::set<std::string> recording_digest;      // 마지막 하트비트의 recording_digest
+    std::set<std::string> record_blocked;        // 마지막 하트비트의 record_blocked
     std::map<std::string, int64_t> recording_seen_us;  // 카메라 → digest 에서 마지막으로 본 시각(지우지 않음)
     nlohmann::json load = nlohmann::json::object();  // 마지막 하트비트의 cameras · live_relay · 부하
     double rtt_ms = -1;                               // 마지막으로 받은 하트비트의 왕복(못 받았으면 앞 값)

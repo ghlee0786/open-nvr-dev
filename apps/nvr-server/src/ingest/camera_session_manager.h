@@ -80,6 +80,8 @@ class CameraSessionManager : public ILiveChannelControl {
   void setRecordingKeep(std::set<std::string> cameras);
   // 녹화 채널(stream 0)이 실제로 받고 있는(STREAMING) 녹화 카메라 — 하트비트 recording_digest(R7.3).
   std::set<std::string> recordingDigest() const;
+  // 녹화 채널(stream 0)이 세션 한도로 거절돼 아직 붙지 못한 녹화 카메라 — 하트비트 record_blocked(H5-4). 붙으면 빠진다.
+  std::set<std::string> recordBlocked() const;
   // cameras 를 읽어 녹화 채널을 열고 닫는다. URL · 계정 · 전송 방식이 바뀐 채널은 다시 연다.
   void reconcile();
   // 카메라의 캐시 SDP 를 지운다(메모리 · cameras.rtsp_cache) — 다음 연결은 fast_start 하지 않고 DESCRIBE 부터(R3.4-1).
