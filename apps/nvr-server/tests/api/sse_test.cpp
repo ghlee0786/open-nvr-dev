@@ -11,6 +11,7 @@
 #include "api/alarms.h"
 #include "api/api_server.h"
 #include "api/core_routes.h"
+#include "api/sse_events.h"
 #include "api/sse_hub.h"
 #include "nvrcore/time.h"
 #include "support/test_support.h"
@@ -816,4 +817,38 @@ TEST_F(SseTest, AuditCapacityLevelsReachOnlyAuditOrConfigConnections) {
   const auto m = marker("after-capacity");
   ASSERT_TRUE(sawMarker(user, m));
   for (const auto& e : before(user, m)) EXPECT_NE(e.type, "audit_capacity") << e.data.dump();
+}
+
+// 리뷰 0a1b MAJOR — config_changed 의 group_members 는 그 카메라 권한이 있는 연결에만(권한 없는 운영자가 볼 수 없는 카메라 id ·
+// 그 그룹을 알지 않게), layouts 는 그 사용자의 연결에만(누가 저장했는지 모두에게 가지 않게).
+TEST_F(SseTest, ConfigChangedGroupMembersAndLayoutsAreScoped) {
+  const auto cam_a = createCamera("정문");
+  const auto cam_b = createCamera("후문");
+  auto u = userFor("watcher", {cam_a});
+  auto& user = connect(u.token);
+  auto& admin = connect(admin_);
+  auto pub = [&](const nvr::server::db::Change& ch) {
+    const auto e = api::configChangedEvent(ch);
+    ASSERT_TRUE(e) << ch.table;
+    hub_->publish("config_changed", e->data, e->scope);
+  };
+  pub({"group_members", "upsert", {{"group_id", "g1"}, {"camera_id", cam_b}}});
+  pub({"layouts", "upsert", {{"user_id", "someone-else"}}});
+  pub({"group_members", "upsert", {{"group_id", "g1"}, {"camera_id", cam_a}}});
+  pub({"layouts", "upsert", {{"user_id", u.id}}});
+  const auto m = marker("after-config");
+  ASSERT_TRUE(sawMarker(user, m)) << user.raw();
+  ASSERT_TRUE(sawMarker(admin, m)) << admin.raw();
+  int mine = 0;
+  for (const auto& e : before(user, m)) {
+    if (e.type != "config_changed") continue;
+    const std::string d = e.data.dump();
+    EXPECT_EQ(d.find(cam_b), std::string::npos) << "권한 없는 카메라의 그룹 구성원: " << d;
+    EXPECT_EQ(d.find("someone-else"), std::string::npos) << "다른 사용자의 레이아웃: " << d;
+    ++mine;
+  }
+  EXPECT_EQ(mine, 2) << user.raw();  // 자기 카메라의 그룹 구성원 · 자기 레이아웃
+  bool admin_saw_b = false;
+  for (const auto& e : before(admin, m)) admin_saw_b |= e.data.dump().find(cam_b) != std::string::npos;
+  EXPECT_TRUE(admin_saw_b) << admin.raw();
 }

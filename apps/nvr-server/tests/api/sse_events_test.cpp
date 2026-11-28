@@ -9,8 +9,8 @@
 using nlohmann::json;
 using namespace nvr::server;
 
-// 설정 표(Database::configTables)가 바뀌면 {table, id}. 카메라는 그 카메라 권한, 계정 · 역할은 user.manage · system.config 에만, 그 밖의 설정 표는
-// 로그인한 연결 모두. 여러 열 PK 는 id 가 PK 객체다. 설정 표가 아니면 내지 않는다.
+// 설정 표(Database::configTables)가 바뀌면 {table, id}. 카메라 · 그룹 구성원(group_members)은 그 카메라 권한, 계정 · 역할은
+// user.manage · system.config 에만, 레이아웃(layouts — PK user_id)은 그 사용자에게만, 그 밖의 설정 표는 로그인한 연결 모두(리뷰 0a1b MAJOR). 여러 열 PK 는 id 가 PK 객체다. 설정 표가 아니면 내지 않는다.
 TEST(SseEvents, ConfigChangedForConfigTablesWithScope) {
   const auto cam = api::configChangedEvent({"cameras", "upsert", {{"id", "c1"}}});
   ASSERT_TRUE(cam);
@@ -28,8 +28,14 @@ TEST(SseEvents, ConfigChangedForConfigTablesWithScope) {
   const auto members = api::configChangedEvent({"group_members", "upsert", {{"group_id", "g"}, {"camera_id", "c"}}});
   ASSERT_TRUE(members);
   EXPECT_EQ(members->data["id"], (json{{"group_id", "g"}, {"camera_id", "c"}}));
-  EXPECT_FALSE(members->scope.camera_id);
+  EXPECT_EQ(members->scope.camera_id, std::optional<std::string>("c"));
   EXPECT_TRUE(members->scope.perms_any.empty());
+
+  const auto layout = api::configChangedEvent({"layouts", "upsert", {{"user_id", "u1"}}});
+  ASSERT_TRUE(layout);
+  EXPECT_EQ(layout->data["id"], "u1");
+  EXPECT_EQ(layout->scope.user_id, std::optional<std::string>("u1"));
+  EXPECT_FALSE(layout->scope.camera_id);
 
   EXPECT_FALSE(api::configChangedEvent({"sessions", "upsert", {{"id", "s"}}}));
   EXPECT_FALSE(api::configChangedEvent({"audit_log", "upsert", {{"seq", 1}}}));
