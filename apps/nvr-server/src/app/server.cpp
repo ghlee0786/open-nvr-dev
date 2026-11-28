@@ -1251,6 +1251,11 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
           ae.detail = std::move(*d);
           audit.write(ae);
           nvr::log::json({{"event", "cluster.failover_gap"}, {"detail", ae.detail}});
+          // SSE cluster(R12.4) — 같은 전환 event · epoch 에 잰 최대 공백을 실어 한 번 더(live.view 사용자의 배너)
+          json ev = cluster.clusterEvent(ae.reason);
+          ev["event"] = ae.reason;
+          ev["max_gap_ms"] = ingest::sseMaxGapMs(ae.detail);
+          sse.publish("cluster", ev);
         }
     }
     serviceTick();

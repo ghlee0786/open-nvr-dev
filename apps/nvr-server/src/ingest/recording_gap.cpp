@@ -36,4 +36,10 @@ std::optional<nlohmann::json> RecordingGapMeter::tick(const std::set<std::string
                         {"gaps", gaps},      {"max_gap_ms", max_ms}, {"unmeasured", unmeasured}};
 }
 
+nlohmann::json sseMaxGapMs(const nlohmann::json& detail) {
+  const auto g = detail.find("gaps");
+  if (g == detail.end() || !g->is_object() || g->empty()) return nullptr;
+  return detail.value("max_gap_ms", nlohmann::json());
+}
+
 }  // namespace nvr::server::ingest

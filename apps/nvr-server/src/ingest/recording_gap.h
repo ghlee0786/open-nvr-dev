@@ -37,4 +37,7 @@ class RecordingGapMeter {
   std::map<std::string, int64_t> gaps_ms_;  // 잰 카메라
 };
 
+// SSE cluster 전환 이벤트의 max_gap_ms — tick 이 낸 detail 에서 잰 카메라가 있으면 max_gap_ms, 없으면 null.
+nlohmann::json sseMaxGapMs(const nlohmann::json& detail);
+
 }  // namespace nvr::server::ingest

@@ -1704,6 +1704,8 @@ bool ClusterService::setState(State to, int64_t epoch, const std::string& reason
   if (event.empty() || !on_event) return true;
   ev["event"] = event;
   if (event == "syncing") ev["reason"] = reason;
+  // 녹화 공백(H5-2)은 새 Active 가 잰 뒤 같은 event · epoch 로 다시 낸다 — 지금은 아직 모른다(ui 배너)
+  if (event == "failover" || event == "switchover") ev["max_gap_ms"] = nullptr;
   on_event(ev);
   return true;
 }
