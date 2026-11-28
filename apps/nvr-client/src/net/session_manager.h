@@ -170,6 +170,10 @@ class SessionManager : public QObject {
   qint64 home_lost_ms_ = 0;  // 잠긴 동안 세션이 있던 노드(url_)에 처음 닿지 못한 때(steady), 0 = 닿음
   int probe_401_ = 0, probe_reached_ = 0;  // 잠긴 동안 확인 한 바퀴에서 401 · 닿은(답한) 노드 수
   int round_trust_ = 0, round_other_ = 0;  // 장애 조치 한 바퀴의 신뢰 실패 · 그 밖의 실패 수
+  // 노드 발견 한 바퀴에서 연결되지 않은 노드(network · timeout)는 같은 바퀴의 probe · 재개에서 건너뛴다 — 죽은 노드에 한 바퀴에
+  // 두 번(Windows 는 연결 거부까지 수 초) 묻지 않게. 건너뛴 수는 재개의 「그 밖의 실패」로 센다.
+  std::vector<QUrl> round_reached_;
+  int round_unreachable_ = 0;
   std::optional<TrustFailure> login_trust_failure_;
   QList<TrustFailure> trust_failures_;
   bool refreshing_ = false;
