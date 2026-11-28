@@ -248,7 +248,7 @@ function Test-Expect($expect, $reply) {
   return $null
 }
 
-$runnerKeys = @("note", "pause", "expect", "expect_prefix", "overlay", "cluster", "node", "budget_from", "budget_ms", "sim")
+$runnerKeys = @("note", "pause", "expect", "expect_prefix", "overlay", "cluster", "node", "budget_from", "budget_ms", "sim", "skip")
 
 # ---------------------------------------------------------------- 두 노드 + 증인(시나리오 requires.nodes ≥ 2 — .dev/run-demo.ps1 -Cluster)
 # 단계 "cluster": kill-active · kill(node a|b) · start(node a|b) · wait-active(node, timeout_ms) · switchover(지금 Active 에서
@@ -399,7 +399,7 @@ function Save-Evidence($file, [string]$out, [string]$clientDir, $result, [dateti
   $code = switch ($result.결과) { "통과" { 0 } "건너뜀" { 3 } default { 1 } }
   [ordered]@{
     scenario = $result.시나리오; result = $result.결과; exit_code = $code; steps = $result.단계; reason = (Protect-Text $result.이유)
-    measure = $result.측정; seconds = $result."시간(초)"; started = $started.ToString("o"); ended = (Get-Date).ToString("o")
+    measure = $result.측정; skipped_steps = $result.건너뛴단계; seconds = $result."시간(초)"; started = $started.ToString("o"); ended = (Get-Date).ToString("o")
     headless = [bool]$Headless; slot = $slotInfo.Slot; captures = $shots; captures_not_masked_dropped = $unmasked
   } | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 (Join-Path $ev "result.json")
 }
@@ -413,7 +413,7 @@ function Invoke-Scenario($file) {
   $vars = @{ server = $apiBase; user = $adminUser; password = $adminPassword; out = $out; root = $root } + $slotVars
   foreach ($k in $vars.Keys) { $raw = $raw.Replace('${' + $k + '}', (Escape-Json "$($vars[$k])")) }
   $sc = $raw | ConvertFrom-Json
-  $result = [ordered]@{ 시나리오 = $name; 결과 = "실패"; "시간(초)" = 0; 단계 = "0/$(@($sc.steps).Count)"; 이유 = ""; 측정 = "" }
+  $result = [ordered]@{ 시나리오 = $name; 결과 = "실패"; "시간(초)" = 0; 단계 = "0/$(@($sc.steps).Count)"; 이유 = ""; 측정 = ""; 건너뛴단계 = "" }
   $marks = @{}  # cluster 단계의 시각(budget_from)
   # 진짜 OS 포커스가 필요한 시나리오는 PC 전체에서 하나씩 — 다른 실행의 창과 포커스를 다투지 않게
   $desktop = $null
@@ -451,6 +451,12 @@ function Invoke-Scenario($file) {
       $stepNo++
       $label = "#$stepNo $(if ($step.cmd) { $step.cmd } else { 'pause' }) $(if ($step.objectName) { $step.objectName })$(if ($step.note) { " — $($step.note)" })"
       Write-Host "  $label"
+      if ($step.skip) {
+        # 단계 건너뜀(범위 밖 등) — 돌리지 않고 결과 · 증빙에 사유를 남긴다
+        Warn "    건너뜀: $($step.skip)"
+        $result.건너뛴단계 = (@($result.건너뛴단계, "#$stepNo $($step.skip)") | Where-Object { $_ }) -join " · "
+        continue
+      }
       if ($step.overlay -and -not $Headless) {
         if ($overlay) { Set-E2EOverlay $overlay $step.overlay } else { $overlay = Start-E2EOverlay $step.overlay }
       }

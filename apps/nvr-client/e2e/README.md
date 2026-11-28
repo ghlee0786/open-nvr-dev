@@ -72,6 +72,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -NoBuild -Fo
 | `needs_focus` | `true` 면 진짜 OS 포커스 · 활성 창이 있어야 하는 시나리오(창 단축키) — 데스크톱 잠금 안에서 하나씩 돈다(선택, 기본 `false`). |
 | `requires` | `{"nodes": 2, "witness": true}` 이면 두 노드 + 증인에서 돈다 — 한 노드 시나리오가 끝난 뒤 `.dev/run-demo.ps1 -Cluster` 로 다시 띄운다(A = REST B+0 · Active 우선, B = B+4 · peer B+6, 증인 peer B+7, 시험 PKI 로 두 노드가 같은 REST 인증서). 이 PC 에 갖춰지지 않았을 때(run-demo -Cluster 종료 코드 3 — TLS 판 · python cryptography 없음)만 **건너뜀**이고, 증인 · B 가 끝남 · A 가 Active 가 되지 않음 · 인증서 넣기 실패는 실패. 클라이언트는 `--server` A 로 시작한다(B 는 로그인 응답의 `cluster.nodes`). 치환 `${node_a_api}` · `${node_b_api}`. |
 | `steps[].cluster` | 실행기가 하는 노드 단계(드라이버로 보내지 않는다): `kill-active`(지금 Active 강제 종료 · 시각 `kill-active`) · `kill` + `node: "a"\|"b"`(시각 `<node>/kill`) · `start` + `node`(같은 설정 · 데이터 폴더 · 포트로 되살림, 시각 `<node>/start`) · `wait-active` + `node` + `timeout_ms`(로그 `cluster.state` 가 active 가 될 때까지 — 그 노드가 `cluster.promote_blocked` 를 남기면 실패) · `switchover`(Active 에서 `POST /cluster/switchover`). |
+| `steps[].skip` | 그 단계만 돌리지 않을 사유(예: 「범위 밖 — U-046 북마크 뺌」) — 결과 `건너뛴단계` · 증빙 result.json `skipped_steps` 에 남는다. 시나리오 판정에는 넣지 않는다. |
 | `steps[].sim` | 더미 카메라 제어(드라이버로 보내지 않는다): `"<카메라 id>/<동작>"`(예: `cam01/pause` · `cam01/resume`) → 이 슬롯 onvif-sim 제어 API(B+10) `POST /api/cameras/<id>/<동작>`. 실패하면 그 단계가 실패. |
 | `steps[].budget_from` · `budget_ms` | 그 단계가 끝난 시각 − `budget_from` 시각이 `budget_ms` 를 넘으면 실패(예: `kill-active` → 첫 프레임 ≤ 10500 ms, R7.6). 잰 값은 결과 표 `측정` 칸. |
 
