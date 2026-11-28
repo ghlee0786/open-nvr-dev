@@ -218,8 +218,7 @@ TEST_F(RolesCanvasTest, ReductionSaveGoesThroughDangerStep) {
   auto* sessions = find<QWidget>(dlg, QStringLiteral("S12-07-sessions"));
   ASSERT_TRUE(waitFor([&] { return sessions->property("screenState").toString() == QStringLiteral("ready"); }));
   EXPECT_EQ(sessions->property("text").toString(),
-            QStringLiteral("박관제 · 라이브 · 101호 · BulletCam1
-윤관제 · 재생 · 101호 · BulletCam1, 정문 PTZ-01"));
+            QStringLiteral("박관제 · 라이브 · 101호 · BulletCam1\n윤관제 · 재생 · 101호 · BulletCam1, 정문 PTZ-01"));
   EXPECT_EQ(find<QLabel>(dlg, QStringLiteral("S12-07-sessions-count"))->text(), QStringLiteral("열린 영상 세션 2"));
   for (const char* u : {"u-park", "u-yoon", "u-choi"})
     EXPECT_EQ(http_.requests("GET", QStringLiteral("/api/v1/users/%1/media-streams").arg(QLatin1String(u))).size(), 1) << u;
