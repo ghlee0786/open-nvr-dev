@@ -1033,6 +1033,8 @@ TEST_F(ClusterTest, PromotesWhenActiveStopsAndWitnessVisible) {
   EXPECT_GE(took.count(), remaining);
   EXPECT_EQ(b_.cluster->epoch(), 2);
   EXPECT_EQ(b_.db->epoch(), 2);
+  // active() 는 state_ 가 Active 가 된 순간 참 — promoted 는 그 뒤 on_state_change 에서 는다(상태 확인 직후 단언, 같은 꼴 찾기)
+  ASSERT_TRUE(waitFor([&] { return b_.promoted >= 1; }));
   EXPECT_EQ(b_.promoted, 1);
   EXPECT_EQ(b_.cluster->nodes()[0].role, "active");
   // SSE cluster: A 가 하트비트에 답하지 않으면 peer_down(peer = node-a), 승격은 failover · active_node node-b
@@ -1595,6 +1597,8 @@ TEST_F(ClusterTest, ForceActiveWhenPeerAndWitnessAreGone) {
   ASSERT_TRUE(waitFor([&] { return a_.active(); }));
   EXPECT_EQ(a_.cluster->epoch(), 2);
   EXPECT_TRUE(a_.cluster->status()["forced"].get<bool>());
+  // applyForce 는 setState(Active) 뒤에 감사를 쓴다 — 감사도 기다린다(상태 확인 직후 단언, 같은 꼴 찾기)
+  ASSERT_TRUE(waitFor([&] { return a_.audited("cluster.force_active"); }));
   EXPECT_TRUE(a_.audited("cluster.force_active"));
   {  // 명령을 친 OS 사용자가 행위자다(R8.11)
     std::lock_guard lk(a_.mu);
