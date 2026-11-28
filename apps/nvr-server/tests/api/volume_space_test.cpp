@@ -83,3 +83,15 @@ TEST(VolumeSpace, DestroyDoesNotWaitForBlockedMeasure) {
   EXPECT_LT(took([&] { cache.reset(); }).count(), 200);  // 종료가 끊긴 볼륨에 묶이지 않는다
   slow.release();                                         // 떼어 둔 스레드는 그 뒤에 조용히 끝난다
 }
+
+// 주 루프 쪽(저장 정리 · 감시)은 오래된 캐시를 '모름'으로 다룬다 — fresh 는 max_age 안에 잰 것만 준다.
+TEST(VolumeSpace, FreshTreatsOldMeasureAsUnknown) {
+  VolumeSpace cache(20ms, [](const std::filesystem::path&) { return std::optional(VolumeSpace::Space{100, 40}); });
+  const std::filesystem::path vol = "X:/nvr/rec";
+  EXPECT_FALSE(cache.fresh(vol, 60'000'000));  // 아직 안 잼
+  cache.setVolumes({vol});
+  ASSERT_TRUE(eventually([&] { return cache.fresh(vol, 60'000'000).has_value(); }));
+  EXPECT_EQ(cache.fresh(vol, 60'000'000)->space->total, 100u);
+  std::this_thread::sleep_for(5ms);
+  EXPECT_FALSE(cache.fresh(vol, 0));  // 0µs 보다 오래됐다 — 모름
+}
