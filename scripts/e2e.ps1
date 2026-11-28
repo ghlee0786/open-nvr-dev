@@ -401,9 +401,17 @@ function Save-Evidence($file, [string]$out, [string]$clientDir, $result, [dateti
       if ($j.out) { $shots += $n } else { $unmasked += $n }
     }
   }
-  foreach ($log in @("client.stdout.log", "client.stderr.log")) { Copy-ProtectedText (Join-Path $out $log) (Join-Path $ev $log) }
-  foreach ($log in @(Get-ChildItem -LiteralPath $clientDir -Recurse -Filter *.log -File -ErrorAction SilentlyContinue)) {
-    Copy-ProtectedText $log.FullName (Join-Path $ev "client-$($log.Name)") 2000
+  # client new 단계의 두 번째 프로필부터: client-<n>.std*.log · 프로필 폴더 <clientDir>-<n> → client-<n>-<이름>
+  foreach ($log in @(Get-ChildItem -LiteralPath $out -Filter "client*.std*.log" -File -ErrorAction SilentlyContinue)) {
+    Copy-ProtectedText $log.FullName (Join-Path $ev $log.Name)
+  }
+  $profiles = @(@{ Dir = $clientDir; Tag = "" }) + @(Get-ChildItem -Path "$clientDir-*" -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name.Substring((Split-Path $clientDir -Leaf).Length) -match '^-\d+$' } |
+    ForEach-Object { @{ Dir = $_.FullName; Tag = $_.Name.Substring((Split-Path $clientDir -Leaf).Length) } })
+  foreach ($p in $profiles) {
+    foreach ($log in @(Get-ChildItem -LiteralPath $p.Dir -Recurse -Filter *.log -File -ErrorAction SilentlyContinue)) {
+      Copy-ProtectedText $log.FullName (Join-Path $ev "client$($p.Tag)-$($log.Name)") 2000
+    }
   }
   $code = switch ($result.결과) { "통과" { 0 } "건너뜀" { 3 } default { 1 } }
   [ordered]@{
