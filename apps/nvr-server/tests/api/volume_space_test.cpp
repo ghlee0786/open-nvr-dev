@@ -95,3 +95,29 @@ TEST(VolumeSpace, FreshTreatsOldMeasureAsUnknown) {
   std::this_thread::sleep_for(5ms);
   EXPECT_FALSE(cache.fresh(vol, 0));  // 0µs 보다 오래됐다 — 모름
 }
+
+// 끊긴 NAS 하나의 재기가 막혀도 다른 볼륨(로컬)은 계속 새로 잰다 — 차례로 재면 로컬까지 30초 뒤 '모름'이 되어 용량 정리가
+// 멈추고 디스크가 차 녹화가 멈출 수 있다(t17t c19e MINOR 1 · 총괄 결함). 막힌 볼륨의 재기는 쌓이지 않는다(볼륨당 한 번에 하나).
+TEST(VolumeSpace, BlockedVolumeDoesNotStallOthers) {
+  SlowSpace slow;
+  auto local_calls = std::make_shared<std::atomic<int>>(0);
+  const std::filesystem::path nas = "X:/nas/rec", local = "C:/nvr/rec";
+  VolumeSpace cache(20ms, [slow_fn = slow.fn(), local_calls, local](const std::filesystem::path& p) {
+    if (p == local) {
+      ++*local_calls;
+      return std::optional(VolumeSpace::Space{200, 80});
+    }
+    return slow_fn(p);
+  });
+  cache.setVolumes({nas, local});  // 막히는 NAS 가 앞
+  ASSERT_TRUE(eventually([&] { return *slow.calls >= 1; }));
+  ASSERT_TRUE(eventually([&] { return cache.fresh(local, 30'000'000).has_value(); }));
+  EXPECT_EQ(cache.get(local)->space->free, 80u);
+  const int64_t first = cache.get(local)->measured_us;
+  ASSERT_TRUE(eventually([&] { return cache.get(local)->measured_us > first; }));  // 다시 잰다
+  ASSERT_TRUE(eventually([&] { return *local_calls >= 5; }));
+  EXPECT_FALSE(cache.get(nas));    // 아직 못 잼
+  EXPECT_EQ(*slow.calls, 1);       // 막힌 재기가 쌓이지 않는다
+  slow.release();
+  ASSERT_TRUE(eventually([&] { return cache.get(nas) && cache.get(nas)->space; }));
+}
