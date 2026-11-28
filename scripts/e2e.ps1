@@ -195,6 +195,8 @@ if ($Headless) {
 }
 # 증빙에서 가릴 낱말 — 데모 관리자 · 이 PC 이름(조작 잠금 띠 「관제석 <PC 이름>」 S1-18-since · 알람 콘솔 관제석 글, t183 E1)
 $maskWords = @($adminUser, $env:COMPUTERNAME) | Where-Object { $_ }
+# 늘 칠할 위젯 — 조작 잠금 띠 「관제석 <PC 이름> · 시각」 · 알람 콘솔 「… 관제석 …」(t183 E1, 드라이버 grab redact_names)
+$maskNames = @("S1-18-since", "S16-05-label")
 $evRoot = $null
 if ($EvidenceDir) {
   $evRoot = [IO.Path]::GetFullPath([IO.Path]::Combine($root, $EvidenceDir))
@@ -465,6 +467,7 @@ function Invoke-Scenario($file) {
       $cmd = [ordered]@{ id = $stepNo }
       foreach ($p in $step.PSObject.Properties) { if ($runnerKeys -notcontains $p.Name) { $cmd[$p.Name] = $p.Value } }
       if ($cmd.cmd -eq "grab" -and -not [IO.Path]::IsPathRooted($cmd.path)) { $cmd.path = Join-Path $out $cmd.path }
+      if ($cmd.cmd -eq "grab") { $cmd.redact = @($maskWords); $cmd.redact_names = @($maskNames) }  # 계정 · PC 이름이 든 글 위젯은 드라이버가 검게(t183 E1)
       $timeout = $(if ($step.timeout_ms) { [int]$step.timeout_ms } else { 5000 }) + 15000
       $reply = Send-Command $conn ($cmd | ConvertTo-Json -Compress -Depth 10) $timeout
       if (-not $reply.ok) { throw "$label → $($reply.error)" }
@@ -489,7 +492,7 @@ function Invoke-Scenario($file) {
       }
       if ($evRoot) {
         # 단계마다 창 grab(증빙) — 실패해도 시나리오 판정에는 넣지 않는다
-        try { Send-Command $conn (@{ id = 0; cmd = "grab"; window = $true; all_windows = $true; path = (Join-Path $out ("step-{0:D2}.png" -f $stepNo)) } | ConvertTo-Json -Compress) 15000 | Out-Null } catch {}
+        try { Send-Command $conn (@{ id = 0; cmd = "grab"; window = $true; all_windows = $true; redact = @($maskWords); redact_names = @($maskNames); path = (Join-Path $out ("step-{0:D2}.png" -f $stepNo)) } | ConvertTo-Json -Compress) 15000 | Out-Null } catch {}
       }
     }
     $result.단계 = "$stepNo/$(@($sc.steps).Count)"
@@ -507,7 +510,7 @@ function Invoke-Scenario($file) {
     $result.단계 = "$([math]::Max(0, $stepNo - 1))/$(@($sc.steps).Count)"
     # 실패한 순간의 화면을 남긴다(드라이버가 살아 있으면)
     if ($conn) {
-      try { Send-Command $conn (@{ id = 0; cmd = "grab"; window = $true; all_windows = $true; path = (Join-Path $out "failure.png") } | ConvertTo-Json -Compress) 15000 | Out-Null } catch {}
+      try { Send-Command $conn (@{ id = 0; cmd = "grab"; window = $true; all_windows = $true; redact = @($maskWords); redact_names = @($maskNames); path = (Join-Path $out "failure.png") } | ConvertTo-Json -Compress) 15000 | Out-Null } catch {}
     }
   } finally {
     if ($conn) { $conn.Tcp.Close() }

@@ -14,6 +14,8 @@
 #include <QHostAddress>
 #include <QImage>
 #include <QItemSelectionModel>
+#include <QLineEdit>
+#include <QLabel>
 #include <QJsonArray>
 #include <QKeyEvent>
 #include <QKeySequence>
@@ -353,6 +355,8 @@ QJsonObject E2eDriver::doGrab(const Command& c, QString* error) {
   }
   QPixmap pm = w->grab();
   QJsonArray windows;
+  QList<QWidget*> grabbed{w};                    // 그림에 든 최상위 창(가림 대상 위젯을 찾는 곳)
+  QPoint origin = w->mapToGlobal(QPoint(0, 0));  // 그림 (0,0) 의 화면 좌표
   if (c.objectName.isEmpty() && c.args.value(QLatin1StringView("all_windows")).toBool()) {
     // 증빙: 주 창 grab 에는 소유 대화 상자 · 팝업(별도 최상위 창)이 빠진다 — 보이는 최상위 창을 화면 자리대로
     // 겹쳐 그린다. 그림 원점 = 모든 창을 감싼 사각형의 왼쪽 위(주 창 밖으로 나간 창도 잘리지 않게). 주 창 먼저,
@@ -382,6 +386,39 @@ QJsonObject E2eDriver::doGrab(const Command& c, QString* error) {
     }
     p.end();
     pm = canvas;
+    grabbed = tops;
+    origin = bounds.topLeft();
+  }
+  // 증빙 가림(U-053 · t183 E1): "redact": [낱말…] 이면 그 낱말이 글에 든 보이는 글 위젯(QLabel · 단추 · 입력 칸)을
+  // 그림에서 검게 칠한다 — OCR 가림(scripts/e2e/redact.ps1)이 놓치는 PC 이름 · 계정을 위젯 자리로 막는다.
+  // "redact_names": [objectName…] 이면 그 이름의 보이는 위젯 자리를 늘 칠한다(낱말과 상관없이 — 조작 잠금 띠 S1-18-since ·
+  // 알람 콘솔 S16-05-label 처럼 PC 이름 · 관제석이 드는 자리).
+  QStringList words, names;
+  for (const QJsonValue& v : c.args.value(QLatin1StringView("redact")).toArray())
+    if (!v.toString().isEmpty()) words << v.toString();
+  for (const QJsonValue& v : c.args.value(QLatin1StringView("redact_names")).toArray())
+    if (!v.toString().isEmpty()) names << v.toString();
+  int redacted = 0;
+  if (!words.isEmpty() || !names.isEmpty()) {
+    QPainter p(&pm);
+    for (QWidget* top : grabbed) {
+      for (QWidget* x : top->findChildren<QWidget*>()) {
+        if (!x->isVisible()) continue;
+        if (names.contains(x->objectName())) {
+          p.fillRect(QRect(x->mapToGlobal(QPoint(0, 0)) - origin, x->size()), Qt::black);
+          ++redacted;
+          continue;
+        }
+        QString t;
+        if (auto* l = qobject_cast<QLabel*>(x)) t = l->text();
+        else if (auto* b = qobject_cast<QAbstractButton*>(x)) t = b->text();
+        else if (auto* e = qobject_cast<QLineEdit*>(x)) t = e->text();
+        if (t.isEmpty() || std::none_of(words.begin(), words.end(), [&](const QString& wd) { return t.contains(wd, Qt::CaseInsensitive); }))
+          continue;
+        p.fillRect(QRect(x->mapToGlobal(QPoint(0, 0)) - origin, x->size()), Qt::black);
+        ++redacted;
+      }
+    }
   }
   QImage img = pm.toImage();
   // 배율을 PNG 해상도(pHYs)로 남긴다 — 96 dpi = 1배. 비교 스크립트가 캔버스를 같은 논리 크기로 그린다.
@@ -400,6 +437,7 @@ QJsonObject E2eDriver::doGrab(const Command& c, QString* error) {
                   {QStringLiteral("height"), img.height()},
                   {QStringLiteral("dpr"), dpr}};
   if (!windows.isEmpty()) out.insert(QStringLiteral("windows"), windows);
+  if (!words.isEmpty() || !names.isEmpty()) out.insert(QStringLiteral("redacted"), redacted);
   return out;
 }
 

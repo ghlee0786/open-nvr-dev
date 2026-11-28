@@ -374,6 +374,58 @@ TEST_F(DriverTest, GrabAllWindowsIncludesOwnedDialog) {
   EXPECT_EQ(img.width(), qRound(300 * dpr));
 }
 
+// 증빙 가림(t183 E1): "redact" 낱말이 글에 든 보이는 글 위젯은 그림에서 검게 — 조작 잠금 띠 「관제석 <PC 이름>」 처럼
+TEST_F(DriverTest, GrabRedactsWidgetsWhoseTextHasWords) {
+  QMainWindow main;
+  main.setGeometry(100, 100, 300, 200);
+  auto* box = new QWidget;
+  auto* lay = new QVBoxLayout(box);
+  auto* secret = new QLabel(QStringLiteral("관제석 Host-E2E · 14:02 부터"));
+  auto* plain = new QLabel(QStringLiteral("조작 잠김"));
+  for (QLabel* l : {secret, plain}) {
+    l->setAutoFillBackground(true);
+    l->setPalette(QPalette(QColor(250, 250, 250)));
+    l->setMinimumHeight(40);
+    lay->addWidget(l);
+  }
+  main.setCentralWidget(box);
+  main.show();
+  ASSERT_TRUE(test::waitFor([&] { return main.isVisible(); }));
+  QTemporaryDir dir;
+  const QString path = dir.filePath(QStringLiteral("r.png"));
+  const QJsonObject r = run(QJsonDocument(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("grab")},
+                                                      {QStringLiteral("window"), true},
+                                                      {QStringLiteral("redact"), QJsonArray{QStringLiteral("host-e2e")}},
+                                                      {QStringLiteral("path"), path}})
+                                .toJson(QJsonDocument::Compact));
+  ASSERT_TRUE(r.value(QLatin1StringView("ok")).toBool()) << r.value(QLatin1StringView("error")).toString().toStdString();
+  EXPECT_EQ(r.value(QLatin1StringView("redacted")).toInt(), 1);  // 대소문자 무시 · 든 위젯 하나만
+  const QImage img(path);
+  const double dpr = r.value(QLatin1StringView("dpr")).toDouble();
+  auto at = [&](QWidget* x) {
+    const QPoint c = x->mapTo(&main, x->rect().center());
+    return img.pixelColor(qRound(c.x() * dpr), qRound(c.y() * dpr));
+  };
+  EXPECT_EQ(at(secret), QColor(Qt::black));
+  EXPECT_NE(at(plain), QColor(Qt::black));
+
+  // redact_names: 글과 상관없이 그 objectName 자리를 칠한다(S1-18-since · S16-05-label)
+  plain->setObjectName(QStringLiteral("S1-18-since"));
+  const QString path2 = dir.filePath(QStringLiteral("n.png"));
+  const QJsonObject r2 = run(QJsonDocument(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("grab")},
+                                                       {QStringLiteral("window"), true},
+                                                       {QStringLiteral("redact_names"), QJsonArray{QStringLiteral("S1-18-since")}},
+                                                       {QStringLiteral("path"), path2}})
+                                 .toJson(QJsonDocument::Compact));
+  ASSERT_TRUE(r2.value(QLatin1StringView("ok")).toBool());
+  EXPECT_EQ(r2.value(QLatin1StringView("redacted")).toInt(), 1);
+  const QImage img2(path2);
+  const QPoint pc = plain->mapTo(&main, plain->rect().center());
+  EXPECT_EQ(img2.pixelColor(qRound(pc.x() * dpr), qRound(pc.y() * dpr)), QColor(Qt::black));
+  const QPoint sc = secret->mapTo(&main, secret->rect().center());
+  EXPECT_NE(img2.pixelColor(qRound(sc.x() * dpr), qRound(sc.y() * dpr)), QColor(Qt::black));  // 낱말을 안 줬으니 그대로
+}
+
 TEST_F(DriverTest, DragPressesOnSourceAndReleasesOnTarget) {
   const QJsonObject r = run(R"({"cmd":"drag","from":"S99-05","to":"S99-06"})");
   ASSERT_TRUE(r.value(QLatin1StringView("ok")).toBool()) << r.value(QLatin1StringView("error")).toString().toStdString();
