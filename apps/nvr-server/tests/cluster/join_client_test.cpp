@@ -18,6 +18,7 @@
 #include "auth/auth.h"
 #include "cluster/join_token.h"
 #include "db/database.h"
+#include "nvrcore/encoding.h"
 #include "nvrtls/cert_store.h"
 #include "peer_test_util.h"
 #include "support/test_support.h"
