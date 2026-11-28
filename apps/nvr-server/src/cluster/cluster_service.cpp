@@ -170,6 +170,26 @@ int ClusterService::peerCameraSessions(const std::string& camera_id, int64_t max
   return n;
 }
 
+std::optional<std::set<std::string>> ClusterService::activeRecordingDigest(int64_t max_age_us) const {
+  const int64_t now = nvr::nowUs();
+  std::lock_guard lk(mu_);
+  for (const auto& p : peers_)
+    if (p.state == "active" && p.last_ok_us > 0 && now - p.last_ok_us <= max_age_us) return p.recording_digest;
+  return std::nullopt;
+}
+
+std::map<std::string, int64_t> ClusterService::peerRecordingSeen(const std::string& node) const {
+  std::lock_guard lk(mu_);
+  for (const auto& p : peers_)
+    if (p.node == node) return p.recording_seen_us;
+  return {};
+}
+
+ClusterService::Activation ClusterService::lastActivation() const {
+  std::lock_guard lk(mu_);
+  return activation_;
+}
+
 namespace {
 
 // 갈라진 꼬리를 올리지 못해 스냅숏을 미룬다 — status resync_blocked 로 드러낸다(R7.4).
@@ -232,8 +252,9 @@ json ClusterService::heartbeatJson() {
     std::lock_guard lk(mu_);
     for (const auto& p : peers_) acked = std::min(acked, p.acked_seq >= 0 ? p.acked_seq : p.oplog_seq);
   }
-  // recording_digest 는 녹화 이중화(R7.5)가 채운다 — 지금은 빈 값이다. camera_sessions 는 수집(R20.2)이 알린다.
+  // recording_digest 는 녹화 중인 카메라(R7.3), camera_sessions 는 카메라별 세션 수(R20.2) — 수집이 알린다.
   json sessions = camera_sessions ? camera_sessions() : json::object();
+  json digest = recording_digest ? recording_digest() : json::array();
   json hb = {{"node", cfg_.node_id},
           {"state", stateName(s)},
           {"epoch", epoch_.load()},
@@ -242,7 +263,7 @@ json ClusterService::heartbeatJson() {
           {"lease_remaining_ms", remaining},
           {"split_brain_epoch", split_epoch_.load()},
           {"versions", versions(db_)},
-          {"recording_digest", json::array()},
+          {"recording_digest", digest.is_array() ? digest : json::array()},
           {"camera_sessions", sessions.is_object() ? sessions : json::object()},
           {"priority", cfg_.priority},
           {"url", cfg_.self_url},
@@ -1201,6 +1222,11 @@ std::vector<ClusterService::Seen> ClusterService::pollPeers() {
     if (const auto cs = hb->find("camera_sessions"); cs != hb->end() && cs->is_object())
       for (const auto& [cam, n] : cs->items())
         if (n.is_number_integer() && n.get<int64_t>() > 0 && n.get<int64_t>() <= 64) p.camera_sessions[cam] = n.get<int>();
+    p.recording_digest.clear();
+    if (const auto rd = hb->find("recording_digest"); rd != hb->end() && rd->is_array())
+      for (const auto& c : *rd)
+        if (c.is_string()) p.recording_digest.insert(c.get<std::string>());
+    for (const auto& c : p.recording_digest) p.recording_seen_us[c] = nvr::nowUs();
     p.last_ok_us = nvr::nowUs();
     peer_seen_ = true;
     seen.push_back({i, std::move(*hb)});
@@ -1646,6 +1672,10 @@ bool ClusterService::setState(State to, int64_t epoch, const std::string& reason
   if (to == State::Active) split_epoch_ = 0;
   if (from == to) return true;
   state_ = to;
+  if (to == State::Active) {  // on_state_change 앞에 — 받는 쪽이 곧바로 읽는다
+    std::lock_guard lk(mu_);
+    activation_ = {reason, last_active_ == cfg_.node_id ? "" : last_active_, e};
+  }
   nvr::log::json({{"event", "cluster.state"},
                   {"node", cfg_.node_id},
                   {"state", stateName(to)},
@@ -1674,6 +1704,8 @@ bool ClusterService::setState(State to, int64_t epoch, const std::string& reason
   if (event.empty() || !on_event) return true;
   ev["event"] = event;
   if (event == "syncing") ev["reason"] = reason;
+  // 녹화 공백(H5-2)은 새 Active 가 잰 뒤 같은 event · epoch 로 다시 낸다 — 지금은 아직 모른다(ui 배너)
+  if (event == "failover" || event == "switchover") ev["max_gap_ms"] = nullptr;
   on_event(ev);
   return true;
 }

@@ -30,6 +30,7 @@
 #include "net/rest_client.h"
 #include "screens/health/health_widgets.h"
 #include "sysmon/local_resource_sampler.h"
+#include "sysmon/server_health.h"
 #include "ui/help_button.h"
 #include "ui/icons.h"
 #include "ui/kit/badge.h"
@@ -76,6 +77,8 @@ const QString kCluster = QStringLiteral("/api/v1/cluster/status");
 const QString kSystemConfig = QStringLiteral("system.config");
 const QString kCameraManage = QStringLiteral("camera.manage");
 const QString kClusterManage = QStringLiteral("cluster.manage");
+const QString kStorageManage = QStringLiteral("storage.manage");
+const QString kVolumes = QStringLiteral("/api/v1/storage/volumes");
 const QString kDiagnostics = QStringLiteral("/api/v1/system/diagnostics");
 const QString kSelftest = QStringLiteral("/api/v1/system/selftest");
 const QString kAuditView = QStringLiteral("audit.view");
@@ -1037,6 +1040,7 @@ void HealthPage::reloadHealth() {
     self->cards_state_->showReady();
     self->applyHealth();
     self->reloadCluster();
+    self->reloadVolumes();
   });
 }
 
@@ -1110,6 +1114,7 @@ void HealthPage::applyHealth() {
   refreshGrid();
 
   const ResourceMetric* disk = metricOf(h.server, ResourceKind::Disk);
+  if (!(disk && disk->percent >= 0) && storage_volumes_.percent >= 0) disk = &storage_volumes_;  // health 에 volumes 가 없을 때
   if (disk && disk->percent >= 0) {
     const ResourceLevel lv = levelOf(disk->percent);
     storage_card_->set(lv == ResourceLevel::Danger ? Mark::Critical : markFor(lv == ResourceLevel::Warn ? Tone::Warn : Tone::Normal),
@@ -1124,6 +1129,25 @@ void HealthPage::applyHealth() {
   applyCluster();
   applyTime();
   refreshIssues();
+}
+
+void HealthPage::reloadVolumes() {
+  const ResourceMetric* disk = metricOf(info_.server, ResourceKind::Disk);
+  const quint64 gen = ++vgen_;
+  if (!deps_.rest || (disk && disk->percent >= 0) || !can(kStorageManage)) {
+    storage_volumes_ = {};
+    return;
+  }
+  QPointer<HealthPage> self(this);
+  deps_.rest->get(kVolumes, [self, gen](net::ApiResult r) {
+    if (!self || gen != self->vgen_) return;
+    if (!r.ok) return;  // 응답 없음 · 거절 — 직전 값 그대로
+    const json items = r.body.is_object() ? r.body.value("items", json::array()) : json::array();
+    const ResourceSnapshot snap = sysmon::fromHealthJson({{"volumes", items}});
+    const ResourceMetric* m = metricOf(snap, ResourceKind::Disk);
+    self->storage_volumes_ = m ? *m : ResourceMetric{};
+    self->applyHealth();
+  });
 }
 
 // GET /cluster/status — cluster.manage 가 있을 때만 묻는다(없으면 이 노드 역할만). S18-02 이중화 카드 · S18-07 ② 에 쓴다.

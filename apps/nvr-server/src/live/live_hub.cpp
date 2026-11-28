@@ -125,6 +125,35 @@ void LiveHub::unsubscribe(uint64_t id) {
   if (last) control_.releaseLive(key.first, key.second);
 }
 
+void LiveHub::moveSubscribers(const std::string& camera_id, int from, int to) {
+  bool first = false, last = false;
+  {
+    std::lock_guard lk(mu_);
+    const auto fk = std::make_pair(camera_id, from), tk = std::make_pair(camera_id, to);
+    Channel& dst = channel(tk);
+    int moved = 0;
+    for (auto& [id, s] : subs_) {
+      if (s->key != fk || s->stop) continue;
+      s->key = tk;
+      s->cursor = dst.gop_seq ? dst.gop_seq : dst.next_seq;
+      s->skipping = dst.gop_seq == 0;
+      s->catch_up_until = dst.ring.empty() ? 0 : dst.ring.back().seq;
+      s->key_only = false;
+      s->params_version = 0;  // 새 stream 의 StreamParams 를 다시 준다
+      ++moved;
+    }
+    if (moved == 0) return;
+    Channel& src = channel(fk);
+    src.subscribers -= moved;
+    last = src.subscribers == 0;
+    first = dst.subscribers == 0;
+    dst.subscribers += moved;
+    cv_.notify_all();
+  }
+  if (first) control_.acquireLive(camera_id, to);
+  if (last) control_.releaseLive(camera_id, from);
+}
+
 void LiveHub::onStreamInfo(const std::string& camera_id, int stream, const nvr::StreamParams& params) {
   std::lock_guard lk(mu_);
   Channel& ch = channel({camera_id, stream});

@@ -108,6 +108,8 @@ struct CameraSessionManager::Channel {
   std::atomic<int64_t> last_rx_mono{0};
   int64_t online_since_mono = 0;
   int limit_rejects = 0;
+  int64_t limit_since_mono = 0;  // 녹화 채널이 세션 한도로 처음 거절된 단조 시각(0 = 아님) — 1초 재시도 창(R7.6)
+  bool limit_alarmed = false;    // camera.record_session_limit 를 남겼다
   std::deque<json> attempts;
   bool reopen = false;  // 설정이 바뀌어 다시 열어야 한다
   bool identity_checked = false;  // 이번 시도의 장치 대조를 마쳤다(다음 시도는 다시 — 5분 캐시는 대조 쪽이 한다)
@@ -163,6 +165,25 @@ void CameraSessionManager::setRecordingAllowed(bool allowed, std::string reason)
     started = started_;
   }
   if (started) reconcile();
+}
+
+void CameraSessionManager::setRecordingKeep(std::set<std::string> cameras) {
+  bool started;
+  {
+    std::lock_guard lk(mu_);
+    if (recording_keep_ == cameras) return;
+    recording_keep_ = std::move(cameras);
+    started = started_;
+  }
+  if (started) reconcile();
+}
+
+std::set<std::string> CameraSessionManager::recordingDigest() const {
+  std::set<std::string> out;
+  std::lock_guard lk(mu_);
+  for (const auto& [key, ch] : channels_)
+    if (key.second == 0 && ch->online && ch->record_wanted) out.insert(key.first);
+  return out;
 }
 
 std::vector<std::pair<std::string, CameraSessionManager::Target>> CameraSessionManager::loadTargets(
@@ -257,7 +278,7 @@ void CameraSessionManager::configureLocked(Channel& ch, const Target& t) {
   }
   ch.configured = true;
   ch.enabled = t.enabled;
-  ch.record_wanted = ch.stream == 0 && t.record && (recording_allowed_ || t.dual);
+  ch.record_wanted = ch.stream == 0 && recordsLocked(ch.camera_id, t);
   ch.url = url;
   ch.username = username;
   ch.password = password;
@@ -272,6 +293,10 @@ void CameraSessionManager::configureLocked(Channel& ch, const Target& t) {
   ch.reopen = ch.reopen || changed || ch.want_audio != want_audio;
   ch.want_audio = want_audio;
   ch.record_audio = t.audio_policy == "live_and_record";
+}
+
+bool CameraSessionManager::recordsLocked(const std::string& camera_id, const Target& t) const {
+  return t.record && (recording_allowed_ || t.dual || recording_keep_.count(camera_id) > 0);
 }
 
 bool CameraSessionManager::wantedLocked(const Channel& ch) const {
@@ -414,6 +439,8 @@ void CameraSessionManager::openLocked(const std::shared_ptr<Channel>& ch) {
         ch->online = true;
         ch->online_since_mono = nvr::monotonicUs();
         ch->limit_rejects = 0;
+        ch->limit_since_mono = 0;
+        ch->limit_alarmed = false;
         // 동시에 n 개가 받고 있으면 한도는 n 이상이다 — 실측 값이 그보다 낮으면 올린다(R20.2, 리뷰 dc0b F1)
         const int64_t now = nvr::monotonicUs();
         concurrent = 1 + (peer_sessions_ ? peer_sessions_(ch->camera_id, kPeerFreshUs) : 0);
@@ -484,6 +511,8 @@ void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t
   int64_t delay_ms = 0;
   std::optional<json> stale;  // stale_cache 로 SDP 를 지운 캐시
   int observed = 0;           // 세션 한도 실측 — 거절될 때 이 카메라에 열려 있던 세션 수(R20.2)
+  std::vector<int> preempt;   // 녹화를 위해 비울 라이브 단계(R20.2 우선순위)
+  bool limit_alarm = false;
   {
     std::lock_guard lk(mu_);
     if (ch->gen != gen) return;
@@ -534,9 +563,19 @@ void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t
       auth_locked = true;
       ch->auth_failures = 0;
       delay_ms = kAuthLockMs;
+    } else if (const bool record_limit = failure_class == "session_limit" && ch->stream == 0 && ch->record_wanted;
+               record_limit && (ch->limit_since_mono == 0 ||
+                                nvr::monotonicUs() - ch->limit_since_mono < opts_.session_limit_retry_window_ms * 1000)) {
+      // 녹화(주)가 세션 한도에 걸렸다(R7.6 예외 — 끊긴 노드의 세션이 Session timeout 동안 남음 · 겹침). 라이브 단계를 비우고
+      // 늘지 않는 1초 간격으로 다시 시도한다.
+      if (ch->limit_since_mono == 0) ch->limit_since_mono = nvr::monotonicUs();
+      delay_ms = 1000;
+      for (const auto& [key, other] : channels_)
+        if (key.first == ch->camera_id && key.second > 0 && other->state != State::Idle) preempt.push_back(key.second);
     } else {
       delay_ms = jitter(kBackoffMs[std::min<size_t>(ch->backoff_idx, kBackoffMs.size() - 1)]);
       ++ch->backoff_idx;
+      if (record_limit && !ch->limit_alarmed) limit_alarm = ch->limit_alarmed = true;
     }
     delay_ms = std::max<int64_t>(1, static_cast<int64_t>(delay_ms * opts_.backoff_scale));
     if (wantedLocked(*ch)) {
@@ -567,6 +606,12 @@ void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t
           {{"ch", ch->name()}, {"failure_class", failure_class}, {"detail", detail}, {"wait_ms", delay_ms},
            {"hint", "credential_hosts"}});
   }
+  if (limit_alarm) {
+    nvr::log::json({{"level", "warn"}, {"cam", ch->camera_id}, {"event", "camera.record_session_limit"}, {"detail", detail}});
+    event(ch->camera_id, "camera.record_session_limit", 3,
+          {{"ch", ch->name()}, {"detail", detail}, {"window_ms", opts_.session_limit_retry_window_ms}});
+  }
+  if (!preempt.empty()) preemptLive(ch->camera_id, preempt);
   if (auth_locked) {
     nvr::log::json({{"level", "warn"}, {"cam", ch->camera_id}, {"ch", ch->name()}, {"msg", "인증 실패 3회 — 재연결 보류"},
                     {"wait_ms", delay_ms}});
@@ -676,7 +721,7 @@ std::vector<std::pair<std::string, std::string>> CameraSessionManager::recording
   std::lock_guard lk(mu_);
   std::vector<std::pair<std::string, std::string>> out;
   for (const auto& [id, t] : targets)
-    if (t.record && (recording_allowed_ || t.dual)) out.emplace_back(id, recording_allowed_ ? recording_reason_ : "dual");
+    if (recordsLocked(id, t)) out.emplace_back(id, recording_allowed_ ? recording_reason_ : t.dual ? "dual" : "handover");
   return out;
 }
 
@@ -689,7 +734,7 @@ void CameraSessionManager::reconcile() {
     for (const auto& [id, t] : targets) {
       seen.insert(id);
       // 녹화 채널은 필요하면 만들고, 그 밖의 채널은 이미 있는 것(라이브 시청 중)만 설정을 고친다.
-      if (t.record && (recording_allowed_ || t.dual)) channelLocked(id, 0);
+      if (recordsLocked(id, t)) channelLocked(id, 0);
       for (auto& [key, ch] : channels_)
         if (key.first == id) configureLocked(*ch, t);
     }
@@ -770,6 +815,25 @@ void CameraSessionManager::releaseLive(const std::string& camera_id, int stream)
     if (ec) return;
     if (auto ch = w.lock()) lingerExpired(ch, lg);
   });
+}
+
+void CameraSessionManager::preemptLive(const std::string& camera_id, const std::vector<int>& streams) {
+  for (int s : streams) {
+    nvr::log::json({{"level", "warn"}, {"cam", camera_id}, {"event", "camera.live_preempted"}, {"stream", s}});
+    if (live_preempt_) live_preempt_(camera_id, s);  // 잠금 밖 — 받는 쪽이 releaseLive 를 부른다
+  }
+  std::vector<Closing> to_close;
+  {
+    std::lock_guard lk(mu_);
+    for (int s : streams) {
+      auto it = channels_.find({camera_id, s});
+      if (it == channels_.end() || it->second->refs > 0) continue;  // 아직 시청자가 있다 — 두고 녹화는 다시 시도한다
+      it->second->lingering = false;
+      ++it->second->linger_gen;
+      applyLocked(it->second, to_close);
+    }
+  }
+  finishClosing(std::move(to_close));
 }
 
 void CameraSessionManager::lingerExpired(const std::shared_ptr<Channel>& ch, uint64_t linger_gen) {

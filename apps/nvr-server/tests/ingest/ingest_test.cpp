@@ -9,6 +9,8 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <stdexcept>
 #include <thread>
 
@@ -16,6 +18,8 @@
 #include "api/api_server.h"
 #include "auth/auth.h"
 #include "ingest/camera_session_manager.h"
+#include "ingest/recording_gap.h"
+#include "ingest/recording_handover.h"
 #include "ingest/routes.h"
 #include "nvrcore/log.h"
 #include "nvrcore/time.h"
@@ -26,6 +30,8 @@ using namespace std::chrono_literals;
 using nlohmann::json;
 using nvr::server::ingest::CameraSessionManager;
 using nvr::server::ingest::IngestOptions;
+using nvr::server::ingest::RecordingGapMeter;
+using nvr::server::ingest::RecordingHandover;
 using nvr::server::record::Recorder;
 using nvr::server::record::RecorderOptions;
 
@@ -767,4 +773,148 @@ TEST(Ingest, PreConnectCheckExceptionWithholdsCredentials) {
   EXPECT_EQ(cam_srv.withAuth(), 0);
   EXPECT_EQ(cam_srv.requests(), 0);
   mgr.stop();
+}
+
+// H5-1(PRD R7.3 · R7.5 make-before-break): Active 에서 내려간 노드는 녹화하던 카메라를 새 Active 하트비트 recording_digest 에서
+// 녹화 중임을 본 뒤 겹침(overlap) 만큼 더 녹화하고 멈춘다. 새 Active 를 볼 수 없으면 계속 녹화한다.
+TEST(RecordingHandover, KeepsUntilActiveConfirmsThenStopsAfterOverlap) {
+  using S = std::set<std::string>;
+  RecordingHandover h(30'000'000);
+  h.begin(S{"c1", "c2"});
+  EXPECT_EQ(h.keep(), (S{"c1", "c2"}));
+  EXPECT_EQ(h.tick(std::nullopt, 60'000'000), (S{"c1", "c2"}));  // 새 Active 가 보이지 않는다 — 계속
+  EXPECT_EQ(h.tick(S{"c1"}, 61'000'000), (S{"c1", "c2"}));       // c1 확인 — 여기서부터 30초 겹침
+  EXPECT_EQ(h.tick(S{"c1"}, 90'999'999), (S{"c1", "c2"}));
+  EXPECT_EQ(h.tick(S{"c1"}, 91'000'000), (S{"c2"}));             // c1 은 멈추고 확인 못 한 c2 는 계속
+  EXPECT_EQ(h.tick(S{"c1", "c2"}, 92'000'000), (S{"c2"}));       // 멈춘 c1 은 다시 들어오지 않는다
+  EXPECT_EQ(h.tick(S{"c1", "c2"}, 122'000'000), S{});
+}
+
+// 확인이 끊기면(새 Active digest 에서 빠지거나 새 Active 가 보이지 않음) 겹침을 처음부터 다시 센다.
+TEST(RecordingHandover, LostConfirmationRestartsOverlap) {
+  using S = std::set<std::string>;
+  RecordingHandover h(30'000'000);
+  h.begin(S{"c1"});
+  EXPECT_EQ(h.tick(S{"c1"}, 1'000'000), S{"c1"});
+  EXPECT_EQ(h.tick(S{}, 20'000'000), S{"c1"});
+  EXPECT_EQ(h.tick(std::nullopt, 40'000'000), S{"c1"});
+  EXPECT_EQ(h.tick(S{"c1"}, 41'000'000), S{"c1"});
+  EXPECT_EQ(h.tick(S{"c1"}, 70'999'999), S{"c1"});  // 1초에 본 것은 세지 않는다
+  EXPECT_EQ(h.tick(S{"c1"}, 71'000'000), S{});
+}
+
+// 다시 내려가면(넘겨주는 중 또 begin) 더하고, 녹화가 다시 허락되면(clear) 넘겨줄 것이 없다.
+TEST(RecordingHandover, BeginMergesAndClearDrops) {
+  using S = std::set<std::string>;
+  RecordingHandover h(30'000'000);
+  h.begin(S{"c1"});
+  h.begin(S{"c2"});
+  EXPECT_EQ(h.keep(), (S{"c1", "c2"}));
+  h.clear();
+  EXPECT_EQ(h.tick(std::nullopt, 1'000'000), S{});
+}
+
+// 세션 관리자: 녹화가 허락되지 않아도(Standby) 넘겨주는 카메라(setRecordingKeep)는 녹화 채널을 계속 연다 — 위치 표 reason
+// handover. 목록에서 빼면 닫는다. 카메라는 닿지 않는 주소라 채널이 열렸는지(idle 아님)만 본다.
+TEST(Ingest, StandbyKeepsHandoverCamerasUntilReleased) {
+  Env env;
+  const auto kept = env.addCamera("rtsp://127.0.0.1:1/hk", "rtsp://127.0.0.1:1/hks");
+  const auto other = env.addCamera("rtsp://127.0.0.1:1/ho", "rtsp://127.0.0.1:1/hos");
+  CameraSessionManager mgr(*env.nvrdb, env.index.get(), IngestOptions{nullptr, 1, {}});
+  mgr.setRecordingAllowed(true);
+  mgr.start();
+  ASSERT_TRUE(waitUntil([&] { return channel(mgr, kept, "record")["state"] != "idle" && channel(mgr, other, "record")["state"] != "idle"; }, 10s));
+  mgr.setRecordingKeep({kept});  // 내려가기 전에 넘겨줄 카메라를 정한다
+  mgr.setRecordingAllowed(false);
+  ASSERT_TRUE(waitUntil([&] { return channel(mgr, other, "record")["state"] == "idle"; }, 10s));
+  EXPECT_NE(channel(mgr, kept, "record")["state"], "idle");
+  using V = std::vector<std::pair<std::string, std::string>>;
+  EXPECT_EQ(mgr.recordingCameras(), (V{{kept, "handover"}}));
+  mgr.setRecordingKeep({});
+  EXPECT_TRUE(waitUntil([&] { return channel(mgr, kept, "record")["state"] == "idle"; }, 10s));
+  EXPECT_TRUE(mgr.recordingCameras().empty());
+  mgr.stop();
+}
+
+// 하트비트 recording_digest 의 원본: 녹화 채널이 실제로 받고 있는(STREAMING) 카메라만 — 열려 있지만 받지 못하는 카메라는 넣지 않는다.
+TEST(Ingest, RecordingDigestListsStreamingRecordChannelsOnly) {
+  nvr::test::TestCamera tc(nvr::test::TestCameraOptions{});
+  Env env;
+  const auto cam = env.addCamera(tc.mainUrl(), tc.subUrl());
+  const auto dead = env.addCamera("rtsp://127.0.0.1:1/dm", "rtsp://127.0.0.1:1/ds");
+  CameraSessionManager mgr(*env.nvrdb, env.index.get(), IngestOptions{nullptr, 1, {}});
+  EXPECT_TRUE(mgr.recordingDigest().empty());
+  mgr.setRecordingAllowed(true);
+  mgr.start();
+  ASSERT_TRUE(waitUntil([&] { return mgr.recordingDigest() == std::set<std::string>{cam}; }, 45s)) << channel(mgr, cam, "record").dump();
+  EXPECT_NE(channel(mgr, dead, "record")["state"], "idle");
+  mgr.stop();
+}
+
+// H5-2(PRD R7.6 「실제 공백은 카메라마다 잰다」): 새 Active 는 옛 Active 가 녹화하던 카메라(그 노드 하트비트 digest 에서 마지막으로
+// 본 시각)가 자기 digest 에 처음 나타날 때 공백을 잰다 — 모두 재면 감사 cluster.failover detail 을 한 번 낸다.
+TEST(RecordingGapMeter, FailoverGapIsFirstOwnRecordingMinusOldLastSeen) {
+  using S = std::set<std::string>;
+  const std::map<std::string, int64_t> old{{"c1", 95'000'000}, {"c2", 94'000'000}, {"gone", 10'000'000}};
+  RecordingGapMeter g;
+  g.begin("failover", "node-a", 2, 100'000'000);
+  EXPECT_TRUE(g.active());
+  EXPECT_EQ(g.from(), "node-a");
+  EXPECT_EQ(g.tick(S{}, old, 101'000'000), std::nullopt);
+  EXPECT_EQ(g.tick(S{"c1"}, old, 103'000'000), std::nullopt);  // c2 는 아직
+  const auto d = g.tick(S{"c1", "c2"}, old, 104'000'000);
+  ASSERT_TRUE(d.has_value());
+  EXPECT_EQ((*d)["reason"], "failover");
+  EXPECT_EQ((*d)["from"], "node-a");
+  EXPECT_EQ((*d)["epoch"], 2);
+  EXPECT_EQ((*d)["gaps"], (json{{"c1", 8000}, {"c2", 10000}}));  // 오래전에 본 카메라(gone)는 옛 Active 의 녹화가 아니다
+  EXPECT_EQ((*d)["unmeasured"], json::array());
+  EXPECT_EQ((*d)["max_gap_ms"], 10000);
+  EXPECT_FALSE(g.active());
+  EXPECT_EQ(g.tick(S{"c1", "c2"}, old, 105'000'000), std::nullopt);  // 한 번만
+}
+
+// 수동 전환(make-before-break): 새 노드가 녹화를 시작할 때 옛 노드가 아직 녹화 중으로 보이면 공백 0.
+TEST(RecordingGapMeter, SwitchoverOverlapIsZero) {
+  RecordingGapMeter g;
+  g.begin("switchover", "node-a", 3, 100'000'000);
+  const auto d = g.tick({"c1"}, {{"c1", 100'500'000}}, 101'000'000);
+  ASSERT_TRUE(d.has_value());
+  EXPECT_EQ((*d)["gaps"], (json{{"c1", 0}}));
+  EXPECT_EQ((*d)["reason"], "switchover");
+}
+
+// 새 노드가 끝내 녹화하지 못한 카메라(세션 한도 등)는 시간이 지나면 unmeasured 로 낸다. 옛 Active 가 녹화하던 카메라가
+// 없으면 곧바로 빈 공백으로 낸다.
+TEST(RecordingGapMeter, TimeoutReportsUnmeasuredAndEmptyIsImmediate) {
+  using S = std::set<std::string>;
+  const std::map<std::string, int64_t> old{{"c1", 99'000'000}, {"c2", 99'000'000}};
+  RecordingGapMeter g;
+  g.begin("failover", "node-a", 2, 100'000'000);
+  EXPECT_EQ(g.tick(S{"c1"}, old, 102'000'000), std::nullopt);
+  EXPECT_EQ(g.tick(S{"c1"}, old, 159'999'999), std::nullopt);
+  const auto d = g.tick(S{"c1"}, old, 160'000'000);
+  ASSERT_TRUE(d.has_value());
+  EXPECT_EQ((*d)["gaps"], (json{{"c1", 3000}}));
+  EXPECT_EQ((*d)["unmeasured"], json::array({"c2"}));
+  RecordingGapMeter e;
+  e.begin("failover", "node-a", 2, 100'000'000);
+  const auto de = e.tick(S{}, {}, 100'500'000);
+  ASSERT_TRUE(de.has_value());
+  EXPECT_EQ((*de)["gaps"], json::object());
+  EXPECT_FALSE(g.active());
+}
+
+// SSE cluster 전환 이벤트의 max_gap_ms(ui 배너 「녹화 공백 최대 n초」): 잰 카메라가 있으면 그 최대(ms), 하나도 못 쟀으면 null.
+TEST(RecordingGapMeter, SseMaxGapIsNullWhenNothingMeasured) {
+  RecordingGapMeter g;
+  g.begin("failover", "node-a", 2, 100'000'000);
+  const auto d = g.tick({"c1"}, {{"c1", 92'000'000}, {"c2", 92'000'000}}, 160'000'000);  // c2 는 끝내 못 잼
+  ASSERT_TRUE(d.has_value());
+  EXPECT_EQ(nvr::server::ingest::sseMaxGapMs(*d), json(68000));
+  RecordingGapMeter n;
+  n.begin("failover", "node-a", 2, 100'000'000);
+  const auto dn = n.tick({}, {{"c1", 99'000'000}}, 160'000'000);
+  ASSERT_TRUE(dn.has_value());
+  EXPECT_TRUE(nvr::server::ingest::sseMaxGapMs(*dn).is_null());
 }

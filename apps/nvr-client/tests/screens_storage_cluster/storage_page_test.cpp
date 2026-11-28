@@ -234,6 +234,26 @@ TEST_F(StoragePageTest, LoadsAllSectionsLikeWireframe) {
   EXPECT_EQ(normal->palette().color(QPalette::WindowText), tm.color(u"tx2"));
 }
 
+// U-046 ui(t17v 헤드리스 분류 · 총괄 18:3x): 서버 GET /storage/volumes · /storage/event-targets 의 실제 모양
+// {items:[…]}(routes_storage.cpp) — 볼륨은 total_bytes · free_bytes, 이벤트 대상은 {id, kind, config}. 화면이 배열 · capacity_bytes ·
+// used_bytes · {targets} 만 읽어 녹화 중인데 「볼륨이 없습니다」 였다.
+TEST_F(StoragePageTest, ReadsServerItemsShape) {
+  http_.route("GET", "/api/v1/storage/volumes", [](const auto&) {
+    return Response::json(200, {{"items", json::array({{{"id", 1}, {"path", "D:\\nvr\\rec1"}, {"role", "record"}, {"max_use_pct", 95},
+                                                         {"reserve_gb", 20}, {"state", "active"}, {"state_us", 0},
+                                                         {"total_bytes", 4e12}, {"free_bytes", 1.6e12}, {"free_pct", 40}}})}});
+  });
+  http_.route("GET", "/api/v1/storage/event-targets", [](const auto&) {
+    return Response::json(200, {{"items", json::array({{{"id", "evt-local-1"}, {"kind", "local"}, {"config", {{"path", "E:\\events"}}}}})}});
+  });
+  auto p = page();
+  ASSERT_EQ(p->volumes().size(), 1);
+  EXPECT_EQ(text(p.get(), QStringLiteral("S13-01-role-1")), QStringLiteral("녹화 · 4 TB"));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S13-01-used-1")), QStringLiteral("2.4 / 4 TB · 60%"));
+  ASSERT_TRUE(waitUntil([&] { return ready(p.get(), "S13-03-state"); }, kWait));
+  EXPECT_EQ(text(p.get(), QStringLiteral("S13-03-where-evt-local-1")), QStringLiteral("E:\\events"));
+}
+
 TEST_F(StoragePageTest, RetentionEstimateIsPerVolumeSoOneCameraCanBeShort) {
   // 카메라는 녹화 볼륨 하나에 고정된다(PRD R2.6) — 꽉 찬 볼륨의 카메라만 ▲ 부족, 다른 볼륨의 카메라는 ✓(와이어프레임 ✓ · ▲ · ✓)
   volumes_ = json::array({{{"id", 1}, {"path", "D:\\rec"}, {"role", "record"}, {"state", "active"}, {"capacity_bytes", 4e12}, {"used_bytes", 2e12},

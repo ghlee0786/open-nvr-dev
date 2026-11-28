@@ -427,6 +427,17 @@ TEST_F(ClusterPageTest, ForbiddenStatusIsNoPermission) {
   EXPECT_FALSE(find<QPushButton>(&p, QStringLiteral("S14-06"))->isEnabled());
 }
 
+// U-046 ui(t17v 헤드리스 분류 · 총괄 18:3x): 단일 노드 서버는 클러스터 라우트가 없어 GET /cluster/status 가 404 — 「서버 준비 중」 이
+// 아니라 「단일 노드 — 이중화 꺼짐」(디자인 S14). 405 · 501 은 지금처럼 서버 준비 중.
+TEST_F(ClusterPageTest, NotFoundStatusIsSingleNode) {
+  status_code_ = 404;
+  ClusterPage p({&rest_, nullptr});
+  p.show();
+  ASSERT_TRUE(waitUntil([&] { return state(&p)->state() == SState::Empty; }, kWait));
+  EXPECT_EQ(state(&p)->findChild<QLabel*>(QStringLiteral("stateTitle"))->text(), QStringLiteral("단일 노드 — 이중화 꺼짐"));
+  EXPECT_FALSE(find<QPushButton>(&p, QStringLiteral("S14-06"))->isEnabled());
+}
+
 TEST_F(ClusterPageTest, WithoutClusterManageIsReadOnly) {
   net::SessionManager session;
   ASSERT_TRUE(test::loginSession(http_, session, {QStringLiteral("storage.manage")}));
@@ -458,6 +469,42 @@ TEST_F(ClusterPageTest, ResumeStateShowsReauthNeeded) {
   session.reportConnectionLost(QStringLiteral("시험"));
   ASSERT_TRUE(waitUntil([&] { return session.sessionEnded(); }, kWait));
   ASSERT_TRUE(waitUntil([&] { return text(p.get(), QStringLiteral("S14-08-resume")) == QStringLiteral("✕ 재인증 필요"); }, kWait))
+      << text(p.get(), QStringLiteral("S14-08-resume")).toStdString();
+}
+
+// U-046 ui S14-08 남은 시간(카드 2b 이어서): 로그인 · 재개 응답 session.absolute_until_us(µs, 재개로 늘지 않음, 0 = 옛 서버) —
+// 「✓ 유효 · 남은 n시간 m분」(한 시간 밑이면 m분), 지났으면 만료. 0 · 없으면 「✓ 유효 · 남은 —」(옛 서버 그대로).
+TEST_F(ClusterPageTest, ResumeShowsRemainingUntilAbsoluteExpiry) {
+  qint64 until_us = 0;
+  const auto answer = [&](const FakeHttpServer::Request&) {
+    return Response::json(200, {{"token", "tok"},
+                                {"resume_secret", "sec"},
+                                {"user", {{"id", "u1"}, {"username", "admin"}}},
+                                {"permissions", json::array({"cluster.manage"})},
+                                {"session", {{"kind", "office"}, {"idle_s", 900}, {"lock_mode", "screen"}, {"absolute_until_us", until_us}}},
+                                {"cluster", {{"nodes", json::array({{{"id", "A"}, {"url", http_.url().toString().toStdString()}, {"role", "active"}}})}}}});
+  };
+  http_.route("POST", QStringLiteral("/api/v1/auth/login"), answer);
+  http_.route("GET", QStringLiteral("/api/v1/events/stream"), [](const auto&) { return Response::sseStream(); });
+  net::SessionManager session;
+  const auto signIn = [&](qint64 until) {
+    until_us = until;
+    session.login({http_.url().toString()}, QStringLiteral("admin"), QStringLiteral("pw"));
+    return waitUntil([&] { return session.state() == net::SessionManager::State::Online; }, kWait);
+  };
+  const qint64 now_us = QDateTime::currentMSecsSinceEpoch() * 1000;
+  ASSERT_TRUE(signIn(now_us + (3 * 3600 + 12 * 60 + 30) * 1'000'000LL));
+  auto p = page(&session);
+  ASSERT_TRUE(waitUntil([&] { return text(p.get(), QStringLiteral("S14-08-resume")) == QStringLiteral("✓ 유효 · 남은 3시간 12분"); }, kWait))
+      << text(p.get(), QStringLiteral("S14-08-resume")).toStdString();
+  ASSERT_TRUE(signIn(now_us + (40 * 60 + 30) * 1'000'000LL));
+  ASSERT_TRUE(waitUntil([&] { return text(p.get(), QStringLiteral("S14-08-resume")) == QStringLiteral("✓ 유효 · 남은 40분"); }, kWait))
+      << text(p.get(), QStringLiteral("S14-08-resume")).toStdString();
+  ASSERT_TRUE(signIn(now_us - 60 * 1'000'000LL));
+  ASSERT_TRUE(waitUntil([&] { return text(p.get(), QStringLiteral("S14-08-resume")) == QStringLiteral("✕ 만료 · 전환 때 재인증"); }, kWait))
+      << text(p.get(), QStringLiteral("S14-08-resume")).toStdString();
+  ASSERT_TRUE(signIn(0));  // 옛 서버
+  ASSERT_TRUE(waitUntil([&] { return text(p.get(), QStringLiteral("S14-08-resume")) == QStringLiteral("✓ 유효 · 남은 —"); }, kWait))
       << text(p.get(), QStringLiteral("S14-08-resume")).toStdString();
 }
 

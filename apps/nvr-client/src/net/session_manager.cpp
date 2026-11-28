@@ -625,6 +625,49 @@ void SessionManager::fetchMediaEndpoint(const QString& camera, const QString& mo
   });
 }
 
+void SessionManager::fetchPlaybackPlan(const QString& camera, int64_t from_us, int64_t to_us,
+                                       std::function<void(std::vector<MediaEndpoint>, ApiError)> done) {
+  const QString q = QStringLiteral("/api/v1/cameras/%1/media-endpoint?mode=playback&from=%2&to=%3")
+                        .arg(QString::fromLatin1(QUrl::toPercentEncoding(camera)))
+                        .arg(from_us)
+                        .arg(to_us);
+  rest_->get(q, [this, camera, from_us, to_us, done = std::move(done)](ApiResult r) mutable {
+    const json eps = r.ok && r.body.is_object() ? r.body.value("endpoints", json::array()) : json();
+    if (!eps.is_array() || eps.empty()) {
+      // 옛 서버 · 오류 — 한 endpoint 규칙(폴백 · 오류 판정)을 그대로 쓴다
+      return fetchMediaEndpoint(camera, QStringLiteral("playback"), from_us, to_us,
+                                [done = std::move(done)](std::optional<MediaEndpoint> ep, ApiError err) {
+                                  done(ep ? std::vector<MediaEndpoint>{*ep} : std::vector<MediaEndpoint>{}, err);
+                                });
+    }
+    const auto parse = [this](const json& e, MediaEndpoint& out) {
+      if (!e.is_object()) return false;
+      const auto hp = parseMediaUrl(qs(e.value("url", std::string())), url_);
+      if (!hp) return false;
+      std::tie(out.host, out.port) = *hp;
+      out.node_id = qs(e.value("node_id", std::string()));
+      if (e.contains("from_us") && e["from_us"].is_number_integer()) out.from_us = e["from_us"].get<int64_t>();
+      if (e.contains("to_us") && e["to_us"].is_number_integer()) out.to_us = e["to_us"].get<int64_t>();
+      out.ticket = qs(e.value("ticket", std::string()));
+      out.token = rest_->token();
+      return true;
+    };
+    std::vector<MediaEndpoint> plan;
+    for (const json& e : eps) {
+      if (e.is_object() && plainMediaUrl(qs(e.value("url", std::string())))) return done({}, plainMediaError(r.status));
+      MediaEndpoint ep;
+      if (!parse(e, ep)) return done({}, {r.status, QStringLiteral("bad_json"), QStringLiteral("media-endpoint 응답 형식이 틀렸다")});
+      for (const json& a : e.value("alternates", json::array())) {
+        MediaEndpoint alt;
+        if (parse(a, alt)) ep.alternates.push_back(std::move(alt));  // 평문 · 틀린 대안은 버린다
+      }
+      plan.push_back(std::move(ep));
+    }
+    if (plan.front().ticket.isEmpty()) plan.front().ticket = qs(r.body.value("ticket", std::string()));  // 옛 서버: 맨 위 ticket
+    done(std::move(plan), {});
+  });
+}
+
 void SessionManager::saveNodes() const {
   QSaveFile f(nodesPath());
   if (!f.open(QIODevice::WriteOnly)) return;

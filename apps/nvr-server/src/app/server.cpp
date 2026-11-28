@@ -46,6 +46,8 @@
 #include "db/repos.h"
 #include "ingest/audio_policy.h"
 #include "ingest/camera_session_manager.h"
+#include "ingest/recording_gap.h"
+#include "ingest/recording_handover.h"
 #include "ingest/routes.h"
 #include "integrity/config_mac.h"
 #include "integrity/identity.h"
@@ -645,6 +647,11 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   ingest::CameraSessionManager sessions(*db, &events, ingest_opts);
   // 카메라 세션 예산(R20.2) — 모든 노드의 세션 합: 하트비트로 자기 세션 수를 알리고 피어 값을 실측 한도에 더한다.
   cluster.camera_sessions = [&sessions] { return sessions.sessionCounts(); };
+  cluster.recording_digest = [&sessions] {
+    json a = json::array();
+    for (const auto& c : sessions.recordingDigest()) a.push_back(c);
+    return a;
+  };
   sessions.setPeerSessions(
       [&cluster](const std::string& cam, int64_t max_age_us) { return cluster.peerCameraSessions(cam, max_age_us); });
   sessions.setAudit(&audit);
@@ -685,6 +692,8 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   routes.live = &hub;
   sessions.addSink(&recorder, /*records=*/true);
   sessions.addSink(&hub);
+  // 녹화(주)가 세션 한도에 걸리면 라이브 단계의 시청자를 녹화 채널 팬아웃(stream 0)으로 옮긴다(R20.2 · H5-3)
+  sessions.setLivePreempt([&hub](const std::string& cam, int stream) { hub.moveSubscribers(cam, stream, 0); });
   sessions.addSink(&sse);
   // 이벤트 스냅샷(R6 934): 카메라 이벤트가 저장되면 카메라 JPEG(없으면 마지막 IDR)을 clip DEK 로 암호화해 첫 녹화 볼륨의
   // events/ 아래에 두고 snapshot_path 를 채운다. 보존 · 파기는 StorageManager(카메라 retention_days · 그날 녹화 DEK 파기 때
@@ -1090,7 +1099,19 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     shutdown();
     return 1;
   }
-  sessions.setRecordingAllowed(recordingAllowed());
+  // make-before-break(R7.3 · R7.5): Active 에서 내려가면 녹화하던 카메라를 새 Active 가 녹화 중임을 본 뒤 30초 겹쳐 멈춘다.
+  constexpr int64_t kHandoverOverlapUs = 30'000'000;
+  constexpr int64_t kActiveDigestMaxAgeUs = 3'000'000;  // 하트비트 1초 — 세 번 못 받으면 확인할 수 없음(계속 녹화)
+  ingest::RecordingHandover handover(kHandoverOverlapUs);
+  ingest::RecordingGapMeter gap_meter;  // 전환 공백 실측 → 감사 cluster.failover(R7.6)
+  // 녹화 위치 reason — 이 노드가 녹화를 맡은 까닭(R7.5): fenced · 전이 사유(failover · switchover · force) · 그 밖은 active
+  auto recordingReason = [&] {
+    if (cluster.state() == cluster::State::Fenced) return std::string("fenced");
+    const std::string r = cluster.lastActivation().reason;
+    return r == "failover" || r == "switchover" || r == "force" ? r : std::string("active");
+  };
+  bool was_allowed = recordingAllowed();
+  sessions.setRecordingAllowed(was_allowed);
   sessions.start();
   nvr::log::json({{"event", "server.start"},
                   {"node", node_id},
@@ -1153,6 +1174,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
 
   auto next_storage = std::chrono::steady_clock::now(), next_storage_sse = next_storage;
   api::StorageNotifier storage_sse;
+  auto next_handover = std::chrono::steady_clock::now();
   while (!stop) {
     bool cameras = false, all_cameras = false, role = false;
     std::set<std::string> ids;
@@ -1176,8 +1198,21 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
       }
     }
     if (role || cameras) {
-      // setRecordingAllowed 는 값이 같아도 reconcile 하므로 카메라 변경도 이것으로 맞춘다.
-      sessions.setRecordingAllowed(recordingAllowed(), cluster.state() == cluster::State::Fenced ? "fenced" : "active");
+      // setRecordingAllowed 는 값이 같아도 reconcile 하므로 카메라 변경도 이것으로 맞춘다. 넘겨줄 카메라를 먼저 정해
+      // 내려가는 순간 닫았다 다시 열지 않는다.
+      const bool allowed = recordingAllowed();
+      if (allowed)
+        handover.clear();
+      else if (was_allowed)
+        handover.begin(sessions.recordingDigest());
+      if (allowed && !was_allowed && cluster.isActive()) {
+        const auto act = cluster.lastActivation();
+        if ((act.reason == "failover" || act.reason == "switchover") && !act.from.empty())
+          gap_meter.begin(act.reason, act.from, act.epoch, nvr::nowUs());
+      }
+      was_allowed = allowed;
+      sessions.setRecordingKeep(handover.keep());
+      sessions.setRecordingAllowed(allowed, recordingReason());
     }
     if (cameras && !role && cluster.isActive()) {
       if (all_cameras)
@@ -1203,6 +1238,25 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
       } catch (const std::exception& e) {
         nvr::log::json({{"level", "error"}, {"event", "storage.enforce_failed"}, {"error", e.what()}});
       }
+    }
+    if (std::chrono::steady_clock::now() >= next_handover) {  // 녹화 넘겨주기(H5-1) — 1초마다(span 보고는 따로 스레드)
+      next_handover = std::chrono::steady_clock::now() + 1s;
+      sessions.setRecordingKeep(handover.tick(cluster.activeRecordingDigest(kActiveDigestMaxAgeUs), nvr::monotonicUs()));
+      if (gap_meter.active())
+        if (auto d = gap_meter.tick(sessions.recordingDigest(), cluster.peerRecordingSeen(gap_meter.from()), nvr::nowUs())) {
+          auth::AuditEvent ae;
+          ae.action = "cluster.failover";
+          ae.target = node_id;
+          ae.reason = (*d)["reason"].get<std::string>();
+          ae.detail = std::move(*d);
+          audit.write(ae);
+          nvr::log::json({{"event", "cluster.failover_gap"}, {"detail", ae.detail}});
+          // SSE cluster(R12.4) — 같은 전환 event · epoch 에 잰 최대 공백을 실어 한 번 더(live.view 사용자의 배너)
+          json ev = cluster.clusterEvent(ae.reason);
+          ev["event"] = ae.reason;
+          ev["max_gap_ms"] = ingest::sseMaxGapMs(ae.detail);
+          sse.publish("cluster", ev);
+        }
     }
     serviceTick();
     // 단계 플래그 로그(info)를 곧바로 파일에서 볼 수 있게 자주 내보낸다.

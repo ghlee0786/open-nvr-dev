@@ -510,11 +510,39 @@ ClusterBrief clusterBrief(const json& status, qint64 now_us) {
   b.value = nodes.join(QStringLiteral(" · "));
   QStringList d;
   const json repl = status.contains("replication") && status["replication"].is_object() ? status["replication"] : json();
+  // replication{lag_seq, error} 는 이 노드가 Active 를 따라 복제하는 상태 — Standby · syncing 에서만 뜻이 있다(Active 에서는 0 이거나
+  // 승격 전 낡은 값). Active 에서는 oplog_seq − peers[].acked_seq(가장 뒤처진 Standby)로 본다(U-046 S18 · t183 a392 리뷰 M1).
+  const bool active = str(status, "role") == QLatin1String("active");
   if (const auto lag = num<double>(repl, "lag_ms")) {
     d << QStringLiteral("복제 지연 %1초").arg(*lag / 1000.0, 0, 'f', 1);
     b.warn = b.warn || *lag > 10'000;
   } else if (nodes.size() < 2) {
     d << QStringLiteral("대기 노드 없음");
+  } else if (active) {
+    std::optional<qint64> worst;
+    const auto head = num<qint64>(status, "oplog_seq");
+    if (head && status.contains("peers") && status["peers"].is_array())
+      for (const json& p : status["peers"])
+        // acked_seq < 0 = 그 피어가 아직 롱 폴링하지 않았다(서버 −1) — 셀 수 없다(큰 거짓 지연 수를 보이지 않게)
+        if (const auto acked = num<qint64>(p, "acked_seq"); acked && *acked >= 0 && str(p, "role") != QLatin1String("active"))
+          worst = std::max(worst.value_or(0), *head - *acked);
+    if (worst) {
+      d << QStringLiteral("Standby 복제 지연 %1건").arg(*worst);
+      b.warn = b.warn || *worst > 1000;
+    } else {
+      d << QStringLiteral("지연 정보 없음");
+    }
+  } else {
+    if (const auto seq = num<qint64>(repl, "lag_seq")) {
+      d << QStringLiteral("복제 지연 %1건").arg(*seq);
+      b.warn = b.warn || *seq > 1000;
+    } else {
+      d << QStringLiteral("지연 정보 없음");
+    }
+    if (const QString err = str(repl, "error"); !err.isEmpty()) {
+      d << QStringLiteral("복제 오류 ") + err;
+      b.warn = true;
+    }
   }
   if (status.contains("witness_reach") && status["witness_reach"].is_object()) {
     bool all = true;

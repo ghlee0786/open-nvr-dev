@@ -66,6 +66,7 @@ class PlaybackPage : public QWidget {
   struct Deps {
     net::RestClient* rest = nullptr;
     PlaybackEngine::EndpointFn endpoint;
+    PlaybackEngine::PlanFn plan;  // 노드를 넘는 재생 계획(비면 주 연결 하나)
     QTimeZone zone = QTimeZone::systemTimeZone();
     std::function<qint64()> now;  // 비면 시스템 시각(시험이 고정한다)
     QString snapshot_dir;         // 스냅샷 저장 폴더(비면 그림 폴더/NVR)

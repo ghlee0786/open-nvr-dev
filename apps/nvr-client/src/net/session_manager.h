@@ -43,6 +43,7 @@ struct MediaEndpoint {
   int64_t from_us = 0, to_us = 0;
   QString ticket;  // 비면 token HELLO
   QString token;
+  std::vector<MediaEndpoint> alternates;  // 같은 구간을 가진 다른 닿는 노드(각자 티켓, 재생 계획에서만)
 };
 
 // 로그인하려다 서버 인증서를 믿지 못한 노드 하나(R17.4)
@@ -86,6 +87,10 @@ class SessionManager : public QObject {
   // (ClusterNode.media, 없으면 REST 호스트:7081) + token 으로 대신한다.
   void fetchMediaEndpoint(const QString& camera, const QString& mode, int64_t from_us, int64_t to_us,
                           std::function<void(std::optional<MediaEndpoint>, ApiError)> done);
+  // 재생 계획(PRD R7.5) — media-endpoint(playback) 의 endpoints[] 를 모두: 구간마다 노드 · 티켓 · alternates. 서버가 media-endpoint 를
+  // 모르면 fetchMediaEndpoint 의 한 endpoint 규칙 그대로(구간 하나).
+  void fetchPlaybackPlan(const QString& camera, int64_t from_us, int64_t to_us,
+                         std::function<void(std::vector<MediaEndpoint>, ApiError)> done);
   // Media 쪽이 끊김을 알린다 → 장애 조치. reason 은 지금은 쓰지 않는다(화면은 원래 오류로 이유를 보인다).
   void reportConnectionLost(const QString& reason);
   // 잠긴 세션을 풀었다(LockManager 가 POST /auth/unlock 성공 뒤 부른다) → unlocked()
@@ -98,6 +103,8 @@ class SessionManager : public QObject {
   bool sessionEnded() const { return session_ended_; }
   // 장애 조치 때 같은 세션을 이을 재개 비밀(resume_secret)을 가졌나(S14-08 재개 자격)
   bool hasResumeSecret() const { return !resume_secret_.isEmpty(); }
+  // 로그인 · 재개 응답의 세션 절대 만료(session.absolute_until_us, µs) — 재개로 늘지 않는다. 0 = 알리지 않음(옛 서버)
+  qint64 absoluteUntilUs() const { return info_.session.absolute_until_us; }
   // 잠긴 동안 세션이 있던 노드에 닿지 못한 채 이만큼 지나면(새 Active 승격) 다른 노드의 401 도 세션 끝의 증거로 센다(시험이 줄인다)
   void setPromotionGraceMs(int ms) { promotion_grace_ms_ = ms; }
   // 잠금 풀기 + 새 로그인. done 의 code 가 비면 성공(Online).

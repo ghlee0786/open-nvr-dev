@@ -43,6 +43,7 @@
 #include "screens/screen_host.h"
 #include "nvrcore/dto.h"
 #include "ui/kit/format_time.h"
+#include "ui/kit/feature_probe.h"
 #include "ui/kit/require_permission.h"
 #include "ui/kit/style.h"
 #include "ui/kit/toast.h"
@@ -397,9 +398,16 @@ void LiveScreen::takeSnapshot() {
   ctx_.rest->post(QStringLiteral("/api/v1/snapshots/save"), json{{"camera", ss(camera)}, {"ts_us", at}, {"source", "live"}},
                   [self, camera, at, image](net::ApiResult r) {
                     if (!self) return;
-                    if (!r.ok) {
-                      const QString why = r.error.message.isEmpty() ? QStringLiteral("HTTP %1").arg(r.status) : r.error.message;
-                      return self->ctx_.window->showNotice(QStringLiteral("스냅샷을 저장하지 못했습니다 · %1").arg(why));
+                    switch (ui::kit::classifyProbe(r)) {  // 재생 S 와 같은 판정(서버에 없으면 「서버 준비 중」)
+                      case ui::kit::Probe::Available: break;
+                      case ui::kit::Probe::ServerPending:
+                        return self->ctx_.window->showNotice(QStringLiteral("스냅샷 — 서버 준비 중 (POST /api/v1/snapshots/save)"));
+                      case ui::kit::Probe::NoPermission:
+                        return self->ctx_.window->showNotice(ui::kit::permissionTooltip(QStringLiteral("EXPORT")));
+                      case ui::kit::Probe::Error: {
+                        const QString why = r.error.message.isEmpty() ? QStringLiteral("HTTP %1").arg(r.status) : r.error.message;
+                        return self->ctx_.window->showNotice(QStringLiteral("스냅샷을 저장하지 못했습니다 · %1").arg(why));
+                      }
                     }
                     const QString watermark = r.body.is_object() && r.body.contains("watermark") && r.body["watermark"].is_string()
                                                   ? qs(r.body["watermark"].get<std::string>())
@@ -414,7 +422,9 @@ void LiveScreen::takeSnapshot() {
                           watermark.isEmpty() ? QString() : QStringLiteral(" · ") + watermark);
                       p.drawText(QRect(8, out.height() - 24, out.width() - 16, 20), Qt::AlignLeft | Qt::AlignVCenter, line);
                     }
-                    const QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + QStringLiteral("/NVR");
+                    const QString dir = !self->snapshot_dir_.isEmpty()
+                                            ? self->snapshot_dir_
+                                            : QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + QStringLiteral("/NVR");
                     QDir().mkpath(dir);
                     QString safe = self->cameraName(camera);
                     safe.replace(QRegularExpression(QStringLiteral("[\\\\/:*?\"<>|]")), QStringLiteral("_"));

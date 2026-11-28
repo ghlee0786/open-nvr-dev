@@ -36,8 +36,15 @@ Volume volumeFromJson(const json& j) {
   v.state = jstr(j, "state");
   if (v.state.isEmpty()) v.state = QStringLiteral("active");
   v.node = jstr(j, "node");
-  v.capacity_bytes = jnum(j, "capacity_bytes");
-  v.used_bytes = jnum(j, "used_bytes");
+  // 서버 GET /storage/volumes 는 total_bytes · free_bytes(routes_storage.cpp — 용량을 못 읽으면 null). capacity_bytes ·
+  // used_bytes 는 디자인 캔버스 · 앞선 가짜 서버 모양이다.
+  if (const double total = jnum(j, "total_bytes"); total > 0) {
+    v.capacity_bytes = total;
+    if (const double free = jnum(j, "free_bytes", -1); free >= 0) v.used_bytes = total - free;
+  } else {
+    v.capacity_bytes = jnum(j, "capacity_bytes");
+    v.used_bytes = jnum(j, "used_bytes");
+  }
   v.max_use_pct = static_cast<int>(jint(j, "max_use_pct", 95));
   v.reserve_gb = static_cast<int>(jint(j, "reserve_gb", 20));
   v.state_us = jint(j, "state_us");

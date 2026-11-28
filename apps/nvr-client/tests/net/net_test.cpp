@@ -962,6 +962,50 @@ TEST(MediaEndpointTest, TicketFromServer) {
   EXPECT_EQ(req.header("Authorization"), "Bearer tok-A-1");
 }
 
+// 노드를 넘는 재생 계획(PRD R7.5): endpoints[] 를 모두 — 구간마다 노드 · 티켓 · alternates(각자 티켓). 맨 위 ticket 은 옛 클라이언트용.
+TEST(MediaEndpointTest, PlaybackPlanKeepsEverySegmentAndAlternates) {
+  Cluster c;
+  c.a.route("GET", "/api/v1/cameras/", [](const FakeHttpServer::Request&) {
+    return Response::json(
+        200, {{"endpoints", json::array({{{"url", "tls://127.0.0.1:7101"}, {"node_id", "A"}, {"from_us", 100}, {"to_us", 150},
+                                          {"ticket", "tA"},
+                                          {"alternates", json::array({{{"url", "tls://127.0.0.1:7103"}, {"node_id", "C"},
+                                                                       {"ticket", "tC"}}})}},
+                                         {{"url", "tls://127.0.0.1:7102"}, {"node_id", "B"}, {"from_us", 150}, {"to_us", 200},
+                                          {"ticket", "tB"}}})},
+              {"ticket", "tA"}});
+  }, true);
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  std::vector<MediaEndpoint> eps;
+  bool done = false;
+  sm.fetchPlaybackPlan("cam1", 100, 200, [&](std::vector<MediaEndpoint> e, ApiError) {
+    eps = std::move(e);
+    done = true;
+  });
+  ASSERT_TRUE(waitFor([&] { return done; }));
+  ASSERT_EQ(eps.size(), 2u);
+  EXPECT_EQ(eps[0].port, 7101);
+  EXPECT_EQ(eps[0].node_id, "A");
+  EXPECT_EQ(eps[0].ticket, "tA");
+  EXPECT_EQ(eps[0].from_us, 100);
+  EXPECT_EQ(eps[0].to_us, 150);
+  ASSERT_EQ(eps[0].alternates.size(), 1u);
+  EXPECT_EQ(eps[0].alternates[0].port, 7103);
+  EXPECT_EQ(eps[0].alternates[0].node_id, "C");
+  EXPECT_EQ(eps[0].alternates[0].ticket, "tC");
+  EXPECT_EQ(eps[1].port, 7102);
+  EXPECT_EQ(eps[1].node_id, "B");
+  EXPECT_EQ(eps[1].ticket, "tB");
+  EXPECT_EQ(eps[1].from_us, 150);
+  EXPECT_EQ(eps[1].to_us, 200);
+  EXPECT_TRUE(eps[1].alternates.empty());
+  const auto reqs = c.a.requests("GET", "/api/v1/cameras/cam1/media-endpoint");
+  ASSERT_EQ(reqs.size(), 1);
+  EXPECT_EQ(reqs[0].query.queryItemValue("from"), "100");
+  EXPECT_EQ(reqs[0].query.queryItemValue("to"), "200");
+}
+
 TEST(MediaEndpointTest, FallbackWhenServerLacksEndpoint) {
   Cluster c;
   SessionManager sm;
