@@ -5,6 +5,7 @@
 #include <cstdlib>
 
 #include "db/repos.h"
+#include "ingest/session_budget.h"
 #include "nvrcore/types.h"
 
 namespace nvr::server::live {
@@ -48,9 +49,7 @@ CameraLadder ladderOf(const nvr::dto::Camera& cam) {
   std::stable_sort(l.steps.begin(), l.steps.end(), [](const LadderStep& a, const LadderStep& b) {
     return a.height != b.height ? a.height < b.height : a.width < b.width;
   });
-  if (cam.capabilities.is_object() && cam.capabilities.contains("max_sessions") &&
-      cam.capabilities["max_sessions"].is_number_integer())
-    l.max_sessions = std::max(1, cam.capabilities["max_sessions"].get<int>());
+  l.max_sessions = ingest::effectiveMaxSessions(cam);
   return l;
 }
 
@@ -77,7 +76,9 @@ std::optional<LadderStep> pickStep(const CameraLadder& ladder, int tile_h, const
 std::optional<CameraLadder> DbLadderSource::ladder(const std::string& camera_id) {
   auto cam = db::CameraRepo(db_).get(camera_id);
   if (!cam) return std::nullopt;
-  return ladderOf(*cam);
+  CameraLadder l = ladderOf(*cam);
+  if (peer_sessions_) l.max_sessions = std::max(1, l.max_sessions - peer_sessions_(camera_id));
+  return l;
 }
 
 }  // namespace nvr::server::live
