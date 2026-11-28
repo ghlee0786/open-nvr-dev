@@ -1,5 +1,6 @@
 // 재생 영상(PlaybackEngine) 시험 — 가짜 Media 서버와 맞물려 OPEN_PLAYBACK · CONTROL · 하위 스트림 → 타일 · GAP · EOS
 // · 오류 판정 · 동기 켬/끔 · 역재생 I-frame 만 · 끊김을 본다.
+#include <limits>
 #include <optional>
 
 #include <QSignalSpy>
@@ -37,6 +38,7 @@ class PlaybackEngineTest : public ::testing::Test {
       net::MediaEndpoint ep;
       ep.host = QStringLiteral("127.0.0.1");
       ep.port = server_.port();
+      ep.node_id = QStringLiteral("n1");
       ep.ticket = QStringLiteral("tkt");
       ep.token = QStringLiteral("tok");
       done(ep, {});
@@ -54,18 +56,30 @@ class PlaybackEngineTest : public ::testing::Test {
   }
 
   // 시험 영상의 프레임을 ts0 부터 dir 방향 간격으로 보낸다
-  void sendFrames(uint32_t sid, qint64 ts0, int count, int dir = 1) {
+  void sendFrames(uint32_t sid, qint64 ts0, int count, int dir = 1, FakeMediaServer* to = nullptr) {
+    FakeMediaServer& server = to ? *to : server_;
     const auto& frames = sample();
     for (int i = 0; i < count && i < static_cast<int>(frames.size()); ++i) {
       const EncodedFrame& f = frames[static_cast<size_t>(i)];
       const proto::FrameMeta meta{ts0 + dir * i * kFrameUs, f.key ? uint32_t{proto::kFrameKey} : 0u, nvr::Codec::H264};
-      server_.sendRaw(FakeMediaServer::frameMessage(sid, meta, *f.data));
+      server.sendRaw(FakeMediaServer::frameMessage(sid, meta, *f.data));
     }
   }
 
   static const std::vector<EncodedFrame>& sample() {
     static const auto frames = test::makeSampleStream(nvr::Codec::H264, 320, 180, 10, 5);
     return frames;
+  }
+
+  static net::MediaEndpoint at(const QString& node, quint16 port, const QString& ticket, qint64 from_us, qint64 to_us) {
+    net::MediaEndpoint e;
+    e.host = QStringLiteral("127.0.0.1");
+    e.port = port;
+    e.node_id = node;
+    e.ticket = ticket;
+    e.from_us = from_us;
+    e.to_us = to_us;
+    return e;
   }
 
   FakeMediaServer server_;
@@ -322,4 +336,91 @@ TEST_F(PlaybackEngineTest, ChangingCamerasReopens) {
   const auto open = server_.receivedOf(proto::MsgType::OpenPlayback);
   ASSERT_FALSE(open.empty());
   EXPECT_EQ(open.back().json, (json{{"stream_id", 2}, {"cameras", {"a", "c"}}, {"start_us", kT}, {"speed", 1.0}}));
+}
+
+// 노드를 넘는 재생(PRD R7.5 · R19.7 「클라이언트가 이어 붙인다: 경계 5초 전 다음 노드에 미리 연결」): 카메라마다 구간 목록
+// (media-endpoint endpoints[])을 받아 지금 구간의 노드에서 재생하고, 경계 5초 전에 다음 노드에 티켓 HELLO 로 미리 연결한다(그때
+// 경계부터 목록을 다시 받는다 — 티켓 유효 60초). 경계 시각의 프레임이 오면 앞 스트림을 닫고 다음 노드에 경계부터 OPEN_PLAYBACK.
+TEST_F(PlaybackEngineTest, StitchesAcrossNodesPreconnectingFiveSecondsBefore) {
+  FakeMediaServer b;
+  ASSERT_TRUE(b.listen());
+  const qint64 edge = kT + 8'000'000;
+  const qint64 end = std::numeric_limits<int64_t>::max();
+  QList<qint64> plan_from;
+  engine_.setPlan([&](const QString& camera, qint64 from, PlaybackEngine::PlanDone done) {
+    EXPECT_EQ(camera, QStringLiteral("a"));
+    plan_from << from;
+    std::vector<net::MediaEndpoint> eps;
+    if (from < edge) eps.push_back(at(QStringLiteral("n1"), server_.port(), QStringLiteral("tA"), from, edge));
+    eps.push_back(at(QStringLiteral("n2"), b.port(), QStringLiteral("tB"), std::max(from, edge), end));
+    done(eps, {});
+  });
+  engine_.setCameras({QStringLiteral("a")});
+  engine_.open(kT);
+  ASSERT_TRUE(waitReceived(proto::MsgType::OpenPlayback, 1));
+  EXPECT_EQ(server_.receivedOf(proto::MsgType::OpenPlayback)[0].json,
+            (json{{"stream_id", 1}, {"cameras", {"a"}}, {"start_us", kT}, {"speed", 1.0}}));
+  EXPECT_EQ(plan_from, QList<qint64>{kT});
+  sendFrames(sub(1, 0), kT, 3);
+  ASSERT_TRUE(test::waitFor([&] { return engine_.status(0).state == State::Playing; }));
+  EXPECT_TRUE(b.receivedOf(proto::MsgType::Hello).empty());  // 경계 5초 전보다 앞 — 아직 붙지 않는다
+
+  sendFrames(sub(1, 0), edge - 5'000'000, 1);  // 경계 5초 전
+  ASSERT_TRUE(test::waitFor([&] { return b.receivedOf(proto::MsgType::Hello).size() == 1; }));
+  EXPECT_EQ(b.receivedOf(proto::MsgType::Hello)[0].json.value("ticket", ""), "tB");
+  EXPECT_EQ(plan_from, (QList<qint64>{kT, edge}));
+  EXPECT_TRUE(b.receivedOf(proto::MsgType::OpenPlayback).empty());  // 미리 연결만
+
+  sendFrames(sub(1, 0), edge, 1);  // 경계
+  ASSERT_TRUE(test::waitFor([&] { return b.receivedOf(proto::MsgType::OpenPlayback).size() == 1; }));
+  EXPECT_EQ(b.receivedOf(proto::MsgType::OpenPlayback)[0].json,
+            (json{{"stream_id", 1}, {"cameras", {"a"}}, {"start_us", edge}, {"speed", 1.0}}));
+  ASSERT_TRUE(waitReceived(proto::MsgType::Close, 1));
+  EXPECT_EQ(server_.receivedOf(proto::MsgType::Close)[0].stream_id, 1u);
+  EXPECT_EQ(b.receivedOf(proto::MsgType::Hello).size(), 1u);  // 미리 연결한 것을 쓴다
+
+  // 다음 노드의 프레임이 그 타일로
+  b.sendJson(proto::MsgType::StreamInfo, sub(1, 0),
+             {{"stream_id", sub(1, 0)}, {"camera", "a"}, {"parent_stream_id", 1}, {"codec", "h264"}, {"width", 320},
+              {"height", 180}, {"extradata", ""}});
+  sendFrames(sub(1, 0), edge, 10, 1, &b);
+  ASSERT_TRUE(test::waitFor([&] { return engine_.status(0).position_us >= edge + 6 * kFrameUs; }, 10000));
+  EXPECT_EQ(engine_.status(0).state, State::Playing);
+  EXPECT_GE(engine_.position(), edge);
+
+  // 제어는 지금 노드의 스트림으로
+  engine_.pause();
+  ASSERT_TRUE(test::waitFor([&] { return b.receivedOf(proto::MsgType::Control).size() == 1; }));
+  EXPECT_EQ(b.receivedOf(proto::MsgType::Control)[0].json.value("op", ""), "pause");
+}
+
+// 다음 노드에 닿지 않으면(연결 거부) 그 구간의 alternates 를 차례로 쓴다(PRD R7.5 겹침 선택 · alternates).
+TEST_F(PlaybackEngineTest, FallsBackToAlternateWhenNextNodeUnreachable) {
+  quint16 dead = 0;
+  {
+    FakeMediaServer gone;
+    ASSERT_TRUE(gone.listen());
+    dead = gone.port();
+  }
+  FakeMediaServer c;
+  ASSERT_TRUE(c.listen());
+  const qint64 edge = kT + 8'000'000;
+  engine_.setPlan([&](const QString&, qint64 from, PlaybackEngine::PlanDone done) {
+    std::vector<net::MediaEndpoint> eps;
+    if (from < edge) eps.push_back(at(QStringLiteral("n1"), server_.port(), QStringLiteral("tA"), from, edge));
+    net::MediaEndpoint next = at(QStringLiteral("n2"), dead, QStringLiteral("tB"), std::max(from, edge), edge + 60'000'000);
+    next.alternates.push_back(at(QStringLiteral("n3"), c.port(), QStringLiteral("tC"), 0, 0));
+    eps.push_back(next);
+    done(eps, {});
+  });
+  engine_.setCameras({QStringLiteral("a")});
+  engine_.open(kT);
+  ASSERT_TRUE(waitReceived(proto::MsgType::OpenPlayback, 1));
+  sendFrames(sub(1, 0), edge - 4'000'000, 1);
+  ASSERT_TRUE(test::waitFor([&] { return c.receivedOf(proto::MsgType::Hello).size() == 1; }, 10000));
+  EXPECT_EQ(c.receivedOf(proto::MsgType::Hello)[0].json.value("ticket", ""), "tC");
+  sendFrames(sub(1, 0), edge, 1);
+  ASSERT_TRUE(test::waitFor([&] { return c.receivedOf(proto::MsgType::OpenPlayback).size() == 1; }));
+  EXPECT_EQ(c.receivedOf(proto::MsgType::OpenPlayback)[0].json.value("start_us", int64_t{0}), edge);
+  EXPECT_NE(engine_.status(0).state, State::Error);
 }
