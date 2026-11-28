@@ -8,7 +8,7 @@
     { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
     { "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
     { "cmd": "invoke", "intent": "alarm.console", "args": {} },
-    { "cmd": "wait", "objectName": "S16", "property": "hasPending", "value": true, "timeout_ms": 60000 },
+    { "note": "첫 알람까지 — 실행기가 시나리오마다 서버를 새로 띄우므로 cam09(90초마다 8초 끊김 → 녹화 공백)를 기다린다(s16-alarm 과 같음)", "cmd": "wait", "objectName": "S16", "property": "hasPending", "value": true, "timeout_ms": 150000 },
     { "note": "알람 하나를 담당(인계할 '내 담당')", "cmd": "click", "objectName": "S16-01-row-0" },
     { "cmd": "wait", "objectName": "S16-04-ack", "property": "enabled", "value": true, "timeout_ms": 5000 },
     { "cmd": "click", "objectName": "S16-04-ack" },

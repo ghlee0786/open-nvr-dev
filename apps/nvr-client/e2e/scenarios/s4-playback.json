@@ -33,8 +33,8 @@
     { "note": "1배속으로 다시 재생", "cmd": "click", "objectName": "S4-09-1" },
     { "cmd": "click", "objectName": "S4-08-toggle" },
     { "cmd": "wait", "objectName": "S4-07-1", "property": "playState", "value": "playing" },
-    { "note": "북마크(B) — 서버에 없으면 서버 준비 중", "cmd": "click", "objectName": "S4-05-bookmark" },
-    { "pause": 1000, "cmd": "state", "objectName": "S4-05-bookmark", "expect": { "screenState": "server_pending" } }
+    { "skip": "범위 밖 — U-046 북마크 뺌", "note": "북마크(B) — 서버에 없으면 서버 준비 중", "cmd": "click", "objectName": "S4-05-bookmark" },
+    { "skip": "범위 밖 — U-046 북마크 뺌", "pause": 1000, "cmd": "state", "objectName": "S4-05-bookmark", "expect": { "screenState": "server_pending" } }
   ],
   "compare": [{ "board": "S4", "image": "playback.png" }]
 }

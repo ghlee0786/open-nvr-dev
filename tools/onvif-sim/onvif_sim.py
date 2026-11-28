@@ -393,6 +393,15 @@ class Sim:
                 if body.get("unlock"):
                     cam.locked_until, cam.fail_count = 0.0, 0
             log(f"{cam_id}: 인증 강제 실패 {'켬' if cam.force_auth_fail else '끔'}")
+        elif action == "unstable":
+            with cam.lock:
+                if "every_s" in body:  # 러너 sim 단계는 빈 몸통 {} 을 보낸다 → 끔
+                    cam.cfg["unstable"] = {"every_s": float(body["every_s"]), "down_s": float(body["down_s"])}
+                    cam.next_glitch = now + cam.cfg["unstable"]["every_s"]
+                else:
+                    cam.cfg.pop("unstable", None)
+                    cam.next_glitch, cam.drop_until = None, 0.0
+            log(f"{cam_id}: 불안정 {cam.cfg.get('unstable') or '끔'}")
         elif action == "event":
             topic = body.get("topic", "MotionAlarm")
             short = next((k for k, t in TOPICS.items() if topic in (k, t[0])), topic)

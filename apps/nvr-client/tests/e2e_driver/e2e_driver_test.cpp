@@ -3,6 +3,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QDialog>
 #include <QDir>
 #include <QDropEvent>
 #include <QImage>
@@ -16,6 +17,8 @@
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QShortcut>
+#include <QTableWidget>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -202,6 +205,22 @@ TEST(E2eProtocolTest, ReplyLinesAndValueMatching) {
   EXPECT_TRUE(e2e::valueMatches(QJsonValue(3), QVariant(3)));
   EXPECT_TRUE(e2e::valueMatches(QJsonValue(QStringLiteral("3")), QVariant(3)));
   EXPECT_FALSE(e2e::valueMatches(QJsonValue(3), QVariant()));
+  // 목록 속성(tileStates)에 글 하나를 기대하면 「들어 있음」(sb5 — 이벤트 표시 T3 가 남아도 T1 이 들어 있는지)
+  const QVariant states(QStringList{QStringLiteral("T1"), QStringLiteral("T3")});
+  EXPECT_TRUE(e2e::valueMatches(QJsonValue(QStringLiteral("T1")), states));
+  EXPECT_TRUE(e2e::valueMatches(QJsonValue(QStringLiteral("T3")), states));
+  EXPECT_FALSE(e2e::valueMatches(QJsonValue(QStringLiteral("T2")), states));
+  EXPECT_FALSE(e2e::valueMatches(QJsonValue(QStringLiteral("T1")), QVariant(QStringList{})));
+  // 목록을 목록으로 기대하면 예전처럼 통째로 같아야 한다(s1-tile-maximize-main)
+  EXPECT_TRUE(e2e::valueMatches(QJsonArray{QStringLiteral("T1"), QStringLiteral("T3")}, states));
+  EXPECT_FALSE(e2e::valueMatches(QJsonArray{QStringLiteral("T1")}, states));
+  // 글 하나인 속성(대표 tileState)에 목록을 기대하면 「그 중 하나와 같음」
+  const QJsonArray live{QStringLiteral("T1"), QStringLiteral("T3"), QStringLiteral("T3s")};
+  EXPECT_TRUE(e2e::valueMatches(live, QVariant(QStringLiteral("T3"))));
+  EXPECT_TRUE(e2e::valueMatches(live, QVariant(QStringLiteral("T3s"))));
+  EXPECT_FALSE(e2e::valueMatches(live, QVariant(QStringLiteral("T4"))));
+  EXPECT_FALSE(e2e::valueMatches(live, QVariant(QStringLiteral("T12"))));
+  EXPECT_FALSE(e2e::valueMatches(QJsonArray{}, QVariant(QStringLiteral("T1"))));
 }
 
 TEST_F(DriverTest, FindPrefersVisibleAndCounts) {
@@ -299,6 +318,136 @@ TEST_F(DriverTest, GrabSavesPngWithScale) {
   EXPECT_NEAR(img.dotsPerMeterX() * 0.0254, 96.0 * dpr, 1.0);
 }
 
+// 증빙 캡처(U-053): 주 창의 소유 대화 상자(로그인 실패 상자 같은 것)는 주 창 grab 에 안 들어간다 —
+// all_windows 면 보이는 최상위 창을 화면 자리대로 한 그림에 겹쳐 그리고, 응답 windows 에 각 창 자리를 남긴다.
+TEST_F(DriverTest, GrabAllWindowsIncludesOwnedDialog) {
+  root.hide();  // 고정 위젯 창은 이 시험의 그림에 넣지 않는다
+  QMainWindow main;
+  main.setObjectName(QStringLiteral("S98"));
+  main.setGeometry(100, 100, 300, 200);
+  main.setPalette(QPalette(QColor(10, 20, 30)));
+  main.setAutoFillBackground(true);
+  main.show();
+  QDialog dlg(&main);  // 주 창이 소유한 상자 — 별도 최상위 창이다
+  dlg.setObjectName(QStringLiteral("S98-dialog"));
+  dlg.setGeometry(150, 130, 120, 80);
+  dlg.setPalette(QPalette(QColor(250, 0, 200)));
+  dlg.setAutoFillBackground(true);
+  dlg.show();
+  ASSERT_TRUE(test::waitFor([&] { return main.isVisible() && dlg.isVisible(); }));
+  const QColor dlgColor(250, 0, 200);
+  auto hasColor = [&](const QImage& img) {
+    for (int y = 0; y < img.height(); y += 2)
+      for (int x = 0; x < img.width(); x += 2)
+        if (img.pixelColor(x, y) == dlgColor) return true;
+    return false;
+  };
+  QTemporaryDir dir;
+  auto grab = [&](bool all, const QString& name) {
+    QJsonObject cmd{{QStringLiteral("cmd"), QStringLiteral("grab")},
+                    {QStringLiteral("window"), true},
+                    {QStringLiteral("path"), dir.filePath(name)}};
+    if (all) cmd.insert(QStringLiteral("all_windows"), true);
+    return run(QJsonDocument(cmd).toJson(QJsonDocument::Compact));
+  };
+
+  // 예전 그대로: 주 창만 — 상자 색이 없다
+  const QJsonObject only = grab(false, QStringLiteral("main.png"));
+  ASSERT_TRUE(only.value(QLatin1StringView("ok")).toBool()) << only.value(QLatin1StringView("error")).toString().toStdString();
+  EXPECT_FALSE(hasColor(QImage(dir.filePath(QStringLiteral("main.png")))));
+
+  // all_windows: 상자가 주 창 위 그 자리에 들어간다
+  const QJsonObject all = grab(true, QStringLiteral("all.png"));
+  ASSERT_TRUE(all.value(QLatin1StringView("ok")).toBool()) << all.value(QLatin1StringView("error")).toString().toStdString();
+  const QImage img(dir.filePath(QStringLiteral("all.png")));
+  ASSERT_FALSE(img.isNull());
+  const double dpr = all.value(QLatin1StringView("dpr")).toDouble();
+  QJsonObject dlgEntry;
+  for (const QJsonValue& v : all.value(QLatin1StringView("windows")).toArray())
+    if (v.toObject().value(QLatin1StringView("objectName")).toString() == QStringLiteral("S98-dialog")) dlgEntry = v.toObject();
+  ASSERT_FALSE(dlgEntry.isEmpty()) << "windows 에 상자가 없다";
+  const QJsonArray rect = dlgEntry.value(QLatin1StringView("rect")).toArray();  // 그림 안 논리 좌표
+  const QPoint centre(qRound((rect[0].toInt() + rect[2].toInt() / 2) * dpr), qRound((rect[1].toInt() + rect[3].toInt() / 2) * dpr));
+  EXPECT_EQ(img.pixelColor(centre), dlgColor);
+  // 상자는 주 창 안쪽 자리(50, 30)에 — 주 창이 그림 원점
+  EXPECT_EQ(rect[0].toInt(), 50);
+  EXPECT_EQ(rect[1].toInt(), 30);
+  EXPECT_EQ(img.width(), qRound(300 * dpr));
+}
+
+// 증빙 가림(t183 E1): "redact" 낱말이 글에 든 보이는 글 위젯은 그림에서 검게 — 조작 잠금 띠 「관제석 <PC 이름>」 처럼
+TEST_F(DriverTest, GrabRedactsWidgetsWhoseTextHasWords) {
+  QMainWindow main;
+  main.setGeometry(100, 100, 300, 200);
+  auto* box = new QWidget;
+  auto* lay = new QVBoxLayout(box);
+  auto* secret = new QLabel(QStringLiteral("관제석 Host-E2E · 14:02 부터"));
+  auto* plain = new QLabel(QStringLiteral("조작 잠김"));
+  for (QLabel* l : {secret, plain}) {
+    l->setAutoFillBackground(true);
+    l->setPalette(QPalette(QColor(250, 250, 250)));
+    l->setMinimumHeight(40);
+    lay->addWidget(l);
+  }
+  main.setCentralWidget(box);
+  main.show();
+  ASSERT_TRUE(test::waitFor([&] { return main.isVisible(); }));
+  QTemporaryDir dir;
+  const QString path = dir.filePath(QStringLiteral("r.png"));
+  const QJsonObject r = run(QJsonDocument(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("grab")},
+                                                      {QStringLiteral("window"), true},
+                                                      {QStringLiteral("redact"), QJsonArray{QStringLiteral("host-e2e")}},
+                                                      {QStringLiteral("path"), path}})
+                                .toJson(QJsonDocument::Compact));
+  ASSERT_TRUE(r.value(QLatin1StringView("ok")).toBool()) << r.value(QLatin1StringView("error")).toString().toStdString();
+  EXPECT_EQ(r.value(QLatin1StringView("redacted")).toInt(), 1);  // 대소문자 무시 · 든 위젯 하나만
+  const QImage img(path);
+  const double dpr = r.value(QLatin1StringView("dpr")).toDouble();
+  auto at = [&](QWidget* x) {
+    const QPoint c = x->mapTo(&main, x->rect().center());
+    return img.pixelColor(qRound(c.x() * dpr), qRound(c.y() * dpr));
+  };
+  EXPECT_EQ(at(secret), QColor(Qt::black));
+  EXPECT_NE(at(plain), QColor(Qt::black));
+
+  // redact_names: 글과 상관없이 그 objectName 자리를 칠한다(S1-18-since · S16-05-label)
+  plain->setObjectName(QStringLiteral("S1-18-since"));
+  const QString path2 = dir.filePath(QStringLiteral("n.png"));
+  const QJsonObject r2 = run(QJsonDocument(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("grab")},
+                                                       {QStringLiteral("window"), true},
+                                                       {QStringLiteral("redact_names"), QJsonArray{QStringLiteral("S1-18-since")}},
+                                                       {QStringLiteral("path"), path2}})
+                                 .toJson(QJsonDocument::Compact));
+  ASSERT_TRUE(r2.value(QLatin1StringView("ok")).toBool());
+  EXPECT_EQ(r2.value(QLatin1StringView("redacted")).toInt(), 1);
+  const QImage img2(path2);
+  const QPoint pc = plain->mapTo(&main, plain->rect().center());
+  EXPECT_EQ(img2.pixelColor(qRound(pc.x() * dpr), qRound(pc.y() * dpr)), QColor(Qt::black));
+  const QPoint sc = secret->mapTo(&main, secret->rect().center());
+  EXPECT_NE(img2.pixelColor(qRound(sc.x() * dpr), qRound(sc.y() * dpr)), QColor(Qt::black));  // 낱말을 안 줬으니 그대로
+}
+
+// state + "cell": [행, 열] — 항목 보기(QAbstractItemView)의 그 칸 DisplayRole 글을 cellText 로(t17s 요청 · t183 MINOR)
+TEST_F(DriverTest, StateReadsItemViewCellText) {
+  QTableWidget table(2, 2);
+  table.setObjectName(QStringLiteral("S99-20"));
+  table.setItem(0, 0, new QTableWidgetItem(QStringLiteral("HQ Lobby")));
+  table.setItem(1, 1, new QTableWidgetItem(QStringLiteral("녹화 중")));
+  table.show();
+  ASSERT_TRUE(test::waitFor([&] { return table.isVisible(); }));
+
+  QJsonObject r = run(R"({"cmd":"state","objectName":"S99-20","cell":[1,1]})");
+  ASSERT_TRUE(r.value(QLatin1StringView("ok")).toBool()) << r.value(QLatin1StringView("error")).toString().toStdString();
+  EXPECT_EQ(r.value(QLatin1StringView("cellText")).toString(), QStringLiteral("녹화 중"));
+  r = run(R"({"cmd":"state","objectName":"S99-20","cell":[0,0]})");
+  EXPECT_EQ(r.value(QLatin1StringView("cellText")).toString(), QStringLiteral("HQ Lobby"));
+  // 모델 밖 칸 · 항목 보기가 아닌 위젯은 실패(조용히 빈 글로 통과하지 않게)
+  EXPECT_FALSE(run(R"({"cmd":"state","objectName":"S99-20","cell":[5,0]})").value(QLatin1StringView("ok")).toBool());
+  EXPECT_FALSE(run(R"({"cmd":"state","objectName":"S99-02","cell":[0,0]})").value(QLatin1StringView("ok")).toBool());
+  // cell 이 없으면 예전 그대로(cellText 없음)
+  EXPECT_FALSE(run(R"({"cmd":"state","objectName":"S99-20"})").contains(QLatin1StringView("cellText")));
+}
+
 TEST_F(DriverTest, DragPressesOnSourceAndReleasesOnTarget) {
   const QJsonObject r = run(R"({"cmd":"drag","from":"S99-05","to":"S99-06"})");
   ASSERT_TRUE(r.value(QLatin1StringView("ok")).toBool()) << r.value(QLatin1StringView("error")).toString().toStdString();
@@ -371,6 +520,32 @@ TEST_F(DriverTest, CommandsWorkWhileAnotherWindowIsActive) {
 
   QApplication::processEvents();
   EXPECT_EQ(QApplication::activeWindow(), &other);  // 드라이버가 창을 활성화하지 않았다
+}
+
+// 헤드리스(U-053): 다른 창이 활성이면 창 단축키가 듣지 않는다 — 실행기가 NVR_E2E_ACTIVATE 를 주면 드라이버가 키 입력 전에
+// 대상 창을 Qt 안에서 활성으로 해 단축키가 듣는다(헤디드에서는 주지 않아 위 시험처럼 활성 창을 바꾸지 않는다).
+TEST_F(DriverTest, KeyActivatesTargetWindowForShortcutsWhenAsked) {
+  QMainWindow main;
+  main.setObjectName(QStringLiteral("S98"));
+  auto* field = new QLineEdit;
+  field->setObjectName(QStringLiteral("S98-01"));
+  main.setCentralWidget(field);
+  int fired = 0;
+  auto* shortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+K")), &main);  // 기본 Qt::WindowShortcut
+  QObject::connect(shortcut, &QShortcut::activated, [&] { ++fired; });
+  main.show();
+  QWidget other;
+  other.resize(120, 80);
+  other.show();
+  other.activateWindow();
+  ASSERT_TRUE(test::waitFor([&] { return QApplication::activeWindow() == &other; }));
+
+  qputenv("NVR_E2E_ACTIVATE", "1");
+  const QJsonObject r = run(R"({"cmd":"key","objectName":"S98-01","seq":"Ctrl+K"})");
+  qunsetenv("NVR_E2E_ACTIVATE");
+  ASSERT_TRUE(r.value(QLatin1StringView("ok")).toBool()) << r.value(QLatin1StringView("error")).toString().toStdString();
+  EXPECT_TRUE(test::waitFor([&] { return fired == 1; }));
+  EXPECT_EQ(QApplication::activeWindow(), &main);
 }
 
 TEST_F(DriverTest, InvokeCallsScreenHostIntent) {

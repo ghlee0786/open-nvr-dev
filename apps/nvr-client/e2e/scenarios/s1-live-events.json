@@ -3,22 +3,23 @@
   "description": "실시간 이벤트 패널(S1-14): 오른쪽 도크에 보임 → Ctrl+E 로 접힘(캔버스에 닫기 단추 없음) → Ctrl+E 로 다시 열림 · PTZ(S1-15) 상태 · 캔버스 S1 과 비교",
   "needs_focus": true,
   "steps": [
-    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000},
     { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
     { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
     { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
-    { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
-    { "note": "라이브", "cmd": "wait", "objectName": "livePage", "timeout_ms": 10000 },
-    { "cmd": "wait", "objectName": "S1-14", "property": "visible", "value": true, "timeout_ms": 10000 },
+    { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000},
+    { "note": "라이브", "cmd": "wait", "objectName": "livePage", "timeout_ms": 10000},
+    { "note": "서버 레이아웃(탭)이 올 때까지 — 로그인 직후엔 「탭이 없다」(헤디드 needs_focus 분류)", "cmd": "wait", "objectName": "S1-10-0-0", "timeout_ms": 30000},
+    { "cmd": "wait", "objectName": "S1-14", "property": "visible", "value": true, "timeout_ms": 10000},
     { "cmd": "state", "objectName": "S1-14-state" },
     { "cmd": "state", "objectName": "S1-14-unacked" },
-    { "note": "칸을 고르면 PTZ 가 그 카메라로(서버에 PTZ 가 없으면 서버 준비 중)", "cmd": "click", "objectName": "S1-10-0-0" },
-    { "cmd": "wait", "objectName": "S1-15-state", "property": "screenState", "value": "server_pending", "timeout_ms": 10000 },
+    { "note": "칸을 고르면 PTZ 가 그 카메라로 — 서버 PTZ REST 가 생겨(e8a2e9da) ready", "cmd": "click", "objectName": "S1-10-0-0" },
+    { "cmd": "wait", "objectName": "S1-15-state", "property": "screenState", "value": "ready", "timeout_ms": 10000},
     { "pause": 2000, "cmd": "grab", "window": true, "path": "window.png" },
     { "note": "Ctrl+E 접기", "cmd": "key", "objectName": "livePage", "seq": "Ctrl+E" },
-    { "cmd": "wait", "objectName": "S1-14", "property": "visible", "value": false, "timeout_ms": 5000 },
+    { "cmd": "wait", "objectName": "S1-14", "property": "visible", "value": false, "timeout_ms": 5000},
     { "note": "Ctrl+E 다시 열기", "cmd": "key", "objectName": "livePage", "seq": "Ctrl+E" },
-    { "cmd": "wait", "objectName": "S1-14", "property": "visible", "value": true, "timeout_ms": 5000 }
+    { "cmd": "wait", "objectName": "S1-14", "property": "visible", "value": true, "timeout_ms": 5000}
   ],
-  "compare": [{ "board": "S1", "image": "window.png" }]
+  "compare": [{"board": "S1", "image": "window.png"}]
 }

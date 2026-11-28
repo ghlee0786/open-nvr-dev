@@ -6,6 +6,8 @@
 #   -Slot: 포트 슬롯(scripts/lib/NvrPortSlot.psm1). 기본 0(포트 20000~), auto 는 빈 슬롯(1..49). 환경 변수 NVR_PORT_BASE 가
 #     있으면(scripts/e2e.ps1 이 띄울 때) 그 슬롯을 물려받는다. -Stop 은 같은 -Slot 의 것만 정리한다.
 #   -ApiPort · -MediaPort: 주면 슬롯의 포트(기준 + 0 · + 1) 대신 쓴다.
+#   -Empty: 빈 서버 — 카메라 등록 · 레이아웃 저장 · 수신 확인(4 · 5단계)을 건너뛴다(관리자 계정 · 데모 볼륨 한도만). 첫 설치 → 카메라 등록
+#     시나리오(SB1)용 — 더미 카메라는 떠 있어 검색 · 조사할 수 있다. -Reset 과 같이 쓴다.
 #   -Cluster: 서버를 두 노드(A = 위 포트 · priority 100, B = 슬롯 node_b_* 포트) + 증인(같은 nvr-server 의 witness 역할)으로
 #     띄운다(헤디드 장애 조치 E2E — scripts/e2e.ps1 의 requires.nodes). 실행 폴더는 data/demo-cluster/slot-NN(A) · -b · -w ·
 #     -pki. 시험 PKI(scripts/e2e/cluster_pki.py)로 노드 인증서와 두 노드가 함께 쓰는 REST 인증서를 넣는다. -Stop 에도 준다.
@@ -15,6 +17,7 @@ param(
   [switch]$Reset,
   [switch]$NoClient,
   [switch]$Cluster,
+  [switch]$Empty,
   [string]$BuildDir = "build/check",
   [string]$Slot = "0",
   [int]$ApiPort = 0,
@@ -404,6 +407,18 @@ if ($Cluster) {
 $token = if ($Cluster) { $token } else { (Invoke-Api POST "/api/v1/auth/login" @{ user = $adminUser; password = $adminPassword }).token }
 Say "3/6 서버가 떴다 — 관리자 '$adminUser' 로 로그인했다"
 
+# 데모 볼륨은 개발 PC 디스크의 한 폴더다 — 디스크가 거의 찬 PC(사용률 > 기본 max_use_pct)에서는 첫 정리 때 storage.volume_full
+# (no_deletable_files)로 새 녹화를 곧바로 지워 녹화 · 재생 시나리오가 성립하지 않는다(U-053 헤드리스 1차, C: 96%).
+# 데모 볼륨 한도를 상한(99% · 예비 0)으로 올린다 — 녹화가 PC 디스크를 채우는 것은 데모 데이터 크기(-Reset)로 막는다.
+foreach ($v in @(Invoke-Api GET "/api/v1/storage/volumes" -token $token | ForEach-Object { $_.items } | Where-Object { $_.id })) {
+  try {
+    Invoke-Api PUT "/api/v1/storage/volumes/$($v.id)" @{ max_use_pct = 99; reserve_gb = 0 } $token | Out-Null
+  } catch { Warn "데모 볼륨 $($v.id) 한도를 바꾸지 못했다 — $($_.Exception.Message)" }
+}
+
+if ($Empty) {
+  Say "4/6 · 5/6 -Empty — 카메라 등록 · 레이아웃 · 수신 확인을 건너뛴다(빈 서버, 더미 카메라는 검색 · 조사용으로 떠 있음)"
+} else {
 # ---------------------------------------------------------------- 4. 첫 실행 준비
 # PowerShell 5.1 은 빈 JSON 배열을 원소 하나로 내므로 실제 카메라만 센다
 $cameras = @(Invoke-Api GET "/api/v1/cameras" -token $token | ForEach-Object { $_ } | Where-Object { $_.id })
@@ -483,6 +498,7 @@ do {
   $health = Invoke-Api GET "/api/v1/system/health" -token $token
 } until (($health.cameras -gt 0 -and $health.recording -ge $health.cameras) -or (Get-Date) -gt $deadline)
 Say "5/6 녹화 수신 중 $($health.recording)/$($health.cameras)대 · kcrypto $($health.kcrypto_state) · 역할 $($health.role)"
+}
 
 # ---------------------------------------------------------------- 6. 클라이언트
 if ($NoClient) {
