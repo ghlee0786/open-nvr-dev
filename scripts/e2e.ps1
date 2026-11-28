@@ -433,11 +433,15 @@ function Invoke-Scenario($file) {
   $overlay = $null
   $stepNo = 0
   try {
-    if ($Headless) { $env:QT_QPA_PLATFORM = "offscreen" }
+    if ($Headless) {
+      $env:QT_QPA_PLATFORM = "offscreen"
+      # offscreen 은 Windows 글꼴 목록을 쓰지 않아 글자가 네모로 그려진다 — 글꼴 폴더를 알려 준다(캡처 · OCR 가리기가 글자를 읽게)
+      $env:QT_QPA_FONTDIR = Join-Path $env:WINDIR "Fonts"
+    }
     try {
       $proc = Start-Process $clientExe -ArgumentList $clientArgs -PassThru `
         -RedirectStandardOutput (Join-Path $out "client.stdout.log") -RedirectStandardError (Join-Path $out "client.stderr.log")
-    } finally { Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue }
+    } finally { Remove-Item Env:QT_QPA_PLATFORM, Env:QT_QPA_FONTDIR -ErrorAction SilentlyContinue }
     $conn = Connect-Driver $DriverPort 30 $proc
     foreach ($step in @($sc.steps)) {
       $stepNo++
