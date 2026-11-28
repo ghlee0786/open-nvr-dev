@@ -983,7 +983,10 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
       json out;
       const int st = locations::acceptReport(*db, *from, cluster.epoch(), cluster.isActive(),
                                              json::parse(req.body, nullptr, false), &out);
-      if (st != 200) return api::sendError(res, st, out["error"]["code"], out["error"]["message"]);
+      if (st != 200) {  // acceptReport 는 200 · 400 · 409 만 — 코드는 오류 표(R12.3)의 글자로 넘긴다(ErrorCodes 시험이 훑는다)
+        const std::string message = out["error"]["message"];
+        return api::sendError(res, st, st == 409 ? "not_active" : "bad_request", message);
+      }
       api::sendJson(res, st, out);
     });
 
