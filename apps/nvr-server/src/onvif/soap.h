@@ -107,4 +107,7 @@ class SoapClient {
   SoapSecurity security_;
 };
 
+// 카메라가 자격 증명을 거절했다고 보는 응답(401 · 403 · NotAuthorized 류 Fault) — 조사는 이것을 받으면 그 카메라에서 멈춘다.
+bool authRejected(const SoapResult& r);
+
 }  // namespace nvr::server::onvif
