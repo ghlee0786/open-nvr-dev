@@ -152,6 +152,7 @@ void SessionManager::clearSession() {
   password_.clear();
   resume_secret_.fill(QChar(0));
   resume_secret_.clear();
+  max_epoch_ = -1;  // 다른 세션 · 다른 클러스터의 epoch 를 끌고 가지 않는다
   user_.clear();
   must_rename_ = false;
   login_urls_.clear();
@@ -303,7 +304,34 @@ void SessionManager::runFailover() {
   if (locked_)
     probe(failoverCandidates(), 0);
   else
-    resumeAttempt(failoverCandidates(), 0);  // 비밀번호로 몰래 새 세션을 만들지 않는다(U-046 카드 2a)
+    discover(failoverCandidates(), 0, std::nullopt, -1, 0);  // 비밀번호로 몰래 새 세션을 만들지 않는다(U-046 카드 2a · 3)
+}
+
+void SessionManager::discover(std::vector<QUrl> candidates, size_t index, std::optional<QUrl> best, qint64 best_epoch, int answered) {
+  if (session_ended_) return;
+  if (index >= candidates.size()) {
+    if (answered == 0) return resumeAttempt(std::move(candidates), 0);
+    if (best && best_epoch >= max_epoch_) return resumeAttempt({*best}, 0);
+    backoff_->start(kBackoffMs[0]);  // 받을 Active 가 아직 없다 — 1초마다 다시 묻는다
+    return;
+  }
+  const QUrl url = candidates[index];
+  if (!isSecure(url)) return discover(std::move(candidates), index + 1, best, best_epoch, answered);
+  const quint64 g = gen_;
+  auth_->setBaseUrl(url);
+  auth_->setTimeoutMs(rest_->timeoutMs());
+  auth_->get(QStringLiteral("/api/v1/cluster/whois"),
+             [this, g, candidates = std::move(candidates), index, url, best, best_epoch, answered](ApiResult r) mutable {
+               if (g != gen_) return;
+               const json* st = r.ok && r.body.is_object() ? &r.body : nullptr;
+               if (st && st->contains("state") && (*st)["state"].is_string() && st->contains("epoch") && (*st)["epoch"].is_number_integer()) {
+                 ++answered;
+                 const qint64 epoch = (*st)["epoch"].get<qint64>();
+                 max_epoch_ = std::max(max_epoch_, epoch);
+                 if ((*st)["state"] == "active" && epoch > best_epoch) best = url, best_epoch = epoch;
+               }
+               discover(std::move(candidates), index + 1, best, best_epoch, answered);
+             });
 }
 
 void SessionManager::resumeAttempt(std::vector<QUrl> candidates, size_t index) {
