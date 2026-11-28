@@ -34,6 +34,9 @@ namespace nvr::integrity {
 class IntegrityService;
 }
 namespace nvr::server {
+namespace api {
+class VolumeSpace;
+}
 namespace app {
 struct Config;
 }
@@ -106,6 +109,8 @@ struct RouteContext {
   nvr::store::KeyStore* keys = nullptr;
   nvr::store::KeyRing* keyring = nullptr;
   nvr::store::RecIndex* recindex = nullptr;
+  // 볼륨 공간 캐시(api/volume_space.h — 작업 스레드가 잰다). nullptr 이면 health volumes[] 의 공간은 null.
+  const nvr::server::api::VolumeSpace* volume_space = nullptr;
   nvr::store::EventIndex* events = nullptr;
   // 이벤트 스냅샷(R6 — 카메라 JPEG, 없으면 IDR 원본을 클립 DEK 로 암호화해 둔 것)을 복호화해 돌려준다. 없으면 nullopt.
   // 스냅샷을 쓰는 쪽(이벤트 클립 기록)이 아직 없어 서버는 비워 둔다 — 그동안 GET /events/{id}/snapshot 은 404 no_snapshot.

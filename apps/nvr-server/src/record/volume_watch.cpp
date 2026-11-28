@@ -8,14 +8,18 @@ namespace nvr::server::record {
 
 namespace fs = std::filesystem;
 
-VolumeWatch::VolumeWatch(std::vector<fs::path> volumes, auth::AuditLog* audit)
-    : volumes_(std::move(volumes)), states_(volumes_.size()), audit_(audit) {}
+VolumeWatch::VolumeWatch(std::vector<fs::path> volumes, auth::AuditLog* audit, SpaceFn space)
+    : volumes_(std::move(volumes)), states_(volumes_.size()), audit_(audit), space_(std::move(space)) {}
 
 void VolumeWatch::poll() {
   for (size_t i = 0; i < volumes_.size(); ++i) {
     State now;
     std::error_code ec;
-    if (fs::is_directory(volumes_[i], ec)) {
+    if (space_) {
+      const auto r = space_(volumes_[i]);
+      if (!r) continue;  // 모름 — 앞 상태 그대로
+      now = {r->present, r->capacity, r->free};
+    } else if (fs::is_directory(volumes_[i], ec)) {
       const auto sp = fs::space(volumes_[i], ec);
       if (!ec && sp.capacity > 0) {
         now.present = true;

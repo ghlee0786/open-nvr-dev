@@ -1,5 +1,6 @@
 // 녹화 볼륨 감사(V4 storage.volume_attach · storage.volume_detach)와 녹화기 자체시험(V8 record 항목).
 #include <gtest/gtest.h>
+#include <optional>
 
 #include "auth/audit_log.h"
 #include "record/paths.h"
@@ -146,4 +147,32 @@ TEST(StorageManager, RetentionDeleteAndShredAreInTheAuditChain) {
   EXPECT_EQ(shred[0]["detail"]["key_id"], files[0].key_id);
   EXPECT_EQ(shred[0]["detail"]["reason"], "retention");
   EXPECT_TRUE(audit->verifyChain());
+}
+
+// 주 루프의 저장 감시는 공간을 직접 재지 않고 캐시(작업 스레드가 잼)를 읽는다. 캐시가 모르면(오래됨 · 아직 안 잼) 그 볼륨은 앞 상태
+// 그대로 — 끊긴 네트워크 볼륨을 '뽑힘'으로 잘못 남기지 않는다. 캐시가 안다고 하면 지금처럼 attach · detach(볼륨 공간 캐시 카드 · 총괄).
+TEST(VolumeWatch, UnknownSpaceKeepsStateWithoutAudit) {
+  ASSERT_EQ(kc_init(), KC_OK);
+  nvr::test::TempDir tmp;
+  auto audit = openAudit(tmp.path());
+  const fs::path vol = tmp.path() / "nas";
+  std::optional<VolumeWatch::Reading> now = VolumeWatch::Reading{true, 1000, 400};
+  VolumeWatch watch({vol}, audit.get(), [&](const fs::path& p) {
+    EXPECT_EQ(p, vol);
+    return now;
+  });
+  watch.poll();
+  auto r = rows(*audit);
+  ASSERT_EQ(r.size(), 1u);
+  EXPECT_EQ(r[0]["action"], "storage.volume_attach");
+  EXPECT_EQ(r[0]["detail"]["capacity_bytes"], 1000);
+  now.reset();  // 모름
+  watch.poll();
+  watch.poll();
+  EXPECT_EQ(rows(*audit).size(), 1u);
+  now = VolumeWatch::Reading{false, 0, 0};  // 안다 — 없다
+  watch.poll();
+  r = rows(*audit);
+  ASSERT_EQ(r.size(), 2u);
+  EXPECT_EQ(r[1]["action"], "storage.volume_detach");
 }

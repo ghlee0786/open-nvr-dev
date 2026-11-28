@@ -17,7 +17,7 @@
     { "cmd": "click", "objectName": "S8-02-manual" },
     { "cmd": "type", "objectName": "S8-02-host", "text": "127.0.0.2" },
     { "cmd": "key", "objectName": "S8-02-port", "seq": "Ctrl+A" },
-    { "cmd": "type", "objectName": "S8-02-port", "text": "18081" },
+    { "cmd": "type", "objectName": "S8-02-port", "text": "${sim_camera_port_1}", "note": "포트 슬롯의 cam01(B+21) — 옛 고정 18081 이 아님" },
     { "cmd": "key", "objectName": "S8-02-port", "seq": "Return" },
     { "cmd": "wait", "objectName": "S8-02-status", "property": "scanPhase", "value": "done", "timeout_ms": 30000 },
     { "cmd": "state", "objectName": "S8-04-count" },
