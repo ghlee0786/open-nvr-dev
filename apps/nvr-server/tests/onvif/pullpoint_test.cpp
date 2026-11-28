@@ -15,6 +15,7 @@
 #include <pugixml.hpp>
 
 #include "db/repos.h"
+#include "ingest/camera_auth.h"
 #include "nvrcore/time.h"
 #include "nvrcore/uuid.h"
 #include "onvif/onvif_manager.h"
@@ -425,6 +426,27 @@ TEST(OnvifPullPoint, AuthFailuresWaitLikeRtspReconnect) {
   EXPECT_EQ(st["state"], "unavailable") << st.dump();
   EXPECT_EQ(st["reason"], "auth_failed") << st.dump();
   EXPECT_GE(st.value("retry_at_us", int64_t{0}) - nvr::nowUs(), int64_t{290'000'000}) << st.dump();  // 5분 쉼
+}
+
+// 맞는 비밀번호 카메라의 시동 — 같은 카메라의 RTSP 채널 셋이 자격 증명을 싣고 연결하는 중이라 인증 몫이 다 찼다(잠금은 아님).
+// PullPoint 는 거짓 「인증 실패」(camera.event_unavailable auth_failed)를 내지 않고 짧게 기다렸다가 몫이 나면 바로 구독한다
+// (리뷰 ed49 MINOR ① — 30초 backoff 로 물러나지 않는다).
+TEST(OnvifPullPoint, BusyAuthBudgetIsNotReportedAsAuthFailure) {
+  ASSERT_EQ(kc_init(), KC_OK);
+  FakeEventDevice dev;
+  Sink sink;
+  auto& lock = nvr::server::ingest::CameraAuthLock::shared();
+  const std::string cam = "cam-busy-" + nvr::Uuid::generate().str();
+  for (int i = 0; i < 3; ++i) ASSERT_TRUE(lock.tryBegin(cam));  // RTSP 채널 셋이 연결 중
+  auto opts = shortOptions();
+  opts.backoff = 30s;  // 실 기본값 — 몫이 찼다고 여기로 물러나면 아래 5초 안에 구독하지 못한다
+  onvif::PullPointSubscriber sub({cam, dev.eventsUrl(), "onvif", "right-password", 0, 2}, opts, sink.eventFn(),
+                                 sink.persistFn());
+  std::this_thread::sleep_for(500ms);
+  EXPECT_EQ(dev.count("CreatePullPointSubscription"), 0);  // 몫이 없으면 보내지 않는다
+  lock.reset(cam);  // RTSP 가 붙었다(맞는 비밀번호 — 연결 성공이 지운다)
+  EXPECT_TRUE(nvr::test::waitUntil([&] { return sub.status()["state"] == "subscribed"; }, 5s)) << sub.status().dump();
+  EXPECT_TRUE(sink.ofType("camera.event_unavailable").empty()) << sink.ofType("camera.event_unavailable")[0].data.dump();
 }
 
 // 앞 프로세스가 Unsubscribe 없이 끝나 구독 주소가 남아 있다 → 다시 시작하면 그 주소에 Unsubscribe 부터 하고 새로 구독한다.

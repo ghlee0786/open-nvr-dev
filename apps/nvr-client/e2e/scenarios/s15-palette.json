@@ -1,5 +1,6 @@
 {
   "name": "s15-palette",
+  "skip": "범위 밖 — U-044 ③ / backlog(S15 단축키 · 팔레트, palette.open 등록은 10-25 d523b2d5 에서 빠짐 — 총괄 결정)",
   "description": "S15-01 명령 팔레트 — Ctrl+K 로 열기 → 범위 밖 동작(재생 · 내보내기)은 보이되 Enter 로 실행되지 않고 이유 안내 → Esc → 의도 palette.open {query} → '단축키 도움말' 실행 = 도움말 덮개(F1) → [단축키 바꾸기…] = 설정 페이지 S15 → 캔버스 S15 와 비교",
   "steps": [
     { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
@@ -10,7 +11,7 @@
     { "note": "Ctrl+K = app.palette", "cmd": "key", "seq": "Ctrl+K" },
     { "cmd": "wait", "objectName": "commandPalette", "timeout_ms": 5000 },
     { "cmd": "state", "objectName": "paletteInput", "expect": { "text": "" } },
-    { "note": "라이브 작업 공간에서 재생 동작은 비활성", "cmd": "type", "objectName": "paletteInput", "text": "내보내기" },
+    { "note": "라이브 작업 공간에서 재생 동작은 비활성 — 「내보내기…」 는 전역 동작(export.open)이라 재생 전용 「역방향 재생」(playback.reverse)으로", "cmd": "type", "objectName": "paletteInput", "text": "역방향 재생" },
     { "cmd": "key", "objectName": "paletteInput", "seq": "Return" },
     { "cmd": "wait", "objectName": "paletteHint", "timeout_ms": 3000 },
     { "cmd": "state", "objectName": "commandPalette", "expect": { "visible": true } },

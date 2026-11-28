@@ -1,5 +1,6 @@
 {
   "name": "s21-evidence",
+  "skip": "범위 밖 — U-046 북마크 뺌(증거 · 북마크 화면 — 지우지 않음)",
   "description": "S21 북마크 · 증거 보존 — 이벤트 검색 위 줄의 세그먼트 → 실서버 GET /bookmarks 판정(없으면 서버 준비 중 · 열람 요구 접수 꺼짐 + 툴팁, 있으면 거름 · 상세 · 잠금 해제 막힘/확인 창) → 세그먼트로 돌아감 → bookmark.list 의도 · 캔버스 S21 과 비교(SB3 · SB9 흐름의 증거 보존 컷)",
   "needs_focus": true,
   "steps": [

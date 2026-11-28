@@ -19,6 +19,7 @@
 #include "auth/auth.h"
 #include "auth/audit_log.h"
 #include "db/repos.h"
+#include "ingest/camera_auth.h"
 #include "nvrcore/encoding.h"
 #include "nvrcore/time.h"
 #include "nvrcore/uuid.h"
@@ -368,6 +369,70 @@ TEST_F(OnvifProbeTest, EncoderGovStopsAfterFirstAuthFailure) {
   EXPECT_EQ(onvif::setCameraGov({dev.url(), kUser, "wrong-password", {}}, "Profile_1", 25), "auth");
   EXPECT_LE(dev.credentialRequests(), 2);
   EXPECT_TRUE(dev.lastBody("tr2:SetVideoEncoderConfiguration").empty());
+}
+
+// GOP 적용(POST /discovery/encoder)도 등록된 카메라의 인증 잠금을 함께 센다(R3.4-5 · 리뷰 2fe2 MINOR) — 그 장치에 틀린 비밀번호로
+// 되풀이해 적용하면 거절 3번 뒤로는 카메라에 보내지 않고 502 auth_locked.
+TEST_F(OnvifProbeTest, EncoderRouteRepeatedWrongPasswordStopsAtCameraAuthLimit) {
+  constexpr const char* kAdminPw = "Adm1n!pass";
+  auth::AuthService auth(*db_, auth::AuthOptions{1000});
+  auth.bootstrapAdmin(kAdminPw);
+  auto audit = auth::AuditLog::open(dir_.path() / "audit.db", std::vector<uint8_t>(32, 0x42), auditOptions());
+  onvif::OnvifManager mgr(*db_, &secrets_);
+  mgr.setSecurity(false, audit.get());
+  FakeDevice dev("hikvision");
+  addCamera("door", dev.url());
+  api::ApiServer api(auth);
+  onvif::registerRoutes(api, mgr);
+  ASSERT_TRUE(api.start("127.0.0.1", nvr::test::allocatePort()));
+  auto admin = auth.login("admin", kAdminPw, "127.0.0.1", nullptr);
+  ASSERT_TRUE(admin);
+  const json in{{"host", "127.0.0.1"}, {"port", dev.port()}, {"username", kUser}, {"password", "wrong-password"},
+                {"profile", "Profile_1"}, {"gov", 25}};
+  for (int i = 0; i < 4; ++i) {
+    httplib::Client cli("127.0.0.1", api.port());
+    cli.set_read_timeout(60);
+    auto r = cli.Post("/api/v1/discovery/encoder", {{"Authorization", "Bearer " + admin->first}}, in.dump(), "application/json");
+    ASSERT_TRUE(r);
+    EXPECT_EQ(r->status, 502) << i;
+    // 세 번은 카메라가 거부(auth), 네 번째는 잠금으로 보내지 않음(auth_locked — 리뷰 ed49 MINOR ②)
+    EXPECT_EQ(json::parse(r->body)["error"]["details"]["reason"], i < 3 ? "auth" : "auth_locked") << r->body;
+  }
+  EXPECT_EQ(dev.credentialRequests(), 3);
+  api.stop();
+}
+
+// GOP 적용은 요청에 실린 계정을 쓰지만 잠금은 등록된 카메라 것이다 — 잠금 때문에 보내지 않았으면 「계정 거부」(auth)가 아니라
+// reason auth_locked(남은 시간 retry_ms)로 따로 알린다(리뷰 ed49 MINOR ②).
+TEST_F(OnvifProbeTest, EncoderRouteReportsCameraAuthLockSeparately) {
+  constexpr const char* kAdminPw = "Adm1n!pass";
+  auth::AuthService auth(*db_, auth::AuthOptions{1000});
+  auth.bootstrapAdmin(kAdminPw);
+  auto audit = auth::AuditLog::open(dir_.path() / "audit.db", std::vector<uint8_t>(32, 0x42), auditOptions());
+  onvif::OnvifManager mgr(*db_, &secrets_);
+  mgr.setSecurity(false, audit.get());
+  FakeDevice dev("hikvision");
+  const auto cam = addCamera("door", dev.url());
+  auto& lock = nvr::server::ingest::CameraAuthLock::shared();
+  for (int i = 0; i < 3; ++i) lock.rejected(cam, 60'000);  // 수집 · PullPoint 가 저장 계정으로 세 번 거절받아 잠갔다
+  api::ApiServer api(auth);
+  onvif::registerRoutes(api, mgr);
+  ASSERT_TRUE(api.start("127.0.0.1", nvr::test::allocatePort()));
+  auto admin = auth.login("admin", kAdminPw, "127.0.0.1", nullptr);
+  ASSERT_TRUE(admin);
+  const json in{{"host", "127.0.0.1"}, {"port", dev.port()}, {"username", kUser}, {"password", kPass},
+                {"profile", "Profile_1"}, {"gov", 25}};
+  httplib::Client cli("127.0.0.1", api.port());
+  cli.set_read_timeout(60);
+  auto r = cli.Post("/api/v1/discovery/encoder", {{"Authorization", "Bearer " + admin->first}}, in.dump(), "application/json");
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 502);
+  const auto out = json::parse(r->body);
+  EXPECT_EQ(out["error"]["details"]["reason"], "auth_locked") << r->body;
+  EXPECT_GT(out["error"]["details"].value("retry_ms", int64_t{0}), 0) << r->body;
+  EXPECT_EQ(dev.credentialRequests(), 0);
+  lock.reset(cam);
+  api.stop();
 }
 
 TEST_F(OnvifProbeTest, RestartDoesNotProbeAgainAndStartupProbesOnlyUnprobed) {

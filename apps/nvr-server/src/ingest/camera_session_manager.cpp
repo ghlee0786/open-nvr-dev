@@ -15,6 +15,7 @@
 #include "auth/audit_log.h"
 #include "db/repos.h"
 #include "ingest/audio_policy.h"
+#include "ingest/camera_auth.h"
 #include "nvrcore/encoding.h"
 #include "nvrcore/log.h"
 #include "nvrcore/time.h"
@@ -100,7 +101,8 @@ struct CameraSessionManager::Channel {
   // 시도를 열고 닫을 때마다 올린다. 늦게 온 콜백 · 타이머는 자기 gen 이 다르면 버린다. 프레임 경로는 잠금 없이 읽는다.
   std::atomic<uint64_t> gen{0};
   std::atomic<int64_t> last_ts{0};  // 마지막 비디오 프레임 ts — 다음 세션의 ts 도 그 뒤에 둔다(R2.4 단조)
-  int attempt = 0, backoff_idx = 0, auth_failures = 0;
+  int attempt = 0, backoff_idx = 0, auth_failures = 0;  // auth_failures: 자격 증명 없이 받은 인증 거절(채널 안에서만)
+  bool auth_busy = false;  // 카메라 인증 몫(CameraAuthLock::tryBegin)을 잡은 연결이 진행 중
   bool online = false;
   // 세션 한도 실측(R20.2)용: 마지막 비디오 프레임 · STREAMING 이 된 단조 시각, 연속된 503 · 연결 거부 관찰 수
   std::atomic<int64_t> last_rx_mono{0};
@@ -279,6 +281,7 @@ void CameraSessionManager::configureLocked(Channel& ch, const Target& t) {
     // 처음이면 DB 의 캐시로 빠른 재연결을 하고, 주소 · 계정이 바뀌었으면 앞 캐시는 쓸 수 없다.
     ch.cache = changed ? json() : t.cache.value(ch.name(), json());
     ch.backoff_idx = ch.auth_failures = 0;
+    if (changed) CameraAuthLock::shared().reset(ch.camera_id);  // 계정 · 주소가 바뀌었다 — 앞 거절은 새 계정과 상관없다
   } else if (ch.cache.is_object() && ch.cache.contains("sdp") && !t.cache.value(ch.name(), json()).contains("sdp")) {
     // DB 쪽에서 SDP 를 지웠다(재조사 · 인코더 설정 변경 — OnvifManager::invalidateSdp) → 다음 연결은 DESCRIBE 부터.
     ch.cache.erase("sdp");
@@ -332,6 +335,10 @@ void CameraSessionManager::closeLocked(const std::shared_ptr<Channel>& ch, std::
   ch->retry_timer.cancel();
   ch->state = State::Idle;
   ch->online = false;
+  if (ch->auth_busy) {  // 결과 없이 닫는다 — 잡은 몫을 놓는다
+    ch->auth_busy = false;
+    CameraAuthLock::shared().finish(ch->camera_id, false, 0);
+  }
   if (ch->client) {
     ch->last_stats = ch->client->stats();
     to_close.push_back(Closing{ch, std::move(ch->client)});
@@ -381,6 +388,21 @@ void CameraSessionManager::openLocked(const std::shared_ptr<Channel>& ch) {
   // 자격 증명을 보내는 연결 앞에 장치 대조(R15 ③ · P3a) — 네트워크라 별도 스레드에서 하고 끝나면 여기로 돌아온다.
   if (opts_.pre_connect_check && !ch->username.empty() && !ch->identity_checked) return startIdentityCheckLocked(ch);
   ch->identity_checked = false;
+  // 자격 증명을 실을 연결은 카메라 인증 몫을 먼저 잡는다(R3.4-5 — 다른 채널 · PullPoint · GOP 적용과 합쳐 거절 3번까지, 진행 중인
+  // 시도도 센다). 잠금 중이거나 몫이 없으면 보내지 않고 기다린다.
+  if (ch->auth_busy) {
+    ch->auth_busy = false;
+    CameraAuthLock::shared().finish(ch->camera_id, false, 0);
+  }
+  if (!ch->username.empty()) {
+    if (!CameraAuthLock::shared().tryBegin(ch->camera_id)) {
+      const int64_t left = CameraAuthLock::shared().remainingMs(ch->camera_id);
+      ch->state = State::Backoff;
+      scheduleRetry(ch, left > 0 ? left : std::max<int64_t>(1, static_cast<int64_t>(1000 * opts_.backoff_scale)));
+      return;
+    }
+    ch->auth_busy = true;
+  }
   ch->retry_timer.cancel();
   const uint64_t gen = ++ch->gen;
   ch->state = State::Connecting;
@@ -442,6 +464,8 @@ void CameraSessionManager::openLocked(const std::shared_ptr<Channel>& ch) {
         a["ok"] = true;
         ch->state = State::Streaming;
         ch->backoff_idx = ch->auth_failures = 0;
+        ch->auth_busy = false;
+        CameraAuthLock::shared().reset(ch->camera_id);
         came_online = !ch->online && ch->stream == 0;
         ch->online = true;
         ch->online_since_mono = nvr::monotonicUs();
@@ -555,8 +579,19 @@ void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t
       withheld_event = !ch->withheld_reported;
       ch->withheld_reported = true;
     }
-    // 인증 실패가 이어지면 카메라 계정이 잠기지 않게 오래 쉰다(R3.4-5).
-    ch->auth_failures = failure_class == "auth" ? ch->auth_failures + 1 : 0;
+    // 인증 실패가 이어지면 카메라 계정이 잠기지 않게 오래 쉰다(R3.4-5) — 횟수는 카메라마다 하나(채널 · PullPoint · GOP 적용 합계).
+    if (ch->auth_busy) {
+      ch->auth_busy = false;
+      auth_locked = CameraAuthLock::shared().finish(
+          ch->camera_id, failure_class == "auth", std::max<int64_t>(1, static_cast<int64_t>(kAuthLockMs * opts_.backoff_scale)));
+    } else {
+      // 자격 증명을 싣지 않은 연결(device_mismatch 등)의 인증 거절은 카메라 계정과 상관없다 — 채널 안에서만 센다.
+      ch->auth_failures = failure_class == "auth" ? ch->auth_failures + 1 : 0;
+      if (ch->auth_failures >= kAuthFailLimit) {
+        auth_locked = true;
+        ch->auth_failures = 0;
+      }
+    }
     if (failure_class == "stale_cache") {
       // fast_start 캐시가 스트림과 달랐다 — 캐시 SDP 를 지우고 백오프 없이 일반 경로(DESCRIBE)로 다시 연다(R3.3).
       if (ch->cache.is_object()) ch->cache.erase("sdp");
@@ -566,9 +601,7 @@ void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t
       // 서버 인증서가 신뢰 규칙에 맞지 않는다 · Basic 만 받는 카메라인데 Basic 이 꺼져 있다 — 관리자가 지문 · 신뢰 규칙 ·
       // allow_basic_auth 를 고칠 때까지(그러면 reconcile 이 다시 연다) 짧게 되풀이하지 않는다.
       delay_ms = kAuthLockMs;
-    } else if (ch->auth_failures >= kAuthFailLimit) {
-      auth_locked = true;
-      ch->auth_failures = 0;
+    } else if (auth_locked) {
       delay_ms = kAuthLockMs;
     } else if (const bool record_limit = failure_class == "session_limit" && ch->stream == 0 && ch->record_wanted;
                record_limit && (ch->limit_since_mono == 0 ||
@@ -585,6 +618,7 @@ void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t
       if (record_limit && !ch->limit_alarmed) limit_alarm = ch->limit_alarmed = true;
     }
     delay_ms = std::max<int64_t>(1, static_cast<int64_t>(delay_ms * opts_.backoff_scale));
+    if (failure_class == "auth") delay_ms = std::max(delay_ms, CameraAuthLock::shared().remainingMs(ch->camera_id));
     if (wantedLocked(*ch)) {
       ch->state = State::Backoff;
       scheduleRetry(ch, delay_ms);

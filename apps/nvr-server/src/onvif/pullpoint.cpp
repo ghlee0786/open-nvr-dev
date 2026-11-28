@@ -5,7 +5,7 @@
 #include <cstdio>
 #include <optional>
 
-#include "ingest/audio_policy.h"
+#include "ingest/camera_auth.h"
 #include "nvrcore/log.h"
 #include "nvrcore/time.h"
 #include "nvrcore/uuid.h"
@@ -210,32 +210,46 @@ void PullPointSubscriber::run(std::stop_token st) {
     return Clock::now() + left - opts_.renew_before;
   };
 
-  // 인증 거절(authRejected)이 이어진 횟수 — RTSP 재연결과 같은 규칙(R3.4-5): kAuthFailLimit 번이면 kAuthLockMs 쉰다.
-  // 비밀번호가 틀린 카메라에 backoff 마다 자격 증명을 보내 계정을 잠그지 않게.
-  int auth_failures = 0;
-  auto retryAfter = [&](bool auth) {
-    auth_failures = auth ? auth_failures + 1 : 0;
-    if (auth_failures < ingest::kAuthFailLimit) return opts_.backoff;
-    auth_failures = 0;
-    return milliseconds(ingest::kAuthLockMs);
+  // 인증 거절(authRejected)은 카메라 잠금 하나에 센다 — RTSP 수집 · GOP 적용과 합쳐 kAuthFailLimit 번이면 kAuthLockMs 쉰다
+  // (R3.4-5). 비밀번호가 틀린 카메라에 backoff 마다 자격 증명을 보내 계정을 잠그지 않게.
+  auto& auth_lock = ingest::CameraAuthLock::shared();
+  auto retryAfter = [&](bool locked) {
+    return locked ? milliseconds(ingest::kAuthLockMs)
+                  : std::max(opts_.backoff, milliseconds(auth_lock.remainingMs(target_.camera_id)));
   };
 
   bool first = true;
   while (!st.stop_requested()) {
     if (!first && !identityOk()) return;  // 첫 구독은 위에서 대조했다
     first = false;
+    // 몫이 없으면 보내지 않는다. 잠금 중이면 알리고 남은 시간만큼, 다른 경로가 몫을 다 잡았을 뿐이면(자격 증명을 싣고 연결 중 —
+    // 잠금 아님, 맞는 비밀번호 카메라의 시동) 거짓 「인증 실패」 없이 1초씩 기다린다(리뷰 ed49).
+    bool begun = false;
+    while (!st.stop_requested() && !(begun = auth_lock.tryBegin(target_.camera_id))) {
+      if (const int64_t left = auth_lock.remainingMs(target_.camera_id); left > 0) {
+        unavailable("auth_failed", "카메라 인증 잠금(RTSP · PullPoint · GOP 적용 거절 합계, R3.4-5)", milliseconds(left));
+        wait(milliseconds(left));
+      } else {
+        wait(milliseconds(1000));
+      }
+    }
+    if (!begun) break;
     setState("starting");
     auto r = soap.call(target_.events_url, create, true, addressing(kCreateAction, target_.events_url, ""));
+    const bool auth = !r.ok && authRejected(r);
+    bool locked = false;
+    if (r.ok)
+      auth_lock.reset(target_.camera_id);
+    else
+      locked = auth_lock.finish(target_.camera_id, auth, ingest::kAuthLockMs);
     auto sub = r.ok ? parseCreatePullPointSubscription(r.body) : std::nullopt;
     if (!sub) {
-      const bool auth = !r.ok && authRejected(r);
-      const auto retry = retryAfter(auth);
+      const auto retry = retryAfter(locked);
       unavailable(auth ? "auth_failed" : slotShortage(r) ? "no_slot" : "subscribe_failed",
                   r.ok ? "CreatePullPointSubscription 응답을 해석하지 못했다" : r.error, retry);
       wait(retry);
       continue;
     }
-    auth_failures = 0;
     if (persist_) persist_({{"address", sub->address}, {"reference_parameters", sub->reference_parameters}});
     const std::string http = reachable(sub->address, target_.events_url);
     auto header = [&](const char* action) { return addressing(action, sub->address, sub->reference_parameters); };
@@ -291,7 +305,7 @@ void PullPointSubscriber::run(std::stop_token st) {
     auto u = unsubscribe(sub->address, sub->reference_parameters);
     if (u.ok && persist_) persist_(nullptr);
     if (st.stop_requested()) break;
-    const auto retry = retryAfter(fail_auth);
+    const auto retry = retryAfter(fail_auth && auth_lock.rejected(target_.camera_id, ingest::kAuthLockMs));
     unavailable(fail_auth ? "auth_failed" : fail_reason, fail_detail, retry);
     wait(retry);
   }

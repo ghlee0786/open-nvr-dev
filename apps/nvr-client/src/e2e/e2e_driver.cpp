@@ -1,5 +1,6 @@
 #include "e2e/e2e_driver.h"
 
+#include <algorithm>
 #include <memory>
 
 #include <QAbstractButton>
@@ -13,14 +14,18 @@
 #include <QHostAddress>
 #include <QImage>
 #include <QItemSelectionModel>
+#include <QLineEdit>
+#include <QLabel>
 #include <QJsonArray>
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QMainWindow>
 #include <QMimeData>
+#include <QPainter>
 #include <QPixmap>
 #include <QPointer>
 #include <QRadioButton>
+#include <QRegularExpression>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTest>
@@ -30,6 +35,7 @@
 #include "gridview/grid_view.h"
 #include "gridview/tile_widget.h"
 #include "layout/mime.h"
+#include "screens/camera_tree/camera_tree.h"
 #include "screens/screen_host.h"
 
 namespace nvr::client::e2e {
@@ -66,6 +72,14 @@ QWidget* keyTarget(const QString& name) {
 // 원천이 만들 MIME 을 여기서 만들어 놓을 곳에 끌어 놓기 이벤트로 직접 보낸다.
 QMimeData* dragMime(QWidget* from) {
   for (QWidget* w = from; w; w = w->parentWidget()) {
+    // 카메라 트리(S1-08)는 항목 보기가 아니라 행 위젯(TreeRow "S1-08-row-N")이 QDrag 를 연다 — 그 행 번호의 MIME 을 트리에서 받는다
+    // (QDrag::exec 는 합성 입력으로 놓을 곳까지 가지 않는다 — 헤드리스 3 · 4차 s1-camera-tree-drag 에서 칸에 안 들어감)
+    if (auto* tree = qobject_cast<screens::camera_tree::CameraTree*>(w)) {
+      static const QRegularExpression row(QStringLiteral("^S1-08-row-(\\d+)$"));
+      for (QWidget* x = from; x && x != tree; x = x->parentWidget())
+        if (const auto m = row.match(x->objectName()); m.hasMatch()) return tree->dragMime(m.captured(1).toInt());
+      return nullptr;
+    }
     if (auto* t = qobject_cast<gridview::TileWidget*>(w)) {
       auto* grid = qobject_cast<gridview::GridView*>(t->parentWidget());
       if (!grid || !t->cell().camera) return nullptr;
@@ -206,6 +220,16 @@ void E2eDriver::execute(const Command& c, Reply reply) {
       QWidget* w = findWidget(c.objectName);
       if (!w) return reply(errorLine(c.id, notFound(c.objectName)));
       result = widgetState(w);
+      // "cell": [행, 열] — 항목 보기의 그 칸 DisplayRole 글(표 · 목록 칸의 글을 시나리오가 잴 수 있게)
+      if (const QJsonArray cell = c.args.value(QLatin1StringView("cell")).toArray(); !cell.isEmpty()) {
+        auto* view = qobject_cast<QAbstractItemView*>(w);
+        const QModelIndex i = view && view->model() ? view->model()->index(cell.at(0).toInt(), cell.size() > 1 ? cell.at(1).toInt() : 0)
+                                                    : QModelIndex();
+        if (!i.isValid())
+          return reply(errorLine(c.id, view ? QStringLiteral("state: 칸이 없다 %1").arg(c.objectName)
+                                            : QStringLiteral("state: 항목 보기가 아니다 %1").arg(c.objectName)));
+        result.insert(QStringLiteral("cellText"), i.data(Qt::DisplayRole).toString());
+      }
       break;
     }
     case Op::Click:
@@ -267,9 +291,17 @@ void E2eDriver::doPointer(const Command& c, QString* error, const Reply& reply) 
   const QString text = c.args.value(QLatin1StringView("text")).toString();
   const QKeySequence seq(c.args.value(QLatin1StringView("seq")).toString());
   const bool focus = keyboard && !c.objectName.isEmpty();
-  QTimer::singleShot(0, this, [w, op, text, seq, focus, reply, id = c.id] {
+  // 헤드리스(offscreen) 실행: OS 포커스가 없어 활성 창이 없으면 창 단축키(QShortcut · QAction — Qt 의 활성 창을 본다)가
+  // 듣지 않는다. 실행기가 NVR_E2E_ACTIVATE 를 주면 키 입력 전에 대상 창을 Qt 안에서 활성으로 한다(사용자 화면이
+  // 없으니 가로챌 포커스도 없다). 헤디드에서는 주지 않는다 — 사람이 쓰는 다른 창을 앞으로 끌어오지 않게.
+  const bool activate = keyboard && qEnvironmentVariableIsSet("NVR_E2E_ACTIVATE");
+  QTimer::singleShot(0, this, [w, op, text, seq, focus, activate, reply, id = c.id] {
     if (!w) return reply(errorLine(id, QStringLiteral("입력 전에 위젯이 사라졌다")));
     reply(okLine(id));
+    if (activate && QApplication::activeWindow() != w->window()) {
+      w->window()->activateWindow();
+      QTest::qWaitForWindowActive(w->window(), 1000);
+    }
     if (focus) w->setFocus(Qt::OtherFocusReason);
     const QPoint at = clickPoint(w);
     switch (op) {
@@ -341,7 +373,73 @@ QJsonObject E2eDriver::doGrab(const Command& c, QString* error) {
     *error = c.objectName.isEmpty() ? QStringLiteral("grab: 창이 없다") : notFound(c.objectName);
     return {};
   }
-  const QPixmap pm = w->grab();
+  QPixmap pm = w->grab();
+  QJsonArray windows;
+  QList<QWidget*> grabbed{w};                    // 그림에 든 최상위 창(가림 대상 위젯을 찾는 곳)
+  QPoint origin = w->mapToGlobal(QPoint(0, 0));  // 그림 (0,0) 의 화면 좌표
+  if (c.objectName.isEmpty() && c.args.value(QLatin1StringView("all_windows")).toBool()) {
+    // 증빙: 주 창 grab 에는 소유 대화 상자 · 팝업(별도 최상위 창)이 빠진다 — 보이는 최상위 창을 화면 자리대로
+    // 겹쳐 그린다. 그림 원점 = 모든 창을 감싼 사각형의 왼쪽 위(주 창 밖으로 나간 창도 잘리지 않게). 주 창 먼저,
+    // 그다음 다른 창, 지금 모달 · 팝업은 맨 위.
+    QList<QWidget*> tops{w};
+    for (QWidget* t : QApplication::topLevelWidgets())
+      if (t != w && t->isVisible() && !t->isMinimized()) tops << t;
+    std::stable_sort(tops.begin() + 1, tops.end(), [](QWidget* a, QWidget* b) {
+      auto rank = [](QWidget* x) {
+        return x == QApplication::activePopupWidget() ? 2 : x == QApplication::activeModalWidget() ? 1 : 0;
+      };
+      return rank(a) < rank(b);
+    });
+    QRect bounds;
+    for (QWidget* t : tops) bounds |= t->geometry();
+    const double dpr = pm.devicePixelRatio();
+    QPixmap canvas(bounds.size() * dpr);
+    canvas.setDevicePixelRatio(dpr);
+    canvas.fill(QColor(40, 40, 40));
+    QPainter p(&canvas);
+    for (QWidget* t : tops) {
+      const QRect r(t->geometry().topLeft() - bounds.topLeft(), t->geometry().size());
+      p.drawPixmap(r.topLeft(), t == w ? pm : t->grab());
+      windows.append(QJsonObject{{QStringLiteral("objectName"), t->objectName()},
+                                 {QStringLiteral("title"), t->windowTitle()},
+                                 {QStringLiteral("rect"), QJsonArray{r.x(), r.y(), r.width(), r.height()}}});
+    }
+    p.end();
+    pm = canvas;
+    grabbed = tops;
+    origin = bounds.topLeft();
+  }
+  // 증빙 가림(U-053 · t183 E1): "redact": [낱말…] 이면 그 낱말이 글에 든 보이는 글 위젯(QLabel · 단추 · 입력 칸)을
+  // 그림에서 검게 칠한다 — OCR 가림(scripts/e2e/redact.ps1)이 놓치는 PC 이름 · 계정을 위젯 자리로 막는다.
+  // "redact_names": [objectName…] 이면 그 이름의 보이는 위젯 자리를 늘 칠한다(낱말과 상관없이 — 조작 잠금 띠 S1-18-since ·
+  // 알람 콘솔 S16-05-label 처럼 PC 이름 · 관제석이 드는 자리).
+  QStringList words, names;
+  for (const QJsonValue& v : c.args.value(QLatin1StringView("redact")).toArray())
+    if (!v.toString().isEmpty()) words << v.toString();
+  for (const QJsonValue& v : c.args.value(QLatin1StringView("redact_names")).toArray())
+    if (!v.toString().isEmpty()) names << v.toString();
+  int redacted = 0;
+  if (!words.isEmpty() || !names.isEmpty()) {
+    QPainter p(&pm);
+    for (QWidget* top : grabbed) {
+      for (QWidget* x : top->findChildren<QWidget*>()) {
+        if (!x->isVisible()) continue;
+        if (names.contains(x->objectName())) {
+          p.fillRect(QRect(x->mapToGlobal(QPoint(0, 0)) - origin, x->size()), Qt::black);
+          ++redacted;
+          continue;
+        }
+        QString t;
+        if (auto* l = qobject_cast<QLabel*>(x)) t = l->text();
+        else if (auto* b = qobject_cast<QAbstractButton*>(x)) t = b->text();
+        else if (auto* e = qobject_cast<QLineEdit*>(x)) t = e->text();
+        if (t.isEmpty() || std::none_of(words.begin(), words.end(), [&](const QString& wd) { return t.contains(wd, Qt::CaseInsensitive); }))
+          continue;
+        p.fillRect(QRect(x->mapToGlobal(QPoint(0, 0)) - origin, x->size()), Qt::black);
+        ++redacted;
+      }
+    }
+  }
   QImage img = pm.toImage();
   // 배율을 PNG 해상도(pHYs)로 남긴다 — 96 dpi = 1배. 비교 스크립트가 캔버스를 같은 논리 크기로 그린다.
   const double dpr = pm.devicePixelRatio();
@@ -354,10 +452,13 @@ QJsonObject E2eDriver::doGrab(const Command& c, QString* error) {
     *error = QStringLiteral("grab: 저장하지 못했다: %1").arg(path);
     return {};
   }
-  return {{QStringLiteral("path"), path},
-          {QStringLiteral("width"), img.width()},
-          {QStringLiteral("height"), img.height()},
-          {QStringLiteral("dpr"), dpr}};
+  QJsonObject out{{QStringLiteral("path"), path},
+                  {QStringLiteral("width"), img.width()},
+                  {QStringLiteral("height"), img.height()},
+                  {QStringLiteral("dpr"), dpr}};
+  if (!windows.isEmpty()) out.insert(QStringLiteral("windows"), windows);
+  if (!words.isEmpty() || !names.isEmpty()) out.insert(QStringLiteral("redacted"), redacted);
+  return out;
 }
 
 void E2eDriver::doWait(const Command& c, Reply reply) {
