@@ -235,6 +235,7 @@ layout::Layout GridDraft::applyTo(layout::Layout current) const {
     t.in_rotation = state_.tab.in_rotation;
     t.grid = state_.tab.grid;
     t.hidden = state_.hidden;
+    if (t.extra.is_object()) t.extra.erase("hidden");  // 옛 저장 자리 — 읽지 않고 지우기만
   }
   // 순서: 작업본에 있는 탭은 그 순서로, 그 사이 새로 생긴 탭은 뒤에 원래 순서대로
   std::stable_sort(current.tabs.begin(), current.tabs.end(), [&](const layout::Tab& a, const layout::Tab& b) {
