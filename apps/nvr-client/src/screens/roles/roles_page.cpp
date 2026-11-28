@@ -21,6 +21,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMimeData>
 #include <QPainter>
 #include <QPointer>
 #include <QPushButton>
@@ -1786,7 +1787,20 @@ void RolesPage::showTempPassword(const QString& username, const QString& passwor
   row->addWidget(value, 1);
   auto* copy = ui::kit::secondaryButton(QStringLiteral("복사"), dlg);
   copy->setObjectName(QStringLiteral("S12-01-temp-copy"));
-  connect(copy, &QPushButton::clicked, dlg, [password] { QApplication::clipboard()->setText(password); });
+  connect(copy, &QPushButton::clicked, dlg, [password] {
+    // 비밀 값 — Windows 클립보드 기록(Win+V) · 클라우드 클립보드 · 클립보드 감시 프로그램에 남지 않게 제외 형식을 붙인다.
+    // Qt 는 application/x-qt-windows-mime;value="<이름>" 을 그 이름의 Windows 클립보드 형식으로 등록한다(다른 OS 는 무시).
+    auto* mime = new QMimeData;
+    mime->setText(password);
+    const auto win = [](const char* name) {
+      return QStringLiteral("application/x-qt-windows-mime;value=\"%1\"").arg(QLatin1String(name));
+    };
+    const QByteArray no(4, '\0');  // DWORD 0
+    mime->setData(win("ExcludeClipboardContentFromMonitorProcessing"), no);
+    mime->setData(win("CanIncludeInClipboardHistory"), no);
+    mime->setData(win("CanUploadToCloudClipboard"), no);
+    QApplication::clipboard()->setMimeData(mime);
+  });
   row->addWidget(copy);
   body->addLayout(row);
   auto* warn = new StatusMark(QStringLiteral("S12-01-temp-warn"), dlg);
