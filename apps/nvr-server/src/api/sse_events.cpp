@@ -14,6 +14,10 @@ std::optional<SseEventOut> configChangedEvent(const db::Change& ch) {
   out.data = {{"table", ch.table}, {"id", id}};
   if (ch.table == "cameras" && id.is_string())
     out.scope.camera_id = id.get<std::string>();
+  else if (ch.table == "group_members" && ch.pk.is_object() && ch.pk.value("camera_id", nlohmann::json()).is_string())
+    out.scope.camera_id = ch.pk["camera_id"].get<std::string>();  // 볼 수 없는 카메라 id · 그 그룹을 알리지 않는다
+  else if (ch.table == "layouts" && id.is_string())
+    out.scope.user_id = id.get<std::string>();  // 레이아웃은 그 사용자 것
   else if (ch.table == "users" || ch.table == "roles" || ch.table == "user_roles")
     out.scope.perms_any = {"user.manage", "system.config"};
   return out;

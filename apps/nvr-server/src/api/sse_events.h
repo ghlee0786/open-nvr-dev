@@ -22,7 +22,8 @@ struct SseEventOut {
 };
 
 // 설정 표(Database::configTables)의 행이 바뀌었다 → config_changed{table, id}(id 는 한 열 PK 면 그 값, 여러 열이면 PK 객체).
-// 범위: cameras 는 그 카메라 권한, users · roles · user_roles 는 user.manage · system.config, 그 밖은 로그인한 연결 모두. 설정 표가 아니면 nullopt.
+// 범위: cameras · group_members 는 그 카메라 권한, users · roles · user_roles 는 user.manage · system.config, layouts 는 그 사용자,
+// 그 밖은 로그인한 연결 모두. 설정 표가 아니면 nullopt.
 std::optional<SseEventOut> configChangedEvent(const db::Change& ch);
 
 // storage{volume, role, state, free_pct}: 볼륨 행의 state · role 이 바뀌거나 free_pct(남은 공간 정수 %)가 바뀌면. 처음 본 행은
