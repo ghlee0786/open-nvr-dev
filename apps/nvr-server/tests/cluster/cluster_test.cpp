@@ -14,6 +14,8 @@
 #include <condition_variable>
 #include <functional>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <thread>
 
 #include "api/api_server.h"
@@ -206,6 +208,7 @@ struct Node {
   auth::AuditEvent force_audit;
   std::function<json()> camera_sessions;  // 하트비트 camera_sessions(정하면 up 이 클러스터에 건다)
   std::function<json()> node_load;        // 하트비트 · status 의 cameras · live_relay(정하면 up 이 건다)
+  std::function<json()> recording_digest;  // 하트비트 recording_digest(정하면 up 이 건다)
 
   // 띄울 때마다 상태 변화 횟수 · 감사를 새로 센다(다시 띄운 노드의 시험).
   void up() {
@@ -236,6 +239,7 @@ struct Node {
     };
     if (camera_sessions) cluster->camera_sessions = camera_sessions;
     if (node_load) cluster->node_load = node_load;
+    if (recording_digest) cluster->recording_digest = recording_digest;
     ASSERT_TRUE(api->start("127.0.0.1", port));
     cluster->start();
     ASSERT_TRUE(peer_api->start("127.0.0.1", peer_port));
@@ -2155,6 +2159,20 @@ TEST_F(ClusterTest, ResumeBeforeSessionReplicatedIsUnknown) {
   EXPECT_FALSE(r);
   EXPECT_EQ(r.error, "session_unknown");
 }
+// H5-1(R7.3 · R7.5): 하트비트 recording_digest = 그 노드가 지금 녹화하고 있는 카메라. 피어는 Active 의 것을 본다 —
+// Active 가 피어가 아니거나 하트비트가 준 나이보다 오래되면 「볼 수 없음」(nullopt — 내려간 노드는 계속 녹화).
+TEST_F(ClusterTest, HeartbeatCarriesRecordingDigestAndPeersSeeActiveOne) {
+  a_.recording_digest = [] { return json::array({"cam-1", "cam-2"}); };
+  b_.recording_digest = [] { return json::array({"cam-3"}); };
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  using D = std::optional<std::set<std::string>>;
+  ASSERT_TRUE(waitFor([&] { return b_.cluster->activeRecordingDigest(3'000'000) == D(std::set<std::string>{"cam-1", "cam-2"}); }));
+  EXPECT_EQ(a_.cluster->activeRecordingDigest(3'000'000), std::nullopt);  // A 의 피어 B 는 Standby
+  auto hb = peertest::peerCall(pki_.tls("node-b"), a_.peer_port, "node-a", "GET", "/api/v1/cluster/heartbeat").body;
+  EXPECT_EQ(hb["recording_digest"], json::array({"cam-1", "cam-2"}));
+  to_a_->cut = true;  // B 가 A 의 하트비트를 못 받는다 — 오래된 digest 로는 확인하지 않는다
+  EXPECT_TRUE(waitFor([&] { return !b_.cluster->activeRecordingDigest(1'000'000).has_value(); }));
+}
 
 // H1-b(PRD R7.2 되돌림): auto_failback 이 켜져 있으면 priority 가 높은 노드(A, 100)가 장애 뒤 돌아와 Standby 로 따라잡으면
 // Active(B, 0)가 수동 전환과 같은 절차로 되돌린다(epoch +1 · 감사 cluster.switchover reason auto_failback).
@@ -2168,7 +2186,8 @@ TEST_F(ClusterTest, AutoFailbackReturnsToHigherPriorityNode) {
   ASSERT_TRUE(waitFor([&] { return a_.active() && b_.state() == State::Standby; }, std::chrono::seconds(30)))
       << a_.cluster->status().dump() << b_.cluster->status().dump();
   EXPECT_GT(a_.cluster->epoch(), e);
-  EXPECT_TRUE(b_.audited("cluster.switchover"));
+  // B 는 대상(A)이 이전을 받아 준 응답을 받은 뒤에 감사를 쓴다 — A 가 active 가 된 순간에는 아직 없을 수 있다(묶음 ⑤ 불안정)
+  EXPECT_TRUE(waitFor([&] { return b_.audited("cluster.switchover"); }));
   // 되돌린 뒤 흔들리지 않는다(낮은 priority 의 B 로 다시 넘기지 않는다)
   EXPECT_TRUE(holdsFor([&] { return a_.active(); }, std::chrono::milliseconds(kHeartbeatMs * 10)));
 }
@@ -2210,6 +2229,37 @@ TEST_F(ClusterTest, NoAutoFailbackByDefault) {
   EXPECT_TRUE(holdsFor([&] { return b_.active() && a_.state() == State::Standby; }, std::chrono::milliseconds(kHeartbeatMs * 15)));
   EXPECT_FALSE(b_.audited("cluster.switchover"));
 }
+// H5-2: 피어가 하트비트 digest 에 카메라를 마지막으로 넣은 시각을 그 노드가 사라져도 기억한다(공백의 옛 쪽 끝) · 마지막으로
+// Active 가 된 까닭(녹화 위치 reason · cluster.failover)과 그 앞 Active.
+TEST_F(ClusterTest, PeerRecordingSeenAndActivationOnFailover) {
+  a_.recording_digest = [] { return json::array({"cam-1"}); };
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitFor([&] { return b_.cluster->peerRecordingSeen("node-a").count("cam-1") > 0; }));
+  EXPECT_TRUE(b_.cluster->peerRecordingSeen("node-x").empty());
+  const int64_t seen = b_.cluster->peerRecordingSeen("node-a").at("cam-1");
+  EXPECT_GT(seen, 0);
+  EXPECT_LE(seen, nvr::nowUs());
+  a_.down();
+  ASSERT_TRUE(waitFor([&] { return b_.active(); }));
+  const auto t = b_.cluster->lastActivation();
+  EXPECT_EQ(t.reason, "failover");
+  EXPECT_EQ(t.from, "node-a");
+  EXPECT_EQ(t.epoch, b_.cluster->epoch());
+  EXPECT_GE(b_.cluster->peerRecordingSeen("node-a").at("cam-1"), seen);  // 사라진 노드의 마지막 값이 남는다
+}
+
+TEST_F(ClusterTest, ActivationReasonOnSwitchover) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  httplib::Headers bearer{{"Authorization", "Bearer " + login(a_)}};
+  ASSERT_TRUE(waitFor([&] { return a_.cluster->status()["peers"][0]["state"] == "standby"; }));
+  auto sw = call(a_.port, "POST", "/api/v1/cluster/switchover", bearer);
+  ASSERT_EQ(sw.status, 200) << sw.body.dump();
+  ASSERT_TRUE(b_.active());
+  const auto t = b_.cluster->lastActivation();
+  EXPECT_EQ(t.reason, "switchover");
+  EXPECT_EQ(t.from, "node-a");
+  EXPECT_EQ(t.epoch, 2);
+}
 
 // O20 — 상태가 바뀔 때(그리고 시작할 때) 노드 로컬 값 cluster.last_state{state, epoch} 를 남긴다. 복제하지 않는 cluster_state
 // 표라 oplog 에 들어가지 않는다. 설치판의 nvr-server --upgrade-precheck 가 읽어 Active 노드의 업그레이드를 멈춘다(PRD R22.12).
@@ -2225,6 +2275,18 @@ TEST_F(ClusterTest, StateChangesAreRecordedLocallyForUpgradePrecheck) {
   EXPECT_EQ(last(active)["epoch"], active.cluster->epoch());
   for (Node* n : {&a_, &b_})
     for (const auto& e : n->db->oplogAfter(0, 100000)) EXPECT_NE(e.table, "cluster_state");
+}
+// SSE cluster 전환 이벤트(failover · switchover)는 max_gap_ms 를 싣는다 — 전환 순간에는 아직 못 쟀으므로 null(잰 뒤 서버가 같은
+// event · epoch 로 값을 실어 한 번 더 낸다). 그 밖의 이벤트(peer_down 등)에는 없다.
+TEST_F(ClusterTest, TransitionEventsCarryMaxGapMsNullUntilMeasured) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  a_.down();
+  ASSERT_TRUE(waitFor([&] { return b_.active(); }));
+  ASSERT_TRUE(waitFor([&] { return b_.lastEvent("failover").has_value(); }));
+  const json ev = *b_.lastEvent("failover");
+  ASSERT_TRUE(ev.contains("max_gap_ms")) << ev.dump();
+  EXPECT_TRUE(ev["max_gap_ms"].is_null());
+  if (const auto pd = b_.lastEvent("peer_down")) EXPECT_FALSE(pd->contains("max_gap_ms")) << pd->dump();
 }
 
 }  // namespace

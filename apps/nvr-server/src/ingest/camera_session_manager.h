@@ -49,6 +49,9 @@ struct IngestOptions {
   // 부르고(네트워크 — io 스레드를 막지 않는다) 결과를 보고 연다. false 면 그 시도를 멈추고 카메라 설정을 다시 읽는다
   // (device_mismatch 면 자격 증명 없이). 비면 대조하지 않는다.
   std::function<bool(const std::string& camera_id)> pre_connect_check;
+  // 녹화 채널이 세션 한도로 거절될 때 1초 간격 재시도를 이어 가는 길이(카메라 Session timeout 기본 60초, R7.6 예외). 지나면 보통
+  // 백오프로 돌아가고 camera.record_session_limit 이벤트를 남긴다.
+  int64_t session_limit_retry_window_ms = 60'000;
 };
 
 class CameraSessionManager : public ILiveChannelControl {
@@ -72,6 +75,11 @@ class CameraSessionManager : public ILiveChannelControl {
   void setRecordingAllowed(bool allowed, std::string reason = "active");
   // 지금 녹화하려는 카메라와 그 까닭(허락되면 setRecordingAllowed 의 reason, 아니면 dual_record 카메라만 "dual") — 녹화 위치 표(R7.5)
   std::vector<std::pair<std::string, std::string>> recordingCameras();
+  // 녹화가 허락되지 않아도 녹화 채널을 계속 열 카메라(make-before-break 넘겨주기 — RecordingHandover, reason handover).
+  // 바뀌면 곧바로 reconcile 한다.
+  void setRecordingKeep(std::set<std::string> cameras);
+  // 녹화 채널(stream 0)이 실제로 받고 있는(STREAMING) 녹화 카메라 — 하트비트 recording_digest(R7.3).
+  std::set<std::string> recordingDigest() const;
   // cameras 를 읽어 녹화 채널을 열고 닫는다. URL · 계정 · 전송 방식이 바뀐 채널은 다시 연다.
   void reconcile();
   // 카메라의 캐시 SDP 를 지운다(메모리 · cameras.rtsp_cache) — 다음 연결은 fast_start 하지 않고 DESCRIBE 부터(R3.4-1).
@@ -91,6 +99,9 @@ class CameraSessionManager : public ILiveChannelControl {
   // 다른 노드가 그 카메라에 연 세션 수(하트비트 합, max_age_us 안에 받은 피어만). 세션 한도 실측에 더한다(R20.2).
   // start 전에 정한다. 없으면 0(단일 구성).
   void setPeerSessions(std::function<int(const std::string& camera_id, int64_t max_age_us)> f) { peer_sessions_ = std::move(f); }
+  // 녹화 채널이 세션 한도로 거절되면 이 노드의 그 카메라 라이브 단계(stream ≥ 1)마다 부른다 — 시청자를 녹화 채널 팬아웃으로
+  // 옮긴다(LiveHub::moveSubscribers, R20.2). 그 뒤 시청자가 없는 단계는 머무름 없이 닫는다. start 전에 정한다.
+  void setLivePreempt(std::function<void(const std::string& camera_id, int stream)> f) { live_preempt_ = std::move(f); }
 
   void acquireLive(const std::string& camera_id, int stream) override;
   void releaseLive(const std::string& camera_id, int stream) override;
@@ -103,6 +114,7 @@ class CameraSessionManager : public ILiveChannelControl {
   std::shared_ptr<Channel> channelLocked(const std::string& camera_id, int stream);
   void configureLocked(Channel& ch, const Target& t);
   bool wantedLocked(const Channel& ch) const;
+  bool recordsLocked(const std::string& camera_id, const Target& t) const;  // 이 노드가 그 카메라를 녹화할지
   void applyLocked(const std::shared_ptr<Channel>& ch, std::vector<Closing>& to_close);
   void closeLocked(const std::shared_ptr<Channel>& ch, std::vector<Closing>& to_close);
   void openLocked(const std::shared_ptr<Channel>& ch);
@@ -132,6 +144,8 @@ class CameraSessionManager : public ILiveChannelControl {
   nvr::store::EventIndex* events_;
   IngestOptions opts_;
   std::function<int(const std::string&, int64_t)> peer_sessions_;
+  std::function<void(const std::string&, int)> live_preempt_;
+  void preemptLive(const std::string& camera_id, const std::vector<int>& streams);
 
   asio::io_context io_;
   std::unique_ptr<asio::executor_work_guard<asio::io_context::executor_type>> work_;
@@ -154,6 +168,7 @@ class CameraSessionManager : public ILiveChannelControl {
   bool started_ = false;
   bool recording_allowed_ = false;
   std::string recording_reason_ = "active";
+  std::set<std::string> recording_keep_;  // setRecordingKeep
   // (camera_id, stream) → 채널
   std::map<std::pair<std::string, int>, std::shared_ptr<Channel>> channels_;
 };

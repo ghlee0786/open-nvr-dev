@@ -48,6 +48,9 @@ class LiveHub : public IFrameSink {
   // 채널의 마지막 구독이면 releaseLive 를 부른다.
   void unsubscribe(uint64_t id);
 
+  // from 의 구독자를 모두 to 로 옮긴다 — to 의 다음 key 부터 그 StreamParams 와 함께 받는다(R20.2 녹화 채널 팬아웃으로 옮김).
+  // from 의 마지막 release · to 의 첫 acquire 를 잠금 밖에서 부른다.
+  void moveSubscribers(const std::string& camera_id, int from, int to);
   // 구독자가 있는 stream 들(스트림 사다리의 세션 한도 판정용)
   std::vector<int> activeStreams(const std::string& camera_id);
   // 링에 남은 가장 새 키프레임(파라미터셋 포함 IDR — 이벤트 스냅샷의 대체, R6). stream 0(녹화) 먼저, 없으면 1. 없으면 nullptr.

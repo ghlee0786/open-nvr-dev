@@ -374,3 +374,66 @@ TEST(SessionLimitPeers, PeerSessionsRaiseObservedLimitAndSessionCounts) {
   EXPECT_TRUE(waitUntil([&] { return mgr.rxBytes() > 0; }, 10s));          // 노드 부하 rx_mbps 의 계수기(S14b)
   mgr.stop();
 }
+
+namespace {
+size_t events(Env& env, const std::string& cam, const std::string& type) {
+  store::EventIndex::Query q;
+  q.cameras = {cam};
+  q.types = {type};
+  return env.index->events().search(q).first.size();
+}
+}  // namespace
+
+// H5-3(PRD R20.2 우선순위 「녹화(주) > … > 라이브 단계」 · R7.6 예외): 녹화 채널이 세션 한도로 거절되면 이 노드의 라이브 단계를
+// 곧바로 비우고(시청자는 녹화 채널 팬아웃으로 — setLivePreempt) 1초 간격으로 다시 시도한다 — 전환 뒤 새 Active 의 녹화가
+// 그 노드의 라이브 시청 때문에 막히지 않게.
+TEST(SessionLimitRecord, RecordRejectedPreemptsLiveStage) {
+  LimitedCamera camera(1, "453 Not Enough Bandwidth");
+  Env env;
+  const auto cam = env.addCamera(camera.url(), camera.url());
+  CameraSessionManager mgr(*env.nvrdb, env.index.get(), fastOpts());
+  std::mutex mu;
+  std::vector<int> preempted;
+  mgr.setLivePreempt([&](const std::string& id, int stream) {
+    {
+      std::lock_guard lk(mu);
+      if (id == cam) preempted.push_back(stream);
+    }
+    mgr.releaseLive(id, stream);  // LiveHub 가 시청자를 녹화 채널로 옮기면 그 stream 의 마지막 release 가 온다
+  });
+  mgr.setRecordingAllowed(false);
+  mgr.start();
+  mgr.acquireLive(cam, 1);
+  ASSERT_TRUE(waitUntil([&] { return channel(mgr, cam, "live")["state"] == "streaming"; }, 30s)) << channel(mgr, cam, "live").dump(1);
+  mgr.setRecordingAllowed(true);  // 이 노드가 녹화를 맡는다 — 카메라 세션 하나는 라이브가 쓰고 있다
+  ASSERT_TRUE(waitUntil([&] { return channel(mgr, cam, "record")["state"] == "streaming"; }, 20s)) << channel(mgr, cam, "record").dump(1);
+  EXPECT_EQ(channel(mgr, cam, "live")["state"], "idle");  // 머무름(linger 30초) 없이 닫혔다
+  {
+    std::lock_guard lk(mu);
+    EXPECT_EQ(preempted, std::vector<int>{1});
+  }
+  mgr.stop();
+}
+
+// 한도가 풀리지 않으면 재시도 창(카메라 Session timeout, 기본 60초 — 시험은 3초) 동안은 늘지 않는 1초 간격, 지나면 보통 백오프로
+// 돌아가고 이벤트 camera.record_session_limit 를 한 번 남긴다.
+TEST(SessionLimitRecord, RecordRetriesEverySecondThenAlarmsOnce) {
+  LimitedCamera camera(0, "453 Not Enough Bandwidth");
+  Env env;
+  const auto cam = env.addCamera(camera.url(), camera.url());
+  auto o = fastOpts();
+  o.session_limit_retry_window_ms = 3000;
+  CameraSessionManager mgr(*env.nvrdb, env.index.get(), o);
+  mgr.setRecordingAllowed(true);
+  mgr.start();
+  ASSERT_TRUE(waitUntil([&] { return channel(mgr, cam, "record")["attempts"].size() >= 7; }, 20s)) << channel(mgr, cam, "record").dump(1);
+  const json a = channel(mgr, cam, "record")["attempts"];
+  // 보통 백오프(1/4 — 0.25 · 0.5 · 1 · 2 · 4초)라면 6번째 → 7번째는 3초 넘게 쉰다. 1초(1/4 → 0.25초) 그대로다.
+  EXPECT_LT(a[6]["started_us"].get<int64_t>() - a[5]["started_us"].get<int64_t>(), 1'500'000) << a.dump();
+  EXPECT_EQ(events(env, cam, "camera.record_session_limit"), 0u);
+  ASSERT_TRUE(waitUntil([&] { return events(env, cam, "camera.record_session_limit") == 1; }, 20s));
+  const size_t n = channel(mgr, cam, "record")["attempts"].size();
+  ASSERT_TRUE(waitUntil([&] { return channel(mgr, cam, "record")["attempts"].size() >= n + 2; }, 20s));
+  EXPECT_EQ(events(env, cam, "camera.record_session_limit"), 1u);
+  mgr.stop();
+}
