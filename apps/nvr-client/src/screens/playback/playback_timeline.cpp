@@ -312,7 +312,7 @@ void PlaybackTimeline::paintLane(QPainter& p, int lane, const QRect& area) {
     if (s.e <= win.from_us || s.s >= win.to_us) continue;
     const double l = std::max(xForTime(s.s), double(area.left()));
     const double r = std::min(xForTime(s.e), double(area.right() + 1));
-    paintSpan(p, s, QRectF(l, top + kBarTop, std::max(r - l, 1.0), kBarHeight), area.width());
+    paintSpan(p, s, QRectF(l, top + kBarTop, std::max(r - l, minBarWidth(s.kind)), kBarHeight), area.width());
   }
 
   // 깃발은 하나씩 그린다(묶음 숫자 없음 — 캔버스). 같은 자리에 겹치면 겹쳐 보인다.

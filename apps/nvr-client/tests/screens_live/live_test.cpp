@@ -121,6 +121,18 @@ TEST_F(LiveTest, ApplyPresetRefillsInOrderAndReportsOverflow) {
   EXPECT_EQ(presetOf(m.tab(tab)->grid), QStringLiteral("1+7"));
 }
 
+// U-046 시연 결함 2: 툴바 4분할 → 1분할 → 4분할 — 넘친 카메라는 탭에 숨김으로 남고(S1-03) 다시 늘리면 차례로 돌아온다
+TEST_F(LiveTest, PresetShrinkThenGrowRestoresHiddenCameras) {
+  layout::LayoutModel m;
+  const QString tab = addTab(m, QStringLiteral("정문"), 2, camList(3));
+  EXPECT_EQ(applyGridPreset(&m, tab, QStringLiteral("1")), camList(3).mid(1));
+  EXPECT_EQ(cellCameras(m, tab), camList(1));
+  EXPECT_EQ(m.tab(tab)->hidden.size(), 2u);
+  EXPECT_TRUE(applyGridPreset(&m, tab, QStringLiteral("2x2")).isEmpty());
+  EXPECT_EQ(cellCameras(m, tab), camList(3) << QString());  // 4칸에 3대 — 마지막 칸은 빈 칸
+  EXPECT_TRUE(m.tab(tab)->hidden.empty());
+}
+
 // ---------------------------------------------------------------- 탭 순환
 
 TEST_F(LiveTest, RotationAdvancesAfterDwellAndHoldsOnCriticalAlarm) {

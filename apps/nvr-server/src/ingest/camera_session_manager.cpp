@@ -154,11 +154,12 @@ void CameraSessionManager::setAudit(auth::AuditLog* audit) {
   audit_ = audit;
 }
 
-void CameraSessionManager::setRecordingAllowed(bool allowed) {
+void CameraSessionManager::setRecordingAllowed(bool allowed, std::string reason) {
   bool started;
   {
     std::lock_guard lk(mu_);
     recording_allowed_ = allowed;
+    recording_reason_ = std::move(reason);
     started = started_;
   }
   if (started) reconcile();
@@ -668,6 +669,15 @@ void CameraSessionManager::invalidateSdp(const std::string& camera_id) {
   } catch (const std::exception& ex) {
     nvr::log::json({{"level", "warn"}, {"cam", camera_id}, {"msg", "rtsp_cache SDP 무효화 실패"}, {"detail", ex.what()}});
   }
+}
+
+std::vector<std::pair<std::string, std::string>> CameraSessionManager::recordingCameras() {
+  auto targets = loadTargets(nullptr);
+  std::lock_guard lk(mu_);
+  std::vector<std::pair<std::string, std::string>> out;
+  for (const auto& [id, t] : targets)
+    if (t.record && (recording_allowed_ || t.dual)) out.emplace_back(id, recording_allowed_ ? recording_reason_ : "dual");
+  return out;
 }
 
 void CameraSessionManager::reconcile() {

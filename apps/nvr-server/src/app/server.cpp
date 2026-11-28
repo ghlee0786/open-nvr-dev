@@ -35,6 +35,7 @@
 #include "cluster/checkpoint_sink.h"
 #include "cluster/cluster_service.h"
 #include "cluster/peer_fault_log.h"
+#include "cluster/peer_link.h"
 #include "cluster/witness_node.h"
 #include "config_backup/config_backup.h"
 #include "db/database.h"
@@ -69,6 +70,7 @@
 #include "record/event_snapshot_taker.h"
 #include "record/paths.h"
 #include "record/recorder.h"
+#include "locations/recording_locations.h"
 #include "record/selftest.h"
 #include "record/storage_manager.h"
 #include "record/volume_watch.h"
@@ -687,9 +689,86 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   media::MediaServer media(media_deps);
   routes.user_streams = [&media](const std::string& user_id) { return media.userStreams(user_id); };  // S12-07
   routes.media = &media;
-  media::registerEndpointRoutes(api, perms, tickets,
-                                {media_url, node_id, routes.media_url_for, [&auth] { return auth.permEpoch(); }});
-  playback::registerRoutes(api, *index, perms);
+  // 노드를 넘는 재생 endpoint(R7.5 · H4-4): 녹화 위치 표(다른 노드) + 자기 recindex span 으로 나누고, 다른 노드의 티켓은 그 노드에
+  // 노드 간 POST /cluster/tickets 로 받는다(그 노드 키 — aud 가 노드마다 다르다, R19.6)
+  media::EndpointOptions endpoint_opts{media_url, node_id, routes.media_url_for, [&auth] { return auth.permEpoch(); }};
+  endpoint_opts.locations = [&](const std::string& cam, int64_t from, int64_t to) {
+    std::vector<media::PlaybackLocation> out;
+    for (const auto& r : db->query("SELECT node_id, from_us, to_us, reason FROM recording_locations WHERE camera_id=? AND "
+                                   "stream=0 AND node_id<>? AND from_us<=? AND (to_us IS NULL OR to_us>=?)",
+                                   {cam, node_id, to, from}))
+      out.push_back({r["node_id"].get<std::string>(), r["from_us"].get<int64_t>(), r["to_us"].is_null() ? int64_t{-1} : r["to_us"].get<int64_t>(),
+                     !r["to_us"].is_null(), r["reason"] == "active"});
+    if (out.empty()) return out;  // 다른 노드 녹화가 없으면 자기 endpoint 하나(지금과 같다)
+    const int64_t now = nvr::nowUs();
+    const bool active = cluster.isActive();
+    for (const auto& s : index->spans(cam, 0, from, to))  // 녹화 중(끝에서 2초 안)은 열린 구간 — span 보고와 같은 규칙
+      out.push_back({node_id, s.start_us, s.end_us, now - s.end_us > locations::kOpenGapUs, active});
+    return out;
+  };
+  endpoint_opts.node_media_url = [&](const std::string& node) {
+    for (const auto& n : cluster.nodes())
+      if (n.id == node) return n.media;
+    return std::string();
+  };
+  endpoint_opts.peer_ticket = [&](const std::string& node, const json& body) -> std::optional<std::string> {
+    for (const auto& p : cc.peers) {
+      if (p.node_id != node) continue;
+      const auto r = cluster::peerRequest(peer_tls, p.url, node, "POST", "/api/v1/cluster/tickets", body.dump(), 500, 2000);
+      const json j = r.status == 200 ? json::parse(r.body, nullptr, false) : json();
+      if (j.is_object() && j.contains("ticket") && j["ticket"].is_string()) return j["ticket"].get<std::string>();
+      return std::nullopt;
+    }
+    return std::nullopt;
+  };
+  media::registerEndpointRoutes(api, perms, tickets, endpoint_opts);
+  if (peer_api)
+    peer_api->publicRoute("POST", "/api/v1/cluster/tickets", [&](const httplib::Request& req, httplib::Response& res) {
+      if (!cluster::requirePeer(req, res, cfg.cluster.peer_ids)) return;
+      const auto t = media::issuePeerTicket(json::parse(req.body, nullptr, false), tickets, auth.permEpoch());
+      if (!t) return api::sendError(res, 400, "bad_request", "본문은 {u, sid, cam, ops, from, to} 이다");
+      api::sendJson(res, 200, {{"ticket", *t}});
+    });
+  // 노드를 넘는 타임라인(R7.5 · H4-3): 녹화 위치 표의 다른 노드 구간은 그 노드에 노드 간 GET /cluster/spans 로 묻는다
+  playback::PeerTimeline peer_timeline;
+  peer_timeline.self = node_id;
+  peer_timeline.locations = [&db](const std::string& cam, int64_t from, int64_t to) {
+    std::vector<std::tuple<std::string, int64_t, int64_t>> out;
+    for (const auto& r : db->query("SELECT node_id, from_us, to_us FROM recording_locations WHERE camera_id=? AND stream=0 "
+                                   "AND from_us<=? AND (to_us IS NULL OR to_us>=?)",
+                                   {cam, to, from}))
+      out.emplace_back(r["node_id"], r["from_us"], r["to_us"].is_null() ? int64_t{-1} : r["to_us"].get<int64_t>());
+    return out;
+  };
+  peer_timeline.fetch = [&](const std::string& node, const std::string& cam, int64_t from,
+                            int64_t to) -> std::optional<json> {
+    for (const auto& p : cc.peers) {
+      if (p.node_id != node) continue;
+      const auto r = cluster::peerRequest(peer_tls, p.url, node, "GET",
+                                          "/api/v1/cluster/spans?camera=" + cam + "&from=" + std::to_string(from) +
+                                              "&to=" + std::to_string(to),
+                                          "", 500, 2000);
+      const json b = r.status == 200 ? json::parse(r.body, nullptr, false) : json();
+      if (b.is_object() && b.contains("spans")) return std::optional<json>(b["spans"]);
+      return std::nullopt;
+    }
+    return std::nullopt;
+  };
+  playback::registerRoutes(api, *index, perms, &peer_timeline);
+  if (peer_api)
+    peer_api->publicRoute("GET", "/api/v1/cluster/spans", [&](const httplib::Request& req, httplib::Response& res) {
+      if (!cluster::requirePeer(req, res, cfg.cluster.peer_ids)) return;
+      int64_t from = 0, to = 0;
+      try {
+        from = std::stoll(req.get_param_value("from"));
+        to = std::stoll(req.get_param_value("to"));
+      } catch (...) {
+        return api::sendError(res, 400, "bad_request", "camera · from · to 가 필요하다");
+      }
+      const std::string cam = req.get_param_value("camera");
+      if (cam.empty() || from >= to) return api::sendError(res, 400, "bad_request", "camera · from < to 가 필요하다");
+      api::sendJson(res, 200, {{"spans", playback::localSpans(*index, cam, from, to)}});
+    });
 
   // Active 는 모두 녹화한다. Standby 는 dual_record 카메라만 녹화한다(PRD R7.5 — 카메라별 판정은 세션 관리자가 한다).
   // fenced 는 하던 녹화를 계속한다(영상 보존 우선).
@@ -854,7 +933,15 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
                                         audit.write(ev);
                                       }});
 
+  // 녹화 위치 보고 — 1초마다(R7.5). 노드 간 보고(접속 2초 · 응답 5초)가 주 루프의 역할 변경 · 전환 처리를 늦추지 않게 따로
+  // 돈다(t183 5f12 리뷰 MINOR 3 · 총괄). 스레드는 span_reporter 뒤(주 루프 앞)에 만들어 먼저 파괴되고, shutdown 이 먼저 멈춘다.
+  std::jthread* span_ticker = nullptr;
+
   auto shutdown = [&] {
+    if (span_ticker && span_ticker->joinable()) {
+      span_ticker->request_stop();
+      span_ticker->join();
+    }
     // PullPoint 구독기가 이벤트 싱크로 잡은 객체보다 먼저 멈춘다 — 지역 변수는 거꾸로 파괴되므로 onvif(먼저 선언)가 가장
     // 나중에 파괴된다(리뷰2 88be M1).
     onvif.stopPullPoints();
@@ -872,6 +959,36 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     integrity_monitor.stop();
     config_mac.stop();
   };
+
+  // 녹화 위치 표(R7.5 · H4-2): 각 노드가 자기 span 을 Active 에 올리고(노드 간 POST /cluster/spans) Active 가 기록한다.
+  // 단일 구성은 자기가 Active 라 바로 기록한다. 보낼 곳은 그 Active 의 노드 간 주소(설정 cluster.peers).
+  locations::SpanReporter span_reporter({index.get(), db.get(), node_id, [&sessions] { return sessions.recordingCameras(); },
+                                         [&cluster] { return cluster.isActive(); }, [&cluster] { return cluster.epoch(); },
+                                         [&](const json& body) {
+                                           for (const auto& n : cluster.nodes()) {
+                                             if (n.role != "active" || n.id == node_id) continue;
+                                             for (const auto& p : cc.peers)
+                                               if (p.node_id == n.id)
+                                                 return cluster::peerRequest(peer_tls, p.url, p.node_id, "POST",
+                                                                             "/api/v1/cluster/spans", body.dump(), 2000, 5000)
+                                                            .status == 200;
+                                           }
+                                           return false;
+                                         },
+                                         cfg.data_dir / "spans-queue.json"});
+  if (peer_api)
+    peer_api->publicRoute("POST", "/api/v1/cluster/spans", [&](const httplib::Request& req, httplib::Response& res) {
+      const auto from = cluster::requirePeer(req, res, cfg.cluster.peer_ids);
+      if (!from) return;
+      json out;
+      const int st = locations::acceptReport(*db, *from, cluster.epoch(), cluster.isActive(),
+                                             json::parse(req.body, nullptr, false), &out);
+      if (st != 200) {  // acceptReport 는 200 · 400 · 409 만 — 코드는 오류 표(R12.3)의 글자로 넘긴다(ErrorCodes 시험이 훑는다)
+        const std::string message = out["error"]["message"];
+        return api::sendError(res, st, st == 409 ? "not_active" : "bad_request", message);
+      }
+      api::sendJson(res, st, out);
+    });
 
   if (print_routes) {
     printRoutes(*print_routes, &api, media_deps.tls ? "tls" : "plain", peer_api.get());
@@ -949,6 +1066,26 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   crypto_recovery.start();
   selftests.start(std::chrono::hours(24));
 
+  std::jthread span_thread([&](std::stop_token stop) {
+    std::mutex mu;
+    std::condition_variable_any cv;
+    std::unique_lock lk(mu);
+    while (!stop.stop_requested()) {
+      try {
+        span_reporter.tick(nvr::nowUs());
+        // 하트비트가 끊긴 노드(role unknown)의 열린 행은 마지막 알림 시각으로 닫는다 — 그 노드가 지금도 녹화한다고 보이지 않게
+        // (타임라인 elsewhere · 재생 endpoint 고르기, 리뷰 M1 ③). 돌아와 녹화 중이면 그 노드의 다시 알림이 연다.
+        if (cluster.isActive())
+          for (const auto& n : cluster.nodes())
+            if (n.id != node_id && n.role == "unknown") locations::closeOpenRows(*db, n.id);
+      } catch (const std::exception& e) {
+        nvr::log::json({{"level", "error"}, {"event", "locations.tick_failed"}, {"error", e.what()}});
+      }
+      cv.wait_for(lk, stop, std::chrono::seconds(1), [] { return false; });  // 멈춤 요청이면 곧바로 깬다
+    }
+  });
+  span_ticker = &span_thread;
+
   auto next_storage = std::chrono::steady_clock::now();
   while (!stop) {
     bool cameras = false, all_cameras = false, role = false;
@@ -974,7 +1111,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     }
     if (role || cameras) {
       // setRecordingAllowed 는 값이 같아도 reconcile 하므로 카메라 변경도 이것으로 맞춘다.
-      sessions.setRecordingAllowed(recordingAllowed());
+      sessions.setRecordingAllowed(recordingAllowed(), cluster.state() == cluster::State::Fenced ? "fenced" : "active");
     }
     if (cameras && !role && cluster.isActive()) {
       if (all_cameras)

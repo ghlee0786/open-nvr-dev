@@ -1436,7 +1436,7 @@ QWidget* DiscoveryWizard::buildProbePage() {
       QStringLiteral("성공(✓) · 일부 지원(주의) · 실패(✕) · 진행 중(…) · 대기(·) · 해당 없음(—). 1 시각 · 2 장치 · 3 서비스 · 4 미디어 · "
                      "5 인코더 옵션 · 6 PTZ · 7 영상 · 8 이벤트 · 9 IO · 10 녹화(Profile G). 칸에 마우스를 올리면 실패 원인이 "
                      "보입니다(실패한 단계 아래 숫자는 HTTP 코드). 카메라 이름을 누르면 아래에 그 카메라의 프로파일이 나옵니다. "
-                     "진행 상황은 서버가 실시간으로 보냅니다. RTSP Basic 인증만 되는 카메라는 상태가 ⚠ basic_only 이며, "
+                     "조사는 한 번에 끝나는 요청이라 조사 중에는 걸린 시간만 보이고, 응답이 오면 단계마다 결과를 그립니다. RTSP Basic 인증만 되는 카메라는 상태가 ⚠ basic_only 이며, "
                      "카메라별로 허용해야 녹화합니다(경고 · 감사)."),
       main));
   head->addStretch();
@@ -1446,6 +1446,16 @@ QWidget* DiscoveryWizard::buildProbePage() {
   reprobe_->setToolTip(QStringLiteral("고른 카메라를 처음부터 다시 조사"));
   connect(reprobe_, &QPushButton::clicked, this, [this] { reprobe(current_); });
   head->addWidget(reprobe_);
+  cancel_probe_ = ui::kit::ghostButton(QStringLiteral("조사 취소"), main);
+  ui::kit::setButtonSmall(cancel_probe_);
+  cancel_probe_->setObjectName(QStringLiteral("S9-01-cancel"));
+  cancel_probe_->setToolTip(QStringLiteral("조사 중인 카메라의 응답을 더 기다리지 않습니다(서버의 조사는 끝까지 돌 수 있습니다)"));
+  cancel_probe_->hide();
+  connect(cancel_probe_, &QPushButton::clicked, this, &DiscoveryWizard::cancelProbes);
+  head->addWidget(cancel_probe_);
+  probe_tick_.setInterval(1000);
+  probe_tick_.setTimerType(Qt::PreciseTimer);  // 초 글자가 건너뛰지 않게
+  connect(&probe_tick_, &QTimer::timeout, this, &DiscoveryWizard::tickProbe);
   col->addLayout(head);
 
   probe_rows_ = new QStandardItemModel(0, kStepCount + 2, this);
@@ -2030,8 +2040,8 @@ void DiscoveryWizard::probeTarget(int index) {
   t.tried_user = targetUser(t);
   t.tried_password = targetPassword(t);
   t.running = true;
+  t.started_ms = QDateTime::currentMSecsSinceEpoch();
   t.probe = json();
-  t.probe_id.clear();
   t.error_kind.clear();
   t.error_text.clear();
   t.place_only = false;
@@ -2043,51 +2053,24 @@ void DiscoveryWizard::probeTarget(int index) {
   deps_.rest->post(QStringLiteral("/api/v1/discovery/probe"), targetAccess(t), [self, gen, index, key, seq](net::ApiResult r) {
     if (!self || gen != self->generation_ || index >= static_cast<int>(self->targets_.size())) return;
     Target& t = self->targets_[index];
-    if (t.found.key != key || t.probe_seq != seq) return;  // 그 사이 다시 조사했다 — 앞 요청의 늦은 응답은 버린다
-    // 진행 작업(202 {probe_id, state:"running", steps}) — 끝날 때까지 단계 진행을 보이며 묻는다(R5.2 진행 스트리밍)
-    const QString id = r.ok ? field(r.body, "probe_id") : QString();
-    if (!id.isEmpty() && probeRunning(r.body)) {
-      t.probe_id = id;
-      t.probe = r.body;
-      self->refreshProbe();
-      self->pollProbe(index, gen, key);
-      return;
-    }
-    self->finishProbe(index, r);
-  });
-}
-
-void DiscoveryWizard::pollProbe(int index, int generation, const QString& key) {
-  QPointer<DiscoveryWizard> self(this);
-  QTimer::singleShot(deps_.poll_ms, this, [self, index, generation, key] {
-    if (!self || generation != self->generation_ || index >= static_cast<int>(self->targets_.size())) return;
-    Target& t = self->targets_[index];
-    if (t.found.key != key || t.probe_id.isEmpty()) return;
-    const QString id = t.probe_id;
-    self->deps_.rest->get(QStringLiteral("/api/v1/discovery/probe/") + id,
-                          [self, index, generation, key, id](net::ApiResult r) {
-                            if (!self || generation != self->generation_ ||
-                                index >= static_cast<int>(self->targets_.size()))
-                              return;
-                            Target& t = self->targets_[index];
-                            // 그 사이 다시 조사했으면(새 요청 · 새 작업) 앞 작업의 늦은 응답은 버린다
-                            if (t.found.key != key || !t.running || t.probe_id != id) return;
-                            if (r.ok && probeRunning(r.body)) {
-                              t.probe = r.body;
-                              self->refreshProbe();
-                              self->pollProbe(index, generation, key);
-                              return;
-                            }
-                            self->finishProbe(index, r);
-                          });
+    // 그 사이 다시 조사했거나 취소했다 — 앞 요청의 늦은 응답은 버린다
+    if (t.found.key != key || t.probe_seq != seq || !t.running) return;
+    self->finishProbe(index, r);  // 조사는 동기다(PRD R12) — 응답이 곧 결과
   });
 }
 
 void DiscoveryWizard::finishProbe(int index, const net::ApiResult& r) {
   Target& t = targets_[index];
   t.running = false;
-  t.probe_id.clear();
   const Probe p = ui::kit::classifyProbe(r);
+  if (!r.ok && r.status == 0 && r.error.code == QLatin1String("timeout")) {
+    // 클라이언트가 기다린 상한을 넘었다 — 카메라 · 서버가 느린 것이라 조사 오류와 나눠 알린다
+    t.error_kind = QStringLiteral("timeout");
+    t.error_text = QStringLiteral("카메라 조사가 %1초 안에 끝나지 않았습니다").arg(deps_.rest->timeoutMs() / 1000.0);
+    t.probe = json{{"probe_state", "failed"}, {"steps", json::array()}, {"error", ss(t.error_text)}};
+    refreshProbe();
+    return;
+  }
   if (!r.ok || !r.body.is_object()) {
     // 조사 요청 자체가 실패 — 원인을 남겨 상태 칸 · 툴팁 · 오류 줄에 보인다(공통 규칙 '오류: 원인 + 다시 시도')
     t.error_kind = p == Probe::ServerPending  ? QStringLiteral("server_pending")
@@ -2146,6 +2129,37 @@ QString DiscoveryWizard::targetName(const Target& t) const {
   return displayName(t.found, same > 1);
 }
 
+namespace {
+
+// 조사 중 상태 칸 — 걸린 시간(초, 버림). 조사는 동기라 단계 진행이 없다(PRD R12 · 총괄 결정 ②)
+QString runningText(const DiscoveryWizard::Target& t) {
+  return QStringLiteral("조사 중 · %1초").arg(std::max<qint64>(0, QDateTime::currentMSecsSinceEpoch() - t.started_ms) / 1000);
+}
+
+}  // namespace
+
+void DiscoveryWizard::cancelProbes() {
+  for (Target& t : targets_) {
+    if (!t.running) continue;
+    ++t.probe_seq;  // 늦게 오는 응답은 버린다
+    t.running = false;
+    t.error_kind = QStringLiteral("cancelled");
+    t.error_text = QStringLiteral("조사를 취소했습니다");
+    t.probe = json{{"probe_state", "failed"}, {"steps", json::array()}, {"error", ss(t.error_text)}};
+  }
+  refreshProbe();
+}
+
+void DiscoveryWizard::tickProbe() {
+  if (!probe_rows_) return;
+  for (int i = 0; i < static_cast<int>(targets_.size()) && i < probe_rows_->rowCount(); ++i)
+    if (targets_[i].running)
+      if (QStandardItem* st = probe_rows_->item(i, kStepCount + 1)) {
+        st->setText(runningText(targets_[i]));
+        st->setAccessibleText(st->text() + QStringLiteral(" · ") + st->toolTip());
+      }
+}
+
 void DiscoveryWizard::refreshProbe() {
   if (!probe_rows_) return;
   {
@@ -2180,24 +2194,27 @@ void DiscoveryWizard::refreshProbe() {
       }
       QString status, token, icon, tip;
       const QString state = field(t.probe, "probe_state");
-      const bool progress = std::any_of(marks.begin(), marks.end(), [](StepMark mk) { return mk != StepMark::Waiting; });
       if (!t.registered_id.isEmpty()) {
         status = QStringLiteral("등록됨"), token = QStringLiteral("okt"), icon = QStringLiteral("check-circle-fill");
       } else if (!t.register_error.isEmpty()) {
         status = QStringLiteral("등록 실패"), token = QStringLiteral("rect"), icon = QStringLiteral("x-circle-fill");
         tip = t.register_error;
-      } else if (t.running && progress) {
-        // 서버가 단계마다 진행을 주면 캔버스 "… 4/10"(진행 중인 단계 번호)
-        status = QStringLiteral("%1/%2").arg(progressStep(t.probe)).arg(kStepCount), token = QStringLiteral("ac"),
-        icon = QStringLiteral("circle-notch");
       } else if (t.running) {
-        status = QStringLiteral("조사 중"), token = QStringLiteral("ac"), icon = QStringLiteral("circle-notch");
+        // 조사는 동기다(PRD R12) — 단계 진행은 오지 않으므로 걸린 시간만(1초마다 tickProbe 가 이 칸만 고친다)
+        status = runningText(t), token = QStringLiteral("ac"), icon = QStringLiteral("circle-notch");
+        tip = QStringLiteral("서버가 10단계를 차례로 조사하고 있습니다 · 상한 %1초 — 넘으면 시간 초과").arg(deps_.rest->timeoutMs() / 1000.0);
       } else if (t.place_only) {
         status = QStringLiteral("배치만"), token = QStringLiteral("tx2");
       } else if (t.error_kind == QLatin1String("server_pending")) {
         status = QStringLiteral("서버 준비 중"), token = QStringLiteral("tx2"), icon = QStringLiteral("circle"), tip = t.error_text;
       } else if (t.error_kind == QLatin1String("no_permission")) {
         status = QStringLiteral("권한 없음"), token = QStringLiteral("tx2"), icon = QStringLiteral("lock-simple"), tip = t.error_text;
+      } else if (t.error_kind == QLatin1String("timeout")) {
+        status = QStringLiteral("시간 초과"), token = QStringLiteral("rect"), icon = QStringLiteral("x-circle-fill");
+        tip = t.error_text + QStringLiteral(" — [다시 조사] 로 다시 시도");
+      } else if (t.error_kind == QLatin1String("cancelled")) {
+        status = QStringLiteral("취소됨"), token = QStringLiteral("tx2"), icon = QStringLiteral("circle");
+        tip = t.error_text + QStringLiteral(" — [다시 조사] 로 다시 시도");
       } else if (t.error_kind == QLatin1String("error")) {
         status = QStringLiteral("조사 오류"), token = QStringLiteral("rect"), icon = QStringLiteral("x-circle-fill");
         tip = t.error_text + QStringLiteral(" — [다시 조사] 로 다시 시도");
@@ -2208,10 +2225,6 @@ void DiscoveryWizard::refreshProbe() {
       } else if (authFailed(t.probe)) {
         status = QStringLiteral("인증 실패"), token = QStringLiteral("rect"), icon = QStringLiteral("x-circle-fill");
         tip = QStringLiteral("401 · %1회 · 재시도 멈춤").arg(t.auth_failures);
-      } else if (state == QLatin1String("running") ||
-                 std::find(marks.begin(), marks.end(), StepMark::Running) != marks.end()) {
-        status = QStringLiteral("%1/%2").arg(progressStep(t.probe)).arg(kStepCount), token = QStringLiteral("ac"),
-        icon = QStringLiteral("circle-notch");
       } else if (basicOnly(t.probe) && probeOk(t.probe) && !t.allow_basic) {
         // RTSP Basic 만 되는 카메라 — 카메라별로 허용해야 영상을 받는다(설계 S9-01 · 569)
         status = QStringLiteral("basic_only"), token = QStringLiteral("evt"), icon = QStringLiteral("triangle-fill");
@@ -2282,6 +2295,7 @@ void DiscoveryWizard::refreshProbe() {
                          : failed                                          ? QStringLiteral("인증 실패")
                          : t.error_kind == QLatin1String("server_pending") ? QStringLiteral("서버 준비 중")
                          : t.error_kind == QLatin1String("no_permission")  ? QStringLiteral("권한 없음")
+                         : t.error_kind == QLatin1String("cancelled")      ? QStringLiteral("조사 취소됨")
                                                                            : QStringLiteral("조사하지 못했습니다"));
     auth_target_->setText(targetName(t));
     auth_host_->setText(t.found.host);
@@ -2340,6 +2354,11 @@ void DiscoveryWizard::refreshProbe() {
                                      : (trouble ? QStringLiteral("%1대 중 ").arg(targets_.size()) : QString()) +
                                            parts.join(QStringLiteral(" · ")));
   summary_->setProperty("running", running);
+  cancel_probe_->setVisible(running > 0);
+  if (running == 0)
+    probe_tick_.stop();
+  else if (!probe_tick_.isActive())
+    probe_tick_.start();
   probe_note_->setText(place == 0              ? QString()
                        : auth_place == place  ? QStringLiteral("인증 안 된 %1대는 배치만 진행").arg(place)
                        : basic_place == place ? QStringLiteral("Basic 을 허용하지 않은 %1대는 배치만 진행").arg(place)
@@ -2448,7 +2467,7 @@ void DiscoveryWizard::refreshTargetDetail() {
   ladder_box_->setVisible(has_profiles);
   no_profile_->setVisible(!has_profiles);
   if (!t || t->running)
-    no_profile_->setText(QStringLiteral("조사 중 · 4 미디어 단계가 끝나면 표시"));
+    no_profile_->setText(QStringLiteral("조사 중 · 응답이 오면 표시"));
   else if (authFailed(t->probe) || authLocked(t->probe))
     no_profile_->setText(QStringLiteral("인증이 된 뒤 조사합니다"));
   else

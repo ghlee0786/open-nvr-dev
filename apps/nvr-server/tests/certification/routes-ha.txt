@@ -136,6 +136,9 @@ peer GET /api/v1/cluster/config-key
 peer GET /api/v1/cluster/heartbeat
 peer GET /api/v1/cluster/oplog
 peer GET /api/v1/cluster/snapshot
+peer GET /api/v1/cluster/spans
 peer POST /api/v1/cluster/audit-checkpoint
 peer POST /api/v1/cluster/conflicts
 peer POST /api/v1/cluster/lease
+peer POST /api/v1/cluster/spans
+peer POST /api/v1/cluster/tickets

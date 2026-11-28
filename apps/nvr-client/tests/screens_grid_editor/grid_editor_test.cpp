@@ -235,7 +235,8 @@ TEST_F(GridEditorTest, TabSettingsOrderAndApplyTo) {
   EXPECT_FALSE(t.in_rotation);
   EXPECT_EQ(t.dwell_s, 30);
   EXPECT_EQ(t.grid.cells.size(), 1u);
-  EXPECT_EQ(t.extra["hidden"], json({"cam2", "cam3", "cam4"}));
+  EXPECT_EQ(t.hidden, (std::vector<std::string>{"cam2", "cam3", "cam4"}));  // 탭 hidden(PRD R11) — 옛: extra["hidden"]
+  EXPECT_FALSE(t.extra.contains("hidden"));
   EXPECT_FALSE(out.pause_on_event);
   EXPECT_EQ(out.extra["live"]["pause_on_input"], false);
   EXPECT_EQ(out.extra["live"]["rotate_windows"], true);
@@ -246,9 +247,38 @@ TEST_F(GridEditorTest, TabSettingsOrderAndApplyTo) {
   EXPECT_EQ(again.state().hidden, (std::vector<std::string>{"cam2", "cam3", "cam4"}));
   EXPECT_FALSE(again.state().pause_on_input);
   EXPECT_TRUE(again.state().rotate_windows);
-  // 숨김이 다 돌아오면 키를 지운다
+  // 숨김이 다 돌아오면 비운다(JSON 키도 쓰지 않는다)
   again.resize(2, 2);
-  EXPECT_FALSE(again.applyTo(m.layout()).tabs[1].extra.contains("hidden"));
+  EXPECT_TRUE(again.applyTo(m.layout()).tabs[1].hidden.empty());
+}
+
+// U-046 시연 결함 2 정정(t183 MAJOR): 편집기와 라이브 분할(LayoutModel::setGridSize · 분할 단추)이 같은 숨김 자리
+// (layout::Tab::hidden)를 쓴다 — 한쪽에서 줄여 숨긴 카메라를 다른 쪽에서 늘려 되돌린다. 옛 extra["hidden"] 은 지우기만.
+TEST_F(GridEditorTest, EditorAndLiveShareTabHidden) {
+  layout::LayoutModel m;
+  const QString tab = addTab(m, QStringLiteral("정문"), 2, camList(4));
+  // 라이브에서 1분할로 → 편집기가 그 숨김을 본다 → 편집기에서 2×2 로 되돌린다
+  m.setGridSize(tab, 1, 1);
+  GridDraft d(m.layout(), tab);
+  EXPECT_EQ(d.state().hidden, strs(camList(4).mid(1)));
+  d.resize(2, 2);
+  m.replace(d.applyTo(m.layout()));
+  EXPECT_EQ(cameras(m.tab(tab)->grid), camList(4));
+  EXPECT_TRUE(m.tab(tab)->hidden.empty());
+  // 편집기에서 1분할로 → 라이브가 그 숨김을 2×2 로 되돌린다
+  GridDraft d2(m.layout(), tab);
+  d2.applyPreset(QStringLiteral("1"));
+  m.replace(d2.applyTo(m.layout()));
+  EXPECT_EQ(m.tab(tab)->hidden, strs(camList(4).mid(1)));
+  m.setGridSize(tab, 2, 2);
+  EXPECT_EQ(cameras(m.tab(tab)->grid), camList(4));
+  EXPECT_TRUE(m.tab(tab)->hidden.empty());
+  // 옛 저장 자리(extra["hidden"])는 읽지 않고, 적용 때 지운다
+  layout::Layout old = m.layout();
+  old.tabs[0].extra["hidden"] = json({"cam7"});
+  GridDraft d3(old, tab);
+  EXPECT_TRUE(d3.state().hidden.empty());
+  EXPECT_FALSE(d3.applyTo(old).tabs[0].extra.contains("hidden"));
 }
 
 // ---------------------------------------------------------------- 칸 선택
@@ -480,7 +510,7 @@ TEST_F(GridEditorScreenTest, ApplyWithoutSyncWritesModelAndCloses) {
   const layout::Tab* t = model.tab(a);
   EXPECT_EQ(t->grid.cells.size(), 1u);
   EXPECT_EQ(t->grid.cells[0].camera, std::optional<std::string>("cam1"));
-  EXPECT_EQ(t->extra["hidden"], json({"cam2", "cam3", "cam4"}));
+  EXPECT_EQ(t->hidden, (std::vector<std::string>{"cam2", "cam3", "cam4"}));  // 탭 hidden(PRD R11) — 옛: extra["hidden"]
 }
 
 TEST_F(GridEditorScreenTest, ApplySavesThroughSyncOrKeepsEditingWithRetry) {

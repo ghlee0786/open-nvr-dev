@@ -22,6 +22,7 @@
 #include <QStandardItemModel>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimeEdit>
 #include <gtest/gtest.h>
 
 #include "layout/layout.h"
@@ -108,7 +109,7 @@ class EventSearchPageTest : public ::testing::Test {
 
   QTreeWidgetItem* camera(int i) const { return page_->cameraTree()->topLevelItem(i); }
   QString alarmText() const { return find("S6-10-alarm")->property("plainText").toString(); }
-  // 처음 조건(최근 7일 · 매일 22~06 · 월~금)에서 시각대를 끈다 — 시각대와 상관없는 시험용
+  // 시각대를 끈다(처음 조건은 이미 꺼짐 — U-046 결함 4) — 시각대와 상관없는 시험용
   void todOff() {
     if (find<QAbstractButton>("S6-03-toggle")->isChecked()) find<QAbstractButton>("S6-03-toggle")->click();
   }
@@ -176,9 +177,14 @@ TEST_F(EventSearchPageTest, ElementIds) {
   // 결과는 썸네일 보기가 처음(와이어프레임)
   EXPECT_EQ(find("S6-09")->property("view").toString(), QStringLiteral("thumb"));
   EXPECT_EQ(page_->view(), EventSearchPage::View::Thumb);
-  // 처음 조건 = 와이어프레임 처음 상태: 최근 7일 · 매일 22:00~06:00(+1일) · 월~금 · 침입 · 라인 · 모션
+  // 처음 조건: 최근 7일 · 침입 · 라인 · 모션 · 매일 시각대는 꺼짐(U-046 결함 4 — 켜 두면 「오늘 · 검색」 이 낮 이벤트 0건).
+  // 22:00~06:00(+1일) · 월~금 은 켤 때를 위해 미리 채워 둔다(디자인 S6-03 「처음 상태」)
   EXPECT_TRUE(find<QAbstractButton>("S6-02-7d")->isChecked());
-  EXPECT_TRUE(find<QAbstractButton>("S6-03-toggle")->isChecked());
+  EXPECT_FALSE(find<QAbstractButton>("S6-03-toggle")->isChecked());
+  EXPECT_FALSE(page_->query().tod_from_s.has_value());
+  find<QAbstractButton>("S6-03-toggle")->click();
+  EXPECT_EQ(find<QTimeEdit>("S6-03-from")->time(), QTime(22, 0));
+  EXPECT_EQ(find<QTimeEdit>("S6-03-to")->time(), QTime(6, 0));
   EXPECT_TRUE(find("S6-03-nextDay")->isVisibleTo(ws_.get()));
   EXPECT_TRUE(find<QAbstractButton>("S6-03-dow-5")->isChecked());
   EXPECT_FALSE(find<QAbstractButton>("S6-03-dow-6")->isChecked());
@@ -255,8 +261,9 @@ TEST_F(EventSearchPageTest, SearchSendsFilterAndFillsTable) {
 
 // 매일 시각대 · 요일(toggleTod · dw.pick): 시각대는 서버 인자, 요일은 서버 인자 + 받은 뒤 다시 거른다.
 TEST_F(EventSearchPageTest, TimeOfDayAndWeekday) {
-  // 처음 = 켬(22:00~06:00 · 월~금)
-  ASSERT_TRUE(find<QAbstractButton>("S6-03-toggle")->isChecked());
+  // 처음 = 꺼짐(U-046 결함 4) — 켜면 미리 채운 22:00~06:00 · 월~금
+  ASSERT_FALSE(find<QAbstractButton>("S6-03-toggle")->isChecked());
+  find<QAbstractButton>("S6-03-toggle")->click();
   EXPECT_TRUE(find("S6-03-nextDay")->isVisibleTo(ws_.get()));  // 22:00~06:00 = 자정 넘김
   find<QAbstractButton>("S6-03-dow-5")->click();                // 금요일 끔(2026-10-23 은 금요일)
   find<QAbstractButton>("S6-03-dow-7")->click();                // 일요일 켬
@@ -509,13 +516,13 @@ TEST_F(EventSearchPageTest, OpenSearchFillsConditions) {
   // 다른 화면이 연 검색은 그 구간 전부 — 매일 시각대 · 요일은 끈다
   EXPECT_FALSE(find<QAbstractButton>("S6-03-toggle")->isChecked());
   EXPECT_FALSE(q.hasQueryItem("tod_from"));
-  // 초기화 = 와이어프레임 처음 조건(최근 7일 · 시각대 켬 · 기본 유형 · 전체 카메라)
+  // 초기화 = 처음 조건(최근 7일 · 시각대 꺼짐 — U-046 결함 4 · 기본 유형 · 전체 카메라)
   page_->resetFilter();
   EXPECT_EQ(page_->query().types,
             (QStringList{QStringLiteral("intrusion"), QStringLiteral("line_crossing"), QStringLiteral("motion")}));
   EXPECT_TRUE(page_->query().cameras.isEmpty());
   EXPECT_TRUE(find<QAbstractButton>("S6-02-7d")->isChecked());
-  EXPECT_TRUE(find<QAbstractButton>("S6-03-toggle")->isChecked());
+  EXPECT_FALSE(find<QAbstractButton>("S6-03-toggle")->isChecked());
 }
 
 // S21: 서버에 북마크가 없으면 서버 준비 중, 있으면 목록 · 거름 · 상세 · 잠금 해제 막힘 · 확인 창.
@@ -688,7 +695,7 @@ TEST_F(EventSearchPageTest, EmptyResetFilterSearchesAgain) {
   ASSERT_EQ(page_->resultState()->state(), SState::Empty);
   auto* body = page_->resultState()->findChild<QLabel*>(QStringLiteral("stateBody"));
   ASSERT_NE(body, nullptr);
-  EXPECT_EQ(body->text(), QStringLiteral("최근 7일 · 매일 22:00~06:00 · 카메라 2대 기준"));
+  EXPECT_EQ(body->text(), QStringLiteral("최근 7일 · 카메라 2대 기준"));  // 처음 조건 = 시각대 꺼짐(U-046 결함 4) — 옛: "· 매일 22:00~06:00"
   auto* widen = page_->resultState()->findChild<QPushButton*>(QStringLiteral("stateAction"));
   EXPECT_EQ(widen->property("kind").toString(), QStringLiteral("primary"));
   auto* reset = find<QPushButton>("S6-08-reset");
@@ -700,11 +707,11 @@ TEST_F(EventSearchPageTest, EmptyResetFilterSearchesAgain) {
   reset->click();
   ASSERT_TRUE(waitFor([&] { return http_.requests("GET", "/api/v1/events").size() == 2 && phase() == "done"; }));
   EXPECT_TRUE(find<QAbstractButton>("S6-02-7d")->isChecked());
-  EXPECT_TRUE(find<QAbstractButton>("S6-03-toggle")->isChecked());
+  EXPECT_FALSE(find<QAbstractButton>("S6-03-toggle")->isChecked());  // 처음 조건 = 시각대 꺼짐(U-046 결함 4)
   EXPECT_FALSE(find<QCheckBox>("S6-05-tamper")->isChecked());
   const QUrlQuery rq = http_.requests("GET", "/api/v1/events").last().query;
-  EXPECT_EQ(rq.queryItemValue("tod_from", QUrl::FullyDecoded), QStringLiteral("22:00"));
-  EXPECT_EQ(rq.queryItemValue("dow", QUrl::FullyDecoded), QStringLiteral("1-5"));
+  EXPECT_FALSE(rq.hasQueryItem("tod_from"));
+  EXPECT_FALSE(rq.hasQueryItem("dow"));  // 요일은 시각대를 켤 때만
   EXPECT_EQ(rq.queryItemValue("from").toLongLong(), at(QDate(2026, 10, 17), 0, 0));
   // 오류 카드로 바뀌면 [필터 초기화] 는 숨고 행동 버튼은 보조 모양
   http_.route("GET", "/api/v1/events", [](const auto&) { return Response::error(500, "internal", "고장"); });
@@ -1045,6 +1052,7 @@ TEST_F(EventSearchPageTest, AlarmHandlerText) {
 
 // CSV(S6-08): 지금 조건 전체(limit 10만 · cursor 없이 · format=csv)를 받아 파일로. 서버가 주지 않으면 비활성 + 서버 준비 중.
 TEST_F(EventSearchPageTest, CsvExportSavesFile) {
+  find<QAbstractButton>("S6-03-toggle")->click();  // 시각대 켬 — CSV 가 지금 조건(tod_from)을 그대로 싣는지 본다
   QTemporaryDir dir;
   ASSERT_TRUE(dir.isValid());
   csv_file_ = dir.filePath(QStringLiteral("events.csv"));

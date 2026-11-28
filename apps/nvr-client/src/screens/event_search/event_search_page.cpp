@@ -1261,7 +1261,7 @@ void EventSearchPage::applyDefaults() {
   acked_->setCurrentIndex(0);
   tod_from_->setTime(QTime(0, 0).addSecs(kDefaultTodFrom));
   tod_to_->setTime(QTime(0, 0).addSecs(kDefaultTodTo));
-  tod_btn_->setChecked(true);
+  tod_btn_->setChecked(false);  // 처음은 시각대 꺼짐 — 22~06 은 미리 채움만(U-046 시연 결함 4, 디자인 S6-03)
   for (int i = 0; i < dow_btns_.size(); ++i) dow_btns_[i]->setChecked(kDefaultDow & (1 << i));
   setPeriod(Period::Last7Days);
 }
