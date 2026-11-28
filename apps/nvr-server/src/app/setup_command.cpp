@@ -160,6 +160,11 @@ int runSetupCommand(const fs::path& config_file, const fs::path& answers, std::o
                                                                             : nvr::Edition::current().defaultDataDir();
   std::error_code ec;
   fs::create_directories(data, ec);
+  // 비밀번호 파일을 쓰기 전에 데이터 폴더를 잠근다 — 파일은 그 ACL 을 물려받는다(R22.13 · R22.1)
+  if (std::string why; !restrictDataDir(data, &why)) {
+    result["error"] = why;
+    return finish(1);
+  }
   if (!witness) {
     if (has("AdminPasswordFile")) {
       const fs::path src = fromU8(v["AdminPasswordFile"]);

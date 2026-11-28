@@ -22,4 +22,7 @@ int runSetupCommand(const std::filesystem::path& config_file, const std::filesys
 // <data>/bootstrap-admin-password.txt(일회용)를 읽기만 한다. 둘 다 없으면 "".
 std::string takeBootstrapPassword(const std::filesystem::path& data_dir);
 
+// 데이터 폴더를 관리자(· SYSTEM · 이미 있는 서비스 계정)만 쓰게 잠근다 — 비밀번호 파일을 쓰기 전에(플랫폼 부분 setup_acl_*.cpp).
+bool restrictDataDir(const std::filesystem::path& dir, std::string* why);
+
 }  // namespace nvr::server::app
