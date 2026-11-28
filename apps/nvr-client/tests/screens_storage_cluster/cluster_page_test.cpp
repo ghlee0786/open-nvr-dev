@@ -427,6 +427,17 @@ TEST_F(ClusterPageTest, ForbiddenStatusIsNoPermission) {
   EXPECT_FALSE(find<QPushButton>(&p, QStringLiteral("S14-06"))->isEnabled());
 }
 
+// U-046 ui(t17v 헤드리스 분류 · 총괄 18:3x): 단일 노드 서버는 클러스터 라우트가 없어 GET /cluster/status 가 404 — 「서버 준비 중」 이
+// 아니라 「단일 노드 — 이중화 꺼짐」(디자인 S14). 405 · 501 은 지금처럼 서버 준비 중.
+TEST_F(ClusterPageTest, NotFoundStatusIsSingleNode) {
+  status_code_ = 404;
+  ClusterPage p({&rest_, nullptr});
+  p.show();
+  ASSERT_TRUE(waitUntil([&] { return state(&p)->state() == SState::Empty; }, kWait));
+  EXPECT_EQ(state(&p)->findChild<QLabel*>(QStringLiteral("stateTitle"))->text(), QStringLiteral("단일 노드 — 이중화 꺼짐"));
+  EXPECT_FALSE(find<QPushButton>(&p, QStringLiteral("S14-06"))->isEnabled());
+}
+
 TEST_F(ClusterPageTest, WithoutClusterManageIsReadOnly) {
   net::SessionManager session;
   ASSERT_TRUE(test::loginSession(http_, session, {QStringLiteral("storage.manage")}));
