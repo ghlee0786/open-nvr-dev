@@ -13,7 +13,10 @@
 #include <ostream>
 #include <string>
 
+#include <nlohmann/json.hpp>
+
 #include "app/config.h"
+#include "cluster/join_token.h"
 #include "db/database.h"
 #include "nvrstore/recindex.h"
 
@@ -30,6 +33,16 @@ std::string takeBootstrapPassword(const std::filesystem::path& data_dir);
 // settings.camera_subnets, client_cidrs → netfilter allow(클라이언트 대역 + 관리 단말 IP + 루프백 — 설치판의 상태 확인),
 // volume_max_use_pct → 볼륨 한도(index 가 있을 때). 사용자가 이미 있으면 아무것도 바꾸지 않고 false.
 bool applyFirstStartSettings(const Config& cfg, db::Database& db, nvr::store::RecIndex* index);
+
+// 합류 노드 · 증인(J3): 등록 응답을 설정에 옮긴다 — cluster.peers = 첫 노드(토큰 주소) + 응답의 node_id 가 있는 다른 피어(자기
+// self_id 는 뺌), cluster.witness = 응답의 증인(주소가 있을 때). c 의 다른 키는 그대로.
+void applyJoinedCluster(nlohmann::ordered_json& c, const cluster::JoinToken& t, const cluster::JoinOutcome& o,
+                        const std::string& self_id);
+// --probe-peer 주소: addr(host[:port] 또는 https://…) — 포트가 없으면 토큰 주소의 포트, 비면 토큰 주소.
+std::string probeUrl(const std::string& addr, const std::string& token_url);
+// nvr-server --probe-peer <addr> --join-token-file <f> --out <결과 JSON>(설치 마법사 창 7 [연결 시험]): 토큰 지문으로 첫 노드를
+// 고정 확인만 한다(토큰을 쓰지 않는다). 결과 {result: ok · fail, reason}. 0 ok · 1 fail · 2 인자 오류.
+int runProbePeerCommand(const std::vector<std::string>& args);
 
 // 데이터 폴더를 관리자(· SYSTEM · 이미 있는 서비스 계정)만 쓰게 잠근다 — 비밀번호 파일을 쓰기 전에(플랫폼 부분 setup_acl_*.cpp).
 bool restrictDataDir(const std::filesystem::path& dir, std::string* why);

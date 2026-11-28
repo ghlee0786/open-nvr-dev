@@ -1221,7 +1221,8 @@ var
 begin
   Result := False;
   for n := 1 to 30 do begin
-    if HttpReach('https://127.0.0.1:' + GetV('ApiPort') + '/system/health', Detail) = 200 then begin
+    // 로그인 없이 답하는 경로 — /api/v1/system/health 는 로그인이 필요하다(R12). version 은 로그인 전에 제품명 · 판만 낸다.
+    if HttpReach('https://127.0.0.1:' + GetV('ApiPort') + '/api/v1/system/version', Detail) = 200 then begin
       Result := True;
       Exit;
     end;

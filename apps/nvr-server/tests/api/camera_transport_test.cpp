@@ -138,5 +138,24 @@ TEST_P(CameraTransportTest, TlsTrustFieldsAreChecked) {
   EXPECT_EQ(audits("camera.tls_trust"), 1u);
 }
 
+// 새 카메라의 보존 일수(--setup RetentionDays → settings.recording_defaults): 요청에 retention_days 가 없을 때만 기본값을 쓴다.
+TEST_P(CameraTransportTest, NewCameraTakesTheDefaultRetentionDays) {
+  db::SettingsRepo(*db_).put("recording_defaults", {{"retention_days", 45}});
+  const json base = {{"host", "10.0.0.20"}, {"onvif_url", "https://10.0.0.20/onvif/device_service"}};
+  json a = base;
+  a["name"] = "d";
+  auto r = call("POST", "/api/v1/cameras", admin_, a);
+  ASSERT_EQ(r.status, 201) << r.body.dump();
+  EXPECT_EQ(db::CameraRepo(*db_).get(r.body["id"])->recording.retention_days, 45);
+  json b = base;
+  b["name"] = "e";
+  b["host"] = "10.0.0.21";
+  b["onvif_url"] = "https://10.0.0.21/onvif/device_service";
+  b["recording"] = {{"retention_days", 7}};
+  r = call("POST", "/api/v1/cameras", admin_, b);
+  ASSERT_EQ(r.status, 201) << r.body.dump();
+  EXPECT_EQ(db::CameraRepo(*db_).get(r.body["id"])->recording.retention_days, 7);
+}
+
 INSTANTIATE_TEST_SUITE_P(Profiles, CameraTransportTest, ::testing::Values(false, true),
                          [](const auto& info) { return info.param ? std::string("Certified") : std::string("Standard"); });

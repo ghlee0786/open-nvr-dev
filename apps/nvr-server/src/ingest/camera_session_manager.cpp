@@ -29,8 +29,6 @@ namespace {
 
 constexpr size_t kMaxAttempts = 50;
 constexpr int kIoThreads = 2;
-constexpr int kAuthFailLimit = 3;
-constexpr int64_t kAuthLockMs = 5 * 60 * 1000;
 constexpr std::array<int64_t, 6> kBackoffMs = {1000, 2000, 4000, 8000, 16000, 30000};
 
 enum class State { Idle, Connecting, Streaming, Backoff };

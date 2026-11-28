@@ -141,6 +141,7 @@ json OnvifManager::probeCamera(const std::string& id) {
   json cols = result;
   cols.erase("steps");
   cols.erase("uri_rejected");
+  cols.erase("auth_failed");  // 결과에만 싣는 표시(R5.2 조사 인증 상한) — cameras 열이 아니다
   // 장치 지문은 받은 값이 비면 저장된 값을 지우지 않는다(정확성 리뷰 J2) — GetNetworkInterfaces 를 막은 사용자 등급 · 일시 오류
   // 한 번으로 지문이 지워지면 그 뒤로 R15 ③ 대조가 조용히 꺼진다.
   for (const char* k : {"mac", "serial", "hardware_id", "endpoint_ref"})

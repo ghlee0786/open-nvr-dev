@@ -186,6 +186,25 @@ if (Test-Path "$Work\app-example\unins000.exe") {
 }
 Check "example install removed" (-not (Test-Path $key))
 
+# 증인 응답 파일 예: 증인 · 조인 토큰 파일 · 첫 노드 주소가 있고 녹화 볼륨 · 첫 관리자는 없다. 실제 검사(--validate-setup)도 통과한다.
+$winf = Get-Content (Join-Path $root "installer\answers\witness-example.inf") -Encoding UTF8
+$wvals = @{}
+foreach ($l in $winf) { if ($l -match '^\s*([A-Za-z0-9]+)=(.*)$') { $wvals[$Matches[1]] = $Matches[2] } }
+Check "witness example is a witness without volumes or admin" ($wvals["InstallType"] -eq "witness" -and -not ($wvals.Keys | Where-Object { $_ -like "Volume*" -or $_ -eq "AdminUser" }))
+$wtoken = "$Work\witness-token.txt"
+Set-Content $wtoken "nvrj1.e30" -NoNewline -Encoding ASCII
+$wvals["JoinTokenFile"] = $wtoken
+$wvals["Scope"] = "InstallType,Peers,JoinTokenFile"
+$win = "$Work\witness-values.json"
+($wvals | ConvertTo-Json) | Set-Content $win -Encoding UTF8
+$wout = "$Work\witness-result.json"
+$p = Start-Process "$Work\stage\server\nvr-server.exe" -ArgumentList @("--validate-setup", "`"$win`"", "--out", "`"$wout`"") -Wait -PassThru -WindowStyle Hidden
+Check "witness example passes --validate-setup (exit $($p.ExitCode))" ($p.ExitCode -eq 0)
+
+# 설치 뒤 상태 확인은 로그인 없이 답하는 서버 경로를 불러야 한다(없는 /system/health 를 부르면 늘 실패 — U-046 O20).
+$serverIss = Get-Content (Join-Path $root "installer\server\open-nvr-server.iss") -Raw -Encoding UTF8
+Check "WaitHealthy calls the unauthenticated /api/v1/system/version" ($serverIss -match "/api/v1/system/version" -and $serverIss -notmatch "'/system/health'")
+
 Write-Host ""
 Write-Host "installer tests: passed=$($script:passed) failed=$($script:failed)"
 if ($script:failed -gt 0) { exit 1 }
