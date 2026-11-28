@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <memory>
 #include <tuple>
 #include <utility>
 
@@ -14,6 +15,7 @@
 #include <QDialog>
 #include <QFrame>
 #include <QGridLayout>
+#include <QHash>
 #include <QHBoxLayout>
 #include <QKeySequence>
 #include <QLabel>
@@ -29,6 +31,7 @@
 #include <QSpinBox>
 #include <QStyle>
 #include <QToolButton>
+#include <QUrl>
 #include <QVBoxLayout>
 
 #include "common/json_util.h"
@@ -1471,17 +1474,75 @@ QDialog* RolesPage::askSave() {
   health::setTone(cut, cutting ? Tone::Bad : Tone::Muted);
   body->addWidget(cut);
   if (cutting) {
-    // 끊길 영상 세션 목록 — 서버에 열린 세션 목록 계약이 없다(누가 무엇을 보는지)
+    // 끊길 수 있는 영상 세션 — 영향 사용자마다 그 사용자의 열린 영상 스트림(GET /users/{id}/media-streams, PRD R12 · 이 노드의
+    // Media 연결)을 받아 사용자 · 라이브/재생 · 카메라 줄로 보인다. 받지 못해도 서버는 회수된 영상을 ERROR{revoked} 로 직접 닫는다.
     auto* row = new QFrame(dlg);
+    row->setObjectName(QStringLiteral("S12-07-sessions"));
     row->setProperty("cutRow", true);
-    auto* rr = new QHBoxLayout(row);
+    row->setProperty("screenState", QStringLiteral("loading"));
+    auto* rr = new QVBoxLayout(row);
     rr->setContentsMargins(m::kSpaceMd, m::kSpaceSm, m::kSpaceMd, m::kSpaceSm);
-    rr->addWidget(pendingMark(QStringLiteral("S12-07-sessions"), QStringLiteral("끊길 영상 세션 목록은 아직 서버가 알려 주지 않습니다."),
-                              QStringLiteral("필요한 서버 항목: 사용자별 열린 영상 세션(사용자 · 관제석 · 카메라 · 라이브/재생) 조회. "
-                                             "목록이 없어도 서버는 회수된 권한의 영상을 ERROR{revoked} 로 직접 닫습니다."),
-                              row, QStringLiteral("끊길 영상 세션 목록 · 서버 준비 중")));
-    rr->addStretch(1);
+    rr->setSpacing(m::kSpaceXs);
+    auto* count = mutLabel(QStringLiteral("열린 영상 세션 확인 중…"), row);
+    count->setObjectName(QStringLiteral("S12-07-sessions-count"));
+    rr->addWidget(count);
+    auto* list = new QLabel(row);
+    list->setObjectName(QStringLiteral("S12-07-sessions-list"));
+    list->setFont(ui::uiFont(m::kTextSm));
+    list->setWordWrap(true);
+    list->hide();
+    rr->addWidget(list);
     body->addWidget(row);
+
+    QHash<QString, QString> camera_names;
+    if (cameras_.is_array())
+      for (const json& c : cameras_) camera_names.insert(jstr(c, "id"), jstr(c, "name"));
+    struct Pending {
+      std::vector<QStringList> rows;  // users_ 순서
+      int done = 0, failed = 0;
+    };
+    std::vector<std::pair<QString, QString>> who;  // (id, 이름)
+    for (const json& u : users_)
+      if (rolesOf(u).contains(draft_.id)) who.emplace_back(jstr(u, "id"), jstr(u, "display_name"));
+    auto st = std::make_shared<Pending>();
+    st->rows.resize(who.size());
+    QPointer<QFrame> guard(row);
+    auto finish = [guard, count, list, st] {
+      if (!guard) return;
+      QStringList lines;
+      for (const QStringList& l : st->rows) lines << l;
+      guard->setProperty("text", lines.join(QLatin1Char('
+')));
+      list->setText(lines.join(QLatin1Char('
+')));
+      list->setVisible(!lines.isEmpty());
+      guard->setProperty("screenState", st->failed ? QStringLiteral("error") : QStringLiteral("ready"));
+      count->setText(st->failed ? QStringLiteral("열린 영상 세션을 받지 못했습니다 · %1명").arg(st->failed)
+                     : lines.isEmpty() ? QStringLiteral("열린 영상 세션 없음")
+                                       : QStringLiteral("열린 영상 세션 %1").arg(lines.size()));
+      if (st->failed) health::setTone(count, Tone::Warn);
+    };
+    if (who.empty()) finish();
+    for (size_t i = 0; i < who.size(); ++i) {
+      const auto& [id, name] = who[i];
+      deps_.rest->get(kUsers + QStringLiteral("/%1/media-streams").arg(QString::fromLatin1(QUrl::toPercentEncoding(id))),
+                      [guard, st, i, name, camera_names, finish, total = who.size()](net::ApiResult r) {
+                        if (!guard) return;
+                        const json streams = r.ok && r.body.is_object() ? r.body.value("streams", json()) : json();
+                        if (!streams.is_array()) ++st->failed;
+                        else
+                          for (const json& x : streams) {
+                            QStringList cams;
+                            if (x.contains("cameras") && x["cameras"].is_array())
+                              for (const json& c : x["cameras"])
+                                if (c.is_string()) cams << camera_names.value(qs(c.get<std::string>()), qs(c.get<std::string>()));
+                            st->rows[i] << QStringLiteral("%1 · %2 · %3").arg(
+                                name, jstr(x, "kind") == QLatin1String("live") ? QStringLiteral("라이브") : QStringLiteral("재생"),
+                                cams.join(QStringLiteral(", ")));
+                          }
+                        if (static_cast<size_t>(++st->done) == total) finish();
+                      });
+    }
   }
   body->addWidget(mutLabel(QStringLiteral("영향 사용자 %1 · 감사 로그에 기록").arg(affected), dlg));
   QHBoxLayout* foot = dialogFoot(dlg);
