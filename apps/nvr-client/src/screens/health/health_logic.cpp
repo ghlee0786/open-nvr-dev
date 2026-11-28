@@ -523,7 +523,8 @@ ClusterBrief clusterBrief(const json& status, qint64 now_us) {
     const auto head = num<qint64>(status, "oplog_seq");
     if (head && status.contains("peers") && status["peers"].is_array())
       for (const json& p : status["peers"])
-        if (const auto acked = num<qint64>(p, "acked_seq"); acked && str(p, "role") != QLatin1String("active"))
+        // acked_seq < 0 = 그 피어가 아직 롱 폴링하지 않았다(서버 −1) — 셀 수 없다(큰 거짓 지연 수를 보이지 않게)
+        if (const auto acked = num<qint64>(p, "acked_seq"); acked && *acked >= 0 && str(p, "role") != QLatin1String("active"))
           worst = std::max(worst.value_or(0), *head - *acked);
     if (worst) {
       d << QStringLiteral("Standby 복제 지연 %1건").arg(*worst);
