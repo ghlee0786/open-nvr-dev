@@ -703,7 +703,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     const int64_t now = nvr::nowUs();
     const bool active = cluster.isActive();
     for (const auto& s : index->spans(cam, 0, from, to))  // 녹화 중(끝에서 2초 안)은 열린 구간 — span 보고와 같은 규칙
-      out.push_back({node_id, s.start_us, s.end_us, now - s.end_us > 2'000'000, active});
+      out.push_back({node_id, s.start_us, s.end_us, now - s.end_us > locations::kOpenGapUs, active});
     return out;
   };
   endpoint_opts.node_media_url = [&](const std::string& node) {
@@ -1102,6 +1102,11 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
       next_spans = std::chrono::steady_clock::now() + 1s;
       try {
         span_reporter.tick(nvr::nowUs());
+        // 하트비트가 끊긴 노드(role unknown)의 열린 행은 마지막 알림 시각으로 닫는다 — 그 노드가 지금도 녹화한다고 보이지 않게
+        // (타임라인 elsewhere · 재생 endpoint 고르기, 리뷰 M1 ③). 돌아와 녹화 중이면 그 노드의 다시 알림이 연다.
+        if (cluster.isActive())
+          for (const auto& n : cluster.nodes())
+            if (n.id != node_id && n.role == "unknown") locations::closeOpenRows(*db, n.id);
       } catch (const std::exception& e) {
         nvr::log::json({{"level", "error"}, {"event", "locations.tick_failed"}, {"error", e.what()}});
       }

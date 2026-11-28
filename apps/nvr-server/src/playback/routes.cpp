@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <limits>
 #include <map>
+#include <set>
 #include <optional>
 #include <string>
 #include <vector>
@@ -65,6 +66,7 @@ void timeline(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, con
     return api::sendError(res, 400, "bad_request", "cameras · from · to(from < to) · res_ms 가 틀렸다");
   const int64_t merge_us = *res_ms * 1000, now = nvr::nowUs();
   json out = json::array();
+  std::set<std::string> down;  // 이 요청에서 닿지 않은 노드 — 카메라마다 다시 기다리지 않는다(t183 5f12 리뷰 M2)
   for (const auto& cam : cams) {
     if (!(perms.cameraPerms(p, cam) & perm::PLAYBACK)) continue;
     const int64_t lo = std::max(*from, perms.playbackFloorUs(p, cam, now));
@@ -82,7 +84,8 @@ void timeline(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, con
         for (const auto& [node, f, t] : peers->locations(cam, lo, *to))
           if (node != peers->self) by_node[node].emplace_back(f, t < 0 ? now : t);
         for (const auto& [node, rows] : by_node) {
-          const auto got = peers->fetch ? peers->fetch(node, cam, lo, *to) : std::nullopt;
+          const auto got = peers->fetch && !down.count(node) ? peers->fetch(node, cam, lo, *to) : std::nullopt;
+          if (!got) down.insert(node);
           if (got && got->is_array()) {
             for (const auto& s : *got)
               if (s.is_array() && s.size() == 3 && s[0].is_number_integer() && s[1].is_number_integer() && s[2].is_number_integer())
