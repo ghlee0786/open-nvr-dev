@@ -131,10 +131,12 @@ TEST_F(Setup, WitnessKeepsOtherKeysAndHasNoAdmin) {
   values_["Peers"] = "nvr-a:7444";  // 증인 · 합류 노드는 첫 노드 주소 · auto_failback 이 필수
   values_["AutoFailback"] = "0";
   const fs::path token = tmp_.path() / "join-token.txt";  // 증인 · 합류 노드는 조인 토큰 파일이 필수
-  std::ofstream(token, std::ios::binary) << "nvrj1.e30";
+  std::ofstream(token, std::ios::binary) << "nvrj1.e30";  // 빈 토큰 — 설정은 쓰고 합류 단계(J3)에서 멈춘다
   values_["JoinTokenFile"] = u8(token);
   json r;
-  ASSERT_EQ(run(&r), 0) << r.dump(2);
+  ASSERT_EQ(run(&r), 1) << r.dump(2);
+  EXPECT_EQ(r["error"], "조인 토큰을 읽지 못했다") << r.dump(2);
+  EXPECT_FALSE(fs::exists(token));  // 토큰 파일은 읽고 지운다
   const json c = config();
   EXPECT_EQ(c["site"]["name"], "관제 1");
   EXPECT_EQ(c["log"]["dir"], "D:/logs");
