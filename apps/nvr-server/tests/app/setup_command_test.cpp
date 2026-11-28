@@ -53,7 +53,7 @@ class Setup : public ::testing::Test {
                {"MediaPort", std::to_string(nvr::test::allocatePort())},
                {"PeerPort", std::to_string(nvr::test::allocatePort())},
                {"Firewall", "1"},
-               {"TlsMode", "self"},
+               {"TlsMode", "pem"},  // self 는 키 저장소를 열어 인증서를 만든다 — 통합 시험 SetupUpgrade 가 본다
                {"AdminUser", "opsadmin"},
                {"AdminPasswordFile", u8(pw_)},
                {"AdminMustChange", "1"},
@@ -309,4 +309,34 @@ TEST_F(Setup, HaFirstResultCarriesTheRestartNotice) {
   bool found = false;
   for (const auto& n : r["notices"]) found = found || n.get<std::string>().find("다시 시작") != std::string::npos;
   EXPECT_TRUE(found) << r.dump(2);
+}
+
+// --setup 3장: GB 할당은 쓰지 않는다(볼륨 한도는 % 만) — 결과 notices 에 알리고 max_use_pct 를 적지 않는다. pfx · pem · csr 은
+// 「설치 뒤 nvr-server --import-cert」 안내.
+TEST_F(Setup, GbAllocationAndNonSelfTlsAreReportedNotApplied) {
+  values_["Volume1"] = u8(tmp_.path() / "vol1") + ";10";
+  json r;
+  ASSERT_EQ(run(&r), 0) << r.dump(2);
+  EXPECT_FALSE(config()["volumes"][0].contains("max_use_pct"));
+  std::string all;
+  for (const auto& n : r["notices"]) all += n.get<std::string>() + "\n";
+  EXPECT_NE(all.find("GB"), std::string::npos) << all;
+  EXPECT_NE(all.find("--import-cert"), std::string::npos) << all;
+}
+
+// RetentionDays → bootstrap.retention_days, 첫 시동이 settings.recording_defaults{retention_days} 로 적용(새 카메라 기본값).
+TEST_F(Setup, RetentionDaysBecomesTheNewCameraDefault) {
+  values_["RetentionDays"] = "45";
+  json r;
+  ASSERT_EQ(run(&r), 0) << r.dump(2);
+  EXPECT_EQ(config()["bootstrap"]["retention_days"], 45);
+  nvr::test::TempDir t;
+  auto db = db::Database::open(t.path() / "nvr.db");
+  app::Config cfg;
+  cfg.data_dir = t.path();
+  cfg.bootstrap.retention_days = 45;
+  ASSERT_TRUE(app::applyFirstStartSettings(cfg, *db, nullptr));
+  const auto d = db::SettingsRepo(*db).get("recording_defaults");
+  ASSERT_TRUE(d);
+  EXPECT_EQ((*d)["retention_days"], 45);
 }
