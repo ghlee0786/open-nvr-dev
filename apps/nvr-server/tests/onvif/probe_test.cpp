@@ -13,6 +13,7 @@
 #include <regex>
 #include <thread>
 
+#include <asio.hpp>
 #include <pugixml.hpp>
 
 #include "api/api_server.h"
@@ -141,9 +142,11 @@ class FakeDevice {
       return;
     }
     if (rewrite_) {
-      static const std::regex http_host(R"(http://192\.168\.\d+\.\d+(:\d+)?)"), rtsp_host(R"(rtsp://192\.168\.\d+\.\d+)");
+      static const std::regex http_host(R"(http://192\.168\.\d+\.\d+(:\d+)?)"), rtsp_host(R"(rtsp://192\.168\.\d+\.\d+)"),
+          rtsp_host_port(R"(rtsp://192\.168\.\d+\.\d+(:\d+)?)");
       body = std::regex_replace(body, http_host, "http://127.0.0.1:" + std::to_string(port_));
-      body = std::regex_replace(body, rtsp_host, "rtsp://" + rtsp_host_);
+      // rtsp_host 에 포트가 있으면(가짜 RTSP 서버) 샘플의 포트까지 바꾼다
+      body = std::regex_replace(body, rtsp_host_.find(':') == std::string::npos ? rtsp_host : rtsp_host_port, "rtsp://" + rtsp_host_);
     }
     res.set_content(body, "application/soap+xml; charset=utf-8");
   }
@@ -159,6 +162,77 @@ class FakeDevice {
   std::thread th_;
   uint16_t port_ = 0;
   std::atomic<int> requests_{0}, wss_{0}, credential_requests_{0};
+};
+
+// 가짜 RTSP 서버 — 요청마다 401 과 정해 둔 WWW-Authenticate 들로 답한다(빈 목록이면 200 + SDP). 받은 요청 중
+// Authorization 이 실린 수를 센다 — 조사가 RTSP 에 자격 증명을 보내지 않는지 본다.
+class FakeRtspAuth {
+ public:
+  explicit FakeRtspAuth(std::vector<std::string> challenges) : challenges_(std::move(challenges)), acc_(io_) {
+    port_ = nvr::test::allocatePort();
+    acc_.open(asio::ip::tcp::v4());
+    acc_.set_option(asio::socket_base::reuse_address(true));
+    acc_.bind({asio::ip::make_address("127.0.0.1"), port_});
+    acc_.listen();
+    accept();
+    th_ = std::thread([this] { io_.run(); });
+  }
+  ~FakeRtspAuth() {
+    io_.stop();
+    th_.join();
+  }
+  std::string host() const { return "127.0.0.1:" + std::to_string(port_); }
+  int requests() const { return requests_; }
+  int withAuth() const { return with_auth_; }
+
+ private:
+  struct Conn {
+    explicit Conn(asio::io_context& io) : sock(io) {}
+    asio::ip::tcp::socket sock;
+    asio::streambuf buf;
+  };
+  void accept() {
+    auto c = std::make_shared<Conn>(io_);
+    acc_.async_accept(c->sock, [this, c](std::error_code e) {
+      if (e) return;
+      read(c);
+      accept();
+    });
+  }
+  void read(std::shared_ptr<Conn> c) {
+    asio::async_read_until(c->sock, c->buf, "\r\n\r\n", [this, c](std::error_code e, size_t n) {
+      if (e) return;
+      std::string req(asio::buffers_begin(c->buf.data()), asio::buffers_begin(c->buf.data()) + n);
+      c->buf.consume(n);
+      ++requests_;
+      if (req.find("\nAuthorization:") != std::string::npos) ++with_auth_;
+      std::string cseq = "1";
+      if (auto p = req.find("CSeq:"); p != std::string::npos) cseq = req.substr(p + 5, req.find('\r', p) - p - 5);
+      std::string reply;
+      if (req.rfind("OPTIONS", 0) == 0) {
+        reply = "RTSP/1.0 200 OK\r\nCSeq:" + cseq + "\r\nPublic: OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN\r\n\r\n";
+      } else if (!challenges_.empty()) {
+        reply = "RTSP/1.0 401 Unauthorized\r\nCSeq:" + cseq + "\r\n";
+        for (const auto& ch : challenges_) reply += "WWW-Authenticate: " + ch + "\r\n";
+        reply += "\r\n";
+      } else {
+        const std::string sdp = "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=video 0 RTP/AVP 96\r\n"
+                                "a=rtpmap:96 H264/90000\r\na=control:trackID=1\r\n";
+        reply = "RTSP/1.0 200 OK\r\nCSeq:" + cseq + "\r\nContent-Type: application/sdp\r\nContent-Length: " +
+                std::to_string(sdp.size()) + "\r\n\r\n" + sdp;
+      }
+      auto out = std::make_shared<std::string>(std::move(reply));
+      asio::async_write(c->sock, asio::buffer(*out), [this, c, out](std::error_code e, size_t) {
+        if (!e) read(c);
+      });
+    });
+  }
+  std::vector<std::string> challenges_;
+  asio::io_context io_;
+  asio::ip::tcp::acceptor acc_;
+  std::thread th_;
+  uint16_t port_ = 0;
+  std::atomic<int> requests_{0}, with_auth_{0};
 };
 
 // 시험용 ISecretBox — aad 를 앞에 붙인 평문
@@ -1026,4 +1100,73 @@ TEST_F(OnvifProbeTest, EncoderRouteSetsGovLengthOnMedia2AndMedia1) {
     results.insert(r["result"].get<std::string>() + "/" + (r["reason"].is_string() ? r["reason"].get<std::string>() : ""));
   EXPECT_EQ(results, (std::multiset<std::string>{"ok/", "ok/", "failed/auth"})) << rows.dump();
   api.stop();
+}
+
+// U-054 K6(총괄 · PRD 3189 E2E-S9-01) — 조사 결과의 단계마다 걸린 ms(steps[].ms — 부르지 않은 단계는 없음)와 전체 elapsed_ms.
+TEST_F(OnvifProbeTest, ProbeStepsCarryMsAndElapsed) {
+  FakeDevice dev("hikvision");
+  auto id = addCamera("lobby", dev.url());
+  onvif::OnvifManager mgr(*db_, &secrets_);
+  auto r = mgr.probeCamera(id);
+  ASSERT_EQ(r["steps"].size(), 10u);
+  int64_t sum = 0;
+  for (const auto& s : r["steps"]) {
+    ASSERT_TRUE(s.contains("ms") && s["ms"].is_number_integer()) << s.dump();
+    EXPECT_GE(s["ms"].get<int64_t>(), 0);
+    sum += s["ms"].get<int64_t>();
+  }
+  ASSERT_TRUE(r["elapsed_ms"].is_number_integer()) << r.dump();
+  EXPECT_GE(r["elapsed_ms"].get<int64_t>(), sum);
+
+  FakeDevice bad("dahua");
+  auto door = addCamera("door", bad.url(), 80, "wrong-password");
+  auto f = mgr.probeCamera(door);
+  EXPECT_TRUE(f["steps"][1].contains("ms")) << f["steps"][1].dump();  // 부른 단계(장치)는 ms
+  for (int i = 2; i < 10; ++i) EXPECT_FALSE(f["steps"][i].contains("ms")) << "단계 " << i + 1 << " 는 부르지 않았다";
+}
+
+// U-054 K6 — 4단계(미디어)에서 녹화 프로파일 RTSP 주소에 자격 증명 없이 DESCRIBE 해 카메라가 내놓는 인증 방식을 본다:
+// Digest 가 있으면 rtsp_auth "digest", Basic 뿐이면 "basic" + basic_only true(카메라별로 허용해야 영상을 받는다, R15),
+// 인증 없이 받으면 "none". RTSP 에는 자격 증명을 보내지 않는다(계정 잠금 횟수에 들지 않음). RTSP 에 닿지 못하면 둘 다 없다.
+TEST_F(OnvifProbeTest, ProbeReadsRtspAuthWithoutSendingCredentials) {
+  onvif::OnvifManager mgr(*db_, &secrets_);
+  const std::vector<std::pair<std::vector<std::string>, std::string>> cases = {
+      {{"Basic realm=\"cam\""}, "basic"},
+      {{"Digest realm=\"cam\", nonce=\"abc\", algorithm=MD5", "Basic realm=\"cam\""}, "digest"},
+      {{}, "none"},
+  };
+  for (const auto& [challenges, want] : cases) {
+    FakeRtspAuth rtsp(challenges);
+    FakeDevice dev("hikvision", rtsp.host());
+    auto r = mgr.probeCamera(addCamera("cam-" + want, dev.url()));
+    EXPECT_EQ(r["steps"][3]["status"], "ok") << r["steps"][3].dump();
+    EXPECT_EQ(r.value("rtsp_auth", ""), want) << r.dump();
+    EXPECT_EQ(r.value("basic_only", false), want == "basic") << want;
+    EXPECT_GE(rtsp.requests(), 1) << want;
+    EXPECT_EQ(rtsp.withAuth(), 0) << want << " — RTSP 에 자격 증명을 보냈다";
+  }
+  FakeDevice nowhere("hikvision");  // rtsp://127.0.0.1:554 — 닿지 않는다
+  auto r = mgr.probeCamera(addCamera("nowhere", nowhere.url()));
+  EXPECT_FALSE(r.contains("rtsp_auth")) << r.dump();
+  EXPECT_FALSE(r.contains("basic_only")) << r.dump();
+}
+
+// U-054 K6 — 등록 카메라가 카메라당 인증 잠금(R3.4-5 — 수집 · PullPoint · GOP 적용이 합쳐 센다) 중이면 조사 결과에 풀리는
+// 시각 locked_until(ISO 8601, 서버 현지 시각 + 오프셋)을 싣는다. 잠기지 않았으면 없다.
+TEST_F(OnvifProbeTest, ProbeCarriesLockedUntilWhileCameraAuthIsLocked) {
+  FakeDevice dev("hikvision");
+  auto id = addCamera("locked", dev.url());
+  onvif::OnvifManager mgr(*db_, &secrets_);
+  EXPECT_FALSE(mgr.probeCamera(id).contains("locked_until"));
+  auto& lock = ingest::CameraAuthLock::shared();
+  for (int i = 0; i < ingest::kAuthFailLimit; ++i) {
+    ASSERT_TRUE(lock.tryBegin(id));
+    lock.finish(id, true, 60'000);
+  }
+  ASSERT_GT(lock.remainingMs(id), 0);
+  auto r = mgr.probeCamera(id);
+  lock.reset(id);
+  ASSERT_TRUE(r["locked_until"].is_string()) << r.dump();
+  const std::string t = r["locked_until"];
+  EXPECT_TRUE(std::regex_match(t, std::regex(R"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2})"))) << t;
 }
