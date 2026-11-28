@@ -65,7 +65,7 @@ IP 카메라 영상을 녹화 · 관제하는 서버와 클라이언트다. 공�
 | 지도(E-map) | 지역 지도에 카메라 위치 · 방향 놓기 · 저장 | `apps/nvr-client/tests/screens_emap` |
 | 이벤트 규칙 · webhook | 규칙(트리거 → 동작) · 감사 · webhook 동작, 서버가 아직 실행하지 않는 트리거 · 동작은 화면에서 흐리게 | `apps/nvr-server/src/api/{routes_event_rules.cpp,rule_engine.cpp,webhook.cpp}` · `apps/nvr-client/tests/screens_rules` |
 | PTZ | 서버 PTZ REST(`GET/POST /api/v1/cameras/:id/ptz` — 이동) · 카메라별 범위 · 프리셋 · 홈 복귀(`ptz_limits`) · 실 카메라 PTZ 이동과 원위치 | `apps/nvr-server/src/onvif/ptz.cpp` · `apps/nvr-server/src/api/routes_cameras.cpp` · 위 실 카메라 결과 |
-| 서버 이중화 | Active/Standby 임대 · 설정 복제(oplog · 반동기) · 장애 조치 · 충돌 대장 · 세션 재개(`/auth/resume`) — 두 노드 시험: A 장애 → B 에서 재개, 되돌린 뒤 A 에서도 재개 · 클라이언트는 장애 조치 때 비밀번호를 다시 보내지 않고 세션 재개를 먼저 하고, 거절되면 재인증 덮개를 띄움 · 이중화 화면 「이 PC 연결」 에 재개 자격(보유 · 다시 붙는 중 · 재인증 필요 · 없음) | `apps/nvr-server/src/cluster` · `apps/nvr-server/tests/cluster/cluster_test.cpp`(`ResumeSurvivesFailoverAndFailback` · `ResumeBeforeSessionReplicatedIsUnknown`) · `apps/nvr-client/tests/net/net_test.cpp`(`Session.FailoverResumeRejectedEndsSessionWithoutPasswordLogin`) · `apps/nvr-client/tests/screens_login/login_test.cpp`(`LockTest.ResumeRejectedWhileUnlockedShowsReauthCover`) · `apps/nvr-client/tests/screens_storage_cluster/cluster_page_test.cpp`(`ClusterPageTest.ResumeStateShowsReauthNeeded`) |
+| 서버 이중화 | Active/Standby 임대 · 설정 복제(oplog · 반동기) · 장애 조치 · 충돌 대장 · 세션 재개(`/auth/resume`) — 두 노드 시험: A 장애 → B 에서 재개, 되돌린 뒤 A 에서도 재개 · 클라이언트는 장애 조치 때 비밀번호를 다시 보내지 않고 세션을 재개하고, 거절되면 재인증 덮개를 띄움 · 이중화 화면 「이 PC 연결」 의 재개 자격(「✓ 유효」 · 「↻ 다시 잇는 중」 · 「✕ 재인증 필요」 · 「✕ 없음 · 전환 때 재인증」) | `apps/nvr-server/src/cluster` · `apps/nvr-server/tests/cluster/cluster_test.cpp`(`ResumeSurvivesFailoverAndFailback` · `ResumeBeforeSessionReplicatedIsUnknown`) · `apps/nvr-client/tests/net/net_test.cpp`(`Session.FailoverResumeRejectedEndsSessionWithoutPasswordLogin`) · `apps/nvr-client/tests/screens_login/login_test.cpp`(`LockTest.ResumeRejectedWhileUnlockedShowsReauthCover`) · `apps/nvr-client/tests/screens_storage_cluster/cluster_page_test.cpp`(`ClusterPageTest.ResumeStateShowsReauthNeeded`) |
 | 보안 | 암호 모듈 `kcrypto`(C API 하나) · REST https 7443 · Media TLS 7081 · 노드 간 mTLS 7444 · 제품 무결성 매니페스트 서명 검증 · 저장소에 비밀 없음(카메라 계정은 저장소 밖 `cameras.local.json`) | [`libs/kcrypto`](libs/kcrypto) · [`libs/nvrtls`](libs/nvrtls) · [`libs/nvrintegrity`](libs/nvrintegrity) |
 | 설치 관리자 | Windows Inno Setup 설치 관리자(서버 · 클라이언트, 설정 입력 창 · 업그레이드 때 설정 · 데이터 유지) | [`installer`](installer) |
 
@@ -232,7 +232,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .dev/run-demo.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .dev/run-demo.ps1 -Cluster
 ```
 
-카메라 계정은 저장소 밖 `nvr-deps/cameras.local.json` 에서만 읽고 화면 · 로그 · 결과 표에 쓰지 않는다. 실 카메라 시험은 실제 장비가 있어야 하므로 `check.ps1` 에는 넣지 않는다. 알려진 한계: 지금 서버는 카메라 대역 검사에서 `127.0.0.1` 을 거부하므로 `.dev/run-demo.ps1` 의 더미 카메라 등록 단계가 멈춘다(서버 · 계정 준비까지는 된다).
+카메라 계정은 저장소 밖 `nvr-deps/cameras.local.json` 에서만 읽고 화면 · 로그 · 결과 표에 쓰지 않는다. 실 카메라 시험은 실제 장비가 있어야 하므로 `check.ps1` 에는 넣지 않는다. 데모(한 노드 · `-Cluster` 모두)는 개발 설정 `onvif.discovery.allow_loopback` 으로 루프백(`127.0.0.1`) 더미 카메라를 받는다(설치판은 늘 거부).
 
 ## 설치
 
