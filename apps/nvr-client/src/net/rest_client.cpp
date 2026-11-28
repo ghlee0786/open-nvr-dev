@@ -127,9 +127,10 @@ void RestClient::send(std::shared_ptr<Call> call) {
       r.error = *timed_out ? ApiError{0, QStringLiteral("timeout"), QStringLiteral("서버 응답 시간이 지났다")}
                            : ApiError{0, QStringLiteral("network"),
                                       QStringLiteral("서버에 연결할 수 없다: %1").arg(reply->errorString())};
-    } else if (status / 100 == 2 &&
-               reply->header(QNetworkRequest::ContentTypeHeader).toString().startsWith(QLatin1String("application/octet-stream"))) {
-      // 파일 응답(설정 백업 등, V7a) — 바이트 그대로와 Content-Disposition 의 filename
+    } else if (const QString type = reply->header(QNetworkRequest::ContentTypeHeader).toString();
+               status / 100 == 2 && (type.startsWith(QLatin1String("application/octet-stream")) ||
+                                     type.startsWith(QLatin1String("application/zip")))) {
+      // 파일 응답(설정 백업 등 V7a · 진단 패키지 zip) — 바이트 그대로와 Content-Disposition 의 filename
       r.ok = true;
       r.status = status;
       r.bytes = reply->readAll();

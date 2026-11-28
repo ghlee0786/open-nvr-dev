@@ -94,7 +94,8 @@ struct SavedFilter {
   QStringList cameras, types;
   Acked acked = Acked::Any;
 };
-// layout 에 saved_filters 배열이 없으면 nullopt(서버 준비 중), 있으면 그 목록(빈 배열이면 빈 목록)
+// layout 이 객체가 아니거나 saved_filters 가 배열이 아닌 값이면 nullopt(서버 준비 중), 칸이 없거나 null 이면 빈 목록
+// (새 사용자의 GET /me/layout 은 {"version":0}), 배열이면 그 목록
 std::optional<QList<SavedFilter>> savedFiltersFromLayout(const nlohmann::json& layout);
 // SavedFilter → saved_filters 한 칸(savedFiltersFromLayout 이 다시 읽는 모양)
 nlohmann::json savedFilterToJson(const SavedFilter& f);

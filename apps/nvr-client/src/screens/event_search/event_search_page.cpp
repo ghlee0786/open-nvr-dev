@@ -77,11 +77,12 @@ constexpr int kCardMinWidth = 180;
 constexpr int kLoadMoreRows = 5;  // 아래 끝에서 이만큼 남으면 다음 묶음을 부른다
 constexpr int kMaxSnapshots = 300;
 constexpr int kCsvMaxRows = 100000;
+constexpr int kCsvPageSize = 1000;  // 서버 GET /events 의 limit 한도(1~1000) — CSV 는 이만큼씩 이어 받는다
 constexpr int kTreeMaxRows = 10;  // 카메라 트리가 이보다 길면 트리 안에서 스크롤
 const QString kEventsEndpoint = QStringLiteral("GET /api/v1/events");
 const QString kSnapshotEndpoint = QStringLiteral("GET /api/v1/events/{id}/snapshot");
 const QString kFacetsEndpoint = QStringLiteral("GET /api/v1/events?facets=hour,type");
-const QString kCsvEndpoint = QStringLiteral("GET /api/v1/events?format=csv");
+const QString kCsvEndpoint = QStringLiteral("GET /api/v1/events");
 const QString kLayoutPath = QStringLiteral("/api/v1/me/layout");
 
 // 처음 조건(와이어프레임 처음 상태)
@@ -1807,16 +1808,21 @@ void EventSearchPage::requestSnapshot(const QString& id) {
     if (!self) return;
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     const bool first = self->snapshot_state_ == QLatin1String("unknown");
+    const QByteArray data = reply->readAll();
+    // 공용 판정(classifyStatus) — 404 + error.details.reason(no_snapshot 등)은 라우트는 있고 그 이벤트만 없다(Error)
+    const Probe probe = ui::kit::classifyStatus(status, data);
     QPixmap pm;
-    if (status == 200 && pm.loadFromData(reply->readAll())) {
+    if (status == 200 && pm.loadFromData(data)) {
       self->snapshots_.insert(id, pm);
       self->snapshot_state_ = QStringLiteral("available");
-    } else if (first && (status == 404 || status == 405 || status == 501)) {
+    } else if (first && probe == Probe::ServerPending) {
       self->snapshot_state_ = QStringLiteral("server_pending");
-    } else if (first && status == 403) {
+    } else if (first && probe == Probe::NoPermission) {
       self->snapshot_state_ = QStringLiteral("no_permission");
     } else {
       self->snapshot_missing_.insert(id);
+      // 그 이벤트만 없다(404 no_snapshot) — 서버에 스냅샷 기능은 있으니 나머지는 계속 받는다
+      if (first && status == 404 && probe == Probe::Error) self->snapshot_state_ = QStringLiteral("available");
       if (status == 0) self->snapshot_asked_.remove(id);  // 연결 실패 — 다음에 다시 묻는다
     }
     self->cards_->viewport()->update();
@@ -1951,38 +1957,58 @@ void EventSearchPage::exportCsv() {
   if (path.isEmpty()) return;
   EventQuery q = query();
   q.facets = false;
-  const QString pq = eventsPath(q, deps_.zone, {}, kCsvMaxRows) + QStringLiteral("&format=csv");
-  const qsizetype qmark = pq.indexOf(QLatin1Char('?'));
-  QUrl url = deps_.rest->baseUrl();
-  url.setPath(url.path() + pq.left(qmark));
-  url.setQuery(pq.mid(qmark + 1), QUrl::TolerantMode);
-  QNetworkRequest req(url);
-  if (url.scheme() == QLatin1String("https")) req.setSslConfiguration(net::TlsTrust::instance().configuration());
-  if (!deps_.rest->token().isEmpty()) req.setRawHeader("Authorization", "Bearer " + deps_.rest->token().toUtf8());
-  req.setRawHeader("Accept", "text/csv");
-  QNetworkReply* reply = nam_->get(req);
-  net::TlsTrust::instance().attach(reply);
   csv_btn_->setEnabled(false);
+  exportCsvPage(q, path, {}, {});
+}
+
+void EventSearchPage::exportCsvPage(const EventQuery& q, const QString& path, const QString& cursor, QList<EventItem> rows) {
+  // 서버 GET /events 는 JSON 만 · limit 1~1000 · cursor 로 이어 받는다(format=csv 는 없다) — 묶음마다 받아 여기서 CSV 로 쓴다
   QPointer<EventSearchPage> self(this);
-  connect(reply, &QNetworkReply::finished, this, [self, reply, path] {
-    reply->deleteLater();
+  deps_.rest->get(eventsPath(q, deps_.zone, cursor, kCsvPageSize), [self, q, path, rows = std::move(rows)](net::ApiResult r) mutable {
     if (!self) return;
-    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    const QByteArray data = reply->readAll();
-    if (status == 200) {
-      QSaveFile f(path);
-      if (f.open(QIODevice::WriteOnly) && f.write(data) == data.size() && f.commit())
-        emit self->notice(QStringLiteral("CSV 를 저장했습니다 — %1(%2줄)").arg(path).arg(std::max<qsizetype>(0, data.count('\n') - 1)));
-      else
-        emit self->notice(QStringLiteral("CSV 를 저장하지 못했습니다 — %1 · 다시 시도").arg(path));
-    } else if (status == 404 || status == 405 || status == 501) {
-      self->csv_pending_ = true;
-      emit self->notice(QStringLiteral("서버 준비 중 — %1").arg(kCsvEndpoint));
-    } else if (status == 403) {
-      emit self->notice(QStringLiteral("권한: EVENT 필요"));
-    } else {
-      emit self->notice(QStringLiteral("CSV 를 받지 못했습니다 — %1 · 다시 시도").arg(reply->errorString()));
+    switch (ui::kit::classifyProbe(r)) {
+      case Probe::Available: break;
+      case Probe::ServerPending:
+        self->csv_pending_ = true;
+        emit self->notice(QStringLiteral("서버 준비 중 — %1").arg(kCsvEndpoint));
+        return self->refreshHeader();
+      case Probe::NoPermission:
+        emit self->notice(ui::kit::permissionTooltip(QStringLiteral("EVENT")));
+        return self->refreshHeader();
+      case Probe::Error:
+        emit self->notice(QStringLiteral("CSV 를 받지 못했습니다 — %1 · 다시 시도").arg(r.error.message));
+        return self->refreshHeader();
     }
+    QString next;
+    for (const EventItem& ev : eventsFromJson(r.body, &next))
+      if (rows.size() < kCsvMaxRows && matchesDow(ev, q, self->deps_.zone)) rows << ev;  // 검색과 같이 요일은 받은 뒤 다시 거른다
+    if (!next.isEmpty() && rows.size() < kCsvMaxRows) return self->exportCsvPage(q, path, next, std::move(rows));
+    // 열 = 결과 표(시각 · 유형 · 카메라 · 확인) + 기계가 읽을 id 들. 엑셀이 한글을 읽도록 UTF-8 BOM.
+    auto field = [](QString v) {
+      if (v.contains(QLatin1Char(',')) || v.contains(QLatin1Char('"')) || v.contains(QLatin1Char('\n')) ||
+          v.contains(QLatin1Char('\r')))
+        v = QStringLiteral("\"%1\"").arg(v.replace(QLatin1Char('"'), QStringLiteral("\"\"")));
+      return v;
+    };
+    const QTimeZone zone = self->deps_.zone;
+    auto time = [&zone](qint64 us) {
+      return us > 0 ? ui::kit::formatTime(us, ui::kit::TimeFormat::DateTime, zone) : QString();
+    };
+    QByteArray data = QByteArrayLiteral("\xEF\xBB\xBF") +
+                      QStringLiteral("id,시각,끝,유형,유형 id,심각도,카메라,카메라 id,확인 시각,확인자,알람 id\n").toUtf8();
+    for (const EventItem& ev : rows) {
+      const QStringList cols{ev.id,         time(ev.start_us), time(ev.end_us),          eventTypeName(ev.type),
+                             ev.type,       QString::number(ev.severity), self->cameraName(ev.camera), ev.camera,
+                             time(ev.acked_us), ev.acked_by,   ev.alarm};
+      QStringList out;
+      for (const QString& c : cols) out << field(c);
+      data += out.join(QLatin1Char(',')).toUtf8() + '\n';
+    }
+    QSaveFile f(path);
+    if (f.open(QIODevice::WriteOnly) && f.write(data) == data.size() && f.commit())
+      emit self->notice(QStringLiteral("CSV 를 저장했습니다 — %1(%2줄)").arg(path).arg(rows.size()));
+    else
+      emit self->notice(QStringLiteral("CSV 를 저장하지 못했습니다 — %1 · 다시 시도").arg(path));
     self->refreshHeader();
   });
 }
