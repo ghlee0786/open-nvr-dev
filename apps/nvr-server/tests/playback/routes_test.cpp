@@ -191,6 +191,26 @@ TEST_F(PlaybackRoutesTest, TimelineMergesSpansByResolution) {
   EXPECT_EQ(coarse.body["cameras"][0]["spans"][0][0], t0);
 }
 
+// ui 시연 결함 3: 카메라마다 recording_since_us(가장 이른 녹화 구간 시작, μs) — 클라이언트는 그 앞을 장애 공백이 아니라
+// 「녹화 전」 으로 그린다. 물은 구간 밖이어도 낸다 · 재생 제한이 있으면 그 하한 뒤의 첫 녹화 · 녹화가 없으면 null.
+TEST_F(PlaybackRoutesTest, TimelineCarriesRecordingSince) {
+  auto all = call("GET", timelinePath(kCamA, now_ - kHour, now_ + kHour), admin_);
+  ASSERT_EQ(all.status, 200) << all.body.dump();
+  EXPECT_EQ(all.body["cameras"][0]["recording_since_us"], old_a_.start_us);  // 하루 전 녹화 — 물은 구간 밖
+  auto w = call("GET", timelinePath(kCamA, now_ - 30 * kHour, now_ + kHour), watcher_);
+  ASSERT_EQ(w.status, 200);
+  EXPECT_EQ(w.body["cameras"][0]["recording_since_us"], w.body["cameras"][0]["spans"][0][0]);  // 제한 이전은 안 보인다
+  const std::string cam = "aaaaaaaa-0000-4000-8000-00000000000a";
+  dto::Camera c;
+  c.id = cam;
+  c.name = "new";
+  c.host = "h";
+  db::CameraRepo(*db_).put(c, std::nullopt);
+  auto none = call("GET", timelinePath(cam, now_ - kHour, now_), admin_);
+  ASSERT_EQ(none.status, 200);
+  EXPECT_TRUE(none.body["cameras"][0]["recording_since_us"].is_null());
+}
+
 TEST_F(PlaybackRoutesTest, CalendarHidesDaysBeforePlaybackLimit) {
   const std::string old_day = dayKey(old_a_.start_us);
   auto w = call("GET", "/api/v1/recordings/calendar?camera=" + kCamA + "&month=" + month(old_a_.start_us), watcher_);

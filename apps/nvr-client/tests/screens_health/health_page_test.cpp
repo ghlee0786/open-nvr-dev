@@ -966,6 +966,58 @@ TEST_F(HealthScreensTest, HealthServerSelftest) {
   EXPECT_TRUE(find<QLabel>(&none, QStringLiteral("S18-05-server-selftest-name"))->isHidden());
 }
 
+// spare 11 · R21.7: S18-05 「서버 자체시험」 은 열 때 GET /system/selftest 의 마지막 결과(last)를 보인다 — 시동 · 매일 검사도
+// [지금 실행] 을 누르지 않고 본다(돌리지 않으므로 감사 없음). 계기가 시동 · 매일이면 끝에 적는다. 없으면(null) 안내 그대로.
+TEST_F(HealthScreensTest, HealthServerSelftestShowsLastResult) {
+  http_.route("GET", "/api/v1/system/health", [](const auto&) {
+    return Response::json(200, {{"kcrypto_state", "APPROVED"}, {"cameras", 0}, {"recording", 0}, {"role", "active"}});
+  });
+  const qint64 ts = 1'761'200'000'000'000LL;
+  const QString at = ui::kit::formatTime(ts, ui::kit::TimeFormat::Time, kSeoul);
+  json last = {{"ok", false},
+               {"items", json::array({{{"name", "kcrypto"}, {"ok", true}, {"detail", "KAT 12/12"}},
+                                      {{"name", "audit"}, {"ok", false}, {"detail", "체인 끊김 seq 42"}},
+                                      {{"name", "auth"}, {"ok", true}, {"detail", ""}}})},
+               {"trigger", "daily"},
+               {"ts_us", ts}};
+  http_.route("GET", "/api/v1/system/selftest", [&](const auto&) {
+    return Response::json(200, {{"last", last}, {"startup", nullptr}, {"daily", last}, {"manual", nullptr}});
+  });
+  HealthPage::Deps d;
+  d.rest = &rest_;
+  d.zone = kSeoul;
+  d.now = [this] { return now_; };
+  d.lives = [](const QString&) { return std::vector<LiveTap>{}; };
+  d.sample_local = false;
+  d.can = [this](const QString& perm) { return !denied_.contains(perm); };
+  {
+    HealthPage page(d);
+    auto* st = find<StatusText>(&page, QStringLiteral("S18-05-server-selftest"));
+    ASSERT_TRUE(waitFor([&] { return st->mark() == Mark::Bad; })) << st->text().toStdString();
+    EXPECT_EQ(st->text(), QStringLiteral("실패 1/3 · %1 · 매일 검사").arg(at));
+    EXPECT_TRUE(st->toolTip().contains(QStringLiteral("체인 끊김 seq 42")));
+    EXPECT_TRUE(http_.requests("POST", QStringLiteral("/api/v1/system/selftest")).isEmpty());  // 읽기만 — 돌리지 않는다
+  }
+  // 아직 결과가 없으면(last null) 안내 그대로
+  last = nullptr;
+  {
+    HealthPage page(d);
+    ASSERT_TRUE(waitFor([&] { return http_.requests("GET", QStringLiteral("/api/v1/system/selftest")).size() >= 2; }));
+    QTest::qWait(100);
+    auto* st = find<StatusText>(&page, QStringLiteral("S18-05-server-selftest"));
+    EXPECT_EQ(st->text(), QStringLiteral("지금 실행해 결과를 봅니다"));
+    EXPECT_EQ(st->mark(), Mark::None);
+  }
+  // 권한이 없으면 읽지도 않는다
+  denied_ << QStringLiteral("system.config") << QStringLiteral("audit.view");
+  const auto before = http_.requests("GET", QStringLiteral("/api/v1/system/selftest")).size();
+  {
+    HealthPage page(d);
+    QTest::qWait(200);
+  }
+  EXPECT_EQ(http_.requests("GET", QStringLiteral("/api/v1/system/selftest")).size(), before);
+}
+
 // S18-04 시각 오차 표 — 서버 끊김(흐림 효과)을 고른 뒤에도 줄이 겹치지 않는다(줄마다 아래로 차례, 글 높이만큼).
 TEST_F(HealthScreensTest, HealthTimeRowsStayLaidOutWhenDimmed) {
   http_.route("GET", "/api/v1/system/health", [](const auto&) {

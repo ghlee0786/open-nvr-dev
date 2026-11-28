@@ -272,7 +272,15 @@ void MainWindow::ensureSettingsWorkspace() {
   box->addWidget(settings_nav_);
   box->addWidget(settings_stack_, 1);
   connect(settings_nav_, &QListWidget::currentItemChanged, this, [this](QListWidgetItem* item) {
-    if (item && !item->data(kPageRole).toString().isEmpty()) openSettingsPage(item->data(kPageRole).toString());
+    // 마우스로 고르면 현재 항목 · 선택이 함께 바뀐다 — 이미 연 페이지는 다시 열지 않는다(settingsPageOpened 한 번)
+    if (item && !item->data(kPageRole).toString().isEmpty() && item->data(kPageRole).toString() != current_settings_)
+      openSettingsPage(item->data(kPageRole).toString());
+  });
+  // UIA SelectionItem(화면 읽기 · 자동화)은 현재 항목을 바꾸지 않고 선택만 바꾼다 — 그때도 연다(U-046 시연 결함 1)
+  connect(settings_nav_, &QListWidget::itemSelectionChanged, this, [this] {
+    const QList<QListWidgetItem*> picked = settings_nav_->selectedItems();
+    const QString id = picked.isEmpty() ? QString() : picked.first()->data(kPageRole).toString();
+    if (!id.isEmpty() && id != current_settings_) openSettingsPage(id);
   });
   connect(&ThemeManager::instance(), &ThemeManager::themeChanged, settings_nav_, [this] { rebuildSettingsNav(); });
   setWorkspaceWidget(Workspace::Settings, page);

@@ -2099,4 +2099,61 @@ TEST_F(ClusterTest, WhoisCarriesEpochAndVersions) {
   EXPECT_GE(last.body["error"]["details"]["retry_after_s"].get<int>(), 1) << last.body.dump();
 }
 
+// H3-3 — PRD R7.10 시험 8: A 에서 로그인 → A 장애 → B 에서 resume 성공(같은 세션 · single_session 한도에 걸리지 않음 —
+// 같은 사용자의 새 로그인은 session_exists 라 한도는 살아 있다) → 되돌림(B → A 수동 전환) 뒤 A 에서도 resume.
+TEST_F(ClusterTest, ResumeSurvivesFailoverAndFailback) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitSynced());
+  auto pol = a_.auth->policy();
+  pol.single_session = true;
+  a_.auth->setPolicy(pol);
+  const std::string pw = kAdminPw;
+  auto lr = a_.auth->login(auth::LoginAttempt{"admin", pw, "127.0.0.1", true});
+  ASSERT_TRUE(lr) << lr.error;
+  ASSERT_EQ(lr.resume_secret.size(), 64u);
+  const std::string sid = lr.principal.session_id;
+  ASSERT_TRUE(waitFor([&] {
+    return b_.auth->policy().single_session &&
+           !b_.db->query("SELECT 1 AS x FROM sessions WHERE session_id=? AND resume_hash IS NOT NULL", {sid}).empty();
+  }));
+  a_.down();
+  ASSERT_TRUE(waitFor([&] { return b_.active(); }));
+  auto r = b_.auth->resume(lr.token, lr.resume_secret, "127.0.0.1");
+  ASSERT_TRUE(r) << r.error;
+  EXPECT_EQ(r.principal.session_id, sid);
+  EXPECT_EQ(b_.auth->login(auth::LoginAttempt{"admin", pw, "127.0.0.1", false}).error, "session_exists");
+  EXPECT_FALSE(b_.auth->resume(lr.token, lr.resume_secret, "127.0.0.1"));  // 옛 토큰 · secret 은 한 번 쓰면 끝
+
+  // 되돌림: A 를 다시 올려 B 를 따르게 한 뒤 B → A 수동 전환
+  ASSERT_NO_FATAL_FAILURE(a_.up());
+  ASSERT_TRUE(waitFor([&] { return a_.state() == State::Standby && b_.cluster->status()["peers"][0]["state"] == "standby"; }));
+  ASSERT_TRUE(waitFor([&] {
+    return !a_.db->query("SELECT 1 AS x FROM sessions WHERE token_hash=?", {auth::AuthService::tokenHash(r.token)}).empty();
+  }));
+  // 재개한 세션 토큰으로 전환을 부른다(single_session 이라 새 로그인은 session_exists)
+  auto sw = call(b_.port, "POST", "/api/v1/cluster/switchover", {{"Authorization", "Bearer " + r.token}});
+  ASSERT_EQ(sw.status, 200) << sw.body.dump();
+  ASSERT_TRUE(waitFor([&] { return a_.active(); }));
+  auto r2 = a_.auth->resume(r.token, r.resume_secret, "127.0.0.1");
+  ASSERT_TRUE(r2) << r2.error;
+  EXPECT_EQ(r2.principal.session_id, sid);
+}
+
+// R7.10 시험 8 의 실패 쪽: 세션이 Standby 로 복제되기 전에 Active 가 죽으면 새 Active 에서 재개는 session_unknown —
+// 클라이언트는 레이아웃을 둔 채 재인증 카드를 띄운다(R7.7).
+TEST_F(ClusterTest, ResumeBeforeSessionReplicatedIsUnknown) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitSynced());
+  to_a_->cut = true;  // B 가 A 의 oplog 를 당기지 못한다(세션 생성은 normal — 반동기를 기다리지 않는다)
+  const std::string pw = kAdminPw;
+  auto lr = a_.auth->login(auth::LoginAttempt{"admin", pw, "127.0.0.1", true});
+  ASSERT_TRUE(lr) << lr.error;
+  a_.down();
+  to_a_->cut = false;
+  ASSERT_TRUE(waitFor([&] { return b_.active(); }));
+  auto r = b_.auth->resume(lr.token, lr.resume_secret, "127.0.0.1");
+  EXPECT_FALSE(r);
+  EXPECT_EQ(r.error, "session_unknown");
+}
+
 }  // namespace
