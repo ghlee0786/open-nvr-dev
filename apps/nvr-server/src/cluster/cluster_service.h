@@ -166,7 +166,6 @@ class ClusterService {
   };
 
   void registerRoutes(api::ApiServer* peer_api);
-  std::vector<std::string> peerIds() const;
   nlohmann::json receiveCheckpoint(const std::string& from, const nlohmann::json& body);
   // 유지보수 모드(S14c · PRD R7.9) — 켜기는 Active 만, 끄기는 Active 또는 유지보수 중인 그 노드. 실패면 false · code(400 · 409).
   bool setMaintenance(bool enable, const std::string& node, const std::string& reason, const std::string& by, int* code,
@@ -192,6 +191,8 @@ class ClusterService {
   // 노드 간 라우트의 확인(requirePeer)에 함께 더한다. 이미 있으면 그대로. 하트비트 · 임대 대상(peers)은 늘리지 않는다 —
   // 다시 시작 뒤 설정 파일 cluster.peers 가 정한다. 설정 파일에 남기는 것은 부르는 쪽 몫.
   void allowPeer(const std::string& node_id);
+  // 받을 노드(설정 cluster.peers + allowPeer 로 늘린 것) — 노드 간 라우트의 requirePeer 가 요청마다 본다.
+  std::vector<std::string> peerIds() const;
   // 반동기 증인 보관함 요청의 시간 초과 = 마감까지 남은 시간(ms, 올림). 남은 시간이 없으면 0(요청하지 않는다).
   static int holdTimeoutMs(std::chrono::steady_clock::duration remaining);
   // 보관함 재기록 예외의 처리: 제약 위반(지금 행과 부딪침) → conflict 대장, 깨진 항목 → 못 엶으로 셈, 그 밖(BUSY · 디스크) →
