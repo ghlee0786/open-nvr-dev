@@ -138,6 +138,7 @@ Config loadConfig(const fs::path& file, const ConfigOverrides& overrides) {
       c.bootstrap.mgmt_ips = b->value("mgmt_ips", std::vector<std::string>{});
       c.bootstrap.camera_subnets = b->value("camera_subnets", std::vector<std::string>{});
       c.bootstrap.client_cidrs = b->value("client_cidrs", std::vector<std::string>{});
+      c.bootstrap.retention_days = b->value("retention_days", 0);
     }
     c.live_linger_s = j.value("live_linger_s", c.live_linger_s);
     if (auto p = j.find("product"); p != j.end() && p->is_object()) c.product.profile = p->value("profile", c.product.profile);

@@ -43,6 +43,7 @@
 #include "app/crypto_reinit_command.h"
 #include "app/mgmt_ip_command.h"
 #include "app/node_audit.h"
+#include "app/restore_upgrade.h"
 #include "app/server.h"
 #include "app/setup_command.h"
 #include "app/upgrade_commands.h"
@@ -97,6 +98,30 @@ int main(int argc, char** argv) {
   // 설치 관리자의 즉시 검사는 설정 파일 · 키 저장소 없이 돈다(임시 폴더에 풀어 부른다) — 설정 · kc_init 보다 먼저.
   if (argc >= 2 && std::string(argv[1]) == "--validate-setup")
     return app::runValidateSetup(std::vector<std::string>(argv + 2, argv + argc));
+  // 업그레이드 되돌림(R22.12 6단계) — 설치판이 백업해 둔 옛 판 실행 파일로 부른다. 설정을 읽기 전에(새 판 설정일 수 있다).
+  if (argc == 3 && std::string(argv[1]) == "--restore-upgrade") {
+    const std::string b = utf8Arg(argv, 2);
+    auto ops = app::platformRestoreOps();
+    ops.on_restored = [](const std::filesystem::path& data) {  // 감사 system.upgrade(rolled_back) — 되돌린 옛 설정 · 키로
+      if (kc_get_state() != KC_STATE_APPROVED && kc_init() != KC_OK) return;
+      const app::Config cfg = app::loadConfig(data / "nvr-server.json", {});
+      auto opened = app::openKeys(cfg);
+      const auto audit = app::openCommandAudit(cfg, *opened.db, *opened.keys);
+      auth::AuditEvent ev;
+      ev.action = "system.upgrade";
+      ev.target = "nvr-server";
+      ev.reason = "rolled_back";
+      ev.detail = {{"result", "rolled_back"}};
+      audit->write(ev);
+    };
+    return app::restoreUpgrade(std::filesystem::path(std::u8string(b.begin(), b.end())), ops, std::cout);
+  }
+  // 설치 마법사 창 7 [연결 시험](R22.13 · R17.4 예외) — 설정 · 키 없이 토큰 지문으로 첫 노드를 고정 확인만 한다.
+  if (argc >= 2 && std::string(argv[1]) == "--probe-peer") {
+    std::vector<std::string> a;
+    for (int k = 2; k < argc; ++k) a.push_back(utf8Arg(argv, k));
+    return app::runProbePeerCommand(a);
+  }
   // 설치판의 설정 적용(PRD R22.13) — 설정 파일이 아직 없거나 바뀌기 전이라 설정을 읽기 전에 한다. [--config f] --setup --answers f
   for (int i = 1; i < argc; ++i)
     if (std::string(argv[i]) == "--setup") {
@@ -105,6 +130,10 @@ int main(int argc, char** argv) {
       for (int k = 1; k < argc; ++k) {
         const std::string a = argv[k];
         if (a == "--setup") continue;
+        if ((a == "--data-dir" || a == "--instance" || a == "--port-base") && k + 1 < argc) {
+          ++k;  // 개발 판 인자 — 설정 적용은 설정 파일의 값만 본다
+          continue;
+        }
         if ((a == "--config" || a == "--answers") && k + 1 < argc) {
           const std::string val = utf8Arg(argv, ++k);
           (a == "--config" ? config : answers) = std::filesystem::path(std::u8string(val.begin(), val.end()));

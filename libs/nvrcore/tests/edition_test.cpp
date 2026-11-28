@@ -51,11 +51,13 @@ TEST(Edition, InstalledTable) {
   EXPECT_EQ(e.defaultDataDir("b"), data);  // 설치판은 인스턴스가 없다
   EXPECT_EQ(e.defaultConfigPath(), data / "nvr-server.json");
   EXPECT_EQ(e.logDir(), data / "logs");
+  EXPECT_EQ(e.serverProgramDir(), env("ProgramFiles") / "OpenNVR" / "Server");
 #else
   EXPECT_EQ(e.defaultDataDir(), fs::path("/var/lib/opennvr"));
   EXPECT_EQ(e.defaultConfigPath(), fs::path("/etc/opennvr/nvr-server.json"));
   EXPECT_EQ(e.logDir(), fs::path("/var/log/opennvr"));
   EXPECT_EQ(e.logDirFor("/srv/nvr"), fs::path("/var/log/opennvr"));
+  EXPECT_EQ(e.serverProgramDir(), fs::path("/opt/open-nvr/server"));  // --restore-upgrade 의 Linux 프로그램 폴더(R22.12 표)
 #endif
 }
 
@@ -82,6 +84,7 @@ TEST(Edition, DevTable) {
   EXPECT_EQ(e.logDir(), root / "data" / "dev" / "default" / "logs");
   EXPECT_EQ(e.logDirFor(root / "x"), root / "x" / "logs");
   EXPECT_EQ(e.defaultConfigPath(), root / "apps" / "nvr-server" / "config" / "nvr-server.dev.json");
+  EXPECT_EQ(e.serverProgramDir(), fs::path());  // 개발 판은 설치하지 않는다
 
   // --port-base n → REST n+443 · Media n+81 · 노드 간 n+444 · 평문 n+80
   const EditionPorts q = e.portsFromBase(18000);

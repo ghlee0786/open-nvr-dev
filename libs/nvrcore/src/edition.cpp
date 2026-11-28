@@ -191,6 +191,15 @@ fs::path Edition::logDirFor(const fs::path& data_dir) const {
   return data_dir / "logs";
 }
 
+fs::path Edition::serverProgramDir() const {
+  if (isDev()) return {};
+#ifdef _WIN32
+  return envOr("ProgramFiles", "C:\\Program Files") / u8(kInstalledName) / "Server";
+#else
+  return "/opt/open-nvr/server";
+#endif
+}
+
 std::optional<std::string> Edition::rejectPort(int port) const {
   if (port < 1 || port > 65535) return "포트는 1~65535 여야 한다: " + std::to_string(port);
   if (!isDev() && port >= kDevRangeFirst && port <= kDevRangeLast)

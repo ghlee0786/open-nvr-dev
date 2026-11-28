@@ -94,6 +94,8 @@ class CertStore {
   // <이름>.unreadable-<UTC> 로 옮기고 옮긴 경로를 돌려준다(지우지 않는다). 새 인증서(--gen-cert · --import-cert)와 KEK 교체가
   // 그 파일에 막히지 않게 하는 복구(PRD R1.5, 결정 J).
   std::vector<std::filesystem::path> quarantineUnreadable();
+  // 대기 키(pending.pem) · 대기 인증서(staged.pem)를 지운다(없으면 그대로) — 실패한 합류가 남긴 것을 치운다. active · ca 는 둔다.
+  void discardUnactivated();
 
   // active 인증서 · 키 · 클러스터 CA(있으면 ca_pem)로 TlsConfig 를 만든다. mtls 등 정책 값은 호출자가 채운다.
   TlsConfig loadActive() const;

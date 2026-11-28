@@ -15,6 +15,9 @@
 #include "nvrcore/log.h"
 #include "nvrcore/time.h"
 #include "nvrtls/cert_store.h"
+#include "nvrtls/tls_provider.h"
+
+#include <httplib.h>
 
 namespace nvr::server::cluster {
 
@@ -41,7 +44,9 @@ std::mutex& storeMutex() {
 }  // namespace
 
 std::string encodeJoinToken(const JoinToken& t) {
-  return kPrefix + nvr::base64Encode(json{{"url", t.url}, {"ca_fp", t.ca_fp}, {"secret", t.secret}, {"exp_us", t.exp_us}}.dump());
+  return kPrefix + nvr::base64Encode(
+                       json{{"url", t.url}, {"ca_fp", t.ca_fp}, {"node_fp", t.node_fp}, {"secret", t.secret}, {"exp_us", t.exp_us}}
+                           .dump());
 }
 
 std::optional<JoinToken> decodeJoinToken(std::string_view s) {
@@ -52,7 +57,7 @@ std::optional<JoinToken> decodeJoinToken(std::string_view s) {
   if (!j.is_object() || !j.contains("url") || !j.contains("ca_fp") || !j.contains("secret") || !j.contains("exp_us") ||
       !j["url"].is_string() || !j["ca_fp"].is_string() || !j["secret"].is_string() || !j["exp_us"].is_number_integer())
     return std::nullopt;
-  return JoinToken{j["url"], j["ca_fp"], j["secret"], j["exp_us"]};
+  return JoinToken{j["url"], j["ca_fp"], j["secret"], j["exp_us"], j.value("node_fp", "")};
 }
 
 const char* joinCheckName(JoinCheck c) {
@@ -191,6 +196,99 @@ bool rememberJoinedPeer(const std::filesystem::path& config_file, const std::str
   std::error_code ec;
   std::filesystem::rename(tmp, config_file, ec);
   return !ec;
+}
+
+namespace {
+
+// 토큰 지문으로 고정한 클라이언트 — 체인 검증을 끄고(verify_peer=false, 합류 노드에는 아직 클러스터 CA 가 없다) 대신 핸드셰이크
+// 직후 서버 끝 인증서 지문을 본다. 맞으면 matched, 다르면 refused 를 세우고 끊는다. probe 면 맞아도 요청을 보내지 않고 끊는다.
+struct PinnedClient {
+  std::shared_ptr<nvr::tls::TlsProvider> provider;
+  std::unique_ptr<httplib::SSLClient> cli;
+  bool matched = false, refused = false;
+};
+
+std::unique_ptr<PinnedClient> pinnedClient(const JoinToken& t, bool probe, int timeout_ms) {
+  std::string rest = t.url.rfind("https://", 0) == 0 ? t.url.substr(8) : std::string();
+  rest = rest.substr(0, rest.find('/'));
+  const auto colon = rest.rfind(':');
+  if (rest.empty() || colon == std::string::npos || t.node_fp.size() != 64) return nullptr;
+  int port = 0;
+  try {
+    port = std::stoi(rest.substr(colon + 1));
+  } catch (const std::exception&) {
+    return nullptr;
+  }
+  if (port <= 0 || port > 65535) return nullptr;
+  auto p = std::make_unique<PinnedClient>();
+  nvr::tls::TlsConfig tc;
+  tc.verify_peer = false;  // 고정 확인(node_fp)이 대신한다 — 이 길과 카메라 지문 고정(R15)에만 쓴다
+  p->provider = nvr::tls::TlsProvider::create(tc);
+  p->cli = std::make_unique<httplib::SSLClient>(rest.substr(0, colon), port);
+  if (!p->provider->configureClient(p->cli->tls_context())) return nullptr;
+  p->cli->enable_server_hostname_verification(false);
+  PinnedClient* self = p.get();
+  const std::string want = t.node_fp;
+  p->cli->set_session_verifier([self, want, probe](httplib::tls::session_t s) {
+    const auto info = nvr::tls::TlsProvider::sessionInfo(s);
+    if (nvr::hexEncode(info.peer_cert_sha256) != want) {
+      self->refused = true;
+      return httplib::SSLVerifierResponse::CertificateRejected;
+    }
+    self->matched = true;
+    return probe ? httplib::SSLVerifierResponse::CertificateRejected  // 확인만 — 요청을 보내지 않는다
+                 : httplib::SSLVerifierResponse::CertificateAccepted;
+  });
+  p->cli->set_connection_timeout(std::chrono::milliseconds(timeout_ms));
+  p->cli->set_read_timeout(std::chrono::milliseconds(timeout_ms));
+  p->cli->set_write_timeout(std::chrono::milliseconds(timeout_ms));
+  return p;
+}
+
+}  // namespace
+
+JoinOutcome probePeer(const JoinToken& t, int timeout_ms) {
+  if (t.exp_us <= nvr::nowUs()) return {false, "token_expired", {}};
+  auto p = pinnedClient(t, true, timeout_ms);
+  if (!p) return {false, "bad_url", {}};
+  (void)p->cli->Get("/");  // 핸드셰이크만 — 검사기가 요청 전에 끊는다
+  if (p->matched) return {true, "ok", {}};
+  return {false, p->refused ? "node_fp_mismatch" : "unreachable", {}};
+}
+
+JoinOutcome joinCluster(const JoinToken& t, const std::string& node_id, const std::string& self_url, const std::string& role,
+                        nvr::tls::CertStore& certs, int timeout_ms) {
+  if (t.exp_us <= nvr::nowUs()) return {false, "token_expired", {}};
+  auto p = pinnedClient(t, false, timeout_ms);
+  if (!p) return {false, "bad_url", {}};
+  certs.generateKey();
+  // 실패하면 이번 시도의 대기 키 · 대기 인증서를 남기지 않는다(리뷰 bcfc MINOR)
+  auto fail = [&certs](std::string reason) {
+    certs.discardUnactivated();
+    return JoinOutcome{false, std::move(reason), {}};
+  };
+  const json body = {{"secret", t.secret}, {"node_id", node_id}, {"url", self_url}, {"role", role},
+                     {"csr", certs.makeCsr({node_id, {}})}};
+  auto r = p->cli->Post("/api/v1/cluster/join", body.dump(), "application/json");
+  if (!r) return fail(p->refused ? "node_fp_mismatch" : "unreachable");
+  const json j = json::parse(r->body, nullptr, false);
+  if (r->status == 403 && j.is_object())
+    return fail("join_refused:" + j["error"]["details"].value("reason", std::string("unknown")));
+  if (r->status != 200 || !j.is_object() || !j.contains("chain_pem") || !j.contains("ca_pem"))
+    return fail("join_failed_" + std::to_string(r->status));
+  const std::string ca = j["ca_pem"].get<std::string>();
+  if (!caFingerprintMatches(ca, t.ca_fp)) return fail("ca_fp_mismatch");  // 아무 인증서도 저장하지 않는다
+  try {
+    const auto staged = certs.stage(certs.importPem(j["chain_pem"].get<std::string>(), {}));
+    const std::string want = "URI:urn:nvr:node:" + node_id;
+    if (std::find(staged.san.begin(), staged.san.end(), want) == staged.san.end()) return fail("cert_node_id_mismatch");
+    certs.trustClusterCa(ca);
+    certs.activate();
+  } catch (const std::exception& e) {
+    nvr::log::json({{"level", "error"}, {"event", "cluster.join_store_failed"}, {"error", e.what()}});
+    return fail("store_failed");
+  }
+  return {true, "ok", j.value("cluster", json::object())};
 }
 
 std::string caFingerprint(std::string_view ca_pem) {

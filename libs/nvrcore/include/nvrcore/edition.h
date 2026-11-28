@@ -56,6 +56,8 @@ class Edition {
   // 기본 데이터 폴더의 로그 폴더. logDirFor 는 실제로 쓰는 데이터 폴더 기준 — Linux 설치판만 데이터 폴더 밖(/var/log)이다.
   std::filesystem::path logDir() const { return logDirFor(defaultDataDir()); }
   std::filesystem::path logDirFor(const std::filesystem::path& data_dir) const;
+  // 설치판 서버 프로그램 폴더(R22.12 표 — 설치 관리자 · 패키지의 기본 자리). 개발 판은 설치하지 않으므로 "".
+  std::filesystem::path serverProgramDir() const;
   // 업데이트 확인(R22.8). 개발 판은 늘 꺼져 있다 — 원본을 부르는 코드가 이 값을 먼저 본다.
   bool updatesEnabled() const { return !isDev(); }
 

@@ -11,6 +11,7 @@
 #include <nlohmann/json.hpp>
 
 #include "app/setup_command.h"
+#include "cluster/join_token.h"
 #include "db/database.h"
 #include "db/repos.h"
 #include "nvrstore/recindex.h"
@@ -52,7 +53,7 @@ class Setup : public ::testing::Test {
                {"MediaPort", std::to_string(nvr::test::allocatePort())},
                {"PeerPort", std::to_string(nvr::test::allocatePort())},
                {"Firewall", "1"},
-               {"TlsMode", "self"},
+               {"TlsMode", "csr"},  // self 는 키 저장소를 열어 인증서를 만든다 — 통합 시험 SetupUpgrade 가 본다(pem · pfx 는 파일이 필요)
                {"AdminUser", "opsadmin"},
                {"AdminPasswordFile", u8(pw_)},
                {"AdminMustChange", "1"},
@@ -130,10 +131,12 @@ TEST_F(Setup, WitnessKeepsOtherKeysAndHasNoAdmin) {
   values_["Peers"] = "nvr-a:7444";  // 증인 · 합류 노드는 첫 노드 주소 · auto_failback 이 필수
   values_["AutoFailback"] = "0";
   const fs::path token = tmp_.path() / "join-token.txt";  // 증인 · 합류 노드는 조인 토큰 파일이 필수
-  std::ofstream(token, std::ios::binary) << "nvrj1.e30";
+  std::ofstream(token, std::ios::binary) << "nvrj1.e30";  // 빈 토큰 — 설정은 쓰고 합류 단계(J3)에서 멈춘다
   values_["JoinTokenFile"] = u8(token);
   json r;
-  ASSERT_EQ(run(&r), 0) << r.dump(2);
+  ASSERT_EQ(run(&r), 1) << r.dump(2);
+  EXPECT_EQ(r["error"], "조인 토큰을 읽지 못했다") << r.dump(2);
+  EXPECT_FALSE(fs::exists(token));  // 토큰 파일은 읽고 지운다
   const json c = config();
   EXPECT_EQ(c["site"]["name"], "관제 1");
   EXPECT_EQ(c["log"]["dir"], "D:/logs");
@@ -259,4 +262,85 @@ TEST_F(Setup, FirstLoginPasswordChangeFollowsAdminMustChange) {
   values_.erase("AdminPasswordFile");  // 일회용 — AdminMustChange 0 이어도 바꾸게 한다
   ASSERT_EQ(run(&r), 0) << r.dump(2);
   EXPECT_EQ(config()["bootstrap"]["admin_must_change"], true);
+}
+
+// J3 — 합류 노드 · 증인의 --setup: 등록 응답(첫 노드 id · 첫 노드가 아는 피어 · 증인)을 설정 cluster.peers · cluster.witness 로 옮긴다.
+// 첫 노드는 토큰 주소로, node_id 가 있는 다른 피어는 그대로, 자기 자신은 빼고, 증인은 주소가 있을 때만.
+TEST(SetupJoin, JoinedClusterGoesIntoTheConfig) {
+  cluster::JoinToken t;
+  t.url = "https://nvr-a:7444";
+  cluster::JoinOutcome o;
+  o.ok = true;
+  o.cluster = {{"node_id", "node-a"},
+               {"peers", json::array({{{"node_id", "node-b"}, {"url", "https://nvr-b:7444"}},
+                                      {{"node_id", "node-self"}, {"url", "https://me:7444"}},
+                                      {{"node_id", ""}, {"url", "https://unknown:7444"}}})},
+               {"witness", {{"node_id", "w-1"}, {"url", "https://w:7444"}}}};
+  nlohmann::ordered_json c = {{"site", {{"name", "x"}}}, {"cluster", {{"role", "witness"}}}};
+  app::applyJoinedCluster(c, t, o, "node-self");
+  const json peers = c["cluster"]["peers"];
+  ASSERT_EQ(peers.size(), 2u) << peers.dump();
+  EXPECT_EQ(peers[0], (json{{"node_id", "node-a"}, {"url", "https://nvr-a:7444"}}));
+  EXPECT_EQ(peers[1], (json{{"node_id", "node-b"}, {"url", "https://nvr-b:7444"}}));
+  EXPECT_EQ(c["cluster"]["witness"]["node_id"], "w-1");
+  EXPECT_EQ(c["cluster"]["role"], "witness");
+  EXPECT_EQ(c["site"]["name"], "x");
+
+  o.cluster["witness"] = {{"node_id", ""}, {"url", ""}};
+  nlohmann::ordered_json m = nlohmann::ordered_json::object();
+  app::applyJoinedCluster(m, t, o, "node-self");
+  EXPECT_FALSE(m["cluster"].contains("witness"));
+}
+
+// --probe-peer 의 주소: 설치판이 준 주소(host[:port]) — 포트가 없으면 토큰의 포트, 비면 토큰 주소.
+TEST(SetupJoin, ProbeAddressDefaultsToTheTokenPort) {
+  EXPECT_EQ(app::probeUrl("nvr-a:7500", "https://first:7444"), "https://nvr-a:7500");
+  EXPECT_EQ(app::probeUrl("nvr-a", "https://first:7444"), "https://nvr-a:7444");
+  EXPECT_EQ(app::probeUrl("", "https://first:7444"), "https://first:7444");
+  EXPECT_EQ(app::probeUrl("https://nvr-a:7444", "https://first:9"), "https://nvr-a:7444");
+}
+
+// 첫 노드 · 합류 노드 결과에 「합류가 끝나면 첫 노드를 한 번 다시 시작」 안내가 늘 붙는다(첫 노드의 피어 목록은 합류 때에야
+// node_id 가 생겨 설정에 들어가고, 하트비트 · 임대 대상은 시작할 때 읽는다).
+TEST_F(Setup, HaFirstResultCarriesTheRestartNotice) {
+  values_["InstallType"] = "ha-first";
+  values_["NodeName"] = "nvr-a";
+  values_["Priority"] = "100";  // 이중화 첫 노드는 우선순위 · auto_failback 이 필수(검사)
+  values_["AutoFailback"] = "0";
+  json r;
+  ASSERT_EQ(run(&r), 0) << r.dump(2);
+  ASSERT_TRUE(r.contains("notices")) << r.dump(2);
+  bool found = false;
+  for (const auto& n : r["notices"]) found = found || n.get<std::string>().find("다시 시작") != std::string::npos;
+  EXPECT_TRUE(found) << r.dump(2);
+}
+
+// --setup 3장: GB 할당은 쓰지 않는다(볼륨 한도는 % 만) — 결과 notices 에 알리고 max_use_pct 를 적지 않는다. pfx · pem · csr 은
+// 「설치 뒤 nvr-server --import-cert」 안내.
+TEST_F(Setup, GbAllocationAndNonSelfTlsAreReportedNotApplied) {
+  values_["Volume1"] = u8(tmp_.path() / "vol1") + ";10";
+  json r;
+  ASSERT_EQ(run(&r), 0) << r.dump(2);
+  EXPECT_FALSE(config()["volumes"][0].contains("max_use_pct"));
+  std::string all;
+  for (const auto& n : r["notices"]) all += n.get<std::string>() + "\n";
+  EXPECT_NE(all.find("GB"), std::string::npos) << all;
+  EXPECT_NE(all.find("--import-cert"), std::string::npos) << all;
+}
+
+// RetentionDays → bootstrap.retention_days, 첫 시동이 settings.recording_defaults{retention_days} 로 적용(새 카메라 기본값).
+TEST_F(Setup, RetentionDaysBecomesTheNewCameraDefault) {
+  values_["RetentionDays"] = "45";
+  json r;
+  ASSERT_EQ(run(&r), 0) << r.dump(2);
+  EXPECT_EQ(config()["bootstrap"]["retention_days"], 45);
+  nvr::test::TempDir t;
+  auto db = db::Database::open(t.path() / "nvr.db");
+  app::Config cfg;
+  cfg.data_dir = t.path();
+  cfg.bootstrap.retention_days = 45;
+  ASSERT_TRUE(app::applyFirstStartSettings(cfg, *db, nullptr));
+  const auto d = db::SettingsRepo(*db).get("recording_defaults");
+  ASSERT_TRUE(d);
+  EXPECT_EQ((*d)["retention_days"], 45);
 }

@@ -69,6 +69,7 @@ struct Config {
     // 설치 마법사 3단계(R22.13): 카메라 대역(settings.camera_subnets) · 클라이언트 · 관리 단말 허용 대역(netfilter allow) —
     // 첫 시동(users 0행)에만 적용한다.
     std::vector<std::string> camera_subnets, client_cidrs;
+    int retention_days = 0;  // 새 카메라 기본 보존 일수(settings.recording_defaults, 0 = 정하지 않음 · 기존 카메라는 그대로)
   } bootstrap;
   struct {
     std::vector<std::string> reserved_names;  // 기본 금지 이름에 더할 이름(제품 · 업체 · 카메라 모델명)

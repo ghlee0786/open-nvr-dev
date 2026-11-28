@@ -1,0 +1,19 @@
+; Open NVR 증인(witness) 조용한 설치 응답 파일 예 — 이중화 두 노드의 임대 투표만 맡는 세 번째 PC(클라이언트 PC · 상시 켜 둔 PC).
+;   OpenNVR-Server-<판>-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /LOADINF=witness-example.inf /JoinTokenFile=<파일> /LOG=<로그>
+; 조인 토큰은 첫 노드 설치 끝(또는 첫 노드 관리자 콘솔의 nvr-server cluster join-token)에 나온 한 줄이다. 파일로만 주고(설치가 읽고
+; 지운다) 응답 파일 · 명령줄에 넣지 않는다. 토큰은 1시간 · 한 번만 쓴다.
+; 증인은 카메라 · 녹화 · 사용자 데이터가 없다 — 녹화 볼륨 · 첫 관리자 · 인증서 창이 없고, 노드 간 포트(7444)만 연다.
+
+[Setup]
+InstallType=witness
+Profile=standard
+DataDir=C:\ProgramData\OpenNVR\Server
+PeerPort=7444
+Firewall=1
+NodeName=witness-1
+; 첫 노드(이중화 첫 노드)의 노드 간 주소 — 토큰 안 주소와 같으면 비워도 된다
+Peers=nvr01.example.local:7444
+KeyProvider=dpapi-machine
+NtpServers=time.windows.com
+LogLevel=info
+KeepSettings=1
