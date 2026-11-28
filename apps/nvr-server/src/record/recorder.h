@@ -43,6 +43,8 @@ struct RecorderOptions {
   std::function<void(const nlohmann::json&)> on_recording_state;
   // 프레임을 쓰기 전에 그 볼륨 경로로 부른다 — 시험이 디스크 쓰기 오류(store::IoError)를 넣는다
   std::function<void(const std::filesystem::path& volume)> before_write;
+  // 시험 전용 — drainVolume 이 열린 파일을 센 직후(mu_ 안) 부른다. 세는 동안 파일이 닫히는 경합을 시험이 만든다.
+  std::function<void()> after_drain_count;
 };
 
 // 교체한 디스크를 그 볼륨으로 받아들인 결과

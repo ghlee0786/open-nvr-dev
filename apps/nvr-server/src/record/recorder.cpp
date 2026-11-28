@@ -1043,6 +1043,7 @@ VolumeDrainResult Recorder::drainVolume(int64_t volume_id) {
   int open = 0;
   for (const auto& [id, c] : cams_)
     if (c->vol == v && c->file_open) ++open;
+  if (opts_.after_drain_count) opts_.after_drain_count();
   index_.setVolumeState(v->id, open ? "draining" : "drained", nvr::nowUs());
   v->draining = true;
   v->drained = open == 0;
