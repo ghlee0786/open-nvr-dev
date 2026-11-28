@@ -725,7 +725,8 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
 
   NodeTicketKeys tickets(*keystore, node_id);
   routes.tickets = &tickets;
-  live::DbLadderSource ladder(*db);
+  // 라이브 사다리는 세션 예산 한도에서 다른 노드가 그 카메라에 연 세션(살아 있는 피어 하트비트 3초 안)을 뺀다(R20.2)
+  live::DbLadderSource ladder(*db, [&cluster](const std::string& cam) { return cluster.peerCameraSessions(cam, 3'000'000); });
   media::MediaDeps media_deps{auth, perms, hub, *index, keyring, &tickets, &ladder};
   // REST 를 평문으로 연 개발 빌드(tls.enabled=false)도 Media 는 저장된 인증서로 TLS 로만 연다 — 인증서가 없으면 열지 않는다
   // (결정 H · PRD 140, 개발 평문은 7080 REST 만).
