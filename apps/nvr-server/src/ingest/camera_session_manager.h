@@ -49,6 +49,9 @@ struct IngestOptions {
   // 부르고(네트워크 — io 스레드를 막지 않는다) 결과를 보고 연다. false 면 그 시도를 멈추고 카메라 설정을 다시 읽는다
   // (device_mismatch 면 자격 증명 없이). 비면 대조하지 않는다.
   std::function<bool(const std::string& camera_id)> pre_connect_check;
+  // 녹화 채널이 세션 한도로 거절될 때 1초 간격 재시도를 이어 가는 길이(카메라 Session timeout 기본 60초, R7.6 예외). 지나면 보통
+  // 백오프로 돌아가고 camera.record_session_limit 이벤트를 남긴다.
+  int64_t session_limit_retry_window_ms = 60'000;
 };
 
 class CameraSessionManager : public ILiveChannelControl {
@@ -96,6 +99,9 @@ class CameraSessionManager : public ILiveChannelControl {
   // 다른 노드가 그 카메라에 연 세션 수(하트비트 합, max_age_us 안에 받은 피어만). 세션 한도 실측에 더한다(R20.2).
   // start 전에 정한다. 없으면 0(단일 구성).
   void setPeerSessions(std::function<int(const std::string& camera_id, int64_t max_age_us)> f) { peer_sessions_ = std::move(f); }
+  // 녹화 채널이 세션 한도로 거절되면 이 노드의 그 카메라 라이브 단계(stream ≥ 1)마다 부른다 — 시청자를 녹화 채널 팬아웃으로
+  // 옮긴다(LiveHub::moveSubscribers, R20.2). 그 뒤 시청자가 없는 단계는 머무름 없이 닫는다. start 전에 정한다.
+  void setLivePreempt(std::function<void(const std::string& camera_id, int stream)> f) { live_preempt_ = std::move(f); }
 
   void acquireLive(const std::string& camera_id, int stream) override;
   void releaseLive(const std::string& camera_id, int stream) override;
@@ -138,6 +144,8 @@ class CameraSessionManager : public ILiveChannelControl {
   nvr::store::EventIndex* events_;
   IngestOptions opts_;
   std::function<int(const std::string&, int64_t)> peer_sessions_;
+  std::function<void(const std::string&, int)> live_preempt_;
+  void preemptLive(const std::string& camera_id, const std::vector<int>& streams);
 
   asio::io_context io_;
   std::unique_ptr<asio::executor_work_guard<asio::io_context::executor_type>> work_;

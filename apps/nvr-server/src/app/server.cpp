@@ -692,6 +692,8 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   routes.live = &hub;
   sessions.addSink(&recorder, /*records=*/true);
   sessions.addSink(&hub);
+  // 녹화(주)가 세션 한도에 걸리면 라이브 단계의 시청자를 녹화 채널 팬아웃(stream 0)으로 옮긴다(R20.2 · H5-3)
+  sessions.setLivePreempt([&hub](const std::string& cam, int stream) { hub.moveSubscribers(cam, stream, 0); });
   sessions.addSink(&sse);
   // 이벤트 스냅샷(R6 934): 카메라 이벤트가 저장되면 카메라 JPEG(없으면 마지막 IDR)을 clip DEK 로 암호화해 첫 녹화 볼륨의
   // events/ 아래에 두고 snapshot_path 를 채운다. 보존 · 파기는 StorageManager(카메라 retention_days · 그날 녹화 DEK 파기 때
