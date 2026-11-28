@@ -695,7 +695,7 @@ TEST_F(EventSearchPageTest, EmptyResetFilterSearchesAgain) {
   ASSERT_EQ(page_->resultState()->state(), SState::Empty);
   auto* body = page_->resultState()->findChild<QLabel*>(QStringLiteral("stateBody"));
   ASSERT_NE(body, nullptr);
-  EXPECT_EQ(body->text(), QStringLiteral("최근 7일 · 매일 22:00~06:00 · 카메라 2대 기준"));
+  EXPECT_EQ(body->text(), QStringLiteral("최근 7일 · 카메라 2대 기준"));  // 처음 조건 = 시각대 꺼짐(U-046 결함 4) — 옛: "· 매일 22:00~06:00"
   auto* widen = page_->resultState()->findChild<QPushButton*>(QStringLiteral("stateAction"));
   EXPECT_EQ(widen->property("kind").toString(), QStringLiteral("primary"));
   auto* reset = find<QPushButton>("S6-08-reset");
