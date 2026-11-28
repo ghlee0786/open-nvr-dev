@@ -32,7 +32,7 @@ Import-Module (Join-Path $root "scripts/lib/NvrPortSlot.psm1")
 . (Join-Path $PSScriptRoot "e2e\overlay.ps1")
 
 # 데모 스크립트의 관리자 계정(.dev/run-demo.ps1 과 같아야 한다)
-$adminUser = "admin"
+$adminUser = "ops.admin"  # 고정 admin 은 없다 — 데모 설정 bootstrap.admin_username(80417376 뒤)
 $adminPassword = "Demo!2026nvr"
 $buildDir = "build/e2e"
 $fingerprint = $null
