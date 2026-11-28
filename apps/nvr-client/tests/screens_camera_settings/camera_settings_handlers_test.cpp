@@ -781,6 +781,26 @@ TEST_F(Handlers, S22NavAndPresetChips) {
   EXPECT_EQ(p->dirtyCount(), 0);
 }
 
+// 경로의 카메라 칸은 카메라 이름을 다 보인다 — 페이지가 먼저 보이고 카메라 목록이 뒤에 와도(U-056 창구 시험: S22 에서 「rea」 로 잘림).
+// 콤보는 기본(AdjustToContentsOnFirstShow)이면 처음 보일 때의 빈 목록으로 폭을 정하고 그 뒤로 늘지 않는다.
+TEST_F(Handlers, PathCameraComboShowsWholeName) {
+  cams_["a"] = cam("a", "real-66 정문 PTZ 카메라 01");
+  const auto fits = [](QComboBox* box) {
+    const int text = box->fontMetrics().horizontalAdvance(box->currentText());
+    return box->width() >= text && box->sizeHint().width() >= text;
+  };
+  auto s10 = settings();
+  auto* c10 = find<QComboBox>(s10.get(), QStringLiteral("S10-camera"));
+  ASSERT_EQ(c10->currentText(), QStringLiteral("real-66 정문 PTZ 카메라 01"));
+  QTest::qWait(50);  // 툴바 배치가 끝난 뒤
+  EXPECT_TRUE(fits(c10)) << c10->width();
+  auto s22 = privacy();
+  auto* c22 = find<QComboBox>(s22.get(), QStringLiteral("S22-camera"));
+  ASSERT_EQ(c22->currentText(), QStringLiteral("real-66 정문 PTZ 카메라 01"));
+  QTest::qWait(50);
+  EXPECT_TRUE(fits(c22)) << c22->width();
+}
+
 // S22-03 "UNMASK · n명"(사용자별 실효 권한의 UNMASK 비트) · S22-04 홈 복귀 "2분 뒤 · 프리셋 1" · 조작 기록 "✓ 켜짐"
 // · 영상 판 "· 프리셋 1 정문 전경" · 저장됨에서도 저장 단추는 기본 모양(눌러도 보내지 않음)
 TEST_F(Handlers, S22UnmaskHoldersHomePresetAndSavedButton) {
