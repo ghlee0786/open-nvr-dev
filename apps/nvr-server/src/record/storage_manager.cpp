@@ -126,6 +126,29 @@ int StorageManager::dropSnapshots(const std::string& camera_id, int64_t from_us,
 
 void StorageManager::enforce(int64_t now_us) {
   const bool fenced = fenced_ && fenced_();
+  // 시각으로 정하는 되돌릴 수 없는 일(① 기간 만료 · ③ 스냅샷 만료 · ④ (나))은 격리 중이거나 시계를 믿을 수 없으면 미룬다
+  const bool clock_ok = !clock_trusted_ || clock_trusted_();
+  const bool hold_expiry = fenced || !clock_ok;
+  if (clock_ok) {
+    expiry_deferred_reported_ = false;
+  } else if (!expiry_deferred_reported_) {
+    expiry_deferred_reported_ = true;
+    const nlohmann::json data = {{"reason", "clock_untrusted"}, {"now_us", now_us}};
+    nvr::log::json({{"level", "warn"}, {"event", "storage.expiry_deferred"}, {"detail", data}});
+    auditRetention(audit_, "retention.deferred", "storage", data);
+    try {
+      nvr::dto::Event ev;
+      ev.id = nvr::Uuid::generate().str();
+      ev.type = "storage.expiry_deferred";
+      ev.severity = 3;
+      ev.start_us = ev.end_us = now_us;
+      ev.source = "storage";
+      ev.data = data;
+      index_.events().insert(ev);
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "error"}, {"event", "storage.expiry_deferred_report_failed"}, {"error", e.what()}});
+    }
+  }
   auto spaceOf = [&](const fs::path& p) -> std::optional<std::pair<uint64_t, uint64_t>> {
     if (space_) return space_(p);
     std::error_code ec;
@@ -216,14 +239,14 @@ void StorageManager::enforce(int64_t now_us) {
       it = retention.emplace(f.camera_id, c ? c->recording.retention_days : nvr::dto::RecordingSettings{}.retention_days)
                .first;
     }
-    if (!fenced && attached.count(f.volume_id) && deletable(f) && it->second > 0 &&
+    if (!hold_expiry && attached.count(f.volume_id) && deletable(f) && it->second > 0 &&
         f.end_us < now_us - it->second * kDayUs && erase(f, "retention", false))
       continue;
     kept.push_back(f);
   }
 
   // ③ 이벤트 스냅샷 보존 — 녹화 파일이 없는 날(녹화 끔 · 이벤트만)의 스냅샷도 카메라 보존 기간으로 지운다.
-  for (const auto& cam : fenced ? std::vector<std::string>{} : index_.events().cameras()) {
+  for (const auto& cam : hold_expiry ? std::vector<std::string>{} : index_.events().cameras()) {
     auto it = retention.find(cam);
     if (it == retention.end()) {
       auto c = cams.get(cam);
@@ -263,7 +286,7 @@ void StorageManager::enforce(int64_t now_us) {
   }
 
   // ④ DEK 파기 (나): 그날의 보존 기간이 지났으면 행 · 파일이 남아 있어도(offline 볼륨) 파기한다. 잠긴 행이 있는 날은 하지 않는다.
-  if (!fenced) {
+  if (!hold_expiry) {
     std::set<int64_t> locked_keys;
     for (const auto& f : index_.files())
       if (f.locked) locked_keys.insert(f.key_id);

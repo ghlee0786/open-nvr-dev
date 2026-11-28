@@ -157,6 +157,10 @@ bool ClockMonitor::checkStep() {
       const int64_t expected = base_wall_us_ + (mono - base_mono_us_);
       if (std::llabs(wall - expected) > opts_.step_threshold_ms * 1000)
         fire = {{"before_us", expected}, {"after_us", wall}, {"offset_ms", (wall - expected) / 1000}};
+    if (!fire.is_null()) {
+      stepped_ = true;
+      last_step_mono_us_ = mono;
+    }
     }
     has_base_ = true;
     base_wall_us_ = wall;
@@ -170,6 +174,13 @@ bool ClockMonitor::checkStep() {
 bool ClockMonitor::synced() const {
   std::lock_guard lk(mu_);
   return synced_;
+}
+
+bool ClockMonitor::trustedForExpiry() const {
+  const int64_t mono = opts_.mono_us ? opts_.mono_us() : nvr::monotonicUs();
+  std::lock_guard lk(mu_);
+  if (!synced_) return false;
+  return !stepped_ || mono - last_step_mono_us_ >= opts_.expiry_hold_after_step_ms * 1000;
 }
 
 nlohmann::json ClockMonitor::status() const {

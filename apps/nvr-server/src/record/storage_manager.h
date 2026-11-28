@@ -49,6 +49,9 @@ class StorageManager {
   void enforce(int64_t now_us);
   // 지금 격리(fenced) 인가 — 매 enforce 에 다시 본다(비면 격리 아님)
   void setFenced(std::function<bool()> fenced) { fenced_ = std::move(fenced); }
+  // 벽시계를 믿을 수 있는가(서버는 ClockMonitor::trustedForExpiry) — 아니면 ① · ③ · ④ (나)처럼 시각으로 정하는 되돌릴 수
+  // 없는 삭제 · 파기를 미루고 storage.expiry_deferred 를 그 상태에 들어갈 때 한 번 남긴다(② 용량 보호는 그대로). 비면 믿는다.
+  void setClockTrusted(std::function<bool()> trusted) { clock_trusted_ = std::move(trusted); }
   // 볼륨의 {capacity, available} 바이트(비면 fs::space · 못 읽으면 nullopt — 시험이 바꾼다)
   using SpaceFn = std::function<std::optional<std::pair<uint64_t, uint64_t>>(const std::filesystem::path&)>;
   void setSpace(SpaceFn space) { space_ = std::move(space); }
@@ -63,6 +66,8 @@ class StorageManager {
   auth::AuditLog* audit_;
   std::string node_;
   std::function<bool()> fenced_;
+  std::function<bool()> clock_trusted_;
+  bool expiry_deferred_reported_ = false;
   SpaceFn space_;
   std::set<int64_t> reported_missing_;  // 「파일 없음」 경보를 이미 낸 파일
   std::set<int64_t> stuck_volumes_;     // 상한을 넘었는데 지울 실제 파일이 없다고 경보한 볼륨(풀리면 뺀다)

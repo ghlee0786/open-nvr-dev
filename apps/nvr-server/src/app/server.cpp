@@ -693,6 +693,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   record::StorageManager storage(*index, keyring, *db, &audit, node_uuid);
   // 격리(fenced) 노드는 용량 보호만 — 기간 만료 삭제 · DEK 파기는 미룬다(PRD R7.3 · S5 R8a)
   storage.setFenced([&cluster] { return cluster.state() == cluster::State::Fenced; });
+  storage.setClockTrusted([&clock] { return clock.trustedForExpiry(); });  // 시계 도약 · 동기화 깨짐이면 만료 · 파기를 미룬다
   live::LiveHub hub(sessions, cfg.live.gop_cache_max_ms);
   routes.recorder = &recorder;
   routes.storage = &storage;
