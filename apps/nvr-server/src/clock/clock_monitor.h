@@ -29,6 +29,7 @@ struct ClockMonitorOptions {
   int timeout_ms = 2000;  // 서버 하나의 응답 대기
   int64_t step_check_ms = 1000;
   int64_t step_threshold_ms = 1000;
+  int64_t expiry_hold_after_step_ms = 24 * 3600 * 1000;  // 도약을 본 뒤 이만큼(단조 시계)은 trustedForExpiry false
   std::function<int64_t()> wall_us;  // 시험용 가짜 시계. 없으면 nvr::nowUs
   std::function<int64_t()> mono_us;  // 없으면 nvr::monotonicUs
 };
@@ -56,6 +57,9 @@ class ClockMonitor {
   bool checkStep();
 
   bool synced() const;
+  // 되돌릴 수 없는 보존(기간 만료 삭제 · DEK 파기 — StorageManager)에 이 벽시계를 써도 되는가: synced 이고 최근
+  // expiry_hold_after_step_ms 안에 도약을 보지 않았다(리뷰 fcc9 MINOR 1).
+  bool trustedForExpiry() const;
   // /system/health 의 clock: {synced, offset_ms, source, checked_us}
   nlohmann::json status() const;
 
@@ -69,6 +73,8 @@ class ClockMonitor {
   int64_t last_reply_mono_us_;  // 마지막 응답(처음에는 만든 시각) — 단조 시계
   bool has_base_ = false;
   int64_t base_wall_us_ = 0, base_mono_us_ = 0;  // 마지막으로 본 벽시계 · 단조 시계
+  bool stepped_ = false;
+  int64_t last_step_mono_us_ = 0;  // 마지막 도약을 본 단조 시각
   std::condition_variable cv_;
   bool stop_ = false;
   std::thread th_;
