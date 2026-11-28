@@ -24,6 +24,7 @@
 #include "api/rule_engine.h"
 #include "api/sse_events.h"
 #include "api/sse_hub.h"
+#include "api/volume_space.h"
 #include "app/crypto_recovery.h"
 #include "app/crypto_reinit_command.h"
 #include "app/diagnostics.h"
@@ -579,6 +580,9 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   routes.keys = keystore.get();
   routes.keyring = &keyring;
   routes.recindex = index.get();
+  // 볼륨 남은 공간은 작업 스레드가 5초마다 잰다 — SSE storage · health 는 캐시만(끊긴 볼륨이 주 루프 · 요청을 막지 않게)
+  api::VolumeSpace volume_space(std::chrono::seconds(5));
+  routes.volume_space = &volume_space;
   routes.integrity_monitor = &integrity_monitor;
   routes.events = &events;
   // 이벤트 스냅샷(R6 — 클립 DEK 로 암호화해 둔 것)을 복호화해 GET /events/{id}/snapshot 에 준다. 쓰는 쪽(받기)은 다음 장.
@@ -1182,7 +1186,11 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   span_ticker = &span_thread;
 
   auto next_storage = std::chrono::steady_clock::now(), next_storage_sse = next_storage;
-  api::StorageNotifier storage_sse;
+  api::StorageNotifier storage_sse([&volume_space](const std::filesystem::path& vol) -> std::optional<int> {
+    const auto e = volume_space.get(vol);
+    if (!e || !e->space || e->space->total == 0) return std::nullopt;
+    return static_cast<int>(e->space->free * 100 / e->space->total);
+  });
   auto next_handover = std::chrono::steady_clock::now();
   while (!stop) {
     bool cameras = false, all_cameras = false, role = false;
@@ -1234,7 +1242,11 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
       try {
         api::SseScope scope;
         scope.perms_any = {"storage.manage", "system.config"};
-        for (const auto& j : storage_sse.poll(index->volumes())) sse.publish("storage", j, scope);
+        const auto rows = index->volumes();
+        std::vector<std::filesystem::path> paths;
+        for (const auto& r : rows) paths.push_back(record::fromUtf8(r.path));
+        volume_space.setVolumes(std::move(paths));
+        for (const auto& j : storage_sse.poll(rows)) sse.publish("storage", j, scope);
       } catch (const std::exception& e) {
         nvr::log::json({{"level", "error"}, {"event", "sse.storage_failed"}, {"error", e.what()}});
       }
