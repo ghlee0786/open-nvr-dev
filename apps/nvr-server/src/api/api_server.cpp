@@ -196,6 +196,14 @@ ApiServer::ApiServer(auth::AuthService& auth, std::shared_ptr<nvr::tls::TlsProvi
   svr_->set_read_timeout(limits_.read_timeout_s, 0);
 
   svr_->set_pre_routing_handler([this](const Request& req, Response& res) {
+    // 피어 문(Q51): 인증서 없는 연결은 등록 경로 말고는 아무 데도 못 간다 — 라우트별 검사를 빠뜨려도 열리지 않게 한 곳에서.
+    if (peer_cert_required_ && req.ssl &&
+        !SSL_get0_peer_certificate(static_cast<const SSL*>(static_cast<const void*>(req.ssl))) &&
+        !certless_routes_.count(req.method + " " + req.path)) {
+      sendError(res, 403, "forbidden", "노드 인증서가 필요하다(인증서 없는 연결은 등록 경로만)");
+      res.set_header("Connection", "close");
+      return HandlerResponse::Handled;
+    }
     // 상한을 넘은 요청은 남은 바이트를 읽지 않으므로 연결을 닫는다(다음 요청으로 잘못 읽지 않게).
     size_t header_bytes = 0;
     for (const auto& [k, v] : req.headers) header_bytes += k.size() + v.size() + 4;  // ": " · CRLF
@@ -367,6 +375,11 @@ void ApiServer::setIntegrityGuard(std::function<bool()> writes_allowed) {
 }
 
 void ApiServer::setAudit(auth::AuditLog* audit) { audit_ = audit; }
+
+void ApiServer::requirePeerCert(std::set<std::string> except) {
+  peer_cert_required_ = true;
+  certless_routes_ = std::move(except);
+}
 
 void ApiServer::setAcceptFilter(std::function<bool(const std::string& ip)> admit) {
   std::lock_guard lk(accept_filter_.mu);

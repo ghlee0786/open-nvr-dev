@@ -254,6 +254,8 @@ class ClusterService {
   std::mutex state_mu_;    // 상태 전이(setState)
   mutable std::mutex vote_mu_;  // vote_
   Vote vote_;
+  mutable std::mutex allowed_mu_;          // allowed_extra_
+  std::vector<std::string> allowed_extra_;  // allowPeer 로 늘린 노드(cfg_.peers 밖)
   mutable std::mutex mu_;  // 아래 상태
   std::vector<Peer> peers_;
   std::string active_url_;      // 마지막으로 본 active 피어

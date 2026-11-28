@@ -455,6 +455,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     };
     peer_tls = {nvr::tls::TlsProvider::create(tc), tc.ca_pem};
     peer_api = std::make_unique<api::ApiServer>(auth, peer_tls.provider);
+    peer_api->requirePeerCert({"POST /api/v1/cluster/join"});  // 피어 문 한 곳(Q51) — 등록 경로 말고는 노드 인증서 필수
   }
   if (cfg.cluster.role == "witness") {
     std::function<void(const api::ApiServer&)> print;

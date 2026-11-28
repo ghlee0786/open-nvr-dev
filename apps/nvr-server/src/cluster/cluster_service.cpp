@@ -146,7 +146,17 @@ bool ClusterService::holdsLease() const {
 std::vector<std::string> ClusterService::peerIds() const {
   std::vector<std::string> ids;
   for (const auto& p : cfg_.peers) ids.push_back(p.node_id);
+  std::lock_guard lk(allowed_mu_);
+  for (const auto& id : allowed_extra_)
+    if (std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
   return ids;
+}
+
+void ClusterService::allowPeer(const std::string& node_id) {
+  if (cfg_.tls.provider) cfg_.tls.provider->allowNodeId(node_id);
+  std::lock_guard lk(allowed_mu_);
+  if (std::find(allowed_extra_.begin(), allowed_extra_.end(), node_id) == allowed_extra_.end())
+    allowed_extra_.push_back(node_id);
 }
 
 int ClusterService::peerCameraSessions(const std::string& camera_id, int64_t max_age_us) const {
@@ -247,10 +257,10 @@ json ClusterService::heartbeatJson() {
 
 void ClusterService::registerRoutes(api::ApiServer* peer_api) {
   // 노드 간 경로 — 7444 에만 둔다. 핸드셰이크가 클러스터 CA · 피어 목록을 이미 봤지만 처리 앞에서 한 번 더 본다.
-  const auto ids = peerIds();
-  auto peer = [ids](std::function<void(const Request&, Response&, const std::string&)> h) {
-    return [ids, h = std::move(h)](const Request& req, Response& res) {
-      if (auto from = requirePeer(req, res, ids)) h(req, res, *from);
+  // 받을 노드는 요청마다 본다 — 합류(allowPeer)로 늘린 노드도 다시 시작 없이 받는다.
+  auto peer = [this](std::function<void(const Request&, Response&, const std::string&)> h) {
+    return [this, h = std::move(h)](const Request& req, Response& res) {
+      if (auto from = requirePeer(req, res, peerIds())) h(req, res, *from);
     };
   };
   peer_api->publicRoute("GET", "/api/v1/cluster/heartbeat", peer([this](const Request&, Response& res, const std::string&) {
