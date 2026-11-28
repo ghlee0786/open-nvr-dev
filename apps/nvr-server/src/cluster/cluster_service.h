@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -223,7 +224,9 @@ class ClusterService {
   bool setState(State to, int64_t epoch, const std::string& reason, std::optional<State> expect = std::nullopt);
   void saveVote(const Vote& v);
   void audit(const std::string& action, const std::string& result, const std::string& reason, nlohmann::json detail, const std::string& username = {});
-  bool switchover(std::string* error);
+  bool switchover(std::string* error, const std::string& why = {});
+  // auto_failback(R7.2): Active 가 priority 높은 Standby 를 연속으로 보면 전환을 따로 돌린다(작업 스레드는 임대를 계속 갱신)
+  void maybeAutoFailback();
 
   db::Database& db_;
   api::ApiServer& api_;
@@ -283,6 +286,8 @@ class ClusterService {
   bool stopping_ = false;
   bool wake_ = false;  // 다음 바퀴를 곧바로 돈다(이전을 받아 승격한 직후 갱신)
   std::thread thread_;
+  std::future<void> failback_;   // auto_failback 전환(작업 스레드 밖)
+  int failback_rounds_ = 0;      // priority 높은 Standby 를 연속으로 본 바퀴(작업 스레드만)
   std::thread prune_thread_;
 };
 
