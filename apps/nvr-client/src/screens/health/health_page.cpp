@@ -1411,6 +1411,16 @@ void HealthPage::resetServerSelftest() {
   server_selftest_->setToolTip({});
   ui::kit::setButtonBusy(server_selftest_run_, false);
   server_selftest_run_->setEnabled(true);
+  if (!allowed || !deps_.rest) return;
+  // spare 11 · R21.7: 마지막 결과(시동 · 매일 · 지금 실행 중 가장 나중) — GET 은 돌리지 않으므로 감사 없음.
+  // 읽지 못하면(옛 서버 · 권한) 안내 그대로 둔다
+  QPointer<HealthPage> self(this);
+  const quint64 gen = selftest_gen_;
+  deps_.rest->get(kSelftest, [self, gen](net::ApiResult r) {
+    if (!self || gen != self->selftest_gen_ || !r.ok || !r.body.is_object()) return;
+    const json last = r.body.value("last", json());
+    if (last.is_object()) self->showServerSelftest(last);
+  });
 }
 
 void HealthPage::runServerSelftest() {
@@ -1418,7 +1428,7 @@ void HealthPage::runServerSelftest() {
   server_selftest_run_->setEnabled(false);
   ui::kit::setButtonBusy(server_selftest_run_, true);
   QPointer<HealthPage> self(this);
-  const quint64 gen = selftest_gen_;
+  const quint64 gen = ++selftest_gen_;  // 아직 오지 않은 지난 결과(GET)가 이 실행 결과를 덮지 않게
   deps_.rest->post(kSelftest, json::object(), [self, gen](net::ApiResult r) {
     if (!self || gen != self->selftest_gen_) return;
     ui::kit::setButtonBusy(self->server_selftest_run_, false);
@@ -1436,11 +1446,18 @@ void HealthPage::runServerSelftest() {
               Tone::Muted);
       return;
     }
+    self->showServerSelftest(r.body);
+  });
+}
+
+void HealthPage::showServerSelftest(const json& report) {
+  StatusText* st = server_selftest_;
+  {
     // 항목마다 통과 · 실패와 사유(서버 SelfTestRegistry 의 {name, ok, detail})
     int total = 0, failed = 0;
     QStringList lines;
-    if (r.body.is_object() && r.body.contains("items") && r.body["items"].is_array())
-      for (const json& i : r.body["items"]) {
+    if (report.is_object() && report.contains("items") && report["items"].is_array())
+      for (const json& i : report["items"]) {
         if (!i.is_object()) continue;
         ++total;
         const bool ok = i.value("ok", false);
@@ -1449,19 +1466,21 @@ void HealthPage::runServerSelftest() {
         lines << QStringLiteral("%1 %2%3").arg(ok ? QStringLiteral("✓") : QStringLiteral("✕"), qs(i.value("name", std::string())),
                                               detail.isEmpty() ? QString() : QStringLiteral(" — ") + detail);
       }
-    const bool all = r.body.is_object() && r.body.value("ok", false) && failed == 0;
-    const qint64 ts = r.body.is_object() ? r.body.value("ts_us", qint64{0}) : 0;
+    const bool all = report.is_object() && report.value("ok", false) && failed == 0;
+    const qint64 ts = report.is_object() ? report.value("ts_us", qint64{0}) : 0;
+    const std::string trigger = report.is_object() ? report.value("trigger", std::string()) : std::string();
+    const QString when = trigger == "startup" ? QStringLiteral(" · 시동 검사") : trigger == "daily" ? QStringLiteral(" · 매일 검사") : QString();
     st->set(all ? Mark::Ok : Mark::Bad,
-            QStringLiteral("%1 %2/%3 · %4")
+            QStringLiteral("%1 %2/%3 · %4%5")
                 .arg(all ? QStringLiteral("통과") : QStringLiteral("실패"))
                 .arg(all ? total : failed)
                 .arg(total)
-                .arg(ui::kit::formatTime(ts, ui::kit::TimeFormat::Time, self->deps_.zone)),
+                .arg(ui::kit::formatTime(ts, ui::kit::TimeFormat::Time, deps_.zone), when),
             all ? Tone::Ok : Tone::Bad);
     // 사유는 서버 글 — 서식으로 해석하지 않게 이스케이프한다
     st->setToolTip(QStringLiteral("<qt>") + lines.join(QLatin1Char('\n')).toHtmlEscaped().replace(QLatin1Char('\n'), QStringLiteral("<br>")) +
                    QStringLiteral("</qt>"));
-  });
+  }
 }
 
 QDialog* HealthPage::askDiagnostics() {
