@@ -523,6 +523,8 @@ function Invoke-Scenario($file) {
     Stop-E2EOverlay $overlay
     if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue; $proc.WaitForExit(10000) | Out-Null }
     Remove-Item Env:NVR_CLIENT_DATA_DIR -ErrorAction SilentlyContinue
+    # OS 클립보드 비우기 — 시나리오가 중간에 실패해도 복사한 임시 비밀번호 등이 남지 않게(t183 dea8 MINOR)
+    try { Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.Clipboard]::Clear() } catch {}
     if ($desktop) { Exit-NvrDesktopLock $desktop }
   }
   $result."시간(초)" = [math]::Round(((Get-Date) - $started).TotalSeconds, 1)
