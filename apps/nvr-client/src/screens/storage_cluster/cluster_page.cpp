@@ -528,6 +528,7 @@ void ClusterPage::poll() {
 // ---------------------------------------------------------------- 채우기
 
 void ClusterPage::fill() {
+  refreshResume();  // 남은 시간을 상태를 읽을 때마다 다시
   nodes_ = nodesFromStatus(status_);
   // 보낸 수동 전환은 이 노드가 더는 active 가 아니면 끝난 것이다
   if (requested_ && jstr(status_, "role") != QLatin1String("active")) requested_ = false;
@@ -1128,8 +1129,8 @@ QDialog* ClusterPage::askMaintenance() {
   return dlg;
 }
 
-// S14-08 재개 자격 — 실제로 재개 비밀을 가졌는지 · 재개가 거절됐는지(U-046 카드 2b). 남은 시간은 서버가 세션 절대 만료
-// (session.absolute_until_us)를 주기 전까지 '—'.
+// S14-08 재개 자격 — 실제로 재개 비밀을 가졌는지 · 재개가 거절됐는지(U-046 카드 2b), 남은 시간은 로그인 · 재개 응답의 세션 절대 만료
+// (session.absolute_until_us — 0 이면 옛 서버라 '—').
 void ClusterPage::refreshResume() {
   if (!deps_.session || !conn_resume_) return;
   QString text, tone;
@@ -1139,8 +1140,14 @@ void ClusterPage::refreshResume() {
     text = QStringLiteral("↻ 다시 잇는 중"), tone = QStringLiteral("warn");
   } else if (!deps_.session->hasResumeSecret()) {
     text = QStringLiteral("✕ 없음 · 전환 때 재인증"), tone = QStringLiteral("warn");
+  } else if (const qint64 until = deps_.session->absoluteUntilUs(); until <= 0) {
+    text = QStringLiteral("✓ 유효 · 남은 —"), tone = QStringLiteral("ok");  // 옛 서버 — 만료 시각을 알리지 않음
+  } else if (const qint64 left_min = (until - nowUs()) / 60'000'000; until <= nowUs()) {
+    text = QStringLiteral("✕ 만료 · 전환 때 재인증"), tone = QStringLiteral("bad");
   } else {
-    text = QStringLiteral("✓ 유효 · 남은 —"), tone = QStringLiteral("ok");
+    text = left_min >= 60 ? QStringLiteral("✓ 유효 · 남은 %1시간 %2분").arg(left_min / 60).arg(left_min % 60)
+                          : QStringLiteral("✓ 유효 · 남은 %1분").arg(left_min);
+    tone = QStringLiteral("ok");
   }
   conn_resume_->setText(text);
   setLabelTone(conn_resume_, tone);
