@@ -750,6 +750,15 @@ TEST_F(LiveTest, PtzShowsLimitsAndLocksOnConflict) {
     return Response::json(409, {{"error", {{"code", "conflict"}, {"message", "다른 사용자가 PTZ 를 제어 중이다"},
                                            {"details", {{"controller", {{"user", "kim"}, {"priority", 9}}}}}}}});
   });
+  // 서버가 주는 정규형(normalizePtzLimits — 늘 pan · tilt · presets 를 채움): 기본 범위 · presets null = 좁히지 않음(t183 MAJOR)
+  server.route("GET", "/api/v1/cameras/cam5/ptz", [](const auto&) {
+    return Response::json(200, {{"presets", {{{"token", "1"}, {"name", "정문 전경"}}}},
+                                {"limits", {{"pan", {-180, 180}}, {"tilt", {-90, 90}}, {"home_return_s", 0}, {"presets", nullptr}}}});
+  });
+  server.route("GET", "/api/v1/cameras/cam6/ptz", [](const auto&) {
+    return Response::json(200, {{"presets", {{{"token", "1"}, {"name", "정문 전경"}}}},
+                                {"limits", {{"pan", {-180, 180}}, {"tilt", {-90, 90}}, {"home_return_s", 0}, {"presets", {"1"}}}}});
+  });
   PtzPanel ptz(&rest);
   QSignalSpy notices(&ptz, &PtzPanel::notice);
   auto* limits = ptz.findChild<QLabel*>(QStringLiteral("S1-15-limits"));
@@ -768,6 +777,16 @@ TEST_F(LiveTest, PtzShowsLimitsAndLocksOnConflict) {
   ASSERT_TRUE(test::waitFor([&] { return ptz.state()->state() == SState::Ready && presets->count() == 1; }));
   EXPECT_EQ(limits->text(), QStringLiteral("제한: 허용 프리셋 1개 · 홈 = 정문 전경"));
   EXPECT_TRUE(home->isEnabled());
+
+  // 정규형 기본 범위 · presets null — 제한 없음과 같다
+  ptz.setCamera(QStringLiteral("cam5"), QStringLiteral("PTZ 5"));
+  ASSERT_TRUE(test::waitFor([&] { return ptz.state()->state() == SState::Ready && limits->isHidden(); }));
+  EXPECT_TRUE(home->isEnabled());
+  // 기본 범위 + 허용 프리셋 좁힘 — 범위 글은 없고 프리셋 · 홈 막힘
+  ptz.setCamera(QStringLiteral("cam6"), QStringLiteral("PTZ 6"));
+  ASSERT_TRUE(test::waitFor([&] { return ptz.state()->state() == SState::Ready && !limits->isHidden(); }));
+  EXPECT_EQ(limits->text(), QStringLiteral("제한: 허용 프리셋 1개 · 홈 막힘"));
+  EXPECT_FALSE(home->isEnabled());
 
   ptz.setCamera(QStringLiteral("cam4"), QStringLiteral("PTZ 4"));
   ASSERT_TRUE(test::waitFor([&] { return ptz.state()->state() == SState::Ready && limits->isHidden(); }));
