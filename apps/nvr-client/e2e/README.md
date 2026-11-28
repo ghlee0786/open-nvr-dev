@@ -63,6 +63,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -NoBuild -Fo
 | `steps[].cmd` 와 그 필드 | 드라이버로 그대로 보낸다(아래 명령 표). |
 | `steps[].expect` | 응답의 필드와 글자로 비교한다(`true` 와 `"true"` 는 같다). 예: `{ "tileState": "T1", "enabled": true }` |
 | `steps[].expect_prefix` | `expect` 와 같되 응답 필드가 그 글로 **시작**하면 맞다(예: `{ "text": "자동 저장됨" }` — 「자동 저장됨 14:03」). |
+| `steps[].expect_match` | `expect` 와 같되 응답 필드(글)가 그 .NET 정규식에 **맞으면** 맞다(대소문자 구분 · 앵커는 직접, 예: `{ "cellText": "^\d+ ms$" }` — 「57 ms」). |
 | `steps[].pause` | 그 단계 앞에서 기다릴 ms. `cmd` 없이 `pause` 만 있어도 된다. |
 | `steps[].note` | 진행 표시에 붙는 설명(드라이버로 보내지 않는다). |
 | `steps[].overlay` | 그 단계부터 화면 위쪽 가운데에 띄울 안내 글(`scripts/e2e/overlay.ps1` — 늘 위 · 클릭 통과 · 포커스를 빼앗지 않음, 드라이버로 보내지 않는다). 시나리오가 끝나면 닫는다. `grab` 은 위젯을 그리므로 안내 창은 찍히지 않는다. |
@@ -94,7 +95,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -NoBuild -Fo
 | `drag` | `from`, `to` | `from` 가운데에서 눌러 `to` 가운데에서 놓는다 — 위젯에 직접 보내는 Qt 이벤트. QDrag 를 쓰는 원천(카메라가 있는 타일 · 카메라 트리 등)은 원천이 만들 MIME 을 놓을 곳에 직접 놓는다(QDragEnter/Move/Drop, 응답 `drop: true`). 응답 `native` 는 늘 `false`. |
 | `wait` | `objectName`, `property`?, `value`?, `timeout_ms`? | 조건이 맞을 때까지 기다린다(50ms 마다, 기본 5000ms). `property` 가 없으면 보일 때까지, `value` 가 없으면 `true`. `property` 는 `visible` · `enabled` · `text` 또는 Qt 속성 이름(`tileState` …). `"property": "visible", "value": false` 는 사라질 때(지워진 것 포함)도 맞다. 속성이 목록(`tileStates`)이고 `value` 가 글 하나면 「그 목록에 들어 있음」(목록을 기대하면 통째로 같음). 속성이 글 하나(대표 `tileState`)이고 `value` 가 목록이면 「그 중 하나와 같음」(예: `["T1", "T3", "T3s"]` = 영상이 나오는 대표 상태). 응답에 `elapsed_ms`. |
 | `grab` | `objectName` 또는 `"window": true`, `path`, `all_windows`? | 위젯(또는 주 창 내용)을 PNG 로. `"window": true, "all_windows": true` 면 보이는 최상위 창(소유 대화 상자 · 팝업 — 주 창 grab 에는 빠진다)을 화면 자리대로 겹쳐 한 그림에(원점 = 모든 창을 감싼 사각형 왼쪽 위, 모달 · 팝업이 맨 위) — 응답 `windows`[{objectName, title, rect(그림 안 논리 좌표)}]. 응답 `path` · `width` · `height` · `dpr`. 화면 배율은 PNG 해상도(96 dpi × 배율)로도 남아 비교 스크립트가 읽는다. |
-| `state` | `objectName`, `cell`? | `class` · `objectName` · `visible` · `enabled` · `geometry`([x, y, w, h], 창 기준) · `text` · `checked`(체크 가능한 단추) · 동적 속성 전부(`tileState` …). · `"cell": [행, 열]` 이면 항목 보기(표 · 목록)의 그 칸 DisplayRole 글을 `cellText` 로(없는 칸 · 항목 보기가 아니면 실패). |
+| `state` | `objectName`, `cell`? | `class` · `objectName` · `visible` · `enabled` · `geometry`([x, y, w, h], 창 기준) · `text` · `checked`(체크 가능한 단추) · 동적 속성 전부(`tileState` …). · `"cell": [행, 열]` 이면 항목 보기(표 · 목록)의 그 칸 DisplayRole 글을 `cellText` 로(맨 위 행만 — 트리의 자식 행은 못 고른다 · 없는 칸 · 항목 보기가 아니면 실패). |
 | `invoke` | `intent`, `args`? | `ScreenHost::invoke(intent, args)` — 화면끼리 여는 의도(`playback.open` …). 응답 `known`(등록된 의도인가). 시각은 UTC μs 수, 카메라는 서버 camera id. |
 
 클릭 · 키 · 끌기 · invoke 는 입력을 넣기 직전에 답한다(그 입력이 모달 창 · 메뉴를 열어도 다음 명령을 받을 수 있게). 결과를 확인하려면 다음 단계에서 `wait` 를 쓴다.

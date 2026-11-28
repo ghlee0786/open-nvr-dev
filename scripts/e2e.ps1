@@ -248,7 +248,16 @@ function Test-Expect($expect, $reply) {
   return $null
 }
 
-$runnerKeys = @("note", "pause", "expect", "expect_prefix", "overlay", "cluster", "node", "budget_from", "budget_ms", "sim", "skip")
+# expect_match 의 각 필드가 응답 글과 정규식으로 맞는가(.NET 정규식 · 대소문자 구분 — 예 「57 ms」 는 '^\d+ ms$')
+function Test-ExpectMatch($expect, $reply) {
+  foreach ($p in $expect.PSObject.Properties) {
+    $have = "$($reply.($p.Name))"
+    if (-not [regex]::IsMatch($have, "$($p.Value)")) { return "$($p.Name): 정규식 '$($p.Value)' 에 맞아야 함 · 실제 '$have'" }
+  }
+  return $null
+}
+
+$runnerKeys = @("note", "pause", "expect", "expect_prefix", "expect_match", "overlay", "cluster", "node", "budget_from", "budget_ms", "sim", "skip")
 
 # ---------------------------------------------------------------- 두 노드 + 증인(시나리오 requires.nodes ≥ 2 — .dev/run-demo.ps1 -Cluster)
 # 단계 "cluster": kill-active · kill(node a|b) · start(node a|b) · wait-active(node, timeout_ms) · switchover(지금 Active 에서
@@ -487,6 +496,10 @@ function Invoke-Scenario($file) {
           $have = "$($reply.($p.Name))"
           if (-not $have.StartsWith("$($p.Value)", [StringComparison]::Ordinal)) { throw "$label → $($p.Name): '$($p.Value)' 로 시작해야 함 · 실제 '$have'" }
         }
+      }
+      if ($step.expect_match) {
+        $miss = Test-ExpectMatch $step.expect_match $reply
+        if ($miss) { throw "$label → $miss" }
       }
       if ($step.budget_from) {
         # 그 단계가 끝난 시각 − 표시 시각(예: kill-active → 첫 프레임 ≤ 10.5초, R7.6)
