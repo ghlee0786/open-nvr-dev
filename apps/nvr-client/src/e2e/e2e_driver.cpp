@@ -1,5 +1,6 @@
 #include "e2e/e2e_driver.h"
 
+#include <algorithm>
 #include <memory>
 
 #include <QAbstractButton>
@@ -18,6 +19,7 @@
 #include <QKeySequence>
 #include <QMainWindow>
 #include <QMimeData>
+#include <QPainter>
 #include <QPixmap>
 #include <QPointer>
 #include <QRadioButton>
@@ -341,7 +343,38 @@ QJsonObject E2eDriver::doGrab(const Command& c, QString* error) {
     *error = c.objectName.isEmpty() ? QStringLiteral("grab: 창이 없다") : notFound(c.objectName);
     return {};
   }
-  const QPixmap pm = w->grab();
+  QPixmap pm = w->grab();
+  QJsonArray windows;
+  if (c.objectName.isEmpty() && c.args.value(QLatin1StringView("all_windows")).toBool()) {
+    // 증빙: 주 창 grab 에는 소유 대화 상자 · 팝업(별도 최상위 창)이 빠진다 — 보이는 최상위 창을 화면 자리대로
+    // 겹쳐 그린다. 그림 원점 = 모든 창을 감싼 사각형의 왼쪽 위(주 창 밖으로 나간 창도 잘리지 않게). 주 창 먼저,
+    // 그다음 다른 창, 지금 모달 · 팝업은 맨 위.
+    QList<QWidget*> tops{w};
+    for (QWidget* t : QApplication::topLevelWidgets())
+      if (t != w && t->isVisible() && !t->isMinimized()) tops << t;
+    std::stable_sort(tops.begin() + 1, tops.end(), [](QWidget* a, QWidget* b) {
+      auto rank = [](QWidget* x) {
+        return x == QApplication::activePopupWidget() ? 2 : x == QApplication::activeModalWidget() ? 1 : 0;
+      };
+      return rank(a) < rank(b);
+    });
+    QRect bounds;
+    for (QWidget* t : tops) bounds |= t->geometry();
+    const double dpr = pm.devicePixelRatio();
+    QPixmap canvas(bounds.size() * dpr);
+    canvas.setDevicePixelRatio(dpr);
+    canvas.fill(QColor(40, 40, 40));
+    QPainter p(&canvas);
+    for (QWidget* t : tops) {
+      const QRect r(t->geometry().topLeft() - bounds.topLeft(), t->geometry().size());
+      p.drawPixmap(r.topLeft(), t == w ? pm : t->grab());
+      windows.append(QJsonObject{{QStringLiteral("objectName"), t->objectName()},
+                                 {QStringLiteral("title"), t->windowTitle()},
+                                 {QStringLiteral("rect"), QJsonArray{r.x(), r.y(), r.width(), r.height()}}});
+    }
+    p.end();
+    pm = canvas;
+  }
   QImage img = pm.toImage();
   // 배율을 PNG 해상도(pHYs)로 남긴다 — 96 dpi = 1배. 비교 스크립트가 캔버스를 같은 논리 크기로 그린다.
   const double dpr = pm.devicePixelRatio();
@@ -354,10 +387,12 @@ QJsonObject E2eDriver::doGrab(const Command& c, QString* error) {
     *error = QStringLiteral("grab: 저장하지 못했다: %1").arg(path);
     return {};
   }
-  return {{QStringLiteral("path"), path},
-          {QStringLiteral("width"), img.width()},
-          {QStringLiteral("height"), img.height()},
-          {QStringLiteral("dpr"), dpr}};
+  QJsonObject out{{QStringLiteral("path"), path},
+                  {QStringLiteral("width"), img.width()},
+                  {QStringLiteral("height"), img.height()},
+                  {QStringLiteral("dpr"), dpr}};
+  if (!windows.isEmpty()) out.insert(QStringLiteral("windows"), windows);
+  return out;
 }
 
 void E2eDriver::doWait(const Command& c, Reply reply) {

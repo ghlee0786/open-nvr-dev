@@ -17,7 +17,7 @@
 #     needs_focus 시나리오는 돌리지 않고 「건너뜀」(헤디드 -FocusOnly 로 따로 돌린다)
 #   -FocusOnly: needs_focus 시나리오만(헤디드)
 #   -EvidenceDir: 시나리오마다 <폴더>/<시나리오>/ 에 증빙 — scenario.json(치환 전) · result.json(결과 · 종료 코드 · 시각) ·
-#     step-NN.png(단계마다 창 grab) · 시나리오의 grab · failure.png · client 로그. 캡처는 scripts/e2e/redact.ps1 로 계정 · IP · MAC 을
+#     step-NN.png(단계마다 창 grab — 보이는 최상위 · 소유 창까지 all_windows) · 시나리오의 grab · failure.png · client 로그. 캡처는 scripts/e2e/redact.ps1 로 계정 · IP · MAC 을
 #     가린 사본만, 로그는 같은 것을 글자로 바꾼 사본만 넣는다. 폴더에 junit.xml · summary.json · server-logs/ 도.
 param(
   [string]$Scenario = "apps/nvr-client/e2e/scenarios/*.json",
@@ -476,7 +476,7 @@ function Invoke-Scenario($file) {
       }
       if ($evRoot) {
         # 단계마다 창 grab(증빙) — 실패해도 시나리오 판정에는 넣지 않는다
-        try { Send-Command $conn (@{ id = 0; cmd = "grab"; window = $true; path = (Join-Path $out ("step-{0:D2}.png" -f $stepNo)) } | ConvertTo-Json -Compress) 15000 | Out-Null } catch {}
+        try { Send-Command $conn (@{ id = 0; cmd = "grab"; window = $true; all_windows = $true; path = (Join-Path $out ("step-{0:D2}.png" -f $stepNo)) } | ConvertTo-Json -Compress) 15000 | Out-Null } catch {}
       }
     }
     $result.단계 = "$stepNo/$(@($sc.steps).Count)"
@@ -494,7 +494,7 @@ function Invoke-Scenario($file) {
     $result.단계 = "$([math]::Max(0, $stepNo - 1))/$(@($sc.steps).Count)"
     # 실패한 순간의 화면을 남긴다(드라이버가 살아 있으면)
     if ($conn) {
-      try { Send-Command $conn (@{ id = 0; cmd = "grab"; window = $true; path = (Join-Path $out "failure.png") } | ConvertTo-Json -Compress) 15000 | Out-Null } catch {}
+      try { Send-Command $conn (@{ id = 0; cmd = "grab"; window = $true; all_windows = $true; path = (Join-Path $out "failure.png") } | ConvertTo-Json -Compress) 15000 | Out-Null } catch {}
     }
   } finally {
     if ($conn) { $conn.Tcp.Close() }

@@ -24,7 +24,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -NoBuild -Fo
 ```
 
 - `-Headless`: 클라이언트를 `QT_QPA_PLATFORM=offscreen` 으로 띄운다 — 창 · 안내 창이 화면에 뜨지 않아 사용자 화면을 쓰지 않고, 슬롯마다 여러 실행을 함께 돌려도 된다. `needs_focus` 시나리오는 「건너뜀」(헤디드 `-FocusOnly` 로 따로).
-- `-EvidenceDir <폴더>`(저장소 기준 또는 절대 경로): 시나리오마다 `<폴더>/<시나리오>/` 에 `scenario.json`(치환 전 — 비밀번호 없음) · `result.json`(결과 · `exit_code` 0 통과/1 실패/3 건너뜀 · 시작 · 끝 시각) · `step-NN.png`(단계마다 창 grab) · 시나리오의 grab · `failure.png` · 클라이언트 로그, 폴더에 `junit.xml` · `summary.json` · `server-logs/`. 캡처는 `scripts/e2e/redact.ps1`(Windows OCR)로 계정 · IP · URL · MAC 으로 읽히는 줄을 검게 칠한 사본만 넣고, 가리지 못한 캡처(OCR 실패 · 칠해도 남음)는 넣지 않고 `captures_not_masked_dropped` 에 이름만 남긴다. 로그도 같은 것을 글자로 바꾼 사본만.
+- `-EvidenceDir <폴더>`(저장소 기준 또는 절대 경로): 시나리오마다 `<폴더>/<시나리오>/` 에 `scenario.json`(치환 전 — 비밀번호 없음) · `result.json`(결과 · `exit_code` 0 통과/1 실패/3 건너뜀 · 시작 · 끝 시각) · `step-NN.png`(단계마다 `all_windows` grab — 소유 대화 상자까지) · 시나리오의 grab · `failure.png` · 클라이언트 로그, 폴더에 `junit.xml` · `summary.json` · `server-logs/`. 캡처는 `scripts/e2e/redact.ps1`(Windows OCR)로 계정 · IP · URL · MAC 으로 읽히는 줄을 검게 칠한 사본만 넣고, 가리지 못한 캡처(OCR 실패 · 칠해도 남음)는 넣지 않고 `captures_not_masked_dropped` 에 이름만 남긴다. 로그도 같은 것을 글자로 바꾼 사본만.
 
 - 포트 슬롯: 시작할 때 빈 포트 슬롯(1..49, `scripts/lib/NvrPortSlot.psm1`)을 하나 잡고 환경 변수 `NVR_PORT_BASE` 로 데모 스크립트 · 서버 · onvif-sim · 클라이언트에 물려준다 — 여러 worktree 에서 E2E 를 함께 돌려도 포트 · 폴더가 겹치지 않는다. 슬롯 N 의 기준 포트 B = `20000 + 400N`. `-Slot <N>` 으로 정할 수 있고, `NVR_PORT_BASE` 가 이미 있으면 그것을 쓴다. 보통은 이 스크립트 프로세스가 슬롯 잠금을 쥐고(끝나거나 죽으면 OS 가 푼다), `-Keep` 이면 숨은 보관 프로세스가 쥐어 실행 폴더의 `pids.txt`(스크립트 · 서버 · onvif-sim)가 모두 죽거나 `-Stop -Slot <N>` 이 끝낼 때까지 남는다.
 - 빌드: `cmake --preset e2e` · `cmake --build --preset e2e` — `build/e2e`, Release, `NVR_E2E_DRIVER=ON`(드라이버가 들어간 nvr-client). 다른 빌드(`dev` · `release` · `scripts/check.ps1`)의 nvr-client 에는 드라이버 코드도 `--e2e-port` 인자도 없다.
@@ -87,7 +87,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -NoBuild -Fo
 | `key` | `seq`, `objectName`? | `QKeySequence` 글자(`Return` · `Ctrl+Shift+F` · `F11`). 단축키도 이것으로. |
 | `drag` | `from`, `to` | `from` 가운데에서 눌러 `to` 가운데에서 놓는다 — 위젯에 직접 보내는 Qt 이벤트. QDrag 를 쓰는 원천(카메라가 있는 타일 · 카메라 트리 등)은 원천이 만들 MIME 을 놓을 곳에 직접 놓는다(QDragEnter/Move/Drop, 응답 `drop: true`). 응답 `native` 는 늘 `false`. |
 | `wait` | `objectName`, `property`?, `value`?, `timeout_ms`? | 조건이 맞을 때까지 기다린다(50ms 마다, 기본 5000ms). `property` 가 없으면 보일 때까지, `value` 가 없으면 `true`. `property` 는 `visible` · `enabled` · `text` 또는 Qt 속성 이름(`tileState` …). `"property": "visible", "value": false` 는 사라질 때(지워진 것 포함)도 맞다. 응답에 `elapsed_ms`. |
-| `grab` | `objectName` 또는 `"window": true`, `path` | 위젯(또는 주 창 내용)을 PNG 로. 응답 `path` · `width` · `height` · `dpr`. 화면 배율은 PNG 해상도(96 dpi × 배율)로도 남아 비교 스크립트가 읽는다. |
+| `grab` | `objectName` 또는 `"window": true`, `path`, `all_windows`? | 위젯(또는 주 창 내용)을 PNG 로. `"window": true, "all_windows": true` 면 보이는 최상위 창(소유 대화 상자 · 팝업 — 주 창 grab 에는 빠진다)을 화면 자리대로 겹쳐 한 그림에(원점 = 모든 창을 감싼 사각형 왼쪽 위, 모달 · 팝업이 맨 위) — 응답 `windows`[{objectName, title, rect(그림 안 논리 좌표)}]. 응답 `path` · `width` · `height` · `dpr`. 화면 배율은 PNG 해상도(96 dpi × 배율)로도 남아 비교 스크립트가 읽는다. |
 | `state` | `objectName` | `class` · `objectName` · `visible` · `enabled` · `geometry`([x, y, w, h], 창 기준) · `text` · `checked`(체크 가능한 단추) · 동적 속성 전부(`tileState` …). |
 | `invoke` | `intent`, `args`? | `ScreenHost::invoke(intent, args)` — 화면끼리 여는 의도(`playback.open` …). 응답 `known`(등록된 의도인가). 시각은 UTC μs 수, 카메라는 서버 camera id. |
 

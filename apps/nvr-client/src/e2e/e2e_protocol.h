@@ -6,7 +6,7 @@
 //   find{objectName} · click{objectName} · dblclick{objectName} · rightclick{objectName}
 //   type{text, objectName?} · key{seq, objectName?}(objectName 이 없으면 포커스 위젯)
 //   drag{from, to}(둘 다 objectName) · wait{objectName, property?, value?, timeout_ms?}
-//   grab{objectName | window: true, path} · state{objectName} · invoke{intent, args?}
+//   grab{objectName | window: true, path, all_windows?} · state{objectName} · invoke{intent, args?}
 #include <optional>
 
 #include <QByteArray>

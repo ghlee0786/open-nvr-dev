@@ -3,6 +3,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QDialog>
 #include <QDir>
 #include <QDropEvent>
 #include <QImage>
@@ -297,6 +298,63 @@ TEST_F(DriverTest, GrabSavesPngWithScale) {
   EXPECT_EQ(img.width(), qRound(root.width() * dpr));
   EXPECT_EQ(img.width(), r.value(QLatin1StringView("width")).toInt());
   EXPECT_NEAR(img.dotsPerMeterX() * 0.0254, 96.0 * dpr, 1.0);
+}
+
+// 증빙 캡처(U-053): 주 창의 소유 대화 상자(로그인 실패 상자 같은 것)는 주 창 grab 에 안 들어간다 —
+// all_windows 면 보이는 최상위 창을 화면 자리대로 한 그림에 겹쳐 그리고, 응답 windows 에 각 창 자리를 남긴다.
+TEST_F(DriverTest, GrabAllWindowsIncludesOwnedDialog) {
+  root.hide();  // 고정 위젯 창은 이 시험의 그림에 넣지 않는다
+  QMainWindow main;
+  main.setObjectName(QStringLiteral("S98"));
+  main.setGeometry(100, 100, 300, 200);
+  main.setPalette(QPalette(QColor(10, 20, 30)));
+  main.setAutoFillBackground(true);
+  main.show();
+  QDialog dlg(&main);  // 주 창이 소유한 상자 — 별도 최상위 창이다
+  dlg.setObjectName(QStringLiteral("S98-dialog"));
+  dlg.setGeometry(150, 130, 120, 80);
+  dlg.setPalette(QPalette(QColor(250, 0, 200)));
+  dlg.setAutoFillBackground(true);
+  dlg.show();
+  ASSERT_TRUE(test::waitFor([&] { return main.isVisible() && dlg.isVisible(); }));
+  const QColor dlgColor(250, 0, 200);
+  auto hasColor = [&](const QImage& img) {
+    for (int y = 0; y < img.height(); y += 2)
+      for (int x = 0; x < img.width(); x += 2)
+        if (img.pixelColor(x, y) == dlgColor) return true;
+    return false;
+  };
+  QTemporaryDir dir;
+  auto grab = [&](bool all, const QString& name) {
+    QJsonObject cmd{{QStringLiteral("cmd"), QStringLiteral("grab")},
+                    {QStringLiteral("window"), true},
+                    {QStringLiteral("path"), dir.filePath(name)}};
+    if (all) cmd.insert(QStringLiteral("all_windows"), true);
+    return run(QJsonDocument(cmd).toJson(QJsonDocument::Compact));
+  };
+
+  // 예전 그대로: 주 창만 — 상자 색이 없다
+  const QJsonObject only = grab(false, QStringLiteral("main.png"));
+  ASSERT_TRUE(only.value(QLatin1StringView("ok")).toBool()) << only.value(QLatin1StringView("error")).toString().toStdString();
+  EXPECT_FALSE(hasColor(QImage(dir.filePath(QStringLiteral("main.png")))));
+
+  // all_windows: 상자가 주 창 위 그 자리에 들어간다
+  const QJsonObject all = grab(true, QStringLiteral("all.png"));
+  ASSERT_TRUE(all.value(QLatin1StringView("ok")).toBool()) << all.value(QLatin1StringView("error")).toString().toStdString();
+  const QImage img(dir.filePath(QStringLiteral("all.png")));
+  ASSERT_FALSE(img.isNull());
+  const double dpr = all.value(QLatin1StringView("dpr")).toDouble();
+  QJsonObject dlgEntry;
+  for (const QJsonValue& v : all.value(QLatin1StringView("windows")).toArray())
+    if (v.toObject().value(QLatin1StringView("objectName")).toString() == QStringLiteral("S98-dialog")) dlgEntry = v.toObject();
+  ASSERT_FALSE(dlgEntry.isEmpty()) << "windows 에 상자가 없다";
+  const QJsonArray rect = dlgEntry.value(QLatin1StringView("rect")).toArray();  // 그림 안 논리 좌표
+  const QPoint centre(qRound((rect[0].toInt() + rect[2].toInt() / 2) * dpr), qRound((rect[1].toInt() + rect[3].toInt() / 2) * dpr));
+  EXPECT_EQ(img.pixelColor(centre), dlgColor);
+  // 상자는 주 창 안쪽 자리(50, 30)에 — 주 창이 그림 원점
+  EXPECT_EQ(rect[0].toInt(), 50);
+  EXPECT_EQ(rect[1].toInt(), 30);
+  EXPECT_EQ(img.width(), qRound(300 * dpr));
 }
 
 TEST_F(DriverTest, DragPressesOnSourceAndReleasesOnTarget) {
