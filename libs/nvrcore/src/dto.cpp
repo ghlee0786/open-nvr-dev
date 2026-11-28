@@ -209,6 +209,7 @@ void fields(LoginSession& v, F&& f) {
   f("kind", v.kind);
   f("idle_s", v.idle_s);
   f("lock_mode", v.lock_mode);
+  f("absolute_until_us", v.absolute_until_us);
 }
 
 template <class F>
