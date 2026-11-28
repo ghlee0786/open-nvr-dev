@@ -78,7 +78,17 @@ class PlaybackRoutesTest : public ::testing::Test {
     event("ev-c", kCamC, now_ - kHour + 10 * kSec);
 
     api_ = std::make_unique<api::ApiServer>(*auth_);
-    playback::registerRoutes(*api_, synth_->index(), *perms_);
+    // H4-3: 노드를 넘는 타임라인 — 녹화 위치 표 · 피어 span 은 시험이 정한다(기본은 비어 자기 노드만)
+    peer_.self = "node-a";
+    peer_.locations = [this](const std::string& cam, int64_t, int64_t) {
+      return cam == kCamA ? locations_ : decltype(locations_){};
+    };
+    peer_.fetch = [this](const std::string& node, const std::string&, int64_t, int64_t) -> std::optional<json> {
+      fetched_.push_back(node);
+      if (!peer_up_) return std::nullopt;
+      return peer_spans_;
+    };
+    playback::registerRoutes(*api_, synth_->index(), *perms_, &peer_);
     ASSERT_TRUE(api_->start("127.0.0.1", nvr::test::allocatePort()));
   }
   void TearDown() override {
@@ -139,6 +149,11 @@ class PlaybackRoutesTest : public ::testing::Test {
   std::string watcher_, admin_;
   int64_t now_ = 0;
   nvr::test::SynthRecording rec_a_, old_a_;
+  playback::PeerTimeline peer_;
+  std::vector<std::tuple<std::string, int64_t, int64_t>> locations_;  // (node, from, to — -1 녹화 중)
+  json peer_spans_ = json::array();
+  bool peer_up_ = true;
+  std::vector<std::string> fetched_;
 };
 
 }  // namespace
@@ -209,6 +224,45 @@ TEST_F(PlaybackRoutesTest, TimelineCarriesRecordingSince) {
   auto none = call("GET", timelinePath(cam, now_ - kHour, now_), admin_);
   ASSERT_EQ(none.status, 200);
   EXPECT_TRUE(none.body["cameras"][0]["recording_since_us"].is_null());
+}
+
+// H4-3(PRD R7.5): 녹화 위치 표에 다른 노드(node-b) 구간이 있으면 그 노드에서 span 을 받아 합친다 — 닿으면 spans 에, 닿지
+// 않으면 elsewhere:[[s,e,node_id]](녹화 중인 행은 지금까지). recording_since_us 도 다른 노드의 더 이른 녹화를 본다(1b1a MINOR 1).
+TEST_F(PlaybackRoutesTest, TimelineMergesPeerSpansFromLocationTable) {
+  const int64_t b0 = now_ - 5 * kHour, b1 = now_ - 4 * kHour;
+  locations_ = {{"node-b", b0, b1}};
+  peer_spans_ = json::array({json::array({b0, b1, 1})});
+  auto r = call("GET", timelinePath(kCamA, now_ - 6 * kHour, now_), admin_);
+  ASSERT_EQ(r.status, 200) << r.body.dump();
+  const auto& c = r.body["cameras"][0];
+  ASSERT_EQ(c["spans"].size(), 2u) << c.dump();
+  EXPECT_EQ(c["spans"][0], json::array({b0, b1, 1}));  // 다른 노드 구간이 시각순으로 앞에
+  EXPECT_EQ(c["spans"][1][0], rec_a_.start_us);
+  EXPECT_TRUE(c["elsewhere"].empty());
+  EXPECT_EQ(fetched_, (std::vector<std::string>{"node-b"}));
+
+  peer_up_ = false;  // 닿지 않으면 위치 표 그대로 elsewhere — 녹화 중(to -1)인 행은 지금까지
+  locations_ = {{"node-b", b0, b1}, {"node-c", now_ - 3 * kHour, -1}};
+  auto down = call("GET", timelinePath(kCamA, now_ - 6 * kHour, now_ - kHour), admin_);
+  ASSERT_EQ(down.status, 200);
+  const auto& d = down.body["cameras"][0];
+  ASSERT_EQ(d["spans"].size(), 1u);  // 자기 녹화만
+  ASSERT_EQ(d["elsewhere"].size(), 2u) << d.dump();
+  EXPECT_EQ(d["elsewhere"][0], json::array({b0, b1, "node-b"}));
+  EXPECT_EQ(d["elsewhere"][1], json::array({now_ - 3 * kHour, now_ - kHour, "node-c"}));  // 물은 끝에서 자름
+
+  locations_ = {{"node-b", now_ - 40 * kHour, now_ - 39 * kHour}};  // 옛 노드의 더 이른 녹화
+  auto since = call("GET", timelinePath(kCamA, now_ - kHour, now_), admin_);
+  EXPECT_EQ(since.body["cameras"][0]["recording_since_us"], now_ - 40 * kHour);
+}
+
+// 노드 간 GET /cluster/spans 가 내는 것 — 이 노드의 span [[s,e,kind]](권한은 피어 인증서 · 재생 제한은 묻는 노드가 건다)
+TEST_F(PlaybackRoutesTest, LocalSpansForPeer) {
+  const json got = playback::localSpans(synth_->index(), kCamA, rec_a_.start_us, rec_a_.end_us);
+  ASSERT_EQ(got.size(), 1u) << got.dump();
+  EXPECT_EQ(got[0][0], rec_a_.start_us);
+  EXPECT_EQ(got[0][2], 1);
+  EXPECT_TRUE(playback::localSpans(synth_->index(), kCamA, now_ + kHour, now_ + 2 * kHour).empty());
 }
 
 TEST_F(PlaybackRoutesTest, CalendarHidesDaysBeforePlaybackLimit) {
