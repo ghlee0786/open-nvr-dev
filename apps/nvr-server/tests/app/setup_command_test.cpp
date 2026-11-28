@@ -11,6 +11,7 @@
 #include <nlohmann/json.hpp>
 
 #include "app/setup_command.h"
+#include "cluster/join_token.h"
 #include "db/database.h"
 #include "db/repos.h"
 #include "nvrstore/recindex.h"
@@ -259,4 +260,53 @@ TEST_F(Setup, FirstLoginPasswordChangeFollowsAdminMustChange) {
   values_.erase("AdminPasswordFile");  // 일회용 — AdminMustChange 0 이어도 바꾸게 한다
   ASSERT_EQ(run(&r), 0) << r.dump(2);
   EXPECT_EQ(config()["bootstrap"]["admin_must_change"], true);
+}
+
+// J3 — 합류 노드 · 증인의 --setup: 등록 응답(첫 노드 id · 첫 노드가 아는 피어 · 증인)을 설정 cluster.peers · cluster.witness 로 옮긴다.
+// 첫 노드는 토큰 주소로, node_id 가 있는 다른 피어는 그대로, 자기 자신은 빼고, 증인은 주소가 있을 때만.
+TEST(SetupJoin, JoinedClusterGoesIntoTheConfig) {
+  cluster::JoinToken t;
+  t.url = "https://nvr-a:7444";
+  cluster::JoinOutcome o;
+  o.ok = true;
+  o.cluster = {{"node_id", "node-a"},
+               {"peers", json::array({{{"node_id", "node-b"}, {"url", "https://nvr-b:7444"}},
+                                      {{"node_id", "node-self"}, {"url", "https://me:7444"}},
+                                      {{"node_id", ""}, {"url", "https://unknown:7444"}}})},
+               {"witness", {{"node_id", "w-1"}, {"url", "https://w:7444"}}}};
+  nlohmann::ordered_json c = {{"site", {{"name", "x"}}}, {"cluster", {{"role", "witness"}}}};
+  app::applyJoinedCluster(c, t, o, "node-self");
+  const json peers = c["cluster"]["peers"];
+  ASSERT_EQ(peers.size(), 2u) << peers.dump();
+  EXPECT_EQ(peers[0], (json{{"node_id", "node-a"}, {"url", "https://nvr-a:7444"}}));
+  EXPECT_EQ(peers[1], (json{{"node_id", "node-b"}, {"url", "https://nvr-b:7444"}}));
+  EXPECT_EQ(c["cluster"]["witness"]["node_id"], "w-1");
+  EXPECT_EQ(c["cluster"]["role"], "witness");
+  EXPECT_EQ(c["site"]["name"], "x");
+
+  o.cluster["witness"] = {{"node_id", ""}, {"url", ""}};
+  nlohmann::ordered_json m = nlohmann::ordered_json::object();
+  app::applyJoinedCluster(m, t, o, "node-self");
+  EXPECT_FALSE(m["cluster"].contains("witness"));
+}
+
+// --probe-peer 의 주소: 설치판이 준 주소(host[:port]) — 포트가 없으면 토큰의 포트, 비면 토큰 주소.
+TEST(SetupJoin, ProbeAddressDefaultsToTheTokenPort) {
+  EXPECT_EQ(app::probeUrl("nvr-a:7500", "https://first:7444"), "https://nvr-a:7500");
+  EXPECT_EQ(app::probeUrl("nvr-a", "https://first:7444"), "https://nvr-a:7444");
+  EXPECT_EQ(app::probeUrl("", "https://first:7444"), "https://first:7444");
+  EXPECT_EQ(app::probeUrl("https://nvr-a:7444", "https://first:9"), "https://nvr-a:7444");
+}
+
+// 첫 노드 · 합류 노드 결과에 「합류가 끝나면 첫 노드를 한 번 다시 시작」 안내가 늘 붙는다(첫 노드의 피어 목록은 합류 때에야
+// node_id 가 생겨 설정에 들어가고, 하트비트 · 임대 대상은 시작할 때 읽는다).
+TEST_F(Setup, HaFirstResultCarriesTheRestartNotice) {
+  values_["InstallType"] = "ha-first";
+  values_["NodeName"] = "nvr-a";
+  json r;
+  ASSERT_EQ(run(&r), 0) << r.dump(2);
+  ASSERT_TRUE(r.contains("notices")) << r.dump(2);
+  bool found = false;
+  for (const auto& n : r["notices"]) found = found || n.get<std::string>().find("다시 시작") != std::string::npos;
+  EXPECT_TRUE(found) << r.dump(2);
 }
