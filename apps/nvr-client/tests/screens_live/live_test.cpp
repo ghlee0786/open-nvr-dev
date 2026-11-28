@@ -891,6 +891,28 @@ TEST_F(LiveTest, FailoverBannerSwitchingThenDone) {
   EXPECT_TRUE(banner.isHidden());
 }
 
+// U-046 카드 3(PRD R7.7 ⑤): 「녹화 공백 최대 n초」 — 서버가 잰 값(SSE cluster 의 max_gap_ms)이 올 때만, 전환이 끝난 배너에.
+// null(아직 못 잼)이면 그리지 않고, 같은 전환의 두 번째 이벤트가 값을 실어 오면 그때 붙인다. n 은 초로 올림(최대를 줄여 말하지 않게).
+TEST_F(LiveTest, FailoverBannerShowsServerMeasuredMaxGap) {
+  FailoverBanner banner;
+  auto* text = banner.findChild<QLabel*>(QStringLiteral("S1-17-text"));
+  banner.startSwitching(QStringLiteral("NODE-B"));
+  banner.setMaxGap(8200);  // 전환 중에는 붙이지 않는다(아직 다른 전환의 값일 수 있다)
+  EXPECT_EQ(text->text(), QStringLiteral("NODE-B 로 전환 중…"));
+  banner.finish(QStringLiteral("NODE-B"));
+  EXPECT_EQ(text->text(), QStringLiteral("NODE-B 로 전환됨"));
+  banner.setMaxGap(std::nullopt);  // 아직 못 잼
+  EXPECT_EQ(text->text(), QStringLiteral("NODE-B 로 전환됨"));
+  banner.setMaxGap(8200);
+  EXPECT_EQ(text->text(), QStringLiteral("NODE-B 로 전환됨 · 녹화 공백 최대 9초"));
+  banner.setMaxGap(8000);
+  EXPECT_EQ(text->text(), QStringLiteral("NODE-B 로 전환됨 · 녹화 공백 최대 8초"));
+  // 다음 전환은 새로 — 앞 값을 끌고 가지 않는다
+  banner.startSwitching(QStringLiteral("NODE-A"));
+  banner.finish(QStringLiteral("NODE-A"));
+  EXPECT_EQ(text->text(), QStringLiteral("NODE-A 로 전환됨"));
+}
+
 TEST_F(LiveTest, StatusBarShowsHealthAndTiles) {
   LiveStatusBar bar;
   const auto text = [&](const char* id) { return bar.findChild<QLabel*>(QLatin1StringView(id))->text(); };

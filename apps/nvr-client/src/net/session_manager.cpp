@@ -87,7 +87,15 @@ SessionManager::SessionManager(QObject* parent)
   connect(rest_, &RestClient::connectionLost, this, [this] { startFailover(); });
   connect(rest_, &RestClient::notActive, this, [this] { startFailover(); });
   connect(sse_, &SseClient::disconnected, this, &SessionManager::startFailover);
-  connect(sse_, &SseClient::event, this, &SessionManager::sseEvent);
+  connect(sse_, &SseClient::event, this, [this](const SseEvent& ev) {
+    emit sseEvent(ev);
+    // 지금 노드가 active 에서 내려갔다(수동 전환 · 격리 · 따라잡기 — SSE cluster 의 state, PRD R12.4) — 쓰기에서 503 이 날 때까지
+    // 기다리지 않고 새 Active 로 옮긴다(노드 발견 → 재개, U-046 카드 3 · SB5 컷 5)
+    if (ev.event != QLatin1String("cluster") || !ev.data.is_object()) return;
+    if (const auto e = ev.data.find("epoch"); e != ev.data.end() && e->is_number_integer())
+      max_epoch_ = std::max(max_epoch_, e->get<qint64>());
+    if (const auto s = ev.data.find("state"); s != ev.data.end() && s->is_string() && *s != "active") startFailover();
+  });
   // 401(토큰 만료) — 같은 자격 증명으로 조용히 다시 로그인하고 원래 요청을 한 번 다시 보낸다.
   rest_->setAuthRecovery([this](RestClient::Resume resume) {
     if (state_ != State::Online) return false;
@@ -152,6 +160,7 @@ void SessionManager::clearSession() {
   password_.clear();
   resume_secret_.fill(QChar(0));
   resume_secret_.clear();
+  max_epoch_ = -1;  // 다른 세션 · 다른 클러스터의 epoch 를 끌고 가지 않는다
   user_.clear();
   must_rename_ = false;
   login_urls_.clear();
@@ -303,7 +312,34 @@ void SessionManager::runFailover() {
   if (locked_)
     probe(failoverCandidates(), 0);
   else
-    resumeAttempt(failoverCandidates(), 0);  // 비밀번호로 몰래 새 세션을 만들지 않는다(U-046 카드 2a)
+    discover(failoverCandidates(), 0, std::nullopt, -1, 0);  // 비밀번호로 몰래 새 세션을 만들지 않는다(U-046 카드 2a · 3)
+}
+
+void SessionManager::discover(std::vector<QUrl> candidates, size_t index, std::optional<QUrl> best, qint64 best_epoch, int answered) {
+  if (session_ended_) return;
+  if (index >= candidates.size()) {
+    if (answered == 0) return resumeAttempt(std::move(candidates), 0);
+    if (best && best_epoch >= max_epoch_) return resumeAttempt({*best}, 0);
+    backoff_->start(kBackoffMs[0]);  // 받을 Active 가 아직 없다 — 1초마다 다시 묻는다
+    return;
+  }
+  const QUrl url = candidates[index];
+  if (!isSecure(url)) return discover(std::move(candidates), index + 1, best, best_epoch, answered);
+  const quint64 g = gen_;
+  auth_->setBaseUrl(url);
+  auth_->setTimeoutMs(rest_->timeoutMs());
+  auth_->get(QStringLiteral("/api/v1/cluster/whois"),
+             [this, g, candidates = std::move(candidates), index, url, best, best_epoch, answered](ApiResult r) mutable {
+               if (g != gen_) return;
+               const json* st = r.ok && r.body.is_object() ? &r.body : nullptr;
+               if (st && st->contains("state") && (*st)["state"].is_string() && st->contains("epoch") && (*st)["epoch"].is_number_integer()) {
+                 ++answered;
+                 const qint64 epoch = (*st)["epoch"].get<qint64>();
+                 max_epoch_ = std::max(max_epoch_, epoch);
+                 if ((*st)["state"] == "active" && epoch > best_epoch) best = url, best_epoch = epoch;
+               }
+               discover(std::move(candidates), index + 1, best, best_epoch, answered);
+             });
 }
 
 void SessionManager::resumeAttempt(std::vector<QUrl> candidates, size_t index) {

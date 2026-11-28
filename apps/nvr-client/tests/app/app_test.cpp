@@ -298,6 +298,19 @@ TEST_F(AppTest, EndToEndLiveLayoutAndFailover) {
   }, kWaitMs));
   EXPECT_EQ(app.window()->findChild<QLabel*>(QStringLiteral("statusNode"))->text(), QStringLiteral("노드 B"));
   EXPECT_EQ(app.window()->findChild<QLabel*>(QStringLiteral("statusConnection"))->text(), QStringLiteral("연결됨"));
+  // 배너 ⑤(U-046 카드 3 · PRD R7.7) — 새 Active 의 SSE cluster: 전환 순간은 max_gap_ms null, 다 잰 뒤 같은 event · epoch 로 값
+  {
+    auto* banner_text = app.window()->findChild<QLabel*>(QStringLiteral("S1-17-text"));
+    ASSERT_NE(banner_text, nullptr);
+    ASSERT_TRUE(waitFor([&] { return http_b.sseClientCount() >= 1; }, kWaitMs));
+    http_b.pushSse(QStringLiteral("cluster"), {{"state", "active"}, {"active_node", "B"}, {"event", "failover"}, {"epoch", 8}, {"max_gap_ms", nullptr}});
+    http_b.pushSse(QStringLiteral("cluster"), {{"state", "active"}, {"active_node", "B"}, {"event", "peer_down"}, {"epoch", 8}, {"max_gap_ms", 99000}});  // 전환 이벤트만
+    QTest::qWait(300);
+    EXPECT_FALSE(banner_text->text().contains(QStringLiteral("녹화 공백"))) << banner_text->text().toStdString();
+    http_b.pushSse(QStringLiteral("cluster"), {{"state", "active"}, {"active_node", "B"}, {"event", "failover"}, {"epoch", 8}, {"max_gap_ms", 8200}});
+    EXPECT_TRUE(waitFor([&] { return banner_text->text().endsWith(QStringLiteral(" · 녹화 공백 최대 9초")); }, kWaitMs))
+        << banner_text->text().toStdString();
+  }
   EXPECT_EQ(login_failed.count(), 0);
   for (const auto& args : states) EXPECT_NE(args.at(0).value<State>(), State::LoggedOut);
   for (QWidget* w : QApplication::topLevelWidgets()) EXPECT_FALSE(qobject_cast<QDialog*>(w) && w->isVisible());
