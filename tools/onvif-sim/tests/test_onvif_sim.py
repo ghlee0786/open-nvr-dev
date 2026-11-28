@@ -843,6 +843,13 @@ class OnvifSimTest(unittest.TestCase):
         ctl("/api/cameras/t01/resume", {"stream": "third"})
         wait_ready()
 
+    def test_unstable_on_off(self):
+        # 시나리오가 불안정 카메라의 주기 끊김을 끄고 켠다(s2-sb8-rotation 이 cam09 경보로 순환이 멈추지 않게)
+        ctl("/api/cameras/t01/unstable", {"every_s": 600, "down_s": 1})
+        self.assertEqual(cam_status("t01")["unstable"], {"every_s": 600.0, "down_s": 1.0})
+        ctl("/api/cameras/t01/unstable", {})
+        self.assertIsNone(cam_status("t01")["unstable"])
+
     def test_reboot(self):
         st, _, r = soap(T02, "/onvif/device_service", "<tds:SystemReboot/>", offset=420)
         self.assertEqual(st, 200)
