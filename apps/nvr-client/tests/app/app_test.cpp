@@ -1169,3 +1169,27 @@ TEST_F(AppTest, LoginProgressDialogFollowsSession) {
   ASSERT_TRUE(waitFor([&] { return app.session()->state() == State::Online; }, kWaitMs));
   ASSERT_TRUE(waitFor([&] { return !app.window()->findChild<app::LoginDialog*>(QStringLiteral("loginProgress")); }, kWaitMs));
 }
+
+// STREAM_INFO profile 은 사다리가 고른 프로파일 토큰(PRD 1847 — 실 카메라는 Profile_1 같은 이름)이다. 타일 MAIN/SUB 는 "main" 글자가
+// 아니라 그 카메라의 record_profile(GET /cameras/{id}) 토큰과 같은지로 — 모르면 지금처럼 "main" 과 비교(U-054 S6 · 총괄).
+TEST_F(AppTest, LiveSourceMainStreamFollowsRecordProfile) {
+  http_a.route("GET", "/api/v1/cameras/cam1", [](const auto&) {
+    return Response::json(200, {{"id", "cam1"}, {"name", "정문 카메라"}, {"record_profile", "Profile_1"}});
+  });
+  FakeMediaServer::Stream main = sampleStream(nvr::Codec::H264);
+  main.profile = QStringLiteral("Profile_1");
+  media_a.setStream(main, QStringLiteral("cam1"));
+  net::SessionManager session;
+  session.login({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return session.state() == State::Online; }, kWaitMs));
+  app::AppLiveSource source(&session);
+  QObject owner;
+  gridview::LiveHandle* rec = source.open(QStringLiteral("cam1"), QSize(320, 240), &owner);
+  ASSERT_TRUE(waitFor([&] { return rec->status().conn == Conn::Live && rec->status().main_stream; }, kWaitMs))
+      << rec->status().profile.toStdString();
+  EXPECT_EQ(rec->status().profile, QStringLiteral("Profile_1"));
+  // record_profile 을 모르는 카메라(이 가짜는 cam2 에 record_profile 이 없다) · 다른 토큰은 SUB
+  gridview::LiveHandle* other = source.open(QStringLiteral("cam2"), QSize(320, 240), &owner);
+  ASSERT_TRUE(waitFor([&] { return other->status().conn == Conn::Live; }, kWaitMs));
+  EXPECT_FALSE(other->status().main_stream);
+}
