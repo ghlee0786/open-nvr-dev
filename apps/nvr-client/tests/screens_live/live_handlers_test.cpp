@@ -650,17 +650,26 @@ TEST_F(LiveHandlers, LiveKeysReplaySnapshotAudioZoom) {
   EXPECT_EQ(notice(), QStringLiteral("오디오 켜기/끄기는 이 판에서 지원하지 않습니다"));
 
   grid->selectCell(0, 2);  // cam9 — 라이브만
+  // 디자인 S1-10: PLAYBACK 없으면 I 는 비활성 + 「재생 권한 필요」(472f MINOR ②) — 메뉴 · 단축키가 같은 동작이라 둘 다 꺼진다
+  QAction* replay = registry.action(QStringLiteral("live.replay"));
+  EXPECT_FALSE(replay->isEnabled());
+  EXPECT_EQ(replay->toolTip(), QStringLiteral("재생 권한 필요"));
   trigger("live.replay");
   EXPECT_EQ(opened.size(), 1);  // 재생 0회
-  EXPECT_EQ(notice(), QStringLiteral("재생 권한 필요"));
+  registry.setActiveScopes({actions::Scope::Grid, actions::Scope::Live});  // 범위를 다시 정해도 꺼진 채
+  EXPECT_FALSE(replay->isEnabled());
   trigger("live.snapshot");
   EXPECT_EQ(server.requests("POST", QStringLiteral("/api/v1/snapshots/save")).size(), 1);  // 저장 0회
   EXPECT_TRUE(notice().contains(QStringLiteral("EXPORT"))) << notice().toStdString();
 
-  grid->selectCell(1, 2);  // 빈 칸
+  grid->selectCell(1, 2);  // 빈 칸 — 권한 문제가 아니므로 켜져 있고 누르면 안내
+  EXPECT_TRUE(replay->isEnabled());
   trigger("live.replay");
   EXPECT_EQ(opened.size(), 1);
   EXPECT_EQ(notice(), QStringLiteral("카메라 타일을 먼저 고릅니다"));
+  grid->selectCell(0, 0);  // cam1 — 다시 켜진다
+  EXPECT_TRUE(replay->isEnabled());
+  EXPECT_TRUE(replay->toolTip() != QStringLiteral("재생 권한 필요"));
 }
 
 TEST_F(LiveHandlers, StatusBarStorageWarningAndPeer) {
