@@ -225,6 +225,8 @@ QWidget* CameraSettingsPage::buildToolbar() {
   camera_box_->setProperty("flat", true);  // 와이어프레임은 굵은 글자 — 누르면 카메라 목록
   camera_box_->setCursor(Qt::PointingHandCursor);
   camera_box_->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
+  // 카메라 목록은 페이지가 보인 뒤에 온다 — 기본(처음 보일 때 한 번)이면 빈 목록 폭에 머물러 이름이 잘린다
+  camera_box_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
   bar->addWidget(camera_box_);
   connect(camera_box_, &QComboBox::activated, this, [this] { setCamera(camera_box_->currentData().toString()); });
   bar->addWidget(new ui::HelpButton(

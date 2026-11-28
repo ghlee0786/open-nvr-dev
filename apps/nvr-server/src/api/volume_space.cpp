@@ -3,6 +3,7 @@
 #include <condition_variable>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -27,26 +28,33 @@ struct VolumeSpace::State {
   bool wake = false;
   std::vector<std::filesystem::path> volumes;
   std::map<std::string, Entry> entries;
+  std::set<std::string> measuring;  // 재는 중인 볼륨(그 재기가 끝날 때까지 다시 재지 않는다)
 };
 
 VolumeSpace::VolumeSpace(std::chrono::milliseconds interval, SpaceFn fn) : state_(std::make_shared<State>()) {
   // 스레드는 상태를 shared_ptr 로 쥔다 — 이 객체가 먼저 사라져도(떼어 둔 뒤) 안전하다
-  std::thread([st = state_, interval, fn = std::move(fn)] {
+  auto measure = std::make_shared<const SpaceFn>(std::move(fn));
+  std::thread([st = state_, interval, measure] {
     std::unique_lock lk(st->mu);
     while (!st->stop) {
-      const auto volumes = st->volumes;
-      lk.unlock();
-      for (const auto& v : volumes) {
-        const auto space = fn(v);  // 막힐 수 있다 — 잠금 밖에서
-        const int64_t now = nvr::nowUs();
-        std::lock_guard g(st->mu);
-        if (st->stop) return;
+      for (const auto& v : st->volumes) {
         const std::string key = keyOf(v);
-        bool wanted = false;
-        for (const auto& w : st->volumes) wanted = wanted || keyOf(w) == key;
-        if (wanted) st->entries[key] = Entry{space, now};
+        if (!st->measuring.insert(key).second) continue;  // 아직 재는 중(막혔을 수 있다)
+        try {
+          std::thread([st, v, key, measure] {
+            const auto space = (*measure)(v);  // 막힐 수 있다 — 잠금 밖에서, 이 볼륨만
+            const int64_t now = nvr::nowUs();
+            std::lock_guard g(st->mu);
+            st->measuring.erase(key);
+            if (st->stop) return;
+            bool wanted = false;
+            for (const auto& w : st->volumes) wanted = wanted || keyOf(w) == key;
+            if (wanted) st->entries[key] = Entry{space, now};
+          }).detach();
+        } catch (const std::system_error&) {
+          st->measuring.erase(key);  // 스레드를 못 만들었다 — 다음 주기에 다시
+        }
       }
-      lk.lock();
       st->cv.wait_for(lk, interval, [&] { return st->stop || st->wake; });
       st->wake = false;
     }
