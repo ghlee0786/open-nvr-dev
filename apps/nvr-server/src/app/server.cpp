@@ -22,6 +22,7 @@
 #include "api/core_routes.h"
 #include "api/alarms.h"
 #include "api/rule_engine.h"
+#include "api/sse_events.h"
 #include "api/sse_hub.h"
 #include "app/crypto_recovery.h"
 #include "app/crypto_reinit_command.h"
@@ -89,6 +90,7 @@ using namespace std::chrono_literals;
 namespace {
 
 constexpr auto kStorageInterval = 60s;
+constexpr auto kStorageSseInterval = 5s;  // SSE storage(R12.4) — 볼륨 상태 · 남은 공간을 다시 보는 주기
 
 std::string readFile(const fs::path& p) {
   std::ifstream in(p, std::ios::binary);
@@ -861,6 +863,10 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
       pending.all_cameras = true;
     pending.cv.notify_all();
   });
+  // SSE config_changed(R12.4) — 설정 표의 행이 바뀌면(이 노드의 쓰기 · 복제 적용 모두) {table, id}
+  const int config_sub = db->subscribe([&sse](const db::Change& ch) {
+    if (auto e = api::configChangedEvent(ch)) sse.publish("config_changed", e->data, e->scope);
+  });
   // fenced 면 isActive()(임대) 가 false 라 아래 처리가 ONVIF 조사를 멈추고 녹화는 이어 간다(PRD R7.3).
   cluster.on_state_change = [&pending, &media, &cluster, grace_s = cfg.cluster.fenced_media_grace_s](cluster::State s) {
     {
@@ -1014,6 +1020,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     recorder.stop();
     clock.stop();
     db->unsubscribe(sub);
+    db->unsubscribe(config_sub);
     integrity_monitor.stop();
     config_mac.stop();
   };
@@ -1144,7 +1151,8 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   });
   span_ticker = &span_thread;
 
-  auto next_storage = std::chrono::steady_clock::now();
+  auto next_storage = std::chrono::steady_clock::now(), next_storage_sse = next_storage;
+  api::StorageNotifier storage_sse;
   while (!stop) {
     bool cameras = false, all_cameras = false, role = false;
     std::set<std::string> ids;
@@ -1176,6 +1184,16 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
         onvif.startupCheck();
       else
         for (const auto& id : ids) probeIfNeeded(id);
+    }
+    if (std::chrono::steady_clock::now() >= next_storage_sse) {
+      next_storage_sse = std::chrono::steady_clock::now() + kStorageSseInterval;
+      try {
+        api::SseScope scope;
+        scope.perms_any = {"storage.manage", "system.config"};
+        for (const auto& j : storage_sse.poll(index->volumes())) sse.publish("storage", j, scope);
+      } catch (const std::exception& e) {
+        nvr::log::json({{"level", "error"}, {"event", "sse.storage_failed"}, {"error", e.what()}});
+      }
     }
     if (std::chrono::steady_clock::now() >= next_storage) {
       next_storage = std::chrono::steady_clock::now() + kStorageInterval;
