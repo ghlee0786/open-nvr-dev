@@ -507,6 +507,13 @@ void ClusterPage::poll() {
       self->state_->showError(QStringLiteral("서버 응답 없음 · 마지막 값 표시"));
       return self->refreshState();
     }
+    // 단일 노드 서버는 클러스터 라우트가 없다(404) — 서버 준비 중이 아니라 이중화가 꺼진 것(디자인 S14)
+    if (r.error.http_status == 404) {
+      self->status_ = json();
+      self->state_->showEmpty(QStringLiteral("단일 노드 — 이중화 꺼짐"),
+                              QStringLiteral("이 서버는 이중화 구성이 아닙니다. 두 노드와 증인을 설정하면 여기에 상태가 보입니다."));
+      return self->refreshState();
+    }
     if (!ui::kit::applyProbe(self->state_, ui::kit::classifyProbe(r), r,
                              {QStringLiteral("GET /api/v1/cluster/status"), QStringLiteral("POST /api/v1/cluster/switchover")}, kManage)) {
       if (r.error.http_status == 403 || r.error.http_status == 404) self->status_ = json();

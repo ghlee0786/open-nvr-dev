@@ -1087,6 +1087,55 @@ TEST(HealthInstall, RegistersWorkspaceToolWindowAndIntents) {
   tool->close();
 }
 
+// U-046 ui S18(나): /system/health 에 volumes 가 없으면(지금 서버) storage.manage 일 때 GET /storage/volumes 로 저장 카드 —
+// 가장 찬 볼륨의 사용률. 권한이 없으면 묻지 않고 「서버 준비 중」 그대로. health 에 volumes 가 오면(core2) 그것을 먼저 쓴다.
+TEST_F(HealthScreensTest, StorageCardFallsBackToStorageVolumes) {
+  bool with_volumes = false;
+  http_.route("GET", "/api/v1/system/health", [&](const auto&) {
+    json h = {{"kcrypto_state", "APPROVED"}, {"cameras", 1}, {"recording", 1}, {"role", "active"}, {"epoch", 1}};
+    if (with_volumes) h["volumes"] = json::array({{{"path", "D:/rec"}, {"percent", 40}}});
+    return Response::json(200, h);
+  });
+  http_.route("GET", "/api/v1/storage/volumes", [](const auto&) {
+    return Response::json(200, {{"items", json::array({{{"id", "v0"}, {"path", "E:/nvr"}, {"role", "record"}, {"state", "online"},
+                                                         {"total_bytes", 1000}, {"free_bytes", 300}, {"free_pct", 30}},
+                                                        {{"id", "v1"}, {"path", "F:/nvr"}, {"role", "record"}, {"state", "online"},
+                                                         {"total_bytes", 1000}, {"free_bytes", 900}, {"free_pct", 90}}})}});
+  });
+  QStringList denied;
+  HealthPage::Deps d;
+  d.rest = &rest_;
+  d.zone = kSeoul;
+  d.lives = [](const QString&) { return std::vector<LiveTap>{}; };
+  d.sample_local = false;
+  d.can = [&](const QString& perm) { return !denied.contains(perm); };
+  {
+    HealthPage page(d);
+    page.reload();
+    ASSERT_TRUE(waitFor([&] { return value(&page, QStringLiteral("S18-02-storage")) == QStringLiteral("70%"); }));
+    EXPECT_TRUE(find<StatCard>(&page, QStringLiteral("S18-02-storage"))->detail().contains(QStringLiteral("E:/nvr")));
+  }
+  // 권한 없음 — 묻지 않는다
+  const qsizetype asked = http_.requests("GET", "/api/v1/storage/volumes").size();
+  denied << QStringLiteral("storage.manage");
+  {
+    HealthPage page(d);
+    page.reload();
+    ASSERT_TRUE(waitFor([&] { return find<ui::kit::ScreenState>(&page, QStringLiteral("S18-02-state"))->state() == SState::Ready; }));
+    QTest::qWait(300);
+    EXPECT_EQ(value(&page, QStringLiteral("S18-02-storage")), QStringLiteral("—"));
+    EXPECT_EQ(http_.requests("GET", "/api/v1/storage/volumes").size(), asked);
+  }
+  // health 에 volumes 가 오면 그것(권한과 상관없이)
+  with_volumes = true;
+  {
+    HealthPage page(d);
+    page.reload();
+    ASSERT_TRUE(waitFor([&] { return value(&page, QStringLiteral("S18-02-storage")) == QStringLiteral("40%"); }));
+    EXPECT_EQ(http_.requests("GET", "/api/v1/storage/volumes").size(), asked);
+  }
+}
+
 // 리뷰2 20ba M1: 시스템 상태 페이지는 앱 동안 하나 — 세션이 바뀌면 서버 자체시험 줄의 보임을 그 사용자 권한으로 다시 정하고,
 // 앞 사용자의 결과(실패 사유 툴팁)를 남기지 않는다. 결과 글은 서식으로 해석하지 않는다(PlainText).
 TEST(HealthInstall, ServerSelftestFollowsSession) {

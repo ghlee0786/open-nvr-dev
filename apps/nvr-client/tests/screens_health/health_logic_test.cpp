@@ -390,3 +390,51 @@ TEST(HealthLogic, CryptoStopClusterAndLimits) {
   EXPECT_EQ(bitrateLimitText(850, {}), QStringLiteral("상한 0.85"));
   EXPECT_TRUE(bitrateLimitText(0, QStringLiteral("CBR")).isEmpty());
 }
+
+// U-046 ui S18(가): 서버 /cluster/status 의 실제 복제 필드. replication{lag_seq, error} 는 「이 노드가 Active 를 따라 복제하는」
+// 상태라 Standby · syncing 에서만 뜻이 있다(t183 a392 리뷰 M1 — Active 에서는 늘 0 이거나 승격 전 낡은 값). Active 에서는
+// oplog_seq − peers[].acked_seq(가장 많이 밀린 상대)로 본다. lag_ms 가 오면 그것을 먼저 쓴다.
+TEST(HealthLogic, ClusterBriefReadsServerReplicationFields) {
+  constexpr qint64 kS = 1'000'000;
+  const qint64 t = 5'000 * kS;
+  // Active — 낡은 replication(승격 전 값)은 쓰지 않고, 상대가 확인한 seq 로 지연을 센다
+  json st = {{"node", "NODE-A"}, {"role", "active"}, {"oplog_seq", 1000},
+             {"replication", {{"lag_seq", 0}, {"last_ok_us", t}, {"error", "old_error"}}},
+             {"peers", json::array({{{"node", "NODE-B"}, {"role", "standby"}, {"last_ok_us", t}, {"acked_seq", 958}}})}};
+  ClusterBrief b = clusterBrief(st, t);
+  EXPECT_TRUE(b.detail.startsWith(QStringLiteral("Standby 복제 지연 42건"))) << b.detail.toStdString();
+  EXPECT_FALSE(b.detail.contains(QStringLiteral("복제 오류"))) << b.detail.toStdString();
+  EXPECT_FALSE(b.warn);
+  st["oplog_seq"] = 6000;  // 크게 밀림(5000건) — 경고
+  st["peers"][0]["acked_seq"] = 1000;
+  EXPECT_TRUE(clusterBrief(st, t).warn);
+  st["oplog_seq"] = 1000;
+  EXPECT_TRUE(clusterBrief(st, t).detail.startsWith(QStringLiteral("Standby 복제 지연 0건")));
+  // 필드가 없으면 지연 줄 대신 「지연 정보 없음」(낡은 replication 을 쓰지 않는다)
+  json no_seq = st;
+  no_seq["peers"][0].erase("acked_seq");
+  b = clusterBrief(no_seq, t);
+  EXPECT_TRUE(b.detail.startsWith(QStringLiteral("지연 정보 없음"))) << b.detail.toStdString();
+  EXPECT_FALSE(b.detail.contains(QStringLiteral("복제 오류")));
+  // 피어가 아직 롱 폴링을 하지 않았다(acked_seq −1) — 큰 지연 수가 아니라 「지연 정보 없음」(t183 a392 리뷰 MINOR 1)
+  json fresh = st;
+  fresh["peers"][0]["acked_seq"] = -1;
+  b = clusterBrief(fresh, t);
+  EXPECT_TRUE(b.detail.startsWith(QStringLiteral("지연 정보 없음"))) << b.detail.toStdString();
+  EXPECT_FALSE(b.warn);
+  // Standby(이 노드가 따라 복제하는 쪽) — replication 그대로
+  json sb = {{"node", "NODE-B"}, {"role", "standby"},
+             {"replication", {{"lag_seq", 42}, {"last_ok_us", t}, {"error", nullptr}}},
+             {"peers", json::array({{{"node", "NODE-A"}, {"role", "active"}, {"last_ok_us", t}}})}};
+  EXPECT_TRUE(clusterBrief(sb, t).detail.startsWith(QStringLiteral("복제 지연 42건"))) << clusterBrief(sb, t).detail.toStdString();
+  sb["replication"]["lag_seq"] = 5000;
+  EXPECT_TRUE(clusterBrief(sb, t).warn);
+  sb["replication"]["lag_seq"] = 0;
+  sb["replication"]["error"] = "snapshot_failed";
+  b = clusterBrief(sb, t);
+  EXPECT_TRUE(b.detail.contains(QStringLiteral("복제 오류 snapshot_failed"))) << b.detail.toStdString();
+  EXPECT_TRUE(b.warn);
+  // lag_ms 가 오면 그쪽(초)
+  st["replication"] = {{"lag_ms", 200}};
+  EXPECT_TRUE(clusterBrief(st, t).detail.startsWith(QStringLiteral("복제 지연 0.2초")));
+}

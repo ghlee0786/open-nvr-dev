@@ -381,7 +381,7 @@ void StoragePage::loadVolumes() {
       self->fillRetention();
       return self->refreshState();
     }
-    self->volumes_ = volumesFromJson(r.body);
+    self->volumes_ = volumesFromJson(r.body.is_array() ? r.body : field(r.body, "items"));  // 서버는 {items:[…]}
     self->volumes_known_ = true;
     self->fillNodes();
     self->fillVolumes();
@@ -443,8 +443,11 @@ void StoragePage::loadTargets() {
                              {QStringLiteral("GET /api/v1/storage/event-targets"), QStringLiteral("POST /api/v1/storage/event-targets/{id}/retry")},
                              kStorageManage))
       return self->refreshState();
-    // 서버는 배열 또는 {targets:[…]} 로 준다
-    self->targets_ = r.body.is_array() ? r.body : field(r.body, "targets").is_array() ? field(r.body, "targets") : json::array();
+    // 서버는 {items:[{id, kind, config}]}(routes_storage.cpp) — 배열 · {targets} 는 앞선 모양
+    self->targets_ = r.body.is_array()                       ? r.body
+                     : field(r.body, "items").is_array()   ? field(r.body, "items")
+                     : field(r.body, "targets").is_array() ? field(r.body, "targets")
+                                                           : json::array();
     self->fillTargets();
     self->refreshState();
   });
@@ -675,11 +678,13 @@ void StoragePage::fillTargets() {
     col->setSpacing(m::kSpace2xs);
     auto* top = new QHBoxLayout;
     top->setSpacing(m::kSpaceSm);
-    auto* name = new QLabel(jstr(t, "name").isEmpty() ? id : jstr(t, "name"), box);
+    // 이름 · 경로 · 주소는 서버가 config 안에 둔다(없으면 대상 자체의 같은 키)
+    const auto conf = [&](const char* key) { return jstr(t, key).isEmpty() ? jstr(field(t, "config"), key) : jstr(t, key); };
+    auto* name = new QLabel(conf("name").isEmpty() ? id : conf("name"), box);
     name->setObjectName(QStringLiteral("S13-03-name-%1").arg(id));
     name->setFont(ui::uiFont(m::kTextBody, QFont::DemiBold));
     top->addWidget(name);
-    auto* where = monoLabel(jstr(t, kind == QLatin1String("remote") ? "url" : "path"), QStringLiteral("S13-03-where-%1").arg(id), box);
+    auto* where = monoLabel(conf(kind == QLatin1String("remote") ? "url" : "path"), QStringLiteral("S13-03-where-%1").arg(id), box);
     where->setProperty("muted", true);
     top->addWidget(where, 1);
     if (kind == QLatin1String("remote") && !ok) {
