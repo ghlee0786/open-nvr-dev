@@ -899,6 +899,7 @@ void Recorder::closeSegment(Camera& cam, int64_t end_us) {
 
 void Recorder::closeFile(Camera& cam, const char* state) {
   if (!cam.writer) return;
+  if (opts_.before_close) opts_.before_close(cam.vol->path);
   if (cam.writer->inSegment()) closeSegment(cam, cam.last_ts + cam.last_dt);
   const auto sum = cam.writer->close(store::CloseReason::Stop);
   noteDurable(cam);

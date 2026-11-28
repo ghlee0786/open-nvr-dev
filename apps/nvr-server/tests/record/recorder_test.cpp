@@ -759,6 +759,7 @@ TEST(Recorder, AcceptingAFailedVolumeRecoversFilesAbandonedOnIt) {
   o.before_write = [&](const fs::path& vol) {
     if (broken && vol == env.vol) throw store::IoError("nvrstore: 블록 파일 쓰기 실패(시험)");
   };
+  o.before_close = o.before_write;  // 디스크 장애 — 닫기(FILE_END)도 실패해 파일을 버린다
   Recorder rec(*env.nvrdb, *env.index, *env.keys, o);
   rec.start();
   const int64_t t0 = pastStartUs(600 * kSec, 20 * kSec);
