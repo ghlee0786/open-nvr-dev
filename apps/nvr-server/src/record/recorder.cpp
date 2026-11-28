@@ -293,7 +293,11 @@ VolumeAcceptResult Recorder::acceptVolume(int64_t volume_id) {
   index_.setVolumeState(v->id, "active", nvr::nowUs());
   std::lock_guard lk(mu_);
   v->marker_ok = true;
-  v->failed = false;
+  {
+    std::lock_guard vk(v->mu);  // 쓰기 스레드가 failed 를 본 뒤 잠들기 전에 바꾸지 않게
+    v->failed = false;
+  }
+  v->cv.notify_one();  // 버린 파일 복구(run 의 recoverable)
   v->marker_checked_us = 0;
   if (!v->online) {
     v->online = true;
@@ -533,8 +537,11 @@ void Recorder::enqueue(const std::string& camera_id, Item item) {
 
 void Recorder::run(Volume& vol) {
   std::unique_lock lk(vol.mu);
+  // 버린 파일은 쓸 수 있는 볼륨이 되면(받아들이기 · 암호 모듈 복귀) 새 일이 없어도 닫는다 — 카메라가 다른 볼륨으로 옮겨 가
+  // 이 큐가 비어 있어도(R2.6 장애). abandoned 는 이 스레드만 만진다.
+  auto recoverable = [&] { return !vol.abandoned.empty() && !vol.failed; };
   for (;;) {
-    vol.cv.wait(lk, [&] { return vol.stop || !vol.ready.empty(); });
+    vol.cv.wait(lk, [&] { return vol.stop || !vol.ready.empty() || recoverable(); });
     if (!cryptoApproved()) {
       // 평문으로 쓸 수 없다(PRD R15): 큐는 그대로 두고(64 MiB 상한은 enqueue) 1초마다 다시 본다. stop 이면 큐를 버린다.
       if (vol.stop) break;
@@ -544,8 +551,8 @@ void Recorder::run(Volume& vol) {
       vol.cv.wait_for(lk, std::chrono::seconds(1), [&] { return vol.stop; });
       continue;
     }
-    if (vol.ready.empty()) break;  // stop 이고 남은 일이 없다
-    if (!vol.abandoned.empty()) {
+    if (vol.ready.empty() && !recoverable()) break;  // stop 이고 남은 일이 없다
+    if (recoverable()) {  // failed 인 동안은 복구하지 않는다 — 죽은 디스크를 읽어 damaged 로 굳히지 않게(받아들인 뒤 한다)
       lk.unlock();
       recoverAbandoned(vol);
       lk.lock();
