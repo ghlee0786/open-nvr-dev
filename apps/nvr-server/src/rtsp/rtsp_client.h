@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <asio/io_context.hpp>
 #include <nlohmann/json.hpp>
@@ -81,6 +82,8 @@ class RtspClient {
   std::function<void(int64_t skew_ms)> on_clock_skew;
   // 인증이 통했을 때(DESCRIBE 성공) 쓴 방식 — scheme "basic" | "digest", algorithm "MD5" | "SHA-256"(basic 은 "").
   std::function<void(const std::string& scheme, const std::string& algorithm)> on_auth;
+  // DESCRIBE 가 401 을 받을 때마다 카메라가 내놓은 인증 방식(WWW-Authenticate) 그대로 — 조사가 자격 증명 없이 방식만 볼 때(U-054 K6).
+  std::function<void(const std::vector<Challenge>& offered)> on_challenge;
   // RTSPS 서버 인증서가 신뢰 규칙에 맞지 않을 때(failure_class identity 로 끝나기 직전) 받은 지문(소문자 hex).
   std::function<void(const std::string& peer_fingerprint)> on_identity_mismatch;
   // 시도가 실패했거나 스트림이 끊겼을 때 한 번(FAILED 단계 뒤). stop 으로 끝낼 때는 부르지 않는다.
