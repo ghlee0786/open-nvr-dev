@@ -4,12 +4,15 @@
 
 #include <QAction>
 #include <QDateTime>
+#include <QDir>
 #include <QDockWidget>
 #include <QEvent>
 #include <QGraphicsOpacityEffect>
 #include <QLabel>
 #include <QPainter>
 #include <QPointer>
+#include <QRegularExpression>
+#include <QStandardPaths>
 #include <QStatusBar>
 #include <QTabBar>
 #include <QToolBar>
@@ -38,7 +41,9 @@
 #include "screens/live/live_toolbar.h"
 #include "screens/live/ptz_panel.h"
 #include "screens/screen_host.h"
+#include "nvrcore/dto.h"
 #include "ui/kit/format_time.h"
+#include "ui/kit/require_permission.h"
 #include "ui/kit/style.h"
 #include "ui/kit/toast.h"
 #include "ui/main_window.h"
@@ -230,6 +235,16 @@ LiveScreen::LiveScreen(const ScreenContext& ctx, LivePage* page, QObject* parent
   connect(events_, &EventPanel::notice, ctx_.window, [this](const QString& t) { ctx_.window->showNotice(t); });
   connect(ptz_, &PtzPanel::notice, ctx_.window, [this](const QString& t) { ctx_.window->showNotice(t); });
 
+  // 라이브 단축키(디자인 단축키 표 「라이브 I · S · A · Z」 · C4 L2)
+  const auto onAction = [this](const char* id, auto fn) {
+    if (QAction* a = ctx_.actions ? ctx_.actions->action(QLatin1StringView(id)) : nullptr) connect(a, &QAction::triggered, this, fn);
+  };
+  onAction("live.replay", [this] { instantReplay(); });
+  onAction("live.snapshot", [this] { takeSnapshot(); });
+  onAction("live.zoom", [this] { zoomSelected(); });
+  // 오디오(청취)는 이 판 범위 밖 — 단축키는 남기고 안내만(나중에 처리기만 바꾸면 된다)
+  onAction("live.audio", [this] { ctx_.window->showNotice(QStringLiteral("오디오 켜기/끄기는 이 판에서 지원하지 않습니다")); });
+
   ctx_.host->addBottomPanel(Workspace::Live, timeline_);
   connect(timeline_, &LiveTimeline::openRequested, this, [this](const QStringList& cameras, qint64 at) {
     ctx_.host->invoke(QStringLiteral("playback.open"), {{QStringLiteral("cameras"), cameras}, {QStringLiteral("at_us"), at}});
@@ -335,6 +350,82 @@ LiveScreen::LiveScreen(const ScreenContext& ctx, LivePage* page, QObject* parent
 }
 
 ui::kit::Toast* LiveScreen::lastUndo() const { return undo_ && !undo_->isDismissed() ? undo_.data() : nullptr; }
+
+std::optional<uint32_t> LiveScreen::cameraPermissions(const QString& camera) const {
+  auto it = perms_.find(camera);
+  if (it == perms_.end()) return std::nullopt;
+  return it->second;
+}
+
+bool LiveScreen::allows(const QString& camera, uint32_t bit) const {
+  const auto p = cameraPermissions(camera);
+  return !p || (*p & bit) != 0;  // 모르면 서버가 판정한다(재생 · 저장 허가)
+}
+
+// I — 고른 카메라를 30초 전부터 재생(S1-10 · PLAYBACK 필요 — 없으면 「재생 권한 필요」, 재생하지 않는다)
+void LiveScreen::instantReplay() {
+  const QString camera = page_->selectedCamera();
+  if (camera.isEmpty()) return ctx_.window->showNotice(QStringLiteral("카메라 타일을 먼저 고릅니다"));
+  if (!allows(camera, nvr::perm::PLAYBACK)) return ctx_.window->showNotice(QStringLiteral("재생 권한 필요"));
+  const qint64 at = QDateTime::currentMSecsSinceEpoch() * 1000 - 30'000'000;
+  ctx_.host->invoke(QStringLiteral("playback.open"), {{QStringLiteral("cameras"), QStringList{camera}}, {QStringLiteral("at_us"), at}});
+}
+
+// Z — 고른 타일의 디지털 줌(1 → 2 → 4 → 1)
+void LiveScreen::zoomSelected() {
+  gridview::GridView* grid = page_->activeGrid();
+  const auto at = grid ? grid->currentCell() : std::nullopt;
+  gridview::TileWidget* tile = at ? grid->tileAt(at->y(), at->x()) : nullptr;
+  if (!tile || tile->camera().isEmpty()) return ctx_.window->showNotice(QStringLiteral("카메라 타일을 먼저 고릅니다"));
+  tile->cycleZoom();
+  ctx_.window->showNotice(tile->zoom() == 1 ? QStringLiteral("디지털 줌 끔") : QStringLiteral("디지털 줌 %1×").arg(tile->zoom()));
+}
+
+// S — 지금 화면을 저장(PRD R8.9 · EXPORT): 저장 전에 서버가 허가 · 기록하고(POST /snapshots/save), 200 일 때만 응답의 워터마크를
+// 넣어 그림 폴더/NVR 에 PNG 로 남긴다(재생 스냅샷과 같은 규칙)
+void LiveScreen::takeSnapshot() {
+  gridview::GridView* grid = page_->activeGrid();
+  const auto cell = grid ? grid->currentCell() : std::nullopt;
+  gridview::TileWidget* tile = cell ? grid->tileAt(cell->y(), cell->x()) : nullptr;
+  const QString camera = tile ? tile->camera() : QString();
+  if (camera.isEmpty()) return ctx_.window->showNotice(QStringLiteral("카메라 타일을 먼저 고릅니다"));
+  if (!allows(camera, nvr::perm::EXPORT)) return ctx_.window->showNotice(ui::kit::permissionTooltip(QStringLiteral("EXPORT")));
+  if (!ctx_.rest) return;
+  const qint64 at = QDateTime::currentMSecsSinceEpoch() * 1000;
+  const QImage image = tile->video()->lastFrameImage();
+  QPointer<LiveScreen> self(this);
+  ctx_.rest->post(QStringLiteral("/api/v1/snapshots/save"), json{{"camera", ss(camera)}, {"ts_us", at}, {"source", "live"}},
+                  [self, camera, at, image](net::ApiResult r) {
+                    if (!self) return;
+                    if (!r.ok) {
+                      const QString why = r.error.message.isEmpty() ? QStringLiteral("HTTP %1").arg(r.status) : r.error.message;
+                      return self->ctx_.window->showNotice(QStringLiteral("스냅샷을 저장하지 못했습니다 · %1").arg(why));
+                    }
+                    const QString watermark = r.body.is_object() && r.body.contains("watermark") && r.body["watermark"].is_string()
+                                                  ? qs(r.body["watermark"].get<std::string>())
+                                                  : QString();
+                    QImage out = image.isNull() ? QImage(QSize(640, 360), QImage::Format_RGB32) : image.convertToFormat(QImage::Format_RGB32);
+                    if (image.isNull()) out.fill(Qt::black);
+                    {
+                      QPainter p(&out);
+                      p.setPen(Qt::white);
+                      const QString line = QStringLiteral("%1 · %2%3").arg(
+                          self->cameraName(camera), ui::kit::formatTime(at, ui::kit::TimeFormat::DateTime),
+                          watermark.isEmpty() ? QString() : QStringLiteral(" · ") + watermark);
+                      p.drawText(QRect(8, out.height() - 24, out.width() - 16, 20), Qt::AlignLeft | Qt::AlignVCenter, line);
+                    }
+                    const QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + QStringLiteral("/NVR");
+                    QDir().mkpath(dir);
+                    QString safe = self->cameraName(camera);
+                    safe.replace(QRegularExpression(QStringLiteral("[\\\\/:*?\"<>|]")), QStringLiteral("_"));
+                    const QString path = QStringLiteral("%1/%2_%3.png").arg(
+                        dir, safe, QDateTime::fromMSecsSinceEpoch(at / 1000).toString(QStringLiteral("yyyyMMdd-HHmmss-zzz")));
+                    if (!out.save(path))
+                      return self->ctx_.window->showNotice(QStringLiteral("파일을 쓰지 못했습니다 %1").arg(QDir::toNativeSeparators(path)));
+                    self->last_snapshot_ = path;
+                    self->ctx_.window->showNotice(QStringLiteral("스냅샷을 저장했습니다 · %1").arg(QDir::toNativeSeparators(path)));
+                  });
+}
 
 QString LiveScreen::cameraName(const QString& camera) const {
   auto it = names_.find(camera);
@@ -572,10 +663,12 @@ void LiveScreen::fetchCameras() {
   ctx_.rest->get(QStringLiteral("/api/v1/cameras"), [self](net::ApiResult r) {
     if (!self || !r.ok || !r.body.is_array()) return;
     self->names_.clear();
+    self->perms_.clear();
     for (const json& c : r.body) {
       if (!c.is_object() || !c.contains("id") || !c["id"].is_string()) continue;
       const QString id = qs(c["id"].get<std::string>());
       self->names_[id] = c.contains("name") && c["name"].is_string() ? qs(c["name"].get<std::string>()) : QString();
+      if (c.contains("effective_perms") && c["effective_perms"].is_number_unsigned()) self->perms_[id] = c["effective_perms"].get<uint32_t>();
       if (const auto rec = recordingOf(c); rec.first != 0) self->recording_[id] = rec;
     }
     // 전환 중에는 새 노드가 확인하기 전이라 타일을 "확인 중" 에 둔다(GridView::setFailover)

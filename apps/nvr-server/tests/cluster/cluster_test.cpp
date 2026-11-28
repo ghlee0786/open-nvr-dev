@@ -2211,4 +2211,20 @@ TEST_F(ClusterTest, NoAutoFailbackByDefault) {
   EXPECT_FALSE(b_.audited("cluster.switchover"));
 }
 
+// O20 — 상태가 바뀔 때(그리고 시작할 때) 노드 로컬 값 cluster.last_state{state, epoch} 를 남긴다. 복제하지 않는 cluster_state
+// 표라 oplog 에 들어가지 않는다. 설치판의 nvr-server --upgrade-precheck 가 읽어 Active 노드의 업그레이드를 멈춘다(PRD R22.12).
+TEST_F(ClusterTest, StateChangesAreRecordedLocallyForUpgradePrecheck) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  auto last = [](Node& n) { return json::parse(n.db->localGet("cluster.last_state"), nullptr, false); };
+  ASSERT_TRUE(waitFor([&] {
+    const json a = last(a_), b = last(b_);
+    return a.is_object() && b.is_object() && ((a["state"] == "active" && b["state"] == "standby") ||
+                                              (b["state"] == "active" && a["state"] == "standby"));
+  }));
+  Node& active = last(a_)["state"] == "active" ? a_ : b_;
+  EXPECT_EQ(last(active)["epoch"], active.cluster->epoch());
+  for (Node* n : {&a_, &b_})
+    for (const auto& e : n->db->oplogAfter(0, 100000)) EXPECT_NE(e.table, "cluster_state");
+}
+
 }  // namespace

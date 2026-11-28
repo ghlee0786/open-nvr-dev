@@ -13,6 +13,7 @@
 // 탭 닫기(closeTab): 닫은 탭이 활성이었으면 첫 탭이 활성(캔버스 tab=t1) · 되돌리기 토스트는 그리드 아래 가운데(캔버스).
 // 알람 조치 메모 창이 떠 있는 동안 주 창 위에 어두운 막(sh — 캔버스 memo 바탕) "S1-19-scrim".
 // 동작: live.undo(Ctrl+Z, 마지막 되돌리기 토스트) · live.events.toggle(Ctrl+E).
+#include <optional>
 #include <map>
 
 #include <QObject>
@@ -81,6 +82,10 @@ class LiveScreen : public QObject {
   // 그 카메라가 있는 탭(활성 탭 먼저)으로 가서 칸을 고른다. 어느 탭에도 없으면 활성 탭의 첫 빈 칸에 놓는다.
   void focusCamera(const QString& camera);
   QString cameraName(const QString& camera) const;
+  // GET /cameras 의 effective_perms(없으면 nullopt — 아직 모름)
+  std::optional<uint32_t> cameraPermissions(const QString& camera) const;
+  // 마지막으로 저장한 라이브 스냅샷 파일(없으면 빈 글자)
+  QString lastSnapshot() const { return last_snapshot_; }
   // 조작 잠금 띠 맞춤(잠기지 않았으면 nullptr)
   ControlLockBand* lockBand() const { return band_; }
   // 메모 창의 어두운 막(없으면 nullptr)
@@ -109,6 +114,11 @@ class LiveScreen : public QObject {
   void prefetchTab(const QString& tab);
   void applyWorkspace();
   void trigger(const char* action_id);
+  // 라이브 단축키(C4 L2): I 인스턴트 리플레이 · S 스냅샷 · A 오디오 · Z 디지털 줌 — 고른 타일의 카메라로
+  void instantReplay();
+  void takeSnapshot();
+  void zoomSelected();
+  bool allows(const QString& camera, uint32_t bit) const;
 
   ScreenContext ctx_;
   LivePage* page_;
@@ -129,6 +139,8 @@ class LiveScreen : public QObject {
   QPointer<QWidget> scrim_;
   bool locked_ = false;
   std::map<QString, QString> names_;  // GET /api/v1/cameras id → name
+  std::map<QString, uint32_t> perms_;  // GET /api/v1/cameras id → effective_perms
+  QString last_snapshot_;
   // GET /api/v1/cameras recording_state — 1 recording · 2 not_recording · 3 gap(since_us)
   std::map<QString, std::pair<int, qint64>> recording_;
   QTimer status_soon_;

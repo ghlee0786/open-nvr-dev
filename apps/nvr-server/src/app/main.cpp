@@ -39,16 +39,21 @@
 #include "app/doctor.h"
 #include "app/force_active_command.h"
 #include "app/install_audit.h"
+#include "app/join_token_command.h"
 #include "app/crypto_reinit_command.h"
 #include "app/mgmt_ip_command.h"
 #include "app/node_audit.h"
 #include "app/server.h"
+#include "app/setup_command.h"
+#include "app/upgrade_commands.h"
 #include "app/node_keys.h"
 #include "app/service_host.h"
 #include "app/validate_setup.h"
 #include "integrity/identity.h"
+#include "integrity/integrity_monitor.h"
 #include "integrity/profile_command.h"
 #include "integrity/reseal_command.h"
+#include "integrity/verify_install_command.h"
 #include "net/netfilter_command.h"
 #include "nvrcore/edition.h"
 #include "nvrcore/log.h"
@@ -92,6 +97,27 @@ int main(int argc, char** argv) {
   // 설치 관리자의 즉시 검사는 설정 파일 · 키 저장소 없이 돈다(임시 폴더에 풀어 부른다) — 설정 · kc_init 보다 먼저.
   if (argc >= 2 && std::string(argv[1]) == "--validate-setup")
     return app::runValidateSetup(std::vector<std::string>(argv + 2, argv + argc));
+  // 설치판의 설정 적용(PRD R22.13) — 설정 파일이 아직 없거나 바뀌기 전이라 설정을 읽기 전에 한다. [--config f] --setup --answers f
+  for (int i = 1; i < argc; ++i)
+    if (std::string(argv[i]) == "--setup") {
+      std::filesystem::path config = nvr::Edition::current().defaultConfigPath(), answers;
+      bool ok = true;
+      for (int k = 1; k < argc; ++k) {
+        const std::string a = argv[k];
+        if (a == "--setup") continue;
+        if ((a == "--config" || a == "--answers") && k + 1 < argc) {
+          const std::string val = utf8Arg(argv, ++k);
+          (a == "--config" ? config : answers) = std::filesystem::path(std::u8string(val.begin(), val.end()));
+        } else {
+          ok = false;
+        }
+      }
+      if (!ok || answers.empty()) {
+        std::cerr << "usage: nvr-server [--config <nvr-server.json>] --setup --answers <값 JSON>\n";
+        return 2;
+      }
+      return app::runSetupCommand(config, answers, std::cout);
+    }
   // 식별 정보는 설정 · 키 없이 낸다. 해시는 kcrypto 로 계산한다 — 자가시험이 실패하면 해시는 null 이고 종료 코드는 1.
   if (argc == 2 && std::string(argv[1]) == "--version") {
     const bool kc_ok = kc_init() == KC_OK;
@@ -157,6 +183,9 @@ int main(int argc, char** argv) {
     else if (a == "--set-profile" && has_value) {
       set_profile = nvr::integrity::parseProfile(argv[++i]);
       if (!set_profile) bad = true;
+    } else if (a == "cluster" && has_value && std::string(argv[i + 1]) == "join-token" && verb.empty()) {
+      verb = "cluster join-token";  // 첫 노드의 일회용 조인 토큰(R22.13 창 7 · R17.4 예외)
+      ++i;
     } else if (a == "cluster" && has_value && std::string(argv[i + 1]) == "force-active" && !force_reason) {
       force_reason.emplace();
       ++i;
@@ -168,7 +197,8 @@ int main(int argc, char** argv) {
     else if (a == "--reason" && has_value && reinit_reason)
       *reinit_reason = utf8Arg(argv, ++i);
     else if (a == "--install-service" || a == "--uninstall-service" || a == "--doctor" || a == "keys" ||
-               a == "admin" || a == "--audit-event") {
+               a == "admin" || a == "--audit-event" || a == "--verify-install" || a == "--migrate" ||
+               a == "--upgrade-precheck") {
       verb = a;
       // 하위 명령의 인자에는 사람이 쓰는 글(--label · --reason 등)이 있다 — Windows 에서도 UTF-8 로(spare 15).
       for (int j = i + 1; j < argc; ++j) verb_args.push_back(utf8Arg(argv, j));
@@ -192,8 +222,10 @@ int main(int argc, char** argv) {
                  "       nvr-server [--config <nvr-server.json>] admin netfilter off\n"
                  "       nvr-server [--config <nvr-server.json>] admin mgmt-ip list | add <ip> [--label <이름>] [--kind admin|readonly] | remove <ip>\n"
                  "       nvr-server [--config <nvr-server.json>] cluster force-active --reason <사유>\n"
+                 "       nvr-server [--config <nvr-server.json>] cluster join-token\n"
                  "       nvr-server [--config <nvr-server.json>] crypto reinit --reason <사유>\n"
                  "       nvr-server [--config <nvr-server.json>] --audit-event system.uninstall|system.reinstall [--reason <글>]\n"
+                 "       nvr-server [--config <nvr-server.json>] --verify-install | --migrate | --upgrade-precheck\n"
               << (ed.isDev() ? "" : "       nvr-server [--config <nvr-server.json>] --install-service | --uninstall-service\n")
               << "       nvr-server --validate-setup <값 JSON> --out <결과 JSON>\n"
                  "       nvr-server --version\n";
@@ -239,6 +271,13 @@ int main(int argc, char** argv) {
   if (verb == "--doctor") return finish(app::runDoctorCommand(cfg, verb_args));
   if (verb == "--install-service" || verb == "--uninstall-service")
     return finish(app::runServiceCommand(cfg, verb, verb_args));
+  // 설치판의 업그레이드 단계(PRD R22.12) — 키를 열지 않는다. 결과는 표준 출력의 JSON 하나.
+  if (verb == "--verify-install")
+    return finish(integrity::runVerifyInstall(integrity::IntegrityMonitor::findInstallDir(),
+                                              integrity::IntegrityMonitor::defaultMode(),
+                                              *nvr::integrity::parseProfile(cfg.product.profile), std::cout));
+  if (verb == "--migrate") return finish(app::runMigrateCommand(cfg, std::cout));
+  if (verb == "--upgrade-precheck") return finish(app::runUpgradePrecheckCommand(cfg, std::cout));
 
   // 운영 빌드는 시험 모드 구성으로 키를 열지 않는다(PRD R1.5).
   if (auto why = app::testModeRefusal(cfg, app::insecureDevBuild())) {
@@ -268,6 +307,11 @@ int main(int argc, char** argv) {
     return withKeys("integrity.set_profile_failed", [&](auto& database, auto& keys) {
       const auto audit = app::openCommandAudit(cfg, database, keys);
       return integrity::runSetProfile(cfg, database, keys, *audit, *set_profile);
+    });
+  if (verb == "cluster join-token")
+    return withKeys("cluster.join_token_failed", [&](auto& database, auto& keys) {
+      const auto audit = app::openCommandAudit(cfg, database, keys);
+      return app::runJoinTokenCommand(cfg, database, keys, *audit, std::cout);
     });
   if (verb == "admin" && !verb_args.empty() && verb_args[0] == "mgmt-ip")
     return withKeys("mgmt_ip.admin_failed", [&](auto& database, auto& keys) {

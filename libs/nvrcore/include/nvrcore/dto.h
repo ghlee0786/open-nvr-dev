@@ -215,7 +215,7 @@ inline constexpr std::string_view kErrorCodes[] = {
     "node_fenced",      "replication_pending",  "timeout",             "internal",
     "login_failed",     "reserved_username",    "rename_required",
     "camera_transport_insecure", "camera_failed",   "memo_required",       "format_not_allowed",
-    "signature_invalid"};
+    "signature_invalid", "join_refused"};
 bool isErrorCode(std::string_view code);
 
 }  // namespace nvr::dto

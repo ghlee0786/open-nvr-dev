@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <atomic>
 #include <thread>
 
 #include <asio.hpp>
@@ -229,6 +230,61 @@ TEST_F(TlsProviderTest, MtlsChecksAllowedNodeIds) {
     auto sctx = serverCtx(*srv);
     EXPECT_TRUE(handshake(sctx.get(), cctx.get()).ok);
   }
+}
+
+// 노드 등록(Q51 · R22.13): enroll_open 이 참인 동안만 클라이언트 인증서 없는 핸드셰이크를 받는다 — 같은 공급자 · 문맥에서
+// 연결마다 다시 묻는다(토큰이 닫히면 바로 다시 막힘). 인증서를 낸 연결은 그동안에도 지금 검증(CA · allowed_node_ids) 그대로.
+TEST_F(TlsProviderTest, EnrollOpenAcceptsCertlessClientOnlyWhileOpen) {
+  std::atomic<bool> open{false};
+  auto cfg = tpki::loadConfig(pki_->nodes.at("node-b"), pki_->ca_cert);
+  cfg.mtls = true;
+  cfg.allowed_node_ids = {"node-a"};
+  cfg.enroll_open = [&] { return open.load(); };
+  auto srv = TlsProvider::create(cfg);
+  auto sctx = serverCtx(*srv);
+  auto certless = clientWith(nullptr, pki_->ca_cert, false);
+  auto certless_ctx = clientCtx(*certless);
+  auto good = clientWith(&pki_->nodes.at("node-a"), pki_->ca_cert, true);
+  auto good_ctx = clientCtx(*good);
+  auto foreign = clientWith(&other_->nodes.at("node-a"), pki_->ca_cert, true);
+  auto foreign_ctx = clientCtx(*foreign);
+  auto unlisted = clientWith(&pki_->nodes.at("node-c"), pki_->ca_cert, true);
+  auto unlisted_ctx = clientCtx(*unlisted);
+
+  EXPECT_FALSE(handshake(sctx.get(), certless_ctx.get()).ok) << "토큰 없음";
+  open = true;
+  {
+    const auto h = handshake(sctx.get(), certless_ctx.get());
+    ASSERT_TRUE(h.ok) << "토큰이 살아 있는 동안";
+    const auto at_server = TlsProvider::sessionInfo(h.server.get());
+    EXPECT_FALSE(at_server.peer_node_id.has_value());
+    EXPECT_EQ(at_server.peer_cert_sha256, (std::array<uint8_t, 32>{}));
+  }
+  EXPECT_FALSE(handshake(sctx.get(), foreign_ctx.get()).ok) << "다른 CA 인증서는 열려 있어도 거절";
+  EXPECT_FALSE(handshake(sctx.get(), unlisted_ctx.get()).ok) << "피어 목록 밖 인증서는 열려 있어도 거절";
+  {
+    const auto h = handshake(sctx.get(), good_ctx.get());
+    ASSERT_TRUE(h.ok);
+    EXPECT_EQ(TlsProvider::sessionInfo(h.server.get()).peer_node_id, std::optional<std::string>("node-a"));
+  }
+  open = false;
+  EXPECT_FALSE(handshake(sctx.get(), certless_ctx.get()).ok) << "토큰이 닫힌 뒤";
+  EXPECT_TRUE(handshake(sctx.get(), good_ctx.get()).ok);
+}
+
+// 합류(J2): 실행 중에 받을 노드를 늘린다 — 같은 공급자 · 문맥의 다음 핸드셰이크부터 받는다(다시 만들지 않음).
+TEST_F(TlsProviderTest, AllowNodeIdTakesEffectOnNextHandshake) {
+  auto srv = mtlsServer({"node-c"});
+  auto sctx = serverCtx(*srv);
+  auto cli = clientWith(&pki_->nodes.at("node-a"), pki_->ca_cert, true);
+  auto cctx = clientCtx(*cli);
+  EXPECT_FALSE(handshake(sctx.get(), cctx.get()).ok) << "늘리기 전";
+  srv->allowNodeId("node-a");
+  srv->allowNodeId("node-a");  // 두 번 불러도 같다
+  EXPECT_TRUE(handshake(sctx.get(), cctx.get()).ok) << "늘린 뒤";
+  auto other = clientWith(&other_->nodes.at("node-a"), pki_->ca_cert, true);
+  auto octx = clientCtx(*other);
+  EXPECT_FALSE(handshake(sctx.get(), octx.get()).ok) << "목록에 있어도 CA 서명은 그대로 본다";
 }
 
 TEST_F(TlsProviderTest, ClientRejectsServerFromOtherCa) {

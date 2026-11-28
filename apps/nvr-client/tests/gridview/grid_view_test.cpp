@@ -18,6 +18,7 @@
 #include <QTest>
 #include <QTimeZone>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 #include <gtest/gtest.h>
 
 #include "common/clock.h"
@@ -286,6 +287,40 @@ TEST(TileStates, EventBlinksTenSecondsThenStays) {
   EXPECT_TRUE(eventBorderVisible(int64_t{TileWidget::kEventBlinkMs} * ms));
   EXPECT_TRUE(eventBorderVisible(10'500 * ms));
   EXPECT_TRUE(eventBorderVisible(3'600'000 * ms));
+}
+
+// S15-04 마우스(C4 L1): 라이브 타일 더블클릭 = 최대화, 다시 더블클릭 = 복귀. 휠 = 그 타일 디지털 줌(1 → 2 → 4×, 아래로 굴리면
+// 줄인다). 줌은 타일 property("zoom") 으로 보인다(E2E).
+TEST_F(GridViewTest, DoubleClickMaximizesTogglesAndWheelZoomsTile) {
+  auto v = showGrid();
+  QTest::mouseDClick(v.get(), Qt::LeftButton, Qt::NoModifier, center(*v, 0, 1));
+  EXPECT_EQ(v->maximizedCell(), QPoint(1, 0));  // (열, 행)
+  EXPECT_GT(v->tileAt(0, 1)->width(), v->width() / 2);  // 크게
+  QTest::mouseDClick(v.get(), Qt::LeftButton, Qt::NoModifier, v->tileAt(0, 1)->geometry().center());
+  EXPECT_FALSE(v->maximizedCell());
+  QTest::mouseDClick(v.get(), Qt::RightButton, Qt::NoModifier, center(*v, 0, 0));  // 왼쪽 단추만
+  EXPECT_FALSE(v->maximizedCell());
+
+  const auto wheel = [&](QPoint at, int dy) {
+    QWheelEvent e(QPointF(at), QPointF(v->mapToGlobal(at)), QPoint(), QPoint(0, dy), Qt::NoButton, Qt::NoModifier,
+                  Qt::NoScrollPhase, false);
+    QApplication::sendEvent(v.get(), &e);
+  };
+  TileWidget* t = v->tileAt(1, 0);
+  EXPECT_EQ(t->zoom(), 1);
+  wheel(center(*v, 1, 0), 120);
+  EXPECT_EQ(t->zoom(), 2);
+  EXPECT_EQ(t->property("zoom").toInt(), 2);
+  wheel(center(*v, 1, 0), 120);
+  wheel(center(*v, 1, 0), 120);
+  EXPECT_EQ(t->zoom(), 4);  // 4× 에서 멈춘다
+  EXPECT_EQ(v->tileAt(0, 0)->zoom(), 1);  // 다른 타일은 그대로
+  wheel(center(*v, 1, 0), -120);
+  EXPECT_EQ(t->zoom(), 2);
+  t->cycleZoom();  // Z: 2 → 4 → 1
+  EXPECT_EQ(t->zoom(), 4);
+  t->cycleZoom();
+  EXPECT_EQ(t->zoom(), 1);
 }
 
 TEST_F(GridViewTest, OpensOncePerCameraCellAndShowsFrames) {

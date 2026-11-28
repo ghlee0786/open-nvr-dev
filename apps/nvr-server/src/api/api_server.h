@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -69,6 +70,10 @@ class ApiServer {
   // 접속 허용 · 차단 목록(netfilter, V6) — TCP 를 받은 직후 · TLS 핸드셰이크가 바이트를 읽기 전에 출발지 IP 로 부른다.
   // false 면 아무것도 보내지 않고 끊는다. TLS 서버에만 걸린다(평문 개발 서버는 보지 않는다). nullptr 이면 모두 받는다.
   void setAcceptFilter(std::function<bool(const std::string& ip)> admit);
+  // 노드 간 리스너(7444)의 피어 문 한 곳(Q51 · Q17) — 부르면 클라이언트 인증서 없는 TLS 연결(TlsConfig::enroll_open 으로
+  // 받은 것)은 except 의 "METHOD 경로"(정확히 같은 것)만 통과하고 나머지는 라우트 전에 403 forbidden 이다(없는 경로 포함).
+  // 인증서를 낸 연결은 그대로 라우트로 간다(라우트의 requirePeer 가 한 번 더 본다). start 전에 부른다.
+  void requirePeerCert(std::set<std::string> except);
   // 별도 스레드에서 연다. port 0 이면 OS 가 고른다. TLS 문맥을 만들지 못했거나 열지 못하면 false.
   bool start(const std::string& host, uint16_t port);
   void stop();
@@ -116,6 +121,8 @@ class ApiServer {
   std::thread thread_;
   std::atomic<uint16_t> port_{0};
   std::vector<std::string> routes_;  // start 전에만 바뀐다
+  bool peer_cert_required_ = false;        // start 전에만 바뀐다(requirePeerCert)
+  std::set<std::string> certless_routes_;  // "METHOD 경로"
 };
 
 }  // namespace nvr::server::api

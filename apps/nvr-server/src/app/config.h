@@ -40,8 +40,12 @@ struct Config {
     std::string name;  // 사이트(관제센터) 표시 이름 — 로그인 응답 site.name(PRD R12.2). 클러스터 노드끼리 같은 값
   } site;
   cluster::ClusterSettings cluster;  // "cluster" 절 — cluster::parseClusterConfig 가 읽는다
+  // cluster.join_token_ttl_s — 조인 토큰 유효 기간(초, 0 = 기본 1년 — 시험용, 운영 전 3600 이하로, PRD R17.4 예외)
+  int64_t join_token_ttl_s = 0;
   std::vector<std::filesystem::path> volumes;  // 비면 <data_dir>/vol0
   std::vector<std::filesystem::path> spare_volumes;  // volumes 의 {path, role:"spare"}(PRD R2.6 — record 볼륨 장애 때 받는다)
+  // volumes[i] 의 설치 때 할당(max_use_pct, 0 = 정하지 않음) — 서버 첫 시동에 볼륨 한도로 적용한다(--setup, R22.13)
+  std::vector<int> volume_max_use_pct;
   std::filesystem::path log_dir;               // 비면 판의 로그 폴더(<data_dir>/logs — Linux 설치판은 /var/log 아래)
   std::string log_level = "info";
   KeyStoreConfig key_store;  // provider 가 비면 loadConfig 가 플랫폼 기본값(시험 모드 + test_passphrase 면 test-passphrase)으로 채운다
@@ -57,9 +61,14 @@ struct Config {
     // 첫 관리자 계정 이름(설치 마법사 5단계, 34장 3.4.1 ④). 계정 이름 규칙(auth::usernameViolation)을 어기면 loadConfig 가
     // 거부하고, users 가 빈 채 bootstrap_admin_password 만 있고 이 값이 없으면 서버가 시작을 거부한다.
     std::string admin_username;
+    // 첫 관리자가 첫 로그인 때 비밀번호를 바꿔야 하는가(--setup 이 씀 — 일회용 비밀번호면 늘 참, R22.13). 기본 거짓(개발 판).
+    bool admin_must_change = false;
     // 첫 관리 단말 IP(설치 마법사 9단계 MgmtIps, PRD R8.7 · R22.13). 단일 호스트만(아니면 loadConfig 가 거부). users 가
     // 빈 첫 시동에 첫 관리자와 함께 관리 단말 목록에 더한다.
     std::vector<std::string> mgmt_ips;
+    // 설치 마법사 3단계(R22.13): 카메라 대역(settings.camera_subnets) · 클라이언트 · 관리 단말 허용 대역(netfilter allow) —
+    // 첫 시동(users 0행)에만 적용한다.
+    std::vector<std::string> camera_subnets, client_cidrs;
   } bootstrap;
   struct {
     std::vector<std::string> reserved_names;  // 기본 금지 이름에 더할 이름(제품 · 업체 · 카메라 모델명)
