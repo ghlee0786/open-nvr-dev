@@ -327,3 +327,22 @@ TEST_F(SystemRoutesTest, SelfTestResultsAre404WithoutRegistry) {
   ASSERT_TRUE(api_->start("127.0.0.1", nvr::test::allocatePort()));
   EXPECT_EQ(call("GET", "/api/v1/system/selftest", admin_).first, 404);
 }
+
+// 총괄(U-046) — health 의 카메라 상태 수(PRD REST 표 /system/health). camera_states 는 상태마다 수이고 합이 cameras 다.
+// 수집 관리자가 없으면(시험 구성) 켜진 카메라는 연결을 열지 않은 것(idle), 끈 카메라는 disabled.
+TEST_F(SystemRoutesTest, HealthCountsCamerasByState) {
+  for (const auto& [id, enabled] : std::vector<std::pair<std::string, bool>>{{"cam-a", true}, {"cam-b", true}, {"cam-c", false}}) {
+    nvr::dto::Camera c;
+    c.id = id;
+    c.name = id;
+    c.host = "10.0.0.1";
+    c.enabled = enabled;
+    db::CameraRepo(*db_).put(c, std::nullopt);
+  }
+  auto [st, h] = call("GET", "/api/v1/system/health", admin_);
+  ASSERT_EQ(st, 200) << h.dump();
+  EXPECT_EQ(h["cameras"], 3);
+  EXPECT_EQ(h["camera_states"],
+            (json{{"online", 0}, {"offline", 0}, {"auth_failed", 0}, {"unsupported", 0}, {"idle", 2}, {"disabled", 1}}))
+      << h.dump();
+}

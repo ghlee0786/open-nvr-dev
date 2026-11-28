@@ -404,6 +404,7 @@ TEST(Ingest, AuthFailuresBackOffWithEventThenFixedPasswordReconnects) {
   mgr.start();
   ASSERT_TRUE(waitUntil([&] { return events(env, cam, "camera.auth_failed") == 1; }, 40s))
       << channel(mgr, cam, "record").dump(1);
+  EXPECT_EQ(mgr.cameraState(cam), "auth_failed");  // health camera_states(총괄 U-046)
   auto rch = channel(mgr, cam, "record");
   EXPECT_EQ(rch["state"], "backoff");
   const size_t tries = rch["attempts"].size();
@@ -418,6 +419,7 @@ TEST(Ingest, AuthFailuresBackOffWithEventThenFixedPasswordReconnects) {
   mgr.reconcile();
   ASSERT_TRUE(waitUntil([&] { return channel(mgr, cam, "record")["state"] == "streaming"; }, 30s))
       << channel(mgr, cam, "record").dump(1);
+  EXPECT_EQ(mgr.cameraState(cam), "online");
   mgr.stop();
   EXPECT_EQ(events(env, cam, "camera.online"), 1u);
 }
@@ -475,6 +477,28 @@ TEST(Ingest, AuthRejectionsAcrossRtspAndPullPointShareOneLimit) {
   mgr.stop();
   events.stop();
   th.join();
+}
+
+// 총괄(U-046) — health camera_states 의 카메라 상태 판정(SSE camera_state 이름). 연결을 열지 않은 카메라(시작 전 · 녹화 끔 ·
+// 시청 없음)는 idle, 마지막 시도가 미지원(rtsp:// 가 아닌 주소)으로 끝나면 unsupported, 연결 거부(네트워크)는 offline.
+TEST(Ingest, CameraStateNamesTheLastFailure) {
+  Env env;
+  const auto unsupported = env.addCamera("http://127.0.0.1:1/m", "http://127.0.0.1:1/s");
+  const auto refused = env.addCamera("rtsp://127.0.0.1:1/m2", "rtsp://127.0.0.1:1/s2");
+  const auto off = env.addCamera("rtsp://127.0.0.1:1/m3", "rtsp://127.0.0.1:1/s3", [](auto& c) { c.recording.mode = "off"; });
+  IngestOptions o{nullptr, 1, {}};
+  o.backoff_scale = 0.01;
+  CameraSessionManager mgr(*env.nvrdb, env.index.get(), o);
+  EXPECT_EQ(mgr.cameraState(unsupported), "idle");  // 시작 전
+  mgr.setRecordingAllowed(true);
+  mgr.start();
+  ASSERT_TRUE(waitUntil([&] { return mgr.cameraState(unsupported) == "unsupported"; }, 20s))
+      << channel(mgr, unsupported, "record").dump(1);
+  ASSERT_TRUE(waitUntil([&] { return channel(mgr, refused, "record")["attempts"].size() >= 2; }, 20s))
+      << channel(mgr, refused, "record").dump(1);
+  EXPECT_EQ(mgr.cameraState(refused), "offline");
+  EXPECT_EQ(mgr.cameraState(off), "idle");
+  mgr.stop();
 }
 
 // 카드 I 리뷰 B1 · B2(R15 · 결정 P(1)): 자격 증명은 카메라 host 와 같은 호스트의 주소로만, 장치 지문 불일치(device_mismatch)면
