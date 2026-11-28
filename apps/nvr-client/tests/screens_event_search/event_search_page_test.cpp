@@ -181,7 +181,7 @@ TEST_F(EventSearchPageTest, ElementIds) {
   // 22:00~06:00(+1일) · 월~금 은 켤 때를 위해 미리 채워 둔다(디자인 S6-03 「처음 상태」)
   EXPECT_TRUE(find<QAbstractButton>("S6-02-7d")->isChecked());
   EXPECT_FALSE(find<QAbstractButton>("S6-03-toggle")->isChecked());
-  EXPECT_FALSE(page_->query().hasQueryItem("tod_from"));
+  EXPECT_FALSE(page_->query().tod_from_s.has_value());
   find<QAbstractButton>("S6-03-toggle")->click();
   EXPECT_EQ(find<QTimeEdit>("S6-03-from")->time(), QTime(22, 0));
   EXPECT_EQ(find<QTimeEdit>("S6-03-to")->time(), QTime(6, 0));
