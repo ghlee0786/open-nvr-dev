@@ -15,6 +15,7 @@
 #include "api/core_routes.h"
 #include "db/repos.h"
 #include "media/ticket.h"
+#include "nvrcore/encoding.h"
 #include "nvrcore/time.h"
 #include "nvrstore/keys.h"
 #include "nvrstore/recindex.h"
@@ -328,6 +329,14 @@ TEST_F(AdminRoutesTest, KeysStatusBackupAndKekRotation) {
   EXPECT_TRUE(name.starts_with("keys-") && name.ends_with(".nkb")) << name;
   EXPECT_TRUE(fs::exists(keys_->keysDir() / "backup" / name));
   EXPECT_GE(b["expires_us"].get<int64_t>(), b["created_us"].get<int64_t>());
+  {
+    // U-054 K7 — 응답의 sha256 은 만든 백업 파일의 SHA-256(소문자 hex) — 백업 마법사 2단계가 보여 준다
+    std::ifstream in(keys_->keysDir() / "backup" / name, std::ios::binary);
+    const std::string body((std::istreambuf_iterator<char>(in)), {});
+    uint8_t h[32];
+    ASSERT_EQ(kc_sha256(reinterpret_cast<const uint8_t*>(body.data()), body.size(), h), KC_OK);
+    EXPECT_EQ(b.value("sha256", ""), nvr::hexEncode(h)) << b.dump();
+  }
   auto rows = audits("crypto.key_backup");
   ASSERT_FALSE(rows.empty());
   EXPECT_EQ(rows[0]["result"], "ok");
@@ -521,6 +530,8 @@ TEST_F(AdminRoutesTest, StorageVolumesAndEventTargets) {
   EXPECT_EQ(t["items"][0]["id"], "evt-local-1");
   // U-054 K3 ⑫ — 이 판은 이벤트 저장 대상으로 보내지 않는다(전송기 없음). 「정상」 으로 보이지 않게 state 는 inactive.
   for (const auto& item : t["items"]) EXPECT_EQ(item["state"], "inactive") << item.dump();
+  // U-054 K7 — 업로드 대기 수 pending(전송기가 없어 늘 0 — 카메라 설정 「▲ 업로드 대기 n」 이 뜨지 않는다)
+  for (const auto& item : t["items"]) EXPECT_EQ(item.value("pending", -1), 0) << item.dump();
   EXPECT_EQ(t["items"][0]["config"]["volume"], vol_id_);
   // 목록 전체를 바꾼다 — 빠진 것은 지운다
   std::tie(st, t) = call("PUT", "/api/v1/storage/event-targets", admin_,
@@ -704,6 +715,16 @@ TEST_F(AdminRoutesTest, StorageVolumeAcceptOverRest) {
   rec.start();
   ASSERT_EQ(index_->volumes()[0].state, "offline");
   ctx_.recorder = &rec;
+  {
+    // U-054 K7 — 녹화기가 아는 카메라는 녹화 상태가 시작된 시각 recording_state_since_us(µs)를 recording_state 곁에 싣는다
+    // (recording_state 는 문자열 그대로 — 알람 콘솔이 문자열로 읽는다)
+    auto [cst, cam] = call("GET", "/api/v1/cameras/cam-1", admin_);
+    ASSERT_EQ(cst, 200) << cam.dump();
+    ASSERT_TRUE(cam["recording_state"].is_string()) << cam.dump();
+    ASSERT_TRUE(cam["recording_state_since_us"].is_number_integer()) << cam.dump();
+    EXPECT_GT(cam["recording_state_since_us"].get<int64_t>(), 0);
+    EXPECT_LE(cam["recording_state_since_us"].get<int64_t>(), nvr::nowUs());
+  }
 
   const std::string path = "/api/v1/storage/volumes/" + std::to_string(vol_id_) + "/accept";
   EXPECT_EQ(call("POST", path, login("monitor1", kPw), {{"password", kPw}, {"reason", "디스크 교체"}}).first, 403);
