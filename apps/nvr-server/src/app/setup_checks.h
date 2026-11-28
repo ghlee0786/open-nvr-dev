@@ -7,6 +7,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nvr::server::app {
@@ -20,6 +21,10 @@ struct SetupItem {
 // values 의 "Scope"(쉼표 키 목록 또는 "*", 없으면 "*")에 든 키만 검사한다. 검사한 키마다 문제가 없으면 ok 항목
 // 하나, 있으면 문제마다 warn · error 항목 하나.
 std::vector<SetupItem> checkSetup(const std::map<std::string, std::string>& values);
+
+// 비밀 파일 내용에서 쓰는 부분 — 앞의 UTF-8 BOM 과 앞뒤 공백 · 줄바꿈(0x20 이하)을 뺀다(설치 관리자 TakeSecretFile 과 같은
+// 규칙). 검사(readSecret) · --setup · 서버 첫 시동이 같은 규칙으로 읽는다(리뷰 dba1 M2).
+std::string_view trimSecret(std::string_view raw);
 
 // ---- 플랫폼 부분(setup_checks_win.cpp · setup_checks_linux.cpp)
 

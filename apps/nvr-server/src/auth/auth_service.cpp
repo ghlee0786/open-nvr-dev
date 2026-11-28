@@ -1144,7 +1144,8 @@ bool AuthService::changePassword(const std::string& user_id, std::string_view ol
 
 namespace {
 
-void createAdmin(AuthService& auth, db::Database& db, const std::string& username, std::string_view password) {
+void createAdmin(AuthService& auth, db::Database& db, const std::string& username, std::string_view password,
+                 bool must_change) {
   db::UserRepo users(db);
   db.transaction([&](db::Database&) {
     if (!users.empty()) return;
@@ -1156,19 +1157,19 @@ void createAdmin(AuthService& auth, db::Database& db, const std::string& usernam
     admin.display_name = "관리자";
     admin.roles = {kSysadminRole};
     users.put(admin, std::nullopt);
-    auth.setPassword(admin.id, password, false);
+    auth.setPassword(admin.id, password, must_change);
   });
 }
 
 }  // namespace
 
-void AuthService::bootstrapAdmin(const std::string& username, std::string_view password) {
+void AuthService::bootstrapAdmin(const std::string& username, std::string_view password, bool must_change) {
   if (auto why = usernameViolation(username); !why.empty())
     throw std::invalid_argument("bootstrap.admin_username 이 계정 이름 규칙을 어긴다(" + why + "): " + username);
-  createAdmin(*this, db_, username, password);
+  createAdmin(*this, db_, username, password, must_change);
 }
 
-void AuthService::bootstrapAdmin(std::string_view password) { createAdmin(*this, db_, "admin", password); }
+void AuthService::bootstrapAdmin(std::string_view password) { createAdmin(*this, db_, "admin", password, false); }
 
 std::string AuthService::usernameViolation(std::string_view name) const {
   return auth::usernameViolation(name, opts_.reserved_names);

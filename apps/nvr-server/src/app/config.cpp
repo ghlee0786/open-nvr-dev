@@ -134,6 +134,7 @@ Config loadConfig(const fs::path& file, const ConfigOverrides& overrides) {
       c.account.reserved_names = a->value("reserved_names", std::vector<std::string>{});
     if (auto b = j.find("bootstrap"); b != j.end() && b->is_object()) {
       c.bootstrap.admin_username = b->value("admin_username", "");
+      c.bootstrap.admin_must_change = b->value("admin_must_change", false);
       c.bootstrap.mgmt_ips = b->value("mgmt_ips", std::vector<std::string>{});
       c.bootstrap.camera_subnets = b->value("camera_subnets", std::vector<std::string>{});
       c.bootstrap.client_cidrs = b->value("client_cidrs", std::vector<std::string>{});

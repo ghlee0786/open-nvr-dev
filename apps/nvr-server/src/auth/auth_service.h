@@ -191,8 +191,9 @@ class AuthService {
   // 비밀번호를 바꾸고 이력에 남긴다(검사는 하지 않는다).
   void setPassword(const std::string& user_id, std::string_view pw, bool must_change);
   // users 가 비었을 때만 첫 관리자(role-sysadmin)를 username 으로 만든다(설정 bootstrap.admin_username). 이름이 계정
-  // 이름 규칙(usernameViolation)을 어기거나 비밀번호가 조합 규칙을 어기면 std::invalid_argument.
-  void bootstrapAdmin(const std::string& username, std::string_view password);
+  // 이름 규칙(usernameViolation)을 어기거나 비밀번호가 조합 규칙을 어기면 std::invalid_argument. must_change 면 첫 로그인 때
+  // 비밀번호를 바꿔야 한다(설정 bootstrap.admin_must_change).
+  void bootstrapAdmin(const std::string& username, std::string_view password, bool must_change = false);
   // 옛 API — 프로세스 안 시험의 고정 이름 admin. 이름 규칙을 보지 않는다(서버 시작 경로는 쓰지 않는다).
   void bootstrapAdmin(std::string_view password);
   // 이 서버 설정의 계정 이름 규칙(usernameViolation + AuthOptions::reserved_names)

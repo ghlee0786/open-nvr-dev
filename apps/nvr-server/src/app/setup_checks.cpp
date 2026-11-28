@@ -32,6 +32,13 @@ namespace nvr::server::app {
 
 namespace fs = std::filesystem;
 
+std::string_view trimSecret(std::string_view raw) {
+  if (raw.starts_with("\xEF\xBB\xBF")) raw.remove_prefix(3);
+  while (!raw.empty() && static_cast<unsigned char>(raw.front()) <= ' ') raw.remove_prefix(1);
+  while (!raw.empty() && static_cast<unsigned char>(raw.back()) <= ' ') raw.remove_suffix(1);
+  return raw;
+}
+
 namespace {
 
 // 설치 관리자 F_* 항목 이름(korean).
@@ -211,10 +218,8 @@ std::optional<kcrypto::SecretBytes> readSecret(const fs::path& p) {
   std::ifstream f(p, std::ios::binary);
   if (!f) return std::nullopt;
   std::string raw((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-  size_t b = raw.rfind("\xEF\xBB\xBF", 0) == 0 ? 3 : 0, e = raw.size();
-  while (b < e && static_cast<unsigned char>(raw[b]) <= ' ') ++b;
-  while (e > b && static_cast<unsigned char>(raw[e - 1]) <= ' ') --e;
-  kcrypto::SecretBytes out(reinterpret_cast<const uint8_t*>(raw.data()) + b, e - b);
+  const std::string_view t = trimSecret(raw);
+  kcrypto::SecretBytes out(reinterpret_cast<const uint8_t*>(t.data()), t.size());
   kc_secure_zero(raw.data(), raw.size());
   return out;
 }

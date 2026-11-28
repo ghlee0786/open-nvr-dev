@@ -844,7 +844,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
                           {"event", "server.bootstrap_mgmt_ip_missing"},
                           {"hint", "설정 bootstrap.mgmt_ips 에 첫 관리 단말 IP 를 둔다(로컬 복구: nvr-server admin mgmt-ip add <ip>)"}});
       }
-      auth.bootstrapAdmin(cfg.bootstrap.admin_username, password);
+      auth.bootstrapAdmin(cfg.bootstrap.admin_username, password, cfg.bootstrap.admin_must_change);
     } catch (const std::exception& e) {
       nvr::log::json({{"level", "error"}, {"event", "server.bootstrap_admin_failed"}, {"error", e.what()}});
     }

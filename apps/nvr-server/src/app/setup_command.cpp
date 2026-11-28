@@ -163,6 +163,8 @@ int runSetupCommand(const fs::path& config_file, const fs::path& answers, std::o
   for (const auto& [key, field] : ports)
     if (has(key)) c[field] = std::stoi(v[key]);
   if (has("AdminUser") && !witness) obj("bootstrap")["admin_username"] = v["AdminUser"];
+  // 첫 로그인 때 비밀번호 변경(R22.13): 일회용 비밀번호면 늘, 운영자가 준 비밀번호면 AdminMustChange(기본 1)
+  if (!witness) obj("bootstrap")["admin_must_change"] = !has("AdminPasswordFile") || v["AdminMustChange"] != "0";
   if (v.count("MgmtIps") && !witness) obj("bootstrap")["mgmt_ips"] = splitList(v["MgmtIps"]);
   if (has("KeyProvider")) obj("key_store")["provider"] = v["KeyProvider"];
   if (has("NodeName")) obj("node")["name"] = v["NodeName"];
@@ -185,7 +187,7 @@ int runSetupCommand(const fs::path& config_file, const fs::path& answers, std::o
     if (has("AdminPasswordFile")) {
       const fs::path src = fromU8(v["AdminPasswordFile"]);
       std::string pw = readFile(src);
-      const bool ok = writeFile(data / "admin-password.txt", pw);
+      const bool ok = writeFile(data / "admin-password.txt", std::string(trimSecret(pw)));
       std::fill(pw.begin(), pw.end(), '\0');
       wipeFile(src);
       if (!ok) {
@@ -243,9 +245,12 @@ std::string takeBootstrapPassword(const fs::path& data_dir) {
   if (const fs::path given = data_dir / "admin-password.txt"; fs::exists(given, ec)) {
     std::string pw = readFile(given);
     wipeFile(given);
-    return pw;
+    std::string out(trimSecret(pw));
+    std::fill(pw.begin(), pw.end(), '\0');
+    return out;
   }
-  if (const fs::path one = data_dir / "bootstrap-admin-password.txt"; fs::exists(one, ec)) return readFile(one);
+  if (const fs::path one = data_dir / "bootstrap-admin-password.txt"; fs::exists(one, ec))
+    return std::string(trimSecret(readFile(one)));
   return {};
 }
 
