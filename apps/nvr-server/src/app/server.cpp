@@ -749,7 +749,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
                                               "&to=" + std::to_string(to),
                                           "", 500, 2000);
       const json b = r.status == 200 ? json::parse(r.body, nullptr, false) : json();
-      if (b.is_object() && b.contains("spans")) return b["spans"];
+      if (b.is_object() && b.contains("spans")) return std::optional<json>(b["spans"]);
       return std::nullopt;
     }
     return std::nullopt;
