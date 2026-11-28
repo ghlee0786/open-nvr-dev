@@ -1,5 +1,7 @@
 #include "api/core_routes.h"
 
+#include <algorithm>
+#include <map>
 #include <optional>
 #include <set>
 #include <span>
@@ -14,6 +16,7 @@
 #include "ingest/session_budget.h"
 #include "record/recorder.h"
 #include "onvif/camera_scope.h"
+#include "onvif/discovery.h"
 
 namespace nvr::server::api {
 
@@ -187,11 +190,51 @@ bool checkCredentialHosts(const RouteContext& d, const Request& req, Response& r
   return true;
 }
 
-json cameraOut(const RouteContext& d, dto::Camera c, uint32_t perms) {
+std::string lowered(std::string s) {
+  std::transform(s.begin(), s.end(), s.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+  return s;
+}
+
+// 제안 지역(U-054 · E2E-S11-02): 조사 때 받은 Scopes location(capabilities.device.scopes) 값마다 차례로 — 지역 경로(뿌리부터 이름을
+// "/" 로 이음)와 같으면 그 지역, 아니면 값의 마지막 마디가 이름인 지역이 하나뿐이면 그 지역(대소문자 무시). 없으면 null.
+json suggestedRegion(const dto::Camera& c, const std::vector<dto::Region>& regions) {
+  const json scopes = c.capabilities.is_object() && c.capabilities.contains("device") && c.capabilities["device"].is_object()
+                           ? c.capabilities["device"].value("scopes", json::array())
+                           : json::array();
+  if (!scopes.is_array() || scopes.empty() || regions.empty()) return nullptr;
+  std::vector<std::string> raw;
+  for (const auto& s : scopes)
+    if (s.is_string()) raw.push_back(s.get<std::string>());
+  std::map<std::string, const dto::Region*> by_id;
+  for (const auto& r : regions) by_id[r.id] = &r;
+  auto path = [&](const dto::Region& r) {
+    std::string p = r.name;
+    const dto::Region* cur = &r;
+    for (int depth = 0; depth < 64 && !cur->parent_id.empty() && by_id.count(cur->parent_id); ++depth) {
+      cur = by_id[cur->parent_id];
+      p = cur->name + "/" + p;
+    }
+    return lowered(p);
+  };
+  for (const auto& v : onvif::scopeValues(raw, "location")) {
+    const std::string want = lowered(v), leaf = want.substr(want.rfind('/') == std::string::npos ? 0 : want.rfind('/') + 1);
+    const dto::Region* by_name = nullptr;
+    int named = 0;
+    for (const auto& r : regions) {
+      if (path(r) == want) return r.id;
+      if (lowered(r.name) == leaf) by_name = &r, ++named;
+    }
+    if (named == 1) return by_name->id;
+  }
+  return nullptr;
+}
+
+json cameraOut(const RouteContext& d, dto::Camera c, uint32_t perms, const std::vector<dto::Region>& regions) {
   c.password.clear();
   c.effective_perms = perms;
   c.groups = db::GroupRepo(*d.db).groupsOf(c.id);
   json out = c;
+  out["suggested_region_id"] = suggestedRegion(c, regions);
   // recording_state(PRD R12 GET /cameras) — SSE recording_state 는 오르내릴 때만 나오므로, 녹화가 시작된 뒤 접속한 클라이언트는
   // 이것이 없으면 타일이 계속 "녹화 상태 모름"이었다(2026-10-26 실 카메라 헤디드 시험). 녹화 채널이 받는 중이면 recording,
   // 녹화를 끈 카메라는 not_recording. 그 밖(연결 중 · 끊김)은 판정을 SSE(gap) 에 맡기고 싣지 않는다.
@@ -277,8 +320,9 @@ bool refuseSessionBudget(Response& res, const dto::Camera& before, const dto::Ca
 void registerCameraRoutes(ApiServer& api, RouteContext& d) {
   api.route("GET", "/api/v1/cameras", "", [&d](const Request&, Response& res, const auth::Principal& p) {
     json out = json::array();
+    const auto regions = db::RegionRepo(*d.db).list();
     for (auto& c : db::CameraRepo(*d.db).list())
-      if (uint32_t perms = d.perms->cameraPerms(p, c.id)) out.push_back(cameraOut(d, std::move(c), perms));
+      if (uint32_t perms = d.perms->cameraPerms(p, c.id)) out.push_back(cameraOut(d, std::move(c), perms, regions));
     sendJson(res, 200, out);
   });
 
@@ -287,7 +331,7 @@ void registerCameraRoutes(ApiServer& api, RouteContext& d) {
     uint32_t perms = c ? d.perms->cameraPerms(p, c->id) : 0;
     // 권한 없는 카메라는 있는지도 드러내지 않는다.
     if (!perms) return sendError(res, 404, "not_found", "카메라가 없다");
-    sendJson(res, 200, cameraOut(d, std::move(*c), perms));
+    sendJson(res, 200, cameraOut(d, std::move(*c), perms, db::RegionRepo(*d.db).list()));
   });
 
   api.route("POST", "/api/v1/cameras", "camera.manage",
@@ -317,7 +361,7 @@ void registerCameraRoutes(ApiServer& api, RouteContext& d) {
               if (refuseSessionBudget(res, dto::Camera{}, c)) return;
               saveCamera(d, p, req, nullptr, c);
               auditWrite(d, p, req, "camera.create", c.id, c.name);
-              sendJson(res, 201, cameraOut(d, *repo.get(c.id), d.perms->cameraPerms(p, c.id)));
+              sendJson(res, 201, cameraOut(d, *repo.get(c.id), d.perms->cameraPerms(p, c.id), db::RegionRepo(*d.db).list()));
             });
 
   api.route("PUT", "/api/v1/cameras/:id", "camera.manage",
@@ -388,7 +432,7 @@ void registerCameraRoutes(ApiServer& api, RouteContext& d) {
               if (refuseSessionBudget(res, *old, c)) return;
               saveCamera(d, p, req, &*old, c);
               auditWrite(d, p, req, "camera.update", c.id, c.password.empty() ? "" : "password");
-              sendJson(res, 200, cameraOut(d, *repo.get(c.id), d.perms->cameraPerms(p, c.id)));
+              sendJson(res, 200, cameraOut(d, *repo.get(c.id), d.perms->cameraPerms(p, c.id), db::RegionRepo(*d.db).list()));
             });
 
   api.route("DELETE", "/api/v1/cameras/:id", "camera.manage",
