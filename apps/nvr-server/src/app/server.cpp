@@ -652,6 +652,11 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     for (const auto& c : sessions.recordingDigest()) a.push_back(c);
     return a;
   };
+  cluster.record_blocked = [&sessions] {  // H5-4 — 세션 한도로 녹화가 막힌 카메라(옛 노드가 보고 양보한다)
+    json a = json::array();
+    for (const auto& c : sessions.recordBlocked()) a.push_back(c);
+    return a;
+  };
   sessions.setPeerSessions(
       [&cluster](const std::string& cam, int64_t max_age_us) { return cluster.peerCameraSessions(cam, max_age_us); });
   sessions.setAudit(&audit);
@@ -1241,6 +1246,18 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     }
     if (std::chrono::steady_clock::now() >= next_handover) {  // 녹화 넘겨주기(H5-1) — 1초마다(span 보고는 따로 스레드)
       next_handover = std::chrono::steady_clock::now() + 1s;
+      // 양보(H5-4, R7.5 예외): 새 Active 가 세션 한도로 못 연다고 두 번 연속 알린 카메라는 겹치지 않고 곧바로 멈춘다
+      const auto blocked = cluster.activeRecordBlocked(kActiveDigestMaxAgeUs);
+      for (auto& d : handover.yieldBlocked(blocked ? std::optional(blocked->cameras) : std::nullopt,
+                                           blocked ? blocked->heartbeat_us : 0)) {
+        auth::AuditEvent ae;
+        ae.action = "recording.handover_yield";
+        ae.target = d["camera"].get<std::string>();
+        ae.reason = "session_limit";
+        ae.detail = std::move(d);
+        audit.write(ae);
+        nvr::log::json({{"level", "warn"}, {"event", "recording.handover_yield"}, {"detail", ae.detail}});
+      }
       sessions.setRecordingKeep(handover.tick(cluster.activeRecordingDigest(kActiveDigestMaxAgeUs), nvr::monotonicUs()));
       if (gap_meter.active())
         if (auto d = gap_meter.tick(sessions.recordingDigest(), cluster.peerRecordingSeen(gap_meter.from()), nvr::nowUs())) {
