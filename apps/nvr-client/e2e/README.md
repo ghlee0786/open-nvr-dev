@@ -67,6 +67,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -NoBuild -Fo
 | `steps[].overlay` | 그 단계부터 화면 위쪽 가운데에 띄울 안내 글(`scripts/e2e/overlay.ps1` — 늘 위 · 클릭 통과 · 포커스를 빼앗지 않음, 드라이버로 보내지 않는다). 시나리오가 끝나면 닫는다. `grab` 은 위젯을 그리므로 안내 창은 찍히지 않는다. |
 | `compare[]` | 모든 단계가 통과하면 `scripts/e2e-compare.ps1 -Board <board> -Client data/e2e/slot-NN/<이름>/<image>` 로 `data/e2e/slot-NN/compare/<이름>-<board>.png` 를 만든다. |
 | `client_args` | 클라이언트에 더 줄 인자(선택). |
+| `server` | `"empty"` 이면 빈 서버로 시작한다(`.dev/run-demo.ps1 -Empty` — 관리자 계정 · 더미 카메라는 있고, 카메라 등록 · 레이아웃 저장은 안 함). 첫 설치 → 카메라 등록(SB1) 같은 흐름. 없으면 카메라 10대 · 레이아웃 두 탭이 든 데모. |
 | `skip` | 돌리지 않을 사유(예: 「범위 밖 — U-044 ③」) — 있으면 그 시나리오는 사유와 함께 「건너뜀」(종료 코드에 안 셈 · 증빙 result.json exit_code 3). |
 | `needs_focus` | `true` 면 진짜 OS 포커스 · 활성 창이 있어야 하는 시나리오(창 단축키) — 데스크톱 잠금 안에서 하나씩 돈다(선택, 기본 `false`). |
 | `requires` | `{"nodes": 2, "witness": true}` 이면 두 노드 + 증인에서 돈다 — 한 노드 시나리오가 끝난 뒤 `.dev/run-demo.ps1 -Cluster` 로 다시 띄운다(A = REST B+0 · Active 우선, B = B+4 · peer B+6, 증인 peer B+7, 시험 PKI 로 두 노드가 같은 REST 인증서). 이 PC 에 갖춰지지 않았을 때(run-demo -Cluster 종료 코드 3 — TLS 판 · python cryptography 없음)만 **건너뜀**이고, 증인 · B 가 끝남 · A 가 Active 가 되지 않음 · 인증서 넣기 실패는 실패. 클라이언트는 `--server` A 로 시작한다(B 는 로그인 응답의 `cluster.nodes`). 치환 `${node_a_api}` · `${node_b_api}`. |

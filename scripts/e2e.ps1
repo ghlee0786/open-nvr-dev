@@ -610,6 +610,9 @@ function Invoke-Scenarios($files, [string[]]$extra, [string]$kind) {
     }
     Say "3/4 시나리오 $($f.Name) — 새 데이터 폴더 · 새 서버"
     $script:demoArgs = $baseArgs + @("-Reset")
+    # "server": "empty" — 빈 서버(카메라 · 레이아웃 미리 등록 안 함, run-demo -Empty): 첫 설치 → 카메라 등록(SB1) 시나리오
+    $srv = ([IO.File]::ReadAllText($f.FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json).PSObject.Properties["server"]
+    if ($srv -and "$($srv.Value)" -eq "empty") { $script:demoArgs += "-Empty" }
     $run = Start-DemoServer $extra $kind
     $script:demoArgs = $baseArgs
     if (-not $run) {
