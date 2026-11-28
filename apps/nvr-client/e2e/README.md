@@ -53,12 +53,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Stop -Slot 
 | `steps[]` | 차례로 실행한다. 하나라도 실패(`ok: false` · `expect` 불일치 · 시간 초과)하면 그 시나리오는 실패하고 나머지 단계는 건너뛴다. |
 | `steps[].cmd` 와 그 필드 | 드라이버로 그대로 보낸다(아래 명령 표). |
 | `steps[].expect` | 응답의 필드와 글자로 비교한다(`true` 와 `"true"` 는 같다). 예: `{ "tileState": "T1", "enabled": true }` |
+| `steps[].expect_prefix` | `expect` 와 같되 응답 필드가 그 글로 **시작**하면 맞다(예: `{ "text": "자동 저장됨" }` — 「자동 저장됨 14:03」). |
 | `steps[].pause` | 그 단계 앞에서 기다릴 ms. `cmd` 없이 `pause` 만 있어도 된다. |
 | `steps[].note` | 진행 표시에 붙는 설명(드라이버로 보내지 않는다). |
 | `steps[].overlay` | 그 단계부터 화면 위쪽 가운데에 띄울 안내 글(`scripts/e2e/overlay.ps1` — 늘 위 · 클릭 통과 · 포커스를 빼앗지 않음, 드라이버로 보내지 않는다). 시나리오가 끝나면 닫는다. `grab` 은 위젯을 그리므로 안내 창은 찍히지 않는다. |
 | `compare[]` | 모든 단계가 통과하면 `scripts/e2e-compare.ps1 -Board <board> -Client data/e2e/slot-NN/<이름>/<image>` 로 `data/e2e/slot-NN/compare/<이름>-<board>.png` 를 만든다. |
 | `client_args` | 클라이언트에 더 줄 인자(선택). |
 | `needs_focus` | `true` 면 진짜 OS 포커스 · 활성 창이 있어야 하는 시나리오(창 단축키) — 데스크톱 잠금 안에서 하나씩 돈다(선택, 기본 `false`). |
+| `requires` | `{"nodes": 2, "witness": true}` 이면 두 노드 + 증인에서 돈다 — 한 노드 시나리오가 끝난 뒤 `.dev/run-demo.ps1 -Cluster` 로 다시 띄운다(A = REST B+0 · Active 우선, B = B+4 · peer B+6, 증인 peer B+7, 시험 PKI 로 두 노드가 같은 REST 인증서). 이 PC 에 갖춰지지 않았을 때(run-demo -Cluster 종료 코드 3 — TLS 판 · python cryptography 없음)만 **건너뜀**이고, 증인 · B 가 끝남 · A 가 Active 가 되지 않음 · 인증서 넣기 실패는 실패. 클라이언트는 `--server` A 로 시작한다(B 는 로그인 응답의 `cluster.nodes`). 치환 `${node_a_api}` · `${node_b_api}`. |
+| `steps[].cluster` | 실행기가 하는 노드 단계(드라이버로 보내지 않는다): `kill-active`(지금 Active 강제 종료 · 시각 `kill-active`) · `kill` + `node: "a"\|"b"`(시각 `<node>/kill`) · `start` + `node`(같은 설정 · 데이터 폴더 · 포트로 되살림, 시각 `<node>/start`) · `wait-active` + `node` + `timeout_ms`(로그 `cluster.state` 가 active 가 될 때까지 — 그 노드가 `cluster.promote_blocked` 를 남기면 실패) · `switchover`(Active 에서 `POST /cluster/switchover`). |
+| `steps[].budget_from` · `budget_ms` | 그 단계가 끝난 시각 − `budget_from` 시각이 `budget_ms` 를 넘으면 실패(예: `kill-active` → 첫 프레임 ≤ 10500 ms, R7.6). 잰 값은 결과 표 `측정` 칸. |
 
 문자열 안의 `${user}` · `${password}`(데모 관리자) · `${server}`(REST 주소) · `${out}`(산출물 폴더) · `${root}`(저장소)와 슬롯 포트 `${port_base}`(기준 포트 B) · `${sim_rtsp_port}`(onvif-sim RTSP, B+11) · `${sim_camera_port_<k>}`(`tools/onvif-sim/cameras.json` 의 k 번째 카메라 ONVIF 포트, 1부터 — cam01 은 `${sim_camera_port_1}` = B+21)는 실행할 때 바뀐다. 포트를 숫자로 적지 않는다(슬롯마다 다르다). `grab` 의 상대 `path` 는 산출물 폴더 기준이다.
 
