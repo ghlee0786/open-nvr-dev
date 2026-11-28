@@ -691,7 +691,46 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   routes.media = &media;
   media::registerEndpointRoutes(api, perms, tickets,
                                 {media_url, node_id, routes.media_url_for, [&auth] { return auth.permEpoch(); }});
-  playback::registerRoutes(api, *index, perms);
+  // 노드를 넘는 타임라인(R7.5 · H4-3): 녹화 위치 표의 다른 노드 구간은 그 노드에 노드 간 GET /cluster/spans 로 묻는다
+  playback::PeerTimeline peer_timeline;
+  peer_timeline.self = node_id;
+  peer_timeline.locations = [&db](const std::string& cam, int64_t from, int64_t to) {
+    std::vector<std::tuple<std::string, int64_t, int64_t>> out;
+    for (const auto& r : db->query("SELECT node_id, from_us, to_us FROM recording_locations WHERE camera_id=? AND stream=0 "
+                                   "AND from_us<=? AND (to_us IS NULL OR to_us>=?)",
+                                   {cam, to, from}))
+      out.emplace_back(r["node_id"], r["from_us"], r["to_us"].is_null() ? int64_t{-1} : r["to_us"].get<int64_t>());
+    return out;
+  };
+  peer_timeline.fetch = [&](const std::string& node, const std::string& cam, int64_t from,
+                            int64_t to) -> std::optional<json> {
+    for (const auto& p : cc.peers) {
+      if (p.node_id != node) continue;
+      const auto r = cluster::peerRequest(peer_tls, p.url, node, "GET",
+                                          "/api/v1/cluster/spans?camera=" + cam + "&from=" + std::to_string(from) +
+                                              "&to=" + std::to_string(to),
+                                          "", 500, 2000);
+      const json b = r.status == 200 ? json::parse(r.body, nullptr, false) : json();
+      if (b.is_object() && b.contains("spans")) return b["spans"];
+      return std::nullopt;
+    }
+    return std::nullopt;
+  };
+  playback::registerRoutes(api, *index, perms, &peer_timeline);
+  if (peer_api)
+    peer_api->publicRoute("GET", "/api/v1/cluster/spans", [&](const httplib::Request& req, httplib::Response& res) {
+      if (!cluster::requirePeer(req, res, cfg.cluster.peer_ids)) return;
+      int64_t from = 0, to = 0;
+      try {
+        from = std::stoll(req.get_param_value("from"));
+        to = std::stoll(req.get_param_value("to"));
+      } catch (...) {
+        return api::sendError(res, 400, "bad_request", "camera · from · to 가 필요하다");
+      }
+      const std::string cam = req.get_param_value("camera");
+      if (cam.empty() || from >= to) return api::sendError(res, 400, "bad_request", "camera · from < to 가 필요하다");
+      api::sendJson(res, 200, {{"spans", playback::localSpans(*index, cam, from, to)}});
+    });
 
   // Active 는 모두 녹화한다. Standby 는 dual_record 카메라만 녹화한다(PRD R7.5 — 카메라별 판정은 세션 관리자가 한다).
   // fenced 는 하던 녹화를 계속한다(영상 보존 우선).
