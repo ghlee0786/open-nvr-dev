@@ -2154,6 +2154,7 @@ TEST_F(ClusterTest, ResumeBeforeSessionReplicatedIsUnknown) {
   auto r = b_.auth->resume(lr.token, lr.resume_secret, "127.0.0.1");
   EXPECT_FALSE(r);
   EXPECT_EQ(r.error, "session_unknown");
+}
 
 // H1-b(PRD R7.2 되돌림): auto_failback 이 켜져 있으면 priority 가 높은 노드(A, 100)가 장애 뒤 돌아와 Standby 로 따라잡으면
 // Active(B, 0)가 수동 전환과 같은 절차로 되돌린다(epoch +1 · 감사 cluster.switchover reason auto_failback).
