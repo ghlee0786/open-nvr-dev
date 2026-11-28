@@ -18,6 +18,7 @@
 #include "api/api_server.h"
 #include "auth/auth.h"
 #include "ingest/camera_session_manager.h"
+#include "ingest/recording_gap.h"
 #include "ingest/recording_handover.h"
 #include "ingest/routes.h"
 #include "nvrcore/log.h"
@@ -29,6 +30,7 @@ using namespace std::chrono_literals;
 using nlohmann::json;
 using nvr::server::ingest::CameraSessionManager;
 using nvr::server::ingest::IngestOptions;
+using nvr::server::ingest::RecordingGapMeter;
 using nvr::server::ingest::RecordingHandover;
 using nvr::server::record::Recorder;
 using nvr::server::record::RecorderOptions;
@@ -847,4 +849,58 @@ TEST(Ingest, RecordingDigestListsStreamingRecordChannelsOnly) {
   ASSERT_TRUE(waitUntil([&] { return mgr.recordingDigest() == std::set<std::string>{cam}; }, 45s)) << channel(mgr, cam, "record").dump();
   EXPECT_NE(channel(mgr, dead, "record")["state"], "idle");
   mgr.stop();
+}
+
+// H5-2(PRD R7.6 「실제 공백은 카메라마다 잰다」): 새 Active 는 옛 Active 가 녹화하던 카메라(그 노드 하트비트 digest 에서 마지막으로
+// 본 시각)가 자기 digest 에 처음 나타날 때 공백을 잰다 — 모두 재면 감사 cluster.failover detail 을 한 번 낸다.
+TEST(RecordingGapMeter, FailoverGapIsFirstOwnRecordingMinusOldLastSeen) {
+  using S = std::set<std::string>;
+  const std::map<std::string, int64_t> old{{"c1", 95'000'000}, {"c2", 94'000'000}, {"gone", 10'000'000}};
+  RecordingGapMeter g;
+  g.begin("failover", "node-a", 2, 100'000'000);
+  EXPECT_TRUE(g.active());
+  EXPECT_EQ(g.from(), "node-a");
+  EXPECT_EQ(g.tick(S{}, old, 101'000'000), std::nullopt);
+  EXPECT_EQ(g.tick(S{"c1"}, old, 103'000'000), std::nullopt);  // c2 는 아직
+  const auto d = g.tick(S{"c1", "c2"}, old, 104'000'000);
+  ASSERT_TRUE(d.has_value());
+  EXPECT_EQ((*d)["reason"], "failover");
+  EXPECT_EQ((*d)["from"], "node-a");
+  EXPECT_EQ((*d)["epoch"], 2);
+  EXPECT_EQ((*d)["gaps"], (json{{"c1", 8000}, {"c2", 10000}}));  // 오래전에 본 카메라(gone)는 옛 Active 의 녹화가 아니다
+  EXPECT_EQ((*d)["unmeasured"], json::array());
+  EXPECT_EQ((*d)["max_gap_ms"], 10000);
+  EXPECT_FALSE(g.active());
+  EXPECT_EQ(g.tick(S{"c1", "c2"}, old, 105'000'000), std::nullopt);  // 한 번만
+}
+
+// 수동 전환(make-before-break): 새 노드가 녹화를 시작할 때 옛 노드가 아직 녹화 중으로 보이면 공백 0.
+TEST(RecordingGapMeter, SwitchoverOverlapIsZero) {
+  RecordingGapMeter g;
+  g.begin("switchover", "node-a", 3, 100'000'000);
+  const auto d = g.tick({"c1"}, {{"c1", 100'500'000}}, 101'000'000);
+  ASSERT_TRUE(d.has_value());
+  EXPECT_EQ((*d)["gaps"], (json{{"c1", 0}}));
+  EXPECT_EQ((*d)["reason"], "switchover");
+}
+
+// 새 노드가 끝내 녹화하지 못한 카메라(세션 한도 등)는 시간이 지나면 unmeasured 로 낸다. 옛 Active 가 녹화하던 카메라가
+// 없으면 곧바로 빈 공백으로 낸다.
+TEST(RecordingGapMeter, TimeoutReportsUnmeasuredAndEmptyIsImmediate) {
+  using S = std::set<std::string>;
+  const std::map<std::string, int64_t> old{{"c1", 99'000'000}, {"c2", 99'000'000}};
+  RecordingGapMeter g;
+  g.begin("failover", "node-a", 2, 100'000'000);
+  EXPECT_EQ(g.tick(S{"c1"}, old, 102'000'000), std::nullopt);
+  EXPECT_EQ(g.tick(S{"c1"}, old, 159'999'999), std::nullopt);
+  const auto d = g.tick(S{"c1"}, old, 160'000'000);
+  ASSERT_TRUE(d.has_value());
+  EXPECT_EQ((*d)["gaps"], (json{{"c1", 3000}}));
+  EXPECT_EQ((*d)["unmeasured"], json::array({"c2"}));
+  RecordingGapMeter e;
+  e.begin("failover", "node-a", 2, 100'000'000);
+  const auto de = e.tick(S{}, {}, 100'500'000);
+  ASSERT_TRUE(de.has_value());
+  EXPECT_EQ((*de)["gaps"], json::object());
+  EXPECT_FALSE(g.active());
 }
