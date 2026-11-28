@@ -51,7 +51,9 @@ struct LoginFlowTest : ::testing::Test {
       f->route("POST", "/api/v1/auth/login", [this](const FakeHttpServer::Request& r) {
         nlohmann::json nodes = nlohmann::json::array();
         if (announce) nodes.push_back({{"id", "B"}, {"url", other.url().toString().toStdString()}, {"role", "active"}});
-        return Response::json(200, {{"token", "tok"}, {"user", {{"id", "u1"}, {"username", r.json().value("user", "")}}}, {"cluster", {{"nodes", nodes}}}});
+        // resume_secret — 장애 조치는 세션 재개로(U-046 카드 2a). 신뢰 실패 시험은 재개 요청이 서버에 닿기 전에 멈춘다
+        return Response::json(200, {{"token", "tok"}, {"resume_secret", "sec"}, {"user", {{"id", "u1"}, {"username", r.json().value("user", "")}}},
+                                    {"cluster", {{"nodes", nodes}}}});
       });
       f->route("GET", "/api/v1/events/stream", [](const auto&) { return Response::sseStream(); });
     }
