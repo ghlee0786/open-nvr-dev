@@ -222,6 +222,29 @@ TEST(Ingest, StandbyRecordsOnlyDualRecordCameras) {
   mgr.stop();
 }
 
+// H4-2: 녹화 위치 표의 reason — 지금 녹화하려는 카메라와 그 까닭. Standby 의 dual 카메라는 dual, 허락(Active 등)되면
+// setRecordingAllowed 가 받은 까닭(active · switchover · failover · fenced · force — 전이 사유는 H5 가 넘긴다).
+TEST(Ingest, RecordingCamerasCarryReason) {
+  Env env;
+  const auto dual = env.addCamera("rtsp://127.0.0.1:1/m", "rtsp://127.0.0.1:1/s", [](auto& c) { c.recording.dual_record = true; });
+  const auto single = env.addCamera("rtsp://127.0.0.1:1/m2", "rtsp://127.0.0.1:1/s2");
+  const auto off = env.addCamera("rtsp://127.0.0.1:1/m3", "rtsp://127.0.0.1:1/s3", [](auto& c) { c.recording.mode = "off"; });
+  CameraSessionManager mgr(*env.nvrdb, env.index.get(), IngestOptions{nullptr, 1, {}});
+  mgr.setRecordingAllowed(false);
+  mgr.start();
+  using V = std::vector<std::pair<std::string, std::string>>;
+  EXPECT_EQ(mgr.recordingCameras(), (V{{dual, "dual"}}));
+  mgr.setRecordingAllowed(true, "switchover");
+  auto got = mgr.recordingCameras();
+  std::sort(got.begin(), got.end());
+  V want{{dual, "switchover"}, {single, "switchover"}};
+  std::sort(want.begin(), want.end());
+  EXPECT_EQ(got, want);  // 녹화 끈 카메라(off)는 없다
+  mgr.setRecordingAllowed(true);  // 까닭을 주지 않으면 active
+  EXPECT_EQ(mgr.recordingCameras().front().second, "active");
+  mgr.stop();
+}
+
 TEST(Ingest, LiveChannelOpensOnAcquireAndClosesAfterLinger) {
   nvr::test::TestCamera tc(nvr::test::TestCameraOptions{});
   Env env;
