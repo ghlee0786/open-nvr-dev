@@ -10,6 +10,7 @@
 
 #include "auth/audit_log.h"
 #include "db/repos.h"
+#include "nvrcore/encoding.h"
 #include "nvrcore/log.h"
 #include "nvrcore/nal.h"
 #include "nvrcore/time.h"
@@ -71,7 +72,7 @@ struct Recorder::Camera {
   nvr::StreamParams params;
   bool wait_idr = true;
   std::unique_ptr<store::BlockWriter> writer;
-  int64_t file_id = 0, file_start_us = 0, file_end_us = 0;
+  int64_t file_id = 0, file_start_us = 0, file_end_us = 0, file_key_id = 0;
   std::string file_day;
   int64_t seg_start_us = 0, seg_target_us = 4'000'000;
   int64_t last_ts = 0, last_dt = 0;
@@ -878,6 +879,7 @@ void Recorder::openFile(Camera& cam, int64_t ts_us, uint16_t suite) {
     throw;
   }
   cam.file_id = row.id;
+  cam.file_key_id = k.key_id;
   cam.file_start_us = cam.file_end_us = ts_us;
   cam.file_day = day;
   cam.write_failed = false;
@@ -901,6 +903,21 @@ void Recorder::closeFile(Camera& cam, const char* state) {
   const auto sum = cam.writer->close(store::CloseReason::Stop);
   noteDurable(cam);
   index_.updateFile(cam.file_id, cam.file_end_us, static_cast<int64_t>(sum.size), state, sum.last_seq);
+  // 파일 밖 무결성 앵커(PRD R2.2 · R8.11): 감사 체인에 rec.file_close — 통째 삭제 · FILE_END 잘라 내기를 잡는다.
+  if (opts_.audit) {
+    try {
+      auth::AuditEvent ev;
+      ev.action = "rec.file_close";
+      ev.category = "retention";
+      ev.target = std::to_string(cam.file_id);
+      ev.detail = {{"file_id", cam.file_id}, {"camera", cam.id}, {"key_id", cam.file_key_id}, {"last_seq", sum.last_seq},
+                   {"file_end_tag", nvr::hexEncode(sum.file_end_tag)}};
+      opts_.audit->write(ev);
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "error"}, {"event", "rec.file_close_audit_failed"}, {"file_id", cam.file_id},
+                      {"error", e.what()}});
+    }
+  }
   cam.writer.reset();
   cam.file_id = 0;
   cam.last_ts = 0;  // 다음 연결의 첫 프레임까지의 틈을 프레임 간격으로 잘못 재지 않게
