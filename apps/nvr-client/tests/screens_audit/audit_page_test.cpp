@@ -534,8 +534,8 @@ TEST_F(AuditPageTest, FailoverBandLocksActionsThenReloads) {
   p->verify();  // 잠겨 있으면 무시
   EXPECT_NE(p->verifyState().kind, Verify::Kind::Running);
   EXPECT_TRUE(srv.http.requests("POST", QStringLiteral("/api/v1/audit/verify")).isEmpty());
-  // 다시 로그인 한 번이 503 으로 실패할 때까지 — 그동안 띠 · 잠금이 그대로다
-  ASSERT_TRUE(waitUntil([&] { return srv.http.requests("POST", QStringLiteral("/api/v1/auth/login")).size() >= 2; }, 10000));
+  // 세션 재개 한 번이 503 으로 실패할 때까지(U-046 카드 2a — 장애 조치는 비밀번호 로그인이 아니라 재개) — 그동안 띠 · 잠금이 그대로다
+  ASSERT_TRUE(waitUntil([&] { return srv.http.requests("POST", QStringLiteral("/api/v1/auth/resume")).size() >= 2; }, 10000));
   QCoreApplication::processEvents();
   EXPECT_EQ(session.state(), net::SessionManager::State::Reconnecting);
   EXPECT_TRUE(band->isVisible());

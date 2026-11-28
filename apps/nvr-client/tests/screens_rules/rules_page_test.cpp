@@ -460,10 +460,18 @@ TEST_F(RulesPageTest, SwitchingLocksInputsAndResendsAfter) {
   int logins = 0;
   http_.route("POST", "/api/v1/auth/login", [&logins](const auto&) {
     ++logins;
-    Response r = Response::json(200, {{"token", "tok-" + std::to_string(logins)},
+    return Response::json(200, {{"token", "tok-" + std::to_string(logins)},
+                                {"resume_secret", "sec"},
+                                {"user", {{"id", "u1"}, {"username", "admin"}}},
+                                {"permissions", {"event.rule.manage"}}});
+  });
+  // 장애 조치는 세션 재개(PRD R7.7, U-046 카드 2a) — 늦게 답해 전환 중이 보이게(옛: 두 번째 로그인을 늦춤)
+  http_.route("POST", "/api/v1/auth/resume", [](const auto&) {
+    Response r = Response::json(200, {{"token", "tok-r"},
+                                      {"resume_secret", "sec"},
                                       {"user", {{"id", "u1"}, {"username", "admin"}}},
                                       {"permissions", {"event.rule.manage"}}});
-    if (logins > 1) r.delay_ms = 800;  // 다시 로그인하는 동안 전환 중이 보이게
+    r.delay_ms = 800;
     return r;
   });
   http_.route("GET", "/api/v1/events/stream", [](const auto&) { return Response::sseStream(); });
