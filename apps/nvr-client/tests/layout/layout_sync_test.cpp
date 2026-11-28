@@ -556,8 +556,8 @@ TEST(LayoutSync, NoSaveBeforeFirstFetch) {
   EXPECT_TRUE(added);
 }
 
-// 새 프로필(캐시 없음)에서 서버 판을 받기 전에 탭을 더해도 서버 판의 탭 밖 섹션을 로컬 기본값으로 덮지 않는다(데이터 손실 —
-// U-046 s1-live-tab-undo 조사). 앞에는 base 가 없어 409 병합에서 windows · live.rotation 이 「양쪽 바뀜」 으로 로컬([] · 꺼짐)이 이겼다.
+// 회귀 시험: 새 프로필(캐시 없음)에서 서버 판을 받기 전에 탭을 더해도 409 병합이 서버 판의 탭 밖 섹션과 탭을 지우지 않는다
+// (U-046 s1-live-tab-undo 조사). base 를 몰라도 병합은 fromJson(null) = Layout{} 을 base 로 쓰므로 로컬 기본값이 서버 값을 이기지 않는다.
 TEST(LayoutSync, ChangeBeforeFirstFetchKeepsServerSectionsAndTabs) {
   FakeRemote remote;
   json server = toJson(makeLayout(5, {makeTab("t1", "2x2"), makeTab("t2", "4x4")}));
