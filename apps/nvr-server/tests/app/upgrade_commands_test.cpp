@@ -83,6 +83,19 @@ TEST(UpgradeCommands, PrecheckDecision) {
   const auto newer = check({"member", false, "", v + 1, v});
   EXPECT_FALSE(newer.ok);
   EXPECT_EQ(newer.reason, "newer_schema");
+
+  // 제품 판은 바로 앞 판(N-1)에서만 올린다(R22.6) — major.minor 로 본다(패치는 따지지 않음). 기록이 없으면 보지 않는다.
+  auto ver = [&](const char* from, const char* to) { return check({"member", false, "", v, v, from, to}); };
+  EXPECT_TRUE(ver("1.2.3", "1.2.9").ok);
+  EXPECT_TRUE(ver("1.2.3", "1.3.0").ok);
+  EXPECT_TRUE(ver("1.4.2", "2.0.0").ok);  // 새 major 의 첫 판은 앞 major 의 마지막 판에서
+  EXPECT_TRUE(ver("", "1.3.0").ok);       // 판 기록을 남기기 전 판
+  for (const auto& [from, to] : std::vector<std::pair<const char*, const char*>>{{"1.1.0", "1.3.0"}, {"1.4.2", "2.1.0"},
+                                                                                    {"1.0.0", "3.0.0"}}) {
+    const auto r = ver(from, to);
+    EXPECT_FALSE(r.ok) << from << " → " << to;
+    EXPECT_EQ(r.reason, "version_gap") << from << " → " << to;
+  }
 }
 
 // --upgrade-precheck 는 도는 옛 서버의 nvr.db 를 읽기만 한다(이전 · 시드 없음): 스키마 번호와 로컬 값 cluster.last_state 를 본다.
@@ -103,6 +116,15 @@ TEST(UpgradeCommands, PrecheckReadsTheRunningNodeStateWithoutMigrating) {
   {
     auto db = db::Database::open(tmp.path() / "nvr.db");
     db->localSet("cluster.last_state", R"({"state":"standby","epoch":8})");
+    db->localSet("product.version", "999.0.0");  // 이 실행 파일의 바로 앞 판이 아니다
+  }
+  j = runJson(app::runUpgradePrecheckCommand, cfg, &rc);
+  EXPECT_EQ(rc, 1) << j;
+  EXPECT_EQ(j["reason"], "version_gap");
+  EXPECT_EQ(j["facts"]["db_version"], "999.0.0");
+  {
+    auto db = db::Database::open(tmp.path() / "nvr.db");
+    db->localSet("product.version", app::binaryProductVersion());
   }
   j = runJson(app::runUpgradePrecheckCommand, cfg, &rc);
   EXPECT_EQ(rc, 0) << j;
