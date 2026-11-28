@@ -732,10 +732,17 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     pending.cv.notify_all();
   });
   // fenced 면 isActive()(임대) 가 false 라 아래 처리가 ONVIF 조사를 멈추고 녹화는 이어 간다(PRD R7.3).
-  cluster.on_state_change = [&pending](cluster::State) {
-    std::lock_guard lk(pending.mu);
-    pending.role = true;
-    pending.cv.notify_all();
+  cluster.on_state_change = [&pending, &media, &cluster, grace_s = cc.fenced_media_grace_s](cluster::State s) {
+    {
+      std::lock_guard lk(pending.mu);
+      pending.role = true;
+      pending.cv.notify_all();
+    }
+    // 임대를 잃은 노드(fenced)는 새 영상을 받지 않고 열린 것은 유예 뒤 닫는다(R7.3). Standby 는 영상을 그대로 제공한다.
+    std::string active_url;
+    for (const auto& n : cluster.nodes())
+      if (n.role == "active") active_url = n.url;
+    media.setFenced(s == cluster::State::Fenced, std::chrono::seconds(grace_s), active_url);
   };
   cluster.on_audit = [&audit](const auth::AuditEvent& e) { audit.write(e); };
   cluster.on_event = [&sse](const json& e) { sse.publish("cluster", e); };  // SSE cluster(R12.4) — 로그인한 연결 모두
