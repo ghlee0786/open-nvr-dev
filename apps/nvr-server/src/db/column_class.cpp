@@ -58,6 +58,7 @@ const std::map<std::string, std::map<std::string, C>, std::less<>>& table() {
     pub("event_rules", {"id", "name", "enabled", "priority", "triggers_json", "conditions_json", "sop_json", "updated_us"});
     m["event_rules"]["actions_json"] = C::Secret;
     pub("maps", {"id", "cameras", "hotspots", "updated_us"});
+    pub("recording_locations", {"camera_id", "stream", "node_id", "from_us", "to_us", "reason", "epoch", "reported_us"});
     return m;
   }();
   return t;

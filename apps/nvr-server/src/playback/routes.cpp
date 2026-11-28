@@ -5,6 +5,8 @@
 #include <chrono>
 #include <cstdio>
 #include <limits>
+#include <map>
+#include <set>
 #include <optional>
 #include <string>
 #include <vector>
@@ -55,8 +57,8 @@ std::optional<int> timeOfDay(const std::string& s) {
   return h * 3600 + m * 60 + sec;
 }
 
-void timeline(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, const Request& req, Response& res,
-              const auth::Principal& p) {
+void timeline(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, const PeerTimeline* peers, const Request& req,
+              Response& res, const auth::Principal& p) {
   const auto cams = csv(req.get_param_value("cameras"));
   const auto from = param<int64_t>(req, "from"), to = param<int64_t>(req, "to");
   const auto res_ms = param<int64_t>(req, "res_ms", int64_t{0});
@@ -64,28 +66,56 @@ void timeline(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, con
     return api::sendError(res, 400, "bad_request", "cameras · from · to(from < to) · res_ms 가 틀렸다");
   const int64_t merge_us = *res_ms * 1000, now = nvr::nowUs();
   json out = json::array();
+  std::set<std::string> down;  // 이 요청에서 닿지 않은 노드 — 카메라마다 다시 기다리지 않는다(t183 5f12 리뷰 M2)
   for (const auto& cam : cams) {
     if (!(perms.cameraPerms(p, cam) & perm::PLAYBACK)) continue;
     const int64_t lo = std::max(*from, perms.playbackFloorUs(p, cam, now));
-    json spans = json::array(), events = json::array();
+    json spans = json::array(), events = json::array(), elsewhere = json::array();
     if (lo < *to) {
-      // res_ms 보다 짧은 틈은 이어 붙여 화면 해상도에 맞는 개수로 줄인다.
-      for (const auto& s : index.spans(cam, 0, lo, *to)) {
-        const int64_t b = std::max(s.start_us, lo), e = std::min(s.end_us, *to);
-        if (e < b) continue;
-        if (!spans.empty() && spans.back()[2] == s.kind && b - spans.back()[1].get<int64_t>() <= merge_us)
+      std::vector<std::tuple<int64_t, int64_t, int>> raw;  // (b, e, kind) — 자기 노드 + 닿은 다른 노드
+      auto add = [&](int64_t s, int64_t e, int kind) {
+        const int64_t b = std::max(s, lo), x = std::min(e, *to);
+        if (x >= b) raw.emplace_back(b, x, kind);
+      };
+      for (const auto& s : index.spans(cam, 0, lo, *to)) add(s.start_us, s.end_us, s.kind);
+      // 다른 노드 구간(녹화 위치 표) — 노드마다 한 번 묻는다. 닿지 않으면 위치 표 구간 그대로 elsewhere(R7.5)
+      if (peers && peers->locations) {
+        std::map<std::string, std::vector<std::pair<int64_t, int64_t>>> by_node;
+        for (const auto& [node, f, t] : peers->locations(cam, lo, *to))
+          if (node != peers->self) by_node[node].emplace_back(f, t < 0 ? now : t);
+        for (const auto& [node, rows] : by_node) {
+          const auto got = peers->fetch && !down.count(node) ? peers->fetch(node, cam, lo, *to) : std::nullopt;
+          if (!got) down.insert(node);
+          if (got && got->is_array()) {
+            for (const auto& s : *got)
+              if (s.is_array() && s.size() == 3 && s[0].is_number_integer() && s[1].is_number_integer() && s[2].is_number_integer())
+                add(s[0].get<int64_t>(), s[1].get<int64_t>(), s[2].get<int>());
+            continue;
+          }
+          for (const auto& [f, t] : rows)
+            if (const int64_t b = std::max(f, lo), e = std::min(t, *to); e >= b) elsewhere.push_back({b, e, node});
+        }
+      }
+      std::sort(raw.begin(), raw.end());
+      // res_ms 보다 짧은 틈은 이어 붙여 화면 해상도에 맞는 개수로 줄인다(겹치는 구간도 하나로).
+      for (const auto& [b, e, kind] : raw) {
+        if (!spans.empty() && spans.back()[2] == kind && b - spans.back()[1].get<int64_t>() <= merge_us)
           spans.back()[1] = std::max(spans.back()[1].get<int64_t>(), e);
         else
-          spans.push_back({b, e, s.kind});
+          spans.push_back({b, e, kind});
       }
       for (const auto& [ts, type, id, sev] : index.events().marks(cam, lo, *to)) events.push_back({ts, type, id, sev});
     }
-    // 가장 이른 녹화 시작(재생 제한 하한 뒤) — 클라이언트는 그 앞을 장애 공백이 아니라 「녹화 전」 으로 그린다(ui 시연 결함 3)
+    // max(가장 이른 녹화 시작, 재생 제한 하한) — 클라이언트는 그 앞을 장애 공백이 아니라 「녹화 전」 으로 그린다(ui 시연 결함 3).
+    // 하한 앞에서 끊기고 하한 뒤 다시 시작했어도 하한이다 — 그 사이는 장애 공백이다(t183 1b1a 리뷰 정정 MAJOR 1).
     const int64_t floor = perms.playbackFloorUs(p, cam, now);
     json since;
-    if (auto at = index.segmentAtOrBefore(cam, 0, floor); at && at->end_us >= floor) since = floor;
-    else if (auto next = index.nextSegment(cam, 0, floor)) since = next->start_us;
-    out.push_back({{"id", cam}, {"spans", spans}, {"events", events}, {"recording_since_us", since}});
+    if (auto first = index.nextSegment(cam, 0, std::numeric_limits<int64_t>::min())) since = std::max(first->start_us, floor);
+    // 다른 노드의 더 이른 녹화(전환 뒤 옛 노드 — 녹화 위치 표)도 본다 — 하한 앞에서 끝난 행도
+    if (peers && peers->locations)
+      for (const auto& [node, f, t] : peers->locations(cam, std::numeric_limits<int64_t>::min(), std::numeric_limits<int64_t>::max()))
+        if (node != peers->self && (since.is_null() || std::max(f, floor) < since.get<int64_t>())) since = std::max(f, floor);
+    out.push_back({{"id", cam}, {"spans", spans}, {"events", events}, {"recording_since_us", since}, {"elsewhere", elsewhere}});
   }
   if (out.empty()) return api::sendError(res, 403, "forbidden", "재생 권한이 있는 카메라가 없다");
   api::sendJson(res, 200, {{"cameras", out}});
@@ -183,10 +213,18 @@ void ack(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, const Re
 
 }  // namespace
 
-void registerRoutes(api::ApiServer& api, nvr::store::RecIndex& index, auth::PermissionEvaluator& perms) {
+json localSpans(nvr::store::RecIndex& index, const std::string& camera, int64_t from, int64_t to) {
+  json out = json::array();
+  for (const auto& s : index.spans(camera, 0, from, to)) out.push_back({s.start_us, s.end_us, s.kind});
+  return out;
+}
+
+void registerRoutes(api::ApiServer& api, nvr::store::RecIndex& index, auth::PermissionEvaluator& perms,
+                    const PeerTimeline* peers) {
   using namespace std::placeholders;
   // 권한은 카메라마다 안에서 본다(전역 권한은 로그인만).
-  api.route("GET", "/api/v1/recordings/timeline", "", std::bind(timeline, std::ref(index), std::ref(perms), _1, _2, _3));
+  api.route("GET", "/api/v1/recordings/timeline", "",
+            std::bind(timeline, std::ref(index), std::ref(perms), peers, _1, _2, _3));
   api.route("GET", "/api/v1/recordings/calendar", "", std::bind(calendar, std::ref(index), std::ref(perms), _1, _2, _3));
   api.route("GET", "/api/v1/events", "", std::bind(events, std::ref(index), std::ref(perms), _1, _2, _3));
   api.route("POST", "/api/v1/events/:id/ack", "", std::bind(ack, std::ref(index), std::ref(perms), _1, _2, _3));

@@ -68,7 +68,10 @@ class CameraSessionManager : public ILiveChannelControl {
   // 수집 경로의 감사(카메라 보안 이벤트)를 남길 곳. nullptr 이면 남기지 않는다.
   void setAudit(auth::AuditLog* audit);
   // false 면 dual_record 카메라만 녹화 채널을 연다(Standby — R7.5 이중 녹화). start 뒤에 바꾸면 곧바로 reconcile 한다.
-  void setRecordingAllowed(bool allowed);
+  // reason 은 허락된 녹화의 까닭(녹화 위치 표 reason — active · switchover · failover · fenced · force, 전이 사유는 H5 가 넘긴다).
+  void setRecordingAllowed(bool allowed, std::string reason = "active");
+  // 지금 녹화하려는 카메라와 그 까닭(허락되면 setRecordingAllowed 의 reason, 아니면 dual_record 카메라만 "dual") — 녹화 위치 표(R7.5)
+  std::vector<std::pair<std::string, std::string>> recordingCameras();
   // cameras 를 읽어 녹화 채널을 열고 닫는다. URL · 계정 · 전송 방식이 바뀐 채널은 다시 연다.
   void reconcile();
   // 카메라의 캐시 SDP 를 지운다(메모리 · cameras.rtsp_cache) — 다음 연결은 fast_start 하지 않고 DESCRIBE 부터(R3.4-1).
@@ -150,6 +153,7 @@ class CameraSessionManager : public ILiveChannelControl {
   mutable std::mutex mu_;
   bool started_ = false;
   bool recording_allowed_ = false;
+  std::string recording_reason_ = "active";
   // (camera_id, stream) → 채널
   std::map<std::pair<std::string, int>, std::shared_ptr<Channel>> channels_;
 };
