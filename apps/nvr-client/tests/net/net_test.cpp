@@ -678,7 +678,7 @@ TEST(Session, NotActive503StartsFailover) {
   });
   // A 가 standby 로 내려갔다 — A 의 로그인 응답이 B 를 active 로 알린다
   c.a.route("POST", "/api/v1/auth/login", [&](const auto&) {
-    return Response::json(200, {{"token", "tok-A-x"}, {"cluster", {{"nodes", c.nodes("B")}}}});
+    return Response::json(200, {{"token", "tok-A-x"}, {"resume_secret", "sec-tok-A-x"}, {"cluster", {{"nodes", c.nodes("B")}}}});  // resume_secret: PRD R7.7(U-046 카드 2a)
   });
   SessionManager sm;
   QSignalSpy over(&sm, &SessionManager::failedOver);
@@ -705,7 +705,7 @@ TEST(Session, ReportConnectionLostOnSameNodeRestoresWithoutNotice) {
   EXPECT_EQ(sm.state(), State::Reconnecting);
   ASSERT_TRUE(waitFor([&] { return restored.count() == 1; }));
   EXPECT_EQ(sm.activeUrl(), c.a.url());
-  EXPECT_EQ(sm.rest()->token(), "tok-A-2");  // 토큰은 새로 받는다
+  EXPECT_EQ(sm.rest()->token(), "tok-A-r1");  // 토큰은 새로 받는다 — 같은 노드도 세션 재개(U-046 카드 2a), 옛: 재로그인 "tok-A-2"
   EXPECT_EQ(over.count(), 0);
 }
 
@@ -892,7 +892,7 @@ TEST(MediaEndpointTest, FallbackWhenServerLacksEndpoint) {
   ASSERT_TRUE(ep);
   EXPECT_EQ(ep->host, "127.0.0.1");
   EXPECT_EQ(ep->port, 7081);
-  EXPECT_EQ(ep->token, "tok-B-1");
+  EXPECT_EQ(ep->token, "tok-B-r1");  // B 로는 세션 재개 토큰(U-046 카드 2a), 옛: 재로그인 "tok-B-1"
 
   // 권한 없음은 대체하지 않고 오류로 끝난다
   c.b.route("GET", "/api/v1/cameras/", [](const auto&) {

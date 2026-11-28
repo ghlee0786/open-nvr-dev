@@ -170,6 +170,7 @@ class GrabTest : public ::testing::Test {
     // 이 PC 연결(S14-08) — 두 노드를 알리는 로그인. NODE-B 주소는 전환 때만 쓰므로 닿지 않는 이름(.invalid)이다.
     http_.route("POST", "/api/v1/auth/login", [this](const auto&) {
       return Response::json(200, {{"token", "tok"},
+                                  {"resume_secret", "sec"},  // PRD R7.7 — 로그인 응답은 늘 싣는다(U-046 카드 2a)
                                   {"user", {{"id", "u1"}, {"username", "admin"}}},
                                   {"permissions", json::array({"storage.manage", "system.config", "cluster.manage"})},
                                   {"cluster", {{"nodes", json::array({{{"id", "A"}, {"url", http_.url().toString().toStdString()}, {"role", "active"}},
@@ -308,7 +309,7 @@ TEST_F(GrabTest, Cluster) {
   // 이 PC 연결 — 노드 id(A)를 상태의 이름(NODE-A)으로 · 노드 목록은 로그인 응답 순서
   auto label = [&](const char* name) { return p->findChild<QLabel*>(QString::fromLatin1(name))->text(); };
   EXPECT_EQ(label("S14-08-node"), QStringLiteral("NODE-A · TLS"));
-  EXPECT_EQ(label("S14-08-resume"), QStringLiteral("✓ 유효 · 메모리에만"));
+  EXPECT_EQ(label("S14-08-resume"), QStringLiteral("✓ 유효 · 남은 —"));  // 재개 자격(U-046 카드 2b) — 옛: "✓ 유효 · 메모리에만"
   EXPECT_EQ(label("S14-08-order"), QStringLiteral("A → B"));
   save(QStringLiteral("s14-cluster"), nullptr, p->findChild<QWidget*>(QStringLiteral("S14-05-row-1")));
   QDialog* dlg = p->askSwitchover();
