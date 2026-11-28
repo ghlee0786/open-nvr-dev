@@ -10,7 +10,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include "app/node_keys.h"
 #include "app/setup_checks.h"
+#include "nvrtls/cert_store.h"
 #include "db/repos.h"
 #include "net/netfilter.h"
 #include "onvif/camera_scope.h"
@@ -74,6 +76,11 @@ bool writeFile(const fs::path& p, const std::string& body) {
   fs::rename(tmp, p, ec);
   return !ec;
 }
+
+// 이중화 설치(첫 노드 · 합류 노드 · 증인) 결과에 늘 붙인다 — 첫 노드의 상대 목록은 합류 때 node_id 와 함께 생기고(J2) 하트비트 ·
+// 임대 대상은 시작할 때 읽는다.
+constexpr char kRestartNotice[] =
+    "합류가 끝나면 첫 노드를 한 번 다시 시작하세요 — 다시 시작하는 몇 초 동안 첫 노드의 녹화가 끊깁니다.";
 
 // 일회용 첫 관리자 비밀번호 — 20자, 대문자 · 소문자 · 숫자 · 기호를 하나 이상(R8.5 조합 규칙). 난수는 kcrypto.
 std::string oneTimePassword() {
@@ -214,9 +221,111 @@ int runSetupCommand(const fs::path& config_file, const fs::path& answers, std::o
     result["error"] = "설정 파일을 쓰지 못했다";
     return finish(1);
   }
+  const std::string type = v["InstallType"];
+  if (type == "ha-first" || type == "ha-join" || witness) result["notices"] = nlohmann::json::array({kRestartNotice});
+  // 합류 노드 · 증인: 조인 토큰으로 첫 노드에 등록한다(R22.13 창 7 · R17.4 예외 — 지문 고정, J3).
+  if ((type == "ha-join" || witness) && has("JoinTokenFile")) {
+    const fs::path tf = fromU8(v["JoinTokenFile"]);
+    std::string raw = readFile(tf);
+    wipeFile(tf);  // 토큰 비밀은 읽고 지운다
+    while (!raw.empty() && (raw.back() == '\n' || raw.back() == '\r' || raw.back() == ' ')) raw.pop_back();
+    const auto t = cluster::decodeJoinToken(raw);
+    std::fill(raw.begin(), raw.end(), '\0');
+    if (!t) {
+      result["error"] = "조인 토큰을 읽지 못했다";
+      return finish(1);
+    }
+    try {
+      if (kc_get_state() != KC_STATE_APPROVED && kc_init() != KC_OK) throw std::runtime_error("암호 모듈을 시작하지 못했다");
+      const Config cfg = loadConfig(config_file, {});
+      auto opened = openKeys(cfg);
+      const std::string node_id = nodeIdOf(cfg, opened);
+      KekTlsKeyWrap wrap(*opened.keys, node_id, "node");
+      nvr::tls::CertStore certs(cfg.data_dir / "tls" / "node", wrap);
+      std::string self = cfg.cluster.self_url;
+      if (self.empty()) {
+        const char* host = std::getenv("COMPUTERNAME");
+        if (!host) host = std::getenv("HOSTNAME");
+        self = "https://" + std::string(host ? host : "localhost") + ":" + std::to_string(cfg.peer_port);
+      }
+      const auto o = cluster::joinCluster(*t, node_id, self, witness ? "witness" : "member", certs);
+      if (!o.ok) {
+        result["error"] = "첫 노드에 합류하지 못했다: " + o.reason;
+        return finish(1);
+      }
+      applyJoinedCluster(c, *t, o, node_id);
+      if (!writeFile(config_file, c.dump(2) + "\n")) {
+        result["error"] = "설정 파일에 이중화 상대를 쓰지 못했다";
+        return finish(1);
+      }
+      result["joined"] = {{"node_id", node_id}, {"first_node", o.cluster.value("node_id", "")}};
+    } catch (const std::exception& e) {
+      result["error"] = std::string("합류 준비 실패: ") + e.what();
+      return finish(1);
+    }
+  }
   result["applied"] = true;
   result["config"] = toU8(config_file);
   return finish(0);
+}
+
+void applyJoinedCluster(ojson& c, const cluster::JoinToken& t, const cluster::JoinOutcome& o, const std::string& self_id) {
+  if (!c.contains("cluster") || !c["cluster"].is_object()) c["cluster"] = ojson::object();
+  auto& cl = c["cluster"];
+  ojson peers = ojson::array();
+  const std::string first = o.cluster.value("node_id", "");
+  if (!first.empty()) peers.push_back({{"node_id", first}, {"url", t.url}});
+  if (o.cluster.contains("peers") && o.cluster["peers"].is_array())
+    for (const auto& p : o.cluster["peers"]) {
+      const std::string id = p.value("node_id", ""), url = p.value("url", "");
+      if (id.empty() || id == self_id || id == first || url.empty()) continue;
+      peers.push_back({{"node_id", id}, {"url", url}});
+    }
+  cl["peers"] = peers;
+  if (o.cluster.contains("witness") && o.cluster["witness"].is_object() && !o.cluster["witness"].value("url", "").empty() &&
+      !o.cluster["witness"].value("node_id", "").empty())
+    cl["witness"] = {{"node_id", o.cluster["witness"]["node_id"].get<std::string>()},
+                     {"url", o.cluster["witness"]["url"].get<std::string>()}};
+}
+
+std::string probeUrl(const std::string& addr, const std::string& token_url) {
+  if (addr.empty()) return token_url;
+  std::string a = addr.rfind("https://", 0) == 0 ? addr.substr(8) : addr;
+  a = a.substr(0, a.find('/'));
+  if (a.find(':') == std::string::npos) {
+    const auto colon = token_url.rfind(':');
+    a += colon != std::string::npos && token_url.find("://") != colon ? token_url.substr(colon) : ":7444";
+  }
+  return "https://" + a;
+}
+
+int runProbePeerCommand(const std::vector<std::string>& args) {
+  std::string addr, token_file, out_file;
+  for (size_t i = 0; i < args.size(); ++i) {
+    if (args[i] == "--join-token-file" && i + 1 < args.size())
+      token_file = args[++i];
+    else if (args[i] == "--out" && i + 1 < args.size())
+      out_file = args[++i];
+    else if (addr.empty() && args[i].rfind("--", 0) != 0)
+      addr = args[i];
+    else
+      return 2;
+  }
+  if (token_file.empty() || out_file.empty()) return 2;
+  std::string raw = readFile(fromU8(token_file));
+  while (!raw.empty() && (raw.back() == '\n' || raw.back() == '\r' || raw.back() == ' ')) raw.pop_back();
+  auto t = cluster::decodeJoinToken(raw);
+  std::fill(raw.begin(), raw.end(), '\0');
+  nlohmann::json r;
+  if (!t) {
+    r = {{"result", "fail"}, {"reason", "token_invalid"}};
+  } else {
+    t->url = probeUrl(addr, t->url);
+    const auto o = cluster::probePeer(*t);
+    r = {{"result", o.ok ? "ok" : "fail"}, {"reason", o.reason}};
+  }
+  if (!writeFile(fromU8(out_file), r.dump() + "\n")) return 2;
+  return r["result"] == "ok" ? 0 : 1;
 }
 
 bool applyFirstStartSettings(const Config& cfg, db::Database& db, nvr::store::RecIndex* index) {

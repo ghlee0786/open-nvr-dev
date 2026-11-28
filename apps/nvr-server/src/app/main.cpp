@@ -97,6 +97,12 @@ int main(int argc, char** argv) {
   // 설치 관리자의 즉시 검사는 설정 파일 · 키 저장소 없이 돈다(임시 폴더에 풀어 부른다) — 설정 · kc_init 보다 먼저.
   if (argc >= 2 && std::string(argv[1]) == "--validate-setup")
     return app::runValidateSetup(std::vector<std::string>(argv + 2, argv + argc));
+  // 설치 마법사 창 7 [연결 시험](R22.13 · R17.4 예외) — 설정 · 키 없이 토큰 지문으로 첫 노드를 고정 확인만 한다.
+  if (argc >= 2 && std::string(argv[1]) == "--probe-peer") {
+    std::vector<std::string> a;
+    for (int k = 2; k < argc; ++k) a.push_back(utf8Arg(argv, k));
+    return app::runProbePeerCommand(a);
+  }
   // 설치판의 설정 적용(PRD R22.13) — 설정 파일이 아직 없거나 바뀌기 전이라 설정을 읽기 전에 한다. [--config f] --setup --answers f
   for (int i = 1; i < argc; ++i)
     if (std::string(argv[i]) == "--setup") {
