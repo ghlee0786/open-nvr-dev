@@ -2045,6 +2045,30 @@ TEST_F(ClusterTest, ActiveSteppingDownToHigherEpochEmitsFailover) {
   EXPECT_EQ((*fo)["active_node"], "node-b");
 }
 
+// 묶음 ⑥ 불안정(위 시험이 부하에서 active_node 빈 값): 옛 Active 가 하트비트로 새 Active 를 보기 전에, 새 Active 의 임대 갱신
+// 요청(leaseVote)을 받고 더 큰 epoch 로 내려가도 failover 이벤트 · status 는 새 Active 를 안다 — 누가 Active 인지는 그 요청이
+// 알려 준다. 여기서는 A → B 하트비트를 끊은 채(to_b_) B → A 임대 갱신만 닿게 해 그 경로를 늘 탄다.
+TEST_F(ClusterTest, SteppingDownOnLeaseRequestNamesNewActive) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes(false));
+  to_a_->cut = true;
+  to_b_->cut = true;
+  wb_->cut = true;
+  ASSERT_NO_FATAL_FAILURE(a_.up());
+  ASSERT_NO_FATAL_FAILURE(b_.up());
+  ASSERT_TRUE(waitFor([&] { return a_.active(); }));
+  ASSERT_EQ(cluster::forceActive(b_.db_path, "node-b", "시험 — 더 큰 epoch 1"), 0);
+  ASSERT_TRUE(waitFor([&] { return b_.active() && b_.cluster->epoch() == 1; }));
+  ASSERT_EQ(cluster::forceActive(b_.db_path, "node-b", "시험 — 더 큰 epoch 2"), 0);
+  ASSERT_TRUE(waitFor([&] { return b_.cluster->epoch() == 2; }));
+  to_a_->cut = false;  // B 의 임대 갱신만 A 에 닿는다 — A 는 B 의 하트비트를 못 본다
+  ASSERT_TRUE(waitFor([&] { return a_.state() == State::Standby && a_.cluster->epoch() == 2; })) << a_.cluster->status().dump();
+  ASSERT_TRUE(waitFor([&] { return a_.lastEvent("failover").has_value(); }));
+  const auto fo = a_.lastEvent("failover");
+  EXPECT_EQ((*fo)["state"], "standby");
+  EXPECT_EQ((*fo)["active_node"], "node-b") << fo->dump();
+  EXPECT_EQ((*fo)["epoch"], 2);
+}
+
 // H3-2 노드 발견(PRD R7.7): GET /cluster/whois 는 인증 없이 7443 에서 {node, state, epoch, versions} 만 — 클라이언트가 끊김 뒤
 // 노드 목록에 1초마다 묻는다. Active · Standby 모두 답한다(Standby 도 자기 상태를 알린다). 그 밖의 값(피어 · 부하 · 임대)은 없다.
 TEST_F(ClusterTest, WhoisAnswersWithoutAuth) {
