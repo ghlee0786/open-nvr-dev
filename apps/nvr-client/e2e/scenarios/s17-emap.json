@@ -15,7 +15,7 @@
     { "cmd": "type", "objectName": "S11-04-edit", "text": "E2E 1층" },
     { "cmd": "key", "objectName": "S11-04-edit", "seq": "Return" },
     { "cmd": "wait", "objectName": "S11-04-title", "property": "text", "value": "E2E 1층", "timeout_ms": 10000 },
-    { "note": "미배치 카메라 하나를 그 지역에", "cmd": "click", "objectName": "S11-03-assign" },
+    { "note": "미배치 카메라 하나를 그 지역에 — 맥락 메뉴 [고른 지역에 배치…](Ctrl+Return, dd99ac03 · s11-region-group 과 같음)", "cmd": "key", "objectName": "S11-03-list", "seq": "Ctrl+Return" },
     { "cmd": "wait", "objectName": "S11-04-dialog", "timeout_ms": 5000 },
     { "cmd": "click", "objectName": "S11-04-dialog-ok" },
     { "cmd": "wait", "objectName": "S11-04-count", "property": "text", "value": "직접 1 · 하위 포함 1대", "timeout_ms": 10000 },
