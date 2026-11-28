@@ -729,6 +729,57 @@ TEST_F(LiveTest, PtzHoldMovesUntilReleaseAndShowsLimitReason) {
   EXPECT_EQ(notices[0][0].toString(), QStringLiteral("PTZ — 허용하지 않은 프리셋이다"));
 }
 
+// U-046 카드 4b: GET /ptz 의 limits(ptz_limits — PRD R15)를 보여 준다. 범위 · 프리셋 이동 금지(presets 빈 배열) ·
+// 홈(home_preset 이 없고 범위나 허용 프리셋을 좁혔으면 서버가 home_not_allowed — 단추를 끈다). 409 conflict{controller} 는 잠김.
+TEST_F(LiveTest, PtzShowsLimitsAndLocksOnConflict) {
+  FakeHttpServer server;
+  ASSERT_TRUE(server.listen());
+  net::RestClient rest;
+  rest.setBaseUrl(server.url());
+  server.route("GET", "/api/v1/cameras/cam2/ptz", [](const auto&) {
+    return Response::json(200, {{"presets", json::array()}, {"limits", {{"pan", {-90, 90}}, {"tilt", {-30, 10}}, {"presets", json::array()}}}});
+  });
+  server.route("GET", "/api/v1/cameras/cam3/ptz", [](const auto&) {
+    return Response::json(200, {{"presets", {{{"token", "1"}, {"name", "정문 전경"}}}},
+                                {"limits", {{"presets", {"1"}}, {"home_preset", "1"}}}});
+  });
+  server.route("GET", "/api/v1/cameras/cam4/ptz", [](const auto&) {
+    return Response::json(200, {{"presets", {{{"token", "1"}, {"name", "정문 전경"}}}}, {"limits", nullptr}});
+  });
+  server.route("POST", "/api/v1/cameras/cam4/ptz", [](const auto&) {
+    return Response::json(409, {{"error", {{"code", "conflict"}, {"message", "다른 사용자가 PTZ 를 제어 중이다"},
+                                           {"details", {{"controller", {{"user", "kim"}, {"priority", 9}}}}}}}});
+  });
+  PtzPanel ptz(&rest);
+  QSignalSpy notices(&ptz, &PtzPanel::notice);
+  auto* limits = ptz.findChild<QLabel*>(QStringLiteral("S1-15-limits"));
+  auto* home = ptz.findChild<QToolButton*>(QStringLiteral("S1-15-home"));
+  auto* presets = ptz.findChild<QComboBox*>(QStringLiteral("S1-15-preset"));
+  ASSERT_TRUE(limits && home && presets);
+
+  ptz.setCamera(QStringLiteral("cam2"), QStringLiteral("PTZ 2"));
+  ASSERT_TRUE(test::waitFor([&] { return ptz.state()->state() == SState::Ready; }));
+  EXPECT_FALSE(limits->isHidden());
+  EXPECT_EQ(limits->text(), QStringLiteral("제한: 팬 -90~90° · 틸트 -30~10° · 프리셋 이동 금지 · 홈 막힘"));
+  EXPECT_FALSE(home->isEnabled());
+  EXPECT_FALSE(presets->isEnabled());
+
+  ptz.setCamera(QStringLiteral("cam3"), QStringLiteral("PTZ 3"));
+  ASSERT_TRUE(test::waitFor([&] { return ptz.state()->state() == SState::Ready && presets->count() == 1; }));
+  EXPECT_EQ(limits->text(), QStringLiteral("제한: 허용 프리셋 1개 · 홈 = 정문 전경"));
+  EXPECT_TRUE(home->isEnabled());
+
+  ptz.setCamera(QStringLiteral("cam4"), QStringLiteral("PTZ 4"));
+  ASSERT_TRUE(test::waitFor([&] { return ptz.state()->state() == SState::Ready && limits->isHidden(); }));
+  EXPECT_TRUE(home->isEnabled());
+  // 다른 사람이 쥐고 있다 — 제어 중 · 잠김, 조작 끔
+  home->click();
+  ASSERT_TRUE(test::waitFor([&] { return notices.size() == 1; }));
+  EXPECT_EQ(notices[0][0].toString(), QStringLiteral("PTZ — 다른 사용자가 PTZ 를 제어 중이다"));
+  EXPECT_EQ(ptz.findChild<QLabel*>(QStringLiteral("S1-15-controller"))->text(), QStringLiteral("제어 중: kim · 잠김"));
+  EXPECT_FALSE(ptz.findChild<QWidget*>(QStringLiteral("S1-15-controls"))->isEnabled());
+}
+
 // ---------------------------------------------------------------- 아래 타임라인
 
 TEST_F(LiveTest, TimelineShowsActiveTabCamerasAndOpensPlaybackFromFlags) {
