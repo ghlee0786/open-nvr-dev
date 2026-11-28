@@ -94,7 +94,10 @@ Config loadConfig(const fs::path& file, const ConfigOverrides& overrides) {
       c.node_name = n->value("name", "");
     }
     if (auto s = j.find("site"); s != j.end() && s->is_object()) c.site.name = s->value("name", "");
-    if (auto cl = j.find("cluster"); cl != j.end()) c.cluster = cluster::parseClusterConfig(*cl);
+    if (auto cl = j.find("cluster"); cl != j.end()) {
+      c.cluster = cluster::parseClusterConfig(*cl);
+      if (cl->is_object()) c.join_token_ttl_s = cl->value("join_token_ttl_s", int64_t{0});
+    }
     if (auto v = j.find("volumes"); v != j.end() && v->is_array())
       for (const auto& vol : *v) {
         const auto p = path(vol.is_string() ? vol.get<std::string>() : vol.value("path", ""));

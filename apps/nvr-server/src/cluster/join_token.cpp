@@ -70,11 +70,11 @@ JoinTokenStore::JoinTokenStore(db::Database& db, std::function<int64_t()> now_us
 
 int64_t JoinTokenStore::now() const { return now_ ? now_() : nvr::nowUs(); }
 
-JoinToken JoinTokenStore::issue(const std::string& url, const std::string& ca_fp) {
+JoinToken JoinTokenStore::issue(const std::string& url, const std::string& ca_fp, std::chrono::seconds ttl) {
   uint8_t r[32];
   if (kc_random(r, sizeof r) != KC_OK) throw std::runtime_error("조인 토큰 난수 실패");
   JoinToken t{url, ca_fp, nvr::base64Encode(std::span<const uint8_t>(r, sizeof r)),
-              now() + std::chrono::duration_cast<std::chrono::microseconds>(kJoinTokenTtl).count()};
+              now() + std::chrono::duration_cast<std::chrono::microseconds>(ttl).count()};
   std::lock_guard lk(storeMutex());
   json list = json::parse(db_.localGet(kJoinTokensKey), nullptr, false);
   json kept = json::array();

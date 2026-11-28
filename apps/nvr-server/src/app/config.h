@@ -40,6 +40,8 @@ struct Config {
     std::string name;  // 사이트(관제센터) 표시 이름 — 로그인 응답 site.name(PRD R12.2). 클러스터 노드끼리 같은 값
   } site;
   cluster::ClusterSettings cluster;  // "cluster" 절 — cluster::parseClusterConfig 가 읽는다
+  // cluster.join_token_ttl_s — 조인 토큰 유효 기간(초, 0 = 기본 1년 — 시험용, 운영 전 3600 이하로, PRD R17.4 예외)
+  int64_t join_token_ttl_s = 0;
   std::vector<std::filesystem::path> volumes;  // 비면 <data_dir>/vol0
   std::vector<std::filesystem::path> spare_volumes;  // volumes 의 {path, role:"spare"}(PRD R2.6 — record 볼륨 장애 때 받는다)
   // volumes[i] 의 설치 때 할당(max_use_pct, 0 = 정하지 않음) — 서버 첫 시동에 볼륨 한도로 적용한다(--setup, R22.13)

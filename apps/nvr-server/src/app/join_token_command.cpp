@@ -5,6 +5,7 @@
 #include "app/node_keys.h"
 #include "cluster/join_token.h"
 #include "nvrcore/log.h"
+#include "nvrcore/time.h"
 #include "nvrtls/cert_store.h"
 
 namespace nvr::server::app {
@@ -22,7 +23,8 @@ int runJoinTokenCommand(const Config& cfg, db::Database& db, nvr::store::KeyStor
     url = "https://" + std::string(host ? host : "localhost") + ":" + std::to_string(cfg.peer_port);
   }
   const std::string fp = cluster::caFingerprint(certs.clusterCaPem());
-  const auto t = cluster::JoinTokenStore(db).issue(url, fp);
+  const auto ttl = cfg.join_token_ttl_s > 0 ? std::chrono::seconds(cfg.join_token_ttl_s) : cluster::kJoinTokenTtl;
+  const auto t = cluster::JoinTokenStore(db).issue(url, fp, ttl);
   auth::AuditEvent ev;
   ev.action = "cluster.join_token";
   ev.category = "security";
@@ -31,6 +33,7 @@ int runJoinTokenCommand(const Config& cfg, db::Database& db, nvr::store::KeyStor
   audit.write(ev);
   nvr::log::json({{"event", "cluster.join_token"}, {"url", url}, {"exp_us", t.exp_us}});
   out << cluster::encodeJoinToken(t) << "\n";
+  out << "만료(UTC): " << nvr::isoUtc(t.exp_us) << " — 한 번만 쓸 수 있다\n";
   return 0;
 }
 

@@ -45,10 +45,12 @@ TEST(JoinToken, StoreIsOneShotExpiresAndKeepsOnlyHashes) {
   int64_t now = 1'800'000'000'000'000;
   cluster::JoinTokenStore store(*db, [&] { return now; });
   EXPECT_FALSE(store.anyLive());
-  const auto a = store.issue("https://nvr-a:7444", std::string(64, 'f'));
-  const auto b = store.issue("https://nvr-a:7444", std::string(64, 'f'));
+  // 만료는 짧은 값(설정 cluster.join_token_ttl_s = 3600)으로 본다. 기본(설정 없음)은 시험용 1년(U-051).
+  const auto a = store.issue("https://nvr-a:7444", std::string(64, 'f'), std::chrono::hours(1));
+  const auto b = store.issue("https://nvr-a:7444", std::string(64, 'f'), std::chrono::hours(1));
   EXPECT_NE(a.secret, b.secret);
   EXPECT_EQ(a.exp_us, now + 3600LL * 1'000'000);
+  EXPECT_EQ(store.issue("https://nvr-a:7444", "fp").exp_us, now + 365LL * 86'400 * 1'000'000);
   EXPECT_TRUE(store.anyLive());
   const std::string saved = db->localGet(cluster::kJoinTokensKey);
   EXPECT_EQ(saved.find(a.secret), std::string::npos) << "비밀을 그대로 저장했다";
@@ -60,6 +62,8 @@ TEST(JoinToken, StoreIsOneShotExpiresAndKeepsOnlyHashes) {
   EXPECT_EQ(store.consume(a.secret), JoinCheck::Used);  // 재사용
   now += 3601LL * 1'000'000;
   EXPECT_EQ(store.consume(b.secret), JoinCheck::Expired);
+  EXPECT_TRUE(store.anyLive());  // 1년짜리 하나가 아직 살아 있다
+  now += 366LL * 86'400 * 1'000'000;
   EXPECT_FALSE(store.anyLive());
 
   // 다시 연 저장소도 같은 판정(로컬 값에 남는다)

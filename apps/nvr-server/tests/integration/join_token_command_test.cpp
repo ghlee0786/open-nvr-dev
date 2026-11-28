@@ -38,6 +38,7 @@ TEST(JoinTokenCommand, PrintsOneShotTokenAuditsWithoutTheValue) {
   ASSERT_TRUE(t.is_object()) << token;
   EXPECT_EQ(t.value("ca_fp", "").size(), 64u);
   EXPECT_GT(t.value("exp_us", int64_t{0}), 0);
+  EXPECT_NE(out.find("만료(UTC): "), std::string::npos) << "만료 시각을 보여야 한다(U-051)";
   const std::string secret = t.value("secret", "");
   ASSERT_FALSE(secret.empty());
 

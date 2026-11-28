@@ -29,7 +29,8 @@ struct AuditEvent;
 namespace nvr::server::cluster {
 
 inline constexpr char kJoinTokensKey[] = "cluster.join_tokens";
-inline constexpr auto kJoinTokenTtl = std::chrono::minutes(60);
+// 기본 유효 기간 — 시험용 1년(사용자 U-051). 운영 전에는 설정 cluster.join_token_ttl_s 를 3600 이하로 줄인다(PRD R17.4 예외).
+inline constexpr auto kJoinTokenTtl = std::chrono::seconds(365LL * 86'400);
 
 struct JoinToken {
   std::string url;     // 첫 노드의 노드 간 주소(https://host:7444)
@@ -47,8 +48,8 @@ const char* joinCheckName(JoinCheck c);
 class JoinTokenStore {
  public:
   explicit JoinTokenStore(db::Database& db, std::function<int64_t()> now_us = {});
-  // 새 토큰(만료 kJoinTokenTtl). 저장은 비밀의 SHA-256 만. 쓴 · 만료된 지 하루 지난 기록은 이때 지운다.
-  JoinToken issue(const std::string& url, const std::string& ca_fp);
+  // 새 토큰(만료 ttl 뒤). 저장은 비밀의 SHA-256 만. 쓴 · 만료된 지 하루 지난 기록은 이때 지운다.
+  JoinToken issue(const std::string& url, const std::string& ca_fp, std::chrono::seconds ttl = kJoinTokenTtl);
   // 비밀이 살아 있는 토큰이면 used 로 바꾸고 Ok(한 번만). 빈 값 Missing · 모르는 값 Unknown · 쓴 것 Used · 지난 것 Expired.
   JoinCheck consume(std::string_view secret);
   // 쓰지 않았고 만료되지 않은 토큰이 있는가(등록 경로를 열지)
