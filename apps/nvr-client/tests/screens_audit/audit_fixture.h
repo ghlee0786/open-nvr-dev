@@ -191,16 +191,20 @@ struct AuditServer {
   // 세션으로 — 로그인 · SSE 길을 더하고 로그인을 시작한다(Online 은 부른 쪽이 기다린다)
   bool startSession(net::SessionManager* session) {
     if (!listen()) return false;
-    http.route("POST", QStringLiteral("/api/v1/auth/login"), [this](const FakeHttpServer::Request&) {
+    // 로그인 · 세션 재개(PRD R7.7 — 장애 조치는 재개, U-046 카드 2a)가 같은 모양으로 답한다
+    const auto answer = [this](const FakeHttpServer::Request&) {
       if (login_status != 200) return Response::error(login_status, QStringLiteral("not_active"), QStringLiteral("전환 중"));
       return Response::json(200, {{"token", "tok-aud"},
+                                  {"resume_secret", "sec"},
                                   {"user", {{"id", "u-" + login_user}, {"username", login_user}}},
                                   {"permissions", login_permissions},
                                   {"cluster", {{"nodes", json::array({{{"id", "A"},
                                                                        {"url", http.url().toString().toStdString()},
                                                                        {"media", "nvr://127.0.0.1:1"},
                                                                        {"role", "active"}}})}}}});
-    });
+    };
+    http.route("POST", QStringLiteral("/api/v1/auth/login"), answer);
+    http.route("POST", QStringLiteral("/api/v1/auth/resume"), answer);
     http.route("GET", QStringLiteral("/api/v1/events/stream"), [](const FakeHttpServer::Request&) { return Response::sseStream(); });
     session->login({http.url().toString()}, QString::fromStdString(login_user), QStringLiteral("pw"));
     return true;

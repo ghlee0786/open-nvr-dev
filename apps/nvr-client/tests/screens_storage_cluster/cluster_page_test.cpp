@@ -442,7 +442,23 @@ TEST_F(ClusterPageTest, WithoutClusterManageIsReadOnly) {
   // 이 PC 연결: 노드 목록 · TLS · 재개 자격
   EXPECT_EQ(text(p.get(), QStringLiteral("S14-08-order")), QStringLiteral("A"));
   EXPECT_TRUE(text(p.get(), QStringLiteral("S14-08-node")).endsWith(QStringLiteral("· TLS")));
-  EXPECT_EQ(text(p.get(), QStringLiteral("S14-08-resume")), QStringLiteral("✓ 유효 · 메모리에만"));
+  // 재개 자격은 실제로 재개 비밀(resume_secret)을 가졌는지로(U-046 카드 2b — 옛: 연결만 보고 「✓ 유효 · 메모리에만」).
+  // 남은 시간은 서버가 session.absolute_until_us 를 주기 전까지 —
+  EXPECT_EQ(text(p.get(), QStringLiteral("S14-08-resume")), QStringLiteral("✓ 유효 · 남은 —"));
+}
+
+// U-046 카드 2b: 재개가 거절되면(401 reauth_required) 「재인증 필요」 · 재개 비밀이 없으면 「없음」
+TEST_F(ClusterPageTest, ResumeStateShowsReauthNeeded) {
+  net::SessionManager session;
+  ASSERT_TRUE(test::loginSession(http_, session, {QStringLiteral("cluster.manage")}));
+  auto p = page(&session);
+  http_.route("POST", QStringLiteral("/api/v1/auth/resume"), [](const auto&) {
+    return Response::json(401, {{"error", {{"code", "reauth_required"}, {"message", "끝난 세션"}}}});
+  });
+  session.reportConnectionLost(QStringLiteral("시험"));
+  ASSERT_TRUE(waitUntil([&] { return session.sessionEnded(); }, kWait));
+  ASSERT_TRUE(waitUntil([&] { return text(p.get(), QStringLiteral("S14-08-resume")) == QStringLiteral("✕ 재인증 필요"); }, kWait))
+      << text(p.get(), QStringLiteral("S14-08-resume")).toStdString();
 }
 
 TEST_F(ClusterPageTest, ClientSwitchingLocksAndResumes) {

@@ -473,11 +473,20 @@ class LockTest : public LoginTest {
       last_user = QString::fromStdString(r.json().value("user", ""));
       last_password = QString::fromStdString(r.json().value("password", ""));
       return Response::json(200, {{"token", "tok"},
+                                  {"resume_secret", "sec"},
                                   {"user", {{"id", "u1"}, {"username", r.json().value("user", "")}}},
                                   {"session", {{"kind", "work"}, {"idle_s", 600}, {"lock_mode", lock_mode}}},
                                   {"must_change_password", must_change},
                                   {"password_expired", expired},
                                   {"must_rename", must_rename},
+                                  {"cluster", {{"nodes", json::array()}}}});
+    });
+    // 세션 재개(PRD R7.7) — 끝난 세션이면 401 reauth_required
+    server.route("POST", "/api/v1/auth/resume", [this](const FakeHttpServer::Request&) {
+      ++resumes;
+      if (session_dead) return Response::json(401, {{"error", {{"code", "reauth_required"}, {"message", "끝난 세션"}}}});
+      return Response::json(200, {{"token", "tok"}, {"resume_secret", "sec"}, {"user", {{"id", "u1"}, {"username", "kim"}}},
+                                  {"session", {{"kind", "work"}, {"idle_s", 600}, {"lock_mode", lock_mode}}},
                                   {"cluster", {{"nodes", json::array()}}}});
     });
     // 서버처럼 — 자기 이름 바꾸기(PUT /users/{자기 id}): 금지 이름 400 reserved_username, 있는 이름 409 conflict
@@ -581,7 +590,7 @@ class LockTest : public LoginTest {
   screens::ScreenHost host{&window, &registry};
   QPushButton* button = nullptr;
   QLineEdit* outside = nullptr;
-  int logins = 0;
+  int logins = 0, resumes = 0;
   int failures = 0;
   std::string lock_mode = "screen";
   bool must_change = false;
@@ -897,6 +906,30 @@ TEST_F(LockTest, UnlockAfterSessionEndedLogsInWithTypedPassword) {
   EXPECT_EQ(last_user, QStringLiteral("kim"));
   EXPECT_EQ(session.state(), State::Online);
   EXPECT_FALSE(session.isLocked());
+}
+
+// U-046 카드 2a: 잠기지 않은 채 장애 조치의 재개가 거절되면(401 reauth_required) 비밀번호로 몰래 새 세션을 만들지 않고
+// 지금 화면 위에 재인증 덮개(S0-lock)를 띄운다 — 입력한 비밀번호로 로그인하면 같은 화면(레이아웃)으로 돌아온다
+TEST_F(LockTest, ResumeRejectedWhileUnlockedShowsReauthCover) {
+  LockManager locks(ctx());
+  ASSERT_FALSE(locks.isLocked());
+  session_dead = true;
+  ASSERT_TRUE(waitUntil([&] { return server.sseClientCount() > 0; }, kWaitMs));
+  server.dropSseClients();
+  ASSERT_TRUE(waitUntil([&] { return locks.kind() == LockManager::Kind::Screen; }, kWaitMs));
+  EXPECT_TRUE(session.sessionEnded());
+  EXPECT_GE(resumes, 1);
+  EXPECT_EQ(logins, 1);  // 조용한 비밀번호 재로그인 없음
+  EXPECT_EQ(locks.overlay()->objectName(), QStringLiteral("S0-lock"));
+  auto* screen = child<LoginScreen>(locks.overlay(), "S0");
+  ASSERT_TRUE(waitUntil([&] { return child(screen, "S0-06-unlock")->isEnabled(); }, kWaitMs));
+  session_dead = false;
+  QTest::keyClicks(child<QLineEdit>(screen, "S0-06-password"), kPassword);
+  QTest::mouseClick(child(screen, "S0-06-unlock"), Qt::LeftButton);
+  ASSERT_TRUE(waitUntil([&] { return !locks.isLocked(); }, kWaitMs));
+  EXPECT_EQ(logins, 2);
+  EXPECT_EQ(last_password, kPassword);
+  EXPECT_EQ(session.state(), State::Online);
 }
 
 // 활동 신호: 30초 안의 입력을 버리지 않고 30초 되는 때 한 번 더 보낸다 — 서버의 유휴는 마지막으로 받은 신호부터 세므로, 버리면

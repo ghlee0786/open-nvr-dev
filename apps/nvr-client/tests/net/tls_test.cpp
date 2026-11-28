@@ -524,6 +524,7 @@ TEST_F(TlsTest, SessionMediaEndpointCarriesRestServer) {
 // ---- 비밀번호 · 토큰은 평문으로 나가지 않는다(PRD 140 · 1743 · 1998 · 3039) ----
 
 constexpr char kSecret[] = "pw-SECRET-3039";
+constexpr char kResumeSecret[] = "resume-SECRET-7731";  // 재개 비밀도 비밀번호처럼 믿는 노드에만
 
 // 받은 바이트를 그대로 모으는 평문 TCP 서버 — 처음 받은 뒤 끊는다(TLS 를 말하지 않는 서버 · 도청자).
 class RawServer {
@@ -558,7 +559,7 @@ class LoginServer {
   explicit LoginServer(json nodes = json::array(), const std::optional<CertKey>& own = {}, quint16 port = 0)
       : nodes_(std::move(nodes)), tls([this](QSslSocket* s) { answer(s); }, QHostAddress::LocalHost, own, port) {}
   json nodes_;
-  int logins = 0;
+  int logins = 0, resumes = 0;
   QByteArray got;  // 복호화된 요청 바이트 전부
   std::function<void()> on_ping;  // GET /ping 을 받으면 부르고 401 로 답한다
   int media_status = 200;
@@ -585,7 +586,10 @@ class LoginServer {
     int status = 200;
     if (buf.contains("auth/login")) {
       ++logins;
-      body = {{"token", "tok"}, {"user", {{"id", "u1"}, {"username", "admin"}}}, {"cluster", {{"nodes", nodes_}}}};
+      body = {{"token", "tok"}, {"resume_secret", kResumeSecret}, {"user", {{"id", "u1"}, {"username", "admin"}}}, {"cluster", {{"nodes", nodes_}}}};
+    } else if (buf.contains("auth/resume")) {  // 세션 재개(PRD R7.7) — 장애 조치는 비밀번호가 아니라 토큰 + resume_secret
+      ++resumes;
+      body = {{"token", "tok"}, {"resume_secret", kResumeSecret}, {"user", {{"id", "u1"}, {"username", "admin"}}}, {"cluster", {{"nodes", nodes_}}}};
     } else if (buf.contains("/ping")) {
       status = 401;
       if (on_ping) on_ping();
@@ -707,16 +711,18 @@ TEST_F(TlsTest, FailoverNeverSendsPasswordInPlain) {
   session.login({a.tls.url().toString(), b.tls.url().toString()}, QStringLiteral("admin"), QString::fromLatin1(kSecret));
   ASSERT_TRUE(waitUntil([&] { return session.state() == SessionManager::State::Online; }, kWaitMs));
   session.reportConnectionLost(QStringLiteral("시험"));
-  ASSERT_TRUE(waitUntil([&] { return session.state() == SessionManager::State::Online && a.logins == 2; }, kWaitMs));
+  ASSERT_TRUE(waitUntil([&] { return session.state() == SessionManager::State::Online && a.resumes == 1; }, kWaitMs));
   EXPECT_EQ(raw.connections, 0);
 
   TlsTrust::instance().trust(a.tls.hostPort(), kWrongFingerprint);
   session.reportConnectionLost(QStringLiteral("시험"));
-  ASSERT_TRUE(waitUntil([&] { return failed.count() == 1 || b.logins > 0; }, kWaitMs));
+  ASSERT_TRUE(waitUntil([&] { return failed.count() == 1 || b.resumes > 0; }, kWaitMs));
   ASSERT_TRUE(waitUntil([&] { return session.state() == SessionManager::State::Online; }, kWaitMs));
   EXPECT_EQ(failed.count(), 0);
-  EXPECT_EQ(a.logins, 2);
-  EXPECT_EQ(b.logins, 1);
+  EXPECT_EQ(a.logins, 1);  // 장애 조치는 비밀번호 로그인이 아니라 재개
+  EXPECT_EQ(a.resumes, 1);
+  EXPECT_EQ(b.resumes, 1);
+  EXPECT_EQ(b.logins, 0);
   EXPECT_EQ(raw.connections, 0);
 }
 
@@ -746,12 +752,13 @@ TEST_F(TlsTest, FailoverSkipsUntrustedNodes) {
   session.login({a.tls.url().toString()}, QStringLiteral("admin"), QString::fromLatin1(kSecret));
   ASSERT_TRUE(waitUntil([&] { return session.state() == SessionManager::State::Online; }, kWaitMs));
   session.reportConnectionLost(QStringLiteral("시험"));
-  ASSERT_TRUE(waitUntil([&] { return good.logins == 1 && session.state() == SessionManager::State::Online; }, kWaitMs))
+  ASSERT_TRUE(waitUntil([&] { return good.resumes == 1 && session.state() == SessionManager::State::Online; }, kWaitMs))
       << "failed=" << failed.count();
   EXPECT_EQ(failed.count(), 0);
   for (const LoginServer* s : {&unknown, &changed, &ca_ok}) {
-    EXPECT_EQ(s->logins, 0);
+    EXPECT_EQ(s->logins + s->resumes, 0);
     EXPECT_FALSE(s->got.contains(kSecret));
+    EXPECT_FALSE(s->got.contains(kResumeSecret));
   }
   QStringList seen;
   for (const TrustFailure& f : session.trustFailures()) {
@@ -764,9 +771,10 @@ TEST_F(TlsTest, FailoverSkipsUntrustedNodes) {
   EXPECT_GE(warned.count(), 4);
   // 다시 장애 조치해도 같은 노드 · 코드는 하나로 남는다(로그인 응답마다 노드 목록이 온다 — good 도 같은 목록을 알린다)
   session.reportConnectionLost(QStringLiteral("시험"));
-  ASSERT_TRUE(waitUntil([&] { return good.logins == 2; }, kWaitMs));
+  ASSERT_TRUE(waitUntil([&] { return good.resumes == 2; }, kWaitMs));
   EXPECT_EQ(session.trustFailures().size(), 4);
   EXPECT_FALSE(unknown.got.contains(kSecret));
+  EXPECT_FALSE(unknown.got.contains(kResumeSecret));
 }
 
 // 조용한 재로그인(401)도 같다 — 지금 노드의 인증서가 바뀌었으면 다른 믿는 노드로
@@ -781,9 +789,11 @@ TEST_F(TlsTest, RefreshSkipsUntrustedNode) {
   ASSERT_TRUE(waitUntil([&] { return session.state() == SessionManager::State::Online; }, kWaitMs));
   a.on_ping = [&] { TlsTrust::instance().trust(a.tls.hostPort(), kWrongFingerprint); };
   session.rest()->get(QStringLiteral("/api/v1/ping"), [](ApiResult) {});
-  ASSERT_TRUE(waitUntil([&] { return b.logins == 1 && session.state() == SessionManager::State::Online; }, kWaitMs)) << failed.count();
+  // 다른 노드로 가는 것은 장애 조치 — 비밀번호 재로그인이 아니라 세션 재개(U-046 카드 2a), 옛: b.logins == 1
+  ASSERT_TRUE(waitUntil([&] { return b.resumes == 1 && session.state() == SessionManager::State::Online; }, kWaitMs)) << failed.count();
   EXPECT_EQ(failed.count(), 0);
   EXPECT_EQ(a.logins, 1);
+  EXPECT_EQ(b.logins, 0);
 }
 
 // 모두 신뢰 실패일 때만, 한 번 알리고 멈춘다. 끊긴 노드가 섞였으면 계속 다시 시도한다(공격자가 창을 강제하지 못하게).
@@ -838,19 +848,21 @@ TEST_F(TlsTest, ForgedNodeNeverLowersTrust) {
   QSignalSpy failed(&session, &SessionManager::loginFailed);
   session.login({a.tls.url().toString()}, QStringLiteral("admin"), QString::fromLatin1(kSecret));
   ASSERT_TRUE(waitUntil([&] { return session.state() == SessionManager::State::Online; }, kWaitMs));
-  int logins_a = a.logins;
+  int resumes_a = a.resumes;  // 장애 조치는 세션 재개(U-046 카드 2a) — 옛: 로그인 수 · 비밀번호(kSecret)로 셈
   const auto failover = [&](const std::optional<CertKey>& cert, bool expect_node) {
     node.reset();
     node = std::make_unique<LoginServer>(json::array({nodeAt(node_url)}), cert, port);
-    const int at = a.logins;
+    const int at = a.resumes;
     session.reportConnectionLost(QStringLiteral("시험"));
-    EXPECT_TRUE(waitUntil([&] { return session.state() == SessionManager::State::Online && (expect_node ? node->logins == 1 : a.logins == at + 1); }, kWaitMs));
-    EXPECT_EQ(node->logins, expect_node ? 1 : 0);
-    EXPECT_EQ(node->got.contains(kSecret), expect_node);
+    EXPECT_TRUE(waitUntil([&] { return session.state() == SessionManager::State::Online && (expect_node ? node->resumes == 1 : a.resumes == at + 1); }, kWaitMs));
+    EXPECT_EQ(node->resumes, expect_node ? 1 : 0);
+    EXPECT_EQ(node->logins, 0);
+    EXPECT_EQ(node->got.contains(kResumeSecret), expect_node);  // 위조 노드에는 재개 비밀도 가지 않는다
+    EXPECT_FALSE(node->got.contains(kSecret));
     EXPECT_EQ(known(), before);
   };
   failover(forged, false);
-  EXPECT_EQ(a.logins, logins_a + 1);
+  EXPECT_EQ(a.resumes, resumes_a + 1);
   ASSERT_EQ(session.trustFailures().size(), 1);
   failover(std::nullopt, true);  // 진짜 노드가 돌아옴
   EXPECT_EQ(session.trustFailures().size(), 1);

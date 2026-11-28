@@ -115,6 +115,17 @@ struct AppTest : ::testing::Test {
       if (r.json().value("password", "") != ss(kPassword))
         return Response::error(401, "unauthorized", QStringLiteral("사용자 이름 또는 비밀번호가 틀렸다"));
       return Response::json(200, {{"token", ss(QStringLiteral("tok-%1").arg(name))},
+                                  {"resume_secret", "sec"},
+                                  {"user", {{"id", "u1"}, {"username", "admin"}}},
+                                  {"permissions", json::array()},
+                                  {"cluster", {{"nodes", nodes(name)}}}});
+    });
+    // 세션 재개(PRD R7.7, U-046 카드 2a) — 장애 조치는 비밀번호 로그인이 아니라 토큰 + resume_secret. 응답은 로그인과 같은 모양
+    s.route("POST", "/api/v1/auth/resume", [this, name](const FakeHttpServer::Request& r) {
+      if (r.json().value("resume_secret", "") != "sec" || r.json().value("token", "").empty())
+        return Response::json(401, {{"error", {{"code", "reauth_required"}, {"message", "세션을 모른다"}}}});
+      return Response::json(200, {{"token", ss(QStringLiteral("tok-%1").arg(name))},
+                                  {"resume_secret", "sec"},
                                   {"user", {{"id", "u1"}, {"username", "admin"}}},
                                   {"permissions", json::array()},
                                   {"cluster", {{"nodes", nodes(name)}}}});

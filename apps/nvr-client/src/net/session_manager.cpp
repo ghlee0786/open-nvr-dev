@@ -150,6 +150,8 @@ void SessionManager::clearSession() {
   releaseHeld(offlineError());
   password_.fill(QChar(0));
   password_.clear();
+  resume_secret_.fill(QChar(0));
+  resume_secret_.clear();
   user_.clear();
   must_rename_ = false;
   login_urls_.clear();
@@ -220,6 +222,7 @@ void SessionManager::attempt(Purpose purpose, std::vector<QUrl> candidates, size
                     if (!resp.token.empty()) {
                       // must_rename 은 있을 때만 오는 필드(R12.2 `must_rename?`) — DTO 밖에서 읽는다
                       must_rename_ = r.body.value("must_rename", json(false)) == json(true);
+                      resume_secret_ = QString::fromStdString(r.body.value("resume_secret", std::string()));
                       return onLoginOk(purpose, url, resp);
                     }
                   } catch (const json::exception&) {
@@ -300,7 +303,52 @@ void SessionManager::runFailover() {
   if (locked_)
     probe(failoverCandidates(), 0);
   else
-    attempt(Purpose::Failover, failoverCandidates(), 0, {});
+    resumeAttempt(failoverCandidates(), 0);  // 비밀번호로 몰래 새 세션을 만들지 않는다(U-046 카드 2a)
+}
+
+void SessionManager::resumeAttempt(std::vector<QUrl> candidates, size_t index) {
+  if (session_ended_) return;
+  // 재개 비밀이 없으면(재개를 모르는 서버 · 응답에 없음) 잇지 못한다 — 재인증 카드로
+  if (resume_secret_.isEmpty()) return setSessionEnded(true);
+  if (index == 0) round_trust_ = round_other_ = 0;
+  if (index >= candidates.size()) {
+    if (round_trust_ > 0 && round_other_ == 0)
+      return failLogin({0, QStringLiteral("failover_untrusted"),
+                        QStringLiteral("모든 노드의 인증서를 믿을 수 없어 다시 연결하지 않았다 — 관리자에게 확인한 뒤 다시 로그인한다")});
+    backoff_->start(kBackoffMs[std::min<int>(rounds_++, static_cast<int>(std::size(kBackoffMs)) - 1)]);
+    return;
+  }
+  const QUrl url = candidates[index];
+  // 평문 노드에는 토큰 · 재개 비밀을 보내지 않는다(비밀번호와 같은 규칙)
+  if (!isSecure(url)) return resumeAttempt(std::move(candidates), index + 1);
+  const quint64 g = gen_;
+  auth_->setBaseUrl(url);
+  auth_->setTimeoutMs(rest_->timeoutMs());
+  const json body = {{"token", ss(rest_->token())}, {"resume_secret", ss(resume_secret_)}};
+  auth_->post(QStringLiteral("/api/v1/auth/resume"), body, [this, g, candidates = std::move(candidates), index, url](ApiResult r) mutable {
+    if (g != gen_) return;
+    if (r.ok) {
+      try {
+        auto resp = r.body.get<nvr::dto::LoginResponse>();
+        if (!resp.token.empty()) {
+          must_rename_ = r.body.value("must_rename", json(false)) == json(true);
+          resume_secret_ = QString::fromStdString(r.body.value("resume_secret", std::string()));
+          return onLoginOk(Purpose::Failover, url, resp);
+        }
+      } catch (const json::exception&) {
+      }
+    }
+    // 401 reauth_required(복제되기 전의 장애 · 폐기 · 절대 만료) — 다른 노드도 같다. 로그아웃하지 않고 재인증을 기다린다
+    if (r.status == 401) return setSessionEnded(true);
+    if (r.error.code.startsWith(QLatin1String("tls_"))) {
+      ++round_trust_;
+      recordTrustFailure(url, r.error.code);
+      if (g != gen_) return;
+    } else {
+      ++round_other_;  // 503 not_active · 연결 실패 · 그 밖 — 다음 노드
+    }
+    resumeAttempt(std::move(candidates), index + 1);
+  });
 }
 
 void SessionManager::probe(std::vector<QUrl> candidates, size_t index) {
@@ -395,6 +443,7 @@ void SessionManager::unlockAttempt(std::vector<QUrl> candidates, size_t index, c
                     auto resp = r.body.get<nvr::dto::LoginResponse>();
                     if (!resp.token.empty()) {
                       password_ = password;
+                      resume_secret_ = QString::fromStdString(r.body.value("resume_secret", std::string()));
                       locked_ = false;
                       setSessionEnded(false);
                       onLoginOk(Purpose::Failover, url, resp);
