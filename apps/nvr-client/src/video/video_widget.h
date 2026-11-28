@@ -42,6 +42,9 @@ class VideoWidget : public QWidget {
   void setHoldLastFrame(bool hold);
   // T4: 마지막 화면을 흐리게
   void setDimmed(bool dimmed);
+  // 디지털 줌(1 · 2 · 4배, 가운데 기준) — 화면만 키운다(스트림 · 단계는 그대로)
+  void setZoom(int factor);
+  int zoom() const { return zoom_; }
   // 시험용: 마지막으로 표시한 프레임(없으면 빈 QImage)
   QImage lastFrameImage() const;
   // OpenGL 경로를 쓰는지(아니면 QPainter 소프트웨어 경로)
@@ -69,6 +72,7 @@ class VideoWidget : public QWidget {
   OverlayMode overlay_ = OverlayMode::Off;
   int overlay_top_ = 0;
   bool hold_ = false, dimmed_ = false;
+  int zoom_ = 1;
 };
 
 }  // namespace nvr::client::video

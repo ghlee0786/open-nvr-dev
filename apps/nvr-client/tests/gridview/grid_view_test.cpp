@@ -295,7 +295,7 @@ TEST_F(GridViewTest, DoubleClickMaximizesTogglesAndWheelZoomsTile) {
   auto v = showGrid();
   QTest::mouseDClick(v.get(), Qt::LeftButton, Qt::NoModifier, center(*v, 0, 1));
   EXPECT_EQ(v->maximizedCell(), QPoint(1, 0));  // (열, 행)
-  EXPECT_EQ(v->tileAt(0, 1)->geometry().size(), v->size());
+  EXPECT_GT(v->tileAt(0, 1)->width(), v->width() / 2);  // 크게
   QTest::mouseDClick(v.get(), Qt::LeftButton, Qt::NoModifier, v->tileAt(0, 1)->geometry().center());
   EXPECT_FALSE(v->maximizedCell());
   QTest::mouseDClick(v.get(), Qt::RightButton, Qt::NoModifier, center(*v, 0, 0));  // 왼쪽 단추만

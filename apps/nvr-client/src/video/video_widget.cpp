@@ -274,10 +274,16 @@ void VideoWidget::displayed(const std::shared_ptr<const VideoFrame>& frame) {
   if (pipeline_ && frame) pipeline_->markDisplayed(*frame);
 }
 
+void VideoWidget::setZoom(int factor) {
+  zoom_ = factor == 2 || factor == 4 ? factor : 1;
+  requestRepaint();
+}
+
 QRect VideoWidget::fitRect(const VideoFrame& f) const {
   if (f.width <= 0 || f.height <= 0) return rect();
   QSize s(f.width, f.height);
   s.scale(size(), Qt::KeepAspectRatio);
+  s *= zoom_;  // 디지털 줌 — 가운데를 두고 키운 사각형(밖은 잘린다)
   return QRect(QPoint((width() - s.width()) / 2, (height() - s.height()) / 2), s);
 }
 

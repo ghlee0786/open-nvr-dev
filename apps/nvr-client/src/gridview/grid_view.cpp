@@ -10,6 +10,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QWheelEvent>
 #include <QPainter>
 #include <QPushButton>
 #include <QVBoxLayout>
@@ -455,6 +456,24 @@ void GridView::mousePressEvent(QMouseEvent* event) {
   selectCell(t->cell().r, t->cell().c, event->modifiers().testFlag(Qt::ShiftModifier));
   pressed_ = t;
   press_pos_ = event->position().toPoint();
+}
+
+void GridView::mouseDoubleClickEvent(QMouseEvent* event) {
+  if (event->button() != Qt::LeftButton || locked_) return QWidget::mouseDoubleClickEvent(event);
+  TileWidget* t = tileAtPos(event->position().toPoint());
+  if (!t) return;
+  pressed_ = nullptr;  // 끌기로 보지 않는다
+  if (maximized_) return restoreMaximized();
+  selectCell(t->cell().r, t->cell().c);
+  maximizeSelected();
+}
+
+void GridView::wheelEvent(QWheelEvent* event) {
+  TileWidget* t = tileAtPos(event->position().toPoint());
+  const int dy = event->angleDelta().y();
+  if (!t || dy == 0) return QWidget::wheelEvent(event);
+  t->stepZoom(dy > 0 ? 1 : -1);
+  event->accept();
 }
 
 void GridView::mouseMoveEvent(QMouseEvent* event) {
