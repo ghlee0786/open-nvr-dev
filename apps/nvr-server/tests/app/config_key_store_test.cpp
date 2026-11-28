@@ -117,3 +117,15 @@ TEST(ConfigSite, ReadsSiteNameAndDefaultsToEmpty) {
   EXPECT_EQ(load(dir, {{"site", {{"name", "관제센터 A"}}}}).site.name, "관제센터 A");
   EXPECT_EQ(load(dir, json::object()).site.name, "");
 }
+
+// 볼륨 목록(R2.6 spare · R22.13 --setup 할당): role spare 는 spare_volumes 로, 나머지는 volumes 로 가고 max_use_pct 는 volumes 와
+// 같은 순서로 읽는다(spare 의 값은 넣지 않음 — applyFirstStartSettings 가 volumes[i] 와 짝지어 쓴다).
+TEST(ConfigVolumes, SpareVolumesAndMaxUsePctKeepTheRecordOrder) {
+  nvr::test::TempDir dir;
+  const Config c = load(dir, {{"volumes", json::array({json{{"path", "a"}, {"max_use_pct", 80}},
+                                                       json{{"path", "s"}, {"role", "spare"}, {"max_use_pct", 70}},
+                                                       "b"})}});
+  EXPECT_EQ(c.volumes, (std::vector<fs::path>{dir.path() / "a", dir.path() / "b"}));
+  EXPECT_EQ(c.spare_volumes, (std::vector<fs::path>{dir.path() / "s"}));
+  EXPECT_EQ(c.volume_max_use_pct, (std::vector<int>{80, 0}));
+}
