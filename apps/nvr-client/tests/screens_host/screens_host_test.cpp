@@ -140,6 +140,25 @@ TEST_F(ScreenHostTest, SettingsPagesAreCreatedOnFirstOpen) {
   EXPECT_EQ(window.currentSettingsPage(), QStringLiteral("storage"));
 }
 
+// U-046 시연 결함 1: UIA SelectionItem(화면 읽기 · 자동화)은 현재 항목을 바꾸지 않고 선택만 바꾼다 — 그때도 그 페이지를 연다
+// (전에는 currentItemChanged 에만 열어 목록 선택은 바뀌는데 오른쪽은 앞 페이지 그대로였다)
+TEST_F(ScreenHostTest, SelectingSettingsItemWithoutCurrentChangeOpensPage) {
+  int camera = 0, storage = 0;
+  host.addSettingsPage(QStringLiteral("camera"), QStringLiteral("카메라"), QStringLiteral("장치"), counting(camera, QStringLiteral("S10")));
+  host.addSettingsPage(QStringLiteral("storage"), QStringLiteral("저장소"), QStringLiteral("장치"), counting(storage, QStringLiteral("S13")));
+  host.invoke(QStringLiteral("settings.open"), {{QStringLiteral("page"), QStringLiteral("camera")}});
+  auto* nav = window.findChild<QListWidget*>(QStringLiteral("settingsNav"));
+  auto* pages = window.findChild<QStackedWidget*>(QStringLiteral("settingsStack"));
+  ASSERT_NE(nav, nullptr);
+  ASSERT_NE(pages, nullptr);
+  ASSERT_EQ(nav->item(2)->text(), QStringLiteral("저장소"));
+  nav->selectionModel()->select(nav->model()->index(2, 0), QItemSelectionModel::ClearAndSelect);  // 현재 항목은 그대로
+  EXPECT_EQ(storage, 1);
+  EXPECT_EQ(pages->currentWidget()->objectName(), QStringLiteral("S13"));
+  EXPECT_EQ(window.currentSettingsPage(), QStringLiteral("storage"));
+  EXPECT_EQ(camera, 1);
+}
+
 TEST_F(ScreenHostTest, SettingsWorkspaceOpensFirstPage) {
   int first = 0, second = 0;
   host.addSettingsPage(QStringLiteral("privacy"), QStringLiteral("개인정보"), QStringLiteral("보안"), counting(first, QStringLiteral("S22")));
