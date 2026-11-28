@@ -850,6 +850,13 @@ class OnvifSimTest(unittest.TestCase):
         ctl("/api/cameras/t01/unstable", {})
         self.assertIsNone(cam_status("t01")["unstable"])
 
+    def test_auto_events_on_off(self):
+        # 시나리오가 자동 이벤트를 끈다(s2-sb8-rotation — 이벤트가 오면 순환이 멈추는 것은 이 시나리오 밖)
+        ctl("/api/cameras/t01/auto-events", {"period_s": 30})
+        self.assertEqual(cam_status("t01")["auto_events_s"], 30.0)
+        ctl("/api/cameras/t01/auto-events", {})
+        self.assertIsNone(cam_status("t01")["auto_events_s"])
+
     def test_reboot(self):
         st, _, r = soap(T02, "/onvif/device_service", "<tds:SystemReboot/>", offset=420)
         self.assertEqual(st, 200)

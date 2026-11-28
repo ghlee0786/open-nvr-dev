@@ -184,6 +184,14 @@ void PtzPanel::probe() {
                                                   QStringLiteral("POST ") + path(QStringLiteral("{id}"))},
                              QStringLiteral("PTZ")))
       return;
+    // 서버 판정(onvif/ptz.cpp supported — PTZ 서비스 · 노드)이 false 면 조작부 대신 알린다 — 보내 봐야 400 unsupported
+    if (r.body.is_object() && r.body.contains("supported") && r.body["supported"].is_boolean() && !r.body["supported"].get<bool>()) {
+      self->unsupported_ = true;
+      self->state_->showEmpty(QStringLiteral("PTZ 를 지원하지 않는 카메라다"),
+                              QStringLiteral("카메라 조사에서 PTZ 서비스 · 노드를 찾지 못했다"));
+      return;
+    }
+    self->unsupported_ = false;
     self->presets_->clear();
     if (auto it = r.body.find("presets"); r.body.is_object() && it != r.body.end() && it->is_array())
       for (const json& item : *it) {
@@ -253,7 +261,7 @@ void PtzPanel::release() {
 }
 
 void PtzPanel::send(const char* action, double pan, double tilt, double zoom, const QString& preset) {
-  if (!rest_ || camera_.isEmpty()) return;
+  if (!rest_ || camera_.isEmpty() || unsupported_) return;
   json body = {{"action", action}};
   if (pan != 0 || tilt != 0) body.update({{"pan", pan}, {"tilt", tilt}});
   if (zoom != 0) body["zoom"] = zoom;

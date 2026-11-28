@@ -38,7 +38,7 @@ constexpr int kWait = 15000;
 
 // 캔버스 Main.dc.html 의 trees.region · group · all 과 같은 카메라 · 상태
 const char* kCameras = R"([
-  {"id":"ptz1","name":"정문 PTZ-01","host":"10.0.0.1","model":"P3245","region_id":"gate","effective_perms":1023,"capabilities":{"ptz":{}}},
+  {"id":"ptz1","name":"정문 PTZ-01","host":"10.0.0.1","model":"P3245","region_id":"gate","effective_perms":1023,"services":{"ptz":"http://10.0.0.1/onvif/ptz_service"},"capabilities":{"ptz":{"supported":true}}},
   {"id":"b1","name":"BulletCam1","host":"10.0.0.2","model":"M2026","region_id":"r101","effective_perms":1023},
   {"id":"d3","name":"DomeCam3","host":"10.0.0.3","model":"Q3538","region_id":"r102","effective_perms":1023},
   {"id":"d1","name":"로비 DomeCam1","host":"10.0.1.1","model":"Q3538","region_id":"lobby","effective_perms":1023},

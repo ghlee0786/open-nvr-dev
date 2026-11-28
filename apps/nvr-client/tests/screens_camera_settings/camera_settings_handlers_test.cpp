@@ -120,10 +120,13 @@ class Handlers : public ::testing::Test {
                                               {{"id", "r2"}, {"name", "정문"}, {"parent_id", "r1"}}}));
     });
     http_.route("GET", "/api/v1/storage/event-targets", [](const auto&) {
-      return Response::json(200, json::array({{{"id", "archive-01"}, {"kind", "remote"}, {"name", "archive-01"}, {"address", "10.0.0.30"},
-                                               {"pending", 37}, {"state", "retrying"}},
-                                              {{"id", "evt-local-1"}, {"kind", "local"}, {"name", "E:\\events"}},
-                                              {{"id", "none"}, {"kind", "none"}}}));
+      // 서버 꼴(routes_storage.cpp eventTargets): {items:[{id, kind, config}]} — 이름 · 주소는 config 안(U-054 K1 ⑥).
+      // pending · state 는 서버가 아직 안 낸다(U-054 K3 ⑫) — 대상 자체 키로 둔다.
+      return Response::json(
+          200, {{"items", json::array({{{"id", "archive-01"}, {"kind", "remote"},
+                                        {"config", {{"name", "archive-01"}, {"url", "10.0.0.30"}}}, {"pending", 37}, {"state", "retrying"}},
+                                       {{"id", "evt-local-1"}, {"kind", "local"}, {"config", {{"name", "E:\\events"}, {"path", "E:\\events"}}}},
+                                       {{"id", "none"}, {"kind", "none"}, {"config", nullptr}}})}});
     });
     http_.route(
         "GET", "/api/v1/audit",
@@ -813,7 +816,13 @@ TEST_F(Handlers, S22UnmaskHoldersHomePresetAndSavedButton) {
   for (const auto& [id, bits] : perms) {
     const int v = bits;
     http_.route("GET", QStringLiteral("/api/v1/users/%1/effective").arg(QLatin1String(id)),
-                [v](const auto&) { return Response::json(200, {{"effective_perms", v}}); });
+                [v, u = std::string(id)](const FakeHttpServer::Request& r) {  // 서버 꼴(routes_effective.cpp): items[].perms(U-054 K1 ⑦)
+                  return Response::json(200, {{"user", u},
+                                              {"enabled", true},
+                                              {"items", {{{"camera", r.query.queryItemValue(QStringLiteral("camera")).toStdString()},
+                                                          {"perms", v},
+                                                          {"rules", json::array()}}}}});
+                });
   }
   auto p = privacy();
   ASSERT_TRUE(waitFor([&] { return find<QPushButton>(p.get(), QStringLiteral("S22-03-roles"))->text() == QStringLiteral("UNMASK · 2명"); }));

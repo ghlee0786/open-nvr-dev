@@ -64,6 +64,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -NoBuild -Fo
 | `steps[].expect` | 응답의 필드와 글자로 비교한다(`true` 와 `"true"` 는 같다). 예: `{ "tileState": "T1", "enabled": true }` |
 | `steps[].expect_prefix` | `expect` 와 같되 응답 필드가 그 글로 **시작**하면 맞다(예: `{ "text": "자동 저장됨" }` — 「자동 저장됨 14:03」). |
 | `steps[].expect_match` | `expect` 와 같되 응답 필드(글)가 그 .NET 정규식에 **맞으면** 맞다(대소문자 구분 · 앵커는 직접, 예: `{ "cellText": "^\d+ ms$" }` — 「57 ms」). |
+| `steps[].client` | `"new"` — 지금 클라이언트를 닫고 **새 프로필**(설정 · 캐시 폴더 `client-<이름>-<n>`)로 같은 서버에 다시 띄운다(SB2 다른 PC 복원). 다음 단계는 로그인부터. 로그는 `client-<n>.stdout.log` · `client-<n>.stderr.log`. |
 | `steps[].pause` | 그 단계 앞에서 기다릴 ms. `cmd` 없이 `pause` 만 있어도 된다. |
 | `steps[].note` | 진행 표시에 붙는 설명(드라이버로 보내지 않는다). |
 | `steps[].overlay` | 그 단계부터 화면 위쪽 가운데에 띄울 안내 글(`scripts/e2e/overlay.ps1` — 늘 위 · 클릭 통과 · 포커스를 빼앗지 않음, 드라이버로 보내지 않는다). 시나리오가 끝나면 닫는다. `grab` 은 위젯을 그리므로 안내 창은 찍히지 않는다. |

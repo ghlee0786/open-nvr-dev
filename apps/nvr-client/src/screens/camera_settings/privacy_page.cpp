@@ -1106,7 +1106,9 @@ void PrivacyPage::loadUnmaskHolders() {
     for (const QString& id : ids) {
       self->deps_.rest->get(QStringLiteral("/api/v1/users/%1/effective?camera=%2").arg(id, cam), [self, gen, tally](net::ApiResult e) {
         if (!self || gen != self->generation_) return;
-        const json perms = e.ok ? field(e.body, "effective_perms") : json();
+        // 서버 꼴 {user, enabled, items:[{camera, perms, rules}]}(routes_effective.cpp) — 카메라 하나를 물었다
+        const json items = e.ok ? field(e.body, "items") : json();
+        const json perms = items.is_array() && items.size() == 1 ? field(items[0], "perms") : json();
         if (!perms.is_number_integer()) tally->failed = true;
         else if (perms.get<qint64>() & kUnmask) ++tally->count;
         if (--tally->left > 0 || tally->failed) return;

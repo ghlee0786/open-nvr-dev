@@ -402,6 +402,15 @@ class Sim:
                     cam.cfg.pop("unstable", None)
                     cam.next_glitch, cam.drop_until = None, 0.0
             log(f"{cam_id}: 불안정 {cam.cfg.get('unstable') or '끔'}")
+        elif action == "auto-events":
+            with cam.lock:
+                if "period_s" in body:  # 러너 sim 단계는 빈 몸통 {} 을 보낸다 → 끔
+                    cam.event_period = float(body["period_s"])
+                    cam.event_prob = float(body.get("probability", cam.event_prob or 1.0))
+                    cam.next_event = now + cam.event_period
+                else:
+                    cam.next_event = None
+            log(f"{cam_id}: 자동 이벤트 {f'{cam.event_period:.0f}초마다' if cam.next_event else '끔'}")
         elif action == "event":
             topic = body.get("topic", "MotionAlarm")
             short = next((k for k, t in TOPICS.items() if topic in (k, t[0])), topic)
