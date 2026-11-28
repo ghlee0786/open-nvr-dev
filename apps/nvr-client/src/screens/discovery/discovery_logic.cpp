@@ -332,6 +332,7 @@ qint64 stepsTotalMs(const json& probe) {
 }
 
 bool authFailed(const json& probe) {
+  if (const json& flag = at(probe, {"auth_failed"}); flag.is_boolean() && flag.get<bool>()) return true;
   if (stepStatus(probe, 1) != QLatin1String("failed")) return false;
   const QString e = stepError(probe, 1);
   return e.startsWith(QLatin1String("HTTP 401")) || e.contains(QLatin1String("NotAuthorized"), Qt::CaseInsensitive);
