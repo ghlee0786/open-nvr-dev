@@ -1,6 +1,7 @@
 {
   "name": "s1-live-key-02",
-  "description": "E2E-KEY-02(일부 · Ctrl+R 만): 라이브 포커스에서 Ctrl+R(tab.rotation.toggle) → [순환] 단추(S1-05)가 「순환 중」 · 상태 표시줄 「탭 순환 켬」 → 다시 Ctrl+R → 「순환」 · 「탭 순환 끔」(서버 레이아웃의 순환 켬/끔을 처음 값으로 되돌린다). 빠진 것: Ctrl+Shift+R(녹화 수동 시작 — 등록된 동작 없음) · I · S · A · Z(live.replay · live.snapshot · live.audio · live.zoom — 동작은 등록됐지만 처리기가 없음) · Ctrl+Shift+I(지연 오버레이 단계 — 동작은 있지만 단계가 위젯 속성으로 드러나지 않음) · 권한 없는 계정의 동작 0회. 시작할 때 순환이 꺼져 있어야 한다(데모 레이아웃 기본)",
+  "description": "E2E-KEY-02(라이브 키): ① Ctrl+R(tab.rotation.toggle) → [순환] 단추(S1-05) 「순환 중」 · 상태 표시줄 「탭 순환 켬」 → 다시 Ctrl+R → 「순환」 · 「탭 순환 끔」(처음 값으로) ② 고른 타일에 Z(live.zoom) = 디지털 줌 1→2→4→1(타일 property zoom · 「디지털 줌 2×」 · 「디지털 줌 4×」 · 「디지털 줌 끔」) ③ A(live.audio) = 「오디오 켜기/끄기는 이 판에서 지원하지 않습니다」(이 판 범위 밖 안내) ④ I(live.replay) = 고른 카메라 30초 전 재생(S4 가 열림, PLAYBACK 있는 관리자) → Ctrl+Shift+L 로 라이브. C4 L1 · L2(472f) 뒤. 빠진 것: S(live.snapshot — 저장이 사용자 그림 폴더(Pictures/NVR)에 파일을 남겨 자동 시험에서 뺌 · 서버 허가는 LiveHandlers 시험) · Ctrl+Shift+R(등록된 동작 없음) · Ctrl+Shift+I(지연 오버레이 단계가 위젯 속성으로 안 드러남) · 권한 없는 계정(데모에 없음 — PLAYBACK 없으면 「재생 권한 필요」 는 LiveHandlers 시험). 시작할 때 순환이 꺼져 있어야 한다(데모 레이아웃 기본)",
+
   "needs_focus": true,
   "steps": [
     { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
@@ -18,6 +19,25 @@
     { "note": "Ctrl+R 다시 = 끄기(처음 값으로)", "cmd": "key", "objectName": "livePage", "seq": "Ctrl+R" },
     { "cmd": "wait", "objectName": "S1-05", "property": "checked", "value": false, "timeout_ms": 5000 },
     { "cmd": "state", "objectName": "S1-05", "expect": { "text": "순환" } },
-    { "cmd": "wait", "objectName": "statusNotice", "property": "text", "value": "탭 순환 끔", "timeout_ms": 3000 }
+    { "cmd": "wait", "objectName": "statusNotice", "property": "text", "value": "탭 순환 끔", "timeout_ms": 3000 },
+    { "note": "Z · A · I 는 고른 타일의 카메라로 — 첫 타일을 고른다", "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileState", "value": "T1", "timeout_ms": 30000 },
+    { "cmd": "click", "objectName": "S1-10-0-0" },
+    { "cmd": "wait", "objectName": "S1-10-0-0", "property": "zoom", "value": 1, "timeout_ms": 3000 },
+    { "note": "Z = 디지털 줌 2×", "cmd": "key", "objectName": "livePage", "seq": "Z" },
+    { "cmd": "wait", "objectName": "S1-10-0-0", "property": "zoom", "value": 2, "timeout_ms": 3000 },
+    { "cmd": "wait", "objectName": "statusNotice", "property": "text", "value": "디지털 줌 2×", "timeout_ms": 3000 },
+    { "note": "Z = 4×", "cmd": "key", "objectName": "livePage", "seq": "Z" },
+    { "cmd": "wait", "objectName": "S1-10-0-0", "property": "zoom", "value": 4, "timeout_ms": 3000 },
+    { "cmd": "wait", "objectName": "statusNotice", "property": "text", "value": "디지털 줌 4×", "timeout_ms": 3000 },
+    { "pause": 500, "cmd": "grab", "objectName": "S1-10-0-0", "path": "zoom-4x.png" },
+    { "note": "Z = 끔(1×)", "cmd": "key", "objectName": "livePage", "seq": "Z" },
+    { "cmd": "wait", "objectName": "S1-10-0-0", "property": "zoom", "value": 1, "timeout_ms": 3000 },
+    { "cmd": "wait", "objectName": "statusNotice", "property": "text", "value": "디지털 줌 끔", "timeout_ms": 3000 },
+    { "note": "A = 이 판 범위 밖 안내(단축키는 남고 처리기만)", "cmd": "key", "objectName": "livePage", "seq": "A" },
+    { "cmd": "wait", "objectName": "statusNotice", "property": "text", "value": "오디오 켜기/끄기는 이 판에서 지원하지 않습니다", "timeout_ms": 3000 },
+    { "note": "I = 30초 전 재생(playback.open) — 재생 작업 공간이 열린다", "cmd": "key", "objectName": "livePage", "seq": "I" },
+    { "cmd": "wait", "objectName": "S4", "timeout_ms": 10000 },
+    { "note": "라이브로 돌아온다", "cmd": "key", "seq": "Ctrl+Shift+L" },
+    { "cmd": "wait", "objectName": "livePage", "timeout_ms": 10000 }
   ]
 }
