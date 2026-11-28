@@ -747,6 +747,43 @@ TEST(Recorder, WriteErrorFailsTheVolumeAndMovesItsCamerasToTheSpareAtNextIdr) {
   }
 }
 
+// 디스크 오류로 버린 파일(FILE_END 없이 state open)은 그 볼륨을 받아들이면(acceptVolume) 복구한다 — 카메라는 이미 다른 볼륨으로
+// 옮겨 가 그 볼륨 큐에 새 일이 오지 않아도. 복구하지 않으면 open 으로 남아 보존이 지우지 않고 마지막 세그먼트가 타임라인에 없다.
+TEST(Recorder, AcceptingAFailedVolumeRecoversFilesAbandonedOnIt) {
+  Env env;
+  const fs::path spare = env.tmp.path() / "spare0";
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  std::atomic<bool> broken{false};
+  RecorderOptions o{{env.vol}, env.node};
+  o.spare_volumes = {spare};
+  o.before_write = [&](const fs::path& vol) {
+    if (broken && vol == env.vol) throw store::IoError("nvrstore: 블록 파일 쓰기 실패(시험)");
+  };
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, o);
+  rec.start();
+  const int64_t t0 = pastStartUs(600 * kSec, 20 * kSec);
+  rec.onStreamInfo(cam, 0, h264Params());
+  feed(rec, cam, t0, 3);
+  ASSERT_TRUE(waitUntil([&] { return rec.queuedBytes() == 0 && env.index->files().size() == 1; }, std::chrono::seconds(10)));
+  broken = true;
+  feed(rec, cam, t0 + 3 * kSec, 4);  // 오류 → 버림 → 다음 IDR 부터 spare
+  ASSERT_TRUE(waitUntil([&] { return rec.queuedBytes() == 0 && filesOf(env, cam).size() == 2; }, std::chrono::seconds(10)));
+  const auto vol0 = volumeAt(env, env.vol);
+  ASSERT_EQ(vol0.state, "failed");
+  const auto abandoned = filesOf(env, cam)[0];
+  ASSERT_EQ(abandoned.volume_id, vol0.id);
+  ASSERT_EQ(abandoned.state, "open");
+
+  broken = false;  // 디스크를 고쳤다
+  rec.acceptVolume(vol0.id);
+  EXPECT_TRUE(waitUntil([&] { return env.index->fileById(abandoned.id)->state != "open"; }, std::chrono::seconds(5)))
+      << "받아들인 뒤에도 버린 파일이 open 으로 남았다";
+  rec.stop();
+  const auto f = env.index->fileById(abandoned.id);
+  EXPECT_EQ(f->state, "recovered");
+  verifyFile(env, *f);
+}
+
 // S5 R7 — 실행 중 볼륨 표식이 사라지면(offline · marker_removed) 그 볼륨의 카메라는 다음 IDR 부터 다른 active record 볼륨에 쓴다.
 TEST(Recorder, MarkerRemovedMovesCamerasToAnotherRecordVolume) {
   Env env;
