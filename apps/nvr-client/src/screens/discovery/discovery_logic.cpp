@@ -136,8 +136,11 @@ std::vector<Found> parseScan(const json& body) {
     if (f.name.isEmpty()) f.name = str(d, "name");
     f.camera_id = str(d, "camera_id");
     f.default_password = boolField(d, "default_password");
+    f.xaddrs_rejected = strings(at(d, {"xaddrs_rejected"}));
     f.key = f.endpoint_ref.isEmpty() ? hostPort(f) : f.endpoint_ref;
-    if (f.onvif_url.isEmpty()) f.onvif_url = QStringLiteral("http://%1/onvif/device_service").arg(hostPort(f));
+    // 알린 주소를 서버가 모두 뺐으면(응답 IP 와 다름) 응답 IP:80 으로 만들어 조사하지 않는다 — 「응답 없음」 으로 원인이 숨는다
+    if (f.onvif_url.isEmpty() && f.xaddrs_rejected.isEmpty())
+      f.onvif_url = QStringLiteral("http://%1/onvif/device_service").arg(hostPort(f));
     out.push_back(std::move(f));
   }
   return out;
@@ -203,6 +206,10 @@ void noteFor(Found& f, const json& cameras) {
   if (!f.camera_id.isEmpty()) {
     const QString name = findCameraName(cameras, f.camera_id);
     return set(NoteKind::Registered, name.isEmpty() ? QStringLiteral("등록됨") : QStringLiteral("등록됨 · ") + name);
+  }
+  if (f.onvif_url.isEmpty() && !f.xaddrs_rejected.isEmpty()) {
+    const QUrl u(f.xaddrs_rejected.front());
+    return set(NoteKind::Bad, QStringLiteral("✕ 주소 불일치 · 알린 주소 %1").arg(u.host().isEmpty() ? f.xaddrs_rejected.front() : u.host()));
   }
   if (!f.probe.is_null()) {
     if (!reached(f.probe)) return set(NoteKind::Bad, QStringLiteral("✕ 응답 없음"));
