@@ -43,12 +43,15 @@
 #include "app/mgmt_ip_command.h"
 #include "app/node_audit.h"
 #include "app/server.h"
+#include "app/upgrade_commands.h"
 #include "app/node_keys.h"
 #include "app/service_host.h"
 #include "app/validate_setup.h"
 #include "integrity/identity.h"
+#include "integrity/integrity_monitor.h"
 #include "integrity/profile_command.h"
 #include "integrity/reseal_command.h"
+#include "integrity/verify_install_command.h"
 #include "net/netfilter_command.h"
 #include "nvrcore/edition.h"
 #include "nvrcore/log.h"
@@ -168,7 +171,8 @@ int main(int argc, char** argv) {
     else if (a == "--reason" && has_value && reinit_reason)
       *reinit_reason = utf8Arg(argv, ++i);
     else if (a == "--install-service" || a == "--uninstall-service" || a == "--doctor" || a == "keys" ||
-               a == "admin" || a == "--audit-event") {
+               a == "admin" || a == "--audit-event" || a == "--verify-install" || a == "--migrate" ||
+               a == "--upgrade-precheck") {
       verb = a;
       // 하위 명령의 인자에는 사람이 쓰는 글(--label · --reason 등)이 있다 — Windows 에서도 UTF-8 로(spare 15).
       for (int j = i + 1; j < argc; ++j) verb_args.push_back(utf8Arg(argv, j));
@@ -194,6 +198,7 @@ int main(int argc, char** argv) {
                  "       nvr-server [--config <nvr-server.json>] cluster force-active --reason <사유>\n"
                  "       nvr-server [--config <nvr-server.json>] crypto reinit --reason <사유>\n"
                  "       nvr-server [--config <nvr-server.json>] --audit-event system.uninstall|system.reinstall [--reason <글>]\n"
+                 "       nvr-server [--config <nvr-server.json>] --verify-install | --migrate | --upgrade-precheck\n"
               << (ed.isDev() ? "" : "       nvr-server [--config <nvr-server.json>] --install-service | --uninstall-service\n")
               << "       nvr-server --validate-setup <값 JSON> --out <결과 JSON>\n"
                  "       nvr-server --version\n";
@@ -239,6 +244,13 @@ int main(int argc, char** argv) {
   if (verb == "--doctor") return finish(app::runDoctorCommand(cfg, verb_args));
   if (verb == "--install-service" || verb == "--uninstall-service")
     return finish(app::runServiceCommand(cfg, verb, verb_args));
+  // 설치판의 업그레이드 단계(PRD R22.12) — 키를 열지 않는다. 결과는 표준 출력의 JSON 하나.
+  if (verb == "--verify-install")
+    return finish(integrity::runVerifyInstall(integrity::IntegrityMonitor::findInstallDir(),
+                                              integrity::IntegrityMonitor::defaultMode(),
+                                              *nvr::integrity::parseProfile(cfg.product.profile), std::cout));
+  if (verb == "--migrate") return finish(app::runMigrateCommand(cfg, std::cout));
+  if (verb == "--upgrade-precheck") return finish(app::runUpgradePrecheckCommand(cfg, std::cout));
 
   // 운영 빌드는 시험 모드 구성으로 키를 열지 않는다(PRD R1.5).
   if (auto why = app::testModeRefusal(cfg, app::insecureDevBuild())) {

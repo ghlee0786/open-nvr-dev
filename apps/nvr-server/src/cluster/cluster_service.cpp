@@ -60,6 +60,20 @@ std::optional<json> postJson(const PeerTls& tls, const ClusterConfig::Endpoint& 
 
 }  // namespace
 
+namespace {
+
+// 설치판의 --upgrade-precheck 가 읽는 마지막 상태(PRD R22.12) — 노드 로컬 표 cluster_state(복제 · oplog 없음). 쓰지 못해도
+// 상태 전이는 그대로 간다.
+void recordLastState(db::Database& db, State s, int64_t epoch) {
+  try {
+    db.localSet("cluster.last_state", nlohmann::json{{"state", stateName(s)}, {"epoch", epoch}, {"ts_us", nvr::nowUs()}}.dump());
+  } catch (const std::exception& e) {
+    nvr::log::json({{"level", "warn"}, {"event", "cluster.last_state_failed"}, {"error", e.what()}});
+  }
+}
+
+}  // namespace
+
 const char* stateName(State s) {
   switch (s) {
     case State::Standby: return "standby";
@@ -1042,6 +1056,7 @@ void ClusterService::start() {
     std::lock_guard lk(run_mu_);
     stopping_ = false;
   }
+  recordLastState(db_, state_, epoch_);  // 시작은 언제나 standby(단일은 active) — 옛 실행의 기록을 덮는다
   if (!prune_thread_.joinable()) prune_thread_ = std::thread([this] { runPrune(); });
   if (single_) return;  // 임대 · 하트비트가 없다
   {
@@ -1628,6 +1643,7 @@ bool ClusterService::setState(State to, int64_t epoch, const std::string& reason
                   {"reason", reason}});
   if (to == State::Fenced) audit("cluster.fenced", "ok", reason, {{"epoch", e}});
   if (on_state_change) on_state_change(to);
+  recordLastState(db_, to, e);
   // SSE cluster — 분할 뇌로 격리되면 conflict, 그 밖의 격리는 fenced, 수동 전환은 switchover, 새 판 대기는 syncing(reason),
   // 나머지는 Active 노드가 바뀌었을 때만 failover(H2-B1 — Standby ↔ Candidate 오감 · 같은 노드 재획득 · 첫 시동은 아님)
   std::string event = reason == "split_brain"    ? "conflict"
