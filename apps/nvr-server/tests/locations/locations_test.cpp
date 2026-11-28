@@ -21,7 +21,7 @@ class LocationsTest : public ::testing::Test {
     index_ = nvr::store::RecIndex::open(dir_.path() / "recindex.db");
   }
   // 녹화 파일 하나 + 세그먼트 하나 → recindex span
-  void addSeg(const std::string& cam, int64_t start, int64_t end) {
+  int64_t addSeg(const std::string& cam, int64_t start, int64_t end) {
     nvr::store::FileRow f;
     f.camera_id = cam;
     f.path = cam + std::to_string(start);
@@ -36,6 +36,7 @@ class LocationsTest : public ::testing::Test {
     s.length = 1;
     s.frames = 1;
     index_->addSegment(s);
+    return s.file_id;
   }
   std::vector<json> rows() { return db_->query("SELECT * FROM recording_locations ORDER BY camera_id, from_us"); }
 
@@ -139,6 +140,119 @@ TEST_F(LocationsTest, ReporterQueuesWhileActiveUnreachableAndFlushesAfterRestart
   EXPECT_EQ(sent[0]["spans"][0]["reason"], "dual");
   EXPECT_TRUE(sent[0]["spans"][0]["to_us"].is_null());
   EXPECT_FALSE(sent[0]["spans"][0].contains("node_id"));  // 노드는 받는 쪽이 피어 인증서로 정한다
+}
+
+// t183 5f12 리뷰 M1 ①: 세그먼트는 닫힐 때만 색인된다(기본 4초) — 연속 녹화 중 세그먼트 사이에 span 끝이 2초 넘게 뒤처져도
+// 녹화 중인 카메라의 마지막 span 은 열린 행 그대로다(닫힘 ↔ 열림을 오가며 복제 쓰기를 하지 않는다).
+TEST_F(LocationsTest, ReporterKeepsRowOpenAcrossFourSecondSegments) {
+  bool active = true, reachable = true;
+  std::vector<json> sent;
+  loc::SpanReporter r(deps(&active, &sent, &reachable));
+  recording_ = {{"c1", "active"}};
+  const int64_t t = 100'000'000;
+  addSeg("c1", t, t + 4'000'000);
+  r.tick(t + 4'500'000);
+  ASSERT_EQ(rows().size(), 1u);
+  const int64_t seq = db_->lastSeq();
+  r.tick(t + 7'500'000);  // 다음 세그먼트가 닫히기 전(끝에서 3.5초)
+  EXPECT_TRUE(rows()[0]["to_us"].is_null()) << rows()[0].dump();
+  addSeg("c1", t + 4'000'000, t + 8'000'000);
+  r.tick(t + 8'500'000);
+  ASSERT_EQ(rows().size(), 1u);
+  EXPECT_TRUE(rows()[0]["to_us"].is_null());
+  EXPECT_EQ(db_->lastSeq(), seq);  // 바뀐 것이 없다 — 다시 쓰지 않는다
+}
+
+// M1 ②: 보존 정리가 열린 span 의 맨 앞 파일을 지우면 recindex 가 span 시작을 뒤로 옮긴다 — 같은 행을 이어 쓴다(새 열린 행을
+// 만들지 않고, 옛 행을 「녹화 중」 으로 버려 두지 않는다).
+TEST_F(LocationsTest, ReporterKeepsSameRowWhenRetentionMovesSpanStart) {
+  bool active = true, reachable = true;
+  std::vector<json> sent;
+  loc::SpanReporter r(deps(&active, &sent, &reachable));
+  recording_ = {{"c1", "active"}};
+  const int64_t t = 100'000'000;
+  const int64_t first = addSeg("c1", t, t + 4'000'000);
+  addSeg("c1", t + 4'000'000, t + 8'000'000);
+  r.tick(t + 8'500'000);
+  ASSERT_EQ(rows().size(), 1u);
+  index_->deleteFile(first);  // 맨 앞 파일 보존 정리 → span [t+4, t+8]
+  ASSERT_EQ(index_->spans("c1", 0, 0, t + 9'000'000).front().start_us, t + 4'000'000);
+  addSeg("c1", t + 8'000'000, t + 12'000'000);
+  r.tick(t + 12'500'000);
+  ASSERT_EQ(rows().size(), 1u) << json(rows()).dump();
+  EXPECT_EQ(rows()[0]["from_us"], t);
+  EXPECT_TRUE(rows()[0]["to_us"].is_null());
+  // 녹화가 멈추면 그 행이 마지막 끝으로 닫힌다
+  recording_.clear();
+  r.tick(t + 13'000'000);
+  ASSERT_EQ(rows().size(), 1u);
+  EXPECT_EQ(rows()[0]["to_us"], t + 12'000'000);
+}
+
+// M1 ③(노드 쪽): 열린 행을 보낸 뒤 노드가 오래(3분) 꺼졌다 돌아오면 그 행을 닫는다 — 열린 행은 디스크에 남겨 다시 시동한 뒤에도
+// 안다.
+TEST_F(LocationsTest, ReporterClosesOpenRowAfterLongStop) {
+  bool active = true, reachable = true;
+  std::vector<json> sent;
+  const int64_t t = 100'000'000;
+  recording_ = {{"c1", "active"}};
+  addSeg("c1", t, t + 4'000'000);
+  {
+    loc::SpanReporter r(deps(&active, &sent, &reachable));
+    r.tick(t + 4'500'000);
+    ASSERT_EQ(rows().size(), 1u);
+    EXPECT_TRUE(rows()[0]["to_us"].is_null());
+  }  // 꺼짐
+  const int64_t back = t + 184'000'000;
+  addSeg("c1", back, back + 4'000'000);  // 돌아와 새로 녹화
+  loc::SpanReporter again(deps(&active, &sent, &reachable));
+  again.tick(back + 4'500'000);
+  ASSERT_EQ(rows().size(), 2u) << json(rows()).dump();
+  EXPECT_EQ(rows()[0]["from_us"], t);
+  EXPECT_EQ(rows()[0]["to_us"], t + 4'000'000);  // 옛 행은 그 span 의 끝으로 닫힘
+  EXPECT_TRUE(rows()[1]["to_us"].is_null());
+}
+
+// M1 ③(Active 쪽): 같은 노드 · 카메라의 새 열린 행이 오면 그 앞의 열린 행을 닫는다(노드가 열린 행을 잊었어도). 하트비트가 끊긴
+// 노드(cluster 의 role unknown)의 열린 행은 Active 가 마지막으로 녹화를 알린 때(reported_us)로 닫는다 — 노드는 열린 행을 1분마다
+// 다시 알려 reported_us 를 새로 한다.
+TEST_F(LocationsTest, ActiveClosesStaleOpenRows) {
+  json out;
+  const auto open = [](int64_t from) {
+    return json{{"spans", json::array({{{"camera_id", "c1"}, {"stream", 0}, {"from_us", from}, {"to_us", nullptr}, {"reason", "dual"}}})}};
+  };
+  ASSERT_EQ(loc::acceptReport(*db_, "node-b", 7, true, open(1000), &out), 200);
+  ASSERT_EQ(loc::acceptReport(*db_, "node-b", 7, true, open(5000), &out), 200);
+  ASSERT_EQ(rows().size(), 2u);
+  EXPECT_EQ(rows()[0]["to_us"], 5000);  // 앞 열린 행은 새 행의 시작으로
+  EXPECT_TRUE(rows()[1]["to_us"].is_null());
+  ASSERT_EQ(loc::acceptReport(*db_, "node-c", 7, true, open(3000), &out), 200);  // 다른 노드는 건드리지 않는다
+  EXPECT_TRUE(rows()[1]["to_us"].is_null());
+
+  EXPECT_EQ(loc::closeOpenRows(*db_, "node-b"), 1);
+  for (const auto& r : rows())
+    if (r["node_id"] == "node-b" && r["from_us"] == 5000) EXPECT_EQ(r["to_us"], r["reported_us"]);
+    else if (r["node_id"] == "node-c") EXPECT_TRUE(r["to_us"].is_null());
+  EXPECT_EQ(loc::closeOpenRows(*db_, "node-b"), 0);  // 닫을 것이 없다
+}
+
+// 녹화 중인 열린 행은 1분마다 다시 알린다(Active 의 reported_us — 하트비트가 끊긴 노드의 행을 닫을 때 쓴다)
+TEST_F(LocationsTest, ReporterRefreshesOpenRowEveryMinute) {
+  bool active = false, reachable = true;
+  std::vector<json> sent;
+  loc::SpanReporter r(deps(&active, &sent, &reachable));
+  recording_ = {{"c1", "dual"}};
+  const int64_t t = 100'000'000;
+  addSeg("c1", t, t + 4'000'000);
+  r.tick(t + 4'500'000);
+  ASSERT_EQ(sent.size(), 1u);
+  for (int64_t k = 1; k <= 15; ++k) {  // 4초 세그먼트로 1분 남짓 이어 녹화
+    addSeg("c1", t + 4'000'000 * k, t + 4'000'000 * (k + 1));
+    r.tick(t + 4'000'000 * (k + 1) + 500'000);
+  }
+  ASSERT_EQ(sent.size(), 2u);  // 1분이 지나 한 번 다시
+  EXPECT_EQ(sent[1]["spans"][0]["from_us"], t);
+  EXPECT_TRUE(sent[1]["spans"][0]["to_us"].is_null());
 }
 
 }  // namespace

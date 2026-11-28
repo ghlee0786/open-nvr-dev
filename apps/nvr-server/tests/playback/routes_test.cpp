@@ -1,4 +1,6 @@
 #include <gtest/gtest.h>
+
+#include <set>
 #include <kcrypto/kcrypto.h>
 
 #include "api/api_server.h"
@@ -81,7 +83,7 @@ class PlaybackRoutesTest : public ::testing::Test {
     // H4-3: 노드를 넘는 타임라인 — 녹화 위치 표 · 피어 span 은 시험이 정한다(기본은 비어 자기 노드만)
     peer_.self = "node-a";
     peer_.locations = [this](const std::string& cam, int64_t, int64_t) {
-      return cam == loc_cam_ ? locations_ : decltype(locations_){};
+      return loc_cams_.count(cam) ? locations_ : decltype(locations_){};
     };
     peer_.fetch = [this](const std::string& node, const std::string&, int64_t, int64_t) -> std::optional<json> {
       fetched_.push_back(node);
@@ -151,7 +153,7 @@ class PlaybackRoutesTest : public ::testing::Test {
   nvr::test::SynthRecording rec_a_, old_a_;
   playback::PeerTimeline peer_;
   std::vector<std::tuple<std::string, int64_t, int64_t>> locations_;  // (node, from, to — -1 녹화 중)
-  std::string loc_cam_ = kCamA;                                       // locations_ 를 내는 카메라
+  std::set<std::string> loc_cams_ = {kCamA};                          // locations_ 를 내는 카메라
   json peer_spans_ = json::array();
   bool peer_up_ = true;
   std::vector<std::string> fetched_;
@@ -255,7 +257,7 @@ TEST_F(PlaybackRoutesTest, RecordingSinceIsFloorWhenRecordingStoppedBeforeIt) {
   c.id = cam2;
   db::CameraRepo(*db_).put(c, std::nullopt);
   const auto mine = synth_->write(cam2, now_ - kHour, 60);
-  loc_cam_ = cam2;
+  loc_cams_ = {cam2};
   locations_ = {{"node-b", now_ - 5 * kHour, now_ - 4 * kHour}};
   auto pw = call("GET", timelinePath(cam2, now_ - 3 * kHour, now_), watcher_);
   ASSERT_EQ(pw.status, 200) << pw.body.dump();
@@ -293,6 +295,27 @@ TEST_F(PlaybackRoutesTest, TimelineMergesPeerSpansFromLocationTable) {
   locations_ = {{"node-b", now_ - 40 * kHour, now_ - 39 * kHour}};  // 옛 노드의 더 이른 녹화
   auto since = call("GET", timelinePath(kCamA, now_ - kHour, now_), admin_);
   EXPECT_EQ(since.body["cameras"][0]["recording_since_us"], now_ - 40 * kHour);
+}
+
+// t183 5f12 리뷰 M2: 장애 조치 뒤 옛 노드가 꺼져 있으면 위치 표의 모든 카메라에 그 노드 행이 있다 — 한 요청 안에서 닿지 않은
+// 노드는 다시 묻지 않고(카메라마다 0.5~2.5초 기다리지 않게) 남은 카메라는 바로 elsewhere 로 낸다.
+TEST_F(PlaybackRoutesTest, TimelineAsksUnreachableNodeOncePerRequest) {
+  const int64_t b0 = now_ - 5 * kHour, b1 = now_ - 4 * kHour;
+  loc_cams_ = {kCamA, kCamB, kCamC};
+  locations_ = {{"node-b", b0, b1}};
+  peer_up_ = false;
+  auto r = call("GET", timelinePath(kCamA + "," + kCamB + "," + kCamC, now_ - 6 * kHour, now_), admin_);
+  ASSERT_EQ(r.status, 200) << r.body.dump();
+  ASSERT_EQ(r.body["cameras"].size(), 3u);
+  EXPECT_EQ(fetched_, (std::vector<std::string>{"node-b"}));  // 카메라 셋에 한 번
+  for (const auto& c : r.body["cameras"]) EXPECT_EQ(c["elsewhere"], json::array({json::array({b0, b1, "node-b"})})) << c.dump();
+  // 닿는 노드는 카메라마다 묻는다(그 카메라의 span)
+  fetched_.clear();
+  peer_up_ = true;
+  peer_spans_ = json::array({json::array({b0, b1, 1})});
+  auto up = call("GET", timelinePath(kCamA + "," + kCamB, now_ - 6 * kHour, now_), admin_);
+  ASSERT_EQ(up.status, 200);
+  EXPECT_EQ(fetched_.size(), 2u);
 }
 
 // 노드 간 GET /cluster/spans 가 내는 것 — 이 노드의 span [[s,e,kind]](권한은 피어 인증서 · 재생 제한은 묻는 노드가 건다)
