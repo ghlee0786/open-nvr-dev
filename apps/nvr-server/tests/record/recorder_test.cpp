@@ -564,6 +564,28 @@ TEST(Recorder, LongGopIsReportedOnce) {
   EXPECT_EQ(warn[0].data["gop_us"], 31 * kSec);
 }
 
+// 리뷰 7d6c MAJOR 1 — 끊김(채널 끊김 · discontinuity) 뒤 첫 IDR 은 GOP 를 재지 않는다: 30초 넘게 끊겼다 다시 붙어도
+// camera.long_gop 이 없다(끊긴 시간은 GOP 가 아니다).
+TEST(Recorder, ReconnectAfterLongOutageIsNotLongGop) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+  rec.start();
+  rec.onStreamInfo(cam, 0, h264Params());
+  const int64_t t0 = pastStartUs(600 * kSec, 200 * kSec);
+  feed(rec, cam, t0, 5);
+  rec.onChannelDown(cam, 0);
+  feed(rec, cam, t0 + 60 * kSec, 5);  // 55초 끊김 뒤 다시 붙음
+  auto f = h264Frame(t0 + 120 * kSec, true);
+  f->discontinuity = true;  // 표시 있는 시각 뜀(55초)
+  rec.onFrame(cam, 0, f);
+  feed(rec, cam, t0 + 120 * kSec + kSec, 5);
+  rec.stop();
+  const auto warn = eventsOf(env, "camera.long_gop");
+  EXPECT_TRUE(warn.empty()) << (warn.empty() ? "" : warn[0].data.dump());
+  EXPECT_EQ(env.index->files().size(), 2u);  // 끊김 뒤 새 파일 · discontinuity 는 같은 파일에서 세그먼트만 끊음
+}
+
 // S5 R4 — 표시(discontinuity) 없이 시각이 뒤로 가면 파일을 닫고 다음 IDR 부터 새 파일 — 한 파일 안의 시각은 줄지 않는다.
 TEST(Recorder, TimeGoingBackwardsStartsNewFileAtNextIdr) {
   Env env;
