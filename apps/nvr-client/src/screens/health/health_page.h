@@ -139,6 +139,8 @@ class HealthPage : public QWidget {
   void applyCrypto();
   void reloadLinks(const QStringList& ids);
   void reloadCluster();
+  // /system/health 에 volumes 가 없으면 storage.manage 일 때 GET /storage/volumes 로 저장 카드(U-046 S18)
+  void reloadVolumes();
   void applyCluster();
   void applyCryptoCard();
   void refreshGrid();
@@ -180,6 +182,8 @@ class HealthPage : public QWidget {
   IntegrityOptions integrity_opt_;
   // GET /api/v1/cluster/status(cluster.manage) — valid=false 면 못 받음
   ClusterBrief cluster_;
+  ResourceMetric storage_volumes_;  // GET /storage/volumes 로 본 가장 찬 볼륨(percent < 0 이면 없음)
+  quint64 vgen_ = 0;
   int cluster_status_ = 0;  // 마지막 HTTP 상태(0 = 아직 · 응답 없음)
   LinkSummary link_summary_;
 

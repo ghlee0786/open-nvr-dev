@@ -513,8 +513,16 @@ ClusterBrief clusterBrief(const json& status, qint64 now_us) {
   if (const auto lag = num<double>(repl, "lag_ms")) {
     d << QStringLiteral("복제 지연 %1초").arg(*lag / 1000.0, 0, 'f', 1);
     b.warn = b.warn || *lag > 10'000;
+  } else if (const auto seq = num<qint64>(repl, "lag_seq")) {
+    // 지금 서버가 주는 값 — oplog 건수 차이(U-046 S18)
+    d << QStringLiteral("복제 지연 %1건").arg(*seq);
+    b.warn = b.warn || *seq > 1000;
   } else if (nodes.size() < 2) {
     d << QStringLiteral("대기 노드 없음");
+  }
+  if (const QString err = str(repl, "error"); !err.isEmpty()) {
+    d << QStringLiteral("복제 오류 ") + err;
+    b.warn = true;
   }
   if (status.contains("witness_reach") && status["witness_reach"].is_object()) {
     bool all = true;
