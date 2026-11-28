@@ -112,7 +112,7 @@ TEST(RestoreUpgrade, RefusesToWipeAProgramDirThatIsNotTheInstall) {
     Fixture f;
     f.makeBackup();
     f.makeNewInstall();
-    const fs::path truncated = f.tmp.path() / "Program";  // "...\Program Files\Open NVR" 를 따옴표 없이 읽으면 잘린 꼴
+    const fs::path truncated = f.tmp.path() / "pf" / "Program";  // f.program(소문자 program)과 Windows 에서 겹치지 않게  // "...\Program Files\Open NVR" 를 따옴표 없이 읽으면 잘린 꼴
     put(truncated / "other-app.dll", "남의 파일");
     const fs::path target = std::string(which) == "root" ? f.tmp.path().root_path() : truncated;
     auto ops = f.ops();
