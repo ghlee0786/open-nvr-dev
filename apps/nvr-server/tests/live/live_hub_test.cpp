@@ -359,3 +359,37 @@ TEST(LiveHub, CachedGopWithinLimitIsSentWhole) {
     EXPECT_EQ(got[k].catch_up, k < 89) << k;
   }
 }
+
+// H5-3(PRD R20.2 「녹화 쪽 세션이 필요하면 라이브 단계를 먼저 닫고 그 시청자를 녹화 채널 팬아웃으로 옮긴다」): 구독자를 다른
+// stream 으로 옮기면 옛 stream 의 마지막 release · 새 stream 의 첫 acquire 가 나고, 새 stream 의 다음 key 부터 그 StreamParams 와 함께 받는다.
+TEST(LiveHub, MoveSubscribersToRecordStream) {
+  FakeControl ctl;
+  LiveHub hub(ctl);
+  nvr::StreamParams p0;
+  p0.codec = nvr::Codec::H264;
+  p0.width = 1920;
+  p0.height = 1080;
+  hub.onStreamInfo("cam", 0, p0);
+  nvr::StreamParams p1 = p0;
+  p1.width = 640;
+  p1.height = 360;
+  hub.onStreamInfo("cam", 1, p1);
+  Collector c;
+  const auto id = hub.subscribe("cam", 1, c.consumer());
+  for (int i = 0; i < 10; ++i) hub.onFrame("cam", 1, frame(i));
+  ASSERT_TRUE(c.waitCount(10));
+  hub.moveSubscribers("cam", 1, 0);
+  EXPECT_EQ(ctl.rel("cam", 1), 1);
+  EXPECT_EQ(ctl.acq("cam", 0), 1);
+  EXPECT_EQ(hub.activeStreams("cam"), std::vector<int>{0});
+  for (int i = 100; i < 130; ++i) hub.onFrame("cam", 1, frame(i));  // 옛 stream 은 더 받지 않는다
+  for (int i = 200; i < 235; ++i) hub.onFrame("cam", 0, frame(i));  // 210 이 key
+  ASSERT_TRUE(c.waitCount(35));
+  hub.unsubscribe(id);
+  EXPECT_EQ(ctl.rel("cam", 0), 1);
+  const auto got = c.snapshot();
+  ASSERT_GE(got.size(), 35u);
+  EXPECT_EQ(got[10], 210);
+  EXPECT_TRUE(c.params[10]);  // 새 stream 의 StreamParams 를 다시 준다
+  for (int i : got) EXPECT_TRUE(i < 10 || i >= 210) << i;
+}
