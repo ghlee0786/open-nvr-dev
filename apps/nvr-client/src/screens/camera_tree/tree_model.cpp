@@ -12,6 +12,16 @@ using nlohmann::json;
 
 namespace {
 
+// 서버 PTZ 판정(onvif/ptz.cpp supported)과 같게 — PTZ 서비스 주소가 있고 조사가 노드를 찾았다(capabilities.ptz.supported).
+// 조사는 모든 카메라에 capabilities.ptz 를 넣는다(없으면 {"supported":false}) — 키만으로는 PTZ 가 아니다.
+bool ptzSupported(const nvr::dto::Camera& d) {
+  const bool service = d.services.is_object() && d.services.contains("ptz") && d.services["ptz"].is_string() &&
+                       !d.services["ptz"].get<std::string>().empty();
+  const json caps = d.capabilities.is_object() ? d.capabilities.value("ptz", json()) : json();
+  return service && caps.is_object() && caps.contains("supported") && caps["supported"].is_boolean() &&
+         caps["supported"].get<bool>();
+}
+
 // dto 의 from_json 이 형이 틀린 항목에 던지면 그 항목만 버린다.
 template <class Dto, class Out, class Conv>
 std::vector<Out> fromArray(const json& arr, Conv conv) {
@@ -70,7 +80,7 @@ Status statusOf(const Camera& c, const LiveState& s) {
 std::vector<Camera> camerasFromJson(const json& arr) {
   return fromArray<nvr::dto::Camera, Camera>(arr, [](const nvr::dto::Camera& d) {
     Camera c{qs(d.id), qs(d.name), qs(d.host), qs(d.model), qs(d.region_id), d.effective_perms,
-             d.capabilities.is_object() && d.capabilities.contains("ptz")};
+             ptzSupported(d)};
     if (c.name.isEmpty()) c.name = c.id;
     return c;
   });

@@ -233,7 +233,7 @@ TEST(CameraTreeModel, CollapsedFolderKeepsItsCamerasAndLocatePathOpensIt) {
 
 TEST(CameraTreeModel, JsonAndDiagnosticsParsing) {
   const json cams = json::parse(R"([
-    {"id":"a","name":"A","host":"1.2.3.4","model":"X","region_id":"r","effective_perms":3,"capabilities":{"ptz":{}}},
+    {"id":"a","name":"A","host":"1.2.3.4","model":"X","region_id":"r","effective_perms":3,"services":{"ptz":"http://10.0.0.1/onvif/ptz_service"},"capabilities":{"ptz":{"supported":true}}},
     {"id":"b","name":5},
     {"name":"no id"}
   ])");
@@ -1235,4 +1235,23 @@ TEST_F(CameraTreeTest, ScreenLockCoversFloatingDockTreeUntilUnlocked) {
   EXPECT_NE(tree->grab().toImage().pixelColor(dot).rgb(), bg.rgb());  // 다시 보인다
   QTest::mouseClick(tree->rowWidget(c2), Qt::LeftButton);
   EXPECT_EQ(tree->selectedKeys(), QStringList{QStringLiteral("c2")});
+}
+
+// 트리 PTZ 표시는 서버 판정(onvif/ptz.cpp supported)과 같다 — 조사는 모든 카메라에 capabilities.ptz 를 넣는다(PTZ 서비스가 없으면
+// {"supported":false}, probe.cpp stepPtz). 키가 있다고 PTZ 가 아니다(U-054 K1 ③).
+TEST(CameraTreeModel, PtzFollowsServerSupported) {
+  const json cams = json::parse(R"([
+    {"id":"ptz","name":"P","services":{"ptz":"http://10.0.0.1/onvif/ptz_service"},
+     "capabilities":{"ptz":{"supported":true,"nodes":[{"token":"n1"}],"presets":[]}}},
+    {"id":"fixed","name":"F","services":{"device":"http://10.0.0.2/onvif/device_service"},"capabilities":{"ptz":{"supported":false}}},
+    {"id":"nonodes","name":"N","services":{"ptz":"http://10.0.0.3/onvif/ptz_service"},
+     "capabilities":{"ptz":{"supported":false,"nodes":[]}}},
+    {"id":"unprobed","name":"U"}
+  ])");
+  const auto list = camerasFromJson(cams);
+  ASSERT_EQ(list.size(), 4u);
+  EXPECT_TRUE(list[0].ptz);
+  EXPECT_FALSE(list[1].ptz);
+  EXPECT_FALSE(list[2].ptz);
+  EXPECT_FALSE(list[3].ptz);
 }

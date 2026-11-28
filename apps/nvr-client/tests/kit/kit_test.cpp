@@ -341,3 +341,30 @@ TEST_F(KitTest, BadgesAndButtons) {
   EXPECT_TRUE(search->toolTip().startsWith(QStringLiteral("검색 (")));
   EXPECT_FALSE(search->icon().isNull());
 }
+
+// 서버 404 꼴(U-054 K1 ②): 라우트가 없으면 오류 처리기가 details 없이 「Not Found」(api_server.cpp set_error_handler), 항목이 없으면
+// 핸들러가 details.reason 을 싣는다(routes_event_get.cpp no_snapshot). reason 이 있으면 그 항목만 없음(Error) — 서버 준비 중이 아니다.
+TEST_F(KitTest, NotFoundWithReasonIsItemMissingNotServerPending) {
+  net::ApiResult snap;
+  snap.status = 404;
+  snap.error = {404, QStringLiteral("not_found"), QStringLiteral("이 이벤트의 스냅샷이 없다")};
+  snap.body = json::parse(R"({"error":{"code":"not_found","message":"이 이벤트의 스냅샷이 없다","details":{"reason":"no_snapshot"}}})");
+  EXPECT_EQ(classifyProbe(snap), Probe::Error);
+  net::ApiResult route;
+  route.status = 404;
+  route.error = {404, QStringLiteral("not_found"), QStringLiteral("Not Found")};
+  route.body = json::parse(R"({"error":{"code":"not_found","message":"Not Found"}})");
+  EXPECT_EQ(classifyProbe(route), Probe::ServerPending);
+
+  // 본문 바이트만 있는 호출(썸네일 JPEG 등 RestClient 밖)도 같은 판정
+  const QByteArray no_snapshot = R"({"error":{"code":"not_found","message":"x","details":{"reason":"no_snapshot"}}})";
+  EXPECT_EQ(classifyStatus(404, no_snapshot), Probe::Error);
+  EXPECT_EQ(classifyStatus(404, R"({"error":{"code":"not_found","message":"Not Found"}})"), Probe::ServerPending);
+  EXPECT_EQ(classifyStatus(404, QByteArray()), Probe::ServerPending);
+  EXPECT_EQ(classifyStatus(404, "<html>not found</html>"), Probe::ServerPending);
+  EXPECT_EQ(classifyStatus(501, QByteArray()), Probe::ServerPending);
+  EXPECT_EQ(classifyStatus(403, R"({"error":{"code":"forbidden","message":"x","details":{"reason":"outside_window"}}})"),
+            Probe::NoPermission);
+  EXPECT_EQ(classifyStatus(200, "jpeg"), Probe::Available);
+  EXPECT_EQ(classifyStatus(0, QByteArray()), Probe::Error);
+}
