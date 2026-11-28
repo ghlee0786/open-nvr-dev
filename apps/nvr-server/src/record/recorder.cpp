@@ -649,7 +649,8 @@ void Recorder::handleFrame(Camera& cam, const nvr::Frame& f) {
     return;
   }
   if (f.key) {
-    if (cam.last_key_us != 0 && f.ts_us > cam.last_key_us) {
+    // 끊김(채널 끊김 · discontinuity · 큐 버림 — wait_idr) 뒤 첫 IDR 은 GOP 를 재지 않는다(끊긴 시간은 GOP 가 아니다, 리뷰 7d6c M1)
+    if (!cam.wait_idr && cam.last_key_us != 0 && f.ts_us > cam.last_key_us) {
       const int64_t gop = f.ts_us - cam.last_key_us;
       if (gop <= kLongGopUs) {
         cam.long_gop_warned = false;
