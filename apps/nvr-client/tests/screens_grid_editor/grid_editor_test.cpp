@@ -235,7 +235,8 @@ TEST_F(GridEditorTest, TabSettingsOrderAndApplyTo) {
   EXPECT_FALSE(t.in_rotation);
   EXPECT_EQ(t.dwell_s, 30);
   EXPECT_EQ(t.grid.cells.size(), 1u);
-  EXPECT_EQ(t.extra["hidden"], json({"cam2", "cam3", "cam4"}));
+  EXPECT_EQ(t.hidden, (std::vector<std::string>{"cam2", "cam3", "cam4"}));  // 탭 hidden(PRD R11) — 옛: extra["hidden"]
+  EXPECT_FALSE(t.extra.contains("hidden"));
   EXPECT_FALSE(out.pause_on_event);
   EXPECT_EQ(out.extra["live"]["pause_on_input"], false);
   EXPECT_EQ(out.extra["live"]["rotate_windows"], true);
@@ -246,9 +247,9 @@ TEST_F(GridEditorTest, TabSettingsOrderAndApplyTo) {
   EXPECT_EQ(again.state().hidden, (std::vector<std::string>{"cam2", "cam3", "cam4"}));
   EXPECT_FALSE(again.state().pause_on_input);
   EXPECT_TRUE(again.state().rotate_windows);
-  // 숨김이 다 돌아오면 키를 지운다
+  // 숨김이 다 돌아오면 비운다(JSON 키도 쓰지 않는다)
   again.resize(2, 2);
-  EXPECT_FALSE(again.applyTo(m.layout()).tabs[1].extra.contains("hidden"));
+  EXPECT_TRUE(again.applyTo(m.layout()).tabs[1].hidden.empty());
 }
 
 // ---------------------------------------------------------------- 칸 선택
@@ -480,7 +481,7 @@ TEST_F(GridEditorScreenTest, ApplyWithoutSyncWritesModelAndCloses) {
   const layout::Tab* t = model.tab(a);
   EXPECT_EQ(t->grid.cells.size(), 1u);
   EXPECT_EQ(t->grid.cells[0].camera, std::optional<std::string>("cam1"));
-  EXPECT_EQ(t->extra["hidden"], json({"cam2", "cam3", "cam4"}));
+  EXPECT_EQ(t->hidden, (std::vector<std::string>{"cam2", "cam3", "cam4"}));  // 탭 hidden(PRD R11) — 옛: extra["hidden"]
 }
 
 TEST_F(GridEditorScreenTest, ApplySavesThroughSyncOrKeepsEditingWithRetry) {
