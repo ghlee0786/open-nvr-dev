@@ -51,6 +51,8 @@ QString spanKindName(SpanKind kind);
 QString spanKindId(SpanKind kind);
 // 막대 위에 이름을 쓰는 종류(빈 구간 원인 4종 — 녹화 막대는 쓰지 않는다)
 bool spanKindLabeled(SpanKind kind);
+// 막대의 가장 작은 폭(px) — 녹화 막대는 24h 에서 몇 분이어도 보이게 3, 빈 구간 원인은 1(U-046 시연 결함 3)
+double minBarWidth(SpanKind kind);
 
 // 그날 녹화 계획 — 시간(0~23)마다 'c'(연속) · 'e'(이벤트만 — 비어도 공백 아님) · '-'(스케줄 외).
 // recording.mode: continuous → 모두 c · event → 모두 e · off → 모두 - · schedule → schedule.week[월요일 0] 의 그 요일.
