@@ -2186,7 +2186,8 @@ TEST_F(ClusterTest, AutoFailbackReturnsToHigherPriorityNode) {
   ASSERT_TRUE(waitFor([&] { return a_.active() && b_.state() == State::Standby; }, std::chrono::seconds(30)))
       << a_.cluster->status().dump() << b_.cluster->status().dump();
   EXPECT_GT(a_.cluster->epoch(), e);
-  EXPECT_TRUE(b_.audited("cluster.switchover"));
+  // B 는 대상(A)이 이전을 받아 준 응답을 받은 뒤에 감사를 쓴다 — A 가 active 가 된 순간에는 아직 없을 수 있다(묶음 ⑤ 불안정)
+  EXPECT_TRUE(waitFor([&] { return b_.audited("cluster.switchover"); }));
   // 되돌린 뒤 흔들리지 않는다(낮은 priority 의 B 로 다시 넘기지 않는다)
   EXPECT_TRUE(holdsFor([&] { return a_.active(); }, std::chrono::milliseconds(kHeartbeatMs * 10)));
 }
