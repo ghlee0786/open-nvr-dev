@@ -142,7 +142,21 @@ void PtzPanel::setController(const QString& user, bool locked) {
                        (locked ? QStringLiteral(" · 잠김") : QString()));
   controller_->setProperty("locked", locked);
   ui::kit::repolish(controller_);
-  if (QWidget* c = findChild<QWidget*>(QStringLiteral("S1-15-controls"))) c->setEnabled(!locked);
+  if (QWidget* c = findChild<QWidget*>(QStringLiteral("S1-15-controls"))) c->setEnabled(!locked && !switching_);
+}
+
+void PtzPanel::setSwitching(bool on) {
+  if (on == switching_) return;
+  switching_ = on;
+  if (on) {
+    // 끊긴 노드에 쌓지 않는다 — stop 도 보내지 않는다(서버 이동은 1초 Timeout 으로 저절로 멈춘다)
+    repeat_->stop();
+    controller_->setText(QStringLiteral("전환 중 · 조작 보류"));
+    if (QWidget* c = findChild<QWidget*>(QStringLiteral("S1-15-controls"))) c->setEnabled(false);
+    return;
+  }
+  if (camera_.isEmpty()) return setController({}, false);
+  probe();  // 새 노드의 제어자 · 제한
 }
 
 void PtzPanel::setCamera(const QString& camera, const QString& name) {
