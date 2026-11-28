@@ -163,7 +163,7 @@ TEST(Dto, LoginResponseRoundTrip) {
   r.cluster.nodes = {{"node-a", "http://127.0.0.1:7080", "tcp://127.0.0.1:7081", "active"},
                      {"node-b", "http://127.0.0.1:7090", "tcp://127.0.0.1:7091", "standby"}};
   r.must_change_password = true;
-  r.session = {"mgmt", 600, "screen"};
+  r.session = {"mgmt", 600, "screen", 1795000000000000};
   r.password_expired = true;
   r.site.name = "관제센터 A";
   json j = r;
@@ -172,7 +172,7 @@ TEST(Dto, LoginResponseRoundTrip) {
   EXPECT_EQ(j["user"]["username"], "admin");
   EXPECT_FALSE(j["user"].contains("password"));
   EXPECT_EQ(j["permissions"].size(), 14u);
-  EXPECT_EQ(j["session"], json({{"kind", "mgmt"}, {"idle_s", 600}, {"lock_mode", "screen"}}));
+  EXPECT_EQ(j["session"], json({{"kind", "mgmt"}, {"idle_s", 600}, {"lock_mode", "screen"}, {"absolute_until_us", 1795000000000000}}));
   EXPECT_TRUE(j["password_expired"]);
   auto back = j.get<dto::LoginResponse>();
   EXPECT_EQ(json(back), j);
