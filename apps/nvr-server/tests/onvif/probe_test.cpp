@@ -346,6 +346,21 @@ TEST_F(OnvifProbeTest, WrongPasswordFailsWithStepFlags) {
   EXPECT_EQ(camera(id).probe_state, "failed");
 }
 
+// 조사는 인증 실패(WS-Security · HTTP Digest 모두 거절)를 받으면 그 카메라에서 멈춘다 — 틀린 비밀번호 조사 한 번이 자격 증명을
+// 실은 요청을 2번 넘게 보내지 않는다(실 카메라 계정 잠금 방지 — 모의 카메라는 5회 · 실 카메라는 3~5회에 잠근다, U-053 #27).
+// 결과는 auth_failed, 나머지 단계는 부르지 않고 failed.
+TEST_F(OnvifProbeTest, WrongPasswordStopsAfterFirstAuthFailure) {
+  FakeDevice dev("dahua");
+  auto id = addCamera("door", dev.url(), 80, "wrong-password");
+  onvif::OnvifManager mgr(*db_, &secrets_);
+  auto r = mgr.probeCamera(id);
+  EXPECT_LE(dev.credentialRequests(), 2) << r.dump();
+  EXPECT_TRUE(r.value("auth_failed", false)) << r.dump();
+  EXPECT_EQ(r["steps"][1]["status"], "failed");
+  for (int i = 2; i < 10; ++i) EXPECT_EQ(r["steps"][i]["status"], "failed") << "단계 " << i + 1;
+  EXPECT_EQ(r["probe_state"], "failed");
+}
+
 TEST_F(OnvifProbeTest, RestartDoesNotProbeAgainAndStartupProbesOnlyUnprobed) {
   FakeDevice hik("hikvision"), dahua("dahua"), no_url("axis");
   std::string a, b, c;
