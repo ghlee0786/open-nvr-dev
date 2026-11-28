@@ -222,12 +222,18 @@ void PullPointSubscriber::run(std::stop_token st) {
   while (!st.stop_requested()) {
     if (!first && !identityOk()) return;  // 첫 구독은 위에서 대조했다
     first = false;
-    if (!auth_lock.tryBegin(target_.camera_id)) {  // 잠금 중 · 다른 경로가 몫을 다 잡았다 — 보내지 않는다
-      const auto retry = retryAfter(false);
-      unavailable("auth_failed", "카메라 인증 잠금(RTSP · PullPoint · GOP 적용 거절 합계, R3.4-5)", retry);
-      wait(retry);
-      continue;
+    // 몫이 없으면 보내지 않는다. 잠금 중이면 알리고 남은 시간만큼, 다른 경로가 몫을 다 잡았을 뿐이면(자격 증명을 싣고 연결 중 —
+    // 잠금 아님, 맞는 비밀번호 카메라의 시동) 거짓 「인증 실패」 없이 1초씩 기다린다(리뷰 ed49).
+    bool begun = false;
+    while (!st.stop_requested() && !(begun = auth_lock.tryBegin(target_.camera_id))) {
+      if (const int64_t left = auth_lock.remainingMs(target_.camera_id); left > 0) {
+        unavailable("auth_failed", "카메라 인증 잠금(RTSP · PullPoint · GOP 적용 거절 합계, R3.4-5)", milliseconds(left));
+        wait(milliseconds(left));
+      } else {
+        wait(milliseconds(1000));
+      }
     }
+    if (!begun) break;
     setState("starting");
     auto r = soap.call(target_.events_url, create, true, addressing(kCreateAction, target_.events_url, ""));
     const bool auth = !r.ok && authRejected(r);

@@ -1041,7 +1041,7 @@ void registerRoutes(api::ApiServer& api, OnvifManager& mgr) {
     // 등록된 장치면 카메라 인증 잠금을 수집 · PullPoint 와 함께 센다(R3.4-5) — 잠금 중 · 몫이 없으면 카메라에 보내지 않는다.
     auto& auth_lock = ingest::CameraAuthLock::shared();
     const std::string cam_id = m->cameraForDevice(url);
-    std::string error = "auth";
+    std::string error = "auth_locked";  // 몫이 없다 — 요청 계정이 아니라 등록 카메라의 잠금(또는 다른 연결이 확인 중)
     if (auth_lock.tryBegin(cam_id)) {
       error = setCameraGov({url, in.value("username", ""), in.value("password", ""), m->probeSecurity()}, profile, gov);
       if (error.empty())
@@ -1050,6 +1050,10 @@ void registerRoutes(api::ApiServer& api, OnvifManager& mgr) {
         auth_lock.finish(cam_id, error == "auth", ingest::kAuthLockMs);
     }
     event(error.empty() ? "ok" : "failed", error);
+    if (error == "auth_locked")
+      return api::sendError(res, 502, "camera_failed",
+                            "카메라 계정 잠금을 막으려고 보내지 않았다 — 이 카메라의 인증 거절이 이어졌거나 다른 연결이 계정을 확인하는 중",
+                            {{"reason", error}, {"retry_ms", std::max<int64_t>(1000, auth_lock.remainingMs(cam_id))}});
     if (!error.empty()) {
       const char* msg = error == "auth"          ? "카메라가 계정을 거부했다"
                         : error == "unreachable" ? "카메라에 연결하지 못했다"

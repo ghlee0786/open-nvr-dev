@@ -372,7 +372,7 @@ TEST_F(OnvifProbeTest, EncoderGovStopsAfterFirstAuthFailure) {
 }
 
 // GOP 적용(POST /discovery/encoder)도 등록된 카메라의 인증 잠금을 함께 센다(R3.4-5 · 리뷰 2fe2 MINOR) — 그 장치에 틀린 비밀번호로
-// 되풀이해 적용하면 거절 3번 뒤로는 카메라에 보내지 않고 502 auth.
+// 되풀이해 적용하면 거절 3번 뒤로는 카메라에 보내지 않고 502 auth_locked.
 TEST_F(OnvifProbeTest, EncoderRouteRepeatedWrongPasswordStopsAtCameraAuthLimit) {
   constexpr const char* kAdminPw = "Adm1n!pass";
   auth::AuthService auth(*db_, auth::AuthOptions{1000});
@@ -395,7 +395,8 @@ TEST_F(OnvifProbeTest, EncoderRouteRepeatedWrongPasswordStopsAtCameraAuthLimit) 
     auto r = cli.Post("/api/v1/discovery/encoder", {{"Authorization", "Bearer " + admin->first}}, in.dump(), "application/json");
     ASSERT_TRUE(r);
     EXPECT_EQ(r->status, 502) << i;
-    EXPECT_EQ(json::parse(r->body)["error"]["details"]["reason"], "auth") << r->body;
+    // 세 번은 카메라가 거부(auth), 네 번째는 잠금으로 보내지 않음(auth_locked — 리뷰 ed49 MINOR ②)
+    EXPECT_EQ(json::parse(r->body)["error"]["details"]["reason"], i < 3 ? "auth" : "auth_locked") << r->body;
   }
   EXPECT_EQ(dev.credentialRequests(), 3);
   api.stop();
