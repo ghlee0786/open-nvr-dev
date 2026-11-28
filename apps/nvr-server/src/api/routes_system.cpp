@@ -1,4 +1,5 @@
 #include "api/core_routes.h"
+#include "api/host_memory.h"
 #include "api/volume_space.h"
 
 #include <kcrypto/kcrypto.h>
@@ -71,11 +72,22 @@ void registerSystemRoutes(ApiServer& api, RouteContext& d) {
       const json diag = d.sessions->diagnostics(c.id);
       if (diag.is_object() && diag["channels"]["record"].value("state", "") == "streaming") ++recording;
     }
+    // CPU · 메모리(U-054 K3 ⑨) — cpu 는 노드 부하 표본(첫 표본 · 측정기 없음이면 null), memory 는 이 기계 물리 메모리.
+    json cpu = nullptr, memory = nullptr;
+    if (d.node_load)
+      if (const json l = d.node_load(); l.is_object() && l.contains("cpu_pct") && l["cpu_pct"].is_number())
+        cpu = {{"percent", l["cpu_pct"]}};
+    if (const auto m = hostMemory(); m.total > 0 && m.available <= m.total) {
+      const uint64_t used = m.total - m.available;
+      memory = {{"total_bytes", m.total}, {"used_bytes", used}, {"percent", 100.0 * static_cast<double>(used) / static_cast<double>(m.total)}};
+    }
     sendJson(res, 200,
              {{"kcrypto_state", kcStateName(kc_get_state())},
               {"crypto", {{"state", kcStateName(kc_get_state())}, {"module_info", kc_module_info()}}},
               {"clock", d.clock ? d.clock->status() : json(nullptr)},
               {"test_mode", d.config != nullptr && d.config->test_mode},
+              {"cpu", cpu},
+              {"memory", memory},
               {"cameras", cams.size()},
               {"camera_states", states},
               {"recording", recording},

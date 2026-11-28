@@ -690,6 +690,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   record::Recorder recorder(*db, *index, keyring, rec_opts);
   // 이중화 화면의 노드 수 · 부하(S14 — 하트비트 · status). 부하는 수신 · 녹화 쓰기 바이트와 CPU 를 앞 표본과의 차이로.
   NodeLoadMeter node_load([&sessions] { return sessions.rxBytes(); }, [&recorder] { return recorder.writtenBytes(); });
+  routes.node_load = [&node_load] { return node_load.sample(); };  // health cpu(U-054 K3)
   cluster.node_load = [&sessions, &node_load] {
     json j = sessions.channelCounts();
     j.update(node_load.sample());
