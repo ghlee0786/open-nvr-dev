@@ -90,7 +90,8 @@ class PlaybackRoutesTest : public ::testing::Test {
       if (!peer_up_) return std::nullopt;
       return peer_spans_;
     };
-    playback::registerRoutes(*api_, synth_->index(), *perms_, &peer_);
+    alarms_ = std::make_unique<api::AlarmStore>(*db_);
+    playback::registerRoutes(*api_, synth_->index(), *perms_, &peer_, alarms_.get());
     ASSERT_TRUE(api_->start("127.0.0.1", nvr::test::allocatePort()));
   }
   void TearDown() override {
@@ -148,6 +149,7 @@ class PlaybackRoutesTest : public ::testing::Test {
   std::unique_ptr<auth::PermissionEvaluator> perms_;
   std::unique_ptr<nvr::test::SynthStore> synth_;
   std::unique_ptr<api::ApiServer> api_;
+  std::unique_ptr<api::AlarmStore> alarms_;
   std::string watcher_, admin_;
   int64_t now_ = 0;
   nvr::test::SynthRecording rec_a_, old_a_;
@@ -382,19 +384,44 @@ TEST_F(PlaybackRoutesTest, AckRequiresEventPermission) {
   EXPECT_EQ(acked.body["events"][0]["acked_by"], "watcher");
 }
 
-// U-054 K4 ⑪(PRD 1659): 확인은 메모 필수 — 본문 없음 · 빈 값 · 공백만은 400 bad_request(확인하지 않는다). 메모는 이벤트에 남아
-// GET /events 가 data.ack_memo 로 돌려준다(S16 확인 이력).
-TEST_F(PlaybackRoutesTest, AckNeedsMemoAndKeepsIt) {
-  for (const json& body : {json(nullptr), json::object(), json{{"memo", ""}}, json{{"memo", "   "}}, json{{"memo", 3}}}) {
-    auto r = call("POST", "/api/v1/events/ev-a-new/ack", watcher_, body);
-    EXPECT_EQ(r.status, 400) << body.dump();
-    EXPECT_EQ(r.code(), "bad_request") << body.dump();
-  }
-  EXPECT_TRUE(call("GET", "/api/v1/events?acked=true", watcher_).body["events"].empty());  // 400 은 확인하지 않았다
-  ASSERT_EQ(call("POST", "/api/v1/events/ev-a-new/ack", watcher_, {{"memo", "오작동 — 거미줄"}}).status, 200);
+// U-054 K4 ⑪(PRD 1659 · 디자인 T3, 총괄 07:5x (나)): 알람에 묶이지 않은 정보 이벤트는 메모 없이 확인한다(main 클라이언트의 라이브
+// 패널 · 이벤트 검색이 보내는 {} 그대로 200). 메모가 있으면 data.ack_memo 로 남긴다.
+TEST_F(PlaybackRoutesTest, AckOfPlainEventNeedsNoMemo) {
+  ASSERT_EQ(call("POST", "/api/v1/events/ev-a-new/ack", watcher_, json::object()).status, 200);
+  ASSERT_EQ(call("POST", "/api/v1/events/ev-a-old/ack", watcher_, {{"memo", "현장 확인"}}).status, 200);
   auto acked = call("GET", "/api/v1/events?acked=true", watcher_);
-  ASSERT_EQ(acked.body["events"].size(), 1u);
-  EXPECT_EQ(acked.body["events"][0]["data"].value("ack_memo", ""), "오작동 — 거미줄") << acked.body.dump();
+  ASSERT_EQ(acked.body["events"].size(), 2u);
+  for (const auto& e : acked.body["events"])
+    EXPECT_EQ(e["data"].is_object() ? e["data"].value("ack_memo", "") : "", e["id"] == "ev-a-old" ? "현장 확인" : "") << e.dump();
+}
+
+// 알람에 묶인 이벤트 · 심각(severity 3) 이벤트는 조치 메모 필수 — 본문 없음 · 빈 값 · 공백만 · 문자열 아님은 400 bad_request{field:memo}
+// 이고 확인하지 않는다. 메모를 실으면 200 · data.ack_memo.
+TEST_F(PlaybackRoutesTest, AckOfAlarmOrCriticalEventNeedsMemo) {
+  dto::Event linked;
+  linked.id = "ev-a-alarm";
+  linked.camera_id = kCamA;
+  linked.type = "intrusion";
+  linked.severity = 2;
+  linked.start_us = linked.end_us = now_ - 2 * kHour + 40 * kSec;
+  linked.source = "test";
+  synth_->index().events().insert(linked);
+  ASSERT_TRUE(alarms_->onEvent(linked));
+  event("ev-a-crit", kCamA, now_ - 2 * kHour + 50 * kSec);
+  auto crit = synth_->index().events().byId("ev-a-crit");
+  crit->severity = 3;
+  synth_->index().events().insert(*crit);
+  for (const char* id : {"ev-a-alarm", "ev-a-crit"}) {
+    const std::string path = std::string("/api/v1/events/") + id + "/ack";
+    for (const json& body : {json(nullptr), json::object(), json{{"memo", ""}}, json{{"memo", "   "}}, json{{"memo", 3}}}) {
+      auto r = call("POST", path, watcher_, body);
+      EXPECT_EQ(r.status, 400) << id << " " << body.dump();
+      EXPECT_EQ(r.code(), "bad_request") << id << " " << body.dump();
+    }
+    EXPECT_EQ(synth_->index().events().byId(id)->acked_us, 0) << id;  // 400 은 확인하지 않았다
+    ASSERT_EQ(call("POST", path, watcher_, {{"memo", "오작동 — 거미줄"}}).status, 200) << id;
+    EXPECT_EQ(synth_->index().events().byId(id)->data.value("ack_memo", ""), "오작동 — 거미줄") << id;
+  }
 }
 
 // U-054 K4 덧: 지워진(없는) 이벤트 확인의 404 는 details.reason no_event — 클라이언트가 「라우트 없음(서버 준비 중)」 404 와 가른다.
