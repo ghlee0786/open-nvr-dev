@@ -75,10 +75,13 @@ TEST(AlarmLogic, GroupsRepeatedEventsWithinSixtySeconds) {
 TEST(AlarmLogic, HistoryFromAckedEvents) {
   json acked = ev("e1", "c1", "motion", 2, 100, 500);
   acked["acked_by"] = "park";
+  acked["ack_memo"] = "윗단 메모";  // 서버 모양이 아니다 — 읽지 않는다
+  acked["data"] = {{"ack_memo", "바람에 흔들림"}};
   const QList<Alarm> h = historyFromEvents({{"events", json::array({acked, ev("e2", "c1", "motion", 2, 100)})}});
   ASSERT_EQ(h.size(), 1);
   EXPECT_EQ(h[0].closed_us, 500);
   EXPECT_EQ(h[0].owner, QStringLiteral("park"));
+  EXPECT_EQ(h[0].memo, QStringLiteral("바람에 흔들림"));  // 확인 메모는 data.ack_memo
   EXPECT_EQ(h[0].state, QStringLiteral("resolved"));
 }
 

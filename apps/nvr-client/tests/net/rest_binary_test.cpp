@@ -43,6 +43,29 @@ TEST(RestBinary, OctetStreamKeepsBytesAndFilename) {
   EXPECT_TRUE(got->bytes.isEmpty());
 }
 
+// U-054 K2 ④: 진단 패키지는 비밀번호가 없으면 application/zip 으로 온다(서버 app/diagnostics.cpp:113) — 그것도 파일 응답
+TEST(RestBinary, ZipKeepsBytesAndFilename) {
+  FakeHttpServer http;
+  ASSERT_TRUE(http.listen());
+  const QByteArray file("PK\x03\x04\x00\xff zip", 10);
+  http.route("POST", QStringLiteral("/api/v1/system/diagnostics"), [&](const FakeHttpServer::Request&) {
+    Response r;
+    r.status = 200;
+    r.headers = {{"Content-Type", "application/zip"},
+                 {"Content-Disposition", "attachment; filename=\"diagnostics-20261129T010203Z.zip\""}};
+    r.body = file;
+    return r;
+  });
+  net::RestClient rest;
+  rest.setBaseUrl(http.url());
+  std::optional<net::ApiResult> got;
+  rest.post(QStringLiteral("/api/v1/system/diagnostics"), nlohmann::json::object(), [&](net::ApiResult r) { got = r; });
+  ASSERT_TRUE(waitFor([&] { return got.has_value(); }));
+  EXPECT_TRUE(got->ok);
+  EXPECT_EQ(got->bytes, file);
+  EXPECT_EQ(got->filename, QStringLiteral("diagnostics-20261129T010203Z.zip"));
+}
+
 // V7b: 본문을 그대로 보내기(multipart) — Content-Type 과 바이트가 그대로 가고, 응답은 post 와 같이 읽는다
 TEST(RestBinary, PostRawSendsBodyAndContentType) {
   FakeHttpServer http;

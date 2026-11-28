@@ -14,10 +14,12 @@
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QTreeWidget>
+#include <algorithm>
 #include <cstdlib>
 #include <QPushButton>
 #include <QFile>
 #include <QSignalSpy>
+#include <QSet>
 #include <QStackedWidget>
 #include <QStandardItemModel>
 #include <QTemporaryDir>
@@ -755,6 +757,39 @@ TEST_F(EventSearchPageTest, SnapshotLoads) {
   EXPECT_FALSE(page_->hasSnapshot("e2"));
 }
 
+// 서버 GET /events/{id}/snapshot(apps/nvr-server/src/api/routes_event_get.cpp:43) — 그 이벤트의 스냅샷이 없으면
+// 404 not_found + error.details.reason "no_snapshot"(api_server.cpp sendError → dto::errorJson). 라우트는 있고 그 항목만
+// 없다는 뜻이다(ui::kit::classifyStatus = Error) — 첫 장이 그렇더라도 그 이벤트만 「스냅샷 없음」, 나머지는 계속 받는다.
+TEST_F(EventSearchPageTest, SnapshotMissingMarksOnlyThatEvent) {
+  QImage img(32, 18, QImage::Format_RGB32);
+  img.fill(Qt::darkGray);
+  QByteArray jpeg;
+  QBuffer buf(&jpeg);
+  buf.open(QIODevice::WriteOnly);
+  img.save(&buf, "JPEG");
+  http_.route(
+      "GET", "/api/v1/events/",
+      [jpeg](const FakeHttpServer::Request& r) {
+        if (!r.path.endsWith(QLatin1String("/snapshot"))) return Response::error(404, "not_found", "없음");
+        if (r.path.contains(QLatin1String("/e1/")))
+          return Response::json(404, {{"error",
+                                       {{"code", "not_found"},
+                                        {"message", "이 이벤트의 스냅샷이 없다"},
+                                        {"details", {{"reason", "no_snapshot"}}}}}});
+        Response res;
+        res.headers << qMakePair(QByteArray("Content-Type"), QByteArray("image/jpeg"));
+        res.body = jpeg;
+        return res;
+      },
+      true);
+  searchAndWait();  // 맨 위 e1 이 골라져 첫 장으로 묻는다
+  ASSERT_TRUE(waitFor([&] { return page_->hasSnapshot("e2") && page_->hasSnapshot("e3"); }));
+  EXPECT_EQ(http_.requests("GET", "/api/v1/events/e1/snapshot").size(), 1);
+  EXPECT_FALSE(page_->hasSnapshot("e1"));
+  EXPECT_EQ(find("S6-09")->property("snapshotState").toString(), QStringLiteral("available"));
+  EXPECT_EQ(find("S6-10-snapshot-state")->property("screenState").toString(), QStringLiteral("empty"));  // e1 상세 = 스냅샷 없음
+}
+
 // 와이어프레임 pick → memo:false: 메모 창은 다른 이벤트를 고르면 닫히고, 정보 이벤트는 메모 없이 바로 확인.
 TEST_F(EventSearchPageTest, MemoClosesOnOtherSelection) {
   searchAndWait();
@@ -983,6 +1018,40 @@ TEST_F(EventSearchPageTest, SavedFiltersEmpty) {
   EXPECT_EQ(find<QLabel>("S6-01-state")->text(), QStringLiteral("저장한 필터가 없습니다"));
 }
 
+// 새 사용자의 GET /me/layout 은 {"version":0} 뿐이다(apps/nvr-server/src/api/routes_auth.cpp:184-187 — 저장한 레이아웃이 없으면
+// json{{"version", 0}}). saved_filters 칸이 없다 = 아직 저장한 필터가 없다(서버 준비 중이 아니다) — 첫 필터를 저장할 수 있어야 한다.
+TEST_F(EventSearchPageTest, SavedFiltersMissingKeyAllowsFirstSave) {
+  http_.route("GET", "/api/v1/me/layout", [](const auto&) { return Response::json(200, {{"version", 0}}); });
+  page_->refreshCameras();
+  ASSERT_TRUE(waitFor([&] { return find("S6-01-state")->property("screenState").toString() == QLatin1String("empty"); }));
+  EXPECT_EQ(find<QLabel>("S6-01-state")->text(), QStringLiteral("저장한 필터가 없습니다"));
+
+  // 공용 계정 레이아웃 모델이 같은 응답({"version":0})을 들고 있을 때 — [필터 저장] 이 되고 첫 필터가 모델에 들어간다
+  layout::LayoutModel model;
+  model.replace(layout::fromJson(json{{"version", 0}}));
+  EventSearchPage::Deps s;
+  s.rest = &rest_;
+  s.zone = kSeoul;
+  s.now = [] { return kNow; };
+  s.model = &model;
+  s.ask_name = [] { return QStringLiteral("첫 필터"); };
+  EvidencePage::Deps e;
+  e.rest = &rest_;
+  EventsWorkspace ws(s, e);
+  ws.resize(1440, 860);
+  EventSearchPage* page = ws.search();
+  page->refreshCameras();
+  auto* save = ws.findChild<QPushButton*>(QStringLiteral("S6-06-save"));
+  ASSERT_NE(save, nullptr);
+  ASSERT_TRUE(waitFor([&] { return save->isEnabled(); }));
+  EXPECT_EQ(save->property("screenState").toString(), QStringLiteral("ready"));
+  EXPECT_EQ(ws.findChild<QWidget*>(QStringLiteral("S6-01-state"))->property("screenState").toString(), QStringLiteral("empty"));
+  save->click();
+  ASSERT_EQ(model.savedFilters().size(), 1u);
+  EXPECT_EQ(model.savedFilters()[0].value("name", ""), "첫 필터");
+  ASSERT_TRUE(waitFor([&] { return page->savedFilters().size() == 1; }));
+}
+
 // S6-04 지역 트리(GET /regions): 하위 일부만 고르면 상위에 "일부", 다 고르면 카메라 수. 카메라 없는 지역은 뺀다.
 // 상세의 카메라 칸 = 이름 · 지역 경로.
 TEST_F(EventSearchPageTest, RegionTreeMarksPartial) {
@@ -1050,43 +1119,71 @@ TEST_F(EventSearchPageTest, AlarmHandlerText) {
   EXPECT_EQ(alarmText(), QStringLiteral("AL-3 · 처리 완료"));
 }
 
-// CSV(S6-08): 지금 조건 전체(limit 10만 · cursor 없이 · format=csv)를 받아 파일로. 서버가 주지 않으면 비활성 + 서버 준비 중.
-TEST_F(EventSearchPageTest, CsvExportSavesFile) {
+// CSV(S6-08): 서버 GET /api/v1/events(apps/nvr-server/src/playback/routes.cpp:155-196)는 JSON 만 준다 — limit 1~1000(밖이면
+// 400) · format 인자 없음 · 이어 받기는 cursor(응답 {"events":[…],"next_cursor":"…"}, 끝이면 ""). 클라이언트가 limit 1000 씩
+// next_cursor 가 빌 때까지 받아 CSV 를 직접 쓴다. 서버가 주지 않으면(404) 비활성 + 서버 준비 중.
+TEST_F(EventSearchPageTest, CsvExportPagesJsonAndWritesCsv) {
   find<QAbstractButton>("S6-03-toggle")->click();  // 시각대 켬 — CSV 가 지금 조건(tod_from)을 그대로 싣는지 본다
   QTemporaryDir dir;
   ASSERT_TRUE(dir.isValid());
   csv_file_ = dir.filePath(QStringLiteral("events.csv"));
-  bool csv_ready = true;
-  http_.route("GET", "/api/v1/events", [this, &csv_ready](const FakeHttpServer::Request& r) {
-    if (r.query.queryItemValue("format") == QLatin1String("csv")) {
-      if (!csv_ready) return Response::error(404, "not_found", "없음");
-      Response res;
-      res.headers << qMakePair(QByteArray("Content-Type"), QByteArray("text/csv"));
-      res.body = "id,camera\ne1,a\ne2,b\ne3,a\n";
-      return res;
-    }
-    return Response::json(200, {{"events", first_}, {"next_cursor", ""}});
-  });
   searchAndWait();
   auto* csv = find<QPushButton>("S6-08-csv");
   ASSERT_TRUE(csv->isEnabled());
+
+  // 2500건 = 1000 · 1000 · 500 세 묶음. 서버처럼 limit 이 1~1000 밖이면 400 bad_request.
+  static constexpr int kTotal = 2500;
+  http_.route("GET", "/api/v1/events", [](const FakeHttpServer::Request& r) {
+    bool ok = false;
+    const int limit = r.query.queryItemValue("limit").toInt(&ok);
+    if (!ok || limit < 1 || limit > 1000)
+      return Response::error(400, "bad_request", "from · to · limit(1~1000) · tz_offset_min 이 틀렸다");
+    const QString cursor = r.query.queryItemValue("cursor");
+    const int from = cursor.isEmpty() ? 0 : cursor.mid(1).toInt();
+    const int to = std::min(kTotal, from + limit);
+    json list = json::array();
+    for (int i = from; i < to; ++i) {
+      const std::string id = "c" + std::to_string(i);
+      list.push_back(event(id.c_str(), i % 2 ? "b" : "a", at(kToday, 14, 0) + i * kSec));
+    }
+    return Response::json(200, {{"events", list}, {"next_cursor", to < kTotal ? "p" + std::to_string(to) : ""}});
+  });
+  http_.clearRequests();
   QSignalSpy notices(page_, &EventSearchPage::notice);
   csv->click();
-  ASSERT_TRUE(waitFor([&] { return notices.size() == 1; }));
+  ASSERT_TRUE(waitFor([&] { return notices.size() == 1; }, 10000));
   EXPECT_TRUE(notices[0][0].toString().startsWith(QStringLiteral("CSV 를 저장했습니다"))) << notices[0][0].toString().toStdString();
-  EXPECT_TRUE(notices[0][0].toString().contains(QStringLiteral("(3줄)")));
+  EXPECT_TRUE(notices[0][0].toString().contains(QStringLiteral("(2500줄)")));
+
+  const auto reqs = http_.requests("GET", "/api/v1/events");
+  ASSERT_EQ(reqs.size(), 3);
+  QStringList cursors;
+  for (const auto& r : reqs) {
+    const int limit = r.query.queryItemValue("limit").toInt();
+    EXPECT_GE(limit, 1);
+    EXPECT_LE(limit, 1000);
+    EXPECT_FALSE(r.query.hasQueryItem("format"));
+    EXPECT_FALSE(r.query.hasQueryItem("facets"));
+    EXPECT_EQ(r.query.queryItemValue("tod_from", QUrl::FullyDecoded), QStringLiteral("22:00"));  // 지금 조건 그대로
+    cursors << r.query.queryItemValue("cursor");
+  }
+  EXPECT_EQ(cursors, (QStringList{QString(), QStringLiteral("p1000"), QStringLiteral("p2000")}));
+
   QFile f(csv_file_);
   ASSERT_TRUE(f.open(QIODevice::ReadOnly));
-  EXPECT_EQ(f.readAll(), QByteArray("id,camera\ne1,a\ne2,b\ne3,a\n"));
-  QUrlQuery q;
-  for (const auto& r : http_.requests("GET", "/api/v1/events"))
-    if (r.query.queryItemValue("format") == QLatin1String("csv")) q = r.query;
-  EXPECT_EQ(q.queryItemValue("limit"), QStringLiteral("100000"));
-  EXPECT_FALSE(q.hasQueryItem("cursor"));
-  EXPECT_FALSE(q.hasQueryItem("facets"));
-  EXPECT_EQ(q.queryItemValue("tod_from", QUrl::FullyDecoded), QStringLiteral("22:00"));  // 지금 조건 그대로
+  QByteArray data = f.readAll();
+  ASSERT_TRUE(data.startsWith("\xEF\xBB\xBF"));
+  const QStringList lines = QString::fromUtf8(data.mid(3)).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+  ASSERT_EQ(lines.size(), kTotal + 1);  // 머리 + 전부
+  EXPECT_TRUE(lines[0].startsWith(QStringLiteral("id,시각,")));
+  QSet<QString> ids;
+  for (int i = 1; i < lines.size(); ++i) ids.insert(lines[i].section(QLatin1Char(','), 0, 0));
+  EXPECT_EQ(ids.size(), kTotal);
+  for (int i : {0, 999, 1000, 1999, 2000, 2499}) EXPECT_TRUE(ids.contains(QStringLiteral("c%1").arg(i))) << i;
+  EXPECT_EQ(lines[1], QStringLiteral("c0,2026-10-23 14:00:00,2026-10-23 14:00:00,모션 감지,motion,1,정문,a,,,"));
 
-  csv_ready = false;
+  // 서버가 /events 를 주지 않으면(404, details 없음) 서버 준비 중 · 비활성
+  http_.route("GET", "/api/v1/events", [](const auto&) { return Response::error(404, "not_found", "없음"); });
   csv->click();
   ASSERT_TRUE(waitFor([&] { return notices.size() == 2; }));
   EXPECT_TRUE(notices[1][0].toString().startsWith(QStringLiteral("서버 준비 중")));

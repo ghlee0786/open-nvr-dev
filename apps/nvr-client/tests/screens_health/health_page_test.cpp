@@ -316,6 +316,29 @@ TEST_F(HealthScreensTest, DiagnosticsBitrateLimit) {
   EXPECT_NE(find<StatCard>(page.get(), QStringLiteral("S7-02-bitrate"))->detail(), QStringLiteral("상한 4.096"));
 }
 
+// 카메라 줄 · 녹화 상한은 서버 카메라 DTO 모양 그대로 — 제조사는 vendor(libs/nvrcore/src/dto.cpp:95),
+// 녹화 프로파일은 record_profile 토큰(dto.cpp:116 · onvif/probe.cpp:262 — selectProfiles 는 첫 프로파일이 아닌 것을 고를 수 있다,
+// apps/nvr-server/tests/onvif/probe_test.cpp:236).
+TEST_F(HealthScreensTest, DiagnosticsCameraVendorAndRecordProfile) {
+  http_.route("GET", "/api/v1/cameras", [](const auto&) {
+    return Response::json(200, json::array({{{"id", "a"},
+                                             {"name", "정문"},
+                                             {"vendor", "Hanwha"},
+                                             {"model", "XNP-9300RW"},
+                                             {"media_profiles", json::array({{{"token", "sub"}, {"bitrate_kbps", 1024}},
+                                                                             {{"token", "main"}, {"bitrate_kbps", 6144}}})},
+                                             {"record_profile", "main"},
+                                             {"live_profile", "sub"}}}));
+  });
+  auto page = diagPage();
+  auto* box = find<QComboBox>(page.get(), QStringLiteral("S7-01-camera"));
+  ASSERT_TRUE(waitFor([&] { return box->count() == 1; }));
+  EXPECT_EQ(box->itemText(0), QStringLiteral("정문 · Hanwha XNP-9300RW"));
+  ASSERT_TRUE(waitFor([&] {
+    return find<StatCard>(page.get(), QStringLiteral("S7-02-bitrate"))->detail() == QStringLiteral("상한 6.144");
+  })) << find<StatCard>(page.get(), QStringLiteral("S7-02-bitrate"))->detail().toStdString();
+}
+
 // 로그 내보내기 — 받은 진단 JSON 을 파일로
 TEST_F(HealthScreensTest, DiagnosticsExportsLog) {
   save_to_ = test::tempDataDir() + QStringLiteral("/diag.json");
@@ -899,6 +922,49 @@ TEST_F(HealthScreensTest, HealthDiagnosticsPackage) {
   EXPECT_FALSE(exp2->isEnabled());
   EXPECT_EQ(exp2->toolTip(), QStringLiteral("권한: system.config 필요"));
   EXPECT_EQ(denied.askDiagnostics(), nullptr);
+}
+
+// 서버 응답 모양 그대로 — POST /system/diagnostics 는 패키지 바이트 그대로 · Content-Disposition 파일 이름
+// (apps/nvr-server/src/app/diagnostics.cpp:109-113 — 비밀번호를 걸면 application/octet-stream 의 .zip.nvrdiag).
+// 받은 바이트를 그대로 · 받은 이름으로 저장한다.
+TEST_F(HealthScreensTest, HealthDiagnosticsPackageRawBytes) {
+  http_.route("GET", "/api/v1/system/health", [](const auto&) {
+    return Response::json(200, {{"kcrypto_state", "APPROVED"}, {"cameras", 0}, {"recording", 0}, {"role", "active"}});
+  });
+  const QByteArray pkg("PK\x03\x04\x00\x01zip-bytes\xff", 16);
+  http_.route("POST", "/api/v1/system/diagnostics", [&pkg](const auto&) {
+    Response r;
+    r.headers = {{"Content-Type", "application/octet-stream"},
+                 {"Content-Disposition", "attachment; filename=\"diagnostics-20261129T010203Z.zip.nvrdiag\""}};
+    r.body = pkg;
+    return r;
+  });
+  save_to_ = test::tempDataDir() + QStringLiteral("/package-raw.bin");
+  QFile::remove(save_to_);
+  HealthPage::Deps d;
+  d.rest = &rest_;
+  d.zone = kSeoul;
+  d.now = [this] { return now_; };
+  d.lives = [](const QString&) { return std::vector<LiveTap>{}; };
+  d.sample_local = false;
+  d.save_path = [this](const QString& suggested) {
+    suggested_ = suggested;
+    return save_to_;
+  };
+  HealthPage page(d);
+  auto* exp = find<QAbstractButton>(&page, QStringLiteral("S18-export"));
+  ASSERT_TRUE(exp->isEnabled());
+  auto* dlg = page.askDiagnostics();
+  ASSERT_NE(dlg, nullptr);
+  dlg->findChild<QLineEdit*>(QStringLiteral("S18-export-dialog-reason"))->setText(QStringLiteral("공급사 전달"));
+  dlg->findChild<QLineEdit*>(QStringLiteral("S18-export-dialog-password"))->setText(QStringLiteral("zip-pw"));
+  dlg->findChild<QPushButton*>(QStringLiteral("S18-export-dialog-ok"))->click();
+  ASSERT_TRUE(waitFor([&] { return !exp->property("result").toString().isEmpty(); }));
+  EXPECT_EQ(exp->property("result").toString(), QStringLiteral("saved"));
+  EXPECT_EQ(suggested_, QStringLiteral("diagnostics-20261129T010203Z.zip.nvrdiag"));
+  QFile f(save_to_);
+  ASSERT_TRUE(f.open(QIODevice::ReadOnly));
+  EXPECT_EQ(f.readAll(), pkg);
 }
 
 // V8 · R21.7: S18-05 「서버 자체시험」 — system.config 또는 audit.view 가 있으면 [지금 실행](POST /system/selftest) · 결과(통과 ·

@@ -427,6 +427,53 @@ TEST_F(PlaybackScreenStates, EventThumbnails) {
   EXPECT_EQ(http_.requests("GET", "/api/v1/events/ev1/snapshot").size(), 1);  // 받은 것은 다시 받지 않는다
 }
 
+// S4-14 썸네일 — 서버의 '이 이벤트만 스냅샷 없음' 404(details.reason no_snapshot, nvr-server api/routes_event_get.cpp:44 ·
+// 오류 형식 nvrcore dto.cpp errorJson)는 그 카드만 '없음'이다. 화면 전체를 서버 준비 중으로 멈추지 않아 다른 썸네일은 계속 받는다.
+TEST_F(PlaybackScreenStates, NoSnapshotOnlyMarksThatItem) {
+  QImage img(160, 90, QImage::Format_RGB32);
+  img.fill(Qt::darkGreen);
+  QByteArray png;
+  QBuffer buf(&png);
+  buf.open(QIODevice::WriteOnly);
+  img.save(&buf, "PNG");
+  auto ev1_ok = std::make_shared<bool>(false);
+  http_.route("GET", "/api/v1/events/ev1/snapshot", [png, ev1_ok](const auto&) {
+    if (!*ev1_ok) return Response::error(500, QStringLiteral("internal"), QStringLiteral("잠시 실패"));  // 다음에 다시 묻는다
+    Response r;
+    r.status = 200;
+    r.headers.push_back({"Content-Type", "image/jpeg"});
+    r.body = png;
+    return r;
+  });
+  http_.route("GET", "/api/v1/events/ev2/snapshot", [](const auto&) {
+    return Response::json(404, nvr::dto::errorJson("not_found", "이 이벤트의 스냅샷이 없다", {{"reason", "no_snapshot"}}));
+  });
+  openAB();
+  auto* list = find<QListWidget>("S4-14-list");
+  auto thumbOf = [&](const QString& id) -> QLabel* {
+    for (int i = 0; i < list->count(); ++i) {
+      auto* thumb = list->itemWidget(list->item(i))->findChild<QLabel*>(QStringLiteral("S4-14-thumb"));
+      if (thumb && thumb->property("eventId").toString() == id) return thumb;
+    }
+    return nullptr;
+  };
+  ASSERT_TRUE(waitFor([&] {
+    QLabel* a = thumbOf(QStringLiteral("ev1"));
+    QLabel* b = thumbOf(QStringLiteral("ev2"));
+    return a && b && a->toolTip().contains(QStringLiteral("받지 못했습니다")) && !b->toolTip().isEmpty();
+  }));
+  EXPECT_EQ(thumbOf(QStringLiteral("ev2"))->toolTip(), QStringLiteral("이 이벤트의 스냅샷이 없습니다"));
+  EXPECT_FALSE(thumbOf(QStringLiteral("ev2"))->toolTip().contains(QStringLiteral("서버 준비 중")));
+
+  // 다시 그리면 ev1 은 다시 묻고 받는다(서버 준비 중으로 멈추지 않았다) · ev2 는 없다고 들었으니 다시 묻지 않는다
+  *ev1_ok = true;
+  page_->loadDay();
+  ASSERT_TRUE(waitFor([&] { return page_->hasThumb(QStringLiteral("ev1")); }));
+  EXPECT_EQ(http_.requests("GET", "/api/v1/events/ev1/snapshot").size(), 2);
+  EXPECT_EQ(http_.requests("GET", "/api/v1/events/ev2/snapshot").size(), 1);
+  EXPECT_FALSE(page_->hasThumb(QStringLiteral("ev2")));
+}
+
 // 오류 = 원인 + 다시 시도, 직전 값 흐리게 유지(공통 규칙) — 같은 날을 다시 부르다 500 이 나면 직전 레인 · 깃발 · 카드를 흐리게
 // 남긴다. 다시 시도가 되면 흐림을 푼다. 다른 날에서 난 오류는 그 날 것처럼 보이지 않게 직전 값을 되살리지 않는다.
 TEST_F(PlaybackScreenStates, ErrorKeepsLastValuesDimmed) {

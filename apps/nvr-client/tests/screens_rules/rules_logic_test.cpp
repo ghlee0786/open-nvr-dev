@@ -352,6 +352,39 @@ TEST(RulesLogic, StatsFromAlarms) {
   EXPECT_EQ(statsFromAlarms({{"alarms", body}}, 1000).size(), 2);
 }
 
+// 서버 이벤트는 motion · input 이름(onvif/pullpoint.cpp eventKind), 객체는 data.object — 서버 rule_engine 과 같게 본다
+TEST(RulesLogic, PickTestEventReadsServerEventShape) {
+  Rule r = sample();
+  r.triggers = {QStringLiteral("camera.motion")};
+  r.scope = Scope{true, {}, {}, {}};
+  r.schedule.always = true;
+  const json events = {{"events", json::array({
+                                      {{"id", "1"}, {"type", "motion"}, {"camera_id", "b"}, {"start_us", 300},
+                                       {"object", "car"}, {"data", {{"object", "person"}}}},
+                                      {{"id", "2"}, {"type", "input"}, {"camera_id", "c"}, {"start_us", 400}},
+                                  })}};
+  TestEvent e = pickTestEvent(r, events, dir(), 5000);
+  EXPECT_TRUE(e.real);
+  EXPECT_EQ(e.type, QStringLiteral("camera.motion"));
+  EXPECT_EQ(e.camera, QStringLiteral("b"));
+  EXPECT_EQ(e.object, QStringLiteral("person"));
+  const QTimeZone z = QTimeZone::UTC;
+  EXPECT_TRUE(dryRun(r, e, dir(), z).steps[0].ok);
+  // 객체 조건 — 윗단 object 가 아니라 data.object 로 판정한다(rule_engine evaluateRule)
+  r.object = QStringLiteral("person");
+  EXPECT_TRUE(dryRun(r, e, dir(), z).pass);
+  r.object = QStringLiteral("car");
+  EXPECT_FALSE(dryRun(r, e, dir(), z).pass);
+  r.object.clear();
+  // input → camera.io
+  r.triggers = {QStringLiteral("camera.io")};
+  e = pickTestEvent(r, events, dir(), 5000);
+  EXPECT_TRUE(e.real);
+  EXPECT_EQ(e.type, QStringLiteral("camera.io"));
+  EXPECT_EQ(e.camera, QStringLiteral("c"));
+  EXPECT_TRUE(dryRun(r, e, dir(), z).steps[0].ok);
+}
+
 TEST(RulesLogic, PickTestEventPrefersMatchingRecentEvent) {
   Rule r = sample();
   const json events = {{"events", json::array({

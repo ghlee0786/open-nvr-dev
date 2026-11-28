@@ -178,6 +178,32 @@ TEST(PlaybackLogic, EventTypesAndFilter) {
   EXPECT_FALSE(passesFilter(QStringLiteral("io"), EventFilter::Line));
 }
 
+// 서버가 실제로 싣는 type 이름 그대로 나눈다(부분 일치 금지) — 타임라인 events[] 의 type 은 이벤트 저장소 그대로
+// (nvr-server playback/routes.cpp:107). PullPoint eventKind = motion · input · relay · other(onvif/pullpoint.cpp:77-80),
+// camera.offline(ingest/camera_session_manager.cpp:641), storage.volume_offline(record/volume_marker.cpp:52),
+// 규칙 트리거 camera.line · camera.io 등(api/routes_event_rules.cpp:27-32).
+TEST(PlaybackLogic, EventTypesExactServerNames) {
+  // 'line' 을 품었지만 라인 통과가 아니다
+  EXPECT_EQ(eventTypeLabel(QStringLiteral("camera.offline")), QStringLiteral("연결 끊김"));
+  EXPECT_EQ(eventTypeLabel(QStringLiteral("storage.volume_offline")), QStringLiteral("storage.volume_offline"));
+  EXPECT_FALSE(passesFilter(QStringLiteral("camera.offline"), EventFilter::Line));
+  EXPECT_FALSE(passesFilter(QStringLiteral("storage.volume_offline"), EventFilter::Line));
+  EXPECT_TRUE(passesFilter(QStringLiteral("camera.line"), EventFilter::Line));
+  EXPECT_EQ(eventTypeLabel(QStringLiteral("camera.line")), QStringLiteral("라인 통과"));
+  // PullPoint 의 DigitalInput = input → IO
+  EXPECT_EQ(eventTypeLabel(QStringLiteral("input")), QStringLiteral("IO 입력"));
+  EXPECT_EQ(eventTypeLabel(QStringLiteral("camera.io")), QStringLiteral("IO 입력"));
+  EXPECT_EQ(eventTypeLabel(QStringLiteral("camera.motion")), QStringLiteral("모션 감지"));
+  EXPECT_TRUE(passesFilter(QStringLiteral("camera.motion"), EventFilter::Motion));
+  EXPECT_EQ(eventTypeLabel(QStringLiteral("camera.intrusion")), QStringLiteral("침입 감지"));
+  EXPECT_EQ(eventTypeLabel(QStringLiteral("camera.tamper")), QStringLiteral("영상 가림"));
+  // 모르는 type 은 이름 그대로, 다른 필터에도 걸리지 않는다
+  EXPECT_EQ(eventTypeLabel(QStringLiteral("relay")), QStringLiteral("relay"));
+  EXPECT_EQ(eventTypeLabel(QStringLiteral("recording.gap")), QStringLiteral("recording.gap"));
+  EXPECT_FALSE(passesFilter(QStringLiteral("recording.integrity"), EventFilter::Motion));
+  EXPECT_FALSE(passesFilter(QStringLiteral("motion_extra"), EventFilter::Motion));
+}
+
 // S4-13 세그먼트 정보 — 카메라 JSON 의 녹화 설정 · 녹화 프로파일
 TEST(PlaybackLogic, SegmentInfo) {
   const json cam{{"record_profile", "main"},
