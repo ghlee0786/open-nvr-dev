@@ -396,8 +396,10 @@ TEST_F(MediaTlsTest, FencedNodeRejectsNewStreamsAndClosesOpenAfterGrace) {
 
   Client late(server_->port(), tls());
   late.send(proto::MsgType::Hello, {{"proto", 1}, {"token", admin_}});
-  auto le = late.next(proto::MsgType::Error);
+  // HELLO 에 대한 첫 답이 ERROR 여야 한다 — HelloOk 뒤 유예 만료로 닫히는 것(같은 node_fenced fatal)과 가른다.
+  auto le = late.next([](const proto::Message&) { return true; });
   ASSERT_TRUE(le);
+  ASSERT_EQ(le->header.type, proto::MsgType::Error) << "HELLO 가 받아졌다";
   EXPECT_EQ(le->json()["code"], "node_fenced");
   EXPECT_EQ(le->json()["fatal"], true);
   EXPECT_TRUE(late.waitClosed());
