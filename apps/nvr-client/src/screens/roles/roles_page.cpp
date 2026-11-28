@@ -1511,10 +1511,8 @@ QDialog* RolesPage::askSave() {
       if (!guard) return;
       QStringList lines;
       for (const QStringList& l : st->rows) lines << l;
-      guard->setProperty("text", lines.join(QLatin1Char('
-')));
-      list->setText(lines.join(QLatin1Char('
-')));
+      guard->setProperty("text", lines.join(QLatin1Char('\n')));
+      list->setText(lines.join(QLatin1Char('\n')));
       list->setVisible(!lines.isEmpty());
       guard->setProperty("screenState", st->failed ? QStringLiteral("error") : QStringLiteral("ready"));
       count->setText(st->failed ? QStringLiteral("열린 영상 세션을 받지 못했습니다 · %1명").arg(st->failed)
