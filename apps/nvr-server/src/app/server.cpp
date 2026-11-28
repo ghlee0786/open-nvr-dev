@@ -35,6 +35,7 @@
 #include "cluster/checkpoint_sink.h"
 #include "cluster/cluster_service.h"
 #include "cluster/peer_fault_log.h"
+#include "cluster/peer_link.h"
 #include "cluster/witness_node.h"
 #include "config_backup/config_backup.h"
 #include "db/database.h"
@@ -69,6 +70,7 @@
 #include "record/event_snapshot_taker.h"
 #include "record/paths.h"
 #include "record/recorder.h"
+#include "locations/recording_locations.h"
 #include "record/selftest.h"
 #include "record/storage_manager.h"
 #include "record/volume_watch.h"
@@ -873,6 +875,33 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     config_mac.stop();
   };
 
+  // 녹화 위치 표(R7.5 · H4-2): 각 노드가 자기 span 을 Active 에 올리고(노드 간 POST /cluster/spans) Active 가 기록한다.
+  // 단일 구성은 자기가 Active 라 바로 기록한다. 보낼 곳은 그 Active 의 노드 간 주소(설정 cluster.peers).
+  locations::SpanReporter span_reporter({index.get(), db.get(), node_id, [&sessions] { return sessions.recordingCameras(); },
+                                         [&cluster] { return cluster.isActive(); }, [&cluster] { return cluster.epoch(); },
+                                         [&](const json& body) {
+                                           for (const auto& n : cluster.nodes()) {
+                                             if (n.role != "active" || n.id == node_id) continue;
+                                             for (const auto& p : cc.peers)
+                                               if (p.node_id == n.id)
+                                                 return cluster::peerRequest(peer_tls, p.url, p.node_id, "POST",
+                                                                             "/api/v1/cluster/spans", body.dump(), 2000, 5000)
+                                                            .status == 200;
+                                           }
+                                           return false;
+                                         },
+                                         cfg.data_dir / "spans-queue.json"});
+  if (peer_api)
+    peer_api->publicRoute("POST", "/api/v1/cluster/spans", [&](const httplib::Request& req, httplib::Response& res) {
+      const auto from = cluster::requirePeer(req, res, cfg.cluster.peer_ids);
+      if (!from) return;
+      json out;
+      const int st = locations::acceptReport(*db, *from, cluster.epoch(), cluster.isActive(),
+                                             json::parse(req.body, nullptr, false), &out);
+      if (st != 200) return api::sendError(res, st, out["error"]["code"], out["error"]["message"]);
+      api::sendJson(res, st, out);
+    });
+
   if (print_routes) {
     printRoutes(*print_routes, &api, media_deps.tls ? "tls" : "plain", peer_api.get());
     shutdown();
@@ -950,6 +979,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   selftests.start(std::chrono::hours(24));
 
   auto next_storage = std::chrono::steady_clock::now();
+  auto next_spans = std::chrono::steady_clock::now();
   while (!stop) {
     bool cameras = false, all_cameras = false, role = false;
     std::set<std::string> ids;
@@ -974,7 +1004,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     }
     if (role || cameras) {
       // setRecordingAllowed 는 값이 같아도 reconcile 하므로 카메라 변경도 이것으로 맞춘다.
-      sessions.setRecordingAllowed(recordingAllowed());
+      sessions.setRecordingAllowed(recordingAllowed(), cluster.state() == cluster::State::Fenced ? "fenced" : "active");
     }
     if (cameras && !role && cluster.isActive()) {
       if (all_cameras)
@@ -989,6 +1019,14 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
         storage.enforce(nvr::nowUs());
       } catch (const std::exception& e) {
         nvr::log::json({{"level", "error"}, {"event", "storage.enforce_failed"}, {"error", e.what()}});
+      }
+    }
+    if (std::chrono::steady_clock::now() >= next_spans) {  // 녹화 위치 보고 — 1초마다(R7.5)
+      next_spans = std::chrono::steady_clock::now() + 1s;
+      try {
+        span_reporter.tick(nvr::nowUs());
+      } catch (const std::exception& e) {
+        nvr::log::json({{"level", "error"}, {"event", "locations.tick_failed"}, {"error", e.what()}});
       }
     }
     serviceTick();
