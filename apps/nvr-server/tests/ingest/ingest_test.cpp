@@ -790,6 +790,29 @@ TEST(RecordingHandover, KeepsUntilActiveConfirmsThenStopsAfterOverlap) {
   EXPECT_EQ(h.tick(S{"c1", "c2"}, 122'000'000), S{});
 }
 
+// H5-4(PRD R7.5 예외): 새 Active 가 넘겨주기 카메라의 녹화가 세션 한도로 막혔다고(하트비트 record_blocked) 두 번 연속 알리면
+// 옛 노드는 그 카메라를 넘겨줄 목록에서 빼(녹화를 멈춰 세션을 돌려줌) 양보 감사 detail 을 돌려준다. 같은 하트비트를 두 번 세지
+// 않고, 한 번이라도 빠지면 처음부터 센다. 막히지 않은 카메라는 그대로 make-before-break.
+TEST(RecordingHandover, YieldsOnlyAfterTwoConsecutiveBlockedHeartbeats) {
+  using S = std::set<std::string>;
+  RecordingHandover h(30'000'000);
+  h.begin(S{"c1", "c2"});
+  EXPECT_TRUE(h.yieldBlocked(S{"c1"}, 1).empty());
+  EXPECT_TRUE(h.yieldBlocked(S{"c1"}, 1).empty());  // 같은 하트비트 — 한 번만 센다
+  EXPECT_TRUE(h.yieldBlocked(S{}, 2).empty());      // 끊겼다 — 처음부터
+  EXPECT_TRUE(h.yieldBlocked(S{"c1"}, 3).empty());
+  EXPECT_TRUE(h.yieldBlocked(std::nullopt, 4).empty());  // 새 Active 가 보이지 않음 — 처음부터
+  EXPECT_TRUE(h.yieldBlocked(S{"c1"}, 5).empty());
+  const auto y = h.yieldBlocked(S{"c1"}, 6);
+  ASSERT_EQ(y.size(), 1u);
+  EXPECT_EQ(y[0]["camera"], "c1");
+  EXPECT_EQ(y[0]["reason"], "session_limit");
+  EXPECT_EQ(h.keep(), S{"c2"});                          // c1 만 양보, c2 는 그대로 넘겨주기
+  EXPECT_TRUE(h.yieldBlocked(S{"c1"}, 7).empty());       // 양보한 카메라는 다시 내지 않는다
+  EXPECT_EQ(h.tick(S{"c2"}, 1'000'000), S{"c2"});        // c2 는 make-before-break 그대로(겹침 30초)
+  EXPECT_EQ(h.tick(S{"c2"}, 31'000'000), S{});
+}
+
 // 확인이 끊기면(새 Active digest 에서 빠지거나 새 Active 가 보이지 않음) 겹침을 처음부터 다시 센다.
 TEST(RecordingHandover, LostConfirmationRestartsOverlap) {
   using S = std::set<std::string>;

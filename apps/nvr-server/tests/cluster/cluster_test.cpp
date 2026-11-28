@@ -209,6 +209,7 @@ struct Node {
   std::function<json()> camera_sessions;  // 하트비트 camera_sessions(정하면 up 이 클러스터에 건다)
   std::function<json()> node_load;        // 하트비트 · status 의 cameras · live_relay(정하면 up 이 건다)
   std::function<json()> recording_digest;  // 하트비트 recording_digest(정하면 up 이 건다)
+  std::function<json()> record_blocked;    // 하트비트 record_blocked(정하면 up 이 건다)
 
   // 띄울 때마다 상태 변화 횟수 · 감사를 새로 센다(다시 띄운 노드의 시험).
   void up() {
@@ -240,6 +241,7 @@ struct Node {
     if (camera_sessions) cluster->camera_sessions = camera_sessions;
     if (node_load) cluster->node_load = node_load;
     if (recording_digest) cluster->recording_digest = recording_digest;
+    if (record_blocked) cluster->record_blocked = record_blocked;
     ASSERT_TRUE(api->start("127.0.0.1", port));
     cluster->start();
     ASSERT_TRUE(peer_api->start("127.0.0.1", peer_port));
@@ -2172,6 +2174,29 @@ TEST_F(ClusterTest, HeartbeatCarriesRecordingDigestAndPeersSeeActiveOne) {
   EXPECT_EQ(hb["recording_digest"], json::array({"cam-1", "cam-2"}));
   to_a_->cut = true;  // B 가 A 의 하트비트를 못 받는다 — 오래된 digest 로는 확인하지 않는다
   EXPECT_TRUE(waitFor([&] { return !b_.cluster->activeRecordingDigest(1'000'000).has_value(); }));
+}
+
+// H5-4(R7.5 예외): 하트비트 record_blocked = 녹화 채널이 세션 한도로 막힌 카메라. 피어는 Active 의 것을 그 하트비트의 시각과 함께
+// 본다(같은 하트비트를 두 번 세지 않게) — Active 가 아니거나 오래되면 nullopt.
+TEST_F(ClusterTest, HeartbeatCarriesRecordBlockedAndPeersSeeActiveOne) {
+  a_.record_blocked = [] { return json::array({"cam-9"}); };
+  b_.record_blocked = [] { return json::array({"cam-8"}); };
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitFor([&] {
+    const auto v = b_.cluster->activeRecordBlocked(3'000'000);
+    return v && v->cameras == std::set<std::string>{"cam-9"};
+  }));
+  EXPECT_EQ(a_.cluster->activeRecordBlocked(3'000'000), std::nullopt);  // A 의 피어 B 는 Standby
+  const int64_t first = b_.cluster->activeRecordBlocked(3'000'000)->heartbeat_us;
+  EXPECT_GT(first, 0);
+  ASSERT_TRUE(waitFor([&] {
+    const auto v = b_.cluster->activeRecordBlocked(3'000'000);
+    return v && v->heartbeat_us > first;  // 다음 하트비트는 다른 시각
+  }));
+  auto hb = peertest::peerCall(pki_.tls("node-b"), a_.peer_port, "node-a", "GET", "/api/v1/cluster/heartbeat").body;
+  EXPECT_EQ(hb["record_blocked"], json::array({"cam-9"}));
+  to_a_->cut = true;
+  EXPECT_TRUE(waitFor([&] { return !b_.cluster->activeRecordBlocked(1'000'000).has_value(); }));
 }
 
 // H1-b(PRD R7.2 되돌림): auto_failback 이 켜져 있으면 priority 가 높은 노드(A, 100)가 장애 뒤 돌아와 Standby 로 따라잡으면
