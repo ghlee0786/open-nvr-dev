@@ -173,7 +173,12 @@ void LiveStatusBar::refreshTexts() {
   if (auto it = health_.find("volumes"); health_.is_object() && it != health_.end() && it->is_array())
     for (const json& v : *it) {
       double pct = jnum(v, "used_pct");
-      if (pct < 0 && jnum(v, "total_bytes") > 0) pct = 100.0 * jnum(v, "used_bytes") / jnum(v, "total_bytes");
+      // 서버 health 는 total_bytes · free_bytes(못 읽으면 null)를 준다 — used_bytes 가 없으면 total − free
+      if (const double total = jnum(v, "total_bytes"); pct < 0 && total > 0) {
+        const double used = jnum(v, "used_bytes"), free = jnum(v, "free_bytes");
+        if (used >= 0) pct = 100.0 * used / total;
+        else if (free >= 0) pct = 100.0 * (total - free) / total;
+      }
       if (pct <= worst) continue;
       worst = pct;
       vol = jstr(v, "path").isEmpty() ? jstr(v, "id") : jstr(v, "path");
