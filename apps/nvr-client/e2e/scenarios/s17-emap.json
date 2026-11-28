@@ -106,8 +106,9 @@
     { "cmd": "wait", "objectName": "S11-04-title", "property": "text", "value": "E2E 1층", "timeout_ms": 10000 },
     { "cmd": "click", "objectName": "S11-05" },
     { "cmd": "wait", "objectName": "S11-05-dialog", "timeout_ms": 5000 },
-    { "cmd": "type", "objectName": "dangerName", "text": "E2E 1층" },
-    { "cmd": "click", "objectName": "dangerExecute" },
+    { "note": "지역 삭제 대화 상자 = 확인 체크 + 사유 + [옮기고 삭제](s11-region-group 과 같은 길 — dangerName 은 그룹 삭제 쪽)", "cmd": "click", "objectName": "S11-05-ok" },
+    { "cmd": "type", "objectName": "S11-05-reason", "text": "E2E 정리" },
+    { "cmd": "click", "objectName": "S11-05-execute" },
     { "cmd": "wait", "objectName": "S11-04-state", "property": "screenState", "value": "empty", "timeout_ms": 10000 },
     { "cmd": "wait", "objectName": "S11-status", "property": "saveState", "value": "saved", "timeout_ms": 10000 }
   ],
