@@ -614,7 +614,11 @@ TEST_F(DiscoveryWizardTest, SyncProbeShowsElapsedThenResult) {
   EXPECT_TRUE(find("S9-01-cancel")->isVisibleTo(wiz_.get()));
   EXPECT_FALSE(find("S9-next")->isEnabled());  // 조사가 끝난 카메라가 없다
   // 경과 시간이 1초마다 늘어난다(표를 다시 만들지 않고 상태 칸만)
-  ASSERT_TRUE(waitFor([&] { return wiz_->probeRows()->item(0, kStepCount + 1)->text() == QStringLiteral("조사 중 · 1초"); }));
+  // (타이머가 조금 이르거나 늦으면 0초 → 2초로 건너뛸 수 있어 정확히 1초가 아니라 「늘었다」 를 본다)
+  ASSERT_TRUE(waitFor([&] {
+    const QString s = wiz_->probeRows()->item(0, kStepCount + 1)->text();
+    return s.startsWith(QStringLiteral("조사 중 · ")) && s != QStringLiteral("조사 중 · 0초");
+  }));
   ASSERT_TRUE(waitFor([&] { return !probing(); }, 10000));
   EXPECT_EQ(wiz_->probeRows()->item(0, kStepCount + 1)->text(), QStringLiteral("완료 · 0.7초"));
   EXPECT_FALSE(find("S9-01-cancel")->isVisibleTo(wiz_.get()));

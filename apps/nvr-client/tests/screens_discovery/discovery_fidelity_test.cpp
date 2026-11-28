@@ -392,7 +392,7 @@ TEST_F(DiscoveryFidelity, S9Views) {
   EXPECT_EQ(wiz_->probeRows()->item(2, 4)->text(), QStringLiteral("·"));
   EXPECT_TRUE(wiz_->probeRows()->item(2, 3)->data(kSubRole).toString().isEmpty());
   // 경과 시간이 늘어도 고른 카메라(Hanwha)의 기능 요약은 그대로 보인다(초마다 상태 칸만 고친다)
-  ASSERT_TRUE(waitFor([&] { return status(2) == QStringLiteral("조사 중 · 1초"); }));
+  ASSERT_TRUE(waitFor([&] { return status(2).startsWith(QStringLiteral("조사 중 · ")) && status(2) != QStringLiteral("조사 중 · 0초"); }));
   const auto values = find("S9-05-list")->findChildren<QLabel*>(QStringLiteral("S9-05-value"));
   ASSERT_EQ(values.size(), 9);
   for (auto* l : values) EXPECT_TRUE(l->isVisibleTo(wiz_)) << l->text().toStdString();

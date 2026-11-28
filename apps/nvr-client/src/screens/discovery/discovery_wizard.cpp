@@ -1454,6 +1454,7 @@ QWidget* DiscoveryWizard::buildProbePage() {
   connect(cancel_probe_, &QPushButton::clicked, this, &DiscoveryWizard::cancelProbes);
   head->addWidget(cancel_probe_);
   probe_tick_.setInterval(1000);
+  probe_tick_.setTimerType(Qt::PreciseTimer);  // 초 글자가 건너뛰지 않게
   connect(&probe_tick_, &QTimer::timeout, this, &DiscoveryWizard::tickProbe);
   col->addLayout(head);
 
