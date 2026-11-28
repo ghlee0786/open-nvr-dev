@@ -655,8 +655,8 @@ TEST_F(ClusterTest, NewerSchemaEntryStopsStandbyAsSchemaBehind) {
   a_.down();
   ASSERT_TRUE(waitFor([&] { return b_.active(); }));
   EXPECT_TRUE(b_.cluster->status()["sync_reason"].is_null()) << b_.cluster->status().dump();
+  ASSERT_TRUE(waitFor([&] { return b_.lastEvent("failover").has_value(); }));  // 상태를 바꾼 뒤 낸다(위 묶음 ⑥ 불안정과 같은 꼴)
   const auto fo = b_.lastEvent("failover");  // Active 가 A → B 로 바뀌었다
-  ASSERT_TRUE(fo);
   EXPECT_EQ((*fo)["active_node"], "node-b");
 }
 
@@ -1039,8 +1039,8 @@ TEST_F(ClusterTest, PromotesWhenActiveStopsAndWitnessVisible) {
   const auto down = b_.lastEvent("peer_down");
   ASSERT_TRUE(down);
   EXPECT_EQ((*down)["peer"], "node-a");
+  ASSERT_TRUE(waitFor([&] { return b_.lastEvent("failover").has_value(); }));  // 상태를 바꾼 뒤 낸다(묶음 ⑥ 불안정과 같은 꼴)
   const auto fo = b_.lastEvent("failover");
-  ASSERT_TRUE(fo);
   EXPECT_EQ((*fo)["state"], "active");
   EXPECT_EQ((*fo)["active_node"], "node-b");
   EXPECT_EQ((*fo)["epoch"], 2);
@@ -2041,8 +2041,9 @@ TEST_F(ClusterTest, ActiveSteppingDownToHigherEpochEmitsFailover) {
   to_a_->cut = false;
   to_b_->cut = false;
   ASSERT_TRUE(waitFor([&] { return a_.state() == State::Standby && a_.cluster->epoch() == 2; })) << a_.cluster->status().dump();
+  // setState 는 상태를 바꾼 뒤(로그 · on_state_change · 로컬 last_state 쓰기를 지나) 이벤트를 낸다 — 이벤트도 기다린다(묶음 ⑥ 불안정)
+  ASSERT_TRUE(waitFor([&] { return a_.lastEvent("failover").has_value(); }));
   const auto fo = a_.lastEvent("failover");
-  ASSERT_TRUE(fo);
   EXPECT_EQ((*fo)["state"], "standby");
   EXPECT_EQ((*fo)["active_node"], "node-b");
 }
