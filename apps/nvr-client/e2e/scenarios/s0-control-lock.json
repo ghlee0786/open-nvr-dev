@@ -21,7 +21,7 @@
     { "cmd": "wait", "objectName": "S1-18-password", "timeout_ms": 10000 },
     { "cmd": "state", "objectName": "S1-18-unlock", "expect": { "visible": true, "text": "해제" } },
     { "cmd": "grab", "window": true, "path": "control-lock-open.png" },
-    { "note": "closeUnlock", "cmd": "click", "objectName": "S1-18-close" },
+    { "note": "closeUnlock — [취소] 는 S1-18-close-unlock(79211dbc 뒤 S1-18-close 는 숨음)", "cmd": "click", "objectName": "S1-18-close-unlock" },
     { "cmd": "wait", "objectName": "S1-18-password", "property": "visible", "value": false, "timeout_ms": 10000 },
     { "cmd": "state", "objectName": "S1-18-open", "expect": { "visible": true } },
     { "note": "switchStart · switchCancel — 세션은 그대로", "cmd": "click", "objectName": "S1-18-open" },
