@@ -51,8 +51,6 @@ CREATE INDEX IF NOT EXISTS seg_cam_time ON segments(camera_id, stream, start_us)
 CREATE INDEX IF NOT EXISTS seg_file     ON segments(file_id);
 CREATE TABLE IF NOT EXISTS spans     (camera_id TEXT, stream INTEGER, start_us INTEGER, end_us INTEGER, kind INTEGER,
                         PRIMARY KEY(camera_id, stream, start_us));
-CREATE TABLE IF NOT EXISTS keys      (id INTEGER PRIMARY KEY, camera_id TEXT, day TEXT, suite INTEGER, wrapped BLOB, kek_id TEXT, created_us INTEGER, UNIQUE(camera_id, day));
-CREATE TABLE IF NOT EXISTS bookmarks (id TEXT PRIMARY KEY, camera_id TEXT, start_us INTEGER, end_us INTEGER, title TEXT, note TEXT, created_by TEXT, locked INTEGER);
 INSERT OR IGNORE INTO meta(k,v) VALUES('schema_version','2');
 )SQL";
 
@@ -277,10 +275,6 @@ std::vector<std::pair<int64_t, uint64_t>> decodeKeyframes(const std::vector<uint
 }
 
 constexpr const char* kKeyCols = "id,camera_id,day,suite,wrapped,kek_id,created_us";
-KeyRow readKey(Stmt& s) {
-  return KeyRow{s.i64(0), s.text(1), s.text(2), s.i32(3), s.blob(4), s.text(5), s.i64(6)};
-}
-
 constexpr const char* kFileCols =
     "id,camera_id,stream,volume_id,path,key_id,day,start_us,end_us,size,last_seq,state,locked";
 FileRow readFile(Stmt& s) {
@@ -652,40 +646,6 @@ bool RecIndex::setVolumeLimits(int64_t id, int max_use_pct, int reserve_gb) {
 bool RecIndex::isOnline(const std::string& s) { return s == "active" || s == "draining" || s == "drained"; }
 
 // ---------------------------------------------------------------- keys(옛 표)
-
-std::optional<KeyRow> RecIndex::keyFor(const std::string& camera_id, const std::string& day) {
-  auto r = reader();
-  Stmt q(r.db(), std::string("SELECT ") + kKeyCols + " FROM keys WHERE camera_id=? AND day=?");
-  q.bind(1, camera_id).bind(2, day);
-  if (!q.step()) return std::nullopt;
-  return readKey(q);
-}
-
-std::optional<KeyRow> RecIndex::keyById(int64_t id) {
-  auto r = reader();
-  Stmt q(r.db(), std::string("SELECT ") + kKeyCols + " FROM keys WHERE id=?");
-  q.bind(1, id);
-  if (!q.step()) return std::nullopt;
-  return readKey(q);
-}
-
-int64_t RecIndex::insertKey(const KeyRow& row) {
-  WriteLock lk(*this);
-  Stmt(w_, "INSERT INTO keys(camera_id,day,suite,wrapped,kek_id,created_us) VALUES(?,?,?,?,?,?)")
-      .bind(1, row.camera_id)
-      .bind(2, row.day)
-      .bind(3, row.suite)
-      .bindBlob(4, row.wrapped)
-      .bind(5, row.kek_id)
-      .bind(6, row.created_us)
-      .run();
-  return sqlite3_last_insert_rowid(w_);
-}
-
-void RecIndex::deleteKey(int64_t id) {
-  WriteLock lk(*this);
-  Stmt(w_, "DELETE FROM keys WHERE id=?").bind(1, id).run();
-}
 
 // ---------------------------------------------------------------- rec_files
 
