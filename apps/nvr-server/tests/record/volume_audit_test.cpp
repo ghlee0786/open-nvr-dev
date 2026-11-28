@@ -1,5 +1,6 @@
 // 녹화 볼륨 감사(V4 storage.volume_attach · storage.volume_detach)와 녹화기 자체시험(V8 record 항목).
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <optional>
 
 #include "auth/audit_log.h"
@@ -147,6 +148,52 @@ TEST(StorageManager, RetentionDeleteAndShredAreInTheAuditChain) {
   EXPECT_EQ(shred[0]["detail"]["key_id"], files[0].key_id);
   EXPECT_EQ(shred[0]["detail"]["reason"], "retention");
   EXPECT_TRUE(audit->verifyChain());
+}
+
+// U-054 K9 ③(총괄 08:1x): rec.delete 행마다 detail.files 1 을 싣고, 보존 한 바퀴에서 증거 잠금으로 건너뛴 파일이 있으면 카메라마다
+// 한 번 요약 행(result ok · files 0 · excluded_locked n). 클라이언트 audit_logic.cpp 의 합(files 는 없으면 1 · excluded_locked)이
+// 지운 파일 1 · 잠금 건너뜀 1 로 맞아야 한다.
+TEST(StorageManager, RetentionDeleteRowsCountFilesAndLockedSkips) {
+  rectest::Env env;
+  auto audit = openAudit(env.tmp.path());
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub", [](auto& c) { c.recording.retention_days = 30; });
+  const int64_t day = 86'400LL * 1'000'000;
+  const int64_t now = nvr::dayStartUs("20261023") + day / 2;
+  for (const char* d : {"20260910", "20260912"}) {
+    const int64_t old = nvr::dayStartUs(d) + 3600LL * 1'000'000;
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+    rec.start();
+    rec.onStreamInfo(cam, 0, rectest::h264Params());
+    for (int i = 0; i < 90; ++i) rec.onFrame(cam, 0, rectest::h264Frame(old + i * 1'000'000 / 30, i % 30 == 0));
+    rec.onChannelDown(cam, 0);
+    rec.stop();
+  }
+  auto files = env.index->files();
+  ASSERT_EQ(files.size(), 2u);
+  std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.start_us < b.start_us; });
+  env.sql("UPDATE rec_files SET locked=1 WHERE id=" + std::to_string(files[1].id));  // 증거 잠금
+  env.sql("UPDATE volumes SET max_use_pct=100, reserve_gb=0");
+  nvr::server::record::StorageManager sm(*env.index, *env.keys, *env.nvrdb, audit.get(), env.node.str());
+  sm.enforce(now);
+  ASSERT_FALSE(env.index->fileById(files[0].id));
+  ASSERT_TRUE(env.index->fileById(files[1].id));
+
+  const auto del = rows(*audit, "rec.delete");
+  ASSERT_EQ(del.size(), 2u) << del.dump();
+  int64_t sum_files = 0, sum_excluded = 0;
+  for (const auto& r : del) {
+    EXPECT_EQ(r["result"], "ok") << r.dump();
+    EXPECT_EQ(r["detail"]["camera"], cam) << r.dump();
+    ASSERT_TRUE(r["detail"].contains("files")) << r.dump();
+    sum_files += r["detail"]["files"].get<int64_t>();
+    sum_excluded += r["detail"].value("excluded_locked", int64_t{0});
+  }
+  EXPECT_EQ(sum_files, 1);
+  EXPECT_EQ(sum_excluded, 1);
+  EXPECT_TRUE(audit->verifyChain());
+  // 다음 바퀴에도 잠긴 파일이 그대로면 요약을 다시 낸다(바퀴마다 한 번 — 같은 바퀴에서 겹치지 않는다)
+  sm.enforce(now + 60'000'000);
+  EXPECT_EQ(rows(*audit, "rec.delete").size(), 3u);
 }
 
 // 주 루프의 저장 감시는 공간을 직접 재지 않고 캐시(작업 스레드가 잼)를 읽는다. 캐시가 모르면(오래됨 · 아직 안 잼) 그 볼륨은 앞 상태

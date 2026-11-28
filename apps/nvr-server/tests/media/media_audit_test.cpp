@@ -37,6 +37,38 @@ class MediaAuditTest : public MediaServerTest {
 
 }  // namespace
 
+// U-054 K9 ①(PRD 1455 열람 대장): 재생을 열면 카메라마다 playback.view(category view · 행위자) — detail {camera, from_us, speed,
+// via}. via 는 OPEN_PLAYBACK 의 via(normal · instant_replay · alarm), 없으면 normal, 그 밖이면 400.
+TEST_F(MediaAuditTest, OpenPlaybackWritesPlaybackViewPerCamera) {
+  const int64_t t0 = nvr::dayStartUs("20261020") + 9 * kHour;
+  synth_->write(kCamA, t0, 12);
+  Client c(server_->port());
+  ASSERT_TRUE(c.hello(admin_));
+  c.send(proto::MsgType::OpenPlayback, {{"stream_id", 3}, {"cameras", {kCamA}}, {"start_us", t0 + 2 * kSec}, {"speed", 4.0}});
+  const auto v = rows("playback.view", 1);
+  ASSERT_EQ(v.size(), 1u);
+  EXPECT_EQ(v[0]["category"], "view");
+  EXPECT_EQ(v[0]["username"], "admin");
+  EXPECT_EQ(v[0]["target"], kCamA);
+  EXPECT_EQ(v[0]["detail"]["camera"], kCamA);
+  EXPECT_EQ(v[0]["detail"]["from_us"], t0 + 2 * kSec);
+  EXPECT_EQ(v[0]["detail"]["speed"], 4.0);
+  EXPECT_EQ(v[0]["detail"]["via"], "normal");
+
+  c.send(proto::MsgType::OpenPlayback,
+         {{"stream_id", 5}, {"cameras", {kCamA}}, {"start_us", t0 + 4 * kSec}, {"speed", 1.0}, {"via", "instant_replay"}});
+  const auto v2 = rows("playback.view", 2);
+  ASSERT_EQ(v2.size(), 2u);
+  EXPECT_EQ(v2[1]["detail"]["via"], "instant_replay");
+
+  c.send(proto::MsgType::OpenPlayback,
+         {{"stream_id", 7}, {"cameras", {kCamA}}, {"start_us", t0 + 4 * kSec}, {"speed", 1.0}, {"via", "secret"}});
+  auto err = c.next([](const proto::Message& m) { return m.header.type == proto::MsgType::Error && m.json()["stream_id"] == 7; });
+  ASSERT_TRUE(err);
+  EXPECT_EQ(err->json()["code"], "bad_request");
+  EXPECT_EQ(rows("playback.view", 2).size(), 2u);
+}
+
 TEST_F(MediaAuditTest, ConnectAndDisconnectAreAuditedWithSessionIpAndReason) {
   std::string session;
   {
