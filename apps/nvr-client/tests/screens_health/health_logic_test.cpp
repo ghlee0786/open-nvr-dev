@@ -390,3 +390,30 @@ TEST(HealthLogic, CryptoStopClusterAndLimits) {
   EXPECT_EQ(bitrateLimitText(850, {}), QStringLiteral("상한 0.85"));
   EXPECT_TRUE(bitrateLimitText(0, QStringLiteral("CBR")).isEmpty());
 }
+
+// U-046 ui S18(가): 서버 /cluster/status 의 실제 복제 필드 — replication.lag_seq(oplog 건수 차이) · error. 화면이 서버가 주지 않는
+// lag_ms 만 찾아 복제 지연이 한 번도 보이지 않던 것. lag_ms 가 오면 그것을 먼저 쓴다.
+TEST(HealthLogic, ClusterBriefReadsServerReplicationFields) {
+  constexpr qint64 kS = 1'000'000;
+  const qint64 t = 5'000 * kS;
+  json st = {{"node", "NODE-A"}, {"role", "active"},
+             {"replication", {{"lag_seq", 0}, {"last_ok_us", t}, {"error", nullptr}}},
+             {"peers", json::array({{{"node", "NODE-B"}, {"role", "standby"}, {"last_ok_us", t}}})}};
+  ClusterBrief b = clusterBrief(st, t);
+  EXPECT_TRUE(b.detail.startsWith(QStringLiteral("복제 지연 0건"))) << b.detail.toStdString();
+  EXPECT_FALSE(b.warn);
+  st["replication"]["lag_seq"] = 42;
+  EXPECT_TRUE(clusterBrief(st, t).detail.startsWith(QStringLiteral("복제 지연 42건")));
+  EXPECT_FALSE(clusterBrief(st, t).warn);
+  st["replication"]["lag_seq"] = 5000;  // 많이 밀림 — 경고
+  EXPECT_TRUE(clusterBrief(st, t).warn);
+  st["replication"]["lag_seq"] = 0;
+  st["replication"]["error"] = "snapshot_failed";
+  b = clusterBrief(st, t);
+  EXPECT_TRUE(b.detail.contains(QStringLiteral("복제 오류 snapshot_failed"))) << b.detail.toStdString();
+  EXPECT_TRUE(b.warn);
+  // lag_ms 가 오면 그쪽(초)
+  st["replication"] = {{"lag_ms", 200}, {"lag_seq", 3}};
+  EXPECT_TRUE(clusterBrief(st, t).detail.startsWith(QStringLiteral("복제 지연 0.2초")));
+}
+
