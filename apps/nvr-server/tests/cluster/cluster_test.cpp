@@ -2173,6 +2173,32 @@ TEST_F(ClusterTest, AutoFailbackReturnsToHigherPriorityNode) {
   EXPECT_TRUE(holdsFor([&] { return a_.active(); }, std::chrono::milliseconds(kHeartbeatMs * 10)));
 }
 
+// 리뷰 f44e MAJOR: 돌아온 노드가 Standby 여도 아직 따라잡지 못했으면(여기서는 갈래점을 잃어 스냅숏을 미룬 채) 넘기지 않는다 —
+// 넘기려 들면 쓰기를 멈춘 채 따라잡기를 기다리다 catch_up_timeout 실패 감사를 바퀴마다 되풀이한다.
+TEST_F(ClusterTest, AutoFailbackWaitsUntilStandbyCaughtUp) {
+  tweak_ = [](cluster::ClusterConfig& c) {
+    c.auto_failback = true;
+    c.switchover_catchup_ms = 600;  // 넘기려 들었으면 시험 창 안에 실패 감사가 남게 짧게
+  };
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  ASSERT_TRUE(waitSynced());
+  to_a_->cut = true;
+  to_b_->cut = true;
+  wa_->cut = true;
+  a_.db->upsert("cameras", camera("cam-lost", "격리 중 쓴 것"));
+  ASSERT_TRUE(waitFor([&] { return b_.active(); }));
+  for (int i = 0; i < 4; ++i) b_.db->upsert("cameras", camera("cam-b" + std::to_string(i), "B 가 쓴 것"));  // B 가 앞선다
+  b_.db->exec("DELETE FROM epoch_history WHERE epoch >= 2");  // 갈래점을 잃었다 — A 는 Standby 로 따르되 따라잡지 못한다
+  to_a_->cut = false;
+  to_b_->cut = false;
+  wa_->cut = false;
+  ASSERT_TRUE(waitFor([&] { return a_.cluster->status()["resync_blocked"].is_object(); })) << a_.cluster->status().dump();
+  ASSERT_EQ(a_.state(), State::Standby);
+  EXPECT_TRUE(holdsFor([&] { return b_.active() && !b_.audited("cluster.switchover"); },
+                       std::chrono::milliseconds(kHeartbeatMs * 15)))
+      << "따라잡지 못한 Standby 로 넘기려 들었다";
+}
+
 // 기본(auto_failback 끔)은 되돌리지 않는다 — priority 가 높은 A 가 돌아와도 B 가 Active 그대로(R7.2 「되돌림은 수동이 기본」).
 TEST_F(ClusterTest, NoAutoFailbackByDefault) {
   ASSERT_NO_FATAL_FAILURE(makeNodes());
