@@ -1,7 +1,6 @@
 #pragma once
 // 녹음 · 청취 정책(PRD R8.10 · R15 "녹음 · 청취 기본 잠금")과 카메라 보안 필드(R5.3)의 검사 · 감사.
 // 라우트(api/routes_cameras.cpp)는 여기 함수를 부르기만 한다.
-#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -30,10 +29,6 @@ bool sameCameraHost(const std::string& url, const std::string& host);
 std::string replaceCameraHost(const std::string& url, const std::string& from, const std::string& to);
 // 자격 증명을 실어도 되는 주소인가 — 호스트가 카메라 host 이거나, 관리자가 허용한 credential_hosts 에 있다(사용자 결정 U-006).
 bool credentialHostAllowed(const std::string& url, const std::string& host, const std::vector<std::string>& allowed);
-// 카메라 계정 잠금 방지(R3.4-5) — 인증 실패가 kAuthFailLimit 번 이어지면 kAuthLockMs 쉰다. RTSP 재연결 · PullPoint 구독이
-// 같은 값을 쓴다.
-inline constexpr int kAuthFailLimit = 3;
-inline constexpr int64_t kAuthLockMs = 5 * 60 * 1000;
 // 위 주소 중 비지 않은 것이 하나라도 host · credential_hosts 밖이면 bad_request("host_mismatch: …").
 std::optional<CameraFieldError> checkCameraUriHosts(const dto::Camera& c);
 // credential_hosts 를 검사하고 정규형(소문자 · IPv6 괄호 없음 · 겹침 없음, host 와 같은 것은 뺀다)으로 바꾼다. 호스트 이름 ·
