@@ -80,7 +80,12 @@ void timeline(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, con
       }
       for (const auto& [ts, type, id, sev] : index.events().marks(cam, lo, *to)) events.push_back({ts, type, id, sev});
     }
-    out.push_back({{"id", cam}, {"spans", spans}, {"events", events}});
+    // 가장 이른 녹화 시작(재생 제한 하한 뒤) — 클라이언트는 그 앞을 장애 공백이 아니라 「녹화 전」 으로 그린다(ui 시연 결함 3)
+    const int64_t floor = perms.playbackFloorUs(p, cam, now);
+    json since;
+    if (auto at = index.segmentAtOrBefore(cam, 0, floor); at && at->end_us >= floor) since = floor;
+    else if (auto next = index.nextSegment(cam, 0, floor)) since = next->start_us;
+    out.push_back({{"id", cam}, {"spans", spans}, {"events", events}, {"recording_since_us", since}});
   }
   if (out.empty()) return api::sendError(res, 403, "forbidden", "재생 권한이 있는 카메라가 없다");
   api::sendJson(res, 200, {{"cameras", out}});
