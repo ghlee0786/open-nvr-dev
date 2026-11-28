@@ -74,7 +74,6 @@
 | S14 보기 전용 | 캔버스는 버튼을 숨기고 칩만, 클라이언트는 버튼 비활성 + 툴팁 + 칩 | 공통 규칙 "권한" — 숨기지 않는다 |
 | S14 예시 상태 seg(v.pick) | 만들지 않음 | 캔버스 시연 장치(정상 · 독립 운영 · 보기 전용을 손으로 바꿈). 클라이언트는 서버 상태(switching · independent)와 권한으로 같은 모양을 보인다 — 실제 화면에 가짜 상태 스위치를 두지 않는다 |
 | S14-08 연결 | 그림은 "NODE-A · 평문(개발)"(캔버스 "NODE-A · TLS") | 대조 그림의 가짜 서버(FakeHttpServer)는 평문 http 다. https 면 "TLS"(시험 SessionLinkTextShowsTls). TLS 가짜 서버로 그리려면 이 시험 대상에 nvrtls_testing(시험 PKI)을 링크해야 한다 — 공용 CMake 요청 |
-| S14-08 | "✓ 유효 · 11시간 남음" → "✓ 유효 · 메모리에만" | 로그인 응답에 재개 자격 만료가 없다(dto.LoginResponse) |
 | S14 | 노드 부하 · 이중 녹화 수 · 하트비트 실패 · witness_name · archive · clients · placement.session_limited · gop_long · history.overlap_ms · lease_ms · maintenance | 있을 때만 읽는다 — 서버 계약 추가 필요 |
 | 공통 | AppBar 제목 · 배지 값 · 설정 목록(카메라 설정 · 역할 · 권한 · 단축키 없음) · 왼쪽/오른쪽 도크 자리 · 상태 표시줄 | 공용 부품 — AppBar · MainWindow(이 카드에서 고치지 않음) |
 

@@ -1146,7 +1146,8 @@ void ClusterPage::refreshResume() {
     text = QStringLiteral("✕ 만료 · 전환 때 재인증"), tone = QStringLiteral("bad");
   } else {
     text = left_min >= 60 ? QStringLiteral("✓ 유효 · 남은 %1시간 %2분").arg(left_min / 60).arg(left_min % 60)
-                          : QStringLiteral("✓ 유효 · 남은 %1분").arg(left_min);
+                          : left_min > 0 ? QStringLiteral("✓ 유효 · 남은 %1분").arg(left_min)
+                                         : QStringLiteral("✓ 유효 · 남은 1분 미만");
     tone = QStringLiteral("ok");
   }
   conn_resume_->setText(text);
