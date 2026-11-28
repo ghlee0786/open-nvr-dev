@@ -2,7 +2,7 @@
 """ONVIF 더미 카메라 시뮬레이터 — 실제 카메라 없이 NVR 의 Discovery · 기능 조사 · RTSP 수집 · 이벤트 · PTZ · 장애 대응을 시험한다.
 
   python onvif_sim.py setup  [--config cameras.json]              반복 영상 · 스냅샷 생성(있으면 건너뜀)
-  python onvif_sim.py up     [--config cameras.json] [--cameras N] [--port-base N] [--multicast]
+  python onvif_sim.py up     [--config cameras.json] [--cameras N] [--port-base N] [--multicast] [--advertise-host H]
                                                                   mediamtx · ffmpeg 송출 · ONVIF 서버 실행(Ctrl+C 로 정리)
   python onvif_sim.py status [--config cameras.json] [--port-base N]  실행 중인 시뮬레이터 상태
   python onvif_sim.py down   [--config cameras.json] [--port-base N]  실행 중인 시뮬레이터 종료
@@ -603,11 +603,15 @@ def main(argv=None):
                     help="기준 포트(config 의 포트 오프셋에 더한다). 없으면 NVR_PORT_BASE, 그것도 없으면 up 이 빈 슬롯을 잡는다")
     ap.add_argument("--multicast", action="store_true",
                     help="up: WS-Discovery 멀티캐스트 239.255.255.250:3702 에도 가입(기본은 유니캐스트 포트만)")
+    ap.add_argument("--advertise-host",
+                    help="up: 구성의 advertise_host 대신 이 주소를 광고(XAddrs · 미디어 URI) — 루프백 서버의 데모는 127.0.0.1")
     args = ap.parse_args(argv)
     try:
         cfg = simmedia.load_config(args.config)
         if args.command != "setup":
             simmedia.apply_port_base(cfg, port_base(args))
+        if args.advertise_host:
+            cfg["advertise_host"] = args.advertise_host
         return {"setup": cmd_setup, "up": cmd_up, "status": cmd_status, "down": cmd_down}[args.command](cfg, args) or 0
     except simmedia.SimError as e:
         print(f"오류: {e}", file=sys.stderr)

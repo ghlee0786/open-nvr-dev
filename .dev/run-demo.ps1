@@ -216,7 +216,9 @@ if ($simUp) {
 } else {
   Say "2/6 onvif-sim 으로 더미 카메라 $($simCfg.cameras.Count)대를 띄운다(ONVIF $($simCfg.cameras[0].port)~, RTSP $(Get-NvrPort -Base $base -Name sim_rtsp), WS-Discovery UDP $(Get-NvrPort -Base $base -Name sim_discovery))"
   # 멀티캐스트(3702)는 PC 전체가 나눠 쓰므로 켜지 않는다 — 서버가 이 슬롯의 검색 포트로만 유니캐스트로 찾는다.
-  $p = Start-Process python -ArgumentList @("`"$simScript`"", "up", "--config", "`"$simConfig`"", "--port-base", "$base") -WindowStyle Hidden -PassThru `
+  # 서버는 루프백(bind 127.0.0.1)에 뜬다 — 카메라도 127.0.0.1 을 광고해야 자동 검색 행(XAddrs)이 루프백 대역 안에 든다
+  # (기본 auto = 이 PC 의 LAN 주소면 검색 행이 대역 밖으로 빠진다, 총괄 U-060).
+  $p = Start-Process python -ArgumentList @("`"$simScript`"", "up", "--config", "`"$simConfig`"", "--port-base", "$base", "--advertise-host", "127.0.0.1") -WindowStyle Hidden -PassThru `
     -RedirectStandardOutput (Join-Path $demoDir "logs\onvif-sim.out") -RedirectStandardError (Join-Path $demoDir "logs\onvif-sim.err")
   $run.sim_pid = $p.Id
   Save-Run
