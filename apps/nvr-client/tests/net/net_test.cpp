@@ -334,6 +334,32 @@ TEST(Session, WhoisPicksHighestEpochActiveNotIsolatedOldActive) {
   EXPECT_EQ(c.resumes_a, 1);
 }
 
+// U-046 카드 3(SB5 컷 5 · PRD R12.4 SSE cluster): 수동 전환(switchover) · 격리로 지금 노드가 active 에서 내려가면(SSE cluster 의
+// state 가 active 가 아님) 쓰기에서 503 이 날 때까지 기다리지 않고 새 Active 로 옮긴다(whois → 재개). 내 노드가 active 인
+// 이벤트(peer_down 등)로는 옮기지 않는다.
+TEST(Session, SwitchoverStepDownMovesToNewActive) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  ASSERT_TRUE(waitFor([&] { return c.a.sseClientCount() == 1; }));
+  QSignalSpy restored(&sm, &SessionManager::sessionRestored);
+  whois(c.a, "A", "active", 8);
+  whois(c.b, "B", "standby", 8);
+  c.a.pushSse("cluster", {{"state", "active"}, {"epoch", 8}, {"active_node", "A"}, {"event", "peer_down"}, {"peer", "B"}});
+  QTest::qWait(1500);
+  EXPECT_EQ(sm.state(), State::Online);
+  EXPECT_EQ(restored.count(), 0);
+  EXPECT_EQ(c.resumes_a + c.resumes_b, 0);
+  // 수동 전환 — A 는 Standby(epoch 9 를 본 뒤), B 가 epoch 9 의 Active
+  whois(c.a, "A", "standby", 9);
+  whois(c.b, "B", "active", 9);
+  c.a.pushSse("cluster", {{"state", "standby"}, {"epoch", 9}, {"active_node", "B"}, {"event", "switchover"}});
+  ASSERT_TRUE(waitFor([&] { return restored.count() == 1; }, 15000));
+  EXPECT_EQ(sm.activeNodeId(), "B");
+  EXPECT_EQ(c.resumes_a, 0);
+  EXPECT_EQ(c.resumes_b, 1);
+}
+
 // whois 가 없는 서버(단일 서버 · HA 구성 아님 — 404)는 지금처럼 후보 순서대로 재개한다
 TEST(Session, WithoutWhoisFallsBackToCandidateOrder) {
   Cluster c;
