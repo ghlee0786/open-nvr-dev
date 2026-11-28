@@ -1,5 +1,6 @@
 {
   "name": "s15-rebind",
+  "skip": "범위 밖 — U-044 ③ / backlog(S15 단축키 화면, d523b2d5 로 objectName 9개가 바뀜 — 총괄 결정)",
   "description": "S15-02/03 키 바꾸기 — settings.open shortcuts → 충돌 없음 → 테마 전환에 Ctrl+Alt+F12(바뀜) → 작업 공간: 진단에 Ctrl+K(명령 팔레트와 충돌 표시 · 덮어쓰기 확인) → 캔버스 S15 와 비교 → 전체 기본값으로(2차 확인) → Ctrl+K 가 다시 팔레트를 연다(서버 사용자 화면 구성도 기본값으로 되돌림)",
   "steps": [
     { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
