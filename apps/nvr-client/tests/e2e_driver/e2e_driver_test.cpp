@@ -17,6 +17,7 @@
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QShortcut>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -429,6 +430,32 @@ TEST_F(DriverTest, CommandsWorkWhileAnotherWindowIsActive) {
 
   QApplication::processEvents();
   EXPECT_EQ(QApplication::activeWindow(), &other);  // 드라이버가 창을 활성화하지 않았다
+}
+
+// 헤드리스(U-053): 다른 창이 활성이면 창 단축키가 듣지 않는다 — 실행기가 NVR_E2E_ACTIVATE 를 주면 드라이버가 키 입력 전에
+// 대상 창을 Qt 안에서 활성으로 해 단축키가 듣는다(헤디드에서는 주지 않아 위 시험처럼 활성 창을 바꾸지 않는다).
+TEST_F(DriverTest, KeyActivatesTargetWindowForShortcutsWhenAsked) {
+  QMainWindow main;
+  main.setObjectName(QStringLiteral("S98"));
+  auto* field = new QLineEdit;
+  field->setObjectName(QStringLiteral("S98-01"));
+  main.setCentralWidget(field);
+  int fired = 0;
+  auto* shortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+K")), &main);  // 기본 Qt::WindowShortcut
+  QObject::connect(shortcut, &QShortcut::activated, [&] { ++fired; });
+  main.show();
+  QWidget other;
+  other.resize(120, 80);
+  other.show();
+  other.activateWindow();
+  ASSERT_TRUE(test::waitFor([&] { return QApplication::activeWindow() == &other; }));
+
+  qputenv("NVR_E2E_ACTIVATE", "1");
+  const QJsonObject r = run(R"({"cmd":"key","objectName":"S98-01","seq":"Ctrl+K"})");
+  qunsetenv("NVR_E2E_ACTIVATE");
+  ASSERT_TRUE(r.value(QLatin1StringView("ok")).toBool()) << r.value(QLatin1StringView("error")).toString().toStdString();
+  EXPECT_TRUE(test::waitFor([&] { return fired == 1; }));
+  EXPECT_EQ(QApplication::activeWindow(), &main);
 }
 
 TEST_F(DriverTest, InvokeCallsScreenHostIntent) {

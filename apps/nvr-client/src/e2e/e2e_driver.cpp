@@ -269,9 +269,17 @@ void E2eDriver::doPointer(const Command& c, QString* error, const Reply& reply) 
   const QString text = c.args.value(QLatin1StringView("text")).toString();
   const QKeySequence seq(c.args.value(QLatin1StringView("seq")).toString());
   const bool focus = keyboard && !c.objectName.isEmpty();
-  QTimer::singleShot(0, this, [w, op, text, seq, focus, reply, id = c.id] {
+  // 헤드리스(offscreen) 실행: OS 포커스가 없어 활성 창이 없으면 창 단축키(QShortcut · QAction — Qt 의 활성 창을 본다)가
+  // 듣지 않는다. 실행기가 NVR_E2E_ACTIVATE 를 주면 키 입력 전에 대상 창을 Qt 안에서 활성으로 한다(사용자 화면이
+  // 없으니 가로챌 포커스도 없다). 헤디드에서는 주지 않는다 — 사람이 쓰는 다른 창을 앞으로 끌어오지 않게.
+  const bool activate = keyboard && qEnvironmentVariableIsSet("NVR_E2E_ACTIVATE");
+  QTimer::singleShot(0, this, [w, op, text, seq, focus, activate, reply, id = c.id] {
     if (!w) return reply(errorLine(id, QStringLiteral("입력 전에 위젯이 사라졌다")));
     reply(okLine(id));
+    if (activate && QApplication::activeWindow() != w->window()) {
+      w->window()->activateWindow();
+      QTest::qWaitForWindowActive(w->window(), 1000);
+    }
     if (focus) w->setFocus(Qt::OtherFocusReason);
     const QPoint at = clickPoint(w);
     switch (op) {

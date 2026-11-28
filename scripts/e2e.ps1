@@ -437,11 +437,13 @@ function Invoke-Scenario($file) {
       $env:QT_QPA_PLATFORM = "offscreen"
       # offscreen 은 Windows 글꼴 목록을 쓰지 않아 글자가 네모로 그려진다 — 글꼴 폴더를 알려 준다(캡처 · OCR 가리기가 글자를 읽게)
       $env:QT_QPA_FONTDIR = Join-Path $env:WINDIR "Fonts"
+      # 활성 창이 없어 창 단축키가 듣지 않는다 — 드라이버가 키 입력 전에 대상 창을 Qt 안에서 활성으로(e2e_driver.cpp)
+      $env:NVR_E2E_ACTIVATE = "1"
     }
     try {
       $proc = Start-Process $clientExe -ArgumentList $clientArgs -PassThru `
         -RedirectStandardOutput (Join-Path $out "client.stdout.log") -RedirectStandardError (Join-Path $out "client.stderr.log")
-    } finally { Remove-Item Env:QT_QPA_PLATFORM, Env:QT_QPA_FONTDIR -ErrorAction SilentlyContinue }
+    } finally { Remove-Item Env:QT_QPA_PLATFORM, Env:QT_QPA_FONTDIR, Env:NVR_E2E_ACTIVATE -ErrorAction SilentlyContinue }
     $conn = Connect-Driver $DriverPort 30 $proc
     foreach ($step in @($sc.steps)) {
       $stepNo++
