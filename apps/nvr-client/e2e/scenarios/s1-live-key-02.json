@@ -1,0 +1,23 @@
+{
+  "name": "s1-live-key-02",
+  "description": "E2E-KEY-02(일부 · Ctrl+R 만): 라이브 포커스에서 Ctrl+R(tab.rotation.toggle) → [순환] 단추(S1-05)가 「순환 중」 · 상태 표시줄 「탭 순환 켬」 → 다시 Ctrl+R → 「순환」 · 「탭 순환 끔」(서버 레이아웃의 순환 켬/끔을 처음 값으로 되돌린다). 빠진 것: Ctrl+Shift+R(녹화 수동 시작 — 등록된 동작 없음) · I · S · A · Z(live.replay · live.snapshot · live.audio · live.zoom — 동작은 등록됐지만 처리기가 없음) · Ctrl+Shift+I(지연 오버레이 단계 — 동작은 있지만 단계가 위젯 속성으로 드러나지 않음) · 권한 없는 계정의 동작 0회. 시작할 때 순환이 꺼져 있어야 한다(데모 레이아웃 기본)",
+  "needs_focus": true,
+  "steps": [
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "cmd": "wait", "objectName": "livePage", "timeout_ms": 10000 },
+    { "note": "시작 — 순환 꺼짐", "cmd": "wait", "objectName": "S1-05", "property": "checked", "value": false, "timeout_ms": 5000 },
+    { "cmd": "state", "objectName": "S1-05", "expect": { "text": "순환" } },
+    { "note": "Ctrl+R = 탭 순환 켜기", "cmd": "key", "objectName": "livePage", "seq": "Ctrl+R" },
+    { "cmd": "wait", "objectName": "S1-05", "property": "checked", "value": true, "timeout_ms": 5000 },
+    { "cmd": "state", "objectName": "S1-05", "expect": { "text": "순환 중" } },
+    { "cmd": "wait", "objectName": "statusNotice", "property": "text", "value": "탭 순환 켬", "timeout_ms": 3000 },
+    { "note": "Ctrl+R 다시 = 끄기(처음 값으로)", "cmd": "key", "objectName": "livePage", "seq": "Ctrl+R" },
+    { "cmd": "wait", "objectName": "S1-05", "property": "checked", "value": false, "timeout_ms": 5000 },
+    { "cmd": "state", "objectName": "S1-05", "expect": { "text": "순환" } },
+    { "cmd": "wait", "objectName": "statusNotice", "property": "text", "value": "탭 순환 끔", "timeout_ms": 3000 }
+  ]
+}
