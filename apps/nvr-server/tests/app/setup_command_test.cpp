@@ -5,11 +5,16 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <set>
 #include <sstream>
 
 #include <nlohmann/json.hpp>
 
 #include "app/setup_command.h"
+#include "db/database.h"
+#include "db/repos.h"
+#include "nvrstore/recindex.h"
+#include "onvif/camera_scope.h"
 #include "support/test_support.h"
 
 namespace fs = std::filesystem;
@@ -160,4 +165,64 @@ TEST(SetupBootstrap, ServerTakesThePasswordFile) {
   std::ofstream(tmp.path() / "admin-password.txt", std::ios::binary) << kPw;
   EXPECT_EQ(app::takeBootstrapPassword(tmp.path()), kPw);
   EXPECT_FALSE(fs::exists(tmp.path() / "admin-password.txt"));
+}
+
+// --setup 2장: 대역 · 볼륨 할당은 설정 파일의 bootstrap 키 · volumes[].max_use_pct 로 적고(서버가 첫 시동에 적용), 할당 % 는
+// 볼륨 한도 범위(50~99)로 자른다. 대역은 정규형 CIDR 목록.
+TEST_F(Setup, WritesCidrsAndVolumeAllocationForFirstStart) {
+  values_["CameraCidrs"] = "192.168.20.0/24, 10.1.0.0/16";
+  values_["ClientCidrs"] = "192.168.10.0/24";
+  values_["Volume1"] = u8(tmp_.path() / "vol1") + ";90%";
+  json r;
+  ASSERT_EQ(run(&r), 0) << r.dump(2);
+  const json c = config();
+  EXPECT_EQ(c["bootstrap"]["camera_subnets"], json::array({"192.168.20.0/24", "10.1.0.0/16"}));
+  EXPECT_EQ(c["bootstrap"]["client_cidrs"], json::array({"192.168.10.0/24"}));
+  EXPECT_EQ(c["volumes"][0]["max_use_pct"], 90);
+}
+
+// 서버 첫 시동(Active · 사용자 0)의 적용: settings.camera_subnets · netfilter(allow — 클라이언트 대역 + 관리 단말 IP + 루프백,
+// 루프백은 설치판의 상태 확인용) · 볼륨 한도. 사용자가 이미 있으면(첫 시동이 아니면) 아무것도 바꾸지 않는다.
+TEST(SetupFirstStart, AppliesBootstrapSettingsOnlyOnTheFirstStart) {
+  nvr::test::TempDir tmp;
+  auto db = db::Database::open(tmp.path() / "nvr.db");
+  auto index = nvr::store::RecIndex::open(tmp.path() / "recindex.db");
+  const fs::path vol = tmp.path() / "vol1";
+  const int64_t vid = index->ensureVolume(vol, "record");
+  app::Config cfg;
+  cfg.data_dir = tmp.path();
+  cfg.volumes = {vol};
+  cfg.volume_max_use_pct = {90};
+  cfg.bootstrap.mgmt_ips = {"192.168.10.5"};
+  cfg.bootstrap.camera_subnets = {"192.168.20.0/24"};
+  cfg.bootstrap.client_cidrs = {"192.168.10.0/24"};
+  ASSERT_TRUE(app::applyFirstStartSettings(cfg, *db, index.get()));
+
+  EXPECT_EQ(onvif::loadCameraSubnets(*db).subnets, std::vector<std::string>{"192.168.20.0/24"});
+  const auto nf = db::SettingsRepo(*db).get("netfilter");
+  ASSERT_TRUE(nf);
+  EXPECT_EQ((*nf)["mode"], "allow");
+  std::set<std::string> cidrs;
+  for (const auto& e : (*nf)["entries"]) cidrs.insert(e["cidr"].get<std::string>());
+  for (const char* want : {"192.168.10.0/24", "192.168.10.5/32", "127.0.0.1/32", "::1/128"})
+    EXPECT_TRUE(cidrs.count(want)) << want << " 가 접속 허용 목록에 없다: " << nf->dump();
+  for (const auto& v : index->volumes())
+    if (v.id == vid) EXPECT_EQ(v.max_use_pct, 90);
+
+  // 클라이언트 대역이 없으면 접속 허용 목록은 그대로(끔)
+  nvr::test::TempDir tmp2;
+  auto db2 = db::Database::open(tmp2.path() / "nvr.db");
+  app::Config bare;
+  bare.data_dir = tmp2.path();
+  ASSERT_TRUE(app::applyFirstStartSettings(bare, *db2, nullptr));
+  EXPECT_FALSE(db::SettingsRepo(*db2).get("netfilter"));
+
+  // 사용자가 있으면 바꾸지 않는다
+  nvr::dto::User u;
+  u.id = "u1";
+  u.username = "someone";
+  db::UserRepo(*db2).put(u, std::nullopt);
+  bare.bootstrap.camera_subnets = {"10.9.0.0/16"};
+  EXPECT_FALSE(app::applyFirstStartSettings(bare, *db2, nullptr));
+  EXPECT_TRUE(onvif::loadCameraSubnets(*db2).subnets.empty());
 }
