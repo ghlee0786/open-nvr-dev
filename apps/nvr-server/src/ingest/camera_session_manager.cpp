@@ -111,6 +111,7 @@ struct CameraSessionManager::Channel {
   int64_t limit_since_mono = 0;  // 녹화 채널이 세션 한도로 처음 거절된 단조 시각(0 = 아님) — 1초 재시도 창(R7.6)
   bool limit_alarmed = false;    // camera.record_session_limit 를 남겼다
   std::deque<json> attempts;
+  std::string last_failure;  // 마지막으로 닫힌 시도의 failure_class(받기 시작하면 지움) — cameraState
   bool reopen = false;  // 설정이 바뀌어 다시 열어야 한다
   bool identity_checked = false;  // 이번 시도의 장치 대조를 마쳤다(다음 시도는 다시 — 5분 캐시는 대조 쪽이 한다)
   rtsp::RtspClient::Stats last_stats;
@@ -463,6 +464,7 @@ void CameraSessionManager::openLocked(const std::shared_ptr<Channel>& ch) {
       if (e.stage == rtsp::Stage::Streaming && e.ok) {
         a["ok"] = true;
         ch->state = State::Streaming;
+        ch->last_failure.clear();
         ch->backoff_idx = ch->auth_failures = 0;
         ch->auth_busy = false;
         CameraAuthLock::shared().reset(ch->camera_id);
@@ -579,6 +581,7 @@ void CameraSessionManager::onClosed(const std::shared_ptr<Channel>& ch, uint64_t
       withheld_event = !ch->withheld_reported;
       ch->withheld_reported = true;
     }
+    ch->last_failure = failure_class;
     // 인증 실패가 이어지면 카메라 계정이 잠기지 않게 오래 쉰다(R3.4-5) — 횟수는 카메라마다 하나(채널 · PullPoint · GOP 적용 합계).
     if (ch->auth_busy) {
       ch->auth_busy = false;
@@ -905,6 +908,20 @@ json CameraSessionManager::diagnostics(const std::string& camera_id) {
   }
   if (!known && !any) return nullptr;
   return {{"camera_id", camera_id}, {"channels", std::move(chans)}};
+}
+
+std::string CameraSessionManager::cameraState(const std::string& camera_id) const {
+  std::lock_guard lk(mu_);
+  const Channel* failed = nullptr;
+  for (const auto& [key, chp] : channels_) {
+    if (key.first != camera_id || chp->state == State::Idle) continue;
+    if (chp->state == State::Streaming) return "online";
+    if (!failed || key.second == 0) failed = chp.get();  // 녹화 채널(stream 0)의 실패를 앞세운다
+  }
+  if (!failed) return "idle";
+  if (failed->last_failure == "auth") return "auth_failed";
+  if (failed->last_failure == "unsupported" || failed->last_failure == "basic_only") return "unsupported";
+  return "offline";
 }
 
 void CameraSessionManager::audit(auth::AuditEvent e) {

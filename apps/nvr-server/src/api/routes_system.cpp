@@ -62,17 +62,22 @@ void registerSystemRoutes(ApiServer& api, RouteContext& d) {
   api.route("GET", "/api/v1/system/health", "", [&d](const Request&, Response& res, const auth::Principal&) {
     const auto cams = db::CameraRepo(*d.db).list();
     int recording = 0;
-    if (d.sessions)
-      for (const auto& c : cams) {
-        const json diag = d.sessions->diagnostics(c.id);
-        if (diag.is_object() && diag["channels"]["record"].value("state", "") == "streaming") ++recording;
-      }
+    // 카메라 상태 수 — 합이 cameras. 끈 카메라는 disabled, 수집 관리자가 없으면 켜진 카메라는 idle(연결을 열지 않음).
+    json states = {{"online", 0}, {"offline", 0}, {"auth_failed", 0}, {"unsupported", 0}, {"idle", 0}, {"disabled", 0}};
+    for (const auto& c : cams) {
+      const std::string s = !c.enabled ? "disabled" : d.sessions ? d.sessions->cameraState(c.id) : "idle";
+      states[s] = states[s].get<int>() + 1;
+      if (!d.sessions) continue;
+      const json diag = d.sessions->diagnostics(c.id);
+      if (diag.is_object() && diag["channels"]["record"].value("state", "") == "streaming") ++recording;
+    }
     sendJson(res, 200,
              {{"kcrypto_state", kcStateName(kc_get_state())},
               {"crypto", {{"state", kcStateName(kc_get_state())}, {"module_info", kc_module_info()}}},
               {"clock", d.clock ? d.clock->status() : json(nullptr)},
               {"test_mode", d.config != nullptr && d.config->test_mode},
               {"cameras", cams.size()},
+              {"camera_states", states},
               {"recording", recording},
               {"volumes", healthVolumes(d.recindex, d.volume_space)},
               {"role", !d.cluster || d.cluster->isActive() ? "active" : "standby"},

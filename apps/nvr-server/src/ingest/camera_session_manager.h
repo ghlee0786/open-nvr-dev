@@ -91,6 +91,10 @@ class CameraSessionManager : public ILiveChannelControl {
   void stop();
   // {"camera_id","channels":{"record":{…},"live":{…}}}. 카메라가 DB 에도 메모리에도 없으면 null.
   nlohmann::json diagnostics(const std::string& camera_id);
+  // health camera_states 의 카메라 상태(SSE camera_state 이름 — PRD REST 표 /system/health): 채널 하나라도 받는 중이면 online,
+  // 연결을 열지 않았으면(시작 전 · 녹화 끔 · 시청 없음 · 모르는 카메라) idle, 그 밖은 마지막 실패로 — auth 는 auth_failed,
+  // unsupported · basic_only 는 unsupported, 나머지(네트워크 · 시간 초과 · 아직 첫 시도 중 …)는 offline.
+  std::string cameraState(const std::string& camera_id) const;
   // 이 노드가 카메라별로 받고 있는 RTSP 세션 수 {camera_id: n} — 하트비트 camera_sessions(R20.2).
   nlohmann::json sessionCounts() const;
   // 이중화 상태 화면의 노드 수(S14): {cameras: 녹화 채널(stream 0)이 붙은 카메라 수, live_relay: 라이브 채널(stream 1 이상)이
