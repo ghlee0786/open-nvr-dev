@@ -370,6 +370,36 @@ TEST_F(OnvifProbeTest, EncoderGovStopsAfterFirstAuthFailure) {
   EXPECT_TRUE(dev.lastBody("tr2:SetVideoEncoderConfiguration").empty());
 }
 
+// GOP 적용(POST /discovery/encoder)도 등록된 카메라의 인증 잠금을 함께 센다(R3.4-5 · 리뷰 2fe2 MINOR) — 그 장치에 틀린 비밀번호로
+// 되풀이해 적용하면 거절 3번 뒤로는 카메라에 보내지 않고 502 auth.
+TEST_F(OnvifProbeTest, EncoderRouteRepeatedWrongPasswordStopsAtCameraAuthLimit) {
+  constexpr const char* kAdminPw = "Adm1n!pass";
+  auth::AuthService auth(*db_, auth::AuthOptions{1000});
+  auth.bootstrapAdmin(kAdminPw);
+  auto audit = auth::AuditLog::open(dir_.path() / "audit.db", std::vector<uint8_t>(32, 0x42), auditOptions());
+  onvif::OnvifManager mgr(*db_, &secrets_);
+  mgr.setSecurity(false, audit.get());
+  FakeDevice dev("hikvision");
+  addCamera("door", dev.url());
+  api::ApiServer api(auth);
+  onvif::registerRoutes(api, mgr);
+  ASSERT_TRUE(api.start("127.0.0.1", nvr::test::allocatePort()));
+  auto admin = auth.login("admin", kAdminPw, "127.0.0.1", nullptr);
+  ASSERT_TRUE(admin);
+  const json in{{"host", "127.0.0.1"}, {"port", dev.port()}, {"username", kUser}, {"password", "wrong-password"},
+                {"profile", "Profile_1"}, {"gov", 25}};
+  for (int i = 0; i < 4; ++i) {
+    httplib::Client cli("127.0.0.1", api.port());
+    cli.set_read_timeout(60);
+    auto r = cli.Post("/api/v1/discovery/encoder", {{"Authorization", "Bearer " + admin->first}}, in.dump(), "application/json");
+    ASSERT_TRUE(r);
+    EXPECT_EQ(r->status, 502) << i;
+    EXPECT_EQ(json::parse(r->body)["error"]["details"]["reason"], "auth") << r->body;
+  }
+  EXPECT_EQ(dev.credentialRequests(), 3);
+  api.stop();
+}
+
 TEST_F(OnvifProbeTest, RestartDoesNotProbeAgainAndStartupProbesOnlyUnprobed) {
   FakeDevice hik("hikvision"), dahua("dahua"), no_url("axis");
   std::string a, b, c;

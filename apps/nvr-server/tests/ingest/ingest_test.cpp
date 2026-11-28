@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include <asio.hpp>
+#include <httplib.h>
 
 #include <algorithm>
 #include <atomic>
@@ -23,6 +24,7 @@
 #include "ingest/routes.h"
 #include "nvrcore/log.h"
 #include "nvrcore/time.h"
+#include "onvif/pullpoint.h"
 #include "record/recorder.h"
 
 using namespace rectest;
@@ -418,6 +420,61 @@ TEST(Ingest, AuthFailuresBackOffWithEventThenFixedPasswordReconnects) {
       << channel(mgr, cam, "record").dump(1);
   mgr.stop();
   EXPECT_EQ(events(env, cam, "camera.online"), 1u);
+}
+
+// 카메라 계정 잠금 방지는 카메라마다 하나(R3.4-5 · 리뷰 2fe2 MINOR): 비밀번호가 틀린 등록 카메라에 RTSP 수집과 ONVIF PullPoint
+// 구독이 함께 붙어도 두 경로의 거절을 합쳐 3번이면 그 카메라에 자격 증명을 보내지 않는다(경로마다 3번씩이면 첫 1~2분에 5~9번 —
+// 실 카메라는 보통 3~5번에 잠근다).
+TEST(Ingest, AuthRejectionsAcrossRtspAndPullPointShareOneLimit) {
+  nvr::test::TestCameraOptions co;
+  co.user = "viewer";
+  co.password = "right-pass";
+  nvr::test::TestCamera tc(co);
+  Env env;
+  KeyStoreSecrets secrets(*env.ks);
+  const auto cam = env.addCamera(tc.mainUrl(), tc.subUrl(), [](auto& c) { c.username = "viewer"; });
+  {
+    auto c = db::CameraRepo(*env.nvrdb).get(cam);
+    const std::string pw = "wrong-pass";
+    db::CameraRepo(*env.nvrdb).put(*c, secrets.seal("nvr-cred|" + cam, {reinterpret_cast<const uint8_t*>(pw.data()), pw.size()}));
+  }
+  // 같은 카메라의 ONVIF 이벤트 서비스 — 자격 증명(UsernameToken)을 모두 거절한다(400 NotAuthorized, Digest 도전 없음).
+  std::atomic<int> soap_rejected{0};
+  httplib::Server events;
+  events.Post(".*", [&](const httplib::Request& req, httplib::Response& res) {
+    if (req.body.find("wsse:UsernameToken") != std::string::npos) ++soap_rejected;
+    res.status = 400;
+    res.set_content("<?xml version=\"1.0\"?><env:Envelope xmlns:env=\"http://www.w3.org/2003/05/soap-envelope\" "
+                    "xmlns:ter=\"http://www.onvif.org/ver10/error\"><env:Body><env:Fault><env:Code><env:Value>env:Sender"
+                    "</env:Value><env:Subcode><env:Value>ter:NotAuthorized</env:Value></env:Subcode></env:Code><env:Reason>"
+                    "<env:Text xml:lang=\"en\">Sender not Authorized</env:Text></env:Reason></env:Fault></env:Body>"
+                    "</env:Envelope>",
+                    "application/soap+xml");
+  });
+  const uint16_t port = nvr::test::allocatePort();
+  std::thread th([&] { events.listen("127.0.0.1", port); });
+  events.wait_until_ready();
+
+  IngestOptions o{&secrets, 1, {}};
+  o.backoff_scale = 0.01;  // 백오프 10ms… · 인증 잠금 5분 → 3초
+  CameraSessionManager mgr(*env.nvrdb, env.index.get(), o);
+  mgr.setRecordingAllowed(true);
+  mgr.start();
+  nvr::server::onvif::PullPointOptions po;
+  po.backoff = 200ms;
+  auto sub = std::make_unique<nvr::server::onvif::PullPointSubscriber>(
+      nvr::server::onvif::PullPointTarget{cam, "http://127.0.0.1:" + std::to_string(port) + "/onvif/Events", "viewer",
+                                          "wrong-pass", 0, 2},
+      po, nullptr, nullptr);
+  auto rtsp = [&] { return static_cast<int>(channel(mgr, cam, "record")["attempts"].size()); };
+  ASSERT_TRUE(waitUntil([&] { return rtsp() + soap_rejected >= 3; }, 40s));
+  std::this_thread::sleep_for(1500ms);  // 잠금(3초 · 5분) 안 — 경로마다 따로 세면 그동안 더 나간다
+  const int r = rtsp(), s = soap_rejected;
+  EXPECT_EQ(r + s, 3) << "RTSP " << r << " · PullPoint " << s;
+  sub.reset();
+  mgr.stop();
+  events.stop();
+  th.join();
 }
 
 // 카드 I 리뷰 B1 · B2(R15 · 결정 P(1)): 자격 증명은 카메라 host 와 같은 호스트의 주소로만, 장치 지문 불일치(device_mismatch)면
