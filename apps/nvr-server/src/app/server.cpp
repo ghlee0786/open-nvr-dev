@@ -1,4 +1,5 @@
 #include "app/server.h"
+#include "app/upgrade_commands.h"
 
 #include <kcrypto/kcrypto.h>
 
@@ -260,6 +261,8 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   // 1판이 KEK 로 직접 감싸 따로 두던 노드 키를 node_keys 로 옮기고 옛 파일 · 행을 지운다(PRD R1.5).
   migrateAuditKeyFile(*keystore, cfg.data_dir);
   migrateLegacyTicketKey(*db, *keystore, node_id);
+  // 설치판의 --upgrade-precheck 가 판 차이(N-1)를 본다 — 노드 로컬 값(복제 · oplog 없음, PRD R22.12)
+  db->localSet(kProductVersionKey, binaryProductVersion());
   ConfigSecretBox secrets(*keystore);
 
   auto index = nvr::store::RecIndex::open(cfg.data_dir / "recindex.db");

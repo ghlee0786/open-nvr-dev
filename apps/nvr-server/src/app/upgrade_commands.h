@@ -20,18 +20,25 @@ struct PrecheckFacts {
   std::string last_state;    // 도는 노드가 남긴 마지막 상태(nvr.db 로컬 값 cluster.last_state 의 state, 없으면 "")
   int64_t db_schema = 0;     // nvr.db 에 적용된 가장 큰 마이그레이션 번호(0 = 새 설치)
   int64_t binary_schema = 0; // 새 실행 파일이 아는 가장 큰 번호
+  std::string db_version;     // 도는 노드가 시작할 때 남긴 제품 판(로컬 값 product.version, 없으면 "")
+  std::string binary_version; // 새 실행 파일의 제품 판
 };
 struct PrecheckResult {
   bool ok = false;
-  std::string reason;   // ok 면 "" 또는 state_unknown(경고) · 멈추면 active_node · newer_schema
+  std::string reason;   // ok 면 "" 또는 state_unknown(경고) · 멈추면 active_node · newer_schema · version_gap
   std::string message;  // 설치판이 보이는 글
 };
 // 단일 구성 · 증인 · 이중화 Standby 는 진행, 이중화 Active 는 멈춤(먼저 S14 수동 전환 — 롤링 R22.6), 새 판보다 새 스키마는 멈춤.
-// 이중화 member 인데 상태 기록이 없으면(기록을 남기기 전 판) 경고와 함께 진행한다.
+// 이중화 member 인데 상태 기록이 없으면(기록을 남기기 전 판) 경고와 함께 진행한다. 제품 판은 바로 앞 판(N-1, major.minor —
+// 같은 major 의 minor +1 까지, 또는 다음 major 의 x.0)에서만 올린다(R22.6) — 판 기록이 없으면 보지 않는다.
 PrecheckResult upgradePrecheck(const PrecheckFacts& f);
 
 // --upgrade-precheck: 도는 옛 서버의 nvr.db 를 읽기 전용으로 열어(이전 · 시드 · 만들기 없음) 판정한다. 출력 {ok, reason, message,
 // facts}. nvr.db 가 없으면(새 설치) 진행.
 int runUpgradePrecheckCommand(const Config& cfg, std::ostream& out);
+
+// 이 실행 파일의 제품 판(X.Y.Z) — 서버가 시작할 때 로컬 값 product.version 으로 남긴다
+std::string binaryProductVersion();
+inline constexpr char kProductVersionKey[] = "product.version";
 
 }  // namespace nvr::server::app
