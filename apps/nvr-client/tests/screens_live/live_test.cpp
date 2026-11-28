@@ -862,7 +862,7 @@ TEST_F(LiveTest, CameraEventsAckedOnlyWhenAllOfThatCameraAreAcked) {
   QSignalSpy cleared(&panel, &EventPanel::cameraEventsAcked);
   panel.addEvent({QStringLiteral("a1"), QStringLiteral("cam1"), QStringLiteral("motion"), {}, 1, 10, false});
   panel.addEvent({QStringLiteral("a2"), QStringLiteral("cam1"), QStringLiteral("motion"), {}, 1, 20, false});
-  panel.addEvent({QStringLiteral("al"), QStringLiteral("cam2"), QStringLiteral("intrusion"), QStringLiteral("al9"), 3, 30, true});
+  panel.addEvent({QStringLiteral("al"), QStringLiteral("cam2"), QStringLiteral("intrusion"), QStringLiteral("al9"), 3, 30, false});  // 미확인
   panel.markAcked(QStringLiteral("a1"));
   EXPECT_EQ(cleared.size(), 0);  // cam1 에 미확인 a2 가 남았다
   panel.markAcked(QStringLiteral("a2"));
