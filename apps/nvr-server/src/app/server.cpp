@@ -620,6 +620,11 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
 
   record::RecorderOptions rec_opts{cfg.volumes, *nvr::Uuid::parse(node_uuid)};
   rec_opts.audit = &audit;
+  // 녹화 상태(S5 R6) — 카메라 끊김(reason camera)은 SseHub 가 채널 오르내림으로 이미 알리므로 그 밖의 까닭만 SSE 로 낸다
+  rec_opts.on_recording_state = [&sse](const json& j) {
+    if (j.value("reason", "") == "camera") return;
+    sse.publish("recording_state", j, {j["camera"].get<std::string>(), std::nullopt, std::nullopt});
+  };
   record::Recorder recorder(*db, *index, keyring, rec_opts);
   // 이중화 화면의 노드 수 · 부하(S14 — 하트비트 · status). 부하는 수신 · 녹화 쓰기 바이트와 CPU 를 앞 표본과의 차이로.
   NodeLoadMeter node_load([&sessions] { return sessions.rxBytes(); }, [&recorder] { return recorder.writtenBytes(); });

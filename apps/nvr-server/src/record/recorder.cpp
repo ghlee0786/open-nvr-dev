@@ -26,6 +26,10 @@ namespace {
 
 constexpr uint64_t kMaxFileBytes = 256ull << 20;
 constexpr int64_t kMaxFileUs = 3600LL * 1'000'000;
+// IDR 없이 이만큼 넘으면 그 프레임에서 파일을 닫고 다음 IDR 까지 버린다(PRD R2.1 · camera.long_gop size_hard)
+constexpr uint64_t kHardFileBytes = 320ull << 20;
+constexpr int64_t kLongGopUs = 30LL * 1'000'000;  // GOP 가 이보다 길면 camera.long_gop(R2.1 · R4)
+constexpr int64_t kGapUs = 10LL * 1'000'000;      // now − durable_us 가 이보다 크면 녹화 공백(R15)
 // 카메라 하나의 큐가 이만큼 밀리면(8 Mbps 로 1분) 디스크가 따라오지 못하는 것이다 — 메모리를 지키려고 다음 IDR 까지 버린다.
 constexpr size_t kMaxQueueBytes = 64u << 20;
 
@@ -71,6 +75,13 @@ struct Recorder::Camera {
   std::string file_day;
   int64_t seg_start_us = 0, seg_target_us = 4'000'000;
   int64_t last_ts = 0, last_dt = 0;
+  int64_t last_key_us = 0;
+  bool long_gop_warned = false;
+  // 녹화 상태 판정(S5 R6) — 쓰기 스레드 · 수집 콜백이 쓰고 감시가 읽는다
+  std::atomic<int64_t> durable_us{0}, first_seen_us{0};
+  std::atomic<bool> channel_down{false}, write_failed{false};
+  std::string state;  // 마지막으로 알린 상태(state_mu_)
+  int64_t state_since_us = 0;
 };
 
 struct Recorder::Volume {
@@ -129,6 +140,19 @@ void Recorder::start() {
     v->th = std::thread([this, vol = v.get()] { run(*vol); });
   }
   running_ = true;
+  monitor_stop_ = false;
+  monitor_ = std::thread([this] {
+    std::unique_lock ml(monitor_mu_);
+    while (!monitor_cv_.wait_for(ml, std::chrono::seconds(1), [this] { return monitor_stop_; })) {
+      ml.unlock();
+      try {
+        checkRecording();
+      } catch (const std::exception& e) {
+        nvr::log::json({{"level", "error"}, {"msg", "녹화 상태 감시 실패"}, {"error", e.what()}});
+      }
+      ml.lock();
+    }
+  });
 }
 
 bool Recorder::attachVolume(Volume& v, const std::vector<store::FileRow>& files, std::string& reason) {
@@ -299,6 +323,12 @@ void Recorder::stop() {
     if (!running_) return;
     running_ = false;
   }
+  {
+    std::lock_guard ml(monitor_mu_);
+    monitor_stop_ = true;
+  }
+  monitor_cv_.notify_all();
+  if (monitor_.joinable()) monitor_.join();
   for (auto& v : volumes_) {
     if (!v->th.joinable()) continue;
     {
@@ -439,8 +469,11 @@ void Recorder::enqueue(const std::string& camera_id, Item item) {
       c->uuid = nvr::Uuid::parse(camera_id);
       // 카메라는 처음 본 순서로 볼륨에 나눠 붙인다(볼륨마다 쓰기 스레드 1개).
       c->vol = online_[(cams_.size() - 1) % online_.size()];
+      c->first_seen_us = now();
     }
     cam = c.get();
+    if (item.kind == Item::Kind::Down) cam->channel_down = true;
+    if (item.kind == Item::Kind::Frame) cam->channel_down = false;
     cameras = cams_.size();
   }
   Volume& vol = *cam->vol;
@@ -594,8 +627,38 @@ void Recorder::handleFrame(Camera& cam, const nvr::Frame& f) {
     closeSegment(cam, cam.last_ts + cam.last_dt);
     cam.wait_idr = true;
   }
+  // 표시 없이 시각이 1초 넘게 뒤로 갔다 — 한 파일 안의 시각이 줄지 않게 파일을 닫고 다음 IDR 부터 새 파일(S5 R4). B-프레임의
+  // 표시 순서 뒤바뀜(몇 프레임)은 건드리지 않는다.
+  if (cam.writer && cam.last_ts != 0 && cam.last_ts - f.ts_us > 1'000'000) {
+    closeFile(cam);
+    noteDurable(cam);
+    cam.wait_idr = true;
+  }
   if (!f.key && cam.wait_idr) return;  // 첫 IDR 전 프레임은 디코딩할 수 없다
+  // IDR 없이 320 MiB 를 넘는다 — 그 프레임에서 세그먼트 · 파일을 닫고 다음 IDR 까지 버린다
+  if (!f.key && cam.writer && cam.writer->size() + f.data.size() > kHardFileBytes) {
+    closeSegment(cam, f.ts_us);
+    closeFile(cam);
+    noteDurable(cam);
+    cam.wait_idr = true;
+    cam.last_key_us = 0;
+    if (!cam.long_gop_warned) {
+      cam.long_gop_warned = true;
+      emitEvent("camera.long_gop", cam.id, 1, {{"reason", "size_hard"}, {"bytes", kHardFileBytes}});
+    }
+    return;
+  }
   if (f.key) {
+    if (cam.last_key_us != 0 && f.ts_us > cam.last_key_us) {
+      const int64_t gop = f.ts_us - cam.last_key_us;
+      if (gop <= kLongGopUs) {
+        cam.long_gop_warned = false;
+      } else if (!cam.long_gop_warned) {
+        cam.long_gop_warned = true;
+        emitEvent("camera.long_gop", cam.id, 1, {{"reason", "gop"}, {"gop_us", gop}});
+      }
+    }
+    cam.last_key_us = f.ts_us;
     if (in_segment() && (f.ts_us - cam.seg_start_us >= cam.seg_target_us || file_boundary(f.ts_us)))
       closeSegment(cam, f.ts_us);
     if (!in_segment() && file_boundary(f.ts_us)) closeFile(cam);
@@ -608,7 +671,86 @@ void Recorder::handleFrame(Camera& cam, const nvr::Frame& f) {
   if (cam.last_ts != 0 && f.ts_us > cam.last_ts) cam.last_dt = f.ts_us - cam.last_ts;
   cam.last_ts = f.ts_us;
   cam.writer->writeFrame(f);
+  noteDurable(cam);
   written_bytes_ += static_cast<int64_t>(f.data.size());
+}
+
+int64_t Recorder::now() const { return opts_.now_us ? opts_.now_us() : nvr::nowUs(); }
+
+void Recorder::noteDurable(Camera& cam) {
+  if (cam.writer && cam.writer->durableUs() > cam.durable_us) cam.durable_us = cam.writer->durableUs();
+}
+
+void Recorder::emitEvent(const std::string& type, const std::string& camera_id, int severity, nlohmann::json data) {
+  nvr::dto::Event ev;
+  ev.id = nvr::Uuid::generate().str();
+  ev.type = type;
+  ev.camera_id = camera_id;
+  ev.severity = severity;
+  ev.start_us = ev.end_us = now();
+  ev.source = "recorder";
+  ev.data = std::move(data);
+  try {
+    index_.events().insert(ev);
+  } catch (const std::exception& e) {
+    nvr::log::json({{"level", "error"}, {"msg", "녹화 이벤트 저장 실패"}, {"type", type}, {"error", e.what()}});
+  }
+}
+
+std::pair<std::string, std::string> Recorder::evaluate(Camera& cam, int64_t now_us) {
+  const auto c = db::CameraRepo(db_).get(cam.id);
+  if (!c || !c->enabled || c->recording.mode == "off") return {"not_recording", ""};
+  const int64_t seen = cam.durable_us ? cam.durable_us.load() : cam.first_seen_us.load();
+  if (now_us - seen <= kGapUs) return {"recording", ""};
+  if (!cryptoApproved()) return {"gap", "crypto"};
+  if (cam.write_failed || (cam.vol && !cam.vol->marker_ok)) return {"gap", "disk"};
+  if (cam.channel_down) return {"gap", "camera"};
+  return {"gap", "unknown"};
+}
+
+nlohmann::json Recorder::recordingStatus(const std::string& camera_id) {
+  Camera* cam = nullptr;
+  {
+    std::lock_guard lk(mu_);
+    if (auto it = cams_.find(camera_id); it != cams_.end()) cam = it->second.get();
+  }
+  if (!cam) return {{"camera", camera_id}, {"state", "unknown"}};
+  const auto [state, reason] = evaluate(*cam, now());
+  nlohmann::json out = {{"camera", camera_id}, {"state", state}, {"durable_us", cam->durable_us.load()}};
+  if (!reason.empty()) out["reason"] = reason;
+  std::lock_guard sl(state_mu_);
+  out["since_us"] = cam->state == state ? cam->state_since_us : now();
+  return out;
+}
+
+void Recorder::checkRecording() {
+  std::vector<Camera*> cams;
+  {
+    std::lock_guard lk(mu_);
+    for (auto& [id, c] : cams_) cams.push_back(c.get());
+  }
+  const int64_t t = now();
+  for (Camera* cam : cams) {
+    const auto [state, reason] = evaluate(*cam, t);
+    std::string before;
+    {
+      std::lock_guard sl(state_mu_);
+      if (cam->state == state) continue;
+      before = cam->state;
+      cam->state = state;
+      cam->state_since_us = t;
+    }
+    if (before.empty() && state == "recording") continue;  // 처음 본 정상 상태는 알리지 않는다
+    if (state == "gap")
+      emitEvent("recording.gap", cam->id, 3, {{"reason", reason}, {"durable_us", cam->durable_us.load()}});
+    else if (before == "gap" && state == "recording")
+      emitEvent("recording.resumed", cam->id, 1, {{"durable_us", cam->durable_us.load()}});
+    if (opts_.on_recording_state) {
+      nlohmann::json j = {{"camera", cam->id}, {"state", state}, {"since_us", t}};
+      if (!reason.empty()) j["reason"] = reason;
+      opts_.on_recording_state(j);
+    }
+  }
 }
 
 bool Recorder::openSegment(Camera& cam, const nvr::Frame& f) {
@@ -698,6 +840,7 @@ void Recorder::openFile(Camera& cam, int64_t ts_us, uint16_t suite) {
   cam.file_id = row.id;
   cam.file_start_us = cam.file_end_us = ts_us;
   cam.file_day = day;
+  cam.write_failed = false;
 }
 
 void Recorder::closeSegment(Camera& cam, int64_t end_us) {
@@ -708,12 +851,14 @@ void Recorder::closeSegment(Camera& cam, int64_t end_us) {
   index_.addSegment(row);
   cam.file_end_us = std::max(cam.file_end_us, row.end_us);
   index_.updateFile(cam.file_id, cam.file_end_us, static_cast<int64_t>(cam.writer->size()), "open");
+  noteDurable(cam);
 }
 
 void Recorder::closeFile(Camera& cam, const char* state) {
   if (!cam.writer) return;
   if (cam.writer->inSegment()) closeSegment(cam, cam.last_ts + cam.last_dt);
   const auto sum = cam.writer->close(store::CloseReason::Stop);
+  noteDurable(cam);
   index_.updateFile(cam.file_id, cam.file_end_us, static_cast<int64_t>(sum.size), state, sum.last_seq);
   cam.writer.reset();
   cam.file_id = 0;
@@ -753,6 +898,7 @@ void Recorder::recoverAbandoned(Volume& vol) {
 }
 
 void Recorder::fail(Camera& cam, const std::exception& ex) {
+  cam.write_failed = true;
   nvr::log::json({{"level", "error"}, {"cam", cam.id}, {"msg", "녹화 쓰기 실패"}, {"file_id", cam.file_id},
                   {"detail", ex.what()}});
   // 암호 모듈이 거부한 쓰기(파일 키 · 봉인 실패 또는 모듈 ERROR)는 crypto.op_failed 로 모은다(V4).

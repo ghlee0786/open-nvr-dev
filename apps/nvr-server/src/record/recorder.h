@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -16,6 +17,7 @@
 #include "common/common/interfaces.h"
 #include "db/database.h"
 #include "nvrcore/uuid.h"
+#include <nlohmann/json.hpp>
 #include "nvrstore/block.h"
 #include "nvrstore/file_id_allocator.h"
 #include "nvrstore/keys.h"
@@ -32,6 +34,10 @@ struct RecorderOptions {
   nvr::Uuid node;
   nvr::store::FsyncPolicy fsync = nvr::store::FsyncPolicy::Segment;
   auth::AuditLog* audit = nullptr;  // 볼륨 offline · 받아들이기 감사(없으면 로그 · 이벤트만)
+  // 녹화 상태 판정의 지금 시각(비면 nvr::nowUs — 시험이 바꾼다)
+  std::function<int64_t()> now_us;
+  // 녹화 상태가 바뀔 때(recording · gap · not_recording) {camera, state, reason?, since_us} — 서버가 SSE recording_state 로 잇는다
+  std::function<void(const nlohmann::json&)> on_recording_state;
 };
 
 // 교체한 디스크를 그 볼륨으로 받아들인 결과
@@ -80,6 +86,13 @@ class Recorder : public IFrameSink {
   VolumeAcceptResult acceptVolume(int64_t volume_id);
   // 녹화 큐에 들어 있는 바이트 합계(모든 카메라)
   size_t queuedBytes();
+  // 녹화 상태(PRD R15 녹화 무결성 감시 · S5 R6): 녹화해야 하는 카메라(사용 · 녹화 끔 아님)에서 지금 − durable_us(디스크에 확인된
+  // 마지막 프레임 시각) > 10초면 gap(reason: crypto · disk · camera · unknown), 아니면 recording. 녹화를 끈 카메라는 not_recording,
+  // 녹화기가 아직 모르는 카메라는 unknown. {camera, state, reason?, since_us, durable_us}
+  nlohmann::json recordingStatus(const std::string& camera_id);
+  // 카메라마다 상태를 다시 보고 바뀐 것만 알린다 — gap 이면 events.db recording.gap(심각), 돌아오면 recording.resumed,
+  // on_recording_state. 감시 스레드가 1초마다 부른다(시험은 직접).
+  void checkRecording();
   // 마지막 start 의 시작 복구(reconcile) 결과 — 감사 rec.recover 용. files 는 recoverFile 을 부른 파일이고, DEK 가 없어(파기됨)
   // 읽지 못한 고아는 그 목록 밖이라 key_missing 으로 따로 센다.
   nvr::store::ScanStats startupRecovery();
@@ -110,6 +123,13 @@ class Recorder : public IFrameSink {
   void closeSegment(Camera& cam, int64_t end_us);
   void closeFile(Camera& cam, const char* state = "closed");
   void fail(Camera& cam, const std::exception& ex);
+  int64_t now() const;
+  // 쓰기 스레드가 디스크에 확인된 시각을 카메라에 옮긴다
+  void noteDurable(Camera& cam);
+  // events.db 에 카메라 이벤트를 넣는다(실패하면 로그)
+  void emitEvent(const std::string& type, const std::string& camera_id, int severity, nlohmann::json data);
+  // {state, reason}
+  std::pair<std::string, std::string> evaluate(Camera& cam, int64_t now_us);
 
   db::Database& db_;
   nvr::store::RecIndex& index_;
@@ -126,6 +146,11 @@ class Recorder : public IFrameSink {
   std::atomic<int64_t> written_bytes_{0};
   std::atomic<int64_t> dropped_bytes_{0}, dropped_gops_{0};  // 암호 모듈 ERROR 동안 큐 상한으로 버린 양
   std::map<std::string, std::unique_ptr<Camera>> cams_;
+  std::mutex state_mu_;  // Camera::state · state_since_us
+  std::mutex monitor_mu_;
+  std::condition_variable monitor_cv_;
+  bool monitor_stop_ = false;
+  std::thread monitor_;
 };
 
 }  // namespace nvr::server::record
