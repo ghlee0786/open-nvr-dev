@@ -18,7 +18,7 @@
     { "cmd": "state", "objectName": "S8-02-status-icon" },
     { "cmd": "state", "objectName": "S8-04-count" },
     { "cmd": "state", "objectName": "S8-04-state" },
-    { "note": "검색 위치(서버 NIC)는 서버 준비 중", "cmd": "state", "objectName": "S8-03", "expect": { "screenState": "server_pending", "enabled": false } },
+    { "note": "검색 위치(서버 NIC) — GET /system/nics 가 생겨(1c761bf0) 준비됨", "cmd": "state", "objectName": "S8-03", "expect": { "screenState": "ready" } },
     { "note": "Basic 허용 켜기 → 경고 글", "cmd": "click", "objectName": "S8-06-basic" },
     { "cmd": "state", "objectName": "S8-06-basic", "expect": { "checked": true, "basicAllowed": true } },
     { "cmd": "state", "objectName": "S8-06-basic-label", "expect": { "text": "허용 · 평문 자격 증명 · 감사 기록", "tone": "evt" } },

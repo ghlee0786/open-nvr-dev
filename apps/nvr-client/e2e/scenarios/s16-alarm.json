@@ -45,7 +45,7 @@
     { "cmd": "wait", "objectName": "S16", "property": "alarmMonitor", "value": "none", "timeout_ms": 3000 },
     { "cmd": "state", "objectName": "S16-05-label" },
     { "note": "monSet — 알람 모니터는 S3-05 지정(없으면 [지정 안 됨] 비활성 · 주 창 위 팝업 그대로)", "cmd": "state", "objectName": "S16-05-mon" },
-    { "cmd": "click", "objectName": "S16-05-mon" },
+    { "note": "실행기는 시나리오마다 설정 폴더를 비워 S3-05 지정이 없다 → [지정 안 됨] 비활성(#43 메모)", "cmd": "state", "objectName": "S16-05-mon", "expect": { "enabled": false } },
     { "cmd": "state", "objectName": "S16-05-label" },
     { "note": "hoAsk → hoCancel(인계 확정은 s16-sb14-handover)", "cmd": "click", "objectName": "S16-06-ask" },
     { "cmd": "wait", "objectName": "S16", "property": "handover", "value": "confirm", "timeout_ms": 3000 },

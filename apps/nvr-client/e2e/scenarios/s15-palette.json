@@ -10,7 +10,7 @@
     { "note": "Ctrl+K = app.palette", "cmd": "key", "seq": "Ctrl+K" },
     { "cmd": "wait", "objectName": "commandPalette", "timeout_ms": 5000 },
     { "cmd": "state", "objectName": "paletteInput", "expect": { "text": "" } },
-    { "note": "라이브 작업 공간에서 재생 동작은 비활성", "cmd": "type", "objectName": "paletteInput", "text": "내보내기" },
+    { "note": "라이브 작업 공간에서 재생 동작은 비활성 — 「내보내기…」 는 전역 동작(export.open)이라 재생 전용 「역방향 재생」(playback.reverse)으로", "cmd": "type", "objectName": "paletteInput", "text": "역방향 재생" },
     { "cmd": "key", "objectName": "paletteInput", "seq": "Return" },
     { "cmd": "wait", "objectName": "paletteHint", "timeout_ms": 3000 },
     { "cmd": "state", "objectName": "commandPalette", "expect": { "visible": true } },
