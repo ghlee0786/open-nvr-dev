@@ -47,6 +47,17 @@ json probeAuthFail() {
   return {{"probe_state", "failed"}, {"steps", s}};
 }
 
+// 서버가 자격 증명 거절로 조사를 멈춘 결과(probe.cpp stepDevice — 401 · 403 · 인증 Fault 모두 auth_failed, R5.2 조사 인증 상한).
+// device_error 는 서버 SoapClient 오류 글 그대로("HTTP <코드>[ <subcode> <reason>]").
+json serverAuthRejected(const char* device_error) {
+  json s = json::array({{{"step", 1}, {"status", "ok"}}, {{"step", 2}, {"status", "failed"}, {"error", device_error}}});
+  for (int i = 2; i < kStepCount; ++i)
+    s.push_back({{"step", i + 1},
+                 {"status", "failed"},
+                 {"error", "auth_failed: 카메라가 자격 증명을 거절해 조사를 멈췄다(계정 잠금 방지)"}});
+  return {{"probe_state", "failed"}, {"auth_failed", true}, {"time_offset_ms", 0}, {"steps", s}};
+}
+
 json probeUnreachable() {
   return {{"probe_state", "failed"},
           {"steps", {{{"step", 1}, {"status", "failed"}, {"error", "Connection"}},
@@ -392,4 +403,19 @@ TEST(DiscoveryLogic, CameraBody) {
   EXPECT_FALSE(d.contains("media_profiles"));
   EXPECT_FALSE(d.contains("password"));
   EXPECT_EQ(d["onvif_url"], "http://10.0.0.8:80/onvif/device_service");
+}
+
+// 서버가 auth_failed 로 판정한 403 · 인증 Fault 도 401 과 같은 길 — 인증 실패 · 「⚠ 계정 확인 필요」(총괄 U-054 결정 (가)).
+// 오류 글만 보면 「HTTP 401」 · NotAuthorized 밖은 놓쳐 「조사하지 못했습니다」 로 보였다(U-053 리뷰 MINOR ②).
+TEST(DiscoveryLogic, AuthFailedFollowsServerFlag) {
+  const json cameras = json::array();
+  for (const char* err : {"HTTP 403", "HTTP 400 ter:FailedAuthentication The security token could not be authenticated",
+                          "HTTP 500 wsse:InvalidSecurity An error was discovered processing the header"}) {
+    const json probe = serverAuthRejected(err);
+    EXPECT_TRUE(authFailed(probe)) << err;
+    EXPECT_FALSE(authLocked(probe)) << err;
+    Found f = fromProbe(QStringLiteral("10.0.60.8"), 80, probe);
+    noteFor(f, cameras);
+    EXPECT_EQ(f.note, QStringLiteral("⚠ 계정 확인 필요")) << err;
+  }
 }
