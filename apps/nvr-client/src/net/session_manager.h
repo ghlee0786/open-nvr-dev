@@ -43,6 +43,7 @@ struct MediaEndpoint {
   int64_t from_us = 0, to_us = 0;
   QString ticket;  // 비면 token HELLO
   QString token;
+  std::vector<MediaEndpoint> alternates;  // 같은 구간을 가진 다른 닿는 노드(각자 티켓, 재생 계획에서만)
 };
 
 // 로그인하려다 서버 인증서를 믿지 못한 노드 하나(R17.4)
@@ -86,6 +87,10 @@ class SessionManager : public QObject {
   // (ClusterNode.media, 없으면 REST 호스트:7081) + token 으로 대신한다.
   void fetchMediaEndpoint(const QString& camera, const QString& mode, int64_t from_us, int64_t to_us,
                           std::function<void(std::optional<MediaEndpoint>, ApiError)> done);
+  // 재생 계획(PRD R7.5) — media-endpoint(playback) 의 endpoints[] 를 모두: 구간마다 노드 · 티켓 · alternates. 서버가 media-endpoint 를
+  // 모르면 fetchMediaEndpoint 의 한 endpoint 규칙 그대로(구간 하나).
+  void fetchPlaybackPlan(const QString& camera, int64_t from_us, int64_t to_us,
+                         std::function<void(std::vector<MediaEndpoint>, ApiError)> done);
   // Media 쪽이 끊김을 알린다 → 장애 조치. reason 은 지금은 쓰지 않는다(화면은 원래 오류로 이유를 보인다).
   void reportConnectionLost(const QString& reason);
   // 잠긴 세션을 풀었다(LockManager 가 POST /auth/unlock 성공 뒤 부른다) → unlocked()

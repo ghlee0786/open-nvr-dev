@@ -1,5 +1,5 @@
 #pragma once
-// 재생 영상 — 카메라 목록 · 동기 여부 · 위치 · 배속을 받아 Media 연결 하나로 OPEN_PLAYBACK · CONTROL 을 보내고,
+// 재생 영상 — 카메라 목록 · 동기 여부 · 위치 · 배속을 받아 Media 연결(주 연결 + 다른 노드 구간 연결)로 OPEN_PLAYBACK · CONTROL 을 보내고,
 // 카메라마다 디코딩 파이프라인(재생 모드)에 프레임을 넣는다. 타일 상태와 지금 위치를 신호로 알린다.
 //   동기 켬: OPEN_PLAYBACK 하나에 카메라 전부 — 서버의 한 시계로 같은 시각을 보낸다. 제어는 그 스트림 하나로.
 //   동기 끔: 카메라마다 OPEN_PLAYBACK — 제어는 고른 타일(target)의 스트림에만 간다.
@@ -53,8 +53,18 @@ class PlaybackEngine : public QObject {
   // 재생 미디어 주소를 구한다(앱은 SessionManager::fetchMediaEndpoint, 시험은 가짜 서버 주소).
   using EndpointFn = std::function<void(const QString& camera, EndpointDone done)>;
 
+  // 노드를 넘는 재생 계획(PRD R7.5 · R19.7) — 카메라의 from_us 부터 구간 목록(앱은 SessionManager::fetchPlaybackPlan).
+  using PlanDone = std::function<void(std::vector<net::MediaEndpoint>, net::ApiError)>;
+  using PlanFn = std::function<void(const QString& camera, qint64 from_us, PlanDone done)>;
+
   explicit PlaybackEngine(EndpointFn endpoint, QObject* parent = nullptr);
   ~PlaybackEngine() override;
+
+  // 계획을 주면 카메라마다 지금 구간의 노드에서 재생한다: 주 연결(endpoint)의 노드는 주 연결로, 다른 노드는 그 구간 티켓 HELLO
+  // 연결(카메라 하나)로. 경계 5초 전에 다음 구간 노드에 미리 연결하고(계획을 경계부터 다시 받는다 — 티켓 유효 60초), 경계 프레임 ·
+  // GAP · EOS 에서 그 노드에 경계부터 이어 연다(미리 연결 전에 GAP · EOS 로 끝나면 그때 계획을 경계부터 다시 받는다). 닿지 않으면 alternates 를 차례로. 계획이 없으면 주 연결 하나(예전 그대로).
+  // 역방향 재생은 경계를 넘지 않는다(앞 구간 계획을 받지 않는다).
+  void setPlan(PlanFn plan) { plan_ = std::move(plan); }
 
   // 타일 순서대로의 카메라(같은 카메라는 한 번만). 열려 있으면 지금 위치에서 다시 연다.
   void setCameras(const QStringList& cameras);
@@ -69,7 +79,7 @@ class PlaybackEngine : public QObject {
   void open(qint64 at_us);
   void close();
   // 연결 중(주소 · HELLO 대기)도 열린 것으로 본다 — 그동안의 제어는 연 뒤에 맞춘다
-  bool isOpen() const { return !streams_.empty() || pending_open_.has_value(); }
+  bool isOpen() const { return hasStreams() || pending_open_.has_value(); }
   void play();
   void pause();
   void togglePlay();
@@ -97,12 +107,24 @@ class PlaybackEngine : public QObject {
   void commandUnsupported(QString op);
 
  private:
+  // 다른 노드 연결 하나(티켓 HELLO — 카메라 하나). tries = 그 구간 endpoint + alternates, at = 연 시각(-1 = 미리 연결만)
+  struct Remote {
+    media::MediaConnection* conn = nullptr;
+    uint32_t stream = 0;
+    std::vector<net::MediaEndpoint> tries;
+    size_t index = 0;
+    qint64 at = -1;
+  };
   struct Tile {
     QString camera;
     std::unique_ptr<video::LivePipeline> pipeline;
     TileStatus status;
     qint64 display_from_us = -1;
     bool playing = false;  // 이 타일 스트림이 재생 중인가(동기 끔이면 타일마다 다르다)
+    std::vector<net::MediaEndpoint> plan;  // [0] = 지금 구간, 그 뒤 = 다음 구간들(계획이 없으면 빔)
+    Remote remote;                         // 지금 구간을 받는 다른 노드 연결(주 연결이면 conn 없음)
+    Remote next;                           // 경계 5초 전에 미리 연결한 다음 노드
+    bool next_asked = false;
   };
   struct Stream {
     uint32_t id = 0;
@@ -110,6 +132,7 @@ class PlaybackEngine : public QObject {
   };
 
   void rebuildTiles();
+  bool hasStreams() const;
   void connectMedia();
   void openStreams(qint64 at_us);
   // 제어를 받을 스트림들(동기면 전부 하나, 아니면 target 의 것)
@@ -131,8 +154,29 @@ class PlaybackEngine : public QObject {
   void onDisconnected(const QString& reason);
   void onDecoded(int index);
   void control(const QString& op);
+  // 계획이 있으면 카메라마다 받은 뒤 연다, 없으면 바로 openStreams
+  void startOpen(qint64 at_us);
+  bool onPrimary(const Tile& t) const;
+  void deliver(int index, EncodedFrame f);
+  void applyStreamInfo(int index, const StreamInfo& info);
+  void gapTile(int index, qint64 next_us);
+  void errorTile(int index, const QString& code, const QString& message);
+  // 지금 구간에 다음 구간이 있어 경계에서 넘겼나
+  bool crossEdge(int index);
+  void preconnect(int index);
+  void openSegment(int index, qint64 at_us);
+  void detachTile(int index);
+  void connectRemote(int index, Remote& r);
+  void retryRemote(int index, media::MediaConnection* failed);
+  static void dropRemote(Remote& r);
+  void dropRemotes();
+  // 이 타일이 제어를 받나(동기면 전부, 아니면 target)
+  bool controls(int index) const { return sync_ || index == target_; }
 
   EndpointFn endpoint_;
+  PlanFn plan_;
+  QString primary_node_;  // 주 연결의 노드
+  quint64 plan_gen_ = 0;  // 닫을 때마다 올린다 — 늦게 온 계획을 버린다
   media::MediaConnection* conn_ = nullptr;
   bool connecting_ = false;
   quint64 gen_ = 0;  // 연결을 버릴 때마다 올린다 — 늦게 온 주소 응답을 버린다

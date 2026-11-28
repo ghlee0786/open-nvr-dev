@@ -310,6 +310,7 @@ PlaybackPage::PlaybackPage(Deps deps, QWidget* parent)
     : QWidget(parent), deps_(std::move(deps)), engine_(new PlaybackEngine(deps_.endpoint, this)),
       nam_(new QNetworkAccessManager(this)) {
   setObjectName(QStringLiteral("S4"));
+  engine_->setPlan(deps_.plan);
   day_ = dayOf(now(), deps_.zone);
   // 화면 공통 모양 — 켜짐 단추 · 칩 · 세그먼트 · 축척 단추(색 · 크기는 토큰 이름만)
   ui::kit::setThemedStyle(

@@ -24,6 +24,10 @@ void installPlayback(const ScreenContext& ctx) {
     session->fetchMediaEndpoint(camera, QStringLiteral("playback"), 0, std::numeric_limits<int64_t>::max(),
                                 std::move(done));
   };
+  // 노드를 넘는 재생(PRD R7.5 · R19.7) — 카메라마다 그 시각부터의 구간 목록
+  deps.plan = [session](const QString& camera, qint64 from_us, PlaybackEngine::PlanDone done) {
+    session->fetchPlaybackPlan(camera, from_us, std::numeric_limits<int64_t>::max(), std::move(done));
+  };
   deps.overlay = ctx.host->overlayParent();  // 되돌리기 토스트는 주 창 오른쪽 아래
   auto* page = new PlaybackPage(std::move(deps));
   ctx.host->setWorkspacePage(Workspace::Playback, page);
