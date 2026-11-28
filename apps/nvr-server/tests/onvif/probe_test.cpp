@@ -361,6 +361,15 @@ TEST_F(OnvifProbeTest, WrongPasswordStopsAfterFirstAuthFailure) {
   EXPECT_EQ(r["probe_state"], "failed");
 }
 
+// GOP 권고 적용(setCameraGov · POST /discovery/encoder)도 첫 인증 거절에서 멈춘다 — GetServices 가 거절되면 GetCapabilities ·
+// 인코더 호출을 같은 계정으로 더 부르지 않는다(R5.2 조사 인증 상한 · 자격 증명 ≤ 2).
+TEST_F(OnvifProbeTest, EncoderGovStopsAfterFirstAuthFailure) {
+  FakeDevice dev("hikvision");
+  EXPECT_EQ(onvif::setCameraGov({dev.url(), kUser, "wrong-password", {}}, "Profile_1", 25), "auth");
+  EXPECT_LE(dev.credentialRequests(), 2);
+  EXPECT_TRUE(dev.lastBody("tr2:SetVideoEncoderConfiguration").empty());
+}
+
 TEST_F(OnvifProbeTest, RestartDoesNotProbeAgainAndStartupProbesOnlyUnprobed) {
   FakeDevice hik("hikvision"), dahua("dahua"), no_url("axis");
   std::string a, b, c;
