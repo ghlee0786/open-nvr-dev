@@ -223,10 +223,21 @@ std::vector<DiscoveredDevice> discover(int timeout_ms, const DiscoveryOptions& o
   if (!ec) sock.bind(udp::endpoint(local, 0), ec);
   if (!ec && !local.is_unspecified()) sock.set_option(asio::ip::multicast::outbound_interface(local), ec);
   if (ec) return {};
-  std::vector<udp::endpoint> dests;
+  std::vector<udp::endpoint> dests, target_dests;
   if (opts.multicast) dests.emplace_back(asio::ip::make_address_v4("239.255.255.250"), 3702);
   for (const auto& t : opts.targets)
-    if (auto ep = parseTarget(t)) dests.push_back(*ep);
+    if (auto ep = parseTarget(t)) target_dests.push_back(*ep);
+  // 개발 판 targets(루프백 시뮬레이터 등)는 검색 위치 NIC 에 묶지 않고 기본 경로로 — NIC 주소에 묶은 소켓으로는 루프백에 닿지
+  // 않는다. NIC 을 고르지 않았으면 한 소켓으로 같이 보낸다.
+  udp::socket tsock(io);
+  const bool split = !local.is_unspecified() && !target_dests.empty();
+  if (split) {
+    tsock.open(udp::v4(), ec);
+    if (!ec) tsock.bind(udp::endpoint(asio::ip::address_v4::any(), 0), ec);
+    if (ec) return {};
+  } else {
+    dests.insert(dests.end(), target_dests.begin(), target_dests.end());
+  }
 
   std::vector<std::string> probes;
   for (const char* t : kProbeTypes) probes.push_back(buildProbe(t, "uuid:" + nvr::Uuid::generate().str()));
@@ -236,24 +247,35 @@ std::vector<DiscoveredDevice> discover(int timeout_ms, const DiscoveryOptions& o
         std::error_code e;  // 보낼 경로가 없는 망이면 실패한다 — 결과가 없을 뿐이다.
         sock.send_to(asio::buffer(p), to, 0, e);
       }
+    if (split)
+      for (const auto& to : target_dests)
+        for (const auto& p : probes) {
+          std::error_code e;
+          tsock.send_to(asio::buffer(p), to, 0, e);
+        }
   };
 
   std::map<std::string, DiscoveredDevice> found;
-  std::vector<char> buf(65536);
-  udp::endpoint from;
-  std::function<void()> receive = [&] {
-    sock.async_receive_from(asio::buffer(buf), from, [&](std::error_code e, size_t n) {
+  struct Rx {
+    udp::socket* sock;
+    std::vector<char> buf = std::vector<char>(65536);
+    udp::endpoint from;
+  };
+  Rx rx_main{&sock}, rx_targets{&tsock};
+  std::function<void(Rx&)> receive = [&](Rx& rx) {
+    rx.sock->async_receive_from(asio::buffer(rx.buf), rx.from, [&](std::error_code e, size_t n) {
       if (e == asio::error::operation_aborted) return;
       if (!e) {
-        for (auto& d : parseProbeMatches(std::string_view(buf.data(), n), from.address().to_string()))
+        for (auto& d : parseProbeMatches(std::string_view(rx.buf.data(), n), rx.from.address().to_string()))
           addDiscovered(found, std::move(d));
       }
-      receive();
+      receive(rx);
     });
   };
 
   sendAll();
-  receive();
+  receive(rx_main);
+  if (split) receive(rx_targets);
   asio::steady_timer again(io, std::chrono::seconds(1));
   again.async_wait([&](std::error_code e) {
     if (!e) sendAll();
