@@ -1075,6 +1075,7 @@ void ClusterService::stop() {
   run_cv_.notify_all();
   if (thread_.joinable()) thread_.join();
   if (prune_thread_.joinable()) prune_thread_.join();
+  if (failback_.valid()) failback_.wait();  // 전환은 stopping_ 을 보고 멈춘다
 }
 
 void ClusterService::runPrune() {
@@ -1257,7 +1258,41 @@ void ClusterService::roundActive() {
   if (!forced_ && mono() >= lease_deadline_us_) {
     lease_deadline_us_ = 0;
     setState(State::Fenced, e, crypto ? "lease_expired" : "crypto_unhealthy", State::Active);
+    return;
   }
+  maybeAutoFailback();
+}
+
+void ClusterService::maybeAutoFailback() {
+  // 되돌림은 수동이 기본(R7.2). 켜져 있으면 priority 가 높은 Standby 가 연속 3바퀴(하트비트) 정상일 때 한 번 넘긴다 —
+  // 막 돌아온 노드가 흔들릴 때 넘겼다 다시 받지 않게. 따라잡기 · 증인 · 상대 수락은 수동 전환과 같은 절차가 본다.
+  // 따라잡은(하트비트 oplog_seq >= 내 마지막 seq) · 유지보수가 아닌 Standby 만 센다(리뷰 f44e MAJOR) — 아니면 전환이 쓰기를
+  // 멈춘 채 catch_up_timeout 까지 기다리다 실패를 되풀이한다. 실패한 뒤에는 1분 물러선다.
+  constexpr int kStableRounds = 3;
+  constexpr int64_t kRetryUs = 60'000'000;
+  bool better = false;
+  if (cfg_.auto_failback && !forced_ && witness_ && holdsLease() && mono() >= failback_retry_us_) {
+    const int64_t last = db_.lastSeq();
+    std::lock_guard lk(mu_);
+    const std::string maint = maintenance_.is_object() ? maintenance_.value("node", "") : "";
+    for (const auto& p : peers_)
+      better = better || (p.state == "standby" && p.failures == 0 && p.priority > cfg_.priority &&
+                          p.oplog_seq >= last && p.node != maint);
+  }
+  if (!better) {
+    failback_rounds_ = 0;
+    return;
+  }
+  if (++failback_rounds_ < kStableRounds) return;
+  if (failback_.valid() && failback_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+  failback_rounds_ = 0;
+  failback_ = std::async(std::launch::async, [this] {
+    std::string err;
+    if (!switchover(&err, "auto_failback")) {
+      failback_retry_us_ = mono() + kRetryUs;
+      nvr::log::json({{"level", "warn"}, {"event", "cluster.auto_failback_failed"}, {"error", err}});
+    }
+  });
 }
 
 void ClusterService::roundPassive() {
@@ -1633,7 +1668,7 @@ void ClusterService::audit(const std::string& action, const std::string& result,
   }
 }
 
-bool ClusterService::switchover(std::string* error) {
+bool ClusterService::switchover(std::string* error, const std::string& why) {
   if (!holdsLease()) {
     *error = "이 노드는 임대를 가진 active 가 아니다";
     return false;
@@ -1718,7 +1753,7 @@ bool ClusterService::switchover(std::string* error) {
     active_url_ = url;
     fails_ = 0;
   }
-  audit("cluster.switchover", "ok", "", {{"from", cfg_.node_id}, {"to", to}, {"epoch", w.epoch}});
+  audit("cluster.switchover", "ok", why, {{"from", cfg_.node_id}, {"to", to}, {"epoch", w.epoch}});
   return true;
 }
 

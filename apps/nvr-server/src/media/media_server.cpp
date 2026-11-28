@@ -194,13 +194,25 @@ class Admission {
 
 }  // namespace
 
+// 노드가 임대를 잃었다(fenced) — 새 HELLO · OPEN 거절 기준. 켜고 끄는 쪽은 MediaServer::setFenced(어느 스레드든).
+struct FenceGate {
+  std::atomic<bool> on{false};
+  mutable std::mutex mu;
+  std::string active_url;
+  json details() const {
+    std::lock_guard lk(mu);
+    return {{"active_url", active_url}};
+  }
+};
+
 class Connection : public std::enable_shared_from_this<Connection>, public RevocableConnection {
  public:
   // tls 가 있으면 TLS 핸드셰이크부터 한다. 연결은 admission 에 미인증으로 세어진 채로 넘어온다.
   Connection(tcp::socket sock, asio::ssl::context* tls, asio::ip::address peer, MediaDeps& deps,
-             LatencyRecorder& latency, Admission& admission, Revocation& revocation,
+             LatencyRecorder& latency, Admission& admission, Revocation& revocation, const FenceGate& fence,
              std::function<void(Connection*)> on_closed)
-      : ex_(sock.get_executor()),
+      : fence_(fence),
+        ex_(sock.get_executor()),
         timer_(ex_),
         peer_(std::move(peer)),
         deps_(deps),
@@ -285,6 +297,13 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     details["reason"] = reason;
     error(sid, "revoked", "스트림 권한이 회수되었다", false, std::move(details));
   }
+  // fenced 유예가 끝났다 — 열린 스트림을 멈추고 ERROR{node_fenced} 로 닫는다(io 스레드).
+  void fenceClose() {
+    if (closed_ || close_after_write_) return;
+    stopStreams();
+    error(0, "node_fenced", "이 노드가 임대를 잃었다 — Active 노드에 다시 연결한다", true, fence_.details());
+  }
+
   void revokeConnection(const std::string& reason) override {
     if (closed_ || close_after_write_) return;
     // ERROR 를 다 보낼 때까지 기다리는 동안에도 프레임이 더 나가지 않게 먼저 멈춘다.
@@ -293,6 +312,7 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
   }
 
  private:
+  const FenceGate& fence_;
   using Clock = std::chrono::steady_clock;
   // OPEN 의 판정 기준: OPEN 이 실은 티켓(rv 가 지금 perm_epoch 와 같으면 티켓으로만 본다), HELLO 티켓 · rv 가 다른 OPEN
   // 티켓(hello — 티켓의 범위와 지금 권한을 함께 본다), 둘 다 없음(지금 권한).
@@ -546,6 +566,8 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
   void hello(const proto::Message& m, const json& j) {
     const auto req = m.header.type == proto::MsgType::Hello ? parseHello(j, kProtoVersion) : std::nullopt;
     if (!req) return rejectHello("unauthorized", "HELLO 로 먼저 인증해야 한다");
+    // 임대를 잃은 노드는 새 연결을 받지 않는다(R7.3) — 인증 실패가 아니므로 admission 에 세지 않는다
+    if (fence_.on) return error(0, "node_fenced", "이 노드가 임대를 잃었다 — Active 노드에 연결한다", true, fence_.details());
     // proto 가 없으면 1 로 본다 — proto 를 싣기 전의 클라이언트도 받는다.
     if (!req->proto_ok) return rejectHello("unsupported", "지원하지 않는 proto 이다", {{"what", "proto"}});
     std::optional<auth::Principal> p;
@@ -700,6 +722,10 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
 
   // 연결당 열린 스트림 상한. 넘으면 ERROR{stream_limit} 를 보내고 false.
   bool streamRoom(uint32_t sid, bool prefetch) {
+    if (fence_.on) {  // 임대를 잃은 노드는 새 스트림을 열지 않는다(R7.3) — 그 스트림만
+      error(sid, "node_fenced", "이 노드가 임대를 잃었다 — Active 노드에서 연다", false, fence_.details());
+      return false;
+    }
     if (live_.size() + playback_.size() >= kMaxStreams) {
       error(sid, "stream_limit", "연결당 열린 스트림 수를 넘었다", false, {{"limit", kMaxStreams}});
       return false;
@@ -959,7 +985,7 @@ struct MediaServer::Impl {
           }
       };
       auto c = std::make_shared<Connection>(std::move(sock), ctx, peer.address(), deps, latency, admission, revocation,
-                                            std::move(on_closed));
+                                            fence, std::move(on_closed));
       conns.insert(c);
       conn_count = conns.size();
       c->start();
@@ -975,6 +1001,8 @@ struct MediaServer::Impl {
   std::optional<tcp::acceptor> acceptor;
   std::set<std::shared_ptr<Connection>> conns;  // io 스레드에서만
   std::atomic<size_t> conn_count{0};             // conns.size() — 자체시험이 다른 스레드에서 읽는다
+  FenceGate fence;
+  asio::steady_timer fence_timer{io};  // fenced 유예(io 스레드에서만)
   std::atomic<bool> listening{false};
   std::thread thread;
   std::atomic<uint16_t> port{0};
@@ -1050,6 +1078,25 @@ json MediaServer::userStreams(const std::string& user_id) {
   });
   if (fut.wait_for(std::chrono::seconds(2)) != std::future_status::ready) return json::array();
   return fut.get();
+}
+
+void MediaServer::setFenced(bool fenced, std::chrono::milliseconds grace, const std::string& active_url) {
+  {
+    std::lock_guard lk(impl_->fence.mu);
+    impl_->fence.active_url = active_url;
+  }
+  if (impl_->fence.on.exchange(fenced) == fenced) return;  // 바뀌지 않았다 — 유예를 다시 걸지 않는다
+  nvr::log::json({{"event", "media.fenced"}, {"fenced", fenced}, {"grace_ms", grace.count()}});
+  asio::post(impl_->io, [this, fenced, grace] {
+    impl_->fence_timer.cancel();
+    if (!fenced) return;
+    impl_->fence_timer.expires_after(grace);
+    impl_->fence_timer.async_wait([this](asio::error_code ec) {
+      if (ec || !impl_->fence.on) return;
+      auto conns = impl_->conns;  // 닫기가 conns 를 고친다
+      for (auto& c : conns) c->fenceClose();
+    });
+  });
 }
 
 bool MediaServer::selfTest(std::string* detail) const {

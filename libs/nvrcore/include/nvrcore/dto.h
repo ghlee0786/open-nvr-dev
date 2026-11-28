@@ -136,6 +136,7 @@ struct LoginSession {
   std::string kind;  // mgmt(관리 권한을 하나라도 가진 세션) · work
   int idle_s = 0;
   std::string lock_mode;  // screen · operation
+  int64_t absolute_until_us = 0;  // 세션 절대 만료 시각(µs) — 재개로 늘지 않는다. 0 = 알리지 않음(옛 서버)
 };
 
 // 사이트(관제센터) 표시 이름(PRD R12.2) — 서버 설정 site.name. 정하지 않았으면 빈 문자열.

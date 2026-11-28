@@ -36,6 +36,7 @@ struct Principal {
   std::string session_kind;  // mgmt · work
   bool locked = false;       // 유휴 · 수동 잠금(REST 423)
   std::string lock_mode;     // 잠긴 세션의 방식: screen · operation
+  int64_t absolute_until_us = 0;  // 세션 절대 만료 시각(µs)
   bool must_change_password = false;  // 비밀번호를 바꾸기 전에는 정해진 요청만(REST 403)
   bool must_rename = false;  // 인증 구성에서 금지 이름 계정 — 이름을 바꾸기 전에는 정해진 요청만(REST 403 rename_required)
 };

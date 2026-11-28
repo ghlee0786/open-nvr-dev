@@ -731,6 +731,7 @@ std::optional<Principal> AuthService::evaluate(const json& row, const SecurityPo
   p->token_hash = row["token_hash"].get<std::string>();
   p->locked = state == "locked";
   p->lock_mode = kind == "mgmt" ? "screen" : pol.lock_mode;
+  p->absolute_until_us = row["absolute_until_us"].get<int64_t>();
   if (!u.empty()) {
     const bool must = u[0]["must_change_password"].is_number() && u[0]["must_change_password"].get<int64_t>() != 0;
     const int64_t changed = u[0]["password_changed_us"].is_number() ? u[0]["password_changed_us"].get<int64_t>() : 0;

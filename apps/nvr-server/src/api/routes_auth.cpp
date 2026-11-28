@@ -75,7 +75,8 @@ json loginJson(const RouteContext& d, const Request& req, const auth::LoginResul
   if (out.cluster.nodes.empty())
     out.cluster.nodes.push_back({"local", "http://" + req.get_header_value("Host"), "", "active"});
   out.must_change_password = p.must_change_password;
-  out.session = {p.session_kind, p.session_kind == "mgmt" ? pol.mgmt_idle_s : pol.work_idle_s, p.lock_mode};
+  out.session = {p.session_kind, p.session_kind == "mgmt" ? pol.mgmt_idle_s : pol.work_idle_s, p.lock_mode,
+                 p.absolute_until_us};
   out.password_expired = r.password_expired;
   if (d.config) out.site.name = d.config->site.name;
   json j = out;
