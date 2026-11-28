@@ -1,5 +1,7 @@
 #include "screens/live/ptz_panel.h"
 
+#include <tuple>
+
 #include <QComboBox>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -190,9 +192,11 @@ void PtzPanel::showLimits(const json& lim) {
   QStringList parts;
   bool narrowed = false;  // 범위나 허용 프리셋을 좁혔다(서버 home_not_allowed 규칙)
   if (lim.is_object()) {
-    for (auto [key, label] : {std::pair{"pan", "팬"}, std::pair{"tilt", "틸트"}}) {
+    // 서버는 저장할 때 늘 pan · tilt 를 채운다(normalizePtzLimits) — 기본 범위(끝까지)와 다를 때만 좁힌 것(서버 rangeLimited 와 같게)
+    for (auto [key, label, full] : {std::tuple{"pan", "팬", 180}, std::tuple{"tilt", "틸트", 90}}) {
       const json& r = lim.value(key, json());
       if (!r.is_array() || r.size() != 2 || !r[0].is_number() || !r[1].is_number()) continue;
+      if (r[0].get<int>() <= -full && r[1].get<int>() >= full) continue;
       parts << QStringLiteral("%1 %2~%3°").arg(QString::fromUtf8(label)).arg(r[0].get<int>()).arg(r[1].get<int>());
       narrowed = true;
     }
