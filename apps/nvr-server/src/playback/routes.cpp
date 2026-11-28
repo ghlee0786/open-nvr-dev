@@ -205,8 +205,8 @@ void events(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, const
   }
 }
 
-void ack(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, const Request& req, Response& res,
-         const auth::Principal& p) {
+void ack(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, const api::AlarmStore* alarms, const Request& req,
+         Response& res, const auth::Principal& p) {
   const std::string id = req.path_params.at("id");
   auto& store = index.events();
   const auto ev = store.byId(id);
@@ -214,12 +214,19 @@ void ack(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, const Re
   if (!ev) return api::sendError(res, 404, "not_found", "이벤트가 없다", {{"reason", "no_event"}});
   if (!(perms.cameraPerms(p, ev->camera_id) & perm::EVENT))
     return api::sendError(res, 403, "forbidden", "이 카메라의 이벤트 권한이 없다");
-  // 확인은 메모 필수(PRD 1659) — 본문 없음 · 빈 값 · 공백만 · 문자열 아님은 400, 확인하지 않는다
+  // 조치 메모는 알람에 묶인 이벤트 · 심각(severity 3) 이벤트만 필수(PRD 1659 · 디자인 T3 — 정보 이벤트는 확인하면 해제) —
+  // 그 이벤트에 본문 없음 · 빈 값 · 공백만 · 문자열 아님은 400, 확인하지 않는다. 다른 이벤트는 메모가 있으면 남긴다.
   const json body = json::parse(req.body, nullptr, false);
   const json* m = body.is_object() && body.contains("memo") ? &body["memo"] : nullptr;
-  const std::string memo = m && m->is_string() ? m->get<std::string>() : "";
-  if (memo.find_first_not_of(" \t\r\n") == std::string::npos)
-    return api::sendError(res, 400, "bad_request", "확인 메모가 필요하다", {{"field", "memo"}});
+  std::string memo = m && m->is_string() ? m->get<std::string>() : "";
+  if (memo.find_first_not_of(" \t\r\n") == std::string::npos) memo.clear();
+  if (memo.empty()) {
+    json annotated = *ev;
+    if (alarms) alarms->annotate(annotated);
+    const bool linked = annotated["data"].is_object() && annotated["data"].contains("alarm_id");
+    if (linked || ev->severity >= 3)
+      return api::sendError(res, 400, "bad_request", "조치 메모가 필요하다(알람 · 심각 이벤트)", {{"field", "memo"}});
+  }
   store.ack(id, p.username, nvr::nowUs(), memo);
   api::sendJson(res, 200, {{"ok", true}});
 }
@@ -240,7 +247,7 @@ void registerRoutes(api::ApiServer& api, nvr::store::RecIndex& index, auth::Perm
             std::bind(timeline, std::ref(index), std::ref(perms), peers, _1, _2, _3));
   api.route("GET", "/api/v1/recordings/calendar", "", std::bind(calendar, std::ref(index), std::ref(perms), _1, _2, _3));
   api.route("GET", "/api/v1/events", "", std::bind(events, std::ref(index), std::ref(perms), alarms, _1, _2, _3));
-  api.route("POST", "/api/v1/events/:id/ack", "", std::bind(ack, std::ref(index), std::ref(perms), _1, _2, _3));
+  api.route("POST", "/api/v1/events/:id/ack", "", std::bind(ack, std::ref(index), std::ref(perms), alarms, _1, _2, _3));
 }
 
 }  // namespace nvr::server::playback
