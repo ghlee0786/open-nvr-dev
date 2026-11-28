@@ -78,3 +78,33 @@ TEST(TestMode, HealthReportsCryptoClockAndTestMode) {
     EXPECT_TRUE(hasEvent(srv.logLines(), "security.test_mode"));
   }
 }
+
+// /system/health 볼륨(PRD R12 표 — S18 저장 카드): volumes[]{id, role, state, total_bytes, free_bytes}. 같은 권한(로그인)이고
+// 경로 · 계정은 내지 않는다(볼륨 경로는 GET /storage/volumes — storage.manage).
+TEST(TestMode, HealthReportsVolumesWithoutPaths) {
+  nvr::test::TempDir tmp;
+  ServerProcess srv(tmp.path() / "srv");
+  ASSERT_NO_THROW(srv.start());
+  const std::string token = srv.login(kAdminUser, kAdminPw);
+  ASSERT_FALSE(token.empty()) << srv.output();
+  const auto h = http(srv.apiPort(), "GET", "/api/v1/system/health", token);
+  ASSERT_EQ(h.status, 200) << h.body.dump();
+  ASSERT_TRUE(h.body["volumes"].is_array()) << h.body.dump();
+  ASSERT_FALSE(h.body["volumes"].empty()) << h.body.dump();
+  for (const auto& v : h.body["volumes"]) {
+    EXPECT_TRUE(v["id"].is_number_integer()) << v.dump();
+    EXPECT_EQ(v["role"], "record") << v.dump();
+    EXPECT_EQ(v["state"], "active") << v.dump();
+    ASSERT_TRUE(v["total_bytes"].is_number_integer()) << v.dump();
+    ASSERT_TRUE(v["free_bytes"].is_number_integer()) << v.dump();
+    EXPECT_GT(v["total_bytes"].get<int64_t>(), 0);
+    EXPECT_LE(v["free_bytes"].get<int64_t>(), v["total_bytes"].get<int64_t>());
+    EXPECT_EQ(v.size(), 5u) << "정한 다섯 필드만: " << v.dump();
+  }
+  const std::string body = h.body.dump();
+  for (const fs::path& p : {srv.dataDir(), tmp.path()}) {
+    std::string s = nvr::test::utf8Path(p);
+    std::string esc = json(s).dump();  // JSON 안의 역슬래시 꼴
+    EXPECT_EQ(body.find(esc.substr(1, esc.size() - 2)), std::string::npos) << "health 에 경로: " << body;
+  }
+}

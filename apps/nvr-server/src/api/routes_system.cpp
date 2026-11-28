@@ -2,6 +2,8 @@
 
 #include <kcrypto/kcrypto.h>
 
+#include <filesystem>
+
 #include "app/config.h"
 #include "clock/clock_monitor.h"
 #include "cluster/cluster_service.h"
@@ -9,6 +11,8 @@
 #include "ingest/camera_session_manager.h"
 #include "integrity/identity.h"
 #include "integrity/integrity_monitor.h"
+#include "nvrstore/recindex.h"
+#include "record/paths.h"
 #include "selftest/registry.h"
 
 namespace nvr::server::api {
@@ -27,6 +31,24 @@ const char* kcStateName(kc_state s) {
     case KC_STATE_ERROR: return "ERROR";
   }
   return "UNKNOWN";
+}
+
+// 볼륨 요약(S18 저장 카드): {id, role, state, total_bytes, free_bytes} — 경로는 내지 않는다(GET /storage/volumes 는 storage.manage).
+// 공간을 읽지 못하면 두 바이트 값은 null.
+json healthVolumes(nvr::store::RecIndex* index) {
+  json out = json::array();
+  if (!index) return out;
+  for (const auto& v : index->volumes()) {
+    json j = {{"id", v.id}, {"role", v.role}, {"state", v.state}, {"total_bytes", nullptr}, {"free_bytes", nullptr}};
+    std::error_code ec;
+    const auto sp = std::filesystem::space(record::fromUtf8(v.path), ec);
+    if (!ec && sp.capacity > 0) {
+      j["total_bytes"] = sp.capacity;
+      j["free_bytes"] = sp.available;
+    }
+    out.push_back(std::move(j));
+  }
+  return out;
 }
 
 }  // namespace
@@ -50,6 +72,7 @@ void registerSystemRoutes(ApiServer& api, RouteContext& d) {
               {"test_mode", d.config != nullptr && d.config->test_mode},
               {"cameras", cams.size()},
               {"recording", recording},
+              {"volumes", healthVolumes(d.recindex)},
               {"role", !d.cluster || d.cluster->isActive() ? "active" : "standby"},
               {"epoch", d.cluster ? d.cluster->epoch() : int64_t{0}}});
   });

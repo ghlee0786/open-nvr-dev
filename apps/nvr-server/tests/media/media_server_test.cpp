@@ -399,7 +399,7 @@ dto::Camera ladderCamera(const std::string& id, std::optional<int> max_sessions 
                       {"j0", "jpeg", "mjpeg", 2560, 1440, 1, 100}};
   c.record_profile = "p0";
   c.live_profile = "p2";
-  if (max_sessions) c.capabilities = {{"max_sessions", *max_sessions}};
+  c.max_sessions = max_sessions;  // R20.2 ① 관리자 값
   return c;
 }
 
@@ -426,6 +426,37 @@ TEST(StreamLadder, PicksSmallestStepAtLeastTileHeight) {
   EXPECT_EQ(live::pickStep(l, 300, {5, 3})->profile, "p3");
   EXPECT_EQ(live::pickStep(l, 300, {5})->profile, "p2");     // 아직 한도 아래
   EXPECT_EQ(live::pickStep(l, 700, {5, 3})->profile, "p1");  // 이미 열린 단계는 그대로
+}
+
+// N3 · PRD R20.2 한도 max_sessions: ① 관리자 값 ② 실측 rtsp_cache.observed_max_sessions ③ 기본 3. ONVIF 인코더 인스턴스 수 ·
+// capabilities 의 값은 세션 수가 아니라 쓰지 않는다 — 라이브 사다리도 세션 예산과 같은 한도로 고른다.
+TEST(StreamLadder, SessionLimitFollowsBudgetOrder) {
+  auto cam = ladderCamera("c");
+  EXPECT_EQ(live::ladderOf(cam).max_sessions, 3);
+  cam.rtsp_cache = {{"observed_max_sessions", 2}};
+  EXPECT_EQ(live::ladderOf(cam).max_sessions, 2);
+  cam.max_sessions = 5;
+  EXPECT_EQ(live::ladderOf(cam).max_sessions, 5);
+  cam.max_sessions.reset();
+  cam.rtsp_cache = json::object();
+  cam.capabilities = {{"max_sessions", 6}, {"encoder_instances", 8}};
+  EXPECT_EQ(live::ladderOf(cam).max_sessions, 3);
+}
+
+// N3 · R20.2 「세는 단위 = 모든 노드의 세션 합」: 다른 노드가 그 카메라에 연 세션(하트비트 camera_sessions — 이중 녹화 · 그 노드의
+// 라이브 단계)만큼 이 노드가 새로 열 수 있는 라이브 단계가 줄고, 한도에 닿으면 열린 단계(녹화 채널 팬아웃 포함)를 준다.
+TEST_F(MediaServerTest, LadderCountsSessionsOtherNodesHoldOnCamera) {
+  db::CameraRepo(*db_).put(ladderCamera(kCamA, 4), std::nullopt);
+  int peer = 0;
+  live::DbLadderSource src(*db_, [&](const std::string& cam) { return cam == kCamA ? peer : 0; });
+  EXPECT_EQ(src.ladder(kCamA)->max_sessions, 4);
+  EXPECT_EQ(live::pickStep(*src.ladder(kCamA), 300, {5})->profile, "p2");  // 녹화 · p3 = 2 < 4 — 새로 연다
+  peer = 2;
+  EXPECT_EQ(src.ladder(kCamA)->max_sessions, 2);
+  EXPECT_EQ(live::pickStep(*src.ladder(kCamA), 300, {5})->profile, "p3");  // 녹화 · p3 로 한도 — 열린 p3
+  peer = 9;
+  EXPECT_EQ(src.ladder(kCamA)->max_sessions, 1);                          // 녹화 채널 하나는 남는다
+  EXPECT_EQ(live::pickStep(*src.ladder(kCamA), 300, {})->profile, "p0");  // 녹화 채널 팬아웃
 }
 
 TEST_F(MediaServerTest, OpenLiveWithTilePxChoosesLadderStepWithinSessionLimit) {
