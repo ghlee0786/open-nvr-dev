@@ -88,6 +88,8 @@ class EventPanel : public QWidget {
   void alarmResolveRequested(const nvr::client::screens::live::LiveEvent& ev);
   void criticalPendingChanged(bool pending);
   void notice(const QString& text);
+  // 그 카메라의 미확인 이벤트를 다 확인했다(정보 = 확인 기록, 알람 연결 = 조치 메모 기록 뒤) — 타일의 이벤트 표시 해제(디자인 T3)
+  void cameraEventsAcked(const QString& camera);
 
  private:
   void rebuild();

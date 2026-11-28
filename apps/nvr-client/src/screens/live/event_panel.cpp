@@ -298,9 +298,14 @@ void EventPanel::acknowledge(const QString& id) {
 
 void EventPanel::markAcked(const QString& id) {
   acked_here_.insert(id);
+  QString camera;
   for (LiveEvent& e : events_)
-    if (e.id == id) e.acked = true;
+    if (e.id == id && !e.acked) e.acked = true, camera = e.camera;
   rebuild();
+  if (camera.isEmpty()) return;
+  for (const LiveEvent& e : events_)
+    if (e.camera == camera && !e.acked) return;  // 그 카메라에 미확인이 남았다 — 표시는 그대로
+  emit cameraEventsAcked(camera);
 }
 
 void EventPanel::setLocked(bool locked) {

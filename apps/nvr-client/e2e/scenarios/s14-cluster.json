@@ -1,6 +1,6 @@
 {
   "name": "s14-cluster",
-  "description": "S14 이중화(와이어프레임 Cluster) — settings.open cluster → 실서버 GET /api/v1/cluster/status(단일 노드 primary) → 이 노드 ACTIVE 상자 · 대기 노드 없음(가운데 하트비트 칸 숨김) · 복제 single → 서버가 아직 주지 않는 전환 이력 · 녹화 배치는 서버 준비 중 → 수동 전환은 넘겨받을 노드가 없어 비활성 · 유지보수 모드는 서버 계약이 없어 비활성 → 캔버스 S14 와 비교",
+  "description": "S14 이중화 — 단일 노드 데모(run-demo 기본). 단일 노드 서버는 클러스터 라우트가 없어 GET /api/v1/cluster/status 가 404 → 「서버 준비 중」 이 아니라 빈 상태 「단일 노드 — 이중화 꺼짐」(디자인 S14-01 · ui a392). 수동 전환 · 유지보수는 숨기지 않고 비활성. 노드 도식 · 복제 · 수동 전환 · 캔버스 S14 비교는 두 노드 구성 시나리오 s14-cluster-ha 몫",
   "steps": [
     { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
     { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
@@ -9,21 +9,10 @@
     { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
     { "cmd": "invoke", "intent": "settings.open", "args": { "page": "cluster" }, "expect": { "known": true } },
     { "cmd": "wait", "objectName": "S14", "timeout_ms": 10000 },
-    { "cmd": "wait", "objectName": "S14-state", "property": "screenState", "value": "ready", "timeout_ms": 15000 },
-    { "cmd": "state", "objectName": "S14-epoch", "expect": { "visible": true } },
-    { "cmd": "state", "objectName": "S14-01-role-0", "expect": { "role": "active", "text": "● ACTIVE" } },
-    { "cmd": "state", "objectName": "S14-01-node-0", "expect": { "node": "active" } },
-    { "cmd": "state", "objectName": "S14-01-single", "expect": { "visible": true } },
-    { "cmd": "state", "objectName": "S14-03-box", "expect": { "visible": false } },
-    { "cmd": "state", "objectName": "S14-03", "expect": { "lagState": "single" } },
-    { "note": "서버 판정 — status 에 history · placement 가 없다", "cmd": "state", "objectName": "S14-05-pending", "expect": { "visible": true, "screenState": "server_pending" } },
-    { "cmd": "state", "objectName": "S14-04-pending", "expect": { "visible": true } },
-    { "note": "버튼은 숨기지 않고 비활성 + 이유", "cmd": "state", "objectName": "S14-06", "expect": { "visible": true, "enabled": false } },
+    { "note": "단일 노드 — 빈 상태(서버 준비 중 아님)", "cmd": "wait", "objectName": "S14-state", "property": "screenState", "value": "empty", "timeout_ms": 15000 },
+    { "note": "버튼은 숨기지 않고 비활성", "cmd": "state", "objectName": "S14-06", "expect": { "visible": true, "enabled": false } },
     { "cmd": "state", "objectName": "S14-06-maint", "expect": { "visible": true, "enabled": false } },
     { "cmd": "state", "objectName": "S14-07", "expect": { "visible": false } },
-    { "cmd": "state", "objectName": "S14-08-node" },
-    { "cmd": "state", "objectName": "S14-08-order" },
-    { "cmd": "grab", "window": true, "path": "cluster.png" }
-  ],
-  "compare": [{ "board": "S14", "image": "cluster.png" }]
+    { "cmd": "grab", "window": true, "path": "cluster-single.png" }
+  ]
 }
