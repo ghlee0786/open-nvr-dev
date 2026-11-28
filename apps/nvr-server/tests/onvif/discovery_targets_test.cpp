@@ -93,20 +93,27 @@ class FakeDevice {
 };
 
 // 239.255.255.250:3702 에 가입해 받은 Probe 의 MessageID 를 모은다. 3702 를 같이 쓸 수 없는 PC 면 ok() 가 false.
-// iface 를 주면 그 NIC 에서 가입한다(그 NIC 으로 나간 멀티캐스트의 루프백을 받는다 — 기본은 OS 가 고른 NIC).
+// all_nics 면 이 PC 의 모든 IPv4 NIC 에서 가입한다 — 어느 NIC 으로 나간 멀티캐스트든 루프백을 받아 보낸 곳을 가린다
+// (기본은 OS 가 고른 NIC 하나).
 class MulticastListener {
  public:
-  explicit MulticastListener(const std::string& iface = {}) : sock_(io_) {
+  explicit MulticastListener(bool all_nics = false) : sock_(io_) {
     using asio::ip::udp;
     std::error_code ec;
     sock_.open(udp::v4(), ec);
     if (!ec) sock_.set_option(udp::socket::reuse_address(true), ec);
     if (!ec) sock_.bind(udp::endpoint(udp::v4(), 3702), ec);
     const auto group = asio::ip::make_address_v4("239.255.255.250");
-    if (!ec)
-      sock_.set_option(iface.empty() ? asio::ip::multicast::join_group(group)
-                                     : asio::ip::multicast::join_group(group, asio::ip::make_address_v4(iface)),
-                       ec);
+    if (!ec && !all_nics) sock_.set_option(asio::ip::multicast::join_group(group), ec);
+    if (!ec && all_nics) {
+      bool joined = false;
+      for (const auto& n : listNics()) {
+        std::error_code je;
+        sock_.set_option(asio::ip::multicast::join_group(group, asio::ip::make_address_v4(n.address)), je);
+        joined = joined || !je;
+      }
+      if (!joined) ec = asio::error::not_found;
+    }
     ok_ = !ec;
     if (!ok_) return;
     receive();
@@ -303,7 +310,7 @@ TEST(OnvifDiscoveryTargets, MulticastStillLeavesFromChosenNic) {
   const auto nics = listNics();
   if (nics.empty()) GTEST_SKIP() << "루프백 밖 IPv4 NIC 이 없다";
   const std::string nic = nics.front().address;
-  MulticastListener group(nic);
+  MulticastListener group(true);
   if (!group.ok()) GTEST_SKIP() << "이 PC 에서 3702 에 가입할 수 없다";
   FakeDevice a("urn:uuid:fake-mc");
   discover(1500, {.multicast = true, .targets = {a.target()}, .interface_ipv4 = nic});
@@ -316,7 +323,7 @@ TEST(OnvifDiscoveryTargets, MulticastStillLeavesFromChosenNic) {
         return false;
       },
       std::chrono::seconds(2));
-  if (!seen) GTEST_SKIP() << "이 PC 에서는 고른 NIC 의 멀티캐스트 루프백을 받을 수 없다";
+  if (!seen) GTEST_SKIP() << "이 PC 에서는 멀티캐스트 루프백을 받을 수 없다";
   for (const auto& id : sent)
     if (const auto from = group.sender(id); !from.empty()) EXPECT_EQ(from, nic) << id;
 }
