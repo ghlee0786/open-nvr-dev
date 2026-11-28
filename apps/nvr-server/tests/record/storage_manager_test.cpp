@@ -1,6 +1,9 @@
 // StorageManager 시험 — 가짜 시각으로 보존 기간 · 볼륨 사용률 정리와 crypto-shredding 을 본다.
 #include <gtest/gtest.h>
 
+#include <optional>
+#include <utility>
+
 #include "nvrcore/time.h"
 #include "record/event_snapshot.h"
 #include "record/recorder.h"
@@ -209,4 +212,133 @@ TEST(StorageManager, LockedRecordingSpanKeepsEventSnapshots) {
   sm.enforce(now);
   EXPECT_FALSE(fs::exists(*path));
   EXPECT_TRUE(env.index->events().byId(ev.id)->snapshot_path.empty());
+}
+
+namespace {
+
+using Space = std::optional<std::pair<uint64_t, uint64_t>>;  // {capacity, available}
+
+}  // namespace
+
+// S5 R8a — 격리(fenced) 노드는 용량 보호만 한다: 기간 만료 삭제 · DEK 파기는 미룬다(PRD R7.3 표 「보존 삭제」). 격리가 풀리면
+// 미룬 파기를 한다 — 그날의 보존 기간이 지났으면 (나) 로 파기한다(지운 파일의 행이 없어도).
+TEST(StorageManager, FencedNodeOnlyProtectsCapacityAndDefersExpiryAndShred) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub", [](auto& c) { c.recording.retention_days = 30; });
+  const int64_t now = nvr::dayStartUs("20261023") + 12 * 3600 * kSec;
+  const int64_t old_day = nvr::dayStartUs("20260910") + 3600 * kSec;  // 43일 전
+  {
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+    rec.start();
+    recordFile(rec, cam, old_day);
+    recordFile(rec, cam, old_day + 600 * kSec);
+    rec.stop();
+  }
+  const auto files = env.index->files();
+  ASSERT_EQ(files.size(), 2u);
+  env.sql("UPDATE volumes SET max_use_pct=100, reserve_gb=0");
+  bool fenced = true;
+  StorageManager sm(*env.index, *env.keys, *env.nvrdb, nullptr, env.node.str());
+  sm.setFenced([&] { return fenced; });
+  sm.enforce(now);
+  EXPECT_EQ(env.index->files().size(), 2u);  // 기간 만료 삭제를 미룬다
+  EXPECT_TRUE(env.keys->byId(files[0].key_id));
+
+  // 용량 보호는 한다 — 오래된 것부터 지우지만 DEK 는 남긴다
+  env.sql("UPDATE volumes SET max_use_pct=95");
+  sm.setSpace([](const fs::path&) -> Space { return std::pair<uint64_t, uint64_t>{1ull << 40, 0}; });
+  sm.enforce(now);
+  EXPECT_TRUE(env.index->files().empty());
+  EXPECT_TRUE(env.keys->byId(files[0].key_id)) << "격리 중에 DEK 를 파기했다";
+
+  fenced = false;
+  sm.enforce(now);
+  EXPECT_FALSE(env.keys->byId(files[0].key_id));  // 그날 보존 기간이 지났다 — (나)
+}
+
+// S5 R8a — DEK 파기 (나): 그날의 보존 기간이 지났으면 offline 볼륨에 파일 · 행이 남아 있어도 파기한다(그 파일을 못 읽게).
+// 잠긴 파일이 하나라도 있으면 어느 조건으로도 파기하지 않는다(PRD R2.6).
+TEST(StorageManager, ExpiredDayKeyIsShreddedEvenWithFilesLeftOnAnOfflineVolumeButNotWhenLocked) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub", [](auto& c) { c.recording.retention_days = 30; });
+  const int64_t now = nvr::dayStartUs("20261023") + 12 * 3600 * kSec;
+  const int64_t old_day = nvr::dayStartUs("20260910") + 3600 * kSec;
+  {
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+    rec.start();
+    recordFile(rec, cam, old_day);
+    rec.stop();
+  }
+  const auto f = env.index->files().at(0);
+  env.sql("UPDATE volumes SET max_use_pct=100, reserve_gb=0, state='offline'");
+  env.sql("UPDATE rec_files SET locked=1");
+  StorageManager sm(*env.index, *env.keys, *env.nvrdb, nullptr, env.node.str());
+  sm.enforce(now);
+  EXPECT_TRUE(env.index->fileById(f.id));
+  EXPECT_TRUE(env.keys->byId(f.key_id)) << "잠긴 파일의 DEK 를 파기했다";
+
+  env.sql("UPDATE rec_files SET locked=0");
+  sm.enforce(now);
+  EXPECT_TRUE(env.index->fileById(f.id));         // offline 볼륨의 행 · 파일은 지우지 않는다
+  EXPECT_TRUE(fs::exists(fromUtf8(f.path)));
+  EXPECT_FALSE(env.keys->byId(f.key_id));          // 그래도 그날의 DEK 는 파기한다
+}
+
+// S5 R8a — DEK 파기 (가): 행이 0 이 되어도 online 볼륨의 그날 폴더에 색인 밖 .nvb 가 남아 있으면 파기하지 않는다(보존 기간 안).
+TEST(StorageManager, UnindexedFileInTheDayFolderKeepsTheKey) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub", [](auto& c) { c.recording.retention_days = 30; });
+  const int64_t now = nvr::dayStartUs("20261023") + 12 * 3600 * kSec;
+  const int64_t day = nvr::dayStartUs("20261022") + 3600 * kSec;  // 어제 — 보존 기간 안
+  {
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+    rec.start();
+    recordFile(rec, cam, day);
+    recordFile(rec, cam, day + 600 * kSec);
+    rec.stop();
+  }
+  const auto files = env.index->files();
+  ASSERT_EQ(files.size(), 2u);
+  ASSERT_EQ(files[0].key_id, files[1].key_id);
+  env.sql("DELETE FROM segments WHERE file_id=" + std::to_string(files[1].id));
+  env.sql("DELETE FROM rec_files WHERE id=" + std::to_string(files[1].id));  // 파일은 남는다(색인 밖)
+  env.sql("UPDATE volumes SET max_use_pct=95, reserve_gb=0");
+  StorageManager sm(*env.index, *env.keys, *env.nvrdb, nullptr, env.node.str());
+  sm.setSpace([](const fs::path&) -> Space { return std::pair<uint64_t, uint64_t>{1ull << 40, 0}; });
+  sm.enforce(now);
+  EXPECT_FALSE(env.index->fileById(files[0].id));  // 용량 정리로 지웠다
+  EXPECT_TRUE(fs::exists(fromUtf8(files[1].path)));
+  EXPECT_TRUE(env.keys->byId(files[0].key_id)) << "색인 밖 파일이 남은 날의 DEK 를 파기했다";
+}
+
+// S5 R8a — 용량 정리는 estimatePurge(PUT /storage/volumes 의 will_delete)와 같은 계획을 따른다: 알려 준 파일 수 · 바이트와 실제로
+// 지운 것이 같다(오래된 것부터, 열린 · 잠긴 · 파일 없는 행은 빼고).
+TEST(StorageManager, VolumeFullDeletesExactlyWhatEstimatePurgeReported) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub", [](auto& c) { c.recording.retention_days = 30; });
+  const int64_t now = nvr::dayStartUs("20261023") + 12 * 3600 * kSec;
+  const int64_t day = nvr::dayStartUs("20261022") + 3600 * kSec;
+  {
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+    rec.start();
+    for (int i = 0; i < 3; ++i) recordFile(rec, cam, day + i * 600 * kSec);
+    rec.stop();
+  }
+  const auto files = env.index->files();
+  ASSERT_EQ(files.size(), 3u);
+  env.sql("UPDATE volumes SET max_use_pct=95, reserve_gb=0");
+  const uint64_t cap = 1ull << 30, five = cap / 20;
+  // 오래된 두 파일을 지워야 5% 여유를 넘는다
+  const uint64_t avail = five - static_cast<uint64_t>(files[0].size) - static_cast<uint64_t>(files[1].size) / 2;
+  const auto v = env.index->volumes().at(0);
+  const auto est = nvr::server::record::estimatePurge(*env.index, v, cap, avail);
+  EXPECT_EQ(est.files, 2);
+  EXPECT_EQ(est.bytes, files[0].size + files[1].size);
+
+  StorageManager sm(*env.index, *env.keys, *env.nvrdb, nullptr, env.node.str());
+  sm.setSpace([&](const fs::path&) -> Space { return std::pair<uint64_t, uint64_t>{cap, avail}; });
+  sm.enforce(now);
+  const auto left = env.index->files();
+  ASSERT_EQ(left.size(), 1u);
+  EXPECT_EQ(left[0].id, files[2].id);
 }
