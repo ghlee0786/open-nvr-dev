@@ -500,6 +500,9 @@ TEST_F(ClusterPageTest, ResumeShowsRemainingUntilAbsoluteExpiry) {
   ASSERT_TRUE(signIn(now_us + (40 * 60 + 30) * 1'000'000LL));
   ASSERT_TRUE(waitUntil([&] { return text(p.get(), QStringLiteral("S14-08-resume")) == QStringLiteral("✓ 유효 · 남은 40분"); }, kWait))
       << text(p.get(), QStringLiteral("S14-08-resume")).toStdString();
+  ASSERT_TRUE(signIn(now_us + 30 * 1'000'000LL));  // 1분 미만 — 「남은 0분」 이 아니라(t183 de41 리뷰 MINOR)
+  ASSERT_TRUE(waitUntil([&] { return text(p.get(), QStringLiteral("S14-08-resume")) == QStringLiteral("✓ 유효 · 남은 1분 미만"); }, kWait))
+      << text(p.get(), QStringLiteral("S14-08-resume")).toStdString();
   ASSERT_TRUE(signIn(now_us - 60 * 1'000'000LL));
   ASSERT_TRUE(waitUntil([&] { return text(p.get(), QStringLiteral("S14-08-resume")) == QStringLiteral("✕ 만료 · 전환 때 재인증"); }, kWait))
       << text(p.get(), QStringLiteral("S14-08-resume")).toStdString();
