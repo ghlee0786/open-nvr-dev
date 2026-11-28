@@ -9,7 +9,8 @@
 param(
   [Parameter(Mandatory = $true)][string]$In,
   [Parameter(Mandatory = $true)][string]$Out,
-  [string[]]$Words = @()
+  [string[]]$Words = @(),
+  [switch]$OnlyWords  # IP · URL · MAC 규칙은 끄고 -Words 만(디자인 그림처럼 예시 주소가 내용인 그림)
 )
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Drawing
@@ -51,6 +52,7 @@ function Read-Ocr([Drawing.Bitmap]$src) {
 }
 
 $frags = @()
+$Words = @($Words | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 foreach ($w in $Words) {
   if (-not $w) { continue }
   $frags += $w
@@ -59,6 +61,10 @@ foreach ($w in $Words) {
 # 줄 하나가 무엇으로 읽히는지: "ip" · "mac" · "account" 또는 $null
 function Get-HitKind([string]$text) {
   $flat = $text -replace '\s', ''
+  if ($OnlyWords) {
+    foreach ($f in $frags) { if ($flat.IndexOf($f, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return "account" } }
+    return $null
+  }
   if ($text -match '://') { return "ip" }
   foreach ($tok in ($text -split '\s+')) {
     if ($tok.Length -ge 8 -and ([regex]::Matches($tok, '[:-]').Count -ge 3)) { return "mac" }
