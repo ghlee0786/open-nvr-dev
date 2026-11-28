@@ -1299,6 +1299,8 @@ TEST_F(ClusterTest, WitnessDownKeepsActiveAndLosingBothVotersFences) {
   const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0);
   EXPECT_LE(took.count(), kLeaseMs + 100);  // 마지막으로 받아 준 갱신을 보낸 시각 + L(+ 확인 간격)
   ASSERT_TRUE(waitFor([&] { return a_.state() == State::Fenced; }));
+  // setState 는 state_ 를 바꾼 뒤 감사 cluster.fenced → on_state_change(fenced 수) 순으로 부른다 — 둘 다 기다린다(묶음 ⑦-2 불안정)
+  ASSERT_TRUE(waitFor([&] { return a_.fenced >= 1 && a_.audited("cluster.fenced"); }));
   EXPECT_EQ(a_.fenced, 1);
   EXPECT_TRUE(a_.audited("cluster.fenced"));
   EXPECT_EQ(a_.cluster->epoch(), 1);
