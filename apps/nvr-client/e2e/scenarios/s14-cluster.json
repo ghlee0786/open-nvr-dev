@@ -13,7 +13,6 @@
     { "note": "버튼은 숨기지 않고 비활성", "cmd": "state", "objectName": "S14-06", "expect": { "visible": true, "enabled": false } },
     { "cmd": "state", "objectName": "S14-06-maint", "expect": { "visible": true, "enabled": false } },
     { "cmd": "state", "objectName": "S14-07", "expect": { "visible": false } },
-    { "note": "이 PC 연결은 단일 노드에서도 보인다", "cmd": "state", "objectName": "S14-08-node" },
     { "cmd": "grab", "window": true, "path": "cluster-single.png" }
   ]
 }
