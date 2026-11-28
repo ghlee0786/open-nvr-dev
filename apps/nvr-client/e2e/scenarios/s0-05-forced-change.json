@@ -78,6 +78,11 @@
     { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
     { "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
     { "note": "다시 변경을 묻지 않는다(변경 덮개가 없음 — state 는 없는 위젯을 실패로 본다, 헤드리스 2차 #68)", "cmd": "wait", "objectName": "S0-change", "property": "visible", "value": false, "timeout_ms": 3000 },
-    { "cmd": "wait", "objectName": "livePage", "timeout_ms": 10000 }
+    { "cmd": "wait", "objectName": "livePage", "timeout_ms": 10000 },
+    { "note": "클립보드의 임시 비밀번호를 덮어쓴다(헤디드면 OS 클립보드에 남는다) — 검색 칸에 쓴 글을 복사하고 지운다", "cmd": "type", "objectName": "S1-08-search", "text": "e2e" },
+    { "cmd": "key", "objectName": "S1-08-search", "seq": "Ctrl+A" },
+    { "cmd": "key", "objectName": "S1-08-search", "seq": "Ctrl+C" },
+    { "cmd": "key", "objectName": "S1-08-search", "seq": "Delete" },
+    { "cmd": "state", "objectName": "S1-08-search", "expect": { "text": "" } }
   ]
 }
