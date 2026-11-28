@@ -13,6 +13,7 @@ $script:SlotCount = 50
 # 슬롯 안 이름 붙은 오프셋(계약 2) — portslot.OFFSETS 와 같아야 한다(tests/portslot 이 비교한다). 카메라 k 는 camera + k.
 $script:Offsets = [ordered]@{
   api = 0; media = 1; peer = 2; e2e_driver = 3
+  node_b_api = 4; node_b_media = 5; node_b_peer = 6; witness_peer = 7  # 두 노드 + 증인(헤디드 장애 조치 E2E — scripts/e2e.ps1)
   sim_control = 10; sim_rtsp = 11; sim_rtp = 12; sim_mediamtx_api = 14; sim_discovery = 15
   camera = 20
 }
@@ -137,7 +138,7 @@ function Invoke-NvrPortSlotKeeper {
 function Get-NvrPort {
   param(
     [Parameter(Mandatory = $true)][int]$Base,
-    [Parameter(Mandatory = $true)][ValidateSet('api', 'media', 'peer', 'e2e_driver', 'sim_control', 'sim_rtsp', 'sim_rtp', 'sim_mediamtx_api', 'sim_discovery', 'camera')][string]$Name,
+    [Parameter(Mandatory = $true)][ValidateSet('api', 'media', 'peer', 'e2e_driver', 'node_b_api', 'node_b_media', 'node_b_peer', 'witness_peer', 'sim_control', 'sim_rtsp', 'sim_rtp', 'sim_mediamtx_api', 'sim_discovery', 'camera')][string]$Name,
     [int]$Camera
   )
   if ($Name -eq 'camera') {

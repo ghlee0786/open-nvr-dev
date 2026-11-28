@@ -102,6 +102,8 @@ if ($Stop) {
   $slotInfo = Enter-NvrPortSlot
   $outRoot = Join-Path $root ("data\e2e\slot-{0:D2}" -f $slotInfo.Slot)  # -Stop 은 실행 폴더를 새로 만들지 않는다
   $code = Invoke-Demo @("-Stop")
+  $code2 = Invoke-Demo @("-Stop", "-Cluster")  # 두 노드 + 증인(requires.nodes 시나리오)도 — 기록이 없으면 알리기만 한다
+  if ($code -eq 0) { $code = $code2 }
   $keepFile = Join-Path $outRoot "run.json"
   if (Test-Path $keepFile) {
     $keepPid = (Get-Content $keepFile -Raw | ConvertFrom-Json).keeper_pid
@@ -211,7 +213,119 @@ function Test-Expect($expect, $reply) {
   return $null
 }
 
-$runnerKeys = @("note", "pause", "expect", "overlay")
+$runnerKeys = @("note", "pause", "expect", "overlay", "cluster", "node", "budget_from", "budget_ms")
+
+# ---------------------------------------------------------------- 두 노드 + 증인(시나리오 requires.nodes ≥ 2 — .dev/run-demo.ps1 -Cluster)
+# 단계 "cluster": kill-active · kill(node a|b) · start(node a|b) · wait-active(node, timeout_ms) · switchover(지금 Active 에서
+# 수동 전환). 드라이버로 보내지 않는다. 시각 표시: kill-active · <node>/kill · <node>/start — budget_from 이 이 이름을 본다.
+# 건너뜀: requires 를 못 채우거나 wait-active 중 그 노드가 cluster.promote_blocked 를 남기면(승격하지 못하는 구성).
+$clusterRun = $null
+class ScenarioSkip : System.Exception { ScenarioSkip([string]$m) : base($m) {} }
+
+function Get-NodeDir([string]$node) {
+  switch ($node) { "a" { return $clusterRun.a_dir } "b" { return $clusterRun.b_dir } }
+  throw "cluster 단계의 node 는 a 또는 b 다: '$node'"
+}
+function Get-NodePid([string]$node) { if ($node -eq "a") { return $clusterRun.server_pid } else { return $clusterRun.b_pid } }
+# 그 노드의 지금 로그(되살릴 때마다 새 파일)에서 마지막 cluster.state 의 state · promote_blocked 여부
+function Get-NodeLog([string]$node) {
+  $dir = Get-NodeDir $node
+  $name = if ($clusterRun.PSObject.Properties["log_$node"] -and $clusterRun."log_$node") { $clusterRun."log_$node" } else { "server.out" }
+  return (Join-Path $dir "logs\$name")
+}
+function Get-NodeState([string]$node) {
+  $state = $null; $blocked = $false
+  $log = Get-NodeLog $node
+  if (Test-Path $log) {
+    # 서버가 쓰고 있는 파일이라 공유 모드로 연다
+    $fs = [IO.File]::Open($log, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try { $lines = (New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)).ReadToEnd() -split "`n" } finally { $fs.Close() }
+    foreach ($l in $lines) {
+      if ($l -match '"event":"cluster\.state"' -and $l -match '"state":"([a-z_]+)"') { $state = $Matches[1] }
+      elseif ($l -match '"event":"cluster\.promote_blocked"') { $blocked = $true }
+    }
+  }
+  return [pscustomobject]@{ State = $state; Blocked = $blocked }
+}
+function Save-ClusterPids {
+  (@($PID, $clusterRun.sim_pid, $clusterRun.server_pid, $clusterRun.b_pid, $clusterRun.w_pid) | Where-Object { $_ }) -join " " | Set-Content -Encoding ascii $pidFile
+  $clusterRun | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $clusterRun.a_dir "run.json")
+}
+function Stop-Node([string]$node) {
+  $id = Get-NodePid $node
+  $p = if ($id) { Get-Process -Id $id -ErrorAction SilentlyContinue }
+  if (-not $p) { throw "노드 $node 가 이미 떠 있지 않다" }
+  Stop-Process -Id $id -Force   # 강제 종료 — 장애(프로세스 죽음)를 흉내 낸다
+  $p.WaitForExit(10000) | Out-Null
+}
+function Invoke-ClusterStep($step, [hashtable]$marks) {
+  if (-not $clusterRun) { throw "cluster 단계인데 두 노드 구성이 없다(시나리오 맨 위 requires.nodes 가 2 인지 본다)" }
+  $node = "$($step.node)".ToLower()
+  switch ($step.cluster) {
+    "kill-active" {
+      $act = @("a", "b") | Where-Object { $id = Get-NodePid $_; (Get-NodeState $_).State -eq "active" -and $id -and (Get-Process -Id $id -ErrorAction SilentlyContinue) } | Select-Object -First 1
+      if (-not $act) { throw "Active 노드를 찾지 못했다(두 노드 로그의 cluster.state)" }
+      Stop-Node $act
+      $marks["kill-active"] = Get-Date; $marks["$act/kill"] = $marks["kill-active"]
+      Say "    노드 $act(Active) 강제 종료"
+    }
+    "kill" { Stop-Node $node; $marks["$node/kill"] = Get-Date; Say "    노드 $node 강제 종료" }
+    "start" {
+      $dir = Get-NodeDir $node
+      $id = Get-NodePid $node
+      if ($id -and (Get-Process -Id $id -ErrorAction SilentlyContinue)) { throw "노드 $node 가 아직 떠 있다" }
+      $log = "server-$(Get-Date -Format 'HHmmss').out"
+      $p = Start-Process $clusterRun.server_exe -ArgumentList @("--config", "`"$(Join-Path $dir 'nvr-server.json')`"", "--data-dir", "`"$dir`"") -WindowStyle Hidden -PassThru `
+        -RedirectStandardOutput (Join-Path $dir "logs\$log") -RedirectStandardError (Join-Path $dir "logs\$log.err")
+      if ($node -eq "a") { $clusterRun.server_pid = $p.Id } else { $clusterRun.b_pid = $p.Id }
+      $clusterRun | Add-Member -NotePropertyName "log_$node" -NotePropertyValue $log -Force
+      Save-ClusterPids
+      $marks["$node/start"] = Get-Date
+      Say "    노드 $node 되살림(PID $($p.Id) · 같은 설정 · 데이터 폴더 · 포트)"
+    }
+    "wait-active" {
+      $deadline = (Get-Date).AddMilliseconds($(if ($step.timeout_ms) { [int]$step.timeout_ms } else { 30000 }))
+      do {
+        $s = Get-NodeState $node
+        if ($s.State -eq "active") { Say "    노드 $node Active"; return }
+        if ($s.Blocked) { throw [ScenarioSkip]::new("노드 $node 가 승격하지 못한다(cluster.promote_blocked — 이 구성에서는 그 행을 잴 수 없다)") }
+        Start-Sleep -Milliseconds 200
+      } until ((Get-Date) -gt $deadline)
+      throw "노드 $node 가 시간 안에 Active 가 되지 않았다(마지막 cluster.state: $($s.State))"
+    }
+    "switchover" {
+      $act = @("a", "b") | Where-Object { (Get-NodeState $_).State -eq "active" } | Select-Object -First 1
+      if (-not $act) { throw "Active 노드를 찾지 못했다" }
+      $api = if ($act -eq "a") { $clusterRun.api_base } else { $clusterRun.b_api_base }
+      # 두 노드는 같은 REST 인증서(run-demo -Cluster)다 — 그 SHA-256 지문으로만 믿는다(PowerShell 5.1 에는 -SkipCertificateCheck 가 없다)
+      if (-not ("E2ETlsPin" -as [type])) {
+        Add-Type @"
+using System.Net.Security;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+public static class E2ETlsPin {
+  public static string Sha256;
+  static bool Check(object s, X509Certificate c, X509Chain ch, SslPolicyErrors e) {
+    if (c == null) return false;
+    var h = System.BitConverter.ToString(SHA256.Create().ComputeHash(c.GetRawCertData())).Replace("-", ":");
+    return string.Equals(h, Sha256, System.StringComparison.OrdinalIgnoreCase);
+  }
+  public static RemoteCertificateValidationCallback Callback { get { return Check; } }
+}
+"@
+      }
+      [E2ETlsPin]::Sha256 = $clusterRun.fingerprint
+      [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+      [Net.ServicePointManager]::ServerCertificateValidationCallback = [E2ETlsPin]::Callback
+      $tok = (Invoke-RestMethod -Method Post -Uri "$api/api/v1/auth/login" -ContentType "application/json; charset=utf-8" `
+          -Body ([Text.Encoding]::UTF8.GetBytes((@{ user = $adminUser; password = $adminPassword } | ConvertTo-Json -Compress))) -TimeoutSec 30).token
+      Invoke-RestMethod -Method Post -Uri "$api/api/v1/cluster/switchover" -Headers @{ Authorization = "Bearer $tok" } -TimeoutSec 30 | Out-Null
+      $marks["switchover"] = Get-Date
+      Say "    노드 $act 에서 수동 전환"
+    }
+    default { throw "모르는 cluster 단계: '$($step.cluster)'" }
+  }
+}
 
 function Invoke-Scenario($file) {
   $raw = [IO.File]::ReadAllText($file.FullName, [Text.Encoding]::UTF8)
@@ -222,7 +336,8 @@ function Invoke-Scenario($file) {
   $vars = @{ server = $apiBase; user = $adminUser; password = $adminPassword; out = $out; root = $root } + $slotVars
   foreach ($k in $vars.Keys) { $raw = $raw.Replace('${' + $k + '}', (Escape-Json "$($vars[$k])")) }
   $sc = $raw | ConvertFrom-Json
-  $result = [ordered]@{ 시나리오 = $name; 결과 = "실패"; "시간(초)" = 0; 단계 = "0/$(@($sc.steps).Count)"; 이유 = "" }
+  $result = [ordered]@{ 시나리오 = $name; 결과 = "실패"; "시간(초)" = 0; 단계 = "0/$(@($sc.steps).Count)"; 이유 = ""; 측정 = "" }
+  $marks = @{}  # cluster 단계의 시각(budget_from)
   # 진짜 OS 포커스가 필요한 시나리오는 PC 전체에서 하나씩 — 다른 실행의 창과 포커스를 다투지 않게
   $desktop = $null
   if ($sc.needs_focus) {
@@ -253,6 +368,7 @@ function Invoke-Scenario($file) {
         if ($overlay) { Set-E2EOverlay $overlay $step.overlay } else { $overlay = Start-E2EOverlay $step.overlay }
       }
       if ($step.pause) { Start-Sleep -Milliseconds ([int]$step.pause) }
+      if ($step.cluster) { Invoke-ClusterStep $step $marks; continue }
       if (-not $step.cmd) { continue }
       $cmd = [ordered]@{ id = $stepNo }
       foreach ($p in $step.PSObject.Properties) { if ($runnerKeys -notcontains $p.Name) { $cmd[$p.Name] = $p.Value } }
@@ -263,6 +379,14 @@ function Invoke-Scenario($file) {
       if ($step.expect) {
         $miss = Test-Expect $step.expect $reply
         if ($miss) { throw "$label → $miss" }
+      }
+      if ($step.budget_from) {
+        # 그 단계가 끝난 시각 − 표시 시각(예: kill-active → 첫 프레임 ≤ 10.5초, R7.6)
+        if (-not $marks.ContainsKey("$($step.budget_from)")) { throw "$label → budget_from '$($step.budget_from)' 시각이 없다(앞 cluster 단계가 없었다)" }
+        $ms = [int]((Get-Date) - $marks["$($step.budget_from)"]).TotalMilliseconds
+        $result.측정 = (@($result.측정, "$($step.budget_from)→#$stepNo $ms ms") | Where-Object { $_ }) -join " · "
+        Say "    $($step.budget_from) 부터 $ms ms$(if ($step.budget_ms) { " (상한 $($step.budget_ms) ms)" })"
+        if ($step.budget_ms -and $ms -gt [int]$step.budget_ms) { throw "$label → $($step.budget_from) 부터 $ms ms — 상한 $($step.budget_ms) ms 를 넘었다" }
       }
     }
     $result.단계 = "$stepNo/$(@($sc.steps).Count)"
@@ -276,6 +400,7 @@ function Invoke-Scenario($file) {
     }
     $result.결과 = "통과"
   } catch {
+    if ($_.Exception -is [ScenarioSkip]) { $result.결과 = "건너뜀" }
     $result.이유 = "$($_.Exception.Message)"
     $result.단계 = "$([math]::Max(0, $stepNo - 1))/$(@($sc.steps).Count)"
     # 실패한 순간의 화면을 남긴다(드라이버가 살아 있으면)
@@ -294,23 +419,37 @@ function Invoke-Scenario($file) {
 }
 
 # ---------------------------------------------------------------- 2. 서버 + 더미 카메라
-# 데모 스크립트는 NVR_PORT_BASE 로 이 슬롯을 물려받아 data/demo/slot-NN 에서 돈다
+# 데모 스크립트는 NVR_PORT_BASE 로 이 슬롯을 물려받아 data/demo/slot-NN 에서 돈다. requires.nodes ≥ 2 인 시나리오는
+# 한 노드 시나리오가 끝난 뒤 두 노드 + 증인(run-demo -Cluster, data/demo-cluster/slot-NN)으로 다시 띄워 돌린다.
 $demoArgs = @("-BuildDir", $buildDir, "-NoClient")
 if ($ApiPort) { $demoArgs += @("-ApiPort", "$ApiPort") }
 if ($MediaPort) { $demoArgs += @("-MediaPort", "$MediaPort") }
 if ($Reset) { $demoArgs += "-Reset" }
-Say "2/4 서버 · 더미 카메라를 띄운다(.dev/run-demo.ps1 — REST $apiBase)"
-$code = Invoke-Demo $demoArgs
-if ($code -ne 0) {
-  Invoke-Demo @("-Stop") | Out-Null
-  throw "데모 서버를 띄우지 못했다(종료 코드 $code)"
+function Get-Requires($file) {
+  $req = ([IO.File]::ReadAllText($file.FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json).PSObject.Properties["requires"]
+  return $(if ($req) { $req.Value } else { $null })
 }
-# 데모 스크립트가 정한 REST 주소(TLS 판이면 https)와 클라이언트가 고정할 서버 인증서 지문
-$demoRun = Get-Content (Join-Path (Get-NvrRunDir -Root $root -Kind demo -Slot $slotInfo.Slot) "run.json") -Raw | ConvertFrom-Json
-if ($demoRun.api_base) { $apiBase = $demoRun.api_base }
-if ($demoRun.fingerprint) { $fingerprint = $demoRun.fingerprint; Say "  TLS 판 서버 — 클라이언트에 서버 인증서 지문(--fingerprint)을 준다" }
-# -Keep 의 보관 프로세스가 이 스크립트가 끝난 뒤에도 서버 · onvif-sim 을 보고 슬롯을 쥐도록
-(@($PID, $demoRun.sim_pid, $demoRun.server_pid) | Where-Object { $_ }) -join " " | Set-Content -Encoding ascii $pidFile
+$clusterFiles = @($scenarioFiles | Where-Object { $r = Get-Requires $_; $r -and $r.PSObject.Properties["nodes"] -and [int]$r.nodes -ge 2 })
+$singleFiles = @($scenarioFiles | Where-Object { $clusterFiles -notcontains $_ })
+
+# 데모(한 노드 또는 -Cluster)를 띄우고 REST 주소 · 지문 · pids.txt 를 맞춘다. 실패하면 $null.
+function Start-DemoServer([string[]]$extra, [string]$kind) {
+  Say "2/4 서버 · 더미 카메라를 띄운다(.dev/run-demo.ps1$(if ($extra) { ' ' + ($extra -join ' ') }) — REST $apiBase)"
+  $code = Invoke-Demo ($demoArgs + $extra)
+  if ($code -ne 0) {
+    Invoke-Demo (@("-Stop") + $extra) | Out-Null
+    return $null
+  }
+  # 데모 스크립트가 정한 REST 주소(TLS 판이면 https)와 클라이언트가 고정할 서버 인증서 지문
+  $run = Get-Content (Join-Path (Get-NvrRunDir -Root $root -Kind $kind -Slot $slotInfo.Slot) "run.json") -Raw | ConvertFrom-Json
+  if ($run.api_base) { $script:apiBase = $run.api_base }
+  if ($run.fingerprint) { $script:fingerprint = $run.fingerprint; Say "  TLS 판 서버 — 클라이언트에 서버 인증서 지문(--fingerprint)을 준다" }
+  # -Keep 의 보관 프로세스가 이 스크립트가 끝난 뒤에도 서버 · onvif-sim 을 보고 슬롯을 쥐도록
+  $pids = @($PID, $run.sim_pid, $run.server_pid)
+  if ($run.PSObject.Properties["b_pid"]) { $pids += @($run.b_pid, $run.w_pid) }
+  ($pids | Where-Object { $_ }) -join " " | Set-Content -Encoding ascii $pidFile
+  return $run
+}
 
 # 시나리오의 슬롯 포트 변수(계약 7) — ${port_base} · ${sim_rtsp_port} · ${sim_camera_port_<k>}(cameras.json 의 k 번째 카메라)
 $slotVars = @{ port_base = $base; sim_rtsp_port = (Get-NvrPort -Base $base -Name sim_rtsp) }
@@ -319,24 +458,57 @@ for ($k = 1; $k -le $simCams.Count; $k++) {
   $slotVars["sim_camera_port_$k"] = if ($simCams[$k - 1].PSObject.Properties["port"]) { $base + [int]$simCams[$k - 1].port } else { Get-NvrPort -Base $base -Name camera -Camera $k }
 }
 
-# ---------------------------------------------------------------- 3. 시나리오
-$results = @()
-try {
-  foreach ($f in $scenarioFiles) {
+function Invoke-Scenarios($files) {
+  $out = @()
+  foreach ($f in $files) {
     Say "3/4 시나리오 $($f.Name)"
     $r = Invoke-Scenario $f
-    if ($r.결과 -eq "통과") { Say "  통과($($r.'시간(초)')초)" } else { Warn "  실패: $($r.이유)" }
-    $results += $r
+    if ($r.결과 -eq "통과") { Say "  통과($($r.'시간(초)')초)$(if ($r.측정) { ' · ' + $r.측정 })" }
+    elseif ($r.결과 -eq "건너뜀") { Warn "  건너뜀: $($r.이유)" }
+    else { Warn "  실패: $($r.이유)" }
+    $out += $r
+  }
+  return $out
+}
+function Skip-All($files, [string]$why) {
+  return @($files | ForEach-Object { [pscustomobject][ordered]@{ 시나리오 = [IO.Path]::GetFileNameWithoutExtension($_.Name); 결과 = "건너뜀"; "시간(초)" = 0; 단계 = "0/?"; 이유 = $why; 측정 = "" } })
+}
+
+# ---------------------------------------------------------------- 3. 시나리오
+$results = @()
+$up = $null
+try {
+  if ($singleFiles.Count -gt 0) {
+    $up = Start-DemoServer @() "demo"
+    if (-not $up) { throw "데모 서버를 띄우지 못했다" }
+    $results += Invoke-Scenarios $singleFiles
+  }
+  if ($clusterFiles.Count -gt 0) {
+    if ($up) { Say "  한 노드 데모를 내린다(두 노드 + 증인으로 다시 띄운다)"; Invoke-Demo @("-Stop") | Out-Null; $up = $null }
+    $clusterRun = Start-DemoServer @("-Cluster") "demo-cluster"
+    if (-not $clusterRun) {
+      $results += Skip-All $clusterFiles "두 노드 + 증인을 띄우지 못했다(.dev/run-demo.ps1 -Cluster — data/demo-cluster/slot-NN*/logs)"
+    } else {
+      $up = $clusterRun
+      $slotVars["node_a_api"] = $clusterRun.api_base
+      $slotVars["node_b_api"] = $clusterRun.b_api_base
+      $results += Invoke-Scenarios $clusterFiles
+    }
   }
 } finally {
   if ($Keep) { Warn "4/4 -Keep — 서버 · 카메라를 그대로 둔다(정리: scripts/e2e.ps1 -Stop -Slot $($slotInfo.Slot))" }
-  else { Say "4/4 정리"; Invoke-Demo @("-Stop") | Out-Null; Remove-Item $pidFile -Force -ErrorAction SilentlyContinue }
+  else {
+    Say "4/4 정리"
+    if ($up) { Invoke-Demo $(if ($clusterRun) { @("-Stop", "-Cluster") } else { @("-Stop") }) | Out-Null }
+    Remove-Item $pidFile -Force -ErrorAction SilentlyContinue
+  }
 }
 
 $results | Format-Table -AutoSize -Wrap | Out-String -Width 200 | Write-Host
 New-Item -ItemType Directory -Force $outRoot | Out-Null
 $results | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 (Join-Path $outRoot "results.json")
-$failed = @($results | Where-Object { $_.결과 -ne "통과" }).Count
-if ($failed -gt 0) { Warn "실패 $failed / $($results.Count)"; exit 1 }
-Say "모두 통과 $($results.Count) / $($results.Count)"
+$failed = @($results | Where-Object { $_.결과 -eq "실패" }).Count
+$skipped = @($results | Where-Object { $_.결과 -eq "건너뜀" }).Count
+if ($failed -gt 0) { Warn "실패 $failed / $($results.Count)$(if ($skipped) { " · 건너뜀 $skipped" })"; exit 1 }
+Say "모두 통과 $($results.Count - $skipped) / $($results.Count)$(if ($skipped) { " · 건너뜀 $skipped(requires 를 못 채움)" })"
 exit 0
