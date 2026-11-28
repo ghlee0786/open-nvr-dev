@@ -1,0 +1,35 @@
+{
+  "name": "s0-login-failures",
+  "description": "S0 로그인 실패 · 회복(디자인 S0-01 · S0-03 · PRD 「평문 주소 입력 거부」) — 서버 칸에 평문 주소(http://) → 보내지 않고 「암호화하지 않은 주소」 실패(loginState other) → 닿지 않는 https 주소 → 「모든 노드에 접속할 수 없습니다 · n초 뒤 다시 시도」(unreachable) → 재시도 타이머가 스스로 다시 로그인(로그인 중 상자) → 다시 unreachable → 실제 서버 주소로 로그인(연결됨). 틀린 비밀번호(login_failed)는 s0-login 몫. 계정 잠금(5회 실패)은 데모의 하나뿐인 관리자 계정을 잠가 같은 실행의 다른 시나리오를 막으므로 e2e 에서 빼고 서버 내부 시험(nvrsrv api_test locked_until_us)과 클라이언트 시험(LoginScreen 잠김 표시)이 맡는다",
+  "steps": [
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+
+    { "note": "평문 주소 — 비밀번호를 보내지 않고 거부", "cmd": "key", "objectName": "loginServers", "seq": "Ctrl+A" },
+    { "cmd": "type", "objectName": "loginServers", "text": "http://127.0.0.1:1" },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "cmd": "wait", "objectName": "S0", "property": "loginState", "value": "other", "timeout_ms": 30000 },
+    { "note": "문구는 칸 너비로 줄바꿈된다 — 앞부분만", "cmd": "state", "objectName": "S0-03", "expect_prefix": { "text": "✕ 로그인하지 못했다: 암호화하지" } },
+    { "cmd": "grab", "objectName": "S0", "path": "plain-address.png" },
+
+    { "note": "닿지 않는 https 주소 — 모든 노드 불가 · 재시도 타이머", "cmd": "key", "objectName": "loginServers", "seq": "Ctrl+A" },
+    { "cmd": "type", "objectName": "loginServers", "text": "https://127.0.0.1:1" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "cmd": "wait", "objectName": "S0", "property": "loginState", "value": "unreachable", "timeout_ms": 30000 },
+    { "cmd": "state", "objectName": "S0-03", "expect_prefix": { "text": "✕ 모든 노드에 접속할 수 없습니다 · " } },
+    { "cmd": "grab", "objectName": "S0", "path": "unreachable.png" },
+    { "note": "시각이 되면 같은 입력으로 스스로 다시 로그인한다(로그인 중 상자)", "cmd": "wait", "objectName": "loginProgress", "property": "visible", "value": true, "timeout_ms": 20000 },
+    { "note": "또 닿지 않으면 다시 실패 상태 · 재시도 안내", "cmd": "wait", "objectName": "S0", "property": "loginState", "value": "unreachable", "timeout_ms": 30000 },
+
+    { "note": "실제 서버 주소로 — 로그인", "cmd": "key", "objectName": "loginServers", "seq": "Ctrl+A" },
+    { "cmd": "type", "objectName": "loginServers", "text": "${server}" },
+    { "note": "연결 불가 뒤에는 재시도용 비밀번호가 칸에 남아 있다(login_flow) — 덮어쓴다", "cmd": "key", "objectName": "loginPassword", "seq": "Ctrl+A" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "cmd": "wait", "objectName": "livePage", "timeout_ms": 10000 },
+    { "cmd": "grab", "window": true, "path": "recovered.png" }
+  ]
+}
