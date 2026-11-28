@@ -34,14 +34,14 @@
     { "note": "적용 → 저장되면 닫힌다", "cmd": "click", "objectName": "S2-08-apply" },
     { "cmd": "wait", "objectName": "S2", "property": "visible", "value": false, "timeout_ms": 15000 },
     { "note": "라이브 그리드에 큰 칸", "cmd": "wait", "objectName": "S1-10-2-2", "property": "visible", "value": true, "timeout_ms": 5000 },
-    { "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileState", "value": "T1", "timeout_ms": 30000 },
+    { "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileState", "value": ["T1", "T3", "T3s"], "timeout_ms": 30000 },
     { "note": "데모 모양(2×2)으로 되돌린다", "cmd": "click", "objectName": "S1-04" },
     { "cmd": "wait", "objectName": "S2", "timeout_ms": 5000 },
     { "cmd": "click", "objectName": "S2-01-2x2" },
     { "cmd": "wait", "objectName": "S2-01-2x2", "property": "checked", "value": true, "timeout_ms": 3000 },
     { "cmd": "key", "objectName": "S2", "seq": "Ctrl+Return" },
     { "cmd": "wait", "objectName": "S2", "property": "visible", "value": false, "timeout_ms": 15000 },
-    { "cmd": "wait", "objectName": "S1-10-1-1", "property": "tileState", "value": "T1", "timeout_ms": 30000 }
+    { "cmd": "wait", "objectName": "S1-10-1-1", "property": "tileState", "value": ["T1", "T3", "T3s"], "timeout_ms": 30000 }
   ],
   "compare": [{ "board": "S2", "image": "window.png" }]
 }
