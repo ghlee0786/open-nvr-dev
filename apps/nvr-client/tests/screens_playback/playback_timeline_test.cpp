@@ -154,6 +154,33 @@ TEST(PlaybackLanes, SpanKindsFromServer) {
 }
 
 // 타임라인 위젯 — 불러오는 중이면 재생 위치 · 깃발을 숨기고, 누르면 그 시각, 휠 = 축척(scaleChanged).
+// U-046 시연 결함 3: 카메라를 15:00 에 등록 — 그 앞(00:00~15:00)이 장애 공백 빗금으로 덮여 몇 분짜리 녹화가 묻혔다.
+// 서버 recording_since_us(가장 이른 녹화 시작) 앞은 '없음'(장애 아님). 필드가 없거나 null 이면 지금처럼 장애 공백.
+// 24h 에서도 녹화 막대는 최소 3px(장애 · 스케줄 등 빈 구간 원인은 1px 그대로).
+TEST(PlaybackLanes, BeforeRecordingSinceIsNotAFailure) {
+  const qint64 d0 = at(0, 0), d1 = at(kToday.addDays(1), 0, 0);
+  const QString plan(24, QLatin1Char('c'));
+  json cam = {{"id", "a"}, {"spans", {{at(15, 0), at(15, 5), 1}}}, {"recording_since_us", at(15, 0)}};
+  QList<Span> s = laneSpans(cam, d0, d1, plan, kToday, kSeoul);
+  ASSERT_FALSE(s.isEmpty());
+  EXPECT_EQ(s[0].kind, SpanKind::Continuous);  // 첫 구간이 곧 녹화 — 그 앞은 그리지 않는다
+  EXPECT_EQ(s[0].s, at(15, 0));
+  EXPECT_EQ(s.back().kind, SpanKind::Fail);  // 녹화가 끊긴 뒤는 그대로 장애 공백
+  EXPECT_EQ(s.back().s, at(15, 5));
+  json absent = cam, null_since = cam;
+  absent.erase("recording_since_us");      // 옛 서버
+  null_since["recording_since_us"] = nullptr;  // 녹화가 한 번도 없음 — 등록 전인지 장애인지 모른다
+  for (const json& old : {absent, null_since}) {
+    s = laneSpans(old, d0, d1, plan, kToday, kSeoul);
+    ASSERT_FALSE(s.isEmpty());
+    EXPECT_EQ(s[0].kind, SpanKind::Fail);  // 모르면 지금처럼
+    EXPECT_EQ(s[0].s, d0);
+  }
+  EXPECT_EQ(minBarWidth(SpanKind::Continuous), 3.0);
+  EXPECT_EQ(minBarWidth(SpanKind::Event), 3.0);
+  EXPECT_EQ(minBarWidth(SpanKind::Fail), 1.0);
+}
+
 TEST(PlaybackTimelineWidget, LoadingPlayheadClickWheel) {
   ui::ThemeManager::instance().setTheme(ui::Theme::Dark);
   PlaybackTimeline tl;

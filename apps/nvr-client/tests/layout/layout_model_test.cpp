@@ -173,6 +173,33 @@ TEST(LayoutModel, GridEdits) {
   expectOne("setGridSize shrink");
 }
 
+// U-046 시연 결함 2 · 디자인 S1-03: 분할을 줄여 넘친 카메라는 탭에 숨김으로 남고(hidden), 다시 늘리면 빈 칸에 차례로 돌아온다.
+// hidden 은 레이아웃 JSON(PRD R11)의 탭 키 — 비면 쓰지 않는다
+TEST(LayoutModel, ShrinkKeepsOverflowHiddenAndGrowRefills) {
+  LayoutModel m;
+  const QString t = m.addTab("탭");
+  m.setGridSize(t, 2, 2);
+  m.dropCameras(t, 0, 0, {"a", "b", "c"});
+  EXPECT_EQ(m.setGridSize(t, 1, 1), (QStringList{"b", "c"}));
+  EXPECT_EQ(m.tab(t)->hidden, (std::vector<std::string>{"b", "c"}));
+  EXPECT_TRUE(m.setGridSize(t, 2, 2).isEmpty());
+  std::vector<std::string> shown;
+  for (const Cell& c : m.tab(t)->grid.cells)
+    if (c.camera) shown.push_back(*c.camera);
+  EXPECT_EQ(shown, (std::vector<std::string>{"a", "b", "c"}));
+  EXPECT_TRUE(m.tab(t)->hidden.empty());
+
+  m.setGridSize(t, 1, 1);
+  const nlohmann::json j = tabToJson(*m.tab(t));
+  EXPECT_EQ(j["hidden"], nlohmann::json::array({"b", "c"}));
+  Layout l = fromJson({{"live", {{"tabs", nlohmann::json::array({j})}}}});
+  ASSERT_EQ(l.tabs.size(), 1u);
+  EXPECT_EQ(l.tabs[0].hidden, (std::vector<std::string>{"b", "c"}));
+  EXPECT_FALSE(l.tabs[0].extra.contains("hidden"));
+  m.setGridSize(t, 2, 2);
+  EXPECT_FALSE(tabToJson(*m.tab(t)).contains("hidden"));
+}
+
 TEST(LayoutModel, ReplaceNormalizesAndSetVersionIsSilent) {
   LayoutModel m;
   Spies s(m);

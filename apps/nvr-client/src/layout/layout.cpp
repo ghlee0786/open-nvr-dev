@@ -71,7 +71,10 @@ Tab tabFromJson(const json& j) {
     for (const json& cj : cells)
       if (auto cell = cellFromJson(cj)) t.grid.cells.push_back(std::move(*cell));
   t.grid = normalize(std::move(t.grid));
-  t.extra = unknownKeys(j, {"id", "name", "dwell_s", "in_rotation", "grid"});
+  if (const json& h = member(j, "hidden"); h.is_array())
+    for (const json& cam : h)
+      if (cam.is_string()) t.hidden.push_back(cam.get<std::string>());
+  t.extra = unknownKeys(j, {"id", "name", "dwell_s", "in_rotation", "grid", "hidden"});
   if (json ge = unknownKeys(g, {"rows", "cols", "cells"}); !ge.empty()) t.extra["grid"] = std::move(ge);
   return t;
 }
@@ -131,6 +134,7 @@ json tabToJson(const Tab& t) {
   j["dwell_s"] = t.dwell_s;
   j["in_rotation"] = t.in_rotation;
   j["grid"] = std::move(g);
+  if (!t.hidden.empty()) j["hidden"] = t.hidden;
   return j;
 }
 

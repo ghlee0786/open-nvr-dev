@@ -13,7 +13,6 @@ using nlohmann::json;
 
 namespace {
 
-constexpr const char* kHiddenKey = "hidden";
 constexpr const char* kPauseOnInputKey = "pause_on_input";
 constexpr const char* kRotateWindowsKey = "rotate_windows";
 
@@ -65,14 +64,13 @@ QString editorPresetOf(const layout::Grid& grid) {
 }
 
 std::vector<std::string> GridDraft::hiddenOf(const layout::Tab& t) {
+  // 숨김은 탭 hidden(PRD R11 탭 키 "hidden" — layout::Tab::hidden, U-046 시연 결함 2)
   std::vector<std::string> out;
-  auto it = t.extra.find(kHiddenKey);
-  if (it == t.extra.end() || !it->is_array()) return out;
   std::set<std::string> placed;
   for (const layout::Cell& c : t.grid.cells)
     if (c.camera) placed.insert(*c.camera);
-  for (const json& v : *it)
-    if (v.is_string() && !v.get<std::string>().empty() && !placed.count(v.get<std::string>())) out.push_back(v.get<std::string>());
+  for (const std::string& id : t.hidden)
+    if (!id.empty() && !placed.count(id)) out.push_back(id);
   return out;
 }
 
@@ -236,11 +234,8 @@ layout::Layout GridDraft::applyTo(layout::Layout current) const {
     t.dwell_s = state_.tab.dwell_s;
     t.in_rotation = state_.tab.in_rotation;
     t.grid = state_.tab.grid;
-    if (!t.extra.is_object()) t.extra = json::object();
-    if (state_.hidden.empty())
-      t.extra.erase(kHiddenKey);
-    else
-      t.extra[kHiddenKey] = state_.hidden;
+    t.hidden = state_.hidden;
+    if (t.extra.is_object()) t.extra.erase("hidden");  // 옛 저장 자리 — 읽지 않고 지우기만
   }
   // 순서: 작업본에 있는 탭은 그 순서로, 그 사이 새로 생긴 탭은 뒤에 원래 순서대로
   std::stable_sort(current.tabs.begin(), current.tabs.end(), [&](const layout::Tab& a, const layout::Tab& b) {

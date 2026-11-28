@@ -1,6 +1,7 @@
 #include "screens/playback/playback_lanes.h"
 
 #include <algorithm>
+#include <optional>
 
 #include <QDateTime>
 
@@ -165,6 +166,8 @@ QString spanKindId(SpanKind kind) {
 
 bool spanKindLabeled(SpanKind kind) { return kind != SpanKind::Continuous && kind != SpanKind::Event; }
 
+double minBarWidth(SpanKind kind) { return kind == SpanKind::Continuous || kind == SpanKind::Event ? 3.0 : 1.0; }
+
 QString dayPlan(const json& camera, QDate day) {
   const json& rec = field(camera, "recording");
   const QString mode = str(field(rec, "mode"));
@@ -210,8 +213,12 @@ QList<Span> laneSpans(const json& entry, qint64 from_us, qint64 until_us, const 
   const QList<Range> denied = ranges(field(entry, "forbidden"), false, false);
   const QList<Range> other = ranges(field(entry, "elsewhere"), false, true);
   const QList<Range> reasons = ranges(field(entry, "gap_reason"), false, true);
+  // 가장 이른 녹화 시작(서버 recording_since_us) — 그 앞은 녹화 전이라 장애 공백이 아니다. 없거나 null 이면 모른다(지금처럼)
+  const json& since_j = field(entry, "recording_since_us");
+  const std::optional<qint64> since = since_j.is_number_integer() ? std::optional(since_j.get<qint64>()) : std::nullopt;
 
   QList<qint64> cuts{from_us, until_us};
+  if (since && *since > from_us && *since < until_us) cuts << *since;
   for (const QList<Range>* list : {&rec, &denied, &other})
     for (const Range& r : *list) cuts << r.s << r.e;
   QList<qint64> hours;
@@ -233,6 +240,8 @@ QList<Span> laneSpans(const json& entry, qint64 from_us, qint64 until_us, const 
       s.kind = SpanKind::Elsewhere;
       s.why = o->why.isEmpty() ? QStringLiteral("다른 노드가 녹화 · 지금 접근 불가")
                                : QStringLiteral("%1 가 녹화 · 지금 접근 불가").arg(o->why);
+    } else if (since && a < *since) {
+      continue;  // 녹화 전 — 원인 없는 '없음'(U-046 시연 결함 3)
     } else {
       int h = 0;
       while (h < 23 && a >= hours[h + 1]) ++h;
