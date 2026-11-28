@@ -1,5 +1,8 @@
 // 시험 모드 · 상태 응답(PRD R1.5 · R12.2, 작업 목록 A1): 시험 모드 구성을 받지 않는 빌드 · 구성은 nvr-server 가 키를 열기
 // 전에 종료 코드 1 과 server.test_mode_refused 로 멈추고, /system/health 는 crypto · clock · test_mode 를 낸다.
+#include <chrono>
+#include <thread>
+
 #include <gtest/gtest.h>
 
 #include "server_env.h"
@@ -87,7 +90,15 @@ TEST(TestMode, HealthReportsVolumesWithoutPaths) {
   ASSERT_NO_THROW(srv.start());
   const std::string token = srv.login(kAdminUser, kAdminPw);
   ASSERT_FALSE(token.empty()) << srv.output();
-  const auto h = http(srv.apiPort(), "GET", "/api/v1/system/health", token);
+  // 공간은 작업 스레드가 재어 캐시에 둔다 — 뜬 직후에는 아직 null 일 수 있어 잴 때까지 기다린다
+  auto h = http(srv.apiPort(), "GET", "/api/v1/system/health", token);
+  for (int i = 0; i < 100; ++i) {
+    if (h.status == 200 && h.body["volumes"].is_array() && !h.body["volumes"].empty() &&
+        h.body["volumes"][0]["total_bytes"].is_number_integer())
+      break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    h = http(srv.apiPort(), "GET", "/api/v1/system/health", token);
+  }
   ASSERT_EQ(h.status, 200) << h.body.dump();
   ASSERT_TRUE(h.body["volumes"].is_array()) << h.body.dump();
   ASSERT_FALSE(h.body["volumes"].empty()) << h.body.dump();
@@ -99,7 +110,8 @@ TEST(TestMode, HealthReportsVolumesWithoutPaths) {
     ASSERT_TRUE(v["free_bytes"].is_number_integer()) << v.dump();
     EXPECT_GT(v["total_bytes"].get<int64_t>(), 0);
     EXPECT_LE(v["free_bytes"].get<int64_t>(), v["total_bytes"].get<int64_t>());
-    EXPECT_EQ(v.size(), 5u) << "정한 다섯 필드만: " << v.dump();
+    EXPECT_TRUE(v["measured_us"].is_number_integer()) << v.dump();
+    EXPECT_EQ(v.size(), 6u) << "정한 여섯 필드만: " << v.dump();
   }
   const std::string body = h.body.dump();
   for (const fs::path& p : {srv.dataDir(), tmp.path()}) {
