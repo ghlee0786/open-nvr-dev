@@ -194,7 +194,7 @@ if ($Headless) {
   Say "needs_focus 시나리오만 $($scenarioFiles.Count)개(헤디드)"
 }
 # 증빙에서 가릴 낱말 — 데모 관리자 · 이 PC 이름(조작 잠금 띠 「관제석 <PC 이름>」 S1-18-since · 알람 콘솔 관제석 글, t183 E1)
-$maskWords = @($adminUser, $env:COMPUTERNAME) | Where-Object { $_ }
+$maskWords = @($adminUser, $env:COMPUTERNAME, [System.Net.Dns]::GetHostName()) | Where-Object { $_ } | Sort-Object -Unique  # PC 이름은 NetBIOS · DNS 둘 다(QSysInfo::machineHostName 은 DNS 쪽, t183 MINOR)
 # 늘 칠할 위젯 — 조작 잠금 띠 「관제석 <PC 이름> · 시각」 · 알람 콘솔 「… 관제석 …」(t183 E1, 드라이버 grab redact_names)
 $maskNames = @("S1-18-since", "S16-05-label", "S8-03", "S8-04-empty-sub")  # S8: 검색 위치 콤보 · 빈 결과 문구 = 이 PC 의 LAN 대역(t17s E2)
 $evRoot = $null
