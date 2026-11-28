@@ -9,7 +9,7 @@
 using nlohmann::json;
 using namespace nvr::server;
 
-// 설정 표(Database::configTables)가 바뀌면 {table, id}. 카메라는 그 카메라 권한, 계정 · 역할은 user.manage 에만, 그 밖의 설정 표는
+// 설정 표(Database::configTables)가 바뀌면 {table, id}. 카메라는 그 카메라 권한, 계정 · 역할은 user.manage · system.config 에만, 그 밖의 설정 표는
 // 로그인한 연결 모두. 여러 열 PK 는 id 가 PK 객체다. 설정 표가 아니면 내지 않는다.
 TEST(SseEvents, ConfigChangedForConfigTablesWithScope) {
   const auto cam = api::configChangedEvent({"cameras", "upsert", {{"id", "c1"}}});
@@ -21,7 +21,7 @@ TEST(SseEvents, ConfigChangedForConfigTablesWithScope) {
   for (const char* t : {"users", "roles", "user_roles"}) {
     const auto e = api::configChangedEvent({t, "delete", {{"id", "x"}}});
     ASSERT_TRUE(e) << t;
-    EXPECT_EQ(e->scope.perms_any, std::vector<std::string>{"user.manage"}) << t;
+    EXPECT_EQ(e->scope.perms_any, (std::vector<std::string>{"user.manage", "system.config"})) << t;
     EXPECT_FALSE(e->scope.camera_id) << t;
   }
 
