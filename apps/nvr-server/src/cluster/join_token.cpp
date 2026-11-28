@@ -262,26 +262,31 @@ JoinOutcome joinCluster(const JoinToken& t, const std::string& node_id, const st
   auto p = pinnedClient(t, false, timeout_ms);
   if (!p) return {false, "bad_url", {}};
   certs.generateKey();
+  // 실패하면 이번 시도의 대기 키 · 대기 인증서를 남기지 않는다(리뷰 bcfc MINOR)
+  auto fail = [&certs](std::string reason) {
+    certs.discardUnactivated();
+    return JoinOutcome{false, std::move(reason), {}};
+  };
   const json body = {{"secret", t.secret}, {"node_id", node_id}, {"url", self_url}, {"role", role},
                      {"csr", certs.makeCsr({node_id, {}})}};
   auto r = p->cli->Post("/api/v1/cluster/join", body.dump(), "application/json");
-  if (!r) return {false, p->refused ? "node_fp_mismatch" : "unreachable", {}};
+  if (!r) return fail(p->refused ? "node_fp_mismatch" : "unreachable");
   const json j = json::parse(r->body, nullptr, false);
   if (r->status == 403 && j.is_object())
-    return {false, "join_refused:" + j["error"]["details"].value("reason", std::string("unknown")), {}};
+    return fail("join_refused:" + j["error"]["details"].value("reason", std::string("unknown")));
   if (r->status != 200 || !j.is_object() || !j.contains("chain_pem") || !j.contains("ca_pem"))
-    return {false, "join_failed_" + std::to_string(r->status), {}};
+    return fail("join_failed_" + std::to_string(r->status));
   const std::string ca = j["ca_pem"].get<std::string>();
-  if (!caFingerprintMatches(ca, t.ca_fp)) return {false, "ca_fp_mismatch", {}};  // 아무 인증서도 저장하지 않는다
+  if (!caFingerprintMatches(ca, t.ca_fp)) return fail("ca_fp_mismatch");  // 아무 인증서도 저장하지 않는다
   try {
     const auto staged = certs.stage(certs.importPem(j["chain_pem"].get<std::string>(), {}));
     const std::string want = "URI:urn:nvr:node:" + node_id;
-    if (std::find(staged.san.begin(), staged.san.end(), want) == staged.san.end()) return {false, "cert_node_id_mismatch", {}};
+    if (std::find(staged.san.begin(), staged.san.end(), want) == staged.san.end()) return fail("cert_node_id_mismatch");
     certs.trustClusterCa(ca);
     certs.activate();
   } catch (const std::exception& e) {
     nvr::log::json({{"level", "error"}, {"event", "cluster.join_store_failed"}, {"error", e.what()}});
-    return {false, "store_failed", {}};
+    return fail("store_failed");
   }
   return {true, "ok", j.value("cluster", json::object())};
 }

@@ -139,6 +139,12 @@ int CertStore::rewrapKeys() {
   return n;
 }
 
+void CertStore::discardUnactivated() {
+  std::lock_guard lk(writeMutex());
+  std::error_code ec;
+  for (const char* name : {"pending.pem", "staged.pem"}) std::filesystem::remove(dir_ / name, ec);
+}
+
 std::vector<std::filesystem::path> CertStore::quarantineUnreadable() {
   std::lock_guard lk(writeMutex());
   std::vector<std::filesystem::path> moved;

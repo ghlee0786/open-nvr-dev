@@ -30,6 +30,16 @@ bool isDbFile(const fs::path& p) {
   return false;
 }
 
+// 지워도 되는 설치 폴더인가 — 비었거나 드라이브 뿌리거나 표식 파일(markers 중 하나)이 없으면 아니다. 따옴표 없는 서비스 등록에서
+// 잘린 경로("...\Program" ← "...\Program Files\...")는 표식이 없어 걸린다(리뷰 bcfc MINOR).
+bool installDir(const fs::path& p, std::initializer_list<const char*> markers) {
+  std::error_code ec;
+  if (p.empty() || !p.has_relative_path()) return false;
+  for (const char* m : markers)
+    if (fs::is_regular_file(p / m, ec)) return true;
+  return false;
+}
+
 }  // namespace
 
 int restoreUpgrade(const fs::path& backup, const RestoreServiceOps& ops, std::ostream& out) {
@@ -47,6 +57,8 @@ int restoreUpgrade(const fs::path& backup, const RestoreServiceOps& ops, std::os
   const fs::path data = backup.parent_path().parent_path();  // <data>\upgrade\<이름>
   const fs::path program = ops.program_dir ? ops.program_dir() : fs::path();
   if (program.empty()) return finish("failed", "program_dir_unknown", 1);
+  if (!installDir(program, {"nvr-server.exe", "nvr-server"})) return finish("failed", "program_dir_unsafe", 1);
+  if (!installDir(data, {"nvr-server.json"})) return finish("failed", "data_dir_unsafe", 1);
   if (!ops.stop || !ops.stop()) return finish("failed", "service_stop_failed", 1);
   try {
     mirror(backup / "program", program);
