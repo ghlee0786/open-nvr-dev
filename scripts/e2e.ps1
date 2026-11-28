@@ -213,7 +213,7 @@ function Test-Expect($expect, $reply) {
   return $null
 }
 
-$runnerKeys = @("note", "pause", "expect", "overlay", "cluster", "node", "budget_from", "budget_ms")
+$runnerKeys = @("note", "pause", "expect", "expect_prefix", "overlay", "cluster", "node", "budget_from", "budget_ms")
 
 # ---------------------------------------------------------------- 두 노드 + 증인(시나리오 requires.nodes ≥ 2 — .dev/run-demo.ps1 -Cluster)
 # 단계 "cluster": kill-active · kill(node a|b) · start(node a|b) · wait-active(node, timeout_ms) · switchover(지금 Active 에서
@@ -379,6 +379,13 @@ function Invoke-Scenario($file) {
       if ($step.expect) {
         $miss = Test-Expect $step.expect $reply
         if ($miss) { throw "$label → $miss" }
+      }
+      if ($step.expect_prefix) {
+        # 값이 그 글로 시작하면 통과(예: 「자동 저장됨 HH:MM」 처럼 시각이 붙는 글)
+        foreach ($p in $step.expect_prefix.PSObject.Properties) {
+          $have = "$($reply.($p.Name))"
+          if (-not $have.StartsWith("$($p.Value)", [StringComparison]::Ordinal)) { throw "$label → $($p.Name): '$($p.Value)' 로 시작해야 함 · 실제 '$have'" }
+        }
       }
       if ($step.budget_from) {
         # 그 단계가 끝난 시각 − 표시 시각(예: kill-active → 첫 프레임 ≤ 10.5초, R7.6)

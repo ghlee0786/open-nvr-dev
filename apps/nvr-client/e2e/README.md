@@ -53,6 +53,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Stop -Slot 
 | `steps[]` | 차례로 실행한다. 하나라도 실패(`ok: false` · `expect` 불일치 · 시간 초과)하면 그 시나리오는 실패하고 나머지 단계는 건너뛴다. |
 | `steps[].cmd` 와 그 필드 | 드라이버로 그대로 보낸다(아래 명령 표). |
 | `steps[].expect` | 응답의 필드와 글자로 비교한다(`true` 와 `"true"` 는 같다). 예: `{ "tileState": "T1", "enabled": true }` |
+| `steps[].expect_prefix` | `expect` 와 같되 응답 필드가 그 글로 **시작**하면 맞다(예: `{ "text": "자동 저장됨" }` — 「자동 저장됨 14:03」). |
 | `steps[].pause` | 그 단계 앞에서 기다릴 ms. `cmd` 없이 `pause` 만 있어도 된다. |
 | `steps[].note` | 진행 표시에 붙는 설명(드라이버로 보내지 않는다). |
 | `steps[].overlay` | 그 단계부터 화면 위쪽 가운데에 띄울 안내 글(`scripts/e2e/overlay.ps1` — 늘 위 · 클릭 통과 · 포커스를 빼앗지 않음, 드라이버로 보내지 않는다). 시나리오가 끝나면 닫는다. `grab` 은 위젯을 그리므로 안내 창은 찍히지 않는다. |
