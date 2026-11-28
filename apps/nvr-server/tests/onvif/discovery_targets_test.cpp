@@ -93,15 +93,20 @@ class FakeDevice {
 };
 
 // 239.255.255.250:3702 에 가입해 받은 Probe 의 MessageID 를 모은다. 3702 를 같이 쓸 수 없는 PC 면 ok() 가 false.
+// iface 를 주면 그 NIC 에서 가입한다(그 NIC 으로 나간 멀티캐스트의 루프백을 받는다 — 기본은 OS 가 고른 NIC).
 class MulticastListener {
  public:
-  MulticastListener() : sock_(io_) {
+  explicit MulticastListener(const std::string& iface = {}) : sock_(io_) {
     using asio::ip::udp;
     std::error_code ec;
     sock_.open(udp::v4(), ec);
     if (!ec) sock_.set_option(udp::socket::reuse_address(true), ec);
     if (!ec) sock_.bind(udp::endpoint(udp::v4(), 3702), ec);
-    if (!ec) sock_.set_option(asio::ip::multicast::join_group(asio::ip::make_address_v4("239.255.255.250")), ec);
+    const auto group = asio::ip::make_address_v4("239.255.255.250");
+    if (!ec)
+      sock_.set_option(iface.empty() ? asio::ip::multicast::join_group(group)
+                                     : asio::ip::multicast::join_group(group, asio::ip::make_address_v4(iface)),
+                       ec);
     ok_ = !ec;
     if (!ok_) return;
     receive();
@@ -291,31 +296,27 @@ TEST(OnvifDiscoveryTargets, LoopbackTargetFoundEvenWithNicChosen) {
   EXPECT_EQ(found[0].ip, "127.0.0.1");
 }
 
-// 멀티캐스트는 지금처럼 고른 NIC 으로 나간다(그 주소에서 보낸 Probe) — targets 가 있든 없든.
+// targets 를 따로 보내도(위) 멀티캐스트는 지금처럼 고른 NIC 으로 나간다(그 주소에서 보낸 Probe). 그룹에는 다른 프로세스의
+// 검색 Probe 도 오므로 targets 에 간 것과 같은 MessageID 만 본다(MulticastFalseSendsNothingToGroup 와 같은 가림).
+// targets 가 없으면 한 소켓 그대로(바뀌지 않은 길)라 따로 보지 않는다.
 TEST(OnvifDiscoveryTargets, MulticastStillLeavesFromChosenNic) {
   const auto nics = listNics();
   if (nics.empty()) GTEST_SKIP() << "루프백 밖 IPv4 NIC 이 없다";
-  MulticastListener group;
-  if (!group.ok()) GTEST_SKIP() << "이 PC 에서 3702 에 가입할 수 없다";
   const std::string nic = nics.front().address;
-  for (bool with_targets : {false, true}) {
-    FakeDevice a("urn:uuid:fake-mc");
-    DiscoveryOptions o{.multicast = true, .interface_ipv4 = nic};
-    if (with_targets) o.targets = {a.target()};
-    const auto before = group.ids();
-    discover(1500, o);
-    std::string id;
-    const bool seen = nvr::test::waitUntil(
-        [&] {
-          for (const auto& x : group.ids())
-            if (!before.count(x) && !group.sender(x).empty() && (id = x, true)) {
-              if (group.sender(x) == nic) return true;
-            }
-          return false;
-        },
-        std::chrono::seconds(2));
-    if (!seen && id.empty()) GTEST_SKIP() << "이 PC 에서는 멀티캐스트 루프백을 받을 수 없다";
-    EXPECT_TRUE(seen) << "targets=" << with_targets << " 마지막 보낸 곳 " << group.sender(id) << " · 고른 NIC " << nic;
-    if (with_targets) EXPECT_FALSE(a.ids().empty());  // targets 도 같이 갔다
-  }
+  MulticastListener group(nic);
+  if (!group.ok()) GTEST_SKIP() << "이 PC 에서 3702 에 가입할 수 없다";
+  FakeDevice a("urn:uuid:fake-mc");
+  discover(1500, {.multicast = true, .targets = {a.target()}, .interface_ipv4 = nic});
+  const auto sent = a.ids();
+  ASSERT_FALSE(sent.empty());  // targets 도 같이 갔다
+  const bool seen = nvr::test::waitUntil(
+      [&] {
+        for (const auto& id : sent)
+          if (!group.sender(id).empty()) return true;
+        return false;
+      },
+      std::chrono::seconds(2));
+  if (!seen) GTEST_SKIP() << "이 PC 에서는 고른 NIC 의 멀티캐스트 루프백을 받을 수 없다";
+  for (const auto& id : sent)
+    if (const auto from = group.sender(id); !from.empty()) EXPECT_EQ(from, nic) << id;
 }
