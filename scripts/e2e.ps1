@@ -12,8 +12,18 @@
 # 시나리오 형식 · 산출물 위치는 apps/nvr-client/e2e/README.md. 산출물은 실행 폴더 data/e2e/slot-NN/ 아래(<시나리오>/ · compare/ ·
 # client-<시나리오>/ · results.json), 서버 · 카메라 데이터는 data/demo/slot-NN/.
 # "needs_focus": true 시나리오(진짜 OS 포커스 · 활성 창이 있어야 하는 단축키)만 PC 전체 데스크톱 잠금 안에서 하나씩 돈다.
+#   -Scenario: 경로 · 와일드카드, 쉼표로 여럿(슬롯마다 나눠 동시에 돌릴 때)
+#   -Headless: 클라이언트를 QT_QPA_PLATFORM=offscreen 으로(창 · 안내 창 없음 — 사용자 화면을 쓰지 않아 슬롯마다 동시에 돌려도 된다).
+#     needs_focus 시나리오는 돌리지 않고 「건너뜀」(헤디드 -FocusOnly 로 따로 돌린다)
+#   -FocusOnly: needs_focus 시나리오만(헤디드)
+#   -EvidenceDir: 시나리오마다 <폴더>/<시나리오>/ 에 증빙 — scenario.json(치환 전) · result.json(결과 · 종료 코드 · 시각) ·
+#     step-NN.png(단계마다 창 grab) · 시나리오의 grab · failure.png · client 로그. 캡처는 scripts/e2e/redact.ps1 로 계정 · IP · MAC 을
+#     가린 사본만, 로그는 같은 것을 글자로 바꾼 사본만 넣는다. 폴더에 junit.xml · summary.json · server-logs/ 도.
 param(
   [string]$Scenario = "apps/nvr-client/e2e/scenarios/*.json",
+  [switch]$Headless,
+  [switch]$FocusOnly,
+  [string]$EvidenceDir = "",
   [switch]$NoBuild,
   [switch]$Reset,
   [switch]$Keep,
@@ -167,8 +177,31 @@ if (-not $NoBuild) {
 $clientExe = Join-Path $root "$buildDir\bin\Release\nvr-client.exe"
 if (-not (Test-Path $clientExe)) { throw "$clientExe 가 없다 — -NoBuild 없이 다시 돌린다" }
 
-$scenarioFiles = @(Get-ChildItem -Path $Scenario -File -ErrorAction SilentlyContinue | Sort-Object Name)
+$scenarioFiles = @($Scenario -split ',' | Where-Object { $_.Trim() } | ForEach-Object { Get-ChildItem -Path $_.Trim() -File -ErrorAction SilentlyContinue } |
+  Sort-Object FullName -Unique | Sort-Object Name)
 if ($scenarioFiles.Count -eq 0) { throw "시나리오가 없다: $Scenario" }
+function Test-NeedsFocus($file) {
+  $p = ([IO.File]::ReadAllText($file.FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json).PSObject.Properties["needs_focus"]
+  return [bool]($p -and $p.Value)
+}
+$focusLater = @()
+if ($Headless) {
+  $focusLater = @($scenarioFiles | Where-Object { Test-NeedsFocus $_ })
+  $scenarioFiles = @($scenarioFiles | Where-Object { -not (Test-NeedsFocus $_) })
+  Say "헤드리스(offscreen) — needs_focus $($focusLater.Count)개는 건너뜀(헤디드 -FocusOnly 로 따로)"
+} elseif ($FocusOnly) {
+  $scenarioFiles = @($scenarioFiles | Where-Object { Test-NeedsFocus $_ })
+  Say "needs_focus 시나리오만 $($scenarioFiles.Count)개(헤디드)"
+}
+# 증빙에서 가릴 계정 이름(화면 · 로그) — 데모 관리자
+$maskWords = @($adminUser)
+$evRoot = $null
+if ($EvidenceDir) {
+  $evRoot = [IO.Path]::GetFullPath([IO.Path]::Combine($root, $EvidenceDir))
+  New-Item -ItemType Directory -Force $evRoot | Out-Null
+  Say "증빙 폴더 $evRoot"
+}
+$runStarted = Get-Date
 
 # 클라이언트가 Qt · FFmpeg DLL 을 찾도록
 $qt = Get-ChildItem (Join-Path $deps "Qt") -Directory -ErrorAction SilentlyContinue | Where-Object Name -like "6.*" | Sort-Object Name | Select-Object -Last 1
@@ -327,6 +360,48 @@ public static class E2ETlsPin {
   }
 }
 
+# 증빙 글자에서 계정 · IP · MAC 을 지운다
+function Protect-Text([string]$s) {
+  $s = [regex]::Replace($s, '(?<![\d.])\d{1,3}(\.\d{1,3}){3}(?![\d.])', 'x.x.x.x')
+  $s = [regex]::Replace($s, '(?<![0-9A-Fa-f])([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f])', 'xx:xx:xx:xx:xx:xx')
+  foreach ($w in $maskWords) { if ($w) { $s = [regex]::Replace($s, [regex]::Escape($w), '<계정>', 'IgnoreCase') } }
+  return $s
+}
+function Copy-ProtectedText([string]$from, [string]$to, [int]$tail = 0) {
+  if (-not (Test-Path -LiteralPath $from)) { return }
+  $lines = @(Get-Content -LiteralPath $from -Encoding UTF8 -ErrorAction SilentlyContinue)
+  if ($tail -gt 0 -and $lines.Count -gt $tail) { $lines = $lines[($lines.Count - $tail)..($lines.Count - 1)] }
+  [IO.File]::WriteAllText($to, (Protect-Text ($lines -join "`n")), (New-Object Text.UTF8Encoding $false))
+}
+# 시나리오 하나의 증빙: <evRoot>/<시나리오>/ — 가린 캡처 · 가린 로그 · scenario.json(치환 전) · result.json
+function Save-Evidence($file, [string]$out, [string]$clientDir, $result, [datetime]$started) {
+  $ev = Join-Path $evRoot $result.시나리오
+  if (Test-Path $ev) { Remove-Item $ev -Recurse -Force }
+  New-Item -ItemType Directory -Force $ev | Out-Null
+  Copy-Item -LiteralPath $file.FullName (Join-Path $ev "scenario.json")
+  $shots = @()
+  $unmasked = @()
+  if (@(Get-ChildItem -LiteralPath $out -Filter *.png -File -ErrorAction SilentlyContinue).Count -gt 0) {
+    $redact = Join-Path $PSScriptRoot "e2e\redact.ps1"
+    $lines = & powershell -NoProfile -ExecutionPolicy Bypass -File $redact -In $out -Out $ev -Words ($maskWords -join ',')
+    foreach ($l in @($lines)) {
+      try { $j = $l | ConvertFrom-Json } catch { continue }
+      $n = [IO.Path]::GetFileName($j.in)
+      if ($j.out) { $shots += $n } else { $unmasked += $n }
+    }
+  }
+  foreach ($log in @("client.stdout.log", "client.stderr.log")) { Copy-ProtectedText (Join-Path $out $log) (Join-Path $ev $log) }
+  foreach ($log in @(Get-ChildItem -LiteralPath $clientDir -Recurse -Filter *.log -File -ErrorAction SilentlyContinue)) {
+    Copy-ProtectedText $log.FullName (Join-Path $ev "client-$($log.Name)") 2000
+  }
+  $code = switch ($result.결과) { "통과" { 0 } "건너뜀" { 3 } default { 1 } }
+  [ordered]@{
+    scenario = $result.시나리오; result = $result.결과; exit_code = $code; steps = $result.단계; reason = (Protect-Text $result.이유)
+    measure = $result.측정; seconds = $result."시간(초)"; started = $started.ToString("o"); ended = (Get-Date).ToString("o")
+    headless = [bool]$Headless; slot = $slotInfo.Slot; captures = $shots; captures_not_masked_dropped = $unmasked
+  } | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 (Join-Path $ev "result.json")
+}
+
 function Invoke-Scenario($file) {
   $raw = [IO.File]::ReadAllText($file.FullName, [Text.Encoding]::UTF8)
   $name = [IO.Path]::GetFileNameWithoutExtension($file.Name)
@@ -358,13 +433,17 @@ function Invoke-Scenario($file) {
   $overlay = $null
   $stepNo = 0
   try {
-    $proc = Start-Process $clientExe -ArgumentList $clientArgs -PassThru
+    if ($Headless) { $env:QT_QPA_PLATFORM = "offscreen" }
+    try {
+      $proc = Start-Process $clientExe -ArgumentList $clientArgs -PassThru `
+        -RedirectStandardOutput (Join-Path $out "client.stdout.log") -RedirectStandardError (Join-Path $out "client.stderr.log")
+    } finally { Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue }
     $conn = Connect-Driver $DriverPort 30 $proc
     foreach ($step in @($sc.steps)) {
       $stepNo++
       $label = "#$stepNo $(if ($step.cmd) { $step.cmd } else { 'pause' }) $(if ($step.objectName) { $step.objectName })$(if ($step.note) { " — $($step.note)" })"
       Write-Host "  $label"
-      if ($step.overlay) {
+      if ($step.overlay -and -not $Headless) {
         if ($overlay) { Set-E2EOverlay $overlay $step.overlay } else { $overlay = Start-E2EOverlay $step.overlay }
       }
       if ($step.pause) { Start-Sleep -Milliseconds ([int]$step.pause) }
@@ -395,6 +474,10 @@ function Invoke-Scenario($file) {
         Say "    $($step.budget_from) 부터 $ms ms$(if ($step.budget_ms) { " (상한 $($step.budget_ms) ms)" })"
         if ($step.budget_ms -and $ms -gt [int]$step.budget_ms) { throw "$label → $($step.budget_from) 부터 $ms ms — 상한 $($step.budget_ms) ms 를 넘었다" }
       }
+      if ($evRoot) {
+        # 단계마다 창 grab(증빙) — 실패해도 시나리오 판정에는 넣지 않는다
+        try { Send-Command $conn (@{ id = 0; cmd = "grab"; window = $true; path = (Join-Path $out ("step-{0:D2}.png" -f $stepNo)) } | ConvertTo-Json -Compress) 15000 | Out-Null } catch {}
+      }
     }
     $result.단계 = "$stepNo/$(@($sc.steps).Count)"
     foreach ($c in @($sc.compare)) {
@@ -421,6 +504,7 @@ function Invoke-Scenario($file) {
     if ($desktop) { Exit-NvrDesktopLock $desktop }
   }
   $result."시간(초)" = [math]::Round(((Get-Date) - $started).TotalSeconds, 1)
+  if ($evRoot) { Save-Evidence $file $out $clientDir $result $started }
   return [pscustomobject]$result
 }
 
@@ -513,11 +597,44 @@ try {
   }
 }
 
+if ($focusLater.Count -gt 0) { $results += Skip-All $focusLater "needs_focus — 헤드리스에서는 돌리지 않는다(헤디드 -FocusOnly 로 따로)" "건너뜀" }
 $results | Format-Table -AutoSize -Wrap | Out-String -Width 200 | Write-Host
 New-Item -ItemType Directory -Force $outRoot | Out-Null
 $results | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 (Join-Path $outRoot "results.json")
 $failed = @($results | Where-Object { $_.결과 -eq "실패" }).Count
 $skipped = @($results | Where-Object { $_.결과 -eq "건너뜀" }).Count
+if ($evRoot) {
+  # JUnit(시나리오 = testcase) · summary.json · 서버 로그(가린 사본, 파일마다 끝 3000줄)
+  $esc = { param($s) [Security.SecurityElement]::Escape((Protect-Text "$s")) }
+  $suiteName = "e2e-slot-{0:D2}$(if ($Headless) { '-headless' } elseif ($FocusOnly) { '-focus' })" -f $slotInfo.Slot
+  $total = [math]::Round(((Get-Date) - $runStarted).TotalSeconds, 1)
+  $xml = @("<?xml version=`"1.0`" encoding=`"UTF-8`"?>",
+    "<testsuites><testsuite name=`"$suiteName`" tests=`"$($results.Count)`" failures=`"$failed`" skipped=`"$skipped`" time=`"$total`" timestamp=`"$($runStarted.ToString('s'))`">")
+  foreach ($r in $results) {
+    $xml += "  <testcase classname=`"nvr-client.e2e`" name=`"$(& $esc $r.시나리오)`" time=`"$($r.'시간(초)')`">"
+    if ($r.결과 -eq "실패") { $xml += "    <failure message=`"$(& $esc $r.이유)`">단계 $(& $esc $r.단계)</failure>" }
+    elseif ($r.결과 -eq "건너뜀") { $xml += "    <skipped message=`"$(& $esc $r.이유)`"/>" }
+    $xml += "  </testcase>"
+  }
+  $xml += "</testsuite></testsuites>"
+  [IO.File]::WriteAllText((Join-Path $evRoot "junit.xml"), ($xml -join "`n"), (New-Object Text.UTF8Encoding $false))
+  $srvLogs = Join-Path $evRoot "server-logs"
+  New-Item -ItemType Directory -Force $srvLogs | Out-Null
+  foreach ($kind in @("demo", "demo-cluster")) {
+    $d = Join-Path $root ("data\{0}\slot-{1:D2}" -f $kind, $slotInfo.Slot)  # Get-NvrRunDir 는 폴더를 만든다 — 읽기만
+    foreach ($dir in @($d, "$d-b", "$d-w")) {
+      foreach ($log in @(Get-ChildItem -LiteralPath (Join-Path $dir "logs") -File -ErrorAction SilentlyContinue)) {
+        Copy-ProtectedText $log.FullName (Join-Path $srvLogs "$kind-$(Split-Path -Leaf $dir)-$($log.Name)") 3000
+      }
+    }
+  }
+  [ordered]@{
+    suite = $suiteName; exit_code = $(if ($failed -gt 0) { 1 } else { 0 }); total = $results.Count; failed = $failed; skipped = $skipped
+    passed = $results.Count - $failed - $skipped; started = $runStarted.ToString("o"); ended = (Get-Date).ToString("o")
+    commit = "$(& git -C $root rev-parse HEAD 2>$null)"; headless = [bool]$Headless; focus_only = [bool]$FocusOnly; scenario = $Scenario
+    results = @($results | ForEach-Object { [ordered]@{ scenario = $_.시나리오; result = $_.결과; steps = $_.단계; seconds = $_."시간(초)"; reason = (Protect-Text $_.이유) } })
+  } | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 (Join-Path $evRoot "summary.json")
+}
 if ($failed -gt 0) { Warn "실패 $failed / $($results.Count)$(if ($skipped) { " · 건너뜀 $skipped" })"; exit 1 }
 Say "모두 통과 $($results.Count - $skipped) / $($results.Count)$(if ($skipped) { " · 건너뜀 $skipped(requires 를 못 채움)" })"
 exit 0

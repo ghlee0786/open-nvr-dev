@@ -17,7 +17,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Reset
 # 끝나도 서버 · 카메라를 두기(-Keep — 끝에 슬롯 번호를 알린다) · 남은 것 정리(-Stop -Slot <그 번호>)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Keep
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -Stop -Slot 7
+
+# 헤드리스(offscreen) — 슬롯마다 나눠 동시에(쉼표로 여럿) · 증빙 폴더 · needs_focus 만 마지막에 헤디드
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -NoBuild -Headless -Scenario "apps/nvr-client/e2e/scenarios/s0-*.json,apps/nvr-client/e2e/scenarios/s1-*.json" -EvidenceDir results/e2e/run-a
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1 -NoBuild -FocusOnly -EvidenceDir results/e2e/focus
 ```
+
+- `-Headless`: 클라이언트를 `QT_QPA_PLATFORM=offscreen` 으로 띄운다 — 창 · 안내 창이 화면에 뜨지 않아 사용자 화면을 쓰지 않고, 슬롯마다 여러 실행을 함께 돌려도 된다. `needs_focus` 시나리오는 「건너뜀」(헤디드 `-FocusOnly` 로 따로).
+- `-EvidenceDir <폴더>`(저장소 기준 또는 절대 경로): 시나리오마다 `<폴더>/<시나리오>/` 에 `scenario.json`(치환 전 — 비밀번호 없음) · `result.json`(결과 · `exit_code` 0 통과/1 실패/3 건너뜀 · 시작 · 끝 시각) · `step-NN.png`(단계마다 창 grab) · 시나리오의 grab · `failure.png` · 클라이언트 로그, 폴더에 `junit.xml` · `summary.json` · `server-logs/`. 캡처는 `scripts/e2e/redact.ps1`(Windows OCR)로 계정 · IP · URL · MAC 으로 읽히는 줄을 검게 칠한 사본만 넣고, 가리지 못한 캡처(OCR 실패 · 칠해도 남음)는 넣지 않고 `captures_not_masked_dropped` 에 이름만 남긴다. 로그도 같은 것을 글자로 바꾼 사본만.
 
 - 포트 슬롯: 시작할 때 빈 포트 슬롯(1..49, `scripts/lib/NvrPortSlot.psm1`)을 하나 잡고 환경 변수 `NVR_PORT_BASE` 로 데모 스크립트 · 서버 · onvif-sim · 클라이언트에 물려준다 — 여러 worktree 에서 E2E 를 함께 돌려도 포트 · 폴더가 겹치지 않는다. 슬롯 N 의 기준 포트 B = `20000 + 400N`. `-Slot <N>` 으로 정할 수 있고, `NVR_PORT_BASE` 가 이미 있으면 그것을 쓴다. 보통은 이 스크립트 프로세스가 슬롯 잠금을 쥐고(끝나거나 죽으면 OS 가 푼다), `-Keep` 이면 숨은 보관 프로세스가 쥐어 실행 폴더의 `pids.txt`(스크립트 · 서버 · onvif-sim)가 모두 죽거나 `-Stop -Slot <N>` 이 끝낼 때까지 남는다.
 - 빌드: `cmake --preset e2e` · `cmake --build --preset e2e` — `build/e2e`, Release, `NVR_E2E_DRIVER=ON`(드라이버가 들어간 nvr-client). 다른 빌드(`dev` · `release` · `scripts/check.ps1`)의 nvr-client 에는 드라이버 코드도 `--e2e-port` 인자도 없다.
