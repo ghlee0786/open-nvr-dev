@@ -1,7 +1,7 @@
 ﻿# 증빙 캡처 가리기: PNG 에서 계정 · IP · MAC 으로 읽히는 글자를 Windows OCR(Windows.Media.Ocr)로 찾아 그 줄을 검게 칠한 사본을 만든다.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e/redact.ps1 -In <png> -Out <png> [-Words ops.admin,...]
 # OCR 은 글자를 틀리게 읽는다(「ops.admin」 → 「0 ps.admin」, 「10.20.30.41」 → 「102030.41」) — 그래서 느슨하게 맞추고 맞은 줄 전체를 칠한다:
-#   IP · URL: ://, 또는 숫자와 . , : 로만 된 7자 이상 토막(점 하나 이상) · MAC: : 또는 - 가 셋 이상인 8자 이상 토막
+#   IP · URL · 대역: ://, 또는 숫자와 . , : / 로만 된 7자 이상 토막(점 하나 이상) · MAC: : 또는 - 가 셋 이상인 8자 이상 토막
 #   계정: -Words 의 낱말과 그것을 . _ @ - 로 나눈 4자 이상 조각이 줄(공백 뺌)에 들어 있으면
 # 칠한 뒤 사본을 다시 읽어 남은 것이 없는지 본다(최대 3번 칠함). 결과 한 줄 JSON(stdout) — 가린 글자는 남기지 않고 자리 · 종류만.
 # -In 이 폴더면 안의 *.png 를 모두 -Out 폴더로. 종료 코드(여럿이면 가장 나쁜 것): 0 = 사본 만듦 · 남은 것 없음, 2 = OCR 없음/실패(사본 없음),
@@ -68,7 +68,7 @@ function Get-HitKind([string]$text) {
   if ($text -match '://') { return "ip" }
   foreach ($tok in ($text -split '\s+')) {
     if ($tok.Length -ge 8 -and ([regex]::Matches($tok, '[:-]').Count -ge 3)) { return "mac" }
-    if ($tok.Length -ge 7 -and $tok -match '^[\d.,:]+$' -and $tok -match '\d[.,]\d') { return "ip" }
+    if ($tok.Length -ge 7 -and $tok -match '^[\d.,:/]+$' -and $tok -match '\d[.,]\d') { return "ip" }  # 대역(a.b.c.0/24) 꼴도
   }
   foreach ($f in $frags) { if ($flat.IndexOf($f, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return "account" } }
   return $null

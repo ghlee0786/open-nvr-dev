@@ -67,7 +67,7 @@
     { "note": "다시 읽기 — 저장 뒤 초안을 비우고 reload: 평면도 · 하위 지역이 없으니 판 준비(ready)는 GET /cameras 에 위치가 실려 왔다는 뜻", "cmd": "wait", "objectName": "S17-01-state", "property": "screenState", "value": "ready", "timeout_ms": 10000 },
     { "cmd": "state", "objectName": "S17-05", "expect": { "visible": false } },
     { "cmd": "state", "objectName": "S17-legend", "expect": { "visible": true } },
-    { "cmd": "state", "objectName": "S17-01", "expect": { "property": { "showCones": true } } },
+    { "cmd": "wait", "objectName": "S17-01", "property": "showCones", "value": true, "timeout_ms": 3000 },
     { "note": "시야각 토글(cones_ && maps_ok_ → 판 showCones)", "cmd": "click", "objectName": "S17-01-cones" },
     { "cmd": "wait", "objectName": "S17-01", "property": "showCones", "value": false, "timeout_ms": 3000 },
     { "cmd": "click", "objectName": "S17-01-cones" },
@@ -82,7 +82,7 @@
     { "cmd": "wait", "objectName": "S17-05", "property": "visible", "value": false, "timeout_ms": 3000 },
 
     { "note": "toggleBlink · 확대(zoomIn ×2 = 1.5) · 맞춤", "cmd": "click", "objectName": "S17-01-blink" },
-    { "cmd": "state", "objectName": "S17-01", "expect": { "property": { "blinking": false } } },
+    { "cmd": "state", "objectName": "S17-01", "expect": { "blinking": false } },
     { "cmd": "click", "objectName": "S17-01-blink" },
     { "cmd": "click", "objectName": "S17-01-zoom-in" },
     { "cmd": "click", "objectName": "S17-01-zoom-in" },
