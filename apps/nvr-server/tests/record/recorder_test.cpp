@@ -503,3 +503,155 @@ TEST(Recorder, StartKeepsRowsWhoseFileIsMissingAndAlertsForLockedOnes) {
   EXPECT_EQ(env.index->events().search(eq).first.size(), 1u);
   EXPECT_EQ(rec.startupRecovery().missing.size(), 2u);
 }
+
+namespace {
+
+std::vector<nvr::dto::Event> eventsOf(Env& env, const std::string& type) {
+  store::EventIndex::Query q;
+  q.types = {type};
+  return env.index->events().search(q).first;
+}
+
+}  // namespace
+
+// S5 R4 — IDR 이 오지 않은 채 320 MiB 를 넘으면 그 프레임에서 세그먼트 · 파일을 닫고 다음 IDR 까지 버린다(camera.long_gop
+// {reason:size_hard}). 다음 IDR 에서 새 파일을 연다(PRD R2.1 블록 파일).
+TEST(Recorder, HardSizeWithoutIdrClosesFileAndWaitsForNextIdr) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub", [](auto& c) { c.recording.segment_seconds = 60; });
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+  rec.start();
+  rec.onStreamInfo(cam, 0, h264Params());
+  const int64_t t0 = pastStartUs(600 * kSec, 120 * kSec);
+  rec.onFrame(cam, 0, h264Frame(t0, true));
+  for (int i = 1; i <= 44; ++i) {  // 8 MiB × 44 = 352 MiB, IDR 없음
+    auto f = h264Frame(t0 + i * kSec, false);
+    f->data.resize(8u << 20, 0x5a);
+    rec.onFrame(cam, 0, f);
+    ASSERT_TRUE(waitUntil([&] { return rec.queuedBytes() < (32u << 20); }, std::chrono::seconds(60)));
+  }
+  rec.onFrame(cam, 0, h264Frame(t0 + 50 * kSec, true));
+  rec.onFrame(cam, 0, h264Frame(t0 + 51 * kSec, false));
+  rec.stop();
+
+  const auto files = env.index->files();
+  ASSERT_EQ(files.size(), 2u);
+  EXPECT_EQ(files[0].state, "closed");
+  EXPECT_LE(files[0].size, static_cast<int64_t>(330u << 20));
+  EXPECT_LE(files[0].end_us, t0 + 41 * kSec);  // 넘은 프레임에서 닫았다
+  EXPECT_EQ(files[1].start_us, t0 + 50 * kSec);  // 다음 IDR — 사이 프레임은 버렸다
+  const auto warn = eventsOf(env, "camera.long_gop");
+  ASSERT_EQ(warn.size(), 1u);
+  EXPECT_EQ(warn[0].camera_id, cam);
+  EXPECT_EQ(warn[0].data["reason"], "size_hard");
+  for (const auto& f : files) verifyFile(env, f);
+}
+
+// S5 R4 — GOP 가 30초를 넘으면 camera.long_gop 진단 경고를 한 번 낸다(짧아질 때까지 다시 내지 않음 · PRD R2.1 · R4).
+TEST(Recorder, LongGopIsReportedOnce) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+  rec.start();
+  rec.onStreamInfo(cam, 0, h264Params());
+  const int64_t t0 = pastStartUs(600 * kSec, 200 * kSec);
+  feed(rec, cam, t0, 20, 1, 10);              // GOP 10초 — 경고 없음
+  feed(rec, cam, t0 + 20 * kSec, 100, 1, 31);  // GOP 31초 — 셋
+  rec.stop();
+  const auto warn = eventsOf(env, "camera.long_gop");
+  ASSERT_EQ(warn.size(), 1u);
+  EXPECT_EQ(warn[0].data["reason"], "gop");
+  EXPECT_EQ(warn[0].data["gop_us"], 31 * kSec);
+}
+
+// S5 R4 — 표시(discontinuity) 없이 시각이 뒤로 가면 파일을 닫고 다음 IDR 부터 새 파일 — 한 파일 안의 시각은 줄지 않는다.
+TEST(Recorder, TimeGoingBackwardsStartsNewFileAtNextIdr) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+  rec.start();
+  rec.onStreamInfo(cam, 0, h264Params());
+  const int64_t t0 = pastStartUs(600 * kSec, 200 * kSec);
+  feed(rec, cam, t0 + 100 * kSec, 10);
+  rec.onFrame(cam, 0, h264Frame(t0 + 50 * kSec + 500'000, false));  // 뒤로 — IDR 아님(버림)
+  feed(rec, cam, t0 + 51 * kSec, 10);
+  rec.stop();
+  const auto files = env.index->files();
+  ASSERT_EQ(files.size(), 2u);
+  EXPECT_EQ(files[0].start_us, t0 + 100 * kSec);
+  EXPECT_LE(files[0].end_us, t0 + 111 * kSec);
+  EXPECT_EQ(files[1].start_us, t0 + 51 * kSec);
+  for (const auto& f : files) {
+    int64_t prev = 0;
+    for (const auto& sg : env.index->segmentsOfFile(f.id)) {
+      EXPECT_GE(sg.start_us, prev);
+      prev = sg.end_us;
+    }
+    verifyFile(env, f);
+  }
+}
+
+// S5 R6 — 녹화 상태는 디스크에 확인된 마지막 프레임 시각(durable_us)으로 본다: 녹화해야 하는 카메라에서 now − durable_us > 10초면
+// gap(까닭 camera · disk · crypto · unknown) · events.db recording.gap(심각) · 알림, 돌아오면 recording · recording.resumed.
+// 녹화를 끈 카메라는 not_recording(이벤트 없음).
+TEST(Recorder, RecordingStateFollowsDurableTime) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  std::atomic<int64_t> now{0};
+  std::mutex mu;
+  std::vector<nlohmann::json> told;
+  RecorderOptions o{{env.vol}, env.node};
+  o.now_us = [&] { return now.load(); };
+  o.on_recording_state = [&](const nlohmann::json& j) {
+    std::lock_guard lk(mu);
+    told.push_back(j);
+  };
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, o);
+  rec.start();
+  rec.onStreamInfo(cam, 0, h264Params());
+  const int64_t t0 = pastStartUs(600 * kSec, 200 * kSec);
+  feed(rec, cam, t0, 20.5);  // 세그먼트 4초 — 닫힐 때마다 fdatasync
+  ASSERT_TRUE(waitUntil([&] { return rec.recordingStatus(cam)["durable_us"].get<int64_t>() >= t0 + 15 * kSec; },
+                        std::chrono::seconds(10)));
+  const int64_t durable = rec.recordingStatus(cam)["durable_us"];
+  now = durable + 5 * kSec;
+  rec.checkRecording();
+  EXPECT_EQ(rec.recordingStatus(cam)["state"], "recording");
+  EXPECT_TRUE(eventsOf(env, "recording.gap").empty());
+
+  rec.onChannelDown(cam, 0);  // 카메라 끊김
+  now = durable + 30 * kSec;
+  rec.checkRecording();
+  auto st = rec.recordingStatus(cam);
+  EXPECT_EQ(st["state"], "gap");
+  EXPECT_EQ(st["reason"], "camera");
+  const auto gap = eventsOf(env, "recording.gap");
+  ASSERT_EQ(gap.size(), 1u);
+  EXPECT_EQ(gap[0].severity, 3);
+  EXPECT_EQ(gap[0].data["reason"], "camera");
+  rec.checkRecording();
+  EXPECT_EQ(eventsOf(env, "recording.gap").size(), 1u);  // 바뀔 때만
+
+  feed(rec, cam, t0 + 60 * kSec, 10.5);  // 돌아옴
+  ASSERT_TRUE(waitUntil([&] { return rec.recordingStatus(cam)["durable_us"].get<int64_t>() >= t0 + 64 * kSec; },
+                        std::chrono::seconds(10)));
+  now = t0 + 66 * kSec;
+  rec.checkRecording();
+  EXPECT_EQ(rec.recordingStatus(cam)["state"], "recording");
+  EXPECT_EQ(eventsOf(env, "recording.resumed").size(), 1u);
+  {
+    std::lock_guard lk(mu);
+    ASSERT_EQ(told.size(), 2u);
+    EXPECT_EQ(told[0]["camera"], cam);
+    EXPECT_EQ(told[0]["state"], "gap");
+    EXPECT_EQ(told[1]["state"], "recording");
+  }
+
+  env.setRecording(cam, [](auto& r) { r.mode = "off"; });
+  now = t0 + 600 * kSec;
+  rec.checkRecording();
+  EXPECT_EQ(rec.recordingStatus(cam)["state"], "not_recording");
+  EXPECT_EQ(eventsOf(env, "recording.gap").size(), 1u);
+  rec.stop();
+}
+
