@@ -556,6 +556,45 @@ TEST(LayoutSync, NoSaveBeforeFirstFetch) {
   EXPECT_TRUE(added);
 }
 
+// 회귀 시험: 새 프로필(캐시 없음)에서 서버 판을 받기 전에 탭을 더해도 409 병합이 서버 판의 탭 밖 섹션과 탭을 지우지 않는다
+// (U-046 s1-live-tab-undo 조사). base 를 몰라도 병합은 fromJson(null) = Layout{} 을 base 로 쓰므로 로컬 기본값이 서버 값을 이기지 않는다.
+TEST(LayoutSync, ChangeBeforeFirstFetchKeepsServerSectionsAndTabs) {
+  FakeRemote remote;
+  json server = toJson(makeLayout(5, {makeTab("t1", "2x2"), makeTab("t2", "4x4")}));
+  server["windows"] = json::array({{{"monitor", 1}, {"tab", "t2"}}});
+  server["live"]["rotation"] = {{"enabled", true}, {"pause_on_event", false}};
+  server["live"]["extra_live"] = "server";
+  server["playback"] = {{"speed", 2}};
+  server["tree"] = {{"mode", "group"}};
+  server["shortcuts"] = {{"live.next", "Ctrl+Right"}};
+  server["unknown_top"] = {{"a", 1}};
+  remote.server = server;
+  LayoutModel model;
+  LayoutSync sync(&model, &remote, cachePath());
+  sync.setDebounceMs(20);
+  sync.start();
+  model.addTab(QStringLiteral("새 탭"));  // 받기 응답(다음 이벤트 루프) 전
+  ASSERT_TRUE(sync.dirty());
+  ASSERT_TRUE(waitFor([&] { return !remote.puts.empty() && !sync.dirty(); }));
+
+  const json& s = remote.server;
+  EXPECT_EQ(s["windows"], server["windows"]);
+  EXPECT_EQ(s["live"]["rotation"], server["live"]["rotation"]);
+  EXPECT_EQ(s["live"]["extra_live"], "server");
+  EXPECT_EQ(s["playback"], server["playback"]);
+  EXPECT_EQ(s["tree"], server["tree"]);
+  EXPECT_EQ(s["shortcuts"], server["shortcuts"]);
+  EXPECT_EQ(s["unknown_top"], server["unknown_top"]);
+  const Layout got = fromJson(s);
+  ASSERT_NE(findTab(got, "t1"), nullptr);
+  ASSERT_NE(findTab(got, "t2"), nullptr);
+  bool added = false;
+  for (const Tab& t : got.tabs) added |= t.name == "새 탭";
+  EXPECT_TRUE(added);
+  EXPECT_EQ(got.tabs.size(), 3u);
+  EXPECT_EQ(toJson(model.layout()), s);  // 모델도 그 판
+}
+
 // 리뷰 MINOR ①: stop 뒤 다음 start 전의 모델 쓰기는 앞 사용자 캐시를 덮지 않고 dirty 도 되지 않는다. start 는 dirty 를 내리고
 // 새 사용자 캐시에서 다시 정한다 — 그 사이 쓰기가 다음 계정으로 PUT 되지 않는다.
 TEST(LayoutSync, WritesBetweenStopAndStartTouchNeitherCacheNorNextAccount) {
