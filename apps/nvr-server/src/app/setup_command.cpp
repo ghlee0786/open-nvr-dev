@@ -347,7 +347,9 @@ std::string probeUrl(const std::string& addr, const std::string& token_url) {
   a = a.substr(0, a.find('/'));
   if (a.find(':') == std::string::npos) {
     const auto colon = token_url.rfind(':');
-    a += colon != std::string::npos && token_url.find("://") != colon ? token_url.substr(colon) : ":7444";
+    a += colon != std::string::npos && token_url.find("://") != colon
+             ? token_url.substr(colon)
+             : ":" + std::to_string(nvr::Edition::current().defaultPorts().peer);
   }
   return "https://" + a;
 }
