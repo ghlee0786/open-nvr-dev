@@ -138,7 +138,9 @@ PtzPanel::PtzPanel(net::RestClient* rest, QWidget* parent)
 }
 
 void PtzPanel::setController(const QString& user, bool locked) {
-  controller_->setText(QStringLiteral("제어 중: ") + (user.isEmpty() ? QStringLiteral("없음") : user) +
+  // 전환 중에는 보류 글을 둔다(다른 칸을 골라 probe 가 성공해도 — t183 c788 리뷰 MINOR 1)
+  if (switching_) controller_->setText(QStringLiteral("전환 중 · 조작 보류"));
+  else controller_->setText(QStringLiteral("제어 중: ") + (user.isEmpty() ? QStringLiteral("없음") : user) +
                        (locked ? QStringLiteral(" · 잠김") : QString()));
   controller_->setProperty("locked", locked);
   ui::kit::repolish(controller_);
