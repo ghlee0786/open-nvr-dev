@@ -1,5 +1,6 @@
 {
   "name": "sb5-failover",
+  "skip": "사용자 지시 U-054 — 이중화 e2e 뺌(두 노드 · 증인 · 전환 시간은 서버 · 클라이언트 내부 시험으로 검증)",
   "description": "C7 시나리오 ④ 장애 조치 부분(E2E-SB5-01 · PRD R24.9) — 두 노드 + 증인, 라이브 중 Active(NODE-A) 프로세스 강제 종료 → S1-17 배너 「전환 중」 · 타일 T12 · 로그인 화면으로 가지 않음 → whois 로 새 Active(NODE-B)를 찾아 /auth/resume · HELLO · SSE 재구독 → 배너 「전환됨」 · 타일 T1 · 마지막 프레임 → 첫 프레임 ≤ 10.5초(R7.6) → 녹화 공백 값(SSE cluster max_gap_ms)이 오면 배너 ⑤ → NODE-A 되살림(Standby 로 돌아옴, 클라이언트는 B 에 그대로). cluster 단계(kill-active · kill · start · switchover · wait-active, node a|b)와 requires(두 노드 + 증인)는 러너(scripts/e2e.ps1 — t17v 담당)가 맡고 드라이버로 보내지 않는다. 클라이언트는 A 로 로그인하고 러너가 두 노드 주소를 알린다(${node_a_api} · ${node_b_api}).",
   "requires": { "nodes": 2, "witness": true },
   "steps": [

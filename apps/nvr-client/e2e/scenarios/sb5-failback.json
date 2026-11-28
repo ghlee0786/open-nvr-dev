@@ -1,5 +1,6 @@
 {
   "name": "sb5-failback",
+  "skip": "사용자 지시 U-054 — 이중화 e2e 뺌(두 노드 · 증인 · 전환 시간은 서버 · 클라이언트 내부 시험으로 검증)",
   "description": "C7 시나리오 ④ 장애 조치 부분(E2E-SB5-04 앞부분 · SB5 컷 5~6) — 장애 조치로 노드 B 에 붙은 뒤 노드 A 를 되살리고(Standby), 수동 되돌림(switchover — 겹쳐 넘기기, 공백 0)으로 A 를 다시 Active 로 만든다. 클라이언트는 로그인 화면 없이 A 로 옮겨 붙고 첫 칸 영상이 T1 으로 돌아오는지 본다. 되돌림이 끝난 뒤 B 재임 구간 재생(재생 화면 레인 「⚠ 장애 공백」 · 「다른 노드」)은 재생 화면 단계가 길어 다음 시나리오로 나눈다. cluster 단계(kill-active · start · wait-active · switchover)는 러너 몫이다.",
   "requires": { "nodes": 2, "witness": true },
   "steps": [

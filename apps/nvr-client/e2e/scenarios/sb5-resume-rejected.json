@@ -1,5 +1,6 @@
 {
   "name": "sb5-resume-rejected",
+  "skip": "사용자 지시 U-054 — 이중화 e2e 뺌(두 노드 · 증인 · 전환 시간은 서버 · 클라이언트 내부 시험으로 검증)",
   "description": "C7 시나리오 ④ 장애 조치 부분(E2E-SB5-02 · PRD R7.7) — 재개 거부: 세션이 복제되기 전의 장애. 실제 서버로 거부를 일으키는 방법은 NODE-B 를 먼저 끄고 A 에 로그인한 것이다. 그러면 세션이 B 에 복제되지 않는다. 이어서 A 를 죽이고 B 를 띄운다. B 가 Active 가 되면(증인 투표) /auth/resume 이 401 reauth_required{session_unknown} 으로 거부된다. 그때 로그인 화면으로 가지 않고 지금 화면 위에 재인증 카드(S0-lock · S0-06)가 뜨는지, 레이아웃(타일)이 그대로인지, 비밀번호를 넣으면 B 에서 영상이 다시 나오는지 본다. cluster 단계는 러너(scripts/e2e.ps1 — t17v 담당)가 맡고 드라이버로 보내지 않는다. B 가 승격하지 못하면(promote_blocked) 장애 조치 실패이므로 실패다(t17t 리뷰). 건너뜀은 이 PC 에 두 노드 구성이 갖춰지지 않을 때뿐이다.",
   "requires": { "nodes": 2, "witness": true },
   "steps": [
