@@ -93,7 +93,10 @@ void LayoutSync::onFetched(const LayoutRemoteResult& r) {
   if (r.status != LayoutRemoteResult::Status::Ok || !r.layout.is_object() || !model_) return;
   fetched_ = true;
   if (dirty_) {
-    // 올리지 못한 로컬 변경이 있다 — base 기준으로 올리고, 서버가 앞서 있으면 409 병합으로 합친다
+    // 올리지 못한 로컬 변경이 있다 — base 기준으로 올리고, 서버가 앞서 있으면 409 병합으로 합친다.
+    // 캐시가 없어 base 를 모르면 로컬이 출발한 빈 판을 base 로 — 로컬이 건드리지 않은 섹션(windows · rotation 등)을
+    // 기본값이 서버 값을 덮는 「양쪽 바뀜」 으로 보지 않게
+    if (base_.is_null()) base_ = toJson(Layout{});
     save();
     return;
   }
