@@ -41,6 +41,7 @@ struct Config {
   } site;
   cluster::ClusterSettings cluster;  // "cluster" 절 — cluster::parseClusterConfig 가 읽는다
   std::vector<std::filesystem::path> volumes;  // 비면 <data_dir>/vol0
+  std::vector<std::filesystem::path> spare_volumes;  // volumes 의 {path, role:"spare"}(PRD R2.6 — record 볼륨 장애 때 받는다)
   std::filesystem::path log_dir;               // 비면 판의 로그 폴더(<data_dir>/logs — Linux 설치판은 /var/log 아래)
   std::string log_level = "info";
   KeyStoreConfig key_store;  // provider 가 비면 loadConfig 가 플랫폼 기본값(시험 모드 + test_passphrase 면 test-passphrase)으로 채운다

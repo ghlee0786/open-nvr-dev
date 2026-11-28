@@ -58,7 +58,6 @@ json eventTargets(db::Database& db) {
 }  // namespace
 
 // 저장 볼륨 · 이벤트 저장 대상(PRD R12.2 · R2.6 · R6). 볼륨은 노드 로컬(recindex.db), 이벤트 저장 대상은 복제 테이블.
-// drain · undrain(R12.5)은 녹화기가 볼륨을 다시 고르는 본체(녹화기 v2)가 생길 때 더한다.
 void registerStorageRoutes(ApiServer& api, RouteContext& d) {
   api.route("GET", "/api/v1/storage/volumes", "storage.manage", [&d](const Request&, Response& res,
                                                                     const auth::Principal&) {
@@ -162,6 +161,46 @@ void registerStorageRoutes(ApiServer& api, RouteContext& d) {
     out["kept_locked"] = r.kept_locked;
     sendJson(res, 200, out);
   });
+
+  // {reason} → 202 {state: draining · drained, open_files}(PRD R12.5): 이 볼륨에 새 파일을 만들지 않고 열린 파일은 다음 세그먼트
+  // 경계에서 다른 record(없으면 spare) 볼륨으로 옮긴다. 받을 볼륨이 없으면 409 no_target_volume. 감사 storage.volume_drain.
+  // undrain {reason} → 200 볼륨(active) · 감사 storage.volume_undrain.
+  for (const bool drain : {true, false}) {
+    const std::string verb = drain ? "drain" : "undrain", action = "storage.volume_" + verb;
+    api.route("POST", "/api/v1/storage/volumes/:id/" + verb, "storage.manage", [&d, drain, action](const Request& req,
+                                                                                                  Response& res,
+                                                                                                  const auth::Principal& p) {
+      if (!d.recindex || !d.recorder) return sendError(res, 404, "not_found", "녹화기가 없는 구성이다");
+      const std::string sid = req.path_params.at("id");
+      int64_t id = 0;
+      if (std::from_chars(sid.data(), sid.data() + sid.size(), id).ptr != sid.data() + sid.size())
+        return sendError(res, 404, "not_found", "볼륨이 없다");
+      const auto before = findVolume(*d.recindex, id);
+      if (!before) return sendError(res, 404, "not_found", "볼륨이 없다");
+      const std::string reason = body(req).value("reason", "");
+      if (reason.empty()) return sendError(res, 400, "bad_request", "reason 이 필요하다", {{"field", "reason"}});
+      record::VolumeDrainResult r;
+      try {
+        if (drain)
+          r = d.recorder->drainVolume(id);
+        else
+          d.recorder->undrainVolume(id);
+      } catch (const record::NoTargetVolume& e) {
+        auditAdmin(d, req, p, action, before->path, "denied", e.what(), {{"reason", reason}});
+        return sendError(res, 409, "no_target_volume", e.what(), {{"current", before->state}});
+      } catch (const std::out_of_range& e) {
+        return sendError(res, 404, "not_found", e.what());
+      } catch (const std::logic_error& e) {
+        auditAdmin(d, req, p, action, before->path, "denied", e.what(), {{"reason", reason}});
+        return sendError(res, 409, "conflict", e.what(), {{"current", before->state}});
+      }
+      json detail = {{"reason", reason}, {"before", before->state}};
+      if (drain) detail["open_files"] = r.open_files;
+      auditAdmin(d, req, p, action, before->path, "ok", "", detail);
+      if (drain) return sendJson(res, 202, {{"state", r.state}, {"open_files", r.open_files}});
+      sendJson(res, 200, volumeJson(*findVolume(*d.recindex, id)));
+    });
+  }
 
   api.route("GET", "/api/v1/storage/event-targets", "storage.manage", [&d](const Request&, Response& res,
                                                                           const auth::Principal&) {

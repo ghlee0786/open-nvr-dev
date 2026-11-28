@@ -121,6 +121,10 @@ struct FileEnd {
 struct FileExists : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
+// 디스크 쓰기 · 동기화 실패(볼륨 장애 — 녹화기가 그 볼륨을 failed 로 둔다, PRD R2.6).
+struct IoError : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
 // magic · header_size · suite · kdf · 끝 16B 0 이 틀림(운영 빌드의 suite 0 포함).
 struct BadHeader : std::runtime_error {
   using std::runtime_error::runtime_error;

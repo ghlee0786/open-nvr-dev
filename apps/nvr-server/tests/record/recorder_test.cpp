@@ -1,6 +1,7 @@
 // Recorder 시험 — 합성 H.264 프레임으로 세그먼트 경계 · 파일 경계 · 암호화 · 인덱스 · span · 복구를 본다.
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <fstream>
 #include <map>
 #include <iterator>
@@ -13,6 +14,7 @@
 #include "playback/playback_session.h"
 #include "nvrstore/event_index.h"
 #include "record/recorder.h"
+#include "record/volume_marker.h"
 #include "record_env.h"
 
 using namespace rectest;
@@ -502,4 +504,305 @@ TEST(Recorder, StartKeepsRowsWhoseFileIsMissingAndAlertsForLockedOnes) {
   eq.types = {"recording.locked_missing"};
   EXPECT_EQ(env.index->events().search(eq).first.size(), 1u);
   EXPECT_EQ(rec.startupRecovery().missing.size(), 2u);
+}
+
+namespace {
+
+std::vector<nvr::dto::Event> eventsOf(Env& env, const std::string& type) {
+  store::EventIndex::Query q;
+  q.types = {type};
+  return env.index->events().search(q).first;
+}
+
+}  // namespace
+
+// S5 R4 — IDR 이 오지 않은 채 320 MiB 를 넘으면 그 프레임에서 세그먼트 · 파일을 닫고 다음 IDR 까지 버린다(camera.long_gop
+// {reason:size_hard}). 다음 IDR 에서 새 파일을 연다(PRD R2.1 블록 파일).
+TEST(Recorder, HardSizeWithoutIdrClosesFileAndWaitsForNextIdr) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub", [](auto& c) { c.recording.segment_seconds = 60; });
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+  rec.start();
+  rec.onStreamInfo(cam, 0, h264Params());
+  const int64_t t0 = pastStartUs(600 * kSec, 120 * kSec);
+  rec.onFrame(cam, 0, h264Frame(t0, true));
+  for (int i = 1; i <= 44; ++i) {  // 8 MiB × 44 = 352 MiB, IDR 없음
+    auto f = h264Frame(t0 + i * kSec, false);
+    f->data.resize(8u << 20, 0x5a);
+    rec.onFrame(cam, 0, f);
+    ASSERT_TRUE(waitUntil([&] { return rec.queuedBytes() < (32u << 20); }, std::chrono::seconds(60)));
+  }
+  rec.onFrame(cam, 0, h264Frame(t0 + 50 * kSec, true));
+  rec.onFrame(cam, 0, h264Frame(t0 + 51 * kSec, false));
+  rec.stop();
+
+  const auto files = env.index->files();
+  ASSERT_EQ(files.size(), 2u);
+  EXPECT_EQ(files[0].state, "closed");
+  EXPECT_LE(files[0].size, static_cast<int64_t>(330u << 20));
+  EXPECT_LE(files[0].end_us, t0 + 41 * kSec);  // 넘은 프레임에서 닫았다
+  EXPECT_EQ(files[1].start_us, t0 + 50 * kSec);  // 다음 IDR — 사이 프레임은 버렸다
+  const auto warn = eventsOf(env, "camera.long_gop");
+  ASSERT_EQ(warn.size(), 1u);
+  EXPECT_EQ(warn[0].camera_id, cam);
+  EXPECT_EQ(warn[0].data["reason"], "size_hard");
+  for (const auto& f : files) verifyFile(env, f);
+}
+
+// S5 R4 — GOP 가 30초를 넘으면 camera.long_gop 진단 경고를 한 번 낸다(짧아질 때까지 다시 내지 않음 · PRD R2.1 · R4).
+TEST(Recorder, LongGopIsReportedOnce) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+  rec.start();
+  rec.onStreamInfo(cam, 0, h264Params());
+  const int64_t t0 = pastStartUs(600 * kSec, 200 * kSec);
+  feed(rec, cam, t0, 20, 1, 10);              // GOP 10초 — 경고 없음
+  feed(rec, cam, t0 + 20 * kSec, 100, 1, 31);  // GOP 31초 — 셋
+  rec.stop();
+  const auto warn = eventsOf(env, "camera.long_gop");
+  ASSERT_EQ(warn.size(), 1u);
+  EXPECT_EQ(warn[0].data["reason"], "gop");
+  EXPECT_EQ(warn[0].data["gop_us"], 31 * kSec);
+}
+
+// 리뷰 7d6c MAJOR 1 — 끊김(채널 끊김 · discontinuity) 뒤 첫 IDR 은 GOP 를 재지 않는다: 30초 넘게 끊겼다 다시 붙어도
+// camera.long_gop 이 없다(끊긴 시간은 GOP 가 아니다).
+TEST(Recorder, ReconnectAfterLongOutageIsNotLongGop) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+  rec.start();
+  rec.onStreamInfo(cam, 0, h264Params());
+  const int64_t t0 = pastStartUs(600 * kSec, 200 * kSec);
+  feed(rec, cam, t0, 5);
+  rec.onChannelDown(cam, 0);
+  feed(rec, cam, t0 + 60 * kSec, 5);  // 55초 끊김 뒤 다시 붙음
+  auto f = h264Frame(t0 + 120 * kSec, true);
+  f->discontinuity = true;  // 표시 있는 시각 뜀(55초)
+  rec.onFrame(cam, 0, f);
+  feed(rec, cam, t0 + 120 * kSec + kSec, 5);
+  rec.stop();
+  const auto warn = eventsOf(env, "camera.long_gop");
+  EXPECT_TRUE(warn.empty()) << (warn.empty() ? "" : warn[0].data.dump());
+  EXPECT_EQ(env.index->files().size(), 2u);  // 끊김 뒤 새 파일 · discontinuity 는 같은 파일에서 세그먼트만 끊음
+}
+
+// S5 R4 — 표시(discontinuity) 없이 시각이 뒤로 가면 파일을 닫고 다음 IDR 부터 새 파일 — 한 파일 안의 시각은 줄지 않는다.
+TEST(Recorder, TimeGoingBackwardsStartsNewFileAtNextIdr) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+  rec.start();
+  rec.onStreamInfo(cam, 0, h264Params());
+  const int64_t t0 = pastStartUs(600 * kSec, 200 * kSec);
+  feed(rec, cam, t0 + 100 * kSec, 10);
+  rec.onFrame(cam, 0, h264Frame(t0 + 50 * kSec + 500'000, false));  // 뒤로 — IDR 아님(버림)
+  feed(rec, cam, t0 + 51 * kSec, 10);
+  rec.stop();
+  const auto files = env.index->files();
+  ASSERT_EQ(files.size(), 2u);
+  EXPECT_EQ(files[0].start_us, t0 + 100 * kSec);
+  EXPECT_LE(files[0].end_us, t0 + 111 * kSec);
+  EXPECT_EQ(files[1].start_us, t0 + 51 * kSec);
+  for (const auto& f : files) {
+    int64_t prev = 0;
+    for (const auto& sg : env.index->segmentsOfFile(f.id)) {
+      EXPECT_GE(sg.start_us, prev);
+      prev = sg.end_us;
+    }
+    verifyFile(env, f);
+  }
+}
+
+// S5 R6 — 녹화 상태는 디스크에 확인된 마지막 프레임 시각(durable_us)으로 본다: 녹화해야 하는 카메라에서 now − durable_us > 10초면
+// gap(까닭 camera · disk · crypto · unknown) · events.db recording.gap(심각) · 알림, 돌아오면 recording · recording.resumed.
+// 녹화를 끈 카메라는 not_recording(이벤트 없음).
+TEST(Recorder, RecordingStateFollowsDurableTime) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  std::atomic<int64_t> now{0};
+  std::mutex mu;
+  std::vector<nlohmann::json> told;
+  RecorderOptions o{{env.vol}, env.node};
+  o.now_us = [&] { return now.load(); };
+  o.on_recording_state = [&](const nlohmann::json& j) {
+    std::lock_guard lk(mu);
+    told.push_back(j);
+  };
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, o);
+  rec.start();
+  rec.onStreamInfo(cam, 0, h264Params());
+  const int64_t t0 = pastStartUs(600 * kSec, 200 * kSec);
+  feed(rec, cam, t0, 20.5);  // 세그먼트 4초 — 닫힐 때마다 fdatasync
+  ASSERT_TRUE(waitUntil([&] { return rec.recordingStatus(cam)["durable_us"].get<int64_t>() >= t0 + 15 * kSec; },
+                        std::chrono::seconds(10)));
+  const int64_t durable = rec.recordingStatus(cam)["durable_us"];
+  now = durable + 5 * kSec;
+  rec.checkRecording();
+  EXPECT_EQ(rec.recordingStatus(cam)["state"], "recording");
+  EXPECT_TRUE(eventsOf(env, "recording.gap").empty());
+
+  rec.onChannelDown(cam, 0);  // 카메라 끊김
+  now = durable + 30 * kSec;
+  rec.checkRecording();
+  auto st = rec.recordingStatus(cam);
+  EXPECT_EQ(st["state"], "gap");
+  EXPECT_EQ(st["reason"], "camera");
+  const auto gap = eventsOf(env, "recording.gap");
+  ASSERT_EQ(gap.size(), 1u);
+  EXPECT_EQ(gap[0].severity, 3);
+  EXPECT_EQ(gap[0].data["reason"], "camera");
+  rec.checkRecording();
+  EXPECT_EQ(eventsOf(env, "recording.gap").size(), 1u);  // 바뀔 때만
+
+  feed(rec, cam, t0 + 60 * kSec, 10.5);  // 돌아옴
+  ASSERT_TRUE(waitUntil([&] { return rec.recordingStatus(cam)["durable_us"].get<int64_t>() >= t0 + 64 * kSec; },
+                        std::chrono::seconds(10)));
+  now = t0 + 66 * kSec;
+  rec.checkRecording();
+  EXPECT_EQ(rec.recordingStatus(cam)["state"], "recording");
+  EXPECT_EQ(eventsOf(env, "recording.resumed").size(), 1u);
+  {
+    std::lock_guard lk(mu);
+    ASSERT_EQ(told.size(), 2u);
+    EXPECT_EQ(told[0]["camera"], cam);
+    EXPECT_EQ(told[0]["state"], "gap");
+    EXPECT_EQ(told[1]["state"], "recording");
+  }
+
+  env.setRecording(cam, [](auto& r) { r.mode = "off"; });
+  now = t0 + 600 * kSec;
+  rec.checkRecording();
+  EXPECT_EQ(rec.recordingStatus(cam)["state"], "not_recording");
+  EXPECT_EQ(eventsOf(env, "recording.gap").size(), 1u);
+  rec.stop();
+}
+
+namespace {
+
+store::VolumeRow volumeAt(Env& env, const fs::path& p) {
+  for (const auto& v : env.index->volumes())
+    if (fs::equivalent(fromUtf8(v.path), p)) return v;
+  ADD_FAILURE() << "볼륨 행이 없다";
+  return {};
+}
+
+std::vector<store::FileRow> filesOf(Env& env, const std::string& cam) {
+  std::vector<store::FileRow> out;
+  for (const auto& f : env.index->files())
+    if (f.camera_id == cam) out.push_back(f);
+  return out;
+}
+
+}  // namespace
+
+// S5 R7 — 볼륨에 쓰다 디스크 오류(store::IoError)가 나면 그 볼륨을 failed 로 두고 storage.volume_failed(심각)를 한 번 낸다.
+// 그 볼륨의 카메라는 다음 IDR 부터 다른 active record 볼륨 — 없으면 spare 볼륨 — 에 새 파일을 연다(PRD R2.6 장애).
+// spare 는 처음 카메라를 나눠 붙일 때는 쓰지 않는다.
+TEST(Recorder, WriteErrorFailsTheVolumeAndMovesItsCamerasToTheSpareAtNextIdr) {
+  Env env;
+  const fs::path spare = env.tmp.path() / "spare0";
+  const auto a = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  const auto b = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  std::atomic<bool> broken{false};
+  RecorderOptions o{{env.vol}, env.node};
+  o.spare_volumes = {spare};
+  o.before_write = [&](const fs::path& vol) {
+    if (broken && vol == env.vol) throw store::IoError("nvrstore: 블록 파일 쓰기 실패(시험)");
+  };
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, o);
+  rec.start();
+  const int64_t t0 = pastStartUs(600 * kSec, 20 * kSec);
+  for (const auto& c : {a, b}) rec.onStreamInfo(c, 0, h264Params());
+  for (const auto& c : {a, b}) feed(rec, c, t0, 3);
+  ASSERT_TRUE(waitUntil([&] { return rec.queuedBytes() == 0 && env.index->files().size() == 2; },
+                        std::chrono::seconds(10)));
+  const auto vol0 = volumeAt(env, env.vol), vol1 = volumeAt(env, spare);
+  EXPECT_EQ(vol1.role, "spare");
+  for (const auto& f : env.index->files()) EXPECT_EQ(f.volume_id, vol0.id) << "spare 에 처음부터 붙였다";
+
+  broken = true;
+  for (const auto& c : {a, b}) feed(rec, c, t0 + 3 * kSec, 4);
+  rec.stop();
+
+  EXPECT_EQ(volumeAt(env, env.vol).state, "failed");
+  const auto failed = eventsOf(env, "storage.volume_failed");
+  ASSERT_EQ(failed.size(), 1u);
+  EXPECT_EQ(failed[0].severity, 3);
+  EXPECT_EQ(failed[0].data["volume_id"], vol0.id);
+  for (const auto& c : {a, b}) {
+    SCOPED_TRACE(c);
+    const auto mine = filesOf(env, c);
+    ASSERT_EQ(mine.size(), 2u);
+    EXPECT_EQ(mine[0].volume_id, vol0.id);
+    EXPECT_EQ(mine[1].volume_id, vol1.id);
+    EXPECT_EQ(mine[1].start_us, t0 + 4 * kSec);  // 오류 난 IDR(t0+3s) 다음 IDR
+    verifyFile(env, mine[1]);
+    int64_t frames = 0;
+    for (const auto& s : segs(env, c))
+      if (s.file_id == mine[1].id) frames += s.frames;
+    EXPECT_EQ(frames, 3 * 30);  // 넘긴 IDR 부터 빠짐없이(넘기는 동안 순서 바뀜 · 유실 없음)
+  }
+}
+
+// S5 R7 — 실행 중 볼륨 표식이 사라지면(offline · marker_removed) 그 볼륨의 카메라는 다음 IDR 부터 다른 active record 볼륨에 쓴다.
+TEST(Recorder, MarkerRemovedMovesCamerasToAnotherRecordVolume) {
+  Env env;
+  const fs::path vol1 = env.tmp.path() / "vol1";
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol, vol1}, env.node});
+  rec.start();
+  rec.onStreamInfo(cam, 0, h264Params());
+  const int64_t t0 = pastStartUs(600 * kSec, 20 * kSec);
+  feed(rec, cam, t0, 2);
+  ASSERT_TRUE(waitUntil([&] { return rec.queuedBytes() == 0 && env.index->files().size() == 1; },
+                        std::chrono::seconds(10)));
+  ASSERT_EQ(env.index->files()[0].volume_id, volumeAt(env, env.vol).id);  // 처음 본 카메라는 첫 볼륨
+  fs::remove(env.vol / nvr::server::record::kVolumeMarker);
+  std::this_thread::sleep_for(std::chrono::milliseconds(1100));  // 표식은 볼륨마다 1초에 한 번까지 본다
+  feed(rec, cam, t0 + 2 * kSec, 4);
+  rec.stop();
+  EXPECT_EQ(volumeAt(env, env.vol).state, "offline");
+  const auto files = filesOf(env, cam);
+  ASSERT_EQ(files.size(), 2u);
+  EXPECT_EQ(files[1].volume_id, volumeAt(env, vol1).id);
+  EXPECT_EQ(files[1].start_us, t0 + 4 * kSec);  // 이미 연 세그먼트는 끝(4초)까지 쓰고 다음 IDR 에서 옮긴다
+  verifyFile(env, files[1]);
+}
+
+// S5 R7b — drain(PRD R12.5): 그 볼륨에 새 파일을 만들지 않고, 열린 파일은 다음 세그먼트 경계(IDR)에서 닫고 다른 record 볼륨에
+// 새 파일을 연다. 열린 파일이 다 닫히면 drained. 받을 볼륨이 없으면 NoTargetVolume. undrain 은 active(옮긴 카메라는 그대로).
+TEST(Recorder, DrainMovesCamerasAtTheNextSegmentAndEndsDrained) {
+  Env env;
+  const fs::path vol1 = env.tmp.path() / "vol1";
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol, vol1}, env.node});
+  rec.start();
+  rec.onStreamInfo(cam, 0, h264Params());
+  const int64_t t0 = pastStartUs(600 * kSec, 20 * kSec);
+  feed(rec, cam, t0, 2);
+  ASSERT_TRUE(waitUntil([&] { return rec.queuedBytes() == 0 && env.index->files().size() == 1; },
+                        std::chrono::seconds(10)));
+  const int64_t v0 = volumeAt(env, env.vol).id, v1 = volumeAt(env, vol1).id;
+  EXPECT_THROW(rec.drainVolume(999), std::out_of_range);
+  const auto r = rec.drainVolume(v0);
+  EXPECT_EQ(r.state, "draining");
+  EXPECT_EQ(r.open_files, 1);
+  EXPECT_EQ(volumeAt(env, env.vol).state, "draining");
+  EXPECT_THROW(rec.drainVolume(v0), std::logic_error);                             // 이미 비우는 중
+  EXPECT_THROW(rec.drainVolume(v1), nvr::server::record::NoTargetVolume);         // 남은 볼륨이 v0(비우는 중)뿐
+  feed(rec, cam, t0 + 2 * kSec, 4);
+  ASSERT_TRUE(waitUntil([&] { return volumeAt(env, env.vol).state == "drained"; }, std::chrono::seconds(10)));
+  rec.undrainVolume(v0);
+  EXPECT_EQ(volumeAt(env, env.vol).state, "active");
+  EXPECT_THROW(rec.undrainVolume(v0), std::logic_error);  // 비우는 중이 아니다
+  rec.stop();
+  const auto files = filesOf(env, cam);
+  ASSERT_EQ(files.size(), 2u);
+  EXPECT_EQ(files[0].volume_id, v0);
+  EXPECT_EQ(files[0].state, "closed");
+  EXPECT_EQ(files[1].volume_id, v1);
+  EXPECT_EQ(files[1].start_us, t0 + 4 * kSec);  // 열린 세그먼트(4초)를 끝까지 쓰고 다음 IDR 에서
+  verifyFile(env, files[1]);
 }

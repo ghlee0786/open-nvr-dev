@@ -189,8 +189,9 @@ TEST_F(RecIndexTest, SchemaV2IsWalAndReopens) {
   EXPECT_EQ(sql(db_path_, "SELECT v FROM meta WHERE k='schema_version'"), std::vector<std::string>{"2"});
   const auto t = sql(db_path_, "SELECT name FROM sqlite_master WHERE type='table'");
   const std::set<std::string> tables(t.begin(), t.end());
-  for (const char* name : {"meta", "volumes", "rec_files", "segments", "spans", "keys", "bookmarks"})
-    EXPECT_TRUE(tables.count(name)) << name;
+  for (const char* name : {"meta", "volumes", "rec_files", "segments", "spans"}) EXPECT_TRUE(tables.count(name)) << name;
+  // 키는 keys.db, 북마크는 nvr.db(S4 · U-046) — 새 recindex 에는 옛 거울 표를 만들지 않는다
+  for (const char* name : {"keys", "bookmarks"}) EXPECT_FALSE(tables.count(name)) << name;
   EXPECT_FALSE(tables.count("events"));  // 이벤트는 events.db
   const auto i = sql(db_path_, "SELECT name FROM sqlite_master WHERE type='index'");
   const std::set<std::string> indexes(i.begin(), i.end());
@@ -374,18 +375,21 @@ TEST_F(RecIndexTest, DeleteFileRemovesMoreThanOneBatch) {
   EXPECT_EQ(sp[0].start_us, day_ + (kRows + 10) * 4 * kSec);
 }
 
-TEST_F(RecIndexTest, KeysTable) {
-  KeyRow k{0, kCam, "20261005", 1, {1, 2, 3}, "abcd", 77};
-  const int64_t id = idx_->insertKey(k);
-  auto byDay = idx_->keyFor(kCam, "20261005");
-  ASSERT_TRUE(byDay);
-  EXPECT_EQ(byDay->id, id);
-  EXPECT_EQ(byDay->wrapped, k.wrapped);
-  EXPECT_EQ(byDay->kek_id, "abcd");
-  EXPECT_TRUE(idx_->keyById(id));
-  EXPECT_THROW(idx_->insertKey(k), std::runtime_error);  // UNIQUE(camera_id, day)
-  idx_->deleteKey(id);
-  EXPECT_FALSE(idx_->keyById(id));
+// 옛 판이 만든 keys · bookmarks 표가 있는 recindex 는 그대로 연다 — 지우지 않는다(옛 판으로 되돌려도 표가 있다, S4).
+TEST_F(RecIndexTest, OldMirrorTablesAreKeptNotDropped) {
+  idx_.reset();
+  sql(db_path_, "CREATE TABLE keys (id INTEGER PRIMARY KEY, camera_id TEXT, day TEXT, suite INTEGER, wrapped BLOB, "
+                "kek_id TEXT, created_us INTEGER, UNIQUE(camera_id, day))");
+  sql(db_path_, "CREATE TABLE bookmarks (id TEXT PRIMARY KEY, camera_id TEXT, start_us INTEGER, end_us INTEGER, "
+                "title TEXT, note TEXT, created_by TEXT, locked INTEGER)");
+  sql(db_path_, "INSERT INTO keys(id, camera_id, day, suite) VALUES(7, 'c', '20261005', 1)");
+  idx_ = RecIndex::open(db_path_);
+  EXPECT_TRUE(idx_->movedAside().empty());
+  const auto t = sql(db_path_, "SELECT name FROM sqlite_master WHERE type='table'");
+  const std::set<std::string> tables(t.begin(), t.end());
+  EXPECT_TRUE(tables.count("keys"));
+  EXPECT_TRUE(tables.count("bookmarks"));
+  EXPECT_EQ(sql(db_path_, "SELECT COUNT(*) FROM keys"), std::vector<std::string>{"1"});
 }
 
 TEST_F(RecIndexTest, CalendarUsesLocalDays) {

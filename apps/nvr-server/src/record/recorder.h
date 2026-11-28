@@ -6,7 +6,9 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <map>
+#include <stdexcept>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -16,6 +18,7 @@
 #include "common/common/interfaces.h"
 #include "db/database.h"
 #include "nvrcore/uuid.h"
+#include <nlohmann/json.hpp>
 #include "nvrstore/block.h"
 #include "nvrstore/file_id_allocator.h"
 #include "nvrstore/keys.h"
@@ -30,8 +33,16 @@ namespace nvr::server::record {
 struct RecorderOptions {
   std::vector<std::filesystem::path> volumes;
   nvr::Uuid node;
+  // role spare 볼륨 — 처음 카메라를 나눠 붙일 때는 쓰지 않고, record 볼륨이 장애일 때 받는다(PRD R2.6)
+  std::vector<std::filesystem::path> spare_volumes;
   nvr::store::FsyncPolicy fsync = nvr::store::FsyncPolicy::Segment;
   auth::AuditLog* audit = nullptr;  // 볼륨 offline · 받아들이기 감사(없으면 로그 · 이벤트만)
+  // 녹화 상태 판정의 지금 시각(비면 nvr::nowUs — 시험이 바꾼다)
+  std::function<int64_t()> now_us;
+  // 녹화 상태가 바뀔 때(recording · gap · not_recording) {camera, state, reason?, since_us} — 서버가 SSE recording_state 로 잇는다
+  std::function<void(const nlohmann::json&)> on_recording_state;
+  // 프레임을 쓰기 전에 그 볼륨 경로로 부른다 — 시험이 디스크 쓰기 오류(store::IoError)를 넣는다
+  std::function<void(const std::filesystem::path& volume)> before_write;
 };
 
 // 교체한 디스크를 그 볼륨으로 받아들인 결과
@@ -40,6 +51,16 @@ struct VolumeAcceptResult {
   int lost = 0;                     // 파일이 없어 타임라인 · 재생에서 뺀(세그먼트를 지운) 행 — 행 자체는 남긴다
   std::vector<int64_t> lost_files;  // 그 행의 file_id(앞 kListedFiles 개만)
   int kept_locked = 0;              // 파일이 없지만 증거 잠금이라 그대로 둔 행
+};
+
+// 볼륨 비우기(drain) 결과 — state: draining(열린 파일이 남음) · drained
+struct VolumeDrainResult {
+  std::string state;
+  int open_files = 0;
+};
+// 비우는 볼륨의 카메라를 받을 다른 볼륨(active record · spare)이 없다(REST 409 no_target_volume)
+struct NoTargetVolume : std::logic_error {
+  using std::logic_error::logic_error;
 };
 
 class Recorder : public IFrameSink {
@@ -78,8 +99,21 @@ class Recorder : public IFrameSink {
   // 쓰기 시작한다. 없는 볼륨은 std::out_of_range, 이미 쓰는 볼륨 · 다른 볼륨/노드의 표식이 있는 디스크 · 경로가 없는
   // 볼륨(마운트 빠짐)은 std::logic_error.
   VolumeAcceptResult acceptVolume(int64_t volume_id);
+  // 볼륨 비우기(PRD R12.5): 이 볼륨에 새 파일을 만들지 않고, 열린 파일은 다음 세그먼트 경계에서 닫아 그 카메라를 다른 볼륨으로
+  // 옮긴다. 열린 파일이 다 닫히면 drained. 없는 볼륨은 std::out_of_range, 받을 볼륨이 없으면 NoTargetVolume, 이미 비우는 중 ·
+  // 쓰지 않는(offline · failed) 볼륨은 std::logic_error.
+  VolumeDrainResult drainVolume(int64_t volume_id);
+  // 다시 쓰기 대상으로(active). 옮긴 카메라는 그대로 둔다. 비우는 중이 아니면 std::logic_error.
+  void undrainVolume(int64_t volume_id);
   // 녹화 큐에 들어 있는 바이트 합계(모든 카메라)
   size_t queuedBytes();
+  // 녹화 상태(PRD R15 녹화 무결성 감시 · S5 R6): 녹화해야 하는 카메라(사용 · 녹화 끔 아님)에서 지금 − durable_us(디스크에 확인된
+  // 마지막 프레임 시각) > 10초면 gap(reason: crypto · disk · camera · unknown), 아니면 recording. 녹화를 끈 카메라는 not_recording,
+  // 녹화기가 아직 모르는 카메라는 unknown. {camera, state, reason?, since_us, durable_us}
+  nlohmann::json recordingStatus(const std::string& camera_id);
+  // 카메라마다 상태를 다시 보고 바뀐 것만 알린다 — gap 이면 events.db recording.gap(심각), 돌아오면 recording.resumed,
+  // on_recording_state. 감시 스레드가 1초마다 부른다(시험은 직접).
+  void checkRecording();
   // 마지막 start 의 시작 복구(reconcile) 결과 — 감사 rec.recover 용. files 는 recoverFile 을 부른 파일이고, DEK 가 없어(파기됨)
   // 읽지 못한 고아는 그 목록 밖이라 key_missing 으로 따로 센다.
   nvr::store::ScanStats startupRecovery();
@@ -110,6 +144,18 @@ class Recorder : public IFrameSink {
   void closeSegment(Camera& cam, int64_t end_us);
   void closeFile(Camera& cam, const char* state = "closed");
   void fail(Camera& cam, const std::exception& ex);
+  // 카메라를 다른 active record 볼륨(없으면 spare)으로 옮긴다 — 옮겼으면 true 이고 지금 항목부터 새 볼륨이 쓴다(run 의 handOff)
+  bool moveCamera(Camera& cam);
+  // 비우는 볼륨에 열린 파일이 남지 않았으면 drained 로 둔다(mu_ 밖에서)
+  void checkDrained(Volume& v);
+  void handOff(Camera& cam, std::deque<Item> rest);
+  int64_t now() const;
+  // 쓰기 스레드가 디스크에 확인된 시각을 카메라에 옮긴다
+  void noteDurable(Camera& cam);
+  // events.db 에 카메라 이벤트를 넣는다(실패하면 로그)
+  void emitEvent(const std::string& type, const std::string& camera_id, int severity, nlohmann::json data);
+  // {state, reason}
+  std::pair<std::string, std::string> evaluate(Camera& cam, int64_t now_us);
 
   db::Database& db_;
   nvr::store::RecIndex& index_;
@@ -126,6 +172,11 @@ class Recorder : public IFrameSink {
   std::atomic<int64_t> written_bytes_{0};
   std::atomic<int64_t> dropped_bytes_{0}, dropped_gops_{0};  // 암호 모듈 ERROR 동안 큐 상한으로 버린 양
   std::map<std::string, std::unique_ptr<Camera>> cams_;
+  std::mutex state_mu_;  // Camera::state · state_since_us
+  std::mutex monitor_mu_;
+  std::condition_variable monitor_cv_;
+  bool monitor_stop_ = false;
+  std::thread monitor_;
 };
 
 }  // namespace nvr::server::record

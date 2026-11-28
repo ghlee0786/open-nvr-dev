@@ -33,16 +33,6 @@ struct VolumeRow {
   int64_t state_us = 0;
 };
 
-// 옛 키 표(키는 keys.db 에 있고, 여기에는 옛 KeyRing 어댑터가 비추는 메타 행만 있다). 그 호출부가 옮겨 가면 지운다.
-struct KeyRow {
-  int64_t id = 0;
-  std::string camera_id, day;
-  int suite = 0;
-  std::vector<uint8_t> wrapped;
-  std::string kek_id;
-  int64_t created_us = 0;
-};
-
 struct FileRow {
   int64_t id = 0;  // = FileHeader.file_id = 파일 이름
   std::string camera_id;
@@ -126,10 +116,6 @@ class RecIndex {
   // 옮겨 둔 옛 파일(없으면 빈 경로)
   const std::filesystem::path& movedAside() const { return moved_aside_; }
 
-  // 옛 어댑터(keys_legacy 의 키 메타 행 · 녹화기의 경로 갱신)만 쓰는 쓰기 연결. 이 객체의 잠금 밖이다.
-  [[deprecated("RecIndex 메서드를 쓴다")]]
-  sqlite3* handle() { return w_; }
-
   // 이벤트는 events.db 에 있다. 서버 조립이 EventIndex 를 따로 열 때까지 recindex.db 옆의 events.db 를 처음 부를 때 연다.
   EventIndex& events();
 
@@ -142,11 +128,6 @@ class RecIndex {
   // 파일이 디스크에 있다고 믿을 수 있는 상태(active · draining · drained)
   static bool isOnline(const std::string& volume_state);
 
-  // 키(옛 표)
-  std::optional<KeyRow> keyFor(const std::string& camera_id, const std::string& day);
-  std::optional<KeyRow> keyById(int64_t id);
-  int64_t insertKey(const KeyRow& row);
-  void deleteKey(int64_t id);
 
   // 파일 — row.id 는 FileIdAllocator 가 준 file_id 이고 path 도 함께 넣는다. 같은 id 가 있으면 std::runtime_error
   // (행을 덮어쓰지 않는다). id 를 0 으로 주면 옛 호출부용으로 고수위 다음 번호를 쓴다. meta.file_id_hw 를 같은 트랜잭션에서 올린다.
