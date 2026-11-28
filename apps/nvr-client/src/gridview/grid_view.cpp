@@ -472,7 +472,11 @@ void GridView::wheelEvent(QWheelEvent* event) {
   TileWidget* t = tileAtPos(event->position().toPoint());
   const int dy = event->angleDelta().y();
   if (!t || dy == 0) return QWidget::wheelEvent(event);
-  t->stepZoom(dy > 0 ? 1 : -1);
+  if (t != wheel_tile_ || (wheel_acc_ > 0) != (dy > 0)) wheel_acc_ = 0;  // 다른 타일 · 반대 방향은 새로 모은다
+  wheel_tile_ = t;
+  wheel_acc_ += dy;
+  for (; wheel_acc_ >= 120; wheel_acc_ -= 120) t->stepZoom(1);
+  for (; wheel_acc_ <= -120; wheel_acc_ += 120) t->stepZoom(-1);
   event->accept();
 }
 

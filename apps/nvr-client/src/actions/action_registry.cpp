@@ -301,6 +301,13 @@ void ActionRegistry::setActiveScopes(QSet<Scope> scopes) {
   applyState();
 }
 
+void ActionRegistry::setBlocked(const QString& id, bool blocked) {
+  if (blocked == blocked_.contains(id)) return;
+  if (blocked) blocked_.insert(id);
+  else blocked_.remove(id);
+  applyState();
+}
+
 void ActionRegistry::applyState() {
   const auto isActive = [this](Scope s) { return s == Scope::Global || active_.contains(s); };
   const std::vector<QKeySequence> keys = effectiveKeys();
@@ -318,7 +325,7 @@ void ActionRegistry::applyState() {
         }
       }
     }
-    e.action->setEnabled(active);
+    e.action->setEnabled(active && !blocked_.contains(e.def.id));
     e.action->setShortcut(e.def.when_unhandled ? QKeySequence() : k);  // 처리 안 된 키 동작은 주 창이 실행한다
     // 메뉴는 떼어진 단축키 대신 이 값(지금 키)을 글자로 보인다(ui::AppBar)
     e.action->setProperty(kMenuKeyProperty, keys[size_t(i)]);

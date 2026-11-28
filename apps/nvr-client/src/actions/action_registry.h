@@ -77,6 +77,8 @@ class ActionRegistry : public QObject {
   // Scope 순서가 앞인 쪽의 단축키를 떼어 모호한 단축키가 생기지 않게 한다(key() 는 그대로).
   void setActiveScopes(QSet<Scope> scopes);
   QSet<Scope> activeScopes() const { return active_; }
+  // 범위 안이어도 끈다(화면이 정하는 조건 — 예: 고른 카메라에 권한이 없다). 범위를 다시 정해도 꺼진 채다.
+  void setBlocked(const QString& id, bool blocked);
 
   // 단축키 도움말(F1) 데이터 — 범위 순서대로, 동작이 있는 범위만. 제목은 scopeName.
   QList<QPair<QString, QList<ActionDef>>> groupedByScope() const;
@@ -106,6 +108,7 @@ class ActionRegistry : public QObject {
   std::vector<Entry> entries_;
   QHash<QString, int> index_;
   QSet<Scope> active_;
+  QSet<QString> blocked_;
 };
 
 // 계약 11 의 동작 id 전부를 한국어 이름 · R10 기본 키와 함께 등록한다.

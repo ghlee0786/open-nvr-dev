@@ -323,6 +323,35 @@ TEST_F(GridViewTest, DoubleClickMaximizesTogglesAndWheelZoomsTile) {
   EXPECT_EQ(t->zoom(), 1);
 }
 
+// 고해상도 휠(한 번에 120 보다 작은 angleDelta)은 120 만큼 모여야 줌 한 단계(472f MINOR ③ — 30 씩 네 번이면 1 → 2, 한 번에
+// 튀지 않는다). 방향을 바꾸면 모은 값이 새로 시작하고, 다른 타일로 옮겨도 새로 모은다.
+TEST_F(GridViewTest, HighResolutionWheelAccumulatesToOneStep) {
+  auto v = showGrid();
+  const auto wheel = [&](QPoint at, int dy) {
+    QWheelEvent e(QPointF(at), QPointF(v->mapToGlobal(at)), QPoint(), QPoint(0, dy), Qt::NoButton, Qt::NoModifier,
+                  Qt::NoScrollPhase, false);
+    QApplication::sendEvent(v.get(), &e);
+  };
+  TileWidget* t = v->tileAt(1, 0);
+  for (int i = 0; i < 3; ++i) wheel(center(*v, 1, 0), 30);
+  EXPECT_EQ(t->zoom(), 1);  // 90 — 아직
+  wheel(center(*v, 1, 0), 30);
+  EXPECT_EQ(t->zoom(), 2);  // 120 — 한 단계
+  for (int i = 0; i < 4; ++i) wheel(center(*v, 1, 0), 30);
+  EXPECT_EQ(t->zoom(), 4);  // 다음 120 — 한 단계(2 → 4)
+  wheel(center(*v, 1, 0), 60);
+  wheel(center(*v, 1, 0), -60);  // 방향이 바뀌면 새로
+  wheel(center(*v, 1, 0), -60);
+  EXPECT_EQ(t->zoom(), 2);
+  wheel(center(*v, 1, 0), 90);  // 이 타일에 90
+  TileWidget* other = v->tileAt(0, 0);
+  wheel(center(*v, 0, 0), 30);  // 다른 타일 — 앞 타일의 90 을 이어 받지 않는다
+  EXPECT_EQ(other->zoom(), 1);
+  wheel(center(*v, 0, 0), 90);
+  EXPECT_EQ(other->zoom(), 2);
+  EXPECT_EQ(t->zoom(), 2);
+}
+
 TEST_F(GridViewTest, OpensOncePerCameraCellAndShowsFrames) {
   src.feed = true;
   auto v = showGrid();
