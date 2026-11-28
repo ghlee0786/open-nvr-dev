@@ -1,4 +1,4 @@
-# 서버 설치판 실제 설치 시험(PRD R22.12 · 작업 목록 O20 package-test) — 일회용 러너 · 관리자 권한에서만 돈다.
+﻿# 서버 설치판 실제 설치 시험(PRD R22.12 · 작업 목록 O20 package-test) — 일회용 러너 · 관리자 권한에서만 돈다.
 # 이 PC 에 서비스 · 방화벽 규칙 · ProgramData 를 만들고 지우므로 -ConfirmMachineChanges 를 줘야 시작한다.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-test.ps1 -ConfirmMachineChanges [-BuildDir build/check]
 # 하는 것(번호는 작업 목록 O20 완료 기준):

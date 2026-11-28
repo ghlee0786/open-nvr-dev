@@ -3,6 +3,7 @@
 // 주석은 설명으로 남길 수 있게 빼고 코드(문자열 리터럴 포함)만 본다. 시험 코드 · 클라이언트(다른 작업 몫)는 대상이 아니다.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <regex>
@@ -122,4 +123,26 @@ TEST(EditionStatic, NoProductNameOrPortLiteralsOutsideEdition) {
     ++checked;
   }
   EXPECT_EQ(checked + 2, static_cast<int>(files.size()));  // edition.h · edition.cpp 만 빠진다
+}
+
+// 총괄 11-29 07:2x — Windows PowerShell 5.1 은 BOM 없는 .ps1 을 시스템 코드 페이지(cp949)로 읽는다. 한글 같은 ASCII 밖 글자가
+// 든 스크립트가 BOM 없이 저장되면 주석 뒤 따옴표가 깨져 구문 분석이 실패한다(scripts/package-test.ps1 64 · 109행, 관리자 실행
+// EXIT 1). scripts/ · installer/ 의 .ps1 은 ASCII 밖 글자가 있으면 UTF-8 BOM(EF BB BF)으로 시작해야 한다.
+TEST(ScriptStatic, NonAsciiPowerShellScriptsStartWithUtf8Bom) {
+  const fs::path root(u8"" NVR_SOURCE_DIR);
+  int checked = 0;
+  for (const char* dir : {"scripts", "installer"}) {
+    if (!fs::exists(root / dir)) continue;
+    for (const auto& e : fs::recursive_directory_iterator(root / dir)) {
+      if (!e.is_regular_file() || e.path().extension() != ".ps1") continue;
+      std::ifstream in(e.path(), std::ios::binary);
+      const std::string body((std::istreambuf_iterator<char>(in)), {});
+      ++checked;
+      const bool non_ascii = std::any_of(body.begin(), body.end(), [](char c) { return static_cast<unsigned char>(c) > 0x7f; });
+      if (!non_ascii) continue;
+      EXPECT_EQ(body.rfind("\xEF\xBB\xBF", 0), 0u)
+          << fs::relative(e.path(), root).generic_string() << ": ASCII 밖 글자가 있는데 UTF-8 BOM 이 없다";
+    }
+  }
+  EXPECT_GT(checked, 10);
 }
