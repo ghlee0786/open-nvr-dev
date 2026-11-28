@@ -415,6 +415,12 @@ TEST(HealthLogic, ClusterBriefReadsServerReplicationFields) {
   b = clusterBrief(no_seq, t);
   EXPECT_TRUE(b.detail.startsWith(QStringLiteral("지연 정보 없음"))) << b.detail.toStdString();
   EXPECT_FALSE(b.detail.contains(QStringLiteral("복제 오류")));
+  // 피어가 아직 롱 폴링을 하지 않았다(acked_seq −1) — 큰 지연 수가 아니라 「지연 정보 없음」(t183 a392 리뷰 MINOR 1)
+  json fresh = st;
+  fresh["peers"][0]["acked_seq"] = -1;
+  b = clusterBrief(fresh, t);
+  EXPECT_TRUE(b.detail.startsWith(QStringLiteral("지연 정보 없음"))) << b.detail.toStdString();
+  EXPECT_FALSE(b.warn);
   // Standby(이 노드가 따라 복제하는 쪽) — replication 그대로
   json sb = {{"node", "NODE-B"}, {"role", "standby"},
              {"replication", {{"lag_seq", 42}, {"last_ok_us", t}, {"error", nullptr}}},
