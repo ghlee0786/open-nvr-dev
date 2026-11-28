@@ -34,6 +34,8 @@ class VolumeSpace {
   void setVolumes(std::vector<std::filesystem::path> volumes);
   // 그 경로를 잰 적이 없으면 nullopt. 기다리지 않는다.
   std::optional<Entry> get(const std::filesystem::path& volume) const;
+  // max_age_us 안에 잰 것만(오래됐거나 잰 적 없으면 nullopt = 모름) — 주 루프의 저장 정리 · 감시가 쓴다.
+  std::optional<Entry> fresh(const std::filesystem::path& volume, int64_t max_age_us) const;
 
   static std::optional<Space> diskSpace(const std::filesystem::path& volume);
 

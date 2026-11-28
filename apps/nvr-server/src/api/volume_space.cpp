@@ -81,6 +81,12 @@ std::optional<VolumeSpace::Entry> VolumeSpace::get(const std::filesystem::path& 
   return it->second;
 }
 
+std::optional<VolumeSpace::Entry> VolumeSpace::fresh(const std::filesystem::path& volume, int64_t max_age_us) const {
+  auto e = get(volume);
+  if (!e || nvr::nowUs() - e->measured_us > max_age_us) return std::nullopt;
+  return e;
+}
+
 std::optional<VolumeSpace::Space> VolumeSpace::diskSpace(const std::filesystem::path& volume) {
   std::error_code ec;
   const auto sp = std::filesystem::space(volume, ec);

@@ -93,6 +93,7 @@ using namespace std::chrono_literals;
 namespace {
 
 constexpr auto kStorageInterval = 60s;
+constexpr int64_t kSpaceMaxAgeUs = 30'000'000;  // 볼륨 공간 캐시(5초마다 잼)가 이보다 오래되면 모름
 constexpr auto kStorageSseInterval = 5s;  // SSE storage(R12.4) — 볼륨 상태 · 남은 공간을 다시 보는 주기
 
 std::string readFile(const fs::path& p) {
@@ -695,6 +696,12 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     return j;
   };
   record::StorageManager storage(*index, keyring, *db, &audit, node_uuid);
+  // 저장 정리(주 루프 60초)도 공간을 직접 재지 않는다 — 캐시가 30초보다 오래됐으면 모름(그 볼륨은 공간으로 지우지 않는다)
+  storage.setSpace([&volume_space](const std::filesystem::path& p) -> std::optional<std::pair<uint64_t, uint64_t>> {
+    const auto e = volume_space.fresh(p, kSpaceMaxAgeUs);
+    if (!e || !e->space) return std::nullopt;
+    return std::pair{e->space->total, e->space->free};
+  });
   // 격리(fenced) 노드는 용량 보호만 — 기간 만료 삭제 · DEK 파기는 미룬다(PRD R7.3 · S5 R8a)
   storage.setFenced([&cluster] { return cluster.state() == cluster::State::Fenced; });
   storage.setClockTrusted([&clock] { return clock.trustedForExpiry(); });  // 시계 도약 · 동기화 깨짐이면 만료 · 파기를 미룬다
@@ -924,7 +931,15 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     }
   };
 
-  record::VolumeWatch volume_watch(cfg.volumes, &audit);
+  // 탈부착 감시도 캐시만 — 오래되면 모름(앞 상태 그대로 — 끊긴 볼륨을 '뽑힘'으로 남기지 않는다)
+  record::VolumeWatch volume_watch(cfg.volumes, &audit,
+                                   [&volume_space](const std::filesystem::path& p) -> std::optional<record::VolumeWatch::Reading> {
+                                     const auto e = volume_space.fresh(p, kSpaceMaxAgeUs);
+                                     if (!e) return std::nullopt;
+                                     if (!e->space) return record::VolumeWatch::Reading{};
+                                     return record::VolumeWatch::Reading{true, static_cast<int64_t>(e->space->total),
+                                                                         static_cast<int64_t>(e->space->free)};
+                                   });
 
   // 자체시험(V8) — 시동 때 · 하루 1회(무결성 검사와 같은 주기) · POST /system/selftest. 항목을 더할 때는 add 한 줄.
   selftest::SelfTestRegistry selftests(&audit);
@@ -1245,6 +1260,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
         const auto rows = index->volumes();
         std::vector<std::filesystem::path> paths;
         for (const auto& r : rows) paths.push_back(record::fromUtf8(r.path));
+        paths.insert(paths.end(), cfg.volumes.begin(), cfg.volumes.end());  // 탈부착 감시 대상(색인에 아직 없을 수 있다)
         volume_space.setVolumes(std::move(paths));
         for (const auto& j : storage_sse.poll(rows)) sse.publish("storage", j, scope);
       } catch (const std::exception& e) {
