@@ -284,7 +284,7 @@ TEST(DiscoveryLogic, Features) {
   EXPECT_TRUE(features(json()).empty());
 }
 
-// 캔버스 글: 진행 단계 번호 "4/10" · 실패 칸 아래 HTTP 코드 · "6,144 kbps VBR" · 기능 요약 값 · basic_only · GOP 바꾸기.
+// 캔버스 글: 실패 칸 아래 HTTP 코드 · "6,144 kbps VBR" · 기능 요약 값 · basic_only · GOP 바꾸기.
 TEST(DiscoveryLogic, ProgressCodesBitrateFeaturesAndBasicOnly) {
   // Hikvision 진행 중(캔버스 'ooopqqqqqq' → "… 4/10")
   json run = {{"state", "running"}, {"steps", json::array()}};
@@ -292,8 +292,8 @@ TEST(DiscoveryLogic, ProgressCodesBitrateFeaturesAndBasicOnly) {
     run["steps"].push_back({{"step", i + 1}, {"status", i < 3 ? "ok" : i == 3 ? "running" : "pending"}});
   EXPECT_TRUE(probeRunning(run));
   EXPECT_EQ(stepsDone(run), 3);
-  EXPECT_EQ(progressStep(run), 4);
-  EXPECT_EQ(progressStep(probeOk()), kStepCount);
+  // progressStep("4/10") 단언은 뺐다 — 조사는 동기라(PRD R12 · 총괄 결정 ②) 진행 중 단계 번호를 그리지 않고 그 함수도 지웠다.
+  // 조사 중 표시는 DiscoveryWizardTest.SyncProbeShowsElapsedThenResult 가 본다.
   // 실패한 단계는 칸 아래 HTTP 코드(캔버스 '401' · '423'), 나머지는 ms
   json fail = probeAuthFail();
   fail["steps"][0]["ms"] = 9;
