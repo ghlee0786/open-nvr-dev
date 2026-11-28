@@ -1,11 +1,15 @@
 #include "screens/live/ptz_panel.h"
 
+#include <tuple>
+
 #include <QComboBox>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPointer>
 #include <QPushButton>
+#include <QStringList>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -25,8 +29,9 @@ using nlohmann::json;
 namespace m = ui::metrics;
 
 PtzPanel::PtzPanel(net::RestClient* rest, QWidget* parent)
-    : QWidget(parent), rest_(rest), name_(new QLabel(this)), controller_(new QLabel), state_(new ui::kit::ScreenState),
-      presets_(new QComboBox) {
+    : QWidget(parent), rest_(rest), name_(new QLabel(this)), controller_(new QLabel), limits_(new QLabel), state_(new ui::kit::ScreenState),
+      presets_(new QComboBox), repeat_(new QTimer(this)) {
+  repeat_->setInterval(800);  // 서버 이동은 1초 — 끊기지 않게 그 전에 다시
   setObjectName(QStringLiteral("S1-15"));
   setAttribute(Qt::WA_StyledBackground);
   auto* box = new QVBoxLayout(this);
@@ -71,18 +76,19 @@ PtzPanel::PtzPanel(net::RestClient* rest, QWidget* parent)
     b->setAccessibleName(name);
     b->setToolTip(name);
     b->setFixedSize(30, 30);
-    connect(b, &QToolButton::clicked, this, fn);
+    fn(b);
     pad->addWidget(b, r, c);
   };
   for (int i = 0; i < 3; ++i) {
     pad->setRowMinimumHeight(i, 30);
     pad->setColumnMinimumWidth(i, 30);
   }
-  arrow("up", QStringLiteral("▲"), QStringLiteral("위"), 0, 1, [this] { send("move", 0, 1, 0); });
-  arrow("left", QStringLiteral("◀"), QStringLiteral("왼쪽"), 1, 0, [this] { send("move", -1, 0, 0); });
-  arrow("home", QStringLiteral("홈"), QStringLiteral("홈"), 1, 1, [this] { send("home", 0, 0, 0); });
-  arrow("right", QStringLiteral("▶"), QStringLiteral("오른쪽"), 1, 2, [this] { send("move", 1, 0, 0); });
-  arrow("down", QStringLiteral("▼"), QStringLiteral("아래"), 2, 1, [this] { send("move", 0, -1, 0); });
+  arrow("up", QStringLiteral("▲"), QStringLiteral("위"), 0, 1, [this](QToolButton* b) { holdWhilePressed(b, "move", 0, 1, 0); });
+  arrow("left", QStringLiteral("◀"), QStringLiteral("왼쪽"), 1, 0, [this](QToolButton* b) { holdWhilePressed(b, "move", -1, 0, 0); });
+  arrow("home", QStringLiteral("홈"), QStringLiteral("홈"), 1, 1,
+        [this](QToolButton* b) { connect(b, &QToolButton::clicked, this, [this] { send("home", 0, 0, 0); }); });
+  arrow("right", QStringLiteral("▶"), QStringLiteral("오른쪽"), 1, 2, [this](QToolButton* b) { holdWhilePressed(b, "move", 1, 0, 0); });
+  arrow("down", QStringLiteral("▼"), QStringLiteral("아래"), 2, 1, [this](QToolButton* b) { holdWhilePressed(b, "move", 0, -1, 0); });
   cbox->addLayout(pad);
   auto* right = new QVBoxLayout;
   right->setSpacing(m::kSpaceSm);
@@ -91,7 +97,7 @@ PtzPanel::PtzPanel(net::RestClient* rest, QWidget* parent)
   for (auto [id, text, z] : {std::tuple{"zoom-in", "줌 +", 1.0}, std::tuple{"zoom-out", "줌 −", -1.0}}) {
     QPushButton* b = ui::kit::secondaryButton(QString::fromUtf8(text), controls);
     b->setObjectName(QStringLiteral("S1-15-") + QLatin1StringView(id));
-    connect(b, &QPushButton::clicked, this, [this, z] { send("zoom", 0, 0, z); });
+    holdWhilePressed(b, "zoom", 0, 0, z);
     zoom->addWidget(b, 1);
   }
   right->addLayout(zoom);
@@ -109,13 +115,18 @@ PtzPanel::PtzPanel(net::RestClient* rest, QWidget* parent)
   controller_->setObjectName(QStringLiteral("S1-15-controller"));
   controller_->setFont(ui::uiFont(m::kTextXs));
   bbox->addWidget(controller_);
+  limits_->setParent(body);
+  limits_->setObjectName(QStringLiteral("S1-15-limits"));
+  limits_->setFont(ui::uiFont(m::kTextXs));
+  limits_->setWordWrap(true);
+  bbox->addWidget(limits_);
 
   state_->setObjectName(QStringLiteral("S1-15-state"));
   state_->setContent(body);
   box->addWidget(state_);
   connect(state_, &ui::kit::ScreenState::retryRequested, this, &PtzPanel::probe);
   ui::kit::setThemedStyle(this, QStringLiteral("#S1-15 { background: {{pn}}; border-top: 1px solid {{ln}}; }"
-                                               " #S1-15-camera, #S1-15-controller { color: {{tx3}}; }"
+                                               " #S1-15-camera, #S1-15-controller, #S1-15-limits { color: {{tx3}}; }"
                                                " #S1-15-controller[locked=\"true\"] { color: {{evt}}; }"
                                                " QToolButton[ptzPad=\"true\"] { background: {{pn}}; color: {{tx}};"
                                                "   border: 1px solid {{ln2}}; border-radius: {{r-md}}; padding: 0; }"
@@ -136,6 +147,7 @@ void PtzPanel::setController(const QString& user, bool locked) {
 
 void PtzPanel::setCamera(const QString& camera, const QString& name) {
   if (camera == camera_ && !camera.isEmpty()) return;
+  repeat_->stop();  // 다른 카메라 — 앞 카메라 이동 다시 보내기를 멈춘다(앞 카메라는 1초 안에 스스로 멈춘다)
   camera_ = camera;
   name_->setText(name);
   if (camera.isEmpty()) {
@@ -171,8 +183,57 @@ void PtzPanel::probe() {
       if (auto u = it->find("user"); u != it->end() && u->is_string()) user = qs(u->get<std::string>());
     const bool locked = r.body.is_object() && r.body.value("locked", false);
     self->setController(user, locked);
+    self->showLimits(r.body.is_object() ? r.body.value("limits", json()) : json());
     self->state_->showReady();
   });
+}
+
+void PtzPanel::showLimits(const json& lim) {
+  QStringList parts;
+  bool narrowed = false;  // 범위나 허용 프리셋을 좁혔다(서버 home_not_allowed 규칙)
+  if (lim.is_object()) {
+    // 서버는 저장할 때 늘 pan · tilt 를 채운다(normalizePtzLimits) — 기본 범위(끝까지)와 다를 때만 좁힌 것(서버 rangeLimited 와 같게)
+    for (auto [key, label, full] : {std::tuple{"pan", "팬", 180}, std::tuple{"tilt", "틸트", 90}}) {
+      const json& r = lim.value(key, json());
+      if (!r.is_array() || r.size() != 2 || !r[0].is_number() || !r[1].is_number()) continue;
+      if (r[0].get<int>() <= -full && r[1].get<int>() >= full) continue;
+      parts << QStringLiteral("%1 %2~%3°").arg(QString::fromUtf8(label)).arg(r[0].get<int>()).arg(r[1].get<int>());
+      narrowed = true;
+    }
+    if (const json& p = lim.value("presets", json()); p.is_array()) {
+      parts << (p.empty() ? QStringLiteral("프리셋 이동 금지") : QStringLiteral("허용 프리셋 %1개").arg(static_cast<int>(p.size())));
+      narrowed = true;
+    }
+  }
+  const json home = lim.is_object() ? lim.value("home_preset", json()) : json();
+  QToolButton* homeBtn = findChild<QToolButton*>(QStringLiteral("S1-15-home"));
+  if (home.is_string() && !home.get<std::string>().empty()) {
+    const QString token = qs(home.get<std::string>());
+    const int i = presets_->findData(token);
+    parts << QStringLiteral("홈 = ") + (i >= 0 ? presets_->itemText(i) : token);
+    narrowed = false;
+  } else if (narrowed) {
+    parts << QStringLiteral("홈 막힘");
+  }
+  if (homeBtn) homeBtn->setEnabled(!narrowed);
+  limits_->setText(QStringLiteral("제한: ") + parts.join(QStringLiteral(" · ")));
+  limits_->setVisible(!parts.isEmpty());
+}
+
+void PtzPanel::holdWhilePressed(QAbstractButton* b, const char* action, double pan, double tilt, double zoom) {
+  connect(b, &QAbstractButton::pressed, this, [this, action, pan, tilt, zoom] {
+    send(action, pan, tilt, zoom);
+    repeat_->disconnect();
+    connect(repeat_, &QTimer::timeout, this, [this, action, pan, tilt, zoom] { send(action, pan, tilt, zoom); });
+    repeat_->start();
+  });
+  connect(b, &QAbstractButton::released, this, &PtzPanel::release);
+}
+
+void PtzPanel::release() {
+  if (!repeat_->isActive()) return;
+  repeat_->stop();
+  send("stop", 0, 0, 0);
 }
 
 void PtzPanel::send(const char* action, double pan, double tilt, double zoom, const QString& preset) {
@@ -185,6 +246,18 @@ void PtzPanel::send(const char* action, double pan, double tilt, double zoom, co
   rest_->post(path(camera_), body, [self](net::ApiResult r) {
     if (!self || r.ok) return;
     const ui::kit::Probe p = ui::kit::classifyProbe(r);
+    // 제한 위반(403 + details.reason — preset_not_allowed · home_not_allowed · move_not_allowed)은 권한 문제가 아니다 — 서버 사유 글
+    const nlohmann::json& err = r.body.is_object() ? r.body.value("error", nlohmann::json::object()) : nlohmann::json::object();
+    const nlohmann::json details = err.is_object() ? err.value("details", nlohmann::json::object()) : nlohmann::json::object();
+    if (r.status == 403 && details.is_object() && details.contains("reason"))
+      return emit self->notice(QStringLiteral("PTZ — ") + r.error.message);
+    // 다른 사람이 쥐고 있다(409 conflict{controller}) — 제어 중 · 잠김
+    if (r.status == 409 && details.is_object() && details.value("controller", json()).is_object()) {
+      const json& c = details["controller"];
+      self->repeat_->stop();  // 다시 보내지 않는다(stop 도 같은 409)
+      self->setController(c.contains("user") && c["user"].is_string() ? qs(c["user"].get<std::string>()) : QString(), true);
+      return emit self->notice(QStringLiteral("PTZ — ") + r.error.message);
+    }
     emit self->notice(p == ui::kit::Probe::NoPermission ? QStringLiteral("권한: PTZ 필요")
                       : p == ui::kit::Probe::ServerPending ? QStringLiteral("서버 준비 중 — PTZ 조작")
                                                           : QStringLiteral("PTZ 조작 실패 — ") + r.error.message);
