@@ -164,6 +164,7 @@ LiveScreen::LiveScreen(const ScreenContext& ctx, LivePage* page, QObject* parent
     status_->setFailover(s, banner_->target());  // S1-16 노드 표기도 함께(캔버스 nodeTx)
     setGridFailover(page_->activeGrid(), s == QLatin1String("switching"));  // T12 — 정지 화면 · REC 자리 "확인 중"
     if (memo_) memo_->setSwitching(s == QLatin1String("switching"));
+    ptz_->setSwitching(s == QLatin1String("switching"));  // PTZ 조작 보류(S1-17)
     // 전환이 끝나면 새 노드의 녹화 상태로 타일을 다시 채운다(T12 "확인 중" 에서 ● REC 로 — 캔버스 isRec)
     if (s == QLatin1String("done")) fetchCameras();
     refreshTabStatus();

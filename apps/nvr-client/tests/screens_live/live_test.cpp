@@ -811,6 +811,42 @@ TEST_F(LiveTest, PtzShowsLimitsAndLocksOnConflict) {
   EXPECT_FALSE(ptz.findChild<QWidget*>(QStringLiteral("S1-15-controls"))->isEnabled());
 }
 
+// U-046 ui PTZ 전환 중 보류(디자인 S1-17 「조작 보류」): 서버 전환 중에는 누르는 동안 다시 보내기를 멈추고 조작을 끄며
+// 「전환 중 · 조작 보류」. 끝나면 새 노드에 PTZ 상태(제어자 · 제한)를 다시 묻고 조작을 켠다.
+TEST_F(LiveTest, PtzHoldsDuringFailoverAndReprobesAfter) {
+  FakeHttpServer server;
+  ASSERT_TRUE(server.listen());
+  net::RestClient rest;
+  rest.setBaseUrl(server.url());
+  server.route("GET", "/api/v1/cameras/cam2/ptz", [](const auto&) {
+    return Response::json(200, {{"presets", {{{"token", "1"}, {"name", "정문 전경"}}}}});
+  });
+  server.route("POST", "/api/v1/cameras/cam2/ptz", [](const auto&) { return Response::json(200, {{"ok", true}}); });
+  PtzPanel ptz(&rest);
+  ptz.setCamera(QStringLiteral("cam2"), QStringLiteral("PTZ 2"));
+  ASSERT_TRUE(test::waitFor([&] { return ptz.state()->state() == SState::Ready; }));
+  auto* controls = ptz.findChild<QWidget*>(QStringLiteral("S1-15-controls"));
+  auto* controller = ptz.findChild<QLabel*>(QStringLiteral("S1-15-controller"));
+  const auto moves = [&] { return server.requests("POST", "/api/v1/cameras/cam2/ptz").size(); };
+  auto* left = ptz.findChild<QToolButton*>(QStringLiteral("S1-15-left"));
+  QTest::mousePress(left, Qt::LeftButton);
+  ASSERT_TRUE(test::waitFor([&] { return moves() >= 1; }));
+  ptz.setSwitching(true);
+  EXPECT_FALSE(controls->isEnabled());
+  EXPECT_EQ(controller->text(), QStringLiteral("전환 중 · 조작 보류"));
+  const qsizetype held = moves();
+  QTest::qWait(1500);
+  EXPECT_EQ(moves(), held);  // 다시 보내지 않는다(끊긴 노드에 쌓지 않는다)
+  QTest::mouseRelease(left, Qt::LeftButton);
+  QTest::qWait(300);
+  EXPECT_EQ(moves(), held);  // 놓아도 보내지 않는다(서버 이동은 1초 뒤 저절로 멈춘다)
+  const qsizetype probes = server.requests("GET", "/api/v1/cameras/cam2/ptz").size();
+  ptz.setSwitching(false);
+  ASSERT_TRUE(test::waitFor([&] { return server.requests("GET", "/api/v1/cameras/cam2/ptz").size() == probes + 1; }));
+  ASSERT_TRUE(test::waitFor([&] { return ptz.state()->state() == SState::Ready && controls->isEnabled(); }));
+  EXPECT_EQ(controller->text(), QStringLiteral("제어 중: 없음"));
+}
+
 // ---------------------------------------------------------------- 아래 타임라인
 
 TEST_F(LiveTest, TimelineShowsActiveTabCamerasAndOpensPlaybackFromFlags) {
