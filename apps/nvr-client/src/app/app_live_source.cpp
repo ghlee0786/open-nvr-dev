@@ -8,6 +8,7 @@
 
 #include <QThread>
 #include <QTimer>
+#include <QUrl>
 
 #include "common/clock.h"
 #include "gridview/grid_view.h"
@@ -181,6 +182,32 @@ AppLiveSource::Live* AppLiveSource::find(quint64 id, quint64 gen) const {
   return it != lives_.end() && it->second->gen == gen ? it->second.get() : nullptr;
 }
 
+// STREAM_INFO profile 은 사다리가 고른 프로파일 토큰(PRD 1847) — 그 카메라의 record_profile 과 같으면 MAIN. 아직 모르면 "main"
+// 글자와 비교한다(예전 판정).
+bool AppLiveSource::isMain(const QString& camera, const QString& profile) const {
+  if (profile.isEmpty()) return false;
+  const auto it = record_profile_.find(camera);
+  return it != record_profile_.end() ? profile == it->second : profile == QLatin1String("main");
+}
+
+void AppLiveSource::askRecordProfile(const QString& camera) {
+  if (camera.isEmpty() || !record_asked_.insert(camera).second) return;
+  QPointer<AppLiveSource> self(this);
+  const QString path = QStringLiteral("/api/v1/cameras/") + QString::fromLatin1(QUrl::toPercentEncoding(camera));
+  session_->rest()->get(path, [self, camera](net::ApiResult r) {
+    if (!self) return;
+    const auto it = r.ok && r.body.is_object() ? r.body.find("record_profile") : r.body.end();
+    if (!r.ok || !r.body.is_object() || it == r.body.end() || !it->is_string() || it->get<std::string>().empty()) {
+      self->record_asked_.erase(camera);  // 못 받았다 — 다음 연결 때 다시 묻는다
+      return;
+    }
+    self->record_profile_[camera] = QString::fromStdString(it->get<std::string>());
+    for (auto& [id, l] : self->lives_)
+      if (l->camera == camera && l->streaming)
+        editStatus(l->handle, [&](LiveStatus& s) { s.main_stream = self->isMain(camera, s.profile); });
+  });
+}
+
 void AppLiveSource::attempt(Live& l) {
   l.retry->stop();
   l.locked = false;
@@ -192,6 +219,7 @@ void AppLiveSource::attempt(Live& l) {
     s.switching = false;
   });
   if (session_->state() != State::Online) return;  // loggedIn · sessionRestored 때 다시 연다
+  askRecordProfile(l.camera);
   const quint64 id = l.id, gen = l.gen;
   QPointer<AppLiveSource> self(this);
   session_->fetchMediaEndpoint(
@@ -251,7 +279,7 @@ void AppLiveSource::connectMedia(Live& l, const QString& host, quint16 port, con
       s.next_retry_us = 0;
       s.reason.clear();
       s.profile = info.profile;
-      s.main_stream = info.profile == QLatin1String("main");
+      s.main_stream = isMain(l->camera, info.profile);
       s.video_size = QSize(info.width, info.height);
     });
   });

@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <set>
 #include <vector>
 
 #include <QObject>
@@ -81,11 +82,16 @@ class AppLiveSource : public QObject, public gridview::ILiveSource {
   void fail(Live& l, gridview::LiveStatus::Conn conn, const QString& reason);
   void resumeAll();
   void remove(quint64 id);
+  // 카메라의 record_profile(GET /cameras/{id}) 을 한 번 묻는다 — STREAM_INFO profile 토큰이 녹화(MAIN) 인지 가린다
+  void askRecordProfile(const QString& camera);
+  bool isMain(const QString& camera, const QString& profile) const;
 
   net::SessionManager* session_;
   QThread* thread_;  // 미디어 연결들이 도는 스레드
   std::map<quint64, std::unique_ptr<Live>> lives_;
   quint64 next_id_ = 1;
+  std::map<QString, QString> record_profile_;  // 카메라 → record_profile 토큰(받은 것만)
+  std::set<QString> record_asked_;
 };
 
 }  // namespace nvr::client::app
