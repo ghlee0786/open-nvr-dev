@@ -1,0 +1,31 @@
+{
+  "name": "sb5-resume-rejected",
+  "description": "C7 시나리오 ④ 장애 조치 부분(E2E-SB5-02 · PRD R7.7) — 재개 거부: 세션이 복제되기 전의 장애. 실제 서버로 거부를 일으키는 방법은 NODE-B 를 먼저 끄고 A 에 로그인한 것이다. 그러면 세션이 B 에 복제되지 않는다. 이어서 A 를 죽이고 B 를 띄운다. B 가 Active 가 되면(증인 투표) /auth/resume 이 401 reauth_required{session_unknown} 으로 거부된다. 그때 로그인 화면으로 가지 않고 지금 화면 위에 재인증 카드(S0-lock · S0-06)가 뜨는지, 레이아웃(타일)이 그대로인지, 비밀번호를 넣으면 B 에서 영상이 다시 나오는지 본다. cluster 단계는 러너(scripts/e2e.ps1 — t17v 담당)가 맡고 드라이버로 보내지 않는다. B 가 승격하지 못하면(promote_blocked) 장애 조치 실패이므로 실패다(t17t 리뷰). 건너뜀은 이 PC 에 두 노드 구성이 갖춰지지 않을 때뿐이다.",
+  "requires": { "nodes": 2, "witness": true },
+  "steps": [
+    { "note": "B 를 먼저 끈다 — 로그인 세션이 B 에 복제되지 않게", "cluster": "kill", "node": "b" },
+    { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
+    { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
+    { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
+    { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
+    { "note": "로그인 끝 — NODE-A(Active)", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileState", "value": "T1", "timeout_ms": 30000 },
+    { "cmd": "grab", "window": true, "path": "01-before.png" },
+
+    { "note": "A 를 죽이고 B 를 띄운다 — B 는 이 세션을 모른다", "cluster": "kill-active" },
+    { "cluster": "start", "node": "b" },
+    { "note": "B 가 Active 로(증인 투표 · 임대 만료)", "cluster": "wait-active", "node": "b", "timeout_ms": 60000 },
+    { "note": "재개 거부 → 지금 화면 위 재인증 카드(로그인 화면 아님)", "cmd": "wait", "objectName": "S0-lock", "property": "visible", "value": true, "timeout_ms": 30000 },
+    { "cmd": "wait", "objectName": "loginUser", "property": "visible", "value": false, "timeout_ms": 1000 },
+    { "note": "레이아웃 그대로 — 첫 칸이 그 자리에 있다", "cmd": "state", "objectName": "S1-10-0-0", "expect": { "visible": true } },
+    { "cmd": "grab", "window": true, "path": "02-reauth.png" },
+
+    { "note": "재인증", "cmd": "type", "objectName": "S0-06-password", "text": "${password}" },
+    { "cmd": "click", "objectName": "S0-06-unlock" },
+    { "cmd": "wait", "objectName": "S0-lock", "property": "visible", "value": false, "timeout_ms": 30000 },
+    { "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
+    { "note": "B 에서 영상이 다시 나온다", "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileState", "value": "T1", "timeout_ms": 30000 },
+    { "cmd": "state", "objectName": "statusNode", "expect": { "text": "노드 B" } },
+    { "cmd": "grab", "window": true, "path": "03-after.png" }
+  ]
+}

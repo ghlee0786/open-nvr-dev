@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -58,6 +59,7 @@ struct ClusterConfig {
   Endpoint witness;  // url 이 비면 증인 없음(role=witness 인 nvr-server)
   PeerTls tls;       // 거는 쪽 노드 인증서 · 클러스터 CA
   int priority = 0;
+  bool auto_failback = false;  // 자동 되돌림(R7.2, 설정 cluster.auto_failback — 기본 끔)
   // 시간 상수(PRD R7.2). 시험은 줄여서 쓴다.
   int heartbeat_ms = 1000, lease_ms = 5000, grace_ms = 1000, fail_threshold = 3, acquire_retry_ms = 500,
       cold_start_wait_ms = 10000, switchover_catchup_ms = 10000, crypto_fail_ms = 60000;
@@ -223,7 +225,9 @@ class ClusterService {
   bool setState(State to, int64_t epoch, const std::string& reason, std::optional<State> expect = std::nullopt);
   void saveVote(const Vote& v);
   void audit(const std::string& action, const std::string& result, const std::string& reason, nlohmann::json detail, const std::string& username = {});
-  bool switchover(std::string* error);
+  bool switchover(std::string* error, const std::string& why = {});
+  // auto_failback(R7.2): Active 가 priority 높은 Standby 를 연속으로 보면 전환을 따로 돌린다(작업 스레드는 임대를 계속 갱신)
+  void maybeAutoFailback();
 
   db::Database& db_;
   api::ApiServer& api_;
@@ -283,6 +287,9 @@ class ClusterService {
   bool stopping_ = false;
   bool wake_ = false;  // 다음 바퀴를 곧바로 돈다(이전을 받아 승격한 직후 갱신)
   std::thread thread_;
+  std::future<void> failback_;   // auto_failback 전환(작업 스레드 밖)
+  int failback_rounds_ = 0;      // priority 높은 Standby 를 연속으로 본 바퀴(작업 스레드만)
+  std::atomic<int64_t> failback_retry_us_{0};  // 실패한 뒤 다시 세기 시작할 때(mono)
   std::thread prune_thread_;
 };
 

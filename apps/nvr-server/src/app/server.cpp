@@ -462,6 +462,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   cluster::ClusterConfig cc;
   cc.role = cfg.cluster.role;
   cc.priority = cfg.cluster.priority;
+  cc.auto_failback = cfg.cluster.auto_failback;
   cc.lease_ms = cfg.cluster.lease_ms;
   // 반동기 보관함 항목은 클러스터 공용 설정 키(CK)로 AEAD(R7.4) — 증인은 내용을 모른다.
   cc.hold_seal = [&secrets](std::string_view aad, const std::vector<uint8_t>& plain) { return secrets.seal(aad, plain); };
@@ -621,7 +622,13 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   routes.onvif = &onvif;
 
   record::RecorderOptions rec_opts{cfg.volumes, *nvr::Uuid::parse(node_uuid)};
+  rec_opts.spare_volumes = cfg.spare_volumes;
   rec_opts.audit = &audit;
+  // 녹화 상태(S5 R6) — 카메라 끊김(reason camera)은 SseHub 가 채널 오르내림으로 이미 알리므로 그 밖의 까닭만 SSE 로 낸다
+  rec_opts.on_recording_state = [&sse](const json& j) {
+    if (j.value("reason", "") == "camera") return;
+    sse.publish("recording_state", j, {j["camera"].get<std::string>(), std::nullopt, std::nullopt});
+  };
   record::Recorder recorder(*db, *index, keyring, rec_opts);
   // 이중화 화면의 노드 수 · 부하(S14 — 하트비트 · status). 부하는 수신 · 녹화 쓰기 바이트와 CPU 를 앞 표본과의 차이로.
   NodeLoadMeter node_load([&sessions] { return sessions.rxBytes(); }, [&recorder] { return recorder.writtenBytes(); });
@@ -811,10 +818,17 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     pending.cv.notify_all();
   });
   // fenced 면 isActive()(임대) 가 false 라 아래 처리가 ONVIF 조사를 멈추고 녹화는 이어 간다(PRD R7.3).
-  cluster.on_state_change = [&pending](cluster::State) {
-    std::lock_guard lk(pending.mu);
-    pending.role = true;
-    pending.cv.notify_all();
+  cluster.on_state_change = [&pending, &media, &cluster, grace_s = cfg.cluster.fenced_media_grace_s](cluster::State s) {
+    {
+      std::lock_guard lk(pending.mu);
+      pending.role = true;
+      pending.cv.notify_all();
+    }
+    // 임대를 잃은 노드(fenced)는 새 영상을 받지 않고 열린 것은 유예 뒤 닫는다(R7.3). Standby 는 영상을 그대로 제공한다.
+    std::string active_url;
+    for (const auto& n : cluster.nodes())
+      if (n.role == "active") active_url = n.url;
+    media.setFenced(s == cluster::State::Fenced, std::chrono::seconds(grace_s), active_url);
   };
   cluster.on_audit = [&audit](const auth::AuditEvent& e) { audit.write(e); };
   cluster.on_event = [&sse](const json& e) { sse.publish("cluster", e); };  // SSE cluster(R12.4) — 로그인한 연결 모두

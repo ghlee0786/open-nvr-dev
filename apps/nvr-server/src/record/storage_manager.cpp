@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "auth/audit_log.h"
 #include "db/repos.h"
 #include "nvrcore/log.h"
 #include "nvrcore/time.h"
@@ -36,6 +37,24 @@ bool overLimit(const store::VolumeRow& v) {
 }
 
 bool deletable(const store::FileRow& f) { return f.state != "open" && f.locked == 0; }
+
+// 보존 삭제 · DEK 파기는 HMAC 체인 감사(category retention)에 남긴다 — 텍스트 로그로 대신하지 않는다(PRD R2.6). 감사가 없는 구성
+// (시험)은 로그만.
+void auditRetention(auth::AuditLog* audit, const std::string& action, const std::string& target, nlohmann::json detail) {
+  nvr::log::json({{"audit", action}, {"detail", detail}});
+  if (!audit) return;
+  try {
+    auth::AuditEvent ev;
+    ev.action = action;
+    ev.category = "retention";
+    ev.target = target;
+    ev.reason = detail.value("reason", "");
+    ev.detail = std::move(detail);
+    audit->write(ev);
+  } catch (const std::exception& e) {
+    nvr::log::json({{"level", "error"}, {"event", "storage.audit_failed"}, {"action", action}, {"error", e.what()}});
+  }
+}
 
 // 그 볼륨에서 지울 수 있는 파일, 오래된 것부터
 std::vector<store::FileRow> purgeCandidates(const std::vector<store::FileRow>& files, int64_t volume_id) {
@@ -82,8 +101,9 @@ int StorageManager::dropSnapshots(const std::string& camera_id, int64_t from_us,
       if (auto shredded = keys_.shred(store::DekScope::Clip, camera_id, nvr::dayOf(ev.start_us), ev.id,
                                       std::string(reason) == "retention" ? store::ShredReason::Retention
                                                                          : store::ShredReason::VolumeFull))
-        nvr::log::json({{"level", "warn"}, {"audit", "crypto.shred"}, {"cam", camera_id}, {"event_id", ev.id},
-                        {"key_id", *shredded}, {"reason", reason}});
+        auditRetention(audit_, "crypto.shred", camera_id,
+                       {{"camera", camera_id}, {"day", nvr::dayOf(ev.start_us)}, {"key_id", *shredded}, {"scope", "clip"},
+                        {"event_id", ev.id}, {"reason", reason}});
       index_.events().setSnapshotPath(ev.id, "");
       nvr::log::json({{"audit", "event.snapshot_delete"}, {"cam", camera_id}, {"event_id", ev.id}, {"reason", reason}});
       ++n;
@@ -117,13 +137,14 @@ void StorageManager::enforce(int64_t now_us) {
     std::error_code ec;
     fs::remove(fromUtf8(f.path), ec);
     index_.deleteFile(f.id);
-    nvr::log::json({{"audit", "rec.delete"}, {"cam", f.camera_id}, {"file_id", f.id}, {"start_us", f.start_us},
-                    {"end_us", f.end_us}, {"reason", reason}});
+    auditRetention(audit_, "rec.delete", f.camera_id,
+                   {{"camera", f.camera_id}, {"file_id", f.id}, {"start_us", f.start_us}, {"end_us", f.end_us},
+                    {"reason", reason}});
     if (--key_users[f.key_id] > 0) return true;
     const auto why = std::string(reason) == "retention" ? store::ShredReason::Retention : store::ShredReason::VolumeFull;
     if (auto shredded = keys_.shred(store::DekScope::Rec, f.camera_id, f.day, "", why))
-      nvr::log::json({{"level", "warn"}, {"audit", "crypto.shred"}, {"cam", f.camera_id}, {"day", f.day},
-                      {"key_id", *shredded}, {"reason", reason}});
+      auditRetention(audit_, "crypto.shred", f.camera_id,
+                     {{"camera", f.camera_id}, {"day", f.day}, {"key_id", *shredded}, {"reason", reason}});
     // 그날의 녹화를 모두 지웠다 — 그날 이벤트 스냅샷(영상에서 나온 이미지)도 남기지 않는다.
     const int64_t day0 = nvr::dayStartUs(f.day);
     dropSnapshots(f.camera_id, day0, day0 + kDayUs, reason);

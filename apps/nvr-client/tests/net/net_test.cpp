@@ -294,6 +294,85 @@ TEST(Session, LoginAllDeadFailsWithNetwork) {
 
 // ---- 장애 조치 ----
 
+// U-046 카드 3(SB5 · PRD R7.7 노드 발견): 끊기면 아는 노드에 GET /cluster/whois 를 묻고, state=active 이면서 아는 가장 큰
+// epoch 이상인 노드에만 재개한다. 고립된 옛 Active(작은 epoch)가 아직 active 라고 답하고 재개를 받아 주더라도 붙지 않는다.
+namespace {
+void whois(FakeHttpServer& s, const char* node, const char* state, int epoch) {
+  s.route("GET", "/api/v1/cluster/whois", [node, state, epoch](const auto&) {
+    return Response::json(200, {{"node", node}, {"state", state}, {"epoch", epoch}, {"versions", json::object()}});
+  });
+}
+}  // namespace
+
+TEST(Session, WhoisPicksHighestEpochActiveNotIsolatedOldActive) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  QSignalSpy over(&sm, &SessionManager::failedOver);
+  QSignalSpy restored(&sm, &SessionManager::sessionRestored);
+  // A 는 고립된 옛 Active(epoch 7) — 아직 active 라고 답하고 재개도 받는다. B 가 새 Active(epoch 8)
+  whois(c.a, "A", "active", 7);
+  whois(c.b, "B", "active", 8);
+  sm.reportConnectionLost(QStringLiteral("SSE 무수신"));
+  ASSERT_TRUE(waitFor([&] { return restored.count() == 1; }, 20000));
+  EXPECT_EQ(sm.activeNodeId(), "B");
+  EXPECT_EQ(c.resumes_a, 0);  // 후보 순서는 A 가 먼저지만 옛 Active 에는 재개를 보내지 않는다
+  EXPECT_EQ(c.resumes_b, 1);
+  EXPECT_FALSE(c.a.requests("GET", "/api/v1/cluster/whois").isEmpty());
+  ASSERT_EQ(over.count(), 1);
+
+  // B 가 죽었다 — A 는 여전히 epoch 7 의 active 라고 답하지만 아는 가장 큰 epoch(8)보다 작다 → 붙지 않고 다시 묻는다
+  c.b.close();
+  sm.reportConnectionLost(QStringLiteral("SSE 무수신"));
+  ASSERT_TRUE(waitFor([&] { return c.a.requests("GET", "/api/v1/cluster/whois").size() >= 3; }, 15000));  // 1초마다 다시 묻는다
+  EXPECT_EQ(sm.state(), State::Reconnecting);
+  EXPECT_EQ(c.resumes_a, 0);
+  // A 가 epoch 9 로 승격 → 붙는다
+  whois(c.a, "A", "active", 9);
+  ASSERT_TRUE(waitFor([&] { return restored.count() == 2; }, 15000));
+  EXPECT_EQ(sm.activeNodeId(), "A");
+  EXPECT_EQ(c.resumes_a, 1);
+}
+
+// U-046 카드 3(SB5 컷 5 · PRD R12.4 SSE cluster): 수동 전환(switchover) · 격리로 지금 노드가 active 에서 내려가면(SSE cluster 의
+// state 가 active 가 아님) 쓰기에서 503 이 날 때까지 기다리지 않고 새 Active 로 옮긴다(whois → 재개). 내 노드가 active 인
+// 이벤트(peer_down 등)로는 옮기지 않는다.
+TEST(Session, SwitchoverStepDownMovesToNewActive) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  ASSERT_TRUE(waitFor([&] { return c.a.sseClientCount() == 1; }));
+  QSignalSpy restored(&sm, &SessionManager::sessionRestored);
+  whois(c.a, "A", "active", 8);
+  whois(c.b, "B", "standby", 8);
+  c.a.pushSse("cluster", {{"state", "active"}, {"epoch", 8}, {"active_node", "A"}, {"event", "peer_down"}, {"peer", "B"}});
+  QTest::qWait(1500);
+  EXPECT_EQ(sm.state(), State::Online);
+  EXPECT_EQ(restored.count(), 0);
+  EXPECT_EQ(c.resumes_a + c.resumes_b, 0);
+  // 수동 전환 — A 는 Standby(epoch 9 를 본 뒤), B 가 epoch 9 의 Active
+  whois(c.a, "A", "standby", 9);
+  whois(c.b, "B", "active", 9);
+  c.a.pushSse("cluster", {{"state", "standby"}, {"epoch", 9}, {"active_node", "B"}, {"event", "switchover"}});
+  ASSERT_TRUE(waitFor([&] { return restored.count() == 1; }, 15000));
+  EXPECT_EQ(sm.activeNodeId(), "B");
+  EXPECT_EQ(c.resumes_a, 0);
+  EXPECT_EQ(c.resumes_b, 1);
+}
+
+// whois 가 없는 서버(단일 서버 · HA 구성 아님 — 404)는 지금처럼 후보 순서대로 재개한다
+TEST(Session, WithoutWhoisFallsBackToCandidateOrder) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  QSignalSpy restored(&sm, &SessionManager::sessionRestored);
+  sm.reportConnectionLost(QStringLiteral("Media 응답 없음"));
+  ASSERT_TRUE(waitFor([&] { return restored.count() == 1; }, 20000));
+  EXPECT_EQ(sm.activeNodeId(), "A");
+  EXPECT_EQ(c.resumes_a, 1);
+  EXPECT_FALSE(c.a.requests("GET", "/api/v1/cluster/whois").isEmpty());  // 먼저 물어보고(404) 순서대로
+}
+
 TEST(Session, FailoverToNodeBWithoutLoggingOut) {
   Cluster c;
   SessionManager sm;

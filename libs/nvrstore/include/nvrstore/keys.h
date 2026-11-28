@@ -194,14 +194,9 @@ class KeyRing {
     DekScope scope = DekScope::Rec;
     std::string camera_id, day, ref;
     kcrypto::SecretBytes dek;  // 평문 DEK 사본(32B, 잠금 메모리) — 다 쓰면 버린다(소멸 때 제로화)
-    // 옛 KeyRing(RecIndex&, KeyStore&) 만 채운다(옛 BlockWriter · BlockReader 용, c38 이 지운다). 컨텍스트는 그 KeyRing 이
-    // 파기 · clear 때까지 들고 있어 원시 포인터로 써도 된다.
-    std::shared_ptr<kcrypto::AeadContext> aead;
   };
 
   explicit KeyRing(KeyStore& store, KeyRingOptions opts = {});
-  [[deprecated("KeyRing(KeyStore&) 를 쓴다 — 키는 keys.db 에 있다")]]
-  KeyRing(RecIndex& index, KeyStore& store);
   ~KeyRing();
   KeyRing(const KeyRing&) = delete;
   KeyRing& operator=(const KeyRing&) = delete;
@@ -222,10 +217,6 @@ class KeyRing {
   void expireIdle();
   size_t cachedCount();
 
-  [[deprecated("getOrCreate(DekScope::Rec, camera, day, suite) 를 쓴다")]]
-  DataKey getOrCreate(const std::string& camera_id, const std::string& day, uint16_t suite);
-  [[deprecated("shred(DekScope::Rec, camera, day, \"\", reason) 를 쓴다")]]
-  void shred(const std::string& camera_id, const std::string& day);
 
  private:
   friend struct KeyRingTestPeer;
@@ -243,20 +234,15 @@ class KeyRing {
   Entry& cache(int64_t key_id, uint16_t suite, Name name, std::span<const uint8_t> dek);
   void evict(int64_t key_id);
   void expireIdleLocked();
-  // 옛 생성자만: recindex keys 표에 키 자료 없는 메타 행을 비춘다(keys_legacy.cpp, c08 이 표를 지울 때까지).
-  void mirrorLegacy(const DataKey& k);
-  void unmirrorLegacy(int64_t key_id);
 
   KeyStore& store_;
   KeyRingOptions opts_;
-  RecIndex* legacy_index_ = nullptr;
   std::mutex mu_;
   kcrypto::SecretBytes slab_;  // capacity × 32B 를 한 덩어리로 잠근다(키마다 페이지를 잠그면 작업 집합 한도를 넘는다)
   std::vector<size_t> free_slots_;
   std::list<int64_t> lru_;  // 앞이 최근
   std::map<int64_t, Entry> by_id_;
   std::map<Name, int64_t> by_name_;
-  std::map<int64_t, std::shared_ptr<kcrypto::AeadContext>> legacy_aead_;
 };
 
 // <volume>/rec/<camera_id>/<yyyymmdd>/<file_id:016x>.nvb

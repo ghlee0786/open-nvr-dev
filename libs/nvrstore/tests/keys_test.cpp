@@ -332,7 +332,6 @@ TEST_F(StoreTest, KeyRingGetOrCreateUsesKeysDbAndSlashAad) {
   EXPECT_EQ(b.suite, KC_SUITE_ARIA256_GCM);
   EXPECT_EQ(vec(a.dek), vec(b.dek));
   EXPECT_EQ(a.dek.size(), 32u);
-  EXPECT_FALSE(a.aead);  // 새 생성자는 옛 컨텍스트를 만들지 않는다
   const auto c = ring.getOrCreate(DekScope::Rec, kCam, "20261006", KC_SUITE_LEA256_GCM);
   EXPECT_NE(c.key_id, a.key_id);
   EXPECT_EQ(c.suite, KC_SUITE_LEA256_GCM);
@@ -658,82 +657,6 @@ TEST_F(StoreTest, DpapiKwkRoundTripWindowsOnly) {
   EXPECT_EQ(KeyStore::open(tmp_.path(), *dpapi, kNode)->unwrap("x", sealed), bytes("secret"));
 }
 #endif
-
-// ---------------------------------------------------------------- 옛 KeyRing 어댑터(c38 까지)
-
-TEST_F(StoreTest, LegacyKeyRingMirrorsMetadataOnlyIntoRecIndex) {
-  auto idx = RecIndex::open(tmp_.path() / "recindex.db");
-  FileKwk kwk;
-  auto ks = KeyStore::open(tmp_.path(), kwk, kNode);
-  KeyRing ring(*idx, *ks);
-  const auto a = ring.getOrCreate(kCam, "20261005", KC_SUITE_ARIA256_GCM);
-  const auto b = ring.getOrCreate(kCam, "20261005", KC_SUITE_LEA256_GCM);
-  ASSERT_TRUE(a.aead);
-  EXPECT_EQ(a.aead.get(), b.aead.get());
-  EXPECT_EQ(b.suite, KC_SUITE_ARIA256_GCM);
-  // recindex 에는 키 자료 없는 메타 행만(옛 호출부의 keyFor · keyById 용)
-  auto row = idx->keyFor(kCam, "20261005");
-  ASSERT_TRUE(row);
-  EXPECT_EQ(row->id, a.key_id);
-  EXPECT_EQ(row->suite, 1);
-  EXPECT_TRUE(row->wrapped.empty());
-  EXPECT_TRUE(sqlBlob(tmp_.path() / "keys" / "keys.db", "SELECT wrapped FROM dek WHERE id=" + std::to_string(a.key_id)).size() == 60);
-
-  // 옛 AeadContext 로 봉인한 것을 새 KeyRing 의 DEK 로 연다.
-  uint8_t nonce[12] = {}, tag[16];
-  const auto msg = bytes("frame-bytes");
-  std::vector<uint8_t> ct(msg.size()), pt(msg.size());
-  ASSERT_EQ(a.aead->seal(nonce, nullptr, 0, msg.data(), msg.size(), ct.data(), tag), KC_OK);
-  KeyRing fresh(*ks);
-  auto again = fresh.byId(a.key_id);
-  ASSERT_TRUE(again);
-  ASSERT_EQ(kc_aead_decrypt(KC_SUITE_ARIA256_GCM, again->dek.data(), nonce, nullptr, 0, ct.data(), ct.size(), pt.data(),
-                            tag),
-            KC_OK);
-  EXPECT_EQ(pt, msg);
-
-  ring.shred(kCam, "20261005");
-  EXPECT_FALSE(ring.byId(a.key_id));
-  EXPECT_FALSE(idx->keyFor(kCam, "20261005"));
-  EXPECT_NE(ring.getOrCreate(kCam, "20261005", KC_SUITE_ARIA256_GCM).key_id, a.key_id);
-}
-
-TEST_F(StoreTest, BlockFileWithKeyRingDek) {
-  auto idx = RecIndex::open(tmp_.path() / "recindex.db");
-  FileKwk kwk;
-  auto ks = KeyStore::open(tmp_.path(), kwk, kNode);
-  KeyRing ring(*idx, *ks);
-  const auto dk = ring.getOrCreate(kCam, "20261005", KC_SUITE_LEA256_GCM);
-
-  const auto path = recFilePath(tmp_.path() / "vol", kCam, "20261005", 0x2a);
-  EXPECT_EQ(path, tmp_.path() / "vol" / "rec" / kCam / "20261005" / "000000000000002a.nvb");
-  FileHeaderInfo h;
-  h.camera = *nvr::Uuid::parse(kCam);
-  h.file_id = 0x2a;
-  h.key_id = static_cast<uint64_t>(dk.key_id);
-  {
-    BlockWriter w(path, h, dk.aead.get());
-    w.beginSegment(SegmentInfo{1, nvr::Codec::H264, 640, 360, 15, kParams});
-    std::mt19937 rng(1);
-    w.writeFrame(makeFrame(rng, 2, true));
-    w.endSegment();
-  }
-  // 재생 쪽 흐름: 헤더에서 key_id → byId → 읽기
-  KeyRing other(*idx, *ks);
-  auto peek = BlockReader::peekHeader(path);
-  ASSERT_TRUE(peek);
-  auto key = other.byId(static_cast<int64_t>(peek->key_id));
-  ASSERT_TRUE(key);
-  BlockReader r(path, key->aead.get());
-  EXPECT_TRUE(r.headerMacOk());
-  EXPECT_EQ(r.header().cipher_suite, KC_SUITE_LEA256_GCM);
-  Record rec;
-  EXPECT_EQ(r.nextRecord(rec), ReadStatus::Ok);
-  EXPECT_EQ(r.nextRecord(rec), ReadStatus::Ok);
-  EXPECT_EQ(rec.type, RecordType::Frame);
-  EXPECT_EQ(r.nextRecord(rec), ReadStatus::Ok);
-  EXPECT_EQ(r.nextRecord(rec), ReadStatus::Eof);
-}
 
 }  // namespace
 }  // namespace nvr::store::test

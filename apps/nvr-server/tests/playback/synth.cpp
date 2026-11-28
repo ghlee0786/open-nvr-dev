@@ -46,7 +46,7 @@ SynthStore::SynthStore(const std::filesystem::path& dir) : dir_(dir), volume_(di
   index_ = store::RecIndex::open(dir / "recindex.db");
   volume_id_ = index_->ensureVolume(volume_, "record");
   store_ = nvr::test::openTestKeyStore(dir, nvr::Uuid::generate().str());
-  keys_ = std::make_unique<store::KeyRing>(*index_, *store_);
+  keys_ = std::make_unique<store::KeyRing>(*store_);
 }
 
 SynthRecording SynthStore::write(const std::string& camera_id, int64_t start_us, int seconds,

@@ -4,6 +4,7 @@
 #include "auth/audit_log.h"
 #include "record/paths.h"
 #include "record/selftest.h"
+#include "record/storage_manager.h"
 #include "record/volume_watch.h"
 #include "record_env.h"
 
@@ -21,9 +22,9 @@ std::unique_ptr<auth::AuditLog> openAudit(const fs::path& dir) {
   return auth::AuditLog::open(dir / "audit.db", std::vector<uint8_t>(32, 0x42), o);
 }
 
-nlohmann::json rows(auth::AuditLog& audit) {
+nlohmann::json rows(auth::AuditLog& audit, const std::string& actions = "storage.volume_attach,storage.volume_detach") {
   auth::AuditQuery q;
-  q.action = "storage.volume_attach,storage.volume_detach";
+  q.action = actions;
   q.sort = "seq";
   q.order = "asc";
   return audit.list(q);
@@ -72,4 +73,77 @@ TEST(Recorder, SelfTestNeedsStartedWritableVolumes) {
   EXPECT_FALSE(fs::exists(env.vol / ".nvr-selftest.tmp"));  // 시험 파일은 지운다
   rec.stop();
   EXPECT_FALSE(provider->run().ok);
+}
+
+// S5 R8b — 파일을 닫으면 감사 rec.file_close{file_id, camera, key_id, last_seq, file_end_tag}(파일 밖 무결성 앵커, PRD R2.2 ·
+// R8.11) 가 HMAC 체인에 남는다. 값은 recindex 행 · 파일의 FILE_END 와 같다.
+TEST(Recorder, ClosingAFileLeavesTheFileCloseAnchorInTheAuditChain) {
+  rectest::Env env;
+  auto audit = openAudit(env.tmp.path());
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  RecorderOptions o{{env.vol}, env.node};
+  o.audit = audit.get();
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, o);
+  rec.start();
+  rec.onStreamInfo(cam, 0, rectest::h264Params());
+  const int64_t t0 = rectest::pastStartUs(600'000'000, 10'000'000);
+  for (int i = 0; i < 90; ++i) rec.onFrame(cam, 0, rectest::h264Frame(t0 + i * 1'000'000 / 30, i % 30 == 0));
+  rec.onChannelDown(cam, 0);
+  rec.stop();
+  const auto files = env.index->files();
+  ASSERT_EQ(files.size(), 1u);
+  ASSERT_TRUE(files[0].last_seq);
+  const auto r = rows(*audit, "rec.file_close");
+  ASSERT_EQ(r.size(), 1u);
+  EXPECT_EQ(r[0]["category"], "retention");
+  const auto& d = r[0]["detail"];
+  EXPECT_EQ(d["file_id"], files[0].id);
+  EXPECT_EQ(d["camera"], cam);
+  EXPECT_EQ(d["key_id"], files[0].key_id);
+  EXPECT_EQ(d["last_seq"], *files[0].last_seq);
+  ASSERT_TRUE(d["file_end_tag"].is_string());
+  EXPECT_EQ(d["file_end_tag"].get<std::string>().size(), 32u);
+  EXPECT_NE(d["file_end_tag"], std::string(32, '0'));
+  EXPECT_TRUE(audit->verifyChain());
+}
+
+// S5 R8b — 보존 삭제와 DEK 파기는 텍스트 로그가 아니라 감사 체인에 남는다: rec.delete{camera, file_id, start_us, end_us, reason} ·
+// crypto.shred{camera, day, key_id, reason}(PRD R2.6 삭제 순서 7 · 파기 절차).
+TEST(StorageManager, RetentionDeleteAndShredAreInTheAuditChain) {
+  rectest::Env env;
+  auto audit = openAudit(env.tmp.path());
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub", [](auto& c) { c.recording.retention_days = 30; });
+  const int64_t day = 86'400LL * 1'000'000;
+  const int64_t now = nvr::dayStartUs("20261023") + day / 2;
+  const int64_t old = nvr::dayStartUs("20260910") + 3600LL * 1'000'000;
+  {
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+    rec.start();
+    rec.onStreamInfo(cam, 0, rectest::h264Params());
+    for (int i = 0; i < 90; ++i) rec.onFrame(cam, 0, rectest::h264Frame(old + i * 1'000'000 / 30, i % 30 == 0));
+    rec.onChannelDown(cam, 0);
+    rec.stop();
+  }
+  const auto files = env.index->files();
+  ASSERT_EQ(files.size(), 1u);
+  env.sql("UPDATE volumes SET max_use_pct=100, reserve_gb=0");
+  nvr::server::record::StorageManager sm(*env.index, *env.keys, *env.nvrdb, audit.get(), env.node.str());
+  sm.enforce(now);
+  ASSERT_FALSE(env.index->fileById(files[0].id));
+
+  const auto del = rows(*audit, "rec.delete");
+  ASSERT_EQ(del.size(), 1u);
+  EXPECT_EQ(del[0]["category"], "retention");
+  EXPECT_EQ(del[0]["detail"]["camera"], cam);
+  EXPECT_EQ(del[0]["detail"]["file_id"], files[0].id);
+  EXPECT_EQ(del[0]["detail"]["start_us"], files[0].start_us);
+  EXPECT_EQ(del[0]["detail"]["end_us"], files[0].end_us);
+  EXPECT_EQ(del[0]["detail"]["reason"], "retention");
+  const auto shred = rows(*audit, "crypto.shred");
+  ASSERT_EQ(shred.size(), 1u);
+  EXPECT_EQ(shred[0]["detail"]["camera"], cam);
+  EXPECT_EQ(shred[0]["detail"]["day"], files[0].day);
+  EXPECT_EQ(shred[0]["detail"]["key_id"], files[0].key_id);
+  EXPECT_EQ(shred[0]["detail"]["reason"], "retention");
+  EXPECT_TRUE(audit->verifyChain());
 }

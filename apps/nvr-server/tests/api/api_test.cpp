@@ -1781,3 +1781,20 @@ TEST_F(ApiTest, ResumeKeepsLockSkipsSessionLimitAndIdleStartsAtResume) {
   clock_ += 2 * kMinUs;
   EXPECT_EQ(call("GET", "/api/v1/me", token).status, 423);
 }
+
+// 로그인 · 재개 응답의 session.absolute_until_us = 세션 절대 만료 시각(µs) — 재개로 늘지 않는다(ui S14-08 「이 PC 연결」 의
+// 재개 자격 남은 시간).
+TEST_F(ApiTest, LoginAndResumeCarrySessionAbsoluteUntil) {
+  auto lr = call("POST", "/api/v1/auth/login", {}, {{"user", "admin"}, {"password", kAdminPw}});
+  ASSERT_EQ(lr.status, 200);
+  const auto row = db_->query("SELECT absolute_until_us FROM sessions WHERE token_hash = ?",
+                              {auth::AuthService::tokenHash(lr.body["token"].get<std::string>())});
+  ASSERT_EQ(row.size(), 1u);
+  const int64_t until = row[0]["absolute_until_us"].get<int64_t>();
+  EXPECT_GT(until, clock_.load());
+  EXPECT_EQ(lr.body["session"]["absolute_until_us"], until);
+  clock_ += 5 * kMinUs;
+  auto r = call("POST", "/api/v1/auth/resume", {}, {{"token", lr.body["token"]}, {"resume_secret", lr.body["resume_secret"]}});
+  ASSERT_EQ(r.status, 200) << r.body.dump();
+  EXPECT_EQ(r.body["session"]["absolute_until_us"], until);  // 같은 세션 — 늘지 않는다
+}

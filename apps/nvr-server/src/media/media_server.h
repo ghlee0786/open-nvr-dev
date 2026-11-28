@@ -16,6 +16,7 @@
 //   뒤 FRAME 을 멈추고(조작 잠금은 라이브 유지 · 재생 OPEN · CONTROL 거부) 풀리면 다시 보낸다. 조작 잠금 세션의 새 HELLO 는
 //   라이브를 위해 받는다(재생 전용 티켓은 session_locked 로 닫는다, 결정 N).
 #include <cstdint>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -100,6 +101,9 @@ class MediaServer {
   // 그 사용자의 열린 영상 스트림 [{token_hash, stream_id, kind:"live"|"playback", cameras}](S12) — io 스레드에서 읽어 온다(2초 안에
   // 못 받으면 빈 배열). token_hash 는 부르는 쪽이 session_id 로 바꾸고 내보내지 않는다.
   nlohmann::json userStreams(const std::string& user_id);
+  // 노드가 임대를 잃었다(fenced, PRD R7.3): 곧바로 새 HELLO · OPEN 을 ERROR{node_fenced, active_url} 로 거절하고, 열린 연결은
+  // grace 뒤 ERROR{node_fenced} 로 닫는다. false 로 부르면(유예 안에 다시 Active) 닫기를 취소하고 다시 받는다. 어느 스레드에서나.
+  void setFenced(bool fenced, std::chrono::milliseconds grace, const std::string& active_url);
 
  private:
   struct Impl;

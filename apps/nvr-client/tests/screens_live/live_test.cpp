@@ -686,13 +686,129 @@ TEST_F(LiveTest, PtzPanelIsEmptyWithoutCameraAndPendingWithoutServer) {
   ptz.setCamera(QStringLiteral("cam2"), QStringLiteral("PTZ 2"));
   ASSERT_TRUE(test::waitFor([&] { return ptz.state()->state() == SState::Ready; }));
   EXPECT_EQ(ptz.findChild<QComboBox*>(QStringLiteral("S1-15-preset"))->count(), 2);
-  ptz.findChild<QToolButton*>(QStringLiteral("S1-15-left"))->click();
-  ASSERT_TRUE(test::waitFor([&] { return server.requests("POST", "/api/v1/cameras/cam2/ptz").size() == 1; }));
+  ptz.findChild<QToolButton*>(QStringLiteral("S1-15-left"))->click();  // 누름 = move, 놓음 = stop(U-046 카드 4a)
+  ASSERT_TRUE(test::waitFor([&] { return server.requests("POST", "/api/v1/cameras/cam2/ptz").size() == 2; }));
   const json body = server.requests("POST", "/api/v1/cameras/cam2/ptz")[0].json();
   EXPECT_EQ(body["action"], "move");
   EXPECT_EQ(body["pan"], -1.0);
+  EXPECT_EQ(server.requests("POST", "/api/v1/cameras/cam2/ptz")[1].json()["action"], "stop");
   ptz.setCamera({}, {});
   EXPECT_EQ(ptz.state()->state(), SState::Empty);
+}
+
+// U-046 카드 4a: 서버 move · zoom 은 1초 연속 이동이라 누르고 있는 동안 다시 보내고 놓으면 stop. 제한 위반(403 + reason)은
+// 「권한: PTZ 필요」 가 아니라 서버 사유 글로 — 권한이 있는데 권한이 없다고 오해하지 않게
+TEST_F(LiveTest, PtzHoldMovesUntilReleaseAndShowsLimitReason) {
+  FakeHttpServer server;
+  ASSERT_TRUE(server.listen());
+  net::RestClient rest;
+  rest.setBaseUrl(server.url());
+  server.route("GET", "/api/v1/cameras/cam2/ptz", [](const auto&) {
+    return Response::json(200, {{"presets", {{{"token", "1"}, {"name", "정문 전경"}}}}});
+  });
+  server.route("POST", "/api/v1/cameras/cam2/ptz", [](const FakeHttpServer::Request& r) {
+    if (r.json().value("action", "") == "preset")
+      return Response::json(403, {{"error", {{"code", "forbidden"}, {"message", "허용하지 않은 프리셋이다"}, {"details", {{"reason", "preset_not_allowed"}}}}}});
+    return Response::json(200, {{"ok", true}});
+  });
+  PtzPanel ptz(&rest);
+  QSignalSpy notices(&ptz, &PtzPanel::notice);
+  ptz.setCamera(QStringLiteral("cam2"), QStringLiteral("PTZ 2"));
+  ASSERT_TRUE(test::waitFor([&] { return ptz.state()->state() == SState::Ready; }));
+  const auto actions = [&] {
+    QStringList out;
+    for (const auto& r : server.requests("POST", "/api/v1/cameras/cam2/ptz")) out << QString::fromStdString(r.json().value("action", ""));
+    return out;
+  };
+  auto* left = ptz.findChild<QToolButton*>(QStringLiteral("S1-15-left"));
+  QTest::mousePress(left, Qt::LeftButton);
+  ASSERT_TRUE(test::waitFor([&] { return actions().count(QStringLiteral("move")) >= 2; }, 5000)) << actions().join(QStringLiteral(",")).toStdString();
+  EXPECT_FALSE(actions().contains(QStringLiteral("stop")));
+  QTest::mouseRelease(left, Qt::LeftButton);
+  ASSERT_TRUE(test::waitFor([&] { return !actions().isEmpty() && actions().last() == QStringLiteral("stop"); }));
+  const qsizetype after = actions().size();
+  QTest::qWait(1200);
+  EXPECT_EQ(actions().size(), after);  // 놓은 뒤에는 다시 보내지 않는다
+  auto* zoom = ptz.findChild<QPushButton*>(QStringLiteral("S1-15-zoom-in"));
+  QTest::mousePress(zoom, Qt::LeftButton);
+  ASSERT_TRUE(test::waitFor([&] { return actions().last() == QStringLiteral("zoom"); }));
+  QTest::mouseRelease(zoom, Qt::LeftButton);
+  ASSERT_TRUE(test::waitFor([&] { return actions().last() == QStringLiteral("stop"); }));
+  // 허용하지 않은 프리셋 — 서버 사유 글
+  auto* presets = ptz.findChild<QComboBox*>(QStringLiteral("S1-15-preset"));
+  emit presets->activated(0);
+  ASSERT_TRUE(test::waitFor([&] { return notices.size() == 1; }));
+  EXPECT_EQ(notices[0][0].toString(), QStringLiteral("PTZ — 허용하지 않은 프리셋이다"));
+}
+
+// U-046 카드 4b: GET /ptz 의 limits(ptz_limits — PRD R15)를 보여 준다. 범위 · 프리셋 이동 금지(presets 빈 배열) ·
+// 홈(home_preset 이 없고 범위나 허용 프리셋을 좁혔으면 서버가 home_not_allowed — 단추를 끈다). 409 conflict{controller} 는 잠김.
+TEST_F(LiveTest, PtzShowsLimitsAndLocksOnConflict) {
+  FakeHttpServer server;
+  ASSERT_TRUE(server.listen());
+  net::RestClient rest;
+  rest.setBaseUrl(server.url());
+  server.route("GET", "/api/v1/cameras/cam2/ptz", [](const auto&) {
+    return Response::json(200, {{"presets", json::array()}, {"limits", {{"pan", {-90, 90}}, {"tilt", {-30, 10}}, {"presets", json::array()}}}});
+  });
+  server.route("GET", "/api/v1/cameras/cam3/ptz", [](const auto&) {
+    return Response::json(200, {{"presets", {{{"token", "1"}, {"name", "정문 전경"}}}},
+                                {"limits", {{"presets", {"1"}}, {"home_preset", "1"}}}});
+  });
+  server.route("GET", "/api/v1/cameras/cam4/ptz", [](const auto&) {
+    return Response::json(200, {{"presets", {{{"token", "1"}, {"name", "정문 전경"}}}}, {"limits", nullptr}});
+  });
+  server.route("POST", "/api/v1/cameras/cam4/ptz", [](const auto&) {
+    return Response::json(409, {{"error", {{"code", "conflict"}, {"message", "다른 사용자가 PTZ 를 제어 중이다"},
+                                           {"details", {{"controller", {{"user", "kim"}, {"priority", 9}}}}}}}});
+  });
+  // 서버가 주는 정규형(normalizePtzLimits — 늘 pan · tilt · presets 를 채움): 기본 범위 · presets null = 좁히지 않음(t183 MAJOR)
+  server.route("GET", "/api/v1/cameras/cam5/ptz", [](const auto&) {
+    return Response::json(200, {{"presets", {{{"token", "1"}, {"name", "정문 전경"}}}},
+                                {"limits", {{"pan", {-180, 180}}, {"tilt", {-90, 90}}, {"home_return_s", 0}, {"presets", nullptr}}}});
+  });
+  server.route("GET", "/api/v1/cameras/cam6/ptz", [](const auto&) {
+    return Response::json(200, {{"presets", {{{"token", "1"}, {"name", "정문 전경"}}}},
+                                {"limits", {{"pan", {-180, 180}}, {"tilt", {-90, 90}}, {"home_return_s", 0}, {"presets", {"1"}}}}});
+  });
+  PtzPanel ptz(&rest);
+  QSignalSpy notices(&ptz, &PtzPanel::notice);
+  auto* limits = ptz.findChild<QLabel*>(QStringLiteral("S1-15-limits"));
+  auto* home = ptz.findChild<QToolButton*>(QStringLiteral("S1-15-home"));
+  auto* presets = ptz.findChild<QComboBox*>(QStringLiteral("S1-15-preset"));
+  ASSERT_TRUE(limits && home && presets);
+
+  ptz.setCamera(QStringLiteral("cam2"), QStringLiteral("PTZ 2"));
+  ASSERT_TRUE(test::waitFor([&] { return ptz.state()->state() == SState::Ready; }));
+  EXPECT_FALSE(limits->isHidden());
+  EXPECT_EQ(limits->text(), QStringLiteral("제한: 팬 -90~90° · 틸트 -30~10° · 프리셋 이동 금지 · 홈 막힘"));
+  EXPECT_FALSE(home->isEnabled());
+  EXPECT_FALSE(presets->isEnabled());
+
+  ptz.setCamera(QStringLiteral("cam3"), QStringLiteral("PTZ 3"));
+  ASSERT_TRUE(test::waitFor([&] { return ptz.state()->state() == SState::Ready && presets->count() == 1; }));
+  EXPECT_EQ(limits->text(), QStringLiteral("제한: 허용 프리셋 1개 · 홈 = 정문 전경"));
+  EXPECT_TRUE(home->isEnabled());
+
+  // 정규형 기본 범위 · presets null — 제한 없음과 같다
+  ptz.setCamera(QStringLiteral("cam5"), QStringLiteral("PTZ 5"));
+  ASSERT_TRUE(test::waitFor([&] { return ptz.state()->state() == SState::Ready && limits->isHidden(); }));
+  EXPECT_TRUE(home->isEnabled());
+  // 기본 범위 + 허용 프리셋 좁힘 — 범위 글은 없고 프리셋 · 홈 막힘
+  ptz.setCamera(QStringLiteral("cam6"), QStringLiteral("PTZ 6"));
+  ASSERT_TRUE(test::waitFor([&] { return ptz.state()->state() == SState::Ready && !limits->isHidden(); }));
+  EXPECT_EQ(limits->text(), QStringLiteral("제한: 허용 프리셋 1개 · 홈 막힘"));
+  EXPECT_FALSE(home->isEnabled());
+
+  ptz.setCamera(QStringLiteral("cam4"), QStringLiteral("PTZ 4"));
+  ASSERT_TRUE(test::waitFor([&] { return ptz.state()->state() == SState::Ready && limits->isHidden(); }));
+  EXPECT_TRUE(home->isEnabled());
+  // 다른 사람이 쥐고 있다 — 제어 중 · 잠김, 조작 끔
+  home->click();
+  ASSERT_TRUE(test::waitFor([&] { return notices.size() == 1; }));
+  EXPECT_EQ(notices[0][0].toString(), QStringLiteral("PTZ — 다른 사용자가 PTZ 를 제어 중이다"));
+  EXPECT_EQ(ptz.findChild<QLabel*>(QStringLiteral("S1-15-controller"))->text(), QStringLiteral("제어 중: kim · 잠김"));
+  EXPECT_FALSE(ptz.findChild<QWidget*>(QStringLiteral("S1-15-controls"))->isEnabled());
 }
 
 // ---------------------------------------------------------------- 아래 타임라인
@@ -773,6 +889,28 @@ TEST_F(LiveTest, FailoverBannerSwitchingThenDone) {
   EXPECT_LE(gap[0][0].toLongLong(), gap[0][1].toLongLong());
   banner.findChild<QToolButton*>(QStringLiteral("S1-17-close"))->click();
   EXPECT_TRUE(banner.isHidden());
+}
+
+// U-046 카드 3(PRD R7.7 ⑤): 「녹화 공백 최대 n초」 — 서버가 잰 값(SSE cluster 의 max_gap_ms)이 올 때만, 전환이 끝난 배너에.
+// null(아직 못 잼)이면 그리지 않고, 같은 전환의 두 번째 이벤트가 값을 실어 오면 그때 붙인다. n 은 초로 올림(최대를 줄여 말하지 않게).
+TEST_F(LiveTest, FailoverBannerShowsServerMeasuredMaxGap) {
+  FailoverBanner banner;
+  auto* text = banner.findChild<QLabel*>(QStringLiteral("S1-17-text"));
+  banner.startSwitching(QStringLiteral("NODE-B"));
+  banner.setMaxGap(8200);  // 전환 중에는 붙이지 않는다(아직 다른 전환의 값일 수 있다)
+  EXPECT_EQ(text->text(), QStringLiteral("NODE-B 로 전환 중…"));
+  banner.finish(QStringLiteral("NODE-B"));
+  EXPECT_EQ(text->text(), QStringLiteral("NODE-B 로 전환됨"));
+  banner.setMaxGap(std::nullopt);  // 아직 못 잼
+  EXPECT_EQ(text->text(), QStringLiteral("NODE-B 로 전환됨"));
+  banner.setMaxGap(8200);
+  EXPECT_EQ(text->text(), QStringLiteral("NODE-B 로 전환됨 · 녹화 공백 최대 9초"));
+  banner.setMaxGap(8000);
+  EXPECT_EQ(text->text(), QStringLiteral("NODE-B 로 전환됨 · 녹화 공백 최대 8초"));
+  // 다음 전환은 새로 — 앞 값을 끌고 가지 않는다
+  banner.startSwitching(QStringLiteral("NODE-A"));
+  banner.finish(QStringLiteral("NODE-A"));
+  EXPECT_EQ(text->text(), QStringLiteral("NODE-A 로 전환됨"));
 }
 
 TEST_F(LiveTest, StatusBarShowsHealthAndTiles) {

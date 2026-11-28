@@ -1189,11 +1189,6 @@ KeyRing::DataKey KeyRing::copyOut(Entry& e) {
   k.suite = e.suite;
   std::tie(k.scope, k.camera_id, k.day, k.ref) = e.name;
   k.dek = SecretBytes(key, kKeyLen);
-  if (legacy_index_) {
-    auto& a = legacy_aead_[e.key_id];
-    if (!a) a = std::make_shared<kcrypto::AeadContext>(static_cast<kc_suite>(e.suite), key);
-    k.aead = a;
-  }
   return k;
 }
 
@@ -1241,7 +1236,6 @@ size_t KeyRing::cachedCount() {
 void KeyRing::clear() {
   std::lock_guard lk(mu_);
   while (!lru_.empty()) evict(lru_.back());
-  legacy_aead_.clear();
 }
 
 KeyRing::DataKey KeyRing::getOrCreate(DekScope scope, const std::string& camera_id, const std::string& day,
@@ -1288,7 +1282,6 @@ KeyRing::DataKey KeyRing::getOrCreate(DekScope scope, const std::string& camera_
       out = copyOut(cache(id, suite, name, dek.span()));
     }
   }
-  if (legacy_index_) mirrorLegacy(*out);
   return std::move(*out);
 }
 
@@ -1335,12 +1328,9 @@ std::optional<int64_t> KeyRing::shred(DekScope scope, const std::string& camera_
     }
   }
   if (auto it = by_name_.find(Name{scope, camera_id, day, ref}); it != by_name_.end()) {
-    legacy_aead_.erase(it->second);
     evict(it->second);
   }
   if (id) {
-    legacy_aead_.erase(*id);
-    if (legacy_index_) unmirrorLegacy(*id);
   }
   return id;
 }

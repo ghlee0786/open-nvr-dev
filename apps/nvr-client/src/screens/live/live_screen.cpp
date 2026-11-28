@@ -549,6 +549,16 @@ void LiveScreen::onSse(const net::SseEvent& ev) {
     if (auto a = alarm::alarmFromJson(ev.data)) events_->setAlarmState(a->id, a->state);
     return;
   }
+  // 전환 이벤트(failover · switchover)의 max_gap_ms — 서버가 잰 녹화 공백 최대(PRD R7.7 ⑤ · R12.4). null 은 아직 못 잼
+  if (ev.event == QLatin1String("cluster")) {
+    const nlohmann::json& d = ev.data;
+    if (!d.is_object()) return;
+    const std::string kind = d.value("event", std::string());
+    if (kind != "failover" && kind != "switchover") return;
+    const auto it = d.find("max_gap_ms");
+    if (it != d.end() && it->is_number_integer()) banner_->setMaxGap(it->get<qint64>());
+    return;
+  }
   if (ev.event != QLatin1String("event")) return;
   if (auto e = liveEventFromJson(ev.data)) {
     events_->addEvent(*e);
