@@ -161,7 +161,13 @@ class CameraSettingsFidelity : public ::testing::Test {
     for (const auto& [id, bits] : holders) {
       const int v = bits;
       http_.route("GET", QStringLiteral("/api/v1/users/%1/effective").arg(QLatin1String(id)),
-                  [v](const auto&) { return Response::json(200, {{"effective_perms", v}}); });
+                  [v, u = std::string(id)](const FakeHttpServer::Request& r) {  // 서버 꼴(routes_effective.cpp): items[].perms(U-054 K1 ⑦)
+                  return Response::json(200, {{"user", u},
+                                              {"enabled", true},
+                                              {"items", {{{"camera", r.query.queryItemValue(QStringLiteral("camera")).toStdString()},
+                                                          {"perms", v},
+                                                          {"rules", json::array()}}}}});
+                });
     }
     // 로그인 세션 — camera.manage · 클러스터 노드 NODE-A(active) · NODE-B(standby)
     http_.route("POST", "/api/v1/auth/login", [this](const auto&) {
@@ -175,10 +181,13 @@ class CameraSettingsFidelity : public ::testing::Test {
     });
     http_.route("GET", "/api/v1/events/stream", [](const auto&) { return Response::sseStream(); });
     http_.route("GET", "/api/v1/storage/event-targets", [](const auto&) {
-      return Response::json(200, json::array({{{"id", "archive-01"}, {"kind", "remote"}, {"name", "archive-01"}, {"address", "10.0.0.30"},
-                                               {"pending", 37}, {"state", "retrying"}},
-                                              {{"id", "evt-local-1"}, {"kind", "local"}, {"name", "E:\\events"}},
-                                              {{"id", "none"}, {"kind", "none"}}}));
+      // 서버 꼴(routes_storage.cpp eventTargets): {items:[{id, kind, config}]} — 이름 · 주소는 config 안(U-054 K1 ⑥).
+      // pending · state 는 서버가 아직 안 낸다(U-054 K3 ⑫) — 대상 자체 키로 둔다.
+      return Response::json(
+          200, {{"items", json::array({{{"id", "archive-01"}, {"kind", "remote"},
+                                        {"config", {{"name", "archive-01"}, {"url", "10.0.0.30"}}}, {"pending", 37}, {"state", "retrying"}},
+                                       {{"id", "evt-local-1"}, {"kind", "local"}, {"config", {{"name", "E:\\events"}, {"path", "E:\\events"}}}},
+                                       {{"id", "none"}, {"kind", "none"}, {"config", nullptr}}})}});
     });
     http_.route("GET", "/api/v1/regions", [](const auto&) {
       return Response::json(200, json::array({{{"id", "r-main"}, {"name", "본관동"}, {"parent_id", nullptr}},

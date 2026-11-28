@@ -1249,3 +1249,22 @@ TEST_F(LiveScreenTest, SignedOutClearsPreviousUser) {
   // 레이아웃(사용자별 서버 판)은 건드리지 않는다
   EXPECT_EQ(model.layout().tabs.size(), 1u);
 }
+
+// GET /cameras/{id}/ptz 의 supported(onvif/ptz.cpp:188)가 false 면 조작부를 숨기고 그렇다고 알린다 — 누르면 400 unsupported 만
+// 돌아오던 것(U-054 K1 ⑮). 서버 꼴 그대로(정규형 limits · controller null).
+TEST_F(LiveTest, PtzPanelHidesControlsWhenCameraHasNoPtz) {
+  FakeHttpServer server;
+  ASSERT_TRUE(server.listen());
+  net::RestClient rest;
+  rest.setBaseUrl(server.url());
+  server.route("GET", "/api/v1/cameras/cam7/ptz", [](const auto&) {
+    return Response::json(200, json::parse(R"({"camera_id":"cam7","supported":false,"presets":[],
+      "limits":{"pan":[-180,180],"tilt":[-90,90],"home_return_s":0,"presets":null},"controller":null,"locked":false})"));
+  });
+  PtzPanel ptz(&rest);
+  ptz.setCamera(QStringLiteral("cam7"), QStringLiteral("고정 카메라"));
+  ASSERT_TRUE(test::waitFor([&] { return ptz.state()->state() == SState::Empty; }));
+  EXPECT_TRUE(server.requests("POST", "/api/v1/cameras/cam7/ptz").isEmpty());
+  ptz.findChild<QToolButton*>(QStringLiteral("S1-15-left"))->click();
+  EXPECT_TRUE(server.requests("POST", "/api/v1/cameras/cam7/ptz").isEmpty());  // 지원하지 않는 카메라엔 보내지 않는다
+}
