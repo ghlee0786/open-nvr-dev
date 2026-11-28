@@ -346,6 +346,7 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     std::string camera;
     int channel;
     std::optional<live::LadderStep> step;
+    std::string profile;  // 사다리 단계 없이 연 채널의 프로파일 토큰(STREAM_INFO profile — U-054 K7), 모르면 ""
   };
 
   tcp::socket& socket() { return tls_ ? tls_->next_layer() : *plain_; }
@@ -737,6 +738,15 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     return true;
   }
 
+  // 카메라의 그 채널(0 = 녹화 · 1 = 라이브 · 그 밖 = 사다리 단계)의 프로파일 토큰 — 사다리 출처가 없거나 모르면 ""
+  std::string profileOf(const std::string& camera, int channel) {
+    if (!deps_.ladder) return {};
+    if (auto l = deps_.ladder->ladder(camera))
+      for (const auto& s : l->steps)
+        if (s.stream == channel) return s.profile;
+    return {};
+  }
+
   static const json* field(const json& j, const char* key) {
     auto it = j.find(key);
     return it == j.end() ? nullptr : &*it;
@@ -760,7 +770,7 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
         step = live::pickStep(*ladder, req.tile_px->value("h", 0), deps_.live.activeStreams(camera));
       if (step && step->stream >= 0) ch = step->stream;
     }
-    Live lv{0, camera, ch, step};
+    Live lv{0, camera, ch, step, step ? std::string() : profileOf(camera, ch)};
     lv.sub = subscribeLive(sid, lv, prefetch, /*measure_start=*/true);
     live_.emplace(sid, std::move(lv));
     if (prefetch) prefetch_.insert(sid);
@@ -775,7 +785,7 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
     std::weak_ptr<Connection> weak = shared_from_this();
     return deps_.live.subscribeDelivery(
         lv.camera, lv.channel,
-        [weak, sid, camera = lv.camera, info_sent, step = lv.step, paused,
+        [weak, sid, camera = lv.camera, info_sent, step = lv.step, profile = lv.profile, paused,
          cam_latency = latency_.camera(lv.camera), start_pending, open_us = nvr::monotonicUs(),
          warm = latency_.camera(lv.camera, "start_warm"),
          cold = latency_.camera(lv.camera, "start_cold")](const live::LiveHub::Delivery& d) {
@@ -792,6 +802,8 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
               info["profile"] = step->profile;
               info["width"] = step->width;
               info["height"] = step->height;
+            } else if (!profile.empty()) {
+              info["profile"] = profile;
             }
             self->send(proto::encodeJson(proto::MsgType::StreamInfo, sid, info));
             *info_sent = true;
@@ -854,10 +866,12 @@ class Connection : public std::enable_shared_from_this<Connection>, public Revoc
       ceils.push_back(range->to);
       grants.push_back(std::move(grant));
     }
+    std::vector<std::string> profiles;  // 녹화 채널(0)의 프로파일 토큰 — STREAM_INFO profile(U-054 K7)
+    for (const auto& cam : cameras) profiles.push_back(profileOf(cam, 0));
     std::weak_ptr<Connection> weak = shared_from_this();
     auto position = std::make_shared<std::atomic<int64_t>>(start);
     auto session = std::make_unique<playback::PlaybackSession>(
-        deps_.index, deps_.keys, playback::PlaybackSession::Options{sid, cameras, floors, start, speed, 0, ceils},
+        deps_.index, deps_.keys, playback::PlaybackSession::Options{sid, cameras, floors, start, speed, 0, ceils, profiles},
         [weak, position](std::vector<uint8_t> msg) {
           notePlaybackPosition(msg, *position);
           if (auto self = weak.lock()) self->send(std::move(msg));

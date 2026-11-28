@@ -45,6 +45,7 @@ class PlaybackSession {
     double speed = 1.0;
     int stream = 0;  // 녹화는 main(0)
     std::vector<int64_t> ceil_us;  // 카메라별 재생 상한(미디어 티켓의 to). 이보다 늦은 프레임에 닿으면 끝. 비면 제한 없음
+    std::vector<std::string> profiles;  // 카메라별 녹화 채널의 프로파일 토큰 — STREAM_INFO profile(비면 싣지 않음, U-054 K7)
   };
 
   // cameras 가 비었거나 16대를 넘거나 speed 가 틀리면 std::invalid_argument.
