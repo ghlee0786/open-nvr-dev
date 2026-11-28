@@ -3,6 +3,7 @@
 #include <array>
 #include <utility>
 
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QKeySequence>
@@ -152,6 +153,8 @@ QJsonValue toJson(const QVariant& v) {
 bool valueMatches(const QJsonValue& want, const QVariant& have) {
   const QJsonValue h = toJson(have);
   if (want.isDouble() && h.isDouble()) return want.toDouble() == h.toDouble();
+  // 목록 속성(tileStates 처럼)에 글 하나를 기대하면 「그 목록에 들어 있음」 — 목록끼리는 아래처럼 통째로 비교
+  if (want.isString() && h.isArray()) return h.toArray().contains(want);
   auto text = [](const QJsonValue& j) {
     if (j.isBool()) return j.toBool() ? QStringLiteral("true") : QStringLiteral("false");
     if (j.isDouble()) return QString::number(j.toDouble());

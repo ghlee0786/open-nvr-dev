@@ -204,6 +204,15 @@ TEST(E2eProtocolTest, ReplyLinesAndValueMatching) {
   EXPECT_TRUE(e2e::valueMatches(QJsonValue(3), QVariant(3)));
   EXPECT_TRUE(e2e::valueMatches(QJsonValue(QStringLiteral("3")), QVariant(3)));
   EXPECT_FALSE(e2e::valueMatches(QJsonValue(3), QVariant()));
+  // 목록 속성(tileStates)에 글 하나를 기대하면 「들어 있음」(sb5 — 이벤트 표시 T3 가 남아도 T1 이 들어 있는지)
+  const QVariant states(QStringList{QStringLiteral("T1"), QStringLiteral("T3")});
+  EXPECT_TRUE(e2e::valueMatches(QJsonValue(QStringLiteral("T1")), states));
+  EXPECT_TRUE(e2e::valueMatches(QJsonValue(QStringLiteral("T3")), states));
+  EXPECT_FALSE(e2e::valueMatches(QJsonValue(QStringLiteral("T2")), states));
+  EXPECT_FALSE(e2e::valueMatches(QJsonValue(QStringLiteral("T1")), QVariant(QStringList{})));
+  // 목록을 목록으로 기대하면 예전처럼 통째로 같아야 한다(s1-tile-maximize-main)
+  EXPECT_TRUE(e2e::valueMatches(QJsonArray{QStringLiteral("T1"), QStringLiteral("T3")}, states));
+  EXPECT_FALSE(e2e::valueMatches(QJsonArray{QStringLiteral("T1")}, states));
 }
 
 TEST_F(DriverTest, FindPrefersVisibleAndCounts) {
