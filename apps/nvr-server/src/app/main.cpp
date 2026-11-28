@@ -39,6 +39,7 @@
 #include "app/doctor.h"
 #include "app/force_active_command.h"
 #include "app/install_audit.h"
+#include "app/join_token_command.h"
 #include "app/crypto_reinit_command.h"
 #include "app/mgmt_ip_command.h"
 #include "app/node_audit.h"
@@ -182,6 +183,9 @@ int main(int argc, char** argv) {
     else if (a == "--set-profile" && has_value) {
       set_profile = nvr::integrity::parseProfile(argv[++i]);
       if (!set_profile) bad = true;
+    } else if (a == "cluster" && has_value && std::string(argv[i + 1]) == "join-token" && verb.empty()) {
+      verb = "cluster join-token";  // 첫 노드의 일회용 조인 토큰(R22.13 창 7 · R17.4 예외)
+      ++i;
     } else if (a == "cluster" && has_value && std::string(argv[i + 1]) == "force-active" && !force_reason) {
       force_reason.emplace();
       ++i;
@@ -218,6 +222,7 @@ int main(int argc, char** argv) {
                  "       nvr-server [--config <nvr-server.json>] admin netfilter off\n"
                  "       nvr-server [--config <nvr-server.json>] admin mgmt-ip list | add <ip> [--label <이름>] [--kind admin|readonly] | remove <ip>\n"
                  "       nvr-server [--config <nvr-server.json>] cluster force-active --reason <사유>\n"
+                 "       nvr-server [--config <nvr-server.json>] cluster join-token\n"
                  "       nvr-server [--config <nvr-server.json>] crypto reinit --reason <사유>\n"
                  "       nvr-server [--config <nvr-server.json>] --audit-event system.uninstall|system.reinstall [--reason <글>]\n"
                  "       nvr-server [--config <nvr-server.json>] --verify-install | --migrate | --upgrade-precheck\n"
@@ -302,6 +307,11 @@ int main(int argc, char** argv) {
     return withKeys("integrity.set_profile_failed", [&](auto& database, auto& keys) {
       const auto audit = app::openCommandAudit(cfg, database, keys);
       return integrity::runSetProfile(cfg, database, keys, *audit, *set_profile);
+    });
+  if (verb == "cluster join-token")
+    return withKeys("cluster.join_token_failed", [&](auto& database, auto& keys) {
+      const auto audit = app::openCommandAudit(cfg, database, keys);
+      return app::runJoinTokenCommand(cfg, database, keys, *audit, std::cout);
     });
   if (verb == "admin" && !verb_args.empty() && verb_args[0] == "mgmt-ip")
     return withKeys("mgmt_ip.admin_failed", [&](auto& database, auto& keys) {
