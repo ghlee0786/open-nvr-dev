@@ -342,3 +342,40 @@ TEST(StorageManager, VolumeFullDeletesExactlyWhatEstimatePurgeReported) {
   ASSERT_EQ(left.size(), 1u);
   EXPECT_EQ(left[0].id, files[2].id);
 }
+
+// 리뷰 fcc9 MINOR 1(총괄) — 시계를 믿을 수 없으면(도약 · 동기화 깨짐 — ClockMonitor::trustedForExpiry) 되돌릴 수 없는 기간 만료
+// 삭제(①) · 스냅샷 만료(③) · DEK 파기 (나)(④)를 미루고 storage.expiry_deferred 를 한 번 남긴다 — 시계가 1년 앞서도 오늘 녹화와
+// 그 DEK 가 남는다. 다시 믿을 수 있게 되면 그때 지운다.
+TEST(StorageManager, UntrustedClockDefersExpiryAndShred) {
+  Env env;
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub", [](auto& c) { c.recording.retention_days = 30; });
+  const int64_t now = nvr::dayStartUs("20261023") + 12 * 3600 * kSec;
+  {
+    Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol}, env.node});
+    rec.start();
+    recordFile(rec, cam, now - 3600 * kSec);
+    rec.stop();
+  }
+  const auto f = env.index->files().at(0);
+  env.sql("UPDATE volumes SET max_use_pct=100, reserve_gb=0");
+  env.sql("UPDATE rec_files SET locked=0");
+  bool trusted = false;
+  StorageManager sm(*env.index, *env.keys, *env.nvrdb, nullptr, env.node.str());
+  sm.setClockTrusted([&] { return trusted; });
+  const int64_t ahead = now + 365LL * 86'400 * kSec;  // 시계가 1년 앞섰다
+  sm.enforce(ahead);
+  sm.enforce(ahead);
+  EXPECT_TRUE(env.index->fileById(f.id)) << "시계를 믿을 수 없는데 기간 만료로 지웠다";
+  EXPECT_TRUE(fs::exists(fromUtf8(f.path)));
+  EXPECT_TRUE(env.keys->byId(f.key_id)) << "시계를 믿을 수 없는데 DEK 를 파기했다";
+  nvr::store::EventIndex::Query q;
+  q.types = {"storage.expiry_deferred"};
+  const auto evs = env.index->events().search(q).first;
+  ASSERT_EQ(evs.size(), 1u);  // 두 번 돌려도 한 번
+  EXPECT_EQ(evs[0].data["reason"], "clock_untrusted");
+
+  trusted = true;
+  sm.enforce(ahead);
+  EXPECT_FALSE(env.index->fileById(f.id));
+  EXPECT_FALSE(env.keys->byId(f.key_id));
+}
