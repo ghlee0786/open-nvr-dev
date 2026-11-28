@@ -91,6 +91,16 @@ class FakeEventDevice {
     std::lock_guard lk(mu_);
     fail_create_ = std::move(subcode);
   }
+  // 자격 증명을 모두 거절한다(비밀번호가 틀린 카메라) — WS-Security 실패처럼 400 NotAuthorized, HTTP Digest 도전은 없다.
+  void rejectCredentials() {
+    std::lock_guard lk(mu_);
+    reject_ = true;
+  }
+  // 카메라 계정(UsernameToken)이 실린 요청 수
+  int credentialRequests() {
+    std::lock_guard lk(mu_);
+    return credential_requests_;
+  }
   void pushMotion() {
     {
       std::lock_guard lk(mu_);
@@ -121,6 +131,12 @@ class FakeEventDevice {
     int id = 0;
     {
       std::unique_lock lk(mu_);
+      if (env.child("s:Header").child("wsse:Security").child("wsse:UsernameToken")) ++credential_requests_;
+      if (reject_) {
+        res.status = 400;
+        res.set_content(fault("ter:NotAuthorized", "Sender not Authorized"), "application/soap+xml");
+        return;
+      }
       reqs_.push_back(r);
       if (r.op == "CreatePullPointSubscription") {
         if (!fail_create_.empty()) {
@@ -158,7 +174,8 @@ class FakeEventDevice {
   bool closing_ = false;
   std::vector<Req> reqs_;
   std::string fail_create_;
-  int created_ = 0, pending_ = 0;
+  int created_ = 0, pending_ = 0, credential_requests_ = 0;
+  bool reject_ = false;
   std::chrono::milliseconds lifetime_{60000};
 };
 
@@ -388,6 +405,26 @@ TEST(OnvifPullPoint, FailureEmitsUnavailableAndBacksOff) {
   dev.failCreate("");
   ASSERT_TRUE(nvr::test::waitUntil([&] { return sub.status()["state"] == "subscribed"; }, 30s));
   EXPECT_EQ(sink.ofType("camera.event_unavailable").size(), 1u);
+}
+
+// 비밀번호가 틀린 등록 카메라 — 구독이 인증 거절로 3회 이어지면 5분 쉰다(RTSP 재연결과 같은 규칙 R3.4-5, 카메라 계정 잠금
+// 방지). 30초 backoff 로 되풀이하면 시간당 자격 증명 240번이 나간다(U-053 같은 꼴).
+TEST(OnvifPullPoint, AuthFailuresWaitLikeRtspReconnect) {
+  ASSERT_EQ(kc_init(), KC_OK);
+  FakeEventDevice dev;
+  dev.rejectCredentials();
+  Sink sink;
+  auto opts = shortOptions();
+  opts.backoff = 200ms;
+  onvif::PullPointSubscriber sub({"cam-3", dev.eventsUrl(), "onvif", "wrong-password", 0, 2}, opts, sink.eventFn(),
+                                 sink.persistFn());
+  ASSERT_TRUE(nvr::test::waitUntil([&] { return dev.credentialRequests() >= 3; }, 30s));
+  std::this_thread::sleep_for(2s);  // backoff 의 열 배 — 5분 쉬지 않으면 그동안 더 나간다
+  EXPECT_EQ(dev.credentialRequests(), 3);
+  auto st = sub.status();
+  EXPECT_EQ(st["state"], "unavailable") << st.dump();
+  EXPECT_EQ(st["reason"], "auth_failed") << st.dump();
+  EXPECT_GE(st.value("retry_at_us", int64_t{0}) - nvr::nowUs(), int64_t{290'000'000}) << st.dump();  // 5분 쉼
 }
 
 // 앞 프로세스가 Unsubscribe 없이 끝나 구독 주소가 남아 있다 → 다시 시작하면 그 주소에 Unsubscribe 부터 하고 새로 구독한다.

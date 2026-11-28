@@ -160,6 +160,8 @@ SoapResult toResult(const httplib::Result& r) {
   return out;
 }
 
+}  // namespace
+
 // WS-Security 가 거절됐다고 보는 응답 — 카메라마다 401 · 400 · 500 에 NotAuthorized 류 Fault 를 싣는다.
 bool authRejected(const SoapResult& r) {
   if (r.http_status == 401 || r.http_status == 403) return true;
@@ -169,8 +171,6 @@ bool authRejected(const SoapResult& r) {
     if (all.find(k) != std::string::npos) return true;
   return false;
 }
-
-}  // namespace
 
 std::string xmlEscape(std::string_view s) {
   std::string out;

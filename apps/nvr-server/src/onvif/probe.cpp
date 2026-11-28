@@ -120,7 +120,13 @@ bool Prober::stepDevice() {
   auto info = r.ok ? parseDeviceInformation(r.body) : std::nullopt;
   if (!info) {
     mark(2, "failed", r.ok ? "GetDeviceInformation 응답을 해석하지 못했다" : r.error);
-    return r.http_status != 0;  // 연결조차 안 되면 나머지 단계는 부르지 않는다
+    // 자격 증명이 거절됐으면 나머지 단계도 같은 계정으로 거절된다 — 더 부르면 카메라 계정이 잠긴다(조사 한 번 자격 증명 ≤ 2:
+    // WS-Security 1 + HTTP Digest 1, R5.2). 연결조차 안 되면 마찬가지로 멈춘다.
+    if (!r.ok && authRejected(r)) {
+      out_["auth_failed"] = true;
+      return false;
+    }
+    return r.http_status != 0;
   }
   out_["vendor"] = info->manufacturer;
   out_["model"] = info->model;
@@ -408,7 +414,8 @@ json Prober::run() {
   else if (!identityBeforeAuth())
     stop = "identity_mismatch: 장치 EPR 이 저장값과 달라 자격 증명을 보내지 않았다";
   else if (!stepDevice())
-    stop = "장치에 연결하지 못했다";
+    stop = out_.value("auth_failed", false) ? "auth_failed: 카메라가 자격 증명을 거절해 조사를 멈췄다(계정 잠금 방지)"
+                                            : "장치에 연결하지 못했다";
   else if (!identityAfterAuth())
     stop = "identity_mismatch: 장치 지문(시리얼 · HW ID · MAC)이 저장값과 달라 조사를 멈췄다";
   if (!stop.empty()) {
@@ -496,6 +503,8 @@ std::string setCameraGov(const ProbeTarget& t, const std::string& profile, int g
   std::optional<ServicesInfo> info;
   auto services = soap.call(t.device_url, "<tds:GetServices><tds:IncludeCapability>false</tds:IncludeCapability></tds:GetServices>");
   if (services.http_status == 0) return "unreachable";
+  // 거절된 계정으로 GetCapabilities · 인코더 호출을 더 부르지 않는다(R5.2 조사 인증 상한 — 계정 잠금 방지)
+  if (!services.ok && authRejected(services)) return "auth";
   if (services.ok) info = parseServices(services.body);
   if (!info)
     if (auto r = soap.call(t.device_url, "<tds:GetCapabilities><tds:Category>All</tds:Category></tds:GetCapabilities>"); r.ok)

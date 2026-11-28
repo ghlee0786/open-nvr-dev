@@ -83,7 +83,8 @@ class PullPointSubscriber {
   void run(std::stop_token st);
   void setState(const std::string& state, const std::string& reason = {}, const std::string& detail = {},
                 int64_t retry_at_us = 0);
-  void unavailable(const std::string& reason, const std::string& detail);
+  // retry 가 0 이면 opts_.backoff(다음 시도까지 — 알림 data.retry_ms · status.retry_at_us)
+  void unavailable(const std::string& reason, const std::string& detail, std::chrono::milliseconds retry = {});
   // 알림 하나를 이벤트로 바꿔 넘긴다(켜짐 · 꺼짐 짝 맞춤).
   void deliver(const NotificationInfo& n);
 
