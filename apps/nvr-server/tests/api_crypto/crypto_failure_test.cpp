@@ -190,10 +190,13 @@ TEST_F(CryptoFailureTest, RecordingStopsInErrorAndResumesAfterAutomaticReinit) {
                         std::chrono::seconds(10)));
   ASSERT_EQ(segments().size(), 1u);
   const auto first = env.index->files().at(0);
+  ASSERT_GT(env.keys->cachedCount(), 0u);  // 쓰던 파일의 DEK 가 캐시에 있다
 
   kc_test_inject_failure(KC_INJECT_SELFTEST_KAT);
   EXPECT_NE(kc_selftest(), KC_OK);
   ASSERT_EQ(kc_get_state(), KC_STATE_ERROR);
+  // ERROR 면 녹화기 감시(1초)가 평문 DEK 캐시를 제로화한다(S5 R5 · PRD R1.5 — 프레임이 오지 않아도)
+  EXPECT_TRUE(waitUntil([&] { return env.keys->cachedCount() == 0; }, std::chrono::seconds(5)));
   feed(t0 + 10 * kSec, 6);
   feed(t0 + 20 * kSec, 6);
 

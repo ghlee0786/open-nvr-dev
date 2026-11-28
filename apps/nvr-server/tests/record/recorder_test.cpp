@@ -1,6 +1,7 @@
 // Recorder 시험 — 합성 H.264 프레임으로 세그먼트 경계 · 파일 경계 · 암호화 · 인덱스 · span · 복구를 본다.
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <fstream>
 #include <map>
 #include <iterator>
@@ -13,6 +14,7 @@
 #include "playback/playback_session.h"
 #include "nvrstore/event_index.h"
 #include "record/recorder.h"
+#include "record/volume_marker.h"
 #include "record_env.h"
 
 using namespace rectest;
@@ -677,3 +679,94 @@ TEST(Recorder, RecordingStateFollowsDurableTime) {
   rec.stop();
 }
 
+namespace {
+
+store::VolumeRow volumeAt(Env& env, const fs::path& p) {
+  for (const auto& v : env.index->volumes())
+    if (fs::equivalent(fromUtf8(v.path), p)) return v;
+  ADD_FAILURE() << "볼륨 행이 없다";
+  return {};
+}
+
+std::vector<store::FileRow> filesOf(Env& env, const std::string& cam) {
+  std::vector<store::FileRow> out;
+  for (const auto& f : env.index->files())
+    if (f.camera_id == cam) out.push_back(f);
+  return out;
+}
+
+}  // namespace
+
+// S5 R7 — 볼륨에 쓰다 디스크 오류(store::IoError)가 나면 그 볼륨을 failed 로 두고 storage.volume_failed(심각)를 한 번 낸다.
+// 그 볼륨의 카메라는 다음 IDR 부터 다른 active record 볼륨 — 없으면 spare 볼륨 — 에 새 파일을 연다(PRD R2.6 장애).
+// spare 는 처음 카메라를 나눠 붙일 때는 쓰지 않는다.
+TEST(Recorder, WriteErrorFailsTheVolumeAndMovesItsCamerasToTheSpareAtNextIdr) {
+  Env env;
+  const fs::path spare = env.tmp.path() / "spare0";
+  const auto a = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  const auto b = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  std::atomic<bool> broken{false};
+  RecorderOptions o{{env.vol}, env.node};
+  o.spare_volumes = {spare};
+  o.before_write = [&](const fs::path& vol) {
+    if (broken && vol == env.vol) throw store::IoError("nvrstore: 블록 파일 쓰기 실패(시험)");
+  };
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, o);
+  rec.start();
+  const int64_t t0 = pastStartUs(600 * kSec, 20 * kSec);
+  for (const auto& c : {a, b}) rec.onStreamInfo(c, 0, h264Params());
+  for (const auto& c : {a, b}) feed(rec, c, t0, 3);
+  ASSERT_TRUE(waitUntil([&] { return rec.queuedBytes() == 0 && env.index->files().size() == 2; },
+                        std::chrono::seconds(10)));
+  const auto vol0 = volumeAt(env, env.vol), vol1 = volumeAt(env, spare);
+  EXPECT_EQ(vol1.role, "spare");
+  for (const auto& f : env.index->files()) EXPECT_EQ(f.volume_id, vol0.id) << "spare 에 처음부터 붙였다";
+
+  broken = true;
+  for (const auto& c : {a, b}) feed(rec, c, t0 + 3 * kSec, 4);
+  rec.stop();
+
+  EXPECT_EQ(volumeAt(env, env.vol).state, "failed");
+  const auto failed = eventsOf(env, "storage.volume_failed");
+  ASSERT_EQ(failed.size(), 1u);
+  EXPECT_EQ(failed[0].severity, 3);
+  EXPECT_EQ(failed[0].data["volume_id"], vol0.id);
+  for (const auto& c : {a, b}) {
+    SCOPED_TRACE(c);
+    const auto mine = filesOf(env, c);
+    ASSERT_EQ(mine.size(), 2u);
+    EXPECT_EQ(mine[0].volume_id, vol0.id);
+    EXPECT_EQ(mine[1].volume_id, vol1.id);
+    EXPECT_EQ(mine[1].start_us, t0 + 4 * kSec);  // 오류 난 IDR(t0+3s) 다음 IDR
+    verifyFile(env, mine[1]);
+    int64_t frames = 0;
+    for (const auto& s : segs(env, c))
+      if (s.file_id == mine[1].id) frames += s.frames;
+    EXPECT_EQ(frames, 3 * 30);  // 넘긴 IDR 부터 빠짐없이(넘기는 동안 순서 바뀜 · 유실 없음)
+  }
+}
+
+// S5 R7 — 실행 중 볼륨 표식이 사라지면(offline · marker_removed) 그 볼륨의 카메라는 다음 IDR 부터 다른 active record 볼륨에 쓴다.
+TEST(Recorder, MarkerRemovedMovesCamerasToAnotherRecordVolume) {
+  Env env;
+  const fs::path vol1 = env.tmp.path() / "vol1";
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol, vol1}, env.node});
+  rec.start();
+  rec.onStreamInfo(cam, 0, h264Params());
+  const int64_t t0 = pastStartUs(600 * kSec, 20 * kSec);
+  feed(rec, cam, t0, 2);
+  ASSERT_TRUE(waitUntil([&] { return rec.queuedBytes() == 0 && env.index->files().size() == 1; },
+                        std::chrono::seconds(10)));
+  ASSERT_EQ(env.index->files()[0].volume_id, volumeAt(env, env.vol).id);  // 처음 본 카메라는 첫 볼륨
+  fs::remove(env.vol / nvr::server::record::kVolumeMarker);
+  std::this_thread::sleep_for(std::chrono::milliseconds(1100));  // 표식은 볼륨마다 1초에 한 번까지 본다
+  feed(rec, cam, t0 + 2 * kSec, 4);
+  rec.stop();
+  EXPECT_EQ(volumeAt(env, env.vol).state, "offline");
+  const auto files = filesOf(env, cam);
+  ASSERT_EQ(files.size(), 2u);
+  EXPECT_EQ(files[1].volume_id, volumeAt(env, vol1).id);
+  EXPECT_EQ(files[1].start_us, t0 + 4 * kSec);  // 이미 연 세그먼트는 끝(4초)까지 쓰고 다음 IDR 에서 옮긴다
+  verifyFile(env, files[1]);
+}
