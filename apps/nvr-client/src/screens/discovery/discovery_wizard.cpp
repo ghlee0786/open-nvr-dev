@@ -2660,9 +2660,21 @@ void DiscoveryWizard::applyGop(bool undo) {
         markPending(self->gop_apply_, kEncoderEndpoint);  // 서버에 없음 — 버튼에 드러내고 알림
         emit self->notice(QStringLiteral("서버 준비 중 — ") + kEncoderEndpoint);
       } else {
-        emit self->notice(QStringLiteral("GOP 를 바꾸지 못했습니다 — ") +
-                          (p == Probe::NoPermission ? ui::kit::permissionTooltip(kManage)
-                                                    : (r.error.message.isEmpty() ? QStringLiteral("서버 오류") : r.error.message)));
+        // 카메라 인증 잠금으로 보내지 않음(502 camera_failed reason auth_locked · retry_ms, R3.4-5) — 설계 S9-02 잠김 문구로
+        const json err = r.body.is_object() ? r.body.value("error", json::object()) : json::object();
+        const json details = err.is_object() ? err.value("details", json::object()) : json::object();
+        const bool locked = details.is_object() && details.value("reason", "") == "auth_locked";
+        const qint64 retry_ms = locked && details.contains("retry_ms") && details["retry_ms"].is_number()
+                                    ? details["retry_ms"].get<qint64>()
+                                    : 0;
+        const QString why =
+            locked ? (retry_ms > 0 ? QStringLiteral("카메라 잠김 · 풀림 예상 ") +
+                                         QDateTime::currentDateTime().addMSecs(retry_ms).toString(QStringLiteral("HH:mm"))
+                                   : QStringLiteral("카메라 잠김 · 풀림 시각 모름"))
+            : p == Probe::NoPermission ? ui::kit::permissionTooltip(kManage)
+            : r.error.message.isEmpty() ? QStringLiteral("서버 오류")
+                                        : r.error.message;
+        emit self->notice(QStringLiteral("GOP 를 바꾸지 못했습니다 — ") + why);
       }
       if (!undo) self->gop_original_.remove(key);
       self->refreshRecommendations();
