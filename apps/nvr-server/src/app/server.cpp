@@ -933,7 +933,15 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
                                         audit.write(ev);
                                       }});
 
+  // 녹화 위치 보고 — 1초마다(R7.5). 노드 간 보고(접속 2초 · 응답 5초)가 주 루프의 역할 변경 · 전환 처리를 늦추지 않게 따로
+  // 돈다(t183 5f12 리뷰 MINOR 3 · 총괄). 스레드는 span_reporter 뒤(주 루프 앞)에 만들어 먼저 파괴되고, shutdown 이 먼저 멈춘다.
+  std::jthread* span_ticker = nullptr;
+
   auto shutdown = [&] {
+    if (span_ticker && span_ticker->joinable()) {
+      span_ticker->request_stop();
+      span_ticker->join();
+    }
     // PullPoint 구독기가 이벤트 싱크로 잡은 객체보다 먼저 멈춘다 — 지역 변수는 거꾸로 파괴되므로 onvif(먼저 선언)가 가장
     // 나중에 파괴된다(리뷰2 88be M1).
     onvif.stopPullPoints();
@@ -1055,8 +1063,27 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   crypto_recovery.start();
   selftests.start(std::chrono::hours(24));
 
+  std::jthread span_thread([&](std::stop_token stop) {
+    std::mutex mu;
+    std::condition_variable_any cv;
+    std::unique_lock lk(mu);
+    while (!stop.stop_requested()) {
+      try {
+        span_reporter.tick(nvr::nowUs());
+        // 하트비트가 끊긴 노드(role unknown)의 열린 행은 마지막 알림 시각으로 닫는다 — 그 노드가 지금도 녹화한다고 보이지 않게
+        // (타임라인 elsewhere · 재생 endpoint 고르기, 리뷰 M1 ③). 돌아와 녹화 중이면 그 노드의 다시 알림이 연다.
+        if (cluster.isActive())
+          for (const auto& n : cluster.nodes())
+            if (n.id != node_id && n.role == "unknown") locations::closeOpenRows(*db, n.id);
+      } catch (const std::exception& e) {
+        nvr::log::json({{"level", "error"}, {"event", "locations.tick_failed"}, {"error", e.what()}});
+      }
+      cv.wait_for(lk, stop, std::chrono::seconds(1), [] { return false; });  // 멈춤 요청이면 곧바로 깬다
+    }
+  });
+  span_ticker = &span_thread;
+
   auto next_storage = std::chrono::steady_clock::now();
-  auto next_spans = std::chrono::steady_clock::now();
   while (!stop) {
     bool cameras = false, all_cameras = false, role = false;
     std::set<std::string> ids;
@@ -1096,19 +1123,6 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
         storage.enforce(nvr::nowUs());
       } catch (const std::exception& e) {
         nvr::log::json({{"level", "error"}, {"event", "storage.enforce_failed"}, {"error", e.what()}});
-      }
-    }
-    if (std::chrono::steady_clock::now() >= next_spans) {  // 녹화 위치 보고 — 1초마다(R7.5)
-      next_spans = std::chrono::steady_clock::now() + 1s;
-      try {
-        span_reporter.tick(nvr::nowUs());
-        // 하트비트가 끊긴 노드(role unknown)의 열린 행은 마지막 알림 시각으로 닫는다 — 그 노드가 지금도 녹화한다고 보이지 않게
-        // (타임라인 elsewhere · 재생 endpoint 고르기, 리뷰 M1 ③). 돌아와 녹화 중이면 그 노드의 다시 알림이 연다.
-        if (cluster.isActive())
-          for (const auto& n : cluster.nodes())
-            if (n.id != node_id && n.role == "unknown") locations::closeOpenRows(*db, n.id);
-      } catch (const std::exception& e) {
-        nvr::log::json({{"level", "error"}, {"event", "locations.tick_failed"}, {"error", e.what()}});
       }
     }
     serviceTick();
