@@ -25,6 +25,7 @@
 #include <QPixmap>
 #include <QPointer>
 #include <QRadioButton>
+#include <QRegularExpression>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTest>
@@ -34,6 +35,7 @@
 #include "gridview/grid_view.h"
 #include "gridview/tile_widget.h"
 #include "layout/mime.h"
+#include "screens/camera_tree/camera_tree.h"
 #include "screens/screen_host.h"
 
 namespace nvr::client::e2e {
@@ -70,6 +72,14 @@ QWidget* keyTarget(const QString& name) {
 // 원천이 만들 MIME 을 여기서 만들어 놓을 곳에 끌어 놓기 이벤트로 직접 보낸다.
 QMimeData* dragMime(QWidget* from) {
   for (QWidget* w = from; w; w = w->parentWidget()) {
+    // 카메라 트리(S1-08)는 항목 보기가 아니라 행 위젯(TreeRow "S1-08-row-N")이 QDrag 를 연다 — 그 행 번호의 MIME 을 트리에서 받는다
+    // (QDrag::exec 는 합성 입력으로 놓을 곳까지 가지 않는다 — 헤드리스 3 · 4차 s1-camera-tree-drag 에서 칸에 안 들어감)
+    if (auto* tree = qobject_cast<screens::camera_tree::CameraTree*>(w)) {
+      static const QRegularExpression row(QStringLiteral("^S1-08-row-(\\d+)$"));
+      for (QWidget* x = from; x && x != tree; x = x->parentWidget())
+        if (const auto m = row.match(x->objectName()); m.hasMatch()) return tree->dragMime(m.captured(1).toInt());
+      return nullptr;
+    }
     if (auto* t = qobject_cast<gridview::TileWidget*>(w)) {
       auto* grid = qobject_cast<gridview::GridView*>(t->parentWidget());
       if (!grid || !t->cell().camera) return nullptr;
