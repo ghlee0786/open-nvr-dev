@@ -21,6 +21,7 @@
 #include "nvrcore/log.h"
 #include "nvrcore/time.h"
 #include "nvrcore/uuid.h"
+#include "nvrtls/tls_provider.h"
 
 namespace nvr::server::cluster {
 
