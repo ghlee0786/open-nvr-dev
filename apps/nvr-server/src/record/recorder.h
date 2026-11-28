@@ -32,9 +32,9 @@ namespace nvr::server::record {
 
 struct RecorderOptions {
   std::vector<std::filesystem::path> volumes;
+  nvr::Uuid node;
   // role spare 볼륨 — 처음 카메라를 나눠 붙일 때는 쓰지 않고, record 볼륨이 장애일 때 받는다(PRD R2.6)
   std::vector<std::filesystem::path> spare_volumes;
-  nvr::Uuid node;
   nvr::store::FsyncPolicy fsync = nvr::store::FsyncPolicy::Segment;
   auth::AuditLog* audit = nullptr;  // 볼륨 offline · 받아들이기 감사(없으면 로그 · 이벤트만)
   // 녹화 상태 판정의 지금 시각(비면 nvr::nowUs — 시험이 바꾼다)
