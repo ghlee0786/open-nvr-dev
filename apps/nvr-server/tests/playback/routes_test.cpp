@@ -81,7 +81,7 @@ class PlaybackRoutesTest : public ::testing::Test {
     // H4-3: 노드를 넘는 타임라인 — 녹화 위치 표 · 피어 span 은 시험이 정한다(기본은 비어 자기 노드만)
     peer_.self = "node-a";
     peer_.locations = [this](const std::string& cam, int64_t, int64_t) {
-      return cam == kCamA ? locations_ : decltype(locations_){};
+      return cam == loc_cam_ ? locations_ : decltype(locations_){};
     };
     peer_.fetch = [this](const std::string& node, const std::string&, int64_t, int64_t) -> std::optional<json> {
       fetched_.push_back(node);
@@ -151,6 +151,7 @@ class PlaybackRoutesTest : public ::testing::Test {
   nvr::test::SynthRecording rec_a_, old_a_;
   playback::PeerTimeline peer_;
   std::vector<std::tuple<std::string, int64_t, int64_t>> locations_;  // (node, from, to — -1 녹화 중)
+  std::string loc_cam_ = kCamA;                                       // locations_ 를 내는 카메라
   json peer_spans_ = json::array();
   bool peer_up_ = true;
   std::vector<std::string> fetched_;
@@ -207,7 +208,7 @@ TEST_F(PlaybackRoutesTest, TimelineMergesSpansByResolution) {
 }
 
 // ui 시연 결함 3: 카메라마다 recording_since_us(가장 이른 녹화 구간 시작, μs) — 클라이언트는 그 앞을 장애 공백이 아니라
-// 「녹화 전」 으로 그린다. 물은 구간 밖이어도 낸다 · 재생 제한이 있으면 그 하한 뒤의 첫 녹화 · 녹화가 없으면 null.
+// 「녹화 전」 으로 그린다. 물은 구간 밖이어도 낸다 · 재생 제한이 있으면 max(가장 이른 녹화, 하한) · 녹화가 없으면 null.
 TEST_F(PlaybackRoutesTest, TimelineCarriesRecordingSince) {
   auto all = call("GET", timelinePath(kCamA, now_ - kHour, now_ + kHour), admin_);
   ASSERT_EQ(all.status, 200) << all.body.dump();
@@ -224,6 +225,44 @@ TEST_F(PlaybackRoutesTest, TimelineCarriesRecordingSince) {
   auto none = call("GET", timelinePath(cam, now_ - kHour, now_), admin_);
   ASSERT_EQ(none.status, 200);
   EXPECT_TRUE(none.body["cameras"][0]["recording_since_us"].is_null());
+}
+
+// t183 1b1a 리뷰 정정 MAJOR 1(results/U-046-review2-ea45.md M1): 하한 앞에서 녹화가 끊기고 하한 뒤에 다시 시작한 카메라 — 하한에
+// 걸친 세그먼트가 없어도 since 는 하한이다(하한 ~ 다시 시작 사이는 「녹화 전」 이 아니라 장애 공백). 하한 앞에서 끝난 다른
+// 노드 위치 행도 같다.
+TEST_F(PlaybackRoutesTest, RecordingSinceIsFloorWhenRecordingStoppedBeforeIt) {
+  const std::string cam = "aaaaaaaa-0000-4000-8000-00000000000b";
+  dto::Camera c;
+  c.id = cam;
+  c.name = "gap";
+  c.host = "h";
+  c.region_id = "B";  // watcher 의 재생 권한(지역 A 상속) · 제한 2시간
+  db::CameraRepo(*db_).put(c, std::nullopt);
+  synth_->write(cam, now_ - 5 * kHour, 60);                // 하한 앞에서 끊김
+  const auto again = synth_->write(cam, now_ - kHour, 60);  // 하한 뒤 다시 시작
+  auto w = call("GET", timelinePath(cam, now_ - 3 * kHour, now_), watcher_);
+  ASSERT_EQ(w.status, 200) << w.body.dump();
+  const json& since = w.body["cameras"][0]["recording_since_us"];
+  ASSERT_TRUE(since.is_number_integer()) << w.body.dump();
+  EXPECT_LT(since.get<int64_t>(), again.start_us);  // 다시 시작한 때가 아니다
+  EXPECT_GE(since.get<int64_t>(), now_ - 2 * kHour);  // 하한(부른 때 − 2시간) — 그 앞은 보이지 않는다
+  EXPECT_LE(since.get<int64_t>(), nvr::nowUs() - 2 * kHour);
+  auto a = call("GET", timelinePath(cam, now_ - 3 * kHour, now_), admin_);  // 제한 없으면 가장 이른 녹화
+  EXPECT_EQ(a.body["cameras"][0]["recording_since_us"], now_ - 5 * kHour);
+
+  // 하한 앞 녹화가 다른 노드(위치 행)에만 있는 카메라 — 자기 녹화는 하한 뒤에만
+  const std::string cam2 = "aaaaaaaa-0000-4000-8000-00000000000c";
+  c.id = cam2;
+  db::CameraRepo(*db_).put(c, std::nullopt);
+  const auto mine = synth_->write(cam2, now_ - kHour, 60);
+  loc_cam_ = cam2;
+  locations_ = {{"node-b", now_ - 5 * kHour, now_ - 4 * kHour}};
+  auto pw = call("GET", timelinePath(cam2, now_ - 3 * kHour, now_), watcher_);
+  ASSERT_EQ(pw.status, 200) << pw.body.dump();
+  const json& ps = pw.body["cameras"][0]["recording_since_us"];
+  ASSERT_TRUE(ps.is_number_integer()) << pw.body.dump();
+  EXPECT_LT(ps.get<int64_t>(), mine.start_us);
+  EXPECT_LE(ps.get<int64_t>(), nvr::nowUs() - 2 * kHour);
 }
 
 // H4-3(PRD R7.5): 녹화 위치 표에 다른 노드(node-b) 구간이 있으면 그 노드에서 span 을 받아 합친다 — 닿으면 spans 에, 닿지
