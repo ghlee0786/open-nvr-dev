@@ -2275,5 +2275,17 @@ TEST_F(ClusterTest, StateChangesAreRecordedLocallyForUpgradePrecheck) {
   for (Node* n : {&a_, &b_})
     for (const auto& e : n->db->oplogAfter(0, 100000)) EXPECT_NE(e.table, "cluster_state");
 }
+// SSE cluster 전환 이벤트(failover · switchover)는 max_gap_ms 를 싣는다 — 전환 순간에는 아직 못 쟀으므로 null(잰 뒤 서버가 같은
+// event · epoch 로 값을 실어 한 번 더 낸다). 그 밖의 이벤트(peer_down 등)에는 없다.
+TEST_F(ClusterTest, TransitionEventsCarryMaxGapMsNullUntilMeasured) {
+  ASSERT_NO_FATAL_FAILURE(makeNodes());
+  a_.down();
+  ASSERT_TRUE(waitFor([&] { return b_.active(); }));
+  ASSERT_TRUE(waitFor([&] { return b_.lastEvent("failover").has_value(); }));
+  const json ev = *b_.lastEvent("failover");
+  ASSERT_TRUE(ev.contains("max_gap_ms")) << ev.dump();
+  EXPECT_TRUE(ev["max_gap_ms"].is_null());
+  if (const auto pd = b_.lastEvent("peer_down")) EXPECT_FALSE(pd->contains("max_gap_ms")) << pd->dump();
+}
 
 }  // namespace

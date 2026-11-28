@@ -904,3 +904,17 @@ TEST(RecordingGapMeter, TimeoutReportsUnmeasuredAndEmptyIsImmediate) {
   EXPECT_EQ((*de)["gaps"], json::object());
   EXPECT_FALSE(g.active());
 }
+
+// SSE cluster 전환 이벤트의 max_gap_ms(ui 배너 「녹화 공백 최대 n초」): 잰 카메라가 있으면 그 최대(ms), 하나도 못 쟀으면 null.
+TEST(RecordingGapMeter, SseMaxGapIsNullWhenNothingMeasured) {
+  RecordingGapMeter g;
+  g.begin("failover", "node-a", 2, 100'000'000);
+  const auto d = g.tick({"c1"}, {{"c1", 92'000'000}, {"c2", 92'000'000}}, 160'000'000);  // c2 는 끝내 못 잼
+  ASSERT_TRUE(d.has_value());
+  EXPECT_EQ(nvr::server::ingest::sseMaxGapMs(*d), json(68000));
+  RecordingGapMeter n;
+  n.begin("failover", "node-a", 2, 100'000'000);
+  const auto dn = n.tick({}, {{"c1", 99'000'000}}, 160'000'000);
+  ASSERT_TRUE(dn.has_value());
+  EXPECT_TRUE(nvr::server::ingest::sseMaxGapMs(*dn).is_null());
+}
