@@ -1040,12 +1040,19 @@ VolumeDrainResult Recorder::drainVolume(int64_t volume_id) {
     return o != v && !o->failed && !o->draining && o->marker_ok;
   });
   if (!target) throw NoTargetVolume("이 볼륨의 카메라를 받을 다른 볼륨이 없다");
+  // draining 을 먼저 세우고 센다 — 세는 동안 닫힌 마지막 파일의 쓰기 스레드가 draining 을 보고 checkDrained 를 부르게
+  // (mu_ 를 기다렸다가 drained 로 바꾼다). 세운 뒤 새 파일은 열리지 않는다(리뷰 1160 MINOR 1).
+  v->draining = true;
   int open = 0;
   for (const auto& [id, c] : cams_)
     if (c->vol == v && c->file_open) ++open;
   if (opts_.after_drain_count) opts_.after_drain_count();
-  index_.setVolumeState(v->id, open ? "draining" : "drained", nvr::nowUs());
-  v->draining = true;
+  try {
+    index_.setVolumeState(v->id, open ? "draining" : "drained", nvr::nowUs());
+  } catch (...) {
+    v->draining = false;
+    throw;
+  }
   v->drained = open == 0;
   nvr::log::json({{"level", "info"}, {"event", "storage.volume_drain"}, {"volume", utf8Path(v->path)}, {"open_files", open}});
   return {open ? "draining" : "drained", open};
