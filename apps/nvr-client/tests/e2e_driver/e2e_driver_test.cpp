@@ -213,6 +213,13 @@ TEST(E2eProtocolTest, ReplyLinesAndValueMatching) {
   // 목록을 목록으로 기대하면 예전처럼 통째로 같아야 한다(s1-tile-maximize-main)
   EXPECT_TRUE(e2e::valueMatches(QJsonArray{QStringLiteral("T1"), QStringLiteral("T3")}, states));
   EXPECT_FALSE(e2e::valueMatches(QJsonArray{QStringLiteral("T1")}, states));
+  // 글 하나인 속성(대표 tileState)에 목록을 기대하면 「그 중 하나와 같음」
+  const QJsonArray live{QStringLiteral("T1"), QStringLiteral("T3"), QStringLiteral("T3s")};
+  EXPECT_TRUE(e2e::valueMatches(live, QVariant(QStringLiteral("T3"))));
+  EXPECT_TRUE(e2e::valueMatches(live, QVariant(QStringLiteral("T3s"))));
+  EXPECT_FALSE(e2e::valueMatches(live, QVariant(QStringLiteral("T4"))));
+  EXPECT_FALSE(e2e::valueMatches(live, QVariant(QStringLiteral("T12"))));
+  EXPECT_FALSE(e2e::valueMatches(QJsonArray{}, QVariant(QStringLiteral("T1"))));
 }
 
 TEST_F(DriverTest, FindPrefersVisibleAndCounts) {

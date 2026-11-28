@@ -42,6 +42,7 @@ QByteArray okLine(const QJsonValue& id, QJsonObject result = {});
 QByteArray errorLine(const QJsonValue& id, const QString& error);
 
 // wait 의 value 와 위젯 상태 값 비교 — 수는 수로, 그 밖은 글자로 비교한다(true 와 "true" 는 같다).
+// 받은 값이 목록이고 기대가 글 하나면 「들어 있음」, 기대가 목록이고 받은 값이 글 하나면 「그 중 하나」, 목록끼리는 통째.
 bool valueMatches(const QJsonValue& want, const QVariant& have);
 // 상태 응답에 싣는 값(QVariant → JSON, 모르는 형은 글자)
 QJsonValue toJson(const QVariant& v);
