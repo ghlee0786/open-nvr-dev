@@ -186,6 +186,10 @@ if (Test-Path "$Work\app-example\unins000.exe") {
 }
 Check "example install removed" (-not (Test-Path $key))
 
+# 설치 뒤 상태 확인은 로그인 없이 답하는 서버 경로를 불러야 한다(없는 /system/health 를 부르면 늘 실패 — U-046 O20).
+$serverIss = Get-Content (Join-Path $root "installer\server\open-nvr-server.iss") -Raw -Encoding UTF8
+Check "WaitHealthy calls the unauthenticated /api/v1/system/version" ($serverIss -match "/api/v1/system/version" -and $serverIss -notmatch "'/system/health'")
+
 Write-Host ""
 Write-Host "installer tests: passed=$($script:passed) failed=$($script:failed)"
 if ($script:failed -gt 0) { exit 1 }
