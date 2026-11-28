@@ -855,6 +855,29 @@ TEST_F(LiveTest, PtzHoldsDuringFailoverAndReprobesAfter) {
   EXPECT_EQ(controller->text(), QStringLiteral("제어 중: 없음"));
 }
 
+// U-046 ui(디자인 T3 「정보 이벤트는 확인하면 해제, 알람 연결 이벤트는 조치 메모」): 그 카메라의 미확인 이벤트를 다 확인했을 때만
+// cameraEventsAcked(카메라) — 정보 이벤트는 확인 기록(markAcked), 알람 연결 이벤트는 조치 메모를 기록한 뒤(markAcked)에만.
+TEST_F(LiveTest, CameraEventsAckedOnlyWhenAllOfThatCameraAreAcked) {
+  EventPanel panel(nullptr);
+  QSignalSpy cleared(&panel, &EventPanel::cameraEventsAcked);
+  panel.addEvent({QStringLiteral("a1"), QStringLiteral("cam1"), QStringLiteral("motion"), {}, 1, 10, false});
+  panel.addEvent({QStringLiteral("a2"), QStringLiteral("cam1"), QStringLiteral("motion"), {}, 1, 20, false});
+  panel.addEvent({QStringLiteral("al"), QStringLiteral("cam2"), QStringLiteral("intrusion"), QStringLiteral("al9"), 3, 30, true});
+  panel.markAcked(QStringLiteral("a1"));
+  EXPECT_EQ(cleared.size(), 0);  // cam1 에 미확인 a2 가 남았다
+  panel.markAcked(QStringLiteral("a2"));
+  ASSERT_EQ(cleared.size(), 1);
+  EXPECT_EQ(cleared[0][0].toString(), QStringLiteral("cam1"));
+  // 알람 연결 — [확인] 은 조치 메모로 넘길 뿐 해제하지 않는다. 메모를 기록하면(markAcked) 해제
+  QSignalSpy memo(&panel, &EventPanel::alarmResolveRequested);
+  panel.acknowledge(QStringLiteral("al"));
+  EXPECT_EQ(memo.size(), 1);
+  EXPECT_EQ(cleared.size(), 1);
+  panel.markAcked(QStringLiteral("al"));
+  ASSERT_EQ(cleared.size(), 2);
+  EXPECT_EQ(cleared[1][0].toString(), QStringLiteral("cam2"));
+}
+
 // ---------------------------------------------------------------- 아래 타임라인
 
 TEST_F(LiveTest, TimelineShowsActiveTabCamerasAndOpensPlaybackFromFlags) {
@@ -1167,6 +1190,21 @@ TEST_F(LiveScreenTest, FocusCameraSelectsItsTabOrPlacesIt) {
   screen->focusCamera(QStringLiteral("cam9"));
   EXPECT_EQ(cellCameras(model, a), (QStringList{QStringLiteral("cam1"), QStringLiteral("cam9"), QString(), QString()}));
   EXPECT_EQ(page->selectedCamera(), QStringLiteral("cam9"));
+}
+
+// U-046 ui(디자인 T3): 이벤트가 온 타일(T3)은 그 이벤트를 확인하면 이벤트 표시가 해제된다(앞에는 앱 어디서도 clearEvent 를
+// 부르지 않아 T3 이 남았다 — C7 sb5 헤드리스에서 찾음).
+TEST_F(LiveScreenTest, AckClearsTileEventMark) {
+  gridview::GridView* grid = page->activeGrid();
+  ASSERT_NE(grid, nullptr);
+  QWidget* tile = grid->findChild<QWidget*>(QStringLiteral("S1-10-0-0"));
+  ASSERT_NE(tile, nullptr);
+  grid->flashEvent(QStringLiteral("cam1"), QStringLiteral("motion"), 777);
+  ASSERT_TRUE(test::waitFor([&] { return tile->property("tileStates").toStringList().contains(QStringLiteral("T3")); }));
+  screen->events()->addEvent({QStringLiteral("e1"), QStringLiteral("cam1"), QStringLiteral("motion"), {}, 1, 777, false});
+  screen->events()->markAcked(QStringLiteral("e1"));  // 확인 기록(POST ack 성공 뒤와 같다)
+  ASSERT_TRUE(test::waitFor([&] { return !tile->property("tileStates").toStringList().contains(QStringLiteral("T3")); }))
+      << tile->property("tileStates").toStringList().join(QLatin1Char(',')).toStdString();
 }
 
 TEST_F(LiveScreenTest, EventRowsAndTimelineOpenPlayback) {
