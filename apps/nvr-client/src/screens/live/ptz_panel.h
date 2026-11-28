@@ -63,6 +63,7 @@ class PtzPanel : public QWidget {
   QComboBox* presets_;
   QTimer* repeat_;  // 누르고 있는 동안 다시 보내기
   bool switching_ = false;
+  bool unsupported_ = false;  // 서버가 supported:false(PTZ 없는 카메라) — 보내지 않는다
 };
 
 }  // namespace nvr::client::screens::live

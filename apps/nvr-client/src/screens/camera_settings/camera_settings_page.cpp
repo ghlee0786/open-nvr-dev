@@ -992,7 +992,9 @@ void CameraSettingsPage::loadTargets() {
     if (!self) return;
     switch (ui::kit::classifyProbe(r)) {
       case Probe::Available:
-        self->targets_ = r.body.is_array() ? r.body : json::array();
+        // 서버 꼴 {items:[{id, kind, config}]}(routes_storage.cpp eventTargets)
+        self->targets_ = r.body.is_object() && r.body.contains("items") && r.body["items"].is_array() ? r.body["items"]
+                                                                                                    : json::array();
         self->targets_note_.clear();
         break;
       case Probe::ServerPending:
@@ -1015,10 +1017,12 @@ void CameraSettingsPage::loadTargets() {
 
 namespace {
 QString targetLabel(const json& t) {
-  const QString kind = jstr(t, "kind"), name = jstr(t, "name").isEmpty() ? jstr(t, "id") : jstr(t, "name");
+  // 이름 · 주소는 서버가 config 안에 둔다(없으면 대상 자체의 같은 키 — 저장소 화면 storage_page 와 같게)
+  const auto conf = [&](const char* key) { return jstr(t, key).isEmpty() ? jstr(field(t, "config"), key) : jstr(t, key); };
+  const QString kind = jstr(t, "kind"), name = conf("name").isEmpty() ? jstr(t, "id") : conf("name");
   if (kind == QLatin1String("none")) return QStringLiteral("녹화본에 표시만");
   if (kind == QLatin1String("local")) return QStringLiteral("로컬 · %1").arg(name);
-  const QString addr = jstr(t, "address");
+  const QString addr = jstr(t, "address").isEmpty() ? conf("url") : jstr(t, "address");
   return QStringLiteral("원격 · %1%2").arg(name, addr.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(addr));
 }
 }  // namespace
