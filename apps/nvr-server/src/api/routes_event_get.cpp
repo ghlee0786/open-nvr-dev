@@ -1,3 +1,4 @@
+#include "api/alarms.h"
 #include "api/core_routes.h"
 #include "nvrcore/time.h"
 #include "nvrcore/uuid.h"
@@ -22,7 +23,9 @@ void registerEventGetRoutes(ApiServer& api, RouteContext& d) {
                      : !(d.perms->cameraPerms(p, ev->camera_id) & nvr::perm::EVENT))
       return sendError(res, 403, "forbidden", "이 이벤트를 볼 권한이 없다",
                        {{"need", system_event ? "system.config" : "EVENT"}});
-    sendJson(res, 200, json(*ev));
+    json out = *ev;
+    if (d.alarms) d.alarms->annotate(out);  // data.alarm_id · alarm_state · alarm_owner(U-054 K4 ⑩)
+    sendJson(res, 200, out);
   });
 
   // GET /events/{id}/snapshot(PRD R12.2 · R8.9) — 복호화한 스냅샷. 카메라의 EVENT 권한, 이벤트 시각이 PLAYBACK 이 있으면

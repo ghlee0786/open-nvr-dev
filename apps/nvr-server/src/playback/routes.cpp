@@ -149,8 +149,8 @@ void calendar(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, con
   api::sendJson(res, 200, {{"days", days}});
 }
 
-void events(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, const Request& req, Response& res,
-            const auth::Principal& p) {
+void events(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, const api::AlarmStore* alarms,
+            const Request& req, Response& res, const auth::Principal& p) {
   auto& store = index.events();
   nvr::store::EventIndex::Query q;
   const auto from = param<int64_t>(req, "from", int64_t{0});
@@ -193,7 +193,13 @@ void events(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, const
   }
   try {
     auto [list, next] = store.search(q);
-    api::sendJson(res, 200, {{"events", list}, {"next_cursor", next}});
+    json out = json::array();
+    for (const auto& ev : list) {
+      json e = ev;
+      if (alarms) alarms->annotate(e);
+      out.push_back(std::move(e));
+    }
+    api::sendJson(res, 200, {{"events", std::move(out)}, {"next_cursor", next}});
   } catch (const std::invalid_argument&) {
     api::sendError(res, 400, "bad_request", "cursor 가 틀렸다");
   }
@@ -204,10 +210,17 @@ void ack(nvr::store::RecIndex& index, auth::PermissionEvaluator& perms, const Re
   const std::string id = req.path_params.at("id");
   auto& store = index.events();
   const auto ev = store.byId(id);
-  if (!ev) return api::sendError(res, 404, "not_found", "이벤트가 없다");
+  // 지워진 이벤트 — 라우트 없음(서버 준비 중) 404 와 가르게 reason(U-054 K4)
+  if (!ev) return api::sendError(res, 404, "not_found", "이벤트가 없다", {{"reason", "no_event"}});
   if (!(perms.cameraPerms(p, ev->camera_id) & perm::EVENT))
     return api::sendError(res, 403, "forbidden", "이 카메라의 이벤트 권한이 없다");
-  store.ack(id, p.username, nvr::nowUs());
+  // 확인은 메모 필수(PRD 1659) — 본문 없음 · 빈 값 · 공백만 · 문자열 아님은 400, 확인하지 않는다
+  const json body = json::parse(req.body, nullptr, false);
+  const json* m = body.is_object() && body.contains("memo") ? &body["memo"] : nullptr;
+  const std::string memo = m && m->is_string() ? m->get<std::string>() : "";
+  if (memo.find_first_not_of(" \t\r\n") == std::string::npos)
+    return api::sendError(res, 400, "bad_request", "확인 메모가 필요하다", {{"field", "memo"}});
+  store.ack(id, p.username, nvr::nowUs(), memo);
   api::sendJson(res, 200, {{"ok", true}});
 }
 
@@ -220,13 +233,13 @@ json localSpans(nvr::store::RecIndex& index, const std::string& camera, int64_t 
 }
 
 void registerRoutes(api::ApiServer& api, nvr::store::RecIndex& index, auth::PermissionEvaluator& perms,
-                    const PeerTimeline* peers) {
+                    const PeerTimeline* peers, const api::AlarmStore* alarms) {
   using namespace std::placeholders;
   // 권한은 카메라마다 안에서 본다(전역 권한은 로그인만).
   api.route("GET", "/api/v1/recordings/timeline", "",
             std::bind(timeline, std::ref(index), std::ref(perms), peers, _1, _2, _3));
   api.route("GET", "/api/v1/recordings/calendar", "", std::bind(calendar, std::ref(index), std::ref(perms), _1, _2, _3));
-  api.route("GET", "/api/v1/events", "", std::bind(events, std::ref(index), std::ref(perms), _1, _2, _3));
+  api.route("GET", "/api/v1/events", "", std::bind(events, std::ref(index), std::ref(perms), alarms, _1, _2, _3));
   api.route("POST", "/api/v1/events/:id/ack", "", std::bind(ack, std::ref(index), std::ref(perms), _1, _2, _3));
 }
 

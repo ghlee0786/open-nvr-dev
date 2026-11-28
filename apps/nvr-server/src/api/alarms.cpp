@@ -50,6 +50,22 @@ std::optional<json> AlarmStore::get(const std::string& id) {
   return rowOut(rows[0]);
 }
 
+void AlarmStore::annotate(json& event) const {
+  const std::string id = event.value("id", ""), cam = event.value("camera_id", ""), type = event.value("type", "");
+  const int64_t at = event.value("start_us", int64_t{0});
+  const bool can_group = event.value("severity", 0) >= kMinSeverity && !cam.empty();
+  const auto rows = db_.query(
+      "SELECT id, state, owner FROM alarms WHERE event_id=? OR (? AND camera_id=? AND type=? AND opened_us<=? AND last_us>=?) "
+      "ORDER BY (event_id=?) DESC, opened_us DESC LIMIT 1",
+      {id, can_group ? 1 : 0, cam, type, at, at, id});
+  if (rows.empty()) return;
+  json& data = event["data"];
+  if (!data.is_object()) data = json::object();
+  data["alarm_id"] = rows[0]["id"];
+  data["alarm_state"] = rows[0]["state"];
+  data["alarm_owner"] = rows[0].contains("owner") && rows[0]["owner"].is_string() ? rows[0]["owner"] : json("");
+}
+
 std::vector<json> AlarmStore::list(const std::vector<std::string>& states, int64_t from_us, int64_t to_us,
                                    int64_t closed_from_us, int64_t closed_to_us, int limit) {
   std::string sql = "SELECT * FROM alarms WHERE 1=1";
