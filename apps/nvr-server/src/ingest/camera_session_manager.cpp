@@ -186,6 +186,15 @@ std::set<std::string> CameraSessionManager::recordingDigest() const {
   return out;
 }
 
+std::set<std::string> CameraSessionManager::recordBlocked() const {
+  std::set<std::string> out;
+  std::lock_guard lk(mu_);
+  for (const auto& [key, ch] : channels_)
+    if (key.second == 0 && ch->record_wanted && ch->limit_since_mono != 0 && ch->state != State::Streaming)
+      out.insert(key.first);
+  return out;
+}
+
 std::vector<std::pair<std::string, CameraSessionManager::Target>> CameraSessionManager::loadTargets(
     const std::string* only_id) {
   db::CameraRepo repo(db_);

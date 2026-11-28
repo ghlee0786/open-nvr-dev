@@ -40,6 +40,8 @@ class PtzPanel : public QWidget {
   ui::kit::ScreenState* state() const { return state_; }
   // 제어자 표시(비면 "없음") · locked 면 조작을 막는다
   void setController(const QString& user, bool locked);
+  // 서버 전환 중(디자인 S1-17 「조작 보류」) — 누르는 동안 다시 보내기를 멈추고 조작을 끈다. 끝나면 새 노드에 PTZ 상태를 다시 묻는다
+  void setSwitching(bool on);
 
  signals:
   void notice(const QString& text);
@@ -60,6 +62,7 @@ class PtzPanel : public QWidget {
   ui::kit::ScreenState* state_;
   QComboBox* presets_;
   QTimer* repeat_;  // 누르고 있는 동안 다시 보내기
+  bool switching_ = false;
 };
 
 }  // namespace nvr::client::screens::live

@@ -132,6 +132,9 @@ class GridView : public QWidget {
   QTimer restep_timer_;
   QPoint press_pos_;
   QPointer<TileWidget> pressed_;
+  // 고해상도 휠은 120 보다 작은 angleDelta 로 여러 번 온다 — 같은 타일 · 같은 방향으로 모아 120 마다 줌 한 단계
+  QPointer<TileWidget> wheel_tile_;
+  int wheel_acc_ = 0;
   bool failover_ = false, locked_ = false;
   TileClock clock_;
   QWidget* empty_tab_;

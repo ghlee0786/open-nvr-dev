@@ -118,6 +118,8 @@ class LiveScreen : public QObject {
   void trigger(const char* action_id);
   // 라이브 단축키(C4 L2): I 인스턴트 리플레이 · S 스냅샷 · A 오디오 · Z 디지털 줌 — 고른 타일의 카메라로
   void instantReplay();
+  // S1-10: 고른 카메라에 PLAYBACK 이 없으면 I(live.replay) 를 끄고 「재생 권한 필요」
+  void updateReplayAction();
   void takeSnapshot();
   void zoomSelected();
   bool allows(const QString& camera, uint32_t bit) const;

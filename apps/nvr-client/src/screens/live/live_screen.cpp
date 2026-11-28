@@ -164,6 +164,7 @@ LiveScreen::LiveScreen(const ScreenContext& ctx, LivePage* page, QObject* parent
     status_->setFailover(s, banner_->target());  // S1-16 노드 표기도 함께(캔버스 nodeTx)
     setGridFailover(page_->activeGrid(), s == QLatin1String("switching"));  // T12 — 정지 화면 · REC 자리 "확인 중"
     if (memo_) memo_->setSwitching(s == QLatin1String("switching"));
+    ptz_->setSwitching(s == QLatin1String("switching"));  // PTZ 조작 보류(S1-17)
     // 전환이 끝나면 새 노드의 녹화 상태로 타일을 다시 채운다(T12 "확인 중" 에서 ● REC 로 — 캔버스 isRec)
     if (s == QLatin1String("done")) fetchCameras();
     refreshTabStatus();
@@ -212,8 +213,10 @@ LiveScreen::LiveScreen(const ScreenContext& ctx, LivePage* page, QObject* parent
   page_->installEventFilter(this);  // 되돌리기 토스트를 그리드 아래 가운데로
   connect(&ui::ThemeManager::instance(), &ui::ThemeManager::themeChanged, this,
           [this] { decorateEmptyTab(page_->activeGrid()); });
-  connect(page_, &LivePage::selectedCameraChanged, this,
-          [this](const QString& camera) { ptz_->setCamera(camera, cameraName(camera)); });
+  connect(page_, &LivePage::selectedCameraChanged, this, [this](const QString& camera) {
+    ptz_->setCamera(camera, cameraName(camera));
+    updateReplayAction();
+  });
 
   // 오른쪽 도크 = 실시간 이벤트 + PTZ(캔버스의 오른쪽 열)
   auto* right = new QWidget;
@@ -370,6 +373,15 @@ void LiveScreen::instantReplay() {
   if (!allows(camera, nvr::perm::PLAYBACK)) return ctx_.window->showNotice(QStringLiteral("재생 권한 필요"));
   const qint64 at = QDateTime::currentMSecsSinceEpoch() * 1000 - 30'000'000;
   ctx_.host->invoke(QStringLiteral("playback.open"), {{QStringLiteral("cameras"), QStringList{camera}}, {QStringLiteral("at_us"), at}});
+}
+
+void LiveScreen::updateReplayAction() {
+  QAction* a = ctx_.actions ? ctx_.actions->action(QStringLiteral("live.replay")) : nullptr;
+  if (!a) return;
+  const QString camera = page_->selectedCamera();
+  const bool denied = !camera.isEmpty() && !allows(camera, nvr::perm::PLAYBACK);  // 빈 칸은 권한 문제가 아니다(누르면 안내)
+  ctx_.actions->setBlocked(QStringLiteral("live.replay"), denied);
+  a->setToolTip(denied ? QStringLiteral("재생 권한 필요") : a->text());
 }
 
 // Z — 고른 타일의 디지털 줌(1 → 2 → 4 → 1)
@@ -683,6 +695,7 @@ void LiveScreen::fetchCameras() {
     }
     // 전환 중에는 새 노드가 확인하기 전이라 타일을 "확인 중" 에 둔다(GridView::setFailover)
     if (!self->banner_->switching()) self->applyRecording(self->page_->activeGrid());
+    self->updateReplayAction();
     const auto name = [s = self.data()](const QString& c) { return s->cameraName(c); };
     self->events_->setCameraNames(name);
     self->timeline_->setCameraNames(name);

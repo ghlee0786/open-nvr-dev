@@ -178,6 +178,15 @@ std::optional<std::set<std::string>> ClusterService::activeRecordingDigest(int64
   return std::nullopt;
 }
 
+std::optional<ClusterService::ActiveBlocked> ClusterService::activeRecordBlocked(int64_t max_age_us) const {
+  const int64_t now = nvr::nowUs();
+  std::lock_guard lk(mu_);
+  for (const auto& p : peers_)
+    if (p.state == "active" && p.last_ok_us > 0 && now - p.last_ok_us <= max_age_us)
+      return ActiveBlocked{p.record_blocked, p.last_ok_us};
+  return std::nullopt;
+}
+
 std::map<std::string, int64_t> ClusterService::peerRecordingSeen(const std::string& node) const {
   std::lock_guard lk(mu_);
   for (const auto& p : peers_)
@@ -255,6 +264,7 @@ json ClusterService::heartbeatJson() {
   // recording_digest 는 녹화 중인 카메라(R7.3), camera_sessions 는 카메라별 세션 수(R20.2) — 수집이 알린다.
   json sessions = camera_sessions ? camera_sessions() : json::object();
   json digest = recording_digest ? recording_digest() : json::array();
+  json blocked = record_blocked ? record_blocked() : json::array();
   json hb = {{"node", cfg_.node_id},
           {"state", stateName(s)},
           {"epoch", epoch_.load()},
@@ -264,6 +274,7 @@ json ClusterService::heartbeatJson() {
           {"split_brain_epoch", split_epoch_.load()},
           {"versions", versions(db_)},
           {"recording_digest", digest.is_array() ? digest : json::array()},
+          {"record_blocked", blocked.is_array() ? blocked : json::array()},
           {"camera_sessions", sessions.is_object() ? sessions : json::object()},
           {"priority", cfg_.priority},
           {"url", cfg_.self_url},
@@ -1227,6 +1238,10 @@ std::vector<ClusterService::Seen> ClusterService::pollPeers() {
       for (const auto& c : *rd)
         if (c.is_string()) p.recording_digest.insert(c.get<std::string>());
     for (const auto& c : p.recording_digest) p.recording_seen_us[c] = nvr::nowUs();
+    p.record_blocked.clear();
+    if (const auto rb = hb->find("record_blocked"); rb != hb->end() && rb->is_array())
+      for (const auto& c : *rb)
+        if (c.is_string()) p.record_blocked.insert(c.get<std::string>());
     p.last_ok_us = nvr::nowUs();
     peer_seen_ = true;
     seen.push_back({i, std::move(*hb)});
