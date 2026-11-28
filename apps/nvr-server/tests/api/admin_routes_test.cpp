@@ -519,6 +519,8 @@ TEST_F(AdminRoutesTest, StorageVolumesAndEventTargets) {
   std::tie(st, t) = call("GET", "/api/v1/storage/event-targets", admin_);
   ASSERT_EQ(t["items"].size(), 2u);
   EXPECT_EQ(t["items"][0]["id"], "evt-local-1");
+  // U-054 K3 ⑫ — 이 판은 이벤트 저장 대상으로 보내지 않는다(전송기 없음). 「정상」 으로 보이지 않게 state 는 inactive.
+  for (const auto& item : t["items"]) EXPECT_EQ(item["state"], "inactive") << item.dump();
   EXPECT_EQ(t["items"][0]["config"]["volume"], vol_id_);
   // 목록 전체를 바꾼다 — 빠진 것은 지운다
   std::tie(st, t) = call("PUT", "/api/v1/storage/event-targets", admin_,
