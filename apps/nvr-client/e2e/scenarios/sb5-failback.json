@@ -8,12 +8,12 @@
     { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
     { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
     { "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
-    { "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileState", "value": "T1", "timeout_ms": 30000 },
+    { "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileStates", "value": "T1", "timeout_ms": 30000 },
 
     { "note": "장애 조치 — 노드 B 로", "cluster": "kill-active" },
     { "cmd": "wait", "objectName": "S1-17", "property": "bannerState", "value": "done", "timeout_ms": 40000 },
     { "cmd": "wait", "objectName": "statusNode", "property": "text", "value": "노드 B", "timeout_ms": 10000 },
-    { "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileState", "value": "T1", "timeout_ms": 15000 },
+    { "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileStates", "value": "T1", "timeout_ms": 15000 },
 
     { "note": "노드 A 되살림 — Standby 로 붙는다", "cluster": "start", "node": "a" },
     { "cluster": "wait-active", "node": "b", "timeout_ms": 30000 },
@@ -25,7 +25,7 @@
     { "note": "클라이언트가 노드 A 로 옮겨 붙는다(로그인 화면 없음)", "cmd": "wait", "objectName": "statusNode", "property": "text", "value": "노드 A", "timeout_ms": 30000 },
     { "cmd": "wait", "objectName": "loginUser", "property": "visible", "value": false, "timeout_ms": 1000 },
     { "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 10000 },
-    { "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileState", "value": "T1", "timeout_ms": 15000 },
+    { "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileStates", "value": "T1", "timeout_ms": 15000 },
     { "cmd": "grab", "window": true, "path": "02-back-on-a.png" }
   ]
 }

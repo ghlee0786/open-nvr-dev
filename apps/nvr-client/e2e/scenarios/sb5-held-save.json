@@ -8,7 +8,7 @@
     { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
     { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
     { "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
-    { "note": "첫 화면 2×2", "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileState", "value": "T1", "timeout_ms": 30000 },
+    { "note": "첫 화면 2×2", "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileStates", "value": "T1", "timeout_ms": 30000 },
 
     { "cluster": "kill-active" },
     { "cmd": "wait", "objectName": "S1-17", "property": "bannerState", "value": "switching", "timeout_ms": 10000 },

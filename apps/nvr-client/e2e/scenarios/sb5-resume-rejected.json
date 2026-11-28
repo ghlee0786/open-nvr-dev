@@ -9,7 +9,7 @@
     { "cmd": "type", "objectName": "loginPassword", "text": "${password}" },
     { "cmd": "key", "objectName": "loginPassword", "seq": "Return" },
     { "note": "로그인 끝 — NODE-A(Active)", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
-    { "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileState", "value": "T1", "timeout_ms": 30000 },
+    { "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileStates", "value": "T1", "timeout_ms": 30000 },
     { "cmd": "grab", "window": true, "path": "01-before.png" },
 
     { "note": "A 를 죽이고 B 를 띄운다 — B 는 이 세션을 모른다", "cluster": "kill-active" },
@@ -24,7 +24,7 @@
     { "cmd": "click", "objectName": "S0-06-unlock" },
     { "cmd": "wait", "objectName": "S0-lock", "property": "visible", "value": false, "timeout_ms": 30000 },
     { "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
-    { "note": "B 에서 영상이 다시 나온다", "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileState", "value": "T1", "timeout_ms": 30000 },
+    { "note": "B 에서 영상이 다시 나온다", "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileStates", "value": "T1", "timeout_ms": 30000 },
     { "cmd": "state", "objectName": "statusNode", "expect": { "text": "노드 B" } },
     { "cmd": "grab", "window": true, "path": "03-after.png" }
   ]
