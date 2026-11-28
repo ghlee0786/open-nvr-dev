@@ -303,11 +303,11 @@ TEST_F(AppTest, EndToEndLiveLayoutAndFailover) {
     auto* banner_text = app.window()->findChild<QLabel*>(QStringLiteral("S1-17-text"));
     ASSERT_NE(banner_text, nullptr);
     ASSERT_TRUE(waitFor([&] { return http_b.sseClientCount() >= 1; }, kWaitMs));
-    http_b.pushSse(QStringLiteral("cluster"), {{"event", "failover"}, {"epoch", 8}, {"max_gap_ms", nullptr}});
-    http_b.pushSse(QStringLiteral("cluster"), {{"event", "peer_down"}, {"epoch", 8}, {"max_gap_ms", 99000}});  // 전환 이벤트만
+    http_b.pushSse(QStringLiteral("cluster"), {{"state", "active"}, {"active_node", "B"}, {"event", "failover"}, {"epoch", 8}, {"max_gap_ms", nullptr}});
+    http_b.pushSse(QStringLiteral("cluster"), {{"state", "active"}, {"active_node", "B"}, {"event", "peer_down"}, {"epoch", 8}, {"max_gap_ms", 99000}});  // 전환 이벤트만
     QTest::qWait(300);
     EXPECT_FALSE(banner_text->text().contains(QStringLiteral("녹화 공백"))) << banner_text->text().toStdString();
-    http_b.pushSse(QStringLiteral("cluster"), {{"event", "failover"}, {"epoch", 8}, {"max_gap_ms", 8200}});
+    http_b.pushSse(QStringLiteral("cluster"), {{"state", "active"}, {"active_node", "B"}, {"event", "failover"}, {"epoch", 8}, {"max_gap_ms", 8200}});
     EXPECT_TRUE(waitFor([&] { return banner_text->text().endsWith(QStringLiteral(" · 녹화 공백 최대 9초")); }, kWaitMs))
         << banner_text->text().toStdString();
   }
