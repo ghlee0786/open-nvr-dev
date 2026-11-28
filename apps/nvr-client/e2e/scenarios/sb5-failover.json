@@ -20,7 +20,7 @@
     { "note": "새 Active(NODE-B) 로 재개 — 배너 「전환됨」", "cmd": "wait", "objectName": "S1-17", "property": "bannerState", "value": "done", "timeout_ms": 30000 },
     { "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 10000 },
     { "note": "첫 프레임 — 러너: kill-active 부터 여기까지 ≤ 10.5초(마지막 프레임 → 첫 프레임, R7.6 계산 상한)", "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileStates", "value": "T1", "timeout_ms": 15000, "budget_from": "kill-active", "budget_ms": 10500 },
-    { "cmd": "state", "objectName": "statusNode", "expect": { "text": "노드 B" } },
+    { "cmd": "state", "objectName": "statusNode", "expect": { "text": "노드 node-b" } },
     { "cmd": "grab", "window": true, "path": "03-switched.png" },
 
     { "note": "녹화 공백 값(새 Active 가 다 재면 늦어도 60초 안에 SSE cluster max_gap_ms) — 배너 ⑤ 「 · 녹화 공백 최대 n초」", "pause": 60000 },
@@ -28,7 +28,7 @@
 
     { "note": "NODE-A 되살림 — Standby 로 돌아옴(자동 되돌림 없음), 클라이언트는 NODE-B 에 그대로", "cluster": "start", "node": "a" },
     { "note": "A 가 Standby 로 붙을 때까지", "cluster": "wait-active", "node": "b", "timeout_ms": 30000 },
-    { "cmd": "state", "objectName": "statusNode", "expect": { "text": "노드 B" } },
+    { "cmd": "state", "objectName": "statusNode", "expect": { "text": "노드 node-b" } },
     { "cmd": "state", "objectName": "statusConnection", "expect": { "text": "연결됨" } },
     { "cmd": "grab", "window": true, "path": "05-a-back.png" }
   ]

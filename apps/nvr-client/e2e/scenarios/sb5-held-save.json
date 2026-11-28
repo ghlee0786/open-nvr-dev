@@ -22,7 +22,7 @@
     { "pause": 5000 },
     { "note": "손실 0 — 3×3 그대로 · B 에 저장됨", "cmd": "state", "objectName": "S1-09-status", "expect_prefix": { "text": "자동 저장됨" } },
     { "cmd": "state", "objectName": "S1-10-2-2", "expect": { "visible": true } },
-    { "cmd": "state", "objectName": "statusNode", "expect": { "text": "노드 B" } },
+    { "cmd": "state", "objectName": "statusNode", "expect": { "text": "노드 node-b" } },
     { "cmd": "grab", "window": true, "path": "02-sent.png" }
   ]
 }

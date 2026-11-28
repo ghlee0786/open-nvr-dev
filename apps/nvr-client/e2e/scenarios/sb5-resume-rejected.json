@@ -25,7 +25,7 @@
     { "cmd": "wait", "objectName": "S0-lock", "property": "visible", "value": false, "timeout_ms": 30000 },
     { "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
     { "note": "B 에서 영상이 다시 나온다", "cmd": "wait", "objectName": "S1-10-0-0", "property": "tileStates", "value": "T1", "timeout_ms": 30000 },
-    { "cmd": "state", "objectName": "statusNode", "expect": { "text": "노드 B" } },
+    { "cmd": "state", "objectName": "statusNode", "expect": { "text": "노드 node-b" } },
     { "cmd": "grab", "window": true, "path": "03-after.png" }
   ]
 }
