@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include <QApplication>
 #include <QAction>
 #include <QDateTime>
 #include <QDir>
@@ -235,6 +236,11 @@ LiveScreen::LiveScreen(const ScreenContext& ctx, LivePage* page, QObject* parent
                       {{QStringLiteral("cameras"), QStringList{camera}}, {QStringLiteral("at_us"), at}});
   });
   connect(events_, &EventPanel::alarmResolveRequested, this, &LiveScreen::openMemo);
+  // 디자인 T3 — 확인하면 그 카메라 타일의 이벤트 표시를 해제(주 창 · 분리 창의 모든 격자)
+  connect(events_, &EventPanel::cameraEventsAcked, this, [](const QString& camera) {
+    for (QWidget* top : QApplication::topLevelWidgets())
+      for (gridview::GridView* g : top->findChildren<gridview::GridView*>()) g->clearEvent(camera);
+  });
   connect(events_, &EventPanel::criticalPendingChanged, rotation_, &TabRotation::setAlarmPending);
   connect(events_, &EventPanel::notice, ctx_.window, [this](const QString& t) { ctx_.window->showNotice(t); });
   connect(ptz_, &PtzPanel::notice, ctx_.window, [this](const QString& t) { ctx_.window->showNotice(t); });
