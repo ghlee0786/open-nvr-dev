@@ -103,6 +103,11 @@ class TileWidget : public QWidget {
   const TileClock& clock() const { return clock_; }
 
   video::VideoWidget* video() const { return video_; }
+  // 디지털 줌(S15-04 휠 · 라이브 Z) — 1 · 2 · 4배. property("zoom") 으로도 보인다(E2E).
+  int zoom() const;
+  void setZoom(int factor);
+  void cycleZoom();          // Z: 1 → 2 → 4 → 1
+  void stepZoom(int dir);    // 휠: 위(+1)는 키우고 아래(−1)는 줄인다(1 · 4 에서 멈춤)
   std::set<TileState> states() const;
   // 덧그리는 글(시험에서도 본다)
   QString titleText() const;    // 이름 · 지역 경로

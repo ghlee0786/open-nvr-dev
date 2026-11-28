@@ -288,6 +288,7 @@ class TileOverlay : public QWidget {
 
 TileWidget::TileWidget(QWidget* parent)
     : QWidget(parent), video_(new video::VideoWidget(this)), overlay_(new TileOverlay(this)) {
+  setProperty("zoom", 1);
   // 클릭 · 끌기 · 드롭은 GridView 가 위치로 판단한다(자식까지 통째로 건너뛴다).
   setAttribute(Qt::WA_TransparentForMouseEvents);
   video_->hide();
@@ -642,6 +643,20 @@ void TileWidget::resizeEvent(QResizeEvent* event) {
   video_->setGeometry(rect());
   video_->setOverlayTopInset(barHeight());
   overlay_->setGeometry(rect());
+}
+
+int TileWidget::zoom() const { return video_->zoom(); }
+
+void TileWidget::setZoom(int factor) {
+  video_->setZoom(factor);
+  setProperty("zoom", video_->zoom());
+}
+
+void TileWidget::cycleZoom() { setZoom(zoom() == 1 ? 2 : zoom() == 2 ? 4 : 1); }
+
+void TileWidget::stepZoom(int dir) {
+  if (dir > 0) setZoom(zoom() == 1 ? 2 : 4);
+  else if (dir < 0) setZoom(zoom() == 4 ? 2 : 1);
 }
 
 }  // namespace nvr::client::gridview

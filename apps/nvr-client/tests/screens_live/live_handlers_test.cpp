@@ -5,6 +5,9 @@
 #include <memory>
 
 #include <QAction>
+#include <QStandardPaths>
+#include <QFileInfo>
+#include <QDateTime>
 #include <QDockWidget>
 #include <QGraphicsOpacityEffect>
 #include <QLabel>
@@ -22,10 +25,12 @@
 #include "actions/action_registry.h"
 #include "common/json_util.h"
 #include "gridview/grid_view.h"
+#include "gridview/tile_widget.h"
 #include "layout/layout_model.h"
 #include "layout/layout_sync.h"
 #include "memory_layout_remote.h"
 #include "net/rest_client.h"
+#include "nvrcore/dto.h"
 #include "net/session_manager.h"
 #include "screens/installers.h"
 #include "screens/live/alarm_memo.h"
@@ -64,8 +69,8 @@ class LiveHandlers : public ::testing::Test {
     ui::ThemeManager::instance().setTheme(ui::Theme::Dark);
     ASSERT_TRUE(server.listen());
     server.route("GET", "/api/v1/cameras", [this](const auto&) {
-      return Response::json(200, {{{"id", "cam1"}, {"name", "정문 PTZ-01"}, {"recording_state", cam1_rec}},
-                                  {{"id", "cam9"}, {"name", "후문 BulletCam9"}}});
+      return Response::json(200, {{{"id", "cam1"}, {"name", "정문 PTZ-01"}, {"recording_state", cam1_rec}, {"effective_perms", cam1_perms}},
+                                  {{"id", "cam9"}, {"name", "후문 BulletCam9"}, {"effective_perms", nvr::perm::LIVE}}});
     });
     rest.setBaseUrl(server.url());
     actions::registerDefaults(registry);
@@ -141,6 +146,7 @@ class LiveHandlers : public ::testing::Test {
 
   bool with_login = false, with_sync = false;
   json cam1_rec = "recording";
+  uint32_t cam1_perms = nvr::perm::LIVE | nvr::perm::PLAYBACK | nvr::perm::EXPORT;
   FakeHttpServer server;
   net::SessionManager session;
   net::RestClient rest;
@@ -601,6 +607,62 @@ TEST_F(LiveHandlers, PtzShowsControllerAndLocks) {
 }
 
 // 상태 표시줄 — 저장 사용률 주의(▲ 70%↑) · 위험(◆ 90%↑)만 보이고, 그 아래는 숨긴다
+// C4 L1 · L2(S1-10 · 디자인 단축키 표 「라이브 I · S · A · Z」 · PRD E2E-S1-09 · KEY-02): 고른 타일의 카메라로
+// I = 30초 전부터 재생(PLAYBACK 없으면 「재생 권한 필요」 · 재생 0회) · S = 스냅샷(EXPORT — 저장 전 POST /snapshots/save, 없으면 저장
+// 0회) · A = 이 판 범위 밖 안내 · Z = 디지털 줌 1 → 2 → 4 → 1.
+TEST_F(LiveHandlers, LiveKeysReplaySnapshotAudioZoom) {
+  QStandardPaths::setTestModeEnabled(true);  // 스냅샷은 그림 폴더/NVR — 시험 폴더로
+  QList<QVariantMap> opened;
+  host.registerIntent(QStringLiteral("playback.open"), [&](const QVariantMap& args) { opened << args; });
+  server.route("POST", "/api/v1/snapshots/save",
+               [](const auto&) { return Response::json(200, {{"id", "snap-1"}, {"watermark", "kim · snap-1"}}); });
+  model.setCellCamera(a, 0, 2, QStringLiteral("cam9"));  // 4x4m 은 (0,0)~(1,1) 이 한 타일 — 그 밖 칸
+  auto* grid = page->activeGrid();
+  ASSERT_NE(grid, nullptr);
+  ASSERT_TRUE(test::waitFor([&] { return screen->cameraPermissions(QStringLiteral("cam9")).has_value(); }));
+  const auto trigger = [&](const char* id) { registry.action(QString::fromLatin1(id))->trigger(); };
+  const auto notice = [&] { return label(&window, QStringLiteral("statusNotice"))->text(); };
+
+  grid->selectCell(0, 0);  // cam1 — 재생 · 내보내기 권한 있음
+  const qint64 before = QDateTime::currentMSecsSinceEpoch() * 1000;
+  trigger("live.replay");
+  ASSERT_EQ(opened.size(), 1);
+  EXPECT_EQ(opened[0].value(QStringLiteral("cameras")).toStringList(), QStringList{QStringLiteral("cam1")});
+  const qint64 at = opened[0].value(QStringLiteral("at_us")).toLongLong();
+  EXPECT_GE(at, before - 31'000'000);
+  EXPECT_LE(at, QDateTime::currentMSecsSinceEpoch() * 1000 - 29'000'000);
+
+  trigger("live.snapshot");
+  ASSERT_TRUE(test::waitFor([&] { return !screen->lastSnapshot().isEmpty(); }));
+  const auto saves = server.requests("POST", QStringLiteral("/api/v1/snapshots/save"));
+  ASSERT_EQ(saves.size(), 1);
+  EXPECT_EQ(saves[0].json()["camera"], "cam1");
+  EXPECT_EQ(saves[0].json()["source"], "live");
+  EXPECT_TRUE(QFileInfo::exists(screen->lastSnapshot())) << screen->lastSnapshot().toStdString();
+
+  trigger("live.zoom");
+  EXPECT_EQ(grid->tileAt(0, 0)->zoom(), 2);
+  trigger("live.zoom");
+  trigger("live.zoom");
+  EXPECT_EQ(grid->tileAt(0, 0)->zoom(), 1);
+
+  trigger("live.audio");
+  EXPECT_EQ(notice(), QStringLiteral("오디오 켜기/끄기는 이 판에서 지원하지 않습니다"));
+
+  grid->selectCell(0, 2);  // cam9 — 라이브만
+  trigger("live.replay");
+  EXPECT_EQ(opened.size(), 1);  // 재생 0회
+  EXPECT_EQ(notice(), QStringLiteral("재생 권한 필요"));
+  trigger("live.snapshot");
+  EXPECT_EQ(server.requests("POST", QStringLiteral("/api/v1/snapshots/save")).size(), 1);  // 저장 0회
+  EXPECT_TRUE(notice().contains(QStringLiteral("EXPORT"))) << notice().toStdString();
+
+  grid->selectCell(1, 2);  // 빈 칸
+  trigger("live.replay");
+  EXPECT_EQ(opened.size(), 1);
+  EXPECT_EQ(notice(), QStringLiteral("카메라 타일을 먼저 고릅니다"));
+}
+
 TEST_F(LiveHandlers, StatusBarStorageWarningAndPeer) {
   LiveStatusBar* st = screen->status();
   auto* storage = label(st, QStringLiteral("S1-16-storage"));
