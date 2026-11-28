@@ -305,13 +305,6 @@ int stepsDone(const json& probe) {
   return n;
 }
 
-int progressStep(const json& probe) {
-  const auto marks = stepMarks(probe);
-  for (int i = 0; i < static_cast<int>(marks.size()); ++i)
-    if (marks[i] == StepMark::Running) return i + 1;
-  return stepsDone(probe);
-}
-
 QString stepMs(const json& probe, int index) {
   const json& s = steps(probe);
   if (!s.is_array() || index < 0 || index >= static_cast<int>(s.size()) || !s[index].is_object()) return {};

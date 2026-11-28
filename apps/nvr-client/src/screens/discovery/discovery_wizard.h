@@ -91,10 +91,10 @@ class DiscoveryWizard : public QWidget {
 
   struct Target {
     Found found;
-    nlohmann::json probe;           // null = 아직, 진행 작업이면 지금까지의 단계(state running)
+    nlohmann::json probe;           // null = 아직(조사 중이면 응답을 기다린다 — 조사는 동기, PRD R12)
     nlohmann::json previous_probe;  // 재조사 전 결과(S9-06 전후 비교) — 처음 조사면 null
     bool running = false;
-    QString probe_id;         // 서버 진행 작업 id(GET /discovery/probe/{id} 폴링)
+    qint64 started_ms = 0;    // 조사 요청을 보낸 시각(경과 시간 「조사 중 · n초」)
     int probe_seq = 0;        // 조사 요청 번호 — 다시 조사하면 앞 요청의 늦은 응답을 버린다
     bool place_only = false;  // 인증 실패 · 응답 없음 → 접속 정보만 등록
     QString user, password;   // 이 카메라만 다르게 넣은 계정(비면 공통 계정)
@@ -104,7 +104,8 @@ class DiscoveryWizard : public QWidget {
     // 401 받은 횟수(같은 계정으로 연달아) — 1회면 한 번 더 자동으로 묻고 2회면 멈춘다(설계 S9-02 '401 2회면 자동 재시도 중지')
     int auth_failures = 0;
     QString tried_user, tried_password;  // auth_failures 를 센 계정 — 바뀌면 다시 센다
-    // 조사 요청 자체가 실패한 까닭: "" · server_pending(404) · no_permission(403) · error(500 · 연결) — error_text 에 원인
+    // 조사 요청 자체가 실패한 까닭: "" · server_pending(404) · no_permission(403) · error(500 · 연결) · timeout(클라이언트
+    // 시간 초과) · cancelled([조사 취소]) — error_text 에 원인
     QString error_kind, error_text;
     QString registered_id;
     QString register_error;
@@ -167,9 +168,10 @@ class DiscoveryWizard : public QWidget {
   void probeNextRange(int generation);
   void probeHost(const QString& host, int port, int generation, bool keep_unreached);
   void probeTarget(int index);
-  // 조사 진행 작업을 끝날 때까지 묻는다 / 끝난 결과(또는 실패)를 target 에 넣는다
-  void pollProbe(int index, int generation, const QString& key);
+  // 끝난 결과(또는 실패)를 target 에 넣는다
   void finishProbe(int index, const net::ApiResult& result);
+  void cancelProbes();  // [조사 취소] — 조사 중인 카메라의 기다리기를 멈춘다(늦은 응답은 probe_seq 로 버린다)
+  void tickProbe();     // 1초마다 조사 중 상태 칸의 경과 시간만 고친다
   // 서버 NIC 목록 · 카메라 대역(GET /system/nics) — 없으면 검색 위치는 서버 준비 중
   void loadNics();
   // 망 다름 줄 · 빈 상태 글(응답 0 이고 고른 NIC 이 카메라 대역에 닿지 않을 때)
@@ -206,6 +208,7 @@ class DiscoveryWizard : public QWidget {
   QStringList range_queue_;
   int range_inflight_ = 0;
   QTimer poll_timer_;
+  QTimer probe_tick_;  // 조사 중 경과 시간(1초)
   std::vector<Target> targets_;
   int current_ = -1;
   bool registering_ = false;
@@ -281,6 +284,7 @@ class DiscoveryWizard : public QWidget {
   ui::kit::DataTable* probe_table_ = nullptr;
   QStandardItemModel* probe_rows_ = nullptr;
   QPushButton* reprobe_ = nullptr;
+  QPushButton* cancel_probe_ = nullptr;
   QWidget* auth_ = nullptr;
   QLabel* auth_icon_ = nullptr;
   QLabel* auth_title_ = nullptr;
