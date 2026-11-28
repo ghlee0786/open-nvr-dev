@@ -43,6 +43,7 @@
 #include "app/mgmt_ip_command.h"
 #include "app/node_audit.h"
 #include "app/server.h"
+#include "app/setup_command.h"
 #include "app/upgrade_commands.h"
 #include "app/node_keys.h"
 #include "app/service_host.h"
@@ -95,6 +96,27 @@ int main(int argc, char** argv) {
   // 설치 관리자의 즉시 검사는 설정 파일 · 키 저장소 없이 돈다(임시 폴더에 풀어 부른다) — 설정 · kc_init 보다 먼저.
   if (argc >= 2 && std::string(argv[1]) == "--validate-setup")
     return app::runValidateSetup(std::vector<std::string>(argv + 2, argv + argc));
+  // 설치판의 설정 적용(PRD R22.13) — 설정 파일이 아직 없거나 바뀌기 전이라 설정을 읽기 전에 한다. [--config f] --setup --answers f
+  for (int i = 1; i < argc; ++i)
+    if (std::string(argv[i]) == "--setup") {
+      std::filesystem::path config = nvr::Edition::current().defaultConfigPath(), answers;
+      bool ok = true;
+      for (int k = 1; k < argc; ++k) {
+        const std::string a = argv[k];
+        if (a == "--setup") continue;
+        if ((a == "--config" || a == "--answers") && k + 1 < argc) {
+          const std::string val = utf8Arg(argv, ++k);
+          (a == "--config" ? config : answers) = std::filesystem::path(std::u8string(val.begin(), val.end()));
+        } else {
+          ok = false;
+        }
+      }
+      if (!ok || answers.empty()) {
+        std::cerr << "usage: nvr-server [--config <nvr-server.json>] --setup --answers <값 JSON>\n";
+        return 2;
+      }
+      return app::runSetupCommand(config, answers, std::cout);
+    }
   // 식별 정보는 설정 · 키 없이 낸다. 해시는 kcrypto 로 계산한다 — 자가시험이 실패하면 해시는 null 이고 종료 코드는 1.
   if (argc == 2 && std::string(argv[1]) == "--version") {
     const bool kc_ok = kc_init() == KC_OK;

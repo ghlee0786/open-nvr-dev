@@ -1,4 +1,5 @@
 #include "app/server.h"
+#include "app/setup_command.h"
 #include "app/upgrade_commands.h"
 
 #include <kcrypto/kcrypto.h>
@@ -790,7 +791,11 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   };
   // users 를 쓰므로 active 일 때만 — Standby 가 따로 만들면 복제되는 admin 과 username 이 부딪친다.
   auto bootstrap = [&] {
-    if (cfg.bootstrap_admin_password.empty()) return;
+    // 설치판 --setup 이 넘긴 파일(<data>/admin-password.txt — 읽고 지운다 · 일회용 bootstrap-admin-password.txt — 읽기만) 또는
+    // 개발 판 설정의 bootstrap_admin_password(R22.13)
+    const std::string password =
+        cfg.bootstrap_admin_password.empty() ? takeBootstrapPassword(cfg.data_dir) : cfg.bootstrap_admin_password;
+    if (password.empty()) return;
     try {
       // 첫 시동(users 0행)이면 설치 때 받은 첫 관리 단말 IP 를 함께 넣는다(R8.7 · R22.13). 그 뒤에는 관리자가 고친
       // 목록을 되살리지 않게 다시 넣지 않는다.
@@ -803,7 +808,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
                           {"event", "server.bootstrap_mgmt_ip_missing"},
                           {"hint", "설정 bootstrap.mgmt_ips 에 첫 관리 단말 IP 를 둔다(로컬 복구: nvr-server admin mgmt-ip add <ip>)"}});
       }
-      auth.bootstrapAdmin(cfg.bootstrap.admin_username, cfg.bootstrap_admin_password);
+      auth.bootstrapAdmin(cfg.bootstrap.admin_username, password);
     } catch (const std::exception& e) {
       nvr::log::json({{"level", "error"}, {"event", "server.bootstrap_admin_failed"}, {"error", e.what()}});
     }
