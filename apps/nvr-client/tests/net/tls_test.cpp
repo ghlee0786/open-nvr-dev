@@ -564,6 +564,7 @@ class LoginServer {
   std::function<void()> on_ping;  // GET /ping 을 받으면 부르고 401 로 답한다
   int media_status = 200;
   QString media_url;
+  int me_status = 200;  // GET /api/v1/me 의 답(401 = 이 노드가 토큰을 모른다)
   TlsServer tls;
 
  private:
@@ -590,6 +591,8 @@ class LoginServer {
     } else if (buf.contains("auth/resume")) {  // 세션 재개(PRD R7.7) — 장애 조치는 비밀번호가 아니라 토큰 + resume_secret
       ++resumes;
       body = {{"token", "tok"}, {"resume_secret", kResumeSecret}, {"user", {{"id", "u1"}, {"username", "admin"}}}, {"cluster", {{"nodes", nodes_}}}};
+    } else if (buf.contains("/api/v1/me ")) {
+      status = me_status;
     } else if (buf.contains("/ping")) {
       status = 401;
       if (on_ping) on_ping();
@@ -724,6 +727,31 @@ TEST_F(TlsTest, FailoverNeverSendsPasswordInPlain) {
   EXPECT_EQ(b.resumes, 1);
   EXPECT_EQ(b.logins, 0);
   EXPECT_EQ(raw.connections, 0);
+}
+
+// 잠금 해제 재로그인(unlockWithLogin)도 같다 — 서버가 알린 http Active 노드에는 해제 칸의 비밀번호를 보내지 않고 https 노드로
+// 로그인한다(session_manager.cpp unlockAttempt 의 isSecure, 작업맵 P2-1).
+TEST_F(TlsTest, UnlockLoginNeverSendsPasswordInPlain) {
+  RawServer raw;
+  LoginServer a(json::array({{{"id", "x"}, {"url", "http://" + raw.address().toStdString()}, {"role", "active"}}}));
+  TlsTrust::instance().trust(a.tls.hostPort(), serverFingerprint());
+  SessionManager session;
+  session.login({a.tls.url().toString()}, QStringLiteral("admin"), QString::fromLatin1(kSecret));
+  ASSERT_TRUE(waitUntil([&] { return session.state() == SessionManager::State::Online; }, kWaitMs));
+  ASSERT_EQ(a.logins, 1);
+  // 잠긴 채 끊겼고, 로그인한 노드가 토큰을 모른다(세션 끝) — 해제 칸의 비밀번호로 다시 로그인해야 한다
+  session.setLocked(true);
+  a.me_status = 401;
+  session.reportConnectionLost(QStringLiteral("시험"));
+  ASSERT_TRUE(waitUntil([&] { return session.sessionEnded(); }, kWaitMs));
+  ASSERT_EQ(session.state(), SessionManager::State::Reconnecting);
+  std::optional<ApiError> out;
+  session.unlockWithLogin(QString::fromLatin1(kSecret), [&](ApiError e) { out = e; });
+  ASSERT_TRUE(waitUntil([&] { return out.has_value(); }, kWaitMs));
+  EXPECT_TRUE(out->code.isEmpty()) << out->code.toStdString();
+  EXPECT_EQ(a.logins, 2);  // 후보 첫째(http Active)를 건너뛰고 https 노드로
+  EXPECT_EQ(raw.connections, 0);
+  EXPECT_FALSE(raw.got.contains(kSecret));
 }
 
 json nodeAt(const QString& url, const char* role = "active") { return {{"id", url.toStdString()}, {"url", url.toStdString()}, {"role", role}}; }

@@ -140,7 +140,7 @@ TEST_F(DiscoveryWizardTest, ElementIds) {
                          "S8-06-basic", "S8-next", "S8-cancel", "S8-close", "S9", "S9-01", "S9-01-reprobe", "S9-02", "S9-03",
                          "S9-03-table", "S9-03-third", "S9-03-third-none", "S9-04", "S9-04-gop", "S9-04-time", "S9-05", "S9-06",
                          "S9-back", "S9-next", "S8-04-empty", "S8-04-empty-icon", "S8-03-net", "S8-03-net-switch",
-                         "S9-01-state", "S9-01-basic", "S9-04-gop-apply", "S9-04-time-apply"})
+                         "S9-01-state", "S9-01-basic", "S9-01-cancel", "S9-04-gop-apply", "S9-04-time-apply"})
     EXPECT_NE(find(QString::fromLatin1(id)), nullptr) << id;
   // 이 가짜 서버에는 NIC 목록이 없다(404) — 검색 위치는 서버 준비 중(서버 기본 경로)
   ASSERT_TRUE(waitFor([&] { return !http_.requests("GET", "/api/v1/system/nics").isEmpty(); }));
@@ -589,53 +589,80 @@ TEST_F(DiscoveryWizardTest, ProbeStatusTotalSecondsNtpAndName) {
             QStringLiteral("NTP 를 서버 %1 으로").arg(rest_.baseUrl().host()));
 }
 
-// 조사 진행 작업(202 probe_id → GET /discovery/probe/{id}): 단계마다 ✓ · 진행 중(…) · ms 가 쌓이고 상태 칸 "4/10"
-// (진행 중인 단계 번호, 캔버스 '… 4/10'), 머리 "1대 진행 중", 끝나면 "완료 · 0.7초".
-TEST_F(DiscoveryWizardTest, ProbeProgressPollsAndShowsRunningStep) {
-  int polls = 0;
-  bool hold = true;
-  const auto progress = [] {
-    json s = json::array();
-    const int ms[] = {9, 48, 66};
-    for (int i = 0; i < kStepCount; ++i) {
-      json st = {{"step", i + 1}, {"status", i < 3 ? "ok" : i == 3 ? "running" : "pending"}};
-      if (i < 3) st["ms"] = ms[i];
-      s.push_back(st);
-    }
-    return s;
-  };
-  http_.route("POST", "/api/v1/discovery/probe", [progress](const auto&) {
-    return Response::json(202, {{"probe_id", "pr1"}, {"state", "running"}, {"steps", progress()}});
-  });
-  http_.route("GET", "/api/v1/discovery/probe/pr1", [&](const auto&) {
-    ++polls;
-    if (hold) return Response::json(200, {{"probe_id", "pr1"}, {"state", "running"}, {"steps", progress()}});
+// 조사는 동기다(PRD R12 POST /discovery/probe — 응답이 결과). 서버가 단계 진행을 보내지 않으므로 조사 중에는 단계 수 없는 진행
+// (상태 칸 "조사 중 · n초" · 경과 시간 · [조사 취소])을 보이고, 응답이 오면 결과를 그린다. 옛 시험(202 probe_id → GET
+// /discovery/probe/{id} 폴링 · "4/10")은 PRD 에 없는 길이라 이 시험으로 옮겼다(총괄 11:4x 결정 ②).
+TEST_F(DiscoveryWizardTest, SyncProbeShowsElapsedThenResult) {
+  http_.route("POST", "/api/v1/discovery/probe", [](const auto&) {
     json done = probeFor("admin");
     for (auto& s : done["steps"]) s["ms"] = 70;
-    done["state"] = "done";
-    return Response::json(200, done);
+    Response r = Response::json(200, done);
+    r.delay_ms = 2500;
+    return r;
   });
   scanAndWait();
   wiz_->setSelected(QStringLiteral("urn:uuid:5"), true);
   wiz_->goProbe();
-  ASSERT_TRUE(waitFor([&] { return polls >= 2; }));
   ASSERT_TRUE(probing());
   auto* st = wiz_->probeRows()->item(0, kStepCount + 1);
-  EXPECT_EQ(st->text(), QStringLiteral("4/10"));
+  EXPECT_EQ(st->text(), QStringLiteral("조사 중 · 0초"));
   EXPECT_EQ(st->data(kIconRole).toString(), QStringLiteral("circle-notch"));
   EXPECT_EQ(st->data(kTokenRole).toString(), QStringLiteral("ac"));
-  EXPECT_EQ(wiz_->probeRows()->item(0, 1)->data(kIconRole).toString(), QStringLiteral("check-circle-fill"));
-  EXPECT_EQ(wiz_->probeRows()->item(0, 1)->data(kSubRole).toString(), QStringLiteral("9"));
-  EXPECT_EQ(wiz_->probeRows()->item(0, 4)->data(kIconRole).toString(), QStringLiteral("circle-notch"));  // 4 미디어 진행 중
-  EXPECT_EQ(wiz_->probeRows()->item(0, 4)->text(), QStringLiteral("…"));
-  EXPECT_EQ(wiz_->probeRows()->item(0, 5)->text(), QStringLiteral("·"));  // 대기
+  EXPECT_TRUE(st->toolTip().contains(QStringLiteral("상한 10초")));  // RestClient 기본 시간 초과
+  EXPECT_EQ(wiz_->probeRows()->item(0, 4)->text(), QStringLiteral("·"));  // 단계는 응답이 와야 안다
   EXPECT_EQ(find<QLabel>("discoverySummary")->text(), QStringLiteral("1대 진행 중"));
-  EXPECT_EQ(find<QLabel>("S9-03-empty")->text(), QStringLiteral("조사 중 · 4 미디어 단계가 끝나면 표시"));
+  EXPECT_TRUE(find("S9-01-cancel")->isVisibleTo(wiz_.get()));
   EXPECT_FALSE(find("S9-next")->isEnabled());  // 조사가 끝난 카메라가 없다
-  hold = false;
-  ASSERT_TRUE(waitFor([&] { return !probing(); }));
+  // 경과 시간이 1초마다 늘어난다(표를 다시 만들지 않고 상태 칸만)
+  // (타이머가 조금 이르거나 늦으면 0초 → 2초로 건너뛸 수 있어 정확히 1초가 아니라 「늘었다」 를 본다)
+  ASSERT_TRUE(waitFor([&] {
+    const QString s = wiz_->probeRows()->item(0, kStepCount + 1)->text();
+    return s.startsWith(QStringLiteral("조사 중 · ")) && s != QStringLiteral("조사 중 · 0초");
+  }));
+  ASSERT_TRUE(waitFor([&] { return !probing(); }, 10000));
   EXPECT_EQ(wiz_->probeRows()->item(0, kStepCount + 1)->text(), QStringLiteral("완료 · 0.7초"));
+  EXPECT_FALSE(find("S9-01-cancel")->isVisibleTo(wiz_.get()));
   EXPECT_TRUE(find("S9-next")->isEnabled());
+  EXPECT_EQ(http_.requests("POST", QStringLiteral("/api/v1/discovery/probe")).size(), 1);
+  for (const auto& r : http_.requests()) EXPECT_FALSE(r.path.startsWith(QStringLiteral("/api/v1/discovery/probe/"))) << r.path.toStdString();
+}
+
+// [조사 취소] 는 기다리기를 멈추고(늦은 응답은 버린다) [다시 조사] 를 준다. 클라이언트 시간 초과는 「시간 초과」 로 따로 알린다.
+TEST_F(DiscoveryWizardTest, SyncProbeCancelAndTimeout) {
+  int delay = 3000;
+  http_.route("POST", "/api/v1/discovery/probe", [&](const auto&) {
+    Response r = Response::json(200, probeFor("admin"));
+    r.delay_ms = delay;
+    return r;
+  });
+  scanAndWait();
+  wiz_->setSelected(QStringLiteral("urn:uuid:5"), true);
+  wiz_->goProbe();
+  ASSERT_TRUE(probing());
+  find<QAbstractButton>("S9-01-cancel")->click();
+  EXPECT_FALSE(probing());
+  auto* st = wiz_->probeRows()->item(0, kStepCount + 1);
+  EXPECT_EQ(st->text(), QStringLiteral("취소됨"));
+  EXPECT_TRUE(st->toolTip().contains(QStringLiteral("다시 조사")));
+  EXPECT_FALSE(find("S9-01-cancel")->isVisibleTo(wiz_.get()));
+  EXPECT_TRUE(find("S9-02")->isVisibleTo(wiz_.get()));  // [다시 조사] 줄
+
+  rest_.setTimeoutMs(300);
+  wiz_->reprobe(0);
+  ASSERT_TRUE(probing());
+  ASSERT_TRUE(waitFor([&] { return !probing(); }));
+  st = wiz_->probeRows()->item(0, kStepCount + 1);
+  EXPECT_EQ(st->text(), QStringLiteral("시간 초과"));
+  EXPECT_EQ(st->data(kIconRole).toString(), QStringLiteral("x-circle-fill"));
+  EXPECT_TRUE(st->toolTip().contains(QStringLiteral("0.3초 안에 끝나지 않았습니다"))) << st->toolTip().toStdString();
+  EXPECT_TRUE(st->toolTip().contains(QStringLiteral("다시 조사")));
+
+  // 다시 조사하면 결과를 그린다
+  rest_.setTimeoutMs(10000);
+  delay = 0;
+  wiz_->reprobe(0);
+  ASSERT_TRUE(waitFor([&] { return !probing(); }));
+  EXPECT_TRUE(wiz_->probeRows()->item(0, kStepCount + 1)->text().startsWith(QStringLiteral("완료")));
 }
 
 // 조사 요청 자체가 실패: 500 = 상태 칸 "조사 오류" + 원인 툴팁 · 오류 줄([다시 조사]), 404 = 서버 준비 중 카드,

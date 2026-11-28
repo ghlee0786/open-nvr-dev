@@ -3,7 +3,7 @@
 // 권고 · 기능 요약 · 등록 본문. 위젯과 네트워크를 모르므로 시험에서 그대로 부른다.
 //   검색: POST /api/v1/discovery/scan → GET /api/v1/discovery/{scan_id} {"state","devices":[…]}
 //   조사: POST /api/v1/discovery/probe {host, port | onvif_url, username, password} → 카메라 열 이름 그대로 + "steps"
-//         (진행 작업이면 202 {probe_id} → GET /api/v1/discovery/probe/{probe_id} 를 끝날 때까지 폴링)
+//         (동기 — 응답이 결과다, PRD R12. 조사 중에는 걸린 시간만 보인다)
 //   권고 적용: POST /api/v1/discovery/encoder {…접속, profile, gov} · POST /api/v1/discovery/ntp {…접속, ntp_server}
 //   검색 위치: GET /api/v1/system/nics
 //   등록: POST /api/v1/cameras(조사 결과를 그대로 싣는다 — 서버는 다시 조사하지 않는다)
@@ -67,8 +67,7 @@ std::optional<QStringList> expandRange(const QString& from, const QString& to);
 
 // ---- 조사(S9) ----
 
-// 서버가 조사를 진행 작업으로 주면(202 {probe_id, state:"running", steps} → GET /discovery/probe/{id}) 단계마다
-// 진행(status "running" · "in_progress" = Running …)과 걸린 ms 가 보인다. 한 번에 끝내는 서버면 결과가 올 때까지 Waiting.
+// 조사는 동기라(PRD R12) 결과가 올 때까지 단계는 Waiting 이다. 결과의 단계 status "running" · "in_progress" 는 Running 으로 읽는다.
 enum class StepMark { Ok, Warn, Fail, Waiting, Skipped, Running };
 QString markText(StepMark m);  // ✓ ⚠ ✕ · — …(글자 표기 — 화면은 아이콘으로 그린다)
 QString stepName(int index);   // 0 → "시각" … 9 → "녹화G"
@@ -76,8 +75,6 @@ std::vector<StepMark> stepMarks(const nlohmann::json& probe);
 QString stepError(const nlohmann::json& probe, int index);
 // 끝난 단계 수(성공 · 일부 · 실패 · 해당 없음)
 int stepsDone(const nlohmann::json& probe);
-// 진행 중 상태 "… n/10" 의 n — 진행 중인 단계 번호(캔버스 1~3 ✓ · 4 … → "4/10"), 없으면 끝난 단계 수
-int progressStep(const nlohmann::json& probe);
 // 단계마다 걸린 ms(steps[].ms · elapsed_ms) — 없으면 빈 글자
 QString stepMs(const nlohmann::json& probe, int index);
 // 단계 칸 아래 글: 실패한 단계는 HTTP 코드(캔버스 '401' · '423'), 그 밖은 ms

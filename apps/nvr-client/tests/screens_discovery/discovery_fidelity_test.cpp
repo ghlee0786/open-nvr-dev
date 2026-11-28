@@ -1,6 +1,7 @@
 // 카메라 추가 마법사(S8 · S9) 와이어프레임 대조 — 캔버스(Discovery.dc.html · Probe.dc.html)와 같은 가짜 데이터로 1440×900 에
 // AppBar(설정 작업 공간 — 카메라 추가는 설정 페이지) + 마법사를 띄워 상태 보기마다(결과 · 검색 중 · 0대 · 망 다름 /
-// 인증 실패 · 진행 중 · 잠금) 화면 글을 단언한다.
+// 인증 실패 · 진행 중 · 잠금) 화면 글을 단언한다. S9 의 진행 중은 캔버스의 단계 진행('… n/10') 대신 PRD 의 동기 조사에 맞춘
+// '조사 중 · n초' 다(총괄 결정 ②).
 // NVR_TEST_GRAB_DIR=<폴더> 면 상태마다 PNG 를 남긴다(scripts/e2e-compare.ps1 -Client 로 캔버스와 나란히 본다).
 // 캔버스끼리 데이터가 다른 곳(S8 위치 '주차장' ↔ S9 '주차', S8 모델 'DS-2CD2387G2-LU' ↔ S9 'DS-2CD2387')은 보드마다 그 보드의
 // 값을 쓴다 — S9 대조는 S9 캔버스 값으로 검색 결과를 만든다.
@@ -126,13 +127,15 @@ json hanwhaProbe(const char* serial, const char* location) {
           {"steps", steps("oooooonooo", {12, 48, 61, 233, 95, 0, 40, 88, 31, 57})}};  // 캔버스 "완료 · 0.7초"
 }
 
-// Axis — 캔버스 세 상태 모두 '… 9/10'(진행 중)
-json axisProgress() {
-  return {{"probe_id", "pd"},
-          {"state", "running"},
-          {"vendor", "Axis"},
-          {"model", "P3268-LVE"},
-          {"steps", steps("oooowonopq", {14, 52, 70, 310, 180, 0, 44, 120, 0, 0})}};
+// 조사는 동기다(PRD R12 POST /discovery/probe — 총괄 11:4x 결정 ②): 캔버스의 '… 9/10' · '… 4/10'(단계 진행)은 서버가 보내지 않는다.
+// 대조하는 동안 진행 중에 머무를 카메라(Axis · 올바른 계정의 Hikvision)는 응답을 늦춰 '조사 중 · n초'(단계 수 없는 진행)로 본다.
+Response slowProbe(const json& body) {
+  Response r = Response::json(200, body);
+  r.delay_ms = 60'000;
+  return r;
+}
+json axisProbe() {
+  return {{"vendor", "Axis"}, {"model", "P3268-LVE"}, {"probe_state", "ok"}, {"steps", steps("oooowonooo")}};
 }
 
 class DiscoveryFidelity : public ::testing::Test {
@@ -182,7 +185,7 @@ class DiscoveryFidelity : public ::testing::Test {
       }
       if (host == "10.0.30.13") return Response::json(200, hanwhaProbe("ZQ7A2001", "주차"));
       if (host == "10.0.30.14") return Response::json(200, hanwhaProbe("ZQ7A2002", "주차"));
-      if (host == "10.0.40.13") return Response::json(202, axisProgress());
+      if (host == "10.0.40.13") return slowProbe(axisProbe());
       if (host == "10.0.40.12") {
         ++hik_posts_;
         // 캔버스 Hikvision: 실패 · 잠김 'oxqqqqqqqq' ms ['9','401'|'423'], 진행 중 'ooopqqqqqq' ms ['9','48','66']
@@ -192,16 +195,12 @@ class DiscoveryFidelity : public ::testing::Test {
                                       {"locked_until", "2026-10-25T14:58:00+09:00"}});
         if (in.value("password", "") != "right")
           return Response::json(200, {{"probe_state", "failed"}, {"steps", steps("oxqqqqqqqq", {9}, "HTTP 401")}});
-        return Response::json(202, {{"probe_id", "pc"}, {"state", "running"}, {"steps", steps("ooopqqqqqq", {9, 48, 66})}});
+        return slowProbe({{"probe_state", "ok"}, {"steps", steps("oooooooooo")}});
       }
       return Response::json(200, {{"probe_state", "failed"}, {"steps", json::array()}});
     });
-    // 진행 작업 — 대조하는 동안 Axis · Hikvision 은 진행 중에 머문다
-    http_.route("GET", "/api/v1/discovery/probe/pd", [](const auto&) { return Response::json(200, axisProgress()); });
-    http_.route("GET", "/api/v1/discovery/probe/pc", [](const auto&) {
-      return Response::json(200, {{"probe_id", "pc"}, {"state", "running"}, {"steps", steps("ooopqqqqqq", {9, 48, 66})}});
-    });
     rest_.setBaseUrl(http_.url());
+    rest_.setTimeoutMs(120'000);  // 늦춘 조사가 대조 중에 시간 초과로 끝나지 않게
     scan_ = scanDevices();
 
     host_ = std::make_unique<QWidget>();
@@ -346,7 +345,7 @@ TEST_F(DiscoveryFidelity, S8NetMismatch) {
   grab("discovery-net");
 }
 
-// S9 '인증 실패'(캔버스 기본) → 다시 조사 '진행 중' → '잠금'. Axis 는 세 상태 모두 진행 중('… 9/10').
+// S9 '인증 실패'(캔버스 기본) → 다시 조사 '진행 중' → '잠금'. Axis 는 세 상태 모두 진행 중('조사 중 · n초' — 캔버스 '… 9/10' 대신).
 TEST_F(DiscoveryFidelity, S9Views) {
   // S9 캔버스의 이름 — 같은 기종 둘은 "주차 XNO-8082R", Hikvision 모델 "DS-2CD2387"
   scan_[0]["scopes"] = json::array({scope("location", "주차"), scope("name", "XNO-8082R")});
@@ -355,8 +354,8 @@ TEST_F(DiscoveryFidelity, S9Views) {
   canvasResult();
   wiz_->goProbe();
   ASSERT_EQ(wiz_->step(), DiscoveryWizard::Step::Probe);
-  // 인증 실패: Hanwha 둘 완료 · Hikvision 401 두 번(자동 재시도 1회) · Axis 진행 중 9/10
-  ASSERT_TRUE(waitFor([&] { return status(2) == QStringLiteral("인증 실패") && status(3) == QStringLiteral("9/10") &&
+  // 인증 실패: Hanwha 둘 완료 · Hikvision 401 두 번(자동 재시도 1회) · Axis 진행 중
+  ASSERT_TRUE(waitFor([&] { return status(2) == QStringLiteral("인증 실패") && status(3).startsWith(QStringLiteral("조사 중 · ")) &&
                                    status(0).startsWith(QStringLiteral("완료")) && status(1).startsWith(QStringLiteral("완료")); }));
   wiz_->setCurrentTarget(0);
   EXPECT_EQ(hik_posts_, 2);
@@ -382,18 +381,18 @@ TEST_F(DiscoveryFidelity, S9Views) {
   EXPECT_TRUE(feats.contains(QStringLiteral("사람 · 차량 분류")));
   grab("probe-fail");
 
-  // 다시 조사(올바른 계정) — Hikvision 진행 중 '… 4/10'
+  // 다시 조사(올바른 계정) — Hikvision 진행 중('조사 중 · 0초', 단계는 응답이 와야 안다)
   find<QLineEdit>("S9-02-password")->setText(QStringLiteral("right"));
   find<QAbstractButton>("S9-02-retry")->click();
-  ASSERT_TRUE(waitFor([&] { return status(2) == QStringLiteral("4/10"); }));
-  EXPECT_EQ(status(3), QStringLiteral("9/10"));
+  ASSERT_TRUE(waitFor([&] { return status(2) == QStringLiteral("조사 중 · 0초"); }));
+  EXPECT_TRUE(status(3).startsWith(QStringLiteral("조사 중 · ")));
   EXPECT_EQ(summary(), QStringLiteral("2대 완료 · 2대 진행 중"));
   EXPECT_FALSE(find("S9-02")->isVisibleTo(wiz_));
-  EXPECT_EQ(wiz_->probeRows()->item(2, 4)->data(kIconRole).toString(), QStringLiteral("circle-notch"));
-  EXPECT_EQ(wiz_->probeRows()->item(2, 3)->data(kSubRole).toString(), QStringLiteral("66"));
-  // 진행 폴링이 이어져도 고른 카메라(Hanwha)의 기능 요약은 그대로 보인다(폴링마다 다시 만들지 않는다)
-  const auto polled = http_.requests("GET", "/api/v1/discovery/probe/pc").size();
-  ASSERT_TRUE(waitFor([&] { return http_.requests("GET", "/api/v1/discovery/probe/pc").size() >= polled + 3; }));
+  EXPECT_EQ(wiz_->probeRows()->item(2, kStatusCol)->data(kIconRole).toString(), QStringLiteral("circle-notch"));
+  EXPECT_EQ(wiz_->probeRows()->item(2, 4)->text(), QStringLiteral("·"));
+  EXPECT_TRUE(wiz_->probeRows()->item(2, 3)->data(kSubRole).toString().isEmpty());
+  // 경과 시간이 늘어도 고른 카메라(Hanwha)의 기능 요약은 그대로 보인다(초마다 상태 칸만 고친다)
+  ASSERT_TRUE(waitFor([&] { return status(2).startsWith(QStringLiteral("조사 중 · ")) && status(2) != QStringLiteral("조사 중 · 0초"); }));
   const auto values = find("S9-05-list")->findChildren<QLabel*>(QStringLiteral("S9-05-value"));
   ASSERT_EQ(values.size(), 9);
   for (auto* l : values) EXPECT_TRUE(l->isVisibleTo(wiz_)) << l->text().toStdString();
@@ -404,7 +403,7 @@ TEST_F(DiscoveryFidelity, S9Views) {
   wiz_->reprobe(2);
   ASSERT_TRUE(waitFor([&] { return status(2) == QStringLiteral("잠김"); }));
   wiz_->setCurrentTarget(0);
-  EXPECT_EQ(status(3), QStringLiteral("9/10"));
+  EXPECT_TRUE(status(3).startsWith(QStringLiteral("조사 중 · ")));
   EXPECT_EQ(summary(), QStringLiteral("4대 중 2대 완료 · 1대 진행 중 · 1대 잠김"));
   EXPECT_EQ(wiz_->probeRows()->item(2, kStatusCol)->data(kIconRole).toString(), QStringLiteral("x-circle-fill"));
   EXPECT_EQ(wiz_->probeRows()->item(2, 2)->data(kSubRole).toString(), QStringLiteral("423"));
