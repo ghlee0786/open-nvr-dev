@@ -147,6 +147,14 @@ class ClusterService {
   // Active 피어의 마지막 하트비트 recording_digest. Active 피어가 없거나 그 하트비트가 max_age_us 보다 오래되면 nullopt
   // (확인할 수 없음 — 내려간 노드는 계속 녹화한다, R7.3).
   std::optional<std::set<std::string>> activeRecordingDigest(int64_t max_age_us) const;
+  // node 가 하트비트 recording_digest 에 카메라를 마지막으로 넣은 시각(벽시계 µs) — 그 노드가 사라져도 남는다(전환 공백 H5-2).
+  std::map<std::string, int64_t> peerRecordingSeen(const std::string& node) const;
+  // 마지막으로 Active 가 된 까닭(bootstrap · reacquire · failover · switchover · force), 그 앞 Active(모르거나 자기면 빈 값), epoch.
+  struct Activation {
+    std::string reason, from;
+    int64_t epoch = 0;
+  };
+  Activation lastActivation() const;
 
  private:
   struct Peer {
@@ -155,6 +163,7 @@ class ClusterService {
     int priority = 0;
     std::map<std::string, int> camera_sessions;  // 마지막 하트비트의 camera_sessions
     std::set<std::string> recording_digest;      // 마지막 하트비트의 recording_digest
+    std::map<std::string, int64_t> recording_seen_us;  // 카메라 → digest 에서 마지막으로 본 시각(지우지 않음)
     nlohmann::json load = nlohmann::json::object();  // 마지막 하트비트의 cameras · live_relay · 부하
     double rtt_ms = -1;                               // 마지막으로 받은 하트비트의 왕복(못 받았으면 앞 값)
     std::optional<bool> can_promote;                  // 마지막 하트비트의 can_promote(S14c)
@@ -279,6 +288,7 @@ class ClusterService {
   std::string branch_missing_;  // 갈래점 없음 감사를 한 번만(from:epoch — 작업 스레드만)
   nlohmann::json resync_blocked_;          // 스냅숏을 미룬 상태 {reason, since_us, from} 또는 null(mu_)
   nlohmann::json promote_blocked_;         // 승격이 연속 실패 {reason, since_us} 또는 null(mu_)
+  Activation activation_;                  // lastActivation(mu_)
   std::string last_active_;                // 마지막으로 안 Active 노드(하트비트 · 자기 상태 — SSE failover 판정, mu_)
   int promote_fails_ = 0;                  // 연속 승격 실패(작업 스레드만)
   int64_t promote_fail_since_us_ = 0;      // 그 첫 실패 시각(작업 스레드만)

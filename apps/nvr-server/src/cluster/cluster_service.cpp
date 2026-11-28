@@ -178,6 +178,18 @@ std::optional<std::set<std::string>> ClusterService::activeRecordingDigest(int64
   return std::nullopt;
 }
 
+std::map<std::string, int64_t> ClusterService::peerRecordingSeen(const std::string& node) const {
+  std::lock_guard lk(mu_);
+  for (const auto& p : peers_)
+    if (p.node == node) return p.recording_seen_us;
+  return {};
+}
+
+ClusterService::Activation ClusterService::lastActivation() const {
+  std::lock_guard lk(mu_);
+  return activation_;
+}
+
 namespace {
 
 // 갈라진 꼬리를 올리지 못해 스냅숏을 미룬다 — status resync_blocked 로 드러낸다(R7.4).
@@ -1214,6 +1226,7 @@ std::vector<ClusterService::Seen> ClusterService::pollPeers() {
     if (const auto rd = hb->find("recording_digest"); rd != hb->end() && rd->is_array())
       for (const auto& c : *rd)
         if (c.is_string()) p.recording_digest.insert(c.get<std::string>());
+    for (const auto& c : p.recording_digest) p.recording_seen_us[c] = nvr::nowUs();
     p.last_ok_us = nvr::nowUs();
     peer_seen_ = true;
     seen.push_back({i, std::move(*hb)});
@@ -1659,6 +1672,10 @@ bool ClusterService::setState(State to, int64_t epoch, const std::string& reason
   if (to == State::Active) split_epoch_ = 0;
   if (from == to) return true;
   state_ = to;
+  if (to == State::Active) {  // on_state_change 앞에 — 받는 쪽이 곧바로 읽는다
+    std::lock_guard lk(mu_);
+    activation_ = {reason, last_active_ == cfg_.node_id ? "" : last_active_, e};
+  }
   nvr::log::json({{"event", "cluster.state"},
                   {"node", cfg_.node_id},
                   {"state", stateName(to)},

@@ -46,6 +46,7 @@
 #include "db/repos.h"
 #include "ingest/audio_policy.h"
 #include "ingest/camera_session_manager.h"
+#include "ingest/recording_gap.h"
 #include "ingest/recording_handover.h"
 #include "ingest/routes.h"
 #include "integrity/config_mac.h"
@@ -1100,6 +1101,13 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   constexpr int64_t kHandoverOverlapUs = 30'000'000;
   constexpr int64_t kActiveDigestMaxAgeUs = 3'000'000;  // 하트비트 1초 — 세 번 못 받으면 확인할 수 없음(계속 녹화)
   ingest::RecordingHandover handover(kHandoverOverlapUs);
+  ingest::RecordingGapMeter gap_meter;  // 전환 공백 실측 → 감사 cluster.failover(R7.6)
+  // 녹화 위치 reason — 이 노드가 녹화를 맡은 까닭(R7.5): fenced · 전이 사유(failover · switchover · force) · 그 밖은 active
+  auto recordingReason = [&] {
+    if (cluster.state() == cluster::State::Fenced) return std::string("fenced");
+    const std::string r = cluster.lastActivation().reason;
+    return r == "failover" || r == "switchover" || r == "force" ? r : std::string("active");
+  };
   bool was_allowed = recordingAllowed();
   sessions.setRecordingAllowed(was_allowed);
   sessions.start();
@@ -1195,9 +1203,14 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
         handover.clear();
       else if (was_allowed)
         handover.begin(sessions.recordingDigest());
+      if (allowed && !was_allowed && cluster.isActive()) {
+        const auto act = cluster.lastActivation();
+        if ((act.reason == "failover" || act.reason == "switchover") && !act.from.empty())
+          gap_meter.begin(act.reason, act.from, act.epoch, nvr::nowUs());
+      }
       was_allowed = allowed;
       sessions.setRecordingKeep(handover.keep());
-      sessions.setRecordingAllowed(allowed, cluster.state() == cluster::State::Fenced ? "fenced" : "active");
+      sessions.setRecordingAllowed(allowed, recordingReason());
     }
     if (cameras && !role && cluster.isActive()) {
       if (all_cameras)
@@ -1227,6 +1240,16 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     if (std::chrono::steady_clock::now() >= next_handover) {  // 녹화 넘겨주기(H5-1) — 1초마다(span 보고는 따로 스레드)
       next_handover = std::chrono::steady_clock::now() + 1s;
       sessions.setRecordingKeep(handover.tick(cluster.activeRecordingDigest(kActiveDigestMaxAgeUs), nvr::monotonicUs()));
+      if (gap_meter.active())
+        if (auto d = gap_meter.tick(sessions.recordingDigest(), cluster.peerRecordingSeen(gap_meter.from()), nvr::nowUs())) {
+          auth::AuditEvent ae;
+          ae.action = "cluster.failover";
+          ae.target = node_id;
+          ae.reason = (*d)["reason"].get<std::string>();
+          ae.detail = std::move(*d);
+          audit.write(ae);
+          nvr::log::json({{"event", "cluster.failover_gap"}, {"detail", ae.detail}});
+        }
     }
     serviceTick();
     // 단계 플래그 로그(info)를 곧바로 파일에서 볼 수 있게 자주 내보낸다.
