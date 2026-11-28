@@ -58,15 +58,19 @@ std::vector<store::FileRow> purgeCandidates(const std::vector<store::FileRow>& f
   return cand;
 }
 
-// 용량 정리 계획 — 한도를 벗어날 때까지 오래된 것부터(파일이 디스크에 없는 행은 건너뛴다). estimatePurge 와 enforce ② 가 같이 쓴다.
+// 용량 정리 계획 — 한도를 벗어날 때까지 오래된 것부터. 파일이 디스크에 없는 행은 공간을 늘리지 않으므로 세지 않는다 —
+// estimatePurge 는 빼고(with_missing false), enforce ② 는 넣어 erase 가 「파일 없음」 경보를 남기게 한다(리뷰 M7).
 std::vector<store::FileRow> volumeFullPlan(const std::vector<store::FileRow>& files, const store::VolumeRow& v,
-                                           uint64_t capacity, uint64_t available) {
+                                           uint64_t capacity, uint64_t available, bool with_missing) {
   std::vector<store::FileRow> plan;
   if (capacity == 0 || !overLimit(v, capacity, available)) return plan;
   uint64_t freed = 0;
   for (const auto& f : purgeCandidates(files, v.id)) {
     std::error_code ec;
-    if (!fs::exists(fromUtf8(f.path), ec)) continue;
+    if (!fs::exists(fromUtf8(f.path), ec)) {
+      if (with_missing) plan.push_back(f);
+      continue;
+    }
     plan.push_back(f);
     freed += static_cast<uint64_t>(f.size);
     if (!overLimit(v, capacity, available + freed)) break;
@@ -78,7 +82,7 @@ std::vector<store::FileRow> volumeFullPlan(const std::vector<store::FileRow>& fi
 
 PurgeEstimate estimatePurge(store::RecIndex& index, const store::VolumeRow& v, uint64_t capacity, uint64_t available) {
   PurgeEstimate out;
-  for (const auto& f : volumeFullPlan(index.files(), v, capacity, available)) {
+  for (const auto& f : volumeFullPlan(index.files(), v, capacity, available, false)) {
     ++out.files;
     out.bytes += f.size;
   }
@@ -235,7 +239,7 @@ void StorageManager::enforce(int64_t now_us) {
     const auto sp = spaceOf(fromUtf8(v.path));
     if (!sp) continue;
     uint64_t freed = 0;
-    for (const auto& f : volumeFullPlan(kept, v, sp->first, sp->second))
+    for (const auto& f : volumeFullPlan(kept, v, sp->first, sp->second, true))
       if (erase(f, "volume_full", true)) freed += static_cast<uint64_t>(f.size);
     const bool stuck = overLimit(v, sp->first, sp->second + freed);
     if (!stuck) {

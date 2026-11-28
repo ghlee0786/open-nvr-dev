@@ -143,8 +143,9 @@ TEST(VolumePresence, VolumeOfEarlierReleaseGetsMarkerOnFirstStart) {
   EXPECT_EQ(env.index->files().size(), 3u);
 }
 
-// 실행 중에 마운트가 빠져 빈 마운트 지점만 남았다(DB 의 볼륨은 아직 active): 보존이 그 볼륨의 행을 지우거나
-// DEK 를 파기하지 않는다(빈 폴더의 용량을 그 볼륨의 것으로 재지 않는다).
+// 실행 중에 마운트가 빠져 빈 마운트 지점만 남았다(DB 의 볼륨은 아직 active): 보존이 그 볼륨의 행을 지우거나 용량 때문에
+// DEK 를 파기하지 않는다(빈 폴더의 용량을 그 볼륨의 것으로 재지 않는다). 그날의 보존 기간이 지나면 DEK 는 R2.6 (나)대로
+// 파기한다 — 행은 남는다(S5 R8a).
 TEST(VolumePresence, StorageManagerSkipsVolumeWhoseMarkerIsGone) {
   Env env;
   const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub", [](auto& c) { c.recording.retention_days = 1; });
@@ -155,9 +156,13 @@ TEST(VolumePresence, StorageManagerSkipsVolumeWhoseMarkerIsGone) {
   ASSERT_EQ(volumeState(env), "active");
 
   env.sql("UPDATE volumes SET max_use_pct=0, reserve_gb=0");
-  StorageManager(*env.index, *env.keys, *env.nvrdb).enforce(nvr::nowUs() + 10 * 86'400 * kSec);
+  StorageManager sm(*env.index, *env.keys, *env.nvrdb);
+  sm.enforce(nvr::nowUs());  // 보존 기간 안 — 용량 압박만
   EXPECT_EQ(env.index->files().size(), 2u);
   EXPECT_TRUE(env.keys->byId(r.files[0].key_id));
+  sm.enforce(nvr::nowUs() + 10 * 86'400 * kSec);
+  EXPECT_EQ(env.index->files().size(), 2u);
+  EXPECT_FALSE(env.keys->byId(r.files[0].key_id));  // (나) 보존 기간이 지났다
 }
 
 namespace {
@@ -176,7 +181,8 @@ void writeMarker(const fs::path& dir, int64_t id, const std::string& node = "000
 }  // namespace
 
 // 다른 볼륨 · 다른 PC 의 디스크(표식의 volume_id 가 다르다)가 그 경로에 붙었다: 녹화가 남아 있어도 쓰지 않고,
-// 보존이 그 디스크의 용량으로 이 볼륨의 행을 지우거나 DEK 를 파기하지 않는다(리뷰 M2).
+// 보존이 그 디스크의 용량으로 이 볼륨의 행을 지우거나 DEK 를 파기하지 않는다(리뷰 M2). 보존 기간이 지난 날의 DEK 는
+// R2.6 (나)대로 파기한다 — 행은 남는다(S5 R8a).
 TEST(VolumePresence, ForeignMarkerIsOfflineAndRetentionKeepsRowsAndKeys) {
   Env env;
   const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub", [](auto& c) { c.recording.retention_days = 1; });
@@ -189,10 +195,13 @@ TEST(VolumePresence, ForeignMarkerIsOfflineAndRetentionKeepsRowsAndKeys) {
   // 실행 중에 바뀌었다(DB 는 아직 active): 보존이 건너뛰고 offline 으로 두며 한 번 경보한다.
   env.sql("UPDATE volumes SET max_use_pct=0, reserve_gb=0");
   StorageManager sm(*env.index, *env.keys, *env.nvrdb);
+  sm.enforce(nvr::nowUs());  // 보존 기간 안 — 용량 압박만
+  EXPECT_EQ(env.index->files().size(), 2u);
+  EXPECT_TRUE(env.keys->byId(r.files[0].key_id));
   sm.enforce(nvr::nowUs() + 10 * 86'400 * kSec);
   sm.enforce(nvr::nowUs() + 10 * 86'400 * kSec);
   EXPECT_EQ(env.index->files().size(), 2u);
-  EXPECT_TRUE(env.keys->byId(r.files[0].key_id));
+  EXPECT_FALSE(env.keys->byId(r.files[0].key_id));  // (나) 보존 기간이 지났다 — 행은 남는다
   EXPECT_EQ(volumeState(env), "offline");
   ASSERT_EQ(volumeEvents(env).size(), 1u);
   EXPECT_EQ(volumeEvents(env)[0].data["reason"], "marker_removed");
