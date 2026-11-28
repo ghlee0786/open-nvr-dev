@@ -193,8 +193,8 @@ if ($Headless) {
   $scenarioFiles = @($scenarioFiles | Where-Object { Test-NeedsFocus $_ })
   Say "needs_focus 시나리오만 $($scenarioFiles.Count)개(헤디드)"
 }
-# 증빙에서 가릴 계정 이름(화면 · 로그) — 데모 관리자
-$maskWords = @($adminUser)
+# 증빙에서 가릴 낱말 — 데모 관리자 · 이 PC 이름(조작 잠금 띠 「관제석 <PC 이름>」 S1-18-since · 알람 콘솔 관제석 글, t183 E1)
+$maskWords = @($adminUser, $env:COMPUTERNAME) | Where-Object { $_ }
 $evRoot = $null
 if ($EvidenceDir) {
   $evRoot = [IO.Path]::GetFullPath([IO.Path]::Combine($root, $EvidenceDir))
