@@ -1,6 +1,6 @@
 {
   "name": "s13-sb12-keys",
-  "description": "SB12 보존기간 파기 · 용량 · 키 관리(S13 · S14) — 저장소 화면에서 보존 예측(S13-02) · 파기 기록(S13-06) · 암호 모듈(S13-04) · 키(S13-05)를 보고 → 자가시험 실행(재인증) → KEK 교체 3단계(1 입력: 사유 · 비밀번호 → 2 노드 준비: 단일 구성이라 이 노드만 → 3 적용: PUT /keys/kek · 새 KEK 에스크로는 서버 콘솔에서만이라 escrow_required) → 3단계의 [키 백업] → 백업 만들기(POST /keys/backup) → 시험 복호화 → 이중화 화면(S14 — 단일 구성 데모에서 /cluster/status 404 는 결함 의심 ⑤나, PRD 대로 기대). PRD R12.5 에 없는 GET /storage/shred-log · POST /keys/backup/verify 는 그 자리만 '서버 준비 중'이다. KEK 교체는 되돌릴 수 없다 — 데모 데이터는 시나리오마다 새로 만든다고 본다. 볼륨(S13-01) · 이벤트 저장 대상(S13-03)은 확인하지 않는다(응답 모양 어긋남 결함 — ui 카드).",
+  "description": "SB12 보존기간 파기 · 용량 · 키 관리(S13 · S14) — 저장소 화면에서 보존 예측(S13-02) · 파기 기록(S13-06) · 암호 모듈(S13-04) · 키(S13-05)를 보고 → 자가시험 실행(재인증) → KEK 교체 3단계(1 입력: 사유 · 비밀번호 → 2 노드 준비: 단일 구성이라 이 노드만 → 3 적용: PUT /keys/kek · 새 KEK 에스크로는 서버 콘솔에서만이라 escrow_required) → 3단계의 [키 백업] → 백업 만들기(POST /keys/backup) → 시험 복호화 → 이중화 화면(S14 — 단일 노드 데모는 빈 상태 「단일 노드 — 이중화 꺼짐」, 디자인 S14-01 · a392). PRD R12.5 에 없는 GET /storage/shred-log · POST /keys/backup/verify 는 그 자리만 '서버 준비 중'이다. KEK 교체는 되돌릴 수 없다 — 데모 데이터는 시나리오마다 새로 만든다고 본다. 볼륨(S13-01) · 이벤트 저장 대상(S13-03)은 확인하지 않는다(응답 모양 어긋남 결함 — ui 카드).",
   "steps": [
     { "note": "로그인 대화 상자", "cmd": "wait", "objectName": "loginUser", "timeout_ms": 30000 },
     { "cmd": "type", "objectName": "loginUser", "text": "${user}" },
@@ -82,9 +82,8 @@
     { "cmd": "click", "objectName": "S13-05-backup-close-2" },
     { "cmd": "wait", "objectName": "S13-05-backup-dialog", "property": "visible", "value": false, "timeout_ms": 3000 },
 
-    { "note": "S14 — 두 노드 상태(KEK 교체는 두 노드가 모두 준비돼야 적용). 단일 구성 데모에서는 서버가 GET /cluster/status 를 등록하지 않아(404, cluster_service.cpp:116) 화면이 서버 준비 중으로 머문다 — PRD 에 단일 노드 예외가 없어 결함 의심(총괄 U-053 ⑤나 → ui 카드). 결정 전까지 아래 기대는 PRD 대로 둔다(실패가 맞다)", "cmd": "invoke", "intent": "settings.open", "args": { "page": "cluster" }, "expect": { "known": true } },
-    { "cmd": "wait", "objectName": "S14-state", "property": "screenState", "value": "ready", "timeout_ms": 15000 },
-    { "cmd": "state", "objectName": "S14-01-role-0", "expect": { "role": "active" } },
+    { "note": "S14 — 데모는 단일 노드라 서버에 /cluster/* 경로가 없다(404). 디자인 S14-01(총괄 U-053 ⑤나 결정): 서버 준비 중이 아니라 빈 상태 「단일 노드 — 이중화 꺼짐」(a392). 노드 역할(S14-01-role-*)은 두 노드 구성(sb5-*)에서 본다", "cmd": "invoke", "intent": "settings.open", "args": { "page": "cluster" }, "expect": { "known": true } },
+    { "cmd": "wait", "objectName": "S14-state", "property": "screenState", "value": "empty", "timeout_ms": 15000 },
     { "cmd": "grab", "window": true, "path": "sb12-cluster.png" }
   ],
   "compare": [{ "board": "S13", "image": "sb12-storage.png" }, { "board": "S14", "image": "sb12-cluster.png" }]
