@@ -77,6 +77,7 @@ struct Recorder::Camera {
   int64_t last_ts = 0, last_dt = 0;
   int64_t last_key_us = 0;
   bool long_gop_warned = false;
+  bool moved = false;  // moveCamera 가 옮겼다 — run 이 지금 항목부터 새 볼륨에 넘긴다
   // 녹화 상태 판정(S5 R6) — 쓰기 스레드 · 수집 콜백이 쓰고 감시가 읽는다
   std::atomic<int64_t> durable_us{0}, first_seen_us{0};
   std::atomic<bool> channel_down{false}, write_failed{false};
@@ -87,6 +88,8 @@ struct Recorder::Camera {
 struct Recorder::Volume {
   fs::path path;
   int64_t id = 0;
+  std::string role = "record";        // record · spare
+  std::atomic<bool> failed{false};    // 쓰기 · 동기화 오류(store::IoError) — 받아들이기(acceptVolume) 전까지 쓰지 않는다
   bool online = true;
   bool accepting = false;  // acceptVolume 이 잠금 밖에서 정리하는 중(mu_ 로 지킨다)
   // 실행 중 표식 확인 결과(다른 쓰기 스레드도 읽는다)와 그 시각(쓰기 스레드만)
@@ -111,12 +114,15 @@ void Recorder::start() {
     if (running_) return;
     if (volumes_.empty()) {
       const auto files = index_.files();
-      for (const auto& p : opts_.volumes) {
+      auto add = [&](const fs::path& p, const char* role) {
         auto v = std::make_unique<Volume>();
         v->path = p;
-        v->id = index_.ensureVolume(p, "record");
+        v->role = role;
+        v->id = index_.ensureVolume(p, role);
         volumes_.push_back(std::move(v));
-      }
+      };
+      for (const auto& p : opts_.volumes) add(p, "record");
+      for (const auto& p : opts_.spare_volumes) add(p, "spare");
       std::vector<std::pair<Volume*, std::string>> offline;
       for (auto& v : volumes_) {
         std::string reason;
@@ -146,6 +152,8 @@ void Recorder::start() {
     while (!monitor_cv_.wait_for(ml, std::chrono::seconds(1), [this] { return monitor_stop_; })) {
       ml.unlock();
       try {
+        // 암호 모듈 ERROR 면 평문 DEK 캐시를 제로화한다(S5 R5 · PRD R1.5) — 프레임이 오지 않아도
+        if (!cryptoApproved()) keys_.clear();
         checkRecording();
       } catch (const std::exception& e) {
         nvr::log::json({{"level", "error"}, {"msg", "녹화 상태 감시 실패"}, {"error", e.what()}});
@@ -243,7 +251,7 @@ VolumeAcceptResult Recorder::acceptVolume(int64_t volume_id) {
       if (o->id == volume_id) v = o.get();
     if (!v) throw std::out_of_range("녹화기의 볼륨이 아니다");
     const auto marker = readVolumeMarker(v->path);
-    if (v->online && marker == mine) throw std::logic_error("이미 쓰고 있는 볼륨이다");
+    if (v->online && !v->failed && marker == mine) throw std::logic_error("이미 쓰고 있는 볼륨이다");
     if (v->accepting) throw std::logic_error("이미 받아들이는 중이다");
     if (marker && !(marker == mine))
       throw std::logic_error("다른 볼륨 · 다른 노드의 표식이 있는 디스크다 — 그 디스크를 이 볼륨으로 받아들이지 않는다");
@@ -279,6 +287,7 @@ VolumeAcceptResult Recorder::acceptVolume(int64_t volume_id) {
   index_.setVolumeState(v->id, "active", nvr::nowUs());
   std::lock_guard lk(mu_);
   v->marker_ok = true;
+  v->failed = false;
   v->marker_checked_us = 0;
   if (!v->online) {
     v->online = true;
@@ -459,16 +468,20 @@ void Recorder::onChannelDown(const std::string& camera_id, int stream) {
 void Recorder::enqueue(const std::string& camera_id, Item item) {
   Camera* cam;
   size_t cameras = 1;
+  std::unique_lock g(mu_);
   {
-    std::lock_guard lk(mu_);
     if (!running_ || online_.empty()) return;
     auto& c = cams_[camera_id];
     if (!c) {
       c = std::make_unique<Camera>();
       c->id = camera_id;
       c->uuid = nvr::Uuid::parse(camera_id);
-      // 카메라는 처음 본 순서로 볼륨에 나눠 붙인다(볼륨마다 쓰기 스레드 1개).
-      c->vol = online_[(cams_.size() - 1) % online_.size()];
+      // 카메라는 처음 본 순서로 record 볼륨에 나눠 붙인다(볼륨마다 쓰기 스레드 1개). spare 는 record 가 없을 때만.
+      std::vector<Volume*> rec;
+      for (Volume* v : online_)
+        if (v->role == "record") rec.push_back(v);
+      const auto& pool = rec.empty() ? online_ : rec;
+      c->vol = pool[(cams_.size() - 1) % pool.size()];
       c->first_seen_us = now();
     }
     cam = c.get();
@@ -479,6 +492,7 @@ void Recorder::enqueue(const std::string& camera_id, Item item) {
   Volume& vol = *cam->vol;
   {
     std::lock_guard lk(vol.mu);
+    g.unlock();  // 볼륨 잠금을 잡은 뒤 놓는다 — 그 사이에 moveCamera(mu_ + 두 볼륨 잠금)가 카메라를 옮기지 못하게
     if (item.frame && !cryptoApproved()) {
       // ERROR 동안 큐는 모든 카메라를 합쳐 kMaxQueueBytes — 카메라마다 몫을 넘으면 가장 오래된 GOP 부터 버린다(PRD R15).
       const size_t share = kMaxQueueBytes / cameras, n = item.frame->data.size();
@@ -556,7 +570,20 @@ void Recorder::run(Volume& vol) {
       lk.unlock();
       size_t done = 0;
       // 도중에 모듈이 ERROR 가 되면 남은 항목을 큐 앞으로 되돌린다(파일 · 행을 새로 만들지 않게).
-      while (done < items.size() && cryptoApproved()) process(*c, items[done++]);
+      while (done < items.size() && cryptoApproved()) {
+        process(*c, items[done++]);
+        if (c->moved) {  // 이 항목(IDR)부터 새 볼륨의 쓰기 스레드가 한다
+          c->moved = false;
+          --done;
+          break;
+        }
+      }
+      if (c->vol != &vol) {
+        handOff(*c, std::deque<Item>(std::make_move_iterator(items.begin() + static_cast<std::ptrdiff_t>(done)),
+                                     std::make_move_iterator(items.end())));
+        lk.lock();
+        continue;
+      }
       lk.lock();
       if (done < items.size()) {
         for (size_t i = done; i < items.size(); ++i)
@@ -671,6 +698,7 @@ void Recorder::handleFrame(Camera& cam, const nvr::Frame& f) {
   }
   if (cam.last_ts != 0 && f.ts_us > cam.last_ts) cam.last_dt = f.ts_us - cam.last_ts;
   cam.last_ts = f.ts_us;
+  if (opts_.before_write) opts_.before_write(cam.vol->path);
   cam.writer->writeFrame(f);
   noteDurable(cam);
   written_bytes_ += static_cast<int64_t>(f.data.size());
@@ -704,7 +732,12 @@ std::pair<std::string, std::string> Recorder::evaluate(Camera& cam, int64_t now_
   const int64_t seen = cam.durable_us ? cam.durable_us.load() : cam.first_seen_us.load();
   if (now_us - seen <= kGapUs) return {"recording", ""};
   if (!cryptoApproved()) return {"gap", "crypto"};
-  if (cam.write_failed || (cam.vol && !cam.vol->marker_ok)) return {"gap", "disk"};
+  Volume* vol;  // moveCamera 가 mu_ 안에서 바꾼다
+  {
+    std::lock_guard lk(mu_);
+    vol = cam.vol;
+  }
+  if (cam.write_failed || (vol && (!vol->marker_ok || vol->failed))) return {"gap", "disk"};
   if (cam.channel_down) return {"gap", "camera"};
   return {"gap", "unknown"};
 }
@@ -761,8 +794,9 @@ bool Recorder::openSegment(Camera& cam, const nvr::Frame& f) {
     closeFile(cam);
     return false;
   }
-  if (!volumeUsable(*cam.vol)) {
-    closeFile(cam);  // 표식이 사라진 볼륨에는 새 세그먼트를 쓰지 않는다(빈 마운트 지점 · 시스템 디스크에 쓰지 않게)
+  if (cam.vol->failed || !volumeUsable(*cam.vol)) {
+    closeFile(cam);  // 장애 · 표식이 사라진 볼륨에는 새 세그먼트를 쓰지 않는다(빈 마운트 지점 · 시스템 디스크에 쓰지 않게)
+    moveCamera(cam);  // 다른 볼륨이 있으면 이 IDR 부터 거기에(PRD R2.6) — 없으면 멈추고 gap{disk}
     return false;
   }
   const auto suite =
@@ -902,6 +936,18 @@ void Recorder::fail(Camera& cam, const std::exception& ex) {
   cam.write_failed = true;
   nvr::log::json({{"level", "error"}, {"cam", cam.id}, {"msg", "녹화 쓰기 실패"}, {"file_id", cam.file_id},
                   {"detail", ex.what()}});
+  // 디스크 쓰기 · 동기화 오류는 볼륨 장애다 — failed 로 두고 한 번 알린다. 그 볼륨의 카메라는 다음 IDR 에 옮긴다(openSegment).
+  if (dynamic_cast<const store::IoError*>(&ex) && !cam.vol->failed.exchange(true)) {
+    nvr::log::json({{"level", "critical"}, {"event", "storage.volume_failed"}, {"volume", utf8Path(cam.vol->path)},
+                    {"error", ex.what()}});
+    try {
+      index_.setVolumeState(cam.vol->id, "failed", nvr::nowUs());
+    } catch (const std::exception& e) {
+      nvr::log::json({{"level", "error"}, {"msg", "볼륨 failed 기록 실패"}, {"error", e.what()}});
+    }
+    emitEvent("storage.volume_failed", "", 3,
+              {{"volume_id", cam.vol->id}, {"path", utf8Path(cam.vol->path)}, {"error", ex.what()}});
+  }
   // 암호 모듈이 거부한 쓰기(파일 키 · 봉인 실패 또는 모듈 ERROR)는 crypto.op_failed 로 모은다(V4).
   if (const auto* ke = dynamic_cast<const kcrypto::Error*>(&ex))
     auth::cryptoCheck("encrypt", ke->rc());
@@ -918,6 +964,41 @@ void Recorder::fail(Camera& cam, const std::exception& ex) {
     }
   }
   abandon(cam);
+}
+
+// 쓰기 스레드가 부른다(열린 파일은 닫았거나 버린 뒤). mu_ 와 두 볼륨 잠금 안에서 옮긴다 — enqueue 는 볼륨 잠금을 잡은 뒤에
+// mu_ 를 놓으므로 옮긴 뒤의 프레임은 새 볼륨 큐로 간다. 새 볼륨이 지금 항목부터 받기 전(handOff)에는 그 큐를 돌리지 않게
+// ready 를 세워 둔다.
+bool Recorder::moveCamera(Camera& cam) {
+  Volume* from = cam.vol;
+  std::lock_guard g(mu_);
+  Volume* to = nullptr;
+  for (const char* role : {"record", "spare"}) {
+    for (Volume* v : online_)
+      if (!to && v != from && v->role == role && !v->failed && v->marker_ok) to = v;
+  }
+  if (!to) return false;
+  std::scoped_lock vk(from->mu, to->mu);
+  from->ready.erase(std::remove(from->ready.begin(), from->ready.end(), &cam), from->ready.end());
+  cam.vol = to;
+  cam.ready = true;
+  cam.moved = true;
+  nvr::log::json({{"level", "warn"}, {"event", "storage.camera_moved"}, {"cam", cam.id},
+                  {"from", utf8Path(from->path)}, {"to", utf8Path(to->path)}});
+  return true;
+}
+
+// 옛 볼륨에서 남은 항목(지금 IDR 부터)을 새 볼륨 큐 앞에 — 옮긴 뒤 들어온 프레임보다 앞이다.
+void Recorder::handOff(Camera& cam, std::deque<Item> rest) {
+  Volume& to = *cam.vol;
+  {
+    std::lock_guard lk(to.mu);
+    for (const auto& it : rest)
+      if (it.frame) cam.queued_bytes += it.frame->data.size();
+    cam.queue.insert(cam.queue.begin(), std::make_move_iterator(rest.begin()), std::make_move_iterator(rest.end()));
+    to.ready.push_back(&cam);
+  }
+  to.cv.notify_one();
 }
 
 store::ScanStats Recorder::startupRecovery() {

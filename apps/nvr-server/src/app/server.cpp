@@ -619,6 +619,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   routes.onvif = &onvif;
 
   record::RecorderOptions rec_opts{cfg.volumes, *nvr::Uuid::parse(node_uuid)};
+  rec_opts.spare_volumes = cfg.spare_volumes;
   rec_opts.audit = &audit;
   // 녹화 상태(S5 R6) — 카메라 끊김(reason camera)은 SseHub 가 채널 오르내림으로 이미 알리므로 그 밖의 까닭만 SSE 로 낸다
   rec_opts.on_recording_state = [&sse](const json& j) {

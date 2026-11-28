@@ -96,7 +96,10 @@ Config loadConfig(const fs::path& file, const ConfigOverrides& overrides) {
     if (auto s = j.find("site"); s != j.end() && s->is_object()) c.site.name = s->value("name", "");
     if (auto cl = j.find("cluster"); cl != j.end()) c.cluster = cluster::parseClusterConfig(*cl);
     if (auto v = j.find("volumes"); v != j.end() && v->is_array())
-      for (const auto& vol : *v) c.volumes.push_back(path(vol.is_string() ? vol.get<std::string>() : vol.value("path", "")));
+      for (const auto& vol : *v) {
+        const auto p = path(vol.is_string() ? vol.get<std::string>() : vol.value("path", ""));
+        (vol.is_object() && vol.value("role", "record") == "spare" ? c.spare_volumes : c.volumes).push_back(p);
+      }
     if (c.volumes.empty()) c.volumes.push_back(c.data_dir / "vol0");
     if (auto l = j.find("log"); l != j.end() && l->is_object()) {
       c.log_dir = path(l->value("dir", ""));
@@ -144,6 +147,7 @@ Config loadConfig(const fs::path& file, const ConfigOverrides& overrides) {
   // 한 PC 에서 설치판과 개발 판이 함께 돌아도 서로의 데이터 · 포트를 건드리지 않게 다른 판의 이름 공간을 거부한다.
   std::vector<fs::path> dirs = {c.data_dir, c.log_dir};
   dirs.insert(dirs.end(), c.volumes.begin(), c.volumes.end());
+  dirs.insert(dirs.end(), c.spare_volumes.begin(), c.spare_volumes.end());
   for (const auto& d : dirs)
     if (auto why = ed.rejectDataDir(d)) throw std::runtime_error(*why);
   for (int port : {int{c.api_port}, int{c.media_port}, int{c.peer_port}})

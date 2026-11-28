@@ -31,6 +31,8 @@ namespace nvr::server::record {
 
 struct RecorderOptions {
   std::vector<std::filesystem::path> volumes;
+  // role spare 볼륨 — 처음 카메라를 나눠 붙일 때는 쓰지 않고, record 볼륨이 장애일 때 받는다(PRD R2.6)
+  std::vector<std::filesystem::path> spare_volumes;
   nvr::Uuid node;
   nvr::store::FsyncPolicy fsync = nvr::store::FsyncPolicy::Segment;
   auth::AuditLog* audit = nullptr;  // 볼륨 offline · 받아들이기 감사(없으면 로그 · 이벤트만)
@@ -38,6 +40,8 @@ struct RecorderOptions {
   std::function<int64_t()> now_us;
   // 녹화 상태가 바뀔 때(recording · gap · not_recording) {camera, state, reason?, since_us} — 서버가 SSE recording_state 로 잇는다
   std::function<void(const nlohmann::json&)> on_recording_state;
+  // 프레임을 쓰기 전에 그 볼륨 경로로 부른다 — 시험이 디스크 쓰기 오류(store::IoError)를 넣는다
+  std::function<void(const std::filesystem::path& volume)> before_write;
 };
 
 // 교체한 디스크를 그 볼륨으로 받아들인 결과
@@ -123,6 +127,9 @@ class Recorder : public IFrameSink {
   void closeSegment(Camera& cam, int64_t end_us);
   void closeFile(Camera& cam, const char* state = "closed");
   void fail(Camera& cam, const std::exception& ex);
+  // 카메라를 다른 active record 볼륨(없으면 spare)으로 옮긴다 — 옮겼으면 true 이고 지금 항목부터 새 볼륨이 쓴다(run 의 handOff)
+  bool moveCamera(Camera& cam);
+  void handOff(Camera& cam, std::deque<Item> rest);
   int64_t now() const;
   // 쓰기 스레드가 디스크에 확인된 시각을 카메라에 옮긴다
   void noteDurable(Camera& cam);

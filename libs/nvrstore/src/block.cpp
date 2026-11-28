@@ -614,13 +614,13 @@ FileSummary BlockWriter::close(CloseReason reason) {
 void BlockWriter::flushBuffer() {
   if (buf_.empty()) return;
   if (!detail::writeAll(f_, buf_.data(), buf_.size()) || std::fflush(f_) != 0)
-    throw std::runtime_error("nvrstore: 블록 파일 쓰기 실패");
+    throw IoError("nvrstore: 블록 파일 쓰기 실패");
   buf_.clear();
 }
 
 void BlockWriter::syncToDisk(std::chrono::steady_clock::time_point now) {
   flushBuffer();
-  if (!detail::syncFile(f_)) throw std::runtime_error("nvrstore: 블록 파일 동기화 실패");
+  if (!detail::syncFile(f_)) throw IoError("nvrstore: 블록 파일 동기화 실패");
   synced_size_ = size_;
   durable_us_ = last_frame_us_;
   last_sync_ = now;
