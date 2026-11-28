@@ -1,8 +1,7 @@
 #include "api/core_routes.h"
+#include "api/volume_space.h"
 
 #include <kcrypto/kcrypto.h>
-
-#include <filesystem>
 
 #include "app/config.h"
 #include "clock/clock_monitor.h"
@@ -33,18 +32,21 @@ const char* kcStateName(kc_state s) {
   return "UNKNOWN";
 }
 
-// 볼륨 요약(S18 저장 카드): {id, role, state, total_bytes, free_bytes} — 경로는 내지 않는다(GET /storage/volumes 는 storage.manage).
-// 공간을 읽지 못하면 두 바이트 값은 null.
-json healthVolumes(nvr::store::RecIndex* index) {
+// 볼륨 요약(S18 저장 카드): {id, role, state, total_bytes, free_bytes, measured_us} — 경로는 내지 않는다(GET /storage/volumes 는
+// storage.manage). 아직 못 쟀거나 못 읽으면 바이트 값은 null, measured_us 는 마지막으로 잰 시각(잰 적 없으면 null).
+json healthVolumes(nvr::store::RecIndex* index, const VolumeSpace* space) {
   json out = json::array();
   if (!index) return out;
   for (const auto& v : index->volumes()) {
-    json j = {{"id", v.id}, {"role", v.role}, {"state", v.state}, {"total_bytes", nullptr}, {"free_bytes", nullptr}};
-    std::error_code ec;
-    const auto sp = std::filesystem::space(record::fromUtf8(v.path), ec);
-    if (!ec && sp.capacity > 0) {
-      j["total_bytes"] = sp.capacity;
-      j["free_bytes"] = sp.available;
+    json j = {{"id", v.id}, {"role", v.role}, {"state", v.state}, {"total_bytes", nullptr}, {"free_bytes", nullptr},
+              {"measured_us", nullptr}};
+    // 공간은 작업 스레드가 잰 캐시만 읽는다 — 끊긴 네트워크 볼륨에서 fs::space 가 막혀도 health 가 늦지 않게
+    if (const auto e = space ? space->get(record::fromUtf8(v.path)) : std::nullopt) {
+      j["measured_us"] = e->measured_us;
+      if (e->space) {
+        j["total_bytes"] = e->space->total;
+        j["free_bytes"] = e->space->free;
+      }
     }
     out.push_back(std::move(j));
   }
@@ -72,7 +74,7 @@ void registerSystemRoutes(ApiServer& api, RouteContext& d) {
               {"test_mode", d.config != nullptr && d.config->test_mode},
               {"cameras", cams.size()},
               {"recording", recording},
-              {"volumes", healthVolumes(d.recindex)},
+              {"volumes", healthVolumes(d.recindex, d.volume_space)},
               {"role", !d.cluster || d.cluster->isActive() ? "active" : "standby"},
               {"epoch", d.cluster ? d.cluster->epoch() : int64_t{0}}});
   });

@@ -1,12 +1,20 @@
 // V4 감사 조회(정렬 · 여러 값 · match · q · 잘못된 값 400) · V5 GET /system/version(로그인 전 · 뒤) ·
 // V8 POST /system/selftest(권한 · 한 항목 실패 → ok:false · 감사 · 나머지 통과) · GET /system/selftest(마지막 결과 읽기).
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <future>
+#include <thread>
+
 #include <gtest/gtest.h>
 #include <kcrypto/kcrypto.h>
 
 #include "api/api_server.h"
 #include "api/core_routes.h"
+#include "api/volume_space.h"
 #include "app/config.h"
 #include "db/repos.h"
+#include "nvrstore/recindex.h"
 #include "selftest/builtin.h"
 #include "selftest/registry.h"
 #include "support/test_support.h"
@@ -151,6 +159,52 @@ TEST_F(SystemRoutesTest, AuditQuerySortsOrsAndRejectsBadValues) {
   q.action = "audit.view";
   q.q = "\"match\":\"any\"";
   EXPECT_EQ(audit_->list(q).size(), 1u);
+}
+
+// health volumes[] 는 볼륨 공간 캐시만 읽는다(t17t bbdf MINOR 1 · 총괄): 공간을 재는 작업 스레드가 끊긴 볼륨에 막혀 있어도 health 는
+// 곧바로 답하고 그 볼륨의 바이트 값 · 잰 시각(measured_us)은 null. 재고 나면 캐시 값이 나온다.
+TEST_F(SystemRoutesTest, HealthVolumesReadSpaceCacheWithoutWaiting) {
+  using namespace std::chrono_literals;
+  auto index = nvr::store::RecIndex::open(dir_.path() / "recindex.db");
+  const auto vol = dir_.path() / "vol";
+  std::filesystem::create_directories(vol);
+  index->ensureVolume(vol, "record");
+  auto gate = std::make_shared<std::promise<void>>();
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  api::VolumeSpace cache(20ms, [opened = gate->get_future().share(), calls](const std::filesystem::path&) {
+    ++*calls;
+    opened.wait();  // 끊긴 네트워크 볼륨
+    return std::optional<api::VolumeSpace::Space>(api::VolumeSpace::Space{1000, 250});
+  });
+  ctx_.recindex = index.get();
+  ctx_.volume_space = &cache;
+  cache.setVolumes({vol});
+  for (int i = 0; i < 500 && *calls == 0; ++i) std::this_thread::sleep_for(10ms);
+  ASSERT_GE(*calls, 1);
+
+  const auto t0 = std::chrono::steady_clock::now();
+  auto [st, h] = call("GET", "/api/v1/system/health", admin_);
+  EXPECT_LT(std::chrono::steady_clock::now() - t0, 2s);
+  ASSERT_EQ(st, 200) << h.dump();
+  ASSERT_EQ(h["volumes"].size(), 1u) << h.dump();
+  EXPECT_TRUE(h["volumes"][0]["total_bytes"].is_null()) << h.dump();
+  EXPECT_TRUE(h["volumes"][0]["free_bytes"].is_null()) << h.dump();
+  EXPECT_TRUE(h["volumes"][0]["measured_us"].is_null()) << h.dump();
+
+  gate->set_value();
+  json v;
+  for (int i = 0; i < 500; ++i) {
+    v = call("GET", "/api/v1/system/health", admin_).second["volumes"][0];
+    if (v["total_bytes"].is_number_integer()) break;
+    std::this_thread::sleep_for(10ms);
+  }
+  EXPECT_EQ(v["total_bytes"], 1000) << v.dump();
+  EXPECT_EQ(v["free_bytes"], 250) << v.dump();
+  ASSERT_TRUE(v["measured_us"].is_number_integer()) << v.dump();
+  EXPECT_GT(v["measured_us"].get<int64_t>(), 0);
+  EXPECT_EQ(v.size(), 6u) << v.dump();
+  ctx_.volume_space = nullptr;
+  ctx_.recindex = nullptr;
 }
 
 TEST_F(SystemRoutesTest, VersionIsPublicBeforeLoginAndDetailedAfter) {
