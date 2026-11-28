@@ -380,3 +380,44 @@ TEST_F(MediaTlsTest, RepeatedHelloFailuresBlockTheIp) {
   // 1분 안 10회 — 그 IP 의 새 연결은 60초 동안 수락 즉시 닫힌다(올바른 토큰이어도).
   EXPECT_ANY_THROW(Client(server_->port(), tls()));
 }
+
+// H1-a(PRD R7.3 · R13): 노드가 임대를 잃으면(fenced) 새 HELLO 는 ERROR{node_fenced, active_url} fatal, 열린 연결의 새 OPEN 은
+// 그 스트림만 node_fenced, 열린 연결은 fenced_media_grace_s 뒤 ERROR{node_fenced} fatal 로 닫는다.
+TEST_F(MediaTlsTest, FencedNodeRejectsNewStreamsAndClosesOpenAfterGrace) {
+  Client c(server_->port(), tls());
+  ASSERT_TRUE(c.hello(admin_));
+  server_->setFenced(true, std::chrono::milliseconds(800), "https://node-b:7443");
+  c.send(proto::MsgType::OpenLive, {{"stream_id", 1}, {"camera", kCamC}, {"stream", "sub"}});
+  auto e = c.next([](const proto::Message& m) { return isError(m, 1); });
+  ASSERT_TRUE(e);
+  EXPECT_EQ(e->json()["code"], "node_fenced");
+  EXPECT_EQ(e->json()["fatal"], false);
+  EXPECT_EQ(e->json()["details"]["active_url"], "https://node-b:7443");
+
+  Client late(server_->port(), tls());
+  late.send(proto::MsgType::Hello, {{"proto", 1}, {"token", admin_}});
+  auto le = late.next(proto::MsgType::Error);
+  ASSERT_TRUE(le);
+  EXPECT_EQ(le->json()["code"], "node_fenced");
+  EXPECT_EQ(le->json()["fatal"], true);
+  EXPECT_TRUE(late.waitClosed());
+
+  auto closing = c.next([](const proto::Message& m) { return isError(m, 0); }, std::chrono::seconds(10));
+  ASSERT_TRUE(closing);
+  EXPECT_EQ(closing->json()["code"], "node_fenced");
+  EXPECT_EQ(closing->json()["fatal"], true);
+  EXPECT_TRUE(c.waitClosed());
+}
+
+// 유예 안에 다시 Active 가 되면(fence 해제) 열린 연결을 닫지 않고, 새 스트림도 다시 받는다.
+TEST_F(MediaTlsTest, FenceLiftedWithinGraceKeepsOpenConnection) {
+  Client c(server_->port(), tls());
+  ASSERT_TRUE(c.hello(admin_));
+  server_->setFenced(true, std::chrono::milliseconds(600), "");
+  server_->setFenced(false, std::chrono::milliseconds(600), "");
+  EXPECT_FALSE(c.next(proto::MsgType::Error, std::chrono::milliseconds(1500)));  // 유예가 지나도 닫히지 않는다
+  c.send(proto::MsgType::Ping);
+  EXPECT_TRUE(c.next(proto::MsgType::Pong));
+  Client again(server_->port(), tls());
+  EXPECT_TRUE(again.hello(admin_));
+}
