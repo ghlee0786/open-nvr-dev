@@ -129,6 +129,9 @@ TEST_F(Setup, WitnessKeepsOtherKeysAndHasNoAdmin) {
   values_["NodeName"] = "witness-1";
   values_["Peers"] = "nvr-a:7444";  // 증인 · 합류 노드는 첫 노드 주소 · auto_failback 이 필수
   values_["AutoFailback"] = "0";
+  const fs::path token = tmp_.path() / "join-token.txt";  // 증인 · 합류 노드는 조인 토큰 파일이 필수
+  std::ofstream(token, std::ios::binary) << "nvrj1.e30";
+  values_["JoinTokenFile"] = u8(token);
   json r;
   ASSERT_EQ(run(&r), 0) << r.dump(2);
   const json c = config();

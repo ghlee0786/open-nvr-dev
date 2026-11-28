@@ -52,7 +52,11 @@ bool restrictDataDir(const std::filesystem::path& dir, std::string* why) {
     SID_NAME_USE use;
     const std::string acct = serviceAccountName(nvr::Edition::current());
     const std::wstring w(acct.begin(), acct.end());
-    if (!acct.empty() && LookupAccountNameW(nullptr, w.c_str(), e.sid.data(), &n, domain, &dn, &use)) entries.push_back(std::move(e));
+    // 서비스가 아직 없으면 LookupAccountName 이 「NT SERVICE」 권한 자체(S-1-5-80, 하위 값 없음 — 모든 서비스)를 돌려줄 수 있다.
+    // 그 서비스의 SID(S-1-5-80-<하위 값 5개>)일 때만 넣는다.
+    if (!acct.empty() && LookupAccountNameW(nullptr, w.c_str(), e.sid.data(), &n, domain, &dn, &use) &&
+        *GetSidSubAuthorityCount(e.sid.data()) > 1)
+      entries.push_back(std::move(e));
   }
   std::vector<EXPLICIT_ACCESS_W> ea;
   for (auto& e : entries) {
