@@ -125,8 +125,10 @@ class SessionManager : public QObject {
   void attempt(Purpose purpose, std::vector<QUrl> candidates, size_t index, ApiError last);
   void onLoginOk(Purpose purpose, const QUrl& url, const nvr::dto::LoginResponse& r);
   void startFailover();
-  // 장애 조치 한 바퀴 — 잠긴 동안이면 로그인 대신 probe
+  // 장애 조치 한 바퀴 — 잠긴 동안이면 probe, 아니면 세션 재개(resumeAttempt)
   void runFailover();
+  // POST /auth/resume {token, resume_secret}(PRD R7.7) — 같은 세션을 이 노드에서 잇는다. 401 이면 세션 끝(재인증 카드)
+  void resumeAttempt(std::vector<QUrl> candidates, size_t index);
   // 지금 토큰으로 GET /me — 살아 있는 노드(200 · 423 · 403)면 같은 세션을 잇는다
   void probe(std::vector<QUrl> candidates, size_t index);
   void resumeOn(const QUrl& url);
@@ -146,6 +148,7 @@ class SessionManager : public QObject {
   QTimer* backoff_;
   State state_ = State::LoggedOut;
   QString user_, password_;
+  QString resume_secret_;  // 로그인 · 재개 응답의 resume_secret — 메모리에만(PRD R7.7), 재개 때마다 새 값
   bool must_rename_ = false;
   std::vector<QUrl> login_urls_;
   nvr::dto::LoginResponse info_;

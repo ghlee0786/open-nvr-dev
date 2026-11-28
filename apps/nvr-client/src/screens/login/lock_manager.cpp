@@ -101,6 +101,10 @@ LockManager::LockManager(const ScreenContext& ctx, QObject* parent)
     });
     connect(ctx_.session, &net::SessionManager::stateChanged, this, &LockManager::refreshSwitching);
     connect(ctx_.session, &net::SessionManager::sessionEndedChanged, this, &LockManager::refreshSwitching);
+    // 재개가 거절되면(PRD R7.7) 로그인 화면으로 보내지 않고 지금 화면 위 재인증 덮개 — 레이아웃은 그대로(U-046 카드 2a)
+    connect(ctx_.session, &net::SessionManager::sessionEndedChanged, this, [this] {
+      if (ctx_.session->sessionEnded() && !isLocked()) showScreenCover();
+    });
     connect(ctx_.session, &net::SessionManager::lockHinted, this, &LockManager::verifyServerLock);
   }
   applyIdlePolicy();
