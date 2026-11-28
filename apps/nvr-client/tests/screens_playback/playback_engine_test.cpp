@@ -424,3 +424,35 @@ TEST_F(PlaybackEngineTest, FallsBackToAlternateWhenNextNodeUnreachable) {
   EXPECT_EQ(c.receivedOf(proto::MsgType::OpenPlayback)[0].json.value("start_us", int64_t{0}), edge);
   EXPECT_NE(engine_.status(0).state, State::Error);
 }
+
+// 리뷰 M1: 앞 노드 구간이 경계 5초 전 프레임 없이 GAP · EOS 로 끝나면(장애 조치 틈 — 서버가 틈을 앞 endpoint 로 덮어 to_us 가
+// 다음 노드 시작이다) 미리 연결을 못 한다. 그때 열 때 받은 티켓(유효 60초)으로 붙지 않고 계획을 경계부터 다시 받아 새 티켓으로 붙는다.
+TEST_F(PlaybackEngineTest, RefetchesPlanAtEdgeWhenSegmentEndsBeforePreconnect) {
+  FakeMediaServer b;
+  ASSERT_TRUE(b.listen());
+  const qint64 edge = kT + 60'000'000;
+  QList<qint64> plan_from;
+  engine_.setPlan([&](const QString&, qint64 from, PlaybackEngine::PlanDone done) {
+    plan_from << from;
+    const QString ticket = QStringLiteral("tB-%1").arg(plan_from.size());  // 받을 때마다 새 티켓
+    std::vector<net::MediaEndpoint> eps;
+    if (from < edge) eps.push_back(at(QStringLiteral("n1"), server_.port(), QStringLiteral("tA"), from, edge));
+    eps.push_back(at(QStringLiteral("n2"), b.port(), ticket, std::max(from, edge), edge + 60'000'000));
+    done(eps, {});
+  });
+  engine_.setCameras({QStringLiteral("a")});
+  engine_.open(kT);
+  ASSERT_TRUE(waitReceived(proto::MsgType::OpenPlayback, 1));
+  sendFrames(sub(1, 0), kT, 3);  // 경계 5초 전에 한참 못 미친다
+  ASSERT_TRUE(test::waitFor([&] { return engine_.status(0).state == State::Playing; }));
+  EXPECT_TRUE(b.receivedOf(proto::MsgType::Hello).empty());
+  // 앞 노드에 이 뒤 녹화가 없다
+  server_.sendJson(proto::MsgType::Gap, sub(1, 0), {{"stream_id", sub(1, 0)}, {"from_us", kT + 3 * kFrameUs}, {"next_us", nullptr}});
+  ASSERT_TRUE(test::waitFor([&] { return b.receivedOf(proto::MsgType::Hello).size() == 1; }));
+  EXPECT_EQ(plan_from, (QList<qint64>{kT, edge}));
+  EXPECT_EQ(b.receivedOf(proto::MsgType::Hello)[0].json.value("ticket", ""), "tB-2");  // 열 때의 tB-1 이 아니다
+  ASSERT_TRUE(test::waitFor([&] { return b.receivedOf(proto::MsgType::OpenPlayback).size() == 1; }));
+  EXPECT_EQ(b.receivedOf(proto::MsgType::OpenPlayback)[0].json.value("start_us", int64_t{0}), edge);
+  ASSERT_TRUE(waitReceived(proto::MsgType::Close, 1));
+  EXPECT_NE(engine_.status(0).state, State::Gap);
+}
