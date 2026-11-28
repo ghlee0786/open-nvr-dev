@@ -68,7 +68,16 @@ const QString kProbeEndpoint = QStringLiteral("POST /api/v1/discovery/probe");
 const QString kNicsEndpoint = QStringLiteral("GET /api/v1/system/nics");
 const QString kEncoderEndpoint = QStringLiteral("POST /api/v1/discovery/encoder");
 const QString kNtpEndpoint = QStringLiteral("POST /api/v1/discovery/ntp");
-constexpr int kAuthAutoRetries = 2;  // 401 이 이만큼 이어지면 자동 재시도를 멈춘다(설계 S9-02)
+// 오류 글로만 401 인 결과(서버 판정 auth_failed 없음)는 이만큼 이어지면 자동 재시도를 멈춘다. 서버가 auth_failed 로 멈췄으면
+// 자동 재조사는 없다(설계 S9-02 — 3회에 잠그는 카메라).
+constexpr int kAuthAutoRetries = 2;
+
+// 인증 실패 칩 · 툴팁 — 「401 · 1회 · 재시도 멈춤」. 401 · 403 은 코드, 그 밖의 인증 Fault 는 「인증 거절」
+QString authStopText(const nlohmann::json& probe, int failures) {
+  const QString code = stepSub(probe, 1);
+  const QString why = code == QLatin1String("401") || code == QLatin1String("403") ? code : QStringLiteral("인증 거절");
+  return QStringLiteral("%1 · %2회 · 재시도 멈춤").arg(why).arg(failures);
+}
 const QString kPermission = QStringLiteral("camera.discover");
 const QString kManage = QStringLiteral("camera.manage");
 
@@ -2098,8 +2107,11 @@ void DiscoveryWizard::finishProbe(int index, const net::ApiResult& r) {
   t.third = third.isEmpty() ? QStringLiteral("none") : third;
   if (authFailed(t.probe)) {
     ++t.auth_failures;
-    // 401 이 한 번이면 한 번 더 묻고(시각 보정 · 일시 오류), 2회째에 멈춰 사람의 입력을 기다린다 — 카메라 계정 잠김 방지
-    if (t.auth_failures < kAuthAutoRetries) {
+    // 서버가 자격 증명 거절로 멈췄으면(auth_failed) 곧바로 사람의 입력을 기다린다 — 다시 조사하면 자격 증명을 또 보내 3회에
+    // 잠그는 카메라가 잠긴다(설계 S9-02). 오류 글로만 401 이면 예전처럼 한 번 더 묻는다(시각 보정 · 일시 오류).
+    const auto flag = t.probe.find("auth_failed");
+    const bool server_stopped = flag != t.probe.end() && flag->is_boolean() && flag->get<bool>();
+    if (!server_stopped && t.auth_failures < kAuthAutoRetries) {
       refreshProbe();
       probeTarget(index);
       return;
@@ -2224,7 +2236,7 @@ void DiscoveryWizard::refreshProbe() {
         if (const QString until = lockedUntil(t.probe); !until.isEmpty()) tip = QStringLiteral("풀림 예상 ") + until;
       } else if (authFailed(t.probe)) {
         status = QStringLiteral("인증 실패"), token = QStringLiteral("rect"), icon = QStringLiteral("x-circle-fill");
-        tip = QStringLiteral("401 · %1회 · 재시도 멈춤").arg(t.auth_failures);
+        tip = authStopText(t.probe, t.auth_failures);
       } else if (basicOnly(t.probe) && probeOk(t.probe) && !t.allow_basic) {
         // RTSP Basic 만 되는 카메라 — 카메라별로 허용해야 영상을 받는다(설계 S9-01 · 569)
         status = QStringLiteral("basic_only"), token = QStringLiteral("evt"), icon = QStringLiteral("triangle-fill");
@@ -2307,7 +2319,7 @@ void DiscoveryWizard::refreshProbe() {
     }
     const QString until = lockedUntil(t.probe);
     auth_chip_->setText(locked   ? (until.isEmpty() ? QStringLiteral("풀림 시각 모름") : QStringLiteral("풀림 예상 ") + until)
-                        : failed ? QStringLiteral("401 · %1회 · 재시도 멈춤").arg(std::max(1, t.auth_failures))
+                        : failed ? authStopText(t.probe, std::max(1, t.auth_failures))
                                  : t.error_text);
     auth_help_fail_->setVisible(failed);
     auth_help_lock_->setVisible(locked);
@@ -2648,9 +2660,21 @@ void DiscoveryWizard::applyGop(bool undo) {
         markPending(self->gop_apply_, kEncoderEndpoint);  // 서버에 없음 — 버튼에 드러내고 알림
         emit self->notice(QStringLiteral("서버 준비 중 — ") + kEncoderEndpoint);
       } else {
-        emit self->notice(QStringLiteral("GOP 를 바꾸지 못했습니다 — ") +
-                          (p == Probe::NoPermission ? ui::kit::permissionTooltip(kManage)
-                                                    : (r.error.message.isEmpty() ? QStringLiteral("서버 오류") : r.error.message)));
+        // 카메라 인증 잠금으로 보내지 않음(502 camera_failed reason auth_locked · retry_ms, R3.4-5) — 설계 S9-02 잠김 문구로
+        const json err = r.body.is_object() ? r.body.value("error", json::object()) : json::object();
+        const json details = err.is_object() ? err.value("details", json::object()) : json::object();
+        const bool locked = details.is_object() && details.value("reason", "") == "auth_locked";
+        const qint64 retry_ms = locked && details.contains("retry_ms") && details["retry_ms"].is_number()
+                                    ? details["retry_ms"].get<qint64>()
+                                    : 0;
+        const QString why =
+            locked ? (retry_ms > 0 ? QStringLiteral("카메라 잠김 · 풀림 예상 ") +
+                                         QDateTime::currentDateTime().addMSecs(retry_ms).toString(QStringLiteral("HH:mm"))
+                                   : QStringLiteral("카메라 잠김 · 풀림 시각 모름"))
+            : p == Probe::NoPermission ? ui::kit::permissionTooltip(kManage)
+            : r.error.message.isEmpty() ? QStringLiteral("서버 오류")
+                                        : r.error.message;
+        emit self->notice(QStringLiteral("GOP 를 바꾸지 못했습니다 — ") + why);
       }
       if (!undo) self->gop_original_.remove(key);
       self->refreshRecommendations();

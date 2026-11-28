@@ -82,7 +82,8 @@ QString stepSub(const nlohmann::json& probe, int index);
 // 걸린 시간 합(ms) — 단계 ms 를 하나도 주지 않으면 0
 qint64 stepsTotalMs(const nlohmann::json& probe);
 
-// 장치 단계가 인증으로 실패했는가(HTTP 401 · NotAuthorized)
+// 장치 단계가 인증으로 실패했는가 — 서버 판정 auth_failed(401 · 403 · 인증 Fault, R5.2 조사 인증 상한)를 먼저, 없으면
+// 오류 글(HTTP 401 · NotAuthorized)
 bool authFailed(const nlohmann::json& probe);
 // 카메라가 로그인을 잠갔는가(HTTP 423 · Locked) — 풀릴 때까지 다시 묻지 않는다
 bool authLocked(const nlohmann::json& probe);

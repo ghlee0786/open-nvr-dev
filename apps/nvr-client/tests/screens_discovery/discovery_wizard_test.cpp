@@ -6,6 +6,7 @@
 #include <QCheckBox>
 #include <QLabel>
 #include <QLineEdit>
+#include <QDateTime>
 #include <QSignalSpy>
 #include <QAbstractItemView>
 #include <QApplication>
@@ -50,6 +51,17 @@ json steps(const char* device_status, const char* device_error = nullptr) {
   return s;
 }
 
+// 서버가 자격 증명 거절로 조사를 멈춘 결과(probe.cpp stepDevice — 401 · 403 · 인증 Fault 모두 auth_failed, R5.2 조사 인증 상한).
+// device_error 는 서버 SoapClient 오류 글 그대로("HTTP <코드>[ <subcode> <reason>]").
+json serverAuthRejected(const char* device_error) {
+  json s = json::array({{{"step", 1}, {"status", "ok"}}, {{"step", 2}, {"status", "failed"}, {"error", device_error}}});
+  for (int i = 2; i < kStepCount; ++i)
+    s.push_back({{"step", i + 1},
+                 {"status", "failed"},
+                 {"error", "auth_failed: 카메라가 자격 증명을 거절해 조사를 멈췄다(계정 잠금 방지)"}});
+  return {{"probe_state", "failed"}, {"auth_failed", true}, {"time_offset_ms", 0}, {"steps", s}};
+}
+
 json probeFor(const std::string& user) {
   if (user != "admin") return {{"probe_state", "failed"}, {"steps", steps("failed", "HTTP 401")}};
   return {{"vendor", "Hanbit Optics"},
@@ -87,9 +99,11 @@ class DiscoveryWizardTest : public ::testing::Test {
                   {{"ip", "10.0.0.6"}, {"xaddrs", {"http://10.0.0.6/onvif/device_service"}}, {"camera_id", ""}},
                   {{"ip", "10.0.0.7"}, {"xaddrs", {"http://10.0.0.7/onvif/device_service"}}, {"camera_id", ""}}}}});
     });
-    http_.route("POST", "/api/v1/discovery/probe", [](const FakeHttpServer::Request& r) {
+    http_.route("POST", "/api/v1/discovery/probe", [this](const FakeHttpServer::Request& r) {
       const json in = r.json();
       if (in.value("host", "") == "10.0.60.9") return Response::error(500, "internal", "연결 실패");
+      if (!reject_.empty() && in.value("onvif_url", "").find("10.0.0.6") != std::string::npos)
+        return Response::json(200, serverAuthRejected(reject_.c_str()));
       // 10.0.0.6 은 처음엔 다른 계정이라 401
       const std::string url = in.value("onvif_url", "");
       std::string user = in.value("username", "");
@@ -128,6 +142,7 @@ class DiscoveryWizardTest : public ::testing::Test {
   net::RestClient rest_;
   int polls_ = 0;
   int created_ = 0;
+  std::string reject_;  // 비어 있지 않으면 10.0.0.6 조사는 서버가 이 오류 글로 auth_failed 를 돌려준다
   std::unique_ptr<DiscoveryWizard> wiz_;
 };
 
@@ -1013,4 +1028,64 @@ TEST(DiscoveryInstall, RegistersSettingsPageIntentAndAction) {
   EXPECT_NE(wizard->findChild<QWidget*>(QStringLiteral("S8")), nullptr);
   emit wizard->closeRequested();
   EXPECT_EQ(window.workspace(), Workspace::Live);
+}
+
+// 서버가 auth_failed(403 · 인증 Fault 포함)로 조사를 멈추면 클라이언트는 다시 조사하지 않는다 — 조사 한 번 자격 증명 ≤ 2 를
+// 또 보내면 3회에 잠그는 카메라가 잠긴다(총괄 U-054 · 설계 S9-02). 401 과 같은 「인증 실패」 칸 · 계정 다시 입력.
+TEST_F(DiscoveryWizardTest, ServerAuthFailedShowsAuthFailureWithoutAutoReprobe) {
+  const std::pair<const char*, const char*> cases[] = {
+      {"HTTP 403", "403 · 1회 · 재시도 멈춤"},
+      {"HTTP 400 ter:FailedAuthentication The security token could not be authenticated", "인증 거절 · 1회 · 재시도 멈춤"}};
+  for (const auto& [err, chip] : cases) {
+    SCOPED_TRACE(err);
+    reject_ = err;
+    polls_ = 0;
+    http_.clearRequests();
+    wiz_ = std::make_unique<DiscoveryWizard>(DiscoveryWizard::Deps{.rest = &rest_, .poll_ms = 10});
+    wiz_->resize(1440, 860);
+    find<QLineEdit>("S8-06-user")->setText(QStringLiteral("admin"));
+    find<QLineEdit>("S8-06-password")->setText(QStringLiteral("pw"));
+    scanAndWait();
+    find<QCheckBox>("S8-04-all")->click();
+    wiz_->goProbe();
+    ASSERT_TRUE(waitFor([&] { return !probing(); }));
+    ASSERT_EQ(wiz_->targets().size(), 2u);
+    EXPECT_EQ(wiz_->probeRows()->item(1, kStepCount + 1)->text(), QStringLiteral("인증 실패"));
+    EXPECT_EQ(http_.requests("POST", "/api/v1/discovery/probe").size(), 2);  // 카메라마다 한 번 — 재조사 0회
+    EXPECT_EQ(wiz_->targets()[1].auth_failures, 1);
+    EXPECT_TRUE(find("S9-02")->isVisibleTo(wiz_.get()));
+    EXPECT_EQ(find<QLabel>("S9-02-title")->text(), QStringLiteral("인증 실패"));
+    EXPECT_EQ(find<QLabel>("S9-02-chip")->text(), QString::fromUtf8(chip));
+    EXPECT_TRUE(find("S9-02-user")->isVisibleTo(wiz_.get()));  // 계정 다시 입력
+  }
+}
+
+// GOP 적용이 카메라 인증 잠금으로 보내지지 않으면(ed49 — 502 camera_failed reason auth_locked · retry_ms, R3.4-5) 「인증 실패」 ·
+// 서버 문장이 아니라 설계 S9-02 잠김 문구 「카메라 잠김 · 풀림 예상 HH:mm」(지금 + retry_ms)로 알린다(총괄 U-054 덧).
+TEST_F(DiscoveryWizardTest, GopApplyAuthLockedShowsCameraLocked) {
+  http_.route("POST", "/api/v1/discovery/encoder", [](const auto&) {
+    return Response::json(
+        502, {{"error",
+               {{"code", "camera_failed"},
+                {"message", "카메라 계정 잠금을 막으려고 보내지 않았다 — 이 카메라의 인증 거절이 이어졌거나 다른 연결이 계정을 확인하는 중"},
+                {"details", {{"reason", "auth_locked"}, {"retry_ms", 180000}}}}}});
+  });
+  find<QLineEdit>("S8-06-user")->setText(QStringLiteral("admin"));
+  find<QLineEdit>("S8-06-password")->setText(QStringLiteral("pw"));
+  scanAndWait();
+  wiz_->setSelected(QStringLiteral("urn:uuid:5"), true);
+  wiz_->goProbe();
+  ASSERT_TRUE(waitFor([&] { return !probing(); }));
+  ASSERT_TRUE(find("S9-04-gop-apply")->isEnabled());
+  QSignalSpy notices(wiz_.get(), &DiscoveryWizard::notice);
+  const QString before = QDateTime::currentDateTime().addMSecs(180000).toString(QStringLiteral("HH:mm"));
+  find<QAbstractButton>("S9-04-gop-apply")->click();
+  ASSERT_TRUE(waitFor([&] { return !notices.isEmpty(); }));
+  const QString after = QDateTime::currentDateTime().addMSecs(180000).toString(QStringLiteral("HH:mm"));
+  const QString text = notices.last().at(0).toString();
+  EXPECT_TRUE(text == QStringLiteral("GOP 를 바꾸지 못했습니다 — 카메라 잠김 · 풀림 예상 ") + before ||
+              text == QStringLiteral("GOP 를 바꾸지 못했습니다 — 카메라 잠김 · 풀림 예상 ") + after)
+      << text.toStdString();
+  EXPECT_EQ(wiz_->recommendation(QStringLiteral("gop")), QStringLiteral("todo"));  // 적용 안 됨 — 다시 누를 수 있다
+  EXPECT_EQ(http_.requests("POST", "/api/v1/discovery/encoder").size(), 1);
 }

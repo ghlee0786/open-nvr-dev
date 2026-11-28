@@ -94,6 +94,14 @@ std::string buildProbe(std::string_view types, std::string_view message_id) {
   return out;
 }
 
+std::vector<std::string> scopeValues(const std::vector<std::string>& scopes, std::string_view kind) {
+  std::vector<std::string> out;
+  const std::string prefix = "onvif://www.onvif.org/" + std::string(kind) + "/";
+  for (const auto& s : scopes)
+    if (s.starts_with(prefix)) out.push_back(urlDecode(std::string_view(s).substr(prefix.size())));
+  return out;
+}
+
 std::vector<DiscoveredDevice> parseProbeMatches(std::string_view text, const std::string& from_ip) {
   std::vector<DiscoveredDevice> out;
   pugi::xml_document doc;
