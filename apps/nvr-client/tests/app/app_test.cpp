@@ -659,6 +659,23 @@ TEST_F(AppTest, LogoutResetsWorkspaceAndLiveSaveTime) {
   EXPECT_TRUE(status->text().isEmpty()) << status->text().toStdString();
 }
 
+// U-046 시연 결함 2: 2×2(cam1 · cam2) → 1분할 → 2×2 로 돌아오면 cam2 칸이 비던 것 — 넘친 카메라는 숨김으로 남기고 알린 뒤
+// 분할을 늘리면 되돌린다(디자인 S1-03)
+TEST_F(AppTest, GridShrinkThenGrowRestoresHiddenCameras) {
+  AppController app(AppController::Options{});
+  app.start({http_a.url().toString()}, QStringLiteral("admin"), kPassword);
+  ASSERT_TRUE(waitFor([&] { return app.model()->tab(QStringLiteral("t1")) != nullptr && app.screensInstalled(); }, kWaitMs));
+  app.actions()->action(QStringLiteral("grid.layout.1x1"))->trigger();
+  EXPECT_EQ(app.model()->tab(QStringLiteral("t1"))->grid.cells.size(), 1u);
+  const QString notice = app.window()->statusBar()->currentMessage();
+  EXPECT_TRUE(notice.contains(QStringLiteral("1대")) && notice.contains(QStringLiteral("숨김"))) << notice.toStdString();
+  app.actions()->action(QStringLiteral("grid.layout.2x2"))->trigger();
+  QStringList shown;
+  for (const auto& c : app.model()->tab(QStringLiteral("t1"))->grid.cells)
+    if (c.camera) shown << QString::fromStdString(*c.camera);
+  EXPECT_EQ(shown, (QStringList{QStringLiteral("cam1"), QStringLiteral("cam2")}));
+}
+
 // spare 19: 같은 창에서 A 로그아웃 → B 로그인 — A 의 탭 · 카메라가 남지 않고, A 가 아직 올리지 못한 변경(디바운스 전)이
 // 로그아웃 뒤에도 · B 계정으로도 PUT 되지 않는다(B 의 서버 레이아웃을 덮어쓰지 않음). B 의 서버 판을 받아 보인다.
 TEST_F(AppTest, LogoutThenOtherUserLoginLoadsOwnLayoutWithoutUploadingPrevious) {
