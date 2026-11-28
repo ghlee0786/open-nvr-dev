@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <stdexcept>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -52,6 +53,16 @@ struct VolumeAcceptResult {
   int kept_locked = 0;              // 파일이 없지만 증거 잠금이라 그대로 둔 행
 };
 
+// 볼륨 비우기(drain) 결과 — state: draining(열린 파일이 남음) · drained
+struct VolumeDrainResult {
+  std::string state;
+  int open_files = 0;
+};
+// 비우는 볼륨의 카메라를 받을 다른 볼륨(active record · spare)이 없다(REST 409 no_target_volume)
+struct NoTargetVolume : std::logic_error {
+  using std::logic_error::logic_error;
+};
+
 class Recorder : public IFrameSink {
  public:
   Recorder(db::Database& db, nvr::store::RecIndex& index, nvr::store::KeyRing& keys, RecorderOptions opts);
@@ -88,6 +99,12 @@ class Recorder : public IFrameSink {
   // 쓰기 시작한다. 없는 볼륨은 std::out_of_range, 이미 쓰는 볼륨 · 다른 볼륨/노드의 표식이 있는 디스크 · 경로가 없는
   // 볼륨(마운트 빠짐)은 std::logic_error.
   VolumeAcceptResult acceptVolume(int64_t volume_id);
+  // 볼륨 비우기(PRD R12.5): 이 볼륨에 새 파일을 만들지 않고, 열린 파일은 다음 세그먼트 경계에서 닫아 그 카메라를 다른 볼륨으로
+  // 옮긴다. 열린 파일이 다 닫히면 drained. 없는 볼륨은 std::out_of_range, 받을 볼륨이 없으면 NoTargetVolume, 이미 비우는 중 ·
+  // 쓰지 않는(offline · failed) 볼륨은 std::logic_error.
+  VolumeDrainResult drainVolume(int64_t volume_id);
+  // 다시 쓰기 대상으로(active). 옮긴 카메라는 그대로 둔다. 비우는 중이 아니면 std::logic_error.
+  void undrainVolume(int64_t volume_id);
   // 녹화 큐에 들어 있는 바이트 합계(모든 카메라)
   size_t queuedBytes();
   // 녹화 상태(PRD R15 녹화 무결성 감시 · S5 R6): 녹화해야 하는 카메라(사용 · 녹화 끔 아님)에서 지금 − durable_us(디스크에 확인된
@@ -129,6 +146,8 @@ class Recorder : public IFrameSink {
   void fail(Camera& cam, const std::exception& ex);
   // 카메라를 다른 active record 볼륨(없으면 spare)으로 옮긴다 — 옮겼으면 true 이고 지금 항목부터 새 볼륨이 쓴다(run 의 handOff)
   bool moveCamera(Camera& cam);
+  // 비우는 볼륨에 열린 파일이 남지 않았으면 drained 로 둔다(mu_ 밖에서)
+  void checkDrained(Volume& v);
   void handOff(Camera& cam, std::deque<Item> rest);
   int64_t now() const;
   // 쓰기 스레드가 디스크에 확인된 시각을 카메라에 옮긴다
