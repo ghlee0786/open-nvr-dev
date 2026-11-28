@@ -14,13 +14,17 @@ namespace nvr::client::test {
 inline bool loginSession(FakeHttpServer& http, net::SessionManager& session, const QStringList& permissions) {
   nlohmann::json perms = nlohmann::json::array();
   for (const QString& p : permissions) perms.push_back(ss(p));
-  http.route("POST", QStringLiteral("/api/v1/auth/login"), [perms, &http](const FakeHttpServer::Request&) {
+  // 로그인 · 세션 재개(PRD R7.7 — 장애 조치는 재개, U-046 카드 2a)가 같은 모양으로 답한다
+  const auto answer = [perms, &http](const FakeHttpServer::Request&) {
     return FakeHttpServer::Response::json(
         200, {{"token", "tok"},
+              {"resume_secret", "sec"},
               {"user", {{"id", "u1"}, {"username", "admin"}}},
               {"permissions", perms},
               {"cluster", {{"nodes", nlohmann::json::array({{{"id", "A"}, {"url", ss(http.url().toString())}, {"role", "active"}}})}}}});
-  });
+  };
+  http.route("POST", QStringLiteral("/api/v1/auth/login"), answer);
+  http.route("POST", QStringLiteral("/api/v1/auth/resume"), answer);
   http.route("GET", QStringLiteral("/api/v1/events/stream"), [](const auto&) { return FakeHttpServer::Response::sseStream(); });
   session.login({http.url().toString()}, QStringLiteral("admin"), QStringLiteral("pw"));
   return waitUntil([&] { return session.state() == net::SessionManager::State::Online; }, 15000);

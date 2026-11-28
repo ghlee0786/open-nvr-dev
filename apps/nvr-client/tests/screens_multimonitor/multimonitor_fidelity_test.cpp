@@ -783,11 +783,14 @@ TEST_F(MultiMonitorFidelity, ServerSwitchIgnoresRequestsThatSlipThrough) {
 TEST_F(MultiMonitorFidelity, SessionFailoverLocksScreen) {
   test::FakeHttpServer http;
   ASSERT_TRUE(http.listen());
-  http.route("POST", "/api/v1/auth/login", [&](const test::FakeHttpServer::Request&) {
+  // 로그인 · 세션 재개(PRD R7.7 — 장애 조치는 재개, U-046 카드 2a)가 같은 모양으로 답한다
+  const auto answer = [&](const test::FakeHttpServer::Request&) {
     return test::FakeHttpServer::Response::json(
-        200, {{"token", "t"}, {"user", {{"id", "u1"}, {"username", "u"}}}, {"permissions", json::array()},
+        200, {{"token", "t"}, {"resume_secret", "sec"}, {"user", {{"id", "u1"}, {"username", "u"}}}, {"permissions", json::array()},
               {"cluster", {{"nodes", json::array({{{"id", "A"}, {"url", ss(http.url().toString())}, {"role", "active"}}})}}}});
-  });
+  };
+  http.route("POST", "/api/v1/auth/login", answer);
+  http.route("POST", "/api/v1/auth/resume", answer);
   http.route("GET", "/api/v1/events/stream", [](const auto&) { return test::FakeHttpServer::Response::sseStream(); });
   net::SessionManager session;
   session.login({http.url().toString()}, QStringLiteral("u"), QStringLiteral("비밀번호-1234"));

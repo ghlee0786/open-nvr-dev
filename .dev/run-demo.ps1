@@ -6,11 +6,15 @@
 #   -Slot: 포트 슬롯(scripts/lib/NvrPortSlot.psm1). 기본 0(포트 20000~), auto 는 빈 슬롯(1..49). 환경 변수 NVR_PORT_BASE 가
 #     있으면(scripts/e2e.ps1 이 띄울 때) 그 슬롯을 물려받는다. -Stop 은 같은 -Slot 의 것만 정리한다.
 #   -ApiPort · -MediaPort: 주면 슬롯의 포트(기준 + 0 · + 1) 대신 쓴다.
+#   -Cluster: 서버를 두 노드(A = 위 포트 · priority 100, B = 슬롯 node_b_* 포트) + 증인(같은 nvr-server 의 witness 역할)으로
+#     띄운다(헤디드 장애 조치 E2E — scripts/e2e.ps1 의 requires.nodes). 실행 폴더는 data/demo-cluster/slot-NN(A) · -b · -w ·
+#     -pki. 시험 PKI(scripts/e2e/cluster_pki.py)로 노드 인증서와 두 노드가 함께 쓰는 REST 인증서를 넣는다. -Stop 에도 준다.
 # 자세한 설명은 .dev/README-demo.md.
 param(
   [switch]$Stop,
   [switch]$Reset,
   [switch]$NoClient,
+  [switch]$Cluster,
   [string]$BuildDir = "build/check",
   [string]$Slot = "0",
   [int]$ApiPort = 0,
@@ -45,7 +49,7 @@ if ($env:NVR_PORT_BASE) {
   $slotInfo = $null
   for ($try = 0; $try -lt 5 -and -not $slotInfo; $try++) {
     $n = if ($Slot -eq "auto") { $probe = Enter-NvrPortSlot; Exit-NvrPortSlot $probe; $probe.Slot } else { [int]$Slot }
-    $pidFile = Join-Path (Get-NvrRunDir -Root $root -Kind demo -Slot $n) "pids.txt"
+    $pidFile = Join-Path (Get-NvrRunDir -Root $root -Kind $(if ($Cluster) { "demo-cluster" } else { "demo" }) -Slot $n) "pids.txt"
     try { $slotInfo = Enter-NvrPortSlot -Slot $n -Keeper -WatchPidFile $pidFile } catch {
       if ("$($_.Exception.Message)" -notmatch "사용 중") { throw }
       if ($Slot -ne "auto") {
@@ -56,9 +60,14 @@ if ($env:NVR_PORT_BASE) {
   if (-not $slotInfo) { throw "빈 포트 슬롯을 잡지 못했다(다른 실행과 연달아 겹쳤다) — 다시 돌린다" }
 }
 $base = $slotInfo.Base
-$demoRel = "data/demo/slot-{0:D2}" -f $slotInfo.Slot
+$demoKind = if ($Cluster) { "demo-cluster" } else { "demo" }
+$demoRel = "data/$demoKind/slot-{0:D2}" -f $slotInfo.Slot
 # -Stop 은 실행 폴더를 새로 만들지 않는다
-$demoDir = if ($Stop) { Join-Path $root $demoRel } else { Get-NvrRunDir -Root $root -Kind demo -Slot $slotInfo.Slot }
+$demoDir = if ($Stop) { Join-Path $root $demoRel } else { Get-NvrRunDir -Root $root -Kind $demoKind -Slot $slotInfo.Slot }
+# -Cluster: A 는 $demoDir, B · 증인 · 시험 PKI 는 그 옆 폴더(A 의 데이터 폴더 안에 두지 않는다)
+$nodeBDir = "$demoDir-b"
+$witnessDir = "$demoDir-w"
+$pkiDir = "$demoDir-pki"
 $runFile = Join-Path $demoDir "run.json"
 $pidFile = Join-Path $demoDir "pids.txt"
 if ($ApiPort -eq 0) { $ApiPort = Get-NvrPort -Base $base -Name api }
@@ -127,6 +136,8 @@ if ($Stop) {
     $run = Get-Content $runFile -Raw | ConvertFrom-Json
     if ($run.client_pid) { Stop-Pid $run.client_pid "nvr-client" }
     if ($run.server_pid) { Stop-Pid $run.server_pid "nvr-server" }
+    if ($run.PSObject.Properties["b_pid"] -and $run.b_pid) { Stop-Pid $run.b_pid "nvr-server 노드 B" }
+    if ($run.PSObject.Properties["w_pid"] -and $run.w_pid) { Stop-Pid $run.w_pid "nvr-server 증인" }
     if ($run.sim_pid) {
       Say "onvif-sim 을 내린다(mediamtx · 송출 ffmpeg 포함)"
       & python $simScript down --config $simConfig --port-base $base
@@ -153,12 +164,13 @@ if ($Reset -and (Test-Path $demoDir)) {
   Say "$demoRel 를 지우고 처음부터 시작한다"
   Remove-Item $demoDir -Recurse -Force
 }
+if ($Reset -and $Cluster) { foreach ($d in @($nodeBDir, $witnessDir, $pkiDir)) { if (Test-Path $d) { Remove-Item $d -Recurse -Force } } }
 New-Item -ItemType Directory -Force (Join-Path $demoDir "logs") | Out-Null
 $run = [ordered]@{ slot = $slotInfo.Slot; port_base = $base; keeper_pid = $slotInfo.KeeperPid }
 # pids.txt — 보관 프로세스가 감시하는 PID 목록(모두 죽으면 슬롯을 놓는다)
 function Save-Run {
   $run | ConvertTo-Json | Set-Content -Encoding utf8 $runFile
-  (@($PID, $run.sim_pid, $run.server_pid, $run.client_pid) | Where-Object { $_ }) -join " " | Set-Content -Encoding ascii $pidFile
+  (@($PID, $run.sim_pid, $run.server_pid, $run.b_pid, $run.w_pid, $run.client_pid) | Where-Object { $_ }) -join " " | Set-Content -Encoding ascii $pidFile
 }
 Save-Run
 Say "포트 슬롯 $($slotInfo.Slot)(기준 포트 $base$(if ($slotInfo.Inherited) { ' — 부모 실행에게서 물려받음' })) · 실행 폴더 $demoRel"
@@ -246,7 +258,32 @@ $cfg | Add-Member -NotePropertyName api_port -NotePropertyValue $ApiPort -Force
 $cfg | Add-Member -NotePropertyName media_port -NotePropertyValue $MediaPort -Force
 $cfg | Add-Member -NotePropertyName peer_port -NotePropertyValue $peerPort -Force
 $cfg | Add-Member -NotePropertyName onvif -Force -NotePropertyValue ([ordered]@{
-    discovery = [ordered]@{ multicast = $false; targets = @("127.0.0.1:$(Get-NvrPort -Base $base -Name sim_discovery)") } })
+    discovery = [ordered]@{ multicast = $false; targets = @("127.0.0.1:$(Get-NvrPort -Base $base -Name sim_discovery)")
+      # onvif-sim 카메라는 서버와 같은 루프백(127.0.0.1)에 뜬다 — 개발 판 시험 설정. 없으면 조사 · 등록이 400
+      # out_of_camera_subnet 「서버 자신의 주소다」(R15 카메라 대역 · 카드 I)
+      allow_loopback = $true } })
+if ($Cluster) {
+  # 두 노드 + 증인(PRD R7 — apps/nvr-server/tests/integration/cluster_test.cpp 의 startAll 과 같은 구성). 시간 상수는 운영 기본값
+  # 그대로 둔다 — 장애 조치 공백 상한(R7.6 계산 10.5초)이 그 값으로 정해진다.
+  $bApi = Get-NvrPort -Base $base -Name node_b_api
+  $bMedia = Get-NvrPort -Base $base -Name node_b_media
+  $bPeer = Get-NvrPort -Base $base -Name node_b_peer
+  $wPeer = Get-NvrPort -Base $base -Name witness_peer
+  function Endpoint([string]$id, [int]$port) { return [ordered]@{ node_id = $id; url = "https://127.0.0.1:$port" } }
+  $cfg | Add-Member -NotePropertyName node -NotePropertyValue ([ordered]@{ id = "node-a"; name = "노드 A" }) -Force
+  $cfg | Add-Member -NotePropertyName cluster -Force -NotePropertyValue ([ordered]@{
+      role = "member"; priority = 100; peers = @(Endpoint "node-b" $bPeer); witness = (Endpoint "witness" $wPeer) })
+  $bCfg = $cfg | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+  $bCfg.api_port = $bApi; $bCfg.media_port = $bMedia; $bCfg.peer_port = $bPeer
+  $bCfg.node = [ordered]@{ id = "node-b"; name = "노드 B" }
+  $bCfg.cluster = [ordered]@{ role = "member"; priority = 0; peers = @(Endpoint "node-a" $peerPort); witness = (Endpoint "witness" $wPeer) }
+  $wCfg = [ordered]@{ data_dir = "."; bind = "127.0.0.1"; log = @{ dir = "logs"; level = "info" }; peer_port = $wPeer
+    node = [ordered]@{ id = "witness"; name = "증인" }
+    cluster = [ordered]@{ role = "witness"; peers = @((Endpoint "node-a" $peerPort), (Endpoint "node-b" $bPeer)) } }
+  foreach ($d in @($nodeBDir, $witnessDir)) { New-Item -ItemType Directory -Force (Join-Path $d "logs") | Out-Null }
+  $bCfg | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 (Join-Path $nodeBDir "nvr-server.json")
+  $wCfg | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 (Join-Path $witnessDir "nvr-server.json")
+}
 $cfg | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 $config
 # 서버 보안 2차(REST · Media TLS)가 들어간 판인지 — 그 판의 nvr-server 는 인증서 넣기 옵션(--import-cert)을 갖고,
 # 인증서 없이는 REST 를 열지 않는다(개발 판은 첫 실행 때 <실행 폴더>/tls/active.pem 에 자체 서명 인증서를 스스로 만든다).
@@ -283,6 +320,46 @@ public static class DemoTlsPin {
 }
 $run.api_base = $apiBase
 $run.fingerprint = $null
+if ($Cluster) {
+  # 이 PC 에 갖춰지지 않은 것(제품 결함이 아님)은 종료 코드 3 — scripts/e2e.ps1 이 그 시나리오를 건너뜀으로 센다.
+  # 그 밖의 실패(증인 · B 가 끝남 · A 가 Active 가 되지 않음 · 인증서 넣기 실패)는 throw(종료 코드 1) = 실패.
+  if (-not $tls) { Warn "-Cluster 는 TLS 판 nvr-server 가 있어야 한다(노드 간 mTLS) — $serverExe"; exit 3 }
+  # stderr 를 내는 네이티브 명령은 ErrorActionPreference Stop 에서 throw 가 되므로 따로 띄워 종료 코드만 본다
+  if ((Start-Process python -ArgumentList @("-c", "`"import cryptography`"") -Wait -PassThru -WindowStyle Hidden).ExitCode -ne 0) { Warn "-Cluster 의 시험 PKI 에 python cryptography 가 있어야 한다(pip install cryptography)"; exit 3 }
+  # 노드 인증서 · 두 노드가 함께 쓰는 REST 인증서는 처음 띄우기 전에 한 번 넣는다(데이터 폴더 · 키도 이때 만든다)
+  function Invoke-ServerCommand([string]$dir, [string[]]$cmdArgs) {
+    $env:NVR_TEST_ASSUME_LOCAL_ADMIN = "1"  # 인증서 넣기는 로컬 OS 관리자만 — 개발 판 시험 변수(통합 시험과 같음)
+    try { & $serverExe --config (Join-Path $dir "nvr-server.json") --data-dir $dir @cmdArgs *> (Join-Path $dir "logs\import.out") }
+    finally { Remove-Item Env:NVR_TEST_ASSUME_LOCAL_ADMIN -ErrorAction SilentlyContinue }
+    if ($LASTEXITCODE -ne 0) { throw "nvr-server $($cmdArgs[0]) 실패(종료 코드 $LASTEXITCODE) — $dir\logs\import.out" }
+  }
+  & python (Join-Path $root "scripts\e2e\cluster_pki.py") $pkiDir node-a node-b witness
+  if ($LASTEXITCODE -ne 0) { throw "시험 PKI 를 만들지 못했다(scripts/e2e/cluster_pki.py — python cryptography)" }
+  foreach ($n in @(@{ id = "witness"; dir = $witnessDir; rest = $false }, @{ id = "node-a"; dir = $demoDir; rest = $true }, @{ id = "node-b"; dir = $nodeBDir; rest = $true })) {
+    $mark = Join-Path $n.dir "cluster-certs.done"
+    if (Test-Path $mark) { continue }
+    Invoke-ServerCommand $n.dir @("--import-node-cert", (Join-Path $pkiDir "$($n.id).crt"), "--key", (Join-Path $pkiDir "$($n.id).key"), "--cluster-ca", (Join-Path $pkiDir "ca.crt"))
+    if ($n.rest) { Invoke-ServerCommand $n.dir @("--import-cert", (Join-Path $pkiDir "server.crt"), "--key", (Join-Path $pkiDir "server.key")) }
+    Set-Content -Encoding ascii $mark "ok"
+  }
+  function Start-Node([string]$dir) {
+    return Start-Process $serverExe -ArgumentList @("--config", "`"$(Join-Path $dir 'nvr-server.json')`"", "--data-dir", "`"$dir`"") -WindowStyle Hidden -PassThru `
+      -RedirectStandardOutput (Join-Path $dir "logs\server.out") -RedirectStandardError (Join-Path $dir "logs\server.err")
+  }
+  # 증인은 REST 가 없고 노드 간 포트 하나만 연다 — 그 포트가 열릴 때까지
+  $w = Start-Node $witnessDir
+  $run.w_pid = $w.Id; $run.w_dir = $witnessDir
+  Save-Run
+  $deadline = (Get-Date).AddSeconds(30)
+  do {
+    Start-Sleep -Milliseconds 300
+    if ($w.HasExited) { throw "증인 nvr-server 가 끝나 버렸다 — $witnessDir\logs\server.*" }
+    $open = $false
+    try { $c = New-Object Net.Sockets.TcpClient; $c.Connect("127.0.0.1", $wPeer); $c.Close(); $open = $true } catch {}
+  } until ($open -or (Get-Date) -gt $deadline)
+  if (-not $open) { throw "증인 노드 간 포트 $wPeer 가 30초 안에 열리지 않았다" }
+  Say "3/6 증인을 띄웠다(노드 간 포트 $wPeer)"
+}
 Say "3/6 nvr-server 를 Dev 설정으로 시작한다(REST $apiBase · Media $(if ($tls) { 'tls' } else { 'tcp' })://127.0.0.1:$MediaPort · 데이터 $demoRel)"
 $p = Start-Process $serverExe -ArgumentList @("--config", "`"$config`"", "--data-dir", "`"$demoDir`"") -WindowStyle Hidden -PassThru `
   -RedirectStandardOutput (Join-Path $demoDir "logs\server.out") -RedirectStandardError (Join-Path $demoDir "logs\server.err")
@@ -309,7 +386,22 @@ do {
   }
 } until ($up -or (Get-Date) -gt $deadline)
 if (-not $up) { throw "nvr-server 가 뜨지 않았다 — $demoRel/logs/server.* · nvr-server.jsonl 을 본다" }
-$token = (Invoke-Api POST "/api/v1/auth/login" @{ user = $adminUser; password = $adminPassword }).token
+if ($Cluster) {
+  # B 는 A 가 뜬 뒤에(통합 시험과 같은 순서). A 가 임대를 얻어 Active 가 되어야 로그인이 된다 — 아래에서 다시 시도한다.
+  $b = Start-Node $nodeBDir
+  $run.b_pid = $b.Id; $run.b_dir = $nodeBDir; $run.a_dir = $demoDir; $run.b_api_base = "https://127.0.0.1:$bApi"
+  $run.server_exe = $serverExe  # scripts/e2e.ps1 이 노드를 죽였다 되살릴 때 같은 실행 파일 · 설정 · 데이터 폴더로
+  Save-Run
+  Say "3/6 노드 B 를 띄웠다(REST $($run.b_api_base) · 데이터 $(Split-Path $nodeBDir -Leaf)) — A 가 Active 가 될 때까지 로그인을 다시 시도한다"
+  $deadline = (Get-Date).AddSeconds(60)
+  $token = $null
+  do {
+    try { $token = (Invoke-Api POST "/api/v1/auth/login" @{ user = $adminUser; password = $adminPassword }).token } catch { Start-Sleep -Seconds 1 }
+    if ($b.HasExited) { throw "노드 B 가 끝나 버렸다 — $nodeBDir\logs\server.*" }
+  } until ($token -or (Get-Date) -gt $deadline)
+  if (-not $token) { throw "노드 A 에 60초 안에 로그인하지 못했다(Active 가 되지 않음) — $demoRel/logs/server.out 의 cluster.state" }
+}
+$token = if ($Cluster) { $token } else { (Invoke-Api POST "/api/v1/auth/login" @{ user = $adminUser; password = $adminPassword }).token }
 Say "3/6 서버가 떴다 — 관리자 '$adminUser' 로 로그인했다"
 
 # ---------------------------------------------------------------- 4. 첫 실행 준비
