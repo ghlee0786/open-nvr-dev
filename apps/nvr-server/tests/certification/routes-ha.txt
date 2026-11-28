@@ -98,6 +98,8 @@ api POST /api/v1/media-endpoints
 api POST /api/v1/regions
 api POST /api/v1/roles
 api POST /api/v1/storage/volumes/:id/accept
+api POST /api/v1/storage/volumes/:id/drain
+api POST /api/v1/storage/volumes/:id/undrain
 api POST /api/v1/system/config-backup
 api POST /api/v1/system/config-restore
 api POST /api/v1/system/crypto/reinit

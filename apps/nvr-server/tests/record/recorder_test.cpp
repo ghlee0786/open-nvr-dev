@@ -770,3 +770,39 @@ TEST(Recorder, MarkerRemovedMovesCamerasToAnotherRecordVolume) {
   EXPECT_EQ(files[1].start_us, t0 + 4 * kSec);  // 이미 연 세그먼트는 끝(4초)까지 쓰고 다음 IDR 에서 옮긴다
   verifyFile(env, files[1]);
 }
+
+// S5 R7b — drain(PRD R12.5): 그 볼륨에 새 파일을 만들지 않고, 열린 파일은 다음 세그먼트 경계(IDR)에서 닫고 다른 record 볼륨에
+// 새 파일을 연다. 열린 파일이 다 닫히면 drained. 받을 볼륨이 없으면 NoTargetVolume. undrain 은 active(옮긴 카메라는 그대로).
+TEST(Recorder, DrainMovesCamerasAtTheNextSegmentAndEndsDrained) {
+  Env env;
+  const fs::path vol1 = env.tmp.path() / "vol1";
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, RecorderOptions{{env.vol, vol1}, env.node});
+  rec.start();
+  rec.onStreamInfo(cam, 0, h264Params());
+  const int64_t t0 = pastStartUs(600 * kSec, 20 * kSec);
+  feed(rec, cam, t0, 2);
+  ASSERT_TRUE(waitUntil([&] { return rec.queuedBytes() == 0 && env.index->files().size() == 1; },
+                        std::chrono::seconds(10)));
+  const int64_t v0 = volumeAt(env, env.vol).id, v1 = volumeAt(env, vol1).id;
+  EXPECT_THROW(rec.drainVolume(999), std::out_of_range);
+  const auto r = rec.drainVolume(v0);
+  EXPECT_EQ(r.state, "draining");
+  EXPECT_EQ(r.open_files, 1);
+  EXPECT_EQ(volumeAt(env, env.vol).state, "draining");
+  EXPECT_THROW(rec.drainVolume(v0), std::logic_error);                             // 이미 비우는 중
+  EXPECT_THROW(rec.drainVolume(v1), nvr::server::record::NoTargetVolume);         // 남은 볼륨이 v0(비우는 중)뿐
+  feed(rec, cam, t0 + 2 * kSec, 4);
+  ASSERT_TRUE(waitUntil([&] { return volumeAt(env, env.vol).state == "drained"; }, std::chrono::seconds(10)));
+  rec.undrainVolume(v0);
+  EXPECT_EQ(volumeAt(env, env.vol).state, "active");
+  EXPECT_THROW(rec.undrainVolume(v0), std::logic_error);  // 비우는 중이 아니다
+  rec.stop();
+  const auto files = filesOf(env, cam);
+  ASSERT_EQ(files.size(), 2u);
+  EXPECT_EQ(files[0].volume_id, v0);
+  EXPECT_EQ(files[0].state, "closed");
+  EXPECT_EQ(files[1].volume_id, v1);
+  EXPECT_EQ(files[1].start_us, t0 + 4 * kSec);  // 열린 세그먼트(4초)를 끝까지 쓰고 다음 IDR 에서
+  verifyFile(env, files[1]);
+}

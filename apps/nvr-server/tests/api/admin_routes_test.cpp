@@ -740,3 +740,61 @@ TEST_F(AdminRoutesTest, StorageVolumeAcceptOverRest) {
   EXPECT_EQ(ok, 1);
   EXPECT_EQ(denied, 2);  // 재인증 실패 · 이미 쓰는 볼륨
 }
+
+// S5 R7b — POST /storage/volumes/{id}/drain · undrain(PRD R12.5): reason 필요, 받을 볼륨이 없으면 409 no_target_volume, 있으면
+// 202 {state, open_files}(열린 파일이 없으면 바로 drained) · 감사 storage.volume_drain, undrain 은 active · 감사 storage.volume_undrain.
+TEST_F(AdminRoutesTest, StorageVolumeDrainAndUndrain) {
+  nvr::store::KeyRing ring(*keys_);
+  const auto node = nvr::Uuid::generate();
+  const std::string base = "/api/v1/storage/volumes/" + std::to_string(vol_id_);
+  auto state = [&] {
+    for (const auto& v : index_->volumes())
+      if (v.id == vol_id_) return v.state;
+    return std::string();
+  };
+  {
+    record::Recorder rec(*db_, *index_, ring, record::RecorderOptions{{dir_.path() / "vol1"}, node});
+    rec.start();
+    ctx_.recorder = &rec;
+    EXPECT_EQ(call("POST", base + "/drain", login("monitor1", kPw), {{"reason", "점검"}}).first, 403);
+    auto [st, v] = call("POST", base + "/drain", admin_, json::object());
+    EXPECT_EQ(st, 400) << v.dump();
+    std::tie(st, v) = call("POST", base + "/drain", admin_, {{"reason", "점검"}});
+    EXPECT_EQ(st, 409) << v.dump();
+    EXPECT_EQ(v["error"]["code"], "no_target_volume");
+    EXPECT_EQ(state(), "active");
+    rec.stop();
+    ctx_.recorder = nullptr;
+  }
+  record::Recorder rec(*db_, *index_, ring, record::RecorderOptions{{dir_.path() / "vol1", dir_.path() / "vol2"}, node});
+  rec.start();
+  ctx_.recorder = &rec;
+  auto [st, v] = call("POST", base + "/drain", admin_, {{"reason", "점검"}});
+  ASSERT_EQ(st, 202) << v.dump();
+  EXPECT_EQ(v["state"], "drained");
+  EXPECT_EQ(v["open_files"], 0);
+  EXPECT_EQ(state(), "drained");
+  std::tie(st, v) = call("POST", base + "/drain", admin_, {{"reason", "다시"}});
+  EXPECT_EQ(st, 409) << v.dump();
+  std::tie(st, v) = call("POST", base + "/undrain", admin_, {{"reason", "점검 끝"}});
+  ASSERT_EQ(st, 200) << v.dump();
+  EXPECT_EQ(v["state"], "active");
+  EXPECT_EQ(state(), "active");
+  std::tie(st, v) = call("POST", base + "/undrain", admin_, {{"reason", "다시"}});
+  EXPECT_EQ(st, 409) << v.dump();
+  rec.stop();
+  ctx_.recorder = nullptr;
+
+  int ok = 0, denied = 0;
+  for (const auto& row : audits("storage.volume_drain")) {
+    if (row["result"] == "ok") {
+      ++ok;
+      EXPECT_EQ(row["detail"]["reason"], "점검");
+      EXPECT_EQ(row["detail"]["open_files"], 0);
+    }
+    if (row["result"] == "denied") ++denied;
+  }
+  EXPECT_EQ(ok, 1);
+  EXPECT_EQ(denied, 2);  // 받을 볼륨 없음 · 이미 비우는 중
+  EXPECT_EQ(audits("storage.volume_undrain").size(), 2u);  // ok · denied
+}
