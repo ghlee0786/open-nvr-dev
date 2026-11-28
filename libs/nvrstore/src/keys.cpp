@@ -1233,6 +1233,16 @@ size_t KeyRing::cachedCount() {
   return by_id_.size();
 }
 
+std::vector<KeyRing::DekName> KeyRing::liveDeks(DekScope scope) {
+  auto& I = *store_.impl_;
+  std::lock_guard sl(I.mu);
+  Stmt q(I.db, "SELECT id, camera_id, day, ref FROM dek WHERE scope=? ORDER BY id");
+  q.bind(1, std::string_view(scopeName(scope)));
+  std::vector<DekName> out;
+  while (q.step()) out.push_back({q.i64(0), q.text(1), q.text(2), q.text(3)});
+  return out;
+}
+
 void KeyRing::clear() {
   std::lock_guard lk(mu_);
   while (!lru_.empty()) evict(lru_.back());

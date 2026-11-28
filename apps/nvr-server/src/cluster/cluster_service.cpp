@@ -1046,7 +1046,17 @@ json ClusterService::leaseVote(const json& body) {
     }
     run_cv_.notify_all();
   } else if (adopted > epoch_) {
-    // 다른 노드가 더 큰 epoch 의 Active 다 — 곧바로 standby 로 내려와 따른다(R7.2 epoch).
+    // 다른 노드가 더 큰 epoch 의 Active 다 — 곧바로 standby 로 내려와 따른다(R7.2 epoch). 그 노드(갱신이면 요청한 노드,
+    // 이전이면 to)를 먼저 Active 피어로 적는다 — 하트비트로 아직 못 봤어도 failover 이벤트 · status 가 새 Active 를 안다.
+    const std::string& active = op == "renew" ? node : to;
+    {
+      std::lock_guard lk(mu_);
+      for (auto& p : peers_)
+        if (p.node == active) {
+          p.state = "active";
+          p.epoch = adopted;
+        }
+    }
     setState(State::Standby, adopted, "higher_epoch");
   }
   return out;

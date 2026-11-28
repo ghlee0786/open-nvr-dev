@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <condition_variable>
 #include <fstream>
 #include <map>
 #include <iterator>
@@ -805,4 +806,53 @@ TEST(Recorder, DrainMovesCamerasAtTheNextSegmentAndEndsDrained) {
   EXPECT_EQ(files[1].volume_id, v1);
   EXPECT_EQ(files[1].start_us, t0 + 4 * kSec);  // 열린 세그먼트(4초)를 끝까지 쓰고 다음 IDR 에서
   verifyFile(env, files[1]);
+}
+
+// 리뷰 1160 MINOR 1 — drain 이 열린 파일을 센 뒤 draining 을 세우기 전에 마지막 파일이 닫히면(쓰기 스레드는 draining 이 아니라
+// checkDrained 를 부르지 않는다) 볼륨이 draining 에 갇힌다. 세기 직후의 시험 훅(after_drain_count)에서 막아 둔 쓰기 스레드를
+// 풀어 그 파일을 닫게 한다 — 그래도 drained 로 끝나야 한다.
+TEST(Recorder, DrainEndsDrainedWhenTheLastFileClosesWhileCounting) {
+  Env env;
+  const fs::path vol1 = env.tmp.path() / "vol1";
+  const auto cam = env.addCamera("rtsp://x/main", "rtsp://x/sub");
+  std::atomic<bool> hold{false};
+  std::mutex gm;
+  std::condition_variable gcv;
+  bool go = false;
+  std::function<void()> after_count;
+  RecorderOptions o{{env.vol, vol1}, env.node};
+  o.before_write = [&](const fs::path&) {
+    if (!hold) return;
+    std::unique_lock l(gm);
+    gcv.wait_for(l, std::chrono::seconds(10), [&] { return go; });
+  };
+  o.after_drain_count = [&] {
+    if (after_count) after_count();
+  };
+  Recorder rec(*env.nvrdb, *env.index, *env.keys, o);
+  rec.start();
+  rec.onStreamInfo(cam, 0, h264Params());
+  const int64_t t0 = pastStartUs(600 * kSec, 20 * kSec);
+  feed(rec, cam, t0, 2);
+  ASSERT_TRUE(waitUntil([&] { return rec.queuedBytes() == 0 && env.index->files().size() == 1; },
+                        std::chrono::seconds(10)));
+  hold = true;
+  rec.onFrame(cam, 0, h264Frame(t0 + 2 * kSec, false));  // 쓰기 스레드가 before_write 에서 멈춘다
+  ASSERT_TRUE(waitUntil([&] { return rec.queuedBytes() == 0; }, std::chrono::seconds(10)));
+  rec.onChannelDown(cam, 0);  // 풀리면 이어서 파일을 닫는다
+  after_count = [&] {
+    {
+      std::lock_guard l(gm);
+      go = true;
+    }
+    gcv.notify_all();
+    waitUntil([&] { return env.index->files()[0].state != "open"; }, std::chrono::seconds(5));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));  // 닫은 쓰기 스레드가 draining 을 보고 지나갈 시간
+  };
+  const auto r = rec.drainVolume(volumeAt(env, env.vol).id);
+  EXPECT_EQ(r.open_files, 1);
+  EXPECT_NE(env.index->files()[0].state, "open");
+  EXPECT_TRUE(waitUntil([&] { return volumeAt(env, env.vol).state == "drained"; }, std::chrono::seconds(5)))
+      << "마지막 파일이 세는 동안 닫혀 draining 에 갇혔다: " << volumeAt(env, env.vol).state;
+  rec.stop();
 }

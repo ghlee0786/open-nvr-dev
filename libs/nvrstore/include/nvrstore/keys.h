@@ -211,6 +211,12 @@ class KeyRing {
   // 지운 key_id(감사 crypto.shred 용). 행이 없으면 nullopt.
   std::optional<int64_t> shred(DekScope scope, const std::string& camera_id, const std::string& day,
                                const std::string& ref, ShredReason reason);
+  // 파기되지 않은 DEK 의 이름(보존이 날마다 파기 (나) 를 정한다 — 행이 없는 날의 키도 찾게, PRD R2.6)
+  struct DekName {
+    int64_t key_id = 0;
+    std::string camera_id, day, ref;
+  };
+  std::vector<DekName> liveDeks(DekScope scope);
   // 캐시를 모두 제로화한다(모듈 ERROR · 종료).
   void clear();
   // 유휴 시간이 지난 캐시를 제로화한다(호출마다 함께 하고, 주기 작업이 불러도 된다).

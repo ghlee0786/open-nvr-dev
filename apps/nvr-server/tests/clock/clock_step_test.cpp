@@ -55,3 +55,20 @@ TEST_F(ClockStepTest, ReportsWallClockJumpsBeyondThreshold) {
 }
 
 }  // namespace
+
+// 리뷰 fcc9 MINOR 1(총괄) — 되돌릴 수 없는 보존(기간 만료 삭제 · DEK 파기)은 시계를 믿을 수 있을 때만: 도약을 본 뒤 24시간(단조
+// 시계)은 trustedForExpiry() 가 false. 시계가 1년 앞으로 뛰어도 그날 녹화 · 키를 지우지 않게.
+TEST_F(ClockStepTest, ExpiryIsNotTrustedForADayAfterAJump) {
+  EXPECT_FALSE(mon_->checkStep());
+  EXPECT_TRUE(mon_->trustedForExpiry());
+  advance(1'000'000);
+  wall_ += 365LL * 86'400'000'000;  // 시계가 1년 앞으로
+  EXPECT_TRUE(mon_->checkStep());
+  EXPECT_FALSE(mon_->trustedForExpiry());
+  advance(23LL * 3'600'000'000);
+  EXPECT_FALSE(mon_->checkStep());
+  EXPECT_FALSE(mon_->trustedForExpiry());
+  advance(2LL * 3'600'000'000);
+  EXPECT_FALSE(mon_->checkStep());
+  EXPECT_TRUE(mon_->trustedForExpiry());
+}

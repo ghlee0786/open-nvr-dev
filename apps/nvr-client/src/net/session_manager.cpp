@@ -344,6 +344,7 @@ void SessionManager::discover(std::vector<QUrl> candidates, size_t index, std::o
                  if (url == url_ && !home_lost_ms_) home_lost_ms_ = monoUs() / 1000;  // probe 와 같은 단절 시각
                } else {
                  round_reached_.push_back(url);
+                 if (url == url_) home_lost_ms_ = 0;  // 지금 노드가 다시 답한다 — probe 와 같게 단절 시각을 끈다
                }
                const json* st = r.ok && r.body.is_object() ? &r.body : nullptr;
                if (st && st->contains("state") && (*st)["state"].is_string() && st->contains("epoch") && (*st)["epoch"].is_number_integer()) {

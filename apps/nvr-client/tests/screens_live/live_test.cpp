@@ -840,6 +840,14 @@ TEST_F(LiveTest, PtzHoldsDuringFailoverAndReprobesAfter) {
   QTest::mouseRelease(left, Qt::LeftButton);
   QTest::qWait(300);
   EXPECT_EQ(moves(), held);  // 놓아도 보내지 않는다(서버 이동은 1초 뒤 저절로 멈춘다)
+  // 전환 중 다른 PTZ 칸을 골라 probe 가 성공해도 보류 글이 남는다(t183 c788 리뷰 MINOR 1)
+  server.route("GET", "/api/v1/cameras/cam3/ptz", [](const auto&) { return Response::json(200, {{"presets", json::array()}}); });
+  ptz.setCamera(QStringLiteral("cam3"), QStringLiteral("PTZ 3"));
+  ASSERT_TRUE(test::waitFor([&] { return !server.requests("GET", "/api/v1/cameras/cam3/ptz").isEmpty() && ptz.state()->state() == SState::Ready; }));
+  EXPECT_EQ(controller->text(), QStringLiteral("전환 중 · 조작 보류"));
+  EXPECT_FALSE(controls->isEnabled());
+  ptz.setCamera(QStringLiteral("cam2"), QStringLiteral("PTZ 2"));
+  ASSERT_TRUE(test::waitFor([&] { return ptz.state()->state() == SState::Ready; }));
   const qsizetype probes = server.requests("GET", "/api/v1/cameras/cam2/ptz").size();
   ptz.setSwitching(false);
   ASSERT_TRUE(test::waitFor([&] { return server.requests("GET", "/api/v1/cameras/cam2/ptz").size() == probes + 1; }));

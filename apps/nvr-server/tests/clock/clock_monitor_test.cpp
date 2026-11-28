@@ -117,6 +117,7 @@ TEST(ClockMonitor, OffsetOverOneSecondIsUnsyncedOnceAndRecovers) {
   m.checkNow();
   m.checkNow();
   EXPECT_FALSE(m.synced());
+  EXPECT_FALSE(m.trustedForExpiry());  // 동기화가 깨진 동안은 보존 만료 · 파기를 미룬다(리뷰 fcc9 MINOR 1)
   EXPECT_EQ(fired, 1);  // 바뀔 때 한 번
   EXPECT_NEAR(data["offset_ms"].get<double>(), 2500.0, 150.0);
   EXPECT_EQ(data["source"], ntp.address());
@@ -124,6 +125,7 @@ TEST(ClockMonitor, OffsetOverOneSecondIsUnsyncedOnceAndRecovers) {
   ntp.offset_us = 0;
   m.checkNow();
   EXPECT_TRUE(m.synced());
+  EXPECT_TRUE(m.trustedForExpiry());
 }
 
 TEST(ClockMonitor, NoReplyLongerThanLimitIsUnsynced) {

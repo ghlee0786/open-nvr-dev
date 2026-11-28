@@ -380,6 +380,27 @@ TEST(Session, LockedStepDownProbesNewActiveNotOldNode) {
   EXPECT_TRUE(c.a.requests("GET", "/api/v1/me").isEmpty());  // 내려간 A 에는 묻지 않는다
 }
 
+// t183 f498 리뷰 MINOR 1: 노드 발견은 지금 노드가 닿지 않으면 단절 시각을 켜고, 다시 답하면(Standby 로 돌아옴) 끈다(probe 와 같게).
+// 끄지 않으면 묵은 단절 시각 때문에 승격 유예가 지난 것으로 보여, Standby 로 알던 노드의 401 을 세어 잠긴 세션을 잘못 끝낸다.
+TEST(Session, DiscoverClearsHomeLostWhenHomeAnswersAgain) {
+  Cluster c;
+  SessionManager sm;
+  loginTo(sm, {c.a.url().toString()});
+  sm.setLocked(true);
+  sm.setPromotionGraceMs(500);
+  c.b.route("GET", "/api/v1/me", [](const auto&) { return Response::error(401, "unauthorized", QStringLiteral("모르는 토큰")); });
+  c.a.close();  // 한 바퀴: A 에 닿지 않음 → 단절 시각 켬
+  ASSERT_TRUE(waitFor([&] { return !c.b.requests("GET", "/api/v1/me").isEmpty(); }, 20000));
+  // A 가 Standby 로 돌아오고 B 가 새 Active — A 가 whois 에 답했으니 단절 시각을 끈다. B 는 로그인 때 standby 로 알던 노드라
+  // 그 401 은 승격 유예가 지나야만 센다 — A 가 답하는 동안에는 세지 않는다
+  whois(c.a, "A", "standby", 9);
+  whois(c.b, "B", "active", 9);
+  ASSERT_TRUE(c.a.restart());
+  const qsizetype asked = c.b.requests("GET", "/api/v1/me").size();
+  ASSERT_TRUE(waitFor([&] { return c.b.requests("GET", "/api/v1/me").size() >= asked + 2; }, 20000));
+  EXPECT_FALSE(sm.sessionEnded());
+}
+
 // whois 가 없는 서버(단일 서버 · HA 구성 아님 — 404)는 지금처럼 후보 순서대로 재개한다
 TEST(Session, WithoutWhoisFallsBackToCandidateOrder) {
   Cluster c;
