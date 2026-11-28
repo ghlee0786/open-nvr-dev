@@ -564,6 +564,19 @@ function Get-SkipReason($file) {
   return $(if ($p -and $p.Value) { "$($p.Value)" } else { $null })
 }
 
+# 데모 서버 · onvif-sim 로그를 가린 사본으로(파일마다 끝 3000줄). 시나리오마다 -Reset 이 로그를 지우므로 시나리오 증빙에 먼저 남긴다.
+function Save-ServerLogs([string]$dest) {
+  New-Item -ItemType Directory -Force $dest | Out-Null
+  foreach ($kind in @("demo", "demo-cluster")) {
+    $d = Join-Path $root ("data\{0}\slot-{1:D2}" -f $kind, $slotInfo.Slot)  # Get-NvrRunDir 는 폴더를 만든다 — 읽기만
+    foreach ($dir in @($d, "$d-b", "$d-w")) {
+      foreach ($log in @(Get-ChildItem -LiteralPath (Join-Path $dir "logs") -File -ErrorAction SilentlyContinue)) {
+        Copy-ProtectedText $log.FullName (Join-Path $dest "$kind-$(Split-Path -Leaf $dir)-$($log.Name)") 3000
+      }
+    }
+  }
+}
+
 # 시나리오마다 새 데이터 폴더 · 새 서버(-Reset)로 띄우고 끝나면 내린다 — 앞 시나리오가 남긴 상태(닫힌 탭 · 쌓인 이벤트 ·
 # 죽인 노드)가 다음 시나리오로 번지지 않게. 두 노드 시나리오도 같다(장애 조치로 죽인 노드는 다음 시나리오 전에 새로 뜬다).
 $script:up = $null
@@ -611,6 +624,7 @@ function Invoke-Scenarios($files, [string[]]$extra, [string]$kind) {
     elseif ($r.결과 -eq "건너뜀") { Warn "  건너뜀: $($r.이유)" }
     else { Warn "  실패: $($r.이유)" }
     $out += $r
+    if ($evRoot) { Save-ServerLogs (Join-Path (Join-Path $evRoot $r.시나리오) "server-logs") }
     $last = [object]::ReferenceEquals($f, $files[-1]) -and $kind -eq $script:lastKind
     if (-not ($Keep -and $last)) { Invoke-Demo (@("-Stop") + $extra) | Out-Null; $script:up = $null }
   }
@@ -653,16 +667,7 @@ if ($evRoot) {
   }
   $xml += "</testsuite></testsuites>"
   [IO.File]::WriteAllText((Join-Path $evRoot "junit.xml"), ($xml -join "`n"), (New-Object Text.UTF8Encoding $false))
-  $srvLogs = Join-Path $evRoot "server-logs"
-  New-Item -ItemType Directory -Force $srvLogs | Out-Null
-  foreach ($kind in @("demo", "demo-cluster")) {
-    $d = Join-Path $root ("data\{0}\slot-{1:D2}" -f $kind, $slotInfo.Slot)  # Get-NvrRunDir 는 폴더를 만든다 — 읽기만
-    foreach ($dir in @($d, "$d-b", "$d-w")) {
-      foreach ($log in @(Get-ChildItem -LiteralPath (Join-Path $dir "logs") -File -ErrorAction SilentlyContinue)) {
-        Copy-ProtectedText $log.FullName (Join-Path $srvLogs "$kind-$(Split-Path -Leaf $dir)-$($log.Name)") 3000
-      }
-    }
-  }
+  Save-ServerLogs (Join-Path $evRoot "server-logs")
   [ordered]@{
     suite = $suiteName; exit_code = $(if ($failed -gt 0) { 1 } else { 0 }); total = $results.Count; failed = $failed; skipped = $skipped
     passed = $results.Count - $failed - $skipped; started = $runStarted.ToString("o"); ended = (Get-Date).ToString("o")

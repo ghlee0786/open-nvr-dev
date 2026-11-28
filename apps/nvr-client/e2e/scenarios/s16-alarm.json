@@ -9,7 +9,7 @@
     { "note": "로그인 끝", "cmd": "wait", "objectName": "statusConnection", "property": "text", "value": "연결됨", "timeout_ms": 30000 },
     { "note": "창 › 알람 콘솔(alarm.console 의도)", "cmd": "invoke", "intent": "alarm.console", "args": {} },
     { "cmd": "wait", "objectName": "S16", "timeout_ms": 10000 },
-    { "note": "더미 카메라 이벤트가 알람으로 대기열에 올 때까지(콘솔은 15초마다 다시 받는다)", "cmd": "wait", "objectName": "S16", "property": "hasPending", "value": true, "timeout_ms": 60000 },
+    { "note": "더미 카메라 이벤트가 알람으로 대기열에 올 때까지(콘솔은 15초마다 다시 받는다) — 실행기가 시나리오마다 서버를 새로 띄우므로 첫 알람(cam09 Substation 이 90초마다 8초 끊김 → 녹화 공백)까지 기다린다", "cmd": "wait", "objectName": "S16", "property": "hasPending", "value": true, "timeout_ms": 150000 },
     { "cmd": "state", "objectName": "S16" },
     { "cmd": "state", "objectName": "S16-00-pending" },
     { "note": "q.pick — 맨 위 알람 고르기", "cmd": "click", "objectName": "S16-01-row-0" },

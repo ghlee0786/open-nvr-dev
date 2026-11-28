@@ -404,6 +404,15 @@ if ($Cluster) {
 $token = if ($Cluster) { $token } else { (Invoke-Api POST "/api/v1/auth/login" @{ user = $adminUser; password = $adminPassword }).token }
 Say "3/6 서버가 떴다 — 관리자 '$adminUser' 로 로그인했다"
 
+# 데모 볼륨은 개발 PC 디스크의 한 폴더다 — 디스크가 거의 찬 PC(사용률 > 기본 max_use_pct)에서는 첫 정리 때 storage.volume_full
+# (no_deletable_files)로 새 녹화를 곧바로 지워 녹화 · 재생 시나리오가 성립하지 않는다(U-053 헤드리스 1차, C: 96%).
+# 데모 볼륨 한도를 상한(99% · 예비 0)으로 올린다 — 녹화가 PC 디스크를 채우는 것은 데모 데이터 크기(-Reset)로 막는다.
+foreach ($v in @(Invoke-Api GET "/api/v1/storage/volumes" -token $token | ForEach-Object { $_.items } | Where-Object { $_.id })) {
+  try {
+    Invoke-Api PUT "/api/v1/storage/volumes/$($v.id)" @{ max_use_pct = 99; reserve_gb = 0 } $token | Out-Null
+  } catch { Warn "데모 볼륨 $($v.id) 한도를 바꾸지 못했다 — $($_.Exception.Message)" }
+}
+
 # ---------------------------------------------------------------- 4. 첫 실행 준비
 # PowerShell 5.1 은 빈 JSON 배열을 원소 하나로 내므로 실제 카메라만 센다
 $cameras = @(Invoke-Api GET "/api/v1/cameras" -token $token | ForEach-Object { $_ } | Where-Object { $_.id })
