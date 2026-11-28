@@ -294,6 +294,11 @@ void registerCameraRoutes(ApiServer& api, RouteContext& d) {
             [&d](const Request& req, Response& res, const auth::Principal& p) {
               const json in = body(req);
               auto c = in.get<dto::Camera>();
+              // 보존 일수를 주지 않은 새 카메라는 설치 때 정한 기본값(settings.recording_defaults — R22.13 RetentionDays)
+              if (!(in.contains("recording") && in["recording"].is_object() && in["recording"].contains("retention_days")))
+                if (auto def = db::SettingsRepo(*d.db).get("recording_defaults");
+                    def && def->is_object() && (*def)["retention_days"].is_number_integer())
+                  c.recording.retention_days = (*def)["retention_days"].get<int>();
               if (c.id.empty()) {
                 c.id = newId();
               } else if (auto u = nvr::Uuid::parse(c.id)) {

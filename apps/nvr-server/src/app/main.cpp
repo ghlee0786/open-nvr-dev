@@ -111,6 +111,10 @@ int main(int argc, char** argv) {
       for (int k = 1; k < argc; ++k) {
         const std::string a = argv[k];
         if (a == "--setup") continue;
+        if ((a == "--data-dir" || a == "--instance" || a == "--port-base") && k + 1 < argc) {
+          ++k;  // 개발 판 인자 — 설정 적용은 설정 파일의 값만 본다
+          continue;
+        }
         if ((a == "--config" || a == "--answers") && k + 1 < argc) {
           const std::string val = utf8Arg(argv, ++k);
           (a == "--config" ? config : answers) = std::filesystem::path(std::u8string(val.begin(), val.end()));
