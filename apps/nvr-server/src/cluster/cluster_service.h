@@ -59,6 +59,7 @@ struct ClusterConfig {
   Endpoint witness;  // url 이 비면 증인 없음(role=witness 인 nvr-server)
   PeerTls tls;       // 거는 쪽 노드 인증서 · 클러스터 CA
   int priority = 0;
+  bool auto_failback = false;  // 자동 되돌림(R7.2, 설정 cluster.auto_failback — 기본 끔)
   // 시간 상수(PRD R7.2). 시험은 줄여서 쓴다.
   int heartbeat_ms = 1000, lease_ms = 5000, grace_ms = 1000, fail_threshold = 3, acquire_retry_ms = 500,
       cold_start_wait_ms = 10000, switchover_catchup_ms = 10000, crypto_fail_ms = 60000;

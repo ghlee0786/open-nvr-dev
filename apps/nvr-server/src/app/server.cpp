@@ -460,6 +460,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   cluster::ClusterConfig cc;
   cc.role = cfg.cluster.role;
   cc.priority = cfg.cluster.priority;
+  cc.auto_failback = cfg.cluster.auto_failback;
   cc.lease_ms = cfg.cluster.lease_ms;
   // 반동기 보관함 항목은 클러스터 공용 설정 키(CK)로 AEAD(R7.4) — 증인은 내용을 모른다.
   cc.hold_seal = [&secrets](std::string_view aad, const std::vector<uint8_t>& plain) { return secrets.seal(aad, plain); };
@@ -732,7 +733,7 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     pending.cv.notify_all();
   });
   // fenced 면 isActive()(임대) 가 false 라 아래 처리가 ONVIF 조사를 멈추고 녹화는 이어 간다(PRD R7.3).
-  cluster.on_state_change = [&pending, &media, &cluster, grace_s = cc.fenced_media_grace_s](cluster::State s) {
+  cluster.on_state_change = [&pending, &media, &cluster, grace_s = cfg.cluster.fenced_media_grace_s](cluster::State s) {
     {
       std::lock_guard lk(pending.mu);
       pending.role = true;
