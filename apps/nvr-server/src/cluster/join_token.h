@@ -6,12 +6,25 @@
 // 첫 노드는 비밀의 해시만 nvr.db 로컬 값(cluster_state — 복제 · oplog 없음)에 둔다. 토큰 값은 로그 · 감사 · 설치 기록에 넣지 않는다.
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
 
+#include <nlohmann/json.hpp>
+
 #include "db/database.h"
+
+namespace nvr::tls {
+class CertStore;
+}
+namespace nvr::server::api {
+class ApiServer;
+}
+namespace nvr::server::auth {
+struct AuditEvent;
+}
 
 namespace nvr::server::cluster {
 
@@ -46,6 +59,25 @@ class JoinTokenStore {
   db::Database& db_;
   std::function<int64_t()> now_;
 };
+
+// 7444 등록 처리기 POST /api/v1/cluster/join(인증서 없는 연결 — 피어 문 ApiServer::requirePeerCert 가 이 경로만 통과시킨다).
+// 요청 {secret, node_id, url, role: member · witness, csr} → 토큰을 consume 하고(한 번만) 클러스터 CA 로 CSR 에 노드 인증서를
+// 발급, 200 {chain_pem, ca_pem, cluster: cluster_info()}. 토큰 거부는 403 join_refused{reason: token_*}, 형식 오류는 400.
+// 성공하면 on_joined(node_id, url, role) — 서버는 ClusterService::allowPeer 와 설정 기록 · MAC 다시 봉인을 한다.
+// 감사 cluster.join(ok · failed + 사유, 대상 node_id) — 토큰 비밀은 감사 · 응답 · 로그에 넣지 않는다.
+struct JoinRouteDeps {
+  JoinTokenStore* store = nullptr;
+  nvr::tls::CertStore* certs = nullptr;  // 클러스터 CA 키를 가진 이 노드의 노드 인증서 저장소
+  std::function<nlohmann::json()> cluster_info;
+  std::function<void(const std::string& node_id, const std::string& url, const std::string& role)> on_joined;
+  std::function<void(const auth::AuditEvent&)> audit;
+};
+void registerJoinRoute(api::ApiServer& peer_api, JoinRouteDeps deps);
+
+// 등록된 노드를 nvr-server.json 에 남긴다: member 는 cluster.peers(설치 때 주소만 적은 자리 — url 이 같은 항목 — 에 node_id 를
+// 채우고, 없으면 더함), witness 는 cluster.witness. 다른 키는 그대로. 부른 쪽이 설정 MAC 을 다시 봉인한다.
+bool rememberJoinedPeer(const std::filesystem::path& config_file, const std::string& node_id, const std::string& url,
+                        const std::string& role);
 
 // 클러스터 CA 인증서 PEM 의 지문(SHA-256 hex). PEM 이 아니면 "".
 std::string caFingerprint(std::string_view ca_pem);

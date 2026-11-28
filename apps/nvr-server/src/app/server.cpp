@@ -1,6 +1,7 @@
 #include "app/server.h"
 #include "app/setup_command.h"
 #include "app/upgrade_commands.h"
+#include "cluster/join_token.h"
 
 #include <kcrypto/kcrypto.h>
 
@@ -448,6 +449,8 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
     tc.mtls = true;
     tc.allow_tls13 = cfg.tls.allow_tls13;
     tc.allowed_node_ids = cfg.cluster.peer_ids;
+    // 조인 토큰이 살아 있는 동안만 인증서 없는 등록 핸드셰이크를 받는다(R17.4 예외 · Q51 「가」)
+    tc.enroll_open = [&db] { return cluster::JoinTokenStore(*db).anyLive(); };
     tc.on_peer_rejected = [](const std::string& reason, const std::optional<std::string>& node) {
       const auto colon = reason.find(": ");  // "cert_untrusted: <사유>"
       cluster::PeerFaultLog::instance().fault("in", node.value_or("-"), reason.substr(0, colon),
@@ -515,6 +518,37 @@ int runServer(const Config& cfg, const std::atomic<bool>& stop, std::ostream* pr
   cc.witness = {cfg.cluster.witness_id, cfg.cluster.witness};
   cc.tls = peer_tls;
   cluster::ClusterService cluster(*db, api, peer_api.get(), cc);
+  // 7444 등록 처리기(R17.4 예외 · Q51 「가」) — 클러스터 CA 키가 있는 노드(첫 노드)가 합류 노드에 노드 인증서를 발급한다.
+  // 성공하면 그 노드를 실행 중에 받고(allowPeer — 다시 시작 없음) nvr-server.json 에 남긴 뒤 설정 MAC 을 다시 봉인한다.
+  // 하트비트 · 임대 대상은 설정 cluster.peers(설치 때 적은 주소)를 다시 시작할 때 읽는다.
+  std::unique_ptr<cluster::JoinTokenStore> join_store;
+  std::unique_ptr<KekTlsKeyWrap> join_wrap;
+  std::unique_ptr<nvr::tls::CertStore> join_certs;
+  if (peer_api) {
+    join_store = std::make_unique<cluster::JoinTokenStore>(*db);
+    join_wrap = std::make_unique<KekTlsKeyWrap>(*keystore, node_id, "node");
+    join_certs = std::make_unique<nvr::tls::CertStore>(nodeCertDir(cfg), *join_wrap);
+    cluster::JoinRouteDeps jd;
+    jd.store = join_store.get();
+    jd.certs = join_certs.get();
+    jd.cluster_info = [&cfg, node_id] {
+      json peers = json::array();
+      for (size_t i = 0; i < cfg.cluster.peers.size(); ++i)
+        peers.push_back({{"node_id", i < cfg.cluster.peer_ids.size() ? cfg.cluster.peer_ids[i] : ""}, {"url", cfg.cluster.peers[i]}});
+      return json{{"node_id", node_id},
+                  {"peers", peers},
+                  {"witness", {{"node_id", cfg.cluster.witness_id}, {"url", cfg.cluster.witness}}}};
+    };
+    jd.on_joined = [&](const std::string& id, const std::string& url, const std::string& role) {
+      cluster.allowPeer(id);
+      if (!cfg.config_file.empty() && cluster::rememberJoinedPeer(cfg.config_file, id, url, role))
+        config_mac.resealAll();
+      else
+        nvr::log::json({{"level", "error"}, {"event", "cluster.join_config_failed"}, {"node", id}});
+    };
+    jd.audit = [&audit](const auth::AuditEvent& e) { audit.write(e); };
+    cluster::registerJoinRoute(*peer_api, jd);
+  }
   rules_cluster = &cluster;  // Active 노드만 규칙을 실행한다
   // cluster 가 사라지기 전에 규칙 엔진을 멈추고 합류한다 — 작업 스레드가 사라진 cluster 를 보지 않게(리뷰 7a92 MINOR 1)
   struct RulesClusterGuard {

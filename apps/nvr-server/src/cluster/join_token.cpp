@@ -2,12 +2,17 @@
 
 #include <kcrypto/kcrypto.h>
 
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <stdexcept>
 
 #include <nlohmann/json.hpp>
 
+#include "api/api_server.h"
+#include "auth/audit_log.h"
 #include "nvrcore/encoding.h"
+#include "nvrcore/log.h"
 #include "nvrcore/time.h"
 #include "nvrtls/cert_store.h"
 
@@ -104,6 +109,88 @@ bool JoinTokenStore::anyLive() {
   for (const auto& e : list)
     if (!e.value("used", false) && e.value("exp_us", int64_t{0}) > now()) return true;
   return false;
+}
+
+void registerJoinRoute(api::ApiServer& peer_api, JoinRouteDeps d) {
+  peer_api.publicRoute("POST", "/api/v1/cluster/join", [d](const httplib::Request& req, httplib::Response& res) {
+    const json b = json::parse(req.body, nullptr, false);
+    const std::string node_id = b.is_object() ? b.value("node_id", "") : "";
+    auto audit = [&](const char* result, const std::string& reason, json detail) {
+      nvr::log::json({{"level", *result == 'o' ? "info" : "warn"}, {"event", "cluster.join"}, {"node", node_id},
+                      {"result", result}, {"reason", reason}});
+      if (!d.audit) return;
+      auth::AuditEvent ev;
+      ev.action = "cluster.join";
+      ev.category = "security";
+      ev.ip = req.remote_addr;
+      ev.target = node_id;
+      ev.result = result;
+      ev.reason = reason;
+      ev.detail = std::move(detail);
+      d.audit(ev);
+    };
+    if (!b.is_object() || node_id.empty() || node_id.size() > 128 || !b.contains("csr") || !b["csr"].is_string() ||
+        !b.contains("secret") || !b["secret"].is_string()) {
+      nvr::log::json({{"level", "warn"}, {"event", "cluster.join_bad_request"}});  // 형식 오류는 감사하지 않는다(토큰 판정 전)
+      return api::sendError(res, 400, "bad_request", "node_id · secret · csr 이 필요하다");
+    }
+    const std::string url = b.value("url", ""), role = b.value("role", "member");
+    if (role != "member" && role != "witness") {
+      nvr::log::json({{"level", "warn"}, {"event", "cluster.join_bad_request"}, {"role", role}});
+      return api::sendError(res, 400, "bad_request", "role 은 member · witness 다", {{"field", "role"}});
+    }
+    const JoinCheck c = d.store->consume(b["secret"].get<std::string>());
+    if (c != JoinCheck::Ok) {
+      audit("failed", joinCheckName(c), {{"url", url}, {"role", role}});
+      return api::sendError(res, 403, "join_refused", "조인 토큰을 받을 수 없다", {{"reason", joinCheckName(c)}});
+    }
+    std::string chain;
+    try {
+      chain = d.certs->issueNodeCert(b["csr"].get<std::string>(), node_id);
+    } catch (const std::exception& e) {
+      audit("failed", "csr_rejected", {{"url", url}, {"role", role}});
+      return api::sendError(res, 400, "bad_request", std::string("CSR 을 서명하지 못했다: ") + e.what(), {{"field", "csr"}});
+    }
+    if (d.on_joined) d.on_joined(node_id, url, role);
+    audit("ok", "", {{"url", url}, {"role", role}});
+    api::sendJson(res, 200,
+                  {{"chain_pem", chain}, {"ca_pem", d.certs->clusterCaPem()},
+                   {"cluster", d.cluster_info ? d.cluster_info() : json::object()}});
+  });
+}
+
+bool rememberJoinedPeer(const std::filesystem::path& config_file, const std::string& node_id, const std::string& url,
+                        const std::string& role) {
+  std::ifstream in(config_file, std::ios::binary);
+  auto c = nlohmann::ordered_json::parse(std::string(std::istreambuf_iterator<char>(in), {}), nullptr, false);
+  in.close();
+  if (!c.is_object()) return false;
+  auto& cl = c["cluster"];
+  if (!cl.is_object()) cl = nlohmann::ordered_json::object();
+  const nlohmann::ordered_json entry = {{"node_id", node_id}, {"url", url}};
+  if (role == "witness") {
+    cl["witness"] = entry;
+  } else {
+    auto& peers = cl["peers"];
+    if (!peers.is_array()) peers = nlohmann::ordered_json::array();
+    bool placed = false;
+    for (auto& p : peers)
+      if (p.is_object() && (p.value("node_id", "") == node_id || (!url.empty() && p.value("url", "") == url))) {
+        p = entry;  // 설치 때 주소만 적어 둔 자리에 node_id 를 채운다
+        placed = true;
+        break;
+      }
+    if (!placed) peers.push_back(entry);
+  }
+  const std::filesystem::path tmp = config_file.string() + ".tmp";
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    out << c.dump(2) << "\n";
+    if (!out.good()) return false;
+  }
+  std::error_code ec;
+  std::filesystem::rename(tmp, config_file, ec);
+  return !ec;
 }
 
 std::string caFingerprint(std::string_view ca_pem) {
