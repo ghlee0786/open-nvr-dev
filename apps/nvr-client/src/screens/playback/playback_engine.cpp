@@ -296,7 +296,23 @@ bool PlaybackEngine::crossEdge(int index) {
   detachTile(index);
   t.plan.erase(t.plan.begin());
   t.next_asked = false;
-  openSegment(index, edge);
+  const QString& node = t.plan.front().node_id;
+  if (t.next.conn || node.isEmpty() || node == primary_node_) {
+    openSegment(index, edge);
+    return true;
+  }
+  // 미리 연결하지 못했다(경계 5초 전 프레임 없이 GAP · EOS 로 끝남 — 장애 조치 틈). 열 때 받은 티켓은 60초가 지났을 수 있으므로
+  // 계획을 경계부터 다시 받아 새 티켓으로 붙는다(리뷰 M1)
+  setState(index, State::Loading);
+  const quint64 gen = plan_gen_;
+  QPointer<PlaybackEngine> self(this);
+  plan_(t.camera, edge, [self, gen, index, edge](std::vector<net::MediaEndpoint> eps, net::ApiError) {
+    if (!self || gen != self->plan_gen_ || index >= self->tileCount()) return;
+    Tile& tile = self->tiles_[static_cast<size_t>(index)];
+    if (tile.remote.conn || tile.plan.empty()) return;  // 그사이 다시 열었다
+    if (!eps.empty()) tile.plan = std::move(eps);       // 못 받으면 가진 계획(옛 티켓)으로라도 붙어 본다
+    self->openSegment(index, edge);
+  });
   return true;
 }
 
