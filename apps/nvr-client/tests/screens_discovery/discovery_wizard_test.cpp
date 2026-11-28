@@ -6,6 +6,7 @@
 #include <QCheckBox>
 #include <QLabel>
 #include <QLineEdit>
+#include <QDateTime>
 #include <QSignalSpy>
 #include <QAbstractItemView>
 #include <QApplication>
@@ -1057,4 +1058,34 @@ TEST_F(DiscoveryWizardTest, ServerAuthFailedShowsAuthFailureWithoutAutoReprobe) 
     EXPECT_EQ(find<QLabel>("S9-02-chip")->text(), QString::fromUtf8(chip));
     EXPECT_TRUE(find("S9-02-user")->isVisibleTo(wiz_.get()));  // 계정 다시 입력
   }
+}
+
+// GOP 적용이 카메라 인증 잠금으로 보내지지 않으면(ed49 — 502 camera_failed reason auth_locked · retry_ms, R3.4-5) 「인증 실패」 ·
+// 서버 문장이 아니라 설계 S9-02 잠김 문구 「카메라 잠김 · 풀림 예상 HH:mm」(지금 + retry_ms)로 알린다(총괄 U-054 덧).
+TEST_F(DiscoveryWizardTest, GopApplyAuthLockedShowsCameraLocked) {
+  http_.route("POST", "/api/v1/discovery/encoder", [](const auto&) {
+    return Response::json(
+        502, {{"error",
+               {{"code", "camera_failed"},
+                {"message", "카메라 계정 잠금을 막으려고 보내지 않았다 — 이 카메라의 인증 거절이 이어졌거나 다른 연결이 계정을 확인하는 중"},
+                {"details", {{"reason", "auth_locked"}, {"retry_ms", 180000}}}}}});
+  });
+  find<QLineEdit>("S8-06-user")->setText(QStringLiteral("admin"));
+  find<QLineEdit>("S8-06-password")->setText(QStringLiteral("pw"));
+  scanAndWait();
+  wiz_->setSelected(QStringLiteral("urn:uuid:5"), true);
+  wiz_->goProbe();
+  ASSERT_TRUE(waitFor([&] { return !probing(); }));
+  ASSERT_TRUE(find("S9-04-gop-apply")->isEnabled());
+  QSignalSpy notices(wiz_.get(), &DiscoveryWizard::notice);
+  const QString before = QDateTime::currentDateTime().addMSecs(180000).toString(QStringLiteral("HH:mm"));
+  find<QAbstractButton>("S9-04-gop-apply")->click();
+  ASSERT_TRUE(waitFor([&] { return !notices.isEmpty(); }));
+  const QString after = QDateTime::currentDateTime().addMSecs(180000).toString(QStringLiteral("HH:mm"));
+  const QString text = notices.last().at(0).toString();
+  EXPECT_TRUE(text == QStringLiteral("GOP 를 바꾸지 못했습니다 — 카메라 잠김 · 풀림 예상 ") + before ||
+              text == QStringLiteral("GOP 를 바꾸지 못했습니다 — 카메라 잠김 · 풀림 예상 ") + after)
+      << text.toStdString();
+  EXPECT_EQ(wiz_->recommendation(QStringLiteral("gop")), QStringLiteral("todo"));  // 적용 안 됨 — 다시 누를 수 있다
+  EXPECT_EQ(http_.requests("POST", "/api/v1/discovery/encoder").size(), 1);
 }
